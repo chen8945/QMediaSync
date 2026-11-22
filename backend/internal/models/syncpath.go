@@ -13,6 +13,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	syncscope "qmediasync/internal/strm/scope"
+	v115open "qmediasync/internal/v115/openapi"
 
 	"gorm.io/gorm"
 )
@@ -52,22 +53,26 @@ type SyncPath struct {
 	scopeHeld      []syncscope.Scope
 	BaseModel
 	SettingStrm
-	CustomConfig           bool       `json:"custom_config"`                                 // 是否自定义配置
-	BaseCid                string     `json:"base_cid" gorm:"unique"`                        // 同步源路径的目录 ID
-	LocalPath              string     `json:"local_path"`                                    // 存放 STRM 文件和元数据文件的本地路径
-	RemotePath             string     `json:"remote_path"`                                   // 同步源路径
-	SourceType             SourceType `json:"source_type"`                                   // 同步源类型，无法编辑
-	AccountId              uint       `json:"account_id"`                                    // 对应来源的账号 ID，无法编辑
-	EnableCron             bool       `json:"enable_cron"`                                   // 是否启用定时同步
-	DirectoryUploadEnabled bool       `json:"directory_upload_enabled" gorm:"default:false"` // 是否启用目录监控上传总开关
-	LastSyncAt             int64      `json:"last_sync_at"`                                  // 上次同步时间
-	AccountName            string     `json:"account_name" gorm:"-"`                         // 账号名，不参与数据库操作，仅供前端使用
-	IsFullSync             bool       `json:"is_full_sync"`                                  // 是否全量同步，默认 false
-	IsRunning              int        `json:"is_running" gorm:"-"`                           // 是否正在运行：0 未运行，1 已在队列，2 正在运行
+	CustomConfig           bool                      `json:"custom_config"`          // 是否自定义配置
+	BaseCid                string                    `json:"base_cid" gorm:"unique"` // 同步源路径的目录 ID
+	LocalPath              string                    `json:"local_path"`             // 存放 STRM 文件和元数据文件的本地路径
+	RemotePath             string                    `json:"remote_path"`            // 同步源路径
+	RootPathsStr           string                    `json:"-" gorm:"type:text;default:''"`
+	RootPathParts          []v115open.FileDetailPath `json:"root_path_parts,omitempty" gorm:"-"`
+	RootLocalPath          string                    `json:"root_local_path,omitempty" gorm:"-"`            // 转换后的本地相对根。
+	SourceType             SourceType                `json:"source_type"`                                   // 同步源类型，无法编辑
+	AccountId              uint                      `json:"account_id"`                                    // 对应来源的账号 ID，无法编辑
+	EnableCron             bool                      `json:"enable_cron"`                                   // 是否启用定时同步
+	DirectoryUploadEnabled bool                      `json:"directory_upload_enabled" gorm:"default:false"` // 是否启用目录监控上传总开关
+	LastSyncAt             int64                     `json:"last_sync_at"`                                  // 上次同步时间
+	AccountName            string                    `json:"account_name" gorm:"-"`                         // 账号名，不参与数据库操作，仅供前端使用
+	IsFullSync             bool                      `json:"is_full_sync"`                                  // 是否全量同步，默认 false
+	IsRunning              int                       `json:"is_running" gorm:"-"`                           // 是否正在运行：0 未运行，1 已在队列，2 正在运行
 }
 
 // SyncPathWriteInput 描述同步目录事务写入字段。
 type SyncPathWriteInput struct {
+	RootPathParts          []v115open.FileDetailPath
 	SourceType             SourceType
 	AccountID              uint
 	BaseCid                string
@@ -280,12 +285,23 @@ func applySyncPathWriteInput(syncPath *SyncPath, input SyncPathWriteInput) error
 	}
 	localPath := input.LocalPath
 	remotePath := input.RemotePath
+	rootParts := input.RootPathParts
+	if len(rootParts) == 0 && syncPath.BaseCid == input.BaseCid && syncPath.RemotePath == input.RemotePath && syncPath.AccountId == input.AccountID && syncPath.SourceType == input.SourceType {
+		rootParts = syncPath.RootPathParts
+	}
+	if len(rootParts) > 0 {
+		remotePath = Raw115RootPath(rootParts)
+	}
 	if runtime.GOOS != "windows" {
 		localPath = strings.TrimRight(localPath, "/")
-		remotePath = strings.Trim(remotePath, "/")
+		if len(rootParts) == 0 {
+			remotePath = strings.Trim(remotePath, "/")
+		}
 	} else {
 		localPath = strings.TrimRight(localPath, "\\")
-		remotePath = strings.TrimRight(remotePath, "\\")
+		if len(rootParts) == 0 {
+			remotePath = strings.TrimRight(remotePath, "\\")
+		}
 	}
 	setting := input.Setting
 	if input.CustomConfig {
@@ -302,6 +318,9 @@ func applySyncPathWriteInput(syncPath *SyncPath, input SyncPathWriteInput) error
 	syncPath.BaseCid = input.BaseCid
 	syncPath.LocalPath = localPath
 	syncPath.RemotePath = remotePath
+	if err := syncPath.Set115RootPaths(rootParts); err != nil {
+		return err
+	}
 	syncPath.EnableCron = input.EnableCron
 	syncPath.DirectoryUploadEnabled = input.DirectoryUploadEnabled
 	syncPath.CustomConfig = input.CustomConfig
@@ -353,6 +372,12 @@ func (sp *SyncPath) CreateSyncTask() *Sync {
 func (sp *SyncPath) GetFullLocalPath() string {
 	if sp.SourceType == SourceTypeLocal {
 		return sp.LocalPath
+	}
+	if sp.SourceType == SourceType115 {
+		if sp.RootLocalPath != "" {
+			return filepath.Join(sp.LocalPath, sp.RootLocalPath)
+		}
+		return filepath.Join(sp.LocalPath, helpers.Local115Path(sp.RemotePath))
 	}
 	return filepath.Join(sp.LocalPath, sp.RemotePath)
 }
@@ -434,7 +459,7 @@ func DeleteSyncPathById(id uint) bool {
 
 // DeleteSyncPathByID 等待文件处理结束后删除同步目录，不删除本地文件。
 func DeleteSyncPathByID(ctx context.Context, id uint) error {
-	_, release, err := AcquireSyncPathConfigScope(ctx, db.Db, id)
+	_, release, err := AcquireSyncPathConfigScope(ctx, db.Db, id, nil)
 	if err != nil {
 		return err
 	}

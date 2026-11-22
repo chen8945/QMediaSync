@@ -1,4 +1,11 @@
+export interface RemotePathPart {
+  file_id: string
+  file_name: string
+}
+
 export interface DirInfo {
+  root_path_parts?: RemotePathPart[]
+  local_relative_path?: string
   modified_time?: number
   id: string
   name: string

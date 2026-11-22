@@ -64,6 +64,9 @@ func (directory *generationDirectory) listFresh(ctx context.Context, syncer *Syn
 		return nil, err
 	}
 	for _, item := range files {
+		if item != nil && item.SourceType == models.SourceType115 && item.ParentId == file.ParentId && item.local115Parent == "" {
+			item.local115Parent = file.local115Parent
+		}
 		if item != nil && ((item.Path != "" && item.Path != file.Path) || (item.ParentId != "" && item.ParentId != file.ParentId)) {
 			reusable = false
 		}

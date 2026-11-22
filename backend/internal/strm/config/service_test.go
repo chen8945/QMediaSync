@@ -17,10 +17,51 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	syncscope "qmediasync/internal/strm/scope"
+	"qmediasync/internal/testfs"
+	v115open "qmediasync/internal/v115/openapi"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
+
+func TestSaveSyncPathPreservesLiteralRootAcrossReloadAndSettingsChanges(t *testing.T) {
+	handle := setupSyncConfigServiceTest(t)
+	account := &models.Account{SourceType: models.SourceType115, Name: "115"}
+	if err := handle.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+	parts := []v115open.FileDetailPath{{FileId: "0"}, {FileId: "ancestor", Name: "Top/Folder"}, {FileId: "root", Name: "Movies\\2026"}}
+	command := SaveSyncPathCommand{SyncPath: SyncPathInput{
+		SourceType: models.SourceType115, AccountID: account.ID, BaseCid: "root",
+		LocalPath: t.TempDir(), RemotePath: models.Raw115RootPath(parts), RootPathParts: parts,
+	}}
+	var created string
+	service := NewService(ServiceOptions{DB: handle, CreateLocalDirectory: func(path string) error { created = path; return nil }})
+	result, err := service.Save(t.Context(), command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(command.SyncPath.LocalPath, "Top／Folder", "Movies＼2026")
+	if filepath.Clean(created) != want || result.SyncPath.RootPathsStr == "" {
+		t.Fatalf("未按原始组件创建根：created=%q root=%+v", created, result.SyncPath)
+	}
+	command.ID, command.SyncPath.RootPathParts = result.SyncPath.ID, nil
+	command.SyncPath.EnableCron = true
+	if _, err := service.Save(t.Context(), command); err != nil {
+		t.Fatal(err)
+	}
+	var loaded models.SyncPath
+	if err := handle.First(&loaded, command.ID).Error; err != nil || !loaded.EnableCron || filepath.Clean(loaded.GetFullLocalPath()) != want {
+		t.Fatalf("旧客户端仅修改设置丢失真实根：root=%+v err=%v", loaded, err)
+	}
+	command.SyncPath.BaseCid, command.SyncPath.RemotePath = "other", "Other"
+	if _, err := service.Save(t.Context(), command); err != nil {
+		t.Fatal(err)
+	}
+	if err := handle.First(&loaded, command.ID).Error; err != nil || loaded.RootPathsStr != "" || len(loaded.RootPathParts) != 0 {
+		t.Fatalf("更换根后残留旧组件：root=%+v err=%v", loaded, err)
+	}
+}
 
 func TestSaveSyncPathUpdateRollsBackWhenRuleValidationFails(t *testing.T) {
 	testDB := setupSyncConfigServiceTest(t)
@@ -95,7 +136,7 @@ func TestSaveSyncPathValidatesRulesAgainstUpdatedSyncPathState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("规则应按事务内新 SyncPath 状态校验: %v", err)
 	}
-	if result.SyncPath.RemotePath != "new/remote" || len(result.DirectoryUpload.Rules) != 1 {
+	if strings.TrimPrefix(result.SyncPath.RemotePath, "/") != "new/remote" || len(result.DirectoryUpload.Rules) != 1 {
 		t.Fatalf("保存结果 = %+v，期望使用更新后的远端路径", result)
 	}
 }
@@ -540,53 +581,81 @@ func TestSaveSyncPathReplaysExistingAggregateForSameIdempotencyKeyWithDifferentP
 }
 
 func TestSaveSyncPathWaitsForOldAndNewLocations(t *testing.T) {
-	for _, holdNew := range []bool{false, true} {
-		t.Run(map[bool]string{false: "old", true: "new"}[holdNew], func(t *testing.T) {
-			testDB := setupSyncConfigServiceTest(t)
-			account := &models.Account{SourceType: models.SourceType115}
-			if err := testDB.Create(account).Error; err != nil {
-				t.Fatal(err)
-			}
-			sp := &models.SyncPath{SourceType: models.SourceType115, AccountId: account.ID, BaseCid: "old", LocalPath: t.TempDir(), RemotePath: "/old"}
-			if err := testDB.Create(sp).Error; err != nil {
-				t.Fatal(err)
-			}
-			command := SaveSyncPathCommand{ID: sp.ID, SyncPath: SyncPathInput{
-				SourceType: sp.SourceType, AccountID: sp.AccountId, BaseCid: "new", LocalPath: t.TempDir(), RemotePath: "/new",
-			}}
-			heldScope := sp.Scope()
-			if holdNew {
-				heldScope = syncscope.Scope{LocalPath: filepath.Join(command.SyncPath.LocalPath, command.SyncPath.RemotePath)}
-			}
-			busy, err := syncscope.Acquire(t.Context(), heldScope)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer busy()
-			service := NewService(ServiceOptions{DB: testDB, ReloadSyncCronWithError: func() error {
+	for _, rootMode := range []string{"ordinary", "literal_with_parts", "literal_omitted_parts", "literal_replaced_with_ordinary_parts"} {
+		for _, holdNew := range []bool{false, true} {
+			t.Run(rootMode+"/"+map[bool]string{false: "old", true: "new"}[holdNew], func(t *testing.T) {
+				testDB := setupSyncConfigServiceTest(t)
+				account := &models.Account{SourceType: models.SourceType115}
+				if err := testDB.Create(account).Error; err != nil {
+					t.Fatal(err)
+				}
+				sp := &models.SyncPath{SourceType: models.SourceType115, AccountId: account.ID, BaseCid: "old", LocalPath: t.TempDir(), RemotePath: "/old"}
+				parts := []v115open.FileDetailPath{{FileId: sp.BaseCid, Name: "Top/Folder"}}
+				if rootMode != "ordinary" {
+					sp.RemotePath = models.Raw115RootPath(parts)
+					if err := sp.Set115RootPaths(parts); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := testDB.Create(sp).Error; err != nil {
+					t.Fatal(err)
+				}
+				command := SaveSyncPathCommand{ID: sp.ID, SyncPath: SyncPathInput{
+					SourceType: sp.SourceType, AccountID: sp.AccountId, BaseCid: "new", LocalPath: t.TempDir(), RemotePath: "/new",
+				}}
+				wantLocal := filepath.Join(command.SyncPath.LocalPath, "new")
+				if rootMode != "ordinary" {
+					command.SyncPath.BaseCid, command.SyncPath.RemotePath = sp.BaseCid, sp.RemotePath
+					wantLocal = filepath.Join(command.SyncPath.LocalPath, "Top／Folder")
+					if rootMode == "literal_with_parts" {
+						command.SyncPath.RootPathParts = parts
+					}
+					if rootMode == "literal_replaced_with_ordinary_parts" {
+						command.SyncPath.RootPathParts = []v115open.FileDetailPath{{FileId: "ancestor", Name: "Top"}, {FileId: sp.BaseCid, Name: "Folder"}}
+						wantLocal = filepath.Join(command.SyncPath.LocalPath, "Top", "Folder")
+					}
+				}
+				heldScope := sp.Scope()
+				if holdNew {
+					heldScope = syncscope.Scope{LocalPath: wantLocal}
+				}
+				busy, err := syncscope.Acquire(t.Context(), heldScope)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer busy()
+				var created string
+				service := NewService(ServiceOptions{DB: testDB, CreateLocalDirectory: func(path string) error {
+					created = filepath.Clean(path)
+					return nil
+				}, ReloadSyncCronWithError: func() error {
+					ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+					defer cancel()
+					release, err := syncscope.Acquire(ctx, heldScope)
+					if release != nil {
+						release()
+					}
+					return err
+				}})
 				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 				defer cancel()
-				release, err := syncscope.Acquire(ctx, heldScope)
-				if release != nil {
-					release()
+				if _, err := service.Save(ctx, command); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("保存应等待旧新位置: %v", err)
 				}
-				return err
-			}})
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
-			defer cancel()
-			if _, err := service.Save(ctx, command); !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("保存应等待旧新位置: %v", err)
-			}
-			var current models.SyncPath
-			if err := testDB.First(&current, sp.ID).Error; err != nil || current.RemotePath != sp.RemotePath {
-				t.Fatalf("取消等待后配置应保持不变: %+v, %v", current, err)
-			}
-			busy()
-			result, err := service.Save(t.Context(), command)
-			if err != nil || len(result.Warnings) != 0 {
-				t.Fatalf("保存后重载服务前应释放范围: %+v, %v", result, err)
-			}
-		})
+				var current models.SyncPath
+				if err := testDB.First(&current, sp.ID).Error; err != nil || current.RemotePath != sp.RemotePath || current.LocalPath != sp.LocalPath || current.RootPathsStr != sp.RootPathsStr || created != "" {
+					t.Fatalf("取消等待后配置应保持不变: %+v, %v", current, err)
+				}
+				busy()
+				result, err := service.Save(t.Context(), command)
+				if err != nil || len(result.Warnings) != 0 {
+					t.Fatalf("保存后重载服务前应释放范围: %+v, %v", result, err)
+				}
+				if created != wantLocal || filepath.Clean(result.SyncPath.GetFullLocalPath()) != wantLocal {
+					t.Fatalf("保存应使用已保护的实际输出位置：created=%q result=%+v", created, result.SyncPath)
+				}
+			})
+		}
 	}
 }
 
@@ -603,9 +672,7 @@ func TestSaveSyncPathWithUnresolvableOldLocation(t *testing.T) {
 				t.Fatal(err)
 			}
 			link := filepath.Join(t.TempDir(), "broken")
-			if err := os.Symlink(filepath.Join(t.TempDir(), "missing"), link); err != nil {
-				t.Fatal(err)
-			}
+			testfs.Symlink(t, filepath.Join(t.TempDir(), "missing"), link)
 			sp := &models.SyncPath{SourceType: account.SourceType, AccountId: account.ID, BaseCid: "old", LocalPath: t.TempDir(), RemotePath: "/old"}
 			if brokenRoot {
 				sp.LocalPath = link

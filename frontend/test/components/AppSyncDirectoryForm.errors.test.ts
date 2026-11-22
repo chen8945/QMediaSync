@@ -54,13 +54,18 @@ const failure = (code: string, status = 403) =>
     },
     config: { method: 'put', url: '/api/sync/paths/12?token=private' },
   })
-const mountForm = async (edit = true, readError?: unknown, ruleError?: unknown) => {
+const mountForm = async (
+  edit = true,
+  readError?: unknown,
+  ruleError?: unknown,
+  readDirectory: Record<string, unknown> = directory,
+) => {
   const getReply = vi.fn(async (url: string): Promise<unknown> => {
     if (url.endsWith('/version'))
       return { status: 200, data: { version: 'v1', date: '', isWindows: false, isRelease: false } }
     if (url.endsWith('/sync/path/12')) {
       if (readError) throw readError
-      return { status: 200, data: directory }
+      return { status: 200, data: readDirectory }
     }
     if (url.endsWith('/directory-upload/rules')) {
       if (ruleError) throw ruleError
@@ -155,6 +160,43 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('同步目录表单错误行为', () => {
+  it('重载和重新选择特殊根时保留组件，预览使用服务端本地路径', async () => {
+    const rootParts = [{ file_id: 'root', file_name: 'Movies/A' }]
+    const { wrapper, adapter, submit } = await mountForm(true, undefined, undefined, {
+      ...directory,
+      remote_path: 'Movies/A',
+      root_path_parts: rootParts,
+      root_local_path: 'Movies／A',
+    })
+    expect((field(wrapper, 'STRM 存放目录').get('input').element as HTMLInputElement).value).toBe(
+      '/strm/Movies／A',
+    )
+    await submit()
+    let writes = adapter.mock.calls.filter(([config]) => config.method === 'put')
+    expect(JSON.parse(writes.at(-1)![0].data).sync_path.root_path_parts).toEqual(rootParts)
+
+    await field(wrapper, '来源路径').get('button').trigger('click')
+    const selector = wrapper.findComponent(SelectorStub)
+    selector.vm.$emit('update:modelValue', {
+      id: 'next',
+      name: 'Next\\2026',
+      path: 'Next\\2026',
+      root_path_parts: [{ file_id: 'next', file_name: 'Next\\2026' }],
+      local_relative_path: 'Next＼2026',
+    })
+    await nextTick()
+    selector.vm.$emit('select')
+    await nextTick()
+    expect((field(wrapper, 'STRM 存放目录').get('input').element as HTMLInputElement).value).toBe(
+      '/strm/Next＼2026',
+    )
+    await submit()
+    writes = adapter.mock.calls.filter(([config]) => config.method === 'put')
+    expect(JSON.parse(writes.at(-1)![0].data).sync_path.root_path_parts).toEqual([
+      { file_id: 'next', file_name: 'Next\\2026' },
+    ])
+  })
+
   it('业务失败保留输入、显示安全字段错误且不导航', async () => {
     const { wrapper, saveReply, replace, submit } = await mountForm()
     saveReply.mockResolvedValueOnce({

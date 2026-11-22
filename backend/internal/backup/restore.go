@@ -204,6 +204,20 @@ func prepareRestorePlan(dir string, database *gorm.DB) (*restorePlan, error) {
 	if sourceVersion < 72 {
 		adaptSyncDurationRestorePlan(plan)
 	}
+	if sourceVersion < 73 {
+		for i := range plan.tables {
+			table := &plan.tables[i]
+			if table.schema.Table == "migrator" {
+				readRows := table.readRows
+				table.readRows = func(consume func(map[string]any) error) error {
+					return readRows(func(row map[string]any) error {
+						row["version_code"] = int64(models.MaxVersionCode)
+						return consume(row)
+					})
+				}
+			}
+		}
+	}
 	// 浏览器会话一律清空；派生索引只从恢复后的原始记录重建。
 	for _, model := range models.AllTables {
 		if restoreRebuildsModel(model) {

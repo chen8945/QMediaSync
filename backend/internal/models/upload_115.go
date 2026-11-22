@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -159,6 +160,10 @@ func (runner open115UploadRunner) findExistingRemoteFile(
 	}
 	detail, err := client.GetFsDetailByPath(ctx, task.RemoteFullPath)
 	if err != nil || detail == nil || detail.FileId == "" {
+		return upload115TaskResult{}, false
+	}
+	if detail.FileName != info.FileName || task.RemotePathId != "" &&
+		(len(detail.Paths) == 0 || detail.Paths[len(detail.Paths)-1].FileId != task.RemotePathId) {
 		return upload115TaskResult{}, false
 	}
 	sameSHA1 := strings.EqualFold(detail.Sha1, info.FileSha1)
@@ -1246,6 +1251,11 @@ func (task *DbUploadTask) prepareStrmGenerationAfterUpload(ctx context.Context) 
 	if task.UploadResult == UploadResultRemoteExists {
 		source = StrmGenerationSourceRemoteExists
 	}
+	if task.SourceType == SourceType115 && task.Source == UploadSourceStrm && strings.ContainsAny(task.LocalFullPath, "／＼") &&
+		!strings.HasSuffix(filepath.ToSlash(task.LocalFullPath), filepath.ToSlash(filepath.Join(remotePath, helpers.Local115Name(fileName)))) {
+		// 旧上传记录只有拼平路径，不能据此反推字面分隔符的目录边界。
+		remotePath = ""
+	}
 	requestHash := BuildStrmRequestHash(
 		string(source),
 		fmt.Sprint(syncPathID),
@@ -1334,6 +1344,13 @@ func (task *DbUploadTask) resolveHistoricalStrmRemotePath(ctx context.Context) (
 }
 
 func remoteParentPathForStrmTask(remoteFilePath string, fileName string) string {
+	if strings.ContainsAny(fileName, "/\\") && strings.HasSuffix(remoteFilePath, "/"+fileName) {
+		parent := strings.TrimSuffix(remoteFilePath, "/"+fileName)
+		if parent == "" && strings.HasPrefix(remoteFilePath, "/") {
+			return "/"
+		}
+		return parent
+	}
 	remoteFilePath = strings.TrimSpace(remoteFilePath)
 	fileName = strings.TrimSpace(fileName)
 	if remoteFilePath == "" || fileName == "" {

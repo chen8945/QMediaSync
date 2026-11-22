@@ -3,10 +3,12 @@ package models
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,6 +104,107 @@ func setupUpload115ProcessedTestDB(t *testing.T) {
 	}
 	if err := db.Db.AutoMigrate(&DbUploadTask{}, &UploadSession{}, &DirectoryUploadProcessedFile{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
+	}
+}
+
+func TestUpload115RemoteExistsRequiresTargetIdentity(t *testing.T) {
+	for _, tt := range []struct {
+		name, fileName, parentID, remoteName, remoteParent string
+		wantExists                                         bool
+	}{
+		{"ordinary", "movie.nfo", "1", "movie.nfo", "1", true},
+		{"literal_slash", "A/B.nfo", "1", "A/B.nfo", "1", true},
+		{"literal_backslash", `A\B.nfo`, "1", `A\B.nfo`, "1", true},
+		{"nested_file_at_same_path", "A/B.nfo", "1", "B.nfo", "2", false},
+		{"same_name_other_parent", "movie.nfo", "1", "movie.nfo", "2", false},
+		{"other_name_same_parent", "A/B.nfo", "1", "B.nfo", "1", false},
+		{"missing_parent_identity", "movie.nfo", "1", "movie.nfo", "", false},
+		{"root", "movie.nfo", "0", "movie.nfo", "0", true},
+		{"legacy_path_only", "movie.nfo", "", "movie.nfo", "", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setupUpload115ProcessedTestDB(t)
+			oldLogger := helpers.V115Log
+			helpers.V115Log = helpers.AppLogger
+			t.Cleanup(func() { helpers.V115Log = oldLogger })
+			local := filepath.Join(t.TempDir(), helpers.Local115Name(tt.fileName))
+			if err := os.WriteFile(local, []byte("same metadata"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			info, err := buildUpload115LocalFileInfo(local, tt.fileName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parentPath := "/Media"
+			if tt.parentID == "0" {
+				parentPath = "/"
+			}
+			task := &DbUploadTask{Source: UploadSourceStrm, SourceType: SourceType115, AccountId: 1,
+				FileName: tt.fileName, LocalFullPath: local, RemotePathId: tt.parentID,
+				RemoteFullPath: helpers.Join115RemotePath(parentPath, tt.fileName), Status: UploadStatusPending}
+			if err := db.Db.Create(task).Error; err != nil {
+				t.Fatal(err)
+			}
+			detail := v115open.FileDetail{FileId: "existing-file", FileName: tt.remoteName,
+				PickCode: "existing-pick", Sha1: info.FileSha1, FileSizeByte: info.FileSize, Utime: "123", FileCategory: v115open.TypeFile}
+			if tt.remoteParent != "" {
+				detail.Paths = []v115open.FileDetailPath{{FileId: "0"}}
+				if tt.remoteParent != "0" {
+					detail.Paths = append(detail.Paths, v115open.FileDetailPath{FileId: "1", Name: "Media"})
+					if tt.remoteParent == "2" {
+						detail.Paths = append(detail.Paths, v115open.FileDetailPath{FileId: "2", Name: "A"})
+					}
+				}
+			}
+			calls := 0
+			client := v115open.NewClient(1, "", "test-token", "")
+			client.SetTransport(upload115HTTPTransport(func(request *http.Request) (*http.Response, error) {
+				calls++
+				if err := request.ParseForm(); err != nil {
+					return nil, err
+				}
+				var response any
+				switch {
+				case request.URL.Path == "/open/folder/get_info" && request.Method == http.MethodPost:
+					if request.Form.Get("path") != strings.ReplaceAll(task.RemoteFullPath, "\\", "/") {
+						return nil, fmt.Errorf("路径查询不符合 SDK 的路径表示：%q", request.Form.Get("path"))
+					}
+					response = map[string]any{"state": true, "code": 0, "data": detail}
+				case request.URL.Path == "/open/folder/get_info" && request.Form.Get("file_id") == tt.parentID:
+					response = map[string]any{"state": true, "code": 0, "data": v115open.FileDetail{FileId: tt.parentID}}
+				case request.URL.Path == "/open/upload/init":
+					if request.Form.Get("file_name") != tt.fileName || request.Form.Get("target") != "U_1_"+tt.parentID {
+						return nil, fmt.Errorf("实际上传目标被改写：%v", request.Form)
+					}
+					response = map[string]any{"state": true, "code": 0, "data": map[string]any{
+						"status": v115open.UploadInitStatusRapidUploaded, "file_id": "uploaded-file", "pick_code": "uploaded-pick"}}
+				case request.URL.Path == "/open/folder/get_info" && request.Form.Get("file_id") == "uploaded-file":
+					completed := detail
+					completed.FileId, completed.FileName, completed.PickCode = "uploaded-file", tt.fileName, "uploaded-pick"
+					completed.Paths = []v115open.FileDetailPath{{FileId: "0"}, {FileId: tt.parentID, Name: "Media"}}
+					response = map[string]any{"state": true, "code": 0, "data": completed}
+				default:
+					return nil, fmt.Errorf("不应增加网盘请求：%s %s", request.Method, request.URL.Path)
+				}
+				body, err := json.Marshal(response)
+				if err != nil {
+					return nil, err
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+					Body: io.NopCloser(bytes.NewReader(body)), Request: request}, nil
+			}))
+			result, err := (open115UploadRunner{}).Upload(t.Context(), task, client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantResult, wantID, wantCalls := UploadResultRapidUpload, "uploaded-file", 4
+			if tt.wantExists {
+				wantResult, wantID, wantCalls = UploadResultRemoteExists, "existing-file", 1
+			}
+			if result.UploadResult != wantResult || result.CompletedRemoteFileId != wantID || result.CompletedParentId != tt.parentID || calls != wantCalls {
+				t.Fatalf("上传身份或请求数错误：result=%+v calls=%d，期望 %s/%s/%d", result, calls, wantResult, wantID, wantCalls)
+			}
+		})
 	}
 }
 

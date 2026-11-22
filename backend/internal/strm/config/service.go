@@ -14,6 +14,7 @@ import (
 	"qmediasync/internal/models"
 	syncscope "qmediasync/internal/strm/scope"
 	"qmediasync/internal/synccron"
+	v115open "qmediasync/internal/v115/openapi"
 
 	"gorm.io/gorm"
 )
@@ -60,14 +61,15 @@ func (err *SaveError) Unwrap() error {
 
 // SyncPathInput 描述同步目录基础配置。
 type SyncPathInput struct {
-	SourceType   models.SourceType
-	AccountID    uint
-	BaseCid      string
-	LocalPath    string
-	RemotePath   string
-	EnableCron   bool
-	CustomConfig bool
-	Setting      models.SettingStrm
+	RootPathParts []v115open.FileDetailPath `json:",omitempty"`
+	SourceType    models.SourceType
+	AccountID     uint
+	BaseCid       string
+	LocalPath     string
+	RemotePath    string
+	EnableCron    bool
+	CustomConfig  bool
+	Setting       models.SettingStrm
 }
 
 // DirectoryUploadRuleInput 描述一条目录监控上传规则。
@@ -206,15 +208,23 @@ func (service *Service) Save(ctx context.Context, command SaveSyncPathCommand) (
 		SourceType: command.SyncPath.SourceType, AccountId: command.SyncPath.AccountID,
 		LocalPath: command.SyncPath.LocalPath, RemotePath: command.SyncPath.RemotePath,
 	}
+	nextPath.BaseCid = command.SyncPath.BaseCid
+	if err := nextPath.Set115RootPaths(command.SyncPath.RootPathParts); err != nil {
+		return nil, newSaveError(ErrorCodeInvalidRequest, err.Error(), err)
+	}
 	var release func()
 	var previous *models.SyncPath
 	positionChanged := command.ID == 0
 	if command.ID == 0 {
+		nextPath.RemotePath = models.NormalizeSyncRemotePath(nextPath.SourceType, nextPath.RemotePath, command.SyncPath.RootPathParts)
 		release, err = syncscope.Acquire(ctx, nextPath.Scope())
 	} else {
-		previous, release, err = models.AcquireSyncPathConfigScope(ctx, service.db, command.ID, nextPath.Scope())
+		// 普通组件不持久化，但范围计算仍须区分显式提供与省略组件。
+		nextPath.RootPathParts = command.SyncPath.RootPathParts
+		previous, release, err = models.AcquireSyncPathConfigScope(ctx, service.db, command.ID, nextPath)
 		if err == nil {
 			positionChanged = previous.SourceType != nextPath.SourceType || previous.AccountId != nextPath.AccountId || previous.LocalPath != nextPath.LocalPath || previous.RemotePath != nextPath.RemotePath
+			positionChanged = positionChanged || previous.RootPathsStr != nextPath.RootPathsStr
 		}
 	}
 	if err != nil {
@@ -255,15 +265,19 @@ func (service *Service) Save(ctx context.Context, command SaveSyncPathCommand) (
 			return nil
 		}
 		writeInput := models.SyncPathWriteInput{
+			RootPathParts:          command.SyncPath.RootPathParts,
 			SourceType:             command.SyncPath.SourceType,
 			AccountID:              command.SyncPath.AccountID,
 			BaseCid:                command.SyncPath.BaseCid,
 			LocalPath:              command.SyncPath.LocalPath,
-			RemotePath:             command.SyncPath.RemotePath,
+			RemotePath:             nextPath.RemotePath,
 			EnableCron:             command.SyncPath.EnableCron,
 			DirectoryUploadEnabled: directoryInput.Enabled,
 			CustomConfig:           command.SyncPath.CustomConfig,
 			Setting:                command.SyncPath.Setting,
+		}
+		if len(writeInput.RootPathParts) == 0 {
+			writeInput.RootPathParts = nextPath.RootPathParts
 		}
 		var syncPath *models.SyncPath
 		var err error
@@ -326,7 +340,7 @@ func (service *Service) Save(ctx context.Context, command SaveSyncPathCommand) (
 		result.Warnings = append(result.Warnings, "同步目录已保存，但创建本地目录失败")
 	}
 	originsChanged := previous == nil || previous.LocalPath != result.SyncPath.LocalPath ||
-		previous.RemotePath != result.SyncPath.RemotePath || previous.StrmBaseUrl != result.SyncPath.StrmBaseUrl
+		previous.RemotePath != result.SyncPath.RemotePath || previous.RootPathsStr != result.SyncPath.RootPathsStr || previous.StrmBaseUrl != result.SyncPath.StrmBaseUrl
 	// 重载服务可能等待任务结束，先让其他文件处理继续。
 	release()
 	if originsChanged {

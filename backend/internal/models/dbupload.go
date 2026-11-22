@@ -845,13 +845,30 @@ func CheckCanUploadByLocalPath(ctx context.Context, source UploadSource, localPa
 	return result.RowsAffected == 0, nil
 }
 
-// 检查同一存储范围内是否存在活跃的上传任务。
-// 完整远端路径只在同一来源、存储类型和账号内唯一；同步目录不参与范围，因为路径已是实际上传目标。
-func CheckUploadTaskExist(source UploadSource, sourceType SourceType, accountID uint, remoteFullPath string) *DbUploadTask {
+const uploadTaskTargetSQL = `CASE WHEN source_type = '115' AND remote_path_id IS NOT NULL AND remote_path_id <> '' AND file_name IS NOT NULL AND file_name <> ''
+	THEN 'id:' || remote_path_id || '/' || file_name ELSE 'path:' || remote_full_path END`
+
+const activeUploadTaskPredicateSQL = `remote_full_path IS NOT NULL AND remote_full_path <> '' AND status IN (0, 1, 5, 6)`
+
+func (task *DbUploadTask) targetKey() string {
+	if task.SourceType == SourceType115 && task.RemotePathId != "" && task.FileName != "" {
+		return "id:" + task.RemotePathId + "/" + task.FileName
+	}
+	return "path:" + task.RemoteFullPath
+}
+
+// CheckUploadTaskExist 在同一来源和账号内按真实目标去重；115 优先使用已有父目录 ID 与原名。
+func CheckUploadTaskExist(target *DbUploadTask) *DbUploadTask {
 	var task *DbUploadTask
-	err := db.Db.Model(&DbUploadTask{}).
-		Where("source = ? AND source_type = ? AND account_id = ? AND remote_full_path = ? AND status IN ?", source, sourceType, accountID, remoteFullPath, activeUploadTaskStatuses()).
-		First(&task).Error
+	query := db.Db.Model(&DbUploadTask{}).
+		Where("source = ? AND source_type = ? AND account_id = ? AND "+uploadTaskTargetSQL+" = ?",
+			target.Source, target.SourceType, target.AccountId, target.targetKey())
+	if target.RemoteFullPath != "" {
+		query = query.Where(activeUploadTaskPredicateSQL)
+	} else {
+		query = query.Where("status IN ?", activeUploadTaskStatuses())
+	}
+	err := query.First(&task).Error
 	if err != nil {
 		return nil
 	}
@@ -942,9 +959,8 @@ func PublishUploadTaskChanged(task *DbUploadTask, reason string) {
 // 添加 STRM 同步产生的上传任务
 func AddUploadTaskFromSyncFile(file *SyncFile) error {
 	remoteFullPath := remoteFullPath(file.Path, file.FileName)
-	// 先检查是否存在
-	if task := CheckUploadTaskExist(UploadSourceStrm, file.SourceType, file.AccountId, remoteFullPath); task != nil {
-		return activeUploadTaskExistsError(task)
+	if file.SourceType == SourceType115 && file.Path != "" && file.FileName != "" {
+		remoteFullPath = helpers.Join115RemotePath(file.Path, file.FileName)
 	}
 	// if file.SyncPath == nil {
 	// 	file.SyncPath = GetSyncPathById(file.SyncPathId)
@@ -963,6 +979,9 @@ func AddUploadTaskFromSyncFile(file *SyncFile) error {
 		Status:         UploadStatusPending,
 		FileSize:       file.FileSize,
 	}
+	if existing := CheckUploadTaskExist(task); existing != nil {
+		return activeUploadTaskExistsError(existing)
+	}
 	if replacedRemoteFileID := replacedRemoteFileIDFromSyncFile(file); replacedRemoteFileID != "" {
 		// 只有覆盖已有 SyncFile 的流程才会传入已存在的远端文件 ID；新上传任务不复用它。
 		task.ReplacedRemoteFileId = replacedRemoteFileID
@@ -970,7 +989,7 @@ func AddUploadTaskFromSyncFile(file *SyncFile) error {
 	err := createUploadTaskWithDB(db.Db, task)
 	if err != nil {
 		if errors.Is(err, errActiveUploadTaskExists) {
-			return activeUploadTaskExistsError(CheckUploadTaskExist(UploadSourceStrm, file.SourceType, file.AccountId, remoteFullPath))
+			return activeUploadTaskExistsError(CheckUploadTaskExist(task))
 		}
 		helpers.AppLogger.Errorf("添加上传任务 %s => %s 失败：%s", file.LocalFilePath, remoteFullPath, err.Error())
 		return err
@@ -988,10 +1007,6 @@ func AddUploadTaskFromMediaFile(mediaFile *ScrapeMediaFile, scrapePath *ScrapePa
 		return err
 	}
 	size := stat.Size()
-	// 先检查是否存在
-	if task := CheckUploadTaskExist(UploadSourceScrape, scrapePath.SourceType, scrapePath.AccountId, remoteFullPath); task != nil {
-		return activeUploadTaskExistsError(task)
-	}
 	// 插入新纪录
 	task := &DbUploadTask{
 		AccountId:            scrapePath.AccountId,
@@ -1006,9 +1021,12 @@ func AddUploadTaskFromMediaFile(mediaFile *ScrapeMediaFile, scrapePath *ScrapePa
 		FileSize:             size,
 		IsSeasonOrTvshowFile: isSeasonOrTvshowFile,
 	}
+	if existing := CheckUploadTaskExist(task); existing != nil {
+		return activeUploadTaskExistsError(existing)
+	}
 	derr := createUploadTaskWithDB(db.Db, task)
 	if errors.Is(derr, errActiveUploadTaskExists) {
-		return activeUploadTaskExistsError(CheckUploadTaskExist(UploadSourceScrape, scrapePath.SourceType, scrapePath.AccountId, remoteFullPath))
+		return activeUploadTaskExistsError(CheckUploadTaskExist(task))
 	}
 	if derr == nil {
 		publishUploadQueueChanged(task, "created")
@@ -1124,7 +1142,7 @@ func RetryFailedUploadTasks(maxRetry int) error {
 func retryFailedUploadTasks(ctx context.Context, maxRetry int) error {
 	var failedTasks []DbUploadTask
 	if err := db.Db.WithContext(ctx).Model(&DbUploadTask{}).
-		Select("id, source, source_type, account_id, remote_full_path").
+		Select("id, source, source_type, account_id, remote_full_path, remote_path_id, file_name").
 		Where("status = ? AND retry_count < ?", UploadStatusFailed, maxRetry).
 		Find(&failedTasks).Error; err != nil {
 		helpers.AppLogger.Errorf("查询待重试上传任务失败：%v", err)
@@ -1144,8 +1162,8 @@ func retryFailedUploadTasks(ctx context.Context, maxRetry int) error {
 		if task.RemoteFullPath != "" {
 			query = query.Where(`NOT EXISTS (
 				SELECT 1 FROM db_upload_tasks
-				WHERE source = ? AND source_type = ? AND account_id = ? AND remote_full_path = ? AND status IN ?
-			)`, task.Source, task.SourceType, task.AccountId, task.RemoteFullPath, activeUploadTaskStatuses())
+				WHERE source = ? AND source_type = ? AND account_id = ? AND `+uploadTaskTargetSQL+` = ? AND `+activeUploadTaskPredicateSQL+`
+			)`, task.Source, task.SourceType, task.AccountId, task.targetKey())
 		}
 		result := query.Updates(updateData)
 		if result.Error != nil {

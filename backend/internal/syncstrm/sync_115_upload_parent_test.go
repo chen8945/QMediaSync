@@ -144,7 +144,7 @@ func Test115EmptyParentListingMustMatchRequestedLocation(t *testing.T) {
 			for _, local := range locals {
 				requireScopeFile(t, local, protected)
 			}
-			if calls != 1 || s.NewUpload != 0 || s.sync115.completeDirs["/Media/Empty"] == protected {
+			if calls != 1 || s.NewUpload != 0 || s.sync115.completeDirs[parent.FileId] == protected {
 				t.Fatalf("目录事实错误：calls=%d uploads=%d complete=%v", calls, s.NewUpload, s.sync115.completeDirs)
 			}
 			if status, _ := s.scanOutcome(); (status == models.SyncStatusIncomplete) != protected {

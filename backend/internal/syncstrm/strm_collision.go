@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	v115open "qmediasync/internal/v115/openapi"
 
@@ -19,7 +21,18 @@ const strmTargetLockCount = 64
 
 var strmTargetLocks [strmTargetLockCount]sync.Mutex
 
+func strmTargetKey(target string) string {
+	// 目标路径已在生成和保护入口规整，避免 Windows 分隔符往返产生重复分配。
+	if runtime.GOOS == "windows" {
+		return helpers.WindowsPathKey(target)
+	}
+	return filepath.ToSlash(target)
+}
+
 func lockStrmTarget(targetPath string) func() {
+	if runtime.GOOS == "windows" {
+		targetPath = strmTargetKey(targetPath)
+	}
 	const (
 		fnvOffset32 = uint32(2166136261)
 		fnvPrime32  = uint32(16777619)
@@ -34,15 +47,22 @@ func lockStrmTarget(targetPath string) func() {
 	return lock.Unlock
 }
 
-// selectLatest115StrmOwners 为每个本地 STRM 路径选择修改时间最新的 115 文件。
+// selectLatest115StrmOwners 为每个目标选择最新视频；不同原名转换后撞名的目标保留 nil。
 func selectLatest115StrmOwners(files []*SyncFileCache) map[string]*SyncFileCache {
 	owners := make(map[string]*SyncFileCache)
 	for _, file := range files {
 		if file == nil || file.SourceType != models.SourceType115 || !file.IsVideo || file.LocalFilePath == "" {
 			continue
 		}
-		targetPath := filepath.ToSlash(filepath.Clean(file.LocalFilePath))
-		current := owners[targetPath]
+		targetPath := strmTargetKey(file.LocalFilePath)
+		current, found := owners[targetPath]
+		if found && current == nil {
+			continue
+		}
+		if current != nil && (file.mapped115 || current.mapped115) && !same115VideoName(file, current) {
+			owners[targetPath] = nil
+			continue
+		}
 		if current == nil || isNewer115StrmCandidate(file, current) {
 			owners[targetPath] = file
 		}
@@ -59,6 +79,9 @@ func isNewer115StrmCandidate(candidate, current *SyncFileCache) bool {
 
 // process115CollectedFiles 在 115 文件和路径收集完成后统一处理文件。
 func (s *SyncStrm) process115CollectedFiles() error {
+	if err := s.prepareSyncExclusions(); err != nil {
+		return err
+	}
 	files := s.memSyncCache.ListAllFiles()
 	// 合法名称不含 NUL，避免把 .mkv 等空 basename 误当成名称未知。
 	const unknownName = "\x00"
@@ -95,7 +118,18 @@ func (s *SyncStrm) process115CollectedFiles() error {
 		}
 	}
 	videoCount := 0
+	var nameTargets map[string]bool
+	mappedFiles := 0
 	for _, file := range files {
+		if file != nil && file.mapped115 {
+			if nameTargets == nil {
+				nameTargets = make(map[string]bool)
+			}
+			nameTargets[strmTargetKey(file.LocalFilePath)] = true
+			if file.FileType != v115open.TypeDir {
+				mappedFiles++
+			}
+		}
 		if file != nil && file.IsVideo {
 			videoCount++
 			if file.Path == "" {
@@ -106,19 +140,60 @@ func (s *SyncStrm) process115CollectedFiles() error {
 	owners := selectLatest115StrmOwners(files)
 	conflicts := make(map[string][]*SyncFileCache)
 	for _, file := range files {
-		if file == nil || file.SourceType != models.SourceType115 || !file.IsVideo || file.LocalFilePath == "" {
+		if file == nil || file.SourceType != models.SourceType115 || file.LocalFilePath == "" ||
+			!file.IsVideo && (nameTargets == nil || !nameTargets[strmTargetKey(file.LocalFilePath)]) {
 			continue
 		}
-		targetPath := filepath.ToSlash(filepath.Clean(file.LocalFilePath))
+		targetPath := strmTargetKey(file.LocalFilePath)
 		conflicts[targetPath] = append(conflicts[targetPath], file)
 	}
 
+	blockedNames := make(map[string]bool)
+	var blockedMetadata map[string]bool
 	for targetPath, candidates := range conflicts {
+		for _, candidate := range candidates {
+			if candidate.mapped115 {
+				for _, other := range candidates {
+					if other != candidate && !same115VideoName(candidate, other) {
+						blockedNames[targetPath] = true
+						break
+					}
+				}
+			}
+		}
+		if blockedNames[targetPath] {
+			if _, hasVideo := owners[targetPath]; hasVideo && s.EnableDownloadMeta() {
+				if blockedMetadata == nil {
+					blockedMetadata = make(map[string]bool)
+				}
+				for name := range matchedMetadataNames(filepath.Base(targetPath), s.Config.MetaExt) {
+					blockedMetadata[filepath.ToSlash(filepath.Join(filepath.Dir(targetPath), name))] = true
+				}
+			}
+			for _, candidate := range candidates {
+				if candidate.FileType == v115open.TypeDir {
+					s.recordScanFailure(candidate.GetFullRemotePath(), &name115Conflict{targetPath})
+					s.scanMu.Lock()
+					if s.protectedFileIDs == nil {
+						s.protectedFileIDs = make(map[string]bool)
+					}
+					s.protectedFileIDs[candidate.FileId] = true
+					if s.protectedLocalDirectories == nil {
+						s.protectedLocalDirectories = make(map[string]bool)
+					}
+					s.protectedLocalDirectories[normalizedScanPath(candidate.LocalFilePath)] = true
+					s.scanMu.Unlock()
+				} else {
+					s.recordFileFailure(candidate, &name115Conflict{targetPath})
+				}
+			}
+			continue
+		}
 		owner := owners[targetPath]
 		if owner == nil {
 			continue
 		}
-		s.memSyncCache.SetLocalPathOwner(targetPath, owner)
+		s.memSyncCache.SetLocalPathOwner(owner.LocalFilePath, owner)
 		if len(candidates) <= 1 {
 			continue
 		}
@@ -134,6 +209,12 @@ func (s *SyncStrm) process115CollectedFiles() error {
 			strings.Join(names, "、"),
 			owner.FileName,
 		)
+	}
+	if mappedFiles > 0 {
+		if s.sync115 != nil {
+			s.sync115.hasMappedNames = true
+		}
+		s.Sync.Logger.Infof("115 名称兼容：%d 个文件使用转换后的本地路径，名称冲突目标 %d 个", mappedFiles, len(blockedNames))
 	}
 
 	sort.Slice(files, func(i, j int) bool {
@@ -161,6 +242,22 @@ func (s *SyncStrm) process115CollectedFiles() error {
 			unresolvedPaths++
 			continue
 		}
+		if len(blockedNames) > 0 {
+			localKey := strmTargetKey(file.LocalFilePath)
+			blocked := file.IsMeta && blockedMetadata[localKey]
+			for target := range blockedNames {
+				if pathWithin(target, localKey) {
+					blocked = true
+					break
+				}
+			}
+			if blocked {
+				if !blockedNames[localKey] {
+					s.recordFileFailure(file, &name115Conflict{file.LocalFilePath})
+				}
+				continue
+			}
+		}
 		if file.IsVideo {
 			if (s.sync115 != nil && s.sync115.incompletePages) || s.rootEvidenceConflict {
 				continue
@@ -173,7 +270,7 @@ func (s *SyncStrm) process115CollectedFiles() error {
 					continue
 				}
 			}
-			targetPath := filepath.ToSlash(filepath.Clean(file.LocalFilePath))
+			targetPath := strmTargetKey(file.LocalFilePath)
 			if owners[targetPath] != file {
 				s.recordFileSkipped(file)
 				continue
@@ -228,11 +325,13 @@ func resolveLatest115StrmOwnerWithDirectory(ctx context.Context, syncer *SyncStr
 		return true, nil
 	}
 	targetPath = filepath.ToSlash(filepath.Clean(targetPath))
+	targetKey := strmTargetKey(targetPath)
 
 	query := db.Db.Model(&models.SyncFile{}).
 		Where("sync_path_id = ? AND is_video = ?", syncer.SyncPathId, true)
 	if filepath.Separator == '\\' {
-		query = query.Where("local_file_path IN ?", []string{targetPath, filepath.FromSlash(targetPath)})
+		foldedPath := models.SyncFileLocalPathFoldSQL(db.Db)
+		query = query.Where(foldedPath+" = ?", targetKey)
 	} else {
 		query = query.Where("local_file_path = ?", targetPath)
 	}
@@ -241,11 +340,11 @@ func resolveLatest115StrmOwnerWithDirectory(ctx context.Context, syncer *SyncStr
 	} else if file.PickCode != "" {
 		query = query.Where("pick_code <> ?", file.PickCode)
 	}
-	var conflictCount int64
-	if err := query.Count(&conflictCount).Error; err != nil {
+	var previous []models.SyncFile
+	if err := query.Select("file_id", "parent_id", "file_name").Find(&previous).Error; err != nil {
 		return false, fmt.Errorf("查询同路径 STRM 候选失败：%w", err)
 	}
-	if conflictCount == 0 {
+	if len(previous) == 0 {
 		return true, nil
 	}
 	if syncer.SyncDriver == nil {
@@ -278,7 +377,7 @@ func resolveLatest115StrmOwnerWithDirectory(ctx context.Context, syncer *SyncStr
 			continue
 		}
 		candidateTargetPath := candidate.GetLocalFilePath(syncer.TargetPath, syncer.SourcePath)
-		if filepath.ToSlash(filepath.Clean(candidateTargetPath)) != targetPath {
+		if strmTargetKey(candidateTargetPath) != targetKey {
 			continue
 		}
 		candidateID := candidate.GetFileId()
@@ -288,8 +387,35 @@ func resolveLatest115StrmOwnerWithDirectory(ctx context.Context, syncer *SyncStr
 		seen[candidateID] = struct{}{}
 		candidates = append(candidates, candidate)
 	}
+	// 仅实际目标冲突且来自另一父目录时核对旧 ID，过期账本不能阻止当前文件。
+	for _, old := range previous {
+		if old.ParentId == "" || old.ParentId == file.ParentId {
+			continue
+		}
+		candidate, err := syncer.SyncDriver.DetailByFileId(ctx, old.FileId)
+		if v115open.IsAlreadyDeleted(err) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("核对跨目录名称冲突失败：%w", err)
+		}
+		if candidate != nil {
+			if candidate.SourceType == "" {
+				candidate.SourceType = models.SourceType115
+			}
+			candidate.IsVideo = syncer.IsValidVideoExt(candidate.FileName)
+			if candidate.IsVideo && strmTargetKey(candidate.GetLocalFilePath(syncer.TargetPath, syncer.SourcePath)) == targetKey {
+				candidates = append(candidates, candidate)
+			}
+		}
+	}
 
-	owner := selectLatest115StrmOwners(candidates)[targetPath]
+	owner := selectLatest115StrmOwners(candidates)[targetKey]
+	for _, candidate := range candidates {
+		if candidate.GetFileId() != file.GetFileId() && (candidate.mapped115 || file.mapped115) && !same115VideoName(file, candidate) {
+			return false, &name115Conflict{targetPath}
+		}
+	}
 	if owner == nil {
 		return true, nil
 	}

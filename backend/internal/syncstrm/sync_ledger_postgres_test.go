@@ -83,6 +83,8 @@ func TestSyncLedgerPostgresSerializesBeforeSourceRows(t *testing.T) {
 				SourceType: account.SourceType, AccountId: account.ID, SyncPathId: root.ID,
 				FileId: "video", ParentId: directory.FileId, FileType: v115open.TypeFile, Path: "/movies/Movie", FileName: "movie.mkv",
 				LocalFilePath: filepath.Join(directory.LocalFilePath, "movie.strm"), PickCode: "movie-pick", Sha1: "old-sha", FileSize: 42, MTime: 123, IsVideo: true}
+			directory.LocalFilePath = models.SyncFileLocalPathForWrite(directory.LocalFilePath)
+			video.LocalFilePath = models.SyncFileLocalPathForWrite(video.LocalFilePath)
 			for _, row := range []any{&directory, &video} {
 				if err := conn.Create(row).Error; err != nil {
 					t.Fatal(err)
@@ -105,7 +107,7 @@ func TestSyncLedgerPostgresSerializesBeforeSourceRows(t *testing.T) {
 				MembersComplete: true,
 			}
 			collector := models.EmbyDirectoryEvidenceCollector{}
-			if err := collector.Enrich(t.Context(), models.MediaServerEmby, &snapshot, []models.EmbyMediaDirectory{{ItemID: "101", MediaType: "Movie", LocalPath: directory.LocalFilePath}}); err != nil {
+			if err := collector.Enrich(t.Context(), models.MediaServerEmby, &snapshot, []models.EmbyMediaDirectory{{ItemID: "101", MediaType: "Movie", LocalPath: filepath.Clean(directory.LocalFilePath)}}); err != nil {
 				t.Fatal(err)
 			}
 			if len(snapshot.DirectoryScopes) != 1 {

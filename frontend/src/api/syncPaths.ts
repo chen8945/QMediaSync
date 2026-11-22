@@ -3,6 +3,7 @@ import type { AxiosInstance } from 'axios'
 import { HttpResponseError, type ParsedHttpError } from '@/http/errors'
 import { isAPIResponse } from '@/http/envelope'
 import type { DirectoryUploadRule } from '@/types/directoryUpload'
+import type { RemotePathPart } from '@/types/files'
 import { getSettingsSaveResult, unwrapResponse } from './response'
 import type { APIFieldError, APIResponse, SettingsSaveResult } from './types'
 
@@ -23,6 +24,7 @@ export interface SyncPathSettingPayload {
 }
 
 export interface SyncPathPayload {
+  root_path_parts?: RemotePathPart[]
   source_type: string
   account_id: number
   base_cid: string
@@ -71,6 +73,7 @@ export interface DirectoryUploadScanResult {
 }
 
 export interface SyncPath extends Omit<SyncPathPayload, 'setting'>, SyncPathSettingPayload {
+  root_local_path?: string
   id: number
   created_at: number
   updated_at: number

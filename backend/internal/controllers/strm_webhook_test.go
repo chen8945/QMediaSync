@@ -1198,15 +1198,18 @@ func TestStrmWebhookRejectsAutoMatchedBatchAcrossSyncPaths(t *testing.T) {
 
 func TestStrmWebhookDirectoryScan(t *testing.T) {
 	router, rawKey, syncPath := setupStrmWebhookControllerTest(t)
+	detailCalls := 0
 	setStrmWebhookFileIDDetailResolverForTesting(t, func(_ context.Context, _ *models.Account, fileID string) (*v115open.FileDetail, error) {
+		detailCalls++
 		if fileID != "dir-1" {
 			t.Fatalf("解析目录 ID = %s，期望 dir-1", fileID)
 		}
 		return &v115open.FileDetail{
 			FileId:       "dir-1",
-			FileName:     "show",
+			FileName:     "Extras/Movies",
 			FileCategory: v115open.TypeDir,
 			Path:         "/remote",
+			Paths:        []v115open.FileDetailPath{{FileId: "0"}, {FileId: "root", Name: "remote"}},
 		}, nil
 	})
 	w := performStrmWebhookRequest(t, router, rawKey, "", map[string]any{
@@ -1215,7 +1218,7 @@ func TestStrmWebhookDirectoryScan(t *testing.T) {
 		"download_meta":  true,
 		"refresh_emby":   true,
 		"directory_id":   "dir-1",
-		"directory_path": "/remote/show",
+		"directory_path": "/remote/Extras/Movies",
 	})
 	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"accepted_count":1`) {
 		t.Fatalf("目录扫描响应异常: code=%d body=%s", w.Code, w.Body.String())
@@ -1226,8 +1229,12 @@ func TestStrmWebhookDirectoryScan(t *testing.T) {
 	}
 	if task.TaskType != models.StrmGenerationTaskTypeDirectoryScan ||
 		task.DirectoryId != "dir-1" ||
-		task.DirectoryPath != "/remote/show" {
+		task.DirectoryPath != "/remote/Extras/Movies" {
 		t.Fatalf("目录扫描任务 = %+v，期望 directory_scan", task)
+	}
+	var parts []v115open.FileDetailPath
+	if err := json.Unmarshal([]byte(task.RemotePathsStr), &parts); err != nil || len(parts) != 3 || parts[2].Name != "Extras/Movies" || detailCalls != 1 {
+		t.Fatalf("已有目录详情未复用或组件丢失：parts=%+v calls=%d err=%v", parts, detailCalls, err)
 	}
 	if !task.DownloadMeta || !task.RefreshEmby {
 		t.Fatalf("目录扫描任务开关 = download_meta:%v refresh_emby:%v，期望 true/true", task.DownloadMeta, task.RefreshEmby)

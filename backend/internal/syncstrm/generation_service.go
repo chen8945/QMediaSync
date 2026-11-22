@@ -2,6 +2,7 @@ package syncstrm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -523,6 +524,11 @@ func (service *StrmGenerationService) buildFileCache(ctx context.Context, syncer
 	if file.SourceType == "" && account != nil {
 		file.SourceType = account.SourceType
 	}
+	if file.SourceType == models.SourceType115 && task.RemotePathsStr != "" {
+		if err := json.Unmarshal([]byte(task.RemotePathsStr), &file.Paths); err != nil {
+			return nil, fmt.Errorf("读取 STRM 任务原始目录组件失败：%w", err)
+		}
+	}
 	if fileNeedsRemoteDetail(file) {
 		locator, err := remoteDetailLocator(file)
 		if err != nil {
@@ -550,6 +556,9 @@ func (service *StrmGenerationService) buildFileCache(ctx context.Context, syncer
 	if file.SourceType == models.SourceTypeBaiduPan && file.Path != "" {
 		// 和百度普通扫描保持一致：SyncFile.file_id 存完整路径，PickCode 存 fs_id。
 		file.FileId = pathpkg.Join(file.Path, file.FileName)
+	}
+	if file.SourceType == models.SourceType115 && len(file.Paths) == 0 {
+		file.local115Parent = syncer.local115ParentForRemote(file.Path)
 	}
 	if file.GetFileId() == "" && file.PickCode == "" {
 		return nil, errors.New("STRM 生成任务缺少远端文件标识")
@@ -615,7 +624,15 @@ func (service *StrmGenerationService) expandDirectoryScan(ctx context.Context, t
 	if err != nil {
 		return 0, err
 	}
-	if syncer.IsExcludePath(directoryPath) {
+	excluded := syncer.IsExcludePath(directoryPath)
+	if syncPath.SourceType == models.SourceType115 && task.RemotePathsStr != "" {
+		var parts []v115open.FileDetailPath
+		if err := json.Unmarshal([]byte(task.RemotePathsStr), &parts); err != nil {
+			return 0, fmt.Errorf("读取 STRM 目录任务原始组件失败：%w", err)
+		}
+		excluded = syncer.excluded115Parts(directoryPath, parts)
+	}
+	if excluded {
 		task.SkipReason = "目录名称被排除"
 		return 0, nil
 	}
@@ -656,6 +673,10 @@ func resolveDirectoryScanRoot(ctx context.Context, syncer *SyncStrm, syncPath *m
 			directoryID = detail.FileId
 		}
 		directoryPath = normalizeStrmRemotePath(detail.GetFullRemotePath())
+		if detail.SourceType == models.SourceType115 && len(detail.Paths) > 0 {
+			encoded, _ := json.Marshal(detail115RootParts(detail))
+			task.RemotePathsStr = string(encoded)
+		}
 	}
 	if directoryPath == "" {
 		return "", "", errors.New("目录扫描任务缺少远端目录路径")
@@ -691,6 +712,9 @@ func (service *StrmGenerationService) expandDirectoryScanChildren(ctx context.Co
 		return 0, fmt.Errorf("获取远端目录文件列表失败：%w", err)
 	}
 	totalItems := 0
+	var nameConflicts error
+	var directories []*SyncFileCache
+	hasMappedDirectories := false
 	videoFiles := make([]*SyncFileCache, 0, len(fileItems))
 	for _, file := range fileItems {
 		if file == nil {
@@ -713,16 +737,11 @@ func (service *StrmGenerationService) expandDirectoryScanChildren(ctx context.Co
 			return totalItems, err
 		}
 		if file.FileType == v115open.TypeDir {
-			childPath := normalizeStrmRemotePath(file.GetFullRemotePath())
-			childID := file.GetFileId()
-			if childID == "" {
-				return totalItems, fmt.Errorf("远端子目录缺少目录 ID：%s", childPath)
+			if syncer.isExcludedFile(file) {
+				continue
 			}
-			childTotal, err := service.expandDirectoryScanChildren(ctx, task, syncer, syncPath, childPath, childID)
-			totalItems += childTotal
-			if err != nil {
-				return totalItems, err
-			}
+			directories = append(directories, file)
+			hasMappedDirectories = hasMappedDirectories || file.SourceType == models.SourceType115 && file.mapped115
 			continue
 		}
 		if !syncer.IsValidVideoExt(file.FileName) {
@@ -732,6 +751,45 @@ func (service *StrmGenerationService) expandDirectoryScanChildren(ctx context.Co
 		videoFiles = append(videoFiles, file)
 	}
 
+	var directoryOwners map[string]*SyncFileCache
+	if hasMappedDirectories {
+		directoryOwners = make(map[string]*SyncFileCache, len(directories))
+		for _, dir := range directories {
+			key := strmTargetKey(dir.LocalFilePath)
+			if owner, exists := directoryOwners[key]; exists && (owner == nil || owner.GetFileId() != dir.GetFileId()) {
+				directoryOwners[key] = nil
+			} else {
+				directoryOwners[key] = dir
+			}
+		}
+		for target, owner := range directoryOwners {
+			if owner == nil {
+				conflict := &name115Conflict{target}
+				helpers.V115Log.Warnf("%s", conflict)
+				nameConflicts = errors.Join(nameConflicts, conflict)
+			}
+		}
+	}
+	for _, dir := range directories {
+		if hasMappedDirectories && directoryOwners[strmTargetKey(dir.LocalFilePath)] == nil {
+			continue
+		}
+		childPath := normalizeStrmRemotePath(dir.GetFullRemotePath())
+		childID := dir.GetFileId()
+		if childID == "" {
+			return totalItems, fmt.Errorf("远端子目录缺少目录 ID：%s", childPath)
+		}
+		childTotal, err := service.expandDirectoryScanChildren(ctx, task, syncer, syncPath, childPath, childID)
+		totalItems += childTotal
+		if err != nil {
+			if _, ok := errors.AsType[*name115Conflict](err); ok {
+				nameConflicts = errors.Join(nameConflicts, err)
+				continue
+			}
+			return totalItems, err
+		}
+	}
+
 	eligible := make([]*SyncFileCache, 0, len(videoFiles))
 	for _, file := range videoFiles {
 		if syncer.generationSkipReason(file) == "" {
@@ -739,9 +797,16 @@ func (service *StrmGenerationService) expandDirectoryScanChildren(ctx context.Co
 		}
 	}
 	owners := selectLatest115StrmOwners(eligible)
+	for target, owner := range owners {
+		if owner == nil {
+			conflict := &name115Conflict{target}
+			helpers.V115Log.Warnf("%s", conflict)
+			nameConflicts = errors.Join(nameConflicts, conflict)
+		}
+	}
 	for _, file := range videoFiles {
 		if file.SourceType == models.SourceType115 {
-			targetPath := filepath.ToSlash(filepath.Clean(file.LocalFilePath))
+			targetPath := strmTargetKey(file.LocalFilePath)
 			if syncer.generationSkipReason(file) == "" && owners[targetPath] != file {
 				continue
 			}
@@ -755,7 +820,7 @@ func (service *StrmGenerationService) expandDirectoryScanChildren(ctx context.Co
 		}
 		totalItems++
 	}
-	return totalItems, nil
+	return totalItems, nameConflicts
 }
 
 func buildDirectoryScanChildTask(parent *models.StrmGenerationTask, syncPath *models.SyncPath, file *SyncFileCache) *models.StrmGenerationTask {
@@ -767,23 +832,29 @@ func buildDirectoryScanChildTask(parent *models.StrmGenerationTask, syncPath *mo
 	if accountID == 0 {
 		accountID = syncPath.AccountId
 	}
+	remotePaths := ""
+	if file.SourceType == models.SourceType115 && len(file.Paths) > 0 && file.local115Parent != strings.TrimPrefix(file.Path, "/") {
+		encoded, _ := json.Marshal(file.Paths)
+		remotePaths = string(encoded)
+	}
 	return &models.StrmGenerationTask{
-		Source:       source,
-		TaskType:     models.StrmGenerationTaskTypeFile,
-		ParentTaskId: parent.ID,
-		SyncPathId:   parent.SyncPathId,
-		AccountId:    accountID,
-		DownloadMeta: parent.DownloadMeta,
-		RefreshEmby:  parent.RefreshEmby,
-		FileId:       file.GetFileId(),
-		ParentId:     file.ParentId,
-		PickCode:     file.PickCode,
-		Path:         file.GetPath(),
-		FileName:     file.FileName,
-		FileSize:     file.FileSize,
-		Sha1:         file.Sha1,
-		Mtime:        file.MTime,
-		RequestHash:  directoryScanChildRequestHash(parent, syncPath, file),
+		Source:         source,
+		TaskType:       models.StrmGenerationTaskTypeFile,
+		ParentTaskId:   parent.ID,
+		SyncPathId:     parent.SyncPathId,
+		AccountId:      accountID,
+		DownloadMeta:   parent.DownloadMeta,
+		RefreshEmby:    parent.RefreshEmby,
+		FileId:         file.GetFileId(),
+		ParentId:       file.ParentId,
+		PickCode:       file.PickCode,
+		Path:           file.GetPath(),
+		RemotePathsStr: remotePaths,
+		FileName:       file.FileName,
+		FileSize:       file.FileSize,
+		Sha1:           file.Sha1,
+		Mtime:          file.MTime,
+		RequestHash:    directoryScanChildRequestHash(parent, syncPath, file),
 	}
 }
 
@@ -921,6 +992,7 @@ func mergeFileCache(target *SyncFileCache, detail *SyncFileCache) {
 	}
 	if len(detail.Paths) > 0 {
 		target.Paths = detail.Paths
+		target.local115Parent = detail.local115Parent
 	}
 }
 
@@ -932,7 +1004,15 @@ func validateGeneratedFileScope(syncer *SyncStrm, syncPath *models.SyncPath, fil
 	if basePath == "" {
 		basePath = "/"
 	}
-	if !strmRemotePathWithin(file.GetFullRemotePath(), basePath) {
+	remote := file.GetFullRemotePath()
+	if file.SourceType == models.SourceType115 && valid115FileName(file.FileName) {
+		// 115 文件名是原始组件，名称中的分隔符不改变所属父目录。
+		remote = file.Path
+		if remote == "" {
+			remote = "/"
+		}
+	}
+	if !strmRemotePathWithin(remote, basePath) {
 		return fmt.Errorf("远端文件 %s 不在同步远端目录 %s 下", file.GetFullRemotePath(), basePath)
 	}
 	if syncPath.ScopeLocalRoot != "" {

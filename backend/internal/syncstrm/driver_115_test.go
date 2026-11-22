@@ -339,6 +339,136 @@ func TestOpen115DriverUploadsToCachedDirectory(t *testing.T) {
 	requireScopeFile(t, local, true)
 }
 
+func TestOpen115DriverMappedUploadUsesParentIdentity(t *testing.T) {
+	for _, mode := range []string{"created", "listed", "cached", "ambiguous_host", "ordinary", "incomplete_list"} {
+		t.Run(mode, func(t *testing.T) {
+			account, sp := setupStrmExclusionTestDB(t)
+			s := newSyncStrm(account, sp.ID, "Media", "10", t.TempDir(), SyncStrmConfig{
+				MetaExt: []string{".nfo"}, EnableDownloadMeta: 1,
+				NetNotFoundFileAction: models.SyncTreeItemMetaActionUpload,
+			}, false, 0, false, false)
+			t.Cleanup(func() { s.Cancel(); s.Sync.Logger.Close() })
+			s.sync115 = &Sync115{}
+			hostID, hostPath := "20", "Media/A"
+			parts := []v115open.FileParentPath{{FileId: "10", Name: "Media"}, {FileId: "20", Name: "A"}}
+			facts := map[string]verified115Path{
+				"10": {path: "Media", name: "Media", parentID: "0", localPath: "Media", within: true, root: true},
+				"20": {path: "Media/A", name: "A", parentPath: "Media", parentID: "10", localPath: "Media/A", within: true},
+			}
+			if mode == "ambiguous_host" {
+				hostID, hostPath = "21", "Media/A/B"
+				parts = append(parts, v115open.FileParentPath{FileId: "21", Name: "B"})
+				facts["21"] = verified115Path{path: hostPath, name: "B", parentPath: "Media/A", parentID: "20", localPath: hostPath, within: true}
+				facts["31"] = verified115Path{path: hostPath, name: "A/B", parentPath: "Media", parentID: "10", localPath: "Media/A／B", within: true}
+			}
+			aliasName := strings.TrimPrefix(hostPath, "Media/") + "/extras"
+			if mode == "ordinary" {
+				aliasName = "Unrelated/Folder"
+			}
+			facts["30"] = verified115Path{path: "Media/" + aliasName, name: aliasName, parentPath: "Media", parentID: "10",
+				localPath: "Media/" + helpers.Local115Name(aliasName), within: true}
+			remoteDir := hostPath + "/extras"
+			if mode == "cached" {
+				facts["40"] = verified115Path{path: remoteDir, name: "extras", parentPath: hostPath, parentID: hostID, localPath: remoteDir, within: true}
+			}
+			if err := s.publish115Paths(s.Context, facts); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.apply115Paths(); err != nil {
+				t.Fatal(err)
+			}
+			localDir := filepath.Join(s.TargetPath, remoteDir)
+			for _, name := range []string{"a.nfo", "b.nfo"} {
+				writeScopeFile(t, filepath.Join(localDir, name))
+			}
+			lookups, lists, creates := 0, 0, 0
+			client := v115open.NewClient(account.ID, "fixture", "fixture-token", "")
+			client.SetTransport(open115DirectoryTransport(func(request *http.Request) (any, error) {
+				if err := request.ParseForm(); err != nil {
+					return nil, err
+				}
+				switch request.URL.Path {
+				case "/open/folder/get_info":
+					lookups++
+					if mode != "ordinary" || request.Form.Get("path") != normalizeStrmRemotePath(remoteDir) {
+						t.Fatalf("不应按拼平路径查询：%s", request.Form.Encode())
+					}
+					return map[string]any{"state": true, "data": v115open.FileDetail{
+						FileId: "40", FileName: "extras", FileCategory: v115open.TypeDir,
+						Paths: []v115open.FileDetailPath{{FileId: "10", Name: "Media"}, {FileId: "20", Name: "A"}},
+					}}, nil
+				case "/open/ufile/files":
+					lists++
+					if request.Form.Get("cid") != hostID {
+						t.Fatalf("列举了错误父目录：%s", request.Form.Encode())
+					}
+					var children []v115open.File
+					if mode == "listed" {
+						children = []v115open.File{{FileId: "40", Pid: hostID, FileName: "extras", FileCategory: v115open.TypeDir, Aid: "1"}}
+					}
+					count := len(children)
+					if mode == "incomplete_list" {
+						count = 1
+					}
+					return v115open.FileListResp{Count: count, Path: parts, PathStr: hostPath,
+						RespBaseBool: v115open.RespBaseBool[[]v115open.File]{State: true, Data: children}}, nil
+				case "/open/folder/add":
+					creates++
+					if request.Form.Get("pid") != hostID || request.Form.Get("file_name") != "extras" {
+						t.Fatalf("在错误父目录补建：%s", request.Form.Encode())
+					}
+					return map[string]any{"state": true, "data": v115open.MkDirData{FileId: "40", FileName: "extras"}}, nil
+				default:
+					t.Fatalf("意外网盘请求：%s %s", request.Method, request.URL.Path)
+					return nil, errors.New("unexpected directory request")
+				}
+			}))
+			driver := NewOpen115Driver(client)
+			driver.SetSyncStrm(s)
+			s.SyncDriver = driver
+			if err := s.compareLocalFilesWithTempTable(); err != nil {
+				t.Fatal(err)
+			}
+			var uploads []models.DbUploadTask
+			if err := db.Db.Where("sync_path_id = ?", s.SyncPathId).Find(&uploads).Error; err != nil {
+				t.Fatal(err)
+			}
+			if mode == "incomplete_list" {
+				if len(uploads) != 0 || s.NewUpload != 0 || lookups != 0 || lists != 1 || creates != 0 || len(s.scanResultSnapshot().Failures) == 0 {
+					t.Fatalf("缺页不能用于补建：tasks=%d uploads=%d path/list/create=%d/%d/%d failures=%+v", len(uploads), s.NewUpload, lookups, lists, creates, s.scanResultSnapshot().Failures)
+				}
+				for _, name := range []string{"a.nfo", "b.nfo"} {
+					requireScopeFile(t, filepath.Join(localDir, name), true)
+				}
+				return
+			}
+			if len(uploads) != 2 || s.NewUpload != 2 {
+				t.Fatalf("元数据未正常入队：tasks=%d uploads=%d failures=%+v", len(uploads), s.NewUpload, s.scanResultSnapshot().Failures)
+			}
+			for _, upload := range uploads {
+				if upload.RemotePathId != "40" || normalizeStrmRemotePath(filepath.Dir(upload.RemoteFullPath)) != normalizeStrmRemotePath(remoteDir) {
+					t.Fatalf("实际上传目标错误：%+v", upload)
+				}
+				requireScopeFile(t, upload.LocalFullPath, true)
+			}
+			wantLookups, wantLists, wantCreates := 0, 1, 1
+			if mode == "listed" {
+				wantCreates = 0
+			} else if mode == "cached" {
+				wantLists, wantCreates = 0, 0
+			} else if mode == "ordinary" {
+				wantLookups, wantLists, wantCreates = 1, 0, 0
+			}
+			if lookups != wantLookups || lists != wantLists || creates != wantCreates {
+				t.Fatalf("path/list/create=%d/%d/%d want=%d/%d/%d", lookups, lists, creates, wantLookups, wantLists, wantCreates)
+			}
+			if failures := s.scanResultSnapshot().Failures; len(failures) != 0 {
+				t.Fatalf("合法目录不应被保护性拒绝：%+v", failures)
+			}
+		})
+	}
+}
+
 func TestOpen115DriverCreateDirRequiresCurrentEvidence(t *testing.T) {
 	for _, mode := range []string{"target_unknown", "host_unknown", "host_absent", "host_confirmed"} {
 		t.Run(mode, func(t *testing.T) {

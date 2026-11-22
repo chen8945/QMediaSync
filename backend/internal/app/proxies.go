@@ -84,7 +84,7 @@ func (app *App) startFnosProxy(mainHandler *gin.Engine) {
 
 func fnosOutputRoots(ctx context.Context) ([]string, error) {
 	var paths []models.SyncPath
-	if err := db.Db.WithContext(ctx).Select("local_path", "remote_path", "source_type").Find(&paths).Error; err != nil {
+	if err := db.Db.WithContext(ctx).Select("local_path", "remote_path", "source_type", "base_cid", "root_paths_str").Find(&paths).Error; err != nil {
 		return nil, err
 	}
 	roots := make([]string, 0, len(paths))

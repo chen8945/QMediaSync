@@ -26,7 +26,7 @@
 
 ## 文件操作结果与校验
 
-网盘文件操作同样需要区分调用成功与操作完成。`POST /api/path/move` 和 `POST /api/path/copy` 的成功响应返回 `data.status`（`completed` 或 `submitted`）和 `data.task_ids`（字符串数组）：同步完成返回 HTTP `200`、`completed` 和空数组；OpenList 返回后台任务时返回 HTTP `202`、`submitted`，保留上游任务 ID。`submitted` 只表示已提交，最终成功或失败在 OpenList 任务列表查看，不能依据本次响应或紧随其后的文件列表刷新宣称完成。实际创建目录返回 HTTP `201`，保留目录结果。
+网盘文件操作同样需要区分调用成功与操作完成。`POST /api/path/move` 和 `POST /api/path/copy` 的成功响应返回 `data.status`（`completed` 或 `submitted`）和 `data.task_ids`（字符串数组）：同步完成返回 HTTP `200`、`completed` 和空数组；OpenList 返回后台任务时返回 HTTP `202`、`submitted`，保留上游任务 ID。`submitted` 只表示已提交，最终成功或失败在 OpenList 任务列表查看，不能依据本次响应或紧随其后的文件列表刷新宣称完成。实际创建目录返回 HTTP `201`，保留目录结果。含字面分隔符的 115 目录另透传已有响应父链；同步目录请求校验组件 ID 唯一、名称非空非点且不含 NUL、末 ID 和原始路径一致，不把名称中的分隔符当层级，也不为校验访问网盘。字段见 [同步目录聚合 API](../reference/sync-path-api.md)。
 
 文件管理的批量删除、移动、复制和单项重命名在返回上游错误前统一脱敏，同时清理账号已知的 Token、Refresh Token 和密码回显，覆盖连接失败或超时错误中的请求 URL；按实际请求原因选择 HTTP 状态，保留安全的操作失败说明。
 
@@ -169,6 +169,7 @@ AI 连接测试仍先校验当前草稿的地址、模型及超时，缺少连�
 
 - `UpdateEmbyConfigRequest.path_mappings` 省略或为 `null` 时保留原映射，显式 `[]` 清空。DTO 校验绝对根、路径分段及重复／重叠映射；控制器核验所选同步目录、来源及账号主体，失败不写配置。普通配置保存不覆盖同步状态，普通状态写入不清空映射。字段与两种映射用途见 [Emby 路径映射](../operations/configuration.md#emby-外部-strm-路径映射)。
 - `SyncPathRequest` 同时支持计划中的嵌套 `setting` 字段和旧前端使用的顶层 STRM 字段；存在非零嵌套配置时优先使用 `setting`。
+- 同步目录聚合保存先将原始 `remote_path` 交给应用层，在现有配置读取中保留旧客户端省略的特殊根组件后，再使用与 DTO 共用的路径规范化规则计算范围和保存值；提前清理路径会丢失字面分隔符。组件校验和普通来源的规范化规则不变。
 - 同步路径自定义 STRM 配置使用 `-1` 表示继承全局值；全局 STRM 配置不接受 `-1`。
 - 全局 `/api/setting/strm-config` 的 `multi_playback_enabled` 只接受整数 `0/1`，省略时按现有整表单保存语义取 `0`。它直接保存到 `Settings`，不属于同步目录可继承字段；与其他 STRM 字段同次落库，失败不替换运行时配置。本地代理开启时前端仅禁用编辑，仍提交保留值；实际播放请求的智能跳过见 [115 多端播放](../operations/configuration.md#115-多端播放)。
 - 全局 STRM 和目录自定义配置的 `video_ext_arr`、`meta_ext_arr` 均允许空数组；非空项仍须以 `.` 开头且不含空白。全局接口中字段省略或为 `null` 同样按空列表处理，统一存储为 `[]`。全局空列表回退配置默认扩展名，目录空列表继承全局，详见 [STRM 列表与继承](../operations/configuration.md#strm-列表与继承)。

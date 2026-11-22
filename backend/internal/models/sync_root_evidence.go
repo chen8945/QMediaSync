@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strings"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 )
 
 // SyncRootEvidence 保存正常 STRM 扫描已观察到的同步根及根外祖先，不把祖先纳入管理范围。
@@ -65,7 +67,7 @@ func (e SyncRootEvidence) Validate() error {
 	seen := make(map[string]bool, len(e.Ancestors))
 	for i, node := range e.Ancestors {
 		normalized, valid := embyRemoteDirectory(node.Path)
-		if node.FileID == "" || seen[node.FileID] || !valid || normalized != node.Path {
+		if node.FileID == "" || seen[node.FileID] || node.Name == "" && (!valid || normalized != node.Path) {
 			return fmt.Errorf("同步根目录资料包含无效身份或路径")
 		}
 		seen[node.FileID] = true
@@ -73,7 +75,7 @@ func (e SyncRootEvidence) Validate() error {
 			if node.FileID != "0" || node.ParentID != "" || node.Path != "/" {
 				return fmt.Errorf("同步根目录资料缺少网盘根")
 			}
-		} else if parent := e.Ancestors[i-1]; node.ParentID != parent.FileID || path.Dir(node.Path) != parent.Path || node.Path == parent.Path {
+		} else if parent := e.Ancestors[i-1]; !rootAncestorFollows(parent, node) {
 			return fmt.Errorf("同步根目录资料父链不连续")
 		}
 	}
@@ -82,6 +84,16 @@ func (e SyncRootEvidence) Validate() error {
 		return fmt.Errorf("同步根目录资料与入口身份不一致")
 	}
 	return nil
+}
+
+func rootAncestorFollows(parent, node EmbyDirectoryAncestor) bool {
+	if node.ParentID != parent.FileID {
+		return false
+	}
+	if node.Name != "" {
+		return node.Name != "." && node.Name != ".." && !strings.ContainsRune(node.Name, 0) && helpers.Join115RemotePath(parent.Path, node.Name) == node.Path
+	}
+	return path.Dir(node.Path) == parent.Path && node.Path != parent.Path
 }
 
 // LoadSyncRootEvidenceBatch 批量读取持久同步根资料；缺行与读取失败分别返回。
@@ -154,8 +166,12 @@ func SaveSyncRootEvidenceTx(tx *gorm.DB, evidence SyncRootEvidence, expectedRoot
 	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&account, evidence.AccountID).Error; err != nil {
 		return fmt.Errorf("核对同步根账号失败：%w", err)
 	}
+	rootMatches := embyRemoteDirectoriesMatch(evidence.SourceType, root.RemotePath, evidence.RootPath)
+	if len(root.RootPathParts) > 0 {
+		rootMatches = Same115RootNames(root.RootPathParts, rootEvidenceParts(evidence.Ancestors))
+	}
 	if root.SourceType != evidence.SourceType || root.AccountId != evidence.AccountID || account.SourceType != evidence.SourceType ||
-		EmbyAccountIdentity(account) != evidence.AccountIdentity || !embyRemoteDirectoriesMatch(evidence.SourceType, root.RemotePath, evidence.RootPath) ||
+		EmbyAccountIdentity(account) != evidence.AccountIdentity || !rootMatches ||
 		(root.BaseCid != expectedRootID && root.BaseCid != evidence.RootFileID) {
 		return fmt.Errorf("同步根配置或账号已变化，本次目录资料未保存")
 	}
@@ -166,7 +182,15 @@ func SaveSyncRootEvidenceTx(tx *gorm.DB, evidence SyncRootEvidence, expectedRoot
 	evidence.AncestorsJSON = string(raw)
 	evidence.InvalidatedAt = 0
 	if root.BaseCid != evidence.RootFileID {
-		if err := tx.Model(&SyncPath{}).Where("id = ?", root.ID).Update("base_cid", evidence.RootFileID).Error; err != nil {
+		updates := map[string]any{"base_cid": evidence.RootFileID}
+		if len(root.RootPathParts) > 0 {
+			root.BaseCid = evidence.RootFileID
+			if err := root.Set115RootPaths(rootEvidenceParts(evidence.Ancestors)); err != nil {
+				return err
+			}
+			updates["root_paths_str"] = root.RootPathsStr
+		}
+		if err := tx.Model(&SyncPath{}).Where("id = ?", root.ID).Updates(updates).Error; err != nil {
 			return fmt.Errorf("保存同步根当前身份失败：%w", err)
 		}
 	}

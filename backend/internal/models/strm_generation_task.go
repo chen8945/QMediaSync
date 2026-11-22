@@ -63,14 +63,15 @@ type StrmGenerationTask struct {
 	DownloadMeta bool `json:"download_meta" gorm:"default:false"`
 	RefreshEmby  bool `json:"refresh_emby" gorm:"default:false"`
 
-	FileId   string `json:"file_id" gorm:"size:128;index"`
-	ParentId string `json:"parent_id" gorm:"size:128"`
-	PickCode string `json:"pick_code" gorm:"size:128;index"`
-	Path     string `json:"path" gorm:"type:text;size:1024"`
-	FileName string `json:"file_name" gorm:"size:512"`
-	FileSize int64  `json:"file_size"`
-	Sha1     string `json:"sha1" gorm:"size:64"`
-	Mtime    int64  `json:"mtime"`
+	FileId         string `json:"file_id" gorm:"size:128;index"`
+	ParentId       string `json:"parent_id" gorm:"size:128"`
+	PickCode       string `json:"pick_code" gorm:"size:128;index"`
+	Path           string `json:"path" gorm:"type:text;size:1024"`
+	RemotePathsStr string `json:"-" gorm:"type:text;default:''"` // 115 特殊目录的原始父链，避免路径组件边界丢失。
+	FileName       string `json:"file_name" gorm:"size:512"`
+	FileSize       int64  `json:"file_size"`
+	Sha1           string `json:"sha1" gorm:"size:64"`
+	Mtime          int64  `json:"mtime"`
 
 	DirectoryId   string `json:"directory_id" gorm:"size:128;index"`
 	DirectoryPath string `json:"directory_path" gorm:"type:text;size:1024"`

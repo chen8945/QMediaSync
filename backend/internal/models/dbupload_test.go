@@ -155,6 +155,41 @@ func TestAddUploadTaskFromSyncFileKeepsOnlyStableParentID(t *testing.T) {
 	}
 }
 
+func Test115UploadPreservesNameBoundariesForGeneration(t *testing.T) {
+	for _, specialDirectory := range []bool{false, true} {
+		setupQueueStatusTestDB(t)
+		parent, localParent := "/Media", "/target/Media"
+		if specialDirectory {
+			parent, localParent = "/Media/FE-094/FC2", "/target/Media/FE-094／FC2"
+		}
+		name := "A/../B.nfo"
+		file := &SyncFile{SyncPathId: 1, SourceType: SourceType115, ParentId: "parent-id", Path: parent, FileName: name,
+			LocalFilePath: localParent + "/" + helpers.Local115Name(name), FileSize: 16}
+		if err := AddUploadTaskFromSyncFile(file); err != nil {
+			t.Fatal(err)
+		}
+		var task DbUploadTask
+		if err := db.Db.Last(&task).Error; err != nil {
+			t.Fatal(err)
+		}
+		if task.FileName != name || task.RemotePathId != "parent-id" || task.RemoteFullPath != parent+"/"+name {
+			t.Fatalf("上传原名或组件边界丢失：%+v", task)
+		}
+		task.RemoteFileId, task.RemotePickCode = "uploaded-id", "uploaded-pick"
+		generation, err := task.prepareStrmGenerationAfterUpload(t.Context())
+		if err != nil || generation == nil {
+			t.Fatalf("收尾任务失败：%+v %v", generation, err)
+		}
+		wantParent := parent
+		if specialDirectory {
+			wantParent = ""
+		}
+		if generation.FileName != name || generation.ParentId != "parent-id" || generation.Path != wantParent {
+			t.Fatalf("收尾定位错误或非必要补查：%+v", generation)
+		}
+	}
+}
+
 func TestAddUploadTaskFromSyncFileKeepsOnlyStableReplacedFileID(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -300,6 +335,63 @@ func TestCreateUploadTaskWithDBRejectsActiveDuplicateAtInsert(t *testing.T) {
 		Status:         UploadStatusCompleted,
 	}); err != nil {
 		t.Fatalf("已完成任务应不受活跃唯一约束影响: %v", err)
+	}
+}
+
+func Test115UploadTargetIdentity(t *testing.T) {
+	setupQueueStatusTestDB(t)
+	test115UploadTargetIdentity(t)
+}
+
+func test115UploadTargetIdentity(t *testing.T) {
+	t.Helper()
+	if err := ensureActiveUploadTaskUniqueIndex(db.Db); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []*SyncFile{
+		{ID: 1, SourceType: SourceType115, AccountId: 1, ParentId: "1", Path: "/Media", FileName: "A/B.nfo"},
+		{ID: 2, SourceType: SourceType115, AccountId: 1, ParentId: "2", Path: "/Media/A", FileName: "B.nfo"},
+	} {
+		if err := AddUploadTaskFromSyncFile(file); err != nil {
+			t.Fatalf("不同真实目标不应因拼平路径相同而拒绝：%v", err)
+		}
+	}
+	var tasks []DbUploadTask
+	if err := db.Db.Order("id").Find(&tasks).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 2 || tasks[0].RemoteFullPath != tasks[1].RemoteFullPath {
+		t.Fatalf("测试未覆盖拼平路径相同的两个上传目标：%+v", tasks)
+	}
+	duplicate := &SyncFile{ID: 3, SourceType: SourceType115, AccountId: 1, ParentId: "1", Path: "/RenamedMedia", FileName: "A/B.nfo"}
+	if err := AddUploadTaskFromSyncFile(duplicate); err == nil {
+		t.Fatalf("同一父 ID 和原名不应因展示路径变化重复入队：%v", err)
+	}
+	if err := createUploadTaskWithDB(db.Db, &DbUploadTask{
+		Source: UploadSourceStrm, SourceType: SourceType115, AccountId: 1,
+		RemotePathId: "1", FileName: "A/B.nfo", RemoteFullPath: "/RenamedMedia/A/B.nfo", Status: UploadStatusPending,
+	}); !errors.Is(err, errActiveUploadTaskExists) {
+		t.Fatalf("唯一索引没有保护真实目标：%v", err)
+	}
+	failed := &DbUploadTask{Source: UploadSourceStrm, SourceType: SourceType115, AccountId: 1, RemotePathId: "1", FileName: "A/B.nfo",
+		RemoteFullPath: "/RenamedMedia/A/B.nfo", Status: UploadStatusFailed, Error: "保留失败原因"}
+	independent := &DbUploadTask{Source: UploadSourceStrm, SourceType: SourceType115, AccountId: 1, RemotePathId: "3", FileName: "B.nfo",
+		RemoteFullPath: tasks[0].RemoteFullPath, Status: UploadStatusFailed, Error: "应重试"}
+	if err := db.Db.Create([]*DbUploadTask{failed, independent}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := RetryFailedUploadTasks(3); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.First(failed, failed.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.First(independent, independent.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if failed.Status != UploadStatusFailed || failed.RetryCount != 0 || failed.Error != "保留失败原因" ||
+		independent.Status != UploadStatusPending || independent.RetryCount != 1 || independent.Error != "" {
+		t.Fatalf("重试没有按真实目标区分：failed=%+v independent=%+v", failed, independent)
 	}
 }
 

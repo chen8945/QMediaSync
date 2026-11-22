@@ -262,6 +262,9 @@ const createNode = (directory: DirInfo): TreeNodeData => ({
 })
 
 const toDirInfo = (node: TreeNodeData): DirInfo => ({
+  ...(node.root_path_parts
+    ? { root_path_parts: node.root_path_parts, local_relative_path: node.local_relative_path }
+    : {}),
   id: node.id,
   name: node.name,
   path: node.path,

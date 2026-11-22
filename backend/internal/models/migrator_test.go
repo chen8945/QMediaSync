@@ -1333,7 +1333,7 @@ func TestMigrateVersion60SeparatesTransferRemoteIdentityFields(t *testing.T) {
 	}
 	if err := db.Db.Exec(`
 		INSERT INTO db_upload_tasks (id, source, source_type, sync_file_id, remote_file_id, remote_path_id, file_name, completed_remote_file_id, completed_pick_code) VALUES
-			(1, 'strm_sync', '115', 1, '/remote/upload/movie.mkv', '115-parent', 'movie.mkv', 'completed-115-id', 'completed-115-pick'),
+			(1, 'strm_sync', '115', 1, '/remote/upload/movie.mkv', '115-upload-parent', 'movie.mkv', 'completed-115-id', 'completed-115-pick'),
 			(2, 'strm_sync', '115', 1, 'replaced-115-id', '115-parent', 'movie.mkv', 'new-115-id', 'new-115-pick'),
 			(3, 'directory_monitor', '115', 0, 'directory-old-id', '115-parent', 'directory.mkv', 'directory-new-id', 'directory-new-pick'),
 			(4, 'scrape_organize', 'baidupan', 2, '/remote/upload/baidu.mkv', '/remote/upload', 'baidu.mkv', '', 'legacy-baidu-pick-code'),

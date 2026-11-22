@@ -66,8 +66,8 @@ func createActiveDownloadTaskUniqueIndex(tx *gorm.DB) error {
 
 func createActiveUploadTaskUniqueIndex(tx *gorm.DB) error {
 	if err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_db_upload_tasks_active_target
-		ON db_upload_tasks (source, source_type, account_id, remote_full_path)
-		WHERE remote_full_path IS NOT NULL AND remote_full_path <> '' AND status IN (0, 1, 5, 6)`).Error; err != nil {
+		ON db_upload_tasks (source, source_type, account_id, (` + uploadTaskTargetSQL + `))
+		WHERE ` + activeUploadTaskPredicateSQL).Error; err != nil {
 		return fmt.Errorf("创建活跃上传任务唯一索引失败：%w", err)
 	}
 	return nil

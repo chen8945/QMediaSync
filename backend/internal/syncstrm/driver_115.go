@@ -81,6 +81,17 @@ mainloop:
 			if resp.PathStr != "" {
 				parentPath = resp.PathStr
 			}
+			parentParts := make([]v115open.FileDetailPath, 0, len(resp.Path))
+			for _, part := range resp.Path {
+				parentParts = append(parentParts, v115open.FileDetailPath{FileId: part.FileId.String(), Name: part.Name})
+			}
+			remoteParent, localParent := local115ParentPath(parentParts)
+			if len(parentParts) > 0 {
+				parentPath = remoteParent
+				if parentPath == "" {
+					parentPath = "/"
+				}
+			}
 		fileloop:
 			for _, file := range resp.Data {
 				if helpers.IsV115PlaybackPath(filepath.Join(parentPath, file.FileName)) {
@@ -93,17 +104,19 @@ mainloop:
 				atomic.AddInt64(&d.s.TotalFile, 1)
 				d.s.PublishProgress(false)
 				fileItem := SyncFileCache{
-					FileId:     file.FileId,
-					ParentId:   parentPathId,
-					Path:       parentPath,
-					FileName:   file.FileName,
-					PickCode:   file.PickCode,
-					FileType:   file.FileCategory,
-					FileSize:   file.FileSize,
-					MTime:      file.ModifiedAt(),
-					Sha1:       file.Sha1,
-					ThumbUrl:   file.Thumbnail,
-					SourceType: models.SourceType115,
+					FileId:         file.FileId,
+					ParentId:       parentPathId,
+					Path:           parentPath,
+					FileName:       file.FileName,
+					PickCode:       file.PickCode,
+					FileType:       file.FileCategory,
+					FileSize:       file.FileSize,
+					MTime:          file.ModifiedAt(),
+					Sha1:           file.Sha1,
+					ThumbUrl:       file.Thumbnail,
+					SourceType:     models.SourceType115,
+					Paths:          parentParts,
+					local115Parent: localParent,
 				}
 				if file.FileCategory == v115open.TypeDir {
 					fileItem.IsVideo = false
@@ -123,6 +136,9 @@ mainloop:
 }
 
 func (d *open115Driver) CreateDirRecursively(ctx context.Context, path string) (pathId, remotePath string, err error) {
+	if d.s.sync115 != nil && d.s.sync115.hasMappedPaths {
+		return d.createMappedDirectories(ctx, path)
+	}
 	relPath, err := filepath.Rel(d.s.TargetPath, path)
 	if err != nil {
 		return "", "", fmt.Errorf("计算相对路径失败：%s，错误：%v", path, err)
@@ -205,7 +221,65 @@ func (d *open115Driver) CreateDirRecursively(ctx context.Context, path string) (
 	return lastExistsPathId, relPath, nil
 }
 
+func (d *open115Driver) createMappedDirectories(ctx context.Context, local string) (string, string, error) {
+	root := normalizedScanPath(d.s.GetLocalBaseDir())
+	var suffix []string
+	for dir := normalizedScanPath(local); pathWithin(root, dir); dir = normalizedScanPath(filepath.Dir(dir)) {
+		cached, _ := d.s.memSyncCache.GetByLocalPath(dir)
+		id, remote := "", ""
+		if cached != nil && cached.FileType == v115open.TypeDir {
+			id, remote = cached.FileId, cached.GetFullRemotePath()
+		} else if dir == root {
+			id, remote = d.s.SourcePathId, d.s.SourcePath
+		}
+		if id != "" {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				dir = filepath.ToSlash(filepath.Join(dir, suffix[i]))
+				remote = helpers.Join115RemotePath(remote, suffix[i])
+				known, absent, byID, err := d.s.known115MappedUploadChild(dir, remote, id)
+				if !byID && err == nil {
+					known, absent, err = d.s.known115UploadDirectory(remote)
+				}
+				if err != nil {
+					return "", "", err
+				}
+				if known != "" {
+					id = known
+					continue
+				}
+				if !absent || !slices.Contains(uploadDirNames, strings.ToLower(suffix[i])) {
+					return "", "", fmt.Errorf("115 无法确认元数据所属目录是否存在：%q", remote)
+				}
+				created, err := d.client.MkDir(ctx, id, suffix[i])
+				if err != nil {
+					return "", "", err
+				}
+				if err := d.s.record115CreatedDirectory(ctx, remote, created, id); err != nil {
+					return "", "", err
+				}
+				if err := d.s.cache115UploadDirectory(created); err != nil {
+					return "", "", err
+				}
+				id = created
+			}
+			return id, remote, nil
+		}
+		if dir == root {
+			break
+		}
+		suffix = append(suffix, filepath.Base(dir))
+	}
+	return "", "", fmt.Errorf("115 无法定位本地元数据目录：%q", local)
+}
+
 func (d *open115Driver) GetPathIdByPath(ctx context.Context, path string) (string, error) {
+	if d.s != nil && d.s.prepared115Root != nil && sameSourceDirectory(path, d.s.SourcePath) {
+		root := d.s.prepared115Root
+		if err := d.s.observe115RootPaths(ctx, detail115RootParts(root), root.FileId, d.s.prepared115RootAt); err != nil {
+			return "", err
+		}
+		return root.FileId, nil
+	}
 	observedAt := time.Now().Unix()
 	fsDetail, err := d.client.GetFsDetailByPath(ctx, path)
 	if err != nil {
@@ -339,13 +413,13 @@ func (d *open115Driver) GetDirsByPath(ctx context.Context, parentPath, pathId st
 			if id == "0" && i == 0 {
 				continue
 			}
-			if id == "" || id == "0" || pathIDs[id] || part.Name == "" || part.Name == "." || part.Name == ".." || strings.ContainsAny(part.Name, "/\\\x00") {
+			if id == "" || id == "0" || pathIDs[id] || part.Name == "" || part.Name == "." || part.Name == ".." || !valid115FileName(part.Name) {
 				return nil, fmt.Errorf("115 子目录列表祖先路径不完整：path_id=%q，index=%d，ancestor_id=%q，ancestor_name=%q", pathId, i, id, part.Name)
 			}
 			pathIDs[id] = true
 			parts = append(parts, part.Name)
 		}
-		currentPath := normalizeStrmRemotePath(filepath.Join(parts...))
+		currentPath := normalizeStrmRemotePath(strings.Join(parts, "/"))
 		if currentPath != normalizeStrmRemotePath(resp.PathStr) || expectedPath != "" && currentPath != expectedPath {
 			return nil, fmt.Errorf("115 子目录列表父路径不匹配或在分页期间变化：path_id=%q，预期=%q，实际=%q，响应路径=%q", pathId, expectedPath, currentPath, resp.PathStr)
 		}
@@ -353,21 +427,27 @@ func (d *open115Driver) GetDirsByPath(ctx context.Context, parentPath, pathId st
 		if err := d.s.observe115RootList(ctx, resp, observedAt); err != nil {
 			return nil, err
 		}
+		parentParts := make([]v115open.FileDetailPath, 0, len(resp.Path))
+		for _, part := range resp.Path {
+			parentParts = append(parentParts, v115open.FileDetailPath{FileId: part.FileId.String(), Name: part.Name})
+		}
+		remoteParent, localParent := local115ParentPath(parentParts)
 		for _, file := range resp.Data {
 			if file.Aid != "1" || file.FileCategory != v115open.TypeDir && file.FileCategory != v115open.TypeFile || file.FileId == "0" || file.FileId == pathId || file.Pid != pathId ||
-				file.FileName == "" || file.FileName == "." || file.FileName == ".." || strings.ContainsAny(file.FileName, "/\\\x00") {
+				file.FileName == "" || file.FileName == "." || file.FileName == ".." || !valid115FileName(file.FileName) {
 				return nil, fmt.Errorf("115 子目录列表条目身份或父目录不匹配：请求父目录=%q，file_id=%q，parent_id=%q，类型=%q，名称=%q，状态=%q", pathId, file.FileId, file.Pid, file.FileCategory, file.FileName, file.Aid)
 			}
 			// stdir=1 仍可能返回文件，原始页必须全部校验后再筛出目录。
 			if file.FileCategory == v115open.TypeFile {
 				continue
 			}
-			path := filepath.Join(resp.PathStr, file.FileName)
-			path = filepath.ToSlash(path)
+			path := helpers.Join115RemotePath(remoteParent, file.FileName)
 			pathDirs = append(pathDirs, pathQueueItem{
-				Path:   path,
-				PathId: file.FileId,
-				Mtime:  file.ModifiedAt(),
+				Path:      path,
+				Name:      file.FileName,
+				LocalPath: filepath.ToSlash(filepath.Join(localParent, helpers.Local115Name(file.FileName))),
+				PathId:    file.FileId,
+				Mtime:     file.ModifiedAt(),
 			})
 		}
 		if offset+len(resp.Data) >= expectedTotal {
@@ -456,6 +536,14 @@ func (d *open115Driver) fileDetailCache(resp *v115open.FileDetail) *SyncFileCach
 		FileSize:   resp.FileSizeByte,
 		PickCode:   resp.PickCode,
 		Paths:      resp.Paths,
+	}
+	parent, local := local115ParentPath(resp.Paths)
+	fileItem.local115Parent = local
+	if len(resp.Paths) > 0 {
+		fileItem.Path = parent
+		if parent == "" {
+			fileItem.Path = "/"
+		}
 	}
 	if fileItem.FileType == v115open.TypeDir {
 		fileItem.IsVideo = false

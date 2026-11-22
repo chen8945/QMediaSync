@@ -54,7 +54,7 @@
 2. 创建默认 `settings` 记录。
 3. 创建默认刮削配置和默认分类。
 4. 创建默认 `emby_config` 和 `jellyfin_config` 记录，两端总开关默认关闭。
-5. 最后写入当前版本号 `MaxVersionCode`，当前值是 `72`，并提交事务。
+5. 最后写入当前版本号 `MaxVersionCode`，当前值是 `73`，并提交事务。
 
 建表、索引、默认数据或版本写入任一步失败，都会回滚本次初始化，并将错误传到启动入口；提交成功后才记录初始化完成。SQLite 和 PostgreSQL 使用相同边界，排除故障后可重新启动并重试。事务内的辅助函数必须使用传入的事务连接，不能再次通过全局连接查询或写入。
 
@@ -111,18 +111,19 @@
 | 69 | 70 | `settings` 新增全局 `strm_preload_enabled`，默认 `0`，旧 NULL 补 `0`；加列、回填和版本推进同事务，失败保留版本 69。重试保留已有非 NULL 值，不新增预加载表、目录覆盖或逐心跳记录。 |
 | 70 | 71 | `emby_media_sync_files.emby_item_id` 转为真实远端字符串 ID；补两端总开关、独立 `jellyfin_config`、业务共表 `media_server_type` 及复合索引，刷新／提取保存原服务器身份。旧行归属 Emby，已有 Emby 配置总开关和媒体通知开启，其他值保留；Jellyfin 默认关闭且不继承连接。按旧 `item_id_int` 转换关联，孤儿保留精确十进制值，身份冲突回滚。已有表只补本版必要字段并重建必要索引，缺表才建表；DDL、转换、索引和版本同事务，保留旧列 NULL／默认／约束、主键、序列及冻结 JSON，不调用媒体服务器。 |
 | 71 | 72 | `syncs` 新增可空的网盘阶段、本地阶段、生成和总耗时毫秒字段。缺表时创建同步记录表，已有表仅补这四列；结构变更与版本推进在同一事务提交，失败可重试，保留已有值；历史记录不补算毫秒精度。 |
+| 72 | 73 | `strm_generation_tasks.remote_paths_str` 与 `sync_paths.root_paths_str` 默认空字符串，分别保存特殊 115 任务的父链与特殊同步根的原始组件；活跃上传索引改用真实目标身份，Windows 补本地路径大小写等价查询索引。加列、索引重建和版本推进一并提交，历史任务不补查、不批量回填。 |
 
-当前数据库版本是 `72`。
+当前数据库版本是 `73`。
 
 ### 逻辑备份的数据契约
 
 新备份清单携带独立的格式版本和数据库 schema 版本，列定义从注册模型推导。恢复显式写入全部持久化列，保留 SQL `NULL`、空字符串、零值、布尔值和整数精度；模型的 API 隐藏标签、创建钩子、自动时间和默认值不参与还原。新格式要求完整的同版表／列集合，版本不匹配必须有明确适配，不能靠反序列化忽略未知字段。
 
-当前备份格式版本为 2：ZIP 根目录保存 `manifest.json`，表数据保存为 `tables/<模型名>.json`，清单中的 `tables[].file` 使用相同的相对路径。恢复严格核对预期文件路径与完整文件集合，不接受平铺表文件、重复条目或额外文件。无清单旧包走单独的兼容路径；备份格式版本与数据库 schema 72 独立。
+当前备份格式版本为 2：ZIP 根目录保存 `manifest.json`，表数据保存为 `tables/<模型名>.json`，清单中的 `tables[].file` 使用相同的相对路径。恢复严格核对预期文件路径与完整文件集合，不接受平铺表文件、重复条目或额外文件。无清单旧包走单独的兼容路径；备份格式版本与数据库 schema 73 独立。
 
-格式 2 额外接受 schema 67、68、69、70、71 的精确升级，仍先按来源版本的完整表／列集合校验。67→68 补空根资料表及默认 `[]` 的 Emby 路径映射；68→69 补空飞牛配置表，不沿用目标机原来的飞牛启用配置；69→70 为设置补 `strm_preload_enabled=0`；最后转换旧整数关联并统一写入当前版本。来源 schema 69 及以上正常恢复飞牛配置，70 及以上保留预加载开关原值。固定端口、来源缓存和证书文件不在数据库归档中。
+格式 2 额外接受 schema 67、68、69、70、71、72 的精确升级，仍先按来源版本的完整表／列集合校验。67→68 补空根资料表及默认 `[]` 的 Emby 路径映射；68→69 补空飞牛配置表，不沿用目标机原来的飞牛启用配置；69→70 为设置补 `strm_preload_enabled=0`；最后转换旧整数关联并统一写入当前版本。来源 schema 69 及以上正常恢复飞牛配置，70 及以上保留预加载开关原值。固定端口、来源缓存和证书文件不在数据库归档中。
 
-无清单旧包接受版本 66、67、68、69、70、71 到 72 的显式适配；其他旧表、字段和关联校验不放宽。66、67 不沿用目标库的新根资料或替旧通知建立目录权限；66–68 补空飞牛配置，69 及以上保留归档中的飞牛配置。69 及以前的旧包包含 `Settings` 时补预加载为 `0`，部分恢复未包含该表时保留原有目标设置；70 及以上保留归档中的预加载值。当前 schema 的无关部分恢复仍保留目标根资料，依赖检查见 [恢复与风险边界](../operations/database.md#恢复与风险边界)。更高或未知 schema 仍拒绝，不一般化接受缺失字段或不受支持的旧版本。
+无清单旧包接受版本 66、67、68、69、70、71、72 到 73 的显式适配；其他旧表、字段和关联校验不放宽。66、67 不沿用目标库的新根资料或替旧通知建立目录权限；66–68 补空飞牛配置，69 及以上保留归档中的飞牛配置。69 及以前的旧包包含 `Settings` 时补预加载为 `0`，部分恢复未包含该表时保留原有目标设置；70 及以上保留归档中的预加载值。当前 schema 的无关部分恢复仍保留目标根资料，依赖检查见 [恢复与风险边界](../operations/database.md#恢复与风险边界)。更高或未知 schema 仍拒绝，不一般化接受缺失字段或不受支持的旧版本。
 
 旧 schema（低于 71）的完整或部分归档只有实际包含 `emby_config` 时，才为本次恢复的 Emby 行补 `enabled=true`、`enable_media_notification=1`，保留其他字段，并同时恢复新增 `jellyfin_config` 的 ID=1 默认关闭记录：空连接、同步和通知关闭、idle 状态及空列表。旧部分归档未包含 Emby 配置表时，不附加 Jellyfin 配置恢复表；只恢复媒体表或无关表不改变目标 Jellyfin 设置。旧媒体业务行仅补 Emby 归属，刷新原 ServerID 留空，不改冻结 JSON 或摘要。schema 71 及以上的两端配置原值、显式 false／0／NULL 与原恢复范围均保留。
 
@@ -197,7 +198,7 @@ schema 72 的同步耗时毫秒值（包括零值及 NULL）原样备份恢复�
 | `user_sessions.session_id`、`token_id` | 分别唯一；`user_id`、`expires_at`、`last_seen_at`、`revoked_at` 索引 | 浏览器会话票据和 JWT `jti` 不可重复，并支持有效会话查询。 |
 | `upload_sessions.upload_task_id` | 唯一；`account_id`、`status` 索引 | 每个上传任务最多保留一个恢复会话。 |
 | `db_download_tasks(source, source_type, account_id, dedup_scope_hash, dedup_locator_hash)` | 部分唯一索引 `idx_db_download_tasks_active_target` | 两个摘要非空且状态为等待下载或下载中时，同一下载来源和定位范围只能有一个任务；终态记录不参与约束。 |
-| `db_upload_tasks(source, source_type, account_id, remote_full_path)` | 部分唯一索引 `idx_db_upload_tasks_active_target` | `remote_full_path` 非空且状态为等待上传、上传中、等待完成处理或正在完成处理时，同一上传来源和存储范围只能有一个任务；终态记录不参与约束。 |
+| `db_upload_tasks(source, source_type, account_id, 目标身份表达式)` | 部分唯一索引 `idx_db_upload_tasks_active_target` | `remote_full_path` 非空且状态为等待上传、上传中、等待完成处理或正在完成处理时，同一上传来源和真实目标只能有一个任务；115 使用已有父目录 ID 与原名，缺少可靠 ID 或其他来源使用完整路径；终态记录不参与约束。 |
 | `sync_path_idempotency_records.key_hash` | 唯一；`sync_path_id`、`status` 索引 | 同步目录创建请求的幂等键不能重复。 |
 | `emby_library_sync_paths(media_server_type, library_id, sync_path_id)` | 联合唯一 | 本端媒体库与同步目录的关联不能重复。 |
 | `emby_webhook_targets(record_id, target_key)` | 联合唯一 | 同一记录中每个冻结物理代际只保存一份目标结果。 |
@@ -215,7 +216,7 @@ schema 72 的同步耗时毫秒值（包括零值及 NULL）原样备份恢复�
 
 - `id`：固定为 `1`。
 - `created_at` / `updated_at`：创建和更新时间。
-- `version_code`：当前数据库版本号，当前值为 `72`。
+- `version_code`：当前数据库版本号，当前值为 `73`。
 
 ### `users`
 
@@ -406,6 +407,7 @@ STRM 相关字段：
 - `local_path`：本地同步路径。
 - `remote_path`：远程同步路径。
 - `base_cid`：根目录 ID。
+- `root_paths_str`：含字面 `/` 或 `\` 的 115 同步根原始组件 JSON，普通根默认空；包含根外祖先和根自身，不扩大管理范围。API 返回 `root_path_parts` 及派生的相对本地根 `root_local_path`，两者不另入库；旧备份恢复为空，首次必要消歧后才保存。
 - `fail_reason`：失败原因。
 - `scan_result`：可空文本 JSON；存储结构保持完整结果，展示查询和 SSE 使用不含 failures 的摘要，失败明细通过独立分页请求取得，见 [实时事件](../architecture/realtime-events.md)。包含 `succeeded_files`、`failed_files`、`skipped_files`、`failures`（`kind=file/directory`、`path`、可选 `file_id`、`reason`），以及 `cleanup_status=completed/partial/skipped` 和 `cleanup_reason`。数量只记录实际已知文件，不推算失败目录中的未知文件；旧记录为 NULL。
 - `ledger_status`：可空字符串，`not_required` 无需后台、`pending` 待执行、`running` 执行中、`completed` 成功、`failed` 失败、`interrupted` 中断；历史 NULL 表示未记录。
@@ -487,7 +489,9 @@ JSON 文本 `"F:\\STRM\\Show\\E01.strm"` 经已有 JSON 解码得到实际值 `F
 
 115 同一目录下的不同扩展名视频可能映射到相同的 `local_file_path`。`sync_files` 保留各远端文件记录，按 `mtime` 选择唯一负责写入的文件（STRM owner）；时间相同时使用 FileID 固定排序。其他候选不参与 STRM 比较、写入或 Emby 刷新，owner 删除后由剩余候选中的最新文件接管。多个操作读写这些记录时遵循[同步操作排队规则](../architecture/sync-orchestration.md#相互影响的操作如何排队)。
 
-独立文件生成的冲突预检查在 Windows 上用同一条 SQL 查询正斜杠及原生反斜杠两种目标表示，兼容尚未重新保存的旧原生账本；POSIX 保留原来的精确单值查询，文件名中的反斜杠不等同于目录分隔符。无冲突时仍不读取网盘目录，命中后仍按当前目录内容确定 owner；不对数据库列做字符串转换，不扩展为全量扫描，也不增加查询轮次。此有限表示兼容不涵盖任意历史混合／重复分隔符或大小写别名。
+独立文件生成的冲突预检查在 Windows 上用同一条 SQL 查询正斜杠／原生反斜杠及文件名大小写等价的目标，两库均直接使用已计算的 Go 内存键。程序启动时缓存 Windows 原生 UTF-16 大小写映射，保留 `K`／`K`、`I`／`İ` 和补充平面字符等实际不同的名称；目标比较不逐字符调用系统 API。SQLite 的 `idx_sync_files_local_path_fold` 包含 `sync_path_id` 和 `qms_windows_path_key_v2(local_file_path)` 表达式；该确定性函数在打开连接前注册，业务、维护和备份连接均可使用。PostgreSQL 使用 `qms_windows_path_key(local_file_path) COLLATE "C"` 的 HASH 索引，保留长路径支持。PostgreSQL 的同名函数从程序所在 Windows 的同一份映射生成，不依赖数据库／列的 locale、ICU 或服务端操作系统；使用默认提供的 PL/pgSQL 缓存函数计划，兼容现有 PostgreSQL 15 及以上要求，无需额外安装扩展。普通 ASCII／中文路径直接转换，非 ASCII 大写路径只为实际出现的字符取映射，避免逐条索引写入重新解析整张映射表。
+
+该索引随新库、72→73 升级、修复及恢复建立；当前版本启动时也补齐索引。SQLite 发现旧 ASCII 表达式或旧 `qms_windows_path_key` Unicode 小写表达式时，重建为 `v2` 函数索引，后续启动直接复用；PostgreSQL 发现旧 `LOWER(REPLACE(...))` 表达式或函数定义变化时，在同一事务内更新函数并重建索引，失败回滚，原记录和 NULL 不重写。目标查询继续使用索引，避免逐文件转换整表。POSIX 保留精确单值查询，文件名中的反斜杠不等同于目录分隔符。无冲突时仍不读取网盘目录，命中后仍按当前目录内容确定 owner，不增加查询轮次或文件系统探测；不涵盖任意历史重复分隔符。
 
 Emby 查找同目录记录时，使用非唯一索引缩小查询范围：SQLite 索引包含 `sync_path_id` 和 `path`，PostgreSQL 使用 `path` 的 HASH 索引。HASH 索引支持长路径，查询仍核对完整路径和同步目录，并按 ID 倒序最多读取 50 条。
 
@@ -520,7 +524,7 @@ SQLite 的 Emby 旁车和目录查询另使用以下非唯一索引，由 `Ensur
 | `sync_path_id` | 关联的真实同步目录 |
 | `source_type`、`account_id`、`account_identity` | 来源及当时账号主体 |
 | `root_file_id`、`root_path` | 最终确认的同步根 ID 与规范远端路径 |
-| `ancestors_json` | 从网盘根到同步根自身的连续父链，节点包含 ID、父 ID 和路径 |
+| `ancestors_json` | 从网盘根到同步根自身的连续父链，节点包含 ID、父 ID 和路径；存在分隔符歧义的节点及其后代另保留 `file_name`，避免从拼平路径反推名称 |
 | `observed_at` | 正常网盘响应的真实读取时间，不使用缓存命中或提交时间替代 |
 | `invalidated_at` | 已确认冲突的失效时间；非零记录不可作为当前目录授权资料 |
 
@@ -1111,7 +1115,7 @@ SQLite 的非唯一成员索引 `idx_emby_server_part_lookup (media_server_type,
 
 上传任务由旧完成字段回填新完成身份；旧 `remote_file_id` 只有可证明为完整目标路径时才迁入 `remote_full_path`，只有可证明为 STRM 覆盖且新旧完成 ID 不同时才迁入 `replaced_remote_file_id`。迁移会删除 `completed_remote_file_id` 和 `completed_pick_code`，但不删除 `upload_sessions` 内部 checkpoint。若迁移在任一字段回填或两列删除之间中断，重试会跳过已清空 / 删除的旧列，并保留已经迁入的 PickCode、隐藏执行定位及完成身份字段。
 
-迁移会为 `remote_full_path` 非空的活跃上传任务创建 `idx_db_upload_tasks_active_target`。若旧数据在相同 `source + source_type + account_id + remote_full_path` 范围内已有多个活跃任务，先保留进度最高的一个（正在完成处理、等待完成处理、上传中、等待上传依次优先；相同状态保留 ID 最小者），其余任务标记为已取消并写入迁移原因，再创建索引。已处于版本 `61` 但缺少该索引的数据库会在启动时补齐相同约束。
+迁移会为 `remote_full_path` 非空的活跃上传任务创建 `idx_db_upload_tasks_active_target`。当前目标表达式对 115 使用 `id:<remote_path_id>/<file_name>`，仅复用已有非空父目录 ID 和原名；其他来源或缺少这些字段的旧任务使用 `path:<remote_full_path>`。预检查、失败重试和索引使用同一表达式，拼平路径相同而父目录身份不同的 115 任务可以分别入队。同来源、账号和目标已有多个活跃任务时，先保留进度最高的一个（正在完成处理、等待完成处理、上传中、等待上传依次优先；相同状态保留 ID 最小者），其余任务标记为已取消并写入迁移原因，再创建索引。72→73 在事务中替换旧完整路径索引；失败回滚任务调整、索引与版本，重启可重试。其他当前结构但缺索引的数据库在启动时补齐，不查询网盘或修改展示路径。
 
 升级前必须备份数据库。版本 61 删除了旧列，回退到依赖它们的旧二进制不安全；升级期间不得让新旧二进制混合连接同一个数据库。
 
@@ -1172,6 +1176,7 @@ STRM 生成任务表，上传完成、远端已存在跳过和 [STRM Webhook](st
 - `sync_path_id`、`account_id`：同步目录和账号 ID。
 - `download_meta`、`refresh_emby`：Webhook STRM 生成选项，默认关闭；`download_meta` 只对 `source=webhook` 且 `task_type=file` 的任务生效。
 - `file_id`、`parent_id`、`pick_code`、`path`、`file_name`、`file_size`、`sha1`、`mtime`：文件级 STRM 生成所需远端信息。
+- `remote_paths_str`：115 文件任务的特殊父链，或目录任务入口校验已取得的完整组件 JSON，默认空，仅内部使用，不接收外部目标路径；组件恢复后仍按当前同步范围校验。新备份原样保留，schema 72 及以前的受支持备份恢复为空，不从拼平路径补造组件。
 - `directory_id`、`directory_path`：目录级扫描或批量父任务信息。
 - `total_items`、`accepted_items`、`failed_items`、`skipped_items`：总项、已完成、失败和跳过数量。`accepted_items` 是处理完成数量，不是 Webhook 的入队数量。
 - `skip_reason`：规则导致跳过的原因；历史记录不推算跳过结果。

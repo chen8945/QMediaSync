@@ -3,13 +3,13 @@ package syncstrm
 import (
 	"context"
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	v115open "qmediasync/internal/v115/openapi"
 )
@@ -32,6 +32,8 @@ func (s *SyncStrm) observe115RootPaths(ctx context.Context, parts []v115open.Fil
 	nodes := []models.EmbyDirectoryAncestor{{FileID: "0", Path: "/"}}
 	parentID, fullPath := "0", "/"
 	configuredRootIndex := -1
+	componentPath := false
+	var observedParts []v115open.FileDetailPath
 	for i, part := range parts {
 		if rootID == "0" {
 			break
@@ -39,12 +41,22 @@ func (s *SyncStrm) observe115RootPaths(ctx context.Context, parts []v115open.Fil
 		if part.FileId == "0" && i == 0 {
 			continue
 		}
-		if part.FileId == "" || part.FileId == "0" || part.Name == "" || part.Name == "." || part.Name == ".." || strings.ContainsAny(part.Name, "/\\\x00") {
+		if part.FileId == "" || part.FileId == "0" || !valid115FileName(part.Name) {
 			return fmt.Errorf("115 同步根祖先身份或名称不完整：root_id=%q，index=%d，ancestor_id=%q，ancestor_name=%q", rootID, i, part.FileId, part.Name)
 		}
-		fullPath = path.Join(fullPath, part.Name)
-		nodes = append(nodes, models.EmbyDirectoryAncestor{FileID: part.FileId, ParentID: parentID, Path: fullPath})
-		if normalizeStrmRemotePath(fullPath) == normalizeStrmRemotePath(s.SourcePath) {
+		componentPath = componentPath || strings.ContainsAny(part.Name, "/\\")
+		fullPath = helpers.Join115RemotePath(fullPath, part.Name)
+		node := models.EmbyDirectoryAncestor{FileID: part.FileId, ParentID: parentID, Path: fullPath}
+		if componentPath {
+			node.Name = part.Name
+		}
+		nodes = append(nodes, node)
+		observedParts = append(observedParts, part)
+		matches := normalizeStrmRemotePath(fullPath) == normalizeStrmRemotePath(s.SourcePath)
+		if len(s.root115Parts) > 0 {
+			matches = models.Same115RootNames(s.root115Parts, observedParts)
+		}
+		if matches {
 			configuredRootIndex = len(nodes) - 1
 		}
 		parentID = part.FileId
@@ -78,7 +90,11 @@ func (s *SyncStrm) observe115RootPaths(ctx context.Context, parts []v115open.Fil
 	if s.rootEvidenceConflict {
 		return fmt.Errorf("115 同步根本轮返回了不同目录资料")
 	}
-	if root.FileID != rootID || normalizeStrmRemotePath(root.Path) != normalizeStrmRemotePath(s.SourcePath) {
+	rootMatches := normalizeStrmRemotePath(root.Path) == normalizeStrmRemotePath(s.SourcePath)
+	if len(s.root115Parts) > 0 {
+		rootMatches = models.Same115RootNames(s.root115Parts, observedParts)
+	}
+	if root.FileID != rootID || !rootMatches {
 		s.rootEvidenceConflict = true
 		if err := models.InvalidateSyncRootEvidence(ctx, *evidence); err != nil {
 			return fatalSyncError(fmt.Errorf("标记已变化的同步根目录资料失败：%w", err))

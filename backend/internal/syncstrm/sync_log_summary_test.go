@@ -129,7 +129,10 @@ func TestSyncInfoDiagnosticsRemainVisible(t *testing.T) {
 	if err := s.processNetFile(&SyncFileCache{FileName: "excluded.mkv", Path: "/source"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range []string{"[INFO] 115 本地文件和网盘对照路径：", "file-123", "pick-123", "不是视频或元数据", "小于最低要求", "命中排除规则"} {
+	if strings.Contains(output.String(), "file-123") || strings.Contains(output.String(), "pick-123") {
+		t.Fatal("INFO 不应输出逐文件路径或提取码")
+	}
+	for _, part := range []string{"不是视频或元数据", "小于最低要求", "命中排除规则"} {
 		if !strings.Contains(output.String(), part) {
 			t.Errorf("应保留 INFO 诊断 %q：%s", part, output.String())
 		}

@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	v115open "qmediasync/internal/v115/openapi"
 )
@@ -25,15 +27,43 @@ func (s *SyncStrm) confirm115LocalUploadParent(localDir string) error {
 	if cached, _ := s.memSyncCache.GetByLocalPath(localDir); cached != nil {
 		return nil
 	}
-	remotePath := s.remotePathForLocal(localDir)
-	if s.IsExcludePath(remotePath) {
+	remotePath := ""
+	parentID, parentRemote, parentLocal, relative := "", "", "", ""
+	if s.sync115 != nil && s.sync115.hasMappedPaths {
+		if directory, rel := s.mapped115LocalDirectory(localDir); directory != nil {
+			parentID, parentRemote, parentLocal, relative = directory.FileId, directory.GetFullRemotePath(), directory.LocalFilePath, rel
+			remotePath = helpers.Join115RemotePath(parentRemote, relative)
+		} else {
+			parentID, parentRemote, parentLocal = s.SourcePathId, s.SourcePath, s.GetLocalBaseDir()
+			if rel, err := filepath.Rel(parentLocal, localDir); err == nil {
+				relative = filepath.ToSlash(rel)
+			} else {
+				parentID = ""
+			}
+		}
+	}
+	if remotePath == "" {
+		remotePath = s.remotePathForLocal(localDir)
+	}
+	if s.localSourceExcluded(localDir) {
 		return nil
 	}
+	byID := false
 	if s.sync115 != nil {
-		if id, absent, err := s.known115UploadDirectory(remotePath); err != nil || absent {
-			return err
-		} else if id != "" {
-			return s.cache115UploadDirectory(id)
+		if parentID != "" {
+			name, _, _ := strings.Cut(relative, "/")
+			_, _, scoped, err := s.known115MappedUploadChild(filepath.Join(parentLocal, name), helpers.Join115RemotePath(parentRemote, name), parentID)
+			if err != nil {
+				return err
+			}
+			byID = scoped
+		}
+		if !byID {
+			if id, absent, err := s.known115UploadDirectory(remotePath); err != nil || absent {
+				return err
+			} else if id != "" {
+				return s.cache115UploadDirectory(id)
+			}
 		}
 	}
 	candidate, err := s.has115UploadCandidate(localDir)
@@ -46,6 +76,9 @@ func (s *SyncStrm) confirm115LocalUploadParent(localDir string) error {
 			return err
 		}
 	}
+	if byID {
+		return s.confirm115UploadDirectoryByParent(localDir, parentID, parentRemote, parentLocal)
+	}
 	return s.confirm115UploadDirectory(remotePath)
 }
 
@@ -56,7 +89,7 @@ func (s *SyncStrm) has115UploadCandidate(localDir string) (bool, error) {
 	}
 	for _, entry := range entries {
 		local := filepath.ToSlash(filepath.Join(localDir, entry.Name()))
-		if s.IsExcludePath(s.remotePathForLocal(local)) {
+		if s.localSourceExcluded(local) {
 			continue
 		}
 		if entry.IsDir() {
@@ -90,14 +123,7 @@ func (s *SyncStrm) confirm115UploadDirectory(remotePath string) (result error) {
 	if s.sync115 == nil {
 		s.sync115 = &Sync115{}
 	}
-	defer func() {
-		s.sync115.pathMu.Lock()
-		conflict := s.sync115.pathConflict
-		s.sync115.pathMu.Unlock()
-		if result != nil && conflict {
-			s.recordScanFailure(s.SourcePath, result)
-		}
-	}()
+	defer func() { s.record115UploadPathConflict(result) }()
 	if id, absent, err := s.known115UploadDirectory(remotePath); err != nil || absent {
 		return err
 	} else if id != "" {
@@ -169,11 +195,100 @@ func (s *SyncStrm) confirm115UploadDirectory(remotePath string) (result error) {
 	return s.resolve115UploadDirectoryByList(remotePath, err)
 }
 
+func (s *SyncStrm) record115UploadPathConflict(err error) {
+	if err == nil {
+		return
+	}
+	s.sync115.pathMu.Lock()
+	conflict := s.sync115.pathConflict
+	s.sync115.pathMu.Unlock()
+	if conflict {
+		s.recordScanFailure(s.SourcePath, err)
+	}
+}
+
+// 只有名称映射或拼平路径指向另一组父子关系时，才使用父 ID 证据。
+func (s *SyncStrm) known115MappedUploadChild(localDir, remotePath, parentID string) (id string, absent, byID bool, err error) {
+	if err := s.Context.Err(); err != nil {
+		return "", false, false, err
+	}
+	s.sync115.pathMu.Lock()
+	defer s.sync115.pathMu.Unlock()
+	if s.sync115.pathConflict {
+		return "", false, false, fmt.Errorf("115 本轮目录位置存在冲突")
+	}
+	key := normalizeStrmRemotePath(remotePath)
+	parent := s.sync115.paths[parentID]
+	id = s.sync115.pathIDs[key]
+	fact := s.sync115.paths[id]
+	name := filepath.Base(localDir)
+	byID = parent.localPath != "" && parent.localPath != parent.path ||
+		s.sync115.ambiguousPaths[normalizeStrmRemotePath(parent.path)] || s.sync115.ambiguousPaths[key] ||
+		id != "" && (fact.parentID != "" && fact.parentID != parentID || fact.name != "" && fact.name != name)
+	if parent.localPath == "" {
+		if cached, _ := s.memSyncCache.GetByFileId(parentID); cached != nil {
+			byID = byID || cached.mapped115 || s.sync115.ambiguousPaths[normalizeStrmRemotePath(cached.GetFullRemotePath())]
+		}
+	}
+	if !byID {
+		return "", false, false, nil
+	}
+	if cached, _ := s.memSyncCache.GetByLocalPath(filepath.ToSlash(localDir)); cached != nil && cached.FileType == v115open.TypeDir && cached.ParentId == parentID {
+		return cached.FileId, false, true, nil
+	}
+	if id != "" && fact.parentID == parentID && fact.name == name {
+		return id, false, true, nil
+	}
+	return "", s.sync115.completeDirs[parentID], true, nil
+}
+
+func (s *SyncStrm) confirm115UploadDirectoryByParent(localDir, parentID, parentRemote, parentLocal string) (result error) {
+	defer func() { s.record115UploadPathConflict(result) }()
+	relative, err := filepath.Rel(parentLocal, localDir)
+	if err != nil {
+		return err
+	}
+	for _, name := range strings.Split(filepath.ToSlash(relative), "/") {
+		remote := helpers.Join115RemotePath(parentRemote, name)
+		local := filepath.Join(parentLocal, name)
+		id, absent, byID, err := s.known115MappedUploadChild(local, remote, parentID)
+		if !byID && err == nil {
+			id, absent, err = s.known115UploadDirectory(remote)
+		}
+		if err != nil || absent {
+			return err
+		}
+		if id == "" {
+			items, err := s.list115Directories(s.Context, parentRemote, parentID)
+			if err != nil {
+				return err
+			}
+			if err := s.publish115DirectoryList(s.Context, parentRemote, parentID, items); err != nil {
+				return err
+			}
+			for _, item := range items {
+				if item.Name == name || item.Name == "" && filepath.Base(item.Path) == name {
+					id = item.PathId
+					break
+				}
+			}
+			if id == "" {
+				return nil
+			}
+		}
+		if err := s.cache115UploadDirectory(id); err != nil {
+			return err
+		}
+		parentID, parentRemote, parentLocal = id, remote, local
+	}
+	return nil
+}
+
 func (s *SyncStrm) cache115UploadDirectory(id string) error {
 	s.sync115.pathMu.Lock()
 	fact := s.sync115.paths[id]
 	s.sync115.pathMu.Unlock()
-	if s.IsExcludePath(fact.path) {
+	if s.isExcluded115Directory(id, fact.path) {
 		return fmt.Errorf("115 元数据所属目录已被排除：%s", fact.path)
 	}
 	return s.cache115Directory(id, fact)
@@ -189,14 +304,28 @@ func (s *SyncStrm) known115UploadDirectory(remotePath string) (string, bool, err
 		return "", false, fmt.Errorf("115 本轮目录位置存在冲突")
 	}
 	remotePath = normalizeStrmRemotePath(remotePath)
+	if s.sync115.ambiguousPaths[remotePath] {
+		return "", false, fmt.Errorf("115 路径 %q 对应不同目录组件，需要按目录 ID 定位", remotePath)
+	}
 	if id := s.sync115.pathIDs[remotePath]; id != "" {
 		return id, false, nil
 	}
-	for dir := remotePath; strmRemotePathWithin(dir, s.SourcePath); dir = filepath.ToSlash(filepath.Dir(dir)) {
-		if s.sync115.absentDirs[dir] || s.sync115.completeDirs[normalizeStrmRemotePath(filepath.Dir(dir))] && s.sync115.pathIDs[dir] == "" {
+	root := normalizeStrmRemotePath(s.SourcePath)
+	for dir := remotePath; strmRemotePathWithin(dir, root); dir = path.Dir(dir) {
+		if s.sync115.absentDirs[dir] {
 			return "", true, nil
 		}
-		if dir == normalizeStrmRemotePath(s.SourcePath) || dir == "/" {
+		if s.sync115.pathIDs[dir] == "" {
+			parent := path.Dir(dir)
+			parentID := s.sync115.pathIDs[parent]
+			if parentID == "" && parent == root {
+				parentID = s.SourcePathId
+			}
+			if s.sync115.completeDirs[parentID] {
+				return "", true, nil
+			}
+		}
+		if dir == root || dir == "/" {
 			break
 		}
 	}
@@ -244,7 +373,7 @@ func (s *SyncStrm) resolve115UploadDirectoryByList(remotePath string, lookupErr 
 			return err
 		}
 	}
-	if id == "" || s.IsExcludePath(parent) {
+	if id == "" || s.isExcluded115Directory(id, parent) {
 		return fmt.Errorf("115 无法定位元数据所属目录：%s", parent)
 	}
 	items, err := s.list115Directories(s.Context, parent, id)
@@ -301,8 +430,13 @@ func (s *SyncStrm) confirm115UploadHost(localDir string) (bool, error) {
 	if normalizeStrmRemotePath(remote) == normalizeStrmRemotePath(s.SourcePath) {
 		return true, nil
 	}
-	if s.IsExcludePath(remote) {
+	if s.localSourceExcluded(host) {
 		return false, fmt.Errorf("115 元数据所属目录已被排除：%s", remote)
+	}
+	if s.sync115 != nil && s.sync115.hasMappedPaths {
+		if cached, _ := s.memSyncCache.GetByLocalPath(filepath.ToSlash(host)); cached != nil && cached.FileType == v115open.TypeDir {
+			return true, s.Context.Err()
+		}
 	}
 	if err := s.confirm115UploadDirectory(remote); err != nil {
 		return false, err
@@ -319,20 +453,32 @@ func (s *SyncStrm) record115CreatedDirectory(ctx context.Context, remotePath, id
 	parent := normalizeStrmRemotePath(filepath.Dir(remotePath))
 	// 本轮主动创建使对应缺席事实过期，其他兄弟的完整列表证据仍然有效。
 	s.sync115.pathMu.Lock()
-	complete := s.sync115.completeDirs[parent]
-	delete(s.sync115.completeDirs, parent)
+	parentFact := s.sync115.paths[parentID]
+	complete := s.sync115.completeDirs[parentID]
+	delete(s.sync115.completeDirs, parentID)
 	for absent := range s.sync115.absentDirs {
 		if strmRemotePathWithin(absent, remotePath) {
 			delete(s.sync115.absentDirs, absent)
 		}
 	}
 	s.sync115.pathMu.Unlock()
+	local := ""
+	if parentFact.localPath == "" {
+		if cached, _ := s.memSyncCache.GetByFileId(parentID); cached != nil && cached.FileType == v115open.TypeDir {
+			if rel, err := filepath.Rel(s.TargetPath, cached.LocalFilePath); err == nil {
+				parentFact.localPath = filepath.ToSlash(rel)
+			}
+		}
+	}
+	if parentFact.localPath != "" {
+		local = filepath.ToSlash(filepath.Join(parentFact.localPath, filepath.Base(remotePath)))
+	}
 	err := s.publish115Paths(ctx, map[string]verified115Path{id: {
-		path: strings.TrimPrefix(remotePath, "/"), parentID: parentID, within: true,
+		path: strings.TrimPrefix(remotePath, "/"), name: filepath.Base(remotePath), parentPath: strings.TrimPrefix(parent, "/"), localPath: local, parentID: parentID, within: true,
 	}})
 	s.sync115.pathMu.Lock()
 	if complete {
-		s.sync115.completeDirs[parent] = true
+		s.sync115.completeDirs[parentID] = true
 	}
 	s.sync115.pathMu.Unlock()
 	return err

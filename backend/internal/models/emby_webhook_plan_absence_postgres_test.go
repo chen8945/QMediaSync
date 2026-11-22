@@ -5,6 +5,7 @@ package models
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 )
 
@@ -22,7 +23,7 @@ func TestEmbyWebhookPostgresInitialAbsenceIsAtomicAndSurvivesReopen(t *testing.T
 	}
 	metadata.BaseModel = BaseModel{}
 	metadata.FileId, metadata.FileName, metadata.PickCode = "nfo-1", "movie.nfo", ""
-	metadata.LocalFilePath = "/local/media/movie.nfo"
+	metadata.LocalFilePath = filepath.Join(filepath.Dir(snapshot.Item.Path), metadata.FileName)
 	metadata.IsVideo, metadata.IsMeta = false, true
 	if err := conn.Create(&metadata).Error; err != nil {
 		t.Fatal(err)

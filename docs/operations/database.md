@@ -40,6 +40,8 @@ SQLite 和 PostgreSQL 共用 GORM 日志配置：忽略 `ErrRecordNotFound` 日�
 
 71→72 为同步记录新增四个可空毫秒耗时字段，加列与版本推进在同一事务提交；失败保留版本 71，排除原因后可重试。历史记录保留原时间和值，不回填毫秒耗时；旧备份恢复同样保持未知精度，新备份原样保留毫秒值和零值。
 
+72→73 为 STRM 任务和同步根补原始目录组件字段，默认空，并把活跃上传索引改为按真实目标去重；Windows 同时补本地目标的文件名大小写等价查询索引。加列、索引重建和版本推进在同一事务提交，失败回滚并保留版本 72，修复原因后可重启重试。现有任务和根不批量补查或回填，索引重建只使用已有记录；旧备份恢复保留空值，新备份原样保留组件。当前版本启动与修复会检查 Windows 两库的目标索引：SQLite 的旧 ASCII 或 Unicode 小写表达式会重建为共用 Windows 原生映射的 `v2` 函数索引，后续启动复用；PostgreSQL 的旧 locale 相关表达式或 Go Unicode 小写函数会更新为同一 Windows 映射，函数更新与索引重建一并提交，失败回滚，不重写文件记录。Windows 程序连接 Linux PostgreSQL 也采用同一规则，无需更改数据库 locale；具体结构见 [数据库 schema](../reference/database-schema.md#sync_files)。
+
 ## 旧内嵌数据库
 
 当前版本不再启动内嵌 PostgreSQL，也不提供旧库迁移网页、迁移导出或 `backups/migrate.zip` 自动导入。普通备份恢复和数据库 schema 升级仍按本文及 schema 文档执行。

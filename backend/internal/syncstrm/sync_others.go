@@ -233,14 +233,9 @@ func (s *SyncStrm) StartOther() {
 
 // 同步单个文件
 func (s *SyncStrm) StartFile() error {
-	// 查询文件详情
-	file, err := s.SyncDriver.DetailByFileId(s.Context, s.SourcePathId)
+	file, err := s.prepareManualFile()
 	if err != nil {
-		s.Sync.Logger.Errorf("获取文件 %s 详情失败：错误类型=%T", s.SourcePath, err)
 		return err
-	}
-	if s.scopeRelease != nil && !sameSourceDirectory(filepath.Dir(s.SourcePath), file.GetPath()) {
-		return fmt.Errorf("文件所在目录已变更，请重新生成 STRM：%s", file.GetFullRemotePath())
 	}
 	if !file.IsVideo {
 		s.Sync.Logger.Warnf("文件 %s 不是视频文件，跳过", file.FileName)

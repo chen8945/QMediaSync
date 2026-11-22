@@ -117,6 +117,12 @@ type SyncStrm struct {
 	rootEvidence         *models.SyncRootEvidence
 	rootEvidenceConflict bool
 	rootEvidenceBaseID   string
+	root115Parts         []v115open.FileDetailPath
+	local115Root         string
+	prepared115Root      *SyncFileCache
+	prepared115RootAt    int64
+	prepared115BaseID    string
+	preparedManualFile   *SyncFileCache
 
 	memSyncCache *MemorySyncCache // 同步缓存
 
@@ -127,11 +133,13 @@ type SyncStrm struct {
 }
 
 type pathQueueItem struct {
-	Path     string // 路径
-	PathId   string // 路径 ID，OpenList 和本地的 Path、PathId 相同
-	PickCode string // 百度目录的稳定 fs_id；PathId 会随移动变化
-	Depth    uint   // 路径深度
-	Mtime    int64  // 最后修改时间
+	Name      string // 115 原始目录名，不能从拼平的 Path 反推。
+	LocalPath string
+	Path      string // 路径
+	PathId    string // 路径 ID，OpenList 和本地的 Path、PathId 相同
+	PickCode  string // 百度目录的稳定 fs_id；PathId 会随移动变化
+	Depth     uint   // 路径深度
+	Mtime     int64  // 最后修改时间
 }
 
 func NewSyncStrm(account *models.Account, syncPathId uint, sourcePath, sourcePathId, targetPath string, config SyncStrmConfig, IsFullSync bool, lastSyncAt int64, isFile bool) *SyncStrm {
@@ -462,7 +470,11 @@ func newSyncStrmWithConfig(syncPath *models.SyncPath, account *models.Account, c
 		helpers.AppLogger.Errorf("115 或百度网盘同步路径 %s 未配置 STRM 直连地址", syncPath.RemotePath)
 		return nil
 	}
-	return newSyncStrm(account, syncPath.ID, syncPath.RemotePath, syncPath.BaseCid, syncPath.LocalPath, config, syncPath.IsFullSync, syncPath.LastSyncAt, false, createSyncRecord)
+	s := newSyncStrm(account, syncPath.ID, syncPath.RemotePath, syncPath.BaseCid, syncPath.LocalPath, config, syncPath.IsFullSync, syncPath.LastSyncAt, false, createSyncRecord)
+	if s != nil {
+		s.set115RootContext(syncPath)
+	}
+	return s
 }
 
 func configFromSyncPath(syncPath *models.SyncPath) SyncStrmConfig {
@@ -618,8 +630,24 @@ func (s *SyncStrm) Start() (resultErr error) {
 			resultErr = s.failSync(resultErr)
 		}
 	}()
+	manual115File := s.TmpSyncPath && s.IsFile && s.Account.SourceType == models.SourceType115 && !s.IsExcludePath(s.SourcePath)
+	if manual115File {
+		if _, err := s.prepareManualFile(); err != nil {
+			return fmt.Errorf("文件同步失败：%w", err)
+		}
+	}
 	if err := s.acquireScope(); err != nil {
 		return err
+	}
+	if manual115File && s.preparedManualFile == nil {
+		if _, err := s.prepareManualFile(); err != nil {
+			return fmt.Errorf("文件同步失败：%w", err)
+		}
+	}
+	if !s.IsFile && s.Account.SourceType == models.SourceType115 && !s.IsExcludePath(s.SourcePath) {
+		if err := s.prepare115SyncRoot(); err != nil {
+			return err
+		}
 	}
 	// 等到目录空闲后再暂停传输，等待期间不影响上一轮任务。
 	resumeDownload := models.GlobalDownloadQueue.Suspend()
@@ -636,8 +664,10 @@ func (s *SyncStrm) Start() (resultErr error) {
 	if err := s.startSync(); err != nil {
 		return err
 	}
-	if err := s.prepareSyncExclusions(); err != nil {
-		return err
+	if s.Account.SourceType != models.SourceType115 || s.IsFile || s.IsExcludePath(s.SourcePath) {
+		if err := s.prepareSyncExclusions(); err != nil {
+			return err
+		}
 	}
 	if s.IsExcludePath(s.SourcePath) {
 		s.Sync.Logger.Infof("同步入口 %s 命中排除规则，跳过", s.SourcePath)
@@ -778,7 +808,7 @@ func (s *SyncStrm) processNetFile(file *SyncFileCache) error {
 	// 1. 检查对应的本地文件是否存在
 	// s.Sync.Logger.Infof("正在处理网盘文件 %s => %s", file.FileId, file.FileName)
 	localFilePath := file.GetLocalFilePath(s.TargetPath, s.SourcePath)
-	if s.IsExcludeName(file.FileName) || s.IsExcludePath(file.GetPath()) || s.localPathExcluded(localFilePath) {
+	if s.isExcludedFile(file) || s.localPathExcluded(localFilePath) {
 		s.Sync.Logger.Infof("文件 %s 命中排除规则，跳过", file.GetFullRemotePath())
 		s.recordFileSkipped(file)
 		return nil
@@ -788,18 +818,18 @@ func (s *SyncStrm) processNetFile(file *SyncFileCache) error {
 			return err
 		}
 	}
-	s.Sync.Logger.Infof("115 本地文件和网盘对照路径：本地=%s，文件 ID=%s，远程=%s，PickCode=%s", localFilePath, file.GetFileId(), file.GetFullRemotePath(), file.GetPickCode(""))
+	s.Sync.Logger.Debugf("本地文件和网盘对照路径：本地=%q，文件 ID=%q，远程=%q", localFilePath, file.GetFileId(), file.GetFullRemotePath())
 	// 先确认账本可读；旧路径保留到新文件成功及完整清理阶段。
 	if !s.TmpSyncPath {
 		var existingFile models.SyncFile
-		err := db.Db.WithContext(s.Context).Where("file_id = ? AND sync_path_id = ?", file.GetFileId(), s.SyncPathId).First(&existingFile).Error
+		err := db.Db.WithContext(s.Context).Select("id").Where("file_id = ? AND sync_path_id = ?", file.GetFileId(), s.SyncPathId).First(&existingFile).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return fatalSyncError(err)
 		}
 	}
 	if file.IsVideo {
 		// s.Sync.Logger.Infof("正在处理视频文件 %s", file.FileId)
-		if strings.Contains(file.Path, "**") {
+		if strings.Contains(file.Path, "**") && !file.has115PathIdentity() {
 			s.Sync.Logger.Infof("文件 ID %s 所在目录 %s 包含 ** 号，跳过生成 STRM", file.FileId, file.Path)
 			s.recordFileSkipped(file)
 			return nil
@@ -812,7 +842,7 @@ func (s *SyncStrm) processNetFile(file *SyncFileCache) error {
 			// 如果文件不存在，则判断是否需要下载，使用 STRM 设置
 			if s.Config.EnableDownloadMeta == 1 {
 				// 检查目录是否符合规则
-				if strings.Contains(file.Path, "**") {
+				if strings.Contains(file.Path, "**") && !file.has115PathIdentity() {
 					s.Sync.Logger.Infof("文件 ID %s 所在目录 %s 包含 ** 号，跳过下载", file.FileId, file.Path)
 					s.recordFileSkipped(file)
 					return nil
@@ -858,7 +888,7 @@ func (s *SyncStrm) AddDownloadTaskFromMemCache() error {
 	// 遍历内存同步缓存的下载索引
 	s.memSyncCache.mu.RLock()
 	for _, file := range s.memSyncCache.downloadIndex {
-		if s.IsExcludeName(file.FileName) || s.IsExcludePath(file.GetPath()) || s.localPathExcluded(file.GetLocalFilePath(s.TargetPath, s.SourcePath)) {
+		if s.isExcludedFile(file) || s.localPathExcluded(file.GetLocalFilePath(s.TargetPath, s.SourcePath)) {
 			s.recordFileSkipped(file)
 			continue
 		}
@@ -1183,6 +1213,10 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 							}
 						}
 						// 加入上传队列
+						remoteName := info.Name()
+						if s.Account.SourceType == models.SourceType115 {
+							remoteName = s.remote115UploadName(path)
+						}
 						db115File := &models.SyncFile{
 							AccountId:     s.Account.ID,
 							SyncPathId:    s.SyncPathId,
@@ -1190,7 +1224,7 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 							FileType:      v115open.TypeFile,
 							FileId:        "", // 上传前 FileId 为空
 							ParentId:      parentPathId,
-							FileName:      info.Name(),
+							FileName:      remoteName,
 							Path:          remotePath,
 							FileSize:      info.Size(),
 							MTime:         info.ModTime().Unix(),

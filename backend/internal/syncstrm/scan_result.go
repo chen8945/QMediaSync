@@ -73,6 +73,8 @@ func (s *SyncStrm) recordScanFailure(remotePath string, err error) {
 		logf := s.Sync.Logger.Errorf
 		if errors.Is(err, context.Canceled) {
 			logf = s.Sync.Logger.Debugf
+		} else if _, ok := errors.AsType[*name115Conflict](err); ok {
+			logf = s.Sync.Logger.Warnf
 		}
 		logf("STRM 同步目录未完成：sync_id=%d，目录=%q，原因=%q", s.Sync.ID, remotePath, helpers.SafeLogError(err))
 	}
@@ -159,6 +161,8 @@ func (s *SyncStrm) recordFileFailure(file *SyncFileCache, err error) {
 		logf := s.Sync.Logger.Errorf
 		if errors.Is(err, context.Canceled) {
 			logf = s.Sync.Logger.Debugf
+		} else if _, ok := errors.AsType[*name115Conflict](err); ok {
+			logf = s.Sync.Logger.Warnf
 		}
 		logf("STRM 同步文件未完成：sync_id=%d，file_id=%q，路径=%q，原因=%q", s.Sync.ID, file.GetFileId(), file.GetFullRemotePath(), helpers.SafeLogError(err))
 	}
@@ -249,6 +253,17 @@ func (s *SyncStrm) scanOutcome() (models.SyncStatus, error) {
 }
 
 func (s *SyncStrm) localDirectoryForRemote(remote string) string {
+	if s.sync115 != nil && s.sync115.hasMappedPaths {
+		key, prefix, local := normalizeStrmRemotePath(remote), "", ""
+		for root, mapped := range s.sync115.mappedLocalPaths {
+			if len(root) > len(prefix) && strmRemotePathWithin(key, root) {
+				prefix, local = root, mapped
+			}
+		}
+		if local != "" {
+			return normalizedScanPath(filepath.Join(local, strings.TrimPrefix(strings.TrimPrefix(key, prefix), "/")))
+		}
+	}
 	if s.Account.SourceType == models.SourceTypeLocal {
 		rel, err := filepath.Rel(s.SourcePath, remote)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -275,13 +290,18 @@ func (s *SyncStrm) cleanupProtected(local string, isDir bool) bool {
 			return true
 		}
 	}
-	local = normalizedScanPath(local)
+	if len(s.protectedLocalDirectories) == 0 && len(s.protectedLocalPaths) == 0 {
+		return false
+	}
+	local = strmTargetKey(local)
 	for root := range s.protectedLocalDirectories {
+		root = strmTargetKey(root)
 		if pathWithin(root, local) || (isDir && pathWithin(local, root)) {
 			return true
 		}
 	}
 	for target := range s.protectedLocalPaths {
+		target = strmTargetKey(target)
 		if local == target || (isDir && pathWithin(local, target)) {
 			return true
 		}
@@ -290,7 +310,7 @@ func (s *SyncStrm) cleanupProtected(local string, isDir bool) bool {
 }
 
 func (s *SyncStrm) ledgerProtected(file *models.SyncFile) bool {
-	if s.IsExcludeName(file.FileName) || s.IsExcludePath(file.Path) {
+	if s.isExcludedFile(&SyncFileCache{FileName: file.FileName, Path: file.Path, ParentId: file.ParentId, SourceType: file.SourceType}) {
 		return true
 	}
 	s.scanMu.Lock()
@@ -418,10 +438,39 @@ func (s *SyncStrm) prepareCleanupProtection() error {
 	return nil
 }
 
+func (s *SyncStrm) mapped115LocalDirectory(local string) (*SyncFileCache, string) {
+	if s.sync115 != nil && s.sync115.hasMappedPaths {
+		for dir := local; pathWithin(s.GetLocalBaseDir(), dir); dir = filepath.Dir(dir) {
+			if cached, _ := s.memSyncCache.GetByLocalPath(filepath.ToSlash(dir)); cached != nil && cached.FileType == v115open.TypeDir {
+				rel, err := filepath.Rel(dir, local)
+				if err == nil {
+					return cached, filepath.ToSlash(rel)
+				}
+			}
+			if normalizedScanPath(dir) == normalizedScanPath(s.GetLocalBaseDir()) {
+				break
+			}
+		}
+	}
+	return nil, ""
+}
+
 func (s *SyncStrm) remotePathForLocal(local string) string {
+	if directory, relative := s.mapped115LocalDirectory(local); directory != nil {
+		if relative == "." {
+			return directory.GetFullRemotePath()
+		}
+		return helpers.Join115RemotePath(directory.GetFullRemotePath(), relative)
+	}
 	rel, err := filepath.Rel(s.GetLocalBaseDir(), local)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return s.SourcePath
+	}
+	if len(s.root115Parts) > 0 {
+		if rel == "." {
+			return s.SourcePath
+		}
+		return helpers.Join115RemotePath(s.SourcePath, filepath.ToSlash(rel))
 	}
 	return normalizedScanPath(filepath.Join(s.SourcePath, rel))
 }

@@ -144,7 +144,7 @@ func Test115ScanPreservesPageAndPathFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.SyncDriver = &incomplete115PathDriver{detail: func(_ context.Context, id string) (*SyncFileCache, error) {
-		return &SyncFileCache{FileId: id, FileName: "masked**name", FileType: v115open.TypeDir, Paths: []v115open.FileDetailPath{{FileId: "root", Name: "Media"}}}, nil
+		return &SyncFileCache{FileId: id, FileName: "invalid\x00name", FileType: v115open.TypeDir, Paths: []v115open.FileDetailPath{{FileId: "root", Name: "Media"}}}, nil
 	}}
 	if err := s.memSyncCache.Insert(&SyncFileCache{FileId: "unknown-video", ParentId: "unknown-parent", FileName: "other.mkv", FileType: v115open.TypeFile, SourceType: models.SourceType115, IsVideo: true}); err != nil {
 		t.Fatal(err)
@@ -159,7 +159,7 @@ func Test115ScanPreservesPageAndPathFailures(t *testing.T) {
 	if len(result.Failures) != 1 || s.NewStrm != 0 || !s.cleanupProtected(filepath.Join(s.TargetPath, "Media", "old.strm"), false) {
 		t.Fatalf("失败目录计数或完整性保护改变：result=%+v, generated=%d", result, s.NewStrm)
 	}
-	for _, want := range []string{"offset=100", "unknown-parent", "masked**name"} {
+	for _, want := range []string{"offset=100", "unknown-parent", "invalid"} {
 		if !strings.Contains(result.Failures[0].Reason, want) {
 			t.Errorf("缺少失败诊断 %q：%s", want, result.Failures[0].Reason)
 		}
@@ -197,7 +197,7 @@ func Test115FileAnomaliesKeepIndependentVideos(t *testing.T) {
 			wantGenerated, wantDetails := int64(3), int64(1)
 			switch mode {
 			case "irrelevant":
-				files[0].FileName = "invalid/name.txt"
+				files[0].FileName = "invalid\x00name.txt"
 				wantGenerated, wantDetails = 2, 0
 			case "excluded":
 				s.Config.ExcludeNames = []string{"broken.mkv"}
@@ -212,7 +212,7 @@ func Test115FileAnomaliesKeepIndependentVideos(t *testing.T) {
 				files[0].FileName = "invalid/metadata.nfo"
 				wantGenerated, wantDetails = 2, 0
 			case "bad_name":
-				files[0].FileName, files[0].Pid = "invalid/name.mkv", "root"
+				files[0].FileName, files[0].Pid = "invalid\x00name.mkv", "root"
 				wantGenerated, wantDetails = 1, 0
 			case "empty_name":
 				files[0].FileName, files[0].Pid = "", "root"
@@ -220,7 +220,7 @@ func Test115FileAnomaliesKeepIndependentVideos(t *testing.T) {
 			case "missing_both":
 				files[0].FileName = ""
 			case "cached_name":
-				files[0].FileName, files[0].Pid = "invalid/name.txt", "root"
+				files[0].FileName, files[0].Pid = "invalid\x00name.txt", "root"
 			case "unresolved_parent":
 				files[0].FileName, files[1].FileName = "broken.mp4", "broken.mkv"
 				wantGenerated = 1
@@ -551,7 +551,7 @@ func Test115DispatcherCancellationStopsAndWaitsForRequests(t *testing.T) {
 
 func Test115PathRejectsUntrustworthyIdentity(t *testing.T) {
 	account, syncPath := setupStrmExclusionTestDB(t)
-	for _, mode := range []string{"nil", "identity", "file_type", "missing_type", "outside_root", "masked", "empty_name", "repeated_ancestor"} {
+	for _, mode := range []string{"nil", "identity", "file_type", "missing_type", "outside_root", "empty_name", "repeated_ancestor"} {
 		t.Run(mode, func(t *testing.T) {
 			s := newSyncStrm(account, syncPath.ID, "Media", "root", t.TempDir(), SyncStrmConfig{}, false, 0, false, false)
 			t.Cleanup(s.Cancel)
@@ -568,8 +568,6 @@ func Test115PathRejectsUntrustworthyIdentity(t *testing.T) {
 				detail.FileType = ""
 			case "outside_root":
 				detail.Paths[0].FileId = "other"
-			case "masked":
-				detail.FileName = "**"
 			case "empty_name":
 				detail.FileName = ""
 			case "repeated_ancestor":

@@ -48,13 +48,21 @@ func prepareGenerationConfigs(ctx context.Context, tasks []*models.StrmGeneratio
 
 func (service *StrmGenerationService) buildGenerationSyncer(path *models.SyncPath, account *models.Account, configs generationConfigs) (*SyncStrm, error) {
 	if configs == nil {
-		return service.buildSyncer(path, account, nil)
+		s, err := service.buildSyncer(path, account, nil)
+		if s != nil {
+			s.set115RootContext(path)
+		}
+		return s, err
 	}
 	config, ok := configs[generationConfigKey{path.SourceType, path.AccountId, path.ID}]
 	if !ok {
 		return nil, errors.New("同步目录或账号已变化，请重试 STRM 任务")
 	}
-	return service.buildSyncer(path, account, &config)
+	s, err := service.buildSyncer(path, account, &config)
+	if s != nil {
+		s.set115RootContext(path)
+	}
+	return s, err
 }
 
 func cloneGenerationConfig(config SyncStrmConfig) SyncStrmConfig {

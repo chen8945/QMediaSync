@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -20,7 +21,7 @@ type Migrator struct {
 	VersionCode int `json:"version_code"` // 版本号
 }
 
-var MaxVersionCode = 72
+var MaxVersionCode = 73
 
 const (
 	activeDownloadTaskUniqueIndexName = "idx_db_download_tasks_active_target"
@@ -896,7 +897,47 @@ func migrateExistingDB(migrator Migrator) (migrationErr error) {
 		}
 		migrator.VersionCode = 72
 	}
+	if migrator.VersionCode == 72 {
+		if err := db.Db.Transaction(func(tx *gorm.DB) error {
+			if !tx.Migrator().HasTable(&SyncPath{}) {
+				if err := tx.Migrator().CreateTable(&SyncPath{}); err != nil {
+					return err
+				}
+			} else if !tx.Migrator().HasColumn(&SyncPath{}, "RootPathsStr") {
+				if err := tx.Migrator().AddColumn(&SyncPath{}, "RootPathsStr"); err != nil {
+					return err
+				}
+			}
+			if !tx.Migrator().HasColumn(&StrmGenerationTask{}, "RemotePathsStr") {
+				if err := tx.Migrator().AddColumn(&StrmGenerationTask{}, "RemotePathsStr"); err != nil {
+					return err
+				}
+			}
+			if tx.Migrator().HasTable(&DbUploadTask{}) {
+				if tx.Migrator().HasIndex(&DbUploadTask{}, activeUploadTaskUniqueIndexName) {
+					if err := tx.Migrator().DropIndex(&DbUploadTask{}, activeUploadTaskUniqueIndexName); err != nil {
+						return err
+					}
+				}
+				if err := ensureActiveUploadTaskUniqueIndex(tx); err != nil {
+					return err
+				}
+			}
+			if err := EnsureSyncFileLookupIndexes(tx); err != nil {
+				return err
+			}
+			return tx.Model(&migrator).Update("version_code", 73).Error
+		}); err != nil {
+			return fmt.Errorf("迁移 STRM 原始目录组件失败：%w", err)
+		}
+		migrator.VersionCode = 73
+	}
 	if migrator.VersionCode == MaxVersionCode {
+		if runtime.GOOS == "windows" {
+			if err := EnsureSyncFileLookupIndexes(db.Db); err != nil {
+				return fmt.Errorf("补齐 Windows 本地目标查询索引失败：%w", err)
+			}
+		}
 		if !accountIdentityIndexesEnsured {
 			if err := ensureAccountIdentityUniqueIndexes(db.Db); err != nil {
 				helpers.AppLogger.Errorf("补齐账号备注和用户 ID 唯一索引失败：%v", err)
@@ -1162,7 +1203,7 @@ func activeDownloadTaskStatusPriority(status DownloadStatus) int {
 	}
 }
 
-// ensureActiveUploadTaskUniqueIndex 让同一来源、存储类型、账号和远端完整路径最多存在一个活跃上传任务。
+// ensureActiveUploadTaskUniqueIndex 让同一来源、存储类型、账号和真实目标最多存在一个活跃上传任务。
 // 历史任务没有可确认的完整目标路径时不参与约束；迁移时保留最靠近完成状态的任务，同状态保留最早创建的任务。
 func ensureActiveUploadTaskUniqueIndex(dbConn *gorm.DB) error {
 	if dbConn == nil {
@@ -1190,10 +1231,10 @@ func ensureActiveUploadTaskUniqueIndex(dbConn *gorm.DB) error {
 
 func cancelDuplicateActiveUploadTasks(dbConn *gorm.DB) error {
 	type uploadTaskScope struct {
-		source         UploadSource
-		sourceType     SourceType
-		accountID      uint
-		remoteFullPath string
+		source     UploadSource
+		sourceType SourceType
+		accountID  uint
+		target     string
 	}
 	var tasks []DbUploadTask
 	if err := dbConn.
@@ -1206,10 +1247,10 @@ func cancelDuplicateActiveUploadTasks(dbConn *gorm.DB) error {
 	groups := make(map[uploadTaskScope][]DbUploadTask)
 	for _, task := range tasks {
 		scope := uploadTaskScope{
-			source:         task.Source,
-			sourceType:     task.SourceType,
-			accountID:      task.AccountId,
-			remoteFullPath: task.RemoteFullPath,
+			source:     task.Source,
+			sourceType: task.SourceType,
+			accountID:  task.AccountId,
+			target:     task.targetKey(),
 		}
 		groups[scope] = append(groups[scope], task)
 	}

@@ -74,6 +74,30 @@ beforeEach(() => {
 })
 
 describe('DirectorySelector', () => {
+  it('选择特殊根时透传已有组件和本地路径，不补查目录详情', async () => {
+    const literal = {
+      id: 'root',
+      name: 'Movies/A',
+      path: 'Media/Movies/A',
+      root_path_parts: [
+        { file_id: 'parent', file_name: 'Media' },
+        { file_id: 'root', file_name: 'Movies/A' },
+      ],
+      local_relative_path: 'Media/Movies／A',
+    }
+    const get = vi
+      .fn()
+      .mockResolvedValueOnce({ data: { status: 200, data: [literal] }, status: 200 })
+      .mockResolvedValue({ data: { status: 200, data: [] }, status: 200 })
+    const wrapper = mountSelector(get, { sourceType: '115', accountId: 1 })
+    await flushPromises()
+    await wrapper.get('[role="treeitem"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual(literal)
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(get.mock.calls.every(([url]) => url.endsWith('/path/list'))).toBe(true)
+  })
+
   it('原生 fnOS 本地目录显示授权说明，刷新仍重新读取目录', async () => {
     const get = vi
       .fn()

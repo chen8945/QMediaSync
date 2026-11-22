@@ -5,7 +5,25 @@ import (
 	"testing"
 
 	"qmediasync/internal/models"
+	v115open "qmediasync/internal/v115/openapi"
 )
+
+func TestSyncPathRequestPreservesLiteral115Root(t *testing.T) {
+	req := SyncPathRequest{SourceType: models.SourceType115, AccountID: 1, BaseCid: "root", LocalPath: t.TempDir(),
+		RemotePath: "Media/../Movies\\2026", RootPathParts: []v115open.FileDetailPath{{FileId: "root", Name: "Media/../Movies\\2026"}},
+	}
+	if err := req.Validate(); err != nil || req.NormalizedRemotePath() != req.RemotePath {
+		t.Fatalf("合法原始组件被拒绝或清理：path=%q err=%v", req.NormalizedRemotePath(), err)
+	}
+	req.BaseCid = "other"
+	if err := req.Validate(); err == nil {
+		t.Fatal("末节点不属于所选根时应在请求边界拒绝")
+	}
+	req.BaseCid, req.SourceType = "root", models.SourceTypeOpenList
+	if err := req.Validate(); err == nil {
+		t.Fatal("其他来源不应使用 115 组件")
+	}
+}
 
 func TestSyncPathRequestValidate(t *testing.T) {
 	valid := SyncPathRequest{

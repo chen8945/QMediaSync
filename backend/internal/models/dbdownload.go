@@ -599,6 +599,9 @@ func AddDownloadTaskFromSyncFile(file *SyncFile, replaceBaseline ...string) erro
 		task.ReplaceBaseline = replaceBaseline[0]
 	}
 	if file.SourceType == SourceType115 {
+		if file.Path != "" && file.FileName != "" {
+			task.RemoteFullPath = helpers.Join115RemotePath(file.Path, file.FileName)
+		}
 		task.RemotePickCode = file.PickCode
 		task.RemoteSha1 = file.Sha1
 	}

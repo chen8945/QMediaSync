@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/testfs"
 )
 
 func setupEmbyWebhookPostgres(t *testing.T) (*gorm.DB, string, *EmbyConfig, EmbyIndexToken, EmbyItemSnapshot) {
@@ -30,7 +31,7 @@ func setupEmbyWebhookPostgres(t *testing.T) (*gorm.DB, string, *EmbyConfig, Emby
 }
 
 func embyPostgresEnvelope(event, itemID string) EmbyWebhookEnvelope {
-	return EmbyWebhookEnvelope{MediaServerType: MediaServerEmby, Event: event, ServerID: "server-a", ItemID: itemID, ItemType: "Movie", ItemPath: "/local/media/movie.strm", Source: "official"}
+	return EmbyWebhookEnvelope{MediaServerType: MediaServerEmby, Event: event, ServerID: "server-a", ItemID: itemID, ItemType: "Movie", ItemPath: testfs.LocalPath("/local/media/movie.strm"), Source: "official"}
 }
 
 func claimEmbyWebhookPostgres(t *testing.T, now int64) EmbyWebhookRecord {

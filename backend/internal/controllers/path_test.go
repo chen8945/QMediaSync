@@ -28,6 +28,40 @@ import (
 	v115open "qmediasync/internal/v115/openapi"
 )
 
+func Test115DirectorySelectionKeepsLiteralRootComponents(t *testing.T) {
+	for _, parentName := range []string{"Media", "Media/../Archive\\2026"} {
+		t.Run(parentName, func(t *testing.T) {
+			calls := 0
+			parents := []v115open.FileParentPath{{FileId: "0"}, {FileId: "parent", Name: parentName}}
+			items := []v115open.File{{FileId: "literal", FileName: "Movies/A", FileCategory: v115open.TypeDir}, {FileId: "normal", FileName: "Movies", FileCategory: v115open.TypeDir}}
+			dirs, err := read115DirectoryPages(t.Context(), false, func(int) (*v115open.FileListResp, error) {
+				calls++
+				return &v115open.FileListResp{Count: len(items), Path: parents, PathStr: parentName, RespBaseBool: v115open.RespBaseBool[[]v115open.File]{State: true, Data: items}}, nil
+			})
+			if err != nil || len(dirs) != 2 || calls != 1 {
+				t.Fatalf("目录选择结果或请求数异常：dirs=%+v calls=%d err=%v", dirs, calls, err)
+			}
+			for i, dir := range dirs {
+				special := i == 0 || parentName != "Media"
+				if !special {
+					if len(dir.RootPathParts) != 0 || dir.LocalRelativePath != "" {
+						t.Fatalf("普通目录不应携带额外组件：%+v", dir)
+					}
+					continue
+				}
+				root := models.SyncPath{SourceType: models.SourceType115, BaseCid: dir.Id, RemotePath: dir.Path}
+				if err := root.Set115RootPaths(dir.RootPathParts); err != nil {
+					t.Fatal(err)
+				}
+				want := filepath.ToSlash(filepath.Join(helpers.Local115Name(parentName), helpers.Local115Name(items[i].FileName)))
+				if dir.LocalRelativePath != want || dir.Path != parentName+"/"+items[i].FileName {
+					t.Fatalf("原名或本地根组件被拼平：%+v", dir)
+				}
+			}
+		})
+	}
+}
+
 func TestCheck115FileOperationResult(t *testing.T) {
 	upstreamErr := errors.New("115 错误码 1001")
 	for _, tc := range []struct {

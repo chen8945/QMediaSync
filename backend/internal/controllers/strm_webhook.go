@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -701,20 +702,27 @@ func enqueueStrmWebhookDirectory(ctx context.Context, syncPath *models.SyncPath,
 	if directoryPath != "" && !remotePathWithin(directoryPath, syncPath.RemotePath) {
 		return strmWebhookRejectedItem(0, validation.New("directory_path", "远端目录不在同步远端目录下"))
 	}
-	if err := validateStrmWebhookDirectoryDetail(ctx, syncPath, directoryID, directoryPath); err != nil {
+	parts, err := validateStrmWebhookDirectoryDetail(ctx, syncPath, directoryID, directoryPath)
+	if err != nil {
 		return strmWebhookItemResult{Index: 0, Accepted: false, Error: strmWebhookPublicError(err), cause: err}
+	}
+	remoteParts := ""
+	if len(parts) > 0 {
+		encoded, _ := json.Marshal(parts)
+		remoteParts = string(encoded)
 	}
 	options := strmWebhookOptions{DownloadMeta: req.DownloadMeta, RefreshEmby: req.RefreshEmby}
 	task, err := models.EnqueueStrmGenerationTaskWithLegacyHashes(&models.StrmGenerationTask{
-		Source:        models.StrmGenerationSourceWebhook,
-		TaskType:      models.StrmGenerationTaskTypeDirectoryScan,
-		SyncPathId:    syncPath.ID,
-		AccountId:     syncPath.AccountId,
-		DownloadMeta:  options.DownloadMeta,
-		RefreshEmby:   options.RefreshEmby,
-		DirectoryId:   directoryID,
-		DirectoryPath: directoryPath,
-		RequestHash:   strmWebhookDirectoryRequestHash(syncPath.ID, options, directoryID, directoryPath),
+		Source:         models.StrmGenerationSourceWebhook,
+		TaskType:       models.StrmGenerationTaskTypeDirectoryScan,
+		SyncPathId:     syncPath.ID,
+		AccountId:      syncPath.AccountId,
+		DownloadMeta:   options.DownloadMeta,
+		RefreshEmby:    options.RefreshEmby,
+		DirectoryId:    directoryID,
+		DirectoryPath:  directoryPath,
+		RemotePathsStr: remoteParts,
+		RequestHash:    strmWebhookDirectoryRequestHash(syncPath.ID, options, directoryID, directoryPath),
 	}, legacyStrmWebhookDirectoryRequestHash(syncPath.ID, options, directoryID, directoryPath))
 	if err != nil {
 		return strmWebhookItemResult{Index: 0, Accepted: false, Error: strmWebhookPublicError(err), cause: err}
@@ -722,42 +730,46 @@ func enqueueStrmWebhookDirectory(ctx context.Context, syncPath *models.SyncPath,
 	return strmWebhookItemResult{Index: 0, Accepted: true, TaskID: task.ID}
 }
 
-func validateStrmWebhookDirectoryDetail(ctx context.Context, syncPath *models.SyncPath, directoryID string, directoryPath string) error {
+func validateStrmWebhookDirectoryDetail(ctx context.Context, syncPath *models.SyncPath, directoryID string, directoryPath string) ([]v115open.FileDetailPath, error) {
 	if directoryID == "" || directoryPath == "" {
-		return nil
+		return nil, nil
 	}
 	account, err := models.ReadAccount(ctx, syncPath.AccountId)
 	if err != nil {
-		return fmt.Errorf("查询同步账号失败: %w", err)
+		return nil, fmt.Errorf("查询同步账号失败: %w", err)
 	}
 	detail, err := resolveStrmWebhookFileDetailByID(ctx, account, directoryID)
 	if err != nil {
-		return fmt.Errorf("解析远端目录详情失败: %w", &strmWebhookRemoteError{cause: err, secrets: []string{account.Token, account.RefreshToken, account.Password}})
+		return nil, fmt.Errorf("解析远端目录详情失败: %w", &strmWebhookRemoteError{cause: err, secrets: []string{account.Token, account.RefreshToken, account.Password}})
 	}
 	if detail == nil {
-		return errors.New("解析远端目录详情失败：目录不存在")
+		return nil, errors.New("解析远端目录详情失败：目录不存在")
 	}
 	detailID := strings.TrimSpace(detail.FileId)
 	if detailID == "" {
-		return errors.New("解析远端目录详情失败：返回空目录 ID")
+		return nil, errors.New("解析远端目录详情失败：返回空目录 ID")
 	}
 	if detailID != directoryID {
-		return validation.New("directory_id", "directory_id 与解析到的远端目录不一致")
+		return nil, validation.New("directory_id", "directory_id 与解析到的远端目录不一致")
 	}
 	if detail.FileCategory != v115open.TypeDir {
-		return validation.New("directory_id", "directory_id 指向的远端对象不是目录")
+		return nil, validation.New("directory_id", "directory_id 指向的远端对象不是目录")
 	}
 	detailPath := strmWebhookDirectoryDetailRemotePath(detail)
 	if detailPath == "" {
-		return errors.New("解析远端目录详情失败：缺少远端路径")
+		return nil, errors.New("解析远端目录详情失败：缺少远端路径")
 	}
 	if detailPath != directoryPath {
-		return validation.New("directory_id", "directory_id 与 directory_path 不一致")
+		return nil, validation.New("directory_id", "directory_id 与 directory_path 不一致")
 	}
 	if !remotePathWithin(detailPath, syncPath.RemotePath) {
-		return validation.New("directory_path", "远端目录不在同步远端目录下")
+		return nil, validation.New("directory_path", "远端目录不在同步远端目录下")
 	}
-	return nil
+	if syncPath.SourceType == models.SourceType115 && len(detail.Paths) > 0 {
+		parts := append([]v115open.FileDetailPath(nil), detail.Paths...)
+		return append(parts, v115open.FileDetailPath{FileId: detail.FileId, Name: detail.FileName}), nil
+	}
+	return nil, nil
 }
 
 func strmWebhookDirectoryDetailRemotePath(detail *v115open.FileDetail) string {

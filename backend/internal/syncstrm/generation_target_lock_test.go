@@ -20,6 +20,30 @@ import (
 	syncscope "qmediasync/internal/strm/scope"
 )
 
+func TestWindowsStrmTargetLockUsesCaseInsensitivePath(t *testing.T) {
+	if filepath.Separator != '\\' {
+		t.Skip("仅 Windows 使用大小写等价目标")
+	}
+	directory, previous := t.TempDir(), -1
+	for _, name := range []string{"Movie.strm", "movie.strm"} {
+		unlock := lockStrmTarget(filepath.Join(directory, name))
+		locked := -1
+		for i := range strmTargetLocks {
+			if strmTargetLocks[i].TryLock() {
+				strmTargetLocks[i].Unlock()
+			} else {
+				locked = i
+				break
+			}
+		}
+		unlock()
+		if locked < 0 || previous >= 0 && locked != previous {
+			t.Fatalf("同一 Windows 目标使用了不同的锁：previous=%d locked=%d", previous, locked)
+		}
+		previous = locked
+	}
+}
+
 func TestGenerationRefreshResolutionFailurePreventsFileChanges(t *testing.T) {
 	for _, parentTaskID := range []uint{0, 1} {
 		t.Run(fmt.Sprintf("parent=%d", parentTaskID), func(t *testing.T) {

@@ -3,7 +3,6 @@ package syncstrm
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"qmediasync/internal/models"
@@ -85,7 +84,7 @@ func validate115FilePage(files []v115open.File, total int64, offset, limit int, 
 }
 
 func valid115FileName(name string) bool {
-	return name != "" && name != "." && name != ".." && filepath.Base(name) == name && !strings.ContainsAny(name, "/\\\x00")
+	return name != "" && name != "." && name != ".." && !strings.ContainsRune(name, 0)
 }
 
 // validate115FilePageIdentities 在规则过滤前检查原始页，调用方串行访问 seen。

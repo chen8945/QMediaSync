@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -85,16 +84,6 @@ func TestStrmGenerationScopeValidatesRemotePaths(t *testing.T) {
 				}
 				return
 			}
-			if runtime.GOOS == "windows" && strings.HasSuffix(tt.remotePath, " ") {
-				if err == nil {
-					t.Fatal("Windows 不能将末尾空格目录映射到不同的实际路径")
-				}
-				var count int64
-				if err := db.Db.Model(&models.SyncFile{}).Count(&count).Error; err != nil || count != 0 {
-					t.Fatalf("不可表示路径产生了成果：count=%d err=%v", count, err)
-				}
-				return
-			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -137,19 +126,6 @@ func TestStrmGenerationScopeDirectoryScanPreservesSpaces(t *testing.T) {
 			}
 			if _, err := ProcessPendingStrmGenerationTasks(t.Context(), service, 1); err != nil {
 				t.Fatal(err)
-			}
-			if runtime.GOOS == "windows" && strings.HasSuffix(name, " ") {
-				if err := db.Db.First(parent, parent.ID).Error; err != nil {
-					t.Fatal(err)
-				}
-				if parent.Status != models.StrmGenerationStatusFailed || parent.LastError == "" {
-					t.Fatalf("不可表示目录应明确失败：%+v", parent)
-				}
-				var count int64
-				if err := db.Db.Model(&models.StrmGenerationTask{}).Where("parent_task_id = ?", parent.ID).Count(&count).Error; err != nil || count != 0 {
-					t.Fatalf("不可表示目录产生了子任务：%d %v", count, err)
-				}
-				return
 			}
 			var child models.StrmGenerationTask
 			if err := db.Db.Where("parent_task_id = ?", parent.ID).First(&child).Error; err != nil || child.Path != "/"+name {

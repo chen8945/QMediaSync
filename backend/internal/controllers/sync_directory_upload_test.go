@@ -18,9 +18,82 @@ import (
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 	syncconfig "qmediasync/internal/strm/config"
+	v115open "qmediasync/internal/v115/openapi"
 
 	"github.com/gin-gonic/gin"
 )
+
+func TestSyncPathAggregatePreservesLiteralRootOnSettingsUpdate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldFactory, oldLogger := newSyncPathConfigService, helpers.AppLogger
+	t.Cleanup(func() { newSyncPathConfigService, helpers.AppLogger = oldFactory, oldLogger })
+	handle := setupControllerTestDB(t, &models.Account{}, &models.SyncPath{}, &models.SyncFile{},
+		&models.DirectoryUploadRule{}, &models.SyncPathIdempotencyRecord{})
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	var createdRoot string
+	newSyncPathConfigService = func() *syncconfig.Service {
+		return syncconfig.NewService(syncconfig.ServiceOptions{
+			DB: handle, CreateLocalDirectory: func(p string) error { createdRoot = p; return nil },
+		})
+	}
+	account := &models.Account{SourceType: models.SourceType115, Name: "115"}
+	if err := handle.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+	parts := []v115open.FileDetailPath{{FileId: "0"}, {FileId: "media", Name: "Media"}, {FileId: "root", Name: "Movies\\2026"}}
+	local := t.TempDir()
+	input := map[string]any{
+		"source_type": "115", "account_id": account.ID, "base_cid": "root", "local_path": local,
+		"remote_path": models.Raw115RootPath(parts), "root_path_parts": parts,
+	}
+	router := gin.New()
+	router.POST("/sync/paths", CreateSyncPathAggregate)
+	router.PUT("/sync/paths/:id", UpdateSyncPathAggregate)
+	save := func(method, url string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"sync_path": input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(method, url, bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		return response
+	}
+	if response := save(http.MethodPost, "/sync/paths"); response.Code != http.StatusCreated {
+		t.Fatalf("创建失败：HTTP=%d %s", response.Code, response.Body)
+	}
+	var before models.SyncPath
+	if err := handle.First(&before, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(local, "Media", "Movies＼2026")
+	if before.RootPathsStr == "" || filepath.Clean(createdRoot) != want {
+		t.Fatalf("未按原始组件创建根：path=%q created=%q", before.RemotePath, createdRoot)
+	}
+	delete(input, "root_path_parts")
+	input["enable_cron"] = true
+	if response := save(http.MethodPut, "/sync/paths/1"); response.Code != http.StatusOK {
+		t.Fatalf("修改设置失败：HTTP=%d %s", response.Code, response.Body)
+	}
+	var after models.SyncPath
+	if err := handle.First(&after, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !after.EnableCron || after.BaseCid != before.BaseCid || after.RemotePath != before.RemotePath ||
+		after.RootPathsStr != before.RootPathsStr || filepath.Clean(createdRoot) != want {
+		t.Fatalf("仅修改设置丢失原始根：root=%+v created=%q", after, createdRoot)
+	}
+	input["base_cid"], input["remote_path"] = "other", `\Other\2026`
+	if response := save(http.MethodPut, "/sync/paths/1"); response.Code != http.StatusOK {
+		t.Fatalf("更换普通根失败：HTTP=%d %s", response.Code, response.Body)
+	}
+	if err := handle.First(&after, 1).Error; err != nil || after.RootPathsStr != "" || after.RemotePath != "Other/2026" ||
+		filepath.Clean(createdRoot) != filepath.Join(local, "Other", "2026") {
+		t.Fatalf("更换根未清除旧组件或沿用普通规范化：root=%+v created=%q err=%v", after, createdRoot, err)
+	}
+}
 
 func TestSyncPathAggregateRegexSaveRoundTripAndValidation(t *testing.T) {
 	gin.SetMode(gin.TestMode)

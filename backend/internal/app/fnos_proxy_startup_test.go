@@ -24,6 +24,7 @@ import (
 	"qmediasync/internal/fnosproxy"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	v115open "qmediasync/internal/v115/openapi"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -355,6 +356,12 @@ func TestFnosProxyTrustedRootsAndAccountScopedCandidates(t *testing.T) {
 		}
 		path := models.SyncPath{LocalPath: root, RemotePath: "Movies", SourceType: models.SourceType115, AccountId: account.ID}
 		path.BaseCid = account.UserId
+		if account == &other {
+			path.RemotePath = "Movies/2026"
+			if err := path.Set115RootPaths([]v115open.FileDetailPath{{FileId: path.BaseCid, Name: path.RemotePath}}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := db.Db.Create(&path).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -366,7 +373,7 @@ func TestFnosProxyTrustedRootsAndAccountScopedCandidates(t *testing.T) {
 		}
 	}
 	roots, err := fnosOutputRoots(t.Context())
-	if err != nil || len(roots) != 2 || roots[0] != filepath.Join(root, "Movies") {
+	if err != nil || len(roots) != 2 || roots[0] != filepath.Join(root, "Movies") || roots[1] != filepath.Join(root, "Movies／2026") {
 		t.Fatalf("output roots lost the source directory: %v %v", roots, err)
 	}
 	origins, err := fnosKnownOrigins(t.Context())

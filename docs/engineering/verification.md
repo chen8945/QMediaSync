@@ -17,7 +17,7 @@
 - 会修改 `time.Local` 等进程级启动状态的用例使用独立子进程；顺序运行及 cleanup 写回不能隔离其他定时器的并发读取。race 失败须定位真实读写，不能以关闭符号化后通过代替修复。
 - 文件系统夹具遵循正式入口的路径表示，Windows 同步缓存和 STRM 上传任务使用 `/`；同秒变更采用文件系统可表示的亚秒差值，删除失败使用平台上可复现的真实错误。直接调用同步内部阶段的夹具须取消任务并关闭自有日志；跨平台适配保留 Linux 的断言与失败覆盖。
 - 纯数据夹具的本机绝对路径使用 `testfs.LocalPath` 适配盘符和分隔符，包括 Emby 映射的 `local_root` 与临时图片的绝对路径拒绝用例；媒体服务端与网盘路径保留原格式。真实符号链接使用 `testfs.Symlink`，仅 Windows 明确缺少创建权限时跳过并报告；其他错误仍失败，不以目录联接代替需要真实符号链接解析的用例。POSIX 权限位只在支持的平台断言，其余读写和密钥复用行为继续验证。
-- Windows 的文件信息读取失败用例可通过无需管理员权限的断裂目录联接触发，Linux 保留断裂符号链接；末尾空格等平台无法原样表示的名称验证失败记录与零成果，不能放宽路径保护或跳过用例。普通空格路径仍须验证成功生成。
+- Windows 的文件信息读取失败用例可通过无需管理员权限的断裂目录联接触发，Linux 保留断裂符号链接；平台无法原样表示且没有名称转换约定的输入验证失败记录与零成果，不能放宽路径保护或跳过用例。115 原始组件按名称兼容规则转换时，验证生成成功、远端原名不变及本地范围保护；不再要求末尾空格等可转换名称必然失败。普通空格路径仍须验证成功生成。
 - 业务改动的验证应覆盖成功路径、与改动相关的无效输入或状态冲突、失败处理和关键边界；不要求为无关场景机械增加测试。
 - 纯文档改动至少运行 `git diff --check` 和相对 Markdown 链接检查；不强行构建后端或前端。
 - 无法运行验证时，在最终回复中说明未运行的命令、原因和剩余风险。
@@ -58,7 +58,7 @@
 | STRM 名称匹配优化 | `go test ./internal/syncstrm ./internal/validation`；对名称/正则、手动生成、通用扫描、百度增量与旧记录回填、115 预取/祖先目录/保留目录运行相关 race 和 vet。新增入口回归见 `TestStartOtherKeepsNameChecksForDirectoriesAndPathNames`、`TestBaiduIncrementalAndOldCacheKeepExclusionRules`；匹配短基准不代表整轮同步耗时 | [名称排除](../operations/configuration.md#strm-名称排除) |
 | STRM 后处理跳过结果 | `syncstrm`、`models`、`directoryupload`、`controllers`、`requests` 相关测试/race/vet；覆盖各来源过滤、同名候选、全跳过/混合父子计数、收尾失败重载、历史成功与新跳过并存、启动/周期源清理。隔离 `QMS_TEST_POSTGRES_DSN` 下 `-tags=integration` 运行 `TestGenerationSkippedPostgres`、`TestCleanupSkippedPostgres`，skip 不计通过。前端结果弹窗与状态测试、类型和 lint 检查覆盖查询范围、原因、子项与历史未知数量 | [跳过结果](../architecture/upload-and-strm-processing.md#过滤与跳过结果)、[结果查询](../reference/strm-webhook.md#查询处理结果) |
 | 115 本轮目录关系复用 | `syncstrm` 的 `Test115VerifiedRelationsReuseAndUnknown`、`Test115FullSyncOldDirectoryLocationMustBeConfirmed`、`Test115InFlightConflictPreservesUnresolvedFiles`、`Test115FailedAndCanceledDetailsDoNotTeachRelations`、`Test115PreloadedRootConflictAndRuleChange` 和 `Test115RelationRequestSamples`，以及现有 115 扫描/排除回归；运行相关普通/race/vet，核对真实文件页、请求数、冲突后不生成和清理保护 | [扫描完整性与失败保护](../architecture/sync-orchestration.md) |
-| 同步文件查询索引 | `models`、`backup` 相关普通测试、race 和 vet；SQLite/PostgreSQL 验证新库、64→65、失败重试、修复与备份恢复，保留长路径和原记录；检查文件 ID 查询与同目录查询的结果、不同同步目录隔离，以及 Emby 候选的最新 50 条和排除自身 | [`sync_files`](../reference/database-schema.md#sync_files)、[刷新目标解析](../architecture/emby-library-sync.md#刷新目标解析) |
+| 同步文件查询索引 | `models`、`backup` 相关普通测试、race 和 vet；SQLite/PostgreSQL 验证新库、64→65、失败重试、修复与备份恢复，保留长路径和原记录；检查文件 ID 查询与同目录查询的结果、不同同步目录隔离，以及 Emby 候选的最新 50 条和排除自身。Windows 的 `TestSyncFileWindowsPathFoldIndex` 验证真实大小写等价与可共存的 Unicode 名称、旧分隔符、ASCII／旧 Unicode 函数索引修正、NULL 保留及实际表达式索引命中；`TestWindowsPathKeyMatchesFileSystem` 用真实排他创建核对 Windows 文件名关系。隔离 `QMS_TEST_POSTGRES_DSN` 下以 `-tags=integration` 运行对应 `Postgres` 用例，覆盖默认、C、土耳其 ICU 列排序规则、完整 UTF-16 字符范围和补充平面边界、旧函数修正及索引重建失败回滚。ICU 缺失及非 Windows 的跳过不计通过 | [`sync_files`](../reference/database-schema.md#sync_files)、[刷新目标解析](../architecture/emby-library-sync.md#刷新目标解析) |
 | 配置、密钥或数据库迁移 | `helpers`、`models`、`db` 或相关控制器包测试 | 配置、数据库 schema 与运维 |
 | 飞牛影视反代 | `cd backend && go test . ./internal/app ./internal/fnosproxy ./internal/requests ./internal/models ./internal/controllers ./internal/backup`，新模块与相关并发路径加 `-race`；前端运行相关 Vitest、类型检查和构建。验证固定端口、缺证书仅 HTTP、HTTPS 故障保留 HTTP、保存与应用结果分离、健康同配置不中断、变化重建与缓存清理、恢复门禁；应用入口独立进程保持 115／百度视频流期间完成真实临时库恢复，维护后拒绝新转发；百度真实取链控制器与 SDK 验证期限／取消、锁等待、迟到结果不缓存，以及原生播放 Stop；SQLite／隔离 PostgreSQL 验证 68→69、旧包适配与默认关闭；实机客户端与播放边界另验 | [接口与验证边界](../reference/fnos-proxy-api.md#验证方式)、[部署与排障](../operations/fnos-proxy.md) |
 | 数据库启动、首次配置或部署模板 | 本文“数据库启动与部署验证”的 Go、镜像和脚本检查 | 数据库运维、部署、发布流程 |
@@ -88,6 +88,10 @@
 文件操作安全回归运行 `(cd backend && go test ./internal/requests ./internal/controllers ./internal/openlist ./internal/baidupan)`，覆盖路径空白保真、跨目录整批拒绝且不访问上游、重命名同名保护与旧刮削接口兼容，以及写入成功或失败后的父目录 / 子树失效和旧请求不能回写。百度客户端测试覆盖文件管理顶层与逐项错误、凭据错误分类、旧响应兼容，以及其他接口的 `info` 语义隔离。前端批量操作测试覆盖删除 / 移动 / 复制失败后的强制刷新、取消不刷新、上下文切换保护、刷新再次失败及不自动重发写入；桌面 / 移动表格验证单项操作后保留有效选择、移除消失条目并在手动刷新时清空。移动 / 复制使用真实弹窗验证提交期间关闭按钮、Esc 和取消均被拦截，成功或失败后仍反馈结果、清理选择并刷新；提交前仍可正常关闭。OpenList 客户端同时验证响应丢失不重发、一次认证恢复，以及认证恢复后响应丢失不再重发。重命名使用真实输入弹窗验证名称冲突 / 网络失败后的输入保留与重试、重复确认和关闭保护，以及取消不提交；统一随 Vitest 执行。上述上游交互通过本地 HTTP 替身验证；真实 OpenList 存储驱动的并发重命名保护，以及异步任务完成后的手动刷新须在实际环境复核。
 
 目录浏览排序运行 `(cd backend && go test . ./internal/app ./internal/requests ./internal/controllers ./internal/v115/openapi ./internal/openlist ./internal/baidupan)`，覆盖能力与参数映射、跟随网盘兼容、置顶缓存身份、115 当前层分页和原始 offset、系统目录计数、百度目录分页、OpenList 原生目录刷新及取消、本地可选修改时间。OpenList 公共取消／共享认证和缓存并发变化额外运行相应包的定向 `-race` 测试。
+
+`Test115LiteralDirectoryExclusionsAcrossRounds` 验证真实组件排除、全量与增量复用、目录和单文件入口、旧文件清理及后台账本；`Test115DirectoryScanNameCollisionKeepsIndependentVideos` 验证目录扫描撞名保留旧目标、独立子目录继续和普通多格式视频的 owner。既有 `TestStrmWebhookDirectoryScan` 核对详情组件落库及一次详情请求，`TestFnosProxyTrustedRootsAndAccountScopedCandidates` 同时核对普通和特殊根。
+
+115 特殊同步根的长期回归包括根／根外祖先字面分隔符的目录选择、配置保存重载、旧客户端仅改设置、更换根清理组件、范围锁交接、重启后单文件生成和新旧备份。`TestSaveSyncPathWaitsForOldAndNewLocations` 同时覆盖省略特殊根组件后更换输出目录、显式更换为普通组件、旧新实际位置等待、取消保留配置及释放后保存。`Test115RootLookupUsesOnlyNecessaryRequests` 核对普通根一次路径查询、已知特殊根一次 ID 查询、旧配置只首次消歧，以及根替换时才沿组件列表定位。`TestStartScopeWaitKeepsTransfersRunningAndCanCancel` 覆盖初次范围等待、根详情等待和特殊根范围交接，核对传输队列保持运行、根请求不重复及取消退出；`TestSyncExclusionsAtStartPersistSkippedFiles` 验证排除入口不查询根。使用现有本地夹具，不请求真实网盘；前端运行 `DirectorySelector.test.ts` 和 `AppSyncDirectoryForm.errors.test.ts`。
 
 共享浏览缓存回归同时覆盖 180 秒绝对过期且命中不续期、115 文件／目录双向命中且原始顺序与元数据保留、百度与 OpenList 不同列表语义隔离、刷新使所有排序／视图失效、115 祖先目录改名／移动后的路径失效、失败不缓存及失效代次阻止旧结果回填。并发测试覆盖同一批次合并、取消一个等待者不影响另一位、刷新后不加入旧请求；使用本地上游替身计数，不调用真实网盘。
 
@@ -119,6 +123,16 @@ SDK、OSS 和后台结论的日志验证见 [SDK 日志与完整行验证](#sdk-
 前端运行公共解析、认证与相应领域／组件用例，最终按 [前端命令](#前端命令) 完成全量测试和生产构建。保存用例使用专用服务端文案验证消息与顶层警告到达已有反馈，保存响应有业务数据时同时验证数据保留；缺省消息仍使用操作级回退。首次向导使用既有 app 路由与真实 HTML 脚本用例，验证独立 fetch 的成功／失败反馈、HTTP 与正文状态不一致的拒绝，以及非包络 JSON／非 JSON 错误页的安全回退。
 
 用同一候选构建的后端、主站静态资源和向导，在临时配置下启动一次，用浏览器核对代表性 JSON 调用的数据与反馈并记录结果。复用现有构建、启动和检查方式，不新增测试设施或扩大供应商／数据库矩阵；无法运行的条件如实记录。现有事务和 manager 可选择代表性 SQLite 验证；实际涉及事务实现、恢复或数据库并发时，再按对应规范补隔离 PostgreSQL，skip 不计通过。
+
+## 115 名称转换与上传去重验证
+
+`TestOpen115DriverMappedUploadUsesParentIdentity` 通过真实本地核对和上传入队验证字面名称 `A/extras` 与实际 `A → extras` 的父 ID 隔离，覆盖按正确父 ID 列举、补建、已有目录零补查、歧义宿主及普通分支原请求次数。`Test115CompleteDirectoryListsKeepParentIdentity` 按两种列表顺序验证字面目录和嵌套目录分别生成 STRM，并保留同一父 ID 的真实存在／缺席冲突保护。只修改这两项判断时，运行这两个用例及受影响的上传父目录／目录关系普通、race 回归和包内 vet；数据库及跨平台名称转换实现未变时复用已有矩阵结果。
+
+115 名称转换的长期回归运行 `go test -p 1 ./internal/models ./internal/backup ./internal/syncstrm`。`Test115DirectoryScanNameCollisionKeepsIndependentVideos` 覆盖文件及跨子目录撞名保留旧 STRM、独立分支继续，以及普通多格式视频选择；Windows 的 `Test115WindowsCaseInsensitiveNameConflicts` 和 `TestWindowsStrmTargetLockUsesCaseInsensitivePath` 覆盖等价目标与同一目标锁。对应 `Test115WindowsCaseInsensitiveNameConflictsPostgres` 复用扫描／独立生成场景，覆盖 `Ä`、`I`、`İ`、希腊上下文和补充平面字符，核对旧 STRM 保留及扫描零补查、独立生成一次列表；从 Windows 客户端分别连接默认、C、土耳其 ICU 数据库验证，并用 Linux 客户端运行同组 PostgreSQL 回归。`Test115UploadTargetIdentity` 验证父目录 ID／原名去重、唯一约束和失败重试；`Test115UploadTargetMigrationSQLite` 覆盖旧完整路径索引替换、版本写入失败回滚及重启重试。PostgreSQL 使用隔离 `QMS_TEST_POSTGRES_DSN` 运行 `go test -p 1 -tags=integration ./internal/models -run '^Test115UploadTarget(Identity|Migration)Postgres$'`，Windows 名称场景运行 `go test -p 1 -tags=integration ./internal/syncstrm -run '^Test115WindowsCaseInsensitiveNameConflictsPostgres$'`；缺少 DSN 的跳过不算验证通过。以上使用本地夹具，不请求真实网盘。
+
+`TestUpload115RemoteExistsRequiresTargetIdentity` 使用真实上传执行器和本地 HTTP 响应，覆盖同内容但原名／父目录不同的对象继续实际上传、可靠父目录身份缺失、网盘根及旧任务兼容；正确目标仍只请求一次详情，实际上传保留原名和父目录 ID。`TestManual115FileUsesMappedScope` 覆盖普通路径、父目录或文件名字面分隔符、同目录改名、实际 STRM 内容和一次详情请求；`TestStartScopeWaitKeepsTransfersRunningAndCanCancel` 的 `manual_file_detail`／`manual_file_scope` 覆盖详情与映射范围等待期间传输继续运行、一次请求和取消退出，`manual_file_after_wait`／`manual_file_moved_after_wait` 核对成功等待后才重读详情，同目录改名使用新名称，文件已移动则零生成；既有 `TestStartFileRejectsMovedFileBeforeWriting` 保留直接生成的移动保护。上述用例在 Windows 与 Linux 上运行；数据库矩阵、前端和大规模性能验证在相关实现未变时复用已有结果。
+
+独立生成的 PostgreSQL 共用夹具在 AutoMigrate 后调用生产 `EnsureSyncFileLookupIndexes`，建齐 Windows 路径函数及查询索引。Emby 历史成员／初始缺失回归使用 `testfs.LocalPath` 与同步根派生原生绝对路径，旁车从原视频目录派生；远端路径仍保持原值。账本锁顺序夹具按正常写入规则保存本地路径，目录证据使用原生规范路径，确保无变化目录与变化视频分别更新。继续断言实际等待的是 Emby guard、等待时没有源写入、释放后两个事务提交，视频内容、目录时间和缓存消费均正确。
 
 ## 同步耗时精度验证
 
@@ -490,7 +504,7 @@ cd backend
 GOMAXPROCS=2 GOMEMLIMIT=300MiB QMS_STRM_PERFORMANCE=1 QMS_TEST_POSTGRES_DSN='postgres://用户:密码@127.0.0.1:端口/测试库?sslmode=disable' go test -p 1 -tags=integration -run '^TestSTRMSyncPerformancePostgres$' -count=1 -timeout=40m -v ./internal/syncstrm
 ```
 
-该夹具从空账本开始，用真实 HTTP 分页响应同步两万个视频和两千个目录，依次执行首次全量、重复全量及无变化增量，每轮都创建新同步器，并等正常后台账本完成后停止计时。分别记录生成阶段、后台剩余时间、完整耗时、SQL 和网盘详情／列表／写入数量，核对全部账本及输出文件，重开数据库后再核对完整根链。分页大小为 `1000`，两版沿用同一数据和配额，分别创建各版本的生产索引，以计入新增索引的写入成本；旧版仅适配不支持的根链初始化及断言，不能改动其扫描、HTTP 或保存逻辑。
+该夹具从空账本开始，用真实 HTTP 分页响应同步两万个视频和两千个目录，依次执行首次全量、重复全量及无变化增量，每轮都创建新同步器，并等正常后台账本完成后停止计时。建库同时包含 Emby 与 Jellyfin 配置表，覆盖正常同步收尾对两端配置的读取。分别记录生成阶段、后台剩余时间、完整耗时、SQL 和网盘详情／列表／写入数量，核对全部账本及输出文件；账本路径按现有写入规整规则比较，兼容 Windows 分隔符。重开数据库后再核对完整根链。分页大小为 `1000`，两版沿用同一数据和配额，分别创建各版本的生产索引，以计入新增索引的写入成本；旧版仅适配不支持的根链初始化及断言，不能改动其扫描、HTTP 或保存逻辑。
 
 前端运行 `pnpm exec vitest run test/components/AppEmbySettings.path-mappings.test.ts test/components/AppEmbySettings.errors.test.ts test/unit/emby-proxy-api.test.ts`，以及类型检查、改动文件 lint 和生产构建。覆盖手工映射组件未挂载、不发起隐藏组件的同步目录请求、有／无既有映射时普通设置均可保存、同步启用／停用时保留原映射、保存期间锁定、失败保留输入和坏响应。普通设置请求省略 `path_mappings`，由后端保留当前值；浏览器复核窄屏布局、键盘操作及原删除开关的停用范围。
 

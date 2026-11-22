@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/testfs"
 )
 
 func setupEmbySnapshotPostgres(t *testing.T) (*gorm.DB, string) {
@@ -98,11 +100,11 @@ func seedEmbyPostgresSnapshot(t *testing.T, conn *gorm.DB) (*EmbyConfig, EmbyInd
 	if err := conn.Create(&account).Error; err != nil {
 		t.Fatal(err)
 	}
-	root := SyncPath{SourceType: SourceType115, AccountId: account.ID, BaseCid: "root", LocalPath: "/local", RemotePath: "/media"}
+	root := SyncPath{SourceType: SourceType115, AccountId: account.ID, BaseCid: "root", LocalPath: testfs.LocalPath("/local"), RemotePath: "/media"}
 	if err := conn.Create(&root).Error; err != nil {
 		t.Fatal(err)
 	}
-	file := SyncFile{SourceType: SourceType115, AccountId: account.ID, SyncPathId: root.ID, FileId: "video-1", ParentId: "root", FileName: "movie.mkv", Path: "/media", LocalFilePath: "/local/media/movie.strm", PickCode: "pick-1", Sha1: "generation-1", FileSize: 42, IsVideo: true}
+	file := SyncFile{SourceType: SourceType115, AccountId: account.ID, SyncPathId: root.ID, FileId: "video-1", ParentId: "root", FileName: "movie.mkv", Path: "/media", LocalFilePath: filepath.Join(root.GetFullLocalPath(), "movie.strm"), PickCode: "pick-1", Sha1: "generation-1", FileSize: 42, IsVideo: true}
 	if err := conn.Create(&file).Error; err != nil {
 		t.Fatal(err)
 	}

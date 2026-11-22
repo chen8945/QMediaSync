@@ -308,3 +308,37 @@ func TestMaskedMetadataRemainsSkippedAfterOuterSuccess(t *testing.T) {
 		t.Fatalf("outcome=%+v", result)
 	}
 }
+
+func TestProcessNetFileLedgerReadFailurePreservesTarget(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		name := "new"
+		if existing {
+			name = "existing"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := newScanResultTestSync(t)
+			s.Account.SourceType, s.SourcePath = models.SourceType115, "/media"
+			s.SyncDriver = &fakeDirectoryScanDriver{strmContent: "http://qms.test/new"}
+			file := &SyncFileCache{SourceType: models.SourceType115, FileType: v115open.TypeFile,
+				FileId: "movie", ParentId: "media", Path: s.SourcePath, FileName: "movie.mkv", IsVideo: true}
+			output := file.GetLocalFilePath(s.TargetPath, s.SourcePath)
+			if existing {
+				writeScopeFile(t, output)
+			}
+			if err := db.Db.Migrator().DropTable(&models.SyncFile{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.processNetFile(file); !isFatalSyncError(err) || s.NewStrm != 0 {
+				t.Fatalf("账本读取失败后仍生成文件：error=%v generated=%d", err, s.NewStrm)
+			}
+			content, err := os.ReadFile(output)
+			if existing {
+				if err != nil || string(content) != "original" {
+					t.Fatalf("账本读取失败后修改了原文件：content=%q error=%v", content, err)
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("账本读取失败后创建了新文件：content=%q error=%v", content, err)
+			}
+		})
+	}
+}

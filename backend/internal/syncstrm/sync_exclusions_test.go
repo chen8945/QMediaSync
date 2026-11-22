@@ -96,6 +96,10 @@ func TestSyncExclusionsAtStartPersistSkippedFiles(t *testing.T) {
 
 type excludedEntryDriver struct{ driverImpl }
 
+func (*excludedEntryDriver) prepareRoot(context.Context, string, string, []v115open.FileDetailPath) (*SyncFileCache, error) {
+	return nil, errors.New("排除项不应查询同步根")
+}
+
 func (*excludedEntryDriver) DetailByFileId(context.Context, string) (*SyncFileCache, error) {
 	return nil, errors.New("排除入口不应查询文件详情")
 }
@@ -221,11 +225,13 @@ func TestSyncExclusionsPreserveLocalSTRMName(t *testing.T) {
 		name    string
 		cached  bool
 		oldRoot bool
+		mapped  bool
 	}{
 		{name: "current_root"},
 		{name: "current_root_cached", cached: true},
 		{name: "previous_root", oldRoot: true},
 		{name: "previous_root_cached", cached: true, oldRoot: true},
+		{name: "mapped_parent_cached", cached: true, mapped: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s, _ := new115UploadParentSync(t)
@@ -234,6 +240,17 @@ func TestSyncExclusionsPreserveLocalSTRMName(t *testing.T) {
 			rows := []models.SyncFile{
 				exclusionTestFile(s, "movie", "Media/Film", "movie.mkv", true),
 				exclusionTestFile(s, "stale", "Media/Film", "stale.mkv", true),
+			}
+			if tt.mapped {
+				s.sync115 = &Sync115{}
+				if err := s.confirm115PathDetail(s.Context, "parent", "", &SyncFileCache{FileId: "parent", FileName: "Extras/Movies", FileType: v115open.TypeDir,
+					Paths: []v115open.FileDetailPath{{FileId: "root", Name: "Media"}}}); err != nil {
+					t.Fatal(err)
+				}
+				for i := range rows {
+					rows[i].Path = "Media/Extras/Movies"
+					rows[i].LocalFilePath = filepath.ToSlash(filepath.Join(s.TargetPath, "Media", "Extras／Movies", filepath.Base(rows[i].LocalFilePath)))
+				}
 			}
 			if tt.oldRoot {
 				rows[0].LocalFilePath = filepath.Join(t.TempDir(), "movie.strm")
@@ -251,6 +268,14 @@ func TestSyncExclusionsPreserveLocalSTRMName(t *testing.T) {
 				if err := s.memSyncCache.Insert(file); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if tt.mapped {
+				if err := s.apply115Paths(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tt.oldRoot && !s.localPathExcluded(rows[0].LocalFilePath) {
+				t.Fatal("生成前未按本地 STRM 名称排除")
 			}
 			if err := s.compareLocalFilesWithTempTable(); err != nil {
 				t.Fatal(err)

@@ -34,22 +34,23 @@ func AcquireSyncPathScope(ctx context.Context, id uint, additional ...syncscope.
 
 // AcquireSyncPathScopeWithDB 使用指定数据库等待同步目录；等待不占用数据库事务。
 func AcquireSyncPathScopeWithDB(ctx context.Context, handle *gorm.DB, id uint, additional ...syncscope.Scope) (*SyncPath, func(), error) {
-	return acquireSyncScope(ctx, handle, id, true, "", "", false, additional...)
+	return acquireSyncScope(ctx, handle, id, true, "", "", false, nil, additional...)
 }
 
 // AcquireSyncPathConfigScope 用于修改或删除配置；旧位置无法解析时全局等待，新位置仍严格校验。
+// next 非空时按当前配置保留省略的根组件，成功后回写申请范围所用的配置。
 // 不得用于文件处理，因为旧根无法解析时不会绑定 ScopeLocalRoot。
-func AcquireSyncPathConfigScope(ctx context.Context, handle *gorm.DB, id uint, additional ...syncscope.Scope) (*SyncPath, func(), error) {
-	return acquireSyncScope(ctx, handle, id, true, "", "", true, additional...)
+func AcquireSyncPathConfigScope(ctx context.Context, handle *gorm.DB, id uint, next *SyncPath) (*SyncPath, func(), error) {
+	return acquireSyncScope(ctx, handle, id, true, "", "", true, next)
 }
 
 // AcquireSyncFileScope 只补充本次文件的旧位置，避免每处理一个文件都遍历整个目录。
 // 身份为空时只申请目录范围；得到真实文件身份后，应释放并重新申请。
 func AcquireSyncFileScope(ctx context.Context, id uint, fileID, pickCode string, additional ...syncscope.Scope) (*SyncPath, func(), error) {
-	return acquireSyncScope(ctx, db.Db, id, false, fileID, pickCode, false, additional...)
+	return acquireSyncScope(ctx, db.Db, id, false, fileID, pickCode, false, nil, additional...)
 }
 
-func acquireSyncScope(ctx context.Context, handle *gorm.DB, id uint, allFiles bool, fileID, pickCode string, configOnly bool, additional ...syncscope.Scope) (*SyncPath, func(), error) {
+func acquireSyncScope(ctx context.Context, handle *gorm.DB, id uint, allFiles bool, fileID, pickCode string, configOnly bool, next *SyncPath, additional ...syncscope.Scope) (*SyncPath, func(), error) {
 	for {
 		version := syncPositionVersion()
 		current, scopes, err := readSyncPathScopes(ctx, handle, id, allFiles, fileID, pickCode, configOnly)
@@ -59,7 +60,21 @@ func acquireSyncScope(ctx context.Context, handle *gorm.DB, id uint, allFiles bo
 		if version != syncPositionVersion() {
 			continue
 		}
-		release, waited, err := syncscope.AcquireObserved(ctx, append(slices.Clone(scopes), additional...)...)
+		requestedScopes := append(slices.Clone(scopes), additional...)
+		var planned SyncPath
+		if next != nil {
+			planned = *next
+			parts := planned.RootPathParts
+			if len(parts) == 0 && current.BaseCid == planned.BaseCid && current.RemotePath == planned.RemotePath && current.SourceType == planned.SourceType && current.AccountId == planned.AccountId {
+				parts = current.RootPathParts
+			}
+			if err := planned.Set115RootPaths(parts); err != nil {
+				return nil, nil, err
+			}
+			planned.RemotePath = NormalizeSyncRemotePath(planned.SourceType, planned.RemotePath, parts)
+			requestedScopes = append(requestedScopes, planned.Scope())
+		}
+		release, waited, err := syncscope.AcquireObserved(ctx, requestedScopes...)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -73,7 +88,7 @@ func acquireSyncScope(ctx context.Context, handle *gorm.DB, id uint, allFiles bo
 			release()
 			return nil, nil, err
 		}
-		if fresh.Scope() != current.Scope() {
+		if fresh.Scope() != current.Scope() || next != nil && (fresh.BaseCid != current.BaseCid || fresh.RootPathsStr != current.RootPathsStr) {
 			release()
 			continue
 		}
@@ -96,6 +111,9 @@ func acquireSyncScope(ctx context.Context, handle *gorm.DB, id uint, allFiles bo
 		fresh.ParseVideoAndMetaExt()
 		fresh.ScopeLocalRoot = current.ScopeLocalRoot
 		fresh.scopeHeld = scopes
+		if next != nil {
+			*next = planned
+		}
 		return &fresh, release, nil
 	}
 }

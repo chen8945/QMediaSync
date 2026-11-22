@@ -3,12 +3,12 @@ package syncstrm
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 
+	"qmediasync/internal/helpers"
 	v115open "qmediasync/internal/v115/openapi"
 
 	"golang.org/x/sync/errgroup"
@@ -129,7 +129,7 @@ func (s *SyncStrm) Preload115Dirs(firstFileId string) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if s.IsExcludePath(pathItem.Path) {
+			if s.isExcluded115Directory(pathItem.PathId, pathItem.Path) {
 				continue
 			}
 
@@ -189,24 +189,29 @@ func (s *SyncStrm) Preload115Dirs(firstFileId string) error {
 }
 
 func (s *SyncStrm) GetDepth(pathes []v115open.FileDetailPath) uint {
-	pathArr := []string{}
-	for _, p := range pathes {
-		if p.FileId == "0" {
+	depth := -1
+	if s.SourcePathId == "0" {
+		depth = 0
+	}
+	for _, part := range pathes {
+		if part.FileId == "0" {
 			continue
 		}
-		pathArr = append(pathArr, p.Name)
+		if part.FileId == s.SourcePathId {
+			depth = 0
+			continue
+		}
+		if depth >= 0 {
+			depth++
+		}
 	}
-	firstFilePath := filepath.Join(pathArr...)
-	depth := uint(1)
-	relPath, relErr := filepath.Rel(s.SourcePath, firstFilePath)
-	if relErr != nil {
-		s.Sync.Logger.Warnf("计算相对路径失败：%v", relErr)
+	if depth < 0 {
+		s.Sync.Logger.Debugf("115 首文件父链未包含同步根，不预取目录：root_id=%q", s.SourcePathId)
+		return 3
 	}
-	// 用分隔符分割 relPath，计算深度
-	parts := strings.Split(relPath, string(os.PathSeparator))
-	depth = uint(len(parts))
-	s.Sync.Logger.Infof("计算预取目录深度为 %s => %s，%d", firstFilePath, relPath, depth)
-	return depth
+	depth = max(1, depth)
+	s.Sync.Logger.Infof("按真实目录组件计算预取深度：root_id=%q，depth=%d", s.SourcePathId, depth)
+	return uint(depth)
 }
 
 func (s *SyncStrm) list115Directories(ctx context.Context, parentPath, parentID string) ([]pathQueueItem, error) {
@@ -220,21 +225,26 @@ func (s *SyncStrm) list115Directories(ctx context.Context, parentPath, parentID 
 
 // publish115DirectoryList 保存过滤前的直接子目录；缺页和无效身份不能提供缺席证据。
 func (s *SyncStrm) publish115DirectoryList(ctx context.Context, parentPath, parentID string, items []pathQueueItem) error {
+	rawParentPath := strings.TrimPrefix(parentPath, "/")
 	parentPath = normalizeStrmRemotePath(parentPath)
 	facts := make(map[string]verified115Path, len(items)+1)
 	for _, item := range items {
-		cleanPath := filepath.ToSlash(filepath.Clean(item.Path))
-		if item.PathId == "" || item.PathId == "0" || item.PathId == parentID || item.Path == "" ||
-			strings.ContainsAny(item.Path, "\\\x00") || strings.Contains(item.Path, "**") || cleanPath != item.Path ||
-			normalizeStrmRemotePath(filepath.Dir(cleanPath)) != parentPath {
-			return fmt.Errorf("115 子目录身份或路径不完整：%s", parentPath)
+		name := item.Name
+		if name == "" {
+			name = filepath.Base(item.Path)
+		}
+		if item.PathId == "" || item.PathId == "0" || item.PathId == parentID || !valid115FileName(name) ||
+			normalizeStrmRemotePath(helpers.Join115RemotePath(parentPath, name)) != normalizeStrmRemotePath(item.Path) {
+			return fmt.Errorf("115 子目录身份或路径不完整：parent_id=%q，parent_path=%q，file_id=%q，file_name=%q，path=%q", parentID, parentPath, item.PathId, name, item.Path)
 		}
 		if _, duplicate := facts[item.PathId]; duplicate {
 			return fmt.Errorf("115 子目录身份重复：%s", parentPath)
 		}
-		facts[item.PathId] = verified115Path{path: strings.TrimPrefix(cleanPath, "/"), parentID: parentID, within: true, mtime: item.Mtime}
+		facts[item.PathId] = verified115Path{path: strings.TrimPrefix(item.Path, "/"), name: name, parentPath: rawParentPath,
+			localPath: item.LocalPath, parentID: parentID, within: true, mtime: item.Mtime}
 	}
-	rootPath := strings.TrimPrefix(parentPath, "/")
+
+	rootPath := rawParentPath
 	if rootPath == "" {
 		rootPath = "/"
 	}
@@ -245,7 +255,7 @@ func (s *SyncStrm) publish115DirectoryList(ctx context.Context, parentPath, pare
 	s.sync115.pathMu.Lock()
 	defer s.sync115.pathMu.Unlock()
 	for id, fact := range s.sync115.paths {
-		if id != parentID && normalizeStrmRemotePath(filepath.Dir(fact.path)) == parentPath {
+		if id != parentID && (fact.parentID == parentID || fact.parentID == "" && normalizeStrmRemotePath(filepath.Dir(fact.path)) == parentPath) {
 			if _, listed := facts[id]; !listed {
 				s.sync115.pathConflict = true
 				return fmt.Errorf("115 完整子目录列表与本轮目录位置冲突：%s", parentPath)
@@ -255,6 +265,6 @@ func (s *SyncStrm) publish115DirectoryList(ctx context.Context, parentPath, pare
 	if s.sync115.completeDirs == nil {
 		s.sync115.completeDirs = make(map[string]bool)
 	}
-	s.sync115.completeDirs[parentPath] = true
+	s.sync115.completeDirs[parentID] = true
 	return nil
 }

@@ -27,6 +27,7 @@ func (p EmbyCleanupPolicy) AllowsDirectoryContent() bool { return p.Version == 2
 
 // EmbyDirectoryAncestor 保留真实云端父子链；Path 是该目录本身的路径。
 type EmbyDirectoryAncestor struct {
+	Name     string `json:"file_name,omitempty"` // 仅原始组件无法用平面路径表达时保留。
 	FileID   string `json:"file_id"`
 	ParentID string `json:"parent_id"`
 	Path     string `json:"path"`

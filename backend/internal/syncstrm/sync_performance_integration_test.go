@@ -208,7 +208,7 @@ func setupSTRMPerformancePostgres(t *testing.T) (*strmPerformanceSQLCounter, fun
 		}
 	})
 	if err := db.Db.AutoMigrate(&models.Account{}, &models.SyncPath{}, &models.Sync{}, &models.SyncFile{},
-		&models.DbDownloadTask{}, &models.DbUploadTask{}, &models.Settings{}, &models.EmbyConfig{},
+		&models.DbDownloadTask{}, &models.DbUploadTask{}, &models.Settings{}, &models.EmbyConfig{}, &models.JellyfinConfig{},
 		&models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.EmbyLibraryRefreshTask{},
 		&models.Media{}, &models.ScrapePath{}, &models.SyncPathScrapePath{}); err != nil {
 		t.Fatal(err)
@@ -445,7 +445,7 @@ func assertSTRMPerformanceLedger(t *testing.T, account models.Account, root mode
 		if file.FileCategory == v115open.TypeFile {
 			local = strings.TrimSuffix(local, ".mkv") + ".strm"
 		}
-		if row.SourceType != models.SourceType115 || row.AccountId != account.ID || row.SyncPathId != root.ID || row.ParentId != file.Pid || row.FileName != file.FileName || row.FileType != file.FileCategory || strings.TrimPrefix(row.Path, "/") != filepath.ToSlash(parent) || row.LocalFilePath != local || row.MTime != file.ModifiedAt() || row.IsVideo != (file.FileCategory == v115open.TypeFile) || row.PickCode != file.PickCode || row.Sha1 != file.Sha1 || row.FileSize != file.FileSize {
+		if row.SourceType != models.SourceType115 || row.AccountId != account.ID || row.SyncPathId != root.ID || row.ParentId != file.Pid || row.FileName != file.FileName || row.FileType != file.FileCategory || strings.TrimPrefix(row.Path, "/") != filepath.ToSlash(parent) || row.LocalFilePath != models.SyncFileLocalPathForWrite(local) || row.MTime != file.ModifiedAt() || row.IsVideo != (file.FileCategory == v115open.TypeFile) || row.PickCode != file.PickCode || row.Sha1 != file.Sha1 || row.FileSize != file.FileSize {
 			t.Fatalf("ledger lost normal response identity: %+v", row)
 		}
 		info, err := os.Stat(local)

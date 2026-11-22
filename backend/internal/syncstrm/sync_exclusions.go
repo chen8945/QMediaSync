@@ -29,8 +29,9 @@ func (s *SyncStrm) prepareSyncExclusions() error {
 				if local == "" {
 					local = s.MakeFullLocalPath(&row)
 				}
-				if s.IsExcludeName(row.FileName) || s.IsExcludePath(row.Path) ||
-					local != "" && (s.IsExcludeName(filepath.Base(local)) || s.IsExcludePath(s.remotePathForLocal(local))) {
+				file := &SyncFileCache{FileName: row.FileName, Path: row.Path, ParentId: row.ParentId, SourceType: row.SourceType}
+				if s.isExcludedFile(file) ||
+					local != "" && (s.IsExcludeName(filepath.Base(local)) || s.localSourceExcluded(local)) {
 					s.protectExcludedSyncFile(&row)
 				}
 			}
@@ -76,9 +77,21 @@ func (s *SyncStrm) protectExcludedSyncFile(file *models.SyncFile) {
 	}
 }
 
-// localPathExcluded 同时检查当前名称和旧源文件到本地目标的映射，如 movie.mkv → movie.strm。
+// localSourceExcluded 同时检查当前名称和旧源文件到本地目标的映射，如 movie.mkv → movie.strm。
+func (s *SyncStrm) localSourceExcluded(local string) bool {
+	if s.sync115 != nil && s.sync115.hasMappedPaths {
+		if file, _ := s.memSyncCache.GetByLocalPath(filepath.ToSlash(local)); file != nil {
+			return s.isExcludedFile(file) || file.FileType != v115open.TypeDir && s.IsExcludeName(filepath.Base(local))
+		}
+		if directory, relative := s.mapped115LocalDirectory(local); directory != nil {
+			return s.isExcludedFile(directory) || s.isExcludedPathNames(relative)
+		}
+	}
+	return s.IsExcludePath(s.remotePathForLocal(local))
+}
+
 func (s *SyncStrm) localPathExcluded(local string) bool {
-	if s.IsExcludePath(s.remotePathForLocal(local)) {
+	if s.localSourceExcluded(local) {
 		return true
 	}
 	local = normalizedScanPath(local)

@@ -36,6 +36,8 @@ Emby 和 Jellyfin 各挂载一个 `MediaServerSettings` 实例，首次访问时
 
 选库 API 返回领域结果 `{ libraries, warnings }`，成功清单仍更新选项，清理已删除库记录的警告显示在现有反馈区。保存后的刷新将警告追加到已保存说明和原应用警告；没有新警告时保留原反馈。选项和警告共同受选库请求门控保护，迟到或卸载后的响应不得回写。
 
+115 特殊同步根选择透传目录接口的 `root_path_parts`，实际存放目录预览使用服务端 `local_relative_path`／保存后返回的 `root_local_path`。更换来源、账号或根时同步清除旧组件；前端不复制文件系统名称转换，也不补查网盘详情。
+
 ## 组件和请求边界
 
 - Vue 代码使用 Composition API 和 `<script setup lang="ts">`。组件、页面和 composable 的通用类型约定见 [AI 编码助手工作说明](ai-assistant.md#前端约定)。

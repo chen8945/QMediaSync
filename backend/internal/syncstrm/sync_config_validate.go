@@ -80,7 +80,7 @@ func (config *SyncStrmConfig) compileExcludeNameRegexes() error {
 }
 
 func (s *SyncStrm) ValidFile(file *SyncFileCache) bool {
-	if s.IsExcludeName(file.FileName) || s.IsExcludePath(file.GetPath()) {
+	if s.isExcludedFile(file) {
 		s.Sync.Logger.Warnf("文件 %s 的名称或父目录被排除，跳过", file.GetFullRemotePath())
 		return false
 	}
@@ -154,7 +154,25 @@ func (s *SyncStrm) IsExcludePath(path string) bool {
 	if len(s.Config.ExcludeNames) == 0 && len(s.Config.excludeNameRegexes) == 0 {
 		return false
 	}
-	// 分隔路径
+	if len(s.root115Parts) > 0 {
+		root, candidate := strings.TrimPrefix(s.SourcePath, "/"), strings.TrimPrefix(path, "/")
+		tail, within := strings.CutPrefix(candidate, root+"/")
+		if candidate == root || within {
+			for _, part := range s.root115Parts {
+				if part.FileId != "0" && s.IsExcludeName(part.Name) {
+					return true
+				}
+			}
+			if candidate == root {
+				return false
+			}
+			path = tail
+		}
+	}
+	return s.isExcludedPathNames(path)
+}
+
+func (s *SyncStrm) isExcludedPathNames(path string) bool {
 	pathParts := strings.SplitSeq(filepath.ToSlash(path), "/")
 	for part := range pathParts {
 		// 根路径的空段和路径导航符不是实际目录名称。
@@ -170,7 +188,7 @@ func (s *SyncStrm) IsExcludePath(path string) bool {
 
 // generationSkipReason 复用名称和大小规则；元数据仍由各入口决定是否处理。
 func (s *SyncStrm) generationSkipReason(file *SyncFileCache) string {
-	if s.IsExcludeName(file.FileName) || s.IsExcludePath(file.GetPath()) {
+	if s.isExcludedFile(file) {
 		return "文件名称或父目录被排除"
 	}
 	if file.IsVideo && file.FileSize < s.GetMinVideoSize() {

@@ -94,6 +94,16 @@ func supportsLogicalSchemaVersion(version int) bool {
 
 // logicalTablesForSchemaVersion 只回退明确新增的表和列，其他清单、行及文件校验保持原样。
 func logicalTablesForSchemaVersion(tables []logicalTable, version int) []logicalTable {
+	if version < 73 {
+		for i := range tables {
+			if tables[i].Name == "sync_paths" {
+				tables[i].Columns = slices.DeleteFunc(tables[i].Columns, func(column logicalColumn) bool { return column.Name == "root_paths_str" })
+			}
+			if tables[i].Name == "strm_generation_tasks" {
+				tables[i].Columns = slices.DeleteFunc(tables[i].Columns, func(column logicalColumn) bool { return column.Name == "remote_paths_str" })
+			}
+		}
+	}
 	if version < 72 {
 		for i := range tables {
 			if tables[i].Name == "syncs" {

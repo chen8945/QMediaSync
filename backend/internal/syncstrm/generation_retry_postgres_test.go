@@ -72,6 +72,9 @@ func setupGenerationRetryPostgresTestDB(t *testing.T) (*models.Account, *models.
 	if err := conn.AutoMigrate(&models.Account{}, &models.SyncPath{}, &models.Sync{}, &models.SyncFile{}, &models.StrmGenerationTask{}, &models.Settings{}, &models.DbUploadTask{}, &models.EmbyIndexState{}); err != nil {
 		t.Fatal(err)
 	}
+	if err := models.EnsureSyncFileLookupIndexes(conn); err != nil {
+		t.Fatal(err)
+	}
 	sp.ID = 0
 	for _, row := range []any{account, sp, models.SettingsGlobal} {
 		if err := conn.Create(row).Error; err != nil {

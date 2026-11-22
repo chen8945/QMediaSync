@@ -27,10 +27,12 @@ import (
 )
 
 type DirResp struct {
-	Id           string `json:"id"`
-	Name         string `json:"name"`
-	Path         string `json:"path"`
-	ModifiedTime *int64 `json:"modified_time,omitempty"`
+	RootPathParts     []v115open.FileDetailPath `json:"root_path_parts,omitempty"`
+	LocalRelativePath string                    `json:"local_relative_path,omitempty"`
+	Id                string                    `json:"id"`
+	Name              string                    `json:"name"`
+	Path              string                    `json:"path"`
+	ModifiedTime      *int64                    `json:"modified_time,omitempty"`
 }
 
 // GetPathList 获取目录列表
@@ -262,6 +264,11 @@ func read115DirectoryPages(
 			return nil, err
 		}
 		foundFile := false
+		var parentParts []v115open.FileDetailPath
+		parentAmbiguous := false
+		for _, part := range resp.Path {
+			parentAmbiguous = parentAmbiguous || part.FileId.String() != "0" && strings.ContainsAny(part.Name, "/\\")
+		}
 		for _, item := range resp.Data {
 			if _, exists := seen[item.FileId]; exists || item.FileId == "" {
 				return nil, fmt.Errorf("115 目录分页出现重复或无效条目，请刷新重试")
@@ -271,10 +278,23 @@ func read115DirectoryPages(
 				foundFile = true
 				continue
 			}
-			folders = append(folders, DirResp{
+			dir := DirResp{
 				Id: item.FileId, Name: item.FileName,
 				Path: pathpkg.Join(resp.PathStr, item.FileName),
-			})
+			}
+			if parentAmbiguous || strings.ContainsAny(item.FileName, "/\\") {
+				if parentParts == nil {
+					parentParts = make([]v115open.FileDetailPath, 0, len(resp.Path))
+					for _, part := range resp.Path {
+						parentParts = append(parentParts, v115open.FileDetailPath{FileId: part.FileId.String(), Name: part.Name})
+					}
+				}
+				parts := append(append([]v115open.FileDetailPath(nil), parentParts...), v115open.FileDetailPath{FileId: item.FileId, Name: item.FileName})
+				if err := set115DirectoryParts(&dir, parts); err != nil {
+					return nil, err
+				}
+			}
+			folders = append(folders, dir)
 		}
 		// count 已包含系统目录；offset 必须按原始条目数而非目录数推进。
 		offset += len(resp.Data)
@@ -282,6 +302,17 @@ func read115DirectoryPages(
 			return folders, ctx.Err()
 		}
 	}
+}
+
+func set115DirectoryParts(dir *DirResp, parts []v115open.FileDetailPath) error {
+	root := models.SyncPath{SourceType: models.SourceType115, BaseCid: dir.Id, RemotePath: models.Raw115RootPath(parts)}
+	if err := root.Set115RootPaths(parts); err != nil {
+		return err
+	}
+	if len(root.RootPathParts) > 0 {
+		dir.Path, dir.RootPathParts, dir.LocalRelativePath = root.RemotePath, root.RootPathParts, root.RootLocalPath
+	}
+	return nil
 }
 
 // GetBaiduPanPathList 使用普通 list 的 folder=1 和 start/limit 分页。
@@ -786,6 +817,7 @@ func CreateDir(c *gin.Context) {
 	}
 	var err error
 	var pathId string
+	var rootParts []v115open.FileDetailPath
 	var account *models.Account
 	if req.SourceType != models.SourceTypeLocal {
 		account, err = models.ReadAccount(c.Request.Context(), req.AccountID)
@@ -804,7 +836,7 @@ func CreateDir(c *gin.Context) {
 	case models.SourceTypeOpenList:
 		pathId, err = makeOpenListPath(req.ParentID, req.Name, account)
 	case models.SourceType115:
-		pathId, err = make115PathList(req.ParentID, req.ParentPath, req.Name, account)
+		pathId, rootParts, err = make115PathList(req.ParentID, req.ParentPath, req.Name, account)
 	case models.SourceTypeBaiduPan:
 		pathId, err = makeBaiduPanPathList(req.ParentID, req.Name, account)
 	default:
@@ -827,6 +859,12 @@ func CreateDir(c *gin.Context) {
 		Id:   pathId,
 		Name: req.Name,
 		Path: filepath.ToSlash(filepath.Join(req.ParentPath, req.Name)),
+	}
+	if len(rootParts) > 0 {
+		if err := set115DirectoryParts(&dirResp, rootParts); err != nil {
+			writePathOperationError(c, err, "读取新目录路径失败")
+			return
+		}
 	}
 	httpapi.Success(c, http.StatusCreated, dirResp, "创建目录成功")
 }
@@ -866,24 +904,26 @@ func makeOpenListPath(parentId string, folderName string, account *models.Accoun
 }
 
 // 创建 115 目录
-func make115PathList(parentId, parentPath, folderName string, account *models.Account) (string, error) {
+func make115PathList(parentId, parentPath, folderName string, account *models.Account) (string, []v115open.FileDetailPath, error) {
 	if parentId == "" {
 		parentId = "0"
 	}
 	// 检查父目录是否存在
 	client := account.Get115Client()
+	var parts []v115open.FileDetailPath
 	if parentId != "0" {
-		_, err := client.GetFsDetailByCid(context.Background(), parentId)
+		detail, err := client.GetFsDetailByCid(context.Background(), parentId)
 		if err != nil {
-			return "", fmt.Errorf("获取 115 目录详情失败，目录可能不存在：%w", err)
+			return "", nil, fmt.Errorf("获取 115 目录详情失败，目录可能不存在：%w", err)
 		}
+		parts = append(detail.Paths, v115open.FileDetailPath{FileId: detail.FileId, Name: detail.FileName})
 	}
 	newDir := filepath.ToSlash(filepath.Join(parentPath, folderName))
 	newPathId, err := client.MkDir(context.Background(), parentId, folderName)
 	if err != nil {
-		return "", fmt.Errorf("创建 115 目录失败：%s，错误：%w", newDir, err)
+		return "", nil, fmt.Errorf("创建 115 目录失败：%s，错误：%w", newDir, err)
 	}
-	return newPathId, nil
+	return newPathId, append(parts, v115open.FileDetailPath{FileId: newPathId, Name: folderName}), nil
 }
 
 func makeBaiduPanPathList(parentId string, folderName string, account *models.Account) (string, error) {

@@ -1,15 +1,16 @@
 package syncstrm
 
 import (
-	"qmediasync/internal/models"
-	v115open "qmediasync/internal/v115/openapi"
-
 	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
 
 	"golang.org/x/sync/errgroup"
+
+	"qmediasync/internal/helpers"
+	"qmediasync/internal/models"
+	v115open "qmediasync/internal/v115/openapi"
 )
 
 // 115 文件路径处理器
@@ -159,36 +160,38 @@ func (s *SyncStrm) publish115DirectoryDetail(ctx context.Context, pathId, expect
 		Name:   detail.FileName,
 	})
 	foundRoot := s.SourcePathId == "0"
-	seen := make(map[string]struct{})
+	seen := make(map[string]struct{}, len(paths))
+	facts := make(map[string]verified115Path, len(paths))
+	fullPath, localPath, parentID := "", "", "0"
+	within := foundRoot
 	for i, part := range paths {
 		if part.FileId == "0" {
 			continue
 		}
-		if part.FileId == "" || part.Name == "" || part.Name == "." || part.Name == ".." ||
-			strings.ContainsAny(part.Name, "/\\") || strings.Contains(part.Name, "**") {
-			return fmt.Errorf("115 目录祖先身份或名称不完整：path_id=%s，ancestor_id=%q，ancestor_name=%q", pathId, part.FileId, part.Name)
+		if part.FileId == "" || !valid115FileName(part.Name) {
+			return fmt.Errorf("115 目录节点身份或名称无效：path_id=%q，index=%d，ancestor_id=%q，ancestor_name=%q", pathId, i, part.FileId, part.Name)
 		}
 		if _, duplicate := seen[part.FileId]; duplicate {
 			return fmt.Errorf("115 目录祖先身份重复：path_id=%q，index=%d，ancestor_id=%q", pathId, i, part.FileId)
 		}
 		seen[part.FileId] = struct{}{}
-		foundRoot = foundRoot || part.FileId == s.SourcePathId
+		parentPath := fullPath
+		fullPath = helpers.Join115RemotePath(fullPath, part.Name)
+		localName := helpers.Local115Name(part.Name)
+		if localName == part.Name && localPath == parentPath {
+			localPath = fullPath
+		} else {
+			localPath = filepath.ToSlash(filepath.Join(localPath, localName))
+		}
+		isRoot := part.FileId == s.SourcePathId
+		within = within || isRoot
+		foundRoot = foundRoot || isRoot
+		facts[part.FileId] = verified115Path{path: fullPath, name: part.Name, parentPath: parentPath,
+			localPath: localPath, parentID: parentID, within: within, root: isRoot}
+		parentID = part.FileId
 	}
 	if !foundRoot && !allowOutside {
 		return fmt.Errorf("115 目录不在本轮同步根内：path_id=%s", pathId)
-	}
-	facts := make(map[string]verified115Path, len(paths))
-	fullPath, parentID := "", "0"
-	within := s.SourcePathId == "0"
-	for _, part := range paths {
-		if part.FileId == "0" {
-			continue
-		}
-		fullPath = filepath.ToSlash(filepath.Join(fullPath, part.Name))
-		isRoot := part.FileId == s.SourcePathId
-		within = within || isRoot
-		facts[part.FileId] = verified115Path{path: fullPath, parentID: parentID, within: within, root: isRoot}
-		parentID = part.FileId
 	}
 	if pathId == "0" {
 		facts["0"] = verified115Path{path: "/", within: true, root: true}
@@ -202,11 +205,16 @@ func (s *SyncStrm) publish115DirectoryDetail(ctx context.Context, pathId, expect
 // 每个目录只保留完整路径和直接父 ID，不复制整条祖先切片。
 // ponytail: 很深的目录会重复保存路径前缀；实测内存不足时再改为按父 ID 拼接。
 type verified115Path struct {
-	path     string
-	parentID string
-	within   bool
-	root     bool
-	mtime    int64
+	path            string
+	name            string
+	parentPath      string
+	localPath       string
+	parentID        string
+	within          bool
+	root            bool
+	mtime           int64
+	excluded        bool
+	exclusionsKnown bool
 }
 
 func (s *SyncStrm) publish115Paths(ctx context.Context, facts map[string]verified115Path) error {
@@ -221,7 +229,19 @@ func (s *SyncStrm) publish115Paths(ctx context.Context, facts map[string]verifie
 	newPathIDs := make(map[string]string, len(facts))
 	for id, fact := range facts {
 		key := normalizeStrmRemotePath(fact.path)
-		if fact.within && !fact.root && s.sync115.completeDirs[normalizeStrmRemotePath(filepath.Dir(key))] && s.sync115.pathIDs[key] == "" {
+		old, known := s.sync115.paths[id]
+		parentID := fact.parentID
+		if parentID == "" {
+			parentID = old.parentID
+		}
+		if parentID == "" {
+			parent := fact.parentPath
+			if parent == "" {
+				parent = filepath.Dir(key)
+			}
+			parentID = s.sync115.pathIDs[normalizeStrmRemotePath(parent)]
+		}
+		if fact.within && !fact.root && s.sync115.completeDirs[parentID] && !known {
 			s.sync115.pathConflict = true
 			return fmt.Errorf("115 目录列表与查询结果不一致：%s", fact.path)
 		}
@@ -236,11 +256,23 @@ func (s *SyncStrm) publish115Paths(ctx context.Context, facts map[string]verifie
 			oldID = newPathIDs[key]
 		}
 		if oldID != "" && oldID != id {
-			s.sync115.pathConflict = true
-			return fmt.Errorf("115 目录路径 %q 在本轮返回了不同身份：原 ID=%q，新 ID=%q", fact.path, oldID, id)
+			old := s.sync115.paths[oldID]
+			if old.name == "" {
+				old = facts[oldID]
+			}
+			if old.name != "" && fact.name != "" && (old.name != fact.name || old.parentID != fact.parentID) &&
+				(strings.ContainsAny(old.name, "/\\") || strings.ContainsAny(fact.name, "/\\") || old.localPath != "" && fact.localPath != "" && old.localPath != fact.localPath) {
+				if s.sync115.ambiguousPaths == nil {
+					s.sync115.ambiguousPaths = make(map[string]bool)
+				}
+				s.sync115.ambiguousPaths[key] = true
+			} else {
+				s.sync115.pathConflict = true
+				return fmt.Errorf("115 目录路径 %q 在本轮返回了不同身份：原 ID=%q，新 ID=%q", fact.path, oldID, id)
+			}
 		}
 		newPathIDs[key] = id
-		if old, ok := s.sync115.paths[id]; ok && (old.path != fact.path || old.parentID != "" && fact.parentID != "" && old.parentID != fact.parentID) {
+		if known && (old.path != fact.path || old.parentID != "" && fact.parentID != "" && old.parentID != fact.parentID) {
 			s.sync115.pathConflict = true
 			return fmt.Errorf("115 目录 %q 在本轮返回了不同位置：原路径=%q，新路径=%q，原父目录=%q，新父目录=%q", id, old.path, fact.path, old.parentID, fact.parentID)
 		}
@@ -278,6 +310,12 @@ func (s *SyncStrm) publish115Paths(ctx context.Context, facts map[string]verifie
 	}
 	for id, fact := range facts {
 		if old, ok := s.sync115.paths[id]; ok {
+			if fact.name == "" {
+				fact.name, fact.parentPath = old.name, old.parentPath
+			}
+			if fact.localPath == "" {
+				fact.localPath = old.localPath
+			}
 			if fact.parentID == "" {
 				fact.parentID = old.parentID
 			}
@@ -286,7 +324,12 @@ func (s *SyncStrm) publish115Paths(ctx context.Context, facts map[string]verifie
 			}
 		}
 		s.sync115.paths[id] = fact
-		s.sync115.pathIDs[normalizeStrmRemotePath(fact.path)] = id
+		key := normalizeStrmRemotePath(fact.path)
+		if s.sync115.ambiguousPaths[key] {
+			delete(s.sync115.pathIDs, key)
+		} else {
+			s.sync115.pathIDs[key] = id
+		}
 	}
 	if s.sync115.pathsApplied && len(invalidRoots) > 0 {
 		s.sync115.pathConflict = true
@@ -324,6 +367,7 @@ func (s *SyncStrm) apply115Paths() error {
 	for id, fact := range s.sync115.paths {
 		effective[id] = fact
 	}
+	mappedDirectories := 0
 	for id, fact := range effective {
 		if err := s.Context.Err(); err != nil {
 			return err
@@ -331,7 +375,34 @@ func (s *SyncStrm) apply115Paths() error {
 		if !fact.within {
 			continue
 		}
-		if s.IsExcludePath(fact.path) {
+		if fact.localPath == "" {
+			if fact.name != "" {
+				fact.localPath = restore115LocalPath(id, effective)
+			} else {
+				fact.localPath = helpers.Local115Path(fact.path)
+			}
+		}
+		if fact.localPath != fact.path {
+			mappedDirectories++
+			if s.sync115.mappedLocalPaths == nil {
+				s.sync115.mappedLocalPaths = make(map[string]string)
+			}
+			key := normalizeStrmRemotePath(fact.path)
+			local := filepath.ToSlash(filepath.Join(s.TargetPath, fact.localPath))
+			if old, found := s.sync115.mappedLocalPaths[key]; found && old != local {
+				local = s.GetLocalBaseDir()
+			}
+			s.sync115.mappedLocalPaths[key] = local
+			s.Sync.Logger.Debugf("115 目录名称映射：directory_id=%q，远端=%q，本地=%q", id, fact.path, local)
+		}
+		excluded := s.excluded115Directory(id, effective)
+		fact.excluded, fact.exclusionsKnown = excluded, true
+		if !fact.root && (!excluded || fact.localPath != fact.path && !helpers.IsV115PlaybackPath(fact.path)) {
+			if err := s.cache115Directory(id, fact); err != nil {
+				return err
+			}
+		}
+		if excluded {
 			files, _ := s.memSyncCache.GetByParentId(id)
 			for _, file := range files {
 				s.recordFileSkipped(file)
@@ -341,24 +412,39 @@ func (s *SyncStrm) apply115Paths() error {
 			}
 			continue
 		}
-		if !fact.root {
-			if err := s.cache115Directory(id, fact); err != nil {
-				return err
-			}
-		}
-		if err := s.memSyncCache.UpdatePathByParentId(id, fact.path, s.TargetPath, s.SourcePath); err != nil {
+		if err := s.memSyncCache.update115PathByParentID(id, fact.path, fact.localPath, s.TargetPath, s.SourcePath, excluded); err != nil {
 			return err
 		}
 	}
 	s.sync115.pathMu.Lock()
 	s.sync115.pathsApplied = true
+	s.sync115.hasMappedPaths = mappedDirectories > 0
 	s.sync115.pathMu.Unlock()
+	if mappedDirectories > 0 {
+		s.Sync.Logger.Infof("115 名称兼容：%d 个目录路径已转换为本地可用名称，远端名称及 ID 保持原值", mappedDirectories)
+	}
 	return nil
 }
 
 func (s *SyncStrm) cache115Directory(id string, fact verified115Path) error {
-	item := &SyncFileCache{FileId: id, FileName: filepath.Base(fact.path), FileType: v115open.TypeDir,
-		ParentId: fact.parentID, MTime: fact.mtime, Path: filepath.ToSlash(filepath.Dir(fact.path)), SourceType: models.SourceType115}
+	name, parent := fact.name, fact.parentPath
+	if name == "" {
+		name, parent = filepath.Base(fact.path), filepath.ToSlash(filepath.Dir(fact.path))
+	}
+	item := &SyncFileCache{FileId: id, FileName: name, FileType: v115open.TypeDir,
+		ParentId: fact.parentID, MTime: fact.mtime, Path: parent, SourceType: models.SourceType115}
+	item.trusted115Path = true
+	item.excluded115Path = fact.excluded
+	if !fact.exclusionsKnown {
+		item.excluded115Path = s.isExcluded115Directory(id, fact.path)
+	}
+	if fact.localPath != "" {
+		item.LocalFilePath = filepath.ToSlash(filepath.Join(s.TargetPath, fact.localPath))
+		item.mapped115 = fact.localPath != fact.path
+	}
 	item.GetLocalFilePath(s.TargetPath, s.SourcePath)
+	if item.excluded115Path {
+		s.protectExcludedSyncFile(item.GetSyncFile(s, s.Account.BaseUrl))
+	}
 	return s.memSyncCache.Insert(item)
 }

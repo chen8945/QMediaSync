@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"qmediasync/internal/realtime"
 	syncscope "qmediasync/internal/strm/scope"
 	"qmediasync/internal/testfs"
+	v115open "qmediasync/internal/v115/openapi"
 )
 
 func newScopeTestSync(t *testing.T) *SyncStrm {
@@ -33,44 +35,115 @@ func newScopeTestSync(t *testing.T) *SyncStrm {
 }
 
 func TestStartScopeWaitKeepsTransfersRunningAndCanCancel(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := newScopeTestSync(t)
-		hold, err := syncscope.Acquire(t.Context(), s.manualScope())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer hold()
-		oldDownload, oldUpload := models.GlobalDownloadQueue, models.GlobalUploadQueue
-		models.GlobalDownloadQueue, models.GlobalUploadQueue = models.NewDq(1), models.NewUq(1)
-		models.GlobalDownloadQueue.Start()
-		models.GlobalUploadQueue.Start()
-		defer func() {
-			models.GlobalDownloadQueue.Stop()
-			models.GlobalUploadQueue.Stop()
-			time.Sleep(100 * time.Millisecond)
-			synctest.Wait()
-			models.GlobalDownloadQueue, models.GlobalUploadQueue = oldDownload, oldUpload
-		}()
-		done := make(chan error, 1)
-		go func() { done <- s.Start() }()
-		synctest.Wait()
-		if !models.GlobalDownloadQueue.IsRunning() || !models.GlobalUploadQueue.IsRunning() {
-			t.Fatal("waiting sync stopped transfer queues")
-		}
-		select {
-		case err := <-done:
-			t.Fatalf("Start did not wait: %v", err)
-		default:
-		}
-		s.Cancel()
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Fatalf("cancelled wait: %v", err)
-		}
-		if got := readBackgroundTestSync(t, s.Sync.ID); got.Status != models.SyncStatusCancelled {
-			t.Fatalf("cancelled wait status: %v", got.Status)
-		}
-		waitBackgroundTest(t, s.backgroundService)
-	})
+	for _, waiting := range []string{"initial_scope", "root_detail", "root_scope", "manual_file_detail", "manual_file_scope", "manual_file_after_wait", "manual_file_moved_after_wait"} {
+		t.Run(waiting, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newScopeTestSync(t)
+				defer s.Cancel()
+				scope := s.manualScope()
+				queries := 0
+				afterWait := waiting == "manual_file_after_wait" || waiting == "manual_file_moved_after_wait"
+				if waiting == "manual_file_detail" || waiting == "manual_file_scope" || afterWait {
+					s.TmpSyncPath, s.IsFile = true, true
+					s.Config.VideoExt = []string{".mkv"}
+					s.SourcePath, s.SourcePathId = "/Library/Media/movie.mkv", "manual-file"
+					scope = syncscope.Scope{SourceType: "other", AccountID: 2, LocalPath: filepath.Join(s.TargetPath, "Library／Media")}
+					s.SyncDriver = &incomplete115PathDriver{fakeDirectoryScanDriver: fakeDirectoryScanDriver{strmContent: "http://qms.test/video"}, detail: func(ctx context.Context, id string) (*SyncFileCache, error) {
+						queries++
+						if waiting == "manual_file_detail" {
+							<-ctx.Done()
+							return nil, ctx.Err()
+						}
+						file := &SyncFileCache{SourceType: models.SourceType115, FileType: v115open.TypeFile, FileId: id, ParentId: "root", Path: "/Library/Media",
+							FileName: "movie.mkv", IsVideo: true, FileSize: 1024, Paths: []v115open.FileDetailPath{{FileId: "0"}, {FileId: "root", Name: "Library/Media"}}}
+						if queries > 1 {
+							if !models.GlobalDownloadQueue.IsRunning() || !models.GlobalUploadQueue.IsRunning() {
+								t.Error("等待后的详情核对暂停了传输队列")
+							}
+							if waiting == "manual_file_moved_after_wait" {
+								file.ParentId, file.Path = "moved", "/Moved"
+								file.Paths = []v115open.FileDetailPath{{FileId: "0"}, {FileId: "moved", Name: "Moved"}}
+							} else {
+								file.FileName = "renamed.mkv"
+							}
+						}
+						return file, nil
+					}}
+				} else if waiting != "initial_scope" {
+					s.SourcePath = "Library/Media"
+					if err := db.Db.Model(&models.SyncPath{}).Where("id = ?", s.SyncPathId).Update("remote_path", s.SourcePath).Error; err != nil {
+						t.Fatal(err)
+					}
+					scope = syncscope.Scope{SourceType: "other", AccountID: 2, LocalPath: filepath.Join(s.TargetPath, "Library／Media")}
+					oldRead := read115RootByPath
+					t.Cleanup(func() { read115RootByPath = oldRead })
+					read115RootByPath = func(ctx context.Context, _ *v115open.OpenClient, _ string) (*v115open.FileDetail, error) {
+						queries++
+						if waiting == "root_detail" {
+							<-ctx.Done()
+							return nil, ctx.Err()
+						}
+						return &v115open.FileDetail{FileId: "root", FileName: "Library/Media", FileCategory: v115open.TypeDir, Paths: []v115open.FileDetailPath{{FileId: "0"}}}, nil
+					}
+				}
+				hold, err := syncscope.Acquire(t.Context(), scope)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer hold()
+				oldDownload, oldUpload := models.GlobalDownloadQueue, models.GlobalUploadQueue
+				models.GlobalDownloadQueue, models.GlobalUploadQueue = models.NewDq(1), models.NewUq(1)
+				models.GlobalDownloadQueue.Start()
+				models.GlobalUploadQueue.Start()
+				defer func() {
+					models.GlobalDownloadQueue.Stop()
+					models.GlobalUploadQueue.Stop()
+					time.Sleep(100 * time.Millisecond)
+					synctest.Wait()
+					models.GlobalDownloadQueue, models.GlobalUploadQueue = oldDownload, oldUpload
+				}()
+				done := make(chan error, 1)
+				go func() { done <- s.Start() }()
+				synctest.Wait()
+				if !models.GlobalDownloadQueue.IsRunning() || !models.GlobalUploadQueue.IsRunning() {
+					t.Error("waiting sync stopped transfer queues")
+				}
+				if waiting != "initial_scope" && queries != 1 {
+					t.Errorf("root lookup requests=%d, want 1", queries)
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("Start did not wait: %v", err)
+				default:
+				}
+				if afterWait {
+					hold()
+					err := <-done
+					output := filepath.Join(s.TargetPath, "Library／Media", "renamed.strm")
+					if waiting == "manual_file_moved_after_wait" {
+						if err == nil || !strings.Contains(err.Error(), "文件所在目录已变更") || s.NewStrm != 0 {
+							t.Fatalf("等待时移动的文件被生成：%v，generated=%d", err, s.NewStrm)
+						}
+					} else if content, readErr := os.ReadFile(output); err != nil || readErr != nil || string(content) != "http://qms.test/video" || s.NewStrm != 1 {
+						t.Fatalf("等待后未使用最新详情：err=%v read=%v content=%q generated=%d", err, readErr, content, s.NewStrm)
+					}
+					if queries != 2 {
+						t.Fatalf("等待后身份核对请求数=%d，期望 2", queries)
+					}
+					waitBackgroundTest(t, s.backgroundService)
+					return
+				}
+				s.Cancel()
+				if err := <-done; !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancelled wait: %v", err)
+				}
+				if got := readBackgroundTestSync(t, s.Sync.ID); got.Status != models.SyncStatusCancelled {
+					t.Fatalf("cancelled wait status: %v", got.Status)
+				}
+				waitBackgroundTest(t, s.backgroundService)
+			})
+		})
+	}
 }
 
 func TestSyncScopeChecksPathAndRefreshesSettingsAfterWait(t *testing.T) {
@@ -252,6 +325,53 @@ func TestManualFileScopeUsesActualOutputDirectory(t *testing.T) {
 				}
 				s.releaseScope()
 			})
+		})
+	}
+}
+
+func TestManual115FileUsesMappedScope(t *testing.T) {
+	oldDownload, oldUpload := models.GlobalDownloadQueue, models.GlobalUploadQueue
+	models.GlobalDownloadQueue, models.GlobalUploadQueue = models.NewDq(1), models.NewUq(1)
+	t.Cleanup(func() { models.GlobalDownloadQueue, models.GlobalUploadQueue = oldDownload, oldUpload })
+	for _, tt := range []struct {
+		name, parent, fileName, selectedName, localParent, localName string
+	}{
+		{"ordinary", "Movies", "movie.mkv", "movie.mkv", "Movies", "movie.strm"},
+		{"literal_parent_slash", "Extras/Movies", "movie.mkv", "movie.mkv", "Extras／Movies", "movie.strm"},
+		{"literal_parent_backslash", `Extras\Movies`, "movie.mkv", "movie.mkv", "Extras＼Movies", "movie.strm"},
+		{"literal_file_slash", "Movies", "movie/part.mkv", "movie/part.mkv", "Movies", "movie／part.strm"},
+		{"literal_file_backslash", "Movies", `movie\part.mkv`, `movie\part.mkv`, "Movies", "movie＼part.strm"},
+		{"renamed_in_same_parent", "Movies", "new.mkv", "old.mkv", "Movies", "new.strm"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newBackgroundTestSync(t)
+			s.TmpSyncPath, s.IsFile = true, true
+			s.SourcePathId = "manual-file"
+			s.Config.VideoExt = []string{".mkv"}
+			driver := NewOpen115Driver(nil)
+			driver.SetSyncStrm(s)
+			file := driver.fileDetailCache(&v115open.FileDetail{FileId: s.SourcePathId, FileName: tt.fileName,
+				FileCategory: v115open.TypeFile, FileSizeByte: 1024, PickCode: "manual-pick",
+				Paths: []v115open.FileDetailPath{{FileId: "0"}, {FileId: "remote", Name: "remote"}, {FileId: "parent", Name: tt.parent}}})
+			s.SourcePath = "/" + file.Path + "/" + tt.selectedName
+			queries := 0
+			s.SyncDriver = &incomplete115PathDriver{fakeDirectoryScanDriver: fakeDirectoryScanDriver{strmContent: "http://qms.test/video"},
+				detail: func(_ context.Context, id string) (*SyncFileCache, error) {
+					queries++
+					if id != file.FileId {
+						t.Fatalf("文件 ID 被改写：%q", id)
+					}
+					return file, nil
+				}}
+			if err := s.Start(); err != nil {
+				t.Fatal(err)
+			}
+			waitBackgroundTest(t, s.backgroundService)
+			output := filepath.Join(s.TargetPath, "remote", tt.localParent, tt.localName)
+			content, err := os.ReadFile(output)
+			if err != nil || string(content) != "http://qms.test/video" || s.NewStrm != 1 || queries != 1 || file.FileName != tt.fileName || file.ParentId != "parent" {
+				t.Fatalf("手动生成改变输出、远端身份或请求数：content=%q err=%v generated=%d queries=%d file=%+v", content, err, s.NewStrm, queries, file)
+			}
 		})
 	}
 }

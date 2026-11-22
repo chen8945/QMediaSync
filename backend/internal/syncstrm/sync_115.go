@@ -2,7 +2,6 @@ package syncstrm
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -10,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	v115open "qmediasync/internal/v115/openapi"
 )
@@ -18,21 +18,25 @@ import (
 // 先收集文件，再按直接父目录补全本轮路径。
 
 type Sync115 struct {
-	pathMu          sync.Mutex
-	paths           map[string]verified115Path // 仅保存本轮成功响应确认的目录
-	pathIDs         map[string]string          // 完整路径对应的本轮目录 ID
-	completeDirs    map[string]bool            // 已完整列举直接子目录的本轮路径
-	absentDirs      map[string]bool            // 本轮明确缺席的路径，后代可复用
-	historicalPaths map[string]verified115Path // 增量同步可复用的持久目录，不代表本轮观察到目录仍存在
-	pathsApplied    bool                       // 文件路径已应用后发现旧目录矛盾，只能保护本轮并等待后续核对
-	pathConflict    bool
-	expectedTotal   int64 // 文件 worker 启动前固定，按原始响应校验，不使用过滤后的缓存数
-	firstFileID     string
-	firstFile       *SyncFileCache // 复用预取详情，异常条目补全不重复请求。
-	pageMu          sync.Mutex
-	rawFileIDs      map[string]struct{}
-	incompletePages bool
-	unresolvedFiles []*SyncFileCache
+	pathMu           sync.Mutex
+	paths            map[string]verified115Path // 仅保存本轮成功响应确认的目录
+	pathIDs          map[string]string          // 完整路径对应的本轮目录 ID
+	completeDirs     map[string]bool            // 已完整列举直接子目录的本轮父目录 ID
+	absentDirs       map[string]bool            // 本轮明确缺席的路径，后代可复用
+	historicalPaths  map[string]verified115Path // 增量同步可复用的持久目录，不代表本轮观察到目录仍存在
+	pathsApplied     bool                       // 文件路径已应用后发现旧目录矛盾，只能保护本轮并等待后续核对
+	hasMappedPaths   bool
+	hasMappedNames   bool
+	mappedLocalPaths map[string]string
+	ambiguousPaths   map[string]bool // 拼平路径相同，但真实组件和父 ID 不同。
+	pathConflict     bool
+	expectedTotal    int64 // 文件 worker 启动前固定，按原始响应校验，不使用过滤后的缓存数
+	firstFileID      string
+	firstFile        *SyncFileCache // 复用预取详情，异常条目补全不重复请求。
+	pageMu           sync.Mutex
+	rawFileIDs       map[string]struct{}
+	incompletePages  bool
+	unresolvedFiles  []*SyncFileCache
 }
 
 func (s *SyncStrm) Start115Sync() {
@@ -131,14 +135,13 @@ func (s *SyncStrm) GetExistsPath() (int64, error) {
 			v115open.TypeDir, s.SyncPathId, s.Account.ID, models.SourceType115).
 		FindInBatches(&rows, 256, func(_ *gorm.DB, _ int) error {
 			for _, row := range rows {
-				fullPath := filepath.ToSlash(filepath.Join(row.Path, row.FileName))
-				if row.FileId == "" || row.FileName == "" || row.FileName == "." || row.FileName == ".." ||
-					strings.ContainsAny(row.FileName, "/\\") || strings.ContainsAny(row.Path, "\\") ||
-					strings.Contains(fullPath, "**") || !strmRemotePathWithin(fullPath, s.SourcePath) {
+				fullPath := helpers.Join115RemotePath(row.Path, row.FileName)
+				if row.FileId == "" || !valid115FileName(row.FileName) || !strmRemotePathWithin(fullPath, s.SourcePath) {
 					invalid[row.FileId] = true
 					continue
 				}
-				fact := verified115Path{path: strings.TrimPrefix(fullPath, "/"), parentID: row.ParentId,
+
+				fact := verified115Path{path: strings.TrimPrefix(fullPath, "/"), name: row.FileName, parentPath: row.Path, parentID: row.ParentId,
 					within: true, root: row.FileId == s.SourcePathId, mtime: row.MTime}
 				if old, ok := facts[row.FileId]; ok && (old.path != fact.path || old.parentID != fact.parentID) {
 					invalid[row.FileId] = true
@@ -157,7 +160,7 @@ func (s *SyncStrm) GetExistsPath() (int64, error) {
 	// 不一致的旧关系不能用于推断后代位置；它们按需进入普通详情补全。
 	for id, fact := range facts {
 		if parent, ok := facts[fact.parentID]; ok &&
-			normalizeStrmRemotePath(filepath.Dir(fact.path)) != normalizeStrmRemotePath(parent.path) {
+			normalizeStrmRemotePath(fact.parentPath) != normalizeStrmRemotePath(parent.path) {
 			invalid[id] = true
 		}
 	}
@@ -202,6 +205,10 @@ func (s *SyncStrm) GetExistsPath() (int64, error) {
 			rootPath = "/"
 		}
 		facts[s.SourcePathId] = verified115Path{path: rootPath, within: true, root: true}
+		if len(s.root115Parts) > 0 {
+			_, local := local115ParentPath(s.root115Parts)
+			facts[s.SourcePathId] = verified115Path{path: strings.TrimPrefix(s.SourcePath, "/"), localPath: local, within: true, root: true}
+		}
 	}
 	s.sync115.pathMu.Lock()
 	s.sync115.historicalPaths = facts

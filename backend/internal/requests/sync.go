@@ -1,11 +1,10 @@
 package requests
 
 import (
-	"path/filepath"
-	"runtime"
 	"strings"
 
 	"qmediasync/internal/models"
+	v115open "qmediasync/internal/v115/openapi"
 	"qmediasync/internal/validation"
 )
 
@@ -101,14 +100,15 @@ func (r SyncPathStrmRequest) isZero() bool {
 
 // SyncPathRequest 创建同步路径请求。
 type SyncPathRequest struct {
-	SourceType             models.SourceType `json:"source_type" form:"source_type"`
-	AccountID              uint              `json:"account_id" form:"account_id"`
-	BaseCid                string            `json:"base_cid" form:"base_cid"`
-	LocalPath              string            `json:"local_path" form:"local_path"`
-	RemotePath             string            `json:"remote_path" form:"remote_path"`
-	EnableCron             bool              `json:"enable_cron" form:"enable_cron"`
-	DirectoryUploadEnabled *bool             `json:"directory_upload_enabled" form:"directory_upload_enabled"`
-	CustomConfig           bool              `json:"custom_config" form:"custom_config"`
+	RootPathParts          []v115open.FileDetailPath `json:"root_path_parts"`
+	SourceType             models.SourceType         `json:"source_type" form:"source_type"`
+	AccountID              uint                      `json:"account_id" form:"account_id"`
+	BaseCid                string                    `json:"base_cid" form:"base_cid"`
+	LocalPath              string                    `json:"local_path" form:"local_path"`
+	RemotePath             string                    `json:"remote_path" form:"remote_path"`
+	EnableCron             bool                      `json:"enable_cron" form:"enable_cron"`
+	DirectoryUploadEnabled *bool                     `json:"directory_upload_enabled" form:"directory_upload_enabled"`
+	CustomConfig           bool                      `json:"custom_config" form:"custom_config"`
 
 	// Setting 兼容计划中的嵌套结构；匿名字段兼容现有顶层 STRM 字段。
 	Setting SyncPathStrmRequest `json:"setting" form:"setting"`
@@ -117,6 +117,14 @@ type SyncPathRequest struct {
 
 // Validate 校验同步路径请求。
 func (r SyncPathRequest) Validate() error {
+	if len(r.RootPathParts) > 0 {
+		if r.SourceType != models.SourceType115 {
+			return validation.New("root_path_parts", "只有 115 来源支持目录组件")
+		}
+		if err := models.Validate115RootPaths(r.RootPathParts, strings.TrimSpace(r.BaseCid), r.RemotePath); err != nil {
+			return validation.New("root_path_parts", err.Error())
+		}
+	}
 	allowedSources := []string{
 		string(models.SourceTypeLocal),
 		string(models.SourceType115),
@@ -146,16 +154,7 @@ func (r SyncPathRequest) Validate() error {
 
 // NormalizedRemotePath 返回规范化后的同步源路径。
 func (r SyncPathRequest) NormalizedRemotePath() string {
-	remotePath := r.RemotePath
-	if r.SourceType != models.SourceTypeLocal {
-		remotePath = strings.ReplaceAll(remotePath, "\\", "/")
-		remotePath = strings.TrimPrefix(remotePath, "/")
-		return filepath.ToSlash(filepath.Clean(remotePath))
-	}
-	if runtime.GOOS != "windows" && !strings.HasPrefix(remotePath, "/") {
-		return "/" + remotePath
-	}
-	return remotePath
+	return models.NormalizeSyncRemotePath(r.SourceType, r.RemotePath, r.RootPathParts)
 }
 
 // StrmSettingModel 返回请求中的 STRM 配置模型。

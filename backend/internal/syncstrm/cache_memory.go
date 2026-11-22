@@ -32,7 +32,10 @@ type SyncFileCache struct {
 	IsVideo bool `json:"is_video"`
 	IsMeta  bool `json:"is_meta"`
 
-	NeedDownload bool `json:"need_download"` // 标记需要下载
+	NeedDownload    bool `json:"need_download"` // 标记需要下载
+	mapped115       bool
+	trusted115Path  bool
+	excluded115Path bool
 
 	// 115 特有字段
 
@@ -45,8 +48,9 @@ type SyncFileCache struct {
 	OpenlistSHA1     string `json:"-"`
 	OpenlistMD5      string `json:"-"`
 
-	SourceType models.SourceType         `json:"source_path"`
-	Paths      []v115open.FileDetailPath `json:"paths"` // 父目录
+	SourceType     models.SourceType         `json:"source_path"`
+	Paths          []v115open.FileDetailPath `json:"paths"` // 父目录
+	local115Parent string                    // 已按真实组件转换的本地父路径，在现有目录处理时计算。
 }
 
 func (sfc *SyncFileCache) GetPath() string {
@@ -93,7 +97,7 @@ func (sfc *SyncFileCache) GetPickCode(openlistBaseUrl string) string {
 func (sfc *SyncFileCache) GetFullRemotePath() string {
 	switch sfc.SourceType {
 	case models.SourceType115:
-		return filepath.ToSlash(filepath.Join(sfc.Path, sfc.FileName))
+		return helpers.Join115RemotePath(sfc.Path, sfc.FileName)
 	case models.SourceTypeOpenList:
 		return filepath.ToSlash(filepath.Join(sfc.ParentId, sfc.FileName))
 	case models.SourceTypeLocal:
@@ -115,7 +119,22 @@ func (b *SyncFileCache) GetLocalFilePath(targetPath, sourcePath string) string {
 		baseName := strings.TrimSuffix(fileName, ext)
 		fileName = baseName + ".strm"
 	}
-	fullPath := filepath.Join(targetPath, b.GetPath(), fileName)
+	parent := b.GetPath()
+	if b.SourceType == models.SourceType115 {
+		localName := helpers.Local115Name(fileName)
+		b.mapped115 = localName != fileName
+		fileName = localName
+		if b.local115Parent != "" {
+			parent = b.local115Parent
+		} else if len(b.Paths) > 0 {
+			_, parent = local115ParentPath(b.Paths)
+			b.local115Parent = parent
+		} else {
+			parent = helpers.Local115Path(parent)
+		}
+		b.mapped115 = b.mapped115 || parent != b.GetPath() && parent != strings.TrimPrefix(b.GetPath(), "/")
+	}
+	fullPath := filepath.Join(targetPath, parent, fileName)
 	if b.SourceType == models.SourceTypeLocal {
 		// 本地不能拼接完整的 file.Path
 		relPath, err := filepath.Rel(sourcePath, b.GetPath())
@@ -386,6 +405,10 @@ func (c *MemorySyncCache) DeleteByParentId(parentId string) error {
 
 // UpdatePathByParentId 更新指定父目录下所有文件的路径
 func (c *MemorySyncCache) UpdatePathByParentId(parentId string, newPath string, targetPath, sourcePath string) error {
+	return c.update115PathByParentID(parentId, newPath, "", targetPath, sourcePath, false)
+}
+
+func (c *MemorySyncCache) update115PathByParentID(parentId, newPath, localParent, targetPath, sourcePath string, excluded bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -397,6 +420,13 @@ func (c *MemorySyncCache) UpdatePathByParentId(parentId string, newPath string, 
 	for _, file := range files {
 		if file, exists := c.fileIndex[file.GetFileId()]; exists {
 			file.Path = newPath
+			if localParent != "" {
+				delete(c.localPathIndex, file.LocalFilePath)
+				file.LocalFilePath = ""
+				file.local115Parent = localParent
+				file.trusted115Path = true
+				file.excluded115Path = excluded
+			}
 			// 更新完整本地路径
 			file.GetLocalFilePath(targetPath, sourcePath)
 			// 加入本地路径索引

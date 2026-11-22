@@ -1346,6 +1346,7 @@ const form = reactive({
   exclude_name: [] as string[],
   exclude_name_regex: [] as string[],
   remote_path: '',
+  root_path_parts: undefined as DirInfo['root_path_parts'],
   min_video_size: -1,
   upload_meta: STRM_CUSTOM_OPTIONS.uploadMeta[0] as -1 | 0 | 1 | 2,
   download_meta: STRM_CUSTOM_OPTIONS.downloadMeta[0] as -1 | 0 | 1,
@@ -1389,6 +1390,7 @@ const accountsLoading = ref(false)
 
 const showDirDialog = ref(false)
 const selectedDirPath = ref('')
+const selectedRootLocalPath = ref('')
 const tempSelectedDir = ref<DirInfo | null>(null)
 const initialRootId = ref('')
 const initialRootPath = ref('')
@@ -1858,6 +1860,7 @@ const buildSaveSyncPathPayload = (): SaveSyncPathPayload => {
       base_cid: form.base_cid.trim(),
       local_path: form.local_path.trim(),
       remote_path: selectedDirPath.value,
+      ...(form.root_path_parts ? { root_path_parts: form.root_path_parts } : {}),
       enable_cron: form.enable_cron,
       custom_config: form.custom_config,
       setting: {
@@ -1963,6 +1966,8 @@ const returnToDirectoryList = () => {
 
 const handleAccountChange = () => {
   form.base_cid = ''
+  form.root_path_parts = undefined
+  selectedRootLocalPath.value = ''
   form.remote_path = ''
   selectedDirPath.value = ''
   directoryUploadRules.value.forEach((rule) => {
@@ -2031,6 +2036,8 @@ const loadDirectoryData = async (id: number) => {
     form.account_id = directory.account_id
     form.local_path = directory.local_path
     form.base_cid = directory.base_cid
+    form.root_path_parts = directory.root_path_parts
+    selectedRootLocalPath.value = directory.root_local_path || ''
     form.source_type = directory.source_type
     form.custom_config = directory.custom_config
     form.video_ext = directory.video_ext_arr || []
@@ -2066,6 +2073,10 @@ const loadDirectoryData = async (id: number) => {
 const calculateStrmPath = (localPath: string, dirPath: string): string => {
   if (!localPath || !dirPath) return ''
 
+  dirPath =
+    form.source_type === '115' && selectedRootLocalPath.value
+      ? selectedRootLocalPath.value
+      : dirPath
   let cleanDirPath = dirPath
   if (versionInfo.value?.isWindows) {
     cleanDirPath = dirPath.replace(/^[/\\]+/, '').replace(/\//g, '\\')
@@ -2141,6 +2152,8 @@ const confirmSelectDir = async () => {
     }
   } else {
     form.base_cid = selectedDir.id
+    form.root_path_parts = selectedDir.root_path_parts
+    selectedRootLocalPath.value = selectedDir.local_relative_path || ''
     selectedDirPath.value = selectedDir.path
     directoryUploadRules.value.forEach((rule) => {
       if (!rule.remote_root_path) {

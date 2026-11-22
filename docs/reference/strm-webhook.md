@@ -209,6 +209,7 @@ Webhook 入队会为请求生成短格式 `request_hash`，形如 `webhook:file:
 - worker 自动领取 `pending` 和 `finalizing` 任务。文件生成阶段失败会标记为 `failed`、递增 `retry_count` 并写入 `last_error`；独立文件在保存完成状态前发生普通收尾错误，也会将仍在 `running` 的任务标记为 `failed`，需重新提交才会再执行。父任务刷新提交等 `finalizing` 阶段副作用失败会保留在 `finalizing`，由后续 worker 再次处理。取消、状态保存失败及目录失效的边界见[后处理配置何时生效](../architecture/upload-and-strm-processing.md#后处理配置何时生效)。
 - `batch_files` 父任务不由 worker 执行；创建后状态为 `waiting_children`。所有子任务的生成阶段完成后，父任务转为 `completed` 或 `failed`；最后一个成功子任务可能短暂处于 `finalizing`，随后完成副作用并收敛到终态。相同批量请求重试时会按合法 item 的原始 `items[]` index 匹配子任务，已存在的子任务复用，缺失的子任务补建，非法项仍按原始 index 返回失败结果。
 - `batch_files` 父任务和合法子任务在同一个数据库事务内创建；SQLite 遇到并发写入锁冲突时会回滚并有限重试整个父子任务事务，确保相同请求最终复用同一组任务；任一非幂等冲突类子任务写入失败时整个请求返回错误并回滚父任务，后续相同请求会重新创建完整父子任务集合。
+- 115 目录入口校验复用详情中的完整名称组件保存到内部任务，排除按真实目录名称判断，不为符号兼容重复查询。目录扫描发现不同原名转换后撞名时，保留冲突目标旧文件，继续创建独立文件的子任务；父任务记录名称冲突失败，已入队的独立子任务仍执行。普通同 basename 多格式视频仍按修改时间选 owner。
 - `directory_scan` 父任务展开完成后记录 `total_items`；子任务后续完成、失败或跳过时累计相应的 `accepted_items`、`failed_items`、`skipped_items`，变化另计入 `changed_items` 和 `new_meta_items`。
 
 ## 查询处理结果
