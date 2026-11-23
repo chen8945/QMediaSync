@@ -13,6 +13,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// parseBuildUnixTime 把构建期发布日期换算成 Unix 秒，供 /api/version 的 build_time 使用。
+// 正式构建注入 RFC3339，本地构建是纯日期，因此兼容多种布局；无法识别时返回 0，由前端回退展示 date。
 func parseBuildUnixTime(value string) int64 {
 	if value == "" {
 		return 0
@@ -37,6 +39,9 @@ func parseBuildUnixTime(value string) int64 {
 }
 
 // 设置路由
+// setRouter 在启动阶段装配全部 HTTP 入口：静态资源与单页入口、免登录的回调、直链与 CDN 反代、挂 JWT 的 /api 分组。
+// 登录、初始化、会话与 Webhook 必须留在 JWT 分组外；中间件顺序固定为错误出口 → 恢复维护拦截 → /api 认证。
+// Cors 与引擎由调用方备好；mediaSettings 携带配置应用回调，Emby / Jellyfin 写入必须走它。
 func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigController) {
 	configureHTTPResponses(r)
 	r.Use(controllers.RestoreMaintenanceMiddleware())
@@ -70,7 +75,7 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 	// 需要 JWT 验证的 API 路由
 	api := r.Group("/api")
 	api.Use(controllers.JWTAuthMiddleware())
-	api.GET("/strm/tasks", controllers.ListStrmResults)
+	api.GET("/strm/tasks", controllers.ListStrmResults) // 获取 STRM 后处理结果列表，默认只列顶层任务
 	{
 		api.GET("/scrape/tmp-image", controllers.ScrapeTmpImage)           // 获取临时图片
 		api.GET("/scrape/records/export", controllers.ExportScrapeRecords) // 导出刮削记录
@@ -78,10 +83,10 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.GET("/events/stream", controllers.EventStream)                 // SSE 事件推送
 		api.GET("/sync/tasks/:id/stream", controllers.SyncTaskStream)      // 同步任务详情实时流
 		api.GET("/logs/old", controllers.GetOldLogs)                       // 通过 HTTP 获取旧日志
-		api.GET("/logs/catch-up", controllers.CatchUpLogs)
-		api.GET("/logs/view", controllers.ViewLogFile)         // 查看完整日志
-		api.GET("/logs/download", controllers.DownloadLogFile) // 下载日志文件
-		api.GET("/path/is-fn-os", controllers.IsFnOS)          // 查询是否是飞牛环境
+		api.GET("/logs/catch-up", controllers.CatchUpLogs)                 // 按完整行补读日志尾部
+		api.GET("/logs/view", controllers.ViewLogFile)                     // 查看完整日志
+		api.GET("/logs/download", controllers.DownloadLogFile)             // 下载日志文件
+		api.GET("/path/is-fn-os", controllers.IsFnOS)                      // 查询是否是飞牛环境
 
 		// 获取应用版本与运行环境信息
 		api.GET("/version", func(c *gin.Context) {
@@ -174,25 +179,25 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.POST("/setting/emby/parse", controllers.ParseEmby)                                     // 解析 Emby 媒体信息
 		api.GET("/setting/emby-config", controllers.GetEmbyConfig)                                 // 获取新的 Emby 配置
 		api.POST("/setting/emby-config", mediaSettings.UpdateEmby)                                 // 更新新的 Emby 配置
-		api.POST("/setting/jellyfin/parse", controllers.ParseJellyfin)
-		api.GET("/setting/jellyfin-config", controllers.GetJellyfinConfig)
-		api.POST("/setting/jellyfin-config", mediaSettings.UpdateJellyfin)
-		api.POST("/setting/threads", controllers.UpdateThreads) // 更新线程数
-		api.GET("/setting/threads", controllers.GetThreads)     // 获取线程数
+		api.POST("/setting/jellyfin/parse", controllers.ParseJellyfin)                             // 解析 Jellyfin 媒体信息
+		api.GET("/setting/jellyfin-config", controllers.GetJellyfinConfig)                         // 获取 Jellyfin 配置
+		api.POST("/setting/jellyfin-config", mediaSettings.UpdateJellyfin)                         // 更新 Jellyfin 配置
+		api.POST("/setting/threads", controllers.UpdateThreads)                                    // 更新线程数
+		api.GET("/setting/threads", controllers.GetThreads)                                        // 获取线程数
 
-		api.POST("/emby/sync/start", controllers.StartEmbySync)     // 手动启动 Emby 同步
-		api.GET("/emby/sync/status", controllers.GetEmbySyncStatus) // 获取 Emby 同步状态
-		api.GET("/emby/libraries", controllers.GetEmbyLibraries)    // 获取 Emby 媒体库列表
-		api.POST("/jellyfin/sync/start", controllers.StartJellyfinSync)
-		api.GET("/jellyfin/sync/status", controllers.GetJellyfinSyncStatus)
-		api.GET("/jellyfin/libraries", controllers.GetJellyfinLibraries)
+		api.POST("/emby/sync/start", controllers.StartEmbySync)             // 手动启动 Emby 同步
+		api.GET("/emby/sync/status", controllers.GetEmbySyncStatus)         // 获取 Emby 同步状态
+		api.GET("/emby/libraries", controllers.GetEmbyLibraries)            // 获取 Emby 媒体库列表
+		api.POST("/jellyfin/sync/start", controllers.StartJellyfinSync)     // 手动启动 Jellyfin 同步
+		api.GET("/jellyfin/sync/status", controllers.GetJellyfinSyncStatus) // 获取 Jellyfin 同步状态
+		api.GET("/jellyfin/libraries", controllers.GetJellyfinLibraries)    // 获取 Jellyfin 媒体库列表
 		// 删除媒体库与同步目录关联
 
-		api.POST("/sync/start", controllers.StartSync)       // 启动同步
-		api.GET("/sync/records", controllers.GetSyncRecords) // 同步列表
-		api.GET("/sync/task", controllers.GetSyncTask)       // 获取同步任务详情
-		api.GET("/sync/tasks/:id/result", controllers.GetSyncTaskResult)
-		api.GET("/sync/tasks/:id/failures", controllers.GetSyncTaskFailures)
+		api.POST("/sync/start", controllers.StartSync)                       // 启动同步
+		api.GET("/sync/records", controllers.GetSyncRecords)                 // 同步列表
+		api.GET("/sync/task", controllers.GetSyncTask)                       // 获取同步任务详情
+		api.GET("/sync/tasks/:id/result", controllers.GetSyncTaskResult)     // 获取同步任务的扫描结果摘要
+		api.GET("/sync/tasks/:id/failures", controllers.GetSyncTaskFailures) // 分页获取同步任务的失败范围
 		api.GET("/sync/path-list", controllers.GetSyncPathList)              // 获取同步路径列表
 		api.POST("/sync/paths", controllers.CreateSyncPathAggregate)         // 原子创建同步路径
 		api.PUT("/sync/paths/:id", controllers.UpdateSyncPathAggregate)      // 原子更新同步路径
