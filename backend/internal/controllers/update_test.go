@@ -583,7 +583,8 @@ func TestInstallSystemdUpdateReplacesReleaseFiles(t *testing.T) {
 			t.Fatalf("%s = %q，期望 %q", path, got, want)
 		}
 	}
-	if info, err := os.Stat(filepath.Join(root, "QMediaSync")); err != nil || info.Mode().Perm()&0o111 == 0 {
+	// 可执行位只在支持的平台断言；Windows 没有 POSIX 权限位。
+	if info, err := os.Stat(filepath.Join(root, "QMediaSync")); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0) {
 		t.Fatalf("新程序必须可执行：%v %v", info, err)
 	}
 	for _, path := range []string{"web_statics/stale.js", "scripts/docker-entrypoint.sh", "update"} {

@@ -181,7 +181,8 @@ func readSSEFrame(t *testing.T, reader *bufio.Reader) string {
 			t.Fatalf("读取 SSE 帧失败: %v", result.err)
 		}
 		return result.frame
-	case <-time.After(3 * time.Second):
+	// 完整行可能接近 1 MiB，并行跑包时读满一帧需要数秒；这里只做有界等待，不影响生产超时。
+	case <-time.After(10 * time.Second):
 		t.Fatal("读取 SSE 帧超时")
 		return ""
 	}

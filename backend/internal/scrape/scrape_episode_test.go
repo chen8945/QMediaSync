@@ -9,6 +9,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/testfs"
 )
 
 type episodeRenameRecorder struct {
@@ -32,7 +33,14 @@ func setupEpisodeScrapeFiles(t *testing.T, sourceType models.SourceType) (*model
 	if err := db.Db.AutoMigrate(&models.DbUploadTask{}, &models.ScrapeMediaFile{}, &models.Media{}, &models.MediaEpisode{}, &models.EmbyMediaSyncFile{}); err != nil {
 		t.Fatal(err)
 	}
-	sp.RemotePath = t.TempDir()
+	if sourceType == models.SourceTypeLocal {
+		// 本地来源会直接移动到目标位置，目标必须是本机可写目录。
+		sp.RemotePath = t.TempDir()
+	} else {
+		// 远端来源保持远端路径语义：本地镜像由 LocalPath + 远端路径派生，
+		// 不能把带盘符的本机绝对路径当成远端路径，否则 Windows 上会拼出非法路径。
+		sp.RemotePath = "/media"
+	}
 	if err := db.Db.Model(sp).Update("remote_path", sp.RemotePath).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -60,8 +68,11 @@ func setupEpisodeScrapeFiles(t *testing.T, sourceType models.SourceType) (*model
 	if err := os.MkdirAll(mediaFile.GetTmpFullSeasonPath(), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(mediaFile.GetDestFullSeasonPath(), 0755); err != nil {
-		t.Fatal(err)
+	// 远端来源的目标目录属于远端路径，不在本机创建；本地来源的目标目录必须存在。
+	if sourceType == models.SourceTypeLocal {
+		if err := os.MkdirAll(mediaFile.GetDestFullSeasonPath(), 0755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	rename := &episodeRenameRecorder{sourceFile: filepath.Join(t.TempDir(), "source.mkv")}
 	if err := os.WriteFile(rename.sourceFile, []byte("source video"), 0600); err != nil {
@@ -83,7 +94,7 @@ func TestEpisodeScrapeOptionalPoster(t *testing.T) {
 				poster bool
 			}{{name: "missing"}, {name: "present", poster: true}} {
 				t.Run(tc.name, func(t *testing.T) {
-					sp, mediaFile, impl, rename := setupEpisodeScrapeFiles(t, sourceType)
+					_, mediaFile, impl, rename := setupEpisodeScrapeFiles(t, sourceType)
 					sourcePath := mediaFile.GetTmpFullSeasonPath()
 					wantFiles := map[string]string{mediaFile.GetEpisodeNfoName(): "valid NFO"}
 					if tc.poster {
@@ -121,26 +132,33 @@ func TestEpisodeScrapeOptionalPoster(t *testing.T) {
 							}
 						}
 					}
+					// 本地来源直接移动到目标目录；远端来源保留在刮削临时目录等待上传。
+					delivered := sourcePath
+					if sourceType == models.SourceTypeLocal {
+						delivered = mediaFile.GetDestFullSeasonPath()
+					}
 					for name, content := range wantFiles {
-						assertEpisodeFileContent(t, filepath.Join(sp.LocalPath, mediaFile.GetDestFullSeasonPath(), name), content)
+						assertEpisodeFileContent(t, filepath.Join(delivered, name), content)
 						if sourceType == models.SourceTypeLocal {
-							assertEpisodeFileContent(t, filepath.Join(mediaFile.GetDestFullSeasonPath(), name), content)
 							if _, err := os.Stat(filepath.Join(sourcePath, name)); !errors.Is(err, os.ErrNotExist) {
 								t.Fatalf("本地元数据应已移动：%s，%v", name, err)
 							}
-						} else {
-							assertEpisodeFileContent(t, filepath.Join(sourcePath, name), content)
-						}
-					}
-					if !tc.poster {
-						if _, err := os.Stat(filepath.Join(sp.LocalPath, mediaFile.GetDestFullSeasonPath(), mediaFile.GetEpisodePosterName())); !errors.Is(err, os.ErrNotExist) {
-							t.Fatalf("缺少海报时不应创建 JPG：%v", err)
 						}
 					}
 					for _, name := range []string{"sibling.nfo", "sibling.jpg"} {
 						assertEpisodeFileContent(t, filepath.Join(sourcePath, name), "sibling")
-						if _, err := os.Stat(filepath.Join(sp.LocalPath, mediaFile.GetDestFullSeasonPath(), name)); !errors.Is(err, os.ErrNotExist) {
-							t.Fatalf("不能复制同季其他集的文件：%s，%v", name, err)
+					}
+					if sourceType == models.SourceTypeLocal {
+						// 本地来源不产生上传任务，目标目录必须只包含本集有效文件。
+						if !tc.poster {
+							if _, err := os.Stat(filepath.Join(delivered, mediaFile.GetEpisodePosterName())); !errors.Is(err, os.ErrNotExist) {
+								t.Fatalf("缺少海报时不应创建 JPG：%v", err)
+							}
+						}
+						for _, name := range []string{"sibling.nfo", "sibling.jpg"} {
+							if _, err := os.Stat(filepath.Join(delivered, name)); !errors.Is(err, os.ErrNotExist) {
+								t.Fatalf("不能复制同季其他集的文件：%s，%v", name, err)
+							}
 						}
 					}
 					var saved models.ScrapeMediaFile
@@ -181,20 +199,17 @@ func TestEpisodeScrapeFileErrorsKeepSource(t *testing.T) {
 				}
 			}
 			if tc.statError {
-				if err := os.Symlink(posterPath, posterPath); err != nil {
-					t.Fatal(err)
-				}
+				testfs.Symlink(t, posterPath, posterPath)
 			} else if err := os.WriteFile(posterPath, []byte("poster"), 0600); err != nil {
 				t.Fatal(err)
 			}
 			if tc.copyError {
+				// 远端来源的镜像目录由 LocalPath 与远端季路径派生。
 				destFile := filepath.Join(sp.LocalPath, mediaFile.GetDestFullSeasonPath(), mediaFile.GetEpisodePosterName())
 				if err := os.MkdirAll(filepath.Dir(destFile), 0755); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(filepath.Join(t.TempDir(), "missing", "poster.jpg"), destFile); err != nil {
-					t.Fatal(err)
-				}
+				testfs.Symlink(t, filepath.Join(t.TempDir(), "missing", "poster.jpg"), destFile)
 			}
 			if tc.unlinked {
 				if err := db.Db.Where("scrape_path_id = ?", mediaFile.ScrapePathId).Delete(&models.ScrapeStrmPath{}).Error; err != nil {

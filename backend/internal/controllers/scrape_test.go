@@ -422,7 +422,9 @@ func TestReScrapePreservesTMDBFailureSource(t *testing.T) {
 			if tt.failWrite {
 				cause = "private database write cause"
 			} else if tt.network {
-				cause = "connection refused"
+				// 连接拒绝的文案随平台不同（POSIX connection refused / Windows connectex），
+				// 这里断言保留了拨号错误本身，仍能证明原始原因未被吞掉。
+				cause = "dial tcp"
 			} else if tt.searchResult != "" {
 				cause = "matching media"
 			}

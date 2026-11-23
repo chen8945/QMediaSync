@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -348,8 +349,13 @@ func TestWebhookWorkerOfficialAndDeepUseSameVerifiedPipeline(t *testing.T) {
 			envelope := request.ToEnvelope()
 			// 真实外壳经解析后将独立实验服务器和文件身份映射到本用例的临时根。
 			envelope.ServerID, envelope.ItemServerID, envelope.ItemID, envelope.ItemPath = "server-a", "server-a", "101", f.file.LocalFilePath
+			// 深度删除事件的描述目录同样映射到本用例的临时根，避免沿用夹具里的实验服务器路径。
+			if envelope.DeepItemPath != "" {
+				envelope.DeepItemPath = filepath.Dir(f.file.LocalFilePath)
+			}
 			for i := range envelope.Candidates {
-				envelope.Candidates[i].Path = filepath.Join(f.file.Path, f.file.FileName)
+				// 候选路径与账本比较使用 / 分隔的远端形式，避免 Windows 反斜杠导致匹配失败。
+				envelope.Candidates[i].Path = path.Join(f.file.Path, f.file.FileName)
 			}
 			f.alive.Store(name == "sa-notification-failure.json")
 			record, err := models.SaveEmbyWebhook(t.Context(), envelope)

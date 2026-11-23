@@ -486,6 +486,9 @@ func directoryUploadFingerprintSize(fingerprint string) int64 {
 	return size
 }
 
+// walkDirectory 是目录遍历入口，测试可替换它以注入确定的遍历错误；生产固定为 filepath.WalkDir。
+var walkDirectory = filepath.WalkDir
+
 func (service *Service) scanRootWithSnapshotAndTrack(
 	ctx context.Context,
 	rule *models.DirectoryUploadRule,
@@ -502,7 +505,7 @@ func (service *Service) scanRootWithSnapshotAndTrack(
 
 	result := scanResult{Snapshot: map[string]string{}}
 	ignorePatterns := parseIgnorePatterns(rule.IgnorePatternsStr)
-	walkErr := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+	walkErr := walkDirectory(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil

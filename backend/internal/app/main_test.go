@@ -322,6 +322,14 @@ func TestInitEnvRejectsLegacyDatabaseState(t *testing.T) {
 			if initEnv() || db.Db != oldDB {
 				t.Fatal("startup opened a database despite unsupported legacy state")
 			}
+			// 实例锁持有 config/.qmediasync.lock，Windows 下必须在 TempDir 清理前释放；
+			// 该 cleanup 晚于 TempDirs 注册，按 LIFO 先执行。
+			t.Cleanup(func() {
+				if current := instanceLock; current != nil && current != oldLock {
+					current.Close()
+					instanceLock = oldLock
+				}
+			})
 			if !strings.Contains(output.String(), tc.wantError) {
 				t.Fatalf("missing error %q in startup log: %s", tc.wantError, output.String())
 			}

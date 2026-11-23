@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"qmediasync/internal/models"
+	"qmediasync/internal/testfs"
 )
 
 func TestEmbyDirectoryLiveRetentionUsesDirectPhysicalIdentity(t *testing.T) {
@@ -27,7 +28,7 @@ func TestEmbyDirectoryLiveRetentionUsesDirectPhysicalIdentity(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newDeletionVerificationFixture(t)
-			scope := models.EmbyDirectoryScope{LocalPath: "/media/Show", Root: models.EmbyFrozenFile{SourceType: test.source, AccountID: 1, AccountIdentity: "owner", FileID: "2", Path: "/cloud", FileName: "Show"}}
+			scope := models.EmbyDirectoryScope{LocalPath: testfs.LocalPath("/media/Show"), Root: models.EmbyFrozenFile{SourceType: test.source, AccountID: 1, AccountIdentity: "owner", FileID: "2", Path: "/cloud", FileName: "Show"}}
 			child := models.EmbyRemoteFile{FileID: "20", ParentID: "2", Path: "/cloud/Show", FileName: "renamed.mkv", IsDir: test.childDir}
 			if !test.ledger && test.source == models.SourceType115 {
 				child.PickCode = "live"
@@ -80,7 +81,7 @@ func TestEmbyDirectoryLiveRetentionRequiresSuccessfulListing(t *testing.T) {
 	failure := errors.New("list unavailable")
 	provider := embyDirectoryListingFailureProvider{webhookTestProvider: &webhookTestProvider{}, err: failure}
 	ctx := models.WithEmbyDirectoryProvider(t.Context(), provider)
-	scope := models.EmbyDirectoryScope{LocalPath: "/media/Show", Root: models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: 1, Path: "/cloud", FileName: "Show"}}
+	scope := models.EmbyDirectoryScope{LocalPath: testfs.LocalPath("/media/Show"), Root: models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: 1, Path: "/cloud", FileName: "Show"}}
 	if err := verifyEmbyDirectoryLiveItems(ctx, scope, nil); !errors.Is(err, failure) {
 		t.Fatalf("empty live inventory hid listing failure: %v", err)
 	}
@@ -96,7 +97,7 @@ func TestEmbyDirectoryLiveRetentionReusesSeparateDirectoryListings(t *testing.T)
 	ctx = models.WithEmbyDirectoryProvider(ctx, provider)
 	for range 3 {
 		for _, name := range []string{"First", "Second", "Third"} {
-			scope := models.EmbyDirectoryScope{LocalPath: path.Join("/media", name), Root: models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: 1, AccountIdentity: "owner", FileID: name, Path: "/cloud", FileName: name}}
+			scope := models.EmbyDirectoryScope{LocalPath: testfs.LocalPath(path.Join("/media", name)), Root: models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: 1, AccountIdentity: "owner", FileID: name, Path: "/cloud", FileName: name}}
 			if err := verifyEmbyDirectoryLiveItems(ctx, scope, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -124,8 +125,8 @@ func TestEmbyDirectoryLiveRetentionUsesMappedEmbyPaths(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			provider := &cleanupWorkerProvider{webhookTestProvider: &webhookTestProvider{files: map[string]models.EmbyRemoteFile{}}}
 			ctx := models.WithEmbyDirectoryProvider(t.Context(), provider)
-			scope := models.EmbyDirectoryScope{LocalPath: "/qms/Feature", Root: models.EmbyFrozenFile{
-				SourceType: models.SourceType115, AccountID: 1, AccountIdentity: "owner", FileID: "2", Path: "/cloud", FileName: "Feature", LocalRoot: "/qms",
+			scope := models.EmbyDirectoryScope{LocalPath: testfs.LocalPath("/qms/Feature"), Root: models.EmbyFrozenFile{
+				SourceType: models.SourceType115, AccountID: 1, AccountIdentity: "owner", FileID: "2", Path: "/cloud", FileName: "Feature", LocalRoot: testfs.LocalPath("/qms"),
 				Reference: models.EmbySTRMReference{EmbyPath: tc.root + "/Feature/original.strm", EmbyRoot: tc.root},
 			}}
 			source := tc.source

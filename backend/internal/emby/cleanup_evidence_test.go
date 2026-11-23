@@ -19,6 +19,7 @@ import (
 	"qmediasync/internal/helpers"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
+	"qmediasync/internal/testfs"
 	v115open "qmediasync/internal/v115/openapi"
 )
 
@@ -334,7 +335,8 @@ func TestEmbyAncestorDirectoriesPreservesWindowsAndUNCRoles(t *testing.T) {
 		{"Windows sibling", "Movie", `D:\Media\Film-other\movie.strm`, `D:\Media\Film`, 0},
 		{"Windows parent traversal", "Movie", `D:\Media\Film\..\Other\movie.strm`, `D:\Media\Film`, 0},
 		{"movie grandparent", "Movie", `D:\Media\Film\child\movie.strm`, `D:\Media\Film`, 0},
-		{"native newline filename", "Movie", "/media/Film/movie\npart.strm", "/media/Film", 1},
+		// 本机（QMS 可访问）路径按平台补齐盘符；Emby 侧路径保持原格式。
+		{"native newline filename", "Movie", testfs.LocalPath("/media/Film/movie\npart.strm"), testfs.LocalPath("/media/Film"), 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			item := models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ItemId: "101", Type: "Movie", ParentId: "7", Path: tc.itemPath}

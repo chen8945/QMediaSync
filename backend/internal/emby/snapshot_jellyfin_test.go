@@ -23,6 +23,7 @@ import (
 	"qmediasync/internal/helpers"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
+	"qmediasync/internal/testfs"
 )
 
 const (
@@ -294,21 +295,23 @@ func TestJellyfinSyncPersistsGUIDLinksAndPreservesFailedRun(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
+	// 映射的 QMediaSync 可访问根是本机绝对路径，需按平台补齐盘符；Emby 侧根保持原格式。
+	localRoot := testfs.LocalPath("/local")
 	config := models.JellyfinConfig{MediaServerType: models.MediaServerJellyfin,
 		EmbyUrl: server.URL, EmbyApiKey: "fixture", SyncEnabled: 1, Enabled: true, SyncAllLibraries: 1, LastSavedCursorAt: 100,
-		PathMappingsJSON: `[{"emby_root":"/jellyfin","local_root":"/local"}]`,
+		PathMappingsJSON: fmt.Sprintf(`[{"emby_root":"/jellyfin","local_root":%q}]`, localRoot),
 	}
 	if err := conn.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}
 	files := make(map[string]uint)
 	for _, id := range []string{jellyfinVersionA, jellyfinVersionB, jellyfinPart} {
-		file := models.SyncFile{PickCode: id, SyncPathId: 1, LocalFilePath: "/local/" + id + ".strm"}
+		file := models.SyncFile{PickCode: id, SyncPathId: 1, LocalFilePath: filepath.Join(localRoot, id+".strm")}
 		if err := conn.Create(&file).Error; err != nil {
 			t.Fatal(err)
 		}
 		files[id] = file.ID
-		if err := conn.Create(&models.SyncFile{PickCode: id, SyncPathId: 1, LocalFilePath: "/other/" + id + ".strm"}).Error; err != nil {
+		if err := conn.Create(&models.SyncFile{PickCode: id, SyncPathId: 1, LocalFilePath: filepath.Join(testfs.LocalPath("/other"), id+".strm")}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}

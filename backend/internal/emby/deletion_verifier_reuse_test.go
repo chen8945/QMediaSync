@@ -21,6 +21,7 @@ import (
 	"qmediasync/internal/db"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
+	"qmediasync/internal/testfs"
 )
 
 type deletionVerificationFixture struct {
@@ -124,7 +125,7 @@ func TestJellyfinLiveInventoryRecoversManagedSTRMAndProtectsDirectory(t *testing
 			if nativeFixed && details.Load() != 0 || !nativeFixed && details.Load() != 1 {
 				t.Fatalf("detail fallbacks=%d", details.Load())
 			}
-			scope := models.EmbyDirectoryScope{LocalPath: "/media/Movie", Root: models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: account.ID, Path: "/cloud", FileName: "Movie"}}
+			scope := models.EmbyDirectoryScope{LocalPath: testfs.LocalPath("/media/Movie"), Root: models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: account.ID, Path: "/cloud", FileName: "Movie"}}
 			provider := &webhookTestProvider{files: map[string]models.EmbyRemoteFile{file.FileId: {FileID: file.FileId, Path: file.Path, FileName: file.FileName, PickCode: file.PickCode}}}
 			ctx := models.WithEmbyDirectoryProvider(t.Context(), provider)
 			wantReason := "存活来源仍使用待删除目录中的文件"
@@ -407,8 +408,8 @@ func TestEmbyDirectoryLiveRetentionChecksPhysicalAndSourceScope(t *testing.T) {
 		{name: "sibling prefix", local: "/media/Show Extras/file.strm", remote: "/cloud/Show Extras", account: 1, wantAllowed: true},
 		{name: "unknown source location", local: "/media/Other/file.strm"},
 		{name: "other account cannot establish location", local: "/media/Other/file.strm", remote: "/cloud/Other", account: 2},
-		{name: "local physical source outside", local: "/media/Other/file.mkv", physical: "/media/Other/file.mkv", wantAllowed: true},
-		{name: "local physical source inside", local: "/media/Other/file.mkv", physical: "/media/Show/file.mkv"},
+		{name: "local physical source outside", local: "/media/Other/file.mkv", physical: testfs.LocalPath("/media/Other/file.mkv"), wantAllowed: true},
+		{name: "local physical source inside", local: "/media/Other/file.mkv", physical: testfs.LocalPath("/media/Show/file.mkv")},
 		{name: "absolute physical source inside cloud root", local: "/media/Other/file.mkv", physical: "/cloud/Show/file.mkv"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -418,7 +419,7 @@ func TestEmbyDirectoryLiveRetentionChecksPhysicalAndSourceScope(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			scope := models.EmbyDirectoryScope{LocalPath: "/media/Show", Root: models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: 1, Path: "/cloud", FileName: "Show"}}
+			scope := models.EmbyDirectoryScope{LocalPath: testfs.LocalPath("/media/Show"), Root: models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: 1, Path: "/cloud", FileName: "Show"}}
 			snapshot := models.EmbyItemSnapshot{Item: models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ItemId: "9", Path: test.local}, Sources: []models.EmbySnapshotSource{{Path: "http://qms/stream?pickcode=live", PickCode: "live"}}}
 			if test.physical != "" {
 				snapshot.Sources[0] = models.EmbySnapshotSource{Path: test.physical}
@@ -436,7 +437,7 @@ func TestEmbyDirectoryLiveRetentionChecksPhysicalAndSourceScope(t *testing.T) {
 
 func TestEmbyDirectoryLiveRetentionDoesNotInventUnknownOwners(t *testing.T) {
 	f := newDeletionVerificationFixture(t)
-	scope := models.EmbyDirectoryScope{LocalPath: "/media/Show", Root: models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: 1, Path: "/cloud", FileName: "Show"}}
+	scope := models.EmbyDirectoryScope{LocalPath: testfs.LocalPath("/media/Show"), Root: models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: 1, Path: "/cloud", FileName: "Show"}}
 	if err := verifyEmbyDirectoryLiveItems(models.WithEmbyDirectoryProvider(t.Context(), &webhookTestProvider{}), scope, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +571,7 @@ func TestEmbyDirectoryLiveRetentionPreservesLedgerQueryFailure(t *testing.T) {
 	if err := f.conn.Migrator().DropTable(&models.SyncFile{}); err != nil {
 		t.Fatal(err)
 	}
-	scope := models.EmbyDirectoryScope{LocalPath: "/media/Show", Root: models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: 1, Path: "/cloud", FileName: "Show"}}
+	scope := models.EmbyDirectoryScope{LocalPath: testfs.LocalPath("/media/Show"), Root: models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: 1, Path: "/cloud", FileName: "Show"}}
 	snapshot := models.EmbyItemSnapshot{Item: models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ItemId: "9", Path: "/media/Other/live.strm"}, Sources: []models.EmbySnapshotSource{{Path: "http://qms/stream?pickcode=live", PickCode: "live"}}}
 	if err := verifyEmbyDirectoryLiveItems(models.WithEmbyDirectoryProvider(t.Context(), &webhookTestProvider{}), scope, []models.EmbyItemSnapshot{snapshot}); err == nil {
 		t.Fatal("ledger query failure treated as no retained users")
@@ -604,7 +605,7 @@ func TestEmbyDirectoryLiveRetentionRejectsUnresolvedSourcesDespiteBindings(t *te
 					t.Fatal(err)
 				}
 			}
-			root := models.SyncPath{AccountId: test.account, SourceType: models.SourceType115, BaseCid: "bound-root", LocalPath: "/second", RemotePath: "/cloud"}
+			root := models.SyncPath{AccountId: test.account, SourceType: models.SourceType115, BaseCid: "bound-root", LocalPath: testfs.LocalPath("/second"), RemotePath: "/cloud"}
 			if err := f.conn.Create(&root).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -619,7 +620,7 @@ func TestEmbyDirectoryLiveRetentionRejectsUnresolvedSourcesDespiteBindings(t *te
 					t.Fatal(err)
 				}
 			}
-			scope := models.EmbyDirectoryScope{LocalPath: "/media/Show", Root: models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: 1, Path: "/cloud", FileName: "Show"}}
+			scope := models.EmbyDirectoryScope{LocalPath: testfs.LocalPath("/media/Show"), Root: models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: 1, Path: "/cloud", FileName: "Show"}}
 			snapshot := models.EmbyItemSnapshot{Item: models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ItemId: "9", Path: test.local}, Sources: []models.EmbySnapshotSource{{Path: "http://playback/live", PickCode: test.code}}}
 			err := verifyEmbyDirectoryLiveItems(models.WithEmbyDirectoryProvider(t.Context(), &webhookTestProvider{}), scope, []models.EmbyItemSnapshot{snapshot})
 			if err == nil {

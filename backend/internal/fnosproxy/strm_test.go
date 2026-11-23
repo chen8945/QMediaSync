@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"qmediasync/internal/models"
+	"qmediasync/internal/testfs"
 )
 
 func TestSTRMRestrictedRead(t *testing.T) {
@@ -22,12 +23,8 @@ func TestSTRMRestrictedRead(t *testing.T) {
 	write(filepath.Join(root, "valid.strm"), "\ufeff\n# comment\nhttps://example.com/file?sign=unchanged%2Bvalue\n")
 	write(filepath.Join(outside, "private.strm"), "https://private.example/file")
 	write(filepath.Join(root, "big.strm"), strings.Repeat("a", strmLimit+1))
-	if err := os.Symlink(filepath.Join(outside, "private.strm"), filepath.Join(root, "escape.strm")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(root, "linked-dir")); err != nil {
-		t.Fatal(err)
-	}
+	testfs.Symlink(t, filepath.Join(outside, "private.strm"), filepath.Join(root, "escape.strm"))
+	testfs.Symlink(t, outside, filepath.Join(root, "linked-dir"))
 	for _, test := range []struct {
 		name     string
 		relative string

@@ -220,52 +220,61 @@ describe('STRM 列表导入与清空', () => {
     { page: 'global' as const, width: 375 },
     { page: 'directory' as const, width: 1280 },
     { page: 'directory' as const, width: 375 },
-  ])('$page 在 $width px 下逐项清空，保存前不写入服务器', async ({ page, width }) => {
-    vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)
-    const http = createHTTP()
-    const wrapper = await mountPage(page, http, width)
-    const items = listFields.map((field) =>
-      listItem(wrapper, page === 'global' ? field + '_arr' : field),
-    )
-    const expected = items.map(listValues)
-    for (let index = 0; index < items.length; index++) {
-      const item = items[index]!
-      await listButton(item, '清空').trigger('click')
-      const popups = () =>
-        new DOMWrapper(document.body).findAll('.el-popconfirm').filter((popup) => popup.isVisible())
-      await vi.waitFor(() => expect(popups()).toHaveLength(1))
-      const popup = popups()[0]!
-      await popup
-        .findAll('button')
-        .find((button) => button.text() === '清空')!
-        .trigger('click')
-      await flushPromises()
-      await vi.waitFor(() => expect(popup.isVisible()).toBe(false))
-      expected[index] = []
-      expect(items.map(listValues)).toEqual(expected)
-      expect(listButton(item, '清空').element.disabled).toBe(true)
-    }
-    expect(http.post).not.toHaveBeenCalled()
-    expect(http.put).not.toHaveBeenCalled()
-    await save(wrapper, page)
-    const request = page === 'global' ? http.post : http.put
-    expect(request).toHaveBeenCalledOnce()
-    const payload =
-      page === 'global' ? http.post.mock.calls[0]![1] : http.put.mock.calls[0]![1].sync_path.setting
-    expect(payload).toMatchObject(
-      Object.fromEntries(listFields.map((field) => [field + '_arr', []])),
-    )
-    if (page === 'directory') {
-      wrappers.pop()!.unmount()
-      const reloaded = await mountPage(page, http, width)
-      for (const field of listFields) {
-        expect(listValues(listItem(reloaded, field))).toEqual([])
+  ])(
+    '$page 在 $width px 下逐项清空，保存前不写入服务器',
+    async ({ page, width }) => {
+      vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)
+      const http = createHTTP()
+      const wrapper = await mountPage(page, http, width)
+      const items = listFields.map((field) =>
+        listItem(wrapper, page === 'global' ? field + '_arr' : field),
+      )
+      const expected = items.map(listValues)
+      for (let index = 0; index < items.length; index++) {
+        const item = items[index]!
+        await listButton(item, '清空').trigger('click')
+        const popups = () =>
+          new DOMWrapper(document.body)
+            .findAll('.el-popconfirm')
+            .filter((popup) => popup.isVisible())
+        await vi.waitFor(() => expect(popups()).toHaveLength(1))
+        const popup = popups()[0]!
+        await popup
+          .findAll('button')
+          .find((button) => button.text() === '清空')!
+          .trigger('click')
+        await flushPromises()
+        await vi.waitFor(() => expect(popup.isVisible()).toBe(false))
+        expected[index] = []
+        expect(items.map(listValues)).toEqual(expected)
+        expect(listButton(item, '清空').element.disabled).toBe(true)
       }
-      expect(reloaded.text()).toContain('列表为空时继承全局设置')
-    } else {
-      expect(wrapper.text()).toContain('列表为空并保存后使用配置默认扩展名')
-    }
-  })
+      expect(http.post).not.toHaveBeenCalled()
+      expect(http.put).not.toHaveBeenCalled()
+      await save(wrapper, page)
+      const request = page === 'global' ? http.post : http.put
+      expect(request).toHaveBeenCalledOnce()
+      const payload =
+        page === 'global'
+          ? http.post.mock.calls[0]![1]
+          : http.put.mock.calls[0]![1].sync_path.setting
+      expect(payload).toMatchObject(
+        Object.fromEntries(listFields.map((field) => [field + '_arr', []])),
+      )
+      if (page === 'directory') {
+        wrappers.pop()!.unmount()
+        const reloaded = await mountPage(page, http, width)
+        for (const field of listFields) {
+          expect(listValues(listItem(reloaded, field))).toEqual([])
+        }
+        expect(reloaded.text()).toContain('列表为空时继承全局设置')
+      } else {
+        expect(wrapper.text()).toContain('列表为空并保存后使用配置默认扩展名')
+      }
+    },
+    // 逐项清空要等真实 popconfirm 过渡，并行跑全量时 5s 默认超时不够；这里只放宽等待上限。
+    15_000,
+  )
 
   it('导入期间禁用编辑和保存，请求失败或全局列表为空时保留当前内容', async () => {
     vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)

@@ -66,6 +66,13 @@ func setupDirectoryUploadServiceTestDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	// SQLite 连接持有文件句柄，Windows 下会让 t.TempDir 的目录清理失败；
+	// cleanup 在 TempDir 之后注册，按 LIFO 先于目录删除执行。
+	sqlDB, err := testDB.DB()
+	if err != nil {
+		t.Fatalf("获取测试数据库连接失败: %v", err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
 	db.Db = testDB
 	if err := db.Db.AutoMigrate(
 		&models.Account{},

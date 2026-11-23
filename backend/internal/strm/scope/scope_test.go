@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+
+	"qmediasync/internal/testfs"
 )
 
 func TestAcquireScopeOverlap(t *testing.T) {
@@ -204,9 +206,7 @@ func TestAcquireLocalSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, target := range map[string]string{"alias": "actual", "chained": "alias"} {
-		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
-			t.Fatal(err)
-		}
+		testfs.Symlink(t, target, filepath.Join(root, name))
 	}
 	for _, name := range []string{"alias", "chained"} {
 		for _, tail := range []string{"existing", "existing/movie.strm", "new/season/movie.strm"} {
@@ -232,9 +232,7 @@ func TestAcquireLocalSymlinks(t *testing.T) {
 func TestAcquireRejectsUnresolvableLocalPath(t *testing.T) {
 	root := t.TempDir()
 	for name, target := range map[string]string{"loop": "loop", "broken": "missing"} {
-		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
-			t.Fatal(err)
-		}
+		testfs.Symlink(t, target, filepath.Join(root, name))
 	}
 	if err := os.WriteFile(filepath.Join(root, "file"), nil, 0o600); err != nil {
 		t.Fatal(err)

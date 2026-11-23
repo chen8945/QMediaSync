@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"qmediasync/internal/helpers"
@@ -35,20 +36,27 @@ func TestOpenExistingSQLiteURI(t *testing.T) {
 
 func TestOpenExisting(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		file      string
-		prepare   bool
-		canceled  bool
-		wantError bool
+		name        string
+		file        string
+		prepare     bool
+		canceled    bool
+		wantError   bool
+		skipWindows bool
 	}{
 		{name: "existing file", file: "data.db", prepare: true},
-		{name: "URI characters in filename", file: "data ?#&.db", prepare: true},
+		// 跨平台合法的 URI 相关字符必须按普通文件名处理，不能被当成 DSN 参数。
+		{name: "URI characters in filename", file: "data #&+%.db", prepare: true},
+		// ? 是 Windows 文件名禁用字符，只在可表示的平台上覆盖 DSN 查询分隔符。
+		{name: "URI query separator in filename", file: "data ?#&.db", prepare: true, skipWindows: true},
 		{name: "missing file", file: "missing.db", wantError: true},
 		{name: "empty filename", wantError: true},
 		{name: "directory", file: ".", wantError: true},
 		{name: "canceled", file: "data.db", prepare: true, canceled: true, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.skipWindows && runtime.GOOS == "windows" {
+				t.Skip("Windows 文件名不允许 ?，该路径无法在文件系统中表示")
+			}
 			dir := t.TempDir()
 			path := filepath.Join(dir, tc.file)
 			if tc.prepare {

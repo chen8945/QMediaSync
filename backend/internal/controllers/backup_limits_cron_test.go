@@ -210,7 +210,10 @@ func TestUploadBackupCopyLimitCleansMultipartAndDestination(t *testing.T) {
 	helpers.ConfigDir = t.TempDir()
 	t.Cleanup(func() { helpers.ConfigDir = previousDir })
 	parserTemp := t.TempDir()
+	// Go 在 POSIX 读取 TMPDIR、在 Windows 读取 TMP/TEMP，全部设置才能让两个平台都使用该目录。
 	t.Setenv("TMPDIR", parserTemp)
+	t.Setenv("TMP", parserTemp)
+	t.Setenv("TEMP", parserTemp)
 	request := backupMultipartRequest(t, bytes.Repeat([]byte("x"), 128))
 	if err := request.ParseMultipartForm(1); err != nil {
 		t.Fatal(err)

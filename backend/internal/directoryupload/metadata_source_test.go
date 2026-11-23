@@ -8,6 +8,7 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
+	"qmediasync/internal/testfs"
 )
 
 func TestResolveMetadataSource(t *testing.T) {
@@ -30,15 +31,11 @@ func TestResolveMetadataSource(t *testing.T) {
 					}
 				}
 				task.LocalFullPath = filepath.Join(monitor, "link.jpg")
-				if err := os.Symlink(want, task.LocalFullPath); err != nil {
-					t.Fatal(err)
-				}
+				testfs.Symlink(t, want, task.LocalFullPath)
 			}
 			if name == "monitor_link" {
 				link := filepath.Join(t.TempDir(), "monitor")
-				if err := os.Symlink(monitor, link); err != nil {
-					t.Fatal(err)
-				}
+				testfs.Symlink(t, monitor, link)
 				rule.MonitorPath = link
 				task.LocalFullPath = filepath.Join(link, "poster.jpg")
 			}
@@ -108,9 +105,7 @@ func TestResolveMetadataSourceRetargetAndCleanup(t *testing.T) {
 		}
 	}
 	link := filepath.Join(monitor, "link.jpg")
-	if err := os.Symlink(first, link); err != nil {
-		t.Fatal(err)
-	}
+	testfs.Symlink(t, first, link)
 	task := createCleanupUploadTask(t, rule, link, models.UploadResultMultipartUploaded)
 	before, err := ResolveMetadataSource(task)
 	if err != nil {
@@ -119,9 +114,7 @@ func TestResolveMetadataSourceRetargetAndCleanup(t *testing.T) {
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(second, link); err != nil {
-		t.Fatal(err)
-	}
+	testfs.Symlink(t, second, link)
 	after, err := ResolveMetadataSource(task)
 	if err != nil || before != first || after != second || before == after {
 		t.Fatalf("重新解析应识别链接重定向：before=%q after=%q err=%v", before, after, err)
@@ -130,9 +123,7 @@ func TestResolveMetadataSourceRetargetAndCleanup(t *testing.T) {
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(first, link); err != nil {
-		t.Fatal(err)
-	}
+	testfs.Symlink(t, first, link)
 	createCleanupStrmTask(t, task.ID, models.StrmGenerationStatusCompleted)
 	if err := CleanupSourceAfterStrmSuccess(task.ID); err != nil {
 		t.Fatal(err)

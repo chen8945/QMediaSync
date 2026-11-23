@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -382,29 +383,24 @@ func TestScanRootWithSnapshotKeepsPartialResultWhenWalkDirFails(t *testing.T) {
 	monitorPath := t.TempDir()
 	filePath := filepath.Join(monitorPath, "a.mkv")
 	writeFileWithMtime(t, filePath, []byte("movie"), time.Unix(420, 0))
-	errorDir := filepath.Join(monitorPath, "zzz")
-	if err := os.Mkdir(errorDir, 0o755); err != nil {
-		t.Fatalf("创建错误触发目录失败: %v", err)
-	}
 	_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
 	service := NewService(ServiceOptions{})
-	replacedDir := false
+	// 目录在遍历中被替换成文件时，Windows 返回“路径不存在”而 POSIX 返回 ENOTDIR；
+	// 用遍历入口注入确定的错误，核对“保留已发现文件并返回错误”在各平台一致。
+	injected := errors.New("walk interrupted")
+	previous := walkDirectory
+	t.Cleanup(func() { walkDirectory = previous })
+	walkDirectory = func(root string, fn fs.WalkDirFunc) error {
+		if err := previous(root, fn); err != nil {
+			return err
+		}
+		return injected
+	}
 
-	result, err := service.scanRootWithSnapshotAndTrack(context.Background(), rule, monitorPath, func(rel string, _ string, _ string, _ int64) {
-		if rel != "a.mkv" || replacedDir {
-			return
-		}
-		replacedDir = true
-		if removeErr := os.Remove(errorDir); removeErr != nil {
-			t.Fatalf("删除错误触发目录失败: %v", removeErr)
-		}
-		if writeErr := os.WriteFile(errorDir, []byte("not a directory"), 0o644); writeErr != nil {
-			t.Fatalf("写入错误触发文件失败: %v", writeErr)
-		}
-	})
+	result, err := service.scanRootWithSnapshotAndTrack(context.Background(), rule, monitorPath, nil)
 
-	if err == nil {
-		t.Fatal("期望 WalkDir 中途错误返回错误")
+	if !errors.Is(err, injected) {
+		t.Fatalf("遍历错误未返回：%v", err)
 	}
 	if result.Accepted != 1 {
 		t.Fatalf("accepted=%d，期望保留错误前已发现文件", result.Accepted)

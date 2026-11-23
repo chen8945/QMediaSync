@@ -27,6 +27,7 @@ import (
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 	"qmediasync/internal/playback"
+	"qmediasync/internal/testfs"
 )
 
 func setupEmbyConfigControllerTest(t *testing.T) *gin.Engine {
@@ -114,7 +115,7 @@ func TestUpdateEmbyConfigPathMappingsValidationAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	syncPath := models.SyncPath{BaseModel: models.BaseModel{ID: 9}, BaseCid: "9", SourceType: models.SourceType115,
-		LocalPath: "/qms", RemotePath: "/Movies", AccountId: 1}
+		LocalPath: testfs.LocalPath("/qms"), RemotePath: "/Movies", AccountId: 1}
 	if err := db.Db.Create(&syncPath).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +123,9 @@ func TestUpdateEmbyConfigPathMappingsValidationAndPersistence(t *testing.T) {
 	if err := db.Db.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}
-	response := requestMediaLibraryConfig(t, r, models.MediaServerEmby, `{"emby_url":"http://emby.local","sync_enabled":1,"sync_cron":"0 * * * *","sync_all_libraries":1,"path_mappings":[{"emby_root":"/external/","local_root":"/mounted/","sync_path_id":9}]}`)
+	// QMediaSync 可访问根是本机绝对路径，Windows 需要盘符；Emby 侧根保持原格式。
+	localRoot := testfs.LocalPath("/mounted")
+	response := requestMediaLibraryConfig(t, r, models.MediaServerEmby, fmt.Sprintf(`{"emby_url":"http://emby.local","sync_enabled":1,"sync_cron":"0 * * * *","sync_all_libraries":1,"path_mappings":[{"emby_root":"/external/","local_root":%q,"sync_path_id":9}]}`, localRoot))
 	if response.Status != http.StatusOK {
 		t.Fatalf("save failed: %+v", response)
 	}
@@ -130,7 +133,7 @@ func TestUpdateEmbyConfigPathMappingsValidationAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stored.PathMappings) != 1 || stored.PathMappings[0].EmbyRoot != "/external" || stored.PathMappings[0].LocalRoot != "/mounted" || stored.PathMappings[0].SyncPathID != 9 {
+	if len(stored.PathMappings) != 1 || stored.PathMappings[0].EmbyRoot != "/external" || stored.PathMappings[0].LocalRoot != localRoot || stored.PathMappings[0].SyncPathID != 9 {
 		t.Fatalf("mapped config = %+v", stored.PathMappings)
 	}
 	if stored.LastFullSyncAt != 0 {
@@ -143,13 +146,13 @@ func TestUpdateEmbyConfigPathMappingsValidationAndPersistence(t *testing.T) {
 		name, mappings string
 		source         models.SourceType
 		accountID      uint
-	}{
-		{"unknown root", `[{"emby_root":"/other","local_root":"/mounted","sync_path_id":99}]`, models.SourceType115, 1},
-		{"unsupported root", `[{"emby_root":"/other","local_root":"/mounted","sync_path_id":9}]`, models.SourceTypeLocal, 1},
-		{"overlap", `[{"emby_root":"/other","local_root":"/mounted"},{"emby_root":"/other/sub","local_root":"/mounted"}]`, models.SourceType115, 1},
-		{"missing account", `[{"emby_root":"/other","local_root":"/mounted","sync_path_id":9}]`, models.SourceType115, 99},
-		{"wrong account provider", `[{"emby_root":"/other","local_root":"/mounted","sync_path_id":9}]`, models.SourceType115, 2},
-		{"missing account identity", `[{"emby_root":"/other","local_root":"/mounted","sync_path_id":9}]`, models.SourceType115, 3},
+	} {
+		{"unknown root", fmt.Sprintf(`[{"emby_root":"/other","local_root":%q,"sync_path_id":99}]`, localRoot), models.SourceType115, 1},
+		{"unsupported root", fmt.Sprintf(`[{"emby_root":"/other","local_root":%q,"sync_path_id":9}]`, localRoot), models.SourceTypeLocal, 1},
+		{"overlap", fmt.Sprintf(`[{"emby_root":"/other","local_root":%q},{"emby_root":"/other/sub","local_root":%q}]`, localRoot, localRoot), models.SourceType115, 1},
+		{"missing account", fmt.Sprintf(`[{"emby_root":"/other","local_root":%q,"sync_path_id":9}]`, localRoot), models.SourceType115, 99},
+		{"wrong account provider", fmt.Sprintf(`[{"emby_root":"/other","local_root":%q,"sync_path_id":9}]`, localRoot), models.SourceType115, 2},
+		{"missing account identity", fmt.Sprintf(`[{"emby_root":"/other","local_root":%q,"sync_path_id":9}]`, localRoot), models.SourceType115, 3},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if err := db.Db.Model(&syncPath).Updates(map[string]any{"source_type": test.source, "account_id": test.accountID}).Error; err != nil {
@@ -221,7 +224,7 @@ func TestUpdateEmbyConfigMappingLookupAndDecodeFailure(t *testing.T) {
 	if err := db.Db.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}
-	response := requestMediaLibraryConfig(t, r, models.MediaServerEmby, `{"emby_url":"http://changed.local","path_mappings":[{"emby_root":"/emby","local_root":"/mounted","sync_path_id":99}]}`)
+	response := requestMediaLibraryConfig(t, r, models.MediaServerEmby, fmt.Sprintf(`{"emby_url":"http://changed.local","path_mappings":[{"emby_root":"/emby","local_root":%q,"sync_path_id":99}]}`, testfs.LocalPath("/mounted")))
 	if response.Status != http.StatusInternalServerError || response.ErrorCode != "INTERNAL_ERROR" {
 		t.Fatalf("lookup failure hidden: %+v", response)
 	}

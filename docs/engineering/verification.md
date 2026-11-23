@@ -22,6 +22,18 @@
 - 纯文档改动至少运行 `git diff --check` 和相对 Markdown 链接检查；不强行构建后端或前端。
 - 无法运行验证时，在最终回复中说明未运行的命令、原因和剩余风险。
 
+## 跨平台夹具约定
+
+夹具必须让同一份断言在 POSIX 和 Windows 上都有意义；产品行为与断言强度不因平台降低。按以下顺序处理差异：
+
+- 工作区换行符必须是 LF（`.gitattributes` 与 `.editorconfig` 均为 `eol=lf`）。用 CRLF 工作区运行会误伤按字节比对的夹具哈希、Prettier `format:check` 和读取源码文本的前端契约测试；排查前先执行 `git ls-files --eol` 确认没有 `w/crlf`。
+- 本机绝对路径统一使用 `testfs.LocalPath`（非 Windows 原样返回）；媒体服务器与网盘侧路径保留原格式。夹具不要用带盘符的绝对路径充当远端路径，否则 `filepath.Join(本地根, 远端路径)` 在 Windows 上会拼出非法路径。
+- 真实符号链接统一使用 `testfs.Symlink`；只有 Windows 缺少创建权限（`ERROR_PRIVILEGE_NOT_HELD`）时才 Skip，其他错误仍失败。
+- 夹具打开的数据库连接、实例锁等句柄必须注册 `t.Cleanup` 关闭，且注册晚于 `t.TempDir()`（LIFO 先执行）。Windows 无法删除仍被占用的文件，会在 `TempDir RemoveAll` 阶段报 `The process cannot access the file`，而不是暴露用例本身的问题。
+- 能跨平台表达的语义差异优先改为平台无关写法，不得为迁就平台删除断言：临时目录同时设置 `TMPDIR`、`TMP`、`TEMP`；错误文案断言使用 Go 自身的稳定前缀（如 `dial tcp`）而不是各平台系统文案；POSIX 权限位只在支持的平台断言。
+- 只有文件系统确实无法表示时才按平台 Skip（符号链接权限、Windows 禁用字符如 `?`），并保留可在两平台执行的等价用例。`go test -v` 中的 Skip 不算通过，也不计入跨平台验收。
+- 需要确定性的遍历、时序或 I/O 错误时，用包内测试缝（例如可替换的遍历入口变量）注入，不要依赖“目录被替换成文件”这类平台错误分类差异。
+
 ## 改动范围与最小验证
 
 | 改动范围 | 最小验证 | 相关文档 |
