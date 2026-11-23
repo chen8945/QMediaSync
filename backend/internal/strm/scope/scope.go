@@ -143,8 +143,7 @@ func normalize(s Scope) (Scope, error) {
 	return s, nil
 }
 
-// ResolveLocalPath 解析本地符号链接；未创建的部分按最近已有父目录定位。
-func ResolveLocalPath(local string) (string, error) {
+func resolveLocalPathDefault(local string) (string, error) {
 	local, err := filepath.Abs(local)
 	if err != nil {
 		return "", err

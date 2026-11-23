@@ -13,6 +13,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
 	syncscope "qmediasync/internal/strm/scope"
+	"qmediasync/internal/testfs"
 
 	"gorm.io/gorm"
 )
@@ -81,9 +82,7 @@ func TestScrapeSTRMScopeWaitAndCancel(t *testing.T) {
 						realRoot := sp.LocalPath
 						if blocker == "符号链接视频" {
 							link := filepath.Join(t.TempDir(), "link")
-							if err := os.Symlink(realRoot, link); err != nil {
-								t.Fatal(err)
-							}
+							testfs.Symlink(t, realRoot, link)
 							if err := db.Db.Model(sp).Update("local_path", link).Error; err != nil {
 								t.Fatal(err)
 							}
@@ -95,9 +94,7 @@ func TestScrapeSTRMScopeWaitAndCancel(t *testing.T) {
 							if err := os.MkdirAll(filepath.Dir(videoDir), 0755); err != nil {
 								t.Fatal(err)
 							}
-							if err := os.Symlink(realRoot, videoDir); err != nil {
-								t.Fatal(err)
-							}
+							testfs.Symlink(t, realRoot, videoDir)
 						}
 						meta := uploadFile{SourcePath: filepath.Join(t.TempDir(), "source.nfo"), DestPath: "/metadata", FileName: "video.nfo"}
 						if err := os.WriteFile(meta.SourcePath, []byte("metadata"), 0600); err != nil {
@@ -150,7 +147,7 @@ func TestScrapeSTRMScopeWaitAndCancel(t *testing.T) {
 						if err := run(t.Context(), mediaFile, []uploadFile{meta}); err != nil {
 							t.Fatal(err)
 						}
-						for path, want := range map[string]string{videoPath: "/source/video.mkv", metaPath: "metadata"} {
+						for path, want := range map[string]string{videoPath: filepath.FromSlash("/source/video.mkv"), metaPath: "metadata"} {
 							got, err := os.ReadFile(path)
 							if err != nil || string(got) != want {
 								t.Fatalf("写入文件 %s = %q，期望 %q，错误：%v", path, got, want, err)
