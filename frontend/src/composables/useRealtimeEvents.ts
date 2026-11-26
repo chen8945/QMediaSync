@@ -3,6 +3,7 @@ import { registerRealtimeSource } from '@/composables/realtimeSources'
 
 // 全局业务事件类型。
 export type RealtimeEventType =
+  | 'directory_operation_changed'
   | 'scraper_task_start'
   | 'scraper_task_complete'
   | 'scraper_item_complete'

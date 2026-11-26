@@ -205,6 +205,9 @@ func initOthers() error {
 			}
 		}
 	})
+	if err := controllers.StartDirectoryOperations(); err != nil {
+		return fmt.Errorf("恢复目录操作失败：%w", err)
+	}
 	return nil
 }
 

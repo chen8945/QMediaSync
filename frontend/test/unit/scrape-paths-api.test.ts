@@ -41,6 +41,24 @@ const payload: SaveScrapePathPayload = {
 }
 
 describe('刮削目录 API', () => {
+  it('同一次保存重试复用幂等键，不自动重复提交', async () => {
+    const adapter = vi.fn(async (config) => ({
+      config,
+      status: 202,
+      statusText: 'Accepted',
+      headers: {},
+      data: { status: 202, data: { operation: { id: 31, status: 'pending' } } },
+    }))
+    const http = axios.create({ adapter })
+    await saveScrapePath(http, payload, 'same-save-key')
+    await saveScrapePath(http, payload, 'same-save-key')
+    expect(adapter).toHaveBeenCalledTimes(2)
+    expect(adapter.mock.calls.map(([config]) => config.headers.get('Idempotency-Key'))).toEqual([
+      'same-save-key',
+      'same-save-key',
+    ])
+  })
+
   it('同步目录关联查询保留来源筛选参数', async () => {
     const adapter = vi.fn(async (config) => ({
       config,
@@ -99,8 +117,9 @@ describe('刮削目录 API', () => {
       ['post', '/api/cron/validate'],
     ])
     expect(JSON.parse(configs[2].data)).toEqual(payload)
-    expect(configs[2].timeout).toBe(0)
-    expect(configs[3].timeout).toBe(0)
+    expect(configs[2].headers.get('Prefer')).toBe('respond-async')
+    expect(configs[2].timeout).toBe(10000)
+    expect(configs[3].timeout).toBe(10000)
     expect(JSON.parse(configs[3].data)).toEqual({
       ...payload,
       id: 0,

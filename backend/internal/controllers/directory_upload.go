@@ -82,13 +82,30 @@ func ScanDirectoryUploadSyncPathRules(c *gin.Context) {
 		return
 	}
 
+	if submitDirectoryOperation(c, "directory_scan", syncPathID, nil) {
+		return
+	}
 	scanCtx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Minute)
 	defer cancel()
+	data, firstErr := scanDirectoryUploadRules(scanCtx, rules)
+	if firstErr != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "DIRECTORY_SCAN_FAILED", Message: "目录监控扫描失败", Cause: firstErr, Data: data})
+		return
+	}
+	httpapi.Success(c, http.StatusOK, data, "目录监控扫描已完成")
+}
+
+type directoryUploadScanResult struct {
+	Accepted int                           `json:"accepted"`
+	Items    []directoryUploadRuleScanItem `json:"items"`
+}
+
+func scanDirectoryUploadRules(ctx context.Context, rules []*models.DirectoryUploadRule) (directoryUploadScanResult, error) {
 	items := make([]directoryUploadRuleScanItem, 0, len(rules))
 	totalAccepted := 0
 	var firstErr error
 	for _, rule := range rules {
-		accepted, scanErr := directoryupload.ScanRuleNow(scanCtx, rule)
+		accepted, scanErr := directoryupload.ScanRuleNow(ctx, rule)
 		item := directoryUploadRuleScanItem{RuleID: rule.ID, Accepted: accepted}
 		if scanErr != nil {
 			item.Error = "规则扫描失败"
@@ -99,12 +116,7 @@ func ScanDirectoryUploadSyncPathRules(c *gin.Context) {
 		totalAccepted += accepted
 		items = append(items, item)
 	}
-	data := gin.H{"accepted": totalAccepted, "items": items}
-	if firstErr != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "DIRECTORY_SCAN_FAILED", Message: "目录监控扫描失败", Cause: firstErr, Data: data})
-		return
-	}
-	httpapi.Success(c, http.StatusOK, data, "目录监控扫描已完成")
+	return directoryUploadScanResult{Accepted: totalAccepted, Items: items}, firstErr
 }
 
 // GetDirectoryUploadRuntimeStatuses 获取目录监控运行状态。

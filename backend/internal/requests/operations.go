@@ -701,3 +701,9 @@ func validateRelativePath(field string, path string) error {
 	}
 	return nil
 }
+
+// DirectoryCronRequest 在后台排队时保留用户选择的开关值；旧调用方仍可仅提交 ID。
+type DirectoryCronRequest struct {
+	PositiveIDRequest
+	Enabled *bool `json:"enabled"`
+}

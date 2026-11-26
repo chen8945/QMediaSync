@@ -459,6 +459,11 @@ func DeleteSyncPathById(id uint) bool {
 
 // DeleteSyncPathByID 等待文件处理结束后删除同步目录，不删除本地文件。
 func DeleteSyncPathByID(ctx context.Context, id uint) error {
+	return DeleteSyncPathWithCommit(ctx, id, nil)
+}
+
+// DeleteSyncPathWithCommit 将删除与后台操作检查点一同提交。
+func DeleteSyncPathWithCommit(ctx context.Context, id uint, committed func(*gorm.DB) error) error {
 	_, release, err := AcquireSyncPathConfigScope(ctx, db.Db, id, nil)
 	if err != nil {
 		return err
@@ -484,6 +489,9 @@ func DeleteSyncPathByID(ctx context.Context, id uint) error {
 			if err := tx.Where("sync_path_id = ?", id).Delete(model).Error; err != nil {
 				return err
 			}
+		}
+		if committed != nil {
+			return committed(tx)
 		}
 		return nil
 	})

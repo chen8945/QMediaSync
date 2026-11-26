@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/directoryops"
 	"qmediasync/internal/directoryupload"
 	"qmediasync/internal/emby"
 	"qmediasync/internal/helpers"
@@ -33,6 +34,9 @@ func stopAllTasks() error {
 	// Webhook 收件和后台执行独立于同步 busy 标记，先等待其退出。
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	if err := directoryops.Default.Stop(ctx); err != nil {
+		return fmt.Errorf("等待目录操作退出失败：%w", err)
+	}
 	if err := models.StopSettingsRuntime(ctx); err != nil {
 		return fmt.Errorf("等待设置保存结束失败：%w", err)
 	}

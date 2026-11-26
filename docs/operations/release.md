@@ -189,3 +189,5 @@ FPK 与其余附件统一写入 `checksums.txt`，用户可手工核对 SHA-256�
 `.github/workflows/wiki.yaml` 在 `main` 的 `wiki/**` 或自身工作流变更时运行，支持在 `main` 手动触发；`dev` 和其他分支不发布。任务串行执行并检出最新 `main`，先通过与 CI 相同的 Lychee 检查，再用现成 Wiki Action 转换链接并镜像同步。使用自带 `GITHUB_TOKEN` 的 `contents: write` 权限，无需新增 Secret。
 
 提交标题取实际检出版本历史中最近一次修改 `wiki/` 的提交标题，正文记录实际发布的主仓库 SHA；无差异不提交。源文件与线上编辑边界、Action 的强制推送行为及验收方式见 [Wiki 自动发布契约](../engineering/wiki-maintenance.md#自动发布契约)。
+
+目录后台操作的发布验证同时覆盖快速受理、最终结果反馈与重启恢复；随既有 Vitest 和 Go 包测试执行，具体命令见 [验证说明](../engineering/verification.md)。

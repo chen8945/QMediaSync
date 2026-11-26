@@ -20,6 +20,7 @@ import (
 	v115open "qmediasync/internal/v115/openapi"
 
 	"github.com/robfig/cron/v3"
+	"gorm.io/gorm"
 )
 
 type MediaType string
@@ -152,6 +153,11 @@ func (sp *ScrapePath) SetNotRunning() {
 // 添加或者编辑同步目录
 // 不能编辑同步源类型、网盘账号、媒体类型
 func (m *ScrapePath) Save() error {
+	return m.SaveWithDB(db.Db)
+}
+
+// SaveWithDB 在调用方事务中保存刮削目录，可与后台待办结果一同提交。
+func (m *ScrapePath) SaveWithDB(handle *gorm.DB) error {
 	// 转换媒体文件扩展名列表为 JSON 字符串
 	if len(m.VideoExtList) == 0 {
 		m.VideoExtList = helpers.GlobalConfig.Strm.VideoExt
@@ -195,7 +201,7 @@ func (m *ScrapePath) Save() error {
 				m.MaxThreads = DEFAULT_LOCAL_MAX_THREADS
 			}
 		}
-		err := db.Db.Save(m).Error
+		err := handle.Save(m).Error
 		if err != nil {
 			helpers.AppLogger.Errorf("添加刮削目录失败：%v", err)
 			return err
@@ -203,8 +209,12 @@ func (m *ScrapePath) Save() error {
 	} else {
 		// 先读取旧数据
 		isUpdateCategory := false
-		oldScrapePath, err := ReadScrapePath(context.Background(), m.ID)
+		var oldScrapePath ScrapePath
+		err := handle.First(&oldScrapePath, m.ID).Error
 		if err != nil {
+			return err
+		}
+		if err := oldScrapePath.Decode(); err != nil {
 			return err
 		}
 		if oldScrapePath.DestPathId != m.DestPathId {
@@ -258,7 +268,7 @@ func (m *ScrapePath) Save() error {
 		if oldScrapePath.ScrapeType != ScrapeTypeOnly && m.ScrapeType == ScrapeTypeOnly {
 			updates["dest_path"] = m.SourcePath
 		}
-		err = db.Db.Model(&ScrapePath{}).Where("id = ?", m.ID).Updates(updates).Error
+		err = handle.Model(&ScrapePath{}).Where("id = ?", m.ID).Updates(updates).Error
 		if err != nil {
 			helpers.AppLogger.Errorf("更新刮削目录失败：%v", err)
 			return err
@@ -266,7 +276,9 @@ func (m *ScrapePath) Save() error {
 		// 如果改变了目标目录，则需要重建 Category
 		if isUpdateCategory {
 			// 将 ScrapePathCategory 表相关的 File ID 字段清空
-			db.Db.Model(&ScrapePathCategory{}).Where("scrape_path_id = ?", m.ID).Update("file_id", "")
+			if err := handle.Model(&ScrapePathCategory{}).Where("scrape_path_id = ?", m.ID).Update("file_id", "").Error; err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1031,33 +1043,38 @@ func GetScrapePathByID(id uint) *ScrapePath {
 
 // 删除刮削目录
 func DeleteScrapePath(id uint) error {
-	err := db.Db.Delete(&ScrapePath{}, id).Error
+	return DeleteScrapePathWithDB(db.Db, id)
+}
+
+// DeleteScrapePathWithDB 在指定事务中删除目录及关联记录。
+func DeleteScrapePathWithDB(handle *gorm.DB, id uint) error {
+	err := handle.Delete(&ScrapePath{}, id).Error
 	if err != nil {
 		helpers.AppLogger.Errorf("删除刮削目录失败：%v", err)
 		return err
 	}
 	// 删除 ScrapePathCategory 表中相关的记录
-	err = db.Db.Delete(&ScrapePathCategory{}, "scrape_path_id = ?", id).Error
+	err = handle.Delete(&ScrapePathCategory{}, "scrape_path_id = ?", id).Error
 	if err != nil {
 		helpers.AppLogger.Errorf("删除刮削目录分类失败：%v", err)
 		return err
 	}
 	// 删除 ScrapeMediaFile 中所有未完成的记录
-	err = db.Db.Delete(&ScrapeMediaFile{}, "scrape_path_id = ? AND status IN ?", id, []ScrapeMediaStatus{ScrapeMediaStatusScanned, ScrapeMediaStatusScrapeFailed, ScrapeMediaStatusScraped, ScrapeMediaStatusScraping}).Error
+	err = handle.Delete(&ScrapeMediaFile{}, "scrape_path_id = ? AND status IN ?", id, []ScrapeMediaStatus{ScrapeMediaStatusScanned, ScrapeMediaStatusScrapeFailed, ScrapeMediaStatusScraped, ScrapeMediaStatusScraping}).Error
 	if err != nil {
 		helpers.AppLogger.Errorf("删除刮削目录文件失败：%v", err)
 		return err
 	}
 	// 删除所有 Media、MediaSeason 和 MediaEpisode
-	if err := db.Db.Where("scrape_path_id = ?", id).Delete(&Media{}).Error; err != nil {
+	if err := handle.Where("scrape_path_id = ?", id).Delete(&Media{}).Error; err != nil {
 		helpers.AppLogger.Errorf("删除 Media 失败：%v", err)
 		return err
 	}
-	if err := db.Db.Where("scrape_path_id = ?", id).Delete(&MediaSeason{}).Error; err != nil {
+	if err := handle.Where("scrape_path_id = ?", id).Delete(&MediaSeason{}).Error; err != nil {
 		helpers.AppLogger.Errorf("删除 MediaSeason 失败：%v", err)
 		return err
 	}
-	if err := db.Db.Where("scrape_path_id = ?", id).Delete(&MediaEpisode{}).Error; err != nil {
+	if err := handle.Where("scrape_path_id = ?", id).Delete(&MediaEpisode{}).Error; err != nil {
 		helpers.AppLogger.Errorf("删除 MediaEpisode 失败：%v", err)
 		return err
 	}

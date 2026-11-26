@@ -1,3 +1,4 @@
+import { directoryOperationRequest, readDirectoryOperationSubmission } from './directoryOperations'
 import { SERVER_URL } from '@/const'
 import type { AxiosInstance } from 'axios'
 import { HttpResponseError, type ParsedHttpError } from '@/http/errors'
@@ -63,6 +64,7 @@ export interface SaveSyncPathPayload {
 export type SyncPathFieldError = APIFieldError
 
 export interface SaveSyncPathResponseData {
+  submitted?: boolean
   warnings: string[]
   message?: string
 }
@@ -195,12 +197,13 @@ export async function saveSyncPathAggregate(
       ? await http.put<APIResponse<Record<string, unknown>>>(
           `${SERVER_URL}/sync/paths/${id}`,
           payload,
-          { timeout: 0 },
+          directoryOperationRequest(idempotencyKey),
         )
       : await http.post<APIResponse<Record<string, unknown>>>(`${SERVER_URL}/sync/paths`, payload, {
-          headers: { 'Idempotency-Key': idempotencyKey },
-          timeout: 0,
+          ...directoryOperationRequest(idempotencyKey),
         })
+  const submission = readDirectoryOperationSubmission(response)
+  if (submission) return submission
   const result = unwrapResponse(response)
   if (!asRecord(result.data)) {
     throw new HttpResponseError(response)
@@ -251,9 +254,12 @@ export async function fetchDirectoryUploadRules(
 const jsonHeaders = { 'Content-Type': 'application/json' }
 
 export async function deleteSyncPath(http: AxiosInstance, id: number): Promise<SettingsSaveResult> {
-  return getSettingsSaveResult(
-    await http.post(`${SERVER_URL}/sync/path-delete`, { id }, { headers: jsonHeaders, timeout: 0 }),
+  const response = await http.post(
+    `${SERVER_URL}/sync/path-delete`,
+    { id },
+    directoryOperationRequest(),
   )
+  return readDirectoryOperationSubmission(response) ?? getSettingsSaveResult(response)
 }
 
 export async function startSyncPath(
@@ -279,21 +285,27 @@ export async function stopSyncPath(http: AxiosInstance, id: number): Promise<Set
 export async function toggleSyncPathCron(
   http: AxiosInstance,
   id: number,
+  enabled?: boolean,
 ): Promise<SettingsSaveResult> {
-  return getSettingsSaveResult(
-    await http.post(`${SERVER_URL}/sync/path/toggle-cron`, { id }, { headers: jsonHeaders }),
+  const response = await http.post(
+    `${SERVER_URL}/sync/path/toggle-cron`,
+    { id, enabled },
+    directoryOperationRequest(),
   )
+  return readDirectoryOperationSubmission(response) ?? getSettingsSaveResult(response)
 }
 
 export async function scanSyncPathDirectoryUpload(
   http: AxiosInstance,
   id: number,
-): Promise<DirectoryUploadScanResult & SettingsSaveResult> {
+): Promise<Partial<DirectoryUploadScanResult> & SettingsSaveResult> {
   const response = await http.post<APIResponse<DirectoryUploadScanResult>>(
     `${SERVER_URL}/directory-upload/sync-paths/${id}/scan`,
     undefined,
-    { timeout: 0 },
+    directoryOperationRequest(),
   )
+  const submission = readDirectoryOperationSubmission(response)
+  if (submission) return submission
   const data = readDirectoryUploadScanResult(unwrapResponse(response).data)
   if (!data) throw new HttpResponseError(response)
   return { ...data, ...getSettingsSaveResult(response) }

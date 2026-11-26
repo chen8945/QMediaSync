@@ -21,7 +21,7 @@ type Migrator struct {
 	VersionCode int `json:"version_code"` // 版本号
 }
 
-var MaxVersionCode = 73
+var MaxVersionCode = 74
 
 const (
 	activeDownloadTaskUniqueIndexName = "idx_db_download_tasks_active_target"
@@ -31,7 +31,7 @@ const (
 )
 
 var AllTables = []any{
-	Migrator{},
+	Migrator{}, DirectoryOperation{},
 	BackupConfig{}, BackupRecord{},
 	ApiKey{}, UserSession{}, Settings{}, FnosProxyConfig{}, Sync{}, User{}, Account{},
 	SyncPath{}, SyncFile{}, SyncRootEvidence{}, SyncPathScrapePath{}, DirectoryUploadRule{}, DirectoryUploadProcessedFile{}, SyncPathIdempotencyRecord{},
@@ -931,6 +931,17 @@ func migrateExistingDB(migrator Migrator) (migrationErr error) {
 			return fmt.Errorf("迁移 STRM 原始目录组件失败：%w", err)
 		}
 		migrator.VersionCode = 73
+	}
+	if migrator.VersionCode == 73 {
+		if err := db.Db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.AutoMigrate(&DirectoryOperation{}); err != nil {
+				return err
+			}
+			return tx.Model(&migrator).Update("version_code", 74).Error
+		}); err != nil {
+			return fmt.Errorf("迁移目录操作待办失败：%w", err)
+		}
+		migrator.VersionCode = 74
 	}
 	if migrator.VersionCode == MaxVersionCode {
 		if runtime.GOOS == "windows" {

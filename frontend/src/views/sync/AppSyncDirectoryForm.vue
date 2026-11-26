@@ -2202,9 +2202,13 @@ const handleSubmit = async () => {
         for (const warning of saved.warnings) {
           ElMessage.warning(warning)
         }
-        ElMessage.success(
-          saved.message?.trim() || (isEditMode.value ? '编辑同步目录成功' : '添加同步目录成功'),
-        )
+        if (saved.submitted) {
+          ElMessage.success('已保存')
+        } else {
+          ElMessage.success(
+            saved.message?.trim() || (isEditMode.value ? '编辑同步目录成功' : '添加同步目录成功'),
+          )
+        }
         returnToDirectoryList()
       },
     )

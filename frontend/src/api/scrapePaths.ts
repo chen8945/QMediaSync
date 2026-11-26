@@ -1,3 +1,4 @@
+import { directoryOperationRequest, readDirectoryOperationSubmission } from './directoryOperations'
 import type { AxiosInstance } from 'axios'
 import { SERVER_URL } from '@/const'
 import type { ParseHttpErrorOptions } from '@/http/errors'
@@ -99,19 +100,25 @@ export async function fetchScrapePath(http: AxiosInstance, id: number): Promise<
 export async function saveScrapePath(
   http: AxiosInstance,
   payload: SaveScrapePathPayload,
+  idempotencyKey?: string,
 ): Promise<SettingsSaveResult> {
-  const response = await http.post<APIResponse<null>>(`${SERVER_URL}/scrape/pathes`, payload, {
-    timeout: 0,
-  })
-  return getSettingsSaveResult(response)
+  const response = await http.post<APIResponse<null>>(
+    `${SERVER_URL}/scrape/pathes`,
+    payload,
+    directoryOperationRequest(idempotencyKey),
+  )
+  return readDirectoryOperationSubmission(response) ?? getSettingsSaveResult(response)
 }
 
 export async function deleteScrapePath(
   http: AxiosInstance,
   id: number,
 ): Promise<SettingsSaveResult> {
-  const response = await http.delete<APIResponse<null>>(`${SERVER_URL}/scrape/pathes/${id}`)
-  return getSettingsSaveResult(response)
+  const response = await http.delete<APIResponse<null>>(
+    `${SERVER_URL}/scrape/pathes/${id}`,
+    directoryOperationRequest(),
+  )
+  return readDirectoryOperationSubmission(response) ?? getSettingsSaveResult(response)
 }
 
 export async function startScrapePath(
@@ -132,11 +139,17 @@ export async function stopScrapePath(http: AxiosInstance, id: number): Promise<S
 export async function toggleScrapePathCron(
   http: AxiosInstance,
   id: number,
+  enabled?: boolean,
 ): Promise<SettingsSaveResult> {
-  const response = await http.post<APIResponse<null>>(`${SERVER_URL}/scrape/pathes/toggle-cron`, {
-    id,
-  })
-  return getSettingsSaveResult(response)
+  const response = await http.post<APIResponse<null>>(
+    `${SERVER_URL}/scrape/pathes/toggle-cron`,
+    {
+      id,
+      enabled,
+    },
+    directoryOperationRequest(),
+  )
+  return readDirectoryOperationSubmission(response) ?? getSettingsSaveResult(response)
 }
 
 export async function fetchScrapeSyncPathIDs(

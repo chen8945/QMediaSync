@@ -136,6 +136,7 @@
           :closable="false"
           show-icon
         />
+        <DirectoryOperations />
         <router-view v-slot="{ Component, route: routeView }">
           <keep-alive :include="cachedComponentNames">
             <component :is="Component" :key="getRouteViewKey(routeView.name, routeView.fullPath)" />
@@ -256,6 +257,7 @@
 </template>
 
 <script setup lang="ts">
+import DirectoryOperations from '@/components/common/DirectoryOperations.vue'
 import { Loading, Menu, QuestionFilled, User } from '@element-plus/icons-vue'
 import {
   ref,

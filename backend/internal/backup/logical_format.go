@@ -102,6 +102,8 @@ func logicalTables(database *gorm.DB) ([]logicalTable, []logicalExclusion, error
 		seen[table.Name] = true
 		reason := ""
 		switch model.(type) {
+		case models.DirectoryOperation, *models.DirectoryOperation:
+			reason = "pending directory operations are local to the running instance"
 		case models.UserSession, *models.UserSession:
 			reason = "browser sessions are cleared on restore"
 		case models.EmbyObservedEvidenceIndex, *models.EmbyObservedEvidenceIndex,

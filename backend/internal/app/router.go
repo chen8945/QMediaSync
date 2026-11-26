@@ -193,24 +193,26 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.GET("/jellyfin/libraries", controllers.GetJellyfinLibraries)    // 获取 Jellyfin 媒体库列表
 		// 删除媒体库与同步目录关联
 
-		api.POST("/sync/start", controllers.StartSync)                       // 启动同步
-		api.GET("/sync/records", controllers.GetSyncRecords)                 // 同步列表
-		api.GET("/sync/task", controllers.GetSyncTask)                       // 获取同步任务详情
-		api.GET("/sync/tasks/:id/result", controllers.GetSyncTaskResult)     // 获取同步任务的扫描结果摘要
-		api.GET("/sync/tasks/:id/failures", controllers.GetSyncTaskFailures) // 分页获取同步任务的失败范围
-		api.GET("/sync/path-list", controllers.GetSyncPathList)              // 获取同步路径列表
-		api.POST("/sync/paths", controllers.CreateSyncPathAggregate)         // 原子创建同步路径
-		api.PUT("/sync/paths/:id", controllers.UpdateSyncPathAggregate)      // 原子更新同步路径
-		api.POST("/sync/path-delete", controllers.DeleteSyncPath)            // 删除同步路径
-		api.POST("/sync/path/stop", controllers.StopSyncByPath)              // 停止同步路径的同步任务
-		api.POST("/sync/path/start", controllers.StartSyncByPath)            // 启动同步路径的同步任务
-		api.POST("/sync/path/full-start", controllers.FullStart115Sync)      // 启动 115 的全量同步任务
-		api.POST("/sync/delete-records", controllers.DelSyncRecords)         // 批量删除同步记录
-		api.POST("/sync/path/toggle-cron", controllers.ToggleSyncByPath)     // 关闭或开启同步目录的定时同步
-		api.GET("/sync/path/:id", controllers.GetSyncPathById)               // 获取同步路径详情
-		api.GET("/sync/path/:id/scrape-paths", controllers.GetRelScrapePath) // 获取同步路径关联的刮削路径
-		api.POST("/sync/path/scrape-paths", controllers.SaveRelScrapePath)   // 更新同步路径关联的刮削路径
-		api.POST("/sync/manual", controllers.ManualSync)                     // 手动同步
+		api.GET("/directory-operations", controllers.ListDirectoryOperations)   // 查询目录操作进度和结果
+		api.GET("/directory-operations/:id", controllers.GetDirectoryOperation) // 查询单次目录操作结果
+		api.POST("/sync/start", controllers.StartSync)                          // 启动同步
+		api.GET("/sync/records", controllers.GetSyncRecords)                    // 同步列表
+		api.GET("/sync/task", controllers.GetSyncTask)                          // 获取同步任务详情
+		api.GET("/sync/tasks/:id/result", controllers.GetSyncTaskResult)        // 获取同步任务的扫描结果摘要
+		api.GET("/sync/tasks/:id/failures", controllers.GetSyncTaskFailures)    // 分页获取同步任务的失败范围
+		api.GET("/sync/path-list", controllers.GetSyncPathList)                 // 获取同步路径列表
+		api.POST("/sync/paths", controllers.CreateSyncPathAggregate)            // 原子创建同步路径
+		api.PUT("/sync/paths/:id", controllers.UpdateSyncPathAggregate)         // 原子更新同步路径
+		api.POST("/sync/path-delete", controllers.DeleteSyncPath)               // 删除同步路径
+		api.POST("/sync/path/stop", controllers.StopSyncByPath)                 // 停止同步路径的同步任务
+		api.POST("/sync/path/start", controllers.StartSyncByPath)               // 启动同步路径的同步任务
+		api.POST("/sync/path/full-start", controllers.FullStart115Sync)         // 启动 115 的全量同步任务
+		api.POST("/sync/delete-records", controllers.DelSyncRecords)            // 批量删除同步记录
+		api.POST("/sync/path/toggle-cron", controllers.ToggleSyncByPath)        // 关闭或开启同步目录的定时同步
+		api.GET("/sync/path/:id", controllers.GetSyncPathById)                  // 获取同步路径详情
+		api.GET("/sync/path/:id/scrape-paths", controllers.GetRelScrapePath)    // 获取同步路径关联的刮削路径
+		api.POST("/sync/path/scrape-paths", controllers.SaveRelScrapePath)      // 更新同步路径关联的刮削路径
+		api.POST("/sync/manual", controllers.ManualSync)                        // 手动同步
 
 		api.GET("/directory-upload/rules", controllers.ListDirectoryUploadRules)                                  // 获取目录监控上传规则
 		api.POST("/directory-upload/sync-paths/:sync_path_id/scan", controllers.ScanDirectoryUploadSyncPathRules) // 手动触发目录监控补偿扫描

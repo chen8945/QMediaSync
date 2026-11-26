@@ -70,38 +70,19 @@ func SaveScrapePath(c *gin.Context) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	reqData := req.ToModel()
-	// 如果是 115，用 ID 查询实际目录
-	if reqData.SourceType == models.SourceType115 {
-		// 用 ID 查询实际目录
-		account, err := models.ReadAccount(c.Request.Context(), reqData.AccountId)
-		if err != nil {
+	if submitDirectoryOperation(c, "scrape_save", req.ID, req) {
+		return
+	}
+	reqData, account, err := prepareScrapePath(c.Request.Context(), req)
+	if err != nil {
+		if account == nil {
 			writePathOperationError(c, err, "获取账号信息失败")
-			return
+		} else if errors.Is(err, gorm.ErrRecordNotFound) {
+			httpapi.Failure(c, http.StatusNotFound, httpapi.Error{Code: "RESOURCE_NOT_FOUND", Message: "来源或目标目录不存在", Cause: err})
+		} else {
+			writeCloudUpstreamError(c, err, "查询网盘目录失败", account.Token, account.RefreshToken, account.Password)
 		}
-		// 用 ID 查询实际目录
-		sourcePath, err := models.GetPathByPathFileIDContext(c.Request.Context(), account, reqData.SourcePathId)
-		if err != nil {
-			writeCloudUpstreamError(c, err, "查询来源目录失败", account.Token, account.RefreshToken, account.Password)
-			return
-		}
-		if sourcePath == "" {
-			httpapi.Failure(c, http.StatusNotFound, httpapi.Error{Code: "RESOURCE_NOT_FOUND", Message: "来源目录不存在"})
-			return
-		}
-		reqData.SourcePath = sourcePath
-		if reqData.DestPathId != "" {
-			destPath, err := models.GetPathByPathFileIDContext(c.Request.Context(), account, reqData.DestPathId)
-			if err != nil {
-				writeCloudUpstreamError(c, err, "查询目标目录失败", account.Token, account.RefreshToken, account.Password)
-				return
-			}
-			if destPath == "" {
-				httpapi.Failure(c, http.StatusNotFound, httpapi.Error{Code: "RESOURCE_NOT_FOUND", Message: "目标目录不存在"})
-				return
-			}
-			reqData.DestPath = destPath
-		}
+		return
 	}
 	helpers.AppLogger.Infof("最大线程数：%d", reqData.MaxThreads)
 	if c.Request.Context().Err() != nil {
@@ -126,6 +107,9 @@ func DeleteScrapePath(c *gin.Context) {
 
 	if _, err := models.ReadScrapePath(c.Request.Context(), idReq.ID); err != nil {
 		writeScrapePathError(c, err, "获取刮削目录失败")
+		return
+	}
+	if submitDirectoryOperation(c, "scrape_delete", idReq.ID, idReq) {
 		return
 	}
 	if err := models.DeleteScrapePath(idReq.ID); err != nil {
@@ -174,7 +158,7 @@ func ScanScrapePath(c *gin.Context) {
 
 // ToggleScrapePathCron 切换刮削路径的定时任务
 func ToggleScrapePathCron(c *gin.Context) {
-	var req requests.PositiveIDRequest
+	var req requests.DirectoryCronRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
@@ -189,6 +173,9 @@ func ToggleScrapePathCron(c *gin.Context) {
 		writeScrapePathError(c, err, "获取刮削目录失败")
 		return
 	}
+	if submitDirectoryOperation(c, "scrape_toggle", req.ID, req) {
+		return
+	}
 	// 切换定时刮削
 	err = scrapePath.ToggleCron()
 	if err != nil {
@@ -200,12 +187,7 @@ func ToggleScrapePathCron(c *gin.Context) {
 }
 
 func completeScrapePathSave(c *gin.Context, message string) {
-	warnings := make([]string, 0)
-	if err := synccron.InitScrapeCronWithError(); err != nil {
-		helpers.AppLogger.Warnf("刮削目录已保存，但定时任务应用失败：%v", err)
-		warnings = append(warnings, "设置已保存，但定时任务应用失败，请重新保存重试")
-	}
-	httpapi.Success(c, http.StatusOK, nil, message, warnings...)
+	httpapi.Success(c, http.StatusOK, nil, message, applyScrapeRuntime()...)
 }
 
 func writeScrapePathError(c *gin.Context, err error, message string) {

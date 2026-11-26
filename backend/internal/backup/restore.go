@@ -204,7 +204,7 @@ func prepareRestorePlan(dir string, database *gorm.DB) (*restorePlan, error) {
 	if sourceVersion < 72 {
 		adaptSyncDurationRestorePlan(plan)
 	}
-	if sourceVersion < 73 {
+	if sourceVersion < 74 {
 		for i := range plan.tables {
 			table := &plan.tables[i]
 			if table.schema.Table == "migrator" {
@@ -300,7 +300,7 @@ func executeRestorePlan(database *gorm.DB, plan *restorePlan) (outcome string, e
 
 func restoreRebuildsModel(model any) bool {
 	switch model.(type) {
-	case models.UserSession, *models.UserSession,
+	case models.DirectoryOperation, *models.DirectoryOperation, models.UserSession, *models.UserSession,
 		models.EmbyObservedEvidenceIndex, *models.EmbyObservedEvidenceIndex,
 		models.EmbyItemMembership, *models.EmbyItemMembership:
 		return true

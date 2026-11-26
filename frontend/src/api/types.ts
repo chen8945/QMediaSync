@@ -15,6 +15,7 @@ export interface APIFieldError {
 }
 
 export interface SettingsSaveResult {
+  submitted?: boolean
   warnings: string[]
   message?: string
 }

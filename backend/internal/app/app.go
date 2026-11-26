@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"qmediasync/internal/controllers"
+	"qmediasync/internal/directoryops"
 	"qmediasync/internal/directoryupload"
 	"qmediasync/internal/emby"
 	"qmediasync/internal/emby302"
@@ -107,6 +108,12 @@ func (app *App) Stop() {
 	if err := app.shutdownHTTPServers(); err != nil {
 		drained = false
 	}
+	directoryCtx, cancelDirectory := context.WithTimeout(context.Background(), 30*time.Second)
+	if err := directoryops.Default.Stop(directoryCtx); err != nil {
+		drained = false
+		helpers.AppLogger.Warnf("等待目录操作退出失败：%v", err)
+	}
+	cancelDirectory()
 	settingsCtx, cancelSettings := context.WithTimeout(context.Background(), 10*time.Second)
 	settingsErr := models.StopSettingsRuntime(settingsCtx)
 	mediaSettingsErr := models.StopMediaLibrarySettingsRuntime(settingsCtx)

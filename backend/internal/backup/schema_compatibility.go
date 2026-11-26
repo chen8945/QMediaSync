@@ -94,6 +94,9 @@ func supportsLogicalSchemaVersion(version int) bool {
 
 // logicalTablesForSchemaVersion 只回退明确新增的表和列，其他清单、行及文件校验保持原样。
 func logicalTablesForSchemaVersion(tables []logicalTable, version int) []logicalTable {
+	if version < 74 {
+		tables = slices.DeleteFunc(tables, func(table logicalTable) bool { return table.Name == "directory_operations" })
+	}
 	if version < 73 {
 		for i := range tables {
 			if tables[i].Name == "sync_paths" {
@@ -161,6 +164,9 @@ func logicalTablesForSchemaVersion(tables []logicalTable, version int) []logical
 }
 
 func logicalExclusionsForSchemaVersion(excluded []logicalExclusion, version int) []logicalExclusion {
+	if version < 74 {
+		excluded = slices.DeleteFunc(excluded, func(item logicalExclusion) bool { return item.Name == "directory_operations" })
+	}
 	if version < 69 {
 		return slices.DeleteFunc(excluded, func(item logicalExclusion) bool {
 			return item.Name == "fnos_proxy_config"

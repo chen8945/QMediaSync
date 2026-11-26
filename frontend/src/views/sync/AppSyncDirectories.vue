@@ -334,6 +334,7 @@
 </template>
 
 <script setup lang="ts">
+import { useDirectoryOperationRefresh } from '@/composables/useDirectoryOperationRefresh'
 import type { SettingsSaveResult } from '@/api/types'
 import {
   deleteSyncPath,
@@ -445,7 +446,8 @@ interface SyncTaskEventPayload extends SyncLedgerState {
 
 const http = useHttpClient()
 const showOperationResult = (result: SettingsSaveResult, fallbackMessage: string) => {
-  if (result.warnings.length)
+  if (result.submitted) ElMessage.info(result.message || '已提交，等待后台处理')
+  else if (result.warnings.length)
     ElMessage.warning([result.message?.trim(), ...result.warnings].filter(Boolean).join('；'))
   else ElMessage.success(result.message?.trim() || fallbackMessage)
 }
@@ -932,8 +934,11 @@ const scanDirectoryUploadRule = async (row: SyncDirectory) => {
     })
     const data = await scanSyncPathDirectoryUpload(http, row.id)
     const accepted = data?.accepted
-    const summary =
-      typeof accepted === 'number' ? `扫描完成，已加入 ${accepted} 个候选文件` : '扫描已触发'
+    const summary = data.submitted
+      ? '扫描已提交，后台将继续处理'
+      : typeof accepted === 'number'
+        ? `扫描完成，已加入 ${accepted} 个候选文件`
+        : '扫描已触发'
     showOperationResult(
       { ...data, message: [data.message?.trim(), summary].filter(Boolean).join('；') },
       summary,
@@ -960,7 +965,7 @@ const scanDirectoryUploadRule = async (row: SyncDirectory) => {
 
 const toggleCron = async (row: SyncDirectory) => {
   try {
-    const result = await toggleSyncPathCron(http, row.id)
+    const result = await toggleSyncPathCron(http, row.id, row.enable_cron)
     showOperationResult(result, row.enable_cron ? '开启定时同步成功' : '关闭定时同步成功')
   } catch (error) {
     row.enable_cron = !row.enable_cron
@@ -1055,6 +1060,8 @@ useRealtimeEvent('sync_task_deleted', patchSyncPathStatus)
 useRealtimeEvent('strm_sync_task_queued', patchSyncPathStatus)
 useRealtimeEvent('strm_sync_task_start', onLegacySyncEvent)
 useRealtimeEvent('strm_sync_task_complete', onLegacySyncEvent)
+
+useDirectoryOperationRefresh(() => loadDirectories())
 
 onMounted(() => {
   loadDirectories()

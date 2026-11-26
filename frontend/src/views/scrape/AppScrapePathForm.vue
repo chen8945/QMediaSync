@@ -1088,6 +1088,8 @@ const applyCronPreset = () => {
   validateCronExpression()
 }
 
+const saveIdempotencyKey = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`
+
 const handleSubmit = async () => {
   if (loading.value || (isEditMode.value && !directoryLoaded.value)) return
   if (!formRef.value) return
@@ -1102,39 +1104,44 @@ const handleSubmit = async () => {
   try {
     loading.value = true
 
-    const result = await saveScrapePath(http, {
-      id: isEditMode.value ? form.id : 0,
-      ...(isEditMode.value
-        ? {}
-        : {
-            source_type: form.source_type,
-            account_id: form.source_type !== 'local' ? form.account_id : 0,
-            media_type: form.media_type,
-          }),
-      source_path: form.source_path,
-      source_path_id: form.source_path_id,
-      dest_path: form.dest_path,
-      dest_path_id: form.dest_path_id,
-      scrape_type: form.scrape_type,
-      rename_type: renameType,
-      enable_category: form.enable_category,
-      folder_name_template: form.folder_name_template,
-      file_name_template: form.file_name_template,
-      delete_keyword: form.delete_keyword,
-      min_video_file_size: form.min_video_file_size,
-      video_ext_list: form.video_ext_list,
-      exclude_no_image_actor: form.exclude_no_image_actor,
-      enable_ai: form.enable_ai,
-      ai_prompt: form.ai_prompt,
-      force_delete_source_path: form.force_delete_source_path,
-      enable_cron: form.enable_cron,
-      cron_expression: form.cron_expression || '',
-      cron_description: form.cron_description || '',
-      enable_fanart_tv: form.enable_fanart_tv,
-      max_threads: isEditMode.value ? parseInt(form.max_threads + '') : form.max_threads,
-    })
+    const result = await saveScrapePath(
+      http,
+      {
+        id: isEditMode.value ? form.id : 0,
+        ...(isEditMode.value
+          ? {}
+          : {
+              source_type: form.source_type,
+              account_id: form.source_type !== 'local' ? form.account_id : 0,
+              media_type: form.media_type,
+            }),
+        source_path: form.source_path,
+        source_path_id: form.source_path_id,
+        dest_path: form.dest_path,
+        dest_path_id: form.dest_path_id,
+        scrape_type: form.scrape_type,
+        rename_type: renameType,
+        enable_category: form.enable_category,
+        folder_name_template: form.folder_name_template,
+        file_name_template: form.file_name_template,
+        delete_keyword: form.delete_keyword,
+        min_video_file_size: form.min_video_file_size,
+        video_ext_list: form.video_ext_list,
+        exclude_no_image_actor: form.exclude_no_image_actor,
+        enable_ai: form.enable_ai,
+        ai_prompt: form.ai_prompt,
+        force_delete_source_path: form.force_delete_source_path,
+        enable_cron: form.enable_cron,
+        cron_expression: form.cron_expression || '',
+        cron_description: form.cron_description || '',
+        enable_fanart_tv: form.enable_fanart_tv,
+        max_threads: isEditMode.value ? parseInt(form.max_threads + '') : form.max_threads,
+      },
+      saveIdempotencyKey,
+    )
 
-    if (result.warnings.length)
+    if (result.submitted) ElMessage.success('已保存')
+    else if (result.warnings.length)
       ElMessage.warning([result.message?.trim(), ...result.warnings].filter(Boolean).join('；'))
     else
       ElMessage.success(

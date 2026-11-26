@@ -74,7 +74,34 @@ const createHTTP = (data: unknown = null, status = 200, warnings?: unknown, mess
 }
 
 describe('同步目录领域 API', () => {
-  it('聚合保存保留载荷与警告，仅新增传递原始幂等键', async () => {
+  it('后台受理只返回提交结果，不把受理当作保存或扫描已经完成', async () => {
+    const { http, adapter } = createHTTP(
+      { operation: { id: 31, status: 'pending' } },
+      202,
+      [],
+      'fixture: accepted',
+    )
+    await expect(saveSyncPathAggregate(http, 12, payload, 'same-key')).resolves.toEqual({
+      warnings: [],
+      message: 'fixture: accepted',
+      submitted: true,
+    })
+    await expect(scanSyncPathDirectoryUpload(http, 12)).resolves.toEqual({
+      warnings: [],
+      message: 'fixture: accepted',
+      submitted: true,
+    })
+    expect(adapter).toHaveBeenCalledTimes(2)
+  })
+
+  it('后台受理缺少操作编号时保留失败，不虚报成功', async () => {
+    const { http } = createHTTP(null, 202)
+    await expect(saveSyncPathAggregate(http, 12, payload, 'same-key')).rejects.toBeInstanceOf(
+      HttpResponseError,
+    )
+  })
+
+  it('聚合保存保留载荷与警告，并提交后台操作', async () => {
     const { http, adapter } = createHTTP(
       { sync_path: saved.sync_path, directory_upload: saved.directory_upload },
       200,
@@ -90,10 +117,12 @@ describe('同步目录领域 API', () => {
     expect(JSON.parse(create.data)).toEqual(payload)
     expect(update.url).toBe('/api/sync/paths/12')
     expect(update.method).toBe('put')
-    expect(update.headers.has('Idempotency-Key')).toBe(false)
+    expect(update.headers.has('Idempotency-Key')).toBe(true)
+    expect(create.headers.get('Prefer')).toBe('respond-async')
+    expect(update.headers.get('Prefer')).toBe('respond-async')
     expect(JSON.parse(update.data)).toEqual(payload)
-    expect(create.timeout).toBe(0)
-    expect(update.timeout).toBe(0)
+    expect(create.timeout).toBe(10000)
+    expect(update.timeout).toBe(10000)
   })
 
   it('写入超时不重试，调用方显式重试仍可复用原键', async () => {
@@ -144,7 +173,7 @@ describe('同步目录领域 API', () => {
     expect(adapter.mock.calls[0]![0].url).toBe(`/api${path}`)
     expect(adapter.mock.calls[0]![0].headers.get('Content-Type')).toBe('application/json')
     expect(JSON.parse(adapter.mock.calls[0]![0].data)).toEqual({ id: 12 })
-    expect(adapter.mock.calls[0]![0].timeout).toBe(path === '/sync/path-delete' ? 0 : 10000)
+    expect(adapter.mock.calls[0]![0].timeout).toBe(10000)
   })
 
   it('运行、扫描、关联保留各自响应和请求形式', async () => {
@@ -165,7 +194,7 @@ describe('同步目录领域 API', () => {
       '/api/sync/path/scrape-paths',
     ])
     expect(adapter.mock.calls[2]![0].data).toBeUndefined()
-    expect(adapter.mock.calls[2]![0].timeout).toBe(0)
+    expect(adapter.mock.calls[2]![0].timeout).toBe(10000)
     expect(JSON.parse(adapter.mock.calls[3]![0].data)).toEqual({ id: 12, scrape_path_id: [5, 6] })
     const rules = createHTTP({ list: null })
     expect(await fetchDirectoryUploadRules(rules.http, 12)).toEqual([])

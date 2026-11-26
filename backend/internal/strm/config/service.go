@@ -115,6 +115,7 @@ type SaveSyncPathResult struct {
 	SyncPath        *models.SyncPath      `json:"sync_path"`
 	DirectoryUpload DirectoryUploadResult `json:"directory_upload"`
 	Warnings        []string              `json:"warnings"`
+	OriginsChanged  bool                  `json:"origins_changed,omitempty"`
 }
 
 // ServiceOptions 配置同步目录应用服务及事务后副作用。
@@ -126,6 +127,7 @@ type ServiceOptions struct {
 	ReloadSyncCronWithError        func() error
 	ReloadDirectoryUploadWithError func() error
 	RunTransaction                 func(context.Context, *gorm.DB, func(*gorm.DB) error) error
+	Committed                      func(*gorm.DB, *SaveSyncPathResult) error
 }
 
 // Service 保存同步目录配置聚合。
@@ -135,6 +137,7 @@ type Service struct {
 	reloadSyncCron        func() error
 	reloadDirectoryUpload func() error
 	runTransaction        func(context.Context, *gorm.DB, func(*gorm.DB) error) error
+	committed             func(*gorm.DB, *SaveSyncPathResult) error
 }
 
 // NewService 创建同步目录配置应用服务。
@@ -179,6 +182,7 @@ func NewService(options ServiceOptions) *Service {
 		reloadSyncCron:        reloadSyncCron,
 		reloadDirectoryUpload: reloadDirectoryUpload,
 		runTransaction:        runTransaction,
+		committed:             options.Committed,
 	}
 }
 
@@ -317,6 +321,12 @@ func (service *Service) Save(ctx context.Context, command SaveSyncPathCommand) (
 			DirectoryUpload: DirectoryUploadResult{Enabled: directoryInput.Enabled, Rules: savedRules},
 			Warnings:        []string{},
 		}
+		result.OriginsChanged = previous == nil || previous.LocalPath != syncPath.LocalPath || previous.RemotePath != syncPath.RemotePath || previous.RootPathsStr != syncPath.RootPathsStr || previous.StrmBaseUrl != syncPath.StrmBaseUrl
+		if service.committed != nil {
+			if err := service.committed(tx, result); err != nil {
+				return err
+			}
+		}
 		if command.ID == 0 && idempotencyKey != "" {
 			if err := tx.Model(&models.SyncPathIdempotencyRecord{}).
 				Where("key_hash = ?", idempotencyKeyHash).
@@ -339,11 +349,9 @@ func (service *Service) Save(ctx context.Context, command SaveSyncPathCommand) (
 	if err := service.createLocalDirectory(result.SyncPath.GetFullLocalPath()); err != nil {
 		result.Warnings = append(result.Warnings, "同步目录已保存，但创建本地目录失败")
 	}
-	originsChanged := previous == nil || previous.LocalPath != result.SyncPath.LocalPath ||
-		previous.RemotePath != result.SyncPath.RemotePath || previous.RootPathsStr != result.SyncPath.RootPathsStr || previous.StrmBaseUrl != result.SyncPath.StrmBaseUrl
 	// 重载服务可能等待任务结束，先让其他文件处理继续。
 	release()
-	if originsChanged {
+	if result.OriginsChanged {
 		models.NotifyStrmOriginsChanged()
 	}
 	if err := service.reloadSyncCron(); err != nil {

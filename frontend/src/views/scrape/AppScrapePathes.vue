@@ -316,6 +316,7 @@
 </template>
 
 <script setup lang="ts">
+import { useDirectoryOperationRefresh } from '@/composables/useDirectoryOperationRefresh'
 import PageHeader from '@/components/common/PageHeader.vue'
 import PageStats from '@/components/common/PageStats.vue'
 import { useHttpClient } from '@/http/client'
@@ -560,7 +561,8 @@ const loadAccounts = async (sourceType?: string) => {
 }
 
 const showSaveResult = (result: SettingsSaveResult, successMessage: string) => {
-  if (result.warnings.length)
+  if (result.submitted) ElMessage.info(result.message || '已提交，等待后台处理')
+  else if (result.warnings.length)
     ElMessage.warning([result.message?.trim(), ...result.warnings].filter(Boolean).join('；'))
   else ElMessage.success(result.message?.trim() || successMessage)
 }
@@ -617,7 +619,7 @@ const handleStop = async (row: ScrapePath) => {
 
 const toggleCron = async (row: ScrapePath) => {
   try {
-    const result = await toggleScrapePathCron(http, row.id || 0)
+    const result = await toggleScrapePathCron(http, row.id || 0, row.enable_cron)
     showSaveResult(result, row.enable_cron ? '开启定时任务成功' : '关闭定时任务成功')
   } catch (error) {
     row.enable_cron = !row.enable_cron
@@ -702,6 +704,8 @@ const onScraperEvent = () => {
 useRealtimeEvent('scraper_task_start', onScraperEvent, () => void loadPathes())
 useRealtimeEvent('scraper_task_complete', onScraperEvent)
 useRealtimeEvent('scraper_item_complete', onScraperEvent)
+
+useDirectoryOperationRefresh(() => loadPathes())
 
 onMounted(async () => {
   await loadPathes()

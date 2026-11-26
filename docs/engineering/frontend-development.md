@@ -42,7 +42,7 @@ Emby 和 Jellyfin 各挂载一个 `MediaServerSettings` 实例，首次访问时
 
 - Vue 代码使用 Composition API 和 `<script setup lang="ts">`。组件、页面和 composable 的通用类型约定见 [AI 编码助手工作说明](ai-assistant.md#前端约定)。
 - `frontend/src/http/client.ts` 维护唯一 Axios 实例的超时、Cookie 凭据、CSRF 请求头和认证失效处理。`main.ts` 负责配置该实例并通过类型化 `httpKey` 提供给应用；组件和 composable 通过 `useHttpClient()` 取得实例，不使用 Axios 静态对象、字符串注入键或可选链绕过未初始化错误。
-- 同步目录保存、删除和目录监控手动扫描，以及需要查询网盘路径的刮削目录保存，在领域 API 中设置 `timeout: 0`，避免普通请求的 10 秒限制中断正常长操作。后端仍沿用请求取消和扫描时限；写入结果未确认时不自动重发。115 刮削目录查询随保存请求取消，查询取消后不继续写入配置。
+- 目录保存、删除、监控扫描和相关定时开关通过领域 API 的 `Prefer: respond-async` 提交，沿用普通提交请求超时；HTTP `202` 表示已提交。同步和刮削目录表单在后台受理后提示「已保存」，复用现有 `ElMessage.success` 默认绿色成功样式，默认 3 秒自动关闭；这是展示文案，实际写入和应用仍在后台执行。同步响应保留服务端成功文案及原有「编辑／添加成功」回退，请求错误和警告保留原有展示。删除、监控扫描及定时开关仍显示受理提示。公共「目录操作」组件暂时隐藏入口、展示面板及完成、警告和失败提示，但仍保持挂载并查询持久结果，确认终态后静默刷新目录列表；离开页面只取消查询。提交结果未确认时不自动重发，完整契约见 [后台目录操作](../reference/sync-path-api.md#后台目录操作)。
 - 业务领域请求封装放在 `frontend/src/api/`；不要在其中加入 Axios 拦截器或全局客户端配置。不要为客户端设置全局 `Content-Type: application/json`：对象请求由 Axios 序列化，上传请求保留自己的 `multipart/form-data` 配置。
 - 需要响应窗口尺寸变化的组件使用 `useDeviceType()`，由 composable 统一注册和清理监听。`frontend/src/utils/README.md` 只说明 `deviceUtils.ts` 和其他工具自身的局部 API。
 - 分页页面使用 `components/common/ResponsivePagination.vue` 承担布局和事件透传；页面自身保留页码、每页数量和数据加载状态。

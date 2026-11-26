@@ -70,7 +70,7 @@ func saveSyncPathAggregate(c *gin.Context, syncPathID uint) {
 		writeSyncPathSaveError(c, http.StatusBadRequest, syncconfig.ErrorCodeInvalidRequest, err.Error(), nil, err)
 		return
 	}
-	result, err := newSyncPathConfigService().Save(c.Request.Context(), syncconfig.SaveSyncPathCommand{
+	command := syncconfig.SaveSyncPathCommand{
 		ID:             syncPathID,
 		IdempotencyKey: strings.TrimSpace(c.GetHeader("Idempotency-Key")),
 		SyncPath: syncconfig.SyncPathInput{
@@ -85,7 +85,11 @@ func saveSyncPathAggregate(c *gin.Context, syncPathID uint) {
 			Setting:       req.SyncPath.StrmSettingModel(),
 		},
 		DirectoryUpload: directoryInput,
-	})
+	}
+	if submitDirectoryOperation(c, "sync_save", syncPathID, command) {
+		return
+	}
+	result, err := newSyncPathConfigService().Save(c.Request.Context(), command)
 	if err != nil {
 		if saveErr, ok := errors.AsType[*syncconfig.SaveError](err); ok {
 			status := http.StatusBadRequest

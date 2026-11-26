@@ -67,6 +67,7 @@ describe('恢复结果与重启服务交互', () => {
       global: {
         plugins: [pinia, router, ElementPlus],
         stubs: {
+          DirectoryOperations: true,
           ElDialog: {
             props: ['modelValue', 'title'],
             template:
