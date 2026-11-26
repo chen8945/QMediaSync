@@ -59,6 +59,13 @@ func TestUpdateBackupConfigRemovesDisabledSchedule(t *testing.T) {
 	}
 	router := gin.New()
 	router.PUT("/config", UpdateBackupConfig)
+	synccron.GlobalCron = cron.New()
+	unrelated, err := synccron.GlobalCron.AddFunc("0 0 * * *", func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	synccron.GlobalCron.Start()
+	plan := synccron.GlobalCron
 	for _, enabled := range []int{1, 0, 1, 0} {
 		request := httptest.NewRequest(http.MethodPut, "/config", strings.NewReader(fmt.Sprintf(
 			`{"backup_enabled":%d,"backup_cron":%q,"backup_max_count":10,"backup_compress":1}`, enabled, expression)))
@@ -75,6 +82,9 @@ func TestUpdateBackupConfigRemovesDisabledSchedule(t *testing.T) {
 		}
 		if got := hasBackupSchedule(); got != (enabled == 1) {
 			t.Fatalf("backup_enabled=%d, schedule remains=%v", enabled, got)
+		}
+		if synccron.GlobalCron != plan || plan.Entry(unrelated).ID != unrelated {
+			t.Fatal("更新备份计划不应替换其他定时任务")
 		}
 	}
 	var reloads sync.WaitGroup

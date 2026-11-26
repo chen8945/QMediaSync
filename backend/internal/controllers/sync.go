@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"qmediasync/internal/directoryupload"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 	"qmediasync/internal/requests"
@@ -152,10 +153,12 @@ func DeleteSyncPath(c *gin.Context) {
 		httpapi.Failure(c, status, httpapi.Error{Code: code, Message: "删除同步路径失败", Cause: err})
 		return
 	}
-	synccron.InitSyncCron()
-	synccron.InitCron()
-	directoryupload.ReloadDirectoryUploadService()
-	httpapi.Success(c, http.StatusOK, nil, "删除同步路径成功")
+	warnings := applySyncPathCron()
+	if err := directoryupload.ReloadDirectoryUploadServiceWithError(); err != nil {
+		helpers.AppLogger.Warnf("同步目录已删除，但目录监控更新失败：%v", err)
+		warnings = append(warnings, "同步目录已删除，但目录监控未更新，请检查运行日志")
+	}
+	httpapi.Success(c, http.StatusOK, nil, "删除同步路径成功", warnings...)
 }
 
 // GetSyncPathById 根据 ID 获取同步路径详情。
@@ -187,10 +190,6 @@ func DelSyncRecords(c *gin.Context) {
 		return
 	}
 	result := deleteSyncRecordsByIDs(req.NormalizedIDs())
-	if len(result.DeletedIDs) > 0 {
-		synccron.InitSyncCron()
-		synccron.InitCron()
-	}
 	if len(result.Failures) > 0 {
 		message := "部分同步记录删除失败"
 		if len(result.DeletedIDs) == 0 {
@@ -319,17 +318,21 @@ func ToggleSyncByPath(c *gin.Context) {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "更新定时同步开关失败", Cause: err, Data: nil})
 		return
 	}
-	synccron.InitCron()
-	// 重启自定义定时任务
-	if syncPath.Cron != "" {
-		synccron.InitSyncCron()
-	}
+	warnings := applySyncPathCron()
 	if syncPath.EnableCron {
-		httpapi.Success(c, http.StatusOK, nil, "定时同步已开启")
+		httpapi.Success(c, http.StatusOK, nil, "定时同步已开启", warnings...)
 	} else {
-		httpapi.Success(c, http.StatusOK, nil, "定时同步已关闭")
+		httpapi.Success(c, http.StatusOK, nil, "定时同步已关闭", warnings...)
 	}
 
+}
+
+func applySyncPathCron() []string {
+	if err := synccron.InitSyncCronWithError(); err != nil {
+		helpers.AppLogger.Warnf("同步目录设置已保存，但定时任务更新失败：%v", err)
+		return []string{"同步目录设置已保存，但定时任务未更新，请重新应用设置"}
+	}
+	return nil
 }
 
 // FullStart115Sync 启动 115 全量同步

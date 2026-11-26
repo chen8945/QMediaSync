@@ -123,6 +123,7 @@ type Service struct {
 	processed      map[string]processedFile
 	recentlyQueued map[string]processedFile
 	runtimes       []*RuleRuntime
+	loadedRules    []directoryUploadRuleConfig
 	scanExecutor   *scanExecutor
 	cleanupCancel  context.CancelFunc
 	cleanupDone    chan struct{}

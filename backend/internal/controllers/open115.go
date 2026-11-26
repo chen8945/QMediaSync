@@ -137,7 +137,7 @@ func GetFileDetail(c *gin.Context) {
 		writeAccountLookupError(c, err)
 		return
 	}
-	fullPath, err := models.GetPathByPathFileId(account, req.FileId)
+	fullPath, err := models.GetPathByPathFileIDContext(c.Request.Context(), account, req.FileId)
 	if err != nil {
 		writeCloudUpstreamError(c, err, "查询文件详情失败")
 		return

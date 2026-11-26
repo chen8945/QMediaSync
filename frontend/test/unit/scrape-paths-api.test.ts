@@ -64,7 +64,7 @@ describe('刮削目录 API', () => {
       statusText: 'OK',
       headers: {},
     }))
-    const http = axios.create({ adapter })
+    const http = axios.create({ adapter, timeout: 10000 })
     await fetchScrapePaths(http)
     await fetchScrapePath(http, 12)
     await expect(saveScrapePath(http, payload)).resolves.toEqual({ warnings })
@@ -99,6 +99,8 @@ describe('刮削目录 API', () => {
       ['post', '/api/cron/validate'],
     ])
     expect(JSON.parse(configs[2].data)).toEqual(payload)
+    expect(configs[2].timeout).toBe(0)
+    expect(configs[3].timeout).toBe(0)
     expect(JSON.parse(configs[3].data)).toEqual({
       ...payload,
       id: 0,

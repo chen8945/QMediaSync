@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -105,12 +107,18 @@ func (service *Service) Start(ctx context.Context) error {
 	if service == nil {
 		return errors.New("目录上传服务为空")
 	}
-	rules, err := models.GetEnabledDirectoryUploadRules()
+	rules, err := loadDirectoryUploadRules()
 	if err != nil {
 		return err
 	}
+	service.startRules(ctx, rules)
+	return nil
+}
+
+func (service *Service) startRules(ctx context.Context, rules []directoryUploadRuleConfig) {
 	service.startProcessedCleanup(ctx)
-	for _, rule := range rules {
+	for _, config := range rules {
+		rule := &config.rule
 		runtime, err := service.StartRule(ctx, rule)
 		if err != nil {
 			helpers.AppLogger.Warnf("[目录上传] 启动规则 %d 失败：%v", rule.ID, err)
@@ -118,9 +126,9 @@ func (service *Service) Start(ctx context.Context) error {
 		}
 		service.mutex.Lock()
 		service.runtimes = append(service.runtimes, runtime)
+		service.loadedRules = append(service.loadedRules, config.snapshot())
 		service.mutex.Unlock()
 	}
-	return nil
 }
 
 // Stop 停止目录上传服务运行的所有规则。
@@ -433,6 +441,7 @@ func (service *Service) stabilityInterval(_ *models.DirectoryUploadRule) time.Du
 
 var globalService struct {
 	sync.Mutex
+	reload  sync.Mutex
 	service *Service
 	cancel  context.CancelFunc
 }
@@ -451,15 +460,21 @@ func InitDirectoryUploadServiceWithError() error {
 	if globalService.service != nil {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	service := NewService(ServiceOptions{})
-	if err := service.Start(ctx); err != nil {
-		cancel()
+	rules, err := loadDirectoryUploadRules()
+	if err != nil {
 		return err
 	}
+	startDirectoryUploadService(rules)
+	return nil
+}
+
+// 调用方持有 globalService 锁；使用已读取的规则，避免停服务后再次查询。
+func startDirectoryUploadService(rules []directoryUploadRuleConfig) {
+	ctx, cancel := context.WithCancel(context.Background())
+	service := NewService(ServiceOptions{})
+	service.startRules(ctx, rules)
 	globalService.service = service
 	globalService.cancel = cancel
-	return nil
 }
 
 // StopDirectoryUploadService 停止目录监控上传服务。
@@ -487,14 +502,83 @@ func ReloadDirectoryUploadService() {
 
 // ReloadDirectoryUploadServiceWithError 重载目录监控上传服务并返回启动错误。
 func ReloadDirectoryUploadServiceWithError() error {
+	globalService.reload.Lock()
+	defer globalService.reload.Unlock()
 	globalService.Lock()
-	running := globalService.service != nil
+	service := globalService.service
 	globalService.Unlock()
-	if !running {
+	if service == nil {
+		return nil
+	}
+	rules, err := loadDirectoryUploadRules()
+	if err != nil {
+		return err
+	}
+	if service.hasCurrentRules(rules) {
 		return nil
 	}
 	StopDirectoryUploadService()
-	return InitDirectoryUploadServiceWithError()
+	globalService.Lock()
+	defer globalService.Unlock()
+	if globalService.service != nil {
+		return nil
+	}
+	startDirectoryUploadService(rules)
+	return nil
+}
+
+type directoryUploadRuleConfig struct {
+	rule       models.DirectoryUploadRule
+	extensions []string
+}
+
+func loadDirectoryUploadRules() ([]directoryUploadRuleConfig, error) {
+	rules, err := models.GetEnabledDirectoryUploadRules()
+	if err != nil {
+		return nil, err
+	}
+	defaults, _ := models.SettingsGlobal.StrmSnapshot()
+	configs := make([]directoryUploadRuleConfig, 0, len(rules))
+	for _, rule := range rules {
+		setting := (models.SettingStrm{VideoExt: rule.VideoExt, MetaExt: rule.MetaExt}).DecodeArr(false)
+		if setting == nil {
+			return nil, fmt.Errorf("读取目录监控规则 %d 的扩展名设置失败", rule.ID)
+		}
+		videoExt, metaExt := setting.VideoExtArr, setting.MetaExtArr
+		if len(videoExt) == 0 {
+			videoExt = defaults.VideoExtArr
+		}
+		if len(metaExt) == 0 {
+			metaExt = defaults.MetaExtArr
+		}
+		extensions := slices.Clone(videoExt)
+		if rule.UploadMetadata {
+			extensions = append(extensions, metaExt...)
+		}
+		slices.Sort(extensions)
+		configs = append(configs, directoryUploadRuleConfig{rule: rule.DirectoryUploadRule, extensions: slices.Compact(extensions)})
+	}
+	return configs, nil
+}
+
+func (config directoryUploadRuleConfig) snapshot() directoryUploadRuleConfig {
+	config.rule.BaseModel = models.BaseModel{ID: config.rule.ID}
+	config.rule.IgnorePatterns = nil // 使用已保存的 IgnorePatternsStr 比较，不比较解析后的切片。
+	return config
+}
+
+func (service *Service) hasCurrentRules(rules []directoryUploadRuleConfig) bool {
+	service.mutex.Lock()
+	defer service.mutex.Unlock()
+	if len(rules) != len(service.loadedRules) || len(rules) != len(service.runtimes) {
+		return false
+	}
+	for i, rule := range rules {
+		if !reflect.DeepEqual(rule.snapshot(), service.loadedRules[i]) || service.runtimes[i].status().LastError != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // ScanRuleNow 使用运行中的目录上传服务执行一次补偿扫描。

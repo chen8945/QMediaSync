@@ -80,7 +80,7 @@ func SaveScrapePath(c *gin.Context) {
 			return
 		}
 		// 用 ID 查询实际目录
-		sourcePath, err := models.GetPathByPathFileId(account, reqData.SourcePathId)
+		sourcePath, err := models.GetPathByPathFileIDContext(c.Request.Context(), account, reqData.SourcePathId)
 		if err != nil {
 			writeCloudUpstreamError(c, err, "查询来源目录失败", account.Token, account.RefreshToken, account.Password)
 			return
@@ -91,7 +91,7 @@ func SaveScrapePath(c *gin.Context) {
 		}
 		reqData.SourcePath = sourcePath
 		if reqData.DestPathId != "" {
-			destPath, err := models.GetPathByPathFileId(account, reqData.DestPathId)
+			destPath, err := models.GetPathByPathFileIDContext(c.Request.Context(), account, reqData.DestPathId)
 			if err != nil {
 				writeCloudUpstreamError(c, err, "查询目标目录失败", account.Token, account.RefreshToken, account.Password)
 				return
@@ -104,6 +104,9 @@ func SaveScrapePath(c *gin.Context) {
 		}
 	}
 	helpers.AppLogger.Infof("最大线程数：%d", reqData.MaxThreads)
+	if c.Request.Context().Err() != nil {
+		return
+	}
 
 	if err := reqData.Save(); err != nil {
 		writeScrapePathError(c, err, "保存刮削目录失败")

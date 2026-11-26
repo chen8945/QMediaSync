@@ -185,7 +185,7 @@ func TestDirectoryUploadRuleSaveAndDefaults(t *testing.T) {
 	}
 
 	got.DeleteSourceAfterSuccess = true
-	if err := SaveDirectoryUploadRule(got); err != nil {
+	if err := SaveDirectoryUploadRule(&got.DirectoryUploadRule); err != nil {
 		t.Fatalf("开启删除源文件开关失败: %v", err)
 	}
 	reloaded, err := GetDirectoryUploadRuleById(got.ID)

@@ -200,6 +200,7 @@ describe('刮削目录表单', () => {
     expect(http.post).toHaveBeenCalledWith(
       '/api/scrape/pathes',
       expect.objectContaining({ id: 12, source_path: '/media' }),
+      expect.any(Object),
     )
   })
 
@@ -241,6 +242,7 @@ describe('刮削目录表单', () => {
     expect(http.post).toHaveBeenCalledWith(
       '/api/scrape/pathes',
       expect.objectContaining({ id: 12, file_name_template: 'keep {title}', max_threads: 5 }),
+      expect.any(Object),
     )
     expect(http.post.mock.calls[0]![1]).not.toHaveProperty('source_type')
     expect(item.get<HTMLInputElement>('input').element.value).toBe('keep {title}')
@@ -306,6 +308,7 @@ describe('刮削目录表单', () => {
         enable_cron: true,
         cron_expression: directory.cron_expression,
       }),
+      expect.any(Object),
     )
     expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(
       `服务器确认已保存测试目录；${warning}`,

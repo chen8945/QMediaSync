@@ -93,18 +93,28 @@ func SaveDirectoryUploadRule(rule *DirectoryUploadRule) error {
 	return nil
 }
 
-// GetEnabledDirectoryUploadRules 查询启用的目录监控上传规则。
-func GetEnabledDirectoryUploadRules() ([]*DirectoryUploadRule, error) {
-	var rules []*DirectoryUploadRule
+// DirectoryUploadRuntimeRule 是规则与同步目录扩展名的只读查询结果，不参与建表。
+type DirectoryUploadRuntimeRule struct {
+	DirectoryUploadRule
+	VideoExt string
+	MetaExt  string
+}
+
+// GetEnabledDirectoryUploadRules 查询启用规则及其同步目录扩展名。
+func GetEnabledDirectoryUploadRules() ([]*DirectoryUploadRuntimeRule, error) {
+	var rules []*DirectoryUploadRuntimeRule
 	if err := db.Db.
 		Model(&DirectoryUploadRule{}).
+		Select("directory_upload_rules.*, sync_paths.video_ext, sync_paths.meta_ext").
 		Joins("JOIN sync_paths ON sync_paths.id = directory_upload_rules.sync_path_id").
 		Where("directory_upload_rules.enabled = ? AND sync_paths.directory_upload_enabled = ?", true, true).
 		Order("directory_upload_rules.id ASC").
 		Find(&rules).Error; err != nil {
 		return nil, err
 	}
-	loadDirectoryUploadRuleIgnorePatterns(rules)
+	for _, rule := range rules {
+		rule.LoadIgnorePatterns()
+	}
 	return rules, nil
 }
 

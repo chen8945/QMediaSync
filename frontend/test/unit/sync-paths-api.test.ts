@@ -80,6 +80,7 @@ describe('同步目录领域 API', () => {
       200,
       saved.warnings,
     )
+    http.defaults.timeout = 10000
     expect(await saveSyncPathAggregate(http, 0, payload, 'same-key')).toEqual(saved)
     expect(await saveSyncPathAggregate(http, 12, payload, 'unused-key')).toEqual(saved)
     const [create, update] = adapter.mock.calls.map(([config]) => config)
@@ -91,6 +92,8 @@ describe('同步目录领域 API', () => {
     expect(update.method).toBe('put')
     expect(update.headers.has('Idempotency-Key')).toBe(false)
     expect(JSON.parse(update.data)).toEqual(payload)
+    expect(create.timeout).toBe(0)
+    expect(update.timeout).toBe(0)
   })
 
   it('写入超时不重试，调用方显式重试仍可复用原键', async () => {
@@ -136,10 +139,12 @@ describe('同步目录领域 API', () => {
     ['定时开关', toggleSyncPathCron, '/sync/path/toggle-cron'],
   ])('%s 保留 JSON 载荷和成功 null', async (_, run, path) => {
     const { http, adapter } = createHTTP()
+    http.defaults.timeout = 10000
     await expect(run(http, 12)).resolves.toEqual({ warnings: [] })
     expect(adapter.mock.calls[0]![0].url).toBe(`/api${path}`)
     expect(adapter.mock.calls[0]![0].headers.get('Content-Type')).toBe('application/json')
     expect(JSON.parse(adapter.mock.calls[0]![0].data)).toEqual({ id: 12 })
+    expect(adapter.mock.calls[0]![0].timeout).toBe(path === '/sync/path-delete' ? 0 : 10000)
   })
 
   it('运行、扫描、关联保留各自响应和请求形式', async () => {
@@ -148,6 +153,7 @@ describe('同步目录领域 API', () => {
       accepted: 3,
       items: [{ rule_id: 7, accepted: 3 }],
     })
+    http.defaults.timeout = 10000
     expect((await startSyncPath(http, 12)).data).toMatchObject({ is_running: 2 })
     await startSyncPath(http, 12, true)
     expect(await scanSyncPathDirectoryUpload(http, 12)).toMatchObject({ accepted: 3 })
@@ -159,6 +165,7 @@ describe('同步目录领域 API', () => {
       '/api/sync/path/scrape-paths',
     ])
     expect(adapter.mock.calls[2]![0].data).toBeUndefined()
+    expect(adapter.mock.calls[2]![0].timeout).toBe(0)
     expect(JSON.parse(adapter.mock.calls[3]![0].data)).toEqual({ id: 12, scrape_path_id: [5, 6] })
     const rules = createHTTP({ list: null })
     expect(await fetchDirectoryUploadRules(rules.http, 12)).toEqual([])

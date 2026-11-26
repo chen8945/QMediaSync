@@ -491,62 +491,8 @@ func InitSyncCron() {
 	}
 }
 
-// InitSyncCronWithError 初始化 STRM 同步目录定时任务并返回配置错误。
-func InitSyncCronWithError() error {
-	if SyncCron != nil {
-		helpers.AppLogger.Info("已存在同步目录的定时任务，先停止")
-		SyncCron.Stop()
-	}
-	SyncCron = cron.New()
-	// 查询所有同步目录
-	syncPaths, _ := models.GetSyncPathList(1, 10000000, true, "")
-	if len(syncPaths) == 0 {
-		helpers.AppLogger.Info("没有启用定时任务的同步目录")
-		return nil
-	}
-	for _, syncPath := range syncPaths {
-		if syncPath.Cron == "" {
-			helpers.AppLogger.Infof("同步目录 %d 未启用自定义的定时任务", syncPath.ID)
-			continue
-		}
-		helpers.AppLogger.Infof("已添加同步目录 %d 的定时任务，Cron 表达式：%s", syncPath.ID, syncPath.Cron)
-		if _, err := SyncCron.AddFunc(syncPath.Cron, func() {
-			// 将同步目录 ID 添加到处理队列，而不是直接执行
-			taskObj := &NewSyncTask{
-				ID:           syncPath.ID,
-				SourcePath:   "",
-				SourcePathId: "",
-				TargetPath:   "",
-				AccountId:    syncPath.AccountId,
-				IsFile:       false,
-				TaskType:     SyncTaskTypeStrm,
-				SourceType:   syncPath.SourceType,
-			}
-			if err := AddNewSyncTask(taskObj); err != nil {
-				helpers.AppLogger.Errorf("将同步任务添加到队列失败：%s", err.Error())
-				return
-			}
-		}); err != nil {
-			return fmt.Errorf("添加同步目录 %d 定时任务失败：%w", syncPath.ID, err)
-		}
-	}
-	SyncCron.Start()
-	return nil
-}
-
 func addBackupCron() {
-	backupConfig := models.GetOrCreateBackupConfig()
-	if backupConfig.BackupEnabled == 0 || backupConfig.BackupCron == "" {
-		return
-	}
-	_, err := GlobalCron.AddFunc(backupConfig.BackupCron, func() {
-		helpers.AppLogger.Info("开始执行定时自动备份")
-		helpers.Publish(helpers.BackupCronEevent, nil)
-	})
-
-	if err != nil {
-		helpers.AppLogger.Errorf("添加备份定时任务失败：%v", err)
-	} else {
-		helpers.AppLogger.Infof("已添加自动备份定时任务，Cron 表达式：%s", backupConfig.BackupCron)
+	if err := updateBackupCronLocked(models.GetOrCreateBackupConfig()); err != nil {
+		helpers.AppLogger.Errorf("应用自动备份定时设置失败：%v", err)
 	}
 }

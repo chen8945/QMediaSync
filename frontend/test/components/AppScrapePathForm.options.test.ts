@@ -148,6 +148,7 @@ describe.each([390, 1280])('刮削目录选项联动（宽度 %i）', (width) =>
     expect(http.post).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({ rename_type: 'same' }),
+      expect.any(Object),
     )
     await choose(wrapper, 'only_rename')
     expect(field(wrapper, '整理方式').find('input:checked').exists()).toBe(false)
@@ -163,6 +164,7 @@ describe.each([390, 1280])('刮削目录选项联动（宽度 %i）', (width) =>
     expect(http.post).toHaveBeenLastCalledWith(
       expect.any(String),
       expect.objectContaining({ rename_type: 'same' }),
+      expect.any(Object),
     )
     await choose(wrapper, 'only_rename')
     expect(selectedRenameType(wrapper)).toBe(renameType)
@@ -170,6 +172,7 @@ describe.each([390, 1280])('刮削目录选项联动（宽度 %i）', (width) =>
     expect(http.post).toHaveBeenLastCalledWith(
       expect.any(String),
       expect.objectContaining({ rename_type: renameType }),
+      expect.any(Object),
     )
   })
 
@@ -226,6 +229,7 @@ describe.each([390, 1280])('刮削目录选项联动（宽度 %i）', (width) =>
           dest_path_id: '/new/dest',
           rename_type: renameType,
         }),
+        expect.any(Object),
       )
     },
   )
@@ -266,6 +270,7 @@ describe.each([390, 1280])('刮削目录选项联动（宽度 %i）', (width) =>
         dest_path: '/new/dest',
         dest_path_id: '/new/dest',
       }),
+      expect.any(Object),
     )
   })
 
@@ -297,6 +302,7 @@ describe.each([390, 1280])('刮削目录选项联动（宽度 %i）', (width) =>
         folder_name_template: directory.folder_name_template,
         file_name_template: saved.file_name_template,
       }),
+      expect.any(Object),
     )
   })
 

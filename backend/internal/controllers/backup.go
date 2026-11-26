@@ -206,9 +206,12 @@ func UpdateBackupConfig(c *gin.Context) {
 		return
 	}
 
-	synccron.InitCron()
-
-	httpapi.Success(c, http.StatusOK, nil, "备份配置已更新")
+	var warnings []string
+	if err := synccron.UpdateBackupCron(); err != nil {
+		helpers.AppLogger.Warnf("备份配置已保存，但定时任务更新失败：%v", err)
+		warnings = append(warnings, "备份配置已保存，但定时任务未更新，请重新保存重试")
+	}
+	httpapi.Success(c, http.StatusOK, nil, "备份配置已更新", warnings...)
 }
 
 func GetBackupStatus(c *gin.Context) {

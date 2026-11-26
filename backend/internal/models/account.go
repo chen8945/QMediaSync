@@ -789,10 +789,9 @@ func ReadAccounts(ctx context.Context) ([]Account, error) {
 	return accounts, nil
 }
 
-// 根据 fileId 获取文件夹的路径
-func GetPathByPathFileId(account *Account, fileId string) (string, error) {
+// GetPathByPathFileIDContext 查询目录实际路径，并随调用方取消请求。
+func GetPathByPathFileIDContext(ctx context.Context, account *Account, fileId string) (string, error) {
 	client := account.Get115Client()
-	ctx := context.Background()
 	detail, err := client.GetFsDetailByCid(ctx, fileId)
 	if err != nil {
 		return "", err

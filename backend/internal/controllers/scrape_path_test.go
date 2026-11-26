@@ -1,16 +1,23 @@
 package controllers
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
+	v115open "qmediasync/internal/v115/openapi"
 )
 
 func TestScrapePathQueriesDistinguishMissingAndStorageFailure(t *testing.T) {
@@ -67,5 +74,54 @@ func TestScrapePathQueriesDistinguishMissingAndStorageFailure(t *testing.T) {
 				t.Fatalf("failure classification=%+v", result)
 			}
 		})
+	}
+}
+
+func TestSaveScrapePathCancelsDirectoryLookupWithoutSaving(t *testing.T) {
+	handle := setupControllerTestDB(t, &models.Account{}, &models.ScrapePath{})
+	account := &models.Account{ID: 11592020, SourceType: models.SourceType115, Token: "fixture"}
+	if err := handle.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+	previousLogger := helpers.V115Log
+	helpers.V115Log = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.V115Log = previousLogger })
+	executor := v115open.GetGlobalExecutor()
+	executor.Start()
+	t.Cleanup(executor.Stop)
+	client := account.Get115Client()
+	entered := make(chan struct{}, 1)
+	client.SetTransport(roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		entered <- struct{}{}
+		<-request.Context().Done()
+		return nil, request.Context().Err()
+	}))
+	t.Cleanup(func() { client.SetTransport(http.DefaultTransport) })
+	body := fmt.Sprintf(`{"source_type":"115","account_id":%d,"media_type":"movie","source_path":"/source","source_path_id":"100","scrape_type":%q,"rename_type":%q,"max_threads":1}`, account.ID, models.ScrapeTypeOnly, models.RenameTypeSame)
+	router := gin.New()
+	router.POST("/paths", SaveScrapePath)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	request := httptest.NewRequest(http.MethodPost, "/paths", strings.NewReader(body)).WithContext(ctx)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { defer close(done); router.ServeHTTP(response, request) }()
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatalf("查询未开始，请求已结束：%s", response.Body)
+	case <-time.After(5 * time.Second):
+		t.Fatal("未开始查询网盘目录")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("取消保存后目录查询未退出")
+	}
+	var count int64
+	if err := handle.Model(&models.ScrapePath{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("取消查询后不应保存目录：count=%d err=%v", count, err)
 	}
 }

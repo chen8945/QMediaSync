@@ -118,6 +118,13 @@ func (watcher *fsNotifyRuleWatcher) handleEvent(ctx context.Context, event fsnot
 	if event.Name == "" {
 		return
 	}
+	if event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 && watcher.rule != nil &&
+		filepath.Clean(event.Name) == filepath.Clean(watcher.rule.MonitorPath) {
+		err := errors.New("监控目录已删除或移动，恢复目录后请重新保存设置")
+		watcher.recordError(err)
+		helpers.AppLogger.Warnf("[目录上传] 规则 %d：%v，目录：%s", watcher.rule.ID, err, watcher.rule.MonitorPath)
+		return
+	}
 	if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Rename) == 0 {
 		return
 	}

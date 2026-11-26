@@ -195,9 +195,11 @@ export async function saveSyncPathAggregate(
       ? await http.put<APIResponse<Record<string, unknown>>>(
           `${SERVER_URL}/sync/paths/${id}`,
           payload,
+          { timeout: 0 },
         )
       : await http.post<APIResponse<Record<string, unknown>>>(`${SERVER_URL}/sync/paths`, payload, {
           headers: { 'Idempotency-Key': idempotencyKey },
+          timeout: 0,
         })
   const result = unwrapResponse(response)
   if (!asRecord(result.data)) {
@@ -250,7 +252,7 @@ const jsonHeaders = { 'Content-Type': 'application/json' }
 
 export async function deleteSyncPath(http: AxiosInstance, id: number): Promise<SettingsSaveResult> {
   return getSettingsSaveResult(
-    await http.post(`${SERVER_URL}/sync/path-delete`, { id }, { headers: jsonHeaders }),
+    await http.post(`${SERVER_URL}/sync/path-delete`, { id }, { headers: jsonHeaders, timeout: 0 }),
   )
 }
 
@@ -289,6 +291,8 @@ export async function scanSyncPathDirectoryUpload(
 ): Promise<DirectoryUploadScanResult & SettingsSaveResult> {
   const response = await http.post<APIResponse<DirectoryUploadScanResult>>(
     `${SERVER_URL}/directory-upload/sync-paths/${id}/scan`,
+    undefined,
+    { timeout: 0 },
   )
   const data = readDirectoryUploadScanResult(unwrapResponse(response).data)
   if (!data) throw new HttpResponseError(response)

@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
 )
@@ -34,6 +36,172 @@ func TestStartRuleStartupScanAddsExistingFilesToStabilityQueue(t *testing.T) {
 	defer runtime.Stop()
 
 	waitForPendingPath(t, service, rule.ID, filePath)
+}
+
+func TestReloadDirectoryUploadPreservesUnchangedRuntimeAndRetriesFailure(t *testing.T) {
+	setupDirectoryUploadServiceTestDB(t)
+	StopDirectoryUploadService()
+	t.Cleanup(StopDirectoryUploadService)
+	monitor := t.TempDir()
+	_, rule := createDirectoryUploadRuleForTest(t, monitor)
+	if err := db.Db.Model(rule).Updates(map[string]any{"watch_mode": models.DirectoryUploadWatchModePolling, "startup_scan_enabled": false}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := InitDirectoryUploadServiceWithError(); err != nil {
+		t.Fatal(err)
+	}
+	service := globalService.service
+	original := service.runtimeByRuleID(rule.ID)
+	if original == nil {
+		t.Fatal("目录监控未启动")
+	}
+	file := filepath.Join(monitor, "pending.mkv")
+	writeFileWithMtime(t, file, []byte("fixture"), time.Now())
+	if _, err := service.ScanRule(t.Context(), rule); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Model(rule).UpdateColumn("updated_at", time.Now().Unix()+1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Model(&models.SyncPath{}).Where("id = ?", rule.SyncPathId).Update("meta_ext", `[".jpg"]`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := ReloadDirectoryUploadServiceWithError(); err != nil {
+		t.Fatal(err)
+	}
+	if globalService.service != service || service.runtimeByRuleID(rule.ID) != original || len(service.PendingPaths(rule.ID)) != 1 {
+		t.Fatal("时间戳和未启用的元数据扩展名变化不应中断监控或丢失待处理文件")
+	}
+	failure := errors.New("fixture: query failed")
+	if err := db.Db.Callback().Query().Before("gorm:query").Register("directory-reload:read-failure", func(tx *gorm.DB) { tx.AddError(failure) }); err != nil {
+		t.Fatal(err)
+	}
+	err := ReloadDirectoryUploadServiceWithError()
+	db.Db.Callback().Query().Remove("directory-reload:read-failure")
+	if !errors.Is(err, failure) || globalService.service != service {
+		t.Fatal("读取配置失败不应停止已有监控")
+	}
+	original.recordError(errors.New("fixture: watcher failed"))
+	if err := ReloadDirectoryUploadServiceWithError(); err != nil {
+		t.Fatal(err)
+	}
+	if globalService.service == service || globalService.service.runtimeByRuleID(rule.ID) == nil {
+		t.Fatal("相同配置应允许恢复异常监控")
+	}
+	service = globalService.service
+	if err := db.Db.Model(rule).Update("recursive", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := ReloadDirectoryUploadServiceWithError(); err != nil || globalService.service == service {
+		t.Fatalf("监控配置变化后应重新应用：%v", err)
+	}
+}
+
+func TestReloadDirectoryUploadRecoversRecreatedMonitorRoot(t *testing.T) {
+	setupDirectoryUploadServiceTestDB(t)
+	StopDirectoryUploadService()
+	t.Cleanup(StopDirectoryUploadService)
+	monitor := filepath.Join(t.TempDir(), "monitor")
+	if err := os.Mkdir(monitor, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, rule := createDirectoryUploadRuleForTest(t, monitor)
+	if err := db.Db.Model(rule).Updates(map[string]any{"watch_mode": models.DirectoryUploadWatchModeFSNotify, "startup_scan_enabled": false}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := InitDirectoryUploadServiceWithError(); err != nil {
+		t.Fatal(err)
+	}
+	original := globalService.service
+	if err := os.Remove(monitor); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for original.runtimeByRuleID(rule.ID).status().LastError == "" {
+		if time.Now().After(deadline) {
+			t.Fatal("监控根目录被删除后应报告监听异常")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := os.Mkdir(monitor, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReloadDirectoryUploadServiceWithError(); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(monitor, "new.mkv")
+	writeFileWithMtime(t, file, []byte("fixture"), time.Now())
+	waitForPendingPath(t, globalService.service, rule.ID, file)
+}
+
+func TestReloadDirectoryUploadAppliesEffectiveExtensions(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		metadata bool
+		inherit  bool
+	}{
+		{name: "目录视频扩展名"},
+		{name: "目录元数据扩展名", metadata: true},
+		{name: "继承视频扩展名", inherit: true},
+		{name: "继承元数据扩展名", metadata: true, inherit: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			setupDirectoryUploadServiceTestDB(t)
+			StopDirectoryUploadService()
+			t.Cleanup(StopDirectoryUploadService)
+			monitor := t.TempDir()
+			path, rule := createDirectoryUploadRuleForTest(t, monitor)
+			column, ext, initial, changed := "video_ext", ".avi", `[".mkv"]`, `[".mkv",".avi"]`
+			if test.metadata {
+				column, ext, initial, changed = "meta_ext", ".srt", `[".nfo"]`, `[".nfo",".srt"]`
+			}
+			if test.inherit {
+				initial = "[]"
+			}
+			if err := db.Db.Model(path).Update(column, initial).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Db.Model(rule).Updates(map[string]any{"watch_mode": models.DirectoryUploadWatchModeFSNotify, "startup_scan_enabled": true, "upload_metadata": test.metadata}).Error; err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(monitor, "existing"+ext)
+			writeFileWithMtime(t, file, []byte("fixture"), time.Now())
+			if err := InitDirectoryUploadServiceWithError(); err != nil {
+				t.Fatal(err)
+			}
+			original := globalService.service
+			waitForRuntimeScanCandidates(t, original.runtimeByRuleID(rule.ID), 0)
+			if test.inherit {
+				if test.metadata {
+					models.SettingsGlobal.MetaExtArr = []string{".nfo", ext}
+				} else {
+					models.SettingsGlobal.VideoExtArr = []string{".mkv", ext}
+				}
+			} else if err := db.Db.Model(path).Update(column, changed).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := ReloadDirectoryUploadServiceWithError(); err != nil {
+				t.Fatal(err)
+			}
+			service := globalService.service
+			waitForPendingPath(t, service, rule.ID, file)
+			waitForRuntimeScanCandidates(t, service.runtimeByRuleID(rule.ID), 1)
+			// 顺序、重复项和继承方式变化不改变允许范围，不应重启并丢失待处理文件。
+			reordered := `[".avi",".mkv",".avi"]`
+			if test.metadata {
+				reordered = `[".srt",".nfo",".srt"]`
+			}
+			if err := db.Db.Model(path).Update(column, reordered).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := ReloadDirectoryUploadServiceWithError(); err != nil {
+				t.Fatal(err)
+			}
+			if globalService.service != service || !slices.Contains(service.PendingPaths(rule.ID), file) {
+				t.Fatal("生效扩展名未变化时应保留监控及待处理文件")
+			}
+		})
+	}
 }
 
 func TestRuntimeStatusRecordsStartupWatcherScan(t *testing.T) {

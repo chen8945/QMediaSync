@@ -1164,6 +1164,7 @@ SQLite 的非唯一成员索引 `idx_emby_server_part_lookup (media_server_type,
 
 - 同一同步目录下允许多条规则，但完全相同的 `monitor_path + remote_root_path + remote_root_id` 组合会被拒绝。同步目录与规则通过聚合写接口在同一事务保存；完整请求、幂等和错误返回见 [同步目录聚合 API](sync-path-api.md)。
 - 目录监控的文件发现、稳定性检查、内存去重、watch mode 自动降级、补偿扫描、同名文件处理和源文件清理属于运行时流程，见 [上传与 STRM 处理](../architecture/upload-and-strm-processing.md)。本表只保存该流程需要跨重启保持的规则配置。
+- 规则运行配置查询关联读取 `sync_paths.video_ext` 和 `sync_paths.meta_ext`；扩展名仍保存在同步目录中，不向本表增加列或写回生效的继承值。
 
 ### `strm_generation_tasks`
 

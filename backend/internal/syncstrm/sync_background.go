@@ -229,7 +229,7 @@ func submitGenerationDownstream(ctx context.Context, record *models.Sync, target
 		return
 	}
 	if shouldRequestEmbyLibraryRefresh(int64(record.NewMeta), int64(record.NewStrm)) {
-		record.Logger.Info("有新的元数据文件或 STRM 文件，提交媒体库刷新任务")
+		record.Logger.Info("检测到新的元数据或 STRM 文件，将根据媒体库设置安排是否刷新媒体库")
 		if len(targets) == 0 {
 			targets = []models.EmbyRefreshTarget{{MediaServerType: models.MediaServerEmby, TargetType: models.EmbyRefreshTargetTypeLibrary}, {MediaServerType: models.MediaServerJellyfin, TargetType: models.EmbyRefreshTargetTypeLibrary}}
 		}

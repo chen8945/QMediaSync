@@ -3,6 +3,8 @@ package controllers
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -21,6 +23,7 @@ import (
 	v115open "qmediasync/internal/v115/openapi"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func TestSyncPathAggregatePreservesLiteralRootOnSettingsUpdate(t *testing.T) {
@@ -409,5 +412,49 @@ func TestCreateSyncPathAggregateReturnsFieldErrorForUnknownAccount(t *testing.T)
 	router.ServeHTTP(w, req)
 	if w.Code != http.StatusBadRequest || !bytes.Contains(w.Body.Bytes(), []byte(`"field":"account_id"`)) {
 		t.Fatalf("账号字段校验响应异常: code=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestToggleSyncCronSavedButApplyFailureReturnsWarning(t *testing.T) {
+	handle := setupControllerTestDB(t, &models.SyncPath{})
+	oldLogger := helpers.AppLogger
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.AppLogger = oldLogger })
+	path := &models.SyncPath{BaseCid: "fixture", SourceType: models.SourceType115, EnableCron: false}
+	if err := handle.Create(path).Error; err != nil {
+		t.Fatal(err)
+	}
+	committed := false
+	if err := handle.Callback().Update().After("gorm:after_update").Register("sync-toggle:committed", func(tx *gorm.DB) { committed = true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := handle.Callback().Query().Before("gorm:query").Register("sync-toggle:reload-failure", func(tx *gorm.DB) {
+		if committed {
+			tx.AddError(errors.New("fixture: scheduler read failed"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		handle.Callback().Update().Remove("sync-toggle:committed")
+		handle.Callback().Query().Remove("sync-toggle:reload-failure")
+	})
+	router := gin.New()
+	router.POST("/toggle", ToggleSyncByPath)
+	request := httptest.NewRequest(http.MethodPost, "/toggle", strings.NewReader(fmt.Sprintf(`{"id":%d}`, path.ID)))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	var result httpapi.APIResponse[any]
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusOK || len(result.Warnings) == 0 {
+		t.Fatalf("保存后应用失败应返回警告：%s", response.Body)
+	}
+	committed = false
+	var saved models.SyncPath
+	if err := handle.First(&saved, path.ID).Error; err != nil || !saved.EnableCron {
+		t.Fatalf("应用失败不应回滚已保存开关：%v", err)
 	}
 }

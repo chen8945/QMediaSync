@@ -100,7 +100,9 @@ export async function saveScrapePath(
   http: AxiosInstance,
   payload: SaveScrapePathPayload,
 ): Promise<SettingsSaveResult> {
-  const response = await http.post<APIResponse<null>>(`${SERVER_URL}/scrape/pathes`, payload)
+  const response = await http.post<APIResponse<null>>(`${SERVER_URL}/scrape/pathes`, payload, {
+    timeout: 0,
+  })
   return getSettingsSaveResult(response)
 }
 
