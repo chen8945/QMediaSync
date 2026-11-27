@@ -111,17 +111,23 @@ func (service *Service) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	service.startRules(ctx, rules)
-	return nil
+	return service.startRules(ctx, rules)
 }
 
-func (service *Service) startRules(ctx context.Context, rules []directoryUploadRuleConfig) {
+func (service *Service) startRules(ctx context.Context, rules []directoryUploadRuleConfig) error {
+	service.runContext = ctx
 	service.startProcessedCleanup(ctx)
+	return service.addRules(ctx, rules)
+}
+
+func (service *Service) addRules(ctx context.Context, rules []directoryUploadRuleConfig) error {
+	var startErr error
 	for _, config := range rules {
 		rule := &config.rule
 		runtime, err := service.StartRule(ctx, rule)
 		if err != nil {
 			helpers.AppLogger.Warnf("[目录上传] 启动规则 %d 失败：%v", rule.ID, err)
+			startErr = errors.Join(startErr, fmt.Errorf("启动目录监控规则 %d 失败：%w", rule.ID, err))
 			continue
 		}
 		service.mutex.Lock()
@@ -129,6 +135,7 @@ func (service *Service) startRules(ctx context.Context, rules []directoryUploadR
 		service.loadedRules = append(service.loadedRules, config.snapshot())
 		service.mutex.Unlock()
 	}
+	return startErr
 }
 
 // Stop 停止目录上传服务运行的所有规则。
@@ -441,9 +448,10 @@ func (service *Service) stabilityInterval(_ *models.DirectoryUploadRule) time.Du
 
 var globalService struct {
 	sync.Mutex
-	reload  sync.Mutex
-	service *Service
-	cancel  context.CancelFunc
+	reloading chan struct{}
+	revision  uint64
+	service   *Service
+	cancel    context.CancelFunc
 }
 
 // InitDirectoryUploadService 初始化目录监控上传服务。
@@ -455,31 +463,14 @@ func InitDirectoryUploadService() {
 
 // InitDirectoryUploadServiceWithError 初始化目录监控上传服务并返回启动错误。
 func InitDirectoryUploadServiceWithError() error {
-	globalService.Lock()
-	defer globalService.Unlock()
-	if globalService.service != nil {
-		return nil
-	}
-	rules, err := loadDirectoryUploadRules()
-	if err != nil {
-		return err
-	}
-	startDirectoryUploadService(rules)
-	return nil
-}
-
-// 调用方持有 globalService 锁；使用已读取的规则，避免停服务后再次查询。
-func startDirectoryUploadService(rules []directoryUploadRuleConfig) {
-	ctx, cancel := context.WithCancel(context.Background())
-	service := NewService(ServiceOptions{})
-	service.startRules(ctx, rules)
-	globalService.service = service
-	globalService.cancel = cancel
+	return reloadDirectoryUploadService(true)
 }
 
 // StopDirectoryUploadService 停止目录监控上传服务。
 func StopDirectoryUploadService() {
 	globalService.Lock()
+	globalService.revision++
+	done := globalService.reloading
 	service := globalService.service
 	cancel := globalService.cancel
 	globalService.service = nil
@@ -487,6 +478,10 @@ func StopDirectoryUploadService() {
 	globalService.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	// 补启可能还在登记运行实例，先等它响应取消，再统一收尾。
+	if done != nil {
+		<-done
 	}
 	if service != nil {
 		service.Stop()
@@ -502,29 +497,94 @@ func ReloadDirectoryUploadService() {
 
 // ReloadDirectoryUploadServiceWithError 重载目录监控上传服务并返回启动错误。
 func ReloadDirectoryUploadServiceWithError() error {
-	globalService.reload.Lock()
-	defer globalService.reload.Unlock()
+	return reloadDirectoryUploadService(false)
+}
+
+func reloadDirectoryUploadService(initialize bool) error {
 	globalService.Lock()
-	service := globalService.service
+	requestedRevision := globalService.revision
 	globalService.Unlock()
-	if service == nil {
-		return nil
+	for {
+		globalService.Lock()
+		if requestedRevision != globalService.revision {
+			globalService.Unlock()
+			return fmt.Errorf("目录监控重载已停止")
+		}
+		if done := globalService.reloading; done != nil {
+			globalService.Unlock()
+			<-done
+			continue
+		}
+		old := globalService.service
+		if initialize && old != nil || !initialize && old == nil {
+			globalService.Unlock()
+			return nil
+		}
+		done := make(chan struct{})
+		globalService.reloading = done
+		revision := globalService.revision
+		globalService.Unlock()
+		defer func() {
+			globalService.Lock()
+			globalService.reloading = nil
+			close(done)
+			globalService.Unlock()
+		}()
+		rules, err := loadDirectoryUploadRules()
+		if err != nil {
+			return err
+		}
+		if old != nil {
+			if missing, reusable := old.missingRules(rules); reusable {
+				if len(missing) == 0 {
+					return nil
+				}
+				startErr := old.addRules(old.runContext, missing)
+				globalService.Lock()
+				current := revision == globalService.revision && globalService.service == old
+				globalService.Unlock()
+				if !current {
+					return fmt.Errorf("目录监控重载已停止")
+				}
+				return startErr
+			}
+		}
+		globalService.Lock()
+		if revision != globalService.revision || globalService.service != old {
+			globalService.Unlock()
+			return fmt.Errorf("目录监控重载已停止")
+		}
+		cancel := globalService.cancel
+		globalService.service, globalService.cancel = nil, nil
+		globalService.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		if old != nil {
+			old.Stop()
+		}
+		service, cancel, startErr := startDirectoryUploadService(rules)
+		globalService.Lock()
+		current := revision == globalService.revision && globalService.service == nil
+		if current {
+			globalService.service, globalService.cancel = service, cancel
+		}
+		globalService.Unlock()
+		if !current {
+			cancel()
+			service.Stop()
+			return fmt.Errorf("目录监控重载已停止")
+		}
+		return startErr
 	}
-	rules, err := loadDirectoryUploadRules()
-	if err != nil {
-		return err
-	}
-	if service.hasCurrentRules(rules) {
-		return nil
-	}
-	StopDirectoryUploadService()
-	globalService.Lock()
-	defer globalService.Unlock()
-	if globalService.service != nil {
-		return nil
-	}
-	startDirectoryUploadService(rules)
-	return nil
+}
+
+// 启动时不占全局状态锁，调用方负责发布或停止返回的实例。
+func startDirectoryUploadService(rules []directoryUploadRuleConfig) (*Service, context.CancelFunc, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	service := NewService(ServiceOptions{})
+	err := service.startRules(ctx, rules)
+	return service, cancel, err
 }
 
 type directoryUploadRuleConfig struct {
@@ -567,18 +627,31 @@ func (config directoryUploadRuleConfig) snapshot() directoryUploadRuleConfig {
 	return config
 }
 
-func (service *Service) hasCurrentRules(rules []directoryUploadRuleConfig) bool {
+// 仅已有规则均健康且配置未变时补启缺失项；其他变化仍走完整重载。
+func (service *Service) missingRules(rules []directoryUploadRuleConfig) ([]directoryUploadRuleConfig, bool) {
 	service.mutex.Lock()
 	defer service.mutex.Unlock()
-	if len(rules) != len(service.loadedRules) || len(rules) != len(service.runtimes) {
-		return false
+	if len(service.loadedRules) != len(service.runtimes) {
+		return nil, false
 	}
-	for i, rule := range rules {
-		if !reflect.DeepEqual(rule.snapshot(), service.loadedRules[i]) || service.runtimes[i].status().LastError != "" {
-			return false
+	byID := make(map[uint]directoryUploadRuleConfig, len(rules))
+	for _, rule := range rules {
+		byID[rule.rule.ID] = rule
+	}
+	for i, loaded := range service.loadedRules {
+		rule, exists := byID[loaded.rule.ID]
+		if !exists || !reflect.DeepEqual(rule.snapshot(), loaded) || service.runtimes[i].status().LastError != "" {
+			return nil, false
+		}
+		delete(byID, loaded.rule.ID)
+	}
+	var missing []directoryUploadRuleConfig
+	for _, rule := range rules {
+		if _, exists := byID[rule.rule.ID]; exists {
+			missing = append(missing, rule)
 		}
 	}
-	return true
+	return missing, true
 }
 
 // ScanRuleNow 使用运行中的目录上传服务执行一次补偿扫描。

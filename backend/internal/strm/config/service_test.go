@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -260,7 +261,7 @@ func TestSaveSyncPathReturnsClientIDsForConflictingRules(t *testing.T) {
 	}
 }
 
-func TestSaveSyncPathCommitFailureRollsBackAndSkipsPostCommitHooks(t *testing.T) {
+func TestSaveSyncPathCommitFailureRollsBackAndSkipsDirectoryCreation(t *testing.T) {
 	testDB := setupSyncConfigServiceTest(t)
 	account := &models.Account{SourceType: models.SourceType115, Name: "115"}
 	if err := testDB.Create(account).Error; err != nil {
@@ -278,9 +279,7 @@ func TestSaveSyncPathCommitFailureRollsBackAndSkipsPostCommitHooks(t *testing.T)
 				return commitErr
 			})
 		},
-		CreateLocalDirectory:  func(string) error { hookCalls++; return nil },
-		ReloadSyncCron:        func() { hookCalls++ },
-		ReloadDirectoryUpload: func() { hookCalls++ },
+		CreateLocalDirectory: func(string) error { hookCalls++; return nil },
 	})
 
 	_, err := service.Save(context.Background(), SaveSyncPathCommand{
@@ -292,7 +291,7 @@ func TestSaveSyncPathCommitFailureRollsBackAndSkipsPostCommitHooks(t *testing.T)
 		t.Fatalf("保存错误 = %v，期望 commit failed", err)
 	}
 	if hookCalls != 0 {
-		t.Fatalf("commit 失败后 hooks 调用次数 = %d，期望 0", hookCalls)
+		t.Fatal("commit 失败后不应创建本地目录")
 	}
 	var total int64
 	if err := testDB.Model(&models.SyncPath{}).Count(&total).Error; err != nil {
@@ -303,17 +302,15 @@ func TestSaveSyncPathCommitFailureRollsBackAndSkipsPostCommitHooks(t *testing.T)
 	}
 }
 
-func TestSaveSyncPathCollectsAllPostCommitWarnings(t *testing.T) {
+func TestSaveSyncPathPreservesConfigWhenDirectoryCreationFails(t *testing.T) {
 	testDB := setupSyncConfigServiceTest(t)
 	account := &models.Account{SourceType: models.SourceType115, Name: "115"}
 	if err := testDB.Create(account).Error; err != nil {
 		t.Fatalf("创建账号失败: %v", err)
 	}
 	service := NewService(ServiceOptions{
-		DB:                             testDB,
-		CreateLocalDirectory:           func(string) error { return errors.New("mkdir failed") },
-		ReloadSyncCronWithError:        func() error { return errors.New("cron failed") },
-		ReloadDirectoryUploadWithError: func() error { return errors.New("reload failed") },
+		DB:                   testDB,
+		CreateLocalDirectory: func(string) error { return errors.New("mkdir failed") },
 	})
 
 	result, err := service.Save(context.Background(), SaveSyncPathCommand{
@@ -324,8 +321,12 @@ func TestSaveSyncPathCollectsAllPostCommitWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("数据库保存应成功: %v", err)
 	}
-	if len(result.Warnings) != 3 {
-		t.Fatalf("warnings = %v，期望包含 mkdir、cron、directory upload 三项", result.Warnings)
+	if len(result.Warnings) != 1 {
+		t.Fatalf("创建目录失败应保留警告：%v", result.Warnings)
+	}
+	var saved models.SyncPath
+	if err := testDB.First(&saved, result.SyncPath.ID).Error; err != nil {
+		t.Fatalf("创建目录失败不应撤销已保存配置：%v", err)
 	}
 }
 
@@ -364,8 +365,6 @@ func TestSaveSyncPathRollsBackCreateWhenDirectoryRuleValidationFails(t *testing.
 			hookCalls++
 			return nil
 		},
-		ReloadSyncCron:        func() { hookCalls++ },
-		ReloadDirectoryUpload: func() { hookCalls++ },
 	})
 
 	_, err := service.Save(context.Background(), SaveSyncPathCommand{
@@ -403,21 +402,20 @@ func TestSaveSyncPathRollsBackCreateWhenDirectoryRuleValidationFails(t *testing.
 	}
 }
 
-func TestSaveSyncPathCreatesAggregateAndRunsHooksAfterCommit(t *testing.T) {
+func TestSaveSyncPathCreatesAggregateAndLocalDirectoryAfterCommit(t *testing.T) {
 	testDB := setupSyncConfigServiceTest(t)
 	account := &models.Account{SourceType: models.SourceType115, Name: "115"}
 	if err := testDB.Create(account).Error; err != nil {
 		t.Fatalf("创建账号失败: %v", err)
 	}
-	hookCalls := make([]string, 0, 3)
+	var created string
 	service := NewService(ServiceOptions{
 		DB: testDB,
-		CreateLocalDirectory: func(string) error {
-			hookCalls = append(hookCalls, "mkdir")
-			return nil
+		CreateLocalDirectory: func(path string) error {
+			created = path
+			var saved models.SyncPath
+			return testDB.Where("base_cid = ?", "root").First(&saved).Error
 		},
-		ReloadSyncCron:        func() { hookCalls = append(hookCalls, "cron") },
-		ReloadDirectoryUpload: func() { hookCalls = append(hookCalls, "directory_upload") },
 	})
 
 	result, err := service.Save(context.Background(), SaveSyncPathCommand{
@@ -450,8 +448,8 @@ func TestSaveSyncPathCreatesAggregateAndRunsHooksAfterCommit(t *testing.T) {
 	if result.DirectoryUpload.Rules[0].SyncPathId != result.SyncPath.ID {
 		t.Fatalf("规则 sync_path_id = %d，期望 %d", result.DirectoryUpload.Rules[0].SyncPathId, result.SyncPath.ID)
 	}
-	if len(hookCalls) != 3 || hookCalls[0] != "mkdir" || hookCalls[1] != "cron" || hookCalls[2] != "directory_upload" {
-		t.Fatalf("commit 后 hooks = %v，期望 mkdir、cron、directory_upload", hookCalls)
+	if created != result.SyncPath.GetFullLocalPath() || len(result.Warnings) != 0 {
+		t.Fatalf("未在提交后创建本地目录：created=%q warnings=%v", created, result.Warnings)
 	}
 }
 
@@ -628,14 +626,6 @@ func TestSaveSyncPathWaitsForOldAndNewLocations(t *testing.T) {
 				service := NewService(ServiceOptions{DB: testDB, CreateLocalDirectory: func(path string) error {
 					created = filepath.Clean(path)
 					return nil
-				}, ReloadSyncCronWithError: func() error {
-					ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
-					defer cancel()
-					release, err := syncscope.Acquire(ctx, heldScope)
-					if release != nil {
-						release()
-					}
-					return err
 				}})
 				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 				defer cancel()
@@ -649,7 +639,7 @@ func TestSaveSyncPathWaitsForOldAndNewLocations(t *testing.T) {
 				busy()
 				result, err := service.Save(t.Context(), command)
 				if err != nil || len(result.Warnings) != 0 {
-					t.Fatalf("保存后重载服务前应释放范围: %+v, %v", result, err)
+					t.Fatalf("解除忙碌后保存应完成: %+v, %v", result, err)
 				}
 				if created != wantLocal || filepath.Clean(result.SyncPath.GetFullLocalPath()) != wantLocal {
 					t.Fatalf("保存应使用已保护的实际输出位置：created=%q result=%+v", created, result.SyncPath)
@@ -729,5 +719,160 @@ func TestSaveSyncPathWithUnresolvableOldLocation(t *testing.T) {
 				t.Fatalf("本地文件应保留：%q, %v", content, err)
 			}
 		})
+	}
+}
+
+func TestOrdinarySyncSettingsSaveWhileFilesAreBusy(t *testing.T) {
+	database := setupSyncConfigServiceTest(t)
+	path := &models.SyncPath{SourceType: models.SourceTypeLocal, BaseCid: "busy", LocalPath: t.TempDir(), RemotePath: "media", LastSyncAt: 123, IsFullSync: true}
+	if err := database.Create(path).Error; err != nil {
+		t.Fatal(err)
+	}
+	release, err := syncscope.Acquire(t.Context(), path.Scope())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	service := NewService(ServiceOptions{DB: database, CreateLocalDirectory: func(string) error { t.Error("普通保存不应访问文件系统"); return nil }})
+	command := SaveSyncPathCommand{ID: path.ID, SyncPath: SyncPathInput{SourceType: path.SourceType, BaseCid: path.BaseCid, LocalPath: path.LocalPath, RemotePath: path.RemotePath, EnableCron: true}}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	saved, err := service.Save(ctx, command)
+	if err != nil {
+		t.Fatalf("普通设置被文件操作阻塞：%v", err)
+	}
+	if !saved.SyncPath.EnableCron || saved.SyncPath.LastSyncAt != 123 || !saved.SyncPath.IsFullSync {
+		t.Fatalf("保存覆盖运行状态：%+v", saved.SyncPath)
+	}
+	if len(saved.ApplyServices) != 1 || saved.ApplyServices[0] != models.ApplySyncCron {
+		t.Fatalf("仅开关 Cron 不应应用监控：%v", saved.ApplyServices)
+	}
+}
+
+func TestUnchangedSyncSaveSchedulesRuntimeRepair(t *testing.T) {
+	for _, custom := range []bool{false, true} {
+		name := "default"
+		if custom {
+			name = "custom"
+		}
+		t.Run(name, func(t *testing.T) {
+			database := setupSyncConfigServiceTest(t)
+			account := &models.Account{SourceType: models.SourceType115}
+			if err := database.Create(account).Error; err != nil {
+				t.Fatal(err)
+			}
+			setting := models.GetStrmSettingDefault()
+			setting.VideoExtArr = []string{".mkv"}
+			setting.MetaExtArr = []string{".nfo"}
+			command := SaveSyncPathCommand{
+				SyncPath:        SyncPathInput{SourceType: models.SourceType115, AccountID: account.ID, BaseCid: "repair", LocalPath: t.TempDir(), RemotePath: "media", CustomConfig: custom, Setting: setting},
+				DirectoryUpload: &DirectoryUploadInput{Enabled: true, Rules: []DirectoryUploadRuleInput{{Enabled: true, MonitorPath: t.TempDir(), RemoteRootPath: "media/uploads", RemoteRootID: "uploads", Recursive: true}}},
+			}
+			service := NewService(ServiceOptions{DB: database})
+			first, err := service.Save(t.Context(), command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			command.ID = first.SyncPath.ID
+			command.DirectoryUpload.Rules[0].ID = first.DirectoryUpload.Rules[0].ID
+			saved, err := service.SaveImmediately(t.Context(), command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(saved.ApplyServices, []string{models.ApplySyncCron, models.ApplyDirectoryUpload}) {
+				t.Fatalf("相同配置未登记运行态修复：%v", saved.ApplyServices)
+			}
+			command.SyncPath.EnableCron = true
+			saved, err = service.SaveImmediately(t.Context(), command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(saved.ApplyServices, []string{models.ApplySyncCron}) {
+				t.Fatalf("仅修改 Cron 开关不应重载监控：%v", saved.ApplyServices)
+			}
+		})
+	}
+}
+
+func TestConfigWriteDoesNotOverwriteNewRuntimeFields(t *testing.T) {
+	database := setupSyncConfigServiceTest(t)
+	stale := &models.SyncPath{SourceType: models.SourceTypeLocal, BaseCid: "runtime", LocalPath: t.TempDir(), RemotePath: "media"}
+	if err := database.Create(stale).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Model(stale).Updates(map[string]any{"last_sync_at": 456, "is_full_sync": true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 模拟配置读取后同步任务更新运行状态，配置写入仍使用旧快照。
+	stale.LastSyncAt, stale.IsFullSync = 0, false
+	if err := models.UpdateSyncPathWithDB(database, stale, models.SyncPathWriteInput{SourceType: stale.SourceType, BaseCid: stale.BaseCid, LocalPath: stale.LocalPath, RemotePath: stale.RemotePath, EnableCron: true}); err != nil {
+		t.Fatal(err)
+	}
+	var current models.SyncPath
+	if err := database.First(&current, stale.ID).Error; err != nil || current.LastSyncAt != 456 || !current.IsFullSync || !current.EnableCron {
+		t.Fatalf("配置写入覆盖运行状态：%+v %v", current, err)
+	}
+}
+
+func TestSyncSaveClassifiesRuleBoundaries(t *testing.T) {
+	database := setupSyncConfigServiceTest(t)
+	account := &models.Account{SourceType: models.SourceType115}
+	if err := database.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+	path := &models.SyncPath{SourceType: models.SourceType115, AccountId: account.ID, BaseCid: "root", LocalPath: t.TempDir(), RemotePath: "media"}
+	if err := database.Create(path).Error; err != nil {
+		t.Fatal(err)
+	}
+	rule := &models.DirectoryUploadRule{SyncPathId: path.ID, AccountId: account.ID, MonitorPath: t.TempDir(), RemoteRootPath: "media/uploads", RemoteRootId: "upload", Recursive: true}
+	if err := database.Create(rule).Error; err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(ServiceOptions{DB: database})
+	for _, scenario := range []struct {
+		name      string
+		change    func(*SaveSyncPathCommand)
+		immediate bool
+	}{
+		{"unchanged", func(*SaveSyncPathCommand) {}, true},
+		{"ordinary rule setting", func(command *SaveSyncPathCommand) { command.DirectoryUpload.Rules[0].StartupScanEnabled = true }, true},
+		{"monitor", func(command *SaveSyncPathCommand) { command.DirectoryUpload.Rules[0].MonitorPath = t.TempDir() }, false},
+		{"remote target", func(command *SaveSyncPathCommand) { command.DirectoryUpload.Rules[0].RemoteRootID = "other" }, false},
+		{"recursive", func(command *SaveSyncPathCommand) { command.DirectoryUpload.Rules[0].Recursive = false }, false},
+		{"cleanup", func(command *SaveSyncPathCommand) { command.DirectoryUpload.Rules[0].DeleteSourceAfterSuccess = true }, false},
+		{"remove", func(command *SaveSyncPathCommand) { command.DirectoryUpload.Rules = nil }, false},
+		{"root", func(command *SaveSyncPathCommand) { command.SyncPath.BaseCid = "other" }, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			command := SaveSyncPathCommand{ID: path.ID, SyncPath: SyncPathInput{SourceType: path.SourceType, AccountID: path.AccountId, BaseCid: path.BaseCid, LocalPath: path.LocalPath, RemotePath: path.RemotePath}, DirectoryUpload: &DirectoryUploadInput{Rules: []DirectoryUploadRuleInput{{ID: rule.ID, MonitorPath: rule.MonitorPath, RemoteRootPath: rule.RemoteRootPath, RemoteRootID: rule.RemoteRootId, Recursive: true}}}}
+			scenario.change(&command)
+			_, err := service.SaveImmediately(t.Context(), command)
+			if scenario.immediate && err != nil || !scenario.immediate && !errors.Is(err, ErrScopeRequired) {
+				t.Fatalf("立即保存期望成功=%v：%v", scenario.immediate, err)
+			}
+		})
+	}
+}
+
+func TestImmediateSaveRechecksPositionBeforeCommit(t *testing.T) {
+	database := setupSyncConfigServiceTest(t)
+	path := &models.SyncPath{SourceType: models.SourceTypeLocal, BaseCid: "race", LocalPath: t.TempDir(), RemotePath: "media"}
+	if err := database.Create(path).Error; err != nil {
+		t.Fatal(err)
+	}
+	moved := t.TempDir()
+	service := NewService(ServiceOptions{DB: database, RunTransaction: func(ctx context.Context, handle *gorm.DB, run func(*gorm.DB) error) error {
+		if err := handle.Model(path).Update("local_path", moved).Error; err != nil {
+			return err
+		}
+		return handle.WithContext(ctx).Transaction(run)
+	}})
+	command := SaveSyncPathCommand{ID: path.ID, SyncPath: SyncPathInput{SourceType: path.SourceType, BaseCid: path.BaseCid, LocalPath: path.LocalPath, RemotePath: path.RemotePath, EnableCron: true}}
+	if _, err := service.SaveImmediately(t.Context(), command); !errors.Is(err, ErrScopeRequired) {
+		t.Fatalf("位置变动后仍走立即提交：%v", err)
+	}
+	var current models.SyncPath
+	if err := database.First(&current, path.ID).Error; err != nil || current.EnableCron || current.LocalPath != moved {
+		t.Fatalf("提交核对失败却仍写入：%+v %v", current, err)
 	}
 }

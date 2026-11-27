@@ -124,6 +124,7 @@ type Service struct {
 	recentlyQueued map[string]processedFile
 	runtimes       []*RuleRuntime
 	loadedRules    []directoryUploadRuleConfig
+	runContext     context.Context
 	scanExecutor   *scanExecutor
 	cleanupCancel  context.CancelFunc
 	cleanupDone    chan struct{}

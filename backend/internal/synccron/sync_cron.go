@@ -21,14 +21,17 @@ type syncCronEntry struct {
 
 var syncCronState struct {
 	sync.Mutex
-	apply   sync.Mutex
-	entries map[uint]*syncCronEntry
+	apply    sync.Mutex
+	entries  map[uint]*syncCronEntry
+	revision uint64
 }
 
 // InitSyncCronWithError 先准备完整计划，读取或校验失败时保留现有定时任务。
 func InitSyncCronWithError() error {
-	syncCronState.apply.Lock()
-	defer syncCronState.apply.Unlock()
+	syncCronState.Lock()
+	syncCronState.revision++
+	revision := syncCronState.revision
+	syncCronState.Unlock()
 	var paths []models.SyncPath
 	if err := db.Db.Select("id, account_id, source_type, cron").
 		Where("enable_cron = ? AND cron <> ?", true, "").Order("id ASC").Find(&paths).Error; err != nil {
@@ -42,15 +45,22 @@ func InitSyncCronWithError() error {
 		}
 		entries[path.ID] = &syncCronEntry{expression: path.Cron, accountID: path.AccountId, sourceType: path.SourceType, schedule: schedule}
 	}
+	syncCronState.apply.Lock()
+	defer syncCronState.apply.Unlock()
 	syncCronState.Lock()
-	defer syncCronState.Unlock()
-	if SyncCron == nil {
-		SyncCron = cron.New()
-		syncCronState.entries = nil
+	if revision != syncCronState.revision {
+		syncCronState.Unlock()
+		return fmt.Errorf("同步定时应用已被后续重载替代")
 	}
-	plan := SyncCron
+	plan, previous := SyncCron, syncCronState.entries
+	syncCronState.Unlock()
+	if plan == nil {
+		plan = cron.New()
+		previous = nil
+	}
+	var added []cron.EntryID
 	for id, entry := range entries {
-		if old := syncCronState.entries[id]; old != nil && old.expression == entry.expression &&
+		if old := previous[id]; old != nil && old.expression == entry.expression &&
 			old.accountID == entry.accountID && old.sourceType == entry.sourceType {
 			entries[id] = old
 			continue
@@ -67,14 +77,24 @@ func InitSyncCronWithError() error {
 				helpers.AppLogger.Errorf("定时同步目录 %d 未能加入队列：%v", id, err)
 			}
 		}))
+		added = append(added, entry.entryID)
 		helpers.AppLogger.Infof("已设置同步目录 %d 的定时任务：%s", id, entry.expression)
 	}
-	for id, old := range syncCronState.entries {
+	syncCronState.Lock()
+	if revision != syncCronState.revision {
+		syncCronState.Unlock()
+		for _, id := range added {
+			plan.Remove(id)
+		}
+		return fmt.Errorf("同步定时应用已被后续重载替代")
+	}
+	SyncCron, syncCronState.entries = plan, entries
+	syncCronState.Unlock()
+	for id, old := range previous {
 		if entries[id] != old {
 			plan.Remove(old.entryID)
 		}
 	}
-	syncCronState.entries = entries
 	plan.Start()
 	return nil
 }

@@ -6,14 +6,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"qmediasync/internal/db"
-	"qmediasync/internal/directoryupload"
 	"qmediasync/internal/models"
 	syncscope "qmediasync/internal/strm/scope"
-	"qmediasync/internal/synccron"
 	v115open "qmediasync/internal/v115/openapi"
 
 	"gorm.io/gorm"
@@ -116,31 +113,26 @@ type SaveSyncPathResult struct {
 	DirectoryUpload DirectoryUploadResult `json:"directory_upload"`
 	Warnings        []string              `json:"warnings"`
 	OriginsChanged  bool                  `json:"origins_changed,omitempty"`
+	ApplyServices   []string              `json:"-"`
 }
 
-// ServiceOptions 配置同步目录应用服务及事务后副作用。
+// ServiceOptions 配置同步目录保存及事务提交行为。
 type ServiceOptions struct {
-	DB                             *gorm.DB
-	CreateLocalDirectory           func(string) error
-	ReloadSyncCron                 func()
-	ReloadDirectoryUpload          func()
-	ReloadSyncCronWithError        func() error
-	ReloadDirectoryUploadWithError func() error
-	RunTransaction                 func(context.Context, *gorm.DB, func(*gorm.DB) error) error
-	Committed                      func(*gorm.DB, *SaveSyncPathResult) error
+	DB                   *gorm.DB
+	CreateLocalDirectory func(string) error
+	RunTransaction       func(context.Context, *gorm.DB, func(*gorm.DB) error) error
+	Committed            func(*gorm.DB, *SaveSyncPathResult) error
 }
 
 // Service 保存同步目录配置聚合。
 type Service struct {
-	db                    *gorm.DB
-	createLocalDirectory  func(string) error
-	reloadSyncCron        func() error
-	reloadDirectoryUpload func() error
-	runTransaction        func(context.Context, *gorm.DB, func(*gorm.DB) error) error
-	committed             func(*gorm.DB, *SaveSyncPathResult) error
+	db                   *gorm.DB
+	createLocalDirectory func(string) error
+	runTransaction       func(context.Context, *gorm.DB, func(*gorm.DB) error) error
+	committed            func(*gorm.DB, *SaveSyncPathResult) error
 }
 
-// NewService 创建同步目录配置应用服务。
+// NewService 创建同步目录配置保存服务。
 func NewService(options ServiceOptions) *Service {
 	handle := options.DB
 	if handle == nil {
@@ -150,26 +142,6 @@ func NewService(options ServiceOptions) *Service {
 	if createLocalDirectory == nil {
 		createLocalDirectory = func(string) error { return nil }
 	}
-	reloadSyncCron := options.ReloadSyncCronWithError
-	if reloadSyncCron == nil && options.ReloadSyncCron != nil {
-		reloadSyncCron = func() error {
-			options.ReloadSyncCron()
-			return nil
-		}
-	}
-	if reloadSyncCron == nil {
-		reloadSyncCron = func() error { return nil }
-	}
-	reloadDirectoryUpload := options.ReloadDirectoryUploadWithError
-	if reloadDirectoryUpload == nil && options.ReloadDirectoryUpload != nil {
-		reloadDirectoryUpload = func() error {
-			options.ReloadDirectoryUpload()
-			return nil
-		}
-	}
-	if reloadDirectoryUpload == nil {
-		reloadDirectoryUpload = func() error { return nil }
-	}
 	runTransaction := options.RunTransaction
 	if runTransaction == nil {
 		runTransaction = func(ctx context.Context, handle *gorm.DB, fn func(*gorm.DB) error) error {
@@ -177,27 +149,35 @@ func NewService(options ServiceOptions) *Service {
 		}
 	}
 	return &Service{
-		db:                    handle,
-		createLocalDirectory:  createLocalDirectory,
-		reloadSyncCron:        reloadSyncCron,
-		reloadDirectoryUpload: reloadDirectoryUpload,
-		runTransaction:        runTransaction,
-		committed:             options.Committed,
+		db:                   handle,
+		createLocalDirectory: createLocalDirectory,
+		runTransaction:       runTransaction,
+		committed:            options.Committed,
 	}
 }
 
-// NewDefaultService 创建使用生产副作用的同步目录配置应用服务。
-func NewDefaultService() *Service {
-	return NewService(ServiceOptions{
-		DB:                             db.Db,
-		CreateLocalDirectory:           func(path string) error { return os.MkdirAll(path, 0o777) },
-		ReloadSyncCronWithError:        synccron.InitSyncCronWithError,
-		ReloadDirectoryUploadWithError: directoryupload.ReloadDirectoryUploadServiceWithError,
-	})
+// ErrScopeRequired 表示当前配置需要文件范围协调，立即提交不做写入。
+var ErrScopeRequired = errors.New("目录配置变化需要范围协调")
+
+// Save 原子保存同步目录和监控规则，位置变更先在事务外协调。
+func (service *Service) Save(ctx context.Context, command SaveSyncPathCommand) (*SaveSyncPathResult, error) {
+	for {
+		result, err := service.save(ctx, command, false)
+		if !errors.Is(err, ErrScopeRequired) {
+			return result, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 }
 
-// Save 原子保存 SyncPath 与目录监控上传规则，并在 commit 后执行运行态副作用。
-func (service *Service) Save(ctx context.Context, command SaveSyncPathCommand) (*SaveSyncPathResult, error) {
+// SaveImmediately 只提交无需范围等待的配置，变化时交回后台入口。
+func (service *Service) SaveImmediately(ctx context.Context, command SaveSyncPathCommand) (*SaveSyncPathResult, error) {
+	return service.save(ctx, command, true)
+}
+
+func (service *Service) save(ctx context.Context, command SaveSyncPathCommand, immediateOnly bool) (*SaveSyncPathResult, error) {
 	if service == nil || service.db == nil {
 		return nil, newSaveError(ErrorCodeDatabaseSave, "数据库连接为空", nil)
 	}
@@ -216,22 +196,43 @@ func (service *Service) Save(ctx context.Context, command SaveSyncPathCommand) (
 	if err := nextPath.Set115RootPaths(command.SyncPath.RootPathParts); err != nil {
 		return nil, newSaveError(ErrorCodeInvalidRequest, err.Error(), err)
 	}
-	var release func()
+	release := func() {}
 	var previous *models.SyncPath
+	var preview *models.SyncPath
+	immediate := false
+	if command.ID != 0 {
+		previous = &models.SyncPath{}
+		err = service.db.WithContext(ctx).First(previous, command.ID).Error
+		if err == nil {
+			err = validateImmutableSyncPathFields(previous, command.SyncPath)
+		}
+		if err == nil {
+			preview, err = models.PreviewSyncPathUpdate(previous, command.writeInput(directoryInput.Enabled))
+		}
+		if err == nil {
+			immediate, err = service.canSaveImmediately(ctx, previous, preview, directoryInput)
+		}
+	}
+	if err == nil && immediateOnly && !immediate {
+		return nil, ErrScopeRequired
+	}
 	positionChanged := command.ID == 0
-	if command.ID == 0 {
+	if err == nil && immediate {
+		nextPath = preview
+	} else if err == nil && command.ID == 0 {
 		nextPath.RemotePath = models.NormalizeSyncRemotePath(nextPath.SourceType, nextPath.RemotePath, command.SyncPath.RootPathParts)
 		release, err = syncscope.Acquire(ctx, nextPath.Scope())
-	} else {
-		// 普通组件不持久化，但范围计算仍须区分显式提供与省略组件。
+	} else if err == nil {
 		nextPath.RootPathParts = command.SyncPath.RootPathParts
 		previous, release, err = models.AcquireSyncPathConfigScope(ctx, service.db, command.ID, nextPath)
 		if err == nil {
-			positionChanged = previous.SourceType != nextPath.SourceType || previous.AccountId != nextPath.AccountId || previous.LocalPath != nextPath.LocalPath || previous.RemotePath != nextPath.RemotePath
-			positionChanged = positionChanged || previous.RootPathsStr != nextPath.RootPathsStr
+			positionChanged = !samePosition(previous, nextPath)
 		}
 	}
 	if err != nil {
+		if saveErr, ok := errors.AsType[*SaveError](err); ok {
+			return nil, saveErr
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, newSaveError(ErrorCodeSyncPathNotFound, "同步目录不存在", err)
 		}
@@ -268,18 +269,9 @@ func (service *Service) Save(ctx context.Context, command SaveSyncPathCommand) (
 		if replayed {
 			return nil
 		}
-		writeInput := models.SyncPathWriteInput{
-			RootPathParts:          command.SyncPath.RootPathParts,
-			SourceType:             command.SyncPath.SourceType,
-			AccountID:              command.SyncPath.AccountID,
-			BaseCid:                command.SyncPath.BaseCid,
-			LocalPath:              command.SyncPath.LocalPath,
-			RemotePath:             nextPath.RemotePath,
-			EnableCron:             command.SyncPath.EnableCron,
-			DirectoryUploadEnabled: directoryInput.Enabled,
-			CustomConfig:           command.SyncPath.CustomConfig,
-			Setting:                command.SyncPath.Setting,
-		}
+		writeInput := command.writeInput(directoryInput.Enabled)
+		writeInput.RemotePath = nextPath.RemotePath
+
 		if len(writeInput.RootPathParts) == 0 {
 			writeInput.RootPathParts = nextPath.RootPathParts
 		}
@@ -293,12 +285,27 @@ func (service *Service) Save(ctx context.Context, command SaveSyncPathCommand) (
 			if err != nil {
 				return err
 			}
+			if immediate && !samePosition(syncPath, nextPath) {
+				return ErrScopeRequired
+			}
 			if err := validateImmutableSyncPathFields(syncPath, command.SyncPath); err != nil {
 				return err
 			}
 		}
 		if err := validateAccountWithDB(tx, command.SyncPath); err != nil {
 			return err
+		}
+		var oldRules []*models.DirectoryUploadRule
+		if command.ID != 0 {
+			oldRules, err = models.GetDirectoryUploadRulesWithDB(tx, command.ID)
+		}
+		if err != nil {
+			return err
+		}
+		var oldPath *models.SyncPath
+		if syncPath != nil {
+			copy := *syncPath
+			oldPath = &copy
 		}
 		if command.ID == 0 {
 			syncPath, err = models.CreateSyncPathWithDB(tx, writeInput)
@@ -321,6 +328,18 @@ func (service *Service) Save(ctx context.Context, command SaveSyncPathCommand) (
 			DirectoryUpload: DirectoryUploadResult{Enabled: directoryInput.Enabled, Rules: savedRules},
 			Warnings:        []string{},
 		}
+		if oldPath == nil || oldPath.EnableCron != syncPath.EnableCron || oldPath.Cron != syncPath.Cron {
+			result.ApplyServices = append(result.ApplyServices, models.ApplySyncCron)
+		}
+		if oldPath == nil || oldPath.DirectoryUploadEnabled != syncPath.DirectoryUploadEnabled || oldPath.VideoExt != syncPath.VideoExt || oldPath.MetaExt != syncPath.MetaExt || !sameRules(oldRules, savedRules) {
+			result.ApplyServices = append(result.ApplyServices, models.ApplyDirectoryUpload)
+		}
+		if oldPath != nil && oldPath.EnableCron == syncPath.EnableCron && sameSettings(oldPath.SettingStrm, syncPath.SettingStrm) && oldPath.DirectoryUploadEnabled == syncPath.DirectoryUploadEnabled && sameRules(oldRules, savedRules) && samePosition(oldPath, syncPath) {
+			result.ApplyServices = []string{models.ApplySyncCron}
+			if syncPath.DirectoryUploadEnabled {
+				result.ApplyServices = append(result.ApplyServices, models.ApplyDirectoryUpload)
+			}
+		}
 		result.OriginsChanged = previous == nil || previous.LocalPath != syncPath.LocalPath || previous.RemotePath != syncPath.RemotePath || previous.RootPathsStr != syncPath.RootPathsStr || previous.StrmBaseUrl != syncPath.StrmBaseUrl
 		if service.committed != nil {
 			if err := service.committed(tx, result); err != nil {
@@ -337,6 +356,9 @@ func (service *Service) Save(ctx context.Context, command SaveSyncPathCommand) (
 		return nil
 	})
 	finishPosition()
+	if errors.Is(err, ErrScopeRequired) {
+		return nil, err
+	}
 	if err != nil {
 		if saveErr, ok := errors.AsType[*SaveError](err); ok {
 			return nil, saveErr
@@ -346,19 +368,14 @@ func (service *Service) Save(ctx context.Context, command SaveSyncPathCommand) (
 	if result == nil || replayed {
 		return result, nil
 	}
-	if err := service.createLocalDirectory(result.SyncPath.GetFullLocalPath()); err != nil {
-		result.Warnings = append(result.Warnings, "同步目录已保存，但创建本地目录失败")
+	if !immediate {
+		if err := service.createLocalDirectory(result.SyncPath.GetFullLocalPath()); err != nil {
+			result.Warnings = append(result.Warnings, "同步目录已保存，但创建本地目录失败")
+		}
 	}
-	// 重载服务可能等待任务结束，先让其他文件处理继续。
 	release()
 	if result.OriginsChanged {
 		models.NotifyStrmOriginsChanged()
-	}
-	if err := service.reloadSyncCron(); err != nil {
-		result.Warnings = append(result.Warnings, "同步目录已保存，但重载定时同步任务失败")
-	}
-	if err := service.reloadDirectoryUpload(); err != nil {
-		result.Warnings = append(result.Warnings, "同步目录已保存，但重载目录监控上传服务失败")
 	}
 	return result, nil
 }

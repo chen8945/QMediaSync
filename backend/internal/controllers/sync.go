@@ -7,8 +7,6 @@ import (
 	pathpkg "path"
 	"strings"
 
-	"qmediasync/internal/directoryupload"
-	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 	"qmediasync/internal/requests"
@@ -144,29 +142,7 @@ func DeleteSyncPath(c *gin.Context) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	if wantsDirectoryOperation(c) {
-		if _, ok := loadSyncPathForRequest(c, req.ID); !ok {
-			return
-		}
-		if submitDirectoryOperation(c, "sync_delete", req.ID, req) {
-			return
-		}
-	}
-	// 删除同步路径
-	if err := models.DeleteSyncPathByID(c.Request.Context(), req.ID); err != nil {
-		status, code := http.StatusInternalServerError, "INTERNAL_ERROR"
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			status, code = http.StatusNotFound, "SYNC_PATH_NOT_FOUND"
-		}
-		httpapi.Failure(c, status, httpapi.Error{Code: code, Message: "删除同步路径失败", Cause: err})
-		return
-	}
-	warnings := applySyncPathCron()
-	if err := directoryupload.ReloadDirectoryUploadServiceWithError(); err != nil {
-		helpers.AppLogger.Warnf("同步目录已删除，但目录监控更新失败：%v", err)
-		warnings = append(warnings, "同步目录已删除，但目录监控未更新，请检查运行日志")
-	}
-	httpapi.Success(c, http.StatusOK, nil, "删除同步路径成功", warnings...)
+	submitDirectoryOperation(c, "sync_delete", req.ID, req)
 }
 
 // GetSyncPathById 根据 ID 获取同步路径详情。
@@ -318,32 +294,11 @@ func ToggleSyncByPath(c *gin.Context) {
 		return
 	}
 	// 切换 enable 参数
-	syncPath, ok := loadSyncPathForRequest(c, req.ID)
+	_, ok := loadSyncPathForRequest(c, req.ID)
 	if !ok {
 		return
 	}
-	if submitDirectoryOperation(c, "sync_toggle", req.ID, req) {
-		return
-	}
-	if err := syncPath.ToggleCron(); err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "更新定时同步开关失败", Cause: err, Data: nil})
-		return
-	}
-	warnings := applySyncPathCron()
-	if syncPath.EnableCron {
-		httpapi.Success(c, http.StatusOK, nil, "定时同步已开启", warnings...)
-	} else {
-		httpapi.Success(c, http.StatusOK, nil, "定时同步已关闭", warnings...)
-	}
-
-}
-
-func applySyncPathCron() []string {
-	if err := synccron.InitSyncCronWithError(); err != nil {
-		helpers.AppLogger.Warnf("同步目录设置已保存，但定时任务更新失败：%v", err)
-		return []string{"同步目录设置已保存，但定时任务未更新，请重新应用设置"}
-	}
-	return nil
+	submitDirectoryOperation(c, "sync_toggle", req.ID, req)
 }
 
 // FullStart115Sync 启动 115 全量同步

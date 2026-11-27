@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/directoryops"
 	"qmediasync/internal/directoryupload"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
@@ -437,8 +438,8 @@ func TestScanDirectoryUploadRulesPreservesPartialAcceptance(t *testing.T) {
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/sync-paths/%d/scan", syncPath.ID), nil))
 	var response httpapi.APIResponse[struct {
-		Accepted int                           `json:"accepted"`
-		Items    []directoryUploadRuleScanItem `json:"items"`
+		Accepted int                     `json:"accepted"`
+		Items    []directoryops.ScanItem `json:"items"`
 	}]
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)

@@ -7,7 +7,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
-	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 	"qmediasync/internal/requests"
@@ -70,31 +69,7 @@ func SaveScrapePath(c *gin.Context) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	if submitDirectoryOperation(c, "scrape_save", req.ID, req) {
-		return
-	}
-	reqData, account, err := prepareScrapePath(c.Request.Context(), req)
-	if err != nil {
-		if account == nil {
-			writePathOperationError(c, err, "获取账号信息失败")
-		} else if errors.Is(err, gorm.ErrRecordNotFound) {
-			httpapi.Failure(c, http.StatusNotFound, httpapi.Error{Code: "RESOURCE_NOT_FOUND", Message: "来源或目标目录不存在", Cause: err})
-		} else {
-			writeCloudUpstreamError(c, err, "查询网盘目录失败", account.Token, account.RefreshToken, account.Password)
-		}
-		return
-	}
-	helpers.AppLogger.Infof("最大线程数：%d", reqData.MaxThreads)
-	if c.Request.Context().Err() != nil {
-		return
-	}
-
-	if err := reqData.Save(); err != nil {
-		writeScrapePathError(c, err, "保存刮削目录失败")
-		return
-	}
-
-	completeScrapePathSave(c, "刮削目录已保存")
+	submitDirectoryOperation(c, "scrape_save", req.ID, req)
 }
 
 // DeleteScrapePath 删除刮削路径
@@ -109,15 +84,7 @@ func DeleteScrapePath(c *gin.Context) {
 		writeScrapePathError(c, err, "获取刮削目录失败")
 		return
 	}
-	if submitDirectoryOperation(c, "scrape_delete", idReq.ID, idReq) {
-		return
-	}
-	if err := models.DeleteScrapePath(idReq.ID); err != nil {
-		writeScrapePathError(c, err, "删除刮削目录失败")
-		return
-	}
-
-	completeScrapePathSave(c, "刮削目录已删除")
+	submitDirectoryOperation(c, "scrape_delete", idReq.ID, idReq)
 }
 
 // ScanScrapePath 启动刮削路径扫描
@@ -168,26 +135,12 @@ func ToggleScrapePathCron(c *gin.Context) {
 		return
 	}
 	// 使用 ID 查询 ScrapePath
-	scrapePath, err := models.ReadScrapePath(c.Request.Context(), req.ID)
+	_, err := models.ReadScrapePath(c.Request.Context(), req.ID)
 	if err != nil {
 		writeScrapePathError(c, err, "获取刮削目录失败")
 		return
 	}
-	if submitDirectoryOperation(c, "scrape_toggle", req.ID, req) {
-		return
-	}
-	// 切换定时刮削
-	err = scrapePath.ToggleCron()
-	if err != nil {
-		writeScrapePathError(c, err, "切换定时刮削失败")
-		return
-	}
-
-	completeScrapePathSave(c, "定时刮削状态已切换")
-}
-
-func completeScrapePathSave(c *gin.Context, message string) {
-	httpapi.Success(c, http.StatusOK, nil, message, applyScrapeRuntime()...)
+	submitDirectoryOperation(c, "scrape_toggle", req.ID, req)
 }
 
 func writeScrapePathError(c *gin.Context, err error, message string) {

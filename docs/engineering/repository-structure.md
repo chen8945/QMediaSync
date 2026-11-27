@@ -22,6 +22,8 @@ qmediasync/
 │   │   ├── app/                     # 启动、生命周期、路由和代理组装
 │   │   ├── httpapi/                 # 自有 JSON 公共响应与请求失败诊断
 │   │   ├── controllers/             # HTTP 绑定、校验、业务调用与结果投影
+│   │   ├── directoryops/            # 目录写入准入、持久操作与合并应用
+│   │   ├── scrapeconfig/            # 刮削保存命令、纯校验与模型转换
 │   │   ├── notification/            # 通知配置类型与共用纯校验
 │   │   │   └── config/              # 通知配置写入、事务与应用编排
 │   │   ├── v115/

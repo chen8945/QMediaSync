@@ -9,17 +9,19 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/directoryupload"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
-	syncconfig "qmediasync/internal/strm/config"
 	v115open "qmediasync/internal/v115/openapi"
 
 	"github.com/gin-gonic/gin"
@@ -28,17 +30,9 @@ import (
 
 func TestSyncPathAggregatePreservesLiteralRootOnSettingsUpdate(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	oldFactory, oldLogger := newSyncPathConfigService, helpers.AppLogger
-	t.Cleanup(func() { newSyncPathConfigService, helpers.AppLogger = oldFactory, oldLogger })
-	handle := setupControllerTestDB(t, &models.Account{}, &models.SyncPath{}, &models.SyncFile{},
-		&models.DirectoryUploadRule{}, &models.SyncPathIdempotencyRecord{})
+
+	handle := setupDirectoryOperations(t)
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	var createdRoot string
-	newSyncPathConfigService = func() *syncconfig.Service {
-		return syncconfig.NewService(syncconfig.ServiceOptions{
-			DB: handle, CreateLocalDirectory: func(p string) error { createdRoot = p; return nil },
-		})
-	}
 	account := &models.Account{SourceType: models.SourceType115, Name: "115"}
 	if err := handle.Create(account).Error; err != nil {
 		t.Fatal(err)
@@ -72,8 +66,8 @@ func TestSyncPathAggregatePreservesLiteralRootOnSettingsUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := filepath.Join(local, "Media", "Movies＼2026")
-	if before.RootPathsStr == "" || filepath.Clean(createdRoot) != want {
-		t.Fatalf("未按原始组件创建根：path=%q created=%q", before.RemotePath, createdRoot)
+	if before.RootPathsStr == "" || !directoryExists(want) {
+		t.Fatalf("未按原始组件创建根：path=%q created=%q", before.RemotePath, want)
 	}
 	delete(input, "root_path_parts")
 	input["enable_cron"] = true
@@ -85,34 +79,24 @@ func TestSyncPathAggregatePreservesLiteralRootOnSettingsUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !after.EnableCron || after.BaseCid != before.BaseCid || after.RemotePath != before.RemotePath ||
-		after.RootPathsStr != before.RootPathsStr || filepath.Clean(createdRoot) != want {
-		t.Fatalf("仅修改设置丢失原始根：root=%+v created=%q", after, createdRoot)
+		after.RootPathsStr != before.RootPathsStr || !directoryExists(want) {
+		t.Fatalf("仅修改设置丢失原始根：root=%+v created=%q", after, want)
 	}
 	input["base_cid"], input["remote_path"] = "other", `\Other\2026`
 	if response := save(http.MethodPut, "/sync/paths/1"); response.Code != http.StatusOK {
 		t.Fatalf("更换普通根失败：HTTP=%d %s", response.Code, response.Body)
 	}
 	if err := handle.First(&after, 1).Error; err != nil || after.RootPathsStr != "" || after.RemotePath != "Other/2026" ||
-		filepath.Clean(createdRoot) != filepath.Join(local, "Other", "2026") {
-		t.Fatalf("更换根未清除旧组件或沿用普通规范化：root=%+v created=%q err=%v", after, createdRoot, err)
+		!directoryExists(filepath.Join(local, "Other", "2026")) {
+		t.Fatalf("更换根未清除旧组件或沿用普通规范化：root=%+v created=%q err=%v", after, want, err)
 	}
 }
 
 func TestSyncPathAggregateRegexSaveRoundTripAndValidation(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	originalFactory, originalLogger := newSyncPathConfigService, helpers.AppLogger
-	t.Cleanup(func() {
-		newSyncPathConfigService, helpers.AppLogger = originalFactory, originalLogger
-	})
-	testDB := setupControllerTestDB(t, &models.Account{}, &models.SyncPath{}, &models.SyncFile{},
-		&models.DirectoryUploadRule{}, &models.SyncPathIdempotencyRecord{})
+
+	testDB := setupDirectoryOperations(t)
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	newSyncPathConfigService = func() *syncconfig.Service {
-		return syncconfig.NewService(syncconfig.ServiceOptions{
-			DB: testDB, CreateLocalDirectory: func(string) error { return nil },
-			ReloadSyncCron: func() {}, ReloadDirectoryUpload: func() {},
-		})
-	}
 	router := gin.New()
 	router.POST("/sync/paths", CreateSyncPathAggregate)
 	router.PUT("/sync/paths/:id", UpdateSyncPathAggregate)
@@ -186,14 +170,7 @@ func TestSyncPathAggregateRegexSaveRoundTripAndValidation(t *testing.T) {
 func TestUpdateSyncPathAggregateReloadsDirectoryUploadServiceWhenMasterSwitchChanges(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	setupControllerTestDB(
-		t,
-		&models.Account{},
-		&models.SyncPath{},
-		&models.SyncFile{},
-		&models.DirectoryUploadRule{},
-		&models.DirectoryUploadProcessedFile{},
-	)
+	setupDirectoryOperations(t)
 	models.SettingsGlobal = &models.Settings{
 		VideoExtArr: []string{".mkv"}, MinVideoSize: 0,
 	}
@@ -236,17 +213,6 @@ func TestUpdateSyncPathAggregateReloadsDirectoryUploadServiceWhenMasterSwitchCha
 		t.Fatalf("关闭前运行规则数量 = %d，期望 1", got)
 	}
 
-	oldFactory := newSyncPathConfigService
-	newSyncPathConfigService = func() *syncconfig.Service {
-		return syncconfig.NewService(syncconfig.ServiceOptions{
-			DB:                    db.Db,
-			CreateLocalDirectory:  func(string) error { return nil },
-			ReloadSyncCron:        func() {},
-			ReloadDirectoryUpload: directoryupload.ReloadDirectoryUploadService,
-		})
-	}
-	t.Cleanup(func() { newSyncPathConfigService = oldFactory })
-
 	router := gin.New()
 	router.PUT("/sync/paths/:id", UpdateSyncPathAggregate)
 	body, _ := json.Marshal(map[string]any{
@@ -282,6 +248,7 @@ func TestUpdateSyncPathAggregateReloadsDirectoryUploadServiceWhenMasterSwitchCha
 	if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"status":200`)) {
 		t.Fatalf("更新同步目录响应异常: code=%d body=%s", w.Code, w.Body.String())
 	}
+	waitDirectoryApplications(t, db.Db)
 	if got := len(directoryupload.GetDirectoryUploadRuntimeStatuses()); got != 0 {
 		t.Fatalf("关闭总开关后运行规则数量 = %d，期望服务重载后为 0", got)
 	}
@@ -305,24 +272,11 @@ func TestUpdateSyncPathAggregateRejectsInvalidIDWithStructuredError(t *testing.T
 func TestCreateSyncPathAggregateRollsBackWhenRuleValidationFails(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	testDB := setupControllerTestDB(
-		t,
-		&models.Account{},
-		&models.SyncPath{},
-		&models.DirectoryUploadRule{},
-		&models.DirectoryUploadProcessedFile{},
-		&models.DbUploadTask{},
-		&models.SyncPathIdempotencyRecord{},
-	)
+	testDB := setupDirectoryOperations(t)
 	account := &models.Account{SourceType: models.SourceType115, Name: "115"}
 	if err := testDB.Create(account).Error; err != nil {
 		t.Fatalf("创建账号失败: %v", err)
 	}
-	oldFactory := newSyncPathConfigService
-	newSyncPathConfigService = func() *syncconfig.Service {
-		return syncconfig.NewService(syncconfig.ServiceOptions{DB: testDB})
-	}
-	t.Cleanup(func() { newSyncPathConfigService = oldFactory })
 
 	router := gin.New()
 	router.POST("/sync/paths", CreateSyncPathAggregate)
@@ -389,12 +343,7 @@ func TestCreateSyncPathAggregateReturnsFieldErrorForMissingBaseField(t *testing.
 
 func TestCreateSyncPathAggregateReturnsFieldErrorForUnknownAccount(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	testDB := setupControllerTestDB(t, &models.Account{}, &models.SyncPath{}, &models.SyncPathIdempotencyRecord{})
-	oldFactory := newSyncPathConfigService
-	newSyncPathConfigService = func() *syncconfig.Service {
-		return syncconfig.NewService(syncconfig.ServiceOptions{DB: testDB})
-	}
-	t.Cleanup(func() { newSyncPathConfigService = oldFactory })
+	setupDirectoryOperations(t)
 	router := gin.New()
 	router.POST("/sync/paths", CreateSyncPathAggregate)
 	body, _ := json.Marshal(map[string]any{
@@ -415,46 +364,45 @@ func TestCreateSyncPathAggregateReturnsFieldErrorForUnknownAccount(t *testing.T)
 	}
 }
 
-func TestToggleSyncCronSavedButApplyFailureReturnsWarning(t *testing.T) {
-	handle := setupControllerTestDB(t, &models.SyncPath{})
-	oldLogger := helpers.AppLogger
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	t.Cleanup(func() { helpers.AppLogger = oldLogger })
+func TestToggleSyncCronSavesBeforeFailedApplyAndRecovers(t *testing.T) {
+	handle := setupDirectoryOperations(t)
 	path := &models.SyncPath{BaseCid: "fixture", SourceType: models.SourceType115, EnableCron: false}
 	if err := handle.Create(path).Error; err != nil {
 		t.Fatal(err)
 	}
-	committed := false
-	if err := handle.Callback().Update().After("gorm:after_update").Register("sync-toggle:committed", func(tx *gorm.DB) { committed = true }); err != nil {
-		t.Fatal(err)
-	}
+	var failed atomic.Bool
 	if err := handle.Callback().Query().Before("gorm:query").Register("sync-toggle:reload-failure", func(tx *gorm.DB) {
-		if committed {
+		if tx.Statement.Table == "sync_paths" && tx.Statement.Selects != nil && len(tx.Statement.Selects) > 0 && tx.Statement.Selects[0] == "id, account_id, source_type, cron" {
+			failed.Store(true)
 			tx.AddError(errors.New("fixture: scheduler read failed"))
 		}
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		handle.Callback().Update().Remove("sync-toggle:committed")
-		handle.Callback().Query().Remove("sync-toggle:reload-failure")
-	})
+	t.Cleanup(func() { handle.Callback().Query().Remove("sync-toggle:reload-failure") })
 	router := gin.New()
 	router.POST("/toggle", ToggleSyncByPath)
-	request := httptest.NewRequest(http.MethodPost, "/toggle", strings.NewReader(fmt.Sprintf(`{"id":%d}`, path.ID)))
+	request := httptest.NewRequest(http.MethodPost, "/toggle", strings.NewReader(fmt.Sprintf(`{"id":%d,"enabled":true}`, path.ID)))
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Prefer", "respond-async")
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)
-	var result httpapi.APIResponse[any]
-	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
+	if response.Code != http.StatusOK {
+		t.Fatalf("保存被应用阻塞：%s", response.Body)
 	}
-	if response.Code != http.StatusOK || len(result.Warnings) == 0 {
-		t.Fatalf("保存后应用失败应返回警告：%s", response.Body)
-	}
-	committed = false
 	var saved models.SyncPath
 	if err := handle.First(&saved, path.ID).Error; err != nil || !saved.EnableCron {
-		t.Fatalf("应用失败不应回滚已保存开关：%v", err)
+		t.Fatalf("配置未提交：%v", err)
 	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !failed.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("未开始应用")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	handle.Callback().Query().Remove("sync-toggle:reload-failure")
+	waitDirectoryApplications(t, handle)
 }
+
+func directoryExists(path string) bool { info, err := os.Stat(path); return err == nil && info.IsDir() }

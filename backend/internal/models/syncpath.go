@@ -276,7 +276,16 @@ func UpdateSyncPathWithDB(tx *gorm.DB, syncPath *SyncPath, input SyncPathWriteIn
 	if err := applySyncPathWriteInput(syncPath, input); err != nil {
 		return err
 	}
-	return tx.Select("*").Save(syncPath).Error
+	return tx.Model(syncPath).Omit("id", "created_at", "last_sync_at", "is_full_sync").Select("*").Updates(syncPath).Error
+}
+
+// PreviewSyncPathUpdate 规范化本次配置，不写入数据库或改变运行状态。
+func PreviewSyncPathUpdate(current *SyncPath, input SyncPathWriteInput) (*SyncPath, error) {
+	next := *current
+	if err := applySyncPathWriteInput(&next, input); err != nil {
+		return nil, err
+	}
+	return &next, nil
 }
 
 func applySyncPathWriteInput(syncPath *SyncPath, input SyncPathWriteInput) error {
@@ -289,9 +298,7 @@ func applySyncPathWriteInput(syncPath *SyncPath, input SyncPathWriteInput) error
 	if len(rootParts) == 0 && syncPath.BaseCid == input.BaseCid && syncPath.RemotePath == input.RemotePath && syncPath.AccountId == input.AccountID && syncPath.SourceType == input.SourceType {
 		rootParts = syncPath.RootPathParts
 	}
-	if len(rootParts) > 0 {
-		remotePath = Raw115RootPath(rootParts)
-	}
+	remotePath = NormalizeSyncRemotePath(input.SourceType, remotePath, rootParts)
 	if runtime.GOOS != "windows" {
 		localPath = strings.TrimRight(localPath, "/")
 		if len(rootParts) == 0 {

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,6 +37,152 @@ func TestStartRuleStartupScanAddsExistingFilesToStabilityQueue(t *testing.T) {
 	defer runtime.Stop()
 
 	waitForPendingPath(t, service, rule.ID, filePath)
+}
+
+func TestDirectoryUploadStartupReportsIncompleteRules(t *testing.T) {
+	for _, global := range []bool{false, true} {
+		t.Run(fmt.Sprint(global), func(t *testing.T) {
+			setupDirectoryUploadServiceTestDB(t)
+			StopDirectoryUploadService()
+			t.Cleanup(StopDirectoryUploadService)
+			path, healthy := createDirectoryUploadRuleForTest(t, t.TempDir())
+			missing := filepath.Join(t.TempDir(), "missing")
+			broken := &models.DirectoryUploadRule{SyncPathId: path.ID, AccountId: path.AccountId, Enabled: true, MonitorPath: missing, RemoteRootPath: "/remote", RemoteRootId: "remote-root", WatchMode: models.DirectoryUploadWatchModeFSNotify, StartupScanEnabled: true}
+			if err := db.Db.Create(broken).Error; err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			service := NewService(ServiceOptions{})
+			var err error
+			if global {
+				err = InitDirectoryUploadServiceWithError()
+				service = globalService.service
+			} else {
+				defer service.Stop()
+				err = service.Start(ctx)
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("启动不完整应返回原始目录错误：%v", err)
+			}
+			if service == nil || service.runtimeByRuleID(healthy.ID) == nil || service.runtimeByRuleID(broken.ID) != nil {
+				t.Fatal("启动失败不应丢弃其他已成功的规则")
+			}
+			if global {
+				if err := os.Mkdir(missing, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := ReloadDirectoryUploadServiceWithError(); err != nil {
+					t.Fatal(err)
+				}
+				if globalService.service.runtimeByRuleID(broken.ID) == nil {
+					t.Fatal("目录恢复后未启动原失败规则")
+				}
+			}
+		})
+	}
+}
+
+func TestReloadDirectoryUploadRetriesOnlyMissingRules(t *testing.T) {
+	setupDirectoryUploadServiceTestDB(t)
+	StopDirectoryUploadService()
+	t.Cleanup(StopDirectoryUploadService)
+	missing := filepath.Join(t.TempDir(), "missing")
+	path, broken := createDirectoryUploadRuleForTest(t, missing)
+	if err := db.Db.Model(broken).Updates(map[string]any{"watch_mode": models.DirectoryUploadWatchModePolling, "startup_scan_enabled": true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	monitor := t.TempDir()
+	healthy := &models.DirectoryUploadRule{SyncPathId: path.ID, AccountId: path.AccountId, Enabled: true, MonitorPath: monitor, RemoteRootPath: "/remote", RemoteRootId: "remote-root", WatchMode: models.DirectoryUploadWatchModePolling}
+	if err := db.Db.Create(healthy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Model(healthy).Update("startup_scan_enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := InitDirectoryUploadServiceWithError(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("未报告失败规则：%v", err)
+	}
+	service := globalService.service
+	original := service.runtimeByRuleID(healthy.ID)
+	file := filepath.Join(monitor, "pending.mkv")
+	writeFileWithMtime(t, file, []byte("fixture"), time.Now())
+	if accepted, err := service.ScanRule(t.Context(), healthy); err != nil || accepted != 1 {
+		t.Fatalf("健康规则未发现候选文件：%d %v", accepted, err)
+	}
+	assertPreserved := func() {
+		t.Helper()
+		if globalService.service != service || service.runtimeByRuleID(healthy.ID) != original || !slices.Equal(service.PendingPaths(healthy.ID), []string{file}) {
+			t.Fatal("失败规则重试中断了健康监控或丢失待稳定文件")
+		}
+	}
+	for range 2 {
+		if err := ReloadDirectoryUploadServiceWithError(); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("失败规则应继续返回错误：%v", err)
+		}
+		assertPreserved()
+	}
+	if err := os.Mkdir(missing, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := ReloadDirectoryUploadServiceWithError(); err != nil {
+			t.Fatal(err)
+		}
+		assertPreserved()
+		if service.runtimeByRuleID(broken.ID) == nil || len(service.runtimeStatuses()) != 2 {
+			t.Fatal("恢复后应补启失败规则，且不重复启动已有规则")
+		}
+	}
+}
+
+func TestStopDuringMissingRuleStartupDoesNotLeaveRuntime(t *testing.T) {
+	setupDirectoryUploadServiceTestDB(t)
+	StopDirectoryUploadService()
+	t.Cleanup(StopDirectoryUploadService)
+	monitor := filepath.Join(t.TempDir(), "missing")
+	_, rule := createDirectoryUploadRuleForTest(t, monitor)
+	if err := db.Db.Model(rule).Updates(map[string]any{"watch_mode": models.DirectoryUploadWatchModeFSNotify, "startup_scan_enabled": true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := InitDirectoryUploadServiceWithError(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("未报告启动失败：%v", err)
+	}
+	if err := os.Mkdir(monitor, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	releaseStartup := sync.OnceFunc(func() { close(release) })
+	defer releaseStartup()
+	watcher := &fakeRuleWatcher{onStart: func() { close(entered); <-release }}
+	service := globalService.service
+	service.watcherFactory = func(*Service, *models.DirectoryUploadRule) (RuleWatcher, error) { return watcher, nil }
+	reloaded := make(chan error, 1)
+	go func() { reloaded <- ReloadDirectoryUploadServiceWithError() }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("未开始补启失败规则")
+	}
+	stopped := make(chan struct{})
+	go func() { StopDirectoryUploadService(); close(stopped) }()
+	select {
+	case <-service.runContext.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("停止未取消补启规则")
+	}
+	releaseStartup()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("补启与停止未退出")
+	}
+	if err := <-reloaded; err == nil {
+		t.Fatal("停止后不应报告补启成功")
+	}
+	if !watcher.closed.Load() || len(GetDirectoryUploadRuntimeStatuses()) != 0 || len(service.runtimeStatuses()) != 0 {
+		t.Fatal("停止后仍遗留补启的监控")
+	}
 }
 
 func TestReloadDirectoryUploadPreservesUnchangedRuntimeAndRetriesFailure(t *testing.T) {
@@ -1233,4 +1380,70 @@ func waitForProcessedCount(t *testing.T, want int64) {
 		t.Fatalf("统计 processed 记录失败: %v", err)
 	}
 	t.Fatalf("等待 processed 记录数量超时: got=%d want=%d", got, want)
+}
+
+func TestStopDuringMonitorReloadKeepsStateAccessibleAndPreventsRestart(t *testing.T) {
+	setupDirectoryUploadServiceTestDB(t)
+	StopDirectoryUploadService()
+	t.Cleanup(StopDirectoryUploadService)
+	_, rule := createDirectoryUploadRuleForTest(t, t.TempDir())
+	if err := db.Db.Model(rule).Updates(map[string]any{"watch_mode": models.DirectoryUploadWatchModePolling, "startup_scan_enabled": false}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := InitDirectoryUploadServiceWithError(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Model(rule).Update("recursive", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once atomic.Bool
+	if err := db.Db.Callback().Query().Before("gorm:query").Register("fixture:slow-reload", func(tx *gorm.DB) {
+		if tx.Statement.Table == "directory_upload_rules" && once.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Db.Callback().Query().Remove("fixture:slow-reload")
+	reloaded := make(chan error, 1)
+	go func() { reloaded <- ReloadDirectoryUploadServiceWithError() }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("未开始重载")
+	}
+	stopped := make(chan struct{})
+	go func() { StopDirectoryUploadService(); close(stopped) }()
+	// 状态读取必须能在 SQL 被延迟时推进；停止只在锁外等重载退出。
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		globalService.Lock()
+		detached := globalService.service == nil
+		globalService.Unlock()
+		if detached {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(release)
+			t.Fatal("慢重载持有共享状态锁")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("停止与重载相互等待")
+	}
+	if err := <-reloaded; err == nil {
+		t.Fatal("停止后的重载不应发布实例")
+	}
+	globalService.Lock()
+	current := globalService.service
+	globalService.Unlock()
+	if current != nil {
+		t.Fatal("退出后监控被旧重载复活")
+	}
 }

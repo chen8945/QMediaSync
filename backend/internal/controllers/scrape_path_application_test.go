@@ -20,7 +20,7 @@ import (
 
 func TestScrapePathSavedCronControlsRealQueueAndPreservesManualScan(t *testing.T) {
 	<-synccron.StopScrapeCron().Done()
-	conn := setupControllerTestDB(t, &models.ScrapePath{}, &models.ScrapePathCategory{}, &models.ScrapeMediaFile{}, &models.Media{}, &models.MediaSeason{}, &models.MediaEpisode{})
+	conn := setupDirectoryOperations(t)
 	sqlDB, err := conn.DB()
 	if err != nil {
 		t.Fatal(err)
@@ -74,6 +74,7 @@ func TestScrapePathSavedCronControlsRealQueueAndPreservesManualScan(t *testing.T
 		if response.Code != wantHTTP || result.Status != wantHTTP || len(result.Warnings) != 0 {
 			t.Fatalf("write failed: %d %s", response.Code, response.Body.String())
 		}
+		waitDirectoryApplications(t, conn)
 	}
 	payload := map[string]any{
 		"source_type": models.SourceTypeLocal, "media_type": models.MediaTypeMovie,

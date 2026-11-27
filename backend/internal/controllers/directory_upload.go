@@ -9,6 +9,7 @@ import (
 
 	"qmediasync/internal/httpapi"
 
+	"qmediasync/internal/directoryops"
 	"qmediasync/internal/directoryupload"
 	"qmediasync/internal/models"
 
@@ -37,12 +38,6 @@ type directoryUploadRuleRequest struct {
 type directoryUploadRulesSaveRequest struct {
 	Enabled *bool                         `json:"enabled"`
 	Rules   *[]directoryUploadRuleRequest `json:"rules"`
-}
-
-type directoryUploadRuleScanItem struct {
-	RuleID   uint   `json:"rule_id"`
-	Accepted int    `json:"accepted"`
-	Error    string `json:"error,omitempty"`
 }
 
 // ListDirectoryUploadRules 获取目录监控上传规则列表。
@@ -87,42 +82,12 @@ func ScanDirectoryUploadSyncPathRules(c *gin.Context) {
 	}
 	scanCtx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Minute)
 	defer cancel()
-	data, firstErr := scanDirectoryUploadRules(scanCtx, rules)
+	data, firstErr := directoryops.ScanRules(scanCtx, rules)
 	if firstErr != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "DIRECTORY_SCAN_FAILED", Message: "目录监控扫描失败", Cause: firstErr, Data: data})
 		return
 	}
 	httpapi.Success(c, http.StatusOK, data, "目录监控扫描已完成")
-}
-
-type directoryUploadScanResult struct {
-	Accepted int                           `json:"accepted"`
-	Items    []directoryUploadRuleScanItem `json:"items"`
-}
-
-func scanDirectoryUploadRules(ctx context.Context, rules []*models.DirectoryUploadRule) (directoryUploadScanResult, error) {
-	items := make([]directoryUploadRuleScanItem, 0, len(rules))
-	totalAccepted := 0
-	var firstErr error
-	for _, rule := range rules {
-		accepted, scanErr := directoryupload.ScanRuleNow(ctx, rule)
-		item := directoryUploadRuleScanItem{RuleID: rule.ID, Accepted: accepted}
-		if scanErr != nil {
-			item.Error = "规则扫描失败"
-			if firstErr == nil {
-				firstErr = scanErr
-			}
-		}
-		totalAccepted += accepted
-		items = append(items, item)
-	}
-	return directoryUploadScanResult{Accepted: totalAccepted, Items: items}, firstErr
-}
-
-// GetDirectoryUploadRuntimeStatuses 获取目录监控运行状态。
-func GetDirectoryUploadRuntimeStatuses(c *gin.Context) {
-	statuses := directoryupload.GetDirectoryUploadRuntimeStatuses()
-	httpapi.Success(c, http.StatusOK, gin.H{"items": statuses}, "获取目录监控运行状态成功")
 }
 
 func parseOptionalUintQuery(c *gin.Context, name string) (uint, error) {
@@ -142,4 +107,10 @@ func parseUintParam(c *gin.Context, name string) (uint, bool) {
 		return 0, false
 	}
 	return uint(value), true
+}
+
+// GetDirectoryUploadRuntimeStatuses 获取目录监控运行状态。
+func GetDirectoryUploadRuntimeStatuses(c *gin.Context) {
+	statuses := directoryupload.GetDirectoryUploadRuntimeStatuses()
+	httpapi.Success(c, http.StatusOK, gin.H{"items": statuses}, "获取目录监控运行状态成功")
 }

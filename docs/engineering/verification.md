@@ -24,7 +24,7 @@
 
 同步设置与运行态回归：`synccron` 的 `TestSyncCron*`、`TestBackupCron*` 覆盖读取／校验失败保留计划、修复后重新启用及未变化任务保留执行时间；`directoryupload` 的 `TestReloadDirectoryUpload*` 覆盖原样保存保留监控与待处理文件、读取失败保留服务、异常恢复及配置变化重载。真实 fsnotify 回归验证监控根目录删除重建后重新保存可恢复监听；扩展名回归覆盖视频／元数据、目录自定义／全局继承变化后的已有文件补扫，以及相同允许范围保留监控和待处理文件。控制器覆盖备份计划不替换其他任务、定时开关提交后的应用警告和取消 115 目录查询不保存；前端领域 API 测试覆盖后台提交保留受理结果。相关 Go 包运行普通测试、定向 race 和 vet，前端按既有检查命令验证。
 
-目录操作后台回归运行 `go test -race ./internal/directoryops ./internal/controllers ./internal/strm/config`，验证已受理请求取消不影响后台、同目录顺序与不同目录独立执行、实际目录占用时快速受理保存和删除、提交检查点与恢复不重复写入，以及过期待办快照不重复执行、较早提交但刚完成的操作保留在最近结果中。模型、备份和 app 包验证建表、生命周期与旧备份兼容。前端覆盖领域 API 保留 HTTP 202 受理语义、入口与结果隐藏时仍跟踪终态且不弹结果提示、快速终态与失败结果跟踪、退出最近列表的已跟踪操作补读终态、目录刷新及组件卸载后不再查询；运行领域 API 与 DirectoryOperations 测试、type-check 及改动文件 lint/format。
+目录配置保存、后台操作和运行应用的验证见 [目录配置保存与运行应用](#目录配置保存与运行应用)。前端同时保护 HTTP 202 受理语义、入口与结果隐藏时继续跟踪终态、退出最近列表的操作补读、静默刷新及卸载取消。
 
 ## 跨平台夹具约定
 
@@ -718,3 +718,14 @@ Windows 路径解析运行 `go test ./internal/strm/scope -run 'Test(ResolveLoca
 长期回归沿用现有 Go 与 Vitest 命令，不提交临时压测服务器或机器相关耗时断言。后端 `models`／`controllers`／`realtime`／`logstream` 保护轻量查询排除结果 JSON、列表及事件只输出摘要、文件与目录失败分页、状态不等待日志、完整行 cursor、实际 HTTP JSON 中未换行尾行的零 cursor、轮转和慢订阅恢复，以及完整纯文本预览、原生 Range、预览与下载的鉴权和路径拒绝。文件身份回归覆盖正常追加、旧 tailer 释放后的同大小及更大替换、历史位置失效与订阅前轮转；Windows／Linux 身份实现须验证相应平台，tailer 并发变化加测对应包 race。存储 JSON 格式和迁移版本不变。
 
 前端 `useSyncTaskStream`、`useLogBuffer`、`useLogScroll`、`AppLogViewer` 和 `SyncTaskFailures` 覆盖首屏独立加载、旧 HTTP 与 patch 过期保护、首屏请求在途时 CLOSED 切换降级与停止保护、日志 CLOSED 单次恢复及成功／显式连接后的下一轮、突发日志有界刷新、超长完整行与未换行尾行继续翻页、历史双向滚动的有界渲染与锚点保持、整页隐藏与不足一屏的等级筛选翻页及等级恢复后的中间页重读、首页及中间页本地提示不影响磁盘重读、慢请求合并与反向滚动、失败原位重试、空日志继续跟随与终态清空后重读、历史不被实时输入替换、携带文件身份的 cursor 重连补读、文件变化时取消旧历史、失败翻页保留正文并重试失败页，以及卸载后的取消；日志工具栏验证图标操作的可访问名称、默认查看与下拉下载的原生 URL。运行类型、ESLint、格式、构建与 `check:build`。集成压测另在隔离临时库和真实浏览器验证万条／十万条日志、大文件及高延迟，记录主线程、状态延迟、缓存和 cursor；小屏核对失败分页与合并按钮布局，完整日志预览确认原生搜索及文本内容。不以原型或 SQLite 结果替代 PostgreSQL、真实 NAS 和完整部署验收。
+
+
+## 目录配置保存与运行应用
+
+运行 `go test ./internal/directoryops ./internal/strm/config ./internal/synccron ./internal/directoryupload ./internal/controllers ./internal/app`，并定向验证 models 与 backup 的目录操作及恢复用例。并发变更对 directoryops、strm/config、synccron 运行 race，控制器和监控的保存、重载、停止用例补充定向 race；运行相关包 vet 与 `go build ./...`。
+
+长期用例验证普通保存不等待文件占用、位置及规则边界变化保留协调、配置与应用待办原子回滚、同目录先后顺序与幂等重放、旧配置不覆盖任务运行字段、固定应用覆盖集合、失败及重启恢复、慢服务不阻塞其他服务、慢 SQL 不持共享状态锁，以及停止后旧监控不复活。并发夹具用通道控制工作阶段，不依赖精确耗时或偶然的重载次数。PostgreSQL 用隔离 `QMS_TEST_POSTGRES_DSN` 执行 `go test -tags integration ./internal/directoryops -run TestDirectoryApplicationsPostgres -v`，未配置时跳过必须记为未验证。
+
+`TestApplicationsBackOffOnDatabaseFailure` 使用 `testing/synctest` 的虚拟时间与数据库故障夹具，验证应用覆盖集合查询或领取写入失败时不会空转、数据库恢复后继续应用，以及停止服务立即取消退避。配置保存回归验证事务回滚、本地目录创建失败警告和提交后创建目录的行为。
+
+前端复用已有两类响应解析，定向运行目录操作、同步与刮削 API、表单及保存组合式函数用例，核对导航、刷新和请求错误；无新增普通文案、样式或文件结构断言。

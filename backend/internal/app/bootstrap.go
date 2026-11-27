@@ -12,6 +12,7 @@ import (
 	"qmediasync/internal/controllers"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/database"
+	"qmediasync/internal/directoryops"
 	"qmediasync/internal/directoryupload"
 	"qmediasync/internal/emby"
 	"qmediasync/internal/github"
@@ -205,7 +206,7 @@ func initOthers() error {
 			}
 		}
 	})
-	if err := controllers.StartDirectoryOperations(); err != nil {
+	if err := directoryops.Default.StartDefault(db.Db); err != nil {
 		return fmt.Errorf("恢复目录操作失败：%w", err)
 	}
 	return nil

@@ -1,6 +1,7 @@
 package models
 
 import (
+	"crypto/rand"
 	"encoding/json"
 
 	"gorm.io/gorm"
@@ -27,4 +28,22 @@ func (operation *DirectoryOperation) Checkpoint(tx *gorm.DB, result any) error {
 	}
 	return tx.Model(&DirectoryOperation{}).Where("id = ?", operation.ID).
 		Updates(map[string]any{"committed": true, "result_json": string(encoded)}).Error
+}
+
+// 运行配置应用与业务操作分开保存，可按服务合并并在失败后重试。
+const (
+	ApplySyncCron        = "apply_sync_cron"
+	ApplyScrapeCron      = "apply_scrape_cron"
+	ApplyDirectoryUpload = "apply_directory_upload"
+)
+
+// EnqueueDirectoryApplications 在业务事务内登记运行配置应用。
+func EnqueueDirectoryApplications(tx *gorm.DB, kinds ...string) error {
+	for _, kind := range kinds {
+		operation := DirectoryOperation{Kind: kind, ResourceKey: kind, KeyHash: rand.Text(), Status: "pending", Committed: true}
+		if err := tx.Create(&operation).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }

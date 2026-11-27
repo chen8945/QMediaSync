@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"qmediasync/internal/directoryops"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
@@ -77,8 +78,8 @@ func TestScrapePathQueriesDistinguishMissingAndStorageFailure(t *testing.T) {
 	}
 }
 
-func TestSaveScrapePathCancelsDirectoryLookupWithoutSaving(t *testing.T) {
-	handle := setupControllerTestDB(t, &models.Account{}, &models.ScrapePath{})
+func TestSaveScrapePathCancellationStopsWaitingWhileServiceOwnsLookup(t *testing.T) {
+	handle := setupDirectoryOperations(t)
 	account := &models.Account{ID: 11592020, SourceType: models.SourceType115, Token: "fixture"}
 	if err := handle.Create(account).Error; err != nil {
 		t.Fatal(err)
@@ -118,10 +119,15 @@ func TestSaveScrapePathCancelsDirectoryLookupWithoutSaving(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("取消保存后目录查询未退出")
+		t.Fatal("取消请求后 HTTP 等待未退出")
+	}
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stopCancel()
+	if err := directoryops.Default.Stop(stopCtx); err != nil {
+		t.Fatal(err)
 	}
 	var count int64
 	if err := handle.Model(&models.ScrapePath{}).Count(&count).Error; err != nil || count != 0 {
-		t.Fatalf("取消查询后不应保存目录：count=%d err=%v", count, err)
+		t.Fatalf("停止服务取消网盘查询后不应保存目录：count=%d err=%v", count, err)
 	}
 }

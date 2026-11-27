@@ -1315,4 +1315,4 @@ Server酱 渠道配置表。
 
 目录保存、删除、扫描与相关定时开关的持久操作记录，遵循 `BaseModel` 的 Unix 秒时间。`kind/resource_key/target_id` 标识操作及顺序范围，`key_hash` 为种类与请求幂等键的 SHA-256 摘要并有唯一索引，`status` 有待办查询索引。`payload` 保存内部命令 JSON，`committed` 与 `result_json` 保存业务提交检查点及公开结果；业务写入与检查点必须使用同一事务。
 
-状态为 `pending/running/completed/failed`；同一目录按记录 ID 排序，不同目录可以并行。启动恢复中断的 running 记录，已提交业务不重复执行，未完成操作不按时间清理，终态保留七天。该表不参与逻辑备份，恢复时清空，不能把旧实例待办应用到恢复后的数据。HTTP 与执行语义见 [后台目录操作](sync-path-api.md#后台目录操作)。
+状态为 `pending/running/completed/failed`；同一目录未提交写入按记录 ID 保持顺序，不同目录可以并行。`apply_sync_cron`、`apply_scrape_cron` 和 `apply_directory_upload` 是内部运行应用 kind，复用现表，不新增字段或迁移版本。它们与配置事务一起登记，按服务合并覆盖集合；失败回到 pending 重试，不记为业务 failed，也不公开到操作查询。业务 completed 表示写入完成，内部应用可能仍未结束。启动恢复中断的 running 记录，已提交业务不重复执行，未完成操作不按时间清理，终态保留七天。该表不参与逻辑备份，恢复时清空，不能把旧实例待办应用到恢复后的数据。HTTP 与执行语义见 [后台目录操作](sync-path-api.md#后台目录操作)。

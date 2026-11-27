@@ -461,7 +461,7 @@ func TestRescrapeErrorPreservesLocalConfigurationCause(t *testing.T) {
 }
 
 func TestScrapeRecordsRetainHistoryAfterPathDeletion(t *testing.T) {
-	conn := setupControllerTestDB(t, &models.ScrapePath{}, &models.ScrapePathCategory{}, &models.ScrapeMediaFile{}, &models.Media{}, &models.MediaSeason{}, &models.MediaEpisode{})
+	conn := setupDirectoryOperations(t)
 	previousLogger := helpers.AppLogger
 	var logs bytes.Buffer
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logs, "", 0)}

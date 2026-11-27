@@ -2,7 +2,6 @@ package controllers
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,8 +20,6 @@ type saveSyncPathAggregateRequest struct {
 	SyncPath        requests.SyncPathRequest         `json:"sync_path"`
 	DirectoryUpload *directoryUploadRulesSaveRequest `json:"directory_upload"`
 }
-
-var newSyncPathConfigService = syncconfig.NewDefaultService
 
 // CreateSyncPathAggregate 原子创建同步目录和目录监控上传规则。
 func CreateSyncPathAggregate(c *gin.Context) {
@@ -86,37 +83,7 @@ func saveSyncPathAggregate(c *gin.Context, syncPathID uint) {
 		},
 		DirectoryUpload: directoryInput,
 	}
-	if submitDirectoryOperation(c, "sync_save", syncPathID, command) {
-		return
-	}
-	result, err := newSyncPathConfigService().Save(c.Request.Context(), command)
-	if err != nil {
-		if saveErr, ok := errors.AsType[*syncconfig.SaveError](err); ok {
-			status := http.StatusBadRequest
-			switch saveErr.Code {
-			case syncconfig.ErrorCodeSyncPathNotFound:
-				status = http.StatusNotFound
-			case syncconfig.ErrorCodeIdempotencyConflict:
-				status = http.StatusConflict
-			case syncconfig.ErrorCodeDatabaseSave:
-				status = http.StatusInternalServerError
-			}
-			writeSyncPathSaveError(c, status, saveErr.Code, saveErr.Message, saveErr.FieldErrors, err)
-			return
-		}
-		writeSyncPathSaveError(c, http.StatusInternalServerError, syncconfig.ErrorCodeDatabaseSave, "保存同步目录失败", nil, err)
-		return
-	}
-	message := "保存同步目录成功"
-	if syncPathID == 0 {
-		message = "添加同步目录成功"
-	}
-	status := http.StatusOK
-	if syncPathID == 0 {
-		status = http.StatusCreated
-		c.Header("Location", fmt.Sprintf("/api/sync/path/%d", result.SyncPath.ID))
-	}
-	httpapi.Success(c, status, gin.H{"sync_path": result.SyncPath, "directory_upload": result.DirectoryUpload}, message, result.Warnings...)
+	submitDirectoryOperation(c, "sync_save", syncPathID, command)
 }
 
 // syncPathRequestFieldErrors 将请求绑定和基础配置校验错误映射到表单字段。
