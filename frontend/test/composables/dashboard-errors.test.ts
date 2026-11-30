@@ -87,7 +87,6 @@ describe('公告与统计错误处理', () => {
     get.mockResolvedValue(failedResponse)
     await state.loadHourlyStats()
     expect(state.hourlyStats.value).toEqual(hourly)
-    expect(state.chartOption.value).toHaveProperty('series')
     expect(state.hourlyStatsLoading.value).toBe(false)
     expect(console.error).toHaveBeenCalledExactlyOnceWith('加载每小时请求统计错误：', {
       status: 400,
@@ -96,7 +95,6 @@ describe('公告与统计错误处理', () => {
     get.mockResolvedValue(success())
     await state.loadHourlyStats()
     expect(state.hourlyStats.value).toBeNull()
-    expect(state.chartOption.value).toEqual({})
   })
 
   it('统计首次业务失败保持 null，普通异常不输出内部信息', async () => {

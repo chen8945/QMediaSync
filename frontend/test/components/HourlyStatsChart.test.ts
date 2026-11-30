@@ -1,0 +1,164 @@
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import HourlyStatsChart from '@/components/dashboard/HourlyStatsChart.vue'
+import type { HourlyStatsData } from '@/api/dashboard'
+import { httpKey } from '@/http/client'
+import { formatDateTime } from '@/utils/timeUtils'
+
+enableAutoUnmount(afterEach)
+const start = 1795996800
+const data = (hours: HourlyStatsData['hourly_stats']): HourlyStatsData => ({
+  start_date: '2026-11-30',
+  end_date: '2026-12-01',
+  total_requests: 1200,
+  total_throttled: 8,
+  hourly_stats: hours,
+  query_time_range_days: 1,
+})
+const hours = [
+  { hour_ts: start, total_requests: 12, throttled_requests: 2, avg_duration: '80.4' },
+  { hour_ts: start + 3600, total_requests: 40, throttled_requests: 6, avg_duration: '200' },
+]
+const response = (value: HourlyStatsData | null) => ({
+  status: 200,
+  data: { status: 200, data: value },
+})
+let resize: ResizeObserverCallback
+beforeEach(() => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: ResizeObserverCallback) {
+        resize = callback
+      }
+      observe() {}
+      disconnect() {}
+    },
+  )
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+const render = async (value: HourlyStatsData | null = data(hours)) => {
+  const get = vi.fn().mockResolvedValue(response(value))
+  const wrapper = mount(HourlyStatsChart, {
+    global: {
+      provide: { [httpKey]: { get } },
+      directives: { loading: () => undefined },
+    },
+  })
+  await flushPromises()
+  return { wrapper, get }
+}
+const resizeTo = async (width: number) => {
+  resize([{ contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver)
+  await nextTick()
+}
+
+describe('首页小时趋势', () => {
+  it('分别绘制次数和响应时间，图例可切换三组数据并恢复', async () => {
+    const { wrapper } = await render()
+    expect(wrapper.get('[aria-label="请求汇总"]').text()).toContain('1,200')
+    expect(wrapper.findAll('rect.requests')).toHaveLength(2)
+    expect(wrapper.find('polyline').exists()).toBe(true)
+    expect(wrapper.findAll('rect.throttled')).toHaveLength(2)
+    const buttons = wrapper.findAll('button[aria-pressed]')
+    for (const button of buttons) {
+      await button.trigger('click')
+      expect(button.attributes('aria-pressed')).toBe('false')
+    }
+    expect(wrapper.findAll('rect.requests, rect.throttled, polyline')).toHaveLength(0)
+    for (const button of buttons) await button.trigger('click')
+    expect(wrapper.findAll('rect.requests, rect.throttled')).toHaveLength(4)
+    expect(wrapper.find('polyline').exists()).toBe(true)
+  })
+
+  it('键盘选择首尾小时，展示对应精确值和单位，Escape 和失焦清除明细', async () => {
+    const { wrapper } = await render()
+    const plot = wrapper.get('[role="group"]')
+    await plot.trigger('keydown', { key: 'ArrowRight' })
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+    await plot.trigger('keydown', { key: 'End' })
+    const detail = wrapper.get('[aria-live="polite"]')
+    expect(detail.get('time').text()).toBe(formatDateTime(hours[1]!.hour_ts))
+    expect(detail.findAll('dd').map((item) => item.text())).toEqual(['40 次', '6 次', '200 ms'])
+    await plot.trigger('keydown', { key: 'ArrowLeft' })
+    expect(detail.get('time').text()).toBe(formatDateTime(start))
+    await plot.trigger('keydown', { key: 'Home' })
+    await plot.trigger('keydown', { key: 'ArrowLeft' })
+    expect(detail.findAll('dd')[2]!.text()).toBe('80 ms')
+    await plot.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('time').exists()).toBe(false)
+    await plot.trigger('keydown', { key: 'End' })
+    await plot.trigger('blur')
+    expect(wrapper.find('time').exists()).toBe(false)
+  })
+
+  it('按实际容器宽度定位鼠标和触屏选择，触屏移出后保留明细', async () => {
+    const { wrapper } = await render()
+    await resizeTo(300)
+    const plot = wrapper.get('[role="group"]')
+    vi.spyOn(plot.element, 'getBoundingClientRect').mockReturnValue({
+      left: 10,
+      width: 300,
+    } as DOMRect)
+    const svg = wrapper.get('svg')
+    await svg.trigger('pointermove', { clientX: 80, pointerType: 'mouse' })
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+    await svg.trigger('pointerleave', { pointerType: 'mouse' })
+    expect(wrapper.find('time').exists()).toBe(false)
+    await svg.trigger('pointerdown', { clientX: 240, pointerType: 'touch' })
+    await svg.trigger('pointerleave', { pointerType: 'touch' })
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600))
+  })
+
+  it('空小时数据不生成图表或保留无效的键盘入口', async () => {
+    const { wrapper: empty } = await render(data([]))
+    expect(empty.find('svg[role="img"]').exists()).toBe(false)
+    expect(empty.find('[tabindex="0"]').exists()).toBe(false)
+  })
+
+  it('单点、全零及无效指标生成有限坐标，不把零请求画成柱形', async () => {
+    const { wrapper } = await render(
+      data([{ ...hours[0]!, total_requests: 0, throttled_requests: -1, avg_duration: 'Infinity' }]),
+    )
+    expect(wrapper.findAll('rect.requests, rect.throttled')).toHaveLength(0)
+    expect(wrapper.find('circle').exists()).toBe(true)
+    for (const node of wrapper.findAll('svg *')) {
+      expect(Object.values(node.attributes()).join(' ')).not.toMatch(/NaN|Infinity/)
+    }
+    await wrapper.get('[role="group"]').trigger('keydown', { key: 'Home' })
+    expect(wrapper.findAll('dd').map((item) => item.text())).toEqual(['0 次', '0 次', '0 ms'])
+  })
+
+  it('刷新进行中保留图表并阻止重复请求，失败保留明细，成功 null 清空', async () => {
+    const { wrapper, get } = await render()
+    await wrapper.get('[role="group"]').trigger('keydown', { key: 'End' })
+    let reject!: (error: Error) => void
+    get.mockImplementationOnce(
+      () =>
+        new Promise((_, fail) => {
+          reject = fail
+        }),
+    )
+    const refresh = wrapper.get('button[aria-label="刷新请求趋势"]')
+    await refresh.trigger('click')
+    await refresh.trigger('click')
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(refresh.attributes('disabled')).toBeDefined()
+    expect(wrapper.find('svg[role="img"]').exists()).toBe(true)
+    reject(new Error('offline'))
+    await flushPromises()
+    expect(wrapper.find('svg[role="img"]').exists()).toBe(true)
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600))
+    expect(refresh.attributes('disabled')).toBeUndefined()
+    get.mockResolvedValueOnce(response(null))
+    await refresh.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('svg[role="img"]').exists()).toBe(false)
+    expect(wrapper.find('time').exists()).toBe(false)
+  })
+})

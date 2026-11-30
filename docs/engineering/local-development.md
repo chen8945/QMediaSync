@@ -23,7 +23,7 @@ go run .
 
 前端依赖要求 Node `>=26`，CI、正式发布与源码 Docker 构建使用 Node 26，自动跟随 26 系列更新；pnpm 使用 12.x。本地开发、CI、正式发布与源码 Docker 构建均按主版本选择 pnpm，不固定次版本或补丁版本。
 
-当前依赖基线为 Vue 3.5、Pinia 4、Element Plus 2.14、ECharts 6.1、TypeScript 6、Vite 8 和 Vitest 5；`@types/node` 使用 26.x，与 CI 和 Docker 的 Node 26 环境对应。依赖声明见 `frontend/package.json`，实际安装版本以 `frontend/pnpm-lock.yaml` 为准。
+当前依赖基线为 Vue 3.5、Pinia 4、Element Plus 2.14、TypeScript 6、Vite 8 和 Vitest 5；`@types/node` 使用 26.x，与 CI 和 Docker 的 Node 26 环境对应。依赖声明见 `frontend/package.json`，实际安装版本以 `frontend/pnpm-lock.yaml` 为准。
 
 Pinia 4 使用 ESM，并显式安装其必需 peer `@vue/devtools-api`；升级时同时检查该 peer 与 Vue、TypeScript 的兼容范围。Vitest 5 支持 Node `^22.12.0 || ^24.0.0 || >=26.0.0`，本地工具链须同时满足项目最低版本与 Vitest 的支持范围。
 
