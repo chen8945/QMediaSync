@@ -47,22 +47,55 @@ ensure_tag_absent() {
   fi
 }
 
+normalize_notes_file() {
+  local tmp
+  tmp="$(mktemp "${NOTES}.tmp.XXXXXX")"
+  cp -p "$NOTES" "$tmp"
+  awk '
+    { lines[NR] = $0; if (NF) last = NR }
+    END { for (i = 1; i <= last; i++) print lines[i] }
+  ' "$NOTES" > "$tmp"
+  if cmp -s "$NOTES" "$tmp"; then
+    rm -f "$tmp"
+  else
+    mv "$tmp" "$NOTES"
+  fi
+}
+
 insert_notes_into_changelog() {
-  # 把 $NOTES 内容插入 $CHANGELOG 的 # Changelog 标题之后；没有标题则重建标题并置顶
-  local tmp inserted
+  # 版本内容与历史内容之间固定两个空行，不依赖发布说明的尾部空行。
+  local tmp inserted boundary line
   tmp="$(mktemp)"
   inserted=0
-  while IFS= read -r line || [ -n "$line" ]; do
-    printf '%s\n' "$line" >> "$tmp"
-    if [ "$inserted" -eq 0 ] && printf '%s' "$line" | grep -q '^# Changelog'; then
-      printf '\n' >> "$tmp"
-      cat "$NOTES" >> "$tmp"
-      inserted=1
-    fi
-  done < "$CHANGELOG"
+  if grep -q '^# Changelog' "$CHANGELOG"; then
+    boundary=0
+    while IFS= read -r line || [ -n "$line" ]; do
+      if [ "$boundary" -eq 1 ]; then
+        if [[ "$line" =~ ^[[:space:]]*$ ]]; then
+          continue
+        fi
+        printf '\n\n%s\n' "$line" >> "$tmp"
+        boundary=0
+        continue
+      fi
 
-  if [ "$inserted" -eq 0 ]; then
-    { printf '# Changelog\n\n'; cat "$NOTES"; printf '\n'; cat "$CHANGELOG"; } > "$tmp"
+      printf '%s\n' "$line" >> "$tmp"
+      if [ "$inserted" -eq 0 ] && printf '%s' "$line" | grep -q '^# Changelog'; then
+        printf '\n' >> "$tmp"
+        cat "$NOTES" >> "$tmp"
+        inserted=1
+        boundary=1
+      fi
+    done < "$CHANGELOG"
+  else
+    {
+      printf '# Changelog\n\n'
+      cat "$NOTES"
+      if [ -s "$CHANGELOG" ]; then
+        printf '\n\n'
+        cat "$CHANGELOG"
+      fi
+    } > "$tmp"
   fi
 
   mv "$tmp" "$CHANGELOG"
@@ -72,12 +105,13 @@ if [ "$MODE" = "from-existing" ]; then
   if [ ! -f "$NOTES" ]; then
     die "发布说明不存在: ${NOTES}"
   fi
-  if [ ! -s "$NOTES" ]; then
-    say_warn "警告：${NOTES} 为空，将在 ${CHANGELOG} 中插入空段落。" >&2
-  fi
   ensure_tag_absent
   if grep -Eq "^## \\[?$(escape_regex "$TAG")\\]?([[:space:]]|$)" "$CHANGELOG"; then
     die "${CHANGELOG} 已包含版本 ${TAG} 段落；请先还原 ${CHANGELOG} 后重试"
+  fi
+  normalize_notes_file
+  if [ ! -s "$NOTES" ]; then
+    say_warn "警告：${NOTES} 为空，将在 ${CHANGELOG} 中插入空段落。" >&2
   fi
   insert_notes_into_changelog
   say_ok "已将 ${NOTES} 同步到 ${CHANGELOG}"
@@ -95,6 +129,8 @@ mkdir -p .changes
 
 # 1) 生成本版本发布说明（仅上一个 tag 至今的未发布区间，按 cliff.toml 分组），不含 # Changelog 头
 git-cliff --unreleased --tag "$TAG" --strip header -o "$NOTES"
+
+normalize_notes_file
 
 if [ ! -s "$NOTES" ]; then
   say_warn "警告：自上一个 tag 以来没有符合 conventional commits 规范的提交，$NOTES 为空。" >&2

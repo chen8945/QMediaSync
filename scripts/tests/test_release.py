@@ -38,6 +38,7 @@ done
 EDITOR_STUB = r"""#!/usr/bin/env bash
 # 测试替身：在发布说明末尾追加一行，模拟用户手动编辑
 printf '%s\n' '- 手动补充说明' >> "$1"
+printf '\n' >> "$1"
 """
 
 GIT_EDITOR_STUB = r"""#!/usr/bin/env bash
@@ -275,6 +276,9 @@ class ReleaseScriptTest(unittest.TestCase):
         self.assertEqual(changelog.count("## [v0.1.1]"), 1)
         notes = (self.fx.work / ".changes" / "v0.1.1.md").read_text()
         self.assertIn("- Add app", notes)
+        self.assertTrue(notes.endswith("\n"))
+        self.assertFalse(notes.endswith("\n\n"))
+        self.assertIn("- Crash\n\n\n历史内容\n", changelog)
         committed_changelog = self.fx.git("show", "HEAD:CHANGELOG.md").stdout
         self.assertIn("## [v0.1.1]", committed_changelog)
 
@@ -319,6 +323,10 @@ class ReleaseScriptTest(unittest.TestCase):
         changelog = (self.fx.work / "CHANGELOG.md").read_text()
         self.assertEqual(changelog.count("## [v0.1.1]"), 1)
         self.assertIn("- 手动补充说明", changelog)
+        self.assertIn("- 手动补充说明\n\n\n历史内容\n", changelog)
+        notes = (self.fx.work / ".changes" / "v0.1.1.md").read_text()
+        self.assertTrue(notes.endswith("\n"))
+        self.assertFalse(notes.endswith("\n\n"))
         self.assertIn(
             "- 手动补充说明",
             self.fx.git("show", "HEAD:.changes/v0.1.1.md").stdout,

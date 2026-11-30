@@ -124,7 +124,7 @@ scripts/release/release.sh --simulate patch
 - 前置执行全部零成本检查：命令存在性、工作区干净、本地与远端分支存在、本地 `dev` 包含 `origin/dev`、远端无同名 tag。
 - 校验 tag 格式必须为 `v<major>.<minor>.<patch>`，例如 `v0.15.3`，且必须大于当前最新版本。
 - 同步 `main`，并把本地 `dev` 快进合入 `main`。
-- 读取上一个 `v*` 标签至今的提交，按类型分组生成 `.changes/v0.xx.xx.md`，作为 GitHub Release 正文；把本版本段落插入 `CHANGELOG.md` 顶部，保留历史内容。
+- 读取上一个 `v*` 标签至今的提交，按类型分组生成 `.changes/v0.xx.xx.md`，作为 GitHub Release 正文；非空发布说明文件末尾统一保留一个换行符，把本版本段落插入 `CHANGELOG.md` 顶部，保留历史内容，并固定新旧版本段落之间的两个空行。
 - 拒绝重复版本：如果本地已存在同名 git tag、`.changes/<tag>.md`，或 `CHANGELOG.md` 已包含该版本段落，命令会直接失败。
 - 将 `packaging/fnos/qmediasync-amd64/manifest` 和 `qmediasync-arm64/manifest` 的唯一 `version` 更新为 tag 去掉 `v`；两者与 changelog、发布说明一起进入同一个 release 提交，tag 指向此提交，并随原流程快进回 `dev`。
 - 展示 `CHANGELOG.md`、`.changes/<tag>.md` 与两份 manifest 的 diff 进入审查菜单：输入 `e` 编辑发布说明（优先 `VISUAL` / `EDITOR`，缺省回退 `GIT_EDITOR` / `core.editor`，最后探测 vi / nano / vim）并自动同步回 `CHANGELOG.md`；推导模式下输入 `v` 可返回重新选择版本；最终确认输入 `b` 可返回审查。
