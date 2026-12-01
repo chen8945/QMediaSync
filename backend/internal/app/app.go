@@ -108,6 +108,14 @@ func (app *App) Stop() {
 	if err := app.shutdownHTTPServers(); err != nil {
 		drained = false
 	}
+	if notificationmanager.GlobalEnhancedNotificationManager != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := notificationmanager.GlobalEnhancedNotificationManager.StopControlContext(ctx); err != nil {
+			drained = false
+			helpers.AppLogger.Warnf("Telegram 控制后台尚未退出：%v", err)
+		}
+		cancel()
+	}
 	directoryCtx, cancelDirectory := context.WithTimeout(context.Background(), 30*time.Second)
 	if err := directoryops.Default.Stop(directoryCtx); err != nil {
 		drained = false
@@ -144,7 +152,14 @@ func (app *App) Stop() {
 	cancelWebhook()
 	models.StopEmbyLibraryRefreshCoordinator()
 	// 关闭同步任务执行队列
-	synccron.PauseAllNewSyncQueues()
+	if queue := synccron.GlobalNewSyncQueueManager; queue != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := queue.StopAllContext(ctx); err != nil {
+			drained = false
+			helpers.AppLogger.Warnf("同步任务队列尚未退出：%v", err)
+		}
+		cancel()
+	}
 	// 已交接账本使用独立生命周期；在日志关闭前有界取消和保存已知退出结果。
 	ledgerCtx, cancelLedger := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := syncstrm.StopSyncBackgroundService(ledgerCtx); err != nil {
@@ -167,6 +182,7 @@ func (app *App) Stop() {
 		}
 	}
 	cancelTransfers()
+
 	if notificationmanager.GlobalEnhancedNotificationManager != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		if err := notificationmanager.GlobalEnhancedNotificationManager.StopAllContext(ctx); err != nil {

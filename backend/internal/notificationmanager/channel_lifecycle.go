@@ -13,8 +13,6 @@ import (
 	"gorm.io/gorm"
 )
 
-var newTelegramChannelHandler = NewTelegramChannelHandlerWithProxy
-
 // LoadChannels 重载现有实例；逐实体重新读库，旧的列表不能卸载后来创建的渠道。
 func (m *EnhancedNotificationManager) LoadChannels() error {
 	var channels []notification.NotificationChannel
@@ -53,10 +51,11 @@ func (m *EnhancedNotificationManager) ReloadChannel(channelID uint) error {
 	revision := m.revisions[channelID]
 	m.mu.Unlock()
 	var candidate *channelInfo
+	var prepare func() (ChannelHandler, error)
+	var channel notification.NotificationChannel
 	var rules []notification.NotificationRule
 	deleted := false
 	err := m.db.Transaction(func(tx *gorm.DB) error {
-		var channel notification.NotificationChannel
 		if err := tx.First(&channel, channelID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				deleted = true
@@ -67,20 +66,27 @@ func (m *EnhancedNotificationManager) ReloadChannel(channelID uint) error {
 		if !channel.IsEnabled {
 			return nil
 		}
-		handler, err := m.createChannelHandler(tx, &channel)
+		var err error
+		prepare, err = m.prepareChannelHandler(tx, &channel)
 		if err != nil {
 			return err
 		}
 		if err := tx.Where("channel_id = ? AND is_enabled = ?", channelID, true).Find(&rules).Error; err != nil {
 			return err
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		candidate = &channelInfo{handler: handler, config: &channel, ctx: ctx, cancel: cancel}
 		return nil
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		retireChannel(candidate)
 		return err
+	}
+	if prepare != nil {
+		handler, err := prepare()
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		candidate = &channelInfo{handler: handler, config: &channel, ctx: ctx, cancel: cancel}
 	}
 	m.mu.Lock()
 	if m.stopped || revision != m.revisions[channelID] {
@@ -89,36 +95,25 @@ func (m *EnhancedNotificationManager) ReloadChannel(channelID uint) error {
 		return fmt.Errorf("通知渠道应用已被后续重载或停止替代，请重新保存重试")
 	}
 	old := m.handlers[channelID]
+	if old != nil && old.cancel != nil {
+		old.cancel()
+	}
 	if candidate == nil {
 		delete(m.handlers, channelID)
-		if deleted {
-			delete(m.telegramUpdates, channelID)
-		}
 	} else {
 		m.handlers[channelID] = candidate
-		if tg, ok := candidate.handler.(*TelegramChannelHandler); ok {
-			// 回复未完成的更新尚未向 Telegram 确认，重载和重新启用需保留本地游标。
-			if cursor, ok := m.telegramUpdates[channelID]; ok && cursor.token == tg.configToken() {
-				tg.updateOffset = cursor.offset
-			} else {
-				m.telegramUpdates[channelID] = telegramUpdateCursor{token: tg.configToken(), offset: tg.updateOffset}
-			}
-			m.backgrounds[tg] = struct{}{}
-		} else {
-			delete(m.telegramUpdates, channelID)
+		if bg, ok := candidate.handler.(BackgroundHandler); ok {
+			m.backgrounds[bg] = struct{}{}
 		}
 	}
 	m.rulesRevision++
 	m.replaceChannelRules(channelID, rules)
 	started := m.started
-	commands, commandRevision := m.telegramCommands, m.commandRevision
 	m.mu.Unlock()
-	if candidate != nil {
-		if tg, ok := candidate.handler.(*TelegramChannelHandler); ok {
-			tg.setCommandSnapshot(commands, commandRevision)
-		}
-	}
 	retireChannel(old)
+	if deleted && m.factory.Remove != nil {
+		m.factory.Remove(channelID)
+	}
 	m.pruneBackgrounds()
 	if started {
 		startChannel(candidate)
@@ -162,11 +157,16 @@ func (m *EnhancedNotificationManager) RemoveChannel(channelID uint) {
 	m.mu.Lock()
 	m.revisions[channelID]++
 	old := m.handlers[channelID]
+	if old != nil && old.cancel != nil {
+		old.cancel()
+	}
 	delete(m.handlers, channelID)
-	delete(m.telegramUpdates, channelID)
 	m.replaceChannelRules(channelID, nil)
 	m.mu.Unlock()
 	retireChannel(old)
+	if m.factory.Remove != nil {
+		m.factory.Remove(channelID)
+	}
 }
 
 // replaceChannelRules 与渠道登记在同一状态锁下发布，不影响其他渠道。
@@ -186,11 +186,17 @@ func (m *EnhancedNotificationManager) replaceChannelRules(channelID uint, rules 
 }
 
 func (m *EnhancedNotificationManager) pruneBackgrounds() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for handler := range m.backgrounds {
-		if handler.finished() {
-			delete(m.backgrounds, handler)
+	m.mu.RLock()
+	items := make([]BackgroundHandler, 0, len(m.backgrounds))
+	for h := range m.backgrounds {
+		items = append(items, h)
+	}
+	m.mu.RUnlock()
+	for _, h := range items {
+		if h.Finished() {
+			m.mu.Lock()
+			delete(m.backgrounds, h)
+			m.mu.Unlock()
 		}
 	}
 }
@@ -219,10 +225,12 @@ func (m *EnhancedNotificationManager) StopAll() {
 	m.stopped = true
 	infos := make([]*channelInfo, 0, len(m.handlers))
 	for _, info := range m.handlers {
+		if info.cancel != nil {
+			info.cancel()
+		}
 		infos = append(infos, info)
 	}
 	m.handlers = make(map[uint]*channelInfo)
-	m.telegramUpdates = make(map[uint]telegramUpdateCursor)
 	m.rules = make(map[string][]uint)
 	m.mu.Unlock()
 	for _, info := range infos {
@@ -233,14 +241,19 @@ func (m *EnhancedNotificationManager) StopAll() {
 // StopAllContext 取消并等待真实 Bot/命令后台，旧退役后台也必须完成。
 func (m *EnhancedNotificationManager) StopAllContext(ctx context.Context) error {
 	m.StopAll()
+	if m.factory.Stop != nil {
+		if err := m.factory.Stop(ctx); err != nil {
+			return err
+		}
+	}
 	m.mu.RLock()
-	handlers := make([]*TelegramChannelHandler, 0, len(m.backgrounds))
+	handlers := make([]BackgroundHandler, 0, len(m.backgrounds))
 	for handler := range m.backgrounds {
 		handlers = append(handlers, handler)
 	}
 	m.mu.RUnlock()
 	for _, handler := range handlers {
-		if err := handler.wait(ctx); err != nil {
+		if err := handler.Wait(ctx); err != nil {
 			return err
 		}
 	}
@@ -269,49 +282,52 @@ func retireChannel(info *channelInfo) {
 	}
 }
 
-func (m *EnhancedNotificationManager) createChannelHandler(tx *gorm.DB, channel *notification.NotificationChannel) (ChannelHandler, error) {
+func (m *EnhancedNotificationManager) prepareChannelHandler(tx *gorm.DB, channel *notification.NotificationChannel) (func() (ChannelHandler, error), error) {
 	switch channel.ChannelType {
 	case "telegram":
 		var config notification.TelegramChannelConfig
 		if err := tx.Where("channel_id = ?", channel.ID).First(&config).Error; err != nil {
 			return nil, fmt.Errorf("Telegram 配置不存在：%v", err)
 		}
-		// 通过回调函数获取代理 URL
 		var proxyURL string
-		if m.getProxyURL != nil {
-			proxyURL = m.getProxyURL()
-		}
-		// 代理地址可能带用户名密码，QLogger 只按键值对脱敏、识别不了 URL 里的 userinfo，必须在调用点遮蔽
-		helpers.AppLogger.Infof("为 Telegram 渠道使用代理：%s", validation.RedactProxyURL(proxyURL))
-		return newTelegramChannelHandler(&config, proxyURL), nil
+		return func() (ChannelHandler, error) {
+			if m.getProxyURL != nil {
+				proxyURL = m.getProxyURL()
+			}
+			helpers.AppLogger.Infof("为 Telegram 渠道使用代理：%s", validation.RedactProxyURL(proxyURL))
+			if m.factory.Telegram == nil {
+				return nil, fmt.Errorf("Telegram 渠道工厂未装配")
+			}
+			return m.factory.Telegram(&config, proxyURL)
+		}, nil
 
 	case "meow":
 		var config notification.MeoWChannelConfig
 		if err := tx.Where("channel_id = ?", channel.ID).First(&config).Error; err != nil {
 			return nil, fmt.Errorf("MeoW 配置不存在：%v", err)
 		}
-		return NewMeoWChannelHandler(&config), nil
+		return func() (ChannelHandler, error) { return NewMeoWChannelHandler(&config), nil }, nil
 
 	case "bark":
 		var config notification.BarkChannelConfig
 		if err := tx.Where("channel_id = ?", channel.ID).First(&config).Error; err != nil {
 			return nil, fmt.Errorf("Bark 配置不存在：%v", err)
 		}
-		return NewBarkChannelHandler(&config), nil
+		return func() (ChannelHandler, error) { return NewBarkChannelHandler(&config), nil }, nil
 
 	case "serverchan":
 		var config notification.ServerChanChannelConfig
 		if err := tx.Where("channel_id = ?", channel.ID).First(&config).Error; err != nil {
 			return nil, fmt.Errorf("Server酱配置不存在：%v", err)
 		}
-		return NewServerChanChannelHandler(&config), nil
+		return func() (ChannelHandler, error) { return NewServerChanChannelHandler(&config), nil }, nil
 
 	case "webhook":
 		var config notification.CustomWebhookChannelConfig
 		if err := tx.Where("channel_id = ?", channel.ID).First(&config).Error; err != nil {
 			return nil, fmt.Errorf("Webhook 配置不存在：%v", err)
 		}
-		return NewCustomWebhookChannelHandler(&config), nil
+		return func() (ChannelHandler, error) { return NewCustomWebhookChannelHandler(&config), nil }, nil
 
 	default:
 		return nil, fmt.Errorf("未知的渠道类型：%s", channel.ChannelType)

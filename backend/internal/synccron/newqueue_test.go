@@ -123,6 +123,7 @@ func TestAddTaskQueueFullIsNotDuplicate(t *testing.T) {
 
 func TestTaskStatus(t *testing.T) {
 	queue := NewQueuePerType(models.SourceType115)
+	queue.Pause()
 	cleanupTestSyncQueue(t, queue)
 
 	status := queue.CheckTaskStatus(1, SyncTaskTypeStrm)
@@ -148,6 +149,7 @@ func TestTaskStatus(t *testing.T) {
 
 func TestAddStrmTaskReportsWaitingStatus(t *testing.T) {
 	queue := NewQueuePerType(models.SourceType115)
+	queue.Pause()
 	cleanupTestSyncQueue(t, queue)
 	task := &NewSyncTask{ID: 7, TaskType: SyncTaskTypeStrm}
 
@@ -221,6 +223,7 @@ func TestStrmQueuedBroadcasterUsesNonBlockingBroadcast(t *testing.T) {
 
 func TestCancelTask(t *testing.T) {
 	queue := NewQueuePerType(models.SourceType115)
+	queue.Pause()
 	cleanupTestSyncQueue(t, queue)
 
 	task := &NewSyncTask{

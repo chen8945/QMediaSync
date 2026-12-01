@@ -61,8 +61,13 @@ func (s *SyncStrm) acquireScope() error {
 	if err := config.compileExcludeNameRegexes(); err != nil {
 		return err
 	}
+	if s.ForceFullSync && !syncPath.IsFullSync {
+		if err := syncPath.SetIsFullSyncContext(s.Context, true); err != nil {
+			return fmt.Errorf("记录本次全量同步意图失败：%w", err)
+		}
+	}
 	s.Config = config
-	s.LastSyncAt, s.FullSync = syncPath.LastSyncAt, syncPath.IsFullSync
+	s.LastSyncAt, s.FullSync = syncPath.LastSyncAt, syncPath.IsFullSync || s.ForceFullSync
 	s.SourcePathId = syncPath.BaseCid
 	s.rootEvidenceBaseID = syncPath.BaseCid
 	if s.prepared115Root != nil && (s.prepared115Root.FileId != syncPath.BaseCid && s.prepared115BaseID != syncPath.BaseCid ||

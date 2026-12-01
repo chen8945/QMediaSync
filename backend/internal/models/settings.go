@@ -13,7 +13,6 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/notificationmanager"
-	"qmediasync/internal/validation"
 )
 
 var V115Login bool
@@ -371,27 +370,6 @@ func (settings *Settings) ThreadAndRapidWait() SettingThreadAndRapidWait {
 	}
 }
 
-// func (settings *Settings) UpdateTelegramBot(enabled bool, token string, chatId string) bool {
-// 	if enabled {
-// 		settings.UseTelegram = 1
-// 	} else {
-// 		settings.UseTelegram = 0
-// 	}
-// 	settings.TelegramBotToken = token
-// 	settings.TelegramChatId = chatId
-// 	updateData := make(map[string]any)
-// 	updateData["use_telegram"] = settings.UseTelegram
-// 	updateData["telegram_bot_token"] = token
-// 	updateData["telegram_chat_id"] = chatId
-// 	err := db.Db.Model(settings).Where("id = ?", settings.ID).Updates(updateData).Error
-// 	if err != nil {
-// 		helpers.AppLogger.Errorf("更新 Telegram 通知设置失败：%v", err)
-// 		return false
-// 	}
-// 	InitNotificationManager()
-// 	return true
-// }
-
 func (settings *Settings) UpdateStrm(req SettingStrm, multiPlaybackEnabled int, preloadEnabled ...*int) bool {
 	if req.VideoExtArr == nil {
 		req.VideoExtArr = []string{}
@@ -489,12 +467,9 @@ func loadSettings() {
 
 func InitNotificationManager() {
 	if notificationmanager.GlobalEnhancedNotificationManager == nil {
-		notificationmanager.GlobalEnhancedNotificationManager = notificationmanager.NewEnhancedNotificationManager(db.Db, func() string {
-			proxy := GetHTTPProxy()
-			helpers.AppLogger.Infof("获取 HTTP 代理：%s", validation.RedactProxyURL(proxy))
-			return proxy
-		})
+		return
 	}
+
 	if err := notificationmanager.GlobalEnhancedNotificationManager.LoadChannels(); err != nil {
 		helpers.AppLogger.Warnf("加载通知渠道失败：%v", err)
 	}

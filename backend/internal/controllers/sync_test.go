@@ -102,8 +102,8 @@ func TestTaskStartRejectsDuplicate(t *testing.T) {
 				if err := conn.First(&path, 7).Error; err != nil {
 					t.Fatal(err)
 				}
-				if !path.IsFullSync {
-					t.Fatal("full-sync flag was cleared after admission conflict")
+				if path.IsFullSync {
+					t.Fatal("queued full sync changed shared mode before execution")
 				}
 			}
 		})

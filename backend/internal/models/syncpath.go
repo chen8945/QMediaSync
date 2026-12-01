@@ -336,8 +336,17 @@ func applySyncPathWriteInput(syncPath *SyncPath, input SyncPathWriteInput) error
 }
 
 func (sp *SyncPath) SetIsFullSync(isFullSync bool) error {
-	if err := updateSyncPathField(sp.ID, "is_full_sync", isFullSync); err != nil {
-		return err
+	return sp.SetIsFullSyncContext(context.Background(), isFullSync)
+}
+
+// SetIsFullSyncContext 在已经取得目录范围后记录执行意图。
+func (sp *SyncPath) SetIsFullSyncContext(ctx context.Context, isFullSync bool) error {
+	result := db.Db.WithContext(ctx).Model(&SyncPath{}).Where("id = ?", sp.ID).Update("is_full_sync", isFullSync)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
 	}
 	sp.IsFullSync = isFullSync
 	return nil

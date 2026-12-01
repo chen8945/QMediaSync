@@ -51,8 +51,8 @@ func setupRestoreMaintenanceTest(t *testing.T) (*gorm.DB, *gorm.DB) {
 	oldStop, oldStart := stopWebhookWorker, startWebhookWorker
 	stopWebhookWorker = func(context.Context) error { return nil }
 	startWebhookWorker = func() error { t.Error("maintenance must not restart old workers"); return nil }
-	pauseTasks = func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	pauseTasks = func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
 		return stopWebhookWorker(ctx)
 	}
@@ -184,7 +184,7 @@ func TestBackupSnapshotDoesNotStopBackgroundWorkers(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(map[bool]string{false: "success", true: "archive_failure"}[fail], func(t *testing.T) {
 			setupBackupWebhookTest(t)
-			pauseTasks = func() error { t.Error("snapshot backup must not pause background work"); return nil }
+			pauseTasks = func(context.Context) error { t.Error("snapshot backup must not pause background work"); return nil }
 			resumeTasks = func() error { t.Error("snapshot backup must not restart background work"); return nil }
 			if fail {
 				zipDir = func(string, string) error { return errors.New("archive failed") }

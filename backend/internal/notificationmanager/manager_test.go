@@ -32,7 +32,9 @@ func setupNotificationManagerTest(t *testing.T) (*EnhancedNotificationManager, *
 	}
 	var buf bytes.Buffer
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&buf, "", 0)}
-	manager := NewEnhancedNotificationManager(testDb, func() string { return "" })
+	manager := NewEnhancedNotificationManager(testDb, func() string { return "" }, ChannelFactory{Telegram: func(*notification.TelegramChannelConfig, string) (ChannelHandler, error) {
+		return &testBackgroundHandler{}, nil
+	}})
 	return manager, testDb, &buf
 }
 
@@ -58,10 +60,87 @@ func (h *testBackgroundHandler) IsHealthy() bool {
 	return true
 }
 
-func (h *testBackgroundHandler) Start(context.Context) {}
+func (h *testBackgroundHandler) Start(context.Context)      {}
+func (h *testBackgroundHandler) Wait(context.Context) error { return nil }
+func (h *testBackgroundHandler) Finished() bool             { return true }
 
 func (h *testBackgroundHandler) Stop() {
 	h.stopCount++
+}
+
+type drainingBackground struct {
+	testBackgroundHandler
+	waiting  chan struct{}
+	done     chan struct{}
+	observed sync.Once
+}
+
+func (h *drainingBackground) Wait(ctx context.Context) error {
+	h.observed.Do(func() { close(h.waiting) })
+	select {
+	case <-h.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (h *drainingBackground) Finished() bool {
+	select {
+	case <-h.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func TestNotificationShutdownWaitsForRetiredBackground(t *testing.T) {
+	manager, _, _ := setupNotificationManagerTest(t)
+	handler := &drainingBackground{waiting: make(chan struct{}), done: make(chan struct{})}
+	owner, cancel := context.WithCancel(context.Background())
+	manager.handlers[1] = &channelInfo{handler: handler, config: &notification.NotificationChannel{ID: 1}, ctx: owner, cancel: cancel}
+	manager.backgrounds[handler] = struct{}{}
+	manager.StartAll()
+	manager.RemoveChannel(1)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	returned := make(chan error, 1)
+	go func() { returned <- manager.StopAllContext(ctx) }()
+	<-handler.waiting
+	stop()
+	if err := <-returned; !errors.Is(err, context.Canceled) {
+		t.Fatalf("仍有旧后台时假报退出：%v", err)
+	}
+	close(handler.done)
+	if err := manager.StopAllContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestControlStopKeepsNotificationRoutesUntilFinalShutdown(t *testing.T) {
+	manager, _, _ := setupNotificationManagerTest(t)
+	stopped := false
+	manager.factory.StopControl = func(context.Context) error { stopped = true; return nil }
+	handler := &testBackgroundHandler{}
+	manager.handlers[1] = &channelInfo{handler: handler, config: &notification.NotificationChannel{ID: 1}}
+	manager.rules[string(notification.SystemAlert)] = []uint{1}
+	if err := manager.StopControlContext(t.Context()); err != nil || !stopped {
+		t.Fatal(err)
+	}
+	if err := manager.SendNotification(t.Context(), &notification.Notification{Type: notification.SystemAlert}); err != nil {
+		t.Fatal(err)
+	}
+	if handler.sendCount.Load() != 1 {
+		t.Fatal("控制停收提前删除了任务收尾通知路由")
+	}
+	if err := manager.StopAllContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.SendNotification(t.Context(), &notification.Notification{Type: notification.SystemAlert}); err != nil {
+		t.Fatal(err)
+	}
+	if handler.sendCount.Load() != 1 {
+		t.Fatal("最终停止后仍路由新通知")
+	}
 }
 
 func TestSendNotificationWithoutChannelsIsQuiet(t *testing.T) {
@@ -192,84 +271,6 @@ func TestRemoveChannelStopsBackgroundHandlerAndDropsRules(t *testing.T) {
 	}
 }
 
-func TestTelegramChannelHandlerStartInitializesBotInBackground(t *testing.T) {
-	initStarted := make(chan struct{})
-	allowInitReturn := make(chan struct{})
-	listeningStarted := make(chan struct{}, 1)
-	handler := &TelegramChannelHandler{
-		initBotFunc: func() error {
-			close(initStarted)
-			<-allowInitReturn
-			return nil
-		},
-		startListeningFunc: func(context.Context, map[string]func([]string) helpers.CommandResponse) {
-			listeningStarted <- struct{}{}
-		},
-	}
-
-	done := make(chan struct{})
-	go func() {
-		handler.Start(context.Background())
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(100 * time.Millisecond):
-		t.Fatal("Telegram handler Start 不应等待 Bot 初始化完成")
-	}
-	select {
-	case <-initStarted:
-	case <-time.After(time.Second):
-		t.Fatal("Telegram handler Start 应在后台启动 Bot 初始化")
-	}
-
-	close(allowInitReturn)
-	select {
-	case <-listeningStarted:
-	case <-time.After(time.Second):
-		t.Fatal("Bot 初始化完成后应进入监听")
-	}
-}
-
-func TestTelegramChannelHandlerStopBeforeInitCompletesSkipsListening(t *testing.T) {
-	initStarted := make(chan struct{})
-	allowInitReturn := make(chan struct{})
-	initReturned := make(chan struct{})
-	listeningStarted := make(chan struct{}, 1)
-	handler := &TelegramChannelHandler{
-		initBotFunc: func() error {
-			close(initStarted)
-			<-allowInitReturn
-			close(initReturned)
-			return nil
-		},
-		startListeningFunc: func(context.Context, map[string]func([]string) helpers.CommandResponse) {
-			listeningStarted <- struct{}{}
-		},
-	}
-
-	handler.Start(context.Background())
-	select {
-	case <-initStarted:
-	case <-time.After(time.Second):
-		t.Fatal("Telegram handler Start 应在后台启动 Bot 初始化")
-	}
-
-	handler.Stop()
-	close(allowInitReturn)
-	select {
-	case <-initReturned:
-	case <-time.After(time.Second):
-		t.Fatal("测试中的 Bot 初始化未按预期结束")
-	}
-	select {
-	case <-listeningStarted:
-		t.Fatal("停止 Telegram handler 后，不应在初始化完成后继续进入监听")
-	case <-time.After(100 * time.Millisecond):
-	}
-}
-
 type blockedNotificationHandler struct {
 	started chan struct{}
 	release chan struct{}
@@ -360,47 +361,6 @@ func TestNotificationPrepareFailureKeepsEffectiveChannel(t *testing.T) {
 	}
 }
 
-func TestTelegramRetiredHandlerCannotStartAgain(t *testing.T) {
-	initialized := make(chan struct{}, 1)
-	handler := &TelegramChannelHandler{initBotFunc: func() error { initialized <- struct{}{}; return nil }}
-	handler.Stop()
-	handler.Start(context.Background())
-	select {
-	case <-initialized:
-		t.Fatal("retired candidate started")
-	case <-time.After(50 * time.Millisecond):
-	}
-}
-
-func TestTelegramCommandsAreCapturedWithoutMapMutation(t *testing.T) {
-	manager, _, _ := setupNotificationManagerTest(t)
-	initialized := make(chan struct{})
-	release := make(chan struct{})
-	got := make(chan helpers.CommandResponse, 1)
-	commands := map[string]func([]string) helpers.CommandResponse{"help": func([]string) helpers.CommandResponse { return helpers.CommandResponse{Text: "old"} }}
-	manager.RegisterTelegramCommands(commands)
-	handler := &TelegramChannelHandler{
-		initBotFunc: func() error { close(initialized); <-release; return nil },
-		startListeningFunc: func(_ context.Context, cmds map[string]func([]string) helpers.CommandResponse) {
-			got <- cmds["help"](nil)
-		},
-	}
-	handler.SetCommands(manager.telegramCommands)
-	handler.Start(context.Background())
-	<-initialized
-	commands["help"] = func([]string) helpers.CommandResponse { return helpers.CommandResponse{Text: "changed"} }
-	handler.SetCommands(commands)
-	close(release)
-	select {
-	case result := <-got:
-		if result.Text != "old" {
-			t.Fatalf("captured commands=%v", result)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("listener not started")
-	}
-}
-
 func TestNotificationLateCandidateCannotReviveDisabledChannel(t *testing.T) {
 	manager, _, _ := setupNotificationManagerTest(t)
 	conn, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "notifications.sqlite")), &gorm.Config{})
@@ -453,33 +413,6 @@ func TestNotificationLateCandidateCannotReviveDisabledChannel(t *testing.T) {
 	}
 	manager.StartAll()
 	if err := manager.StopAllContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestNotificationShutdownWaitsForRetiredTelegramCommand(t *testing.T) {
-	manager, _, _ := setupNotificationManagerTest(t)
-	started, release := make(chan struct{}), make(chan struct{})
-	handler := &TelegramChannelHandler{
-		initBotFunc:        func() error { return nil },
-		startListeningFunc: func(context.Context, map[string]func([]string) helpers.CommandResponse) { close(started); <-release },
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	manager.handlers[1] = &channelInfo{handler: handler, config: &notification.NotificationChannel{ID: 1}, ctx: ctx, cancel: cancel}
-	manager.backgrounds[handler] = struct{}{}
-	manager.StartAll()
-	<-started
-	manager.RemoveChannel(1)
-	limit, stop := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer stop()
-	if err := manager.StopAllContext(limit); !errors.Is(err, context.DeadlineExceeded) {
-		close(release)
-		t.Fatalf("shutdown falsely reported completion: %v", err)
-	}
-	close(release)
-	limit2, stop2 := context.WithTimeout(context.Background(), time.Second)
-	defer stop2()
-	if err := manager.StopAllContext(limit2); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -678,102 +611,6 @@ func TestNotificationLateRulesCannotOverwritePublishedChannelRouting(t *testing.
 	manager.mu.RUnlock()
 	if len(ids) != 1 || ids[0] != channel.ID {
 		t.Fatal("old rules overwrote the newly published channel route")
-	}
-}
-
-func TestNotificationProxyReloadRetainsCommandsAndRetiresListeners(t *testing.T) {
-	manager, conn, _ := setupNotificationManagerTest(t)
-	if err := conn.AutoMigrate(&notification.TelegramChannelConfig{}); err != nil {
-		t.Fatal(err)
-	}
-	channel := notification.NotificationChannel{ChannelType: "telegram", IsEnabled: true}
-	if err := conn.Create(&channel).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Create(&notification.TelegramChannelConfig{ChannelID: channel.ID, BotToken: "token", ChatID: "123"}).Error; err != nil {
-		t.Fatal(err)
-	}
-	var proxy atomic.Value
-	proxy.Store("http://first.invalid:8080")
-	manager.getProxyURL = func() string { return proxy.Load().(string) }
-	type listenerEvent struct{ proxy, command string }
-	started, stopped := make(chan listenerEvent, 4), make(chan string, 4)
-	var mu sync.Mutex
-	active := make(map[string]int)
-	oldConstructor := newTelegramChannelHandler
-	newTelegramChannelHandler = func(config *notification.TelegramChannelConfig, proxyURL string) *TelegramChannelHandler {
-		handler := NewTelegramChannelHandlerWithProxy(config, proxyURL)
-		handler.initBotFunc = func() error { return nil }
-		handler.startListeningFunc = func(ctx context.Context, commands map[string]func([]string) helpers.CommandResponse) {
-			mu.Lock()
-			active[proxyURL]++
-			mu.Unlock()
-			command := "missing"
-			if callback := commands["status"]; callback != nil {
-				command = callback(nil).Text
-			}
-			started <- listenerEvent{proxy: proxyURL, command: command}
-			<-ctx.Done()
-			mu.Lock()
-			active[proxyURL]--
-			mu.Unlock()
-			stopped <- proxyURL
-		}
-		return handler
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		if err := manager.StopAllContext(ctx); err != nil {
-			t.Error(err)
-		}
-		newTelegramChannelHandler = oldConstructor
-	})
-	manager.RegisterTelegramCommands(map[string]func([]string) helpers.CommandResponse{"status": func([]string) helpers.CommandResponse { return helpers.CommandResponse{Text: "registered"} }})
-	if err := manager.LoadChannels(); err != nil {
-		t.Fatal(err)
-	}
-	manager.StartAll()
-	assertStarted := func(expected string) {
-		t.Helper()
-		select {
-		case event := <-started:
-			if event.proxy != expected || event.command != "registered" {
-				t.Fatalf("listener=%+v", event)
-			}
-		case <-time.After(time.Second):
-			t.Fatal("listener did not start")
-		}
-	}
-	assertStopped := func(expected string) {
-		t.Helper()
-		select {
-		case value := <-stopped:
-			if value != expected {
-				t.Fatalf("retired proxy=%s", value)
-			}
-		case <-time.After(time.Second):
-			t.Fatal("old listener was not canceled")
-		}
-	}
-	assertStarted("http://first.invalid:8080")
-	proxy.Store("http://second.invalid:8080")
-	if err := manager.LoadChannels(); err != nil {
-		t.Fatal(err)
-	}
-	assertStarted("http://second.invalid:8080")
-	assertStopped("http://first.invalid:8080")
-	if err := manager.LoadChannels(); err != nil {
-		t.Fatal(err)
-	}
-	assertStarted("http://second.invalid:8080")
-	assertStopped("http://second.invalid:8080")
-	manager.StartAll()
-	mu.Lock()
-	first, second := active["http://first.invalid:8080"], active["http://second.invalid:8080"]
-	mu.Unlock()
-	if first != 0 || second != 1 {
-		t.Fatalf("active listeners: first=%d second=%d", first, second)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -73,6 +74,17 @@ const (
 // ErrTaskAlreadyExists 表示同一任务已在等待或运行。
 var ErrTaskAlreadyExists = errors.New("任务已存在")
 
+// TaskOutcome 是本次内存任务的真实终结结果。
+type TaskOutcome string
+
+const (
+	TaskSucceeded  TaskOutcome = "succeeded"
+	TaskFailed     TaskOutcome = "failed"
+	TaskPartial    TaskOutcome = "partial"
+	TaskIncomplete TaskOutcome = "incomplete"
+	TaskCancelled  TaskOutcome = "cancelled"
+)
+
 type NewSyncTask struct {
 	ID           uint
 	TaskType     SyncTaskType
@@ -82,6 +94,33 @@ type NewSyncTask struct {
 	IsFile       bool
 	SourceType   models.SourceType
 	AccountId    uint
+	// ForceFull 要求此目录执行全量同步；队列执行任务时才将该意图写入目录状态。
+	ForceFull bool
+	// OnComplete 只登记小型结果，不得执行 SQL、网络或阻塞发送。
+	OnComplete func(TaskOutcome)
+	completion *taskCompletion
+}
+
+type taskCompletion struct {
+	once      sync.Once
+	cancelled atomic.Bool
+}
+
+func (t *NewSyncTask) isCancelled() bool { return t.completion != nil && t.completion.cancelled.Load() }
+func (t *NewSyncTask) cancel() {
+	if t.completion != nil {
+		t.completion.cancelled.Store(true)
+	}
+}
+func (t *NewSyncTask) complete(result TaskOutcome) {
+	if t.completion == nil {
+		return
+	}
+	t.completion.once.Do(func() {
+		if t.OnComplete != nil {
+			t.OnComplete(result)
+		}
+	})
 }
 
 func (t *NewSyncTask) Key() string {
@@ -101,6 +140,7 @@ type NewSyncQueuePerType struct {
 	processorStartMu sync.Mutex
 	ctx              context.Context
 	cancelFunc       context.CancelFunc
+	processorDone    chan struct{}
 	runningFlag      atomic.Int32
 	scrapeInstance   *scrape.Scrape
 	strmSync         *syncstrm.SyncStrm
@@ -135,10 +175,21 @@ func (q *NewSyncQueuePerType) isTaskExists(task *NewSyncTask) bool {
 }
 
 func (q *NewSyncQueuePerType) AddTask(task *NewSyncTask) error {
+	accepted := false
+	defer func() {
+		if accepted {
+			logInfo("任务已加入队列：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
+		}
+	}()
 	q.processorStartMu.Lock()
 	defer q.processorStartMu.Unlock()
 
 	q.mutex.Lock()
+
+	if q.status == QueueStatusStopped {
+		q.mutex.Unlock()
+		return fmt.Errorf("任务队列已停止")
+	}
 
 	if q.isTaskExistsUnsafe(task) {
 		q.mutex.Unlock()
@@ -150,6 +201,10 @@ func (q *NewSyncQueuePerType) AddTask(task *NewSyncTask) error {
 		return fmt.Errorf("任务队列已满：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
 	}
 
+	task.completion = nil
+	if task.OnComplete != nil {
+		task.completion = &taskCompletion{}
+	}
 	q.waitingQueue[task.Key()] = task
 	shouldBroadcastQueued := task.TaskType == SyncTaskTypeStrm && task.ID > 0
 	shouldStartProcessor := false
@@ -165,18 +220,11 @@ func (q *NewSyncQueuePerType) AddTask(task *NewSyncTask) error {
 		}
 		select {
 		case q.taskChan <- task:
-			if helpers.AppLogger != nil {
-				logInfo("任务已加入队列：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
-			}
 			shouldStartProcessor = true
 		default:
 			delete(q.waitingQueue, task.Key())
 			q.mutex.Unlock()
 			return fmt.Errorf("任务队列已满：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
-		}
-	} else {
-		if helpers.AppLogger != nil {
-			logInfo("任务已加入暂停队列：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
 		}
 	}
 
@@ -192,6 +240,7 @@ func (q *NewSyncQueuePerType) AddTask(task *NewSyncTask) error {
 		q.mutex.Unlock()
 	}
 
+	accepted = true
 	return nil
 }
 
@@ -209,9 +258,8 @@ func (q *NewSyncQueuePerType) isTaskExistsUnsafe(task *NewSyncTask) bool {
 }
 
 func (q *NewSyncQueuePerType) startProcessorIfNotRunningUnsafe() {
-	// 打印任务运行状态
-	logInfo("队列运行状态：%d", q.runningFlag.Load())
-	if q.runningFlag.CompareAndSwap(0, 1) {
+	if q.status != QueueStatusStopped && q.runningFlag.CompareAndSwap(0, 1) {
+		q.processorDone = make(chan struct{})
 		go q.process()
 	}
 }
@@ -227,7 +275,7 @@ func (q *NewSyncQueuePerType) StartProcessor() {
 
 func (q *NewSyncQueuePerType) process() {
 	logInfo("队列处理协程已启动：SourceType=%s", q.sourceType)
-	defer q.runningFlag.Store(0)
+	defer func() { q.runningFlag.Store(0); close(q.processorDone) }()
 
 	for {
 		select {
@@ -243,12 +291,15 @@ func (q *NewSyncQueuePerType) process() {
 
 			q.mutex.Lock()
 
-			if _, exists := q.waitingQueue[task.Key()]; !exists {
-				logInfo("任务已被取消，跳过处理：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
+			if queued := q.waitingQueue[task.Key()]; queued != task {
 				q.mutex.Unlock()
+				logInfo("任务已被取消，跳过处理：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
 				continue
 			}
 
+			if task.completion == nil {
+				task.completion = &taskCompletion{}
+			}
 			q.currentTask = task
 			delete(q.waitingQueue, task.Key())
 			q.mutex.Unlock()
@@ -267,6 +318,12 @@ func (q *NewSyncQueuePerType) process() {
 }
 
 func (q *NewSyncQueuePerType) executeTask(task *NewSyncTask) {
+	result := TaskFailed
+	defer func() { task.complete(result) }()
+	if task.isCancelled() || q.ctx.Err() != nil {
+		result = TaskCancelled
+		return
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			stack := make([]byte, 4096)
@@ -278,13 +335,15 @@ func (q *NewSyncQueuePerType) executeTask(task *NewSyncTask) {
 
 	switch task.TaskType {
 	case SyncTaskTypeStrm:
-		q.executeStrmSync(task)
+		result = q.executeStrmSync(task)
 	case SyncTaskTypeScrape:
-		q.executeScrape(task)
+		result = q.executeScrape(task)
 	}
 }
 
-func (q *NewSyncQueuePerType) executeStrmSync(task *NewSyncTask) {
+func (q *NewSyncQueuePerType) executeStrmSync(task *NewSyncTask) (result TaskOutcome) {
+	result = TaskFailed
+	var worker *syncstrm.SyncStrm
 	if task.ID == 0 {
 		// 手动同步
 		account, err := models.GetAccountById(task.AccountId)
@@ -292,8 +351,8 @@ func (q *NewSyncQueuePerType) executeStrmSync(task *NewSyncTask) {
 			logError("获取账号失败，ID=%d，错误=%v", task.AccountId, err)
 			return
 		}
-		q.strmSync = syncstrm.NewSyncStrmByPath(account, task.SourcePath, task.SourcePathId, task.TargetPath, task.IsFile)
-		if q.strmSync == nil {
+		worker = syncstrm.NewSyncStrmByPath(account, task.SourcePath, task.SourcePathId, task.TargetPath, task.IsFile)
+		if worker == nil {
 			logError("创建同步任务失败")
 			return
 		}
@@ -310,46 +369,74 @@ func (q *NewSyncQueuePerType) executeStrmSync(task *NewSyncTask) {
 		}
 
 		logInfo("开始执行 STRM 同步任务：ID=%d", task.ID)
-		q.strmSync = syncstrm.NewSyncStrmFromSyncPath(syncPath)
-		if q.strmSync == nil {
+		worker = syncstrm.NewSyncStrmFromSyncPath(syncPath)
+		if worker == nil {
 			logError("创建同步任务失败")
 			return
 		}
 	}
 
+	worker.ForceFullSync = task.ForceFull
+	q.mutex.Lock()
+	q.strmSync = worker
+	cancelled := task.isCancelled() || q.ctx.Err() != nil
+	q.mutex.Unlock()
+	if cancelled {
+		worker.Cancel()
+	}
 	// 触发 STRM 同步任务开始事件
 	startPayload := map[string]any{
 		"task_id": task.ID,
 	}
-	if q.strmSync != nil && q.strmSync.Sync != nil {
-		startPayload["sync_id"] = q.strmSync.Sync.ID
-		startPayload["sync_path_id"] = q.strmSync.Sync.SyncPathId
-		startPayload["log_path"] = models.SyncLogRelativePath(q.strmSync.Sync.ID)
+	if worker != nil && worker.Sync != nil {
+		startPayload["sync_id"] = worker.Sync.ID
+		startPayload["sync_path_id"] = worker.Sync.SyncPathId
+		startPayload["log_path"] = models.SyncLogRelativePath(worker.Sync.ID)
 	}
 	realtime.BroadcastEvent(realtime.EventStrmSyncTaskStart, startPayload)
 
 	defer func() {
+		q.mutex.Lock()
 		q.strmSync = nil
+		q.mutex.Unlock()
 	}()
-	if startErr := q.strmSync.Start(); startErr == nil {
+	startErr := worker.Start()
+	if task.isCancelled() {
+		result = TaskCancelled
+	}
+	if worker.Sync != nil {
+		switch worker.Sync.Status {
+		case models.SyncStatusCompleted:
+			result = TaskSucceeded
+		case models.SyncStatusPartial:
+			result = TaskPartial
+		case models.SyncStatusIncomplete:
+			result = TaskIncomplete
+		case models.SyncStatusCancelled:
+			result = TaskCancelled
+		case models.SyncStatusFailed:
+			result = TaskFailed
+		}
+	}
+	if startErr == nil {
 		logInfo("STRM 同步任务执行成功：ID=%d", task.ID)
 		// 触发 STRM 同步任务完成事件
 		completePayload := map[string]any{
 			"task_id": task.ID,
 			"success": true,
 		}
-		if q.strmSync != nil && q.strmSync.Sync != nil {
-			completePayload["status"] = q.strmSync.Sync.Status
-			completePayload["scan_result"] = q.strmSync.Sync.ScanResult
-			completePayload["sync_id"] = q.strmSync.Sync.ID
-			completePayload["sync_path_id"] = q.strmSync.Sync.SyncPathId
-			completePayload["log_path"] = models.SyncLogRelativePath(q.strmSync.Sync.ID)
+		if worker != nil && worker.Sync != nil {
+			completePayload["status"] = worker.Sync.Status
+			completePayload["scan_result"] = worker.Sync.ScanResult
+			completePayload["sync_id"] = worker.Sync.ID
+			completePayload["sync_path_id"] = worker.Sync.SyncPathId
+			completePayload["log_path"] = models.SyncLogRelativePath(worker.Sync.ID)
 		}
 		realtime.BroadcastEvent(realtime.EventStrmSyncTaskComplete, completePayload)
 	} else {
 		var secrets []string
-		// 取消任务可能已并发将 q.strmSync 置空，先取快照再解引用。
-		if strmSync := q.strmSync; strmSync != nil && strmSync.Account != nil {
+		// 执行实例由当前处理器持有，取消只发送信号。
+		if strmSync := worker; strmSync != nil && strmSync.Account != nil {
 			secrets = []string{strmSync.Account.Token, strmSync.Account.RefreshToken, strmSync.Account.Password}
 		}
 		logError("STRM 同步任务执行失败：ID=%d，原因=%q，错误类型=%T", task.ID, helpers.SafeLogError(startErr, secrets...), startErr)
@@ -359,18 +446,20 @@ func (q *NewSyncQueuePerType) executeStrmSync(task *NewSyncTask) {
 			"success": false,
 			"error":   startErr.Error(),
 		}
-		if q.strmSync != nil && q.strmSync.Sync != nil {
-			completePayload["status"] = q.strmSync.Sync.Status
-			completePayload["scan_result"] = q.strmSync.Sync.ScanResult
-			completePayload["sync_id"] = q.strmSync.Sync.ID
-			completePayload["sync_path_id"] = q.strmSync.Sync.SyncPathId
-			completePayload["log_path"] = models.SyncLogRelativePath(q.strmSync.Sync.ID)
+		if worker != nil && worker.Sync != nil {
+			completePayload["status"] = worker.Sync.Status
+			completePayload["scan_result"] = worker.Sync.ScanResult
+			completePayload["sync_id"] = worker.Sync.ID
+			completePayload["sync_path_id"] = worker.Sync.SyncPathId
+			completePayload["log_path"] = models.SyncLogRelativePath(worker.Sync.ID)
 		}
 		realtime.BroadcastEvent(realtime.EventStrmSyncTaskComplete, completePayload)
 	}
+	return result
 }
 
-func (q *NewSyncQueuePerType) executeScrape(task *NewSyncTask) {
+func (q *NewSyncQueuePerType) executeScrape(task *NewSyncTask) (result TaskOutcome) {
+	result = TaskFailed
 	scrapePath := models.GetScrapePathByID(task.ID)
 	if scrapePath == nil {
 		logError("获取刮削目录失败，ID=%d", task.ID)
@@ -390,16 +479,27 @@ func (q *NewSyncQueuePerType) executeScrape(task *NewSyncTask) {
 		"path_name": scrapePath.SourcePath,
 	})
 
-	q.scrapeInstance = scrape.NewScrape(scrapePath)
-	if q.scrapeInstance == nil {
+	worker := scrape.NewScrape(scrapePath)
+	if worker == nil {
 		logError("创建刮削任务失败")
 		return
 	}
+	q.mutex.Lock()
+	q.scrapeInstance = worker
+	cancelled := task.isCancelled() || q.ctx.Err() != nil
+	q.mutex.Unlock()
+	if cancelled {
+		worker.Cancel()
+		return TaskCancelled
+	}
 	defer func() {
+		q.mutex.Lock()
 		q.scrapeInstance = nil
+		q.mutex.Unlock()
 	}()
 
-	if success := q.scrapeInstance.Start(); success {
+	if success := worker.Start(); success {
+		result = TaskSucceeded
 		logInfo("刮削任务执行成功：ID=%d", task.ID)
 		// 触发刮削任务完成事件
 		realtime.BroadcastEvent(realtime.EventScraperTaskComplete, map[string]any{
@@ -408,6 +508,9 @@ func (q *NewSyncQueuePerType) executeScrape(task *NewSyncTask) {
 			"success":   true,
 		})
 	} else {
+		if task.isCancelled() {
+			result = TaskCancelled
+		}
 		logError("刮削任务执行失败：ID=%d", task.ID)
 		// 触发刮削任务完成事件（失败）
 		realtime.BroadcastEvent(realtime.EventScraperTaskComplete, map[string]any{
@@ -416,33 +519,32 @@ func (q *NewSyncQueuePerType) executeScrape(task *NewSyncTask) {
 			"success":   false,
 		})
 	}
+	return result
 }
 
 func (q *NewSyncQueuePerType) CancelTask(id uint, taskType SyncTaskType) error {
 	q.mutex.Lock()
-	defer q.mutex.Unlock()
-
 	key := fmt.Sprintf("%d-%s", id, string(taskType))
-
-	if _, exists := q.waitingQueue[key]; exists {
+	if task := q.waitingQueue[key]; task != nil {
 		delete(q.waitingQueue, key)
-		logInfo("任务已从等待队列移除：类型=%s，ID=%d", taskType.DisplayName(), id)
+		task.cancel()
+		q.mutex.Unlock()
+		task.complete(TaskCancelled)
 		return nil
 	}
-
-	if q.currentTask != nil && q.currentTask.Key() == key {
-		if taskType == SyncTaskTypeStrm && q.strmSync != nil {
-			q.strmSync.Stop()
-			q.strmSync = nil
-			logInfo("STRM 同步任务已取消：ID=%d", id)
-		} else if taskType == SyncTaskTypeScrape && q.scrapeInstance != nil {
-			q.scrapeInstance.Stop()
-			logInfo("刮削任务已取消：ID=%d", id)
+	if task := q.currentTask; task != nil && task.Key() == key {
+		task.cancel()
+		strm, scraper := q.strmSync, q.scrapeInstance
+		q.mutex.Unlock()
+		if strm != nil {
+			strm.Cancel()
 		}
-		q.currentTask = nil
+		if scraper != nil {
+			scraper.Cancel()
+		}
 		return nil
 	}
-
+	q.mutex.Unlock()
 	return fmt.Errorf("任务未找到：类型=%s，ID=%d", taskType.DisplayName(), id)
 }
 
@@ -465,30 +567,24 @@ func (q *NewSyncQueuePerType) CheckTaskStatus(id uint, taskType SyncTaskType) in
 
 func (q *NewSyncQueuePerType) Pause() {
 	q.mutex.Lock()
-	defer q.mutex.Unlock()
-
-	if q.status == QueueStatusPaused {
+	if q.status != QueueStatusRunning {
+		q.mutex.Unlock()
 		return
 	}
-
-	logInfo("暂停队列：SourceType=%s", q.sourceType)
 	q.status = QueueStatusPaused
+	q.mutex.Unlock()
+	logInfo("暂停队列：SourceType=%s", q.sourceType)
 }
 
 func (q *NewSyncQueuePerType) Resume() {
 	q.processorStartMu.Lock()
-	defer q.processorStartMu.Unlock()
-
 	q.mutex.Lock()
-	defer q.mutex.Unlock()
-
 	if q.status != QueueStatusPaused {
+		q.mutex.Unlock()
+		q.processorStartMu.Unlock()
 		return
 	}
-
-	logInfo("恢复队列：SourceType=%s", q.sourceType)
 	q.status = QueueStatusRunning
-
 	taskCount := 0
 	for _, task := range q.waitingQueue {
 		select {
@@ -500,9 +596,11 @@ func (q *NewSyncQueuePerType) Resume() {
 	}
 done:
 	if taskCount > 0 {
-		logInfo("已将 %d 个任务重新加入队列：SourceType=%s", taskCount, q.sourceType)
 		q.startProcessorIfNotRunningUnsafe()
 	}
+	q.mutex.Unlock()
+	q.processorStartMu.Unlock()
+	logInfo("恢复队列：SourceType=%s，已重新交付 %d 个任务", q.sourceType, taskCount)
 }
 
 func (q *NewSyncQueuePerType) GetStatus() map[string]any {
@@ -527,18 +625,34 @@ func (q *NewSyncQueuePerType) GetStatus() map[string]any {
 }
 
 func (q *NewSyncQueuePerType) Stop() {
-	q.cancelFunc()
-	close(q.taskChan)
+	q.processorStartMu.Lock()
 	q.mutex.Lock()
+	q.cancelFunc()
 	q.status = QueueStatusStopped
+	pending := q.waitingQueue
 	q.waitingQueue = make(map[string]*NewSyncTask)
-	q.currentTask = nil
+	if q.currentTask != nil {
+		q.currentTask.cancel()
+	}
+	strm, scraper := q.strmSync, q.scrapeInstance
 	q.mutex.Unlock()
+	q.processorStartMu.Unlock()
+	if strm != nil {
+		strm.Cancel()
+	}
+	if scraper != nil {
+		scraper.Cancel()
+	}
+	for _, task := range pending {
+		task.cancel()
+		task.complete(TaskCancelled)
+	}
 }
 
 type NewSyncQueueManager struct {
-	queues map[models.SourceType]*NewSyncQueuePerType
-	mutex  sync.RWMutex
+	queues  map[models.SourceType]*NewSyncQueuePerType
+	mutex   sync.RWMutex
+	stopped bool
 }
 
 var GlobalNewSyncQueueManager *NewSyncQueueManager
@@ -567,50 +681,35 @@ func InitNewSyncQueueManager() *NewSyncQueueManager {
 func (m *NewSyncQueueManager) getQueue(sourceType models.SourceType) *NewSyncQueuePerType {
 	m.mutex.RLock()
 	queue, exists := m.queues[sourceType]
+	stopped := m.stopped
 	m.mutex.RUnlock()
-
+	if stopped {
+		return nil
+	}
 	if exists {
 		return queue
 	}
-
 	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
+	if m.stopped {
+		m.mutex.Unlock()
+		return nil
+	}
 	if queue, exists := m.queues[sourceType]; exists {
+		m.mutex.Unlock()
 		return queue
 	}
-
 	queue = NewQueuePerType(sourceType)
 	m.queues[sourceType] = queue
+	m.mutex.Unlock()
 	logInfo("创建新队列：SourceType=%s", sourceType)
-
 	return queue
 }
 
 func (m *NewSyncQueueManager) AddSyncTask(task *NewSyncTask) error {
-	// var sourceType models.SourceType
-
-	// switch task.TaskType {
-	// case SyncTaskTypeStrm:
-	// 	syncPath := models.GetSyncPathById(task.ID)
-	// 	if syncPath == nil {
-	// 		return fmt.Errorf("获取同步目录失败：ID=%d", task.ID)
-	// 	}
-	// 	sourceType = syncPath.SourceType
-
-	// case SyncTaskTypeScrape:
-	// 	scrapePath := models.GetScrapePathByID(task.ID)
-	// 	if scrapePath == nil {
-	// 		return fmt.Errorf("获取刮削目录失败：ID=%d", task.ID)
-	// 	}
-	// 	sourceType = scrapePath.SourceType
-
-	// default:
-	// 	return fmt.Errorf("未知的任务类型：%s", task.TaskType)
-	// }
-
 	queue := m.getQueue(task.SourceType)
-	// task := &NewSyncTask{ID: id, TaskType: taskType}
+	if queue == nil {
+		return fmt.Errorf("任务队列已停止")
+	}
 
 	if err := queue.AddTask(task); err != nil {
 		return err
@@ -642,6 +741,9 @@ func (m *NewSyncQueueManager) CancelTask(id uint, taskType SyncTaskType) error {
 	}
 
 	queue := m.getQueue(sourceType)
+	if queue == nil {
+		return fmt.Errorf("任务队列已停止")
+	}
 	return queue.CancelTask(id, taskType)
 }
 
@@ -668,43 +770,45 @@ func (m *NewSyncQueueManager) CheckTaskStatus(id uint, taskType SyncTaskType) in
 	}
 
 	queue := m.getQueue(sourceType)
+	if queue == nil {
+		return TaskStatusNone
+	}
 	return queue.CheckTaskStatus(id, taskType)
 }
 
-func (m *NewSyncQueueManager) PauseAll() {
+func (m *NewSyncQueueManager) queueSnapshot() map[models.SourceType]*NewSyncQueuePerType {
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
-
+	return maps.Clone(m.queues)
+}
+func (m *NewSyncQueueManager) PauseAll() {
+	queues := m.queueSnapshot()
 	logInfo("暂停所有任务队列")
-	for _, queue := range m.queues {
+	for _, queue := range queues {
 		queue.Pause()
 	}
 }
-
 func (m *NewSyncQueueManager) ResumeAll() {
-	m.mutex.RLock()
-	defer m.mutex.RUnlock()
-
+	queues := m.queueSnapshot()
 	logInfo("恢复所有任务队列")
-	for _, queue := range m.queues {
+	for _, queue := range queues {
 		queue.Resume()
 	}
 }
-
 func (m *NewSyncQueueManager) GetAllStatus() map[models.SourceType]map[string]any {
-	m.mutex.RLock()
-	defer m.mutex.RUnlock()
-
-	status := make(map[models.SourceType]map[string]any)
-	for sourceType, queue := range m.queues {
-		status[sourceType] = queue.GetStatus()
+	queues := m.queueSnapshot()
+	status := make(map[models.SourceType]map[string]any, len(queues))
+	for source, queue := range queues {
+		status[source] = queue.GetStatus()
 	}
-
 	return status
 }
 
 func (m *NewSyncQueueManager) GetQueueStatus(sourceType models.SourceType) map[string]any {
 	queue := m.getQueue(sourceType)
+	if queue == nil {
+		return map[string]any{"source_type": sourceType, "status": QueueStatusStopped, "waiting_count": 0, "current_task_id": uint(0), "current_task_type": "", "is_running": false}
+	}
 	return queue.GetStatus()
 }
 
@@ -748,4 +852,46 @@ func GetAllNewQueueStatus() map[models.SourceType]map[string]any {
 		return nil
 	}
 	return GlobalNewSyncQueueManager.GetAllStatus()
+}
+
+// CheckNewTaskStatusBySource 使用已知来源查询内存队列，不为目录列表重复读库。
+func CheckNewTaskStatusBySource(id uint, kind SyncTaskType, source models.SourceType) int {
+	m := GlobalNewSyncQueueManager
+	if m == nil {
+		return TaskStatusNone
+	}
+	m.mutex.RLock()
+	q := m.queues[source]
+	m.mutex.RUnlock()
+	if q == nil {
+		return TaskStatusNone
+	}
+	return q.CheckTaskStatus(id, kind)
+}
+
+// StopAllContext 关闭新增任务，取消所有来源并共用截止时间等待真实退出。
+func (m *NewSyncQueueManager) StopAllContext(ctx context.Context) error {
+	m.mutex.Lock()
+	m.stopped = true
+	queues := make([]*NewSyncQueuePerType, 0, len(m.queues))
+	for _, q := range m.queues {
+		queues = append(queues, q)
+	}
+	m.mutex.Unlock()
+	for _, q := range queues {
+		q.Stop()
+	}
+	for _, q := range queues {
+		q.mutex.RLock()
+		done := q.processorDone
+		q.mutex.RUnlock()
+		if done != nil {
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+	return nil
 }

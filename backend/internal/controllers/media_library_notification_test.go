@@ -87,7 +87,7 @@ func TestMediaLibraryWebhookSendsSharedRules(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	manager := notificationmanager.NewEnhancedNotificationManager(conn, nil)
+	manager := notificationmanager.NewEnhancedNotificationManager(conn, nil, notificationmanager.ChannelFactory{})
 	if err := manager.LoadChannels(); err != nil {
 		t.Fatal(err)
 	}

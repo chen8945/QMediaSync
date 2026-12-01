@@ -15,6 +15,7 @@ import (
 	notificationconfig "qmediasync/internal/notification/config"
 	"qmediasync/internal/notificationmanager"
 	"qmediasync/internal/requests"
+	"qmediasync/internal/telegram"
 	"qmediasync/internal/validation"
 
 	"github.com/gin-gonic/gin"
@@ -581,7 +582,7 @@ func TestChannelConnection(c *gin.Context) {
 			writeNotificationLookupError(c, err, true)
 			return
 		}
-		handler = notificationmanager.NewTelegramChannelHandlerWithProxy(&config, models.GetHTTPProxy())
+		handler = telegramTestSender{config: config, proxy: models.GetHTTPProxy()}
 		secrets = []string{config.BotToken}
 
 	case "meow":
@@ -703,3 +704,15 @@ func writeNotificationError(c *gin.Context, err error, message string) {
 	}
 	httpapi.Failure(c, status, failure)
 }
+
+// 测试发送不登记授权或启动后台。
+type telegramTestSender struct {
+	config models.TelegramChannelConfig
+	proxy  string
+}
+
+func (h telegramTestSender) Send(ctx context.Context, n *models.Notification) error {
+	return telegram.TestNotification(ctx, &h.config, h.proxy, n)
+}
+func (telegramTestSender) GetChannelType() string { return "telegram" }
+func (telegramTestSender) IsHealthy() bool        { return true }

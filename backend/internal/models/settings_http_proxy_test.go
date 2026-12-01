@@ -186,6 +186,9 @@ func TestInitNotificationManagerProxyLogRedactsCredentials(t *testing.T) {
 	if err := db.Db.Create(&notification.TelegramChannelConfig{ChannelID: channel.ID, BotToken: "bot-token", ChatID: "chat-id"}).Error; err != nil {
 		t.Fatal(err)
 	}
+	notificationmanager.GlobalEnhancedNotificationManager = notificationmanager.NewEnhancedNotificationManager(db.Db, GetHTTPProxy, notificationmanager.ChannelFactory{Telegram: func(*notification.TelegramChannelConfig, string) (notificationmanager.ChannelHandler, error) {
+		return notificationmanager.NewMeoWChannelHandler(&notification.MeoWChannelConfig{}), nil
+	}})
 	InitNotificationManager()
 	if _, err := SaveHTTPProxy(context.Background(), "socks5://user:secret@10.0.0.5:1080", nil); err != nil {
 		t.Fatal(err)

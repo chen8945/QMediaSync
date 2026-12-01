@@ -11,6 +11,7 @@ import (
 	"qmediasync/internal/models"
 	"qmediasync/internal/requests"
 	"qmediasync/internal/synccron"
+	"qmediasync/internal/taskcontrol"
 	v115open "qmediasync/internal/v115/openapi"
 
 	"github.com/gin-gonic/gin"
@@ -236,19 +237,7 @@ func StartSyncByPath(c *gin.Context) {
 	if !ok {
 		return
 	}
-	// syncPath.SetIsFullSync(false)
-	// 添加同步任务到队列
-	taskObj := &synccron.NewSyncTask{
-		ID:           syncPath.ID,
-		SourcePath:   "",
-		SourcePathId: "",
-		TargetPath:   "",
-		AccountId:    syncPath.AccountId,
-		SourceType:   syncPath.SourceType,
-		IsFile:       false,
-		TaskType:     synccron.SyncTaskTypeStrm,
-	}
-	if err := synccron.AddNewSyncTask(taskObj); err != nil {
+	if err := taskcontrol.EnqueueSync(syncPath, false, nil); err != nil {
 		writeTaskEnqueueError(c, err, "添加同步任务失败")
 		return
 	}
@@ -276,7 +265,6 @@ func StopSyncByPath(c *gin.Context) {
 	if !ok {
 		return
 	}
-	// syncPath.SetIsFullSync(false)
 	synccron.CancelNewSyncTask(syncPath.ID, synccron.SyncTaskTypeStrm)
 
 	httpapi.Success(c, http.StatusOK, nil, "同步任务已停止")
@@ -316,22 +304,7 @@ func FullStart115Sync(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := syncPath.SetIsFullSync(true); err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "设置全量同步失败", Cause: err, Data: nil})
-		return
-	}
-	// 添加同步任务到队列
-	taskObj := &synccron.NewSyncTask{
-		ID:           syncPath.ID,
-		SourcePath:   "",
-		SourcePathId: "",
-		TargetPath:   "",
-		AccountId:    syncPath.AccountId,
-		SourceType:   syncPath.SourceType,
-		IsFile:       false,
-		TaskType:     synccron.SyncTaskTypeStrm,
-	}
-	if err := synccron.AddNewSyncTask(taskObj); err != nil {
+	if err := taskcontrol.EnqueueSync(syncPath, true, nil); err != nil {
 		writeTaskEnqueueError(c, err, "添加同步任务失败")
 		return
 	}

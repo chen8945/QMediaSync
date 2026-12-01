@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -18,9 +19,13 @@ import (
 	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/notification"
+	"qmediasync/internal/notificationmanager"
 	"qmediasync/internal/realtime"
 	"qmediasync/internal/synccron"
 	"qmediasync/internal/syncstrm"
+	"qmediasync/internal/taskcontrol"
+	"qmediasync/internal/telegram"
 	v115open "qmediasync/internal/v115/openapi"
 )
 
@@ -138,8 +143,14 @@ func initOthers() error {
 		return err
 	}
 	models.StartMediaLibrarySettingsRuntime()
-	models.InitNotificationManager()     // 初始化通知管理器
-	controllers.StartListenTelegramBot() // 初始化 Telegram Bot 监听
+	tasks := taskcontrol.New(func(ctx context.Context, n *notification.Notification) error {
+		return notificationmanager.GlobalEnhancedNotificationManager.SendNotification(ctx, n)
+	})
+	telegramRuntime := telegram.NewRuntime(tasks)
+	factory := telegramRuntime.Factory()
+	factory.Stop = func(ctx context.Context) error { return errors.Join(telegramRuntime.Stop(ctx), tasks.Stop(ctx)) }
+	notificationmanager.GlobalEnhancedNotificationManager = notificationmanager.NewEnhancedNotificationManager(db.Db, models.GetHTTPProxy, factory)
+	models.InitNotificationManager()
 	helpers.SubscribeSync(helpers.V115TokenInValidEvent, models.HandleV115TokenInvalid)
 	helpers.SubscribeSync(helpers.SaveOpenListTokenEvent, models.HandleOpenListTokenSaveSync)
 	models.FailAllRunningSyncTasks() // 将所有运行中的同步任务设置为失败状态
@@ -304,6 +315,8 @@ func initEnv() bool {
 		QMSApp.Stop()
 		return false
 	}
+	// 恢复完成后才开放外部控制，避免启动命令被遗留状态重置覆盖。
+	notificationmanager.GlobalEnhancedNotificationManager.StartAll()
 	return true
 }
 

@@ -18,6 +18,7 @@ import (
 	"qmediasync/internal/models"
 	"qmediasync/internal/notification"
 	"qmediasync/internal/notificationmanager"
+	"qmediasync/internal/telegram"
 	"qmediasync/internal/validation"
 )
 
@@ -148,7 +149,7 @@ func TestChannelApplyCompletesAfterRequestCancellation(t *testing.T) {
 		preparations++
 		cancel()
 		return ""
-	})
+	}, telegram.NewRuntime(nil).Factory())
 	notificationmanager.GlobalEnhancedNotificationManager = manager
 	result, err := CreateTelegram(
 		ctx,
@@ -286,7 +287,7 @@ func TestChannelRuleStatusAndDeleteApplyToExistingManager(t *testing.T) {
 		received <- struct{}{}
 	}))
 	t.Cleanup(remote.Close)
-	manager := notificationmanager.NewEnhancedNotificationManager(conn, nil)
+	manager := notificationmanager.NewEnhancedNotificationManager(conn, nil, telegram.NewRuntime(nil).Factory())
 	notificationmanager.GlobalEnhancedNotificationManager = manager
 	created, err := CreateWebhook(t.Context(), notification.WebhookInput{
 		Edit: notification.ChannelEdit{ChannelName: "webhook"},

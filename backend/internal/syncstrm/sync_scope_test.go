@@ -3,6 +3,7 @@ package syncstrm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -470,5 +471,31 @@ func TestAcquiredRootDoesNotFollowRetargetedSymlink(t *testing.T) {
 	}
 	if err := ensureGeneratedStrmPathWithinResolvedRoot(s.scopeLocalRoot, filepath.Join(link, "video.strm")); err != nil {
 		t.Fatalf("重新申请许可必须绑定新根：%v", err)
+	}
+}
+
+func TestAcceptedFullIntentSurvivesScopeRefresh(t *testing.T) {
+	for _, forced := range []bool{false, true} {
+		t.Run(fmt.Sprint(forced), func(t *testing.T) {
+			s := newScopeTestSync(t)
+			defer s.Cancel()
+			if err := db.Db.Model(&models.SyncPath{}).Where("id = ?", s.SyncPathId).Update("is_full_sync", false).Error; err != nil {
+				t.Fatal(err)
+			}
+			s.ForceFullSync = forced
+			if err := s.acquireScope(); err != nil {
+				t.Fatal(err)
+			}
+			if s.FullSync != forced {
+				t.Fatal("等待范围后的配置刷新丢失本次全量意图")
+			}
+			var saved models.SyncPath
+			if err := db.Db.First(&saved, s.SyncPathId).Error; err != nil {
+				t.Fatal(err)
+			}
+			if saved.IsFullSync != forced {
+				t.Fatal("执行入口未记录全量重试意图")
+			}
+		})
 	}
 }

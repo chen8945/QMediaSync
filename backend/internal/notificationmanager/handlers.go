@@ -26,6 +26,8 @@ type ChannelHandler interface {
 type BackgroundHandler interface {
 	Start(ctx context.Context)
 	Stop()
+	Wait(context.Context) error
+	Finished() bool
 }
 
 // MeoWChannelHandler MeoW 渠道处理器

@@ -732,3 +732,11 @@ Windows 路径解析运行 `go test ./internal/strm/scope -run 'Test(ResolveLoca
 `TestApplicationsBackOffOnDatabaseFailure` 使用 `testing/synctest` 的虚拟时间与数据库故障夹具，验证应用覆盖集合查询或领取写入失败时不会空转、数据库恢复后继续应用，以及停止服务立即取消退避。配置保存回归验证事务回滚、本地目录创建失败警告和提交后创建目录的行为。
 
 前端复用已有两类响应解析，定向运行目录操作、同步与刮削 API、表单及保存组合式函数用例，核对导航、刷新和请求错误；无新增普通文案、样式或文件结构断言。
+
+## Telegram 与任务受理
+
+运行 `go test -p 1 ./internal/telegram ./internal/taskcontrol ./internal/notificationmanager ./internal/synccron ./internal/controllers ./internal/notification/config ./internal/models ./internal/syncstrm ./internal/backup ./internal/app`；并发变更对 telegram、taskcontrol、notificationmanager、synccron 运行 `-race`，对控制器受理、通知配置、维护停止和同步范围的相关用例补充定向 race，最后运行全后端测试、vet 和构建。
+
+长期回归验证真实 HTTP 的长文本与实体、纯空白分段过滤及末段键盘、图片 multipart、确定失败回退、限流取消和文件释放；同 Token 的代理/渠道/启停/凭据变更去重、重复渠道与撤权准入、慢 Bot 隔离、初始化取消及重复重配排空；受理拒绝、全量意图与范围刷新、独立终结结果，以及慢汇总下的队列推进、容量拒绝和完整结果计数。`TestPolling*` 验证处理完成前不发送下一批确认、重载保留未领取更新、损坏更新隔离与轮询限流取消；`TestQueueLateCancellationPreservesTerminalOutcome` 通过隔离子进程运行真实本地 STRM，验证已完成后取消、已完成后停止、已失败后取消均保留持久终态。测试通过公开接口或传输替身验证行为，不保留一次性的 SDK 对比程序或机器相关耗时断言。
+
+性能对照使用同工具链、合法图片、本地 HTTP 替身和相同并发，分别记录请求数、连接数、延迟、分配量、SQL 与队列等待；真实 Telegram、外部代理、PostgreSQL 和 NAS 文件系统另行验收。通知 PostgreSQL 验证运行 `go test -p 1 -tags=integration ./internal/models -run '^TestNotification(Persistence|WriteDeleteSerialization)Postgres$' -v`，未配置隔离 DSN 的跳过不算通过。协议和生命周期见[Telegram 配置](../operations/configuration.md#telegram-通知与控制)，队列和批次见[任务受理](../architecture/sync-orchestration.md#任务受理与命令批次)。

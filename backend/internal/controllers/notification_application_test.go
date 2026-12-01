@@ -23,6 +23,7 @@ import (
 	"qmediasync/internal/models"
 	"qmediasync/internal/notification"
 	"qmediasync/internal/notificationmanager"
+	"qmediasync/internal/telegram"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -50,7 +51,7 @@ func setupNotificationApplicationTest(t *testing.T, getProxyURL func() string) (
 	oldDB, oldManager, oldLogger := db.Db, notificationmanager.GlobalEnhancedNotificationManager, helpers.AppLogger
 	db.Db = conn
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	manager := notificationmanager.NewEnhancedNotificationManager(conn, getProxyURL)
+	manager := notificationmanager.NewEnhancedNotificationManager(conn, getProxyURL, telegram.NewRuntime(nil).Factory())
 	notificationmanager.GlobalEnhancedNotificationManager = manager
 	t.Cleanup(func() {
 		db.Db = oldDB

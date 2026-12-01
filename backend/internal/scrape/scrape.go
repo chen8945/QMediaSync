@@ -197,6 +197,9 @@ func (s *Scrape) Start() bool {
 	return true
 }
 
+// Cancel 只撤销执行 context，目录运行态由真实执行退出时收尾。
+func (s *Scrape) Cancel() { s.ctxCancel() }
+
 func (s *Scrape) Stop() {
 	helpers.AppLogger.Infof("停止刮削目录 %s", s.scrapePath.SourcePath)
 	// 取消上下文，通知其他协程取消任务

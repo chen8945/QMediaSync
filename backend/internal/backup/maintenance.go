@@ -30,9 +30,9 @@ var stopWebhookWorker = emby.StopWebhookWorker
 var startWebhookWorker = emby.StartWebhookWorker
 
 // 恢复维护期间停止任务入口，门禁始终拒绝旧后台任务的后续 SQL。
-func stopAllTasks() error {
+func stopAllTasks(ctx context.Context) error {
 	// Webhook 收件和后台执行独立于同步 busy 标记，先等待其退出。
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := directoryops.Default.Stop(ctx); err != nil {
 		return fmt.Errorf("等待目录操作退出失败：%w", err)
@@ -52,7 +52,11 @@ func stopAllTasks() error {
 		return fmt.Errorf("停止媒体服务器 Webhook 后台处理失败：%w", err)
 	}
 	models.StopEmbyLibraryRefreshCoordinator()
-	synccron.PauseAllNewSyncQueues()
+	if queue := synccron.GlobalNewSyncQueueManager; queue != nil {
+		if err := queue.StopAllContext(ctx); err != nil {
+			return fmt.Errorf("等待同步任务队列退出失败：%w", err)
+		}
+	}
 	for _, scheduler := range []*cron.Cron{synccron.SyncCron, synccron.GlobalCron, synccron.TokenCron} {
 		if scheduler == nil {
 			continue
@@ -170,6 +174,11 @@ func beginRestoreMaintenanceRuntime(ctx context.Context) (*restoreMaintenance, e
 	runningResult.RestartRequired = true
 	progressMu.Unlock()
 	realtime.GlobalLifecycle.Shutdown()
+	// 控制入口先于 SQL 门禁关闭，已准入命令仍有机会在原数据库中排空。
+	var controlErr error
+	if manager := notificationmanager.GlobalEnhancedNotificationManager; manager != nil {
+		controlErr = manager.StopControlContext(ctx)
+	}
 
 	// 已接收的设置仍须完成提交及本地应用，再关闭它们使用的 SQL 入口。
 	settingsErr := models.StopSettingsRuntime(ctx)
@@ -178,7 +187,11 @@ func beginRestoreMaintenanceRuntime(ctx context.Context) (*restoreMaintenance, e
 	maintenance, err := db.BeginMaintenance(ctx, db.Db)
 	if err != nil {
 		cancel()
-		return nil, errors.Join(err, settingsErr, mediaSettingsErr)
+		return nil, errors.Join(err, controlErr, settingsErr, mediaSettingsErr)
+	}
+	if controlErr != nil {
+		cancel()
+		return nil, fmt.Errorf("等待 Telegram 控制退出失败：%w", controlErr)
 	}
 	if settingsErr != nil || mediaSettingsErr != nil {
 		cancel()
@@ -198,7 +211,7 @@ func beginRestoreMaintenanceRuntime(ctx context.Context) (*restoreMaintenance, e
 		restoreRequests.Lock()
 	}
 	restoreRequests.Unlock()
-	if err := pauseTasks(); err != nil {
+	if err := pauseTasks(ctx); err != nil {
 		cancel()
 		return nil, err
 	}

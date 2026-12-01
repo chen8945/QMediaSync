@@ -151,7 +151,7 @@ func ledgerRecoveryNotifications(t *testing.T) (*atomic.Int32, <-chan struct{}) 
 		t.Fatal(err)
 	}
 	oldManager := notificationmanager.GlobalEnhancedNotificationManager
-	manager := notificationmanager.NewEnhancedNotificationManager(db.Db, func() string { return "" })
+	manager := notificationmanager.NewEnhancedNotificationManager(db.Db, func() string { return "" }, notificationmanager.ChannelFactory{})
 	notificationmanager.GlobalEnhancedNotificationManager = manager
 	t.Cleanup(func() { notificationmanager.GlobalEnhancedNotificationManager = oldManager })
 	if err := manager.LoadChannels(); err != nil {

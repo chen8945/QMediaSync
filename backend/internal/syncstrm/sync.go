@@ -56,19 +56,20 @@ const (
 var calculateMetadataFileSHA1 = helpers.FileSHA1
 
 type SyncStrm struct {
-	SyncDriver   driverImpl
-	Account      *models.Account // 网盘账号，如果是本地类型则为 nil
-	Sync         *models.Sync    // 同步记录，Start 方法会生成
-	SourcePath   string          // 来源路径
-	SourcePathId string
-	LastSyncAt   int64 // 最后同步时间
-	TmpSyncPath  bool
-	TargetPath   string
-	Config       SyncStrmConfig
-	Context      context.Context
-	Cancel       context.CancelFunc
-	FullSync     bool // 是否是全量同步
-	IsFile       bool // 是否是文件
+	SyncDriver    driverImpl
+	Account       *models.Account // 网盘账号，如果是本地类型则为 nil
+	Sync          *models.Sync    // 同步记录，Start 方法会生成
+	SourcePath    string          // 来源路径
+	SourcePathId  string
+	LastSyncAt    int64 // 最后同步时间
+	TmpSyncPath   bool
+	TargetPath    string
+	Config        SyncStrmConfig
+	Context       context.Context
+	Cancel        context.CancelFunc
+	FullSync      bool // 是否是全量同步
+	ForceFullSync bool // 本次已受理任务的全量意图，不提前改共享目录
+	IsFile        bool // 是否是文件
 
 	threadSettings models.SettingThreadAndRapidWait
 

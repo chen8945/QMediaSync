@@ -16,17 +16,26 @@ import (
 type EnhancedNotificationManager struct {
 	handlers         map[uint]*channelInfo
 	rules            map[string][]uint
-	telegramCommands map[string]func([]string) helpers.CommandResponse
-	telegramUpdates  map[uint]telegramUpdateCursor
-	commandRevision  uint64
-	backgrounds      map[*TelegramChannelHandler]struct{}
+	backgrounds      map[BackgroundHandler]struct{}
 	mu               sync.RWMutex
 	db               *gorm.DB
 	getProxyURL      func() string
+	factory          ChannelFactory
 	revisions        map[uint]uint64
 	rulesRevision    uint64
-	started          bool
-	stopped          bool
+	started, stopped bool
+}
+
+// ChannelFactory 由应用装配 Telegram 实现，准备不做网络 I/O。
+type ChannelFactory struct {
+	// Telegram 根据渠道配置和代理准备 Telegram 通知渠道。
+	Telegram func(*notification.TelegramChannelConfig, string) (ChannelHandler, error)
+	// Remove 在渠道删除后清理与其关联的 Bot 状态。
+	Remove func(uint)
+	// Stop 停止并等待工厂拥有的后台服务退出。
+	Stop func(context.Context) error
+	// StopControl 撤销 Telegram 命令准入并等待在途控制操作结束。
+	StopControl func(context.Context) error
 }
 
 type channelInfo struct {
@@ -39,11 +48,11 @@ type channelInfo struct {
 var GlobalEnhancedNotificationManager *EnhancedNotificationManager
 
 // NewEnhancedNotificationManager 创建模块内稳定的通知管理器。
-func NewEnhancedNotificationManager(db *gorm.DB, getProxyURL func() string) *EnhancedNotificationManager {
+func NewEnhancedNotificationManager(db *gorm.DB, getProxyURL func() string, factory ChannelFactory) *EnhancedNotificationManager {
 	return &EnhancedNotificationManager{
 		handlers: make(map[uint]*channelInfo), rules: make(map[string][]uint),
-		telegramUpdates: make(map[uint]telegramUpdateCursor),
-		revisions:       make(map[uint]uint64), backgrounds: make(map[*TelegramChannelHandler]struct{}), db: db, getProxyURL: getProxyURL,
+
+		revisions: make(map[uint]uint64), backgrounds: make(map[BackgroundHandler]struct{}), db: db, getProxyURL: getProxyURL, factory: factory,
 	}
 }
 
@@ -84,29 +93,10 @@ func (m *EnhancedNotificationManager) GetChannels() []notification.NotificationC
 	return channels
 }
 
-// RegisterTelegramCommands 发布命令副本，不在登记锁内调用渠道。
-func (m *EnhancedNotificationManager) RegisterTelegramCommands(cmds map[string]func([]string) helpers.CommandResponse) {
-	commands := copyCommands(cmds)
-	m.mu.Lock()
-	m.telegramCommands = commands
-	m.commandRevision++
-	revision := m.commandRevision
-	handlers := make([]*TelegramChannelHandler, 0)
-	for _, info := range m.handlers {
-		if tg, ok := info.handler.(*TelegramChannelHandler); ok {
-			handlers = append(handlers, tg)
-		}
+// StopControlContext 先关闭控制准入，保留队列收尾阶段的通知路由。
+func (m *EnhancedNotificationManager) StopControlContext(ctx context.Context) error {
+	if m.factory.StopControl != nil {
+		return m.factory.StopControl(ctx)
 	}
-	m.mu.Unlock()
-	for _, handler := range handlers {
-		handler.setCommandSnapshot(commands, revision)
-	}
-}
-
-func copyCommands(cmds map[string]func([]string) helpers.CommandResponse) map[string]func([]string) helpers.CommandResponse {
-	result := make(map[string]func([]string) helpers.CommandResponse, len(cmds))
-	for name, command := range cmds {
-		result[name] = command
-	}
-	return result
+	return nil
 }

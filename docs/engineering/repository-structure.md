@@ -24,6 +24,9 @@ qmediasync/
 │   │   ├── controllers/             # HTTP 绑定、校验、业务调用与结果投影
 │   │   ├── directoryops/            # 目录写入准入、持久操作与合并应用
 │   │   ├── scrapeconfig/            # 刮削保存命令、纯校验与模型转换
+│   │   ├── telegram/                # Bot 协议、发送快照、共享接收器及控制授权
+│   │   ├── taskcontrol/             # HTTP/Telegram 共用受理、路径查询和真实批次结果
+│   │   ├── notificationmanager/     # 稳定渠道、规则及通用可等待后台
 │   │   ├── notification/            # 通知配置类型与共用纯校验
 │   │   │   └── config/              # 通知配置写入、事务与应用编排
 │   │   ├── v115/
@@ -104,3 +107,5 @@ fnOS 模板和生命周期脚本的局部约束见 [原生包说明](../../packa
 - 后端：[qicfan/qmediasync](https://github.com/qicfan/qmediasync)
 - 前端：[qicfan/q115-strm-frontend](https://github.com/qicfan/q115-strm-frontend)
 - Wiki：[qicfan/qmediasync/wiki](https://github.com/qicfan/qmediasync/wiki)
+
+Telegram SDK 类型只在 `telegram` 中出现；HTTP 与 Telegram 的任务受理共用 `taskcontrol`，目录执行与结果仍归 `synccron`。`telegram` 通过注入的任务操作接口访问 `taskcontrol` 的业务数据类型，不依赖 controllers；manager 不导入 telegram、taskcontrol 或 models。app 装配具体实现，models 只对已装配通知实例应用配置。运行契约见[Telegram 通知与控制](../operations/configuration.md#telegram-通知与控制)。

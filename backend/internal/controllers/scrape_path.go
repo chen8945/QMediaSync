@@ -11,6 +11,7 @@ import (
 	"qmediasync/internal/models"
 	"qmediasync/internal/requests"
 	"qmediasync/internal/synccron"
+	"qmediasync/internal/taskcontrol"
 )
 
 // GetScrapePathes 获取刮削路径列表
@@ -104,23 +105,12 @@ func ScanScrapePath(c *gin.Context) {
 		writeScrapePathError(c, err, "获取刮削目录失败")
 		return
 	}
-	// 添加刮削任务到队列
-	taskObj := &synccron.NewSyncTask{
-		ID:           scrapePath.ID,
-		SourcePath:   "",
-		SourcePathId: "",
-		TargetPath:   "",
-		AccountId:    scrapePath.AccountId,
-		SourceType:   scrapePath.SourceType,
-		IsFile:       false,
-		TaskType:     synccron.SyncTaskTypeScrape,
-	}
-	if err := synccron.AddNewSyncTask(taskObj); err != nil {
+	if err := taskcontrol.EnqueueScrape(scrapePath, nil); err != nil {
 		writeTaskEnqueueError(c, err, "添加刮削任务失败")
 		return
 	}
 
-	httpapi.Success(c, http.StatusAccepted, gin.H{"task_id": taskObj.ID, "status": "submitted"}, "刮削任务已添加到队列")
+	httpapi.Success(c, http.StatusAccepted, gin.H{"task_id": scrapePath.ID, "status": "submitted"}, "刮削任务已添加到队列")
 }
 
 // ToggleScrapePathCron 切换刮削路径的定时任务

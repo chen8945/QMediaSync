@@ -48,7 +48,7 @@ func setupBackupTest(t *testing.T) *gorm.DB {
 	progressMu.Lock()
 	runningResult = BackupOrRestoreResult{Status: "idle"}
 	progressMu.Unlock()
-	pauseTasks, resumeTasks = func() error { return nil }, func() error { return nil }
+	pauseTasks, resumeTasks = func(context.Context) error { return nil }, func() error { return nil }
 	models.AllTables = []any{&backupTestItem{}}
 	models.GlobalBackupService = nil
 	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
