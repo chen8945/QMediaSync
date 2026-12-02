@@ -231,14 +231,17 @@ func (s *Service) run() {
 		for _, b := range items {
 			b.mu.Lock()
 			ready := b.sealed && b.pending == 0 && b.accepted > 0
-			text := fmt.Sprintf("%s：成功 %d，失败 %d，部分完成 %d，扫描不完整 %d，取消 %d，受理拒绝 %d", b.kind.DisplayName(), b.succeeded, b.failed, b.partial, b.incomplete, b.cancelled, b.rejected)
+			kind := b.kind
+			result := notification.BatchResult{Succeeded: b.succeeded, Failed: b.failed, Partial: b.partial, Incomplete: b.incomplete, Cancelled: b.cancelled, Rejected: b.rejected}
 			b.mu.Unlock()
 			if !ready {
 				continue
 			}
+			result.TaskName = kind.DisplayName()
+			text := fmt.Sprintf("%s：成功 %d，失败 %d，部分完成 %d，扫描不完整 %d，取消 %d，受理拒绝 %d", result.TaskName, result.Succeeded, result.Failed, result.Partial, result.Incomplete, result.Cancelled, result.Rejected)
 			if s.notify != nil && s.ctx.Err() == nil {
 				ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
-				err := s.notify(ctx, &notification.Notification{Type: notification.SystemAlert, Title: "命令任务批次已结束", Content: text, Timestamp: time.Now(), Priority: notification.NormalPriority})
+				err := s.notify(ctx, &notification.Notification{Type: notification.SystemAlert, Title: "命令任务批次已结束", Content: text, Timestamp: time.Now(), Priority: notification.NormalPriority, BatchResult: &result})
 				if err != nil && helpers.AppLogger != nil {
 					helpers.AppLogger.Warnf("发送命令批次汇总失败：%s", helpers.SafeLogError(err))
 				}

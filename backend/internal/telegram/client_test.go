@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -135,6 +137,16 @@ func TestSendTextSkipsBlankPartsAndKeepsEntitiesAndKeyboard(t *testing.T) {
 			name:  "跳过首段与中间空白后保留实体偏移",
 			value: text{body: strings.Repeat(" ", 4096) + boundary + strings.Repeat("\n", 4096) + "结束", entities: append(bold(4096, 2), bold(12288, 2)...)},
 			want:  []text{{body: boundary, entities: bold(0, 2)}, {body: "结束", entities: bold(0, 2)}},
+		},
+		{
+			name:  "优先保留目录条目和段落",
+			value: text{body: strings.Repeat("甲", 3000) + "\n\n" + strings.Repeat("乙", 1500), entities: bold(3002, 1500)},
+			want:  []text{{body: strings.Repeat("甲", 3000) + "\n\n"}, {body: strings.Repeat("乙", 1500), entities: bold(0, 1500)}},
+		},
+		{
+			name:  "超长字段保留跨段实体",
+			value: text{body: strings.Repeat("😀", 2500), entities: bold(0, 5000)},
+			want:  []text{{body: strings.Repeat("😀", 2048), entities: bold(0, 4096)}, {body: strings.Repeat("😀", 452), entities: bold(0, 904)}},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -302,5 +314,98 @@ func TestSendNormalizesInvalidUTF8WithoutDroppingSurroundingText(t *testing.T) {
 	}
 	if value := await(t, received); value != "标题\nprefix��😀suffix\n" {
 		t.Fatalf("文本损坏：%q", value)
+	}
+}
+
+func TestResultNotificationsSendStructuredFactsAndBoldNames(t *testing.T) {
+	received := make(chan text, 1)
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Error(err)
+			return
+		}
+		defer r.MultipartForm.RemoveAll()
+		body, entities := "text", "entities"
+		if strings.HasSuffix(r.URL.Path, "sendPhoto") {
+			body, entities = "caption", "caption_entities"
+		}
+		value := text{body: r.FormValue(body)}
+		if encoded := r.FormValue(entities); encoded != "" {
+			if err := json.Unmarshal([]byte(encoded), &value.entities); err != nil {
+				t.Error(err)
+			}
+		}
+		if r.FormValue("parse_mode") != "" {
+			t.Error("动态媒体名不能解析为 HTML")
+		}
+		received <- value
+		success(w)
+	}))
+	defer remote.Close()
+	c, err := newClient("token", "", remote.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.http.CloseIdleConnections()
+	for _, media := range []struct{ kind, name string }{{"movie", "电影"}, {"tvshow", "电视剧"}} {
+		kind := media.kind
+		for _, year := range []int{2026, 0, -1} {
+			t.Run(fmt.Sprintf("%s/%d", kind, year), func(t *testing.T) {
+				result := &notification.ScrapeResult{Name: "<示例 & 😀>", Year: year, MediaType: kind, Category: "剧情", Resolution: "2160p"}
+				if kind == "tvshow" {
+					result.Episodes = "S01E01-03"
+				}
+				n := &notification.Notification{Type: notification.ScrapeFinished, Title: "旧标题", Content: "旧正文", Image: "https://example.invalid/poster.jpg", Timestamp: time.Date(2026, 12, 2, 10, 30, 0, 0, time.UTC), Metadata: map[string]any{"原元数据": "保留"}, ScrapeResult: result}
+				if err := c.send(t.Context(), "123", n); err != nil {
+					t.Fatal(err)
+				}
+				value := await(t, received)
+				name := result.Name
+				if year > 0 {
+					name += fmt.Sprintf("（%d）", year)
+				}
+				encoded := utf16.Encode([]rune(value.body))
+				var bold []string
+				for _, entity := range value.entities {
+					if entity.Type == models.MessageEntityTypeBold {
+						bold = append(bold, string(utf16.Decode(encoded[entity.Offset:entity.Offset+entity.Length])))
+					}
+				}
+				if !reflect.DeepEqual(bold, []string{"✅ 刮削整理完成", name, "原元数据:"}) {
+					t.Fatal("结果、媒体名或元数据实体不符", bold)
+				}
+				for _, field := range []string{"📊 类型：" + media.name, "🏷️ 类别：剧情", "🖥️ 分辨率：2160p", "⏰ 时间：2026-12-02 10:30:00", "原元数据: 保留"} {
+					if !strings.Contains(value.body, field) {
+						t.Fatal("通知字段缺失", field, value.body)
+					}
+				}
+				if strings.Contains(value.body, "📺 季集：S01E01-03") != (kind == "tvshow") || strings.Contains(value.body, "旧正文") || strings.Contains(value.body, "（0）") || strings.Contains(value.body, "（-1）") {
+					t.Fatal("媒体通知排版错误", value.body)
+				}
+			})
+		}
+	}
+	for _, test := range []struct {
+		name  string
+		kind  notification.NotificationType
+		batch *notification.BatchResult
+		want  []string
+	}{
+		{"混合批次", notification.SystemAlert, &notification.BatchResult{TaskName: "STRM 同步", Succeeded: 2, Failed: 1, Partial: 3, Incomplete: 4, Cancelled: 5, Rejected: 6}, []string{"🏁 任务批次已结束", "任务类型：STRM 同步", "成功：2", "失败：1", "部分完成：3", "扫描不完整：4", "取消：5", "本次未加入：6"}},
+		{"其他系统警告", notification.SystemAlert, nil, []string{"原始标题\n原始正文"}},
+		{"类型不匹配时沿用原文", notification.SyncFinished, &notification.BatchResult{Succeeded: 99}, []string{"原始标题\n原始正文"}},
+		{"旧刮削通知", notification.ScrapeFinished, nil, []string{"原始标题\n原始正文"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := c.send(t.Context(), "123", &notification.Notification{Type: test.kind, Title: "原始标题", Content: "原始正文", BatchResult: test.batch}); err != nil {
+				t.Fatal(err)
+			}
+			value := await(t, received)
+			for _, want := range test.want {
+				if !strings.Contains(value.body, want) {
+					t.Fatal("批次结果或旧通知丢失", want, value.body)
+				}
+			}
+		})
 	}
 }

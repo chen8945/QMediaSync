@@ -115,6 +115,21 @@ type Notification struct {
 	Timestamp time.Time            `json:"timestamp"`
 	Priority  NotificationPriority `json:"priority"`
 	Image     string               `json:"image"`
+	// 展示快照仅在进程内只读传递，避免改变其他渠道的正文和外部 JSON。
+	ScrapeResult *ScrapeResult `json:"-"`
+	BatchResult  *BatchResult  `json:"-"`
+}
+
+// ScrapeResult 保存刮削完成时已有的媒体事实。
+type ScrapeResult struct {
+	Name, MediaType, Category, Resolution, Episodes string
+	Year                                            int
+}
+
+// BatchResult 保存命令批次的任务类型和各类独立结果计数。
+type BatchResult struct {
+	TaskName                                                    string
+	Succeeded, Failed, Partial, Incomplete, Cancelled, Rejected int
 }
 
 // CustomWebhookChannelConfig 自定义 Webhook 渠道配置

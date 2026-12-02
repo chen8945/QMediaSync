@@ -15,6 +15,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/notification"
 	"qmediasync/internal/notificationmanager"
 	"qmediasync/internal/openlist"
 	"qmediasync/internal/realtime"
@@ -646,12 +647,13 @@ func (m *movieScrapeImpl) FinishMovie(mediaFile *models.ScrapeMediaFile) {
 	if mediaFile.Media != nil {
 		ctx := context.Background()
 		notif := &models.Notification{
-			Type:      models.ScrapeFinished,
-			Title:     fmt.Sprintf("✅ %s 刮削整理完成", mediaFile.Name),
-			Content:   fmt.Sprintf("📊 类型：电影，类别：%s，分辨率：%s\n⏰ 时间：%s", mediaFile.CategoryName, mediaFile.Resolution, time.Now().Format("2006-01-02 15:04:05")),
-			Image:     mediaFile.Media.PosterPath,
-			Timestamp: time.Now(),
-			Priority:  models.NormalPriority,
+			Type:         models.ScrapeFinished,
+			Title:        fmt.Sprintf("✅ %s 刮削整理完成", mediaFile.Name),
+			Content:      fmt.Sprintf("📊 类型：电影，类别：%s，分辨率：%s\n⏰ 时间：%s", mediaFile.CategoryName, mediaFile.Resolution, time.Now().Format("2006-01-02 15:04:05")),
+			Image:        mediaFile.Media.PosterPath,
+			Timestamp:    time.Now(),
+			Priority:     models.NormalPriority,
+			ScrapeResult: &notification.ScrapeResult{Name: mediaFile.Name, Year: mediaFile.Media.Year, MediaType: "movie", Category: mediaFile.CategoryName, Resolution: mediaFile.Resolution},
 		}
 		if notificationmanager.GlobalEnhancedNotificationManager != nil {
 			if err := notificationmanager.GlobalEnhancedNotificationManager.SendNotification(ctx, notif); err != nil {

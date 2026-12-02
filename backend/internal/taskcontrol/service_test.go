@@ -99,7 +99,7 @@ func TestSlowSummariesDoNotBlockTaskResultsOrDropAcceptedBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	started, release := make(chan struct{}), make(chan struct{})
-	summaries := make(chan string, 128)
+	summaries := make(chan *notification.Notification, 128)
 	var once sync.Once
 	s := New(func(ctx context.Context, n *notification.Notification) error {
 		once.Do(func() { close(started) })
@@ -108,7 +108,7 @@ func TestSlowSummariesDoNotBlockTaskResultsOrDropAcceptedBatches(t *testing.T) {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		summaries <- n.Content
+		summaries <- n
 		return nil
 	})
 	t.Cleanup(func() { _ = s.Stop(context.Background()) })
@@ -133,8 +133,12 @@ func TestSlowSummariesDoNotBlockTaskResultsOrDropAcceptedBatches(t *testing.T) {
 	}
 	close(release)
 	for range 128 {
-		if summary := receive(t, summaries); !strings.Contains(summary, "取消 1") || !strings.Contains(summary, "成功 0") {
+		summary := receive(t, summaries)
+		if !strings.Contains(summary.Content, "取消 1") || !strings.Contains(summary.Content, "成功 0") {
 			t.Fatal(summary)
+		}
+		if result := summary.BatchResult; result == nil || result.TaskName != "STRM 同步" || result.Cancelled != 1 || result.Succeeded+result.Failed+result.Partial+result.Incomplete+result.Rejected != 0 {
+			t.Fatal("慢汇总丢失结果快照", result)
 		}
 	}
 }
@@ -184,8 +188,8 @@ func TestFastExecutionFailuresAreSealedIntoOneBatch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	summaries := make(chan string, 2)
-	s := New(func(_ context.Context, n *notification.Notification) error { summaries <- n.Content; return nil })
+	summaries := make(chan *notification.Notification, 2)
+	s := New(func(_ context.Context, n *notification.Notification) error { summaries <- n; return nil })
 	defer s.Stop(context.Background())
 	q.ResumeAll()
 	receipt, err := s.Submit(t.Context(), synccron.SyncTaskTypeStrm, 0, false)
@@ -193,8 +197,11 @@ func TestFastExecutionFailuresAreSealedIntoOneBatch(t *testing.T) {
 		t.Fatal(receipt, err)
 	}
 	summary := receive(t, summaries)
-	if !strings.Contains(summary, "失败 20") || !strings.Contains(summary, "成功 0") {
+	if !strings.Contains(summary.Content, "失败 20") || !strings.Contains(summary.Content, "成功 0") {
 		t.Fatal("提前执行失败被遗漏或误报成功", summary)
+	}
+	if result := summary.BatchResult; result == nil || result.Failed != 20 || result.Succeeded+result.Partial+result.Incomplete+result.Cancelled+result.Rejected != 0 {
+		t.Fatal("快速执行结果与快照不一致", result)
 	}
 	if err := q.StopAllContext(t.Context()); err != nil {
 		t.Fatal(err)

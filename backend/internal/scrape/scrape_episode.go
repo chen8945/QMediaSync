@@ -14,6 +14,7 @@ import (
 
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/notification"
 	"qmediasync/internal/notificationmanager"
 	"qmediasync/internal/realtime"
 	"qmediasync/internal/syncstrm"
@@ -215,12 +216,13 @@ func (t *tvShowScrapeImpl) FinishEpisode(mediaFile *models.ScrapeMediaFile) {
 	if mediaFile.Media != nil {
 		ctx := context.Background()
 		notif := &models.Notification{
-			Type:      models.ScrapeFinished,
-			Title:     fmt.Sprintf("✅ %s 刮削整理完成", mediaFile.Name),
-			Content:   fmt.Sprintf("📊 类型：电视剧，类别：%s，分辨率：%s\n📺 季集：%s\n⏰ 时间：%s", mediaFile.CategoryName, mediaFile.Resolution, seasonStr, time.Now().Format("2006-01-02 15:04:05")),
-			Image:     mediaFile.Media.PosterPath,
-			Timestamp: time.Now(),
-			Priority:  models.NormalPriority,
+			Type:         models.ScrapeFinished,
+			Title:        fmt.Sprintf("✅ %s 刮削整理完成", mediaFile.Name),
+			Content:      fmt.Sprintf("📊 类型：电视剧，类别：%s，分辨率：%s\n📺 季集：%s\n⏰ 时间：%s", mediaFile.CategoryName, mediaFile.Resolution, seasonStr, time.Now().Format("2006-01-02 15:04:05")),
+			Image:        mediaFile.Media.PosterPath,
+			Timestamp:    time.Now(),
+			Priority:     models.NormalPriority,
+			ScrapeResult: &notification.ScrapeResult{Name: mediaFile.Name, Year: mediaFile.Media.Year, MediaType: "tvshow", Category: mediaFile.CategoryName, Resolution: mediaFile.Resolution, Episodes: seasonStr},
 		}
 		if notificationmanager.GlobalEnhancedNotificationManager != nil {
 			if err := notificationmanager.GlobalEnhancedNotificationManager.SendNotification(ctx, notif); err != nil {

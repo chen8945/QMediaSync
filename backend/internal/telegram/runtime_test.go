@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -82,6 +83,22 @@ func TestRuntimeReloadKeepsOnePollerAndCommandClaim(t *testing.T) {
 					menus.Add(1)
 					if !strings.Contains(r.FormValue("scope"), "all_private_chats") {
 						t.Error("菜单作用域改变")
+					}
+					var commands []models.BotCommand
+					if err := json.Unmarshal([]byte(r.FormValue("commands")), &commands); err != nil {
+						t.Error(err)
+					}
+					positions := map[string]int{}
+					for i, command := range commands {
+						positions[command.Command] = i
+					}
+					for _, command := range []string{"strm_sync", "strm_inc", "scrape", "get_strm_path", "get_scrape_path", "help", "status"} {
+						if _, ok := positions[command]; !ok {
+							t.Error("菜单遗漏旧命令", command)
+						}
+					}
+					if positions["strm_sync"] > positions["strm_inc"] {
+						t.Error("菜单全量未排在增量前")
 					}
 					io.WriteString(w, `{"ok":true,"result":true}`)
 				case "sendMessage":
@@ -280,5 +297,77 @@ func TestSharedBotAuthorizationAndRevokeDoNotHoldRegistryLock(t *testing.T) {
 	b.Stop()
 	if err := runtime.Stop(ctx2); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCommandErrorSendsOneContextualReplyWithoutRepeatingTask(t *testing.T) {
+	for _, test := range []struct {
+		command, want string
+		submitted     int
+	}{
+		{"strm_inc #7", "已加入队列：1 个目录", 1},
+		{"get_strm_path #2 #20", "目录查询失败", 0},
+	} {
+		t.Run(test.command, func(t *testing.T) {
+			confirmed := make(chan struct{})
+			received := make(chan string, 4)
+			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var err error
+				if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+					err = r.ParseMultipartForm(1 << 20)
+				} else {
+					err = r.ParseForm()
+				}
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if r.MultipartForm != nil {
+					defer r.MultipartForm.RemoveAll()
+				}
+				switch filepath.Base(r.URL.Path) {
+				case "getMe":
+					io.WriteString(w, `{"ok":true,"result":{"id":1,"is_bot":true,"username":"test_bot"}}`)
+				case "getUpdates":
+					offset, _ := strconv.Atoi(r.FormValue("offset"))
+					if offset <= 41 {
+						fmt.Fprintf(w, `{"ok":true,"result":[{"update_id":41,"callback_query":{"id":"q","data":%q,"message":{"date":0,"chat":{"id":123}}}}]}`, test.command)
+					} else {
+						close(confirmed)
+						<-r.Context().Done()
+					}
+				case "sendMessage":
+					received <- r.FormValue("text")
+					success(w)
+				default:
+					io.WriteString(w, `{"ok":true,"result":true}`)
+				}
+			}))
+			t.Cleanup(remote.Close)
+			op := &commandOperations{receipt: &taskcontrol.Receipt{Accepted: []uint{7}}, err: errors.New("secret database error")}
+			runtime := NewRuntime(op)
+			runtime.endpoint = remote.URL
+			handler, err := runtime.prepare(&notification.TelegramChannelConfig{ChannelID: 1, BotToken: "token", ChatID: "123"}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			channel := handler.(*Channel)
+			t.Cleanup(func() {
+				channel.Stop()
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := runtime.Stop(ctx); err != nil {
+					t.Error(err)
+				}
+			})
+			channel.Start(t.Context())
+			await(t, confirmed)
+			if len(received) != 1 || op.submitted != test.submitted {
+				t.Fatal("已解释的错误重复回复或重复提交", len(received), op.submitted)
+			}
+			if body := <-received; !strings.Contains(body, test.want) || strings.Contains(body, "secret") || strings.Contains(body, "操作失败，请") {
+				t.Fatal("丢失具体结果或泄露底层错误", body)
+			}
+		})
 	}
 }

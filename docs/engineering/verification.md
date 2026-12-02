@@ -739,4 +739,10 @@ Windows 路径解析运行 `go test ./internal/strm/scope -run 'Test(ResolveLoca
 
 长期回归验证真实 HTTP 的长文本与实体、纯空白分段过滤及末段键盘、图片 multipart、确定失败回退、限流取消和文件释放；同 Token 的代理/渠道/启停/凭据变更去重、重复渠道与撤权准入、慢 Bot 隔离、初始化取消及重复重配排空；受理拒绝、全量意图与范围刷新、独立终结结果，以及慢汇总下的队列推进、容量拒绝和完整结果计数。`TestPolling*` 验证处理完成前不发送下一批确认、重载保留未领取更新、损坏更新隔离与轮询限流取消；`TestQueueLateCancellationPreservesTerminalOutcome` 通过隔离子进程运行真实本地 STRM，验证已完成后取消、已完成后停止、已失败后取消均保留持久终态。测试通过公开接口或传输替身验证行为，不保留一次性的 SDK 对比程序或机器相关耗时断言。
 
+消息与导航回归复用 `telegram/commands_test.go`、`client_test.go`、`runtime_test.go`：保护首页范围与全量顺序、原 ID 和默认全部语义、只读导航的页大小与来源、逻辑大页和全部刮削不漏目录、空状态和零时间、部分受理后中断的真实反馈，以及错误只回复一次且不重复提交。真实 HTTP 验证段落边界、跨段实体、媒体名与正年份加粗、缺失年份省略和六类批次计数；`scrape/scrape_notification_test.go` 验证完成事件使用已保存媒体年份而非识别提示，`notification` 与 `notificationmanager/handlers_test.go` 验证快照不进入 JSON 且其他渠道负载不变。
+
+`telegram/panels_test.go` 通过真实 SDK 和本地 HTTP 保护导航原地编辑、任务单次受理与独立回执、通知不被覆盖、旧回调兼容、查询重试保留参数、多段增长清空旧按钮和收缩仅删除本组消息。回归覆盖明确不可编辑时重建、内容无变化、未知结果不补发、部分成功后的消息追踪与再次清理、会话隔离、历史有界及淘汰后旧按钮仍可用；通过命令处理入口连续处理两次回调，验证分段删除后已排队的点击仍更新原菜单，并保护重建前旧回调、已移除分段关联的会话隔离和有界保留。限流等待使用可控屏障取消，不保留一次性实机夹具或真实凭据。
+
+阻塞回归使用可控查询、慢回复、慢汇总、限流和上传屏障验证取消及退出，复用现有队列结果压力和重载用例；不依赖长时间 Sleep、机器相关耗时门槛或实现结构判断正确性。审查触达的锁范围，确认格式化、SQL、网络和等待在登记／计数锁外；race 只检查数据竞争，不能代替阻塞和退出验证。同 Bot 的同步命令、渠道分发和批次发送仍会串行等待，操作系统文件 I/O 也不保证立即响应取消。手机端按钮排列、真实海报题注、长消息和指定会话中的操作范围需单独进行 Telegram 实机验收，本地 HTTP 通过不能记为实机通过。
+
 性能对照使用同工具链、合法图片、本地 HTTP 替身和相同并发，分别记录请求数、连接数、延迟、分配量、SQL 与队列等待；真实 Telegram、外部代理、PostgreSQL 和 NAS 文件系统另行验收。通知 PostgreSQL 验证运行 `go test -p 1 -tags=integration ./internal/models -run '^TestNotification(Persistence|WriteDeleteSerialization)Postgres$' -v`，未配置隔离 DSN 的跳过不算通过。协议和生命周期见[Telegram 配置](../operations/configuration.md#telegram-通知与控制)，队列和批次见[任务受理](../architecture/sync-orchestration.md#任务受理与命令批次)。

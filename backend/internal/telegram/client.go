@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -90,36 +89,15 @@ type text struct {
 }
 
 func units(s string) int { return len(utf16.Encode([]rune(s))) }
-func render(n *notification.Notification) text {
-	var b strings.Builder
-	b.WriteString(n.Title)
-	b.WriteByte('\n')
-	b.WriteString(n.Content)
-	b.WriteByte('\n')
-	keys := make([]string, 0, len(n.Metadata))
-	for key := range n.Metadata {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	entities := []models.MessageEntity{}
-	if n.Title != "" {
-		entities = append(entities, models.MessageEntity{Type: models.MessageEntityTypeBold, Offset: 0, Length: units(n.Title)})
-	}
-	for _, key := range keys {
-		offset := units(b.String())
-		b.WriteString(key)
-		b.WriteString(": ")
-		entities = append(entities, models.MessageEntity{Type: models.MessageEntityTypeBold, Offset: offset, Length: units(key) + 1})
-		fmt.Fprintln(&b, n.Metadata[key])
-	}
-	return text{body: b.String(), entities: entities}
-}
-
-func splitText(value text, limit int) []text {
+func splitText(ctx context.Context, value text, limit int) ([]text, error) {
 	var result []text
 	start, offset := 0, 0
 	for start < len(value.body) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		end, count := start, 0
+		lineEnd, lineCount, paragraphEnd, paragraphCount := 0, 0, 0, 0
 		invalid := false
 		for end < len(value.body) {
 			r, width := utf8.DecodeRuneInString(value.body[end:])
@@ -133,6 +111,20 @@ func splitText(value text, limit int) []text {
 			invalid = invalid || (r == utf8.RuneError && width == 1)
 			count += length
 			end += width
+			if r == '\n' {
+				lineEnd, lineCount = end, count
+				if end >= 2 && value.body[end-2] == '\n' {
+					paragraphEnd, paragraphCount = end, count
+				}
+			}
+		}
+		// 短标题不能独占一段；只有后半段的边界才替代长度切分。
+		if end < len(value.body) {
+			if paragraphCount >= limit/2 {
+				end, count = paragraphEnd, paragraphCount
+			} else if lineCount >= limit/2 {
+				end, count = lineEnd, lineCount
+			}
 		}
 		part := text{body: value.body[start:end]}
 		if invalid {
@@ -153,20 +145,47 @@ func splitText(value text, limit int) []text {
 		start = end
 		offset += count
 	}
-	return result
+	return result, nil
+}
+
+func splitResponses(ctx context.Context, replies []response) ([]response, error) {
+	var result []response
+	for _, reply := range replies {
+		parts, err := splitText(ctx, reply.value, 4096)
+		if err != nil {
+			return nil, err
+		}
+		for i, part := range parts {
+			piece := response{value: part}
+			if i == len(parts)-1 {
+				piece.keyboard = reply.keyboard
+			}
+			result = append(result, piece)
+		}
+	}
+	return result, nil
+}
+
+func (c *client) sendMessage(ctx context.Context, chat any, reply response) (int, error) {
+	var sent *models.Message
+	err := retry(ctx, func() error {
+		var err error
+		sent, err = c.api.SendMessage(ctx, &bot.SendMessageParams{ChatID: chat, Text: reply.value.body, Entities: reply.value.entities, ReplyMarkup: reply.keyboard})
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return sent.ID, nil
 }
 
 func (c *client) sendText(ctx context.Context, chat any, value text, keyboard models.ReplyMarkup) error {
-	parts := splitText(value, 4096)
-	for i, part := range parts {
-		var markup models.ReplyMarkup
-		if i == len(parts)-1 {
-			markup = keyboard
-		}
-		if err := retry(ctx, func() error {
-			_, err := c.api.SendMessage(ctx, &bot.SendMessageParams{ChatID: chat, Text: part.body, Entities: part.entities, ReplyMarkup: markup})
-			return err
-		}); err != nil {
+	parts, err := splitResponses(ctx, []response{{value: value, keyboard: keyboard}})
+	if err != nil {
+		return err
+	}
+	for _, part := range parts {
+		if _, err := c.sendMessage(ctx, chat, part); err != nil {
 			return err
 		}
 	}

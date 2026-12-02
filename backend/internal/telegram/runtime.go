@@ -35,6 +35,8 @@ type session struct {
 	rebuilding, reset bool
 	menuReady         bool
 	settled           chan struct{}
+	// 面板仅由串行接收器维护，重配等待旧接收器退出后再复用。
+	panels []*panel
 }
 type generation struct {
 	ctx       context.Context
