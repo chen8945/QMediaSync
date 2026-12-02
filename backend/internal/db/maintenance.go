@@ -106,6 +106,19 @@ func IsMaintenance(database *gorm.DB) bool {
 	return gate.blocked
 }
 
+// AcquireOperation 将依赖数据库快照的文件操作纳入恢复等待；不持有 SQL 连接。
+func AcquireOperation(ctx context.Context, database *gorm.DB) (func(), error) {
+	pool, err := database.DB()
+	if err != nil {
+		return nil, err
+	}
+	value, ok := maintenancePools.Load(pool)
+	if !ok {
+		return func() {}, nil
+	}
+	return value.(*maintenanceGate).acquire(ctx)
+}
+
 func (gate *maintenanceGate) acquire(ctx context.Context) (func(), error) {
 	gate.mu.Lock()
 	defer gate.mu.Unlock()

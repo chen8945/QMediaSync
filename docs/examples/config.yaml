@@ -8,7 +8,7 @@ log:
   # 单个轮转日志文件最大大小，单位 MB。
   maxSizeMB: 10
   # 每个日志文件最多保留的轮转备份数。
-  maxBackups: 3
+  maxBackups: 15
   # 轮转备份最长保留天数。
   maxAgeDays: 7
   # 主程序日志，包含 Web、控制器、模型、Emby 302 等通用日志。

@@ -130,14 +130,12 @@ func serveLogFile(c *gin.Context, inline bool) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "日志文件路径不合法", Cause: err, FieldErrors: []httpapi.FieldError{{Field: "path", Message: "路径不合法"}}})
 		return
 	}
-	if _, err := os.Stat(fullLogPath); err != nil {
-		status, code, message := http.StatusInternalServerError, "INTERNAL_ERROR", "读取日志文件失败"
-		if os.IsNotExist(err) {
-			status, code, message = http.StatusNotFound, "LOG_FILE_NOT_FOUND", "日志文件不存在"
-		}
-		httpapi.Failure(c, status, httpapi.Error{Code: code, Message: message, Cause: err})
+	file, info, _, err := logstream.OpenFile(fullLogPath, "")
+	if err != nil {
+		logFileFailure(c, err, "读取日志文件失败")
 		return
 	}
+	defer file.Close()
 	if inline {
 		c.Header("Content-Disposition", "inline")
 		c.Header("Content-Type", "text/plain; charset=utf-8")
@@ -152,7 +150,7 @@ func serveLogFile(c *gin.Context, inline bool) {
 		c.Header("Cache-Control", "must-revalidate")
 		c.Header("Pragma", "public")
 	}
-	c.File(fullLogPath)
+	http.ServeContent(c.Writer, c.Request, info.Name(), info.ModTime(), file)
 }
 
 // LogStream 推送指定日志文件的新增日志行。

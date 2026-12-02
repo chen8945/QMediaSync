@@ -50,7 +50,7 @@ QMediaSync 使用 Server-Sent Events（SSE）提供只读实时更新。启动�
 
 浏览器将快照的 `file_id` 随历史翻页、cursor 补读和日志订阅传回；它是文件身份条件，正常追加不会改变。身份与读取内容来自同一个已打开文件，身份不匹配返回 `409 / LOG_CURSOR_INVALID`。旧 tailer 已释放后，断线期间发生的同大小或更大文件替换也会使旧位置失效。无条件静态历史读取和未指定 cursor 的首次 EOF 订阅保留原接口语义；cursor 补读与显式 cursor／`Last-Event-ID` 订阅必须携带 `file_id`，缺失时同样返回 `409 / LOG_CURSOR_INVALID`。
 
-`log_batch` 携带 `entries`（旧到新）、末条 `cursor` 和 `file_id`，SSE ID 同为 cursor；前端只合并当前文件身份的批次。服务端达到 100 条、64 KiB 正文或 100ms 即发送；超过字节预算的单行完整独占一批。显式 cursor 或原生重连的 `Last-Event-ID` 优先于当前 EOF；负数、非法值和超出文件大小的位置返回 `409 / LOG_CURSOR_INVALID`。日志路径继续沿用既有白名单和安全路径校验。
+`log_batch` 携带 `entries`（旧到新）、末条 `cursor` 和 `file_id`，SSE ID 同为 cursor；前端只合并当前文件身份的批次。服务端达到 100 条、64 KiB 正文或 100ms 即发送；超过字节预算的单行完整独占一批。显式 cursor 或原生重连的 `Last-Event-ID` 优先于当前 EOF；负数、非法值和超出文件大小的位置返回 `409 / LOG_CURSOR_INVALID`。日志路径继续沿用既有白名单和安全路径校验。历史、订阅及预览／下载统一使用允许 Windows 共享删除的读取句柄；校验和发送复用同一已打开文件，保留 Range、HEAD 和原生响应头，查看期间仍可轮转或删除。
 
 原生连接错误仅显示重连状态，不判断认证。CLOSED 后允许一次补读并重建流，以处理断线期间的文件变化；重建的流尚未成功 open 就再次 CLOSED 时停止自动恢复。成功 open、显式连接或切换路径／实时模式才开启下一轮，避免流路由持续拒绝而普通 HTTP 正常时反复建连。重连成功后关闭旧流，按客户端最后 cursor 调用 catch-up，每页最多 500 条且正文软预算 64 KiB；收到并缓冲一页后才推进 cursor，再从该位置订阅。一次恢复最多 20 页，持续落后则提示并恢复最新窗口，较早日志仍可通过历史分页查看。`resync_required` 的队列满和补读超限走 cursor 恢复；截断、轮转或明确的 `LOG_CURSOR_INVALID` 重取快照，同时取消旧历史请求、作废旧文件的分页位置并提示。普通重连保留正在阅读的历史窗口及位置。HTTP 错误沿用公共分类；恢复失败停止本轮连接，不建立无界重试。
 

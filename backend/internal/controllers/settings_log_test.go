@@ -63,7 +63,9 @@ func setupLogSettingControllerTest(t *testing.T) (*gin.Engine, *bytes.Buffer) {
 
 func TestGetLogSetting返回当前日志等级(t *testing.T) {
 	r, _ := setupLogSettingControllerTest(t)
-	helpers.SetGlobalLogLevel(helpers.LogLevelWarn)
+	if err := helpers.SaveLogLevel(helpers.LogLevelWarn); err != nil {
+		t.Fatal(err)
+	}
 
 	req := httptest.NewRequest(http.MethodGet, "/setting/log", nil)
 	w := httptest.NewRecorder()
@@ -86,8 +88,8 @@ func TestGetLogSetting返回当前日志等级(t *testing.T) {
 	if strings.Join(resp.Data.Levels, ",") != "debug,info,warn,error" {
 		t.Fatalf("levels = %v", resp.Data.Levels)
 	}
-	if resp.Data.MaxSizeMB != 10 || resp.Data.MaxBackups != 3 || resp.Data.MaxAgeDays != 7 {
-		t.Fatalf("日志轮转参数 = %+v, want 10/3/7", resp.Data)
+	if resp.Data.MaxSizeMB != 10 || resp.Data.MaxBackups != 15 || resp.Data.MaxAgeDays != 7 {
+		t.Fatalf("日志轮转参数 = %+v, want 10/15/7", resp.Data)
 	}
 }
 
@@ -235,7 +237,7 @@ func TestUpdateLogSetting拒绝非法轮转参数(t *testing.T) {
 			if resp.Status != http.StatusBadRequest {
 				t.Fatalf("Code = %d, want %d", resp.Status, http.StatusBadRequest)
 			}
-			if helpers.GlobalConfig.Log.MaxSizeMB != 10 || helpers.GlobalConfig.Log.MaxBackups != 3 || helpers.GlobalConfig.Log.MaxAgeDays != 7 {
+			if helpers.GlobalConfig.Log.MaxSizeMB != 10 || helpers.GlobalConfig.Log.MaxBackups != 15 || helpers.GlobalConfig.Log.MaxAgeDays != 7 {
 				t.Fatalf("非法保存不应修改轮转参数: %+v", helpers.GlobalConfig.Log)
 			}
 		})

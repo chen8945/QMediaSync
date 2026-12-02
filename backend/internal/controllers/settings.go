@@ -7,7 +7,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"qmediasync/internal/emby"
-	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
@@ -15,15 +14,6 @@ import (
 	"qmediasync/internal/synccron"
 	"qmediasync/internal/validation"
 )
-
-// github 包不能引用 helpers（helpers/net.go 已导入 github，反向依赖会形成 import 循环），
-// 默认只能写 stdlib log、绕过 QLogger 的级别控制和脱敏。这里从同时依赖两者的 controllers 侧注入。
-// 用闭包而非 helpers.AppLogger.Infof 方法值：AppLogger 在日志初始化时会被重新赋值，必须每次调用时再读。
-func init() {
-	github.SetLogPrintf(func(format string, args ...any) {
-		helpers.AppLogger.Infof(format, args...)
-	})
-}
 
 // LogSettingResponse 日志设置响应。
 type LogSettingResponse struct {
@@ -34,10 +24,9 @@ type LogSettingResponse struct {
 	MaxAgeDays int      `json:"maxAgeDays"`
 }
 
-func currentLogSettingResponse() LogSettingResponse {
-	logConfig := helpers.LogConfigSnapshot()
+func logSettingResponse(logConfig helpers.ConfigLog) LogSettingResponse {
 	return LogSettingResponse{
-		Level:      helpers.ConfiguredLogLevel().String(),
+		Level:      logConfig.Level,
 		Levels:     helpers.LogLevelNames(),
 		MaxSizeMB:  logConfig.MaxSizeMB,
 		MaxBackups: logConfig.MaxBackups,
@@ -47,7 +36,7 @@ func currentLogSettingResponse() LogSettingResponse {
 
 // GetLogSetting 获取日志设置。
 func GetLogSetting(c *gin.Context) {
-	httpapi.Success(c, http.StatusOK, currentLogSettingResponse(), "获取日志设置成功")
+	httpapi.Success(c, http.StatusOK, logSettingResponse(helpers.LogConfigSnapshot()), "获取日志设置成功")
 }
 
 // UpdateLogSetting 更新日志设置。
@@ -62,31 +51,13 @@ func UpdateLogSetting(c *gin.Context) {
 		return
 	}
 	level, _ := helpers.ParseLogLevel(req.Level)
-	logConfig := helpers.LogConfigSnapshot()
-	maxSizeMB := logConfig.MaxSizeMB
-	if req.MaxSizeMB != nil {
-		maxSizeMB = *req.MaxSizeMB
-	}
-	maxBackups := logConfig.MaxBackups
-	if req.MaxBackups != nil {
-		maxBackups = *req.MaxBackups
-	}
-	maxAgeDays := logConfig.MaxAgeDays
-	if req.MaxAgeDays != nil {
-		maxAgeDays = *req.MaxAgeDays
-	}
-
-	if err := helpers.SaveLogSetting(helpers.LogSetting{
-		Level:      level,
-		MaxSizeMB:  maxSizeMB,
-		MaxBackups: maxBackups,
-		MaxAgeDays: maxAgeDays,
-	}); err != nil {
+	saved, err := helpers.UpdateLogSetting(helpers.LogSettingPatch{Level: level, MaxSizeMB: req.MaxSizeMB, MaxBackups: req.MaxBackups, MaxAgeDays: req.MaxAgeDays})
+	if err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "保存日志设置失败", Cause: err})
 		return
 	}
 
-	httpapi.Success(c, http.StatusOK, currentLogSettingResponse(), "日志设置已更新")
+	httpapi.Success(c, http.StatusOK, logSettingResponse(saved), "日志设置已更新")
 }
 
 // ParseEmby 手动解析 Emby 媒体信息。

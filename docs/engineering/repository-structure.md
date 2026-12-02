@@ -20,6 +20,7 @@ qmediasync/
 │   ├── go.sum
 │   ├── internal/
 │   │   ├── app/                     # 启动、生命周期、路由和代理组装
+│   │   ├── logging/                 # 日志、脱敏、文件轮转和单后台维护
 │   │   ├── httpapi/                 # 自有 JSON 公共响应与请求失败诊断
 │   │   ├── controllers/             # HTTP 绑定、校验、业务调用与结果投影
 │   │   ├── directoryops/            # 目录写入准入、持久操作与合并应用

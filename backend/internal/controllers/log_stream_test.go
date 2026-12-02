@@ -10,8 +10,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"qmediasync/internal/logging"
 
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
@@ -260,5 +263,57 @@ func TestLogRoutesRejectUnsafePathsBeforeNativeOutput(t *testing.T) {
 		if w.Code != http.StatusBadRequest || failure.ErrorCode != "INVALID_REQUEST" || len(failure.FieldErrors) != 1 || failure.FieldErrors[0].Field != "path" {
 			t.Fatalf("unsafe log path response for %s: HTTP=%d body=%s", route, w.Code, w.Body.String())
 		}
+	}
+}
+
+type pausedLogResponse struct {
+	*httptest.ResponseRecorder
+	entered, release chan struct{}
+	once             sync.Once
+}
+
+func (w *pausedLogResponse) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.entered); <-w.release })
+	return w.ResponseRecorder.Write(p)
+}
+func TestLogPreviewKeepsOpenedFileDuringRotation(t *testing.T) {
+	oldDir := helpers.ConfigDir
+	helpers.ConfigDir = t.TempDir()
+	defer func() { helpers.ConfigDir = oldDir }()
+	old := logging.Snapshot()
+	logging.Publish(logging.Settings{MaxSizeMB: 1})
+	defer logging.Publish(old)
+	r := logging.NewRuntime()
+	path := filepath.Join(helpers.ConfigDir, "logs", "app.log")
+	logger := r.NewLogger(path, nil, true)
+	defer logger.Close()
+	logger.SetFlags(0)
+	original := strings.Repeat("x", 768*1024) + "\n"
+	if err := logger.Output(2, original); err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	router.GET("/logs/view", ViewLogFile)
+	writer := &pausedLogResponse{ResponseRecorder: httptest.NewRecorder(), entered: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		router.ServeHTTP(writer, httptest.NewRequest(http.MethodGet, "/logs/view?path=app.log", nil))
+		close(done)
+	}()
+	select {
+	case <-writer.entered:
+	case <-time.After(5 * time.Second):
+		close(writer.release)
+		<-done
+		t.Fatal("preview did not send body")
+	}
+	err := logger.Output(2, strings.Repeat("y", 512*1024))
+	close(writer.release)
+	<-done
+	if err != nil {
+		t.Fatalf("reader blocked rotation: %v", err)
+	}
+	if writer.Code != http.StatusOK || writer.Body.String() != original {
+		t.Fatalf("preview changed file: HTTP=%d bytes=%d", writer.Code, writer.Body.Len())
 	}
 }

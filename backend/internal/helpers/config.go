@@ -8,7 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+
+	"qmediasync/internal/logging"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -120,7 +121,7 @@ type Config struct {
 }
 
 var GlobalConfig Config
-var logConfigMu sync.RWMutex
+
 var RootDir string
 var ConfigDir string
 
@@ -139,9 +140,9 @@ const (
 	legacyConfigFileName   = "config.yml"
 	DefaultJWTSecret       = "QMediaSync-JWT-TOKEN-250706"
 	legacyDefaultJWTSecret = "Q115-STRM-JWT-TOKEN-250706"
-	defaultLogMaxSizeMB    = 10
-	defaultLogMaxBackups   = 3
-	defaultLogMaxAgeDays   = 7
+	defaultLogMaxSizeMB    = logging.DefaultMaxSizeMB
+	defaultLogMaxBackups   = logging.DefaultMaxBackups
+	defaultLogMaxAgeDays   = logging.DefaultMaxAgeDays
 )
 
 func ConfigFilePath() string {
@@ -203,8 +204,7 @@ func LoadExistingConfig() error {
 		GlobalConfig.NewAuthServer = "https://oauth.qmediasync.cn"
 	}
 	normalizeLogConfig(&GlobalConfig.Log)
-	logLevel, _ := ParseLogLevel(GlobalConfig.Log.Level)
-	SetGlobalLogLevel(logLevel)
+	publishLogConfig(GlobalConfig.Log)
 	return nil
 }
 
@@ -297,94 +297,6 @@ func SaveConfig(config *Config) error {
 		return err
 	}
 	return nil
-}
-
-// LogSetting 表示可运行时更新的日志设置。
-type LogSetting struct {
-	Level      LogLevel
-	MaxSizeMB  int
-	MaxBackups int
-	MaxAgeDays int
-}
-
-// LogConfigSnapshot 返回当前日志配置的并发安全快照。
-func LogConfigSnapshot() ConfigLog {
-	logConfigMu.RLock()
-	defer logConfigMu.RUnlock()
-	return GlobalConfig.Log
-}
-
-func normalizeLogConfig(logConfig *ConfigLog) {
-	defaultLog := MakeDefaultConfig().Log
-	logConfig.Level = NormalizeLogLevel(logConfig.Level)
-	if logConfig.App == "" {
-		if logConfig.File != "" {
-			logConfig.App = logConfig.File
-		} else {
-			logConfig.App = defaultLog.App
-		}
-	}
-	logConfig.File = ""
-	if logConfig.V115 == "" {
-		logConfig.V115 = defaultLog.V115
-	}
-	if logConfig.OpenList == "" {
-		logConfig.OpenList = defaultLog.OpenList
-	}
-	if logConfig.TMDB == "" {
-		logConfig.TMDB = defaultLog.TMDB
-	}
-	if logConfig.BaiduPan == "" {
-		logConfig.BaiduPan = defaultLog.BaiduPan
-	}
-	if logConfig.Web == "" {
-		logConfig.Web = defaultLog.Web
-	}
-	if logConfig.SyncLogDir == "" {
-		logConfig.SyncLogDir = defaultLog.SyncLogDir
-	}
-	if logConfig.MaxSizeMB < 1 || logConfig.MaxSizeMB > 1024 {
-		logConfig.MaxSizeMB = defaultLogMaxSizeMB
-	}
-	if logConfig.MaxBackups < 1 || logConfig.MaxBackups > 100 {
-		logConfig.MaxBackups = defaultLogMaxBackups
-	}
-	if logConfig.MaxAgeDays < 1 || logConfig.MaxAgeDays > 365 {
-		logConfig.MaxAgeDays = defaultLogMaxAgeDays
-	}
-}
-
-// SaveLogSetting 保存日志设置并更新运行时日志器。
-func SaveLogSetting(setting LogSetting) error {
-	logConfigMu.Lock()
-	nextConfig := GlobalConfig
-	nextConfig.Log.File = ""
-	nextConfig.Log.Level = setting.Level.String()
-	nextConfig.Log.MaxSizeMB = setting.MaxSizeMB
-	nextConfig.Log.MaxBackups = setting.MaxBackups
-	nextConfig.Log.MaxAgeDays = setting.MaxAgeDays
-	normalizeLogConfig(&nextConfig.Log)
-	if err := SaveConfig(&nextConfig); err != nil {
-		logConfigMu.Unlock()
-		return err
-	}
-	GlobalConfig.Log = nextConfig.Log
-	SetGlobalLogLevel(setting.Level)
-	logConfigMu.Unlock()
-
-	ApplyGlobalLogRotationConfig()
-	return nil
-}
-
-// SaveLogLevel 保存日志等级配置并更新运行时日志等级。
-func SaveLogLevel(level LogLevel) error {
-	logConfig := LogConfigSnapshot()
-	return SaveLogSetting(LogSetting{
-		Level:      level,
-		MaxSizeMB:  logConfig.MaxSizeMB,
-		MaxBackups: logConfig.MaxBackups,
-		MaxAgeDays: logConfig.MaxAgeDays,
-	})
 }
 
 func MakeDefaultConfig() *Config {

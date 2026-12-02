@@ -3,6 +3,8 @@ package logstream
 import (
 	"errors"
 	"os"
+
+	"qmediasync/internal/logging"
 )
 
 var (
@@ -12,7 +14,7 @@ var (
 
 // OpenFile 在同一文件句柄上取得并校验身份，调用方负责关闭。
 func OpenFile(path, expectedFileID string) (*os.File, os.FileInfo, string, error) {
-	file, err := os.Open(path)
+	file, err := logging.OpenReadFile(path)
 	if err != nil {
 		return nil, nil, "", err
 	}

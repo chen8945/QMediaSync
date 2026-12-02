@@ -46,7 +46,7 @@ const formData = reactive<{
 }>({
   level: 'info',
   maxSizeMB: 10,
-  maxBackups: 3,
+  maxBackups: 15,
   maxAgeDays: 7,
 })
 
@@ -106,7 +106,7 @@ async function fetchLogSetting() {
     const settings = await fetchLogSettings(http)
     formData.level = normalizeLevel(settings.level)
     formData.maxSizeMB = normalizeNumber(settings.maxSizeMB, 10)
-    formData.maxBackups = normalizeNumber(settings.maxBackups, 3)
+    formData.maxBackups = normalizeNumber(settings.maxBackups, 15)
     formData.maxAgeDays = normalizeNumber(settings.maxAgeDays, 7)
     configLoaded.value = true
   } catch (error) {
@@ -239,6 +239,7 @@ onMounted(() => {
         <span class="field-unit">天</span>
       </el-form-item>
 
+      <p class="retention-hint">历史日志按天数和数量清理，达到任一上限会删除较早的日志。</p>
       <div class="form-actions">
         <el-button
           type="success"

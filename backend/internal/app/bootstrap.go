@@ -100,20 +100,6 @@ func initTimeZone() {
 	time.Local = cstZone
 }
 
-func initLogger() {
-	logPath := filepath.Join(helpers.ConfigDir, "logs")
-	os.MkdirAll(logPath, 0755) // 如果没有 logs 目录则创建
-	syncLogPath := filepath.Join(helpers.ConfigDir, helpers.SyncLogDir())
-	os.MkdirAll(syncLogPath, 0755) // 如果没有同步任务日志目录则创建
-	logConfig := helpers.LogConfigSnapshot()
-	helpers.AppLogger = helpers.NewLogger(logConfig.App, true, true)
-	helpers.V115Log = helpers.NewLogger(logConfig.V115, false, true)
-	helpers.OpenListLog = helpers.NewLogger(logConfig.OpenList, false, true)
-	helpers.TMDBLog = helpers.NewLogger(logConfig.TMDB, false, true)
-	helpers.BaiduPanLog = helpers.NewLogger(logConfig.BaiduPan, false, true)
-	helpers.WarnUnsafeSensitiveLogIfEnabled()
-}
-
 func initOthers() error {
 	helpers.InitEventBus() // 初始化事件总线
 	models.LoadSettings()  // 从数据库加载设置
@@ -317,6 +303,7 @@ func initEnv() bool {
 	}
 	// 恢复完成后才开放外部控制，避免启动命令被遗留状态重置覆盖。
 	notificationmanager.GlobalEnhancedNotificationManager.StartAll()
+	helpers.LogRuntime.Start(context.Background())
 	return true
 }
 

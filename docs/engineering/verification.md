@@ -28,6 +28,14 @@
 
 目录配置保存、后台操作和运行应用的验证见 [目录配置保存与运行应用](#目录配置保存与运行应用)。前端同时保护 HTTP 202 受理语义、入口与结果隐藏时继续跟踪终态、退出最近列表的操作补读、静默刷新及卸载取消。
 
+## 日志轮转与清理验证
+
+运行 `go test -p 1 ./internal/logging ./internal/helpers ./internal/logstream ./internal/controllers ./internal/models ./internal/synccron ./internal/app ./internal/db`，相关并发用例加 `-race`，并运行这些包的 `go vet -p 1`。`logging` 保护格式／脱敏、实际大小轮转、重启追加、同路径引用、共享读取、关闭后不重开、自定义扩展名、旧备份识别／防误删、gzip 完整性和失败保留；门闩夹具验证慢维护、慢单文件和慢设置保存的阻塞不会扩散。同一维护批次内放宽或收紧数量／天数后，后续删除必须按新设置判断；POSIX 实际文件验证默认 `0600`、自定义权限与轮转继承。
+
+配置和 HTTP 测试保护默认与非法回退 15、合法值保留、读取不写回、落盘失败不生效、部分字段串行合并，以及响应对应本次提交。`models` 的 `TestOrphanSyncLog*` 覆盖无过期记录时兜底、查库失败保留、删除前重查、维护期间保留与 Windows 占用解除后的重试。隔离 PostgreSQL 设置 `QMS_TEST_POSTGRES_DSN` 后运行 `go test -p 1 -tags=integration ./internal/models -run '^TestOrphanSyncLogCleanupPostgres$'`；跳过不算验证通过。没有数据库结构变更或新迁移。
+
+`go test ./internal/logging -bench . -benchmem -run '^$'` 记录过滤、脱敏和实际文件写入成本；无同条件基线不宣称提速。Windows 和 Linux 需实际运行文件行为测试，Linux／ARM64 交叉构建只作为构建证据。首页跨归档查看和按日轮转不在范围内。
+
 ## 跨平台夹具约定
 
 夹具必须让同一份断言在 POSIX 和 Windows 上都有意义；产品行为与断言强度不因平台降低。按以下顺序处理差异：

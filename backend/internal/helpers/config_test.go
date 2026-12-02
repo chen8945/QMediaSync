@@ -2,14 +2,18 @@ package helpers
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"qmediasync/internal/logging"
 )
 
 const testSQLiteConfig = "db:\n  engine: sqlite\n  sqliteFile: qmediasync.db\n"
@@ -150,8 +154,8 @@ func TestMakeDefaultConfigLogRotationDefaults(t *testing.T) {
 	if cfg.Log.MaxSizeMB != 10 {
 		t.Fatalf("Log.MaxSizeMB = %d, want 10", cfg.Log.MaxSizeMB)
 	}
-	if cfg.Log.MaxBackups != 3 {
-		t.Fatalf("Log.MaxBackups = %d, want 3", cfg.Log.MaxBackups)
+	if cfg.Log.MaxBackups != 15 {
+		t.Fatalf("Log.MaxBackups = %d, want 15", cfg.Log.MaxBackups)
 	}
 	if cfg.Log.MaxAgeDays != 7 {
 		t.Fatalf("Log.MaxAgeDays = %d, want 7", cfg.Log.MaxAgeDays)
@@ -287,7 +291,7 @@ func TestInitConfigNormalizesInvalidLogRotationToDefaults(t *testing.T) {
 		if err := InitConfig(); err != nil {
 			t.Fatalf("InitConfig() error = %v", err)
 		}
-		if GlobalConfig.Log.MaxSizeMB != 10 || GlobalConfig.Log.MaxBackups != 3 || GlobalConfig.Log.MaxAgeDays != 7 {
+		if GlobalConfig.Log.MaxSizeMB != 10 || GlobalConfig.Log.MaxBackups != 15 || GlobalConfig.Log.MaxAgeDays != 7 {
 			t.Fatalf("日志轮转参数未恢复默认值: %+v", GlobalConfig.Log)
 		}
 	})
@@ -333,45 +337,64 @@ func TestSaveLogSetting保存配置并更新运行时设置(t *testing.T) {
 	})
 }
 
-func TestSaveLogSettingConcurrentReadsRaceFree(t *testing.T) {
-	withTempConfigDir(t, func(configDir string) {
+func TestSaveLogSettingConcurrentIO(t *testing.T) {
+	withTempConfigDir(t, func(dir string) {
 		GlobalConfig = *MakeDefaultConfig()
-		SetGlobalLogLevel(LogLevelInfo)
-		if err := SaveConfig(&GlobalConfig); err != nil {
-			t.Fatalf("保存初始配置失败: %v", err)
+		if err := SaveLogSetting(LogSetting{Level: LogLevelInfo, MaxSizeMB: 10, MaxBackups: 20, MaxAgeDays: 7}); err != nil {
+			t.Fatal(err)
 		}
-
-		var wg sync.WaitGroup
-		wg.Add(2)
-
-		go func() {
-			defer wg.Done()
-			for i := range 100 {
-				level := LogLevelInfo
-				if i%2 == 0 {
-					level = LogLevelWarn
+		logger := NewLogger("concurrent.log", false, true)
+		defer logger.Close()
+		logger.RequiredWarnf("initial")
+		var workers sync.WaitGroup
+		for worker := range 2 {
+			workers.Go(func() {
+				for i := range 50 {
+					n := (i + worker) % 3
+					if err := SaveLogSetting(LogSetting{Level: LogLevelInfo, MaxSizeMB: 10 + n, MaxBackups: 20 + n, MaxAgeDays: 7 + n}); err != nil {
+						t.Error(err)
+						return
+					}
 				}
-				if err := SaveLogSetting(LogSetting{
-					Level:      level,
-					MaxSizeMB:  10 + i%3,
-					MaxBackups: 3 + i%3,
-					MaxAgeDays: 7 + i%3,
-				}); err != nil {
-					t.Errorf("SaveLogSetting() error = %v", err)
+			})
+		}
+		workers.Go(func() {
+			for range 400 {
+				logger.RequiredWarnf("concurrent record")
+			}
+		})
+		workers.Go(func() {
+			for range 1000 {
+				c := LogConfigSnapshot()
+				runtime := logging.Snapshot()
+				if c.MaxBackups-c.MaxSizeMB != 10 || c.MaxSizeMB-c.MaxAgeDays != 3 || runtime.MaxBackups-runtime.MaxSizeMB != 10 || runtime.MaxSizeMB-runtime.MaxAgeDays != 3 {
+					t.Error("mixed configuration snapshot")
 					return
 				}
-			}
-		}()
-
-		go func() {
-			defer wg.Done()
-			for range 1000 {
-				_, _, _ = configuredLogRotation()
 				_ = SyncLogDir()
 			}
-		}()
-
-		wg.Wait()
+		})
+		workers.Wait()
+		current := LogConfigSnapshot()
+		level, _ := ParseLogLevel(current.Level)
+		if got, want := logging.Snapshot(), (logging.Settings{Level: level, MaxSizeMB: current.MaxSizeMB, MaxBackups: current.MaxBackups, MaxAgeDays: current.MaxAgeDays}); got != want {
+			t.Fatalf("runtime=%+v want %+v", got, want)
+		}
+		data, err := os.ReadFile(ConfigFilePath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved Config
+		if err := yaml.Unmarshal(data, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if saved.Log != current {
+			t.Fatalf("persisted=%+v current=%+v", saved.Log, current)
+		}
+		records, err := os.ReadFile(filepath.Join(dir, "concurrent.log"))
+		if err != nil || strings.Count(string(records), "\n") != 401 {
+			t.Fatalf("concurrent records lost: %v", err)
+		}
 	})
 }
 
@@ -564,6 +587,78 @@ strm:
 		}
 		if !reflect.DeepEqual(GlobalConfig, want) {
 			t.Fatal("configuration values changed after saving and reloading")
+		}
+	})
+}
+
+func TestLogBackupDefaultsAndExistingValues(t *testing.T) {
+	for _, value := range []int{0, -1, 101, 1, 3, 15, 100} {
+		t.Run(fmt.Sprint(value), func(t *testing.T) {
+			withTempConfigDir(t, func(dir string) {
+				input := testSQLiteConfig + "log:\n  level: info\n"
+				if value != 0 {
+					input += fmt.Sprintf("  maxBackups: %d\n", value)
+				}
+				path := filepath.Join(dir, ConfigFileName)
+				if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := LoadExistingConfig(); err != nil {
+					t.Fatal(err)
+				}
+				want := value
+				if want < 1 || want > 100 {
+					want = 15
+				}
+				if got := LogConfigSnapshot().MaxBackups; got != want {
+					t.Fatalf("backup count %d want %d", got, want)
+				}
+				saved, err := os.ReadFile(path)
+				if err != nil || string(saved) != input {
+					t.Fatal("loading rewrote user settings")
+				}
+			})
+		})
+	}
+}
+func TestSlowLogSaveDoesNotBlockReadersOrLosePatch(t *testing.T) {
+	withTempConfigDir(t, func(dir string) {
+		GlobalConfig = *MakeDefaultConfig()
+		ApplyGlobalLogRotationConfig()
+		oldSave := saveLogConfig
+		defer func() { saveLogConfig = oldSave }()
+		entered, release := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		saveLogConfig = func(config *Config) error { once.Do(func() { close(entered); <-release }); return SaveConfig(config) }
+		firstDone := make(chan error, 1)
+		go func() {
+			firstDone <- SaveLogSetting(LogSetting{Level: LogLevelInfo, MaxSizeMB: 20, MaxBackups: 27, MaxAgeDays: 14})
+		}()
+		<-entered
+		reader := make(chan ConfigLog, 1)
+		go func() { reader <- LogConfigSnapshot() }()
+		select {
+		case snapshot := <-reader:
+			if snapshot.MaxBackups != 15 {
+				t.Error("uncommitted setting visible")
+			}
+		case <-time.After(5 * time.Second):
+			close(release)
+			<-firstDone
+			t.Fatal("read blocked by save")
+		}
+		secondDone := make(chan error, 1)
+		go func() { secondDone <- SaveLogLevel(LogLevelWarn) }()
+		close(release)
+		if err := <-firstDone; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-secondDone; err != nil {
+			t.Fatal(err)
+		}
+		got := LogConfigSnapshot()
+		if got.Level != "warn" || got.MaxSizeMB != 20 || got.MaxBackups != 27 || got.MaxAgeDays != 14 {
+			t.Fatalf("stale patch: %+v", got)
 		}
 	})
 }

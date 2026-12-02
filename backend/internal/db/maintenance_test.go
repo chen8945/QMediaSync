@@ -166,3 +166,32 @@ func TestMaintenanceTimeoutKeepsGateClosed(t *testing.T) {
 		t.Fatalf("timed out maintenance released gate: %v", err)
 	}
 }
+
+func TestMaintenanceWaitsForDependentFileOperation(t *testing.T) {
+	database, _ := maintenanceTestDB(t)
+	release, err := AcquireOperation(t.Context(), database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	done := make(chan error, 1)
+	go func() { _, err := BeginMaintenance(t.Context(), database); done <- err }()
+	waitMaintenanceBlocked(t, database)
+	if _, err := AcquireOperation(t.Context(), database); !errors.Is(err, ErrMaintenance) {
+		t.Fatalf("new lease: %v", err)
+	}
+	select {
+	case <-done:
+		t.Fatal("maintenance passed active file operation")
+	default:
+	}
+	release()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("maintenance did not drain file operation")
+	}
+}

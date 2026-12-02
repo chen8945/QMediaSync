@@ -636,7 +636,6 @@ func ClearExpiredSyncRecords(days int) {
 	}
 	if len(expiredSyncs) == 0 {
 		helpers.AppLogger.Infof("没有找到过期的同步记录")
-		return
 	}
 	for _, sync := range expiredSyncs {
 		if err := deleteSyncRecordById(sync.ID, false); err != nil {
@@ -644,6 +643,9 @@ func ClearExpiredSyncRecords(days int) {
 		} else {
 			helpers.AppLogger.Infof("删除过期的同步记录成功：%d", sync.ID)
 		}
+	}
+	if err := clearOrphanSyncLogs(context.Background()); err != nil {
+		helpers.AppLogger.Warnf("清理孤立同步日志失败：%s", helpers.SafeLogError(err))
 	}
 }
 
