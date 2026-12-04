@@ -926,6 +926,35 @@ describe('AppScrapeRecords 请求失败', () => {
     expect(deleteCalls[0]![0].url).toContain('ids=11')
     expect(deleteCalls[0]![0].url).not.toContain('10')
   })
+
+  it('独立文件名模糊搜索输入框向真实原生 input 透传清晰 aria-label', async () => {
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: success({ list: [], total: 0 }),
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+    }))
+    const wrapper = mount(AppScrapeRecords, {
+      attachTo: document.body,
+      global: {
+        plugins: [createPinia(), ElementPlus],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: {
+          PageHeader: true,
+          ResponsivePagination: true,
+          ElPopover: popoverStub,
+        },
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    const searchInput = wrapper.get<HTMLInputElement>(
+      'input.el-input__inner[aria-label="按文件名模糊搜索"]',
+    )
+    expect(searchInput.attributes('placeholder')).toBe('按文件名模糊搜索')
+  })
 })
 
 describe('AppScrapeRecords 分页', () => {

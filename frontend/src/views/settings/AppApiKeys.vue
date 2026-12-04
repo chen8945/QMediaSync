@@ -39,6 +39,7 @@
               :model-value="row.is_active"
               :loading="row._updating"
               :disabled="isRowDeleteBusy(row.id)"
+              :aria-label="`启用 API Key ${row.name || row.key_prefix}`"
               active-text="启用"
               inactive-text="停用"
               @change="toggleStatus(row, Boolean($event))"
@@ -114,7 +115,12 @@
       <div class="key-row">
         <span class="key-label">完整密钥</span>
         <div class="key-value">
-          <el-input v-model="createdKey.key" readonly class="qms-mono" />
+          <el-input
+            v-model="createdKey.key"
+            readonly
+            aria-label="新生成的 API Key"
+            class="qms-mono"
+          />
           <CopyTextButton :text="createdKey.key" :link="false" size="default" />
         </div>
       </div>

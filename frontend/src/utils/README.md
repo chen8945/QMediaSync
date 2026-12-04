@@ -66,6 +66,12 @@ const { isMobile } = useDeviceType()
 
 这些函数只聚合或展示已取得的规则，不校验规则合法性，也不写入后端。规则保存、幂等和错误契约见 [同步目录聚合 API](../../../docs/reference/sync-path-api.md)。
 
+## externalUrl.ts
+
+外部跳转与新窗口打开的 URL 协议白名单校验：
+
+- `parseSafeExternalHttpUrl(rawUrl)`：仅放行合法的 `http:` 与 `https:` 绝对地址并返回规范化 `href`；空串、相对路径、协议相对地址及 `javascript:`、`data:`、`file:`、`ftp:` 等非 HTTP(S) 协议一律返回 `null`。由系统更新手动下载（`useUpdate.ts`）与云盘 OAuth 外部授权跳转／弹窗（`useCloudAccountOAuth.ts`）共用。
+
 ## fileIconUtils.ts
 
 文件类型识别和 Element Plus 图标组件映射：

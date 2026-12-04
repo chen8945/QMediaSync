@@ -6,6 +6,7 @@ import * as updateAPI from '@/api/update'
 import { parseHttpError } from '@/http/errors'
 import { fetchSystemVersion } from '@/api/systemInfo'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
+import { parseSafeExternalHttpUrl } from '@/utils/externalUrl'
 import type { UpdateInfo, UpdateProgress, UpdateChannel, UpdateStatus } from '@/api/update'
 export type { UpdateInfo, UpdateProgress, UpdateChannel, UpdateStatus } from '@/api/update'
 
@@ -19,20 +20,6 @@ export function isUpdateRunningStatus(
   status: string,
 ): status is Extract<UpdateStatus, 'downloading' | 'install'> {
   return status === 'downloading' || status === 'install'
-}
-
-const parseSafeExternalHttpUrl = (rawUrl: string): string | null => {
-  const trimmed = rawUrl.trim()
-  if (!trimmed) return null
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return null
-    }
-    return parsed.href
-  } catch {
-    return null
-  }
 }
 
 export function useUpdate() {

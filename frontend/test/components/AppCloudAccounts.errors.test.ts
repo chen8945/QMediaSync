@@ -1179,4 +1179,101 @@ describe('云盘 OAuth 请求和生命周期', () => {
     })
     expect(loadPendingV115Authorization()).toBeNull()
   })
+
+  it.each(['javascript:alert(1)', 'data:text/html,<script>alert(1)</script>'])(
+    '115 轮询 OAuth 返回非法协议 %s 时拦截弹窗与轮询，取消更换会话并释放授权锁',
+    async (badUrl) => {
+      vi.useFakeTimers()
+      const transport = createHTTP((config) => {
+        if (config.url?.endsWith('/prepare'))
+          return success({ authorization_id: 'unsafe-poll-id', expires_in: 600 })
+        if (config.url?.endsWith('/oauth-url'))
+          return success({ auth_url: badUrl, state: 'private-state', polling: true })
+        return success()
+      })
+      const wrapper = await mountPage(transport)
+      await prepareReplacement(wrapper)
+      await vi.advanceTimersByTimeAsync(6000)
+
+      expect(window.open).not.toHaveBeenCalled()
+      expect(transport.calls('/api/115/oauth-status')).toHaveLength(0)
+      expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
+        '授权地址无效，仅支持 HTTP/HTTPS 链接',
+      )
+      expect(JSON.parse(transport.calls('/api/account/authorization/cancel')[0]!.data)).toEqual({
+        account_id: 42,
+        authorization_id: 'unsafe-poll-id',
+      })
+      expect(loadPendingV115Authorization()).toBeNull()
+      const authorizeButton = wrapper
+        .findAllComponents(ElButton)
+        .find((button) => button.text() === '授权')!
+      expect(authorizeButton.props('disabled')).toBe(false)
+    },
+  )
+
+  it.each([
+    { label: 'string javascript:', reply: success('javascript:alert(1)') },
+    { label: 'string data:', reply: success('data:text/html,<script>alert(1)</script>') },
+    {
+      label: 'object javascript:',
+      reply: success({ auth_url: 'javascript:alert(1)', polling: false }),
+    },
+    {
+      label: 'object data:',
+      reply: success({ auth_url: 'data:text/html,<script>alert(1)</script>', polling: false }),
+    },
+  ])(
+    '115 直接跳转 OAuth 返回非法协议（$label）时阻止跳转、取消更换会话并释放授权锁',
+    async ({ reply }) => {
+      const initialHref = window.location.href
+      const transport = createHTTP((config) => {
+        if (config.url?.endsWith('/prepare'))
+          return success({ authorization_id: 'unsafe-redirect-id', expires_in: 600 })
+        if (config.url?.endsWith('/oauth-url')) return reply
+        return success()
+      })
+      const wrapper = await mountPage(transport)
+      await prepareReplacement(wrapper)
+
+      expect(window.location.href).toBe(initialHref)
+      expect(window.open).not.toHaveBeenCalled()
+      expect(transport.calls('/api/115/oauth-status')).toHaveLength(0)
+      expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
+        '授权地址无效，仅支持 HTTP/HTTPS 链接',
+      )
+      expect(JSON.parse(transport.calls('/api/account/authorization/cancel')[0]!.data)).toEqual({
+        account_id: 42,
+        authorization_id: 'unsafe-redirect-id',
+      })
+      expect(loadPendingV115Authorization()).toBeNull()
+      const authorizeButton = wrapper
+        .findAllComponents(ElButton)
+        .find((button) => button.text() === '授权')!
+      expect(authorizeButton.props('disabled')).toBe(false)
+    },
+  )
+
+  it.each(['javascript:alert(1)', 'data:text/html,<script>alert(1)</script>'])(
+    '百度网盘 OAuth 返回非法协议 %s 时阻止跳转并释放授权锁',
+    async (badUrl) => {
+      const initialHref = window.location.href
+      const transport = createHTTP(
+        (config) => (config.url === '/api/baidupan/oauth-url' ? success(badUrl) : success()),
+        [{ ...account, source_type: 'baidupan' }],
+      )
+      const wrapper = await mountPage(transport)
+      await confirmAuthorize(wrapper)
+
+      expect(window.location.href).toBe(initialHref)
+      expect(window.open).not.toHaveBeenCalled()
+      expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
+        '授权地址无效，仅支持 HTTP/HTTPS 链接',
+      )
+      const authorizeButton = wrapper
+        .findAllComponents(ElButton)
+        .find((button) => button.text() === '授权')!
+      expect(authorizeButton.props('disabled')).toBe(false)
+    },
+  )
 })

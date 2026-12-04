@@ -11,6 +11,7 @@ import { getV115AuthAction, type V115CreatePayload } from '@/components/cloud-au
 import { parseHttpError } from '@/http/errors'
 import type { CloudAccount } from '@/types/account'
 import { collectOAuthCallbackParams } from '@/utils/oauthCallback'
+import { parseSafeExternalHttpUrl } from '@/utils/externalUrl'
 import {
   clearPendingV115Authorization,
   loadPendingV115Authorization,
@@ -280,25 +281,50 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
       })
       if (disposed || runId !== oauthPollingRunId) return
 
-      if (typeof data === 'string' && data) {
+      if (typeof data === 'string') {
+        const rawUrl = data.trim()
+        if (!rawUrl) {
+          ElMessage.error('授权服务未返回授权地址')
+          cancelOnFailure()
+          return
+        }
+        const safeUrl = parseSafeExternalHttpUrl(rawUrl)
+        if (!safeUrl) {
+          ElMessage.error('授权地址无效，仅支持 HTTP/HTTPS 链接')
+          cancelOnFailure()
+          return
+        }
         if (accountId && authorizationId) {
           savePendingV115Authorization({ accountId, authorizationId })
         }
-        window.location.href = data
+        window.location.href = safeUrl
         return
       }
-      if (typeof data !== 'string' && data.polling && data.state) {
+      if (data.polling && data.state) {
         if (data.auth_url) {
-          window.open(data.auth_url, '_blank', 'noopener,noreferrer')
+          const safeUrl = parseSafeExternalHttpUrl(data.auth_url)
+          if (!safeUrl) {
+            ElMessage.error('授权地址无效，仅支持 HTTP/HTTPS 链接')
+            cancelOnFailure()
+            return
+          }
+          window.open(safeUrl, '_blank', 'noopener,noreferrer')
         }
         poll115OAuthStatus(accountId, data.state, authorizationId)
         return
       }
-      if (typeof data !== 'string' && data.auth_url) {
+      const rawAuthUrl = data.auth_url?.trim() || ''
+      if (rawAuthUrl) {
+        const safeUrl = parseSafeExternalHttpUrl(rawAuthUrl)
+        if (!safeUrl) {
+          ElMessage.error('授权地址无效，仅支持 HTTP/HTTPS 链接')
+          cancelOnFailure()
+          return
+        }
         if (accountId && authorizationId) {
           savePendingV115Authorization({ accountId, authorizationId })
         }
-        window.location.href = data.auth_url
+        window.location.href = safeUrl
         return
       }
       ElMessage.error('授权服务未返回授权地址')
@@ -323,12 +349,19 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
       })
       if (disposed || runId !== oauthPollingRunId) return
 
-      if (url) {
-        window.location.href = url
+      const rawUrl = typeof url === 'string' ? url.trim() : ''
+      if (!rawUrl) {
+        ElMessage.error('授权服务未返回授权地址')
+        authorizationFlowBusy.value = false
         return
       }
-      ElMessage.error('授权服务未返回授权地址')
-      authorizationFlowBusy.value = false
+      const safeUrl = parseSafeExternalHttpUrl(rawUrl)
+      if (!safeUrl) {
+        ElMessage.error('授权地址无效，仅支持 HTTP/HTTPS 链接')
+        authorizationFlowBusy.value = false
+        return
+      }
+      window.location.href = safeUrl
     } catch (error) {
       if (disposed || runId !== oauthPollingRunId) return
       onError(error, '获取百度网盘授权地址失败')

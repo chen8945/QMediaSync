@@ -414,4 +414,30 @@ describe('API Key 请求失败行为', () => {
       })
     }
   })
+
+  it('行内启用开关与新生成密钥只读输入框均向真实原生 input 透传清晰 aria-label', async () => {
+    const http = createHTTP()
+    http.get.mockResolvedValue(
+      success([
+        { ...row, id: 4, name: 'CI', key_prefix: 'qms_ci' },
+        { ...row, id: 5, name: '', key_prefix: 'qms_fallback' },
+      ]),
+    )
+    const wrapper = await mountPage(http)
+
+    const switches = wrapper.findAllComponents(ElSwitch)
+    expect(switches).toHaveLength(2)
+    expect(switches[0]!.props('ariaLabel')).toBe('启用 API Key CI')
+    expect(switches[1]!.props('ariaLabel')).toBe('启用 API Key qms_fallback')
+    expect(wrapper.find('input[role="switch"][aria-label="启用 API Key CI"]').exists()).toBe(true)
+    expect(
+      wrapper.find('input[role="switch"][aria-label="启用 API Key qms_fallback"]').exists(),
+    ).toBe(true)
+
+    await clickButton(await openCreate(wrapper), '生成')
+    const createdDialog = wrapper.findAllComponents(ElDialog)[1]!
+    const createdInput = createdDialog.get<HTMLInputElement>('input[aria-label="新生成的 API Key"]')
+    expect(createdInput.attributes('readonly')).toBeDefined()
+    expect(createdInput.element.value).toBe('qms_created_once')
+  })
 })

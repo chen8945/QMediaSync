@@ -128,6 +128,7 @@
         <div class="search-filter-controls">
           <el-input
             v-model="nameFilter"
+            aria-label="按文件名模糊搜索"
             placeholder="按文件名模糊搜索"
             class="filter-input"
             @keyup.enter="applyFilter"
