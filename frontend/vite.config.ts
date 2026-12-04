@@ -9,7 +9,6 @@ import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 const elementPlusComponentModules: Record<string, string> = {
   ElAside: 'container',
   ElBreadcrumbItem: 'breadcrumb',
-  ElButtonGroup: 'button',
   ElCheckboxGroup: 'checkbox',
   ElCollapseItem: 'collapse',
   ElContainer: 'container',
@@ -30,10 +29,8 @@ const elementPlusComponentModules: Record<string, string> = {
 }
 
 const elementPlusRuntimeModules: Record<string, string> = {
-  ElButton: 'button',
   ElMessage: 'message',
   ElMessageBox: 'message-box',
-  ElTag: 'tag',
 }
 
 const toKebab = (name: string) =>
@@ -129,7 +126,7 @@ const isAppShellSource = (id: string) => id.includes('/src/App.vue') || id.endsW
 
 const isStaticallyImportedByAppShell = (
   id: string,
-  getModuleInfo: (id: string) => { importers: string[] } | null,
+  getModuleInfo: (id: string) => { importers: readonly string[] } | null,
 ) => {
   const pending = [id]
   const visited = new Set<string>()
@@ -141,10 +138,12 @@ const isStaticallyImportedByAppShell = (
     }
     visited.add(current)
 
+    const normalizedCurrent = current.split('\\').join('/')
+    if (isAppShellSource(normalizedCurrent)) {
+      return true
+    }
+
     for (const importer of getModuleInfo(current)?.importers ?? []) {
-      if (isAppShellSource(importer)) {
-        return true
-      }
       pending.push(importer)
     }
   }
@@ -193,36 +192,85 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     chunkSizeWarningLimit: 700,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id, { getModuleInfo }) {
-          const normalizedId = id.split('\\').join('/')
-
-          if (normalizedId.includes('/node_modules/vue-router/')) {
-            return 'vendor-router'
-          }
-          if (
-            normalizedId.includes('/node_modules/vue/') ||
-            normalizedId.includes('/node_modules/@vue/') ||
-            normalizedId.includes('/node_modules/pinia/')
-          ) {
-            return 'vendor-vue'
-          }
-          if (
-            (normalizedId.includes('/node_modules/element-plus/') ||
-              normalizedId.includes('/node_modules/@element-plus/')) &&
-            isStaticallyImportedByAppShell(id, getModuleInfo)
-          ) {
-            return 'vendor-element-core'
-          }
-          if (
-            normalizedId.includes('/node_modules/markdown-it/') ||
-            normalizedId.includes('/node_modules/@wooorm/') ||
-            normalizedId.includes('/node_modules/github-markdown-css/') ||
-            normalizedId.includes('/node_modules/starry-night/')
-          ) {
-            return 'vendor-markdown'
-          }
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-vue',
+              test: /[\\/]node_modules[\\/](?:vue|@vue|pinia)[\\/]/,
+              priority: 100,
+            },
+            {
+              name: 'vendor-router',
+              test: /[\\/]node_modules[\\/]vue-router[\\/]/,
+              priority: 90,
+            },
+            {
+              name: 'vendor-http',
+              test: /[\\/]node_modules[\\/]axios[\\/]/,
+              priority: 85,
+            },
+            {
+              name: 'vendor-markdown',
+              test: /[\\/]node_modules[\\/]markdown-it[\\/]/,
+              priority: 80,
+            },
+            {
+              name: 'vendor-dompurify',
+              test: /[\\/]node_modules[\\/]dompurify[\\/]/,
+              priority: 80,
+            },
+            {
+              name: 'vendor-qrcode',
+              test: /[\\/]node_modules[\\/]qrcode[\\/]/,
+              priority: 80,
+            },
+            {
+              name: 'vendor-element-core',
+              tags: ['$initial'],
+              test: /[\\/]node_modules[\\/](?:element-plus|@element-plus)[\\/]/,
+              priority: 70,
+            },
+            {
+              name: 'vendor-element-feedback',
+              test: /[\\/]node_modules[\\/]element-plus[\\/]es[\\/]components[\\/](?:loading|empty|text|divider|tag|card|breadcrumb|breadcrumb-item|skeleton|skeleton-item)[\\/]/,
+              priority: 65,
+            },
+            {
+              name: 'vendor-element-form',
+              test: /[\\/]node_modules[\\/](?:element-plus[\\/]es[\\/]components[\\/](?:form|form-item|select|option|input-number|radio|radio-group|radio-button|checkbox|checkbox-group|switch|slider|segmented|tabs|tab-pane|collapse|collapse-item|descriptions|descriptions-item|popover|popconfirm|upload|image)|async-validator|lodash-es|lodash-unified|@ctrl[\\/]tinycolor|dayjs)[\\/]/,
+              priority: 60,
+              minSize: 15_000,
+            },
+            {
+              name: 'vendor-element-table',
+              test: /[\\/]node_modules[\\/]element-plus[\\/]es[\\/]components[\\/](?:table|table-column|table-v2|pagination)[\\/]/,
+              priority: 50,
+              minSize: 15_000,
+            },
+            {
+              debugName: 'app-shared',
+              name(moduleId, ctx) {
+                const normalized = moduleId.split('\\').join('/')
+                if (
+                  !/\/src\/(?:api\/(?!systemInfo\.ts)|constants\/|utils\/|composables\/(?:useActiveRequestGate|useFeedbackScroll|useStableList|usePageScrollRestore)\.ts)/.test(
+                    normalized,
+                  )
+                ) {
+                  return null
+                }
+                if (isStaticallyImportedByAppShell(moduleId, (id) => ctx.getModuleInfo(id))) {
+                  return null
+                }
+                return 'app-shared'
+              },
+              includeDependenciesRecursively: false,
+              minShareCount: 2,
+              minSize: 15_000,
+              priority: 20,
+            },
+          ],
         },
       },
     },

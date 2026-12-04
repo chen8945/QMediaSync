@@ -2,7 +2,6 @@
 import { onMounted, reactive, shallowRef } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Key, CircleCheck, Lock } from '@element-plus/icons-vue'
-import QRCode from 'qrcode'
 import { useHttpClient } from '@/http/client'
 import {
   fetchTwoFactorStatus,
@@ -13,6 +12,11 @@ import {
 } from '@/api/userSettings'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import type { SettingsSaveResult } from '@/api/types'
+import type * as QRCodeNamespace from 'qrcode'
+
+type QrCodeModule = typeof QRCodeNamespace & {
+  default?: Partial<typeof QRCodeNamespace>
+}
 
 interface TwoFactorStatus {
   enabled: boolean
@@ -66,7 +70,9 @@ const setupTwoFactor = async () => {
   twoFactorLoading.value = true
   try {
     const data = await requestTwoFactorSetup(http)
-    const qrCode = await QRCode.toDataURL(data.otpauth_url)
+    const qrCodeModule = (await import('qrcode')) as QrCodeModule
+    const toDataURL = qrCodeModule.default?.toDataURL ?? qrCodeModule.toDataURL
+    const qrCode = await toDataURL(data.otpauth_url)
     twoFactorSetup.secret = data.secret
     twoFactorSetup.otpauth_url = data.otpauth_url
     twoFactorQrCode.value = qrCode

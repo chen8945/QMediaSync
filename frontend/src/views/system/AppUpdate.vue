@@ -1,12 +1,38 @@
+<script lang="ts">
+interface MarkdownRenderer {
+  render: (source: string) => string
+}
+
+let markdownRendererPromise: Promise<MarkdownRenderer> | null = null
+
+const loadMarkdownRenderer = (): Promise<MarkdownRenderer> => {
+  if (!markdownRendererPromise) {
+    markdownRendererPromise = Promise.all([import('markdown-it'), import('dompurify')])
+      .then(([{ default: MarkdownIt }, { default: DOMPurify }]) => {
+        const md = new MarkdownIt({
+          html: true,
+          breaks: true,
+          linkify: true,
+        })
+        return {
+          render: (source: string) => DOMPurify.sanitize(md.render(source)),
+        }
+      })
+      .catch((error) => {
+        markdownRendererPromise = null
+        throw error
+      })
+  }
+  return markdownRendererPromise
+}
+</script>
+
 <script setup lang="ts">
-import DOMPurify from 'dompurify'
-import { ref, onMounted, watch } from 'vue'
+import { ref, shallowRef, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useUpdate } from '@/composables/useUpdate'
 import { useVersion } from '@/composables/useVersion'
 import { formatFileSize } from '@/utils/fileSizeUtils'
 import { formatMaybeUnixDateTime } from '@/utils/timeUtils'
-import MarkdownIt from 'markdown-it'
-import 'github-markdown-css/github-markdown.css'
 import { CircleCheck, Refresh } from '@element-plus/icons-vue'
 import { fetchIsFnOS, updatePublicMessages } from '@/api/update'
 import { parseHttpError } from '@/http/errors'
@@ -52,6 +78,7 @@ const handleChannelChange = (channel: string) => {
 
 const isFnOS = ref(false)
 const isFnOSLoading = ref(false)
+const isFnOSChecked = ref(false)
 
 const checkIsFnOS = async () => {
   try {
@@ -66,6 +93,7 @@ const checkIsFnOS = async () => {
     isFnOS.value = false
   } finally {
     isFnOSLoading.value = false
+    isFnOSChecked.value = true
   }
 }
 
@@ -73,18 +101,36 @@ onMounted(() => {
   checkIsFnOS()
 })
 
-const md = new MarkdownIt({
-  html: true,
-  breaks: true,
-  linkify: true,
+const markdownRenderer = shallowRef<MarkdownRenderer | null>(null)
+let isMounted = true
+
+onBeforeUnmount(() => {
+  isMounted = false
 })
+
+watch(
+  [isFnOSChecked, isFnOS, updateList],
+  ([checked, fnos, updates]) => {
+    if (!checked || fnos || updates.length === 0 || markdownRenderer.value) {
+      return
+    }
+    void loadMarkdownRenderer()
+      .then((renderer) => {
+        if (isMounted) markdownRenderer.value = renderer
+      })
+      .catch(() => {})
+  },
+  { immediate: true },
+)
 
 const renderedMarkdownCache = new Map<string, string>()
 const renderMarkdown = (content: string): string => {
+  const renderer = markdownRenderer.value
+  if (!renderer) return ''
   const source = content || ''
   const cached = renderedMarkdownCache.get(source)
   if (cached !== undefined) return cached
-  const rendered = DOMPurify.sanitize(md.render(source))
+  const rendered = renderer.render(source)
   renderedMarkdownCache.set(source, rendered)
   return rendered
 }
@@ -587,47 +633,139 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   }
 }
 
-.update-note :deep(.markdown-body) {
+.update-note.markdown-body {
+  background-color: var(--el-bg-color, #ffffff);
+  color: var(--el-text-color-regular);
   font-size: 14px;
   line-height: 1.6;
+  overflow-wrap: break-word;
 }
 
-.update-note :deep(.markdown-body pre) {
-  background-color: #f6f8fa;
-  border-radius: 6px;
-  padding: 12px;
-  overflow: auto;
+.update-note.markdown-body :deep(:first-child) {
+  margin-top: 0;
 }
 
-.update-note :deep(.markdown-body code) {
-  background-color: #f1f1f1;
-  border-radius: 4px;
-  padding: 2px 6px;
-  font-size: 13px;
+.update-note.markdown-body :deep(:last-child) {
+  margin-bottom: 0;
 }
 
-.update-note :deep(.markdown-body pre code) {
-  background-color: transparent;
-  padding: 0;
+.update-note.markdown-body :deep(h1),
+.update-note.markdown-body :deep(h2),
+.update-note.markdown-body :deep(h3),
+.update-note.markdown-body :deep(h4) {
+  margin: 16px 0 8px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--el-text-color-primary);
 }
 
-.update-note :deep(.markdown-body a) {
+.update-note.markdown-body :deep(h1),
+.update-note.markdown-body :deep(h2) {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.update-note.markdown-body :deep(h1) {
+  font-size: 18px;
+}
+
+.update-note.markdown-body :deep(h2) {
+  font-size: 16px;
+}
+
+.update-note.markdown-body :deep(h3),
+.update-note.markdown-body :deep(h4) {
+  font-size: 15px;
+}
+
+.update-note.markdown-body :deep(p),
+.update-note.markdown-body :deep(blockquote),
+.update-note.markdown-body :deep(ul),
+.update-note.markdown-body :deep(ol),
+.update-note.markdown-body :deep(pre),
+.update-note.markdown-body :deep(table) {
+  margin: 0 0 10px;
+}
+
+.update-note.markdown-body :deep(ul),
+.update-note.markdown-body :deep(ol) {
+  padding-left: 1.5em;
+}
+
+.update-note.markdown-body :deep(li + li) {
+  margin-top: 4px;
+}
+
+.update-note.markdown-body :deep(strong) {
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.update-note.markdown-body :deep(a) {
   color: var(--el-color-primary);
   text-decoration: none;
 }
 
-.update-note :deep(.markdown-body a:hover) {
+.update-note.markdown-body :deep(a:hover) {
   text-decoration: underline;
 }
 
-.update-note :deep(.markdown-body ul),
-.update-note :deep(.markdown-body ol) {
-  padding-left: 1.5em;
-  margin: 8px 0;
+.update-note.markdown-body :deep(code) {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background-color: var(--el-fill-color-light);
+  color: var(--el-text-color-primary);
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 13px;
 }
 
-.update-note :deep(.markdown-body li) {
-  margin-bottom: 4px;
+.update-note.markdown-body :deep(pre) {
+  padding: 12px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background-color: var(--el-fill-color-light);
+  overflow-x: auto;
+}
+
+.update-note.markdown-body :deep(pre code) {
+  padding: 0;
+  background-color: transparent;
+}
+
+.update-note.markdown-body :deep(blockquote) {
+  padding: 4px 12px;
+  border-left: 3px solid var(--el-border-color);
+  color: var(--el-text-color-secondary);
+}
+
+.update-note.markdown-body :deep(hr) {
+  height: 1px;
+  margin: 14px 0;
+  border: 0;
+  background-color: var(--el-border-color-lighter);
+}
+
+.update-note.markdown-body :deep(table) {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.update-note.markdown-body :deep(th),
+.update-note.markdown-body :deep(td) {
+  padding: 6px 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  text-align: left;
+}
+
+.update-note.markdown-body :deep(th) {
+  background-color: var(--el-fill-color-light);
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.update-note.markdown-body :deep(img) {
+  max-width: 100%;
+  height: auto;
 }
 
 .fnos-content {

@@ -1,6 +1,27 @@
+<script lang="ts">
+type SanitizeFn = (dirty: string) => string
+
+let sanitizerPromise: Promise<SanitizeFn> | null = null
+
+const loadSanitizer = (): Promise<SanitizeFn> => {
+  if (!sanitizerPromise) {
+    sanitizerPromise = import('dompurify')
+      .then(
+        ({ default: DOMPurify }) =>
+          (dirty: string) =>
+            DOMPurify.sanitize(dirty),
+      )
+      .catch((error) => {
+        sanitizerPromise = null
+        throw error
+      })
+  }
+  return sanitizerPromise
+}
+</script>
+
 <script setup lang="ts">
-import DOMPurify from 'dompurify'
-import { ref } from 'vue'
+import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useAnnouncement } from '@/composables/useAnnouncement'
 
 const { announcementList, announcementLoading } = useAnnouncement()
@@ -24,8 +45,31 @@ const isExpanded = (index: number): boolean => {
   return expandedItems.value.has(index)
 }
 
+const sanitize = shallowRef<SanitizeFn | null>(null)
+let isMounted = true
+
+onBeforeUnmount(() => {
+  isMounted = false
+})
+
+watch(
+  () => announcementList.value.length > 0,
+  (hasAnnouncements) => {
+    if (!hasAnnouncements || sanitize.value) {
+      return
+    }
+    void loadSanitizer()
+      .then((fn) => {
+        if (isMounted) sanitize.value = fn
+      })
+      .catch(() => {})
+  },
+  { immediate: true },
+)
+
 const sanitizeHtml = (content: string): string => {
-  return DOMPurify.sanitize(content || '')
+  if (!sanitize.value || !content) return ''
+  return sanitize.value(content)
 }
 
 // const getDisplayContent = (content: string, index: number): string => {
@@ -71,15 +115,6 @@ const sanitizeHtml = (content: string): string => {
             <!-- eslint-disable-next-line vue/no-v-html -->
             <div v-html="sanitizeHtml(announcement.content)"></div>
           </div>
-          <!-- <el-button
-            v-if="isContentLong(announcement.content)"
-            type="primary"
-            link
-            size="small"
-            @click="toggleExpand(index)"
-          >
-            {{ isExpanded(index) ? '收起' : '展开' }}
-          </el-button> -->
         </div>
       </div>
     </div>

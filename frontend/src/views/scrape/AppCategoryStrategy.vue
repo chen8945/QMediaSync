@@ -78,7 +78,7 @@
               </template>
             </el-card>
 
-            <el-col v-if="movieCategories.length === 0" :span="24" class="empty-card-col">
+            <div v-if="movieCategories.length === 0" class="empty-card-col">
               <el-card shadow="never" class="empty-card">
                 <div class="empty-content">
                   <el-icon class="empty-icon">
@@ -87,7 +87,7 @@
                   <p class="empty-text">暂无电影分类策略</p>
                 </div>
               </el-card>
-            </el-col>
+            </div>
           </div>
         </div>
       </el-tab-pane>
@@ -167,7 +167,7 @@
               </template>
             </el-card>
 
-            <el-col v-if="tvshowCategories.length === 0" :span="24" class="empty-card-col">
+            <div v-if="tvshowCategories.length === 0" class="empty-card-col">
               <el-card shadow="never" class="empty-card">
                 <div class="empty-content">
                   <el-icon class="empty-icon">
@@ -176,7 +176,7 @@
                   <p class="empty-text">暂无电视剧分类策略</p>
                 </div>
               </el-card>
-            </el-col>
+            </div>
           </div>
         </div>
       </el-tab-pane>

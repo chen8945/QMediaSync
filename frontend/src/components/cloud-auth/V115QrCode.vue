@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import * as QRCode from 'qrcode'
-import { nextTick, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
+import type * as QRCodeNamespace from 'qrcode'
+
+type QrCodeModule = typeof QRCodeNamespace & {
+  default?: Partial<typeof QRCodeNamespace>
+}
 
 const props = defineProps<{
   content: string
@@ -8,14 +12,24 @@ const props = defineProps<{
 
 const canvasRef = useTemplateRef<HTMLCanvasElement>('canvas')
 const renderError = shallowRef('')
+let renderToken = 0
+
+onBeforeUnmount(() => {
+  renderToken += 1
+})
 
 const renderQrCode = async () => {
+  const token = ++renderToken
   await nextTick()
   const canvas = canvasRef.value
-  if (!canvas || !props.content) return
+  const content = props.content
+  if (token !== renderToken || !canvas || !content) return
 
   try {
-    await QRCode.toCanvas(canvas, props.content, {
+    const qrCodeModule = (await import('qrcode')) as QrCodeModule
+    const toCanvas = qrCodeModule.default?.toCanvas ?? qrCodeModule.toCanvas
+    if (token !== renderToken || canvasRef.value !== canvas) return
+    await toCanvas(canvas, content, {
       width: 220,
       margin: 2,
       errorCorrectionLevel: 'M',
@@ -24,9 +38,11 @@ const renderQrCode = async () => {
         light: '#ffffff',
       },
     })
-    renderError.value = ''
+    if (token === renderToken) renderError.value = ''
   } catch (error) {
-    renderError.value = error instanceof Error ? error.message : '二维码生成失败'
+    if (token === renderToken) {
+      renderError.value = error instanceof Error ? error.message : '二维码生成失败'
+    }
   }
 }
 
