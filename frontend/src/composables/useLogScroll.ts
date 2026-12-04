@@ -75,6 +75,7 @@ export function useLogScroll(
   let observedContainer: HTMLElement | null = null
   let lastObservedWidth: number | null = null
   let pendingFullRemeasure = false
+  let pendingMeasure = false
   let measureFrame: number | undefined
   let touchY = 0
   let adjusting = false
@@ -97,24 +98,41 @@ export function useLogScroll(
     top.value = container.value.scrollTop
   }
   const measure = async (remeasureAll = false) => {
-    if (!container.value || adjusting) return
-    const measured = new Map(heights.value)
+    if (!container.value) return
+    if (adjusting) {
+      pendingMeasure = true
+      if (remeasureAll) pendingFullRemeasure = true
+      return
+    }
+    const previous = heights.value
+    const measured = remeasureAll ? new Map<string, number>() : new Map(previous)
     let changed = false
     for (const row of container.value.querySelectorAll<HTMLElement>('.log-line')) {
       const logId = row.dataset.logId!
       if (!remeasureAll && measured.has(logId)) continue
       const height = row.getBoundingClientRect().height
-      if (height > 0 && measured.get(logId) !== height) {
+      if (height > 0) {
         measured.set(logId, height)
-        changed = true
+        if (previous.get(logId) !== height) changed = true
       }
     }
-    if (!changed) return
-    const saved = anchor()
-    adjusting = true
-    heights.value = measured
-    await restore(saved)
-    adjusting = false
+    if (remeasureAll && measured.size !== previous.size) changed = true
+    if (changed) {
+      const saved = anchor()
+      adjusting = true
+      try {
+        heights.value = measured
+        await restore(saved)
+      } finally {
+        adjusting = false
+      }
+    }
+    if (pendingMeasure) {
+      const full = pendingFullRemeasure
+      pendingMeasure = false
+      pendingFullRemeasure = false
+      scheduleMeasure(full)
+    }
   }
   const scheduleMeasure = (remeasureAll = false) => {
     if (remeasureAll) pendingFullRemeasure = true
@@ -130,6 +148,7 @@ export function useLogScroll(
   const handleContainerResize = (resizeEntries: ResizeObserverEntry[]) => {
     const nextWidth = resizeEntries[0]?.contentRect?.width
     if (nextWidth !== undefined) {
+      if (nextWidth <= 0) return
       if (lastObservedWidth !== null && nextWidth === lastObservedWidth) return
       lastObservedWidth = nextWidth
     }
@@ -351,6 +370,8 @@ export function useLogScroll(
     cancel()
     observer?.disconnect()
     observedContainer = null
+    pendingMeasure = false
+    pendingFullRemeasure = false
     if (measureFrame !== undefined) cancelAnimationFrame(measureFrame)
   })
   return {

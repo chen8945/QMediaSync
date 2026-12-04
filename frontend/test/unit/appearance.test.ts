@@ -245,6 +245,32 @@ describe('外观与主题引擎 (appearance)', () => {
     )
   })
 
+  it('localStorage 访问抛 SecurityError 时静默降级内存态，不阻断启动与主题切换', () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(window, 'localStorage')
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('Blocked', 'SecurityError')
+      },
+    })
+
+    try {
+      expect(() => initAppearance()).not.toThrow()
+      const { setTheme, resolvedTheme, isDark } = useAppearance()
+      expect(resolvedTheme.value.id).toBe('light')
+      expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+
+      expect(() => setTheme('dark')).not.toThrow()
+      expect(resolvedTheme.value.id).toBe('dark')
+      expect(isDark.value).toBe(true)
+      expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(window, 'localStorage', originalDescriptor)
+      }
+    }
+  })
+
   it('直接从 #/login 启动时首次初始化即物理跳过自定义 CSS', () => {
     localStorage.setItem(
       APPEARANCE_STORAGE_KEY,

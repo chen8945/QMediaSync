@@ -1248,4 +1248,104 @@ describe('AppLogViewer', () => {
       expect(MockEventSource.instances.at(-1)?.url).toContain('file_id=file-b')
     },
   )
+
+  it('窗口宽度变化时作废离屏日志行高缓存，回滚时按当前宽度重测与占位', async () => {
+    vi.useFakeTimers()
+    let triggerContainerResize: ((width: number, height: number) => void) | undefined
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private callback: (entries: ResizeObserverEntry[]) => void) {}
+        observe(target: Element) {
+          if (target.classList.contains('logs')) {
+            triggerContainerResize = (width: number, height: number) => {
+              this.callback([
+                {
+                  target,
+                  contentRect: new DOMRect(0, 0, width, height),
+                } as ResizeObserverEntry,
+              ])
+            }
+          }
+        }
+        disconnect() {}
+      },
+    )
+
+    let currentWidth = 320
+    let currentLineHeight = 48
+    const measuredIds: string[] = []
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains('log-line')) {
+        if (this.dataset.logId) measuredIds.push(this.dataset.logId)
+        return new DOMRect(0, 0, currentWidth, currentLineHeight)
+      }
+      return new DOMRect(0, 0, currentWidth, 240)
+    })
+
+    const entries = Array.from({ length: 1000 }, (_, i) => ({
+      level: 'info',
+      timestamp: 't',
+      message: `line-${1000 - i}`,
+      cursor: 1000 - i,
+    }))
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(logReply(entries, 0, 1000)))
+
+    const wrapper = mount(AppLogViewer, { props: { logPath: 'app.log', isRealTime: false } })
+    await flushPromises()
+    triggerContainerResize?.(320, 240)
+    await vi.advanceTimersByTimeAsync(20)
+
+    expect(measuredIds).toContain('log-1000')
+
+    const viewport = wrapper.get<HTMLElement>('.logs')
+    const el = viewport.element
+    Object.defineProperties(el, {
+      clientHeight: { configurable: true, value: 240 },
+      scrollHeight: {
+        configurable: true,
+        get: () =>
+          [...el.children].reduce(
+            (total, child) =>
+              total +
+              (child.classList.contains('log-line')
+                ? currentLineHeight
+                : Number.parseFloat((child as HTMLElement).style.height) || 0),
+            0,
+          ),
+      },
+    })
+
+    // 滚离首段至靠后未触底位置（index = 120，start = 104），确保首条 log-1000 已离开 80 行 DOM 窗。
+    el.scrollTop = 80 * 48 + 40 * 24
+    await viewport.trigger('scroll')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(20)
+    expect(wrapper.find('[data-log-id="log-1000"]').exists()).toBe(false)
+
+    // 拉宽容器后，行高从 48px 变为 24px；离屏旧缓存必须作废，锚点与 before 占位均按 24px 计算。
+    currentWidth = 800
+    currentLineHeight = 24
+    triggerContainerResize?.(800, 240)
+    await vi.advanceTimersByTimeAsync(20)
+    await flushPromises()
+
+    expect(el.scrollTop).toBe(120 * 24)
+    const beforeSpacerHeight = Number.parseFloat(
+      (el.firstElementChild as HTMLElement | null)?.style.height || '0',
+    )
+    expect(beforeSpacerHeight).toBe(104 * 24)
+
+    // 清空记录后滚回顶部，log-1000 必须按新宽度重新测量而非命中旧 48px 缓存。
+    measuredIds.length = 0
+    el.scrollTop = 0
+    await viewport.trigger('scroll')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(20)
+
+    expect(measuredIds).toContain('log-1000')
+    expect(el.scrollHeight).toBe(1000 * 24)
+  })
 })

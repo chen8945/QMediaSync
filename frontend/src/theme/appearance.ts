@@ -76,11 +76,21 @@ const sanitizeConfig = (raw: unknown): AppearanceConfig => {
   }
 }
 
+const safeGetLocalStorage = (): Storage | null => {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.localStorage ?? null
+  } catch {
+    return null
+  }
+}
+
 const localStorageAppearanceAdapter: AppearanceStorageAdapter = {
   load(): AppearanceConfig | null {
-    if (typeof window === 'undefined' || !window.localStorage) return null
+    const storage = safeGetLocalStorage()
+    if (!storage) return null
     try {
-      const raw = window.localStorage.getItem(APPEARANCE_STORAGE_KEY)
+      const raw = storage.getItem(APPEARANCE_STORAGE_KEY)
       if (!raw) return null
       return sanitizeConfig(JSON.parse(raw))
     } catch {
@@ -88,9 +98,10 @@ const localStorageAppearanceAdapter: AppearanceStorageAdapter = {
     }
   },
   save(config: AppearanceConfig): void {
-    if (typeof window === 'undefined' || !window.localStorage) return
+    const storage = safeGetLocalStorage()
+    if (!storage) return
     try {
-      window.localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(config))
+      storage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(config))
     } catch {
       // 隐私模式或存储配额已满时降级为仅内存态，不阻断交互。
     }
@@ -357,7 +368,13 @@ export function initAppearance(adapter?: AppearanceStorageAdapter): void {
     window.addEventListener('hashchange', hashChangeListener)
   }
 
-  const loaded = storageAdapter.load()
+  let loaded: AppearanceConfig | null | Promise<AppearanceConfig | null>
+  try {
+    loaded = storageAdapter.load()
+  } catch {
+    applyHydratedConfig(null)
+    return
+  }
   if (isPromiseLike<AppearanceConfig | null>(loaded)) {
     syncDom()
     void Promise.resolve(loaded)
