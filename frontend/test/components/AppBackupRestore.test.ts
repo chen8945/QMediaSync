@@ -1,7 +1,4 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus, { ElMessage } from 'element-plus'
 import { createPinia, disposePinia, getActivePinia } from 'pinia'
@@ -9,29 +6,81 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from '@/App.vue'
+import AppBackupRestore from '@/views/backup/AppBackupRestore.vue'
+import { httpKey } from '@/http/client'
 import { HttpResponseError } from '@/http/errors'
 import { useBackupStore } from '@/stores/backup'
 import { useAuthStore } from '@/stores/auth'
 import * as authAPI from '@/api/auth'
 
 describe('AppBackupRestore', () => {
-  it('仅接受 ZIP 备份，并提示恢复后重启服务', () => {
-    const source = readFileSync(
-      resolve(process.cwd(), 'src/views/backup/AppBackupRestore.vue'),
-      'utf8',
+  afterEach(() => {
+    const activePinia = getActivePinia()
+    if (activePinia) disposePinia(activePinia)
+    vi.restoreAllMocks()
+  })
+
+  it('仅接受 .zip 备份文件、拦截非 ZIP 文件并提示恢复后重启服务', async () => {
+    const messageError = vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
+    const messageSuccess = vi
+      .spyOn(ElMessage, 'success')
+      .mockImplementation(() => ({ close: vi.fn() }))
+
+    const wrapper = mount(AppBackupRestore, {
+      global: {
+        plugins: [createPinia(), ElementPlus],
+        provide: {
+          [httpKey]: {
+            get: vi.fn().mockResolvedValue({
+              status: 200,
+              data: { status: 200, data: { directory: '/config/backups', files: [] } },
+            }),
+          },
+        },
+        stubs: { PageHeader: true },
+      },
+    })
+    await flushPromises()
+
+    const pageText = wrapper.text()
+    expect(pageText).toContain('提示：恢复结束后服务保持暂停，需重启应用服务后重新登录')
+    expect(pageText).toContain('原 config/')
+    expect(pageText).toContain('encryption.key')
+    expect(pageText.indexOf('提示：恢复结束后服务保持暂停')).toBeLessThan(
+      pageText.indexOf('重要提示：当前备份与恢复功能仍在完善'),
     )
 
-    expect(source).toContain('提示：恢复结束后服务保持暂停，需重启应用服务后重新登录')
-    expect(source).toContain('进入维护后，无论恢复成功或失败，都需重启应用服务后重新登录')
-    expect(source).toContain('原 config/')
-    expect(source).toContain('encryption.key')
-    expect(source).toContain('accept=".zip"')
-    expect(source).toContain("endsWith('.zip')")
-    expect(source).not.toContain('.sql')
-    expect(source).toContain('dangerouslyUseHTMLString: true')
-    expect(source.indexOf('提示：恢复结束后服务保持暂停')).toBeLessThan(
-      source.indexOf('重要提示：当前备份与恢复功能仍在完善'),
-    )
+    await wrapper.get('#tab-upload').trigger('click')
+    await flushPromises()
+
+    const fileInput = wrapper.get('input[type="file"]')
+    expect(fileInput.attributes('accept')).toBe('.zip')
+
+    const startRestoreBtn = () =>
+      wrapper.findAll('button').find((item) => item.text().trim() === '开始恢复')!
+    expect(startRestoreBtn().attributes('disabled')).toBeDefined()
+
+    // 选择非 .zip 文件应被拦截并保持“开始恢复”禁用
+    Object.defineProperty(fileInput.element, 'files', {
+      configurable: true,
+      value: [new File(['SELECT 1;'], 'legacy.sql', { type: 'application/sql' })],
+    })
+    await fileInput.trigger('change')
+    await flushPromises()
+
+    expect(messageError).toHaveBeenCalledExactlyOnceWith('只支持 .zip 格式的文件')
+    expect(startRestoreBtn().attributes('disabled')).toBeDefined()
+
+    // 选择合法 .zip 文件应通过校验并启用“开始恢复”
+    Object.defineProperty(fileInput.element, 'files', {
+      configurable: true,
+      value: [new File(['PK'], 'valid-backup.zip', { type: 'application/zip' })],
+    })
+    await fileInput.trigger('change')
+    await flushPromises()
+
+    expect(messageSuccess).toHaveBeenCalledExactlyOnceWith('文件已选择')
+    expect(startRestoreBtn().attributes('disabled')).toBeUndefined()
   })
 })
 

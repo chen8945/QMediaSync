@@ -5,52 +5,11 @@
       <!-- 左右布局 -->
       <div class="file-manager-layout">
         <!-- 左侧：网盘账号列表 -->
-        <div class="account-sidebar">
-          <div class="sidebar-header">
-            <div class="sidebar-title-row">
-              <h3>网盘账号</h3>
-              <el-popover
-                trigger="click"
-                placement="bottom-start"
-                :width="240"
-                popper-class="file-manager-summary-popover"
-              >
-                <p class="file-manager-summary-popover-text">
-                  浏览和管理媒体文件，支持 STRM 生成、移动、复制、重命名和删除操作
-                </p>
-                <template #reference>
-                  <el-button
-                    class="mobile-file-manager-info show-on-mobile"
-                    link
-                    :icon="InfoFilled"
-                    aria-label="页面说明"
-                  />
-                </template>
-              </el-popover>
-            </div>
-          </div>
-          <div class="account-list">
-            <div
-              v-for="account in accountList"
-              :key="account.id"
-              :class="['account-item', { active: selectedAccountId === account.id }]"
-              @click="selectAccount(account)"
-            >
-              <div class="account-info">
-                <el-icon class="account-icon">
-                  <component :is="getAccountIcon()" />
-                </el-icon>
-                <div class="account-details">
-                  <div class="account-name">
-                    {{ account.username }}
-                    <span v-if="account.source_type === '115'">({{ account.user_id }})</span>
-                  </div>
-                  <div class="account-type">{{ getAccountTypeName(account.source_type) }}</div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <FileAccountSidebar
+          :accounts="accountList"
+          :selected-account-id="selectedAccountId"
+          @select="selectAccount"
+        />
 
         <!-- 右侧：文件列表 -->
         <div class="file-content">
@@ -112,51 +71,17 @@
             </div>
 
             <!-- 批量操作栏 -->
-            <div v-if="batchMode" class="file-manager-batch-bar">
-              <span class="file-manager-batch-summary">已选 {{ selectedFileItems.length }} 项</span>
-              <div class="file-manager-batch-actions">
-                <el-button
-                  size="small"
-                  :disabled="batchOperateLoading"
-                  @click="toggleSelectAllFiles"
-                >
-                  全选
-                </el-button>
-                <el-button
-                  size="small"
-                  type="primary"
-                  :disabled="selectedFileItems.length === 0 || batchOperateLoading"
-                  @click="openBatchTargetDialog('move')"
-                >
-                  移动
-                </el-button>
-                <el-button
-                  size="small"
-                  :disabled="selectedFileItems.length === 0 || batchOperateLoading"
-                  @click="openBatchTargetDialog('copy')"
-                >
-                  复制
-                </el-button>
-                <el-button
-                  size="small"
-                  :disabled="selectedFileItems.length === 0 || batchOperateLoading"
-                  @click="openBatchStrmDialog"
-                >
-                  STRM 生成
-                </el-button>
-                <el-button
-                  size="small"
-                  type="danger"
-                  :disabled="selectedFileItems.length === 0 || batchOperateLoading"
-                  @click="handleBatchDelete"
-                >
-                  删除
-                </el-button>
-                <el-button size="small" :disabled="batchOperateLoading" @click="exitBatchMode">
-                  退出批量
-                </el-button>
-              </div>
-            </div>
+            <FileBatchBar
+              v-if="batchMode"
+              :selected-count="selectedFileItems.length"
+              :loading="batchOperateLoading"
+              @toggle-select-all="toggleSelectAllFiles"
+              @move="openBatchTargetDialog('move')"
+              @copy="openBatchTargetDialog('copy')"
+              @generate-strm="openBatchStrmDialog"
+              @delete="handleBatchDelete"
+              @exit="exitBatchMode"
+            />
 
             <button
               v-if="pathItems.length > 0"
@@ -353,88 +278,44 @@
       </div>
     </section>
 
-    <el-dialog
-      v-model="showCreateDialog"
-      title="新建文件夹"
-      width="400px"
-      :close-on-click-modal="false"
+    <FileCreateDirDialog
+      ref="createDialogRef"
+      v-model:visible="showCreateDialog"
+      v-model:name="createDirName"
+      :loading="createLoading"
+      @cancel="resetCreateDirectoryDialog"
+      @confirm="handleCreateDirectory"
       @closed="resetCreateDirectoryDialog"
-    >
-      <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="80px">
-        <el-form-item label="文件夹名称" prop="name">
-          <el-input v-model="createForm.name" placeholder="请输入文件夹名称" clearable />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <span class="dialog-footer">
-          <el-button @click="resetCreateDirectoryDialog">取消</el-button>
-          <el-button type="primary" @click="handleCreateDirectory" :loading="createLoading">
-            确定
-          </el-button>
-        </span>
-      </template>
-    </el-dialog>
+    />
 
-    <el-dialog
-      v-model="showStrmTargetDialog"
-      destroy-on-close
+    <FileStrmTargetDialog
+      v-model:visible="showStrmTargetDialog"
+      v-model:target-dir="strmTargetDir"
       :title="strmTargetDialogTitle"
-      width="600px"
-      :close-on-click-modal="false"
+      :has-source-items="strmSourceItems.length > 0"
+      :source-info-label="strmSourceInfoLabel"
+      :source-info-text="strmSourceInfoText"
+      :store-path="strmStorePath"
+      @cancel="resetStrmTargetDialog"
+      @select="confirmStrmGenerate"
       @closed="resetStrmTargetDialog"
-    >
-      <div class="strm-target-dialog-content">
-        <p class="dialog-tip">请选择 STRM 文件的目标存放目录：</p>
-        <div v-if="strmSourceItems.length > 0" class="strm-source-info">
-          <span class="source-label">{{ strmSourceInfoLabel }}：</span>
-          <span class="source-name">{{ strmSourceInfoText }}</span>
-        </div>
-        <div class="dir-selector-container">
-          <DirectorySelector
-            v-model="strmTargetDir"
-            source-type="local"
-            :reset-on-select="false"
-            @cancel="resetStrmTargetDialog"
-            @select="confirmStrmGenerate"
-          />
-        </div>
-        <div v-if="strmStorePath" class="strm-store-path">
-          <span class="store-label">STRM 存放路径：</span>
-          <code class="store-path qms-mono">{{ strmStorePath }}</code>
-        </div>
-      </div>
-    </el-dialog>
+    />
 
-    <el-dialog
-      v-model="showFileTargetDialog"
+    <FileTargetDialog
+      v-model:visible="showFileTargetDialog"
+      v-model:target-dir="fileTargetDir"
       :title="fileTargetDialogTitle"
-      width="min(600px, calc(100vw - 32px))"
-      destroy-on-close
-      :close-on-click-modal="false"
-      :before-close="handleFileTargetDialogClose"
+      :tip="fileTargetDialogTip"
+      :operation="fileTargetOperation"
+      :source-type="fileTargetSourceType"
+      :account-id="fileTargetAccountId"
+      :loading="batchOperateLoading"
+      :root-action-disabled="!isFileTargetOperationContextCurrent(fileTargetOperationContext)"
+      @confirm-root="confirmFileRootTargetOperation"
+      @select="confirmFileTargetOperation"
+      @cancel="handleFileTargetDialogCancel"
       @closed="resetFileTargetDialog"
-    >
-      <div class="file-target-dialog-content">
-        <p class="dialog-tip">{{ fileTargetDialogTip }}</p>
-        <el-button
-          :loading="batchOperateLoading"
-          :disabled="!isFileTargetOperationContextCurrent(fileTargetOperationContext)"
-          @click="confirmFileRootTargetOperation"
-        >
-          {{ fileTargetOperation === 'copy' ? '复制到根目录' : '移动到根目录' }}
-        </el-button>
-        <div class="dir-selector-container">
-          <DirectorySelector
-            v-model="fileTargetDir"
-            :source-type="fileTargetSourceType"
-            :account-id="fileTargetAccountId"
-            :reset-on-select="false"
-            @cancel="handleFileTargetDialogClose"
-            @select="confirmFileTargetOperation"
-          />
-        </div>
-      </div>
-    </el-dialog>
+    />
   </div>
 </template>
 
@@ -449,14 +330,8 @@ import {
   useTemplateRef,
   watch,
 } from 'vue'
-import {
-  ElMessage,
-  ElMessageBox,
-  type FormInstance,
-  type FormRules,
-  type TableInstance,
-} from 'element-plus'
-import { ArrowDown, Back, Files, FolderAdd, InfoFilled, Refresh } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox, type TableInstance } from 'element-plus'
+import { ArrowDown, Back, FolderAdd, Refresh } from '@element-plus/icons-vue'
 import type { CloudAccount } from '@/types/account'
 import type { FileSystemItem, FileOperationType, DirInfo } from '@/types/files'
 import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
@@ -493,9 +368,13 @@ import {
 import type { SettingsSaveResult } from '@/api/types'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
-import DirectorySelector from '@/components/files/DirectorySelector.vue'
 import BrowseSortControl from '@/components/files/BrowseSortControl.vue'
+import FileAccountSidebar from '@/components/files/FileAccountSidebar.vue'
+import FileBatchBar from '@/components/files/FileBatchBar.vue'
+import FileCreateDirDialog from '@/components/files/FileCreateDirDialog.vue'
 import FileOperationMenu from '@/components/files/FileOperationMenu.vue'
+import FileStrmTargetDialog from '@/components/files/FileStrmTargetDialog.vue'
+import FileTargetDialog from '@/components/files/FileTargetDialog.vue'
 
 interface LoadFileListOptions {
   refresh?: boolean
@@ -764,14 +643,8 @@ const fileListRequestGate = createActiveRequestGate(() => isPageActive)
 
 const showCreateDialog = ref(false)
 const createLoading = ref(false)
-const createFormRef = useTemplateRef<FormInstance>('createFormRef')
-const createForm = ref({ name: '' })
-const createRules = ref<FormRules>({
-  name: [
-    { required: true, message: '请输入文件夹名称', trigger: 'blur' },
-    { min: 1, max: 255, message: '文件夹名称长度在 1 到 255 个字符', trigger: 'blur' },
-  ],
-})
+const createDialogRef = useTemplateRef<InstanceType<typeof FileCreateDirDialog>>('createDialogRef')
+const createDirName = ref('')
 
 const showStrmTargetDialog = ref(false)
 const strmTargetDir = ref<DirInfo | null>(null)
@@ -906,7 +779,7 @@ function resetStrmTargetDialog() {
 
 function resetCreateDirectoryDialog() {
   showCreateDialog.value = false
-  createForm.value.name = ''
+  createDirName.value = ''
   createDirectoryOperationContext.value = null
   createLoading.value = false
 }
@@ -919,9 +792,8 @@ function resetFileTargetDialog() {
   singleTargetItem.value = null
 }
 
-function handleFileTargetDialogClose(done?: () => void) {
+function handleFileTargetDialogCancel() {
   if (batchOperateLoading.value) return
-  done?.()
   resetFileTargetDialog()
 }
 
@@ -1067,25 +939,6 @@ function selectAccount(account: CloudAccount) {
   setPathItems([])
   pageStateStore.setPagination('file-manager', 1, pageState.pageSize)
   loadFileListForContextSwitch()
-}
-
-// 获取账号图标
-function getAccountIcon() {
-  return Files
-}
-
-// 获取账号类型名称
-function getAccountTypeName(sourceType: string): string {
-  switch (sourceType) {
-    case '115':
-      return '115 网盘'
-    case 'openlist':
-      return 'OpenList'
-    case 'baidupan':
-      return '百度网盘'
-    default:
-      return '其他'
-  }
 }
 
 function reportFileError(error: unknown, fallbackMessage: string, isRead = false) {
@@ -1645,13 +1498,13 @@ function openCreateDialog() {
     return
   }
 
-  createForm.value.name = ''
+  createDirName.value = ''
   createDirectoryOperationContext.value = operationContext
   showCreateDialog.value = true
 }
 
 async function handleCreateDirectory() {
-  if (!createFormRef.value) return
+  if (!createDialogRef.value) return
 
   const operationContext = createDirectoryOperationContext.value
   if (!isCreateDirectoryOperationContextCurrent(operationContext)) {
@@ -1665,7 +1518,8 @@ async function handleCreateDirectory() {
   }
 
   try {
-    await createFormRef.value.validate()
+    const validated = await createDialogRef.value.validate()
+    if (!validated) return
 
     if (!isCreateDirectoryOperationContextCurrent(operationContext)) {
       return
@@ -1676,7 +1530,7 @@ async function handleCreateDirectory() {
     const result = await createDirectory(http, {
       parent_id: operationContext.parentId,
       parent_path: operationContext.parentPath,
-      name: createForm.value.name.trim(),
+      name: createDirName.value.trim(),
       source_type: operationContext.sourceType,
       account_id: operationContext.accountId,
     })
@@ -1864,16 +1718,6 @@ onUnmounted(() => {
   min-height: calc(100vh - 240px);
 }
 
-.account-sidebar {
-  width: 248px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--qms-bg-grouped);
-  border-right: 1px solid var(--qms-hairline);
-  overflow: hidden;
-}
-
 .file-content {
   flex: 1;
   min-width: 0;
@@ -1940,32 +1784,6 @@ onUnmounted(() => {
   display: none;
 }
 
-.file-manager-batch-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-  padding: 10px 14px;
-  background: var(--qms-brand-soft);
-  border: 1px solid var(--qms-brand-border);
-  border-radius: var(--qms-radius-inner);
-}
-
-.file-manager-batch-summary {
-  color: var(--qms-brand);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.file-manager-batch-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
 .file-manager-mobile-detail {
   margin: 4px 6px;
   display: flex;
@@ -1992,111 +1810,6 @@ onUnmounted(() => {
   margin-left: 0;
 }
 
-.sidebar-header {
-  padding: 14px 16px 10px;
-  background: transparent;
-  border-bottom: 1px solid var(--qms-hairline);
-}
-
-.sidebar-title-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.sidebar-header h3 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--qms-text-secondary);
-}
-
-.mobile-file-manager-info {
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  color: var(--qms-text-secondary);
-}
-
-:global(.file-manager-summary-popover) {
-  max-width: calc(100vw - 32px);
-}
-
-:global(.file-manager-summary-popover-text) {
-  margin: 0;
-  color: var(--qms-text-regular);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.account-list {
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: calc(100vh - 320px);
-  overflow-y: auto;
-}
-
-.account-item {
-  padding: 10px 12px;
-  background: transparent;
-  border-radius: var(--qms-radius-control);
-  cursor: pointer;
-  transition: background-color 100ms ease;
-}
-
-.account-item:hover {
-  background: var(--qms-bg-hover);
-}
-
-.account-item.active {
-  background: var(--qms-bg-active);
-}
-
-.account-info {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.account-icon {
-  font-size: 20px;
-  color: var(--qms-text-secondary);
-  flex-shrink: 0;
-}
-
-.account-item.active .account-icon {
-  color: var(--qms-brand);
-}
-
-.account-details {
-  flex: 1;
-  min-width: 0;
-}
-
-.account-name {
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--qms-text-primary);
-  margin-bottom: 2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.account-item.active .account-name {
-  color: var(--qms-brand);
-  font-weight: 600;
-}
-
-.account-type {
-  font-size: 12px;
-  color: var(--qms-text-secondary);
-}
-
 .no-account-selected {
   display: flex;
   align-items: center;
@@ -2109,34 +1822,6 @@ onUnmounted(() => {
   .file-manager-layout {
     flex-direction: column;
     min-height: auto;
-  }
-
-  .account-sidebar {
-    width: 100%;
-    max-height: 148px;
-    border-right: 0;
-    border-bottom: 1px solid var(--qms-hairline);
-  }
-
-  .sidebar-header {
-    padding: 8px 12px;
-  }
-
-  .account-list {
-    padding: 6px 8px;
-    max-height: 98px;
-  }
-
-  .account-item {
-    padding: 7px 10px;
-  }
-
-  .account-info {
-    gap: 8px;
-  }
-
-  .account-icon {
-    font-size: 18px;
   }
 
   .file-content {
@@ -2156,78 +1841,5 @@ onUnmounted(() => {
     justify-content: flex-start;
     width: 100%;
   }
-
-  .file-manager-batch-bar {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 8px;
-    margin-bottom: 10px;
-  }
-
-  .file-manager-batch-actions {
-    justify-content: flex-start;
-    width: 100%;
-  }
-}
-
-.strm-target-dialog-content,
-.file-target-dialog-content {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.strm-target-dialog-content .dialog-tip,
-.file-target-dialog-content .dialog-tip {
-  margin: 0;
-  color: var(--qms-text-regular);
-  font-size: 14px;
-}
-
-.strm-source-info {
-  padding: 12px 14px;
-  background: var(--qms-bg-grouped);
-  border-radius: var(--qms-radius-inner);
-  font-size: 13.5px;
-}
-
-.strm-source-info .source-label {
-  color: var(--qms-text-secondary);
-  margin-right: 8px;
-}
-
-.strm-source-info .source-name {
-  color: var(--qms-text-primary);
-  font-weight: 500;
-}
-
-.strm-store-path {
-  padding: 12px 14px;
-  background: var(--qms-success-soft);
-  border-radius: var(--qms-radius-inner);
-  font-size: 13.5px;
-  border: 1px solid var(--qms-success-border);
-}
-
-.strm-store-path .store-label {
-  color: var(--qms-success);
-  margin-right: 8px;
-  font-weight: 500;
-}
-
-.strm-store-path .store-path {
-  color: var(--qms-text-primary);
-  background: var(--qms-code-bg);
-  padding: 2px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--qms-border-subtle);
-  word-break: break-all;
-}
-
-.dir-selector-container {
-  height: 400px;
-  border: 1px solid var(--qms-border-subtle);
-  border-radius: var(--qms-radius-inner);
-  padding: 12px;
 }
 </style>

@@ -1,7 +1,4 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { AxiosError, CanceledError } from 'axios'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
@@ -13,7 +10,6 @@ import LoginForm from '@/components/auth/LoginForm.vue'
 import { httpKey } from '@/http/client'
 import { ElMessage } from 'element-plus'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
 const messageError = vi.spyOn(ElMessage, 'error').mockImplementation(() => undefined as never)
 const messageSuccess = vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)
 const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -132,16 +128,23 @@ describe('AppLogin', () => {
     expect(error).toMatchObject({ message: '请输入密码' })
   })
 
-  it('不混用 click 和 keyup enter 触发登录', () => {
-    const source = readFileSync(
-      resolve(__dirname, '../../src/components/auth/LoginForm.vue'),
-      'utf-8',
-    )
+  it('通过原生表单提交登录，回车按键与点击提交按钮均不双发请求', async () => {
+    const http = createHTTP()
+    const { wrapper } = await createWrapper(http)
 
-    expect(source).not.toContain('@click="handleSubmit"')
-    expect(source).not.toContain('@keyup.enter="handleSubmit"')
-    expect(source).toContain('@submit.prevent="handleSubmit"')
-    expect(source).toContain('native-type="submit"')
+    await wrapper.get('input[name="username"]').setValue('admin')
+    await wrapper.get('input[name="password"]').setValue('secret123')
+
+    // 输入框 keyup.enter 本身不额外绑定 handleSubmit（避免与原生表单 submit 双发）
+    await wrapper.get('input[name="password"]').trigger('keyup', { key: 'Enter' })
+    await flushPromises()
+    expect(http.post).not.toHaveBeenCalled()
+
+    // 仅原生 submit 触发单次登录请求；提交按钮本身不额外绑定 click 重复提交
+    expect(wrapper.get('button').attributes('type')).toBe('submit')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(http.post).toHaveBeenCalledTimes(1)
   })
 
   it('登录成功后确认会话 Cookie 可用才跳转首页', async () => {

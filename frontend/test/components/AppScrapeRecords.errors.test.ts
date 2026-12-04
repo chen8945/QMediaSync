@@ -124,6 +124,9 @@ async function createWrapper(
       directives: { loading: {} },
       stubs: {
         Loading: true,
+        ScrapeRecordDetailDialog: false,
+        ScrapeReScrapeDialog: false,
+        ScrapeRollbackDialog: false,
         ElButton: {
           props: ['disabled', 'loading'],
           template: '<button :disabled="disabled || loading"><slot /></button>',

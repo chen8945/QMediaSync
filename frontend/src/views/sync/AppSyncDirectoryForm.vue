@@ -415,183 +415,20 @@
           </el-form-item>
         </template>
 
-        <template v-if="canConfigureDirectoryUpload">
-          <el-divider content-position="left">目录监控上传</el-divider>
-          <el-form-item label="目录监控上传">
-            <el-switch
-              v-model="directoryUploadEnabled"
-              :active-value="true"
-              :inactive-value="false"
-              :disabled="loading || directoryUploadLoading"
-              @change="handleDirectoryUploadEnabledChange"
-            />
-            <div class="form-tip">开启后会监控本地目录，将新视频上传到当前 115 同步目录下</div>
-          </el-form-item>
-          <template v-if="directoryUploadEnabled">
-            <div class="directory-upload-rules">
-              <div
-                v-for="(rule, index) in directoryUploadRules"
-                :key="rule.clientId"
-                class="directory-upload-rule"
-              >
-                <div class="directory-upload-rule__header">
-                  <span class="directory-upload-rule__title">监控目录 {{ index + 1 }}</span>
-                  <div class="directory-upload-rule__actions">
-                    <el-switch
-                      v-model="rule.enabled"
-                      :active-value="true"
-                      :inactive-value="false"
-                      :disabled="loading || directoryUploadLoading"
-                    />
-                    <el-button
-                      type="danger"
-                      plain
-                      :icon="Delete"
-                      :disabled="loading || directoryUploadLoading"
-                      @click="removeDirectoryUploadRule(rule.clientId)"
-                    >
-                      删除
-                    </el-button>
-                  </div>
-                </div>
-
-                <el-alert
-                  v-if="getDirectoryUploadRuleGeneralError(rule)"
-                  :title="getDirectoryUploadRuleGeneralError(rule)"
-                  type="error"
-                  show-icon
-                  :closable="false"
-                  class="directory-upload-rule__error"
-                />
-
-                <el-form-item
-                  :label="`监控目录 ${index + 1}`"
-                  :error="getDirectoryUploadRuleFieldError(rule, 'monitor_path')"
-                >
-                  <div class="pan-dir-input">
-                    <el-input
-                      v-model="rule.monitor_path"
-                      placeholder="请选择需要监控上传的本地目录"
-                      :disabled="loading || directoryUploadLoading || !rule.enabled"
-                      readonly
-                    />
-                    <el-button
-                      type="primary"
-                      @click="openDirectoryUploadMonitorSelector(rule.clientId)"
-                      :disabled="loading || directoryUploadLoading || !rule.enabled"
-                    >
-                      选择目录
-                    </el-button>
-                  </div>
-                  <div class="form-tip">不要选择 STRM 存放目录，避免生成的 STRM 被再次上传</div>
-                </el-form-item>
-
-                <el-form-item
-                  :label="`目标目录 ${index + 1}`"
-                  :error="getDirectoryUploadRuleFieldError(rule, 'remote_root_path')"
-                >
-                  <div class="pan-dir-input">
-                    <el-input
-                      v-model="rule.remote_root_path"
-                      placeholder="请选择要保存到 115 网盘的目录"
-                      :disabled="loading || directoryUploadLoading || !rule.enabled"
-                      readonly
-                    />
-                    <el-button
-                      type="primary"
-                      @click="openDirectoryUploadRemoteSelector(rule.clientId)"
-                      :disabled="loading || directoryUploadLoading || !rule.enabled"
-                    >
-                      选择目录
-                    </el-button>
-                  </div>
-                  <div class="form-help">
-                    <p>
-                      例如当前同步目录的远端路径是 <code>/电影</code>，这里可以选
-                      <code>/电影/新片</code>。
-                    </p>
-                    <p>不要选 <code>/电视剧</code> 这类不在当前同步目录里的位置。</p>
-                  </div>
-                  <div
-                    v-if="getDirectoryUploadRuleFieldError(rule, 'remote_root_id')"
-                    class="form-tip form-error"
-                  >
-                    {{ getDirectoryUploadRuleFieldError(rule, 'remote_root_id') }}
-                  </div>
-                </el-form-item>
-
-                <el-form-item
-                  label="监控模式"
-                  :error="getDirectoryUploadRuleFieldError(rule, 'watch_mode')"
-                >
-                  <el-select
-                    v-model="rule.watch_mode"
-                    :disabled="loading || directoryUploadLoading || !rule.enabled"
-                  >
-                    <el-option label="自动（推荐）" value="auto" />
-                    <el-option label="性能模式" value="fsnotify" />
-                    <el-option label="兼容模式" value="polling" />
-                  </el-select>
-                  <div class="form-tip">
-                    自动（推荐）会先用性能模式尽快发现新文件，发现不到时再用兼容模式定期查漏
-                  </div>
-                </el-form-item>
-
-                <el-form-item label="上传元数据">
-                  <el-switch
-                    v-model="rule.upload_metadata"
-                    :active-value="true"
-                    :inactive-value="false"
-                    :disabled="loading || directoryUploadLoading || !rule.enabled"
-                  />
-                  <div class="form-tip">开启后会同时上传当前同步目录配置中的元数据扩展名文件</div>
-                </el-form-item>
-
-                <el-form-item
-                  label="遇到同名文件时"
-                  :error="getDirectoryUploadRuleFieldError(rule, 'overwrite_mode')"
-                >
-                  <el-radio-group
-                    v-model="rule.overwrite_mode"
-                    :disabled="loading || directoryUploadLoading || !rule.enabled"
-                  >
-                    <el-radio-button value="skip_same">跳过</el-radio-button>
-                    <el-radio-button value="fail_conflict">停止</el-radio-button>
-                    <el-radio-button value="replace_conflict">覆盖</el-radio-button>
-                  </el-radio-group>
-                  <div class="form-help">
-                    <p>跳过：同名文件大小和 SHA1 一致时直接生成 STRM；不一致时不上传。</p>
-                    <p>停止：同名但大小或 SHA1 不一致时停止处理。</p>
-                    <p>覆盖：同名但大小或 SHA1 不一致时先删除网盘旧文件，再上传新文件。</p>
-                  </div>
-                </el-form-item>
-
-                <el-form-item label="上传后删除源文件">
-                  <el-switch
-                    v-model="rule.delete_source_after_success"
-                    :active-value="true"
-                    :inactive-value="false"
-                    :disabled="loading || directoryUploadLoading || !rule.enabled"
-                  />
-                  <div class="form-help">
-                    <p>默认关闭。开启后，仅在上传成功且 STRM 生成成功后删除源文件。</p>
-                    <p>删除源文件后会向上清理空目录，但不会删除监控根目录。</p>
-                  </div>
-                </el-form-item>
-              </div>
-
-              <el-button
-                type="primary"
-                plain
-                :icon="Plus"
-                :disabled="loading || directoryUploadLoading"
-                @click="addDirectoryUploadRule"
-              >
-                添加监控目录
-              </el-button>
-            </div>
-          </template>
-        </template>
+        <DirectoryUploadRulesEditor
+          v-if="canConfigureDirectoryUpload"
+          :enabled="directoryUploadEnabled"
+          :rules="directoryUploadRules"
+          :rule-field-errors="directoryUploadRuleFieldErrors"
+          :disabled="loading || directoryUploadLoading"
+          :is-mobile="checkIsMobile"
+          @toggle-enabled="handleDirectoryUploadEnabledChange"
+          @add-rule="addDirectoryUploadRule()"
+          @remove-rule="removeDirectoryUploadRule"
+          @update-rule="updateDirectoryUploadRule"
+          @select-monitor="openDirectoryUploadMonitorSelector"
+          @select-remote="openDirectoryUploadRemoteSelector"
+        />
       </el-form>
 
       <div class="form-footer">
@@ -646,7 +483,7 @@ import { accountPublicMessages, listAccounts } from '@/api/accounts'
 import { computed, onMounted, ref, reactive, watch, useTemplateRef, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { ArrowLeft, Delete, Plus } from '@element-plus/icons-vue'
+import { ArrowLeft } from '@element-plus/icons-vue'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { navigateBackOrReplace } from '@/utils/navigation'
 import { sourceTypeOptions } from '@/utils/sourceTypeUtils'
@@ -658,25 +495,17 @@ import {
 } from '@/api/syncPaths'
 import { useSyncDirectorySave } from '@/composables/useSyncDirectorySave'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
+import DirectoryUploadRulesEditor, {
+  type DirectoryUploadRuleField,
+  type DirectoryUploadRuleFieldErrors,
+  type DirectoryUploadRuleForm,
+} from '@/components/sync/DirectoryUploadRulesEditor.vue'
 import StrmRegexInput from '@/components/sync/StrmRegexInput.vue'
 import { strmRegexListError } from '@/utils/strmRegex'
 import DirectorySelector from '@/components/files/DirectorySelector.vue'
+import type { CloudAccount } from '@/types/account'
 import type { DirInfo } from '@/types/files'
-import type {
-  DirectoryUploadOverwriteMode,
-  DirectoryUploadRule,
-  DirectoryUploadWatchMode,
-} from '@/types/directoryUpload'
-
-interface CloudAccount {
-  id: number
-  name: string
-  source_type: string
-  user_id: string
-  username: string
-  created_at: number
-  authorized: boolean
-}
+import type { DirectoryUploadRule } from '@/types/directoryUpload'
 
 interface VersionInfo {
   version: string
@@ -687,37 +516,10 @@ interface VersionInfo {
 
 type DirectorySelectTarget = 'source' | 'strmLocal' | 'uploadMonitor' | 'uploadRemote'
 
-interface DirectoryUploadRuleForm {
-  clientId: number
-  id: number
-  autoCreated?: boolean
-  enabled: boolean
-  monitor_path: string
-  remote_root_path: string
-  remote_root_id: string
-  recursive: boolean
-  watch_mode: DirectoryUploadWatchMode
-  upload_metadata: boolean
-  startup_scan_enabled: boolean
-  processed_cache_ttl_seconds: number
-  delete_source_after_success: boolean
-  overwrite_mode: DirectoryUploadOverwriteMode
-  ignore_patterns: string[]
-}
-
 type DirectoryUploadRuleFormSeed = Partial<DirectoryUploadRule> & {
   clientId?: number
   autoCreated?: boolean
 }
-type DirectoryUploadRuleField =
-  | 'id'
-  | 'monitor_path'
-  | 'remote_root_path'
-  | 'remote_root_id'
-  | 'watch_mode'
-  | 'overwrite_mode'
-  | 'rules'
-type DirectoryUploadRuleFieldErrors = Partial<Record<DirectoryUploadRuleField, string>>
 
 const http = useHttpClient()
 const syncDirectorySave = useSyncDirectorySave(http)
@@ -996,21 +798,17 @@ const removeDirectoryUploadRule = (clientId: number) => {
   clearDirectoryUploadRuleFieldErrors(clientId)
 }
 
+const updateDirectoryUploadRule = (clientId: number, patch: Partial<DirectoryUploadRuleForm>) => {
+  const rule = getDirectoryUploadRuleByClientId(clientId)
+  if (!rule) return
+  Object.assign(rule, patch)
+}
+
 const removeCanceledDirectoryUploadDraftRules = () => {
   directoryUploadRules.value = directoryUploadRules.value.filter(
     (rule) => !(rule.id === 0 && rule.autoCreated && !rule.monitor_path.trim()),
   )
 }
-
-const getDirectoryUploadRuleFieldError = (
-  rule: DirectoryUploadRuleForm,
-  field: DirectoryUploadRuleField,
-): string => directoryUploadRuleFieldErrors.value[rule.clientId]?.[field] || ''
-
-const getDirectoryUploadRuleGeneralError = (rule: DirectoryUploadRuleForm): string =>
-  directoryUploadRuleFieldErrors.value[rule.clientId]?.rules ||
-  directoryUploadRuleFieldErrors.value[rule.clientId]?.id ||
-  ''
 
 const clearDirectoryUploadRuleFieldErrors = (clientId: number) => {
   if (!directoryUploadRuleFieldErrors.value[clientId]) {
@@ -1712,43 +1510,6 @@ onMounted(async () => {
   font-weight: 600;
 }
 
-.directory-upload-rules {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.directory-upload-rule {
-  padding: 14px;
-  border: 1px solid var(--qms-border-subtle);
-  border-radius: var(--qms-radius-inner);
-  background: var(--qms-bg-grouped);
-}
-
-.directory-upload-rule__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-.directory-upload-rule__title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--qms-text-primary);
-}
-
-.directory-upload-rule__actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.directory-upload-rule__error {
-  margin-bottom: 12px;
-}
-
 .pan-dir-input {
   display: flex;
   gap: 8px;
@@ -1864,15 +1625,5 @@ onMounted(async () => {
 
 .is-mobile .pan-dir-input .el-button {
   width: 100%;
-}
-
-.is-mobile .directory-upload-rule__header {
-  align-items: flex-start;
-  flex-direction: column;
-}
-
-.is-mobile .directory-upload-rule__actions {
-  width: 100%;
-  justify-content: space-between;
 }
 </style>

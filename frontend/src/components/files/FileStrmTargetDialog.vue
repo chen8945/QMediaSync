@@ -1,0 +1,117 @@
+<template>
+  <el-dialog
+    :model-value="visible"
+    destroy-on-close
+    :title="title"
+    width="600px"
+    :close-on-click-modal="false"
+    @update:model-value="emit('update:visible', $event)"
+    @closed="emit('closed')"
+  >
+    <div class="strm-target-dialog-content">
+      <p class="dialog-tip">请选择 STRM 文件的目标存放目录：</p>
+      <div v-if="hasSourceItems" class="strm-source-info">
+        <span class="source-label">{{ sourceInfoLabel }}：</span>
+        <span class="source-name">{{ sourceInfoText }}</span>
+      </div>
+      <div class="dir-selector-container">
+        <DirectorySelector
+          :model-value="targetDir"
+          source-type="local"
+          :reset-on-select="false"
+          @update:model-value="emit('update:targetDir', $event)"
+          @cancel="emit('cancel')"
+          @select="emit('select')"
+        />
+      </div>
+      <div v-if="storePath" class="strm-store-path">
+        <span class="store-label">STRM 存放路径：</span>
+        <code class="store-path qms-mono">{{ storePath }}</code>
+      </div>
+    </div>
+  </el-dialog>
+</template>
+
+<script setup lang="ts">
+import type { DirInfo } from '@/types/files'
+import DirectorySelector from '@/components/files/DirectorySelector.vue'
+
+defineProps<{
+  visible: boolean
+  title: string
+  hasSourceItems: boolean
+  sourceInfoLabel: string
+  sourceInfoText: string
+  targetDir: DirInfo | null
+  storePath: string
+}>()
+
+const emit = defineEmits<{
+  'update:visible': [value: boolean]
+  'update:targetDir': [value: DirInfo | null]
+  cancel: []
+  select: []
+  closed: []
+}>()
+</script>
+
+<style scoped>
+.strm-target-dialog-content {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.strm-target-dialog-content .dialog-tip {
+  margin: 0;
+  color: var(--qms-text-regular);
+  font-size: 14px;
+}
+
+.strm-source-info {
+  padding: 12px 14px;
+  background: var(--qms-bg-grouped);
+  border-radius: var(--qms-radius-inner);
+  font-size: 13.5px;
+}
+
+.strm-source-info .source-label {
+  color: var(--qms-text-secondary);
+  margin-right: 8px;
+}
+
+.strm-source-info .source-name {
+  color: var(--qms-text-primary);
+  font-weight: 500;
+}
+
+.strm-store-path {
+  padding: 12px 14px;
+  background: var(--qms-success-soft);
+  border-radius: var(--qms-radius-inner);
+  font-size: 13.5px;
+  border: 1px solid var(--qms-success-border);
+}
+
+.strm-store-path .store-label {
+  color: var(--qms-success);
+  margin-right: 8px;
+  font-weight: 500;
+}
+
+.strm-store-path .store-path {
+  color: var(--qms-text-primary);
+  background: var(--qms-code-bg);
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--qms-border-subtle);
+  word-break: break-all;
+}
+
+.dir-selector-container {
+  height: 400px;
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner);
+  padding: 12px;
+}
+</style>

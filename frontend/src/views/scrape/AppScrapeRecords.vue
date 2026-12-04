@@ -199,255 +199,35 @@
     </div>
 
     <!-- 详情对话框 -->
-    <el-dialog v-model="showDetailDialog" title="刮削详情" width="600px">
-      <div v-if="selectedRecord" class="detail-content">
-        <el-descriptions border direction="vertical">
-          <el-descriptions-item label="原始路径">
-            <el-tooltip :content="selectedRecord.path" placement="top">
-              <pre
-                style="
-                  margin: 0;
-                  white-space: pre-wrap;
-                  word-break: break-all;
-                  max-height: 100px;
-                  overflow: auto;
-                "
-                >{{ selectedRecord.path }}</pre>
-            </el-tooltip>
-          </el-descriptions-item>
-          <el-descriptions-item label="原始文件名">
-            <el-tooltip :content="selectedRecord.file_name" placement="top">
-              <pre
-                style="
-                  margin: 0;
-                  white-space: pre-wrap;
-                  word-break: break-all;
-                  max-height: 100px;
-                  overflow: auto;
-                "
-                >{{ selectedRecord.file_name }}</pre>
-            </el-tooltip>
-          </el-descriptions-item>
-          <el-descriptions-item label="识别名称">{{
-            selectedRecord.media_name || '-'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="识别年份">{{
-            selectedRecord.year || '-'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="识别类型">{{
-            getTypeName(selectedRecord.type)
-          }}</el-descriptions-item>
-          <el-descriptions-item label="二级分类">{{
-            selectedRecord.category_name || '-'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="新文件夹">{{
-            selectedRecord.new_dest_path || '-'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="新文件名">{{
-            selectedRecord.new_dest_name || '-'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="TMDB ID">{{
-            selectedRecord.tmdb_id || '-'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="季集">
-            <span v-if="selectedRecord.type == 'tvshow'">
-              S{{ selectedRecord.season_number }}E{{ selectedRecord.episode_number }}
-            </span>
-            <span v-else>-</span>
-          </el-descriptions-item>
-          <el-descriptions-item label="集名称">{{
-            selectedRecord.episode_name || '-'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="音轨数量">{{
-            selectedRecord.audio_count || '-'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="字幕数量">{{
-            selectedRecord.subtitle_count || '-'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="分辨率">{{
-            selectedRecord.resolution || '-'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="分辨率等级">{{
-            selectedRecord.resolution_level || '-'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="HDR">{{
-            selectedRecord.is_hdr ? '是' : '否'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="状态">{{
-            getStatusName(selectedRecord.status)
-          }}</el-descriptions-item>
-          <el-descriptions-item label="识别时间">{{
-            formatDateTime(selectedRecord.scanned_at)
-          }}</el-descriptions-item>
-          <el-descriptions-item label="刮削时间">{{
-            formatDateTime(selectedRecord.scraped_at)
-          }}</el-descriptions-item>
-          <el-descriptions-item label="失败原因">
-            <pre
-              v-if="selectedRecord.failed_reason"
-              style="
-                margin: 0;
-                white-space: pre-wrap;
-                word-break: break-all;
-                max-height: 100px;
-                overflow: auto;
-              "
-              >{{ selectedRecord.failed_reason }}</pre>
-            <span v-else>-</span>
-          </el-descriptions-item>
-        </el-descriptions>
-      </div>
-    </el-dialog>
+    <ScrapeRecordDetailDialog
+      v-model:visible="showDetailDialog"
+      :record="selectedRecord"
+      :type-label="selectedRecord ? getTypeName(selectedRecord.type) : ''"
+      :status-label="selectedRecord ? getStatusName(selectedRecord.status) : ''"
+    />
 
     <!-- 重新识别对话框 -->
-    <el-dialog
-      v-model="showReScrapeDialog"
-      title="重新识别"
-      width="700px"
-      :close-on-click-modal="false"
+    <ScrapeReScrapeDialog
+      v-model:visible="showReScrapeDialog"
+      v-model:form="reScrapeForm"
+      v-model:search-mode="searchMode"
+      :search-results="searchResults"
+      :search-loading="searchLoading"
+      :has-searched="hasSearched"
       :before-close="handleReScrapeDialogBeforeClose"
-    >
-      <div class="re-scrape-dialog-content">
-        <div class="search-section">
-          <el-form label-width="80px" @submit.prevent>
-            <el-form-item label="文件名">
-              <el-text>{{ reScrapeForm.originalFileName }}</el-text>
-            </el-form-item>
-            <el-form-item label="搜索方式">
-              <el-radio-group v-model="searchMode" @change="handleSearchModeChange">
-                <el-radio value="name">名称+年份</el-radio>
-                <el-radio value="tmdb">TMDB ID</el-radio>
-              </el-radio-group>
-            </el-form-item>
-            <div v-if="searchMode === 'name'" class="search-row">
-              <el-form-item label="名称" class="name-input">
-                <el-input v-model="reScrapeForm.name" placeholder="请输入影视剧名称" />
-              </el-form-item>
-              <el-form-item label="年份" class="year-input">
-                <el-input
-                  v-model="reScrapeForm.year"
-                  placeholder="年份"
-                  type="number"
-                  :min="1900"
-                  :max="new Date().getFullYear() + 5"
-                />
-              </el-form-item>
-            </div>
-            <div v-if="searchMode === 'tmdb'" class="search-row">
-              <el-form-item label="TMDB ID" class="tmdb-input">
-                <el-input
-                  v-model="reScrapeForm.tmdb_id"
-                  placeholder="请输入 TMDB ID"
-                  type="number"
-                  :min="1"
-                />
-              </el-form-item>
-            </div>
-            <el-form-item
-              label="季"
-              v-if="reScrapeForm.type == 'tvshow'"
-              class="season-episode-row"
-            >
-              <el-input
-                v-model="reScrapeForm.season"
-                placeholder="季数"
-                type="number"
-                :min="0"
-                :max="100"
-                style="width: 100px"
-              />
-              <span class="episode-label">集</span>
-              <el-input
-                v-model="reScrapeForm.episode"
-                placeholder="集数"
-                type="number"
-                :min="0"
-                :max="10000"
-                style="width: 100px"
-              />
-            </el-form-item>
-          </el-form>
-        </div>
-
-        <div class="search-results-section" v-if="searchResults.length > 0">
-          <div class="results-header">
-            <el-icon>
-              <Film />
-            </el-icon>
-            <span>搜索结果（{{ searchResults.length }}）</span>
-          </div>
-          <div class="results-list">
-            <div class="result-item" v-for="item in searchResults" :key="item.tmdb_id">
-              <div class="result-poster">
-                <el-image :src="item.poster_url" fit="cover" lazy>
-                  <template #error>
-                    <div class="poster-placeholder">
-                      <el-icon>
-                        <Picture />
-                      </el-icon>
-                    </div>
-                  </template>
-                </el-image>
-              </div>
-              <div class="result-info">
-                <div class="result-title">{{ item.title }}</div>
-                <div class="result-original-title" v-if="item.original_title !== item.title">
-                  原名：{{ item.original_title }}
-                </div>
-                <div class="result-meta">
-                  <el-tag size="small" type="info">{{ item.year || '未知年份' }}</el-tag>
-                  <el-tag size="small" type="warning">TMDB ID：{{ item.tmdb_id }}</el-tag>
-                </div>
-                <div class="result-overview" v-if="item.overview">
-                  {{ item.overview }}
-                </div>
-              </div>
-              <div class="result-action">
-                <el-button
-                  type="primary"
-                  size="small"
-                  @click="selectSearchResult(item)"
-                  :loading="item.selecting"
-                >
-                  选择
-                </el-button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="empty-results" v-if="hasSearched && searchResults.length === 0">
-          <el-empty description="未找到匹配结果" :image-size="80" />
-        </div>
-      </div>
-      <template #footer>
-        <div class="dialog-footer">
-          <el-button @click="closeReScrapeDialog">取消</el-button>
-          <el-button type="primary" :icon="Search" @click="searchTmdb" :loading="searchLoading">
-            搜索
-          </el-button>
-        </div>
-      </template>
-    </el-dialog>
+      @search-mode-change="handleSearchModeChange"
+      @search="searchTmdb"
+      @select-result="selectSearchResult"
+      @cancel="closeReScrapeDialog"
+    />
 
     <!-- 回滚对话框 -->
-    <el-dialog
-      v-model="showRollbackDialog"
-      title="注意"
-      width="320px"
+    <ScrapeRollbackDialog
+      v-model:visible="showRollbackDialog"
       :before-close="handleRollbackDialogBeforeClose"
-    >
-      <p>
-        确认回滚这条刮削记录吗？回滚后，视频和字幕会放回原目录，并根据已查询到的 TMDB
-        信息重命名；这条记录会被删除，后续扫描时会重新刮削该影片。
-      </p>
-      <template #footer>
-        <div class="dialog-footer">
-          <el-button @click="invalidateRecordActionContext">取消</el-button>
-          <el-button type="primary" @click="openRollbackReScrapeDialog"> 确认 </el-button>
-        </div>
-      </template>
-    </el-dialog>
+      @cancel="invalidateRecordActionContext"
+      @confirm="openRollbackReScrapeDialog"
+    />
   </div>
 </template>
 
@@ -455,6 +235,13 @@
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
+import ScrapeRecordDetailDialog from '@/components/scrape/ScrapeRecordDetailDialog.vue'
+import ScrapeReScrapeDialog, {
+  type ReScrapeFormState,
+  type ReScrapeSearchMode,
+  type SelectableTmdbSearchResult,
+} from '@/components/scrape/ScrapeReScrapeDialog.vue'
+import ScrapeRollbackDialog from '@/components/scrape/ScrapeRollbackDialog.vue'
 import {
   clearFailedScrapeRecords,
   deleteScrapeRecords,
@@ -469,7 +256,6 @@ import {
   type ScrapeRecord,
   type ScrapeRecordsQuery,
   type TmdbSearchQuery,
-  type TmdbSearchResult,
 } from '@/api/scrapeRecords'
 import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
@@ -494,7 +280,7 @@ import {
   shallowRef,
   useTemplateRef,
 } from 'vue'
-import { Film, Finished, Picture, Refresh, Search, View } from '@element-plus/icons-vue'
+import { Finished, Refresh, View } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const http = useHttpClient()
@@ -502,22 +288,6 @@ const showOperationResult = (
   result: Parameters<typeof notifyOperationResult>[0],
   fallbackMessage: string,
 ) => notifyOperationResult(result, fallbackMessage, { includeFallbackWithWarnings: false })
-
-interface SelectableTmdbSearchResult extends TmdbSearchResult {
-  selecting: boolean
-}
-
-interface ReScrapeFormState {
-  type: ScrapeRecord['type'] | ''
-  id: number
-  name: string
-  year: string
-  tmdb_id: string
-  originalFileName: string
-  season: number
-  episode: number
-  status: ScrapeRecord['status'] | ''
-}
 
 interface RecordActionContextSnapshot {
   recordId: number
@@ -1233,16 +1003,22 @@ const reScrapeForm = ref<ReScrapeFormState>(createDefaultReScrapeForm())
 const searchResults = ref<SelectableTmdbSearchResult[]>([])
 const searchLoading = ref(false)
 const hasSearched = ref(false)
-const searchMode = ref<'name' | 'tmdb'>('name')
+const searchMode = ref<ReScrapeSearchMode>('name')
 
-const handleSearchModeChange = () => {
+const handleSearchModeChange = (mode: ReScrapeSearchMode) => {
   searchResults.value = []
   hasSearched.value = false
-  if (searchMode.value === 'name') {
-    reScrapeForm.value.tmdb_id = ''
+  if (mode === 'name') {
+    reScrapeForm.value = {
+      ...reScrapeForm.value,
+      tmdb_id: '',
+    }
   } else {
-    reScrapeForm.value.name = ''
-    reScrapeForm.value.year = ''
+    reScrapeForm.value = {
+      ...reScrapeForm.value,
+      name: '',
+      year: '',
+    }
   }
 }
 
@@ -1337,8 +1113,10 @@ const selectSearchResult = async (item: SelectableTmdbSearchResult) => {
     const params = {
       id: recordId,
       tmdb_id: item.tmdb_id,
-      season: reScrapeForm.value.season >= 0 ? parseInt(reScrapeForm.value.season + '') : -1,
-      episode: reScrapeForm.value.episode >= 0 ? parseInt(reScrapeForm.value.episode + '') : -1,
+      season:
+        Number(reScrapeForm.value.season) >= 0 ? parseInt(`${reScrapeForm.value.season}`) : -1,
+      episode:
+        Number(reScrapeForm.value.episode) >= 0 ? parseInt(`${reScrapeForm.value.episode}`) : -1,
     }
 
     if (!isRecordActionContextCurrent(operationContext, recordId)) {
@@ -1874,164 +1652,6 @@ onUnmounted(() => {
   margin: 0;
 }
 
-.detail-content {
-  max-height: 400px;
-  overflow-y: auto;
-}
-
-.re-scrape-dialog-content {
-  max-height: 60vh;
-  overflow-y: auto;
-}
-
-.search-section {
-  margin-bottom: 20px;
-}
-
-.search-row {
-  display: flex;
-  gap: 12px;
-}
-
-.search-row .name-input {
-  flex: 1;
-}
-
-.search-row .year-input {
-  width: 150px;
-}
-
-.search-row .tmdb-input {
-  flex: 1;
-  max-width: 250px;
-}
-
-.season-episode-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.episode-label {
-  color: var(--qms-text-regular);
-  font-size: 14px;
-}
-
-.search-results-section {
-  margin-top: 16px;
-  border-top: 1px solid var(--qms-hairline);
-  padding-top: 16px;
-}
-
-.results-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--qms-text-primary);
-}
-
-.results-list {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-height: 300px;
-  overflow-y: auto;
-}
-
-.result-item {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 12px;
-  border: 1px solid var(--qms-border-subtle);
-  border-radius: var(--qms-radius-inner);
-  background: var(--qms-bg-grouped);
-  transition:
-    border-color 0.15s ease,
-    background-color 0.15s ease;
-}
-
-.result-item:hover {
-  border-color: var(--qms-brand);
-  background: var(--qms-bg-subtle);
-}
-
-.result-poster {
-  width: 60px;
-  height: 90px;
-  flex-shrink: 0;
-  border-radius: 6px;
-  overflow: hidden;
-  background: var(--qms-bg-track);
-}
-
-.result-poster .el-image {
-  width: 100%;
-  height: 100%;
-}
-
-.poster-placeholder {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--qms-text-muted);
-  font-size: 24px;
-}
-
-.result-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.result-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--qms-text-primary);
-  margin-bottom: 4px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.result-original-title {
-  font-size: 13px;
-  color: var(--qms-text-secondary);
-  margin-bottom: 8px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.result-meta {
-  display: flex;
-  gap: 8px;
-}
-
-.result-overview {
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--qms-text-secondary);
-  line-height: 1.5;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.result-action {
-  flex-shrink: 0;
-}
-
-.empty-results {
-  padding: 20px 0;
-}
-
 @media (max-width: 768px) {
   .scrape-records-container {
     height: auto;
@@ -2076,35 +1696,6 @@ onUnmounted(() => {
 
   .header-section {
     margin-bottom: 0;
-  }
-}
-
-@media (max-width: 600px) {
-  .search-row {
-    flex-direction: column;
-  }
-
-  .search-row .year-input {
-    width: 100%;
-  }
-
-  .result-item {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .result-poster {
-    width: 100%;
-    height: 150px;
-  }
-
-  .result-action {
-    width: 100%;
-    margin-top: 8px;
-  }
-
-  .result-action .el-button {
-    width: 100%;
   }
 }
 </style>

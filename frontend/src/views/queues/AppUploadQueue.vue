@@ -1,90 +1,33 @@
 <template>
   <div class="upload-queue-container">
-    <PageHeader class="upload-queue-page-header">
-      <template #actions>
-        <div class="header-actions">
-          <div class="queue-control-actions">
-            <el-button
-              type="info"
-              class="queue-neutral-btn"
-              :size="queueControlSize"
-              @click="refreshQueue"
-              :loading="backgroundRefreshing"
-              >刷新</el-button
-            >
-            <el-button
-              type="warning"
-              class="queue-neutral-btn"
-              :size="queueControlSize"
-              @click="pauseAllTasks"
-              :disabled="isQueueMutationPending || !canPauseAllTasks"
-              >全部暂停</el-button
-            >
-            <el-button
-              type="success"
-              class="queue-neutral-btn"
-              :size="queueControlSize"
-              @click="resumeAllTasks"
-              :disabled="isQueueMutationPending || !canResumeAllTasks"
-              >全部恢复</el-button
-            >
-          </div>
-          <div class="queue-cleanup-actions">
-            <el-button
-              class="queue-neutral-btn"
-              :size="queueControlSize"
-              :disabled="isQueueMutationPending"
-              @click="retryAllFailedTasks"
-              >重试失败</el-button
-            >
-            <el-button
-              class="queue-neutral-btn"
-              :size="queueControlSize"
-              :disabled="isQueueMutationPending"
-              @click="clearQueue"
-              >清空等待</el-button
-            >
-            <el-button
-              type="danger"
-              plain
-              :size="queueControlSize"
-              :disabled="isQueueMutationPending"
-              @click="clearSuccessAndFailedTasks"
-              >清空完成/失败</el-button
-            >
-            <el-button class="queue-neutral-btn" :size="queueControlSize" @click="openStrmResults()"
-              >处理结果</el-button
-            >
-          </div>
-        </div>
-      </template>
-    </PageHeader>
-
-    <div class="queue-toolbar-row qms-card-sm">
-      <div class="filter-container">
-        <el-select
-          v-model="statusFilter"
-          :size="queueControlSize"
-          placeholder="请选择状态"
-          @change="handleStatusChange"
+    <TransferQueueToolbar
+      header-class="upload-queue-page-header"
+      :control-size="queueControlSize"
+      :background-refreshing="backgroundRefreshing"
+      :mutation-pending="isQueueMutationPending"
+      :can-pause-all="canPauseAllTasks"
+      :can-resume-all="canResumeAllTasks"
+      v-model:status-filter="statusFilter"
+      :status-options="uploadStatusOptions"
+      stats-aria-label="上传队列任务统计"
+      :remaining-tasks="remainingTasks"
+      :pending-tasks="queueStatusSnapshot.pending"
+      :processing-tasks="queueStatusSnapshot.processing"
+      :cleanup-mobile-columns="2"
+      @refresh="refreshQueue"
+      @pause-all="pauseAllTasks"
+      @resume-all="resumeAllTasks"
+      @retry-failed="retryAllFailedTasks"
+      @clear-pending="clearQueue"
+      @clear-finished="clearSuccessAndFailedTasks"
+      @status-change="handleStatusChange"
+    >
+      <template #extra-cleanup-actions>
+        <el-button class="queue-neutral-btn" :size="queueControlSize" @click="openStrmResults()"
+          >处理结果</el-button
         >
-          <el-option label="全部状态" :value="-1"></el-option>
-          <el-option label="等待上传" :value="0"></el-option>
-          <el-option label="正在上传" :value="1"></el-option>
-          <el-option label="上传完成" :value="2"></el-option>
-          <el-option label="上传失败" :value="3"></el-option>
-          <el-option label="已取消" :value="4"></el-option>
-          <el-option label="等待完成处理" :value="5"></el-option>
-          <el-option label="正在完成处理" :value="6"></el-option>
-        </el-select>
-      </div>
-
-      <div class="queue-stats qms-tabular" role="group" aria-label="上传队列任务统计">
-        <span class="queue-stat-item">剩余 {{ remainingTasks }}</span>
-        <span class="queue-stat-item">· 排队 {{ queueStatusSnapshot.pending }}</span>
-        <span class="queue-stat-item">· 处理中 {{ queueStatusSnapshot.processing }}</span>
-      </div>
-    </div>
+      </template>
+    </TransferQueueToolbar>
 
     <section class="qms-card queue-table-shell">
       <el-table
@@ -112,7 +55,7 @@
         >
           <template #default="scope">
             <section
-              :id="getUploadDetailRegionId(scope.row)"
+              :id="getDetailRegionId(scope.row)"
               class="queue-task-details-region"
               role="region"
               :aria-label="`上传任务 ${scope.row.id} 详情`"
@@ -139,12 +82,10 @@
         >
           <template #default="scope">
             <QueueTaskExpandButton
-              :expanded="isUploadRowExpanded(scope.row)"
-              :label="getUploadExpandButtonLabel(scope.row)"
-              :controls="
-                isUploadRowExpanded(scope.row) ? getUploadDetailRegionId(scope.row) : undefined
-              "
-              @toggle="toggleUploadRowExpansion(scope.row)"
+              :expanded="isRowExpanded(scope.row)"
+              :label="getExpandButtonLabel(scope.row)"
+              :controls="isRowExpanded(scope.row) ? getDetailRegionId(scope.row) : undefined"
+              @toggle="toggleRowExpansion(scope.row)"
             />
           </template>
         </el-table-column>
@@ -216,7 +157,7 @@
         >
           <template #default="scope">
             <section
-              :id="getUploadDetailRegionId(scope.row)"
+              :id="getDetailRegionId(scope.row)"
               class="queue-task-details-region"
               role="region"
               :aria-label="`上传任务 ${scope.row.id} 详情`"
@@ -243,12 +184,10 @@
         >
           <template #default="scope">
             <QueueTaskExpandButton
-              :expanded="isUploadRowExpanded(scope.row)"
-              :label="getUploadExpandButtonLabel(scope.row)"
-              :controls="
-                isUploadRowExpanded(scope.row) ? getUploadDetailRegionId(scope.row) : undefined
-              "
-              @toggle="toggleUploadRowExpansion(scope.row)"
+              :expanded="isRowExpanded(scope.row)"
+              :label="getExpandButtonLabel(scope.row)"
+              :controls="isRowExpanded(scope.row) ? getDetailRegionId(scope.row) : undefined"
+              @toggle="toggleRowExpansion(scope.row)"
             />
           </template>
         </el-table-column>
@@ -414,27 +353,15 @@
 </template>
 
 <script setup lang="ts">
-import {
-  computed,
-  defineAsyncComponent,
-  nextTick,
-  onActivated,
-  onDeactivated,
-  onMounted,
-  onUnmounted,
-  ref,
-  useTemplateRef,
-} from 'vue'
+import { defineAsyncComponent, ref, useTemplateRef } from 'vue'
+import type { TableInstance } from 'element-plus'
+import { WarningFilled } from '@element-plus/icons-vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
-import PageHeader from '@/components/common/PageHeader.vue'
 import QueueTaskExpandButton from '@/components/queue/QueueTaskExpandButton.vue'
 import QueueTaskDetails from '@/components/queue/QueueTaskDetails.vue'
-
-const StrmResultsDialog = defineAsyncComponent(
-  () => import('@/components/sync/StrmResultsDialog.vue'),
-)
-import { ElMessage, type TableInstance } from 'element-plus'
-import { WarningFilled } from '@element-plus/icons-vue'
+import TransferQueueToolbar, {
+  type QueueStatusOption,
+} from '@/components/queue/TransferQueueToolbar.vue'
 import {
   fetchUploadQueue,
   fetchUploadQueueStatus,
@@ -445,15 +372,7 @@ import {
   resumeUploadQueue,
   type UploadTask,
 } from '@/api/uploadQueue'
-import { parseHttpError } from '@/http/errors'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
-import { useQueueMutationContext } from '@/composables/useQueueMutationContext'
-import { useQueueMutations, type QueueSnapshotResult } from '@/composables/useQueueMutations'
-import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
-import { useHttpClient } from '@/http/client'
-import { mergeStableList, retainExistingKeys } from '@/composables/useStableList'
-import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
-import { usePageStateStore } from '@/stores/pageState'
+import { useTransferQueuePage } from '@/composables/useTransferQueuePage'
 import {
   getTaskSourceTypeName,
   getTaskSourceTypeTagType,
@@ -476,100 +395,118 @@ import {
   getUploadProgressPercent,
   type UploadQueuePatch,
 } from '@/utils/uploadQueueDisplayUtils'
-import { useDeviceType } from '@/composables/useDeviceType'
-import {
-  canPauseQueue,
-  canResumeQueue,
-  emptyQueueStatusSnapshot,
-  hasActiveQueueTasks,
-  normalizeQueueStatusSnapshot,
-  removePendingQueueRows,
-  type QueueStatusSnapshot,
-} from '@/utils/queueStatusUtils'
 
-const http = useHttpClient()
-
-// 数据状态
-const pageStateStore = usePageStateStore()
-const pageState = pageStateStore.getPageState('upload-queue', {
-  currentPage: 1,
-  pageSize: 20,
-  filters: { status: -1 },
-})
-const { initialLoading, backgroundRefreshing, isRefreshing, runRefresh } = useBackgroundRefresh()
-const queueData = ref<UploadTask[]>([])
-const queryLoading = ref(false)
-const total = ref(0)
-const uploading = ref(0)
-const queueStatusSnapshot = ref<QueueStatusSnapshot>(emptyQueueStatusSnapshot())
-const remainingTasks = computed(
-  () => queueStatusSnapshot.value.pending + queueStatusSnapshot.value.processing,
-)
-const canPauseAllTasks = computed(() => canPauseQueue(queueStatusSnapshot.value))
-const canResumeAllTasks = computed(() => canResumeQueue(queueStatusSnapshot.value))
-const { isMobile: isMobileView } = useDeviceType()
-const mobileTableRef = useTemplateRef<TableInstance>('mobileTableRef')
-const desktopTableRef = useTemplateRef<TableInstance>('desktopTableRef')
-const tableHeight = computed(() => (isMobileView.value ? undefined : 'calc(100vh - 300px)'))
-const queueControlSize = computed<'small' | 'default'>(() =>
-  isMobileView.value ? 'small' : 'default',
-)
-const currentPage = computed({
-  get: () => pageState.currentPage,
-  set: (value) => pageStateStore.setPagination('upload-queue', value, pageState.pageSize),
-})
-const pageSize = computed({
-  get: () => pageState.pageSize,
-  set: (value) => pageStateStore.setPagination('upload-queue', pageState.currentPage, value),
-})
-const statusFilter = computed({
-  get: () => Number(pageState.filters.status ?? -1),
-  set: (value) => pageStateStore.setFilter('upload-queue', 'status', value),
-})
-const hasActiveQueueWork = computed(
-  () =>
-    hasActiveQueueTasks(queueStatusSnapshot.value) ||
-    uploading.value > 0 ||
-    queueData.value.some(
-      (task) => task.status === 0 || task.status === 1 || task.status === 5 || task.status === 6,
-    ),
+const StrmResultsDialog = defineAsyncComponent(
+  () => import('@/components/sync/StrmResultsDialog.vue'),
 )
 
-const taskMatchesCurrentStatusFilter = (task: UploadTask): boolean => {
-  return statusFilter.value === -1 || task.status === statusFilter.value
-}
+const uploadStatusOptions: ReadonlyArray<QueueStatusOption> = [
+  { label: '全部状态', value: -1 },
+  { label: '等待上传', value: 0 },
+  { label: '正在上传', value: 1 },
+  { label: '上传完成', value: 2 },
+  { label: '上传失败', value: 3 },
+  { label: '已取消', value: 4 },
+  { label: '等待完成处理', value: 5 },
+  { label: '正在完成处理', value: 6 },
+]
 
-const removeQueueRowByTaskId = (taskId: string | number | undefined): boolean => {
-  if (taskId === undefined) {
+const progressPatchFields = [
+  'uploaded_bytes',
+  'file_size',
+  'progress_percent',
+  'upload_speed_bytes',
+  'upload_phase',
+  'upload_result',
+  'resume_state',
+  'rapid_wait_until',
+  'total_parts',
+  'uploaded_parts',
+  'source_cleanup_status',
+  'source_cleanup_error',
+  'source_deleted_at',
+] as const
+
+const uploadQueuePatchReasons = ['progress', 'source_cleanup_changed'] as const
+
+const isUploadQueuePatch = (data: Record<string, unknown>): boolean => {
+  if (!uploadQueuePatchReasons.includes(data.reason as (typeof uploadQueuePatchReasons)[number])) {
     return false
   }
-  const beforeCount = queueData.value.length
-  queueData.value = queueData.value.filter((task) => String(task.id) !== String(taskId))
-  const removed = beforeCount - queueData.value.length
-  if (removed > 0) {
-    total.value = Math.max(0, total.value - removed)
-    pageStateStore.setExpandedRowKeys(
-      'upload-queue',
-      retainExistingKeys(pageState.expandedRowKeys, queueData.value, (row) => row.id),
-    )
-    return true
+  if (data.task_id === undefined && data.id === undefined) {
+    return false
   }
-  return false
+  return progressPatchFields.some((field) => data[field] !== undefined)
 }
 
-// 定时器
-const refreshTimer = ref<number | null>(null)
-const pendingQueueDataRefresh = ref(false)
-let queueDataRefreshPromise: Promise<QueueSnapshotResult> | null = null
-let isPageActive = false
-const queueDataRequestGate = createActiveRequestGate(() => isPageActive)
-const queueStatusRequestGate = createActiveRequestGate(() => isPageActive)
+const mobileTableRef = useTemplateRef<TableInstance>('mobileTableRef')
+const desktopTableRef = useTemplateRef<TableInstance>('desktopTableRef')
+
 const {
-  invalidateQueueMutationContext,
-  startQueueMutationContext,
-  isQueueMutationContextCurrent,
-  finishQueueMutationContext,
-} = useQueueMutationContext({ isPageActive: () => isPageActive })
+  http,
+  pageState,
+  initialLoading,
+  backgroundRefreshing,
+  queryLoading,
+  queueData,
+  total,
+  queueStatusSnapshot,
+  remainingTasks,
+  canPauseAllTasks,
+  canResumeAllTasks,
+  isMobileView,
+  tableHeight,
+  queueControlSize,
+  currentPage,
+  pageSize,
+  statusFilter,
+  isQueueMutationPending,
+  getDetailRegionId,
+  isRowExpanded,
+  getExpandButtonLabel,
+  toggleRowExpansion,
+  handleQueueRowClick,
+  tableRowClassName,
+  handleExpandChange,
+  removeQueueRowByTaskId,
+  refreshQueue,
+  runClearQueue,
+  runMutation,
+  handleSizeChange,
+  handleCurrentChange,
+  handleStatusChange,
+} = useTransferQueuePage({
+  pageKey: 'upload-queue',
+  queueType: 'upload',
+  taskLabel: '上传任务',
+  fetchList: fetchUploadQueue,
+  fetchStatus: fetchUploadQueueStatus,
+  getActiveCount: (data) => data.uploading || 0,
+  isTaskActive: (task) =>
+    task.status === 0 || task.status === 1 || task.status === 5 || task.status === 6,
+  listErrorFallback: '获取上传队列数据失败',
+  statusErrorFallback: '获取上传队列状态失败',
+  statusChangedEvent: 'upload_queue_status_changed',
+  queueChangedEvent: 'upload_queue_changed',
+  getActiveTable: (isMobile) => (isMobile ? mobileTableRef.value : desktopTableRef.value),
+  // 上传队列例外：仅 progress / source_cleanup_changed 事件执行局部合并，其余原因回退权威快照刷新。
+  onQueueChangedPatch: (data) => {
+    if (!isUploadQueuePatch(data)) {
+      return false
+    }
+    const patch = data as UploadQueuePatch
+    const taskId = patch.task_id ?? patch.id
+    if (!applyUploadQueuePatch(queueData.value, patch)) {
+      return false
+    }
+    const row = queueData.value.find((item) => String(item.id) === String(taskId))
+    if (row && statusFilter.value !== -1 && row.status !== statusFilter.value) {
+      removeQueueRowByTaskId(taskId)
+    }
+    return true
+  },
+})
+
 const getUploadTaskName = (task: UploadTask): string => task.file_name || task.local_full_path
 
 const getUploadProgressScale = (task: UploadTask): number => getUploadProgressPercent(task) / 100
@@ -585,20 +522,6 @@ const getUploadTaskTooltipContent = (task: UploadTask): string =>
     .filter(Boolean)
     .join('\n')
 
-const getUploadDetailRegionId = (task: UploadTask): string =>
-  `queue-upload-task-${encodeURIComponent(String(task.id))}-details`
-
-const isUploadRowExpanded = (task: UploadTask): boolean =>
-  pageState.expandedRowKeys.includes(String(task.id))
-
-const getUploadExpandButtonLabel = (task: UploadTask): string =>
-  `${isUploadRowExpanded(task) ? '收起' : '展开'}上传任务 ${task.id} 详情`
-
-const toggleUploadRowExpansion = (task: UploadTask) => {
-  const table = isMobileView.value ? mobileTableRef.value : desktopTableRef.value
-  table?.toggleRowExpansion(task, !isUploadRowExpanded(task))
-}
-
 const strmResultsMounted = ref(false)
 const strmResultsVisible = ref(false)
 const strmResultsUploadTaskId = ref<number | undefined>(undefined)
@@ -608,184 +531,6 @@ const openStrmResults = (uploadTaskId?: number) => {
   strmResultsUploadTaskId.value = uploadTaskId
   strmResultsVisible.value = true
 }
-
-const handleQueueRowClick = (row: UploadTask, _column: unknown, event: Event) => {
-  const target = event?.target as HTMLElement | null
-  if (
-    target?.closest(
-      'button, a, input, textarea, select, label, .el-button, .el-checkbox, .el-switch, .el-select',
-    )
-  ) {
-    return
-  }
-  if (typeof window !== 'undefined' && window.getSelection?.()?.toString()) {
-    return
-  }
-  toggleUploadRowExpansion(row)
-}
-
-// 表格行类名
-const tableRowClassName = ({ row }: { row: UploadTask }) => {
-  switch (row.status) {
-    case 2:
-      return 'success-row'
-    case 3:
-      return 'error-row'
-    case 4:
-      return 'cancelled-row'
-    default:
-      return ''
-  }
-}
-
-const handleExpandChange = (row: UploadTask, expandedRows: UploadTask[]) => {
-  pageStateStore.setExpandedRowKeys(
-    'upload-queue',
-    expandedRows.map((item) => String(item.id)),
-  )
-}
-
-const pruneExpandedRowsAfterLoad = () => {
-  pageStateStore.setExpandedRowKeys(
-    'upload-queue',
-    retainExistingKeys(pageState.expandedRowKeys, queueData.value, (row) => row.id),
-  )
-}
-
-// 加载队列数据
-const loadQueueData = async (): Promise<QueueSnapshotResult> => {
-  if (!isPageActive) {
-    return { status: 'stale' }
-  }
-
-  const requestId = queueDataRequestGate.next()
-
-  if (isRefreshing.value) {
-    pendingQueueDataRefresh.value = true
-    return queueDataRefreshPromise ?? { status: 'stale' }
-  }
-
-  const refreshPromise = (async () => {
-    let loaded: QueueSnapshotResult = { status: 'stale' }
-    try {
-      const result = await runRefresh<QueueSnapshotResult>(async () => {
-        try {
-          const data = await fetchUploadQueue(http, {
-            page: currentPage.value,
-            page_size: pageSize.value,
-            status: statusFilter.value,
-          })
-
-          if (!queueDataRequestGate.isCurrent(requestId)) {
-            return { status: 'stale' }
-          }
-
-          const rows = data.list || []
-          queueData.value = mergeStableList(queueData.value, rows, (row) => row.id)
-          total.value = data.total
-          uploading.value = data.uploading || 0
-          queueStatusSnapshot.value = normalizeQueueStatusSnapshot(
-            data.queue_status,
-            queueStatusSnapshot.value.running,
-          )
-          pruneExpandedRowsAfterLoad()
-          if (hasActiveQueueWork.value) {
-            startAutoRefresh()
-          } else {
-            stopAutoRefresh()
-          }
-          return { status: 'loaded' }
-        } catch (error) {
-          if (!queueDataRequestGate.isCurrent(requestId)) {
-            return { status: 'stale' }
-          }
-          const parsed = parseHttpError(error, {
-            fallbackMessage: '获取上传队列数据失败',
-          })
-          // 操作后的刷新由协调器报告，避免先报加载失败再重复报快照失败。
-          if (parsed.shouldNotify && !isReloadingQueueSnapshot.value) {
-            console.error('获取上传队列数据失败', parsed.diagnostics)
-            ElMessage.error(parsed.message)
-          }
-          return { status: 'failed', error: parsed }
-        }
-      })
-      loaded = result ?? { status: 'stale' }
-    } finally {
-      if (pendingQueueDataRefresh.value && isPageActive) {
-        pendingQueueDataRefresh.value = false
-        loaded = await loadQueueData()
-      }
-      queryLoading.value = false
-    }
-    return loaded
-  })()
-  queueDataRefreshPromise = refreshPromise
-  try {
-    return await refreshPromise
-  } finally {
-    if (queueDataRefreshPromise === refreshPromise) queueDataRefreshPromise = null
-  }
-}
-
-// 刷新队列
-const refreshQueue = () => {
-  loadQueueData()
-}
-
-// 获取队列状态
-const loadQueueStatus = async (): Promise<QueueSnapshotResult> => {
-  const requestId = queueStatusRequestGate.next()
-
-  try {
-    const data = await fetchUploadQueueStatus(http)
-
-    if (!queueStatusRequestGate.isCurrent(requestId)) {
-      return { status: 'stale' }
-    }
-
-    queueStatusSnapshot.value = normalizeQueueStatusSnapshot(
-      data,
-      queueStatusSnapshot.value.running,
-    )
-    return { status: 'loaded' }
-  } catch (error) {
-    if (!queueStatusRequestGate.isCurrent(requestId)) {
-      return { status: 'stale' }
-    }
-    const parsed = parseHttpError(error, {
-      fallbackMessage: '获取上传队列状态失败',
-    })
-    if (parsed.shouldNotify && !isReloadingQueueSnapshot.value) {
-      console.error('获取上传队列状态失败', parsed.diagnostics)
-    }
-    return { status: 'failed', error: parsed }
-  }
-}
-
-const {
-  isQueueMutationPending,
-  isReloadingQueueSnapshot,
-  clearQueue: runClearQueue,
-  runMutation,
-} = useQueueMutations({
-  reloadQueue: loadQueueData,
-  reloadQueueStatus: loadQueueStatus,
-  isContextCurrent: isQueueMutationContextCurrent,
-  startContext: startQueueMutationContext,
-  finishContext: finishQueueMutationContext,
-  onClearPendingSuccess: () => {
-    const beforeCount = queueData.value.length
-    queueData.value = removePendingQueueRows(queueData.value)
-    const removedCount = beforeCount - queueData.value.length
-    total.value = Math.max(0, total.value - removedCount)
-    queueStatusSnapshot.value = {
-      ...queueStatusSnapshot.value,
-      pending: 0,
-      total: Math.max(0, queueStatusSnapshot.value.total - removedCount),
-    }
-  },
-})
 
 const clearQueue = async () =>
   runClearQueue({
@@ -824,194 +569,6 @@ const resumeAllTasks = () =>
     successMessage: '已恢复所有任务',
     requestErrorMessage: '恢复所有任务失败',
   })
-
-// 处理每页数量变更
-const handleSizeChange = (val: number) => {
-  pageSize.value = val
-  currentPage.value = 1
-  queryLoading.value = true
-  loadQueueData()
-}
-
-// 处理当前页变更
-const handleCurrentChange = (val: number) => {
-  currentPage.value = val
-  queryLoading.value = true
-  loadQueueData()
-}
-
-// 启动定时刷新
-const startAutoRefresh = () => {
-  if (refreshTimer.value || !hasActiveQueueWork.value) {
-    return
-  }
-
-  refreshTimer.value = window.setInterval(() => {
-    if (!document.hidden && hasActiveQueueWork.value) {
-      loadQueueData()
-    }
-    if (!hasActiveQueueWork.value) {
-      stopAutoRefresh()
-    }
-  }, 5000)
-}
-
-// 停止定时刷新
-const stopAutoRefresh = () => {
-  if (refreshTimer.value) {
-    clearInterval(refreshTimer.value)
-    refreshTimer.value = null
-  }
-}
-
-const activateQueuePage = () => {
-  if (isPageActive) {
-    return
-  }
-  isPageActive = true
-  loadQueueStatus()
-  loadQueueData()
-  startAutoRefresh()
-}
-
-const deactivateQueuePage = () => {
-  if (!isPageActive) {
-    return
-  }
-  isPageActive = false
-  queryLoading.value = false
-  pendingQueueDataRefresh.value = false
-  queueDataRequestGate.invalidate()
-  queueStatusRequestGate.invalidate()
-  invalidateQueueMutationContext()
-  stopAutoRefresh()
-}
-
-// 处理状态筛选变更
-const handleStatusChange = (val: number) => {
-  statusFilter.value = val
-  currentPage.value = 1
-  queryLoading.value = true
-  loadQueueData()
-}
-
-const progressPatchFields = [
-  'uploaded_bytes',
-  'file_size',
-  'progress_percent',
-  'upload_speed_bytes',
-  'upload_phase',
-  'upload_result',
-  'resume_state',
-  'rapid_wait_until',
-  'total_parts',
-  'uploaded_parts',
-  'source_cleanup_status',
-  'source_cleanup_error',
-  'source_deleted_at',
-] as const
-
-const uploadQueuePatchReasons = ['progress', 'source_cleanup_changed'] as const
-
-const isUploadQueuePatch = (data: Record<string, unknown>): boolean => {
-  if (!uploadQueuePatchReasons.includes(data.reason as (typeof uploadQueuePatchReasons)[number])) {
-    return false
-  }
-  if (data.task_id === undefined && data.id === undefined) {
-    return false
-  }
-  return progressPatchFields.some((field) => data[field] !== undefined)
-}
-
-const applyUploadQueuePatchForCurrentFilter = (patch: UploadQueuePatch): boolean => {
-  const taskId = patch.task_id ?? patch.id
-  if (!applyUploadQueuePatch(queueData.value, patch)) {
-    return false
-  }
-  const row = queueData.value.find((item) => String(item.id) === String(taskId))
-  if (row && !taskMatchesCurrentStatusFilter(row)) {
-    removeQueueRowByTaskId(taskId)
-  }
-  return true
-}
-
-useRealtimeEvent(
-  'upload_queue_status_changed',
-  (data) => {
-    if (typeof data.running === 'boolean') {
-      queueStatusSnapshot.value = {
-        ...queueStatusSnapshot.value,
-        running: data.running,
-      }
-    }
-    if (isPageActive) {
-      loadQueueData()
-    }
-  },
-  () => {
-    if (isPageActive) void loadQueueData()
-  },
-)
-
-useRealtimeEvent('upload_queue_changed', (data) => {
-  if (!isPageActive || document.hidden) {
-    return
-  }
-  if (isUploadQueuePatch(data) && applyUploadQueuePatchForCurrentFilter(data as UploadQueuePatch)) {
-    if (hasActiveQueueWork.value) {
-      startAutoRefresh()
-    } else {
-      stopAutoRefresh()
-    }
-    return
-  }
-  if (isPageActive && !document.hidden) {
-    loadQueueData()
-  }
-})
-
-const handleQueueVisibilityChange = () => {
-  if (!isPageActive || document.hidden) {
-    stopAutoRefresh()
-    return
-  }
-  if (hasActiveQueueWork.value) startAutoRefresh()
-  void loadQueueData()
-}
-
-// 页面生命周期
-onMounted(() => {
-  document.addEventListener('visibilitychange', handleQueueVisibilityChange)
-  activateQueuePage()
-})
-
-onActivated(activateQueuePage)
-
-onActivated(() => {
-  if (queueData.value.length > 0) {
-    pageStateStore.pruneExpandedRowKeys(
-      'upload-queue',
-      queueData.value.map((row) => String(row.id)),
-    )
-  }
-  nextTick(() => {
-    const table = isMobileView.value ? mobileTableRef.value : desktopTableRef.value
-    table?.doLayout()
-  })
-})
-
-onDeactivated(deactivateQueuePage)
-
-onUnmounted(() => {
-  document.removeEventListener('visibilitychange', handleQueueVisibilityChange)
-  isPageActive = false
-  queryLoading.value = false
-  pendingQueueDataRefresh.value = false
-  queueDataRequestGate.invalidate()
-  queueStatusRequestGate.invalidate()
-  invalidateQueueMutationContext()
-  stopAutoRefresh()
-})
 </script>
 
 <style scoped>
@@ -1024,70 +581,6 @@ onUnmounted(() => {
 
 .upload-queue-container :deep(.upload-queue-page-header) {
   margin-bottom: 14px;
-}
-
-.header-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  gap: 8px;
-}
-
-.queue-control-actions,
-.queue-cleanup-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.header-actions :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
-
-.queue-neutral-btn.el-button {
-  --el-button-bg-color: var(--qms-bg-surface);
-  --el-button-border-color: var(--qms-border-default);
-  --el-button-text-color: var(--qms-text-primary);
-  --el-button-hover-bg-color: var(--qms-bg-grouped);
-  --el-button-hover-border-color: var(--qms-border-strong);
-  --el-button-hover-text-color: var(--qms-text-primary);
-  --el-button-active-bg-color: var(--qms-bg-track);
-  --el-button-active-border-color: var(--qms-border-strong);
-  --el-button-active-text-color: var(--qms-text-primary);
-  --el-button-disabled-bg-color: var(--qms-bg-subtle);
-  --el-button-disabled-border-color: var(--qms-border-subtle);
-  --el-button-disabled-text-color: var(--qms-text-muted);
-}
-
-.queue-toolbar-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 12px 16px;
-  align-items: center;
-  padding: 12px 16px;
-  margin-bottom: 14px;
-}
-
-.filter-container {
-  width: 136px;
-}
-
-.queue-stats {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: var(--qms-radius-control);
-  background: var(--qms-bg-grouped);
-  color: var(--qms-text-secondary);
-  flex-wrap: wrap;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
-
-.queue-stat-item {
-  white-space: nowrap;
 }
 
 .queue-table-shell {
@@ -1156,7 +649,7 @@ onUnmounted(() => {
 }
 
 .desktop-location-direction {
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
 .queue-time-summary {
@@ -1336,48 +829,6 @@ onUnmounted(() => {
 
 /* 移动端适配 */
 @media (max-width: 768px) {
-  .header-actions {
-    width: 100%;
-    align-self: stretch;
-    display: grid;
-    justify-content: stretch;
-    gap: 6px;
-  }
-
-  .queue-control-actions {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    width: 100%;
-    gap: 6px;
-  }
-
-  .queue-cleanup-actions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    width: 100%;
-    gap: 6px;
-  }
-
-  .queue-control-actions :deep(.el-button),
-  .queue-cleanup-actions :deep(.el-button) {
-    width: 100%;
-    min-width: 0;
-  }
-
-  .queue-toolbar-row {
-    gap: 8px;
-    padding: 10px 12px;
-  }
-
-  .filter-container {
-    width: 120px;
-  }
-
-  .queue-stats {
-    padding: 5px 10px;
-    font-size: 12px;
-  }
-
   .queue-task-details-region {
     padding: 8px 10px 12px;
   }

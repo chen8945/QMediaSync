@@ -1,85 +1,27 @@
 <template>
   <div class="download-queue-container">
-    <PageHeader class="download-queue-page-header">
-      <template #actions>
-        <div class="header-actions">
-          <div class="queue-control-actions">
-            <el-button
-              type="info"
-              class="queue-neutral-btn"
-              :size="queueControlSize"
-              @click="refreshQueue"
-              :loading="backgroundRefreshing"
-              >刷新</el-button
-            >
-            <el-button
-              type="warning"
-              class="queue-neutral-btn"
-              :size="queueControlSize"
-              @click="pauseAllTasks"
-              :disabled="isQueueMutationPending || !canPauseAllTasks"
-              >全部暂停</el-button
-            >
-            <el-button
-              type="success"
-              class="queue-neutral-btn"
-              :size="queueControlSize"
-              @click="resumeAllTasks"
-              :disabled="isQueueMutationPending || !canResumeAllTasks"
-              >全部恢复</el-button
-            >
-          </div>
-          <div class="queue-cleanup-actions">
-            <el-button
-              class="queue-neutral-btn"
-              :size="queueControlSize"
-              :disabled="isQueueMutationPending"
-              @click="retryFailedTasks"
-              >重试失败</el-button
-            >
-            <el-button
-              class="queue-neutral-btn"
-              :size="queueControlSize"
-              :disabled="isQueueMutationPending"
-              @click="clearQueue"
-              >清空等待</el-button
-            >
-            <el-button
-              type="danger"
-              plain
-              :size="queueControlSize"
-              :disabled="isQueueMutationPending"
-              @click="clearSuccessAndFailedTasks"
-              >清空完成/失败</el-button
-            >
-          </div>
-        </div>
-      </template>
-    </PageHeader>
+    <TransferQueueToolbar
+      header-class="download-queue-page-header"
+      :control-size="queueControlSize"
+      :background-refreshing="backgroundRefreshing"
+      :mutation-pending="isQueueMutationPending"
+      :can-pause-all="canPauseAllTasks"
+      :can-resume-all="canResumeAllTasks"
+      v-model:status-filter="statusFilter"
+      :status-options="downloadStatusOptions"
+      stats-aria-label="下载队列任务统计"
+      :remaining-tasks="remainingTasks"
+      :pending-tasks="queueStatusSnapshot.pending"
+      :processing-tasks="queueStatusSnapshot.processing"
+      @refresh="refreshQueue"
+      @pause-all="pauseAllTasks"
+      @resume-all="resumeAllTasks"
+      @retry-failed="retryFailedTasks"
+      @clear-pending="clearQueue"
+      @clear-finished="clearSuccessAndFailedTasks"
+      @status-change="handleStatusChange"
+    />
 
-    <div class="queue-toolbar-row qms-card-sm">
-      <div class="filter-container">
-        <el-select
-          v-model="statusFilter"
-          :size="queueControlSize"
-          placeholder="请选择状态"
-          @change="handleStatusChange"
-        >
-          <el-option label="全部状态" :value="-1"></el-option>
-          <el-option label="等待下载" :value="0"></el-option>
-          <el-option label="正在下载" :value="1"></el-option>
-          <el-option label="下载完成" :value="2"></el-option>
-          <el-option label="下载失败" :value="3"></el-option>
-          <el-option label="已取消" :value="4"></el-option>
-        </el-select>
-      </div>
-
-      <div class="queue-stats qms-tabular" role="group" aria-label="下载队列任务统计">
-        <span class="queue-stat-item">剩余 {{ remainingTasks }}</span>
-        <span class="queue-stat-item">· 排队 {{ queueStatusSnapshot.pending }}</span>
-        <span class="queue-stat-item">· 处理中 {{ queueStatusSnapshot.processing }}</span>
-      </div>
-    </div>
     <section class="qms-card queue-table-shell">
       <el-table
         v-if="isMobileView"
@@ -106,12 +48,15 @@
         >
           <template #default="scope">
             <section
-              :id="getDownloadDetailRegionId(scope.row)"
+              :id="getDetailRegionId(scope.row)"
               class="queue-task-details-region"
               role="region"
               :aria-label="`下载任务 ${scope.row.id} 详情`"
             >
-              <QueueTaskDetails :groups="getDownloadDetailGroups(scope.row)" :max-columns="2" />
+              <QueueTaskDetails
+                :groups="buildDownloadTaskDetailGroups(scope.row)"
+                :max-columns="2"
+              />
             </section>
           </template>
         </el-table-column>
@@ -123,12 +68,10 @@
         >
           <template #default="scope">
             <QueueTaskExpandButton
-              :expanded="isDownloadRowExpanded(scope.row)"
-              :label="getDownloadExpandButtonLabel(scope.row)"
-              :controls="
-                isDownloadRowExpanded(scope.row) ? getDownloadDetailRegionId(scope.row) : undefined
-              "
-              @toggle="toggleDownloadRowExpansion(scope.row)"
+              :expanded="isRowExpanded(scope.row)"
+              :label="getExpandButtonLabel(scope.row)"
+              :controls="isRowExpanded(scope.row) ? getDetailRegionId(scope.row) : undefined"
+              @toggle="toggleRowExpansion(scope.row)"
             />
           </template>
         </el-table-column>
@@ -179,12 +122,15 @@
         >
           <template #default="scope">
             <section
-              :id="getDownloadDetailRegionId(scope.row)"
+              :id="getDetailRegionId(scope.row)"
               class="queue-task-details-region"
               role="region"
               :aria-label="`下载任务 ${scope.row.id} 详情`"
             >
-              <QueueTaskDetails :groups="getDownloadDetailGroups(scope.row)" :max-columns="5" />
+              <QueueTaskDetails
+                :groups="buildDownloadTaskDetailGroups(scope.row)"
+                :max-columns="5"
+              />
             </section>
           </template>
         </el-table-column>
@@ -196,12 +142,10 @@
         >
           <template #default="scope">
             <QueueTaskExpandButton
-              :expanded="isDownloadRowExpanded(scope.row)"
-              :label="getDownloadExpandButtonLabel(scope.row)"
-              :controls="
-                isDownloadRowExpanded(scope.row) ? getDownloadDetailRegionId(scope.row) : undefined
-              "
-              @toggle="toggleDownloadRowExpansion(scope.row)"
+              :expanded="isRowExpanded(scope.row)"
+              :label="getExpandButtonLabel(scope.row)"
+              :controls="isRowExpanded(scope.row) ? getDetailRegionId(scope.row) : undefined"
+              @toggle="toggleRowExpansion(scope.row)"
             />
           </template>
         </el-table-column>
@@ -321,22 +265,15 @@
 </template>
 
 <script setup lang="ts">
-import {
-  computed,
-  nextTick,
-  onActivated,
-  onDeactivated,
-  onMounted,
-  onUnmounted,
-  ref,
-  useTemplateRef,
-} from 'vue'
+import { useTemplateRef } from 'vue'
+import type { TableInstance } from 'element-plus'
+import { WarningFilled } from '@element-plus/icons-vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
-import PageHeader from '@/components/common/PageHeader.vue'
 import QueueTaskExpandButton from '@/components/queue/QueueTaskExpandButton.vue'
 import QueueTaskDetails from '@/components/queue/QueueTaskDetails.vue'
-import { ElMessage, type TableInstance } from 'element-plus'
-import { WarningFilled } from '@element-plus/icons-vue'
+import TransferQueueToolbar, {
+  type QueueStatusOption,
+} from '@/components/queue/TransferQueueToolbar.vue'
 import {
   fetchDownloadQueue,
   fetchDownloadQueueStatus,
@@ -347,15 +284,7 @@ import {
   resumeDownloadQueue,
   type DownloadTask,
 } from '@/api/downloadQueue'
-import { parseHttpError } from '@/http/errors'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
-import { useQueueMutationContext } from '@/composables/useQueueMutationContext'
-import { useQueueMutations, type QueueSnapshotResult } from '@/composables/useQueueMutations'
-import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
-import { useHttpClient } from '@/http/client'
-import { mergeStableList, retainExistingKeys } from '@/composables/useStableList'
-import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
-import { usePageStateStore } from '@/stores/pageState'
+import { useTransferQueuePage } from '@/composables/useTransferQueuePage'
 import { formatFileSize } from '@/utils/fileSizeUtils'
 import {
   getDownloadSourceName,
@@ -369,77 +298,65 @@ import {
   getDownloadStatusText,
   getDownloadQueueLocationSummary,
 } from '@/utils/queueTaskDetailUtils'
-import { useDeviceType } from '@/composables/useDeviceType'
-import {
-  canPauseQueue,
-  canResumeQueue,
-  emptyQueueStatusSnapshot,
-  hasActiveQueueTasks,
-  normalizeQueueStatusSnapshot,
-  removePendingQueueRows,
-  type QueueStatusSnapshot,
-} from '@/utils/queueStatusUtils'
 
-const http = useHttpClient()
+const downloadStatusOptions: ReadonlyArray<QueueStatusOption> = [
+  { label: '全部状态', value: -1 },
+  { label: '等待下载', value: 0 },
+  { label: '正在下载', value: 1 },
+  { label: '下载完成', value: 2 },
+  { label: '下载失败', value: 3 },
+  { label: '已取消', value: 4 },
+]
 
-// 数据状态
-const pageStateStore = usePageStateStore()
-const pageState = pageStateStore.getPageState('download-queue', {
-  currentPage: 1,
-  pageSize: 20,
-  filters: { status: -1 },
-})
-const { initialLoading, backgroundRefreshing, isRefreshing, runRefresh } = useBackgroundRefresh()
-const queueData = ref<DownloadTask[]>([])
-const queryLoading = ref(false)
-const total = ref(0)
-const downloading = ref(0)
-const queueStatusSnapshot = ref<QueueStatusSnapshot>(emptyQueueStatusSnapshot())
-const remainingTasks = computed(
-  () => queueStatusSnapshot.value.pending + queueStatusSnapshot.value.processing,
-)
-const canPauseAllTasks = computed(() => canPauseQueue(queueStatusSnapshot.value))
-const canResumeAllTasks = computed(() => canResumeQueue(queueStatusSnapshot.value))
-const { isMobile: isMobileView } = useDeviceType()
 const mobileTableRef = useTemplateRef<TableInstance>('mobileTableRef')
 const desktopTableRef = useTemplateRef<TableInstance>('desktopTableRef')
-const tableHeight = computed(() => (isMobileView.value ? undefined : 'calc(100vh - 300px)'))
-const queueControlSize = computed<'small' | 'default'>(() =>
-  isMobileView.value ? 'small' : 'default',
-)
-const currentPage = computed({
-  get: () => pageState.currentPage,
-  set: (value) => pageStateStore.setPagination('download-queue', value, pageState.pageSize),
-})
-const pageSize = computed({
-  get: () => pageState.pageSize,
-  set: (value) => pageStateStore.setPagination('download-queue', pageState.currentPage, value),
-})
-const statusFilter = computed({
-  get: () => Number(pageState.filters.status ?? -1),
-  set: (value) => pageStateStore.setFilter('download-queue', 'status', value),
-})
-const hasActiveQueueWork = computed(
-  () =>
-    hasActiveQueueTasks(queueStatusSnapshot.value) ||
-    downloading.value > 0 ||
-    queueData.value.some((task) => task.status <= 1),
-)
 
-// 定时器
-const refreshTimer = ref<number | null>(null)
-const pendingQueueDataRefresh = ref(false)
-let queueDataRefreshPromise: Promise<QueueSnapshotResult> | null = null
-let isPageActive = false
-const queueDataRequestGate = createActiveRequestGate(() => isPageActive)
-const queueStatusRequestGate = createActiveRequestGate(() => isPageActive)
 const {
-  invalidateQueueMutationContext,
-  startQueueMutationContext,
-  isQueueMutationContextCurrent,
-  finishQueueMutationContext,
-} = useQueueMutationContext({ isPageActive: () => isPageActive })
-const getDownloadDetailGroups = buildDownloadTaskDetailGroups
+  http,
+  pageState,
+  initialLoading,
+  backgroundRefreshing,
+  queryLoading,
+  queueData,
+  total,
+  queueStatusSnapshot,
+  remainingTasks,
+  canPauseAllTasks,
+  canResumeAllTasks,
+  isMobileView,
+  tableHeight,
+  queueControlSize,
+  currentPage,
+  pageSize,
+  statusFilter,
+  isQueueMutationPending,
+  getDetailRegionId,
+  isRowExpanded,
+  getExpandButtonLabel,
+  toggleRowExpansion,
+  handleQueueRowClick,
+  tableRowClassName,
+  handleExpandChange,
+  refreshQueue,
+  runClearQueue,
+  runMutation,
+  handleSizeChange,
+  handleCurrentChange,
+  handleStatusChange,
+} = useTransferQueuePage({
+  pageKey: 'download-queue',
+  queueType: 'download',
+  taskLabel: '下载任务',
+  fetchList: fetchDownloadQueue,
+  fetchStatus: fetchDownloadQueueStatus,
+  getActiveCount: (data) => data.downloading || 0,
+  isTaskActive: (task) => task.status <= 1,
+  listErrorFallback: '获取下载队列数据失败',
+  statusErrorFallback: '获取下载队列状态失败',
+  statusChangedEvent: 'download_queue_status_changed',
+  queueChangedEvent: 'download_queue_changed',
+  getActiveTable: (isMobile) => (isMobile ? mobileTableRef.value : desktopTableRef.value),
+})
 
 const getDownloadTaskName = (task: DownloadTask): string => task.file_name || task.remote_file_id
 
@@ -450,198 +367,6 @@ const getDownloadTaskTooltipContent = (task: DownloadTask): string =>
   ]
     .filter(Boolean)
     .join('\n')
-
-const getDownloadDetailRegionId = (task: DownloadTask): string =>
-  `queue-download-task-${encodeURIComponent(String(task.id))}-details`
-
-const isDownloadRowExpanded = (task: DownloadTask): boolean =>
-  pageState.expandedRowKeys.includes(String(task.id))
-
-const getDownloadExpandButtonLabel = (task: DownloadTask): string =>
-  `${isDownloadRowExpanded(task) ? '收起' : '展开'}下载任务 ${task.id} 详情`
-
-const toggleDownloadRowExpansion = (task: DownloadTask) => {
-  const table = isMobileView.value ? mobileTableRef.value : desktopTableRef.value
-  table?.toggleRowExpansion(task, !isDownloadRowExpanded(task))
-}
-
-const handleQueueRowClick = (row: DownloadTask, _column: unknown, event: Event) => {
-  const target = event?.target as HTMLElement | null
-  if (
-    target?.closest(
-      'button, a, input, textarea, select, label, .el-button, .el-checkbox, .el-switch, .el-select',
-    )
-  ) {
-    return
-  }
-  if (typeof window !== 'undefined' && window.getSelection?.()?.toString()) {
-    return
-  }
-  toggleDownloadRowExpansion(row)
-}
-
-// 表格行类名
-const tableRowClassName = ({ row }: { row: DownloadTask }) => {
-  switch (row.status) {
-    case 2:
-      return 'success-row'
-    case 3:
-      return 'error-row'
-    case 4:
-      return 'cancelled-row'
-    default:
-      return ''
-  }
-}
-
-const handleExpandChange = (row: DownloadTask, expandedRows: DownloadTask[]) => {
-  pageStateStore.setExpandedRowKeys(
-    'download-queue',
-    expandedRows.map((item) => String(item.id)),
-  )
-}
-
-const pruneExpandedRowsAfterLoad = () => {
-  pageStateStore.setExpandedRowKeys(
-    'download-queue',
-    retainExistingKeys(pageState.expandedRowKeys, queueData.value, (row) => row.id),
-  )
-}
-
-// 加载队列数据
-const loadQueueData = async (): Promise<QueueSnapshotResult> => {
-  if (!isPageActive) {
-    return { status: 'stale' }
-  }
-
-  const requestId = queueDataRequestGate.next()
-
-  if (isRefreshing.value) {
-    pendingQueueDataRefresh.value = true
-    return queueDataRefreshPromise ?? { status: 'stale' }
-  }
-
-  const refreshPromise = (async () => {
-    let loaded: QueueSnapshotResult = { status: 'stale' }
-    try {
-      const result = await runRefresh<QueueSnapshotResult>(async () => {
-        try {
-          const data = await fetchDownloadQueue(http, {
-            page: currentPage.value,
-            page_size: pageSize.value,
-            status: statusFilter.value,
-          })
-
-          if (!queueDataRequestGate.isCurrent(requestId)) {
-            return { status: 'stale' }
-          }
-
-          const rows = data.list || []
-          queueData.value = mergeStableList(queueData.value, rows, (row) => row.id)
-          total.value = data.total
-          downloading.value = data.downloading || 0
-          queueStatusSnapshot.value = normalizeQueueStatusSnapshot(
-            data.queue_status,
-            queueStatusSnapshot.value.running,
-          )
-          pruneExpandedRowsAfterLoad()
-          if (hasActiveQueueWork.value) {
-            startAutoRefresh()
-          } else {
-            stopAutoRefresh()
-          }
-          return { status: 'loaded' }
-        } catch (error) {
-          if (!queueDataRequestGate.isCurrent(requestId)) {
-            return { status: 'stale' }
-          }
-          const parsed = parseHttpError(error, {
-            fallbackMessage: '获取下载队列数据失败',
-          })
-          // 操作后的刷新由协调器报告，避免先报加载失败再重复报快照失败。
-          if (parsed.shouldNotify && !isReloadingQueueSnapshot.value) {
-            console.error('获取下载队列数据失败', parsed.diagnostics)
-            ElMessage.error(parsed.message)
-          }
-          return { status: 'failed', error: parsed }
-        }
-      })
-      loaded = result ?? { status: 'stale' }
-    } finally {
-      if (pendingQueueDataRefresh.value && isPageActive) {
-        pendingQueueDataRefresh.value = false
-        loaded = await loadQueueData()
-      }
-      queryLoading.value = false
-    }
-    return loaded
-  })()
-  queueDataRefreshPromise = refreshPromise
-  try {
-    return await refreshPromise
-  } finally {
-    if (queueDataRefreshPromise === refreshPromise) queueDataRefreshPromise = null
-  }
-}
-
-// 刷新队列
-const refreshQueue = () => {
-  loadQueueData()
-}
-
-// 获取队列状态
-const loadQueueStatus = async (): Promise<QueueSnapshotResult> => {
-  const requestId = queueStatusRequestGate.next()
-
-  try {
-    const data = await fetchDownloadQueueStatus(http)
-
-    if (!queueStatusRequestGate.isCurrent(requestId)) {
-      return { status: 'stale' }
-    }
-
-    queueStatusSnapshot.value = normalizeQueueStatusSnapshot(
-      data,
-      queueStatusSnapshot.value.running,
-    )
-    return { status: 'loaded' }
-  } catch (error) {
-    if (!queueStatusRequestGate.isCurrent(requestId)) {
-      return { status: 'stale' }
-    }
-    const parsed = parseHttpError(error, {
-      fallbackMessage: '获取下载队列状态失败',
-    })
-    if (parsed.shouldNotify && !isReloadingQueueSnapshot.value) {
-      console.error('获取下载队列状态失败', parsed.diagnostics)
-    }
-    return { status: 'failed', error: parsed }
-  }
-}
-
-const {
-  isQueueMutationPending,
-  isReloadingQueueSnapshot,
-  clearQueue: runClearQueue,
-  runMutation,
-} = useQueueMutations({
-  reloadQueue: loadQueueData,
-  reloadQueueStatus: loadQueueStatus,
-  isContextCurrent: isQueueMutationContextCurrent,
-  startContext: startQueueMutationContext,
-  finishContext: finishQueueMutationContext,
-  onClearPendingSuccess: () => {
-    const beforeCount = queueData.value.length
-    queueData.value = removePendingQueueRows(queueData.value)
-    const removedCount = beforeCount - queueData.value.length
-    total.value = Math.max(0, total.value - removedCount)
-    queueStatusSnapshot.value = {
-      ...queueStatusSnapshot.value,
-      pending: 0,
-      total: Math.max(0, queueStatusSnapshot.value.total - removedCount),
-    }
-  },
-})
 
 const clearQueue = async () =>
   runClearQueue({
@@ -680,143 +405,6 @@ const resumeAllTasks = () =>
     successMessage: '已恢复所有任务',
     requestErrorMessage: '恢复所有任务失败',
   })
-
-// 处理每页数量变更
-const handleSizeChange = (val: number) => {
-  pageSize.value = val
-  currentPage.value = 1
-  queryLoading.value = true
-  loadQueueData()
-}
-
-// 处理当前页变更
-const handleCurrentChange = (val: number) => {
-  currentPage.value = val
-  queryLoading.value = true
-  loadQueueData()
-}
-
-// 处理状态筛选变更
-const handleStatusChange = (val: number) => {
-  statusFilter.value = val
-  currentPage.value = 1
-  queryLoading.value = true
-  loadQueueData()
-}
-
-// 启动定时刷新
-const startAutoRefresh = () => {
-  if (refreshTimer.value || !hasActiveQueueWork.value) {
-    return
-  }
-
-  refreshTimer.value = window.setInterval(() => {
-    if (!document.hidden && hasActiveQueueWork.value) {
-      loadQueueData()
-    }
-    if (!hasActiveQueueWork.value) {
-      stopAutoRefresh()
-    }
-  }, 5000)
-}
-
-// 停止定时刷新
-const stopAutoRefresh = () => {
-  if (refreshTimer.value) {
-    clearInterval(refreshTimer.value)
-    refreshTimer.value = null
-  }
-}
-
-const activateQueuePage = () => {
-  if (isPageActive) {
-    return
-  }
-  isPageActive = true
-  loadQueueData()
-  loadQueueStatus()
-  startAutoRefresh()
-}
-
-const deactivateQueuePage = () => {
-  if (!isPageActive) {
-    return
-  }
-  isPageActive = false
-  queryLoading.value = false
-  pendingQueueDataRefresh.value = false
-  queueDataRequestGate.invalidate()
-  queueStatusRequestGate.invalidate()
-  invalidateQueueMutationContext()
-  stopAutoRefresh()
-}
-
-useRealtimeEvent(
-  'download_queue_status_changed',
-  (data) => {
-    if (typeof data.running === 'boolean') {
-      queueStatusSnapshot.value = {
-        ...queueStatusSnapshot.value,
-        running: data.running,
-      }
-    }
-    if (isPageActive) {
-      loadQueueData()
-    }
-  },
-  () => {
-    if (isPageActive) void loadQueueData()
-  },
-)
-
-useRealtimeEvent('download_queue_changed', () => {
-  if (isPageActive && !document.hidden) {
-    loadQueueData()
-  }
-})
-
-const handleQueueVisibilityChange = () => {
-  if (!isPageActive || document.hidden) {
-    stopAutoRefresh()
-    return
-  }
-  if (hasActiveQueueWork.value) startAutoRefresh()
-  void loadQueueData()
-}
-
-// 页面生命周期
-onMounted(() => {
-  document.addEventListener('visibilitychange', handleQueueVisibilityChange)
-  activateQueuePage()
-})
-
-onActivated(activateQueuePage)
-
-onActivated(() => {
-  if (queueData.value.length > 0) {
-    pageStateStore.pruneExpandedRowKeys(
-      'download-queue',
-      queueData.value.map((row) => String(row.id)),
-    )
-  }
-  nextTick(() => {
-    const table = isMobileView.value ? mobileTableRef.value : desktopTableRef.value
-    table?.doLayout()
-  })
-})
-
-onDeactivated(deactivateQueuePage)
-
-onUnmounted(() => {
-  document.removeEventListener('visibilitychange', handleQueueVisibilityChange)
-  isPageActive = false
-  queryLoading.value = false
-  pendingQueueDataRefresh.value = false
-  queueDataRequestGate.invalidate()
-  queueStatusRequestGate.invalidate()
-  invalidateQueueMutationContext()
-  stopAutoRefresh()
-})
 </script>
 
 <style scoped>
@@ -829,71 +417,6 @@ onUnmounted(() => {
 
 .download-queue-container :deep(.download-queue-page-header) {
   margin-bottom: 14px;
-}
-
-.header-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  align-items: center;
-  gap: 8px;
-}
-
-.queue-control-actions,
-.queue-cleanup-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.header-actions :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
-
-.queue-neutral-btn.el-button {
-  --el-button-bg-color: var(--qms-bg-surface);
-  --el-button-border-color: var(--qms-border-default);
-  --el-button-text-color: var(--qms-text-primary);
-  --el-button-hover-bg-color: var(--qms-bg-grouped);
-  --el-button-hover-border-color: var(--qms-border-strong);
-  --el-button-hover-text-color: var(--qms-text-primary);
-  --el-button-active-bg-color: var(--qms-bg-track);
-  --el-button-active-border-color: var(--qms-border-strong);
-  --el-button-active-text-color: var(--qms-text-primary);
-  --el-button-disabled-bg-color: var(--qms-bg-subtle);
-  --el-button-disabled-border-color: var(--qms-border-subtle);
-  --el-button-disabled-text-color: var(--qms-text-muted);
-}
-
-.queue-toolbar-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 12px 16px;
-  align-items: center;
-  padding: 12px 16px;
-  margin-bottom: 14px;
-}
-
-.queue-stats {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: var(--qms-radius-control);
-  background: var(--qms-bg-grouped);
-  color: var(--qms-text-secondary);
-  flex-wrap: wrap;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
-
-.queue-stat-item {
-  white-space: nowrap;
-}
-
-.filter-container {
-  width: 136px;
 }
 
 .queue-table-shell {
@@ -956,7 +479,7 @@ onUnmounted(() => {
 }
 
 .desktop-location-direction {
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
 .queue-time-summary {
@@ -1048,43 +571,6 @@ onUnmounted(() => {
 
 /* 移动端适配 */
 @media (max-width: 768px) {
-  .header-actions {
-    width: 100%;
-    align-self: stretch;
-    display: grid;
-    justify-content: stretch;
-    align-items: stretch;
-    gap: 6px;
-  }
-
-  .queue-control-actions,
-  .queue-cleanup-actions {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    width: 100%;
-    gap: 6px;
-  }
-
-  .queue-control-actions :deep(.el-button),
-  .queue-cleanup-actions :deep(.el-button) {
-    width: 100%;
-    min-width: 0;
-  }
-
-  .queue-toolbar-row {
-    gap: 8px;
-    padding: 10px 12px;
-  }
-
-  .filter-container {
-    width: 120px;
-  }
-
-  .queue-stats {
-    padding: 5px 10px;
-    font-size: 12px;
-  }
-
   .queue-task-details-region {
     padding: 8px 10px 12px;
   }

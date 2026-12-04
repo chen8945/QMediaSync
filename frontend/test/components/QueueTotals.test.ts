@@ -62,6 +62,7 @@ describe.each([
         provide: { [httpKey]: { get } },
         stubs: {
           PageHeader: { template: '<header><slot name="actions" /></header>' },
+          TransferQueueToolbar: false,
           ElSelect: { name: 'ElSelect', template: '<div><slot /></div>' },
           ElButton: false,
         },

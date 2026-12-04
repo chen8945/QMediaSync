@@ -439,17 +439,8 @@ import { navigateBackOrReplace } from '@/utils/navigation'
 import { sourceTypeOptions } from '@/utils/sourceTypeUtils'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
 import DirectorySelector from '@/components/files/DirectorySelector.vue'
+import type { CloudAccount } from '@/types/account'
 import type { DirInfo } from '@/types/files'
-
-interface CloudAccount {
-  id: number
-  name: string
-  source_type: string
-  user_id: string
-  username: string
-  created_at: number
-  authorized: boolean
-}
 
 const http = useHttpClient()
 const route = useRoute()

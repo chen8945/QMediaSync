@@ -1,0 +1,251 @@
+// @vitest-environment happy-dom
+import axios, { type InternalAxiosRequestConfig } from 'axios'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import ElementPlus from 'element-plus'
+import { createPinia } from 'pinia'
+import { nextTick } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import AppDownloadQueue from '@/views/queues/AppDownloadQueue.vue'
+import AppUploadQueue from '@/views/queues/AppUploadQueue.vue'
+import { httpKey } from '@/http/client'
+import { usePageStateStore } from '@/stores/pageState'
+
+vi.mock('@/composables/useRealtimeEvents', () => ({ useRealtimeEvent: vi.fn() }))
+
+const setViewportWidth = (width: number) => {
+  Object.defineProperty(window, 'innerWidth', {
+    configurable: true,
+    writable: true,
+    value: width,
+  })
+  window.dispatchEvent(new Event('resize'))
+}
+
+const makeRows = (queue: 'upload' | 'download') =>
+  queue === 'upload'
+    ? [
+        {
+          id: 1,
+          file_name: 'alpha.mkv',
+          local_full_path: '/local/alpha.mkv',
+          remote_full_path: '/remote/alpha.mkv',
+          status: 1,
+          source: 'strm_sync',
+          source_type: '115',
+          file_size: 1024,
+          uploaded_bytes: 512,
+          progress_percent: 50,
+          upload_speed_bytes: 256,
+          start_time: 1710000000,
+          end_time: 0,
+          retry_count: 0,
+        },
+        {
+          id: 2,
+          file_name: 'beta.mkv',
+          local_full_path: '/local/beta.mkv',
+          remote_full_path: '/remote/beta.mkv',
+          status: 2,
+          source: 'strm_sync',
+          source_type: '115',
+          file_size: 2048,
+          uploaded_bytes: 2048,
+          progress_percent: 100,
+          upload_speed_bytes: 0,
+          start_time: 1710000000,
+          end_time: 1710000100,
+          retry_count: 0,
+        },
+      ]
+    : [
+        {
+          id: 1,
+          file_name: 'alpha.mkv',
+          remote_file_id: 'rf-1',
+          remote_full_path: '/remote/alpha.mkv',
+          local_full_path: '/local/alpha.mkv',
+          status: 1,
+          source: 'strm_sync',
+          source_type: '115',
+          size: 1024,
+          start_time: 1710000000,
+          end_time: 0,
+          retry_count: 0,
+        },
+        {
+          id: 2,
+          file_name: 'beta.mkv',
+          remote_file_id: 'rf-2',
+          remote_full_path: '/remote/beta.mkv',
+          local_full_path: '/local/beta.mkv',
+          status: 2,
+          source: 'strm_sync',
+          source_type: '115',
+          size: 2048,
+          start_time: 1710000000,
+          end_time: 1710000100,
+          retry_count: 0,
+        },
+      ]
+
+const queueStatus = {
+  running: true,
+  pending: 0,
+  processing: 1,
+  completed: 1,
+  failed: 0,
+  cancelled: 0,
+  total: 2,
+}
+
+enableAutoUnmount(afterEach)
+
+describe.each([
+  { component: AppUploadQueue, queue: 'upload' as const, pageKey: 'upload-queue', label: '上传' },
+  {
+    component: AppDownloadQueue,
+    queue: 'download' as const,
+    pageKey: 'download-queue',
+    label: '下载',
+  },
+])('$label 队列受控展开与视口行为', ({ component, queue, pageKey, label }) => {
+  beforeEach(() => {
+    sessionStorage.clear()
+    vi.useFakeTimers()
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    setViewportWidth(1280)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  const mountQueue = async () => {
+    let currentRows = makeRows(queue)
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: {
+        status: 200,
+        data: config.url?.endsWith('/status')
+          ? queueStatus
+          : {
+              list: currentRows,
+              total: currentRows.length,
+              uploading: 1,
+              downloading: 1,
+              queue_status: queueStatus,
+            },
+      },
+    }))
+    const pinia = createPinia()
+    const wrapper = mount(component, {
+      global: {
+        plugins: [pinia, ElementPlus],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: {
+          PageHeader: { template: '<header><slot name="actions" /></header>' },
+          QueueTaskDetails: {
+            props: ['groups', 'maxColumns'],
+            template: '<div class="queue-details-stub" :data-max-columns="maxColumns" />',
+          },
+        },
+      },
+    })
+    await flushPromises()
+    await nextTick()
+    return {
+      wrapper,
+      pinia,
+      pageStateStore: usePageStateStore(pinia),
+      setRows: (rows: ReturnType<typeof makeRows>) => {
+        currentRows = rows
+      },
+    }
+  }
+
+  it('受控读写 expandedRowKeys 并同步展开按钮的 aria-expanded 与 aria-controls', async () => {
+    const { wrapper, pageStateStore } = await mountQueue()
+    const pageState = pageStateStore.getPageState(pageKey)
+    const expectedRegionId = `queue-${queue}-task-1-details`
+
+    expect(pageState.expandedRowKeys).toEqual([])
+    const firstExpandButton = () => wrapper.get(`button[aria-label$="${label}任务 1 详情"]`)
+
+    expect(firstExpandButton().attributes('aria-expanded')).toBe('false')
+    expect(firstExpandButton().attributes('aria-controls')).toBeUndefined()
+
+    await firstExpandButton().trigger('click')
+    await nextTick()
+
+    expect(pageState.expandedRowKeys).toEqual(['1'])
+    expect(firstExpandButton().attributes('aria-expanded')).toBe('true')
+    expect(firstExpandButton().attributes('aria-controls')).toBe(expectedRegionId)
+    expect(wrapper.find(`#${expectedRegionId}`).exists()).toBe(true)
+
+    await firstExpandButton().trigger('click')
+    await nextTick()
+
+    expect(pageState.expandedRowKeys).toEqual([])
+    expect(firstExpandButton().attributes('aria-expanded')).toBe('false')
+    expect(firstExpandButton().attributes('aria-controls')).toBeUndefined()
+  })
+
+  it('刷新后自动修剪已从列表中消失的展开行键，保留仍存在的展开行', async () => {
+    const { wrapper, pageStateStore, setRows } = await mountQueue()
+    const pageState = pageStateStore.getPageState(pageKey)
+
+    await wrapper.get(`button[aria-label$="${label}任务 1 详情"]`).trigger('click')
+    await wrapper.get(`button[aria-label$="${label}任务 2 详情"]`).trigger('click')
+    await nextTick()
+    expect(pageState.expandedRowKeys).toEqual(['1', '2'])
+
+    // 刷新后仅保留任务 2，任务 1 从列表消失
+    setRows(makeRows(queue).slice(1))
+    const refreshBtn = wrapper.findAll('button').find((button) => button.text() === '刷新')!
+    await refreshBtn.trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(pageState.expandedRowKeys).toEqual(['2'])
+    expect(
+      wrapper.get(`button[aria-label$="${label}任务 2 详情"]`).attributes('aria-expanded'),
+    ).toBe('true')
+  })
+
+  it('在桌面与移动视口间切换时不自动展开行，并保留用户受控展开状态', async () => {
+    const { wrapper, pageStateStore } = await mountQueue()
+    const pageState = pageStateStore.getPageState(pageKey)
+
+    expect(wrapper.find('.queue-table-desktop').exists()).toBe(true)
+    expect(pageState.expandedRowKeys).toEqual([])
+
+    // 切到移动端：不自动展开任何行
+    setViewportWidth(375)
+    await vi.advanceTimersByTimeAsync(200)
+    await nextTick()
+    expect(wrapper.find('.queue-table-mobile').exists()).toBe(true)
+    expect(pageState.expandedRowKeys).toEqual([])
+
+    // 在移动端手动展开第 1 行，再切回桌面端：只保留第 1 行展开，不误展其他行
+    await wrapper.get(`button[aria-label$="${label}任务 1 详情"]`).trigger('click')
+    await nextTick()
+    expect(pageState.expandedRowKeys).toEqual(['1'])
+
+    setViewportWidth(1280)
+    await vi.advanceTimersByTimeAsync(200)
+    await nextTick()
+    expect(wrapper.find('.queue-table-desktop').exists()).toBe(true)
+    expect(pageState.expandedRowKeys).toEqual(['1'])
+    expect(
+      wrapper.get(`button[aria-label$="${label}任务 1 详情"]`).attributes('aria-expanded'),
+    ).toBe('true')
+    expect(
+      wrapper.get(`button[aria-label$="${label}任务 2 详情"]`).attributes('aria-expanded'),
+    ).toBe('false')
+  })
+})

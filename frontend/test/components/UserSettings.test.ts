@@ -196,6 +196,7 @@ describe('用户凭据设置', () => {
     expect(router.replace).toHaveBeenCalledTimes(requiresLogin ? 1 : 0)
     expect(wrapper.text()).toContain('服务端凭据操作结果')
     expect(wrapper.text()).toContain('凭据应用提醒')
+    expect(ElMessage.success).not.toHaveBeenCalled()
     expect(
       wrapper.get<HTMLInputElement>('input[placeholder="请输入管理员密码"]').element.value,
     ).toBe('')

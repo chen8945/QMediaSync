@@ -71,7 +71,6 @@ const { isMobile } = useDeviceType()
 文件类型识别和 Element Plus 图标组件映射：
 
 - `getFileType(filename)`
-- `getFileIcon(type, isDirectory)`
 - `getFileIconByName(filename, isDirectory)`
 
 ```typescript
@@ -88,7 +87,7 @@ const icon = getFileIconByName('movie.mp4')
 
 文件大小格式化：
 
-- `formatFileSize(bytes)`
+- `formatFileSize(bytes)`：支持 `Bytes`、`KB`、`MB`、`GB`、`TB`、`PB` 单位，无效或负值返回 `'N/A'`。
 
 ## logLevel.ts
 
@@ -144,6 +143,15 @@ OAuth 回调参数收集：
 
 该函数会合并普通 query string 和 hash 中的 query 参数。
 
+## operationFeedback.ts
+
+基于公共写入反馈对象 `SettingsSaveResult`（`message` / `warnings`）的统一消息提示辅助：
+
+- `ShowOperationResultOptions`
+- `showOperationResult(result, fallbackMessage, options)`
+
+存在非空 `warnings` 时合并服务端 `message`（或按 `includeFallbackWithWarnings` 控制是否回退 `fallbackMessage`）与警告条目并以 `ElMessage.warning` 提示；无警告时以 `ElMessage.success(serverMessage || fallbackMessage)` 提示。
+
 ## v115AuthorizationSession.ts
 
 115 直接跳转 OAuth 时的当前标签页临时会话：
@@ -175,13 +183,14 @@ OAuth 回调参数收集：
 
 下载和上传队列的详情展示辅助：
 
-- `QueueTaskDetailField`、`QueueTaskDetailGroup`
+- `QueueTaskDetailField`、`QueueTaskDetailColumns`、`QueueTaskDetailGroup`
+- `DownloadQueueTaskDetailInput`、`UploadQueueTaskDetailInput`
 - `buildDownloadTaskDetailGroups(task)`
 - `buildUploadTaskDetailGroups(task)`
 - `getQueueRemotePathSummary(remoteFullPath)`、`getDownloadQueueLocationSummary(task)`、`getUploadQueueLocationSummary(task)`
-- 下载 / 上传状态文案与标签类型映射
+- `getDownloadStatusText(status)`、`getDownloadStatusTagType(status)`、`getUploadStatusText(status)`、`getUploadStatusTagType(status)`
 - `getUploadStageSummaryLabel(task)`、`getUploadStageResultTagType(task)`
-- `getUploadTransportDetailRows(task)`、`getUploadTransportDetailSummary(task)`
+- `getUploadTransportDetailSummary(task)`
 
 这些函数只把接口已返回的队列字段组织为摘要或展开详情，且省略不适用或空值字段；不修改队列状态、请求、SSE payload 或本地列表。`getQueueRemotePathSummary` 仅接受远端完整路径，历史记录缺失时返回明确的未知路径文案，不会把文件 ID 回退显示为路径。下载与上传摘要函数都会排除不应作为远端身份展示的字段；本地复制上传以“复制到”明确展示本地目标。展开详情使用轻量的纵向标签布局，并按分组独立指定列数：基本信息紧凑排列，上传传输信息优先并列展示大小、阶段和结果，文件信息中的路径独占整行，执行时间包含开始、结束和可计算的耗时。上传信息优先并列展示断点续传、源文件清理和相对监控根目录。上传传输详情 Tooltip 会同时包含续传、分片、目录监控源文件清理信息和实际存在的完整失败原因。
 
@@ -203,6 +212,7 @@ OAuth 回调参数收集：
 
 STRM 正则输入的语法预检：
 
+- `StrmRegexPrecheck`
 - `precheckStrmRegex(pattern)`：返回可阻止添加的 `error`，或表示需交后端判断的 `notice`；不执行匹配，也不返回改写后的表达式。
 - `strmRegexListError(patterns)`：预检整个列表，返回第一条错误及面向用户的序号；空列表合法。
 
@@ -215,9 +225,6 @@ STRM 正则输入的语法预检：
 - `SyncRecordEventType`
 - `SyncRecordRow`
 - `SyncTaskRecordEventPayload`
-- `ApplySyncRecordEventPatchOptions`
-- `ApplySyncRecordEventPatchResult`
-- `mapSyncTaskPayloadToRecord(payload, now)`
 - `applySyncRecordEventPatch(options)`
 
 更新和删除当前页已有记录时直接 patch；新建记录只在第一页插入。其他页收到新建事件时以 `refreshNeeded=true` 要求调用方重新获取 HTTP 快照。SSE 的至多一次通知和快照收敛语义见 [实时事件](../../../docs/architecture/realtime-events.md)。
@@ -235,10 +242,12 @@ STRM 正则输入的语法预检：
 
 同步任务状态与子状态的展示映射：
 
-- `SyncTaskStatusTagType`
+- `isSyncTaskTerminal(status)`、`isSyncTaskStreamTerminal(task)`
+- `getSyncLedgerStatusText(status)`
 - `getSyncTaskStatusTagType(status)`
 - `getSyncTaskStatusText(status)`
 - `getSyncTaskSubStatusText(subStatus)`
+- `getSyncScanSummary(scanResult)`、`getSyncCleanupText(status)`
 - `formatSyncDuration(seconds, milliseconds)`：优先显示毫秒，缺失时保留秒级历史显示。
 - `getSyncGenerationDuration(start, finish, milliseconds)`、`getSyncTotalDuration(start, finish, ledger)`：保持生成结束后固定、后台在途统计中和未知终点不推算的显示边界。
 
@@ -259,9 +268,6 @@ STRM 正则输入的语法预检：
 
 任务来源、同步队列任务类型和来源类型展示映射：
 
-- `downloadSourceNameMap`
-- `uploadSourceNameMap`
-- `syncTaskTypeNameMap`
 - `getDownloadSourceName(source)`
 - `getUploadSourceName(source)`
 - `getSyncTaskTypeName(taskType)`
@@ -270,7 +276,7 @@ STRM 正则输入的语法预检：
 
 稳定机器值、队列 API / SSE 暴露和迁移边界见 [任务来源枚举](../../../docs/reference/task-sources.md)。
 
-`syncTaskTypeNameMap` 保留 `directory_monitor` 的展示条目，但当前后端同步调度任务类型只有 `strm_sync` 和 `scrape_organize`；不要据此把 `directory_monitor` 当作同步调度器可入队的任务类型。
+`getSyncTaskTypeName` 保留 `directory_monitor` 的展示映射，但当前后端同步调度任务类型只有 `strm_sync` 和 `scrape_organize`；不要据此把 `directory_monitor` 当作同步调度器可入队的任务类型。
 
 ## uploadQueueDisplayUtils.ts
 
@@ -307,9 +313,8 @@ STRM 正则输入的语法预检：
 - `formatMaybeUnixDateTime(value)`
 - `formatUnixDate(timestamp)`
 - `formatRelativeTime(value)`
-- `formatTimestamp(timestamp)`
-- `formatDateTime(timestamp)`
-- `formatTime(timestamp)`
+- `formatDateTime(timestamp)`：Unix 秒格式化为本地日期时间的规范出口。
+- `formatTimestamp`、`formatTime`：`formatDateTime` 的弃用兼容别名（`@deprecated`），新增代码统一使用 `formatDateTime`。
 - `formatDuration(seconds)`
 - `formatDurationMs(milliseconds)`：毫秒耗时显示，满一分钟后使用整秒的时分秒；同步任务对缺失毫秒值的历史回退由 `syncTaskStatusUtils.ts` 处理。
 

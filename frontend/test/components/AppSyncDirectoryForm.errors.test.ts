@@ -326,4 +326,58 @@ describe('同步目录表单错误行为', () => {
     expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining('访问地址校验失败'))
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
+
+  it('提交保存前先执行表单校验，必填目录未填写时不发起保存请求', async () => {
+    const { saveReply, submit, replace } = await mountForm(false)
+    await submit()
+    expect(saveReply).not.toHaveBeenCalled()
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('关闭目录监控总开关时自动清理未填写的自动草稿规则', async () => {
+    const { wrapper } = await mountForm(true)
+    const toggle = () => field(wrapper, '目录监控上传').get('.el-switch')
+
+    expect(toggle().classes()).not.toContain('is-checked')
+    await toggle().trigger('click')
+    await nextTick()
+
+    expect(toggle().classes()).toContain('is-checked')
+    expect(wrapper.findAll('.directory-upload-rule')).toHaveLength(1)
+
+    await toggle().trigger('click')
+    await nextTick()
+
+    expect(toggle().classes()).not.toContain('is-checked')
+    expect(wrapper.find('.directory-upload-rules').exists()).toBe(false)
+    expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+
+  it('存在未完成的手动新增监控规则时阻止关闭总开关并提示补完整或删除', async () => {
+    const { wrapper } = await mountForm(true)
+    const toggle = () => field(wrapper, '目录监控上传').get('.el-switch')
+
+    await toggle().trigger('click')
+    await nextTick()
+
+    const addRuleButton = wrapper
+      .findAll('button')
+      .find((item) => item.text().trim() === '添加监控目录')!
+    await addRuleButton.trigger('click')
+    await nextTick()
+    expect(wrapper.findAll('.directory-upload-rule')).toHaveLength(2)
+
+    await toggle().trigger('click')
+    await flushPromises()
+
+    expect(toggle().classes()).toContain('is-checked')
+    expect(wrapper.find('.directory-upload-rules').exists()).toBe(true)
+    expect(wrapper.findAll('.directory-upload-rule')).toHaveLength(1)
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('请选择目录监控上传的监控目录')
+    })
+    expect(ElMessage.error).toHaveBeenCalledWith(
+      '请补完整目录监控上传规则，或删除未完成的规则后再关闭',
+    )
+  })
 })

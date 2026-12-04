@@ -50,8 +50,9 @@ qmediasync/
 │   └── fnos/                        # FPK 模板、两架构资产及共享生命周期脚本
 ├── frontend/
 │   ├── src/
-│   │   ├── main.ts                  # 启动、认证 bootstrap 和 HTTP 注入
-│   │   ├── App.vue                  # 应用接线、布局和全局进度展示
+│   │   ├── main.ts                  # 启动、外观初始化、认证 bootstrap 和 HTTP 注入
+│   │   ├── App.vue                  # 应用主装配壳、KeepAlive 缓存上限与按需备份弹窗挂载
+│   │   ├── theme/                   # 4 套内置主题注册表与自定义 CSS 安全引擎（registry / appearance）
 │   │   ├── views/                   # 路由页面，按领域归组
 │   │   │   ├── auth/
 │   │   │   ├── dashboard/
@@ -63,18 +64,29 @@ qmediasync/
 │   │   │   ├── backup/
 │   │   │   ├── settings/
 │   │   │   └── system/
-│   │   ├── components/              # common 与各领域复用组件，含 media-library 设置面板
+│   │   ├── components/              # 共享原语、应用壳与各领域复用子组件
+│   │   │   ├── shell/               # 侧边栏、移动顶栏、SSE 状态横幅与目录后台操作跟踪
+│   │   │   ├── common/              # 无业务请求/store 依赖的共享 UI 原语与通用控件
+│   │   │   ├── accounts/            # 云盘账号新增/编辑表单弹窗
+│   │   │   ├── backup/              # 备份文件列表与按需懒挂载的全局备份/恢复进度弹窗
+│   │   │   ├── files/               # 目录选择器、浏览排序、单例操作菜单与文件管理子组件
+│   │   │   ├── media-library/       # Emby / Jellyfin / 飞牛影视设置面板与状态组件
+│   │   │   ├── notification/        # 通知渠道表单字段与 Webhook 请求头编辑器
+│   │   │   ├── queue/               # 传输队列工具栏、统计卡片与任务详情展开组件
+│   │   │   ├── scrape/              # 刮削记录详情、重新识别与回滚确认弹窗
+│   │   │   ├── sync/                # 目录监控上传规则编辑、双向关联目录弹窗与 STRM 正则/结果弹窗
+│   │   │   └── …                    # auth、cloud-auth、dashboard、fnos-proxy、log、records、sync-task、user-settings
 │   │   ├── api/                     # 领域请求、响应和 API 专用类型
 │   │   ├── http/                    # 唯一客户端、认证和错误解析
-│   │   ├── composables/             # 复用状态和生命周期
+│   │   ├── composables/             # 复用状态、生命周期、队列页编排、OAuth 与跨模块轻量总线/信号
 │   │   ├── stores/                  # auth、backup 和 pageState
-│   │   ├── types/                   # 文件、备份、目录监控、授权等共享类型
+│   │   ├── types/                   # 账号（account.ts）、文件、备份、目录监控、授权等跨层共享类型
 │   │   ├── router/                  # 路由表、历史和同步懒加载壳
-│   │   ├── utils/
+│   │   ├── utils/                   # 跨组件纯工具与反馈辅助，局部入口见 utils/README.md
 │   │   ├── constants/
 │   │   ├── const.ts                 # SERVER_URL 等现有常量入口
-│   │   └── assets/
-│   ├── test/                        # Vitest 测试和构建后检查
+│   │   └── assets/                  # Design Token（tokens.css）、内置主题样式（themes/）与公共样式
+│   ├── test/                        # Vitest 行为/回归测试与构建产物分包检查（*.check.mjs）
 │   └── dist/                        # 前端生产构建输出（生成且忽略）
 ├── docker/                          # Dockerfile、容器入口和更新脚本
 ├── scripts/

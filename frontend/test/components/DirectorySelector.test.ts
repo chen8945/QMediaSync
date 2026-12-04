@@ -1,7 +1,4 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia } from 'pinia'
@@ -12,11 +9,6 @@ import BrowseSortControl from '@/components/files/BrowseSortControl.vue'
 import { ElMessage } from 'element-plus'
 import { httpKey } from '@/http/client'
 import { HttpResponseError } from '@/http/errors'
-
-const directorySelectorSource = readFileSync(
-  resolve(__dirname, '../../src/components/files/DirectorySelector.vue'),
-  'utf-8',
-)
 
 const emptyDirectory = {
   id: 'empty',
@@ -287,27 +279,6 @@ describe('DirectorySelector', () => {
     expect(wrapper.text()).not.toContain('空目录')
   })
 
-  it('让可点击面包屑继承与普通面包屑一致的文字排版', () => {
-    expect(directorySelectorSource).toMatch(
-      /\.breadcrumb-button\s*{[\s\S]*font:\s*inherit;[\s\S]*line-height:\s*inherit;[\s\S]*vertical-align:\s*baseline;/,
-    )
-  })
-
-  it('允许面包屑换行以保持当前目录可见', () => {
-    expect(directorySelectorSource).toContain(`.directory-breadcrumb {
-  flex: 1 1 auto;
-  min-width: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}`)
-    expect(directorySelectorSource).toContain(`.directory-breadcrumb :deep(.el-breadcrumb__item) {
-  max-width: 100%;
-}`)
-    expect(directorySelectorSource).toMatch(
-      /\.breadcrumb-button\s*{[\s\S]*max-width:\s*100%;[\s\S]*white-space:\s*normal;[\s\S]*overflow-wrap:\s*anywhere;/,
-    )
-  })
-
   it('空目录首次加载后不再重复请求子目录', async () => {
     const get = vi
       .fn()
@@ -385,11 +356,6 @@ describe('DirectorySelector', () => {
     const loadingContainer = wrapper.find('[data-testid="directory-loading-container"]')
     expect(loadingContainer.exists()).toBe(true)
     expect(loadingContainer.find('[role="tree"]').exists()).toBe(true)
-  })
-
-  it('为新建文件夹弹窗保留移动端边距和完整标签', () => {
-    expect(directorySelectorSource).toContain('width="min(400px, calc(100vw - 32px))"')
-    expect(directorySelectorSource).toContain('label-position="top"')
   })
 
   it('刷新后保留仍存在的选择，并在子目录消失时回退到父目录', async () => {

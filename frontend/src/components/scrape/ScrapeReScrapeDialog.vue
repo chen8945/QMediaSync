@@ -1,0 +1,386 @@
+<template>
+  <el-dialog
+    :model-value="visible"
+    title="重新识别"
+    width="700px"
+    :close-on-click-modal="false"
+    :before-close="beforeClose"
+    @update:model-value="emit('update:visible', $event)"
+  >
+    <div class="re-scrape-dialog-content">
+      <div class="search-section">
+        <el-form label-width="80px" @submit.prevent>
+          <el-form-item label="文件名">
+            <el-text>{{ form.originalFileName }}</el-text>
+          </el-form-item>
+          <el-form-item label="搜索方式">
+            <el-radio-group :model-value="searchMode" @update:model-value="handleSearchModeUpdate">
+              <el-radio value="name">名称+年份</el-radio>
+              <el-radio value="tmdb">TMDB ID</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <div v-if="searchMode === 'name'" class="search-row">
+            <el-form-item label="名称" class="name-input">
+              <el-input
+                :model-value="form.name"
+                placeholder="请输入影视剧名称"
+                @update:model-value="updateFormField('name', $event)"
+              />
+            </el-form-item>
+            <el-form-item label="年份" class="year-input">
+              <el-input
+                :model-value="form.year"
+                placeholder="年份"
+                type="number"
+                :min="1900"
+                :max="maxYear"
+                @update:model-value="updateFormField('year', $event)"
+              />
+            </el-form-item>
+          </div>
+          <div v-if="searchMode === 'tmdb'" class="search-row">
+            <el-form-item label="TMDB ID" class="tmdb-input">
+              <el-input
+                :model-value="form.tmdb_id"
+                placeholder="请输入 TMDB ID"
+                type="number"
+                :min="1"
+                @update:model-value="updateFormField('tmdb_id', $event)"
+              />
+            </el-form-item>
+          </div>
+          <el-form-item label="季" v-if="form.type === 'tvshow'" class="season-episode-row">
+            <el-input
+              :model-value="form.season"
+              placeholder="季数"
+              type="number"
+              :min="0"
+              :max="100"
+              class="season-episode-input"
+              @update:model-value="updateFormField('season', $event)"
+            />
+            <span class="episode-label">集</span>
+            <el-input
+              :model-value="form.episode"
+              placeholder="集数"
+              type="number"
+              :min="0"
+              :max="10000"
+              class="season-episode-input"
+              @update:model-value="updateFormField('episode', $event)"
+            />
+          </el-form-item>
+        </el-form>
+      </div>
+
+      <div class="search-results-section" v-if="searchResults.length > 0">
+        <div class="results-header">
+          <el-icon>
+            <Film />
+          </el-icon>
+          <span>搜索结果（{{ searchResults.length }}）</span>
+        </div>
+        <div class="results-list">
+          <div class="result-item" v-for="item in searchResults" :key="item.tmdb_id">
+            <div class="result-poster">
+              <el-image :src="item.poster_url" fit="cover" lazy>
+                <template #error>
+                  <div class="poster-placeholder">
+                    <el-icon>
+                      <Picture />
+                    </el-icon>
+                  </div>
+                </template>
+              </el-image>
+            </div>
+            <div class="result-info">
+              <div class="result-title">{{ item.title }}</div>
+              <div class="result-original-title" v-if="item.original_title !== item.title">
+                原名：{{ item.original_title }}
+              </div>
+              <div class="result-meta">
+                <el-tag size="small" type="info">{{ item.year || '未知年份' }}</el-tag>
+                <el-tag size="small" type="warning">TMDB ID：{{ item.tmdb_id }}</el-tag>
+              </div>
+              <div class="result-overview" v-if="item.overview">
+                {{ item.overview }}
+              </div>
+            </div>
+            <div class="result-action">
+              <el-button
+                type="primary"
+                size="small"
+                @click="emit('select-result', item)"
+                :loading="item.selecting"
+              >
+                选择
+              </el-button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="empty-results" v-if="hasSearched && searchResults.length === 0">
+        <el-empty description="未找到匹配结果" :image-size="80" />
+      </div>
+    </div>
+    <template #footer>
+      <div class="dialog-footer">
+        <el-button @click="emit('cancel')">取消</el-button>
+        <el-button type="primary" :icon="Search" @click="emit('search')" :loading="searchLoading">
+          搜索
+        </el-button>
+      </div>
+    </template>
+  </el-dialog>
+</template>
+
+<script setup lang="ts">
+import type { ScrapeRecord, TmdbSearchResult } from '@/api/scrapeRecords'
+import { Film, Picture, Search } from '@element-plus/icons-vue'
+
+export interface SelectableTmdbSearchResult extends TmdbSearchResult {
+  selecting: boolean
+}
+
+export interface ReScrapeFormState {
+  type: ScrapeRecord['type'] | ''
+  id: number
+  name: string
+  year: string
+  tmdb_id: string
+  originalFileName: string
+  season: number | string
+  episode: number | string
+  status: ScrapeRecord['status'] | ''
+}
+
+export type ReScrapeSearchMode = 'name' | 'tmdb'
+
+const props = defineProps<{
+  visible: boolean
+  form: ReScrapeFormState
+  searchMode: ReScrapeSearchMode
+  searchResults: SelectableTmdbSearchResult[]
+  searchLoading: boolean
+  hasSearched: boolean
+  beforeClose?: (done: () => void) => void
+}>()
+
+const emit = defineEmits<{
+  'update:visible': [value: boolean]
+  'update:form': [value: ReScrapeFormState]
+  'update:searchMode': [value: ReScrapeSearchMode]
+  'search-mode-change': [value: ReScrapeSearchMode]
+  search: []
+  'select-result': [item: SelectableTmdbSearchResult]
+  cancel: []
+}>()
+
+const maxYear = new Date().getFullYear() + 5
+
+const updateFormField = <K extends keyof ReScrapeFormState>(
+  key: K,
+  value: ReScrapeFormState[K],
+) => {
+  emit('update:form', {
+    ...props.form,
+    [key]: value,
+  })
+}
+
+const handleSearchModeUpdate = (value: string | number | boolean | undefined) => {
+  if (value === 'name' || value === 'tmdb') {
+    emit('update:searchMode', value)
+    emit('search-mode-change', value)
+  }
+}
+</script>
+
+<style scoped>
+.re-scrape-dialog-content {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.search-section {
+  margin-bottom: 20px;
+}
+
+.search-row {
+  display: flex;
+  gap: 12px;
+}
+
+.search-row .name-input {
+  flex: 1;
+}
+
+.search-row .year-input {
+  width: 150px;
+}
+
+.search-row .tmdb-input {
+  flex: 1;
+  max-width: 250px;
+}
+
+.season-episode-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.season-episode-input {
+  width: 100px;
+}
+
+.episode-label {
+  color: var(--qms-text-regular);
+  font-size: 14px;
+}
+
+.search-results-section {
+  margin-top: 16px;
+  border-top: 1px solid var(--qms-hairline);
+  padding-top: 16px;
+}
+
+.results-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--qms-text-primary);
+}
+
+.results-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.result-item {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px;
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner);
+  background: var(--qms-bg-grouped);
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.result-item:hover {
+  border-color: var(--qms-brand);
+  background: var(--qms-bg-subtle);
+}
+
+.result-poster {
+  width: 60px;
+  height: 90px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--qms-bg-track);
+}
+
+.result-poster .el-image {
+  width: 100%;
+  height: 100%;
+}
+
+.poster-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--qms-text-muted);
+  font-size: 24px;
+}
+
+.result-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.result-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--qms-text-primary);
+  margin-bottom: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-original-title {
+  font-size: 13px;
+  color: var(--qms-text-secondary);
+  margin-bottom: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-meta {
+  display: flex;
+  gap: 8px;
+}
+
+.result-overview {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--qms-text-secondary);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.result-action {
+  flex-shrink: 0;
+}
+
+.empty-results {
+  padding: 20px 0;
+}
+
+@media (max-width: 600px) {
+  .search-row {
+    flex-direction: column;
+  }
+
+  .search-row .year-input {
+    width: 100%;
+  }
+
+  .result-item {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .result-poster {
+    width: 100%;
+    height: 150px;
+  }
+
+  .result-action {
+    width: 100%;
+    margin-top: 8px;
+  }
+
+  .result-action .el-button {
+    width: 100%;
+  }
+}
+</style>

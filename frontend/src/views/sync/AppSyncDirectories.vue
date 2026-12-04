@@ -190,63 +190,22 @@
         <span>加载中…</span>
       </div>
 
-      <el-dialog
+      <DirectoryRelationDialog
         v-model="showScrapePathDialog"
+        v-model:selected-ids="selectedScrapePathIds"
         title="关联刮削目录"
-        width="500px"
-        :close-on-click-modal="false"
-      >
-        <div class="scrape-path-dialog-content">
-          <p class="dialog-tip">请选择要关联的本地类型刮削目录：</p>
-          <el-alert
-            title="STRM 同步完成 30 秒后，会自动触发已关联的刮削目录执行刮削"
-            type="info"
-            :closable="false"
-            show-icon
-            style="margin-bottom: 16px"
-          />
-          <el-select
-            v-model="selectedScrapePathIds"
-            multiple
-            filterable
-            placeholder="请选择刮削目录"
-            style="width: 100%"
-            :loading="scrapePathsLoading"
-            :disabled="!scrapeRelationLoaded || saveScrapePathLoading"
-          >
-            <el-option
-              v-for="item in scrapePathOptions"
-              :key="item.id"
-              :label="item.label"
-              :value="item.id"
-            />
-          </el-select>
-          <el-alert
-            v-if="scrapePathLoadError"
-            :title="scrapePathLoadError"
-            type="error"
-            :closable="false"
-            show-icon
-            style="margin-top: 16px"
-          />
-        </div>
-        <template #footer>
-          <span class="dialog-footer">
-            <el-button @click="showScrapePathDialog = false">取消</el-button>
-            <el-button v-if="scrapePathLoadFailed" @click="loadScrapePathRelation">
-              重新加载
-            </el-button>
-            <el-button
-              type="primary"
-              @click="saveScrapePathRelation"
-              :loading="saveScrapePathLoading"
-              :disabled="!scrapeRelationLoaded"
-            >
-              确定
-            </el-button>
-          </span>
-        </template>
-      </el-dialog>
+        tip="请选择要关联的本地类型刮削目录："
+        info-message="STRM 同步完成 30 秒后，会自动触发已关联的刮削目录执行刮削"
+        placeholder="请选择刮削目录"
+        :options="scrapePathOptions"
+        :loading="scrapePathsLoading"
+        :saving="saveScrapePathLoading"
+        :ready="scrapeRelationLoaded"
+        :load-failed="scrapePathLoadFailed"
+        :load-error="scrapePathLoadError"
+        @reload="loadScrapePathRelation"
+        @save="saveScrapePathRelation"
+      />
 
       <PageFooterTips title="使用说明">
         <div class="tips-content">
@@ -336,11 +295,13 @@ import { fetchScrapePaths } from '@/api/scrapePaths'
 import { parseHttpError } from '@/http/errors'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
+import { showOperationResult as notifyOperationResult } from '@/utils/operationFeedback'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import EntityCard, { type EntityCardStatusTone } from '@/components/common/EntityCard.vue'
 import PageFooterTips from '@/components/common/PageFooterTips.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import PageStats from '@/components/common/PageStats.vue'
+import DirectoryRelationDialog from '@/components/sync/DirectoryRelationDialog.vue'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
 import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useHttpClient } from '@/http/client'
@@ -430,9 +391,7 @@ interface SyncTaskEventPayload extends SyncLedgerState {
 const http = useHttpClient()
 const showOperationResult = (result: SettingsSaveResult, fallbackMessage: string) => {
   if (result.submitted) ElMessage.info(result.message || '已提交，等待后台处理')
-  else if (result.warnings.length)
-    ElMessage.warning([result.message?.trim(), ...result.warnings].filter(Boolean).join('；'))
-  else ElMessage.success(result.message?.trim() || fallbackMessage)
+  else notifyOperationResult(result, fallbackMessage, { includeFallbackWithWarnings: false })
 }
 
 const router = useRouter()
@@ -1344,16 +1303,6 @@ onMounted(() => {
 
 .tip-highlight span:last-child {
   color: var(--qms-text-primary);
-}
-
-.scrape-path-dialog-content {
-  padding: 8px 0;
-}
-
-.dialog-tip {
-  margin: 0 0 12px 0;
-  font-size: 13.5px;
-  color: var(--qms-text-regular);
 }
 
 @media (max-width: 768px) {

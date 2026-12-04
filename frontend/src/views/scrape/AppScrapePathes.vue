@@ -242,60 +242,22 @@
       </PageFooterTips>
     </div>
 
-    <el-dialog
+    <DirectoryRelationDialog
       v-model="showSyncPathDialog"
+      v-model:selected-ids="selectedSyncPathIds"
       title="关联 STRM 同步目录"
-      width="500px"
-      :close-on-click-modal="false"
-    >
-      <div class="sync-path-dialog-content">
-        <p class="dialog-tip">请选择要关联的 STRM 同步目录：</p>
-        <el-alert
-          title="刮削完成后，会自动将元数据放入 STRM 同步目录并生成 STRM 文件"
-          type="info"
-          :closable="false"
-          show-icon
-          style="margin-bottom: 16px"
-        />
-        <el-select
-          v-model="selectedSyncPathIds"
-          multiple
-          filterable
-          placeholder="请选择同步目录"
-          style="width: 100%"
-          :loading="syncPathsLoading"
-          :disabled="!syncPathRelationReady || saveSyncPathLoading"
-        >
-          <el-option
-            v-for="item in syncPathOptions"
-            :key="item.id"
-            :label="item.label"
-            :value="item.id"
-          />
-        </el-select>
-        <el-alert
-          v-if="syncPathLoadError"
-          :title="syncPathLoadError"
-          type="error"
-          show-icon
-          style="margin-top: 16px"
-        />
-      </div>
-      <template #footer>
-        <span class="dialog-footer">
-          <el-button @click="showSyncPathDialog = false">取消</el-button>
-          <el-button v-if="syncPathLoadFailed" @click="loadSyncPathRelation">重新加载</el-button>
-          <el-button
-            type="primary"
-            @click="saveSyncPathRelation"
-            :loading="saveSyncPathLoading"
-            :disabled="!syncPathRelationReady"
-          >
-            确定
-          </el-button>
-        </span>
-      </template>
-    </el-dialog>
+      tip="请选择要关联的 STRM 同步目录："
+      info-message="刮削完成后，会自动将元数据放入 STRM 同步目录并生成 STRM 文件"
+      placeholder="请选择同步目录"
+      :options="syncPathOptions"
+      :loading="syncPathsLoading"
+      :saving="saveSyncPathLoading"
+      :ready="syncPathRelationReady"
+      :load-failed="syncPathLoadFailed"
+      :load-error="syncPathLoadError"
+      @reload="loadSyncPathRelation"
+      @save="saveSyncPathRelation"
+    />
   </div>
 </template>
 
@@ -306,6 +268,8 @@ import EntityCard, { type EntityCardStatusTone } from '@/components/common/Entit
 import PageFooterTips from '@/components/common/PageFooterTips.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import PageStats from '@/components/common/PageStats.vue'
+import DirectoryRelationDialog from '@/components/sync/DirectoryRelationDialog.vue'
+import type { CloudAccount } from '@/types/account'
 import { useHttpClient } from '@/http/client'
 import { accountPublicMessages, listAccounts } from '@/api/accounts'
 import { parseHttpError } from '@/http/errors'
@@ -359,12 +323,6 @@ interface ScrapePath extends ScrapePathData {
   deleting?: boolean
   editing?: boolean
   scanning?: boolean
-}
-
-interface CloudAccount {
-  id: number
-  name: string
-  source_type: string
 }
 
 const http = useHttpClient()
@@ -965,16 +923,6 @@ onMounted(async () => {
 
 .tip-highlight span:last-child {
   color: var(--qms-text-primary);
-}
-
-.sync-path-dialog-content {
-  padding: 8px 0;
-}
-
-.dialog-tip {
-  margin: 0 0 12px 0;
-  font-size: 13.5px;
-  color: var(--qms-text-regular);
 }
 
 @media (max-width: 768px) {

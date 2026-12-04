@@ -236,7 +236,7 @@ X-API-Key: qms_xxxxxxxxxxxxxxxxxxxxxxxx
 
 `status=skipped` 表示已跳过，`skip_reason` 说明命中的规则。父任务分别展示已完成、失败和跳过数量；全跳过为 `skipped`，完成与跳过混合为 `completed`，有真实失败为 `failed`。`accepted_items` 是已处理完成的子项数量，不能与创建接口的 `accepted_count` 入队数量混用。生成过滤和源文件保留规则见[过滤与跳过结果](../architecture/upload-and-strm-processing.md#过滤与跳过结果)。
 
-上传详情和同步目录卡片中的 STRM 结果入口已隐藏；结果查询 API 继续可用，外部程序可按任务 ID 再次查询终态，或按父任务 ID 查询子项。
+网页端已在「同步目录」页头以及「上传队列」页头和任务展开详情中通过异步组件按需恢复 `StrmResultsDialog` 入口（点击打开后才加载弹窗并查询）；后端 `GET /api/strm/tasks` 持久化结果查询 API 契约保持不变，外部程序仍可按任务 ID 再次查询终态，或按父任务 ID 查询子项。
 
 ## 示例
 

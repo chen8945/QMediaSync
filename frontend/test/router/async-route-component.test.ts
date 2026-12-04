@@ -59,8 +59,12 @@ describe('createAsyncRouteComponent', () => {
 
     expect(router.currentRoute.value.path).toBe('/target')
     expect(loader).toHaveBeenCalledTimes(1)
-    expect(wrapper.get('[data-testid="route-loading"]').text()).toContain('慢速页面')
-    expect(wrapper.get('[data-testid="route-loading"]').text()).toContain('加载中…')
+    const loading = wrapper.get('[data-testid="route-loading"]')
+    expect(loading.attributes('role')).toBe('status')
+    expect(loading.attributes('aria-live')).toBe('polite')
+    expect(loading.attributes('aria-busy')).toBe('true')
+    expect(loading.text()).toContain('慢速页面')
+    expect(loading.text()).toContain('加载中…')
     expect(warn.mock.calls.flat().join(' ')).not.toContain('VUE_ROUTER_R0029')
 
     deferred.resolve(defineComponent({ template: '<div data-testid="loaded-page">已加载</div>' }))
@@ -84,8 +88,20 @@ describe('createAsyncRouteComponent', () => {
     await router.push('/target')
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="route-load-error"]').text()).toContain('失败页面')
-    expect(wrapper.get('button').text()).toBe('重新加载')
+    const errorSection = wrapper.get('[data-testid="route-load-error"]')
+    expect(errorSection.attributes('role')).toBe('alert')
+    expect(errorSection.text()).toContain('失败页面')
+    const retryButton = errorSection.get('button')
+    expect(retryButton.attributes('type')).toBe('button')
+    expect(retryButton.attributes('aria-label')).toBe('重新加载页面')
+    expect(retryButton.text()).toBe('重新加载')
+    const reload = vi.fn()
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...window.location, reload },
+    })
+    await retryButton.trigger('click')
+    expect(reload).toHaveBeenCalledOnce()
     wrapper.unmount()
   })
 })

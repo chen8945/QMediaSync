@@ -6,7 +6,7 @@
 >
 > 修改时机：修改页面与类型归属、HTTP 客户端注入、实时刷新策略、路由表结构、路由历史、侧边栏菜单、通用响应式组件、通知渠道热刷新或全局交互约定时必须更新本文档。
 >
-> 相关代码：`frontend/src/views/`、`frontend/src/components/`、`frontend/src/types/`、`frontend/src/http/`、`frontend/src/api/`、`frontend/src/composables/`、`frontend/src/router/`、`frontend/src/App.vue`、`frontend/src/utils/`、`backend/internal/controllers/notification.go`、`backend/internal/notificationmanager/`。
+> 相关代码：`frontend/src/views/`、`frontend/src/components/`、`frontend/src/theme/`、`frontend/src/types/`、`frontend/src/http/`、`frontend/src/api/`、`frontend/src/composables/`、`frontend/src/stores/`、`frontend/src/router/`、`frontend/src/assets/`、`frontend/src/App.vue`、`frontend/src/utils/`、`frontend/eslint.config.js`、`backend/internal/controllers/notification.go`、`backend/internal/notificationmanager/`。
 
 完整同步记录的列表和全局事件使用扫描摘要，详情的任务基本信息／状态流、日志以及结果明细独立加载，覆盖部分完成、扫描不完整及取消。日志共用 `AppLogViewer` 的有界缓冲与历史滚动加载，失败范围通过独立分页请求展示；字段与恢复契约见 [实时事件](../architecture/realtime-events.md)。目录是否可启动按生成终态判断，旧任务后台更新与历史删除不能覆盖新任务的运行态；详情连接／轮询则等待生成终态且后台不再处于 pending/running。列表状态列及展开行使用“状态”，独立详情页使用“任务状态”，结束时间统一使用“结束时间”；这些文案仍对应生成阶段的状态和结束时间。未展开时只在状态列显示主任务状态，不附加后台更新状态；状态列宽为 112px，保留通用单元格边距，桌面和移动端都应完整容纳“扫描不完整”标签。固定生成耗时、文件记录更新结果及总耗时保留在展开行和详情中，后台状态及错误字段分别显示为“文件记录更新”和“文件记录更新原因”。历史未记录和中断的未知终点不推算。历史缺少扫描明细时在展开行和详情中显示“未记录”，不按总数倒推成功／失败数量；业务状态与清理资格见 [同步编排](../architecture/sync-orchestration.md)，实时收敛见 [实时事件](../architecture/realtime-events.md)。
 
@@ -17,12 +17,29 @@
 ## 目录与类型归属
 
 - 路由页面位于 `src/views/`，按 auth、dashboard、accounts、files、sync、scrape、queues、backup、settings、system 归组。`router/index.ts` 显式懒加载页面；同步包装组件名、路由身份和 KeepAlive 缓存键共同保持页面状态，不能仅因移动文件而改名或改为直接挂载异步组件。
-- 复用组件位于 `src/components/` 的现有领域目录；`common/` 放不含领域请求和状态的共享控件，例如 Cron 和扩展名输入。跨目录引用沿用 `@/` 别名，不建立兼容副本或仅转发的桶导出。首页图表和日志查看器继续按需加载，请求趋势使用原生 SVG，不引入图表引擎；文件名、递归组件名和 scoped 样式保持对应。
-- `types/` 只放跨层共享的领域类型：文件浏览、备份、目录监控规则和 115 授权分别使用 `files.ts`、`backup.ts`、`directoryUpload.ts`、`v115Auth.ts`；其他已有流和记录类型保留。API 专用响应类型就近放在 `api/`；展示配置和控件专用类型留在对应组件旁。API 不从 `components/` 导入共享授权类型。
-- 页面内部的表单、弹窗和局部状态仍由当前页面协调；App.vue 仍承担应用接线、布局及全局进度展示。新增页面遵循上述归属，职责提取按实际消费和状态边界决定，不预建空目录或为每个函数增加 composable。
+- 复用组件位于 `src/components/` 的现有领域目录：`shell/` 承载应用壳组件（`AppSidebar.vue`、`AppMobileHeader.vue`、`RealtimeStatusBanner.vue`、`DirectoryOperations.vue`）；`common/` 放不含领域请求、HTTP 与 store 依赖的共享 UI 原语与通用控件（例如 `PageHeader`、`PageStats`、`EntityCard`、`SettingsDirtyBar`、`SettingsFeedbackAlert`、`CronPreviewInput`、`ResponsiveActionBar`、`ResponsivePagination` 等）；大视图的功能段与弹窗拆入对应领域目录（如 `accounts/`、`backup/`、`files/`、`notification/`、`queue/`、`scrape/`、`sync/`），采用显式单向 props/emits。跨目录引用沿用 `@/` 别名，不建立兼容副本或仅转发的桶导出。首页图表和日志查看器继续按需加载，请求趋势使用原生 SVG，不引入图表引擎；文件名、递归组件名和 scoped 样式保持对应。
+- `types/` 只放跨层共享的领域类型：云盘账号、文件浏览、备份、目录监控规则和 115 授权分别使用 `account.ts`、`files.ts`、`backup.ts`、`directoryUpload.ts`、`v115Auth.ts`；其他已有流和记录类型保留。API 专用响应类型就近放在 `api/`；展示配置和控件专用类型留在对应组件旁。API 不从 `components/` 导入共享授权类型。
+- 页面内部的表单、弹窗和局部状态仍由当前页面或拆分出的领域子组件协调；`App.vue` 收敛为纯应用装配壳，不再静态导入 `stores/backup.ts`、`api/backup.ts`、`ElDropdown` 或顶层 `ElMessageBox`。移动顶栏用户菜单使用原生轻量弹层（脱离 `ElDropdown` / `@floating-ui`，支持 `Escape` 与外部 `pointerdown` 关闭）；全局备份/恢复进度弹窗 `components/backup/GlobalBackupProgressDialog.vue` 通过零依赖信号模块 `composables/useBackupDialogSignal.ts` 与 `defineAsyncComponent` 按需懒挂载；登出确认框在点击退出时按需动态加载 `ElMessageBox` 及其样式。新增页面遵循上述归属，职责提取按实际消费和状态边界决定，不预建空目录或为每个函数增加 composable。
 - `test/` 按现有测试分类维护，不必镜像页面目录。移动源码时同步 import、mock 和源码契约读取路径，保留行为断言；不新增只检查迁移完成或旧路径不存在的测试。
 
 实际目录树见 [仓库结构](repository-structure.md)。
+
+### 架构门禁与工程准则
+
+- **零依赖 ESLint 分目录架构门禁（`frontend/eslint.config.js`）**：
+  - 除 `src/http/client.ts`、`src/http/errors.ts`、`src/api/backup.ts` 与类型声明文件外，禁止在 `src/` 直接值导入 `axios`（仅允许 `import type`）；
+  - 除 `src/composables/useDeviceType.ts` 外，禁止直接导入 `utils/deviceUtils.ts` 的 `onDeviceTypeChange`；
+  - `src/api/` 禁止反向依赖 `components/`、`views/`、`stores/` 及非总线 `composables/`（仅放行零 DOM/Vue 的 `composables/useDirectoryOperationsBus`）；
+  - `src/components/common/` 共享原语禁止依赖 `api/`、`http/`、`stores/`；
+  - 全仓禁止新增 `window.dispatchEvent(new CustomEvent(...))` 字符串总线，跨模块通信统一使用类型化事件模块或 composable。
+- **前端工程与 AX 准则**：
+  1. **单一信息源**：跨层类型归属 `src/types/`，通用写入反馈与格式化收口至 `src/utils/`（如 `operationFeedback.ts`、`timeUtils.ts`），不在多页复制局部定义；
+  2. **显式单向数据流**：拆分后的领域子组件通过 props 接收数据、通过 emits 上报意图，禁止子组件直接修改 prop；
+  3. **请求代次与生命周期收敛**：异步加载与轮询使用 `ActiveRequestGate` / generation 令牌与 `AbortController` 隔离过期响应，失活或卸载时清理定时器、监听与飞行请求；
+  4. **零魔法事件与无隐式副作用**：跨模块协调通过类型化 composable 或轻量信号模块完成（如 `useDirectoryOperationsBus`、`useBackupDialogSignal`），不依赖全局字符串事件；
+  5. **按需隔离与首屏最小化**：非首屏重型弹窗、图表与按需 Element Plus 运行时模块保持异步拆包，`vite.config.ts` 的 `elementPlusRuntimeImportPlugin` 在非测试构建中为重写的 `ElMessage` / `ElMessageBox` 自动补齐 `style/css` 导入；
+  6. **低配机渲染克制**：大表行内浮层采用单例共享实例，避免热路径 `backdrop-filter`、`transition: all`、`transition: box-shadow` 或逐帧 `max-height` 动画，所有动效遵守 `prefers-reduced-motion: reduce`；
+  7. **契约优先验证**：测试与注释保护公开行为、安全护栏与状态不变量，不固化易碎样式数值或内部实现细节。
 
 ## 媒体库设置
 
@@ -42,7 +59,7 @@ Emby 和 Jellyfin 各挂载一个 `MediaServerSettings` 实例，首次访问时
 
 - Vue 代码使用 Composition API 和 `<script setup lang="ts">`。组件、页面和 composable 的通用类型约定见 [AI 编码助手工作说明](ai-assistant.md#前端约定)。
 - `frontend/src/http/client.ts` 维护唯一 Axios 实例的超时、Cookie 凭据、CSRF 请求头和认证失效处理。`main.ts` 负责配置该实例并通过类型化 `httpKey` 提供给应用；组件和 composable 通过 `useHttpClient()` 取得实例，不使用 Axios 静态对象、字符串注入键或可选链绕过未初始化错误。
-- 目录保存、删除、监控扫描和相关定时开关通过领域 API 的 `Prefer: respond-async` 提交，沿用普通提交请求超时；满足立即保存条件时返回普通成功响应，需要后台协调时 HTTP `202` 表示已提交。同步和刮削目录表单在后台受理后提示「已保存」，复用现有 `ElMessage.success` 默认绿色成功样式，默认 3 秒自动关闭；这是展示文案；普通响应表示配置已提交，`202` 表示已受理，运行配置应用均在后台处理。同步响应保留服务端成功文案及原有「编辑／添加成功」回退，请求错误和警告保留原有展示。删除、监控扫描及定时开关仍显示受理提示。公共「目录操作」组件暂时隐藏入口、展示面板及完成、警告和失败提示，但仍保持挂载并查询持久结果，确认终态后静默刷新目录列表；离开页面只取消查询。提交结果未确认时不自动重发，完整契约见 [后台目录操作](../reference/sync-path-api.md#后台目录操作)。
+- 目录保存、删除、监控扫描和相关定时开关通过领域 API 的 `Prefer: respond-async` 提交，沿用普通提交请求超时；满足立即保存条件时返回普通成功响应，需要后台协调时 HTTP `202` 表示已提交。同步和刮削目录表单在后台受理后提示「已保存」，复用现有 `ElMessage.success` 默认绿色成功样式，默认 3 秒自动关闭；这是展示文案；普通响应表示配置已提交，`202` 表示已受理，运行配置应用均在后台处理。同步响应保留服务端成功文案及原有「编辑／添加成功」回退，请求错误和警告保留原有展示。删除、监控扫描及定时开关仍显示受理提示。公共「目录操作」组件位于 `components/shell/DirectoryOperations.vue`，通过零依赖类型化总线 `composables/useDirectoryOperationsBus.ts` 接收提交并通知终态刷新；组件暂时隐藏入口、展示面板及完成、警告和失败提示，仅在目录相关路由或存在未终态/刚提交操作时按需订阅全局 SSE `directory_operation_changed`，并在 `document.hidden` 时暂停轮询与后台刷新、恢复可见后立即收敛，确认终态后静默刷新目录列表，离开页面只取消未完成查询。提交结果未确认时不自动重发，完整契约见 [后台目录操作](../reference/sync-path-api.md#后台目录操作)。
 - 业务领域请求封装放在 `frontend/src/api/`；不要在其中加入 Axios 拦截器或全局客户端配置。不要为客户端设置全局 `Content-Type: application/json`：对象请求由 Axios 序列化，上传请求保留自己的 `multipart/form-data` 配置。
 - 需要响应窗口尺寸变化的组件使用 `useDeviceType()`，由 composable 统一注册和清理监听。`frontend/src/utils/README.md` 只说明 `deviceUtils.ts` 和其他工具自身的局部 API。
 - 分页页面使用 `components/common/ResponsivePagination.vue` 承担布局和事件透传；页面自身保留页码、每页数量和数据加载状态。
@@ -116,7 +133,7 @@ AI、TMDB、代理、媒体库、线程、日志和 STRM 配置首次读取失�
 
 单个或批量移动 / 复制提交期间，目标弹窗的关闭按钮、Esc 和目录选择器的“取消”均不能关闭弹窗或清除操作上下文；响应返回后仍须显示结果、按原规则清理选择并刷新列表。切换账号、目录或离开页面继续沿用上下文失效保护。
 
-文件管理继续使用普通 `el-table` 与现有分页。桌面和移动端的原生选择列常驻，退出批量时收窄并隐藏内部控件，使勾选框不可点击或键盘聚焦；不能通过插入／删除首列切换批量模式，否则 Element Plus 的单元格索引变化会重建图标和菜单。退出后晚到的非空选择事件须同时清空原生表格，避免延迟全选恢复隐藏选择。桌面操作菜单由 `FileOperationMenu` 接收稳定的行对象并向父组件发送操作事件，仍复用原操作处理和上下文保护。批量开关本身不发列表请求；该优化避免重建，但普通表格仍渲染当前页全部行，200／500 条时仍有布局成本。
+文件管理继续使用普通 `el-table` 与现有分页。桌面和移动端的原生选择列常驻，退出批量时收窄并隐藏内部控件，使勾选框不可点击或键盘聚焦；不能通过插入／删除首列切换批量模式，否则 Element Plus 的单元格索引变化会重建图标和菜单。退出后晚到的非空选择事件须同时清空原生表格，避免延迟全选恢复隐藏选择。行内操作菜单采用整表唯一的单例共享 `FileOperationMenu`（`components/files/FileOperationMenu.vue`，虚拟引用触发并在展开时监听 `Escape` 与外部 `pointerdown`、关闭或卸载时清理），避免 200／500 行场景为每行挂载独立 `ElDropdown` / popper 实例，同时接收稳定行对象向父组件派发操作事件并复用上下文保护。批量开关本身不发列表请求；该优化避免重建与浮层膨胀，但普通表格仍渲染当前页全部行，200／500 条时仍有布局成本。
 
 文件管理在非根目录的表格上方提供共用的“返回上级目录”导航行，使用返回图标及原生按钮，桌面、触摸和键盘均可操作；空目录也保留入口，根目录隐藏，列表加载／刷新期间禁用。导航复用面包屑祖先链，每次只返回一级并回到第一页，沿用切换目录时的选择清理和过期请求保护。导航行独立于文件列表数据，不计入总数和分页，也不参与排序、勾选或任何文件操作。
 
@@ -157,7 +174,7 @@ API Key、刮削分类、数据库修复与首页统计同样通过各自领域 
 - OpenList 编辑时，同认证方式可以留空敏感字段以复用后端已保存的凭据；切换认证方式必须填写目标方式所需凭据，前端只向更新接口提交当前认证方式的字段。
 - `/api/115/appids` 的内置应用目录中，`pinned` 只表示无搜索词时固定在前面，`deprecated` 表示仅为兼容历史账号保留且不出现在新建账号目录或搜索结果中；搜索结果允许包含未弃用的置顶应用，前端按 `app_id` 去重。
 - SSE 连接反馈必须区分首次 `connecting` 与原生错误后的 `reconnecting`；首次建连不展示断线告警，只有 `reconnecting` 才显示重连提示。具体状态语义见[实时事件](../architecture/realtime-events.md)。
-- 上传队列的 `upload_queue_changed` 进度和源文件清理 patch 是现有例外：只对当前页已有任务局部合并展示字段；创建、清理、重试和其他结构性变化仍重新加载快照。修改该例外时，同时检查 `AppUploadQueue.vue`、`uploadQueueDisplayUtils.ts` 和上传 / STRM 架构文档。
+- 上传与下载队列共用 `composables/useTransferQueuePage.ts`（分页/筛选状态代理、请求合并与 `ActiveRequestGate`、`setInterval` + `visibilitychange` 自动刷新、KeepAlive 生命周期与受控 `expandedRowKeys` 管理）及 `components/queue/TransferQueueToolbar.vue`，保留各自路由页面。上传队列的 `upload_queue_changed` 进度和源文件清理 patch 是显式保留的现有例外：只对当前页已有任务局部合并展示字段；创建、清理、重试和其他结构性变化仍重新加载快照。修改该例外时，同时检查 `AppUploadQueue.vue`、`useTransferQueuePage.ts`、`uploadQueueDisplayUtils.ts` 和上传 / STRM 架构文档。
 - 长任务优先使用现有事件流；HTTP 状态接口用于首次加载、手动刷新和断线恢复。需要最终收敛的活动队列即使 SSE 已连接，也必须保留低频 HTTP 权威快照兜底；SSE 事件可立即触发刷新，但同一页面的快照请求必须通过 request gate 合并，禁止并发请求。115 OAuth、二维码授权等短生命周期外部流程沿用各自轮询，不并入通用队列事件。
 - 所有活动任务轮询都必须遵循页面生命周期：页面隐藏时暂停非必要 timer 和请求，恢复可见时立即进行一次快照收敛；轮询必须防止 in-flight 请求重叠。媒体库、更新和备份/恢复轮询要以 generation 或等价失活令牌保护异步回调，页面卸载、停用、取消或任务终态后，飞行请求不得写回状态或重新创建 timer。备份 store 虽无组件卸载钩子，也必须在显式停止和新一轮 generation 后使旧回调失效。
 - 115 更换授权必须先通过账号授权准备接口取得短时 `authorization_id`，再把它传入二维码、OAuth 地址、状态轮询和回调确认；普通新建或重新授权请求不带该字段时保持旧流程。更换弹窗必须由用户明确勾选风险确认，授权成功后重新加载账号快照，取消、失败和超时不得把临时目标写入列表。
@@ -183,6 +200,7 @@ API Key、刮削分类、数据库修复与首页统计同样通过各自领域 
 - 路由表末尾必须保留 `/:pathMatch(.*)*` 兜底记录并重定向到首页。没有兜底记录时，未知路径匹配不到任何记录，`to.meta.requiresAuth` 为 `undefined` 会让鉴权守卫整体失效，页面只剩布局和空白正文；重定向到首页可以让首页的 `requiresAuth` 继续触发守卫，未登录时仍然跳转登录页。
 - 页面标题只在 Vue Router 成功完成导航后更新，避免把目标页标题写入上一条浏览器历史记录。
 - 业务页面保留按需加载时，使用 `router/asyncRoute.ts` 的同步路由壳：导航应先完成并显示目标页标题、加载中指示和骨架占位，再由壳内部加载页面模块；不得把 `defineAsyncComponent()` 返回值直接注册为路由 `component`。路由壳名称必须保持原页面组件名，确保 KeepAlive 包含名单不变。
+- 主布局 `<keep-alive :include="cachedComponentNames" :max="isMobile ? 2 : 3">` 限制同时常驻内存的缓存页面数，同时保留 `/settings/media-library` 的稳定缓存键。`stores/pageState.ts` 保留 `Object.create(null)` 原型污染防护与损坏数据容错，支持通过结构化字段 `fileManager`（兼容旧 `filters` 持久化）保存文件管理器的已选账号与面包屑路径，且在序列化内容未变化时跳过 `sessionStorage` 写入、空态时只移除存储键不回写 `"{}"`。`AppFileManager` 在 LRU 淘汰重建后自动恢复已选账号、嵌套面包屑和分页并加载原目录；若原已选账号已不存在则清空路径与分页且不发起无效 `/path/files` 请求。`stores/auth.ts` 的 `clearAuth()` 在退出或认证失效时通过 `clearPageStateStorage()` 与 `usePageStateStore().clearAllStates()` 同步清空内存态与 `sessionStorage` 页面状态，避免跨账号残留。
 - 登录成功、退出、认证失效和鉴权守卫跳转使用 `router.replace` 或带 `replace: true` 的重定向，避免登录页、失效页或被拦截页滞留在历史栈。
 - 详情页和表单页的“返回 / 取消”使用 `navigateBackOrReplace(router, fallback)`：存在应用内上一页时回退，直接打开深链或没有上一页时替换到兜底列表页。
 - 表单保存成功后直接 `replace` 到列表页，不复用“返回 / 取消”逻辑。
@@ -192,7 +210,7 @@ API Key、刮削分类、数据库修复与首页统计同样通过各自领域 
 - 路由 `meta.title` 是菜单标题和浏览器标题的兼容字段；页面展示身份使用可选的 `meta.page`，字段包括 `title`、`description`、`icon` 和有限的 `variant`（`management`、`compact`、`settings`、`detail`）。页面展示标题缺失时回退到 `meta.title`，不得把菜单标题假定为页面展示标题。
 - 页面视图使用 `components/common/PageHeader.vue` 呈现页面级身份。页面头部是透明、轻量的内容身份区，不使用灰色底色、渐变、阴影或卡片边框；页面业务操作通过 `actions` slot 传入，默认位于头部右侧，返回类操作可以使用 `actions-position="start"` 放在标题左侧。需要在标题区域下方展示的统计通过 `stats` slot 传入并保持左对齐，不放入 actions 区域；管理列表页的统计也必须沿用这一位置。请求、loading、disabled、确认和统计计算仍由页面视图负责，不提升到 `App.vue`。媒体库的三个标签页使用一个共享页面头部作为页面级 `h1`，配置卡片保留 `h2/h3` 内容标题和静止状态下可见的边框/分隔线；数据库修复使用共享页面头部，修复说明和操作保留在内容卡片中。文件管理器使用共享页面头部，账号栏、记录详情和分类卡片等内容分区标题不迁移为页面头部。同步任务详情是卡片内特例，共享页面头部放在详情卡片的 `header` 插槽中。
 - 页面级统计卡片统一使用 `components/common/PageStats.vue`，页面视图只提供统计项的图标、值、标签和语义色调。共享组件桌面端保留四项横向卡片的既有尺寸，移动端使用两列紧凑网格；新增管理页不得复制 `stats-bar`、`stat-item` 等局部统计样式。
-- `PageHeader` 是页面内容视图的唯一页面级 `h1` 来源，页面正文不得再添加同级页面标题；标题统一使用共享字号和间距，图标为装饰内容时必须隐藏于无障碍树。桌面端显示共享头部身份，移动端由 `App.vue` 顶部栏提供默认页面标题，并默认隐藏 `PageHeader` 的 identity；需要在移动端保留完整页面主副标题的页面显式使用 `show-identity-on-mobile`，例如首页。首页移动端的 identity 和 actions 均水平居中，形成连续的标题与操作区。带 `actions` 或 `stats` 时仍保留必要的操作或统计区域，不能为了隐藏重复标题而一并隐藏这些内容。移动端顶部标题继续使用菜单兼容字段 `meta.title`，页面展示标题允许换行，不得挤压顶部栏的菜单和用户入口。管理列表页的统计必须通过 `stats` slot 放在标题区域左侧，并在移动端继续显示。
+- `PageHeader` 是页面内容视图的唯一页面级 `h1` 来源，页面正文不得再添加同级页面标题；页面主标题统一采用桌面端 `20px`、移动端 `17px`（副标题分别为 `12.5px` / `12px`），页头文案保持精简紧凑、避免挤压操作区，图标为装饰内容时必须隐藏于无障碍树。桌面端显示共享头部身份，移动端由 `AppMobileHeader.vue` 顶部栏提供默认页面标题，并默认隐藏 `PageHeader` 的 identity；需要在移动端保留完整页面主副标题的页面显式使用 `show-identity-on-mobile`，例如首页。首页移动端的 identity 和 actions 均水平居中，形成连续的标题与操作区。带 `actions` 或 `stats` 时仍保留必要的操作或统计区域，不能为了隐藏重复标题而一并隐藏这些内容。移动端顶部标题继续使用菜单兼容字段 `meta.title`，页面展示标题允许换行，不得挤压顶部栏的菜单和用户入口。管理列表页的统计必须通过 `stats` slot 放在标题区域左侧，并在移动端继续显示。
 - actions 的桌面端布局默认保持在头部右侧并与页面身份区垂直居中；`actions-position="start"` 的返回类操作不下移，移动端统一恢复为 `0`。需要恢复“返回操作在上、页面身份在下”的详情页头部时使用 `actions-layout="stacked"`，不要通过页面专用 class 单独改变同类页面的按钮位置。
 - `router/asyncRoute.ts` 的同步路由壳和 `RouteLoading` / `RouteLoadError` 只表示页面模块加载。桌面端加载/失败态可以显示标题占位，移动端隐藏重复的页面级标题，但保留 `role="status"` / `aria-live` / `aria-busy` 或错误告警、可键盘操作的重试按钮。页面 API 数据加载继续由页面或数据组件负责，不与路由模块加载态合并。
 - 路由加载动画和页面头部动效必须在 `prefers-reduced-motion: reduce` 下关闭；新增或迁移页面头部后应检查 320px/480px 窄屏、键盘焦点、长标题换行和页面操作可达性。
@@ -205,6 +223,18 @@ API Key、刮削分类、数据库修复与首页统计同样通过各自领域 
 - 渠道及该渠道的启用规则在同一事务内读取，事务结束后构造未激活候选，再一起发布；任一查询或构造失败都保留原渠道与规则。单渠道和全局规则重载均拒绝较早准备的结果，已退役后台不能复活；单独更新规则保留渠道 handler。
 - Telegram 的共享运行模块在后台完成初始化、菜单设置和长轮询，不在保存请求内探测远端健康；同 Token 多渠道、控制授权与停止语义见[Telegram 通知与控制](../operations/configuration.md#telegram-通知与控制)。测试通知不启动接收器，沿测试结果与日志检查实际送达。
 
+
+## 设计 Token、多主题与自定义 CSS
+
+- 全局视觉变量统一定义在 `src/assets/tokens.css`（`--qms-*` 语义 Design Token 及 Element Plus 变量映射），各主题覆写位于 `src/assets/themes/`（`dark.css`、`starlight.css`、`midnight-titanium.css`），页面与共享组件消费 `--qms-*` 与 `--el-*` Token，避免散落硬编码色值。
+- `src/theme/registry.ts` 维护 4 套内置主题：`light`（晴空浅色，默认）、`dark`（午夜深邃）、`starlight`（星光暖瓷）、`midnight-titanium`（钛蓝深海），并支持 `system` 跟随系统深浅色；外观设置入口位于 `/settings/appearance`（`AppAppearanceSettings.vue`）。
+- `src/theme/appearance.ts` 在启动阶段初始化外观状态并同步 `<html data-theme>`、`.dark` 类与 `color-scheme`，通过可替换的 `AppearanceStorageAdapter` 默认持久化至 `localStorage`（键名 `qms:appearance:v1`，存储受限时静默降级内存态）。自定义 CSS 强制执行 6 道安全护栏：
+  1. 严格通过 `styleEl.textContent` 纯文本注入 `<style id="qms-user-custom-css">`，免疫 HTML 与脚本逃逸；
+  2. UTF-8 体积上限 `32 KB`（`MAX_CUSTOM_CSS_BYTES = 32768`），超限拒绝应用；
+  3. 禁止 `@import`，防止阻塞页面加载或触发外部请求；
+  4. 检测到外部 `url(http/https/...)`、`backdrop-filter` 或通配符 `* { transition... }` 时提示内网与低配机性能警告；
+  5. 登录、首次初始化及未就绪路由（`login`、`setup`、`init`）强制物理隔离并移除注入节点；
+  6. 支持 URL 参数 `?safe_theme=1`（或 `safe_theme=true`，兼容 search 与 hash 查询）进入安全模式（设置 `data-safe-theme="1"` 并停用自定义 CSS），退出或清空时通过 `history.replaceState` 剥离 URL 参数。
 
 ## 交互和响应式布局
 

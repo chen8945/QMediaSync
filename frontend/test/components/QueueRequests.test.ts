@@ -186,6 +186,7 @@ describe.each([
         provide: { [httpKey]: axios.create({ adapter }) },
         stubs: {
           PageHeader: { template: '<header><slot name="actions" /></header>' },
+          TransferQueueToolbar: false,
           ElButton: false,
           ElTable: tableStub,
           KeepAlive: false,

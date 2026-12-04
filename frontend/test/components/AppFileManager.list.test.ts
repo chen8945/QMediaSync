@@ -113,7 +113,10 @@ function mountSortPage(source = '115') {
     global: {
       plugins: [createPinia()],
       provide: { [httpKey]: http },
-      stubs: { ElCard: { template: '<section><slot name="header" /><slot /></section>' } },
+      stubs: {
+        ElCard: { template: '<section><slot name="header" /><slot /></section>' },
+        FileAccountSidebar: false,
+      },
     },
   })
   return { wrapper, http, list }
@@ -383,6 +386,7 @@ describe('文件管理排序', () => {
 describe('AppFileManager KeepAlive 淘汰后上下文恢复', () => {
   const createLruStubs = () => ({
     ElCard: { template: '<section><slot name="header" /><slot /></section>' },
+    FileAccountSidebar: false,
     ElBreadcrumb: { template: '<nav data-testid="breadcrumb"><slot /></nav>' },
     ElBreadcrumbItem: { template: '<span class="breadcrumb-entry"><slot /></span>' },
     ElTable: {

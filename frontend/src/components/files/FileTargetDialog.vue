@@ -1,0 +1,88 @@
+<template>
+  <el-dialog
+    :model-value="visible"
+    :title="title"
+    width="min(600px, calc(100vw - 32px))"
+    destroy-on-close
+    :close-on-click-modal="false"
+    :before-close="handleBeforeClose"
+    @update:model-value="emit('update:visible', $event)"
+    @closed="emit('closed')"
+  >
+    <div class="file-target-dialog-content">
+      <p class="dialog-tip">{{ tip }}</p>
+      <el-button :loading="loading" :disabled="rootActionDisabled" @click="emit('confirm-root')">
+        {{ operation === 'copy' ? '复制到根目录' : '移动到根目录' }}
+      </el-button>
+      <div class="dir-selector-container">
+        <DirectorySelector
+          :model-value="targetDir"
+          :source-type="sourceType"
+          :account-id="accountId"
+          :reset-on-select="false"
+          @update:model-value="emit('update:targetDir', $event)"
+          @cancel="handleCancel"
+          @select="emit('select')"
+        />
+      </div>
+    </div>
+  </el-dialog>
+</template>
+
+<script setup lang="ts">
+import type { DirInfo } from '@/types/files'
+import DirectorySelector from '@/components/files/DirectorySelector.vue'
+
+const props = defineProps<{
+  visible: boolean
+  title: string
+  tip: string
+  operation: 'move' | 'copy' | null
+  targetDir: DirInfo | null
+  sourceType: string
+  accountId: number
+  loading: boolean
+  rootActionDisabled: boolean
+}>()
+
+const emit = defineEmits<{
+  'update:visible': [value: boolean]
+  'update:targetDir': [value: DirInfo | null]
+  'confirm-root': []
+  select: []
+  cancel: []
+  closed: []
+}>()
+
+function handleBeforeClose(done: () => void) {
+  if (props.loading) return
+  done()
+  emit('cancel')
+}
+
+function handleCancel() {
+  if (props.loading) return
+  emit('cancel')
+}
+</script>
+
+<style scoped>
+.file-target-dialog-content {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.file-target-dialog-content .dialog-tip {
+  margin: 0;
+  color: var(--qms-text-regular);
+  font-size: 14px;
+}
+
+.dir-selector-container {
+  height: 400px;
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner);
+  padding: 12px;
+}
+</style>

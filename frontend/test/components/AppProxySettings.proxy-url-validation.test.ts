@@ -1,7 +1,4 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { flushPromises, mount } from '@vue/test-utils'
 import { ElMessage } from 'element-plus'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -200,11 +197,6 @@ describe('AppProxySettings 脱敏凭据意图', () => {
 })
 
 describe('代理协议白名单单一来源', () => {
-  const componentSource = readFileSync(
-    resolve(__dirname, '../../src/views/settings/AppProxySettings.vue'),
-    'utf8',
-  )
-
   it('协议提示、表单帮助和占位符都覆盖白名单里的每个协议', () => {
     for (const scheme of PROXY_SCHEMES) {
       expect(PROXY_SCHEME_HINT).toContain(scheme)
@@ -212,22 +204,6 @@ describe('代理协议白名单单一来源', () => {
     }
     expect(PROXY_URL_MESSAGES.scheme).toBe(PROXY_SCHEME_HINT)
     expect(PROXY_URL_PLACEHOLDER).toContain(PROXY_SCHEMES[0])
-  })
-
-  it('组件代码不再手写协议名，全部从常量派生', () => {
-    // 只看代码，注释里举例说明 socks5:// 不算重复维护白名单
-    const codeWithoutComments = componentSource.replace(/\/\/[^\n]*/g, '')
-    // http 和 https 会作为主机名探测的占位协议出现，这里只钉住因白名单才存在的协议名
-    const whitelistOnlySchemes = PROXY_SCHEMES.filter((scheme) => !scheme.startsWith('http'))
-
-    expect(whitelistOnlySchemes.length).toBeGreaterThan(0)
-    for (const scheme of whitelistOnlySchemes) {
-      expect(codeWithoutComments, `${scheme} 不应在组件内硬编码`).not.toContain(scheme)
-    }
-    expect(componentSource).toContain("from '@/constants/validation'")
-    expect(componentSource).toContain('PROXY_SCHEMES')
-    expect(componentSource).toContain('PROXY_URL_PLACEHOLDER')
-    expect(componentSource).toContain('PROXY_URL_HELP')
   })
 
   it('渲染出的占位符和帮助文案来自常量', async () => {
