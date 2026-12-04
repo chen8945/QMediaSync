@@ -141,7 +141,7 @@ import {
   type CreatedApiKey,
 } from '@/api/apiKeys'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
-import type { SettingsSaveResult } from '@/api/types'
+import { showOperationResult } from '@/utils/operationFeedback'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { formatDateTime } from '@/utils/timeUtils'
 import { useDeviceType } from '@/composables/useDeviceType'
@@ -162,12 +162,6 @@ const { isMobile: isMobileView } = useDeviceType()
 
 const formatDateSafe = (value?: number | null) => {
   return formatDateTime(value || 0)
-}
-
-const showOperationResult = (result: SettingsSaveResult, fallback: string) => {
-  const message = result.message?.trim() || fallback
-  if (result.warnings.length) ElMessage.warning([message, ...result.warnings].join('；'))
-  else ElMessage.success(message)
 }
 
 const loadKeys = async (refreshAfterSuccess = false) => {

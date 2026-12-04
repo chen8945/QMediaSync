@@ -1,6 +1,7 @@
 import type { AxiosInstance, AxiosResponse } from 'axios'
 import { SERVER_URL } from '@/const'
 import { HttpResponseError } from '@/http/errors'
+import type { CloudAccount, CloudDiskStatus } from '@/types/account'
 import type {
   V115AuthProvider,
   V115AuthSourceType,
@@ -10,36 +11,7 @@ import type {
 import { getSettingsSaveResult, unwrapResponse } from './response'
 import type { APIResponse, SettingsSaveResult } from './types'
 
-export interface CloudAccount {
-  id: number
-  source_type: '115' | 'openlist' | 'baidupan'
-  name: string
-  user_id: string
-  username: string
-  base_url: string
-  created_at: number
-  authorized: boolean
-  password?: string
-  auth_type?: string
-  app_id_name?: string
-  app_name?: string
-  display_name?: string
-  app_id?: string
-  auth_source_type?: V115AuthSourceType
-  auth_provider?: V115AuthProvider
-  requires_encryption_key?: boolean
-  deprecated?: boolean
-  token_failed_reason?: string
-}
-
-export interface CloudDiskStatus {
-  user_id: string
-  username: string
-  used_space: number
-  total_space: number
-  member_level: string
-  expire_time: string
-}
+export type { CloudAccount, CloudDiskStatus } from '@/types/account'
 
 export interface CreateAccountPayload {
   source_type: string

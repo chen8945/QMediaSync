@@ -63,7 +63,7 @@
                   <el-icon class="info-icon"><Calendar /></el-icon>
                   <span>添加时间</span>
                 </span>
-                <span class="info-value qms-tabular">{{ formatTime(row.created_at) }}</span>
+                <span class="info-value qms-tabular">{{ formatDateTime(row.created_at) }}</span>
               </div>
 
               <div class="qms-grouped-row info-row">
@@ -72,7 +72,7 @@
                   <span>最后同步</span>
                 </span>
                 <span class="info-value qms-tabular">{{
-                  formatTime(row.last_sync_at) || '从未同步'
+                  formatDateTime(row.last_sync_at) || '从未同步'
                 }}</span>
               </div>
 
@@ -370,8 +370,6 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   computed,
   defineAsyncComponent,
-  onActivated,
-  onDeactivated,
   onBeforeUnmount,
   onMounted,
   ref,
@@ -388,7 +386,7 @@ import {
   resetSyncTaskEventSequences,
   shouldApplySyncTaskEvent,
 } from '@/utils/syncTaskEventSequence'
-import { formatTime } from '@/utils/timeUtils'
+import { formatDateTime } from '@/utils/timeUtils'
 import { isSyncTaskTerminal } from '@/utils/syncTaskStatusUtils'
 import {
   formatDirectoryUploadPathSummary,
@@ -475,12 +473,6 @@ const deactivateRequests = () => {
   statusRequestGate.invalidate()
   statusRefreshPending = false
 }
-onDeactivated(deactivateRequests)
-onActivated(() => {
-  if (isPageActive) return
-  isPageActive = true
-  void loadDirectories()
-})
 
 const showScrapePathDialog = ref(false)
 const selectedScrapePathIds = ref<number[]>([])

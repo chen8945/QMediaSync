@@ -15,14 +15,14 @@
       </el-button>
     </el-alert>
 
-    <template v-if="checkIsMobile">
+    <section class="qms-card form-card">
       <el-form
         ref="formRef"
         :model="form"
         :rules="formRules"
         :disabled="isEditMode && !directoryLoaded"
         label-width="140px"
-        label-position="top"
+        :label-position="checkIsMobile ? 'top' : 'left'"
       >
         <el-form-item label="来源类型" prop="source_type" v-if="!isEditMode">
           <el-radio-group
@@ -382,7 +382,7 @@
         </el-form-item>
       </el-form>
 
-      <div class="mobile-form-footer">
+      <div class="form-footer">
         <el-button @click="goBack">取消</el-button>
         <el-button
           type="primary"
@@ -393,389 +393,7 @@
           {{ isEditMode ? '保存修改' : '确定添加' }}
         </el-button>
       </div>
-    </template>
-
-    <el-card v-else class="form-card">
-      <el-form
-        ref="formRef"
-        :model="form"
-        :rules="formRules"
-        :disabled="isEditMode && !directoryLoaded"
-        label-width="140px"
-        label-position="left"
-      >
-        <el-form-item label="来源类型" prop="source_type" v-if="!isEditMode">
-          <el-radio-group
-            v-model="form.source_type"
-            placeholder="请选择来源类型"
-            @change="handleSourceTypeChange"
-          >
-            <el-radio-button
-              v-for="typeItem in sourceTypeOptions"
-              :key="typeItem.value"
-              :value="typeItem.value"
-            >
-              {{ typeItem.label }}
-            </el-radio-button>
-          </el-radio-group>
-          <div class="form-tip">
-            <div v-if="form.source_type === 'local'">本地目录路径</div>
-            <div v-if="form.source_type === '115'">需要先添加用于刮削的 115 账号并授权</div>
-          </div>
-        </el-form-item>
-        <el-form-item
-          label="网盘账号"
-          prop="account_id"
-          v-if="form.source_type !== 'local' && !isEditMode"
-        >
-          <el-select
-            v-model="form.account_id"
-            placeholder="请选择网盘账号"
-            :loading="accountsLoading"
-            :disabled="loading"
-            @change="handleAccountChange"
-          >
-            <template v-for="account in accounts">
-              <el-option
-                v-if="account.source_type === form.source_type && account.authorized"
-                :key="account.id"
-                :label="account.name"
-                :value="account.id"
-              ></el-option>
-            </template>
-          </el-select>
-          <div class="form-tip">选择用于刮削的网盘账号</div>
-        </el-form-item>
-        <el-form-item label="媒体类型" prop="media_type">
-          <el-radio-group
-            v-model="form.media_type"
-            placeholder="请选择媒体类型"
-            :disabled="loading || isEditMode"
-            @change="handleMediaTypeChange"
-          >
-            <el-radio-button value="movie">电影</el-radio-button>
-            <el-radio-button value="tvshow">电视剧</el-radio-button>
-            <el-radio-button value="other">其他</el-radio-button>
-          </el-radio-group>
-          <div class="form-tip">其他：只能整理不能刮削</div>
-        </el-form-item>
-        <el-form-item label="操作方式" prop="scrape_type">
-          <el-radio-group v-model="form.scrape_type">
-            <el-radio-button value="only_scrape" :disabled="form.media_type === 'other'"
-              >仅刮削</el-radio-button
-            >
-            <el-radio-button value="scrape_and_rename" :disabled="form.media_type === 'other'"
-              >刮削和整理</el-radio-button
-            >
-            <el-radio-button value="only_rename">仅整理</el-radio-button>
-          </el-radio-group>
-          <div class="form-tip">
-            仅刮削：不移动、不重命名文件，只生成对应视频的 NFO、封面等元数据，不需要选择目标路径<br />
-            刮削和整理：根据刮削结果移动并重命名文件，同时生成对应视频的
-            NFO、封面等元数据，需要选择目标路径<br />
-            仅整理：不重新刮削，只使用已查询到的信息整理文件；媒体类型为“其他”时必须已有
-            NFO，否则无法获取整理信息
-          </div>
-        </el-form-item>
-        <el-form-item label="整理方式" prop="rename_type" v-if="form.scrape_type !== 'only_scrape'">
-          <el-radio-group v-model="form.rename_type">
-            <el-radio-button value="move">移动</el-radio-button>
-            <el-radio-button value="copy">复制</el-radio-button>
-            <el-radio-button value="soft_symlink" :disabled="form.source_type !== 'local'"
-              >软链接</el-radio-button
-            >
-            <el-radio-button value="hard_symlink" :disabled="form.source_type !== 'local'"
-              >硬链接</el-radio-button
-            >
-          </el-radio-group>
-          <div class="form-tip">
-            移动：将视频文件移动到目标路径，元数据（NFO、字幕等）也会生成或移动到目标路径<br />
-            复制：将文件复制到目标路径，元数据（NFO、字幕等）也会生成或复制到目标路径<br />
-            软链接：在目标路径创建文件软链接，元数据（NFO、字幕等）会生成或复制到目标路径<br />
-            硬链接：在目标路径创建文件硬链接，元数据（NFO、字幕等）会生成或复制到目标路径
-          </div>
-        </el-form-item>
-        <el-form-item
-          label="来源路径"
-          prop="source_path"
-          v-if="
-            (form.source_type !== 'local' && form.account_id) ||
-            form.source_type === 'local' ||
-            isEditMode
-          "
-        >
-          <div class="pan-dir-input">
-            <el-input
-              v-model="form.source_path_id"
-              placeholder="点击选择按钮选择目录"
-              :disabled="loading"
-              readonly
-            />
-            <el-button type="primary" @click="openDirSelector(true)" :disabled="loading">
-              选择目录
-            </el-button>
-          </div>
-          <div v-if="form.source_path != ''" class="selected-path-inline">
-            <span class="path-label">选中目录路径：</span>
-            <code class="path-url">{{ form.source_path }}</code>
-          </div>
-          <div class="form-tip">选择要刮削的源目录，系统会扫描该目录下的所有视频文件</div>
-        </el-form-item>
-        <el-form-item
-          label="目标路径"
-          prop="dest_path"
-          v-if="
-            ((form.source_type !== 'local' && form.account_id) ||
-              form.source_type === 'local' ||
-              isEditMode) &&
-            form.scrape_type !== 'only_scrape'
-          "
-        >
-          <div class="pan-dir-input">
-            <el-input
-              v-model="form.dest_path_id"
-              placeholder="点击选择按钮选择目标目录"
-              :disabled="loading"
-              readonly
-            />
-            <el-button type="primary" @click="openDirSelector(false)" :disabled="loading">
-              选择目录
-            </el-button>
-          </div>
-          <div v-if="form.dest_path != ''" class="selected-path-inline">
-            <span class="path-label">选中目录路径：</span>
-            <code class="path-url">{{ form.dest_path }}</code>
-          </div>
-          <div class="form-tip">选择刮削后文件的存放位置</div>
-        </el-form-item>
-        <el-form-item
-          label="开启二级分类"
-          prop="enable_category"
-          v-if="form.scrape_type !== 'only_scrape'"
-        >
-          <el-switch
-            v-model="form.enable_category"
-            :active-value="true"
-            :inactive-value="false"
-            :disabled="loading"
-          />
-          <div class="form-tip">
-            开启后会按二级分类策略组织文件，并在目标路径下先创建二级分类目录
-          </div>
-        </el-form-item>
-        <el-form-item
-          label="文件夹重命名模板"
-          prop="folder_name_template"
-          v-if="form.scrape_type !== 'only_scrape'"
-        >
-          <el-input
-            v-model="form.folder_name_template"
-            :disabled="loading"
-            placeholder="留空保留原名称"
-          />
-          <div class="form-tip">
-            详细请参考：<a
-              href="https://github.com/chen8945/QMediaSync/wiki/%E6%95%B4%E7%90%86%E6%96%87%E4%BB%B6%EF%BC%88%E5%A4%B9%EF%BC%89%E6%A8%A1%E6%9D%BF%E5%8F%AF%E7%94%A8%E5%8F%98%E9%87%8F"
-              target="_blank"
-              rel="noopener noreferrer"
-              >文件夹重命名模板</a
-            >
-          </div>
-        </el-form-item>
-        <el-form-item
-          label="文件重命名模板"
-          prop="file_name_template"
-          v-if="form.scrape_type !== 'only_scrape'"
-        >
-          <el-input
-            v-model="form.file_name_template"
-            :disabled="loading"
-            placeholder="留空保留原名称"
-          />
-          <div class="form-tip">
-            详细请参考：<a
-              href="https://github.com/chen8945/QMediaSync/wiki/%E6%95%B4%E7%90%86%E6%96%87%E4%BB%B6%EF%BC%88%E5%A4%B9%EF%BC%89%E6%A8%A1%E6%9D%BF%E5%8F%AF%E7%94%A8%E5%8F%98%E9%87%8F"
-              target="_blank"
-              rel="noopener noreferrer"
-              >文件重命名模板</a
-            >
-          </div>
-        </el-form-item>
-        <el-form-item label="要删除的关键词" prop="delete_keyword">
-          <MetadataExtInput
-            v-model="form.delete_keyword"
-            placeholder="输入关键词后按回车添加"
-            class="meta-ext-input limited-width-input"
-            :autoAddDot="false"
-          />
-          <div class="form-tip">
-            从视频文件名中提取影视剧标题前会先删除这些关键词，有助于提升识别准确率
-          </div>
-        </el-form-item>
-        <el-form-item label="最小视频文件大小" prop="min_video_file_size">
-          <el-input-number
-            v-model="form.min_video_file_size"
-            :min="0"
-            :step="1"
-            style="width: 100%"
-            placeholder="请输入最小视频文件大小"
-            :disabled="loading"
-          ></el-input-number>
-          <div class="form-tip">单位：MB，小于此值的视频文件将被忽略</div>
-        </el-form-item>
-        <el-form-item label="视频文件扩展名" prop="video_ext_list">
-          <MetadataExtInput
-            v-model="form.video_ext_list"
-            placeholder="输入视频文件扩展名后按回车添加"
-            class="meta-ext-input limited-width-input"
-          />
-          <div class="form-tip">支持的视频文件扩展名，用于筛选视频文件</div>
-        </el-form-item>
-        <el-form-item label="过滤无头像演员" prop="exclude_no_image_actor">
-          <el-switch
-            v-model="form.exclude_no_image_actor"
-            :active-value="true"
-            :inactive-value="false"
-            :disabled="loading"
-          />
-          <div class="form-tip">没有头像的演员不会加入到 NFO 文件中</div>
-        </el-form-item>
-        <el-form-item label="删除整理完的非空路径" prop="force_delete_source_path">
-          <el-switch
-            v-model="form.force_delete_source_path"
-            :active-value="true"
-            :inactive-value="false"
-            :disabled="loading"
-          />
-          <div class="form-tip">
-            开启后，整理完成会强制删除源文件所在目录（常用于清理残留广告文件）；关闭时只会删除空目录
-          </div>
-        </el-form-item>
-        <el-form-item label="刮削线程数" prop="max_threads">
-          <el-input-number
-            v-model="form.max_threads"
-            :disabled="loading"
-            :min="SCRAPE_THREAD_LIMITS.min"
-            :max="
-              form.source_type === 'local'
-                ? SCRAPE_THREAD_LIMITS.localMax
-                : SCRAPE_THREAD_LIMITS.remoteMax
-            "
-            :step="1"
-            style="width: 100%"
-          />
-          <div class="form-help">
-            本地文件刮削的最大并发数，值越高速度越快；网盘刮削不受该设置影响。默认
-            5，只有配置了自己的 TMDB API Key 后才能修改本地目录并发数。
-          </div>
-        </el-form-item>
-        <el-form-item label="启用 AI 识别" prop="enable_ai">
-          <el-radio-group
-            v-model="form.enable_ai"
-            placeholder="请选择 AI 识别模式"
-            :disabled="loading"
-            size="large"
-          >
-            <el-radio-button value="off">禁用</el-radio-button>
-            <el-radio-button value="assist">辅助识别</el-radio-button>
-            <el-radio-button value="enforce">强制使用</el-radio-button>
-          </el-radio-group>
-          <div class="form-help">
-            辅助识别：仅在其他方式无法识别时使用 AI。默认额度每天限 1000 次，长期使用建议配置自己的
-            API Key。<br />
-            强制使用：始终使用 AI 识别，必须配置自己的 API Key。
-          </div>
-        </el-form-item>
-        <el-form-item label="提示词" prop="ai_prompt">
-          <el-input
-            v-model="form.ai_prompt"
-            type="textarea"
-            placeholder="请输入 AI 提示词"
-            :disabled="loading || form.enable_ai === 'off'"
-            :rows="4"
-            maxlength="1000"
-          />
-          <div class="form-help">
-            用于指导 AI 进行媒体识别的提示词，不确定如何设置时可以留空。<br />
-            <span v-if="form.ai_prompt == ''">
-              默认提示词：{{ defaultAiPrompt }}{{ form.ai_prompt }}{{ defaultAiPrompSuffix }}
-            </span>
-          </div>
-        </el-form-item>
-        <el-form-item label="定时任务" prop="enable_cron">
-          <el-switch
-            v-model="form.enable_cron"
-            :active-value="true"
-            :inactive-value="false"
-            :disabled="loading"
-          />
-          <div class="form-tip">开启后会按 Cron 表达式定时执行刮削任务</div>
-        </el-form-item>
-        <template v-if="form.enable_cron">
-          <el-form-item label="Cron 表达式" prop="cron_expression">
-            <el-input
-              v-model="form.cron_expression"
-              placeholder="0 3 * * *"
-              :disabled="loading"
-              @change="validateCronExpression"
-            />
-            <div class="form-tip">
-              标准 Cron 表达式格式：分 时 日 月 周（例如：0 3 * * * 表示每天凌晨 3 点）
-            </div>
-          </el-form-item>
-          <el-form-item label="Cron 描述">
-            <div class="cron-description">
-              {{ form.cron_description || '请输入有效的 Cron 表达式' }}
-            </div>
-          </el-form-item>
-          <el-form-item label="快速选择">
-            <el-select
-              v-model="selectedCronPreset"
-              placeholder="选择预设模板"
-              @change="applyCronPreset"
-              :disabled="loading"
-            >
-              <el-option label="每天凌晨 3 点" value="0 3 * * *" />
-              <el-option label="每天凌晨 2 点" value="0 2 * * *" />
-              <el-option label="每 2 小时" value="0 */2 * * *" />
-              <el-option label="每 6 小时" value="0 */6 * * *" />
-              <el-option label="周一到周五凌晨 3 点" value="0 3 * * 1-5" />
-              <el-option label="每周日凌晨 3 点" value="0 3 * * 0" />
-              <el-option label="每月 1 号凌晨 3 点" value="0 3 1 * *" />
-            </el-select>
-          </el-form-item>
-        </template>
-        <el-form-item
-          label="启用 fanart.tv"
-          prop="enable_fanart_tv"
-          v-if="form.media_type == 'movie'"
-        >
-          <el-switch
-            v-model="form.enable_fanart_tv"
-            :active-value="true"
-            :inactive-value="false"
-            :disabled="loading"
-          />
-          <div class="form-tip">
-            开启后会从 fanart.tv 下载高清图片，速度较慢，可能降低刮削效率。
-          </div>
-        </el-form-item>
-      </el-form>
-
-      <template #footer>
-        <div class="form-footer">
-          <el-button @click="goBack">取消</el-button>
-          <el-button
-            type="primary"
-            @click="handleSubmit"
-            :loading="loading"
-            :disabled="isEditMode && !directoryLoaded"
-          >
-            {{ isEditMode ? '保存修改' : '确定添加' }}
-          </el-button>
-        </div>
-      </template>
-    </el-card>
+    </section>
 
     <el-dialog
       v-model="showDirDialog"
@@ -901,6 +519,10 @@ const formRules: FormRules = {
   media_type: [{ required: true, message: '请选择媒体类型', trigger: 'change' }],
   source_path: [
     { required: true, message: '请选择来源目录', trigger: 'blur' },
+    { min: 1, max: 500, message: '长度在 1 到 500 个字符', trigger: 'blur' },
+  ],
+  dest_path: [
+    { required: true, message: '请选择目标目录', trigger: 'blur' },
     { min: 1, max: 500, message: '长度在 1 到 500 个字符', trigger: 'blur' },
   ],
   source_path_id: [{ required: true, message: '请选择来源目录 ID', trigger: 'blur' }],
@@ -1201,10 +823,7 @@ onMounted(async () => {
 
 .form-card {
   width: 100%;
-  border-radius: var(--qms-radius-card);
-  border: 1px solid var(--qms-border-subtle);
-  background: var(--qms-bg-surface);
-  box-shadow: var(--qms-shadow-card);
+  padding: 20px;
   margin-top: 16px;
 }
 
@@ -1212,6 +831,9 @@ onMounted(async () => {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--qms-hairline);
 }
 
 .form-tip {
@@ -1275,13 +897,8 @@ onMounted(async () => {
   padding: 12px;
 }
 
-.mobile-form-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px solid var(--qms-hairline);
+.scrape-path-form-page.is-mobile .form-card {
+  padding: 16px;
 }
 
 .is-mobile .pan-dir-input {

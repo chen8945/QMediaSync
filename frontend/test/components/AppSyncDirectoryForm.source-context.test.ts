@@ -42,9 +42,9 @@ const uploadRule = {
   overwrite_mode: 'skip_same',
 }
 const DialogStub = defineComponent({
-  props: { modelValue: Boolean },
+  props: { modelValue: Boolean, title: String },
   // 关闭动画期间选择器仍可能发出事件。
-  template: '<section v-show="modelValue" role="dialog"><slot /></section>',
+  template: '<section v-show="modelValue" role="dialog" :data-title="title"><slot /></section>',
 })
 const SelectorStub = defineComponent({
   name: 'DirectorySelector',
@@ -286,5 +286,31 @@ describe.each([390, 1280])('同步目录来源联动（%d px）', (width) => {
       local_path: '/strm',
     })
     expect(payload().directory_upload.rules[0]).toMatchObject(uploadRule)
+  })
+
+  it('115 上传目标从 base_cid 传入 DirectorySelector rootId 并按目标显示对话框标题', async () => {
+    const { wrapper } = await mountForm(true)
+
+    const cases: [string, string][] = [
+      ['来源路径', '选择网盘来源目录'],
+      ['目标路径', '选择 STRM 存放目录'],
+      ['监控目录 1', '选择监控目录'],
+      ['目标目录 1', '选择上传目标目录'],
+    ]
+
+    for (const [label, expectedTitle] of cases) {
+      await field(wrapper, label).get('button').trigger('click')
+      await nextTick()
+      expect(wrapper.findComponent(DialogStub).props('title')).toBe(expectedTitle)
+      if (label === '目标目录 1') {
+        expect(wrapper.findComponent(SelectorStub).props()).toMatchObject({
+          accountId: 1,
+          rootId: 'old-root',
+          rootPath: '/old-media',
+        })
+      }
+      wrapper.findComponent(SelectorStub).vm.$emit('cancel')
+      await nextTick()
+    }
   })
 })

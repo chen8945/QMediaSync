@@ -196,4 +196,61 @@ describe('更新页面请求反馈', () => {
     expect(wrapper.findAll('button').some((button) => button.text() === '在线更新')).toBe(false)
     expect(adapter.mock.calls.some(([config]) => config.url.endsWith('/to-version'))).toBe(false)
   })
+
+  it('版本列表刷新时按版本号保持用户已展开的折叠项，不重置回首项', async () => {
+    let releases = [
+      { version: 'v1.2.3', date: '', note: 'Release 1.2.3', url: 'https://example.test/123.zip' },
+      { version: 'v1.2.2', date: '', note: 'Release 1.2.2', url: 'https://example.test/122.zip' },
+    ]
+    const adapter = vi.fn(async (config) => {
+      let data: unknown
+      if (config.url.endsWith('/version')) {
+        data = {
+          status: 200,
+          data: { version: 'v1.0.0', date: '', isWindows: false, isRelease: true },
+        }
+      } else if (config.url.endsWith('/is-fn-os')) {
+        data = { status: 200, data: false }
+      } else if (config.url.includes('/update/last')) {
+        data = { status: 200, data: releases }
+      } else {
+        data = { status: 200, data: { status: 'idle', progress: 0, total_size: 0, downloaded: 0 } }
+      }
+      return { config, status: 200, statusText: 'OK', headers: {}, data }
+    })
+
+    const wrapper = mount(AppUpdate, {
+      global: { provide: { [httpKey]: axios.create({ adapter }) }, stubs: { PageHeader: true } },
+    })
+    await flushPromises()
+
+    const activeVersions = () =>
+      wrapper
+        .findAll('.el-collapse-item.is-active')
+        .map((item) => item.find('.el-collapse-item__header').text())
+
+    // 首次加载默认展开首个版本
+    expect(activeVersions().some((text) => text.includes('v1.2.3'))).toBe(true)
+
+    // 用户收起 v1.2.3 并展开 v1.2.2
+    const headers = wrapper.findAll('.el-collapse-item__header')
+    await headers[0]!.trigger('click')
+    await headers[1]!.trigger('click')
+    await flushPromises()
+    expect(activeVersions().some((text) => text.includes('v1.2.2'))).toBe(true)
+    expect(activeVersions().some((text) => text.includes('v1.2.3'))).toBe(false)
+
+    // 刷新列表并前置插入新版本 v1.2.4，用户选中的 v1.2.2 仍保持展开
+    releases = [
+      { version: 'v1.2.4', date: '', note: 'Release 1.2.4', url: 'https://example.test/124.zip' },
+      ...releases,
+    ]
+    const refreshButton = wrapper.findAll('button').find((btn) => btn.text().trim() === '刷新')
+    expect(refreshButton).toBeDefined()
+    await refreshButton!.trigger('click')
+    await flushPromises()
+
+    expect(activeVersions().some((text) => text.includes('v1.2.2'))).toBe(true)
+    expect(activeVersions().some((text) => text.includes('v1.2.4'))).toBe(false)
+  })
 })

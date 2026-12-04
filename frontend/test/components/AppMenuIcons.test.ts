@@ -1,27 +1,39 @@
 // @vitest-environment happy-dom
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import App from '@/App.vue'
+import { getIconComponent } from '@/components/common/iconRegistry'
 import { httpKey } from '@/http/client'
 import routes from '@/router'
 
-describe('App 菜单图标', () => {
+enableAutoUnmount(afterEach)
+
+const createTestRouter = async (initialPath: string) => {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: routes.getRoutes().map((route) => ({
+      path: route.path,
+      name: route.name,
+      meta: route.meta,
+      component: { template: '<div />' },
+    })),
+  })
+  await router.push(initialPath)
+  await router.isReady()
+  return router
+}
+
+describe('App 菜单图标与移动顶栏无障碍', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
   it('初始渲染系统设置菜单时立即显示父子菜单图标', async () => {
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: routes.getRoutes().map((route) => ({
-        path: route.path,
-        name: route.name,
-        meta: route.meta,
-        component: { template: '<div />' },
-      })),
-    })
-    await router.push('/settings/emby')
-    await router.isReady()
+    const router = await createTestRouter('/settings/emby')
 
     const wrapper = mount(App, {
       global: {
@@ -47,5 +59,45 @@ describe('App 菜单图标', () => {
     expect(settingsSubMenu.exists()).toBe(true)
     expect(settingsSubMenu.find('.el-sub-menu__title .el-icon svg').exists()).toBe(true)
     expect(settingsSubMenu.findAll('.el-menu-item .el-icon svg').length).toBeGreaterThan(0)
+  })
+
+  it('移动端顶栏提供完整无障碍属性、抽屉展开状态与页面标题', async () => {
+    vi.stubGlobal('innerWidth', 390)
+    const router = await createTestRouter('/accounts')
+
+    const wrapper = mount(App, {
+      global: {
+        plugins: [createPinia(), router, ElementPlus],
+        provide: {
+          [httpKey]: {},
+        },
+        stubs: {
+          RouterView: { template: '<div />' },
+          ElDialog: { template: '<div />' },
+        },
+      },
+    })
+
+    const menuButton = wrapper.get('button[aria-controls="mobile-navigation"]')
+    expect(menuButton.attributes('aria-label')).toBe('打开菜单')
+    expect(menuButton.attributes('aria-expanded')).toBe('false')
+
+    await menuButton.trigger('click')
+    expect(menuButton.attributes('aria-label')).toBe('关闭菜单')
+    expect(menuButton.attributes('aria-expanded')).toBe('true')
+
+    const userMenuTrigger = wrapper.get('[aria-label="打开用户菜单"]')
+    expect(userMenuTrigger.attributes('aria-haspopup')).toBe('menu')
+
+    const mobileTitle = wrapper.get('h1.page-title')
+    expect(mobileTitle.text().trim()).toBe('网盘账号')
+  })
+
+  it('网盘账号菜单使用云服务图标，并与页面头部图标字段分别保留', () => {
+    const accounts = routes.resolve('/accounts')
+
+    expect(accounts.meta.icon).toBe('Cloudy')
+    expect(accounts.meta.page?.icon).toBe('Cloudy')
+    expect(getIconComponent(accounts.meta.icon)).toBe(getIconComponent('Cloudy'))
   })
 })

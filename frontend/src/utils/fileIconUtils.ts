@@ -48,7 +48,7 @@ export function getFileType(filename: string): FileType {
  * @param isDirectory 是否为目录
  * @returns 可直接用于动态组件的 Element Plus 图标
  */
-export function getFileIcon(type: FileType, isDirectory = false): Component {
+function getFileIcon(type: FileType, isDirectory = false): Component {
   if (isDirectory) return getIconComponent('Folder')
 
   switch (type) {

@@ -16,6 +16,7 @@ const SelectorStub = defineComponent({
   emits: ['update:modelValue', 'select', 'cancel'],
   template: '<div />',
 })
+
 const directory: ScrapePath = {
   id: 12,
   source_type: 'local',
@@ -43,19 +44,20 @@ const directory: ScrapePath = {
   max_threads: 5,
   is_running: 0,
 }
+
 const accounts = [
   { id: 1, source_type: '115', name: '账号 A', authorized: true },
   { id: 2, source_type: '115', name: '账号 B', authorized: true },
   { id: 3, source_type: 'openlist', name: 'OpenList', authorized: true },
 ]
 
-const mountForm = async (existing?: Partial<ScrapePath>) => {
+const mountForm = async (existing?: Partial<ScrapePath>, accountList = accounts) => {
   const http = {
     get: vi.fn(async (url: string) => ({
       status: 200,
       data: {
         status: 200,
-        data: url.endsWith('/scrape/pathes/12') ? { ...directory, ...existing } : accounts,
+        data: url.endsWith('/scrape/pathes/12') ? { ...directory, ...existing } : accountList,
       },
     })),
     post: vi.fn().mockResolvedValue({ status: 200, data: { status: 200, data: null } }),
@@ -87,6 +89,7 @@ const mountForm = async (existing?: Partial<ScrapePath>) => {
   }
   return { wrapper, http, submit }
 }
+
 const field = (wrapper: VueWrapper, label: string) =>
   wrapper
     .findAll('.el-form-item')
@@ -124,6 +127,20 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+describe('刮削目录表单请求失败行为', () => {
+  it('表单校验失败只展示字段错误，不提示保存失败', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { wrapper, http, submit } = await mountForm(undefined, [])
+    await wrapper.get('input[value="local"]').setValue()
+    await wrapper.get('input[value="only_scrape"]').setValue()
+    await submit()
+    await vi.waitFor(() => expect(wrapper.text()).toContain('请选择来源目录'))
+    expect(http.post).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(console.error).not.toHaveBeenCalled()
+  })
 })
 
 describe.each([390, 1280])('刮削目录选项联动（宽度 %i）', (width) => {

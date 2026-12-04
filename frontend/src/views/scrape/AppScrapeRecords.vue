@@ -277,10 +277,10 @@
             getStatusName(selectedRecord.status)
           }}</el-descriptions-item>
           <el-descriptions-item label="识别时间">{{
-            formatTimestamp(selectedRecord.scanned_at)
+            formatDateTime(selectedRecord.scanned_at)
           }}</el-descriptions-item>
           <el-descriptions-item label="刮削时间">{{
-            formatTimestamp(selectedRecord.scraped_at)
+            formatDateTime(selectedRecord.scraped_at)
           }}</el-descriptions-item>
           <el-descriptions-item label="失败原因">
             <pre
@@ -452,7 +452,6 @@
 </template>
 
 <script setup lang="ts">
-import type { SettingsSaveResult } from '@/api/types'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
@@ -483,7 +482,8 @@ import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
 import { usePageStateStore } from '@/stores/pageState'
 import type { RecordAction, RecordActionPayload, RecordColumn } from '@/types/recordTable'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
-import { formatTimestamp } from '@/utils/timeUtils'
+import { formatDateTime } from '@/utils/timeUtils'
+import { showOperationResult as notifyOperationResult } from '@/utils/operationFeedback'
 import {
   computed,
   onActivated,
@@ -498,11 +498,10 @@ import { Film, Finished, Picture, Refresh, Search, View } from '@element-plus/ic
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const http = useHttpClient()
-const showOperationResult = (result: SettingsSaveResult, fallbackMessage: string) => {
-  if (result.warnings.length)
-    ElMessage.warning([result.message?.trim(), ...result.warnings].filter(Boolean).join('；'))
-  else ElMessage.success(result.message?.trim() || fallbackMessage)
-}
+const showOperationResult = (
+  result: Parameters<typeof notifyOperationResult>[0],
+  fallbackMessage: string,
+) => notifyOperationResult(result, fallbackMessage, { includeFallbackWithWarnings: false })
 
 interface SelectableTmdbSearchResult extends TmdbSearchResult {
   selecting: boolean
@@ -818,7 +817,7 @@ const scrapeRecordColumns: RecordColumn<ScrapeRecord>[] = [
       key: 'times',
       label: '时间',
       value: (row) =>
-        `创建 ${formatTimestamp(row.created_at)}，刮削 ${formatTimestamp(row.scraped_at)}，整理 ${formatTimestamp(row.renamed_at)}`,
+        `创建 ${formatDateTime(row.created_at)}，刮削 ${formatDateTime(row.scraped_at)}，整理 ${formatDateTime(row.renamed_at)}`,
       span: 2,
     },
   },

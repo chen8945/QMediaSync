@@ -15,15 +15,6 @@ export const SCRAPE_THREAD_LIMITS = {
   min: 1,
 } as const
 
-export const STRM_GLOBAL_OPTIONS = {
-  localProxy: [0, 1],
-  uploadMeta: [0, 1, 2],
-  downloadMeta: [0, 1],
-  deleteDir: [0, 1],
-  addPath: [1, 2, 3],
-  checkMetaMtime: [0, 1],
-} as const
-
 export const STRM_CUSTOM_OPTIONS = {
   localProxy: [-1, 0, 1],
   uploadMeta: [-1, 0, 1, 2],

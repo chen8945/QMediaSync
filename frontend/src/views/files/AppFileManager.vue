@@ -457,6 +457,7 @@ import {
   type TableInstance,
 } from 'element-plus'
 import { ArrowDown, Back, Files, FolderAdd, InfoFilled, Refresh } from '@element-plus/icons-vue'
+import type { CloudAccount } from '@/types/account'
 import type { FileSystemItem, FileOperationType, DirInfo } from '@/types/files'
 import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
@@ -495,21 +496,6 @@ import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import DirectorySelector from '@/components/files/DirectorySelector.vue'
 import BrowseSortControl from '@/components/files/BrowseSortControl.vue'
 import FileOperationMenu from '@/components/files/FileOperationMenu.vue'
-
-interface NetdiskAccount {
-  id: number
-  name: string
-  username: string
-  user_id: string
-  source_type: '115' | 'openlist' | 'baidupan'
-  authorized: boolean
-  created_at: number
-  base_url?: string
-  password?: string
-  app_id_name?: string
-  app_id?: string
-  token_failed_reason?: string
-}
 
 interface LoadFileListOptions {
   refresh?: boolean
@@ -656,7 +642,7 @@ const fileList = ref<FileSystemItem[]>([])
 const { isMobile } = useDeviceType()
 
 const http = useHttpClient()
-const accountList = ref<NetdiskAccount[]>([])
+const accountList = ref<CloudAccount[]>([])
 const selectedAccountId = computed<number | null>({
   get: () => {
     const value = pageState.filters.selectedAccountId
@@ -748,7 +734,7 @@ interface FileOperationContextSnapshot {
   accountId: number | null
   parentId: string
   parentPath: string
-  sourceType: NetdiskAccount['source_type'] | null
+  sourceType: CloudAccount['source_type'] | null
   contextVersion: number
 }
 
@@ -1008,7 +994,7 @@ async function loadAccountList() {
 }
 
 // 选择账号
-function selectAccount(account: NetdiskAccount) {
+function selectAccount(account: CloudAccount) {
   selectedAccountId.value = account.id
   setPathItems([])
   pageStateStore.setPagination('file-manager', 1, pageState.pageSize)

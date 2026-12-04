@@ -1,6 +1,6 @@
-export type StableRowKey = string | number
+type StableRowKey = string | number
 
-export function toStableRowKey(key: StableRowKey): string {
+function toStableRowKey(key: StableRowKey): string {
   return String(key)
 }
 

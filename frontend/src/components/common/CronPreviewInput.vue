@@ -1,0 +1,150 @@
+<script setup lang="ts">
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
+
+export interface CronPresetExample {
+  expr: string
+  desc: string
+}
+
+withDefaults(
+  defineProps<{
+    modelValue: string
+    placeholder?: string
+    disabled?: boolean
+    clearable?: boolean
+    inputClass?: string
+    times?: readonly (string | number)[]
+    timesLoading?: boolean
+    timesLabel?: string
+    examples?: readonly CronPresetExample[]
+    examplesLabel?: string
+  }>(),
+  {
+    placeholder: '输入 Cron 表达式，如：0 2 * * *',
+    disabled: false,
+    clearable: false,
+    inputClass: '',
+    times: () => [],
+    timesLoading: false,
+    timesLabel: '下 5 次执行时间：',
+    examples: undefined,
+    examplesLabel: '常用示例：',
+  },
+)
+
+const emit = defineEmits<{
+  'update:modelValue': [value: string]
+  blur: [event: FocusEvent]
+}>()
+
+defineSlots<{
+  help?: () => unknown
+}>()
+</script>
+
+<template>
+  <div class="qms-cron-preview">
+    <el-input
+      :model-value="modelValue"
+      :placeholder="placeholder"
+      :disabled="disabled"
+      :clearable="clearable"
+      :class="inputClass"
+      @update:model-value="emit('update:modelValue', $event)"
+      @blur="emit('blur', $event)"
+    />
+
+    <div v-if="examples?.length || times.length > 0 || $slots.help" class="qms-cron-preview__help">
+      <slot name="help" />
+
+      <div v-if="examples?.length" class="qms-cron-preview__examples">
+        <p class="qms-cron-preview__heading">{{ examplesLabel }}</p>
+        <ul class="qms-cron-preview__example-list">
+          <li v-for="item in examples" :key="item.expr" class="qms-cron-preview__example-item">
+            <code class="qms-mono qms-cron-preview__code">{{ item.expr }}</code>
+            <span>- {{ item.desc }}</span>
+            <CopyTextButton
+              :text="item.expr"
+              label="复制"
+              :aria-label="`复制 Cron 示例 ${item.expr}`"
+              size="small"
+            />
+          </li>
+        </ul>
+      </div>
+
+      <div v-if="times.length > 0" class="qms-cron-preview__times">
+        <p class="qms-cron-preview__heading">{{ timesLabel }}</p>
+        <div v-loading="timesLoading" class="qms-cron-preview__times-list">
+          <el-tag
+            v-for="(time, index) in times"
+            :key="index"
+            type="info"
+            size="small"
+            class="qms-tabular"
+          >
+            {{ time }}
+          </el-tag>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.qms-cron-preview {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.qms-cron-preview__help {
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  line-height: 1.55;
+}
+
+.qms-cron-preview__heading {
+  margin: 0 0 6px;
+  font-weight: 600;
+  color: var(--qms-text-regular, var(--el-text-color-regular));
+}
+
+.qms-cron-preview__example-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+}
+
+.qms-cron-preview__example-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.qms-cron-preview__code {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--qms-code-bg, var(--el-fill-color-light));
+  color: var(--qms-brand, var(--el-color-primary));
+}
+
+.qms-cron-preview__times {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--qms-radius-control, 10px);
+  border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
+  background: var(--qms-bg-grouped, var(--el-fill-color-light));
+}
+
+.qms-cron-preview__times-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+</style>

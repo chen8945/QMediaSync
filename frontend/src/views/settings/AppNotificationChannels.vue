@@ -141,7 +141,6 @@
         :model="channelForm"
         :label-position="checkIsMobile ? 'top' : 'left'"
         label-width="120px"
-        ref="channelFormRef"
       >
         <el-form-item>
           <el-button size="small" @click="selectedChannelType = ''" :icon="Back">
@@ -149,151 +148,10 @@
           </el-button>
         </el-form-item>
 
-        <el-form-item label="渠道名称" required>
-          <el-input v-model="channelForm.channel_name" placeholder="请输入渠道显示名称" />
-        </el-form-item>
-
-        <!-- Telegram 配置 -->
-        <template v-if="selectedChannelType === 'telegram'">
-          <el-form-item label="Bot Token" required>
-            <el-input v-model="channelForm.bot_token" placeholder="123456:ABC-DEF..." />
-          </el-form-item>
-          <el-form-item label="Chat ID" required>
-            <el-input v-model="channelForm.chat_id" placeholder="123456789" />
-          </el-form-item>
-        </template>
-
-        <!-- MeoW 配置 -->
-        <template v-if="selectedChannelType === 'meow'">
-          <el-form-item label="昵称" required>
-            <el-input v-model="channelForm.nickname" placeholder="my_nickname" />
-          </el-form-item>
-          <el-form-item label="API 地址">
-            <el-input v-model="channelForm.endpoint" placeholder="http://api.chuckfang.com" />
-          </el-form-item>
-        </template>
-
-        <!-- Bark 配置 -->
-        <template v-if="selectedChannelType === 'bark'">
-          <el-form-item label="设备密钥" required>
-            <el-input v-model="channelForm.device_key" placeholder="your_device_key_here" />
-          </el-form-item>
-          <el-form-item label="服务器地址">
-            <el-input v-model="channelForm.server_url" placeholder="https://api.day.app" />
-          </el-form-item>
-          <el-form-item label="通知声音">
-            <el-input v-model="channelForm.sound" placeholder="alert" />
-          </el-form-item>
-          <el-form-item label="通知图标">
-            <el-input v-model="channelForm.icon" placeholder="https://example.com/icon.png" />
-          </el-form-item>
-        </template>
-
-        <!-- Server酱 配置 -->
-        <template v-if="selectedChannelType === 'serverchan'">
-          <el-form-item label="SCKEY" required>
-            <el-input v-model="channelForm.sc_key" placeholder="SCU1234567890abcdef" />
-          </el-form-item>
-          <el-form-item label="API 地址">
-            <el-input v-model="channelForm.endpoint" placeholder="https://sc.ftqq.com" />
-          </el-form-item>
-        </template>
-
-        <!-- Webhook 配置 -->
-        <template v-if="selectedChannelType === 'webhook'">
-          <el-form-item label="请求地址" required>
-            <el-input v-model="channelForm.endpoint" placeholder="https://example.com/webhook" />
-          </el-form-item>
-          <el-form-item label="请求方法" required>
-            <el-select v-model="channelForm.method" placeholder="选择请求方法" style="width: 100%">
-              <el-option label="GET" value="GET" />
-              <el-option label="POST" value="POST" />
-            </el-select>
-          </el-form-item>
-          <el-form-item v-if="channelForm.method === 'POST'" label="数据格式" required>
-            <el-select v-model="channelForm.format" placeholder="选择数据格式" style="width: 100%">
-              <el-option label="JSON" value="json" />
-              <el-option label="Form" value="form" />
-              <el-option label="Text" value="text" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="消息模板" required>
-            <el-input
-              v-model="channelForm.template"
-              type="textarea"
-              :rows="6"
-              placeholder="支持变量：&#123;&#123;title&#125;&#125;, &#123;&#123;content&#125;&#125;, &#123;&#123;timestamp&#125;&#125;, &#123;&#123;image&#125;&#125;"
-            />
-            <div style="font-size: 12px; color: var(--el-text-color-secondary); margin-top: 4px">
-              支持的变量：<br />
-              &#123;&#123;title&#125;&#125; - 通知标题<br />
-              &#123;&#123;content&#125;&#125; - 通知内容<br />
-              &#123;&#123;timestamp&#125;&#125; - 时间戳<br />
-              &#123;&#123;image&#125;&#125; - 图片 URL（如果有） <br />
-              POST JSON 示例：
-              {"title":"&#123;&#123;title&#125;&#125;","content":"&#123;&#123;content&#125;&#125;"}
-              <br />
-              POST Form 示例：
-              title=&#123;&#123;title&#125;&#125;&content=&#123;&#123;content&#125;&#125;
-              <br />
-              GET/Text 示例：【&#123;&#123;title&#125;&#125;】&#123;&#123;content&#125;&#125;
-            </div>
-          </el-form-item>
-          <el-form-item v-if="channelForm.method === 'GET'" label="查询参数名">
-            <el-input v-model="channelForm.query_param" placeholder="默认：q" />
-          </el-form-item>
-          <el-form-item label="鉴权类型">
-            <el-select
-              v-model="channelForm.auth_type"
-              placeholder="选择鉴权方式"
-              style="width: 100%"
-            >
-              <el-option label="无鉴权" value="none" />
-              <el-option label="Bearer Token" value="bearer" />
-              <el-option label="Basic Auth" value="basic" />
-              <el-option label="自定义 Header" value="header" />
-              <el-option label="Query 参数" value="query" />
-            </el-select>
-          </el-form-item>
-          <template v-if="channelForm.auth_type === 'bearer' || channelForm.auth_type === 'query'">
-            <el-form-item :label="channelForm.auth_type === 'bearer' ? 'Token' : '参数值'">
-              <el-input v-model="channelForm.auth_token" placeholder="输入 Token 或参数值" />
-            </el-form-item>
-            <el-form-item v-if="channelForm.auth_type === 'query'" label="参数名">
-              <el-input v-model="channelForm.auth_query_key" placeholder="例如：token" />
-            </el-form-item>
-          </template>
-          <template v-if="channelForm.auth_type === 'basic'">
-            <el-form-item label="用户名">
-              <el-input v-model="channelForm.auth_user" placeholder="Basic Auth 用户名" />
-            </el-form-item>
-            <el-form-item label="密码">
-              <el-input
-                v-model="channelForm.auth_pass"
-                type="password"
-                placeholder="Basic Auth 密码"
-                show-password
-              />
-            </el-form-item>
-          </template>
-          <template v-if="channelForm.auth_type === 'header'">
-            <el-form-item label="Header 名称">
-              <el-input v-model="channelForm.auth_header_key" placeholder="例如：X-Api-Key" />
-            </el-form-item>
-            <el-form-item label="Header 值">
-              <el-input v-model="channelForm.auth_token" placeholder="输入 Header 值" />
-            </el-form-item>
-          </template>
-          <WebhookHeadersEditor v-model="channelForm.headers" />
-          <el-form-item label="备注说明">
-            <el-input
-              v-model="channelForm.description"
-              type="textarea"
-              :rows="2"
-              placeholder="可选的备注信息"
-            />
-          </el-form-item>
-        </template>
+        <NotificationChannelFormFields
+          v-model="channelFormModel"
+          :channel-type="selectedChannelType"
+        />
       </el-form>
 
       <template #footer>
@@ -350,139 +208,11 @@
         :model="channelForm"
         :label-position="checkIsMobile ? 'top' : 'left'"
         label-width="120px"
-        ref="channelFormRef"
       >
-        <el-form-item label="渠道名称" required>
-          <el-input v-model="channelForm.channel_name" placeholder="请输入渠道显示名称" />
-        </el-form-item>
-
-        <!-- Telegram 编辑 -->
-        <template v-if="editingChannel?.channel_type === 'telegram'">
-          <el-form-item label="Bot Token">
-            <el-input v-model="channelForm.bot_token" placeholder="123456:ABC-DEF..." />
-          </el-form-item>
-          <el-form-item label="Chat ID">
-            <el-input v-model="channelForm.chat_id" placeholder="123456789" />
-          </el-form-item>
-        </template>
-
-        <!-- MeoW 编辑 -->
-        <template v-if="editingChannel?.channel_type === 'meow'">
-          <el-form-item label="昵称">
-            <el-input v-model="channelForm.nickname" placeholder="my_nickname" />
-          </el-form-item>
-          <el-form-item label="API 地址">
-            <el-input v-model="channelForm.endpoint" placeholder="http://api.chuckfang.com" />
-          </el-form-item>
-        </template>
-
-        <!-- Bark 编辑 -->
-        <template v-if="editingChannel?.channel_type === 'bark'">
-          <el-form-item label="设备密钥">
-            <el-input v-model="channelForm.device_key" placeholder="your_device_key_here" />
-          </el-form-item>
-          <el-form-item label="服务器地址">
-            <el-input v-model="channelForm.server_url" placeholder="https://api.day.app" />
-          </el-form-item>
-          <el-form-item label="通知声音">
-            <el-input v-model="channelForm.sound" placeholder="alert" />
-          </el-form-item>
-          <el-form-item label="通知图标">
-            <el-input v-model="channelForm.icon" placeholder="https://example.com/icon.png" />
-          </el-form-item>
-        </template>
-
-        <!-- Server酱 编辑 -->
-        <template v-if="editingChannel?.channel_type === 'serverchan'">
-          <el-form-item label="SCKEY">
-            <el-input v-model="channelForm.sc_key" placeholder="SCU1234567890abcdef" />
-          </el-form-item>
-          <el-form-item label="API 地址">
-            <el-input v-model="channelForm.endpoint" placeholder="https://sc.ftqq.com" />
-          </el-form-item>
-        </template>
-
-        <!-- Webhook 编辑 -->
-        <template v-if="editingChannel?.channel_type === 'webhook'">
-          <el-form-item label="请求地址">
-            <el-input v-model="channelForm.endpoint" placeholder="https://example.com/webhook" />
-          </el-form-item>
-          <el-form-item label="请求方法">
-            <el-select v-model="channelForm.method" placeholder="选择请求方法" style="width: 100%">
-              <el-option label="GET" value="GET" />
-              <el-option label="POST" value="POST" />
-            </el-select>
-          </el-form-item>
-          <el-form-item v-if="channelForm.method === 'POST'" label="数据格式">
-            <el-select v-model="channelForm.format" placeholder="选择数据格式" style="width: 100%">
-              <el-option label="JSON" value="json" />
-              <el-option label="Form" value="form" />
-              <el-option label="Text" value="text" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="消息模板">
-            <el-input
-              v-model="channelForm.template"
-              type="textarea"
-              :rows="6"
-              placeholder="支持变量：&#123;&#123;title&#125;&#125;, &#123;&#123;content&#125;&#125;, &#123;&#123;timestamp&#125;&#125;, &#123;&#123;image&#125;&#125;"
-            />
-          </el-form-item>
-          <el-form-item v-if="channelForm.method === 'GET'" label="查询参数名">
-            <el-input v-model="channelForm.query_param" placeholder="默认：q" />
-          </el-form-item>
-          <el-form-item label="鉴权类型">
-            <el-select
-              v-model="channelForm.auth_type"
-              placeholder="选择鉴权方式"
-              style="width: 100%"
-            >
-              <el-option label="无鉴权" value="none" />
-              <el-option label="Bearer Token" value="bearer" />
-              <el-option label="Basic Auth" value="basic" />
-              <el-option label="自定义 Header" value="header" />
-              <el-option label="Query 参数" value="query" />
-            </el-select>
-          </el-form-item>
-          <template v-if="channelForm.auth_type === 'bearer' || channelForm.auth_type === 'query'">
-            <el-form-item :label="channelForm.auth_type === 'bearer' ? 'Token' : '参数值'">
-              <el-input v-model="channelForm.auth_token" placeholder="输入 Token 或参数值" />
-            </el-form-item>
-            <el-form-item v-if="channelForm.auth_type === 'query'" label="参数名">
-              <el-input v-model="channelForm.auth_query_key" placeholder="例如：token" />
-            </el-form-item>
-          </template>
-          <template v-if="channelForm.auth_type === 'basic'">
-            <el-form-item label="用户名">
-              <el-input v-model="channelForm.auth_user" placeholder="Basic Auth 用户名" />
-            </el-form-item>
-            <el-form-item label="密码">
-              <el-input
-                v-model="channelForm.auth_pass"
-                type="password"
-                placeholder="Basic Auth 密码"
-                show-password
-              />
-            </el-form-item>
-          </template>
-          <template v-if="channelForm.auth_type === 'header'">
-            <el-form-item label="Header 名称">
-              <el-input v-model="channelForm.auth_header_key" placeholder="例如：X-Api-Key" />
-            </el-form-item>
-            <el-form-item label="Header 值">
-              <el-input v-model="channelForm.auth_token" placeholder="输入 Header 值" />
-            </el-form-item>
-          </template>
-          <WebhookHeadersEditor v-model="channelForm.headers" />
-          <el-form-item label="备注说明">
-            <el-input
-              v-model="channelForm.description"
-              type="textarea"
-              :rows="2"
-              placeholder="可选的备注信息"
-            />
-          </el-form-item>
-        </template>
+        <NotificationChannelFormFields
+          v-model="channelFormModel"
+          :channel-type="editingChannel?.channel_type ?? ''"
+        />
       </el-form>
 
       <template #footer>
@@ -494,17 +224,8 @@
 </template>
 
 <script setup lang="ts">
-import {
-  reactive,
-  ref,
-  onMounted,
-  onBeforeUnmount,
-  computed,
-  watch,
-  useTemplateRef,
-  type Component,
-} from 'vue'
-import { ElMessage, ElMessageBox, type FormInstance } from 'element-plus'
+import { reactive, ref, onMounted, onBeforeUnmount, computed, watch, type Component } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Plus,
   Refresh,
@@ -541,7 +262,9 @@ import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveIconButton from '@/components/common/ResponsiveIconButton.vue'
-import WebhookHeadersEditor from '@/components/notification/WebhookHeadersEditor.vue'
+import NotificationChannelFormFields, {
+  type NotificationChannelFormData,
+} from '@/components/notification/NotificationChannelFormFields.vue'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { formatDateTime } from '@/utils/timeUtils'
 import {
@@ -552,40 +275,7 @@ import {
   type NotificationChannel,
   type NotificationRule,
   type ChannelType,
-  type WebhookHeaderRow,
 } from '@/utils/notificationUtils'
-
-// 渠道表单接口
-interface ChannelFormData {
-  channel_name: string
-  // Telegram
-  bot_token: string
-  chat_id: string
-  // MeoW
-  nickname: string
-  // 通用
-  endpoint: string
-  // Bark
-  device_key: string
-  server_url: string
-  sound: string
-  icon: string
-  // Server酱
-  sc_key: string
-  // Webhook
-  method: string
-  format: string
-  template: string
-  query_param: string
-  auth_type: string
-  auth_token: string
-  auth_user: string
-  auth_pass: string
-  auth_header_key: string
-  auth_query_key: string
-  headers: WebhookHeaderRow[]
-  description: string
-}
 
 // 渠道状态扩展接口
 interface ChannelWithStatus extends NotificationChannel {
@@ -624,7 +314,6 @@ const rulesLoading = ref(false)
 const rulesRequestGate = createActiveRequestGate(() => rulesDialogVisible.value)
 watch(rulesDialogVisible, () => rulesRequestGate.invalidate(), { flush: 'sync' })
 onBeforeUnmount(() => rulesRequestGate.invalidate())
-const channelFormRef = useTemplateRef<FormInstance>('channelFormRef')
 
 // 所有渠道类型选项
 const allChannelTypes = [
@@ -674,7 +363,7 @@ const getChannelIcon = (type: ChannelType): Component => {
 const channelTypes = computed(() => allChannelTypes)
 
 // 渠道表单
-const channelForm = reactive<ChannelFormData>({
+const channelForm = reactive<NotificationChannelFormData>({
   channel_name: '',
   bot_token: '',
   chat_id: '',
@@ -698,6 +387,11 @@ const channelForm = reactive<ChannelFormData>({
   auth_query_key: '',
   headers: [],
   description: '',
+})
+
+const channelFormModel = computed<NotificationChannelFormData>({
+  get: () => channelForm,
+  set: (value) => Object.assign(channelForm, value),
 })
 
 // 加载渠道列表

@@ -13,7 +13,10 @@ import { useAuthStore } from '@/stores/auth'
 import type { APIResponse } from '@/api/types'
 
 const { router } = vi.hoisted(() => ({ router: { replace: vi.fn() } }))
-vi.mock('vue-router', () => ({ useRouter: () => router }))
+vi.mock('vue-router', () => ({
+  useRouter: () => router,
+  useRoute: () => ({ path: '/', meta: {} }),
+}))
 vi.mock('qrcode', () => ({
   default: { toDataURL: vi.fn().mockResolvedValue('data:image/png;base64,AA==') },
 }))
@@ -75,13 +78,54 @@ function mountPage(
   wrappers.push(wrapper)
   return { wrapper, request, auth }
 }
+
+function mountBasicUserSettings() {
+  const pinia = createPinia()
+  const authStore = useAuthStore(pinia)
+  authStore.login({
+    user: { id: '1', username: 'admin', role: 'admin' },
+    csrfToken: 'csrf-token',
+  })
+
+  const wrapper = mount(AppUserSettings, {
+    global: {
+      plugins: [pinia],
+      provide: {
+        [httpKey]: { get: async () => ({ data: { status: 200, data: null }, status: 200 }) },
+      },
+      stubs: {
+        ElForm: { template: '<form><slot /></form>' },
+        ElFormItem: { template: '<div><slot /></div>' },
+        ElInput: {
+          props: ['modelValue', 'disabled'],
+          template:
+            '<input :value="modelValue" :disabled="disabled" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+        },
+        ElButton: {
+          props: ['disabled', 'loading'],
+          template: '<button :disabled="disabled || loading"><slot /></button>',
+        },
+        ElAlert: {
+          props: ['title'],
+          template: '<section><strong>{{ title }}</strong><slot /></section>',
+        },
+        TwoFactorSettings: { template: '<div data-test="two-factor">两步验证</div>' },
+      },
+    },
+  })
+  wrappers.push(wrapper)
+  return wrapper
+}
+
 async function click(wrapper: VueWrapper, label: string) {
   const button = wrapper.findAll('button').find((button) => button.text() === label)
   expect(button, label).toBeDefined()
   await button!.trigger('click')
   await flushPromises()
 }
+
 beforeEach(() => {
+  router.replace.mockClear()
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }))
@@ -90,6 +134,29 @@ beforeEach(() => {
 afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
   vi.restoreAllMocks()
+})
+
+describe('AppUserSettings 基础交互', () => {
+  it('用户名和密码都未变化时禁用保存，修改用户名后允许保存', async () => {
+    const wrapper = mountBasicUserSettings()
+    const saveButton = wrapper.find('button')
+
+    expect(saveButton.element.disabled).toBe(true)
+
+    await wrapper.findAll('input')[0]!.setValue('newadmin')
+
+    expect(saveButton.element.disabled).toBe(false)
+  })
+
+  it('凭据变更后的重新登录提示显示在两步验证之前', async () => {
+    const wrapper = mountBasicUserSettings()
+    const text = wrapper.text()
+
+    expect(text).toContain('用户名或密码修改后，你需要重新登录')
+    expect(text.indexOf('用户名或密码修改后，你需要重新登录')).toBeLessThan(
+      text.indexOf('两步验证'),
+    )
+  })
 })
 
 describe('用户凭据设置', () => {
@@ -239,10 +306,58 @@ describe('两步验证设置', () => {
   })
 })
 
-describe('登录设备撤销', () => {
+describe('LoginSessions 登录设备列表与撤销', () => {
   beforeEach(() => {
     // Element Plus 的声明为交叉类型，confirm 运行时返回动作字符串。
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
+  })
+
+  it('加载并展示当前登录设备', async () => {
+    const http = {
+      get: vi.fn().mockResolvedValue({
+        data: {
+          status: 200,
+          data: [
+            {
+              session_id: 'sid-current',
+              current: true,
+              ip_address: '127.0.0.1',
+              user_agent: 'Chrome',
+              last_seen_at: 1710000000,
+              expires_at: 1710003600,
+              created_at: 1710000000,
+            },
+          ],
+        },
+        status: 200,
+      }),
+      delete: vi.fn(),
+      post: vi.fn(),
+    }
+    const wrapper = mount(LoginSessions, {
+      global: {
+        provide: { [httpKey]: http },
+        stubs: {
+          PageHeader: true,
+          'el-button': { template: '<button @click="$emit(\'click\')"><slot /></button>' },
+          'el-table': {
+            props: ['data'],
+            template:
+              '<div><span v-for="row in data" :key="row.session_id">{{ row.current ? "当前设备" : "其他设备" }}</span><slot /></div>',
+          },
+          'el-table-column': { props: ['label'], template: '<span>{{ label }}</span>' },
+          'el-tag': { template: '<span><slot /></span>' },
+          'el-alert': true,
+        },
+      },
+    })
+    wrappers.push(wrapper)
+
+    await flushPromises()
+
+    expect(http.get).toHaveBeenCalledWith(expect.stringContaining('/user/sessions'))
+    expect(wrapper.text()).toContain('当前设备')
+    expect(wrapper.text()).toContain('登录 IP')
   })
 
   it('撤销失败保留列表且不提示成功', async () => {

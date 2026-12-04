@@ -14,7 +14,7 @@ withDefaults(
     <div class="responsive-action-bar__actions">
       <slot name="actions" />
     </div>
-    <div class="responsive-action-bar__help">
+    <div v-if="$slots.help" class="responsive-action-bar__help">
       <slot name="help" />
     </div>
   </div>
@@ -25,17 +25,18 @@ withDefaults(
   display: flex;
   flex-wrap: wrap;
   gap: 16px;
-  padding: 20px;
-  background: white;
-  border-radius: 12px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+  padding: 16px 20px;
+  background: var(--qms-bg-surface, var(--el-bg-color));
+  border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
+  border-radius: var(--qms-radius-card, 18px);
+  box-shadow: var(--qms-shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.04));
   align-items: center;
 }
 
 .responsive-action-bar__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: 12px;
 }
 
 .responsive-action-bar__actions :deep(.el-button + .el-button) {
@@ -49,16 +50,17 @@ withDefaults(
 
 .responsive-action-bar__help :deep(p) {
   margin: 0;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-size: 12.5px;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
   line-height: 1.6;
 }
 
 .responsive-action-bar--mobile {
   flex-direction: column;
   align-items: stretch;
-  padding: 16px;
+  padding: 14px 16px;
   gap: 12px;
+  border-radius: var(--qms-radius-inner, 12px);
 }
 
 .responsive-action-bar--mobile .responsive-action-bar__actions {

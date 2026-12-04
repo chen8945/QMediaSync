@@ -153,15 +153,6 @@ export const formatRelativeTime = (
 }
 
 /**
- * 格式化时间戳为日期时间字符串 (YYYY-MM-DD HH:MM:SS)
- * @param timestamp 时间戳 (秒)
- * @returns 格式化后的日期时间字符串
- */
-export const formatTimestamp = (timestamp: number): string => {
-  return formatUnixDateTime(timestamp)
-}
-
-/**
  * 格式化日期时间戳为可读字符串
  * @param timestamp 时间戳 (秒)
  * @returns 格式化后的日期时间字符串
@@ -170,14 +161,11 @@ export const formatDateTime = (timestamp: number): string => {
   return formatUnixDateTime(timestamp)
 }
 
-/**
- * 格式化时间戳为时间字符串
- * @param timestamp 时间戳 (秒)
- * @returns 格式化后的时间字符串
- */
-export const formatTime = (timestamp: number): string => {
-  return formatUnixDateTime(timestamp)
-}
+/** @deprecated 请统一使用 `formatDateTime`；保留单行兼容别名供旧调用方过渡。 */
+export const formatTimestamp = formatDateTime
+
+/** @deprecated 请统一使用 `formatDateTime`；保留单行兼容别名供旧调用方过渡。 */
+export const formatTime = formatDateTime
 
 /**
  * 格式化秒数为可读的时间段

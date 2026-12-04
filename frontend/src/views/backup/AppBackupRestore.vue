@@ -98,7 +98,7 @@
               <el-descriptions-item label="文件类型"> ZIP 压缩 </el-descriptions-item>
               <el-descriptions-item label="最后修改">
                 <span class="qms-tabular">{{
-                  formatTimestamp(selectedFile.lastModified / 1000)
+                  formatDateTime(selectedFile.lastModified / 1000)
                 }}</span>
               </el-descriptions-item>
             </el-descriptions>
@@ -119,7 +119,7 @@ import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { useBackupStore } from '@/stores/backup'
 import { formatFileSize } from '@/utils/fileSizeUtils'
-import { formatTimestamp } from '@/utils/timeUtils'
+import { formatDateTime } from '@/utils/timeUtils'
 import { useDeviceType } from '@/composables/useDeviceType'
 import PageHeader from '@/components/common/PageHeader.vue'
 import BackupFileList from '@/components/backup/BackupFileList.vue'

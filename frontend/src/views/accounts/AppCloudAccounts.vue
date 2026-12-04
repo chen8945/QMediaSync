@@ -83,9 +83,7 @@
                   <el-icon class="info-icon"><Calendar /></el-icon>
                   <span>添加时间</span>
                 </span>
-                <span class="info-value qms-tabular">{{
-                  formatTimestamp(account.created_at)
-                }}</span>
+                <span class="info-value qms-tabular">{{ formatDateTime(account.created_at) }}</span>
               </div>
             </div>
 
@@ -488,10 +486,9 @@ import {
   prepareAccountAuthorization,
   saveOpenListAccount,
   updateAccount,
-  type CloudAccount as AccountData,
-  type CloudDiskStatus,
   type CreateAccountPayload,
 } from '@/api/accounts'
+import type { CloudAccount as AccountData, CloudDiskStatus } from '@/types/account'
 import type { SettingsSaveResult } from '@/api/types'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import EntityCard, { type EntityCardStatusTone } from '@/components/common/EntityCard.vue'
@@ -524,7 +521,8 @@ import {
   RefreshRight,
 } from '@element-plus/icons-vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
-import { formatTimestamp } from '@/utils/timeUtils'
+import { formatDateTime } from '@/utils/timeUtils'
+import { formatFileSize } from '@/utils/fileSizeUtils'
 import { sourceTypeMap, sourceTypeOptions, sourceTypeTagMap } from '@/utils/sourceTypeUtils'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useHttpClient } from '@/http/client'
@@ -846,14 +844,6 @@ const loadAccountStatus = async (account: CloudAccount, notify = false) => {
       accountStatusRequests.delete(account)
     }
   }
-}
-
-const formatFileSize = (bytes: number): string => {
-  if (bytes === 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
-  const k = 1024
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + units[i]
 }
 
 const formatExpireTime = (expireTime: string): string => {

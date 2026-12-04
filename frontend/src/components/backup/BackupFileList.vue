@@ -8,7 +8,7 @@ import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import type { RecordAction, RecordActionPayload, RecordColumn } from '@/types/recordTable'
 import { formatFileSize } from '@/utils/fileSizeUtils'
-import { formatTimestamp } from '@/utils/timeUtils'
+import { formatDateTime } from '@/utils/timeUtils'
 
 const props = defineProps<{ disabled: boolean }>()
 const emit = defineEmits<{ restore: [file: BackupFile] }>()
@@ -86,7 +86,7 @@ onUnmounted(() => {
       @action="handleAction"
     >
       <template #cell-file_size="{ row }">{{ formatFileSize(row.file_size) }}</template>
-      <template #cell-modified_at="{ row }">{{ formatTimestamp(row.modified_at) }}</template>
+      <template #cell-modified_at="{ row }">{{ formatDateTime(row.modified_at) }}</template>
     </ResponsiveRecordTable>
   </div>
 </template>

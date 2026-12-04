@@ -157,20 +157,6 @@ export function on(
   }
 }
 
-/** 注销同一事件类型下的回调。 */
-export function off(eventType: RealtimeEventType, callback: EventCallback) {
-  const eventListeners = listeners.get(eventType)
-  if (!eventListeners) return
-  eventListeners.forEach((listener) => {
-    if (listener.callback === callback) eventListeners.delete(listener)
-  })
-  if (eventListeners.size === 0) {
-    listeners.delete(eventType)
-    removeEventHandlerIfUnused(eventType)
-  }
-  if (listeners.size === 0) closeSource()
-}
-
 /** Vue composable：自动管理全局实时事件监听的生命周期。 */
 export function useRealtimeEvent(
   eventType: RealtimeEventType,

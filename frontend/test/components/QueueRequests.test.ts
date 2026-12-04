@@ -460,4 +460,42 @@ describe.each([
     await vi.advanceTimersByTimeAsync(10000)
     expect(state.calls('get')).toHaveLength(6)
   })
+
+  if (queue === 'upload') {
+    it('仅 progress 与 source_cleanup_changed 走局部合并，其他原因触发权威快照刷新', async () => {
+      const state = setup()
+      await flushPromises()
+      const baselineGets = state.calls('get').length
+
+      // progress 事件：局部合并进度与状态，不发额外列表请求
+      mocks.events.get('upload_queue_changed')!.event({
+        reason: 'progress',
+        task_id: '1',
+        status: 1,
+        progress_percent: 55,
+      })
+      await flushPromises()
+      expect(state.calls('get')).toHaveLength(baselineGets)
+      expect(state.wrapper.get('.queue-rows').text()).toContain('pending.mkv:1:')
+
+      // source_cleanup_changed 事件：局部合并源文件清理字段，不发额外列表请求
+      mocks.events.get('upload_queue_changed')!.event({
+        reason: 'source_cleanup_changed',
+        task_id: '1',
+        source_deleted_at: 1700000000,
+      })
+      await flushPromises()
+      expect(state.calls('get')).toHaveLength(baselineGets)
+
+      // 其他原因即使携带局部字段，也必须触发权威快照刷新
+      mocks.events.get('upload_queue_changed')!.event({
+        reason: 'completed',
+        task_id: '1',
+        status: 2,
+        progress_percent: 100,
+      })
+      await flushPromises()
+      expect(state.calls('get')).toHaveLength(baselineGets + 1)
+    })
+  }
 })

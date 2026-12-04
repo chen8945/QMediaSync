@@ -12,19 +12,13 @@ import {
 } from '@/api/userSettings'
 import { formatDateTime } from '@/utils/timeUtils'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
+import { showOperationResult } from '@/utils/operationFeedback'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
-import type { SettingsSaveResult } from '@/api/types'
 import PageHeader from '@/components/common/PageHeader.vue'
 
 const http = useHttpClient()
 const sessions = shallowRef<LoginSession[]>([])
 const loading = shallowRef(false)
-
-const showOperationResult = (result: SettingsSaveResult, fallback: string) => {
-  const message = result.message?.trim() || fallback
-  if (result.warnings.length) ElMessage.warning([message, ...result.warnings].join('；'))
-  else ElMessage.success(message)
-}
 
 const reportError = (error: unknown, fallbackMessage: string) => {
   if (isMessageBoxCancelError(error)) return

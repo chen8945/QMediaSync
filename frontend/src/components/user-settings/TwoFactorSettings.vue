@@ -11,7 +11,7 @@ import {
   userSettingsPublicMessages,
 } from '@/api/userSettings'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
-import type { SettingsSaveResult } from '@/api/types'
+import { showOperationResult } from '@/utils/operationFeedback'
 import type * as QRCodeNamespace from 'qrcode'
 
 type QrCodeModule = typeof QRCodeNamespace & {
@@ -43,12 +43,6 @@ const twoFactorDisableForm = reactive({
 })
 const twoFactorLoading = shallowRef(false)
 const twoFactorQrCode = shallowRef('')
-
-const showOperationResult = (result: SettingsSaveResult, fallback: string) => {
-  const message = result.message?.trim() || fallback
-  if (result.warnings.length) ElMessage.warning([message, ...result.warnings].join('；'))
-  else ElMessage.success(message)
-}
 
 const reportError = (error: unknown, fallbackMessage: string) => {
   notifyHttpError(error, fallbackMessage, {

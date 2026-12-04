@@ -37,7 +37,6 @@ const clearLegacyWebStorage = () => {
 
 export const useAuthStore = defineStore('auth', () => {
   const user = shallowRef<User | null>(null)
-  const session = shallowRef<UserSession | null>(null)
   const csrfToken = shallowRef<string | null>(null)
   const authStatus = shallowRef<AuthStatus>('checking')
   const isLoggingOut = shallowRef(false)
@@ -50,7 +49,6 @@ export const useAuthStore = defineStore('auth', () => {
   const applySession = (payload: LoginPayload) => {
     sessionVersion.value += 1
     user.value = payload.user
-    session.value = payload.session || null
     csrfToken.value = payload.csrfToken
     authStatus.value = 'authenticated'
     hasInitialized.value = true
@@ -61,7 +59,6 @@ export const useAuthStore = defineStore('auth', () => {
     sessionVersion.value += 1
     closeAllRealtimeSources()
     user.value = null
-    session.value = null
     csrfToken.value = null
     authStatus.value = 'anonymous'
     hasInitialized.value = true
@@ -115,15 +112,6 @@ export const useAuthStore = defineStore('auth', () => {
     applySession(payload)
   }
 
-  const logout = () => {
-    if (isLoggingOut.value) return
-    isLoggingOut.value = true
-    clearAuth()
-    setTimeout(() => {
-      isLoggingOut.value = false
-    }, 1000)
-  }
-
   const logoutWithServer = async (http: AxiosInstance) => {
     if (isLoggingOut.value) return
     isLoggingOut.value = true
@@ -142,15 +130,8 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  const updateUser = (userData: Partial<User>) => {
-    if (user.value) {
-      user.value = { ...user.value, ...userData }
-    }
-  }
-
   return {
     user,
-    session,
     csrfToken,
     authStatus,
     isLoggingOut,
@@ -160,9 +141,7 @@ export const useAuthStore = defineStore('auth', () => {
     bootstrapAuth,
     refreshSession,
     login,
-    logout,
     logoutWithServer,
     clearAuth,
-    updateUser,
   }
 })

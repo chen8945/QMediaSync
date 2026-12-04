@@ -1,12 +1,6 @@
-export interface CloudAccountAppInfo {
-  source_type: string
-  app_id?: string
-  app_id_name?: string
-  app_name?: string
-  display_name?: string
-  auth_source_type?: string
-  auth_provider?: string
-}
+import type { CloudAccountAppInfo } from '@/types/account'
+
+export type { CloudAccountAppInfo } from '@/types/account'
 
 export const isCustomV115App = (account: CloudAccountAppInfo): boolean =>
   account.source_type === '115' &&

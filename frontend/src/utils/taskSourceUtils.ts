@@ -1,17 +1,17 @@
-export const downloadSourceNameMap: Record<string, string> = {
+const downloadSourceNameMap: Record<string, string> = {
   strm_sync: 'STRM 同步',
   local_file: '本地文件',
   emby_media: 'Emby 媒体信息提取',
   jellyfin_media: 'Jellyfin 媒体信息提取',
 }
 
-export const uploadSourceNameMap: Record<string, string> = {
+const uploadSourceNameMap: Record<string, string> = {
   strm_sync: 'STRM 同步',
   scrape_organize: '刮削整理',
   directory_monitor: '目录监控上传',
 }
 
-export const syncTaskTypeNameMap: Record<string, string> = {
+const syncTaskTypeNameMap: Record<string, string> = {
   strm_sync: 'STRM 同步',
   scrape_organize: '刮削整理',
   directory_monitor: '目录监控上传',

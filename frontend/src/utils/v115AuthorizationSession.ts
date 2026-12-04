@@ -3,7 +3,7 @@ export interface PendingV115Authorization {
   authorizationId: string
 }
 
-export const V115_PENDING_AUTHORIZATION_STORAGE_KEY = 'qmediasync.pending-v115-authorization'
+const V115_PENDING_AUTHORIZATION_STORAGE_KEY = 'qmediasync.pending-v115-authorization'
 
 const getSessionStorage = (): Storage | null => {
   if (typeof window === 'undefined') return null

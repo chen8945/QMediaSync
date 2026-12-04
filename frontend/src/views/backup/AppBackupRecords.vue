@@ -50,7 +50,7 @@
               </el-tag>
             </template>
             <template #cell-created_at="{ row }">
-              <span class="qms-tabular">{{ formatTimestamp(row.created_at) }}</span>
+              <span class="qms-tabular">{{ formatDateTime(row.created_at) }}</span>
             </template>
             <template #cell-file_status="{ row }">
               <el-tag :type="row.file_status === 'available' ? 'info' : 'warning'" size="small">
@@ -75,7 +75,6 @@
 </template>
 
 <script setup lang="ts">
-import type { SettingsSaveResult } from '@/api/types'
 import { ref, onMounted } from 'vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
@@ -91,14 +90,14 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import type { BackupRecordListItem, BackupStatus } from '@/types/backup'
 import type { RecordAction, RecordActionPayload, RecordColumn } from '@/types/recordTable'
 import { formatFileSize } from '@/utils/fileSizeUtils'
-import { formatTimestamp, formatDuration } from '@/utils/timeUtils'
+import { formatDateTime, formatDuration } from '@/utils/timeUtils'
+import { showOperationResult } from '@/utils/operationFeedback'
 
 const http = useHttpClient()
-const showOperationResult = (result: SettingsSaveResult, fallbackMessage: string) => {
-  if (result.warnings.length)
-    ElMessage.warning([result.message?.trim(), ...result.warnings].filter(Boolean).join('；'))
-  else ElMessage.success(result.message?.trim() || fallbackMessage)
-}
+const showBackupOperationResult = (
+  result: Parameters<typeof showOperationResult>[0],
+  fallbackMessage: string,
+) => showOperationResult(result, fallbackMessage, { includeFallbackWithWarnings: false })
 
 const backupStore = useBackupStore()
 const { isMobile } = useDeviceType()
@@ -157,7 +156,7 @@ const backupRecordColumns: RecordColumn<BackupRecordListItem>[] = [
     detailField: {
       key: 'created_at',
       label: '创建时间',
-      value: (row) => formatTimestamp(row.created_at),
+      value: (row) => formatDateTime(row.created_at),
     },
   },
   {
@@ -241,7 +240,7 @@ const startManualBackup = async () => {
   backupStarting.value = true
   try {
     const result = await backupAPI.createBackup(http, '手动备份')
-    showOperationResult(result, '备份任务已启动')
+    showBackupOperationResult(result, '备份任务已启动')
     backupStore.startProgressPolling('backup', undefined, http)
     setTimeout(() => {
       loadBackupRecords()
@@ -332,7 +331,7 @@ const deleteBackupRecord = async (recordId: number) => {
     )
 
     const result = await backupAPI.deleteBackup(http, recordId)
-    showOperationResult(result, '备份记录已删除')
+    showBackupOperationResult(result, '备份记录已删除')
     await loadBackupRecords()
   } catch (error: unknown) {
     reportError(error, '删除备份记录失败')
@@ -345,7 +344,7 @@ const handleRestoreBackup = async (record: BackupRecordListItem) => {
   try {
     await ElMessageBox.confirm(
       `<div style="line-height: 1.8;">
-        <p><strong>备份时间：</strong>${formatTimestamp(record.created_at)}</p>
+        <p><strong>备份时间：</strong>${formatDateTime(record.created_at)}</p>
         <p><strong>备份类型：</strong>${record.backup_type === 'manual' ? '手动备份' : '自动备份'}</p>
         ${record.created_reason ? `<p><strong>备份原因：</strong>${record.created_reason}</p>` : ''}
         <p>此操作将替换当前业务数据，本实例的备份历史保留，导入失败会回滚；如果提交结果异常，请查看日志核验数据。</p>
@@ -376,7 +375,7 @@ const restoreBackup = async (recordId: number) => {
     ElMessage.info('正在启动恢复任务…')
 
     const result = await backupAPI.restoreBackup(http, recordId)
-    showOperationResult(result, '恢复任务已启动')
+    showBackupOperationResult(result, '恢复任务已启动')
     backupStore.startProgressPolling('restore', undefined, http, result.data?.restore_receipt)
   } catch (error) {
     reportError(error, '恢复备份失败')

@@ -16,7 +16,7 @@ import {
   type UploadQueueDisplayTask,
 } from '@/utils/uploadQueueDisplayUtils'
 
-export type QueueTagType = 'primary' | 'success' | 'warning' | 'danger' | 'info'
+type QueueTagType = 'primary' | 'success' | 'warning' | 'danger' | 'info'
 
 export interface QueueTaskDetailField {
   key: string
@@ -68,7 +68,7 @@ export type UploadQueueTaskDetailInput = QueueTaskDetailBaseInput &
     replaced_remote_file_id?: string
   }
 
-export interface UploadTransportDetailRow {
+interface UploadTransportDetailRow {
   label: string
   value: string
 }
@@ -85,7 +85,7 @@ const hasPositiveNumber = (value: unknown): value is number => hasNumber(value) 
 export const getQueueRemotePathSummary = (remoteFullPath: string | undefined): string =>
   hasText(remoteFullPath) ? remoteFullPath : '远端路径未知（历史记录未保存）'
 
-export interface DownloadQueueLocationSummaryInput {
+interface DownloadQueueLocationSummaryInput {
   source_type?: string
   remote_full_path?: string
   local_full_path?: string
@@ -106,7 +106,7 @@ export const getDownloadQueueLocationSummary = (
   return targetPath ? `${sourcePath}\n下载至 ${targetPath}` : sourcePath
 }
 
-export interface UploadQueueLocationSummaryInput {
+interface UploadQueueLocationSummaryInput {
   source_type?: string
   remote_full_path?: string
   local_full_path?: string
@@ -304,7 +304,7 @@ export const getUploadStageSummaryLabel = (task: UploadQueueDisplayTask): string
   return label === '-' ? '' : label
 }
 
-export const getUploadTransportDetailRows = (
+const getUploadTransportDetailRows = (
   task: UploadQueueTaskDetailInput,
 ): UploadTransportDetailRow[] => {
   const rows = getUploadTaskDetailRows(task)

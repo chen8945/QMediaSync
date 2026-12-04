@@ -3,12 +3,12 @@
 import type { SyncLedgerState, SyncScanResult, SyncTaskDurations } from '@/types/syncTaskStream'
 import { formatDuration, formatDurationMs } from '@/utils/timeUtils'
 
-export type SyncTaskStatusTagType = 'info' | 'primary' | 'success' | 'danger' | 'warning'
+type SyncTaskStatusTagType = 'info' | 'primary' | 'success' | 'danger' | 'warning'
 
 export const isSyncTaskTerminal = (status?: number) =>
   status === 2 || status === 3 || status === 4 || status === 5 || status === 6
 
-export const isSyncLedgerActive = (status: SyncLedgerState['ledger_status']) =>
+const isSyncLedgerActive = (status: SyncLedgerState['ledger_status']) =>
   status === 'pending' || status === 'running'
 
 export const isSyncTaskStreamTerminal = (task: { status: number } & SyncLedgerState) =>

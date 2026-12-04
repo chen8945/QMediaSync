@@ -78,57 +78,51 @@
           <div class="form-help">如果首选语言没有数据，则获取英文图片</div>
         </el-form-item>
 
-        <div class="form-actions">
-          <el-button
-            type="primary"
-            @click="testConnection"
-            :loading="testing"
-            size="large"
-            :icon="Refresh"
-          >
-            测试连通性
-          </el-button>
-          <el-button
-            type="success"
-            @click="saveSettings"
-            :loading="loading"
-            :disabled="loading || !settingsLoaded"
-            size="large"
-            :icon="Check"
-          >
-            保存设置
-          </el-button>
-          <el-button v-if="!settingsLoaded" :loading="loading" @click="fetchTmdbSettings">
-            重试加载
-          </el-button>
-        </div>
+        <ResponsiveActionBar :is-mobile="checkIsMobile" class="settings-action-bar">
+          <template #actions>
+            <el-button
+              type="primary"
+              @click="testConnection"
+              :loading="testing"
+              size="large"
+              :icon="Refresh"
+            >
+              测试连通性
+            </el-button>
+            <el-button
+              type="success"
+              @click="saveSettings"
+              :loading="loading"
+              :disabled="loading || !settingsLoaded"
+              size="large"
+              :icon="Check"
+            >
+              保存设置
+            </el-button>
+            <el-button v-if="!settingsLoaded" :loading="loading" @click="fetchTmdbSettings">
+              重试加载
+            </el-button>
+          </template>
+        </ResponsiveActionBar>
       </el-form>
     </section>
 
     <!-- 保存状态显示 -->
-    <el-alert
+    <SettingsFeedbackAlert
       v-if="saveStatus"
       ref="saveFeedbackRef"
-      :title="saveStatus.title"
-      :type="saveStatus.type"
-      :description="saveStatus.description"
-      closable
-      @close="saveStatus = null"
-      show-icon
+      :status="saveStatus"
       class="save-status"
+      @close="clearSaveStatus"
     />
 
     <!-- 测试状态显示 -->
-    <el-alert
+    <SettingsFeedbackAlert
       v-if="testStatus"
       ref="testFeedbackRef"
-      :title="testStatus.title"
-      :type="testStatus.type"
-      :description="testStatus.description"
-      closable
-      @close="testStatus = null"
-      show-icon
+      :status="testStatus"
       class="test-status"
+      @close="clearTestStatus"
     />
 
     <div class="security-content">
@@ -145,7 +139,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, onMounted } from 'vue'
+import { reactive, ref, onMounted, onBeforeUnmount } from 'vue'
 import { Check, Refresh } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
@@ -158,6 +152,10 @@ import {
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useFeedbackScroll } from '@/composables/useFeedbackScroll'
 import PageHeader from '@/components/common/PageHeader.vue'
+import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingsFeedbackAlert, {
+  type SettingsFeedback,
+} from '@/components/common/SettingsFeedbackAlert.vue'
 
 interface TmdbSettings {
   tmdbUrl: string
@@ -171,22 +169,44 @@ interface TmdbSettings {
   local_max_threads: number
 }
 
-interface SaveStatus {
-  title: string
-  type: 'success' | 'warning' | 'error' | 'info'
-  description: string
-}
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
 const loading = ref(false)
 const settingsLoaded = ref(false)
 const testing = ref(false)
-const saveStatus = ref<SaveStatus | null>(null)
-const testStatus = ref<SaveStatus | null>(null)
+const saveStatus = ref<SettingsFeedback | null>(null)
+const testStatus = ref<SettingsFeedback | null>(null)
 const { feedbackRef: saveFeedbackRef, revealFeedback: revealSaveFeedback } =
   useFeedbackScroll(saveStatus)
 const { feedbackRef: testFeedbackRef, revealFeedback: revealTestFeedback } =
   useFeedbackScroll(testStatus)
+let saveStatusTimer: ReturnType<typeof setTimeout> | undefined
+let testStatusTimer: ReturnType<typeof setTimeout> | undefined
+
+const clearSaveStatusTimer = () => {
+  clearTimeout(saveStatusTimer)
+  saveStatusTimer = undefined
+}
+
+const clearTestStatusTimer = () => {
+  clearTimeout(testStatusTimer)
+  testStatusTimer = undefined
+}
+
+const clearSaveStatus = () => {
+  clearSaveStatusTimer()
+  saveStatus.value = null
+}
+
+const clearTestStatus = () => {
+  clearTestStatusTimer()
+  testStatus.value = null
+}
+
+onBeforeUnmount(() => {
+  clearSaveStatusTimer()
+  clearTestStatusTimer()
+})
 
 // 表单数据
 const formData = reactive<TmdbSettings>({
@@ -211,7 +231,7 @@ async function fetchTmdbSettings() {
   if (loading.value) return
   try {
     loading.value = true
-    saveStatus.value = null
+    clearSaveStatus()
     const settings = await getTmdbSettings(http)
 
     formData.tmdbUrl = settings.tmdb_url || ''
@@ -242,7 +262,7 @@ async function saveSettings() {
   if (!settingsLoaded.value || loading.value) return
   try {
     loading.value = true
-    saveStatus.value = null
+    clearSaveStatus()
 
     const payload = {
       tmdb_url: formData.tmdbUrl,
@@ -270,8 +290,10 @@ async function saveSettings() {
     }
 
     const status = saveStatus.value
-    setTimeout(() => {
+    clearSaveStatusTimer()
+    saveStatusTimer = setTimeout(() => {
       if (saveStatus.value === status) saveStatus.value = null
+      saveStatusTimer = undefined
     }, 3000)
   } catch (error) {
     const parsed = parseHttpError(error, {
@@ -291,7 +313,7 @@ async function saveSettings() {
 async function testConnection() {
   try {
     testing.value = true
-    testStatus.value = null
+    clearTestStatus()
 
     const payload = {
       tmdb_url: formData.tmdbUrl,
@@ -327,8 +349,10 @@ async function testConnection() {
     }
 
     const status = testStatus.value
-    setTimeout(() => {
+    clearTestStatusTimer()
+    testStatusTimer = setTimeout(() => {
       if (testStatus.value === status) testStatus.value = null
+      testStatusTimer = undefined
     }, 5000)
   } catch (error) {
     const parsed = parseHttpError(error, {
@@ -365,22 +389,18 @@ async function testConnection() {
   line-height: 1.5;
 }
 
-.form-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
+.settings-action-bar {
   margin-top: 24px;
-}
-
-.form-actions :deep(.el-button + .el-button) {
-  margin-left: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .save-status,
 .test-status {
   margin-top: 16px;
-  border-radius: var(--qms-radius-inner);
 }
 
 .security-content {

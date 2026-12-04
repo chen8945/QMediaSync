@@ -87,7 +87,6 @@
 </template>
 
 <script setup lang="ts">
-import type { SettingsSaveResult } from '@/api/types'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
@@ -132,6 +131,7 @@ import {
   isSyncTaskTerminal,
 } from '@/utils/syncTaskStatusUtils'
 import { formatDateTime } from '@/utils/timeUtils'
+import { showOperationResult as notifyOperationResult } from '@/utils/operationFeedback'
 import { Delete, View } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -152,11 +152,10 @@ interface SyncRecordDeleteContextSnapshot {
 }
 
 const http = useHttpClient()
-const showOperationResult = (result: SettingsSaveResult, fallbackMessage: string) => {
-  if (result.warnings.length)
-    ElMessage.warning([result.message?.trim(), ...result.warnings].filter(Boolean).join('；'))
-  else ElMessage.success(result.message?.trim() || fallbackMessage)
-}
+const showOperationResult = (
+  result: Parameters<typeof notifyOperationResult>[0],
+  fallbackMessage: string,
+) => notifyOperationResult(result, fallbackMessage, { includeFallbackWithWarnings: false })
 
 const router = useRouter()
 

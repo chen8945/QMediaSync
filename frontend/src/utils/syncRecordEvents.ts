@@ -44,7 +44,7 @@ export interface SyncTaskRecordEventPayload extends SyncLedgerState, SyncTaskDur
   deleted?: boolean
 }
 
-export interface ApplySyncRecordEventPatchOptions {
+interface ApplySyncRecordEventPatchOptions {
   records: SyncRecordRow[]
   total: number
   currentPage: number
@@ -54,13 +54,13 @@ export interface ApplySyncRecordEventPatchOptions {
   now?: number
 }
 
-export interface ApplySyncRecordEventPatchResult {
+interface ApplySyncRecordEventPatchResult {
   records: SyncRecordRow[]
   total: number
   refreshNeeded: boolean
 }
 
-export const mapSyncTaskPayloadToRecord = (
+const mapSyncTaskPayloadToRecord = (
   payload: SyncTaskRecordEventPayload,
   now = Math.floor(Date.now() / 1000),
 ): SyncRecordRow => ({

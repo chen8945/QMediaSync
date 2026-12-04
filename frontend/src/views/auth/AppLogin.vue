@@ -6,13 +6,13 @@ import { useAuthStore } from '@/stores/auth'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
+import { showOperationResult } from '@/utils/operationFeedback'
 import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
 import LoginForm, { type LoginSubmitPayload } from '@/components/auth/LoginForm.vue'
 import InitialAdminSetupForm, {
   type InitialAdminSubmitPayload,
 } from '@/components/auth/InitialAdminSetupForm.vue'
 import { createInitialAdmin, fetchSetupStatus, initialAdminErrorOptions, login } from '@/api/auth'
-import type { SettingsSaveResult } from '@/api/types'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -20,12 +20,6 @@ const http = useHttpClient()
 const loading = shallowRef(false)
 const setupRequired = shallowRef(false)
 const setupStatusLoaded = shallowRef(false)
-
-const showOperationResult = (result: SettingsSaveResult, fallback: string) => {
-  const message = result.message?.trim() || fallback
-  if (result.warnings.length) ElMessage.warning([message, ...result.warnings].join('；'))
-  else ElMessage.success(message)
-}
 
 const subtitle = computed(() => (setupRequired.value ? '创建管理员' : '系统登录'))
 

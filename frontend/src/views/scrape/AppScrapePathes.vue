@@ -104,7 +104,9 @@
                   <el-icon class="info-icon"><Calendar /></el-icon>
                   <span>创建时间</span>
                 </span>
-                <span class="info-value qms-tabular">{{ formatTime(row.created_at || 0) }}</span>
+                <span class="info-value qms-tabular">{{
+                  formatDateTime(row.created_at || 0)
+                }}</span>
               </div>
             </div>
 
@@ -346,7 +348,7 @@ import {
   Warning,
   Link,
 } from '@element-plus/icons-vue'
-import { formatTime } from '@/utils/timeUtils'
+import { formatDateTime } from '@/utils/timeUtils'
 import {
   getDirectoryRunStatusClass,
   getDirectoryRunStatusText,
