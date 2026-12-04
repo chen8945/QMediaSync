@@ -89,4 +89,64 @@ describe('CronSelector', () => {
 
     expect((wrapper.vm as unknown as { cron: string; customCron: string }).cron).toBe('0 3 * * *')
   })
+
+  it('调用 syncFromModel 可将自定义态还原回预设下拉态，并支持无参同步当前 modelValue', async () => {
+    const Harness = defineComponent({
+      components: { CronSelector },
+      setup() {
+        const cron = ref('0 3 * * *')
+        const customCron = ref('0 3 * * *')
+        const selectorRef = ref<InstanceType<typeof CronSelector> | null>(null)
+        return { cron, customCron, selectorRef }
+      },
+      template:
+        '<CronSelector ref="selectorRef" v-model="cron" v-model:custom-value="customCron" />',
+    })
+
+    const wrapper = mount(Harness, {
+      global: { stubs: globalStubs },
+    })
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as {
+      cron: string
+      customCron: string
+      selectorRef: { syncFromModel: (value?: string) => void } | null
+    }
+
+    // 切到自定义并修改
+    await wrapper.get('[data-test="cron-preset"]').setValue('custom')
+    await wrapper.get('[data-test="custom-cron"]').setValue('15 4 * * *')
+    expect(wrapper.find('[data-test="custom-cron"]').exists()).toBe(true)
+
+    // 模拟放弃更改：同步改回预设值并带参调用 syncFromModel
+    vm.cron = '0 3 * * *'
+    vm.customCron = '0 3 * * *'
+    vm.selectorRef?.syncFromModel('0 3 * * *')
+    await nextTick()
+
+    expect((wrapper.get('[data-test="cron-preset"]').element as HTMLSelectElement).value).toBe(
+      '0 3 * * *',
+    )
+    expect(wrapper.find('[data-test="custom-cron"]').exists()).toBe(false)
+
+    // 仅切到自定义（未改变 modelValue），无参调用 syncFromModel 也应还原回预设态
+    await wrapper.get('[data-test="cron-preset"]').setValue('custom')
+    expect(wrapper.find('[data-test="custom-cron"]').exists()).toBe(true)
+    vm.selectorRef?.syncFromModel()
+    await nextTick()
+
+    expect((wrapper.get('[data-test="cron-preset"]').element as HTMLSelectElement).value).toBe(
+      '0 3 * * *',
+    )
+    expect(wrapper.find('[data-test="custom-cron"]').exists()).toBe(false)
+
+    // 传非预设值应切回自定义并同步 customValue
+    vm.selectorRef?.syncFromModel('30 6 * * *')
+    await nextTick()
+    expect((wrapper.get('[data-test="cron-preset"]').element as HTMLSelectElement).value).toBe(
+      'custom',
+    )
+    expect(vm.customCron).toBe('30 6 * * *')
+  })
 })

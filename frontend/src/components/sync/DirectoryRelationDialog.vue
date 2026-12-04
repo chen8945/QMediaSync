@@ -31,7 +31,7 @@ const emit = defineEmits<{
   <el-dialog
     :model-value="modelValue"
     :title="title"
-    width="500px"
+    width="min(500px, calc(100vw - 32px))"
     :close-on-click-modal="false"
     @update:model-value="emit('update:modelValue', $event)"
   >

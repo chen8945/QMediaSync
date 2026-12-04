@@ -41,7 +41,8 @@
         </div>
       </div>
       <ResponsiveRecordTable
-        class="qms-table sync-table"
+        ref="recordTableRef"
+        class="sync-table"
         :rows="filteredSyncRecords"
         :columns="syncRecordColumns"
         :actions="syncRecordActions"
@@ -204,6 +205,7 @@ const pageState = pageStateStore.getPageState('sync-records', {
 })
 const { initialLoading, isRefreshing, runRefresh } = useBackgroundRefresh()
 const pageContainerRef = useTemplateRef<HTMLElement>('pageContainerRef')
+const recordTableRef = useTemplateRef<{ clearSelection?: () => void }>('recordTableRef')
 const getPageScrollContainer = () =>
   pageContainerRef.value?.closest<HTMLElement>('.main-content') ?? pageContainerRef.value
 const syncRecords = ref<SyncRecord[]>([])
@@ -534,13 +536,18 @@ function finishDeleteOperationContext(
   }
 }
 
+function clearSelectedRecords() {
+  selectedIds.value = []
+  recordTableRef.value?.clearSelection?.()
+}
+
 function clearSyncRecordsForQuerySwitch() {
   queryLoading.value = true
   syncRecordsRequestGate.invalidate()
   invalidateDeleteOperationContext()
   syncRecords.value = []
   total.value = 0
-  selectedIds.value = []
+  clearSelectedRecords()
   pageStateStore.setExpandedRowKeys('sync-records', [])
 }
 
@@ -797,7 +804,7 @@ const batchDeleteRecords = async () => {
     }
 
     showOperationResult(result, '批量删除成功')
-    selectedIds.value = []
+    clearSelectedRecords()
     await loadSyncRecords()
   } catch (error) {
     if (!isDeleteOperationContextCurrent(operationContext, 'batch')) {
@@ -819,7 +826,7 @@ const handleSelectionChange = (selection: SyncRecord[]) => {
 
 // 切换批量模式时清空选择
 watch(batchMode, (val) => {
-  if (!val) selectedIds.value = []
+  if (!val) clearSelectedRecords()
 })
 
 // 状态筛选变化时裁剪已隐藏的选中项，避免误删未显示记录

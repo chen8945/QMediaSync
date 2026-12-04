@@ -121,9 +121,7 @@
     <template #footer>
       <span class="dialog-footer">
         <el-button @click="emit('update:visible', false)">取消</el-button>
-        <el-button type="primary" :loading="mode === 'add' ? loading : false" @click="handleSubmit">
-          确定
-        </el-button>
+        <el-button type="primary" :loading="loading" @click="handleSubmit"> 确定 </el-button>
       </span>
     </template>
   </el-dialog>
@@ -342,8 +340,8 @@ const hasOpenListConfigChanged = (): boolean => {
 }
 
 const handleSubmit = () => {
+  if (props.loading) return
   if (props.mode === 'add') {
-    if (props.loading) return
     const validationMessage = getAddAccountValidationMessage()
     if (validationMessage) {
       ElMessage.warning(validationMessage)

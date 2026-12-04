@@ -200,7 +200,7 @@ describe('API Key 请求失败行为', () => {
     const dialog = await openCreate(wrapper)
     http.get.mockRejectedValue(failure())
     await clickButton(dialog, '生成')
-    expect(wrapper.get('.el-table').text()).toContain('qms_ci')
+    expect(wrapper.get('.el-table.qms-table').text()).toContain('qms_ci')
     const created = wrapper.findAllComponents(ElDialog)[1]
     expect(dialog.props('modelValue')).toBe(false)
     expect(created.props('modelValue')).toBe(true)

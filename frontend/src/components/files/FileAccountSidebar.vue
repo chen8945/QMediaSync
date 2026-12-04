@@ -22,25 +22,27 @@
       </div>
     </div>
     <div class="account-list">
-      <div
+      <button
         v-for="account in accounts"
         :key="account.id"
+        type="button"
         :class="['account-item', { active: selectedAccountId === account.id }]"
+        :aria-pressed="selectedAccountId === account.id"
         @click="emit('select', account)"
       >
-        <div class="account-info">
+        <span class="account-info">
           <el-icon class="account-icon">
             <component :is="getAccountIcon()" />
           </el-icon>
-          <div class="account-details">
-            <div class="account-name">
+          <span class="account-details">
+            <span class="account-name">
               {{ account.username }}
               <span v-if="account.source_type === '115'">({{ account.user_id }})</span>
-            </div>
-            <div class="account-type">{{ getAccountTypeName(account.source_type) }}</div>
-          </div>
-        </div>
-      </div>
+            </span>
+            <span class="account-type">{{ getAccountTypeName(account.source_type) }}</span>
+          </span>
+        </span>
+      </button>
     </div>
   </div>
 </template>
@@ -135,7 +137,12 @@ function getAccountTypeName(sourceType: string): string {
 }
 
 .account-item {
+  display: block;
+  width: 100%;
   padding: 10px 12px;
+  border: 0;
+  font: inherit;
+  text-align: left;
   background: transparent;
   border-radius: var(--qms-radius-control);
   cursor: pointer;
@@ -168,11 +175,13 @@ function getAccountTypeName(sourceType: string): string {
 }
 
 .account-details {
+  display: block;
   flex: 1;
   min-width: 0;
 }
 
 .account-name {
+  display: block;
   font-size: 13.5px;
   font-weight: 500;
   color: var(--qms-text-primary);
@@ -188,6 +197,7 @@ function getAccountTypeName(sourceType: string): string {
 }
 
 .account-type {
+  display: block;
   font-size: 12px;
   color: var(--qms-text-secondary);
 }

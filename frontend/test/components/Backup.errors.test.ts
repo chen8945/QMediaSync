@@ -1,16 +1,25 @@
 import axios, { AxiosError, CanceledError, type AxiosInstance } from 'axios'
+import { isVNode, nextTick } from 'vue'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
+import { ElMessage, ElMessageBox, ElSelect, type MessageBoxData } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppBackupSettings from '@/views/backup/AppBackupSettings.vue'
 import AppBackupRestore from '@/views/backup/AppBackupRestore.vue'
 import AppBackupRecords from '@/views/backup/AppBackupRecords.vue'
+import CronSelector from '@/components/common/CronSelector.vue'
 import { httpKey } from '@/http/client'
 import { useBackupStore } from '@/stores/backup'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
 import type { APIResponse } from '@/api/types'
 import { createDeferred } from '../support/deferred'
+
+const extractNoticeText = (node: unknown): string => {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(extractNoticeText).join('')
+  if (isVNode(node)) return extractNoticeText(node.children)
+  return ''
+}
 
 const configData = {
   backup_enabled: 1,
@@ -228,16 +237,16 @@ describe('备份页面失败反馈', () => {
       expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(`${message}；${warning}`)
       expect(ElMessage.success).not.toHaveBeenCalled()
       expect(poll).toHaveBeenCalledWith('restore', expect.anything(), 'test-restore-receipt')
-      expect(ElMessageBox.confirm).toHaveBeenCalledWith(
-        expect.stringContaining('导入失败会回滚'),
-        expect.any(String),
-        expect.any(Object),
-      )
-      const notice = vi.mocked(ElMessageBox.confirm).mock.lastCall?.[0]
+      const lastCall = vi.mocked(ElMessageBox.confirm).mock.lastCall
+      const notice = extractNoticeText(lastCall?.[0])
+      expect(notice).toContain('导入失败会回滚')
       expect(notice).toContain('config/')
       expect(notice).toContain('encryption.key')
       expect(notice).toContain('重启应用服务')
       expect(notice).toContain('重新登录')
+      if (!upload) {
+        expect(lastCall?.[2]).not.toHaveProperty('dangerouslyUseHTMLString', true)
+      }
       expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(
         'test-restore-receipt',
       )
@@ -268,7 +277,7 @@ describe('备份页面失败反馈', () => {
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('secret')
   })
 
-  it('保存成功后的 Cron 刷新失败只报告刷新失败', async () => {
+  it('保存成功后的 Cron 刷新失败只报告字段级刷新失败，保留保存成功反馈', async () => {
     const { wrapper, read } = await setup(AppBackupSettings)
     read.mockResolvedValueOnce({
       status: 500,
@@ -278,8 +287,176 @@ describe('备份页面失败反馈', () => {
       instance: '/request-errors/ComponentTestFailure0001',
     })
     await click(wrapper, '保存配置')
+    await vi.advanceTimersByTimeAsync(100)
     expect(wrapper.get('.backup-save-status').text()).toContain('备份配置保存成功')
-    expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('Cron 表达式无效')
+    expect(wrapper.get('.el-form-item__error').text()).toContain('Cron 表达式无效')
+    expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+
+  it('备份设置放弃更改恢复 CronSelector 预设下拉态，并支持 300ms 防抖、竞态隔离与卸载清理', async () => {
+    const { wrapper, read } = await setup(AppBackupSettings)
+    const cronSelector = wrapper.findComponent(CronSelector)
+    const presetSelect = cronSelector.findComponent(ElSelect)
+    expect(presetSelect.props('modelValue')).toBe('0 3 * * *')
+
+    // 切到自定义并快速连续输入：300ms 防抖仅发最后一次，且错误仅落在字段级不刷屏 toast
+    presetSelect.vm.$emit('update:modelValue', 'custom')
+    presetSelect.vm.$emit('change', 'custom')
+    await nextTick()
+    const customInput = cronSelector.get<HTMLInputElement>('input[placeholder*="Cron"]')
+
+    read.mockClear()
+    const staleSuccess = createDeferred<unknown>()
+    read.mockReturnValueOnce(staleSuccess.promise)
+    await customInput.setValue('0 4 * * *')
+    await vi.advanceTimersByTimeAsync(299)
+    expect(read).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(read).toHaveBeenCalledTimes(1)
+
+    const failureReply = createDeferred<unknown>()
+    read.mockReturnValueOnce(failureReply.promise)
+    await customInput.setValue('bad cron')
+    staleSuccess.resolve({ status: 200, data: ['2099-01-01 04:00:00'] })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('2099-01-01 04:00:00')
+
+    await vi.advanceTimersByTimeAsync(300)
+    expect(read).toHaveBeenCalledTimes(2)
+    failureReply.resolve({
+      status: 500,
+      message: 'Cron 格式不正确',
+      data: null,
+      error_code: 'TEST_REQUEST_FAILED',
+      instance: '/request-errors/ComponentTestFailure0001',
+    })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(wrapper.get('.el-form-item__error').text()).toContain('Cron 格式不正确')
+    expect(ElMessage.error).not.toHaveBeenCalled()
+
+    // 放弃更改后恢复预设下拉态并隐藏自定义输入框
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+    await click(wrapper, '放弃更改')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(presetSelect.props('modelValue')).toBe('0 3 * * *')
+    expect(cronSelector.find('input[placeholder*="Cron"]').exists()).toBe(false)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+    expect(wrapper.find('.el-form-item__error').exists()).toBe(false)
+
+    // 卸载时清理待触发防抖定时器与在途请求
+    read.mockClear()
+    presetSelect.vm.$emit('update:modelValue', 'custom')
+    presetSelect.vm.$emit('change', 'custom')
+    await nextTick()
+    await cronSelector.get<HTMLInputElement>('input[placeholder*="Cron"]').setValue('0 6 * * *')
+    wrapper.unmount()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('备份记录全状态标签无空类型告警，恢复确认框纯文本渲染 created_reason 防止 HTML 注入', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const statuses = [
+      'pending',
+      'running',
+      'completed',
+      'cancelled',
+      'timeout',
+      'failed',
+      'unconfirmed',
+    ] as const
+    const xssReason = '<img src=x onerror=alert(1)>'
+    const records = statuses.map((status, idx) => ({
+      ...record,
+      id: idx + 1,
+      status,
+      created_reason: idx === 0 ? xssReason : `原因-${status}`,
+    }))
+    const { wrapper } = await setup(AppBackupRecords, records)
+    expect(wrapper.find('.el-table.qms-table').exists()).toBe(true)
+    expect(
+      warn.mock.calls.some((args) => args.join(' ').includes('validation failed for prop "type"')),
+    ).toBe(false)
+
+    await click(wrapper, '恢复')
+    const confirmCall = vi.mocked(ElMessageBox.confirm).mock.lastCall
+    expect(confirmCall?.[2]).not.toHaveProperty('dangerouslyUseHTMLString', true)
+    expect(isVNode(confirmCall?.[0])).toBe(true)
+    expect(extractNoticeText(confirmCall?.[0])).toContain(xssReason)
+  })
+
+  it('备份记录分页受请求代次保护，删除受行级防重入锁保护，卸载后旧失败静默', async () => {
+    const page1 = Array.from({ length: 20 }, (_, idx) => ({
+      ...record,
+      id: idx + 1,
+      file_path: `/backups/p1-${idx + 1}.zip`,
+    }))
+    const { wrapper, read, reply } = await setup(AppBackupRecords, page1)
+
+    // 行级删除防重入锁
+    const pendingDelete = createDeferred<APIResponse<unknown>>()
+    reply.mockReturnValueOnce(pendingDelete.promise)
+    const firstDeleteBtn = () =>
+      wrapper.findAll('button').find((button) => button.text() === '删除')!
+    await firstDeleteBtn().trigger('click')
+    await flushPromises()
+    expect(firstDeleteBtn().attributes('disabled')).toBeDefined()
+    await firstDeleteBtn().trigger('click')
+    await flushPromises()
+    expect(reply).toHaveBeenCalledTimes(1)
+    pendingDelete.resolve({ status: 200, message: '', data: null })
+    await flushPromises()
+
+    // 快速翻页时旧页响应晚到不覆盖新页
+    const staleList = createDeferred<unknown>()
+    const latestList = createDeferred<unknown>()
+    read.mockReturnValueOnce(staleList.promise).mockReturnValueOnce(latestList.promise)
+    const pagination = wrapper.findComponent({ name: 'ResponsivePagination' })
+    pagination.vm.$emit('update:currentPage', 1)
+    pagination.vm.$emit('currentChange', 1)
+    pagination.vm.$emit('update:currentPage', 2)
+    pagination.vm.$emit('currentChange', 2)
+    latestList.resolve({
+      status: 200,
+      data: {
+        list: [{ ...record, id: 99, file_path: '/backups/page-2-only.zip' }],
+        total: 25,
+      },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('page-2-only.zip')
+    staleList.resolve({
+      status: 200,
+      data: {
+        list: [{ ...record, id: 88, file_path: '/backups/stale-page-1.zip' }],
+        total: 25,
+      },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('page-2-only.zip')
+    expect(wrapper.text()).not.toContain('stale-page-1.zip')
+
+    // 卸载后在途列表请求失败不弹错误提示
+    const unmountPending = createDeferred<void>()
+    read.mockImplementationOnce(async () => {
+      await unmountPending.promise
+      throw new AxiosError('late failure', 'ERR_NETWORK')
+    })
+    pagination.vm.$emit('currentChange', 2)
+    wrapper.unmount()
+    unmountPending.resolve()
+    await flushPromises()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+
+  it('上传备份文件信息卡使用无硬格线 .qms-detail-card 风格，文件列表表格含 .qms-table', async () => {
+    const { wrapper } = await setup(AppBackupRestore)
+    expect(wrapper.find('.el-table.qms-table').exists()).toBe(true)
+    await selectFile(wrapper)
+    const fileInfo = wrapper.get('.file-info')
+    expect(fileInfo.classes()).toContain('qms-detail-card')
+    expect(fileInfo.find('.is-bordered').exists()).toBe(false)
   })
 
   it.each(['business', 'limit', 'timeout', 'csrf', 'cancel', 'handled'])(

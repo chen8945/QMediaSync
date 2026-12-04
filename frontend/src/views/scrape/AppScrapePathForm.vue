@@ -433,10 +433,11 @@ import {
   scrapePathErrorOptions,
   type ScrapePath,
 } from '@/api/scrapePaths'
-import { onMounted, ref, reactive, shallowRef, watch, useTemplateRef } from 'vue'
+import { onBeforeUnmount, onMounted, ref, reactive, shallowRef, watch, useTemplateRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
+import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { navigateBackOrReplace } from '@/utils/navigation'
 import { sourceTypeOptions } from '@/utils/sourceTypeUtils'
@@ -542,6 +543,8 @@ const accounts = ref<CloudAccount[]>([])
 const accountsLoading = ref(false)
 
 const selectedCronPreset = ref('')
+let pageActive = true
+const cronRequestGate = createActiveRequestGate(() => pageActive)
 
 const showDirDialog = ref(false)
 const tempSelectedDir = ref<DirInfo | null>(null)
@@ -670,15 +673,21 @@ const confirmSelectDir = () => {
 
 // 验证并解析 Cron 表达式
 const validateCronExpression = async () => {
-  if (!form.cron_expression || form.cron_expression.trim() === '') {
+  if (!pageActive) return
+  const expression = form.cron_expression?.trim() || ''
+  if (!expression) {
+    cronRequestGate.invalidate()
     form.cron_description = ''
     return
   }
 
+  const requestId = cronRequestGate.next()
   try {
-    const data = await validateScrapePathCron(http, form.cron_expression.trim())
+    const data = await validateScrapePathCron(http, expression)
+    if (!cronRequestGate.isCurrent(requestId)) return
     form.cron_description = data.description || '有效表达式'
   } catch (error) {
+    if (!cronRequestGate.isCurrent(requestId)) return
     const failure = parseHttpError(error, {
       ...scrapePathErrorOptions,
       fallbackMessage: 'Cron 表达式验证失败',
@@ -800,6 +809,28 @@ watch(
   },
 )
 
+watch(
+  () => form.cron_expression,
+  (newVal, oldVal) => {
+    if (newVal !== oldVal) {
+      cronRequestGate.invalidate()
+      if (!newVal.trim()) {
+        form.cron_description = ''
+      }
+    }
+  },
+  { flush: 'sync' },
+)
+
+watch(
+  () => form.enable_cron,
+  (enabled) => {
+    if (!enabled) {
+      cronRequestGate.invalidate()
+    }
+  },
+)
+
 onMounted(async () => {
   const id = route.params.id as string
   if (id) {
@@ -809,13 +840,14 @@ onMounted(async () => {
     await loadAccounts()
   }
 })
+
+onBeforeUnmount(() => {
+  pageActive = false
+  cronRequestGate.invalidate()
+})
 </script>
 
 <style scoped>
-.scrape-path-form-page {
-  padding: 20px;
-}
-
 .form-card {
   width: 100%;
   padding: 20px;
@@ -885,11 +917,8 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  height: 500px;
-}
-
-.scrape-path-form-page.is-mobile {
-  padding: 12px;
+  height: min(500px, calc(100dvh - 32px));
+  max-height: calc(100dvh - 32px);
 }
 
 .scrape-path-form-page.is-mobile .form-card {

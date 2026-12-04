@@ -87,10 +87,15 @@
             </el-button>
           </div>
 
-          <div v-if="selectedFile" class="file-info">
-            <el-descriptions :column="isMobile ? 1 : 2" border>
+          <div v-if="selectedFile" class="file-info qms-detail-card">
+            <el-descriptions
+              class="file-info-descriptions"
+              :column="isMobile ? 1 : 2"
+              direction="vertical"
+              size="small"
+            >
               <el-descriptions-item label="文件名">
-                <span class="qms-mono">{{ selectedFile.name }}</span>
+                <span class="qms-mono file-info__value--long">{{ selectedFile.name }}</span>
               </el-descriptions-item>
               <el-descriptions-item label="文件大小">
                 <span class="qms-tabular">{{ formatFileSize(selectedFile.size) }}</span>
@@ -249,6 +254,40 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
 
 .file-info {
   margin-top: 20px;
+  min-width: 0;
+}
+
+.file-info-descriptions :deep(.el-descriptions__body) {
+  background: transparent;
+}
+
+.file-info-descriptions :deep(.el-descriptions__table) {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.file-info-descriptions :deep(.el-descriptions__label.el-descriptions__cell) {
+  padding: 6px 12px 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--qms-text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.file-info-descriptions :deep(.el-descriptions__content.el-descriptions__cell) {
+  padding: 0 12px 10px 0;
+  border: 0;
+  background: transparent;
+  color: var(--qms-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.file-info__value--long {
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .upload-retention-notice {

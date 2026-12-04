@@ -1,6 +1,6 @@
 <template>
   <div class="notification-page">
-    <PageHeader class="notification-page-header">
+    <PageHeader>
       <template #actions>
         <div class="header-actions">
           <ResponsiveIconButton
@@ -21,9 +21,9 @@
       </template>
     </PageHeader>
 
-    <div class="main-content-container notification-channels-container">
+    <div class="main-content-container">
       <div v-if="channels.length === 0 && !loading" class="empty-state">
-        <el-empty description="暂无通知渠道">
+        <el-empty description="暂无通知渠道" :image-size="80">
           <template #image>
             <el-icon :size="64" color="var(--el-text-color-placeholder)"><Bell /></el-icon>
           </template>
@@ -129,21 +129,22 @@
       <div v-if="!selectedChannelType" class="channel-type-selector-wrapper">
         <p class="selector-title">选择通知渠道类型</p>
         <div class="channel-type-selector">
-          <div
+          <button
             v-for="type in channelTypes"
             :key="type.value"
+            type="button"
             class="channel-type-card"
             :class="`type-${type.value}`"
             @click="selectedChannelType = type.value"
           >
-            <div class="channel-type-icon">
+            <span class="channel-type-icon">
               <el-icon :size="28"><component :is="type.icon" /></el-icon>
-            </div>
-            <div class="channel-type-info">
-              <div class="channel-type-name">{{ type.label }}</div>
-              <div class="channel-type-desc">{{ type.description }}</div>
-            </div>
-          </div>
+            </span>
+            <span class="channel-type-info">
+              <span class="channel-type-name">{{ type.label }}</span>
+              <span class="channel-type-desc">{{ type.description }}</span>
+            </span>
+          </button>
         </div>
       </div>
 
@@ -186,7 +187,7 @@
       :width="checkIsMobile ? '95%' : '600px'"
       top="5vh"
     >
-      <el-table :data="currentRules" v-loading="rulesLoading">
+      <el-table class="qms-table" :data="currentRules" v-loading="rulesLoading">
         <el-table-column prop="event_type" label="事件类型" width="180">
           <template #default="{ row }">
             {{ getEventTypeName(row.event_type) }}
@@ -324,9 +325,26 @@ const editingChannel = ref<NotificationChannel | null>(null)
 const currentChannel = ref<NotificationChannel | null>(null)
 const currentRules = ref<NotificationRule[]>([])
 const rulesLoading = ref(false)
-const rulesRequestGate = createActiveRequestGate(() => rulesDialogVisible.value)
+let isActive = true
+const rulesRequestGate = createActiveRequestGate(() => isActive && rulesDialogVisible.value)
+const editRequestGate = createActiveRequestGate(() => isActive)
+const invalidateEditRequest = () => {
+  editRequestGate.invalidate()
+  editLoading.value = false
+}
 watch(rulesDialogVisible, () => rulesRequestGate.invalidate(), { flush: 'sync' })
-onBeforeUnmount(() => rulesRequestGate.invalidate())
+watch(
+  editDialogVisible,
+  (visible) => {
+    if (!visible) invalidateEditRequest()
+  },
+  { flush: 'sync' },
+)
+onBeforeUnmount(() => {
+  isActive = false
+  rulesRequestGate.invalidate()
+  invalidateEditRequest()
+})
 
 // 所有渠道类型选项
 const allChannelTypes = [
@@ -427,6 +445,7 @@ const loadChannels = async () => {
 
 // 显示创建对话框
 const showCreateDialog = () => {
+  invalidateEditRequest()
   selectedChannelType.value = ''
   resetChannelForm()
   createDialogVisible.value = true
@@ -460,6 +479,7 @@ const resetChannelForm = () => {
 
 // 显示编辑对话框
 const showEditDialog = async (channel: NotificationChannel) => {
+  const requestId = editRequestGate.next()
   editingChannel.value = channel
   editLoading.value = true
 
@@ -470,6 +490,10 @@ const showEditDialog = async (channel: NotificationChannel) => {
       channel.channel_type,
       channel.id,
     )
+    if (!editRequestGate.isCurrent(requestId)) return
+
+    resetChannelForm()
+    editingChannel.value = channel
 
     // 填充基本信息
     channelForm.channel_name = channelData.channel_name || ''
@@ -517,9 +541,13 @@ const showEditDialog = async (channel: NotificationChannel) => {
 
     editDialogVisible.value = true
   } catch (error: unknown) {
-    reportError(error, '获取渠道配置失败')
+    if (editRequestGate.isCurrent(requestId)) {
+      reportError(error, '获取渠道配置失败')
+    }
   } finally {
-    editLoading.value = false
+    if (editRequestGate.isCurrent(requestId)) {
+      editLoading.value = false
+    }
   }
 }
 
@@ -531,6 +559,7 @@ const showSaveResult = (result: SettingsSaveResult, successMessage: string) => {
 
 // 创建渠道
 const createChannel = async () => {
+  if (creating.value) return
   if (!selectedChannelType.value) return
   if (!channelForm.channel_name) {
     ElMessage.warning('请输入渠道名称')
@@ -663,6 +692,7 @@ const toggleChannelStatus = async (channel: ChannelWithStatus) => {
 
 // 更新渠道
 const updateChannel = async () => {
+  if (updating.value) return
   if (!editingChannel.value || !channelForm.channel_name) {
     ElMessage.warning('请输入渠道名称')
     return
@@ -830,18 +860,9 @@ onMounted(() => {
   padding: 0;
 }
 
-.notification-page :deep(.notification-page-header) {
-  margin-bottom: 0;
-  padding: 20px 24px;
-}
-
 .header-actions {
   display: flex;
   gap: 8px;
-}
-
-.notification-channels-container {
-  padding: 20px 24px;
 }
 
 .empty-state {
@@ -1029,6 +1050,7 @@ onMounted(() => {
 }
 
 .channel-type-card {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -1036,15 +1058,24 @@ onMounted(() => {
   border-radius: var(--qms-radius-inner);
   border: 1px solid var(--qms-border-subtle);
   cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: inherit;
   transition:
     border-color 0.15s ease,
     background-color 0.15s ease;
   background: var(--qms-bg-surface);
 }
 
-.channel-type-card:hover {
+.channel-type-card:hover,
+.channel-type-card:focus-visible {
   border-color: var(--qms-brand-border);
   background: var(--qms-bg-subtle);
+}
+
+.channel-type-card:focus-visible {
+  outline: 2px solid var(--qms-brand);
+  outline-offset: 2px;
 }
 
 .channel-type-card .channel-type-icon {
@@ -1084,9 +1115,13 @@ onMounted(() => {
 
 .channel-type-info {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .channel-type-card .channel-type-name {
+  display: block;
   font-size: 15px;
   font-weight: 600;
   color: var(--qms-text-primary);
@@ -1094,15 +1129,12 @@ onMounted(() => {
 }
 
 .channel-type-card .channel-type-desc {
+  display: block;
   font-size: 12px;
   color: var(--qms-text-secondary);
 }
 
 @media (max-width: 768px) {
-  .notification-page :deep(.notification-page-header) {
-    padding: 10px 12px;
-  }
-
   .header-actions {
     display: flex;
     width: 100%;
@@ -1112,10 +1144,6 @@ onMounted(() => {
 
   .header-actions :deep(.el-button + .el-button) {
     margin-left: 0;
-  }
-
-  .notification-channels-container {
-    padding: 12px;
   }
 
   .channels-grid {

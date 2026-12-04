@@ -1,7 +1,16 @@
 // @vitest-environment happy-dom
 import axios, { CanceledError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { ElDialog, ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
+import {
+  ElButton,
+  ElDialog,
+  ElEmpty,
+  ElMessage,
+  ElMessageBox,
+  ElSwitch,
+  ElTable,
+  type MessageBoxData,
+} from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppNotificationChannels from '@/views/settings/AppNotificationChannels.vue'
 import { httpKey } from '@/http/client'
@@ -511,7 +520,9 @@ describe('通知渠道创建字段兼容', () => {
     )
     await click(wrapper, '编辑渠道')
     const form = dialog(wrapper, '编辑渠道 - 通知渠道')
-    await form.get('.webhook-header-row button').trigger('click')
+    const deleteHeaderButton = form.get('.webhook-header-row button')
+    expect(deleteHeaderButton.attributes('aria-label')).toBe('删除 Header')
+    await deleteHeaderButton.trigger('click')
     await form.get('select[placeholder="选择鉴权方式"]').setValue('none')
     const savedMessage = 'updated-channel-feedback'
     transport.reply.mockResolvedValueOnce(success(null, undefined, savedMessage))
@@ -601,5 +612,256 @@ describe('通知渠道创建字段兼容', () => {
     await deleteBtn.trigger('click')
     await flushPromises()
     expect(ElMessageBox.confirm).toHaveBeenCalledOnce()
+  })
+
+  it('弹窗禁用遮罩关闭、空态尺寸 80、规则表挂载 qms-table、Webhook 删除头带无障碍标签、渠道类型卡片为原生按钮', async () => {
+    const transport = createHTTP('webhook')
+    transport.read.mockResolvedValueOnce(success([]))
+    const emptyWrapper = await mountPage(transport)
+    expect(emptyWrapper.getComponent(ElEmpty).props('imageSize')).toBe(80)
+
+    await click(emptyWrapper, '添加渠道')
+    const createDialog = dialog(emptyWrapper, '添加通知渠道')
+    expect(createDialog.props('closeOnClickModal')).toBe(false)
+
+    const typeCards = createDialog.findAll('.channel-type-card')
+    expect(typeCards.length).toBeGreaterThan(0)
+    typeCards.forEach((card) => {
+      expect(card.element.tagName).toBe('BUTTON')
+      expect(card.attributes('type')).toBe('button')
+    })
+
+    await createDialog.get('.channel-type-card.type-webhook').trigger('click')
+    await click(createDialog, '添加 Header')
+    expect(createDialog.get('.webhook-header-row button').attributes('aria-label')).toBe(
+      '删除 Header',
+    )
+
+    const wrapper = await mountPage(createHTTP('telegram'))
+    await click(wrapper, '编辑渠道')
+    expect(dialog(wrapper, '编辑渠道 - 通知渠道').props('closeOnClickModal')).toBe(false)
+    await click(dialog(wrapper, '编辑渠道 - 通知渠道'), '取消')
+
+    await click(wrapper, '通知规则')
+    const rulesDialog = dialog(wrapper, '通知渠道 - 通知规则')
+    expect(rulesDialog.getComponent(ElTable).classes()).toContain('qms-table')
+  })
+
+  it('渠道开关、测试、删除与表单提交具备防重入锁', async () => {
+    const transport = createHTTP('telegram')
+    const wrapper = await mountPage(transport)
+
+    // _switching 防重入
+    const switchPending = createDeferred<ReturnType<typeof success>>()
+    transport.reply.mockReturnValueOnce(switchPending.promise)
+    const switchComp = wrapper.getComponent(ElSwitch)
+    await switchComp.trigger('click')
+    await flushPromises()
+    expect(switchComp.props('loading')).toBe(true)
+    switchComp.vm.$emit('change', true)
+    await flushPromises()
+    expect(transport.reply).toHaveBeenCalledTimes(1)
+    switchPending.resolve(success())
+    await flushPromises()
+    expect(switchComp.props('loading')).toBe(false)
+
+    // _testing 防重入
+    const testPending = createDeferred<ReturnType<typeof success>>()
+    transport.reply.mockReturnValueOnce(testPending.promise)
+    const testBtn = wrapper.findAllComponents(ElButton).find((button) => button.text() === '测试')!
+    await testBtn.trigger('click')
+    await flushPromises()
+    expect(testBtn.props('loading')).toBe(true)
+    testBtn.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(transport.reply).toHaveBeenCalledTimes(2)
+    testPending.resolve(success())
+    await flushPromises()
+    expect(testBtn.props('loading')).toBe(false)
+
+    // _deleting 防重入
+    const deletePending = createDeferred<ReturnType<typeof success>>()
+    transport.reply.mockReturnValueOnce(deletePending.promise)
+    const deleteBtn = wrapper
+      .findAllComponents(ElButton)
+      .find((button) => button.attributes('aria-label') === '删除渠道')!
+    await deleteBtn.trigger('click')
+    await flushPromises()
+    expect(deleteBtn.props('loading')).toBe(true)
+    deleteBtn.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+    expect(transport.reply).toHaveBeenCalledTimes(3)
+    deletePending.resolve(failure())
+    await flushPromises()
+    expect(deleteBtn.props('loading')).toBe(false)
+
+    // createChannel 防重入
+    const createPending = createDeferred<ReturnType<typeof success>>()
+    transport.reply.mockReturnValueOnce(createPending.promise)
+    const form = await createForm(wrapper, 'telegram')
+    await field(form, 'Bot Token').setValue('tok')
+    await field(form, 'Chat ID').setValue('100')
+    const createBtn = form.findAllComponents(ElButton).find((button) => button.text() === '创建')!
+    createBtn.vm.$emit('click', new MouseEvent('click'))
+    createBtn.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(createBtn.props('loading')).toBe(true)
+    expect(transport.reply).toHaveBeenCalledTimes(4)
+    createPending.resolve(failure())
+    await flushPromises()
+    expect(createBtn.props('loading')).toBe(false)
+    await click(form, '取消')
+
+    // updateChannel 防重入
+    const updatePending = createDeferred<ReturnType<typeof success>>()
+    transport.reply.mockReturnValueOnce(updatePending.promise)
+    await click(wrapper, '编辑渠道')
+    const editForm = dialog(wrapper, '编辑渠道 - 通知渠道')
+    const saveBtn = editForm.findAllComponents(ElButton).find((button) => button.text() === '保存')!
+    saveBtn.vm.$emit('click', new MouseEvent('click'))
+    saveBtn.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(saveBtn.props('loading')).toBe(true)
+    expect(transport.reply).toHaveBeenCalledTimes(5)
+    updatePending.resolve(failure())
+    await flushPromises()
+    expect(saveBtn.props('loading')).toBe(false)
+  })
+
+  it('编辑不同渠道前先重置表单，防止上一渠道字段污染当前渠道', async () => {
+    const channelA = {
+      id: 7,
+      channel_type: 'webhook' as const,
+      channel_name: '渠道 A',
+      is_enabled: true,
+      created_at: 1,
+      updated_at: 1,
+    }
+    const channelB = {
+      id: 8,
+      channel_type: 'webhook' as const,
+      channel_name: '渠道 B',
+      is_enabled: true,
+      created_at: 1,
+      updated_at: 1,
+    }
+    const transport = createHTTP('webhook')
+    transport.read.mockImplementation(async (url: string) => {
+      if (url.endsWith('/channels')) return success([channelA, channelB])
+      if (url.endsWith('/7')) {
+        return success({
+          channel: { ...channelA, description: 'A 专属说明' },
+          config: {
+            endpoint: 'https://a.example/hook',
+            method: 'POST',
+            format: 'json',
+            template: 'A {{content}}',
+            auth_type: 'bearer',
+            auth_token: 'secret-from-a',
+            headers: { 'X-From-A': 'leak' },
+          },
+        })
+      }
+      return success({
+        channel: { ...channelB, description: '' },
+        config: null,
+      })
+    })
+    const wrapper = await mountPage(transport)
+    const editButtons = wrapper
+      .findAllComponents(ElButton)
+      .filter((button) => button.attributes('aria-label') === '编辑渠道')
+
+    await editButtons[0]!.trigger('click')
+    await flushPromises()
+    const dialogA = dialog(wrapper, '编辑渠道 - 渠道 A')
+    expect(dialogA.props('modelValue')).toBe(true)
+    expect(dialogA.findAll('.webhook-header-row')).toHaveLength(1)
+    await click(dialogA, '取消')
+
+    await editButtons[1]!.trigger('click')
+    await flushPromises()
+    const dialogB = dialog(wrapper, '编辑渠道 - 渠道 B')
+    expect(dialogB.props('modelValue')).toBe(true)
+    expect((field(dialogB, '请求地址').element as HTMLInputElement).value).toBe('')
+    expect(dialogB.findAll('.webhook-header-row')).toHaveLength(0)
+
+    await click(dialogB, '保存')
+    const putReq = transport.adapter.mock.calls.find(([config]) => config.method === 'put')![0]
+    const payload = JSON.parse(putReq.data)
+    expect(payload.channel_id).toBe(8)
+    expect(payload.headers).toEqual({})
+    expect(payload).not.toHaveProperty('endpoint')
+    expect(payload).not.toHaveProperty('auth_token')
+    expect(payload).not.toHaveProperty('description')
+  })
+
+  it('showEditDialog 具备请求代次与卸载门控，晚到响应不覆写或弹出错误', async () => {
+    const channelA = {
+      id: 7,
+      channel_type: 'telegram' as const,
+      channel_name: '渠道 A',
+      is_enabled: true,
+      created_at: 1,
+      updated_at: 1,
+    }
+    const channelB = {
+      id: 8,
+      channel_type: 'telegram' as const,
+      channel_name: '渠道 B',
+      is_enabled: true,
+      created_at: 1,
+      updated_at: 1,
+    }
+    const detailA = createDeferred<ReturnType<typeof success>>()
+    const detailB = createDeferred<ReturnType<typeof success>>()
+    const transport = createHTTP('telegram')
+    transport.read
+      .mockResolvedValueOnce(success([channelA, channelB]))
+      .mockReturnValueOnce(detailA.promise)
+      .mockReturnValueOnce(detailB.promise)
+
+    const wrapper = await mountPage(transport)
+    const editButtons = wrapper
+      .findAllComponents(ElButton)
+      .filter((button) => button.attributes('aria-label') === '编辑渠道')
+
+    editButtons[0]!.vm.$emit('click', new MouseEvent('click'))
+    editButtons[1]!.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+
+    detailB.resolve(
+      success({
+        channel: channelB,
+        config: { bot_token: 'token-b', chat_id: '200' },
+      }),
+    )
+    await flushPromises()
+    const editForm = dialog(wrapper, '编辑渠道 - 渠道 B')
+    expect(editForm.props('modelValue')).toBe(true)
+    expect((field(editForm, 'Bot Token').element as HTMLInputElement).value).toBe('token-b')
+
+    detailA.resolve(
+      success({
+        channel: channelA,
+        config: { bot_token: 'stale-token-a', chat_id: '100' },
+      }),
+    )
+    await flushPromises()
+    expect(dialog(wrapper, '编辑渠道 - 渠道 B').props('modelValue')).toBe(true)
+    expect((field(editForm, 'Bot Token').element as HTMLInputElement).value).toBe('token-b')
+
+    // 卸载后在途编辑查询失败保持静默
+    await click(editForm, '取消')
+    const unmountPending = createDeferred<ReturnType<typeof success>>()
+    transport.read.mockReturnValueOnce(unmountPending.promise)
+    editButtons[0]!.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    wrapper.unmount()
+    unmountPending.resolve(failure())
+    await flushPromises()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(console.error).not.toHaveBeenCalled()
   })
 })

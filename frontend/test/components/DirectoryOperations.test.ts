@@ -333,4 +333,70 @@ describe('目录操作结果', () => {
     expect(fetchDirectoryOperations).toHaveBeenCalledOnce()
     expect(success).not.toHaveBeenCalled()
   })
+
+  it('路由快速切离再返回时，已中止旧请求的 finally 不得清空新请求的并发锁与中止句柄', async () => {
+    realtimeConnectionState.value = 'connected'
+    const createControllable = () => {
+      let resolve!: (value: DirectoryOperation[]) => void
+      let reject!: (reason?: unknown) => void
+      const promise = new Promise<DirectoryOperation[]>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+    const first = createControllable()
+    const second = createControllable()
+    const third = createControllable()
+    vi.mocked(fetchDirectoryOperations)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(third.promise)
+      .mockResolvedValue([])
+
+    const { router } = await show('/sync-directories')
+    const firstSignal = vi.mocked(fetchDirectoryOperations).mock.calls[0]![1]
+    expect(fetchDirectoryOperations).toHaveBeenCalledTimes(1)
+
+    // 切离目录页中止请求 #1（Promise 尚未落地），随即迅速切回发起请求 #2
+    await router.push('/settings/user')
+    expect(firstSignal?.aborted).toBe(true)
+
+    await router.push('/sync-directories')
+    expect(fetchDirectoryOperations).toHaveBeenCalledTimes(2)
+    const secondSignal = vi.mocked(fetchDirectoryOperations).mock.calls[1]![1]
+    expect(secondSignal?.aborted).toBe(false)
+
+    // 请求 #1 的 abort reject 异步进入 finally，不能清空请求 #2 的 controller
+    first.reject(new DOMException('The operation was aborted.', 'AbortError'))
+    await flushPromises()
+
+    // 请求 #2 仍在途时收到新事件应被合并到 refreshAgain，而不是并发发起第 3 个请求
+    const listener = vi.mocked(subscribeRealtime).mock.calls.at(-1)![1]
+    listener({ id: 7, status: 'running' })
+    await flushPromises()
+    expect(fetchDirectoryOperations).toHaveBeenCalledTimes(2)
+
+    // 再次切离目录页必须能直接中止请求 #2，证明 #2 的中止句柄未被 #1 的 finally 清空
+    await router.push('/settings/user')
+    expect(secondSignal?.aborted).toBe(true)
+    second.reject(new DOMException('The operation was aborted.', 'AbortError'))
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchDirectoryOperations).toHaveBeenCalledTimes(2)
+
+    // 再次返回后并发互斥与合并补读仍正常工作
+    await router.push('/sync-directories')
+    expect(fetchDirectoryOperations).toHaveBeenCalledTimes(3)
+    const latestListener = vi.mocked(subscribeRealtime).mock.calls.at(-1)![1]
+    latestListener({ id: 7, status: 'completed' })
+    await flushPromises()
+    expect(fetchDirectoryOperations).toHaveBeenCalledTimes(3)
+
+    third.resolve([])
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(0)
+    await flushPromises()
+    expect(fetchDirectoryOperations).toHaveBeenCalledTimes(4)
+  })
 })

@@ -60,7 +60,6 @@ const emit = defineEmits<{
     </template>
     <el-tooltip content="清空当前显示日志" placement="top">
       <el-button
-        type="info"
         :icon="Delete"
         aria-label="清空当前显示日志"
         size="small"
@@ -72,7 +71,6 @@ const emit = defineEmits<{
     </el-tooltip>
     <el-dropdown
       split-button
-      type="success"
       size="small"
       trigger="click"
       placement="bottom-end"

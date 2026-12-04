@@ -20,6 +20,7 @@
 
     <section class="qms-card table-card">
       <el-table
+        class="qms-table"
         :data="apiKeys"
         v-loading="loading"
         stripe

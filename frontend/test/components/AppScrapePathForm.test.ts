@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppScrapePathForm from '@/views/scrape/AppScrapePathForm.vue'
 import { httpKey } from '@/http/client'
 import type { ScrapePath } from '@/api/scrapePaths'
+import { createDeferred } from '../support/deferred'
 
 const DialogStub = defineComponent({
   props: { modelValue: Boolean },
@@ -153,10 +154,68 @@ describe('刮削目录表单请求失败行为', () => {
     expect(wrapper.find('.qms-cron-preview').exists()).toBe(true)
     const cronInput = field(wrapper, 'Cron 表达式').get('input')
     await cronInput.setValue('0 3 * * *')
-    await cronInput.trigger('change')
     await flushPromises()
+    expect(http.post).toHaveBeenCalledTimes(1)
     expect(http.post).toHaveBeenCalledWith('/api/cron/validate', { cron_expression: '0 3 * * *' })
+    expect(ElMessage.error).not.toHaveBeenCalled()
     expect(wrapper.get('.cron-description').text()).toBe('每天 03:00 执行')
+  })
+
+  it('Cron 校验受请求代次门控保护，清空输入与卸载时丢弃过期响应', async () => {
+    vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }))
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { wrapper, http } = await mountForm(undefined, [])
+    await field(wrapper, '定时任务').get('.el-switch').trigger('click')
+    await nextTick()
+    const cronInput = field(wrapper, 'Cron 表达式').get('input')
+
+    const staleReply = createDeferred<unknown>()
+    const latestReply = createDeferred<unknown>()
+    http.post.mockReturnValueOnce(staleReply.promise).mockReturnValueOnce(latestReply.promise)
+
+    await cronInput.setValue('0 1 * * *')
+    await cronInput.setValue('0 2 * * *')
+
+    latestReply.resolve({
+      status: 200,
+      data: { status: 200, data: { description: '每天 02:00 执行' } },
+    })
+    await flushPromises()
+    expect(wrapper.get('.cron-description').text()).toBe('每天 02:00 执行')
+
+    staleReply.resolve({
+      status: 200,
+      data: { status: 200, data: { description: '过期 01:00 描述' } },
+    })
+    await flushPromises()
+    expect(wrapper.get('.cron-description').text()).toBe('每天 02:00 执行')
+
+    // 清空输入后在途旧校验失效，不覆写已清空描述也不报错
+    const clearedPending = createDeferred<void>()
+    http.post.mockImplementationOnce(async () => {
+      await clearedPending.promise
+      throw new Error('stale clear error')
+    })
+    await cronInput.setValue('0 4 * * *')
+    await cronInput.setValue('')
+    clearedPending.resolve()
+    await flushPromises()
+    expect(wrapper.get('.cron-description').text()).toBe('请输入有效的 Cron 表达式')
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(ElMessage.warning).not.toHaveBeenCalled()
+
+    // 卸载后在途请求失败静默
+    const unmountPending = createDeferred<void>()
+    http.post.mockImplementationOnce(async () => {
+      await unmountPending.promise
+      throw new Error('late unmount error')
+    })
+    await cronInput.setValue('0 5 * * *')
+    wrapper.unmount()
+    unmountPending.resolve()
+    await flushPromises()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(ElMessage.warning).not.toHaveBeenCalled()
   })
 })
 

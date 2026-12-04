@@ -103,11 +103,7 @@
             <div class="space-info">
               <el-progress
                 class="space-progress"
-                :percentage="
-                  status.total_space > 0
-                    ? Math.round((status.used_space / status.total_space) * 100)
-                    : 0
-                "
+                :percentage="getSpacePercentage(status.used_space, status.total_space)"
                 :stroke-width="8"
                 :show-text="false"
                 :color="getSpaceColor(status.used_space, status.total_space)"
@@ -364,8 +360,13 @@ const formatExpireTime = (expireTime: string): string => {
   }
 }
 
+const getSpacePercentage = (used: number, total: number): number => {
+  if (total <= 0) return 0
+  return Math.min(100, Math.max(0, Math.round((used / total) * 100)))
+}
+
 const getSpaceColor = (used: number, total: number): string => {
-  if (total === 0) return 'var(--qms-success)'
+  if (total <= 0) return 'var(--qms-success)'
   const percentage = used / total
   if (percentage < 0.5) return 'var(--qms-success)'
   if (percentage < 0.8) return 'var(--qms-warning)'

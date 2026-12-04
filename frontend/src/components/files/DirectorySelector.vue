@@ -19,7 +19,7 @@
           v-if="sortReady && sortCapabilities"
           :options="sortCapabilities"
           :model-value="sortSelection"
-          :disabled="createLoading"
+          :disabled="createLoading || submitting"
           @change="handleSortChange"
         />
         <el-button
@@ -27,7 +27,7 @@
           size="small"
           :icon="Refresh"
           :loading="loading"
-          :disabled="createLoading"
+          :disabled="createLoading || submitting"
           aria-label="刷新目录"
           @click="refreshDirectories"
         >
@@ -51,7 +51,7 @@
     >
       <div class="tree-container" role="tree" aria-label="目录列表">
         <div v-if="treeData.length === 0" class="empty-state">
-          <el-empty description="暂无目录" />
+          <el-empty description="暂无目录" :image-size="60" />
         </div>
         <div v-else>
           <TreeNode
@@ -70,11 +70,15 @@
     </div>
 
     <div class="footer-buttons">
-      <el-button :disabled="!createParent || loading" @click="openCreateDialog"
+      <el-button :disabled="!createParent || loading || submitting" @click="openCreateDialog"
         >新建文件夹</el-button
       >
-      <el-button @click="handleCancel">取消</el-button>
-      <el-button type="primary" :disabled="!selectedDir || loading" @click="handleButtonSelect"
+      <el-button :disabled="submitting" @click="handleCancel">取消</el-button>
+      <el-button
+        type="primary"
+        :loading="submitting"
+        :disabled="!selectedDir || loading || submitting"
+        @click="handleButtonSelect"
         >选择</el-button
       >
     </div>
@@ -133,6 +137,7 @@ interface Props {
   sourceType: string
   accountId?: number
   resetOnSelect?: boolean
+  submitting?: boolean
 }
 
 type DirectoryLoadState = 'unloaded' | 'loading' | 'loaded' | 'error'
@@ -157,6 +162,7 @@ const props = withDefaults(defineProps<Props>(), {
   rootPath: '',
   accountId: 0,
   resetOnSelect: true,
+  submitting: false,
 })
 
 const emit = defineEmits<{
@@ -437,7 +443,7 @@ const reloadDirectories = async (preserveSelection = false, refresh = false): Pr
 
 const loadRootDirectories = () => reloadDirectories()
 const refreshDirectories = () => {
-  if (loading.value || createLoading.value) return
+  if (loading.value || createLoading.value || props.submitting) return
   return reloadDirectories(true, true)
 }
 const handleSortChange = (value: BrowseSortValue) => {
@@ -480,12 +486,13 @@ const retryNode = async (node: TreeNodeData) => {
 }
 
 const handleCancel = () => {
+  if (props.submitting) return
   resetState()
   emit('cancel')
 }
 
 const handleButtonSelect = () => {
-  if (loading.value || !selectedDir.value) return
+  if (loading.value || props.submitting || !selectedDir.value) return
 
   emit('select')
   if (props.resetOnSelect) resetState()
@@ -527,7 +534,7 @@ onBeforeUnmount(() => {
 })
 
 const openCreateDialog = () => {
-  if (!createParent.value || loading.value) return
+  if (!createParent.value || loading.value || props.submitting) return
 
   createForm.value.name = ''
   showCreateDialog.value = true

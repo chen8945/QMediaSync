@@ -111,6 +111,10 @@ const {
   reset: resetDirty,
   discard: discardChanges,
 } = useSettingsDirty(getDirtyState, {
+  normalize: (state) => ({
+    ...state,
+    selectedLibraryIds: [...state.selectedLibraryIds].sort(),
+  }),
   restore: (snapshot) => {
     Object.assign(form, snapshot.form)
     selectedLibraryIds.value = [...snapshot.selectedLibraryIds]

@@ -242,13 +242,13 @@ export default defineConfig(({ mode }) => ({
             },
             {
               name: 'vendor-element-form',
-              test: /[\\/]node_modules[\\/](?:element-plus[\\/]es[\\/]components[\\/](?:form|form-item|select|option|input|input-number|radio|radio-group|radio-button|checkbox|checkbox-group|switch|slider|segmented|tabs|tab-pane|collapse|collapse-item|collapse-transition|descriptions|descriptions-item|popover|popconfirm|upload|image|message-box|dropdown|dropdown-item|dropdown-menu|scrollbar|tree|popper|tooltip|progress|badge|button-group|roving-focus-group|collection)|async-validator|lodash-es|lodash-unified|@ctrl[\\/]tinycolor|dayjs|@popperjs[\\/]core|@vueuse[\\/]core)[\\/]/,
+              test: /[\\/]node_modules[\\/](?:element-plus[\\/]es[\\/]components[\\/](?:form|form-item|select|option|input|input-number|radio|radio-group|radio-button|checkbox|checkbox-group|switch|slider|segmented|tabs|tab-pane|collapse|collapse-item|collapse-transition|descriptions|descriptions-item|popover|popconfirm|upload|image|message-box|dropdown|dropdown-item|dropdown-menu|scrollbar|popper|tooltip|progress|roving-focus-group|collection)|async-validator|lodash-es|lodash-unified|@ctrl[\\/]tinycolor|dayjs|@popperjs[\\/]core|@vueuse[\\/]core)[\\/]/,
               priority: 60,
               minSize: 15_000,
             },
             {
               name: 'vendor-element-table',
-              test: /[\\/]node_modules[\\/]element-plus[\\/]es[\\/]components[\\/](?:table|table-column|table-v2|pagination)[\\/]/,
+              test: /[\\/]node_modules[\\/]element-plus[\\/]es[\\/]components[\\/](?:table|table-column|pagination)[\\/]/,
               priority: 50,
               minSize: 15_000,
             },
@@ -260,11 +260,17 @@ export default defineConfig(({ mode }) => ({
               priority: 25,
             },
             {
+              name: 'backup',
+              test: /[\\/]src[\\/](?:stores|api)[\\/]backup\.ts$/,
+              includeDependenciesRecursively: false,
+              priority: 22,
+            },
+            {
               debugName: 'app-shared',
               name(moduleId, ctx) {
                 const normalized = moduleId.split('\\').join('/')
                 if (
-                  !/\/src\/(?:api\/|constants\/|utils\/|composables\/(?:useActiveRequestGate|useBackgroundRefresh|useDirectoryOperationRefresh|useFeedbackScroll|usePageScrollRestore|useSettingsDirty|useStableList|useVersion)\.ts|components\/common\/(?:CardToolButton|CopyTextButton|EntityCard|PageFooterTips|PageHeader|PageStats|ResponsiveActionBar|ResponsiveIconButton|SettingsDirtyBar|SettingsFeedbackAlert)\.vue)/.test(
+                  !/\/src\/(?:api\/(?!backup\.ts$)|constants\/|utils\/|composables\/(?:useActiveRequestGate|useBackgroundRefresh|useDirectoryOperationRefresh|useFeedbackScroll|usePageScrollRestore|useSettingsDirty|useStableList|useVersion)\.ts|components\/common\/(?:CopyTextButton|EntityCard|PageFooterTips|PageHeader|PageStats|ResponsiveActionBar|SettingsDirtyBar|SettingsFeedbackAlert)\.vue)/.test(
                     normalized,
                   )
                 ) {
@@ -282,10 +288,12 @@ export default defineConfig(({ mode }) => ({
             },
             {
               debugName: 'app-shared-form',
+              // InlineConfirmPopover 依赖 vendor-element-form 的 ElPopover，不能合入 app-shared（会污染首页），
+              // 也不应留在本组（会令 app-shared-table 耦合 33KB 表单包），由 Rolldown 独立拆为轻量共享分包。
               name(moduleId, ctx) {
                 const normalized = moduleId.split('\\').join('/')
                 if (
-                  !/\/src\/(?:components\/common\/(?:CronPreviewInput|CronSelector|InlineConfirmPopover|MetadataExtInput)\.vue|components\/sync\/(?:DirectoryRelationDialog|StrmRegexInput)\.vue|components\/files\/(?:BrowseSortControl|DirectorySelector|TreeNode)\.vue|composables\/useBrowseSort\.ts)/.test(
+                  !/\/src\/(?:components\/common\/(?:CronPreviewInput|CronSelector|MetadataExtInput)\.vue|components\/sync\/(?:DirectoryRelationDialog|StrmRegexInput)\.vue|components\/files\/(?:BrowseSortControl|DirectorySelector|TreeNode)\.vue|composables\/useBrowseSort\.ts)/.test(
                     normalized,
                   )
                 ) {

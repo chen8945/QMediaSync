@@ -36,12 +36,13 @@
   --qms-text-secondary: #6e6e73;
   --qms-text-muted: #86868b;
 
-  /* 品牌主色 */
-  --qms-brand: #007aff;
-  --qms-brand-hover: #0066d6;
+  /* 品牌主色与实心反色文字（所有主题实心控件对比度均 >= 4.5:1） */
+  --qms-brand: #0071e3;
+  --qms-brand-hover: #0062c4;
   --qms-brand-muted: #66afff;
   --qms-brand-soft: rgba(0, 122, 255, 0.1);
   --qms-brand-border: rgba(0, 122, 255, 0.22);
+  --qms-on-brand: #ffffff;
 
   /* 3B 全主题自适应液态玻璃图标 Token */
   --qms-icon-bg: linear-gradient(150deg, #2e9bff 0%, #0070f3 56%, #3b46d6 100%);
@@ -71,18 +72,34 @@
   --qms-status-danger: #d92d20;
   --qms-status-idle: #e5e5ea;
 
-  --qms-success: #1b8a3c;
+  --qms-success: #188038;
+  --qms-success-hover: #136c2e;
+  --qms-success-active: #0f5925;
+  --qms-success-muted: #70be88;
   --qms-success-soft: rgba(52, 199, 89, 0.12);
   --qms-success-border: rgba(52, 199, 89, 0.24);
-  --qms-warning: #bd6500;
+  --qms-on-success: #ffffff;
+  --qms-warning: #ad5a00;
+  --qms-warning-hover: #934c00;
+  --qms-warning-active: #7c4000;
+  --qms-warning-muted: #df9b55;
   --qms-warning-soft: rgba(255, 149, 0, 0.12);
   --qms-warning-border: rgba(255, 149, 0, 0.24);
+  --qms-on-warning: #ffffff;
   --qms-danger: #d92d20;
+  --qms-danger-hover: #b2241c;
+  --qms-danger-active: #961c15;
+  --qms-danger-muted: #ec8a83;
   --qms-danger-soft: rgba(255, 59, 48, 0.1);
   --qms-danger-border: rgba(255, 59, 48, 0.22);
+  --qms-on-danger: #ffffff;
   --qms-info: #5c5c60;
+  --qms-info-hover: #49494d;
+  --qms-info-active: #3a3a3e;
+  --qms-info-muted: #9c9ca1;
   --qms-info-soft: rgba(142, 142, 147, 0.14);
   --qms-info-border: rgba(142, 142, 147, 0.22);
+  --qms-on-info: #ffffff;
 
   /* 开关与布局尺度 */
   --qms-switch-off: #e5e5ea;
@@ -124,32 +141,47 @@ html[data-theme] {
   --el-color-primary-light-7: var(--qms-brand-border);
   --el-color-primary-light-8: var(--qms-brand-border);
   --el-color-primary-light-9: var(--qms-brand-soft);
-  --el-color-primary-dark-2: var(--qms-brand-hover);
+  --el-color-primary-dark-2: var(--qms-brand-active, var(--qms-brand-hover));
 
   --el-color-success: var(--qms-success);
+  --el-color-success-light-3: var(--qms-success-hover);
+  --el-color-success-light-5: var(--qms-success-muted);
   --el-color-success-light-7: var(--qms-success-border);
   --el-color-success-light-8: var(--qms-success-border);
   --el-color-success-light-9: var(--qms-success-soft);
+  --el-color-success-dark-2: var(--qms-success-active, var(--qms-success-hover));
 
   --el-color-warning: var(--qms-warning);
+  --el-color-warning-light-3: var(--qms-warning-hover);
+  --el-color-warning-light-5: var(--qms-warning-muted);
   --el-color-warning-light-7: var(--qms-warning-border);
   --el-color-warning-light-8: var(--qms-warning-border);
   --el-color-warning-light-9: var(--qms-warning-soft);
+  --el-color-warning-dark-2: var(--qms-warning-active, var(--qms-warning-hover));
 
   --el-color-danger: var(--qms-danger);
+  --el-color-danger-light-3: var(--qms-danger-hover);
+  --el-color-danger-light-5: var(--qms-danger-muted);
   --el-color-danger-light-7: var(--qms-danger-border);
   --el-color-danger-light-8: var(--qms-danger-border);
   --el-color-danger-light-9: var(--qms-danger-soft);
+  --el-color-danger-dark-2: var(--qms-danger-active, var(--qms-danger-hover));
 
   --el-color-error: var(--qms-danger);
+  --el-color-error-light-3: var(--qms-danger-hover);
+  --el-color-error-light-5: var(--qms-danger-muted);
   --el-color-error-light-7: var(--qms-danger-border);
   --el-color-error-light-8: var(--qms-danger-border);
   --el-color-error-light-9: var(--qms-danger-soft);
+  --el-color-error-dark-2: var(--qms-danger-active, var(--qms-danger-hover));
 
   --el-color-info: var(--qms-info);
+  --el-color-info-light-3: var(--qms-info-hover);
+  --el-color-info-light-5: var(--qms-info-muted);
   --el-color-info-light-7: var(--qms-info-border);
   --el-color-info-light-8: var(--qms-info-border);
   --el-color-info-light-9: var(--qms-info-soft);
+  --el-color-info-dark-2: var(--qms-info-active, var(--qms-info-hover));
 
   --el-bg-color: var(--qms-bg-surface);
   --el-bg-color-page: var(--qms-bg-canvas);
@@ -191,6 +223,159 @@ html[data-theme] {
   --el-dialog-border-radius: var(--qms-radius-card);
   --el-switch-on-color: var(--qms-switch-on);
   --el-switch-off-color: var(--qms-switch-off);
+}
+
+/* =========================================================================
+ * Element Plus 实心控件反色文字与弹窗宽幅兜底（高于按需加载的组件样式特异性）
+ * ========================================================================= */
+:root .el-button--primary:not(.is-plain):not(.is-text):not(.is-link):not(.is-dashed) {
+  --el-button-text-color: var(--qms-on-brand);
+  --el-button-hover-text-color: var(--qms-on-brand);
+  --el-button-active-text-color: var(--qms-on-brand);
+  --el-button-disabled-text-color: var(--qms-on-brand);
+}
+
+:root .el-button--primary.is-plain {
+  --el-button-hover-text-color: var(--qms-on-brand);
+  --el-button-active-text-color: var(--qms-on-brand);
+}
+
+:root .el-button--primary.is-link {
+  --el-button-hover-link-text-color: var(--el-color-primary-light-3);
+}
+
+:root .el-button--success:not(.is-plain):not(.is-text):not(.is-link):not(.is-dashed) {
+  --el-button-text-color: var(--qms-on-success);
+  --el-button-hover-text-color: var(--qms-on-success);
+  --el-button-active-text-color: var(--qms-on-success);
+  --el-button-disabled-text-color: var(--qms-on-success);
+}
+
+:root .el-button--success.is-plain {
+  --el-button-hover-text-color: var(--qms-on-success);
+  --el-button-active-text-color: var(--qms-on-success);
+}
+
+:root .el-button--success.is-link {
+  --el-button-hover-link-text-color: var(--el-color-success-light-3);
+}
+
+:root .el-button--warning:not(.is-plain):not(.is-text):not(.is-link):not(.is-dashed) {
+  --el-button-text-color: var(--qms-on-warning);
+  --el-button-hover-text-color: var(--qms-on-warning);
+  --el-button-active-text-color: var(--qms-on-warning);
+  --el-button-disabled-text-color: var(--qms-on-warning);
+}
+
+:root .el-button--warning.is-plain {
+  --el-button-hover-text-color: var(--qms-on-warning);
+  --el-button-active-text-color: var(--qms-on-warning);
+}
+
+:root .el-button--warning.is-link {
+  --el-button-hover-link-text-color: var(--el-color-warning-light-3);
+}
+
+:root .el-button--danger:not(.is-plain):not(.is-text):not(.is-link):not(.is-dashed) {
+  --el-button-text-color: var(--qms-on-danger);
+  --el-button-hover-text-color: var(--qms-on-danger);
+  --el-button-active-text-color: var(--qms-on-danger);
+  --el-button-disabled-text-color: var(--qms-on-danger);
+}
+
+:root .el-button--danger.is-plain {
+  --el-button-hover-text-color: var(--qms-on-danger);
+  --el-button-active-text-color: var(--qms-on-danger);
+}
+
+:root .el-button--danger.is-link {
+  --el-button-hover-link-text-color: var(--el-color-danger-light-3);
+}
+
+:root .el-button--info:not(.is-plain):not(.is-text):not(.is-link):not(.is-dashed) {
+  --el-button-text-color: var(--qms-on-info);
+  --el-button-hover-text-color: var(--qms-on-info);
+  --el-button-active-text-color: var(--qms-on-info);
+  --el-button-disabled-text-color: var(--qms-on-info);
+}
+
+:root .el-button--info.is-plain {
+  --el-button-hover-text-color: var(--qms-on-info);
+  --el-button-active-text-color: var(--qms-on-info);
+}
+
+:root .el-button--info.is-link {
+  --el-button-hover-link-text-color: var(--el-color-info-light-3);
+}
+
+:root .el-segmented {
+  --el-segmented-item-selected-color: var(--qms-on-brand);
+}
+
+:root .el-segmented .el-segmented__item.is-selected,
+:root .el-segmented .el-segmented__item.is-selected.is-disabled {
+  color: var(--el-segmented-item-selected-color);
+}
+
+:root .el-tag--dark,
+:root .el-tag--dark.el-tag--primary {
+  --el-tag-text-color: var(--qms-on-brand);
+}
+
+:root .el-tag--dark.el-tag--success {
+  --el-tag-text-color: var(--qms-on-success);
+}
+
+:root .el-tag--dark.el-tag--warning {
+  --el-tag-text-color: var(--qms-on-warning);
+}
+
+:root .el-tag--dark.el-tag--danger,
+:root .el-tag--dark.el-tag--error {
+  --el-tag-text-color: var(--qms-on-danger);
+}
+
+:root .el-tag--dark.el-tag--info {
+  --el-tag-text-color: var(--qms-on-info);
+}
+
+:root .el-tag.el-tag--primary .el-tag__close:hover {
+  color: var(--qms-on-brand);
+}
+
+:root .el-tag.el-tag--success .el-tag__close:hover {
+  color: var(--qms-on-success);
+}
+
+:root .el-tag.el-tag--warning .el-tag__close:hover {
+  color: var(--qms-on-warning);
+}
+
+:root .el-tag.el-tag--danger .el-tag__close:hover,
+:root .el-tag.el-tag--error .el-tag__close:hover {
+  color: var(--qms-on-danger);
+}
+
+:root .el-tag.el-tag--info .el-tag__close:hover {
+  color: var(--qms-on-info);
+}
+
+:root .el-tag--dark .el-tag__close:hover {
+  color: var(--el-tag-text-color);
+}
+
+:root .el-pagination.is-background .btn-prev.is-active,
+:root .el-pagination.is-background .btn-next.is-active,
+:root .el-pagination.is-background .el-pager li.is-active {
+  color: var(--qms-on-brand);
+}
+
+:root .el-checkbox {
+  --el-checkbox-checked-icon-color: var(--qms-on-brand);
+}
+
+.el-dialog:not(.is-fullscreen) {
+  max-width: calc(100vw - 32px);
 }
 
 /* =========================================================================

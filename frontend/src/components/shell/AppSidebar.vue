@@ -6,6 +6,7 @@
   <el-aside
     id="mobile-navigation"
     :width="isMobile ? '250px' : 'var(--qms-sidebar-width, 236px)'"
+    :inert="isMobile && !isMenuOpen"
     :class="[
       'qms-sidebar',
       {
@@ -464,6 +465,7 @@ onUnmounted(() => {
     top: 0;
     left: 0;
     height: 100vh !important;
+    height: 100dvh !important;
     transform: translateX(-100%);
     transition: transform 0.22s ease;
     will-change: transform;

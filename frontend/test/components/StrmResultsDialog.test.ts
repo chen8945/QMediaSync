@@ -64,6 +64,7 @@ describe('STRM 后处理结果', () => {
       },
     })
     await flushPromises()
+    expect(wrapper.find('.qms-table').exists()).toBe(true)
     expect(get).toHaveBeenLastCalledWith('/api/strm/tasks', {
       params: expect.objectContaining({ sync_path_id: 8, page_size: 20 }),
     })

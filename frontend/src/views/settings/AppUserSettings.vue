@@ -13,7 +13,7 @@
           <el-input
             v-model="formData.username"
             placeholder="请输入新的管理员用户名"
-            :disabled="loading"
+            :disabled="formDisabled"
             maxlength="20"
           />
           <div class="form-help">用户名长度必须在 3 到 20 个字符之间</div>
@@ -24,7 +24,7 @@
             v-model="formData.password"
             placeholder="请输入管理员密码"
             type="password"
-            :disabled="loading"
+            :disabled="formDisabled"
             show-password
             maxlength="100"
           />
@@ -36,7 +36,7 @@
             v-model="formData.confirmPassword"
             placeholder="请再次输入密码"
             type="password"
-            :disabled="loading"
+            :disabled="formDisabled"
             show-password
             maxlength="100"
           />
@@ -48,12 +48,20 @@
             <el-button
               type="primary"
               @click="saveSettings"
-              :disabled="!hasCredentialChanges"
-              :loading="loading"
+              :disabled="!canSubmit"
+              :loading="saving"
               size="large"
               :icon="Check"
             >
               保存设置
+            </el-button>
+            <el-button
+              v-if="!userLoaded"
+              :loading="initialLoading"
+              :disabled="saving"
+              @click="loadCurrentUsername"
+            >
+              重试加载
             </el-button>
           </template>
         </ResponsiveActionBar>
@@ -75,8 +83,8 @@
 
     <SettingsDirtyBar
       :dirty="isDirty"
-      :saving="loading"
-      :save-disabled="!hasCredentialChanges"
+      :saving="saving"
+      :save-disabled="!canSubmit"
       @save="saveSettings"
       @discard="discard"
     />
@@ -84,7 +92,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, shallowRef } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Check } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
@@ -116,12 +124,16 @@ const authStore = useAuthStore()
 const router = useRouter()
 const { isMobile: checkIsMobile } = useDeviceType()
 const http = useHttpClient()
-const loading = shallowRef(false)
+const initialCachedUsername = authStore.user?.username?.trim() || ''
+const initialLoading = shallowRef(false)
+const userLoaded = shallowRef(initialCachedUsername !== '')
+const saving = shallowRef(false)
 const saveStatus = shallowRef<SettingsFeedback | null>(null)
-const originalUsername = shallowRef('')
+const originalUsername = shallowRef(initialCachedUsername)
+let mounted = true
 
 const formData = reactive<UserSettings>({
-  username: '',
+  username: initialCachedUsername,
   password: '',
   confirmPassword: '',
 })
@@ -138,8 +150,18 @@ const {
   }),
 })
 
+if (initialCachedUsername !== '') {
+  markSaved({ username: initialCachedUsername, password: '', confirmPassword: '' })
+}
+
+const formDisabled = computed(() => initialLoading.value || saving.value || !userLoaded.value)
+
 const hasCredentialChanges = computed(
   () => formData.username.trim() !== originalUsername.value || formData.password !== '',
+)
+
+const canSubmit = computed(
+  () => userLoaded.value && !initialLoading.value && !saving.value && hasCredentialChanges.value,
 )
 
 // 表单验证
@@ -173,7 +195,7 @@ const validateForm = (): boolean => {
 
 // 保存设置
 const saveSettings = async () => {
-  if (!hasCredentialChanges.value) {
+  if (!canSubmit.value) {
     return
   }
   if (!validateForm()) {
@@ -181,7 +203,7 @@ const saveSettings = async () => {
   }
 
   try {
-    loading.value = true
+    saving.value = true
     saveStatus.value = null
 
     const savedUsername = formData.username.trim()
@@ -212,7 +234,7 @@ const saveSettings = async () => {
   } catch (error) {
     showSettingsError(error, '保存用户设置失败')
   } finally {
-    loading.value = false
+    saving.value = false
   }
 }
 
@@ -233,26 +255,44 @@ const showSettingsError = (error: unknown, fallbackMessage: string, reveal = tru
 
 // 组件挂载时加载当前用户名
 onMounted(() => {
-  loadCurrentUsername()
+  void loadCurrentUsername()
+})
+
+onBeforeUnmount(() => {
+  mounted = false
 })
 
 // 加载当前用户名
 const loadCurrentUsername = async () => {
-  formData.username = authStore.user?.username || ''
-  let loaded = true
-  if (formData.username === '') {
-    try {
-      const user = await fetchCurrentUser(http)
-      formData.username = user.username
-    } catch (error) {
-      loaded = false
-      resetDirty()
-      showSettingsError(error, '加载当前用户名失败', false)
-    }
-  }
-  originalUsername.value = formData.username.trim()
-  if (loaded) {
+  if (initialLoading.value) return
+  saveStatus.value = null
+  const cachedUsername = authStore.user?.username?.trim() || ''
+  if (cachedUsername !== '') {
+    formData.username = cachedUsername
+    originalUsername.value = cachedUsername
+    userLoaded.value = true
     markSaved({ username: originalUsername.value, password: '', confirmPassword: '' })
+    return
+  }
+
+  initialLoading.value = true
+  userLoaded.value = false
+  try {
+    const user = await fetchCurrentUser(http)
+    if (!mounted) return
+    const loadedUsername = user.username.trim()
+    formData.username = loadedUsername
+    originalUsername.value = loadedUsername
+    userLoaded.value = true
+    markSaved({ username: originalUsername.value, password: '', confirmPassword: '' })
+  } catch (error) {
+    if (!mounted) return
+    userLoaded.value = false
+    originalUsername.value = ''
+    resetDirty()
+    showSettingsError(error, '加载当前用户名失败', false)
+  } finally {
+    if (mounted) initialLoading.value = false
   }
 }
 </script>

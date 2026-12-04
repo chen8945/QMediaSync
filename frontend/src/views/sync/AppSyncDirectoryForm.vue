@@ -3,7 +3,7 @@
     <PageHeader actions-position="start">
       <template #actions>
         <el-button type="primary" :icon="ArrowLeft" @click="goBack" size="large" link>
-          返回 STRM 同步目录
+          返回同步目录
         </el-button>
       </template>
     </PageHeader>
@@ -467,10 +467,20 @@ import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { accountPublicMessages, listAccounts } from '@/api/accounts'
-import { computed, onMounted, ref, reactive, watch, useTemplateRef, type Ref } from 'vue'
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  reactive,
+  watch,
+  useTemplateRef,
+  type Ref,
+} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
+import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { navigateBackOrReplace } from '@/utils/navigation'
 import { sourceTypeOptions } from '@/utils/sourceTypeUtils'
@@ -601,6 +611,8 @@ const versionInfo = ref<VersionInfo | null>(null)
 
 const cronTimes = ref<(string | number)[]>([])
 const cronTimesLoading = ref(false)
+let pageActive = true
+const cronRequestGate = createActiveRequestGate(() => pageActive)
 const syncCronExamples: readonly CronPresetExample[] = [
   { expr: '0 0 * * *', desc: '每天 0 点执行' },
   { expr: '0 */6 * * *', desc: '每 6 小时执行一次' },
@@ -1079,19 +1091,28 @@ const buildSaveSyncPathPayload = (): SaveSyncPathPayload => {
 }
 
 const loadCronTimes = async () => {
-  if (!form.cron) {
+  if (!pageActive) return
+  if (!form.cron || !form.cron.trim()) {
+    cronRequestGate.invalidate()
     cronTimes.value = []
+    cronTimesLoading.value = false
     return
   }
 
+  const requestId = cronRequestGate.next()
   try {
     cronTimesLoading.value = true
-    cronTimes.value = await fetchCronTimes(http, form.cron)
+    const times = await fetchCronTimes(http, form.cron)
+    if (!cronRequestGate.isCurrent(requestId)) return
+    cronTimes.value = times
   } catch (error) {
+    if (!cronRequestGate.isCurrent(requestId)) return
     cronTimes.value = []
     reportRequestError(error, '获取 Cron 执行时间失败')
   } finally {
-    cronTimesLoading.value = false
+    if (cronRequestGate.isCurrent(requestId)) {
+      cronTimesLoading.value = false
+    }
   }
 }
 
@@ -1441,9 +1462,12 @@ watch(
   () => form.cron,
   (newVal, oldVal) => {
     if (newVal !== oldVal) {
+      cronRequestGate.invalidate()
       cronTimes.value = []
+      cronTimesLoading.value = false
     }
   },
+  { flush: 'sync' },
 )
 
 onMounted(async () => {
@@ -1455,13 +1479,14 @@ onMounted(async () => {
     await loadDirectoryData(Number(id))
   }
 })
+
+onBeforeUnmount(() => {
+  pageActive = false
+  cronRequestGate.invalidate()
+})
 </script>
 
 <style scoped>
-.sync-directory-form-page {
-  padding: 20px;
-}
-
 .form-card {
   width: 100%;
   padding: 20px;
@@ -1562,10 +1587,6 @@ onMounted(async () => {
   border: 1px solid var(--qms-border-subtle);
   font-family: var(--qms-font-mono);
   word-break: break-all;
-}
-
-.sync-directory-form-page.is-mobile {
-  padding: 12px;
 }
 
 .sync-directory-form-page.is-mobile .form-card {

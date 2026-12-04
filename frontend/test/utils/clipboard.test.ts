@@ -4,7 +4,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { copyText } from '@/utils/clipboard'
 
 describe('copyText', () => {
+  const originalExecCommandDescriptor = Object.getOwnPropertyDescriptor(document, 'execCommand')
+
   afterEach(() => {
+    vi.unstubAllGlobals()
+    if (originalExecCommandDescriptor) {
+      Object.defineProperty(document, 'execCommand', originalExecCommandDescriptor)
+    } else {
+      delete (document as Partial<Document>).execCommand
+    }
     vi.restoreAllMocks()
     document.body.innerHTML = ''
   })

@@ -7,10 +7,6 @@
   margin: 0 auto;
 }
 
-.flex {
-  display: flex;
-}
-
 /* 长文本浮层保留换行和路径摘要的连续断行。 */
 .qms-contained-tooltip {
   max-width: 90%;

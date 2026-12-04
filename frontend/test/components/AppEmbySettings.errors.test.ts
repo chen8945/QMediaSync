@@ -472,4 +472,59 @@ describe('Emby 设置请求反馈', () => {
     await act('保存设置')
     expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
   })
+
+  it('取消勾选媒体库后再重新勾选不因数组顺序变化触发假 dirty', async () => {
+    const libraries = [
+      { library_id: 'lib-a', name: '电影' },
+      { library_id: 'lib-b', name: '剧集' },
+    ]
+    const config = {
+      ...settings,
+      sync_all_libraries: 0,
+      selected_libraries: '["lib-a","lib-b"]',
+    }
+    const getReply = vi.fn(async (url: string): Promise<APIResponse<unknown>> => {
+      if (url.endsWith('/setting/emby-config'))
+        return { status: 200, message: '', data: { exists: true, config } }
+      if (url.endsWith('/emby/libraries')) return { status: 200, message: '', data: libraries }
+      if (url.endsWith('/setting/cron')) return { status: 200, message: '', data: [] }
+      return {
+        status: 200,
+        message: '',
+        data: { is_running: false, sync_enabled: 1, total_items: 0, last_error: '' },
+      }
+    })
+    const adapter = vi.fn(async (req) => {
+      const responseBody = await getReply(req.url)
+      return {
+        config: req,
+        status: responseBody.status,
+        statusText: 'OK',
+        headers: {},
+        data: responseBody,
+      }
+    })
+    const wrapper = mount(MediaServerSettings, {
+      props: { serverType: 'emby', active: true },
+      attachTo: document.body,
+      global: {
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: { PageHeader: true, RouterLink: true },
+      },
+    })
+    await flushPromises()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    const movieCheckbox = wrapper
+      .findAll('.library-checkbox')
+      .find((item) => item.text().trim() === '电影')!
+      .get('input[type="checkbox"]')
+    await movieCheckbox.setValue(false)
+    await flushPromises()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    await movieCheckbox.setValue(true)
+    await flushPromises()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+  })
 })

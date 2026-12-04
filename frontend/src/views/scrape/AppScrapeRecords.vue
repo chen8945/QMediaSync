@@ -25,7 +25,7 @@
               description="删除后对应文件会在下次扫描时重新识别和刮削。"
               confirm-text="确定删除"
               confirm-type="danger"
-              :disabled="selectedRecords.length === 0 || deletingSelected"
+              :disabled="selectedRecords.length === 0 || hasActiveBatchMutation"
               :loading="deletingSelected"
               @confirm="handleDeleteSelectedRecords"
             >
@@ -41,7 +41,7 @@
                   >
                     <el-button
                       type="danger"
-                      :disabled="selectedRecords.length === 0"
+                      :disabled="selectedRecords.length === 0 || hasActiveBatchMutation"
                       :loading="deletingSelected"
                       >删除所选记录</el-button
                     >
@@ -54,7 +54,7 @@
               description="所选记录会被标记为待整理，并在下次整理时重试。"
               confirm-text="确定"
               confirm-type="warning"
-              :disabled="selectedRecords.length === 0 || renamingSelected"
+              :disabled="selectedRecords.length === 0 || hasActiveBatchMutation"
               :loading="renamingSelected"
               @confirm="handleRename"
             >
@@ -70,7 +70,7 @@
                   >
                     <el-button
                       type="warning"
-                      :disabled="selectedRecords.length === 0"
+                      :disabled="selectedRecords.length === 0 || hasActiveBatchMutation"
                       :loading="renamingSelected"
                       >重新整理所选</el-button
                     >
@@ -84,13 +84,31 @@
         <div class="action-group">
           <div class="action-buttons">
             <el-tooltip content="将同一部电视剧的所有集合并为一条记录，方便查看" placement="top">
-              <el-button type="primary" @click="toggleMergeEpisodes">
+              <el-button
+                :type="isMerged ? 'primary' : undefined"
+                :plain="isMerged"
+                @click="toggleMergeEpisodes"
+              >
                 {{ isMerged ? '显示电视剧集' : '合并电视剧集' }}
               </el-button>
             </el-tooltip>
-            <el-button type="warning" @click="handleDeleteFailedRecords">清除失败记录</el-button>
+            <el-button
+              type="warning"
+              :loading="clearingFailed"
+              :disabled="hasActiveBatchMutation"
+              @click="handleDeleteFailedRecords"
+            >
+              清除失败记录
+            </el-button>
             <el-tooltip content="删除所有刮削记录，慎用！" placement="top">
-              <el-button type="danger" @click="handleTruncateAll">清空记录</el-button>
+              <el-button
+                type="danger"
+                :loading="truncatingAll"
+                :disabled="hasActiveBatchMutation"
+                @click="handleTruncateAll"
+              >
+                清空记录
+              </el-button>
             </el-tooltip>
           </div>
         </div>
@@ -129,7 +147,8 @@
     <div class="table-section">
       <div class="table-container">
         <ResponsiveRecordTable
-          class="qms-table scrape-record-table"
+          ref="recordTableRef"
+          class="scrape-record-table"
           :rows="records"
           :columns="scrapeRecordColumns"
           :actions="scrapeRecordActions"
@@ -318,7 +337,7 @@ import {
   shallowRef,
   useTemplateRef,
 } from 'vue'
-import { Finished, Refresh, View } from '@element-plus/icons-vue'
+import { Finished, Loading, Refresh, View } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const http = useHttpClient()
@@ -351,6 +370,7 @@ const pageState = pageStateStore.getPageState('scrape-records', {
 })
 const { initialLoading, isRefreshing, runRefresh } = useBackgroundRefresh()
 const pageContainerRef = useTemplateRef<HTMLElement>('pageContainerRef')
+const recordTableRef = useTemplateRef<{ clearSelection?: () => void }>('recordTableRef')
 const activeStatusTooltip = shallowRef<{ trigger: HTMLElement; content: string } | null>(null)
 const activePathTooltipTrigger = shallowRef<HTMLElement | null>(null)
 const activePathTooltipRows = shallowRef<ScrapeRecord[]>([])
@@ -398,6 +418,8 @@ const selectedRecords = ref<ScrapeRecord[]>([])
 const queryLoading = ref(false)
 const deletingSelected = ref(false)
 const renamingSelected = ref(false)
+const clearingFailed = ref(false)
+const truncatingAll = ref(false)
 const { isMobile: isMobileView } = useDeviceType()
 const scrapeStatusOptions = [
   { label: '全部', value: '' },
@@ -429,6 +451,14 @@ const recordActionContextVersion = ref(0)
 const activeRecordActionContext = ref<RecordActionContextSnapshot | null>(null)
 const scrapeRecordsMutationContextVersion = ref(0)
 const activeScrapeRecordsMutationContext = ref<ScrapeRecordsMutationContextSnapshot | null>(null)
+const hasActiveBatchMutation = computed(
+  () =>
+    activeScrapeRecordsMutationContext.value !== null ||
+    deletingSelected.value ||
+    renamingSelected.value ||
+    clearingFailed.value ||
+    truncatingAll.value,
+)
 const pendingScrapeRecordsRefresh = ref(false)
 let isPageActive = false
 const scrapeRecordsRequestGate = createActiveRequestGate(() => isPageActive)
@@ -513,6 +543,8 @@ function invalidateScrapeRecordsMutationContext() {
   activeScrapeRecordsMutationContext.value = null
   deletingSelected.value = false
   renamingSelected.value = false
+  clearingFailed.value = false
+  truncatingAll.value = false
 }
 
 function startScrapeRecordsMutationContext(): ScrapeRecordsMutationContextSnapshot {
@@ -717,6 +749,11 @@ function applyLoadedScrapeRecords(rows: ScrapeRecord[]) {
   records.value = mergeStableList(records.value, visibleRows, (row) => row.id)
 }
 
+function clearSelectedRecords() {
+  selectedRecords.value = []
+  recordTableRef.value?.clearSelection?.()
+}
+
 function clearRecordsForReload({ resetTotal }: { resetTotal: boolean }) {
   clearCellTooltips()
   queryLoading.value = true
@@ -728,7 +765,7 @@ function clearRecordsForReload({ resetTotal }: { resetTotal: boolean }) {
   if (resetTotal) {
     total.value = 0
   }
-  selectedRecords.value = []
+  clearSelectedRecords()
   isMerged.value = false
   pageStateStore.setExpandedRowKeys('scrape-records', [])
 }
@@ -931,7 +968,7 @@ const handleExportErrors = () => {
 
 // 删除所选刮削记录
 const handleDeleteSelectedRecords = async () => {
-  if (deletingSelected.value) {
+  if (hasActiveBatchMutation.value) {
     return
   }
 
@@ -956,8 +993,8 @@ const handleDeleteSelectedRecords = async () => {
     }
 
     showOperationResult(result, '删除成功')
-    // 清空选择
-    selectedRecords.value = []
+    // 清空选择并同步清除内部表格勾选态
+    clearSelectedRecords()
     // 刷新记录列表
     loadRecords()
   } catch (error) {
@@ -978,7 +1015,7 @@ const handleDeleteSelectedRecords = async () => {
 }
 
 const handleRename = async () => {
-  if (renamingSelected.value) {
+  if (hasActiveBatchMutation.value) {
     return
   }
 
@@ -1003,8 +1040,8 @@ const handleRename = async () => {
     }
 
     showOperationResult(result, '重新整理成功')
-    // 清空选择
-    selectedRecords.value = []
+    // 清空选择并同步清除内部表格勾选态
+    clearSelectedRecords()
     // 刷新记录列表
     loadRecords()
   } catch (error) {
@@ -1216,6 +1253,10 @@ const openRollbackReScrapeDialog = () => {
 }
 
 const handleDeleteFailedRecords = async () => {
+  if (hasActiveBatchMutation.value) {
+    return
+  }
+
   const operationContext = startScrapeRecordsMutationContext()
 
   try {
@@ -1223,6 +1264,7 @@ const handleDeleteFailedRecords = async () => {
       return
     }
 
+    clearingFailed.value = true
     const result = await clearFailedScrapeRecords(http)
 
     if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
@@ -1230,6 +1272,7 @@ const handleDeleteFailedRecords = async () => {
     }
 
     showOperationResult(result, '刮削失败记录已清除')
+    clearSelectedRecords()
     loadRecords()
   } catch (error) {
     if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
@@ -1242,12 +1285,17 @@ const handleDeleteFailedRecords = async () => {
     })
   } finally {
     if (isScrapeRecordsMutationContextCurrent(operationContext)) {
+      clearingFailed.value = false
       finishScrapeRecordsMutationContext(operationContext)
     }
   }
 }
 
 const handleTruncateAll = async () => {
+  if (hasActiveBatchMutation.value) {
+    return
+  }
+
   const operationContext = startScrapeRecordsMutationContext()
 
   try {
@@ -1277,6 +1325,7 @@ const handleTruncateAll = async () => {
       return
     }
 
+    truncatingAll.value = true
     // 发送请求
     const result = await truncateScrapeRecords(http)
 
@@ -1285,8 +1334,8 @@ const handleTruncateAll = async () => {
     }
 
     showOperationResult(result, '清空记录成功')
-    // 清空选择
-    selectedRecords.value = []
+    // 清空选择并同步清除内部表格勾选态
+    clearSelectedRecords()
     // 刷新记录列表
     loadRecords()
   } catch (error) {
@@ -1303,6 +1352,7 @@ const handleTruncateAll = async () => {
     }
   } finally {
     if (isScrapeRecordsMutationContextCurrent(operationContext)) {
+      truncatingAll.value = false
       finishScrapeRecordsMutationContext(operationContext)
     }
   }

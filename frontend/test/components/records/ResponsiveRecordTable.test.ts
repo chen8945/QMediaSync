@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
-import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { ref } from 'vue'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import RecordActionButtons from '@/components/records/RecordActionButtons.vue'
 import RecordDetailDescriptions from '@/components/records/RecordDetailDescriptions.vue'
+import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
 import { useResponsiveRecordTable } from '@/composables/useResponsiveRecordTable'
 import type { RecordAction, RecordColumn } from '@/types/recordTable'
 
@@ -92,5 +93,39 @@ describe('响应式记录表', () => {
 
     await buttons[0]?.trigger('click')
     expect(wrapper.emitted('action')).toEqual([[{ actionKey: 'detail', row }]])
+  })
+
+  it('内置 .qms-table 挂在内层 el-table 上并暴露 clearSelection 清除真实选中态', async () => {
+    const rows = [
+      { id: 1, name: '记录 1' },
+      { id: 2, name: '记录 2' },
+    ]
+    const columns: RecordColumn<unknown>[] = [{ key: 'name', label: '名称', priority: 'primary' }]
+    const wrapper = mount(ResponsiveRecordTable, {
+      props: {
+        rows,
+        columns,
+        rowKey: (row: unknown) => (row as { id: number }).id,
+        showSelection: true,
+      },
+      global: { plugins: [ElementPlus] },
+    })
+    await flushPromises()
+
+    expect(wrapper.classes()).not.toContain('qms-table')
+    expect(wrapper.get('.el-table').classes()).toContain('qms-table')
+
+    const checkbox = wrapper.findAll('.el-table__body-wrapper .el-checkbox__original')[0]!
+    await checkbox.setValue(true)
+    expect((checkbox.element as HTMLInputElement).checked).toBe(true)
+
+    const exposed = wrapper.vm as unknown as { clearSelection?: () => void }
+    expect(typeof exposed.clearSelection).toBe('function')
+    exposed.clearSelection!()
+    await wrapper.vm.$nextTick()
+
+    expect((checkbox.element as HTMLInputElement).checked).toBe(false)
+    const selectionEvents = wrapper.emitted('selectionChange')
+    expect(selectionEvents?.at(-1)).toEqual([[]])
   })
 })

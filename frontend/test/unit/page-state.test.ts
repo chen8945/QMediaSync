@@ -133,14 +133,17 @@ async function main() {
     '{"__proto__":{"currentPage":7,"pageSize":30,"filters":{"status":3},"expandedRowKeys":["10"],"scrollTop":360}}',
   )
   const protoPageStore = createStore()
-  assert.equal(Object.getPrototypeOf(protoPageStore.states), null)
-  assert.equal(Object.prototype.hasOwnProperty.call(protoPageStore.states, '__proto__'), true)
+  assert.equal('states' in protoPageStore, false)
+  assert.equal(({} as Record<string, unknown>).currentPage, undefined)
   const protoPageState = protoPageStore.getPageState('__proto__')
   assert.equal(protoPageState.currentPage, 7)
   assert.equal(protoPageState.pageSize, 30)
   assert.equal(protoPageState.filters.status, 3)
   assert.deepEqual(protoPageState.expandedRowKeys, ['10'])
   assert.equal(protoPageState.scrollTop, 360)
+  const unrelatedPageState = protoPageStore.getPageState('unrelated-page')
+  assert.equal(unrelatedPageState.currentPage, 1)
+  assert.equal(unrelatedPageState.pageSize, 20)
 
   installMemorySessionStorage()
   memory.set(
@@ -270,11 +273,17 @@ describe('usePageStateStore', () => {
 
     store.clearAllStates()
     assert.equal(memory.has(storageKey), false)
-    assertEmptyMap(store.states)
     await nextTick()
     assert.equal(setItemCalls, 2)
     assert.equal(removeItemCalls, 1)
     assert.equal(memory.has(storageKey), false)
+
+    const clearedFileManagerState = store.getPageState('file-manager')
+    assert.equal(clearedFileManagerState.currentPage, 1)
+    assert.equal(clearedFileManagerState.pageSize, 20)
+    assert.deepEqual(clearedFileManagerState.expandedRowKeys, [])
+    assert.equal(clearedFileManagerState.scrollTop, 0)
+    assert.equal(clearedFileManagerState.fileManager, undefined)
   })
 
   it('clearAuth 同步清空页面状态内存与 sessionStorage，存储异常时保持静默降级', async () => {
@@ -296,9 +305,14 @@ describe('usePageStateStore', () => {
 
     authStore.clearAuth()
     assert.equal(memory.has(storageKey), false)
-    assertEmptyMap(pageStateStore.states)
     await nextTick()
     assert.equal(memory.has(storageKey), false)
+
+    const resetQueueState = pageStateStore.getPageState('download-queue')
+    assert.equal(resetQueueState.currentPage, 1)
+    assert.equal(resetQueueState.pageSize, 20)
+    const resetFileManagerState = pageStateStore.getPageState('file-manager')
+    assert.equal(resetFileManagerState.fileManager, undefined)
 
     installThrowingSessionStorageGetter()
     assert.doesNotThrow(() => {

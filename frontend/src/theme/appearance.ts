@@ -76,7 +76,7 @@ const sanitizeConfig = (raw: unknown): AppearanceConfig => {
   }
 }
 
-export const localStorageAppearanceAdapter: AppearanceStorageAdapter = {
+const localStorageAppearanceAdapter: AppearanceStorageAdapter = {
   load(): AppearanceConfig | null {
     if (typeof window === 'undefined' || !window.localStorage) return null
     try {
@@ -99,7 +99,7 @@ export const localStorageAppearanceAdapter: AppearanceStorageAdapter = {
 
 const isSafeThemeFlag = (value: string | null): boolean => value === '1' || value === 'true'
 
-export function hasSafeThemeParam(
+function hasSafeThemeParam(
   search: string = typeof window !== 'undefined' ? window.location.search : '',
   hash: string = typeof window !== 'undefined' ? window.location.hash : '',
 ): boolean {

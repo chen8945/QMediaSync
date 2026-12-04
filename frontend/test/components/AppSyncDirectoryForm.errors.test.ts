@@ -8,6 +8,7 @@ import AppSyncDirectoryForm from '@/views/sync/AppSyncDirectoryForm.vue'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
 import type { APIResponse } from '@/api/types'
+import { createDeferred } from '../support/deferred'
 
 const directory = {
   id: 12,
@@ -115,7 +116,11 @@ const mountForm = async (
     global: {
       plugins: [router],
       provide: { [httpKey]: axios.create({ adapter }) },
-      stubs: { PageHeader: true, DirectorySelector: SelectorStub, ElDialog: DialogStub },
+      stubs: {
+        PageHeader: { template: '<div><slot name="actions" /></div>' },
+        DirectorySelector: SelectorStub,
+        ElDialog: DialogStub,
+      },
     },
   })
   await flushPromises()
@@ -385,5 +390,58 @@ describe('同步目录表单错误行为', () => {
     expect(ElMessage.error).toHaveBeenCalledWith(
       '请补完整目录监控上传规则，或删除未完成的规则后再关闭',
     )
+  })
+
+  it('返回按钮文案统一为“返回同步目录”，Cron 预览受请求代次与卸载守卫保护', async () => {
+    const { wrapper, getReply } = await mountForm()
+    expect(wrapper.text()).toContain('返回同步目录')
+    expect(wrapper.text()).not.toContain('返回 STRM 同步目录')
+
+    const cron = field(wrapper, '定时同步表达式').get('input')
+    const staleSuccess = createDeferred<unknown>()
+    const latestSuccess = createDeferred<unknown>()
+    getReply.mockReturnValueOnce(staleSuccess.promise).mockReturnValueOnce(latestSuccess.promise)
+
+    await cron.setValue('0 1 * * *')
+    await cron.trigger('blur')
+    await cron.setValue('0 2 * * *')
+    await cron.trigger('blur')
+
+    latestSuccess.resolve({ status: 200, data: ['2026-08-02 02:00:00'] })
+    await flushPromises()
+    expect(wrapper.get('.qms-cron-preview__times').text()).toContain('2026-08-02 02:00:00')
+
+    // 旧请求晚到不覆写当前 Cron 预览
+    staleSuccess.resolve({ status: 200, data: ['2099-01-01 01:00:00'] })
+    await flushPromises()
+    expect(wrapper.get('.qms-cron-preview__times').text()).toContain('2026-08-02 02:00:00')
+    expect(wrapper.text()).not.toContain('2099-01-01 01:00:00')
+
+    // 清空输入使在途请求失效
+    const clearedPending = createDeferred<void>()
+    getReply.mockImplementationOnce(async () => {
+      await clearedPending.promise
+      throw new AxiosError('stale clear failure', 'ERR_NETWORK')
+    })
+    await cron.setValue('0 3 * * *')
+    await cron.trigger('blur')
+    await cron.setValue('')
+    clearedPending.resolve()
+    await flushPromises()
+    expect(wrapper.find('.qms-cron-preview__times').exists()).toBe(false)
+    expect(ElMessage.error).not.toHaveBeenCalled()
+
+    // 卸载时使在途请求失效，不弹过期错误提示
+    const unmountPending = createDeferred<void>()
+    getReply.mockImplementationOnce(async () => {
+      await unmountPending.promise
+      throw new AxiosError('late unmount failure', 'ERR_NETWORK')
+    })
+    await cron.setValue('0 4 * * *')
+    await cron.trigger('blur')
+    wrapper.unmount()
+    unmountPending.resolve()
+    await flushPromises()
+    expect(ElMessage.error).not.toHaveBeenCalled()
   })
 })

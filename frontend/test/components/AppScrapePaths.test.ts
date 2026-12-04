@@ -933,4 +933,15 @@ describe('刮削目录列表', () => {
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
   })
+
+  it('停止触发按钮使用 warning 语义且关联弹窗标题统一为关联同步目录', async () => {
+    const http = createHTTP({ ...directory, source_type: '115', is_running: 2 })
+    const wrapper = await mountPage(AppScrapePathes, http)
+    expect(wrapper.get('button[aria-label="停止刮削"]').classes()).toContain('el-button--warning')
+
+    await clickButton(wrapper, '关联同步目录')
+    const dialog = wrapper.findComponent(ElDialog)
+    expect(dialog.props('title')).toBe('关联同步目录')
+    expect(dialog.props('width')).toBe('min(500px, calc(100vw - 32px))')
+  })
 })

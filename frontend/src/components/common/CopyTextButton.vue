@@ -44,6 +44,7 @@ const emit = defineEmits<{
 
 const copied = ref(false)
 let resetTimer: ReturnType<typeof setTimeout> | null = null
+let isUnmounted = false
 
 const clearResetTimer = () => {
   if (resetTimer !== null) {
@@ -60,7 +61,10 @@ const resolvedAriaLabel = computed(() => {
 const handleCopy = async () => {
   if (props.disabled || !props.text) return
 
-  const ok = await copyText(props.text)
+  const textToCopy = props.text
+  const ok = await copyText(textToCopy)
+  if (isUnmounted) return
+
   if (ok) {
     copied.value = true
     clearResetTimer()
@@ -71,7 +75,7 @@ const handleCopy = async () => {
     if (props.successMessage) {
       ElMessage.success(props.successMessage)
     }
-    emit('copied', props.text)
+    emit('copied', textToCopy)
     return
   }
 
@@ -81,7 +85,10 @@ const handleCopy = async () => {
   emit('failed')
 }
 
-onUnmounted(clearResetTimer)
+onUnmounted(() => {
+  isUnmounted = true
+  clearResetTimer()
+})
 </script>
 
 <template>

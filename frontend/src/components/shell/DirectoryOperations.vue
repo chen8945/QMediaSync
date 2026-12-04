@@ -146,12 +146,13 @@ async function refresh() {
     refreshAgain = true
     return
   }
-  request = new AbortController()
-  const signal = request.signal
+  const controller = new AbortController()
+  request = controller
+  const signal = controller.signal
   let retry = true
   try {
     const next = await fetchDirectoryOperations(http, signal)
-    if (stopped || !trackingActive) return
+    if (stopped || !trackingActive || request !== controller) return
     const tracked = new Set([
       ...submissions,
       ...operations.value
@@ -165,7 +166,7 @@ async function refresh() {
         ...(await Promise.all(missing.map((id) => fetchDirectoryOperation(http, id, signal)))),
       )
     }
-    if (stopped || !trackingActive) return
+    if (stopped || !trackingActive || request !== controller) return
     const previous = new Map(operations.value.map((operation) => [operation.id, operation.status]))
     let changed = false
     for (const operation of next) {
@@ -191,10 +192,12 @@ async function refresh() {
     error.value = ''
     if (changed) emitDirectoryOperationCompleted()
   } catch (failure) {
+    if (request !== controller) return
     const parsed = parseHttpError(failure, { fallbackMessage: '无法刷新目录操作，请重试' })
     if (parsed.shouldNotify && !stopped && trackingActive) error.value = parsed.message
     if (parsed.response?.status === 401 || parsed.response?.status === 403) retry = false
   } finally {
+    if (request !== controller) return
     request = undefined
     const again = refreshAgain
     refreshAgain = false

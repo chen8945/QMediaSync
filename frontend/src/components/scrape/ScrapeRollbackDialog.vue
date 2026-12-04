@@ -3,6 +3,7 @@
     :model-value="visible"
     title="注意"
     width="320px"
+    :close-on-click-modal="false"
     :before-close="beforeClose"
     @update:model-value="emit('update:visible', $event)"
   >

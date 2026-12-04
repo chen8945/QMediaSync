@@ -62,36 +62,34 @@
                 <div class="card-actions">
                   <span v-if="row.id === 1" class="text-muted">系统预设</span>
                   <template v-else>
-                    <el-button
-                      type="primary"
-                      size="small"
-                      :icon="Edit"
-                      @click="handleEdit('movie', row)"
-                    >
-                      编辑
-                    </el-button>
-                    <el-button
-                      type="danger"
-                      size="small"
-                      :icon="Delete"
-                      @click="handleDelete('movie', row.id)"
-                    >
-                      删除
-                    </el-button>
+                    <el-tooltip content="编辑分类" placement="top">
+                      <el-button
+                        class="qms-card-tool"
+                        circle
+                        :icon="Edit"
+                        :disabled="deletingId !== null"
+                        aria-label="编辑分类"
+                        @click="handleEdit('movie', row)"
+                      />
+                    </el-tooltip>
+                    <el-tooltip content="删除分类" placement="top">
+                      <el-button
+                        class="qms-card-tool qms-card-tool--danger"
+                        circle
+                        :icon="Delete"
+                        :loading="isDeletingCategory('movie', row.id)"
+                        :disabled="deletingId !== null"
+                        aria-label="删除分类"
+                        @click="handleDelete('movie', row.id)"
+                      />
+                    </el-tooltip>
                   </template>
                 </div>
               </template>
             </el-card>
 
-            <div v-if="movieCategories.length === 0" class="empty-card-col">
-              <el-card shadow="never" class="empty-card">
-                <div class="empty-content">
-                  <el-icon class="empty-icon">
-                    <Folder />
-                  </el-icon>
-                  <p class="empty-text">暂无电影分类策略</p>
-                </div>
-              </el-card>
+            <div v-if="movieCategories.length === 0" class="qms-card category-empty-state">
+              <el-empty description="暂无电影分类策略" :image-size="80" />
             </div>
           </div>
         </div>
@@ -156,36 +154,34 @@
                 <div class="card-actions">
                   <span v-if="row.id === 1" class="text-muted">系统预设</span>
                   <template v-else>
-                    <el-button
-                      type="primary"
-                      size="small"
-                      :icon="Edit"
-                      @click="handleEdit('tvshow', row)"
-                    >
-                      编辑
-                    </el-button>
-                    <el-button
-                      type="danger"
-                      size="small"
-                      :icon="Delete"
-                      @click="handleDelete('tvshow', row.id)"
-                    >
-                      删除
-                    </el-button>
+                    <el-tooltip content="编辑分类" placement="top">
+                      <el-button
+                        class="qms-card-tool"
+                        circle
+                        :icon="Edit"
+                        :disabled="deletingId !== null"
+                        aria-label="编辑分类"
+                        @click="handleEdit('tvshow', row)"
+                      />
+                    </el-tooltip>
+                    <el-tooltip content="删除分类" placement="top">
+                      <el-button
+                        class="qms-card-tool qms-card-tool--danger"
+                        circle
+                        :icon="Delete"
+                        :loading="isDeletingCategory('tvshow', row.id)"
+                        :disabled="deletingId !== null"
+                        aria-label="删除分类"
+                        @click="handleDelete('tvshow', row.id)"
+                      />
+                    </el-tooltip>
                   </template>
                 </div>
               </template>
             </el-card>
 
-            <div v-if="tvshowCategories.length === 0" class="empty-card-col">
-              <el-card shadow="never" class="empty-card">
-                <div class="empty-content">
-                  <el-icon class="empty-icon">
-                    <Folder />
-                  </el-icon>
-                  <p class="empty-text">暂无电视剧分类策略</p>
-                </div>
-              </el-card>
+            <div v-if="tvshowCategories.length === 0" class="qms-card category-empty-state">
+              <el-empty description="暂无电视剧分类策略" :image-size="80" />
             </div>
           </div>
         </div>
@@ -196,11 +192,20 @@
     <el-dialog
       v-model="dialogVisible"
       :title="dialogType === 'add' ? '添加分类' : '编辑分类'"
-      width="500px"
+      width="min(500px, calc(100vw - 32px))"
       :close-on-click-modal="false"
+      :close-on-press-escape="!submitting"
+      :show-close="!submitting"
+      :before-close="handleDialogBeforeClose"
       @close="handleDialogClose"
     >
-      <el-form ref="formRef" :model="formData" :rules="formRules" label-width="100px">
+      <el-form
+        ref="formRef"
+        :model="formData"
+        :rules="formRules"
+        :label-position="isMobile ? 'top' : 'right'"
+        :label-width="isMobile ? 'auto' : '100px'"
+      >
         <el-form-item label="分类名称" prop="name">
           <el-input v-model="formData.name" placeholder="请输入分类名称" />
         </el-form-item>
@@ -247,8 +252,15 @@
       </el-form>
 
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="handleSubmit">确认</el-button>
+        <el-button :disabled="submitting" @click="dialogVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="submitting"
+          :disabled="submitting"
+          @click="handleSubmit"
+        >
+          确认
+        </el-button>
       </template>
     </el-dialog>
   </div>
@@ -271,17 +283,26 @@ import {
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { useHttpClient } from '@/http/client'
-import { Plus, Edit, Delete, Folder } from '@element-plus/icons-vue'
+import { useDeviceType } from '@/composables/useDeviceType'
+import { Plus, Edit, Delete } from '@element-plus/icons-vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 
 // 响应式数据
+const { isMobile } = useDeviceType()
 const activeTab = ref<ScrapeCategoryType>('movie')
 const dialogVisible = ref(false)
 const dialogType = ref<'add' | 'edit'>('add')
 const editingId = ref<number | null>(null)
 const editingType = ref<'movie' | 'tvshow'>('movie')
+const submitting = ref(false)
+const deletingId = ref<string | null>(null)
+let confirmingDelete = false
 const formRef = useTemplateRef<FormInstance>('formRef')
 const http = useHttpClient()
+
+const getDeletingKey = (type: ScrapeCategoryType, id: number) => `${type}:${id}`
+const isDeletingCategory = (type: ScrapeCategoryType, id: number) =>
+  deletingId.value === getDeletingKey(type, id)
 
 // 时间格式化函数
 const formatDateTime = (timestamp: number) => {
@@ -440,12 +461,20 @@ const handleEdit = (type: 'movie' | 'tvshow', row: ScrapeCategory) => {
 }
 
 const handleDelete = async (type: 'movie' | 'tvshow', id: number) => {
+  const key = getDeletingKey(type, id)
+  if (confirmingDelete || deletingId.value !== null) return
+
   try {
+    confirmingDelete = true
     await ElMessageBox.confirm('确定要删除该分类吗？', '确认删除', {
       confirmButtonText: '确定',
       cancelButtonText: '取消',
       type: 'warning',
     })
+    confirmingDelete = false
+
+    if (deletingId.value !== null) return
+    deletingId.value = key
 
     const result = await deleteScrapeCategory(http, type, id)
     if (result.warnings.length > 0)
@@ -455,6 +484,11 @@ const handleDelete = async (type: 'movie' | 'tvshow', id: number) => {
   } catch (error: unknown) {
     if (!isMessageBoxCancelError(error)) {
       reportError(error, '删除分类失败')
+    }
+  } finally {
+    confirmingDelete = false
+    if (deletingId.value === key) {
+      deletingId.value = null
     }
   }
 }
@@ -469,16 +503,24 @@ const resetForm = () => {
   }
 }
 
+const handleDialogBeforeClose = (done: () => void) => {
+  if (submitting.value) return
+  done()
+}
+
 const handleDialogClose = () => {
   resetForm()
 }
 
 const handleSubmit = async () => {
-  // 表单校验失败由字段自身展示，避免把校验对象作为请求错误处理。
-  if (!formRef.value || !(await formRef.value.validate().catch(() => false))) return
+  if (submitting.value || !formRef.value) return
 
   const action = dialogType.value === 'add' ? '添加' : '编辑'
+  submitting.value = true
   try {
+    // 表单校验失败由字段自身展示，避免把校验对象作为请求错误处理。
+    if (!(await formRef.value.validate().catch(() => false))) return
+
     const payload: ScrapeCategory = {
       id: dialogType.value === 'add' ? 0 : formData.id,
       name: formData.name,
@@ -499,6 +541,8 @@ const handleSubmit = async () => {
     await loadCategories(true)
   } catch (error: unknown) {
     reportError(error, `${action}分类失败`)
+  } finally {
+    submitting.value = false
   }
 }
 
@@ -594,33 +638,44 @@ onMounted(async () => {
   margin-left: 0;
 }
 
-.empty-card-col {
-  grid-column: 1 / -1;
-}
-
-.empty-card {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  height: 180px;
-  border: 1px dashed var(--qms-border-default);
-  border-radius: var(--qms-radius-inner);
-  background-color: var(--qms-bg-grouped);
-}
-
-.empty-content {
-  text-align: center;
+/* 管理卡片辅助工具按钮：统一 30px 中性圆形图标按钮，仅在悬停/聚焦显示语义色。 */
+.card-actions :deep(.el-button.qms-card-tool) {
+  --el-button-size: 30px;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0;
+  margin-left: 0;
+  font-size: 14px;
   color: var(--qms-text-secondary);
+  background-color: var(--qms-bg-surface);
+  border-color: var(--qms-border-default);
 }
 
-.empty-icon {
-  font-size: 42px;
-  margin-bottom: 12px;
+.card-actions :deep(.el-button.qms-card-tool:hover:not(.is-disabled)),
+.card-actions :deep(.el-button.qms-card-tool:focus-visible:not(.is-disabled)) {
+  color: var(--qms-brand);
+  background-color: var(--qms-brand-soft);
+  border-color: var(--qms-brand-border);
 }
 
-.empty-text {
-  margin: 0;
-  font-size: 13.5px;
+.card-actions :deep(.el-button.qms-card-tool--danger:hover:not(.is-disabled)),
+.card-actions :deep(.el-button.qms-card-tool--danger:focus-visible:not(.is-disabled)) {
+  color: var(--qms-danger);
+  background-color: var(--qms-danger-soft);
+  border-color: var(--qms-danger-border);
+}
+
+.card-actions :deep(.el-button.qms-card-tool.is-disabled) {
+  color: var(--qms-text-muted);
+  background-color: var(--qms-bg-surface);
+  border-color: var(--qms-border-subtle);
+}
+
+.category-empty-state {
+  grid-column: 1 / -1;
+  padding: 12px 0;
 }
 
 .text-muted {

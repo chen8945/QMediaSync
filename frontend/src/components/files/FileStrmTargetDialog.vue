@@ -3,9 +3,11 @@
     :model-value="visible"
     destroy-on-close
     :title="title"
-    width="600px"
+    width="min(600px, calc(100vw - 32px))"
     :close-on-click-modal="false"
-    @update:model-value="emit('update:visible', $event)"
+    :close-on-press-escape="!loading"
+    :before-close="handleBeforeClose"
+    @update:model-value="handleVisibleUpdate"
     @closed="emit('closed')"
   >
     <div class="strm-target-dialog-content">
@@ -19,8 +21,9 @@
           :model-value="targetDir"
           source-type="local"
           :reset-on-select="false"
+          :submitting="loading"
           @update:model-value="emit('update:targetDir', $event)"
-          @cancel="emit('cancel')"
+          @cancel="handleCancel"
           @select="emit('select')"
         />
       </div>
@@ -36,15 +39,21 @@
 import type { DirInfo } from '@/types/files'
 import DirectorySelector from '@/components/files/DirectorySelector.vue'
 
-defineProps<{
-  visible: boolean
-  title: string
-  hasSourceItems: boolean
-  sourceInfoLabel: string
-  sourceInfoText: string
-  targetDir: DirInfo | null
-  storePath: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    visible: boolean
+    title: string
+    hasSourceItems: boolean
+    sourceInfoLabel: string
+    sourceInfoText: string
+    targetDir: DirInfo | null
+    storePath: string
+    loading?: boolean
+  }>(),
+  {
+    loading: false,
+  },
+)
 
 const emit = defineEmits<{
   'update:visible': [value: boolean]
@@ -53,6 +62,22 @@ const emit = defineEmits<{
   select: []
   closed: []
 }>()
+
+function handleBeforeClose(done: () => void) {
+  if (props.loading) return
+  done()
+  emit('cancel')
+}
+
+function handleVisibleUpdate(value: boolean) {
+  if (!value && props.loading) return
+  emit('update:visible', value)
+}
+
+function handleCancel() {
+  if (props.loading) return
+  emit('cancel')
+}
 </script>
 
 <style scoped>
@@ -109,7 +134,7 @@ const emit = defineEmits<{
 }
 
 .dir-selector-container {
-  height: 400px;
+  height: min(400px, calc(100dvh - 220px));
   border: 1px solid var(--qms-border-subtle);
   border-radius: var(--qms-radius-inner);
   padding: 12px;

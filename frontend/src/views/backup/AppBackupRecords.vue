@@ -75,9 +75,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { h, ref, onMounted, onBeforeUnmount } from 'vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
+import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { Upload } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -106,11 +107,13 @@ const activeTab = ref('records')
 const backupStarting = ref(false)
 const recordsLoading = ref(false)
 const restoringBackup = ref(false)
+const deletingIds = ref(new Set<number>())
 const backupRecords = ref<BackupRecordListItem[]>([])
 const currentPage = ref(1)
 const pageSize = ref(20)
 const totalRecords = ref(0)
 let mounted = true
+const recordsGate = createActiveRequestGate(() => mounted)
 let recordsRefreshTimer: ReturnType<typeof setTimeout> | null = null
 
 const clearRecordsRefreshTimer = () => {
@@ -239,7 +242,12 @@ const backupRecordActions: RecordAction<BackupRecordListItem>[] = [
     visible: (row) => row.file_status === 'available',
     disabled: () => restoringBackup.value || backupStore.isRunning || backupStore.restartRequired,
   },
-  { key: 'delete', label: '删除', type: 'danger' },
+  {
+    key: 'delete',
+    label: '删除',
+    type: 'danger',
+    disabled: (row) => deletingIds.value.has(row.id),
+  },
 ]
 
 const getBackupRecordRowKey = (row: BackupRecordListItem) => row.id
@@ -265,6 +273,7 @@ const startManualBackup = async () => {
 }
 
 const loadBackupRecords = async () => {
+  const requestId = recordsGate.next()
   recordsLoading.value = true
   try {
     const records = await backupAPI.fetchBackupRecords(http, {
@@ -272,12 +281,16 @@ const loadBackupRecords = async () => {
       page_size: pageSize.value,
       type: 'all',
     })
+    if (!recordsGate.isCurrent(requestId)) return
     backupRecords.value = records.list
     totalRecords.value = records.total
   } catch (error: unknown) {
+    if (!recordsGate.isCurrent(requestId)) return
     reportError(error, '加载备份记录失败')
   } finally {
-    recordsLoading.value = false
+    if (recordsGate.isCurrent(requestId)) {
+      recordsLoading.value = false
+    }
   }
 }
 
@@ -305,6 +318,7 @@ const handleBackupRecordAction = ({
     return
   }
   if (actionKey === 'delete') {
+    if (deletingIds.value.has(row.id)) return
     void deleteBackupRecord(row.id)
   }
 }
@@ -331,6 +345,8 @@ const downloadBackup = async (recordId: number, filename: string) => {
 }
 
 const deleteBackupRecord = async (recordId: number) => {
+  if (deletingIds.value.has(recordId)) return
+  deletingIds.value.add(recordId)
   try {
     await ElMessageBox.confirm(
       '确定要删除此备份记录吗？当前备份目录内关联的文件也将删除。',
@@ -347,6 +363,8 @@ const deleteBackupRecord = async (recordId: number) => {
     await loadBackupRecords()
   } catch (error: unknown) {
     reportError(error, '删除备份记录失败')
+  } finally {
+    deletingIds.value.delete(recordId)
   }
 }
 
@@ -354,23 +372,35 @@ const handleRestoreBackup = async (record: BackupRecordListItem) => {
   if (restoringBackup.value || backupStore.isRunning || backupStore.restartRequired) return
   restoringBackup.value = true
   try {
-    await ElMessageBox.confirm(
-      `<div style="line-height: 1.8;">
-        <p><strong>备份时间：</strong>${formatDateTime(record.created_at)}</p>
-        <p><strong>备份类型：</strong>${record.backup_type === 'manual' ? '手动备份' : '自动备份'}</p>
-        ${record.created_reason ? `<p><strong>备份原因：</strong>${record.created_reason}</p>` : ''}
-        <p>此操作将替换当前业务数据，本实例的备份历史保留，导入失败会回滚；如果提交结果异常，请查看日志核验数据。</p>
-        <p>迁移时请一并保留原 config/，尤其是 encryption.key。</p>
-        <p style="color: var(--el-color-danger); font-weight: bold; font-size: 16px; margin-top: 8px;">恢复期间服务暂停；进入维护后，无论恢复成功或失败，都需重启应用服务后重新登录。支持的运行方式可在结果弹窗中点击“重启服务”。</p>
-      </div>`,
-      '确认恢复备份',
-      {
-        confirmButtonText: '确认恢复',
-        cancelButtonText: '取消',
-        type: 'warning',
-        dangerouslyUseHTMLString: true,
-      },
-    )
+    const confirmContent = h('div', { style: 'line-height: 1.8;' }, [
+      h('p', [h('strong', '备份时间：'), formatDateTime(record.created_at)]),
+      h('p', [
+        h('strong', '备份类型：'),
+        record.backup_type === 'manual' ? '手动备份' : '自动备份',
+      ]),
+      ...(record.created_reason
+        ? [h('p', [h('strong', '备份原因：'), record.created_reason])]
+        : []),
+      h(
+        'p',
+        '此操作将替换当前业务数据，本实例的备份历史保留，导入失败会回滚；如果提交结果异常，请查看日志核验数据。',
+      ),
+      h('p', '迁移时请一并保留原 config/，尤其是 encryption.key。'),
+      h(
+        'p',
+        {
+          style:
+            'color: var(--el-color-danger); font-weight: bold; font-size: 16px; margin-top: 8px;',
+        },
+        '恢复期间服务暂停；进入维护后，无论恢复成功或失败，都需重启应用服务后重新登录。支持的运行方式可在结果弹窗中点击“重启服务”。',
+      ),
+    ])
+
+    await ElMessageBox.confirm(confirmContent, '确认恢复备份', {
+      confirmButtonText: '确认恢复',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
 
     // 用户确认后，调用恢复 API
     await restoreBackup(record.id)
@@ -396,19 +426,23 @@ const restoreBackup = async (recordId: number) => {
   }
 }
 
-const getStatusTagType = (status: BackupStatus): string => {
+const getStatusTagType = (
+  status: BackupStatus,
+): 'primary' | 'success' | 'info' | 'warning' | 'danger' => {
   switch (status) {
     case 'completed':
       return 'success'
     case 'failed':
       return 'danger'
-    case 'cancelled':
-      return 'info'
+    case 'running':
+      return 'primary'
     case 'timeout':
     case 'unconfirmed':
       return 'warning'
+    case 'pending':
+    case 'cancelled':
     default:
-      return ''
+      return 'info'
   }
 }
 
@@ -450,6 +484,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   mounted = false
+  recordsGate.invalidate()
   clearRecordsRefreshTimer()
 })
 </script>

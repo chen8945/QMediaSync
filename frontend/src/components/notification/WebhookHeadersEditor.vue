@@ -43,7 +43,14 @@ const updateHeader = (id: number, field: 'key' | 'value', value: string) => {
           placeholder="Header 值"
           @update:model-value="updateHeader(row.id, 'value', $event)"
         />
-        <el-button :icon="Delete" circle text type="danger" @click="removeHeader(row.id)" />
+        <el-button
+          :icon="Delete"
+          circle
+          text
+          type="danger"
+          aria-label="删除 Header"
+          @click="removeHeader(row.id)"
+        />
       </div>
       <el-button :icon="Plus" text type="primary" @click="addHeader">添加 Header</el-button>
     </div>

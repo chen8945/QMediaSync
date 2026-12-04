@@ -2,6 +2,8 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { CanceledError } from 'axios'
 import {
   ElDialog,
+  ElEmpty,
+  ElForm,
   ElMessage,
   ElMessageBox,
   ElSelect,
@@ -13,6 +15,7 @@ import AppCategoryStrategy from '@/views/scrape/AppCategoryStrategy.vue'
 import type { APIResponse } from '@/api/types'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { createDeferred } from '../support/deferred'
 
 const movie = { id: 2, name: '电影规则', language_array: ['en'], genre_id_array: [18] }
 const tvshow = { id: 3, name: '剧集规则', country_array: ['CN'], genre_id_array: [18] }
@@ -35,8 +38,8 @@ const createHTTP = () => ({
   get: vi.fn(async (url: string) => {
     if (url.endsWith('/movie-categories')) return success([{ ...movie }])
     if (url.endsWith('/tvshow-categories')) return success([{ ...tvshow }])
-    if (url.endsWith('/language')) return success([{ status: 'en', name: '英语', data: null }])
-    if (url.endsWith('/countries')) return success([{ status: 'CN', name: '中国', data: null }])
+    if (url.endsWith('/language')) return success([{ code: 'en', name: '英语' }])
+    if (url.endsWith('/countries')) return success([{ code: 'CN', name: '中国' }])
     return success([{ id: 18, name: '剧情' }])
   }),
   post: vi.fn().mockResolvedValue(success()),
@@ -52,7 +55,9 @@ const mountPage = async (http = createHTTP()) => {
   return wrapper
 }
 const clickButton = async (wrapper: VueWrapper, label: string) => {
-  const button = wrapper.findAll('button').find((button) => button.text() === label)
+  const button = wrapper
+    .findAll('button')
+    .find((button) => button.text().trim() === label || button.attributes('aria-label') === label)
   expect(button, label).toBeDefined()
   await button!.trigger('click')
   await flushPromises()
@@ -89,7 +94,7 @@ describe('分类策略请求', () => {
     })
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
     const wrapper = await mountPage(http)
-    await clickButton(pane(wrapper, 'movie'), '删除')
+    await clickButton(pane(wrapper, 'movie'), '删除分类')
     expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(`${message}；${warning}`)
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(http.get.mock.calls.filter(([url]) => url.endsWith('/movie-categories'))).toHaveLength(2)
@@ -104,9 +109,10 @@ describe('分类策略请求', () => {
       data: { status: 200, data: null, message, warnings: [warning] },
     })
     const wrapper = await mountPage(http)
-    await clickButton(pane(wrapper, 'movie'), '编辑')
+    await clickButton(pane(wrapper, 'movie'), '编辑分类')
     const dialog = wrapper.findComponent(ElDialog)
     expect(dialog.props('closeOnClickModal')).toBe(false)
+    expect(dialog.props('width')).toBe('min(500px, calc(100vw - 32px))')
     await clickButton(dialog, '确认')
     expect(dialog.props('modelValue')).toBe(false)
     expect(ElMessage.warning).toHaveBeenCalledWith(`${message}；${warning}`)
@@ -180,7 +186,7 @@ describe('分类策略请求', () => {
     )
     const wrapper = await mountPage(http)
     if (type === 'tvshow') await chooseTvshow(wrapper)
-    await clickButton(pane(wrapper, type), '编辑')
+    await clickButton(pane(wrapper, type), '编辑分类')
     const dialog = wrapper.findComponent(ElDialog)
     await dialog.get('input').setValue('edited name')
     await clickButton(dialog, '确认')
@@ -211,7 +217,7 @@ describe('分类策略请求', () => {
   it('合法空数据保存成功后刷新失败仍关闭表单并准确提示刷新失败', async () => {
     const http = createHTTP()
     const wrapper = await mountPage(http)
-    await clickButton(pane(wrapper, 'movie'), '编辑')
+    await clickButton(pane(wrapper, 'movie'), '编辑分类')
     http.get.mockResolvedValue(failureBody)
     const dialog = wrapper.findComponent(ElDialog)
     await clickButton(dialog, '确认')
@@ -227,7 +233,7 @@ describe('分类策略请求', () => {
   it('刷新失败且无具体原因时不重复拼接加载失败文案', async () => {
     const http = createHTTP()
     const wrapper = await mountPage(http)
-    await clickButton(pane(wrapper, 'movie'), '编辑')
+    await clickButton(pane(wrapper, 'movie'), '编辑分类')
     http.get.mockRejectedValue(new Error('secret'))
     await clickButton(wrapper.findComponent(ElDialog), '确认')
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('操作已成功，但刷新分类列表失败')
@@ -239,7 +245,7 @@ describe('分类策略请求', () => {
     http.delete.mockResolvedValue(failureBody)
     const wrapper = await mountPage(http)
     if (type === 'tvshow') await chooseTvshow(wrapper)
-    await clickButton(pane(wrapper, type), '删除')
+    await clickButton(pane(wrapper, type), '删除分类')
     expect(http.delete).toHaveBeenCalledExactlyOnceWith(
       `/api/scrape/${type}-categories/${type === 'movie' ? 2 : 3}`,
     )
@@ -256,7 +262,7 @@ describe('分类策略请求', () => {
     const http = createHTTP()
     http.post.mockRejectedValue(error)
     const wrapper = await mountPage(http)
-    await clickButton(pane(wrapper, 'movie'), '编辑')
+    await clickButton(pane(wrapper, 'movie'), '编辑分类')
     const dialog = wrapper.findComponent(ElDialog)
     expect(dialog.props('closeOnClickModal')).toBe(false)
     await clickButton(dialog, '确认')
@@ -270,9 +276,83 @@ describe('分类策略请求', () => {
     vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue(action)
     const http = createHTTP()
     const wrapper = await mountPage(http)
-    await clickButton(pane(wrapper, 'movie'), '删除')
+    await clickButton(pane(wrapper, 'movie'), '删除分类')
     expect(http.delete).not.toHaveBeenCalled()
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
+  })
+
+  it('空列表渲染标准 ElEmpty 且卡片工具按钮统一为 qms-card-tool，窄屏切 top 标签', async () => {
+    const http = createHTTP()
+    const baseGet = http.get.getMockImplementation()!
+    http.get.mockImplementation((url) =>
+      url.endsWith('/movie-categories') ? Promise.resolve(success([])) : baseGet(url),
+    )
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+    window.dispatchEvent(new Event('resize'))
+    const wrapper = await mountPage(http)
+    try {
+      expect(wrapper.find('.empty-card').exists()).toBe(false)
+      const empty = pane(wrapper, 'movie').findComponent(ElEmpty)
+      expect(empty.exists()).toBe(true)
+      expect(empty.props('imageSize')).toBe(80)
+
+      await chooseTvshow(wrapper)
+      const tvPane = pane(wrapper, 'tvshow')
+      expect(tvPane.get('button[aria-label="编辑分类"]').classes()).toContain('qms-card-tool')
+      expect(tvPane.get('button[aria-label="删除分类"]').classes()).toEqual(
+        expect.arrayContaining(['qms-card-tool', 'qms-card-tool--danger']),
+      )
+
+      await clickButton(tvPane, '添加分类')
+      const form = wrapper.findComponent(ElForm)
+      expect(form.props('labelPosition')).toBe('top')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1200, configurable: true })
+      window.dispatchEvent(new Event('resize'))
+    }
+  })
+
+  it('保存分类在途防重入并锁定确认按钮，完成后恢复', async () => {
+    const http = createHTTP()
+    const pending = createDeferred<ReturnType<typeof success>>()
+    http.post.mockReturnValueOnce(pending.promise)
+    const wrapper = await mountPage(http)
+    await clickButton(pane(wrapper, 'movie'), '编辑分类')
+    const dialog = wrapper.findComponent(ElDialog)
+    const confirmBtn = () => dialog.findAll('button').find((item) => item.text().trim() === '确认')!
+
+    await confirmBtn().trigger('click')
+    await flushPromises()
+    expect(confirmBtn().attributes('disabled')).toBeDefined()
+    await confirmBtn().trigger('click')
+    await flushPromises()
+    expect(http.post).toHaveBeenCalledTimes(1)
+
+    pending.resolve(success())
+    await flushPromises()
+    expect(dialog.props('modelValue')).toBe(false)
+    expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith('编辑成功')
+  })
+
+  it('删除分类在途防重入并锁定删除按钮，完成后恢复', async () => {
+    const http = createHTTP()
+    const pending = createDeferred<ReturnType<typeof success>>()
+    http.delete.mockReturnValueOnce(pending.promise)
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
+    const wrapper = await mountPage(http)
+    const moviePane = pane(wrapper, 'movie')
+    const deleteBtn = () => moviePane.get('button[aria-label="删除分类"]')
+
+    await deleteBtn().trigger('click')
+    await flushPromises()
+    expect(deleteBtn().attributes('disabled')).toBeDefined()
+    await deleteBtn().trigger('click')
+    await flushPromises()
+    expect(http.delete).toHaveBeenCalledTimes(1)
+
+    pending.resolve(success())
+    await flushPromises()
+    expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith('删除成功')
   })
 })

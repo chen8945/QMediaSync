@@ -148,7 +148,7 @@
                 >
                   <template #reference>
                     <el-button
-                      type="info"
+                      type="warning"
                       size="small"
                       plain
                       :icon="VideoPause"
@@ -269,9 +269,9 @@
     <DirectoryRelationDialog
       v-model="showSyncPathDialog"
       v-model:selected-ids="selectedSyncPathIds"
-      title="关联 STRM 同步目录"
-      tip="请选择要关联的 STRM 同步目录："
-      info-message="刮削完成后，会自动将元数据放入 STRM 同步目录并生成 STRM 文件"
+      title="关联同步目录"
+      tip="请选择要关联的同步目录："
+      info-message="刮削完成后，会自动将元数据放入同步目录并生成 STRM 文件"
       placeholder="请选择同步目录"
       :options="syncPathOptions"
       :loading="syncPathsLoading"

@@ -2,13 +2,18 @@
   <el-dialog
     :model-value="visible"
     title="刮削详情"
-    width="600px"
+    width="min(600px, calc(100vw - 32px))"
     @update:model-value="emit('update:visible', $event)"
   >
     <div v-if="record" class="detail-content">
       <div class="qms-detail-card scrape-detail-card">
-        <el-descriptions class="scrape-detail" :column="2" direction="vertical" size="small">
-          <el-descriptions-item label="原始路径" :span="2">
+        <el-descriptions
+          class="scrape-detail"
+          :column="isMobile ? 1 : 2"
+          direction="vertical"
+          size="small"
+        >
+          <el-descriptions-item label="原始路径" :span="fullSpan">
             <div class="scrape-detail__row">
               <pre class="detail-pre scrape-detail__value">{{ record.path || '-' }}</pre>
               <CopyTextButton
@@ -19,7 +24,7 @@
               />
             </div>
           </el-descriptions-item>
-          <el-descriptions-item label="原始文件名" :span="2">
+          <el-descriptions-item label="原始文件名" :span="fullSpan">
             <div class="scrape-detail__row">
               <pre class="detail-pre scrape-detail__value">{{ record.file_name || '-' }}</pre>
               <CopyTextButton
@@ -38,7 +43,7 @@
           <el-descriptions-item label="二级分类">{{
             record.category_name || '-'
           }}</el-descriptions-item>
-          <el-descriptions-item label="新文件夹" :span="2">
+          <el-descriptions-item label="新文件夹" :span="fullSpan">
             <div class="scrape-detail__row">
               <span class="scrape-detail__value scrape-detail__value--long">{{
                 record.new_dest_path || '-'
@@ -51,7 +56,7 @@
               />
             </div>
           </el-descriptions-item>
-          <el-descriptions-item label="新文件名" :span="2">
+          <el-descriptions-item label="新文件名" :span="fullSpan">
             <div class="scrape-detail__row">
               <span class="scrape-detail__value scrape-detail__value--long">{{
                 record.new_dest_name || '-'
@@ -102,7 +107,7 @@
           <el-descriptions-item label="刮削时间">{{
             formatDateTime(record.scraped_at)
           }}</el-descriptions-item>
-          <el-descriptions-item label="失败原因" :span="2">
+          <el-descriptions-item label="失败原因" :span="fullSpan">
             <div v-if="record.failed_reason" class="scrape-detail__row">
               <pre class="detail-pre scrape-detail__value scrape-detail__value--danger">{{
                 record.failed_reason
@@ -118,9 +123,14 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import type { ScrapeRecord } from '@/api/scrapeRecords'
+import { useDeviceType } from '@/composables/useDeviceType'
 import { formatDateTime } from '@/utils/timeUtils'
+
+const { isMobile } = useDeviceType()
+const fullSpan = computed(() => (isMobile.value ? 1 : 2))
 
 defineProps<{
   visible: boolean

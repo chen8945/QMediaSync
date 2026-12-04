@@ -2,12 +2,18 @@
   <el-dialog
     :model-value="visible"
     title="新建文件夹"
-    width="400px"
+    width="min(400px, calc(100vw - 32px))"
     :close-on-click-modal="false"
     @update:model-value="emit('update:visible', $event)"
     @closed="emit('closed')"
   >
-    <el-form ref="createFormRef" :model="formModel" :rules="createRules" label-width="80px">
+    <el-form
+      ref="createFormRef"
+      :model="formModel"
+      :rules="createRules"
+      :label-position="isMobile ? 'top' : 'right'"
+      :label-width="isMobile ? 'auto' : '80px'"
+    >
       <el-form-item label="文件夹名称" prop="name">
         <el-input
           :model-value="name"
@@ -29,6 +35,9 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
+import { useDeviceType } from '@/composables/useDeviceType'
+
+const { isMobile } = useDeviceType()
 
 const props = defineProps<{
   visible: boolean

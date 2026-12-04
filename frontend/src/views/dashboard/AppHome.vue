@@ -95,7 +95,7 @@ const handleLogDialogClose = () => {
     :fullscreen="true"
     :close-on-click-modal="true"
     :close-on-press-escape="true"
-    show-close="true"
+    :show-close="true"
     :destroy-on-close="true"
     @close="handleLogDialogClose"
   >
@@ -227,7 +227,7 @@ const handleLogDialogClose = () => {
 
 .notice-item.notice-important .notice-number {
   background: var(--qms-danger, var(--el-color-danger));
-  color: #ffffff;
+  color: var(--qms-on-danger, var(--el-color-white));
 }
 
 .notice-item a {
@@ -253,13 +253,15 @@ const handleLogDialogClose = () => {
   flex-direction: column;
 }
 
-.log-dialog-content :deep(.el-dialog__body) {
+:deep(.log-dialog .el-dialog__body),
+.log-dialog :deep(.el-dialog__body) {
   padding: 0;
   overflow: hidden;
   height: calc(100% - 60px);
 }
 
-.log-dialog-content :deep(.el-dialog__header) {
+:deep(.log-dialog .el-dialog__header),
+.log-dialog :deep(.el-dialog__header) {
   padding: 10px 20px;
   border-bottom: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
 }

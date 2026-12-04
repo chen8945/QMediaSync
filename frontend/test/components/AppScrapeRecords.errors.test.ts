@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import axios, { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
-import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, shallowMount, type VueWrapper } from '@vue/test-utils'
+import ElementPlus, { ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
 import { createPinia } from 'pinia'
 import { defineComponent, h, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
 import AppScrapeRecords from '@/views/scrape/AppScrapeRecords.vue'
 import { httpKey } from '@/http/client'
 import { markAuthInvalidationHandled } from '@/http/errors'
@@ -158,7 +158,6 @@ async function createWrapper(
       renderStubDefaultSlot: true,
       directives: { loading: {} },
       stubs: {
-        Loading: true,
         InlineConfirmPopover: false,
         ElPopover: popoverStub,
         ElSegmented: segmentedStub,
@@ -166,8 +165,9 @@ async function createWrapper(
         ScrapeReScrapeDialog: false,
         ScrapeRollbackDialog: false,
         ElButton: {
-          props: ['disabled', 'loading'],
-          template: '<button :disabled="disabled || loading"><slot /></button>',
+          props: ['disabled', 'loading', 'type', 'plain'],
+          template:
+            '<button :disabled="disabled || loading" :data-type="type ?? \'\'" :data-plain="String(Boolean(plain))"><slot /></button>',
         },
         ElInput: {
           props: ['modelValue', 'placeholder'],
@@ -176,9 +176,13 @@ async function createWrapper(
             '<input :value="modelValue" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" />',
         },
         ElDialog: {
-          props: ['modelValue', 'title'],
+          props: ['modelValue', 'title', 'width', 'closeOnClickModal'],
           template:
-            '<section v-if="modelValue" role="dialog" :aria-label="title"><slot /><slot name="footer" /></section>',
+            '<section v-if="modelValue" role="dialog" :aria-label="title" :data-width="width" :data-close-on-click-modal="String(closeOnClickModal)"><slot /><slot name="footer" /></section>',
+        },
+        ElForm: {
+          props: ['labelPosition', 'labelWidth'],
+          template: '<form :data-label-position="labelPosition"><slot /></form>',
         },
         ElTooltip: {
           props: ['content', 'visible', 'popperOptions', 'disabled'],
@@ -189,7 +193,7 @@ async function createWrapper(
           name: 'ElDescriptions',
           props: ['border', 'column', 'direction'],
           template:
-            '<div data-testid="el-descriptions" :data-border="String(Boolean(border))"><slot /></div>',
+            '<div data-testid="el-descriptions" :data-border="String(Boolean(border))" :data-column="String(column ?? \'\')"><slot /></div>',
         },
         ElDescriptionsItem: {
           props: ['label'],
@@ -643,8 +647,21 @@ describe('AppScrapeRecords 请求失败', () => {
         : undefined,
     )
 
-    // P0#8 .qms-table
-    expect(wrapper.find('.qms-table.scrape-record-table').exists()).toBe(true)
+    // .qms-table 已收口到 ResponsiveRecordTable 内层 el-table，外层 wrapper 不再重复挂类
+    expect(wrapper.find('.scrape-record-table').exists()).toBe(true)
+    expect(wrapper.find('.scrape-record-table').classes()).not.toContain('qms-table')
+
+    // 合并电视剧集默认中性按钮，合并态切为 plain + primary
+    const mergeBtn = () =>
+      wrapper
+        .findAll('button')
+        .find((item) => ['合并电视剧集', '显示电视剧集'].includes(item.text().trim()))!
+    expect(mergeBtn().attributes('data-type')).toBe('')
+    expect(mergeBtn().attributes('data-plain')).toBe('false')
+    await mergeBtn().trigger('click')
+    expect(mergeBtn().text().trim()).toBe('显示电视剧集')
+    expect(mergeBtn().attributes('data-type')).toBe('primary')
+    expect(mergeBtn().attributes('data-plain')).toBe('true')
 
     // P0#3 el-segmented 即时筛选
     const segmented = wrapper.getComponent({ name: 'ElSegmented' })
@@ -738,6 +755,170 @@ describe('AppScrapeRecords 请求失败', () => {
       expect(wrapper.find('.selected-count').text()).toBe('已选择 0 条记录')
     },
   )
+
+  it('4 项批量变更共享在途互斥锁：任一批量操作进行中锁定全部 4 个入口且防重入', async () => {
+    const deleteDeferred = createDeferred<ReturnType<typeof success>>()
+    const clearFailedDeferred = createDeferred<ReturnType<typeof success>>()
+    const truncateDeferred = createDeferred<ReturnType<typeof success>>()
+    const { wrapper, adapter } = await createWrapper((config) => {
+      if (config.url?.endsWith('/scrape/records?ids=2,7,9')) return deleteDeferred.promise
+      if (config.url?.endsWith('/scrape/clear-failed')) return clearFailedDeferred.promise
+      if (config.url?.endsWith('/scrape/truncate-all')) return truncateDeferred.promise
+      return undefined
+    })
+
+    const btn = (label: string) =>
+      wrapper.findAll('button').find((item) => item.text().trim() === label)!
+
+    // 1. 删除所选在途期间，其余 3 项批量按钮全部禁用且点击不踩锁、不重发
+    await click(wrapper, '选择记录')
+    await triggerAction(wrapper, '删除所选记录')
+    for (const label of ['删除所选记录', '重新整理所选', '清除失败记录', '清空记录']) {
+      expect(btn(label).attributes('disabled'), `${label} 应禁用`).toBeDefined()
+    }
+    await btn('清除失败记录').trigger('click')
+    await btn('清空记录').trigger('click')
+    await flushPromises()
+    expect(
+      adapter.mock.calls.filter(([config]) => config.url?.endsWith('/scrape/clear-failed')),
+    ).toHaveLength(0)
+    expect(
+      adapter.mock.calls.filter(([config]) => config.url?.endsWith('/scrape/truncate-all')),
+    ).toHaveLength(0)
+
+    deleteDeferred.resolve(success())
+    await flushPromises()
+    expect(messageSuccess).toHaveBeenCalledWith('删除成功')
+
+    // 2. 清除失败记录在途期间防双击且锁定全部 4 个入口
+    await click(wrapper, '选择记录')
+    await click(wrapper, '清除失败记录')
+    for (const label of ['删除所选记录', '重新整理所选', '清除失败记录', '清空记录']) {
+      expect(btn(label).attributes('disabled'), `${label} 应禁用`).toBeDefined()
+    }
+    await btn('清除失败记录').trigger('click')
+    await flushPromises()
+    expect(
+      adapter.mock.calls.filter(([config]) => config.url?.endsWith('/scrape/clear-failed')),
+    ).toHaveLength(1)
+
+    clearFailedDeferred.resolve(success())
+    await flushPromises()
+    expect(messageSuccess).toHaveBeenCalledWith('刮削失败记录已清除')
+    expect(wrapper.find('.selected-count').text()).toBe('已选择 0 条记录')
+
+    // 3. 清空记录在途期间防双击且锁定全部 4 个入口
+    await click(wrapper, '选择记录')
+    await click(wrapper, '清空记录')
+    for (const label of ['删除所选记录', '重新整理所选', '清除失败记录', '清空记录']) {
+      expect(btn(label).attributes('disabled'), `${label} 应禁用`).toBeDefined()
+    }
+    await btn('清空记录').trigger('click')
+    await flushPromises()
+    expect(
+      adapter.mock.calls.filter(([config]) => config.url?.endsWith('/scrape/truncate-all')),
+    ).toHaveLength(1)
+
+    truncateDeferred.resolve(success())
+    await flushPromises()
+    expect(messageSuccess).toHaveBeenCalledWith('清空记录成功')
+    expect(btn('清空记录').attributes('disabled')).toBeUndefined()
+  })
+
+  it('刮削弹窗使用响应式宽度、窄屏表单与列数切换及回滚遮罩保护', async () => {
+    const renamedRecord = makeRecord(301, 'renamed')
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+    window.dispatchEvent(new Event('resize'))
+    try {
+      const { wrapper } = await createWrapper((config) =>
+        config.url?.endsWith('/scrape/records') && config.method === 'get'
+          ? success({ list: [renamedRecord], total: 1 })
+          : undefined,
+      )
+
+      await click(wrapper, '详情 301')
+      const detailDialog = wrapper.get('[role="dialog"][aria-label="刮削详情"]')
+      expect(detailDialog.attributes('data-width')).toBe('min(600px, calc(100vw - 32px))')
+      expect(wrapper.get('[data-testid="el-descriptions"]').attributes('data-column')).toBe('1')
+
+      await click(wrapper, '重新识别 301')
+      const rollbackDialog = wrapper.get('[role="dialog"][aria-label="注意"]')
+      expect(rollbackDialog.attributes('data-close-on-click-modal')).toBe('false')
+
+      await click(wrapper, '确认')
+      const reScrapeDialog = wrapper.get('[role="dialog"][aria-label="重新识别"]')
+      expect(reScrapeDialog.attributes('data-width')).toBe('min(700px, calc(100vw - 32px))')
+      expect(reScrapeDialog.get('form').attributes('data-label-position')).toBe('top')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1200, configurable: true })
+      window.dispatchEvent(new Event('resize'))
+    }
+  })
+
+  it('真实表格重整理后同步 clearSelection，避免 mergeStableList 复用引用导致已操作行静默复活误删', async () => {
+    const rowA = makeRecord(10, 'rename_failed')
+    const rowB = makeRecord(11, 'rename_failed')
+    let renamed = false
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
+      let body: unknown = success()
+      if (config.url?.endsWith('/scrape/records') && config.method === 'get') {
+        body = success({
+          list: [{ ...rowA, status: renamed ? 'scraped' : 'rename_failed' }, { ...rowB }],
+          total: 2,
+        })
+      } else if (config.url?.includes('/scrape/rename-failed')) {
+        renamed = true
+        body = success()
+      }
+      return {
+        config,
+        data: body,
+        status: (body as { status: number }).status,
+        statusText: 'OK',
+        headers: {},
+      }
+    })
+    const http = axios.create({ adapter })
+    const wrapper = mount(AppScrapeRecords, {
+      attachTo: document.body,
+      global: {
+        plugins: [createPinia(), ElementPlus],
+        provide: { [httpKey]: http },
+        stubs: {
+          PageHeader: true,
+          ResponsivePagination: true,
+          ElPopover: popoverStub,
+        },
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.get('.el-table').classes()).toContain('qms-table')
+
+    const checkboxes = () => wrapper.findAll('.el-table__body-wrapper .el-checkbox__original')
+    await checkboxes()[0]!.setValue(true)
+    await flushPromises()
+    expect(wrapper.find('.selected-count').text()).toBe('已选择 1 条记录')
+
+    // 重新整理所选记录 A：列表刷新经 mergeStableList 原地复用行 A 对象引用
+    await triggerAction(wrapper, '重新整理所选')
+    await flushPromises()
+    expect(wrapper.find('.selected-count').text()).toBe('已选择 0 条记录')
+    expect((checkboxes()[0]!.element as HTMLInputElement).checked).toBe(false)
+
+    // 仅勾选记录 B 并执行删除所选：行 A 不得静默复活并被一起删除
+    await checkboxes()[1]!.setValue(true)
+    await flushPromises()
+    expect(wrapper.find('.selected-count').text()).toBe('已选择 1 条记录')
+    await triggerAction(wrapper, '删除所选记录')
+    await flushPromises()
+
+    const deleteCalls = adapter.mock.calls.filter(([config]) => config.method === 'delete')
+    expect(deleteCalls).toHaveLength(1)
+    expect(deleteCalls[0]![0].url).toContain('ids=11')
+    expect(deleteCalls[0]![0].url).not.toContain('10')
+  })
 })
 
 describe('AppScrapeRecords 分页', () => {

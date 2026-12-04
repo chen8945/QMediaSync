@@ -155,6 +155,7 @@ defineExpose({
     :trigger="[]"
     :trigger-keys="[]"
     :persistent="false"
+    :popper-options="{ strategy: 'fixed' }"
     @command="handleCommand"
     @visible-change="handleVisibleChange"
   >

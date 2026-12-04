@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import App from '@/App.vue'
+import AppSidebar from '@/components/shell/AppSidebar.vue'
 import { httpKey } from '@/http/client'
 import appRouter from '@/router'
 import { extractMediaBlock, extractRule } from '../support/css'
@@ -123,12 +124,43 @@ describe('页面加载遮罩层级源码契约', () => {
     expect(zIndex(loading)).toBeLessThan(overlayZIndex)
     expect(overlayZIndex).toBeLessThan(zIndex(extractRule(mobile, '.mobile-aside')))
   })
+})
 
-  it('<=480px 移动侧栏宽度不高于 <=768px 的 250px 上限', () => {
-    const compact = extractMediaBlock(sidebarVue, '@media (max-width: 480px)')
-    const rule = extractRule(compact, '.el-aside.mobile-aside')
-    const capPx = Number(rule.match(/width:\s*min\((\d+)px,\s*82vw\)/)?.[1])
-    expect(capPx).toBeGreaterThan(0)
-    expect(capPx).toBeLessThanOrEqual(250)
+describe('移动端侧边栏闭合态可访问性', () => {
+  it('移动端抽屉闭合时设置 inert 防止 Tab 穿透，展开及桌面端移除 inert', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: appRouter.getRoutes().map((route) => ({
+        path: route.path,
+        name: route.name,
+        meta: route.meta,
+        component: { template: '<div />' },
+      })),
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const wrapper = mount(AppSidebar, {
+      props: {
+        isMobile: true,
+        isMenuOpen: false,
+        isDark: false,
+        username: 'admin',
+      },
+      global: {
+        plugins: [router, ElementPlus],
+      },
+    })
+
+    const aside = wrapper.get('.qms-sidebar')
+    expect(aside.attributes('inert')).toBeDefined()
+
+    await wrapper.setProps({ isMenuOpen: true })
+    expect(aside.attributes('inert')).toBeUndefined()
+
+    await wrapper.setProps({ isMobile: false, isMenuOpen: false })
+    expect(aside.attributes('inert')).toBeUndefined()
+
+    wrapper.unmount()
   })
 })

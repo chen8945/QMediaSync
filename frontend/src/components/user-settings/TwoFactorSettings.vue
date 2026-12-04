@@ -42,6 +42,7 @@ const twoFactorDisableForm = reactive({
   totpCode: '',
 })
 const twoFactorLoading = shallowRef(false)
+const twoFactorSubmitting = shallowRef(false)
 const twoFactorQrCode = shallowRef('')
 
 const reportError = (error: unknown, fallbackMessage: string) => {
@@ -61,6 +62,7 @@ const loadTwoFactorStatus = async () => {
 }
 
 const setupTwoFactor = async () => {
+  if (twoFactorLoading.value || twoFactorSubmitting.value) return
   twoFactorLoading.value = true
   try {
     const data = await requestTwoFactorSetup(http)
@@ -78,10 +80,12 @@ const setupTwoFactor = async () => {
 }
 
 const enableTwoFactor = async () => {
+  if (twoFactorSubmitting.value) return
   if (!twoFactorEnableCode.value) {
     ElMessage.error('请输入动态验证码')
     return
   }
+  twoFactorSubmitting.value = true
   try {
     const result = await requestTwoFactorEnable(http, twoFactorEnableCode.value)
     showOperationResult(result, '两步验证已启用')
@@ -92,14 +96,18 @@ const enableTwoFactor = async () => {
     await loadTwoFactorStatus()
   } catch (error) {
     reportError(error, '启用两步验证失败')
+  } finally {
+    twoFactorSubmitting.value = false
   }
 }
 
 const disableTwoFactor = async () => {
+  if (twoFactorSubmitting.value) return
   if (!twoFactorDisableForm.password || !twoFactorDisableForm.totpCode) {
     ElMessage.error('请输入当前密码和当前动态验证码')
     return
   }
+  twoFactorSubmitting.value = true
   try {
     const result = await requestTwoFactorDisable(http, {
       password: twoFactorDisableForm.password,
@@ -111,6 +119,8 @@ const disableTwoFactor = async () => {
     await loadTwoFactorStatus()
   } catch (error) {
     reportError(error, '关闭两步验证失败')
+  } finally {
+    twoFactorSubmitting.value = false
   }
 }
 
@@ -135,6 +145,7 @@ onMounted(() => {
         size="large"
         :icon="Key"
         :loading="twoFactorLoading"
+        :disabled="twoFactorSubmitting"
         class="two-factor-setup-button"
         @click="setupTwoFactor"
       >
@@ -149,7 +160,14 @@ onMounted(() => {
           maxlength="6"
           inputmode="numeric"
         />
-        <el-button type="primary" size="large" :icon="CircleCheck" @click="enableTwoFactor">
+        <el-button
+          type="primary"
+          size="large"
+          :icon="CircleCheck"
+          :loading="twoFactorSubmitting"
+          :disabled="twoFactorSubmitting"
+          @click="enableTwoFactor"
+        >
           启用两步验证
         </el-button>
       </div>
@@ -169,7 +187,14 @@ onMounted(() => {
           maxlength="6"
           inputmode="numeric"
         />
-        <el-button type="danger" size="large" :icon="Lock" @click="disableTwoFactor">
+        <el-button
+          type="danger"
+          size="large"
+          :icon="Lock"
+          :loading="twoFactorSubmitting"
+          :disabled="twoFactorSubmitting"
+          @click="disableTwoFactor"
+        >
           关闭两步验证
         </el-button>
       </div>

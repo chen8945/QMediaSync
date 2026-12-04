@@ -8,7 +8,15 @@ import {
   mount,
   type VueWrapper,
 } from '@vue/test-utils'
-import { ElDropdown, ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
+import {
+  ElDialog,
+  ElDropdown,
+  ElEmpty,
+  ElForm,
+  ElMessage,
+  ElMessageBox,
+  type MessageBoxData,
+} from 'element-plus'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -884,6 +892,91 @@ describe('AppFileManager 批量操作', () => {
     // 与单个提交一致：全部失败保留弹窗和已选目标，便于修正后重试
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
     expect(dialog.text()).toContain('2 项')
+  })
+
+  it('批量 STRM 生成提交在途期间禁用按钮、拦截关闭按钮/Esc/取消，完成后关闭弹窗', async () => {
+    const first = createDeferred<unknown>()
+    const second = createDeferred<unknown>()
+    const { wrapper, writeReply, adapter } = await mountPage('115', '123', true)
+    writeReply.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    await toggleBatchMode(wrapper)
+    await selectRow(wrapper, 0)
+    await selectRow(wrapper, 1)
+
+    await click(wrapper, 'STRM 生成')
+    const dialog = wrapper.get('.el-dialog')
+    await dialog.get('[role="treeitem"]').trigger('click')
+    await flushPromises()
+    await click(wrapper, '选择')
+
+    // 提交在途：选择/取消按钮禁用，关闭按钮、Esc、取消均不能关闭弹窗或中断提交
+    expect(button(wrapper, '选择').attributes('disabled')).toBeDefined()
+    expect(button(wrapper, '取消').attributes('disabled')).toBeDefined()
+    await dialog.get('.el-dialog__headerbtn').trigger('click')
+    await flushPromises()
+    expect(dialog.isVisible()).toBe(true)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(dialog.isVisible()).toBe(true)
+    await click(wrapper, '取消')
+    expect(dialog.isVisible()).toBe(true)
+
+    first.resolve(envelope(null))
+    await flushPromises()
+    expect(dialog.isVisible()).toBe(true)
+
+    second.resolve(envelope(null))
+    await flushPromises()
+    expect(allWriteCalls(adapter, '/sync/manual')).toEqual([
+      { path_id: 'file', target_path: '/strm', account_id: 1 },
+      { path_id: 'file-2', target_path: '/strm', account_id: 1 },
+    ])
+    expect(ElMessage.success).toHaveBeenCalledWith('已提交 2 项 STRM 生成任务')
+    expect(dialog.isVisible()).toBe(false)
+  })
+
+  it('账号项与面包屑均为原生按钮，操作菜单使用 fixed 定位，空态与建目录弹窗遵守尺寸约定', async () => {
+    await resize(390)
+    const { wrapper, readReply } = await mountPage('115', '123', true, {
+      ...filesPage,
+      list: [],
+      total: 0,
+    })
+
+    // 账号侧栏为原生 button
+    const accountItem = wrapper.get('.account-item')
+    expect(accountItem.element.tagName).toBe('BUTTON')
+    expect(accountItem.attributes('type')).toBe('button')
+
+    // 面包屑为原生 button 且可导航
+    const breadcrumbButtons = wrapper.findAll('.file-manager-breadcrumb-btn')
+    expect(breadcrumbButtons.length).toBeGreaterThanOrEqual(2)
+    expect(breadcrumbButtons[0]!.element.tagName).toBe('BUTTON')
+    expect(breadcrumbButtons[0]!.attributes('type')).toBe('button')
+    await breadcrumbButtons[0]!.trigger('click')
+    await flushPromises()
+    expect(readReply).toHaveBeenLastCalledWith(
+      expect.stringContaining('/path/files'),
+      expect.objectContaining({ path: '', page: 1 }),
+    )
+
+    // 空态尺寸 80
+    const empty = wrapper.findComponent(ElEmpty)
+    expect(empty.exists()).toBe(true)
+    expect(empty.props('imageSize')).toBe(80)
+
+    // 新建目录弹窗：窄屏宽度与 top 标签
+    await click(wrapper, '新建文件夹')
+    const createDialog = wrapper
+      .findAllComponents(ElDialog)
+      .find((d) => d.props('title') === '新建文件夹')!
+    expect(createDialog.props('width')).toBe('min(400px, calc(100vw - 32px))')
+    expect(createDialog.findComponent(ElForm).props('labelPosition')).toBe('top')
+
+    // 切回桌面检查 FileOperationMenu 的 fixed popper 策略
+    await resize(1200)
+    const dropdown = wrapper.findComponent(ElDropdown)
+    expect(dropdown.props('popperOptions')).toEqual({ strategy: 'fixed' })
   })
 
   it('通过行内菜单移动单个文件', async () => {

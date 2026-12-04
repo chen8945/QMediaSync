@@ -73,6 +73,12 @@ class MockEventSource {
     this.listeners.get(type)?.forEach((listener) => listener(event))
   }
 
+  emitRaw(type: string, rawData: string) {
+    const event = { data: rawData } as MessageEvent<string>
+    if (type === 'error') this.onerror?.(event)
+    this.listeners.get(type)?.forEach((listener) => listener(event))
+  }
+
   close() {}
 }
 
@@ -1210,4 +1216,36 @@ describe('AppLogViewer', () => {
     await vi.advanceTimersByTimeAsync(20)
     expect(logLineMeasures).toBe(12)
   })
+
+  it.each(['', '{invalid-json', 'null'])(
+    'resync_required 载荷异常（%j）时不抛出未捕获错误并回退执行全量重置恢复',
+    async (rawPayload) => {
+      vi.stubGlobal('EventSource', MockEventSource)
+      const entry = (cursor: number, message: string) => ({
+        level: 'info',
+        timestamp: 't',
+        message,
+        cursor,
+      })
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(logReply([entry(10, '旧窗口日志')], 0, 10, 10, 'file-a'))
+        .mockResolvedValueOnce(logReply([entry(20, '重置恢复后的日志')], 0, 20, 20, 'file-b'))
+      vi.stubGlobal('fetch', fetch)
+
+      const wrapper = mount(AppLogViewer, { props: { logPath: 'app.log', isRealTime: true } })
+      await flushPromises()
+
+      expect(() =>
+        MockEventSource.instances[0]!.emitRaw('resync_required', rawPayload),
+      ).not.toThrow()
+      await flushPromises()
+
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(fetch.mock.calls[1]?.[0]).toContain('pos=-1')
+      expect(wrapper.text()).toContain('重置恢复后的日志')
+      expect(wrapper.text()).toContain('日志位置已变化，已重新加载最新窗口')
+      expect(MockEventSource.instances.at(-1)?.url).toContain('file_id=file-b')
+    },
+  )
 })

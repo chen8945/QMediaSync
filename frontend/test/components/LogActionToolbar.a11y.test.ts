@@ -10,7 +10,11 @@ describe('日志操作工具栏无障碍名称', () => {
     for (const label of ['连接实时日志', '断开实时日志', '清空当前显示日志', '查看日志']) {
       expect(wrapper.find('button[aria-label="' + label + '"]').exists()).toBe(true)
     }
-    await wrapper.get('button[aria-label="查看日志"]').trigger('click')
+    const clearButton = wrapper.get('button[aria-label="清空当前显示日志"]')
+    const viewButton = wrapper.get('button[aria-label="查看日志"]')
+    expect(clearButton.classes()).not.toContain('el-button--info')
+    expect(viewButton.classes()).not.toContain('el-button--success')
+    await viewButton.trigger('click')
     expect(wrapper.emitted('view')).toHaveLength(1)
     const toggle = wrapper.get('button.el-dropdown__caret-button')
     expect(toggle.attributes('aria-label')).toBeTruthy()

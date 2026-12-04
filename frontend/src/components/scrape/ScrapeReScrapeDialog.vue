@@ -2,14 +2,18 @@
   <el-dialog
     :model-value="visible"
     title="重新识别"
-    width="700px"
+    width="min(700px, calc(100vw - 32px))"
     :close-on-click-modal="false"
     :before-close="beforeClose"
     @update:model-value="emit('update:visible', $event)"
   >
     <div class="re-scrape-dialog-content">
       <div class="search-section">
-        <el-form label-width="80px" @submit.prevent>
+        <el-form
+          :label-position="isMobile ? 'top' : 'right'"
+          :label-width="isMobile ? 'auto' : '80px'"
+          @submit.prevent
+        >
           <el-form-item label="文件名">
             <el-text>{{ form.originalFileName }}</el-text>
           </el-form-item>
@@ -137,6 +141,7 @@
 
 <script setup lang="ts">
 import type { ScrapeRecord, TmdbSearchResult } from '@/api/scrapeRecords'
+import { useDeviceType } from '@/composables/useDeviceType'
 import { Film, Picture, Search } from '@element-plus/icons-vue'
 
 export interface SelectableTmdbSearchResult extends TmdbSearchResult {
@@ -177,6 +182,7 @@ const emit = defineEmits<{
   cancel: []
 }>()
 
+const { isMobile } = useDeviceType()
 const maxYear = new Date().getFullYear() + 5
 
 const updateFormField = <K extends keyof ReScrapeFormState>(

@@ -918,4 +918,12 @@ describe('同步目录关联窗口请求归属', () => {
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
   })
+
+  it('停止触发按钮使用 warning 语义且关联弹窗使用响应式宽度', async () => {
+    const { wrapper, act } = await mountDirectories(2)
+    expect(wrapper.get('button[aria-label="停止同步"]').classes()).toContain('el-button--warning')
+    await act('关联刮削目录')
+    const dialog = wrapper.getComponent(DialogStub)
+    expect(dialog.attributes('width')).toBe('min(500px, calc(100vw - 32px))')
+  })
 })

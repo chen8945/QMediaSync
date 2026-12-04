@@ -112,6 +112,7 @@
     v-model:visible="showEditAccountDialog"
     mode="edit"
     :account="currentEditAccount"
+    :loading="editAccountLoading"
     :is-mobile="isMobile"
     @submit-edit="handleUpdateAccount"
   />
@@ -121,7 +122,7 @@
     :account-id="selectedV115Account?.id ?? null"
     :account-name="selectedV115Account?.name ?? ''"
     :authorization-id="selectedV115AuthorizationId"
-    @confirmed="loadAccounts"
+    @confirmed="handleV115Authorized"
   />
 
   <V115AuthorizationChangeDialog
@@ -200,6 +201,7 @@ const addAccountLoading = ref(false)
 const addFormResetSeed = ref(0)
 
 const showEditAccountDialog = ref(false)
+const editAccountLoading = ref(false)
 const currentEditAccount = ref<CloudAccount | null>(null)
 
 const authorizedCount = computed(() => accountRows.value.filter((r) => r.account.authorized).length)
@@ -278,12 +280,18 @@ const {
   handleAuthorize,
   handleChangeAuthorization,
   prepareV115AuthorizationChange,
+  handleV115QrConfirmed,
   checkOAuthCallback,
 } = useCloudAccountOAuth({
   http,
   onAuthorized: loadAccounts,
   onError: reportError,
 })
+
+const handleV115Authorized = () => {
+  handleV115QrConfirmed()
+  void loadAccounts()
+}
 
 const loadAccountStatus = async (row: AccountRow, notify = false) => {
   if (
@@ -365,6 +373,8 @@ const handleEdit = (account: CloudAccount) => {
 }
 
 const handleUpdateAccount = async (payload: EditAccountSubmitPayload) => {
+  if (editAccountLoading.value) return
+  editAccountLoading.value = true
   const results: SettingsSaveResult[] = []
   try {
     if (payload.openListConfig) {
@@ -395,6 +405,8 @@ const handleUpdateAccount = async (payload: EditAccountSubmitPayload) => {
         ? [savedMessage, ...results.flatMap((result) => result.warnings)].join('；')
         : undefined,
     })
+  } finally {
+    editAccountLoading.value = false
   }
 }
 

@@ -366,7 +366,16 @@ const openStream = () => {
   })
   source.addEventListener('resync_required', (event) => {
     if (stream.value !== source) return
-    const { reason } = JSON.parse((event as MessageEvent<string>).data) as { reason: string }
+    let reason = ''
+    try {
+      const payload = JSON.parse((event as MessageEvent<string>).data) as {
+        reason?: string
+      } | null
+      reason = typeof payload?.reason === 'string' ? payload.reason : ''
+    } catch {
+      void recover(true)
+      return
+    }
     void recover(!['subscriber_queue_full', 'catch_up_limit_reached'].includes(reason))
   })
   source.addEventListener('error', (event) => {

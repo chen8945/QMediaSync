@@ -252,7 +252,7 @@ describe.each(pages)(
       wrapper
         .findAllComponents({ name: 'ElButton' })
         .find((button) => button.text() === action)!
-        .vm.$emit('click')
+        .vm.$emit('click', new MouseEvent('click'))
       await flushPromises()
       expect(reply).not.toHaveBeenCalled()
       await act('重新加载')

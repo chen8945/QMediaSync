@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onUnmounted, ref, watch } from 'vue'
+import { onDeactivated, onUnmounted, ref, watch } from 'vue'
 
 export type InlineConfirmType = 'primary' | 'warning' | 'danger' | 'success'
 export type InlineConfirmPlacement =
@@ -81,6 +81,11 @@ watch(
   },
 )
 
+onDeactivated(() => {
+  visible.value = false
+  detachKeydown()
+})
+
 onUnmounted(detachKeydown)
 </script>
 
@@ -91,6 +96,7 @@ onUnmounted(detachKeydown)
     :placement="placement"
     :width="width"
     :disabled="disabled"
+    :popper-options="{ strategy: 'fixed' }"
     popper-class="qms-inline-confirm-popper"
   >
     <template #reference>

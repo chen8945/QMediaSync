@@ -73,7 +73,7 @@ watch(
     <el-button v-if="parent" @click="showChildren()">返回任务列表</el-button>
     <el-button :loading="loading" @click="load">刷新结果</el-button>
     <p v-if="parent">任务 #{{ parent.id }} 的子项</p>
-    <el-table :data="items" v-loading="loading" empty-text="暂无 STRM 后处理记录">
+    <el-table class="qms-table" :data="items" v-loading="loading" empty-text="暂无 STRM 后处理记录">
       <el-table-column prop="id" label="任务 ID" width="90" />
       <el-table-column label="文件或目录" min-width="180"
         ><template #default="{ row }">{{

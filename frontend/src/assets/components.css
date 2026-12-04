@@ -70,20 +70,12 @@
 .el-form-item__content > .form-help,
 .el-form-item__content > .form-tip,
 .el-form-item__content > .cron-description,
-.el-form-item__content > .cron-examples,
-.el-form-item__content > .cron-next-times,
 .el-form-item__content > .v115-select-hint,
 .el-form-item__content > .strm-example-inline,
 .el-form-item__content > .selected-path-inline,
 .el-form-item__content > .el-alert {
   flex: 1 0 100%;
   width: 100%;
-}
-
-.form-actions {
-  display: flex;
-  gap: 12px;
-  margin-top: 24px;
 }
 
 /* 示例样式 */
@@ -143,15 +135,6 @@
   .limited-width-input {
     max-width: 100%;
   }
-
-  .form-actions {
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .form-actions .el-button {
-    width: 100%;
-  }
 }
 
 .path-text {
@@ -201,31 +184,6 @@
   color: var(--qms-text-primary, var(--el-text-color-primary));
   word-break: break-all;
   line-height: 1.5;
-}
-
-.empty-card-col {
-  margin-bottom: 20px;
-}
-
-.empty-card {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 200px;
-  color: var(--qms-text-secondary, var(--el-text-color-secondary));
-  background: var(--qms-bg-subtle, var(--el-fill-color-light));
-}
-
-.empty-content {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-}
-
-.empty-icon {
-  font-size: 48px;
 }
 
 .strm-status {

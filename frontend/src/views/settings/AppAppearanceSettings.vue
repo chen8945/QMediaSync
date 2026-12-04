@@ -688,6 +688,12 @@ const handleExitSafeMode = () => {
     padding: 14px 16px 16px;
   }
 
+  .token-hints .qms-grouped-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
   .token-hint-value {
     text-align: left;
   }

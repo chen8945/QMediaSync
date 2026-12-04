@@ -274,8 +274,8 @@ describe('云盘账号请求失败', () => {
     const wrapper = await mountPage(transport)
     const form = await openAddForm(wrapper)
     const confirm = form.findAllComponents(ElButton).find((button) => button.text() === '确定')!
-    confirm.vm.$emit('click')
-    confirm.vm.$emit('click')
+    confirm.vm.$emit('click', new MouseEvent('click'))
+    confirm.vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
     expect(confirm.props('loading')).toBe(true)
     expect(transport.calls('/api/account/add')).toHaveLength(1)
@@ -283,9 +283,41 @@ describe('云盘账号请求失败', () => {
     await flushPromises()
     expect(confirm.props('loading')).toBe(false)
     expect(form.props('modelValue')).toBe(true)
-    confirm.vm.$emit('click')
+    confirm.vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
     expect(transport.calls('/api/account/add')).toHaveLength(2)
+  })
+
+  it('账号编辑保存期间禁用确认并阻止重复提交，失败后允许重试', async () => {
+    const pending = deferred<Reply>()
+    let updateAttempts = 0
+    const transport = createHTTP((config) => {
+      if (config.url === '/api/account/update') {
+        updateAttempts += 1
+        return updateAttempts === 1 ? pending.promise : success()
+      }
+      return success()
+    })
+    const wrapper = await mountPage(transport)
+    await click(wrapper, '编辑账号')
+    const form = dialog(wrapper, '编辑账号')
+    const confirm = form.findAllComponents(ElButton).find((button) => button.text() === '确定')!
+
+    confirm.vm.$emit('click', new MouseEvent('click'))
+    confirm.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(confirm.props('loading')).toBe(true)
+    expect(transport.calls('/api/account/update')).toHaveLength(1)
+
+    pending.resolve(failure())
+    await flushPromises()
+    expect(confirm.props('loading')).toBe(false)
+    expect(form.props('modelValue')).toBe(true)
+
+    confirm.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(transport.calls('/api/account/update')).toHaveLength(2)
+    expect(form.props('modelValue')).toBe(false)
   })
 
   it('成功后才关闭、清空表单并刷新列表，保留授权来源与服务端消息', async () => {
@@ -654,7 +686,7 @@ describe('网盘状态请求和列表生命周期', () => {
     const transport = createHTTP(() => failure(), [authorizedAccount])
     const wrapper = await mountPage(transport)
     expect(ElMessage.error).not.toHaveBeenCalled()
-    refreshButtons(wrapper)[0]!.vm.$emit('click')
+    refreshButtons(wrapper)[0]!.vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('账号操作失败，请稍后重试')
     expect(refreshButtons(wrapper)[0]!.props('loading')).toBe(false)
@@ -949,6 +981,134 @@ describe('云盘 OAuth 请求和生命周期', () => {
     expect(transport.calls('/api/account/authorization/cancel')).toHaveLength(1)
     expect(loadPendingV115Authorization()?.authorizationId).toBe('qr-change')
     expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+
+  it('二维码更换授权确认后消费并清理暂存会话，关闭弹窗不误发 cancel', async () => {
+    const transport = createHTTP((config) =>
+      config.url?.endsWith('/prepare')
+        ? success({ authorization_id: 'qr-confirmed-id', expires_in: 600 })
+        : success(),
+    )
+    const wrapper = await mountPage(transport)
+    await prepareReplacement(wrapper, { ...replacement, auth_provider: 'official_pkce' })
+    const qr = wrapper.getComponent(V115AuthorizationDialog)
+    expect(qr.props()).toMatchObject({
+      visible: true,
+      accountId: 42,
+      authorizationId: 'qr-confirmed-id',
+    })
+    expect(loadPendingV115Authorization()).toEqual({
+      accountId: 42,
+      authorizationId: 'qr-confirmed-id',
+    })
+
+    // 模拟 V115AuthorizationDialog 先 emit('confirmed') 再关闭弹窗的顺序。
+    qr.vm.$emit('confirmed')
+    qr.vm.$emit('update:visible', false)
+    await flushPromises()
+
+    expect(transport.calls('/api/account/authorization/cancel')).toHaveLength(0)
+    expect(loadPendingV115Authorization()).toBeNull()
+    expect(transport.calls('/api/account/list')).toHaveLength(2)
+    expect(qr.props('visible')).toBe(false)
+  })
+
+  it.each(['success', 'failure'] as const)(
+    'OAuth 回调确认在途卸载后（%s）不创建跳转定时器也不弹出提示',
+    async (outcome) => {
+      vi.useFakeTimers()
+      window.history.replaceState(
+        {},
+        '',
+        '/?account_id=42&source=115&token_data=token-private&authorization_id=unmount-id',
+      )
+      savePendingV115Authorization({ accountId: 42, authorizationId: 'unmount-id' })
+      const pending = deferred<Reply>()
+      const transport = createHTTP((config) =>
+        config.url?.endsWith('/oauth-confirm') ? pending.promise : success(),
+      )
+      const wrapper = await mountPage(transport)
+      expect(transport.calls('/api/115/oauth-confirm')).toHaveLength(1)
+
+      wrapper.unmount()
+      pending.resolve(outcome === 'success' ? success() : failure())
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(3000)
+
+      expect(loadPendingV115Authorization()).toBeNull()
+      expect(window.location.search).toContain('token_data=token-private')
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.warning).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      if (outcome === 'failure') {
+        expect(transport.calls('/api/account/authorization/cancel')).toHaveLength(1)
+      } else {
+        expect(transport.calls('/api/account/authorization/cancel')).toHaveLength(0)
+      }
+    },
+  )
+
+  it('授权流程在取消旧会话期间锁定防重入，且卸载后不再发起新 OAuth', async () => {
+    savePendingV115Authorization({ accountId: 42, authorizationId: 'stale-id' })
+    const pendingCancel = deferred<Reply>()
+    const transport = createHTTP((config) => {
+      if (config.url?.endsWith('/cancel')) return pendingCancel.promise
+      return oauthURL
+    })
+    const wrapper = await mountPage(transport)
+    // 清除首次进入页面时已由 checkOAuthCallback 发起的取消，并重新写入待取消会话模拟发起新授权前的清理。
+    pendingCancel.resolve(success())
+    await flushPromises()
+
+    const pendingCancel2 = deferred<Reply>()
+    transport.request.mockImplementation(async (config) => {
+      const reply =
+        config.url === '/api/account/list'
+          ? success([account])
+          : config.url?.endsWith('/cancel')
+            ? await pendingCancel2.promise
+            : oauthURL
+      return { ...reply, config, headers: {}, statusText: '' }
+    })
+    savePendingV115Authorization({ accountId: 42, authorizationId: 'stale-before-authorize' })
+
+    await confirmAuthorize(wrapper)
+    const authorizeButton = wrapper
+      .findAllComponents(ElButton)
+      .find((button) => button.text() === '授权')!
+    expect(authorizeButton.props('disabled')).toBe(true)
+
+    wrapper.unmount()
+    pendingCancel2.resolve(success())
+    await flushPromises()
+    expect(transport.calls('/api/115/oauth-url')).toHaveLength(0)
+  })
+
+  it('百度网盘 OAuth 请求在途期间锁定授权按钮防重入，失败后释放锁', async () => {
+    const pending = deferred<Reply>()
+    let attempts = 0
+    const transport = createHTTP(
+      (config) => {
+        if (config.url === '/api/baidupan/oauth-url') {
+          attempts += 1
+          return attempts === 1 ? pending.promise : failure()
+        }
+        return success()
+      },
+      [{ ...account, source_type: 'baidupan' }],
+    )
+    const wrapper = await mountPage(transport)
+    await confirmAuthorize(wrapper)
+
+    const authorizeButton = wrapper
+      .findAllComponents(ElButton)
+      .find((button) => button.text() === '授权')!
+    expect(authorizeButton.props('disabled')).toBe(true)
+    expect(transport.calls('/api/baidupan/oauth-url')).toHaveLength(1)
+
+    pending.resolve(failure())
+    await flushPromises()
+    expect(authorizeButton.props('disabled')).toBe(false)
   })
 
   it.each(['115', 'baidupan'])('%s 回调业务失败不成功、不刷新跳转', async (source) => {

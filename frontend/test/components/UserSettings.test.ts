@@ -11,6 +11,7 @@ import { httpKey } from '@/http/client'
 import { markAuthInvalidationHandled } from '@/http/errors'
 import { useAuthStore } from '@/stores/auth'
 import type { APIResponse } from '@/api/types'
+import { createDeferred } from '../support/deferred'
 
 const { router } = vi.hoisted(() => ({ router: { replace: vi.fn() } }))
 vi.mock('vue-router', () => ({
@@ -52,7 +53,9 @@ const wrappers: VueWrapper[] = []
 function mountPage(
   component: typeof AppUserSettings | typeof TwoFactorSettings | typeof LoginSessions,
   respond: (config: InternalAxiosRequestConfig) => Reply | Promise<Reply>,
+  options: { prefillUser?: boolean } = {},
 ) {
+  const { prefillUser = true } = options
   const request = vi.fn(async (config: InternalAxiosRequestConfig) => {
     const reply = await respond(config)
     const response = { ...reply, statusText: '', headers: {}, config }
@@ -63,7 +66,9 @@ function mountPage(
   const http = axios.create({ adapter: request })
   const pinia = createPinia()
   const auth = useAuthStore(pinia)
-  auth.login({ user: { id: '1', username: 'admin' }, csrfToken: 'csrf' })
+  if (prefillUser) {
+    auth.login({ user: { id: '1', username: 'admin' }, csrfToken: 'csrf' })
+  }
   const wrapper = mount(component, {
     attachTo: document.body,
     global: {
@@ -240,6 +245,54 @@ describe('用户凭据设置', () => {
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
   })
+
+  it('初始加载用户名期间锁定表单，加载失败禁用提交并支持重试加载恢复', async () => {
+    const firstRead = createDeferred<Reply>()
+    let userReads = 0
+    const { wrapper, request } = mountPage(
+      AppUserSettings,
+      (config) => {
+        if (config.method === 'get') {
+          userReads += 1
+          return userReads === 1 ? firstRead.promise : ok({ username: 'loadedadmin' })
+        }
+        return ok(false)
+      },
+      { prefillUser: false },
+    )
+
+    const usernameInput = () =>
+      wrapper.get<HTMLInputElement>('input[placeholder="请输入新的管理员用户名"]')
+    const saveButton = () =>
+      wrapper.findAll('button').find((button) => button.text() === '保存设置')!
+
+    // 首次请求在途时禁用输入与保存，防止慢网覆写用户输入
+    expect(usernameInput().attributes('disabled')).toBeDefined()
+    expect(saveButton().attributes('disabled')).toBeDefined()
+
+    // 首次加载失败后保持禁用并展示重试加载入口，阻止提交
+    firstRead.resolve(fail())
+    await flushPromises()
+    expect(wrapper.text()).toContain('加载当前用户名失败')
+    expect(usernameInput().attributes('disabled')).toBeDefined()
+    expect(saveButton().attributes('disabled')).toBeDefined()
+    expect(wrapper.findAll('button').some((button) => button.text() === '重试加载')).toBe(true)
+    await saveButton().trigger('click')
+    await flushPromises()
+    expect(request.mock.calls.filter(([config]) => config.method === 'post')).toHaveLength(0)
+
+    // 点击重试加载成功后恢复表单并允许保存
+    await click(wrapper, '重试加载')
+    expect(usernameInput().element.value).toBe('loadedadmin')
+    expect(usernameInput().attributes('disabled')).toBeUndefined()
+    expect(wrapper.findAll('button').some((button) => button.text() === '重试加载')).toBe(false)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    await usernameInput().setValue('updatedadmin')
+    expect(saveButton().attributes('disabled')).toBeUndefined()
+    await click(wrapper, '保存设置')
+    expect(request.mock.calls.filter(([config]) => config.method === 'post')).toHaveLength(1)
+  })
 })
 
 describe('两步验证设置', () => {
@@ -335,6 +388,54 @@ describe('两步验证设置', () => {
     expect(wrapper.find('button').classes()).not.toContain('is-loading')
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
+
+  it.each(['enable', 'disable'] as const)(
+    '%s 在途时按钮呈现 loading 并拦截重复点击',
+    async (action) => {
+      const pending = createDeferred<Reply>()
+      let enabled = action === 'disable'
+      const { wrapper, request } = mountPage(TwoFactorSettings, (config) => {
+        if (config.url?.endsWith('/status')) return ok({ enabled })
+        if (config.url?.endsWith('/setup'))
+          return ok({ secret: 'TOTPSECRET', otpauth_url: 'otpauth://totp/test?secret=TOTPSECRET' })
+        return pending.promise
+      })
+      await flushPromises()
+
+      const targetLabel = action === 'enable' ? '启用两步验证' : '关闭两步验证'
+      if (action === 'enable') {
+        await click(wrapper, '生成配置')
+        await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
+      } else {
+        await wrapper.get('input[placeholder="当前密码"]').setValue('Pass123')
+        await wrapper.get('input[placeholder="当前动态验证码"]').setValue('123456')
+      }
+
+      const submitBtn = () =>
+        wrapper.findAll('button').find((button) => button.text() === targetLabel)!
+      await submitBtn().trigger('click')
+      await flushPromises()
+      expect(submitBtn().classes()).toContain('is-loading')
+      expect(submitBtn().attributes('disabled')).toBeDefined()
+
+      // 再次点击（含组件事件重入）均不会发出第二次 POST
+      await submitBtn().trigger('click')
+      await flushPromises()
+      const postCalls = request.mock.calls.filter(([config]) =>
+        config.url?.endsWith(action === 'enable' ? '/enable' : '/disable'),
+      )
+      expect(postCalls).toHaveLength(1)
+
+      enabled = !enabled
+      pending.resolve(ok(null))
+      await flushPromises()
+      expect(
+        request.mock.calls.filter(([config]) =>
+          config.url?.endsWith(action === 'enable' ? '/enable' : '/disable'),
+        ),
+      ).toHaveLength(1)
+    },
+  )
 })
 
 describe('LoginSessions 登录设备列表与撤销', () => {

@@ -84,6 +84,10 @@ const handleRowClick = (row: TRow, _column: unknown, event: Event) => {
   }
   tableRef.value?.toggleRowExpansion(row as Record<string, unknown>)
 }
+
+defineExpose({
+  clearSelection: () => tableRef.value?.clearSelection?.(),
+})
 </script>
 
 <template>
@@ -96,7 +100,12 @@ const handleRowClick = (row: TRow, _column: unknown, event: Event) => {
       :expand-row-keys="expandedRowKeys"
       :height="height"
       :empty-text="emptyText"
-      :class="['record-table', rowHeightClass, { 'record-table--expandable': hasDetails }]"
+      :class="[
+        'qms-table',
+        'record-table',
+        rowHeightClass,
+        { 'record-table--expandable': hasDetails },
+      ]"
       :show-overflow-tooltip="true"
       :tooltip-options="{ popperClass: 'qms-contained-tooltip', strategy: 'fixed' }"
       :style="{ width: isMobile ? 'max-content' : '100%' }"

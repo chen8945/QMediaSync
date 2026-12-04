@@ -338,7 +338,6 @@ export const usePageStateStore = defineStore('page-state', () => {
   )
 
   return {
-    states,
     getPageState,
     setPagination,
     setFilter,

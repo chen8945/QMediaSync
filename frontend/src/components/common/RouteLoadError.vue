@@ -47,7 +47,7 @@ const reload = () => window.location.reload()
   border: 0;
   border-radius: 4px;
   background: var(--qms-brand, var(--el-color-primary));
-  color: var(--el-color-white, #ffffff);
+  color: var(--qms-on-brand, var(--el-color-white));
   cursor: pointer;
   font: inherit;
 }

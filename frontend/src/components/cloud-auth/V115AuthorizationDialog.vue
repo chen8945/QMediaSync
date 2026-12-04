@@ -51,8 +51,8 @@ watch(
 
 watch(status, (value) => {
   if (value === 'confirmed') {
-    visible.value = false
     emit('confirmed')
+    visible.value = false
   }
 })
 
@@ -71,7 +71,7 @@ const handleClosed = () => {
   <el-dialog
     v-model="visible"
     title="115 二维码授权"
-    width="360px"
+    width="min(360px, calc(100vw - 32px))"
     :close-on-click-modal="false"
     destroy-on-close
     @closed="handleClosed"

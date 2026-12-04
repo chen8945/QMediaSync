@@ -1,7 +1,7 @@
 import { browseSortOptions } from '../support/browseSort'
 import axios, { AxiosError, CanceledError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { ElDropdown, ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
+import ElementPlus, { ElDropdown, ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
 import { createPinia } from 'pinia'
 import { defineComponent, h, nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -460,7 +460,8 @@ describe('sync records HTTP feedback', () => {
     ]
     const { wrapper, readReply, writeReply } = await mountPage('records', rows)
 
-    expect(wrapper.find('.qms-table.sync-table').exists()).toBe(true)
+    expect(wrapper.find('.sync-table').exists()).toBe(true)
+    expect(wrapper.find('.sync-table').classes()).not.toContain('qms-table')
     expect(readReply).toHaveBeenCalledTimes(1)
     expect(wrapper.findAll('.record-row')).toHaveLength(5)
 
@@ -537,6 +538,71 @@ describe('sync records HTTP feedback', () => {
     await nextTick()
     expect(wrapper.text()).toContain('新页面')
     expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+
+  it('真实表格批量删除后刷新失败仍通过 clearSelection 清理内部勾选态，后续不复活已删行', async () => {
+    const row1 = { ...record, id: 1, remote_path: '目录 1' }
+    const row2 = { ...record, id: 2, remote_path: '目录 2' }
+    const readReply = vi
+      .fn()
+      .mockResolvedValueOnce(envelope({ records: [row1, row2], total: 2 }))
+      .mockResolvedValueOnce(envelope(null, 500, '刷新失败'))
+      .mockResolvedValueOnce(envelope({ records: [], total: 0 }))
+    const writeReply = vi.fn().mockResolvedValue(envelope(null))
+    const adapter = vi.fn(async (config) => {
+      const body = config.method === 'get' ? await readReply() : await writeReply()
+      return {
+        config,
+        status: (body as { status: number }).status,
+        statusText: 'OK',
+        headers: {},
+        data: body,
+      }
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', component: { template: '<div />' } }],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const wrapper = mount(AppSyncRecords, {
+      attachTo: document.body,
+      global: {
+        plugins: [createPinia(), router, ElementPlus],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: {
+          PageHeader: true,
+          ElPopover: popoverStub,
+          ResponsivePagination: pageStub,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.get('.el-table').classes()).toContain('qms-table')
+
+    await wrapper.get('.sync-batch-bar input[type="checkbox"]').setValue(true)
+    await flushPromises()
+    const checkboxes = () => wrapper.findAll('.el-table__body-wrapper .el-checkbox__original')
+    await checkboxes()[0]!.setValue(true)
+    await flushPromises()
+
+    await click(wrapper, '批量删除')
+    await click(wrapper, '确定删除')
+    // 批量删除成功但随后的列表刷新失败，row1 仍保留在当前表格，但内部勾选态必须已清空
+    expect((checkboxes()[0]!.element as HTMLInputElement).checked).toBe(false)
+
+    // 仅勾选 row2 再次批量删除，不得把 row1 一起静默提交
+    await checkboxes()[1]!.setValue(true)
+    await flushPromises()
+    await click(wrapper, '批量删除')
+    await click(wrapper, '确定删除')
+
+    const deleteBodies = adapter.mock.calls
+      .filter(([config]) => config.method === 'post')
+      .map(([config]) => JSON.parse(config.data as string))
+    expect(deleteBodies).toEqual([{ ids: [1] }, { ids: [2] }])
   })
 })
 

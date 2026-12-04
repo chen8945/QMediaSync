@@ -3,9 +3,49 @@ import vueTsEslintConfig from '@vue/eslint-config-typescript'
 import skipFormatting from '@vue/eslint-config-prettier/skip-formatting'
 
 const restrictDeviceListenerPattern = {
-  regex: '^(?:@/utils/|(?:\\.\\./)+(?:utils/)?|\\./)deviceUtils(?:\\.[cm]?[jt]s)?$',
+  regex: String.raw`^(?:@/utils/|(?:\.{1,2}/)+(?:.*[/])?)deviceUtils(?:\.[cm]?[jt]s)?$`,
   importNames: ['onDeviceTypeChange'],
   message: '请使用 @/composables/useDeviceType，禁止在组件/业务模块直接导入 onDeviceTypeChange。',
+}
+
+const restrictCustomEventSyntax = {
+  selector:
+    'NewExpression[callee.name="CustomEvent"], NewExpression[callee.property.name="CustomEvent"], NewExpression[callee.property.value="CustomEvent"]',
+  message:
+    '禁止使用 CustomEvent / window.CustomEvent 构造字符串事件总线（含变量中转），请使用类型化事件模块或 composable。',
+}
+
+const restrictDynamicAxiosSyntax = {
+  selector:
+    'ImportExpression[source.value="axios"], ImportExpression[source.type="TemplateLiteral"][source.expressions.length=0][source.quasis.0.value.cooked="axios"]',
+  message:
+    '请通过 @/http/client 提供的共享实例或 @/http/errors 提供的错误工具访问 Axios，禁止动态导入 axios。',
+}
+
+const deviceUtilsDynamicRegex = String.raw`/^(?:@\/utils\/|(?:\.{1,2}\/)+(?:.*\/)?)deviceUtils(?:\.[cm]?[jt]s)?$/`
+const restrictDynamicDeviceListenerSyntax = {
+  selector: `ImportExpression[source.value=${deviceUtilsDynamicRegex}], ImportExpression[source.type="TemplateLiteral"][source.expressions.length=0][source.quasis.0.value.cooked=${deviceUtilsDynamicRegex}]`,
+  message: '请使用 @/composables/useDeviceType，禁止动态导入 deviceUtils。',
+}
+
+const apiBoundaryDynamicRegex = String.raw`/^(?:@\/|(?:\.\.\/)+)(?:components|views|stores)(?:\/|$)/`
+const apiComposablesDynamicRegex = String.raw`/^(?:@\/|(?:\.\.\/)+)composables(?:\/(?!useDirectoryOperationsBus(?:\.ts)?$)|$)/`
+const restrictDynamicApiBoundariesSyntax = [
+  {
+    selector: `ImportExpression[source.value=${apiBoundaryDynamicRegex}], ImportExpression[source.type="TemplateLiteral"][source.expressions.length=0][source.quasis.0.value.cooked=${apiBoundaryDynamicRegex}]`,
+    message: 'src/api 模块禁止动态反向依赖 components、views 或 stores。',
+  },
+  {
+    selector: `ImportExpression[source.value=${apiComposablesDynamicRegex}], ImportExpression[source.type="TemplateLiteral"][source.expressions.length=0][source.quasis.0.value.cooked=${apiComposablesDynamicRegex}]`,
+    message:
+      'src/api 模块禁止动态反向依赖 composables（仅允许跨模块总线 @/composables/useDirectoryOperationsBus）。',
+  },
+]
+
+const commonBoundaryDynamicRegex = String.raw`/^(?:@\/|(?:\.\.\/)+)(?:api|http|stores|views)(?:\/|$)/`
+const restrictDynamicCommonBoundariesSyntax = {
+  selector: `ImportExpression[source.value=${commonBoundaryDynamicRegex}], ImportExpression[source.type="TemplateLiteral"][source.expressions.length=0][source.quasis.0.value.cooked=${commonBoundaryDynamicRegex}]`,
+  message: 'src/components/common 共享原语禁止动态依赖 api、http、stores 或 views。',
 }
 
 export default [
@@ -49,6 +89,14 @@ export default [
       'vue/require-typed-ref': 'warn',
     },
   },
+  // 注意：Flat Config 同名规则后者覆盖前者，下列 no-restricted-syntax 块按作用域叠加组合，避免互相覆盖。
+  {
+    name: 'app/arch-no-window-custom-event-bus',
+    files: ['src/**/*.{ts,vue}'],
+    rules: {
+      'no-restricted-syntax': ['error', restrictCustomEventSyntax],
+    },
+  },
   {
     name: 'app/arch-no-direct-axios',
     files: ['src/**/*.{ts,vue}'],
@@ -67,6 +115,7 @@ export default [
           ],
         },
       ],
+      'no-restricted-syntax': ['error', restrictCustomEventSyntax, restrictDynamicAxiosSyntax],
     },
   },
   {
@@ -83,8 +132,38 @@ export default [
     },
   },
   {
+    name: 'app/arch-no-dynamic-device-listener',
+    files: ['src/**/*.{ts,vue}'],
+    ignores: [
+      'src/composables/useDeviceType.ts',
+      'src/http/client.ts',
+      'src/http/errors.ts',
+      'src/**/*.d.ts',
+    ],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        restrictCustomEventSyntax,
+        restrictDynamicAxiosSyntax,
+        restrictDynamicDeviceListenerSyntax,
+      ],
+    },
+  },
+  {
+    name: 'app/arch-http-no-dynamic-device-listener',
+    files: ['src/http/client.ts', 'src/http/errors.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        restrictCustomEventSyntax,
+        restrictDynamicDeviceListenerSyntax,
+      ],
+    },
+  },
+  {
     name: 'app/arch-api-boundaries',
     files: ['src/api/**/*.{ts,vue}'],
+    ignores: ['src/**/*.d.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -105,11 +184,19 @@ export default [
           ],
         },
       ],
+      'no-restricted-syntax': [
+        'error',
+        restrictCustomEventSyntax,
+        restrictDynamicAxiosSyntax,
+        restrictDynamicDeviceListenerSyntax,
+        ...restrictDynamicApiBoundariesSyntax,
+      ],
     },
   },
   {
     name: 'app/arch-common-boundaries',
     files: ['src/components/common/**/*.{ts,vue}'],
+    ignores: ['src/**/*.d.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -117,26 +204,18 @@ export default [
           patterns: [
             restrictDeviceListenerPattern,
             {
-              regex: '^(?:@/|(?:\\.\\./)+)(?:api|http|stores)(?:/|$)',
-              message: 'src/components/common 共享原语禁止依赖 api、http 或 stores。',
+              regex: '^(?:@/|(?:\\.\\./)+)(?:api|http|stores|views)(?:/|$)',
+              message: 'src/components/common 共享原语禁止依赖 api、http、stores 或 views。',
             },
           ],
         },
       ],
-    },
-  },
-  {
-    name: 'app/arch-no-window-custom-event-bus',
-    files: ['src/**/*.{ts,vue}'],
-    rules: {
       'no-restricted-syntax': [
         'error',
-        {
-          selector:
-            'NewExpression[callee.name="CustomEvent"], NewExpression[callee.property.name="CustomEvent"], NewExpression[callee.property.value="CustomEvent"]',
-          message:
-            '禁止使用 CustomEvent / window.CustomEvent 构造字符串事件总线（含变量中转），请使用类型化事件模块或 composable。',
-        },
+        restrictCustomEventSyntax,
+        restrictDynamicAxiosSyntax,
+        restrictDynamicDeviceListenerSyntax,
+        restrictDynamicCommonBoundariesSyntax,
       ],
     },
   },

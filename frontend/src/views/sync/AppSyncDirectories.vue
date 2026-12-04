@@ -198,7 +198,7 @@
                 >
                   <template #reference>
                     <el-button
-                      type="info"
+                      type="warning"
                       size="small"
                       plain
                       :icon="VideoPause"

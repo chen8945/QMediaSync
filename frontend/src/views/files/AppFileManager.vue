@@ -15,24 +15,35 @@
         <div class="file-content">
           <!-- 未选择账号时的提示 -->
           <div v-if="!selectedAccountId" class="no-account-selected">
-            <el-empty description="选择一个网盘账号" />
+            <el-empty description="选择一个网盘账号" :image-size="80" />
           </div>
 
           <!-- 文件列表内容 -->
           <template v-else>
             <!-- 面包屑导航 -->
             <div class="file-manager-toolbar">
-              <el-breadcrumb separator="/">
-                <el-breadcrumb-item @click="navigateToPath(-1)" style="cursor: pointer"
-                  >根目录</el-breadcrumb-item
-                >
-                <el-breadcrumb-item
-                  v-for="(item, index) in pathItems"
-                  :key="item.id"
-                  @click="navigateToPath(index)"
-                  style="cursor: pointer"
-                >
-                  {{ item.name }}
+              <el-breadcrumb
+                class="file-manager-breadcrumb"
+                separator="/"
+                aria-label="当前目录位置"
+              >
+                <el-breadcrumb-item>
+                  <button
+                    type="button"
+                    class="file-manager-breadcrumb-btn"
+                    @click="navigateToPath(-1)"
+                  >
+                    根目录
+                  </button>
+                </el-breadcrumb-item>
+                <el-breadcrumb-item v-for="(item, index) in pathItems" :key="item.id">
+                  <button
+                    type="button"
+                    class="file-manager-breadcrumb-btn"
+                    @click="navigateToPath(index)"
+                  >
+                    {{ item.name }}
+                  </button>
                 </el-breadcrumb-item>
               </el-breadcrumb>
               <div class="file-manager-toolbar-actions">
@@ -255,7 +266,11 @@
             </el-table>
 
             <!-- 空状态 -->
-            <el-empty v-if="!initialLoading && fileList.length === 0" description="当前目录为空" />
+            <el-empty
+              v-if="!initialLoading && fileList.length === 0"
+              description="当前目录为空"
+              :image-size="80"
+            />
 
             <FileOperationMenu
               v-if="!isMobile"
@@ -296,7 +311,8 @@
       :source-info-label="strmSourceInfoLabel"
       :source-info-text="strmSourceInfoText"
       :store-path="strmStorePath"
-      @cancel="resetStrmTargetDialog"
+      :loading="strmGenerateLoading"
+      @cancel="handleStrmTargetDialogCancel"
       @select="confirmStrmGenerate"
       @closed="resetStrmTargetDialog"
     />
@@ -775,6 +791,11 @@ function resetStrmTargetDialog() {
   strmOperationContext.value = null
   strmGenerateLoading.value = false
   isBatchStrmOperation.value = false
+}
+
+function handleStrmTargetDialogCancel() {
+  if (strmGenerateLoading.value) return
+  resetStrmTargetDialog()
 }
 
 function resetCreateDirectoryDialog() {
@@ -1733,6 +1754,37 @@ onUnmounted(() => {
   padding-bottom: 12px;
   margin-bottom: 12px;
   border-bottom: 1px solid var(--qms-hairline);
+}
+
+.file-manager-breadcrumb {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.file-manager-breadcrumb-btn {
+  max-width: 100%;
+  padding: 0;
+  font: inherit;
+  line-height: inherit;
+  vertical-align: baseline;
+  color: inherit;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.file-manager-breadcrumb-btn:hover {
+  color: var(--qms-brand);
+}
+
+.file-manager-breadcrumb-btn:focus-visible {
+  outline: 2px solid var(--qms-brand);
+  outline-offset: 1px;
 }
 
 .file-manager-toolbar-actions {

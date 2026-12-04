@@ -53,6 +53,17 @@ const handleCustomCronChange = (value: string) => {
   cronValue.value = value
 }
 
+const syncFromModel = (value: string = cronValue.value) => {
+  if (!value) return
+
+  if (presetValues.has(value)) {
+    selectedPreset.value = value
+  } else {
+    selectedPreset.value = 'custom'
+    customCron.value = value
+  }
+}
+
 watch(
   cronValue,
   (newValue) => {
@@ -71,6 +82,10 @@ watch(
   },
   { immediate: true },
 )
+
+defineExpose({
+  syncFromModel,
+})
 </script>
 
 <style scoped>

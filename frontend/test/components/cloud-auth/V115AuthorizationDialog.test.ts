@@ -29,14 +29,21 @@ vi.mock('@/composables/useV115DeviceAuthorization', () => ({
 }))
 
 describe('V115AuthorizationDialog', () => {
-  it('二维码授权成功后关闭弹窗并通知父组件刷新', async () => {
+  it('二维码授权成功后先通知父组件消费会话再关闭弹窗，且弹窗宽度适配窄屏', async () => {
     authorizationState.status.value = 'waiting'
+    const events: string[] = []
     const wrapper = mount(V115AuthorizationDialog, {
       props: {
         visible: true,
         accountId: 1,
         accountName: '测试账号',
         authorizationId: 'change-session',
+        onConfirmed: () => {
+          events.push('confirmed')
+        },
+        'onUpdate:visible': (next: boolean) => {
+          events.push(`update:visible:${String(next)}`)
+        },
       },
       global: {
         provide: {
@@ -45,7 +52,7 @@ describe('V115AuthorizationDialog', () => {
         stubs: {
           ElDialog: {
             name: 'ElDialog',
-            props: ['closeOnClickModal'],
+            props: ['closeOnClickModal', 'width'],
             template: '<div><slot /></div>',
           },
           ElSkeleton: { template: '<div />' },
@@ -58,12 +65,16 @@ describe('V115AuthorizationDialog', () => {
     })
 
     expect(startAuthorization).toHaveBeenCalledWith(1, 'change-session')
+    expect(wrapper.getComponent({ name: 'ElDialog' }).props('width')).toBe(
+      'min(360px, calc(100vw - 32px))',
+    )
 
     authorizationState.status.value = 'confirmed'
     await nextTick()
 
     expect(wrapper.emitted('confirmed')).toHaveLength(1)
     expect(wrapper.emitted('update:visible')).toEqual([[false]])
+    expect(events).toEqual(['confirmed', 'update:visible:false'])
   })
 
   it('关闭弹窗时停止当前二维码轮询', async () => {

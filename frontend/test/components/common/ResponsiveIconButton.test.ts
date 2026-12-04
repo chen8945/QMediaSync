@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { markRaw } from 'vue'
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import { Plus } from '@element-plus/icons-vue'
@@ -8,7 +9,7 @@ describe('ResponsiveIconButton', () => {
   it('移动端隐藏文字并保留 aria-label', () => {
     const wrapper = mount(ResponsiveIconButton, {
       props: {
-        icon: Plus,
+        icon: markRaw(Plus),
         label: '添加渠道',
         mobileIconOnly: true,
         isMobile: true,
@@ -32,7 +33,7 @@ describe('ResponsiveIconButton', () => {
   it('桌面端显示按钮文字', () => {
     const wrapper = mount(ResponsiveIconButton, {
       props: {
-        icon: Plus,
+        icon: markRaw(Plus),
         label: '添加渠道',
         isMobile: false,
       },
