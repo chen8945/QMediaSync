@@ -459,7 +459,7 @@ const getTimelineItems = () => {
   background-color: var(--el-color-primary);
   border-color: var(--el-color-primary);
   color: #fff;
-  animation: pulse 2s infinite;
+  box-shadow: 0 0 0 4px var(--el-color-primary-light-8);
 }
 
 .timeline-step:not(.completed):not(.current) .step-icon {
@@ -543,20 +543,6 @@ const getTimelineItems = () => {
 
 .timeline-step:last-child .step-connector {
   display: none;
-}
-
-@keyframes pulse {
-  0% {
-    box-shadow: 0 0 0 0 rgba(64, 158, 255, 0.4);
-  }
-
-  70% {
-    box-shadow: 0 0 0 10px rgba(64, 158, 255, 0);
-  }
-
-  100% {
-    box-shadow: 0 0 0 0 rgba(64, 158, 255, 0);
-  }
 }
 
 @keyframes rotate {
@@ -670,10 +656,6 @@ const getTimelineItems = () => {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .timeline-step.current .step-icon {
-    animation: none;
-  }
-
   .step-icon .el-icon.loading {
     animation: none;
   }

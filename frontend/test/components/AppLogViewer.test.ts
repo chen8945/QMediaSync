@@ -439,7 +439,7 @@ describe('AppLogViewer', () => {
     expect(wrapper.text()).toContain('已保存的日志')
   })
 
-  it('大日志保持 200 行渲染，历史双向滚动保留锚点并隔离实时输入', async () => {
+  it('大日志保持 80 行有界 DOM 窗口渲染，历史双向滚动保留锚点并隔离实时输入', async () => {
     vi.useFakeTimers()
     vi.stubGlobal('EventSource', MockEventSource)
     const entry = (cursor: number) => ({
@@ -478,7 +478,7 @@ describe('AppLogViewer', () => {
       cursor: 101000,
     })
     await vi.advanceTimersByTimeAsync(100)
-    expect(wrapper.findAll('.log-line')).toHaveLength(200)
+    expect(wrapper.findAll('.log-line')).toHaveLength(80)
     expect(wrapper.text()).toContain('line-101000')
     const viewport = wrapper.get<HTMLElement>('.logs')
     const el = viewport.element
@@ -499,7 +499,7 @@ describe('AppLogViewer', () => {
     expect(el.scrollTop).toBe(190 * 24)
     for (let page = 0; page < 30; page++) {
       await edge(1)
-      expect(wrapper.findAll('.log-line').length).toBeLessThanOrEqual(200)
+      expect(wrapper.findAll('.log-line').length).toBeLessThanOrEqual(80)
       expect(el.scrollHeight).toBeLessThanOrEqual(400 * 24)
     }
     const olderEnd = Number(
@@ -571,7 +571,7 @@ describe('AppLogViewer', () => {
     for (let i = 0; i < 10; i++) resize()
     await vi.advanceTimersByTimeAsync(20)
     expect(el.scrollTop).toBe(5 * 48 + 3)
-    expect(wrapper.findAll('.log-line')).toHaveLength(200)
+    expect(wrapper.findAll('.log-line')).toHaveLength(80)
     resize()
     const measurements = measure.mock.calls.length
     wrapper.unmount()
@@ -1114,5 +1114,99 @@ describe('AppLogViewer', () => {
     await failConnection()
     expect(MockEventSource.instances).toHaveLength(5)
     expect(fetch).toHaveBeenCalledTimes(4)
+  })
+
+  it('实时追加日志仅监听容器宽度并增量测量新行，不反复拆建 ResizeObserver', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('EventSource', MockEventSource)
+    const observedTargets: Element[] = []
+    let logsObserverDisconnectCount = 0
+    let triggerContainerResize: ((width: number, height: number) => void) | undefined
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        private tracksLogs = false
+        constructor(private callback: (entries: ResizeObserverEntry[]) => void) {}
+        observe(target: Element) {
+          observedTargets.push(target)
+          if (target.classList.contains('logs')) {
+            this.tracksLogs = true
+            triggerContainerResize = (width: number, height: number) => {
+              this.callback([
+                {
+                  target,
+                  contentRect: new DOMRect(0, 0, width, height),
+                } as ResizeObserverEntry,
+              ])
+            }
+          }
+        }
+        disconnect() {
+          if (this.tracksLogs) logsObserverDisconnectCount += 1
+        }
+      },
+    )
+    let logLineMeasures = 0
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains('log-line')) logLineMeasures += 1
+      return new DOMRect(0, 0, 320, this.classList.contains('log-line') ? 24 : 240)
+    })
+    const entry = (cursor: number) => ({
+      level: 'info',
+      timestamp: 't',
+      message: `line-${cursor}`,
+      cursor,
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(
+        logReply(
+          Array.from({ length: 10 }, (_, index) => entry(10 - index)),
+          0,
+          10,
+        ),
+      ),
+    )
+
+    const wrapper = mount(AppLogViewer, { props: { logPath: 'app.log', isRealTime: true } })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(20)
+
+    expect(wrapper.findAll('.log-line')).toHaveLength(10)
+    expect(observedTargets.filter((target) => target.classList.contains('logs'))).toHaveLength(1)
+    expect(observedTargets.some((target) => target.classList.contains('log-line'))).toBe(false)
+    expect(logsObserverDisconnectCount).toBe(0)
+    expect(logLineMeasures).toBe(10)
+
+    logLineMeasures = 0
+    MockEventSource.instances[0]!.emit('log_batch', {
+      file_id: 'file-a',
+      entries: [entry(11), entry(12)],
+      cursor: 12,
+    })
+    await vi.advanceTimersByTimeAsync(120)
+
+    expect(wrapper.findAll('.log-line')).toHaveLength(12)
+    expect(observedTargets.filter((target) => target.classList.contains('logs'))).toHaveLength(1)
+    expect(observedTargets.some((target) => target.classList.contains('log-line'))).toBe(false)
+    expect(logsObserverDisconnectCount).toBe(0)
+    expect(logLineMeasures).toBe(2)
+
+    // 首次记录容器宽度 320，之后仅高度变化不应触发全量重测，宽度变化才全量重测。
+    logLineMeasures = 0
+    triggerContainerResize?.(320, 240)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(logLineMeasures).toBe(12)
+
+    logLineMeasures = 0
+    triggerContainerResize?.(320, 360)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(logLineMeasures).toBe(0)
+
+    triggerContainerResize?.(260, 360)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(logLineMeasures).toBe(12)
   })
 })

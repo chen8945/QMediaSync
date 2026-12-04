@@ -165,7 +165,9 @@ const waitDebounce = async () => {
   await flushPromises()
 }
 
-const fileAction = async (wrapper: VueWrapper, command: string) => {
+const fileAction = async (wrapper: VueWrapper, command: string, rowIndex = 0) => {
+  await wrapper.findAll('.file-operation-trigger')[rowIndex]!.trigger('click')
+  await flushPromises()
   wrapper.findComponent(ElDropdown).vm.$emit('command', command)
   await flushPromises()
 }
@@ -312,6 +314,7 @@ describe('AppFileManager 批量操作', () => {
     await resize(width)
     const { wrapper, adapter } = await mountPage()
     const icons = wrapper.findAll('.file-item-icon svg').map((icon) => icon.element)
+    const triggers = wrapper.findAll('.file-operation-trigger').map((trigger) => trigger.element)
     const menus = wrapper.findAllComponents(ElDropdown).map((menu) => menu.element)
     const checkboxes = wrapper
       .findAll('.el-table__body-wrapper .el-checkbox__original')
@@ -319,12 +322,16 @@ describe('AppFileManager 批量操作', () => {
     const requestCount = adapter.mock.calls.length
     expect(icons).toHaveLength(2)
     expect(checkboxes).toHaveLength(2)
-    expect(menus).toHaveLength(width === 1200 ? 2 : 0)
+    expect(triggers).toHaveLength(width === 1200 ? 2 : 0)
+    expect(menus).toHaveLength(width === 1200 ? 1 : 0)
     expect(wrapper.get('.el-table').classes()).toContain('batch-selection-hidden')
 
     const expectStableCells = () => {
       wrapper.findAll('.file-item-icon svg').forEach((icon, index) => {
         expect(icon.element).toBe(icons[index])
+      })
+      wrapper.findAll('.file-operation-trigger').forEach((trigger, index) => {
+        expect(trigger.element).toBe(triggers[index])
       })
       wrapper.findAllComponents(ElDropdown).forEach((menu, index) => {
         expect(menu.element).toBe(menus[index])
@@ -357,6 +364,67 @@ describe('AppFileManager 批量操作', () => {
     await fileAction(wrapper, 'DELETE')
     expect(ElMessageBox.confirm).toHaveBeenCalledWith(
       '确认删除“renamed.mkv”吗？',
+      '确认删除',
+      expect.any(Object),
+    )
+  })
+
+  it('共享单例操作菜单支持切换目标行，并响应 Escape 与外部点击关闭', async () => {
+    const flushDropdownTimer = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await flushPromises()
+    }
+    const { wrapper } = await mountPage('115', '', true)
+    const triggers = wrapper.findAll('.file-operation-trigger')
+    expect(triggers).toHaveLength(2)
+    expect(wrapper.findAllComponents(ElDropdown)).toHaveLength(1)
+
+    await triggers[0]!.trigger('pointerdown')
+    await triggers[0]!.trigger('click')
+    await flushDropdownTimer()
+    expect(triggers[0]!.attributes('aria-expanded')).toBe('true')
+
+    await triggers[1]!.trigger('pointerdown')
+    await triggers[1]!.trigger('click')
+    await flushDropdownTimer()
+    expect(triggers[0]!.attributes('aria-expanded')).toBeUndefined()
+    expect(triggers[1]!.attributes('aria-expanded')).toBe('true')
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushDropdownTimer()
+    expect(triggers[1]!.attributes('aria-expanded')).toBe('false')
+
+    await triggers[0]!.trigger('pointerdown')
+    await triggers[0]!.trigger('click')
+    await flushDropdownTimer()
+    expect(triggers[0]!.attributes('aria-expanded')).toBe('true')
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    await flushDropdownTimer()
+    expect(triggers[0]!.attributes('aria-expanded')).toBe('false')
+
+    await triggers[0]!.trigger('pointerdown')
+    await triggers[0]!.trigger('click')
+    await flushDropdownTimer()
+    expect(triggers[0]!.attributes('aria-expanded')).toBe('true')
+    await triggers[0]!.trigger('pointerdown')
+    await triggers[0]!.trigger('click')
+    await flushDropdownTimer()
+    expect(triggers[0]!.attributes('aria-expanded')).toBe('false')
+
+    await triggers[1]!.trigger('pointerdown')
+    await triggers[1]!.trigger('click')
+    await flushDropdownTimer()
+    expect(triggers[1]!.attributes('aria-expanded')).toBe('true')
+    const deleteItem = new DOMWrapper(document.body)
+      .findAll('.el-dropdown-menu__item')
+      .find((item) => item.text().trim() === '删除')!
+    expect(deleteItem).toBeDefined()
+    await deleteItem.trigger('pointerdown')
+    await deleteItem.trigger('click')
+    await flushDropdownTimer()
+    expect(triggers[1]!.attributes('aria-expanded')).toBe('false')
+    expect(ElMessageBox.confirm).toHaveBeenCalledWith(
+      '确认删除“backup.mkv”吗？',
       '确认删除',
       expect.any(Object),
     )

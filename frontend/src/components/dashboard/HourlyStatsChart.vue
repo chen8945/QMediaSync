@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { useHourlyStats } from '@/composables/useHourlyStats'
 import { formatDateTime } from '@/utils/timeUtils'
 
@@ -10,7 +10,10 @@ const series = [
   { key: 'duration', label: '平均响应时间', unit: 'ms' },
 ] as const
 const visible = ref({ requests: true, throttled: true, duration: true })
-const selectedHour = ref<number | null>(null)
+const hoveredHour = ref<number | null>(null)
+const lockedHour = ref<number | null>(null)
+const selectedHour = computed(() => lockedHour.value ?? hoveredHour.value)
+const isLocked = computed(() => lockedHour.value !== null)
 const plot = useTemplateRef<HTMLDivElement>('plot')
 const width = ref(640)
 const left = 44
@@ -78,16 +81,41 @@ const selectedIndex = computed(() =>
   points.value.findIndex((point) => point.hour === selectedHour.value),
 )
 const selected = computed(() => points.value[selectedIndex.value])
-const selectPointer = (event: PointerEvent) => {
-  if (!plot.value || !points.value.length) return
+const clearSelection = () => {
+  hoveredHour.value = null
+  lockedHour.value = null
+}
+const resolvePointerHour = (event: PointerEvent): number | null => {
+  if (!plot.value || !points.value.length) return null
+  // 必须使用 getBoundingClientRect() 获取 bounds.left，ResizeObserver 不提供水平视口偏移。
   const bounds = plot.value.getBoundingClientRect()
-  if (!bounds.width) return
+  if (!bounds.width) return null
   const position = ((event.clientX - bounds.left) * width.value) / bounds.width
   const index = Math.max(
     0,
     Math.min(points.value.length - 1, Math.floor((position - left) / stepWidth.value)),
   )
-  selectedHour.value = points.value[index]!.hour
+  return points.value[index]!.hour
+}
+const handlePointerMove = (event: PointerEvent) => {
+  if (event.pointerType && event.pointerType !== 'mouse') return
+  if (lockedHour.value !== null) return
+  const hour = resolvePointerHour(event)
+  if (hour !== null) hoveredHour.value = hour
+}
+const handlePointerDown = (event: PointerEvent) => {
+  const hour = resolvePointerHour(event)
+  if (hour === null) return
+  if (lockedHour.value === hour) {
+    clearSelection()
+  } else {
+    lockedHour.value = hour
+    hoveredHour.value = null
+  }
+}
+const handlePointerLeave = (event: PointerEvent) => {
+  if (event.pointerType && event.pointerType !== 'mouse') return
+  hoveredHour.value = null
 }
 const selectKey = (event: KeyboardEvent) => {
   if (!points.value.length) return
@@ -107,14 +135,23 @@ const selectKey = (event: KeyboardEvent) => {
       index = points.value.length - 1
       break
     case 'Escape':
-      selectedHour.value = null
+      clearSelection()
       return
     default:
       return
   }
   event.preventDefault()
-  selectedHour.value = points.value[Math.max(0, Math.min(points.value.length - 1, index))]!.hour
+  hoveredHour.value = points.value[Math.max(0, Math.min(points.value.length - 1, index))]!.hour
+  lockedHour.value = null
 }
+watch(points, (nextPoints) => {
+  if (lockedHour.value !== null && !nextPoints.some((point) => point.hour === lockedHour.value)) {
+    lockedHour.value = null
+  }
+  if (hoveredHour.value !== null && !nextPoints.some((point) => point.hour === hoveredHour.value)) {
+    hoveredHour.value = null
+  }
+})
 let observer: ResizeObserver | undefined
 onMounted(() => {
   if (!plot.value) return
@@ -176,20 +213,16 @@ onBeforeUnmount(() => observer?.disconnect())
       role="group"
       aria-label="每小时请求趋势，使用左右方向键查看，Home 和 End 跳到首尾，Escape 清除选择"
       @keydown="selectKey"
-      @blur="selectedHour = null"
+      @blur="clearSelection"
     >
       <svg
         v-if="points.length"
         :viewBox="`0 0 ${width} ${chartHeight}`"
         role="img"
         aria-label="请求数与限流次数柱形图、平均响应时间折线图"
-        @pointermove="
-          ($event.pointerType === 'mouse' || !$event.pointerType) && selectPointer($event)
-        "
-        @pointerdown="selectPointer"
-        @pointerleave="
-          ($event.pointerType === 'mouse' || !$event.pointerType) && (selectedHour = null)
-        "
+        @pointermove="handlePointerMove"
+        @pointerdown="handlePointerDown"
+        @pointerleave="handlePointerLeave"
       >
         <g class="axis-labels" aria-hidden="true">
           <text v-if="showCounts" :x="left" y="14">次数</text>
@@ -221,6 +254,7 @@ onBeforeUnmount(() => observer?.disconnect())
         <rect
           v-if="selected && hasVisibleSeries"
           class="selection-band"
+          :class="{ 'is-locked': isLocked }"
           :x="x(selectedIndex) - stepWidth / 2"
           :y="top"
           :width="stepWidth"
@@ -274,25 +308,28 @@ onBeforeUnmount(() => observer?.disconnect())
       <el-empty v-else description="暂无统计数据" :image-size="60" />
     </div>
 
-    <div
-      v-if="selected && hasVisibleSeries"
-      class="chart-detail"
-      aria-live="polite"
-      aria-atomic="true"
-    >
-      <time>{{ selected.time }}</time>
-      <dl>
-        <template v-for="item in series" :key="item.key">
-          <div v-if="visible[item.key]">
-            <dt :class="item.key">
-              <span class="series-marker" aria-hidden="true" />{{ item.label }}
-            </dt>
-            <dd>
-              {{ numberFormatter.format(selected[item.key]) }} <span>{{ item.unit }}</span>
-            </dd>
-          </div>
-        </template>
-      </dl>
+    <div v-if="points.length" class="chart-detail" aria-live="polite" aria-atomic="true">
+      <template v-if="selected && hasVisibleSeries">
+        <div class="chart-detail-header">
+          <time>{{ selected.time }}</time>
+          <span v-if="isLocked" class="chart-detail-lock">已锁定</span>
+        </div>
+        <dl>
+          <template v-for="item in series" :key="item.key">
+            <div v-if="visible[item.key]">
+              <dt :class="item.key">
+                <span class="series-marker" aria-hidden="true" />{{ item.label }}
+              </dt>
+              <dd>
+                {{ numberFormatter.format(selected[item.key]) }} <span>{{ item.unit }}</span>
+              </dd>
+            </div>
+          </template>
+        </dl>
+      </template>
+      <p v-else class="chart-detail-placeholder">
+        {{ hasVisibleSeries ? '悬停或点击柱条查看该时段详情' : '点击上方图例显示数据系列' }}
+      </p>
     </div>
   </section>
 </template>
@@ -426,6 +463,7 @@ svg {
   width: 100%;
   height: 268px;
   touch-action: pan-y;
+  cursor: pointer;
 }
 .axis-labels {
   fill: var(--el-text-color-secondary);
@@ -445,6 +483,9 @@ svg {
 }
 .selection-band {
   fill: var(--el-color-primary-light-9);
+}
+.selection-band.is-locked {
+  fill: var(--el-color-primary-light-8);
 }
 .trend-line {
   fill: none;
@@ -469,8 +510,23 @@ svg {
   border-radius: 10px;
   background: var(--el-fill-color-light);
 }
+.chart-detail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .chart-detail time {
   font-size: 11px;
+  color: var(--el-text-color-secondary);
+}
+.chart-detail-lock {
+  font-size: 11px;
+  color: var(--el-color-primary);
+}
+.chart-detail-placeholder {
+  margin: 0;
+  font-size: 12px;
   color: var(--el-text-color-secondary);
 }
 .chart-detail dl {

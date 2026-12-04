@@ -2,7 +2,7 @@
   <div class="sync-records-container" ref="pageContainerRef">
     <PageHeader class="sync-records-page-header" />
 
-    <div class="sync-content" v-loading="queryLoading">
+    <div class="sync-content">
       <!-- 批量删除控制 -->
       <div style="display: flex; align-items: center; margin-bottom: 8px; gap: 12px">
         <el-checkbox v-model="batchMode" size="large">批量删除</el-checkbox>

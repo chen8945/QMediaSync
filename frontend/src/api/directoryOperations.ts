@@ -1,6 +1,7 @@
 import type { AxiosInstance } from 'axios'
 import { SERVER_URL } from '@/const'
 import { HttpResponseError } from '@/http/errors'
+import { emitDirectoryOperationSubmitted } from '@/composables/useDirectoryOperationsBus'
 import type { APIFieldError, APIResponse, SettingsSaveResult } from './types'
 import { unwrapResponse } from './response'
 
@@ -38,7 +39,7 @@ export function readDirectoryOperationSubmission(response: {
   if (!operation || !Number.isSafeInteger(operation.id) || operation.id <= 0) {
     throw new HttpResponseError(response)
   }
-  window.dispatchEvent(new CustomEvent('directory-operation-submitted', { detail: operation.id }))
+  emitDirectoryOperationSubmitted(operation.id)
   return { warnings: result.warnings, message: result.message, submitted: true }
 }
 

@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent } from 'vue'
+import { defineComponent, watch } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useQueueStats } from '@/composables/useQueueStats'
@@ -82,5 +82,55 @@ describe('useQueueStats', () => {
 
     await vi.advanceTimersByTimeAsync(3000)
     expect(get).toHaveBeenCalledTimes(2)
+  })
+
+  it('轮询返回等值数据时短路更新，字段变化时才触发响应式刷新', async () => {
+    vi.useFakeTimers()
+    const baseData = queueStatsResponse.data.data
+    const get = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 200, data: { status: 200, data: { ...baseData } } })
+      .mockResolvedValueOnce({ status: 200, data: { status: 200, data: { ...baseData } } })
+      .mockResolvedValueOnce({
+        status: 200,
+        data: { status: 200, data: { ...baseData, qps_count: 3 } },
+      })
+
+    let state!: ReturnType<typeof useQueueStats>
+    const onStatsChanged = vi.fn()
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          state = useQueueStats(1000)
+          watch(state.queueStats, onStatsChanged)
+          return () => null
+        },
+      }),
+      {
+        global: {
+          provide: {
+            [httpKey]: { get },
+          },
+        },
+      },
+    )
+
+    await flushPromises()
+    const firstRef = state.queueStats.value
+    expect(onStatsChanged).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(state.queueStats.value).toBe(firstRef)
+    expect(onStatsChanged).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(3)
+    expect(state.queueStats.value?.qps_count).toBe(3)
+    expect(onStatsChanged).toHaveBeenCalledTimes(2)
+
+    wrapper.unmount()
   })
 })

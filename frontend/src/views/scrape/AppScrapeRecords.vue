@@ -92,7 +92,7 @@
     </div>
 
     <div class="table-section">
-      <div class="table-container" v-loading="queryLoading">
+      <div class="table-container">
         <ResponsiveRecordTable
           class="scrape-record-table"
           :rows="records"
@@ -121,16 +121,14 @@
           </template>
           <template #cell-status="{ row }">
             <div class="scrape-status-cell">
-              <el-tooltip
-                :content="getStatusTooltip(row.status)"
-                placement="top"
-                popper-class="qms-contained-tooltip"
-                :append-to="pageContainerRef ?? undefined"
+              <el-tag
+                :type="getStatusTagType(row.status)"
+                class="scrape-status-tag"
+                @mouseenter="showStatusTooltip($event, row.status)"
+                @mouseleave="hideStatusTooltip($event)"
               >
-                <el-tag :type="getStatusTagType(row.status)" class="scrape-status-tag">
-                  {{ getStatusName(row.status) }}
-                </el-tag>
-              </el-tooltip>
+                {{ getStatusName(row.status) }}
+              </el-tag>
             </div>
           </template>
           <template #cell-type="{ row }">
@@ -144,25 +142,48 @@
             </el-tag>
           </template>
           <template #cell-path="{ row }">
-            <el-tooltip
-              :content="getPathTooltip(row)"
-              placement="top"
-              popper-class="qms-contained-tooltip"
-              :append-to="pageContainerRef ?? undefined"
+            <div
+              class="scrape-path-cell"
+              @mouseenter="showPathTooltip($event, row)"
+              @mouseleave="hidePathTooltip($event)"
             >
-              <div class="scrape-path-cell">
-                <p class="path-text">{{ row.source_full_path }}</p>
-                <p class="scrape-path-cell__rename">
-                  <el-tag :type="getRenameTypeTagType(row.rename_type)">
-                    {{ getRenameTypeName(row.rename_type) }}
-                  </el-tag>
-                  <span>到</span>
-                </p>
-                <p class="path-text">{{ row.dest_full_path }}</p>
-              </div>
-            </el-tooltip>
+              <p class="path-text">{{ row.source_full_path }}</p>
+              <p class="scrape-path-cell__rename">
+                <el-tag :type="getRenameTypeTagType(row.rename_type)">
+                  {{ getRenameTypeName(row.rename_type) }}
+                </el-tag>
+                <span>到</span>
+              </p>
+              <p class="path-text">{{ row.dest_full_path }}</p>
+            </div>
           </template>
         </ResponsiveRecordTable>
+
+        <!-- 页面级单例虚拟触发 Tooltip，避免 500 行表格每行挂载独立 Popper 实例。 -->
+        <el-tooltip
+          :visible="Boolean(activeStatusTooltip)"
+          :virtual-ref="activeStatusTooltip?.trigger"
+          virtual-triggering
+          :persistent="false"
+          :enterable="false"
+          :content="activeStatusTooltip?.content ?? ''"
+          placement="top"
+          popper-class="qms-contained-tooltip"
+          :append-to="pageContainerRef ?? undefined"
+        />
+        <el-tooltip
+          v-for="(row, index) in activePathTooltipRows"
+          :key="index"
+          :visible="true"
+          :virtual-ref="activePathTooltipTrigger ?? undefined"
+          virtual-triggering
+          :persistent="false"
+          :enterable="false"
+          :content="getPathTooltip(row)"
+          placement="top"
+          popper-class="qms-contained-tooltip"
+          :append-to="pageContainerRef ?? undefined"
+        />
 
         <ResponsivePagination
           v-model:current-page="currentPage"
@@ -469,6 +490,7 @@ import {
   onMounted,
   onUnmounted,
   ref,
+  shallowRef,
   useTemplateRef,
 } from 'vue'
 import { Film, Finished, Picture, Refresh, Search, View } from '@element-plus/icons-vue'
@@ -521,6 +543,44 @@ const pageState = pageStateStore.getPageState('scrape-records', {
 })
 const { initialLoading, isRefreshing, runRefresh } = useBackgroundRefresh()
 const pageContainerRef = useTemplateRef<HTMLElement>('pageContainerRef')
+const activeStatusTooltip = shallowRef<{ trigger: HTMLElement; content: string } | null>(null)
+const activePathTooltipTrigger = shallowRef<HTMLElement | null>(null)
+const activePathTooltipRows = shallowRef<ScrapeRecord[]>([])
+
+const clearCellTooltips = () => {
+  activeStatusTooltip.value = null
+  activePathTooltipTrigger.value = null
+  activePathTooltipRows.value = []
+}
+
+const showStatusTooltip = (event: MouseEvent, status: string) => {
+  const trigger = event.currentTarget as HTMLElement | null
+  if (!trigger) return
+  activePathTooltipTrigger.value = null
+  activePathTooltipRows.value = []
+  activeStatusTooltip.value = { trigger, content: getStatusTooltip(status) }
+}
+
+const hideStatusTooltip = (event: MouseEvent) => {
+  if (activeStatusTooltip.value?.trigger === event.currentTarget) {
+    activeStatusTooltip.value = null
+  }
+}
+
+const showPathTooltip = (event: MouseEvent, row: ScrapeRecord) => {
+  const trigger = event.currentTarget as HTMLElement | null
+  if (!trigger) return
+  activeStatusTooltip.value = null
+  activePathTooltipTrigger.value = trigger
+  activePathTooltipRows.value = [row]
+}
+
+const hidePathTooltip = (event: MouseEvent) => {
+  if (activePathTooltipTrigger.value === event.currentTarget) {
+    activePathTooltipTrigger.value = null
+    activePathTooltipRows.value = []
+  }
+}
 const getPageScrollContainer = () =>
   pageContainerRef.value?.closest<HTMLElement>('.main-content') ?? pageContainerRef.value
 const records = ref<ScrapeRecord[]>([])
@@ -833,6 +893,7 @@ function applyLoadedScrapeRecords(rows: ScrapeRecord[]) {
 }
 
 function clearRecordsForReload({ resetTotal }: { resetTotal: boolean }) {
+  clearCellTooltips()
   queryLoading.value = true
   scrapeRecordsRequestGate.invalidate()
   invalidateRecordActionContext()
@@ -936,6 +997,7 @@ const loadRecords = async () => {
 
 // 合并/显示电视剧集
 const toggleMergeEpisodes = () => {
+  clearCellTooltips()
   if (!isMerged.value) {
     isMerged.value = true
     const visibleRows = mergeEpisodeRecords(originalRecords.value)
@@ -1667,6 +1729,7 @@ const deactivateScrapeRecordsPage = () => {
   if (!isPageActive) {
     return
   }
+  clearCellTooltips()
   isPageActive = false
   pendingScrapeRecordsRefresh.value = false
   queryLoading.value = false
@@ -1688,6 +1751,7 @@ usePageScrollRestore({
 onDeactivated(deactivateScrapeRecordsPage)
 
 onUnmounted(() => {
+  clearCellTooltips()
   isPageActive = false
   pendingScrapeRecordsRefresh.value = false
   queryLoading.value = false

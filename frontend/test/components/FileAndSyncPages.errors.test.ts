@@ -180,6 +180,8 @@ const openCreate = async (wrapper: VueWrapper) => {
   await wrapper.get('input[placeholder="请输入文件夹名称"]').setValue(' 保留名称 ')
 }
 const fileAction = async (wrapper: VueWrapper, command: string) => {
+  await wrapper.get('.file-operation-trigger').trigger('click')
+  await flushPromises()
   wrapper.findComponent(ElDropdown).vm.$emit('command', command)
   await flushPromises()
 }

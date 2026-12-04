@@ -155,12 +155,20 @@
                 · {{ formatByteRate(scope.row.upload_speed_bytes) }}
               </span>
             </div>
-            <el-progress
+            <div
               class="queue-progress mobile-progress"
-              :percentage="getUploadProgressPercent(scope.row)"
-              :stroke-width="6"
-              :show-text="false"
-            />
+              role="progressbar"
+              :aria-valuenow="getUploadProgressPercent(scope.row)"
+              aria-valuemin="0"
+              aria-valuemax="100"
+            >
+              <div class="queue-progress-track">
+                <div
+                  class="queue-progress-fill"
+                  :style="{ transform: `scaleX(${getUploadProgressScale(scope.row)})` }"
+                />
+              </div>
+            </div>
           </div>
         </template>
       </el-table-column>
@@ -271,11 +279,21 @@
       <el-table-column prop="progress_percent" label="进度" width="160">
         <template #default="scope">
           <div class="progress-cell">
-            <el-progress
+            <div
               class="queue-progress"
-              :percentage="getUploadProgressPercent(scope.row)"
-              :stroke-width="8"
-            />
+              role="progressbar"
+              :aria-valuenow="getUploadProgressPercent(scope.row)"
+              aria-valuemin="0"
+              aria-valuemax="100"
+            >
+              <div class="queue-progress-track">
+                <div
+                  class="queue-progress-fill"
+                  :style="{ transform: `scaleX(${getUploadProgressScale(scope.row)})` }"
+                />
+              </div>
+              <span class="queue-progress-text">{{ getUploadProgressPercent(scope.row) }}%</span>
+            </div>
             <div class="progress-meta">
               <span>{{ getUploadedSizeLabel(scope.row) }}</span>
               <span v-if="scope.row.status === 1 && scope.row.upload_speed_bytes">
@@ -512,6 +530,8 @@ const {
   finishQueueMutationContext,
 } = useQueueMutationContext({ isPageActive: () => isPageActive })
 const getUploadTaskName = (task: UploadTask): string => task.file_name || task.local_full_path
+
+const getUploadProgressScale = (task: UploadTask): number => getUploadProgressPercent(task) / 100
 
 const shouldShowUploadStageSummary = (task: UploadTask): boolean =>
   Boolean(getUploadStageSummaryLabel(task))
@@ -1055,7 +1075,48 @@ onUnmounted(() => {
 }
 
 .queue-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: 100%;
+}
+
+.queue-progress-track {
+  flex: 1;
+  min-width: 0;
+  height: 8px;
+  border-radius: 999px;
+  background-color: var(--el-border-color-lighter);
+  overflow: hidden;
+}
+
+.mobile-progress .queue-progress-track {
+  height: 6px;
+}
+
+.queue-progress-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background-color: var(--el-color-primary);
+  transform-origin: left center;
+  transition: transform 0.2s ease;
+}
+
+.queue-progress-text {
+  flex-shrink: 0;
+  min-width: 36px;
+  text-align: right;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--el-text-color-regular);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .queue-progress-fill {
+    transition: none;
+  }
 }
 
 .progress-meta {

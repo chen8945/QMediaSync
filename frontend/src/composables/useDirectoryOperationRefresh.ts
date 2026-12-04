@@ -1,9 +1,15 @@
 import { onMounted, onUnmounted } from 'vue'
+import { onDirectoryOperationCompleted } from '@/composables/useDirectoryOperationsBus'
 
 export function useDirectoryOperationRefresh(refresh: () => unknown) {
-  const listener = () => {
-    void refresh()
-  }
-  onMounted(() => window.addEventListener('directory-operation-completed', listener))
-  onUnmounted(() => window.removeEventListener('directory-operation-completed', listener))
+  let unsubscribe: (() => void) | null = null
+  onMounted(() => {
+    unsubscribe = onDirectoryOperationCompleted(() => {
+      void refresh()
+    })
+  })
+  onUnmounted(() => {
+    unsubscribe?.()
+    unsubscribe = null
+  })
 }

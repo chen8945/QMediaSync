@@ -50,7 +50,7 @@ test('queue stats polling keeps existing data after first successful load', () =
   assert.match(source, /queueStatsLoading\.value\s*=\s*!hasLoaded\.value/)
   assert.match(
     source,
-    /queueStats\.value\s*=\s*await fetchQueueStats\(http\)\s+hasLoaded\.value\s*=\s*true/s,
+    /await fetchQueueStats\(http\)[\s\S]*?queueStats\.value\s*=\s*(?!null\b)\w+[\s\S]*?hasLoaded\.value\s*=\s*true/,
   )
   assert.match(
     source,

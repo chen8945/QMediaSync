@@ -21,6 +21,11 @@ interface HistoryPage {
   olderSkipCursor?: number
 }
 
+// 磁盘历史分页固定为 200 行（受游标与回归契约约束）；DOM 渲染窗独立收紧为 80 行以降低低配机节点开销。
+const DISK_PAGE_SIZE = 200
+const DOM_WINDOW_SIZE = 80
+const DOM_OVERSCAN_BEFORE = 16
+
 // 正文只缓存相邻两页；已退出窗口的历史按固定文件位置重读。
 export function useLogScroll(
   logs: Ref<LogEntry[]>,
@@ -54,8 +59,8 @@ export function useLogScroll(
     }
     return Math.min(low, Math.max(0, filtered.value.length - 1))
   }
-  const start = computed(() => Math.max(0, visibleIndex() - 20))
-  const rows = computed(() => filtered.value.slice(start.value, start.value + 200))
+  const start = computed(() => Math.max(0, visibleIndex() - DOM_OVERSCAN_BEFORE))
+  const rows = computed(() => filtered.value.slice(start.value, start.value + DOM_WINDOW_SIZE))
   const before = computed(() => offsets.value[start.value] ?? 0)
   const after = computed(
     () => offsets.value[filtered.value.length]! - offsets.value[start.value + rows.value.length]!,
@@ -67,6 +72,9 @@ export function useLogScroll(
   let failedDirection = 1
   let navigationDirection = 0
   let observer: ResizeObserver | undefined
+  let observedContainer: HTMLElement | null = null
+  let lastObservedWidth: number | null = null
+  let pendingFullRemeasure = false
   let measureFrame: number | undefined
   let touchY = 0
   let adjusting = false
@@ -88,14 +96,16 @@ export function useLogScroll(
     container.value.scrollTop = Math.max(0, offsets.value[index]! + saved.offset)
     top.value = container.value.scrollTop
   }
-  const measure = async () => {
+  const measure = async (remeasureAll = false) => {
     if (!container.value || adjusting) return
     const measured = new Map(heights.value)
     let changed = false
     for (const row of container.value.querySelectorAll<HTMLElement>('.log-line')) {
+      const logId = row.dataset.logId!
+      if (!remeasureAll && measured.has(logId)) continue
       const height = row.getBoundingClientRect().height
-      if (height > 0 && measured.get(row.dataset.logId!) !== height) {
-        measured.set(row.dataset.logId!, height)
+      if (height > 0 && measured.get(logId) !== height) {
+        measured.set(logId, height)
         changed = true
       }
     }
@@ -106,24 +116,39 @@ export function useLogScroll(
     await restore(saved)
     adjusting = false
   }
-  const scheduleMeasure = () => {
+  const scheduleMeasure = (remeasureAll = false) => {
+    if (remeasureAll) pendingFullRemeasure = true
     if (measureFrame !== undefined) return
     // 不在 ResizeObserver 通知期间写入行高，避免同一帧反复触发布局。
     measureFrame = requestAnimationFrame(() => {
+      const full = pendingFullRemeasure
+      pendingFullRemeasure = false
       measureFrame = undefined
-      void measure()
+      void measure(full)
     })
   }
+  const handleContainerResize = (resizeEntries: ResizeObserverEntry[]) => {
+    const nextWidth = resizeEntries[0]?.contentRect?.width
+    if (nextWidth !== undefined) {
+      if (lastObservedWidth !== null && nextWidth === lastObservedWidth) return
+      lastObservedWidth = nextWidth
+    }
+    scheduleMeasure(true)
+  }
+  // 仅监听容器本身宽度变化，避免 10Hz 实时日志反复 disconnect/observe 全部行节点。
+  const syncContainerObserver = () => {
+    if (!observer || observedContainer === container.value) return
+    if (observedContainer) observer.disconnect()
+    observedContainer = container.value
+    lastObservedWidth = null
+    if (observedContainer) observer.observe(observedContainer)
+  }
+  watch(container, syncContainerObserver, { flush: 'post' })
   watch(
     rows,
-    async () => {
-      await nextTick()
-      observer?.disconnect()
-      if (container.value) {
-        observer?.observe(container.value)
-        container.value.querySelectorAll('.log-line').forEach((row) => observer?.observe(row))
-      }
-      scheduleMeasure()
+    () => {
+      syncContainerObserver()
+      scheduleMeasure(false)
     },
     { flush: 'post' },
   )
@@ -132,8 +157,8 @@ export function useLogScroll(
     heights.value = new Map([...heights.value].filter(([key]) => keys.has(key)))
   })
   onMounted(() => {
-    observer = new ResizeObserver(scheduleMeasure)
-    if (container.value) observer.observe(container.value)
+    observer = new ResizeObserver(handleContainerResize)
+    syncContainerObserver()
   })
   const cancel = () => {
     controller?.abort()
@@ -152,8 +177,8 @@ export function useLogScroll(
     if (history.value) return
     const saved = anchor()
     const chunks: LogEntry[][] = []
-    for (let index = 0; index < logs.value.length; index += 200)
-      chunks.push(logs.value.slice(index, index + 200))
+    for (let index = 0; index < logs.value.length; index += DISK_PAGE_SIZE)
+      chunks.push(logs.value.slice(index, index + DISK_PAGE_SIZE))
     if (!chunks.length) chunks.push([])
     let filePosition = snapshotEnd
     let oldestCursor: number | undefined
@@ -178,7 +203,7 @@ export function useLogScroll(
     })
     const index = Math.max(
       0,
-      Math.floor(logs.value.findIndex((entry) => entry.id === saved.id) / 200),
+      Math.floor(logs.value.findIndex((entry) => entry.id === saved.id) / DISK_PAGE_SIZE),
     )
     const first = Math.min(index, Math.max(0, chunks.length - 2))
     history.value = chunks
@@ -207,7 +232,7 @@ export function useLogScroll(
     const boundary = pages[direction > 0 ? index - 1 : edge.index]!
     const page = pages[index] ?? {
       end: boundary.pos,
-      limit: 200,
+      limit: DISK_PAGE_SIZE,
       pos: 0,
       skipCursor: boundary.olderSkipCursor,
     }
@@ -325,6 +350,7 @@ export function useLogScroll(
   onScopeDispose(() => {
     cancel()
     observer?.disconnect()
+    observedContainer = null
     if (measureFrame !== undefined) cancelAnimationFrame(measureFrame)
   })
   return {

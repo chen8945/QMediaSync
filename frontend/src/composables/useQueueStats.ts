@@ -1,13 +1,22 @@
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { fetchQueueStats, type QueueStats } from '@/api/dashboard'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 
 export type { QueueStats } from '@/api/dashboard'
 
+const isQueueStatsEqual = (prev: QueueStats | null, next: QueueStats | null): boolean => {
+  if (prev === next) return true
+  if (!prev || !next) return false
+  const prevKeys = Object.keys(prev) as (keyof QueueStats)[]
+  const nextKeys = Object.keys(next) as (keyof QueueStats)[]
+  if (prevKeys.length !== nextKeys.length) return false
+  return prevKeys.every((key) => Object.is(prev[key], next[key]))
+}
+
 export function useQueueStats(pollingInterval = 3000) {
   const http = useHttpClient()
-  const queueStats = ref<QueueStats | null>(null)
+  const queueStats = shallowRef<QueueStats | null>(null)
   const queueStatsLoading = ref(false)
   const hasLoaded = ref(false)
   const maxPollingInterval = 30000
@@ -24,7 +33,10 @@ export function useQueueStats(pollingInterval = 3000) {
 
     try {
       queueStatsLoading.value = !hasLoaded.value
-      queueStats.value = await fetchQueueStats(http)
+      const nextStats = await fetchQueueStats(http)
+      if (!isQueueStatsEqual(queueStats.value, nextStats)) {
+        queueStats.value = nextStats
+      }
       hasLoaded.value = true
       currentPollingInterval = pollingInterval
     } catch (error) {

@@ -2,24 +2,36 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
+import { defineComponent, h } from 'vue'
+import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import DirectoryOperations from '@/components/common/DirectoryOperations.vue'
+import DirectoryOperations from '@/components/shell/DirectoryOperations.vue'
 import {
   fetchDirectoryOperation,
   fetchDirectoryOperations,
+  readDirectoryOperationSubmission,
   type DirectoryOperation,
 } from '@/api/directoryOperations'
+import { useDirectoryOperationRefresh } from '@/composables/useDirectoryOperationRefresh'
+import {
+  emitDirectoryOperationSubmitted,
+  onDirectoryOperationCompleted,
+  resetDirectoryOperationsBus,
+} from '@/composables/useDirectoryOperationsBus'
 import { httpKey } from '@/http/client'
-import { realtimeConnectionState, useRealtimeEvent } from '@/composables/useRealtimeEvents'
+import { on as subscribeRealtime, realtimeConnectionState } from '@/composables/useRealtimeEvents'
 import { createDeferred } from '../support/deferred'
 
 vi.mock('@/composables/useRealtimeEvents', async () => ({
   realtimeConnectionState: (await import('vue')).ref('disconnected'),
-  useRealtimeEvent: vi.fn(),
+  on: vi.fn(),
 }))
 
 vi.mock('@/api/directoryOperations', async (original) => ({
-  ...(await original<{ fetchDirectoryOperations: typeof fetchDirectoryOperations }>()),
+  ...(await original<{
+    fetchDirectoryOperation: typeof fetchDirectoryOperation
+    fetchDirectoryOperations: typeof fetchDirectoryOperations
+  }>()),
   fetchDirectoryOperation: vi.fn(),
   fetchDirectoryOperations: vi.fn(),
 }))
@@ -34,24 +46,101 @@ const operation = (status: DirectoryOperation['status']): DirectoryOperation => 
   result: { data: null, message: 'fixture: saved', warnings: [] },
 })
 
+const createTestRouter = async (initialPath = '/sync-directories'): Promise<Router> => {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/', name: 'home', component: { template: '<div />' } },
+      { path: '/settings/user', name: 'settings-user', component: { template: '<div />' } },
+      { path: '/sync-directories', name: 'sync-directories', component: { template: '<div />' } },
+      {
+        path: '/sync-directory/edit/:id',
+        name: 'sync-directory-edit',
+        component: { template: '<div />' },
+      },
+      { path: '/scrape-pathes', name: 'scrape-pathes', component: { template: '<div />' } },
+    ],
+  })
+  await router.push(initialPath)
+  await router.isReady()
+  return router
+}
+
+const setDocumentHidden = (hidden: boolean) => {
+  Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+}
+
 describe('目录操作结果', () => {
   let wrapper: VueWrapper | undefined
+  let unsubscribeMocks: ReturnType<typeof vi.fn>[] = []
+
   beforeEach(() => {
     realtimeConnectionState.value = 'disconnected'
+    setDocumentHidden(false)
+    resetDirectoryOperationsBus()
+    unsubscribeMocks = []
     vi.useFakeTimers()
     vi.mocked(fetchDirectoryOperation).mockReset()
     vi.mocked(fetchDirectoryOperations).mockReset()
+    vi.mocked(subscribeRealtime)
+      .mockReset()
+      .mockImplementation(() => {
+        const unsub = vi.fn()
+        unsubscribeMocks.push(unsub)
+        return unsub
+      })
   })
+
   afterEach(() => {
     wrapper?.unmount()
     wrapper = undefined
+    setDocumentHidden(false)
+    resetDirectoryOperationsBus()
     vi.useRealTimers()
     vi.restoreAllMocks()
   })
-  const show = () =>
-    mount(DirectoryOperations, {
-      global: { provide: { [httpKey as symbol]: axios.create() }, stubs: { ElButton: true } },
+
+  const show = async (initialPath = '/sync-directories') => {
+    const router = await createTestRouter(initialPath)
+    wrapper = mount(DirectoryOperations, {
+      global: {
+        plugins: [router],
+        provide: { [httpKey as symbol]: axios.create() },
+        stubs: { ElButton: true },
+      },
     })
+    return { wrapper, router }
+  }
+
+  it('静态非目录路由且无待追踪操作时不建立 SSE 订阅也不查询记录', async () => {
+    await show('/settings/user')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(subscribeRealtime).not.toHaveBeenCalled()
+    expect(fetchDirectoryOperations).not.toHaveBeenCalled()
+  })
+
+  it('进入目录路由按需订阅 SSE，离开且无未完成操作时自动退订释放连接', async () => {
+    vi.mocked(fetchDirectoryOperations).mockResolvedValue([])
+    const { router } = await show('/settings/user')
+    await flushPromises()
+    expect(subscribeRealtime).not.toHaveBeenCalled()
+
+    await router.push('/sync-directories')
+    await flushPromises()
+    expect(subscribeRealtime).toHaveBeenCalledTimes(1)
+    expect(subscribeRealtime).toHaveBeenCalledWith(
+      'directory_operation_changed',
+      expect.any(Function),
+    )
+    expect(fetchDirectoryOperations).toHaveBeenCalledTimes(1)
+
+    await router.push('/settings/user')
+    await flushPromises()
+    expect(unsubscribeMocks[0]).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(fetchDirectoryOperations).toHaveBeenCalledTimes(1)
+  })
 
   it('入口和结果隐藏时仍跟踪处理中操作，最终结果到达后静默刷新目录', async () => {
     vi.mocked(fetchDirectoryOperations)
@@ -59,22 +148,69 @@ describe('目录操作结果', () => {
       .mockResolvedValue([operation('completed')])
     const success = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
     const completed = vi.fn()
-    window.addEventListener('directory-operation-completed', completed)
+    const unsubscribeCompleted = onDirectoryOperationCompleted(completed)
     try {
-      wrapper = show()
+      await show('/sync-directories')
       await flushPromises()
-      expect(wrapper.text()).toContain('正在处理')
-      expect(wrapper.get('details').isVisible()).toBe(false)
+      expect(wrapper!.text()).toContain('正在处理')
+      expect(wrapper!.get('details').isVisible()).toBe(false)
       expect(success).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(2000)
       await flushPromises()
-      expect(wrapper.text()).toContain('已完成')
-      expect(wrapper.get('details').isVisible()).toBe(false)
+      expect(wrapper!.text()).toContain('已完成')
+      expect(wrapper!.get('details').isVisible()).toBe(false)
       expect(success).not.toHaveBeenCalled()
       expect(completed).toHaveBeenCalledOnce()
     } finally {
-      window.removeEventListener('directory-operation-completed', completed)
+      unsubscribeCompleted()
     }
+  })
+
+  it('提交操作后跨路由仍跟踪完成、通过总线通知目录页刷新并在终态后释放 SSE', async () => {
+    realtimeConnectionState.value = 'connected'
+    vi.mocked(fetchDirectoryOperations)
+      .mockResolvedValueOnce([operation('running')])
+      .mockResolvedValue([operation('completed')])
+    const refreshSpy = vi.fn()
+    const router = await createTestRouter('/settings/user')
+    const Host = defineComponent({
+      setup() {
+        useDirectoryOperationRefresh(refreshSpy)
+        return () => h(DirectoryOperations)
+      },
+    })
+    wrapper = mount(Host, {
+      global: {
+        plugins: [router],
+        provide: { [httpKey as symbol]: axios.create() },
+        stubs: { ElButton: true },
+      },
+    })
+    await flushPromises()
+    expect(subscribeRealtime).not.toHaveBeenCalled()
+
+    const submission = readDirectoryOperationSubmission({
+      status: 202,
+      data: {
+        status: 202,
+        message: 'fixture: accepted',
+        data: { operation: operation('pending') },
+      },
+    })
+    expect(submission?.submitted).toBe(true)
+    await flushPromises()
+    expect(subscribeRealtime).toHaveBeenCalledTimes(1)
+    expect(unsubscribeMocks[0]).not.toHaveBeenCalled()
+
+    await router.push('/')
+    await flushPromises()
+    expect(unsubscribeMocks[0]).not.toHaveBeenCalled()
+
+    const listener = vi.mocked(subscribeRealtime).mock.calls.at(-1)![1]
+    listener({ id: 7, status: 'completed' })
+    await flushPromises()
+    expect(refreshSpy).toHaveBeenCalledOnce()
+    expect(unsubscribeMocks[0]).toHaveBeenCalledOnce()
   })
 
   it('快速完成的操作即使没有读到处理中状态，也会跟踪失败结果但不展示', async () => {
@@ -82,13 +218,13 @@ describe('目录操作结果', () => {
     failed.result.message = 'fixture: invalid directory'
     vi.mocked(fetchDirectoryOperations).mockResolvedValueOnce([]).mockResolvedValue([failed])
     const failure = vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
-    wrapper = show()
+    await show('/sync-directories')
     await flushPromises()
-    window.dispatchEvent(new CustomEvent('directory-operation-submitted', { detail: 7 }))
+    emitDirectoryOperationSubmitted(7)
     await flushPromises()
-    expect(wrapper.text()).toContain('处理失败')
-    expect(wrapper.text()).toContain('fixture: invalid directory')
-    expect(wrapper.get('details').isVisible()).toBe(false)
+    expect(wrapper!.text()).toContain('处理失败')
+    expect(wrapper!.text()).toContain('fixture: invalid directory')
+    expect(wrapper!.get('details').isVisible()).toBe(false)
     expect(failure).not.toHaveBeenCalled()
   })
 
@@ -108,11 +244,11 @@ describe('目录操作结果', () => {
         .spyOn(ElMessage, status === 'completed' ? 'success' : 'error')
         .mockImplementation(() => ({ close: vi.fn() }))
       const completed = vi.fn()
-      window.addEventListener('directory-operation-completed', completed)
+      const unsubscribeCompleted = onDirectoryOperationCompleted(completed)
       try {
-        wrapper = show()
+        await show('/sync-directories')
         await flushPromises()
-        const listener = vi.mocked(useRealtimeEvent).mock.calls.at(-1)![1]
+        const listener = vi.mocked(subscribeRealtime).mock.calls.at(-1)![1]
         listener({ id: 7, status })
         await flushPromises()
         expect(fetchDirectoryOperation).toHaveBeenCalledWith(
@@ -122,9 +258,9 @@ describe('目录操作结果', () => {
         )
         expect(notify).not.toHaveBeenCalled()
         expect(completed).toHaveBeenCalledOnce()
-        expect(wrapper.findAll('li')).toHaveLength(21)
+        expect(wrapper!.findAll('li')).toHaveLength(21)
       } finally {
-        window.removeEventListener('directory-operation-completed', completed)
+        unsubscribeCompleted()
       }
     },
   )
@@ -132,14 +268,35 @@ describe('目录操作结果', () => {
   it('实时连接正常时不轮询，收到操作事件再查询结果', async () => {
     realtimeConnectionState.value = 'connected'
     vi.mocked(fetchDirectoryOperations).mockResolvedValue([operation('running')])
-    wrapper = show()
+    await show('/sync-directories')
     await flushPromises()
     await vi.advanceTimersByTimeAsync(60000)
     expect(fetchDirectoryOperations).toHaveBeenCalledOnce()
-    const listener = vi.mocked(useRealtimeEvent).mock.calls.at(-1)![1]
+    const listener = vi.mocked(subscribeRealtime).mock.calls.at(-1)![1]
     listener({ id: 7, status: 'running' })
     await flushPromises()
     expect(fetchDirectoryOperations).toHaveBeenCalledTimes(2)
+  })
+
+  it('页面隐藏时暂停轮询，切回可见后立即恢复刷新', async () => {
+    vi.mocked(fetchDirectoryOperations).mockResolvedValue([operation('running')])
+    await show('/sync-directories')
+    await flushPromises()
+    expect(fetchDirectoryOperations).toHaveBeenCalledTimes(1)
+
+    setDocumentHidden(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(fetchDirectoryOperations).toHaveBeenCalledTimes(1)
+
+    setDocumentHidden(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(fetchDirectoryOperations).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(fetchDirectoryOperations).toHaveBeenCalledTimes(3)
   })
 
   it('查询期间收到终态事件后仍补读，避免旧快照覆盖完成结果', async () => {
@@ -149,14 +306,14 @@ describe('目录操作结果', () => {
       .mockReturnValueOnce(first.promise)
       .mockResolvedValue([operation('completed')])
     vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
-    wrapper = show()
-    const listener = vi.mocked(useRealtimeEvent).mock.calls.at(-1)![1]
+    await show('/sync-directories')
+    const listener = vi.mocked(subscribeRealtime).mock.calls.at(-1)![1]
     listener({ id: 7, status: 'completed' })
     first.resolve([operation('running')])
     await flushPromises()
     await vi.advanceTimersByTimeAsync(0)
     await flushPromises()
-    expect(wrapper.text()).toContain('已完成')
+    expect(wrapper!.text()).toContain('已完成')
     expect(fetchDirectoryOperations).toHaveBeenCalledTimes(2)
   })
 
@@ -164,11 +321,12 @@ describe('目录操作结果', () => {
     const delayed = createDeferred<DirectoryOperation[]>()
     vi.mocked(fetchDirectoryOperations).mockReturnValue(delayed.promise)
     const success = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
-    wrapper = show()
+    await show('/sync-directories')
     const signal = vi.mocked(fetchDirectoryOperations).mock.calls[0]![1]
-    wrapper.unmount()
+    wrapper!.unmount()
     wrapper = undefined
     expect(signal?.aborted).toBe(true)
+    expect(unsubscribeMocks[0]).toHaveBeenCalledOnce()
     delayed.resolve([operation('completed')])
     await flushPromises()
     await vi.advanceTimersByTimeAsync(60000)

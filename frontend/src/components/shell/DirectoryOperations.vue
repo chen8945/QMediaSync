@@ -22,10 +22,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useHttpClient } from '@/http/client'
-import { realtimeConnectionState, useRealtimeEvent } from '@/composables/useRealtimeEvents'
+import { on as subscribeRealtime, realtimeConnectionState } from '@/composables/useRealtimeEvents'
+import {
+  emitDirectoryOperationCompleted,
+  onDirectoryOperationSubmitted,
+} from '@/composables/useDirectoryOperationsBus'
 import {
   fetchDirectoryOperation,
   fetchDirectoryOperations,
@@ -33,11 +38,22 @@ import {
 } from '@/api/directoryOperations'
 import { parseHttpError } from '@/http/errors'
 
+const DIRECTORY_ROUTE_NAMES = new Set([
+  'sync-directories',
+  'sync-directory-add',
+  'sync-directory-edit',
+  'scrape-pathes',
+  'scrape-path-add',
+  'scrape-path-edit',
+])
+
 const http = useHttpClient()
+const route = inject(routeLocationKey, null)
 // 暂时隐藏入口和结果反馈，后台跟踪及目录刷新继续运行。
 const showResults = false
 const operations = ref<DirectoryOperation[]>([])
 const error = ref('')
+const trackedSubmissionCount = ref(0)
 const titles: Record<string, string> = {
   sync_save: '保存同步目录',
   sync_delete: '删除同步目录',
@@ -61,19 +77,71 @@ const pendingCount = computed(
 const failedCount = computed(
   () => operations.value.filter((operation) => operation.status === 'failed').length,
 )
+const isDirectoryRoute = computed(() => {
+  const routeName = route?.name
+  return typeof routeName === 'string' && DIRECTORY_ROUTE_NAMES.has(routeName)
+})
+const hasTrackedWork = computed(() => pendingCount.value > 0 || trackedSubmissionCount.value > 0)
+const shouldTrack = computed(() => isDirectoryRoute.value || hasTrackedWork.value)
+
 let timer: ReturnType<typeof setTimeout> | undefined
 let request: AbortController | undefined
 let stopped = false
 let refreshAgain = false
+let trackingActive = false
+let unsubscribeRealtime: (() => void) | null = null
+let unsubscribeSubmitted: (() => void) | null = null
 const submissions = new Set<number>()
-const submitted = (event: Event) => {
-  submissions.add((event as CustomEvent<number>).detail)
+
+const isDocumentHidden = () => typeof document !== 'undefined' && document.hidden
+
+function clearTimer() {
+  clearTimeout(timer)
+  timer = undefined
+}
+
+function handleRealtimeEvent() {
+  if (stopped || !shouldTrack.value || isDocumentHidden()) return
   void refresh()
 }
 
-async function refresh() {
+function startTracking(triggerRefresh = true) {
+  if (stopped || trackingActive) return
+  trackingActive = true
+  // 仅在目录相关路由或存在未终态/刚提交操作时订阅全局 SSE，避免静态设置页无谓常驻连接。
+  unsubscribeRealtime = subscribeRealtime('directory_operation_changed', handleRealtimeEvent)
+  if (triggerRefresh && !isDocumentHidden()) {
+    void refresh()
+  }
+}
+
+function stopTracking() {
+  if (!trackingActive) return
+  trackingActive = false
+  clearTimer()
+  refreshAgain = false
+  request?.abort()
+  request = undefined
+  error.value = ''
+  unsubscribeRealtime?.()
+  unsubscribeRealtime = null
+}
+
+const submitted = (operationId: number) => {
   if (stopped) return
-  clearTimeout(timer)
+  submissions.add(operationId)
+  trackedSubmissionCount.value = submissions.size
+  if (!trackingActive) {
+    startTracking(false)
+  }
+  if (!isDocumentHidden()) {
+    void refresh()
+  }
+}
+
+async function refresh() {
+  if (stopped || !shouldTrack.value) return
+  clearTimer()
   if (request) {
     refreshAgain = true
     return
@@ -83,7 +151,7 @@ async function refresh() {
   let retry = true
   try {
     const next = await fetchDirectoryOperations(http, signal)
-    if (stopped) return
+    if (stopped || !trackingActive) return
     const tracked = new Set([
       ...submissions,
       ...operations.value
@@ -97,7 +165,7 @@ async function refresh() {
         ...(await Promise.all(missing.map((id) => fetchDirectoryOperation(http, id, signal)))),
       )
     }
-    if (stopped) return
+    if (stopped || !trackingActive) return
     const previous = new Map(operations.value.map((operation) => [operation.id, operation.status]))
     let changed = false
     for (const operation of next) {
@@ -119,35 +187,88 @@ async function refresh() {
       }
     }
     operations.value = next
+    trackedSubmissionCount.value = submissions.size
     error.value = ''
-    if (changed) window.dispatchEvent(new Event('directory-operation-completed'))
+    if (changed) emitDirectoryOperationCompleted()
   } catch (failure) {
     const parsed = parseHttpError(failure, { fallbackMessage: '无法刷新目录操作，请重试' })
-    if (parsed.shouldNotify && !stopped) error.value = parsed.message
+    if (parsed.shouldNotify && !stopped && trackingActive) error.value = parsed.message
     if (parsed.response?.status === 401 || parsed.response?.status === 403) retry = false
   } finally {
     request = undefined
     const again = refreshAgain
     refreshAgain = false
-    if (!stopped && retry && (again || realtimeConnectionState.value !== 'connected')) {
-      const delay = again ? 0 : pendingCount.value ? 2000 : 30000
-      timer = setTimeout(() => void refresh(), delay)
+    if (!stopped) {
+      if (!shouldTrack.value) {
+        stopTracking()
+      } else if (
+        retry &&
+        !isDocumentHidden() &&
+        (again || realtimeConnectionState.value !== 'connected')
+      ) {
+        const delay = again ? 0 : hasTrackedWork.value ? 2000 : 30000
+        timer = setTimeout(() => void refresh(), delay)
+      }
     }
   }
 }
 
-useRealtimeEvent('directory_operation_changed', () => void refresh())
-watch(realtimeConnectionState, () => void refresh())
+function handleVisibilityChange() {
+  if (stopped) return
+  if (isDocumentHidden()) {
+    clearTimer()
+    return
+  }
+  if (shouldTrack.value) {
+    if (!trackingActive) {
+      startTracking(true)
+    } else {
+      void refresh()
+    }
+  }
+}
+
+watch(shouldTrack, (active) => {
+  if (stopped) return
+  if (active) {
+    startTracking(true)
+  } else {
+    stopTracking()
+  }
+})
+
+watch(realtimeConnectionState, (next, prev) => {
+  if (stopped || !trackingActive || !shouldTrack.value || isDocumentHidden()) return
+  if (next === 'connected' && prev !== 'connected') {
+    void refresh()
+    return
+  }
+  if (prev === 'connected' && (next === 'reconnecting' || next === 'disconnected')) {
+    void refresh()
+    return
+  }
+  if (next === 'disconnected' && !request && !timer) {
+    void refresh()
+  }
+})
 
 onMounted(() => {
-  window.addEventListener('directory-operation-submitted', submitted)
-  void refresh()
+  unsubscribeSubmitted = onDirectoryOperationSubmitted(submitted)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+  }
+  if (shouldTrack.value) {
+    startTracking(true)
+  }
 })
 onUnmounted(() => {
   stopped = true
-  clearTimeout(timer)
-  request?.abort()
-  window.removeEventListener('directory-operation-submitted', submitted)
+  stopTracking()
+  unsubscribeSubmitted?.()
+  unsubscribeSubmitted = null
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }
 })
 </script>
 

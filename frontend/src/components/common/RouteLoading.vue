@@ -75,9 +75,7 @@ const pageTitle = computed(() => getPageTitle(route.meta))
   display: block;
   height: 42px;
   border-radius: 4px;
-  background: linear-gradient(90deg, #f2f6fc 20%, #f7f9fc 40%, #f2f6fc 60%);
-  background-size: 200% 100%;
-  animation: route-loading-shimmer 1.5s ease-in-out infinite;
+  background: var(--el-fill-color-light, #f2f6fc);
 }
 
 @keyframes route-loading-spin {
@@ -86,15 +84,8 @@ const pageTitle = computed(() => getPageTitle(route.meta))
   }
 }
 
-@keyframes route-loading-shimmer {
-  to {
-    background-position: -200% 0;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .route-loading-spinner,
-  .route-loading-skeleton-row {
+  .route-loading-spinner {
     animation: none;
   }
 }

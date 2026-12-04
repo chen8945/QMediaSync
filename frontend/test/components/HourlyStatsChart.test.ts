@@ -161,4 +161,34 @@ describe('首页小时趋势', () => {
     expect(wrapper.find('svg[role="img"]').exists()).toBe(false)
     expect(wrapper.find('time').exists()).toBe(false)
   })
+
+  it('明细槽位常驻占位避免悬停跳动，点击柱条可锁定并在再次点击时解除锁定', async () => {
+    const { wrapper } = await render()
+    await resizeTo(300)
+    const plot = wrapper.get('[role="group"]')
+    vi.spyOn(plot.element, 'getBoundingClientRect').mockReturnValue({
+      left: 10,
+      width: 300,
+    } as DOMRect)
+
+    expect(wrapper.find('.chart-detail').exists()).toBe(true)
+    expect(wrapper.find('time').exists()).toBe(false)
+
+    const svg = wrapper.get('svg')
+    await svg.trigger('pointerdown', { clientX: 80, pointerType: 'mouse' })
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+    expect(wrapper.find('.chart-detail-lock').exists()).toBe(true)
+
+    // 锁定态下鼠标滑过其他柱条或移出图表不改变已锁定读数
+    await svg.trigger('pointermove', { clientX: 240, pointerType: 'mouse' })
+    await svg.trigger('pointerleave', { pointerType: 'mouse' })
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+
+    // 点击其他柱条切换锁定，再次点击同一柱条解除锁定
+    await svg.trigger('pointerdown', { clientX: 240, pointerType: 'mouse' })
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600))
+    await svg.trigger('pointerdown', { clientX: 240, pointerType: 'mouse' })
+    expect(wrapper.find('time').exists()).toBe(false)
+    expect(wrapper.find('.chart-detail').exists()).toBe(true)
+  })
 })

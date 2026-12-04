@@ -4,7 +4,7 @@
     :class="{ 'is-fullscreen': props.fullscreen }"
     :style="logViewerStyle"
   >
-    <el-card class="log-card" shadow="hover">
+    <el-card class="log-card" shadow="never">
       <template #header>
         <div class="card-header">
           <div class="header-title-group">
@@ -482,6 +482,8 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
 }
 
 .logs {
+  /* 隔离高频日志重排重绘边界；不可改为 contain: strict 以免无显式高度场景塌陷为 0px。 */
+  contain: content;
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 4px;
   padding: 10px;

@@ -93,4 +93,43 @@ describe('useDeviceType', () => {
     wrapper.unmount()
     expect(resizeListenerCalls(removeEventListener)).toHaveLength(1)
   })
+
+  it('多个订阅者共享单一 resize 监听器，全部卸载后才移除监听', async () => {
+    setWindowWidth(1024)
+    const addEventListener = vi.spyOn(window, 'addEventListener')
+    const removeEventListener = vi.spyOn(window, 'removeEventListener')
+
+    const makeConsumer = () =>
+      defineComponent({
+        setup() {
+          const { isMobile } = useDeviceType()
+          return () => h('span', isMobile.value ? 'mobile' : 'desktop')
+        },
+      })
+
+    const first = mount(makeConsumer())
+    const second = mount(makeConsumer())
+    const third = mount(makeConsumer())
+    expect(resizeListenerCalls(addEventListener)).toHaveLength(1)
+    expect(resizeListenerCalls(removeEventListener)).toHaveLength(0)
+
+    setWindowWidth(375)
+    window.dispatchEvent(new Event('resize'))
+    await nextTick()
+    expect(first.text()).toBe('mobile')
+    expect(second.text()).toBe('mobile')
+    expect(third.text()).toBe('mobile')
+
+    first.unmount()
+    second.unmount()
+    expect(resizeListenerCalls(removeEventListener)).toHaveLength(0)
+
+    setWindowWidth(1280)
+    window.dispatchEvent(new Event('resize'))
+    await nextTick()
+    expect(third.text()).toBe('desktop')
+
+    third.unmount()
+    expect(resizeListenerCalls(removeEventListener)).toHaveLength(1)
+  })
 })

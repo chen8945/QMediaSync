@@ -215,7 +215,16 @@
               </el-table-column>
               <el-table-column label="操作" width="120" align="center">
                 <template #default="{ row }">
-                  <FileOperationMenu :row="row" @command="handleSingleOperation" />
+                  <el-button
+                    type="primary"
+                    size="small"
+                    class="file-operation-trigger"
+                    :aria-label="`操作 ${row.name}`"
+                    @pointerdown="handleOperationTriggerPointerDown"
+                    @click.stop="openRowOperationMenu(row, $event)"
+                  >
+                    操作 <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+                  </el-button>
                 </template>
               </el-table-column>
             </el-table>
@@ -314,6 +323,12 @@
 
             <!-- 空状态 -->
             <el-empty v-if="!initialLoading && fileList.length === 0" description="当前目录为空" />
+
+            <FileOperationMenu
+              v-if="!isMobile"
+              ref="fileOperationMenuRef"
+              @command="handleSingleOperation"
+            />
 
             <!-- 分页器 -->
             <ResponsivePagination
@@ -433,7 +448,7 @@ import {
   type FormRules,
   type TableInstance,
 } from 'element-plus'
-import { Back, Files, FolderAdd, InfoFilled, Refresh } from '@element-plus/icons-vue'
+import { ArrowDown, Back, Files, FolderAdd, InfoFilled, Refresh } from '@element-plus/icons-vue'
 import type { FileSystemItem, FileOperationType, DirInfo } from '@/types/files'
 import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
@@ -588,6 +603,32 @@ if (!fileManagerPageSizes.includes(pageState.pageSize as (typeof fileManagerPage
 }
 const { initialLoading, isRefreshing, runRefresh } = useBackgroundRefresh()
 const pageContainerRef = useTemplateRef<HTMLElement>('pageContainerRef')
+const fileOperationMenuRef =
+  useTemplateRef<InstanceType<typeof FileOperationMenu>>('fileOperationMenuRef')
+
+const resolveOperationTriggerElement = (event: Event): HTMLElement | null => {
+  if (event.currentTarget instanceof HTMLElement) {
+    return event.currentTarget
+  }
+  if (event.target instanceof Element) {
+    return event.target.closest<HTMLElement>('button')
+  }
+  return null
+}
+
+const handleOperationTriggerPointerDown = (event: PointerEvent) => {
+  fileOperationMenuRef.value?.markTriggerPointerDown?.(resolveOperationTriggerElement(event))
+}
+
+const openRowOperationMenu = (row: FileSystemItem, event: MouseEvent) => {
+  const triggerEl = resolveOperationTriggerElement(event)
+  if (!triggerEl) return
+  void fileOperationMenuRef.value?.open?.(row, triggerEl)
+}
+
+const closeOperationMenu = () => {
+  fileOperationMenuRef.value?.close?.()
+}
 const getPageScrollContainer = () =>
   pageContainerRef.value?.closest<HTMLElement>('.main-content') ?? pageContainerRef.value
 const currentPath = computed({
@@ -827,6 +868,7 @@ function handleFileTargetDialogClose(done?: () => void) {
 }
 
 function invalidateFileOperationContext() {
+  closeOperationMenu()
   contextVersion.value += 1
   resetStrmTargetDialog()
   resetCreateDirectoryDialog()
@@ -862,6 +904,7 @@ watch(batchMode, (enabled) => {
 })
 
 watch(isMobile, () => {
+  closeOperationMenu()
   clearFileSelection()
   if (batchDeleteConfirmationPending) {
     batchDeleteConfirmationPending = false
@@ -886,6 +929,7 @@ function clearFileListForContextSwitch() {
 }
 
 function clearFileListForPageChange() {
+  closeOperationMenu()
   fileListRequestGate.invalidate()
   fileListAbortController?.abort()
   fileList.value = []
@@ -1105,6 +1149,7 @@ function loadFileListForPageChange() {
 }
 
 async function handleRefreshFileList() {
+  closeOperationMenu()
   clearFileSelection()
   await loadFileList({ refresh: true })
 }

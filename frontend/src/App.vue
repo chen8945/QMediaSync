@@ -257,7 +257,7 @@
 </template>
 
 <script setup lang="ts">
-import DirectoryOperations from '@/components/common/DirectoryOperations.vue'
+import DirectoryOperations from '@/components/shell/DirectoryOperations.vue'
 import { Loading, Menu, QuestionFilled, User } from '@element-plus/icons-vue'
 import {
   ref,
