@@ -54,7 +54,7 @@ const handleSubmit = async () => {
   if (!formRef.value || validating.value) return
   validating.value = true
   try {
-    const valid = await formRef.value.validate()
+    const valid = await formRef.value.validate().catch(() => false)
     if (!valid) return
     emit('submit', {
       setup_token: form.setupToken,
@@ -83,6 +83,7 @@ const handleSubmit = async () => {
         v-model="form.setupToken"
         size="large"
         name="setup-token"
+        aria-label="初始化码"
         autocomplete="one-time-code"
         placeholder="初始化码"
         :prefix-icon="Key"
@@ -95,6 +96,7 @@ const handleSubmit = async () => {
         v-model="form.username"
         size="large"
         name="username"
+        aria-label="管理员用户名"
         autocomplete="username"
         placeholder="管理员用户名"
         :prefix-icon="User"
@@ -108,6 +110,7 @@ const handleSubmit = async () => {
         type="password"
         size="large"
         name="new-password"
+        aria-label="管理员密码"
         autocomplete="new-password"
         placeholder="管理员密码"
         :prefix-icon="Lock"
@@ -122,6 +125,7 @@ const handleSubmit = async () => {
         type="password"
         size="large"
         name="new-password-confirm"
+        aria-label="确认管理员密码"
         autocomplete="new-password"
         placeholder="确认管理员密码"
         :prefix-icon="Lock"

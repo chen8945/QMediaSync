@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import axios, { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
-import { ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
+import { ElMessage, ElMessageBox, ElTableColumn, type MessageBoxData } from 'element-plus'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppUserSettings from '@/views/settings/AppUserSettings.vue'
@@ -436,6 +436,28 @@ describe('两步验证设置', () => {
       ).toHaveLength(1)
     },
   )
+
+  it('启用与关闭两步验证的独立输入框均具备清晰 aria-label', async () => {
+    const { wrapper: setupWrapper } = mountPage(TwoFactorSettings, (config) => {
+      if (config.url?.endsWith('/status')) return ok({ enabled: false })
+      return ok({ secret: 'TOTPSECRET', otpauth_url: 'otpauth://totp/test?secret=TOTPSECRET' })
+    })
+    await flushPromises()
+    await click(setupWrapper, '生成配置')
+    expect(
+      setupWrapper.get('input[aria-label="两步验证密钥"]').attributes('readonly'),
+    ).toBeDefined()
+    expect(setupWrapper.get('input[aria-label="动态验证码"]').attributes('placeholder')).toBe(
+      '输入动态验证码确认启用',
+    )
+
+    const { wrapper: disableWrapper } = mountPage(TwoFactorSettings, () => ok({ enabled: true }))
+    await flushPromises()
+    expect(disableWrapper.get('input[aria-label="当前密码"]').attributes('type')).toBe('password')
+    expect(disableWrapper.get('input[aria-label="当前动态验证码"]').attributes('placeholder')).toBe(
+      '当前动态验证码',
+    )
+  })
 })
 
 describe('LoginSessions 登录设备列表与撤销', () => {
@@ -574,5 +596,40 @@ describe('LoginSessions 登录设备列表与撤销', () => {
     expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith('服务端设备操作结果；设备操作提醒')
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(request.mock.calls.filter(([config]) => config.method === 'get')).toHaveLength(2)
+  })
+
+  it('操作列在桌面端右侧固定、移动端取消固定避免窄屏挤压数据列', async () => {
+    const originalWidth = window.innerWidth
+    try {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: 1280,
+      })
+      const { wrapper: desktopWrapper } = mountPage(LoginSessions, () => ok(sessions))
+      await flushPromises()
+      const desktopActionColumn = desktopWrapper
+        .findAllComponents(ElTableColumn)
+        .find((column) => (column.props() as { label?: string }).label === '操作')!
+      expect((desktopActionColumn.props() as { fixed?: boolean | string }).fixed).toBe('right')
+
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: 320,
+      })
+      const { wrapper: mobileWrapper } = mountPage(LoginSessions, () => ok(sessions))
+      await flushPromises()
+      const mobileActionColumn = mobileWrapper
+        .findAllComponents(ElTableColumn)
+        .find((column) => (column.props() as { label?: string }).label === '操作')!
+      expect((mobileActionColumn.props() as { fixed?: boolean | string }).fixed).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: originalWidth,
+      })
+    }
   })
 })

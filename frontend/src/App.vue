@@ -125,6 +125,7 @@ const closeMenu = () => {
 }
 
 const handleLogout = async () => {
+  if (authStore.isLoggingOut) return
   try {
     const [{ ElMessageBox }] = await Promise.all([
       import('element-plus/es/components/message-box/index'),
@@ -137,7 +138,9 @@ const handleLogout = async () => {
       type: 'warning',
     })
 
+    if (authStore.isLoggingOut) return
     const result = await authStore.logoutWithServer(http)
+    if (authStore.isAuthenticated) return
     const message = result?.message?.trim() || '已退出登录'
     if (result?.warnings.length) ElMessage.warning([message, ...result.warnings].join('；'))
     else ElMessage.success(message)
@@ -154,6 +157,7 @@ const handleLogout = async () => {
   flex-direction: column;
   color: var(--qms-text-primary, var(--el-text-color-primary));
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 
@@ -161,6 +165,12 @@ const handleLogout = async () => {
 .login-layout {
   flex: 1;
   min-height: 0;
+}
+
+.login-layout {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  background-color: var(--qms-bg-canvas, #f5f5f7);
 }
 
 .el-container {

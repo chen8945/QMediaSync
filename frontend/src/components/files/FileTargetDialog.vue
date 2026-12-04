@@ -5,8 +5,9 @@
     width="min(600px, calc(100vw - 32px))"
     destroy-on-close
     :close-on-click-modal="false"
+    :close-on-press-escape="!loading"
     :before-close="handleBeforeClose"
-    @update:model-value="emit('update:visible', $event)"
+    @update:model-value="handleVisibleUpdate"
     @closed="emit('closed')"
   >
     <div class="file-target-dialog-content">
@@ -20,6 +21,7 @@
           :source-type="sourceType"
           :account-id="accountId"
           :reset-on-select="false"
+          :submitting="loading"
           @update:model-value="emit('update:targetDir', $event)"
           @cancel="handleCancel"
           @select="emit('select')"
@@ -58,6 +60,11 @@ function handleBeforeClose(done: () => void) {
   if (props.loading) return
   done()
   emit('cancel')
+}
+
+function handleVisibleUpdate(value: boolean) {
+  if (!value && props.loading) return
+  emit('update:visible', value)
 }
 
 function handleCancel() {

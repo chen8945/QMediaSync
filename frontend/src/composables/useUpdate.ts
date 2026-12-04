@@ -21,6 +21,20 @@ export function isUpdateRunningStatus(
   return status === 'downloading' || status === 'install'
 }
 
+const parseSafeExternalHttpUrl = (rawUrl: string): string | null => {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null
+    }
+    return parsed.href
+  } catch {
+    return null
+  }
+}
+
 export function useUpdate() {
   const http = useHttpClient()
 
@@ -39,13 +53,29 @@ export function useUpdate() {
   const updateChannel = ref<UpdateChannel>('github')
 
   let progressTimer: ReturnType<typeof setInterval> | null = null
+  let refreshTimer: ReturnType<typeof setTimeout> | null = null
   let progressInFlight = false
+  let pollingActive = false
   let pollingGeneration = 0
   // 业务操作只随新任务、终态或卸载失效；切换可见性仅更新轮询代次。
   let operationGeneration = 0
   let pendingStartGeneration: number | null = null
   let pageActive = true
   let countdownTimer: ReturnType<typeof setInterval> | null = null
+
+  const clearProgressTimer = () => {
+    if (progressTimer) {
+      clearInterval(progressTimer)
+      progressTimer = null
+    }
+  }
+
+  const clearRefreshTimer = () => {
+    if (refreshTimer) {
+      clearTimeout(refreshTimer)
+      refreshTimer = null
+    }
+  }
 
   const loadUpdateList = async (force = false) => {
     try {
@@ -91,6 +121,8 @@ export function useUpdate() {
 
   const resetUpdateState = () => {
     operationGeneration += 1
+    pollingActive = false
+    clearProgressTimer()
     if (countdownTimer) {
       clearInterval(countdownTimer)
       countdownTimer = null
@@ -109,6 +141,7 @@ export function useUpdate() {
   const updateToVersion = async (version: string) => {
     const generation = ++operationGeneration
     pendingStartGeneration = generation
+    clearRefreshTimer()
     stopProgressPolling()
     isUpdating.value = true
     updatingVersion.value = version
@@ -137,28 +170,35 @@ export function useUpdate() {
   }
 
   const scheduleProgressPolling = (generation: number) => {
-    if (!pageActive || document.hidden || generation !== pollingGeneration || progressTimer) return
+    if (
+      !pageActive ||
+      document.hidden ||
+      !pollingActive ||
+      generation !== pollingGeneration ||
+      progressTimer
+    )
+      return
     progressTimer = setInterval(() => {
-      if (!pageActive || document.hidden || generation !== pollingGeneration) return
+      if (!pageActive || document.hidden || !pollingActive || generation !== pollingGeneration)
+        return
       void checkUpdateProgress(generation)
     }, 1000)
   }
 
   const startProgressPolling = () => {
+    pollingActive = true
     pollingGeneration += 1
     const generation = pollingGeneration
-    stopProgressPolling(false)
+    clearProgressTimer()
     if (!pageActive || document.hidden) return
     void checkUpdateProgress(generation)
     scheduleProgressPolling(generation)
   }
 
   const stopProgressPolling = (invalidate = true) => {
+    pollingActive = false
     if (invalidate) pollingGeneration += 1
-    if (progressTimer) {
-      clearInterval(progressTimer)
-      progressTimer = null
-    }
+    clearProgressTimer()
   }
 
   const showUpdateCompleteNotification = () => {
@@ -272,8 +312,10 @@ export function useUpdate() {
       if (
         pageActive &&
         !document.hidden &&
+        pollingActive &&
         generation === pollingGeneration &&
         isUpdating.value &&
+        !showUpdateCompleteDialog.value &&
         !progressTimer
       ) {
         scheduleProgressPolling(generation)
@@ -282,8 +324,10 @@ export function useUpdate() {
   }
 
   const scheduleUpdateListRefresh = (delay: number, reset = false) => {
+    clearRefreshTimer()
     const generation = pollingGeneration
-    setTimeout(() => {
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null
       if (!pageActive || generation !== pollingGeneration) return
       if (reset) resetUpdateState()
       void loadUpdateList()
@@ -293,8 +337,13 @@ export function useUpdate() {
   const handleVisibilityChange = () => {
     if (!pageActive) return
     if (document.hidden) {
-      stopProgressPolling(false)
-    } else if (isUpdating.value && pendingStartGeneration === null) {
+      clearProgressTimer()
+    } else if (
+      pollingActive &&
+      isUpdating.value &&
+      !showUpdateCompleteDialog.value &&
+      pendingStartGeneration === null
+    ) {
       pollingGeneration += 1
       const generation = pollingGeneration
       void checkUpdateProgress(generation)
@@ -323,19 +372,27 @@ export function useUpdate() {
   }
 
   const handleDownloadClick = (update: UpdateInfo) => {
-    if (!update.url) {
+    const rawUrl = update.url?.trim() || ''
+    if (!rawUrl) {
       ElMessage.error('下载链接不存在，请稍后重试')
       return false
     }
-    window.open(update.url, '_blank')
+    const safeUrl = parseSafeExternalHttpUrl(rawUrl)
+    if (!safeUrl) {
+      ElMessage.error('下载链接无效，仅支持 HTTP/HTTPS 链接')
+      return false
+    }
+    window.open(safeUrl, '_blank', 'noopener,noreferrer')
     return true
   }
 
   const cleanup = () => {
     pageActive = false
+    pollingActive = false
     operationGeneration += 1
     pollingGeneration += 1
-    stopProgressPolling(false)
+    clearProgressTimer()
+    clearRefreshTimer()
     if (countdownTimer) {
       clearInterval(countdownTimer)
       countdownTimer = null

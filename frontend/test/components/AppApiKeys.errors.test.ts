@@ -1,10 +1,28 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
-import { ElDialog, ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
+import {
+  ElButton,
+  ElDialog,
+  ElMessage,
+  ElMessageBox,
+  ElSwitch,
+  ElTableColumn,
+  type MessageBoxData,
+} from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppApiKeys from '@/views/settings/AppApiKeys.vue'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+
+const createRejectableDeferred = <T>() => {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise
+    reject = rejectPromise
+  })
+  return { promise, resolve, reject }
+}
 
 const row = { id: 4, name: 'CI', key_prefix: 'qms_ci', is_active: true, created_at: 1 }
 const success = (data: unknown = null) => ({ status: 200, data: { status: 200, data } })
@@ -252,5 +270,148 @@ describe('API Key 请求失败行为', () => {
     expect(http.delete).not.toHaveBeenCalled()
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
+  })
+
+  it('删除操作具备行级防重入锁，确认与请求在途期间禁止重复触发且不阻塞其他行', async () => {
+    const rowA = { ...row, id: 4, name: 'CI', key_prefix: 'qms_ci' }
+    const rowB = { ...row, id: 5, name: 'Deploy', key_prefix: 'qms_dep' }
+    const confirmDeferred = createRejectableDeferred<MessageBoxData>()
+    const deleteDeferred = createRejectableDeferred<ReturnType<typeof success>>()
+    const confirmSpy = vi
+      .spyOn(ElMessageBox, 'confirm')
+      .mockReturnValueOnce(confirmDeferred.promise)
+    const http = createHTTP()
+    http.get.mockResolvedValue(success([rowA, rowB]))
+    http.delete.mockReturnValueOnce(deleteDeferred.promise)
+
+    const wrapper = await mountPage(http)
+    const deleteButtons = () =>
+      wrapper.findAllComponents(ElButton).filter((button) => button.text() === '删除')
+    const switches = () => wrapper.findAllComponents(ElSwitch)
+
+    // 弹出确认框期间：当前行禁用（不提前转圈），再次触发不重复弹窗，其他行不受影响
+    deleteButtons()[0]!.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(deleteButtons()[0]!.props('disabled')).toBe(true)
+    expect(deleteButtons()[0]!.props('loading')).toBe(false)
+    expect(deleteButtons()[1]!.props('disabled')).toBe(false)
+    deleteButtons()[0]!.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+
+    // 确认后进入删除在途：当前行按钮 loading + disabled、开关 disabled，重触发不发二次 DELETE
+    confirmDeferred.resolve('confirm' as MessageBoxData)
+    await flushPromises()
+    expect(deleteButtons()[0]!.props('loading')).toBe(true)
+    expect(deleteButtons()[0]!.props('disabled')).toBe(true)
+    expect(switches()[0]!.props('disabled')).toBe(true)
+    expect(deleteButtons()[1]!.props('disabled')).toBe(false)
+
+    deleteButtons()[0]!.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(http.delete).toHaveBeenCalledTimes(1)
+
+    // 删除失败后释放行级锁
+    deleteDeferred.reject(failure())
+    await flushPromises()
+    expect(deleteButtons()[0]!.props('loading')).toBe(false)
+    expect(deleteButtons()[0]!.props('disabled')).toBe(false)
+    expect(switches()[0]!.props('disabled')).toBe(false)
+  })
+
+  it('并发刷新列表具备请求代次门控与卸载失效保护，旧响应不覆写新状态或提前清除 loading', async () => {
+    const first = createRejectableDeferred<ReturnType<typeof success>>()
+    const second = createRejectableDeferred<ReturnType<typeof success>>()
+    const third = createRejectableDeferred<ReturnType<typeof success>>()
+    const fourth = createRejectableDeferred<ReturnType<typeof success>>()
+    const unmountReq = createRejectableDeferred<ReturnType<typeof success>>()
+
+    const http = createHTTP()
+    http.get
+      .mockResolvedValueOnce(success([{ ...row, name: 'Initial', key_prefix: 'qms_init' }]))
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(third.promise)
+      .mockReturnValueOnce(fourth.promise)
+      .mockReturnValueOnce(unmountReq.promise)
+
+    const wrapper = await mountPage(http)
+    const refreshButton = () =>
+      wrapper.findAllComponents(ElButton).find((button) => button.text() === '刷新')!
+
+    // 并发两次刷新，旧请求先返回时不得覆写列表也不得提前清除 loading
+    refreshButton().vm.$emit('click', new MouseEvent('click'))
+    refreshButton().vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(refreshButton().props('loading')).toBe(true)
+
+    first.resolve(success([{ ...row, name: 'Stale', key_prefix: 'qms_stale' }]))
+    await flushPromises()
+    expect(wrapper.text()).toContain('qms_init')
+    expect(wrapper.text()).not.toContain('qms_stale')
+    expect(refreshButton().props('loading')).toBe(true)
+
+    second.resolve(success([{ ...row, name: 'Latest', key_prefix: 'qms_latest' }]))
+    await flushPromises()
+    expect(wrapper.text()).toContain('qms_latest')
+    expect(refreshButton().props('loading')).toBe(false)
+
+    // 新请求先返回、旧请求晚到（无论成功还是失败）均不得覆写最新列表或弹窗报错
+    refreshButton().vm.$emit('click', new MouseEvent('click'))
+    refreshButton().vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+
+    fourth.resolve(success([{ ...row, name: 'Newest', key_prefix: 'qms_newest' }]))
+    await flushPromises()
+    expect(wrapper.text()).toContain('qms_newest')
+    expect(refreshButton().props('loading')).toBe(false)
+
+    third.reject(failure())
+    await flushPromises()
+    expect(wrapper.text()).toContain('qms_newest')
+    expect(ElMessage.error).not.toHaveBeenCalled()
+
+    // 组件卸载后在途请求失败保持静默
+    refreshButton().vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    wrapper.unmount()
+    unmountReq.reject(failure())
+    await flushPromises()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(console.error).not.toHaveBeenCalled()
+  })
+
+  it('操作列在桌面端右侧固定、移动端取消固定避免窄屏挤压数据列', async () => {
+    const originalWidth = window.innerWidth
+    try {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: 1280,
+      })
+      const desktopWrapper = await mountPage()
+      const desktopActionColumn = desktopWrapper
+        .findAllComponents(ElTableColumn)
+        .find((column) => (column.props() as { label?: string }).label === '操作')!
+      expect((desktopActionColumn.props() as { fixed?: boolean | string }).fixed).toBe('right')
+
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: 320,
+      })
+      const mobileWrapper = await mountPage()
+      const mobileActionColumn = mobileWrapper
+        .findAllComponents(ElTableColumn)
+        .find((column) => (column.props() as { label?: string }).label === '操作')!
+      expect((mobileActionColumn.props() as { fixed?: boolean | string }).fixed).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: originalWidth,
+      })
+    }
   })
 })

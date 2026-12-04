@@ -355,6 +355,7 @@ describe('同步目录表单错误行为', () => {
 
     expect(toggle().classes()).toContain('is-checked')
     expect(wrapper.findAll('.directory-upload-rule')).toHaveLength(1)
+    expect(wrapper.find('input[role="switch"][aria-label="启用监控目录 1"]').exists()).toBe(true)
 
     await toggle().trigger('click')
     await nextTick()

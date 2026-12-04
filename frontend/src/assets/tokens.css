@@ -22,7 +22,7 @@
   --qms-bg-subtle: #fafafa;
   --qms-bg-track: rgba(118, 118, 128, 0.12);
   --qms-bg-hover: rgba(0, 0, 0, 0.042);
-  --qms-bg-active: rgba(0, 122, 255, 0.11);
+  --qms-bg-active: rgba(0, 102, 204, 0.1);
 
   /* 分割线与边框 */
   --qms-hairline: rgba(60, 60, 67, 0.1);
@@ -33,15 +33,16 @@
   /* 文本层级 */
   --qms-text-primary: #1d1d1f;
   --qms-text-regular: #424245;
-  --qms-text-secondary: #6e6e73;
+  --qms-text-secondary: #636368;
   --qms-text-muted: #86868b;
 
-  /* 品牌主色与实心反色文字（所有主题实心控件对比度均 >= 4.5:1） */
-  --qms-brand: #0071e3;
-  --qms-brand-hover: #0062c4;
+  /* 品牌主色与实心反色文字（所有主题实心与浅底控件对比度均 >= 4.5:1） */
+  --qms-brand: #005ec2;
+  --qms-brand-hover: #004da3;
+  --qms-brand-active: #003f87;
   --qms-brand-muted: #66afff;
-  --qms-brand-soft: rgba(0, 122, 255, 0.1);
-  --qms-brand-border: rgba(0, 122, 255, 0.22);
+  --qms-brand-soft: rgba(0, 102, 204, 0.09);
+  --qms-brand-border: rgba(0, 102, 204, 0.22);
   --qms-on-brand: #ffffff;
 
   /* 3B 全主题自适应液态玻璃图标 Token */
@@ -57,11 +58,11 @@
   --qms-logo-sheen: rgba(255, 255, 255, 0.75);
 
   /* 辅色与语义状态 */
-  --qms-accent: #5856d6;
+  --qms-accent: #4b49c6;
   --qms-accent-soft: rgba(88, 86, 214, 0.1);
   --qms-accent-border: rgba(88, 86, 214, 0.22);
-  --qms-teal: #0b96aa;
-  --qms-teal-soft: rgba(48, 176, 199, 0.12);
+  --qms-teal: #086c7a;
+  --qms-teal-soft: rgba(48, 176, 199, 0.11);
 
   --qms-status-running: #34c759;
   --qms-status-running-bar: linear-gradient(90deg, #34c759, #30d158);
@@ -69,28 +70,28 @@
   --qms-status-waiting: #ff9500;
   --qms-status-waiting-bar: linear-gradient(90deg, #ff9500, #ffb340);
   --qms-status-waiting-ring: rgba(255, 149, 0, 0.22);
-  --qms-status-danger: #d92d20;
+  --qms-status-danger: #be2318;
   --qms-status-idle: #e5e5ea;
 
-  --qms-success: #188038;
-  --qms-success-hover: #136c2e;
-  --qms-success-active: #0f5925;
+  --qms-success: #146c2e;
+  --qms-success-hover: #105925;
+  --qms-success-active: #0c471d;
   --qms-success-muted: #70be88;
-  --qms-success-soft: rgba(52, 199, 89, 0.12);
+  --qms-success-soft: rgba(52, 199, 89, 0.11);
   --qms-success-border: rgba(52, 199, 89, 0.24);
   --qms-on-success: #ffffff;
-  --qms-warning: #ad5a00;
-  --qms-warning-hover: #934c00;
-  --qms-warning-active: #7c4000;
+  --qms-warning: #9a4f00;
+  --qms-warning-hover: #824200;
+  --qms-warning-active: #6b3600;
   --qms-warning-muted: #df9b55;
-  --qms-warning-soft: rgba(255, 149, 0, 0.12);
+  --qms-warning-soft: rgba(255, 149, 0, 0.11);
   --qms-warning-border: rgba(255, 149, 0, 0.24);
   --qms-on-warning: #ffffff;
-  --qms-danger: #d92d20;
-  --qms-danger-hover: #b2241c;
-  --qms-danger-active: #961c15;
+  --qms-danger: #be2318;
+  --qms-danger-hover: #9e1c13;
+  --qms-danger-active: #82160f;
   --qms-danger-muted: #ec8a83;
-  --qms-danger-soft: rgba(255, 59, 48, 0.1);
+  --qms-danger-soft: rgba(255, 59, 48, 0.09);
   --qms-danger-border: rgba(255, 59, 48, 0.22);
   --qms-on-danger: #ffffff;
   --qms-info: #5c5c60;
@@ -244,6 +245,20 @@ html[data-theme] {
   --el-button-hover-link-text-color: var(--el-color-primary-light-3);
 }
 
+:root .el-button--primary:is(.is-plain, .is-text, .is-link, .is-dashed).is-disabled,
+:root
+  .el-button--primary:is(.is-plain, .is-text, .is-link, .is-dashed).is-disabled:is(
+    :hover,
+    :focus,
+    :active
+  ) {
+  color: var(--qms-brand-disabled-text, var(--el-color-primary-light-5));
+}
+
+:root .el-link.el-link--primary {
+  --el-link-disabled-text-color: var(--qms-brand-disabled-text, var(--el-color-primary-light-5));
+}
+
 :root .el-button--success:not(.is-plain):not(.is-text):not(.is-link):not(.is-dashed) {
   --el-button-text-color: var(--qms-on-success);
   --el-button-hover-text-color: var(--qms-on-success);
@@ -258,6 +273,20 @@ html[data-theme] {
 
 :root .el-button--success.is-link {
   --el-button-hover-link-text-color: var(--el-color-success-light-3);
+}
+
+:root .el-button--success:is(.is-plain, .is-text, .is-link, .is-dashed).is-disabled,
+:root
+  .el-button--success:is(.is-plain, .is-text, .is-link, .is-dashed).is-disabled:is(
+    :hover,
+    :focus,
+    :active
+  ) {
+  color: var(--qms-success-disabled-text, var(--el-color-success-light-5));
+}
+
+:root .el-link.el-link--success {
+  --el-link-disabled-text-color: var(--qms-success-disabled-text, var(--el-color-success-light-5));
 }
 
 :root .el-button--warning:not(.is-plain):not(.is-text):not(.is-link):not(.is-dashed) {
@@ -276,6 +305,20 @@ html[data-theme] {
   --el-button-hover-link-text-color: var(--el-color-warning-light-3);
 }
 
+:root .el-button--warning:is(.is-plain, .is-text, .is-link, .is-dashed).is-disabled,
+:root
+  .el-button--warning:is(.is-plain, .is-text, .is-link, .is-dashed).is-disabled:is(
+    :hover,
+    :focus,
+    :active
+  ) {
+  color: var(--qms-warning-disabled-text, var(--el-color-warning-light-5));
+}
+
+:root .el-link.el-link--warning {
+  --el-link-disabled-text-color: var(--qms-warning-disabled-text, var(--el-color-warning-light-5));
+}
+
 :root .el-button--danger:not(.is-plain):not(.is-text):not(.is-link):not(.is-dashed) {
   --el-button-text-color: var(--qms-on-danger);
   --el-button-hover-text-color: var(--qms-on-danger);
@@ -292,6 +335,21 @@ html[data-theme] {
   --el-button-hover-link-text-color: var(--el-color-danger-light-3);
 }
 
+:root .el-button--danger:is(.is-plain, .is-text, .is-link, .is-dashed).is-disabled,
+:root
+  .el-button--danger:is(.is-plain, .is-text, .is-link, .is-dashed).is-disabled:is(
+    :hover,
+    :focus,
+    :active
+  ) {
+  color: var(--qms-danger-disabled-text, var(--el-color-danger-light-5));
+}
+
+:root .el-link.el-link--danger,
+:root .el-link.el-link--error {
+  --el-link-disabled-text-color: var(--qms-danger-disabled-text, var(--el-color-danger-light-5));
+}
+
 :root .el-button--info:not(.is-plain):not(.is-text):not(.is-link):not(.is-dashed) {
   --el-button-text-color: var(--qms-on-info);
   --el-button-hover-text-color: var(--qms-on-info);
@@ -306,6 +364,20 @@ html[data-theme] {
 
 :root .el-button--info.is-link {
   --el-button-hover-link-text-color: var(--el-color-info-light-3);
+}
+
+:root .el-button--info:is(.is-plain, .is-text, .is-link, .is-dashed).is-disabled,
+:root
+  .el-button--info:is(.is-plain, .is-text, .is-link, .is-dashed).is-disabled:is(
+    :hover,
+    :focus,
+    :active
+  ) {
+  color: var(--qms-info-disabled-text, var(--el-color-info-light-5));
+}
+
+:root .el-link.el-link--info {
+  --el-link-disabled-text-color: var(--qms-info-disabled-text, var(--el-color-info-light-5));
 }
 
 :root .el-segmented {
@@ -372,6 +444,29 @@ html[data-theme] {
 
 :root .el-checkbox {
   --el-checkbox-checked-icon-color: var(--qms-on-brand);
+}
+
+:root .el-radio-button {
+  --el-radio-button-checked-text-color: var(--qms-on-brand);
+}
+
+:root .el-radio-button__original-radio:checked:not(:disabled) + .el-radio-button__inner,
+:root
+  .el-radio-button.is-active
+  .el-radio-button__original-radio:not(:disabled)
+  + .el-radio-button__inner {
+  color: var(--el-radio-button-checked-text-color);
+}
+
+:root .el-radio__input.is-checked:not(.is-disabled) .el-radio__inner::after {
+  background-color: var(--qms-on-brand);
+}
+
+/* 浮动 Toast 衬底 100% 不透明，叠绘语义浅底避免底层内容透出干扰阅读 */
+:root .el-message:not(.is-plain) {
+  background-color: var(--qms-bg-surface);
+  background-image: linear-gradient(var(--el-message-bg-color), var(--el-message-bg-color));
+  box-shadow: var(--qms-shadow-pop);
 }
 
 .el-dialog:not(.is-fullscreen) {

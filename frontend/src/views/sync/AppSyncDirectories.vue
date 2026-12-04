@@ -113,6 +113,7 @@
                   :active-value="true"
                   :inactive-value="false"
                   :loading="row.cronToggling"
+                  aria-label="定时同步"
                   @change="toggleCron(row)"
                 />
               </div>

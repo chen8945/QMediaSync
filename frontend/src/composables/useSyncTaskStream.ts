@@ -80,6 +80,7 @@ export function useSyncTaskStream(
     task.value = snapshot.task
     logPath.value = snapshot.log_path
     loading.value = false
+    errorMessage.value = ''
     terminal.value = isSyncTaskStreamTerminal(snapshot.task)
   }
 
@@ -189,7 +190,9 @@ export function useSyncTaskStream(
       )
         return
       const failure = parseHttpError(error, { fallbackMessage: '加载同步任务失败' })
-      const stop = [401, 403, 404].includes(failure.response?.status || 0)
+      const stop =
+        [401, 403, 404].includes(failure.response?.status || 0) ||
+        ['unauthorized', 'origin', 'csrf', 'forbidden', 'not-found'].includes(failure.kind)
       if (!isCurrent() && !stop) return
       if (failure.shouldNotify) errorMessage.value = failure.message
       loading.value = false
@@ -208,10 +211,10 @@ export function useSyncTaskStream(
     clearPolling()
     const generation = fallbackGeneration
     void loadFallbackTask(currentID, generation).then(() => {
+      // 非终态且未因认证/权限/不存在终止时继续按间隔轮询，即使首包失败 task 仍为空。
       if (
         generation === fallbackGeneration &&
         !terminal.value &&
-        task.value &&
         Number(toValue(syncId)) === currentID
       ) {
         pollTimer = setInterval(() => void loadFallbackTask(currentID, generation), 5000)

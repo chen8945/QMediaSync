@@ -83,12 +83,16 @@ describe('AppLogin', () => {
     const form = wrapper.find('form')
     const usernameInput = wrapper.find('input[name="username"]')
     const passwordInput = wrapper.find('input[name="password"]')
+    const totpInput = wrapper.find('input[name="one-time-code"]')
     const loginButton = wrapper.find('button')
 
     expect(form.attributes('autocomplete')).toBe('on')
     expect(usernameInput.attributes('autocomplete')).toBe('username')
+    expect(usernameInput.attributes('aria-label')).toBe('用户名')
     expect(passwordInput.attributes('type')).toBe('password')
     expect(passwordInput.attributes('autocomplete')).toBe('current-password')
+    expect(passwordInput.attributes('aria-label')).toBe('密码')
+    expect(totpInput.attributes('aria-label')).toBe('动态验证码')
     expect(loginButton.attributes('type')).toBe('submit')
   })
 
@@ -358,5 +362,54 @@ describe('AppLogin', () => {
     )
     expect(messageSuccess).not.toHaveBeenCalled()
     expect(router.currentRoute.value.path).toBe('/login')
+  })
+
+  it('表单校验拒绝时静默中止提交、恢复按钮且不产生未捕获 Promise 拒绝', async () => {
+    const http = createHTTP()
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      const wrapper = mount(LoginForm, {
+        props: { loading: false },
+        global: {
+          stubs: {
+            ElForm: {
+              name: 'ElForm',
+              props: ['model', 'rules'],
+              methods: {
+                validate: () => Promise.reject({ username: [{ message: '请输入用户名' }] }),
+              },
+              template: '<form v-bind="$attrs" @submit="$emit(\'submit\', $event)"><slot /></form>',
+            },
+            ElFormItem: { props: ['prop'], template: '<div><slot /></div>' },
+            ElInput: {
+              props: ['modelValue', 'type', 'name', 'autocomplete', 'placeholder', 'disabled'],
+              template:
+                '<input :value="modelValue" :type="type || \'text\'" :name="name" :disabled="disabled" />',
+            },
+            ElCheckbox: {
+              props: ['modelValue', 'disabled'],
+              template: '<input type="checkbox" :checked="modelValue" :disabled="disabled" />',
+            },
+            ElButton: {
+              props: ['type', 'nativeType', 'loading'],
+              template:
+                '<button :type="nativeType || \'button\'" :disabled="loading"><slot /></button>',
+            },
+          },
+        },
+      })
+
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(unhandled).not.toHaveBeenCalled()
+      expect(wrapper.emitted('submit')).toBeUndefined()
+      expect(http.post).not.toHaveBeenCalled()
+      expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
   })
 })

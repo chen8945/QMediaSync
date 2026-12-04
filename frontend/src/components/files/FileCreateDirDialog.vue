@@ -4,7 +4,10 @@
     title="新建文件夹"
     width="min(400px, calc(100vw - 32px))"
     :close-on-click-modal="false"
-    @update:model-value="emit('update:visible', $event)"
+    :close-on-press-escape="!loading"
+    :show-close="!loading"
+    :before-close="handleBeforeClose"
+    @update:model-value="handleVisibleUpdate"
     @closed="emit('closed')"
   >
     <el-form
@@ -25,8 +28,10 @@
     </el-form>
     <template #footer>
       <span class="dialog-footer">
-        <el-button @click="emit('cancel')">取消</el-button>
-        <el-button type="primary" :loading="loading" @click="emit('confirm')">确定</el-button>
+        <el-button :disabled="loading" @click="handleCancel">取消</el-button>
+        <el-button type="primary" :loading="loading" :disabled="loading" @click="handleConfirm"
+          >确定</el-button
+        >
       </span>
     </template>
   </el-dialog>
@@ -62,10 +67,31 @@ const createRules: FormRules = {
   ],
 }
 
+function handleBeforeClose(done: () => void) {
+  if (props.loading) return
+  done()
+  emit('cancel')
+}
+
+function handleVisibleUpdate(value: boolean) {
+  if (!value && props.loading) return
+  emit('update:visible', value)
+}
+
+function handleCancel() {
+  if (props.loading) return
+  emit('cancel')
+}
+
+function handleConfirm() {
+  if (props.loading) return
+  emit('confirm')
+}
+
 async function validate(): Promise<boolean> {
   if (!createFormRef.value) return false
-  await createFormRef.value.validate()
-  return true
+  // 表单校验失败由字段自身展示，避免把校验错误对象上抛为请求失败。
+  return Boolean(await createFormRef.value.validate().catch(() => false))
 }
 
 defineExpose({

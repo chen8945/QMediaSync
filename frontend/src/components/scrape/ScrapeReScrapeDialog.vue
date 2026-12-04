@@ -53,26 +53,30 @@
               />
             </el-form-item>
           </div>
-          <el-form-item label="季" v-if="form.type === 'tvshow'" class="season-episode-row">
-            <el-input
-              :model-value="form.season"
-              placeholder="季数"
-              type="number"
-              :min="0"
-              :max="100"
-              class="season-episode-input"
-              @update:model-value="updateFormField('season', $event)"
-            />
-            <span class="episode-label">集</span>
-            <el-input
-              :model-value="form.episode"
-              placeholder="集数"
-              type="number"
-              :min="0"
-              :max="10000"
-              class="season-episode-input"
-              @update:model-value="updateFormField('episode', $event)"
-            />
+          <el-form-item label="季" v-if="form.type === 'tvshow'">
+            <div class="season-episode-row">
+              <el-input
+                :model-value="form.season"
+                placeholder="季数"
+                type="number"
+                :min="0"
+                :max="100"
+                class="season-episode-input"
+                aria-label="季数"
+                @update:model-value="updateFormField('season', $event)"
+              />
+              <span class="episode-label">集</span>
+              <el-input
+                :model-value="form.episode"
+                placeholder="集数"
+                type="number"
+                :min="0"
+                :max="10000"
+                class="season-episode-input"
+                aria-label="集数"
+                @update:model-value="updateFormField('episode', $event)"
+              />
+            </div>
           </el-form-item>
         </el-form>
       </div>
@@ -234,16 +238,20 @@ const handleSearchModeUpdate = (value: string | number | boolean | undefined) =>
 .season-episode-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
+  width: 100%;
 }
 
 .season-episode-input {
   width: 100px;
+  max-width: 100%;
 }
 
 .episode-label {
   color: var(--qms-text-regular);
   font-size: 14px;
+  flex-shrink: 0;
 }
 
 .search-results-section {

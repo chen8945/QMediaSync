@@ -275,7 +275,7 @@ watch(activeParentMenuIndex, (index) => {
 })
 
 const openHelp = () => {
-  window.open('https://github.com/chen8945/QMediaSync/wiki', '_blank')
+  window.open('https://github.com/chen8945/QMediaSync/wiki', '_blank', 'noopener,noreferrer')
 }
 
 const handleMobileMenuEscape = (event: KeyboardEvent) => {
@@ -432,7 +432,7 @@ onUnmounted(() => {
 }
 
 .el-aside .el-menu-item.is-active {
-  background-color: var(--qms-bg-active, rgba(0, 122, 255, 0.11));
+  background-color: var(--qms-bg-active, rgba(0, 102, 204, 0.1));
   color: var(--qms-brand, var(--el-color-primary));
   font-weight: 600;
 }

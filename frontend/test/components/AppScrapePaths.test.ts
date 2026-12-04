@@ -934,10 +934,12 @@ describe('刮削目录列表', () => {
     expect(console.error).not.toHaveBeenCalled()
   })
 
-  it('停止触发按钮使用 warning 语义且关联弹窗标题统一为关联同步目录', async () => {
+  it('停止触发按钮使用 warning 语义、独立定时开关具备可访问名称且关联弹窗标题统一为关联同步目录', async () => {
     const http = createHTTP({ ...directory, source_type: '115', is_running: 2 })
     const wrapper = await mountPage(AppScrapePathes, http)
     expect(wrapper.get('button[aria-label="停止刮削"]').classes()).toContain('el-button--warning')
+    expect(wrapper.getComponent(ElSwitch).props('ariaLabel')).toBe('定时任务')
+    expect(wrapper.find('input[role="switch"][aria-label="定时任务"]').exists()).toBe(true)
 
     await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)

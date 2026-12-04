@@ -151,8 +151,11 @@ async function refresh() {
   const signal = controller.signal
   let retry = true
   try {
-    const next = await fetchDirectoryOperations(http, signal)
+    const next = [...(await fetchDirectoryOperations(http, signal))]
     if (stopped || !trackingActive || request !== controller) return
+    const previousOperations = new Map(
+      operations.value.map((operation) => [operation.id, operation]),
+    )
     const tracked = new Set([
       ...submissions,
       ...operations.value
@@ -161,16 +164,43 @@ async function refresh() {
     ])
     const returned = new Set(next.map((operation) => operation.id))
     const missing = [...tracked].filter((id) => !returned.has(id))
+    let firstMissingFailure: ReturnType<typeof parseHttpError> | null = null
     if (missing.length) {
-      next.push(
-        ...(await Promise.all(missing.map((id) => fetchDirectoryOperation(http, id, signal)))),
+      const settled = await Promise.allSettled(
+        missing.map((id) => fetchDirectoryOperation(http, id, signal)),
       )
+      if (stopped || !trackingActive || request !== controller) return
+      for (let index = 0; index < settled.length; index += 1) {
+        const result = settled[index]!
+        const id = missing[index]!
+        if (result.status === 'fulfilled') {
+          next.push(result.value)
+          continue
+        }
+        const parsed = parseHttpError(result.reason, {
+          fallbackMessage: '无法刷新目录操作，请重试',
+        })
+        // 后端清理记录或重建库后单条查询返回 404，剔除失效 ID 避免整批追踪永久卡死。
+        if (parsed.kind === 'not-found' || parsed.response?.status === 404) {
+          submissions.delete(id)
+          continue
+        }
+        const existing = previousOperations.get(id)
+        if (existing && !isTerminal(existing)) {
+          next.push(existing)
+        }
+        if (parsed.response?.status === 401 || parsed.response?.status === 403) {
+          retry = false
+        }
+        if (!firstMissingFailure && parsed.shouldNotify) {
+          firstMissingFailure = parsed
+        }
+      }
     }
     if (stopped || !trackingActive || request !== controller) return
-    const previous = new Map(operations.value.map((operation) => [operation.id, operation.status]))
     let changed = false
     for (const operation of next) {
-      const old = previous.get(operation.id)
+      const old = previousOperations.get(operation.id)?.status
       if (
         isTerminal(operation) &&
         ((old && old !== operation.status) || submissions.has(operation.id))
@@ -189,7 +219,7 @@ async function refresh() {
     }
     operations.value = next
     trackedSubmissionCount.value = submissions.size
-    error.value = ''
+    error.value = firstMissingFailure ? firstMissingFailure.message : ''
     if (changed) emitDirectoryOperationCompleted()
   } catch (failure) {
     if (request !== controller) return

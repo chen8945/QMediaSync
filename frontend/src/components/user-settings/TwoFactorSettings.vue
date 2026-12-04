@@ -153,9 +153,10 @@ onMounted(() => {
       </el-button>
       <div v-if="twoFactorQrCode" class="two-factor-setup">
         <img :src="twoFactorQrCode" alt="TOTP QR Code" class="two-factor-qr" />
-        <el-input v-model="twoFactorSetup.secret" readonly />
+        <el-input v-model="twoFactorSetup.secret" readonly aria-label="两步验证密钥" />
         <el-input
           v-model="twoFactorEnableCode"
+          aria-label="动态验证码"
           placeholder="输入动态验证码确认启用"
           maxlength="6"
           inputmode="numeric"
@@ -179,10 +180,12 @@ onMounted(() => {
           v-model="twoFactorDisableForm.password"
           type="password"
           show-password
+          aria-label="当前密码"
           placeholder="当前密码"
         />
         <el-input
           v-model="twoFactorDisableForm.totpCode"
+          aria-label="当前动态验证码"
           placeholder="当前动态验证码"
           maxlength="6"
           inputmode="numeric"

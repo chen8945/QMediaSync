@@ -645,4 +645,78 @@ describe('useSyncTaskStream', () => {
     expect(stream.terminal.value).toBe(true)
     expect(vi.getTimerCount()).toBe(0)
   })
+
+  it.each([
+    ['unsupported', '503'],
+    ['unsupported', 'network'],
+    ['closed', '503'],
+    ['closed', 'network'],
+  ] as const)(
+    '%s 模式下首包遇到 %s 瞬时错误且 task 为空时仍调度轮询，服务恢复后收敛',
+    async (mode, failureKind) => {
+      vi.useFakeTimers()
+      vi.stubGlobal('EventSource', mode === 'closed' ? MockEventSource : undefined)
+      const fetchMock = vi.fn()
+      if (mode === 'closed') {
+        // 首屏并行请求在 CLOSED 时会被取消
+        fetchMock.mockImplementationOnce(() => new Promise<Response>(() => {}))
+      }
+      if (failureKind === '503') {
+        fetchMock.mockResolvedValueOnce(new Response('{}', { status: 503 }))
+      } else {
+        fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      }
+      fetchMock
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ status: 200, data: { ...snapshot.task, total: 10 } })),
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({ status: 200, data: { ...snapshot.task, status: 2, total: 10 } }),
+          ),
+        )
+      vi.stubGlobal('fetch', fetchMock)
+
+      const stream = withSetup(() => useSyncTaskStream(8))
+      if (mode === 'closed') {
+        const source = MockEventSource.instances[0]!
+        source.readyState = MockEventSource.CLOSED
+        source.onerror?.(new Event('error'))
+      }
+      await flushPromises()
+
+      expect(stream.task.value).toBeNull()
+      expect(stream.loading.value).toBe(false)
+      expect(stream.errorMessage.value).not.toBe('')
+      expect(vi.getTimerCount()).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(stream.task.value?.total).toBe(10)
+      expect(stream.errorMessage.value).toBe('')
+      expect(stream.terminal.value).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(stream.terminal.value).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
+
+  it.each([401, 403, 404])(
+    'unsupported 模式 task 为空且首次 HTTP %s 时不再创建降级轮询',
+    async (status) => {
+      vi.useFakeTimers()
+      vi.stubGlobal('EventSource', undefined)
+      const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status }))
+      vi.stubGlobal('fetch', fetchMock)
+
+      const stream = withSetup(() => useSyncTaskStream(8))
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(15000)
+
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(stream.task.value).toBeNull()
+      expect(stream.errorMessage.value).not.toBe('')
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
 })

@@ -111,10 +111,9 @@ onMounted(() => {
 
 <style scoped>
 .login-container {
-  min-height: 100vh;
+  min-height: 100%;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column;
   background: var(--qms-bg-canvas);
   padding: 24px 16px;
 }
@@ -122,6 +121,7 @@ onMounted(() => {
 .login-box {
   width: 100%;
   max-width: 420px;
+  margin: auto;
   padding: 36px 32px;
 }
 

@@ -1,10 +1,17 @@
 // @vitest-environment happy-dom
 import axios, { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
 import { flushPromises, mount, shallowMount, type VueWrapper } from '@vue/test-utils'
-import ElementPlus, { ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
+import ElementPlus, {
+  ElForm,
+  ElFormItem,
+  ElMessage,
+  ElMessageBox,
+  type MessageBoxData,
+} from 'element-plus'
 import { createPinia } from 'pinia'
 import { defineComponent, h, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import ScrapeReScrapeDialog from '@/components/scrape/ScrapeReScrapeDialog.vue'
 import AppScrapeRecords from '@/views/scrape/AppScrapeRecords.vue'
 import { httpKey } from '@/http/client'
 import { markAuthInvalidationHandled } from '@/http/errors'
@@ -1045,5 +1052,53 @@ describe('AppScrapeRecords 分页', () => {
     expect(requestedPages).toEqual([1, 2])
     expect(pagination.attributes('data-current-page')).toBe('2')
     expect(pagination.attributes('data-total')).toBe('45')
+  })
+})
+
+describe('ScrapeReScrapeDialog 移动端季/集表单布局', () => {
+  it('窄屏下季标签沿用 label-top，不把 season-episode-row 挂在 el-form-item 自身', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 320, configurable: true })
+    window.dispatchEvent(new Event('resize'))
+
+    const wrapper = mount(ScrapeReScrapeDialog, {
+      props: {
+        visible: true,
+        form: {
+          type: 'tvshow',
+          id: 1,
+          name: '测试剧集',
+          year: '2025',
+          tmdb_id: '',
+          originalFileName: 'Show.S01E02.mkv',
+          season: 1,
+          episode: 2,
+          status: 'scrape_failed',
+        },
+        searchMode: 'name',
+        searchResults: [],
+        searchLoading: false,
+        hasSearched: false,
+      },
+      global: {
+        stubs: {
+          ElDialog: { template: '<div role="dialog"><slot /><slot name="footer" /></div>' },
+        },
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.findComponent(ElForm).props('labelPosition')).toBe('top')
+    const seasonFormItem = wrapper
+      .findAllComponents(ElFormItem)
+      .find((item) => item.props('label') === '季')!
+    expect(seasonFormItem.classes()).toContain('el-form-item--label-top')
+    expect(seasonFormItem.classes()).not.toContain('season-episode-row')
+    const seasonContentRow = seasonFormItem.get('.el-form-item__content .season-episode-row')
+    expect(seasonContentRow.findAll('.season-episode-input')).toHaveLength(2)
+    expect(seasonContentRow.text()).toContain('集')
+
+    Object.defineProperty(window, 'innerWidth', { value: 1200, configurable: true })
+    window.dispatchEvent(new Event('resize'))
   })
 })

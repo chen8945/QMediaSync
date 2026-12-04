@@ -6,6 +6,7 @@ import { CanceledError } from 'axios'
 import { ElMessage } from 'element-plus'
 
 import AppLogin from '@/views/auth/AppLogin.vue'
+import InitialAdminSetupForm from '@/components/auth/InitialAdminSetupForm.vue'
 import { httpKey } from '@/http/client'
 
 const router = {
@@ -79,6 +80,12 @@ describe('AppLogin 初始化模式', () => {
 
     expect(wrapper.text()).toContain('创建管理员')
     expect(wrapper.text()).toContain('初始化码')
+    expect(wrapper.get('input[name="setup-token"]').attributes('aria-label')).toBe('初始化码')
+    expect(wrapper.get('input[name="username"]').attributes('aria-label')).toBe('管理员用户名')
+    expect(wrapper.get('input[name="new-password"]').attributes('aria-label')).toBe('管理员密码')
+    expect(wrapper.get('input[name="new-password-confirm"]').attributes('aria-label')).toBe(
+      '确认管理员密码',
+    )
   })
 
   it('用户表已有用户时显示登录表单', async () => {
@@ -195,5 +202,48 @@ describe('AppLogin 初始化模式', () => {
     expect(messageSuccess).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('创建管理员')
     expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+  })
+
+  it('初始化表单校验拒绝时静默中止提交、恢复按钮且不产生未捕获 Promise 拒绝', async () => {
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      const wrapper = mount(InitialAdminSetupForm, {
+        props: { loading: false },
+        global: {
+          stubs: {
+            ElForm: {
+              name: 'ElForm',
+              props: ['model', 'rules'],
+              methods: {
+                validate: () => Promise.reject({ setupToken: [{ message: '请输入初始化码' }] }),
+              },
+              template: '<form v-bind="$attrs" @submit="$emit(\'submit\', $event)"><slot /></form>',
+            },
+            ElFormItem: { props: ['prop'], template: '<div><slot /></div>' },
+            ElInput: {
+              props: ['modelValue', 'type', 'name', 'autocomplete', 'placeholder', 'disabled'],
+              template:
+                '<input :value="modelValue" :type="type || \'text\'" :name="name" :disabled="disabled" />',
+            },
+            ElButton: {
+              props: ['type', 'nativeType', 'loading'],
+              template:
+                '<button :type="nativeType || \'button\'" :disabled="loading"><slot /></button>',
+            },
+          },
+        },
+      })
+
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(unhandled).not.toHaveBeenCalled()
+      expect(wrapper.emitted('submit')).toBeUndefined()
+      expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
   })
 })

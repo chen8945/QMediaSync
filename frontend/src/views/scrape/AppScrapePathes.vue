@@ -96,6 +96,7 @@
                   :active-value="true"
                   :inactive-value="false"
                   :loading="row.cronToggling"
+                  aria-label="定时任务"
                   @change="toggleCron(row)"
                 />
               </div>

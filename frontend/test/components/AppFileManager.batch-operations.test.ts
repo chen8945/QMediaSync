@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AppFileManager from '@/views/files/AppFileManager.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
+import BrowseSortControl from '@/components/files/BrowseSortControl.vue'
 import { httpKey } from '@/http/client'
 import { createDeferred } from '../support/deferred'
 
@@ -1173,5 +1174,104 @@ describe('AppFileManager 批量操作', () => {
     expect(allWriteCalls(adapter, '/path/rename')).toEqual([])
     expect(readReply.mock.calls.filter(([url]) => url.endsWith('/path/files'))).toHaveLength(1)
     expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+
+  it('新建文件夹空名提交只展示字段校验，不误弹创建文件夹失败', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { wrapper, adapter } = await mountPage('115', '123', true)
+    await click(wrapper, '新建文件夹')
+    const dialog = wrapper
+      .findAllComponents(ElDialog)
+      .find((item) => item.props('title') === '新建文件夹')!
+    expect(dialog.props('modelValue')).toBe(true)
+
+    await click(wrapper, '确定')
+    expect(allWriteCalls(adapter, '/path/create')).toEqual([])
+    await vi.waitFor(() => expect(dialog.text()).toContain('请输入文件夹名称'))
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(console.error).not.toHaveBeenCalled()
+    expect(dialog.props('modelValue')).toBe(true)
+  })
+
+  it('新建文件夹提交在途期间禁用取消与关闭并阻断重复提交，完成后提示成功并刷新列表', async () => {
+    const pending = createDeferred<unknown>()
+    const { wrapper, writeReply, readReply, adapter } = await mountPage('115', '123', true)
+    writeReply.mockReturnValueOnce(pending.promise)
+
+    await click(wrapper, '新建文件夹')
+    const dialogComp = wrapper
+      .findAllComponents(ElDialog)
+      .find((item) => item.props('title') === '新建文件夹')!
+    const dialog = dialogComp.get('.el-dialog')
+    await dialog.get('input[placeholder="请输入文件夹名称"]').setValue('新建目录')
+    await click(wrapper, '确定')
+
+    expect(button(wrapper, '取消').attributes('disabled')).toBeDefined()
+    expect(button(wrapper, '确定').attributes('disabled')).toBeDefined()
+    expect(dialogComp.props('showClose')).toBe(false)
+    expect(dialogComp.props('closeOnPressEscape')).toBe(false)
+    expect(dialog.find('.el-dialog__headerbtn').exists()).toBe(false)
+
+    // 提交在途期间重复确认、点击取消、按 Esc 和直接触发 beforeClose 均不关闭弹窗或重发请求
+    await click(wrapper, '确定')
+    await click(wrapper, '取消')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    const done = vi.fn()
+    dialogComp.props('beforeClose')?.(done)
+    await flushPromises()
+    expect(done).not.toHaveBeenCalled()
+    expect(dialog.isVisible()).toBe(true)
+    expect(allWriteCalls(adapter, '/path/create')).toHaveLength(1)
+
+    pending.resolve(envelope({ id: 'new-dir', name: '新建目录', path: '/source/新建目录' }))
+    await flushPromises()
+    expect(ElMessage.success).toHaveBeenCalledWith('创建文件夹成功')
+    expect(dialog.isVisible()).toBe(false)
+    expect(readReply).toHaveBeenLastCalledWith(
+      expect.stringContaining('/path/files'),
+      expect.objectContaining({ refresh: 1 }),
+    )
+  })
+
+  it('移动提交在途期间向目录选择器透传 submitting，禁用内部取消、新建、刷新与排序', async () => {
+    const pending = createDeferred<unknown>()
+    const { wrapper, writeReply, readReply } = await mountPage('115', '123', true)
+    await toggleBatchMode(wrapper)
+    await selectRow(wrapper, 0)
+    await click(wrapper, '移动')
+
+    const dialogComp = wrapper
+      .findAllComponents(ElDialog)
+      .find((item) => item.props('title') === '批量移动')!
+    const dialog = dialogComp.get('.el-dialog')
+    await dialog.get('[role="treeitem"]').trigger('click')
+    await flushPromises()
+
+    const listCallsBeforeSubmit = readReply.mock.calls.filter(([url]) =>
+      url.endsWith('/path/list'),
+    ).length
+    writeReply.mockReturnValueOnce(pending.promise)
+    await click(wrapper, '选择')
+
+    const dialogButton = (label: string) =>
+      dialog.findAll('button').find((item) => item.text().trim() === label)!
+    expect(dialogButton('取消').attributes('disabled')).toBeDefined()
+    expect(dialogButton('新建文件夹').attributes('disabled')).toBeDefined()
+    expect(dialogButton('选择').attributes('disabled')).toBeDefined()
+    expect(dialog.get('[aria-label="刷新目录"]').attributes('disabled')).toBeDefined()
+    expect(dialogComp.findComponent(BrowseSortControl).props('disabled')).toBe(true)
+
+    // 点击被禁用的目录选择器内部取消不应触发 resetState 并发出无谓 /path/list 请求
+    await dialogButton('取消').trigger('click')
+    await flushPromises()
+    expect(dialog.isVisible()).toBe(true)
+    expect(readReply.mock.calls.filter(([url]) => url.endsWith('/path/list'))).toHaveLength(
+      listCallsBeforeSubmit,
+    )
+
+    pending.resolve(envelope({ status: 'completed', task_ids: [] }))
+    await flushPromises()
+    expect(ElMessage.success).toHaveBeenCalledWith('移动成功')
+    expect(dialog.isVisible()).toBe(false)
   })
 })

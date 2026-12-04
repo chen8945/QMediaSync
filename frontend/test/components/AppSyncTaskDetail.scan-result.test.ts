@@ -7,6 +7,12 @@ import AppSyncTaskDetail from '@/views/sync/AppSyncTaskDetail.vue'
 import type { SyncLedgerState, SyncTask, SyncTaskStatus } from '@/types/syncTaskStream'
 
 const task = shallowRef<SyncTask>()
+const loading = shallowRef(false)
+const connectionState = shallowRef<'idle' | 'connecting' | 'connected' | 'reconnecting'>('idle')
+const terminal = shallowRef(true)
+const unsupported = shallowRef(false)
+const errorMessage = shallowRef('')
+const reconnect = vi.fn()
 const baseTask: SyncTask = {
   id: 8,
   sync_path_id: 2,
@@ -37,8 +43,16 @@ vi.mock('@/composables/useLogFileActions', () => ({
 vi.mock('@/composables/useSyncTaskStream', () => ({
   useSyncTaskStream: () => ({
     task,
-    terminal: shallowRef(true),
+    loading,
+    connectionState,
+    terminal,
+    unsupported,
+    errorMessage,
     logPath: shallowRef(''),
+    resultErrorMessage: shallowRef(''),
+    resultLoading: shallowRef(false),
+    reloadResult: vi.fn(),
+    reconnect,
   }),
 }))
 
@@ -164,6 +178,58 @@ describe('同步任务后台结果与双耗时', () => {
     expect(wrapper.text()).toContain('数据库不可用')
     expect(wrapper.text()).toContain('10 秒')
     expect(wrapper.text()).toContain('18 秒')
+    wrapper.unmount()
+  })
+})
+
+describe('同步任务状态流错误重试', () => {
+  it('非终态错误告警提供重试按钮并调用 reconnect，终态不展示无效重试', async () => {
+    reconnect.mockReset()
+    task.value = undefined
+    loading.value = false
+    connectionState.value = 'idle'
+    terminal.value = false
+    unsupported.value = true
+    errorMessage.value = '服务器处理请求失败。如问题持续，请查看服务日志'
+
+    const wrapper = shallowMount(AppSyncTaskDetail, {
+      global: {
+        renderStubDefaultSlot: true,
+        directives: { loading: () => {} },
+        stubs: {
+          ElAlert: {
+            props: ['title'],
+            template: '<div class="el-alert-stub"><span>{{ title }}</span><slot /></div>',
+          },
+          ElButton: {
+            template: '<button type="button"><slot /></button>',
+          },
+        },
+      },
+    })
+
+    const alerts = wrapper.findAll('.el-alert-stub')
+    expect(alerts).toHaveLength(2)
+    expect(alerts[1]!.text()).toContain('服务器处理请求失败')
+    const retryButton = alerts[1]!.findAll('button').find((btn) => btn.text().trim() === '重试')
+    expect(retryButton).toBeDefined()
+    await retryButton!.trigger('click')
+    expect(reconnect).toHaveBeenCalledOnce()
+
+    // 终态（例如任务已删除）不展示无法触发重连的按钮
+    terminal.value = true
+    unsupported.value = false
+    errorMessage.value = '同步记录已删除'
+    await nextTick()
+    expect(wrapper.findAll('.el-alert-stub')).toHaveLength(1)
+    expect(
+      wrapper
+        .get('.el-alert-stub')
+        .findAll('button')
+        .find((btn) => btn.text().trim() === '重试'),
+    ).toBeUndefined()
+
+    errorMessage.value = ''
     wrapper.unmount()
   })
 })

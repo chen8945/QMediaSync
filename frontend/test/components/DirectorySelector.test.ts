@@ -826,4 +826,36 @@ describe('DirectorySelector', () => {
       })
     },
   )
+
+  it('新建文件夹空名提交只展示字段校验，不误弹创建文件夹失败', async () => {
+    const error = vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const get = vi
+      .fn()
+      .mockResolvedValue({ data: { status: 200, data: [emptyDirectory] }, status: 200 })
+    const post = vi.fn()
+    const wrapper = mountSelector(get, {}, post)
+
+    await flushPromises()
+    await wrapper.get('[role="treeitem"]').trigger('click')
+    await flushPromises()
+
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('新建文件夹'))!
+      .trigger('click')
+    await flushPromises()
+
+    const dialog = Array.from(document.body.querySelectorAll<HTMLElement>('.el-dialog')).at(-1)!
+    Array.from(dialog.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('确定'))!
+      .click()
+    await flushPromises()
+
+    expect(post).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(dialog.textContent).toContain('请输入文件夹名称'))
+    expect(error).not.toHaveBeenCalled()
+    expect(consoleError).not.toHaveBeenCalled()
+  })
 })

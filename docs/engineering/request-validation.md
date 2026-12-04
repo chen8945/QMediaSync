@@ -319,7 +319,7 @@ STRM Webhook 的外部字段、鉴权、路径边界、批量规则和响应由 
 
 - `THREAD_LIMITS`：下载线程、同时上传任务数、文件详情线程、OpenList QPS、重试次数、重试延迟、文件列表分页大小。
 - `SCRAPE_THREAD_LIMITS`：本地刮削最大线程 20、远程刮削最大线程 5、最小线程 1。
-- `STRM_GLOBAL_OPTIONS` 和 `STRM_CUSTOM_OPTIONS`：全局配置与自定义配置的 STRM 开关枚举；`add_path` 全局值为 `1` 添加完整路径、`2` 只添加文件名、`3` 不添加，同步目录自定义配置额外支持 `-1` 继承全局 STRM 设置。
+- `STRM_CUSTOM_OPTIONS`：同步目录自定义配置的 STRM 开关枚举；`add_path` 对应 `1` 添加完整路径、`2` 只添加文件名、`3` 不添加，自定义配置同时支持 `-1` 继承全局 STRM 设置。
 - `HTTP_URL_PATTERN`：前端 URL 输入提示使用，后端仍以 `validation.HTTPURL` 为准。
 - `CRON_DEFAULTS`：前端默认 Cron 值。
 - `PROXY_SCHEMES`、`PROXY_PORT_RANGE`：与后端 `proxySchemes` 和 `PortInRange` 对齐的代理协议白名单和端口范围。`PROXY_SCHEME_HINT`、`PROXY_URL_HELP` 和 `PROXY_URL_MESSAGES` 由白名单派生，协议名不得在组件里重复手写；后端新增协议时只改这一处。`PROXY_URL_PLACEHOLDER` 里的示例端口是各协议的社区惯例，与白名单无关，直接写字面量。

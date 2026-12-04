@@ -89,6 +89,7 @@ const getRuleGeneralError = (rule: DirectoryUploadRuleForm): string =>
             :active-value="true"
             :inactive-value="false"
             :disabled="disabled"
+            :aria-label="`启用监控目录 ${index + 1}`"
             @update:model-value="emit('updateRule', rule.clientId, { enabled: Boolean($event) })"
           />
           <el-button

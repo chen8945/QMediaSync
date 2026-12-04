@@ -13,10 +13,12 @@ import {
 import { formatDateTime } from '@/utils/timeUtils'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { showOperationResult } from '@/utils/operationFeedback'
+import { useDeviceType } from '@/composables/useDeviceType'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 
 const http = useHttpClient()
+const { isMobile } = useDeviceType()
 const sessions = shallowRef<LoginSession[]>([])
 const loading = shallowRef(false)
 const revokingId = shallowRef<string | null>(null)
@@ -144,7 +146,7 @@ onMounted(() => {
             <span class="qms-tabular">{{ formatDateTime(row.expires_at) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="130" fixed="right">
+        <el-table-column label="操作" width="130" :fixed="isMobile ? false : 'right'">
           <template #default="{ row }">
             <InlineConfirmPopover
               title="确定撤销该登录设备吗？"

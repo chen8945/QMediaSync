@@ -44,10 +44,20 @@ export const useAuthStore = defineStore('auth', () => {
   const hasInitialized = shallowRef(false)
   const sessionVersion = shallowRef(0)
   let bootstrapPromise: Promise<boolean> | null = null
+  let logoutCooldownTimer: ReturnType<typeof setTimeout> | null = null
+
+  const clearLogoutCooldown = () => {
+    if (logoutCooldownTimer !== null) {
+      clearTimeout(logoutCooldownTimer)
+      logoutCooldownTimer = null
+    }
+    isLoggingOut.value = false
+  }
 
   const isAuthenticated = computed(() => authStatus.value === 'authenticated' && !!user.value)
 
   const applySession = (payload: LoginPayload) => {
+    clearLogoutCooldown()
     sessionVersion.value += 1
     user.value = payload.user
     csrfToken.value = payload.csrfToken
@@ -120,7 +130,9 @@ export const useAuthStore = defineStore('auth', () => {
 
   const logoutWithServer = async (http: AxiosInstance) => {
     if (isLoggingOut.value) return
+    clearLogoutCooldown()
     isLoggingOut.value = true
+    const logoutVersion = sessionVersion.value
     try {
       return await requestLogout(http)
     } catch (error) {
@@ -129,10 +141,13 @@ export const useAuthStore = defineStore('auth', () => {
         console.error('服务端退出登录失败：', failure.diagnostics)
       }
     } finally {
-      clearAuth()
-      setTimeout(() => {
-        isLoggingOut.value = false
-      }, 1000)
+      if (sessionVersion.value === logoutVersion) {
+        clearAuth()
+        logoutCooldownTimer = setTimeout(() => {
+          logoutCooldownTimer = null
+          isLoggingOut.value = false
+        }, 1000)
+      }
     }
   }
 

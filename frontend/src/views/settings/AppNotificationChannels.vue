@@ -53,6 +53,9 @@
             </div>
             <el-switch
               v-model="channel.is_enabled"
+              :aria-label="
+                channel.channel_name ? `启用通知渠道：${channel.channel_name}` : '启用通知渠道'
+              "
               @change="toggleChannelStatus(channel as ChannelWithStatus)"
               :loading="(channel as ChannelWithStatus)._switching"
               size="small"
@@ -123,6 +126,9 @@
       title="添加通知渠道"
       :width="checkIsMobile ? '95%' : '600px'"
       :close-on-click-modal="false"
+      :close-on-press-escape="!creating"
+      :show-close="!creating"
+      :before-close="handleCreateDialogBeforeClose"
       top="5vh"
     >
       <!-- 渠道类型选择 -->
@@ -156,7 +162,12 @@
         label-width="120px"
       >
         <el-form-item>
-          <el-button size="small" @click="selectedChannelType = ''" :icon="Back">
+          <el-button
+            size="small"
+            :disabled="creating"
+            @click="resetSelectedChannelType"
+            :icon="Back"
+          >
             重新选择类型
           </el-button>
         </el-form-item>
@@ -168,12 +179,13 @@
       </el-form>
 
       <template #footer>
-        <el-button @click="createDialogVisible = false">取消</el-button>
+        <el-button :disabled="creating" @click="closeCreateDialog">取消</el-button>
         <el-button
           v-if="selectedChannelType"
           type="primary"
-          @click="createChannel"
           :loading="creating"
+          :disabled="creating"
+          @click="createChannel"
         >
           创建
         </el-button>
@@ -197,6 +209,7 @@
           <template #default="{ row }">
             <el-switch
               v-model="row.is_enabled"
+              :aria-label="`启用通知规则：${getEventTypeName(row.event_type)}`"
               @change="updateRule(row)"
               :loading="row._updating"
             />
@@ -215,6 +228,9 @@
       :title="`编辑渠道 - ${editingChannel?.channel_name}`"
       :width="checkIsMobile ? '95%' : '600px'"
       :close-on-click-modal="false"
+      :close-on-press-escape="!updating"
+      :show-close="!updating"
+      :before-close="handleEditDialogBeforeClose"
       top="5vh"
     >
       <el-form
@@ -229,8 +245,10 @@
       </el-form>
 
       <template #footer>
-        <el-button @click="editDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="updateChannel" :loading="updating"> 保存 </el-button>
+        <el-button :disabled="updating" @click="closeEditDialog">取消</el-button>
+        <el-button type="primary" :loading="updating" :disabled="updating" @click="updateChannel">
+          保存
+        </el-button>
       </template>
     </el-dialog>
   </div>
@@ -328,15 +346,35 @@ const rulesLoading = ref(false)
 let isActive = true
 const rulesRequestGate = createActiveRequestGate(() => isActive && rulesDialogVisible.value)
 const editRequestGate = createActiveRequestGate(() => isActive)
+const createSubmitGate = createActiveRequestGate(() => isActive && createDialogVisible.value)
+const editSubmitGate = createActiveRequestGate(() => isActive && editDialogVisible.value)
 const invalidateEditRequest = () => {
   editRequestGate.invalidate()
   editLoading.value = false
 }
+const invalidateCreateSubmit = () => {
+  createSubmitGate.invalidate()
+  creating.value = false
+}
+const invalidateEditSubmit = () => {
+  editSubmitGate.invalidate()
+  updating.value = false
+}
 watch(rulesDialogVisible, () => rulesRequestGate.invalidate(), { flush: 'sync' })
+watch(
+  createDialogVisible,
+  (visible) => {
+    if (!visible) invalidateCreateSubmit()
+  },
+  { flush: 'sync' },
+)
 watch(
   editDialogVisible,
   (visible) => {
-    if (!visible) invalidateEditRequest()
+    if (!visible) {
+      invalidateEditRequest()
+      invalidateEditSubmit()
+    }
   },
   { flush: 'sync' },
 )
@@ -344,7 +382,34 @@ onBeforeUnmount(() => {
   isActive = false
   rulesRequestGate.invalidate()
   invalidateEditRequest()
+  invalidateCreateSubmit()
+  invalidateEditSubmit()
 })
+
+const handleCreateDialogBeforeClose = (done: () => void) => {
+  if (creating.value) return
+  done()
+}
+
+const closeCreateDialog = () => {
+  if (creating.value) return
+  createDialogVisible.value = false
+}
+
+const resetSelectedChannelType = () => {
+  if (creating.value) return
+  selectedChannelType.value = ''
+}
+
+const handleEditDialogBeforeClose = (done: () => void) => {
+  if (updating.value) return
+  done()
+}
+
+const closeEditDialog = () => {
+  if (updating.value) return
+  editDialogVisible.value = false
+}
 
 // 所有渠道类型选项
 const allChannelTypes = [
@@ -446,6 +511,7 @@ const loadChannels = async () => {
 // 显示创建对话框
 const showCreateDialog = () => {
   invalidateEditRequest()
+  invalidateCreateSubmit()
   selectedChannelType.value = ''
   resetChannelForm()
   createDialogVisible.value = true
@@ -492,6 +558,7 @@ const showEditDialog = async (channel: NotificationChannel) => {
     )
     if (!editRequestGate.isCurrent(requestId)) return
 
+    invalidateEditSubmit()
     resetChannelForm()
     editingChannel.value = channel
 
@@ -598,6 +665,8 @@ const createChannel = async () => {
     }
   }
 
+  const requestId = createSubmitGate.next()
+  const channelType = selectedChannelType.value
   creating.value = true
   try {
     const requestData: NotificationChannelPayload = {
@@ -605,15 +674,15 @@ const createChannel = async () => {
     }
 
     // 根据类型添加配置字段
-    if (selectedChannelType.value === 'telegram') {
+    if (channelType === 'telegram') {
       requestData.bot_token = channelForm.bot_token
       requestData.chat_id = channelForm.chat_id
-    } else if (selectedChannelType.value === 'meow') {
+    } else if (channelType === 'meow') {
       requestData.nickname = channelForm.nickname
       if (channelForm.endpoint) {
         requestData.endpoint = channelForm.endpoint
       }
-    } else if (selectedChannelType.value === 'bark') {
+    } else if (channelType === 'bark') {
       requestData.device_key = channelForm.device_key
       if (channelForm.server_url) {
         requestData.server_url = channelForm.server_url
@@ -624,12 +693,12 @@ const createChannel = async () => {
       if (channelForm.icon) {
         requestData.icon = channelForm.icon
       }
-    } else if (selectedChannelType.value === 'serverchan') {
+    } else if (channelType === 'serverchan') {
       requestData.sc_key = channelForm.sc_key
       if (channelForm.endpoint) {
         requestData.endpoint = channelForm.endpoint
       }
-    } else if (selectedChannelType.value === 'webhook') {
+    } else if (channelType === 'webhook') {
       requestData.endpoint = channelForm.endpoint
       requestData.method = channelForm.method
       requestData.template = channelForm.template
@@ -663,14 +732,18 @@ const createChannel = async () => {
       }
     }
 
-    const result = await createNotificationChannel(http, selectedChannelType.value, requestData)
+    const result = await createNotificationChannel(http, channelType, requestData)
+    if (!createSubmitGate.isCurrent(requestId)) return
     showSaveResult(result, '创建成功')
     createDialogVisible.value = false
     loadChannels()
   } catch (error: unknown) {
+    if (!createSubmitGate.isCurrent(requestId)) return
     reportError(error, '创建渠道失败')
   } finally {
-    creating.value = false
+    if (createSubmitGate.isCurrent(requestId)) {
+      creating.value = false
+    }
   }
 }
 
@@ -698,10 +771,14 @@ const updateChannel = async () => {
     return
   }
 
+  const requestId = editSubmitGate.next()
+  const targetChannelId = editingChannel.value.id
+  const isCurrentEditSubmit = () =>
+    editSubmitGate.isCurrent(requestId) && editingChannel.value?.id === targetChannelId
   updating.value = true
   try {
     const requestData: NotificationChannelPayload & { channel_id: number } = {
-      channel_id: editingChannel.value.id,
+      channel_id: targetChannelId,
       channel_name: channelForm.channel_name,
     }
 
@@ -752,13 +829,17 @@ const updateChannel = async () => {
     }
 
     const result = await updateNotificationChannel(http, channelType, requestData)
+    if (!isCurrentEditSubmit()) return
     showSaveResult(result, '更新成功')
     editDialogVisible.value = false
     loadChannels()
   } catch (error: unknown) {
+    if (!isCurrentEditSubmit()) return
     reportError(error, '更新渠道失败')
   } finally {
-    updating.value = false
+    if (isCurrentEditSubmit()) {
+      updating.value = false
+    }
   }
 }
 

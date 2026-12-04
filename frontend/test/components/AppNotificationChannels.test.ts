@@ -702,15 +702,16 @@ describe('通知渠道创建字段兼容', () => {
     const form = await createForm(wrapper, 'telegram')
     await field(form, 'Bot Token').setValue('tok')
     await field(form, 'Chat ID').setValue('100')
-    const createBtn = form.findAllComponents(ElButton).find((button) => button.text() === '创建')!
-    createBtn.vm.$emit('click', new MouseEvent('click'))
-    createBtn.vm.$emit('click', new MouseEvent('click'))
+    const getCreateBtn = () =>
+      form.findAllComponents(ElButton).find((button) => button.text() === '创建')!
+    getCreateBtn().vm.$emit('click', new MouseEvent('click'))
+    getCreateBtn().vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
-    expect(createBtn.props('loading')).toBe(true)
+    expect(getCreateBtn().props('loading')).toBe(true)
     expect(transport.reply).toHaveBeenCalledTimes(4)
     createPending.resolve(failure())
     await flushPromises()
-    expect(createBtn.props('loading')).toBe(false)
+    expect(getCreateBtn().props('loading')).toBe(false)
     await click(form, '取消')
 
     // updateChannel 防重入
@@ -718,15 +719,16 @@ describe('通知渠道创建字段兼容', () => {
     transport.reply.mockReturnValueOnce(updatePending.promise)
     await click(wrapper, '编辑渠道')
     const editForm = dialog(wrapper, '编辑渠道 - 通知渠道')
-    const saveBtn = editForm.findAllComponents(ElButton).find((button) => button.text() === '保存')!
-    saveBtn.vm.$emit('click', new MouseEvent('click'))
-    saveBtn.vm.$emit('click', new MouseEvent('click'))
+    const getSaveBtn = () =>
+      editForm.findAllComponents(ElButton).find((button) => button.text() === '保存')!
+    getSaveBtn().vm.$emit('click', new MouseEvent('click'))
+    getSaveBtn().vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
-    expect(saveBtn.props('loading')).toBe(true)
+    expect(getSaveBtn().props('loading')).toBe(true)
     expect(transport.reply).toHaveBeenCalledTimes(5)
     updatePending.resolve(failure())
     await flushPromises()
-    expect(saveBtn.props('loading')).toBe(false)
+    expect(getSaveBtn().props('loading')).toBe(false)
   })
 
   it('编辑不同渠道前先重置表单，防止上一渠道字段污染当前渠道', async () => {
@@ -863,5 +865,181 @@ describe('通知渠道创建字段兼容', () => {
     await flushPromises()
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
+  })
+
+  it('创建与编辑提交在途期间阻断弹窗关闭，请求结束后恢复可关闭', async () => {
+    const transport = createHTTP('telegram')
+    const wrapper = await mountPage(transport)
+
+    // 创建弹窗提交在途期间阻断关闭
+    const createPending = createDeferred<ReturnType<typeof success>>()
+    transport.reply.mockReturnValueOnce(createPending.promise)
+    const createDialog = await createForm(wrapper, 'telegram')
+    await field(createDialog, 'Bot Token').setValue('tok')
+    await field(createDialog, 'Chat ID').setValue('100')
+    expect(createDialog.props('closeOnPressEscape')).toBe(true)
+    expect(createDialog.props('showClose')).toBe(true)
+
+    const createBtn = createDialog
+      .findAllComponents(ElButton)
+      .find((button) => button.text() === '创建')!
+    createBtn.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+
+    expect(createDialog.props('closeOnPressEscape')).toBe(false)
+    expect(createDialog.props('showClose')).toBe(false)
+    const getCreateCancelBtn = () =>
+      createDialog.findAllComponents(ElButton).find((button) => button.text() === '取消')!
+    const getResetTypeBtn = () =>
+      createDialog.findAllComponents(ElButton).find((button) => button.text() === '重新选择类型')!
+    expect(getCreateCancelBtn().props('disabled')).toBe(true)
+    expect(getResetTypeBtn().props('disabled')).toBe(true)
+
+    const createBeforeClose = createDialog.props('beforeClose') as (done: () => void) => void
+    const createDone = vi.fn()
+    createBeforeClose(createDone)
+    expect(createDone).not.toHaveBeenCalled()
+    getCreateCancelBtn().vm.$emit('click', new MouseEvent('click'))
+    getResetTypeBtn().vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(createDialog.props('modelValue')).toBe(true)
+
+    createPending.resolve(failure())
+    await flushPromises()
+    expect(createDialog.props('closeOnPressEscape')).toBe(true)
+    expect(createDialog.props('showClose')).toBe(true)
+    expect(getCreateCancelBtn().props('disabled')).toBe(false)
+    createBeforeClose(createDone)
+    expect(createDone).toHaveBeenCalledOnce()
+    await click(createDialog, '取消')
+    expect(createDialog.props('modelValue')).toBe(false)
+
+    // 编辑弹窗提交在途期间阻断关闭
+    const updatePending = createDeferred<ReturnType<typeof success>>()
+    transport.reply.mockReturnValueOnce(updatePending.promise)
+    await click(wrapper, '编辑渠道')
+    const editDialog = dialog(wrapper, '编辑渠道 - 通知渠道')
+    expect(editDialog.props('closeOnPressEscape')).toBe(true)
+    expect(editDialog.props('showClose')).toBe(true)
+
+    const saveBtn = editDialog
+      .findAllComponents(ElButton)
+      .find((button) => button.text() === '保存')!
+    saveBtn.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+
+    expect(editDialog.props('closeOnPressEscape')).toBe(false)
+    expect(editDialog.props('showClose')).toBe(false)
+    const getEditCancelBtn = () =>
+      editDialog.findAllComponents(ElButton).find((button) => button.text() === '取消')!
+    expect(getEditCancelBtn().props('disabled')).toBe(true)
+
+    const editBeforeClose = editDialog.props('beforeClose') as (done: () => void) => void
+    const editDone = vi.fn()
+    editBeforeClose(editDone)
+    expect(editDone).not.toHaveBeenCalled()
+    getEditCancelBtn().vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(editDialog.props('modelValue')).toBe(true)
+
+    updatePending.resolve(failure())
+    await flushPromises()
+    expect(editDialog.props('closeOnPressEscape')).toBe(true)
+    expect(editDialog.props('showClose')).toBe(true)
+    expect(getEditCancelBtn().props('disabled')).toBe(false)
+    editBeforeClose(editDone)
+    expect(editDone).toHaveBeenCalledOnce()
+  })
+
+  it('在途创建或编辑请求若窗口上下文已切换，晚到响应不误关新开弹窗', async () => {
+    const channelA = {
+      id: 7,
+      channel_type: 'telegram' as const,
+      channel_name: '渠道 A',
+      is_enabled: true,
+      created_at: 1,
+      updated_at: 1,
+    }
+    const channelB = {
+      id: 8,
+      channel_type: 'telegram' as const,
+      channel_name: '渠道 B',
+      is_enabled: true,
+      created_at: 1,
+      updated_at: 1,
+    }
+    const transport = createHTTP('telegram')
+    transport.read.mockImplementation(async (url: string) => {
+      if (url.endsWith('/channels')) return success([channelA, channelB])
+      if (url.endsWith('/7')) {
+        return success({ channel: channelA, config: { bot_token: 'token-a', chat_id: '100' } })
+      }
+      return success({ channel: channelB, config: { bot_token: 'token-b', chat_id: '200' } })
+    })
+    const wrapper = await mountPage(transport)
+    const editButtons = wrapper
+      .findAllComponents(ElButton)
+      .filter((button) => button.attributes('aria-label') === '编辑渠道')
+
+    // 渠道 A 提交编辑期间强制切走并打开渠道 B 编辑弹窗
+    const updateAPending = createDeferred<ReturnType<typeof success>>()
+    transport.reply.mockReturnValueOnce(updateAPending.promise)
+    await editButtons[0]!.trigger('click')
+    await flushPromises()
+    const editDialogA = dialog(wrapper, '编辑渠道 - 渠道 A')
+    editDialogA
+      .findAllComponents(ElButton)
+      .find((button) => button.text() === '保存')!
+      .vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+
+    editDialogA.vm.$emit('update:modelValue', false)
+    await flushPromises()
+    await editButtons[1]!.trigger('click')
+    await flushPromises()
+    const editDialogB = dialog(wrapper, '编辑渠道 - 渠道 B')
+    expect(editDialogB.props('modelValue')).toBe(true)
+
+    // 渠道 A 晚到响应不得误关渠道 B 编辑弹窗
+    updateAPending.resolve(success())
+    await flushPromises()
+    expect(dialog(wrapper, '编辑渠道 - 渠道 B').props('modelValue')).toBe(true)
+    expect(ElMessage.success).not.toHaveBeenCalled()
+    await click(editDialogB, '取消')
+
+    // 创建窗口提交在途期间强制关闭并重开，旧创建响应不得误关新创建弹窗
+    const createPending = createDeferred<ReturnType<typeof success>>()
+    transport.reply.mockReturnValueOnce(createPending.promise)
+    const createDialog = await createForm(wrapper, 'telegram')
+    await field(createDialog, 'Bot Token').setValue('tok')
+    await field(createDialog, 'Chat ID').setValue('100')
+    createDialog
+      .findAllComponents(ElButton)
+      .find((button) => button.text() === '创建')!
+      .vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+
+    createDialog.vm.$emit('update:modelValue', false)
+    await flushPromises()
+    await click(wrapper, '添加渠道')
+    expect(dialog(wrapper, '添加通知渠道').props('modelValue')).toBe(true)
+
+    createPending.resolve(success())
+    await flushPromises()
+    expect(dialog(wrapper, '添加通知渠道').props('modelValue')).toBe(true)
+    expect(ElMessage.success).not.toHaveBeenCalled()
+  })
+
+  it('卡片与通知规则列表的独立开关具备清晰 aria-label', async () => {
+    const transport = createHTTP('telegram')
+    const wrapper = await mountPage(transport)
+
+    const channelSwitchInput = wrapper.get('.channel-card-header .el-switch input')
+    expect(channelSwitchInput.attributes('aria-label')).toBe('启用通知渠道：通知渠道')
+
+    await click(wrapper, '通知规则')
+    const rulesDialog = dialog(wrapper, '通知渠道 - 通知规则')
+    const ruleSwitchInput = rulesDialog.get('.el-switch input')
+    expect(ruleSwitchInput.attributes('aria-label')).toBe('启用通知规则：STRM 同步完成')
   })
 })

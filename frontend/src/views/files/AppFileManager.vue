@@ -298,7 +298,7 @@
       v-model:visible="showCreateDialog"
       v-model:name="createDirName"
       :loading="createLoading"
-      @cancel="resetCreateDirectoryDialog"
+      @cancel="handleCreateDirectoryDialogCancel"
       @confirm="handleCreateDirectory"
       @closed="resetCreateDirectoryDialog"
     />
@@ -803,6 +803,11 @@ function resetCreateDirectoryDialog() {
   createDirName.value = ''
   createDirectoryOperationContext.value = null
   createLoading.value = false
+}
+
+function handleCreateDirectoryDialogCancel() {
+  if (createLoading.value) return
+  resetCreateDirectoryDialog()
 }
 
 function resetFileTargetDialog() {
@@ -1525,7 +1530,7 @@ function openCreateDialog() {
 }
 
 async function handleCreateDirectory() {
-  if (!createDialogRef.value) return
+  if (createLoading.value || !createDialogRef.value) return
 
   const operationContext = createDirectoryOperationContext.value
   if (!isCreateDirectoryOperationContextCurrent(operationContext)) {
@@ -1538,6 +1543,7 @@ async function handleCreateDirectory() {
     return
   }
 
+  createLoading.value = true
   try {
     const validated = await createDialogRef.value.validate()
     if (!validated) return
@@ -1545,8 +1551,6 @@ async function handleCreateDirectory() {
     if (!isCreateDirectoryOperationContextCurrent(operationContext)) {
       return
     }
-
-    createLoading.value = true
 
     const result = await createDirectory(http, {
       parent_id: operationContext.parentId,

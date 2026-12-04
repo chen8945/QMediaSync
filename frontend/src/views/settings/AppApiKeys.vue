@@ -38,6 +38,7 @@
             <el-switch
               :model-value="row.is_active"
               :loading="row._updating"
+              :disabled="isRowDeleteBusy(row.id)"
               active-text="启用"
               inactive-text="停用"
               @change="toggleStatus(row, Boolean($event))"
@@ -54,9 +55,16 @@
             <span class="qms-tabular">{{ formatDateSafe(row.created_at) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="140" fixed="right">
+        <el-table-column label="操作" width="140" :fixed="isMobile ? false : 'right'">
           <template #default="{ row }">
-            <el-button type="danger" size="small" :icon="Delete" @click="confirmDelete(row)">
+            <el-button
+              type="danger"
+              size="small"
+              :icon="Delete"
+              :loading="isRowDeleting(row.id)"
+              :disabled="isRowDeleteBusy(row.id)"
+              @click="confirmDelete(row)"
+            >
               删除
             </el-button>
           </template>
@@ -68,14 +76,10 @@
   <el-dialog
     v-model="createDialogVisible"
     title="生成 API Key"
-    :width="isMobileView ? '90%' : '480px'"
+    :width="isMobile ? '90%' : '480px'"
     :close-on-click-modal="false"
   >
-    <el-form
-      :model="createForm"
-      :label-position="isMobileView ? 'top' : 'left'"
-      label-width="100px"
-    >
+    <el-form :model="createForm" :label-position="isMobile ? 'top' : 'left'" label-width="100px">
       <el-form-item label="名称" required>
         <el-input
           v-model="createForm.name"
@@ -95,7 +99,7 @@
   <el-dialog
     v-model="createdKeyDialogVisible"
     title="请立即保存新密钥"
-    :width="isMobileView ? '90%' : '520px'"
+    :width="isMobile ? '90%' : '520px'"
     :close-on-click-modal="false"
     :close-on-press-escape="false"
   >
@@ -128,7 +132,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh, Delete } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
@@ -145,6 +149,7 @@ import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { showOperationResult } from '@/utils/operationFeedback'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { formatDateTime } from '@/utils/timeUtils'
+import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import PageHeader from '@/components/common/PageHeader.vue'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
@@ -159,17 +164,34 @@ const createdKeyDialogVisible = ref(false)
 const createForm = reactive({ name: '' })
 const creating = ref(false)
 const createdKey = ref<CreatedApiKey | null>(null)
-const { isMobile: isMobileView } = useDeviceType()
+const confirmingDeleteIds = ref(new Set<number>())
+const deletingIds = ref(new Set<number>())
+const { isMobile } = useDeviceType()
+let mounted = true
+const keysRequestGate = createActiveRequestGate(() => mounted)
+
+const isRowDeleting = (id: number) => deletingIds.value.has(id)
+const isRowDeleteBusy = (id: number) =>
+  deletingIds.value.has(id) || confirmingDeleteIds.value.has(id)
+
+onBeforeUnmount(() => {
+  mounted = false
+  keysRequestGate.invalidate()
+})
 
 const formatDateSafe = (value?: number | null) => {
   return formatDateTime(value || 0)
 }
 
 const loadKeys = async (refreshAfterSuccess = false) => {
+  const requestId = keysRequestGate.next()
+  loading.value = true
   try {
-    loading.value = true
-    apiKeys.value = (await fetchApiKeys(http)).map((item) => ({ ...item, _updating: false }))
+    const items = await fetchApiKeys(http)
+    if (!keysRequestGate.isCurrent(requestId)) return
+    apiKeys.value = items.map((item) => ({ ...item, _updating: false }))
   } catch (error) {
+    if (!keysRequestGate.isCurrent(requestId)) return
     const messagePrefix = refreshAfterSuccess ? '操作已成功，但刷新 API Key 列表失败' : undefined
     notifyHttpError(error, '加载 API Key 列表失败', {
       fallbackMessage: messagePrefix ?? '加载 API Key 列表失败',
@@ -177,7 +199,9 @@ const loadKeys = async (refreshAfterSuccess = false) => {
       messagePrefix,
     })
   } finally {
-    loading.value = false
+    if (keysRequestGate.isCurrent(requestId)) {
+      loading.value = false
+    }
   }
 }
 
@@ -210,7 +234,7 @@ const createKey = async () => {
 }
 
 const toggleStatus = async (row: ApiKeyItem, isActive: boolean) => {
-  if (row._updating) return
+  if (row._updating || isRowDeleteBusy(row.id)) return
   const original = row.is_active
   row.is_active = isActive
   row._updating = true
@@ -231,6 +255,8 @@ const toggleStatus = async (row: ApiKeyItem, isActive: boolean) => {
 }
 
 const confirmDelete = async (row: ApiKey) => {
+  if (isRowDeleteBusy(row.id)) return
+  confirmingDeleteIds.value.add(row.id)
   try {
     await ElMessageBox.confirm(
       `确认删除“${row.name}”（前缀 ${row.key_prefix}）吗？删除后无法恢复。`,
@@ -242,16 +268,23 @@ const confirmDelete = async (row: ApiKey) => {
       },
     )
 
+    confirmingDeleteIds.value.delete(row.id)
+    deletingIds.value.add(row.id)
+
     const result = await deleteApiKey(http, row.id)
+    if (!mounted) return
     showOperationResult(result, '删除成功')
     await loadKeys(true)
   } catch (error) {
-    if (!isMessageBoxCancelError(error)) {
+    if (mounted && !isMessageBoxCancelError(error)) {
       notifyHttpError(error, '删除 API Key 失败', {
         fallbackMessage: '删除 API Key 失败',
         publicMessages: apiKeyPublicMessages,
       })
     }
+  } finally {
+    confirmingDeleteIds.value.delete(row.id)
+    deletingIds.value.delete(row.id)
   }
 }
 

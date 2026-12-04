@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import StrmResultsDialog from '@/components/sync/StrmResultsDialog.vue'
+import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 
 const get = vi.fn()
 vi.mock('@/http/client', () => ({ useHttpClient: () => ({ get }) }))
@@ -120,6 +121,41 @@ describe('STRM 后处理结果', () => {
     expect(get).toHaveBeenLastCalledWith('/api/strm/tasks', {
       params: expect.objectContaining({ sync_path_id: 8, parent_task_id: undefined }),
     })
+    wrapper.unmount()
+  })
+
+  it('向 ResponsivePagination 透传响应式 isMobile 并渲染带间距的内容结构', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+    window.dispatchEvent(new Event('resize'))
+    get.mockResolvedValueOnce({
+      status: 200,
+      data: { status: 200, data: { items: rows, total: 1 } },
+    })
+
+    const wrapper = mount(StrmResultsDialog, {
+      props: { modelValue: true, syncPathId: 8 },
+      global: {
+        directives: { loading: () => {} },
+        stubs: {
+          ElDialog: { template: '<div><slot /></div>' },
+          ElButton: { template: '<button><slot /></button>' },
+          ElTable: { template: '<div class="qms-table" />' },
+          ElTableColumn: true,
+          ResponsivePagination: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.strm-results-dialog').exists()).toBe(true)
+    expect(wrapper.find('.strm-results-dialog__toolbar').exists()).toBe(true)
+    expect(wrapper.findComponent(ResponsivePagination).props('isMobile')).toBe(true)
+
+    Object.defineProperty(window, 'innerWidth', { value: 1200, configurable: true })
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(wrapper.findComponent(ResponsivePagination).props('isMobile')).toBe(false)
+
     wrapper.unmount()
   })
 })

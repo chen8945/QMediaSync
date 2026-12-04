@@ -120,7 +120,11 @@ describe('更新页面请求反馈', () => {
     const { wrapper, reply, click } = await setup()
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     await click('手动下载')
-    expect(open).toHaveBeenCalledWith('https://example.test/update.zip', '_blank')
+    expect(open).toHaveBeenCalledWith(
+      'https://example.test/update.zip',
+      '_blank',
+      'noopener,noreferrer',
+    )
     await click('在线更新')
     reply.mockResolvedValueOnce({
       status: 500,

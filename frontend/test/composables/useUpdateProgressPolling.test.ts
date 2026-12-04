@@ -454,4 +454,145 @@ describe('useUpdate 请求失败', () => {
     expect(update.isUpdating.value).toBe(true)
     wrapper.unmount()
   })
+
+  it.each(['completed', 'idle-matched'] as const)(
+    '进入完成倒计时弹窗（%s）后切出并切回标签页，不重启轮询、不重置倒计时也不关闭弹窗',
+    async (mode) => {
+      const { update, wrapper } = await mountUpdate()
+      if (mode === 'completed') {
+        getMock.mockImplementation(async (url: string) => {
+          if (url.includes('/update/last')) return { status: 200, data: { status: 200, data: [] } }
+          return {
+            status: 200,
+            data: { status: 200, data: { status: 'completed', progress: 100 } },
+          }
+        })
+      } else {
+        getMock.mockImplementation(async (url: string) => {
+          if (url.includes('/update/last')) return { status: 200, data: { status: 200, data: [] } }
+          if (url.endsWith('/version')) {
+            return {
+              status: 200,
+              data: {
+                status: 200,
+                data: { version: 'v-next', date: '', isWindows: false, isRelease: true },
+              },
+            }
+          }
+          return { status: 200, data: { status: 200, data: { status: 'idle', progress: 100 } } }
+        })
+      }
+
+      await update.updateToVersion('v-next')
+      await flushPromises()
+      expect(update.showUpdateCompleteDialog.value).toBe(true)
+      expect(update.countdown.value).toBe(30)
+
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(update.countdown.value).toBe(25)
+
+      // 模拟后端重启后接口返回 idle 且版本暂未切到目标值，切标签页返回不得重启轮询或触发错误
+      getMock.mockClear()
+      getMock.mockImplementation(async (url: string) => {
+        if (url.endsWith('/version')) {
+          return {
+            status: 200,
+            data: {
+              status: 200,
+              data: { version: 'v-old', date: '', isWindows: false, isRelease: true },
+            },
+          }
+        }
+        return { status: 200, data: { status: 200, data: { status: 'idle', progress: 0 } } }
+      })
+
+      switchVisibility()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(3000)
+      await flushPromises()
+
+      expect(getMock).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(update.showUpdateCompleteDialog.value).toBe(true)
+      expect(update.countdown.value).toBe(22)
+      wrapper.unmount()
+    },
+  )
+
+  it('业务失败 2 秒延迟重置窗口内切出再切回标签页，不重启轮询且按期完成复位与刷新', async () => {
+    const { update, wrapper } = await mountUpdate()
+    getMock.mockResolvedValueOnce({
+      status: 400,
+      data: {
+        status: 400,
+        data: null,
+        message: '测试拒绝更新',
+        error_code: 'INVALID_REQUEST',
+        instance: '/request-errors/aaaaaaaaaaaaaaaaaaaaaaaa',
+      },
+    })
+    await update.updateToVersion('v-next')
+    await flushPromises()
+    expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('测试拒绝更新')
+    expect(update.isUpdating.value).toBe(true)
+
+    getMock.mockClear()
+    getMock.mockResolvedValue({ status: 200, data: { status: 200, data: [] } })
+
+    // 1 秒处切走并切回：既不重启 /api/update/progress 轮询，也不取消 2 秒后的复位
+    await vi.advanceTimersByTimeAsync(1000)
+    switchVisibility()
+    await flushPromises()
+    expect(getMock).not.toHaveBeenCalled()
+    expect(update.isUpdating.value).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(update.isUpdating.value).toBe(false)
+    expect(update.updatingVersion.value).toBe('')
+    expect(getMock.mock.calls.some(([url]) => String(url).includes('/update/progress'))).toBe(false)
+    expect(getMock.mock.calls.some(([url]) => String(url).includes('/update/last'))).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('手动下载严格校验 http/https 协议并附带 noopener,noreferrer，拒绝危险协议与非法链接', async () => {
+    const { update, wrapper } = await mountUpdate()
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+    const baseInfo = { version: 'v1.2.3', date: '', note: '', url: '' }
+
+    expect(
+      update.handleDownloadClick({ ...baseInfo, url: 'https://github.com/org/repo/releases' }),
+    ).toBe(true)
+    expect(openSpy).toHaveBeenLastCalledWith(
+      'https://github.com/org/repo/releases',
+      '_blank',
+      'noopener,noreferrer',
+    )
+
+    expect(
+      update.handleDownloadClick({ ...baseInfo, url: 'http://mirror.example.test/a.zip' }),
+    ).toBe(true)
+    expect(openSpy).toHaveBeenLastCalledWith(
+      'http://mirror.example.test/a.zip',
+      '_blank',
+      'noopener,noreferrer',
+    )
+
+    openSpy.mockClear()
+    for (const badUrl of [
+      '',
+      '   ',
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'file:///etc/passwd',
+      'ftp://example.test/a.zip',
+      '//evil.example.test/payload.zip',
+      'not-a-valid-url',
+    ]) {
+      expect(update.handleDownloadClick({ ...baseInfo, url: badUrl })).toBe(false)
+    }
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(ElMessage.error).toHaveBeenCalled()
+    wrapper.unmount()
+  })
 })

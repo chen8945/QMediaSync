@@ -41,7 +41,7 @@ const handleSubmit = async () => {
   if (!loginFormRef.value || validating.value) return
   validating.value = true
   try {
-    const valid = await loginFormRef.value.validate()
+    const valid = await loginFormRef.value.validate().catch(() => false)
     if (!valid) return
     emit('submit', {
       username: loginForm.username,
@@ -69,6 +69,7 @@ const handleSubmit = async () => {
         v-model="loginForm.username"
         size="large"
         name="username"
+        aria-label="用户名"
         autocomplete="username"
         placeholder="请输入用户名…"
         :prefix-icon="User"
@@ -82,6 +83,7 @@ const handleSubmit = async () => {
         type="password"
         size="large"
         name="password"
+        aria-label="密码"
         autocomplete="current-password"
         placeholder="请输入密码…"
         :prefix-icon="Lock"
@@ -95,6 +97,7 @@ const handleSubmit = async () => {
         v-model="loginForm.totpCode"
         size="large"
         name="one-time-code"
+        aria-label="动态验证码"
         autocomplete="one-time-code"
         placeholder="动态验证码"
         :prefix-icon="Key"

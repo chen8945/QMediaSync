@@ -139,7 +139,7 @@
           show-icon
         />
         <el-alert
-          v-else-if="!terminal && connectionState === 'reconnecting'"
+          v-if="!unsupported && !terminal && connectionState === 'reconnecting'"
           class="task-stream-alert"
           type="warning"
           title="实时更新暂时断开，正在重新连接…"
@@ -153,7 +153,13 @@
           :title="errorMessage"
           :closable="false"
           show-icon
-        />
+        >
+          <template v-if="!terminal" #default>
+            <div class="task-stream-alert__actions">
+              <el-button size="small" :loading="loading" @click="reconnect">重试</el-button>
+            </div>
+          </template>
+        </el-alert>
 
         <!-- 执行时间线 -->
         <div class="execution-timeline" v-if="taskInfo">
@@ -263,6 +269,7 @@ const {
   resultErrorMessage,
   resultLoading,
   reloadResult,
+  reconnect,
 } = useSyncTaskStream(taskId)
 const taskInfo = computed<TaskInfo | null>(() => {
   if (!task.value) return null
@@ -485,6 +492,10 @@ const getTimelineItems = () => {
 
 .task-stream-alert {
   margin-bottom: 20px;
+}
+
+.task-stream-alert__actions {
+  margin-top: 8px;
 }
 
 .emby-refresh-reason {

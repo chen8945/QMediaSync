@@ -19,6 +19,7 @@ import {
   resetDirectoryOperationsBus,
 } from '@/composables/useDirectoryOperationsBus'
 import { httpKey } from '@/http/client'
+import { HttpResponseError } from '@/http/errors'
 import { on as subscribeRealtime, realtimeConnectionState } from '@/composables/useRealtimeEvents'
 import { createDeferred } from '../support/deferred'
 
@@ -398,5 +399,113 @@ describe('目录操作结果', () => {
     await vi.advanceTimersByTimeAsync(0)
     await flushPromises()
     expect(fetchDirectoryOperations).toHaveBeenCalledTimes(4)
+  })
+
+  it('单条缺失 ID 返回 404 时从追踪集合剔除，不阻塞其它操作完成通知也不永久占用轮询和 SSE', async () => {
+    realtimeConnectionState.value = 'connected'
+    const notFoundError = new HttpResponseError({
+      status: 404,
+      data: {
+        status: 404,
+        data: null,
+        message: '记录不存在',
+        error_code: 'NOT_FOUND',
+        instance: '/request-errors/notfound0000000000000001',
+      },
+    })
+    const completedOp: DirectoryOperation = {
+      ...operation('completed'),
+      id: 8,
+    }
+    vi.mocked(fetchDirectoryOperations).mockResolvedValue([])
+    vi.mocked(fetchDirectoryOperation).mockImplementation(async (_http, id) => {
+      if (id === 7) throw notFoundError
+      return completedOp
+    })
+
+    const completed = vi.fn()
+    const unsubscribeCompleted = onDirectoryOperationCompleted(completed)
+    try {
+      await show('/settings/user')
+      await flushPromises()
+      expect(subscribeRealtime).not.toHaveBeenCalled()
+
+      emitDirectoryOperationSubmitted(7)
+      emitDirectoryOperationSubmitted(8)
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(0)
+      await flushPromises()
+
+      // 7 返回 404 被剔除，8 正常完成并触发目录刷新；非目录页无剩余追踪任务后立即退订 SSE
+      expect(completed).toHaveBeenCalledOnce()
+      expect(unsubscribeMocks[0]).toHaveBeenCalledOnce()
+      expect(wrapper!.find('[role="alert"]').exists()).toBe(false)
+
+      // 后续切回目录路由刷新，不再重复查询已剔除的 404 ID
+      vi.mocked(fetchDirectoryOperation).mockClear()
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(fetchDirectoryOperation).not.toHaveBeenCalled()
+    } finally {
+      unsubscribeCompleted()
+    }
+  })
+
+  it('同批次存在 404 与 500 时，仅剔除 404 ID 并保留 500 ID 继续追踪', async () => {
+    const notFoundError = new HttpResponseError({
+      status: 404,
+      data: {
+        status: 404,
+        data: null,
+        message: '记录不存在',
+        error_code: 'NOT_FOUND',
+        instance: '/request-errors/notfound0000000000000002',
+      },
+    })
+    const serverError = new HttpResponseError({
+      status: 500,
+      data: {
+        status: 500,
+        data: null,
+        message: '服务暂不可用',
+        error_code: 'INTERNAL_ERROR',
+        instance: '/request-errors/servererr000000000000001',
+      },
+    })
+    const runningOp9: DirectoryOperation = { ...operation('running'), id: 9 }
+    const completedOp9: DirectoryOperation = { ...operation('completed'), id: 9 }
+
+    vi.mocked(fetchDirectoryOperations)
+      .mockResolvedValueOnce([operation('running'), runningOp9])
+      .mockResolvedValue([])
+    vi.mocked(fetchDirectoryOperation)
+      .mockImplementationOnce(async (_http, id) => {
+        if (id === 7) throw notFoundError
+        throw serverError
+      })
+      .mockImplementationOnce(async (_http, id) => {
+        if (id === 7) throw notFoundError
+        throw serverError
+      })
+      .mockResolvedValue(completedOp9)
+
+    await show('/sync-directories')
+    await flushPromises()
+
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(wrapper!.get('[role="alert"]').text()).toContain('服务暂不可用')
+
+    // 下一轮仅补查未剔除的 9，不再查询已 404 的 7
+    vi.mocked(fetchDirectoryOperation).mockClear()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(fetchDirectoryOperation).toHaveBeenCalledTimes(1)
+    expect(fetchDirectoryOperation).toHaveBeenCalledWith(
+      expect.anything(),
+      9,
+      expect.any(AbortSignal),
+    )
+    expect(wrapper!.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper!.text()).toContain('已完成')
   })
 })

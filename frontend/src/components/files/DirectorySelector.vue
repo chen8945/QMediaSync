@@ -542,12 +542,14 @@ const openCreateDialog = () => {
 
 const handleCreateDirectory = async () => {
   const parent = createParent.value
-  if (!createFormRef.value || !parent || loading.value || createLoading.value) return
+  if (!createFormRef.value || !parent || loading.value || createLoading.value || props.submitting)
+    return
 
   const contextId = latestRootLoadId
   try {
     createLoading.value = true
-    await createFormRef.value.validate()
+    // 表单校验失败由字段自身展示，避免把校验对象作为请求错误处理。
+    if (!(await createFormRef.value.validate().catch(() => false))) return
     if (disposed || contextId !== latestRootLoadId) return
 
     const result = await createDirectory(http, {

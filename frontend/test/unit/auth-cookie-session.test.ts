@@ -134,4 +134,89 @@ describe('cookie-only auth store', () => {
     expect(notify).not.toHaveBeenCalled()
     uninstall()
   })
+
+  it('退出后 1 秒冷却期内重新登录，会清理冷却定时器、恢复 401 失效登记且允许立即再次退出', async () => {
+    vi.useFakeTimers()
+    const store = useAuthStore()
+    store.login({ user: { id: '1', username: 'admin' }, csrfToken: 'csrf-1' })
+
+    const logoutAdapter = vi.fn(async (config) => ({
+      config,
+      headers: {},
+      statusText: 'OK',
+      status: 200,
+      data: { status: 200, data: null, message: '已退出' },
+    }))
+    const logoutHttp = axios.create({ adapter: logoutAdapter })
+
+    // 第一次退出，进入 1000ms 冷却期
+    await store.logoutWithServer(logoutHttp)
+    expect(store.isAuthenticated).toBe(false)
+    expect(store.isLoggingOut).toBe(true)
+
+    // 200ms 内重新登录，必须立即清理冷却 timer 并复位 isLoggingOut
+    await vi.advanceTimersByTimeAsync(200)
+    store.login({ user: { id: '2', username: 'admin-relogin' }, csrfToken: 'csrf-2' })
+    expect(store.isAuthenticated).toBe(true)
+    expect(store.isLoggingOut).toBe(false)
+
+    // 重登后 1s 窗口内发出的请求必须正常登记 401 失效波次
+    const notify = vi.fn()
+    const protectedHttp = axios.create({
+      adapter: async (config) => {
+        throw new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', config, undefined, {
+          config,
+          status: 401,
+          statusText: 'Unauthorized',
+          headers: {},
+          data: {
+            status: 401,
+            data: null,
+            error_code: 'SESSION_INVALID',
+            message: '会话失效',
+            instance: '/request-errors/relogin40100000000000001',
+          },
+        })
+      },
+    })
+    const uninstall = installAuthResponseInterceptor(protectedHttp, {
+      getAuthStore: () => store,
+      onAuthenticationInvalidated: notify,
+    })
+    await protectedHttp.get('/protected').catch(() => undefined)
+    expect(store.isAuthenticated).toBe(false)
+    expect(notify).toHaveBeenCalledTimes(1)
+    uninstall()
+
+    // 再次登录后，在首次退出 1000ms 内立刻发起第二次退出，必须真正执行退出且不被旧 timer 干扰
+    store.login({ user: { id: '3', username: 'admin-third' }, csrfToken: 'csrf-3' })
+    await vi.advanceTimersByTimeAsync(100)
+    let resolveSecondLogout!: () => void
+    logoutAdapter.mockImplementationOnce(
+      (config) =>
+        new Promise((resolve) => {
+          resolveSecondLogout = () =>
+            resolve({
+              config,
+              headers: {},
+              statusText: 'OK',
+              status: 200,
+              data: { status: 200, data: null, message: '第二次退出' },
+            })
+        }),
+    )
+    const secondLogout = store.logoutWithServer(logoutHttp)
+    expect(store.isLoggingOut).toBe(true)
+    // 推进超过首次退出的 1000ms 时刻，旧 timer 已被清除，不得把第二次退出中的 isLoggingOut 置回 false
+    await vi.advanceTimersByTimeAsync(900)
+    expect(store.isLoggingOut).toBe(true)
+    resolveSecondLogout()
+    const result = await secondLogout
+    expect(result).toEqual({ message: '第二次退出', warnings: [] })
+    expect(store.isAuthenticated).toBe(false)
+    expect(logoutAdapter).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(store.isLoggingOut).toBe(false)
+  })
 })

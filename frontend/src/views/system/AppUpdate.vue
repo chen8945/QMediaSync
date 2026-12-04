@@ -517,15 +517,17 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 
 .update-progress {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
+  gap: 10px 14px;
   margin-top: 14px;
   padding-top: 14px;
   border-top: 1px solid var(--qms-hairline);
 }
 
 .update-progress .el-progress {
-  flex: 1;
+  flex: 1 1 160px;
+  min-width: 0;
 }
 
 .progress-info {
@@ -643,6 +645,19 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   .update-actions {
     justify-content: flex-start;
     flex-wrap: wrap;
+  }
+
+  .update-progress {
+    gap: 10px 12px;
+  }
+
+  .update-progress .el-progress {
+    flex: 1 0 100%;
+  }
+
+  .progress-info {
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   .dialog-content {
