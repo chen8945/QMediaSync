@@ -1,0 +1,496 @@
+import { computed, ref } from 'vue'
+import {
+  BUILTIN_THEMES,
+  DEFAULT_DARK_THEME_ID,
+  DEFAULT_LIGHT_THEME_ID,
+  DEFAULT_THEME_PREFERENCE,
+  isValidThemePreference,
+  resolveThemeDefinition,
+  type ThemeDefinition,
+  type ThemePreference,
+} from './registry'
+
+export const APPEARANCE_STORAGE_KEY = 'qms:appearance:v1'
+export const USER_CUSTOM_CSS_STYLE_ID = 'qms-user-custom-css'
+export const MAX_CUSTOM_CSS_BYTES = 32768
+
+export interface AppearanceConfig {
+  version: 1
+  theme: ThemePreference
+  customCss: string
+  customCssEnabled: boolean
+}
+
+export interface AppearanceStorageAdapter {
+  load(): Promise<AppearanceConfig | null> | AppearanceConfig | null
+  save(config: AppearanceConfig): Promise<void> | void
+}
+
+export interface CustomCssValidationResult {
+  ok: boolean
+  bytes: number
+  error: string | null
+  warnings: string[]
+}
+
+export interface ApplyCustomCssOptions {
+  enable?: boolean
+}
+
+const ISOLATED_ROUTE_NAMES = new Set(['login', 'setup', 'init'])
+const IMPORT_RULE_RE = /@import\b/i
+const EXTERNAL_URL_RE = /url\(\s*['"]?\s*(?:https?:)?\/\//i
+const BACKDROP_FILTER_RE = /\bbackdrop-filter\s*:/i
+const WILDCARD_TRANSITION_RE = /\*\s*\{[^}]*\btransition(?:-property|-duration)?\s*:/i
+
+const createDefaultConfig = (): AppearanceConfig => ({
+  version: 1,
+  theme: DEFAULT_THEME_PREFERENCE,
+  customCss: '',
+  customCssEnabled: false,
+})
+
+const getUtf8ByteLength = (value: string): number => {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(value).byteLength
+  }
+  return value.length
+}
+
+const isPromiseLike = <T>(value: unknown): value is PromiseLike<T> =>
+  typeof value === 'object' &&
+  value !== null &&
+  'then' in value &&
+  typeof (value as PromiseLike<T>).then === 'function'
+
+const sanitizeConfig = (raw: unknown): AppearanceConfig => {
+  if (typeof raw !== 'object' || raw === null) {
+    return createDefaultConfig()
+  }
+  const record = raw as Record<string, unknown>
+  return {
+    version: 1,
+    theme: isValidThemePreference(record.theme) ? record.theme : DEFAULT_THEME_PREFERENCE,
+    customCss: typeof record.customCss === 'string' ? record.customCss : '',
+    customCssEnabled: Boolean(record.customCssEnabled),
+  }
+}
+
+export const localStorageAppearanceAdapter: AppearanceStorageAdapter = {
+  load(): AppearanceConfig | null {
+    if (typeof window === 'undefined' || !window.localStorage) return null
+    try {
+      const raw = window.localStorage.getItem(APPEARANCE_STORAGE_KEY)
+      if (!raw) return null
+      return sanitizeConfig(JSON.parse(raw))
+    } catch {
+      return null
+    }
+  },
+  save(config: AppearanceConfig): void {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    try {
+      window.localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(config))
+    } catch {
+      // 隐私模式或存储配额已满时降级为仅内存态，不阻断交互。
+    }
+  },
+}
+
+const isSafeThemeFlag = (value: string | null): boolean => value === '1' || value === 'true'
+
+export function hasSafeThemeParam(
+  search: string = typeof window !== 'undefined' ? window.location.search : '',
+  hash: string = typeof window !== 'undefined' ? window.location.hash : '',
+): boolean {
+  if (search) {
+    const searchParams = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
+    if (isSafeThemeFlag(searchParams.get('safe_theme'))) {
+      return true
+    }
+  }
+  if (hash) {
+    const queryIndex = hash.indexOf('?')
+    if (queryIndex >= 0) {
+      const hashParams = new URLSearchParams(hash.slice(queryIndex + 1))
+      if (isSafeThemeFlag(hashParams.get('safe_theme'))) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+const isLoginLocation = (): boolean => {
+  if (typeof window === 'undefined') return false
+  const hashPath = (window.location.hash || '').replace(/^#/, '').split('?')[0] ?? ''
+  if (hashPath === '/login' || hashPath.startsWith('/login/')) {
+    return true
+  }
+  const pathname = window.location.pathname || ''
+  return pathname === '/login' || pathname.startsWith('/login/')
+}
+
+const stripSafeThemeFromUrl = (): void => {
+  if (typeof window === 'undefined' || !window.history?.replaceState) return
+  try {
+    const { pathname, search, hash } = window.location
+    let nextSearch = search
+    if (search) {
+      const searchParams = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
+      if (searchParams.has('safe_theme')) {
+        searchParams.delete('safe_theme')
+        const serialized = searchParams.toString()
+        nextSearch = serialized ? `?${serialized}` : ''
+      }
+    }
+
+    let nextHash = hash
+    if (hash) {
+      const queryIndex = hash.indexOf('?')
+      if (queryIndex >= 0) {
+        const hashPath = hash.slice(0, queryIndex)
+        const hashParams = new URLSearchParams(hash.slice(queryIndex + 1))
+        if (hashParams.has('safe_theme')) {
+          hashParams.delete('safe_theme')
+          const serialized = hashParams.toString()
+          nextHash = serialized ? `${hashPath}?${serialized}` : hashPath
+        }
+      }
+    }
+
+    if (nextSearch !== search || nextHash !== hash) {
+      window.history.replaceState(window.history.state, '', `${pathname}${nextSearch}${nextHash}`)
+    }
+  } catch {
+    // 忽略不可修改历史记录的受限环境。
+  }
+}
+
+export function validateCustomCss(css: string): CustomCssValidationResult {
+  const bytes = getUtf8ByteLength(css)
+  if (bytes > MAX_CUSTOM_CSS_BYTES) {
+    return {
+      ok: false,
+      bytes,
+      error: `自定义样式体积超出 32 KB 上限（当前 ${(bytes / 1024).toFixed(1)} KB），请精简后再应用。`,
+      warnings: [],
+    }
+  }
+
+  if (IMPORT_RULE_RE.test(css)) {
+    return {
+      ok: false,
+      bytes,
+      error: '为避免阻塞加载或触发外部请求，自定义样式不允许使用 @import。',
+      warnings: [],
+    }
+  }
+
+  const warnings: string[] = []
+  if (EXTERNAL_URL_RE.test(css)) {
+    warnings.push('检测到外部链接 url()，内网环境下可能加载缓慢或产生外联请求。')
+  }
+  if (BACKDROP_FILTER_RE.test(css)) {
+    warnings.push('检测到 backdrop-filter，在低配设备或核显上可能导致滚动掉帧。')
+  }
+  if (WILDCARD_TRANSITION_RE.test(css)) {
+    warnings.push('检测到通配符 transition 规则，可能增加页面重绘开销。')
+  }
+
+  return {
+    ok: true,
+    bytes,
+    error: null,
+    warnings,
+  }
+}
+
+const themePreference = ref<ThemePreference>(DEFAULT_THEME_PREFERENCE)
+const systemPrefersDark = ref(false)
+const customCss = ref('')
+const customCssEnabled = ref(false)
+const safeModeActive = ref(false)
+const routeIsolated = ref(false)
+
+const resolvedTheme = computed<ThemeDefinition>(() =>
+  resolveThemeDefinition(themePreference.value, systemPrefersDark.value),
+)
+const isDark = computed(() => resolvedTheme.value.colorScheme === 'dark')
+
+let storageAdapter: AppearanceStorageAdapter = localStorageAppearanceAdapter
+let mediaQueryList: MediaQueryList | null = null
+let mediaQueryListener: ((event: MediaQueryListEvent) => void) | null = null
+let hashChangeListener: (() => void) | null = null
+let initEpoch = 0
+
+const getCurrentConfig = (): AppearanceConfig => ({
+  version: 1,
+  theme: themePreference.value,
+  customCss: customCss.value,
+  customCssEnabled: customCssEnabled.value,
+})
+
+const persistConfig = (): void => {
+  try {
+    const result = storageAdapter.save(getCurrentConfig())
+    if (isPromiseLike(result)) {
+      void Promise.resolve(result).catch(() => undefined)
+    }
+  } catch {
+    // 存储异常不影响内存与界面渲染。
+  }
+}
+
+const applyThemeToDom = (): void => {
+  if (typeof document === 'undefined') return
+  const root = document.documentElement
+  const current = resolvedTheme.value
+  root.setAttribute('data-theme', current.id)
+  root.classList.toggle('dark', current.colorScheme === 'dark')
+  root.style.colorScheme = current.colorScheme
+}
+
+const removeCustomCssStyleEl = (): void => {
+  if (typeof document === 'undefined') return
+  const existing = document.getElementById(USER_CUSTOM_CSS_STYLE_ID)
+  if (!existing) return
+  existing.textContent = ''
+  existing.remove()
+}
+
+const syncCustomCssToDom = (): void => {
+  if (typeof document === 'undefined') return
+  const root = document.documentElement
+  if (safeModeActive.value) {
+    root.setAttribute('data-safe-theme', '1')
+  } else {
+    root.removeAttribute('data-safe-theme')
+  }
+  const css = customCss.value
+  const shouldApply =
+    !safeModeActive.value &&
+    !routeIsolated.value &&
+    customCssEnabled.value &&
+    css.trim().length > 0 &&
+    validateCustomCss(css).ok
+
+  if (!shouldApply) {
+    removeCustomCssStyleEl()
+    return
+  }
+
+  const existing = document.getElementById(USER_CUSTOM_CSS_STYLE_ID)
+  const styleEl = existing instanceof HTMLStyleElement ? existing : document.createElement('style')
+  styleEl.id = USER_CUSTOM_CSS_STYLE_ID
+  // 护栏 1：严格使用 textContent 纯文本注入，免疫 HTML/script 逃逸。
+  styleEl.textContent = css
+  if (document.head && document.head.lastElementChild !== styleEl) {
+    document.head.appendChild(styleEl)
+  }
+}
+
+const syncDom = (): void => {
+  applyThemeToDom()
+  syncCustomCssToDom()
+}
+
+const detachListeners = (): void => {
+  if (mediaQueryList && mediaQueryListener) {
+    if (typeof mediaQueryList.removeEventListener === 'function') {
+      mediaQueryList.removeEventListener('change', mediaQueryListener)
+    } else if (typeof mediaQueryList.removeListener === 'function') {
+      mediaQueryList.removeListener(mediaQueryListener)
+    }
+  }
+  mediaQueryList = null
+  mediaQueryListener = null
+
+  if (typeof window !== 'undefined' && hashChangeListener) {
+    window.removeEventListener('hashchange', hashChangeListener)
+  }
+  hashChangeListener = null
+}
+
+const applyHydratedConfig = (config: AppearanceConfig | null): void => {
+  const normalized = sanitizeConfig(config)
+  themePreference.value = normalized.theme
+  customCss.value = normalized.customCss
+  customCssEnabled.value = normalized.customCssEnabled
+  syncDom()
+}
+
+export function initAppearance(adapter?: AppearanceStorageAdapter): void {
+  detachListeners()
+  initEpoch += 1
+  const currentEpoch = initEpoch
+  storageAdapter = adapter ?? localStorageAppearanceAdapter
+
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    mediaQueryList = window.matchMedia('(prefers-color-scheme: dark)')
+    systemPrefersDark.value = Boolean(mediaQueryList.matches)
+    mediaQueryListener = (event: MediaQueryListEvent) => {
+      systemPrefersDark.value = Boolean(event.matches)
+      if (themePreference.value === 'system') {
+        applyThemeToDom()
+      }
+    }
+    if (typeof mediaQueryList.addEventListener === 'function') {
+      mediaQueryList.addEventListener('change', mediaQueryListener)
+    } else if (typeof mediaQueryList.addListener === 'function') {
+      mediaQueryList.addListener(mediaQueryListener)
+    }
+  } else {
+    systemPrefersDark.value = false
+  }
+
+  safeModeActive.value = hasSafeThemeParam()
+  routeIsolated.value = isLoginLocation()
+
+  if (typeof window !== 'undefined') {
+    hashChangeListener = () => {
+      if (hasSafeThemeParam() && !safeModeActive.value) {
+        safeModeActive.value = true
+        syncCustomCssToDom()
+      }
+    }
+    window.addEventListener('hashchange', hashChangeListener)
+  }
+
+  const loaded = storageAdapter.load()
+  if (isPromiseLike<AppearanceConfig | null>(loaded)) {
+    syncDom()
+    void Promise.resolve(loaded)
+      .then((asyncConfig) => {
+        if (currentEpoch !== initEpoch) return
+        applyHydratedConfig(asyncConfig)
+      })
+      .catch(() => undefined)
+  } else {
+    applyHydratedConfig(loaded)
+  }
+}
+
+export function setAppearanceRoute(routeName: string | symbol | null | undefined): void {
+  const normalized = typeof routeName === 'string' ? routeName.trim() : ''
+  // 登录页与首次初始化/未就绪路由态强制物理隔离自定义 CSS。
+  routeIsolated.value = !normalized || ISOLATED_ROUTE_NAMES.has(normalized)
+  if (hasSafeThemeParam()) {
+    safeModeActive.value = true
+  }
+  syncCustomCssToDom()
+}
+
+export function setTheme(preference: ThemePreference): void {
+  initEpoch += 1
+  themePreference.value = isValidThemePreference(preference) ? preference : DEFAULT_THEME_PREFERENCE
+  persistConfig()
+  applyThemeToDom()
+}
+
+export function toggleDark(): void {
+  setTheme(isDark.value ? DEFAULT_LIGHT_THEME_ID : DEFAULT_DARK_THEME_ID)
+}
+
+export function applyCustomCss(
+  css: string,
+  options?: ApplyCustomCssOptions,
+): CustomCssValidationResult {
+  const result = validateCustomCss(css)
+  if (!result.ok) {
+    return result
+  }
+  initEpoch += 1
+  customCss.value = css
+  customCssEnabled.value = options?.enable !== undefined ? options.enable : css.trim().length > 0
+  persistConfig()
+  syncCustomCssToDom()
+  return result
+}
+
+export function setCustomCssEnabled(enabled: boolean): void {
+  initEpoch += 1
+  customCssEnabled.value = Boolean(enabled)
+  persistConfig()
+  syncCustomCssToDom()
+}
+
+export function resetCustomCss(): void {
+  initEpoch += 1
+  customCss.value = ''
+  customCssEnabled.value = false
+  persistConfig()
+  syncCustomCssToDom()
+}
+
+export function clearCustomCssAndExitSafeMode(): void {
+  initEpoch += 1
+  customCss.value = ''
+  customCssEnabled.value = false
+  safeModeActive.value = false
+  stripSafeThemeFromUrl()
+  persistConfig()
+  syncCustomCssToDom()
+}
+
+export function exitSafeMode(): void {
+  safeModeActive.value = false
+  stripSafeThemeFromUrl()
+  syncCustomCssToDom()
+}
+
+export function exportCustomCss(filename = 'qmediasync-custom.css'): boolean {
+  if (typeof document === 'undefined' || !customCss.value.trim()) {
+    return false
+  }
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return false
+  }
+  const blob = new Blob([customCss.value], { type: 'text/css;charset=utf-8' })
+  const objectUrl = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = objectUrl
+  link.download = filename
+  link.style.display = 'none'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(objectUrl)
+  return true
+}
+
+export function importCustomCss(css: string): CustomCssValidationResult {
+  return applyCustomCss(css, { enable: css.trim().length > 0 })
+}
+
+export function resetAppearanceForTests(): void {
+  detachListeners()
+  initEpoch += 1
+  storageAdapter = localStorageAppearanceAdapter
+  themePreference.value = DEFAULT_THEME_PREFERENCE
+  systemPrefersDark.value = false
+  customCss.value = ''
+  customCssEnabled.value = false
+  safeModeActive.value = false
+  routeIsolated.value = false
+  removeCustomCssStyleEl()
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement
+    root.removeAttribute('data-theme')
+    root.removeAttribute('data-safe-theme')
+    root.classList.remove('dark')
+    root.style.colorScheme = ''
+  }
+}
+
+export function getAppearanceState() {
+  return {
+    themes: BUILTIN_THEMES,
+    themePreference,
+    resolvedTheme,
+    isDark,
+    safeModeActive,
+    customCss,
+    customCssEnabled,
+  }
+}

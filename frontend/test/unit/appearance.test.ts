@@ -1,0 +1,439 @@
+import { mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
+import { useAppearance } from '@/composables/useAppearance'
+import {
+  APPEARANCE_STORAGE_KEY,
+  MAX_CUSTOM_CSS_BYTES,
+  USER_CUSTOM_CSS_STYLE_ID,
+  initAppearance,
+  resetAppearanceForTests,
+  setAppearanceRoute,
+  validateCustomCss,
+  type AppearanceConfig,
+  type AppearanceStorageAdapter,
+} from '@/theme/appearance'
+import { BUILTIN_THEMES } from '@/theme/registry'
+import AppAppearanceSettings from '@/views/settings/AppAppearanceSettings.vue'
+
+interface MockMediaQueryController {
+  setMatches: (next: boolean) => void
+}
+
+const installMatchMedia = (initialDark = false): MockMediaQueryController => {
+  let matches = initialDark
+  const listeners = new Set<(event: MediaQueryListEvent) => void>()
+
+  const mql = {
+    get matches() {
+      return matches
+    },
+    media: '(prefers-color-scheme: dark)',
+    onchange: null,
+    addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+      listeners.add(listener)
+    },
+    removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+      listeners.delete(listener)
+    },
+    addListener: (listener: (event: MediaQueryListEvent) => void) => {
+      listeners.add(listener)
+    },
+    removeListener: (listener: (event: MediaQueryListEvent) => void) => {
+      listeners.delete(listener)
+    },
+    dispatchEvent: () => true,
+  } as unknown as MediaQueryList
+
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => mql),
+  )
+
+  return {
+    setMatches(next: boolean) {
+      matches = next
+      for (const listener of listeners) {
+        listener({ matches: next, media: mql.media } as MediaQueryListEvent)
+      }
+    },
+  }
+}
+
+const setLocationUrl = (url: string) => {
+  window.history.replaceState(null, '', url)
+}
+
+describe('外观与主题引擎 (appearance)', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    setLocationUrl('/')
+    resetAppearanceForTests()
+    installMatchMedia(false)
+  })
+
+  afterEach(() => {
+    resetAppearanceForTests()
+    localStorage.clear()
+    setLocationUrl('/')
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('支持 4 套内置主题切换并正确同步 data-theme、html.dark 与 colorScheme', () => {
+    initAppearance()
+    const { setTheme, toggleDark, resolvedTheme, isDark } = useAppearance()
+
+    expect(BUILTIN_THEMES.map((item) => item.id)).toEqual([
+      'light',
+      'dark',
+      'starlight',
+      'midnight-titanium',
+    ])
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
+    expect(document.documentElement.style.colorScheme).toBe('light')
+
+    setTheme('starlight')
+    expect(resolvedTheme.value.id).toBe('starlight')
+    expect(isDark.value).toBe(false)
+    expect(document.documentElement.getAttribute('data-theme')).toBe('starlight')
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
+    expect(document.documentElement.style.colorScheme).toBe('light')
+
+    setTheme('midnight-titanium')
+    expect(resolvedTheme.value.id).toBe('midnight-titanium')
+    expect(isDark.value).toBe(true)
+    expect(document.documentElement.getAttribute('data-theme')).toBe('midnight-titanium')
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+    expect(document.documentElement.style.colorScheme).toBe('dark')
+
+    // 深色系下 toggleDark 切回晴空浅色，再切回午夜深邃
+    toggleDark()
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
+
+    toggleDark()
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+
+    const persisted = JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY) || '{}')
+    expect(persisted.theme).toBe('dark')
+  })
+
+  it('支持 system 跟随系统深浅色并在系统偏好变更时自动切换', () => {
+    const media = installMatchMedia(true)
+    initAppearance()
+    const { setTheme, themePreference, resolvedTheme, isDark } = useAppearance()
+
+    setTheme('system')
+    expect(themePreference.value).toBe('system')
+    expect(resolvedTheme.value.id).toBe('dark')
+    expect(isDark.value).toBe(true)
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+
+    media.setMatches(false)
+    expect(resolvedTheme.value.id).toBe('light')
+    expect(isDark.value).toBe(false)
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
+  })
+
+  it('支持自定义 AppearanceStorageAdapter 异步加载与保存', async () => {
+    const savedConfigs: AppearanceConfig[] = []
+    const adapter: AppearanceStorageAdapter = {
+      load: async () => ({
+        version: 1,
+        theme: 'starlight',
+        customCss: '.qms-card { border-radius: 14px; }',
+        customCssEnabled: true,
+      }),
+      save: async (config) => {
+        savedConfigs.push(config)
+      },
+    }
+
+    initAppearance(adapter)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(document.documentElement.getAttribute('data-theme')).toBe('starlight')
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(
+      '.qms-card { border-radius: 14px; }',
+    )
+
+    const { setTheme } = useAppearance()
+    setTheme('dark')
+    expect(savedConfigs).toHaveLength(1)
+    expect(savedConfigs[0]?.theme).toBe('dark')
+  })
+
+  it('自定义 CSS 严格通过 textContent 纯文本注入，免疫 HTML/script 逃逸', () => {
+    initAppearance()
+    const { applyCustomCss } = useAppearance()
+    const payload = '.qms-card { color: red; } </style><script>window.__qmsXss = 1</script>'
+    const scriptsBefore = document.querySelectorAll('script').length
+
+    const result = applyCustomCss(payload)
+    expect(result.ok).toBe(true)
+
+    const styleEl = document.getElementById(USER_CUSTOM_CSS_STYLE_ID)
+    expect(styleEl).not.toBeNull()
+    expect(styleEl?.textContent).toBe(payload)
+    expect(styleEl?.children.length).toBe(0)
+    expect(document.querySelectorAll('script').length).toBe(scriptsBefore)
+    expect(document.head.lastElementChild).toBe(styleEl)
+  })
+
+  it('强制拦截超过 32 KB 的样式与 @import，且对外部 url 和高开销规则输出温和警告', () => {
+    initAppearance()
+    const { applyCustomCss } = useAppearance()
+
+    expect(validateCustomCss('a'.repeat(MAX_CUSTOM_CSS_BYTES)).ok).toBe(true)
+
+    const tooLargeAscii = applyCustomCss('a'.repeat(MAX_CUSTOM_CSS_BYTES + 1))
+    expect(tooLargeAscii.ok).toBe(false)
+    expect(tooLargeAscii.error).toContain('32 KB')
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+
+    // 多字节 UTF-8 按字节数校验
+    const tooLargeUtf8 = validateCustomCss('中'.repeat(11000))
+    expect(tooLargeUtf8.ok).toBe(false)
+
+    const blockedImport = applyCustomCss('@IMPORT url("https://evil.example/a.css");')
+    expect(blockedImport.ok).toBe(false)
+    expect(blockedImport.error).toContain('@import')
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+
+    const warned = applyCustomCss(`
+      .qms-card {
+        background-image: url("https://example.com/bg.png");
+        backdrop-filter: blur(8px);
+      }
+      * { transition: all 0.3s; }
+    `)
+    expect(warned.ok).toBe(true)
+    expect(warned.warnings).toHaveLength(3)
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).not.toBeNull()
+  })
+
+  it('登录页与首次初始化未就绪路由强制物理移除自定义 CSS，离开登录页后恢复', () => {
+    initAppearance()
+    const { applyCustomCss, setTheme } = useAppearance()
+
+    setTheme('dark')
+    applyCustomCss('.qms-shell { display: none !important; }')
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).not.toBeNull()
+
+    // 登录页物理隔离：保留内置暗色主题，物理移除自定义样式节点
+    setAppearanceRoute('login')
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+
+    // 首次初始化未定路由同样隔离
+    setAppearanceRoute(null)
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+    setAppearanceRoute(undefined)
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+
+    // 进入业务路由后自动恢复
+    setAppearanceRoute('home')
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(
+      '.qms-shell { display: none !important; }',
+    )
+  })
+
+  it('直接从 #/login 启动时首次初始化即物理跳过自定义 CSS', () => {
+    localStorage.setItem(
+      APPEARANCE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        theme: 'light',
+        customCss: '* { display: none !important; }',
+        customCssEnabled: true,
+      }),
+    )
+    setLocationUrl('/#/login')
+
+    initAppearance()
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+  })
+
+  it('兼容 window.location.search 格式的 ?safe_theme=1 逃生模式与退出恢复', () => {
+    localStorage.setItem(
+      APPEARANCE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        theme: 'dark',
+        customCss: '.qms-card { --qms-brand: #5856d6; }',
+        customCssEnabled: true,
+      }),
+    )
+    setLocationUrl('/?safe_theme=1')
+
+    initAppearance()
+    const { safeModeActive, exitSafeMode } = useAppearance()
+
+    expect(safeModeActive.value).toBe(true)
+    expect(document.documentElement.getAttribute('data-safe-theme')).toBe('1')
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+
+    exitSafeMode()
+    expect(safeModeActive.value).toBe(false)
+    expect(document.documentElement.hasAttribute('data-safe-theme')).toBe(false)
+    expect(window.location.search).toBe('')
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(
+      '.qms-card { --qms-brand: #5856d6; }',
+    )
+  })
+
+  it('兼容 Hash 路由格式 /#/settings/appearance?tab=1&safe_theme=1 逃生并支持清空恢复', () => {
+    localStorage.setItem(
+      APPEARANCE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        theme: 'midnight-titanium',
+        customCss: '* { visibility: hidden !important; }',
+        customCssEnabled: true,
+      }),
+    )
+    setLocationUrl('/#/settings/appearance?tab=1&safe_theme=1')
+
+    initAppearance()
+    const { safeModeActive, customCss, customCssEnabled, clearCustomCssAndExitSafeMode } =
+      useAppearance()
+
+    expect(safeModeActive.value).toBe(true)
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+
+    clearCustomCssAndExitSafeMode()
+    expect(safeModeActive.value).toBe(false)
+    expect(customCss.value).toBe('')
+    expect(customCssEnabled.value).toBe(false)
+    expect(window.location.hash).toBe('#/settings/appearance?tab=1')
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+
+    const saved = JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY) || '{}')
+    expect(saved.customCss).toBe('')
+    expect(saved.customCssEnabled).toBe(false)
+  })
+
+  it('独立开关可在不丢失文本的前提下启停自定义样式', () => {
+    initAppearance()
+    const { applyCustomCss, setCustomCssEnabled, customCss, customCssEnabled } = useAppearance()
+
+    applyCustomCss('.qms-card { border-radius: 14px; }')
+    expect(customCssEnabled.value).toBe(true)
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).not.toBeNull()
+
+    setCustomCssEnabled(false)
+    expect(customCssEnabled.value).toBe(false)
+    expect(customCss.value).toBe('.qms-card { border-radius: 14px; }')
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+
+    setCustomCssEnabled(true)
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(
+      '.qms-card { border-radius: 14px; }',
+    )
+  })
+})
+
+describe('BrandLogoMark 与 AppAppearanceSettings 组件', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    setLocationUrl('/')
+    resetAppearanceForTests()
+    installMatchMedia(false)
+    initAppearance()
+  })
+
+  afterEach(() => {
+    resetAppearanceForTests()
+    localStorage.clear()
+    setLocationUrl('/')
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('BrandLogoMark 渲染无高斯模糊纯矢量 3B SVG 且多实例渐变 ID 互不冲突', () => {
+    const first = mount(BrandLogoMark)
+    const second = mount(BrandLogoMark, { props: { size: 52, radius: 13 } })
+
+    expect(first.find('filter').exists()).toBe(false)
+    expect(first.attributes('style')).toContain('width: 36px')
+    expect(first.attributes('style')).toContain('border-radius: 10px')
+    expect(second.attributes('style')).toContain('width: 52px')
+    expect(second.attributes('style')).toContain('border-radius: 13px')
+
+    const firstIds = first.findAll('linearGradient').map((node) => node.attributes('id'))
+    const secondIds = second.findAll('linearGradient').map((node) => node.attributes('id'))
+    expect(firstIds).toHaveLength(2)
+    expect(secondIds).toHaveLength(2)
+    expect(new Set([...firstIds, ...secondIds]).size).toBe(4)
+  })
+
+  it('AppAppearanceSettings 支持选择主题、显式应用自定义 CSS 与拦截非法输入', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        {
+          path: '/settings/appearance',
+          name: 'settings-appearance',
+          component: AppAppearanceSettings,
+          meta: {
+            title: '外观与主题',
+            requiresAuth: true,
+            page: {
+              title: '外观与主题',
+              description: '切换界面配色，或按需微调样式',
+              icon: 'Setting',
+              variant: 'settings',
+            },
+          },
+        },
+      ],
+    })
+    await router.push('/settings/appearance')
+    await router.isReady()
+    setAppearanceRoute('settings-appearance')
+
+    const wrapper = mount(AppAppearanceSettings, {
+      global: { plugins: [router] },
+    })
+
+    expect(wrapper.findAll('[data-theme-option]')).toHaveLength(4)
+
+    // 切换至星光暖瓷
+    await wrapper.get('[data-theme-option="starlight"]').trigger('click')
+    expect(document.documentElement.getAttribute('data-theme')).toBe('starlight')
+
+    // 输入草稿期间不实时注入（显式应用护栏）
+    const textarea = wrapper.get('textarea')
+    await textarea.setValue('.qms-shell { --qms-brand: #5856d6; }')
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+
+    // 点击「应用样式」后生效
+    const applyBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '应用样式')
+    expect(applyBtn).toBeDefined()
+    await applyBtn!.trigger('click')
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(
+      '.qms-shell { --qms-brand: #5856d6; }',
+    )
+
+    // 尝试提交 @import：拒绝覆盖既有样式并展示错误提示
+    await textarea.setValue('@import "https://evil.example/x.css";')
+    await applyBtn!.trigger('click')
+    expect(wrapper.text()).toContain('@import')
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(
+      '.qms-shell { --qms-brand: #5856d6; }',
+    )
+
+    // 点击「恢复默认」后清空并移除节点
+    const resetBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '恢复默认')
+    expect(resetBtn).toBeDefined()
+    await resetBtn!.trigger('click')
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+  })
+})

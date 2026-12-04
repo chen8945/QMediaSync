@@ -138,6 +138,11 @@ async function createWrapper(
           template:
             '<section v-if="modelValue" role="dialog" :aria-label="title"><slot /><slot name="footer" /></section>',
         },
+        ElTooltip: {
+          props: ['content', 'visible'],
+          template:
+            '<span data-testid="tooltip" :data-visible="String(Boolean(visible))" :data-content="content"><slot /></span>',
+        },
         ResponsiveRecordTable: {
           props: ['rows', 'actions'],
           emits: ['selection-change', 'action'],
@@ -145,6 +150,7 @@ async function createWrapper(
             <div>
               <button @click="$emit('selection-change', rows)">选择记录</button>
               <div v-for="row in rows" :key="row.id">
+                <slot name="cell-path" :row="row" />
                 <template v-for="action in actions" :key="action.key">
                   <button v-if="!action.visible || action.visible(row)"
                     @click="$emit('action', { actionKey: action.key, row })"
@@ -496,5 +502,57 @@ describe('AppScrapeRecords 请求失败', () => {
     expect(open).toHaveBeenCalledWith('/api/scrape/records/export?ids=2,7,9', '_blank')
     expect(adapter).toHaveBeenCalledTimes(1)
     expect(messageSuccess).toHaveBeenCalledWith('导出请求已发送')
+  })
+
+  it('路径 Tooltip 显式保留“到”关系词并为缺失路径使用占位符', async () => {
+    const tooltipRecords: ScrapeRecord[] = [
+      {
+        ...makeRecord(101),
+        source_full_path: '/source/movie.mkv',
+        dest_full_path: '/dest/Movie (2024)/movie.mkv',
+        rename_type: 'move',
+      },
+      {
+        ...makeRecord(102),
+        source_full_path: '',
+        dest_full_path: '',
+        rename_type: 'copy',
+      },
+      {
+        ...makeRecord(103),
+        source_full_path: '/source/only.mkv',
+        dest_full_path: '',
+        rename_type: 'hard_symlink',
+      },
+    ]
+    const { wrapper } = await createWrapper((config) =>
+      config.url?.endsWith('/scrape/records') && config.method === 'get'
+        ? success({ list: tooltipRecords, total: tooltipRecords.length })
+        : undefined,
+    )
+
+    const pathCells = wrapper.findAll('.scrape-path-cell')
+    expect(pathCells).toHaveLength(3)
+
+    await pathCells[0]!.trigger('mouseenter')
+    const fullTooltip = wrapper.find('[data-testid="tooltip"][data-visible="true"]')
+    expect(fullTooltip.exists()).toBe(true)
+    expect(fullTooltip.attributes('data-content')).toBe(
+      '/source/movie.mkv\n到\n/dest/Movie (2024)/movie.mkv',
+    )
+    expect(fullTooltip.attributes('data-content')).not.toContain('移动')
+
+    await pathCells[1]!.trigger('mouseenter')
+    expect(
+      wrapper.find('[data-testid="tooltip"][data-visible="true"]').attributes('data-content'),
+    ).toBe('-\n到\n-')
+
+    await pathCells[2]!.trigger('mouseenter')
+    expect(
+      wrapper.find('[data-testid="tooltip"][data-visible="true"]').attributes('data-content'),
+    ).toBe('/source/only.mkv\n到\n-')
+
+    await pathCells[2]!.trigger('mouseleave')
+    expect(wrapper.find('[data-testid="tooltip"][data-visible="true"]').exists()).toBe(false)
   })
 })

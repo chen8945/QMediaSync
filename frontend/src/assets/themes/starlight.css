@@ -1,0 +1,80 @@
+/* 星光暖瓷 (starlight) */
+html[data-theme='starlight'] {
+  color-scheme: light;
+
+  --qms-bg-canvas: #f5f3ee;
+  --qms-bg-sidebar: #edeae2;
+  --qms-bg-surface: #fdfcfa;
+  --qms-bg-grouped: #f4f1ea;
+  --qms-bg-subtle: #f8f6f1;
+  --qms-bg-track: rgba(96, 86, 70, 0.11);
+  --qms-bg-hover: rgba(45, 38, 28, 0.045);
+  --qms-bg-active: rgba(20, 122, 108, 0.12);
+
+  --qms-hairline: rgba(65, 55, 40, 0.1);
+  --qms-border-subtle: rgba(65, 55, 40, 0.08);
+  --qms-border-default: rgba(65, 55, 40, 0.15);
+  --qms-border-strong: rgba(65, 55, 40, 0.26);
+
+  --qms-text-primary: #1f1c18;
+  --qms-text-regular: #49423a;
+  --qms-text-secondary: #6d6459;
+  --qms-text-muted: #8c8276;
+
+  --qms-brand: #147a6c;
+  --qms-brand-hover: #0f6257;
+  --qms-brand-muted: #67b4a8;
+  --qms-brand-soft: rgba(20, 122, 108, 0.11);
+  --qms-brand-border: rgba(20, 122, 108, 0.24);
+
+  --qms-icon-bg: linear-gradient(150deg, #22a08d 0%, #147a6c 58%, #0d594f 100%);
+  --qms-icon-rim: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 4px 12px -2px rgba(20, 122, 108, 0.38);
+  --qms-logo-q-a: #ffffff;
+  --qms-logo-q-b: #d8f5ef;
+  --qms-logo-q-c: #b8ebe1;
+  --qms-logo-cloud-a: rgba(255, 255, 255, 0.44);
+  --qms-logo-cloud-b: rgba(216, 245, 239, 0.2);
+  --qms-logo-cloud-stroke: rgba(255, 255, 255, 0.72);
+  --qms-logo-play: #ffffff;
+  --qms-logo-sheen: rgba(255, 255, 255, 0.72);
+
+  --qms-accent: #9a6b2f;
+  --qms-accent-soft: rgba(154, 107, 47, 0.12);
+  --qms-accent-border: rgba(154, 107, 47, 0.24);
+  --qms-teal: #1d7e8c;
+  --qms-teal-soft: rgba(29, 126, 140, 0.12);
+
+  --qms-status-running: #2da44e;
+  --qms-status-running-bar: linear-gradient(90deg, #2da44e, #147a6c);
+  --qms-status-running-ring: rgba(45, 164, 78, 0.22);
+  --qms-status-waiting: #d9822b;
+  --qms-status-waiting-bar: linear-gradient(90deg, #d9822b, #e8a54b);
+  --qms-status-waiting-ring: rgba(217, 130, 43, 0.22);
+  --qms-status-danger: #c42f26;
+  --qms-status-idle: #e2dcd0;
+
+  --qms-success: #1b7338;
+  --qms-success-soft: rgba(45, 164, 78, 0.12);
+  --qms-success-border: rgba(45, 164, 78, 0.24);
+  --qms-warning: #a85b0d;
+  --qms-warning-soft: rgba(217, 130, 43, 0.13);
+  --qms-warning-border: rgba(217, 130, 43, 0.25);
+  --qms-danger: #c42f26;
+  --qms-danger-soft: rgba(201, 52, 43, 0.1);
+  --qms-danger-border: rgba(201, 52, 43, 0.22);
+  --qms-info: #5e564c;
+  --qms-info-soft: rgba(109, 100, 89, 0.13);
+  --qms-info-border: rgba(109, 100, 89, 0.22);
+
+  --qms-switch-off: #dfd9cc;
+  --qms-switch-on: #2da44e;
+
+  --qms-shadow-card: 0 1px 2px rgba(45, 36, 20, 0.04), 0 8px 24px -4px rgba(45, 36, 20, 0.06);
+  --qms-shadow-sm: 0 1px 3px rgba(45, 36, 20, 0.04);
+  --qms-card-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --qms-shadow-pop: 0 14px 36px rgba(45, 36, 20, 0.16);
+
+  --qms-code-bg: #ebe6dc;
+  --qms-code-pre-bg: #f5f2eb;
+  --qms-chart-grid: rgba(65, 55, 40, 0.1);
+}

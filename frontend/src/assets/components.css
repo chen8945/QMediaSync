@@ -2,7 +2,7 @@
 
 /* 键盘焦点基线：自绘可交互元素与 Element Plus 组件统一使用主色轮廓。 */
 :focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--qms-brand, var(--el-color-primary));
   outline-offset: 2px;
 }
 
@@ -22,11 +22,11 @@
   }
 }
 
-/* 容器样式 */
+/* 容器样式：统一由 .main-content 提供单层 Shell 留白，页面根容器不再叠加内边距。 */
 .main-content-container {
   width: 100%;
   max-width: none;
-  padding: 0 10px 10px 10px;
+  padding: 0;
 }
 
 /* 卡片样式 */
@@ -51,28 +51,48 @@
 
 .card-title {
   margin: 0;
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 
 .card-subtitle {
   margin: 0;
-  font-size: 14px;
-  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
-/* 表单样式 */
-.form-help {
-  margin-top: 8px;
+/* 表单说明与辅助提示：替代全局 display: block !important，安全承接 flex-wrap 下的纵向换行。 */
+.form-help,
+.form-tip,
+.help-text {
+  width: 100%;
+  margin-top: 6px;
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
   line-height: 1.6;
 }
 
-.form-help p {
+.form-help p,
+.form-tip p,
+.help-text p {
   margin: 4px 0;
   padding: 0;
+}
+
+.el-form-item__content > .form-help,
+.el-form-item__content > .form-tip,
+.el-form-item__content > .help-text,
+.el-form-item__content > .cron-description,
+.el-form-item__content > .cron-examples,
+.el-form-item__content > .cron-next-times,
+.el-form-item__content > .v115-select-hint,
+.el-form-item__content > .example-inline,
+.el-form-item__content > .strm-example-inline,
+.el-form-item__content > .selected-path-inline,
+.el-form-item__content > .el-alert {
+  flex: 1 0 100%;
+  width: 100%;
 }
 
 .form-actions {
@@ -91,24 +111,17 @@
 
 .example-label {
   font-size: 12px;
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-regular, var(--el-text-color-regular));
   font-weight: 500;
 }
 
 .example-url {
-  font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
-  font-size: 13px;
-  background: var(--el-fill-color-light);
+  font-family: var(--qms-font-mono, ui-monospace, 'SF Mono', Menlo, Consolas, monospace);
+  font-size: 12.5px;
+  background: var(--qms-code-bg, var(--el-fill-color-light));
   padding: 4px 8px;
-  border-radius: 4px;
-  color: var(--el-text-color-primary);
-}
-
-/* 启用开关样式 */
-.enable-switch {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  border-radius: 6px;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 
 /* 有限宽度输入框 */
@@ -163,52 +176,10 @@
   }
 }
 
-/* Telegram设置特定样式 */
-.telegram-settings-container {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.telegram-form {
-  margin-top: 20px;
-  width: 100%;
-}
-
-.telegram-form .el-form-item {
-  margin-bottom: 24px;
-}
-
-.telegram-form .el-form-item__label {
-  font-weight: 500;
-  color: var(--el-text-color-primary);
-  margin-bottom: 8px;
-}
-
-/* Emby设置特定样式 */
-.emby-content {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.emby-form {
-  width: 100%;
-}
-
-.emby-example-inline {
-  margin-top: 8px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-/* 全宽度容器，突破父容器的padding限制 */
+/* 全宽页面容器（复用 .main-content 单层留白，不再用负 margin 突破） */
 .full-width-container {
-  margin: -20px !important;
-  padding: 20px !important;
-  width: calc(100% + 40px) !important;
-  max-width: calc(100% + 40px) !important;
+  width: 100%;
+  max-width: 100%;
 }
 
 .full-width-card {
@@ -218,27 +189,24 @@
 }
 
 .full-width-card .el-card__body {
-  /* padding: 0 !important; */
   min-height: 250px;
 }
 
 .path-text {
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary, var(--el-text-color-primary));
   word-break: break-all;
   font-size: 13px;
   line-height: 1.4;
 }
 
-/* 卡片列表基础样式 */
+/* 卡片列表基础样式（仅过渡边框色，不做阴影动画） */
 .directory-card {
   height: 100%;
-  transition:
-    border-color 0.2s ease,
-    box-shadow 0.2s ease;
+  transition: border-color 120ms ease;
 }
 
 .directory-card:hover {
-  border-color: var(--el-color-primary);
+  border-color: var(--qms-border-default, var(--el-color-primary));
 }
 
 .card-actions {
@@ -263,12 +231,12 @@
 
 .info-label {
   font-size: 12px;
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-secondary, var(--el-text-color-regular));
 }
 
 .info-value {
-  font-size: 16px;
-  color: var(--el-text-color-primary);
+  font-size: 14px;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
   word-break: break-all;
   line-height: 1.5;
 }
@@ -282,8 +250,8 @@
   align-items: center;
   justify-content: center;
   min-height: 200px;
-  color: var(--el-text-color-secondary);
-  background: #fafafa;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  background: var(--qms-bg-subtle, var(--el-fill-color-light));
 }
 
 .empty-content {
@@ -299,8 +267,5 @@
 }
 
 .strm-status {
-  margin-top: 20px !important;
-}
-.el-form-item__content {
-  display: block !important;
+  margin-top: 20px;
 }

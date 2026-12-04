@@ -1,3 +1,8 @@
+import 'element-plus/theme-chalk/dark/css-vars.css'
+import './assets/tokens.css'
+import './assets/themes/dark.css'
+import './assets/themes/starlight.css'
+import './assets/themes/midnight-titanium.css'
 import './assets/main.css'
 
 import { createApp } from 'vue'
@@ -10,6 +15,10 @@ import App from './App.vue'
 import router from './router/index'
 import { useAuthStore } from '@/stores/auth'
 import { configureHttpClient, http, httpKey } from '@/http/client'
+import { initAppearance, setAppearanceRoute } from '@/theme/appearance'
+
+initAppearance()
+setAppearanceRoute(null)
 
 configureHttpClient({
   getAuthStore: useAuthStore,
@@ -32,6 +41,7 @@ const bootstrap = async () => {
   app.provide(httpKey, http)
 
   await router.isReady()
+  setAppearanceRoute(router.currentRoute.value.name)
   app.mount('#app')
 }
 

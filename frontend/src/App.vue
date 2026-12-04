@@ -1,11 +1,72 @@
 <template>
+  <!-- 安全模式逃生条（?safe_theme=1）：使用高优先级内联样式，确保极端场景下依然可读可点 -->
+  <div
+    v-if="safeModeActive"
+    role="region"
+    aria-label="外观安全模式"
+    style="
+      background: #fffbeb;
+      color: #92400e;
+      border-bottom: 1px solid #fcd34d;
+      padding: 10px 18px;
+      font-size: 13px;
+      line-height: 1.4;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      position: relative;
+      z-index: 9999;
+      flex: 0 0 auto;
+    "
+  >
+    <span style="color: #92400e; font-weight: 500">
+      安全模式（?safe_theme=1）：已跳过自定义 CSS，可一键清空或退出安全模式。
+    </span>
+    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+      <button
+        type="button"
+        style="
+          background: #b45309;
+          color: #ffffff;
+          border: 0;
+          border-radius: 8px;
+          padding: 5px 12px;
+          font-size: 12px;
+          font-weight: 500;
+          cursor: pointer;
+        "
+        @click="clearCustomCssAndExitSafeMode"
+      >
+        清空并恢复
+      </button>
+      <button
+        type="button"
+        style="
+          background: #ffffff;
+          color: #92400e;
+          border: 1px solid #f59e0b;
+          border-radius: 8px;
+          padding: 5px 12px;
+          font-size: 12px;
+          font-weight: 500;
+          cursor: pointer;
+        "
+        @click="exitSafeMode"
+      >
+        退出安全模式
+      </button>
+    </div>
+  </div>
+
   <!-- 登录页面 -->
   <div v-if="$route.name === 'login'" class="login-layout">
     <router-view />
   </div>
 
   <!-- 主应用布局 -->
-  <div v-else class="common-layout">
+  <div v-else class="common-layout qms-shell">
     <el-container>
       <!-- 移动端遮罩层 -->
       <div v-if="isMobile && isMenuOpen" class="mobile-overlay" @click="toggleMenu"></div>
@@ -13,27 +74,35 @@
       <!-- 侧边栏 -->
       <el-aside
         id="mobile-navigation"
-        :width="isMobile ? '250px' : '200px'"
-        :class="{
-          'mobile-aside': isMobile,
-          'mobile-aside-open': isMobile && isMenuOpen,
-          'is-menu-scrolling': isMenuScrolling,
-        }"
+        :width="isMobile ? '250px' : 'var(--qms-sidebar-width, 236px)'"
+        :class="[
+          'qms-sidebar',
+          {
+            'mobile-aside': isMobile,
+            'mobile-aside-open': isMobile && isMenuOpen,
+            'is-menu-scrolling': isMenuScrolling,
+          },
+        ]"
         @wheel.passive="handleMenuWheel"
       >
-        <!-- 用户信息 -->
-        <div class="user-info">
-          <div class="user-avatar">
-            <el-icon size="24">
-              <User />
+        <!-- 品牌位与浅/暗一键切换 -->
+        <div class="qms-sidebar-brand">
+          <div class="qms-sidebar-brand__main">
+            <BrandLogoMark :size="36" :radius="10" />
+            <span class="qms-sidebar-brand__name">QMediaSync</span>
+          </div>
+          <button
+            type="button"
+            class="qms-sidebar-theme-btn"
+            :title="isDark ? '切换为浅色模式' : '切换为深色模式'"
+            :aria-label="isDark ? '切换为浅色模式' : '切换为深色模式'"
+            @click="toggleDark"
+          >
+            <el-icon :size="16" aria-hidden="true">
+              <Sunny v-if="isDark" />
+              <Moon v-else />
             </el-icon>
-          </div>
-          <div class="user-details">
-            <div class="username">{{ authStore.user?.username || '用户' }}</div>
-            <el-button link size="small" class="logout-btn" @click="handleLogout">
-              退出登录
-            </el-button>
-          </div>
+          </button>
         </div>
 
         <el-menu
@@ -78,12 +147,33 @@
             <span>使用帮助</span>
           </el-menu-item>
         </el-menu>
+
+        <!-- 方案 A：左下角单色极简用户单行 -->
+        <div class="qms-sidebar-user">
+          <div class="qms-sidebar-user__identity">
+            <el-icon class="qms-sidebar-user__icon" :size="15" aria-hidden="true">
+              <User />
+            </el-icon>
+            <span class="qms-sidebar-user__name">{{ authStore.user?.username || '用户' }}</span>
+          </div>
+          <button
+            type="button"
+            class="qms-sidebar-logout-btn"
+            title="退出登录"
+            aria-label="退出登录"
+            @click="handleLogout"
+          >
+            <el-icon :size="15" aria-hidden="true">
+              <SwitchButton />
+            </el-icon>
+          </button>
+        </div>
       </el-aside>
 
       <!-- 主内容区 -->
-      <el-main class="main-content">
+      <el-main class="main-content qms-main" :data-qms-page="String(route.name || '')">
         <!-- 移动端顶部栏 -->
-        <div v-if="isMobile" class="mobile-header">
+        <div v-if="isMobile" class="mobile-header qms-mobile-header">
           <div class="left-section">
             <el-button
               link
@@ -257,8 +347,17 @@
 </template>
 
 <script setup lang="ts">
+import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
 import DirectoryOperations from '@/components/shell/DirectoryOperations.vue'
-import { Loading, Menu, QuestionFilled, User } from '@element-plus/icons-vue'
+import {
+  Loading,
+  Menu,
+  Moon,
+  QuestionFilled,
+  Sunny,
+  SwitchButton,
+  User,
+} from '@element-plus/icons-vue'
 import {
   ref,
   onUnmounted,
@@ -271,12 +370,14 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useBackupStore } from '@/stores/backup'
 import { http } from '@/http/client'
+import { useAppearance } from '@/composables/useAppearance'
 import { useDeviceType } from '@/composables/useDeviceType'
 import {
   realtimeActive,
   realtimeConnectionState,
   realtimeSupported,
 } from '@/composables/useRealtimeEvents'
+import { setAppearanceRoute } from '@/theme/appearance'
 import { ElMessage, ElMessageBox, type MenuInstance } from 'element-plus'
 import { formatDuration } from '@/utils/timeUtils'
 import { getIconComponent } from '@/components/common/iconRegistry'
@@ -287,8 +388,18 @@ const router = useRouter()
 const authStore = useAuthStore()
 const backupStore = useBackupStore()
 const { isMobile } = useDeviceType()
+const { isDark, safeModeActive, toggleDark, clearCustomCssAndExitSafeMode, exitSafeMode } =
+  useAppearance()
 const isMenuOpen = ref(false)
 const menuRef = useTemplateRef<MenuInstance>('menuRef')
+
+watch(
+  () => route.name,
+  (name) => {
+    setAppearanceRoute(name)
+  },
+  { immediate: true },
+)
 
 // KeepAlive include 匹配组件名，不匹配路由名
 const cachedComponentNames = [
@@ -552,6 +663,23 @@ const openHelp = () => {
   window.open('https://github.com/chen8945/QMediaSync/wiki', '_blank')
 }
 
+const handleMobileMenuEscape = (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && isMenuOpen.value) {
+    isMenuOpen.value = false
+  }
+}
+
+watch(
+  () => isMobile.value && isMenuOpen.value,
+  (open) => {
+    if (open) {
+      document.addEventListener('keydown', handleMobileMenuEscape)
+    } else {
+      document.removeEventListener('keydown', handleMobileMenuEscape)
+    }
+  },
+)
+
 watch(isMobile, (nextIsMobile) => {
   if (!nextIsMobile) {
     isMenuOpen.value = false
@@ -562,23 +690,23 @@ onUnmounted(() => {
   // 清理轮询定时器
   backupStore.stopProgressPolling()
   clearTimeout(menuScrollIdleTimer)
+  document.removeEventListener('keydown', handleMobileMenuEscape)
 })
 </script>
 
 <style>
-/* 正文字体统一由 main.css 声明。 */
 #app {
-  color: #2c3e50;
+  display: flex;
+  flex-direction: column;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
   height: 100vh;
   overflow: hidden;
 }
 
-.common-layout {
-  height: 100vh;
-}
-
+.common-layout,
 .login-layout {
-  height: 100vh;
+  flex: 1;
+  min-height: 0;
 }
 
 .el-container {
@@ -590,68 +718,135 @@ onUnmounted(() => {
   --submenu-fade-in: 0.3s;
   --submenu-fade-out: 0.2s;
 
-  background-color: rgb(244 244 245);
+  background-color: var(--qms-bg-sidebar, #efeff4);
+  border-right: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
   z-index: 1000;
   display: flex;
   flex-direction: column;
 }
 
-.user-info {
-  padding: 20px 15px;
-  /* border-bottom: 1px solid #6e7072; */
-  /* background-color: #9ea2a5; */
+.qms-sidebar-brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 16px 14px 12px;
+  flex: 0 0 auto;
 }
 
-.user-avatar {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background-color: var(--el-color-primary);
+.qms-sidebar-brand__main {
   display: flex;
   align-items: center;
-  justify-content: center;
-  color: white;
-  flex-shrink: 0;
-}
-
-.user-details {
-  flex: 1;
+  gap: 10px;
   min-width: 0;
 }
 
-.username {
-  /* color: #fff; */
+.qms-sidebar-brand__name {
   font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qms-sidebar-theme-btn,
+.qms-sidebar-logout-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: transform 80ms ease;
+}
+
+.qms-sidebar-theme-btn:hover {
+  background: var(--qms-bg-hover, rgba(0, 0, 0, 0.042));
+  color: var(--qms-text-primary, var(--el-text-color-primary));
+}
+
+.qms-sidebar-logout-btn:hover {
+  background: var(--qms-danger-soft, var(--el-color-danger-light-9));
+  color: var(--qms-danger, var(--el-color-danger));
+}
+
+.qms-sidebar-theme-btn:active,
+.qms-sidebar-logout-btn:active {
+  transform: scale(0.92);
+}
+
+.qms-sidebar-user {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
+  flex: 0 0 auto;
+}
+
+.qms-sidebar-user__identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+}
+
+.qms-sidebar-user__icon {
+  flex: 0 0 auto;
+  opacity: 0.8;
+}
+
+.qms-sidebar-user__name {
+  font-size: 12.5px;
   font-weight: 500;
-  margin-bottom: 4px;
-  word-break: break-all;
-}
-
-.logout-btn {
-  color: var(--el-text-color-secondary) !important;
-  font-size: 12px;
-  padding: 0 !important;
-  height: auto !important;
-}
-
-.logout-btn:hover {
-  color: var(--el-color-danger) !important;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .el-menu-vertical {
-  background-color: rgb(244 244 245);
-  /* border-right: none; */
+  --el-menu-bg-color: transparent;
+  --el-menu-hover-bg-color: var(--qms-bg-hover, rgba(0, 0, 0, 0.042));
+  --el-menu-text-color: var(--qms-text-regular, var(--el-text-color-regular));
+  --el-menu-active-color: var(--qms-brand, var(--el-color-primary));
+  --el-menu-item-height: 40px;
+  --el-menu-sub-item-height: 36px;
+
+  background-color: transparent;
+  border-right: none;
+  padding: 4px 10px 10px;
+  overflow-y: auto;
   flex: 1;
   /* 规避 Chromium 缺陷：菜单整体位移后图标 <path> 会被跳过绘制，提升为独立合成层修复 */
   will-change: transform;
 }
 
+.el-aside .el-menu--inline {
+  background-color: transparent;
+}
+
 .el-aside .el-menu-item,
 .el-aside .el-sub-menu__title {
+  border-radius: var(--qms-radius-control, 10px);
+  margin-bottom: 2px;
   transition: none;
+}
+
+.el-aside .el-menu-item.is-active {
+  background-color: var(--qms-bg-active, rgba(0, 122, 255, 0.11));
+  color: var(--qms-brand, var(--el-color-primary));
+  font-weight: 600;
 }
 
 .el-aside.is-menu-scrolling .el-menu-vertical {
@@ -677,8 +872,8 @@ onUnmounted(() => {
 }
 
 .main-content {
-  padding: 20px;
-  background-color: #ffffff;
+  padding: 24px 28px;
+  background-color: var(--qms-bg-canvas, #f5f5f7);
   overflow-y: auto;
 }
 
@@ -709,12 +904,12 @@ onUnmounted(() => {
     left: 0;
     width: 100vw;
     height: 100vh;
-    background-color: rgba(0, 0, 0, 0.5);
+    background-color: rgba(0, 0, 0, 0.45);
     z-index: 1000;
   }
 
   .main-content {
-    padding: 10px;
+    padding: 12px;
     margin-left: 0 !important;
     width: 100% !important;
   }
@@ -725,11 +920,10 @@ onUnmounted(() => {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    background-color: #fff;
-    padding: 10px 15px;
-    margin: -10px -10px 8px -10px;
-    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-    border-radius: 0 0 8px 8px;
+    background-color: var(--qms-bg-surface, var(--el-bg-color));
+    padding: 10px 14px;
+    margin: -12px -12px 10px -12px;
+    border-bottom: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
   }
 
   .mobile-header .left-section {
@@ -743,15 +937,15 @@ onUnmounted(() => {
     flex: 0 0 auto;
     margin-right: 10px;
     font-size: 18px;
-    color: #545c64 !important;
+    color: var(--qms-text-regular, var(--el-text-color-regular)) !important;
   }
 
   .page-title {
     min-width: 0;
     margin: 0;
-    font-size: 18px;
-    font-weight: 500;
-    color: var(--el-text-color-primary);
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--qms-text-primary, var(--el-text-color-primary));
     flex: 1 1 auto;
     overflow-wrap: anywhere;
     word-break: break-word;
@@ -764,20 +958,20 @@ onUnmounted(() => {
 
   .user-btn {
     flex: 0 0 auto;
-    color: #545c64 !important;
+    color: var(--qms-text-regular, var(--el-text-color-regular)) !important;
     font-size: 18px;
   }
 
   .mobile-aside .el-menu-item,
   .mobile-aside .el-sub-menu__title {
-    height: 56px !important;
-    line-height: 56px !important;
+    height: 48px !important;
+    line-height: 48px !important;
   }
 
   .mobile-aside .el-menu-item > .el-icon,
   .mobile-aside .el-sub-menu__title > .el-icon:not(.el-sub-menu__icon-arrow) {
-    width: 24px;
-    margin-right: 12px;
+    width: 22px;
+    margin-right: 10px;
   }
 }
 
@@ -803,23 +997,23 @@ onUnmounted(() => {
 /* 平板端适配 */
 @media (min-width: 769px) and (max-width: 1024px) {
   .main-content {
-    padding: 15px;
+    padding: 18px;
   }
 }
 
 /* 小屏移动设备优化 */
 @media (max-width: 480px) {
-  .mobile-aside {
-    width: 280px !important;
+  .el-aside.mobile-aside {
+    width: min(264px, 82vw);
   }
 
   .main-content {
-    padding: 8px;
+    padding: 10px;
   }
 
   .mobile-header {
     padding: 8px 12px;
-    margin: -8px -8px 8px -8px;
+    margin: -10px -10px 8px -10px;
   }
 
   .page-title {
@@ -830,7 +1024,7 @@ onUnmounted(() => {
 /* 滚动条样式统一，普通主内容容器使用 6px；日志容器在自身样式中覆盖为 8px。 */
 html {
   scrollbar-width: thin;
-  scrollbar-color: #c1c1c1 #f1f1f1;
+  scrollbar-color: var(--qms-border-default, #c1c1c1) transparent;
 }
 
 ::-webkit-scrollbar {
@@ -838,16 +1032,16 @@ html {
 }
 
 ::-webkit-scrollbar-track {
-  background: #f1f1f1;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #c1c1c1;
+  background: var(--qms-border-default, #c1c1c1);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #a1a1a1;
+  background: var(--qms-border-strong, #a1a1a1);
 }
 
 /* 备份进度弹窗样式 */

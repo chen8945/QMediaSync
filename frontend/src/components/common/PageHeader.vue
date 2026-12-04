@@ -113,7 +113,7 @@ const headerClasses = computed(() => [
   display: flex;
   min-width: 0;
   align-items: flex-start;
-  gap: 12px;
+  gap: 10px;
 }
 
 .qms-page-header__icon {
@@ -121,12 +121,12 @@ const headerClasses = computed(() => [
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 31px;
+  width: 20px;
+  height: 26px;
   border-radius: 0;
   background: transparent;
-  color: var(--el-color-primary, var(--el-color-primary));
-  font-size: 24px;
+  color: var(--qms-brand, var(--el-color-primary));
+  font-size: 20px;
 }
 
 .qms-page-header__copy {
@@ -135,19 +135,20 @@ const headerClasses = computed(() => [
 
 .qms-page-header__title {
   margin: 0;
-  color: var(--el-text-color-primary, var(--el-text-color-primary));
-  font-size: 24px;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
+  font-size: 20px;
   font-weight: 600;
-  line-height: 1.35;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
 
 .qms-page-header__description {
   max-width: 760px;
-  margin: 4px 0 0;
-  color: var(--el-text-color-secondary, var(--el-text-color-regular));
-  font-size: 14px;
-  line-height: 1.5;
+  margin: 3px 0 0;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  font-size: 12.5px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
@@ -260,6 +261,20 @@ const headerClasses = computed(() => [
 
   .qms-page-header.qms-page-header--show-identity-mobile .qms-page-header__identity {
     display: flex;
+  }
+
+  .qms-page-header__icon {
+    width: 18px;
+    height: 22px;
+    font-size: 18px;
+  }
+
+  .qms-page-header__title {
+    font-size: 17px;
+  }
+
+  .qms-page-header__description {
+    font-size: 12px;
   }
 
   .qms-page-header__actions {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  formatDuration,
   formatRelativeTime,
   formatMaybeUnixDateTime,
   formatUnixDate,
@@ -63,5 +64,12 @@ describe('timeUtils', () => {
     expect(formatRelativeTime(future, now)).toBe(formatByRuntime(future))
     expect(formatRelativeTime(null, now)).toBe('-')
     expect(formatRelativeTime('not a date', now)).toBe('-')
+  })
+
+  it('将 0 秒耗时格式化为 0 秒而不是缺失占位符', () => {
+    expect(formatDuration(0)).toBe('0 秒')
+    expect(formatDuration(-5)).toBe('0 秒')
+    expect(formatDuration(65)).toBe('1 分 5 秒')
+    expect(formatDuration(3661)).toBe('1 小时 1 分 1 秒')
   })
 })

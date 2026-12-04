@@ -6,6 +6,48 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
     <title>QMediaSync</title>
+    <script>
+      ;(() => {
+        try {
+          const raw = localStorage.getItem('qms:appearance:v1')
+          const saved = raw ? JSON.parse(raw) : null
+          const pref = saved && typeof saved.theme === 'string' ? saved.theme : 'light'
+          const darkThemes = { dark: true, 'midnight-titanium': true }
+          const validThemes = {
+            light: true,
+            dark: true,
+            starlight: true,
+            'midnight-titanium': true,
+          }
+          const prefersDark =
+            typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches
+          const hasSafe = (query) => {
+            const val = new URLSearchParams(query).get('safe_theme')
+            return val === '1' || val === 'true'
+          }
+          const hashIdx = location.hash.indexOf('?')
+          const safe =
+            hasSafe(location.search.slice(1)) ||
+            (hashIdx >= 0 && hasSafe(location.hash.slice(hashIdx + 1)))
+          const theme =
+            pref === 'system'
+              ? prefersDark
+                ? 'dark'
+                : 'light'
+              : validThemes[pref]
+                ? pref
+                : 'light'
+          const isDark = Boolean(darkThemes[theme])
+          const root = document.documentElement
+          root.setAttribute('data-theme', theme)
+          root.classList.toggle('dark', isDark)
+          root.style.colorScheme = isDark ? 'dark' : 'light'
+          if (safe) root.setAttribute('data-safe-theme', '1')
+        } catch {
+          // 忽略受限存储环境
+        }
+      })()
+    </script>
   </head>
   <body>
     <div id="app"></div>

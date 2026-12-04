@@ -1,0 +1,453 @@
+/* =========================================================================
+ * QMediaSync Apple HIG Craft Design Tokens & Shared Primitives
+ * 默认值对应「晴空浅色 (light)」主题；其它主题在 assets/themes/*.css 覆盖。
+ * 性能红线：零毛玻璃滤镜、零阴影过渡、零全站破坏性重置。
+ * ========================================================================= */
+
+:root {
+  color-scheme: light;
+
+  /* 字体栈 */
+  --qms-font-sans:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+  --qms-font-mono:
+    ui-monospace, 'SF Mono', 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+
+  /* 画布与表面层级 */
+  --qms-bg-canvas: #f5f5f7;
+  --qms-bg-sidebar: #efeff4;
+  --qms-bg-surface: #ffffff;
+  --qms-bg-grouped: #f5f5f7;
+  --qms-bg-subtle: #fafafa;
+  --qms-bg-track: rgba(118, 118, 128, 0.12);
+  --qms-bg-hover: rgba(0, 0, 0, 0.042);
+  --qms-bg-active: rgba(0, 122, 255, 0.11);
+
+  /* 分割线与边框 */
+  --qms-hairline: rgba(60, 60, 67, 0.1);
+  --qms-border-subtle: rgba(0, 0, 0, 0.065);
+  --qms-border-default: rgba(0, 0, 0, 0.12);
+  --qms-border-strong: rgba(0, 0, 0, 0.22);
+
+  /* 文本层级 */
+  --qms-text-primary: #1d1d1f;
+  --qms-text-regular: #424245;
+  --qms-text-secondary: #6e6e73;
+  --qms-text-muted: #86868b;
+
+  /* 品牌主色 */
+  --qms-brand: #007aff;
+  --qms-brand-hover: #0066d6;
+  --qms-brand-muted: #66afff;
+  --qms-brand-soft: rgba(0, 122, 255, 0.1);
+  --qms-brand-border: rgba(0, 122, 255, 0.22);
+
+  /* 3B 全主题自适应液态玻璃图标 Token */
+  --qms-icon-bg: linear-gradient(150deg, #2e9bff 0%, #0070f3 56%, #3b46d6 100%);
+  --qms-icon-rim: inset 0 1px 0 rgba(255, 255, 255, 0.36), 0 4px 12px -2px rgba(0, 112, 243, 0.38);
+  --qms-logo-q-a: #ffffff;
+  --qms-logo-q-b: #d6ecff;
+  --qms-logo-q-c: #b9dcff;
+  --qms-logo-cloud-a: rgba(255, 255, 255, 0.46);
+  --qms-logo-cloud-b: rgba(214, 236, 255, 0.22);
+  --qms-logo-cloud-stroke: rgba(255, 255, 255, 0.72);
+  --qms-logo-play: #ffffff;
+  --qms-logo-sheen: rgba(255, 255, 255, 0.75);
+
+  /* 辅色与语义状态 */
+  --qms-accent: #5856d6;
+  --qms-accent-soft: rgba(88, 86, 214, 0.1);
+  --qms-accent-border: rgba(88, 86, 214, 0.22);
+  --qms-teal: #0b96aa;
+  --qms-teal-soft: rgba(48, 176, 199, 0.12);
+
+  --qms-status-running: #34c759;
+  --qms-status-running-bar: linear-gradient(90deg, #34c759, #30d158);
+  --qms-status-running-ring: rgba(52, 199, 89, 0.22);
+  --qms-status-waiting: #ff9500;
+  --qms-status-waiting-bar: linear-gradient(90deg, #ff9500, #ffb340);
+  --qms-status-waiting-ring: rgba(255, 149, 0, 0.22);
+  --qms-status-danger: #d92d20;
+  --qms-status-idle: #e5e5ea;
+
+  --qms-success: #1b8a3c;
+  --qms-success-soft: rgba(52, 199, 89, 0.12);
+  --qms-success-border: rgba(52, 199, 89, 0.24);
+  --qms-warning: #bd6500;
+  --qms-warning-soft: rgba(255, 149, 0, 0.12);
+  --qms-warning-border: rgba(255, 149, 0, 0.24);
+  --qms-danger: #d92d20;
+  --qms-danger-soft: rgba(255, 59, 48, 0.1);
+  --qms-danger-border: rgba(255, 59, 48, 0.22);
+  --qms-info: #5c5c60;
+  --qms-info-soft: rgba(142, 142, 147, 0.14);
+  --qms-info-border: rgba(142, 142, 147, 0.22);
+
+  /* 开关与布局尺度 */
+  --qms-switch-off: #e5e5ea;
+  --qms-switch-on: #34c759;
+  --qms-sidebar-width: 236px;
+
+  /* 4 档同心圆角（附别名兼容 --qms-radius-md/lg/xl） */
+  --qms-radius-card: 18px;
+  --qms-radius-inner: 12px;
+  --qms-radius-control: 10px;
+  --qms-radius-pill: 999px;
+  --qms-radius-xl: var(--qms-radius-card);
+  --qms-radius-lg: var(--qms-radius-inner);
+  --qms-radius-md: var(--qms-radius-control);
+
+  /* 静态微层柔光阴影（禁止过渡 box-shadow） */
+  --qms-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03), 0 8px 24px -4px rgba(0, 0, 0, 0.055);
+  --qms-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04), 0 3px 10px -2px rgba(0, 0, 0, 0.04);
+  --qms-card-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --qms-shadow-pop: 0 14px 40px -4px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+
+  /* 代码与图表 */
+  --qms-code-bg: #ebebf0;
+  --qms-code-pre-bg: #f5f5f7;
+  --qms-chart-grid: rgba(60, 60, 67, 0.1);
+}
+
+/* =========================================================================
+ * Element Plus 语义变量桥接（同级覆盖 element-plus/theme-chalk/dark/css-vars.css）
+ * ========================================================================= */
+:root,
+html.dark,
+html[data-theme] {
+  --el-font-family: var(--qms-font-sans);
+
+  --el-color-primary: var(--qms-brand);
+  --el-color-primary-light-3: var(--qms-brand-hover);
+  --el-color-primary-light-5: var(--qms-brand-muted);
+  --el-color-primary-light-7: var(--qms-brand-border);
+  --el-color-primary-light-8: var(--qms-brand-border);
+  --el-color-primary-light-9: var(--qms-brand-soft);
+  --el-color-primary-dark-2: var(--qms-brand-hover);
+
+  --el-color-success: var(--qms-success);
+  --el-color-success-light-7: var(--qms-success-border);
+  --el-color-success-light-8: var(--qms-success-border);
+  --el-color-success-light-9: var(--qms-success-soft);
+
+  --el-color-warning: var(--qms-warning);
+  --el-color-warning-light-7: var(--qms-warning-border);
+  --el-color-warning-light-8: var(--qms-warning-border);
+  --el-color-warning-light-9: var(--qms-warning-soft);
+
+  --el-color-danger: var(--qms-danger);
+  --el-color-danger-light-7: var(--qms-danger-border);
+  --el-color-danger-light-8: var(--qms-danger-border);
+  --el-color-danger-light-9: var(--qms-danger-soft);
+
+  --el-color-error: var(--qms-danger);
+  --el-color-error-light-7: var(--qms-danger-border);
+  --el-color-error-light-8: var(--qms-danger-border);
+  --el-color-error-light-9: var(--qms-danger-soft);
+
+  --el-color-info: var(--qms-info);
+  --el-color-info-light-7: var(--qms-info-border);
+  --el-color-info-light-8: var(--qms-info-border);
+  --el-color-info-light-9: var(--qms-info-soft);
+
+  --el-bg-color: var(--qms-bg-surface);
+  --el-bg-color-page: var(--qms-bg-canvas);
+  --el-bg-color-overlay: var(--qms-bg-surface);
+
+  --el-text-color-primary: var(--qms-text-primary);
+  --el-text-color-regular: var(--qms-text-regular);
+  --el-text-color-secondary: var(--qms-text-secondary);
+  --el-text-color-placeholder: var(--qms-text-muted);
+  --el-text-color-disabled: var(--qms-text-muted);
+
+  --el-border-color: var(--qms-border-default);
+  --el-border-color-light: var(--qms-border-subtle);
+  --el-border-color-lighter: var(--qms-hairline);
+  --el-border-color-extra-light: var(--qms-hairline);
+  --el-border-color-dark: var(--qms-border-strong);
+  --el-border-color-darker: var(--qms-border-strong);
+
+  --el-fill-color: var(--qms-bg-grouped);
+  --el-fill-color-light: var(--qms-bg-subtle);
+  --el-fill-color-lighter: var(--qms-bg-grouped);
+  --el-fill-color-extra-light: var(--qms-bg-subtle);
+  --el-fill-color-dark: var(--qms-bg-track);
+  --el-fill-color-darker: var(--qms-bg-track);
+  --el-fill-color-blank: var(--qms-bg-surface);
+
+  --el-border-radius-base: var(--qms-radius-control);
+  --el-border-radius-small: 8px;
+  --el-border-radius-round: var(--qms-radius-pill);
+
+  --el-box-shadow: var(--qms-shadow-pop);
+  --el-box-shadow-light: var(--qms-shadow-card);
+  --el-box-shadow-lighter: var(--qms-shadow-sm);
+  --el-box-shadow-dark: var(--qms-shadow-pop);
+
+  --el-card-bg-color: var(--qms-bg-surface);
+  --el-card-border-color: var(--qms-border-subtle);
+  --el-card-border-radius: var(--qms-radius-card);
+  --el-dialog-border-radius: var(--qms-radius-card);
+  --el-switch-on-color: var(--qms-switch-on);
+  --el-switch-off-color: var(--qms-switch-off);
+}
+
+/* =========================================================================
+ * 共享 Apple HIG 原语类（稳定公共契约，供页面与用户自定义 CSS 复用）
+ * ========================================================================= */
+.qms-card {
+  background: var(--qms-bg-surface);
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-card);
+  box-shadow: var(--qms-shadow-card), var(--qms-card-bevel, none);
+}
+
+.qms-card-sm {
+  background: var(--qms-bg-surface);
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner);
+  box-shadow: var(--qms-shadow-sm), var(--qms-card-bevel, none);
+}
+
+.qms-card-interactive {
+  transition: border-color 120ms ease;
+}
+
+.qms-card-interactive:hover {
+  border-color: var(--qms-border-default);
+}
+
+.qms-card-status-bar {
+  height: 3px;
+  width: 100%;
+}
+
+.qms-grouped-list {
+  background: var(--qms-bg-grouped);
+  border-radius: var(--qms-radius-inner);
+  overflow: hidden;
+}
+
+.qms-grouped-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+
+.qms-grouped-row + .qms-grouped-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 14px;
+  height: 1px;
+  background: var(--qms-hairline);
+}
+
+.qms-setting-row {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+}
+
+.qms-setting-row + .qms-setting-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 20px;
+  right: 20px;
+  height: 1px;
+  background: var(--qms-hairline);
+}
+
+.qms-detail-card {
+  background: var(--qms-bg-surface);
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner);
+  padding: 14px 16px;
+}
+
+.qms-detail-label {
+  font-size: 12px;
+  color: var(--qms-text-secondary);
+  margin-bottom: 3px;
+}
+
+.qms-detail-val {
+  font-size: 13px;
+  color: var(--qms-text-primary);
+  word-break: break-all;
+}
+
+.qms-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.qms-mono {
+  font-family: var(--qms-font-mono);
+}
+
+/* 语义化 Markdown 正文排版（替代 github-markdown-css，全主题自动适配） */
+.qms-prose {
+  color: var(--qms-text-regular);
+  font-size: 13.5px;
+  line-height: 1.75;
+  overflow-wrap: break-word;
+}
+
+.qms-prose h1,
+.qms-prose h2,
+.qms-prose h3,
+.qms-prose h4 {
+  color: var(--qms-text-primary);
+  font-weight: 600;
+  line-height: 1.35;
+  margin: 18px 0 8px;
+}
+
+.qms-prose h1 {
+  font-size: 18px;
+}
+
+.qms-prose h2 {
+  font-size: 16px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--qms-hairline);
+}
+
+.qms-prose h3 {
+  font-size: 15px;
+}
+
+.qms-prose h4 {
+  font-size: 14px;
+}
+
+.qms-prose > :first-child {
+  margin-top: 0;
+}
+
+.qms-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.qms-prose p {
+  margin: 8px 0;
+}
+
+.qms-prose ul,
+.qms-prose ol {
+  padding-left: 20px;
+  margin: 8px 0 12px;
+}
+
+.qms-prose li {
+  margin: 4px 0;
+}
+
+.qms-prose a {
+  color: var(--qms-brand);
+  text-decoration: none;
+}
+
+.qms-prose a:hover {
+  text-decoration: underline;
+}
+
+.qms-prose blockquote {
+  margin: 10px 0;
+  padding: 6px 14px;
+  border-left: 3px solid var(--qms-brand-border);
+  background: var(--qms-bg-grouped);
+  border-radius: 0 var(--qms-radius-control) var(--qms-radius-control) 0;
+  color: var(--qms-text-secondary);
+}
+
+.qms-prose hr {
+  border: 0;
+  border-top: 1px solid var(--qms-hairline);
+  margin: 14px 0;
+}
+
+.qms-prose code {
+  font-family: var(--qms-font-mono);
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--qms-code-bg);
+  color: var(--qms-text-primary);
+}
+
+.qms-prose pre {
+  margin: 10px 0;
+  padding: 12px 14px;
+  border-radius: var(--qms-radius-inner);
+  border: 1px solid var(--qms-border-subtle);
+  background: var(--qms-code-pre-bg);
+  overflow-x: auto;
+}
+
+.qms-prose pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.qms-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 12px 0;
+  font-size: 13px;
+}
+
+.qms-prose th,
+.qms-prose td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--qms-hairline);
+  text-align: left;
+}
+
+.qms-prose th {
+  color: var(--qms-text-primary);
+  font-weight: 600;
+  background: var(--qms-bg-grouped);
+}
+
+/* =========================================================================
+ * 克制合成器微按压触感 & 键盘焦点环
+ * ========================================================================= */
+.el-button {
+  transition:
+    transform 80ms ease,
+    background-color 100ms ease,
+    border-color 100ms ease,
+    color 100ms ease;
+}
+
+.el-button:active:not(.is-disabled) {
+  transform: scale(0.97);
+}
+
+:is(button, a, select, [tabindex]):focus-visible,
+:is(input, textarea):not(.el-input__inner):not(.el-textarea__inner):focus-visible {
+  outline: 2px solid var(--qms-brand);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

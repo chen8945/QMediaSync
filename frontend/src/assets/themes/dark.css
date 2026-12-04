@@ -1,0 +1,82 @@
+/* 午夜深邃 (dark) */
+html[data-theme='dark'] {
+  color-scheme: dark;
+
+  --qms-bg-canvas: #0f0f11;
+  --qms-bg-sidebar: #161618;
+  --qms-bg-surface: #1c1c1e;
+  --qms-bg-grouped: #252528;
+  --qms-bg-subtle: #202023;
+  --qms-bg-track: rgba(118, 118, 128, 0.28);
+  --qms-bg-hover: rgba(255, 255, 255, 0.065);
+  --qms-bg-active: rgba(10, 132, 255, 0.18);
+
+  --qms-hairline: rgba(255, 255, 255, 0.085);
+  --qms-border-subtle: rgba(255, 255, 255, 0.085);
+  --qms-border-default: rgba(255, 255, 255, 0.14);
+  --qms-border-strong: rgba(255, 255, 255, 0.25);
+
+  --qms-text-primary: #f5f5f7;
+  --qms-text-regular: #d1d1d6;
+  --qms-text-secondary: #a1a1a6;
+  --qms-text-muted: #76767b;
+
+  --qms-brand: #0a84ff;
+  --qms-brand-hover: #409cff;
+  --qms-brand-muted: #285d99;
+  --qms-brand-soft: rgba(10, 132, 255, 0.17);
+  --qms-brand-border: rgba(10, 132, 255, 0.32);
+
+  --qms-icon-bg: linear-gradient(155deg, #282b34 0%, #15171e 100%);
+  --qms-icon-rim:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 0 1px rgba(255, 255, 255, 0.09),
+    0 4px 14px rgba(0, 0, 0, 0.48);
+  --qms-logo-q-a: #5ac8fa;
+  --qms-logo-q-b: #0a84ff;
+  --qms-logo-q-c: #6366f1;
+  --qms-logo-cloud-a: rgba(90, 200, 250, 0.42);
+  --qms-logo-cloud-b: rgba(10, 132, 255, 0.2);
+  --qms-logo-cloud-stroke: rgba(147, 220, 255, 0.68);
+  --qms-logo-play: #ffffff;
+  --qms-logo-sheen: rgba(255, 255, 255, 0.56);
+
+  --qms-accent: #8280ff;
+  --qms-accent-soft: rgba(130, 128, 255, 0.18);
+  --qms-accent-border: rgba(130, 128, 255, 0.3);
+  --qms-teal: #64d2ff;
+  --qms-teal-soft: rgba(100, 210, 255, 0.14);
+
+  --qms-status-running: #30d158;
+  --qms-status-running-bar: linear-gradient(90deg, #30d158, #63e6be);
+  --qms-status-running-ring: rgba(48, 209, 88, 0.25);
+  --qms-status-waiting: #ff9f0a;
+  --qms-status-waiting-bar: linear-gradient(90deg, #ff9f0a, #ffd60a);
+  --qms-status-waiting-ring: rgba(255, 159, 10, 0.25);
+  --qms-status-danger: #ff6961;
+  --qms-status-idle: #2c2c2e;
+
+  --qms-success: #30d158;
+  --qms-success-soft: rgba(48, 209, 88, 0.16);
+  --qms-success-border: rgba(48, 209, 88, 0.3);
+  --qms-warning: #ffb340;
+  --qms-warning-soft: rgba(255, 159, 10, 0.16);
+  --qms-warning-border: rgba(255, 159, 10, 0.3);
+  --qms-danger: #ff6961;
+  --qms-danger-soft: rgba(255, 69, 58, 0.16);
+  --qms-danger-border: rgba(255, 69, 58, 0.3);
+  --qms-info: #c7c7cc;
+  --qms-info-soft: rgba(142, 142, 147, 0.2);
+  --qms-info-border: rgba(142, 142, 147, 0.3);
+
+  --qms-switch-off: #39393d;
+  --qms-switch-on: #30d158;
+
+  --qms-shadow-card: 0 4px 20px rgba(0, 0, 0, 0.44);
+  --qms-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.34);
+  --qms-card-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.075);
+  --qms-shadow-pop: 0 20px 44px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.11);
+
+  --qms-code-bg: #2c2c2e;
+  --qms-code-pre-bg: #141416;
+  --qms-chart-grid: rgba(255, 255, 255, 0.08);
+}

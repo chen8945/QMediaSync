@@ -33,9 +33,15 @@ describe('HTTP 客户端组织', () => {
 
   it('应用入口通过 HTTP 客户端模块配置 Axios', () => {
     const source = readFileSync(mainPath, 'utf8')
+    const httpClientImport = source.match(
+      /import\s*\{([\s\S]*?)\}\s*from\s*['"]@\/http\/client['"]/,
+    )
 
-    expect(source).toContain("import { configureHttpClient, http, httpKey } from '@/http/client'")
-    expect(source).not.toContain("import axios from 'axios'")
+    expect(httpClientImport).not.toBeNull()
+    for (const symbol of ['configureHttpClient', 'http', 'httpKey']) {
+      expect(httpClientImport?.[1]).toMatch(new RegExp(`\\b${symbol}\\b`))
+    }
+    expect(source).not.toMatch(/import\s+axios\s+from\s+['"]axios['"]/)
     expect(source).toContain('configureHttpClient({')
     expect(source).toContain('app.provide(httpKey, http)')
     expect(source).not.toContain("app.provide('$http', http)")

@@ -125,6 +125,53 @@ describe('同步目录领域 API', () => {
     expect(update.timeout).toBe(10000)
   })
 
+  it('聚合保存目录监控上传规则时不携带已移除的内置计时字段', async () => {
+    const rulePayload: SaveSyncPathPayload = {
+      ...payload,
+      directory_upload: {
+        enabled: true,
+        rules: [
+          {
+            client_id: 'rule-1',
+            id: 0,
+            enabled: true,
+            monitor_path: '/media/upload',
+            remote_root_path: '/remote/upload',
+            remote_root_id: 'cid-1',
+            recursive: true,
+            watch_mode: 'auto',
+            upload_metadata: true,
+            startup_scan_enabled: true,
+            processed_cache_ttl_seconds: 3600,
+            delete_source_after_success: false,
+            ignore_patterns: ['*.tmp'],
+            overwrite_mode: 'skip_same',
+          },
+        ],
+      },
+    }
+    const { http, adapter } = createHTTP(
+      { sync_path: saved.sync_path, directory_upload: rulePayload.directory_upload },
+      200,
+      [],
+    )
+
+    await saveSyncPathAggregate(http, 0, rulePayload, 'rule-key')
+
+    const sent = JSON.parse(adapter.mock.calls[0]![0].data) as {
+      directory_upload: { enabled: boolean; rules: Record<string, unknown>[] }
+    }
+    expect(sent.directory_upload.rules).toHaveLength(1)
+    for (const removedField of [
+      'stability_seconds',
+      'stability_check_interval_seconds',
+      'stability_required_count',
+      'rescan_interval_seconds',
+    ]) {
+      expect(sent.directory_upload.rules[0]).not.toHaveProperty(removedField)
+    }
+  })
+
   it('写入超时不重试，调用方显式重试仍可复用原键', async () => {
     const { http, adapter } = createHTTP(
       { sync_path: saved.sync_path, directory_upload: saved.directory_upload },

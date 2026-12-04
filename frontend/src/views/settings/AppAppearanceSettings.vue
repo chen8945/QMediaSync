@@ -1,0 +1,646 @@
+<script setup lang="ts">
+import { computed, ref, useTemplateRef, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import PageHeader from '@/components/common/PageHeader.vue'
+import { useAppearance } from '@/composables/useAppearance'
+import { MAX_CUSTOM_CSS_BYTES, validateCustomCss } from '@/theme/appearance'
+import type { BuiltinThemeId } from '@/theme/registry'
+
+const {
+  themes,
+  themePreference,
+  resolvedTheme,
+  safeModeActive,
+  customCss,
+  customCssEnabled,
+  setTheme,
+  applyCustomCss,
+  setCustomCssEnabled,
+  resetCustomCss,
+  clearCustomCssAndExitSafeMode,
+  exitSafeMode,
+  exportCustomCss,
+  importCustomCss,
+} = useAppearance()
+
+const draftCss = ref(customCss.value)
+const feedbackError = ref('')
+const feedbackWarnings = ref<string[]>([])
+const fileInputRef = useTemplateRef<HTMLInputElement>('fileInputRef')
+
+watch(customCss, (next) => {
+  if (draftCss.value !== next) {
+    draftCss.value = next
+  }
+})
+
+const followSystem = computed({
+  get: () => themePreference.value === 'system',
+  set: (enabled: boolean) => {
+    setTheme(enabled ? 'system' : resolvedTheme.value.id)
+  },
+})
+
+const customCssSwitch = computed({
+  get: () => customCssEnabled.value,
+  set: (enabled: boolean) => {
+    setCustomCssEnabled(enabled)
+  },
+})
+
+const draftValidation = computed(() => validateCustomCss(draftCss.value))
+const isOverSizeLimit = computed(() => draftValidation.value.bytes > MAX_CUSTOM_CSS_BYTES)
+const hasUnsavedCss = computed(() => draftCss.value !== customCss.value)
+const hasExportableCss = computed(() => customCss.value.trim().length > 0)
+
+const formatBytes = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} B`
+  return `${(bytes / 1024).toFixed(1)} KB`
+}
+
+const isThemeCardSelected = (themeId: BuiltinThemeId): boolean => resolvedTheme.value.id === themeId
+
+const handleSelectTheme = (themeId: BuiltinThemeId) => {
+  setTheme(themeId)
+}
+
+const handleApplyCss = () => {
+  const result = applyCustomCss(draftCss.value)
+  feedbackError.value = result.error ?? ''
+  feedbackWarnings.value = result.warnings
+
+  if (!result.ok) {
+    ElMessage.error(result.error ?? '自定义样式校验未通过')
+    return
+  }
+
+  if (result.warnings.length > 0) {
+    ElMessage.warning('自定义样式已应用，但存在性能或外部资源提示')
+  } else if (draftCss.value.trim()) {
+    ElMessage.success('自定义样式已应用')
+  } else {
+    ElMessage.success('已清空自定义样式')
+  }
+}
+
+const handleResetCss = () => {
+  resetCustomCss()
+  draftCss.value = ''
+  feedbackError.value = ''
+  feedbackWarnings.value = []
+  ElMessage.success('已恢复默认样式')
+}
+
+const triggerImportCss = () => {
+  fileInputRef.value?.click()
+}
+
+const handleImportFile = async (event: Event) => {
+  const input = event.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (!file) return
+
+  try {
+    if (file.size > MAX_CUSTOM_CSS_BYTES * 2) {
+      feedbackError.value = '所选样式文件过大，请控制在 32 KB 以内。'
+      feedbackWarnings.value = []
+      ElMessage.error(feedbackError.value)
+      return
+    }
+    const content = await file.text()
+    const result = importCustomCss(content)
+    feedbackError.value = result.error ?? ''
+    feedbackWarnings.value = result.warnings
+
+    if (!result.ok) {
+      ElMessage.error(result.error ?? '导入样式校验未通过')
+      return
+    }
+
+    draftCss.value = content
+    if (result.warnings.length > 0) {
+      ElMessage.warning('样式文件已导入并应用，请留意下方提示')
+    } else {
+      ElMessage.success('样式文件已导入并应用')
+    }
+  } catch {
+    feedbackError.value = '读取样式文件失败，请确认文件可正常读取。'
+    feedbackWarnings.value = []
+    ElMessage.error(feedbackError.value)
+  } finally {
+    if (input) input.value = ''
+  }
+}
+
+const handleExportCss = () => {
+  if (!exportCustomCss()) {
+    ElMessage.info('当前没有可导出的已应用样式')
+    return
+  }
+  ElMessage.success('已导出样式文件')
+}
+
+const handleClearAndExitSafeMode = () => {
+  clearCustomCssAndExitSafeMode()
+  draftCss.value = ''
+  feedbackError.value = ''
+  feedbackWarnings.value = []
+  ElMessage.success('已清空自定义样式并退出安全模式')
+}
+
+const handleExitSafeMode = () => {
+  exitSafeMode()
+  ElMessage.success('已退出安全模式')
+}
+</script>
+
+<template>
+  <div class="appearance-settings-page">
+    <PageHeader />
+
+    <div class="appearance-content">
+      <section v-if="safeModeActive" class="qms-card safe-mode-card" role="status">
+        <div class="safe-mode-copy">
+          <div class="safe-mode-title">当前处于安全模式（?safe_theme=1）</div>
+          <p class="safe-mode-desc">
+            已暂时跳过全部自定义样式，你可以清空样式后恢复正常，或直接退出安全模式。
+          </p>
+        </div>
+        <div class="safe-mode-actions">
+          <el-button type="danger" size="small" @click="handleClearAndExitSafeMode">
+            清空并恢复
+          </el-button>
+          <el-button size="small" @click="handleExitSafeMode">退出安全模式</el-button>
+        </div>
+      </section>
+
+      <section class="appearance-section">
+        <div class="section-heading">主题配色</div>
+
+        <div class="theme-grid">
+          <button
+            v-for="theme in themes"
+            :key="theme.id"
+            type="button"
+            class="qms-card qms-card-interactive theme-card"
+            :class="{ 'is-selected': isThemeCardSelected(theme.id) }"
+            :aria-pressed="isThemeCardSelected(theme.id)"
+            :data-theme-option="theme.id"
+            @click="handleSelectTheme(theme.id)"
+          >
+            <div
+              class="theme-preview"
+              :style="{ background: theme.preview.canvas }"
+              aria-hidden="true"
+            >
+              <div class="theme-preview-sidebar" :style="{ background: theme.preview.sidebar }">
+                <span class="preview-bar is-accent" :style="{ background: theme.preview.brand }" />
+                <span class="preview-bar is-line" :style="{ background: theme.preview.ink }" />
+                <span class="preview-bar is-short" :style="{ background: theme.preview.ink }" />
+              </div>
+              <div class="theme-preview-main">
+                <div class="preview-mini-card" :style="{ background: theme.preview.surface }">
+                  <span
+                    class="preview-bar is-brand-line"
+                    :style="{ background: theme.preview.brand }"
+                  />
+                  <span class="preview-bar is-muted" :style="{ background: theme.preview.ink }" />
+                </div>
+                <div class="preview-mini-card" :style="{ background: theme.preview.surface }">
+                  <span class="preview-bar is-mid" :style="{ background: theme.preview.ink }" />
+                  <span class="preview-bar is-muted" :style="{ background: theme.preview.ink }" />
+                </div>
+              </div>
+            </div>
+
+            <div class="theme-card-head">
+              <span class="theme-card-label">{{ theme.label }}</span>
+              <el-tag
+                size="small"
+                round
+                :type="isThemeCardSelected(theme.id) ? 'primary' : 'info'"
+                effect="light"
+              >
+                {{ isThemeCardSelected(theme.id) ? '使用中' : theme.badge }}
+              </el-tag>
+            </div>
+
+            <p class="theme-card-desc">{{ theme.description }}</p>
+          </button>
+        </div>
+
+        <div class="qms-card follow-system-card">
+          <div class="qms-setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">跟随系统外观</div>
+              <div class="setting-desc">
+                自动随设备浅色或深色模式切换（当前匹配：{{ resolvedTheme.label }}）
+              </div>
+            </div>
+            <el-switch v-model="followSystem" aria-label="跟随系统外观" />
+          </div>
+        </div>
+      </section>
+
+      <section class="appearance-section">
+        <div class="section-heading">自定义样式 (CSS)</div>
+
+        <div class="qms-card custom-css-card">
+          <div class="qms-setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">启用自定义样式</div>
+              <div class="setting-desc">
+                仅保存在当前浏览器，不影响其他设备。可随时关闭开关对比效果。
+              </div>
+            </div>
+            <el-switch v-model="customCssSwitch" aria-label="启用自定义样式" />
+          </div>
+
+          <div class="custom-css-body">
+            <p class="custom-css-hint">
+              点击「应用样式」后才会生效。若误写样式导致页面异常，在网址末尾加上
+              <code class="qms-mono">?safe_theme=1</code> 即可临时跳过并恢复默认（登录页不受影响）。
+            </p>
+
+            <textarea
+              v-model="draftCss"
+              class="custom-css-editor qms-mono"
+              rows="7"
+              spellcheck="false"
+              aria-label="自定义 CSS 样式内容"
+              placeholder=".qms-shell {
+  --qms-brand: #5856d6;
+  --qms-radius-card: 14px;
+}"
+            />
+
+            <div class="editor-meta">
+              <span class="editor-bytes qms-tabular" :class="{ 'is-over-limit': isOverSizeLimit }">
+                已用 {{ formatBytes(draftValidation.bytes) }} / 32 KB
+              </span>
+              <span v-if="hasUnsavedCss" class="editor-dirty"
+                >内容已修改，点击「应用样式」生效</span
+              >
+            </div>
+
+            <el-alert
+              v-if="feedbackError"
+              type="error"
+              :title="feedbackError"
+              :closable="false"
+              show-icon
+            />
+
+            <el-alert
+              v-if="feedbackWarnings.length > 0"
+              type="warning"
+              title="样式提示"
+              :description="feedbackWarnings.join('；')"
+              :closable="false"
+              show-icon
+            />
+
+            <div class="custom-css-actions">
+              <el-button type="primary" @click="handleApplyCss">应用样式</el-button>
+              <el-button @click="handleResetCss">恢复默认</el-button>
+              <el-button @click="triggerImportCss">导入样式</el-button>
+              <el-button :disabled="!hasExportableCss" @click="handleExportCss">导出样式</el-button>
+              <input
+                ref="fileInputRef"
+                type="file"
+                accept=".css,text/css"
+                class="sr-only-input"
+                @change="handleImportFile"
+              />
+            </div>
+
+            <div class="qms-grouped-list token-hints">
+              <div class="qms-grouped-row">
+                <span class="token-hint-label">常用配色变量</span>
+                <span class="token-hint-value qms-mono">
+                  --qms-brand · --qms-bg-canvas · --qms-bg-surface
+                </span>
+              </div>
+              <div class="qms-grouped-row">
+                <span class="token-hint-label">圆角与布局</span>
+                <span class="token-hint-value qms-mono">
+                  --qms-radius-card · --qms-radius-inner · --qms-sidebar-width
+                </span>
+              </div>
+              <div class="qms-grouped-row">
+                <span class="token-hint-label">按页面定制</span>
+                <span class="token-hint-value qms-mono">
+                  [data-qms-page="home"] .qms-card { ... }
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.appearance-settings-page {
+  width: 100%;
+}
+
+.appearance-content {
+  max-width: 900px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.appearance-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.section-heading {
+  padding: 0 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--qms-text-secondary);
+}
+
+.safe-mode-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-color: var(--qms-warning-border);
+  background: var(--qms-warning-soft);
+}
+
+.safe-mode-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--qms-warning);
+}
+
+.safe-mode-desc {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--qms-text-regular);
+}
+
+.safe-mode-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.theme-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 14px;
+  text-align: left;
+  cursor: pointer;
+  border-width: 2px;
+  border-color: var(--qms-border-subtle);
+  color: inherit;
+  font: inherit;
+}
+
+.theme-card.is-selected {
+  border-color: var(--qms-brand);
+}
+
+.theme-preview {
+  display: flex;
+  height: 76px;
+  border-radius: var(--qms-radius-inner);
+  border: 1px solid var(--qms-border-subtle);
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+
+.theme-preview-sidebar {
+  width: 54px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-right: 1px solid var(--qms-hairline);
+  flex-shrink: 0;
+}
+
+.theme-preview-main {
+  flex: 1;
+  padding: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.preview-mini-card {
+  border-radius: 8px;
+  padding: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.preview-bar {
+  display: block;
+  border-radius: var(--qms-radius-pill);
+}
+
+.preview-bar.is-accent {
+  height: 8px;
+  width: 28px;
+}
+
+.preview-bar.is-line {
+  height: 5px;
+  width: 32px;
+  opacity: 0.3;
+}
+
+.preview-bar.is-short {
+  height: 5px;
+  width: 22px;
+  opacity: 0.2;
+}
+
+.preview-bar.is-brand-line {
+  height: 6px;
+  width: 42px;
+  opacity: 0.85;
+}
+
+.preview-bar.is-mid {
+  height: 6px;
+  width: 34px;
+  opacity: 0.32;
+}
+
+.preview-bar.is-muted {
+  height: 5px;
+  width: 52px;
+  opacity: 0.2;
+}
+
+.theme-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.theme-card-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--qms-text-primary);
+}
+
+.theme-card.is-selected .theme-card-label {
+  color: var(--qms-brand);
+}
+
+.theme-card-desc {
+  margin: 5px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--qms-text-secondary);
+}
+
+.follow-system-card,
+.custom-css-card {
+  overflow: hidden;
+}
+
+.setting-copy {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.setting-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--qms-text-primary);
+}
+
+.setting-desc {
+  margin-top: 3px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--qms-text-secondary);
+}
+
+.custom-css-body {
+  padding: 16px 20px 20px;
+  border-top: 1px solid var(--qms-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.custom-css-hint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--qms-text-secondary);
+}
+
+.custom-css-hint code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--qms-code-bg);
+  color: var(--qms-text-primary);
+  font-size: 12px;
+}
+
+.custom-css-editor {
+  width: 100%;
+  min-height: 148px;
+  padding: 12px 14px;
+  border-radius: var(--qms-radius-inner);
+  border: 1px solid var(--qms-border-default);
+  background: var(--qms-bg-grouped);
+  color: var(--qms-text-primary);
+  font-size: 12.5px;
+  line-height: 1.6;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.custom-css-editor:focus {
+  border-color: var(--qms-brand);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--qms-brand-soft);
+}
+
+.editor-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--qms-text-muted);
+}
+
+.editor-bytes.is-over-limit {
+  color: var(--qms-danger);
+  font-weight: 600;
+}
+
+.editor-dirty {
+  color: var(--qms-brand);
+  font-weight: 500;
+}
+
+.custom-css-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.sr-only-input {
+  display: none;
+}
+
+.token-hints {
+  margin-top: 4px;
+}
+
+.token-hint-label {
+  color: var(--qms-text-secondary);
+  flex-shrink: 0;
+}
+
+.token-hint-value {
+  font-size: 12px;
+  color: var(--qms-text-regular);
+  text-align: right;
+  word-break: break-word;
+}
+
+@media (max-width: 640px) {
+  .theme-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .custom-css-body {
+    padding: 14px 16px 16px;
+  }
+
+  .token-hint-value {
+    text-align: left;
+  }
+}
+</style>

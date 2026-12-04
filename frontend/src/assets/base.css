@@ -1,35 +1,9 @@
-/* 设计令牌：品牌渐变，登录页、首页卡片、账号卡片等共用。 */
+/* 兼容过渡：Wave 2B 全面迁移前仍引用旧品牌渐变变量的组件自动跟随主题图标渐变。 */
 :root {
-  --qms-gradient-brand: linear-gradient(135deg, #667eea, #764ba2);
-}
-
-@media screen and (max-width: 480px) {
-  .el-card {
-    width: 100%;
-    margin: 20px 0 0 0;
-  }
-}
-
-@media screen and (max-width: 768px) {
-  .el-card {
-    width: 100%;
-    margin: 20px 0 0 0;
-  }
-}
-
-/*768-1023*/
-@media screen and (min-width: 769px) and (max-width: 1023px) {
-  .el-card {
-    width: 338px;
-    margin: 20px 20px 0 0;
-  }
-}
-
-@media screen and (min-width: 1024px) {
-  .el-card {
-    width: 380px;
-    margin: 20px 20px 0 0;
-  }
+  --qms-gradient-brand: var(
+    --qms-icon-bg,
+    linear-gradient(150deg, #2e9bff 0%, #0070f3 56%, #3b46d6 100%)
+  );
 }
 
 *,
@@ -37,16 +11,25 @@
 *::after {
   box-sizing: border-box;
   margin: 0;
-  font-weight: normal;
 }
 
-/* 正文字体统一在 main.css 声明为微软雅黑 + Arial。 */
 body {
   min-height: 100vh;
-  color: #2c3e50;
-  background: #ffffff;
-  line-height: 1.6;
-  font-size: 15px;
+  font-family: var(
+    --qms-font-sans,
+    -apple-system,
+    BlinkMacSystemFont,
+    'SF Pro Display',
+    'SF Pro Text',
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Microsoft YaHei',
+    sans-serif
+  );
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--qms-text-primary, var(--el-text-color-primary, #1d1d1f));
+  background: var(--qms-bg-canvas, #f5f5f7);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }

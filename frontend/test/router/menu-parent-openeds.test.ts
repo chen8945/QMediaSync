@@ -68,6 +68,7 @@ describe('侧边栏子菜单按 meta.parent 展开', () => {
 
   it.each([
     ['/settings/proxy', '系统设置'],
+    ['/settings/appearance', '系统设置'],
     ['/database/repair', '备份管理'],
     ['/upload-queue', '上传下载'],
     ['/sync-records', 'STRM 同步'],

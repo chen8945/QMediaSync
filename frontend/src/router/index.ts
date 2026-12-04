@@ -115,6 +115,10 @@ const AppProxySettings = createAsyncRouteComponent(
   'AppProxySettings',
   () => import('@/views/settings/AppProxySettings.vue'),
 )
+const AppAppearanceSettings = createAsyncRouteComponent(
+  'AppAppearanceSettings',
+  () => import('@/views/settings/AppAppearanceSettings.vue'),
+)
 const AppDatabaseRepair = createAsyncRouteComponent(
   'AppDatabaseRepair',
   () => import('@/views/system/AppDatabaseRepair.vue'),
@@ -151,7 +155,7 @@ const routes: RouteRecordRaw[] = [
       title: '首页',
       page: {
         title: '控制台',
-        description: '系统运行状态监控与管理',
+        description: '查看系统运行状态与 115 接口负载',
         icon: 'House',
         variant: 'management',
       },
@@ -167,8 +171,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: '网盘账号',
       page: {
-        title: '网盘账号管理',
-        description: '管理网盘账号授权与绑定',
+        description: '绑定与管理云盘账号授权',
         icon: 'Cloudy',
         variant: 'management',
       },
@@ -193,10 +196,9 @@ const routes: RouteRecordRaw[] = [
     name: 'sync-directories',
     component: AppSyncDirectories,
     meta: {
-      title: 'STRM 同步目录',
+      title: '同步目录',
       page: {
-        title: '同步目录管理',
-        description: '管理云盘与本地目录的同步配置',
+        description: '设置云盘与本地的 STRM 同步任务',
         icon: 'FolderOpened',
         variant: 'management',
       },
@@ -213,7 +215,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: '添加同步目录',
       page: {
-        description: '配置云盘或本地目录的同步规则',
+        description: '设置云盘或本地目录的同步规则',
         icon: 'Folder',
         variant: 'detail',
       },
@@ -229,7 +231,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: '编辑同步目录',
       page: {
-        description: '配置云盘或本地目录的同步规则',
+        description: '调整云盘或本地目录的同步规则',
         icon: 'Folder',
         variant: 'detail',
       },
@@ -243,9 +245,9 @@ const routes: RouteRecordRaw[] = [
     name: 'sync-records',
     component: AppSyncRecords,
     meta: {
-      title: 'STRM 同步记录',
+      title: '同步记录',
       page: {
-        description: '只会保留 7 天的记录，每天 0 点会删除 7 天前的所有记录',
+        description: '保留最近 7 天记录，每日 0 点自动清理',
         icon: 'List',
         variant: 'compact',
       },
@@ -262,7 +264,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: 'STRM 设置',
       page: {
-        description: '配置 STRM 文件生成、同步和 Webhook 行为',
+        description: '配置过滤规则、定时计划与播放策略',
         icon: 'Setting',
         variant: 'settings',
       },
@@ -279,7 +281,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: '同步任务详情',
       page: {
-        description: '查看同步任务的执行情况和详细信息',
+        description: '查看同步任务的执行日志与处理明细',
         icon: 'List',
         variant: 'detail',
       },
@@ -306,8 +308,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: '刮削目录',
       page: {
-        title: '刮削目录管理',
-        description: '管理媒体文件的刮削和整理规则',
+        description: '设置媒体文件的刮削与整理目录',
         icon: 'FolderOpened',
         variant: 'management',
       },
@@ -436,8 +437,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: '上传队列',
       page: {
-        description:
-          '查看 STRM 同步和刮削流程产生的元数据上传任务，每天 1 点会删除 7 天前的所有任务（含排队中的任务）',
+        description: '同步与刮削产生的上传任务，每日 1 点清理 7 天前记录',
         icon: 'Upload',
         variant: 'compact',
       },
@@ -454,8 +454,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: '下载队列',
       page: {
-        description:
-          '查看 STRM 同步产生的下载任务和处理进度，每天 1 点会删除 7 天前的所有任务（含排队中的任务）',
+        description: '同步产生的下载任务与进度，每日 1 点清理 7 天前记录',
         icon: 'Download',
         variant: 'compact',
       },
@@ -470,9 +469,9 @@ const routes: RouteRecordRaw[] = [
     name: 'file-manager',
     component: AppFileManager,
     meta: {
-      title: '网盘文件管理',
+      title: '网盘文件',
       page: {
-        description: '浏览和管理媒体文件，支持 STRM 生成、移动、复制、重命名和删除操作',
+        description: '浏览网盘目录，快速生成 STRM 或整理文件',
         icon: 'Folder',
         variant: 'management',
       },
@@ -646,7 +645,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: '媒体库',
       page: {
-        description: '配置 Emby、Jellyfin 和飞牛影视',
+        description: '连接 Emby、Jellyfin 或飞牛影视，同步后自动刷新入库',
         icon: 'VideoPlay',
         variant: 'settings',
       },
@@ -718,13 +717,30 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/settings/appearance',
+    name: 'settings-appearance',
+    component: AppAppearanceSettings,
+    meta: {
+      title: '外观与主题',
+      page: {
+        description: '切换界面配色，或按需微调样式',
+        icon: 'Picture',
+        variant: 'settings',
+      },
+      requiresAuth: true,
+      parent: 'settings',
+      icon: 'Picture',
+      showInMenu: true,
+    },
+  },
+  {
     path: '/settings/update',
     name: 'settings-update',
     component: AppUpdate,
     meta: {
       title: '版本更新',
       page: {
-        description: '检查版本、查看更新说明并执行升级',
+        description: '检查新版本并查看更新说明',
         icon: 'Upload',
         variant: 'settings',
       },
