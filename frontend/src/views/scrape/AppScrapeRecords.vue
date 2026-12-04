@@ -3,7 +3,7 @@
     <div class="header-section">
       <PageHeader class="scrape-records-page-header" />
 
-      <div class="top-actions">
+      <div class="top-actions qms-card-sm">
         <div class="action-group">
           <div class="action-buttons">
             <el-tooltip
@@ -63,7 +63,7 @@
         </div>
       </div>
 
-      <div class="search-filter-section">
+      <div class="search-filter-section qms-card-sm">
         <el-input
           v-model="nameFilter"
           placeholder="按文件名模糊搜索"
@@ -103,6 +103,7 @@
           :is-mobile="isMobileView"
           :expanded-row-keys="pageState.expandedRowKeys"
           show-all-details
+          :detail-copyable-keys="scrapeDetailCopyableKeys"
           show-selection
           @selection-change="handleSelectionChange"
           @expand-change="handleExpandChange"
@@ -739,6 +740,8 @@ function canReScrape(row: ScrapeRecord) {
 function canMarkAsFinished(row: ScrapeRecord) {
   return row.status === 'renaming' || row.status === 'scraped'
 }
+
+const scrapeDetailCopyableKeys = ['path', 'failed_reason']
 
 const scrapeRecordColumns: RecordColumn<ScrapeRecord>[] = [
   { key: 'path_is_scraping', label: '运行状态', priority: 'primary', width: 96, align: 'center' },
@@ -1764,14 +1767,13 @@ onUnmounted(() => {
 <style scoped>
 .scrape-records-container {
   position: relative;
-  padding: 20px;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 40px);
 }
 
 .scrape-records-container :deep(.scrape-records-page-header) {
-  margin-bottom: 0;
+  margin-bottom: 14px;
 }
 
 .header-section {
@@ -1782,15 +1784,9 @@ onUnmounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 16px;
-  margin-bottom: 16px;
-  padding: 16px;
-  background: linear-gradient(
-    135deg,
-    var(--el-fill-color-light) 0%,
-    var(--el-border-color-light) 100%
-  );
-  border-radius: 8px;
+  gap: 12px 16px;
+  margin-bottom: 12px;
+  padding: 14px 16px;
   flex-wrap: wrap;
 }
 
@@ -1807,16 +1803,18 @@ onUnmounted(() => {
 }
 
 .selected-count {
-  color: var(--el-text-color-regular);
-  font-size: 13px;
+  color: var(--qms-text-secondary);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .search-filter-section {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 16px;
+  gap: 10px 12px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
 }
 
 .filter-input {
@@ -1836,8 +1834,6 @@ onUnmounted(() => {
 }
 
 .table-container {
-  background: #fff;
-  border-radius: 4px;
   padding: 0;
   display: block;
 }
@@ -1879,28 +1875,9 @@ onUnmounted(() => {
   margin: 0;
 }
 
-.error-reason-text {
-  color: var(--el-color-danger);
-  cursor: pointer;
-}
-
 .detail-content {
   max-height: 400px;
   overflow-y: auto;
-}
-
-.detail-item {
-  display: flex;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-
-.detail-label {
-  color: #969797;
-}
-
-.detail-value {
-  font-size: 16px;
 }
 
 .re-scrape-dialog-content {
@@ -1937,13 +1914,13 @@ onUnmounted(() => {
 }
 
 .episode-label {
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-regular);
   font-size: 14px;
 }
 
 .search-results-section {
   margin-top: 16px;
-  border-top: 1px solid var(--el-border-color-lighter);
+  border-top: 1px solid var(--qms-hairline);
   padding-top: 16px;
 }
 
@@ -1954,7 +1931,7 @@ onUnmounted(() => {
   margin-bottom: 12px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
 }
 
 .results-list {
@@ -1970,26 +1947,26 @@ onUnmounted(() => {
   align-items: center;
   gap: 16px;
   padding: 12px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 8px;
-  background: #fafafa;
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner);
+  background: var(--qms-bg-grouped);
   transition:
-    border-color 0.2s ease,
-    background-color 0.2s ease;
+    border-color 0.15s ease,
+    background-color 0.15s ease;
 }
 
 .result-item:hover {
-  border-color: var(--el-color-primary);
-  background: var(--el-fill-color-light);
+  border-color: var(--qms-brand);
+  background: var(--qms-bg-subtle);
 }
 
 .result-poster {
   width: 60px;
   height: 90px;
   flex-shrink: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   overflow: hidden;
-  background: var(--el-border-color-light);
+  background: var(--qms-bg-track);
 }
 
 .result-poster .el-image {
@@ -2003,7 +1980,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #c0c4cc;
+  color: var(--qms-text-muted);
   font-size: 24px;
 }
 
@@ -2015,7 +1992,7 @@ onUnmounted(() => {
 .result-title {
   font-size: 15px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
   margin-bottom: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2024,7 +2001,7 @@ onUnmounted(() => {
 
 .result-original-title {
   font-size: 13px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   margin-bottom: 8px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2039,7 +2016,7 @@ onUnmounted(() => {
 .result-overview {
   margin-top: 8px;
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   line-height: 1.5;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -2058,7 +2035,8 @@ onUnmounted(() => {
 
 @media (max-width: 768px) {
   .scrape-records-container {
-    padding: 12px;
+    height: auto;
+    display: block;
   }
 
   .top-actions {
@@ -2084,6 +2062,7 @@ onUnmounted(() => {
   .search-filter-section {
     flex-direction: column;
     align-items: stretch;
+    padding: 12px;
   }
 
   .filter-input,
@@ -2094,11 +2073,6 @@ onUnmounted(() => {
 
   .search-filter-section .el-button {
     width: 100%;
-  }
-
-  .scrape-records-container {
-    height: auto;
-    display: block;
   }
 
   .header-section {

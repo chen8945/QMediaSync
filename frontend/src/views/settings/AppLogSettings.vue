@@ -186,76 +186,78 @@ onMounted(() => {
   <div class="main-content-container log-settings-container">
     <PageHeader />
 
-    <el-form
-      :model="formData"
-      :label-position="checkIsMobile ? 'top' : 'left'"
-      :label-width="120"
-      class="log-form"
-    >
-      <el-form-item label="日志等级" prop="level">
-        <el-radio-group v-model="formData.level" :disabled="loading" size="large">
-          <el-radio-button
-            v-for="option in LOG_LEVEL_OPTIONS"
-            :key="option.value"
-            :value="option.value"
+    <section class="qms-card log-card">
+      <el-form
+        :model="formData"
+        :label-position="checkIsMobile ? 'top' : 'left'"
+        :label-width="120"
+        class="log-form"
+      >
+        <el-form-item label="日志等级" prop="level">
+          <el-radio-group v-model="formData.level" :disabled="loading" size="large">
+            <el-radio-button
+              v-for="option in LOG_LEVEL_OPTIONS"
+              :key="option.value"
+              :value="option.value"
+            >
+              {{ option.label }}
+            </el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+
+        <el-form-item label="单文件最大大小" prop="maxSizeMB">
+          <el-input-number
+            v-model="formData.maxSizeMB"
+            :disabled="loading"
+            :min="LOG_ROTATION_LIMITS.maxSizeMB.min"
+            :max="LOG_ROTATION_LIMITS.maxSizeMB.max"
+            :step="1"
+            controls-position="right"
+          />
+          <span class="field-unit">MB</span>
+        </el-form-item>
+
+        <el-form-item label="保留备份数" prop="maxBackups">
+          <el-input-number
+            v-model="formData.maxBackups"
+            :disabled="loading"
+            :min="LOG_ROTATION_LIMITS.maxBackups.min"
+            :max="LOG_ROTATION_LIMITS.maxBackups.max"
+            :step="1"
+            controls-position="right"
+          />
+        </el-form-item>
+
+        <el-form-item label="保留天数" prop="maxAgeDays">
+          <el-input-number
+            v-model="formData.maxAgeDays"
+            :disabled="loading"
+            :min="LOG_ROTATION_LIMITS.maxAgeDays.min"
+            :max="LOG_ROTATION_LIMITS.maxAgeDays.max"
+            :step="1"
+            controls-position="right"
+          />
+          <span class="field-unit">天</span>
+        </el-form-item>
+
+        <p class="retention-hint">历史日志按天数和数量清理，达到任一上限会删除较早的日志。</p>
+        <div class="form-actions">
+          <el-button
+            type="success"
+            size="large"
+            :icon="Check"
+            :loading="loading"
+            :disabled="!configLoaded"
+            @click="saveLogSetting"
           >
-            {{ option.label }}
-          </el-radio-button>
-        </el-radio-group>
-      </el-form-item>
-
-      <el-form-item label="单文件最大大小" prop="maxSizeMB">
-        <el-input-number
-          v-model="formData.maxSizeMB"
-          :disabled="loading"
-          :min="LOG_ROTATION_LIMITS.maxSizeMB.min"
-          :max="LOG_ROTATION_LIMITS.maxSizeMB.max"
-          :step="1"
-          controls-position="right"
-        />
-        <span class="field-unit">MB</span>
-      </el-form-item>
-
-      <el-form-item label="保留备份数" prop="maxBackups">
-        <el-input-number
-          v-model="formData.maxBackups"
-          :disabled="loading"
-          :min="LOG_ROTATION_LIMITS.maxBackups.min"
-          :max="LOG_ROTATION_LIMITS.maxBackups.max"
-          :step="1"
-          controls-position="right"
-        />
-      </el-form-item>
-
-      <el-form-item label="保留天数" prop="maxAgeDays">
-        <el-input-number
-          v-model="formData.maxAgeDays"
-          :disabled="loading"
-          :min="LOG_ROTATION_LIMITS.maxAgeDays.min"
-          :max="LOG_ROTATION_LIMITS.maxAgeDays.max"
-          :step="1"
-          controls-position="right"
-        />
-        <span class="field-unit">天</span>
-      </el-form-item>
-
-      <p class="retention-hint">历史日志按天数和数量清理，达到任一上限会删除较早的日志。</p>
-      <div class="form-actions">
-        <el-button
-          type="success"
-          size="large"
-          :icon="Check"
-          :loading="loading"
-          :disabled="!configLoaded"
-          @click="saveLogSetting"
-        >
-          保存设置
-        </el-button>
-        <el-button v-if="!configLoaded" :loading="loading" @click="fetchLogSetting">
-          重新加载
-        </el-button>
-      </div>
-    </el-form>
+            保存设置
+          </el-button>
+          <el-button v-if="!configLoaded" :loading="loading" @click="fetchLogSetting">
+            重新加载
+          </el-button>
+        </div>
+      </el-form>
+    </section>
 
     <el-alert
       v-if="saveStatus"
@@ -273,22 +275,35 @@ onMounted(() => {
 
 <style scoped>
 .log-settings-container {
-  max-width: 800px;
-  padding: 20px;
+  max-width: 820px;
+}
+
+.log-card {
+  padding: 20px 24px;
 }
 
 .log-form {
-  margin-top: 16px;
+  margin: 0;
+}
+
+.retention-hint {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--qms-text-secondary);
+  line-height: 1.5;
 }
 
 .form-actions {
-  margin-top: 30px;
-  text-align: center;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 24px;
 }
 
 .field-unit {
   margin-left: 8px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
 }
 
 .log-form :deep(.el-input-number) {
@@ -296,12 +311,14 @@ onMounted(() => {
 }
 
 .save-status {
-  margin-top: 20px;
+  margin-top: 16px;
+  border-radius: var(--qms-radius-inner);
 }
 
 @media (max-width: 768px) {
-  .log-settings-container {
+  .log-card {
     padding: 16px;
+    border-radius: var(--qms-radius-inner);
   }
 
   .log-form :deep(.el-radio-group) {

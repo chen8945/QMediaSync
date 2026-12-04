@@ -3,57 +3,59 @@
   <div class="main-content-container proxy-section">
     <PageHeader />
 
-    <el-form
-      :model="proxyData"
-      :label-position="checkIsMobile ? 'top' : 'left'"
-      :label-width="120"
-      class="proxy-form"
-    >
-      <el-form-item label="代理地址" prop="proxy_url">
-        <el-input
-          v-model="proxyData.proxy_url"
-          @update:model-value="markProxyCredentialsEdited"
-          :placeholder="PROXY_URL_PLACEHOLDER"
-          :disabled="proxyLoading || proxyConfigLoading"
-          clearable
-        />
-        <div class="form-help">{{ PROXY_URL_HELP }}</div>
-        <div v-if="credentialsMasked" class="form-help proxy-credentials-masked">
-          {{ PROXY_CREDENTIALS_MASKED_HINT }}
-        </div>
-      </el-form-item>
-      <el-form-item>
-        <div class="form-actions">
-          <div>
-            <el-button
-              type="primary"
-              size="large"
-              :icon="Connection"
-              @click="testProxy"
-              :loading="testingProxy"
-              :disabled="proxyLoading || proxyConfigLoading"
-            >
-              测试
+    <section class="qms-card proxy-card">
+      <el-form
+        :model="proxyData"
+        :label-position="checkIsMobile ? 'top' : 'left'"
+        :label-width="120"
+        class="proxy-form"
+      >
+        <el-form-item label="代理地址" prop="proxy_url">
+          <el-input
+            v-model="proxyData.proxy_url"
+            @update:model-value="markProxyCredentialsEdited"
+            :placeholder="PROXY_URL_PLACEHOLDER"
+            :disabled="proxyLoading || proxyConfigLoading"
+            clearable
+          />
+          <div class="form-help">{{ PROXY_URL_HELP }}</div>
+          <div v-if="credentialsMasked" class="form-help proxy-credentials-masked">
+            {{ PROXY_CREDENTIALS_MASKED_HINT }}
+          </div>
+        </el-form-item>
+        <el-form-item class="proxy-actions-item">
+          <div class="form-actions">
+            <div>
+              <el-button
+                type="primary"
+                size="large"
+                :icon="Connection"
+                @click="testProxy"
+                :loading="testingProxy"
+                :disabled="proxyLoading || proxyConfigLoading"
+              >
+                测试
+              </el-button>
+            </div>
+            <div>
+              <el-button
+                type="success"
+                size="large"
+                :icon="Check"
+                @click="saveProxy"
+                :loading="proxyLoading"
+                :disabled="testingProxy || proxyConfigLoading || !proxyConfigLoaded"
+              >
+                保存
+              </el-button>
+            </div>
+            <el-button v-if="!proxyConfigLoaded" :loading="proxyConfigLoading" @click="loadProxy()">
+              重试加载
             </el-button>
           </div>
-          <div>
-            <el-button
-              type="success"
-              size="large"
-              :icon="Check"
-              @click="saveProxy"
-              :loading="proxyLoading"
-              :disabled="testingProxy || proxyConfigLoading || !proxyConfigLoaded"
-            >
-              保存
-            </el-button>
-          </div>
-          <el-button v-if="!proxyConfigLoaded" :loading="proxyConfigLoading" @click="loadProxy()">
-            重试加载
-          </el-button>
-        </div>
-      </el-form-item>
-    </el-form>
+        </el-form-item>
+      </el-form>
+    </section>
 
     <!-- 代理状态显示 -->
     <el-alert
@@ -327,76 +329,48 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.proxy-settings-container {
-  width: 100%;
-  max-width: none;
+.proxy-section {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  padding: 0;
+  gap: 16px;
 }
 
-.proxy-settings-card {
-  width: 100%;
-  max-width: none;
-  margin: 0;
-}
-
-.card-title {
-  margin: 0 0 8px 0;
-  font-size: 24px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-
-.card-subtitle {
-  margin: 0;
-  font-size: 14px;
-  color: var(--el-text-color-secondary);
-}
-
-.proxy-content {
-  margin-top: 20px;
-}
-
-.proxy-section {
-  margin-bottom: 24px;
-  padding: 0 10px 10px 10px;
-}
-
-.section-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 12px 0;
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-
-.section-description {
-  margin: 0 0 16px 0;
-  font-size: 14px;
-  color: var(--el-text-color-regular);
-  line-height: 1.5;
+.proxy-card {
+  padding: 20px 24px;
 }
 
 .proxy-form {
-  margin-top: 16px;
+  margin: 0;
 }
 
 .proxy-form .el-form-item {
   margin-bottom: 20px;
 }
 
-.form-help {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-  margin-top: 4px;
-  line-height: 1.4;
+.proxy-actions-item {
+  margin-bottom: 0;
 }
 
-.proxy-status {
-  margin-top: 16px;
+.form-help {
+  font-size: 12.5px;
+  color: var(--qms-text-secondary);
+  margin-top: 6px;
+  line-height: 1.5;
+}
+
+.proxy-credentials-masked {
+  color: var(--qms-warning);
+}
+
+.proxy-status,
+.proxy-readback-status {
+  border-radius: var(--qms-radius-inner);
+}
+
+@media (max-width: 768px) {
+  .proxy-card {
+    padding: 16px;
+    border-radius: var(--qms-radius-inner);
+  }
 }
 </style>

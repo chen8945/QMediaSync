@@ -6,63 +6,65 @@
       title="重要提示：当前备份与恢复功能仍在完善，建议同时使用外部方式备份重要数据；后续将持续完善。"
       type="warning"
       :closable="false"
-      style="margin-bottom: 20px"
+      class="backup-notice-alert"
     />
 
-    <el-form
-      :model="configForm"
-      label-width="120px"
-      :label-position="isMobile ? 'top' : 'left'"
-      hide-required-asterisk
-    >
-      <el-form-item label="启用自动备份">
-        <el-switch v-model="configForm.backup_enabled" :active-value="1" :inactive-value="0" />
-      </el-form-item>
+    <section class="qms-card backup-settings-card">
+      <el-form
+        :model="configForm"
+        label-width="120px"
+        :label-position="isMobile ? 'top' : 'left'"
+        hide-required-asterisk
+      >
+        <el-form-item label="启用自动备份">
+          <el-switch v-model="configForm.backup_enabled" :active-value="1" :inactive-value="0" />
+        </el-form-item>
 
-      <el-form-item label="定时策略" required class="backup-cron-field">
-        <cron-selector v-model="configForm.backup_cron" v-model:custom-value="backupCustomCron" />
-        <div v-if="cronTimes.length > 0" class="cron-next-times">
-          <p><strong>下 5 次执行时间：</strong></p>
-          <div v-loading="cronTimesLoading" class="cron-times-list">
-            <div v-for="(time, index) in cronTimes" :key="index" class="cron-time-item">
-              <el-tag type="info" size="small">{{ time }}</el-tag>
+        <el-form-item label="定时策略" required class="backup-cron-field">
+          <cron-selector v-model="configForm.backup_cron" v-model:custom-value="backupCustomCron" />
+          <div v-if="cronTimes.length > 0" class="cron-next-times">
+            <p><strong>下 5 次执行时间：</strong></p>
+            <div v-loading="cronTimesLoading" class="cron-times-list">
+              <div v-for="(time, index) in cronTimes" :key="index" class="cron-time-item">
+                <el-tag type="info" size="small" class="qms-tabular">{{ time }}</el-tag>
+              </div>
             </div>
           </div>
-        </div>
-      </el-form-item>
+        </el-form-item>
 
-      <el-form-item label="保留天数" required>
-        <el-input-number
-          v-model="configForm.backup_retention"
-          :min="1"
-          :max="365"
-          controls-position="right"
-        />
-        <span style="margin-left: 8px; color: #909399">天</span>
-      </el-form-item>
+        <el-form-item label="保留天数" required>
+          <el-input-number
+            v-model="configForm.backup_retention"
+            :min="1"
+            :max="365"
+            controls-position="right"
+          />
+          <span class="field-unit">天</span>
+        </el-form-item>
 
-      <el-form-item label="最大备份数" required>
-        <el-input-number
-          v-model="configForm.backup_max_count"
-          :min="1"
-          :max="100"
-          controls-position="right"
-        />
-        <span style="margin-left: 8px; color: #909399">个</span>
-      </el-form-item>
+        <el-form-item label="最大备份数" required>
+          <el-input-number
+            v-model="configForm.backup_max_count"
+            :min="1"
+            :max="100"
+            controls-position="right"
+          />
+          <span class="field-unit">个</span>
+        </el-form-item>
 
-      <el-form-item class="backup-settings-actions">
-        <el-button
-          type="success"
-          size="large"
-          :icon="Check"
-          :loading="configSaving"
-          @click="saveConfig"
-        >
-          保存配置
-        </el-button>
-      </el-form-item>
-    </el-form>
+        <el-form-item label-width="0" class="backup-settings-actions">
+          <el-button
+            type="success"
+            size="large"
+            :icon="Check"
+            :loading="configSaving"
+            @click="saveConfig"
+          >
+            保存配置
+          </el-button>
+        </el-form-item>
+      </el-form>
+    </section>
   </div>
 </template>
 
@@ -175,15 +177,29 @@ onMounted(() => {
 
 <style scoped>
 .backup-settings-container {
-  padding: 20px;
-  max-width: 1200px;
+  max-width: 960px;
+}
+
+.backup-notice-alert {
+  margin-bottom: 18px;
+  border-radius: var(--qms-radius-inner);
+}
+
+.backup-settings-card {
+  padding: 20px 24px;
+}
+
+.field-unit {
+  margin-left: 8px;
+  color: var(--qms-text-secondary);
 }
 
 .cron-next-times {
   margin-top: 12px;
-  padding: 12px;
-  background-color: var(--el-fill-color-light);
-  border-radius: 4px;
+  padding: 12px 14px;
+  background-color: var(--qms-bg-grouped);
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner);
 }
 
 .backup-cron-field :deep(.el-form-item__content) {
@@ -192,7 +208,8 @@ onMounted(() => {
 
 .cron-next-times p {
   margin: 0 0 8px 0;
-  color: var(--el-text-color-regular);
+  font-size: 13px;
+  color: var(--qms-text-secondary);
 }
 
 .cron-times-list {
@@ -205,13 +222,14 @@ onMounted(() => {
   display: inline-flex;
 }
 
-.backup-settings-actions :deep(.el-form-item__content) {
-  margin-left: 0 !important;
+.backup-settings-actions {
+  margin-bottom: 0;
 }
 
 @media (max-width: 768px) {
-  .backup-settings-container {
-    padding: 10px;
+  .backup-settings-card {
+    padding: 16px;
+    border-radius: var(--qms-radius-inner);
   }
 
   .backup-cron-field :deep(.el-form-item__content) {

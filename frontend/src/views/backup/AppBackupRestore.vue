@@ -2,108 +2,110 @@
   <div class="backup-restore-container">
     <PageHeader />
 
-    <el-alert
-      title="警告：数据库恢复操作将覆盖当前业务数据，本实例的备份历史保留，请谨慎操作！"
-      type="error"
-      :closable="false"
-      style="margin-bottom: 20px"
-    />
+    <div class="restore-notices">
+      <el-alert
+        title="警告：数据库恢复操作将覆盖当前业务数据，本实例的备份历史保留，请谨慎操作！"
+        type="error"
+        :closable="false"
+      />
 
-    <el-alert
-      title="提示：恢复结束后服务保持暂停，需重启应用服务后重新登录；支持的运行方式可在结果弹窗中点击“重启服务”。"
-      type="warning"
-      :closable="false"
-      style="margin-bottom: 20px"
-    />
+      <el-alert
+        title="提示：恢复结束后服务保持暂停，需重启应用服务后重新登录；支持的运行方式可在结果弹窗中点击“重启服务”。"
+        type="warning"
+        :closable="false"
+      />
 
-    <el-alert
-      title="重要提示：当前备份与恢复功能仍在完善，建议同时使用外部方式备份重要数据；后续将持续完善。"
-      type="warning"
-      :closable="false"
-      style="margin-bottom: 20px"
-    />
+      <el-alert
+        title="重要提示：当前备份与恢复功能仍在完善，建议同时使用外部方式备份重要数据；后续将持续完善。"
+        type="warning"
+        :closable="false"
+      />
 
-    <el-alert
-      title="恢复说明：仅支持不超过 1 GB 的 .zip 备份。迁移时请一并保留原 config/（尤其是 encryption.key），否则两步验证密钥将无法使用。"
-      type="info"
-      :closable="false"
-      style="margin-bottom: 20px"
-    />
+      <el-alert
+        title="恢复说明：仅支持不超过 1 GB 的 .zip 备份。迁移时请一并保留原 config/（尤其是 encryption.key），否则两步验证密钥将无法使用。"
+        type="info"
+        :closable="false"
+      />
+    </div>
 
-    <el-tabs v-model="activeSource">
-      <el-tab-pane label="本地备份" name="server" :disabled="restoreDisabled">
-        <BackupFileList
-          v-if="activeSource === 'server'"
-          :disabled="restoreDisabled"
-          @restore="restoreServerFile"
-        />
-      </el-tab-pane>
-      <el-tab-pane label="上传备份" name="upload" :disabled="restoreDisabled">
-        <el-alert
-          title="上传校验通过后，文件将保存到服务器备份目录。后续数据库恢复成功或失败都会保留，可在“服务器备份”中再次选择，无需重复上传。"
-          type="info"
-          :closable="false"
-          class="upload-retention-notice"
-        />
-        <el-upload
-          ref="uploadRef"
-          action="#"
-          :auto-upload="false"
-          :limit="1"
-          accept=".zip"
-          :on-change="handleFileChange"
-          :on-exceed="handleExceed"
-          :disabled="restoreStarting || backupStore.isRunning || backupStore.restartRequired"
-          drag
-        >
-          <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
-          <div class="el-upload__text">将备份文件拖到此处，或<em>点击选择文件</em></div>
-          <template #tip>
-            <div class="el-upload__tip">只支持 .zip 文件，且不超过 1 GB</div>
-          </template>
-        </el-upload>
-
-        <div class="action-buttons">
-          <el-button
-            type="warning"
-            size="large"
-            :icon="CircleCheck"
-            :loading="restoreStarting"
-            :disabled="!selectedFile || backupStore.isRunning || backupStore.restartRequired"
-            @click="startRestore()"
+    <section class="qms-card restore-card">
+      <el-tabs v-model="activeSource">
+        <el-tab-pane label="本地备份" name="server" :disabled="restoreDisabled">
+          <BackupFileList
+            v-if="activeSource === 'server'"
+            :disabled="restoreDisabled"
+            @restore="restoreServerFile"
+          />
+        </el-tab-pane>
+        <el-tab-pane label="上传备份" name="upload" :disabled="restoreDisabled">
+          <el-alert
+            title="上传校验通过后，文件将保存到服务器备份目录。后续数据库恢复成功或失败都会保留，可在“服务器备份”中再次选择，无需重复上传。"
+            type="info"
+            :closable="false"
+            class="upload-retention-notice"
+          />
+          <el-upload
+            ref="uploadRef"
+            action="#"
+            :auto-upload="false"
+            :limit="1"
+            accept=".zip"
+            :on-change="handleFileChange"
+            :on-exceed="handleExceed"
+            :disabled="restoreStarting || backupStore.isRunning || backupStore.restartRequired"
+            drag
           >
-            开始恢复
-          </el-button>
-          <el-button
-            size="large"
-            :disabled="
-              !selectedFile ||
-              restoreStarting ||
-              backupStore.isRunning ||
-              backupStore.restartRequired
-            "
-            @click="clearFile"
-          >
-            清除
-          </el-button>
-        </div>
+            <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
+            <div class="el-upload__text">将备份文件拖到此处，或<em>点击选择文件</em></div>
+            <template #tip>
+              <div class="el-upload__tip">只支持 .zip 文件，且不超过 1 GB</div>
+            </template>
+          </el-upload>
 
-        <div v-if="selectedFile" class="file-info">
-          <el-descriptions :column="isMobile ? 1 : 2" border>
-            <el-descriptions-item label="文件名">
-              {{ selectedFile.name }}
-            </el-descriptions-item>
-            <el-descriptions-item label="文件大小">
-              {{ formatFileSize(selectedFile.size) }}
-            </el-descriptions-item>
-            <el-descriptions-item label="文件类型"> ZIP 压缩 </el-descriptions-item>
-            <el-descriptions-item label="最后修改">
-              {{ formatTimestamp(selectedFile.lastModified / 1000) }}
-            </el-descriptions-item>
-          </el-descriptions>
-        </div>
-      </el-tab-pane>
-    </el-tabs>
+          <div class="action-buttons">
+            <el-button
+              type="warning"
+              size="large"
+              :icon="CircleCheck"
+              :loading="restoreStarting"
+              :disabled="!selectedFile || backupStore.isRunning || backupStore.restartRequired"
+              @click="startRestore()"
+            >
+              开始恢复
+            </el-button>
+            <el-button
+              size="large"
+              :disabled="
+                !selectedFile ||
+                restoreStarting ||
+                backupStore.isRunning ||
+                backupStore.restartRequired
+              "
+              @click="clearFile"
+            >
+              清除
+            </el-button>
+          </div>
+
+          <div v-if="selectedFile" class="file-info">
+            <el-descriptions :column="isMobile ? 1 : 2" border>
+              <el-descriptions-item label="文件名">
+                <span class="qms-mono">{{ selectedFile.name }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="文件大小">
+                <span class="qms-tabular">{{ formatFileSize(selectedFile.size) }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="文件类型"> ZIP 压缩 </el-descriptions-item>
+              <el-descriptions-item label="最后修改">
+                <span class="qms-tabular">{{
+                  formatTimestamp(selectedFile.lastModified / 1000)
+                }}</span>
+              </el-descriptions-item>
+            </el-descriptions>
+          </div>
+        </el-tab-pane>
+      </el-tabs>
+    </section>
   </div>
 </template>
 
@@ -217,8 +219,22 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
 
 <style scoped>
 .backup-restore-container {
-  padding: 20px;
   max-width: 1000px;
+}
+
+.restore-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.restore-notices :deep(.el-alert) {
+  border-radius: var(--qms-radius-inner);
+}
+
+.restore-card {
+  padding: 16px 24px 24px;
 }
 
 .action-buttons {
@@ -227,21 +243,30 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
   gap: 12px;
 }
 
+.action-buttons :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
 .file-info {
   margin-top: 20px;
 }
 
 .upload-retention-notice {
-  margin-bottom: 20px;
+  margin-bottom: 16px;
+  border-radius: var(--qms-radius-control);
 }
 
 :deep(.el-upload-dragger) {
-  padding: 40px;
+  padding: 36px 24px;
+  border-radius: var(--qms-radius-inner);
+  background: var(--qms-bg-grouped);
+  border-color: var(--qms-border-default);
 }
 
 @media (max-width: 768px) {
-  .backup-restore-container {
-    padding: 10px;
+  .restore-card {
+    padding: 14px 16px 18px;
+    border-radius: var(--qms-radius-inner);
   }
 
   .action-buttons {

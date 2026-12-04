@@ -48,6 +48,25 @@ const selectTab = (tab: string | number) => {
 .media-library-content {
   min-width: 0;
 }
+
+.media-library-content :deep(.el-tabs__header) {
+  margin-bottom: 18px;
+}
+
+.media-library-content :deep(.el-tabs__nav-wrap::after) {
+  background-color: var(--qms-hairline);
+}
+
+.media-library-content :deep(.el-tabs__item) {
+  color: var(--qms-text-secondary);
+  font-weight: 500;
+}
+
+.media-library-content :deep(.el-tabs__item.is-active) {
+  color: var(--qms-brand);
+  font-weight: 600;
+}
+
 .media-library-content :deep(.el-tabs__content) {
   overflow: visible;
 }

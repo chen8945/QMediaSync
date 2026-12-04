@@ -1,7 +1,7 @@
 <template>
   <div class="sync-task-detail-container">
-    <el-card class="task-detail-card" shadow="hover">
-      <template #header>
+    <section class="qms-card task-detail-card">
+      <div class="task-detail-header">
         <PageHeader
           :title="`同步任务详情 #${taskId}`"
           actions-position="start"
@@ -15,99 +15,119 @@
             </el-button>
           </template>
         </PageHeader>
-      </template>
+      </div>
 
       <div class="task-content">
         <!-- 任务基本信息 -->
         <div class="task-info" v-loading="loading && !taskInfo">
           <h3>任务信息</h3>
-          <el-descriptions :column="1" border>
-            <el-descriptions-item label="任务 ID">{{ taskId }}</el-descriptions-item>
-            <el-descriptions-item label="任务状态">
-              <el-tag v-if="taskInfo" :type="getSyncTaskStatusTagType(taskInfo.status)">
-                {{ getSyncTaskStatusText(taskInfo.status) }}
-              </el-tag>
-              <span v-else>-</span>
-            </el-descriptions-item>
-            <el-descriptions-item label="子状态">
-              <el-tag
-                v-if="taskInfo && taskInfo.status === 1"
-                type="primary"
-                size="small"
-                effect="light"
-              >
-                {{ getSyncTaskSubStatusText(taskInfo.sub_status) }}
-              </el-tag>
-              <span v-else>-</span>
-            </el-descriptions-item>
-            <el-descriptions-item label="开始时间">
-              {{ taskInfo?.start_time ? formatDateTime(taskInfo.start_time) : '-' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="结束时间">
-              {{ taskInfo?.end_time ? formatDateTime(taskInfo.end_time) : '-' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="总文件数">
-              {{ taskInfo?.processed_files || 0 }}
-            </el-descriptions-item>
-            <el-descriptions-item label="处理结果">
-              <span v-if="resultLoading">正在加载…</span>
-              <span v-else-if="resultErrorMessage"
-                >{{ resultErrorMessage }}
-                <el-button link @click="reloadResult">重试</el-button></span
-              >
-              <span v-else>{{ getSyncScanSummary(task?.scan_result) }}</span>
-            </el-descriptions-item>
-            <el-descriptions-item label="缺项清理">
-              {{ getSyncCleanupText(task?.scan_result?.cleanup_status) }}
-              <span v-if="task?.scan_result?.cleanup_reason">
-                ：{{ task.scan_result.cleanup_reason }}
-              </span>
-            </el-descriptions-item>
-            <el-descriptions-item v-if="task?.fail_reason" label="失败原因">
-              {{ task.fail_reason }}
-            </el-descriptions-item>
-            <el-descriptions-item v-if="task && task.status >= 2" label="失败范围">
-              <SyncTaskFailures :sync-id="taskId" :status="task.status" />
-            </el-descriptions-item>
-            <el-descriptions-item label="生成 STRM">
-              {{ taskInfo?.created_strm || 0 }}
-            </el-descriptions-item>
-            <el-descriptions-item label="下载元数据数">
-              {{ taskInfo?.downloaded_meta || 0 }}
-            </el-descriptions-item>
-            <el-descriptions-item label="上传元数据数">
-              {{ taskInfo?.uploaded_meta || 0 }}
-            </el-descriptions-item>
-            <el-descriptions-item label="媒体库刷新">
-              <el-tag v-if="taskInfo" :type="embyRefreshDecision.type" effect="light">
-                {{ embyRefreshDecision.label }}
-              </el-tag>
-              <span v-else>-</span>
-              <span v-if="taskInfo" class="emby-refresh-reason">
-                {{ embyRefreshDecision.reason }}
-              </span>
-            </el-descriptions-item>
-            <el-descriptions-item label="生成耗时">
-              {{
-                task
-                  ? getSyncGenerationDuration(
-                      task.created_at,
-                      task.finish_at,
-                      task.generation_duration_ms,
-                    )
-                  : '-'
-              }}
-            </el-descriptions-item>
-            <el-descriptions-item label="文件记录更新">
-              {{ getSyncLedgerStatusText(task?.ledger_status) }}
-            </el-descriptions-item>
-            <el-descriptions-item v-if="task?.ledger_error" label="文件记录更新原因">
-              <span class="ledger-error">{{ task.ledger_error }}</span>
-            </el-descriptions-item>
-            <el-descriptions-item label="总耗时">
-              {{ task ? getSyncTotalDuration(task.created_at, task.finish_at, task) : '-' }}
-            </el-descriptions-item>
-          </el-descriptions>
+          <div class="qms-detail-card task-info-card">
+            <el-descriptions class="task-info-descriptions" :column="1">
+              <el-descriptions-item label="任务 ID">
+                <span class="qms-mono qms-tabular">#{{ taskId }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="任务状态">
+                <el-tag v-if="taskInfo" :type="getSyncTaskStatusTagType(taskInfo.status)">
+                  {{ getSyncTaskStatusText(taskInfo.status) }}
+                </el-tag>
+                <span v-else>-</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="子状态">
+                <el-tag
+                  v-if="taskInfo && taskInfo.status === 1"
+                  type="primary"
+                  size="small"
+                  effect="light"
+                >
+                  {{ getSyncTaskSubStatusText(taskInfo.sub_status) }}
+                </el-tag>
+                <span v-else>-</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="开始时间">
+                <span class="qms-tabular">{{
+                  taskInfo?.start_time ? formatDateTime(taskInfo.start_time) : '-'
+                }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="结束时间">
+                <span class="qms-tabular">{{
+                  taskInfo?.end_time ? formatDateTime(taskInfo.end_time) : '-'
+                }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="总文件数">
+                <span class="qms-tabular">{{ taskInfo?.processed_files || 0 }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="处理结果">
+                <span v-if="resultLoading">正在加载…</span>
+                <span v-else-if="resultErrorMessage"
+                  >{{ resultErrorMessage }}
+                  <el-button link @click="reloadResult">重试</el-button></span
+                >
+                <span v-else>{{ getSyncScanSummary(task?.scan_result) }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="缺项清理">
+                {{ getSyncCleanupText(task?.scan_result?.cleanup_status) }}
+                <span v-if="task?.scan_result?.cleanup_reason">
+                  ：{{ task.scan_result.cleanup_reason }}
+                </span>
+              </el-descriptions-item>
+              <el-descriptions-item v-if="task?.fail_reason" label="失败原因">
+                <div class="task-copyable-row">
+                  <span class="task-error-text">{{ task.fail_reason }}</span>
+                  <CopyTextButton :text="task.fail_reason" icon-only aria-label="复制失败原因" />
+                </div>
+              </el-descriptions-item>
+              <el-descriptions-item v-if="task && task.status >= 2" label="失败范围">
+                <SyncTaskFailures :sync-id="taskId" :status="task.status" />
+              </el-descriptions-item>
+              <el-descriptions-item label="生成 STRM">
+                <span class="qms-tabular">{{ taskInfo?.created_strm || 0 }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="下载元数据数">
+                <span class="qms-tabular">{{ taskInfo?.downloaded_meta || 0 }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="上传元数据数">
+                <span class="qms-tabular">{{ taskInfo?.uploaded_meta || 0 }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="媒体库刷新">
+                <el-tag v-if="taskInfo" :type="embyRefreshDecision.type" effect="light">
+                  {{ embyRefreshDecision.label }}
+                </el-tag>
+                <span v-else>-</span>
+                <span v-if="taskInfo" class="emby-refresh-reason">
+                  {{ embyRefreshDecision.reason }}
+                </span>
+              </el-descriptions-item>
+              <el-descriptions-item label="生成耗时">
+                <span class="qms-tabular">{{
+                  task
+                    ? getSyncGenerationDuration(
+                        task.created_at,
+                        task.finish_at,
+                        task.generation_duration_ms,
+                      )
+                    : '-'
+                }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="文件记录更新">
+                {{ getSyncLedgerStatusText(task?.ledger_status) }}
+              </el-descriptions-item>
+              <el-descriptions-item v-if="task?.ledger_error" label="文件记录更新原因">
+                <div class="task-copyable-row">
+                  <span class="ledger-error">{{ task.ledger_error }}</span>
+                  <CopyTextButton
+                    :text="task.ledger_error"
+                    icon-only
+                    aria-label="复制文件记录更新原因"
+                  />
+                </div>
+              </el-descriptions-item>
+              <el-descriptions-item label="总耗时">
+                <span class="qms-tabular">{{
+                  task ? getSyncTotalDuration(task.created_at, task.finish_at, task) : '-'
+                }}</span>
+              </el-descriptions-item>
+            </el-descriptions>
+          </div>
         </div>
 
         <el-alert
@@ -172,7 +192,7 @@
           <AppLogViewer v-if="logPath" :log-path="logPath" :is-real-time="!terminal" />
         </div>
       </div>
-    </el-card>
+    </section>
   </div>
 </template>
 
@@ -187,6 +207,7 @@ import {
 } from '@element-plus/icons-vue'
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import AppLogViewer from '@/components/log/AppLogViewer.vue'
 import SyncTaskFailures from '@/components/sync-task/SyncTaskFailures.vue'
@@ -373,8 +394,17 @@ const getTimelineItems = () => {
 </script>
 
 <style scoped>
-.ledger-error {
+.ledger-error,
+.task-error-text {
   overflow-wrap: anywhere;
+  color: var(--qms-danger);
+}
+
+.task-copyable-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .sync-task-detail-container {
@@ -390,6 +420,12 @@ const getTimelineItems = () => {
   width: 100%;
   max-width: none;
   margin: 0;
+  overflow: hidden;
+}
+
+.task-detail-header {
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid var(--qms-hairline);
 }
 
 .task-detail-card :deep(.qms-page-header) {
@@ -397,46 +433,71 @@ const getTimelineItems = () => {
 }
 
 .task-content {
-  margin-top: 20px;
+  padding: 20px 22px 22px;
 }
 
 .task-info {
-  margin-bottom: 30px;
+  margin-bottom: 24px;
 }
 
-.task-info h3 {
-  margin: 0 0 16px 0;
-  font-size: 18px;
+.task-info h3,
+.execution-timeline h3 {
+  margin: 0 0 12px 0;
+  font-size: 15px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
+}
+
+.task-info-card {
+  background: var(--qms-bg-grouped);
+}
+
+.task-info-descriptions :deep(.el-descriptions__body) {
+  background: transparent;
+}
+
+.task-info-descriptions :deep(.el-descriptions__table) {
+  width: 100%;
+}
+
+.task-info-descriptions :deep(.el-descriptions__cell) {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--qms-hairline);
+}
+
+.task-info-descriptions :deep(tr:last-child .el-descriptions__cell) {
+  border-bottom: 0;
+}
+
+.task-info-descriptions :deep(.el-descriptions__label) {
+  width: 140px;
+  color: var(--qms-text-secondary);
+  font-weight: 500;
+}
+
+.task-info-descriptions :deep(.el-descriptions__content) {
+  color: var(--qms-text-primary);
 }
 
 .execution-timeline {
-  margin-bottom: 30px;
+  margin-bottom: 24px;
 }
 
 .task-stream-alert {
-  margin-bottom: 24px;
+  margin-bottom: 20px;
 }
 
 .emby-refresh-reason {
   margin-left: 8px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   font-size: 13px;
-}
-
-.execution-timeline h3 {
-  margin: 0 0 20px 0;
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
 }
 
 .horizontal-timeline {
   display: flex;
   align-items: flex-start;
   gap: 0;
-  padding: 20px 0;
+  padding: 16px 0;
   overflow-x: auto;
 }
 
@@ -450,22 +511,22 @@ const getTimelineItems = () => {
 }
 
 .timeline-step.completed .step-icon {
-  background-color: var(--el-color-success);
-  border-color: var(--el-color-success);
-  color: #fff;
+  background-color: var(--qms-success);
+  border-color: var(--qms-success);
+  color: var(--qms-bg-surface);
 }
 
 .timeline-step.current .step-icon {
-  background-color: var(--el-color-primary);
-  border-color: var(--el-color-primary);
-  color: #fff;
-  box-shadow: 0 0 0 4px var(--el-color-primary-light-8);
+  background-color: var(--qms-brand);
+  border-color: var(--qms-brand);
+  color: var(--qms-bg-surface);
+  box-shadow: 0 0 0 4px var(--qms-brand-border);
 }
 
 .timeline-step:not(.completed):not(.current) .step-icon {
-  background-color: var(--el-fill-color-light);
-  border-color: var(--el-border-color);
-  color: #c0c4cc;
+  background-color: var(--qms-bg-grouped);
+  border-color: var(--qms-border-default);
+  color: var(--qms-text-muted);
 }
 
 .step-icon {
@@ -501,30 +562,32 @@ const getTimelineItems = () => {
 .step-title {
   font-size: 14px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
   margin-bottom: 4px;
   line-height: 1.4;
   word-break: break-word;
 }
 
 .timeline-step:not(.completed):not(.current) .step-title {
-  color: #c0c4cc;
+  color: var(--qms-text-muted);
 }
 
 .step-time {
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   margin-bottom: 2px;
+  font-variant-numeric: tabular-nums;
 }
 
 .timeline-step:not(.completed):not(.current) .step-time {
-  color: #c0c4cc;
+  color: var(--qms-text-muted);
 }
 
 .step-duration {
   font-size: 12px;
-  color: var(--el-color-success);
+  color: var(--qms-success);
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .step-connector {
@@ -533,12 +596,12 @@ const getTimelineItems = () => {
   left: 50%;
   right: -50%;
   height: 2px;
-  background-color: var(--el-border-color);
+  background-color: var(--qms-border-default);
   z-index: 1;
 }
 
 .step-connector.active {
-  background-color: var(--el-color-success);
+  background-color: var(--qms-success);
 }
 
 .timeline-step:last-child .step-connector {
@@ -555,70 +618,18 @@ const getTimelineItems = () => {
   }
 }
 
-.timeline-content {
-  padding: 8px 0;
-}
-
-.timeline-title {
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-  margin-bottom: 4px;
-}
-
-.timeline-duration {
-  font-size: 14px;
-  color: var(--el-text-color-secondary);
-}
-
-.file-compare-table h3 {
-  margin: 0 0 16px 0;
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-
-.table-container {
-  width: 100%;
-  overflow-x: auto;
-}
-
-.compare-table {
-  width: 100%;
-  margin-bottom: 20px;
-}
-
-/* 为表格列添加竖线分隔 */
-.compare-table :deep(.el-table__cell) {
-  border-right: 1px solid var(--el-border-color-lighter);
-}
-
-.file-paths {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.file-path {
-  font-size: 13px;
-  color: var(--el-text-color-regular);
-  word-break: break-all;
-  line-height: 1.4;
-}
-
 /* 移动端适配 */
 @media (max-width: 768px) {
-  .task-info h3,
-  .task-logs h3 {
-    font-size: 16px;
+  .task-detail-header {
+    padding: 14px 16px 12px;
   }
 
-  .logs-table {
-    font-size: 12px;
+  .task-content {
+    padding: 16px;
   }
 
   .horizontal-timeline {
-    padding: 15px 0;
+    padding: 12px 0;
   }
 
   .timeline-step {
@@ -655,6 +666,7 @@ const getTimelineItems = () => {
     top: 16px;
   }
 }
+
 @media (prefers-reduced-motion: reduce) {
   .step-icon .el-icon.loading {
     animation: none;

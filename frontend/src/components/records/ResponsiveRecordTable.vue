@@ -1,5 +1,6 @@
 <script setup lang="ts" generic="TRow">
-import { computed } from 'vue'
+import { computed, useTemplateRef } from 'vue'
+import type { TableInstance } from 'element-plus'
 import { useResponsiveRecordTable } from '@/composables/useResponsiveRecordTable'
 import type {
   RecordAction,
@@ -27,6 +28,7 @@ const props = withDefaults(
     selectable?: (row: TRow) => boolean
     showAllDetails?: boolean
     detailColumns?: 2 | 3
+    detailCopyableKeys?: string[]
   }>(),
   {
     actions: () => [],
@@ -40,6 +42,7 @@ const props = withDefaults(
     selectable: undefined,
     showAllDetails: false,
     detailColumns: 2,
+    detailCopyableKeys: () => [],
   },
 )
 
@@ -48,6 +51,8 @@ const emit = defineEmits<{
   selectionChange: [rows: TRow[]]
   expandChange: [row: TRow, expandedRows: TRow[]]
 }>()
+
+const tableRef = useTemplateRef<TableInstance>('tableRef')
 
 const { visibleColumns, detailFields, rowHeightClass } = useResponsiveRecordTable({
   columns: computed(() => props.columns),
@@ -61,24 +66,43 @@ const getCellValue = (row: TRow, key: string) => (row as Record<string, unknown>
 const handleExpandChange = (row: TRow, expandedRows: TRow[]) => {
   emit('expandChange', row, expandedRows)
 }
+
+const handleRowClick = (row: TRow, _column: unknown, event: Event) => {
+  if (!hasDetails.value) {
+    return
+  }
+  const target = event?.target as HTMLElement | null
+  if (
+    target?.closest(
+      'button, a, input, textarea, select, label, .el-button, .el-checkbox, .el-switch, .el-select, .el-table__expand-icon',
+    )
+  ) {
+    return
+  }
+  if (typeof window !== 'undefined' && window.getSelection?.()?.toString()) {
+    return
+  }
+  tableRef.value?.toggleRowExpansion(row as Record<string, unknown>)
+}
 </script>
 
 <template>
-  <div :class="{ 'record-table-scroll': isMobile }">
+  <div :class="['qms-card', 'record-table-shell', { 'record-table-scroll': isMobile }]">
     <el-table
+      ref="tableRef"
       v-loading="loading"
       :data="rows"
       :row-key="rowKey"
       :expand-row-keys="expandedRowKeys"
       :height="height"
       :empty-text="emptyText"
-      :class="['record-table', rowHeightClass]"
+      :class="['record-table', rowHeightClass, { 'record-table--expandable': hasDetails }]"
       :show-overflow-tooltip="true"
       :tooltip-options="{ popperClass: 'qms-contained-tooltip', strategy: 'fixed' }"
       :style="{ width: isMobile ? 'max-content' : '100%' }"
-      stripe
       @selection-change="emit('selectionChange', $event)"
       @expand-change="handleExpandChange"
+      @row-click="handleRowClick"
     >
       <el-table-column
         v-if="showSelection"
@@ -89,11 +113,14 @@ const handleExpandChange = (row: TRow, expandedRows: TRow[]) => {
       />
       <el-table-column v-if="hasDetails" type="expand" width="42">
         <template #default="{ row }">
-          <RecordDetailDescriptions
-            :row="row"
-            :fields="detailFields"
-            :columns="isMobile ? 1 : detailColumns"
-          />
+          <div class="record-table-expand-body">
+            <RecordDetailDescriptions
+              :row="row"
+              :fields="detailFields"
+              :columns="isMobile ? 1 : detailColumns"
+              :copyable-keys="detailCopyableKeys"
+            />
+          </div>
         </template>
       </el-table-column>
       <el-table-column
@@ -122,6 +149,10 @@ const handleExpandChange = (row: TRow, expandedRows: TRow[]) => {
 </template>
 
 <style scoped>
+.record-table-shell {
+  overflow: hidden;
+}
+
 .record-table-scroll {
   max-width: 100%;
   overflow-x: auto;
@@ -135,11 +166,31 @@ const handleExpandChange = (row: TRow, expandedRows: TRow[]) => {
   min-width: 0;
 }
 
+.record-table--expandable :deep(.el-table__row) {
+  cursor: pointer;
+}
+
 .record-table--compact :deep(.el-table__cell) {
   padding: 6px 0;
 }
 
 .record-table--comfortable :deep(.el-table__cell) {
   padding: 10px 0;
+}
+
+.record-table :deep(.el-table__expanded-cell) {
+  padding: 0;
+  background: var(--qms-bg-grouped);
+}
+
+.record-table-expand-body {
+  padding: 12px 16px;
+  background: var(--qms-bg-grouped);
+}
+
+@media (max-width: 768px) {
+  .record-table-expand-body {
+    padding: 10px 12px;
+  }
 }
 </style>

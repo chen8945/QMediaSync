@@ -3,6 +3,9 @@
     <PageHeader>
       <template #actions>
         <div class="header-actions">
+          <el-button class="results-btn" :icon="List" @click="openStrmResultsDialog">
+            <span class="btn-text">处理结果</span>
+          </el-button>
           <el-button type="primary" class="add-btn" :icon="Plus" @click="handleAdd">
             <span class="btn-text">添加同步目录</span>
           </el-button>
@@ -15,131 +18,120 @@
 
     <div class="directories-content">
       <div class="directories-grid" v-if="directories.length > 0">
-        <div
+        <EntityCard
           class="directory-card"
           v-for="(row, index) in directories"
           :key="row.id || index"
           :class="{ 'is-running': row.is_running === 2, 'is-waiting': row.is_running === 1 }"
+          :status-tone="getDirectoryStatusTone(row)"
         >
-          <div class="card-status-bar" :class="getDirectoryRunStatusClass(row)"></div>
-          <div class="card-main">
-            <div class="card-header">
-              <div class="card-title-wrapper">
-                <el-tooltip :content="'目录 ID：' + row.base_cid" placement="bottom">
-                  <span class="card-id">#{{ row.id }}</span>
+          <template #header>
+            <div class="card-title-wrapper">
+              <el-tooltip :content="'目录 ID：' + row.base_cid" placement="bottom">
+                <span class="card-id qms-tabular">#{{ row.id }}</span>
+              </el-tooltip>
+              <span class="card-path">{{ row.remote_path }}</span>
+            </div>
+            <el-tag :type="sourceTypeTagMap[row.source_type]" class="source-tag" effect="light">
+              {{ sourceTypeMap[row.source_type] }}
+            </el-tag>
+          </template>
+
+          <div class="card-body">
+            <div class="qms-grouped-list info-list">
+              <div class="qms-grouped-row info-row" v-if="row.source_type !== 'local'">
+                <span class="info-label">
+                  <el-icon class="info-icon"><User /></el-icon>
+                  <span>关联账号</span>
+                </span>
+                <span class="info-value">{{ row.account_name }}</span>
+              </div>
+
+              <div class="qms-grouped-row info-row">
+                <span class="info-label">
+                  <el-icon class="info-icon"><Folder /></el-icon>
+                  <span>目标路径</span>
+                </span>
+                <div class="info-value-group">
+                  <span class="info-value path-value qms-mono">{{ GetFullPath(row) }}</span>
+                  <CopyTextButton :text="GetFullPath(row)" icon-only aria-label="复制目标路径" />
+                </div>
+              </div>
+
+              <div class="qms-grouped-row info-row">
+                <span class="info-label">
+                  <el-icon class="info-icon"><Calendar /></el-icon>
+                  <span>添加时间</span>
+                </span>
+                <span class="info-value qms-tabular">{{ formatTime(row.created_at) }}</span>
+              </div>
+
+              <div class="qms-grouped-row info-row">
+                <span class="info-label">
+                  <el-icon class="info-icon"><Refresh /></el-icon>
+                  <span>最后同步</span>
+                </span>
+                <span class="info-value qms-tabular">{{
+                  formatTime(row.last_sync_at) || '从未同步'
+                }}</span>
+              </div>
+
+              <div class="qms-grouped-row info-row toggle-row">
+                <el-tooltip
+                  effect="dark"
+                  content="开启后会根据 STRM 设置中的 Cron 表达式定时同步数据，如果该同步目录内的资源变动概率较小，建议关闭定时同步"
+                  placement="top"
+                  popper-class="qms-contained-tooltip"
+                  append-to="body"
+                >
+                  <span class="info-label with-tooltip">
+                    <el-icon class="info-icon"><Timer /></el-icon>
+                    <span>定时同步</span>
+                    <el-icon class="help-icon"><QuestionFilled /></el-icon>
+                  </span>
                 </el-tooltip>
-                <span class="card-path">{{ row.remote_path }}</span>
-              </div>
-              <el-tag :type="sourceTypeTagMap[row.source_type]" class="source-tag" effect="light">
-                {{ sourceTypeMap[row.source_type] }}
-              </el-tag>
-            </div>
-
-            <div class="card-body">
-              <div class="info-row" v-if="row.source_type !== 'local'">
-                <div class="info-icon">
-                  <el-icon><User /></el-icon>
-                </div>
-                <div class="info-content">
-                  <span class="info-label">关联账号</span>
-                  <span class="info-value">{{ row.account_name }}</span>
-                </div>
+                <el-switch
+                  v-model="row.enable_cron"
+                  :active-value="true"
+                  :inactive-value="false"
+                  @change="toggleCron(row)"
+                />
               </div>
 
-              <div class="info-row">
-                <div class="info-icon">
-                  <el-icon><Folder /></el-icon>
-                </div>
-                <div class="info-content">
-                  <span class="info-label">目标路径</span>
-                  <span class="info-value path-value">{{ GetFullPath(row) }}</span>
-                </div>
+              <div class="qms-grouped-row info-row" v-if="row.source_type === '115'">
+                <span class="info-label">
+                  <el-icon class="info-icon"><Upload /></el-icon>
+                  <span>目录监控上传</span>
+                </span>
+                <span class="info-value directory-upload-value">
+                  <el-tag :type="getDirectoryUploadStatusType(row)" size="small" effect="light">
+                    {{ getDirectoryUploadStatusText(row) }}
+                  </el-tag>
+                </span>
               </div>
 
-              <div class="info-row">
-                <div class="info-icon">
-                  <el-icon><Calendar /></el-icon>
-                </div>
-                <div class="info-content">
-                  <span class="info-label">添加时间</span>
-                  <span class="info-value">{{ formatTime(row.created_at) }}</span>
-                </div>
-              </div>
-
-              <div class="info-row">
-                <div class="info-icon">
-                  <el-icon><Refresh /></el-icon>
-                </div>
-                <div class="info-content">
-                  <span class="info-label">最后同步</span>
-                  <span class="info-value">{{ formatTime(row.last_sync_at) || '从未同步' }}</span>
-                </div>
-              </div>
-
-              <div class="info-row toggle-row">
-                <div class="info-icon">
-                  <el-icon><Timer /></el-icon>
-                </div>
-                <div class="info-content">
-                  <el-tooltip
-                    effect="dark"
-                    content="开启后会根据 STRM 设置中的 Cron 表达式定时同步数据，如果该同步目录内的资源变动概率较小，建议关闭定时同步"
-                    placement="top"
-                    popper-class="qms-contained-tooltip"
-                    append-to="body"
-                  >
-                    <span class="info-label with-tooltip">
-                      定时同步
-                      <el-icon class="help-icon"><QuestionFilled /></el-icon>
-                    </span>
-                  </el-tooltip>
-                  <el-switch
-                    v-model="row.enable_cron"
-                    :active-value="true"
-                    :inactive-value="false"
-                    @change="toggleCron(row)"
-                    active-color="#67c23a"
-                    inactive-color="#dcdfe6"
-                  />
-                </div>
-              </div>
-
-              <div class="info-row" v-if="row.source_type === '115'">
-                <div class="info-icon">
-                  <el-icon><Upload /></el-icon>
-                </div>
-                <div class="info-content">
-                  <span class="info-label">目录监控上传</span>
-                  <span class="info-value directory-upload-value">
-                    <el-tag :type="getDirectoryUploadStatusType(row)" size="small" effect="light">
-                      {{ getDirectoryUploadStatusText(row) }}
-                    </el-tag>
-                  </span>
-                </div>
-              </div>
-
-              <div class="info-row" v-if="getDirectoryUploadRules(row).length > 0">
-                <div class="info-icon">
-                  <el-icon><Folder /></el-icon>
-                </div>
-                <div class="info-content">
-                  <span class="info-label">监控目录</span>
-                  <span class="info-value path-value">
-                    {{ getDirectoryUploadPathText(row) }}
-                  </span>
-                </div>
-              </div>
-
-              <div class="status-row">
-                <div class="status-indicator" :class="getDirectoryRunStatusClass(row)">
-                  <el-icon v-if="row.is_running === 2" class="rotating"><Loading /></el-icon>
-                  <el-icon v-else-if="row.is_running === 1"><Clock /></el-icon>
-                  <el-icon v-else><CircleCheck /></el-icon>
-                  <span>{{ getDirectoryRunStatusText(row) }}</span>
-                </div>
+              <div class="qms-grouped-row info-row" v-if="getDirectoryUploadRules(row).length > 0">
+                <span class="info-label">
+                  <el-icon class="info-icon"><Folder /></el-icon>
+                  <span>监控目录</span>
+                </span>
+                <span class="info-value path-value qms-mono">
+                  {{ getDirectoryUploadPathText(row) }}
+                </span>
               </div>
             </div>
 
+            <div class="status-row">
+              <div class="status-indicator" :class="getDirectoryRunStatusClass(row)">
+                <el-icon v-if="row.is_running === 2" class="rotating"><Loading /></el-icon>
+                <el-icon v-else-if="row.is_running === 1"><Clock /></el-icon>
+                <el-icon v-else><CircleCheck /></el-icon>
+                <span>{{ getDirectoryRunStatusText(row) }}</span>
+              </div>
+            </div>
+          </div>
+
+          <template #footer>
             <div class="card-footer">
               <div class="card-footer__primary">
                 <el-tooltip
@@ -183,25 +175,17 @@
                 </el-tooltip>
               </div>
             </div>
-          </div>
-        </div>
+          </template>
+        </EntityCard>
       </div>
 
-      <div class="empty-state" v-else-if="!loading">
-        <div class="empty-illustration">
-          <el-icon class="empty-icon"><FolderOpened /></el-icon>
-          <div class="empty-dots">
-            <span></span>
-            <span></span>
-            <span></span>
-          </div>
-        </div>
-        <h3 class="empty-title">暂无同步目录</h3>
-        <p class="empty-description">点击上方按钮添加第一个同步目录</p>
-        <el-button type="primary" :icon="Plus" @click="handleAdd"> 添加同步目录 </el-button>
+      <div class="qms-card empty-state" v-else-if="!loading">
+        <el-empty description="暂无同步目录" :image-size="80">
+          <el-button type="primary" :icon="Plus" @click="handleAdd">添加同步目录</el-button>
+        </el-empty>
       </div>
 
-      <div class="loading-state" v-if="loading">
+      <div class="qms-card loading-state" v-if="loading">
         <el-icon class="loading-icon rotating"><Loading /></el-icon>
         <span>加载中…</span>
       </div>
@@ -264,11 +248,7 @@
         </template>
       </el-dialog>
 
-      <div class="page-footer-tips">
-        <div class="tips-header">
-          <el-icon class="tips-icon"><InfoFilled /></el-icon>
-          <span>使用说明</span>
-        </div>
+      <PageFooterTips title="使用说明">
         <div class="tips-content">
           <div class="tip-group">
             <div class="tip-group-title">
@@ -328,8 +308,10 @@
             </div>
           </div>
         </div>
-      </div>
+      </PageFooterTips>
     </div>
+
+    <StrmResultsDialog v-if="strmResultsMounted" v-model="showStrmResultsDialog" />
   </div>
 </template>
 
@@ -354,6 +336,9 @@ import { fetchScrapePaths } from '@/api/scrapePaths'
 import { parseHttpError } from '@/http/errors'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
+import EntityCard, { type EntityCardStatusTone } from '@/components/common/EntityCard.vue'
+import PageFooterTips from '@/components/common/PageFooterTips.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import PageStats from '@/components/common/PageStats.vue'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
@@ -367,9 +352,8 @@ import {
   Edit,
   Files,
   Folder,
-  FolderOpened,
-  InfoFilled,
   Link,
+  List,
   Loading,
   Plus,
   QuestionFilled,
@@ -385,6 +369,7 @@ import {
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   computed,
+  defineAsyncComponent,
   onActivated,
   onDeactivated,
   onBeforeUnmount,
@@ -453,6 +438,22 @@ const showOperationResult = (result: SettingsSaveResult, fallbackMessage: string
 }
 
 const router = useRouter()
+
+const StrmResultsDialog = defineAsyncComponent(
+  () => import('@/components/sync/StrmResultsDialog.vue'),
+)
+const showStrmResultsDialog = ref(false)
+const strmResultsMounted = ref(false)
+const openStrmResultsDialog = () => {
+  strmResultsMounted.value = true
+  showStrmResultsDialog.value = true
+}
+
+const getDirectoryStatusTone = (row: SyncDirectory): EntityCardStatusTone => {
+  if (row.is_running === 2) return 'running'
+  if (row.is_running === 1) return 'waiting'
+  return 'idle'
+}
 
 const directories = ref<SyncDirectory[]>([])
 const directoryUploadRules = ref<Record<number, DirectoryUploadRuleState[]>>({})
@@ -1072,24 +1073,13 @@ onMounted(() => {
 .sync-directories-page {
   position: relative;
   min-height: 100%;
-  padding: 0 24px 24px;
+  padding: 0;
 }
 
 .header-actions {
   display: flex;
-}
-
-.add-btn {
-  background: var(--el-color-primary) !important;
-  border-color: var(--el-color-primary) !important;
-  transition:
-    background-color 0.2s ease,
-    border-color 0.2s ease;
-}
-
-.add-btn:hover {
-  background: var(--el-color-primary-light-3) !important;
-  border-color: var(--el-color-primary-light-3) !important;
+  align-items: center;
+  gap: 8px;
 }
 
 .directories-content {
@@ -1099,112 +1089,40 @@ onMounted(() => {
 .directories-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-  gap: 20px;
-  margin-bottom: 24px;
-}
-
-.directory-card {
-  background: #fff;
-  border-radius: 16px;
-  overflow: hidden;
-  border: 1px solid var(--el-border-color);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
-  transition:
-    transform 0.2s ease,
-    box-shadow 0.2s ease;
-  position: relative;
-}
-
-.directory-card:hover {
-  transform: translateY(-4px);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
-}
-
-.directory-card.is-running {
-  border-color: #b3e19d;
-  box-shadow: 0 2px 12px rgba(103, 194, 58, 0.2);
-}
-
-.directory-card.is-running:hover {
-  box-shadow: 0 8px 24px rgba(103, 194, 58, 0.3);
-}
-
-.directory-card.is-waiting {
-  border-color: #f3d19e;
-  box-shadow: 0 2px 12px rgba(230, 162, 60, 0.2);
-}
-
-.directory-card.is-waiting:hover {
-  box-shadow: 0 8px 24px rgba(230, 162, 60, 0.3);
-}
-
-.card-status-bar {
-  height: 4px;
-  background: var(--el-border-color-light);
-}
-
-.card-status-bar.status-running {
-  background: linear-gradient(90deg, var(--el-color-success), #95d475);
-  animation: pulse 2s infinite;
-}
-
-.card-status-bar.status-waiting {
-  background: linear-gradient(90deg, var(--el-color-warning), #f0c78a);
-  animation: pulse 2s infinite;
-}
-
-.card-status-bar.status-idle {
-  background: linear-gradient(90deg, var(--el-text-color-secondary), #c0c4cc);
-}
-
-@keyframes pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.6;
-  }
-}
-
-.card-main {
-  padding: 16px;
-}
-
-.card-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 16px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--el-border-color);
+  gap: 18px;
+  margin-bottom: 20px;
 }
 
 .card-title-wrapper {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .card-id {
   display: inline-block;
   font-size: 12px;
-  color: var(--el-text-color-secondary);
-  background: var(--el-fill-color-light);
+  font-weight: 500;
+  color: var(--qms-text-secondary);
+  background: var(--qms-bg-grouped);
   padding: 2px 8px;
-  border-radius: 4px;
-  margin-right: 8px;
+  border-radius: var(--qms-radius-pill);
+  flex-shrink: 0;
 }
 
 .card-path {
   font-size: 15px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
   word-break: break-all;
+  line-height: 1.4;
 }
 
 .source-tag {
   flex-shrink: 0;
-  margin-left: 8px;
 }
 
 .card-body {
@@ -1213,96 +1131,86 @@ onMounted(() => {
   gap: 12px;
 }
 
+.info-list {
+  width: 100%;
+}
+
 .info-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.info-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  background: var(--el-fill-color-light);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--el-text-color-secondary);
-  flex-shrink: 0;
-}
-
-.info-content {
-  flex: 1;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  min-height: 32px;
-  min-width: 0;
+  min-height: 40px;
 }
 
 .info-label {
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--qms-text-secondary);
 }
 
 .info-label.with-tooltip {
   cursor: help;
 }
 
+.info-icon {
+  font-size: 14px;
+  color: var(--qms-text-muted);
+}
+
 .help-icon {
   font-size: 14px;
-  color: #c0c4cc;
+  color: var(--qms-text-muted);
+}
+
+.info-value-group {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+  max-width: 68%;
 }
 
 .info-value {
-  font-size: 14px;
-  color: var(--el-text-color-primary);
+  font-size: 13px;
+  color: var(--qms-text-primary);
   text-align: right;
+  word-break: break-word;
 }
 
 .path-value {
-  /* font-family: 'SF Mono', Monaco, monospace; */
-  font-size: 14px;
+  font-size: 12.5px;
   word-break: break-all;
-  max-width: 200px;
-}
-
-.toggle-row .info-content {
-  justify-content: space-between;
 }
 
 .status-row {
-  margin-top: 8px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--el-border-color-lighter);
+  display: flex;
+  align-items: center;
 }
 
 .status-indicator {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
-  border-radius: 20px;
-  font-size: 13px;
+  padding: 4px 10px;
+  border-radius: var(--qms-radius-pill);
+  font-size: 12.5px;
   font-weight: 500;
 }
 
 .status-indicator.status-running {
-  background: var(--el-color-success-light-9);
-  color: var(--el-color-success);
+  background: var(--qms-success-soft);
+  color: var(--qms-success);
 }
 
 .status-indicator.status-waiting {
-  background: var(--el-color-warning-light-9);
-  color: var(--el-color-warning);
+  background: var(--qms-warning-soft);
+  color: var(--qms-warning);
 }
 
 .status-indicator.status-idle {
-  background: var(--el-fill-color-light);
-  color: var(--el-text-color-secondary);
+  background: var(--qms-info-soft);
+  color: var(--qms-text-secondary);
 }
 
 .rotating {
@@ -1319,13 +1227,11 @@ onMounted(() => {
 }
 
 .card-footer {
+  width: 100%;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
-  padding-top: 16px;
-  margin-top: 12px;
-  border-top: 1px solid var(--el-border-color);
 }
 
 .card-footer__primary,
@@ -1351,72 +1257,9 @@ onMounted(() => {
 }
 
 .empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 60px 20px;
-  background: #fff;
-  border-radius: 16px;
-  border: 1px solid var(--el-border-color);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
-  margin-bottom: 24px;
-}
-
-.empty-illustration {
-  position: relative;
-  margin-bottom: 24px;
-}
-
-.empty-icon {
-  font-size: 80px;
-  color: var(--el-border-color);
-}
-
-.empty-dots {
-  display: flex;
-  justify-content: center;
-  gap: 8px;
-  margin-top: 16px;
-}
-
-.empty-dots span {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--el-border-color);
-  animation: bounce 1.4s infinite ease-in-out both;
-}
-
-.empty-dots span:nth-child(1) {
-  animation-delay: -0.32s;
-}
-.empty-dots span:nth-child(2) {
-  animation-delay: -0.16s;
-}
-
-@keyframes bounce {
-  0%,
-  80%,
-  100% {
-    transform: scale(0);
-  }
-  40% {
-    transform: scale(1);
-  }
-}
-
-.empty-title {
-  margin: 0 0 8px 0;
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-
-.empty-description {
-  margin: 0 0 24px 0;
-  font-size: 14px;
-  color: var(--el-text-color-secondary);
+  padding: 40px 20px;
+  margin-bottom: 20px;
+  text-align: center;
 }
 
 .loading-state {
@@ -1424,79 +1267,56 @@ onMounted(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 60px 20px;
-  background: #fff;
-  border-radius: 16px;
-  color: var(--el-text-color-secondary);
+  padding: 48px 20px;
+  margin-bottom: 20px;
+  color: var(--qms-text-secondary);
   gap: 12px;
 }
 
 .loading-icon {
-  font-size: 32px;
-  color: var(--el-color-primary);
-}
-
-.page-footer-tips {
-  border: none;
-  border-radius: 16px;
-  overflow: hidden;
-  background: #fff;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
-}
-
-.tips-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 14px 20px;
-  background: var(--qms-gradient-brand);
-  color: #fff;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.tips-icon {
-  font-size: 18px;
+  font-size: 28px;
+  color: var(--qms-brand);
 }
 
 .tips-content {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  padding-top: 6px;
 }
 
 .tip-group {
-  flex: 1;
-  min-width: 300px;
-  padding: 20px;
-  border-right: 1px solid #f0f2f5;
+  min-width: 0;
+  padding-right: 18px;
+  border-right: 1px solid var(--qms-hairline);
 }
 
 .tip-group:last-child {
+  padding-right: 0;
   border-right: none;
 }
 
 .tip-group-title {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 16px;
-  padding-bottom: 10px;
-  border-bottom: 2px solid #f0f2f5;
-  font-size: 15px;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--qms-hairline);
+  font-size: 13.5px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
 }
 
 .tip-group-title .el-icon {
-  color: var(--el-color-warning);
-  font-size: 18px;
+  color: var(--qms-warning);
+  font-size: 15px;
 }
 
 .tip-group-items {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .tip-item {
@@ -1504,58 +1324,49 @@ onMounted(() => {
   align-items: flex-start;
   gap: 8px;
   font-size: 13px;
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-regular);
   line-height: 1.6;
 }
 
 .tip-bullet {
   flex-shrink: 0;
-  width: 16px;
-  color: #c0c4cc;
+  width: 14px;
+  color: var(--qms-text-muted);
   text-align: center;
 }
 
 .tip-item strong {
-  color: var(--el-color-primary);
+  color: var(--qms-brand);
 }
 
 .tip-highlight {
-  background: linear-gradient(135deg, var(--el-color-warning-light-9) 0%, #fef8eb 100%);
-  margin: 6px -12px;
-  padding: 12px;
-  border-radius: 8px;
-  border-left: 3px solid var(--el-color-warning);
+  background: var(--qms-warning-soft);
+  padding: 8px 10px;
+  border-radius: var(--qms-radius-control);
+  border-left: 3px solid var(--qms-warning);
 }
 
 .tip-highlight .tip-bullet {
-  color: var(--el-color-warning);
+  color: var(--qms-warning);
 }
 
 .tip-highlight span:last-child {
-  color: #8b6b3d;
+  color: var(--qms-text-primary);
+}
+
+.scrape-path-dialog-content {
+  padding: 8px 0;
+}
+
+.dialog-tip {
+  margin: 0 0 12px 0;
+  font-size: 13.5px;
+  color: var(--qms-text-regular);
 }
 
 @media (max-width: 768px) {
-  .sync-directories-page {
-    padding: 0 8px 8px;
-  }
-
   .header-actions {
-    width: max-content;
-    justify-content: stretch;
-  }
-
-  .header-actions .add-btn {
-    width: auto;
-    background: var(--el-color-primary) !important;
-    border-color: var(--el-color-primary) !important;
-    color: #fff !important;
-  }
-
-  .header-actions .add-btn:hover {
-    background: var(--el-color-primary-light-3) !important;
-    border-color: var(--el-color-primary-light-3) !important;
-    transform: none;
+    flex-wrap: wrap;
   }
 
   .directories-grid {
@@ -1563,71 +1374,8 @@ onMounted(() => {
     gap: 12px;
   }
 
-  .directory-card {
-    border-radius: 12px;
-  }
-
-  .card-main {
-    padding: 12px;
-  }
-
-  .card-header {
-    margin-bottom: 12px;
-    padding-bottom: 10px;
-  }
-
-  .card-id {
-    font-size: 11px;
-    padding: 2px 6px;
-  }
-
   .card-path {
     font-size: 14px;
-  }
-
-  .source-tag {
-    font-size: 11px;
-  }
-
-  .card-body {
-    gap: 10px;
-  }
-
-  .info-row {
-    gap: 10px;
-  }
-
-  .info-content {
-    min-height: 28px;
-  }
-
-  .info-icon {
-    width: 28px;
-    height: 28px;
-    font-size: 14px;
-  }
-
-  .info-label {
-    font-size: 12px;
-  }
-
-  .info-value {
-    font-size: 13px;
-  }
-
-  .path-value {
-    font-size: 11px;
-    max-width: 140px;
-  }
-
-  .status-row {
-    margin-top: 6px;
-    padding-top: 10px;
-  }
-
-  .status-indicator {
-    padding: 5px 10px;
-    font-size: 12px;
   }
 
   .card-footer {
@@ -1655,109 +1403,53 @@ onMounted(() => {
     flex: 0 0 auto;
   }
 
-  .empty-state {
-    padding: 40px 16px;
-    border-radius: 12px;
-  }
-
-  .empty-icon {
-    font-size: 60px;
-  }
-
-  .empty-title {
-    font-size: 16px;
-  }
-
-  .empty-description {
-    font-size: 13px;
-    margin-bottom: 20px;
-  }
-
-  .page-footer-tips {
-    border-radius: 12px;
-  }
-
-  .tips-header {
-    padding: 12px 14px;
-    font-size: 14px;
+  .tips-content {
+    grid-template-columns: 1fr;
+    gap: 14px;
   }
 
   .tip-group {
-    padding: 14px;
+    padding-right: 0;
+    padding-bottom: 14px;
     border-right: none;
-    border-bottom: 1px solid #f0f2f5;
+    border-bottom: 1px solid var(--qms-hairline);
   }
 
   .tip-group:last-child {
+    padding-bottom: 0;
     border-bottom: none;
   }
 
-  .tip-group-title {
-    font-size: 14px;
-    margin-bottom: 12px;
-    padding-bottom: 8px;
-  }
-
-  .tip-group-items {
-    gap: 8px;
-  }
-
   .tip-item {
-    font-size: 12px;
-  }
-
-  .tip-highlight {
-    margin: 4px -8px;
-    padding: 10px;
+    font-size: 12.5px;
   }
 }
 
 @media (max-width: 480px) {
-  .info-content {
+  .info-row {
     flex-direction: column;
     align-items: flex-start;
-    gap: 2px;
+    gap: 4px;
+  }
+
+  .info-value-group {
+    max-width: 100%;
+    justify-content: flex-start;
   }
 
   .info-value {
     text-align: left;
   }
 
-  .path-value {
-    max-width: 100%;
-  }
-
-  .toggle-row .info-content {
+  .toggle-row {
     flex-direction: row;
-    justify-content: space-between;
     align-items: center;
-    width: 100%;
+    justify-content: space-between;
   }
 }
 
-.scrape-path-dialog-content {
-  padding: 10px 0;
-}
-
-.dialog-tip {
-  margin: 0 0 12px 0;
-  font-size: 14px;
-  color: var(--el-text-color-regular);
-}
 @media (prefers-reduced-motion: reduce) {
-  .card-status-bar.status-running {
-    animation: none;
-  }
-
-  .card-status-bar.status-waiting {
-    animation: none;
-  }
-
   .rotating {
-    animation: none;
-  }
-
-  .empty-dots span {
     animation: none;
   }
 }

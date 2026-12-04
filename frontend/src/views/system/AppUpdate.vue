@@ -33,10 +33,11 @@ import { useUpdate } from '@/composables/useUpdate'
 import { useVersion } from '@/composables/useVersion'
 import { formatFileSize } from '@/utils/fileSizeUtils'
 import { formatMaybeUnixDateTime } from '@/utils/timeUtils'
-import { CircleCheck, Refresh } from '@element-plus/icons-vue'
+import { CircleCheck, InfoFilled, Promotion, Refresh } from '@element-plus/icons-vue'
 import { fetchIsFnOS, updatePublicMessages } from '@/api/update'
 import { parseHttpError } from '@/http/errors'
 import { useHttpClient } from '@/http/client'
+import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 
 const http = useHttpClient()
@@ -153,28 +154,26 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
     <PageHeader />
 
     <div class="current-version-section" v-loading="versionLoading">
-      <div class="section-card">
-        <div class="section-header section-header--current">
-          <div class="section-header-left">
-            <span class="section-icon">⚙️</span>
-            <span>当前版本</span>
+      <section class="qms-card section-card current-version-card">
+        <div v-if="versionInfo" class="current-version-hero">
+          <BrandLogoMark :size="48" :radius="12" class="current-version-logo" />
+          <div class="version-info">
+            <span class="version-kicker">当前版本</span>
+            <div class="version-number qms-mono">{{ versionInfo.version }}</div>
+            <div class="version-date qms-tabular">编译时间：{{ formatVersionBuildTime() }}</div>
           </div>
-        </div>
-        <div v-if="versionInfo" class="version-info">
-          <div class="version-number">{{ versionInfo.version }}</div>
-          <div class="version-date">编译时间：{{ formatVersionBuildTime() }}</div>
         </div>
         <div v-else class="empty-state">
           <el-empty description="无法获取版本信息" :image-size="40" />
         </div>
-      </div>
+      </section>
     </div>
 
     <div class="update-section" v-if="!isFnOS">
-      <div class="section-card" v-loading="isFnOSLoading">
+      <section class="qms-card section-card" v-loading="isFnOSLoading">
         <div class="section-header">
           <div class="section-header-left">
-            <span class="section-icon">🚀</span>
+            <el-icon class="section-icon"><Promotion /></el-icon>
             <span>可用版本</span>
           </div>
           <div class="section-header-right update-toolbar">
@@ -209,14 +208,16 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
               <template #title>
                 <div class="update-title-row">
                   <div class="update-version">
-                    <span class="version-number">{{ update.version }}</span>
-                    <span class="version-date">{{ formatUpdatePublishedAt(update) }}</span>
+                    <span class="version-number qms-mono">{{ update.version }}</span>
+                    <span class="version-date qms-tabular">{{
+                      formatUpdatePublishedAt(update)
+                    }}</span>
                   </div>
                   <div class="update-tags">
-                    <el-tag v-if="update.latest" type="success" size="small" effect="dark"
+                    <el-tag v-if="update.latest" type="success" size="small" effect="light"
                       >最新</el-tag
                     >
-                    <el-tag v-if="update.current" type="primary" size="small" effect="dark"
+                    <el-tag v-if="update.current" type="primary" size="small" effect="light"
                       >当前</el-tag
                     >
                   </div>
@@ -224,7 +225,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
               </template>
               <div class="update-detail">
                 <!-- eslint-disable-next-line vue/no-v-html -->
-                <div class="update-note markdown-body" v-html="renderMarkdown(update.note)"></div>
+                <div class="update-note qms-prose" v-html="renderMarkdown(update.note)"></div>
                 <div class="update-actions" v-if="!update.current">
                   <el-button type="default" size="small" @click="handleDownloadClick(update)" round>
                     手动下载
@@ -249,7 +250,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
                     :stroke-width="8"
                     :show-text="false"
                   />
-                  <div class="progress-info">
+                  <div class="progress-info qms-tabular">
                     <span
                       >{{ formatFileSize(updateProgress.downloaded) }} /
                       {{ formatFileSize(updateProgress.total_size) }}</span
@@ -280,21 +281,21 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
         <div v-else class="empty-state">
           <el-empty description="暂无版本信息" :image-size="80" />
         </div>
-      </div>
+      </section>
     </div>
 
     <div class="update-section fnos-tip" v-else>
-      <div class="section-card">
+      <section class="qms-card section-card">
         <div class="section-header">
           <div class="section-header-left">
-            <span class="section-icon">💡</span>
+            <el-icon class="section-icon"><InfoFilled /></el-icon>
             <span>提示</span>
           </div>
         </div>
         <div class="fnos-content">
           <p>请在飞牛应用中心更新 QMediaSync。手动安装的版本，请按发布说明下载对应的 FPK 更新。</p>
         </div>
-      </div>
+      </section>
     </div>
   </div>
 
@@ -337,8 +338,8 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 24px;
-  padding: 20px 0 0;
+  gap: 20px;
+  padding: 0;
 }
 
 .update-page :deep(.qms-page-header) {
@@ -346,24 +347,56 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 }
 
 .section-card {
-  background: white;
-  border-radius: 16px;
   padding: 20px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
-  border: 1px solid #f0f0f0;
+}
+
+.current-version-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.current-version-logo {
+  flex-shrink: 0;
+}
+
+.version-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.version-kicker {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--qms-text-secondary);
+}
+
+.version-info .version-number {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--qms-text-primary);
+  line-height: 1.25;
+}
+
+.version-info .version-date {
+  font-size: 13px;
+  color: var(--qms-text-secondary);
 }
 
 .section-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  font-size: 16px;
+  gap: 12px;
+  font-size: 15px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
   margin-bottom: 16px;
   padding-bottom: 12px;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid var(--qms-hairline);
 }
 
 .section-header-left {
@@ -374,8 +407,8 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 }
 
 .section-icon {
-  font-size: 20px;
-  color: var(--el-color-primary);
+  font-size: 17px;
+  color: var(--qms-brand);
 }
 
 .update-toolbar {
@@ -389,42 +422,34 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   margin-left: 0;
 }
 
-.version-info {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.version-info .version-number {
-  font-size: 24px;
-  font-weight: 700;
-  color: var(--el-text-color-primary);
-}
-
-.version-info .version-date {
-  font-size: 14px;
-  color: var(--el-text-color-secondary);
-}
-
 .update-collapse {
   border: none;
 }
 
-.update-collapse :deep(.el-collapse-item__header) {
-  background: #f8f9fa;
-  border-radius: 12px;
-  padding: 0 16px;
+.update-collapse :deep(.el-collapse-item) {
   margin-bottom: 8px;
-  border: none;
-  height: 56px;
+}
+
+.update-collapse :deep(.el-collapse-item:last-child) {
+  margin-bottom: 0;
+}
+
+.update-collapse :deep(.el-collapse-item__header) {
+  background: var(--qms-bg-grouped);
+  border-radius: var(--qms-radius-inner);
+  padding: 0 16px;
+  border: 1px solid var(--qms-border-subtle);
+  height: 52px;
+  color: var(--qms-text-primary);
 }
 
 .update-collapse :deep(.el-collapse-item__wrap) {
   border: none;
+  background: transparent;
 }
 
 .update-collapse :deep(.el-collapse-item__content) {
-  padding: 16px;
+  padding: 10px 0 6px;
 }
 
 .update-title-row {
@@ -434,6 +459,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   align-items: center;
   gap: 12px;
   width: 100%;
+  padding-right: 8px;
 }
 
 .update-version {
@@ -445,53 +471,57 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 }
 
 .update-version .version-number {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
 }
 
 .update-version .version-date {
   overflow-wrap: anywhere;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
+  font-size: 12.5px;
+  color: var(--qms-text-secondary);
 }
 
 .update-tags {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .update-detail {
-  background: #fafafa;
-  border-radius: 12px;
-  padding: 16px;
+  background: var(--qms-bg-grouped);
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner);
+  padding: 14px;
 }
 
 .update-note {
-  background: white;
-  border-radius: 8px;
-  padding: 16px;
-  margin-bottom: 16px;
-  font-size: 14px;
-  line-height: 1.6;
-  color: var(--el-text-color-regular);
+  background: var(--qms-bg-surface);
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-control);
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
+.update-note :deep(img) {
+  max-width: 100%;
+  height: auto;
 }
 
 .update-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 12px;
+  gap: 10px;
 }
 
 .update-progress {
   display: flex;
   align-items: center;
-  gap: 16px;
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px solid #f0f0f0;
+  gap: 14px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--qms-hairline);
 }
 
 .update-progress .el-progress {
@@ -503,68 +533,76 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   flex-direction: column;
   gap: 2px;
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   min-width: 120px;
 }
 
 .empty-state {
-  padding: 40px 20px;
+  padding: 36px 20px;
   text-align: center;
 }
 
 :deep(.update-complete-dialog.el-dialog),
 :deep(.update-complete-dialog .el-dialog) {
-  border-radius: 16px;
+  border-radius: var(--qms-radius-card);
 }
 
 .dialog-content {
   text-align: center;
-  padding: 30px 20px;
+  padding: 24px 16px;
 }
 
 .dialog-content .el-icon {
   font-size: 48px;
-  color: var(--el-color-success);
-  margin-bottom: 20px;
-}
-
-.dialog-content h3 {
-  font-size: 20px;
-  font-weight: 600;
-  margin-bottom: 12px;
-  color: var(--el-text-color-primary);
-}
-
-.dialog-content p {
-  font-size: 15px;
-  color: var(--el-text-color-regular);
+  color: var(--qms-success);
   margin-bottom: 16px;
 }
 
+.dialog-content h3 {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 0 0 10px 0;
+  color: var(--qms-text-primary);
+}
+
+.dialog-content p {
+  font-size: 14px;
+  color: var(--qms-text-regular);
+  margin: 0 0 14px 0;
+}
+
 .dialog-tips {
-  padding: 12px 16px;
-  background: #f0f9ff;
-  border-radius: 8px;
+  padding: 12px 14px;
+  background: var(--qms-brand-soft);
+  border: 1px solid var(--qms-brand-border);
+  border-radius: var(--qms-radius-control);
 }
 
 .dialog-tips p {
   font-size: 13px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   margin: 0;
 }
 
 .dialog-footer {
   display: flex;
   justify-content: center;
-  padding: 16px;
-  border-top: 1px solid var(--el-border-color-lighter);
+  padding: 12px 16px;
+  border-top: 1px solid var(--qms-hairline);
+}
+
+.fnos-content {
+  padding: 12px 4px;
+}
+
+.fnos-content p {
+  font-size: 14px;
+  color: var(--qms-text-regular);
+  margin: 0;
+  line-height: 1.65;
 }
 
 @media (max-width: 768px) {
-  .update-page {
-    padding-top: 10px;
-  }
-
   .section-card {
     padding: 16px;
   }
@@ -574,19 +612,10 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
     flex-direction: column;
   }
 
-  .section-header--current {
-    flex-direction: row;
-    align-items: center;
-  }
-
   .section-header-left,
   .section-header-right,
   .update-toolbar {
     width: 100%;
-  }
-
-  .section-header--current .section-header-left {
-    width: auto;
   }
 
   .update-toolbar {
@@ -600,9 +629,9 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 
   .update-collapse :deep(.el-collapse-item__header) {
     height: auto;
-    min-height: 56px;
-    padding-top: 12px;
-    padding-bottom: 12px;
+    min-height: 52px;
+    padding-top: 10px;
+    padding-bottom: 10px;
   }
 
   .update-version {
@@ -617,158 +646,11 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   }
 
   .dialog-content {
-    padding: 24px 12px;
+    padding: 20px 12px;
   }
 
   .dialog-footer {
-    padding: 12px;
+    padding: 10px 12px;
   }
-}
-
-.update-note.markdown-body {
-  background-color: var(--el-bg-color, #ffffff);
-  color: var(--el-text-color-regular);
-  font-size: 14px;
-  line-height: 1.6;
-  overflow-wrap: break-word;
-}
-
-.update-note.markdown-body :deep(:first-child) {
-  margin-top: 0;
-}
-
-.update-note.markdown-body :deep(:last-child) {
-  margin-bottom: 0;
-}
-
-.update-note.markdown-body :deep(h1),
-.update-note.markdown-body :deep(h2),
-.update-note.markdown-body :deep(h3),
-.update-note.markdown-body :deep(h4) {
-  margin: 16px 0 8px;
-  font-weight: 600;
-  line-height: 1.35;
-  color: var(--el-text-color-primary);
-}
-
-.update-note.markdown-body :deep(h1),
-.update-note.markdown-body :deep(h2) {
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
-}
-
-.update-note.markdown-body :deep(h1) {
-  font-size: 18px;
-}
-
-.update-note.markdown-body :deep(h2) {
-  font-size: 16px;
-}
-
-.update-note.markdown-body :deep(h3),
-.update-note.markdown-body :deep(h4) {
-  font-size: 15px;
-}
-
-.update-note.markdown-body :deep(p),
-.update-note.markdown-body :deep(blockquote),
-.update-note.markdown-body :deep(ul),
-.update-note.markdown-body :deep(ol),
-.update-note.markdown-body :deep(pre),
-.update-note.markdown-body :deep(table) {
-  margin: 0 0 10px;
-}
-
-.update-note.markdown-body :deep(ul),
-.update-note.markdown-body :deep(ol) {
-  padding-left: 1.5em;
-}
-
-.update-note.markdown-body :deep(li + li) {
-  margin-top: 4px;
-}
-
-.update-note.markdown-body :deep(strong) {
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-
-.update-note.markdown-body :deep(a) {
-  color: var(--el-color-primary);
-  text-decoration: none;
-}
-
-.update-note.markdown-body :deep(a:hover) {
-  text-decoration: underline;
-}
-
-.update-note.markdown-body :deep(code) {
-  padding: 2px 6px;
-  border-radius: 4px;
-  background-color: var(--el-fill-color-light);
-  color: var(--el-text-color-primary);
-  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 13px;
-}
-
-.update-note.markdown-body :deep(pre) {
-  padding: 12px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 6px;
-  background-color: var(--el-fill-color-light);
-  overflow-x: auto;
-}
-
-.update-note.markdown-body :deep(pre code) {
-  padding: 0;
-  background-color: transparent;
-}
-
-.update-note.markdown-body :deep(blockquote) {
-  padding: 4px 12px;
-  border-left: 3px solid var(--el-border-color);
-  color: var(--el-text-color-secondary);
-}
-
-.update-note.markdown-body :deep(hr) {
-  height: 1px;
-  margin: 14px 0;
-  border: 0;
-  background-color: var(--el-border-color-lighter);
-}
-
-.update-note.markdown-body :deep(table) {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.update-note.markdown-body :deep(th),
-.update-note.markdown-body :deep(td) {
-  padding: 6px 10px;
-  border: 1px solid var(--el-border-color-lighter);
-  text-align: left;
-}
-
-.update-note.markdown-body :deep(th) {
-  background-color: var(--el-fill-color-light);
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-
-.update-note.markdown-body :deep(img) {
-  max-width: 100%;
-  height: auto;
-}
-
-.fnos-content {
-  padding: 20px;
-  text-align: center;
-}
-
-.fnos-content p {
-  font-size: 15px;
-  color: var(--el-text-color-regular);
-  margin: 0;
-  line-height: 1.6;
 }
 </style>

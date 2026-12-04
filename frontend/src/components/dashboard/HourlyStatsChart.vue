@@ -164,17 +164,23 @@ onBeforeUnmount(() => observer?.disconnect())
 </script>
 
 <template>
-  <section class="chart-card" v-loading="hourlyStatsLoading" aria-label="请求趋势">
+  <section class="qms-card chart-card" v-loading="hourlyStatsLoading" aria-label="请求趋势">
     <header class="chart-header">
-      <div>
-        <h2><span class="title-icon" aria-hidden="true">📈</span>请求趋势</h2>
-        <p class="chart-period" v-if="hourlyStats">
-          {{ hourlyStats.start_date }} — {{ hourlyStats.end_date }}
-        </p>
+      <div class="chart-title-wrap">
+        <span class="title-icon" aria-hidden="true">
+          <span class="title-icon-bar title-icon-bar--sm"></span>
+          <span class="title-icon-bar title-icon-bar--lg"></span>
+          <span class="title-icon-bar title-icon-bar--md"></span>
+        </span>
+        <div>
+          <h2>24 小时请求趋势</h2>
+          <p class="chart-period qms-tabular" v-if="hourlyStats">
+            {{ hourlyStats.start_date }} — {{ hourlyStats.end_date }}
+          </p>
+        </div>
       </div>
       <el-button
         size="small"
-        round
         :loading="hourlyStatsRefreshing"
         @click="loadHourlyStats"
         aria-label="刷新请求趋势"
@@ -336,91 +342,123 @@ onBeforeUnmount(() => observer?.disconnect())
 
 <style scoped>
 .chart-card {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   padding: 20px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 16px;
-  background: var(--el-bg-color);
-  box-shadow: 0 2px 12px rgb(0 0 0 / 4%);
 }
 .chart-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
-h2 {
+.chart-title-wrap {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
+  min-width: 0;
+}
+h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: 14.5px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  line-height: 1.3;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 .title-icon {
-  font-size: 20px;
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2.5px;
+  width: 34px;
+  height: 34px;
+  padding-bottom: 9px;
+  box-sizing: border-box;
+  border-radius: var(--qms-radius-control, 10px);
+  background: var(--qms-teal-soft, var(--el-color-primary-light-9));
+  color: var(--qms-teal, var(--el-color-primary));
+  flex-shrink: 0;
+}
+.title-icon-bar {
+  width: 3px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.title-icon-bar--sm {
+  height: 7px;
+  opacity: 0.65;
+}
+.title-icon-bar--lg {
+  height: 15px;
+}
+.title-icon-bar--md {
+  height: 11px;
+  opacity: 0.85;
 }
 .chart-period {
-  margin: 7px 0 0;
-  color: var(--el-text-color-secondary);
+  margin: 2px 0 0;
+  color: var(--qms-text-muted, var(--el-text-color-secondary));
   font-size: 12px;
 }
 .chart-summary {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 .summary-item {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   padding: 12px 16px;
-  border-radius: 10px;
-  background: var(--el-fill-color-light);
+  border-radius: var(--qms-radius-inner, 12px);
+  background: var(--qms-bg-grouped, var(--el-fill-color-light));
 }
 .summary-item > span {
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 .summary-item strong {
-  font-size: 25px;
-  font-weight: 600;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 .summary-danger {
-  background: var(--el-color-danger-light-9);
+  background: var(--qms-danger-soft, var(--el-color-danger-light-9));
 }
 .summary-danger strong {
-  color: var(--el-color-danger);
+  color: var(--qms-danger, var(--el-color-danger));
 }
 .chart-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
+  gap: 6px 10px;
   margin-bottom: 8px;
 }
 .chart-legend button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 32px;
-  padding: 4px 2px;
+  min-height: 28px;
+  padding: 4px 10px;
   border: 0;
-  border-radius: 4px;
-  background: transparent;
+  border-radius: var(--qms-radius-control, 10px);
+  background: var(--qms-bg-grouped, var(--el-fill-color-light));
   font: inherit;
   font-size: 12px;
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-regular, var(--el-text-color-regular));
   cursor: pointer;
 }
+.chart-legend button:hover {
+  background: var(--qms-bg-track, var(--el-fill-color));
+}
 .legend-unit {
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-muted, var(--el-text-color-secondary));
   font-size: 10px;
 }
 .chart-legend button.muted {
@@ -432,17 +470,17 @@ h2 {
   flex: 0 0 auto;
   width: 8px;
   height: 8px;
-  border-radius: 2px;
+  border-radius: 50%;
   background: var(--series-color);
 }
 .requests {
-  --series-color: #4f7cf7;
+  --series-color: var(--qms-brand, var(--el-color-primary));
 }
 .throttled {
-  --series-color: #ef6b73;
+  --series-color: var(--qms-danger, var(--el-color-danger));
 }
 .duration {
-  --series-color: #0d9488;
+  --series-color: var(--qms-teal, var(--el-color-success));
 }
 .duration .series-marker {
   width: 12px;
@@ -450,13 +488,16 @@ h2 {
   border-radius: 2px;
 }
 .chart-plot {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
   min-height: 268px;
-  border-radius: 8px;
+  border-radius: var(--qms-radius-control, 10px);
 }
 .chart-plot:focus-visible,
 .chart-legend button:focus-visible {
-  outline: 2px solid var(--el-color-primary);
-  outline-offset: 3px;
+  outline: 2px solid var(--qms-brand, var(--el-color-primary));
+  outline-offset: 2px;
 }
 svg {
   display: block;
@@ -466,26 +507,26 @@ svg {
   cursor: pointer;
 }
 .axis-labels {
-  fill: var(--el-text-color-secondary);
+  fill: var(--qms-text-muted, var(--el-text-color-secondary));
   font-size: 11px;
 }
 .date-label {
-  fill: var(--el-text-color-placeholder);
+  fill: var(--qms-text-muted, var(--el-text-color-placeholder));
   font-size: 10px;
 }
 .grid-line {
-  stroke: var(--el-border-color-lighter);
+  stroke: var(--qms-chart-grid, var(--el-border-color-lighter));
   stroke-dasharray: 3 5;
 }
 .bar {
   fill: var(--series-color);
-  opacity: 0.85;
+  opacity: 0.86;
 }
 .selection-band {
-  fill: var(--el-color-primary-light-9);
+  fill: var(--qms-brand-soft, var(--el-color-primary-light-9));
 }
 .selection-band.is-locked {
-  fill: var(--el-color-primary-light-8);
+  fill: var(--qms-brand-border, var(--el-color-primary-light-8));
 }
 .trend-line {
   fill: none;
@@ -496,7 +537,7 @@ svg {
 }
 .trend-dot {
   fill: var(--series-color);
-  stroke: var(--el-bg-color);
+  stroke: var(--qms-bg-surface, var(--el-bg-color));
   stroke-width: 2;
 }
 .chart-detail {
@@ -505,10 +546,10 @@ svg {
   justify-content: center;
   min-height: 83px;
   box-sizing: border-box;
-  margin-top: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--el-fill-color-light);
+  margin-top: 10px;
+  padding: 10px 14px;
+  border-radius: var(--qms-radius-inner, 12px);
+  background: var(--qms-bg-grouped, var(--el-fill-color-light));
 }
 .chart-detail-header {
   display: flex;
@@ -517,17 +558,22 @@ svg {
   gap: 8px;
 }
 .chart-detail time {
-  font-size: 11px;
-  color: var(--el-text-color-secondary);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 .chart-detail-lock {
+  padding: 1px 8px;
+  border-radius: var(--qms-radius-pill, 999px);
+  background: var(--qms-brand-soft, var(--el-color-primary-light-9));
   font-size: 11px;
-  color: var(--el-color-primary);
+  font-weight: 500;
+  color: var(--qms-brand, var(--el-color-primary));
 }
 .chart-detail-placeholder {
   margin: 0;
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-muted, var(--el-text-color-secondary));
 }
 .chart-detail dl {
   display: flex;
@@ -539,22 +585,29 @@ svg {
   display: flex;
   align-items: center;
   gap: 5px;
-  color: var(--el-text-color-secondary);
-  font-size: 11px;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  font-size: 11.5px;
 }
 .chart-detail dd {
   margin: 4px 0 0 13px;
   font-size: 13px;
-  color: var(--el-text-color-primary);
+  font-weight: 600;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
   font-variant-numeric: tabular-nums;
 }
 .chart-detail dd span {
-  font-size: 10px;
-  color: var(--el-text-color-secondary);
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+}
+@media (max-width: 768px) {
+  .chart-card {
+    padding: 16px;
+  }
 }
 @media (max-width: 480px) {
   .chart-card {
-    padding: 16px 12px;
+    padding: 14px 12px;
   }
   .chart-period {
     font-size: 11px;
@@ -566,13 +619,13 @@ svg {
     padding: 10px 12px;
   }
   .summary-item strong {
-    font-size: 22px;
+    font-size: 20px;
   }
   .chart-legend {
-    column-gap: 10px;
+    column-gap: 8px;
   }
   .chart-legend button {
-    min-height: 36px;
+    min-height: 32px;
     font-size: 11px;
   }
   .chart-detail {

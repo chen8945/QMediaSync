@@ -20,228 +20,194 @@
 
     <div class="accounts-content">
       <div class="accounts-grid" v-if="accounts.length > 0">
-        <div
+        <EntityCard
           class="account-card"
           v-for="account in accounts"
           :key="account.id"
           :class="getCardStatusClass(account)"
+          :status-tone="getAccountStatusTone(account)"
         >
-          <div class="card-status-bar" :class="getStatusClass(account)"></div>
-          <div class="card-main">
-            <div class="card-header">
-              <div class="card-title-wrapper">
-                <el-tooltip :content="'账号 ID：' + account.id" placement="bottom">
-                  <span class="card-id">#{{ account.id }}</span>
-                </el-tooltip>
-                <span class="card-name">{{ account.name }}</span>
-              </div>
-              <el-tag
-                :type="sourceTypeTagMap[account.source_type]"
-                class="source-tag"
-                effect="light"
-              >
-                {{ sourceTypeMap[account.source_type] }}
-              </el-tag>
+          <template #header>
+            <div class="card-title-wrapper">
+              <el-tooltip :content="'账号 ID：' + account.id" placement="bottom">
+                <span class="card-id qms-tabular">#{{ account.id }}</span>
+              </el-tooltip>
+              <span class="card-name">{{ account.name }}</span>
             </div>
+            <el-tag :type="sourceTypeTagMap[account.source_type]" class="source-tag" effect="light">
+              {{ sourceTypeMap[account.source_type] }}
+            </el-tag>
+          </template>
 
-            <div class="card-body">
+          <div class="card-body">
+            <div class="qms-grouped-list info-list">
               <div
-                class="info-row"
+                class="qms-grouped-row info-row"
                 v-for="appInfo in account.source_type === '115' ? getV115AppInfoRows(account) : []"
                 :key="appInfo.label"
               >
-                <div class="info-icon">
-                  <el-icon>
-                    <Key />
-                  </el-icon>
-                </div>
-                <div class="info-content">
-                  <span class="info-label">{{ appInfo.label }}</span>
-                  <span class="info-value">{{ appInfo.value }}</span>
-                </div>
+                <span class="info-label">
+                  <el-icon class="info-icon"><Key /></el-icon>
+                  <span>{{ appInfo.label }}</span>
+                </span>
+                <span class="info-value">{{ appInfo.value }}</span>
               </div>
 
               <template v-if="account.source_type === 'openlist'">
-                <div class="info-row">
-                  <div class="info-icon">
-                    <el-icon>
-                      <Link />
-                    </el-icon>
-                  </div>
-                  <div class="info-content">
-                    <span class="info-label">访问地址</span>
-                    <span class="info-value path-value">{{ account.base_url }}</span>
+                <div class="qms-grouped-row info-row">
+                  <span class="info-label">
+                    <el-icon class="info-icon"><Link /></el-icon>
+                    <span>访问地址</span>
+                  </span>
+                  <div class="info-value-group">
+                    <span class="info-value path-value qms-mono">{{ account.base_url }}</span>
+                    <CopyTextButton
+                      v-if="account.base_url"
+                      :text="account.base_url"
+                      icon-only
+                      aria-label="复制访问地址"
+                    />
                   </div>
                 </div>
-                <div class="info-row">
-                  <div class="info-icon">
-                    <el-icon>
-                      <Postcard />
-                    </el-icon>
-                  </div>
-                  <div class="info-content">
-                    <span class="info-label">用户 ID</span>
-                    <span class="info-value">{{ account.user_id || '-' }}</span>
-                  </div>
+                <div class="qms-grouped-row info-row">
+                  <span class="info-label">
+                    <el-icon class="info-icon"><Postcard /></el-icon>
+                    <span>用户 ID</span>
+                  </span>
+                  <span class="info-value qms-mono">{{ account.user_id || '-' }}</span>
                 </div>
               </template>
 
-              <div class="info-row">
-                <div class="info-icon">
-                  <el-icon>
-                    <Calendar />
-                  </el-icon>
-                </div>
-                <div class="info-content">
-                  <span class="info-label">添加时间</span>
-                  <span class="info-value">{{ formatTimestamp(account.created_at) }}</span>
-                </div>
-              </div>
-
-              <template
-                v-if="
-                  (account.source_type === '115' || account.source_type === 'baidupan') &&
-                  account.authorized
-                "
-              >
-                <div class="status-divider"></div>
-                <div class="disk-status-section">
-                  <div class="status-header">
-                    <span class="status-title">网盘状态</span>
-                    <el-button
-                      type="primary"
-                      size="small"
-                      text
-                      :icon="RefreshRight"
-                      :loading="account.statusLoading"
-                      @click="loadAccountStatus(account, true)"
-                    >
-                      刷新
-                    </el-button>
-                  </div>
-                  <template v-if="account.status">
-                    <div class="info-row" v-if="account.status.member_level">
-                      <div class="info-icon member-icon">
-                        <el-icon>
-                          <Postcard />
-                        </el-icon>
-                      </div>
-                      <div class="info-content">
-                        <span class="info-label">用户 ID</span>
-                        <span class="info-value">{{ account.user_id }}</span>
-                      </div>
-                    </div>
-                    <div class="info-row" v-if="account.status.member_level">
-                      <div class="info-icon member-icon">
-                        <el-icon>
-                          <Avatar />
-                        </el-icon>
-                      </div>
-                      <div class="info-content">
-                        <span class="info-label">用户名</span>
-                        <span class="info-value">{{ account.username }}</span>
-                      </div>
-                    </div>
-                    <div class="info-row space-row">
-                      <div class="info-icon space-icon">
-                        <el-icon>
-                          <PieChart />
-                        </el-icon>
-                      </div>
-                      <div class="info-content space-content">
-                        <span class="info-label">空间使用</span>
-                        <div class="space-info">
-                          <el-progress
-                            style="width: 80%"
-                            :percentage="
-                              account.status.total_space > 0
-                                ? Math.round(
-                                    (account.status.used_space / account.status.total_space) * 100,
-                                  )
-                                : 0
-                            "
-                            :stroke-width="10"
-                            :show-text="false"
-                            :color="
-                              getSpaceColor(account.status.used_space, account.status.total_space)
-                            "
-                          />
-                          <span class="space-text"
-                            >{{ formatFileSize(account.status.used_space) }} /
-                            {{ formatFileSize(account.status.total_space) }}</span
-                          >
-                        </div>
-                      </div>
-                    </div>
-                    <div class="info-row" v-if="account.status.member_level">
-                      <div class="info-icon member-icon">
-                        <el-icon>
-                          <Medal />
-                        </el-icon>
-                      </div>
-                      <div class="info-content">
-                        <span class="info-label">会员等级</span>
-                        <el-tag size="small" type="warning" effect="plain">{{
-                          account.status.member_level
-                        }}</el-tag>
-                      </div>
-                    </div>
-                    <div
-                      class="info-row"
-                      v-if="
-                        account.status.expire_time &&
-                        account.status.expire_time !== '0001-01-01T00:00:00Z'
-                      "
-                    >
-                      <div class="info-icon expire-icon">
-                        <el-icon>
-                          <Calendar />
-                        </el-icon>
-                      </div>
-                      <div class="info-content">
-                        <span class="info-label">到期时间</span>
-                        <span
-                          class="info-value"
-                          :class="{ 'expire-warning': isExpiringSoon(account.status.expire_time) }"
-                        >
-                          {{ formatExpireTime(account.status.expire_time) }}
-                        </span>
-                      </div>
-                    </div>
-                  </template>
-                  <template v-else-if="!account.statusLoading">
-                    <div class="no-status">暂无状态信息</div>
-                  </template>
-                </div>
-              </template>
-
-              <div class="status-row">
-                <div class="status-indicator" :class="getStatusClass(account)">
-                  <el-icon v-if="account.token_failed_reason && !account.authorized">
-                    <CircleClose />
-                  </el-icon>
-                  <el-icon v-else-if="account.authorized">
-                    <CircleCheck />
-                  </el-icon>
-                  <el-icon v-else>
-                    <WarningFilled />
-                  </el-icon>
-                  <span>{{ getStatusText(account) }}</span>
-                </div>
-                <el-tooltip
-                  v-if="account.token_failed_reason && !account.authorized"
-                  :content="account.token_failed_reason"
-                  placement="top"
-                  popper-class="qms-contained-tooltip"
-                  append-to="body"
-                >
-                  <el-icon class="error-help-icon">
-                    <QuestionFilled />
-                  </el-icon>
-                </el-tooltip>
+              <div class="qms-grouped-row info-row">
+                <span class="info-label">
+                  <el-icon class="info-icon"><Calendar /></el-icon>
+                  <span>添加时间</span>
+                </span>
+                <span class="info-value qms-tabular">{{
+                  formatTimestamp(account.created_at)
+                }}</span>
               </div>
             </div>
 
+            <div
+              v-if="
+                (account.source_type === '115' || account.source_type === 'baidupan') &&
+                account.authorized
+              "
+              class="disk-status-section"
+            >
+              <div class="status-header">
+                <span class="status-title">网盘状态</span>
+                <el-button
+                  type="primary"
+                  size="small"
+                  text
+                  :icon="RefreshRight"
+                  :loading="account.statusLoading"
+                  @click="loadAccountStatus(account, true)"
+                >
+                  刷新
+                </el-button>
+              </div>
+              <div v-if="account.status" class="qms-grouped-list disk-status-list">
+                <div class="qms-grouped-row info-row" v-if="account.status.member_level">
+                  <span class="info-label">
+                    <el-icon class="info-icon"><Postcard /></el-icon>
+                    <span>用户 ID</span>
+                  </span>
+                  <span class="info-value qms-mono">{{ account.user_id }}</span>
+                </div>
+                <div class="qms-grouped-row info-row" v-if="account.status.member_level">
+                  <span class="info-label">
+                    <el-icon class="info-icon"><Avatar /></el-icon>
+                    <span>用户名</span>
+                  </span>
+                  <span class="info-value">{{ account.username }}</span>
+                </div>
+                <div class="qms-grouped-row info-row space-row">
+                  <span class="info-label">
+                    <el-icon class="info-icon"><PieChart /></el-icon>
+                    <span>空间使用</span>
+                  </span>
+                  <div class="space-info">
+                    <el-progress
+                      class="space-progress"
+                      :percentage="
+                        account.status.total_space > 0
+                          ? Math.round(
+                              (account.status.used_space / account.status.total_space) * 100,
+                            )
+                          : 0
+                      "
+                      :stroke-width="8"
+                      :show-text="false"
+                      :color="getSpaceColor(account.status.used_space, account.status.total_space)"
+                    />
+                    <span class="space-text qms-tabular"
+                      >{{ formatFileSize(account.status.used_space) }} /
+                      {{ formatFileSize(account.status.total_space) }}</span
+                    >
+                  </div>
+                </div>
+                <div class="qms-grouped-row info-row" v-if="account.status.member_level">
+                  <span class="info-label">
+                    <el-icon class="info-icon"><Medal /></el-icon>
+                    <span>会员等级</span>
+                  </span>
+                  <el-tag size="small" type="warning" effect="plain">{{
+                    account.status.member_level
+                  }}</el-tag>
+                </div>
+                <div
+                  class="qms-grouped-row info-row"
+                  v-if="
+                    account.status.expire_time &&
+                    account.status.expire_time !== '0001-01-01T00:00:00Z'
+                  "
+                >
+                  <span class="info-label">
+                    <el-icon class="info-icon"><Calendar /></el-icon>
+                    <span>到期时间</span>
+                  </span>
+                  <span
+                    class="info-value qms-tabular"
+                    :class="{ 'expire-warning': isExpiringSoon(account.status.expire_time) }"
+                  >
+                    {{ formatExpireTime(account.status.expire_time) }}
+                  </span>
+                </div>
+              </div>
+              <div v-else-if="!account.statusLoading" class="no-status">暂无状态信息</div>
+            </div>
+
+            <div class="status-row">
+              <div class="status-indicator" :class="getStatusClass(account)">
+                <el-icon v-if="account.token_failed_reason && !account.authorized">
+                  <CircleClose />
+                </el-icon>
+                <el-icon v-else-if="account.authorized">
+                  <CircleCheck />
+                </el-icon>
+                <el-icon v-else>
+                  <WarningFilled />
+                </el-icon>
+                <span>{{ getStatusText(account) }}</span>
+              </div>
+              <el-tooltip
+                v-if="account.token_failed_reason && !account.authorized"
+                :content="account.token_failed_reason"
+                placement="top"
+                popper-class="qms-contained-tooltip"
+                append-to="body"
+              >
+                <el-icon class="error-help-icon">
+                  <QuestionFilled />
+                </el-icon>
+              </el-tooltip>
+            </div>
+          </div>
+
+          <template #footer>
             <div class="card-footer">
               <el-button
                 type="danger"
@@ -287,48 +253,30 @@
                 编辑
               </el-button>
             </div>
-          </div>
-        </div>
+          </template>
+        </EntityCard>
       </div>
 
-      <div class="empty-state" v-else-if="!loading">
-        <div class="empty-illustration">
-          <el-icon class="empty-icon">
-            <Cloudy />
-          </el-icon>
-          <div class="empty-dots">
-            <span></span>
-            <span></span>
-            <span></span>
-          </div>
-        </div>
-        <h3 class="empty-title">暂无网盘账号</h3>
-        <p class="empty-description">点击上方按钮添加第一个网盘账号</p>
-        <el-button type="primary" :icon="Plus" @click="showAddAccountDialog = true">
-          添加账号
-        </el-button>
+      <div class="qms-card empty-state" v-else-if="!loading">
+        <el-empty description="暂无网盘账号" :image-size="80">
+          <el-button type="primary" :icon="Plus" @click="showAddAccountDialog = true">
+            添加账号
+          </el-button>
+        </el-empty>
       </div>
 
-      <div class="loading-state" v-if="loading">
+      <div class="qms-card loading-state" v-if="loading">
         <el-icon class="loading-icon rotating">
           <Loading />
         </el-icon>
         <span>加载中…</span>
       </div>
 
-      <div class="page-footer-tips">
-        <div class="tips-header">
-          <el-icon class="tips-icon">
-            <InfoFilled />
-          </el-icon>
-          <span>使用说明</span>
-        </div>
+      <PageFooterTips title="使用说明">
         <div class="tips-content">
           <div class="tip-group">
             <div class="tip-group-title">
-              <el-icon>
-                <Warning />
-              </el-icon>
+              <el-icon><Warning /></el-icon>
               <span>操作流程</span>
             </div>
             <div class="tip-group-items">
@@ -348,9 +296,7 @@
           </div>
           <div class="tip-group">
             <div class="tip-group-title">
-              <el-icon>
-                <Key />
-              </el-icon>
+              <el-icon><Key /></el-icon>
               <span>授权说明</span>
             </div>
             <div class="tip-group-items">
@@ -369,7 +315,7 @@
             </div>
           </div>
         </div>
-      </div>
+      </PageFooterTips>
     </div>
   </div>
 
@@ -547,6 +493,9 @@ import {
   type CreateAccountPayload,
 } from '@/api/accounts'
 import type { SettingsSaveResult } from '@/api/types'
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
+import EntityCard, { type EntityCardStatusTone } from '@/components/common/EntityCard.vue'
+import PageFooterTips from '@/components/common/PageFooterTips.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import PageStats from '@/components/common/PageStats.vue'
 import V115AuthorizationDialog from '@/components/cloud-auth/V115AuthorizationDialog.vue'
@@ -556,6 +505,7 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 
 import {
   Avatar,
+  Warning,
   WarningFilled,
   Plus,
   Loading,
@@ -567,7 +517,6 @@ import {
   Edit,
   CircleCheck,
   CircleClose,
-  InfoFilled,
   Medal,
   PieChart,
   QuestionFilled,
@@ -810,6 +759,12 @@ const getCardStatusClass = (account: CloudAccount) => {
   return 'is-unauthorized'
 }
 
+const getAccountStatusTone = (account: CloudAccount): EntityCardStatusTone => {
+  if (account.token_failed_reason && !account.authorized) return 'danger'
+  if (account.authorized) return 'running'
+  return 'waiting'
+}
+
 const loadAccounts = async () => {
   if (!pageRequestGate.isCurrent(pageRequestId)) return
   try {
@@ -919,11 +874,11 @@ const formatExpireTime = (expireTime: string): string => {
 }
 
 const getSpaceColor = (used: number, total: number): string => {
-  if (total === 0) return '#67c23a'
+  if (total === 0) return 'var(--qms-success)'
   const percentage = used / total
-  if (percentage < 0.5) return '#67c23a'
-  if (percentage < 0.8) return '#e6a23c'
-  return '#f56c6c'
+  if (percentage < 0.5) return 'var(--qms-success)'
+  if (percentage < 0.8) return 'var(--qms-warning)'
+  return 'var(--qms-danger)'
 }
 
 const isExpiringSoon = (expireTime: string): boolean => {
@@ -1543,24 +1498,13 @@ onUnmounted(() => {
 .cloud-accounts-page {
   position: relative;
   min-height: 100%;
-  padding: 0 24px 24px;
+  padding: 0;
 }
 
 .header-actions {
   display: flex;
-}
-
-.add-btn {
-  background: var(--el-color-primary) !important;
-  border-color: var(--el-color-primary) !important;
-  transition:
-    background-color 0.2s ease,
-    border-color 0.2s ease;
-}
-
-.add-btn:hover {
-  background: var(--el-color-primary-light-3) !important;
-  border-color: var(--el-color-primary-light-3) !important;
+  align-items: center;
+  gap: 8px;
 }
 
 .accounts-content {
@@ -1570,109 +1514,40 @@ onUnmounted(() => {
 .accounts-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-  gap: 20px;
-  margin-bottom: 24px;
-}
-
-.account-card {
-  background: #fff;
-  border-radius: 16px;
-  overflow: hidden;
-  border: 1px solid var(--el-border-color);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
-  transition:
-    transform 0.2s ease,
-    box-shadow 0.2s ease;
-  position: relative;
-}
-
-.account-card:hover {
-  transform: translateY(-4px);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
-}
-
-.account-card.is-authorized {
-  border-color: #b3e19d;
-  box-shadow: 0 2px 12px rgba(103, 194, 58, 0.2);
-}
-
-.account-card.is-authorized:hover {
-  box-shadow: 0 8px 24px rgba(103, 194, 58, 0.3);
-}
-
-.account-card.is-unauthorized {
-  border-color: #f3d19e;
-  box-shadow: 0 2px 12px rgba(230, 162, 60, 0.2);
-}
-
-.account-card.is-unauthorized:hover {
-  box-shadow: 0 8px 24px rgba(230, 162, 60, 0.3);
-}
-
-.account-card.is-failed {
-  border-color: #f5b5b5;
-  box-shadow: 0 2px 12px rgba(245, 108, 108, 0.2);
-}
-
-.account-card.is-failed:hover {
-  box-shadow: 0 8px 24px rgba(245, 108, 108, 0.3);
-}
-
-.card-status-bar {
-  height: 4px;
-  background: var(--el-border-color-light);
-}
-
-.card-status-bar.status-authorized {
-  background: linear-gradient(90deg, var(--el-color-success), #95d475);
-}
-
-.card-status-bar.status-unauthorized {
-  background: linear-gradient(90deg, var(--el-color-warning), #f0c78a);
-}
-
-.card-status-bar.status-failed {
-  background: linear-gradient(90deg, var(--el-color-danger), #fab6b6);
-}
-
-.card-main {
-  padding: 16px;
-}
-
-.card-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 16px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid #f0f2f5;
+  gap: 18px;
+  margin-bottom: 20px;
 }
 
 .card-title-wrapper {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .card-id {
   display: inline-block;
   font-size: 12px;
-  color: var(--el-text-color-secondary);
-  background: var(--el-fill-color-light);
+  font-weight: 500;
+  color: var(--qms-text-secondary);
+  background: var(--qms-bg-grouped);
   padding: 2px 8px;
-  border-radius: 4px;
-  margin-right: 8px;
+  border-radius: var(--qms-radius-pill);
+  flex-shrink: 0;
 }
 
 .card-name {
   font-size: 15px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
   word-break: break-all;
+  line-height: 1.4;
 }
 
 .source-tag {
   flex-shrink: 0;
-  margin-left: 8px;
 }
 
 .card-body {
@@ -1681,90 +1556,79 @@ onUnmounted(() => {
   gap: 12px;
 }
 
+.info-list,
+.disk-status-list {
+  width: 100%;
+}
+
 .info-row {
-  display: flex;
-  align-items: middle;
-  gap: 12px;
-}
-
-.info-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  background: var(--el-fill-color-light);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--el-text-color-secondary);
-  flex-shrink: 0;
-}
-
-.info-content {
-  flex: 1;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  min-width: 0;
+  min-height: 40px;
 }
 
 .info-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
   font-size: 13px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
+}
+
+.info-icon {
+  font-size: 14px;
+  color: var(--qms-text-muted);
+}
+
+.info-value-group {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+  max-width: 68%;
 }
 
 .info-value {
-  font-size: 14px;
-  color: var(--el-text-color-primary);
+  font-size: 13px;
+  color: var(--qms-text-primary);
   text-align: right;
+  word-break: break-word;
 }
 
 .path-value {
-  font-family: 'SF Mono', Monaco, monospace;
-  font-size: 12px;
+  font-size: 12.5px;
   word-break: break-all;
-  max-width: 200px;
-}
-
-.status-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--el-border-color-lighter);
-}
-
-.status-divider {
-  height: 1px;
-  background: var(--el-border-color-lighter);
-  margin: 8px 0;
 }
 
 .disk-status-section {
-  background: #fafbfc;
-  border-radius: 8px;
-  padding: 12px;
-  margin-top: 4px;
+  background: var(--qms-bg-subtle);
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner);
+  padding: 10px 12px 12px;
 }
 
 .status-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
 
 .status-title {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-secondary);
 }
 
 .no-status {
   text-align: center;
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
+  color: var(--qms-text-muted);
+  font-size: 12.5px;
   padding: 8px 0;
+}
+
+.space-row {
+  align-items: center;
 }
 
 .space-info {
@@ -1773,46 +1637,58 @@ onUnmounted(() => {
   align-items: flex-end;
   gap: 4px;
   flex: 1;
+  min-width: 0;
+}
+
+.space-progress {
+  width: 100%;
+  max-width: 160px;
 }
 
 .space-text {
   font-size: 12px;
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-secondary);
 }
 
 .expire-warning {
-  color: var(--el-color-danger);
+  color: var(--qms-danger);
   font-weight: 500;
+}
+
+.status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .status-indicator {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
-  border-radius: 20px;
-  font-size: 13px;
+  padding: 4px 10px;
+  border-radius: var(--qms-radius-pill);
+  font-size: 12.5px;
   font-weight: 500;
 }
 
 .status-indicator.status-authorized {
-  background: var(--el-color-success-light-9);
-  color: var(--el-color-success);
+  background: var(--qms-success-soft);
+  color: var(--qms-success);
 }
 
 .status-indicator.status-unauthorized {
-  background: var(--el-color-warning-light-9);
-  color: var(--el-color-warning);
+  background: var(--qms-warning-soft);
+  color: var(--qms-warning);
 }
 
 .status-indicator.status-failed {
-  background: var(--el-color-danger-light-9);
-  color: var(--el-color-danger);
+  background: var(--qms-danger-soft);
+  color: var(--qms-danger);
 }
 
 .error-help-icon {
   font-size: 16px;
-  color: var(--el-color-danger);
+  color: var(--qms-danger);
   cursor: help;
 }
 
@@ -1831,88 +1707,22 @@ onUnmounted(() => {
 }
 
 .card-footer {
+  width: 100%;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  padding-top: 16px;
-  margin-top: 12px;
-  border-top: 1px solid #f0f2f5;
 }
 
-.card-footer .el-button {
+.card-footer :deep(.el-button) {
   flex: 1;
   min-width: 70px;
+  margin-left: 0;
 }
 
 .empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 60px 20px;
-  background: #fff;
-  border-radius: 16px;
-  border: 1px solid var(--el-border-color);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
-  margin-bottom: 24px;
-}
-
-.empty-illustration {
-  position: relative;
-  margin-bottom: 24px;
-}
-
-.empty-icon {
-  font-size: 80px;
-  color: var(--el-border-color);
-}
-
-.empty-dots {
-  display: flex;
-  justify-content: center;
-  gap: 8px;
-  margin-top: 16px;
-}
-
-.empty-dots span {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--el-border-color);
-  animation: bounce 1.4s infinite ease-in-out both;
-}
-
-.empty-dots span:nth-child(1) {
-  animation-delay: -0.32s;
-}
-
-.empty-dots span:nth-child(2) {
-  animation-delay: -0.16s;
-}
-
-@keyframes bounce {
-  0%,
-  80%,
-  100% {
-    transform: scale(0);
-  }
-
-  40% {
-    transform: scale(1);
-  }
-}
-
-.empty-title {
-  margin: 0 0 8px 0;
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-
-.empty-description {
-  margin: 0 0 24px 0;
-  font-size: 14px;
-  color: var(--el-text-color-secondary);
+  padding: 40px 20px;
+  margin-bottom: 20px;
+  text-align: center;
 }
 
 .loading-state {
@@ -1920,79 +1730,56 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 60px 20px;
-  background: #fff;
-  border-radius: 16px;
-  color: var(--el-text-color-secondary);
+  padding: 48px 20px;
+  margin-bottom: 20px;
+  color: var(--qms-text-secondary);
   gap: 12px;
 }
 
 .loading-icon {
-  font-size: 32px;
-  color: var(--el-color-primary);
-}
-
-.page-footer-tips {
-  border: none;
-  border-radius: 16px;
-  overflow: hidden;
-  background: #fff;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
-}
-
-.tips-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 14px 20px;
-  background: var(--qms-gradient-brand);
-  color: #fff;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.tips-icon {
-  font-size: 18px;
+  font-size: 28px;
+  color: var(--qms-brand);
 }
 
 .tips-content {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  padding-top: 6px;
 }
 
 .tip-group {
-  flex: 1;
-  min-width: 300px;
-  padding: 20px;
-  border-right: 1px solid #f0f2f5;
+  min-width: 0;
+  padding-right: 18px;
+  border-right: 1px solid var(--qms-hairline);
 }
 
 .tip-group:last-child {
+  padding-right: 0;
   border-right: none;
 }
 
 .tip-group-title {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 16px;
-  padding-bottom: 10px;
-  border-bottom: 2px solid #f0f2f5;
-  font-size: 15px;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--qms-hairline);
+  font-size: 13.5px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
 }
 
 .tip-group-title .el-icon {
-  color: var(--el-color-warning);
-  font-size: 18px;
+  color: var(--qms-warning);
+  font-size: 15px;
 }
 
 .tip-group-items {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .tip-item {
@@ -2000,35 +1787,30 @@ onUnmounted(() => {
   align-items: flex-start;
   gap: 8px;
   font-size: 13px;
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-regular);
   line-height: 1.6;
 }
 
 .tip-bullet {
   flex-shrink: 0;
-  width: 16px;
-  color: #c0c4cc;
+  width: 14px;
+  color: var(--qms-text-muted);
   text-align: center;
 }
 
-.tip-item strong {
-  color: var(--el-color-primary);
-}
-
 .tip-highlight {
-  background: linear-gradient(135deg, var(--el-color-warning-light-9) 0%, #fef8eb 100%);
-  margin: 6px -12px;
-  padding: 12px;
-  border-radius: 8px;
-  border-left: 3px solid var(--el-color-warning);
+  background: var(--qms-warning-soft);
+  padding: 8px 10px;
+  border-radius: var(--qms-radius-control);
+  border-left: 3px solid var(--qms-warning);
 }
 
 .tip-highlight .tip-bullet {
-  color: var(--el-color-warning);
+  color: var(--qms-warning);
 }
 
 .tip-highlight span:last-child {
-  color: #8b6b3d;
+  color: var(--qms-text-primary);
 }
 
 .dialog-footer {
@@ -2037,23 +1819,7 @@ onUnmounted(() => {
   gap: 12px;
 }
 
-.oauth-iframe-container {
-  width: 100%;
-  height: 500px;
-  overflow: hidden;
-}
-
-.oauth-iframe {
-  width: 100%;
-  height: 100%;
-  border: none;
-}
-
 @media (max-width: 768px) {
-  .cloud-accounts-page {
-    padding: 0 8px 8px;
-  }
-
   .account-dialog {
     display: flex;
     flex-direction: column;
@@ -2072,206 +1838,68 @@ onUnmounted(() => {
     flex-shrink: 0;
   }
 
-  .header-actions {
-    width: max-content;
-    justify-content: stretch;
-  }
-
-  .header-actions .add-btn {
-    width: auto;
-    background: var(--el-color-primary) !important;
-    border-color: var(--el-color-primary) !important;
-    color: #fff !important;
-  }
-
-  .header-actions .add-btn:hover {
-    background: var(--el-color-primary-light-3) !important;
-    border-color: var(--el-color-primary-light-3) !important;
-    transform: none;
-  }
-
-  .accounts-content {
-    padding: 0;
-  }
-
   .accounts-grid {
     grid-template-columns: 1fr;
     gap: 12px;
-  }
-
-  .account-card {
-    border-radius: 12px;
-  }
-
-  .card-main {
-    padding: 12px;
-  }
-
-  .card-header {
-    margin-bottom: 12px;
-    padding-bottom: 10px;
-  }
-
-  .card-id {
-    font-size: 11px;
-    padding: 2px 6px;
   }
 
   .card-name {
     font-size: 14px;
   }
 
-  .source-tag {
-    font-size: 11px;
-  }
-
-  .card-body {
-    gap: 10px;
-  }
-
-  .info-row {
-    gap: 10px;
-  }
-
-  .info-icon {
-    width: 28px;
-    height: 28px;
-    font-size: 14px;
-  }
-
-  .info-label {
-    font-size: 12px;
-  }
-
-  .info-value {
-    font-size: 13px;
-  }
-
-  .path-value {
-    font-size: 11px;
-    max-width: 140px;
-  }
-
-  .status-row {
-    margin-top: 6px;
-    padding-top: 10px;
-  }
-
-  .status-indicator {
-    padding: 5px 10px;
-    font-size: 12px;
-  }
-
-  .disk-status-section {
-    padding: 10px;
-  }
-
-  .status-header {
-    margin-bottom: 10px;
-  }
-
-  .status-title {
-    font-size: 12px;
-  }
-
   .space-info {
     align-items: flex-start;
-  }
-
-  .space-text {
-    font-size: 11px;
   }
 
   .card-footer {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
     gap: 8px;
-    padding-top: 12px;
-    margin-top: 10px;
   }
 
-  .card-footer .el-button {
+  .card-footer :deep(.el-button) {
     flex: none;
     min-width: 0;
     width: 100%;
     margin: 0;
   }
 
-  .empty-state {
-    padding: 40px 16px;
-    border-radius: 12px;
-  }
-
-  .empty-icon {
-    font-size: 60px;
-  }
-
-  .empty-title {
-    font-size: 16px;
-  }
-
-  .empty-description {
-    font-size: 13px;
-    margin-bottom: 20px;
-  }
-
-  .page-footer-tips {
-    border-radius: 12px;
-  }
-
-  .tips-header {
-    padding: 12px 14px;
-    font-size: 14px;
+  .tips-content {
+    grid-template-columns: 1fr;
+    gap: 14px;
   }
 
   .tip-group {
-    padding: 14px;
+    padding-right: 0;
+    padding-bottom: 14px;
     border-right: none;
-    border-bottom: 1px solid #f0f2f5;
+    border-bottom: 1px solid var(--qms-hairline);
   }
 
   .tip-group:last-child {
+    padding-bottom: 0;
     border-bottom: none;
   }
 
-  .tip-group-title {
-    font-size: 14px;
-    margin-bottom: 12px;
-    padding-bottom: 8px;
-  }
-
-  .tip-group-items {
-    gap: 8px;
-  }
-
   .tip-item {
-    font-size: 12px;
-  }
-
-  .tip-highlight {
-    margin: 4px -8px;
-    padding: 10px;
-  }
-
-  .oauth-iframe-container {
-    height: calc(100vh - 120px);
-    min-height: 400px;
+    font-size: 12.5px;
   }
 }
 
 @media (max-width: 480px) {
-  .info-content {
+  .info-row {
     flex-direction: column;
     align-items: flex-start;
-    gap: 2px;
+    gap: 4px;
+  }
+
+  .info-value-group {
+    max-width: 100%;
+    justify-content: flex-start;
   }
 
   .info-value {
     text-align: left;
-  }
-
-  .path-value {
-    max-width: 100%;
   }
 
   .card-footer {
@@ -2279,12 +1907,9 @@ onUnmounted(() => {
     gap: 6px;
   }
 }
+
 @media (prefers-reduced-motion: reduce) {
   .rotating {
-    animation: none;
-  }
-
-  .empty-dots span {
     animation: none;
   }
 }

@@ -11,56 +11,57 @@
       </template>
     </PageHeader>
 
-    <el-alert type="info" :closable="false" show-icon>
+    <el-alert type="info" :closable="false" show-icon class="api-keys-alert">
       <template #title>
         API Key 认证已启用，推荐在请求头中使用 X-API-Key，也可以在 URL 中追加 api_key 参数。
       </template>
       <p class="alert-tip">完整密钥仅在创建时显示一次，请妥善保存。</p>
     </el-alert>
 
-    <el-table
-      :data="apiKeys"
-      v-loading="loading"
-      border
-      stripe
-      style="width: 100%"
-      empty-text="暂无 API Key"
-    >
-      <el-table-column prop="name" label="名称" min-width="80" />
-      <el-table-column prop="key_prefix" label="API Key 前缀" width="160">
-        <template #default="{ row }">
-          <el-tag type="info">{{ row.key_prefix }}</el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column prop="is_active" label="状态" width="200">
-        <template #default="{ row }">
-          <el-switch
-            :model-value="row.is_active"
-            :loading="row._updating"
-            active-text="启用"
-            inactive-text="停用"
-            @change="toggleStatus(row, Boolean($event))"
-          />
-        </template>
-      </el-table-column>
-      <el-table-column label="最后使用" min-width="200">
-        <template #default="{ row }">
-          {{ formatDateSafe(row.last_used_at) }}
-        </template>
-      </el-table-column>
-      <el-table-column label="创建时间" min-width="200">
-        <template #default="{ row }">
-          {{ formatDateSafe(row.created_at) }}
-        </template>
-      </el-table-column>
-      <el-table-column label="操作" width="140" fixed="right">
-        <template #default="{ row }">
-          <el-button type="danger" size="small" :icon="Delete" @click="confirmDelete(row)">
-            删除
-          </el-button>
-        </template>
-      </el-table-column>
-    </el-table>
+    <section class="qms-card table-card">
+      <el-table
+        :data="apiKeys"
+        v-loading="loading"
+        stripe
+        style="width: 100%"
+        empty-text="暂无 API Key"
+      >
+        <el-table-column prop="name" label="名称" min-width="80" />
+        <el-table-column prop="key_prefix" label="API Key 前缀" width="160">
+          <template #default="{ row }">
+            <el-tag type="info" class="qms-mono">{{ row.key_prefix }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="is_active" label="状态" width="200">
+          <template #default="{ row }">
+            <el-switch
+              :model-value="row.is_active"
+              :loading="row._updating"
+              active-text="启用"
+              inactive-text="停用"
+              @change="toggleStatus(row, Boolean($event))"
+            />
+          </template>
+        </el-table-column>
+        <el-table-column label="最后使用" min-width="200">
+          <template #default="{ row }">
+            <span class="qms-tabular">{{ formatDateSafe(row.last_used_at) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="创建时间" min-width="200">
+          <template #default="{ row }">
+            <span class="qms-tabular">{{ formatDateSafe(row.created_at) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="140" fixed="right">
+          <template #default="{ row }">
+            <el-button type="danger" size="small" :icon="Delete" @click="confirmDelete(row)">
+              删除
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </section>
   </div>
 
   <el-dialog
@@ -108,10 +109,8 @@
       <div class="key-row">
         <span class="key-label">完整密钥</span>
         <div class="key-value">
-          <el-input v-model="createdKey.key" readonly />
-          <el-button type="primary" plain :icon="CopyDocument" @click="copyContent(createdKey.key)">
-            复制
-          </el-button>
+          <el-input v-model="createdKey.key" readonly class="qms-mono" />
+          <CopyTextButton :text="createdKey.key" :link="false" size="default" />
         </div>
       </div>
       <div class="key-meta">
@@ -130,7 +129,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Refresh, Delete, CopyDocument } from '@element-plus/icons-vue'
+import { Plus, Refresh, Delete } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
 import {
   apiKeyPublicMessages,
@@ -144,10 +143,10 @@ import {
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import type { SettingsSaveResult } from '@/api/types'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
-import { copyText } from '@/utils/clipboard'
 import { formatDateTime } from '@/utils/timeUtils'
 import { useDeviceType } from '@/composables/useDeviceType'
 import PageHeader from '@/components/common/PageHeader.vue'
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
 
 type ApiKeyItem = ApiKey & { _updating?: boolean }
 
@@ -261,15 +260,6 @@ const confirmDelete = async (row: ApiKey) => {
   }
 }
 
-const copyContent = async (content?: string) => {
-  if (!content) return
-  if (await copyText(content)) {
-    ElMessage.success('已复制到剪贴板')
-    return
-  }
-  ElMessage.error('复制失败，请手动复制')
-}
-
 onMounted(() => {
   loadKeys()
 })
@@ -280,11 +270,18 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 0 10px 10px 10px;
 }
 
 .api-keys-container :deep(.qms-page-header) {
   margin-bottom: 0;
+}
+
+.api-keys-alert {
+  border-radius: var(--qms-radius-inner);
+}
+
+.table-card {
+  overflow: hidden;
 }
 
 .action-bar {
@@ -299,12 +296,13 @@ onMounted(() => {
 
 .alert-tip {
   margin: 4px 0 0;
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-secondary);
   font-size: 13px;
 }
 
 .created-warning {
   margin-bottom: 12px;
+  border-radius: var(--qms-radius-control);
 }
 
 .created-key-box {
@@ -321,7 +319,7 @@ onMounted(() => {
 
 .key-label {
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
 }
 
 .key-value {
@@ -334,7 +332,8 @@ onMounted(() => {
   display: flex;
   gap: 16px;
   flex-wrap: wrap;
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-secondary);
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 </style>

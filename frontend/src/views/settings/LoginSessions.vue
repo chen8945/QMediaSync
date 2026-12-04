@@ -95,41 +95,51 @@ onMounted(() => {
       </template>
     </PageHeader>
 
-    <el-table :data="sessions" v-loading="loading" border stripe empty-text="暂无登录设备">
-      <el-table-column label="状态" width="120">
-        <template #default="{ row }">
-          <el-tag :type="row.current ? 'success' : 'info'">
-            {{ row.current ? '当前设备' : '其他设备' }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column prop="ip_address" label="登录 IP" width="150" />
-      <el-table-column
-        prop="user_agent"
-        label="设备"
-        min-width="260"
-        :show-overflow-tooltip="{ popperClass: 'qms-contained-tooltip', strategy: 'fixed' }"
-      />
-      <el-table-column label="最后活跃" width="180">
-        <template #default="{ row }">{{ formatDateTime(row.last_seen_at) }}</template>
-      </el-table-column>
-      <el-table-column label="过期时间" width="180">
-        <template #default="{ row }">{{ formatDateTime(row.expires_at) }}</template>
-      </el-table-column>
-      <el-table-column label="操作" width="130" fixed="right">
-        <template #default="{ row }">
-          <el-button
-            type="danger"
-            size="small"
-            :icon="Delete"
-            :disabled="row.current"
-            @click="revokeSession(row)"
-          >
-            撤销
-          </el-button>
-        </template>
-      </el-table-column>
-    </el-table>
+    <section class="qms-card table-card">
+      <el-table :data="sessions" v-loading="loading" stripe empty-text="暂无登录设备">
+        <el-table-column label="状态" width="120">
+          <template #default="{ row }">
+            <el-tag :type="row.current ? 'success' : 'info'">
+              {{ row.current ? '当前设备' : '其他设备' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="ip_address" label="登录 IP" width="150">
+          <template #default="{ row }">
+            <span class="qms-mono qms-tabular">{{ row.ip_address }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column
+          prop="user_agent"
+          label="设备"
+          min-width="260"
+          :show-overflow-tooltip="{ popperClass: 'qms-contained-tooltip', strategy: 'fixed' }"
+        />
+        <el-table-column label="最后活跃" width="180">
+          <template #default="{ row }">
+            <span class="qms-tabular">{{ formatDateTime(row.last_seen_at) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="过期时间" width="180">
+          <template #default="{ row }">
+            <span class="qms-tabular">{{ formatDateTime(row.expires_at) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="130" fixed="right">
+          <template #default="{ row }">
+            <el-button
+              type="danger"
+              size="small"
+              :icon="Delete"
+              :disabled="row.current"
+              @click="revokeSession(row)"
+            >
+              撤销
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </section>
   </div>
 </template>
 
@@ -137,11 +147,14 @@ onMounted(() => {
 .login-sessions-container {
   display: grid;
   gap: 16px;
-  padding: 0 10px 10px;
 }
 
 .login-sessions-container :deep(.qms-page-header) {
   margin-bottom: 0;
+}
+
+.table-card {
+  overflow: hidden;
 }
 
 .action-bar {

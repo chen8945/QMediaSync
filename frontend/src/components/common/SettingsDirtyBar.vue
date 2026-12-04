@@ -54,7 +54,7 @@ const emit = defineEmits<{
 .qms-dirty-bar {
   position: sticky;
   bottom: 12px;
-  z-index: 20;
+  z-index: 5;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

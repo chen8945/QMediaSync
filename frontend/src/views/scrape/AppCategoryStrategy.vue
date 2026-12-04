@@ -1,5 +1,5 @@
 <template>
-  <div class="main-content-container category-strategy-container full-width-container">
+  <div class="main-content-container category-strategy-container">
     <PageHeader />
 
     <el-tabs v-model="activeTab" @tab-change="handleTabChange" type="card">
@@ -13,7 +13,12 @@
           </div>
 
           <div class="cards-container">
-            <el-card shadow="hover" v-for="row in movieCategories" :key="row.id">
+            <el-card
+              shadow="never"
+              class="qms-card category-card"
+              v-for="row in movieCategories"
+              :key="row.id"
+            >
               <template #header>
                 <div class="card-header">
                   <div class="card-title">
@@ -47,7 +52,7 @@
                 </div>
                 <div class="info-item">
                   <span class="info-label">创建时间：</span>
-                  <span class="info-value">{{
+                  <span class="info-value qms-tabular">{{
                     formatDateTime(row.created_at ? row.created_at : 0)
                   }}</span>
                 </div>
@@ -102,7 +107,12 @@
           </div>
 
           <div class="cards-container">
-            <el-card shadow="hover" v-for="row in tvshowCategories" :key="row.id">
+            <el-card
+              shadow="never"
+              class="qms-card category-card"
+              v-for="row in tvshowCategories"
+              :key="row.id"
+            >
               <template #header>
                 <div class="card-header">
                   <div class="card-title">
@@ -136,7 +146,7 @@
                 </div>
                 <div class="info-item">
                   <span class="info-label">创建时间：</span>
-                  <span class="info-value">{{
+                  <span class="info-value qms-tabular">{{
                     formatDateTime(row.created_at ? row.created_at : 0)
                   }}</span>
                 </div>
@@ -504,20 +514,6 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.full-width-container {
-  padding: 0;
-}
-
-.category-strategy-container.full-width-container {
-  margin-top: 0 !important;
-  padding-top: 20px !important;
-}
-
-.full-width-card {
-  border-radius: 0;
-  box-shadow: none;
-}
-
 .category-strategy-container {
   border: 0;
 }
@@ -528,35 +524,45 @@ onMounted(async () => {
   align-items: center;
 }
 
-.cards-container {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 20px;
-  margin-top: 20px;
+.card-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--qms-text-primary);
 }
 
-.cards-container :deep(.el-card) {
-  flex: 1;
-  min-width: 320px;
-  max-width: 320px;
-  transition:
-    border-color 0.2s ease,
-    box-shadow 0.2s ease;
+.cards-container {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.category-card {
+  border-radius: var(--qms-radius-card);
+  border: 1px solid var(--qms-border-subtle);
+  background: var(--qms-bg-surface);
+  box-shadow: var(--qms-shadow-card);
+  transition: border-color 0.15s ease;
+}
+
+.category-card:hover {
+  border-color: var(--qms-border-strong);
 }
 
 .card-actions-header {
-  margin-bottom: 20px;
+  margin-bottom: 16px;
 }
 
 .card-body {
-  padding: 10px 0;
-  height: 180px;
+  padding: 6px 0;
+  min-height: 120px;
 }
 
 .info-item {
   display: flex;
   align-items: flex-start;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+  font-size: 13px;
 }
 
 .info-item:last-child {
@@ -565,56 +571,65 @@ onMounted(async () => {
 
 .info-label {
   font-weight: 500;
+  color: var(--qms-text-secondary);
   margin-right: 8px;
-  min-width: 60px;
+  min-width: 64px;
   white-space: nowrap;
 }
 
 .info-value {
   flex: 1;
+  color: var(--qms-text-primary);
   word-break: break-word;
 }
 
 .card-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px;
+}
+
+.card-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .empty-card-col {
-  width: 100%;
+  grid-column: 1 / -1;
 }
 
 .empty-card {
   display: flex;
   justify-content: center;
   align-items: center;
-  height: 200px;
-  border: 1px dashed var(--el-border-color);
-  background-color: var(--el-fill-color-light);
+  height: 180px;
+  border: 1px dashed var(--qms-border-default);
+  border-radius: var(--qms-radius-inner);
+  background-color: var(--qms-bg-grouped);
 }
 
 .empty-content {
   text-align: center;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
 }
 
 .empty-icon {
-  font-size: 48px;
-  margin-bottom: 16px;
+  font-size: 42px;
+  margin-bottom: 12px;
 }
 
 .empty-text {
-  font-size: 14px;
+  margin: 0;
+  font-size: 13.5px;
 }
 
 .text-muted {
-  color: var(--el-text-color-secondary);
+  font-size: 12.5px;
+  color: var(--qms-text-muted);
 }
 
 @media (max-width: 768px) {
-  .category-strategy-container.full-width-container {
-    padding-top: 10px !important;
+  .cards-container {
+    grid-template-columns: 1fr;
   }
 }
 </style>

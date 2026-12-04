@@ -1,10 +1,7 @@
 <template>
-  <div
-    class="main-content-container file-manager-container full-width-container"
-    ref="pageContainerRef"
-  >
+  <div class="main-content-container file-manager-container" ref="pageContainerRef">
     <PageHeader />
-    <el-card shadow="never" class="full-width-card">
+    <section class="qms-card file-manager-shell">
       <!-- 左右布局 -->
       <div class="file-manager-layout">
         <!-- 左侧：网盘账号列表 -->
@@ -204,13 +201,17 @@
               </el-table-column>
               <el-table-column label="大小" width="120" align="right">
                 <template #default="{ row }">
-                  <span v-if="!row.is_directory">{{ formatFileSize(row.size) }}</span>
-                  <span v-else>--</span>
+                  <span v-if="!row.is_directory" class="qms-tabular">{{
+                    formatFileSize(row.size)
+                  }}</span>
+                  <span v-else class="file-meta-muted">--</span>
                 </template>
               </el-table-column>
               <el-table-column label="修改时间" width="180">
                 <template #default="{ row }">
-                  {{ formatDateTime(row.modified_time) }}
+                  <span class="qms-tabular file-meta-secondary">{{
+                    formatDateTime(row.modified_time)
+                  }}</span>
                 </template>
               </el-table-column>
               <el-table-column label="操作" width="120" align="center">
@@ -247,12 +248,19 @@
               <el-table-column type="selection" :width="batchMode ? 42 : 1" reserve-selection />
               <el-table-column type="expand" width="30">
                 <template #default="{ row }">
-                  <div style="padding: 0 20px">
-                    <p>
-                      <strong>大小：</strong
-                      >{{ row.is_directory ? '--' : formatFileSize(row.size) }}
+                  <div class="qms-detail-card file-manager-mobile-detail">
+                    <p class="file-manager-mobile-detail-row">
+                      <span class="qms-detail-label">大小</span>
+                      <span class="qms-detail-val qms-tabular">{{
+                        row.is_directory ? '--' : formatFileSize(row.size)
+                      }}</span>
                     </p>
-                    <p><strong>修改时间：</strong>{{ formatDateTime(row.modified_time) }}</p>
+                    <p class="file-manager-mobile-detail-row">
+                      <span class="qms-detail-label">修改时间</span>
+                      <span class="qms-detail-val qms-tabular">{{
+                        formatDateTime(row.modified_time)
+                      }}</span>
+                    </p>
                     <div class="file-manager-row-actions">
                       <el-button
                         size="small"
@@ -343,7 +351,7 @@
           </template>
         </div>
       </div>
-    </el-card>
+    </section>
 
     <el-dialog
       v-model="showCreateDialog"
@@ -392,7 +400,7 @@
         </div>
         <div v-if="strmStorePath" class="strm-store-path">
           <span class="store-label">STRM 存放路径：</span>
-          <code class="store-path">{{ strmStorePath }}</code>
+          <code class="store-path qms-mono">{{ strmStorePath }}</code>
         </div>
       </div>
     </el-dialog>
@@ -1773,37 +1781,50 @@ onUnmounted(() => {
 .file-item-icon {
   width: 18px;
   flex-shrink: 0;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-brand);
 }
+
 .file-item-icon.is-directory {
-  color: var(--el-color-primary);
+  color: var(--qms-warning);
+}
+
+.file-meta-secondary {
+  color: var(--qms-text-secondary);
+}
+
+.file-meta-muted {
+  color: var(--qms-text-muted);
 }
 
 .file-manager-container {
-  padding: 20px;
+  padding: 0;
+}
+
+.file-manager-shell {
+  overflow: hidden;
 }
 
 .file-manager-layout {
   display: flex;
   width: 100%;
-  gap: 20px;
-  min-height: calc(100vh - 300px);
+  min-height: calc(100vh - 240px);
 }
 
 .account-sidebar {
-  width: 280px;
+  width: 248px;
   flex-shrink: 0;
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
+  background: var(--qms-bg-grouped);
+  border-right: 1px solid var(--qms-hairline);
   overflow: hidden;
 }
 
 .file-content {
   flex: 1;
   min-width: 0;
-  background: #fff;
-  border-radius: 4px;
-  padding: 20px;
+  background: var(--qms-bg-surface);
+  padding: 16px 20px 20px;
 }
 
 .file-manager-toolbar {
@@ -1811,7 +1832,9 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 16px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--qms-hairline);
 }
 
 .file-manager-toolbar-actions {
@@ -1819,7 +1842,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 
 .file-manager-parent-directory {
@@ -1827,28 +1850,30 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 44px;
-  padding: 10px 12px;
+  min-height: 42px;
+  padding: 8px 12px;
   border: 0;
-  border-bottom: 1px solid var(--el-border-color-lighter);
-  background: transparent;
-  color: var(--el-color-primary);
+  border-bottom: 1px solid var(--qms-hairline);
+  background: var(--qms-bg-subtle);
+  color: var(--qms-brand);
   font: inherit;
+  font-size: 13px;
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
 }
 
 .file-manager-parent-directory:hover:not(:disabled) {
-  background: var(--el-fill-color-light);
+  background: var(--qms-bg-hover);
 }
 
 .file-manager-parent-directory:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--qms-brand);
   outline-offset: -2px;
 }
 
 .file-manager-parent-directory:disabled {
-  color: var(--el-text-color-disabled);
+  color: var(--qms-text-muted);
   cursor: not-allowed;
 }
 
@@ -1867,15 +1892,17 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 16px;
-  padding: 8px 12px;
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  background: var(--qms-brand-soft);
+  border: 1px solid var(--qms-brand-border);
+  border-radius: var(--qms-radius-inner);
 }
 
 .file-manager-batch-summary {
-  color: var(--el-text-color-regular);
-  font-size: 14px;
+  color: var(--qms-brand);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .file-manager-batch-actions {
@@ -1885,11 +1912,26 @@ onUnmounted(() => {
   gap: 6px;
 }
 
+.file-manager-mobile-detail {
+  margin: 4px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.file-manager-mobile-detail-row {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .file-manager-row-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 6px;
 }
 
 .file-manager-row-actions :deep(.el-button + .el-button) {
@@ -1897,9 +1939,9 @@ onUnmounted(() => {
 }
 
 .sidebar-header {
-  padding: 16px;
-  background: #fff;
-  border-bottom: 1px solid var(--el-border-color-light);
+  padding: 14px 16px 10px;
+  background: transparent;
+  border-bottom: 1px solid var(--qms-hairline);
 }
 
 .sidebar-title-row {
@@ -1911,16 +1953,16 @@ onUnmounted(() => {
 
 .sidebar-header h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-secondary);
 }
 
 .mobile-file-manager-info {
   width: 24px;
   height: 24px;
   padding: 0;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
 }
 
 :global(.file-manager-summary-popover) {
@@ -1929,55 +1971,76 @@ onUnmounted(() => {
 
 :global(.file-manager-summary-popover-text) {
   margin: 0;
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-regular);
   font-size: 12px;
   line-height: 1.45;
 }
 
 .account-list {
-  max-height: calc(100vh - 400px);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: calc(100vh - 320px);
   overflow-y: auto;
 }
 
 .account-item {
-  padding: 16px;
-  background: #fff;
-  border-bottom: 1px solid var(--el-border-color-light);
+  padding: 10px 12px;
+  background: transparent;
+  border-radius: var(--qms-radius-control);
   cursor: pointer;
-  transition:
-    background-color 0.2s ease,
-    border-color 0.2s ease;
+  transition: background-color 100ms ease;
 }
 
 .account-item:hover {
-  background: var(--el-color-primary-light-9);
+  background: var(--qms-bg-hover);
 }
 
 .account-item.active {
-  background: #e6f7ff;
-  border-left: 3px solid var(--el-color-primary);
+  background: var(--qms-bg-active);
 }
 
 .account-info {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  min-width: 0;
 }
 
 .account-icon {
-  font-size: 24px;
-  color: var(--el-color-primary);
+  font-size: 20px;
+  color: var(--qms-text-secondary);
+  flex-shrink: 0;
+}
+
+.account-item.active .account-icon {
+  color: var(--qms-brand);
 }
 
 .account-details {
   flex: 1;
+  min-width: 0;
 }
 
 .account-name {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 500;
-  color: var(--el-text-color-primary);
-  margin-bottom: 4px;
+  color: var(--qms-text-primary);
+  margin-bottom: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-item.active .account-name {
+  color: var(--qms-brand);
+  font-weight: 600;
+}
+
+.account-type {
+  font-size: 12px;
+  color: var(--qms-text-secondary);
 }
 
 .no-account-selected {
@@ -1985,48 +2048,29 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   height: 100%;
-  min-height: 400px;
+  min-height: 360px;
 }
 
 @media (max-width: 768px) {
   .file-manager-layout {
     flex-direction: column;
-    gap: 8px;
+    min-height: auto;
   }
 
   .account-sidebar {
     width: 100%;
-    max-height: 128px;
-  }
-
-  .file-manager-container {
-    padding: 6px;
-  }
-
-  .file-manager-container.full-width-container {
-    margin-top: -20px !important;
-    padding-top: 12px !important;
-    padding-bottom: 12px !important;
-  }
-
-  .file-manager-container :deep(.el-card__header) {
-    display: none;
-  }
-
-  .file-manager-container :deep(.el-card__body) {
-    padding: 0 10px 10px;
+    max-height: 148px;
+    border-right: 0;
+    border-bottom: 1px solid var(--qms-hairline);
   }
 
   .sidebar-header {
-    padding: 4px 10px 8px;
-  }
-
-  .sidebar-header h3 {
-    font-size: 14px;
+    padding: 8px 12px;
   }
 
   .account-list {
-    max-height: 82px;
+    padding: 6px 8px;
+    max-height: 98px;
   }
 
   .account-item {
@@ -2041,12 +2085,8 @@ onUnmounted(() => {
     font-size: 18px;
   }
 
-  .account-name {
-    margin-bottom: 2px;
-  }
-
   .file-content {
-    padding: 8px;
+    padding: 10px 12px 14px;
     min-height: 55vh;
   }
 
@@ -2054,6 +2094,7 @@ onUnmounted(() => {
     align-items: flex-start;
     flex-direction: column;
     gap: 8px;
+    padding-bottom: 10px;
     margin-bottom: 10px;
   }
 
@@ -2075,75 +2116,64 @@ onUnmounted(() => {
   }
 }
 
-.strm-target-dialog-content {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.strm-target-dialog-content .dialog-tip {
-  margin: 0;
-  color: var(--el-text-color-regular);
-  font-size: 14px;
-}
-
+.strm-target-dialog-content,
 .file-target-dialog-content {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
+.strm-target-dialog-content .dialog-tip,
 .file-target-dialog-content .dialog-tip {
   margin: 0;
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-regular);
   font-size: 14px;
 }
 
 .strm-source-info {
-  padding: 12px;
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
-  font-size: 14px;
+  padding: 12px 14px;
+  background: var(--qms-bg-grouped);
+  border-radius: var(--qms-radius-inner);
+  font-size: 13.5px;
 }
 
 .strm-source-info .source-label {
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   margin-right: 8px;
 }
 
 .strm-source-info .source-name {
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
   font-weight: 500;
 }
 
 .strm-store-path {
-  padding: 12px;
-  background: var(--el-color-success-light-9);
-  border-radius: 4px;
-  font-size: 14px;
-  border: 1px solid #e1f3d8;
+  padding: 12px 14px;
+  background: var(--qms-success-soft);
+  border-radius: var(--qms-radius-inner);
+  font-size: 13.5px;
+  border: 1px solid var(--qms-success-border);
 }
 
 .strm-store-path .store-label {
-  color: var(--el-color-success);
+  color: var(--qms-success);
   margin-right: 8px;
   font-weight: 500;
 }
 
 .strm-store-path .store-path {
-  color: var(--el-text-color-primary);
-  background: #fff;
+  color: var(--qms-text-primary);
+  background: var(--qms-code-bg);
   padding: 2px 6px;
-  border-radius: 2px;
-  border: 1px solid var(--el-border-color);
-  font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+  border-radius: 6px;
+  border: 1px solid var(--qms-border-subtle);
   word-break: break-all;
 }
 
 .dir-selector-container {
   height: 400px;
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 4px;
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner);
   padding: 12px;
 }
 </style>

@@ -2,95 +2,92 @@
   <div class="main-content-container tmdb-settings-container">
     <PageHeader />
 
-    <el-form
-      :model="formData"
-      :label-position="checkIsMobile ? 'top' : 'left'"
-      :label-width="120"
-      class="tmdb-form"
-    >
-      <el-form-item label="启用代理" prop="tmdbEnableProxy">
-        <el-switch
-          v-model="formData.tmdbEnableProxy"
-          active-text="启用"
-          inactive-text="禁用"
-          :disabled="loading"
-        />
-        <div class="form-help">如果当前环境可以直连 https://api.tmdb.org，请保持关闭</div>
-      </el-form-item>
+    <section class="qms-card tmdb-card">
+      <el-form
+        :model="formData"
+        :label-position="checkIsMobile ? 'top' : 'left'"
+        :label-width="120"
+        class="tmdb-form"
+      >
+        <el-form-item label="启用代理" prop="tmdbEnableProxy">
+          <el-switch
+            v-model="formData.tmdbEnableProxy"
+            active-text="启用"
+            inactive-text="禁用"
+            :disabled="loading"
+          />
+          <div class="form-help">如果当前环境可以直连 https://api.tmdb.org，请保持关闭</div>
+        </el-form-item>
 
-      <el-form-item label="TMDB 接口地址" prop="tmdbUrl">
-        <el-input
-          v-model="formData.tmdbUrl"
-          placeholder="留空使用默认值：https://api.tmdb.org"
-          :disabled="loading"
-          maxlength="255"
-        />
-        <div class="form-help">可填写镜像地址，不确定时可以留空</div>
-      </el-form-item>
+        <el-form-item label="TMDB 接口地址" prop="tmdbUrl">
+          <el-input
+            v-model="formData.tmdbUrl"
+            placeholder="留空使用默认值：https://api.tmdb.org"
+            :disabled="loading"
+            maxlength="255"
+          />
+          <div class="form-help">可填写镜像地址，不确定时可以留空</div>
+        </el-form-item>
 
-      <el-form-item label="TMDB 图片地址" prop="tmdbImageUrl">
-        <el-input
-          v-model="formData.tmdbImageUrl"
-          placeholder="留空使用默认值：https://image.tmdb.org"
-          :disabled="loading"
-          maxlength="255"
-        />
-        <div class="form-help">可填写镜像地址，不确定时可以留空</div>
-      </el-form-item>
+        <el-form-item label="TMDB 图片地址" prop="tmdbImageUrl">
+          <el-input
+            v-model="formData.tmdbImageUrl"
+            placeholder="留空使用默认值：https://image.tmdb.org"
+            :disabled="loading"
+            maxlength="255"
+          />
+          <div class="form-help">可填写镜像地址，不确定时可以留空</div>
+        </el-form-item>
 
-      <el-form-item label="TMDB 密钥" prop="tmdbApiKey">
-        <el-input
-          v-model="formData.tmdbApiKey"
-          placeholder="系统已内置默认 Key，留空也可使用；填写自己的更稳定"
-          type="password"
-          :disabled="loading"
-          show-password
-          maxlength="255"
-        />
-        <div class="form-help">TMDB API Key，用于刮削元数据；不确定时可以留空</div>
-      </el-form-item>
+        <el-form-item label="TMDB 密钥" prop="tmdbApiKey">
+          <el-input
+            v-model="formData.tmdbApiKey"
+            placeholder="系统已内置默认 Key，留空也可使用；填写自己的更稳定"
+            type="password"
+            :disabled="loading"
+            show-password
+            maxlength="255"
+          />
+          <div class="form-help">TMDB API Key，用于刮削元数据；不确定时可以留空</div>
+        </el-form-item>
 
-      <el-form-item label="fanart.tv API Key" prop="fanartApiKey">
-        <el-input
-          v-model="formData.fanartApiKey"
-          placeholder="系统已内置默认 Key，留空也可使用；填写自己的更稳定"
-          type="password"
-          :disabled="loading"
-          show-password
-          maxlength="255"
-        />
-        <div class="form-help">fanart.tv API Key，用于刮削艺术图；不确定时可以留空</div>
-      </el-form-item>
+        <el-form-item label="fanart.tv API Key" prop="fanartApiKey">
+          <el-input
+            v-model="formData.fanartApiKey"
+            placeholder="系统已内置默认 Key，留空也可使用；填写自己的更稳定"
+            type="password"
+            :disabled="loading"
+            show-password
+            maxlength="255"
+          />
+          <div class="form-help">fanart.tv API Key，用于刮削艺术图；不确定时可以留空</div>
+        </el-form-item>
 
-      <el-form-item label="首选元数据语言" prop="tmdbLanguage">
-        <el-radio-group v-model="formData.tmdbLanguage" :disabled="loading" size="large">
-          <el-radio-button value="zh-CN">中文</el-radio-button>
-          <el-radio-button value="en-US">英文</el-radio-button>
-        </el-radio-group>
-        <div class="form-help">如果首选语言没有数据，则获取英文数据</div>
-      </el-form-item>
-      <el-form-item label="首选图片语言" prop="tmdbImageLanguage">
-        <el-radio-group v-model="formData.tmdbImageLanguage" :disabled="loading" size="large">
-          <el-radio-button value="zh-CN">中文</el-radio-button>
-          <el-radio-button value="en-US">英文</el-radio-button>
-        </el-radio-group>
-        <div class="form-help">如果首选语言没有数据，则获取英文图片</div>
-      </el-form-item>
+        <el-form-item label="首选元数据语言" prop="tmdbLanguage">
+          <el-radio-group v-model="formData.tmdbLanguage" :disabled="loading" size="large">
+            <el-radio-button value="zh-CN">中文</el-radio-button>
+            <el-radio-button value="en-US">英文</el-radio-button>
+          </el-radio-group>
+          <div class="form-help">如果首选语言没有数据，则获取英文数据</div>
+        </el-form-item>
+        <el-form-item label="首选图片语言" prop="tmdbImageLanguage">
+          <el-radio-group v-model="formData.tmdbImageLanguage" :disabled="loading" size="large">
+            <el-radio-button value="zh-CN">中文</el-radio-button>
+            <el-radio-button value="en-US">英文</el-radio-button>
+          </el-radio-group>
+          <div class="form-help">如果首选语言没有数据，则获取英文图片</div>
+        </el-form-item>
 
-      <div class="form-actions">
-        <div>
+        <div class="form-actions">
           <el-button
             type="primary"
             @click="testConnection"
             :loading="testing"
             size="large"
             :icon="Refresh"
-            style="margin-right: 15px"
           >
             测试连通性
           </el-button>
-        </div>
-        <div>
           <el-button
             type="success"
             @click="saveSettings"
@@ -101,12 +98,12 @@
           >
             保存设置
           </el-button>
+          <el-button v-if="!settingsLoaded" :loading="loading" @click="fetchTmdbSettings">
+            重试加载
+          </el-button>
         </div>
-        <el-button v-if="!settingsLoaded" :loading="loading" @click="fetchTmdbSettings">
-          重试加载
-        </el-button>
-      </div>
-    </el-form>
+      </el-form>
+    </section>
 
     <!-- 保存状态显示 -->
     <el-alert
@@ -350,36 +347,54 @@ async function testConnection() {
 
 <style scoped>
 .tmdb-settings-container {
-  padding: 20px;
-  max-width: 800px;
+  max-width: 820px;
+}
+
+.tmdb-card {
+  padding: 20px 24px;
 }
 
 .tmdb-form {
-  background: #fff;
-  padding: 20px;
+  margin: 0;
 }
 
 .form-help {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  margin-top: 5px;
+  color: var(--qms-text-secondary);
+  font-size: 12.5px;
+  margin-top: 6px;
+  line-height: 1.5;
 }
 
 .form-actions {
-  margin-top: 30px;
-  text-align: center;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.form-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .save-status,
 .test-status {
-  margin-top: 20px;
+  margin-top: 16px;
+  border-radius: var(--qms-radius-inner);
 }
 
 .security-content {
-  margin-top: 30px;
+  margin-top: 20px;
 }
 
-.warning-section {
-  margin-bottom: 20px;
+.warning-section :deep(.el-alert) {
+  border-radius: var(--qms-radius-inner);
+}
+
+@media (max-width: 768px) {
+  .tmdb-card {
+    padding: 16px;
+    border-radius: var(--qms-radius-inner);
+  }
 }
 </style>

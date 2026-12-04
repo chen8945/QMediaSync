@@ -1,5 +1,10 @@
 <script setup lang="ts">
-import type { QueueTaskDetailColumns, QueueTaskDetailGroup } from '@/utils/queueTaskDetailUtils'
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
+import type {
+  QueueTaskDetailColumns,
+  QueueTaskDetailField,
+  QueueTaskDetailGroup,
+} from '@/utils/queueTaskDetailUtils'
 
 const props = withDefaults(
   defineProps<{
@@ -10,6 +15,39 @@ const props = withDefaults(
     maxColumns: 5,
   },
 )
+
+const COPYABLE_FIELD_KEYS = new Set([
+  'error',
+  'local-path',
+  'local-source-path',
+  'remote-path',
+  'remote-full-path',
+  'remote-pick-code',
+  'remote-file-id',
+  'remote-path-id',
+  'replaced-remote-file-id',
+  'remote-sha1',
+  'remote-md5',
+  'relative-path',
+  'upload-清理失败原因',
+])
+
+const MONO_FIELD_KEYS = new Set([
+  'task-id',
+  'local-path',
+  'local-source-path',
+  'remote-path',
+  'remote-full-path',
+  'remote-pick-code',
+  'remote-file-id',
+  'remote-path-id',
+  'replaced-remote-file-id',
+  'remote-sha1',
+  'remote-md5',
+  'relative-path',
+])
+
+const ERROR_FIELD_KEYS = new Set(['error', 'upload-清理失败原因'])
 
 const getGroupColumns = (group: QueueTaskDetailGroup): QueueTaskDetailColumns =>
   Math.min(group.columns, props.maxColumns) as QueueTaskDetailColumns
@@ -38,16 +76,29 @@ const getFieldSpan = (group: QueueTaskDetailGroup, fieldIndex: number): QueueTas
 
   return 1
 }
+
+const isCopyableField = (field: QueueTaskDetailField): boolean =>
+  !field.tagType &&
+  COPYABLE_FIELD_KEYS.has(field.key) &&
+  field.value.trim().length > 0 &&
+  field.value.trim() !== '-'
+
+const isMonoField = (field: QueueTaskDetailField): boolean => MONO_FIELD_KEYS.has(field.key)
+
+const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.has(field.key)
 </script>
 
 <template>
   <div class="queue-task-details">
-    <section v-for="group in groups" :key="group.key" class="queue-task-detail-group">
+    <section
+      v-for="group in groups"
+      :key="group.key"
+      class="queue-task-detail-group qms-detail-card"
+    >
       <h3 class="queue-task-detail-title">{{ group.label }}</h3>
       <el-descriptions
         class="queue-task-detail-descriptions"
         :column="getGroupColumns(group)"
-        border
         direction="vertical"
         size="small"
       >
@@ -60,7 +111,22 @@ const getFieldSpan = (group: QueueTaskDetailGroup, fieldIndex: number): QueueTas
           <el-tag v-if="field.tagType" :type="field.tagType" size="small">
             {{ field.value }}
           </el-tag>
-          <span v-else class="queue-task-detail-value">{{ field.value }}</span>
+          <div v-else class="queue-task-detail-value-row">
+            <span
+              class="queue-task-detail-value qms-tabular"
+              :class="{
+                'qms-mono': isMonoField(field),
+                'is-error': isErrorField(field),
+              }"
+              >{{ field.value }}</span
+            >
+            <CopyTextButton
+              v-if="isCopyableField(field)"
+              :text="field.value"
+              icon-only
+              :aria-label="`复制${field.label}`"
+            />
+          </div>
         </el-descriptions-item>
       </el-descriptions>
     </section>
@@ -70,8 +136,8 @@ const getFieldSpan = (group: QueueTaskDetailGroup, fieldIndex: number): QueueTas
 <style scoped>
 .queue-task-details {
   display: grid;
-  gap: 14px;
-  padding: 4px 0;
+  gap: 12px;
+  padding: 6px 4px;
 }
 
 .queue-task-detail-group {
@@ -79,66 +145,76 @@ const getFieldSpan = (group: QueueTaskDetailGroup, fieldIndex: number): QueueTas
 }
 
 .queue-task-detail-title {
-  margin: 0 0 6px;
+  margin: 0 0 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--qms-hairline);
   font-size: 12px;
   font-weight: 600;
-  color: var(--el-color-primary);
+  color: var(--qms-text-secondary);
 }
 
-.queue-task-detail-descriptions {
-  overflow: hidden;
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 8px;
-  background-color: var(--el-bg-color);
+.queue-task-detail-descriptions :deep(.el-descriptions__body) {
+  background: transparent;
 }
 
 .queue-task-detail-descriptions :deep(.el-descriptions__table) {
-  width: calc(100% + 2px);
-  margin: -1px;
+  width: 100%;
   table-layout: fixed;
-}
-
-.queue-task-detail-descriptions :deep(.el-descriptions__cell) {
-  border-color: var(--el-border-color-light) !important;
+  border-collapse: separate;
+  border-spacing: 0;
 }
 
 .queue-task-detail-descriptions :deep(.el-descriptions__label.el-descriptions__cell) {
-  padding: 8px 10px 2px !important;
-  border-bottom: 0 !important;
-  background-color: var(--el-bg-color) !important;
-  color: var(--el-text-color-secondary);
+  padding: 6px 12px 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--qms-text-secondary);
   font-size: 12px;
   font-weight: 400;
 }
 
 .queue-task-detail-descriptions :deep(.el-descriptions__content.el-descriptions__cell) {
-  padding: 0 10px 9px !important;
-  border-top: 0 !important;
-  background-color: var(--el-bg-color) !important;
-  color: var(--el-text-color-primary);
+  padding: 0 12px 10px 0;
+  border: 0;
+  background: transparent;
+  color: var(--qms-text-primary);
   font-size: 13px;
   font-weight: 500;
 }
 
+.queue-task-detail-value-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
 .queue-task-detail-value {
   display: block;
+  flex: 1 1 auto;
   min-width: 0;
-  font-variant-numeric: tabular-nums;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  color: var(--qms-text-primary);
+}
+
+.queue-task-detail-value.is-error {
+  color: var(--qms-danger);
 }
 
 @media (max-width: 768px) {
   .queue-task-details {
     gap: 10px;
+    padding: 4px 0;
   }
 
   .queue-task-detail-descriptions :deep(.el-descriptions__label.el-descriptions__cell) {
-    padding: 7px 8px 2px !important;
+    padding: 4px 8px 2px 0;
   }
 
   .queue-task-detail-descriptions :deep(.el-descriptions__content.el-descriptions__cell) {
-    padding: 0 8px 8px !important;
+    padding: 0 8px 8px 0;
   }
 }
 </style>

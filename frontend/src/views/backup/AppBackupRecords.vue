@@ -22,10 +22,10 @@
       title="重要提示：当前备份与恢复功能仍在完善，建议同时使用外部方式备份重要数据；后续将持续完善。"
       type="warning"
       :closable="false"
-      style="margin-bottom: 20px"
+      class="backup-notice-alert"
     />
 
-    <div class="records-section">
+    <section class="qms-card records-section">
       <el-tabs v-model="activeTab" @tab-change="handleTabChange">
         <el-tab-pane label="备份记录" name="records">
           <ResponsiveRecordTable
@@ -50,7 +50,7 @@
               </el-tag>
             </template>
             <template #cell-created_at="{ row }">
-              {{ formatTimestamp(row.created_at) }}
+              <span class="qms-tabular">{{ formatTimestamp(row.created_at) }}</span>
             </template>
             <template #cell-file_status="{ row }">
               <el-tag :type="row.file_status === 'available' ? 'info' : 'warning'" size="small">
@@ -70,7 +70,7 @@
           />
         </el-tab-pane>
       </el-tabs>
-    </div>
+    </section>
   </div>
 </template>
 
@@ -440,7 +440,12 @@ onMounted(() => {
 
 <style scoped>
 .backup-records-container {
-  padding: 20px;
+  max-width: 1400px;
+}
+
+.backup-notice-alert {
+  margin-bottom: 18px;
+  border-radius: var(--qms-radius-inner);
 }
 
 .action-section {
@@ -451,17 +456,19 @@ onMounted(() => {
 }
 
 .backup-progress-label {
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
+  font-size: 13px;
 }
 
 .records-section {
+  padding: 16px 20px 20px;
   margin-bottom: 20px;
-  max-width: 1400px;
 }
 
 @media (max-width: 768px) {
-  .backup-records-container {
-    padding: 10px;
+  .records-section {
+    padding: 12px 14px 16px;
+    border-radius: var(--qms-radius-inner);
   }
 }
 </style>

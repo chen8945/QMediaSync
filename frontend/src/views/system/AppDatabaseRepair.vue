@@ -30,7 +30,7 @@ const repairDatabase = async () => {
   <div class="main-content-container database-repair-container">
     <PageHeader />
 
-    <div class="section-card">
+    <div class="section-card qms-card">
       <div class="repair-content">
         <p class="repair-description">
           本操作会补齐缺失的数据表、字段和索引，不会删除已存在的表和数据；PostgreSQL
@@ -52,9 +52,10 @@ const repairDatabase = async () => {
 <style scoped>
 .database-repair-container {
   width: 100%;
+  max-width: 820px;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
 }
 
 .database-repair-container :deep(.qms-page-header) {
@@ -62,11 +63,11 @@ const repairDatabase = async () => {
 }
 
 .section-card {
-  background: white;
-  border-radius: 16px;
-  padding: 20px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
-  border: 1px solid var(--el-border-color);
+  background: var(--qms-bg-surface);
+  border-radius: var(--qms-radius-card);
+  padding: 24px;
+  box-shadow: var(--qms-shadow-card);
+  border: 1px solid var(--qms-border-subtle);
 }
 
 .repair-content {
@@ -74,14 +75,21 @@ const repairDatabase = async () => {
   flex-direction: column;
   align-items: center;
   gap: 20px;
-  padding: 40px 20px;
+  padding: 20px 12px;
 }
 
 .repair-description {
-  font-size: 14px;
-  color: var(--el-text-color-regular);
+  font-size: 13.5px;
+  color: var(--qms-text-regular);
   text-align: left;
   margin: 0;
-  line-height: 1.6;
+  line-height: 1.7;
+}
+
+@media (max-width: 768px) {
+  .section-card {
+    padding: 16px;
+    border-radius: var(--qms-radius-inner);
+  }
 }
 </style>

@@ -1201,8 +1201,10 @@ onMounted(async () => {
 
 .form-card {
   width: 100%;
-  border-radius: 8px;
-  box-shadow: 0 2px 12px 0 rgba(0, 0, 0, 0.1);
+  border-radius: var(--qms-radius-card);
+  border: 1px solid var(--qms-border-subtle);
+  background: var(--qms-bg-surface);
+  box-shadow: var(--qms-shadow-card);
   margin-top: 16px;
 }
 
@@ -1214,13 +1216,13 @@ onMounted(async () => {
 
 .form-tip {
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   margin-top: 4px;
 }
 
 .form-help {
   font-size: 12px;
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-secondary);
   margin-top: 8px;
   line-height: 1.6;
 }
@@ -1242,23 +1244,24 @@ onMounted(async () => {
 .selected-path-inline {
   margin-top: 8px;
   padding: 8px 12px;
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
+  background: var(--qms-bg-grouped);
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-control);
   font-size: 12px;
 }
 
 .path-label {
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   font-weight: 500;
 }
 
 .path-url {
-  color: var(--el-text-color-regular);
-  background: #fff;
+  color: var(--qms-text-primary);
+  background: var(--qms-bg-surface);
   padding: 2px 6px;
-  border-radius: 2px;
-  border: 1px solid var(--el-border-color);
-  font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+  border-radius: 6px;
+  border: 1px solid var(--qms-border-subtle);
+  font-family: var(--qms-font-mono);
 }
 
 .dir-selector {
@@ -1278,7 +1281,7 @@ onMounted(async () => {
   gap: 10px;
   margin-top: 16px;
   padding-top: 16px;
-  border-top: 1px solid var(--el-border-color-lighter);
+  border-top: 1px solid var(--qms-hairline);
 }
 
 .is-mobile .pan-dir-input {

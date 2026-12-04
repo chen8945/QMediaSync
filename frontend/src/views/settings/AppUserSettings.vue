@@ -2,59 +2,61 @@
   <div class="main-content-container user-settings-container">
     <PageHeader />
 
-    <el-form
-      :model="formData"
-      :label-position="checkIsMobile ? 'top' : 'left'"
-      :label-width="90"
-      class="user-form"
-    >
-      <el-form-item label="用户名" prop="username">
-        <el-input
-          v-model="formData.username"
-          placeholder="请输入新的管理员用户名"
-          :disabled="loading"
-          maxlength="20"
-        />
-        <div class="form-help">用户名长度必须在 3 到 20 个字符之间</div>
-      </el-form-item>
+    <section class="qms-card user-card">
+      <el-form
+        :model="formData"
+        :label-position="checkIsMobile ? 'top' : 'left'"
+        :label-width="90"
+        class="user-form"
+      >
+        <el-form-item label="用户名" prop="username">
+          <el-input
+            v-model="formData.username"
+            placeholder="请输入新的管理员用户名"
+            :disabled="loading"
+            maxlength="20"
+          />
+          <div class="form-help">用户名长度必须在 3 到 20 个字符之间</div>
+        </el-form-item>
 
-      <el-form-item label="密码" prop="password">
-        <el-input
-          v-model="formData.password"
-          placeholder="请输入管理员密码"
-          type="password"
-          :disabled="loading"
-          show-password
-          maxlength="100"
-        />
-        <div class="form-help">密码长度至少 6 个字符</div>
-      </el-form-item>
+        <el-form-item label="密码" prop="password">
+          <el-input
+            v-model="formData.password"
+            placeholder="请输入管理员密码"
+            type="password"
+            :disabled="loading"
+            show-password
+            maxlength="100"
+          />
+          <div class="form-help">密码长度至少 6 个字符</div>
+        </el-form-item>
 
-      <el-form-item label="确认密码" prop="confirmPassword">
-        <el-input
-          v-model="formData.confirmPassword"
-          placeholder="请再次输入密码"
-          type="password"
-          :disabled="loading"
-          show-password
-          maxlength="100"
-        />
-        <div class="form-help">请再次输入密码以确认</div>
-      </el-form-item>
+        <el-form-item label="确认密码" prop="confirmPassword">
+          <el-input
+            v-model="formData.confirmPassword"
+            placeholder="请再次输入密码"
+            type="password"
+            :disabled="loading"
+            show-password
+            maxlength="100"
+          />
+          <div class="form-help">请再次输入密码以确认</div>
+        </el-form-item>
 
-      <div class="form-actions">
-        <el-button
-          type="success"
-          @click="saveSettings"
-          :disabled="!hasCredentialChanges"
-          :loading="loading"
-          size="large"
-          :icon="Check"
-        >
-          保存设置
-        </el-button>
-      </div>
-    </el-form>
+        <div class="form-actions">
+          <el-button
+            type="success"
+            @click="saveSettings"
+            :disabled="!hasCredentialChanges"
+            :loading="loading"
+            size="large"
+            :icon="Check"
+          >
+            保存设置
+          </el-button>
+        </div>
+      </el-form>
+    </section>
 
     <!-- 保存状态显示 -->
     <el-alert
@@ -235,51 +237,25 @@ const loadCurrentUsername = async () => {
   display: flex;
   flex-direction: column;
   gap: 20px;
-  padding: 0 10px 10px 10px;
 }
 
-.user-settings-card,
-.security-card {
-  width: 100%;
-  max-width: none;
-  margin: 0;
-  border: 0;
-  padding: 0;
-}
-
-.card-title {
-  margin: 0 0 8px 0;
-  font-size: 24px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-
-.card-subtitle {
-  margin: 0;
-  font-size: 14px;
-  color: var(--el-text-color-secondary);
+.user-card {
+  padding: 20px 24px;
 }
 
 .user-form {
-  margin-top: 0;
   width: 100%;
 }
 
 .user-form .el-form-item {
-  margin-bottom: 24px;
-}
-
-.user-form .el-form-item__label {
-  font-weight: 500;
-  color: var(--el-text-color-primary);
-  margin-bottom: 8px;
+  margin-bottom: 20px;
 }
 
 .form-help {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-  margin-top: 4px;
-  line-height: 1.4;
+  font-size: 12.5px;
+  color: var(--qms-text-secondary);
+  margin-top: 6px;
+  line-height: 1.45;
 }
 
 .form-actions {
@@ -287,35 +263,26 @@ const loadCurrentUsername = async () => {
   justify-content: flex-start;
   gap: 12px;
   flex-wrap: nowrap;
-  margin-top: 20px;
-}
-
-.save-status {
-  margin-top: 20px;
-}
-
-.security-content {
-  font-size: 14px;
-  line-height: 1.6;
-}
-
-.security-tips {
-  margin: 8px 0 0 0;
-  padding-left: 20px;
-  color: var(--el-text-color-regular);
-}
-
-.security-tips li {
-  margin-bottom: 6px;
-}
-
-.warning-section {
   margin-top: 16px;
 }
 
+.save-status {
+  border-radius: var(--qms-radius-inner);
+}
+
+.security-content {
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+.warning-section :deep(.el-alert) {
+  border-radius: var(--qms-radius-inner);
+}
+
 @media (max-width: 768px) {
-  .user-form {
-    margin-top: 20px;
+  .user-card {
+    padding: 16px;
+    border-radius: var(--qms-radius-inner);
   }
 }
 </style>

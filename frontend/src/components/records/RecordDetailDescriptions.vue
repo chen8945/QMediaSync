@@ -1,4 +1,6 @@
 <script setup lang="ts" generic="TRow">
+import { computed } from 'vue'
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import type { RecordDetailField } from '@/types/recordTable'
 
 const props = withDefaults(
@@ -6,46 +8,130 @@ const props = withDefaults(
     row: TRow
     fields: RecordDetailField<TRow>[]
     columns?: 1 | 2 | 3
+    copyableKeys?: string[]
   }>(),
-  { columns: 2 },
+  {
+    columns: 2,
+    copyableKeys: () => [],
+  },
 )
+
+const DANGER_FIELD_KEYS = new Set(['fail_reason', 'ledger_error', 'failed_reason'])
+const copyableKeySet = computed(() => new Set(props.copyableKeys))
 
 const getValue = (field: RecordDetailField<TRow>) => {
   const value = field.value(props.row)
   return value === null || value === undefined || value === '' ? '-' : String(value)
 }
+
+const isCopyable = (field: RecordDetailField<TRow>) => {
+  if (!copyableKeySet.value.has(field.key)) {
+    return false
+  }
+  const value = getValue(field).trim()
+  return value.length > 0 && value !== '-'
+}
+
+const isDangerField = (field: RecordDetailField<TRow>) =>
+  DANGER_FIELD_KEYS.has(field.key) && getValue(field) !== '-'
 </script>
 
 <template>
-  <el-descriptions
-    :class="['record-detail', { 'record-detail--three-columns': columns === 3 }]"
-    :column="columns"
-    border
-    size="small"
-  >
-    <el-descriptions-item
-      v-for="field in fields"
-      :key="field.key"
-      :label="field.label"
-      :span="columns === 1 ? 1 : (field.span ?? 1)"
+  <div class="qms-detail-card record-detail-card">
+    <el-descriptions
+      :class="['record-detail', { 'record-detail--three-columns': columns === 3 }]"
+      :column="columns"
+      direction="vertical"
+      size="small"
     >
-      <span :class="['record-detail__value', { 'record-detail__value--long': field.isLongText }]">
-        {{ getValue(field) }}
-      </span>
-    </el-descriptions-item>
-  </el-descriptions>
+      <el-descriptions-item
+        v-for="field in fields"
+        :key="field.key"
+        :label="field.label"
+        :span="columns === 1 ? 1 : (field.span ?? 1)"
+      >
+        <div class="record-detail__row">
+          <span
+            :class="[
+              'record-detail__value',
+              {
+                'record-detail__value--long': field.isLongText,
+                'record-detail__value--danger': isDangerField(field),
+              },
+            ]"
+          >
+            {{ getValue(field) }}
+          </span>
+          <CopyTextButton
+            v-if="isCopyable(field)"
+            :text="getValue(field)"
+            icon-only
+            :aria-label="`复制${field.label}`"
+          />
+        </div>
+      </el-descriptions-item>
+    </el-descriptions>
+  </div>
 </template>
 
 <style scoped>
-.record-detail__value {
-  font-variant-numeric: tabular-nums;
+.record-detail-card {
+  min-width: 0;
 }
 
-.record-detail__value--long {
-  overflow-wrap: anywhere;
+.record-detail :deep(.el-descriptions__body) {
+  background: transparent;
+}
+
+.record-detail :deep(.el-descriptions__table) {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
 }
 
 .record-detail--three-columns :deep(.el-descriptions__table) {
   table-layout: fixed;
+}
+
+.record-detail :deep(.el-descriptions__label.el-descriptions__cell) {
+  padding: 6px 12px 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--qms-text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.record-detail :deep(.el-descriptions__content.el-descriptions__cell) {
+  padding: 0 12px 10px 0;
+  border: 0;
+  background: transparent;
+  color: var(--qms-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.record-detail__row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.record-detail__value {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--qms-text-primary);
+}
+
+.record-detail__value--long {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.record-detail__value--danger {
+  color: var(--qms-danger);
 }
 </style>

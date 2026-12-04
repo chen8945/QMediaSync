@@ -6,6 +6,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
+import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
 import LoginForm, { type LoginSubmitPayload } from '@/components/auth/LoginForm.vue'
 import InitialAdminSetupForm, {
   type InitialAdminSubmitPayload,
@@ -97,8 +98,9 @@ onMounted(() => {
 
 <template>
   <div class="login-container">
-    <div class="login-box">
+    <div class="qms-card login-box">
       <div class="login-header">
+        <BrandLogoMark :size="52" :radius="14" class="login-logo" />
         <h1 class="login-title">QMediaSync</h1>
         <p class="login-subtitle">{{ subtitle }}</p>
       </div>
@@ -119,70 +121,68 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--qms-gradient-brand);
-  padding: 20px;
+  background: var(--qms-bg-canvas);
+  padding: 24px 16px;
 }
 
 .login-box {
   width: 100%;
-  max-width: 500px;
-  background: white;
-  border-radius: 12px;
-  padding: 40px 30px;
-  box-shadow: 0 15px 35px rgba(0, 0, 0, 0.1);
+  max-width: 420px;
+  padding: 36px 32px;
 }
 
 .login-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   text-align: center;
-  margin-bottom: 30px;
+  margin-bottom: 28px;
+}
+
+.login-logo {
+  margin-bottom: 14px;
 }
 
 .login-title {
-  font-size: 28px;
+  font-size: 24px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
-  margin: 0 0 8px 0;
+  letter-spacing: -0.02em;
+  color: var(--qms-text-primary);
+  margin: 0 0 6px 0;
 }
 
 .login-subtitle {
-  font-size: 16px;
-  color: var(--el-text-color-secondary);
+  font-size: 14px;
+  color: var(--qms-text-secondary);
   margin: 0;
 }
 
-/* 移动端适配 */
 @media (max-width: 768px) {
   .login-container {
-    padding: 15px;
+    padding: 16px;
   }
 
   .login-box {
     max-width: 100%;
-    padding: 30px 20px;
-    border-radius: 8px;
+    padding: 28px 20px;
   }
 
   .login-title {
-    font-size: 24px;
-  }
-
-  .login-subtitle {
-    font-size: 14px;
+    font-size: 22px;
   }
 }
 
 @media (max-width: 480px) {
   .login-container {
-    padding: 10px;
+    padding: 12px;
   }
 
   .login-box {
-    max-width: 100%;
-    padding: 25px 15px;
+    padding: 24px 16px;
   }
 
   .login-title {
-    font-size: 22px;
+    font-size: 20px;
   }
 }
 </style>

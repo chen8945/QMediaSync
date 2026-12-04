@@ -54,11 +54,11 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 </script>
 
 <template>
-  <el-card class="sync-management-card" shadow="hover">
+  <el-card class="qms-card sync-management-card" shadow="never">
     <template #header>
       <div class="card-header-wrapper">
-        <div class="card-header-icon sync-icon">
-          <el-icon :size="24"><Refresh /></el-icon>
+        <div class="card-header-icon sync-icon" aria-hidden="true">
+          <el-icon :size="20"><Refresh /></el-icon>
         </div>
         <div class="card-header-content">
           <h3 class="card-title">同步管理</h3>
@@ -92,23 +92,23 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 
     <div v-if="syncInfo" class="sync-info-grid">
       <div class="sync-stat-card">
-        <div class="stat-icon status-icon">
-          <el-icon :size="28"><Refresh /></el-icon>
+        <div class="stat-icon status-icon" aria-hidden="true">
+          <el-icon :size="20"><Refresh /></el-icon>
         </div>
         <div class="stat-content">
           <div class="stat-label">当前状态</div>
           <div class="stat-value" :class="{ 'is-enabled': isSyncRunning }">
             {{ currentSyncModeLabel }}
           </div>
-          <div v-if="syncInfo.started_at" class="stat-helper">
+          <div v-if="syncInfo.started_at" class="stat-helper qms-tabular">
             开始：{{ formatSyncAbsoluteTime(syncInfo.started_at) }}
           </div>
         </div>
       </div>
 
       <div class="sync-stat-card">
-        <div class="stat-icon auto-sync-icon">
-          <el-icon :size="28"><Timer /></el-icon>
+        <div class="stat-icon auto-sync-icon" aria-hidden="true">
+          <el-icon :size="20"><Timer /></el-icon>
         </div>
         <div class="stat-content">
           <div class="stat-label">自动同步</div>
@@ -119,77 +119,79 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
       </div>
 
       <div class="sync-stat-card">
-        <div class="stat-icon cycle-icon">
-          <el-icon :size="28"><Clock /></el-icon>
+        <div class="stat-icon cycle-icon" aria-hidden="true">
+          <el-icon :size="20"><Clock /></el-icon>
         </div>
         <div class="stat-content">
           <div class="stat-label">同步周期</div>
-          <div class="stat-value">{{ syncInfo.sync_cron }}</div>
+          <div class="stat-value qms-mono qms-tabular">{{ syncInfo.sync_cron }}</div>
         </div>
       </div>
 
       <div class="sync-stat-card">
-        <div class="stat-icon items-icon">
-          <el-icon :size="28"><FolderOpened /></el-icon>
+        <div class="stat-icon items-icon" aria-hidden="true">
+          <el-icon :size="20"><FolderOpened /></el-icon>
         </div>
         <div class="stat-content">
           <div class="stat-label">已同步 Item 数</div>
-          <div class="stat-value highlight">{{ syncInfo.total_items || 0 }}</div>
+          <div class="stat-value highlight qms-tabular">{{ syncInfo.total_items || 0 }}</div>
         </div>
       </div>
 
       <div class="sync-stat-card">
-        <div class="stat-icon time-icon">
-          <el-icon :size="28"><Calendar /></el-icon>
+        <div class="stat-icon time-icon" aria-hidden="true">
+          <el-icon :size="20"><Calendar /></el-icon>
         </div>
         <div class="stat-content">
           <div class="stat-label">最近成功同步</div>
           <div class="stat-value">{{ formatSyncRelativeTime(syncInfo.last_sync_time) }}</div>
-          <div class="stat-helper">{{ lastSuccessSyncHelper }}</div>
+          <div class="stat-helper qms-tabular">{{ lastSuccessSyncHelper }}</div>
         </div>
       </div>
 
       <div class="sync-stat-card">
-        <div class="stat-icon time-icon">
-          <el-icon :size="28"><Calendar /></el-icon>
+        <div class="stat-icon time-icon" aria-hidden="true">
+          <el-icon :size="20"><Calendar /></el-icon>
         </div>
         <div class="stat-content">
           <div class="stat-label">最近增量同步</div>
           <div class="stat-value">
             {{ formatSyncRelativeTime(syncInfo.last_incremental_sync_at) }}
           </div>
-          <div class="stat-helper">
+          <div class="stat-helper qms-tabular">
             {{ formatSyncAbsoluteTime(syncInfo.last_incremental_sync_at) }}
           </div>
         </div>
       </div>
 
       <div class="sync-stat-card">
-        <div class="stat-icon time-icon">
-          <el-icon :size="28"><Calendar /></el-icon>
+        <div class="stat-icon time-icon" aria-hidden="true">
+          <el-icon :size="20"><Calendar /></el-icon>
         </div>
         <div class="stat-content">
           <div class="stat-label">最近全量同步</div>
           <div class="stat-value">{{ formatSyncRelativeTime(syncInfo.last_full_sync_at) }}</div>
-          <div class="stat-helper">
+          <div class="stat-helper qms-tabular">
             {{ formatSyncAbsoluteTime(syncInfo.last_full_sync_at) }}
           </div>
         </div>
       </div>
 
       <div class="sync-stat-card">
-        <div class="stat-icon items-icon">
-          <el-icon :size="28"><FolderOpened /></el-icon>
+        <div class="stat-icon items-icon" aria-hidden="true">
+          <el-icon :size="20"><FolderOpened /></el-icon>
         </div>
         <div class="stat-content">
           <div class="stat-label">最近处理数量</div>
-          <div class="stat-value highlight">{{ syncInfo.last_processed_count || 0 }}</div>
+          <div class="stat-value highlight qms-tabular">
+            {{ syncInfo.last_processed_count || 0 }}
+          </div>
         </div>
       </div>
 
       <div v-if="syncInfo.last_error" class="sync-stat-card error-card">
-        <div class="stat-icon error-icon">
-          <el-icon :size="28"><WarningFilled /></el-icon>
+        <div class="stat-icon error-icon" aria-hidden="true">
+          <el-icon :size="20"><WarningFilled /></el-icon>
         </div>
         <div class="stat-content">
           <div class="stat-label">最近错误</div>
@@ -213,132 +215,129 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 
 <style scoped>
 .sync-management-card {
-  border-radius: 12px;
-  border: 1px solid var(--el-border-color);
-  background: #fff;
-  overflow: hidden;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
-  transition:
-    transform 0.2s ease,
-    box-shadow 0.2s ease;
   width: 100%;
   margin-right: 0;
-}
-
-.sync-management-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+  margin-bottom: 20px;
+  overflow: hidden;
+  border-radius: var(--qms-radius-card);
+  border: 1px solid var(--qms-border-subtle);
+  background: var(--qms-bg-surface);
+  box-shadow: var(--qms-shadow-card);
 }
 
 .sync-management-card :deep(.el-card__header) {
-  padding: 18px 20px;
-  border-bottom: 1px solid var(--el-border-color);
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--qms-hairline);
 }
 
 .sync-management-card :deep(.el-card__body) {
-  background: #fff;
+  background: var(--qms-bg-surface);
 }
 
 .card-header-wrapper {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
 }
 
 .card-header-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--qms-radius-control);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: white;
+  flex-shrink: 0;
 }
 
 .sync-icon {
-  background: linear-gradient(135deg, #43e97b 0%, #38f9d7 100%);
+  background: var(--qms-success-soft);
+  color: var(--qms-success);
 }
 
 .card-header-content {
   flex: 1;
+  min-width: 0;
+}
+
+.card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--qms-text-primary);
+  line-height: 1.4;
 }
 
 .card-subtitle {
-  margin: 4px 0 0;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--qms-text-secondary);
 }
 
 .card-header-action {
   margin-left: auto;
 }
 
-.sync-management-card {
-  margin-bottom: 20px;
-  width: 100%;
-}
-
 .sync-info-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 20px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
 }
 
 .sync-status-error {
-  margin-bottom: 20px;
+  margin-bottom: 16px;
 }
 
 .sync-stat-card {
   display: flex;
   align-items: center;
   width: 100%;
-  gap: 16px;
-  padding: 20px;
-  background: linear-gradient(135deg, #f8f9fa 0%, #ffffff 100%);
-  border-radius: 12px;
-  border: 1px solid var(--el-border-color-lighter);
-  transition:
-    transform 0.2s ease,
-    box-shadow 0.2s ease;
-}
-
-.sync-stat-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  min-width: 0;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--qms-bg-grouped);
+  border-radius: var(--qms-radius-inner);
+  border: 1px solid var(--qms-border-subtle);
 }
 
 .stat-icon {
-  width: 56px;
-  height: 56px;
-  border-radius: 12px;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--qms-radius-control);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: white;
-}
-
-.auto-sync-icon {
-  background: var(--qms-gradient-brand);
-}
-
-.cycle-icon {
-  background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
-}
-
-.items-icon {
-  background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
-}
-
-.time-icon {
-  background: linear-gradient(135deg, #fa709a 0%, #fee140 100%);
+  flex-shrink: 0;
 }
 
 .status-icon {
-  background: linear-gradient(135deg, #22c55e 0%, #14b8a6 100%);
+  background: var(--qms-success-soft);
+  color: var(--qms-success);
+}
+
+.auto-sync-icon {
+  background: var(--qms-brand-soft);
+  color: var(--qms-brand);
+}
+
+.cycle-icon {
+  background: var(--qms-accent-soft);
+  color: var(--qms-accent);
+}
+
+.items-icon {
+  background: var(--qms-teal-soft);
+  color: var(--qms-teal);
+}
+
+.time-icon {
+  background: var(--qms-warning-soft);
+  color: var(--qms-warning);
 }
 
 .error-icon {
-  background: linear-gradient(135deg, #ef4444 0%, #f97316 100%);
+  background: var(--qms-danger-soft);
+  color: var(--qms-danger);
 }
 
 .stat-content {
@@ -347,57 +346,59 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 }
 
 .stat-label {
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
-  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--qms-text-secondary);
+  margin-bottom: 3px;
 }
 
 .stat-value {
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
+  line-height: 1.35;
   overflow-wrap: anywhere;
 }
 
 .stat-value.is-enabled {
-  color: var(--el-color-success);
+  color: var(--qms-success);
 }
 
 .stat-value.highlight {
-  color: var(--el-color-primary);
+  color: var(--qms-brand);
 }
 
 .stat-helper {
-  margin-top: 4px;
+  margin-top: 3px;
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
 .error-card {
-  border-color: #fde2e2;
-  background: linear-gradient(135deg, #fff5f5 0%, #ffffff 100%);
+  border-color: var(--qms-danger-border);
+  background: var(--qms-danger-soft);
 }
 
 .error-text {
-  color: var(--el-color-danger);
-  font-size: 14px;
+  color: var(--qms-danger);
+  font-size: 13.5px;
 }
 
 .sync-progress {
-  margin-top: 20px;
-  padding: 16px;
-  background: linear-gradient(135deg, var(--el-color-primary-light-9) 0%, #f0f9ff 100%);
-  border-radius: 8px;
-  border: 1px solid #d9ecff;
+  margin-top: 16px;
+  padding: 14px 16px;
+  background: var(--qms-brand-soft);
+  border-radius: var(--qms-radius-inner);
+  border: 1px solid var(--qms-brand-border);
 }
 
 .progress-indicator {
   display: flex;
   align-items: center;
-  gap: 12px;
-  color: var(--el-color-primary);
+  gap: 10px;
+  color: var(--qms-brand);
+  font-size: 13.5px;
   font-weight: 500;
 }
 
@@ -416,22 +417,18 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 }
 
 .sync-empty {
-  padding: 20px;
+  padding: 16px;
 }
 
 @media (max-width: 1200px) {
   .sync-info-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 768px) {
   .sync-management-card {
-    border-radius: 8px;
-  }
-
-  .sync-management-card:hover {
-    transform: none;
+    border-radius: var(--qms-radius-inner);
   }
 
   .card-header-wrapper {
@@ -439,16 +436,12 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
   }
 
   .card-header-icon {
-    width: 40px;
-    height: 40px;
-  }
-
-  .card-header-icon .el-icon {
-    font-size: 20px;
+    width: 34px;
+    height: 34px;
   }
 
   .card-title {
-    font-size: 16px;
+    font-size: 14.5px;
   }
 
   .card-subtitle {
@@ -457,42 +450,26 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 
   .card-header-action {
     width: 100%;
-    margin-top: 12px;
+    margin-top: 8px;
   }
 
   .card-header-action .el-button {
     width: 100%;
   }
 
-  .sync-management-card {
-    border-radius: 8px;
-  }
-
   .sync-info-grid {
     grid-template-columns: 1fr;
-    gap: 12px;
+    gap: 10px;
   }
 
   .sync-stat-card {
-    padding: 14px;
-    gap: 12px;
-  }
-
-  .sync-stat-card:hover {
-    transform: none;
+    padding: 12px 14px;
+    gap: 10px;
   }
 
   .stat-icon {
-    width: 44px;
-    height: 44px;
-  }
-
-  .stat-icon .el-icon {
-    font-size: 22px;
-  }
-
-  .stat-label {
-    font-size: 12px;
+    width: 36px;
+    height: 36px;
   }
 
   .stat-value {
@@ -501,38 +478,6 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 
   .sync-progress {
     padding: 12px;
-  }
-}
-
-@media (max-width: 480px) {
-  .card-header-icon {
-    width: 36px;
-    height: 36px;
-  }
-
-  .card-header-icon .el-icon {
-    font-size: 18px;
-  }
-
-  .card-title {
-    font-size: 15px;
-  }
-
-  .sync-stat-card {
-    padding: 12px;
-  }
-
-  .stat-icon {
-    width: 40px;
-    height: 40px;
-  }
-
-  .stat-icon .el-icon {
-    font-size: 20px;
-  }
-
-  .stat-value {
-    font-size: 14px;
   }
 }
 

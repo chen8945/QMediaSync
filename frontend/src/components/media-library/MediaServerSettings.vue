@@ -374,11 +374,11 @@ onBeforeUnmount(() => {
         ref="formRef"
         @submit.prevent="save"
       >
-        <el-card class="settings-card emby-server-card" shadow="hover">
+        <el-card class="qms-card settings-card emby-server-card" shadow="never">
           <template #header>
             <div class="card-header-wrapper">
-              <div class="card-header-icon server-icon">
-                <el-icon :size="24"><Monitor /></el-icon>
+              <div class="card-header-icon server-icon" aria-hidden="true">
+                <el-icon :size="20"><Monitor /></el-icon>
               </div>
               <div class="card-header-content">
                 <h2 class="card-title">{{ productName }} 服务器配置</h2>
@@ -424,11 +424,11 @@ onBeforeUnmount(() => {
           v-model:overview="form.enable_playback_overview"
           v-model:progress="form.enable_playback_progress"
         />
-        <el-card class="settings-card sync-features-card" shadow="hover">
+        <el-card class="qms-card settings-card sync-features-card" shadow="never">
           <template #header>
             <div class="card-header-wrapper">
-              <div class="card-header-icon features-icon">
-                <el-icon :size="24"><Setting /></el-icon>
+              <div class="card-header-icon features-icon" aria-hidden="true">
+                <el-icon :size="20"><Setting /></el-icon>
               </div>
               <div class="card-header-content">
                 <h3 class="card-title">同步和功能配置</h3>
@@ -445,8 +445,6 @@ onBeforeUnmount(() => {
                   :active-value="1"
                   :inactive-value="0"
                   :disabled="busy"
-                  active-color="#67c23a"
-                  inactive-color="#dcdfe6"
                 />
                 <span class="switch-label" :class="{ 'is-active': form.enable_extract_media_info }">
                   {{ form.enable_extract_media_info ? '启用' : '禁用' }}
@@ -472,8 +470,6 @@ onBeforeUnmount(() => {
                   :active-value="1"
                   :inactive-value="0"
                   :disabled="busy"
-                  active-color="#67c23a"
-                  inactive-color="#dcdfe6"
                 />
                 <span class="switch-label" :class="{ 'is-active': form.sync_enabled }">
                   {{ form.sync_enabled ? '已启用' : '已禁用' }}
@@ -491,13 +487,13 @@ onBeforeUnmount(() => {
           <!-- {{ productName }} 条目同步范围选择卡片 - 只有启用同步时才显示 -->
           <el-card
             v-if="form.sync_enabled === 1"
-            class="settings-card library-selection-card"
-            shadow="hover"
+            class="qms-card-sm settings-card library-selection-card"
+            shadow="never"
           >
             <template #header>
               <div class="card-header-wrapper">
-                <div class="card-header-icon library-icon">
-                  <el-icon :size="24"><FolderOpened /></el-icon>
+                <div class="card-header-icon library-icon" aria-hidden="true">
+                  <el-icon :size="20"><FolderOpened /></el-icon>
                 </div>
                 <div class="card-header-content">
                   <h3 class="card-title">媒体库条目同步选择</h3>
@@ -575,8 +571,6 @@ onBeforeUnmount(() => {
                   :active-value="1"
                   :inactive-value="0"
                   :disabled="busy || !form.sync_enabled"
-                  active-color="#67c23a"
-                  inactive-color="#dcdfe6"
                 />
                 <span
                   class="switch-label"
@@ -602,8 +596,6 @@ onBeforeUnmount(() => {
                   :active-value="1"
                   :inactive-value="0"
                   :disabled="busy || !form.sync_enabled"
-                  active-color="#67c23a"
-                  inactive-color="#dcdfe6"
                 />
                 <span class="switch-label" :class="{ 'is-active': form.enable_refresh_library }">
                   {{ form.enable_refresh_library ? '启用' : '禁用' }}
@@ -637,8 +629,7 @@ onBeforeUnmount(() => {
                     :active-value="1"
                     :inactive-value="0"
                     :disabled="busy || !form.sync_enabled"
-                    active-color="#f56c6c"
-                    inactive-color="#dcdfe6"
+                    class="danger-switch"
                   />
                   <span class="switch-label" :class="{ 'is-danger': form.enable_delete_netdisk }">
                     {{ form.enable_delete_netdisk ? '启用' : '禁用' }}
@@ -752,68 +743,82 @@ onBeforeUnmount(() => {
 }
 
 .settings-card {
-  border-radius: 12px;
-  border: 1px solid var(--el-border-color);
-  background: #fff;
-  overflow: hidden;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
-  transition:
-    transform 0.2s ease,
-    box-shadow 0.2s ease;
   width: 100%;
   margin-right: 0;
-}
-
-.settings-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+  overflow: hidden;
+  border-radius: var(--qms-radius-card);
+  border: 1px solid var(--qms-border-subtle);
+  background: var(--qms-bg-surface);
+  box-shadow: var(--qms-shadow-card);
 }
 
 .settings-card :deep(.el-card__header) {
-  padding: 18px 20px;
-  border-bottom: 1px solid var(--el-border-color);
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--qms-hairline);
 }
 
 .settings-card :deep(.el-card__body) {
-  background: #fff;
+  background: var(--qms-bg-surface);
+}
+
+.library-selection-card {
+  border-radius: var(--qms-radius-inner);
+  background: var(--qms-bg-grouped);
+  box-shadow: none;
+}
+
+.library-selection-card :deep(.el-card__body) {
+  background: var(--qms-bg-grouped);
 }
 
 .card-header-wrapper {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
 }
 
 .card-header-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--qms-radius-control);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: white;
+  flex-shrink: 0;
 }
 
 .server-icon {
-  background: var(--qms-gradient-brand);
+  background: var(--qms-brand-soft);
+  color: var(--qms-brand);
 }
 
 .features-icon {
-  background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+  background: var(--qms-teal-soft);
+  color: var(--qms-teal);
 }
 
 .library-icon {
-  background: linear-gradient(135deg, #8b5cf6 0%, #06b6d4 100%);
+  background: var(--qms-accent-soft);
+  color: var(--qms-accent);
 }
 
 .card-header-content {
   flex: 1;
+  min-width: 0;
+}
+
+.card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--qms-text-primary);
+  line-height: 1.4;
 }
 
 .card-subtitle {
-  margin: 4px 0 0;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--qms-text-secondary);
 }
 
 .limited-width-input {
@@ -824,14 +829,14 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  font-size: 14px;
-  color: #3c3d40;
+  font-size: 13px;
+  color: var(--qms-text-secondary);
   margin-top: 8px;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
 .form-help .el-icon {
-  margin-top: 2px;
+  margin-top: 3px;
   flex-shrink: 0;
 }
 
@@ -841,23 +846,27 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 
+.danger-switch {
+  --el-switch-on-color: var(--qms-danger);
+}
+
 .switch-label {
-  font-size: 14px;
-  color: var(--el-text-color-secondary);
+  font-size: 13.5px;
+  color: var(--qms-text-secondary);
   font-weight: 500;
-  transition: color 0.3s;
+  transition: color 0.15s ease;
 }
 
 .switch-label.is-active {
-  color: var(--el-color-success);
+  color: var(--qms-success);
 }
 
 .switch-label.is-danger {
-  color: var(--el-color-danger);
+  color: var(--qms-danger);
 }
 
 .warning-text {
-  color: var(--el-color-warning);
+  color: var(--qms-warning);
 }
 
 .feature-item {
@@ -870,27 +879,26 @@ onBeforeUnmount(() => {
 
 .feature-item.is-disabled,
 .delete-settings.is-disabled {
-  opacity: 0.5;
+  opacity: 0.55;
   pointer-events: none;
 }
 
 .danger-item {
-  background: linear-gradient(135deg, #fef6f6 0%, #fff 100%);
-  margin: 0 -20px;
-  padding: 20px;
-  border-radius: 8px;
-  border: 1px solid #fde2e2;
+  background: var(--qms-danger-soft);
+  padding: 18px 20px;
+  border-radius: var(--qms-radius-inner);
+  border: 1px solid var(--qms-danger-border);
 }
 
 .danger-alert {
   margin-bottom: 12px;
-  border-radius: 8px;
+  border-radius: var(--qms-radius-control);
 }
 
 .feature-description {
   font-size: 13px;
-  color: var(--el-text-color-regular);
-  line-height: 1.8;
+  color: var(--qms-text-regular);
+  line-height: 1.75;
   margin-top: 8px;
 }
 
@@ -899,16 +907,15 @@ onBeforeUnmount(() => {
 }
 
 .feature-note {
-  color: var(--el-text-color-secondary);
-  font-style: italic;
+  color: var(--qms-text-secondary);
 }
 
 .cron-next-times {
   margin-top: 12px;
   padding: 12px 16px;
-  background: linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%);
-  border-radius: 8px;
-  border: 1px solid #bae6fd;
+  background: var(--qms-brand-soft);
+  border-radius: var(--qms-radius-inner);
+  border: 1px solid var(--qms-brand-border);
 }
 
 .cron-times-header {
@@ -917,7 +924,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   font-size: 13px;
   font-weight: 500;
-  color: #0284c7;
+  color: var(--qms-brand);
   margin-bottom: 8px;
 }
 
@@ -929,25 +936,24 @@ onBeforeUnmount(() => {
 
 .cron-times-list li {
   font-size: 13px;
-  color: #0369a1;
+  color: var(--qms-text-primary);
   line-height: 1.8;
-  font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+  font-family: var(--qms-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .feature-divider {
   margin: 16px 0;
+  border-color: var(--qms-hairline);
 }
 
-.emby-status-alert {
+.emby-status-alert,
+.readback-failure {
   margin-bottom: 20px;
-  border-radius: 8px;
+  border-radius: var(--qms-radius-inner);
 }
 
 @media (max-width: 768px) {
-  .media-server-settings {
-    padding: 12px;
-  }
-
   .emby-settings-wrapper {
     max-width: 100%;
   }
@@ -957,11 +963,7 @@ onBeforeUnmount(() => {
   }
 
   .settings-card {
-    border-radius: 8px;
-  }
-
-  .settings-card:hover {
-    transform: none;
+    border-radius: var(--qms-radius-inner);
   }
 
   .card-header-wrapper {
@@ -969,16 +971,12 @@ onBeforeUnmount(() => {
   }
 
   .card-header-icon {
-    width: 40px;
-    height: 40px;
-  }
-
-  .card-header-icon .el-icon {
-    font-size: 20px;
+    width: 34px;
+    height: 34px;
   }
 
   .card-title {
-    font-size: 16px;
+    font-size: 14.5px;
   }
 
   .card-subtitle {
@@ -998,38 +996,15 @@ onBeforeUnmount(() => {
   }
 
   .danger-item {
-    margin: 0 -12px;
-    padding: 12px;
-    border-radius: 0;
+    padding: 14px;
   }
 
   .danger-alert {
     font-size: 12px;
   }
-
-  .emby-status-alert {
-    border-radius: 8px;
-  }
 }
 
 @media (max-width: 480px) {
-  .media-server-settings {
-    padding: 8px;
-  }
-
-  .card-header-icon {
-    width: 36px;
-    height: 36px;
-  }
-
-  .card-header-icon .el-icon {
-    font-size: 18px;
-  }
-
-  .card-title {
-    font-size: 15px;
-  }
-
   .switch-wrapper {
     flex-direction: column;
     align-items: flex-start;
@@ -1041,7 +1016,7 @@ onBeforeUnmount(() => {
   }
 
   .feature-description {
-    font-size: 12px;
+    font-size: 12.5px;
   }
 }
 </style>

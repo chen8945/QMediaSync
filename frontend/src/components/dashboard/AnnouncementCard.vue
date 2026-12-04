@@ -21,29 +21,11 @@ const loadSanitizer = (): Promise<SanitizeFn> => {
 </script>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { onBeforeUnmount, shallowRef, watch } from 'vue'
+import { Bell } from '@element-plus/icons-vue'
 import { useAnnouncement } from '@/composables/useAnnouncement'
 
 const { announcementList, announcementLoading } = useAnnouncement()
-
-const expandedItems = ref<Set<number>>(new Set())
-
-// const isContentLong = (content: string): boolean => {
-//   const lines = content.split('\n')
-//   return lines.length > 3 || content.length > 150
-// }
-
-// const toggleExpand = (index: number) => {
-//   if (expandedItems.value.has(index)) {
-//     expandedItems.value.delete(index)
-//   } else {
-//     expandedItems.value.add(index)
-//   }
-// }
-
-const isExpanded = (index: number): boolean => {
-  return expandedItems.value.has(index)
-}
 
 const sanitize = shallowRef<SanitizeFn | null>(null)
 let isMounted = true
@@ -71,103 +53,97 @@ const sanitizeHtml = (content: string): string => {
   if (!sanitize.value || !content) return ''
   return sanitize.value(content)
 }
-
-// const getDisplayContent = (content: string, index: number): string => {
-//   if (isExpanded(index)) {
-//     return content
-//   }
-//   const lines = content.split('\n')
-//   if (lines.length > 5) {
-//     return lines.slice(0, 5).join('\n') + '…'
-//   }
-//   if (content.length > 150) {
-//     return content.substring(0, 150) + '…'
-//   }
-//   return content
-// }
 </script>
 
 <template>
-  <div
+  <section
     v-if="announcementList.length > 0"
-    class="announcement-section"
     v-loading="announcementLoading"
+    class="qms-card-sm announcement-section"
+    aria-label="系统公告"
   >
     <div class="section-header">
       <div class="section-title">
-        <span class="title-icon">📢</span>
-        <span>公告</span>
+        <span class="title-icon" aria-hidden="true">
+          <el-icon><Bell /></el-icon>
+        </span>
+        <span>系统公告</span>
       </div>
     </div>
 
-    <div class="announcement-list">
+    <div class="qms-grouped-list announcement-list">
       <div
         v-for="(announcement, index) in announcementList"
         :key="announcement.id || index"
-        class="announcement-item"
+        class="qms-grouped-row announcement-item"
       >
-        <div class="announcement-header">
-          <div class="announcement-title">{{ announcement.title }}</div>
-          <div class="announcement-time">{{ announcement.time }}</div>
-        </div>
-        <div class="announcement-content">
-          <div class="content-text" :class="{ 'is-expanded': isExpanded(index) }">
+        <div class="announcement-body">
+          <div class="announcement-header">
+            <div class="announcement-title">{{ announcement.title }}</div>
+            <div v-if="announcement.time" class="announcement-time qms-tabular">
+              {{ announcement.time }}
+            </div>
+          </div>
+          <div class="announcement-content">
             <!-- eslint-disable-next-line vue/no-v-html -->
-            <div v-html="sanitizeHtml(announcement.content)"></div>
+            <div class="content-text" v-html="sanitizeHtml(announcement.content)"></div>
           </div>
         </div>
       </div>
     </div>
-  </div>
+  </section>
 </template>
 
 <style scoped>
 .announcement-section {
-  background: white;
-  border-radius: 16px;
-  padding: 20px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
-  border: 1px solid #f0f0f0;
+  padding: 16px 20px;
 }
 
 .section-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 16px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid #f0f0f0;
+  margin-bottom: 12px;
 }
 
 .section-title {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 16px;
+  gap: 10px;
+  font-size: 14.5px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 
 .title-icon {
-  font-size: 20px;
-  color: var(--el-color-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--qms-radius-control, 10px);
+  background: var(--qms-brand-soft, var(--el-color-primary-light-9));
+  color: var(--qms-brand, var(--el-color-primary));
+  font-size: 16px;
+  flex-shrink: 0;
 }
 
 .announcement-list {
   display: flex;
   flex-direction: column;
-  gap: 16px;
 }
 
 .announcement-item {
-  padding: 16px;
-  background: #f8f9fa;
-  border-radius: 12px;
-  transition: background-color 0.2s ease;
+  align-items: stretch;
+  padding: 12px 14px;
 }
 
-.announcement-item:hover {
-  background: #f0f2f5;
+.announcement-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
 }
 
 .announcement-header {
@@ -175,33 +151,33 @@ const sanitizeHtml = (content: string): string => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 10px;
 }
 
 .announcement-time {
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-muted, var(--el-text-color-secondary));
   white-space: nowrap;
 }
 
 .announcement-title {
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary, var(--el-text-color-primary));
   flex: 1;
-}
-
-.announcement-content {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  min-width: 0;
 }
 
 .announcement-content .content-text {
-  font-size: 14px;
-  color: var(--el-text-color-regular);
+  font-size: 13px;
+  color: var(--qms-text-regular, var(--el-text-color-regular));
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+@media (max-width: 768px) {
+  .announcement-section {
+    padding: 14px 16px;
+  }
 }
 </style>

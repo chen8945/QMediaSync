@@ -169,7 +169,7 @@ onMounted(load)
         scroll-to-error
         @submit.prevent="save"
       >
-        <el-card shadow="never">
+        <el-card shadow="never" class="qms-card fnos-section-card">
           <template #header><h2 class="card-title">连接设置</h2></template>
           <el-form-item label="启用反代" prop="enabled">
             <el-switch v-model="form.enabled" aria-label="启用反代" />
@@ -189,7 +189,7 @@ onMounted(load)
             <router-link to="/settings/strm">STRM 设置</router-link>开启预加载。
           </p>
         </el-card>
-        <el-card shadow="never">
+        <el-card shadow="never" class="qms-card fnos-section-card">
           <FnosPathMappings v-model="form.path_mappings" :disabled="disabled" />
         </el-card>
         <div class="fnos-save-actions" :class="{ 'fnos-save-actions--mobile': isMobile }">
@@ -229,20 +229,62 @@ onMounted(load)
   flex-direction: column;
   gap: 20px;
 }
+
+.load-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  background: var(--qms-bg-surface);
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner);
+  color: var(--qms-text-secondary);
+  font-size: 13.5px;
+}
+
+.load-state p {
+  margin: 0;
+}
+
 .fnos-settings-form {
   display: grid;
   min-width: 0;
   gap: 20px;
 }
+
 .fnos-settings-wrapper :deep(.el-card) {
   width: 100%;
   min-width: 0;
   margin: 0;
+  border-radius: var(--qms-radius-card);
+  border: 1px solid var(--qms-border-subtle);
+  background: var(--qms-bg-surface);
+  box-shadow: var(--qms-shadow-card);
 }
+
+.fnos-section-card :deep(.el-card__header) {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--qms-hairline);
+}
+
+.card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--qms-text-primary);
+}
+
 .fnos-save-actions {
   display: flex;
 }
+
 .fnos-save-actions--mobile :deep(.el-button) {
   width: 100%;
+}
+
+.settings-feedback {
+  border-radius: var(--qms-radius-inner);
 }
 </style>

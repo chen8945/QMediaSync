@@ -327,7 +327,7 @@
             <div class="form-help">
               <p>选择“是”时，同步会下载本地缺失且未被排除的元数据文件</p>
               <p>
-                选择“否”时，同步不会下载缺失的元数据，<strong style="color: black"
+                选择“否”时，同步不会下载缺失的元数据，<strong class="emphasis-strong"
                   >后续元数据处理也会跳过：已存在的保留，新增的不上传</strong
                 >
               </p>
@@ -926,7 +926,7 @@
             <div class="form-help">
               <p>选择“是”时，同步会下载本地缺失且未被排除的元数据文件</p>
               <p>
-                选择“否”时，同步不会下载缺失的元数据，<strong style="color: black"
+                选择“否”时，同步不会下载缺失的元数据，<strong class="emphasis-strong"
                   >后续元数据处理也会跳过：已存在的保留，新增的不上传</strong
                 >
               </p>
@@ -2274,8 +2274,10 @@ onMounted(async () => {
 
 .form-card {
   width: 100%;
-  border-radius: 8px;
-  box-shadow: 0 2px 12px 0 rgba(0, 0, 0, 0.1);
+  border-radius: var(--qms-radius-card);
+  border: 1px solid var(--qms-border-subtle);
+  background: var(--qms-bg-surface);
+  box-shadow: var(--qms-shadow-card);
   margin-top: 16px;
 }
 
@@ -2287,23 +2289,28 @@ onMounted(async () => {
 
 .form-tip {
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   margin-top: 4px;
 }
 
 .form-error {
-  color: var(--el-color-danger);
+  color: var(--qms-danger);
 }
 
 .form-help {
   font-size: 12px;
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-secondary);
   margin-top: 8px;
   line-height: 1.6;
 }
 
 .form-help p {
   margin: 4px 0;
+}
+
+.emphasis-strong {
+  color: var(--qms-text-primary);
+  font-weight: 600;
 }
 
 .directory-upload-rules {
@@ -2314,9 +2321,9 @@ onMounted(async () => {
 
 .directory-upload-rule {
   padding: 14px;
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 8px;
-  background: #fafafa;
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner);
+  background: var(--qms-bg-grouped);
 }
 
 .directory-upload-rule__header {
@@ -2330,7 +2337,7 @@ onMounted(async () => {
 .directory-upload-rule__title {
   font-size: 14px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
 }
 
 .directory-upload-rule__actions {
@@ -2356,23 +2363,24 @@ onMounted(async () => {
 .selected-path-inline {
   margin-top: 8px;
   padding: 8px 12px;
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
+  background: var(--qms-bg-grouped);
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-control);
   font-size: 12px;
 }
 
 .path-label {
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   font-weight: 500;
 }
 
 .path-url {
-  color: var(--el-text-color-regular);
-  background: #fff;
+  color: var(--qms-text-primary);
+  background: var(--qms-bg-surface);
   padding: 2px 6px;
-  border-radius: 2px;
-  border: 1px solid var(--el-border-color);
-  font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+  border-radius: 6px;
+  border: 1px solid var(--qms-border-subtle);
+  font-family: var(--qms-font-mono);
 }
 
 .dir-selector {
@@ -2383,12 +2391,6 @@ onMounted(async () => {
   max-height: calc(100dvh - 32px);
 }
 
-.dialog-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-}
-
 .cron-examples {
   margin: 8px 0;
   padding-left: 20px;
@@ -2397,21 +2399,21 @@ onMounted(async () => {
 .cron-examples li {
   margin: 4px 0;
   font-size: 12px;
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-regular);
 }
 
 .cron-examples code {
-  background: var(--el-fill-color-light);
+  background: var(--qms-code-bg);
   padding: 2px 6px;
-  border-radius: 3px;
-  font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
-  color: var(--el-color-primary);
+  border-radius: 6px;
+  font-family: var(--qms-font-mono);
+  color: var(--qms-brand);
 }
 
 .cron-next-times {
   margin-top: 12px;
   padding-top: 8px;
-  border-top: 1px dashed var(--el-border-color-light);
+  border-top: 1px dashed var(--qms-border-subtle);
 }
 
 .cron-times-list {
@@ -2428,23 +2430,24 @@ onMounted(async () => {
 .strm-example-inline {
   margin-top: 8px;
   padding: 8px 12px;
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
+  background: var(--qms-bg-grouped);
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-control);
   font-size: 12px;
 }
 
 .example-label {
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   font-weight: 500;
 }
 
 .example-url {
-  color: var(--el-color-primary);
-  background: #fff;
+  color: var(--qms-brand);
+  background: var(--qms-bg-surface);
   padding: 2px 6px;
-  border-radius: 2px;
-  border: 1px solid var(--el-border-color);
-  font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+  border-radius: 6px;
+  border: 1px solid var(--qms-border-subtle);
+  font-family: var(--qms-font-mono);
   word-break: break-all;
 }
 
@@ -2458,7 +2461,7 @@ onMounted(async () => {
   gap: 10px;
   margin-top: 16px;
   padding-top: 16px;
-  border-top: 1px solid var(--el-border-color-lighter);
+  border-top: 1px solid var(--qms-hairline);
 }
 
 .is-mobile .pan-dir-input {

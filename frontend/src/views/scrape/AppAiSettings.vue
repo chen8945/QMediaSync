@@ -2,70 +2,62 @@
   <div class="main-content-container ai-settings-container">
     <PageHeader />
 
-    <!-- <el-alert title="" type="error" :closable="false" style="margin-bottom: 20px">
-      <template #default>
-        推荐
-        <a href="https://cloud.siliconflow.cn/i/fNSX73Tt" target="_blank">硅基流动</a>
-        的模型，新账号填写我的邀请码可获赠 2000 万 Token：
-        <b>fNSX73Tt</b>
-      </template>
-    </el-alert> -->
-    <el-form
-      :model="formData"
-      :label-position="checkIsMobile ? 'top' : 'left'"
-      :label-width="120"
-      :rules="formRules"
-      ref="formRef"
-      class="ai-form"
-    >
-      <el-form-item label="API 接口地址" prop="aiBaseUrl">
-        <el-input
-          v-model="formData.aiBaseUrl"
-          placeholder="留空使用默认值：https://api.siliconflow.cn"
-          :disabled="loading"
-          maxlength="255"
-        />
-        <div class="form-help">例如：https://api.deepseek.com</div>
-      </el-form-item>
+    <section class="qms-card ai-card">
+      <el-form
+        :model="formData"
+        :label-position="checkIsMobile ? 'top' : 'left'"
+        :label-width="120"
+        :rules="formRules"
+        ref="formRef"
+        class="ai-form"
+      >
+        <el-form-item label="API 接口地址" prop="aiBaseUrl">
+          <el-input
+            v-model="formData.aiBaseUrl"
+            placeholder="留空使用默认值：https://api.siliconflow.cn"
+            :disabled="loading"
+            maxlength="255"
+          />
+          <div class="form-help">例如：https://api.deepseek.com</div>
+        </el-form-item>
 
-      <el-form-item label="API Key" prop="aiApiKey">
-        <el-input
-          v-model="formData.aiApiKey"
-          placeholder="留空使用系统默认 Key；填写自己的更稳定"
-          type="password"
-          :disabled="loading"
-          show-password
-          maxlength="255"
-        />
-        <div class="form-help">API 服务的访问密钥</div>
-      </el-form-item>
+        <el-form-item label="API Key" prop="aiApiKey">
+          <el-input
+            v-model="formData.aiApiKey"
+            placeholder="留空使用系统默认 Key；填写自己的更稳定"
+            type="password"
+            :disabled="loading"
+            show-password
+            maxlength="255"
+          />
+          <div class="form-help">API 服务的访问密钥</div>
+        </el-form-item>
 
-      <el-form-item label="模型名称" prop="aiModelName">
-        <el-input
-          v-model="formData.aiModelName"
-          placeholder="留空使用默认值：deepseek-ai/DeepSeek-R1"
-          :disabled="loading"
-          maxlength="100"
-        />
-        <div class="form-help">可在硅基流动模型广场或模型提供商的 API 文档中查看</div>
-      </el-form-item>
+        <el-form-item label="模型名称" prop="aiModelName">
+          <el-input
+            v-model="formData.aiModelName"
+            placeholder="留空使用默认值：deepseek-ai/DeepSeek-R1"
+            :disabled="loading"
+            maxlength="100"
+          />
+          <div class="form-help">可在硅基流动模型广场或模型提供商的 API 文档中查看</div>
+        </el-form-item>
 
-      <el-form-item label="请求超时时间" prop="ai_timeout">
-        <el-input-number
-          v-model="formData.ai_timeout"
-          :disabled="loading"
-          :min="5"
-          :max="120"
-          :step="1"
-          style="width: 100%"
-        />
-        <div class="form-help">
-          单次 AI 请求的最长等待时间，单位为秒，默认 120 秒。调小后更容易超时失败。
-        </div>
-      </el-form-item>
+        <el-form-item label="请求超时时间" prop="ai_timeout">
+          <el-input-number
+            v-model="formData.ai_timeout"
+            :disabled="loading"
+            :min="5"
+            :max="120"
+            :step="1"
+            style="width: 100%"
+          />
+          <div class="form-help">
+            单次 AI 请求的最长等待时间，单位为秒，默认 120 秒。调小后更容易超时失败。
+          </div>
+        </el-form-item>
 
-      <div class="form-actions">
-        <div>
+        <div class="form-actions">
           <el-button
             type="primary"
             @click="testConnection"
@@ -73,12 +65,9 @@
             :disabled="loading"
             size="large"
             :icon="Refresh"
-            style="margin-right: 15px"
           >
             测试连通性
           </el-button>
-        </div>
-        <div>
           <el-button
             type="success"
             @click="saveSettings"
@@ -89,12 +78,12 @@
           >
             保存设置
           </el-button>
+          <el-button v-if="!settingsLoaded" :loading="loading" @click="fetchAiSettings">
+            重试加载
+          </el-button>
         </div>
-        <el-button v-if="!settingsLoaded" :loading="loading" @click="fetchAiSettings">
-          重试加载
-        </el-button>
-      </div>
-    </el-form>
+      </el-form>
+    </section>
 
     <!-- 保存状态显示 -->
     <el-alert
@@ -329,36 +318,54 @@ async function testConnection() {
 
 <style scoped>
 .ai-settings-container {
-  padding: 20px;
-  max-width: 800px;
+  max-width: 820px;
+}
+
+.ai-card {
+  padding: 20px 24px;
 }
 
 .ai-form {
-  background: #fff;
-  padding: 20px;
+  margin: 0;
 }
 
 .form-help {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  margin-top: 5px;
+  color: var(--qms-text-secondary);
+  font-size: 12.5px;
+  margin-top: 6px;
+  line-height: 1.5;
 }
 
 .form-actions {
-  margin-top: 30px;
-  text-align: center;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.form-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .save-status,
 .test-status {
-  margin-top: 20px;
+  margin-top: 16px;
+  border-radius: var(--qms-radius-inner);
 }
 
 .security-content {
-  margin-top: 30px;
+  margin-top: 20px;
 }
 
-.warning-section {
-  margin-bottom: 20px;
+.warning-section :deep(.el-alert) {
+  border-radius: var(--qms-radius-inner);
+}
+
+@media (max-width: 768px) {
+  .ai-card {
+    padding: 16px;
+    border-radius: var(--qms-radius-inner);
+  }
 }
 </style>

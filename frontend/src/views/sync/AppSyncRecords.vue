@@ -4,11 +4,12 @@
 
     <div class="sync-content">
       <!-- 批量删除控制 -->
-      <div style="display: flex; align-items: center; margin-bottom: 8px; gap: 12px">
+      <div class="sync-batch-bar">
         <el-checkbox v-model="batchMode" size="large">批量删除</el-checkbox>
         <el-button
           v-if="batchMode"
           type="danger"
+          plain
           size="small"
           :disabled="selectedIds.length === 0"
           :loading="batchDeleteLoading"
@@ -28,6 +29,7 @@
         :expanded-row-keys="pageState.expandedRowKeys"
         show-all-details
         :detail-columns="3"
+        :detail-copyable-keys="syncDetailCopyableKeys"
         :show-selection="batchMode"
         :selectable="isDeletableRecord"
         :height="isMobileView ? 'calc(100vh - 250px)' : 'calc(100vh - 350px)'"
@@ -35,7 +37,9 @@
         @expand-change="handleExpandChange"
         @action="handleSyncRecordAction"
       >
-        <template #cell-id="{ row }"> #{{ row.id }} </template>
+        <template #cell-id="{ row }">
+          <span class="qms-mono qms-tabular sync-record-id">#{{ row.id }}</span>
+        </template>
         <template #cell-status="{ row }">
           <el-tag
             :type="getSyncTaskStatusTagType(row.status)"
@@ -51,14 +55,16 @@
           <span v-else class="sync-sub-status">-</span>
         </template>
         <template #cell-start_time="{ row }">
-          {{ row.start_time ? formatDateTime(row.start_time) : '-' }}
+          <span class="qms-tabular">{{
+            row.start_time ? formatDateTime(row.start_time) : '-'
+          }}</span>
         </template>
         <template #cell-end_time="{ row }">
-          {{ row.end_time ? formatDateTime(row.end_time) : '-' }}
+          <span class="qms-tabular">{{ row.end_time ? formatDateTime(row.end_time) : '-' }}</span>
         </template>
         <template #cell-local_path="{ row }">
           <div class="sync-path-cell">
-            <span class="sync-path-cell__route">
+            <span class="sync-path-cell__route qms-mono">
               {{ row.remote_path || '-' }} => {{ row.local_path || '-' }}
             </span>
           </div>
@@ -251,6 +257,8 @@ useRealtimeEvent('sync_task_updated', (data) => patchSyncRecordFromEvent(data, '
 useRealtimeEvent('sync_task_deleted', (data) => patchSyncRecordFromEvent(data, 'sync_task_deleted'))
 useRealtimeEvent('strm_sync_task_start', onLegacySyncEvent)
 useRealtimeEvent('strm_sync_task_complete', onLegacySyncEvent)
+
+const syncDetailCopyableKeys = ['fail_reason', 'ledger_error', 'local_path', 'remote_path']
 
 const syncRecordColumns: RecordColumn<SyncRecord>[] = [
   { key: 'id', label: '任务 ID', priority: 'primary', width: 88, align: 'center' },
@@ -765,21 +773,33 @@ watch(batchMode, (val) => {
   max-width: none;
   display: flex;
   flex-direction: column;
-  padding: 20px;
+  padding: 0;
   box-sizing: border-box;
 }
 
 .sync-records-container :deep(.sync-records-page-header) {
-  margin-bottom: 0;
+  margin-bottom: 14px;
 }
 
 .sync-content {
-  margin-top: 12px;
+  margin-top: 0;
+}
+
+.sync-batch-bar {
+  display: flex;
+  align-items: center;
+  margin-bottom: 12px;
+  gap: 12px;
+}
+
+.sync-record-id {
+  color: var(--qms-text-primary);
+  font-weight: 600;
 }
 
 .sync-table {
   width: 100%;
-  margin-bottom: 20px;
+  margin-bottom: 16px;
 }
 
 .sync-path-cell {
@@ -791,19 +811,16 @@ watch(batchMode, (val) => {
 
 .sync-path-cell__route {
   min-width: 0;
+  font-size: 12.5px;
   overflow-wrap: anywhere;
 }
 
 .sync-sub-status {
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-muted);
 }
 
 /* 移动端适配 */
 @media (max-width: 768px) {
-  .sync-records-container {
-    padding: 12px;
-  }
-
   .sync-table :deep(.record-table) {
     font-size: 12px;
   }

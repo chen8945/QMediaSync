@@ -37,9 +37,9 @@
         <el-card
           v-for="channel in channels"
           :key="channel.id"
-          class="channel-card"
+          class="qms-card channel-card"
           :class="{ 'channel-disabled': !channel.is_enabled }"
-          shadow="hover"
+          shadow="never"
         >
           <div class="channel-card-header">
             <div class="channel-type-badge" :class="`type-${channel.channel_type}`">
@@ -1141,24 +1141,24 @@ onMounted(() => {
 }
 
 .channel-card {
-  border-radius: 12px;
-  border: 1px solid var(--el-border-color-lighter);
-  transition:
-    transform 0.2s ease,
-    box-shadow 0.2s ease;
+  border-radius: var(--qms-radius-card);
+  border: 1px solid var(--qms-border-subtle);
+  background: var(--qms-bg-surface);
+  box-shadow: var(--qms-shadow-card);
+  transition: border-color 0.15s ease;
 }
 
 .channel-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+  border-color: var(--qms-border-strong);
 }
 
 .channel-card.channel-disabled {
-  opacity: 0.7;
+  opacity: 0.72;
 }
 
 .channel-card.channel-disabled .channel-type-badge {
-  filter: grayscale(50%);
+  background: var(--qms-info-soft);
+  color: var(--qms-text-muted);
 }
 
 .channel-card-header {
@@ -1166,38 +1166,42 @@ onMounted(() => {
   align-items: center;
   gap: 12px;
   padding-bottom: 12px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  border-bottom: 1px solid var(--qms-hairline);
 }
 
 .channel-type-badge {
-  width: 44px;
-  height: 44px;
-  border-radius: 10px;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--qms-radius-control);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: white;
   flex-shrink: 0;
 }
 
 .channel-type-badge.type-telegram {
-  background: linear-gradient(135deg, #37aee2, #1e96c8);
+  background: var(--qms-brand-soft);
+  color: var(--qms-brand);
 }
 
 .channel-type-badge.type-meow {
-  background: var(--qms-gradient-brand);
+  background: var(--qms-accent-soft);
+  color: var(--qms-accent);
 }
 
 .channel-type-badge.type-bark {
-  background: linear-gradient(135deg, #ff6b6b, #ee5a5a);
+  background: var(--qms-danger-soft);
+  color: var(--qms-danger);
 }
 
 .channel-type-badge.type-serverchan {
-  background: linear-gradient(135deg, #07c160, #06ad56);
+  background: var(--qms-success-soft);
+  color: var(--qms-success);
 }
 
 .channel-type-badge.type-webhook {
-  background: linear-gradient(135deg, #6b7280, #4b5563);
+  background: var(--qms-info-soft);
+  color: var(--qms-info);
 }
 
 .channel-info {
@@ -1209,7 +1213,7 @@ onMounted(() => {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1217,7 +1221,7 @@ onMounted(() => {
 
 .channel-type-label {
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
 }
 
 .channel-card-body {
@@ -1234,7 +1238,8 @@ onMounted(() => {
   align-items: center;
   gap: 4px;
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .channel-card-actions {
@@ -1242,7 +1247,7 @@ onMounted(() => {
   flex-wrap: wrap;
   gap: 4px;
   padding-top: 12px;
-  border-top: 1px solid var(--el-border-color-lighter);
+  border-top: 1px solid var(--qms-hairline);
 }
 
 .channel-card-actions .el-button {
@@ -1256,7 +1261,7 @@ onMounted(() => {
 .selector-title {
   margin: 0 0 16px;
   font-size: 14px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
 }
 
 .channel-type-selector {
@@ -1269,50 +1274,54 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 16px;
-  border-radius: 12px;
-  border: 2px solid var(--el-border-color-lighter);
+  padding: 14px 16px;
+  border-radius: var(--qms-radius-inner);
+  border: 1px solid var(--qms-border-subtle);
   cursor: pointer;
   transition:
-    border-color 0.2s ease,
-    background-color 0.2s ease;
-  background: var(--el-bg-color);
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+  background: var(--qms-bg-surface);
 }
 
 .channel-type-card:hover {
-  border-color: var(--el-color-primary-light-5);
-  background: var(--el-fill-color-light);
+  border-color: var(--qms-brand-border);
+  background: var(--qms-bg-subtle);
 }
 
 .channel-type-card .channel-type-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 10px;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--qms-radius-control);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: white;
   flex-shrink: 0;
 }
 
 .channel-type-card.type-telegram .channel-type-icon {
-  background: linear-gradient(135deg, #37aee2, #1e96c8);
+  background: var(--qms-brand-soft);
+  color: var(--qms-brand);
 }
 
 .channel-type-card.type-meow .channel-type-icon {
-  background: var(--qms-gradient-brand);
+  background: var(--qms-accent-soft);
+  color: var(--qms-accent);
 }
 
 .channel-type-card.type-bark .channel-type-icon {
-  background: linear-gradient(135deg, #ff6b6b, #ee5a5a);
+  background: var(--qms-danger-soft);
+  color: var(--qms-danger);
 }
 
 .channel-type-card.type-serverchan .channel-type-icon {
-  background: linear-gradient(135deg, #07c160, #06ad56);
+  background: var(--qms-success-soft);
+  color: var(--qms-success);
 }
 
 .channel-type-card.type-webhook .channel-type-icon {
-  background: linear-gradient(135deg, #6b7280, #4b5563);
+  background: var(--qms-info-soft);
+  color: var(--qms-info);
 }
 
 .channel-type-info {
@@ -1322,13 +1331,13 @@ onMounted(() => {
 .channel-type-card .channel-type-name {
   font-size: 15px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary);
   margin-bottom: 4px;
 }
 
 .channel-type-card .channel-type-desc {
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
 }
 
 @media (max-width: 768px) {
@@ -1375,8 +1384,8 @@ onMounted(() => {
   }
 
   .channel-type-badge {
-    width: 38px;
-    height: 38px;
+    width: 36px;
+    height: 36px;
   }
 
   .channel-name {

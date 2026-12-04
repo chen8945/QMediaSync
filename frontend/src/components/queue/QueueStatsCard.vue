@@ -1,15 +1,21 @@
 <script setup lang="ts">
+import { DataAnalysis, WarningFilled } from '@element-plus/icons-vue'
 import { useQueueStats } from '@/composables/useQueueStats'
 
 const { queueStats, queueStatsLoading } = useQueueStats()
 </script>
 
 <template>
-  <div class="stats-card-main" v-loading="queueStatsLoading">
+  <section v-loading="queueStatsLoading" class="qms-card stats-card-main" aria-label="115 接口监控">
     <div class="stats-card-header">
       <div class="stats-card-title">
-        <span class="title-icon">📊</span>
-        <span>115 接口监控</span>
+        <span class="title-icon" aria-hidden="true">
+          <el-icon><DataAnalysis /></el-icon>
+        </span>
+        <div>
+          <h2 class="title-heading">115 接口监控</h2>
+          <p class="title-sub">请求频率与限流状态</p>
+        </div>
       </div>
       <div
         class="status-badge"
@@ -21,43 +27,55 @@ const { queueStats, queueStatsLoading } = useQueueStats()
 
     <div v-if="queueStats" class="stats-content">
       <div v-if="queueStats.is_throttled" class="throttle-warning">
-        <div class="throttle-icon">⚠️</div>
+        <span class="throttle-icon" aria-hidden="true">
+          <el-icon><WarningFilled /></el-icon>
+        </span>
         <div class="throttle-details">
           <div class="throttle-item">
             <span class="label">等待时间</span>
-            <span class="value">{{ queueStats.throttle_wait_time }}</span>
+            <span class="value qms-tabular">{{ queueStats.throttle_wait_time }}</span>
           </div>
           <div class="throttle-item">
             <span class="label">已过时间</span>
-            <span class="value">{{ queueStats.throttled_elapsed_time }}</span>
+            <span class="value qms-tabular">{{ queueStats.throttled_elapsed_time }}</span>
           </div>
           <div class="throttle-item">
             <span class="label">剩余时间</span>
-            <span class="value">{{ queueStats.throttled_remaining_time }}</span>
+            <span class="value qms-tabular">{{ queueStats.throttled_remaining_time }}</span>
           </div>
         </div>
       </div>
 
-      <div class="metrics-grid">
-        <div class="metric-item" :class="{ 'metric-warning': queueStats.qps_count > 3 }">
-          <div class="metric-value">{{ queueStats.qps_count }}</div>
-          <div class="metric-label">QPS</div>
+      <div class="qms-grouped-list rate-strip">
+        <div class="rate-cell" :class="{ 'is-warning': queueStats.qps_count > 3 }">
+          <div class="rate-value qms-tabular">{{ queueStats.qps_count }}</div>
+          <div class="rate-label">每秒 QPS</div>
         </div>
-        <div class="metric-item">
-          <div class="metric-value">{{ queueStats.qpm_count }}</div>
-          <div class="metric-label">QPM</div>
+        <div class="rate-cell">
+          <div class="rate-value qms-tabular">{{ queueStats.qpm_count }}</div>
+          <div class="rate-label">每分 QPM</div>
         </div>
-        <div class="metric-item">
-          <div class="metric-value">{{ queueStats.qph_count }}</div>
-          <div class="metric-label">QPH</div>
+        <div class="rate-cell">
+          <div class="rate-value qms-tabular">{{ queueStats.qph_count }}</div>
+          <div class="rate-label">每时 QPH</div>
         </div>
-        <div class="metric-item">
-          <div class="metric-value">{{ queueStats.avg_response_time_ms }}</div>
-          <div class="metric-label">响应 (ms)</div>
+      </div>
+
+      <div class="highlight-grid">
+        <div class="highlight-card highlight-teal">
+          <div class="highlight-label">平均响应</div>
+          <div class="highlight-value qms-tabular">
+            {{ queueStats.avg_response_time_ms }}<span class="highlight-unit">ms</span>
+          </div>
         </div>
-        <div class="metric-item" :class="{ 'metric-danger': queueStats.throttled_count > 0 }">
-          <div class="metric-value">{{ queueStats.throttled_count }}</div>
-          <div class="metric-label">限流次数</div>
+        <div
+          class="highlight-card"
+          :class="queueStats.throttled_count > 0 ? 'highlight-danger' : 'highlight-warning'"
+        >
+          <div class="highlight-label">触发限流</div>
+          <div class="highlight-value qms-tabular">
+            {{ queueStats.throttled_count }}<span class="highlight-unit">次</span>
+          </div>
         </div>
       </div>
     </div>
@@ -65,86 +83,107 @@ const { queueStats, queueStatsLoading } = useQueueStats()
     <div v-else class="empty-state">
       <el-empty description="暂无统计数据" :image-size="60" />
     </div>
-  </div>
+  </section>
 </template>
 
 <style scoped>
 .stats-card-main {
-  background: white;
-  border-radius: 16px;
   padding: 20px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
-  border: 1px solid #f0f0f0;
 }
 
 .stats-card-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 16px;
+  gap: 12px;
+  margin-bottom: 14px;
 }
 
 .stats-card-title {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
+  gap: 10px;
+  min-width: 0;
 }
 
 .title-icon {
-  font-size: 20px;
-  color: var(--el-color-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--qms-radius-control, 10px);
+  background: var(--qms-brand-soft, var(--el-color-primary-light-9));
+  color: var(--qms-brand, var(--el-color-primary));
+  font-size: 18px;
+  flex-shrink: 0;
+}
+
+.title-heading {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
+}
+
+.title-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--qms-text-muted, var(--el-text-color-secondary));
 }
 
 .status-badge {
-  padding: 4px 12px;
-  border-radius: 20px;
+  padding: 3px 10px;
+  border-radius: var(--qms-radius-pill, 999px);
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .status-success {
-  background: #e8f5e9;
-  color: #2e7d32;
+  background: var(--qms-success-soft, var(--el-color-success-light-9));
+  color: var(--qms-success, var(--el-color-success));
 }
 
 .status-warning {
-  background: #fff3e0;
-  color: #e65100;
-  animation: pulse-bg 2s ease-in-out infinite;
+  background: var(--qms-warning-soft, var(--el-color-warning-light-9));
+  color: var(--qms-warning, var(--el-color-warning));
 }
 
-@keyframes pulse-bg {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.7;
-  }
+.stats-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .throttle-warning {
   display: flex;
-  gap: 16px;
-  padding: 16px;
-  background: linear-gradient(135deg, #fff8e1 0%, #ffecb3 100%);
-  border-radius: 12px;
-  margin-bottom: 16px;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--qms-warning-soft, var(--el-color-warning-light-9));
+  border: 1px solid var(--qms-warning-border, var(--el-color-warning-light-7));
+  border-radius: var(--qms-radius-inner, 12px);
 }
 
 .throttle-icon {
-  font-size: 24px;
-  color: var(--el-color-warning);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  color: var(--qms-warning, var(--el-color-warning));
+  flex-shrink: 0;
+  margin-top: 2px;
 }
 
 .throttle-details {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 10px 16px;
   flex: 1;
+  min-width: 0;
 }
 
 .throttle-item {
@@ -154,83 +193,106 @@ const { queueStats, queueStatsLoading } = useQueueStats()
 }
 
 .throttle-item .label {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-size: 11.5px;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
 .throttle-item .value {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 
-.metrics-grid {
+.rate-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.rate-cell {
+  padding: 12px 6px;
+  text-align: center;
+  min-width: 0;
+}
+
+.rate-cell + .rate-cell {
+  border-left: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
+}
+
+.rate-value {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
+}
+
+.rate-cell.is-warning .rate-value {
+  color: var(--qms-warning, var(--el-color-warning));
+}
+
+.rate-label {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+}
+
+.highlight-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
-.metric-item {
-  text-align: center;
-  padding: 16px 8px;
-  background: #f8f9fa;
-  border-radius: 12px;
-  transition:
-    transform 0.2s ease,
-    box-shadow 0.2s ease;
+.highlight-card {
+  padding: 12px 14px;
+  border-radius: var(--qms-radius-inner, 12px);
 }
 
-.metric-item:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+.highlight-teal {
+  background: var(--qms-teal-soft, var(--el-color-primary-light-9));
+  color: var(--qms-teal, var(--el-color-primary));
 }
 
-.metric-item.metric-warning {
-  background: linear-gradient(135deg, #fff8e1 0%, #ffe082 100%);
+.highlight-warning {
+  background: var(--qms-warning-soft, var(--el-color-warning-light-9));
+  color: var(--qms-warning, var(--el-color-warning));
 }
 
-.metric-item.metric-danger {
-  background: linear-gradient(135deg, #ffebee 0%, #ffcdd2 100%);
+.highlight-danger {
+  background: var(--qms-danger-soft, var(--el-color-danger-light-9));
+  color: var(--qms-danger, var(--el-color-danger));
 }
 
-.metric-value {
-  font-size: 24px;
-  font-weight: 700;
-  color: var(--el-text-color-primary);
-  font-family: 'SF Mono', 'Monaco', 'Menlo', monospace;
-}
-
-.metric-item.metric-warning .metric-value {
-  color: #e65100;
-}
-
-.metric-item.metric-danger .metric-value {
-  color: #c62828;
-}
-
-.metric-label {
+.highlight-label {
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-weight: 500;
+}
+
+.highlight-value {
   margin-top: 4px;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.highlight-unit {
+  margin-left: 3px;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .empty-state {
-  padding: 40px 20px;
+  padding: 28px 16px;
   text-align: center;
 }
 
 @media (max-width: 768px) {
-  .metrics-grid {
-    grid-template-columns: repeat(3, 1fr);
+  .stats-card-main {
+    padding: 16px;
   }
 
-  .metric-value {
-    font-size: 20px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .status-warning {
-    animation: none;
+  .rate-value {
+    font-size: 18px;
   }
 }
 </style>
