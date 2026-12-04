@@ -69,7 +69,7 @@ describe('侧边栏子菜单按 meta.parent 展开', () => {
   it.each([
     ['/settings/proxy', '系统设置'],
     ['/settings/appearance', '系统设置'],
-    ['/database/repair', '备份管理'],
+    ['/database/repair', '备份与恢复'],
     ['/upload-queue', '上传下载'],
     ['/sync-records', 'STRM 同步'],
   ])('首屏进入 %s 时展开「%s」', async (path, expectedTitle) => {
@@ -110,7 +110,7 @@ describe('侧边栏子菜单按 meta.parent 展开', () => {
     await router.push('/database/backup/records')
     await flushPromises()
 
-    expect(findSubMenu(wrapper, '备份管理')?.classes()).toContain('is-opened')
+    expect(findSubMenu(wrapper, '备份与恢复')?.classes()).toContain('is-opened')
 
     wrapper.unmount()
   })

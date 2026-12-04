@@ -103,8 +103,5 @@ export function useQueueStats(pollingInterval = 3000) {
   return {
     queueStats,
     queueStatsLoading,
-    loadQueueStats,
-    startPolling,
-    stopPolling,
   }
 }

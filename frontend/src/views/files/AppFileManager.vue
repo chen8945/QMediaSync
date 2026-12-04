@@ -99,7 +99,7 @@
               v-if="!isMobile"
               ref="fileTableRef"
               v-loading="initialLoading"
-              :class="{ 'batch-selection-hidden': !batchMode }"
+              :class="['qms-table', { 'batch-selection-hidden': !batchMode }]"
               :data="fileList"
               :row-key="(row: FileSystemItem) => String(row.id || row.path)"
               style="width: 100%"
@@ -160,7 +160,7 @@
               v-else
               ref="fileTableRef"
               v-loading="initialLoading"
-              :class="{ 'batch-selection-hidden': !batchMode }"
+              :class="['qms-table', { 'batch-selection-hidden': !batchMode }]"
               :data="fileList"
               :row-key="(row: FileSystemItem) => String(row.id || row.path)"
               :expand-row-keys="pageState.expandedRowKeys"

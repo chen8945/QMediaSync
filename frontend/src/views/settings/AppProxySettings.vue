@@ -23,61 +23,51 @@
             {{ PROXY_CREDENTIALS_MASKED_HINT }}
           </div>
         </el-form-item>
-        <el-form-item class="proxy-actions-item">
-          <div class="form-actions">
-            <div>
-              <el-button
-                type="primary"
-                size="large"
-                :icon="Connection"
-                @click="testProxy"
-                :loading="testingProxy"
-                :disabled="proxyLoading || proxyConfigLoading"
-              >
-                测试
-              </el-button>
-            </div>
-            <div>
-              <el-button
-                type="success"
-                size="large"
-                :icon="Check"
-                @click="saveProxy"
-                :loading="proxyLoading"
-                :disabled="testingProxy || proxyConfigLoading || !proxyConfigLoaded"
-              >
-                保存
-              </el-button>
-            </div>
+        <ResponsiveActionBar :is-mobile="checkIsMobile" class="settings-action-bar">
+          <template #actions>
+            <el-button
+              size="large"
+              :icon="Connection"
+              @click="testProxy"
+              :loading="testingProxy"
+              :disabled="proxyLoading || proxyConfigLoading"
+            >
+              测试
+            </el-button>
+            <el-button
+              type="primary"
+              size="large"
+              :icon="Check"
+              @click="saveProxy"
+              :loading="proxyLoading"
+              :disabled="testingProxy || proxyConfigLoading || !proxyConfigLoaded"
+            >
+              保存
+            </el-button>
             <el-button v-if="!proxyConfigLoaded" :loading="proxyConfigLoading" @click="loadProxy()">
               重试加载
             </el-button>
-          </div>
-        </el-form-item>
+          </template>
+        </ResponsiveActionBar>
       </el-form>
     </section>
 
     <!-- 代理状态显示 -->
-    <el-alert
-      v-if="proxyStatus"
-      ref="feedbackRef"
-      :title="proxyStatus.title"
-      :type="proxyStatus.type"
-      :description="proxyStatus.description"
-      closable
-      @close="proxyStatus = null"
-      show-icon
-      class="proxy-status"
-    />
-    <el-alert
-      v-if="proxyReadbackStatus"
-      :title="proxyReadbackStatus.title"
-      :type="proxyReadbackStatus.type"
-      :description="proxyReadbackStatus.description"
-      closable
-      @close="proxyReadbackStatus = null"
-      show-icon
+    <SettingsFeedbackAlert :status="proxyStatus" class="proxy-status" @close="proxyStatus = null" />
+    <SettingsFeedbackAlert
+      :status="proxyReadbackStatus"
+      :auto-reveal="false"
       class="proxy-readback-status"
+      @close="proxyReadbackStatus = null"
+    />
+
+    <SettingsDirtyBar
+      :dirty="isDirty"
+      :saving="proxyLoading"
+      :save-disabled="testingProxy || proxyConfigLoading || !proxyConfigLoaded"
+      save-label="保存"
+      @save="saveProxy"
+      @discard="discard"
     />
   </div>
 </template>
@@ -103,17 +93,16 @@ import { Connection, Check } from '@element-plus/icons-vue'
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useDeviceType } from '@/composables/useDeviceType'
-import { useFeedbackScroll } from '@/composables/useFeedbackScroll'
+import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import PageHeader from '@/components/common/PageHeader.vue'
+import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
+import SettingsFeedbackAlert, {
+  type SettingsFeedback,
+} from '@/components/common/SettingsFeedbackAlert.vue'
 const { isMobile: checkIsMobile } = useDeviceType()
 interface ProxyData {
   proxy_url: string
-}
-
-interface ProxyStatus {
-  title: string
-  type: 'success' | 'warning' | 'error' | 'info'
-  description: string
 }
 
 const http = useHttpClient()
@@ -123,9 +112,8 @@ const proxyLoading = ref(false)
 const proxyConfigLoading = ref(false)
 const proxyConfigLoaded = ref(false)
 const testingProxy = ref(false)
-const proxyStatus = ref<ProxyStatus | null>(null)
-const proxyReadbackStatus = ref<ProxyStatus | null>(null)
-const { feedbackRef, revealFeedback } = useFeedbackScroll(proxyStatus)
+const proxyStatus = ref<SettingsFeedback | null>(null)
+const proxyReadbackStatus = ref<SettingsFeedback | null>(null)
 // 已保存的凭据是否被后端脱敏，决定是否展示占位串说明
 const credentialsMasked = ref(false)
 // 初始脱敏值尚未编辑时可自动请求保留当前凭据；用户输入后，xxxxx 是可保存的普通凭据。
@@ -134,6 +122,26 @@ const proxyCredentialsEdited = ref(false)
 const proxyData = reactive<ProxyData>({
   proxy_url: '',
 })
+
+const {
+  isDirty,
+  markSaved,
+  reset: resetDirty,
+  discard,
+} = useSettingsDirty(
+  () => ({
+    proxy_url: proxyData.proxy_url,
+    credentialsMasked: credentialsMasked.value,
+    proxyCredentialsEdited: proxyCredentialsEdited.value,
+  }),
+  {
+    restore(snapshot) {
+      proxyData.proxy_url = snapshot.proxy_url
+      credentialsMasked.value = snapshot.credentialsMasked
+      proxyCredentialsEdited.value = snapshot.proxyCredentialsEdited
+    },
+  },
+)
 
 // 后端 net/url 拒绝码位小于 0x20 或等于 0x7f 的字符，而 new URL 会把 \t、\n 静默删掉，
 // 不先挡住的话，从换行终端粘贴的地址能过前端校验，却被服务端用通用错误拒绝，用户看不出哪里错了。
@@ -195,7 +203,7 @@ const markProxyCredentialsEdited = (): void => {
 const shouldPreserveProxyCredentials = (): boolean =>
   credentialsMasked.value && !proxyCredentialsEdited.value
 
-const showProxyFailure = (error: unknown, title: string, preserveTitle = false) => {
+const showProxyFailure = (error: unknown, title: string, preserveTitle = false, reveal = true) => {
   const failure = parseHttpError(error, {
     publicMessages: proxySettingsPublicMessages,
     fallbackMessage: title,
@@ -203,11 +211,12 @@ const showProxyFailure = (error: unknown, title: string, preserveTitle = false) 
   if (!failure.shouldNotify) return
   console.error(title, failure.diagnostics)
   const qmsRejected = failure.kind === 'origin' || failure.kind === 'csrf'
-  const status: ProxyStatus = {
+  const status: SettingsFeedback = {
     title: !preserveTitle && qmsRejected ? '请求被 QMediaSync 拒绝' : title,
     type: 'error',
     description:
       preserveTitle && qmsRejected ? `请求被 QMediaSync 拒绝：${failure.message}` : failure.message,
+    reveal,
   }
   if (preserveTitle && proxyStatus.value?.type === 'warning') proxyReadbackStatus.value = status
   else proxyStatus.value = status
@@ -250,7 +259,6 @@ const testProxy = async () => {
     showProxyFailure(error, '代理测试失败')
   } finally {
     testingProxy.value = false
-    void revealFeedback()
   }
 }
 
@@ -277,7 +285,13 @@ const saveProxy = async () => {
       preserve_proxy_credentials: shouldPreserveProxyCredentials(),
     }
 
+    const savedSnapshot = {
+      proxy_url: proxyData.proxy_url,
+      credentialsMasked: credentialsMasked.value,
+      proxyCredentialsEdited: proxyCredentialsEdited.value,
+    }
     const result = await saveProxySettings(http, requestData)
+    markSaved(savedSnapshot)
     if (result.warnings.length) {
       proxyStatus.value = {
         title: '代理设置已保存，尚未完全生效',
@@ -299,7 +313,6 @@ const saveProxy = async () => {
     showProxyFailure(error, '保存代理设置失败')
   } finally {
     proxyLoading.value = false
-    void revealFeedback()
   }
 }
 
@@ -314,9 +327,16 @@ const loadProxy = async (refreshFailureTitle?: string) => {
     credentialsMasked.value = data.credentials_masked === '1'
     proxyCredentialsEdited.value = false
     proxyConfigLoaded.value = true
+    markSaved()
     return true
   } catch (error) {
-    showProxyFailure(error, refreshFailureTitle ?? '加载代理设置失败', !!refreshFailureTitle)
+    if (!proxyConfigLoaded.value) resetDirty()
+    showProxyFailure(
+      error,
+      refreshFailureTitle ?? '加载代理设置失败',
+      !!refreshFailureTitle,
+      !!refreshFailureTitle,
+    )
     return false
   } finally {
     proxyConfigLoading.value = false
@@ -347,8 +367,13 @@ onMounted(() => {
   margin-bottom: 20px;
 }
 
-.proxy-actions-item {
-  margin-bottom: 0;
+.settings-action-bar {
+  margin-top: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .form-help {
@@ -360,11 +385,6 @@ onMounted(() => {
 
 .proxy-credentials-masked {
   color: var(--qms-warning);
-}
-
-.proxy-status,
-.proxy-readback-status {
-  border-radius: var(--qms-radius-inner);
 }
 
 @media (max-width: 768px) {

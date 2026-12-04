@@ -35,19 +35,19 @@ export function precheckStrmRegex(pattern: string): StrmRegexPrecheck {
         continue
       }
       if (!inClass && (next === 'k' || next === 'g') && /[<'{]/.test(pattern[i + 2] || '')) {
-        return { error: 'Go/RE2 不支持反向引用（如 \\k<name>）' }
+        return { error: '当前正则语法不支持反向引用（如 \\k<name>）' }
       }
       if (next && /[0-7]/.test(next)) {
         const octal = pattern.slice(i + 1).match(/^[0-7]{1,3}/)![0]
         if (next !== '0' && octal.length === 1) {
-          return { error: 'Go/RE2 不支持反向引用（如 \\1）；八进制转义请使用两到三位数字' }
+          return { error: '当前正则语法不支持反向引用（如 \\1）；八进制转义请使用两到三位数字' }
         }
         source += `\\u${Number.parseInt(octal, 8).toString(16).padStart(4, '0')}`
         i += octal.length
         continue
       }
       if (next === '8' || next === '9') {
-        return { error: 'Go/RE2 不支持反向引用（如 \\1）' }
+        return { error: '当前正则语法不支持反向引用（如 \\1）' }
       }
       if (!inClass && (next === 'A' || next === 'z' || next === 'b' || next === 'B')) {
         const anchor = next === 'A' ? '^' : next === 'z' ? '$' : `\\${next}`
@@ -90,13 +90,13 @@ export function precheckStrmRegex(pattern: string): StrmRegexPrecheck {
       classStart = i + 1
     } else if (char === '(') {
       if (/^\(\?(?:[=!]|<[=!])/.test(rest)) {
-        return { error: 'Go/RE2 不支持前后向断言（如 (?=...)、(?<=...)）' }
+        return { error: '当前正则语法不支持前后向断言（如 (?=...)、(?<=...)）' }
       }
       if (rest.startsWith('(?P=')) {
-        return { error: 'Go/RE2 不支持反向引用（如 (?P=name)）' }
+        return { error: '当前正则语法不支持反向引用（如 (?P=name)）' }
       }
       if (rest.startsWith('(?>')) {
-        return { error: 'Go/RE2 不支持原子组（如 (?>...)）' }
+        return { error: '当前正则语法不支持原子组（如 (?>...)）' }
       }
       const flags = rest.match(/^\(\?([imsU]*)(?:-([imsU]+))?([:)])/)
       if (flags) {
@@ -115,10 +115,10 @@ export function precheckStrmRegex(pattern: string): StrmRegexPrecheck {
       const repeat = rest.match(/^\{(0|[1-9]\d*)(?:,(0|[1-9]\d*)?)?\}/)
       if (repeat) {
         if (Number(repeat[1]) > 1000 || Number(repeat[2]) > 1000) {
-          return { error: 'Go/RE2 的单个重复次数不能超过 1000' }
+          return { error: '单个重复次数不能超过 1000' }
         }
         if (rest[repeat[0].length] === '+') {
-          return { error: 'Go/RE2 不支持占有量词（如 a++、a{1,3}+）' }
+          return { error: '当前正则语法不支持占有量词（如 a++、a{1,3}+）' }
         }
         source += repeat[0]
         i += repeat[0].length - 1
@@ -127,7 +127,7 @@ export function precheckStrmRegex(pattern: string): StrmRegexPrecheck {
       // Go 将含前导零的重复次数等写法视为字面量，浏览器的解析可能不同。
       if (/^\{\d/.test(rest)) needsBackend = true
     } else if ('*+?'.includes(char) && pattern[i + 1] === '+') {
-      return { error: 'Go/RE2 不支持占有量词（如 a++、a{1,3}+）' }
+      return { error: '当前正则语法不支持占有量词（如 a++、a{1,3}+）' }
     } else if (char === '^' || char === '$') {
       // Go 允许重复零宽断言，临时加组避免浏览器误报“无可重复内容”。
       source += `(?:${char})`

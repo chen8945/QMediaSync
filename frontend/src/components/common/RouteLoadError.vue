@@ -26,34 +26,34 @@ const reload = () => window.location.reload()
   place-content: center;
   justify-items: center;
   gap: 12px;
-  border: 1px solid #fde2e2;
+  border: 1px solid var(--qms-danger-border, var(--el-color-danger-light-7));
   border-radius: 8px;
-  background: var(--el-color-danger-light-9);
+  background: var(--qms-danger-soft, var(--el-color-danger-light-9));
 }
 
 .route-load-error-title {
   margin: 0;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary, var(--el-text-color-primary));
   font-size: 20px;
 }
 
 .route-load-error-message {
   margin: 0;
-  color: var(--el-color-danger);
+  color: var(--qms-danger, var(--el-color-danger));
 }
 
 .route-load-error-retry {
   padding: 9px 14px;
   border: 0;
   border-radius: 4px;
-  background: var(--el-color-primary);
-  color: #fff;
+  background: var(--qms-brand, var(--el-color-primary));
+  color: var(--el-color-white, #ffffff);
   cursor: pointer;
   font: inherit;
 }
 
 .route-load-error-retry:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--qms-brand, var(--el-color-primary));
   outline-offset: 2px;
 }
 

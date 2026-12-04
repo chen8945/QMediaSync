@@ -150,7 +150,7 @@ describe('公告与统计错误处理', () => {
     )
     vi.mocked(Object.getOwnPropertyDescriptor(document, 'hidden')!.get!).mockReturnValue(false)
     document.dispatchEvent(new Event('visibilitychange'))
-    await state.loadQueueStats()
+    document.dispatchEvent(new Event('visibilitychange'))
     await vi.advanceTimersByTimeAsync(5000)
     expect(get).toHaveBeenCalledTimes(2)
     resolve(success(queue))

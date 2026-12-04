@@ -10,7 +10,6 @@ import {
 import { getV115AuthAction, type V115CreatePayload } from '@/components/cloud-auth/v115AuthSources'
 import { parseHttpError } from '@/http/errors'
 import type { CloudAccount } from '@/types/account'
-import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { collectOAuthCallbackParams } from '@/utils/oauthCallback'
 import {
   clearPendingV115Authorization,
@@ -18,7 +17,7 @@ import {
   savePendingV115Authorization,
 } from '@/utils/v115AuthorizationSession'
 import type { AxiosInstance } from 'axios'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { onScopeDispose, ref, watch } from 'vue'
 
 export interface UseCloudAccountOAuthOptions {
@@ -239,7 +238,7 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
     startPolling()
   }
 
-  const handle115OAuth = async (accountId: number, authorizationId?: string, showPrompt = true) => {
+  const handle115OAuth = async (accountId: number, authorizationId?: string) => {
     const runId = oauthPollingRunId
     const cancelOnFailure = () => {
       if (accountId && authorizationId) {
@@ -249,17 +248,6 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
       authorizationFlowBusy.value = false
     }
     try {
-      if (showPrompt) {
-        await ElMessageBox.confirm(
-          '即将跳转到 115 网盘授权页面，请在新页面完成授权后返回本页面。',
-          '授权提示',
-          {
-            confirmButtonText: '前往授权',
-            cancelButtonText: '取消',
-            type: 'info',
-          },
-        )
-      }
       if (runId !== oauthPollingRunId) return
 
       const redirectUrl = window.location.href.split('?')[0]
@@ -295,9 +283,7 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
       cancelOnFailure()
     } catch (error) {
       if (runId !== oauthPollingRunId) return
-      if (!isMessageBoxCancelError(error)) {
-        onError(error, '获取 115 授权地址失败')
-      }
+      onError(error, '获取 115 授权地址失败')
       cancelOnFailure()
     }
   }
@@ -305,15 +291,6 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
   const handleBaiduOAuth = async (accountId: number) => {
     const runId = oauthPollingRunId
     try {
-      await ElMessageBox.confirm(
-        '即将跳转到百度网盘授权页面，请在新页面完成授权后返回本页面。',
-        '授权提示',
-        {
-          confirmButtonText: '前往授权',
-          cancelButtonText: '取消',
-          type: 'info',
-        },
-      )
       if (runId !== oauthPollingRunId) return
 
       const redirectUrl = window.location.href.split('?')[0]
@@ -330,9 +307,7 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
       }
     } catch (error) {
       if (runId !== oauthPollingRunId) return
-      if (!isMessageBoxCancelError(error)) {
-        onError(error, '获取百度网盘授权地址失败')
-      }
+      onError(error, '获取百度网盘授权地址失败')
     }
   }
 
@@ -393,7 +368,7 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
         showV115AuthDialog.value = true
         return
       }
-      await handle115OAuth(account.id, authorizationId, false)
+      await handle115OAuth(account.id, authorizationId)
     } catch (error) {
       if (runId !== oauthPollingRunId) return
       authorizationFlowBusy.value = false

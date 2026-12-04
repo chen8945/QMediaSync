@@ -43,32 +43,25 @@
           <div class="form-help">请再次输入密码以确认</div>
         </el-form-item>
 
-        <div class="form-actions">
-          <el-button
-            type="success"
-            @click="saveSettings"
-            :disabled="!hasCredentialChanges"
-            :loading="loading"
-            size="large"
-            :icon="Check"
-          >
-            保存设置
-          </el-button>
-        </div>
+        <ResponsiveActionBar :is-mobile="checkIsMobile" class="settings-action-bar">
+          <template #actions>
+            <el-button
+              type="primary"
+              @click="saveSettings"
+              :disabled="!hasCredentialChanges"
+              :loading="loading"
+              size="large"
+              :icon="Check"
+            >
+              保存设置
+            </el-button>
+          </template>
+        </ResponsiveActionBar>
       </el-form>
     </section>
 
     <!-- 保存状态显示 -->
-    <el-alert
-      v-if="saveStatus"
-      ref="feedbackRef"
-      :title="saveStatus.title"
-      :type="saveStatus.type"
-      :description="saveStatus.description"
-      :closable="false"
-      show-icon
-      class="save-status"
-    />
+    <SettingsFeedbackAlert :status="saveStatus" :closable="false" class="save-status" />
     <div class="security-content">
       <div class="warning-section">
         <el-alert title="重要提醒" type="warning" :closable="false" show-icon>
@@ -79,6 +72,14 @@
       </div>
     </div>
     <TwoFactorSettings />
+
+    <SettingsDirtyBar
+      :dirty="isDirty"
+      :saving="loading"
+      :save-disabled="!hasCredentialChanges"
+      @save="saveSettings"
+      @discard="discard"
+    />
   </div>
 </template>
 
@@ -94,36 +95,47 @@ import {
   userSettingsPublicMessages,
 } from '@/api/userSettings'
 import { useDeviceType } from '@/composables/useDeviceType'
-import { useFeedbackScroll } from '@/composables/useFeedbackScroll'
+import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useAuthStore } from '@/stores/auth'
 import { useRouter } from 'vue-router'
 import TwoFactorSettings from '@/components/user-settings/TwoFactorSettings.vue'
 import { validatePassword, validateUsername } from '@/utils/userCredentials'
 import PageHeader from '@/components/common/PageHeader.vue'
+import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
+import SettingsFeedbackAlert, {
+  type SettingsFeedback,
+} from '@/components/common/SettingsFeedbackAlert.vue'
 interface UserSettings {
   username: string
   password: string
   confirmPassword: string
 }
 
-interface SaveStatus {
-  title: string
-  type: 'success' | 'warning' | 'error' | 'info'
-  description: string
-}
 const authStore = useAuthStore()
 const router = useRouter()
 const { isMobile: checkIsMobile } = useDeviceType()
 const http = useHttpClient()
 const loading = shallowRef(false)
-const saveStatus = shallowRef<SaveStatus | null>(null)
-const { feedbackRef, revealFeedback } = useFeedbackScroll(saveStatus)
+const saveStatus = shallowRef<SettingsFeedback | null>(null)
 const originalUsername = shallowRef('')
 
 const formData = reactive<UserSettings>({
   username: '',
   password: '',
   confirmPassword: '',
+})
+
+const {
+  isDirty,
+  markSaved,
+  reset: resetDirty,
+  discard,
+} = useSettingsDirty(formData, {
+  normalize: (value) => ({
+    username: value.username.trim(),
+    password: value.password,
+  }),
 })
 
 const hasCredentialChanges = computed(
@@ -172,8 +184,9 @@ const saveSettings = async () => {
     loading.value = true
     saveStatus.value = null
 
+    const savedUsername = formData.username.trim()
     const result = await changeUserCredentials(http, {
-      username: formData.username.trim(),
+      username: savedUsername,
       new_password: formData.password,
     })
 
@@ -182,8 +195,11 @@ const saveSettings = async () => {
       type: result.warnings.length ? 'warning' : 'success',
       description: ['用户名和密码已更新，下次登录时请使用新的凭据', ...result.warnings].join('；'),
     }
+    formData.username = savedUsername
     formData.confirmPassword = ''
     formData.password = ''
+    originalUsername.value = savedUsername
+    markSaved({ username: savedUsername, password: '', confirmPassword: '' })
     if (result.data === true) {
       authStore.clearAuth()
       const message = [result.message?.trim(), ...result.warnings, '已退出登录']
@@ -197,18 +213,22 @@ const saveSettings = async () => {
     showSettingsError(error, '保存用户设置失败')
   } finally {
     loading.value = false
-    void revealFeedback()
   }
 }
 
-const showSettingsError = (error: unknown, fallbackMessage: string) => {
+const showSettingsError = (error: unknown, fallbackMessage: string, reveal = true) => {
   const failure = parseHttpError(error, {
     publicMessages: userSettingsPublicMessages,
     fallbackMessage,
   })
   if (!failure.shouldNotify) return
   console.error(fallbackMessage, failure.diagnostics)
-  saveStatus.value = { title: fallbackMessage, type: 'error', description: failure.message }
+  saveStatus.value = {
+    title: fallbackMessage,
+    type: 'error',
+    description: failure.message,
+    reveal,
+  }
 }
 
 // 组件挂载时加载当前用户名
@@ -219,15 +239,21 @@ onMounted(() => {
 // 加载当前用户名
 const loadCurrentUsername = async () => {
   formData.username = authStore.user?.username || ''
+  let loaded = true
   if (formData.username === '') {
     try {
       const user = await fetchCurrentUser(http)
       formData.username = user.username
     } catch (error) {
-      showSettingsError(error, '加载当前用户名失败')
+      loaded = false
+      resetDirty()
+      showSettingsError(error, '加载当前用户名失败', false)
     }
   }
   originalUsername.value = formData.username.trim()
+  if (loaded) {
+    markSaved({ username: originalUsername.value, password: '', confirmPassword: '' })
+  }
 }
 </script>
 
@@ -258,16 +284,13 @@ const loadCurrentUsername = async () => {
   line-height: 1.45;
 }
 
-.form-actions {
-  display: flex;
-  justify-content: flex-start;
-  gap: 12px;
-  flex-wrap: nowrap;
+.settings-action-bar {
   margin-top: 16px;
-}
-
-.save-status {
-  border-radius: var(--qms-radius-inner);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .security-content {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, shallowRef } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { Delete, Refresh } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
 import {
@@ -13,15 +13,16 @@ import {
 import { formatDateTime } from '@/utils/timeUtils'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { showOperationResult } from '@/utils/operationFeedback'
-import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 
 const http = useHttpClient()
 const sessions = shallowRef<LoginSession[]>([])
 const loading = shallowRef(false)
+const revokingId = shallowRef<string | null>(null)
+const revokingOthers = shallowRef(false)
 
 const reportError = (error: unknown, fallbackMessage: string) => {
-  if (isMessageBoxCancelError(error)) return
   notifyHttpError(error, fallbackMessage, {
     publicMessages: userSettingsPublicMessages,
     fallbackMessage,
@@ -44,32 +45,30 @@ const revokeSession = async (session: LoginSession) => {
     ElMessage.warning('当前设备请使用退出登录')
     return
   }
+  if (revokingId.value || revokingOthers.value) return
+  revokingId.value = session.session_id
   try {
-    await ElMessageBox.confirm('确定撤销该登录设备吗？', '撤销登录设备', {
-      type: 'warning',
-      confirmButtonText: '撤销',
-      cancelButtonText: '取消',
-    })
     const result = await revokeLoginSession(http, session.session_id)
     showOperationResult(result, '登录设备已撤销')
     await loadSessions()
   } catch (error) {
     reportError(error, '撤销登录设备失败')
+  } finally {
+    revokingId.value = null
   }
 }
 
 const revokeOthers = async () => {
+  if (revokingOthers.value || revokingId.value) return
+  revokingOthers.value = true
   try {
-    await ElMessageBox.confirm('确定撤销除当前设备外的所有登录设备吗？', '撤销其他设备', {
-      type: 'warning',
-      confirmButtonText: '撤销',
-      cancelButtonText: '取消',
-    })
     const result = await revokeOtherLoginSessions(http)
     showOperationResult(result, '其他登录设备已撤销')
     await loadSessions()
   } catch (error) {
     reportError(error, '撤销其他登录设备失败')
+  } finally {
+    revokingOthers.value = false
   }
 }
 
@@ -84,13 +83,39 @@ onMounted(() => {
       <template #actions>
         <div class="action-bar">
           <el-button :icon="Refresh" :loading="loading" @click="loadSessions">刷新</el-button>
-          <el-button type="danger" plain @click="revokeOthers">撤销其他设备</el-button>
+          <InlineConfirmPopover
+            title="确定撤销除当前设备外的所有登录设备吗？"
+            description="撤销后其他设备需要重新登录。"
+            confirm-text="撤销"
+            confirm-type="danger"
+            placement="bottom-end"
+            :disabled="loading || revokingOthers || revokingId !== null"
+            :loading="revokingOthers"
+            @confirm="revokeOthers"
+          >
+            <template #reference>
+              <el-button
+                type="danger"
+                plain
+                :loading="revokingOthers"
+                :disabled="loading || revokingId !== null"
+              >
+                撤销其他设备
+              </el-button>
+            </template>
+          </InlineConfirmPopover>
         </div>
       </template>
     </PageHeader>
 
     <section class="qms-card table-card">
-      <el-table :data="sessions" v-loading="loading" stripe empty-text="暂无登录设备">
+      <el-table
+        :data="sessions"
+        v-loading="loading"
+        stripe
+        class="qms-table"
+        empty-text="暂无登录设备"
+      >
         <el-table-column label="状态" width="120">
           <template #default="{ row }">
             <el-tag :type="row.current ? 'success' : 'info'">
@@ -121,15 +146,32 @@ onMounted(() => {
         </el-table-column>
         <el-table-column label="操作" width="130" fixed="right">
           <template #default="{ row }">
-            <el-button
-              type="danger"
-              size="small"
-              :icon="Delete"
-              :disabled="row.current"
-              @click="revokeSession(row)"
+            <InlineConfirmPopover
+              title="确定撤销该登录设备吗？"
+              description="撤销后该设备需要重新登录。"
+              confirm-text="撤销"
+              confirm-type="danger"
+              placement="left"
+              :disabled="row.current || revokingOthers || revokingId !== null"
+              :loading="revokingId === row.session_id"
+              @confirm="revokeSession(row)"
             >
-              撤销
-            </el-button>
+              <template #reference>
+                <el-button
+                  type="danger"
+                  size="small"
+                  :icon="Delete"
+                  :loading="revokingId === row.session_id"
+                  :disabled="
+                    row.current ||
+                    revokingOthers ||
+                    (revokingId !== null && revokingId !== row.session_id)
+                  "
+                >
+                  撤销
+                </el-button>
+              </template>
+            </InlineConfirmPopover>
           </template>
         </el-table-column>
       </el-table>

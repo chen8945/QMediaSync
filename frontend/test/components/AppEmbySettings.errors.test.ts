@@ -68,6 +68,7 @@ const mountSettings = async (
   })
   const wrapper = mount(MediaServerSettings, {
     props: { serverType: 'emby', active: true },
+    attachTo: document.body,
     global: {
       provide: { [httpKey]: axios.create({ adapter }) },
       stubs: { PageHeader: true, RouterLink: true },
@@ -99,6 +100,7 @@ afterEach(() => {
   vi.clearAllTimers()
   vi.useRealTimers()
   vi.restoreAllMocks()
+  document.body.innerHTML = ''
 })
 
 describe('Emby 设置请求反馈', () => {
@@ -416,5 +418,58 @@ describe('Emby 设置请求反馈', () => {
     const { wrapper } = await mountSettings(undefined, 'GET http://emby?api_key=private-key failed')
     expect(wrapper.get('.error-card').text()).toContain('上次同步失败，请查看服务日志')
     expect(wrapper.get('.error-card').text()).not.toContain('private-key')
+  })
+
+  it('保存按钮为主题蓝，CronPreviewInput 展示下次执行时间，SettingsDirtyBar 正确跟踪与放弃更改', async () => {
+    const failed = await mountSettings(rejectedRequest('REQUEST_ORIGIN_INVALID'))
+    expect(failed.wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    const { wrapper, getReply, act } = await mountSettings()
+    const saveButton = wrapper.findAll('button').find((btn) => btn.text() === '保存设置')!
+    expect(saveButton.classes()).toContain('el-button--primary')
+    expect(saveButton.classes()).not.toContain('el-button--success')
+    const extractButton = wrapper.findAll('button').find((btn) => btn.text() === '提取媒体信息')!
+    expect(extractButton.classes()).not.toContain('el-button--primary')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    getReply.mockResolvedValueOnce({ status: 200, message: '', data: ['2026-08-01 02:00:00'] })
+    const cron = input(wrapper, '同步时间')
+    await cron.setValue('0 2 * * *')
+    await cron.trigger('blur')
+    await flushPromises()
+    expect(wrapper.get('.qms-cron-preview__times').text()).toContain('2026-08-01 02:00:00')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    await act('放弃更改')
+    expect((cron.element as HTMLInputElement).value).toBe('0 * * * *')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    await input(wrapper, 'Emby API Key').setValue('updated-key')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+    await act('保存设置')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+  })
+
+  it('初次读取、媒体提取与同步启动反馈不触发视口滚动，保存反馈触发滚动', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return DOMRect.fromRect({
+        y: this.classList.contains('emby-status-alert') ? window.innerHeight + 40 : 0,
+        width: 400,
+        height: 80,
+      })
+    })
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
+    await mountSettings(rejectedRequest('REQUEST_ORIGIN_INVALID'))
+    expect(scroll).not.toHaveBeenCalled()
+
+    const { act } = await mountSettings()
+    await act('提取媒体信息')
+    expect(scroll).not.toHaveBeenCalled()
+    await act('启动全量同步')
+    expect(scroll).not.toHaveBeenCalled()
+    await act('保存设置')
+    expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
   })
 })

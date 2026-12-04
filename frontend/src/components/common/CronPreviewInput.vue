@@ -35,24 +35,30 @@ withDefaults(
 const emit = defineEmits<{
   'update:modelValue': [value: string]
   blur: [event: FocusEvent]
+  change: [value: string]
 }>()
 
 defineSlots<{
+  // 替换默认输入框，例如带预设的 CronSelector；预览与帮助区域保持一致。
+  input?: () => unknown
   help?: () => unknown
 }>()
 </script>
 
 <template>
   <div class="qms-cron-preview">
-    <el-input
-      :model-value="modelValue"
-      :placeholder="placeholder"
-      :disabled="disabled"
-      :clearable="clearable"
-      :class="inputClass"
-      @update:model-value="emit('update:modelValue', $event)"
-      @blur="emit('blur', $event)"
-    />
+    <slot name="input">
+      <el-input
+        :model-value="modelValue"
+        :placeholder="placeholder"
+        :disabled="disabled"
+        :clearable="clearable"
+        :class="inputClass"
+        @update:model-value="emit('update:modelValue', $event)"
+        @blur="emit('blur', $event)"
+        @change="emit('change', String($event))"
+      />
+    </slot>
 
     <div v-if="examples?.length || times.length > 0 || $slots.help" class="qms-cron-preview__help">
       <slot name="help" />

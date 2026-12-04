@@ -65,9 +65,9 @@ qmediasync/
 │   │   │   ├── settings/
 │   │   │   └── system/
 │   │   ├── components/              # 共享原语、应用壳与各领域复用子组件
-│   │   │   ├── shell/               # 侧边栏、移动顶栏、SSE 状态横幅与目录后台操作跟踪
+│   │   │   ├── shell/               # 侧边栏、移动顶栏、安全模式逃生条（SafeThemeBanner）、SSE 状态横幅与目录后台操作跟踪
 │   │   │   ├── common/              # 无业务请求/store 依赖的共享 UI 原语与通用控件
-│   │   │   ├── accounts/            # 云盘账号新增/编辑表单弹窗
+│   │   │   ├── accounts/            # 云盘账号卡片（AccountCard）与新增/编辑表单弹窗
 │   │   │   ├── backup/              # 备份文件列表与按需懒挂载的全局备份/恢复进度弹窗
 │   │   │   ├── files/               # 目录选择器、浏览排序、单例操作菜单与文件管理子组件
 │   │   │   ├── media-library/       # Emby / Jellyfin / 飞牛影视设置面板与状态组件
@@ -78,7 +78,7 @@ qmediasync/
 │   │   │   └── …                    # auth、cloud-auth、dashboard、fnos-proxy、log、records、sync-task、user-settings
 │   │   ├── api/                     # 领域请求、响应和 API 专用类型
 │   │   ├── http/                    # 唯一客户端、认证和错误解析
-│   │   ├── composables/             # 复用状态、生命周期、队列页编排、OAuth 与跨模块轻量总线/信号
+│   │   ├── composables/             # 复用状态、设置脏态检测（useSettingsDirty）、生命周期、队列页编排、OAuth 与跨模块轻量总线/信号
 │   │   ├── stores/                  # auth、backup 和 pageState
 │   │   ├── types/                   # 账号（account.ts）、文件、备份、目录监控、授权等跨层共享类型
 │   │   ├── router/                  # 路由表、历史和同步懒加载壳

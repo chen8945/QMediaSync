@@ -60,7 +60,6 @@
         <ResponsiveActionBar :is-mobile="checkIsMobile" class="settings-action-bar">
           <template #actions>
             <el-button
-              type="primary"
               @click="testConnection"
               :loading="testing"
               :disabled="loading"
@@ -70,7 +69,7 @@
               测试连通性
             </el-button>
             <el-button
-              type="success"
+              type="primary"
               @click="saveSettings"
               :loading="loading"
               :disabled="loading || !settingsLoaded"
@@ -89,18 +88,16 @@
 
     <!-- 保存状态显示 -->
     <SettingsFeedbackAlert
-      v-if="saveStatus"
-      ref="saveFeedbackRef"
       :status="saveStatus"
+      :auto-close-ms="3000"
       class="save-status"
       @close="clearSaveStatus"
     />
 
     <!-- 测试状态显示 -->
     <SettingsFeedbackAlert
-      v-if="testStatus"
-      ref="testFeedbackRef"
       :status="testStatus"
+      :auto-close-ms="5000"
       class="test-status"
       @close="clearTestStatus"
     />
@@ -116,11 +113,19 @@
         </el-alert>
       </div>
     </div>
+
+    <SettingsDirtyBar
+      :dirty="isDirty"
+      :saving="loading"
+      :save-disabled="!settingsLoaded"
+      @save="saveSettings"
+      @discard="discardChanges"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, onMounted, onBeforeUnmount, computed, useTemplateRef } from 'vue'
+import { reactive, ref, onMounted, computed, useTemplateRef } from 'vue'
 import { ElMessage, type FormInstance } from 'element-plus'
 import { Check, Refresh } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
@@ -132,9 +137,10 @@ import {
   scrapeSettingsPublicMessages,
 } from '@/api/scrapeSettings'
 import { useDeviceType } from '@/composables/useDeviceType'
-import { useFeedbackScroll } from '@/composables/useFeedbackScroll'
+import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
 } from '@/components/common/SettingsFeedbackAlert.vue'
@@ -153,38 +159,15 @@ const settingsLoaded = ref(false)
 const testing = ref(false)
 const saveStatus = ref<SettingsFeedback | null>(null)
 const testStatus = ref<SettingsFeedback | null>(null)
-const { feedbackRef: saveFeedbackRef, revealFeedback: revealSaveFeedback } =
-  useFeedbackScroll(saveStatus)
-const { feedbackRef: testFeedbackRef, revealFeedback: revealTestFeedback } =
-  useFeedbackScroll(testStatus)
 const formRef = useTemplateRef<FormInstance>('formRef')
-let saveStatusTimer: ReturnType<typeof setTimeout> | undefined
-let testStatusTimer: ReturnType<typeof setTimeout> | undefined
-
-const clearSaveStatusTimer = () => {
-  clearTimeout(saveStatusTimer)
-  saveStatusTimer = undefined
-}
-
-const clearTestStatusTimer = () => {
-  clearTimeout(testStatusTimer)
-  testStatusTimer = undefined
-}
 
 const clearSaveStatus = () => {
-  clearSaveStatusTimer()
   saveStatus.value = null
 }
 
 const clearTestStatus = () => {
-  clearTestStatusTimer()
   testStatus.value = null
 }
-
-onBeforeUnmount(() => {
-  clearSaveStatusTimer()
-  clearTestStatusTimer()
-})
 
 // 表单数据
 const formData = reactive<AiSettings>({
@@ -193,6 +176,12 @@ const formData = reactive<AiSettings>({
   aiModelName: '',
   ai_timeout: 120,
 })
+const { isDirty, markSaved, reset: resetDirty, discard } = useSettingsDirty(formData)
+
+const discardChanges = () => {
+  discard()
+  formRef.value?.clearValidate()
+}
 
 // 动态表单验证规则
 const formRules = computed(() => {
@@ -235,14 +224,21 @@ async function fetchAiSettings() {
     formData.aiModelName = settings.ai_model_name || ''
     formData.ai_timeout = settings.ai_timeout || 120
     settingsLoaded.value = true
+    markSaved()
   } catch (error) {
+    resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '获取 AI 设置失败，请稍后重试',
       publicMessages: scrapeSettingsPublicMessages,
     })
     if (!parsed.shouldNotify) return
     console.error('获取 AI 设置失败：', parsed.diagnostics)
-    saveStatus.value = { title: '获取设置失败', type: 'error', description: parsed.message }
+    saveStatus.value = {
+      title: '获取设置失败',
+      type: 'error',
+      description: parsed.message,
+      reveal: false,
+    }
   } finally {
     loading.value = false
   }
@@ -271,7 +267,14 @@ async function saveSettings() {
     loading.value = true
     clearSaveStatus()
 
-    const result = await saveAiSettings(http, buildSettingsPayload())
+    const payload = buildSettingsPayload()
+    const result = await saveAiSettings(http, payload)
+    markSaved({
+      aiBaseUrl: payload.ai_base_url,
+      aiApiKey: payload.ai_api_key,
+      aiModelName: payload.ai_model_name,
+      ai_timeout: payload.ai_timeout,
+    })
 
     saveStatus.value = {
       title: result.warnings.length ? '设置已保存，尚未完全生效' : '保存成功',
@@ -280,14 +283,6 @@ async function saveSettings() {
         ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
         : result.message?.trim() || 'AI 识别设置已成功保存',
     }
-    void revealSaveFeedback()
-
-    const status = saveStatus.value
-    clearSaveStatusTimer()
-    saveStatusTimer = setTimeout(() => {
-      if (saveStatus.value === status) saveStatus.value = null
-      saveStatusTimer = undefined
-    }, 3000)
   } catch (error) {
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存 AI 设置失败，请稍后重试',
@@ -296,7 +291,6 @@ async function saveSettings() {
     if (!parsed.shouldNotify) return
     console.error('保存 AI 设置失败：', parsed.diagnostics)
     saveStatus.value = { title: '保存失败', type: 'error', description: parsed.message }
-    void revealSaveFeedback()
   } finally {
     loading.value = false
   }
@@ -318,13 +312,6 @@ async function testConnection() {
         ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
         : result.message?.trim() || 'AI 识别连接测试成功',
     }
-
-    const status = testStatus.value
-    clearTestStatusTimer()
-    testStatusTimer = setTimeout(() => {
-      if (testStatus.value === status) testStatus.value = null
-      testStatusTimer = undefined
-    }, 5000)
   } catch (error) {
     const parsed = parseHttpError(error, {
       fallbackMessage: 'AI 服务连通性测试失败，请检查设置',
@@ -335,7 +322,6 @@ async function testConnection() {
     testStatus.value = { title: '测试失败', type: 'error', description: parsed.message }
   } finally {
     testing.value = false
-    void revealTestFeedback()
   }
 }
 </script>

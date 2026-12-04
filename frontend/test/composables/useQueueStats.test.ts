@@ -116,6 +116,7 @@ describe('useQueueStats', () => {
     )
 
     await flushPromises()
+    expect(Object.keys(state)).toEqual(['queueStats', 'queueStatsLoading'])
     const firstRef = state.queueStats.value
     expect(onStatsChanged).toHaveBeenCalledTimes(1)
 

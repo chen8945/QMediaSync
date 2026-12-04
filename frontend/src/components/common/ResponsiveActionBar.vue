@@ -10,7 +10,10 @@ withDefaults(
 </script>
 
 <template>
-  <div class="responsive-action-bar" :class="{ 'responsive-action-bar--mobile': isMobile }">
+  <div
+    class="qms-action-bar responsive-action-bar"
+    :class="{ 'responsive-action-bar--mobile': isMobile }"
+  >
     <div class="responsive-action-bar__actions">
       <slot name="actions" />
     </div>

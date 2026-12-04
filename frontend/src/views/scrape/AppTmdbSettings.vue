@@ -80,17 +80,11 @@
 
         <ResponsiveActionBar :is-mobile="checkIsMobile" class="settings-action-bar">
           <template #actions>
-            <el-button
-              type="primary"
-              @click="testConnection"
-              :loading="testing"
-              size="large"
-              :icon="Refresh"
-            >
+            <el-button @click="testConnection" :loading="testing" size="large" :icon="Refresh">
               测试连通性
             </el-button>
             <el-button
-              type="success"
+              type="primary"
               @click="saveSettings"
               :loading="loading"
               :disabled="loading || !settingsLoaded"
@@ -109,18 +103,16 @@
 
     <!-- 保存状态显示 -->
     <SettingsFeedbackAlert
-      v-if="saveStatus"
-      ref="saveFeedbackRef"
       :status="saveStatus"
+      :auto-close-ms="3000"
       class="save-status"
       @close="clearSaveStatus"
     />
 
     <!-- 测试状态显示 -->
     <SettingsFeedbackAlert
-      v-if="testStatus"
-      ref="testFeedbackRef"
       :status="testStatus"
+      :auto-close-ms="5000"
       class="test-status"
       @close="clearTestStatus"
     />
@@ -135,11 +127,19 @@
         </el-alert>
       </div>
     </div>
+
+    <SettingsDirtyBar
+      :dirty="isDirty"
+      :saving="loading"
+      :save-disabled="!settingsLoaded"
+      @save="saveSettings"
+      @discard="discard"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, onMounted, onBeforeUnmount } from 'vue'
+import { reactive, ref, onMounted } from 'vue'
 import { Check, Refresh } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
@@ -150,9 +150,10 @@ import {
   scrapeSettingsPublicMessages,
 } from '@/api/scrapeSettings'
 import { useDeviceType } from '@/composables/useDeviceType'
-import { useFeedbackScroll } from '@/composables/useFeedbackScroll'
+import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
 } from '@/components/common/SettingsFeedbackAlert.vue'
@@ -176,37 +177,14 @@ const settingsLoaded = ref(false)
 const testing = ref(false)
 const saveStatus = ref<SettingsFeedback | null>(null)
 const testStatus = ref<SettingsFeedback | null>(null)
-const { feedbackRef: saveFeedbackRef, revealFeedback: revealSaveFeedback } =
-  useFeedbackScroll(saveStatus)
-const { feedbackRef: testFeedbackRef, revealFeedback: revealTestFeedback } =
-  useFeedbackScroll(testStatus)
-let saveStatusTimer: ReturnType<typeof setTimeout> | undefined
-let testStatusTimer: ReturnType<typeof setTimeout> | undefined
-
-const clearSaveStatusTimer = () => {
-  clearTimeout(saveStatusTimer)
-  saveStatusTimer = undefined
-}
-
-const clearTestStatusTimer = () => {
-  clearTimeout(testStatusTimer)
-  testStatusTimer = undefined
-}
 
 const clearSaveStatus = () => {
-  clearSaveStatusTimer()
   saveStatus.value = null
 }
 
 const clearTestStatus = () => {
-  clearTestStatusTimer()
   testStatus.value = null
 }
-
-onBeforeUnmount(() => {
-  clearSaveStatusTimer()
-  clearTestStatusTimer()
-})
 
 // 表单数据
 const formData = reactive<TmdbSettings>({
@@ -220,6 +198,7 @@ const formData = reactive<TmdbSettings>({
   tmdbImageLanguage: 'en-US',
   local_max_threads: 5,
 })
+const { isDirty, markSaved, reset: resetDirty, discard } = useSettingsDirty(formData)
 
 // 页面挂载时获取当前设置
 onMounted(async () => {
@@ -244,14 +223,21 @@ async function fetchTmdbSettings() {
     formData.tmdbImageLanguage = settings.tmdb_image_language || 'en-US'
     formData.local_max_threads = settings.local_max_threads || 5
     settingsLoaded.value = true
+    markSaved()
   } catch (error) {
+    resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '获取刮削设置失败，请稍后重试',
       publicMessages: scrapeSettingsPublicMessages,
     })
     if (!parsed.shouldNotify) return
     console.error('获取 TMDB 设置失败：', parsed.diagnostics)
-    saveStatus.value = { title: '获取设置失败', type: 'error', description: parsed.message }
+    saveStatus.value = {
+      title: '获取设置失败',
+      type: 'error',
+      description: parsed.message,
+      reveal: false,
+    }
   } finally {
     loading.value = false
   }
@@ -279,7 +265,9 @@ async function saveSettings() {
       payload.local_max_threads = 5
     }
 
+    const savedForm = { ...formData }
     const result = await saveTmdbSettings(http, payload)
+    markSaved(savedForm)
 
     saveStatus.value = {
       title: result.warnings.length ? '设置已保存，尚未完全生效' : '保存成功',
@@ -288,13 +276,6 @@ async function saveSettings() {
         ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
         : result.message?.trim() || '刮削设置已成功保存',
     }
-
-    const status = saveStatus.value
-    clearSaveStatusTimer()
-    saveStatusTimer = setTimeout(() => {
-      if (saveStatus.value === status) saveStatus.value = null
-      saveStatusTimer = undefined
-    }, 3000)
   } catch (error) {
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存刮削设置失败，请稍后重试',
@@ -305,7 +286,6 @@ async function saveSettings() {
     saveStatus.value = { title: '保存失败', type: 'error', description: parsed.message }
   } finally {
     loading.value = false
-    void revealSaveFeedback()
   }
 }
 
@@ -347,13 +327,6 @@ async function testConnection() {
       }
       return
     }
-
-    const status = testStatus.value
-    clearTestStatusTimer()
-    testStatusTimer = setTimeout(() => {
-      if (testStatus.value === status) testStatus.value = null
-      testStatusTimer = undefined
-    }, 5000)
   } catch (error) {
     const parsed = parseHttpError(error, {
       fallbackMessage: '测试 TMDB 连通性失败，请稍后重试',
@@ -364,7 +337,6 @@ async function testConnection() {
     testStatus.value = { title: '测试失败', type: 'error', description: parsed.message }
   } finally {
     testing.value = false
-    void revealTestFeedback()
   }
 }
 </script>

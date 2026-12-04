@@ -18,7 +18,9 @@ describe('STRM 正则前后端共享回归', () => {
   it.each(cases.filter((item) => item.browser_error))(
     '明确不兼容项能提示：$name',
     ({ pattern, browser_error }) => {
-      expect(precheckStrmRegex(pattern).error).toContain(browser_error)
+      const error = precheckStrmRegex(pattern).error
+      expect(error).toContain(browser_error)
+      expect(error).not.toContain('Go/RE2')
     },
   )
 

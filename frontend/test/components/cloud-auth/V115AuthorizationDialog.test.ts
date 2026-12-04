@@ -43,7 +43,11 @@ describe('V115AuthorizationDialog', () => {
           [httpKey]: {},
         },
         stubs: {
-          ElDialog: { template: '<div><slot /></div>' },
+          ElDialog: {
+            name: 'ElDialog',
+            props: ['closeOnClickModal'],
+            template: '<div><slot /></div>',
+          },
           ElSkeleton: { template: '<div />' },
           ElTag: { template: '<div><slot /></div>' },
           ElButton: { template: '<button><slot /></button>' },
@@ -77,7 +81,11 @@ describe('V115AuthorizationDialog', () => {
           [httpKey]: {},
         },
         stubs: {
-          ElDialog: { template: '<div><slot /></div>' },
+          ElDialog: {
+            name: 'ElDialog',
+            props: ['closeOnClickModal'],
+            template: '<div><slot /></div>',
+          },
           ElSkeleton: { template: '<div />' },
           ElTag: { template: '<div><slot /></div>' },
           ElButton: { template: '<button><slot /></button>' },
@@ -90,5 +98,6 @@ describe('V115AuthorizationDialog', () => {
     await wrapper.setProps({ visible: false })
 
     expect(stopPolling).toHaveBeenCalled()
+    expect(wrapper.getComponent({ name: 'ElDialog' }).props('closeOnClickModal')).toBe(false)
   })
 })

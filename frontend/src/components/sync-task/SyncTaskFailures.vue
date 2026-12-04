@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import { fetchSyncTaskFailures } from '@/api/syncTasks'
 import { useDeviceType } from '@/composables/useDeviceType'
@@ -52,6 +53,11 @@ watch(
   },
   { immediate: true },
 )
+const formatFailureCopyText = (failure: SyncScanFailure) =>
+  `${failure.kind === 'directory' ? '目录' : '文件'} ${failure.path}：${failure.reason}`
+
+const allFailuresCopyText = computed(() => entries.value.map(formatFailureCopyText).join('\n'))
+
 onBeforeUnmount(() => controller?.abort())
 </script>
 
@@ -60,13 +66,25 @@ onBeforeUnmount(() => controller?.abort())
     <span v-if="errorMessage"
       >{{ errorMessage }} <el-button link @click="load(requestedPage)">重试</el-button></span
     >
-    <ul v-if="entries.length" class="scan-failures">
-      <li v-for="(failure, index) in entries" :key="index">
-        {{ failure.kind === 'directory' ? '目录' : '文件' }} {{ failure.path }}：{{
-          failure.reason
-        }}
-      </li>
-    </ul>
+    <div v-if="entries.length" class="scan-failures-container">
+      <div class="scan-failures-toolbar">
+        <CopyTextButton
+          :text="allFailuresCopyText"
+          label="复制本页失败记录"
+          aria-label="复制本页失败记录"
+        />
+      </div>
+      <ul class="scan-failures">
+        <li v-for="(failure, index) in entries" :key="index" class="scan-failure-item">
+          <span class="scan-failure-text">{{ formatFailureCopyText(failure) }}</span>
+          <CopyTextButton
+            :text="formatFailureCopyText(failure)"
+            icon-only
+            :aria-label="`复制失败记录 ${failure.path}`"
+          />
+        </li>
+      </ul>
+    </div>
     <span v-else-if="!loading && !errorMessage">{{ recorded ? '无失败范围' : '未记录' }}</span>
     <ResponsivePagination
       v-if="total > 100"
@@ -83,9 +101,39 @@ onBeforeUnmount(() => controller?.abort())
 </template>
 
 <style scoped>
+.scan-failures-container {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scan-failures-toolbar {
+  display: flex;
+  justify-content: flex-end;
+}
+
 .scan-failures {
   margin: 0;
-  padding-left: 18px;
+  padding-left: 0;
+  list-style: none;
   overflow-wrap: anywhere;
+}
+
+.scan-failure-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.scan-failure-item + .scan-failure-item {
+  border-top: 1px solid var(--qms-hairline);
+}
+
+.scan-failure-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--qms-text-primary);
 }
 </style>

@@ -45,8 +45,9 @@
         :row-class-name="tableRowClassName"
         :height="tableHeight"
         flexible
-        class="queue-table-mobile"
+        class="qms-table queue-table-mobile"
       >
+        <!-- 隐藏 1px 展开载体列仅负责挂接 Element Plus 展开行，可见交互由紧邻的 QueueTaskExpandButton 承载，避免默认展开列占宽。 -->
         <el-table-column
           type="expand"
           width="1"
@@ -147,8 +148,9 @@
         :row-class-name="tableRowClassName"
         :height="tableHeight"
         flexible
-        class="queue-table-desktop"
+        class="qms-table queue-table-desktop"
       >
+        <!-- 隐藏 1px 展开载体列仅负责挂接 Element Plus 展开行，可见交互由紧邻的 QueueTaskExpandButton 承载，避免默认展开列占宽。 -->
         <el-table-column
           type="expand"
           width="1"
@@ -194,49 +196,43 @@
         <el-table-column label="任务" width="320">
           <template #default="scope">
             <div class="desktop-task-summary">
-              <el-tooltip
-                :content="getUploadTaskTooltipContent(scope.row)"
-                placement="top"
-                popper-class="qms-contained-tooltip"
-                append-to="body"
+              <div
+                class="desktop-task-summary-text"
+                @mouseenter="showCellTooltip($event, getUploadTaskTooltipContent(scope.row))"
+                @mouseleave="hideCellTooltip($event)"
               >
-                <div class="desktop-task-summary-text">
-                  <span class="desktop-task-file-name">{{ getUploadTaskName(scope.row) }}</span>
-                  <span class="desktop-task-meta">
-                    <span class="desktop-task-id"># {{ scope.row.id }}</span> ·
-                    <el-tag class="desktop-task-source" size="small" effect="plain">
-                      {{ getUploadSourceName(scope.row.source) }}
-                    </el-tag>
-                    ·
-                    <el-tag
-                      class="desktop-task-source-type"
-                      size="small"
-                      :type="getTaskSourceTypeTagType(scope.row.source_type)"
-                    >
-                      {{ getTaskSourceTypeName(scope.row.source_type) }}
-                    </el-tag>
-                  </span>
-                </div>
-              </el-tooltip>
+                <span class="desktop-task-file-name">{{ getUploadTaskName(scope.row) }}</span>
+                <span class="desktop-task-meta">
+                  <span class="desktop-task-id"># {{ scope.row.id }}</span> ·
+                  <el-tag class="desktop-task-source" size="small" effect="plain">
+                    {{ getUploadSourceName(scope.row.source) }}
+                  </el-tag>
+                  ·
+                  <el-tag
+                    class="desktop-task-source-type"
+                    size="small"
+                    :type="getTaskSourceTypeTagType(scope.row.source_type)"
+                  >
+                    {{ getTaskSourceTypeName(scope.row.source_type) }}
+                  </el-tag>
+                </span>
+              </div>
             </div>
           </template>
         </el-table-column>
         <el-table-column prop="status" label="状态" width="104">
           <template #default="scope">
             <div v-if="scope.row.error">
-              <el-tooltip
-                :content="scope.row.error"
-                placement="top"
-                popper-class="qms-contained-tooltip"
-                append-to="body"
+              <el-tag
+                :type="getUploadStatusTagType(scope.row.status)"
+                @mouseenter="showCellTooltip($event, scope.row.error)"
+                @mouseleave="hideCellTooltip($event)"
               >
-                <el-tag :type="getUploadStatusTagType(scope.row.status)">
-                  <el-icon>
-                    <WarningFilled />
-                  </el-icon>
-                  {{ getUploadStatusText(scope.row.status) }}
-                </el-tag>
-              </el-tooltip>
+                <el-icon>
+                  <WarningFilled />
+                </el-icon>
+                {{ getUploadStatusText(scope.row.status) }}
+              </el-tag>
             </div>
             <div v-else>
               <el-tag :type="getUploadStatusTagType(scope.row.status)">
@@ -282,42 +278,38 @@
               >
                 {{ getUploadStageSummaryLabel(scope.row) }}
               </el-tag>
-              <el-tooltip
+              <el-text
                 v-if="getUploadTransportDetailSummary(scope.row)"
-                :content="getUploadTransportDetailSummary(scope.row)"
-                placement="top"
-                popper-class="qms-contained-tooltip"
-                append-to="body"
+                class="stage-detail-link"
+                type="info"
+                @mouseenter="showCellTooltip($event, getUploadTransportDetailSummary(scope.row))"
+                @mouseleave="hideCellTooltip($event)"
+                >详情</el-text
               >
-                <el-text class="stage-detail-link" type="info">详情</el-text>
-              </el-tooltip>
             </div>
           </template>
         </el-table-column>
         <el-table-column label="上传位置" min-width="200">
           <template #default="scope">
-            <el-tooltip
+            <span
               v-if="getUploadQueueLocationSummary(scope.row)"
-              :content="getUploadQueueLocationSummary(scope.row)"
-              placement="top"
-              popper-class="qms-contained-tooltip"
-              append-to="body"
+              class="desktop-location-summary"
+              @mouseenter="showCellTooltip($event, getUploadQueueLocationSummary(scope.row))"
+              @mouseleave="hideCellTooltip($event)"
             >
-              <span class="desktop-location-summary">
-                <template
-                  v-if="
-                    scope.row.source_type !== 'local' &&
-                    scope.row.local_full_path &&
-                    scope.row.remote_full_path
-                  "
-                >
-                  {{ scope.row.local_full_path }}<br />
-                  <span class="desktop-location-direction">上传至</span>
-                  {{ scope.row.remote_full_path }}
-                </template>
-                <template v-else>{{ getUploadQueueLocationSummary(scope.row) }}</template>
-              </span>
-            </el-tooltip>
+              <template
+                v-if="
+                  scope.row.source_type !== 'local' &&
+                  scope.row.local_full_path &&
+                  scope.row.remote_full_path
+                "
+              >
+                {{ scope.row.local_full_path }}<br />
+                <span class="desktop-location-direction">上传至</span>
+                {{ scope.row.remote_full_path }}
+              </template>
+              <template v-else>{{ getUploadQueueLocationSummary(scope.row) }}</template>
+            </span>
           </template>
         </el-table-column>
         <el-table-column prop="start_time" label="时间" width="260">
@@ -335,6 +327,19 @@
         </el-table-column>
       </el-table>
     </section>
+    <!-- 页面级单例虚拟触发 Tooltip，避免桌面队列每行挂载多个独立 Popper 实例。 -->
+    <el-tooltip
+      :visible="Boolean(activeCellTooltip)"
+      :virtual-ref="activeCellTooltip?.trigger"
+      virtual-triggering
+      :persistent="false"
+      :enterable="false"
+      :content="activeCellTooltip?.content ?? ''"
+      placement="top"
+      popper-class="qms-contained-tooltip"
+      :popper-options="{ strategy: 'fixed' }"
+      append-to="body"
+    />
     <ResponsivePagination
       v-model:current-page="currentPage"
       v-model:page-size="pageSize"
@@ -461,6 +466,9 @@ const {
   pageSize,
   statusFilter,
   isQueueMutationPending,
+  activeCellTooltip,
+  showCellTooltip,
+  hideCellTooltip,
   getDetailRegionId,
   isRowExpanded,
   getExpandButtonLabel,
@@ -543,7 +551,6 @@ const clearQueue = async () =>
 const clearSuccessAndFailedTasks = () =>
   runMutation({
     execute: () => clearCompletedUploadQueue(http),
-    confirm: { message: '只能清空所有已完成和失败的数据，此操作不可恢复，是否继续？' },
     successMessage: '队列已清空',
     requestErrorMessage: '清空队列失败',
   })
@@ -551,7 +558,6 @@ const clearSuccessAndFailedTasks = () =>
 const retryAllFailedTasks = () =>
   runMutation({
     execute: () => retryFailedUploadQueue(http),
-    confirm: { message: '是否重试所有失败的任务？' },
     successMessage: '已开始重试所有失败任务',
     requestErrorMessage: '重试失败任务时出错',
   })
@@ -602,14 +608,9 @@ const resumeAllTasks = () =>
   min-width: 0;
 }
 
-.desktop-task-summary :deep(.el-tooltip__trigger) {
-  display: block;
-  flex: 1 1 0;
-  min-width: 0;
-}
-
 .desktop-task-summary-text {
-  flex: 1 1 0;
+  display: block;
+  width: 100%;
   min-width: 0;
 }
 
@@ -781,6 +782,7 @@ const resumeAllTasks = () =>
   max-width: 100%;
 }
 
+/* 1px 载体列仅用于驱动 Element Plus 展开行，禁止删改或设 0px（0px 会回退默认列宽）。 */
 :deep(.queue-expand-carrier) {
   width: 1px !important;
   min-width: 1px !important;

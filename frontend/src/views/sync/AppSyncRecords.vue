@@ -3,29 +3,52 @@
     <PageHeader class="sync-records-page-header" />
 
     <div class="sync-content">
-      <!-- 批量删除控制 -->
-      <div class="sync-batch-bar">
-        <el-checkbox v-model="batchMode" size="large">批量删除</el-checkbox>
-        <el-button
-          v-if="batchMode"
-          type="danger"
-          plain
-          size="small"
-          :disabled="selectedIds.length === 0"
-          :loading="batchDeleteLoading"
-          @click="batchDeleteRecords"
-        >
-          批量删除
-        </el-button>
+      <!-- 状态筛选与批量删除控制 -->
+      <div class="sync-toolbar qms-card-sm">
+        <div class="status-filter-bar">
+          <el-segmented
+            v-model="statusFilter"
+            :options="syncRecordStatusOptions"
+            :size="isMobileView ? 'small' : 'default'"
+            aria-label="按状态筛选"
+            class="status-filter-segmented"
+          />
+        </div>
+        <div class="sync-batch-bar">
+          <el-checkbox v-model="batchMode" size="large">批量删除</el-checkbox>
+          <InlineConfirmPopover
+            v-if="batchMode"
+            :title="`确认删除选中的 ${selectedIds.length} 条同步记录？`"
+            description="仅删除同步历史记录，不影响网盘与本地媒体文件。"
+            confirm-text="确定删除"
+            confirm-type="danger"
+            :disabled="selectedIds.length === 0 || batchDeleteLoading"
+            :loading="batchDeleteLoading"
+            @confirm="batchDeleteRecords"
+          >
+            <template #reference>
+              <el-button
+                type="danger"
+                plain
+                size="small"
+                :disabled="selectedIds.length === 0"
+                :loading="batchDeleteLoading"
+              >
+                批量删除
+              </el-button>
+            </template>
+          </InlineConfirmPopover>
+        </div>
       </div>
       <ResponsiveRecordTable
-        class="sync-table"
-        :rows="syncRecords"
+        class="qms-table sync-table"
+        :rows="filteredSyncRecords"
         :columns="syncRecordColumns"
         :actions="syncRecordActions"
         :row-key="getSyncRecordRowKey"
         :loading="initialLoading || queryLoading"
         :is-mobile="isMobileView"
+        :empty-text="statusFilter === 'all' ? '暂无记录' : '当前页无符合条件的同步记录'"
         :expanded-row-keys="pageState.expandedRowKeys"
         show-all-details
         :detail-columns="3"
@@ -87,6 +110,7 @@
 </template>
 
 <script setup lang="ts">
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
@@ -117,7 +141,6 @@ import {
   resetSyncTaskEventSequences,
   shouldApplySyncTaskEvent,
 } from '@/utils/syncTaskEventSequence'
-import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { getEmbyRefreshDecision } from '@/utils/syncRefreshDecision'
 import {
   getSyncTaskStatusTagType,
@@ -133,7 +156,7 @@ import {
 import { formatDateTime } from '@/utils/timeUtils'
 import { showOperationResult as notifyOperationResult } from '@/utils/operationFeedback'
 import { Delete, View } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import {
   computed,
   onActivated,
@@ -159,11 +182,25 @@ const showOperationResult = (
 
 const router = useRouter()
 
+type SyncRecordStatusFilter = 'all' | 'running' | 'completed' | 'warning' | 'failed' | 'cancelled'
+
+const syncRecordStatusOptions: Array<{ label: string; value: SyncRecordStatusFilter }> = [
+  { label: '全部', value: 'all' },
+  { label: '进行中', value: 'running' },
+  { label: '已完成', value: 'completed' },
+  { label: '部分/不完整', value: 'warning' },
+  { label: '失败', value: 'failed' },
+  { label: '已取消', value: 'cancelled' },
+]
+
 // 数据状态
 const pageStateStore = usePageStateStore()
 const pageState = pageStateStore.getPageState('sync-records', {
   currentPage: 1,
   pageSize: 20,
+  filters: {
+    status: 'all',
+  },
 })
 const { initialLoading, isRefreshing, runRefresh } = useBackgroundRefresh()
 const pageContainerRef = useTemplateRef<HTMLElement>('pageContainerRef')
@@ -172,6 +209,38 @@ const getPageScrollContainer = () =>
 const syncRecords = ref<SyncRecord[]>([])
 const queryLoading = ref(false)
 const { isMobile: isMobileView } = useDeviceType()
+const statusFilter = computed<SyncRecordStatusFilter>({
+  get: () => {
+    const value = String(pageState.filters.status ?? 'all')
+    return syncRecordStatusOptions.some((option) => option.value === value)
+      ? (value as SyncRecordStatusFilter)
+      : 'all'
+  },
+  set: (value) => pageStateStore.setFilter('sync-records', 'status', value),
+})
+
+const matchesSyncRecordStatus = (row: SyncRecord, filter: SyncRecordStatusFilter): boolean => {
+  switch (filter) {
+    case 'running':
+      return row.status === 0 || row.status === 1
+    case 'completed':
+      return row.status === 2
+    case 'warning':
+      return row.status === 4 || row.status === 5
+    case 'failed':
+      return row.status === 3
+    case 'cancelled':
+      return row.status === 6
+    default:
+      return true
+  }
+}
+
+const filteredSyncRecords = computed(() =>
+  statusFilter.value === 'all'
+    ? syncRecords.value
+    : syncRecords.value.filter((row) => matchesSyncRecordStatus(row, statusFilter.value)),
+)
 
 // 批量删除相关状态
 const batchMode = ref(false)
@@ -711,22 +780,12 @@ const deleteRecord = async (id: number) => {
 
 // 批量删除
 const batchDeleteRecords = async () => {
-  if (selectedIds.value.length === 0) return
+  if (batchDeleteLoading.value || selectedIds.value.length === 0) return
 
   const ids = [...selectedIds.value]
   const operationContext = startDeleteOperationContext('batch')
 
   try {
-    await ElMessageBox.confirm(
-      `确定要批量删除选中的 ${ids.length} 条同步记录吗？此操作不可恢复。`,
-      '确认批量删除',
-      {
-        confirmButtonText: '确定删除',
-        cancelButtonText: '取消',
-        type: 'warning',
-      },
-    )
-
     if (!isDeleteOperationContextCurrent(operationContext, 'batch')) {
       return
     }
@@ -744,9 +803,7 @@ const batchDeleteRecords = async () => {
     if (!isDeleteOperationContextCurrent(operationContext, 'batch')) {
       return
     }
-    if (!isMessageBoxCancelError(error)) {
-      await reportDeleteFailure(error, '批量删除失败')
-    }
+    await reportDeleteFailure(error, '批量删除失败')
   } finally {
     if (isDeleteOperationContextCurrent(operationContext, 'batch')) {
       batchDeleteLoading.value = false
@@ -763,6 +820,14 @@ const handleSelectionChange = (selection: SyncRecord[]) => {
 // 切换批量模式时清空选择
 watch(batchMode, (val) => {
   if (!val) selectedIds.value = []
+})
+
+// 状态筛选变化时裁剪已隐藏的选中项，避免误删未显示记录
+watch(statusFilter, () => {
+  if (selectedIds.value.length > 0) {
+    const visibleIds = new Set(filteredSyncRecords.value.map((row) => row.id))
+    selectedIds.value = selectedIds.value.filter((id) => visibleIds.has(id))
+  }
 })
 </script>
 
@@ -784,10 +849,33 @@ watch(batchMode, (val) => {
   margin-top: 0;
 }
 
+.sync-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 10px 16px;
+  margin-bottom: 14px;
+}
+
+.status-filter-bar {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.status-filter-segmented {
+  --el-segmented-bg-color: var(--qms-bg-track);
+  --el-segmented-item-hover-bg-color: var(--qms-bg-hover);
+}
+
 .sync-batch-bar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  margin-bottom: 12px;
   gap: 12px;
 }
 
@@ -820,6 +908,16 @@ watch(batchMode, (val) => {
 
 /* 移动端适配 */
 @media (max-width: 768px) {
+  .sync-toolbar {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .status-filter-bar {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
   .sync-table :deep(.record-table) {
     font-size: 12px;
   }

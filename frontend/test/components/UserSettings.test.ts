@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import axios, { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
 import { ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
 import { createPinia } from 'pinia'
@@ -133,6 +133,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
+  document.body.innerHTML = ''
   vi.restoreAllMocks()
 })
 
@@ -156,6 +157,30 @@ describe('AppUserSettings 基础交互', () => {
     expect(text.indexOf('用户名或密码修改后，你需要重新登录')).toBeLessThan(
       text.indexOf('两步验证'),
     )
+  })
+
+  it('保存按钮使用主题蓝、接入 .qms-action-bar 与 SettingsDirtyBar 放弃更改', async () => {
+    const { wrapper } = mountPage(AppUserSettings, () => ok(false))
+    await flushPromises()
+
+    const saveBtn = wrapper.findAll('button').find((button) => button.text() === '保存设置')!
+    expect(saveBtn.classes()).toContain('el-button--primary')
+    expect(saveBtn.classes()).not.toContain('el-button--success')
+    expect(wrapper.find('.qms-action-bar').exists()).toBe(true)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    const usernameInput = wrapper.get<HTMLInputElement>(
+      'input[placeholder="请输入新的管理员用户名"]',
+    )
+    const passwordInput = wrapper.get<HTMLInputElement>('input[placeholder="请输入管理员密码"]')
+    await usernameInput.setValue('draft-admin')
+    await passwordInput.setValue('NewPass123')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    await click(wrapper, '放弃更改')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+    expect(usernameInput.element.value).toBe('admin')
+    expect(passwordInput.element.value).toBe('')
   })
 })
 
@@ -238,6 +263,11 @@ describe('两步验证设置', () => {
     await flushPromises()
     if (action === 'enable') {
       await click(wrapper, '生成配置')
+      const enableBtn = wrapper
+        .findAll('button')
+        .find((button) => button.text() === '启用两步验证')!
+      expect(enableBtn.classes()).toContain('el-button--primary')
+      expect(enableBtn.classes()).not.toContain('el-button--success')
       await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
       await click(wrapper, '启用两步验证')
     } else {
@@ -308,8 +338,29 @@ describe('两步验证设置', () => {
 })
 
 describe('LoginSessions 登录设备列表与撤销', () => {
+  const openInlineConfirm = async (wrapper: VueWrapper, triggerLabel: string) => {
+    await click(wrapper, triggerLabel)
+    const visiblePopovers = () =>
+      new DOMWrapper(document.body)
+        .findAll('.qms-inline-confirm')
+        .filter((popup) => popup.isVisible())
+    await vi.waitFor(() => expect(visiblePopovers()).toHaveLength(1))
+    return visiblePopovers()[0]!
+  }
+
+  const confirmInlineAction = async (
+    wrapper: VueWrapper,
+    triggerLabel: string,
+    buttonLabel = '撤销',
+  ) => {
+    const popup = await openInlineConfirm(wrapper, triggerLabel)
+    const button = popup.findAll('button').find((item) => item.text() === buttonLabel)
+    expect(button, `${buttonLabel} 确认按钮应存在`).toBeDefined()
+    await button!.trigger('click')
+    await flushPromises()
+  }
+
   beforeEach(() => {
-    // Element Plus 的声明为交叉类型，confirm 运行时返回动作字符串。
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
   })
 
@@ -366,7 +417,8 @@ describe('LoginSessions 登录设备列表与撤销', () => {
       config.method === 'get' ? ok(sessions) : fail(403, 'CSRF_TOKEN_INVALID'),
     )
     await flushPromises()
-    await click(wrapper, '撤销')
+    await confirmInlineAction(wrapper, '撤销')
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('Test browser')
     expect(request.mock.calls.filter(([config]) => config.method === 'get')).toHaveLength(1)
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
@@ -375,11 +427,11 @@ describe('LoginSessions 登录设备列表与撤销', () => {
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
 
-  it('确认框取消不发请求也不显示错误', async () => {
-    vi.mocked(ElMessageBox.confirm).mockRejectedValue('cancel')
+  it('就地确认气泡取消不发请求也不显示错误', async () => {
     const { wrapper, request } = mountPage(LoginSessions, () => ok(sessions))
     await flushPromises()
-    await click(wrapper, '撤销其他设备')
+    await confirmInlineAction(wrapper, '撤销其他设备', '取消')
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     expect(request).toHaveBeenCalledTimes(1)
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
@@ -394,7 +446,8 @@ describe('LoginSessions 登录设备列表与撤销', () => {
         : { status: 200, data: { status: 200, data: null, message: '服务端设备撤销结果' } },
     )
     await flushPromises()
-    await click(wrapper, '撤销其他设备')
+    await confirmInlineAction(wrapper, '撤销其他设备')
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith('服务端设备撤销结果')
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('服务暂不可用')
     expect(wrapper.text()).toContain('Test browser')
@@ -415,7 +468,8 @@ describe('LoginSessions 登录设备列表与撤销', () => {
           },
     )
     await flushPromises()
-    await click(wrapper, action)
+    await confirmInlineAction(wrapper, action)
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith('服务端设备操作结果；设备操作提醒')
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(request.mock.calls.filter(([config]) => config.method === 'get')).toHaveLength(2)

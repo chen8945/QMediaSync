@@ -48,7 +48,7 @@ Wiki 可以依据权威资料完整解释用户需要的事实，包括字段含
 | `Emby外网302.md`、`Emby-无法播放问题的排查步骤.md` | [上传与 STRM](../architecture/upload-and-strm-processing.md)、[配置](../operations/configuration.md)、[302 代理](../../backend/internal/emby302/)、[控制器](../../backend/internal/controllers/) | 三类地址、来源差异、代理与直链、预加载入口、客户端和网络排障 |
 | `飞牛影视反代.md` | [飞牛影视反代运维](../operations/fnos-proxy.md)、[飞牛影视反代 API](../reference/fnos-proxy-api.md)、[飞牛配置页面](../../frontend/src/components/media-library/FnosProxySettings.vue)、[反代实现](../../backend/internal/fnosproxy/) | 「飞牛影视」入口、默认关闭、保存立即应用、根目录对应、容器端口映射、恢复重启边界、共用 STRM 预加载开关及支持限制、客户端排障；不另写飞牛 HTTPS 教程 |
 | `文件权限相关问题.md` | [部署](../operations/deployment.md)、[容器入口](../../docker/entrypoint.sh)、[安装脚本](../../scripts/install/)、[fnOS 模板](../../packaging/fnos/)、[目录选择器](../../frontend/src/components/files/DirectorySelector.vue) | 实际运行身份、目录读写、容器挂载、原生 fnOS 授权与 Docker 区别、密钥保护 |
-| `常见问题.md` | 本表中对应专题的权威资料与 Wiki 操作页 | 按现象提供排查步骤和处理方法；专题页保留操作流程与页内检查表 |
+| `常见问题.md` | 本表中对应专题的权威资料与 Wiki 操作页、[前端开发约定](frontend-development.md)、[外观引擎](../../frontend/src/theme/appearance.ts) | 按现象提供排查步骤和处理方法，以及外观与主题、`?safe_theme=1` 安全恢复；专题页保留操作流程与页内检查表 |
 
 ## 常见问题页与专题页的分工
 

@@ -95,37 +95,15 @@
 
         <!-- 定时同步表达式 -->
         <el-form-item label="定时同步表达式" prop="cron" :error="cronError">
-          <el-input
+          <CronPreviewInput
             v-model="strmData.cron"
             placeholder="输入 Cron 表达式，如：0 2 * * *"
             :disabled="strmLoading"
-            class="limited-width-input"
+            input-class="limited-width-input"
+            :examples="cronExamples"
+            :times="cronTimes"
+            :times-loading="cronTimesLoading"
           />
-          <div class="form-help">
-            <p><strong>常用示例：</strong></p>
-            <ul class="cron-examples">
-              <li v-for="item in cronExamples" :key="item.expr" class="cron-example-item">
-                <code class="qms-mono">{{ item.expr }}</code>
-                <span>- {{ item.desc }}</span>
-                <CopyTextButton
-                  :text="item.expr"
-                  label="复制"
-                  :aria-label="`复制 Cron 示例 ${item.expr}`"
-                  size="small"
-                />
-              </li>
-            </ul>
-
-            <!-- 下次执行时间显示 -->
-            <div v-if="cronTimes.length > 0" class="cron-next-times">
-              <p><strong>下 5 次执行时间：</strong></p>
-              <div v-loading="cronTimesLoading" class="cron-times-list">
-                <div v-for="(time, index) in cronTimes" :key="index" class="cron-time-item">
-                  <el-tag type="info" size="small" class="qms-tabular">{{ time }}</el-tag>
-                </div>
-              </div>
-            </div>
-          </div>
         </el-form-item>
 
         <!-- STRM 直连地址 -->
@@ -302,34 +280,26 @@
       </section>
 
       <!-- 保存和重置按钮 -->
-      <div class="strm-actions">
-        <el-button
-          type="success"
-          @click="saveStrmConfig"
-          :loading="strmLoading"
-          :disabled="!strmConfigLoaded"
-          size="large"
-          :icon="Check"
-        >
-          保存 STRM 配置
-        </el-button>
-        <el-button v-if="!strmConfigLoaded" :loading="strmLoading" @click="loadStrmConfig">
-          重新加载
-        </el-button>
-      </div>
+      <ResponsiveActionBar :is-mobile="checkIsMobile">
+        <template #actions>
+          <el-button
+            type="primary"
+            @click="saveStrmConfig"
+            :loading="strmLoading"
+            :disabled="!strmConfigLoaded"
+            size="large"
+            :icon="Check"
+          >
+            保存 STRM 配置
+          </el-button>
+          <el-button v-if="!strmConfigLoaded" :loading="strmLoading" @click="loadStrmConfig">
+            重新加载
+          </el-button>
+        </template>
+      </ResponsiveActionBar>
 
       <!-- STRM 配置状态显示 -->
-      <el-alert
-        v-if="strmStatus"
-        ref="feedbackRef"
-        :title="strmStatus.title"
-        :type="strmStatus.type"
-        :description="strmStatus.description"
-        :closable="true"
-        @close="strmStatus = null"
-        show-icon
-        class="strm-status"
-      />
+      <SettingsFeedbackAlert :status="strmStatus" class="strm-status" @close="strmStatus = null" />
 
       <section class="qms-card strm-section-card">
         <header class="strm-section-header">
@@ -346,6 +316,15 @@
         />
       </section>
     </el-form>
+
+    <SettingsDirtyBar
+      :dirty="isDirty"
+      :saving="strmLoading"
+      :save-disabled="!strmConfigLoaded"
+      save-label="保存 STRM 配置"
+      @save="saveStrmConfig"
+      @discard="discardStrmChanges"
+    />
   </div>
 </template>
 
@@ -355,11 +334,17 @@ import { Check } from '@element-plus/icons-vue'
 import { onBeforeUnmount, onMounted, reactive, ref, watch, useTemplateRef } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { useDeviceType } from '@/composables/useDeviceType'
-import { useFeedbackScroll } from '@/composables/useFeedbackScroll'
+import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
 import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import PageHeader from '@/components/common/PageHeader.vue'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
+import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
+import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
+import SettingsFeedbackAlert, {
+  type SettingsFeedback,
+} from '@/components/common/SettingsFeedbackAlert.vue'
 import StrmRegexInput from '@/components/sync/StrmRegexInput.vue'
 import { strmRegexListError } from '@/utils/strmRegex'
 import { parseHttpError } from '@/http/errors'
@@ -372,11 +357,6 @@ import {
   type StrmSettings,
 } from '@/api/systemSettings'
 
-interface StrmStatus {
-  title: string
-  type: 'success' | 'warning' | 'error' | 'info'
-  description: string
-}
 const { isMobile: checkIsMobile } = useDeviceType()
 const http = useHttpClient()
 
@@ -386,8 +366,7 @@ const formRef = useTemplateRef<FormInstance>('formRef')
 // STRM 配置相关状态
 const strmLoading = ref(false)
 const strmConfigLoaded = ref(false)
-const strmStatus = ref<StrmStatus | null>(null)
-const { feedbackRef, revealFeedback } = useFeedbackScroll(strmStatus)
+const strmStatus = ref<SettingsFeedback | null>(null)
 const strmExample = ref('')
 
 // Cron 下次执行时间相关状态
@@ -425,6 +404,13 @@ const defaultStrmData: StrmSettings = {
 }
 
 const strmData = reactive<StrmSettings>({ ...defaultStrmData })
+const { isDirty, markSaved, reset: resetDirty, discard } = useSettingsDirty(strmData)
+
+const discardStrmChanges = () => {
+  if (!discard()) return
+  updateStrmExample()
+  formRef.value?.clearValidate()
+}
 
 // 表单验证规则
 const formRules: FormRules = {
@@ -493,7 +479,9 @@ const saveStrmConfig = async () => {
     strmLoading.value = true
     strmStatus.value = null
 
+    const savedSnapshot = cloneSettingsValue(strmData)
     const result = await saveStrmSettings(http, strmData)
+    markSaved(savedSnapshot)
     strmStatus.value = {
       title: result.warnings.length ? 'STRM 配置已保存，尚未完全生效' : 'STRM 配置已保存',
       type: result.warnings.length ? 'warning' : 'success',
@@ -522,7 +510,6 @@ const saveStrmConfig = async () => {
     }
   } finally {
     strmLoading.value = false
-    void revealFeedback()
   }
 }
 
@@ -555,9 +542,11 @@ const loadStrmConfig = async () => {
       updateStrmExample()
 
       strmConfigLoaded.value = true
+      markSaved()
       void loadCronTimes()
     }
   } catch (error) {
+    if (!strmConfigLoaded.value) resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '加载 STRM 配置失败，请稍后重试',
       publicMessages: systemSettingsPublicMessages,
@@ -568,6 +557,7 @@ const loadStrmConfig = async () => {
       title: '加载 STRM 配置失败',
       type: 'error',
       description: parsed.message,
+      reveal: false,
     }
   } finally {
     strmLoading.value = false
@@ -678,42 +668,6 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.cron-examples {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 8px 0;
-  padding-left: 18px;
-}
-
-.cron-example-item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  color: var(--qms-text-secondary);
-}
-
-.cron-example-item code {
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: var(--qms-code-bg);
-  color: var(--qms-brand);
-}
-
-.cron-next-times {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--qms-border-subtle);
-}
-
-.cron-times-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 8px;
-}
-
 .strm-example-inline {
   display: flex;
   flex-wrap: wrap;
@@ -741,14 +695,6 @@ onBeforeUnmount(() => {
   word-break: break-all;
 }
 
-.strm-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-}
-
-.strm-status,
 .webhook-warning {
   border-radius: var(--qms-radius-inner);
 }

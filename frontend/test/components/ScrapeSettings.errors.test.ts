@@ -297,6 +297,30 @@ describe.each([
     expect(console.error).not.toHaveBeenCalled()
   })
 
+  it('主保存按钮使用主题蓝、挂载 .qms-action-bar 并接入 SettingsDirtyBar', async () => {
+    const { wrapper, act } = await mountSettings(component)
+    const saveBtn = wrapper.findAll('button').find((button) => button.text() === '保存设置')!
+    const testBtn = wrapper.findAll('button').find((button) => button.text() === '测试连通性')!
+    expect(saveBtn.classes()).toContain('el-button--primary')
+    expect(saveBtn.classes()).not.toContain('el-button--success')
+    expect(testBtn.classes()).not.toContain('el-button--primary')
+    expect(wrapper.find('.qms-action-bar').exists()).toBe(true)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    const input = fieldInput(wrapper, urlLabel)
+    const originalValue = (input.element as HTMLInputElement).value
+    await input.setValue('https://dirty.example.com')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    await act('放弃更改')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+    expect((input.element as HTMLInputElement).value).toBe(originalValue)
+
+    await input.setValue('https://dirty.example.com')
+    await act('保存设置')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+  })
+
   it('之前保存成功的计时器不会清除新的保存失败提示', async () => {
     const { wrapper, reply, act } = await mountSettings(component)
     await act('保存设置')

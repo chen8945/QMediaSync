@@ -149,7 +149,7 @@ onMounted(() => {
           maxlength="6"
           inputmode="numeric"
         />
-        <el-button type="success" size="large" :icon="CircleCheck" @click="enableTwoFactor">
+        <el-button type="primary" size="large" :icon="CircleCheck" @click="enableTwoFactor">
           启用两步验证
         </el-button>
       </div>

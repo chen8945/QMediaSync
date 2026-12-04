@@ -3,7 +3,7 @@ import axios, { AxiosError, CanceledError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ElDropdown, ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
 import { createPinia } from 'pinia'
-import { defineComponent, nextTick } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppFileManager from '@/views/files/AppFileManager.vue'
@@ -15,6 +15,31 @@ import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
 import { createDeferred } from '../support/deferred'
 
 vi.mock('@/composables/useRealtimeEvents', () => ({ useRealtimeEvent: vi.fn() }))
+
+const popoverStub = defineComponent({
+  name: 'ElPopover',
+  props: {
+    visible: { type: Boolean, default: false },
+    disabled: { type: Boolean, default: false },
+  },
+  emits: ['update:visible'],
+  setup: (props, { slots, emit }) => {
+    return () =>
+      h('span', { class: 'el-popover-stub' }, [
+        h(
+          'span',
+          {
+            class: 'el-popover-stub__reference',
+            onClick: () => {
+              if (!props.disabled) emit('update:visible', !props.visible)
+            },
+          },
+          slots.reference?.(),
+        ),
+        props.visible ? h('div', { class: 'el-popover-stub__content' }, slots.default?.()) : null,
+      ])
+  },
+})
 
 const DialogStub = defineComponent({
   props: { modelValue: Boolean, title: String },
@@ -166,6 +191,7 @@ const mountPage = async (
         stubs: {
           PageHeader: true,
           ElDialog: DialogStub,
+          ElPopover: popoverStub,
           ResponsiveRecordTable: recordTableStub,
           ResponsivePagination: pageStub,
         },
@@ -199,6 +225,7 @@ beforeEach(() => {
 describe('file manager HTTP feedback', () => {
   it('keeps the create dialog and name on request failure and allows retry', async () => {
     const { wrapper, writeReply, adapter } = await mountPage()
+    expect(wrapper.find('.qms-table').exists()).toBe(true)
     writeReply.mockResolvedValueOnce(envelope(null, 500, '创建目录失败：名称已存在'))
     await openCreate(wrapper)
     await click(wrapper, '确定')
@@ -401,6 +428,9 @@ describe('sync records HTTP feedback', () => {
     )
     readReply.mockResolvedValueOnce(envelope({ records: [remaining], total: 29 }))
     await click(wrapper, '批量删除')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    await click(wrapper, '确定删除')
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
       '已删除 1 条同步记录；部分同步记录删除失败',
     )
@@ -415,8 +445,61 @@ describe('sync records HTTP feedback', () => {
     expect(request.timeout).toBe(60000)
     expect(request.headers.get('Content-Type')).toBe('application/json')
     await click(wrapper, '批量删除')
+    await click(wrapper, '确定删除')
     expect(ElMessage.success).toHaveBeenCalledWith('批量删除成功')
     expect(button(wrapper, '批量删除').attributes('disabled')).toBeDefined()
+  })
+
+  it('分段控件零请求即时按状态过滤当前页记录，就地确认取消不发删除且表格挂 .qms-table', async () => {
+    const rows = [
+      { ...record, id: 1, status: 1, remote_path: '运行中目录' },
+      { ...record, id: 2, status: 2, remote_path: '已完成目录' },
+      { ...record, id: 3, status: 3, remote_path: '失败目录' },
+      { ...record, id: 4, status: 5, remote_path: '扫描不完整目录' },
+      { ...record, id: 5, status: 6, remote_path: '已取消目录' },
+    ]
+    const { wrapper, readReply, writeReply } = await mountPage('records', rows)
+
+    expect(wrapper.find('.qms-table.sync-table').exists()).toBe(true)
+    expect(readReply).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('.record-row')).toHaveLength(5)
+
+    const clickSegment = async (label: string) => {
+      const item = wrapper.findAll('.el-segmented__item').find((el) => el.text().trim() === label)
+      expect(item, `分段选项 ${label}`).toBeDefined()
+      await item!.get('input').setValue(true)
+      await nextTick()
+    }
+
+    await clickSegment('进行中')
+    expect(wrapper.findAll('.record-row')).toHaveLength(1)
+    expect(wrapper.text()).toContain('运行中目录')
+
+    await clickSegment('失败')
+    expect(wrapper.findAll('.record-row')).toHaveLength(1)
+    expect(wrapper.text()).toContain('失败目录')
+
+    await clickSegment('部分/不完整')
+    expect(wrapper.findAll('.record-row')).toHaveLength(1)
+    expect(wrapper.text()).toContain('扫描不完整目录')
+
+    await clickSegment('已取消')
+    expect(wrapper.findAll('.record-row')).toHaveLength(1)
+    expect(wrapper.text()).toContain('已取消目录')
+
+    await clickSegment('全部')
+    expect(wrapper.findAll('.record-row')).toHaveLength(5)
+    expect(readReply).toHaveBeenCalledTimes(1)
+
+    // 批量删除使用 InlineConfirmPopover，取消与 Esc 均不发送删除请求
+    await wrapper.get('input[type="checkbox"]').setValue(true)
+    await click(wrapper, '选择全部记录')
+    await click(wrapper, '批量删除')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    await click(wrapper, '取消')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(writeReply).not.toHaveBeenCalled()
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
   })
 
   it.each([new CanceledError(), handled401()])(

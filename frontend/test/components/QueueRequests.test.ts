@@ -76,6 +76,41 @@ interface Reply {
   instance?: string
 }
 type Handler = (config: InternalAxiosRequestConfig) => Reply | Promise<Reply>
+const popoverStub = defineComponent({
+  name: 'ElPopover',
+  props: {
+    visible: { type: Boolean, default: false },
+    disabled: { type: Boolean, default: false },
+  },
+  emits: ['update:visible'],
+  setup: (props, { slots, emit }) => {
+    return () =>
+      h('span', { class: 'el-popover-stub' }, [
+        h(
+          'span',
+          {
+            class: 'el-popover-stub__reference',
+            onClick: () => {
+              if (!props.disabled) emit('update:visible', !props.visible)
+            },
+          },
+          slots.reference?.(),
+        ),
+        props.visible ? h('div', { class: 'el-popover-stub__content' }, slots.default?.()) : null,
+      ])
+  },
+})
+
+const segmentedStub = defineComponent({
+  name: 'ElSegmented',
+  props: {
+    modelValue: { type: [Number, String, Boolean], default: undefined },
+    options: { type: Array, default: () => [] },
+  },
+  emits: ['update:modelValue', 'change'],
+  setup: () => () => h('div', { class: 'el-segmented-stub' }),
+})
+
 const tableStub = defineComponent({
   props: { data: { type: Array as PropType<typeof rows>, default: () => [] } },
   setup: (props, { expose }) => {
@@ -187,6 +222,9 @@ describe.each([
         stubs: {
           PageHeader: { template: '<header><slot name="actions" /></header>' },
           TransferQueueToolbar: false,
+          InlineConfirmPopover: false,
+          ElPopover: popoverStub,
+          ElSegmented: segmentedStub,
           ElButton: false,
           ElTable: tableStub,
           KeepAlive: false,
@@ -194,10 +232,17 @@ describe.each([
         },
       },
     })
-    const button = (name: string) => wrapper.findAll('button').find((item) => item.text() === name)!
+    const button = (name: string) =>
+      wrapper.findAll('button').find((item) => item.text().trim() === name)!
+    const confirmInlineAction = async (triggerLabel: string, confirmLabel: string) => {
+      await button(triggerLabel).trigger('click')
+      await flushPromises()
+      await button(confirmLabel).trigger('click')
+      await flushPromises()
+    }
     const calls = (method: string) =>
       adapter.mock.calls.filter(([config]) => config.method === method)
-    return { wrapper, handlers, adapter, button, calls, visible }
+    return { wrapper, handlers, adapter, button, confirmInlineAction, calls, visible }
   }
 
   it.each([
@@ -236,8 +281,8 @@ describe.each([
       error_code: 'TEST_REQUEST_FAILED',
       instance: '/request-errors/ComponentTestFailure0001',
     })
-    await state.button('重试失败').trigger('click')
-    await flushPromises()
+    await state.confirmInlineAction('重试失败', '重试')
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
       `重试失败任务时出错：重试失败的${label}任务失败`,
     )
@@ -300,10 +345,12 @@ describe.each([
     await flushPromises()
     const before = state.wrapper.get('.queue-rows').text()
     state.handlers.list = failure('csrf')
-    state.wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('change', 3)
+    const segmented = state.wrapper.getComponent({ name: 'ElSegmented' })
+    segmented.vm.$emit('update:modelValue', 3)
+    segmented.vm.$emit('change', 3)
     await flushPromises()
     expect(state.wrapper.get('.queue-rows').text()).toBe(before)
-    expect(state.wrapper.getComponent({ name: 'ElSelect' }).props('modelValue')).toBe(3)
+    expect(state.wrapper.getComponent({ name: 'ElSegmented' }).props('modelValue')).toBe(3)
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('刷新页面'))
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
@@ -314,7 +361,9 @@ describe.each([
     const old = deferred<Reply>()
     state.handlers.list = () => old.promise
     await state.button('刷新').trigger('click')
-    state.wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('change', 3)
+    const segmented = state.wrapper.getComponent({ name: 'ElSegmented' })
+    segmented.vm.$emit('update:modelValue', 3)
+    segmented.vm.$emit('change', 3)
     state.wrapper.getComponent(ResponsivePagination).vm.$emit('current-change', 2)
     await flushPromises()
     expect(state.calls('get')).toHaveLength(3)
@@ -403,18 +452,19 @@ describe.each([
   })
 
   it.each([
-    ['全部暂停', 'stop', '已暂停所有任务'],
-    ['全部恢复', 'start', '已恢复所有任务'],
-    ['清空等待', 'clear-pending', '队列已清空'],
-    ['清空完成/失败', 'clear-success-failed', '队列已清空'],
+    ['全部暂停', 'stop', '已暂停所有任务', null],
+    ['全部恢复', 'start', '已恢复所有任务', null],
+    ['清空等待', 'clear-pending', '队列已清空', null],
+    ['清空完成/失败', 'clear-success-failed', '队列已清空', '清空'],
     [
       '重试失败',
       'retry-failed',
       queue === 'upload' ? '已开始重试所有失败任务' : '失败任务已重新加入队列',
+      '重试',
     ],
   ])(
     '%s keeps its endpoint, success message and authoritative refresh',
-    async (name, endpoint, message) => {
+    async (name, endpoint, message, inlineConfirmLabel) => {
       const state = setup()
       if (name === '全部恢复') {
         state.handlers.list = () =>
@@ -427,8 +477,16 @@ describe.each([
         await flushPromises()
       }
       const before = state.calls('get').length
-      await state.button(name).trigger('click')
-      await flushPromises()
+      if (inlineConfirmLabel) {
+        await state.confirmInlineAction(name, inlineConfirmLabel)
+        expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+      } else {
+        await state.button(name).trigger('click')
+        await flushPromises()
+        if (endpoint === 'clear-pending') {
+          expect(ElMessageBox.confirm).toHaveBeenCalledOnce()
+        }
+      }
       expect(state.calls('post')).toHaveLength(1)
       expect(state.calls('post')[0]![0].url).toBe(`/api/${queue}/queue/${endpoint}`)
       expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith(message)
@@ -436,6 +494,28 @@ describe.each([
       expect(state.calls('get')).toHaveLength(before + (endpoint === 'clear-pending' ? 2 : 1))
     },
   )
+
+  it('清空完成/失败与重试失败通过 InlineConfirmPopover 取消或 Esc 关闭时不发请求', async () => {
+    const state = setup()
+    await flushPromises()
+
+    await state.button('清空完成/失败').trigger('click')
+    await flushPromises()
+    expect(state.wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    await state.button('取消').trigger('click')
+    await flushPromises()
+    expect(state.wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(state.calls('post')).toHaveLength(0)
+
+    await state.button('重试失败').trigger('click')
+    await flushPromises()
+    expect(state.wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(state.wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(state.calls('post')).toHaveLength(0)
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+  })
 
   it('retains the visible-page fallback and realtime snapshot triggers', async () => {
     const state = setup()

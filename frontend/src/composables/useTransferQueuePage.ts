@@ -6,6 +6,8 @@ import {
   onMounted,
   onUnmounted,
   ref,
+  shallowRef,
+  watch,
   type Ref,
 } from 'vue'
 import { ElMessage, type TableInstance } from 'element-plus'
@@ -113,6 +115,7 @@ export function useTransferQueuePage<
 
   const refreshTimer = ref<number | null>(null)
   const pendingQueueDataRefresh = ref(false)
+  const activeCellTooltip = shallowRef<{ trigger: HTMLElement; content: string } | null>(null)
   let queueDataRefreshPromise: Promise<QueueSnapshotResult> | null = null
   let isPageActive = false
   const queueDataRequestGate = createActiveRequestGate(() => isPageActive)
@@ -123,6 +126,39 @@ export function useTransferQueuePage<
     isQueueMutationContextCurrent,
     finishQueueMutationContext,
   } = useQueueMutationContext({ isPageActive: () => isPageActive })
+
+  const clearCellTooltip = () => {
+    activeCellTooltip.value = null
+  }
+
+  const pruneDetachedCellTooltip = () => {
+    if (!activeCellTooltip.value) {
+      return
+    }
+    void nextTick(() => {
+      if (activeCellTooltip.value && !activeCellTooltip.value.trigger.isConnected) {
+        clearCellTooltip()
+      }
+    })
+  }
+
+  const showCellTooltip = (event: MouseEvent, content: string) => {
+    const trigger = event.currentTarget as HTMLElement | null
+    const normalized = content.trim()
+    if (!trigger || !normalized) {
+      activeCellTooltip.value = null
+      return
+    }
+    activeCellTooltip.value = { trigger, content: normalized }
+  }
+
+  const hideCellTooltip = (event: MouseEvent) => {
+    if (activeCellTooltip.value?.trigger === event.currentTarget) {
+      activeCellTooltip.value = null
+    }
+  }
+
+  watch(isMobileView, clearCellTooltip)
 
   const getDetailRegionId = (task: TTask): string =>
     `queue-${options.queueType}-task-${encodeURIComponent(String(task.id))}-details`
@@ -189,6 +225,7 @@ export function useTransferQueuePage<
     if (removed > 0) {
       total.value = Math.max(0, total.value - removed)
       pruneExpandedRowsAfterLoad()
+      clearCellTooltip()
       return true
     }
     return false
@@ -260,6 +297,7 @@ export function useTransferQueuePage<
               queueStatusSnapshot.value.running,
             )
             pruneExpandedRowsAfterLoad()
+            pruneDetachedCellTooltip()
             syncAutoRefresh()
             return { status: 'loaded' }
           } catch (error) {
@@ -349,10 +387,12 @@ export function useTransferQueuePage<
         pending: 0,
         total: Math.max(0, queueStatusSnapshot.value.total - removedCount),
       }
+      pruneDetachedCellTooltip()
     },
   })
 
   const handleSizeChange = (val: number) => {
+    clearCellTooltip()
     pageSize.value = val
     currentPage.value = 1
     queryLoading.value = true
@@ -360,12 +400,14 @@ export function useTransferQueuePage<
   }
 
   const handleCurrentChange = (val: number) => {
+    clearCellTooltip()
     currentPage.value = val
     queryLoading.value = true
     void loadQueueData()
   }
 
   const handleStatusChange = (val: number) => {
+    clearCellTooltip()
     statusFilter.value = val
     currentPage.value = 1
     queryLoading.value = true
@@ -387,6 +429,7 @@ export function useTransferQueuePage<
       return
     }
     isPageActive = false
+    clearCellTooltip()
     queryLoading.value = false
     pendingQueueDataRefresh.value = false
     queueDataRequestGate.invalidate()
@@ -456,6 +499,7 @@ export function useTransferQueuePage<
   onUnmounted(() => {
     document.removeEventListener('visibilitychange', handleQueueVisibilityChange)
     isPageActive = false
+    clearCellTooltip()
     queryLoading.value = false
     pendingQueueDataRefresh.value = false
     queueDataRequestGate.invalidate()
@@ -483,6 +527,10 @@ export function useTransferQueuePage<
     pageSize,
     statusFilter,
     isQueueMutationPending,
+    activeCellTooltip,
+    showCellTooltip,
+    hideCellTooltip,
+    clearCellTooltip,
     getDetailRegionId,
     isRowExpanded,
     getExpandButtonLabel,

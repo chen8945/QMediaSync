@@ -1,10 +1,4 @@
-/* 组件共享样式 */
-
-/* 键盘焦点基线：自绘可交互元素与 Element Plus 组件统一使用主色轮廓。 */
-:focus-visible {
-  outline: 2px solid var(--qms-brand, var(--el-color-primary));
-  outline-offset: 2px;
-}
+/* 组件共享样式；键盘焦点环统一由 tokens.css 维护，避免覆盖其对 Element Plus 输入框的排除。 */
 
 /* 避免局部加载遮罩盖住移动导航，全屏加载仍使用 Element Plus 层级。 */
 .main-content .el-loading-mask:not(.is-fullscreen) {
@@ -38,11 +32,6 @@
   align-items: center;
 }
 
-.header-content {
-  display: flex;
-  align-items: flex-start;
-}
-
 .header-actions {
   margin-top: 16px;
   display: flex;
@@ -64,8 +53,7 @@
 
 /* 表单说明与辅助提示：替代全局 display: block !important，安全承接 flex-wrap 下的纵向换行。 */
 .form-help,
-.form-tip,
-.help-text {
+.form-tip {
   width: 100%;
   margin-top: 6px;
   font-size: 12px;
@@ -74,20 +62,17 @@
 }
 
 .form-help p,
-.form-tip p,
-.help-text p {
+.form-tip p {
   margin: 4px 0;
   padding: 0;
 }
 
 .el-form-item__content > .form-help,
 .el-form-item__content > .form-tip,
-.el-form-item__content > .help-text,
 .el-form-item__content > .cron-description,
 .el-form-item__content > .cron-examples,
 .el-form-item__content > .cron-next-times,
 .el-form-item__content > .v115-select-hint,
-.el-form-item__content > .example-inline,
 .el-form-item__content > .strm-example-inline,
 .el-form-item__content > .selected-path-inline,
 .el-form-item__content > .el-alert {
@@ -102,13 +87,6 @@
 }
 
 /* 示例样式 */
-.example-inline {
-  margin-top: 8px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .example-label {
   font-size: 12px;
   color: var(--qms-text-regular, var(--el-text-color-regular));
@@ -174,22 +152,6 @@
   .form-actions .el-button {
     width: 100%;
   }
-}
-
-/* 全宽页面容器（复用 .main-content 单层留白，不再用负 margin 突破） */
-.full-width-container {
-  width: 100%;
-  max-width: 100%;
-}
-
-.full-width-card {
-  width: 100%;
-  max-width: 100%;
-  border: 0;
-}
-
-.full-width-card .el-card__body {
-  min-height: 250px;
 }
 
 .path-text {

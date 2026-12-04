@@ -63,7 +63,12 @@ describe.each([
         stubs: {
           PageHeader: { template: '<header><slot name="actions" /></header>' },
           TransferQueueToolbar: false,
-          ElSelect: { name: 'ElSelect', template: '<div><slot /></div>' },
+          ElSegmented: {
+            name: 'ElSegmented',
+            props: ['modelValue', 'options'],
+            emits: ['update:modelValue', 'change'],
+            template: '<div class="el-segmented-stub" />',
+          },
           ElButton: false,
         },
       },
@@ -74,9 +79,12 @@ describe.each([
 
     if (queue === 'download') {
       expect(
-        wrapper
-          .findAllComponents({ name: 'ElOption' })
-          .map((option) => [option.props('value'), option.props('label')]),
+        (
+          wrapper.getComponent({ name: 'ElSegmented' }).props('options') as Array<{
+            value: number
+            label: string
+          }>
+        ).map((option) => [option.value, option.label]),
       ).toEqual([
         [-1, '全部状态'],
         [0, '等待下载'],
@@ -87,6 +95,7 @@ describe.each([
       ])
     }
 
+    expect(wrapper.find('.qms-table').exists()).toBe(true)
     expect(statsText()).toBe('剩余0·排队0·处理中0')
     await flushPromises()
     expect(statsText()).toBe('剩余100·排队89·处理中11')
@@ -94,7 +103,8 @@ describe.each([
     expect(wrapper.find(`[aria-label="查看${label}队列统计说明"]`).exists()).toBe(false)
 
     filteredTotal = 30
-    wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('change', 3)
+    wrapper.getComponent({ name: 'ElSegmented' }).vm.$emit('update:modelValue', 3)
+    wrapper.getComponent({ name: 'ElSegmented' }).vm.$emit('change', 3)
     await flushPromises()
     expect(get).toHaveBeenLastCalledWith(endpoint, {
       params: { page: 1, page_size: 20, status: 3 },

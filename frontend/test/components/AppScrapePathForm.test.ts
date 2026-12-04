@@ -141,6 +141,23 @@ describe('刮削目录表单请求失败行为', () => {
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
   })
+
+  it('开启定时任务后通过 CronPreviewInput 校验表达式并更新描述', async () => {
+    const { wrapper, http } = await mountForm(undefined, [])
+    http.post.mockResolvedValueOnce({
+      status: 200,
+      data: { status: 200, data: { description: '每天 03:00 执行' } },
+    })
+    await field(wrapper, '定时任务').get('.el-switch').trigger('click')
+    await nextTick()
+    expect(wrapper.find('.qms-cron-preview').exists()).toBe(true)
+    const cronInput = field(wrapper, 'Cron 表达式').get('input')
+    await cronInput.setValue('0 3 * * *')
+    await cronInput.trigger('change')
+    await flushPromises()
+    expect(http.post).toHaveBeenCalledWith('/api/cron/validate', { cron_expression: '0 3 * * *' })
+    expect(wrapper.get('.cron-description').text()).toBe('每天 03:00 执行')
+  })
 })
 
 describe.each([390, 1280])('刮削目录选项联动（宽度 %i）', (width) => {

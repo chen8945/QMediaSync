@@ -485,7 +485,7 @@ const routes: RouteRecordRaw[] = [
     name: 'database',
     redirect: '/database/backup/settings',
     meta: {
-      title: '备份管理',
+      title: '备份与恢复',
       requiresAuth: true,
       icon: 'DataAnalysis',
       showInMenu: true,
@@ -575,9 +575,9 @@ const routes: RouteRecordRaw[] = [
     name: 'settings-user',
     component: AppUserSettings,
     meta: {
-      title: '用户管理',
+      title: '用户与安全',
       page: {
-        description: '管理用户资料和安全设置',
+        description: '设置管理员账号、密码与两步验证',
         icon: 'UserFilled',
         variant: 'settings',
       },
@@ -626,9 +626,9 @@ const routes: RouteRecordRaw[] = [
     name: 'settings-notification',
     component: AppNotificationChannels,
     meta: {
-      title: '通知管理',
+      title: '通知渠道',
       page: {
-        description: '管理系统通知渠道和推送规则',
+        description: '配置系统通知渠道和推送规则',
         icon: 'Promotion',
         variant: 'management',
       },

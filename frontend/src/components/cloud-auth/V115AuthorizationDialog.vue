@@ -72,6 +72,7 @@ const handleClosed = () => {
     v-model="visible"
     title="115 二维码授权"
     width="360px"
+    :close-on-click-modal="false"
     destroy-on-close
     @closed="handleClosed"
   >

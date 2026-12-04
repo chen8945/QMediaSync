@@ -409,31 +409,59 @@ describe('BrandLogoMark 与 AppAppearanceSettings 组件', () => {
     await wrapper.get('[data-theme-option="starlight"]').trigger('click')
     expect(document.documentElement.getAttribute('data-theme')).toBe('starlight')
 
+    // 初始草稿为空时复制样式按钮禁用，输入草稿后可用并出现未应用更改保护条
+    const copyBtn = () =>
+      wrapper
+        .findAll('button')
+        .find((btn) => btn.text().trim() === '复制样式' || btn.text().trim() === '已复制')!
+    expect(wrapper.find('.custom-css-actions.qms-action-bar').exists()).toBe(true)
+    expect(copyBtn().attributes('disabled')).toBeDefined()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
     // 输入草稿期间不实时注入（显式应用护栏）
     const textarea = wrapper.get('textarea')
-    await textarea.setValue('.qms-shell { --qms-brand: #5856d6; }')
+    const draftSnippet = '.qms-shell { --qms-brand: #5856d6; }'
+    await textarea.setValue(draftSnippet)
     expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+    expect(copyBtn().attributes('disabled')).toBeUndefined()
 
-    // 点击「应用样式」后生效
+    // 一键复制自定义 CSS
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    await copyBtn().trigger('click')
+    await Promise.resolve()
+    expect(writeText).toHaveBeenCalledWith(draftSnippet)
+
+    // 点击「应用样式」后生效并清除脏状态
     const applyBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '应用样式')
     expect(applyBtn).toBeDefined()
     await applyBtn!.trigger('click')
-    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(
-      '.qms-shell { --qms-brand: #5856d6; }',
-    )
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(draftSnippet)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    // 修改草稿后可通过保护条「放弃更改」回滚到已应用样式
+    await textarea.setValue('.qms-card { opacity: 0.5; }')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+    const discardBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '放弃更改')!
+    await discardBtn.trigger('click')
+    expect((textarea.element as HTMLTextAreaElement).value).toBe(draftSnippet)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
 
     // 尝试提交 @import：拒绝覆盖既有样式并展示错误提示
     await textarea.setValue('@import "https://evil.example/x.css";')
     await applyBtn!.trigger('click')
     expect(wrapper.text()).toContain('@import')
-    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(
-      '.qms-shell { --qms-brand: #5856d6; }',
-    )
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(draftSnippet)
 
     // 点击「恢复默认」后清空并移除节点
     const resetBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '恢复默认')
     expect(resetBtn).toBeDefined()
     await resetBtn!.trigger('click')
     expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
   })
 })

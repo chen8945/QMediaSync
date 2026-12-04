@@ -1,10 +1,19 @@
 import axios, { CanceledError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { ElMessage, ElMessageBox, ElOption, ElSelect, type MessageBoxData } from 'element-plus'
+import {
+  ElMessage,
+  ElMessageBox,
+  ElOption,
+  ElSegmented,
+  ElSelect,
+  ElSwitch,
+  type MessageBoxData,
+} from 'element-plus'
 import { defineComponent } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppSyncDirectories from '@/views/sync/AppSyncDirectories.vue'
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
 import type { APIResponse } from '@/api/types'
@@ -40,34 +49,45 @@ const rejection = (code: string, status = 403) =>
     },
     config: { method: 'post', url: '/api/sync/path/start?token=private' },
   })
-const mountDirectories = async (running = 0, directoryIds = [12]) => {
+const mountDirectories = async (
+  running = 0,
+  directoryIds = [12],
+  options?: {
+    customDirectories?: Array<Record<string, unknown>>
+    customRules?: Array<Record<string, unknown>>
+  },
+) => {
   const getReply = vi.fn(async (url: string): Promise<APIResponse<unknown>> => {
-    if (url.endsWith('/sync/path-list'))
+    if (url.endsWith('/sync/path-list')) {
+      const list =
+        options?.customDirectories ??
+        directoryIds.map((id) => ({
+          id,
+          base_cid: 'root',
+          local_path: '/strm',
+          remote_path: '/remote',
+          source_type: '115',
+          account_id: 1,
+          account_name: 'my-account',
+          enable_cron: false,
+          directory_upload_enabled: true,
+          is_running: running,
+        }))
       return {
         status: 200,
         message: '',
         data: {
-          list: directoryIds.map((id) => ({
-            id,
-            base_cid: 'root',
-            local_path: '/strm',
-            remote_path: '/remote',
-            source_type: '115',
-            account_id: 1,
-            account_name: 'my-account',
-            enable_cron: false,
-            directory_upload_enabled: true,
-            is_running: running,
-          })),
-          total: directoryIds.length,
+          list,
+          total: list.length,
         },
       }
+    }
     if (url.endsWith('/directory-upload/rules'))
       return {
         status: 200,
         message: '',
         data: {
-          list: [
+          list: options?.customRules ?? [
             {
               id: 4,
               sync_path_id: 12,
@@ -102,6 +122,7 @@ const mountDirectories = async (running = 0, directoryIds = [12]) => {
   })
   await router.push('/')
   const wrapper = mount(AppSyncDirectories, {
+    attachTo: document.body,
     global: {
       plugins: [router],
       provide: { [httpKey]: axios.create({ adapter }) },
@@ -113,7 +134,18 @@ const mountDirectories = async (running = 0, directoryIds = [12]) => {
     await wrapper.findAll(`button[aria-label="${ariaLabel}"]`)[index]!.trigger('click')
     await flushPromises()
   }
-  return { wrapper, reply, getReply, adapter, act }
+  const confirmStop = async (index = 0) => {
+    await act('停止同步', index)
+    const popover = document.body.querySelector('.qms-inline-confirm')
+    expect(popover, '停止确认气泡').toBeTruthy()
+    const confirm = Array.from(popover!.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === '停止',
+    )
+    expect(confirm, '确认停止').toBeDefined()
+    confirm!.click()
+    await flushPromises()
+  }
+  return { wrapper, reply, getReply, adapter, act, confirmStop }
 }
 
 const dialogButton = (wrapper: VueWrapper, label: string) =>
@@ -146,7 +178,10 @@ beforeEach(() => {
   vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.restoreAllMocks()
+  document.body.innerHTML = ''
+})
 
 describe('同步目录列表请求行为', () => {
   it.each(['增量同步', '全量同步'])(
@@ -307,13 +342,13 @@ describe('同步目录列表请求行为', () => {
   })
 
   it('成功启动应用服务端运行状态；停止失败保持运行状态', async () => {
-    const { wrapper, reply, act } = await mountDirectories()
+    const { wrapper, reply, act, confirmStop } = await mountDirectories()
     reply.mockResolvedValueOnce({ status: 200, message: '', data: { is_running: 2 } })
     await act('增量同步')
     expect(wrapper.get('.directory-card').classes()).toContain('is-running')
     vi.mocked(ElMessage.success).mockClear()
     reply.mockRejectedValueOnce(rejection('REQUEST_ORIGIN_INVALID'))
-    await act('停止同步')
+    await confirmStop()
     expect(wrapper.get('.directory-card').classes()).toContain('is-running')
     expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining('访问地址校验失败'))
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -395,8 +430,9 @@ describe('同步目录列表请求行为', () => {
     expect(wrapper.get('.directory-card').classes()).toContain('is-running')
   })
   it('停止响应成功只表示请求已受理，等待实时状态确认停止', async () => {
-    const { wrapper, act } = await mountDirectories(2)
-    await act('停止同步')
+    const { wrapper, confirmStop } = await mountDirectories(2)
+    await confirmStop()
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     expect(ElMessage.success).toHaveBeenCalledWith('已请求停止同步任务')
     expect(wrapper.get('.directory-card').classes()).toContain('is-running')
     events
@@ -404,6 +440,178 @@ describe('同步目录列表请求行为', () => {
       .update({ sync_path_id: 12, sync_id: 1, sequence: 1, is_running: 0 })
     await flushPromises()
     expect(wrapper.get('.directory-card').classes()).not.toContain('is-running')
+  })
+
+  it.each(['button', 'escape'] as const)(
+    '停止同步使用就地气泡确认，通过 %s 取消不发送请求且不弹 ElMessageBox',
+    async (mode) => {
+      const { reply, act } = await mountDirectories(2)
+      await act('停止同步')
+      if (mode === 'button') {
+        const popover = document.body.querySelector('.qms-inline-confirm')
+        expect(popover, '停止确认气泡').toBeTruthy()
+        const cancel = Array.from(popover!.querySelectorAll('button')).find(
+          (button) => button.textContent?.trim() === '取消',
+        )!
+        cancel.click()
+      } else {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      }
+      await flushPromises()
+      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+      expect(reply).not.toHaveBeenCalled()
+    },
+  )
+
+  it('状态分段筛选零后端请求即时过滤，且筛后操作作用到正确目录', async () => {
+    const { wrapper, getReply, reply, adapter, act } = await mountDirectories(0, [], {
+      customDirectories: [
+        {
+          id: 101,
+          base_cid: 'cid-1',
+          local_path: '/strm/a',
+          remote_path: '/remote/running',
+          source_type: '115',
+          account_id: 1,
+          account_name: 'acc',
+          enable_cron: false,
+          directory_upload_enabled: false,
+          is_running: 2,
+        },
+        {
+          id: 102,
+          base_cid: 'cid-2',
+          local_path: '/strm/b',
+          remote_path: '/remote/idle-cron',
+          source_type: '115',
+          account_id: 1,
+          account_name: 'acc',
+          enable_cron: true,
+          directory_upload_enabled: false,
+          is_running: 0,
+        },
+      ],
+    })
+    const initialReads = getReply.mock.calls.length
+    expect(wrapper.findAll('.directory-card')).toHaveLength(2)
+
+    const segmented = wrapper.getComponent(ElSegmented)
+    segmented.vm.$emit('update:modelValue', 'running')
+    await flushPromises()
+    expect(getReply).toHaveBeenCalledTimes(initialReads)
+    expect(wrapper.findAll('.directory-card')).toHaveLength(1)
+    expect(wrapper.text()).toContain('/remote/running')
+    expect(wrapper.text()).not.toContain('/remote/idle-cron')
+
+    segmented.vm.$emit('update:modelValue', 'waiting')
+    await flushPromises()
+    expect(wrapper.findAll('.directory-card')).toHaveLength(0)
+    expect(wrapper.text()).toContain('当前状态下暂无同步目录')
+    const resetBtn = wrapper.findAll('button').find((button) => button.text() === '查看全部')!
+    await resetBtn.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.directory-card')).toHaveLength(2)
+
+    segmented.vm.$emit('update:modelValue', 'cron')
+    await flushPromises()
+    expect(wrapper.findAll('.directory-card')).toHaveLength(1)
+    expect(wrapper.text()).toContain('/remote/idle-cron')
+
+    // 筛后列表第 0 项对应原始列表 ID=102，点击增量同步应正确提交 ID=102 并只更新该行。
+    reply.mockResolvedValueOnce({ status: 200, message: '', data: { is_running: 1 } })
+    await act('增量同步')
+    const startWrite = adapter.mock.calls.find(([config]) =>
+      config.url.endsWith('/sync/path/start'),
+    )!
+    expect(JSON.parse(startWrite[0].data)).toEqual({ id: 102 })
+    expect(wrapper.get('.directory-card').classes()).toContain('is-waiting')
+    expect(getReply).toHaveBeenCalledTimes(initialReads)
+  })
+
+  it('toggleCron 与启动/停止在途时显示 loading 并防止重入重复提交', async () => {
+    const cronDeferred = createDeferred<APIResponse<unknown>>()
+    const startDeferred = createDeferred<APIResponse<unknown>>()
+    const { wrapper, reply } = await mountDirectories()
+
+    reply.mockReturnValueOnce(cronDeferred.promise)
+    const cronSwitch = wrapper.getComponent(ElSwitch)
+    await cronSwitch.get('[role="switch"]').trigger('click')
+    await flushPromises()
+    expect(cronSwitch.props('loading')).toBe(true)
+    await cronSwitch.get('[role="switch"]').trigger('click')
+    cronSwitch.vm.$emit('change', false)
+    await flushPromises()
+    expect(reply).toHaveBeenCalledTimes(1)
+    cronDeferred.resolve({ status: 200, message: '', data: null })
+    await flushPromises()
+    expect(cronSwitch.props('loading')).toBe(false)
+
+    reply.mockReturnValueOnce(startDeferred.promise)
+    const incBtn = wrapper.get('button[aria-label="增量同步"]')
+    const fullBtn = wrapper.get('button[aria-label="全量同步"]')
+    await incBtn.trigger('click')
+    await flushPromises()
+    expect(incBtn.classes()).toContain('is-loading')
+    expect(fullBtn.classes()).toContain('is-loading')
+    await fullBtn.trigger('click')
+    await incBtn.trigger('click')
+    await flushPromises()
+    expect(reply).toHaveBeenCalledTimes(2)
+    startDeferred.resolve({ status: 200, message: '', data: { is_running: 0 } })
+    await flushPromises()
+    expect(incBtn.classes()).not.toContain('is-loading')
+  })
+
+  it('停止同步在途时显示 loading 并防止重入', async () => {
+    const stopDeferred = createDeferred<APIResponse<unknown>>()
+    const { wrapper, reply, confirmStop } = await mountDirectories(2)
+    reply.mockReturnValueOnce(stopDeferred.promise)
+    await confirmStop()
+    const stopBtn = wrapper.get('button[aria-label="停止同步"]')
+    expect(stopBtn.classes()).toContain('is-loading')
+    await stopBtn.trigger('click')
+    await flushPromises()
+    expect(reply).toHaveBeenCalledTimes(1)
+    stopDeferred.resolve({ status: 200, message: '', data: null })
+    await flushPromises()
+    expect(stopBtn.classes()).not.toContain('is-loading')
+  })
+
+  it('远端路径与监控目录提供 CopyTextButton，且辅助工具按钮为中性圆形按钮', async () => {
+    const { wrapper } = await mountDirectories(0, [12], {
+      customRules: [
+        {
+          id: 4,
+          sync_path_id: 12,
+          enabled: true,
+          monitor_path: '/watch/a',
+          remote_root_path: '/remote/a',
+          recursive: true,
+        },
+        {
+          id: 5,
+          sync_path_id: 12,
+          enabled: true,
+          monitor_path: '/watch/b',
+          remote_root_path: '/remote/b',
+          recursive: true,
+        },
+      ],
+    })
+    const copyButtons = wrapper.findAllComponents(CopyTextButton)
+    const remoteCopy = copyButtons.find((btn) => btn.props('ariaLabel') === '复制远端路径')
+    const monitorCopy = copyButtons.find((btn) => btn.props('ariaLabel') === '复制监控目录')
+    expect(remoteCopy?.props('text')).toBe('/remote')
+    expect(monitorCopy?.props('text')).toBe('/watch/a\n/watch/b')
+
+    for (const label of ['目录监控扫描', '编辑同步目录', '关联刮削目录', '删除同步目录']) {
+      const btn = wrapper.get(`button[aria-label="${label}"]`)
+      expect(btn.classes()).toContain('qms-card-tool')
+      expect(btn.classes()).toContain('is-circle')
+    }
+    expect(wrapper.get('button[aria-label="删除同步目录"]').classes()).toContain(
+      'qms-card-tool--danger',
+    )
   })
 
   it.each(['running', 'completed', 'failed', 'interrupted'])(

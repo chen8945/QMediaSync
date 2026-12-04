@@ -1,8 +1,8 @@
-export type ColorScheme = 'light' | 'dark'
+type ColorScheme = 'light' | 'dark'
 
 export type BuiltinThemeId = 'light' | 'dark' | 'starlight' | 'midnight-titanium'
 
-export interface ThemePreviewPalette {
+interface ThemePreviewPalette {
   canvas: string
   sidebar: string
   surface: string
@@ -92,17 +92,12 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
 
 const THEME_MAP = new Map<string, ThemeDefinition>(BUILTIN_THEMES.map((theme) => [theme.id, theme]))
 
-export function isBuiltinThemeId(value: unknown): value is BuiltinThemeId {
+function isBuiltinThemeId(value: unknown): value is BuiltinThemeId {
   return typeof value === 'string' && THEME_MAP.has(value)
 }
 
 export function isValidThemePreference(value: unknown): value is ThemePreference {
   return value === 'system' || isBuiltinThemeId(value)
-}
-
-export function getThemeDefinition(id: string | null | undefined): ThemeDefinition | undefined {
-  if (!id) return undefined
-  return THEME_MAP.get(id)
 }
 
 export function resolveThemeDefinition(

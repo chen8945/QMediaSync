@@ -119,7 +119,7 @@ describe('GlobalBackupProgressDialog 与无依赖懒挂载信号', () => {
         }),
     }
 
-    store.startProgressPolling('backup', undefined, http as never)
+    store.startProgressPolling('backup', http as never)
     expect(backupDialogActive.value).toBe(true)
     await flushPromises()
     expect(wrapper.get('[role="dialog"]').text()).toContain('备份进行中')
@@ -160,7 +160,7 @@ describe('GlobalBackupProgressDialog 与无依赖懒挂载信号', () => {
       }),
     }
 
-    store.startProgressPolling('restore', undefined, http as never, 'receipt-1')
+    store.startProgressPolling('restore', http as never, 'receipt-1')
     expect(backupDialogActive.value).toBe(true)
 
     await vi.advanceTimersByTimeAsync(3000)
@@ -222,7 +222,7 @@ describe('GlobalBackupProgressDialog 与无依赖懒挂载信号', () => {
       }),
     }
 
-    store.startProgressPolling('restore', undefined, http as never, 'receipt-2')
+    store.startProgressPolling('restore', http as never, 'receipt-2')
     await vi.advanceTimersByTimeAsync(3000)
     expect(wrapper.get('[role="dialog"]').text()).toContain('数据库恢复失败')
     expect(button(wrapper, '关闭')).toBeDefined()

@@ -333,15 +333,18 @@
         </el-form-item>
         <template v-if="form.enable_cron">
           <el-form-item label="Cron 表达式" prop="cron_expression">
-            <el-input
+            <CronPreviewInput
               v-model="form.cron_expression"
               placeholder="0 3 * * *"
               :disabled="loading"
               @change="validateCronExpression"
-            />
-            <div class="form-tip">
-              标准 Cron 表达式格式：分 时 日 月 周（例如：0 3 * * * 表示每天凌晨 3 点）
-            </div>
+            >
+              <template #help>
+                <div class="form-tip">
+                  标准 Cron 表达式格式：分 时 日 月 周（例如：0 3 * * * 表示每天凌晨 3 点）
+                </div>
+              </template>
+            </CronPreviewInput>
           </el-form-item>
           <el-form-item label="Cron 描述">
             <div class="cron-description">
@@ -438,6 +441,7 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import { navigateBackOrReplace } from '@/utils/navigation'
 import { sourceTypeOptions } from '@/utils/sourceTypeUtils'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
+import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
 import DirectorySelector from '@/components/files/DirectorySelector.vue'
 import type { CloudAccount } from '@/types/account'
 import type { DirInfo } from '@/types/files'
@@ -463,7 +467,9 @@ const directoryLoaded = shallowRef(false)
 const directoryLoadError = shallowRef('')
 
 const formRef = useTemplateRef<FormInstance>('formRef')
-const form = reactive<Omit<ScrapePath, 'is_running'>>({
+const form = reactive<
+  Omit<ScrapePath, 'is_running' | 'cron_expression'> & { cron_expression: string }
+>({
   id: 0,
   source_type: '115',
   account_id: 0,
@@ -516,8 +522,6 @@ const formRules: FormRules = {
     { required: true, message: '请选择目标目录', trigger: 'blur' },
     { min: 1, max: 500, message: '长度在 1 到 500 个字符', trigger: 'blur' },
   ],
-  source_path_id: [{ required: true, message: '请选择来源目录 ID', trigger: 'blur' }],
-  dest_path_id: [{ required: true, message: '请选择目标目录 ID', trigger: 'blur' }],
   scrape_type: [{ required: true, message: '请选择操作方式', trigger: 'change' }],
   rename_type: [
     {

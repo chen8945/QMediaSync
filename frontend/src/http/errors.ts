@@ -1,6 +1,8 @@
 import { isAxiosError, isCancel } from 'axios'
 import { isAPIResponse } from './envelope'
 
+export { isAxiosError }
+
 export type HttpErrorKind =
   | 'cancelled'
   | 'timeout'

@@ -197,6 +197,7 @@
       v-model="dialogVisible"
       :title="dialogType === 'add' ? '添加分类' : '编辑分类'"
       width="500px"
+      :close-on-click-modal="false"
       @close="handleDialogClose"
     >
       <el-form ref="formRef" :model="formData" :rules="formRules" label-width="100px">

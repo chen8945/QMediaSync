@@ -314,7 +314,6 @@ STRM 正则输入的语法预检：
 - `formatUnixDate(timestamp)`
 - `formatRelativeTime(value)`
 - `formatDateTime(timestamp)`：Unix 秒格式化为本地日期时间的规范出口。
-- `formatTimestamp`、`formatTime`：`formatDateTime` 的弃用兼容别名（`@deprecated`），新增代码统一使用 `formatDateTime`。
 - `formatDuration(seconds)`
 - `formatDurationMs(milliseconds)`：毫秒耗时显示，满一分钟后使用整秒的时分秒；同步任务对缺失毫秒值的历史回退由 `syncTaskStatusUtils.ts` 处理。
 

@@ -511,7 +511,7 @@ onUnmounted(() => {
 
 @media (max-width: 480px) {
   .el-aside.mobile-aside {
-    width: min(264px, 82vw);
+    width: min(250px, 82vw);
   }
 }
 </style>

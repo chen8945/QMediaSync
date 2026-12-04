@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import axios, { type InternalAxiosRequestConfig } from 'axios'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElTooltip } from 'element-plus'
 import { createPinia } from 'pinia'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -160,6 +160,7 @@ describe.each([
     await nextTick()
     return {
       wrapper,
+      adapter,
       pinia,
       pageStateStore: usePageStateStore(pinia),
       setRows: (rows: ReturnType<typeof makeRows>) => {
@@ -247,5 +248,85 @@ describe.each([
     expect(
       wrapper.get(`button[aria-label$="${label}任务 2 详情"]`).attributes('aria-expanded'),
     ).toBe('false')
+  })
+
+  it('挂载 .qms-table、即时分段筛选与页面级单例 fixed Tooltip（不在每行挂 el-tooltip）', async () => {
+    const { wrapper, adapter } = await mountQueue()
+
+    expect(wrapper.find('.qms-table.queue-table-desktop').exists()).toBe(true)
+
+    // 表格壳体内不挂载任何行级 el-tooltip，全页仅 1 个单例虚拟触发 fixed Tooltip
+    expect(wrapper.get('.queue-table-shell').findAllComponents(ElTooltip)).toHaveLength(0)
+    const tooltips = wrapper
+      .findAllComponents(ElTooltip)
+      .filter((tooltip) => tooltip.props('popperClass') === 'qms-contained-tooltip')
+    expect(tooltips).toHaveLength(1)
+    expect(tooltips[0]!.props('virtualTriggering')).toBe(true)
+    expect(tooltips[0]!.props('popperClass')).toBe('qms-contained-tooltip')
+    expect(tooltips[0]!.props('popperOptions')).toEqual({ strategy: 'fixed' })
+    expect(tooltips[0]!.props('visible')).toBe(false)
+
+    // 悬停任务摘要触发单例 Tooltip，移出后关闭
+    const summaryTrigger = wrapper.find('.desktop-task-summary-text')
+    await summaryTrigger.trigger('mouseenter')
+    await nextTick()
+    expect(tooltips[0]!.props('visible')).toBe(true)
+    expect(tooltips[0]!.props('content')).toContain('alpha.mkv')
+
+    await summaryTrigger.trigger('mouseleave')
+    await nextTick()
+    expect(tooltips[0]!.props('visible')).toBe(false)
+
+    // 悬停位置摘要复用同一个单例 Tooltip
+    const locationTrigger = wrapper.find('.desktop-location-summary')
+    await locationTrigger.trigger('mouseenter')
+    await nextTick()
+    expect(tooltips[0]!.props('visible')).toBe(true)
+    expect(tooltips[0]!.props('content')).toContain('/remote/alpha.mkv')
+    await locationTrigger.trigger('mouseleave')
+    await nextTick()
+    expect(tooltips[0]!.props('visible')).toBe(false)
+
+    // 分段筛选点选后立即带 status 参数请求后端
+    const segmented = wrapper.getComponent({ name: 'ElSegmented' })
+    const failedOption = wrapper
+      .findAll('.el-segmented__item')
+      .find((item) => item.text().includes('失败'))!
+    expect(failedOption).toBeDefined()
+    await failedOption.get('input').setValue(true)
+    await flushPromises()
+    expect(segmented.props('modelValue')).toBe(3)
+    const lastListCall = adapter.mock.calls
+      .filter(([config]) => !config.url?.endsWith('/status'))
+      .at(-1)
+    expect(lastListCall?.[0].params).toEqual({ page: 1, page_size: 20, status: 3 })
+
+    // 切换到移动端时同样挂载 .qms-table
+    setViewportWidth(375)
+    await vi.advanceTimersByTimeAsync(200)
+    await nextTick()
+    expect(wrapper.find('.qms-table.queue-table-mobile').exists()).toBe(true)
+  })
+
+  it('悬停行在刷新中被移除时自动清理脱离 DOM 的单例 Tooltip', async () => {
+    const { wrapper, setRows } = await mountQueue()
+    const singletonTooltip = wrapper
+      .findAllComponents(ElTooltip)
+      .find((tooltip) => tooltip.props('popperClass') === 'qms-contained-tooltip')!
+
+    const summaryTrigger = wrapper.find('.desktop-task-summary-text')
+    await summaryTrigger.trigger('mouseenter')
+    await nextTick()
+    expect(singletonTooltip.props('visible')).toBe(true)
+    expect(singletonTooltip.props('content')).toContain('alpha.mkv')
+
+    // 刷新后移除第 1 行，且不触发 mouseleave
+    setRows(makeRows(queue).slice(1))
+    const refreshBtn = wrapper.findAll('button').find((button) => button.text() === '刷新')!
+    await refreshBtn.trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(singletonTooltip.props('visible')).toBe(false)
   })
 })

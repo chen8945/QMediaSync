@@ -32,6 +32,7 @@ describe('useDeviceType', () => {
     })
 
     const wrapper = mount(Consumer)
+    expect(Object.keys(device ?? {})).toEqual(['isMobile'])
     expect(wrapper.text()).toBe('desktop')
     expect(resizeListenerCalls(addEventListener)).toHaveLength(1)
 

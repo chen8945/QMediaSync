@@ -42,7 +42,7 @@ describe('backup store 进度轮询', () => {
       }),
     }
     const store = useBackupStore()
-    store.startProgressPolling(type, undefined, http as never)
+    store.startProgressPolling(type, http as never)
     await vi.advanceTimersByTimeAsync(3000)
     expect(store.progress?.status).toBe('failed')
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -77,7 +77,7 @@ describe('backup store 进度轮询', () => {
       }),
     }
     const store = useBackupStore()
-    store.startProgressPolling('backup', undefined, http as never)
+    store.startProgressPolling('backup', http as never)
     await vi.advanceTimersByTimeAsync(3000)
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(ElMessage.warning).toHaveBeenCalledTimes(1)
@@ -158,7 +158,7 @@ describe('backup store 进度轮询', () => {
         }),
       }
       const store = useBackupStore()
-      store.startProgressPolling('backup', undefined, http as never)
+      store.startProgressPolling('backup', http as never)
       await vi.advanceTimersByTimeAsync(3000)
       expect(store.progress?.current_step).toBe('备份失败的安全原因。')
       expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('备份失败的安全原因。')
@@ -196,7 +196,7 @@ describe('backup store 进度轮询', () => {
       }),
     }
     const store = useBackupStore()
-    store.startProgressPolling(type, undefined, http as never)
+    store.startProgressPolling(type, http as never)
     await vi.advanceTimersByTimeAsync(3000)
     expect(store.progress?.status).toBe('completed')
     expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith(
@@ -226,7 +226,7 @@ describe('backup store 进度轮询', () => {
       }),
     }
     const store = useBackupStore()
-    store.startProgressPolling('backup', undefined, http as never)
+    store.startProgressPolling('backup', http as never)
     await vi.advanceTimersByTimeAsync(3000)
     expect(store.progress?.status).toBe('failed')
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('备份任务失败，请查看服务日志。')
@@ -262,7 +262,7 @@ describe('backup store 进度轮询', () => {
       }),
     }
     const store = useBackupStore()
-    store.startProgressPolling('restore', undefined, http as never, 'test-restore-receipt')
+    store.startProgressPolling('restore', http as never, 'test-restore-receipt')
     Object.defineProperty(document, 'hidden', { configurable: true, value: true })
     document.dispatchEvent(new Event('visibilitychange'))
     Object.defineProperty(document, 'hidden', { configurable: true, value: false })
@@ -307,7 +307,7 @@ describe('backup store 进度轮询', () => {
         }),
       }
       const store = useBackupStore()
-      store.startProgressPolling('restore', undefined, http as never, 'test-restore-receipt')
+      store.startProgressPolling('restore', http as never, 'test-restore-receipt')
       await vi.advanceTimersByTimeAsync(9000)
       expect(store.showProgressDialog).toBe(true)
       expect(store.progress?.status).toBe('failed')
@@ -328,7 +328,7 @@ describe('backup store 进度轮询', () => {
       get: vi.fn().mockRejectedValue(new HttpResponseError({ status: 503, data: null })),
     }
     const store = useBackupStore()
-    store.startProgressPolling('restore', undefined, http as never, 'test-restore-receipt')
+    store.startProgressPolling('restore', http as never, 'test-restore-receipt')
     await vi.advanceTimersByTimeAsync(12000)
     expect(http.get).toHaveBeenCalledTimes(3)
     expect(reload).not.toHaveBeenCalled()
@@ -392,7 +392,7 @@ describe('backup store 进度轮询', () => {
     }
     const store = useBackupStore()
 
-    store.startProgressPolling('backup', undefined, http as never)
+    store.startProgressPolling('backup', http as never)
     Object.defineProperty(document, 'hidden', { configurable: true, value: true })
     document.dispatchEvent(new Event('visibilitychange'))
     await vi.advanceTimersByTimeAsync(3000)
@@ -428,15 +428,11 @@ describe('backup store 进度轮询', () => {
     const newHttp = { get: vi.fn() }
     const store = useBackupStore()
 
-    store.startProgressPolling(type, undefined, oldHttp as never)
+    store.startProgressPolling(type, oldHttp as never)
     await vi.advanceTimersByTimeAsync(3000)
     expect(oldHttp.get).toHaveBeenCalledTimes(1)
 
-    store.startProgressPolling(
-      type === 'backup' ? 'restore' : 'backup',
-      undefined,
-      newHttp as never,
-    )
+    store.startProgressPolling(type === 'backup' ? 'restore' : 'backup', newHttp as never)
     oldRequest.resolve({
       status: 200,
       data: {
@@ -468,7 +464,7 @@ describe('backup store 进度轮询', () => {
     const http = { get: vi.fn(() => request.promise) }
     const store = useBackupStore()
 
-    store.startProgressPolling('backup', undefined, http as never)
+    store.startProgressPolling('backup', http as never)
     await vi.advanceTimersByTimeAsync(3000)
     Object.defineProperty(document, 'hidden', { configurable: true, value: true })
     document.dispatchEvent(new Event('visibilitychange'))
@@ -499,7 +495,7 @@ describe('backup store 进度轮询', () => {
       }),
     }
     const store = useBackupStore()
-    store.startProgressPolling('backup', undefined, http as never)
+    store.startProgressPolling('backup', http as never)
     await vi.advanceTimersByTimeAsync(7000)
     expect(http.get).toHaveBeenCalledTimes(3)
     expect(store.errorRetryCount).toBe(3)
@@ -527,7 +523,7 @@ describe('backup store 进度轮询', () => {
     if (kind === 'handled') markAuthInvalidationHandled(error)
     const http = { get: vi.fn().mockRejectedValue(error) }
     const store = useBackupStore()
-    store.startProgressPolling('restore', undefined, http as never)
+    store.startProgressPolling('restore', http as never)
     await vi.advanceTimersByTimeAsync(7000)
     expect(store.errorRetryCount).toBe(0)
     expect(ElMessage.error).not.toHaveBeenCalled()
@@ -542,7 +538,7 @@ describe('backup store 进度轮询', () => {
     }>()
     const http = { get: vi.fn(() => request.promise) }
     const store = useBackupStore()
-    store.startProgressPolling('backup', undefined, http as never)
+    store.startProgressPolling('backup', http as never)
     await vi.advanceTimersByTimeAsync(7000)
     expect(http.get).toHaveBeenCalledTimes(1)
     store.stopProgressPolling()
@@ -591,7 +587,7 @@ describe('backup store 进度轮询', () => {
       post: vi.fn().mockResolvedValue(restartStatus({ restart_requested: true, ...overrides })),
     }
     const store = useBackupStore()
-    store.startProgressPolling('restore', undefined, http as never, 'test-restore-receipt')
+    store.startProgressPolling('restore', http as never, 'test-restore-receipt')
     await vi.advanceTimersByTimeAsync(3000)
     return { store, http }
   }

@@ -110,9 +110,21 @@ const mountPage = async (transport = createHTTP()) => {
   return wrapper
 }
 const click = async (wrapper: VueWrapper, text: string) => {
-  const button = wrapper.findAll('button').find((item) => item.text() === text)
+  const button = wrapper
+    .findAll('button')
+    .find((item) => item.text() === text || item.attributes('aria-label') === text)
   expect(button, text).toBeDefined()
   await button!.trigger('click')
+  await flushPromises()
+}
+const confirmAuthorize = async (wrapper: VueWrapper) => {
+  await click(wrapper, '授权')
+  const confirm = wrapper
+    .get('.qms-inline-confirm')
+    .findAll('button')
+    .find((item) => item.text() === '前往授权')
+  expect(confirm, '前往授权').toBeDefined()
+  await confirm!.trigger('click')
   await flushPromises()
 }
 const dialog = (wrapper: VueWrapper, title: string) =>
@@ -170,7 +182,7 @@ describe('云盘账号请求失败', () => {
       },
     }))
     const wrapper = await mountPage(transport)
-    await click(wrapper, '删除')
+    await click(wrapper, '删除账号')
     expect(transport.calls('/api/account/delete')).toHaveLength(1)
     expect(transport.calls('/api/account/list')).toHaveLength(2)
     if (hasMessage)
@@ -334,7 +346,7 @@ describe('云盘账号请求失败', () => {
       data: { status: 200, data: null, message, warnings: [warning] },
     }))
     const wrapper = await mountPage(transport)
-    await click(wrapper, '编辑')
+    await click(wrapper, '编辑账号')
     await click(dialog(wrapper, '编辑账号'), '确定')
     expect(ElMessage.warning).toHaveBeenCalledWith(`${message}；${warning}`)
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -354,7 +366,7 @@ describe('云盘账号请求失败', () => {
       ],
     )
     const wrapper = await mountPage(transport)
-    await click(wrapper, '编辑')
+    await click(wrapper, '编辑账号')
     const form = dialog(wrapper, '编辑 OpenList 账号')
     await form.get('input[placeholder="请输入令牌"]').setValue('token-private')
     await click(form, '确定')
@@ -401,7 +413,7 @@ describe('云盘账号请求失败', () => {
         ],
       )
       const wrapper = await mountPage(transport)
-      await click(wrapper, '编辑')
+      await click(wrapper, '编辑账号')
       const form = dialog(wrapper, '编辑 OpenList 账号')
       await form.get('input[placeholder="请输入令牌"]').setValue('token-private')
       await form.get('input[placeholder="请输入账号备注"]').setValue('测试重复备注')
@@ -432,11 +444,11 @@ describe('云盘账号请求失败', () => {
     },
   )
 
-  it.each(['编辑', '删除'])('%s 的 请求失败不成功、不刷新', async (action) => {
+  it.each(['编辑账号', '删除账号'])('%s 的请求失败不成功、不刷新', async (action) => {
     const transport = createHTTP(() => failure())
     const wrapper = await mountPage(transport)
     await click(wrapper, action)
-    if (action === '编辑') {
+    if (action === '编辑账号') {
       const form = dialog(wrapper, '编辑账号')
       await form.get('input[placeholder="请输入账号备注"]').setValue('修改保留')
       await click(form, '确定')
@@ -448,6 +460,21 @@ describe('云盘账号请求失败', () => {
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('账号操作失败，请稍后重试')
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(transport.calls('/api/account/list')).toHaveLength(1)
+  })
+
+  it('账号表单弹窗禁用遮罩关闭，卡片辅助按钮统一为中性圆形工具按钮', async () => {
+    const wrapper = await mountPage()
+    const editBtn = wrapper.get('button[aria-label="编辑账号"]')
+    const deleteBtn = wrapper.get('button[aria-label="删除账号"]')
+    expect(editBtn.classes()).toContain('qms-card-tool')
+    expect(editBtn.classes()).toContain('is-circle')
+    expect(deleteBtn.classes()).toContain('qms-card-tool')
+    expect(deleteBtn.classes()).toContain('qms-card-tool--danger')
+
+    await click(wrapper, '添加账号')
+    expect(dialog(wrapper, '添加账号').props('closeOnClickModal')).toBe(false)
+    await click(wrapper, '编辑账号')
+    expect(dialog(wrapper, '编辑账号').props('closeOnClickModal')).toBe(false)
   })
 })
 
@@ -484,7 +511,7 @@ describe('网盘状态请求和列表生命周期', () => {
       const wrapper = await mountPage(transport)
       expect(refreshButtons(wrapper)[0]!.props('loading')).toBe(true)
 
-      await click(wrapper, '删除')
+      await click(wrapper, '删除账号')
       expect(wrapper.findAll('.account-card')).toHaveLength(0)
       expect(wrapper.text()).toContain('暂无网盘账号')
 
@@ -681,7 +708,8 @@ describe('云盘 OAuth 请求和生命周期', () => {
       [{ ...account, source_type }],
     )
     const wrapper = await mountPage(transport)
-    await click(wrapper, '授权')
+    await confirmAuthorize(wrapper)
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     expect(transport.calls(`/api/${source_type}/oauth-url`)[0]!.params).toEqual({
       account_id: 42,
       redirect_url: window.location.href,
@@ -693,13 +721,36 @@ describe('云盘 OAuth 请求和生命周期', () => {
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
 
-  it.each(['cancel', 'close'])('取消授权确认 %s 不请求、不提示', async (reason) => {
-    vi.mocked(ElMessageBox.confirm).mockRejectedValue(reason)
-    const transport = createHTTP()
+  it.each(['button', 'escape'] as const)(
+    '通过 %s 取消授权就地气泡确认不请求、不提示',
+    async (mode) => {
+      const transport = createHTTP()
+      const wrapper = await mountPage(transport)
+      await click(wrapper, '授权')
+      if (mode === 'button') {
+        const cancel = wrapper
+          .get('.qms-inline-confirm')
+          .findAll('button')
+          .find((item) => item.text() === '取消')!
+        await cancel.trigger('click')
+      } else {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      }
+      await flushPromises()
+      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+      expect(transport.calls('/api/115/oauth-url')).toHaveLength(0)
+      expect(ElMessage.error).not.toHaveBeenCalled()
+    },
+  )
+
+  it('115 PKCE 账号直接打开二维码授权弹窗而不经过 OAuth 跳转气泡确认', async () => {
+    const transport = createHTTP(undefined, [
+      { ...account, auth_source_type: 'built_in_appid', auth_provider: 'official_pkce' },
+    ])
     const wrapper = await mountPage(transport)
     await click(wrapper, '授权')
-    expect(transport.calls('/api/115/oauth-url')).toHaveLength(0)
-    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(wrapper.find('.qms-inline-confirm').exists()).toBe(false)
+    expect(wrapper.getComponent(V115AuthorizationDialog).props('visible')).toBe(true)
   })
 
   it('更换授权准备业务失败不启动 OAuth、不改变账号', async () => {
@@ -834,7 +885,7 @@ describe('云盘 OAuth 请求和生命周期', () => {
       config.url?.endsWith('/oauth-url') ? oauthURL : pending.promise,
     )
     const wrapper = await mountPage(transport)
-    await click(wrapper, '授权')
+    await confirmAuthorize(wrapper)
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
     document.dispatchEvent(new Event('visibilitychange'))
     await vi.advanceTimersByTimeAsync(6000)
@@ -857,7 +908,7 @@ describe('云盘 OAuth 请求和生命周期', () => {
     const pending = deferred<Reply>()
     const transport = createHTTP(() => pending.promise)
     const wrapper = await mountPage(transport)
-    await click(wrapper, '授权')
+    await confirmAuthorize(wrapper)
     wrapper.unmount()
     pending.resolve(oauthURL)
     await flushPromises()

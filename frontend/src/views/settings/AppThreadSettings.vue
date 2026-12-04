@@ -226,34 +226,31 @@
         </el-form-item>
       </section>
 
-      <div class="form-actions">
-        <el-button
-          type="success"
-          @click="saveSettings"
-          :loading="loading"
-          :disabled="!configLoaded"
-          size="large"
-          :icon="Check"
-        >
-          保存设置
-        </el-button>
-        <el-button v-if="!configLoaded" :loading="loading" @click="fetchThreadSettings">
-          重新加载
-        </el-button>
-      </div>
+      <ResponsiveActionBar :is-mobile="checkIsMobile">
+        <template #actions>
+          <el-button
+            type="primary"
+            @click="saveSettings"
+            :loading="loading"
+            :disabled="!configLoaded"
+            size="large"
+            :icon="Check"
+          >
+            保存设置
+          </el-button>
+          <el-button v-if="!configLoaded" :loading="loading" @click="fetchThreadSettings">
+            重新加载
+          </el-button>
+        </template>
+      </ResponsiveActionBar>
     </el-form>
 
     <!-- 保存状态显示 -->
-    <el-alert
-      v-if="saveStatus"
-      ref="feedbackRef"
-      :title="saveStatus.title"
-      :type="saveStatus.type"
-      :description="saveStatus.description"
-      :closable="true"
-      @close="saveStatus = null"
-      show-icon
+    <SettingsFeedbackAlert
+      :status="saveStatus"
+      :auto-close-ms="3000"
       class="save-status"
+      @close="saveStatus = null"
     />
     <div class="security-content">
       <div class="warning-section">
@@ -267,11 +264,19 @@
         </el-alert>
       </div>
     </div>
+
+    <SettingsDirtyBar
+      :dirty="isDirty"
+      :saving="loading"
+      :save-disabled="!configLoaded"
+      @save="saveSettings"
+      @discard="discard"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, onMounted, onBeforeUnmount } from 'vue'
+import { reactive, ref, onMounted } from 'vue'
 import { Check } from '@element-plus/icons-vue'
 import { THREAD_LIMITS } from '@/constants/validation'
 import { useHttpClient } from '@/http/client'
@@ -283,8 +288,13 @@ import {
   type ThreadSettings as ThreadSettingsPayload,
 } from '@/api/systemSettings'
 import { useDeviceType } from '@/composables/useDeviceType'
-import { useFeedbackScroll } from '@/composables/useFeedbackScroll'
+import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import PageHeader from '@/components/common/PageHeader.vue'
+import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
+import SettingsFeedbackAlert, {
+  type SettingsFeedback,
+} from '@/components/common/SettingsFeedbackAlert.vue'
 
 interface ThreadSettings {
   downloadThreads: number
@@ -304,23 +314,11 @@ interface ThreadSettings {
   uploadRapidWaitSkipUpload: boolean
 }
 
-interface SaveStatus {
-  title: string
-  type: 'success' | 'warning' | 'error' | 'info'
-  description: string
-}
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
 const loading = ref(false)
 const configLoaded = ref(false)
-const saveStatus = ref<SaveStatus | null>(null)
-const { feedbackRef, revealFeedback } = useFeedbackScroll(saveStatus)
-let saveStatusTimer: ReturnType<typeof setTimeout> | undefined
-const clearSaveStatusTimer = () => {
-  clearTimeout(saveStatusTimer)
-  saveStatusTimer = undefined
-}
-onBeforeUnmount(clearSaveStatusTimer)
+const saveStatus = ref<SettingsFeedback | null>(null)
 
 // 表单数据
 const formData = reactive<ThreadSettings>({
@@ -340,6 +338,7 @@ const formData = reactive<ThreadSettings>({
   uploadRapidWaitForceSizeMB: 0,
   uploadRapidWaitSkipUpload: false,
 })
+const { isDirty, markSaved, reset: resetDirty, discard } = useSettingsDirty(formData)
 
 const bytesToMB = (value: number | undefined): number => {
   if (!value || value <= 0) {
@@ -363,7 +362,6 @@ onMounted(async () => {
 // 获取线程设置
 async function fetchThreadSettings() {
   if (loading.value) return
-  clearSaveStatusTimer()
   saveStatus.value = null
   try {
     loading.value = true
@@ -389,14 +387,21 @@ async function fetchThreadSettings() {
     formData.uploadRapidWaitForceSizeMB = bytesToMB(settings.upload_rapid_wait_force_size)
     formData.uploadRapidWaitSkipUpload = settings.upload_rapid_wait_skip_upload === 1
     configLoaded.value = true
+    markSaved()
   } catch (error) {
+    if (!configLoaded.value) resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '获取线程设置失败，请稍后重试',
       publicMessages: systemSettingsPublicMessages,
     })
     if (!parsed.shouldNotify) return
     console.error('获取线程设置失败：', parsed.diagnostics)
-    saveStatus.value = { title: '获取线程设置失败', type: 'error', description: parsed.message }
+    saveStatus.value = {
+      title: '获取线程设置失败',
+      type: 'error',
+      description: parsed.message,
+      reveal: false,
+    }
   } finally {
     loading.value = false
   }
@@ -405,7 +410,6 @@ async function fetchThreadSettings() {
 // 保存线程设置
 async function saveSettings() {
   if (!configLoaded.value || loading.value) return
-  clearSaveStatusTimer()
   saveStatus.value = null
   const uploadThreads = formData.uploadThreads
   if (
@@ -419,7 +423,6 @@ async function saveSettings() {
       type: 'error',
       description: `同时上传任务数必须是 ${THREAD_LIMITS.uploadThreads.min} 到 ${THREAD_LIMITS.uploadThreads.max} 的整数`,
     }
-    void revealFeedback()
     return
   }
 
@@ -444,7 +447,9 @@ async function saveSettings() {
       upload_rapid_wait_skip_upload: formData.uploadRapidWaitSkipUpload ? 1 : 0,
     }
 
+    const savedForm = { ...formData }
     const result = await saveThreadSettings(http, payload)
+    markSaved(savedForm)
 
     saveStatus.value = {
       title: result.warnings.length ? '线程设置已保存，尚未完全生效' : '保存成功',
@@ -452,12 +457,6 @@ async function saveSettings() {
       description: result.warnings.length
         ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
         : result.message?.trim() || '线程设置已成功保存',
-    }
-
-    if (!result.warnings.length) {
-      saveStatusTimer = setTimeout(() => {
-        saveStatus.value = null
-      }, 3000)
     }
   } catch (error) {
     const parsed = parseHttpError(error, {
@@ -473,7 +472,6 @@ async function saveSettings() {
     }
   } finally {
     loading.value = false
-    void revealFeedback()
   }
 }
 </script>
@@ -524,16 +522,8 @@ async function saveSettings() {
   line-height: 1.5;
 }
 
-.form-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-}
-
 .save-status {
   margin-top: 16px;
-  border-radius: var(--qms-radius-inner);
 }
 
 .security-content {

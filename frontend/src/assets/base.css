@@ -1,11 +1,3 @@
-/* 兼容过渡：Wave 2B 全面迁移前仍引用旧品牌渐变变量的组件自动跟随主题图标渐变。 */
-:root {
-  --qms-gradient-brand: var(
-    --qms-icon-bg,
-    linear-gradient(150deg, #2e9bff 0%, #0070f3 56%, #3b46d6 100%)
-  );
-}
-
 *,
 *::before,
 *::after {

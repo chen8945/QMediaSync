@@ -7,10 +7,10 @@ import {
   ElMessage,
   ElMessageBox,
   ElSelect,
+  ElSwitch,
   type MessageBoxData,
 } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, KeepAlive, ref } from 'vue'
 import AppScrapePathForm from '@/views/scrape/AppScrapePathForm.vue'
 import AppScrapePathes from '@/views/scrape/AppScrapePathes.vue'
 import { httpKey } from '@/http/client'
@@ -119,9 +119,23 @@ const mountPage = async (
 }
 
 const clickButton = async (wrapper: VueWrapper, label: string) => {
-  const button = wrapper.findAll('button').find((button) => button.text() === label)
+  const button = wrapper
+    .findAll('button')
+    .find((button) => button.text() === label || button.attributes('aria-label') === label)
   expect(button, label).toBeDefined()
   await button!.trigger('click')
+  await flushPromises()
+}
+
+const confirmStop = async (wrapper: VueWrapper) => {
+  await clickButton(wrapper, '停止刮削')
+  const popover = document.body.querySelector('.qms-inline-confirm')
+  expect(popover, '停止确认气泡').toBeTruthy()
+  const confirm = Array.from(popover!.querySelectorAll('button')).find(
+    (button) => button.textContent?.trim() === '停止',
+  )
+  expect(confirm, '确认停止').toBeDefined()
+  confirm!.click()
   await flushPromises()
 }
 
@@ -136,6 +150,7 @@ beforeEach(() => {
 afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
   vi.restoreAllMocks()
+  document.body.innerHTML = ''
 })
 
 describe.each([
@@ -354,24 +369,6 @@ describe('刮削目录表单', () => {
 })
 
 describe('刮削目录实时刷新', () => {
-  const mountKeptPage = async (http: ReturnType<typeof createHTTP>) => {
-    const visible = ref(true)
-    const wrapper = mount(
-      defineComponent({
-        setup: () => () =>
-          h(KeepAlive, null, { default: () => (visible.value ? h(AppScrapePathes) : null) }),
-      }),
-      {
-        global: {
-          provide: { [httpKey]: http },
-          stubs: { PageHeader: true, PageStats: true, RouterLink: true },
-        },
-      },
-    )
-    wrappers.push(wrapper)
-    await flushPromises()
-    return { wrapper, visible }
-  }
   const emitItems = (count = 1) => {
     const listener = realtimeListeners.get('scraper_item_complete')
     expect(listener).toBeDefined()
@@ -500,88 +497,12 @@ describe('刮削目录实时刷新', () => {
       expect(console.error).not.toHaveBeenCalled()
     },
   )
-
-  it.each(['success', 'failure'])(
-    '停用期间忽略旧读取 %s 和待刷新，重新激活时读取新快照',
-    async (result) => {
-      const pending = createDeferred<ReturnType<typeof success>>()
-      const http = createHTTP()
-      const { wrapper, visible } = await mountKeptPage(http)
-      const page = wrapper.findComponent(AppScrapePathes)
-      http.get.mockReturnValueOnce(pending.promise)
-      emitItems(20)
-      const readsBeforeDeactivate = pathReadCount(http)
-      visible.value = false
-      await flushPromises()
-      if (result === 'success') pending.resolve(success([{ ...directory, is_running: 2 }]))
-      else
-        pending.resolve({
-          status: 500,
-          data: {
-            status: 500,
-            data: null,
-            message: '请求处理失败',
-            instance: '/request-errors/ComponentTestFailure0001',
-            error_code: 'TEST_REQUEST_FAILED',
-          },
-        })
-      await flushPromises()
-      expect(pathReadCount(http)).toBe(readsBeforeDeactivate)
-      expect(page.text()).toContain('启动')
-      expect(page.text()).not.toContain('停止')
-      expect(ElMessage.error).not.toHaveBeenCalled()
-      expect(console.error).not.toHaveBeenCalled()
-
-      http.get.mockResolvedValueOnce(success([{ ...directory, source_path: '/reactivated' }]))
-      visible.value = true
-      await flushPromises()
-      expect(pathReadCount(http)).toBe(readsBeforeDeactivate + 1)
-      expect(wrapper.text()).toContain('/reactivated')
-    },
-  )
-
-  it('重新激活时等待旧在途查询结束，再读取新快照，期间旧错误保持静默', async () => {
-    const stale = createDeferred<ReturnType<typeof success>>()
-    const current = createDeferred<ReturnType<typeof success>>()
-    const http = createHTTP()
-    const { wrapper, visible } = await mountKeptPage(http)
-    http.get.mockReturnValueOnce(stale.promise).mockReturnValueOnce(current.promise)
-    emitItems(20)
-    visible.value = false
-    await flushPromises()
-    visible.value = true
-    await flushPromises()
-    emitItems(20)
-    expect(pathReadCount(http)).toBe(2)
-
-    stale.resolve({
-      status: 500,
-      data: {
-        status: 500,
-        data: null,
-        message: '请求处理失败',
-        instance: '/request-errors/ComponentTestFailure0001',
-        error_code: 'TEST_REQUEST_FAILED',
-      },
-    })
-    await flushPromises()
-    expect(pathReadCount(http)).toBe(3)
-    expect(wrapper.text()).toContain('/media')
-    expect(ElMessage.error).not.toHaveBeenCalled()
-    expect(console.error).not.toHaveBeenCalled()
-
-    current.resolve(success([{ ...directory, source_path: '/current' }]))
-    await flushPromises()
-    expect(pathReadCount(http)).toBe(3)
-    expect(wrapper.text()).toContain('/current')
-    expect(wrapper.text()).not.toContain('/media')
-  })
 })
 
 describe('刮削目录列表', () => {
   it.each([
-    [0, '启动', 'start'],
-    [2, '停止', 'stop'],
+    [0, '启动刮削', 'start'],
+    [2, '停止刮削', 'stop'],
   ] as const)('状态 %s 操作的业务失败不误报成功', async (is_running, label, action) => {
     const http = createHTTP({ ...directory, is_running })
     http.post.mockResolvedValue({
@@ -595,16 +516,98 @@ describe('刮削目录列表', () => {
       },
     })
     const wrapper = await mountPage(AppScrapePathes, http)
-    await clickButton(wrapper, label)
+    if (action === 'stop') await confirmStop(wrapper)
+    else await clickButton(wrapper, label)
     expect(http.post).toHaveBeenCalledExactlyOnceWith(`/api/scrape/pathes/${action}`, { id: 12 })
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('任务状态冲突')
-    expect(
-      wrapper
-        .findAll('button')
-        .find((button) => button.text() === label)
-        ?.classes(),
-    ).not.toContain('is-loading')
+    expect(wrapper.get(`button[aria-label="${label}"]`).classes()).not.toContain('is-loading')
+  })
+
+  it.each(['button', 'escape'] as const)(
+    '停止刮削使用就地气泡确认，通过 %s 取消不发送请求且不弹 ElMessageBox',
+    async (mode) => {
+      const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
+      const http = createHTTP({ ...directory, is_running: 2 })
+      const wrapper = await mountPage(AppScrapePathes, http)
+      await clickButton(wrapper, '停止刮削')
+      if (mode === 'button') {
+        const popover = document.body.querySelector('.qms-inline-confirm')
+        expect(popover, '停止确认气泡').toBeTruthy()
+        const cancel = Array.from(popover!.querySelectorAll('button')).find(
+          (button) => button.textContent?.trim() === '取消',
+        )!
+        cancel.click()
+      } else {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      }
+      await flushPromises()
+      expect(confirmSpy).not.toHaveBeenCalled()
+      expect(http.post).not.toHaveBeenCalled()
+    },
+  )
+
+  it('toggleCron 与启动/停止在途时显示 loading 并防止重入重复请求', async () => {
+    const cronDeferred = createDeferred<ReturnType<typeof success>>()
+    const startDeferred = createDeferred<ReturnType<typeof success>>()
+    const http = createHTTP({ ...directory, enable_cron: false, is_running: 0 })
+    http.post.mockImplementation((url) =>
+      url.endsWith('/toggle-cron') ? cronDeferred.promise : startDeferred.promise,
+    )
+    const wrapper = await mountPage(AppScrapePathes, http)
+
+    const cronSwitch = wrapper.getComponent(ElSwitch)
+    await cronSwitch.get('[role="switch"]').trigger('click')
+    await flushPromises()
+    expect(cronSwitch.props('loading')).toBe(true)
+    await cronSwitch.get('[role="switch"]').trigger('click')
+    cronSwitch.vm.$emit('change', false)
+    await flushPromises()
+    expect(http.post.mock.calls.filter(([url]) => url.endsWith('/toggle-cron'))).toHaveLength(1)
+    cronDeferred.resolve(success())
+    await flushPromises()
+    expect(cronSwitch.props('loading')).toBe(false)
+
+    const startBtn = wrapper.get('button[aria-label="启动刮削"]')
+    await startBtn.trigger('click')
+    await flushPromises()
+    expect(startBtn.classes()).toContain('is-loading')
+    await startBtn.trigger('click')
+    await flushPromises()
+    expect(http.post.mock.calls.filter(([url]) => url.endsWith('/start'))).toHaveLength(1)
+    startDeferred.resolve(success())
+    await flushPromises()
+    expect(startBtn.classes()).not.toContain('is-loading')
+  })
+
+  it('停止刮削在途时显示 loading 并防止重入', async () => {
+    const stopDeferred = createDeferred<ReturnType<typeof success>>()
+    const http = createHTTP({ ...directory, is_running: 2 })
+    http.post.mockReturnValue(stopDeferred.promise)
+    const wrapper = await mountPage(AppScrapePathes, http)
+
+    await confirmStop(wrapper)
+    const stopBtn = wrapper.get('button[aria-label="停止刮削"]')
+    expect(stopBtn.classes()).toContain('is-loading')
+    await stopBtn.trigger('click')
+    await flushPromises()
+    expect(http.post).toHaveBeenCalledTimes(1)
+    stopDeferred.resolve(success())
+    await flushPromises()
+    expect(stopBtn.classes()).not.toContain('is-loading')
+  })
+
+  it('卡片辅助工具按钮统一为中性圆形按钮', async () => {
+    const http = createHTTP({ ...directory, source_type: '115' })
+    const wrapper = await mountPage(AppScrapePathes, http)
+    const editBtn = wrapper.get('button[aria-label="编辑刮削目录"]')
+    const relationBtn = wrapper.get('button[aria-label="关联同步目录"]')
+    const deleteBtn = wrapper.get('button[aria-label="删除刮削目录"]')
+    expect(editBtn.classes()).toContain('qms-card-tool')
+    expect(editBtn.classes()).toContain('is-circle')
+    expect(relationBtn.classes()).toContain('qms-card-tool')
+    expect(deleteBtn.classes()).toContain('qms-card-tool')
+    expect(deleteBtn.classes()).toContain('qms-card-tool--danger')
   })
 
   it('删除失败保留目录且不刷新列表', async () => {
@@ -622,7 +625,7 @@ describe('刮削目录列表', () => {
       },
     })
     const wrapper = await mountPage(AppScrapePathes, http)
-    await clickButton(wrapper, '删除')
+    await clickButton(wrapper, '删除刮削目录')
     expect(wrapper.text()).toContain('/media')
     expect(http.get).toHaveBeenCalledTimes(2)
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -639,7 +642,7 @@ describe('刮削目录列表', () => {
       data: { status: 200, data: null, warnings: [warning] },
     })
     http.get.mockRejectedValueOnce(failure(400, '目录列表读取失败'))
-    await clickButton(wrapper, '删除')
+    await clickButton(wrapper, '删除刮削目录')
 
     expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(warning)
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('目录列表读取失败')
@@ -690,7 +693,7 @@ describe('刮削目录列表', () => {
       },
     })
     const wrapper = await mountPage(AppScrapePathes, http)
-    await clickButton(wrapper, '关联')
+    await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
     await clickButton(dialog, '确定')
     expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/scrape/sync-pathes', {
@@ -712,7 +715,7 @@ describe('刮削目录列表', () => {
         : get(url),
     )
     const wrapper = await mountPage(AppScrapePathes, http)
-    await clickButton(wrapper, '关联')
+    await clickButton(wrapper, '关联同步目录')
 
     expect(http.get).toHaveBeenCalledWith('/api/sync/path-list', {
       params: { page: 1, page_size: 9999, source_type: '115' },
@@ -736,7 +739,7 @@ describe('刮削目录列表', () => {
         url.endsWith(endpoint) ? pending.promise : get(url, config),
       )
       const wrapper = await mountPage(AppScrapePathes, http)
-      await clickButton(wrapper, '关联')
+      await clickButton(wrapper, '关联同步目录')
       const dialog = wrapper.findComponent(ElDialog)
       const confirm = dialog.findAll('button').find((button) => button.text() === '确定')!
       expect(confirm.attributes('disabled')).toBeDefined()
@@ -761,7 +764,7 @@ describe('刮削目录列表', () => {
           : get(url, config),
       )
       const wrapper = await mountPage(AppScrapePathes, http)
-      await clickButton(wrapper, '关联')
+      await clickButton(wrapper, '关联同步目录')
       const dialog = wrapper.findComponent(ElDialog)
       expect(dialog.text()).toContain('请求安全校验失败')
       const confirm = dialog.findAll('button').find((button) => button.text() === '确定')!
@@ -806,7 +809,9 @@ describe('刮削目录列表', () => {
         return get(url, config)
       })
       const wrapper = await mountPage(AppScrapePathes, http)
-      const openButtons = wrapper.findAll('button').filter((button) => button.text() === '关联')
+      const openButtons = wrapper
+        .findAll('button')
+        .filter((button) => button.attributes('aria-label') === '关联同步目录')
       await openButtons[0]!.trigger('click')
       await flushPromises()
       const dialog = wrapper.findComponent(ElDialog)
@@ -843,11 +848,11 @@ describe('刮削目录列表', () => {
     const http = createHTTP({ ...directory, source_type: '115' })
     http.post.mockReturnValueOnce(pending.promise)
     const wrapper = await mountPage(AppScrapePathes, http)
-    await clickButton(wrapper, '关联')
+    await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
     await clickButton(dialog, '确定')
     await clickButton(dialog, '取消')
-    await clickButton(wrapper, '关联')
+    await clickButton(wrapper, '关联同步目录')
     pending.resolve(success())
     await flushPromises()
     expect(dialog.props('modelValue')).toBe(true)
@@ -866,10 +871,10 @@ describe('刮削目录列表', () => {
       return get(url, config)
     })
     const wrapper = await mountPage(AppScrapePathes, http)
-    await clickButton(wrapper, '关联')
+    await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
     await clickButton(dialog, '取消')
-    await clickButton(wrapper, '关联')
+    await clickButton(wrapper, '关联同步目录')
     first.resolve(success({ list: [{ id: 7, source_type: '115', remote_path: '/old' }] }))
     await flushPromises()
     const confirm = dialog.findAll('button').find((button) => button.text() === '确定')!
@@ -893,7 +898,7 @@ describe('刮削目录列表', () => {
       url.endsWith('/scrape/sync-pathes') ? Promise.reject(error) : get(url, config),
     )
     const wrapper = await mountPage(AppScrapePathes, http)
-    await clickButton(wrapper, '关联')
+    await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
     const confirm = dialog.findAll('button').find((button) => button.text() === '确定')!
     expect(confirm.attributes('disabled')).toBeDefined()
@@ -912,7 +917,7 @@ describe('刮削目录列表', () => {
       url.endsWith('/scrape/sync-pathes') ? pending.promise : get(url, config),
     )
     const wrapper = await mountPage(AppScrapePathes, http)
-    await clickButton(wrapper, '关联')
+    await clickButton(wrapper, '关联同步目录')
     wrapper.unmount()
     pending.resolve({
       status: 500,

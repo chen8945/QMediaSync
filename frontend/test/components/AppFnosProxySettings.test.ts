@@ -170,9 +170,9 @@ describe('飞牛影视反代设置', () => {
     expect(wrapper.text()).not.toContain('连接地址示例')
     expect(wrapper.text()).not.toContain('已保存配置')
     expect(button(wrapper, '保存设置').classes()).toEqual(
-      expect.arrayContaining(['el-button--success', 'el-button--large']),
+      expect.arrayContaining(['el-button--primary', 'el-button--large']),
     )
-    expect(wrapper.find('.responsive-action-bar').exists()).toBe(false)
+    expect(wrapper.find('.responsive-action-bar.qms-action-bar').exists()).toBe(true)
     expect(actions.text()).toBe('保存设置')
     expect(wrapper.text()).not.toContain('修改设置可能中断当前飞牛播放连接')
     expect(wrapper.text()).toContain('在飞牛影视网页和支持 Emby 连接方式的播放器中播放 STRM 媒体')
@@ -373,5 +373,48 @@ describe('飞牛影视反代设置', () => {
     wrapper.unmount()
     await flushPromises()
     expect(write).not.toHaveBeenCalled()
+  })
+
+  it('修改配置显示未保存吸底条，放弃更改恢复原值，保存后清零；加载失败不误报且不滚动', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return DOMRect.fromRect({
+        y: this.classList.contains('settings-feedback') ? window.innerHeight + 40 : 0,
+        width: 400,
+        height: 80,
+      })
+    })
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
+    const failed = await mountSettings(settings(), true)
+    expect(failed.wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+    expect(scroll).not.toHaveBeenCalled()
+    scroll.mockRestore()
+
+    const initial = settings()
+    initial.config = {
+      enabled: true,
+      fnos_url: 'http://fnos:8005',
+      path_mappings: [{ fnos_root: '/vol1/strm', local_root: '/media/strm' }],
+    }
+    const { wrapper, write, save } = await mountSettings(initial)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    const urlInput = wrapper.get('input[aria-label="飞牛影视地址"]')
+    await urlInput.setValue('http://fnos-changed:8005')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    await button(wrapper, '放弃更改').trigger('click')
+    await flushPromises()
+    expect((urlInput.element as HTMLInputElement).value).toBe('http://fnos:8005')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    await urlInput.setValue('http://fnos-saved:8005')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+    const saved = structuredClone(initial)
+    saved.config.fnos_url = 'http://fnos-saved:8005'
+    write.mockResolvedValueOnce({ status: 200, message: '', data: saved })
+    await save()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
   })
 })

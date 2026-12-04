@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   FetchRequestError,
   HttpResponseError,
+  isAxiosError,
   markAuthInvalidationHandled,
   parseHttpError,
 } from '@/http/errors'
@@ -256,5 +257,10 @@ describe('公共 HTTP 错误解析', () => {
       shouldNotify: false,
       response: error.response,
     })
+  })
+
+  it('统一转发 isAxiosError 供领域 API 复用而无需直接导入 axios', () => {
+    expect(isAxiosError(new AxiosError('boom', 'ERR_NETWORK'))).toBe(true)
+    expect(isAxiosError(new Error('plain'))).toBe(false)
   })
 })

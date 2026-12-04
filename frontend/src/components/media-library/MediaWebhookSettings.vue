@@ -33,7 +33,7 @@ const copyWebhookUrl = async () => {
 </script>
 
 <template>
-  <el-card class="settings-card webhook-card" shadow="hover">
+  <el-card class="settings-card webhook-card" shadow="never">
     <template #header>
       <h3 class="card-title">通知链接配置</h3>
       <p class="card-subtitle">连接 {{ productName }} 与 QMediaSync</p>
@@ -93,7 +93,7 @@ const copyWebhookUrl = async () => {
         :disabled="disabled"
         aria-label="发送媒体通知"
       />
-      <p class="form-help">只控制本服务器的通知发送，渠道和事件规则在通知管理中统一设置。</p>
+      <p class="form-help">只控制本服务器的通知发送，渠道和事件规则在通知渠道中统一设置。</p>
     </el-form-item>
     <el-form-item label="播放通知显示剧情简介" prop="enable_playback_overview">
       <el-switch

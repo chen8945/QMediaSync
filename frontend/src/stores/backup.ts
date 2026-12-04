@@ -62,11 +62,9 @@ export const useBackupStore = defineStore('backup', () => {
 
   const startProgressPolling = (
     type: 'backup' | 'restore',
-    id: number | undefined,
     http: AxiosInstance,
     receipt?: string,
   ) => {
-    void id
     resetState()
     pollingHttp = http
     restoreReceipt = type === 'restore' ? receipt : undefined

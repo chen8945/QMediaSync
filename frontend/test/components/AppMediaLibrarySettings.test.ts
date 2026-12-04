@@ -460,4 +460,13 @@ describe('媒体库标签与独立表单', () => {
     expect(sync.text()).not.toContain('private-key')
     expect(sync.get('button').attributes('disabled')).toBeDefined()
   })
+
+  it('Webhook 配置卡片禁用 hover 阴影过渡', async () => {
+    const { panel } = await setup('#emby')
+    const webhookCard = panel('emby')
+      .findAllComponents({ name: 'ElCard' })
+      .find((card) => card.classes().includes('webhook-card'))
+    expect(webhookCard).toBeDefined()
+    expect(webhookCard!.props('shadow')).toBe('never')
+  })
 })

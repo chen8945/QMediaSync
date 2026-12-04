@@ -85,7 +85,9 @@ const mountPage = async (transport = createHTTP()) => {
   return wrapper
 }
 const click = async (wrapper: VueWrapper, label: string) => {
-  const button = wrapper.findAll('button').find((item) => item.text() === label)
+  const button = wrapper
+    .findAll('button')
+    .find((item) => item.text() === label || item.attributes('aria-label') === label)
   expect(button, label).toBeDefined()
   await button!.trigger('click')
   await flushPromises()
@@ -144,7 +146,7 @@ describe('通知渠道失败反馈', () => {
     const wrapper = await mountPage(transport)
     const warning = '通知设置已保存，但应用失败，请重新保存'
     transport.reply.mockResolvedValueOnce(success(null, [warning]))
-    if (target === '规则') await click(wrapper, '规则')
+    if (target === '规则') await click(wrapper, '通知规则')
     const control =
       target === '规则'
         ? dialog(wrapper, '通知渠道 - 通知规则').get('.el-switch')
@@ -215,7 +217,7 @@ describe('通知渠道失败反馈', () => {
     const transport = createHTTP()
     transport.reply.mockResolvedValue(failure())
     const wrapper = await mountPage(transport)
-    await click(wrapper, '编辑')
+    await click(wrapper, '编辑渠道')
     const form = dialog(wrapper, '编辑渠道 - 通知渠道')
     await field(form, 'Bot Token').setValue('changed-private')
     await click(form, '保存')
@@ -245,7 +247,7 @@ describe('通知渠道失败反馈', () => {
     const transport = createHTTP()
     transport.reply.mockResolvedValue(failure())
     const wrapper = await mountPage(transport)
-    await click(wrapper, '规则')
+    await click(wrapper, '通知规则')
     const form = dialog(wrapper, '通知渠道 - 通知规则')
     await form.get('.el-switch').trigger('click')
     await flushPromises()
@@ -277,7 +279,7 @@ describe('通知渠道失败反馈', () => {
     const openRules = async (index: number) => {
       await wrapper
         .findAll('button')
-        .filter((item) => item.text() === '规则')
+        .filter((item) => item.attributes('aria-label') === '通知规则')
         [index]!.trigger('click')
       await flushPromises()
     }
@@ -312,9 +314,9 @@ describe('通知渠道失败反馈', () => {
       const old = createDeferred<ReturnType<typeof success>>()
       const current = createDeferred<ReturnType<typeof success>>()
       transport.read.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
-      await click(wrapper, '规则')
+      await click(wrapper, '通知规则')
       await click(dialog(wrapper, '通知渠道 - 通知规则'), '关闭')
-      await click(wrapper, '规则')
+      await click(wrapper, '通知规则')
       old.resolve(
         outcome === 'success'
           ? success([{ id: 1, channel_id: 7, event_type: 'sync_finish', is_enabled: true }])
@@ -340,7 +342,7 @@ describe('通知渠道失败反馈', () => {
     const wrapper = await mountPage(transport)
     const pending = createDeferred<ReturnType<typeof success>>()
     transport.read.mockReturnValueOnce(pending.promise)
-    await click(wrapper, '规则')
+    await click(wrapper, '通知规则')
     wrapper.unmount()
     pending.resolve(failure())
     await flushPromises()
@@ -368,7 +370,7 @@ describe('通知渠道失败反馈', () => {
     const transport = createHTTP()
     transport.reply.mockResolvedValue(failure())
     const wrapper = await mountPage(transport)
-    await click(wrapper, '删除')
+    await click(wrapper, '删除渠道')
     expect(wrapper.get('.channel-name').text()).toBe('通知渠道')
     expect(transport.read).toHaveBeenCalledTimes(1)
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('通知渠道操作失败，请稍后重试')
@@ -379,7 +381,7 @@ describe('通知渠道失败反馈', () => {
     vi.mocked(ElMessageBox.confirm).mockRejectedValue(reason)
     const transport = createHTTP()
     const wrapper = await mountPage(transport)
-    await click(wrapper, '删除')
+    await click(wrapper, '删除渠道')
     expect(transport.reply).not.toHaveBeenCalled()
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
@@ -388,7 +390,7 @@ describe('通知渠道失败反馈', () => {
     const transport = createHTTP()
     const wrapper = await mountPage(transport)
     transport.read.mockResolvedValue(failure())
-    await click(wrapper, '编辑')
+    await click(wrapper, '编辑渠道')
     expect(dialog(wrapper, '编辑渠道 - 通知渠道').props('modelValue')).toBe(false)
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('通知渠道操作失败，请稍后重试')
   })
@@ -396,7 +398,7 @@ describe('通知渠道失败反馈', () => {
   it('保存应用警告不被刷新失败掩盖，并保留已有列表', async () => {
     const transport = createHTTP()
     const wrapper = await mountPage(transport)
-    await click(wrapper, '编辑')
+    await click(wrapper, '编辑渠道')
     const form = dialog(wrapper, '编辑渠道 - 通知渠道')
     const warning = '通知渠道已保存，但应用失败，请重新保存'
     const savedMessage = 'saved-channel-feedback'
@@ -507,7 +509,7 @@ describe('通知渠道创建字段兼容', () => {
         },
       }),
     )
-    await click(wrapper, '编辑')
+    await click(wrapper, '编辑渠道')
     const form = dialog(wrapper, '编辑渠道 - 通知渠道')
     await form.get('.webhook-header-row button').trigger('click')
     await form.get('select[placeholder="选择鉴权方式"]').setValue('none')
@@ -581,5 +583,23 @@ describe('通知渠道创建字段兼容', () => {
     expect(form.props('modelValue')).toBe(false)
     expect(transport.read).toHaveBeenCalledTimes(2)
     expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith('创建成功')
+  })
+
+  it('卡片辅助工具按钮统一为中性圆形按钮，删除保留 ElMessageBox 强确认', async () => {
+    const transport = createHTTP()
+    const wrapper = await mountPage(transport)
+
+    const editBtn = wrapper.get('button[aria-label="编辑渠道"]')
+    const rulesBtn = wrapper.get('button[aria-label="通知规则"]')
+    const deleteBtn = wrapper.get('button[aria-label="删除渠道"]')
+    expect(editBtn.classes()).toContain('qms-card-tool')
+    expect(editBtn.classes()).toContain('is-circle')
+    expect(rulesBtn.classes()).toContain('qms-card-tool')
+    expect(deleteBtn.classes()).toContain('qms-card-tool')
+    expect(deleteBtn.classes()).toContain('qms-card-tool--danger')
+
+    await deleteBtn.trigger('click')
+    await flushPromises()
+    expect(ElMessageBox.confirm).toHaveBeenCalledOnce()
   })
 })

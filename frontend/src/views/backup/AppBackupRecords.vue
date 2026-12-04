@@ -75,7 +75,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
 import { useDeviceType } from '@/composables/useDeviceType'
@@ -110,6 +110,14 @@ const backupRecords = ref<BackupRecordListItem[]>([])
 const currentPage = ref(1)
 const pageSize = ref(20)
 const totalRecords = ref(0)
+let mounted = true
+let recordsRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
+const clearRecordsRefreshTimer = () => {
+  if (recordsRefreshTimer === null) return
+  clearTimeout(recordsRefreshTimer)
+  recordsRefreshTimer = null
+}
 
 const reportError = (error: unknown, fallbackMessage: string) => {
   if (isMessageBoxCancelError(error)) return
@@ -241,10 +249,14 @@ const startManualBackup = async () => {
   try {
     const result = await backupAPI.createBackup(http, '手动备份')
     showBackupOperationResult(result, '备份任务已启动')
-    backupStore.startProgressPolling('backup', undefined, http)
-    setTimeout(() => {
-      loadBackupRecords()
-    }, 2000)
+    backupStore.startProgressPolling('backup', http)
+    if (mounted) {
+      clearRecordsRefreshTimer()
+      recordsRefreshTimer = setTimeout(() => {
+        recordsRefreshTimer = null
+        if (mounted) loadBackupRecords()
+      }, 2000)
+    }
   } catch (error: unknown) {
     reportError(error, '启动备份任务失败')
   } finally {
@@ -376,7 +388,7 @@ const restoreBackup = async (recordId: number) => {
 
     const result = await backupAPI.restoreBackup(http, recordId)
     showBackupOperationResult(result, '恢复任务已启动')
-    backupStore.startProgressPolling('restore', undefined, http, result.data?.restore_receipt)
+    backupStore.startProgressPolling('restore', http, result.data?.restore_receipt)
   } catch (error) {
     reportError(error, '恢复备份失败')
   } finally {
@@ -434,6 +446,11 @@ const getFileStatusText = (status: BackupRecordListItem['file_status']) => {
 
 onMounted(() => {
   loadBackupRecords()
+})
+
+onBeforeUnmount(() => {
+  mounted = false
+  clearRecordsRefreshTimer()
 })
 </script>
 

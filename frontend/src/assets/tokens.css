@@ -436,6 +436,34 @@ html[data-theme] {
   transform: scale(0.97);
 }
 
+/* 原生按钮使用零特异性 :where()：组件自身的 transform（如侧栏 0.92 按压、定位位移）始终优先。 */
+:where(button:not(:disabled)) {
+  transition-property: transform;
+  transition-duration: 80ms;
+  transition-timing-function: ease;
+}
+
+:where(button:not(:disabled):active) {
+  transform: scale(0.97);
+}
+
+/* 开关与分段器只缩放轨道和标签，不影响 Element Plus 的选中滑块定位。 */
+.el-switch .el-switch__core {
+  transition:
+    transform 80ms ease,
+    border-color var(--el-transition-duration, 0.3s),
+    background-color var(--el-transition-duration, 0.3s);
+}
+
+.el-switch:not(.is-disabled):active .el-switch__core,
+.el-segmented__item:not(.is-disabled):active .el-segmented__item-label {
+  transform: scale(0.97);
+}
+
+.el-segmented__item-label {
+  transition: transform 80ms ease;
+}
+
 :is(button, a, select, [tabindex]):focus-visible,
 :is(input, textarea):not(.el-input__inner):not(.el-textarea__inner):focus-visible {
   outline: 2px solid var(--qms-brand);

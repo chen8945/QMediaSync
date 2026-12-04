@@ -17,11 +17,21 @@
     </PageHeader>
 
     <div class="directories-content">
-      <div class="directories-grid" v-if="directories.length > 0">
+      <div v-if="directories.length > 0" class="status-filter-bar">
+        <el-segmented
+          v-model="statusFilter"
+          :options="statusFilterOptions"
+          :size="isMobile ? 'small' : 'default'"
+          aria-label="按状态筛选"
+          class="status-filter-segmented"
+        />
+      </div>
+
+      <div class="directories-grid" v-if="filteredDirectories.length > 0">
         <EntityCard
           class="directory-card"
-          v-for="(row, index) in directories"
-          :key="row.id || index"
+          v-for="row in filteredDirectories"
+          :key="row.id"
           :class="{ 'is-running': row.is_running === 2, 'is-waiting': row.is_running === 1 }"
           :status-tone="getDirectoryStatusTone(row)"
         >
@@ -30,7 +40,15 @@
               <el-tooltip :content="'目录 ID：' + row.base_cid" placement="bottom">
                 <span class="card-id qms-tabular">#{{ row.id }}</span>
               </el-tooltip>
-              <span class="card-path">{{ row.remote_path }}</span>
+              <div class="card-path-group">
+                <span class="card-path">{{ row.remote_path }}</span>
+                <CopyTextButton
+                  v-if="row.remote_path"
+                  :text="row.remote_path"
+                  icon-only
+                  aria-label="复制远端路径"
+                />
+              </div>
             </div>
             <el-tag :type="sourceTypeTagMap[row.source_type]" class="source-tag" effect="light">
               {{ sourceTypeMap[row.source_type] }}
@@ -94,6 +112,7 @@
                   v-model="row.enable_cron"
                   :active-value="true"
                   :inactive-value="false"
+                  :loading="row.cronToggling"
                   @change="toggleCron(row)"
                 />
               </div>
@@ -115,9 +134,17 @@
                   <el-icon class="info-icon"><Folder /></el-icon>
                   <span>监控目录</span>
                 </span>
-                <span class="info-value path-value qms-mono">
-                  {{ getDirectoryUploadPathText(row) }}
-                </span>
+                <div class="info-value-group">
+                  <span class="info-value path-value qms-mono">
+                    {{ getDirectoryUploadPathText(row) }}
+                  </span>
+                  <CopyTextButton
+                    v-if="getDirectoryUploadCopyText(row)"
+                    :text="getDirectoryUploadCopyText(row)"
+                    icon-only
+                    aria-label="复制监控目录"
+                  />
+                </div>
               </div>
             </div>
 
@@ -134,49 +161,109 @@
           <template #footer>
             <div class="card-footer">
               <div class="card-footer__primary">
-                <el-tooltip
-                  v-for="action in getPrimaryActions(row, index)"
-                  :key="action.key"
-                  :content="action.ariaLabel"
-                  placement="top"
-                >
+                <template v-if="row.is_running === 0">
                   <el-button
-                    :type="action.type"
+                    v-if="row.source_type === '115' || row.source_type === 'baidupan'"
+                    type="warning"
                     size="small"
-                    :plain="action.plain"
-                    :circle="action.circle"
-                    :icon="action.icon"
-                    :loading="action.loading"
-                    :aria-label="action.ariaLabel"
-                    @click="action.onClick"
+                    plain
+                    :icon="RefreshRight"
+                    :loading="row.starting"
+                    aria-label="全量同步"
+                    @click="handleFullStart(row)"
                   >
-                    {{ action.label }}
+                    全量同步
                   </el-button>
-                </el-tooltip>
+                  <el-button
+                    type="success"
+                    size="small"
+                    plain
+                    :icon="VideoPlay"
+                    :loading="row.starting"
+                    :aria-label="getStartButtonText(row)"
+                    @click="handleStart(row)"
+                  >
+                    {{ getStartButtonText(row) }}
+                  </el-button>
+                </template>
+                <InlineConfirmPopover
+                  v-else
+                  title="确定停止该同步任务吗？"
+                  description="将请求中断当前同步任务，可随时重新启动。"
+                  confirm-text="停止"
+                  confirm-type="warning"
+                  :loading="row.stopping"
+                  :disabled="row.stopping"
+                  @confirm="handleStop(row)"
+                >
+                  <template #reference>
+                    <el-button
+                      type="info"
+                      size="small"
+                      plain
+                      :icon="VideoPause"
+                      :loading="row.stopping"
+                      aria-label="停止同步"
+                    >
+                      停止
+                    </el-button>
+                  </template>
+                </InlineConfirmPopover>
               </div>
 
               <div class="card-footer__secondary">
                 <el-tooltip
-                  v-for="action in getSecondaryActions(row, index)"
-                  :key="action.key"
-                  :content="action.ariaLabel"
+                  v-if="hasEnabledDirectoryUploadRules(row)"
+                  content="目录监控扫描"
                   placement="top"
                 >
                   <el-button
-                    :type="action.type"
-                    size="small"
-                    :plain="action.plain"
-                    :circle="action.circle"
-                    :icon="action.icon"
-                    :loading="action.loading"
-                    :aria-label="action.ariaLabel"
-                    @click="action.onClick"
+                    class="qms-card-tool"
+                    circle
+                    :icon="Refresh"
+                    :loading="isDirectoryUploadScanning(row)"
+                    aria-label="目录监控扫描"
+                    @click="scanDirectoryUploadRule(row)"
+                  />
+                </el-tooltip>
+                <el-tooltip content="编辑同步目录" placement="top">
+                  <el-button
+                    class="qms-card-tool"
+                    circle
+                    :icon="Edit"
+                    aria-label="编辑同步目录"
+                    @click="handleEdit(row)"
+                  />
+                </el-tooltip>
+                <el-tooltip content="关联刮削目录" placement="top">
+                  <el-button
+                    class="qms-card-tool"
+                    circle
+                    :icon="Link"
+                    aria-label="关联刮削目录"
+                    @click="openScrapePathDialog(row)"
+                  />
+                </el-tooltip>
+                <el-tooltip content="删除同步目录" placement="top">
+                  <el-button
+                    class="qms-card-tool qms-card-tool--danger"
+                    circle
+                    :icon="Delete"
+                    :loading="row.deleting"
+                    aria-label="删除同步目录"
+                    @click="handleDelete(row)"
                   />
                 </el-tooltip>
               </div>
             </div>
           </template>
         </EntityCard>
+      </div>
+
+      <div class="qms-card empty-state" v-else-if="directories.length > 0 && !loading">
+        <el-empty description="当前状态下暂无同步目录" :image-size="80">
+          <el-button @click="statusFilter = 'all'">查看全部</el-button>
+        </el-empty>
       </div>
 
       <div class="qms-card empty-state" v-else-if="!loading">
@@ -230,7 +317,7 @@
                 >
               </div>
               <div class="tip-item tip-highlight">
-                <span class="tip-bullet">★</span>
+                <span class="tip-bullet">•</span>
                 <span
                   >请按照电影和电视剧分开添加同步目录，电影的同步速度非常快，电视剧的同步速度较慢</span
                 >
@@ -261,7 +348,7 @@
                 <span>“全量同步”会删除所有缓存数据（不会删除本地文件），然后递归查询所有文件</span>
               </div>
               <div class="tip-item tip-highlight">
-                <span class="tip-bullet">★</span>
+                <span class="tip-bullet">•</span>
                 <span>每天第一次同步会执行“全量同步”，后续同步会执行“增量同步”</span>
               </div>
             </div>
@@ -298,10 +385,12 @@ import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { showOperationResult as notifyOperationResult } from '@/utils/operationFeedback'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import EntityCard, { type EntityCardStatusTone } from '@/components/common/EntityCard.vue'
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageFooterTips from '@/components/common/PageFooterTips.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import PageStats from '@/components/common/PageStats.vue'
 import DirectoryRelationDialog from '@/components/sync/DirectoryRelationDialog.vue'
+import { useDeviceType } from '@/composables/useDeviceType'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
 import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useHttpClient } from '@/http/client'
@@ -328,15 +417,7 @@ import {
   Warning,
 } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import {
-  computed,
-  defineAsyncComponent,
-  onBeforeUnmount,
-  onMounted,
-  ref,
-  watch,
-  type Component,
-} from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   getDirectoryRunStatusClass,
@@ -362,21 +443,11 @@ interface SyncDirectory extends SyncPath {
   deleting?: boolean
   starting?: boolean
   stopping?: boolean
+  cronToggling?: boolean
 }
 
 type DirectoryUploadRuleState = DirectoryUploadRule & { scanning?: boolean }
-
-interface SyncDirectoryAction {
-  key: string
-  label: string
-  type: 'primary' | 'success' | 'warning' | 'danger' | 'info'
-  icon: Component
-  plain: boolean
-  circle: boolean
-  loading?: boolean
-  ariaLabel: string
-  onClick: () => void
-}
+type SyncDirectoryStatusFilter = 'all' | 'running' | 'waiting' | 'idle' | 'cron'
 
 interface SyncTaskEventPayload extends SyncLedgerState {
   sync_id?: number
@@ -388,6 +459,7 @@ interface SyncTaskEventPayload extends SyncLedgerState {
   deleted?: boolean
 }
 
+const { isMobile } = useDeviceType()
 const http = useHttpClient()
 const showOperationResult = (result: SettingsSaveResult, fallbackMessage: string) => {
   if (result.submitted) ElMessage.info(result.message || '已提交，等待后台处理')
@@ -413,6 +485,7 @@ const getDirectoryStatusTone = (row: SyncDirectory): EntityCardStatusTone => {
 }
 
 const directories = ref<SyncDirectory[]>([])
+const statusFilter = ref<SyncDirectoryStatusFilter>('all')
 const directoryUploadRules = ref<Record<number, DirectoryUploadRuleState[]>>({})
 const directoryUploadRulesLoadFailed = ref(false)
 const loading = ref(false)
@@ -472,7 +545,29 @@ const lastSyncPathEventTime = new Map<number, number>()
 
 const runningCount = computed(() => directories.value.filter((d) => d.is_running === 2).length)
 const waitingCount = computed(() => directories.value.filter((d) => d.is_running === 1).length)
+const idleCount = computed(() => directories.value.filter((d) => d.is_running === 0).length)
 const cronEnabledCount = computed(() => directories.value.filter((d) => d.enable_cron).length)
+const statusFilterOptions = computed<{ label: string; value: SyncDirectoryStatusFilter }[]>(() => [
+  { label: `全部 (${directories.value.length})`, value: 'all' },
+  { label: `运行中 (${runningCount.value})`, value: 'running' },
+  { label: `等待中 (${waitingCount.value})`, value: 'waiting' },
+  { label: `空闲 (${idleCount.value})`, value: 'idle' },
+  { label: `定时同步 (${cronEnabledCount.value})`, value: 'cron' },
+])
+const filteredDirectories = computed(() => {
+  switch (statusFilter.value) {
+    case 'running':
+      return directories.value.filter((d) => d.is_running === 2)
+    case 'waiting':
+      return directories.value.filter((d) => d.is_running === 1)
+    case 'idle':
+      return directories.value.filter((d) => d.is_running === 0)
+    case 'cron':
+      return directories.value.filter((d) => d.enable_cron)
+    default:
+      return directories.value
+  }
+})
 const stats = computed(() => [
   { icon: Files, value: directories.value.length, label: '总目录数', tone: 'total' },
   { icon: Loading, value: runningCount.value, label: '运行中', tone: 'running' },
@@ -482,6 +577,17 @@ const stats = computed(() => [
 
 const getDirectoryUploadRules = (row: SyncDirectory): DirectoryUploadRuleState[] => {
   return directoryUploadRules.value[row.id] || []
+}
+
+const hasEnabledDirectoryUploadRules = (row: SyncDirectory): boolean => {
+  return (
+    Boolean(row.directory_upload_enabled) &&
+    getEnabledDirectoryUploadRules(getDirectoryUploadRules(row)).length > 0
+  )
+}
+
+const isDirectoryUploadScanning = (row: SyncDirectory): boolean => {
+  return getEnabledDirectoryUploadRules(getDirectoryUploadRules(row)).some((rule) => rule.scanning)
 }
 
 const getDirectoryUploadStatusText = (row: SyncDirectory): string => {
@@ -512,109 +618,15 @@ const getDirectoryUploadPathText = (row: SyncDirectory): string => {
   return formatDirectoryUploadPathSummary(getDirectoryUploadRules(row))
 }
 
+const getDirectoryUploadCopyText = (row: SyncDirectory): string => {
+  return getDirectoryUploadRules(row)
+    .map((rule) => rule.monitor_path?.trim())
+    .filter(Boolean)
+    .join('\n')
+}
+
 const getStartButtonText = (row: SyncDirectory) => {
   return `${row.source_type === '115' || row.source_type === 'baidupan' ? '增量' : ''}同步`
-}
-
-const getPrimaryActions = (row: SyncDirectory, index: number): SyncDirectoryAction[] => {
-  const actions: SyncDirectoryAction[] = []
-
-  if ((row.source_type === '115' || row.source_type === 'baidupan') && row.is_running === 0) {
-    actions.push({
-      key: 'full-sync',
-      label: '全量同步',
-      type: 'warning',
-      icon: RefreshRight,
-      plain: true,
-      circle: false,
-      loading: row.starting,
-      ariaLabel: '全量同步',
-      onClick: () => handleFullStart(row, index),
-    })
-  }
-
-  if (row.is_running === 0) {
-    actions.push({
-      key: 'start-sync',
-      label: getStartButtonText(row),
-      type: 'success',
-      icon: VideoPlay,
-      plain: true,
-      circle: false,
-      loading: row.starting,
-      ariaLabel: getStartButtonText(row),
-      onClick: () => handleStart(row, index),
-    })
-  } else {
-    actions.push({
-      key: 'stop-sync',
-      label: '停止',
-      type: 'info',
-      icon: VideoPause,
-      plain: true,
-      circle: false,
-      loading: row.stopping,
-      ariaLabel: '停止同步',
-      onClick: () => handleStop(row, index),
-    })
-  }
-
-  return actions
-}
-
-const getSecondaryActions = (row: SyncDirectory, index: number): SyncDirectoryAction[] => {
-  const actions: SyncDirectoryAction[] = []
-  const enabledDirectoryUploadRules = getEnabledDirectoryUploadRules(getDirectoryUploadRules(row))
-
-  if (row.directory_upload_enabled && enabledDirectoryUploadRules.length > 0) {
-    actions.push({
-      key: 'directory-upload-scan',
-      label: '',
-      type: 'success',
-      icon: Refresh,
-      plain: true,
-      circle: true,
-      loading: enabledDirectoryUploadRules.some((rule) => rule.scanning),
-      ariaLabel: '目录监控扫描',
-      onClick: () => scanDirectoryUploadRule(row),
-    })
-  }
-
-  actions.push(
-    {
-      key: 'edit',
-      label: '',
-      type: 'primary',
-      icon: Edit,
-      plain: true,
-      circle: true,
-      ariaLabel: '编辑同步目录',
-      onClick: () => handleEdit(row),
-    },
-    {
-      key: 'delete',
-      label: '',
-      type: 'danger',
-      icon: Delete,
-      plain: true,
-      circle: true,
-      loading: row.deleting,
-      ariaLabel: '删除同步目录',
-      onClick: () => handleDelete(row, index),
-    },
-    {
-      key: 'scrape-relation',
-      label: '',
-      type: 'warning',
-      icon: Link,
-      plain: true,
-      circle: true,
-      ariaLabel: '关联刮削目录',
-      onClick: () => openScrapePathDialog(row),
-    },
-  )
-
-  return actions
 }
 
 const GetFullPath = (row: SyncDirectory) => {
@@ -787,7 +799,8 @@ const handleEdit = (row: SyncDirectory) => {
   router.push({ name: 'sync-directory-edit', params: { id: row.id } })
 }
 
-const handleDelete = async (row: SyncDirectory, index: number) => {
+const handleDelete = async (row: SyncDirectory) => {
+  if (row.deleting) return
   try {
     await ElMessageBox.confirm(
       `不会删除已经同步的元数据和 STRM 文件，确定要删除同步目录“${row.local_path}”吗？`,
@@ -799,7 +812,7 @@ const handleDelete = async (row: SyncDirectory, index: number) => {
       },
     )
 
-    directories.value[index].deleting = true
+    row.deleting = true
 
     const result = await deleteSyncPath(http, row.id)
     showOperationResult(result, '删除同步目录成功')
@@ -807,15 +820,14 @@ const handleDelete = async (row: SyncDirectory, index: number) => {
   } catch (error) {
     if (!isMessageBoxCancelError(error)) reportRequestError(error, '删除同步目录失败')
   } finally {
-    if (directories.value[index]) {
-      directories.value[index].deleting = false
-    }
+    row.deleting = false
   }
 }
 
-const handleFullStart = async (row: SyncDirectory, index: number) => {
+const handleFullStart = async (row: SyncDirectory) => {
+  if (row.starting || row.stopping) return
   try {
-    directories.value[index].starting = true
+    row.starting = true
 
     const result = await startSyncPath(http, row.id, true)
     applySyncPathRunningStatus(row.id, Number(result.data?.is_running ?? 1))
@@ -823,15 +835,14 @@ const handleFullStart = async (row: SyncDirectory, index: number) => {
   } catch (error) {
     reportRequestError(error, '启动同步目录失败')
   } finally {
-    if (directories.value[index]) {
-      directories.value[index].starting = false
-    }
+    row.starting = false
   }
 }
 
-const handleStart = async (row: SyncDirectory, index: number) => {
+const handleStart = async (row: SyncDirectory) => {
+  if (row.starting || row.stopping) return
   try {
-    directories.value[index].starting = true
+    row.starting = true
 
     const result = await startSyncPath(http, row.id)
     applySyncPathRunningStatus(row.id, Number(result.data?.is_running ?? 1))
@@ -839,24 +850,21 @@ const handleStart = async (row: SyncDirectory, index: number) => {
   } catch (error) {
     reportRequestError(error, '启动同步目录失败')
   } finally {
-    if (directories.value[index]) {
-      directories.value[index].starting = false
-    }
+    row.starting = false
   }
 }
 
-const handleStop = async (row: SyncDirectory, index: number) => {
+const handleStop = async (row: SyncDirectory) => {
+  if (row.stopping || row.starting) return
   try {
-    directories.value[index].stopping = true
+    row.stopping = true
 
     const result = await stopSyncPath(http, row.id)
     showOperationResult(result, '已请求停止同步任务')
   } catch (error) {
     reportRequestError(error, '停止同步目录失败')
   } finally {
-    if (directories.value[index]) {
-      directories.value[index].stopping = false
-    }
+    row.stopping = false
   }
 }
 
@@ -879,6 +887,7 @@ const scanDirectoryUploadRule = async (row: SyncDirectory) => {
     ElMessage.warning('目录监控上传未启用')
     return
   }
+  if (enabledRules.some((rule) => rule.scanning)) return
 
   try {
     enabledRules.forEach((rule) => {
@@ -916,12 +925,17 @@ const scanDirectoryUploadRule = async (row: SyncDirectory) => {
 }
 
 const toggleCron = async (row: SyncDirectory) => {
+  if (row.cronToggling) return
+  const nextEnabled = row.enable_cron
+  row.cronToggling = true
   try {
-    const result = await toggleSyncPathCron(http, row.id, row.enable_cron)
-    showOperationResult(result, row.enable_cron ? '开启定时同步成功' : '关闭定时同步成功')
+    const result = await toggleSyncPathCron(http, row.id, nextEnabled)
+    showOperationResult(result, nextEnabled ? '开启定时同步成功' : '关闭定时同步成功')
   } catch (error) {
-    row.enable_cron = !row.enable_cron
+    row.enable_cron = !nextEnabled
     reportRequestError(error, '切换定时同步状态失败')
+  } finally {
+    row.cronToggling = false
   }
 }
 
@@ -1037,6 +1051,18 @@ onMounted(() => {
   padding: 0;
 }
 
+.status-filter-bar {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  margin-bottom: 16px;
+}
+
+.status-filter-segmented {
+  --el-segmented-bg-color: var(--qms-bg-track);
+  --el-segmented-item-hover-bg-color: var(--qms-bg-hover);
+}
+
 .directories-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
@@ -1048,9 +1074,17 @@ onMounted(() => {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.card-path-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .card-id {

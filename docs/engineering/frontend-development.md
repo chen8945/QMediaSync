@@ -17,7 +17,7 @@
 ## 目录与类型归属
 
 - 路由页面位于 `src/views/`，按 auth、dashboard、accounts、files、sync、scrape、queues、backup、settings、system 归组。`router/index.ts` 显式懒加载页面；同步包装组件名、路由身份和 KeepAlive 缓存键共同保持页面状态，不能仅因移动文件而改名或改为直接挂载异步组件。
-- 复用组件位于 `src/components/` 的现有领域目录：`shell/` 承载应用壳组件（`AppSidebar.vue`、`AppMobileHeader.vue`、`RealtimeStatusBanner.vue`、`DirectoryOperations.vue`）；`common/` 放不含领域请求、HTTP 与 store 依赖的共享 UI 原语与通用控件（例如 `PageHeader`、`PageStats`、`EntityCard`、`SettingsDirtyBar`、`SettingsFeedbackAlert`、`CronPreviewInput`、`ResponsiveActionBar`、`ResponsivePagination` 等）；大视图的功能段与弹窗拆入对应领域目录（如 `accounts/`、`backup/`、`files/`、`notification/`、`queue/`、`scrape/`、`sync/`），采用显式单向 props/emits。跨目录引用沿用 `@/` 别名，不建立兼容副本或仅转发的桶导出。首页图表和日志查看器继续按需加载，请求趋势使用原生 SVG，不引入图表引擎；文件名、递归组件名和 scoped 样式保持对应。
+- 复用组件位于 `src/components/` 的现有领域目录：`shell/` 承载应用壳组件（`AppSidebar.vue`、`AppMobileHeader.vue`、`SafeThemeBanner.vue`、`RealtimeStatusBanner.vue`、`DirectoryOperations.vue`）；`common/` 放不含领域请求、HTTP 与 store 依赖的共享 UI 原语与通用控件（例如 `PageHeader`、`PageStats`、`EntityCard`、`InlineConfirmPopover`、`CopyTextButton`、`SettingsDirtyBar`、`SettingsFeedbackAlert`、`CronPreviewInput`、`ResponsiveActionBar`、`ResponsivePagination` 等）；大视图的功能段与弹窗拆入对应领域目录（如 `accounts/`、`backup/`、`files/`、`notification/`、`queue/`、`scrape/`、`sync/`），采用显式单向 props/emits。跨目录引用沿用 `@/` 别名，不建立兼容副本或仅转发的桶导出。首页图表和日志查看器继续按需加载，请求趋势使用原生 SVG，不引入图表引擎；文件名、递归组件名和 scoped 样式保持对应。
 - `types/` 只放跨层共享的领域类型：云盘账号、文件浏览、备份、目录监控规则和 115 授权分别使用 `account.ts`、`files.ts`、`backup.ts`、`directoryUpload.ts`、`v115Auth.ts`；其他已有流和记录类型保留。API 专用响应类型就近放在 `api/`；展示配置和控件专用类型留在对应组件旁。API 不从 `components/` 导入共享授权类型。
 - 页面内部的表单、弹窗和局部状态仍由当前页面或拆分出的领域子组件协调；`App.vue` 收敛为纯应用装配壳，不再静态导入 `stores/backup.ts`、`api/backup.ts`、`ElDropdown` 或顶层 `ElMessageBox`。移动顶栏用户菜单使用原生轻量弹层（脱离 `ElDropdown` / `@floating-ui`，支持 `Escape` 与外部 `pointerdown` 关闭）；全局备份/恢复进度弹窗 `components/backup/GlobalBackupProgressDialog.vue` 通过零依赖信号模块 `composables/useBackupDialogSignal.ts` 与 `defineAsyncComponent` 按需懒挂载；登出确认框在点击退出时按需动态加载 `ElMessageBox` 及其样式。新增页面遵循上述归属，职责提取按实际消费和状态边界决定，不预建空目录或为每个函数增加 composable。
 - `test/` 按现有测试分类维护，不必镜像页面目录。移动源码时同步 import、mock 和源码契约读取路径，保留行为断言；不新增只检查迁移完成或旧路径不存在的测试。
@@ -27,11 +27,11 @@
 ### 架构门禁与工程准则
 
 - **零依赖 ESLint 分目录架构门禁（`frontend/eslint.config.js`）**：
-  - 除 `src/http/client.ts`、`src/http/errors.ts`、`src/api/backup.ts` 与类型声明文件外，禁止在 `src/` 直接值导入 `axios`（仅允许 `import type`）；
-  - 除 `src/composables/useDeviceType.ts` 外，禁止直接导入 `utils/deviceUtils.ts` 的 `onDeviceTypeChange`；
-  - `src/api/` 禁止反向依赖 `components/`、`views/`、`stores/` 及非总线 `composables/`（仅放行零 DOM/Vue 的 `composables/useDirectoryOperationsBus`）；
-  - `src/components/common/` 共享原语禁止依赖 `api/`、`http/`、`stores/`；
-  - 全仓禁止新增 `window.dispatchEvent(new CustomEvent(...))` 字符串总线，跨模块通信统一使用类型化事件模块或 composable。
+  - 除 `src/http/client.ts`、`src/http/errors.ts` 与类型声明文件外，禁止在 `src/` 直接值导入 `axios`（仅允许 `import type`）；`isAxiosError` 由 `src/http/errors.ts` 统一再导出供 `api/backup.ts` 等调用方复用；
+  - 除 `src/composables/useDeviceType.ts` 外，禁止通过 `@/` 别名或相对路径（`../`、`./`）直接导入 `utils/deviceUtils.ts` 的 `onDeviceTypeChange`；
+  - `src/api/` 禁止通过 `@/` 或相对路径反向依赖 `components/`、`views/`、`stores/` 及非总线 `composables/`（仅放行零 DOM/Vue 的 `composables/useDirectoryOperationsBus`）；
+  - `src/components/common/` 共享原语禁止通过 `@/` 或相对路径依赖 `api/`、`http/`、`stores/`；
+  - 全仓禁止通过 `new CustomEvent(...)`、`new window.CustomEvent(...)` 或计算属性中转构造字符串事件总线，跨模块通信统一使用类型化事件模块或 composable。
 - **前端工程与 AX 准则**：
   1. **单一信息源**：跨层类型归属 `src/types/`，通用写入反馈与格式化收口至 `src/utils/`（如 `operationFeedback.ts`、`timeUtils.ts`），不在多页复制局部定义；
   2. **显式单向数据流**：拆分后的领域子组件通过 props 接收数据、通过 emits 上报意图，禁止子组件直接修改 prop；
@@ -113,7 +113,11 @@ APP ID 搜索结果及分页位置必须归属于同一关键词。新关键词�
 
 Emby/Jellyfin、出站代理、用户与安全设置、通知渠道分别通过对应领域 API 读取和保存；STRM、线程、日志和 Cron 预览由 `api/systemSettings.ts` 封装。设置保存失败保留输入，复用已有提示条，不再重复弹出相同错误；来源或 CSRF 拒绝不得归为第三方连接测试失败。保存成功后的回读失败须说明加载或刷新失败，不得被随后写入的成功说明覆盖。 代理的应用警告保留，回读失败另行显示；线程组的应用警告不被成功提示清除计时器删除。刮削目录的保存、定时开关和删除显示已提交后的应用警告，不回滚已保存开关。每个媒体服务器面板的保存（含回读）、提取媒体信息与启动条目同步共用本端提示条，任一请求在途时禁用另外两类操作，避免后到的成功说明覆盖另一操作的失败。通知规则开关按行内渠道 ID 提交，因此规则窗口切换渠道时先清空旧规则，只接受当前窗口代次的读取结果，关闭后重开同一渠道也会使旧结果失效；读取失败时不得保留其他渠道的规则。用户凭据、两步验证和设备撤销的成功行为见 [认证与浏览器会话](../architecture/authentication-sessions.md)。
 
-媒体库各面板、接口速率、STRM、日志、用户、TMDB、AI 和代理设置页的内联提示使用 `composables/useFeedbackScroll.ts`：绑定提示元素的 `feedbackRef`，在用户保存的最终结果出现后显式调用 `revealFeedback()`；TMDB、AI 和代理的连接测试结果同样适用。等待 `nextTick` 后，仅在提示超出 `.main-content` 与窗口交集的垂直可视区域时以 `block: 'nearest'` 滚入视野，不启用平滑动画或转移焦点，同一条结果只处理一次。首次读取、Cron／媒体库等后台请求、轮询、媒体提取与同步启动不触发；关闭提示、状态已被替换或清空、组件卸载后不执行待处理滚动。各页原有文案、提示清除计时、样式和 API 流程保留，使用 `ElMessage` 的页面不接入此行为。
+媒体库各面板、接口速率、STRM、日志、用户与安全、备份设置、外观、TMDB、AI 和代理设置页的内联提示统一复用 `components/common/SettingsFeedbackAlert.vue`（底层内置 `composables/useFeedbackScroll.ts`）：在 `autoReveal`（默认 `true`）开启且当前反馈的 `reveal !== false` 时，等待 `nextTick` 后仅在提示超出 `.main-content` 与窗口交集的垂直可视区域时以 `block: 'nearest'` 滚入视野，不启用平滑动画或转移焦点，同一条结果只处理一次。首次读取失败、Cron／媒体库等后台请求、轮询、媒体提取与同步启动等非保存／非连接测试反馈必须显式传入 `reveal: false`（或对隐藏标签传入 `:auto-reveal="active"`），避免误触发滚动；关闭提示、状态已被替换或清空、组件卸载后不执行待处理滚动。组件同时通过 `autoCloseMs`（默认 `0`；`>0` 时仅自动关闭 `success` 与 `info`，`warning` 和 `error` 始终保留）管理自动关闭并在 `onBeforeUnmount` 自动清理定时器，未显式传 `role` 时 `error` 默认 `alert`、其余默认 `status`。使用 `ElMessage` 的页面不接入此行为。
+
+有显式保存流程的设置页统一使用 `composables/useSettingsDirty.ts` 与 `components/common/SettingsDirtyBar.vue` 跟踪未保存更改：`useSettingsDirty` 在加载成功与保存成功后通过 `markSaved()` 拍下深拷贝基线，用深比较（`isSettingsValueEqual`）计算 `isDirty` 与 `hasSnapshot`；快照为空时 `isDirty` 恒为 `false`，避免加载中或首次加载失败误报。支持 `normalize` 归一化比较、`reset()` 清空基线及 `discard()`（或自定义 `restore`）把基线深拷贝写回表单；保存请求前通过 `cloneSettingsValue` 拍下提交快照并在保存成功后立即 `markSaved(savedSnapshot)`，防止保存期间修改草稿或后续回读失败导致脏状态错乱。`SettingsDirtyBar` 在 `dirty` 为真时吸底展示「放弃更改 / 保存设置」，保存按钮使用 `type="primary"` 并遵守首次加载失败禁保存契约。
+
+STRM 设置、媒体库（Emby／Jellyfin）、备份设置、同步目录表单与刮削目录表单 5 处 Cron 表达式输入统一复用 `components/common/CronPreviewInput.vue`，收口输入框、常用示例（附 `CopyTextButton`）与下 5 次执行时间预览；组件提供 `update:modelValue` / `blur` / `change` 事件及 `#input`（供备份设置嵌入 `CronSelector`）与 `#help` 插槽，各页继续负责自身的节流、防过期校验与字段下方错误展示。
 
 AI、TMDB、代理、媒体库、线程、日志和 STRM 配置首次读取失败时禁止保存默认值，并提供重新加载入口；仅在读取成功后允许保存，关闭错误提示不能解除保存限制。已有配置保存后的回读失败不撤销此前的加载成功状态，保留用户输入和后续手动保存能力。AI / TMDB 保存和连接测试的提示条支持关闭，之后的新错误仍须正常显示。 AI 保存与连接测试复用当前草稿参数，测试携带当前 `ai_timeout`，不另维护缺少超时的测试载荷。
 
@@ -190,7 +194,7 @@ API Key、刮削分类、数据库修复与首页统计同样通过各自领域 
 - 侧边栏为滚动和展开性能覆盖了 Element Plus 的默认过渡，覆盖必须用 `.el-aside` 限定，`el-main` 内的 `el-collapse` 仍使用原生折叠动画。菜单项和子菜单标题不得重新引入基于 `background-color` 的悬停过渡。
 - 滚轮滚动期间由 `is-menu-scrolling` 关闭菜单的 `pointer-events`，避免指针静止时每帧重算 hover 触发重绘；触摸和拖动滚动条不触发 `wheel`，不进入该状态。
 - 子菜单展开和收起不使用 Element Plus 的 `max-height` 折叠动画（逐帧触发布局），改为高度一次性到位、由 `opacity` 和 `transform` 提供过渡；收起用 `transition-delay` 把高度塌陷推迟到动画结束，该延迟必须与收起动画时长取自同一个自定义属性，两者不一致会出现淡出被裁断或塌陷前空等。时长只影响合成器插值帧数，不增加布局和重绘成本，可按观感调整。`prefers-reduced-motion: reduce` 下必须同时关闭 `animation` 和 `transition`，只关 `animation` 会保留收起延迟。
-- 侧边栏动效以 144Hz 显示器（帧预算 6.94ms）为基准。Element Plus 原生折叠动画实测展开和收起的中位帧时间约 180ms 和 167ms（约 6fps），高度一次性到位后回到 6.9ms 满帧；`contain: paint` 和菜单容器的 `flex` 取值实测均无影响，不要以性能为由改动它们。`text-rendering: optimizeLegibility` 实测同样无影响，且现代浏览器默认就开启 kerning 和常用连字（`font-kerning` 初始值 `auto`、`font-variant-ligatures` 初始值 `normal`），该声明在本项目是空操作，已从 `base.css` 移除；本项目正文用 `微软雅黑`、`Arial` 和等宽字体，中文字体没有 kern pair，等宽字体不做连字，删除前后渲染一致。
+- 侧边栏动效以 144Hz 显示器（帧预算 6.94ms）为基准。Element Plus 原生折叠动画实测展开和收起的中位帧时间约 180ms 和 167ms（约 6fps），高度一次性到位后回到 6.9ms 满帧；`contain: paint` 和菜单容器的 `flex` 取值实测均无影响，不要以性能为由改动它们。`text-rendering: optimizeLegibility` 实测同样无影响，且现代浏览器默认就开启 kerning 和常用连字（`font-kerning` 初始值 `auto`、`font-variant-ligatures` 初始值 `normal`），该声明在本项目是空操作，已从 `base.css` 移除。正文与代码分别使用 `tokens.css` 定义的系统字体栈 `--qms-font-sans`（`-apple-system`、`BlinkMacSystemFont`、`SF Pro Display`、`SF Pro Text`、`PingFang SC`、`Hiragino Sans GB`、`Microsoft YaHei`、`Segoe UI`、`sans-serif`）和 `--qms-font-mono`（`ui-monospace`、`SF Mono`、`Cascadia Mono`、`JetBrains Mono`、`Menlo`、`Consolas`、`monospace`），Element Plus 通过 `--el-font-family` 继承正文字体栈；字距与常用连字由浏览器默认开启，不需要再声明 `optimizeLegibility`。
 - 帧时间无法自动化验证（`frontend/test/regression/sidebar-menu-motion.test.ts` 只对滚动态的进入和退出做行为断言，动效本身仍只锁源码契约），调整侧边栏动效后需人工复核：开启绘制闪烁时滚轮滚动菜单不应持续闪绿，用 `requestAnimationFrame` 采样展开和收起的中位帧间隔应接近显示器刷新周期。测量须在页面保持焦点、没有浏览器扩展注入的窗口进行并丢弃起始若干帧，否则 rAF 起始延迟会产生刷新周期整数倍的假尖峰。
 - `.el-menu-vertical` 上的 `will-change: transform` 是 Chromium 绘制缺陷的规避手段，不是性能优化，不能删。上方子菜单展开使菜单项整体位移后，图标 `<svg>` 内 `<path>` 的绘制会被持续跳过：元素盒、背景和 outline 都正常绘制，计算样式、几何、命名空间和 `d` 均正常，hover 或改背景色这类普通重绘修不好，只有改变页面缩放才恢复；`--disable-gpu` 和 Firefox 下均不复现。把菜单提升为独立合成层可稳定规避，该规则若在后续 Chromium 版本失效，备选为 `.el-aside .el-icon { backface-visibility: hidden }`。
 
@@ -226,7 +230,8 @@ API Key、刮削分类、数据库修复与首页统计同样通过各自领域 
 
 ## 设计 Token、多主题与自定义 CSS
 
-- 全局视觉变量统一定义在 `src/assets/tokens.css`（`--qms-*` 语义 Design Token 及 Element Plus 变量映射），各主题覆写位于 `src/assets/themes/`（`dark.css`、`starlight.css`、`midnight-titanium.css`），页面与共享组件消费 `--qms-*` 与 `--el-*` Token，避免散落硬编码色值。
+- 全局视觉变量统一定义在 `src/assets/tokens.css`（`--qms-*` 语义 Design Token 及 Element Plus 变量映射），各主题覆写位于 `src/assets/themes/`（`dark.css`、`starlight.css`、`midnight-titanium.css`），页面与共享组件消费 `--qms-*` 与 `--el-*` Token，避免散落硬编码色值。圆角采用 4 档同心体系：`--qms-radius-card`（`18px`，别名 `--qms-radius-xl`，用于主卡片与弹窗）、`--qms-radius-inner`（`12px`，别名 `--qms-radius-lg`，用于内嵌分组、统计子卡与表格容器）、`--qms-radius-control`（`10px`，别名 `--qms-radius-md`，用于按钮、输入框、分段控件与菜单项）、`--qms-radius-pill`（`999px`，用于状态胶囊、开关与进度条）。
+- 首屏零 FOUC：`frontend/index.html` `<head>` 内联同步脚本在首绘前读取 `localStorage['qms:appearance:v1']`，解析 `system`（`matchMedia('(prefers-color-scheme: dark)')`）及 search / hash 中的 `?safe_theme=1`（或 `safe_theme=true`），立即在 `<html>` 上写入 `data-theme`、`.dark`、`style.colorScheme` 与 `data-safe-theme="1"`，避免暗色或其他主题刷新时先闪白再切色；受限存储环境异常会被静默忽略。
 - `src/theme/registry.ts` 维护 4 套内置主题：`light`（晴空浅色，默认）、`dark`（午夜深邃）、`starlight`（星光暖瓷）、`midnight-titanium`（钛蓝深海），并支持 `system` 跟随系统深浅色；外观设置入口位于 `/settings/appearance`（`AppAppearanceSettings.vue`）。
 - `src/theme/appearance.ts` 在启动阶段初始化外观状态并同步 `<html data-theme>`、`.dark` 类与 `color-scheme`，通过可替换的 `AppearanceStorageAdapter` 默认持久化至 `localStorage`（键名 `qms:appearance:v1`，存储受限时静默降级内存态）。自定义 CSS 强制执行 6 道安全护栏：
   1. 严格通过 `styleEl.textContent` 纯文本注入 `<style id="qms-user-custom-css">`，免疫 HTML 与脚本逃逸；
@@ -234,23 +239,29 @@ API Key、刮削分类、数据库修复与首页统计同样通过各自领域 
   3. 禁止 `@import`，防止阻塞页面加载或触发外部请求；
   4. 检测到外部 `url(http/https/...)`、`backdrop-filter` 或通配符 `* { transition... }` 时提示内网与低配机性能警告；
   5. 登录、首次初始化及未就绪路由（`login`、`setup`、`init`）强制物理隔离并移除注入节点；
-  6. 支持 URL 参数 `?safe_theme=1`（或 `safe_theme=true`，兼容 search 与 hash 查询）进入安全模式（设置 `data-safe-theme="1"` 并停用自定义 CSS），退出或清空时通过 `history.replaceState` 剥离 URL 参数。
+  6. 支持 URL 参数 `?safe_theme=1`（或 `safe_theme=true`，兼容 search 与 hash 查询）进入安全模式（设置 `data-safe-theme="1"` 并停用自定义 CSS），由 `components/shell/SafeThemeBanner.vue` 以固定高对比内联样式渲染顶部逃生条，退出或清空时通过 `history.replaceState` 剥离 URL 参数。
+- **公开 CSS 地标与页面定位契约**（供用户自定义 CSS 与稳定测试定位，重构不得改名）：
+  - 稳定语义地标类名：`.qms-shell`（应用外壳）、`.qms-sidebar` / `.qms-sidebar-brand` / `.qms-sidebar-user`（侧边栏及品牌与用户区）、`.qms-main`（主内容区）、`.qms-mobile-header`（移动顶栏）、`.qms-page-header`（共享页头）、`.qms-page-stats`（页面统计条）、`.qms-card` / `.qms-card-sm`（主/次卡片）、`.qms-card-status-bar`（实体卡片顶部状态条）、`.qms-table`（队列、记录、文件与会话表格）、`.qms-action-bar`（`ResponsiveActionBar` 根节点）、`.qms-log-viewer`（`AppLogViewer` 根节点）；
+  - 页面级定位钩子：`.qms-main` 固定挂载 `data-qms-page="<route.name>"`，支持按页面精确覆写样式。
 
 ## 交互和响应式布局
 
 - 页面内容中的局部 `v-loading` 遮罩由 `assets/components.css` 统一限制在移动导航背景遮罩和侧边栏之下，同时继续阻止加载区域内的操作；全屏加载与模态对话框保留 Element Plus 的层级。不得通过隔离整个 `.main-content` 的层叠上下文修复局部遮罩，否则就地挂载的对话框会落到侧边栏下方。
-- `App.vue` 的 `.main-content` 是页面 shell 的统一留白边界：桌面、平板和常规移动端保持一致的顶部留白，窄屏仅按同一规则适度收紧；移动端顶部栏的负 `margin-top` 必须精确抵消当前 shell 的顶部 `padding`，并同步抵消对应的水平 padding，避免顶部栏改变页面内容起始位置。当前约定是桌面端使用 `20px`、平板端使用 `15px`、常规移动端使用 `10px`，`max-width: 480px` 窄屏使用 `8px`。
-- 短屏横屏紧凑规则只适用于 `max-width: 768px` 的移动端，并同时满足短高度和横屏条件；此时 shell 与顶部栏按 `8px` 对齐，顶部栏使用 `-8px` 的负顶部偏移。不得让该规则影响桌面或平板，也不要在其他页面单独复制一套顶部栏偏移。
-- 本轮目标的管理列表和设置页根容器（网盘账号、STRM 同步目录、刮削目录、API Key、登录设备）以及普通 `.main-content-container` 页面通过共享 shell 样式统一标题顶部留白：桌面和平板为 `20px`，移动端为 `10px`；`full-width-container` 等特殊全宽容器不纳入该覆盖，保留其自身的 shell 抵消规则。该规则只覆盖页面顶部，不改变既有水平和底部间距。
+- `App.vue` 的 `.main-content` 是页面 shell 的统一留白边界：桌面、平板和常规移动端保持一致的顶部留白，窄屏仅按同一规则适度收紧；移动端顶部栏的负 `margin-top` 必须精确抵消当前 shell 的顶部 `padding`，并同步抵消对应的水平 padding，避免顶部栏改变页面内容起始位置。当前约定是桌面端使用 `24px 28px`（上下 `24px`、左右 `28px`），平板端（`769px`–`1024px`）使用 `18px`，常规移动端（`max-width: 768px`）使用 `12px`，`max-width: 480px` 窄屏使用 `10px`；`AppMobileHeader.vue` 的负 `margin` 分别为 `-12px` 与 `-10px`。
+- 短屏横屏紧凑规则（`assets/main.css`）只适用于 `max-width: 768px` 的移动端，并同时满足 `max-height: 500px` 和横屏条件；此时 shell 与顶部栏按 `8px` 对齐，顶部栏使用 `-8px` 的负偏移。不得让该规则影响桌面或平板，也不要在其他页面单独复制一套顶部栏偏移。
+- 页面四周留白只由 `.main-content` 提供单层 shell 留白：页面根容器（含 `.main-content-container`）不再叠加内边距，也不使用负 `margin` 突破 shell；需要更宽的内容区时调整页面自身布局，不为单页复制 shell 抵消规则。
 
 ### 长内容 Tooltip
 
 - 页面级长路径、长错误原因和帮助说明使用 `qms-contained-tooltip`；需要稳定目标的组件通过 `append-to="body"` 挂载，必须局部挂载的组件使用已挂载的 `HTMLElement` 引用，不使用尚未插入 `document` 的页面根节点选择器。共享样式保留文本换行并允许连续路径断行。
-- 共享 `ResponsiveRecordTable` 的表格溢出 Tooltip 通过 `tooltip-options` 统一使用 `qms-contained-tooltip` 和 `strategy: 'fixed'`，不得覆盖为 `absolute`，避免弹出层被表格 wrapper 裁剪。
+- 共享 `ResponsiveRecordTable` 的表格溢出 Tooltip 通过 `tooltip-options` 统一使用 `qms-contained-tooltip` 和 `strategy: 'fixed'`，不得覆盖为 `absolute`，避免弹出层被表格 wrapper 裁剪。上传队列、下载队列与刮削记录等大表禁止逐行挂载独立 `<el-tooltip>`，统一使用页面级单例虚拟触发 `<el-tooltip>` 并设置 `:popper-options="{ strategy: 'fixed' }"`（队列侧由 `useTransferQueuePage` 在视口/分页/筛选变化、失活和卸载时自动清理）。
 - 目录选择器和网盘文件管理中的目录选择树不添加路径 Tooltip；当前目录位置由面包屑展示，不使用原生 `title` 或全局容器选择器。
 - 短按钮提示继续使用 Element Plus 默认 Tooltip，避免全局覆盖菜单、下拉框和其他浮层样式。
 
-- 设置页保存类主操作使用 `type="success"`；启动和恢复等正向动作使用 `success`；暂停、停止、重试、恢复备份和数据库修复等有风险但非删除动作使用 `warning`；删除、清空和撤销使用 `danger` 并保留确认步骤；测试、搜索、生成和添加等中性主动作使用 `primary`。
+- 设置页和表单的保存类主操作（含 `SettingsDirtyBar` 的保存按钮）统一使用主题品牌色 `type="primary"`；启动和恢复等正向动作使用 `success`；暂停、停止、重试、恢复备份和数据库修复等有风险但非删除动作使用 `warning`；删除、清空和撤销使用 `danger` 并保留确认步骤；测试、搜索、生成和添加等中性主动作使用 `primary`。
+- **确认交互分级**：高频轻量或可逆／非破坏性确认（如停止同步／刮削、同步记录批量删除、队列「重试失败」与「清空完成/失败」、刮削记录「删除所选记录」与「重新整理所选」、登录设备撤销、115 OAuth／百度网盘外链授权跳转确认）统一使用就地气泡 `components/common/InlineConfirmPopover.vue`（支持取消按钮、`Escape` 键与禁用态收起，避免全屏遮罩打断心流）；不可撤销或高危破坏性操作（如删除同步／刮削目录配置、删除云盘账号、删除网盘文件、清空等待队列、清空刮削记录双确认、删除通知渠道、恢复数据库）保留强确认弹窗 `ElMessageBox.confirm`。
+- **即时状态分段筛选**：同步目录、同步记录、刮削记录与上传／下载队列的状态筛选统一使用 Element Plus `<el-segmented>`（外包横向防溢出容器 `.status-filter-bar`，消费 `--qms-bg-track`/`--qms-bg-hover` Token）。刮削记录与上传／下载队列复用既有后端状态筛选参数；同步目录与同步记录在客户端零请求即时过滤，列表非空但筛选结果为空时给出空筛选提示与复位入口。
+- **管理卡片工具、防重入与表单弹窗保护**：`EntityCard` 底部辅助工具统一使用 `30px` 中性圆形 `.qms-card-tool` 按钮；目录启停、定时开关、删除和渠道测试等交互加 in-flight 防重入早退与 `:loading`；含未保存编辑态的表单弹窗与授权弹窗显式设置 `:close-on-click-modal="false"`，防止误触遮罩丢失输入。
 - 设置页底部主操作使用 `size="large"`；工具栏使用默认尺寸；表格行内操作使用 `size="small"`、`link` 或 `text`。普通动作按钮优先使用 Element Plus 的 `:icon` 属性；下拉箭头、后缀状态图标等非主动作图标可以使用手写 `<el-icon class="el-icon--right">`。
 - 已使用页面内状态提示（例如底部 `el-alert`）展示保存成功时，不再额外弹出成功 toast；错误、校验失败、复制、测试连接和启动任务等短生命周期反馈可以使用 `ElMessage`。
 - 空状态统一使用 `el-empty`，`image-size` 按容器层级取三级：页面级列表空态用 80，卡片内组件（图表、统计卡）用 60，小内嵌信息块用 40；新增页面按所在层级取值，不引入新的尺寸。

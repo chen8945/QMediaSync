@@ -58,6 +58,11 @@ const resizeTo = async (width: number) => {
   await nextTick()
 }
 
+const flushAnimationFrame = async () => {
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  await nextTick()
+}
+
 describe('首页小时趋势', () => {
   it('分别绘制次数和响应时间，图例可切换三组数据并恢复', async () => {
     const { wrapper } = await render()
@@ -107,12 +112,65 @@ describe('首页小时趋势', () => {
     } as DOMRect)
     const svg = wrapper.get('svg')
     await svg.trigger('pointermove', { clientX: 80, pointerType: 'mouse' })
+    await flushAnimationFrame()
     expect(wrapper.get('time').text()).toBe(formatDateTime(start))
     await svg.trigger('pointerleave', { pointerType: 'mouse' })
     expect(wrapper.find('time').exists()).toBe(false)
     await svg.trigger('pointerdown', { clientX: 240, pointerType: 'touch' })
     await svg.trigger('pointerleave', { pointerType: 'touch' })
     expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600))
+  })
+
+  it('鼠标 pointermove 使用 rAF 节流合并同帧读取，并在移出或卸载时取消待执行帧', async () => {
+    const queuedFrames = new Map<number, FrameRequestCallback>()
+    let nextFrameId = 1
+    const rafSpy = vi.fn((cb: FrameRequestCallback) => {
+      const id = nextFrameId++
+      queuedFrames.set(id, cb)
+      return id
+    })
+    const cafSpy = vi.fn((id: number) => {
+      queuedFrames.delete(id)
+    })
+    vi.stubGlobal('requestAnimationFrame', rafSpy)
+    vi.stubGlobal('cancelAnimationFrame', cafSpy)
+
+    const { wrapper } = await render()
+    await resizeTo(300)
+    const plot = wrapper.get('[role="group"]')
+    const rectSpy = vi.spyOn(plot.element, 'getBoundingClientRect').mockReturnValue({
+      left: 10,
+      width: 300,
+    } as DOMRect)
+    const svg = wrapper.get('svg')
+
+    await svg.trigger('pointermove', { clientX: 80, pointerType: 'mouse' })
+    await svg.trigger('pointermove', { clientX: 120, pointerType: 'mouse' })
+    await svg.trigger('pointermove', { clientX: 240, pointerType: 'mouse' })
+    expect(rafSpy).toHaveBeenCalledTimes(1)
+    expect(rectSpy).not.toHaveBeenCalled()
+
+    const firstCallback = [...queuedFrames.values()][0]!
+    queuedFrames.clear()
+    firstCallback(16)
+    await nextTick()
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600))
+
+    // 同一帧内移动后立刻移出图表，应取消尚未执行的 rAF，不复活悬停态
+    await svg.trigger('pointermove', { clientX: 80, pointerType: 'mouse' })
+    expect(queuedFrames.size).toBe(1)
+    await svg.trigger('pointerleave', { pointerType: 'mouse' })
+    expect(cafSpy).toHaveBeenCalledTimes(1)
+    expect(queuedFrames.size).toBe(0)
+    expect(wrapper.find('time').exists()).toBe(false)
+
+    // 卸载时也取消待执行 rAF
+    await svg.trigger('pointermove', { clientX: 80, pointerType: 'mouse' })
+    expect(queuedFrames.size).toBe(1)
+    wrapper.unmount()
+    expect(cafSpy).toHaveBeenCalledTimes(2)
+    expect(queuedFrames.size).toBe(0)
   })
 
   it('空小时数据不生成图表或保留无效的键盘入口', async () => {

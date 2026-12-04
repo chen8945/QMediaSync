@@ -13,6 +13,7 @@ describe('ResponsiveActionBar', () => {
       },
     })
 
+    expect(wrapper.classes()).toContain('qms-action-bar')
     expect(wrapper.classes()).toContain('responsive-action-bar--mobile')
     expect(wrapper.text()).toContain('保存设置')
     expect(wrapper.text()).toContain('提取媒体信息')

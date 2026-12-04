@@ -94,6 +94,7 @@ describe('AppLogViewer', () => {
     vi.stubGlobal('EventSource', MockEventSource)
     const wrapper = mount(AppLogViewer, { props: { logPath: 'app.log', isRealTime: false } })
     await flushPromises()
+    expect(wrapper.classes()).toContain('qms-log-viewer')
     expect(wrapper.find('[aria-label="连接实时日志"]').exists()).toBe(false)
     await wrapper.get('button[aria-label="清空当前显示日志"]').trigger('click')
     expect(wrapper.text()).not.toContain('已保存日志')

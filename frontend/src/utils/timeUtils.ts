@@ -161,12 +161,6 @@ export const formatDateTime = (timestamp: number): string => {
   return formatUnixDateTime(timestamp)
 }
 
-/** @deprecated 请统一使用 `formatDateTime`；保留单行兼容别名供旧调用方过渡。 */
-export const formatTimestamp = formatDateTime
-
-/** @deprecated 请统一使用 `formatDateTime`；保留单行兼容别名供旧调用方过渡。 */
-export const formatTime = formatDateTime
-
 /**
  * 格式化秒数为可读的时间段
  * @param seconds 秒数

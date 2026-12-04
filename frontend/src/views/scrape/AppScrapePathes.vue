@@ -17,8 +17,8 @@
       <div class="pathes-grid" v-if="pathes.length > 0">
         <EntityCard
           class="path-card"
-          v-for="(row, index) in pathes"
-          :key="row.id || index"
+          v-for="row in pathes"
+          :key="row.id"
           :class="{ 'is-running': row.is_running === 2, 'is-waiting': row.is_running === 1 }"
           :status-tone="getPathStatusTone(row)"
         >
@@ -95,6 +95,7 @@
                   v-model="row.enable_cron"
                   :active-value="true"
                   :inactive-value="false"
+                  :loading="row.cronToggling"
                   @change="toggleCron(row)"
                 />
               </div>
@@ -122,55 +123,78 @@
 
           <template #footer>
             <div class="card-footer">
-              <el-button
-                type="success"
-                size="small"
-                plain
-                :icon="VideoPlay"
-                @click="handleScan(row)"
-                :loading="row.scanning"
-                v-if="row.is_running === 0"
-              >
-                启动
-              </el-button>
+              <div class="card-footer__primary">
+                <el-button
+                  v-if="row.is_running === 0"
+                  type="success"
+                  size="small"
+                  plain
+                  :icon="VideoPlay"
+                  :loading="row.starting"
+                  aria-label="启动刮削"
+                  @click="handleScan(row)"
+                >
+                  启动
+                </el-button>
+                <InlineConfirmPopover
+                  v-else
+                  title="确定停止该刮削任务吗？"
+                  description="将请求中断当前刮削任务，可随时重新启动。"
+                  confirm-text="停止"
+                  confirm-type="warning"
+                  :loading="row.stopping"
+                  :disabled="row.stopping"
+                  @confirm="handleStop(row)"
+                >
+                  <template #reference>
+                    <el-button
+                      type="info"
+                      size="small"
+                      plain
+                      :icon="VideoPause"
+                      :loading="row.stopping"
+                      aria-label="停止刮削"
+                    >
+                      停止
+                    </el-button>
+                  </template>
+                </InlineConfirmPopover>
+              </div>
 
-              <el-button
-                type="info"
-                size="small"
-                plain
-                :icon="VideoPause"
-                @click="handleStop(row)"
-                :loading="row.scanning"
-                v-if="row.is_running !== 0"
-              >
-                停止
-              </el-button>
-
-              <el-button type="primary" size="small" plain :icon="Edit" @click="goToEdit(row)">
-                编辑
-              </el-button>
-
-              <el-button
-                type="danger"
-                size="small"
-                plain
-                :icon="Delete"
-                @click="handleDelete(row, index)"
-                :loading="row.deleting"
-              >
-                删除
-              </el-button>
-
-              <el-button
-                v-if="row.source_type !== 'local'"
-                type="warning"
-                size="small"
-                plain
-                :icon="Link"
-                @click="openSyncPathDialog(row)"
-              >
-                关联
-              </el-button>
+              <div class="card-footer__secondary">
+                <el-tooltip content="编辑刮削目录" placement="top">
+                  <el-button
+                    class="qms-card-tool"
+                    circle
+                    :icon="Edit"
+                    aria-label="编辑刮削目录"
+                    @click="goToEdit(row)"
+                  />
+                </el-tooltip>
+                <el-tooltip
+                  v-if="row.source_type !== 'local'"
+                  content="关联同步目录"
+                  placement="top"
+                >
+                  <el-button
+                    class="qms-card-tool"
+                    circle
+                    :icon="Link"
+                    aria-label="关联同步目录"
+                    @click="openSyncPathDialog(row)"
+                  />
+                </el-tooltip>
+                <el-tooltip content="删除刮削目录" placement="top">
+                  <el-button
+                    class="qms-card-tool qms-card-tool--danger"
+                    circle
+                    :icon="Delete"
+                    :loading="row.deleting"
+                    aria-label="删除刮削目录"
+                    @click="handleDelete(row)"
+                  />
+                </el-tooltip>
+              </div>
             </div>
           </template>
         </EntityCard>
@@ -196,7 +220,7 @@
             </div>
             <div class="tip-group-items">
               <div class="tip-item tip-highlight">
-                <span class="tip-bullet">★</span>
+                <span class="tip-bullet">•</span>
                 <span>来源路径请按照电影和电视剧区分，不要设置成同一个文件夹</span>
               </div>
               <div class="tip-item">
@@ -265,6 +289,7 @@
 import { useDirectoryOperationRefresh } from '@/composables/useDirectoryOperationRefresh'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import EntityCard, { type EntityCardStatusTone } from '@/components/common/EntityCard.vue'
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageFooterTips from '@/components/common/PageFooterTips.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import PageStats from '@/components/common/PageStats.vue'
@@ -288,7 +313,7 @@ import {
   type ScrapePath as ScrapePathData,
 } from '@/api/scrapePaths'
 import type { SettingsSaveResult } from '@/api/types'
-import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, computed, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -321,8 +346,9 @@ import { sourceTypeTagMap, sourceTypeMap } from '@/utils/sourceTypeUtils'
 
 interface ScrapePath extends ScrapePathData {
   deleting?: boolean
-  editing?: boolean
-  scanning?: boolean
+  starting?: boolean
+  stopping?: boolean
+  cronToggling?: boolean
 }
 
 const http = useHttpClient()
@@ -355,13 +381,6 @@ const deactivatePathRefresh = () => {
   pendingPathRefresh = null
   loading.value = false
 }
-
-onDeactivated(deactivatePathRefresh)
-onActivated(() => {
-  if (isPageActive) return
-  isPageActive = true
-  void loadPathes()
-})
 
 const isSyncPathRequestCurrent = (requestId: number, directoryId: number) =>
   requestId === syncPathRequestId &&
@@ -516,7 +535,8 @@ const showSaveResult = (result: SettingsSaveResult, successMessage: string) => {
   else ElMessage.success(result.message?.trim() || successMessage)
 }
 
-const handleDelete = async (row: ScrapePath, index: number) => {
+const handleDelete = async (row: ScrapePath) => {
+  if (row.deleting) return
   try {
     await ElMessageBox.confirm('确定要删除这个刮削目录吗？', '确认删除', {
       confirmButtonText: '确定',
@@ -524,9 +544,7 @@ const handleDelete = async (row: ScrapePath, index: number) => {
       type: 'warning',
     })
 
-    if (pathes.value[index]) {
-      pathes.value[index].deleting = true
-    }
+    row.deleting = true
 
     const result = await deleteScrapePath(http, row.id)
     showSaveResult(result, '删除刮削目录成功')
@@ -536,43 +554,48 @@ const handleDelete = async (row: ScrapePath, index: number) => {
       reportError(error, '删除刮削目录失败')
     }
   } finally {
-    if (pathes.value[index]) {
-      pathes.value[index].deleting = false
-    }
+    row.deleting = false
   }
 }
 
 const handleScan = async (row: ScrapePath) => {
+  if (row.starting || row.stopping) return
   try {
-    row.scanning = true
+    row.starting = true
     const result = await startScrapePath(http, row.id)
     showSaveResult(result, '刮削请求已受理')
   } catch (error) {
     reportError(error, '启动刮削任务失败')
   } finally {
-    row.scanning = false
+    row.starting = false
   }
 }
 
 const handleStop = async (row: ScrapePath) => {
+  if (row.stopping || row.starting) return
   try {
-    row.scanning = true
+    row.stopping = true
     const result = await stopScrapePath(http, row.id)
     showSaveResult(result, '刮削任务已停止')
   } catch (error) {
     reportError(error, '停止刮削任务失败')
   } finally {
-    row.scanning = false
+    row.stopping = false
   }
 }
 
 const toggleCron = async (row: ScrapePath) => {
+  if (row.cronToggling) return
+  const nextEnabled = row.enable_cron
+  row.cronToggling = true
   try {
-    const result = await toggleScrapePathCron(http, row.id || 0, row.enable_cron)
-    showSaveResult(result, row.enable_cron ? '开启定时任务成功' : '关闭定时任务成功')
+    const result = await toggleScrapePathCron(http, row.id || 0, nextEnabled)
+    showSaveResult(result, nextEnabled ? '开启定时任务成功' : '关闭定时任务成功')
   } catch (error) {
-    row.enable_cron = !row.enable_cron
+    row.enable_cron = !nextEnabled
     reportError(error, '切换定时任务状态失败')
+  } finally {
+    row.cronToggling = false
   }
 }
 
@@ -811,14 +834,31 @@ onMounted(async () => {
 
 .card-footer {
   width: 100%;
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   gap: 8px;
 }
 
-.card-footer :deep(.el-button) {
-  flex: 1;
-  min-width: 70px;
+.card-footer__primary,
+.card-footer__secondary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.card-footer__primary {
+  flex-wrap: wrap;
+}
+
+.card-footer__secondary {
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  width: max-content;
+}
+
+.card-footer :deep(.el-button + .el-button) {
   margin-left: 0;
 }
 
@@ -936,16 +976,24 @@ onMounted(async () => {
   }
 
   .card-footer {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 8px;
+    grid-template-columns: 1fr;
+    gap: 10px;
   }
 
-  .card-footer :deep(.el-button) {
-    flex: none;
-    min-width: 0;
+  .card-footer__primary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
     width: 100%;
-    margin: 0;
+  }
+
+  .card-footer__primary :deep(.el-button) {
+    width: 100%;
+  }
+
+  .card-footer__secondary {
+    display: flex;
+    justify-content: flex-end;
+    width: 100%;
   }
 
   .tips-content {
@@ -990,11 +1038,6 @@ onMounted(async () => {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-  }
-
-  .card-footer {
-    grid-template-columns: 1fr;
-    gap: 6px;
   }
 }
 

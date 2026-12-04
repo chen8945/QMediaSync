@@ -6,65 +6,119 @@
     @update:model-value="emit('update:visible', $event)"
   >
     <div v-if="record" class="detail-content">
-      <el-descriptions border direction="vertical">
-        <el-descriptions-item label="原始路径">
-          <el-tooltip :content="record.path" placement="top">
-            <pre class="detail-pre">{{ record.path }}</pre>
-          </el-tooltip>
-        </el-descriptions-item>
-        <el-descriptions-item label="原始文件名">
-          <el-tooltip :content="record.file_name" placement="top">
-            <pre class="detail-pre">{{ record.file_name }}</pre>
-          </el-tooltip>
-        </el-descriptions-item>
-        <el-descriptions-item label="识别名称">{{ record.media_name || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="识别年份">{{ record.year || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="识别类型">{{ typeLabel }}</el-descriptions-item>
-        <el-descriptions-item label="二级分类">{{
-          record.category_name || '-'
-        }}</el-descriptions-item>
-        <el-descriptions-item label="新文件夹">{{
-          record.new_dest_path || '-'
-        }}</el-descriptions-item>
-        <el-descriptions-item label="新文件名">{{
-          record.new_dest_name || '-'
-        }}</el-descriptions-item>
-        <el-descriptions-item label="TMDB ID">{{ record.tmdb_id || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="季集">
-          <span v-if="record.type === 'tvshow'">
-            S{{ record.season_number }}E{{ record.episode_number }}
-          </span>
-          <span v-else>-</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="集名称">{{ record.episode_name || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="音轨数量">{{
-          record.audio_count || '-'
-        }}</el-descriptions-item>
-        <el-descriptions-item label="字幕数量">{{
-          record.subtitle_count || '-'
-        }}</el-descriptions-item>
-        <el-descriptions-item label="分辨率">{{ record.resolution || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="分辨率等级">{{
-          record.resolution_level || '-'
-        }}</el-descriptions-item>
-        <el-descriptions-item label="HDR">{{ record.is_hdr ? '是' : '否' }}</el-descriptions-item>
-        <el-descriptions-item label="状态">{{ statusLabel }}</el-descriptions-item>
-        <el-descriptions-item label="识别时间">{{
-          formatDateTime(record.scanned_at)
-        }}</el-descriptions-item>
-        <el-descriptions-item label="刮削时间">{{
-          formatDateTime(record.scraped_at)
-        }}</el-descriptions-item>
-        <el-descriptions-item label="失败原因">
-          <pre v-if="record.failed_reason" class="detail-pre">{{ record.failed_reason }}</pre>
-          <span v-else>-</span>
-        </el-descriptions-item>
-      </el-descriptions>
+      <div class="qms-detail-card scrape-detail-card">
+        <el-descriptions class="scrape-detail" :column="2" direction="vertical" size="small">
+          <el-descriptions-item label="原始路径" :span="2">
+            <div class="scrape-detail__row">
+              <pre class="detail-pre scrape-detail__value">{{ record.path || '-' }}</pre>
+              <CopyTextButton
+                v-if="record.path"
+                :text="record.path"
+                icon-only
+                aria-label="复制原始路径"
+              />
+            </div>
+          </el-descriptions-item>
+          <el-descriptions-item label="原始文件名" :span="2">
+            <div class="scrape-detail__row">
+              <pre class="detail-pre scrape-detail__value">{{ record.file_name || '-' }}</pre>
+              <CopyTextButton
+                v-if="record.file_name"
+                :text="record.file_name"
+                icon-only
+                aria-label="复制原始文件名"
+              />
+            </div>
+          </el-descriptions-item>
+          <el-descriptions-item label="识别名称">{{
+            record.media_name || '-'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="识别年份">{{ record.year || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="识别类型">{{ typeLabel }}</el-descriptions-item>
+          <el-descriptions-item label="二级分类">{{
+            record.category_name || '-'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="新文件夹" :span="2">
+            <div class="scrape-detail__row">
+              <span class="scrape-detail__value scrape-detail__value--long">{{
+                record.new_dest_path || '-'
+              }}</span>
+              <CopyTextButton
+                v-if="record.new_dest_path"
+                :text="record.new_dest_path"
+                icon-only
+                aria-label="复制新文件夹"
+              />
+            </div>
+          </el-descriptions-item>
+          <el-descriptions-item label="新文件名" :span="2">
+            <div class="scrape-detail__row">
+              <span class="scrape-detail__value scrape-detail__value--long">{{
+                record.new_dest_name || '-'
+              }}</span>
+              <CopyTextButton
+                v-if="record.new_dest_name"
+                :text="record.new_dest_name"
+                icon-only
+                aria-label="复制新文件名"
+              />
+            </div>
+          </el-descriptions-item>
+          <el-descriptions-item label="TMDB ID">
+            <div class="scrape-detail__row">
+              <span class="scrape-detail__value">{{ record.tmdb_id || '-' }}</span>
+              <CopyTextButton
+                v-if="record.tmdb_id"
+                :text="String(record.tmdb_id)"
+                icon-only
+                aria-label="复制 TMDB ID"
+              />
+            </div>
+          </el-descriptions-item>
+          <el-descriptions-item label="季集">
+            <span v-if="record.type === 'tvshow'">
+              S{{ record.season_number }}E{{ record.episode_number }}
+            </span>
+            <span v-else>-</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="集名称">{{
+            record.episode_name || '-'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="音轨数量">{{
+            record.audio_count || '-'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="字幕数量">{{
+            record.subtitle_count || '-'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="分辨率">{{ record.resolution || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="分辨率等级">{{
+            record.resolution_level || '-'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="HDR">{{ record.is_hdr ? '是' : '否' }}</el-descriptions-item>
+          <el-descriptions-item label="状态">{{ statusLabel }}</el-descriptions-item>
+          <el-descriptions-item label="识别时间">{{
+            formatDateTime(record.scanned_at)
+          }}</el-descriptions-item>
+          <el-descriptions-item label="刮削时间">{{
+            formatDateTime(record.scraped_at)
+          }}</el-descriptions-item>
+          <el-descriptions-item label="失败原因" :span="2">
+            <div v-if="record.failed_reason" class="scrape-detail__row">
+              <pre class="detail-pre scrape-detail__value scrape-detail__value--danger">{{
+                record.failed_reason
+              }}</pre>
+              <CopyTextButton :text="record.failed_reason" icon-only aria-label="复制失败原因" />
+            </div>
+            <span v-else>-</span>
+          </el-descriptions-item>
+        </el-descriptions>
+      </div>
     </div>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import type { ScrapeRecord } from '@/api/scrapeRecords'
 import { formatDateTime } from '@/utils/timeUtils'
 
@@ -82,15 +136,72 @@ const emit = defineEmits<{
 
 <style scoped>
 .detail-content {
-  max-height: 400px;
+  max-height: 460px;
   overflow-y: auto;
+}
+
+.scrape-detail-card {
+  min-width: 0;
+}
+
+.scrape-detail :deep(.el-descriptions__body) {
+  background: transparent;
+}
+
+.scrape-detail :deep(.el-descriptions__table) {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.scrape-detail :deep(.el-descriptions__label.el-descriptions__cell) {
+  padding: 6px 12px 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--qms-text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.scrape-detail :deep(.el-descriptions__content.el-descriptions__cell) {
+  padding: 0 12px 10px 0;
+  border: 0;
+  background: transparent;
+  color: var(--qms-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.scrape-detail__row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.scrape-detail__value {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--qms-text-primary);
+}
+
+.scrape-detail__value--long {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.scrape-detail__value--danger {
+  color: var(--qms-danger);
 }
 
 .detail-pre {
   margin: 0;
+  font-family: var(--qms-font-mono);
   white-space: pre-wrap;
   word-break: break-all;
-  max-height: 100px;
+  max-height: 120px;
   overflow: auto;
 }
 </style>

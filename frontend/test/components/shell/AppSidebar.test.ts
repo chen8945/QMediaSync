@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { Cloudy, Setting } from '@element-plus/icons-vue'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { createPinia } from 'pinia'
@@ -27,26 +28,29 @@ const createTestRouter = async (initialPath: string) => {
   return router
 }
 
-describe('App 菜单图标与移动顶栏无障碍', () => {
+const mountApp = async (initialPath: string) => {
+  const router = await createTestRouter(initialPath)
+  return mount(App, {
+    global: {
+      plugins: [createPinia(), router, ElementPlus],
+      provide: {
+        [httpKey]: {},
+      },
+      stubs: {
+        RouterView: { template: '<div />' },
+        ElDialog: { template: '<div />' },
+      },
+    },
+  })
+}
+
+describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
   })
 
   it('初始渲染系统设置菜单时立即显示父子菜单图标', async () => {
-    const router = await createTestRouter('/settings/emby')
-
-    const wrapper = mount(App, {
-      global: {
-        plugins: [createPinia(), router, ElementPlus],
-        provide: {
-          [httpKey]: {},
-        },
-        stubs: {
-          RouterView: { template: '<div />' },
-          ElDialog: { template: '<div />' },
-        },
-      },
-    })
+    const wrapper = await mountApp('/settings/emby')
 
     const settingsSubMenu = wrapper
       .findAll('.el-sub-menu')
@@ -63,20 +67,7 @@ describe('App 菜单图标与移动顶栏无障碍', () => {
 
   it('移动端顶栏提供完整无障碍属性、抽屉展开状态与页面标题', async () => {
     vi.stubGlobal('innerWidth', 390)
-    const router = await createTestRouter('/accounts')
-
-    const wrapper = mount(App, {
-      global: {
-        plugins: [createPinia(), router, ElementPlus],
-        provide: {
-          [httpKey]: {},
-        },
-        stubs: {
-          RouterView: { template: '<div />' },
-          ElDialog: { template: '<div />' },
-        },
-      },
-    })
+    const wrapper = await mountApp('/accounts')
 
     const menuButton = wrapper.get('button[aria-controls="mobile-navigation"]')
     expect(menuButton.attributes('aria-label')).toBe('打开菜单')
@@ -118,5 +109,13 @@ describe('App 菜单图标与移动顶栏无障碍', () => {
     expect(accounts.meta.icon).toBe('Cloudy')
     expect(accounts.meta.page?.icon).toBe('Cloudy')
     expect(getIconComponent(accounts.meta.icon)).toBe(getIconComponent('Cloudy'))
+  })
+})
+
+describe('共享图标注册表', () => {
+  it('提供云服务图标并保留未知图标的 Setting 回退', () => {
+    expect(getIconComponent('Cloudy')).toBe(Cloudy)
+    expect(getIconComponent('missing-icon')).toBe(Setting)
+    expect(getIconComponent()).toBe(Setting)
   })
 })

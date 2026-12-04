@@ -2,7 +2,7 @@
 import axios, { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { nextTick } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
 import AppScrapeRecords from '@/views/scrape/AppScrapeRecords.vue'
@@ -96,6 +96,41 @@ let messageError: ReturnType<typeof vi.spyOn>
 let messageSuccess: ReturnType<typeof vi.spyOn>
 let consoleError: ReturnType<typeof vi.spyOn>
 
+const popoverStub = defineComponent({
+  name: 'ElPopover',
+  props: {
+    visible: { type: Boolean, default: false },
+    disabled: { type: Boolean, default: false },
+  },
+  emits: ['update:visible'],
+  setup: (props, { slots, emit }) => {
+    return () =>
+      h('span', { class: 'el-popover-stub' }, [
+        h(
+          'span',
+          {
+            class: 'el-popover-stub__reference',
+            onClick: () => {
+              if (!props.disabled) emit('update:visible', !props.visible)
+            },
+          },
+          slots.reference?.(),
+        ),
+        props.visible ? h('div', { class: 'el-popover-stub__content' }, slots.default?.()) : null,
+      ])
+  },
+})
+
+const segmentedStub = defineComponent({
+  name: 'ElSegmented',
+  props: {
+    modelValue: { type: [String, Number, Boolean], default: '' },
+    options: { type: Array, default: () => [] },
+  },
+  emits: ['update:modelValue', 'change'],
+  setup: () => () => h('div', { class: 'el-segmented-stub' }),
+})
+
 async function createWrapper(
   respond?: (config: InternalAxiosRequestConfig) => unknown | Promise<unknown>,
 ) {
@@ -124,6 +159,9 @@ async function createWrapper(
       directives: { loading: {} },
       stubs: {
         Loading: true,
+        InlineConfirmPopover: false,
+        ElPopover: popoverStub,
+        ElSegmented: segmentedStub,
         ScrapeRecordDetailDialog: false,
         ScrapeReScrapeDialog: false,
         ScrapeRollbackDialog: false,
@@ -143,9 +181,24 @@ async function createWrapper(
             '<section v-if="modelValue" role="dialog" :aria-label="title"><slot /><slot name="footer" /></section>',
         },
         ElTooltip: {
-          props: ['content', 'visible'],
+          props: ['content', 'visible', 'popperOptions', 'disabled'],
           template:
-            '<span data-testid="tooltip" :data-visible="String(Boolean(visible))" :data-content="content"><slot /></span>',
+            '<span data-testid="tooltip" :data-visible="String(Boolean(visible))" :data-disabled="String(Boolean(disabled))" :data-content="content" :data-strategy="popperOptions?.strategy ?? \'\'"><slot /></span>',
+        },
+        ElDescriptions: {
+          name: 'ElDescriptions',
+          props: ['border', 'column', 'direction'],
+          template:
+            '<div data-testid="el-descriptions" :data-border="String(Boolean(border))"><slot /></div>',
+        },
+        ElDescriptionsItem: {
+          props: ['label'],
+          template: '<div class="desc-item" :data-label="label"><slot /></div>',
+        },
+        CopyTextButton: {
+          name: 'CopyTextButton',
+          props: ['text', 'ariaLabel'],
+          template: '<button data-testid="copy-btn" :data-text="text" :aria-label="ariaLabel" />',
         },
         ResponsiveRecordTable: {
           props: ['rows', 'actions'],
@@ -180,10 +233,23 @@ async function createWrapper(
 }
 
 async function click(wrapper: VueWrapper, label: string) {
-  const button = wrapper.findAll('button').find((item) => item.text() === label)
+  const button = wrapper.findAll('button').find((item) => item.text().trim() === label)
   expect(button, `按钮 ${label}`).toBeDefined()
   await button!.trigger('click')
   await flushPromises()
+}
+
+const inlineConfirmButtons: Record<string, string> = {
+  删除所选记录: '确定删除',
+  重新整理所选: '确定',
+}
+
+async function triggerAction(wrapper: VueWrapper, label: string) {
+  await click(wrapper, label)
+  const confirmLabel = inlineConfirmButtons[label]
+  if (confirmLabel) {
+    await click(wrapper, confirmLabel)
+  }
 }
 
 async function openSearch(wrapper: VueWrapper, id = 2) {
@@ -237,7 +303,7 @@ describe('AppScrapeRecords 请求失败', () => {
         : undefined,
     )
     await click(wrapper, '选择记录')
-    await click(wrapper, label)
+    await triggerAction(wrapper, label)
     expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(`${message}；${warning}`)
     expect(messageSuccess).not.toHaveBeenCalled()
     expect(listCalls()).toBe(2)
@@ -324,7 +390,7 @@ describe('AppScrapeRecords 请求失败', () => {
       config.url?.endsWith(endpoint) ? failureBody : undefined,
     )
     await click(wrapper, '选择记录')
-    await click(wrapper, label)
+    await triggerAction(wrapper, label)
     expect(wrapper.find('.selected-count').text()).toBe('已选择 3 条记录')
     expect(listCalls()).toBe(1)
     expect(messageError).toHaveBeenCalledOnce()
@@ -339,7 +405,7 @@ describe('AppScrapeRecords 请求失败', () => {
       if (config.method === 'delete') throw forbidden(config, code)
     })
     await click(wrapper, '选择记录')
-    await click(wrapper, '删除所选记录')
+    await triggerAction(wrapper, '删除所选记录')
     expect(wrapper.find('.selected-count').text()).toBe('已选择 3 条记录')
     expect(listCalls()).toBe(1)
     expect(messageError).toHaveBeenCalledWith(expect.stringContaining(`删除失败：${message}`))
@@ -446,7 +512,7 @@ describe('AppScrapeRecords 请求失败', () => {
       config.method === 'delete' ? pending.promise : undefined,
     )
     await click(wrapper, '选择记录')
-    await click(wrapper, '删除所选记录')
+    await triggerAction(wrapper, '删除所选记录')
     await wrapper.find('input[placeholder="按文件名模糊搜索"]').setValue('新筛选')
     await click(wrapper, '筛选')
     await click(wrapper, '选择记录')
@@ -541,6 +607,7 @@ describe('AppScrapeRecords 请求失败', () => {
     await pathCells[0]!.trigger('mouseenter')
     const fullTooltip = wrapper.find('[data-testid="tooltip"][data-visible="true"]')
     expect(fullTooltip.exists()).toBe(true)
+    expect(fullTooltip.attributes('data-strategy')).toBe('fixed')
     expect(fullTooltip.attributes('data-content')).toBe(
       '/source/movie.mkv\n到\n/dest/Movie (2024)/movie.mkv',
     )
@@ -559,6 +626,118 @@ describe('AppScrapeRecords 请求失败', () => {
     await pathCells[2]!.trigger('mouseleave')
     expect(wrapper.find('[data-testid="tooltip"][data-visible="true"]').exists()).toBe(false)
   })
+
+  it('分段状态筛选即时带参请求，表格挂 .qms-table，就地确认支持取消且详情弹窗无边框带复制按钮', async () => {
+    const detailedRecord: ScrapeRecord = {
+      ...makeRecord(201),
+      path: '/media/incoming',
+      file_name: 'Inception.2010.mkv',
+      new_dest_path: '/media/movies/Inception (2010)',
+      new_dest_name: 'Inception (2010).mkv',
+      tmdb_id: 27205,
+      failed_reason: 'TMDB 超时',
+    }
+    const { wrapper, adapter } = await createWrapper((config) =>
+      config.url?.endsWith('/scrape/records') && config.method === 'get'
+        ? success({ list: [detailedRecord], total: 1 })
+        : undefined,
+    )
+
+    // P0#8 .qms-table
+    expect(wrapper.find('.qms-table.scrape-record-table').exists()).toBe(true)
+
+    // P0#3 el-segmented 即时筛选
+    const segmented = wrapper.getComponent({ name: 'ElSegmented' })
+    expect(
+      (segmented.props('options') as Array<{ value: string }>).map((item) => item.value),
+    ).toEqual([
+      '',
+      'scanned',
+      'scraping',
+      'scraped',
+      'scrape_failed',
+      'renaming',
+      'renamed',
+      'rename_failed',
+    ])
+    segmented.vm.$emit('update:modelValue', 'scrape_failed')
+    segmented.vm.$emit('change', 'scrape_failed')
+    await flushPromises()
+    const listRequests = adapter.mock.calls.filter(
+      ([config]) => config.url?.endsWith('/scrape/records') && config.method === 'get',
+    )
+    expect(listRequests).toHaveLength(2)
+    expect(listRequests.at(-1)?.[0].params).toMatchObject({ page: 1, status: 'scrape_failed' })
+
+    // P0#2 InlineConfirmPopover 取消不触发删除且不调 ElMessageBox.confirm
+    await click(wrapper, '选择记录')
+    await click(wrapper, '删除所选记录')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    await click(wrapper, '取消')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(adapter.mock.calls.filter(([config]) => config.method === 'delete')).toHaveLength(0)
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+
+    // P1#3 ScrapeRecordDetailDialog 去掉 border 并附带 CopyTextButton
+    await click(wrapper, '详情 201')
+    const descriptions = wrapper.get('[data-testid="el-descriptions"]')
+    expect(descriptions.attributes('data-border')).toBe('false')
+    const copyButtons = wrapper.findAll('[data-testid="copy-btn"]')
+    expect(copyButtons.map((btn) => btn.attributes('aria-label'))).toEqual([
+      '复制原始路径',
+      '复制原始文件名',
+      '复制新文件夹',
+      '复制新文件名',
+      '复制 TMDB ID',
+      '复制失败原因',
+    ])
+    expect(copyButtons.map((btn) => btn.attributes('data-text'))).toEqual([
+      '/media/incoming',
+      'Inception.2010.mkv',
+      '/media/movies/Inception (2010)',
+      'Inception (2010).mkv',
+      '27205',
+      'TMDB 超时',
+    ])
+  })
+
+  it.each([
+    ['删除所选记录', '确定删除', '/scrape/records?ids=2,7,9'],
+    ['重新整理所选', '确定', '/scrape/rename-failed?ids=2,7,9'],
+  ])(
+    '%s 在途期间防重入并禁用按钮与就地气泡，气泡打开时禁用内嵌 Tooltip',
+    async (triggerLabel, confirmLabel, endpoint) => {
+      const pending = createDeferred<ReturnType<typeof success>>()
+      const { wrapper, adapter } = await createWrapper((config) =>
+        config.url?.endsWith(endpoint) ? pending.promise : undefined,
+      )
+      await click(wrapper, '选择记录')
+
+      // 打开就地气泡时内嵌 Tooltip 自动禁用，避免与气泡重叠
+      await click(wrapper, triggerLabel)
+      expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+      const actionBtn = () =>
+        wrapper.findAll('button').find((item) => item.text().trim() === triggerLabel)!
+      const innerTooltip = actionBtn().element.closest('[data-testid="tooltip"]')
+      expect(innerTooltip?.getAttribute('data-disabled')).toBe('true')
+
+      // 确认提交后按钮进入 loading/disabled，重复点击不会打开气泡或重发请求
+      await click(wrapper, confirmLabel)
+      expect(actionBtn().attributes('disabled')).toBeDefined()
+      await actionBtn().trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+      expect(adapter.mock.calls.filter(([config]) => config.url?.endsWith(endpoint))).toHaveLength(
+        1,
+      )
+
+      // 首次请求返回后正常处理结果（未被代次推进误丢弃）并恢复按钮状态
+      pending.resolve(success())
+      await flushPromises()
+      expect(messageSuccess).toHaveBeenCalledOnce()
+      expect(wrapper.find('.selected-count').text()).toBe('已选择 0 条记录')
+    },
+  )
 })
 
 describe('AppScrapeRecords 分页', () => {

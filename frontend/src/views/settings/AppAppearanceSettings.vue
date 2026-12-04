@@ -1,10 +1,20 @@
 <script setup lang="ts">
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
+import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
+import SettingsFeedbackAlert, {
+  type SettingsFeedback,
+} from '@/components/common/SettingsFeedbackAlert.vue'
 import { useAppearance } from '@/composables/useAppearance'
+import { useDeviceType } from '@/composables/useDeviceType'
+import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { MAX_CUSTOM_CSS_BYTES, validateCustomCss } from '@/theme/appearance'
 import type { BuiltinThemeId } from '@/theme/registry'
+
+const { isMobile: checkIsMobile } = useDeviceType()
 
 const {
   themes,
@@ -27,11 +37,18 @@ const draftCss = ref(customCss.value)
 const feedbackError = ref('')
 const feedbackWarnings = ref<string[]>([])
 const fileInputRef = useTemplateRef<HTMLInputElement>('fileInputRef')
+const {
+  isDirty: hasUnsavedCss,
+  markSaved: markCssSaved,
+  discard: discardCss,
+} = useSettingsDirty(draftCss)
+markCssSaved(customCss.value)
 
 watch(customCss, (next) => {
   if (draftCss.value !== next) {
     draftCss.value = next
   }
+  markCssSaved(next)
 })
 
 const followSystem = computed({
@@ -50,8 +67,20 @@ const customCssSwitch = computed({
 
 const draftValidation = computed(() => validateCustomCss(draftCss.value))
 const isOverSizeLimit = computed(() => draftValidation.value.bytes > MAX_CUSTOM_CSS_BYTES)
-const hasUnsavedCss = computed(() => draftCss.value !== customCss.value)
+const hasCopyableCss = computed(() => draftCss.value.trim().length > 0)
 const hasExportableCss = computed(() => customCss.value.trim().length > 0)
+const errorFeedback = computed<SettingsFeedback | null>(() =>
+  feedbackError.value ? { title: feedbackError.value, type: 'error', description: '' } : null,
+)
+const warningFeedback = computed<SettingsFeedback | null>(() =>
+  feedbackWarnings.value.length > 0
+    ? {
+        title: '样式提示',
+        type: 'warning',
+        description: feedbackWarnings.value.join('；'),
+      }
+    : null,
+)
 
 const formatBytes = (bytes: number): string => {
   if (bytes < 1024) return `${bytes} B`
@@ -74,6 +103,7 @@ const handleApplyCss = () => {
     return
   }
 
+  markCssSaved(draftCss.value)
   if (result.warnings.length > 0) {
     ElMessage.warning('自定义样式已应用，但存在性能或外部资源提示')
   } else if (draftCss.value.trim()) {
@@ -83,9 +113,16 @@ const handleApplyCss = () => {
   }
 }
 
+const handleDiscardCss = () => {
+  discardCss()
+  feedbackError.value = ''
+  feedbackWarnings.value = []
+}
+
 const handleResetCss = () => {
   resetCustomCss()
   draftCss.value = ''
+  markCssSaved('')
   feedbackError.value = ''
   feedbackWarnings.value = []
   ElMessage.success('已恢复默认样式')
@@ -283,36 +320,38 @@ const handleExitSafeMode = () => {
               >
             </div>
 
-            <el-alert
-              v-if="feedbackError"
-              type="error"
-              :title="feedbackError"
-              :closable="false"
-              show-icon
-            />
+            <SettingsFeedbackAlert :status="errorFeedback" :closable="false" />
 
-            <el-alert
-              v-if="feedbackWarnings.length > 0"
-              type="warning"
-              title="样式提示"
-              :description="feedbackWarnings.join('；')"
-              :closable="false"
-              show-icon
-            />
+            <SettingsFeedbackAlert :status="warningFeedback" :closable="false" />
 
-            <div class="custom-css-actions">
-              <el-button type="primary" @click="handleApplyCss">应用样式</el-button>
-              <el-button @click="handleResetCss">恢复默认</el-button>
-              <el-button @click="triggerImportCss">导入样式</el-button>
-              <el-button :disabled="!hasExportableCss" @click="handleExportCss">导出样式</el-button>
-              <input
-                ref="fileInputRef"
-                type="file"
-                accept=".css,text/css"
-                class="sr-only-input"
-                @change="handleImportFile"
-              />
-            </div>
+            <ResponsiveActionBar :is-mobile="checkIsMobile" class="custom-css-actions">
+              <template #actions>
+                <el-button type="primary" @click="handleApplyCss">应用样式</el-button>
+                <el-button @click="handleResetCss">恢复默认</el-button>
+                <CopyTextButton
+                  :text="draftCss"
+                  label="复制样式"
+                  copied-label="已复制"
+                  success-message="自定义样式已复制到剪贴板"
+                  aria-label="复制自定义 CSS 样式"
+                  size="default"
+                  type="default"
+                  :link="false"
+                  :disabled="!hasCopyableCss"
+                />
+                <el-button @click="triggerImportCss">导入样式</el-button>
+                <el-button :disabled="!hasExportableCss" @click="handleExportCss">
+                  导出样式
+                </el-button>
+              </template>
+            </ResponsiveActionBar>
+            <input
+              ref="fileInputRef"
+              type="file"
+              accept=".css,text/css"
+              class="sr-only-input"
+              @change="handleImportFile"
+            />
 
             <div class="qms-grouped-list token-hints">
               <div class="qms-grouped-row">
@@ -338,6 +377,14 @@ const handleExitSafeMode = () => {
         </div>
       </section>
     </div>
+
+    <SettingsDirtyBar
+      :dirty="hasUnsavedCss"
+      message="自定义样式有未应用的更改"
+      save-label="应用样式"
+      @save="handleApplyCss"
+      @discard="handleDiscardCss"
+    />
   </div>
 </template>
 
@@ -605,9 +652,11 @@ const handleExitSafeMode = () => {
 }
 
 .custom-css-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .sr-only-input {

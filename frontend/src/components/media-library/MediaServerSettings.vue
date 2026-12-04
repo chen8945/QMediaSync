@@ -19,7 +19,6 @@ import {
   InfoFilled,
   WarningFilled,
   FolderOpened,
-  Clock,
 } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import {
@@ -38,11 +37,16 @@ import { CRON_DEFAULTS, HTTP_URL_PATTERN } from '@/constants/validation'
 import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useMediaLibrarySyncStatus } from '@/composables/useMediaLibrarySyncStatus'
 import { useDeviceType } from '@/composables/useDeviceType'
-import { useFeedbackScroll } from '@/composables/useFeedbackScroll'
+import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import { formatMaybeUnixDateTime } from '@/utils/timeUtils'
+import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
+import SettingsFeedbackAlert, {
+  type SettingsFeedback,
+} from '@/components/common/SettingsFeedbackAlert.vue'
 import MediaWebhookSettings from './MediaWebhookSettings.vue'
 import MediaSyncStatus from './MediaSyncStatus.vue'
 
@@ -81,17 +85,43 @@ const savedConnection = ref(false)
 const availableLibraries = ref<MediaLibraryLibraryOption[]>([])
 const selectedLibraryIds = ref<string[]>([])
 const cronNextTimes = ref<string[]>([])
+const cronTimesLoading = ref(false)
 const cronError = ref('')
 const readbackFailure = ref('')
-const feedback = ref<{
-  title: string
-  type: 'success' | 'warning' | 'error'
-  description: string
-} | null>(null)
-const { feedbackRef, revealFeedback } = useFeedbackScroll(feedback)
+const feedback = ref<SettingsFeedback | null>(null)
 let mounted = true
 const cronGate = createActiveRequestGate(() => mounted)
 const libraryGate = createActiveRequestGate(() => mounted)
+type MediaServerDirtyState = {
+  form: Omit<MediaLibraryConfig, 'path_mappings' | 'selected_libraries'>
+  selectedLibraryIds: string[]
+}
+const getDirtyState = (): MediaServerDirtyState => {
+  const { path_mappings: _pathMappings, selected_libraries: _selectedLibraries, ...rest } = form
+  void _pathMappings
+  void _selectedLibraries
+  return {
+    form: rest,
+    selectedLibraryIds: [...selectedLibraryIds.value],
+  }
+}
+const {
+  isDirty,
+  markSaved,
+  reset: resetDirty,
+  discard: discardChanges,
+} = useSettingsDirty(getDirtyState, {
+  restore: (snapshot) => {
+    Object.assign(form, snapshot.form)
+    selectedLibraryIds.value = [...snapshot.selectedLibraryIds]
+    form.selected_libraries = JSON.stringify(snapshot.selectedLibraryIds)
+    libraryGate.invalidate()
+    if (form.sync_all_libraries === 0 && availableLibraries.value.length === 0) {
+      void loadLibraries()
+    }
+    formRef.value?.clearValidate()
+  },
+})
 const {
   status: syncInfo,
   running: isSyncRunning,
@@ -115,7 +145,7 @@ const failureMessage = (error: unknown, title: string) => {
   console.error(title, failure.diagnostics)
   return failure
 }
-const showFailure = (error: unknown, title: string) => {
+const showFailure = (error: unknown, title: string, reveal = true) => {
   const failure = failureMessage(error, title)
   if (failure)
     feedback.value = {
@@ -123,6 +153,7 @@ const showFailure = (error: unknown, title: string) => {
         failure.kind === 'origin' || failure.kind === 'csrf' ? '请求被 QMediaSync 拒绝' : title,
       type: 'error',
       description: failure.message,
+      reveal,
     }
 }
 const syncFailure = computed(() =>
@@ -139,9 +170,6 @@ watch(syncFailure, (failure) => {
 const clearFeedback = () => {
   feedback.value = null
   readbackFailure.value = ''
-}
-const reveal = () => {
-  if (props.active) void revealFeedback()
 }
 const formRules: FormRules = {
   server_url: [
@@ -171,6 +199,7 @@ const loadConfig = async (afterSave = false) => {
       selectedLibraryIds.value = []
     }
     loaded.value = true
+    markSaved()
     return true
   } catch (error) {
     if (!mounted) return false
@@ -181,7 +210,10 @@ const loadConfig = async (afterSave = false) => {
       const failure = failureMessage(error, title)
       if (failure)
         readbackFailure.value = `${title}：${failure.kind === 'origin' || failure.kind === 'csrf' ? '请求被 QMediaSync 拒绝：' : ''}${failure.message}`
-    } else showFailure(error, title)
+    } else {
+      resetDirty()
+      showFailure(error, title, false)
+    }
     return false
   }
 }
@@ -204,6 +236,7 @@ const loadLibraries = async (afterSave = false) => {
         ]
           .filter(Boolean)
           .join('；'),
+        reveal: afterSave,
       }
   } catch (error) {
     if (!libraryGate.isCurrent(requestId)) return
@@ -213,7 +246,7 @@ const loadLibraries = async (afterSave = false) => {
     if (afterSave) {
       const failure = failureMessage(error, title)
       if (failure) readbackFailure.value = `${title}：${failure.message}`
-    } else showFailure(error, title)
+    } else showFailure(error, title, false)
   }
 }
 const loadSettings = async () => {
@@ -242,6 +275,7 @@ const save = async () => {
   }
   if (!mounted) return
   clearFeedback()
+  const savedSnapshot = cloneSettingsValue(getDirtyState())
   try {
     // 隐藏映射不提交，保留服务器上更新后的映射。
     const fields = { ...form }
@@ -256,6 +290,7 @@ const save = async () => {
     savedEnabled.value = form.enabled
     savedSyncEnabled.value = Boolean(form.sync_enabled)
     savedConnection.value = Boolean(form.server_url.trim() && form.api_key.trim())
+    markSaved(savedSnapshot)
     feedback.value = {
       title: result.warnings.length ? '配置已保存，尚未完全生效' : '保存成功',
       type: result.warnings.length ? 'warning' : 'success',
@@ -270,7 +305,6 @@ const save = async () => {
   } finally {
     if (mounted) {
       busy.value = false
-      reveal()
     }
   }
 }
@@ -292,9 +326,10 @@ const extract = async () => {
         ]
           .filter(Boolean)
           .join('；'),
+        reveal: false,
       }
   } catch (error) {
-    if (mounted) showFailure(error, '触发提取媒体信息失败')
+    if (mounted) showFailure(error, '触发提取媒体信息失败', false)
   } finally {
     if (mounted) busy.value = false
   }
@@ -313,10 +348,11 @@ const startSync = async () => {
       description: result.warnings.length
         ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
         : result.message?.trim() || `${productName} 条目同步请求已受理`,
+      reveal: false,
     }
     await refreshStatus(true)
   } catch (error) {
-    if (mounted) showFailure(error, `启动 ${productName} 同步失败`)
+    if (mounted) showFailure(error, `启动 ${productName} 同步失败`, false)
   } finally {
     if (mounted) syncStartLoading.value = false
   }
@@ -326,8 +362,10 @@ const fetchCronNextTimes = async () => {
   cronError.value = ''
   if (!form.sync_cron.trim()) {
     cronNextTimes.value = []
+    cronTimesLoading.value = false
     return
   }
+  cronTimesLoading.value = true
   try {
     const times = await fetchCronTimes(http, form.sync_cron.trim())
     if (cronGate.isCurrent(requestId)) cronNextTimes.value = times.map(formatMaybeUnixDateTime)
@@ -342,6 +380,8 @@ const fetchCronNextTimes = async () => {
       console.error('获取 Cron 执行时间失败', failure.diagnostics)
       cronError.value = failure.message
     }
+  } finally {
+    if (cronGate.isCurrent(requestId)) cronTimesLoading.value = false
   }
 }
 watch(
@@ -349,6 +389,7 @@ watch(
   () => {
     cronGate.invalidate()
     cronNextTimes.value = []
+    cronTimesLoading.value = false
     cronError.value = ''
   },
   { flush: 'sync' },
@@ -537,33 +578,30 @@ onBeforeUnmount(() => {
 
           <div class="feature-item" :class="{ 'is-disabled': !form.sync_enabled }">
             <el-form-item label="同步时间" prop="sync_cron" :error="cronError">
-              <el-input
+              <CronPreviewInput
                 v-model="form.sync_cron"
                 :placeholder="`请输入 Cron 表达式，如：${CRON_DEFAULTS.embySync}`"
                 :disabled="busy || !form.sync_enabled"
-                class="limited-width-input"
-                @blur="fetchCronNextTimes"
+                input-class="limited-width-input"
                 clearable
-              />
-              <div class="form-help">
-                <el-icon><InfoFilled /></el-icon>
-                <span
-                  >Cron 表达式，格式：分 时 日 月 周（如：{{
-                    CRON_DEFAULTS.embySync
-                  }}
-                  表示每小时整点执行）</span
-                >
-              </div>
+                :times="cronNextTimes"
+                :times-loading="cronTimesLoading"
+                times-label="接下来 5 次执行时间："
+                @blur="fetchCronNextTimes"
+              >
+                <template #help>
+                  <div class="form-help">
+                    <el-icon><InfoFilled /></el-icon>
+                    <span
+                      >Cron 表达式，格式：分 时 日 月 周（如：{{
+                        CRON_DEFAULTS.embySync
+                      }}
+                      表示每小时整点执行）</span
+                    >
+                  </div>
+                </template>
+              </CronPreviewInput>
             </el-form-item>
-            <div v-if="cronNextTimes.length > 0" class="cron-next-times">
-              <div class="cron-times-header">
-                <el-icon><Clock /></el-icon>
-                <span>接下来 5 次执行时间：</span>
-              </div>
-              <ul class="cron-times-list">
-                <li v-for="(time, index) in cronNextTimes" :key="index">{{ time }}</li>
-              </ul>
-            </div>
             <el-form-item label="每日首次全量同步" prop="enable_daily_first_full_sync">
               <div class="switch-wrapper">
                 <el-switch
@@ -666,7 +704,7 @@ onBeforeUnmount(() => {
         <ResponsiveActionBar :is-mobile="isMobile">
           <template #actions>
             <el-button
-              type="success"
+              type="primary"
               size="large"
               :icon="Check"
               :loading="busy"
@@ -677,7 +715,6 @@ onBeforeUnmount(() => {
 
             <el-button v-if="!loaded" :disabled="busy" @click="loadSettings">重试加载</el-button>
             <el-button
-              type="primary"
               size="large"
               :icon="Refresh"
               :disabled="!savedEnabled || !savedConnection || busy || syncStartLoading"
@@ -692,16 +729,10 @@ onBeforeUnmount(() => {
           >
         </ResponsiveActionBar>
       </el-form>
-      <el-alert
-        v-if="feedback"
-        ref="feedbackRef"
-        :title="feedback.title"
-        :description="feedback.description"
-        :type="feedback.type"
-        closable
-        show-icon
+      <SettingsFeedbackAlert
+        :status="feedback"
+        :auto-reveal="active"
         class="emby-status-alert"
-        role="status"
         @close="clearFeedback"
       />
       <el-alert
@@ -721,6 +752,13 @@ onBeforeUnmount(() => {
         :starting="syncStartLoading"
         :disabled="isStartSyncDisabled"
         @start="startSync"
+      />
+      <SettingsDirtyBar
+        :dirty="isDirty"
+        :saving="busy"
+        :save-disabled="!loaded || syncStartLoading"
+        @save="save"
+        @discard="discardChanges"
       />
     </div>
   </div>
@@ -821,7 +859,8 @@ onBeforeUnmount(() => {
   color: var(--qms-text-secondary);
 }
 
-.limited-width-input {
+.limited-width-input,
+.media-server-settings :deep(.limited-width-input) {
   max-width: 600px;
 }
 
@@ -910,38 +949,6 @@ onBeforeUnmount(() => {
   color: var(--qms-text-secondary);
 }
 
-.cron-next-times {
-  margin-top: 12px;
-  padding: 12px 16px;
-  background: var(--qms-brand-soft);
-  border-radius: var(--qms-radius-inner);
-  border: 1px solid var(--qms-brand-border);
-}
-
-.cron-times-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--qms-brand);
-  margin-bottom: 8px;
-}
-
-.cron-times-list {
-  margin: 0;
-  padding-left: 20px;
-  list-style: decimal;
-}
-
-.cron-times-list li {
-  font-size: 13px;
-  color: var(--qms-text-primary);
-  line-height: 1.8;
-  font-family: var(--qms-font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
 .feature-divider {
   margin: 16px 0;
   border-color: var(--qms-hairline);
@@ -983,7 +990,8 @@ onBeforeUnmount(() => {
     font-size: 12px;
   }
 
-  .limited-width-input {
+  .limited-width-input,
+  .media-server-settings :deep(.limited-width-input) {
     max-width: 100%;
   }
 

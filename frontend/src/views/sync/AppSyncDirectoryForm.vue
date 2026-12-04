@@ -159,28 +159,15 @@
             <div class="form-tip">开启后将按照定时表达式自动执行同步任务</div>
           </el-form-item>
           <el-form-item label="定时同步表达式" prop="cron">
-            <el-input
+            <CronPreviewInput
               v-model="form.cron"
               placeholder="留空则使用 STRM 设置中的表达式"
               :disabled="loading"
+              :examples="syncCronExamples"
+              :times="cronTimes"
+              :times-loading="cronTimesLoading"
               @blur="loadCronTimes"
             />
-            <div class="form-help">
-              <p><strong>常用示例：</strong></p>
-              <ul class="cron-examples">
-                <li><code>0 0 * * *</code> - 每天 0 点执行</li>
-                <li><code>0 */6 * * *</code> - 每 6 小时执行一次</li>
-                <li><code>0 2 * * *</code> - 每天凌晨 2 点执行</li>
-              </ul>
-              <div v-if="cronTimes.length > 0" class="cron-next-times">
-                <p><strong>下 5 次执行时间：</strong></p>
-                <div v-loading="cronTimesLoading" class="cron-times-list">
-                  <div v-for="(time, index) in cronTimes" :key="index" class="cron-time-item">
-                    <el-tag type="info" size="small">{{ time }}</el-tag>
-                  </div>
-                </div>
-              </div>
-            </div>
           </el-form-item>
           <el-form-item label="STRM 直连地址" prop="strm_base_url">
             <el-input
@@ -495,6 +482,7 @@ import {
 } from '@/api/syncPaths'
 import { useSyncDirectorySave } from '@/composables/useSyncDirectorySave'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
+import CronPreviewInput, { type CronPresetExample } from '@/components/common/CronPreviewInput.vue'
 import DirectoryUploadRulesEditor, {
   type DirectoryUploadRuleField,
   type DirectoryUploadRuleFieldErrors,
@@ -613,6 +601,11 @@ const versionInfo = ref<VersionInfo | null>(null)
 
 const cronTimes = ref<(string | number)[]>([])
 const cronTimesLoading = ref(false)
+const syncCronExamples: readonly CronPresetExample[] = [
+  { expr: '0 0 * * *', desc: '每天 0 点执行' },
+  { expr: '0 */6 * * *', desc: '每 6 小时执行一次' },
+  { expr: '0 2 * * *', desc: '每天凌晨 2 点执行' },
+]
 const strmExample = ref('')
 const directoryUploadLoading = ref(false)
 const directoryUploadRulesLoadFailed = ref(false)
@@ -1490,10 +1483,6 @@ onMounted(async () => {
   margin-top: 4px;
 }
 
-.form-error {
-  color: var(--qms-danger);
-}
-
 .form-help {
   font-size: 12px;
   color: var(--qms-text-secondary);
@@ -1549,42 +1538,6 @@ onMounted(async () => {
   gap: 16px;
   height: min(500px, calc(100dvh - 32px));
   max-height: calc(100dvh - 32px);
-}
-
-.cron-examples {
-  margin: 8px 0;
-  padding-left: 20px;
-}
-
-.cron-examples li {
-  margin: 4px 0;
-  font-size: 12px;
-  color: var(--qms-text-regular);
-}
-
-.cron-examples code {
-  background: var(--qms-code-bg);
-  padding: 2px 6px;
-  border-radius: 6px;
-  font-family: var(--qms-font-mono);
-  color: var(--qms-brand);
-}
-
-.cron-next-times {
-  margin-top: 12px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--qms-border-subtle);
-}
-
-.cron-times-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.cron-time-item {
-  display: inline-flex;
 }
 
 .strm-example-inline {

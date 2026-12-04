@@ -2,6 +2,12 @@ import pluginVue from 'eslint-plugin-vue'
 import vueTsEslintConfig from '@vue/eslint-config-typescript'
 import skipFormatting from '@vue/eslint-config-prettier/skip-formatting'
 
+const restrictDeviceListenerPattern = {
+  regex: '^(?:@/utils/|(?:\\.\\./)+(?:utils/)?|\\./)deviceUtils(?:\\.[cm]?[jt]s)?$',
+  importNames: ['onDeviceTypeChange'],
+  message: '请使用 @/composables/useDeviceType，禁止在组件/业务模块直接导入 onDeviceTypeChange。',
+}
+
 export default [
   {
     name: 'app/files-to-lint',
@@ -46,7 +52,7 @@ export default [
   {
     name: 'app/arch-no-direct-axios',
     files: ['src/**/*.{ts,vue}'],
-    ignores: ['src/http/client.ts', 'src/http/errors.ts', 'src/api/backup.ts', 'src/**/*.d.ts'],
+    ignores: ['src/http/client.ts', 'src/http/errors.ts', 'src/**/*.d.ts'],
     rules: {
       '@typescript-eslint/no-restricted-imports': [
         'error',
@@ -55,7 +61,7 @@ export default [
             {
               name: 'axios',
               message:
-                '请通过 @/http/client 提供的共享实例或领域 API 模块发起请求，禁止直接值导入 axios（允许 import type）。',
+                '请通过 @/http/client 提供的共享实例或 @/http/errors 提供的错误工具访问 Axios，禁止直接值导入 axios（允许 import type）。',
               allowTypeImports: true,
             },
           ],
@@ -71,14 +77,7 @@ export default [
       'no-restricted-imports': [
         'error',
         {
-          paths: [
-            {
-              name: '@/utils/deviceUtils',
-              importNames: ['onDeviceTypeChange'],
-              message:
-                '请使用 @/composables/useDeviceType，禁止在组件/业务模块直接导入 onDeviceTypeChange。',
-            },
-          ],
+          patterns: [restrictDeviceListenerPattern],
         },
       ],
     },
@@ -90,21 +89,16 @@ export default [
       'no-restricted-imports': [
         'error',
         {
-          paths: [
-            {
-              name: '@/utils/deviceUtils',
-              importNames: ['onDeviceTypeChange'],
-              message: '请使用 @/composables/useDeviceType，禁止直接导入 onDeviceTypeChange。',
-            },
-          ],
           patterns: [
+            restrictDeviceListenerPattern,
             {
-              regex: '^@/(?:components|views|stores)/',
+              regex: '^(?:@/|(?:\\.\\./)+)(?:components|views|stores)(?:/|$)',
               message: 'src/api 模块禁止反向依赖 components、views 或 stores。',
             },
             {
               // 仅允许依赖零 DOM/Vue 的跨模块类型化事件总线 useDirectoryOperationsBus。
-              regex: '^@/composables/(?!useDirectoryOperationsBus$)',
+              regex:
+                '^(?:@/|(?:\\.\\./)+)composables(?:/(?!useDirectoryOperationsBus(?:\\.ts)?$)|$)',
               message:
                 'src/api 模块禁止反向依赖 composables（仅允许跨模块总线 @/composables/useDirectoryOperationsBus）。',
             },
@@ -120,16 +114,10 @@ export default [
       'no-restricted-imports': [
         'error',
         {
-          paths: [
-            {
-              name: '@/utils/deviceUtils',
-              importNames: ['onDeviceTypeChange'],
-              message: '请使用 @/composables/useDeviceType，禁止直接导入 onDeviceTypeChange。',
-            },
-          ],
           patterns: [
+            restrictDeviceListenerPattern,
             {
-              regex: '^@/(?:api|http|stores)/',
+              regex: '^(?:@/|(?:\\.\\./)+)(?:api|http|stores)(?:/|$)',
               message: 'src/components/common 共享原语禁止依赖 api、http 或 stores。',
             },
           ],
@@ -145,9 +133,9 @@ export default [
         'error',
         {
           selector:
-            'CallExpression[callee.property.name="dispatchEvent"] > NewExpression[callee.name="CustomEvent"]',
+            'NewExpression[callee.name="CustomEvent"], NewExpression[callee.property.name="CustomEvent"], NewExpression[callee.property.value="CustomEvent"]',
           message:
-            '禁止新增 window.dispatchEvent(new CustomEvent(...)) 字符串总线，请使用类型化事件模块或 composable。',
+            '禁止使用 CustomEvent / window.CustomEvent 构造字符串事件总线（含变量中转），请使用类型化事件模块或 composable。',
         },
       ],
     },

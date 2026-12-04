@@ -30,7 +30,5 @@ export function useDeviceType() {
 
   return {
     isMobile: readonly(isMobile),
-    start,
-    stop,
   }
 }

@@ -32,13 +32,20 @@
           class="queue-cleanup-actions"
           :class="{ 'is-mobile-two-col': cleanupMobileColumns === 2 }"
         >
-          <el-button
-            class="queue-neutral-btn"
-            :size="controlSize"
+          <InlineConfirmPopover
+            title="确认重试所有失败任务？"
+            description="失败任务将重新加入队列执行。"
+            confirm-text="重试"
+            confirm-type="warning"
             :disabled="mutationPending"
-            @click="emit('retry-failed')"
-            >重试失败</el-button
+            @confirm="emit('retry-failed')"
           >
+            <template #reference>
+              <el-button class="queue-neutral-btn" :size="controlSize" :disabled="mutationPending"
+                >重试失败</el-button
+              >
+            </template>
+          </InlineConfirmPopover>
           <el-button
             class="queue-neutral-btn"
             :size="controlSize"
@@ -46,14 +53,20 @@
             @click="emit('clear-pending')"
             >清空等待</el-button
           >
-          <el-button
-            type="danger"
-            plain
-            :size="controlSize"
+          <InlineConfirmPopover
+            title="确认清空已完成和失败记录？"
+            description="仅清理历史记录，不影响等待中和处理中的任务。"
+            confirm-text="清空"
+            confirm-type="danger"
             :disabled="mutationPending"
-            @click="emit('clear-finished')"
-            >清空完成/失败</el-button
+            @confirm="emit('clear-finished')"
           >
+            <template #reference>
+              <el-button type="danger" plain :size="controlSize" :disabled="mutationPending"
+                >清空完成/失败</el-button
+              >
+            </template>
+          </InlineConfirmPopover>
           <slot name="extra-cleanup-actions" />
         </div>
       </div>
@@ -61,21 +74,16 @@
   </PageHeader>
 
   <div class="queue-toolbar-row qms-card-sm">
-    <div class="filter-container">
-      <el-select
+    <div class="status-filter-bar">
+      <el-segmented
         :model-value="statusFilter"
+        :options="segmentedOptions"
         :size="controlSize"
-        placeholder="请选择状态"
+        aria-label="按状态筛选"
+        class="status-filter-segmented"
         @update:model-value="emit('update:statusFilter', Number($event))"
         @change="emit('status-change', Number($event))"
-      >
-        <el-option
-          v-for="option in statusOptions"
-          :key="option.value"
-          :label="option.label"
-          :value="option.value"
-        />
-      </el-select>
+      />
     </div>
 
     <div class="queue-stats qms-tabular" role="group" :aria-label="statsAriaLabel">
@@ -87,6 +95,8 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 
 export interface QueueStatusOption {
@@ -94,7 +104,7 @@ export interface QueueStatusOption {
   value: number
 }
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     headerClass?: string
     controlSize: 'small' | 'default'
@@ -115,6 +125,8 @@ withDefaults(
     cleanupMobileColumns: 3,
   },
 )
+
+const segmentedOptions = computed(() => [...props.statusOptions])
 
 const emit = defineEmits<{
   refresh: []
@@ -173,11 +185,21 @@ const emit = defineEmits<{
   margin-bottom: 14px;
 }
 
-.filter-container {
-  width: 136px;
+.status-filter-bar {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.status-filter-segmented {
+  --el-segmented-bg-color: var(--qms-bg-track);
+  --el-segmented-item-hover-bg-color: var(--qms-bg-hover);
 }
 
 .queue-stats {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -227,8 +249,9 @@ const emit = defineEmits<{
     padding: 10px 12px;
   }
 
-  .filter-container {
-    width: 120px;
+  .status-filter-bar {
+    flex: 1 1 100%;
+    width: 100%;
   }
 
   .queue-stats {

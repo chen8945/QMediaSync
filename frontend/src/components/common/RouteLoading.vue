@@ -28,9 +28,9 @@ const pageTitle = computed(() => getPageTitle(route.meta))
 <style scoped>
 .route-loading {
   min-height: 360px;
-  border: 1px solid var(--el-border-color-lighter);
+  border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
   border-radius: 8px;
-  background: #fff;
+  background: var(--qms-bg-surface, var(--el-bg-color));
 }
 
 .route-loading-header {
@@ -38,12 +38,12 @@ const pageTitle = computed(() => getPageTitle(route.meta))
   align-items: center;
   justify-content: space-between;
   padding: 24px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  border-bottom: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
 }
 
 .route-loading-title {
   margin: 0;
-  color: var(--el-text-color-primary);
+  color: var(--qms-text-primary, var(--el-text-color-primary));
   font-size: 20px;
   font-weight: 600;
 }
@@ -52,15 +52,15 @@ const pageTitle = computed(() => getPageTitle(route.meta))
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
   font-size: 13px;
 }
 
 .route-loading-spinner {
   width: 15px;
   height: 15px;
-  border: 2px solid #c6e2ff;
-  border-top-color: var(--el-color-primary);
+  border: 2px solid var(--qms-brand-border, var(--el-color-primary-light-7));
+  border-top-color: var(--qms-brand, var(--el-color-primary));
   border-radius: 50%;
   animation: route-loading-spin 0.75s linear infinite;
 }
@@ -75,7 +75,7 @@ const pageTitle = computed(() => getPageTitle(route.meta))
   display: block;
   height: 42px;
   border-radius: 4px;
-  background: var(--el-fill-color-light, #f2f6fc);
+  background: var(--qms-bg-grouped, var(--el-fill-color-light));
 }
 
 @keyframes route-loading-spin {

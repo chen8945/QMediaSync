@@ -290,6 +290,29 @@ describe.each(pages)(
       expect(reply).toHaveBeenCalledTimes(1)
     })
 
+    it('主保存按钮使用主题蓝、挂载 .qms-action-bar 并接入 SettingsDirtyBar', async () => {
+      const { wrapper, act } = await mountSettings(component, settings)
+      const saveBtn = wrapper.findAll('button').find((button) => button.text() === action)!
+      expect(saveBtn.classes()).toContain('el-button--primary')
+      expect(saveBtn.classes()).not.toContain('el-button--success')
+      expect(wrapper.find('.qms-action-bar').exists()).toBe(true)
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+      const input = fieldInput(wrapper, field)
+      const originalValue = (input.element as HTMLInputElement).value
+      await input.setValue(changed)
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+      await act('放弃更改')
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+      expect((input.element as HTMLInputElement).value).toBe(originalValue)
+
+      await input.setValue(changed)
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+      await act(action)
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+    })
+
     it('先前成功的计时器不会清除新的失败提示', async () => {
       const { wrapper, reply, act } = await mountSettings(component, settings)
       await act(action)
@@ -353,6 +376,7 @@ describe('STRM 校验与 Cron', () => {
 
   it('快速输入只查询最后一次，编辑和清空立即丢弃旧 Cron 响应', async () => {
     const { wrapper, cronReply } = await mountSettings(AppStrmSettings, strmSettings)
+    expect(wrapper.find('.qms-cron-preview__times').exists()).toBe(true)
     const cron = fieldInput(wrapper, '定时同步表达式')
     const staleSuccess = createDeferred<APIResponse<unknown>>()
     cronReply.mockReturnValueOnce(staleSuccess.promise)
@@ -381,7 +405,7 @@ describe('STRM 校验与 Cron', () => {
     await flushPromises()
     await vi.advanceTimersByTimeAsync(300)
     expect(cronReply).toHaveBeenCalledTimes(3)
-    expect(wrapper.find('.cron-next-times').exists()).toBe(false)
+    expect(wrapper.find('.qms-cron-preview__times').exists()).toBe(false)
     expect(wrapper.find('.strm-status').exists()).toBe(false)
     expect(console.error).not.toHaveBeenCalled()
   })

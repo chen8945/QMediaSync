@@ -30,6 +30,7 @@ describe('正则排除名称输入', () => {
     expect(help).toContain('默认区分大小写、部分匹配')
     expect(help).toContain('目录命中时也排除其下内容')
     expect(help).toContain('列表为空时使用 STRM 设置中的正则')
+    expect(help).not.toContain('Go/RE2')
     expect(wrapper.get('details').element.open).toBe(false)
     expect(wrapper.get('details').text()).toContain('^…$')
     expect(wrapper.get('details').text()).toContain('(?i)(sample|trailer)')
@@ -83,6 +84,7 @@ describe('正则排除名称输入', () => {
     await wrapper.get('.el-input-group__append button').trigger('click')
 
     expect(wrapper.get('[role="alert"]').text()).toContain('前后向断言')
+    expect(wrapper.get('[role="alert"]').text()).not.toContain('Go/RE2')
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
     expect(wrapper.get('input').element.value).toBe('(?=sample)')
 

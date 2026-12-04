@@ -38,7 +38,7 @@ const emit = defineEmits<{
         {{ discardLabel }}
       </el-button>
       <el-button
-        type="success"
+        type="primary"
         :icon="Check"
         :loading="saving"
         :disabled="saving || saveDisabled"

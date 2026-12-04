@@ -123,4 +123,12 @@ describe('页面加载遮罩层级源码契约', () => {
     expect(zIndex(loading)).toBeLessThan(overlayZIndex)
     expect(overlayZIndex).toBeLessThan(zIndex(extractRule(mobile, '.mobile-aside')))
   })
+
+  it('<=480px 移动侧栏宽度不高于 <=768px 的 250px 上限', () => {
+    const compact = extractMediaBlock(sidebarVue, '@media (max-width: 480px)')
+    const rule = extractRule(compact, '.el-aside.mobile-aside')
+    const capPx = Number(rule.match(/width:\s*min\((\d+)px,\s*82vw\)/)?.[1])
+    expect(capPx).toBeGreaterThan(0)
+    expect(capPx).toBeLessThanOrEqual(250)
+  })
 })

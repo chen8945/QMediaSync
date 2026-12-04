@@ -312,7 +312,12 @@ describe('KeepAlive 页面生命周期与资源收敛', () => {
         stubs: {
           PageHeader: { template: '<header><slot name="actions" /></header>' },
           TransferQueueToolbar: false,
-          ElSelect: { name: 'ElSelect', template: '<div><slot /></div>' },
+          ElSegmented: {
+            name: 'ElSegmented',
+            props: ['modelValue', 'options'],
+            emits: ['update:modelValue', 'change'],
+            template: '<div />',
+          },
           ElButton: false,
           ElTable: tableStub,
           KeepAlive: false,
@@ -323,7 +328,9 @@ describe('KeepAlive 页面生命周期与资源收敛', () => {
     })
 
     await flushPromises()
-    wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('change', 3)
+    const segmented = wrapper.getComponent({ name: 'ElSegmented' })
+    segmented.vm.$emit('update:modelValue', 3)
+    segmented.vm.$emit('change', 3)
     await flushPromises()
     wrapper.getComponent(ResponsivePagination).vm.$emit('current-change', 2)
     await flushPromises()

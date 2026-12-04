@@ -307,6 +307,12 @@ describe('同步目录表单错误行为', () => {
   it('Cron 预览保留参数，安全校验失败不误报为表达式错误', async () => {
     const { wrapper, getReply, adapter } = await mountForm()
     const cron = field(wrapper, '定时同步表达式').get('input')
+    getReply.mockResolvedValueOnce({ status: 200, data: ['2026-08-01 00:00:00'] })
+    await cron!.setValue('0 0 * * *')
+    await cron!.trigger('blur')
+    await flushPromises()
+    expect(wrapper.get('.qms-cron-preview__times').text()).toContain('2026-08-01 00:00:00')
+
     getReply.mockRejectedValueOnce(failure('CSRF_TOKEN_INVALID'))
     await cron!.setValue('  @daily  ')
     await cron!.trigger('blur')

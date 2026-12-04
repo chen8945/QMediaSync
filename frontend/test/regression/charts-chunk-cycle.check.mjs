@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const assetsDir = resolve(process.argv[2] ?? 'dist/assets')
@@ -117,19 +117,70 @@ if (vendorElementCoreChunk && readChunk(vendorElementCoreChunk).includes('__v_is
   throw new Error(`${vendorElementCoreChunk} 意外包含 Vue 运行时（__v_isRef）。`)
 }
 
-// 4. 硬断言入口分包不静态吞入按需/非首屏重型分包
+// 4. 硬断言入口分包不静态吞入按需/非首屏重型分包、backup、message-box 或 ElDropdown
 const entryChunk = jsAssetNames.find((name) => /^index-.+\.js$/.test(name))
-if (entryChunk) {
-  const entryReachable = collectReachable(entryChunk)
-  const forbiddenEntryChunk = [...entryReachable].find((name) =>
-    /^vendor-(?:element-(?:form|table)|markdown|dompurify|qrcode)-.+\.js$/.test(name),
+if (!entryChunk) {
+  throw new Error('未找到入口分包 index-*.js，无法校验首屏边界。')
+}
+
+const entryReachable = collectReachable(entryChunk)
+const forbiddenEntryChunk = [...entryReachable].find((name) =>
+  /^(?:vendor-(?:element-(?:form|table)|markdown|dompurify|qrcode)|backup|GlobalBackupProgressDialog|message-box)-.+\.js$/.test(
+    name,
+  ),
+)
+if (forbiddenEntryChunk) {
+  throw new Error(`检测到入口分包静态吞入非首屏分包：${entryChunk} → ${forbiddenEntryChunk}`)
+}
+
+const firstScreenChunks = [entryChunk, ...entryReachable]
+const forbiddenFirstScreenPatterns = [
+  {
+    label: 'backup（stores/backup 或 api/backup）',
+    pattern: /\/backup\/status|["'`]X-Restore-Receipt["'`]|\(["'`]backup["'`],\s*\(\)\s*=>/,
+  },
+  {
+    label: 'message-box（ElMessageBox）',
+    pattern: /name:\s*["'`]ElMessageBox["'`]/,
+  },
+  {
+    label: 'ElDropdown',
+    pattern: /name:\s*["'`]ElDropdown(?:Menu)?["'`]/,
+  },
+]
+for (const chunkName of firstScreenChunks) {
+  const source = readChunk(chunkName)
+  for (const { label, pattern } of forbiddenFirstScreenPatterns) {
+    if (pattern.test(source)) {
+      throw new Error(`检测到首屏分包静态包含禁入模块 ${label}：${chunkName}`)
+    }
+  }
+}
+
+// 5. 硬断言不存在 <100B 的微碎片或纯转发空桩
+const microChunks = jsAssetNames
+  .map((name) => ({ name, size: statSync(resolve(assetsDir, name)).size }))
+  .filter(
+    ({ name, size }) =>
+      size < 100 || /^import\s*["']\.\/[^"']+\.js["'];?\s*$/.test(readChunk(name).trim()),
   )
-  if (forbiddenEntryChunk) {
-    throw new Error(`检测到入口分包静态吞入非首屏分包：${entryChunk} → ${forbiddenEntryChunk}`)
+if (microChunks.length > 0) {
+  throw new Error(
+    `检测到 <100B 微碎片或空桩：${microChunks.map(({ name, size }) => `${name} (${size}B)`).join(', ')}`,
+  )
+}
+
+// 6. 硬断言首页 AppHome 不静态拉入 vendor-element-form
+const homeChunk = jsAssetNames.find((name) => /^AppHome-.+\.js$/.test(name))
+if (homeChunk) {
+  const homeReachable = collectReachable(homeChunk)
+  const formChunk = [...homeReachable].find((name) => /^vendor-element-form-.+\.js$/.test(name))
+  if (formChunk) {
+    throw new Error(`检测到首页静态拉入表单分包：${homeChunk} → ${formChunk}`)
   }
 }
 
 // eslint-disable-next-line no-console
 console.log(
-  `构建分包检查通过：${chartChunk ? `${chartChunk} 无循环依赖，` : ''}已校验 ${vendorChunks.length} 个 vendor 分包且 ${vendorVueChunk} 未反向依赖 vendor-element-*。`,
+  `构建分包检查通过：${chartChunk ? `${chartChunk} 无循环依赖，` : ''}已校验 ${vendorChunks.length} 个 vendor 分包、首屏隔离、0 空桩及首页无表单分包。`,
 )

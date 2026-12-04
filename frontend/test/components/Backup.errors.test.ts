@@ -10,6 +10,7 @@ import { httpKey } from '@/http/client'
 import { useBackupStore } from '@/stores/backup'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
 import type { APIResponse } from '@/api/types'
+import { createDeferred } from '../support/deferred'
 
 const configData = {
   backup_enabled: 1,
@@ -120,12 +121,15 @@ describe('备份页面失败反馈', () => {
     const message = '服务器确认已保存备份测试配置'
     reply.mockResolvedValueOnce({ status: 200, data: null, message })
     await click(wrapper, '保存配置')
-    expect(ElMessage.success).toHaveBeenCalledWith(message)
-    vi.mocked(ElMessage.success).mockClear()
+    expect(wrapper.get('.backup-save-status').text()).toContain(message)
+    expect(ElMessage.success).not.toHaveBeenCalled()
     const warning = '测试备份配置应用需要重试'
     reply.mockResolvedValueOnce({ status: 200, data: null, message, warnings: [warning] })
     await click(wrapper, '保存配置')
-    expect(ElMessage.warning).toHaveBeenCalledWith(`${message}；${warning}`)
+    const alert = wrapper.get('.backup-save-status')
+    expect(alert.text()).toContain(message)
+    expect(alert.text()).toContain(warning)
+    expect(alert.find('.el-alert--warning').exists()).toBe(true)
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
 
@@ -144,7 +148,7 @@ describe('备份页面失败反馈', () => {
     const request = adapter.mock.calls.find(([config]) => config.method === 'post')?.[0]
     expect(request.url).toBe('/api/backup/restore')
     expect(JSON.parse(request.data)).toEqual({ file_name: 'stored-upload.zip' })
-    expect(poll).toHaveBeenCalledWith('restore', undefined, expect.anything(), 'file-receipt')
+    expect(poll).toHaveBeenCalledWith('restore', expect.anything(), 'file-receipt')
   })
 
   it('服务器文件列表读取失败不伪装成空目录，允许刷新重试', async () => {
@@ -223,12 +227,7 @@ describe('备份页面失败反馈', () => {
       await click(wrapper, label)
       expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(`${message}；${warning}`)
       expect(ElMessage.success).not.toHaveBeenCalled()
-      expect(poll).toHaveBeenCalledWith(
-        'restore',
-        undefined,
-        expect.anything(),
-        'test-restore-receipt',
-      )
+      expect(poll).toHaveBeenCalledWith('restore', expect.anything(), 'test-restore-receipt')
       expect(ElMessageBox.confirm).toHaveBeenCalledWith(
         expect.stringContaining('导入失败会回滚'),
         expect.any(String),
@@ -262,7 +261,8 @@ describe('备份页面失败反馈', () => {
     read.mockClear()
     await click(wrapper, '保存配置')
     expect((retention.element as HTMLInputElement).value).toBe('12')
-    expect(ElMessage.error).toHaveBeenCalledWith('备份目录不可写')
+    expect(wrapper.get('.backup-save-status').text()).toContain('备份目录不可写')
+    expect(wrapper.get('.backup-save-status').find('.el-alert--error').exists()).toBe(true)
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(read).not.toHaveBeenCalled()
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('secret')
@@ -278,7 +278,7 @@ describe('备份页面失败反馈', () => {
       instance: '/request-errors/ComponentTestFailure0001',
     })
     await click(wrapper, '保存配置')
-    expect(ElMessage.success).toHaveBeenCalledWith('备份配置保存成功')
+    expect(wrapper.get('.backup-save-status').text()).toContain('备份配置保存成功')
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('Cron 表达式无效')
   })
 
@@ -441,5 +441,59 @@ describe('备份页面失败反馈', () => {
     const cronRequests = get.mock.calls.filter(([url]) => url === '/api/setting/cron')
     expect(cronRequests).toHaveLength(1)
     expect(cronRequests[0]?.[1]).toEqual({ params: { cron: '0 4 * * *' } })
+  })
+
+  it('备份设置使用主题蓝保存按钮、ResponsiveActionBar、CronPreviewInput 与 SettingsDirtyBar', async () => {
+    const { wrapper, read } = await setup(AppBackupSettings)
+    expect(wrapper.find('.responsive-action-bar.qms-action-bar').exists()).toBe(true)
+    const saveButton = wrapper.findAll('button').find((btn) => btn.text() === '保存配置')!
+    expect(saveButton.classes()).toContain('el-button--primary')
+    expect(saveButton.classes()).not.toContain('el-button--success')
+    expect(wrapper.find('.qms-cron-preview').exists()).toBe(true)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    const retention = wrapper
+      .findAll('input')
+      .find((input) => input.attributes('role') === 'spinbutton')!
+    await retention.setValue('14')
+    await retention.trigger('change')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    await click(wrapper, '放弃更改')
+    expect((retention.element as HTMLInputElement).value).toBe('7')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    await retention.setValue('21')
+    await retention.trigger('change')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+    read.mockResolvedValueOnce({ status: 200, data: ['2026-07-30 03:00:00'] })
+    await click(wrapper, '保存配置')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+    expect(wrapper.get('.qms-cron-preview__times').text()).toContain('2026-07-30 03:00:00')
+  })
+
+  it('备份记录卸载后清理手动备份延迟刷新定时器，不发多余列表请求', async () => {
+    const { wrapper, read, poll } = await setup(AppBackupRecords)
+    read.mockClear()
+    await click(wrapper, '手动备份')
+    expect(poll).toHaveBeenCalledWith('backup', expect.anything())
+    wrapper.unmount()
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('手动备份请求在途卸载时仍启动全局进度轮询，但不再调度延迟列表刷新', async () => {
+    const { wrapper, reply, read, poll } = await setup(AppBackupRecords)
+    const pending = createDeferred<APIResponse<unknown>>()
+    reply.mockReturnValueOnce(pending.promise)
+    read.mockClear()
+    const button = wrapper.findAll('button').find((entry) => entry.text() === '手动备份')!
+    await button.trigger('click')
+    wrapper.unmount()
+    pending.resolve({ status: 200, message: '', data: null })
+    await flushPromises()
+    expect(poll).toHaveBeenCalledWith('backup', expect.anything())
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(read).not.toHaveBeenCalled()
   })
 })

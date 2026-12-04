@@ -61,8 +61,8 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
           <el-icon :size="20"><Refresh /></el-icon>
         </div>
         <div class="card-header-content">
-          <h3 class="card-title">同步管理</h3>
-          <p class="card-subtitle">管理 {{ productName }} 条目同步到本地状态</p>
+          <h3 class="card-title">同步状态</h3>
+          <p class="card-subtitle">查看 {{ productName }} 条目同步状态或手动启动同步</p>
         </div>
         <div class="card-header-action">
           <el-button

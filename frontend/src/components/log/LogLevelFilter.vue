@@ -85,17 +85,18 @@ function toggleLevel(level: LogLevel) {
   border: 1px solid var(--el-border-color);
   border-radius: 999px;
   padding: 0 10px;
-  background: #ffffff;
+  background: var(--qms-bg-surface, var(--el-bg-color));
   color: var(--el-text-color-regular);
   cursor: pointer;
   font-size: 12px;
   font-weight: 600;
   line-height: 1;
+  /* 性能红线：不过渡 box-shadow；transform 承接全局原生按钮微按压。 */
   transition:
     background-color 0.15s ease,
     border-color 0.15s ease,
-    box-shadow 0.15s ease,
-    color 0.15s ease;
+    color 0.15s ease,
+    transform 80ms ease;
 }
 
 .log-level-chip:hover {
@@ -104,7 +105,7 @@ function toggleLevel(level: LogLevel) {
 }
 
 .log-level-chip:focus-visible {
-  outline: 2px solid rgba(64, 158, 255, 0.35);
+  outline: 2px solid var(--qms-brand, var(--el-color-primary));
   outline-offset: 2px;
 }
 
@@ -112,7 +113,6 @@ function toggleLevel(level: LogLevel) {
   border-color: var(--level-color);
   background: var(--level-bg);
   color: var(--level-color);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.75);
 }
 
 .level-dot {

@@ -81,16 +81,28 @@ const selectedIndex = computed(() =>
   points.value.findIndex((point) => point.hour === selectedHour.value),
 )
 const selected = computed(() => points.value[selectedIndex.value])
+let moveFrameId: number | null = null
+let pendingPointerX: number | null = null
+
+const cancelScheduledPointerMove = () => {
+  if (moveFrameId !== null) {
+    cancelAnimationFrame(moveFrameId)
+    moveFrameId = null
+  }
+  pendingPointerX = null
+}
+
 const clearSelection = () => {
+  cancelScheduledPointerMove()
   hoveredHour.value = null
   lockedHour.value = null
 }
-const resolvePointerHour = (event: PointerEvent): number | null => {
+const resolvePointerHourAt = (clientX: number): number | null => {
   if (!plot.value || !points.value.length) return null
   // 必须使用 getBoundingClientRect() 获取 bounds.left，ResizeObserver 不提供水平视口偏移。
   const bounds = plot.value.getBoundingClientRect()
   if (!bounds.width) return null
-  const position = ((event.clientX - bounds.left) * width.value) / bounds.width
+  const position = ((clientX - bounds.left) * width.value) / bounds.width
   const index = Math.max(
     0,
     Math.min(points.value.length - 1, Math.floor((position - left) / stepWidth.value)),
@@ -100,11 +112,20 @@ const resolvePointerHour = (event: PointerEvent): number | null => {
 const handlePointerMove = (event: PointerEvent) => {
   if (event.pointerType && event.pointerType !== 'mouse') return
   if (lockedHour.value !== null) return
-  const hour = resolvePointerHour(event)
-  if (hour !== null) hoveredHour.value = hour
+  pendingPointerX = event.clientX
+  if (moveFrameId !== null) return
+  moveFrameId = requestAnimationFrame(() => {
+    moveFrameId = null
+    const clientX = pendingPointerX
+    pendingPointerX = null
+    if (clientX === null || lockedHour.value !== null) return
+    const hour = resolvePointerHourAt(clientX)
+    if (hour !== null) hoveredHour.value = hour
+  })
 }
 const handlePointerDown = (event: PointerEvent) => {
-  const hour = resolvePointerHour(event)
+  cancelScheduledPointerMove()
+  const hour = resolvePointerHourAt(event.clientX)
   if (hour === null) return
   if (lockedHour.value === hour) {
     clearSelection()
@@ -115,6 +136,7 @@ const handlePointerDown = (event: PointerEvent) => {
 }
 const handlePointerLeave = (event: PointerEvent) => {
   if (event.pointerType && event.pointerType !== 'mouse') return
+  cancelScheduledPointerMove()
   hoveredHour.value = null
 }
 const selectKey = (event: KeyboardEvent) => {
@@ -141,6 +163,7 @@ const selectKey = (event: KeyboardEvent) => {
       return
   }
   event.preventDefault()
+  cancelScheduledPointerMove()
   hoveredHour.value = points.value[Math.max(0, Math.min(points.value.length - 1, index))]!.hour
   lockedHour.value = null
 }
@@ -160,7 +183,10 @@ onMounted(() => {
   })
   observer.observe(plot.value)
 })
-onBeforeUnmount(() => observer?.disconnect())
+onBeforeUnmount(() => {
+  cancelScheduledPointerMove()
+  observer?.disconnect()
+})
 </script>
 
 <template>

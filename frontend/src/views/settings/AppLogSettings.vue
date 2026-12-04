@@ -2,11 +2,16 @@
 import type { LogLevel } from '@/types/log'
 import { isLogLevel, LOG_LEVEL_OPTIONS } from '@/utils/logLevel'
 import { useDeviceType } from '@/composables/useDeviceType'
-import { useFeedbackScroll } from '@/composables/useFeedbackScroll'
+import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useHttpClient } from '@/http/client'
 import { Check } from '@element-plus/icons-vue'
-import { onMounted, onBeforeUnmount, reactive, shallowRef } from 'vue'
+import { onMounted, reactive, shallowRef } from 'vue'
 import PageHeader from '@/components/common/PageHeader.vue'
+import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
+import SettingsFeedbackAlert, {
+  type SettingsFeedback,
+} from '@/components/common/SettingsFeedbackAlert.vue'
 import { parseHttpError } from '@/http/errors'
 import {
   fetchLogSettings,
@@ -14,24 +19,11 @@ import {
   systemSettingsPublicMessages,
 } from '@/api/systemSettings'
 
-interface SaveStatus {
-  title: string
-  type: 'success' | 'warning' | 'error' | 'info'
-  description: string
-}
-
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
 const loading = shallowRef(false)
 const configLoaded = shallowRef(false)
-const saveStatus = shallowRef<SaveStatus | null>(null)
-const { feedbackRef, revealFeedback } = useFeedbackScroll(saveStatus)
-let saveStatusTimer: ReturnType<typeof setTimeout> | undefined
-const clearSaveStatusTimer = () => {
-  clearTimeout(saveStatusTimer)
-  saveStatusTimer = undefined
-}
-onBeforeUnmount(clearSaveStatusTimer)
+const saveStatus = shallowRef<SettingsFeedback | null>(null)
 const LOG_ROTATION_LIMITS = {
   maxSizeMB: { min: 1, max: 1024 },
   maxBackups: { min: 1, max: 100 },
@@ -49,6 +41,7 @@ const formData = reactive<{
   maxBackups: 15,
   maxAgeDays: 7,
 })
+const { isDirty, markSaved, reset: resetDirty, discard } = useSettingsDirty(formData)
 
 function normalizeLevel(value: unknown): LogLevel {
   return isLogLevel(value) ? value : 'info'
@@ -99,7 +92,6 @@ function validateLogSettingForm(): string | null {
 
 async function fetchLogSetting() {
   if (loading.value) return
-  clearSaveStatusTimer()
   saveStatus.value = null
   try {
     loading.value = true
@@ -109,14 +101,21 @@ async function fetchLogSetting() {
     formData.maxBackups = normalizeNumber(settings.maxBackups, 15)
     formData.maxAgeDays = normalizeNumber(settings.maxAgeDays, 7)
     configLoaded.value = true
+    markSaved()
   } catch (error) {
+    resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '获取日志设置失败，请稍后重试',
       publicMessages: systemSettingsPublicMessages,
     })
     if (!parsed.shouldNotify) return
     console.error('获取日志设置失败：', parsed.diagnostics)
-    saveStatus.value = { title: '获取日志设置失败', type: 'error', description: parsed.message }
+    saveStatus.value = {
+      title: '获取日志设置失败',
+      type: 'error',
+      description: parsed.message,
+      reveal: false,
+    }
   } finally {
     loading.value = false
   }
@@ -124,7 +123,6 @@ async function fetchLogSetting() {
 
 async function saveLogSetting() {
   if (!configLoaded.value || loading.value) return
-  clearSaveStatusTimer()
   saveStatus.value = null
   const validationError = validateLogSettingForm()
   if (validationError) {
@@ -133,7 +131,6 @@ async function saveLogSetting() {
       type: 'error',
       description: validationError,
     }
-    void revealFeedback()
     return
   }
 
@@ -149,6 +146,7 @@ async function saveLogSetting() {
     formData.maxSizeMB = normalizeNumber(settings.maxSizeMB, formData.maxSizeMB)
     formData.maxBackups = normalizeNumber(settings.maxBackups, formData.maxBackups)
     formData.maxAgeDays = normalizeNumber(settings.maxAgeDays, formData.maxAgeDays)
+    markSaved()
     saveStatus.value = {
       title: settings.warnings.length ? '设置已保存，尚未完全生效' : '保存成功',
       type: settings.warnings.length ? 'warning' : 'success',
@@ -156,9 +154,6 @@ async function saveLogSetting() {
         ? [settings.message?.trim(), ...settings.warnings].filter(Boolean).join('；')
         : settings.message?.trim() || '日志设置已保存',
     }
-    saveStatusTimer = setTimeout(() => {
-      saveStatus.value = null
-    }, 3000)
   } catch (error) {
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存日志设置失败，请稍后重试',
@@ -173,7 +168,6 @@ async function saveLogSetting() {
     }
   } finally {
     loading.value = false
-    void revealFeedback()
   }
 }
 
@@ -241,34 +235,39 @@ onMounted(() => {
         </el-form-item>
 
         <p class="retention-hint">历史日志按天数和数量清理，达到任一上限会删除较早的日志。</p>
-        <div class="form-actions">
-          <el-button
-            type="success"
-            size="large"
-            :icon="Check"
-            :loading="loading"
-            :disabled="!configLoaded"
-            @click="saveLogSetting"
-          >
-            保存设置
-          </el-button>
-          <el-button v-if="!configLoaded" :loading="loading" @click="fetchLogSetting">
-            重新加载
-          </el-button>
-        </div>
+        <ResponsiveActionBar :is-mobile="checkIsMobile" class="settings-action-bar">
+          <template #actions>
+            <el-button
+              type="primary"
+              size="large"
+              :icon="Check"
+              :loading="loading"
+              :disabled="!configLoaded"
+              @click="saveLogSetting"
+            >
+              保存设置
+            </el-button>
+            <el-button v-if="!configLoaded" :loading="loading" @click="fetchLogSetting">
+              重新加载
+            </el-button>
+          </template>
+        </ResponsiveActionBar>
       </el-form>
     </section>
 
-    <el-alert
-      v-if="saveStatus"
-      ref="feedbackRef"
-      :title="saveStatus.title"
-      :type="saveStatus.type"
-      :description="saveStatus.description"
-      :closable="true"
-      @close="saveStatus = null"
-      show-icon
+    <SettingsFeedbackAlert
+      :status="saveStatus"
+      :auto-close-ms="3000"
       class="save-status"
+      @close="saveStatus = null"
+    />
+
+    <SettingsDirtyBar
+      :dirty="isDirty"
+      :saving="loading"
+      :save-disabled="!configLoaded"
+      @save="saveLogSetting"
+      @discard="discard"
     />
   </div>
 </template>
@@ -293,12 +292,13 @@ onMounted(() => {
   line-height: 1.5;
 }
 
-.form-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
+.settings-action-bar {
   margin-top: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .field-unit {
@@ -312,7 +312,6 @@ onMounted(() => {
 
 .save-status {
   margin-top: 16px;
-  border-radius: var(--qms-radius-inner);
 }
 
 @media (max-width: 768px) {

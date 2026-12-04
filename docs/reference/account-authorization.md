@@ -200,5 +200,5 @@ OpenList 登录使用请求开始时的地址、用户名、密码和 Token 快�
 - 后端：`cd backend && go test ./internal/requests ./internal/v115/auth ./internal/v115/openapi ./internal/baidupan ./internal/models ./internal/controllers ./internal/db`。
 - 前端：`cd frontend && pnpm run test`、`pnpm run type-check`、`pnpm run build`、`pnpm run check:build`。
 - 契约测试位置：`backend/internal/v115/auth/authorization_state_test.go`、`backend/internal/controllers/account_test.go`、`backend/internal/controllers/open115_auth_state_test.go`、`backend/internal/models/account_test.go`、`backend/internal/v115/openapi/client_test.go`、`backend/internal/v115/openapi/auth_test.go`、`backend/internal/baidupan/refresh_test.go`、`backend/internal/baidupan/errors_test.go`、`backend/internal/synccron/synccron_test.go`、`backend/internal/db/db_test.go`、`frontend/test/components/cloud-auth/V115AuthorizationChangeDialog.test.ts`、`frontend/test/composables/useV115DeviceAuthorization.test.ts`、`frontend/test/utils/v115AuthorizationSession.test.ts`。
-- 前端授权生命周期回归：`frontend/test/regression/account-dialog-responsive.test.ts` 覆盖新入口取消旧流程和 OAuth 隐藏页面暂停约定。
+- 前端授权生命周期回归：`frontend/test/components/AppCloudAccounts.errors.test.ts` 与 `frontend/test/composables/useV115DeviceAuthorization.test.ts` 覆盖 OAuth／二维码授权会话取消、隐藏页面暂停轮询和卸载清理约定。
 - 真实 115 二维码、第三方 OAuth 和跨用户远端路径有效性需要人工使用可撤销测试账号验证；自动化测试不访问真实云盘，也不能证明新用户下旧远端 ID 仍然存在。

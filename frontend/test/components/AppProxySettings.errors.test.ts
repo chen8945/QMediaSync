@@ -42,6 +42,7 @@ const mountSettings = async (loadError?: unknown) => {
     }
   })
   const wrapper = mount(AppProxySettings, {
+    attachTo: document.body,
     global: { provide: { [httpKey]: axios.create({ adapter }) }, stubs: { PageHeader: true } },
   })
   await flushPromises()
@@ -61,7 +62,10 @@ beforeEach(() => {
   vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.restoreAllMocks()
+  document.body.innerHTML = ''
+})
 
 describe('代理设置请求反馈', () => {
   it('连接测试保留服务端消息和警告，不改变待保存的代理配置', async () => {
@@ -240,6 +244,67 @@ describe('代理设置请求反馈', () => {
     expect(wrapper.get('.proxy-status').text()).toContain('请求被 QMediaSync 拒绝')
     expect(wrapper.get('.proxy-status').text()).toContain('访问地址校验失败')
     expect(wrapper.get('.proxy-status').text()).not.toContain('private')
+  })
+
+  it('主保存按钮使用主题蓝、挂载 .qms-action-bar，放弃更改恢复脱敏凭据保留状态', async () => {
+    const { wrapper, adapter, act } = await mountSettings()
+    const saveBtn = wrapper.findAll('button').find((button) => button.text() === '保存')!
+    const testBtn = wrapper.findAll('button').find((button) => button.text() === '测试')!
+    expect(saveBtn.classes()).toContain('el-button--primary')
+    expect(saveBtn.classes()).not.toContain('el-button--success')
+    expect(testBtn.classes()).not.toContain('el-button--primary')
+    expect(wrapper.find('.qms-action-bar').exists()).toBe(true)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    await wrapper.get('input').setValue(privateURL)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+    expect(wrapper.find('.proxy-credentials-masked').exists()).toBe(false)
+
+    await act('放弃更改')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+    expect((wrapper.get('input').element as HTMLInputElement).value).toBe(masked)
+    expect(wrapper.find('.proxy-credentials-masked').exists()).toBe(true)
+
+    await act('测试')
+    expect(JSON.parse(adapter.mock.calls.at(-1)?.[0].data)).toEqual({
+      http_proxy: masked,
+      preserve_proxy_credentials: true,
+    })
+  })
+
+  it('保存成功但回读失败时清空脏状态，再次编辑后放弃更改恢复已保存值', async () => {
+    const { wrapper, getReply, act } = await mountSettings()
+    await wrapper.get('input').setValue(privateURL)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    getReply.mockRejectedValueOnce(new AxiosError(privateURL, 'ERR_NETWORK'))
+    await act('保存')
+    expect(wrapper.get('.proxy-status').text()).toContain('代理设置已保存，但刷新失败')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    await wrapper.get('input').setValue('http://draft:8080')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+    await act('放弃更改')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+    expect((wrapper.get('input').element as HTMLInputElement).value).toBe(privateURL)
+  })
+
+  it('初始读取失败不触发反馈滚动，保存结果越界才触发滚动', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      DOMRect.fromRect({ y: window.innerHeight + 40, width: 400, height: 60 }),
+    )
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
+
+    const { wrapper, act } = await mountSettings(rejectedRequest('REQUEST_ORIGIN_INVALID'))
+    expect(wrapper.get('.proxy-status').text()).toContain('访问地址校验失败')
+    expect(scroll).not.toHaveBeenCalled()
+
+    await act('重试加载')
+    expect(scroll).not.toHaveBeenCalled()
+
+    await act('保存')
+    expect(wrapper.get('.proxy-status').text()).toContain('代理设置已保存')
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'nearest' })
   })
 
   it.each(['REQUEST_ORIGIN_INVALID', 'CSRF_TOKEN_INVALID'])(

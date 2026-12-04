@@ -146,7 +146,7 @@ describe('恢复结果与重启服务交互', () => {
         status: 200,
       }),
     }
-    store.startProgressPolling('restore', undefined, http as never, 'test-restore-receipt')
+    store.startProgressPolling('restore', http as never, 'test-restore-receipt')
     await flushPromises()
     await vi.dynamicImportSettled()
     await flushPromises()

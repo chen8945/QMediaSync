@@ -237,12 +237,12 @@ export default defineConfig(({ mode }) => ({
             },
             {
               name: 'vendor-element-feedback',
-              test: /[\\/]node_modules[\\/]element-plus[\\/]es[\\/]components[\\/](?:loading|empty|text|divider|tag|card|breadcrumb|breadcrumb-item|skeleton|skeleton-item)[\\/]/,
+              test: /[\\/]node_modules[\\/]element-plus[\\/]es[\\/]components[\\/](?:loading|empty|text|divider|tag|card|breadcrumb|breadcrumb-item|skeleton|skeleton-item|alert|dialog|overlay|focus-trap|teleport)[\\/]/,
               priority: 65,
             },
             {
               name: 'vendor-element-form',
-              test: /[\\/]node_modules[\\/](?:element-plus[\\/]es[\\/]components[\\/](?:form|form-item|select|option|input-number|radio|radio-group|radio-button|checkbox|checkbox-group|switch|slider|segmented|tabs|tab-pane|collapse|collapse-item|descriptions|descriptions-item|popover|popconfirm|upload|image)|async-validator|lodash-es|lodash-unified|@ctrl[\\/]tinycolor|dayjs)[\\/]/,
+              test: /[\\/]node_modules[\\/](?:element-plus[\\/]es[\\/]components[\\/](?:form|form-item|select|option|input|input-number|radio|radio-group|radio-button|checkbox|checkbox-group|switch|slider|segmented|tabs|tab-pane|collapse|collapse-item|collapse-transition|descriptions|descriptions-item|popover|popconfirm|upload|image|message-box|dropdown|dropdown-item|dropdown-menu|scrollbar|tree|popper|tooltip|progress|badge|button-group|roving-focus-group|collection)|async-validator|lodash-es|lodash-unified|@ctrl[\\/]tinycolor|dayjs|@popperjs[\\/]core|@vueuse[\\/]core)[\\/]/,
               priority: 60,
               minSize: 15_000,
             },
@@ -253,11 +253,18 @@ export default defineConfig(({ mode }) => ({
               minSize: 15_000,
             },
             {
+              name: 'app-http',
+              tags: ['$initial'],
+              test: /[\\/]src[\\/](?:const\.ts|http[\\/](?:envelope|errors)\.ts|api[\\/]response\.ts)$/,
+              includeDependenciesRecursively: false,
+              priority: 25,
+            },
+            {
               debugName: 'app-shared',
               name(moduleId, ctx) {
                 const normalized = moduleId.split('\\').join('/')
                 if (
-                  !/\/src\/(?:api\/(?!systemInfo\.ts)|constants\/|utils\/|composables\/(?:useActiveRequestGate|useFeedbackScroll|useStableList|usePageScrollRestore)\.ts)/.test(
+                  !/\/src\/(?:api\/|constants\/|utils\/|composables\/(?:useActiveRequestGate|useBackgroundRefresh|useDirectoryOperationRefresh|useFeedbackScroll|usePageScrollRestore|useSettingsDirty|useStableList|useVersion)\.ts|components\/common\/(?:CardToolButton|CopyTextButton|EntityCard|PageFooterTips|PageHeader|PageStats|ResponsiveActionBar|ResponsiveIconButton|SettingsDirtyBar|SettingsFeedbackAlert)\.vue)/.test(
                     normalized,
                   )
                 ) {
@@ -272,6 +279,46 @@ export default defineConfig(({ mode }) => ({
               minShareCount: 2,
               minSize: 15_000,
               priority: 20,
+            },
+            {
+              debugName: 'app-shared-form',
+              name(moduleId, ctx) {
+                const normalized = moduleId.split('\\').join('/')
+                if (
+                  !/\/src\/(?:components\/common\/(?:CronPreviewInput|CronSelector|InlineConfirmPopover|MetadataExtInput)\.vue|components\/sync\/(?:DirectoryRelationDialog|StrmRegexInput)\.vue|components\/files\/(?:BrowseSortControl|DirectorySelector|TreeNode)\.vue|composables\/useBrowseSort\.ts)/.test(
+                    normalized,
+                  )
+                ) {
+                  return null
+                }
+                if (isStaticallyImportedByAppShell(moduleId, (id) => ctx.getModuleInfo(id))) {
+                  return null
+                }
+                return 'app-shared-form'
+              },
+              includeDependenciesRecursively: false,
+              minShareCount: 2,
+              priority: 18,
+            },
+            {
+              debugName: 'app-shared-table',
+              name(moduleId, ctx) {
+                const normalized = moduleId.split('\\').join('/')
+                if (
+                  !/\/src\/(?:components\/common\/ResponsivePagination\.vue|components\/records\/|components\/queue\/(?!QueueStatsCard\.vue)|composables\/(?:useQueueMutationContext|useQueueMutations|useResponsiveRecordTable|useTransferQueuePage)\.ts)/.test(
+                    normalized,
+                  )
+                ) {
+                  return null
+                }
+                if (isStaticallyImportedByAppShell(moduleId, (id) => ctx.getModuleInfo(id))) {
+                  return null
+                }
+                return 'app-shared-table'
+              },
+              includeDependenciesRecursively: false,
+              minShareCount: 2,
+              priority: 16,
             },
           ],
         },

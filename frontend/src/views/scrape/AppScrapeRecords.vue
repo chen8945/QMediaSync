@@ -10,6 +10,7 @@
               content="将所选识别错误记录导出为文件，方便反馈问题"
               placement="top"
               popper-class="qms-contained-tooltip"
+              :popper-options="{ strategy: 'fixed' }"
               :append-to="pageContainerRef ?? undefined"
             >
               <el-button
@@ -19,32 +20,64 @@
                 >导出识别错误</el-button
               >
             </el-tooltip>
-            <el-tooltip
-              content="删除刮削记录后，对应文件会在下次扫描时重新识别和刮削。"
-              placement="top"
-              popper-class="qms-contained-tooltip"
-              :append-to="pageContainerRef ?? undefined"
+            <InlineConfirmPopover
+              :title="`确认删除选中的 ${selectedRecords.length} 条记录？`"
+              description="删除后对应文件会在下次扫描时重新识别和刮削。"
+              confirm-text="确定删除"
+              confirm-type="danger"
+              :disabled="selectedRecords.length === 0 || deletingSelected"
+              :loading="deletingSelected"
+              @confirm="handleDeleteSelectedRecords"
             >
-              <el-button
-                type="danger"
-                @click="handleDeleteSelectedRecords"
-                :disabled="selectedRecords.length === 0"
-                >删除所选记录</el-button
-              >
-            </el-tooltip>
-            <el-tooltip
-              content="请选择整理失败的记录；所选记录会被标记为待整理，并在下次整理时重试。"
-              placement="top"
-              popper-class="qms-contained-tooltip"
-              :append-to="pageContainerRef ?? undefined"
+              <template #reference="{ open }">
+                <span class="action-trigger-wrap">
+                  <el-tooltip
+                    :disabled="open"
+                    content="删除刮削记录后，对应文件会在下次扫描时重新识别和刮削。"
+                    placement="top"
+                    popper-class="qms-contained-tooltip"
+                    :popper-options="{ strategy: 'fixed' }"
+                    :append-to="pageContainerRef ?? undefined"
+                  >
+                    <el-button
+                      type="danger"
+                      :disabled="selectedRecords.length === 0"
+                      :loading="deletingSelected"
+                      >删除所选记录</el-button
+                    >
+                  </el-tooltip>
+                </span>
+              </template>
+            </InlineConfirmPopover>
+            <InlineConfirmPopover
+              :title="`确认重新整理选中的 ${selectedRecords.length} 条记录？`"
+              description="所选记录会被标记为待整理，并在下次整理时重试。"
+              confirm-text="确定"
+              confirm-type="warning"
+              :disabled="selectedRecords.length === 0 || renamingSelected"
+              :loading="renamingSelected"
+              @confirm="handleRename"
             >
-              <el-button
-                type="warning"
-                @click="handleRename"
-                :disabled="selectedRecords.length === 0"
-                >重新整理所选</el-button
-              >
-            </el-tooltip>
+              <template #reference="{ open }">
+                <span class="action-trigger-wrap">
+                  <el-tooltip
+                    :disabled="open"
+                    content="请选择整理失败的记录；所选记录会被标记为待整理，并在下次整理时重试。"
+                    placement="top"
+                    popper-class="qms-contained-tooltip"
+                    :popper-options="{ strategy: 'fixed' }"
+                    :append-to="pageContainerRef ?? undefined"
+                  >
+                    <el-button
+                      type="warning"
+                      :disabled="selectedRecords.length === 0"
+                      :loading="renamingSelected"
+                      >重新整理所选</el-button
+                    >
+                  </el-tooltip>
+                </span>
+              </template>
+            </InlineConfirmPopover>
           </div>
           <div class="selected-count">已选择 {{ selectedRecords.length }} 条记录</div>
         </div>
@@ -64,37 +97,39 @@
       </div>
 
       <div class="search-filter-section qms-card-sm">
-        <el-input
-          v-model="nameFilter"
-          placeholder="按文件名模糊搜索"
-          class="filter-input"
-          @keyup.enter="applyFilter"
-        />
-        <el-select v-model="statusFilter" placeholder="筛选状态" class="filter-select">
-          <el-option label="全部" value=""></el-option>
-          <el-option label="未刮削" value="scanned"></el-option>
-          <el-option label="刮削中" value="scraping"></el-option>
-          <el-option label="已刮削" value="scraped"></el-option>
-          <el-option label="刮削失败" value="scrape_failed"></el-option>
-          <el-option label="整理中" value="renaming"></el-option>
-          <el-option label="已整理" value="renamed"></el-option>
-          <el-option label="整理失败" value="rename_failed"></el-option>
-        </el-select>
-        <el-select v-model="typeFilter" placeholder="筛选类型" class="filter-select-small">
-          <el-option label="全部" value=""></el-option>
-          <el-option label="电影" value="movie"></el-option>
-          <el-option label="电视剧" value="tvshow"></el-option>
-          <el-option label="其他" value="other"></el-option>
-        </el-select>
-        <el-button type="primary" @click="applyFilter">筛选</el-button>
-        <el-button @click="resetFilter">重置</el-button>
+        <div class="status-filter-bar">
+          <el-segmented
+            v-model="statusFilter"
+            :options="scrapeStatusOptions"
+            :size="isMobileView ? 'small' : 'default'"
+            aria-label="按状态筛选"
+            class="status-filter-segmented"
+            @change="handleStatusFilterChange"
+          />
+        </div>
+        <div class="search-filter-controls">
+          <el-input
+            v-model="nameFilter"
+            placeholder="按文件名模糊搜索"
+            class="filter-input"
+            @keyup.enter="applyFilter"
+          />
+          <el-select v-model="typeFilter" placeholder="筛选类型" class="filter-select-small">
+            <el-option label="全部" value=""></el-option>
+            <el-option label="电影" value="movie"></el-option>
+            <el-option label="电视剧" value="tvshow"></el-option>
+            <el-option label="其他" value="other"></el-option>
+          </el-select>
+          <el-button type="primary" @click="applyFilter">筛选</el-button>
+          <el-button @click="resetFilter">重置</el-button>
+        </div>
       </div>
     </div>
 
     <div class="table-section">
       <div class="table-container">
         <ResponsiveRecordTable
-          class="scrape-record-table"
+          class="qms-table scrape-record-table"
           :rows="records"
           :columns="scrapeRecordColumns"
           :actions="scrapeRecordActions"
@@ -170,6 +205,7 @@
           :content="activeStatusTooltip?.content ?? ''"
           placement="top"
           popper-class="qms-contained-tooltip"
+          :popper-options="{ strategy: 'fixed' }"
           :append-to="pageContainerRef ?? undefined"
         />
         <el-tooltip
@@ -183,6 +219,7 @@
           :content="getPathTooltip(row)"
           placement="top"
           popper-class="qms-contained-tooltip"
+          :popper-options="{ strategy: 'fixed' }"
           :append-to="pageContainerRef ?? undefined"
         />
 
@@ -232,6 +269,7 @@
 </template>
 
 <script setup lang="ts">
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
@@ -358,7 +396,20 @@ const originalRecords = ref<ScrapeRecord[]>([])
 const isMerged = ref(false)
 const selectedRecords = ref<ScrapeRecord[]>([])
 const queryLoading = ref(false)
+const deletingSelected = ref(false)
+const renamingSelected = ref(false)
 const { isMobile: isMobileView } = useDeviceType()
+const scrapeStatusOptions = [
+  { label: '全部', value: '' },
+  { label: '未刮削', value: 'scanned' },
+  { label: '刮削中', value: 'scraping' },
+  { label: '已刮削', value: 'scraped' },
+  { label: '刮削失败', value: 'scrape_failed' },
+  { label: '整理中', value: 'renaming' },
+  { label: '已整理', value: 'renamed' },
+  { label: '整理失败', value: 'rename_failed' },
+]
+
 const statusFilter = computed({
   get: () => String(pageState.filters.status ?? ''),
   set: (value) => pageStateStore.setFilter('scrape-records', 'status', value),
@@ -460,6 +511,8 @@ function invalidateRecordActionContext() {
 function invalidateScrapeRecordsMutationContext() {
   scrapeRecordsMutationContextVersion.value += 1
   activeScrapeRecordsMutationContext.value = null
+  deletingSelected.value = false
+  renamingSelected.value = false
 }
 
 function startScrapeRecordsMutationContext(): ScrapeRecordsMutationContextSnapshot {
@@ -796,6 +849,11 @@ const applyFilter = () => {
   }
 }
 
+const handleStatusFilterChange = (value: string | number | boolean) => {
+  statusFilter.value = String(value)
+  applyFilter()
+}
+
 // // 处理搜索
 // const handleSearch = () => {
 //   // 搜索逻辑
@@ -873,6 +931,15 @@ const handleExportErrors = () => {
 
 // 删除所选刮削记录
 const handleDeleteSelectedRecords = async () => {
+  if (deletingSelected.value) {
+    return
+  }
+
+  if (selectedRecords.value.length === 0) {
+    ElMessage.warning('请选择记录')
+    return
+  }
+
   const operationContext = startScrapeRecordsMutationContext()
 
   try {
@@ -880,29 +947,7 @@ const handleDeleteSelectedRecords = async () => {
       return
     }
 
-    if (selectedRecords.value.length === 0) {
-      ElMessage.warning('请选择记录')
-      return
-    }
-
-    try {
-      await ElMessageBox.confirm(
-        `确定要删除选中的 ${selectedRecords.value.length} 条记录吗？`,
-        '确认删除',
-        {
-          confirmButtonText: '确定',
-          cancelButtonText: '取消',
-          type: 'warning',
-        },
-      )
-    } catch {
-      return
-    }
-
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
-      return
-    }
-
+    deletingSelected.value = true
     const ids = selectedRecords.value.map((record) => record.id)
     const result = await deleteScrapeRecords(http, ids)
 
@@ -926,12 +971,22 @@ const handleDeleteSelectedRecords = async () => {
     })
   } finally {
     if (isScrapeRecordsMutationContextCurrent(operationContext)) {
+      deletingSelected.value = false
       finishScrapeRecordsMutationContext(operationContext)
     }
   }
 }
 
 const handleRename = async () => {
+  if (renamingSelected.value) {
+    return
+  }
+
+  if (selectedRecords.value.length === 0) {
+    ElMessage.warning('请选择记录')
+    return
+  }
+
   const operationContext = startScrapeRecordsMutationContext()
 
   try {
@@ -939,29 +994,7 @@ const handleRename = async () => {
       return
     }
 
-    if (selectedRecords.value.length === 0) {
-      ElMessage.warning('请选择记录')
-      return
-    }
-
-    try {
-      await ElMessageBox.confirm(
-        `确定要重新整理选中的 ${selectedRecords.value.length} 条记录吗？`,
-        '确认重新整理',
-        {
-          confirmButtonText: '确定',
-          cancelButtonText: '取消',
-          type: 'warning',
-        },
-      )
-    } catch {
-      return
-    }
-
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
-      return
-    }
-
+    renamingSelected.value = true
     const ids = selectedRecords.value.map((record) => record.id)
     const result = await renameFailedScrapeRecords(http, ids)
 
@@ -985,6 +1018,7 @@ const handleRename = async () => {
     })
   } finally {
     if (isScrapeRecordsMutationContextCurrent(operationContext)) {
+      renamingSelected.value = false
       finishScrapeRecordsMutationContext(operationContext)
     }
   }
@@ -1579,6 +1613,14 @@ onUnmounted(() => {
   gap: 8px;
 }
 
+.action-buttons :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.action-trigger-wrap {
+  display: inline-flex;
+}
+
 .selected-count {
   color: var(--qms-text-secondary);
   font-size: 12.5px;
@@ -1587,19 +1629,32 @@ onUnmounted(() => {
 
 .search-filter-section {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 12px;
+  flex-direction: column;
+  gap: 10px;
   padding: 12px 16px;
   margin-bottom: 14px;
 }
 
-.filter-input {
-  width: 200px;
+.status-filter-bar {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 
-.filter-select {
-  width: 150px;
+.status-filter-segmented {
+  --el-segmented-bg-color: var(--qms-bg-track);
+  --el-segmented-item-hover-bg-color: var(--qms-bg-hover);
+}
+
+.search-filter-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+}
+
+.filter-input {
+  width: 220px;
 }
 
 .filter-select-small {
@@ -1678,20 +1733,32 @@ onUnmounted(() => {
     padding: 8px 12px;
   }
 
+  .action-trigger-wrap {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .action-trigger-wrap .el-button {
+    width: 100%;
+  }
+
   .search-filter-section {
-    flex-direction: column;
-    align-items: stretch;
     padding: 12px;
   }
 
+  .search-filter-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
   .filter-input,
-  .filter-select,
   .filter-select-small {
     width: 100%;
   }
 
-  .search-filter-section .el-button {
+  .search-filter-controls .el-button {
     width: 100%;
+    margin-left: 0;
   }
 
   .header-section {

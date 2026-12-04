@@ -23,7 +23,11 @@ describe('V115AuthorizationChangeDialog', () => {
       global: {
         stubs: {
           V115AppSelector: { template: '<div data-test="selector" />' },
-          ElDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+          ElDialog: {
+            name: 'ElDialog',
+            props: ['closeOnClickModal'],
+            template: '<div><slot /><slot name="footer" /></div>',
+          },
           ElAlert: { template: '<div><slot name="title" /><slot /></div>' },
           ElForm: { template: '<form><slot /></form>' },
           ElCheckbox: {
@@ -59,6 +63,7 @@ describe('V115AuthorizationChangeDialog', () => {
         },
       ],
     ])
+    expect(wrapper.getComponent({ name: 'ElDialog' }).props('closeOnClickModal')).toBe(false)
     expect(wrapper.emitted('update:visible')).toEqual([[false]])
   })
 })

@@ -69,37 +69,49 @@
           </div>
 
           <div class="channel-card-actions">
-            <el-button
-              size="small"
-              text
-              :icon="Edit"
-              @click="showEditDialog(channel)"
-              :loading="editLoading"
-            >
-              编辑
-            </el-button>
-            <el-button size="small" text :icon="Setting" @click="showRulesDialog(channel)">
-              规则
-            </el-button>
-            <el-button
-              size="small"
-              text
-              type="primary"
-              :icon="Promotion"
-              @click="testChannel(channel as ChannelWithStatus)"
-              :loading="(channel as ChannelWithStatus)._testing"
-            >
-              测试
-            </el-button>
-            <el-button
-              size="small"
-              text
-              type="danger"
-              :icon="Delete"
-              @click="deleteChannel(channel)"
-            >
-              删除
-            </el-button>
+            <div class="channel-card-actions__primary">
+              <el-button
+                size="small"
+                type="primary"
+                plain
+                :icon="Promotion"
+                @click="testChannel(channel as ChannelWithStatus)"
+                :loading="(channel as ChannelWithStatus)._testing"
+              >
+                测试
+              </el-button>
+            </div>
+            <div class="channel-card-actions__secondary">
+              <el-tooltip content="编辑渠道" placement="top">
+                <el-button
+                  class="qms-card-tool"
+                  circle
+                  :icon="Edit"
+                  :loading="editLoading"
+                  aria-label="编辑渠道"
+                  @click="showEditDialog(channel)"
+                />
+              </el-tooltip>
+              <el-tooltip content="通知规则" placement="top">
+                <el-button
+                  class="qms-card-tool"
+                  circle
+                  :icon="Setting"
+                  aria-label="通知规则"
+                  @click="showRulesDialog(channel)"
+                />
+              </el-tooltip>
+              <el-tooltip content="删除渠道" placement="top">
+                <el-button
+                  class="qms-card-tool qms-card-tool--danger"
+                  circle
+                  :icon="Delete"
+                  :loading="(channel as ChannelWithStatus)._deleting"
+                  aria-label="删除渠道"
+                  @click="deleteChannel(channel as ChannelWithStatus)"
+                />
+              </el-tooltip>
+            </div>
           </div>
         </el-card>
       </div>
@@ -281,6 +293,7 @@ import {
 interface ChannelWithStatus extends NotificationChannel {
   _switching: boolean
   _testing: boolean
+  _deleting: boolean
 }
 
 // 规则状态扩展接口
@@ -403,6 +416,7 @@ const loadChannels = async () => {
       ...channel,
       _switching: false,
       _testing: false,
+      _deleting: false,
     }))
   } catch (error: unknown) {
     reportError(error, '加载通知渠道失败')
@@ -633,6 +647,7 @@ const createChannel = async () => {
 
 // 切换渠道状态
 const toggleChannelStatus = async (channel: ChannelWithStatus) => {
+  if (channel._switching) return
   channel._switching = true
   try {
     const result = await setNotificationChannelEnabled(http, channel.id, channel.is_enabled)
@@ -719,6 +734,7 @@ const updateChannel = async () => {
 
 // 测试渠道
 const testChannel = async (channel: ChannelWithStatus) => {
+  if (channel._testing) return
   channel._testing = true
   try {
     const result = await testNotificationChannel(http, channel.id)
@@ -731,7 +747,8 @@ const testChannel = async (channel: ChannelWithStatus) => {
 }
 
 // 删除渠道
-const deleteChannel = async (channel: NotificationChannel) => {
+const deleteChannel = async (channel: ChannelWithStatus) => {
+  if (channel._deleting) return
   try {
     await ElMessageBox.confirm(
       `确定要删除渠道“${channel.channel_name}”吗？此操作将同时删除所有相关配置和规则。`,
@@ -743,6 +760,7 @@ const deleteChannel = async (channel: NotificationChannel) => {
       },
     )
 
+    channel._deleting = true
     const result = await deleteNotificationChannel(http, channel.id)
     showSaveResult(result, '删除成功')
     loadChannels()
@@ -750,6 +768,8 @@ const deleteChannel = async (channel: NotificationChannel) => {
     if (!isMessageBoxCancelError(error)) {
       reportError(error, '删除渠道失败')
     }
+  } finally {
+    channel._deleting = false
   }
 }
 
@@ -781,6 +801,7 @@ const loadRules = async (channelId: number) => {
 
 // 更新规则
 const updateRule = async (rule: RuleWithStatus) => {
+  if (rule._updating) return
   rule._updating = true
   try {
     const result = await saveNotificationRule(http, {
@@ -938,14 +959,57 @@ onMounted(() => {
 
 .channel-card-actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding-top: 12px;
   border-top: 1px solid var(--qms-hairline);
 }
 
-.channel-card-actions .el-button {
-  padding: 6px 12px;
+.channel-card-actions__primary,
+.channel-card-actions__secondary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.channel-card-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+/* 管理卡片辅助工具按钮：统一 30px 中性圆形图标按钮，仅在悬停/聚焦显示语义色。 */
+.channel-card-actions :deep(.el-button.qms-card-tool) {
+  --el-button-size: 30px;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0;
+  margin-left: 0;
+  font-size: 14px;
+  color: var(--qms-text-secondary);
+  background-color: var(--qms-bg-surface);
+  border-color: var(--qms-border-default);
+}
+
+.channel-card-actions :deep(.el-button.qms-card-tool:hover:not(.is-disabled)),
+.channel-card-actions :deep(.el-button.qms-card-tool:focus-visible:not(.is-disabled)) {
+  color: var(--qms-brand);
+  background-color: var(--qms-brand-soft);
+  border-color: var(--qms-brand-border);
+}
+
+.channel-card-actions :deep(.el-button.qms-card-tool--danger:hover:not(.is-disabled)),
+.channel-card-actions :deep(.el-button.qms-card-tool--danger:focus-visible:not(.is-disabled)) {
+  color: var(--qms-danger);
+  background-color: var(--qms-danger-soft);
+  border-color: var(--qms-danger-border);
+}
+
+.channel-card-actions :deep(.el-button.qms-card-tool.is-disabled) {
+  color: var(--qms-text-muted);
+  background-color: var(--qms-bg-surface);
+  border-color: var(--qms-border-subtle);
 }
 
 .channel-type-selector-wrapper {
@@ -1063,12 +1127,7 @@ onMounted(() => {
   }
 
   .channel-card-actions {
-    justify-content: center;
-  }
-
-  .channel-card-actions .el-button {
-    flex: 1;
-    min-width: 70px;
+    justify-content: space-between;
   }
 }
 

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import SyncTaskFailures from '@/components/sync-task/SyncTaskFailures.vue'
 import { fetchSyncTaskFailures } from '@/api/syncTasks'
 
@@ -52,4 +53,28 @@ it('失败范围按页加载，不把总数误用为文件失败数', async () =
   expect(fetchSyncTaskFailures).toHaveBeenLastCalledWith(8, 10000, expect.any(AbortSignal))
   expect(wrapper.findAll('li')).toHaveLength(1)
   wrapper.unmount()
+})
+
+it('为本页全部失败记录和每条失败范围提供 CopyTextButton', async () => {
+  const entries = [
+    { kind: 'directory' as const, path: '/云盘/电影', reason: '权限不足' },
+    { kind: 'file' as const, path: '/云盘/电影/a.mkv', reason: '读取超时' },
+  ]
+  vi.mocked(fetchSyncTaskFailures).mockResolvedValueOnce({ entries, total: 2, recorded: true })
+  const wrapper = shallowMount(SyncTaskFailures, {
+    props: { syncId: 12, status: 4 },
+    global: { directives: { loading: () => {} }, stubs: { ResponsivePagination: false } },
+  })
+  await flushPromises()
+
+  const copyButtons = wrapper.findAllComponents(CopyTextButton)
+  expect(copyButtons).toHaveLength(3)
+  expect(copyButtons[0]!.props('ariaLabel')).toBe('复制本页失败记录')
+  expect(copyButtons[0]!.props('text')).toBe(
+    '目录 /云盘/电影：权限不足\n文件 /云盘/电影/a.mkv：读取超时',
+  )
+  expect(copyButtons[1]!.props('ariaLabel')).toBe('复制失败记录 /云盘/电影')
+  expect(copyButtons[1]!.props('text')).toBe('目录 /云盘/电影：权限不足')
+  expect(copyButtons[2]!.props('ariaLabel')).toBe('复制失败记录 /云盘/电影/a.mkv')
+  expect(copyButtons[2]!.props('text')).toBe('文件 /云盘/电影/a.mkv：读取超时')
 })

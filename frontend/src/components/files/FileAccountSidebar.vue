@@ -9,9 +9,7 @@
           :width="240"
           popper-class="file-manager-summary-popover"
         >
-          <p class="file-manager-summary-popover-text">
-            浏览和管理媒体文件，支持 STRM 生成、移动、复制、重命名和删除操作
-          </p>
+          <p class="file-manager-summary-popover-text">浏览网盘目录，快速生成 STRM 或整理文件</p>
           <template #reference>
             <el-button
               class="mobile-file-manager-info show-on-mobile"

@@ -5,6 +5,7 @@
     class="account-dialog"
     :width="isMobile ? 'min(500px, calc(100vw - 32px))' : '500px'"
     :align-center="isMobile"
+    :close-on-click-modal="false"
     @update:model-value="emit('update:visible', $event)"
   >
     <el-form

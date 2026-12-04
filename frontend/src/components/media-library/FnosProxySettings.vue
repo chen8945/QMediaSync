@@ -10,10 +10,15 @@ import {
   type FnosProxyRuntime,
   type FnosProxySettings,
 } from '@/api/fnosProxy'
+import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
+import SettingsFeedbackAlert, {
+  type SettingsFeedback,
+} from '@/components/common/SettingsFeedbackAlert.vue'
 import FnosPathMappings from '@/components/fnos-proxy/FnosPathMappings.vue'
 import FnosProxyStatus from '@/components/fnos-proxy/FnosProxyStatus.vue'
 import { useDeviceType } from '@/composables/useDeviceType'
-import { useFeedbackScroll } from '@/composables/useFeedbackScroll'
+import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 
@@ -31,30 +36,46 @@ const savedEnabled = shallowRef(false)
 const loaded = shallowRef(false)
 const loading = shallowRef(false)
 const saving = shallowRef(false)
-const feedback = shallowRef<{
-  title: string
-  type: 'success' | 'warning' | 'error'
-  description: string
-} | null>(null)
-const { feedbackRef, revealFeedback } = useFeedbackScroll(feedback)
+const feedback = shallowRef<SettingsFeedback | null>(null)
 const disabled = computed(() => !loaded.value || loading.value || saving.value)
+const {
+  isDirty,
+  markSaved,
+  reset: resetDirty,
+  discard: discardChanges,
+} = useSettingsDirty(form, {
+  normalize: (value) => ({
+    enabled: value.enabled,
+    fnos_url: value.fnos_url,
+    path_mappings: value.path_mappings,
+  }),
+  restore: (snapshot) => {
+    form.enabled = snapshot.enabled
+    form.fnos_url = snapshot.fnos_url
+    form.path_mappings = snapshot.path_mappings.map((row) => ({ ...row }))
+    formRef.value?.clearValidate()
+  },
+})
 let mounted = true
 onBeforeUnmount(() => {
   mounted = false
 })
 
 const applySettings = (settings: FnosProxySettings) => {
-  Object.assign(form, settings.config)
+  form.enabled = settings.config.enabled
+  form.fnos_url = settings.config.fnos_url
+  form.path_mappings = settings.config.path_mappings.map((row) => ({ ...row }))
   savedEnabled.value = settings.config.enabled
   runtime.value = settings.runtime
 }
-const showFailure = (error: unknown, title: string) => {
+const showFailure = (error: unknown, title: string, reveal = true) => {
   const failure = parseHttpError(error, { fallbackMessage: title })
   if (failure.shouldNotify) {
     feedback.value = {
       type: 'error',
       title,
       description: fnosProxyPublicMessage(failure.message),
+      reveal,
     }
   }
 }
@@ -67,8 +88,12 @@ const load = async () => {
     if (!mounted) return
     applySettings(result)
     loaded.value = true
+    markSaved()
   } catch (error) {
-    if (mounted) showFailure(error, '读取设置失败')
+    if (mounted) {
+      resetDirty()
+      showFailure(error, '读取设置失败', false)
+    }
   } finally {
     if (mounted) loading.value = false
   }
@@ -118,6 +143,7 @@ const save = async () => {
     })
     if (!mounted) return
     applySettings(result)
+    markSaved()
     feedback.value =
       result.warnings.length || result.runtime.last_error || result.runtime.restart_required
         ? {
@@ -139,7 +165,6 @@ const save = async () => {
   } finally {
     if (mounted) {
       saving.value = false
-      if (props.active !== false) void revealFeedback()
     }
   }
 }
@@ -192,31 +217,34 @@ onMounted(load)
         <el-card shadow="never" class="qms-card fnos-section-card">
           <FnosPathMappings v-model="form.path_mappings" :disabled="disabled" />
         </el-card>
-        <div class="fnos-save-actions" :class="{ 'fnos-save-actions--mobile': isMobile }">
-          <el-button
-            type="success"
-            size="large"
-            :icon="Check"
-            :loading="saving"
-            :disabled="disabled"
-            native-type="submit"
-          >
-            保存设置
-          </el-button>
-        </div>
-        <el-alert
-          v-if="feedback"
-          ref="feedbackRef"
+        <ResponsiveActionBar :is-mobile="isMobile" class="fnos-save-actions">
+          <template #actions>
+            <el-button
+              type="primary"
+              size="large"
+              :icon="Check"
+              :loading="saving"
+              :disabled="disabled"
+              native-type="submit"
+            >
+              保存设置
+            </el-button>
+          </template>
+        </ResponsiveActionBar>
+        <SettingsFeedbackAlert
+          :status="feedback"
+          :auto-reveal="props.active !== false"
           class="settings-feedback"
-          :title="feedback.title"
-          :description="feedback.description"
-          :type="feedback.type"
-          closable
-          show-icon
-          role="status"
           @close="feedback = null"
         />
       </el-form>
+      <SettingsDirtyBar
+        :dirty="isDirty"
+        :saving="saving"
+        :save-disabled="disabled"
+        @save="save"
+        @discard="discardChanges"
+      />
     </div>
   </div>
 </template>
@@ -274,17 +302,5 @@ onMounted(load)
   font-size: 15px;
   font-weight: 600;
   color: var(--qms-text-primary);
-}
-
-.fnos-save-actions {
-  display: flex;
-}
-
-.fnos-save-actions--mobile :deep(.el-button) {
-  width: 100%;
-}
-
-.settings-feedback {
-  border-radius: var(--qms-radius-inner);
 }
 </style>

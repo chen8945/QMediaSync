@@ -1,64 +1,5 @@
 <template>
-  <!-- 安全模式逃生条（?safe_theme=1）：使用高优先级内联样式，确保极端场景下依然可读可点 -->
-  <div
-    v-if="safeModeActive"
-    role="region"
-    aria-label="外观安全模式"
-    style="
-      background: #fffbeb;
-      color: #92400e;
-      border-bottom: 1px solid #fcd34d;
-      padding: 10px 18px;
-      font-size: 13px;
-      line-height: 1.4;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-      position: relative;
-      z-index: 9999;
-      flex: 0 0 auto;
-    "
-  >
-    <span style="color: #92400e; font-weight: 500">
-      安全模式（?safe_theme=1）：已跳过自定义 CSS，可一键清空或退出安全模式。
-    </span>
-    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-      <button
-        type="button"
-        style="
-          background: #b45309;
-          color: #ffffff;
-          border: 0;
-          border-radius: 8px;
-          padding: 5px 12px;
-          font-size: 12px;
-          font-weight: 500;
-          cursor: pointer;
-        "
-        @click="clearCustomCssAndExitSafeMode"
-      >
-        清空并恢复
-      </button>
-      <button
-        type="button"
-        style="
-          background: #ffffff;
-          color: #92400e;
-          border: 1px solid #f59e0b;
-          border-radius: 8px;
-          padding: 5px 12px;
-          font-size: 12px;
-          font-weight: 500;
-          cursor: pointer;
-        "
-        @click="exitSafeMode"
-      >
-        退出安全模式
-      </button>
-    </div>
-  </div>
+  <SafeThemeBanner />
 
   <!-- 登录页面 -->
   <div v-if="route.name === 'login'" class="login-layout">
@@ -111,6 +52,7 @@ import AppMobileHeader from '@/components/shell/AppMobileHeader.vue'
 import AppSidebar from '@/components/shell/AppSidebar.vue'
 import DirectoryOperations from '@/components/shell/DirectoryOperations.vue'
 import RealtimeStatusBanner from '@/components/shell/RealtimeStatusBanner.vue'
+import SafeThemeBanner from '@/components/shell/SafeThemeBanner.vue'
 import { useAppearance } from '@/composables/useAppearance'
 import { backupDialogActive } from '@/composables/useBackupDialogSignal'
 import { useDeviceType } from '@/composables/useDeviceType'
@@ -126,8 +68,7 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const { isMobile } = useDeviceType()
-const { isDark, safeModeActive, toggleDark, clearCustomCssAndExitSafeMode, exitSafeMode } =
-  useAppearance()
+const { isDark, toggleDark } = useAppearance()
 const isMenuOpen = ref(false)
 
 watch(

@@ -21,15 +21,18 @@
         </el-form-item>
 
         <el-form-item label="定时策略" required class="backup-cron-field">
-          <cron-selector v-model="configForm.backup_cron" v-model:custom-value="backupCustomCron" />
-          <div v-if="cronTimes.length > 0" class="cron-next-times">
-            <p><strong>下 5 次执行时间：</strong></p>
-            <div v-loading="cronTimesLoading" class="cron-times-list">
-              <div v-for="(time, index) in cronTimes" :key="index" class="cron-time-item">
-                <el-tag type="info" size="small" class="qms-tabular">{{ time }}</el-tag>
-              </div>
-            </div>
-          </div>
+          <CronPreviewInput
+            v-model="configForm.backup_cron"
+            :times="cronTimes"
+            :times-loading="cronTimesLoading"
+          >
+            <template #input>
+              <CronSelector
+                v-model="configForm.backup_cron"
+                v-model:custom-value="backupCustomCron"
+              />
+            </template>
+          </CronPreviewInput>
         </el-form-item>
 
         <el-form-item label="保留天数" required>
@@ -52,33 +55,62 @@
           <span class="field-unit">个</span>
         </el-form-item>
 
-        <el-form-item label-width="0" class="backup-settings-actions">
-          <el-button
-            type="success"
-            size="large"
-            :icon="Check"
-            :loading="configSaving"
-            @click="saveConfig"
-          >
-            保存配置
-          </el-button>
-        </el-form-item>
+        <ResponsiveActionBar :is-mobile="isMobile" class="backup-settings-actions">
+          <template #actions>
+            <el-button
+              type="primary"
+              size="large"
+              :icon="Check"
+              :loading="configSaving"
+              :disabled="!configLoaded || configLoading"
+              @click="saveConfig"
+            >
+              保存配置
+            </el-button>
+            <el-button v-if="!configLoaded" :loading="configLoading" @click="loadBackupConfig">
+              重试加载
+            </el-button>
+          </template>
+        </ResponsiveActionBar>
       </el-form>
     </section>
+
+    <SettingsFeedbackAlert
+      :status="saveStatus"
+      :auto-close-ms="3000"
+      class="backup-save-status"
+      @close="saveStatus = null"
+    />
+
+    <SettingsDirtyBar
+      :dirty="isDirty"
+      :saving="configSaving"
+      :save-disabled="!configLoaded || configLoading"
+      save-label="保存配置"
+      @save="saveConfig"
+      @discard="discardChanges"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, reactive, onMounted, watch, shallowRef } from 'vue'
 import { Check } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
 import { useHttpClient } from '@/http/client'
+import { parseHttpError } from '@/http/errors'
 import * as backupAPI from '@/api/backup'
 import { fetchCronTimes, systemSettingsPublicMessages } from '@/api/systemSettings'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
+import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import CronSelector from '@/components/common/CronSelector.vue'
+import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
+import SettingsFeedbackAlert, {
+  type SettingsFeedback,
+} from '@/components/common/SettingsFeedbackAlert.vue'
 
 const http = useHttpClient()
 const { isMobile } = useDeviceType()
@@ -91,19 +123,38 @@ const configForm = reactive({
   backup_compress: 1 as 0 | 1,
 })
 
+const configLoading = ref(false)
+const configLoaded = ref(false)
 const configSaving = ref(false)
 const cronTimes = ref<(string | number)[]>([])
 const cronTimesLoading = ref(false)
 const backupCustomCron = shallowRef('')
+const saveStatus = ref<SettingsFeedback | null>(null)
+const {
+  isDirty,
+  markSaved,
+  reset: resetDirty,
+  discard: discardChanges,
+} = useSettingsDirty(configForm, {
+  restore: (snapshot) => {
+    Object.assign(configForm, snapshot)
+    backupCustomCron.value = snapshot.backup_cron
+  },
+})
+
+const backupErrorMessages = { ...backupAPI.backupPublicMessages, ...systemSettingsPublicMessages }
 
 const reportError = (error: unknown, fallbackMessage: string) => {
   notifyHttpError(error, fallbackMessage, {
     fallbackMessage,
-    publicMessages: { ...backupAPI.backupPublicMessages, ...systemSettingsPublicMessages },
+    publicMessages: backupErrorMessages,
   })
 }
 
 const loadBackupConfig = async () => {
+  if (configLoading.value) return
+  configLoading.value = true
+  saveStatus.value = null
   try {
     const config = await backupAPI.fetchBackupConfig(http)
     if (config) {
@@ -118,25 +169,61 @@ const loadBackupConfig = async () => {
         backup_compress: config.backup_compress,
       })
       backupCustomCron.value = cronExpression
+      configLoaded.value = true
+      markSaved()
       if (!cronChanged) {
         await loadCronTimes()
       }
     }
   } catch (error: unknown) {
-    reportError(error, '加载备份配置失败')
+    resetDirty()
+    const parsed = parseHttpError(error, {
+      fallbackMessage: '加载备份配置失败',
+      publicMessages: backupErrorMessages,
+    })
+    if (parsed.shouldNotify) {
+      console.error('加载备份配置失败', parsed.diagnostics)
+      saveStatus.value = {
+        title: '加载备份配置失败',
+        type: 'error',
+        description: parsed.message,
+        reveal: false,
+      }
+    }
+  } finally {
+    configLoading.value = false
   }
 }
 
 const saveConfig = async () => {
+  if (!configLoaded.value || configLoading.value || configSaving.value) return
   configSaving.value = true
+  saveStatus.value = null
+  const savedSnapshot = cloneSettingsValue(configForm)
   try {
-    const result = await backupAPI.saveBackupConfig(http, configForm)
-    if (result.warnings.length)
-      ElMessage.warning([result.message?.trim(), ...result.warnings].filter(Boolean).join('；'))
-    else ElMessage.success(result.message?.trim() || '备份配置保存成功')
+    const result = await backupAPI.saveBackupConfig(http, savedSnapshot)
+    markSaved(savedSnapshot)
+    saveStatus.value = result.warnings.length
+      ? {
+          title: '配置已保存，尚未完全生效',
+          type: 'warning',
+          description: [result.message?.trim(), ...result.warnings].filter(Boolean).join('；'),
+        }
+      : {
+          title: '保存成功',
+          type: 'success',
+          description: result.message?.trim() || '备份配置保存成功',
+        }
     await loadCronTimes()
   } catch (error: unknown) {
-    reportError(error, '保存备份配置失败')
+    const parsed = parseHttpError(error, {
+      fallbackMessage: '保存备份配置失败',
+      publicMessages: backupErrorMessages,
+    })
+    if (parsed.shouldNotify) {
+      console.error('保存备份配置失败', parsed.diagnostics)
+      saveStatus.value = { title: '保存备份配置失败', type: 'error', description: parsed.message }
+    }
   } finally {
     configSaving.value = false
   }
@@ -194,36 +281,16 @@ onMounted(() => {
   color: var(--qms-text-secondary);
 }
 
-.cron-next-times {
-  margin-top: 12px;
-  padding: 12px 14px;
-  background-color: var(--qms-bg-grouped);
-  border: 1px solid var(--qms-border-subtle);
-  border-radius: var(--qms-radius-inner);
-}
-
 .backup-cron-field :deep(.el-form-item__content) {
   max-width: 720px;
 }
 
-.cron-next-times p {
-  margin: 0 0 8px 0;
-  font-size: 13px;
-  color: var(--qms-text-secondary);
-}
-
-.cron-times-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.cron-time-item {
-  display: inline-flex;
-}
-
 .backup-settings-actions {
-  margin-bottom: 0;
+  margin-top: 8px;
+}
+
+.backup-save-status {
+  margin-top: 16px;
 }
 
 @media (max-width: 768px) {

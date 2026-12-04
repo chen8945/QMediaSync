@@ -71,6 +71,7 @@ const submit = () => {
     v-model="visible"
     title="更换 115 授权"
     width="min(560px, calc(100vw - 32px))"
+    :close-on-click-modal="false"
     destroy-on-close
   >
     <template v-if="account">
