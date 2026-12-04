@@ -1,0 +1,219 @@
+<template>
+  <div class="mobile-header qms-mobile-header">
+    <div class="left-section">
+      <el-button
+        link
+        class="menu-toggle"
+        :icon="Menu"
+        :aria-label="isMenuOpen ? '关闭菜单' : '打开菜单'"
+        :aria-expanded="isMenuOpen"
+        aria-controls="mobile-navigation"
+        @click="emit('toggleMenu')"
+      />
+      <h1 class="page-title">{{ title }}</h1>
+    </div>
+
+    <div ref="userMenuRef" class="user-menu">
+      <el-button
+        link
+        class="user-btn"
+        :icon="User"
+        aria-label="打开用户菜单"
+        aria-haspopup="menu"
+        :aria-expanded="userMenuOpen"
+        @click="toggleUserMenu"
+      />
+      <div v-if="userMenuOpen" class="user-menu-popover" role="menu" aria-label="用户菜单">
+        <div class="user-menu-identity">{{ username || '用户' }}</div>
+        <div class="user-menu-divider" role="separator" />
+        <button
+          type="button"
+          class="user-menu-item user-menu-item--danger"
+          role="menuitem"
+          @click="handleLogoutClick"
+        >
+          退出登录
+        </button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { onUnmounted, ref, useTemplateRef, watch } from 'vue'
+import { Menu, User } from '@element-plus/icons-vue'
+
+defineProps<{
+  title: string
+  username: string
+  isMenuOpen: boolean
+}>()
+
+const emit = defineEmits<{
+  toggleMenu: []
+  logout: []
+}>()
+
+const userMenuRef = useTemplateRef<HTMLElement>('userMenuRef')
+const userMenuOpen = ref(false)
+
+const closeUserMenu = () => {
+  userMenuOpen.value = false
+}
+
+const toggleUserMenu = () => {
+  userMenuOpen.value = !userMenuOpen.value
+}
+
+const handleLogoutClick = () => {
+  closeUserMenu()
+  emit('logout')
+}
+
+const handleKeydown = (event: KeyboardEvent) => {
+  if (event.key === 'Escape') {
+    closeUserMenu()
+  }
+}
+
+const handlePointerDown = (event: PointerEvent) => {
+  const target = event.target as Node | null
+  if (target && userMenuRef.value?.contains(target)) return
+  closeUserMenu()
+}
+
+watch(userMenuOpen, (open) => {
+  if (open) {
+    document.addEventListener('keydown', handleKeydown)
+    document.addEventListener('pointerdown', handlePointerDown, true)
+  } else {
+    document.removeEventListener('keydown', handleKeydown)
+    document.removeEventListener('pointerdown', handlePointerDown, true)
+  }
+})
+
+onUnmounted(() => {
+  document.removeEventListener('keydown', handleKeydown)
+  document.removeEventListener('pointerdown', handlePointerDown, true)
+})
+</script>
+
+<style scoped>
+.mobile-header {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background-color: var(--qms-bg-surface, var(--el-bg-color));
+  padding: 10px 14px;
+  margin: -12px -12px 10px -12px;
+  border-bottom: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
+}
+
+.left-section {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.menu-toggle {
+  flex: 0 0 auto;
+  margin-right: 10px;
+  font-size: 18px;
+  color: var(--qms-text-regular, var(--el-text-color-regular));
+}
+
+.page-title {
+  min-width: 0;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.user-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.user-btn {
+  flex: 0 0 auto;
+  font-size: 18px;
+  color: var(--qms-text-regular, var(--el-text-color-regular));
+}
+
+.user-menu-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 900;
+  min-width: 148px;
+  padding: 6px;
+  border-radius: var(--qms-radius-inner, 12px);
+  border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
+  background: var(--qms-bg-surface, var(--el-bg-color));
+  box-shadow: var(--qms-shadow-pop);
+}
+
+.user-menu-identity {
+  padding: 8px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--qms-hairline, var(--el-border-color-lighter));
+}
+
+.user-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--qms-radius-control, 10px);
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
+  text-align: left;
+  cursor: pointer;
+}
+
+.user-menu-item--danger {
+  color: var(--qms-danger, var(--el-color-danger));
+}
+
+.user-menu-item--danger:hover {
+  background: var(--qms-danger-soft, var(--el-color-danger-light-9));
+}
+
+@media (min-width: 769px) {
+  .mobile-header {
+    display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .mobile-header {
+    padding: 8px 12px;
+    margin: -10px -10px 8px -10px;
+  }
+
+  .page-title {
+    font-size: 16px;
+  }
+}
+</style>

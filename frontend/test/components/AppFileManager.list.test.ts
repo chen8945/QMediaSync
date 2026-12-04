@@ -7,6 +7,7 @@ import { ElMessage } from 'element-plus'
 import AppFileManager from '@/views/files/AppFileManager.vue'
 import BrowseSortControl from '@/components/files/BrowseSortControl.vue'
 import { httpKey } from '@/http/client'
+import { usePageStateStore } from '@/stores/pageState'
 import { browseSortOptions } from '../support/browseSort'
 import { createDeferred } from '../support/deferred'
 
@@ -376,5 +377,295 @@ describe('文件管理排序', () => {
     late.resolve(failed)
     await flushPromises()
     expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+})
+
+describe('AppFileManager KeepAlive 淘汰后上下文恢复', () => {
+  const createLruStubs = () => ({
+    ElCard: { template: '<section><slot name="header" /><slot /></section>' },
+    ElBreadcrumb: { template: '<nav data-testid="breadcrumb"><slot /></nav>' },
+    ElBreadcrumbItem: { template: '<span class="breadcrumb-entry"><slot /></span>' },
+    ElTable: {
+      props: ['data'],
+      emits: ['rowDblclick', 'selectionChange', 'expandChange'],
+      template: `
+        <div data-testid="file-table">
+          <button
+            v-for="row in data"
+            :key="row.id"
+            class="table-row-entry"
+            :data-id="row.id"
+            @dblclick="$emit('rowDblclick', row)"
+          >
+            {{ row.name }}
+          </button>
+        </div>
+      `,
+    },
+    ResponsivePagination: {
+      props: ['currentPage', 'pageSize', 'pageSizes', 'total', 'isMobile'],
+      emits: ['currentChange', 'sizeChange', 'update:currentPage', 'update:pageSize'],
+      template: `
+        <div
+          data-testid="responsive-pagination"
+          :data-current-page="currentPage"
+          :data-page-size="pageSize"
+        >
+          <button
+            data-testid="go-page-2"
+            @click="$emit('update:currentPage', 2); $emit('currentChange', 2)"
+          >
+            2
+          </button>
+        </div>
+      `,
+    },
+  })
+
+  it('模拟 KeepAlive LRU 淘汰卸载后重新挂载，自动恢复已选账号、嵌套目录路径与分页', async () => {
+    const pinia = createPinia()
+    const accounts = [
+      {
+        id: 1,
+        name: 'primary',
+        username: '主账号',
+        user_id: 'u1',
+        source_type: '115',
+        authorized: true,
+        created_at: 1,
+      },
+      {
+        id: 2,
+        name: 'secondary',
+        username: '副账号',
+        user_id: 'u2',
+        source_type: 'openlist',
+        authorized: true,
+        created_at: 2,
+      },
+    ]
+
+    const http = {
+      get: vi.fn((url: string, config?: { params?: Record<string, unknown> }) => {
+        if (url.endsWith('/account/list')) {
+          return Promise.resolve({ data: { status: 200, data: accounts }, status: 200 })
+        }
+        if (url.endsWith('/path/sort-options')) {
+          const sourceType = String(config?.params?.source_type || '115')
+          return Promise.resolve({
+            data: { status: 200, data: browseSortOptions(sourceType) },
+            status: 200,
+          })
+        }
+        if (url.endsWith('/path/files')) {
+          const path = String(config?.params?.path ?? '')
+          const page = Number(config?.params?.page ?? 1)
+          if (path === '') {
+            return Promise.resolve({
+              data: {
+                status: 200,
+                data: {
+                  list: [
+                    {
+                      id: 'dir-movies',
+                      name: 'Movies',
+                      size: 0,
+                      modified_time: 1,
+                      is_directory: true,
+                    },
+                  ],
+                  total: 1,
+                  page,
+                  page_size: 50,
+                },
+              },
+              status: 200,
+            })
+          }
+          if (path === 'dir-movies') {
+            return Promise.resolve({
+              data: {
+                status: 200,
+                data: {
+                  list: [
+                    {
+                      id: 'dir-scifi',
+                      name: 'Sci-Fi',
+                      size: 0,
+                      modified_time: 2,
+                      is_directory: true,
+                    },
+                  ],
+                  total: 1,
+                  page,
+                  page_size: 50,
+                },
+              },
+              status: 200,
+            })
+          }
+          if (path === 'dir-scifi') {
+            return Promise.resolve({
+              data: {
+                status: 200,
+                data: {
+                  list: [
+                    {
+                      id: 'file-dune',
+                      name: 'dune.mkv',
+                      size: 4096,
+                      modified_time: 3,
+                      is_directory: false,
+                    },
+                  ],
+                  total: 120,
+                  page,
+                  page_size: 50,
+                },
+              },
+              status: 200,
+            })
+          }
+        }
+        return Promise.reject(new Error(`unexpected url: ${url}`))
+      }),
+    }
+
+    const mountManager = () =>
+      shallowMount(AppFileManager, {
+        global: {
+          plugins: [pinia],
+          provide: { [httpKey]: http },
+          stubs: createLruStubs(),
+        },
+      })
+
+    const firstWrapper = mountManager()
+    await flushPromises()
+    await flushPromises()
+
+    // 选择第二个账号 -> 进入 Movies -> 进入 Sci-Fi -> 切换到第 2 页
+    await firstWrapper.findAll('.account-item')[1]!.trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    await firstWrapper.get('[data-id="dir-movies"]').trigger('dblclick')
+    await flushPromises()
+    await flushPromises()
+
+    await firstWrapper.get('[data-id="dir-scifi"]').trigger('dblclick')
+    await flushPromises()
+    await flushPromises()
+
+    await firstWrapper.get('[data-testid="go-page-2"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    const saved = JSON.parse(sessionStorage.getItem(storageKey) || '{}')
+    expect(saved['file-manager']?.fileManager).toEqual({
+      selectedAccountId: 2,
+      pathItems: [
+        { id: 'dir-movies', name: 'Movies', path: 'Movies', is_directory: true },
+        { id: 'dir-scifi', name: 'Sci-Fi', path: 'Movies/Sci-Fi', is_directory: true },
+      ],
+    })
+
+    // 模拟 KeepAlive LRU 淘汰卸载
+    firstWrapper.unmount()
+    http.get.mockClear()
+
+    // 重新挂载全新组件实例，验证上下文零丢失恢复
+    const remountedWrapper = mountManager()
+    await flushPromises()
+    await flushPromises()
+
+    const accountItems = remountedWrapper.findAll('.account-item')
+    expect(accountItems[1]!.classes()).toContain('active')
+    expect(remountedWrapper.get('[data-testid="breadcrumb"]').text()).toContain('根目录')
+    expect(remountedWrapper.get('[data-testid="breadcrumb"]').text()).toContain('Movies')
+    expect(remountedWrapper.get('[data-testid="breadcrumb"]').text()).toContain('Sci-Fi')
+    expect(remountedWrapper.get('[data-testid="file-table"]').text()).toContain('dune.mkv')
+    expect(
+      remountedWrapper.get('[data-testid="responsive-pagination"]').attributes('data-current-page'),
+    ).toBe('2')
+
+    const fileRequests = http.get.mock.calls.filter(([url]) => url.endsWith('/path/files'))
+    expect(fileRequests).toHaveLength(1)
+    expect(fileRequests[0]?.[1]?.params).toMatchObject({
+      account_id: 2,
+      path: 'dir-scifi',
+      page: 2,
+      page_size: 50,
+    })
+  })
+
+  it('重挂载时若原已选账号已不存在，则清空失效路径和分页且不发起无效目录请求', async () => {
+    sessionStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        'file-manager': {
+          currentPage: 3,
+          pageSize: 50,
+          filters: {
+            selectedAccountId: 99,
+            currentPath: 'Deleted',
+            pathItems: JSON.stringify([
+              { id: 'dir-gone', name: 'Deleted', path: 'Deleted', is_directory: true },
+            ]),
+          },
+          fileManager: {
+            selectedAccountId: 99,
+            pathItems: [{ id: 'dir-gone', name: 'Deleted', path: 'Deleted', is_directory: true }],
+          },
+          expandedRowKeys: [],
+          scrollTop: 0,
+        },
+      }),
+    )
+
+    const pinia = createPinia()
+    const http = {
+      get: vi.fn((url: string) => {
+        if (url.endsWith('/account/list')) {
+          return Promise.resolve({
+            data: {
+              status: 200,
+              data: [
+                {
+                  id: 1,
+                  name: 'remaining',
+                  username: '现存账号',
+                  user_id: 'u1',
+                  source_type: '115',
+                  authorized: true,
+                  created_at: 1,
+                },
+              ],
+            },
+            status: 200,
+          })
+        }
+        return Promise.reject(new Error(`unexpected url: ${url}`))
+      }),
+    }
+
+    const wrapper = shallowMount(AppFileManager, {
+      global: {
+        plugins: [pinia],
+        provide: { [httpKey]: http },
+        stubs: createLruStubs(),
+      },
+    })
+
+    await flushPromises()
+    await flushPromises()
+
+    expect(http.get.mock.calls.filter(([url]) => url.endsWith('/path/files'))).toHaveLength(0)
+    expect(wrapper.find('.no-account-selected').exists()).toBe(true)
+
+    const pageStateStore = usePageStateStore(pinia)
+    const state = pageStateStore.getPageState('file-manager')
+    expect(state.currentPage).toBe(1)
+    expect(state.fileManager).toEqual({ selectedAccountId: null, pathItems: [] })
   })
 })

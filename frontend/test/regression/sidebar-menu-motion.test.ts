@@ -13,7 +13,10 @@ import { httpKey } from '@/http/client'
 import appRouter from '@/router'
 import { extractMediaBlock, extractRule } from '../support/css'
 
-const appVue = readFileSync(resolve(__dirname, '../../src/App.vue'), 'utf8')
+const sidebarVue = readFileSync(
+  resolve(__dirname, '../../src/components/shell/AppSidebar.vue'),
+  'utf8',
+)
 
 // 与 test/router/menu-parent-openeds.test.ts 相同的挂载方式：复用真实路由的 path 和 meta，
 // 但替换组件并去掉守卫。
@@ -74,11 +77,11 @@ describe('侧边栏滚轮滚动期间关闭菜单命中测试', () => {
 
   // passive 无法从挂载后的组件观测，只能锁源码：非 passive 的 wheel 监听会阻塞滚动。
   it('wheel 监听为 passive', () => {
-    expect(appVue).toMatch(/@wheel\.passive=/)
+    expect(sidebarVue).toMatch(/@wheel\.passive=/)
   })
 
   it('滚动态下菜单关闭命中测试', () => {
-    expect(extractRule(appVue, '.el-aside.is-menu-scrolling .el-menu-vertical')).toContain(
+    expect(extractRule(sidebarVue, '.el-aside.is-menu-scrolling .el-menu-vertical')).toContain(
       'pointer-events: none',
     )
   })
@@ -87,24 +90,24 @@ describe('侧边栏滚轮滚动期间关闭菜单命中测试', () => {
 // 以下动效只有真实浏览器才会计算，happy-dom 下无法观测，只能锁源码契约。
 describe('侧边栏菜单动效源码契约', () => {
   it('子菜单展开与收起不逐帧动画 max-height', () => {
-    const enter = extractRule(appVue, '.el-aside .el-collapse-transition-enter-active')
+    const enter = extractRule(sidebarVue, '.el-aside .el-collapse-transition-enter-active')
     expect(enter).toContain('transition: none')
     expect(enter).toMatch(/animation:\s*submenu-fade var\(--submenu-fade-in\)/)
 
-    const leave = extractRule(appVue, '.el-aside .el-collapse-transition-leave-active')
+    const leave = extractRule(sidebarVue, '.el-aside .el-collapse-transition-leave-active')
     expect(leave).toMatch(/max-height 0s var\(--submenu-fade-out\)/)
     expect(leave).toMatch(/animation:\s*submenu-fade var\(--submenu-fade-out\)/)
   })
 
   it('reduced-motion 下同时关闭 animation 和 transition', () => {
-    const reduced = extractMediaBlock(appVue, '@media (prefers-reduced-motion: reduce)')
+    const reduced = extractMediaBlock(sidebarVue, '@media (prefers-reduced-motion: reduce)')
     const collapse = extractRule(reduced, '.el-aside .el-collapse-transition-leave-active')
     expect(collapse).toContain('transition: none')
     expect(collapse).toContain('animation: none')
   })
 
   it('菜单容器保留合成层提升，规避 Chromium 图标绘制缺陷', () => {
-    expect(appVue).toMatch(/\.el-menu-vertical\s*\{[^}]*will-change:\s*transform/)
+    expect(sidebarVue).toMatch(/\.el-menu-vertical\s*\{[^}]*will-change:\s*transform/)
   })
 })
 
@@ -112,7 +115,7 @@ describe('页面加载遮罩层级源码契约', () => {
   it('正文局部遮罩低于移动导航遮罩和侧边栏，全屏遮罩不受覆盖', () => {
     const sharedStyles = readFileSync(resolve(__dirname, '../../src/assets/components.css'), 'utf8')
     const loading = extractRule(sharedStyles, '.main-content .el-loading-mask:not(.is-fullscreen)')
-    const mobile = extractMediaBlock(appVue, '@media (max-width: 768px)')
+    const mobile = extractMediaBlock(sidebarVue, '@media (max-width: 768px)')
     const zIndex = (rule: string) => Number(rule.match(/z-index:\s*(\d+)/)?.[1])
     const overlayZIndex = zIndex(extractRule(mobile, '.mobile-overlay'))
 

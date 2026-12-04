@@ -8,7 +8,8 @@ import {
   type UserSession,
 } from '@/api/auth'
 import { parseHttpError, type ParsedHttpError } from '@/http/errors'
-import { defineStore } from 'pinia'
+import { clearPageStateStorage, usePageStateStore } from '@/stores/pageState'
+import { defineStore, getActivePinia } from 'pinia'
 import { computed, shallowRef } from 'vue'
 
 export type { User, UserSession } from '@/api/auth'
@@ -64,6 +65,11 @@ export const useAuthStore = defineStore('auth', () => {
     hasInitialized.value = true
     bootstrapPromise = null
     clearLegacyWebStorage()
+    clearPageStateStorage()
+    const activePinia = getActivePinia()
+    if (activePinia) {
+      usePageStateStore(activePinia).clearAllStates()
+    }
   }
 
   const applySessionResponse = (data?: SessionResponseData) => {

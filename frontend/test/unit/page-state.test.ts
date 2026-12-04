@@ -3,7 +3,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { describe, it } from 'vitest'
 
-import { usePageStateStore } from '../../src/stores/pageState'
+import { useAuthStore } from '../../src/stores/auth'
+import { clearPageStateStorage, usePageStateStore } from '../../src/stores/pageState'
 
 const storageKey = 'qmediasync-page-state'
 const memory = new Map<string, string>()
@@ -158,8 +159,150 @@ async function main() {
   assert.equal(specialFilterStore.getPageState('filters').filters.toString, 'updated-text')
 }
 
+function installMemoryStorage(
+  name: 'localStorage' | 'sessionStorage',
+  backing: Map<string, string>,
+) {
+  backing.clear()
+  Object.defineProperty(globalThis, name, {
+    configurable: true,
+    value: {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => backing.set(key, value),
+      removeItem: (key: string) => backing.delete(key),
+    },
+  })
+}
+
 describe('usePageStateStore', () => {
   it('在存储不可用、损坏数据和特殊键名下保持页面状态可用', async () => {
     await main()
+  })
+
+  it('持久化并恢复文件管理上下文，同时安全忽略损坏的上下文数据', async () => {
+    installMemorySessionStorage()
+
+    const store = createStore()
+    store.setFileManagerContext('file-manager', {
+      selectedAccountId: 2,
+      pathItems: [
+        { id: 'dir-movies', name: 'Movies', path: 'Movies', is_directory: true },
+        { id: 'dir-scifi', name: 'Sci-Fi', path: 'Movies/Sci-Fi', is_directory: true },
+      ],
+    })
+    await nextTick()
+
+    const restoredStore = createStore()
+    const restored = restoredStore.getPageState('file-manager')
+    assert.deepEqual(restored.fileManager, {
+      selectedAccountId: 2,
+      pathItems: [
+        { id: 'dir-movies', name: 'Movies', path: 'Movies', is_directory: true },
+        { id: 'dir-scifi', name: 'Sci-Fi', path: 'Movies/Sci-Fi', is_directory: true },
+      ],
+    })
+
+    installMemorySessionStorage()
+    memory.set(
+      storageKey,
+      JSON.stringify({
+        'file-manager': {
+          fileManager: {
+            selectedAccountId: -5,
+            pathItems: [null, { id: 42 }, { id: 7, name: 'Valid' }, 'bad'],
+          },
+        },
+        brokenContext: {
+          fileManager: 'not-an-object',
+        },
+      }),
+    )
+
+    const sanitizedStore = createStore()
+    assert.deepEqual(sanitizedStore.getPageState('file-manager').fileManager, {
+      selectedAccountId: null,
+      pathItems: [{ id: '7', name: 'Valid', path: 'Valid', is_directory: true }],
+    })
+    assert.equal(sanitizedStore.getPageState('brokenContext').fileManager, undefined)
+  })
+
+  it('仅在状态序列化结果变化时写入 sessionStorage，清空后不再回写空对象', async () => {
+    memory.clear()
+    let setItemCalls = 0
+    let removeItemCalls = 0
+    installSessionStorage({
+      getItem: (key: string) => memory.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        setItemCalls += 1
+        memory.set(key, value)
+      },
+      removeItem: (key: string) => {
+        removeItemCalls += 1
+        memory.delete(key)
+      },
+    })
+
+    const store = createStore()
+    store.setPagination('file-manager', 2, 50)
+    store.setExpandedRowKeys('file-manager', ['row-1', 'row-2'])
+    store.setScrollTop('file-manager', 120)
+    store.setFileManagerContext('file-manager', {
+      selectedAccountId: 1,
+      pathItems: [{ id: 'dir-1', name: 'Media', path: 'Media', is_directory: true }],
+    })
+    await nextTick()
+    assert.equal(setItemCalls, 1)
+
+    // 重复写入相同状态不应触发额外 sessionStorage.setItem
+    store.setPagination('file-manager', 2, 50)
+    store.setExpandedRowKeys('file-manager', ['row-1', 'row-2', 'row-1'])
+    store.setScrollTop('file-manager', 120)
+    store.setFileManagerContext('file-manager', {
+      selectedAccountId: 1,
+      pathItems: [{ id: 'dir-1', name: 'Media', path: 'Media', is_directory: true }],
+    })
+    await nextTick()
+    assert.equal(setItemCalls, 1)
+
+    store.setScrollTop('file-manager', 240)
+    await nextTick()
+    assert.equal(setItemCalls, 2)
+
+    store.clearAllStates()
+    assert.equal(memory.has(storageKey), false)
+    assertEmptyMap(store.states)
+    await nextTick()
+    assert.equal(setItemCalls, 2)
+    assert.equal(removeItemCalls, 1)
+    assert.equal(memory.has(storageKey), false)
+  })
+
+  it('clearAuth 同步清空页面状态内存与 sessionStorage，存储异常时保持静默降级', async () => {
+    installMemoryStorage('localStorage', new Map<string, string>())
+    installMemorySessionStorage()
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const pageStateStore = usePageStateStore()
+    const authStore = useAuthStore()
+
+    pageStateStore.setPagination('download-queue', 4, 50)
+    pageStateStore.setFileManagerContext('file-manager', {
+      selectedAccountId: 3,
+      pathItems: [{ id: 'dir-private', name: 'Private', path: 'Private', is_directory: true }],
+    })
+    await nextTick()
+    assert.equal(memory.has(storageKey), true)
+
+    authStore.clearAuth()
+    assert.equal(memory.has(storageKey), false)
+    assertEmptyMap(pageStateStore.states)
+    await nextTick()
+    assert.equal(memory.has(storageKey), false)
+
+    installThrowingSessionStorageGetter()
+    assert.doesNotThrow(() => {
+      clearPageStateStorage()
+    })
   })
 })

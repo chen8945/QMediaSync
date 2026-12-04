@@ -87,7 +87,26 @@ describe('App 菜单图标与移动顶栏无障碍', () => {
     expect(menuButton.attributes('aria-expanded')).toBe('true')
 
     const userMenuTrigger = wrapper.get('[aria-label="打开用户菜单"]')
+    const userMenuSelector = '[role="menu"][aria-label="用户菜单"]'
     expect(userMenuTrigger.attributes('aria-haspopup')).toBe('menu')
+    expect(userMenuTrigger.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find(userMenuSelector).exists()).toBe(false)
+
+    await userMenuTrigger.trigger('click')
+    expect(userMenuTrigger.attributes('aria-expanded')).toBe('true')
+    const userMenu = wrapper.get(userMenuSelector)
+    expect(userMenu.text()).toContain('退出登录')
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await wrapper.vm.$nextTick()
+    expect(userMenuTrigger.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find(userMenuSelector).exists()).toBe(false)
+
+    await userMenuTrigger.trigger('click')
+    expect(wrapper.find(userMenuSelector).exists()).toBe(true)
+    document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find(userMenuSelector).exists()).toBe(false)
 
     const mobileTitle = wrapper.get('h1.page-title')
     expect(mobileTitle.text().trim()).toBe('网盘账号')

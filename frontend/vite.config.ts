@@ -69,7 +69,7 @@ const createElementPlusResolver = (importStyle: 'css' | false = 'css') => {
   })) as ReturnType<typeof ElementPlusResolver>
 }
 
-const elementPlusRuntimeImportPlugin = (): Plugin => ({
+const elementPlusRuntimeImportPlugin = (importStyle: boolean): Plugin => ({
   name: 'qms-element-plus-runtime-imports',
   enforce: 'pre',
   transform(code, id) {
@@ -101,6 +101,9 @@ const elementPlusRuntimeImportPlugin = (): Plugin => ({
             runtimeImports.push(
               `import { ${importName} } from 'element-plus/es/components/${moduleName}/index.mjs'`,
             )
+            if (importStyle) {
+              runtimeImports.push(`import 'element-plus/es/components/${moduleName}/style/css'`)
+            }
           } else {
             passthroughImports.push(importName)
           }
@@ -155,7 +158,7 @@ const isStaticallyImportedByAppShell = (
 export default defineConfig(({ mode }) => ({
   plugins: [
     vue(),
-    elementPlusRuntimeImportPlugin(),
+    elementPlusRuntimeImportPlugin(mode !== 'test'),
     Components({
       dts: false,
       resolvers: createElementPlusResolver(mode === 'test' ? false : 'css'),

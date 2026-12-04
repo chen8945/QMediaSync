@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed, shallowRef, onScopeDispose } from 'vue'
+import { ref, computed, shallowRef, watch, onScopeDispose } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { AxiosInstance } from 'axios'
 import type { BackupTaskType, BackupProgress } from '@/types/backup'
@@ -12,11 +12,23 @@ import {
 } from '@/api/backup'
 import { parseHttpError } from '@/http/errors'
 import { fetchSession } from '@/api/auth'
+import { activateBackupDialog, deactivateBackupDialog } from '@/composables/useBackupDialogSignal'
 
 export const useBackupStore = defineStore('backup', () => {
   const progress = ref<BackupProgress | null>(null)
   const taskType = ref<BackupTaskType>(null)
   const showProgressDialog = ref(false)
+  watch(
+    showProgressDialog,
+    (visible) => {
+      if (visible) {
+        activateBackupDialog()
+      } else {
+        deactivateBackupDialog()
+      }
+    },
+    { flush: 'sync' },
+  )
   const pollingTimer = ref<number | null>(null)
   const delayedPollingTimer = ref<number | null>(null)
   const pollingGeneration = ref(0)
@@ -60,6 +72,7 @@ export const useBackupStore = defineStore('backup', () => {
     restoreReceipt = type === 'restore' ? receipt : undefined
     taskType.value = type
     showProgressDialog.value = true
+    activateBackupDialog()
     errorRetryCount.value = 0
     progressQueryError.value = ''
     resumeProgressPolling()
@@ -391,6 +404,7 @@ export const useBackupStore = defineStore('backup', () => {
     onScopeDispose(() => {
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       stopProgressPolling()
+      deactivateBackupDialog()
     })
   }
 

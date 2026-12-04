@@ -468,7 +468,7 @@ import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { accountPublicMessages, listAccounts } from '@/api/accounts'
 import { usePageScrollRestore } from '@/composables/usePageScrollRestore'
 import { mergeStableList, retainExistingKeys } from '@/composables/useStableList'
-import { usePageStateStore } from '@/stores/pageState'
+import { usePageStateStore, type FileManagerBreadcrumbItem } from '@/stores/pageState'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { getFileType, getFileIconByName } from '@/utils/fileIconUtils'
 import { formatFileSize } from '@/utils/fileSizeUtils'
@@ -588,6 +588,10 @@ const pageState = pageStateStore.getPageState('file-manager', {
     pathItems: '[]',
     selectedAccountId: null,
   },
+  fileManager: {
+    selectedAccountId: null,
+    pathItems: [],
+  },
 })
 // 排序偏好由 useBrowseSort 按用户、账号与场景维护，不再写入会话页面状态。
 delete pageState.filters.sortBy
@@ -643,12 +647,102 @@ const { isMobile } = useDeviceType()
 
 const http = useHttpClient()
 const accountList = ref<CloudAccount[]>([])
+function toBreadcrumbItems(items: FileSystemItem[]): FileManagerBreadcrumbItem[] {
+  return items.map((item) => ({
+    id: item.id,
+    name: item.name,
+    path: item.path,
+    is_directory: item.is_directory,
+  }))
+}
+
+function toFileSystemPathItems(items: FileManagerBreadcrumbItem[]): FileSystemItem[] {
+  return items.map((item) => ({
+    id: item.id,
+    name: item.name,
+    path: item.path || item.name,
+    type: item.is_directory === false ? getFileType(item.name) : 'directory',
+    size: 0,
+    modified_time: 0,
+    is_directory: item.is_directory !== false,
+  }))
+}
+
+function parseStoredPathItems(): FileSystemItem[] {
+  if (pageState.fileManager !== undefined) {
+    return toFileSystemPathItems(pageState.fileManager.pathItems)
+  }
+
+  const value = pageState.filters.pathItems
+  if (typeof value !== 'string' || !value) {
+    return []
+  }
+
+  try {
+    const items = JSON.parse(value)
+    if (!Array.isArray(items)) {
+      return []
+    }
+
+    return items
+      .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+      .filter((item) => typeof item.name === 'string')
+      .map((item) => ({
+        id: typeof item.id === 'string' ? item.id : String(item.id ?? ''),
+        name: item.name as string,
+        path: typeof item.path === 'string' ? item.path : (item.name as string),
+        type: item.type === 'directory' ? 'directory' : getFileType(item.name as string),
+        size: typeof item.size === 'number' ? item.size : 0,
+        modified_time: typeof item.modified_time === 'number' ? item.modified_time : 0,
+        is_directory: item.is_directory === true,
+      }))
+  } catch {
+    return []
+  }
+}
+
+function getPersistedSelectedAccountId(): number | null {
+  const contextAccountId = pageState.fileManager?.selectedAccountId
+  if (
+    typeof contextAccountId === 'number' &&
+    Number.isFinite(contextAccountId) &&
+    contextAccountId > 0
+  ) {
+    return contextAccountId
+  }
+  if (pageState.fileManager === undefined) {
+    const legacyAccountId = pageState.filters.selectedAccountId
+    if (
+      typeof legacyAccountId === 'number' &&
+      Number.isFinite(legacyAccountId) &&
+      legacyAccountId > 0
+    ) {
+      return legacyAccountId
+    }
+  }
+  return null
+}
+
+const initialPathItems = parseStoredPathItems()
+const pathItems = ref<FileSystemItem[]>(initialPathItems)
+const restoredPath = initialPathItems.map((item) => item.name).join('/')
+if (String(pageState.filters.currentPath ?? '') !== restoredPath) {
+  pageStateStore.setFilter('file-manager', 'currentPath', restoredPath)
+}
+
+function syncFileManagerContext(accountId: number | null, items: FileSystemItem[]) {
+  pageStateStore.setFileManagerContext('file-manager', {
+    selectedAccountId: accountId,
+    pathItems: toBreadcrumbItems(items),
+  })
+}
+
 const selectedAccountId = computed<number | null>({
-  get: () => {
-    const value = pageState.filters.selectedAccountId
-    return typeof value === 'number' ? value : null
+  get: () => getPersistedSelectedAccountId(),
+  set: (value) => {
+    pageStateStore.setFilter('file-manager', 'selectedAccountId', value)
+    syncFileManagerContext(value, pathItems.value)
   },
-  set: (value) => pageStateStore.setFilter('file-manager', 'selectedAccountId', value),
 })
 const selectedAccount = computed(() =>
   accountList.value.find((account) => account.id === selectedAccountId.value),
@@ -738,41 +832,11 @@ interface FileOperationContextSnapshot {
   contextVersion: number
 }
 
-function parseStoredPathItems(): FileSystemItem[] {
-  const value = pageState.filters.pathItems
-  if (typeof value !== 'string' || !value) {
-    return []
-  }
-
-  try {
-    const items = JSON.parse(value)
-    if (!Array.isArray(items)) {
-      return []
-    }
-
-    return items
-      .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
-      .filter((item) => typeof item.name === 'string')
-      .map((item) => ({
-        id: typeof item.id === 'string' ? item.id : String(item.id ?? ''),
-        name: item.name as string,
-        path: typeof item.path === 'string' ? item.path : (item.name as string),
-        type: item.type === 'directory' ? 'directory' : getFileType(item.name as string),
-        size: typeof item.size === 'number' ? item.size : 0,
-        modified_time: typeof item.modified_time === 'number' ? item.modified_time : 0,
-        is_directory: item.is_directory === true,
-      }))
-  } catch {
-    return []
-  }
-}
-
-const pathItems = ref<FileSystemItem[]>(parseStoredPathItems())
-
 function setPathItems(items: FileSystemItem[]) {
   pathItems.value = items
   currentPath.value = items.map((item) => item.name).join('/')
-  pageStateStore.setFilter('file-manager', 'pathItems', JSON.stringify(items))
+  pageStateStore.setFilter('file-manager', 'pathItems', JSON.stringify(toBreadcrumbItems(items)))
+  syncFileManagerContext(selectedAccountId.value, items)
 }
 
 function getCurrentParentId() {
@@ -979,7 +1043,11 @@ async function loadAccountList() {
     ) {
       selectedAccountId.value = null
       setPathItems([])
+      pageStateStore.setPagination('file-manager', 1, pageState.pageSize)
       clearFileListForContextSwitch()
+    } else if (!selectedAccountId.value && pathItems.value.length > 0) {
+      setPathItems([])
+      pageStateStore.setPagination('file-manager', 1, pageState.pageSize)
     }
   } catch (error) {
     if (!accountListRequestGate.isCurrent(requestId)) {

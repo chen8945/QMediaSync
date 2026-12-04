@@ -98,7 +98,11 @@ describe('恢复结果与重启服务交互', () => {
       }),
     }
     store.startProgressPolling('restore', undefined, http as never, 'test-restore-receipt')
+    await flushPromises()
+    await vi.dynamicImportSettled()
+    await flushPromises()
     await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
     return { wrapper, router, store, http, auth: useAuthStore(pinia) }
   }
 
