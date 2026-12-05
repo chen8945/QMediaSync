@@ -684,3 +684,107 @@ func TestStopTokenCronCancelsPersistRetrySleep(t *testing.T) {
 		t.Fatal("取消等待时已轮换的凭据仍应保留待写记录")
 	}
 }
+
+func TestRefreshV115PersistsRotatedTokenEvenWhenCanceledAfterRefresh(t *testing.T) {
+	setupTokenRefreshTest(t)
+	created := createExpiredV115Account(t)
+	v115open.GetClient(created.ID, created.AppId, created.Token, created.RefreshToken)
+	t.Cleanup(func() {
+		v115open.UpdateToken(created.ID, "", "")
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	refreshV115Token = func(account models.Account) (*v115open.TokenData, error) {
+		cancel()
+		return &v115open.TokenData{
+			AccessToken:  "new-access-token",
+			RefreshToken: "new-refresh-token",
+			ExpiresIn:    7200,
+		}, nil
+	}
+
+	RefreshOAuthAccessTokenContext(ctx)
+
+	account := reloadAccount(t, created.ID)
+	if account.Token != "new-access-token" || account.RefreshToken != "new-refresh-token" {
+		t.Fatalf("刷新成功后即使上下文已取消也应完成首次落库，实际 token=%q refresh=%q", account.Token, account.RefreshToken)
+	}
+	if _, ok := pendingTokenPersists[created.ID]; ok {
+		t.Fatal("首次写库成功后不应保留待写记录")
+	}
+	if v115open.UpdateTokenIfCurrent(created.ID, "old-access-token", "old-refresh-token", "unexpected", "unexpected") {
+		t.Fatal("115 内存客户端缓存不应保留旧凭据")
+	}
+	if !v115open.UpdateTokenIfCurrent(created.ID, "new-access-token", "new-refresh-token", "new-access-token", "new-refresh-token") {
+		t.Fatal("115 内存客户端缓存应更新为轮换后的新凭据")
+	}
+}
+
+func TestRefreshBaiduPersistsRotatedTokenEvenWhenCanceledAfterRefresh(t *testing.T) {
+	setupTokenRefreshTest(t)
+	created := createExpiredBaiduAccount(t)
+	baidupan.NewBaiDuPanClient(created.ID, created.Token)
+	t.Cleanup(func() {
+		baidupan.UpdateToken(created.ID, "")
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	refreshBaiduToken = func(accountId uint, refreshToken string) (*baidupan.RefreshResponse, error) {
+		cancel()
+		return &baidupan.RefreshResponse{
+			AccessToken:  "new-access-token",
+			RefreshToken: "new-refresh-token",
+			ExpiresIn:    2592000,
+		}, nil
+	}
+
+	RefreshOAuthAccessTokenContext(ctx)
+
+	account := reloadAccount(t, created.ID)
+	if account.Token != "new-access-token" || account.RefreshToken != "new-refresh-token" {
+		t.Fatalf("百度刷新成功后即使上下文已取消也应完成首次落库，实际 token=%q refresh=%q", account.Token, account.RefreshToken)
+	}
+	if _, ok := pendingTokenPersists[created.ID]; ok {
+		t.Fatal("首次写库成功后不应保留待写记录")
+	}
+	if baidupan.UpdateTokenIfCurrent(created.ID, "old-access-token", "unexpected") {
+		t.Fatal("百度内存客户端缓存不应保留旧凭据")
+	}
+	if !baidupan.UpdateTokenIfCurrent(created.ID, "new-access-token", "new-access-token") {
+		t.Fatal("百度内存客户端缓存应更新为轮换后的新凭据")
+	}
+}
+
+func TestPersistTokenWithRetryStopsImmediatelyAfterFirstAttemptFailsWhenCanceled(t *testing.T) {
+	setupTokenRefreshTest(t)
+	created := createExpiredV115Account(t)
+	tokenPersistRetryCount = 5
+	tokenPersistRetryDelay = 5 * time.Second
+
+	attempts := 0
+	persistAccountToken = func(account *models.Account, token string, refreshToken string, expiresIn int64) error {
+		attempts++
+		return fmt.Errorf("database is locked")
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	started := time.Now()
+	err := persistTokenWithRetry(ctx, &created, "new-access-token", "new-refresh-token", 7200)
+	elapsed := time.Since(started)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("首次写库失败且上下文已取消时应返回 context.Canceled，实际：%v", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("已取消状态下首次写库失败后不应继续重试：attempts=%d", attempts)
+	}
+	if elapsed >= time.Second {
+		t.Fatalf("已取消状态下首次写库失败后不应进入 retry sleep：%v", elapsed)
+	}
+}

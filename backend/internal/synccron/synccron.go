@@ -333,13 +333,11 @@ func RefreshOAuthAccessTokenContext(ctx context.Context) {
 	}
 }
 
-// persistTokenWithRetry 带重试写入轮换后的凭据；凭据被并发覆盖时重试无意义，立即返回。
+// persistTokenWithRetry 带重试写入轮换后的凭据；凭据被并发覆盖时立即返回。
+// 停机取消时仍保证至少一次条件落库，仅在写库失败后的重试等待阶段响应取消。
 func persistTokenWithRetry(ctx context.Context, account *models.Account, token string, refreshToken string, expiresIn int64) error {
 	var err error
 	for attempt := 1; attempt <= tokenPersistRetryCount; attempt++ {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		if err = persistAccountToken(account, token, refreshToken, expiresIn); err == nil {
 			return nil
 		}
@@ -347,6 +345,9 @@ func persistTokenWithRetry(ctx context.Context, account *models.Account, token s
 			return err
 		}
 		if attempt < tokenPersistRetryCount {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			timer := time.NewTimer(tokenPersistRetryDelay)
 			select {
 			case <-ctx.Done():
