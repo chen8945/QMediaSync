@@ -38,12 +38,7 @@
 
 /* 矮屏横屏紧凑优化 */
 @media (max-width: 768px) and (max-height: 500px) and (orientation: landscape) {
-  .mobile-header {
-    padding: 6px 12px;
-    margin: -8px -8px 8px -8px;
-  }
-
-  .main-content {
+  .qms-shell .main-content {
     padding: 8px;
   }
 }

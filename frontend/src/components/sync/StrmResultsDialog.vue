@@ -96,7 +96,9 @@ watch(
       <div class="strm-results-dialog__toolbar">
         <el-button v-if="parent" @click="showChildren()">返回任务列表</el-button>
         <el-button :loading="loading" @click="load">刷新结果</el-button>
-        <p v-if="parent" class="strm-results-dialog__scope">任务 #{{ parent.id }} 的子项</p>
+        <p v-if="parent" class="strm-results-dialog__scope qms-tabular">
+          任务 <span class="qms-mono">#{{ parent.id }}</span> 的子项
+        </p>
       </div>
       <div class="strm-results-dialog__table-wrap">
         <el-table
@@ -136,10 +138,11 @@ watch(
           <el-table-column label="目录 / 批量统计" min-width="220"
             ><template #default="{ row }"
               ><template v-if="row.task_type !== 'file'"
-                >总计 {{ row.total_items ?? '未记录' }}，完成
-                {{ row.accepted_items ?? '未记录' }}，失败 {{ row.failed_items ?? '未记录' }}，跳过
-                {{ row.skipped_items ?? '未记录'
-                }}<el-button
+                ><span class="qms-tabular"
+                  >总计 {{ row.total_items ?? '未记录' }}，完成
+                  {{ row.accepted_items ?? '未记录' }}，失败
+                  {{ row.failed_items ?? '未记录' }}，跳过 {{ row.skipped_items ?? '未记录' }}</span
+                ><el-button
                   class="strm-results-dialog__children-btn"
                   link
                   type="primary"

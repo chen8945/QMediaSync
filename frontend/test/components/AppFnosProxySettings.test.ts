@@ -146,8 +146,16 @@ describe('飞牛影视反代设置', () => {
   it('默认关闭且首次读取失败禁止编辑和保存，重试后可保存', async () => {
     const { wrapper, write, save } = await mountSettings(settings(), true)
     expect(button(wrapper, '保存设置').attributes('disabled')).toBeDefined()
+    expect(button(wrapper, '重试加载').classes()).toContain('el-button--large')
+    expect(button(wrapper, '重试加载').attributes('disabled')).toBeUndefined()
     expect(wrapper.get('input[aria-label="飞牛影视地址"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('.settings-feedback').text()).toContain('读取设置失败')
+    expect(
+      wrapper
+        .get('form')
+        .element.compareDocumentPosition(wrapper.get('.settings-feedback').element) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
     expect(notifications.error).not.toHaveBeenCalled()
     await wrapper.get('.settings-feedback .el-alert__close-btn').trigger('click')
     expect(wrapper.find('.settings-feedback').exists()).toBe(false)
@@ -460,5 +468,24 @@ describe('飞牛影视反代设置', () => {
     write.mockResolvedValueOnce({ status: 200, message: '', data: saved })
     await save()
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+  })
+
+  it('标签切为非激活或组件卸载时清理已打开的通知', async () => {
+    const { wrapper, save } = await mountSettings()
+    await save()
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    const firstHandle = notifications.success.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+    await wrapper.setProps({ active: false })
+    expect(firstHandle.close).toHaveBeenCalledTimes(1)
+
+    await wrapper.setProps({ active: true })
+    await save()
+    const secondHandle = notifications.success.mock.results[1]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+    wrapper.unmount()
+    expect(secondHandle.close).toHaveBeenCalledTimes(1)
   })
 })

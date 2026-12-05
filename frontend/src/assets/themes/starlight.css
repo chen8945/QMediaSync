@@ -41,16 +41,13 @@ html[data-theme='starlight'] {
 
   --qms-accent: #7c531e;
   --qms-accent-soft: rgba(154, 107, 47, 0.1);
-  --qms-accent-border: rgba(154, 107, 47, 0.24);
   --qms-teal: #136570;
   --qms-teal-soft: rgba(29, 126, 140, 0.1);
 
   --qms-status-running: #2da44e;
   --qms-status-running-bar: linear-gradient(90deg, #2da44e, #147a6c);
-  --qms-status-running-ring: rgba(45, 164, 78, 0.22);
   --qms-status-waiting: #d9822b;
   --qms-status-waiting-bar: linear-gradient(90deg, #d9822b, #e8a54b);
-  --qms-status-waiting-ring: rgba(217, 130, 43, 0.22);
   --qms-status-danger: #b5261e;
   --qms-status-idle: #e2dcd0;
 

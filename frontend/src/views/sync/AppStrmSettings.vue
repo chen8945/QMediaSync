@@ -107,7 +107,7 @@
             placeholder="输入 Cron 表达式，如：0 2 * * *"
             :disabled="strmLoading"
             input-class="limited-width-input"
-            :examples="cronExamples"
+            :examples="DEFAULT_CRON_PRESET_EXAMPLES"
             :times="cronTimes"
             :times-loading="cronTimesLoading"
           />
@@ -296,7 +296,12 @@
             >
               保存 STRM 配置
             </el-button>
-            <el-button v-if="!strmConfigLoaded" :loading="strmLoading" @click="loadStrmConfig">
+            <el-button
+              v-if="!strmConfigLoaded"
+              size="large"
+              :loading="strmLoading"
+              @click="loadStrmConfig"
+            >
               重新加载
             </el-button>
           </template>
@@ -330,13 +335,24 @@
 <script setup lang="ts">
 import { useHttpClient } from '@/http/client'
 import { Check } from '@element-plus/icons-vue'
-import { onBeforeUnmount, onMounted, reactive, ref, watch, useTemplateRef } from 'vue'
+import {
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+  useTemplateRef,
+} from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
 import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import PageHeader from '@/components/common/PageHeader.vue'
-import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
+import CronPreviewInput, {
+  DEFAULT_CRON_PRESET_EXAMPLES,
+} from '@/components/common/CronPreviewInput.vue'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
@@ -376,16 +392,10 @@ const strmExample = ref('')
 const cronTimes = ref<(string | number)[]>([])
 const cronTimesLoading = ref(false)
 const cronError = ref('')
+let mounted = true
 let pageActive = true
 const cronRequestGate = createActiveRequestGate(() => pageActive)
 let cronTimer: ReturnType<typeof setTimeout> | undefined
-
-const cronExamples = [
-  { expr: '0 0 * * *', desc: '每天 0 点执行' },
-  { expr: '0 */6 * * *', desc: '每 6 小时执行一次' },
-  { expr: '0 2 * * *', desc: '每天凌晨 2 点执行' },
-  { expr: '0 0 * * 0', desc: '每周日 0 点执行' },
-] as const
 
 // 默认 STRM 配置
 const defaultStrmData: StrmSettings = {
@@ -471,19 +481,21 @@ const saveStrmConfig = async () => {
   if (!strmConfigLoaded.value || strmLoading.value) return
   // 验证表单
   if (!formRef.value) return
-  closeSettingsNotification('strm-settings')
 
   try {
     await formRef.value.validate()
   } catch {
     return
   }
+  if (!pageActive) return
+  closeSettingsNotification('strm-settings')
 
   try {
     strmLoading.value = true
 
     const savedSnapshot = cloneSettingsValue(strmData)
     const result = await saveStrmSettings(http, strmData)
+    if (!pageActive) return
     markSaved(savedSnapshot)
     notifySettingsFeedback(
       {
@@ -500,6 +512,7 @@ const saveStrmConfig = async () => {
       { scope: 'strm-settings' },
     )
   } catch (error) {
+    if (!pageActive) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存 STRM 配置失败，请稍后重试',
       publicMessages: systemSettingsPublicMessages,
@@ -518,7 +531,7 @@ const saveStrmConfig = async () => {
       { scope: 'strm-settings' },
     )
   } finally {
-    strmLoading.value = false
+    if (mounted) strmLoading.value = false
   }
 }
 
@@ -529,6 +542,7 @@ const loadStrmConfig = async () => {
   try {
     strmLoading.value = true
     const config = await fetchStrmSettings(http)
+    if (!pageActive) return
 
     if (config) {
       strmData.video_ext_arr = config.video_ext_arr
@@ -555,6 +569,7 @@ const loadStrmConfig = async () => {
       void loadCronTimes()
     }
   } catch (error) {
+    if (!pageActive) return
     if (!strmConfigLoaded.value) resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '加载 STRM 配置失败，请稍后重试',
@@ -570,7 +585,7 @@ const loadStrmConfig = async () => {
       }
     }
   } finally {
-    strmLoading.value = false
+    if (mounted) strmLoading.value = false
   }
 }
 
@@ -631,10 +646,23 @@ onMounted(() => {
   loadStrmConfig()
 })
 
-onBeforeUnmount(() => {
+onActivated(() => {
+  pageActive = true
+})
+
+onDeactivated(() => {
   pageActive = false
   cronRequestGate.invalidate()
   clearTimeout(cronTimer)
+  closeSettingsNotification('strm-settings')
+})
+
+onBeforeUnmount(() => {
+  mounted = false
+  pageActive = false
+  cronRequestGate.invalidate()
+  clearTimeout(cronTimer)
+  closeSettingsNotification('strm-settings')
 })
 </script>
 
@@ -685,20 +713,6 @@ onBeforeUnmount(() => {
   border: 1px solid var(--qms-border-subtle);
   background: var(--qms-bg-grouped);
   font-size: 12.5px;
-}
-
-.example-label {
-  color: var(--qms-text-secondary);
-  font-weight: 500;
-}
-
-.example-url {
-  padding: 2px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--qms-border-subtle);
-  background: var(--qms-bg-surface);
-  color: var(--qms-brand);
-  word-break: break-all;
 }
 
 .strm-status {

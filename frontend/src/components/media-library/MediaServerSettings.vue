@@ -2,6 +2,7 @@
 import {
   computed,
   onBeforeUnmount,
+  onDeactivated,
   onMounted,
   reactive,
   ref,
@@ -450,11 +451,23 @@ watch(
   },
   { flush: 'sync' },
 )
+watch(
+  () => props.active,
+  (active) => {
+    if (!active) {
+      clearActionNotifications()
+    }
+  },
+)
 onMounted(loadSettings)
+onDeactivated(() => {
+  clearActionNotifications()
+})
 onBeforeUnmount(() => {
   mounted = false
   cronGate.invalidate()
   libraryGate.invalidate()
+  clearActionNotifications()
 })
 </script>
 
@@ -560,8 +573,8 @@ onBeforeUnmount(() => {
             description="选择“全部媒体库”会同步所有媒体库中的条目（包括未来新增的媒体库）；选择“指定媒体库”可手动选择需要同步条目的媒体库。"
           >
             <el-radio-group v-model="form.sync_all_libraries" @change="handleSyncModeChange">
-              <el-radio :value="1">全部媒体库</el-radio>
-              <el-radio :value="0">指定媒体库</el-radio>
+              <el-radio-button :value="1">全部媒体库</el-radio-button>
+              <el-radio-button :value="0">指定媒体库</el-radio-button>
             </el-radio-group>
           </SettingRow>
 
@@ -699,7 +712,13 @@ onBeforeUnmount(() => {
                 >保存设置</el-button
               >
 
-              <el-button v-if="!loaded" :disabled="busy" @click="loadSettings">重试加载</el-button>
+              <el-button
+                v-if="!loaded"
+                size="large"
+                :disabled="busy || syncStartLoading"
+                @click="loadSettings"
+                >重试加载</el-button
+              >
               <el-button
                 size="large"
                 :icon="Refresh"
@@ -754,12 +773,6 @@ onBeforeUnmount(() => {
   margin-bottom: 20px;
 }
 
-.limited-width-input,
-.media-server-settings :deep(.limited-width-input) {
-  width: 100%;
-  max-width: 680px;
-}
-
 .library-checkbox-group {
   display: flex;
   flex-wrap: wrap;
@@ -803,12 +816,5 @@ onBeforeUnmount(() => {
 .emby-status-alert {
   margin-bottom: 16px;
   border-radius: var(--qms-radius-inner);
-}
-
-@media (max-width: 768px) {
-  .limited-width-input,
-  .media-server-settings :deep(.limited-width-input) {
-    max-width: 100%;
-  }
 }
 </style>

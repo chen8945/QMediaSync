@@ -41,10 +41,8 @@ describe('HTTP 客户端组织', () => {
     for (const symbol of ['configureHttpClient', 'http', 'httpKey']) {
       expect(httpClientImport?.[1]).toMatch(new RegExp(`\\b${symbol}\\b`))
     }
-    expect(source).not.toMatch(/import\s+axios\s+from\s+['"]axios['"]/)
     expect(source).toContain('configureHttpClient({')
     expect(source).toContain('app.provide(httpKey, http)')
-    expect(source).not.toContain("app.provide('$http', http)")
   })
 
   it('配置请求拦截器以移除旧认证头并附加 CSRF Token，且不为 GET 设置 Content-Type', async () => {

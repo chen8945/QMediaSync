@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, shallowRef, useTemplateRef } from 'vue'
+import {
+  computed,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  reactive,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { Check } from '@element-plus/icons-vue'
 import {
@@ -27,7 +36,7 @@ import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 
-withDefaults(defineProps<{ active?: boolean }>(), { active: true })
+const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
 const notificationScope = 'fnos-proxy'
 const http = useHttpClient()
 const { isMobile } = useDeviceType()
@@ -63,8 +72,20 @@ const {
   },
 })
 let mounted = true
+watch(
+  () => props.active,
+  (active) => {
+    if (!active) {
+      closeSettingsNotification(notificationScope)
+    }
+  },
+)
+onDeactivated(() => {
+  closeSettingsNotification(notificationScope)
+})
 onBeforeUnmount(() => {
   mounted = false
+  closeSettingsNotification(notificationScope)
 })
 
 const applySettings = (settings: FnosProxySettings) => {
@@ -198,13 +219,6 @@ onMounted(load)
   <div class="fnos-proxy-content">
     <FnosProxyStatus :runtime="runtime" :saved-enabled="savedEnabled" />
     <div class="fnos-settings-wrapper">
-      <div v-if="!loaded" class="load-state">
-        <p>
-          {{ loading ? '正在读取飞牛影视设置…' : '设置尚未读取，重试成功后才能编辑和保存。' }}
-        </p>
-        <el-button v-if="!loading" @click="load">重试加载</el-button>
-      </div>
-
       <el-form
         class="fnos-settings-form"
         ref="formRef"
@@ -263,15 +277,24 @@ onMounted(load)
               >
                 保存设置
               </el-button>
+              <el-button
+                v-if="!loaded"
+                size="large"
+                :loading="loading"
+                :disabled="loading || saving"
+                @click="load"
+              >
+                重试加载
+              </el-button>
             </template>
           </ResponsiveActionBar>
-          <SettingsFeedbackAlert
-            :status="loadError"
-            class="settings-feedback"
-            @close="loadError = null"
-          />
         </SettingSection>
       </el-form>
+      <SettingsFeedbackAlert
+        :status="loadError"
+        class="settings-feedback"
+        @close="loadError = null"
+      />
       <SettingsDirtyBar
         :dirty="isDirty"
         :saving="saving"
@@ -299,31 +322,8 @@ onMounted(load)
   gap: 16px;
 }
 
-.load-state {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 18px;
-  background: var(--qms-bg-surface);
-  border: 1px solid var(--qms-border-subtle);
-  border-radius: var(--qms-radius-inner);
-  color: var(--qms-text-secondary);
-  font-size: 13.5px;
-}
-
-.load-state p {
-  margin: 0;
-}
-
 .fnos-settings-form {
   min-width: 0;
-}
-
-.limited-width-input {
-  width: 100%;
-  max-width: 680px;
 }
 
 .fnos-mappings-body {
@@ -338,17 +338,12 @@ onMounted(load)
 }
 
 .settings-feedback {
-  width: auto;
-  margin: 0 20px 16px;
+  margin: 0;
 }
 
 @media (max-width: 640px) {
   .fnos-mappings-body {
     padding: 14px 16px;
-  }
-
-  .settings-feedback {
-    margin: 0 16px 14px;
   }
 }
 </style>

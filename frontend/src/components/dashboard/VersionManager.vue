@@ -22,7 +22,7 @@ const formatBuildTime = () => {
       </span>
       <h2 class="info-card-title">系统信息</h2>
     </div>
-    <div v-if="versionInfo" class="qms-grouped-list info-content">
+    <div v-if="versionInfo" class="qms-grouped-list">
       <div class="qms-grouped-row info-row">
         <span class="info-label">当前版本</span>
         <span class="version-tag qms-mono">{{ versionInfo.version }}</span>

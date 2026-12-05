@@ -252,25 +252,8 @@ const getRuleGeneralError = (rule: DirectoryUploadRuleForm): string =>
   letter-spacing: 0.01em;
 }
 
-.form-tip {
-  font-size: 12px;
-  color: var(--qms-text-secondary);
-  margin-top: 4px;
-}
-
 .form-error {
   color: var(--qms-danger);
-}
-
-.form-help {
-  font-size: 12px;
-  color: var(--qms-text-secondary);
-  margin-top: 8px;
-  line-height: 1.6;
-}
-
-.form-help p {
-  margin: 4px 0;
 }
 
 .directory-upload-rules {

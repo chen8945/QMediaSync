@@ -24,7 +24,6 @@ const elementPlusComponentModules: Record<string, string> = {
   ElRadioGroup: 'radio',
   ElSkeletonItem: 'skeleton',
   ElSubMenu: 'menu',
-  ElTabPane: 'tabs',
   ElTableColumn: 'table',
 }
 
@@ -243,7 +242,7 @@ export default defineConfig(({ mode }) => ({
             },
             {
               name: 'vendor-element-form',
-              test: /[\\/]node_modules[\\/](?:element-plus[\\/]es[\\/]components[\\/](?:form|form-item|select|option|input|input-number|radio|radio-group|radio-button|checkbox|checkbox-group|switch|slider|segmented|tabs|tab-pane|collapse|collapse-item|collapse-transition|descriptions|descriptions-item|popover|popconfirm|upload|image|message-box|dropdown|dropdown-item|dropdown-menu|scrollbar|popper|tooltip|progress|roving-focus-group|collection)|async-validator|lodash-es|lodash-unified|@ctrl[\\/]tinycolor|dayjs|@popperjs[\\/]core|@vueuse[\\/]core)[\\/]/,
+              test: /[\\/]node_modules[\\/](?:element-plus[\\/]es[\\/]components[\\/](?:form|form-item|select|option|input|input-number|radio|radio-group|radio-button|checkbox|checkbox-group|switch|slider|segmented|collapse|collapse-item|collapse-transition|descriptions|descriptions-item|popover|upload|image|message-box|dropdown|dropdown-item|dropdown-menu|scrollbar|popper|tooltip|progress|roving-focus-group|collection)|async-validator|lodash-es|lodash-unified|@ctrl[\\/]tinycolor|dayjs|@popperjs[\\/]core|@vueuse[\\/]core)[\\/]/,
               priority: 60,
               minSize: 15_000,
             },

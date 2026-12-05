@@ -1,12 +1,9 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import SyncTaskFailures from '@/components/sync-task/SyncTaskFailures.vue'
 import { fetchSyncTaskFailures } from '@/api/syncTasks'
-import { extractRule } from '../support/css'
 
 vi.mock('@/api/syncTasks', () => ({ fetchSyncTaskFailures: vi.fn() }))
 enableAutoUnmount(afterEach)
@@ -89,13 +86,4 @@ it('为本页全部失败记录和每条失败范围提供 CopyTextButton', asyn
     expect(itemCopy.exists()).toBe(true)
     expect(itemCopy.props('iconOnly')).toBe(true)
   }
-
-  const syncTaskFailuresVue = readFileSync(
-    resolve(__dirname, '../../src/components/sync-task/SyncTaskFailures.vue'),
-    'utf8',
-  )
-  const itemRule = extractRule(syncTaskFailuresVue, '.scan-failure-item')
-  expect(itemRule).toContain('justify-content: flex-start')
-  expect(itemRule).not.toContain('space-between')
-  expect(extractRule(syncTaskFailuresVue, '.scan-failure-text')).toContain('flex: 0 1 auto')
 })

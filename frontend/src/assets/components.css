@@ -23,32 +23,12 @@
   padding: 0;
 }
 
-/* 卡片样式 */
-.card-header {
-  margin: 0 0 16px 0;
-  padding: 0;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.header-actions {
-  margin-top: 16px;
-  display: flex;
-  align-items: center;
-}
-
+/* 卡片标题 */
 .card-title {
   margin: 0;
   font-size: 16px;
   font-weight: 600;
   color: var(--qms-text-primary, var(--el-text-color-primary));
-}
-
-.card-subtitle {
-  margin: 0;
-  font-size: 13px;
-  color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
 /* 表单说明与辅助提示：替代全局 display: block !important，安全承接 flex-wrap 下的纵向换行。 */
@@ -81,17 +61,19 @@
 /* 示例样式 */
 .example-label {
   font-size: 12px;
-  color: var(--qms-text-regular, var(--el-text-color-regular));
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
   font-weight: 500;
 }
 
 .example-url {
   font-family: var(--qms-font-mono, ui-monospace, 'SF Mono', Menlo, Consolas, monospace);
   font-size: 12.5px;
-  background: var(--qms-code-bg, var(--el-fill-color-light));
-  padding: 4px 8px;
+  padding: 2px 8px;
   border-radius: 6px;
-  color: var(--qms-text-primary, var(--el-text-color-primary));
+  border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
+  background: var(--qms-bg-surface, var(--el-bg-color));
+  color: var(--qms-brand, var(--el-color-primary));
+  word-break: break-all;
 }
 
 /* 有限宽度输入框 */
@@ -138,23 +120,43 @@
   }
 }
 
-.path-text {
-  color: var(--qms-text-primary, var(--el-text-color-primary));
-  word-break: break-all;
-  font-size: 13px;
-  line-height: 1.4;
+/* 管理卡片辅助工具按钮：统一无框 30px 中性圆形图标按钮，仅在悬停/聚焦显示语义色。 */
+:root .el-button.qms-card-tool {
+  --el-button-size: 30px;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0;
+  margin-left: 0;
+  font-size: 14px;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  background-color: var(--qms-bg-grouped, var(--el-fill-color));
+  border-color: transparent;
 }
 
-/* 卡片列表基础样式（仅过渡边框色，不做阴影动画） */
-.directory-card {
-  height: 100%;
-  transition: border-color 120ms ease;
+:root .el-button.qms-card-tool:hover:not(.is-disabled),
+:root .el-button.qms-card-tool:focus-visible:not(.is-disabled) {
+  color: var(--qms-brand, var(--el-color-primary));
+  background-color: var(--qms-brand-soft, var(--el-color-primary-light-9));
+  border-color: transparent;
 }
 
-.directory-card:hover {
-  border-color: var(--qms-border-default, var(--el-color-primary));
+:root .el-button.qms-card-tool--danger:hover:not(.is-disabled),
+:root .el-button.qms-card-tool--danger:focus-visible:not(.is-disabled) {
+  color: var(--qms-danger, var(--el-color-danger));
+  background-color: var(--qms-danger-soft, var(--el-color-danger-light-9));
+  border-color: transparent;
 }
 
+:root .el-button.qms-card-tool.is-disabled {
+  color: var(--qms-text-muted, var(--el-text-color-placeholder));
+  background-color: var(--qms-bg-grouped, var(--el-fill-color));
+  border-color: transparent;
+  opacity: 0.55;
+}
+
+/* 卡片内容基础样式 */
 .card-actions {
   display: flex;
   justify-content: end;
@@ -167,14 +169,6 @@
   gap: 12px;
 }
 
-.info-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: nowrap;
-  gap: 4px;
-}
-
 .info-label {
   font-size: 12px;
   color: var(--qms-text-secondary, var(--el-text-color-regular));
@@ -185,10 +179,6 @@
   color: var(--qms-text-primary, var(--el-text-color-primary));
   word-break: break-all;
   line-height: 1.5;
-}
-
-.strm-status {
-  margin-top: 20px;
 }
 
 /* 示例与代码说明列表：共享 CSS Grid 列对齐原语，窄屏回落为逐行换行。 */

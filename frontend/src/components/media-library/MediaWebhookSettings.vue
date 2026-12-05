@@ -137,11 +137,6 @@ const webhookUrl = computed(
 </template>
 
 <style scoped>
-.limited-width-input {
-  width: 100%;
-  max-width: 680px;
-}
-
 .warning-text {
   color: var(--qms-warning);
   overflow-wrap: anywhere;

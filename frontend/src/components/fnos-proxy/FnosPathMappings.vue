@@ -89,18 +89,28 @@ const rootRules = [
     <details class="mapping-example">
       <summary>两边路径不同，怎样填写？</summary>
       <p class="form-help">
-        同一份文件，飞牛影视看到 <code>/vol1/media/strm/电影/示例.strm</code>， QMediaSync 看到
-        <code>/media/strm/电影/示例.strm</code>， 两栏分别填写 <code>/vol1/media/strm</code> 和
-        <code>/media/strm</code>。 文件夹中的层级和名称应一致。
+        同一份文件，飞牛影视看到
+        <code class="qms-mono qms-code-example-code">/vol1/media/strm/电影/示例.strm</code>，
+        QMediaSync 看到
+        <code class="qms-mono qms-code-example-code">/media/strm/电影/示例.strm</code>，
+        两栏分别填写 <code class="qms-mono qms-code-example-code">/vol1/media/strm</code> 和
+        <code class="qms-mono qms-code-example-code">/media/strm</code>。
+        文件夹中的层级和名称应一致。
       </p>
     </details>
-    <fieldset
+    <div
       v-for="(mapping, index) in mappings"
       :key="rowKey(mapping)"
       class="mapping-row"
-      :disabled="disabled"
+      role="group"
+      :aria-label="`路径映射 ${index + 1}`"
     >
-      <legend>路径映射 {{ index + 1 }}</legend>
+      <div class="mapping-row__header">
+        <span class="mapping-row__title">路径映射 {{ index + 1 }}</span>
+        <el-button type="danger" plain size="small" :disabled="disabled" @click="removeRow(index)">
+          删除此映射
+        </el-button>
+      </div>
       <el-form-item
         label="飞牛影视中的文件夹"
         :prop="`path_mappings.${index}.fnos_root`"
@@ -130,10 +140,7 @@ const rootRules = [
           <el-button :disabled="disabled" @click="openPicker(mapping)">选择文件夹</el-button>
         </div>
       </el-form-item>
-      <el-button type="danger" plain :disabled="disabled" @click="removeRow(index)">
-        删除此映射
-      </el-button>
-    </fieldset>
+    </div>
     <p class="form-help">请先确认 QMediaSync 能访问这些文件夹；使用 Docker 时填写容器内的路径。</p>
     <el-button :disabled="disabled" @click="addRow">添加路径映射</el-button>
 
@@ -142,18 +149,20 @@ const rootRules = [
       :key="picker.id"
       :model-value="picker !== null"
       title="选择 QMediaSync 中的 STRM 文件夹"
-      width="min(640px, calc(100vw - 24px))"
+      width="min(640px, calc(100vw - 32px))"
       :close-on-click-modal="false"
       @update:model-value="picker.cancel"
     >
-      <DirectorySelector
-        :model-value="picker.selected"
-        source-type="local"
-        :reset-on-select="false"
-        @update:model-value="picker.update"
-        @select="picker.confirm"
-        @cancel="picker.cancel"
-      />
+      <div class="dir-selector">
+        <DirectorySelector
+          :model-value="picker.selected"
+          source-type="local"
+          :reset-on-select="false"
+          @update:model-value="picker.update"
+          @select="picker.confirm"
+          @cancel="picker.cancel"
+        />
+      </div>
     </el-dialog>
   </section>
 </template>
@@ -171,9 +180,22 @@ const rootRules = [
 .mapping-row {
   min-width: 0;
   margin: 16px 0;
-  padding: 16px;
-  border: 1px solid var(--el-border-color);
-  border-radius: 6px;
+  padding: 14px 16px;
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner);
+  background: var(--qms-bg-grouped);
+}
+.mapping-row__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.mapping-row__title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--qms-text-primary);
 }
 .local-path-input {
   display: flex;
@@ -183,5 +205,11 @@ const rootRules = [
 }
 .local-path-input .el-input {
   flex: 1 1 200px;
+}
+.dir-selector {
+  display: flex;
+  flex-direction: column;
+  height: clamp(280px, 50vh, 420px);
+  min-height: 0;
 }
 </style>

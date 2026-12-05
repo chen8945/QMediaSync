@@ -48,16 +48,13 @@ html[data-theme='midnight-titanium'] {
 
   --qms-accent: #9ca5ff;
   --qms-accent-soft: rgba(129, 140, 248, 0.15);
-  --qms-accent-border: rgba(129, 140, 248, 0.3);
   --qms-teal: #2dd4bf;
   --qms-teal-soft: rgba(45, 212, 191, 0.14);
 
   --qms-status-running: #30d158;
   --qms-status-running-bar: linear-gradient(90deg, #30d158, #38bdf8);
-  --qms-status-running-ring: rgba(48, 209, 88, 0.25);
   --qms-status-waiting: #fbbf24;
   --qms-status-waiting-bar: linear-gradient(90deg, #f59e0b, #fbbf24);
-  --qms-status-waiting-ring: rgba(251, 191, 36, 0.24);
   --qms-status-danger: #fc7c8f;
   --qms-status-idle: #24334a;
 

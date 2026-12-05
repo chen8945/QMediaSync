@@ -82,7 +82,7 @@ function toggleLevel(level: LogLevel) {
   gap: 6px;
   min-width: 68px;
   min-height: 28px;
-  border: 1px solid var(--el-border-color);
+  border: 1px solid var(--qms-border-default);
   border-radius: 999px;
   padding: 0 10px;
   background: var(--qms-bg-surface, var(--el-bg-color));

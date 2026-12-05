@@ -53,9 +53,9 @@ describe('侧边栏子菜单按 meta.parent 展开', () => {
   // 这四个路由的路径前缀与所属一级菜单不一致，是路径前缀判断会出错的场景。
   it.each([
     ['/settings/strm', 'STRM 同步'],
-    ['/settings/tmdb', '刮削 & 整理'],
-    ['/settings/ai', '刮削 & 整理'],
-    ['/settings/category-strategy', '刮削 & 整理'],
+    ['/settings/tmdb', '刮削整理'],
+    ['/settings/ai', '刮削整理'],
+    ['/settings/category-strategy', '刮削整理'],
   ])('首屏进入 %s 时展开「%s」而不是路径前缀对应的菜单', async (path, expectedTitle) => {
     const { wrapper } = await createMenuHarness(path)
 
@@ -100,7 +100,7 @@ describe('侧边栏子菜单按 meta.parent 展开', () => {
   it('SPA 内跳转到其他一级菜单下的页面时展开目标子菜单', async () => {
     const { router, wrapper } = await createMenuHarness('/settings/tmdb')
 
-    expect(openedSubMenuTitles(wrapper)).toEqual(['刮削 & 整理'])
+    expect(openedSubMenuTitles(wrapper)).toEqual(['刮削整理'])
 
     await router.push('/settings/user')
     await flushPromises()
@@ -130,7 +130,7 @@ describe('侧边栏子菜单按 meta.parent 展开', () => {
     await router.push('/scrape-path/add')
     await flushPromises()
 
-    expect(findSubMenu(wrapper, '刮削 & 整理')?.classes()).toContain('is-opened')
+    expect(findSubMenu(wrapper, '刮削整理')?.classes()).toContain('is-opened')
 
     wrapper.unmount()
   })
@@ -143,7 +143,7 @@ describe('侧边栏子菜单按 meta.parent 展开', () => {
     await router.push('/settings/category-strategy')
     await flushPromises()
 
-    expect(findSubMenu(wrapper, '刮削 & 整理')?.classes()).toContain('is-opened')
+    expect(findSubMenu(wrapper, '刮削整理')?.classes()).toContain('is-opened')
     expect(findSubMenu(wrapper, '系统设置')?.classes()).not.toContain('is-opened')
 
     wrapper.unmount()

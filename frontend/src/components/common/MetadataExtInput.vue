@@ -16,12 +16,12 @@
         + 添加
       </el-button>
       <slot name="actions" />
-      <el-popconfirm
+      <InlineConfirmPopover
         v-if="clearable"
-        title="清空当前列表？保存后生效。"
-        confirm-button-text="清空"
-        cancel-button-text="取消"
-        confirm-button-type="danger"
+        title="清空当前列表？"
+        description="保存后生效。"
+        confirm-text="清空"
+        confirm-type="danger"
         :disabled="disabled || !tags.length"
         @confirm="clearTags"
       >
@@ -30,7 +30,7 @@
             清空
           </el-button>
         </template>
-      </el-popconfirm>
+      </InlineConfirmPopover>
     </div>
     <el-input
       ref="inputRef"
@@ -54,6 +54,7 @@
 <script setup lang="ts">
 import { nextTick, ref, useTemplateRef, watch, type Ref } from 'vue'
 import type { ButtonInstance, InputInstance } from 'element-plus'
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 
 // 定义组件属性
 interface Props {

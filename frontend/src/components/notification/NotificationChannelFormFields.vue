@@ -189,7 +189,7 @@ const updateField = <K extends keyof NotificationChannelFormData>(
         @update:model-value="updateField('template', $event)"
       />
       <div class="webhook-template-help">
-        <div class="webhook-help-section">
+        <div>
           <p class="webhook-help-title">支持的变量</p>
           <ul class="qms-code-example-list">
             <li class="qms-code-example-row">
@@ -210,7 +210,7 @@ const updateField = <K extends keyof NotificationChannelFormData>(
             </li>
           </ul>
         </div>
-        <div class="webhook-help-section">
+        <div>
           <p class="webhook-help-title">格式示例</p>
           <ul class="qms-code-example-list">
             <li class="qms-code-example-row">

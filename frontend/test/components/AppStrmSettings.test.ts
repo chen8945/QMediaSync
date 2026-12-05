@@ -447,13 +447,24 @@ describe('STRM 预加载设置', () => {
 })
 
 describe('STRM 直连地址校验', () => {
-  it('无效地址在客户端拦截，不提交保存', async () => {
+  it('无效地址在客户端拦截，不提交保存，且不误清已有通知', async () => {
     const http = createStrmHttp()
     const wrapper = await mountStrmPage('global', http)
+    http.post.mockRejectedValueOnce(new AxiosError('unavailable', 'ERR_NETWORK'))
+    await savePage(wrapper, 'global')
+    expect(ElNotification.error).toHaveBeenCalledTimes(1)
+    const errorHandle = vi.mocked(ElNotification.error).mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+
     await formItemByProp(wrapper, 'strm_base_url').get('input').setValue('ftp://qms.local')
     await savePage(wrapper, 'global')
     await vi.waitFor(() => expect(wrapper.text()).toContain('请输入有效的 HTTP 或 HTTPS 地址'))
-    expect(http.post).not.toHaveBeenCalled()
+    expect(http.post).toHaveBeenCalledTimes(1)
+    expect(errorHandle.close).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+    expect(errorHandle.close).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -545,7 +556,7 @@ describe('STRM 列表导入与清空', () => {
         await listButton(item, '清空').trigger('click')
         const popups = () =>
           new DOMWrapper(document.body)
-            .findAll('.el-popconfirm')
+            .findAll('.qms-inline-confirm, .el-popconfirm')
             .filter((popup) => popup.isVisible())
         await vi.waitFor(() => expect(popups()).toHaveLength(1))
         const popup = popups()[0]!

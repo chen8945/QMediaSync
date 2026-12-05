@@ -2,7 +2,7 @@
   <el-dialog
     v-model="backupStore.showProgressDialog"
     :title="backupDialogTitle"
-    :width="isMobile ? '90%' : '600px'"
+    width="min(600px, calc(100vw - 32px))"
     :close-on-click-modal="false"
     :close-on-press-escape="false"
     :show-close="false"
@@ -11,6 +11,7 @@
     <div class="backup-progress-content">
       <!-- 进度条 -->
       <el-progress
+        class="qms-tabular"
         :percentage="backupStore.progress?.progress || 0"
         :status="getProgressStatus()"
         :stroke-width="20"
@@ -25,7 +26,7 @@
       </div>
 
       <!-- 表处理进度 -->
-      <div v-if="backupStore.progress?.total_tables" class="progress-tables">
+      <div v-if="backupStore.progress?.total_tables" class="progress-tables qms-tabular">
         <span
           >已处理：{{ backupStore.progress.processed_tables || 0 }} /
           {{ backupStore.progress.total_tables }} 个表</span
@@ -36,11 +37,13 @@
       <div v-if="backupStore.progress?.elapsed_seconds !== undefined" class="progress-time">
         <div class="time-item">
           <span class="label">已耗时：</span>
-          <span class="value">{{ formatDuration(backupStore.progress.elapsed_seconds) }}</span>
+          <span class="value qms-tabular">{{
+            formatDuration(backupStore.progress.elapsed_seconds)
+          }}</span>
         </div>
         <div v-if="backupStore.progress.estimated_seconds" class="time-item">
           <span class="label">预计剩余：</span>
-          <span class="value">{{
+          <span class="value qms-tabular">{{
             formatDuration(
               backupStore.progress.estimated_seconds - backupStore.progress.elapsed_seconds,
             )
@@ -57,7 +60,7 @@
         "
         type="warning"
         :closable="false"
-        class="progress-alert"
+        class="progress-alert qms-tabular"
       />
       <el-alert
         v-if="restartStatusMessage"
@@ -114,13 +117,11 @@ import { useRouter } from 'vue-router'
 import { Loading } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useBackupStore } from '@/stores/backup'
-import { useDeviceType } from '@/composables/useDeviceType'
 import { formatDuration } from '@/utils/timeUtils'
 
 const router = useRouter()
 const authStore = useAuthStore()
 const backupStore = useBackupStore()
-const { isMobile } = useDeviceType()
 
 const backupDialogTitle = computed(() => {
   const action = backupStore.taskType === 'backup' ? '备份' : '数据库恢复'

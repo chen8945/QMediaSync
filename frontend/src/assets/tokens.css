@@ -66,16 +66,13 @@
   /* 辅色与语义状态 */
   --qms-accent: #4b49c6;
   --qms-accent-soft: rgba(88, 86, 214, 0.1);
-  --qms-accent-border: rgba(88, 86, 214, 0.22);
   --qms-teal: #086c7a;
   --qms-teal-soft: rgba(48, 176, 199, 0.11);
 
   --qms-status-running: #34c759;
   --qms-status-running-bar: linear-gradient(90deg, #34c759, #30d158);
-  --qms-status-running-ring: rgba(52, 199, 89, 0.22);
   --qms-status-waiting: #ff9500;
   --qms-status-waiting-bar: linear-gradient(90deg, #ff9500, #ffb340);
-  --qms-status-waiting-ring: rgba(255, 149, 0, 0.22);
   --qms-status-danger: #be2318;
   --qms-status-idle: #e5e5ea;
 
@@ -1042,29 +1039,33 @@ html[data-theme] {
   box-shadow: var(--qms-shadow-pop);
 }
 
-/* 长文本/表格 Tooltip：限制视口内安全宽度，统一为全主题 Apple 浮层质感并覆盖 EP .is-dark 默认黑盒 */
-:root .el-popper.qms-contained-tooltip,
-:root .el-popper.is-dark.qms-contained-tooltip {
+/* 全局 Tooltip（.el-popper.is-dark）：全主题统一为 Apple HIG 浮层质感，保留 .is-light 菜单与下拉浮层 */
+:root .el-popper.is-dark {
   --el-popper-border-radius: var(--qms-radius-control, 10px);
   --el-popper-bg-color-dark: var(--qms-bg-surface);
-  max-width: min(460px, calc(100vw - 24px));
-  padding: 8px 12px;
+  padding: 5px 10px;
   border-radius: var(--qms-radius-control, 10px);
   background: var(--qms-bg-surface);
   color: var(--qms-text-primary);
   border: 1px solid var(--qms-border-default);
   box-shadow: var(--qms-shadow-pop);
   font-size: 12px;
+  line-height: 1.4;
+}
+
+:root .el-popper.is-dark > .el-popper__arrow::before {
+  background: var(--qms-bg-surface);
+  border-color: var(--qms-border-default);
+}
+
+/* 长文本/表格 Tooltip：在统一 Tooltip 浮层质感的基础上限制视口安全宽度与换行断行 */
+:root .el-popper.qms-contained-tooltip {
+  max-width: min(460px, calc(100vw - 24px));
+  padding: 8px 12px;
   line-height: 1.55;
   white-space: pre-line;
   overflow-wrap: anywhere;
   word-break: break-word;
-}
-
-:root .el-popper.qms-contained-tooltip > .el-popper__arrow::before,
-:root .el-popper.is-dark.qms-contained-tooltip > .el-popper__arrow::before {
-  background: var(--qms-bg-surface);
-  border-color: var(--qms-border-default);
 }
 
 :root .el-message-box {
@@ -1290,7 +1291,7 @@ html[data-theme] {
   color: var(--qms-info);
 }
 
-@media (max-width: 640px) {
+@media (max-width: 768px) {
   :root .el-notification {
     --el-notification-width: calc(100vw - 24px);
     width: var(--el-notification-width);

@@ -26,15 +26,6 @@ const taskSourceTypeNameMap: Record<string, string> = {
   jellyfin_media: 'Jellyfin 媒体信息提取',
 }
 
-const taskSourceTypeTagTypeMap: Record<string, string> = {
-  '115': 'primary',
-  baidupan: 'danger',
-  openlist: 'success',
-  local: 'warning',
-  emby_media: 'info',
-  jellyfin_media: 'info',
-}
-
 export const getDownloadSourceName = (source: string): string => {
   return downloadSourceNameMap[source] ?? source
 }
@@ -49,8 +40,4 @@ export const getSyncTaskTypeName = (taskType: string): string => {
 
 export const getTaskSourceTypeName = (type: string): string => {
   return taskSourceTypeNameMap[type] ?? '其他'
-}
-
-export const getTaskSourceTypeTagType = (type: string): string => {
-  return taskSourceTypeTagTypeMap[type] ?? 'info'
 }

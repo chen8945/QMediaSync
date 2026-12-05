@@ -162,23 +162,24 @@ describe('正则排除名称输入', () => {
     const controls = wrapper
       .get('.tag-input-tags')
       .findAll('button')
-      .filter((button) => button.text())
+      .filter((button) => button.text() && !button.element.closest('.qms-inline-confirm'))
     expect(controls.map((button) => button.text())).toEqual(['+ 添加', '导入全局设置', '清空'])
     await (await openEditor(wrapper)).setValue('(?=sample)')
     expect(wrapper.find('[role="alert"]').exists()).toBe(true)
     expect(controls[1]!.isVisible()).toBe(true)
     expect(controls[2]!.isVisible()).toBe(true)
     await controls[2]!.trigger('click')
-    await vi.waitFor(() => expect(wrapper.find('.el-popconfirm').exists()).toBe(true))
-    expect(wrapper.get('.el-popconfirm').text()).toContain('清空当前列表？保存后生效。')
+    await vi.waitFor(() => expect(wrapper.find('.qms-inline-confirm').exists()).toBe(true))
+    expect(wrapper.get('.qms-inline-confirm').text()).toContain('清空当前列表？')
+    expect(wrapper.get('.qms-inline-confirm').text()).toContain('保存后生效。')
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
     await wrapper
-      .get('.el-popconfirm')
+      .get('.qms-inline-confirm')
       .findAll('button')
       .find((button) => button.text() === '取消')!
       .trigger('click')
     await vi.waitFor(() =>
-      expect(wrapper.findAll('.el-popconfirm').some((popup) => popup.isVisible())).toBe(false),
+      expect(wrapper.findAll('.qms-inline-confirm').some((popup) => popup.isVisible())).toBe(false),
     )
     expect(wrapper.get('input').element.value).toBe('(?=sample)')
     expect(wrapper.find('[role="alert"]').exists()).toBe(true)
@@ -187,10 +188,20 @@ describe('正则排除名称输入', () => {
 
     await controls[2]!.trigger('click')
     await vi.waitFor(() =>
-      expect(wrapper.findAll('.el-popconfirm').some((popup) => popup.isVisible())).toBe(true),
+      expect(wrapper.findAll('.qms-inline-confirm').some((popup) => popup.isVisible())).toBe(true),
+    )
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await vi.waitFor(() =>
+      expect(wrapper.findAll('.qms-inline-confirm').some((popup) => popup.isVisible())).toBe(false),
+    )
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+
+    await controls[2]!.trigger('click')
+    await vi.waitFor(() =>
+      expect(wrapper.findAll('.qms-inline-confirm').some((popup) => popup.isVisible())).toBe(true),
     )
     await wrapper
-      .get('.el-popconfirm')
+      .get('.qms-inline-confirm')
       .findAll('button')
       .find((button) => button.text() === '清空')!
       .trigger('click')

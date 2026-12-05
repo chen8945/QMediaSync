@@ -114,46 +114,6 @@ defineSlots<{
   margin-left: 0;
 }
 
-/* 管理卡片辅助工具按钮：统一无框 30px 中性圆形图标按钮，仅在悬停/聚焦显示语义色。 */
-.qms-entity-card__footer :deep(.el-button.qms-card-tool) {
-  --el-button-size: 30px;
-  flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
-  min-width: 30px;
-  padding: 0;
-  margin-left: 0;
-  font-size: 14px;
-  color: var(--qms-text-secondary, var(--el-text-color-secondary));
-  background-color: var(--qms-bg-grouped, var(--el-fill-color));
-  border-color: transparent;
-}
-
-.qms-entity-card__footer :deep(.el-button.qms-card-tool:hover:not(.is-disabled)),
-.qms-entity-card__footer :deep(.el-button.qms-card-tool:focus-visible:not(.is-disabled)) {
-  color: var(--qms-brand, var(--el-color-primary));
-  background-color: var(--qms-brand-soft, var(--el-color-primary-light-9));
-  border-color: transparent;
-}
-
-.qms-entity-card__footer :deep(.el-button.qms-card-tool--danger:hover:not(.is-disabled)),
-.qms-entity-card__footer :deep(.el-button.qms-card-tool--danger:focus-visible:not(.is-disabled)) {
-  color: var(--qms-danger, var(--el-color-danger));
-  background-color: var(--qms-danger-soft, var(--el-color-danger-light-9));
-  border-color: transparent;
-}
-
-.qms-entity-card__footer :deep(.el-button.qms-card-tool:active:not(.is-disabled)) {
-  transform: scale(0.92);
-}
-
-.qms-entity-card__footer :deep(.el-button.qms-card-tool.is-disabled) {
-  color: var(--qms-text-muted, var(--el-text-color-placeholder));
-  background-color: var(--qms-bg-grouped, var(--el-fill-color));
-  border-color: transparent;
-  opacity: 0.55;
-}
-
 @media (max-width: 768px) {
   .qms-entity-card__header {
     padding: 14px 16px 10px;

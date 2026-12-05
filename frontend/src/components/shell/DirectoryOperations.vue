@@ -309,8 +309,8 @@ onUnmounted(() => {
 .directory-operations {
   margin-bottom: 16px;
   padding: 12px;
-  border: 1px solid var(--el-border-color);
-  border-radius: 6px;
+  border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
+  border-radius: var(--qms-radius-control, 10px);
 }
 summary {
   cursor: pointer;

@@ -322,21 +322,21 @@ const handleExitSafeMode = () => {
 
           <ResponsiveActionBar :is-mobile="checkIsMobile" embedded class="custom-css-actions">
             <template #actions>
-              <el-button type="primary" @click="handleApplyCss">应用样式</el-button>
-              <el-button @click="handleResetCss">恢复默认</el-button>
+              <el-button type="primary" size="large" @click="handleApplyCss">应用样式</el-button>
+              <el-button size="large" @click="handleResetCss">恢复默认</el-button>
               <CopyTextButton
                 :text="draftCss"
                 label="复制样式"
                 copied-label="已复制"
                 success-message="自定义样式已复制到剪贴板"
                 aria-label="复制自定义 CSS 样式"
-                size="default"
+                size="large"
                 type="default"
                 :link="false"
                 :disabled="!hasCopyableCss"
               />
-              <el-button @click="triggerImportCss">导入样式</el-button>
-              <el-button :disabled="!hasExportableCss" @click="handleExportCss">
+              <el-button size="large" @click="triggerImportCss">导入样式</el-button>
+              <el-button size="large" :disabled="!hasExportableCss" @click="handleExportCss">
                 导出样式
               </el-button>
             </template>

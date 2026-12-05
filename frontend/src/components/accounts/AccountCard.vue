@@ -1,5 +1,5 @@
 <template>
-  <EntityCard class="account-card" :class="cardStatusClass" :status-tone="accountStatusTone">
+  <EntityCard class="account-card" :status-tone="accountStatusTone">
     <template #header>
       <div class="card-title-wrapper">
         <el-tooltip :content="'账号 ID：' + account.id" placement="bottom">
@@ -329,12 +329,6 @@ const statusText = computed(() => {
   return '未授权'
 })
 
-const cardStatusClass = computed(() => {
-  if (props.account.token_failed_reason && !props.account.authorized) return 'is-failed'
-  if (props.account.authorized) return 'is-authorized'
-  return 'is-unauthorized'
-})
-
 const accountStatusTone = computed<EntityCardStatusTone>(() => {
   if (props.account.token_failed_reason && !props.account.authorized) return 'danger'
   if (props.account.authorized) return 'running'
@@ -433,12 +427,6 @@ const isExpiringSoon = (expireTime: string): boolean => {
 
 .source-tag {
   flex-shrink: 0;
-}
-
-.card-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
 }
 
 .info-list,

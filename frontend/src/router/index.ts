@@ -296,7 +296,7 @@ const routes: RouteRecordRaw[] = [
     name: 'scrape',
     redirect: '/scrape-pathes',
     meta: {
-      title: '刮削 & 整理',
+      title: '刮削整理',
       requiresAuth: true,
       icon: 'Film',
       showInMenu: true,

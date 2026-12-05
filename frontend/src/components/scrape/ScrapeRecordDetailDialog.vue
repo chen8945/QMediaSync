@@ -48,7 +48,9 @@
           <el-descriptions-item label="识别名称">{{
             record.media_name || '-'
           }}</el-descriptions-item>
-          <el-descriptions-item label="识别年份">{{ record.year || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="识别年份"
+            ><span class="qms-tabular">{{ record.year || '-' }}</span></el-descriptions-item
+          >
           <el-descriptions-item label="识别类型">{{ typeLabel }}</el-descriptions-item>
           <el-descriptions-item label="二级分类">{{
             record.category_name || '-'
@@ -102,11 +104,13 @@
               </span>
             </template>
             <div class="scrape-detail__row">
-              <span class="scrape-detail__value">{{ record.tmdb_id || '-' }}</span>
+              <span class="scrape-detail__value qms-mono qms-tabular">{{
+                record.tmdb_id || '-'
+              }}</span>
             </div>
           </el-descriptions-item>
           <el-descriptions-item label="季集">
-            <span v-if="record.type === 'tvshow'">
+            <span v-if="record.type === 'tvshow'" class="qms-mono qms-tabular">
               S{{ record.season_number }}E{{ record.episode_number }}
             </span>
             <span v-else>-</span>
@@ -114,24 +118,30 @@
           <el-descriptions-item label="集名称">{{
             record.episode_name || '-'
           }}</el-descriptions-item>
-          <el-descriptions-item label="音轨数量">{{
-            record.audio_count || '-'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="字幕数量">{{
-            record.subtitle_count || '-'
-          }}</el-descriptions-item>
+          <el-descriptions-item label="音轨数量"
+            ><span class="qms-tabular">{{ record.audio_count || '-' }}</span></el-descriptions-item
+          >
+          <el-descriptions-item label="字幕数量"
+            ><span class="qms-tabular">{{
+              record.subtitle_count || '-'
+            }}</span></el-descriptions-item
+          >
           <el-descriptions-item label="分辨率">{{ record.resolution || '-' }}</el-descriptions-item>
           <el-descriptions-item label="分辨率等级">{{
             record.resolution_level || '-'
           }}</el-descriptions-item>
           <el-descriptions-item label="HDR">{{ record.is_hdr ? '是' : '否' }}</el-descriptions-item>
           <el-descriptions-item label="状态">{{ statusLabel }}</el-descriptions-item>
-          <el-descriptions-item label="识别时间">{{
-            formatDateTime(record.scanned_at)
-          }}</el-descriptions-item>
-          <el-descriptions-item label="刮削时间">{{
-            formatDateTime(record.scraped_at)
-          }}</el-descriptions-item>
+          <el-descriptions-item label="识别时间"
+            ><span class="qms-tabular">{{
+              formatDateTime(record.scanned_at)
+            }}</span></el-descriptions-item
+          >
+          <el-descriptions-item label="刮削时间"
+            ><span class="qms-tabular">{{
+              formatDateTime(record.scraped_at)
+            }}</span></el-descriptions-item
+          >
           <el-descriptions-item label="失败原因" :span="fullSpan">
             <template #label>
               <span class="scrape-detail__label">

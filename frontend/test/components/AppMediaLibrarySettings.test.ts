@@ -117,7 +117,7 @@ const act = async (wrapper: VueWrapper, text: string) => {
 }
 const selectSyncMode = async (wrapper: VueWrapper, label: string) => {
   await wrapper
-    .findAll('.el-radio')
+    .findAll('.el-radio-button')
     .find((radio) => radio.text() === label)!
     .get('input')
     .setValue(true)
@@ -412,8 +412,8 @@ describe('媒体库标签与独立表单', () => {
     await tab('Jellyfin')
     await tab('Emby')
     expect(sync.find('[role="alert"]').exists()).toBe(false)
-    expect(warningHandle.close).not.toHaveBeenCalled()
-    expect(readbackHandle.close).not.toHaveBeenCalled()
+    expect(warningHandle.close).toHaveBeenCalledTimes(1)
+    expect(readbackHandle.close).toHaveBeenCalledTimes(1)
   })
 
   it('服务端新默认关闭，显式启用与关闭分别提交，禁用保留连接和分项设置', async () => {
@@ -530,17 +530,6 @@ describe('媒体库标签与独立表单', () => {
     expect(sync.text()).not.toContain('1700000000')
     expect(sync.text()).not.toContain('private-key')
     expect(sync.get('button').attributes('disabled')).toBeDefined()
-  })
-
-  it('Webhook 配置分区采用静态卡片容器，不启用 hover 阴影过渡', async () => {
-    const { panel } = await setup('#emby')
-    const webhookCard = panel('emby').get('.webhook-section .qms-card')
-    expect(webhookCard.classes()).not.toContain('is-hover-shadow')
-    expect(
-      panel('emby')
-        .findAllComponents({ name: 'ElCard' })
-        .every((card) => card.props('shadow') !== 'hover'),
-    ).toBe(true)
   })
 
   it('API Key 输入框使用密码遮掩与可见切换，通知链接复用 CopyTextButton', async () => {

@@ -2,7 +2,7 @@
   <el-dialog
     :model-value="visible"
     title="注意"
-    width="320px"
+    width="min(320px, calc(100vw - 32px))"
     :close-on-click-modal="false"
     :before-close="beforeClose"
     @update:model-value="emit('update:visible', $event)"

@@ -90,7 +90,6 @@
 
               <div class="qms-grouped-row info-row toggle-row">
                 <el-tooltip
-                  effect="dark"
                   content="开启后会根据 STRM 设置中的 Cron 表达式定时同步数据，如果该同步目录内的资源变动概率较小，建议关闭定时同步"
                   placement="top"
                   popper-class="qms-contained-tooltip"

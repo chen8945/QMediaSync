@@ -1,10 +1,19 @@
-<script setup lang="ts">
-import CopyTextButton from '@/components/common/CopyTextButton.vue'
-
+<script lang="ts">
 export interface CronPresetExample {
   expr: string
   desc: string
 }
+
+export const DEFAULT_CRON_PRESET_EXAMPLES: readonly CronPresetExample[] = [
+  { expr: '0 0 * * *', desc: '每天 0 点执行' },
+  { expr: '0 */6 * * *', desc: '每 6 小时执行一次' },
+  { expr: '0 2 * * *', desc: '每天凌晨 2 点执行' },
+  { expr: '0 0 * * 0', desc: '每周日 0 点执行' },
+]
+</script>
+
+<script setup lang="ts">
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
 
 withDefaults(
   defineProps<{
