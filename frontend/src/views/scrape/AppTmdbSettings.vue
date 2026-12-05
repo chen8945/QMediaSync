@@ -159,7 +159,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue'
+import { reactive, ref, onMounted } from 'vue'
 import { Check, Refresh } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
@@ -170,6 +170,7 @@ import {
   scrapeSettingsPublicMessages,
 } from '@/api/scrapeSettings'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
@@ -177,11 +178,7 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import {
-  closeSettingsNotification,
-  notifySettingsFeedback,
-  type SettingsFeedback,
-} from '@/utils/settingsFeedback'
+import type { SettingsFeedback } from '@/utils/settingsFeedback'
 
 interface TmdbSettings {
   tmdbUrl: string
@@ -197,14 +194,13 @@ interface TmdbSettings {
 
 const saveScope = 'tmdb-settings:save'
 const testScope = 'tmdb-settings:test'
+const { isMounted, isActive, close, notify } = useScopedSettingsFeedback([saveScope, testScope])
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
 const loading = ref(false)
 const settingsLoaded = ref(false)
 const testing = ref(false)
 const loadError = ref<SettingsFeedback | null>(null)
-let mounted = true
-let pageActive = true
 
 // 表单数据
 const formData = reactive<TmdbSettings>({
@@ -220,29 +216,9 @@ const formData = reactive<TmdbSettings>({
 })
 const { isDirty, markSaved, reset: resetDirty, discard } = useSettingsDirty(formData)
 
-const clearNotifications = () => {
-  closeSettingsNotification(saveScope)
-  closeSettingsNotification(testScope)
-}
-
 // 页面挂载时获取当前设置
 onMounted(async () => {
   await fetchTmdbSettings()
-})
-
-onActivated(() => {
-  pageActive = true
-})
-
-onDeactivated(() => {
-  pageActive = false
-  clearNotifications()
-})
-
-onBeforeUnmount(() => {
-  mounted = false
-  pageActive = false
-  clearNotifications()
 })
 
 // 获取 TMDB 设置
@@ -251,9 +227,9 @@ async function fetchTmdbSettings() {
   try {
     loading.value = true
     loadError.value = null
-    closeSettingsNotification(saveScope)
+    close(saveScope)
     const settings = await getTmdbSettings(http)
-    if (!pageActive) return
+    if (!isActive()) return
 
     formData.tmdbUrl = settings.tmdb_url || ''
     formData.tmdbImageUrl = settings.tmdb_image_url || ''
@@ -267,7 +243,7 @@ async function fetchTmdbSettings() {
     settingsLoaded.value = true
     markSaved()
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '获取刮削设置失败，请稍后重试',
@@ -281,7 +257,7 @@ async function fetchTmdbSettings() {
       description: parsed.message,
     }
   } finally {
-    if (mounted) loading.value = false
+    if (isMounted()) loading.value = false
   }
 }
 
@@ -291,7 +267,7 @@ async function saveSettings() {
   try {
     loading.value = true
     loadError.value = null
-    closeSettingsNotification(saveScope)
+    close(saveScope)
 
     const payload = {
       tmdb_url: formData.tmdbUrl,
@@ -310,10 +286,10 @@ async function saveSettings() {
 
     const savedForm = { ...formData }
     const result = await saveTmdbSettings(http, payload)
-    if (!pageActive) return
+    if (!isActive()) return
     markSaved(savedForm)
 
-    notifySettingsFeedback(
+    notify(
       {
         title: result.warnings.length ? '设置已保存，尚未完全生效' : '保存成功',
         type: result.warnings.length ? 'warning' : 'success',
@@ -324,19 +300,16 @@ async function saveSettings() {
       { scope: saveScope },
     )
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存刮削设置失败，请稍后重试',
       publicMessages: scrapeSettingsPublicMessages,
     })
     if (!parsed.shouldNotify) return
     console.error('保存 TMDB 设置失败：', parsed.diagnostics)
-    notifySettingsFeedback(
-      { title: '保存失败', type: 'error', description: parsed.message },
-      { scope: saveScope },
-    )
+    notify({ title: '保存失败', type: 'error', description: parsed.message }, { scope: saveScope })
   } finally {
-    if (mounted) loading.value = false
+    if (isMounted()) loading.value = false
   }
 }
 
@@ -345,7 +318,7 @@ async function testConnection() {
   if (loading.value || testing.value) return
   try {
     testing.value = true
-    closeSettingsNotification(testScope)
+    close(testScope)
 
     const payload = {
       tmdb_url: formData.tmdbUrl,
@@ -358,11 +331,11 @@ async function testConnection() {
     }
 
     const connected = await testTmdbConnection(http, payload)
-    if (!pageActive) return
+    if (!isActive()) return
 
     // 根据接口返回结果显示不同的状态
     if (connected.data) {
-      notifySettingsFeedback(
+      notify(
         {
           title: '连接成功',
           type: connected.warnings.length ? 'warning' : 'success',
@@ -373,7 +346,7 @@ async function testConnection() {
         { scope: testScope },
       )
     } else {
-      notifySettingsFeedback(
+      notify(
         {
           title: '连接失败',
           type: 'error',
@@ -387,19 +360,16 @@ async function testConnection() {
       return
     }
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '测试 TMDB 连通性失败，请稍后重试',
       publicMessages: scrapeSettingsPublicMessages,
     })
     if (!parsed.shouldNotify) return
     console.error('测试 TMDB 连通性失败：', parsed.diagnostics)
-    notifySettingsFeedback(
-      { title: '测试失败', type: 'error', description: parsed.message },
-      { scope: testScope },
-    )
+    notify({ title: '测试失败', type: 'error', description: parsed.message }, { scope: testScope })
   } finally {
-    if (mounted) testing.value = false
+    if (isMounted()) testing.value = false
   }
 }
 </script>

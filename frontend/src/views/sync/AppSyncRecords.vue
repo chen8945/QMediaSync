@@ -296,10 +296,11 @@ import {
 } from '@/api/syncRecords'
 import { parseHttpError } from '@/http/errors'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useHttpClient } from '@/http/client'
+import { useOperationContext } from '@/composables/useOperationContext'
 import { mergeStableList, retainExistingKeys } from '@/composables/useStableList'
 import { usePageScrollRestore } from '@/composables/usePageScrollRestore'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
@@ -342,11 +343,6 @@ import {
 } from 'vue'
 import { useRouter } from 'vue-router'
 
-interface SyncRecordDeleteContextSnapshot {
-  contextVersion: number
-  mode: 'single' | 'batch'
-}
-
 const http = useHttpClient()
 const showOperationResult = (
   result: Parameters<typeof notifyOperationResult>[0],
@@ -381,11 +377,9 @@ const recordTableRef = useTemplateRef<{
   clearSelection?: () => void
   toggleAllSelection?: () => void
 }>('recordTableRef')
-const getPageScrollContainer = () =>
-  pageContainerRef.value?.closest<HTMLElement>('.main-content') ?? pageContainerRef.value
-const { cancelPendingRestore } = usePageScrollRestore({
+usePageScrollRestore({
   pageKey: 'sync-records',
-  getScrollContainer: getPageScrollContainer,
+  getScrollContainer: pageContainerRef,
   isReady: () => hasLoaded.value,
 })
 const syncRecords = ref<SyncRecord[]>([])
@@ -460,8 +454,6 @@ const deleteLoading = ref(false)
 const deletingRecordId = ref<number | null>(null)
 const batchDeleteLoading = ref(false)
 const hasActiveDeleteMutation = computed(() => deleteLoading.value || batchDeleteLoading.value)
-const deleteOperationContextVersion = ref(0)
-const activeDeleteOperationContext = ref<SyncRecordDeleteContextSnapshot | null>(null)
 
 // 分页相关
 const currentPage = computed({
@@ -476,7 +468,15 @@ const total = ref(0)
 
 const pendingSyncRecordsRefresh = ref(false)
 let isPageActive = false
-const syncRecordsRequestGate = createActiveRequestGate(() => isPageActive)
+const syncRecordsRequestGate = useActiveRequestGate({ isActive: () => isPageActive })
+const deleteOperationContext = useOperationContext<{ mode: 'single' | 'batch' }>({
+  isActive: () => isPageActive,
+  onInvalidate: () => {
+    deleteLoading.value = false
+    deletingRecordId.value = null
+    batchDeleteLoading.value = false
+  },
+})
 const lastSyncRecordEventSequence = new Map<number, number>()
 let inFlightSyncRecordEvents: SyncTaskRecordEventPayload[] | null = null
 
@@ -699,59 +699,15 @@ const handleExpandChange = (row: SyncRecord, expandedRows: SyncRecord[]) => {
   )
 }
 
-function invalidateDeleteOperationContext() {
-  deleteOperationContextVersion.value += 1
-  activeDeleteOperationContext.value = null
-  deleteLoading.value = false
-  deletingRecordId.value = null
-  batchDeleteLoading.value = false
-}
-
-function startDeleteOperationContext(
-  mode: SyncRecordDeleteContextSnapshot['mode'],
-): SyncRecordDeleteContextSnapshot {
-  invalidateDeleteOperationContext()
-  const snapshot = {
-    contextVersion: deleteOperationContextVersion.value,
-    mode,
-  }
-  activeDeleteOperationContext.value = snapshot
-  return snapshot
-}
-
-function isDeleteOperationContextCurrent(
-  snapshot: SyncRecordDeleteContextSnapshot | null,
-  mode?: SyncRecordDeleteContextSnapshot['mode'],
-): snapshot is SyncRecordDeleteContextSnapshot {
-  return (
-    isPageActive &&
-    !!snapshot &&
-    !!activeDeleteOperationContext.value &&
-    activeDeleteOperationContext.value.contextVersion === snapshot.contextVersion &&
-    snapshot.contextVersion === deleteOperationContextVersion.value &&
-    (mode === undefined || snapshot.mode === mode)
-  )
-}
-
-function finishDeleteOperationContext(
-  snapshot: SyncRecordDeleteContextSnapshot,
-  mode: SyncRecordDeleteContextSnapshot['mode'],
-) {
-  if (isDeleteOperationContextCurrent(snapshot, mode)) {
-    activeDeleteOperationContext.value = null
-  }
-}
-
 function clearSelectedRecords() {
   selectedIds.value = []
   recordTableRef.value?.clearSelection?.()
 }
 
 function clearSyncRecordsForQuerySwitch() {
-  cancelPendingRestore()
   queryLoading.value = true
   syncRecordsRequestGate.invalidate()
-  invalidateDeleteOperationContext()
+  deleteOperationContext.invalidate()
   syncRecords.value = []
   total.value = 0
   clearSelectedRecords()
@@ -895,8 +851,6 @@ const deactivateSyncRecordsPage = () => {
   isPageActive = false
   pendingSyncRecordsRefresh.value = false
   queryLoading.value = false
-  syncRecordsRequestGate.invalidate()
-  invalidateDeleteOperationContext()
 }
 
 // 页面生命周期
@@ -910,8 +864,6 @@ onUnmounted(() => {
   isPageActive = false
   pendingSyncRecordsRefresh.value = false
   queryLoading.value = false
-  syncRecordsRequestGate.invalidate()
-  invalidateDeleteOperationContext()
 })
 
 // 只有已经终结的生成任务允许删除。
@@ -940,32 +892,32 @@ const reportDeleteFailure = async (error: unknown, fallbackMessage: string) => {
 
 const deleteRecord = async (id: number) => {
   if (hasActiveDeleteMutation.value) return
-  const operationContext = startDeleteOperationContext('single')
+  const operationContext = deleteOperationContext.start({ mode: 'single' })
 
   try {
-    if (!isDeleteOperationContextCurrent(operationContext, 'single')) {
+    if (!deleteOperationContext.isCurrent(operationContext, (c) => c.mode === 'single')) {
       return
     }
 
     deleteLoading.value = true
     deletingRecordId.value = id
     const result = await deleteSyncRecords(http, [id])
-    if (!isDeleteOperationContextCurrent(operationContext, 'single')) {
+    if (!deleteOperationContext.isCurrent(operationContext, (c) => c.mode === 'single')) {
       return
     }
 
     showOperationResult(result, '删除成功')
     await loadSyncRecords()
   } catch (error) {
-    if (!isDeleteOperationContextCurrent(operationContext, 'single')) {
+    if (!deleteOperationContext.isCurrent(operationContext, (c) => c.mode === 'single')) {
       return
     }
     await reportDeleteFailure(error, '删除失败')
   } finally {
-    if (isDeleteOperationContextCurrent(operationContext, 'single')) {
+    if (deleteOperationContext.isCurrent(operationContext, (c) => c.mode === 'single')) {
       deleteLoading.value = false
       deletingRecordId.value = null
-      finishDeleteOperationContext(operationContext, 'single')
+      deleteOperationContext.finish(operationContext, (c) => c.mode === 'single')
     }
   }
 }
@@ -975,16 +927,16 @@ const batchDeleteRecords = async () => {
   if (hasActiveDeleteMutation.value || selectedIds.value.length === 0) return
 
   const ids = [...selectedIds.value]
-  const operationContext = startDeleteOperationContext('batch')
+  const operationContext = deleteOperationContext.start({ mode: 'batch' })
 
   try {
-    if (!isDeleteOperationContextCurrent(operationContext, 'batch')) {
+    if (!deleteOperationContext.isCurrent(operationContext, (c) => c.mode === 'batch')) {
       return
     }
 
     batchDeleteLoading.value = true
     const result = await deleteSyncRecords(http, ids, { batch: true })
-    if (!isDeleteOperationContextCurrent(operationContext, 'batch')) {
+    if (!deleteOperationContext.isCurrent(operationContext, (c) => c.mode === 'batch')) {
       return
     }
 
@@ -992,14 +944,14 @@ const batchDeleteRecords = async () => {
     clearSelectedRecords()
     await loadSyncRecords()
   } catch (error) {
-    if (!isDeleteOperationContextCurrent(operationContext, 'batch')) {
+    if (!deleteOperationContext.isCurrent(operationContext, (c) => c.mode === 'batch')) {
       return
     }
     await reportDeleteFailure(error, '批量删除失败')
   } finally {
-    if (isDeleteOperationContextCurrent(operationContext, 'batch')) {
+    if (deleteOperationContext.isCurrent(operationContext, (c) => c.mode === 'batch')) {
       batchDeleteLoading.value = false
-      finishDeleteOperationContext(operationContext, 'batch')
+      deleteOperationContext.finish(operationContext, (c) => c.mode === 'batch')
     }
   }
 }

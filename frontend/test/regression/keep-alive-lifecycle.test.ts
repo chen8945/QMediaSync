@@ -263,7 +263,10 @@ const scrollLifecycleTargets = [
   },
 ] as const
 
-async function mountScrollLifecycleTarget(target: (typeof scrollLifecycleTargets)[number]) {
+async function mountScrollLifecycleTarget(
+  target: (typeof scrollLifecycleTargets)[number],
+  options?: { stubs?: Record<string, false> },
+) {
   let respondList: () => Promise<unknown> | unknown = target.listPayload
   let listCallCount = 0
   const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
@@ -355,6 +358,7 @@ async function mountScrollLifecycleTarget(target: (typeof scrollLifecycleTargets
         OtherNonCachedScrollPage: false,
         EvictorCachedScrollPage: false,
         [target.name]: false,
+        ...options?.stubs,
       },
     },
   })
@@ -782,4 +786,57 @@ describe('KeepAlive 页面生命周期与资源收敛', () => {
       expect(mainContent.scrollTop).toBe(640)
     },
   )
+
+  it('AppSyncRecords 在 KeepAlive LRU 淘汰重建首刷延迟加载期间切换状态筛选，立即清零 scrollTop 且渲染后不再回跳', async () => {
+    const syncTarget = scrollLifecycleTargets[0]
+    const { wrapper, pinia, mainContent, currentView, setRespondList, isUnmountedTarget } =
+      await mountScrollLifecycleTarget(syncTarget, { stubs: { ElSegmented: false } })
+
+    expect(wrapper.findAll('.scroll-list-row')).toHaveLength(30)
+    mainContent.scrollTop = 640
+    expect(mainContent.scrollTop).toBe(640)
+
+    currentView.value = 'other'
+    await flushPromises()
+    const pageStateStore = usePageStateStore(pinia)
+    expect(pageStateStore.getPageState('sync-records').scrollTop).toBe(640)
+
+    currentView.value = 'evictor'
+    await flushPromises()
+    expect(isUnmountedTarget()).toBe(true)
+    expect(pageStateStore.getPageState('sync-records').scrollTop).toBe(640)
+
+    mainContent.scrollTop = 240
+    expect(mainContent.scrollTop).toBe(240)
+
+    const pendingList = deferred<unknown>()
+    setRespondList(() => pendingList.promise)
+    currentView.value = 'target'
+    await nextTick()
+    await nextTick()
+    await flushPromises()
+
+    expect(wrapper.findAll('.scroll-list-row')).toHaveLength(0)
+    expect(mainContent.scrollTop).toBe(0)
+    expect(pageStateStore.getPageState('sync-records').scrollTop).toBe(640)
+
+    const failedSegment = wrapper
+      .findAll('.el-segmented__item')
+      .find((item) => item.text().trim() === '失败')
+    expect(failedSegment).toBeDefined()
+    await failedSegment!.get('input').setValue(true)
+    await nextTick()
+
+    expect(pageStateStore.getPageState('sync-records').filters.status).toBe('failed')
+    expect(pageStateStore.getPageState('sync-records').scrollTop).toBe(0)
+
+    pendingList.resolve({
+      records: makeSyncRecords(30).map((item) => ({ ...item, status: 3 })),
+      total: 30,
+    })
+    await flushPromises()
+
+    expect(wrapper.findAll('.scroll-list-row')).toHaveLength(30)
+    expect(mainContent.scrollTop).toBe(0)
+  })
 })

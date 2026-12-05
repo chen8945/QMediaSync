@@ -400,7 +400,7 @@ import PageStats from '@/components/common/PageStats.vue'
 import DirectoryRelationDialog from '@/components/sync/DirectoryRelationDialog.vue'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useHttpClient } from '@/http/client'
 import {
   Calendar,
@@ -499,16 +499,14 @@ const total = ref(0)
 const currentPage = ref(1)
 const pageSize = ref(9999)
 let isPageActive = true
-const directoryRequestGate = createActiveRequestGate(() => isPageActive)
-const statusRequestGate = createActiveRequestGate(() => isPageActive)
+const directoryRequestGate = useActiveRequestGate({ isActive: () => isPageActive })
+const statusRequestGate = useActiveRequestGate({ isActive: () => isPageActive })
 let statusRefreshInFlight = false
 let statusRefreshPending = false
 let statusErrorNotified = false
 
 const deactivateRequests = () => {
   isPageActive = false
-  directoryRequestGate.invalidate()
-  statusRequestGate.invalidate()
   statusRefreshPending = false
 }
 

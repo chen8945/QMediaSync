@@ -5,7 +5,7 @@ import { ElMessage } from 'element-plus'
 import * as updateAPI from '@/api/update'
 import { parseHttpError } from '@/http/errors'
 import { fetchSystemVersion } from '@/api/systemInfo'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { showOperationResult } from '@/utils/operationFeedback'
 import { parseSafeExternalHttpUrl } from '@/utils/externalUrl'
@@ -51,7 +51,7 @@ export function useUpdate() {
   let pendingStartGeneration: number | null = null
   let pageActive = true
   let countdownTimer: ReturnType<typeof setInterval> | null = null
-  const listRequestGate = createActiveRequestGate(() => pageActive)
+  const listRequestGate = useActiveRequestGate({ isActive: () => pageActive })
 
   const clearProgressTimer = () => {
     if (progressTimer) {
@@ -379,7 +379,6 @@ export function useUpdate() {
 
   const cleanup = () => {
     pageActive = false
-    listRequestGate.invalidate()
     pollingActive = false
     operationGeneration += 1
     pollingGeneration += 1

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, shallowRef } from 'vue'
+import { onMounted, shallowRef } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Delete, Refresh } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
@@ -13,7 +13,7 @@ import {
 import { formatDateTime } from '@/utils/timeUtils'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { showOperationResult } from '@/utils/operationFeedback'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
@@ -24,15 +24,8 @@ const sessions = shallowRef<LoginSession[]>([])
 const loading = shallowRef(false)
 const revokingId = shallowRef<string | null>(null)
 const revokingOthers = shallowRef(false)
-let mounted = true
-const sessionsRequestGate = createActiveRequestGate(() => mounted)
-const sessionMutationGate = createActiveRequestGate(() => mounted)
-
-onBeforeUnmount(() => {
-  mounted = false
-  sessionsRequestGate.invalidate()
-  sessionMutationGate.invalidate()
-})
+const sessionsRequestGate = useActiveRequestGate()
+const sessionMutationGate = useActiveRequestGate()
 
 const reportError = (error: unknown, fallbackMessage: string) => {
   notifyHttpError(error, fallbackMessage, {

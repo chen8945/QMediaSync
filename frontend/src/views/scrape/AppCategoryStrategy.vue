@@ -183,7 +183,7 @@ import {
   type ScrapeCategory,
   type ScrapeCategoryType,
 } from '@/api/scrapeCategories'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { showOperationResult } from '@/utils/operationFeedback'
@@ -204,7 +204,7 @@ const submitting = ref(false)
 const deletingId = ref<string | null>(null)
 let confirmingDelete = false
 let mounted = true
-const categoriesRequestGate = createActiveRequestGate(() => mounted)
+const categoriesRequestGate = useActiveRequestGate()
 const formRef = useTemplateRef<FormInstance>('formRef')
 const http = useHttpClient()
 
@@ -504,7 +504,6 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   mounted = false
-  categoriesRequestGate.invalidate()
 })
 </script>
 

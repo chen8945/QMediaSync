@@ -201,7 +201,7 @@
                 :type="getStatusTagType(row.status)"
                 class="scrape-status-tag"
                 @mouseenter="showStatusTooltip($event, row.status)"
-                @mouseleave="hideStatusTooltip($event)"
+                @mouseleave="hideCellTooltip($event)"
               >
                 {{ getStatusName(row.status) }}
               </el-tag>
@@ -221,7 +221,7 @@
             <div
               class="scrape-path-cell"
               @mouseenter="showPathTooltip($event, row)"
-              @mouseleave="hidePathTooltip($event)"
+              @mouseleave="hideCellTooltip($event)"
             >
               <div class="scrape-path-line scrape-path-line--source qms-mono">
                 {{ row.source_full_path || '-' }}
@@ -239,26 +239,12 @@
 
         <!-- 页面级单例虚拟触发 Tooltip，避免 500 行表格每行挂载独立 Popper 实例。 -->
         <el-tooltip
-          :visible="Boolean(activeStatusTooltip)"
-          :virtual-ref="activeStatusTooltip?.trigger"
+          :visible="Boolean(activeCellTooltip)"
+          :virtual-ref="activeCellTooltip?.trigger"
           virtual-triggering
           :persistent="false"
           :enterable="false"
-          :content="activeStatusTooltip?.content ?? ''"
-          placement="top"
-          popper-class="qms-contained-tooltip"
-          :popper-options="{ strategy: 'fixed' }"
-          :append-to="pageContainerRef ?? undefined"
-        />
-        <el-tooltip
-          v-for="(row, index) in activePathTooltipRows"
-          :key="index"
-          :visible="true"
-          :virtual-ref="activePathTooltipTrigger ?? undefined"
-          virtual-triggering
-          :persistent="false"
-          :enterable="false"
-          :content="getPathTooltip(row)"
+          :content="activeCellTooltipContent"
           placement="top"
           popper-class="qms-contained-tooltip"
           :popper-options="{ strategy: 'fixed' }"
@@ -306,7 +292,7 @@
     <ScrapeRollbackDialog
       v-model:visible="showRollbackDialog"
       :before-close="handleRollbackDialogBeforeClose"
-      @cancel="invalidateRecordActionContext"
+      @cancel="recordActionContext.invalidate()"
       @confirm="openRollbackReScrapeDialog"
     />
   </div>
@@ -339,14 +325,19 @@ import {
   type ScrapeRecordsQuery,
   type TmdbSearchQuery,
 } from '@/api/scrapeRecords'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useHttpClient } from '@/http/client'
+import {
+  useOperationContext,
+  type OperationContextSnapshot,
+} from '@/composables/useOperationContext'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { mergeStableList, retainExistingKeys } from '@/composables/useStableList'
 import { usePageScrollRestore } from '@/composables/usePageScrollRestore'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
+import { useVirtualTooltip } from '@/composables/useVirtualTooltip'
 import { usePageStateStore } from '@/stores/pageState'
 import type { RecordAction, RecordActionPayload, RecordColumn } from '@/types/recordTable'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
@@ -359,7 +350,6 @@ import {
   onMounted,
   onUnmounted,
   ref,
-  shallowRef,
   useTemplateRef,
 } from 'vue'
 import { Finished, Loading, Refresh, View } from '@element-plus/icons-vue'
@@ -370,15 +360,6 @@ const showOperationResult = (
   result: Parameters<typeof notifyOperationResult>[0],
   fallbackMessage: string,
 ) => notifyOperationResult(result, fallbackMessage, { includeFallbackWithWarnings: false })
-
-interface RecordActionContextSnapshot {
-  recordId: number
-  contextVersion: number
-}
-
-interface ScrapeRecordsMutationContextSnapshot {
-  contextVersion: number
-}
 
 type DialogCloseDone = () => void
 
@@ -396,51 +377,6 @@ const pageState = pageStateStore.getPageState('scrape-records', {
 const { hasLoaded, initialLoading, isRefreshing, runRefresh } = useBackgroundRefresh()
 const pageContainerRef = useTemplateRef<HTMLElement>('pageContainerRef')
 const recordTableRef = useTemplateRef<{ clearSelection?: () => void }>('recordTableRef')
-const activeStatusTooltip = shallowRef<{ trigger: HTMLElement; content: string } | null>(null)
-const activePathTooltipTrigger = shallowRef<HTMLElement | null>(null)
-const activePathTooltipRows = shallowRef<ScrapeRecord[]>([])
-
-const clearCellTooltips = () => {
-  activeStatusTooltip.value = null
-  activePathTooltipTrigger.value = null
-  activePathTooltipRows.value = []
-}
-
-const showStatusTooltip = (event: MouseEvent, status: string) => {
-  const trigger = event.currentTarget as HTMLElement | null
-  if (!trigger) return
-  activePathTooltipTrigger.value = null
-  activePathTooltipRows.value = []
-  activeStatusTooltip.value = { trigger, content: getStatusTooltip(status) }
-}
-
-const hideStatusTooltip = (event: MouseEvent) => {
-  if (activeStatusTooltip.value?.trigger === event.currentTarget) {
-    activeStatusTooltip.value = null
-  }
-}
-
-const showPathTooltip = (event: MouseEvent, row: ScrapeRecord) => {
-  const trigger = event.currentTarget as HTMLElement | null
-  if (!trigger) return
-  activeStatusTooltip.value = null
-  activePathTooltipTrigger.value = trigger
-  activePathTooltipRows.value = [row]
-}
-
-const hidePathTooltip = (event: MouseEvent) => {
-  if (activePathTooltipTrigger.value === event.currentTarget) {
-    activePathTooltipTrigger.value = null
-    activePathTooltipRows.value = []
-  }
-}
-const getPageScrollContainer = () =>
-  pageContainerRef.value?.closest<HTMLElement>('.main-content') ?? pageContainerRef.value
-const { cancelPendingRestore } = usePageScrollRestore({
-  pageKey: 'scrape-records',
-  getScrollContainer: getPageScrollContainer,
-  isReady: () => hasLoaded.value,
-})
 const records = ref<ScrapeRecord[]>([])
 const originalRecords = ref<ScrapeRecord[]>([])
 const isMerged = ref(false)
@@ -451,6 +387,36 @@ const renamingSelected = ref(false)
 const clearingFailed = ref(false)
 const truncatingAll = ref(false)
 const { isMobile: isMobileView } = useDeviceType()
+const {
+  active: activeCellTooltip,
+  show: showVirtualTooltip,
+  hide: hideCellTooltip,
+  clear: clearCellTooltips,
+} = useVirtualTooltip<{ kind: 'status'; content: string } | { kind: 'path'; row: ScrapeRecord }>({
+  clearOn: [isMobileView, isMerged],
+  pruneOn: records,
+})
+
+const activeCellTooltipContent = computed(() => {
+  const tip = activeCellTooltip.value
+  if (!tip) return ''
+  return tip.data.kind === 'status' ? tip.data.content : getPathTooltip(tip.data.row)
+})
+
+const showStatusTooltip = (event: MouseEvent, status: string) => {
+  showVirtualTooltip(event, { kind: 'status', content: getStatusTooltip(status) })
+}
+
+const showPathTooltip = (event: MouseEvent, row: ScrapeRecord) => {
+  showVirtualTooltip(event, { kind: 'path', row })
+}
+
+usePageScrollRestore({
+  pageKey: 'scrape-records',
+  getScrollContainer: pageContainerRef,
+  isReady: () => hasLoaded.value,
+  getExtraContextKey: () => String(isMerged.value),
+})
 const scrapeStatusOptions = [
   { label: '全部', value: '' },
   { label: '未刮削', value: 'scanned' },
@@ -477,21 +443,30 @@ const nameFilter = computed({
 const showDetailDialog = ref(false)
 const selectedRecord = ref<ScrapeRecord | null>(null)
 const showRollbackDialog = ref(false)
-const recordActionContextVersion = ref(0)
-const activeRecordActionContext = ref<RecordActionContextSnapshot | null>(null)
-const scrapeRecordsMutationContextVersion = ref(0)
-const activeScrapeRecordsMutationContext = ref<ScrapeRecordsMutationContextSnapshot | null>(null)
+const pendingScrapeRecordsRefresh = ref(false)
+let isPageActive = false
+const scrapeRecordsRequestGate = useActiveRequestGate({ isActive: () => isPageActive })
+const recordActionContext = useOperationContext<{ recordId: number }>({
+  isActive: () => isPageActive,
+  onInvalidate: resetRecordActionState,
+})
+const batchMutationContext = useOperationContext({
+  isActive: () => isPageActive,
+  onInvalidate: () => {
+    deletingSelected.value = false
+    renamingSelected.value = false
+    clearingFailed.value = false
+    truncatingAll.value = false
+  },
+})
 const hasActiveBatchMutation = computed(
   () =>
-    activeScrapeRecordsMutationContext.value !== null ||
+    batchMutationContext.active.value !== null ||
     deletingSelected.value ||
     renamingSelected.value ||
     clearingFailed.value ||
     truncatingAll.value,
 )
-const pendingScrapeRecordsRefresh = ref(false)
-let isPageActive = false
-const scrapeRecordsRequestGate = createActiveRequestGate(() => isPageActive)
 
 // 分页相关
 const currentPage = computed({
@@ -518,36 +493,17 @@ function createDefaultReScrapeForm(): ReScrapeFormState {
   }
 }
 
-function createRecordActionContextSnapshot(record: ScrapeRecord): RecordActionContextSnapshot {
-  return {
-    recordId: record.id,
-    contextVersion: recordActionContextVersion.value,
-  }
-}
-
-function startRecordActionContext(record: ScrapeRecord): RecordActionContextSnapshot {
-  invalidateRecordActionContext()
-  const snapshot = createRecordActionContextSnapshot(record)
-  activeRecordActionContext.value = snapshot
-  return snapshot
-}
-
 function isRecordActionContextCurrent(
-  snapshot: RecordActionContextSnapshot | null,
+  snapshot: OperationContextSnapshot<{ recordId: number }> | null,
   recordId?: number,
   options?: { allowMissingRecord?: boolean },
-): snapshot is RecordActionContextSnapshot {
-  const activeSnapshot = activeRecordActionContext.value
-
-  return (
-    isPageActive &&
-    !!snapshot &&
-    !!activeSnapshot &&
-    activeSnapshot.recordId === snapshot.recordId &&
-    activeSnapshot.contextVersion === snapshot.contextVersion &&
-    snapshot.contextVersion === recordActionContextVersion.value &&
-    (recordId === undefined || snapshot.recordId === recordId) &&
-    (options?.allowMissingRecord || records.value.some((record) => record.id === snapshot.recordId))
+): snapshot is OperationContextSnapshot<{ recordId: number }> {
+  return recordActionContext.isCurrent(
+    snapshot,
+    (current) =>
+      (recordId === undefined || current.recordId === recordId) &&
+      (options?.allowMissingRecord ||
+        records.value.some((record) => record.id === current.recordId)),
   )
 }
 
@@ -556,54 +512,12 @@ function resetRecordActionState() {
   selectedRecord.value = null
   showReScrapeDialog.value = false
   showRollbackDialog.value = false
-  activeRecordActionContext.value = null
   reScrapeForm.value = createDefaultReScrapeForm()
   searchResults.value = []
   searchLoading.value = false
   reidentifying.value = false
   hasSearched.value = false
   searchMode.value = 'name'
-}
-
-function invalidateRecordActionContext() {
-  recordActionContextVersion.value += 1
-  resetRecordActionState()
-}
-
-function invalidateScrapeRecordsMutationContext() {
-  scrapeRecordsMutationContextVersion.value += 1
-  activeScrapeRecordsMutationContext.value = null
-  deletingSelected.value = false
-  renamingSelected.value = false
-  clearingFailed.value = false
-  truncatingAll.value = false
-}
-
-function startScrapeRecordsMutationContext(): ScrapeRecordsMutationContextSnapshot {
-  invalidateScrapeRecordsMutationContext()
-  const snapshot = {
-    contextVersion: scrapeRecordsMutationContextVersion.value,
-  }
-  activeScrapeRecordsMutationContext.value = snapshot
-  return snapshot
-}
-
-function isScrapeRecordsMutationContextCurrent(
-  snapshot: ScrapeRecordsMutationContextSnapshot | null,
-): snapshot is ScrapeRecordsMutationContextSnapshot {
-  return (
-    isPageActive &&
-    !!snapshot &&
-    !!activeScrapeRecordsMutationContext.value &&
-    activeScrapeRecordsMutationContext.value.contextVersion === snapshot.contextVersion &&
-    snapshot.contextVersion === scrapeRecordsMutationContextVersion.value
-  )
-}
-
-function finishScrapeRecordsMutationContext(snapshot: ScrapeRecordsMutationContextSnapshot) {
-  if (isScrapeRecordsMutationContextCurrent(snapshot)) {
-    activeScrapeRecordsMutationContext.value = null
-  }
 }
 
 const handleExpandChange = (row: ScrapeRecord, expandedRows: ScrapeRecord[]) => {
@@ -790,8 +704,8 @@ function clearRecordsForReload({ resetTotal }: { resetTotal: boolean }) {
   clearCellTooltips()
   queryLoading.value = true
   scrapeRecordsRequestGate.invalidate()
-  invalidateRecordActionContext()
-  invalidateScrapeRecordsMutationContext()
+  recordActionContext.invalidate()
+  batchMutationContext.invalidate()
   records.value = []
   originalRecords.value = []
   if (resetTotal) {
@@ -809,13 +723,11 @@ function finishRecordsQuerySwitchLoading() {
 }
 
 async function loadRecordsForQuerySwitch() {
-  cancelPendingRestore()
   clearRecordsForReload({ resetTotal: true })
   await loadRecords()
 }
 
 async function loadRecordsForPageChange() {
-  cancelPendingRestore()
   clearRecordsForReload({ resetTotal: false })
   await loadRecords()
 }
@@ -1019,10 +931,10 @@ const handleDeleteSelectedRecords = async () => {
     return
   }
 
-  const operationContext = startScrapeRecordsMutationContext()
+  const operationContext = batchMutationContext.start()
 
   try {
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (!batchMutationContext.isCurrent(operationContext)) {
       return
     }
 
@@ -1030,7 +942,7 @@ const handleDeleteSelectedRecords = async () => {
     const ids = selectedRecords.value.map((record) => record.id)
     const result = await deleteScrapeRecords(http, ids)
 
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (!batchMutationContext.isCurrent(operationContext)) {
       return
     }
 
@@ -1040,7 +952,7 @@ const handleDeleteSelectedRecords = async () => {
     // 刷新记录列表
     loadRecords()
   } catch (error) {
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (!batchMutationContext.isCurrent(operationContext)) {
       return
     }
     notifyHttpError(error, '删除失败：', {
@@ -1049,9 +961,9 @@ const handleDeleteSelectedRecords = async () => {
       messagePrefix: '删除失败',
     })
   } finally {
-    if (isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (batchMutationContext.isCurrent(operationContext)) {
       deletingSelected.value = false
-      finishScrapeRecordsMutationContext(operationContext)
+      batchMutationContext.finish(operationContext)
     }
   }
 }
@@ -1066,10 +978,10 @@ const handleRename = async () => {
     return
   }
 
-  const operationContext = startScrapeRecordsMutationContext()
+  const operationContext = batchMutationContext.start()
 
   try {
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (!batchMutationContext.isCurrent(operationContext)) {
       return
     }
 
@@ -1077,7 +989,7 @@ const handleRename = async () => {
     const ids = selectedRecords.value.map((record) => record.id)
     const result = await renameFailedScrapeRecords(http, ids)
 
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (!batchMutationContext.isCurrent(operationContext)) {
       return
     }
 
@@ -1087,7 +999,7 @@ const handleRename = async () => {
     // 刷新记录列表
     loadRecords()
   } catch (error) {
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (!batchMutationContext.isCurrent(operationContext)) {
       return
     }
     notifyHttpError(error, '重新整理失败：', {
@@ -1096,16 +1008,16 @@ const handleRename = async () => {
       messagePrefix: '重新整理失败',
     })
   } finally {
-    if (isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (batchMutationContext.isCurrent(operationContext)) {
       renamingSelected.value = false
-      finishScrapeRecordsMutationContext(operationContext)
+      batchMutationContext.finish(operationContext)
     }
   }
 }
 
 // 查看详情
 const handleDetail = (record: ScrapeRecord) => {
-  startRecordActionContext(record)
+  recordActionContext.start({ recordId: record.id })
   selectedRecord.value = record
   showDetailDialog.value = true
 }
@@ -1143,7 +1055,7 @@ const closeReScrapeDialog = () => {
   if (reidentifying.value) {
     return
   }
-  invalidateRecordActionContext()
+  recordActionContext.invalidate()
 }
 
 const handleReScrapeDialogVisibleUpdate = (visible: boolean) => {
@@ -1158,19 +1070,19 @@ const handleReScrapeDialogBeforeClose = (done: DialogCloseDone) => {
     return
   }
   done()
-  invalidateRecordActionContext()
+  recordActionContext.invalidate()
 }
 
 const handleRollbackDialogBeforeClose = (done: DialogCloseDone) => {
   done()
-  invalidateRecordActionContext()
+  recordActionContext.invalidate()
 }
 
 const searchTmdb = async () => {
   if (reidentifying.value || searchLoading.value) {
     return
   }
-  const operationContext = activeRecordActionContext.value
+  const operationContext = recordActionContext.active.value
   const recordId = reScrapeForm.value.id
   if (!isRecordActionContextCurrent(operationContext, recordId)) {
     return
@@ -1227,7 +1139,7 @@ const searchTmdb = async () => {
       messagePrefix: '搜索失败',
     })
   } finally {
-    if (isPageActive && activeRecordActionContext.value === operationContext) {
+    if (isPageActive && recordActionContext.active.value === operationContext) {
       searchLoading.value = false
     }
   }
@@ -1237,7 +1149,7 @@ const selectSearchResult = async (item: SelectableTmdbSearchResult) => {
   if (reidentifying.value || searchLoading.value || !showReScrapeDialog.value) {
     return
   }
-  const operationContext = activeRecordActionContext.value
+  const operationContext = recordActionContext.active.value
   const recordId = reScrapeForm.value.id
   if (!isRecordActionContextCurrent(operationContext, recordId)) {
     return
@@ -1263,7 +1175,7 @@ const selectSearchResult = async (item: SelectableTmdbSearchResult) => {
     }
 
     showOperationResult(result, '重新识别请求已发送')
-    invalidateRecordActionContext()
+    recordActionContext.invalidate()
     loadRecords()
   } catch (error) {
     if (!isRecordActionContextCurrent(operationContext, recordId, { allowMissingRecord: true })) {
@@ -1275,11 +1187,11 @@ const selectSearchResult = async (item: SelectableTmdbSearchResult) => {
       messagePrefix: '重新识别失败',
     })
     if (!records.value.some((record) => record.id === recordId)) {
-      invalidateRecordActionContext()
+      recordActionContext.invalidate()
     }
   } finally {
     item.selecting = false
-    if (isPageActive && activeRecordActionContext.value === operationContext) {
+    if (isPageActive && recordActionContext.active.value === operationContext) {
       reidentifying.value = false
     }
   }
@@ -1287,7 +1199,7 @@ const selectSearchResult = async (item: SelectableTmdbSearchResult) => {
 
 // 处理重新识别
 const reScrape = (record: ScrapeRecord) => {
-  startRecordActionContext(record)
+  recordActionContext.start({ recordId: record.id })
   searchResults.value = []
   hasSearched.value = false
   searchMode.value = 'name'
@@ -1310,9 +1222,9 @@ const reScrape = (record: ScrapeRecord) => {
 }
 
 const openRollbackReScrapeDialog = () => {
-  const operationContext = activeRecordActionContext.value
+  const operationContext = recordActionContext.active.value
   if (!isRecordActionContextCurrent(operationContext, reScrapeForm.value.id)) {
-    invalidateRecordActionContext()
+    recordActionContext.invalidate()
     return
   }
 
@@ -1325,17 +1237,17 @@ const handleDeleteFailedRecords = async () => {
     return
   }
 
-  const operationContext = startScrapeRecordsMutationContext()
+  const operationContext = batchMutationContext.start()
 
   try {
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (!batchMutationContext.isCurrent(operationContext)) {
       return
     }
 
     clearingFailed.value = true
     const result = await clearFailedScrapeRecords(http)
 
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (!batchMutationContext.isCurrent(operationContext)) {
       return
     }
 
@@ -1343,7 +1255,7 @@ const handleDeleteFailedRecords = async () => {
     clearSelectedRecords()
     loadRecords()
   } catch (error) {
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (!batchMutationContext.isCurrent(operationContext)) {
       return
     }
     notifyHttpError(error, '清除刮削失败记录失败：', {
@@ -1352,9 +1264,9 @@ const handleDeleteFailedRecords = async () => {
       messagePrefix: '清除刮削失败记录失败',
     })
   } finally {
-    if (isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (batchMutationContext.isCurrent(operationContext)) {
       clearingFailed.value = false
-      finishScrapeRecordsMutationContext(operationContext)
+      batchMutationContext.finish(operationContext)
     }
   }
 }
@@ -1364,10 +1276,10 @@ const handleTruncateAll = async () => {
     return
   }
 
-  const operationContext = startScrapeRecordsMutationContext()
+  const operationContext = batchMutationContext.start()
 
   try {
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (!batchMutationContext.isCurrent(operationContext)) {
       return
     }
 
@@ -1378,7 +1290,7 @@ const handleTruncateAll = async () => {
       type: 'warning',
     })
 
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (!batchMutationContext.isCurrent(operationContext)) {
       return
     }
 
@@ -1389,7 +1301,7 @@ const handleTruncateAll = async () => {
       type: 'error',
     })
 
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (!batchMutationContext.isCurrent(operationContext)) {
       return
     }
 
@@ -1397,7 +1309,7 @@ const handleTruncateAll = async () => {
     // 发送请求
     const result = await truncateScrapeRecords(http)
 
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (!batchMutationContext.isCurrent(operationContext)) {
       return
     }
 
@@ -1407,7 +1319,7 @@ const handleTruncateAll = async () => {
     // 刷新记录列表
     loadRecords()
   } catch (error) {
-    if (!isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (!batchMutationContext.isCurrent(operationContext)) {
       return
     }
     // 如果用户取消操作，不显示错误消息
@@ -1419,15 +1331,15 @@ const handleTruncateAll = async () => {
       })
     }
   } finally {
-    if (isScrapeRecordsMutationContextCurrent(operationContext)) {
+    if (batchMutationContext.isCurrent(operationContext)) {
       truncatingAll.value = false
-      finishScrapeRecordsMutationContext(operationContext)
+      batchMutationContext.finish(operationContext)
     }
   }
 }
 
 const markAsFinished = async (record: ScrapeRecord) => {
-  const operationContext = startRecordActionContext(record)
+  const operationContext = recordActionContext.start({ recordId: record.id })
 
   try {
     // 显示确认对话框
@@ -1468,7 +1380,7 @@ const markAsFinished = async (record: ScrapeRecord) => {
     }
   } finally {
     if (isRecordActionContextCurrent(operationContext, record.id)) {
-      invalidateRecordActionContext()
+      recordActionContext.invalidate()
     }
   }
 }
@@ -1661,13 +1573,9 @@ const deactivateScrapeRecordsPage = () => {
   if (!isPageActive) {
     return
   }
-  clearCellTooltips()
   isPageActive = false
   pendingScrapeRecordsRefresh.value = false
   queryLoading.value = false
-  scrapeRecordsRequestGate.invalidate()
-  invalidateRecordActionContext()
-  invalidateScrapeRecordsMutationContext()
 }
 
 // 页面生命周期
@@ -1678,13 +1586,9 @@ onActivated(activateScrapeRecordsPage)
 onDeactivated(deactivateScrapeRecordsPage)
 
 onUnmounted(() => {
-  clearCellTooltips()
   isPageActive = false
   pendingScrapeRecordsRefresh.value = false
   queryLoading.value = false
-  scrapeRecordsRequestGate.invalidate()
-  invalidateRecordActionContext()
-  invalidateScrapeRecordsMutationContext()
 })
 </script>
 

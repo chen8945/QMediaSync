@@ -1,14 +1,5 @@
 <script setup lang="ts">
-import {
-  computed,
-  onBeforeUnmount,
-  onDeactivated,
-  onMounted,
-  reactive,
-  shallowRef,
-  useTemplateRef,
-  watch,
-} from 'vue'
+import { computed, onMounted, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { Check } from '@element-plus/icons-vue'
 import {
@@ -24,20 +15,26 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import {
-  closeSettingsNotification,
-  notifySettingsFeedback,
-  type SettingsFeedback,
-} from '@/utils/settingsFeedback'
+import type { SettingsFeedback } from '@/utils/settingsFeedback'
 import FnosPathMappings from '@/components/fnos-proxy/FnosPathMappings.vue'
 import FnosProxyStatus from '@/components/fnos-proxy/FnosProxyStatus.vue'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 
 const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
 const notificationScope = 'fnos-proxy'
+const { isMounted, close, notify } = useScopedSettingsFeedback([notificationScope])
+watch(
+  () => props.active,
+  (active) => {
+    if (!active) {
+      close()
+    }
+  },
+)
 const http = useHttpClient()
 const { isMobile } = useDeviceType()
 const formRef = useTemplateRef<FormInstance>('formRef')
@@ -71,23 +68,6 @@ const {
     formRef.value?.clearValidate()
   },
 })
-let mounted = true
-watch(
-  () => props.active,
-  (active) => {
-    if (!active) {
-      closeSettingsNotification(notificationScope)
-    }
-  },
-)
-onDeactivated(() => {
-  closeSettingsNotification(notificationScope)
-})
-onBeforeUnmount(() => {
-  mounted = false
-  closeSettingsNotification(notificationScope)
-})
-
 const applySettings = (settings: FnosProxySettings) => {
   form.enabled = settings.config.enabled
   form.fnos_url = settings.config.fnos_url
@@ -108,34 +88,31 @@ const showLoadFailure = (error: unknown, title: string) => {
 const showSaveFailure = (error: unknown, title: string) => {
   const failure = parseHttpError(error, { fallbackMessage: title })
   if (failure.shouldNotify) {
-    notifySettingsFeedback(
-      {
-        type: 'error',
-        title,
-        description: fnosProxyPublicMessage(failure.message),
-      },
-      { scope: notificationScope },
-    )
+    notify({
+      type: 'error',
+      title,
+      description: fnosProxyPublicMessage(failure.message),
+    })
   }
 }
 const load = async () => {
   if (loading.value || saving.value) return
   loading.value = true
   loadError.value = null
-  closeSettingsNotification(notificationScope)
+  close()
   try {
     const result = await fetchFnosProxySettings(http)
-    if (!mounted) return
+    if (!isMounted()) return
     applySettings(result)
     loaded.value = true
     markSaved()
   } catch (error) {
-    if (mounted) {
+    if (isMounted()) {
       resetDirty()
       showLoadFailure(error, '读取设置失败')
     }
   } finally {
-    if (mounted) loading.value = false
+    if (isMounted()) loading.value = false
   }
 }
 
@@ -170,22 +147,22 @@ const save = async () => {
   try {
     await formRef.value.validate()
   } catch {
-    if (mounted) saving.value = false
+    if (isMounted()) saving.value = false
     return
   }
-  if (!mounted) return
+  if (!isMounted()) return
   loadError.value = null
-  closeSettingsNotification(notificationScope)
+  close()
   try {
     const result = await saveFnosProxySettings(http, {
       enabled: form.enabled,
       fnos_url: form.fnos_url.trim(),
       path_mappings: form.path_mappings.map((row) => ({ ...row })),
     })
-    if (!mounted) return
+    if (!isMounted()) return
     applySettings(result)
     markSaved()
-    notifySettingsFeedback(
+    notify(
       result.warnings.length || result.runtime.last_error || result.runtime.restart_required
         ? {
             title: '设置未完全应用',
@@ -201,12 +178,11 @@ const save = async () => {
             type: 'success',
             description: result.message?.trim() || '设置已保存并应用',
           },
-      { scope: notificationScope },
     )
   } catch (error) {
-    if (mounted) showSaveFailure(error, '保存失败')
+    if (isMounted()) showSaveFailure(error, '保存失败')
   } finally {
-    if (mounted) {
+    if (isMounted()) {
       saving.value = false
     }
   }

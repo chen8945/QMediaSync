@@ -331,7 +331,7 @@
 </template>
 
 <script setup lang="ts">
-import { onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { Check } from '@element-plus/icons-vue'
 import { THREAD_LIMITS } from '@/constants/validation'
 import { useHttpClient } from '@/http/client'
@@ -343,6 +343,7 @@ import {
   type ThreadSettings as ThreadSettingsPayload,
 } from '@/api/systemSettings'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
@@ -350,11 +351,7 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import {
-  closeSettingsNotification,
-  notifySettingsFeedback,
-  type SettingsFeedback,
-} from '@/utils/settingsFeedback'
+import type { SettingsFeedback } from '@/utils/settingsFeedback'
 
 interface ThreadSettings {
   downloadThreads: number
@@ -374,13 +371,12 @@ interface ThreadSettings {
   uploadRapidWaitSkipUpload: boolean
 }
 
+const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['thread-settings'])
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
 const loading = ref(false)
 const configLoaded = ref(false)
 const loadError = ref<SettingsFeedback | null>(null)
-let mounted = true
-let pageActive = true
 
 // 表单数据
 const formData = reactive<ThreadSettings>({
@@ -421,21 +417,6 @@ onMounted(async () => {
   await fetchThreadSettings()
 })
 
-onActivated(() => {
-  pageActive = true
-})
-
-onDeactivated(() => {
-  pageActive = false
-  closeSettingsNotification('thread-settings')
-})
-
-onBeforeUnmount(() => {
-  mounted = false
-  pageActive = false
-  closeSettingsNotification('thread-settings')
-})
-
 // 获取线程设置
 async function fetchThreadSettings() {
   if (loading.value) return
@@ -443,7 +424,7 @@ async function fetchThreadSettings() {
   try {
     loading.value = true
     const settings = await getThreadSettings(http)
-    if (!pageActive) return
+    if (!isActive()) return
 
     formData.downloadThreads = settings.download_threads
     formData.uploadThreads = settings.upload_threads ?? 1
@@ -467,7 +448,7 @@ async function fetchThreadSettings() {
     configLoaded.value = true
     markSaved()
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     if (!configLoaded.value) resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '获取线程设置失败，请稍后重试',
@@ -483,14 +464,14 @@ async function fetchThreadSettings() {
       }
     }
   } finally {
-    if (mounted) loading.value = false
+    if (isMounted()) loading.value = false
   }
 }
 
 // 保存线程设置
 async function saveSettings() {
   if (!configLoaded.value || loading.value) return
-  closeSettingsNotification('thread-settings')
+  close()
   const uploadThreads = formData.uploadThreads
   if (
     typeof uploadThreads !== 'number' ||
@@ -498,14 +479,11 @@ async function saveSettings() {
     uploadThreads < THREAD_LIMITS.uploadThreads.min ||
     uploadThreads > THREAD_LIMITS.uploadThreads.max
   ) {
-    notifySettingsFeedback(
-      {
-        title: '保存失败',
-        type: 'error',
-        description: `同时上传任务数必须是 ${THREAD_LIMITS.uploadThreads.min} 到 ${THREAD_LIMITS.uploadThreads.max} 的整数`,
-      },
-      { scope: 'thread-settings' },
-    )
+    notify({
+      title: '保存失败',
+      type: 'error',
+      description: `同时上传任务数必须是 ${THREAD_LIMITS.uploadThreads.min} 到 ${THREAD_LIMITS.uploadThreads.max} 的整数`,
+    })
     return
   }
 
@@ -532,37 +510,31 @@ async function saveSettings() {
 
     const savedForm = { ...formData }
     const result = await saveThreadSettings(http, payload)
-    if (!pageActive) return
+    if (!isActive()) return
     markSaved(savedForm)
 
-    notifySettingsFeedback(
-      {
-        title: result.warnings.length ? '线程设置已保存，尚未完全生效' : '保存成功',
-        type: result.warnings.length ? 'warning' : 'success',
-        description: result.warnings.length
-          ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
-          : result.message?.trim() || '线程设置已成功保存',
-      },
-      { scope: 'thread-settings' },
-    )
+    notify({
+      title: result.warnings.length ? '线程设置已保存，尚未完全生效' : '保存成功',
+      type: result.warnings.length ? 'warning' : 'success',
+      description: result.warnings.length
+        ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
+        : result.message?.trim() || '线程设置已成功保存',
+    })
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存线程设置失败，请稍后重试',
       publicMessages: systemSettingsPublicMessages,
     })
     if (!parsed.shouldNotify) return
     console.error('保存线程设置失败：', parsed.diagnostics)
-    notifySettingsFeedback(
-      {
-        title: '保存失败',
-        type: 'error',
-        description: parsed.message,
-      },
-      { scope: 'thread-settings' },
-    )
+    notify({
+      title: '保存失败',
+      type: 'error',
+      description: parsed.message,
+    })
   } finally {
-    if (mounted) loading.value = false
+    if (isMounted()) loading.value = false
   }
 }
 </script>

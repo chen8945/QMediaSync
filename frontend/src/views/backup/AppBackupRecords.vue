@@ -121,7 +121,7 @@
 import { h, ref, onMounted, onBeforeUnmount } from 'vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { Upload } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -157,7 +157,7 @@ const currentPage = ref(1)
 const pageSize = ref(20)
 const totalRecords = ref(0)
 let mounted = true
-const recordsGate = createActiveRequestGate(() => mounted)
+const recordsGate = useActiveRequestGate()
 let recordsRefreshTimer: ReturnType<typeof setTimeout> | null = null
 
 const clearRecordsRefreshTimer = () => {
@@ -495,7 +495,6 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   mounted = false
-  recordsGate.invalidate()
   clearRecordsRefreshTimer()
 })
 </script>

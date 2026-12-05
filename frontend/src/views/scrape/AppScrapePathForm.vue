@@ -448,7 +448,7 @@ import { onBeforeUnmount, onMounted, ref, reactive, shallowRef, watch, useTempla
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { navigateBackOrReplace } from '@/utils/navigation'
 import { showOperationResult } from '@/utils/operationFeedback'
@@ -556,9 +556,9 @@ const accountsLoading = ref(false)
 
 const selectedCronPreset = ref('')
 let pageActive = true
-const cronRequestGate = createActiveRequestGate(() => pageActive)
-const accountsRequestGate = createActiveRequestGate(() => pageActive)
-const directoryRequestGate = createActiveRequestGate(() => pageActive)
+const cronRequestGate = useActiveRequestGate({ isActive: () => pageActive })
+const accountsRequestGate = useActiveRequestGate({ isActive: () => pageActive })
+const directoryRequestGate = useActiveRequestGate({ isActive: () => pageActive })
 
 const showDirDialog = ref(false)
 const tempSelectedDir = ref<DirInfo | null>(null)
@@ -879,9 +879,6 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   pageActive = false
-  cronRequestGate.invalidate()
-  accountsRequestGate.invalidate()
-  directoryRequestGate.invalidate()
 })
 </script>
 

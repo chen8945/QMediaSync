@@ -5,7 +5,7 @@ import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { showOperationResult } from '@/utils/operationFeedback'
 import type { SettingsSaveResult } from '@/api/types'
-import type { QueueMutationContextSnapshot } from './useQueueMutationContext'
+import type { OperationContextSnapshot } from './useOperationContext'
 
 export type QueueSnapshotResult =
   { status: 'loaded' } | { status: 'stale' } | { status: 'failed'; error: ParsedHttpError }
@@ -20,12 +20,16 @@ export interface QueueMutationOperationOptions {
   requestErrorMessage: string
 }
 
-export interface UseQueueMutationsOptions {
+export interface UseQueueMutationsOptions<
+  TContext extends Pick<OperationContextSnapshot, 'contextVersion'> = OperationContextSnapshot<
+    Record<string, unknown>
+  >,
+> {
   reloadQueue: () => Promise<QueueSnapshotResult>
   reloadQueueStatus?: () => Promise<QueueSnapshotResult>
-  isContextCurrent: (context: QueueMutationContextSnapshot) => boolean
-  startContext: () => QueueMutationContextSnapshot
-  finishContext: (context: QueueMutationContextSnapshot) => void
+  isContextCurrent: (context: TContext) => boolean
+  startContext: () => TContext
+  finishContext: (context: TContext) => void
   onClearPendingSuccess?: () => void
 }
 
@@ -38,12 +42,17 @@ const snapshotErrorMessage = '操作已成功，但刷新队列快照失败，�
  * 该状态只属于当前页面实例，不是跨页面或服务端锁；context 仍负责屏蔽
  * 页面失活后的异步回调。
  */
-export function useQueueMutations(options: UseQueueMutationsOptions) {
+export function useQueueMutations<
+  TContext extends Pick<OperationContextSnapshot, 'contextVersion'> = OperationContextSnapshot<
+    Record<string, unknown>
+  >,
+>(options: UseQueueMutationsOptions<TContext>) {
   const isQueueMutationPending = ref(false)
   // 加载函数仍返回错误类别；此阶段的提示统一由协调器负责。
-  const snapshotContext = ref<QueueMutationContextSnapshot | null>(null)
+  const snapshotContext = ref<TContext | null>(null)
   const isReloadingQueueSnapshot = computed(
-    () => snapshotContext.value !== null && options.isContextCurrent(snapshotContext.value),
+    () =>
+      snapshotContext.value !== null && options.isContextCurrent(snapshotContext.value as TContext),
   )
   let operationToken = 0
 

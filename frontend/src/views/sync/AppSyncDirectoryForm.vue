@@ -483,7 +483,7 @@ import {
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { navigateBackOrReplace } from '@/utils/navigation'
 import { sourceTypeOptions } from '@/utils/sourceTypeUtils'
@@ -617,10 +617,10 @@ const versionInfo = ref<VersionInfo | null>(null)
 const cronTimes = ref<(string | number)[]>([])
 const cronTimesLoading = ref(false)
 let pageActive = true
-const cronRequestGate = createActiveRequestGate(() => pageActive)
-const accountsRequestGate = createActiveRequestGate(() => pageActive)
-const directoryRequestGate = createActiveRequestGate(() => pageActive)
-const importStrmGate = createActiveRequestGate(() => pageActive)
+const cronRequestGate = useActiveRequestGate({ isActive: () => pageActive })
+const accountsRequestGate = useActiveRequestGate({ isActive: () => pageActive })
+const directoryRequestGate = useActiveRequestGate({ isActive: () => pageActive })
+const importStrmGate = useActiveRequestGate({ isActive: () => pageActive })
 const syncCronExamples = DEFAULT_CRON_PRESET_EXAMPLES.slice(0, 3)
 const strmExample = ref('')
 const directoryUploadLoading = ref(false)
@@ -1521,10 +1521,6 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   pageActive = false
-  cronRequestGate.invalidate()
-  accountsRequestGate.invalidate()
-  directoryRequestGate.invalidate()
-  importStrmGate.invalidate()
 })
 </script>
 

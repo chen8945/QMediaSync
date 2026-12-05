@@ -336,7 +336,6 @@
 import { useHttpClient } from '@/http/client'
 import { Check } from '@element-plus/icons-vue'
 import {
-  onActivated,
   onBeforeUnmount,
   onDeactivated,
   onMounted,
@@ -346,9 +345,10 @@ import {
   useTemplateRef,
 } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import PageHeader from '@/components/common/PageHeader.vue'
 import CronPreviewInput, {
   DEFAULT_CRON_PRESET_EXAMPLES,
@@ -359,11 +359,7 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import {
-  closeSettingsNotification,
-  notifySettingsFeedback,
-  type SettingsFeedback,
-} from '@/utils/settingsFeedback'
+import type { SettingsFeedback } from '@/utils/settingsFeedback'
 import StrmRegexInput from '@/components/sync/StrmRegexInput.vue'
 import { strmRegexListError } from '@/utils/strmRegex'
 import { parseHttpError } from '@/http/errors'
@@ -376,6 +372,8 @@ import {
   type StrmSettings,
 } from '@/api/systemSettings'
 
+const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['strm-settings'])
+const cronRequestGate = useActiveRequestGate()
 const { isMobile: checkIsMobile } = useDeviceType()
 const http = useHttpClient()
 
@@ -392,9 +390,6 @@ const strmExample = ref('')
 const cronTimes = ref<(string | number)[]>([])
 const cronTimesLoading = ref(false)
 const cronError = ref('')
-let mounted = true
-let pageActive = true
-const cronRequestGate = createActiveRequestGate(() => pageActive)
 let cronTimer: ReturnType<typeof setTimeout> | undefined
 
 // 默认 STRM 配置
@@ -487,32 +482,29 @@ const saveStrmConfig = async () => {
   } catch {
     return
   }
-  if (!pageActive) return
-  closeSettingsNotification('strm-settings')
+  if (!isActive()) return
+  close()
 
   try {
     strmLoading.value = true
 
     const savedSnapshot = cloneSettingsValue(strmData)
     const result = await saveStrmSettings(http, strmData)
-    if (!pageActive) return
+    if (!isActive()) return
     markSaved(savedSnapshot)
-    notifySettingsFeedback(
-      {
-        title: result.warnings.length ? 'STRM 配置已保存，尚未完全生效' : 'STRM 配置已保存',
-        type: result.warnings.length ? 'warning' : 'success',
-        description: [
-          result.message?.trim(),
-          ...result.warnings,
-          '配置已保存；STRM 后处理从下一小批任务起使用新配置，完整同步在本轮结束前继续使用原配置；播放设置用于后续播放请求。',
-        ]
-          .filter(Boolean)
-          .join('；'),
-      },
-      { scope: 'strm-settings' },
-    )
+    notify({
+      title: result.warnings.length ? 'STRM 配置已保存，尚未完全生效' : 'STRM 配置已保存',
+      type: result.warnings.length ? 'warning' : 'success',
+      description: [
+        result.message?.trim(),
+        ...result.warnings,
+        '配置已保存；STRM 后处理从下一小批任务起使用新配置，完整同步在本轮结束前继续使用原配置；播放设置用于后续播放请求。',
+      ]
+        .filter(Boolean)
+        .join('；'),
+    })
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存 STRM 配置失败，请稍后重试',
       publicMessages: systemSettingsPublicMessages,
@@ -520,18 +512,15 @@ const saveStrmConfig = async () => {
     if (!parsed.shouldNotify) return
     console.error('保存 STRM 配置失败：', parsed.diagnostics)
     const issue = strmRegexValidationIssue(parsed)
-    notifySettingsFeedback(
-      {
-        title: '保存 STRM 配置失败',
-        type: 'error',
-        description: issue
-          ? `正则排除名称第 ${issue.position} 条：${issue.reason === 'empty' ? '正则表达式不能为空' : '正则表达式无效，请检查 Go 正则语法'}`
-          : parsed.message,
-      },
-      { scope: 'strm-settings' },
-    )
+    notify({
+      title: '保存 STRM 配置失败',
+      type: 'error',
+      description: issue
+        ? `正则排除名称第 ${issue.position} 条：${issue.reason === 'empty' ? '正则表达式不能为空' : '正则表达式无效，请检查 Go 正则语法'}`
+        : parsed.message,
+    })
   } finally {
-    if (mounted) strmLoading.value = false
+    if (isMounted()) strmLoading.value = false
   }
 }
 
@@ -542,7 +531,7 @@ const loadStrmConfig = async () => {
   try {
     strmLoading.value = true
     const config = await fetchStrmSettings(http)
-    if (!pageActive) return
+    if (!isActive()) return
 
     if (config) {
       strmData.video_ext_arr = config.video_ext_arr
@@ -569,7 +558,7 @@ const loadStrmConfig = async () => {
       void loadCronTimes()
     }
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     if (!strmConfigLoaded.value) resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '加载 STRM 配置失败，请稍后重试',
@@ -585,13 +574,13 @@ const loadStrmConfig = async () => {
       }
     }
   } finally {
-    if (mounted) strmLoading.value = false
+    if (isMounted()) strmLoading.value = false
   }
 }
 
 // 查询 Cron 下次执行时间
 const loadCronTimes = async () => {
-  if (!pageActive) return
+  if (!isActive()) return
   clearTimeout(cronTimer)
   const requestId = cronRequestGate.next()
   cronError.value = ''
@@ -646,23 +635,13 @@ onMounted(() => {
   loadStrmConfig()
 })
 
-onActivated(() => {
-  pageActive = true
-})
-
 onDeactivated(() => {
-  pageActive = false
-  cronRequestGate.invalidate()
   clearTimeout(cronTimer)
-  closeSettingsNotification('strm-settings')
+  cronTimesLoading.value = false
 })
 
 onBeforeUnmount(() => {
-  mounted = false
-  pageActive = false
-  cronRequestGate.invalidate()
   clearTimeout(cronTimer)
-  closeSettingsNotification('strm-settings')
 })
 </script>
 

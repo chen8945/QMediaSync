@@ -163,7 +163,7 @@ import V115AuthorizationDialog from '@/components/cloud-auth/V115AuthorizationDi
 import PageFooterTips from '@/components/common/PageFooterTips.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import PageStats from '@/components/common/PageStats.vue'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useCloudAccountOAuth } from '@/composables/useCloudAccountOAuth'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useHttpClient } from '@/http/client'
@@ -181,7 +181,7 @@ import {
   WarningFilled,
 } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
 interface AccountRow {
   account: CloudAccount
@@ -205,7 +205,7 @@ const reportError = (error: unknown, fallbackMessage: string) => {
 const accountRows = ref<AccountRow[]>([])
 const statusFilter = ref<CloudAccountStatusFilter>('all')
 const accountStatusRequests = new WeakMap<AccountRow, symbol>()
-const pageRequestGate = createActiveRequestGate(() => true)
+const pageRequestGate = useActiveRequestGate()
 const pageRequestId = pageRequestGate.next()
 const loading = ref(false)
 const showAddAccountDialog = ref(false)
@@ -468,10 +468,6 @@ const handleAddAccount = async (submit: AddAccountSubmitPayload) => {
 onMounted(async () => {
   await checkOAuthCallback()
   loadAccounts()
-})
-
-onUnmounted(() => {
-  pageRequestGate.invalidate()
 })
 </script>
 

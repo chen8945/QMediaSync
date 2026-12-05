@@ -101,16 +101,7 @@
 </template>
 
 <script setup lang="ts">
-import {
-  computed,
-  onActivated,
-  onBeforeUnmount,
-  onDeactivated,
-  onMounted,
-  reactive,
-  shallowRef,
-  useTemplateRef,
-} from 'vue'
+import { computed, onMounted, reactive, shallowRef, useTemplateRef } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Check } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
@@ -121,6 +112,7 @@ import {
   userSettingsPublicMessages,
 } from '@/api/userSettings'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useAuthStore } from '@/stores/auth'
 import { useRouter } from 'vue-router'
@@ -132,17 +124,14 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import {
-  closeSettingsNotification,
-  notifySettingsFeedback,
-  type SettingsFeedback,
-} from '@/utils/settingsFeedback'
+import type { SettingsFeedback } from '@/utils/settingsFeedback'
 interface UserSettings {
   username: string
   password: string
   confirmPassword: string
 }
 
+const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['user-settings'])
 const authStore = useAuthStore()
 const router = useRouter()
 const { isMobile: checkIsMobile } = useDeviceType()
@@ -154,8 +143,6 @@ const saving = shallowRef(false)
 const loadError = shallowRef<SettingsFeedback | null>(null)
 const originalUsername = shallowRef(initialCachedUsername)
 const formRef = useTemplateRef<FormInstance>('formRef')
-let mounted = true
-let pageActive = true
 
 const formData = reactive<UserSettings>({
   username: initialCachedUsername,
@@ -252,10 +239,10 @@ const saveSettings = async () => {
   const valid = formRef.value?.validate
     ? await formRef.value.validate().catch(() => false)
     : validateFormFallback()
-  if (!valid || !pageActive) {
+  if (!valid || !isActive()) {
     return
   }
-  closeSettingsNotification('user-settings')
+  close()
 
   try {
     saving.value = true
@@ -265,7 +252,7 @@ const saveSettings = async () => {
       username: savedUsername,
       new_password: formData.password,
     })
-    if (!pageActive) return
+    if (!isActive()) return
 
     formData.username = savedUsername
     formData.confirmPassword = ''
@@ -282,56 +269,35 @@ const saveSettings = async () => {
       else ElMessage.success(message)
       void router.replace('/login')
     } else {
-      notifySettingsFeedback(
-        {
-          title: result.message?.trim() || '用户设置已保存',
-          type: result.warnings.length ? 'warning' : 'success',
-          description: ['用户名和密码已更新，下次登录时请使用新的凭据', ...result.warnings].join(
-            '；',
-          ),
-        },
-        { scope: 'user-settings' },
-      )
+      notify({
+        title: result.message?.trim() || '用户设置已保存',
+        type: result.warnings.length ? 'warning' : 'success',
+        description: ['用户名和密码已更新，下次登录时请使用新的凭据', ...result.warnings].join(
+          '；',
+        ),
+      })
     }
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     const failure = parseHttpError(error, {
       publicMessages: userSettingsPublicMessages,
       fallbackMessage: '保存用户设置失败',
     })
     if (!failure.shouldNotify) return
     console.error('保存用户设置失败', failure.diagnostics)
-    notifySettingsFeedback(
-      {
-        title: '保存用户设置失败',
-        type: 'error',
-        description: failure.message,
-      },
-      { scope: 'user-settings' },
-    )
+    notify({
+      title: '保存用户设置失败',
+      type: 'error',
+      description: failure.message,
+    })
   } finally {
-    if (mounted) saving.value = false
+    if (isMounted()) saving.value = false
   }
 }
 
 // 组件挂载时加载当前用户名
 onMounted(() => {
   void loadCurrentUsername()
-})
-
-onActivated(() => {
-  pageActive = true
-})
-
-onDeactivated(() => {
-  pageActive = false
-  closeSettingsNotification('user-settings')
-})
-
-onBeforeUnmount(() => {
-  mounted = false
-  pageActive = false
-  closeSettingsNotification('user-settings')
 })
 
 // 加载当前用户名
@@ -351,14 +317,14 @@ const loadCurrentUsername = async () => {
   userLoaded.value = false
   try {
     const user = await fetchCurrentUser(http)
-    if (!pageActive) return
+    if (!isActive()) return
     const loadedUsername = user.username.trim()
     formData.username = loadedUsername
     originalUsername.value = loadedUsername
     userLoaded.value = true
     markSaved({ username: originalUsername.value, password: '', confirmPassword: '' })
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     userLoaded.value = false
     originalUsername.value = ''
     resetDirty()
@@ -374,7 +340,7 @@ const loadCurrentUsername = async () => {
       description: failure.message,
     }
   } finally {
-    if (mounted) initialLoading.value = false
+    if (isMounted()) initialLoading.value = false
   }
 }
 </script>

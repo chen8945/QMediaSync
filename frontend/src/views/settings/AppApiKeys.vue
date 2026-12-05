@@ -187,7 +187,7 @@ import {
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { showOperationResult } from '@/utils/operationFeedback'
 import { formatUnixDateTime } from '@/utils/timeUtils'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
@@ -206,8 +206,8 @@ const createdKey = ref<CreatedApiKey | null>(null)
 const deletingIds = ref(new Set<number>())
 const { isMobile } = useDeviceType()
 let mounted = true
-const keysRequestGate = createActiveRequestGate(() => mounted)
-const createSubmitGate = createActiveRequestGate(() => mounted && createDialogVisible.value)
+const keysRequestGate = useActiveRequestGate()
+const createSubmitGate = useActiveRequestGate({ isActive: () => createDialogVisible.value })
 
 const invalidateCreateSubmit = () => {
   createSubmitGate.invalidate()
@@ -226,7 +226,6 @@ watch(
 
 onBeforeUnmount(() => {
   mounted = false
-  keysRequestGate.invalidate()
   invalidateCreateSubmit()
 })
 

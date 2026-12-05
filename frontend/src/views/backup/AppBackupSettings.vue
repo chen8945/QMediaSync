@@ -124,7 +124,6 @@
 import {
   ref,
   reactive,
-  onActivated,
   onBeforeUnmount,
   onDeactivated,
   onMounted,
@@ -137,8 +136,9 @@ import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import * as backupAPI from '@/api/backup'
 import { fetchCronTimes, systemSettingsPublicMessages } from '@/api/systemSettings'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
 import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
@@ -148,12 +148,10 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import {
-  closeSettingsNotification,
-  notifySettingsFeedback,
-  type SettingsFeedback,
-} from '@/utils/settingsFeedback'
+import type { SettingsFeedback } from '@/utils/settingsFeedback'
 
+const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['backup-settings'])
+const cronRequestGate = useActiveRequestGate()
 const http = useHttpClient()
 const { isMobile } = useDeviceType()
 
@@ -174,9 +172,6 @@ const cronTimesLoading = ref(false)
 const cronError = ref('')
 const backupCustomCron = shallowRef('')
 const loadError = ref<SettingsFeedback | null>(null)
-let mounted = true
-let pageActive = true
-const cronRequestGate = createActiveRequestGate(() => pageActive)
 let cronTimer: ReturnType<typeof setTimeout> | undefined
 const {
   isDirty,
@@ -199,7 +194,7 @@ const loadBackupConfig = async () => {
   loadError.value = null
   try {
     const config = await backupAPI.fetchBackupConfig(http)
-    if (!pageActive) return
+    if (!isActive()) return
     if (config) {
       const cronExpression = config.backup_cron || '0 3 * * *'
 
@@ -217,7 +212,7 @@ const loadBackupConfig = async () => {
       await loadCronTimes()
     }
   } catch (error: unknown) {
-    if (!pageActive) return
+    if (!isActive()) return
     resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '加载备份配置失败',
@@ -232,20 +227,20 @@ const loadBackupConfig = async () => {
       }
     }
   } finally {
-    if (mounted) configLoading.value = false
+    if (isMounted()) configLoading.value = false
   }
 }
 
 const saveConfig = async () => {
   if (!configLoaded.value || configLoading.value || configSaving.value) return
   configSaving.value = true
-  closeSettingsNotification('backup-settings')
+  close()
   const savedSnapshot = cloneSettingsValue(configForm)
   try {
     const result = await backupAPI.saveBackupConfig(http, savedSnapshot)
-    if (!pageActive) return
+    if (!isActive()) return
     markSaved(savedSnapshot)
-    notifySettingsFeedback(
+    notify(
       result.warnings.length
         ? {
             title: '配置已保存，尚未完全生效',
@@ -257,29 +252,25 @@ const saveConfig = async () => {
             type: 'success',
             description: result.message?.trim() || '备份配置保存成功',
           },
-      { scope: 'backup-settings' },
     )
     await loadCronTimes()
   } catch (error: unknown) {
-    if (!pageActive) return
+    if (!isActive()) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存备份配置失败',
       publicMessages: backupErrorMessages,
     })
     if (parsed.shouldNotify) {
       console.error('保存备份配置失败', parsed.diagnostics)
-      notifySettingsFeedback(
-        { title: '保存备份配置失败', type: 'error', description: parsed.message },
-        { scope: 'backup-settings' },
-      )
+      notify({ title: '保存备份配置失败', type: 'error', description: parsed.message })
     }
   } finally {
-    if (mounted) configSaving.value = false
+    if (isMounted()) configSaving.value = false
   }
 }
 
 const loadCronTimes = async () => {
-  if (!pageActive) return
+  if (!isActive()) return
   clearTimeout(cronTimer)
   const requestId = cronRequestGate.next()
   cronError.value = ''
@@ -329,23 +320,13 @@ onMounted(() => {
   loadBackupConfig()
 })
 
-onActivated(() => {
-  pageActive = true
-})
-
 onDeactivated(() => {
-  pageActive = false
-  cronRequestGate.invalidate()
   clearTimeout(cronTimer)
-  closeSettingsNotification('backup-settings')
+  cronTimesLoading.value = false
 })
 
 onBeforeUnmount(() => {
-  mounted = false
-  pageActive = false
-  cronRequestGate.invalidate()
   clearTimeout(cronTimer)
-  closeSettingsNotification('backup-settings')
 })
 </script>
 

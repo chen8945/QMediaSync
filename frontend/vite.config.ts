@@ -313,7 +313,7 @@ export default defineConfig(({ mode }) => ({
               name(moduleId, ctx) {
                 const normalized = moduleId.split('\\').join('/')
                 if (
-                  !/\/src\/(?:components\/common\/ResponsivePagination\.vue|components\/records\/|components\/queue\/(?!QueueStatsCard\.vue)|composables\/(?:useQueueMutationContext|useQueueMutations|useResponsiveRecordTable|useTransferQueuePage)\.ts)/.test(
+                  !/\/src\/(?:components\/common\/ResponsivePagination\.vue|components\/records\/|components\/queue\/(?!QueueStatsCard\.vue)|composables\/(?:useQueueMutations|useResponsiveRecordTable|useTransferQueuePage)\.ts)/.test(
                     normalized,
                   )
                 ) {

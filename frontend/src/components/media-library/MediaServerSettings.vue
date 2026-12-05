@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import {
   computed,
-  onBeforeUnmount,
   onDeactivated,
   onMounted,
   reactive,
@@ -25,9 +24,10 @@ import {
 } from '@/api/mediaLibrary'
 import { fetchCronTimes, systemSettingsPublicMessages } from '@/api/systemSettings'
 import { CRON_DEFAULTS, HTTP_URL_PATTERN } from '@/constants/validation'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useMediaLibrarySyncStatus } from '@/composables/useMediaLibrarySyncStatus'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
@@ -38,11 +38,7 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import {
-  closeSettingsNotification,
-  notifySettingsFeedback,
-  type SettingsFeedback,
-} from '@/utils/settingsFeedback'
+import type { SettingsFeedback } from '@/utils/settingsFeedback'
 import MediaWebhookSettings from './MediaWebhookSettings.vue'
 import MediaSyncStatus from './MediaSyncStatus.vue'
 
@@ -51,6 +47,9 @@ const props = defineProps<{ serverType: MediaServerType; active: boolean }>()
 const serverType = props.serverType
 const notificationScope = `media-library:${serverType}`
 const readbackScope = `media-library:${serverType}:readback`
+const { isMounted, close, notify } = useScopedSettingsFeedback([notificationScope, readbackScope])
+const cronGate = useActiveRequestGate()
+const libraryGate = useActiveRequestGate()
 const productName = serverType === 'emby' ? 'Emby' : 'Jellyfin'
 const http = useHttpClient()
 const { isMobile } = useDeviceType()
@@ -87,9 +86,6 @@ const cronTimesLoading = ref(false)
 const cronError = ref('')
 const loadError = ref<SettingsFeedback | null>(null)
 let lastSaveDescription = ''
-let mounted = true
-const cronGate = createActiveRequestGate(() => mounted)
-const libraryGate = createActiveRequestGate(() => mounted)
 type MediaServerDirtyState = {
   form: Omit<MediaLibraryConfig, 'path_mappings' | 'selected_libraries'>
   selectedLibraryIds: string[]
@@ -147,10 +143,14 @@ const failureMessage = (error: unknown, title: string) => {
   console.error(title, failure.diagnostics)
   return failure
 }
-const showActionFailure = (error: unknown, title: string, scope = notificationScope) => {
+const showActionFailure = (
+  error: unknown,
+  title: string,
+  scope: typeof notificationScope | typeof readbackScope = notificationScope,
+) => {
   const failure = failureMessage(error, title)
   if (failure) {
-    notifySettingsFeedback(
+    notify(
       {
         title:
           failure.kind === 'origin' || failure.kind === 'csrf' ? '请求被 QMediaSync 拒绝' : title,
@@ -172,10 +172,6 @@ const syncFailure = computed(() =>
 watch(syncFailure, (failure) => {
   if (failure?.shouldNotify) console.error(`查询 ${productName} 同步状态失败`, failure.diagnostics)
 })
-const clearActionNotifications = () => {
-  closeSettingsNotification(notificationScope)
-  closeSettingsNotification(readbackScope)
-}
 const formRules: FormRules = {
   server_url: [
     {
@@ -189,7 +185,7 @@ const loadConfig = async (afterSave = false) => {
   loadError.value = null
   try {
     const result = await fetchMediaLibraryConfig(http, serverType)
-    if (!mounted) return false
+    if (!isMounted()) return false
     Object.assign(form, defaults, result.exists ? result.config : {})
     form.server_url ??= ''
     form.api_key ??= ''
@@ -208,14 +204,14 @@ const loadConfig = async (afterSave = false) => {
     markSaved()
     return true
   } catch (error) {
-    if (!mounted) return false
+    if (!isMounted()) return false
     const title = afterSave
       ? `${productName} 配置已保存，但刷新失败`
       : `加载 ${productName} 配置失败`
     if (afterSave) {
       const failure = failureMessage(error, title)
       if (failure) {
-        notifySettingsFeedback(
+        notify(
           {
             title,
             type: 'error',
@@ -250,7 +246,7 @@ const loadLibraries = async (afterSave = false) => {
     if (!libraryGate.isCurrent(requestId)) return
     availableLibraries.value = result.libraries
     if (result.warnings.length) {
-      notifySettingsFeedback(
+      notify(
         {
           title: afterSave
             ? '配置已保存，媒体库清理未完成'
@@ -274,7 +270,7 @@ const loadLibraries = async (afterSave = false) => {
     if (afterSave) {
       const failure = failureMessage(error, title)
       if (failure) {
-        notifySettingsFeedback(
+        notify(
           {
             title,
             type: 'error',
@@ -296,11 +292,11 @@ const loadSettings = async () => {
   busy.value = true
   loadError.value = null
   lastSaveDescription = ''
-  clearActionNotifications()
+  close()
   try {
     if (await loadConfig()) await loadLibraries()
   } finally {
-    if (mounted) busy.value = false
+    if (isMounted()) busy.value = false
   }
 }
 const handleSyncModeChange = (value: number) => {
@@ -314,13 +310,13 @@ const save = async () => {
   try {
     await formRef.value.validate()
   } catch {
-    if (mounted) busy.value = false
+    if (isMounted()) busy.value = false
     return
   }
-  if (!mounted) return
+  if (!isMounted()) return
   loadError.value = null
   lastSaveDescription = ''
-  clearActionNotifications()
+  close()
   const savedSnapshot = cloneSettingsValue(getDirtyState())
   try {
     // 隐藏映射不提交，保留服务器上更新后的映射。
@@ -332,7 +328,7 @@ const save = async () => {
       api_key: form.api_key.trim(),
       selected_libraries: JSON.stringify(selectedLibraryIds.value),
     })
-    if (!mounted) return
+    if (!isMounted()) return
     savedEnabled.value = form.enabled
     savedSyncEnabled.value = Boolean(form.sync_enabled)
     savedConnection.value = Boolean(form.server_url.trim() && form.api_key.trim())
@@ -342,7 +338,7 @@ const save = async () => {
       ...result.warnings,
     ].join('；')
     lastSaveDescription = saveDescription
-    notifySettingsFeedback(
+    notify(
       {
         title: result.warnings.length ? '配置已保存，尚未完全生效' : '保存成功',
         type: result.warnings.length ? 'warning' : 'success',
@@ -353,9 +349,9 @@ const save = async () => {
     if (await loadConfig(true)) await loadLibraries(true)
     void refreshStatus()
   } catch (error) {
-    if (mounted) showActionFailure(error, `保存 ${productName} 配置失败`)
+    if (isMounted()) showActionFailure(error, `保存 ${productName} 配置失败`)
   } finally {
-    if (mounted) {
+    if (isMounted()) {
       busy.value = false
     }
   }
@@ -364,11 +360,11 @@ const extract = async () => {
   if (busy.value || syncStartLoading.value || !savedEnabled.value || !savedConnection.value) return
   libraryGate.invalidate()
   busy.value = true
-  clearActionNotifications()
+  close()
   try {
     const result = await extractMediaLibraryMediaInfo(http, serverType)
-    if (mounted) {
-      notifySettingsFeedback(
+    if (isMounted()) {
+      notify(
         {
           title: '触发提取媒体信息成功',
           type: result.warnings.length ? 'warning' : 'success',
@@ -384,20 +380,20 @@ const extract = async () => {
       )
     }
   } catch (error) {
-    if (mounted) showActionFailure(error, '触发提取媒体信息失败')
+    if (isMounted()) showActionFailure(error, '触发提取媒体信息失败')
   } finally {
-    if (mounted) busy.value = false
+    if (isMounted()) busy.value = false
   }
 }
 const startSync = async () => {
   if (isStartSyncDisabled.value) return
   libraryGate.invalidate()
   syncStartLoading.value = true
-  clearActionNotifications()
+  close()
   try {
     const result = await startMediaLibrarySync(http, serverType)
-    if (!mounted) return
-    notifySettingsFeedback(
+    if (!isMounted()) return
+    notify(
       {
         title: '同步请求已受理',
         type: result.warnings.length ? 'warning' : 'success',
@@ -409,9 +405,9 @@ const startSync = async () => {
     )
     await refreshStatus(true)
   } catch (error) {
-    if (mounted) showActionFailure(error, `启动 ${productName} 同步失败`)
+    if (isMounted()) showActionFailure(error, `启动 ${productName} 同步失败`)
   } finally {
-    if (mounted) syncStartLoading.value = false
+    if (isMounted()) syncStartLoading.value = false
   }
 }
 const fetchCronNextTimes = async () => {
@@ -455,19 +451,13 @@ watch(
   () => props.active,
   (active) => {
     if (!active) {
-      clearActionNotifications()
+      close()
     }
   },
 )
 onMounted(loadSettings)
 onDeactivated(() => {
-  clearActionNotifications()
-})
-onBeforeUnmount(() => {
-  mounted = false
-  cronGate.invalidate()
-  libraryGate.invalidate()
-  clearActionNotifications()
+  cronTimesLoading.value = false
 })
 </script>
 

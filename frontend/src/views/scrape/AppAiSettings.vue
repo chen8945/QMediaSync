@@ -127,16 +127,7 @@
 </template>
 
 <script setup lang="ts">
-import {
-  reactive,
-  ref,
-  onActivated,
-  onBeforeUnmount,
-  onDeactivated,
-  onMounted,
-  useTemplateRef,
-  watch,
-} from 'vue'
+import { reactive, ref, onMounted, useTemplateRef, watch } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { Check, Refresh } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
@@ -148,6 +139,7 @@ import {
   scrapeSettingsPublicMessages,
 } from '@/api/scrapeSettings'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
@@ -155,11 +147,7 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import {
-  closeSettingsNotification,
-  notifySettingsFeedback,
-  type SettingsFeedback,
-} from '@/utils/settingsFeedback'
+import type { SettingsFeedback } from '@/utils/settingsFeedback'
 
 interface AiSettings {
   aiBaseUrl: string
@@ -170,6 +158,7 @@ interface AiSettings {
 
 const saveScope = 'ai-settings:save'
 const testScope = 'ai-settings:test'
+const { isMounted, isActive, close, notify } = useScopedSettingsFeedback([saveScope, testScope])
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
 const loading = ref(false)
@@ -177,8 +166,6 @@ const settingsLoaded = ref(false)
 const testing = ref(false)
 const loadError = ref<SettingsFeedback | null>(null)
 const formRef = useTemplateRef<FormInstance>('formRef')
-let mounted = true
-let pageActive = true
 
 // 表单数据
 const formData = reactive<AiSettings>({
@@ -231,29 +218,9 @@ watch([() => formData.aiBaseUrl, () => formData.aiApiKey, () => formData.aiModel
   formRef.value?.clearValidate(['aiApiKey', 'aiModelName'])
 })
 
-const clearNotifications = () => {
-  closeSettingsNotification(saveScope)
-  closeSettingsNotification(testScope)
-}
-
 // 页面挂载时获取当前设置
 onMounted(async () => {
   await fetchAiSettings()
-})
-
-onActivated(() => {
-  pageActive = true
-})
-
-onDeactivated(() => {
-  pageActive = false
-  clearNotifications()
-})
-
-onBeforeUnmount(() => {
-  mounted = false
-  pageActive = false
-  clearNotifications()
 })
 
 // 获取 AI 设置
@@ -262,9 +229,9 @@ async function fetchAiSettings() {
   try {
     loading.value = true
     loadError.value = null
-    closeSettingsNotification(saveScope)
+    close(saveScope)
     const settings = await getAiSettings(http)
-    if (!pageActive) return
+    if (!isActive()) return
     formData.aiBaseUrl = settings.ai_base_url || ''
     formData.aiApiKey = settings.ai_api_key || ''
     formData.aiModelName = settings.ai_model_name || ''
@@ -272,7 +239,7 @@ async function fetchAiSettings() {
     settingsLoaded.value = true
     markSaved()
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '获取 AI 设置失败，请稍后重试',
@@ -286,7 +253,7 @@ async function fetchAiSettings() {
       description: parsed.message,
     }
   } finally {
-    if (mounted) loading.value = false
+    if (isMounted()) loading.value = false
   }
 }
 
@@ -300,15 +267,15 @@ const buildSettingsPayload = () => ({
 // 保存 AI 设置
 async function saveSettings() {
   if (!settingsLoaded.value || loading.value || testing.value) return
-  if (!(await formRef.value?.validate().catch(() => false)) || !pageActive) return
+  if (!(await formRef.value?.validate().catch(() => false)) || !isActive()) return
   try {
     loading.value = true
     loadError.value = null
-    closeSettingsNotification(saveScope)
+    close(saveScope)
 
     const payload = buildSettingsPayload()
     const result = await saveAiSettings(http, payload)
-    if (!pageActive) return
+    if (!isActive()) return
     markSaved({
       aiBaseUrl: payload.ai_base_url,
       aiApiKey: payload.ai_api_key,
@@ -316,7 +283,7 @@ async function saveSettings() {
       ai_timeout: payload.ai_timeout,
     })
 
-    notifySettingsFeedback(
+    notify(
       {
         title: result.warnings.length ? '设置已保存，尚未完全生效' : '保存成功',
         type: result.warnings.length ? 'warning' : 'success',
@@ -327,34 +294,31 @@ async function saveSettings() {
       { scope: saveScope },
     )
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存 AI 设置失败，请稍后重试',
       publicMessages: scrapeSettingsPublicMessages,
     })
     if (!parsed.shouldNotify) return
     console.error('保存 AI 设置失败：', parsed.diagnostics)
-    notifySettingsFeedback(
-      { title: '保存失败', type: 'error', description: parsed.message },
-      { scope: saveScope },
-    )
+    notify({ title: '保存失败', type: 'error', description: parsed.message }, { scope: saveScope })
   } finally {
-    if (mounted) loading.value = false
+    if (isMounted()) loading.value = false
   }
 }
 
 // 测试 AI 连通性
 async function testConnection() {
   if (loading.value || testing.value) return
-  if (!(await formRef.value?.validate().catch(() => false)) || !pageActive) return
+  if (!(await formRef.value?.validate().catch(() => false)) || !isActive()) return
   try {
     testing.value = true
-    closeSettingsNotification(testScope)
+    close(testScope)
 
     const result = await testAiConnection(http, buildSettingsPayload())
-    if (!pageActive) return
+    if (!isActive()) return
 
-    notifySettingsFeedback(
+    notify(
       {
         title: '测试成功',
         type: result.warnings.length ? 'warning' : 'success',
@@ -365,19 +329,16 @@ async function testConnection() {
       { scope: testScope },
     )
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     const parsed = parseHttpError(error, {
       fallbackMessage: 'AI 服务连通性测试失败，请检查设置',
       publicMessages: scrapeSettingsPublicMessages,
     })
     if (!parsed.shouldNotify) return
     console.error('测试 AI 连通性失败：', parsed.diagnostics)
-    notifySettingsFeedback(
-      { title: '测试失败', type: 'error', description: parsed.message },
-      { scope: testScope },
-    )
+    notify({ title: '测试失败', type: 'error', description: parsed.message }, { scope: testScope })
   } finally {
-    if (mounted) testing.value = false
+    if (isMounted()) testing.value = false
   }
 }
 </script>

@@ -389,11 +389,12 @@ import { ElMessage, ElMessageBox, type TableInstance } from 'element-plus'
 import { ArrowDown, Back, FolderAdd, Refresh } from '@element-plus/icons-vue'
 import type { CloudAccount } from '@/types/account'
 import type { FileSystemItem, FileOperationType, DirInfo } from '@/types/files'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
 import { browseSortQuery, useBrowseSort } from '@/composables/useBrowseSort'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useHttpClient } from '@/http/client'
+import { useOperationContext } from '@/composables/useOperationContext'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { accountPublicMessages, listAccounts } from '@/api/accounts'
 import { usePageScrollRestore } from '@/composables/usePageScrollRestore'
@@ -576,11 +577,9 @@ const handleRowContextMenu = (row: FileSystemItem, _column: unknown, event?: Mou
 const closeOperationMenu = () => {
   fileOperationMenuRef.value?.close?.()
 }
-const getPageScrollContainer = () =>
-  pageContainerRef.value?.closest<HTMLElement>('.main-content') ?? pageContainerRef.value
 const { cancelPendingRestore } = usePageScrollRestore({
   pageKey: 'file-manager',
-  getScrollContainer: getPageScrollContainer,
+  getScrollContainer: pageContainerRef,
   isReady: () => hasLoaded.value,
 })
 const currentPath = computed({
@@ -713,8 +712,17 @@ const {
 let fileListAbortController: AbortController | null = null
 const pendingFileListRefresh = ref<LoadFileListOptions | null>(null)
 let isPageActive = false
-const accountListRequestGate = createActiveRequestGate(() => isPageActive)
-const fileListRequestGate = createActiveRequestGate(() => isPageActive)
+const accountListRequestGate = useActiveRequestGate({ isActive: () => isPageActive })
+const fileListRequestGate = useActiveRequestGate({ isActive: () => isPageActive })
+const fileOperationContext = useOperationContext({
+  isActive: () => isPageActive,
+  onInvalidate: () => {
+    closeOperationMenu()
+    resetStrmTargetDialog()
+    resetCreateDirectoryDialog()
+    resetFileTargetDialog()
+  },
+})
 
 const showCreateDialog = ref(false)
 const createLoading = ref(false)
@@ -729,7 +737,6 @@ const strmOperationContext = ref<FileOperationContextSnapshot | null>(null)
 const createDirectoryOperationContext = ref<FileOperationContextSnapshot | null>(null)
 const strmGenerateLoading = ref(false)
 const isBatchStrmOperation = ref(false)
-const contextVersion = ref(0)
 
 type BatchFileTargetOperation = 'move' | 'copy'
 
@@ -807,7 +814,7 @@ function createFileOperationContextSnapshot(): FileOperationContextSnapshot {
     parentId: getCurrentParentId(),
     parentPath: getCurrentParentPath(),
     sourceType: account?.source_type ?? null,
-    contextVersion: contextVersion.value,
+    contextVersion: fileOperationContext.version.value,
   }
 }
 
@@ -819,7 +826,7 @@ function isFileOperationContextCurrent(
     !!snapshot &&
     snapshot.accountId === selectedAccountId.value &&
     snapshot.parentId === getCurrentParentId() &&
-    snapshot.contextVersion === contextVersion.value
+    snapshot.contextVersion === fileOperationContext.version.value
   )
 }
 
@@ -882,14 +889,6 @@ function handleFileTargetDialogCancel() {
   resetFileTargetDialog()
 }
 
-function invalidateFileOperationContext() {
-  closeOperationMenu()
-  contextVersion.value += 1
-  resetStrmTargetDialog()
-  resetCreateDirectoryDialog()
-  resetFileTargetDialog()
-}
-
 function clearFileSelection() {
   selectedFileItems.value = []
   fileTableRef.value?.clearSelection?.()
@@ -934,8 +933,7 @@ watch(isMobile, () => {
 })
 
 function clearFileListForContextSwitch() {
-  cancelPendingRestore()
-  invalidateFileOperationContext()
+  fileOperationContext.invalidate()
   fileListRequestGate.invalidate()
   fileListAbortController?.abort()
   fileList.value = []
@@ -945,7 +943,6 @@ function clearFileListForContextSwitch() {
 }
 
 function clearFileListForPageChange() {
-  cancelPendingRestore()
   closeOperationMenu()
   fileListRequestGate.invalidate()
   fileListAbortController?.abort()
@@ -1004,7 +1001,6 @@ async function loadAccountList() {
       selectedAccountId.value = null
       setPathItems([])
       pageStateStore.setPagination('file-manager', 1, pageState.pageSize)
-      pageStateStore.setScrollTop('file-manager', 0)
       clearFileListForContextSwitch()
     } else if (!selectedAccountId.value && pathItems.value.length > 0) {
       setPathItems([])
@@ -1097,7 +1093,6 @@ async function loadFileList(options: LoadFileListOptions = {}) {
 
       const pageStart = (currentPage.value - 1) * pageSize.value
       if (responseTotal > 0 && pageStart >= responseTotal) {
-        cancelPendingRestore()
         clearFileSelection()
         pageStateStore.setPagination('file-manager', 1, pageSize.value)
         await loadFileList({ refresh: options.refresh })
@@ -1161,6 +1156,7 @@ async function handleRefreshFileList() {
 }
 
 function handleSortChange(value: BrowseSortValue) {
+  cancelPendingRestore()
   chooseSort(value)
   pageStateStore.setPagination('file-manager', 1, pageState.pageSize)
   loadFileListForContextSwitch()
@@ -1775,11 +1771,8 @@ async function activateFileManagerPage() {
 function deactivateFileManagerPage() {
   isPageActive = false
   pendingFileListRefresh.value = null
-  accountListRequestGate.invalidate()
-  fileListRequestGate.invalidate()
   fileListAbortController?.abort()
   clearFileSelection()
-  invalidateFileOperationContext()
 }
 
 // 页面生命周期
@@ -1789,12 +1782,7 @@ onActivated(activateFileManagerPage)
 
 onDeactivated(deactivateFileManagerPage)
 
-onUnmounted(() => {
-  deactivateFileManagerPage()
-  accountListRequestGate.invalidate()
-  fileListRequestGate.invalidate()
-  fileListAbortController?.abort()
-})
+onUnmounted(deactivateFileManagerPage)
 </script>
 
 <style scoped>

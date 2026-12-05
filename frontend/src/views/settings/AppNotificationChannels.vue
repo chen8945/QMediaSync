@@ -304,7 +304,7 @@ import type { SettingsSaveResult } from '@/api/types'
 import { useHttpClient } from '@/http/client'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { showOperationResult } from '@/utils/operationFeedback'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveIconButton from '@/components/common/ResponsiveIconButton.vue'
@@ -359,11 +359,17 @@ const currentChannel = ref<NotificationChannel | null>(null)
 const currentRules = ref<NotificationRule[]>([])
 const rulesLoading = ref(false)
 let isActive = true
-const channelsRequestGate = createActiveRequestGate(() => isActive)
-const rulesRequestGate = createActiveRequestGate(() => isActive && rulesDialogVisible.value)
-const editRequestGate = createActiveRequestGate(() => isActive)
-const createSubmitGate = createActiveRequestGate(() => isActive && createDialogVisible.value)
-const editSubmitGate = createActiveRequestGate(() => isActive && editDialogVisible.value)
+const channelsRequestGate = useActiveRequestGate({ isActive: () => isActive })
+const rulesRequestGate = useActiveRequestGate({
+  isActive: () => isActive && rulesDialogVisible.value,
+})
+const editRequestGate = useActiveRequestGate({ isActive: () => isActive })
+const createSubmitGate = useActiveRequestGate({
+  isActive: () => isActive && createDialogVisible.value,
+})
+const editSubmitGate = useActiveRequestGate({
+  isActive: () => isActive && editDialogVisible.value,
+})
 const invalidateRulesRequest = () => {
   rulesRequestGate.invalidate()
   rulesLoading.value = false
@@ -400,7 +406,6 @@ watch(
 )
 onBeforeUnmount(() => {
   isActive = false
-  channelsRequestGate.invalidate()
   loading.value = false
   invalidateRulesRequest()
   invalidateEditRequest()

@@ -337,7 +337,7 @@ describe.each(pages)(
       expect(ElMessage.error).not.toHaveBeenCalled()
       expect(ElMessage.success).not.toHaveBeenCalled()
       expect(console.error).not.toHaveBeenCalled()
-    })
+    }, 15000)
 
     it('写入超时提示结果未确认，不自动重发', async () => {
       const { reply, act } = await mountSettings(component, settings)

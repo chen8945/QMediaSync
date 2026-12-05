@@ -322,7 +322,7 @@
 </template>
 
 <script setup lang="ts">
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useDirectoryOperationRefresh } from '@/composables/useDirectoryOperationRefresh'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
@@ -412,7 +412,7 @@ const syncPathLoadError = ref('')
 let syncPathRequestId = 0
 type PathRefreshMode = 'snapshot' | 'status'
 let isPageActive = true
-const accountsRequestGate = createActiveRequestGate(() => isPageActive)
+const accountsRequestGate = useActiveRequestGate({ isActive: () => isPageActive })
 let pathRefreshGeneration = 0
 let pathRefreshInFlight = false
 let pendingPathRefresh: PathRefreshMode | null = null
@@ -446,7 +446,6 @@ watch(
 
 onBeforeUnmount(() => {
   deactivatePathRefresh()
-  accountsRequestGate.invalidate()
   syncPathRequestId += 1
 })
 

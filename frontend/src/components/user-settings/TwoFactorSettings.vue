@@ -1,13 +1,5 @@
 <script setup lang="ts">
-import {
-  onActivated,
-  onBeforeUnmount,
-  onDeactivated,
-  onMounted,
-  reactive,
-  shallowRef,
-  useTemplateRef,
-} from 'vue'
+import { onMounted, reactive, shallowRef, useTemplateRef } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { Key, CircleCheck, Lock } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
@@ -19,12 +11,12 @@ import {
   userSettingsPublicMessages,
 } from '@/api/userSettings'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import { parseHttpError } from '@/http/errors'
-import { closeSettingsNotification, notifySettingsFeedback } from '@/utils/settingsFeedback'
 import type * as QRCodeNamespace from 'qrcode'
 
 type QrCodeModule = typeof QRCodeNamespace & {
@@ -42,10 +34,12 @@ interface TwoFactorSetupData {
 
 const twoFactorScope = 'user-settings:2fa'
 const readbackScope = 'user-settings:2fa:readback'
+const { isMounted, isActive, close, notify } = useScopedSettingsFeedback([
+  twoFactorScope,
+  readbackScope,
+])
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
-let mounted = true
-let pageActive = true
 
 const enableFormRef = useTemplateRef<FormInstance>('enableFormRef')
 const disableFormRef = useTemplateRef<FormInstance>('disableFormRef')
@@ -76,19 +70,18 @@ const disableRules: FormRules = {
   totpCode: [{ required: true, message: '请输入当前动态验证码', trigger: 'blur' }],
 }
 
-const clearNotifications = () => {
-  closeSettingsNotification(twoFactorScope)
-  closeSettingsNotification(readbackScope)
-}
-
-const reportError = (error: unknown, title: string, scope = twoFactorScope) => {
+const reportError = (
+  error: unknown,
+  title: string,
+  scope: typeof twoFactorScope | typeof readbackScope = twoFactorScope,
+) => {
   const failure = parseHttpError(error, {
     publicMessages: userSettingsPublicMessages,
     fallbackMessage: title,
   })
   if (!failure.shouldNotify) return
   console.error(title, failure.diagnostics)
-  notifySettingsFeedback(
+  notify(
     {
       title,
       type: 'error',
@@ -101,33 +94,33 @@ const reportError = (error: unknown, title: string, scope = twoFactorScope) => {
 const loadTwoFactorStatus = async (afterMutation = false) => {
   try {
     const data = await fetchTwoFactorStatus(http)
-    if (!pageActive) return
+    if (!isActive()) return
     twoFactorStatus.enabled = data.enabled
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     reportError(error, '加载两步验证状态失败', afterMutation ? readbackScope : twoFactorScope)
   }
 }
 
 const setupTwoFactor = async () => {
   if (twoFactorLoading.value || twoFactorSubmitting.value) return
-  clearNotifications()
+  close()
   twoFactorLoading.value = true
   try {
     const data = await requestTwoFactorSetup(http)
-    if (!pageActive) return
+    if (!isActive()) return
     const qrCodeModule = (await import('qrcode')) as QrCodeModule
     const toDataURL = qrCodeModule.default?.toDataURL ?? qrCodeModule.toDataURL
     const qrCode = await toDataURL(data.otpauth_url)
-    if (!pageActive) return
+    if (!isActive()) return
     twoFactorSetup.secret = data.secret
     twoFactorSetup.otpauth_url = data.otpauth_url
     twoFactorQrCode.value = qrCode
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     reportError(error, '生成两步验证密钥失败')
   } finally {
-    if (mounted) twoFactorLoading.value = false
+    if (isMounted()) twoFactorLoading.value = false
   }
 }
 
@@ -136,13 +129,13 @@ const enableTwoFactor = async () => {
   const valid = enableFormRef.value?.validate
     ? await enableFormRef.value.validate().catch(() => false)
     : Boolean(twoFactorEnableForm.enableCode)
-  if (!valid || !pageActive) return
-  clearNotifications()
+  if (!valid || !isActive()) return
+  close()
   twoFactorSubmitting.value = true
   try {
     const result = await requestTwoFactorEnable(http, twoFactorEnableForm.enableCode)
-    if (!pageActive) return
-    notifySettingsFeedback(
+    if (!isActive()) return
+    notify(
       {
         title: result.warnings.length ? '两步验证已启用，存在提醒' : '两步验证已启用',
         type: result.warnings.length ? 'warning' : 'success',
@@ -159,10 +152,10 @@ const enableTwoFactor = async () => {
     enableFormRef.value?.clearValidate()
     await loadTwoFactorStatus(true)
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     reportError(error, '启用两步验证失败')
   } finally {
-    if (mounted) twoFactorSubmitting.value = false
+    if (isMounted()) twoFactorSubmitting.value = false
   }
 }
 
@@ -171,16 +164,16 @@ const disableTwoFactor = async () => {
   const valid = disableFormRef.value?.validate
     ? await disableFormRef.value.validate().catch(() => false)
     : Boolean(twoFactorDisableForm.password && twoFactorDisableForm.totpCode)
-  if (!valid || !pageActive) return
-  clearNotifications()
+  if (!valid || !isActive()) return
+  close()
   twoFactorSubmitting.value = true
   try {
     const result = await requestTwoFactorDisable(http, {
       password: twoFactorDisableForm.password,
       totp_code: twoFactorDisableForm.totpCode,
     })
-    if (!pageActive) return
-    notifySettingsFeedback(
+    if (!isActive()) return
+    notify(
       {
         title: result.warnings.length ? '两步验证已关闭，存在提醒' : '两步验证已关闭',
         type: result.warnings.length ? 'warning' : 'success',
@@ -195,30 +188,15 @@ const disableTwoFactor = async () => {
     disableFormRef.value?.clearValidate()
     await loadTwoFactorStatus(true)
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     reportError(error, '关闭两步验证失败')
   } finally {
-    if (mounted) twoFactorSubmitting.value = false
+    if (isMounted()) twoFactorSubmitting.value = false
   }
 }
 
 onMounted(() => {
   void loadTwoFactorStatus()
-})
-
-onActivated(() => {
-  pageActive = true
-})
-
-onDeactivated(() => {
-  pageActive = false
-  clearNotifications()
-})
-
-onBeforeUnmount(() => {
-  mounted = false
-  pageActive = false
-  clearNotifications()
 })
 </script>
 

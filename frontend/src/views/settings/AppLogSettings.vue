@@ -2,21 +2,18 @@
 import type { LogLevel } from '@/types/log'
 import { isLogLevel, LOG_LEVEL_OPTIONS } from '@/utils/logLevel'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useHttpClient } from '@/http/client'
 import { Check } from '@element-plus/icons-vue'
-import { onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, shallowRef } from 'vue'
+import { onMounted, reactive, shallowRef } from 'vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import {
-  closeSettingsNotification,
-  notifySettingsFeedback,
-  type SettingsFeedback,
-} from '@/utils/settingsFeedback'
+import type { SettingsFeedback } from '@/utils/settingsFeedback'
 import { parseHttpError } from '@/http/errors'
 import {
   fetchLogSettings,
@@ -24,13 +21,12 @@ import {
   systemSettingsPublicMessages,
 } from '@/api/systemSettings'
 
+const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['log-settings'])
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
 const loading = shallowRef(false)
 const configLoaded = shallowRef(false)
 const loadError = shallowRef<SettingsFeedback | null>(null)
-let mounted = true
-let pageActive = true
 const LOG_ROTATION_LIMITS = {
   maxSizeMB: { min: 1, max: 1024 },
   maxBackups: { min: 1, max: 100 },
@@ -103,7 +99,7 @@ async function fetchLogSetting() {
   try {
     loading.value = true
     const settings = await fetchLogSettings(http)
-    if (!pageActive) return
+    if (!isActive()) return
     formData.level = normalizeLevel(settings.level)
     formData.maxSizeMB = normalizeNumber(settings.maxSizeMB, 10)
     formData.maxBackups = normalizeNumber(settings.maxBackups, 15)
@@ -111,7 +107,7 @@ async function fetchLogSetting() {
     configLoaded.value = true
     markSaved()
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '获取日志设置失败，请稍后重试',
@@ -125,23 +121,20 @@ async function fetchLogSetting() {
       description: parsed.message,
     }
   } finally {
-    if (mounted) loading.value = false
+    if (isMounted()) loading.value = false
   }
 }
 
 async function saveLogSetting() {
   if (!configLoaded.value || loading.value) return
-  closeSettingsNotification('log-settings')
+  close()
   const validationError = validateLogSettingForm()
   if (validationError) {
-    notifySettingsFeedback(
-      {
-        title: '保存失败',
-        type: 'error',
-        description: validationError,
-      },
-      { scope: 'log-settings' },
-    )
+    notify({
+      title: '保存失败',
+      type: 'error',
+      description: validationError,
+    })
     return
   }
 
@@ -153,60 +146,39 @@ async function saveLogSetting() {
       maxBackups: formData.maxBackups,
       maxAgeDays: formData.maxAgeDays,
     })
-    if (!pageActive) return
+    if (!isActive()) return
     formData.level = normalizeLevel(settings.level)
     formData.maxSizeMB = normalizeNumber(settings.maxSizeMB, formData.maxSizeMB)
     formData.maxBackups = normalizeNumber(settings.maxBackups, formData.maxBackups)
     formData.maxAgeDays = normalizeNumber(settings.maxAgeDays, formData.maxAgeDays)
     markSaved()
-    notifySettingsFeedback(
-      {
-        title: settings.warnings.length ? '设置已保存，尚未完全生效' : '保存成功',
-        type: settings.warnings.length ? 'warning' : 'success',
-        description: settings.warnings.length
-          ? [settings.message?.trim(), ...settings.warnings].filter(Boolean).join('；')
-          : settings.message?.trim() || '日志设置已保存',
-      },
-      { scope: 'log-settings' },
-    )
+    notify({
+      title: settings.warnings.length ? '设置已保存，尚未完全生效' : '保存成功',
+      type: settings.warnings.length ? 'warning' : 'success',
+      description: settings.warnings.length
+        ? [settings.message?.trim(), ...settings.warnings].filter(Boolean).join('；')
+        : settings.message?.trim() || '日志设置已保存',
+    })
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存日志设置失败，请稍后重试',
       publicMessages: systemSettingsPublicMessages,
     })
     if (!parsed.shouldNotify) return
     console.error('保存日志设置失败：', parsed.diagnostics)
-    notifySettingsFeedback(
-      {
-        title: '保存失败',
-        type: 'error',
-        description: parsed.message,
-      },
-      { scope: 'log-settings' },
-    )
+    notify({
+      title: '保存失败',
+      type: 'error',
+      description: parsed.message,
+    })
   } finally {
-    if (mounted) loading.value = false
+    if (isMounted()) loading.value = false
   }
 }
 
 onMounted(() => {
   void fetchLogSetting()
-})
-
-onActivated(() => {
-  pageActive = true
-})
-
-onDeactivated(() => {
-  pageActive = false
-  closeSettingsNotification('log-settings')
-})
-
-onBeforeUnmount(() => {
-  mounted = false
-  pageActive = false
-  closeSettingsNotification('log-settings')
 })
 </script>
 

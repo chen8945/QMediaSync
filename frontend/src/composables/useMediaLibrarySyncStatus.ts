@@ -5,7 +5,7 @@ import {
   type MediaLibrarySyncInfo,
   type MediaServerType,
 } from '@/api/mediaLibrary'
-import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { parseHttpError } from '@/http/errors'
 
 export function useMediaLibrarySyncStatus(
@@ -23,7 +23,7 @@ export function useMediaLibrarySyncStatus(
   let errorNotified = false
   let timer: ReturnType<typeof setTimeout> | undefined
   const visible = () => mounted && active.value && !document.hidden
-  const gate = createActiveRequestGate(visible)
+  const gate = useActiveRequestGate({ isActive: visible })
 
   const stop = () => {
     clearTimeout(timer)
@@ -79,7 +79,6 @@ export function useMediaLibrarySyncStatus(
   onBeforeUnmount(() => {
     mounted = false
     stop()
-    gate.invalidate()
     document.removeEventListener('visibilitychange', updateVisibility)
   })
   return { status, error, running, refresh }

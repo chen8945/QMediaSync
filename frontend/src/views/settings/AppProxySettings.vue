@@ -100,17 +100,10 @@ import {
 } from '@/constants/validation'
 import { useHttpClient } from '@/http/client'
 import { Connection, Check } from '@element-plus/icons-vue'
-import {
-  onActivated,
-  onBeforeUnmount,
-  onDeactivated,
-  onMounted,
-  reactive,
-  ref,
-  useTemplateRef,
-} from 'vue'
+import { onMounted, reactive, ref, useTemplateRef } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
@@ -118,20 +111,20 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import {
-  closeSettingsNotification,
-  notifySettingsFeedback,
-  type SettingsFeedback,
-} from '@/utils/settingsFeedback'
+import type { SettingsFeedback } from '@/utils/settingsFeedback'
 const { isMobile: checkIsMobile } = useDeviceType()
 interface ProxyData {
   proxy_url: string
 }
 
+const proxyScope = 'proxy-settings'
+const readbackScope = 'proxy-settings:readback'
+const { isMounted, isActive, close, notify } = useScopedSettingsFeedback([
+  proxyScope,
+  readbackScope,
+])
 const http = useHttpClient()
 const formRef = useTemplateRef<FormInstance>('formRef')
-let mounted = true
-let pageActive = true
 
 // 代理相关状态
 const proxyLoading = ref(false)
@@ -251,11 +244,6 @@ const proxyRules: FormRules = {
   ],
 }
 
-const clearProxyNotifications = () => {
-  closeSettingsNotification('proxy-settings')
-  closeSettingsNotification('proxy-settings:readback')
-}
-
 const shouldPreserveProxyCredentials = (): boolean =>
   credentialsMasked.value && !proxyCredentialsEdited.value
 
@@ -292,13 +280,13 @@ const testProxy = async () => {
   const valid = formRef.value?.validate
     ? await formRef.value.validate().catch(() => false)
     : !validateProxyUrl(trimmedUrl)
-  if (!valid || !pageActive) {
+  if (!valid || !isActive()) {
     return
   }
 
   try {
     testingProxy.value = true
-    clearProxyNotifications()
+    close()
 
     // 与校验用的是同一份规范化结果，否则带首尾空白的地址会通过校验但在后端解析失败
     const requestData = {
@@ -307,8 +295,8 @@ const testProxy = async () => {
     }
 
     const result = await testProxyConnection(http, requestData)
-    if (!pageActive) return
-    notifySettingsFeedback(
+    if (!isActive()) return
+    notify(
       {
         title: '代理测试成功',
         type: result.warnings.length ? 'warning' : 'success',
@@ -316,14 +304,14 @@ const testProxy = async () => {
           ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
           : result.message?.trim() || '代理服务器连接正常，可以正常使用',
       },
-      { scope: 'proxy-settings' },
+      { scope: proxyScope },
     )
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     const feedback = buildProxyFailureFeedback(error, '代理测试失败')
-    if (feedback) notifySettingsFeedback(feedback, { scope: 'proxy-settings' })
+    if (feedback) notify(feedback, { scope: proxyScope })
   } finally {
-    if (mounted) testingProxy.value = false
+    if (isMounted()) testingProxy.value = false
   }
 }
 
@@ -341,13 +329,13 @@ const saveProxy = async () => {
   const valid = formRef.value?.validate
     ? await formRef.value.validate().catch(() => false)
     : !trimmedUrl || !validateProxyUrl(trimmedUrl)
-  if (!valid || !pageActive) {
+  if (!valid || !isActive()) {
     return
   }
 
   try {
     proxyLoading.value = true
-    clearProxyNotifications()
+    close()
 
     const requestData = {
       http_proxy: trimmedUrl,
@@ -360,23 +348,23 @@ const saveProxy = async () => {
       proxyCredentialsEdited: proxyCredentialsEdited.value,
     }
     const result = await saveProxySettings(http, requestData)
-    if (!pageActive) return
+    if (!isActive()) return
     markSaved(savedSnapshot)
     const hasWarnings = result.warnings.length > 0
     if (hasWarnings) {
-      notifySettingsFeedback(
+      notify(
         {
           title: '代理设置已保存，尚未完全生效',
           type: 'warning',
           description: [result.message?.trim(), ...result.warnings].filter(Boolean).join('；'),
         },
-        { scope: 'proxy-settings' },
+        { scope: proxyScope },
       )
     }
     // 脱敏回读失败保留用户输入和已提交配置的应用警告。
     if (!(await loadProxy('代理设置已保存，但刷新失败', hasWarnings))) return
-    if (!pageActive || hasWarnings) return
-    notifySettingsFeedback(
+    if (!isActive() || hasWarnings) return
+    notify(
       {
         title: '代理设置已保存',
         type: 'success',
@@ -384,14 +372,14 @@ const saveProxy = async () => {
           result.message?.trim() ||
           (proxyData.proxy_url ? '已设置代理服务器' : '已清除代理设置，使用直连网络'),
       },
-      { scope: 'proxy-settings' },
+      { scope: proxyScope },
     )
   } catch (error) {
-    if (!pageActive) return
+    if (!isActive()) return
     const feedback = buildProxyFailureFeedback(error, '保存代理设置失败')
-    if (feedback) notifySettingsFeedback(feedback, { scope: 'proxy-settings' })
+    if (feedback) notify(feedback, { scope: proxyScope })
   } finally {
-    if (mounted) proxyLoading.value = false
+    if (isMounted()) proxyLoading.value = false
   }
 }
 
@@ -402,7 +390,7 @@ const loadProxy = async (refreshFailureTitle?: string, preserveActiveWarning = f
   if (!proxyConfigLoaded.value) loadError.value = null
   try {
     const data = await fetchProxySettings(http)
-    if (!pageActive) return false
+    if (!isActive()) return false
     proxyData.proxy_url = data.http_proxy
     credentialsMasked.value = data.credentials_masked === '1'
     proxyCredentialsEdited.value = false
@@ -412,7 +400,7 @@ const loadProxy = async (refreshFailureTitle?: string, preserveActiveWarning = f
     markSaved()
     return true
   } catch (error) {
-    if (!pageActive) return false
+    if (!isActive()) return false
     if (!proxyConfigLoaded.value) resetDirty()
     const feedback = buildProxyFailureFeedback(
       error,
@@ -423,34 +411,19 @@ const loadProxy = async (refreshFailureTitle?: string, preserveActiveWarning = f
       if (!proxyConfigLoaded.value && !refreshFailureTitle) {
         loadError.value = feedback
       } else {
-        notifySettingsFeedback(feedback, {
-          scope: preserveActiveWarning ? 'proxy-settings:readback' : 'proxy-settings',
+        notify(feedback, {
+          scope: preserveActiveWarning ? readbackScope : proxyScope,
         })
       }
     }
     return false
   } finally {
-    if (mounted) proxyConfigLoading.value = false
+    if (isMounted()) proxyConfigLoading.value = false
   }
 }
 
 onMounted(() => {
   void loadProxy()
-})
-
-onActivated(() => {
-  pageActive = true
-})
-
-onDeactivated(() => {
-  pageActive = false
-  clearProxyNotifications()
-})
-
-onBeforeUnmount(() => {
-  mounted = false
-  pageActive = false
-  clearProxyNotifications()
 })
 </script>
 
