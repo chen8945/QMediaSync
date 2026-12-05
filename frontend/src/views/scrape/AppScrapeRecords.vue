@@ -982,10 +982,16 @@ const handleExportErrors = () => {
     const ids = selectedRecords.value.map((record) => record.id)
     const downloadUrl = getScrapeRecordsExportUrl(ids)
 
-    // 在新窗口打开下载
-    if (!window.open(downloadUrl, '_blank', 'noopener,noreferrer')) {
+    // 不传 noopener，避免 HTML 标准下成功打开仍返回 null 误判弹窗被拦截
+    const popup = window.open(downloadUrl, '_blank')
+    if (!popup) {
       ElMessage.error('浏览器阻止了下载窗口，请允许弹出窗口后重试')
       return
+    }
+    try {
+      popup.opener = null
+    } catch {
+      // 忽略跨上下文只读 opener 限制
     }
     ElMessage.success('导出请求已发送')
   } catch {

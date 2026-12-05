@@ -21,10 +21,11 @@ interface HistoryPage {
   olderSkipCursor?: number
 }
 
-// 磁盘历史分页固定为 200 行（受游标与回归契约约束）；DOM 渲染窗独立收紧为 80 行以降低低配机节点开销。
+// 磁盘历史分页固定为 200 行（受游标与回归契约约束）；DOM 渲染窗保底 80 行并在超长视口下按需扩展。
 const DISK_PAGE_SIZE = 200
-const DOM_WINDOW_SIZE = 80
+const DOM_MIN_WINDOW_SIZE = 80
 const DOM_OVERSCAN_BEFORE = 16
+const DOM_OVERSCAN_AFTER = 16
 
 // 正文只缓存相邻两页；已退出窗口的历史按固定文件位置重读。
 export function useLogScroll(
@@ -40,6 +41,7 @@ export function useLogScroll(
   const historyLoading = ref(false)
   const historyError = ref('')
   const top = ref(0)
+  const viewportHeight = ref(0)
   const heights = shallowRef(new Map<string, number>())
   const entries = computed(() => history.value?.flatMap((page) => page.entries) ?? logs.value)
   const filtered = computed(() => filterLogEntriesByLevels(entries.value, levels.value))
@@ -49,18 +51,29 @@ export function useLogScroll(
       result.push(result[result.length - 1]! + (heights.value.get(entry.id!) ?? 24))
     return result
   })
-  const visibleIndex = () => {
+  const findIndexAtOffset = (targetOffset: number) => {
     let low = 0,
       high = filtered.value.length
     while (low < high) {
       const middle = (low + high) >>> 1
-      if (offsets.value[middle + 1]! <= top.value) low = middle + 1
+      if (offsets.value[middle + 1]! <= targetOffset) low = middle + 1
       else high = middle
     }
     return Math.min(low, Math.max(0, filtered.value.length - 1))
   }
+  const visibleIndex = () => findIndexAtOffset(top.value)
   const start = computed(() => Math.max(0, visibleIndex() - DOM_OVERSCAN_BEFORE))
-  const rows = computed(() => filtered.value.slice(start.value, start.value + DOM_WINDOW_SIZE))
+  const end = computed(() => {
+    const total = filtered.value.length
+    if (total === 0) return 0
+    if (viewportHeight.value <= 0) return Math.min(total, start.value + DOM_MIN_WINDOW_SIZE)
+    const lastVisible = findIndexAtOffset(top.value + viewportHeight.value)
+    return Math.min(
+      total,
+      Math.max(start.value + DOM_MIN_WINDOW_SIZE, lastVisible + 1 + DOM_OVERSCAN_AFTER),
+    )
+  })
+  const rows = computed(() => filtered.value.slice(start.value, end.value))
   const before = computed(() => offsets.value[start.value] ?? 0)
   const after = computed(
     () => offsets.value[filtered.value.length]! - offsets.value[start.value + rows.value.length]!,
@@ -74,6 +87,7 @@ export function useLogScroll(
   let observer: ResizeObserver | undefined
   let observedContainer: HTMLElement | null = null
   let lastObservedWidth: number | null = null
+  let lastClientHeight = 0
   let pendingFullRemeasure = false
   let pendingMeasure = false
   let measureFrame: number | undefined
@@ -97,8 +111,21 @@ export function useLogScroll(
     container.value.scrollTop = Math.max(0, offsets.value[index]! + saved.offset)
     top.value = container.value.scrollTop
   }
+  const syncViewportHeight = (height?: number) => {
+    const clientHeight = container.value?.clientHeight ?? 0
+    if (height !== undefined) {
+      lastClientHeight = clientHeight
+      if (height > 0 && viewportHeight.value !== height) viewportHeight.value = height
+      return
+    }
+    if (clientHeight > 0 && clientHeight !== lastClientHeight) {
+      lastClientHeight = clientHeight
+      if (viewportHeight.value !== clientHeight) viewportHeight.value = clientHeight
+    }
+  }
   const measure = async (remeasureAll = false) => {
     if (!container.value) return
+    syncViewportHeight()
     if (adjusting) {
       pendingMeasure = true
       if (remeasureAll) pendingFullRemeasure = true
@@ -146,7 +173,9 @@ export function useLogScroll(
     })
   }
   const handleContainerResize = (resizeEntries: ResizeObserverEntry[]) => {
-    const nextWidth = resizeEntries[0]?.contentRect?.width
+    const entry = resizeEntries[0]
+    syncViewportHeight(entry?.contentRect?.height || container.value?.clientHeight)
+    const nextWidth = entry?.contentRect?.width
     if (nextWidth !== undefined) {
       if (nextWidth <= 0) return
       if (lastObservedWidth !== null && nextWidth === lastObservedWidth) return
@@ -156,11 +185,21 @@ export function useLogScroll(
   }
   // 仅监听容器本身宽度变化，避免 10Hz 实时日志反复 disconnect/observe 全部行节点。
   const syncContainerObserver = () => {
+    if (!container.value) {
+      if (observedContainer) observer?.disconnect()
+      observedContainer = null
+      lastObservedWidth = null
+      lastClientHeight = 0
+      viewportHeight.value = 0
+      return
+    }
+    if (observedContainer !== container.value) lastClientHeight = 0
+    syncViewportHeight()
     if (!observer || observedContainer === container.value) return
     if (observedContainer) observer.disconnect()
     observedContainer = container.value
     lastObservedWidth = null
-    if (observedContainer) observer.observe(observedContainer)
+    observer.observe(observedContainer)
   }
   watch(container, syncContainerObserver, { flush: 'post' })
   watch(
@@ -327,6 +366,7 @@ export function useLogScroll(
   }
   const handleScroll = () => {
     if (!container.value || adjusting) return
+    syncViewportHeight()
     const previous = top.value
     top.value = container.value.scrollTop
     if (!history.value && top.value > 20) freeze()
@@ -370,6 +410,9 @@ export function useLogScroll(
     cancel()
     observer?.disconnect()
     observedContainer = null
+    lastObservedWidth = null
+    lastClientHeight = 0
+    viewportHeight.value = 0
     pendingMeasure = false
     pendingFullRemeasure = false
     if (measureFrame !== undefined) cancelAnimationFrame(measureFrame)

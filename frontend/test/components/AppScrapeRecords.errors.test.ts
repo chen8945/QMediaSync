@@ -761,15 +761,13 @@ describe('AppScrapeRecords 请求失败', () => {
   })
 
   it('导出继续通过新窗口下载，不新增 Axios 下载请求', async () => {
-    const open = vi.spyOn(window, 'open').mockReturnValue(window)
+    const popup: { opener: Window | null } = { opener: window }
+    const open = vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window)
     const { wrapper, adapter } = await createWrapper()
     await click(wrapper, '选择记录')
     await click(wrapper, '导出识别错误')
-    expect(open).toHaveBeenCalledWith(
-      '/api/scrape/records/export?ids=2,7,9',
-      '_blank',
-      'noopener,noreferrer',
-    )
+    expect(open).toHaveBeenCalledExactlyOnceWith('/api/scrape/records/export?ids=2,7,9', '_blank')
+    expect(popup.opener).toBeNull()
     expect(adapter).toHaveBeenCalledTimes(1)
     expect(messageSuccess).toHaveBeenCalledWith('导出请求已发送')
   })

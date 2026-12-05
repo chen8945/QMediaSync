@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, ref, shallowRef } from 'vue'
+import { defineComponent, h, nextTick, ref, shallowRef } from 'vue'
 import { useLogScroll } from '@/composables/useLogScroll'
 import { fetchLogSnapshot } from '@/api/logs'
 import { HttpResponseError } from '@/http/errors'
@@ -10,7 +10,12 @@ import type { LogEntry, LogLevel } from '@/types/log'
 vi.mock('@/api/logs', () => ({ fetchLogSnapshot: vi.fn() }))
 
 enableAutoUnmount(afterEach)
-afterEach(() => vi.clearAllMocks())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  vi.clearAllMocks()
+})
 
 const fileEntry = (cursor: number): LogEntry => ({
   id: `log-${cursor}`,
@@ -32,6 +37,7 @@ function mountLogs(
   fileID?: () => string | undefined,
   onCursorInvalid?: () => void,
   levels = ref<LogLevel[]>(['info']),
+  clientHeight = 240,
 ) {
   const wrapper = mount(
     defineComponent({
@@ -73,7 +79,7 @@ function mountLogs(
   )
   const el = wrapper.element as HTMLElement
   Object.defineProperties(el, {
-    clientHeight: { configurable: true, value: 240 },
+    clientHeight: { configurable: true, value: clientHeight },
     scrollHeight: {
       configurable: true,
       get: () =>
@@ -329,5 +335,72 @@ describe('日志历史重读', () => {
     )
     expect(invalid).toHaveBeenCalledOnce()
     expect(wrapper.attributes('data-history-error')).toBe('')
+  })
+})
+
+describe('日志视口虚拟渲染', () => {
+  it('1800px 高视口在滚动位置渲染足够行数，无底部空白', async () => {
+    const entries = Array.from({ length: 200 }, (_, index) => fileEntry(200 - index))
+    const wrapper = mountLogs(entries, 200, undefined, undefined, ref<LogLevel[]>(['info']), 1800)
+    await flushPromises()
+    const el = wrapper.element as HTMLElement
+    el.scrollTop = 20 * 24
+    await wrapper.trigger('scroll')
+    await flushPromises()
+
+    const beforeHeight = Number.parseFloat(
+      (el.firstElementChild as HTMLElement).style.height || '0',
+    )
+    const renderedRows = wrapper.findAll('.log-line')
+    expect(beforeHeight).toBeLessThanOrEqual(480)
+    expect(renderedRows.length).toBeGreaterThan(80)
+    expect(beforeHeight + renderedRows.length * 24).toBeGreaterThanOrEqual(480 + 1800)
+  })
+
+  it('视口从 240px 同宽 ResizeObserver 扩展至 1800px 时立即扩展渲染行数且不触发全量重测', async () => {
+    vi.useFakeTimers()
+    let triggerResize!: (width: number, height: number) => void
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private callback: (entries: ResizeObserverEntry[]) => void) {}
+        observe(target: Element) {
+          triggerResize = (width: number, height: number) => {
+            this.callback([
+              {
+                target,
+                contentRect: new DOMRect(0, 0, width, height),
+              } as ResizeObserverEntry,
+            ])
+          }
+        }
+        disconnect() {}
+      },
+    )
+    let lineMeasures = 0
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains('log-line')) lineMeasures += 1
+      return new DOMRect(0, 0, 320, 24)
+    })
+
+    const entries = Array.from({ length: 200 }, (_, index) => fileEntry(200 - index))
+    const wrapper = mountLogs(entries, 200)
+    triggerResize(320, 240)
+    await vi.advanceTimersByTimeAsync(20)
+    await flushPromises()
+    expect(wrapper.findAll('.log-line')).toHaveLength(80)
+
+    lineMeasures = 0
+    triggerResize(320, 1800)
+    await nextTick()
+
+    const renderedRows = wrapper.findAll('.log-line')
+    expect(renderedRows.length).toBeGreaterThan(80)
+    expect(renderedRows.length * 24).toBeGreaterThanOrEqual(1800)
+
+    await vi.advanceTimersByTimeAsync(20)
+    expect(lineMeasures).toBe(renderedRows.length - 80)
   })
 })
