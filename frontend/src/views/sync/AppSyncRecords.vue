@@ -149,9 +149,8 @@
               </div>
               <div class="sync-detail-paths">
                 <div class="sync-detail-field">
-                  <div class="qms-detail-label">网盘路径</div>
-                  <div class="sync-detail-copy-row">
-                    <span class="qms-detail-val qms-mono">{{ row.remote_path || '-' }}</span>
+                  <div class="qms-detail-label">
+                    <span>网盘路径</span>
                     <CopyTextButton
                       v-if="row.remote_path"
                       :text="row.remote_path"
@@ -159,11 +158,11 @@
                       aria-label="复制网盘路径"
                     />
                   </div>
+                  <div class="qms-detail-val qms-mono">{{ row.remote_path || '-' }}</div>
                 </div>
                 <div class="sync-detail-field">
-                  <div class="qms-detail-label">本地路径</div>
-                  <div class="sync-detail-copy-row">
-                    <span class="qms-detail-val qms-mono">{{ row.local_path || '-' }}</span>
+                  <div class="qms-detail-label">
+                    <span>本地路径</span>
                     <CopyTextButton
                       v-if="row.local_path"
                       :text="row.local_path"
@@ -171,6 +170,7 @@
                       aria-label="复制本地路径"
                     />
                   </div>
+                  <div class="qms-detail-val qms-mono">{{ row.local_path || '-' }}</div>
                 </div>
               </div>
             </div>
@@ -181,22 +181,22 @@
                 <div class="qms-detail-val">{{ getSyncCleanupSummary(row) || '-' }}</div>
               </div>
               <div v-if="row.ledger_error" class="sync-detail-field">
-                <div class="qms-detail-label">文件记录更新原因</div>
-                <div class="sync-detail-copy-row">
-                  <span class="qms-detail-val sync-detail-error">{{ row.ledger_error }}</span>
+                <div class="qms-detail-label">
+                  <span>文件记录更新原因</span>
                   <CopyTextButton
                     :text="row.ledger_error"
                     icon-only
                     aria-label="复制文件记录更新原因"
                   />
                 </div>
+                <div class="qms-detail-val sync-detail-error">{{ row.ledger_error }}</div>
               </div>
               <div v-if="row.fail_reason" class="sync-detail-field">
-                <div class="qms-detail-label">失败原因</div>
-                <div class="sync-detail-copy-row">
-                  <span class="qms-detail-val sync-detail-error">{{ row.fail_reason }}</span>
+                <div class="qms-detail-label">
+                  <span>失败原因</span>
                   <CopyTextButton :text="row.fail_reason" icon-only aria-label="复制失败原因" />
                 </div>
+                <div class="qms-detail-val sync-detail-error">{{ row.fail_reason }}</div>
               </div>
             </div>
           </div>
@@ -1022,7 +1022,6 @@ watch(statusFilter, () => {
 <style scoped>
 .sync-records-container {
   width: 100%;
-  max-width: none;
   display: flex;
   flex-direction: column;
   padding: 0;
@@ -1136,12 +1135,10 @@ watch(statusFilter, () => {
   font-weight: 600;
 }
 
-.sync-detail-copy-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
+.qms-detail-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .sync-detail-error {

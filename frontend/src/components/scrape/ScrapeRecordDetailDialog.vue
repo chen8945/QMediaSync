@@ -14,25 +14,35 @@
           size="small"
         >
           <el-descriptions-item label="原始路径" :span="fullSpan">
+            <template #label>
+              <span class="scrape-detail__label">
+                <span>原始路径</span>
+                <CopyTextButton
+                  v-if="record.path"
+                  :text="record.path"
+                  icon-only
+                  aria-label="复制原始路径"
+                />
+              </span>
+            </template>
             <div class="scrape-detail__row">
               <pre class="detail-pre scrape-detail__value">{{ record.path || '-' }}</pre>
-              <CopyTextButton
-                v-if="record.path"
-                :text="record.path"
-                icon-only
-                aria-label="复制原始路径"
-              />
             </div>
           </el-descriptions-item>
           <el-descriptions-item label="原始文件名" :span="fullSpan">
+            <template #label>
+              <span class="scrape-detail__label">
+                <span>原始文件名</span>
+                <CopyTextButton
+                  v-if="record.file_name"
+                  :text="record.file_name"
+                  icon-only
+                  aria-label="复制原始文件名"
+                />
+              </span>
+            </template>
             <div class="scrape-detail__row">
               <pre class="detail-pre scrape-detail__value">{{ record.file_name || '-' }}</pre>
-              <CopyTextButton
-                v-if="record.file_name"
-                :text="record.file_name"
-                icon-only
-                aria-label="复制原始文件名"
-              />
             </div>
           </el-descriptions-item>
           <el-descriptions-item label="识别名称">{{
@@ -44,40 +54,55 @@
             record.category_name || '-'
           }}</el-descriptions-item>
           <el-descriptions-item label="新文件夹" :span="fullSpan">
+            <template #label>
+              <span class="scrape-detail__label">
+                <span>新文件夹</span>
+                <CopyTextButton
+                  v-if="record.new_dest_path"
+                  :text="record.new_dest_path"
+                  icon-only
+                  aria-label="复制新文件夹"
+                />
+              </span>
+            </template>
             <div class="scrape-detail__row">
               <span class="scrape-detail__value scrape-detail__value--long">{{
                 record.new_dest_path || '-'
               }}</span>
-              <CopyTextButton
-                v-if="record.new_dest_path"
-                :text="record.new_dest_path"
-                icon-only
-                aria-label="复制新文件夹"
-              />
             </div>
           </el-descriptions-item>
           <el-descriptions-item label="新文件名" :span="fullSpan">
+            <template #label>
+              <span class="scrape-detail__label">
+                <span>新文件名</span>
+                <CopyTextButton
+                  v-if="record.new_dest_name"
+                  :text="record.new_dest_name"
+                  icon-only
+                  aria-label="复制新文件名"
+                />
+              </span>
+            </template>
             <div class="scrape-detail__row">
               <span class="scrape-detail__value scrape-detail__value--long">{{
                 record.new_dest_name || '-'
               }}</span>
-              <CopyTextButton
-                v-if="record.new_dest_name"
-                :text="record.new_dest_name"
-                icon-only
-                aria-label="复制新文件名"
-              />
             </div>
           </el-descriptions-item>
           <el-descriptions-item label="TMDB ID">
+            <template #label>
+              <span class="scrape-detail__label">
+                <span>TMDB ID</span>
+                <CopyTextButton
+                  v-if="record.tmdb_id"
+                  :text="String(record.tmdb_id)"
+                  icon-only
+                  aria-label="复制 TMDB ID"
+                />
+              </span>
+            </template>
             <div class="scrape-detail__row">
               <span class="scrape-detail__value">{{ record.tmdb_id || '-' }}</span>
-              <CopyTextButton
-                v-if="record.tmdb_id"
-                :text="String(record.tmdb_id)"
-                icon-only
-                aria-label="复制 TMDB ID"
-              />
             </div>
           </el-descriptions-item>
           <el-descriptions-item label="季集">
@@ -108,11 +133,21 @@
             formatDateTime(record.scraped_at)
           }}</el-descriptions-item>
           <el-descriptions-item label="失败原因" :span="fullSpan">
+            <template #label>
+              <span class="scrape-detail__label">
+                <span>失败原因</span>
+                <CopyTextButton
+                  v-if="record.failed_reason"
+                  :text="record.failed_reason"
+                  icon-only
+                  aria-label="复制失败原因"
+                />
+              </span>
+            </template>
             <div v-if="record.failed_reason" class="scrape-detail__row">
               <pre class="detail-pre scrape-detail__value scrape-detail__value--danger">{{
                 record.failed_reason
               }}</pre>
-              <CopyTextButton :text="record.failed_reason" icon-only aria-label="复制失败原因" />
             </div>
             <span v-else>-</span>
           </el-descriptions-item>
@@ -182,10 +217,16 @@ const emit = defineEmits<{
   font-weight: 500;
 }
 
+.scrape-detail__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+
 .scrape-detail__row {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
   gap: 8px;
   min-width: 0;
 }

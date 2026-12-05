@@ -210,7 +210,8 @@ async function createWrapper(
         },
         ElDescriptionsItem: {
           props: ['label'],
-          template: '<div class="desc-item" :data-label="label"><slot /></div>',
+          template:
+            '<div class="desc-item" :data-label="label"><div class="desc-label"><slot name="label">{{ label }}</slot></div><div class="desc-content"><slot /></div></div>',
         },
         CopyTextButton: {
           name: 'CopyTextButton',
@@ -713,7 +714,8 @@ describe('AppScrapeRecords 请求失败', () => {
     await click(wrapper, '详情 201')
     const descriptions = wrapper.get('[data-testid="el-descriptions"]')
     expect(descriptions.attributes('data-border')).toBe('false')
-    const copyButtons = wrapper.findAll('[data-testid="copy-btn"]')
+    const copyButtons = wrapper.findAll('.desc-label [data-testid="copy-btn"]')
+    expect(wrapper.find('.desc-content [data-testid="copy-btn"]').exists()).toBe(false)
     expect(copyButtons.map((btn) => btn.attributes('aria-label'))).toEqual([
       '复制原始路径',
       '复制原始文件名',

@@ -104,25 +104,29 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
           :label="field.label"
           :span="getFieldSpan(group, fieldIndex)"
         >
+          <template #label>
+            <span class="queue-task-detail-label">
+              <span>{{ field.label }}</span>
+              <CopyTextButton
+                v-if="isCopyableField(field)"
+                :text="field.value"
+                icon-only
+                :aria-label="`复制${field.label}`"
+              />
+            </span>
+          </template>
           <el-tag v-if="field.tagType" :type="field.tagType" size="small">
             {{ field.value }}
           </el-tag>
-          <div v-else class="queue-task-detail-value-row">
-            <span
-              class="queue-task-detail-value qms-tabular"
-              :class="{
-                'qms-mono': isMonoField(field),
-                'is-error': isErrorField(field),
-              }"
-              >{{ field.value }}</span
-            >
-            <CopyTextButton
-              v-if="isCopyableField(field)"
-              :text="field.value"
-              icon-only
-              :aria-label="`复制${field.label}`"
-            />
-          </div>
+          <span
+            v-else
+            class="queue-task-detail-value qms-tabular"
+            :class="{
+              'qms-mono': isMonoField(field),
+              'is-error': isErrorField(field),
+            }"
+            >{{ field.value }}</span
+          >
         </el-descriptions-item>
       </el-descriptions>
     </section>
@@ -181,17 +185,15 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
   font-weight: 500;
 }
 
-.queue-task-detail-value-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
+.queue-task-detail-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
 }
 
 .queue-task-detail-value {
   display: block;
-  flex: 1 1 auto;
   min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

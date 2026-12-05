@@ -114,8 +114,6 @@ const handleLogDialogClose = () => {
 <style scoped>
 .home-container {
   width: 100%;
-  max-width: var(--qms-page-max-width, 1360px);
-  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 20px;

@@ -108,10 +108,13 @@
           </span>
         </el-descriptions-item>
         <el-descriptions-item v-if="task?.fail_reason" label="失败原因" :span="detailColumns">
-          <div class="task-copyable-row">
-            <span class="task-error-text">{{ task.fail_reason }}</span>
-            <CopyTextButton :text="task.fail_reason" icon-only aria-label="复制失败原因" />
-          </div>
+          <template #label>
+            <span class="task-detail-label">
+              <span>失败原因</span>
+              <CopyTextButton :text="task.fail_reason" icon-only aria-label="复制失败原因" />
+            </span>
+          </template>
+          <span class="task-error-text">{{ task.fail_reason }}</span>
         </el-descriptions-item>
         <el-descriptions-item
           v-if="task && task.status >= 2"
@@ -125,10 +128,17 @@
           label="文件记录更新原因"
           :span="detailColumns"
         >
-          <div class="task-copyable-row">
-            <span class="ledger-error">{{ task.ledger_error }}</span>
-            <CopyTextButton :text="task.ledger_error" icon-only aria-label="复制文件记录更新原因" />
-          </div>
+          <template #label>
+            <span class="task-detail-label">
+              <span>文件记录更新原因</span>
+              <CopyTextButton
+                :text="task.ledger_error"
+                icon-only
+                aria-label="复制文件记录更新原因"
+              />
+            </span>
+          </template>
+          <span class="ledger-error">{{ task.ledger_error }}</span>
         </el-descriptions-item>
       </el-descriptions>
     </section>
@@ -411,17 +421,15 @@ const getTimelineItems = () => {
   color: var(--qms-danger);
 }
 
-.task-copyable-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
+.task-detail-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
 }
 
 .sync-task-detail-container {
   width: 100%;
-  max-width: var(--qms-page-max-width, 1360px);
-  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 16px;

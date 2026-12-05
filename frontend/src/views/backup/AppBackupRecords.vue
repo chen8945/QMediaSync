@@ -486,10 +486,6 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.backup-records-container {
-  max-width: 1400px;
-}
-
 .backup-notice-alert {
   margin-bottom: 18px;
   border-radius: var(--qms-radius-inner);

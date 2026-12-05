@@ -45,12 +45,9 @@
     />
 
     <section v-else class="qms-card restore-upload-card">
-      <el-alert
-        title="上传校验通过后，文件将保存到服务器备份目录。后续数据库恢复成功或失败都会保留，可在“服务器备份”中再次选择，无需重复上传。"
-        type="info"
-        :closable="false"
-        class="upload-retention-notice"
-      />
+      <p class="upload-retention-note">
+        上传校验通过后，文件将保存到服务器备份目录。后续数据库恢复成功或失败都会保留，可在“服务器备份”中再次选择，无需重复上传。
+      </p>
       <el-upload
         ref="uploadRef"
         action="#"
@@ -225,11 +222,6 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
 </script>
 
 <style scoped>
-.backup-restore-container {
-  max-width: var(--qms-settings-max-width, 1120px);
-  margin: 0 auto;
-}
-
 .restore-notices {
   display: flex;
   flex-direction: column;
@@ -320,8 +312,11 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
   word-break: break-all;
 }
 
-.upload-retention-notice {
-  margin-bottom: 16px;
+.upload-retention-note {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--qms-text-secondary);
 }
 
 :deep(.el-upload-dragger) {

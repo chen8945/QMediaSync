@@ -62,8 +62,6 @@ const selectTab = (tab: string | number | boolean) => {
 
 <style scoped>
 .media-library-content {
-  max-width: var(--qms-settings-max-width, 1120px);
-  margin: 0 auto;
   min-width: 0;
 }
 

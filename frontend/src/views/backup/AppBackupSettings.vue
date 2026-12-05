@@ -313,11 +313,6 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.backup-settings-container {
-  max-width: var(--qms-settings-max-width, 1120px);
-  margin: 0 auto;
-}
-
 .backup-notice-alert {
   margin-bottom: 18px;
   border-radius: var(--qms-radius-inner);

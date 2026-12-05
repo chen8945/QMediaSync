@@ -63,8 +63,6 @@ const repairDatabase = async () => {
 <style scoped>
 .database-repair-container {
   width: 100%;
-  max-width: var(--qms-settings-max-width, 1120px);
-  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 16px;

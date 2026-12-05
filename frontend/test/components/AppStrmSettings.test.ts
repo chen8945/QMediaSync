@@ -472,6 +472,8 @@ describe('STRM 列表导入与清空', () => {
         expect(listValues(formItemByProp(reloaded, field))).toEqual(expected)
       }
     },
+    // 双次挂载并循环导入四类列表，并行跑全量时 5s 默认超时不够；这里只放宽等待上限。
+    15_000,
   )
 
   it.each([

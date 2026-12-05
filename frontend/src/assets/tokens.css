@@ -112,8 +112,7 @@
   --qms-switch-off: #e5e5ea;
   --qms-switch-on: #34c759;
   --qms-sidebar-width: 236px;
-  --qms-page-max-width: 1360px;
-  --qms-settings-max-width: 1120px;
+  --qms-page-max-width: 1440px;
 
   /* 4 档同心圆角（附别名兼容 --qms-radius-md/lg/xl） */
   --qms-radius-card: 18px;

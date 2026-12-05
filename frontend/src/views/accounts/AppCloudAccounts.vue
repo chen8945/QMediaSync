@@ -471,8 +471,6 @@ onUnmounted(() => {
 .cloud-accounts-page {
   position: relative;
   min-height: 100%;
-  max-width: var(--qms-page-max-width, 1360px);
-  margin: 0 auto;
   padding: 0;
 }
 
@@ -495,7 +493,7 @@ onUnmounted(() => {
 
 .accounts-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(316px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
   gap: 16px;
   margin-bottom: 20px;
 }

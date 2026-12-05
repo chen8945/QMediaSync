@@ -744,8 +744,6 @@ onMounted(async () => {
 <style scoped>
 .scrape-pathes-page {
   min-height: 100%;
-  max-width: var(--qms-page-max-width, 1360px);
-  margin: 0 auto;
   padding: 0;
 }
 
@@ -768,7 +766,7 @@ onMounted(async () => {
 
 .pathes-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(316px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
   gap: 16px;
   margin-bottom: 20px;
 }
@@ -847,7 +845,7 @@ onMounted(async () => {
   justify-content: flex-end;
   gap: 4px;
   min-width: 0;
-  max-width: 68%;
+  max-width: 76%;
 }
 
 .info-value {

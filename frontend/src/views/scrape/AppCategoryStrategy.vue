@@ -490,8 +490,6 @@ onMounted(async () => {
 <style scoped>
 .category-strategy-container {
   border: 0;
-  max-width: var(--qms-page-max-width, 1360px);
-  margin: 0 auto;
 }
 
 .header-actions {
@@ -515,7 +513,7 @@ onMounted(async () => {
 
 .cards-container {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
   gap: 16px;
 }
 

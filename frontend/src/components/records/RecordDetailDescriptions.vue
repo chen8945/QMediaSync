@@ -63,6 +63,17 @@ const isMonoField = (field: RecordDetailField<TRow>) =>
         :label="field.label"
         :span="columns === 1 ? 1 : (field.span ?? 1)"
       >
+        <template #label>
+          <span class="record-detail__label">
+            <span>{{ field.label }}</span>
+            <CopyTextButton
+              v-if="isCopyable(field)"
+              :text="getValue(field)"
+              icon-only
+              :aria-label="`复制${field.label}`"
+            />
+          </span>
+        </template>
         <div class="record-detail__row">
           <span
             :class="[
@@ -77,12 +88,6 @@ const isMonoField = (field: RecordDetailField<TRow>) =>
           >
             {{ getValue(field) }}
           </span>
-          <CopyTextButton
-            v-if="isCopyable(field)"
-            :text="getValue(field)"
-            icon-only
-            :aria-label="`复制${field.label}`"
-          />
         </div>
       </el-descriptions-item>
     </el-descriptions>
@@ -135,10 +140,16 @@ const isMonoField = (field: RecordDetailField<TRow>) =>
   padding-bottom: 2px;
 }
 
+.record-detail__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+
 .record-detail__row {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
   gap: 8px;
   min-width: 0;
 }

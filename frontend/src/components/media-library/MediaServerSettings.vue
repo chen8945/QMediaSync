@@ -613,7 +613,7 @@ onBeforeUnmount(() => {
               aria-label="删除时联动删除网盘文件"
             />
             <template #extra>
-              <el-alert type="warning" :closable="false" class="danger-alert">
+              <div role="note" class="danger-callout">
                 <p>
                   电影、整季或整剧满足目录清理条件时，可能删除整个网盘目录，包括其中的其他文件和子目录；条件不足时，仅处理已确认的文件及附件。仍被本服务器其他媒体使用的文件会保留。
                 </p>
@@ -623,7 +623,7 @@ onBeforeUnmount(() => {
                 <p>
                   删除仅核验本服务器的媒体；多个服务器共用源文件时，各端不会互相检查引用，请自行管理。
                 </p>
-              </el-alert>
+              </div>
             </template>
           </SettingRow>
 
@@ -731,15 +731,22 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.danger-alert {
+.danger-callout {
+  margin-top: 8px;
+  padding: 10px 14px;
   border-radius: var(--qms-radius-control);
+  background: var(--qms-warning-soft);
+  border-left: 3px solid var(--qms-warning);
+  color: var(--qms-text-regular);
+  font-size: 12.5px;
+  line-height: 1.6;
 }
 
-.danger-alert p {
+.danger-callout p {
   margin: 0;
 }
 
-.danger-alert p + p {
+.danger-callout p + p {
   margin-top: 6px;
 }
 
@@ -753,10 +760,6 @@ onBeforeUnmount(() => {
   .limited-width-input,
   .media-server-settings :deep(.limited-width-input) {
     max-width: 100%;
-  }
-
-  .danger-alert {
-    font-size: 12px;
   }
 }
 </style>

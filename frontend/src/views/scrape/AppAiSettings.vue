@@ -336,11 +336,6 @@ async function testConnection() {
 </script>
 
 <style scoped>
-.ai-settings-container {
-  max-width: var(--qms-settings-max-width, 1120px);
-  margin: 0 auto;
-}
-
 .ai-form {
   margin: 0;
 }

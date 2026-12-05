@@ -1,9 +1,12 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import SyncTaskFailures from '@/components/sync-task/SyncTaskFailures.vue'
 import { fetchSyncTaskFailures } from '@/api/syncTasks'
+import { extractRule } from '../support/css'
 
 vi.mock('@/api/syncTasks', () => ({ fetchSyncTaskFailures: vi.fn() }))
 enableAutoUnmount(afterEach)
@@ -77,4 +80,22 @@ it('为本页全部失败记录和每条失败范围提供 CopyTextButton', asyn
   expect(copyButtons[1]!.props('text')).toBe('目录 /云盘/电影：权限不足')
   expect(copyButtons[2]!.props('ariaLabel')).toBe('复制失败记录 /云盘/电影/a.mkv')
   expect(copyButtons[2]!.props('text')).toBe('文件 /云盘/电影/a.mkv：读取超时')
+
+  const items = wrapper.findAll('li.scan-failure-item')
+  expect(items).toHaveLength(2)
+  for (const item of items) {
+    expect(item.find('.scan-failure-text').exists()).toBe(true)
+    const itemCopy = item.findComponent(CopyTextButton)
+    expect(itemCopy.exists()).toBe(true)
+    expect(itemCopy.props('iconOnly')).toBe(true)
+  }
+
+  const syncTaskFailuresVue = readFileSync(
+    resolve(__dirname, '../../src/components/sync-task/SyncTaskFailures.vue'),
+    'utf8',
+  )
+  const itemRule = extractRule(syncTaskFailuresVue, '.scan-failure-item')
+  expect(itemRule).toContain('justify-content: flex-start')
+  expect(itemRule).not.toContain('space-between')
+  expect(extractRule(syncTaskFailuresVue, '.scan-failure-text')).toContain('flex: 0 1 auto')
 })

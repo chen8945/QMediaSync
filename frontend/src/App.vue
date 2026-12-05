@@ -33,16 +33,18 @@
             @toggle-menu="toggleMenu"
             @logout="handleLogout"
           />
-          <RealtimeStatusBanner />
-          <DirectoryOperations />
-          <router-view v-slot="{ Component, route: routeView }">
-            <keep-alive :include="cachedComponentNames" :max="isMobile ? 2 : 3">
-              <component
-                :is="Component"
-                :key="getRouteViewKey(routeView.name, routeView.fullPath)"
-              />
-            </keep-alive>
-          </router-view>
+          <div class="qms-main-inner">
+            <RealtimeStatusBanner />
+            <DirectoryOperations />
+            <router-view v-slot="{ Component, route: routeView }">
+              <keep-alive :include="cachedComponentNames" :max="isMobile ? 2 : 3">
+                <component
+                  :is="Component"
+                  :key="getRouteViewKey(routeView.name, routeView.fullPath)"
+                />
+              </keep-alive>
+            </router-view>
+          </div>
         </el-main>
       </el-container>
     </div>
@@ -174,6 +176,13 @@ const handleLogout = async () => {
   padding: 24px 28px;
   background-color: var(--qms-bg-canvas, #f5f5f7);
   overflow-y: auto;
+}
+
+.qms-main-inner {
+  width: 100%;
+  max-width: var(--qms-page-max-width, 1440px);
+  margin: 0 auto;
+  min-height: 100%;
 }
 
 @media (max-width: 768px) {

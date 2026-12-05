@@ -122,8 +122,8 @@ onBeforeUnmount(() => controller?.abort())
 .scan-failure-item {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 6px;
   padding: 4px 0;
 }
 
@@ -132,7 +132,7 @@ onBeforeUnmount(() => controller?.abort())
 }
 
 .scan-failure-text {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   color: var(--qms-text-primary);
 }

@@ -302,27 +302,19 @@
           </template>
         </ResponsiveActionBar>
       </SettingSection>
-
-      <!-- STRM 配置状态显示 -->
-      <SettingsFeedbackAlert :status="strmStatus" class="strm-status" @close="strmStatus = null" />
-
-      <SettingSection
-        class="strm-webhook-section"
-        title="STRM Webhook"
-        description="外部自动化触发 STRM 同步的实验性能力"
-      >
-        <div class="webhook-notice-body">
-          <el-alert
-            type="warning"
-            show-icon
-            :closable="false"
-            class="webhook-warning"
-            title="STRM Webhook 仍处于测试阶段"
-            description="当前仅支持 115 网盘，接口字段和处理行为后续可能调整。请求字段、示例和边界说明请查看正式文档，建议先在少量目录验证后再接入自动化流程。"
-          />
-        </div>
-      </SettingSection>
     </el-form>
+
+    <!-- STRM 配置状态显示 -->
+    <SettingsFeedbackAlert :status="strmStatus" class="strm-status" @close="strmStatus = null" />
+
+    <el-alert
+      type="warning"
+      show-icon
+      :closable="false"
+      class="webhook-warning"
+      title="STRM Webhook 仍处于测试阶段"
+      description="当前仅支持 115 网盘，接口字段和处理行为后续可能调整。请求字段、示例和边界说明请查看正式文档，建议先在少量目录验证后再接入自动化流程。"
+    />
 
     <SettingsDirtyBar
       :dirty="isDirty"
@@ -638,8 +630,6 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .strm-content {
-  max-width: var(--qms-settings-max-width, 1120px);
-  margin: 0 auto;
   min-width: 0;
 }
 
@@ -705,21 +695,8 @@ onBeforeUnmount(() => {
   margin-top: 16px;
 }
 
-.strm-webhook-section {
-  margin-top: 20px;
-}
-
-.webhook-notice-body {
-  padding: 16px 20px;
-}
-
 .webhook-warning {
+  margin-top: 20px;
   border-radius: var(--qms-radius-inner);
-}
-
-@media (max-width: 640px) {
-  .webhook-notice-body {
-    padding: 14px 16px;
-  }
 }
 </style>

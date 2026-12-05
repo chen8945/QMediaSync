@@ -470,7 +470,7 @@ const isExpiringSoon = (expireTime: string): boolean => {
   justify-content: flex-end;
   gap: 4px;
   min-width: 0;
-  max-width: 68%;
+  max-width: 76%;
 }
 
 .info-value {
