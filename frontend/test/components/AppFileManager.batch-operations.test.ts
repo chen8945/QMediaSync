@@ -972,11 +972,12 @@ describe('AppFileManager 批量操作', () => {
     const createDialog = wrapper
       .findAllComponents(ElDialog)
       .find((d) => d.props('title') === '新建文件夹')!
-    expect(createDialog.props('width')).toBe('min(400px, calc(100vw - 32px))')
+    expect(createDialog.props('width')).toBe('min(440px, calc(100vw - 32px))')
     expect(createDialog.findComponent(ElForm).props('labelPosition')).toBe('top')
 
-    // 切回桌面检查 FileOperationMenu 的 fixed popper 策略
+    // 切回桌面检查弹窗标签宽与 FileOperationMenu 的 fixed popper 策略
     await resize(1200)
+    expect(createDialog.findComponent(ElForm).props('labelWidth')).toBe('100px')
     const dropdown = wrapper.findComponent(ElDropdown)
     expect(dropdown.props('popperOptions')).toEqual({ strategy: 'fixed' })
   })

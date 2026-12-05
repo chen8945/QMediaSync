@@ -615,6 +615,34 @@ html[data-theme] {
   top: 6px;
 }
 
+/* small 复选框：覆盖 EP 硬编码 12×12px 避免 5px 圆角退化为圆点，恢复 14×14px 圆角方块与居中对勾 */
+:root .el-checkbox.el-checkbox--small {
+  --el-checkbox-border-radius: 3.5px;
+  --el-checkbox-input-width: 14px;
+  --el-checkbox-input-height: 14px;
+}
+
+:root .el-checkbox.el-checkbox--small .el-checkbox__inner,
+:root .el-checkbox.is-bordered.el-checkbox--small .el-checkbox__inner {
+  width: var(--el-checkbox-input-width);
+  height: var(--el-checkbox-input-height);
+}
+
+:root .el-checkbox.el-checkbox--small .el-checkbox__inner::after,
+:root .el-checkbox.is-bordered.el-checkbox--small .el-checkbox__inner::after {
+  width: 3px;
+  height: 7px;
+  top: 50%;
+  left: 50%;
+}
+
+:root
+  .el-checkbox.el-checkbox--small
+  .el-checkbox__input.is-indeterminate
+  .el-checkbox__inner::before {
+  top: 5px;
+}
+
 :root .el-radio-button {
   --el-radio-button-checked-bg-color: var(--qms-brand-solid, var(--el-color-primary));
   --el-radio-button-checked-border-color: var(--qms-brand-solid, var(--el-color-primary));

@@ -124,7 +124,7 @@
             >
               <!-- 选择列常驻，避免插入列时重建整页单元格；0 会触发 Element Plus 默认宽度。 -->
               <el-table-column type="selection" :width="batchMode ? 42 : 1" reserve-selection />
-              <el-table-column label="名称" min-width="300">
+              <el-table-column label="名称" min-width="200">
                 <template #default="{ row }">
                   <div class="file-item-cell">
                     <el-icon
@@ -149,7 +149,7 @@
                   </div>
                 </template>
               </el-table-column>
-              <el-table-column label="大小" width="120" align="right">
+              <el-table-column label="大小" width="96" align="right">
                 <template #default="{ row }">
                   <span v-if="!row.is_directory" class="qms-tabular">{{
                     formatFileSize(row.size)
@@ -157,14 +157,14 @@
                   <span v-else class="file-meta-muted">--</span>
                 </template>
               </el-table-column>
-              <el-table-column label="修改时间" width="180">
+              <el-table-column label="修改时间" width="156">
                 <template #default="{ row }">
                   <span class="qms-tabular file-meta-secondary">{{
                     formatDateTime(row.modified_time)
                   }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="120" align="center">
+              <el-table-column label="操作" width="92" align="center">
                 <template #default="{ row }">
                   <el-button
                     size="small"
@@ -1848,17 +1848,18 @@ onUnmounted(() => {
 
 .file-manager-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   padding-bottom: 12px;
   margin-bottom: 12px;
   border-bottom: 1px solid var(--qms-hairline);
 }
 
 .file-manager-breadcrumb {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 160px;
+  min-width: min(160px, 100%);
   white-space: normal;
   overflow-wrap: anywhere;
 }

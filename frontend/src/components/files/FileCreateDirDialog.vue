@@ -2,7 +2,7 @@
   <el-dialog
     :model-value="visible"
     title="新建文件夹"
-    width="min(400px, calc(100vw - 32px))"
+    width="min(440px, calc(100vw - 32px))"
     :close-on-click-modal="false"
     :close-on-press-escape="!loading"
     :show-close="!loading"
@@ -15,7 +15,7 @@
       :model="formModel"
       :rules="createRules"
       :label-position="isMobile ? 'top' : 'right'"
-      :label-width="isMobile ? 'auto' : '80px'"
+      :label-width="isMobile ? 'auto' : '100px'"
     >
       <el-form-item label="文件夹名称" prop="name">
         <el-input
