@@ -9,11 +9,12 @@
       :can-resume-all="canResumeAllTasks"
       v-model:status-filter="statusFilter"
       :status-options="uploadStatusOptions"
+      :more-status-options="uploadMoreStatusOptions"
       stats-aria-label="上传队列任务统计"
+      processing-label="上传中"
       :remaining-tasks="remainingTasks"
       :pending-tasks="queueStatusSnapshot.pending"
       :processing-tasks="queueStatusSnapshot.processing"
-      :cleanup-mobile-columns="2"
       @refresh="refreshQueue"
       @pause-all="pauseAllTasks"
       @resume-all="resumeAllTasks"
@@ -22,8 +23,12 @@
       @clear-finished="clearSuccessAndFailedTasks"
       @status-change="handleStatusChange"
     >
-      <template #extra-cleanup-actions>
-        <el-button class="queue-neutral-btn" :size="queueControlSize" @click="openStrmResults()"
+      <template #header-actions>
+        <el-button
+          class="queue-neutral-btn"
+          :icon="Document"
+          :size="queueControlSize"
+          @click="openStrmResults()"
           >处理结果</el-button
         >
       </template>
@@ -37,15 +42,23 @@
         style="width: 100%"
         v-loading="initialLoading || queryLoading"
         :show-header="queueData.length > 0"
-        empty-text="暂无上传任务"
         :row-key="(row: UploadTask) => String(row.id)"
         :expand-row-keys="pageState.expandedRowKeys"
         @expand-change="handleExpandChange"
         @row-click="handleQueueRowClick"
-        :height="tableHeight"
         flexible
         class="qms-table queue-table-mobile"
       >
+        <template #empty>
+          <el-empty
+            :image-size="64"
+            :description="statusFilter !== -1 ? '当前筛选状态下暂无上传任务' : '暂无上传任务'"
+          >
+            <el-button v-if="statusFilter !== -1" size="small" @click="handleStatusChange(-1)">
+              查看全部
+            </el-button>
+          </el-empty>
+        </template>
         <!-- 隐藏 1px 展开载体列仅负责挂接 Element Plus 展开行，可见交互由紧邻的 QueueTaskExpandButton 承载，避免默认展开列占宽。 -->
         <el-table-column
           type="expand"
@@ -94,26 +107,21 @@
           <template #default="scope">
             <div class="mobile-task-summary">
               <div class="mobile-task-meta">
-                <span class="mobile-task-id"># {{ scope.row.id }}</span>
-                <el-tag size="small" effect="plain">{{
-                  getUploadSourceName(scope.row.source)
-                }}</el-tag>
-                <el-tag size="small" :type="getTaskSourceTypeTagType(scope.row.source_type)">
-                  {{ getTaskSourceTypeName(scope.row.source_type) }}
-                </el-tag>
+                <span class="mobile-task-meta-text">
+                  <span class="mobile-task-id">#{{ scope.row.id }}</span>
+                  <span class="task-meta-sep" aria-hidden="true">·</span>
+                  <span>{{ getUploadSourceName(scope.row.source) }}</span>
+                  <span class="task-meta-sep" aria-hidden="true">·</span>
+                  <span class="task-source-type-accent">
+                    {{ getTaskSourceTypeName(scope.row.source_type) }}
+                  </span>
+                </span>
                 <el-tag size="small" :type="getUploadStatusTagType(scope.row.status)">
                   {{ getUploadStatusText(scope.row.status) }}
                 </el-tag>
               </div>
               <div class="mobile-task-title-row">
                 <span class="mobile-task-file-name">{{ getUploadTaskName(scope.row) }}</span>
-              </div>
-              <div class="mobile-task-metrics">
-                <span>{{ getUploadedSizeLabel(scope.row) }}</span>
-                <span> · {{ getUploadProgressPercent(scope.row) }}%</span>
-                <span v-if="scope.row.status === 1 && scope.row.upload_speed_bytes">
-                  · {{ formatByteRate(scope.row.upload_speed_bytes) }}
-                </span>
               </div>
               <div
                 class="queue-progress mobile-progress"
@@ -133,6 +141,22 @@
                   />
                 </div>
               </div>
+              <div class="mobile-task-metrics qms-tabular">
+                <span>{{ getUploadProgressSizeText(scope.row) }}</span>
+                <span
+                  v-if="scope.row.status === 1 && scope.row.upload_speed_bytes"
+                  class="progress-speed"
+                >
+                  {{ formatByteRate(scope.row.upload_speed_bytes) }}
+                </span>
+                <span
+                  v-else-if="getUploadIncrementalHint(scope.row)"
+                  class="status-incremental-hint"
+                  :class="`is-${getUploadStageResultTagType(scope.row)}`"
+                >
+                  {{ getUploadIncrementalHint(scope.row) }}
+                </span>
+              </div>
             </div>
           </template>
         </el-table-column>
@@ -143,15 +167,23 @@
         :data="queueData"
         style="width: 100%"
         v-loading="initialLoading || queryLoading"
-        empty-text="暂无上传任务"
         :row-key="(row: UploadTask) => String(row.id)"
         :expand-row-keys="pageState.expandedRowKeys"
         @expand-change="handleExpandChange"
         @row-click="handleQueueRowClick"
-        :height="tableHeight"
         flexible
         class="qms-table queue-table-desktop"
       >
+        <template #empty>
+          <el-empty
+            :image-size="64"
+            :description="statusFilter !== -1 ? '当前筛选状态下暂无上传任务' : '暂无上传任务'"
+          >
+            <el-button v-if="statusFilter !== -1" size="small" @click="handleStatusChange(-1)">
+              查看全部
+            </el-button>
+          </el-empty>
+        </template>
         <!-- 隐藏 1px 展开载体列仅负责挂接 Element Plus 展开行，可见交互由紧邻的 QueueTaskExpandButton 承载，避免默认展开列占宽。 -->
         <el-table-column
           type="expand"
@@ -166,7 +198,7 @@
               role="region"
               :aria-label="`上传任务 ${scope.row.id} 详情`"
             >
-              <QueueTaskDetails :groups="buildUploadTaskDetailGroups(scope.row)" :max-columns="5" />
+              <QueueTaskDetails :groups="buildUploadTaskDetailGroups(scope.row)" :max-columns="4" />
               <div class="queue-task-details-footer">
                 <el-button
                   link
@@ -195,7 +227,7 @@
             />
           </template>
         </el-table-column>
-        <el-table-column label="任务" min-width="188">
+        <el-table-column label="任务" min-width="200">
           <template #default="scope">
             <div class="desktop-task-summary">
               <div
@@ -205,45 +237,45 @@
               >
                 <span class="desktop-task-file-name">{{ getUploadTaskName(scope.row) }}</span>
                 <span class="desktop-task-meta">
-                  <span class="desktop-task-id"># {{ scope.row.id }}</span> ·
-                  <el-tag class="desktop-task-source" size="small" effect="plain">
-                    {{ getUploadSourceName(scope.row.source) }}
-                  </el-tag>
-                  ·
-                  <el-tag
-                    class="desktop-task-source-type"
-                    size="small"
-                    :type="getTaskSourceTypeTagType(scope.row.source_type)"
-                  >
+                  <span class="desktop-task-id">#{{ scope.row.id }}</span>
+                  <span class="task-meta-sep" aria-hidden="true">·</span>
+                  <span>{{ getUploadSourceName(scope.row.source) }}</span>
+                  <span class="task-meta-sep" aria-hidden="true">·</span>
+                  <span class="task-source-type-accent">
                     {{ getTaskSourceTypeName(scope.row.source_type) }}
-                  </el-tag>
+                  </span>
                 </span>
               </div>
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="status" label="状态" width="104">
+        <el-table-column prop="status" label="状态" width="124">
           <template #default="scope">
-            <div v-if="scope.row.error">
+            <div class="status-cell">
               <el-tag
                 :type="getUploadStatusTagType(scope.row.status)"
-                @mouseenter="showCellTooltip($event, scope.row.error)"
+                :class="{ 'has-detail-tooltip': Boolean(getUploadStatusTooltip(scope.row)) }"
+                @mouseenter="showCellTooltip($event, getUploadStatusTooltip(scope.row))"
                 @mouseleave="hideCellTooltip($event)"
               >
-                <el-icon>
+                <el-icon v-if="scope.row.error" class="status-error-icon">
                   <WarningFilled />
                 </el-icon>
                 {{ getUploadStatusText(scope.row.status) }}
               </el-tag>
-            </div>
-            <div v-else>
-              <el-tag :type="getUploadStatusTagType(scope.row.status)">
-                {{ getUploadStatusText(scope.row.status) }}
-              </el-tag>
+              <span
+                v-if="getUploadIncrementalHint(scope.row)"
+                class="status-incremental-hint"
+                :class="`is-${getUploadStageResultTagType(scope.row)}`"
+                @mouseenter="showCellTooltip($event, getUploadHintTooltip(scope.row))"
+                @mouseleave="hideCellTooltip($event)"
+              >
+                {{ getUploadIncrementalHint(scope.row) }}
+              </span>
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="progress_percent" label="进度" width="140">
+        <el-table-column prop="progress_percent" label="进度" width="210">
           <template #default="scope">
             <div class="progress-cell">
               <div
@@ -263,71 +295,58 @@
                     :style="{ transform: `scaleX(${getUploadProgressScale(scope.row)})` }"
                   />
                 </div>
-                <span class="queue-progress-text">{{ getUploadProgressPercent(scope.row) }}%</span>
               </div>
-              <div class="progress-meta">
-                <span>{{ getUploadedSizeLabel(scope.row) }}</span>
-                <span v-if="scope.row.status === 1 && scope.row.upload_speed_bytes">
+              <div class="progress-meta qms-tabular">
+                <span class="progress-size">{{ getUploadProgressSizeText(scope.row) }}</span>
+                <span
+                  v-if="scope.row.status === 1 && scope.row.upload_speed_bytes"
+                  class="progress-speed"
+                >
                   {{ formatByteRate(scope.row.upload_speed_bytes) }}
                 </span>
               </div>
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="upload_phase" label="结果" width="140">
+        <el-table-column label="上传位置" min-width="180">
           <template #default="scope">
-            <div class="stage-result-cell">
-              <el-tag
-                v-if="shouldShowUploadStageSummary(scope.row)"
-                :type="getUploadStageResultTagType(scope.row)"
-                effect="light"
-              >
-                {{ getUploadStageSummaryLabel(scope.row) }}
-              </el-tag>
-              <el-text
-                v-if="getUploadTransportDetailSummary(scope.row)"
-                class="stage-detail-link"
-                type="info"
-                @mouseenter="showCellTooltip($event, getUploadTransportDetailSummary(scope.row))"
-                @mouseleave="hideCellTooltip($event)"
-                >详情</el-text
-              >
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="上传位置" min-width="148">
-          <template #default="scope">
-            <span
+            <div
               v-if="getUploadQueueLocationSummary(scope.row)"
-              class="desktop-location-summary"
+              class="desktop-location-summary qms-mono"
               @mouseenter="showCellTooltip($event, getUploadQueueLocationSummary(scope.row))"
               @mouseleave="hideCellTooltip($event)"
             >
-              <template
-                v-if="
-                  scope.row.source_type !== 'local' &&
-                  scope.row.local_full_path &&
-                  scope.row.remote_full_path
-                "
-              >
-                {{ scope.row.local_full_path }}<br />
-                <span class="desktop-location-direction">上传至</span>
-                {{ scope.row.remote_full_path }}
+              <template v-if="hasUploadPathPair(scope.row)">
+                <span class="location-line location-source">{{ scope.row.local_full_path }}</span>
+                <span class="location-line location-target">
+                  <span class="location-arrow" aria-hidden="true">→</span>
+                  {{ getUploadTargetPath(scope.row) }}
+                </span>
               </template>
-              <template v-else>{{ getUploadQueueLocationSummary(scope.row) }}</template>
-            </span>
+              <span v-else class="location-line location-target">
+                {{ getUploadQueueLocationSummary(scope.row) }}
+              </span>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column prop="start_time" label="时间" width="196">
+        <el-table-column
+          prop="start_time"
+          label="时间"
+          width="136"
+          class-name="queue-time-column"
+          label-class-name="queue-time-column"
+        >
           <template #default="scope">
-            <div class="queue-time-summary">
-              <span v-if="scope.row.start_time"
-                >开始时间：{{ formatDateTime(scope.row.start_time) }}</span
-              >
-              <span v-if="scope.row.end_time"
-                >结束时间：{{ formatDateTime(scope.row.end_time) }}</span
-              >
-              <span v-if="scope.row.retry_count > 0">重试 {{ scope.row.retry_count }} 次</span>
+            <div class="queue-time-summary qms-tabular">
+              <span v-if="scope.row.start_time" class="queue-time-primary">
+                {{ formatDateTime(scope.row.start_time) }}
+              </span>
+              <span v-if="scope.row.end_time" class="queue-time-secondary">
+                {{ formatDateTime(scope.row.end_time) }}
+              </span>
+              <span v-if="scope.row.retry_count > 0" class="queue-time-retry">
+                重试 {{ scope.row.retry_count }} 次
+              </span>
             </div>
           </template>
         </el-table-column>
@@ -347,6 +366,7 @@
       append-to="body"
     />
     <ResponsivePagination
+      v-if="total > 0"
       v-model:current-page="currentPage"
       v-model:page-size="pageSize"
       :page-sizes="[10, 20, 50, 100]"
@@ -366,7 +386,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent, ref, useTemplateRef } from 'vue'
 import type { TableInstance } from 'element-plus'
-import { WarningFilled } from '@element-plus/icons-vue'
+import { Document, WarningFilled } from '@element-plus/icons-vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import QueueTaskExpandButton from '@/components/queue/QueueTaskExpandButton.vue'
 import QueueTaskDetails from '@/components/queue/QueueTaskDetails.vue'
@@ -384,14 +404,12 @@ import {
   type UploadTask,
 } from '@/api/uploadQueue'
 import { useTransferQueuePage } from '@/composables/useTransferQueuePage'
-import {
-  getTaskSourceTypeName,
-  getTaskSourceTypeTagType,
-  getUploadSourceName,
-} from '@/utils/taskSourceUtils'
+import { getTaskSourceTypeName, getUploadSourceName } from '@/utils/taskSourceUtils'
 import { formatDateTime } from '@/utils/timeUtils'
 import {
   buildUploadTaskDetailGroups,
+  getQueueRemotePathSummary,
+  getUploadIncrementalHint,
   getUploadStageResultTagType,
   getUploadStageSummaryLabel,
   getUploadStatusTagType,
@@ -412,14 +430,17 @@ const StrmResultsDialog = defineAsyncComponent(
 )
 
 const uploadStatusOptions: ReadonlyArray<QueueStatusOption> = [
-  { label: '全部状态', value: -1 },
-  { label: '等待上传', value: 0 },
-  { label: '正在上传', value: 1 },
-  { label: '上传完成', value: 2 },
-  { label: '上传失败', value: 3 },
+  { label: '全部', value: -1 },
+  { label: '等待', value: 0 },
+  { label: '上传中', value: 1 },
+  { label: '已完成', value: 2 },
+  { label: '失败', value: 3 },
+]
+
+const uploadMoreStatusOptions: ReadonlyArray<QueueStatusOption> = [
   { label: '已取消', value: 4 },
-  { label: '等待完成处理', value: 5 },
-  { label: '正在完成处理', value: 6 },
+  { label: '待后处理', value: 5 },
+  { label: '后处理中', value: 6 },
 ]
 
 const progressPatchFields = [
@@ -466,7 +487,6 @@ const {
   canPauseAllTasks,
   canResumeAllTasks,
   isMobileView,
-  tableHeight,
   queueControlSize,
   currentPage,
   pageSize,
@@ -524,8 +544,34 @@ const getUploadTaskName = (task: UploadTask): string => task.file_name || task.l
 
 const getUploadProgressScale = (task: UploadTask): number => getUploadProgressPercent(task) / 100
 
-const shouldShowUploadStageSummary = (task: UploadTask): boolean =>
-  Boolean(getUploadStageSummaryLabel(task))
+const getUploadProgressSizeText = (task: UploadTask): string => {
+  const sizeLabel = getUploadedSizeLabel(task)
+  const percent = getUploadProgressPercent(task)
+  return sizeLabel === '-' ? `${percent}%` : `${sizeLabel} (${percent}%)`
+}
+
+const getUploadStatusTooltip = (task: UploadTask): string =>
+  task.error
+    ? getUploadTransportDetailSummary(task) || task.error
+    : getUploadTransportDetailSummary(task)
+
+const getUploadHintTooltip = (task: UploadTask): string =>
+  getUploadTransportDetailSummary(task) || getUploadStageSummaryLabel(task)
+
+const hasUploadPathPair = (task: UploadTask): boolean => {
+  if (task.source_type === 'emby_media' || task.source_type === 'jellyfin_media') {
+    return false
+  }
+  if (task.source_type === 'local') {
+    return Boolean(task.local_full_path && task.remote_full_path)
+  }
+  return Boolean(task.local_full_path)
+}
+
+const getUploadTargetPath = (task: UploadTask): string =>
+  task.source_type === 'local'
+    ? task.remote_full_path
+    : getQueueRemotePathSummary(task.remote_full_path)
 
 const getUploadTaskTooltipContent = (task: UploadTask): string =>
   [
@@ -599,7 +645,7 @@ const resumeAllTasks = () =>
 }
 
 .queue-task-details-region {
-  padding: 10px 16px 14px;
+  padding: 12px 16px 14px;
   background: var(--qms-bg-grouped);
 }
 
@@ -622,7 +668,7 @@ const resumeAllTasks = () =>
 .desktop-task-file-name {
   display: -webkit-box;
   overflow: hidden;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--qms-text-primary);
   line-height: 1.4;
   overflow-wrap: anywhere;
@@ -645,32 +691,102 @@ const resumeAllTasks = () =>
   color: var(--qms-text-secondary);
 }
 
-.desktop-task-source,
-.desktop-task-source-type {
-  vertical-align: baseline;
+.task-meta-sep {
+  margin: 0 4px;
+  color: var(--qms-text-muted);
+}
+
+.task-source-type-accent {
+  color: var(--qms-brand);
+  font-weight: 500;
+}
+
+.status-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.status-cell .has-detail-tooltip {
+  cursor: help;
+}
+
+.status-error-icon {
+  margin-right: 2px;
+  vertical-align: -2px;
+}
+
+.status-incremental-hint {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--qms-text-secondary);
+  cursor: help;
+}
+
+.status-incremental-hint.is-success {
+  color: var(--qms-success);
+}
+
+.status-incremental-hint.is-warning {
+  color: var(--qms-warning);
+}
+
+.status-incremental-hint.is-primary {
+  color: var(--qms-brand);
 }
 
 .desktop-location-summary {
-  display: -webkit-box;
-  overflow: hidden;
-  white-space: pre-line;
-  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
   line-height: 1.45;
-  color: var(--qms-text-regular);
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
 }
 
-.desktop-location-direction {
-  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+.location-line {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.location-source {
+  color: var(--qms-text-secondary);
+}
+
+.location-target {
+  color: var(--qms-text-primary);
+}
+
+.location-arrow {
+  margin-right: 4px;
+  color: var(--qms-text-muted);
 }
 
 .queue-time-summary {
   min-width: 0;
-  font-size: 12px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   color: var(--qms-text-secondary);
+}
+
+.queue-time-primary {
+  color: var(--qms-text-regular);
+}
+
+.queue-time-secondary {
+  color: var(--qms-text-secondary);
+}
+
+.queue-time-retry {
+  color: var(--qms-warning);
 }
 
 .progress-cell {
@@ -683,21 +799,16 @@ const resumeAllTasks = () =>
 .queue-progress {
   display: flex;
   align-items: center;
-  gap: 8px;
   width: 100%;
 }
 
 .queue-progress-track {
-  flex: 1;
+  width: 100%;
   min-width: 0;
-  height: 6px;
+  height: 5px;
   border-radius: var(--qms-radius-pill);
   background-color: var(--qms-bg-track);
   overflow: hidden;
-}
-
-.mobile-progress .queue-progress-track {
-  height: 5px;
 }
 
 .queue-progress-fill {
@@ -717,16 +828,6 @@ const resumeAllTasks = () =>
   background-color: var(--qms-danger);
 }
 
-.queue-progress-text {
-  flex-shrink: 0;
-  min-width: 36px;
-  text-align: right;
-  font-size: 12px;
-  line-height: 1;
-  color: var(--qms-text-regular);
-  font-variant-numeric: tabular-nums;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .queue-progress-fill {
     transition: none;
@@ -735,27 +836,27 @@ const resumeAllTasks = () =>
 
 .progress-meta {
   display: flex;
+  align-items: baseline;
   justify-content: space-between;
   gap: 8px;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.35;
   color: var(--qms-text-secondary);
   font-variant-numeric: tabular-nums;
 }
 
-.stage-result-cell {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
+.progress-size {
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.stage-detail-link {
+.progress-speed {
   flex-shrink: 0;
   white-space: nowrap;
-  cursor: help;
-  font-size: 12px;
+  color: var(--qms-brand);
+  font-weight: 600;
 }
 
 .mobile-task-summary {
@@ -769,12 +870,21 @@ const resumeAllTasks = () =>
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
+}
+
+.mobile-task-meta-text {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 12px;
+  color: var(--qms-text-secondary);
 }
 
 .mobile-task-id,
 .desktop-task-id {
-  color: var(--qms-brand);
+  color: var(--qms-text-secondary);
   font-family: var(--qms-font-mono);
   font-variant-numeric: tabular-nums;
 }
@@ -789,6 +899,7 @@ const resumeAllTasks = () =>
 .mobile-task-file-name {
   flex: 1 1 0;
   min-width: 0;
+  font-weight: 600;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--qms-text-primary);
@@ -798,7 +909,9 @@ const resumeAllTasks = () =>
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
   color: var(--qms-text-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -825,6 +938,10 @@ const resumeAllTasks = () =>
   justify-content: center;
   height: 100%;
   padding: 0;
+}
+
+:deep(.queue-time-column > .cell) {
+  padding: 0 8px;
 }
 
 :deep(.queue-table-desktop .el-table__row),

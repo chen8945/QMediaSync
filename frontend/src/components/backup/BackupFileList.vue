@@ -65,16 +65,32 @@ onUnmounted(() => {
 
 <template>
   <div class="backup-file-list">
-    <div class="file-list-toolbar">
-      <span v-if="directory" class="backup-directory">备份目录：{{ directory }}</span>
-      <el-button :icon="Refresh" :loading="loading" :disabled="disabled" @click="loadFiles">
-        刷新文件列表
-      </el-button>
+    <div class="file-list-header qms-card-sm">
+      <div class="file-list-toolbar">
+        <span v-if="directory" class="backup-directory">
+          备份目录：<span class="qms-mono backup-directory-path">{{ directory }}</span>
+        </span>
+        <el-button
+          size="small"
+          :icon="Refresh"
+          :loading="loading"
+          :disabled="disabled"
+          @click="loadFiles"
+        >
+          刷新文件列表
+        </el-button>
+      </div>
+      <p class="file-list-notice">
+        列表仅表示文件存在，每次恢复时会校验所选备份。上传或手动放入目录的文件不参与自动清理，需自行删除。
+      </p>
     </div>
-    <p class="file-list-notice">
-      列表仅表示文件存在，每次恢复时会校验所选备份。上传或手动放入目录的文件不参与自动清理，需自行删除。
-    </p>
-    <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" />
+    <el-alert
+      v-if="loadError"
+      :title="loadError"
+      type="error"
+      :closable="false"
+      class="file-list-error"
+    />
     <ResponsiveRecordTable
       :rows="files"
       :columns="columns"
@@ -85,27 +101,64 @@ onUnmounted(() => {
       :empty-text="loadError ? '文件列表暂不可用，请刷新重试' : '备份目录中暂无 ZIP 文件'"
       @action="handleAction"
     >
-      <template #cell-file_size="{ row }">{{ formatFileSize(row.file_size) }}</template>
-      <template #cell-modified_at="{ row }">{{ formatDateTime(row.modified_at) }}</template>
+      <template #cell-file_name="{ row }">
+        <span class="qms-mono backup-file-name">{{ row.file_name }}</span>
+      </template>
+      <template #cell-file_size="{ row }">
+        <span class="qms-tabular">{{ formatFileSize(row.file_size) }}</span>
+      </template>
+      <template #cell-modified_at="{ row }">
+        <span class="qms-tabular">{{ formatDateTime(row.modified_at) }}</span>
+      </template>
     </ResponsiveRecordTable>
   </div>
 </template>
 
 <style scoped>
+.backup-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.file-list-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 16px;
+}
+
 .file-list-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 8px 12px;
 }
 
 .backup-directory {
+  font-size: 13px;
+  color: var(--qms-text-secondary);
   overflow-wrap: anywhere;
 }
 
+.backup-directory-path {
+  color: var(--qms-text-primary);
+  font-size: 12.5px;
+}
+
 .file-list-notice {
-  color: var(--el-text-color-secondary);
-  line-height: 1.6;
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--qms-text-secondary);
+  line-height: 1.55;
+}
+
+.file-list-error {
+  margin: 0;
+}
+
+.backup-file-name {
+  font-size: 12.5px;
 }
 </style>

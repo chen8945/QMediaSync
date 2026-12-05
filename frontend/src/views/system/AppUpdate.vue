@@ -28,7 +28,7 @@ const loadMarkdownRenderer = (): Promise<MarkdownRenderer> => {
 </script>
 
 <script setup lang="ts">
-import { ref, shallowRef, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, ref, shallowRef, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useUpdate } from '@/composables/useUpdate'
 import { useVersion } from '@/composables/useVersion'
 import { formatFileSize } from '@/utils/fileSizeUtils'
@@ -63,6 +63,19 @@ const {
   manuallyRefresh,
 } = useUpdate()
 
+// Gitee 渠道暂未启用：本仓库尚未在 Gitee 发布，后端 update.go 已注释 Gitee 分支；建立 Gitee 镜像后追加即可恢复多渠道切换
+const updateChannels: ReadonlyArray<{ label: string; value: 'github' | 'gitee' }> = [
+  { label: 'GitHub', value: 'github' },
+]
+
+const latestAvailableUpdate = computed(() =>
+  updateList.value.find((item) => item.latest && !item.current),
+)
+
+const hasCurrentAsLatest = computed(() =>
+  updateList.value.some((item) => item.latest && item.current),
+)
+
 watch(updateList, (updates) => {
   if (hasInitializedActiveNames.value || activeNames.value.length > 0 || updates.length === 0) {
     return
@@ -72,8 +85,8 @@ watch(updateList, (updates) => {
   hasInitializedActiveNames.value = true
 })
 
-const handleChannelChange = (channel: string) => {
-  updateChannel.value = channel as 'github' | 'gitee'
+const handleChannelChange = (channel: string | number | boolean) => {
+  updateChannel.value = String(channel) as 'github' | 'gitee'
   loadUpdateList(true)
 }
 
@@ -156,11 +169,36 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
     <div class="current-version-section" v-loading="versionLoading">
       <section class="qms-card section-card current-version-card">
         <div v-if="versionInfo" class="current-version-hero">
-          <BrandLogoMark :size="48" :radius="12" class="current-version-logo" />
-          <div class="version-info">
-            <span class="version-kicker">当前版本</span>
-            <div class="version-number qms-mono">{{ versionInfo.version }}</div>
-            <div class="version-date qms-tabular">编译时间：{{ formatVersionBuildTime() }}</div>
+          <div class="current-version-identity">
+            <BrandLogoMark :size="48" :radius="12" class="current-version-logo" />
+            <div class="version-info">
+              <div class="version-heading-row">
+                <span class="version-kicker">当前版本</span>
+                <el-tag
+                  v-if="!isFnOS && latestAvailableUpdate"
+                  type="success"
+                  size="small"
+                  effect="light"
+                >
+                  发现新版本 {{ latestAvailableUpdate.version }}
+                </el-tag>
+                <el-tag
+                  v-else-if="!isFnOS && hasCurrentAsLatest"
+                  type="info"
+                  size="small"
+                  effect="light"
+                >
+                  已是最新版本
+                </el-tag>
+              </div>
+              <div class="version-number qms-mono">{{ versionInfo.version }}</div>
+              <div class="version-date qms-tabular">编译时间：{{ formatVersionBuildTime() }}</div>
+            </div>
+          </div>
+          <div v-if="!isFnOS" class="current-version-actions">
+            <el-button :icon="Refresh" :loading="updateLoading" @click="loadUpdateList(true)">
+              检查更新
+            </el-button>
           </div>
         </div>
         <div v-else class="empty-state">
@@ -176,26 +214,14 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
             <el-icon class="section-icon"><Promotion /></el-icon>
             <span>可用版本</span>
           </div>
-          <div class="section-header-right update-toolbar">
-            <el-radio-group
-              v-model="updateChannel"
-              size="default"
-              class="channel-selector"
-              @change="handleChannelChange"
-            >
-              <el-radio-button value="github">GitHub</el-radio-button>
-              <!-- Gitee 渠道暂未启用：本仓库尚未在 Gitee 发布，后端 update.go 已注释 Gitee 分支；建立 Gitee 镜像后取消注释即可恢复 -->
-              <!-- <el-radio-button value="gitee">Gitee</el-radio-button> -->
-            </el-radio-group>
-            <el-button
-              size="default"
-              :icon="Refresh"
-              @click="loadUpdateList(true)"
-              :loading="updateLoading"
-            >
-              刷新
-            </el-button>
-          </div>
+          <el-segmented
+            v-if="updateChannels.length > 1"
+            :model-value="updateChannel"
+            :options="[...updateChannels]"
+            size="small"
+            aria-label="选择更新渠道"
+            @change="handleChannelChange"
+          />
         </div>
 
         <div v-if="updateList.length > 0" class="update-list">
@@ -224,19 +250,17 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
                 </div>
               </template>
               <div class="update-detail">
-                <!-- eslint-disable-next-line vue/no-v-html -->
-                <div class="update-note qms-prose" v-html="renderMarkdown(update.note)"></div>
-                <div class="update-actions" v-if="!update.current">
-                  <el-button type="default" size="small" @click="handleDownloadClick(update)">
-                    手动下载
-                  </el-button>
+                <div v-if="!update.current" class="update-actions">
                   <el-button
                     type="primary"
                     size="small"
-                    @click="updateToVersion(update.version)"
                     :disabled="isUpdating"
+                    @click="updateToVersion(update.version)"
                   >
                     在线更新
+                  </el-button>
+                  <el-button type="default" size="small" @click="handleDownloadClick(update)">
+                    手动下载
                   </el-button>
                 </div>
 
@@ -271,6 +295,9 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
                     取消
                   </el-button>
                 </div>
+
+                <!-- eslint-disable-next-line vue/no-v-html -->
+                <div class="update-note qms-prose" v-html="renderMarkdown(update.note)"></div>
               </div>
             </el-collapse-item>
           </el-collapse>
@@ -334,6 +361,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 <style scoped>
 .update-page {
   width: 100%;
+  max-width: 820px;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -351,10 +379,23 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 .current-version-hero {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 16px;
 }
 
+.current-version-identity {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
 .current-version-logo {
+  flex-shrink: 0;
+}
+
+.current-version-actions {
   flex-shrink: 0;
 }
 
@@ -363,6 +404,13 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+}
+
+.version-heading-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .version-kicker {
@@ -409,23 +457,12 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   color: var(--qms-brand);
 }
 
-.update-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.channel-selector {
-  margin-left: 0;
-}
-
 .update-collapse {
   border: none;
 }
 
 .update-collapse :deep(.el-collapse-item) {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 
 .update-collapse :deep(.el-collapse-item:last-child) {
@@ -447,7 +484,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 }
 
 .update-collapse :deep(.el-collapse-item__content) {
-  padding: 10px 0 6px;
+  padding: 0;
 }
 
 .update-title-row {
@@ -488,18 +525,24 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 }
 
 .update-detail {
-  background: var(--qms-bg-grouped);
-  border: 1px solid var(--qms-border-subtle);
-  border-radius: var(--qms-radius-inner);
-  padding: 14px;
+  padding: 14px 4px 6px;
+}
+
+.update-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--qms-hairline);
+}
+
+.update-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .update-note {
-  background: var(--qms-bg-surface);
-  border: 1px solid var(--qms-border-subtle);
-  border-radius: var(--qms-radius-control);
-  padding: 14px 16px;
-  margin-bottom: 14px;
+  padding: 0;
 }
 
 .update-note :deep(img) {
@@ -507,20 +550,15 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   height: auto;
 }
 
-.update-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-}
-
 .update-progress {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 10px 14px;
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--qms-hairline);
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: var(--qms-radius-control);
+  background: var(--qms-bg-grouped);
 }
 
 .update-progress .el-progress {
@@ -607,19 +645,17 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
     padding: 16px;
   }
 
-  .section-header {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .section-header-left,
-  .section-header-right,
-  .update-toolbar {
+  .current-version-actions {
     width: 100%;
   }
 
-  .update-toolbar {
-    justify-content: flex-start;
+  .current-version-actions :deep(.el-button) {
+    width: 100%;
+  }
+
+  .section-header {
+    align-items: flex-start;
+    flex-direction: column;
   }
 
   .update-title-row {
@@ -641,7 +677,6 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   }
 
   .update-actions {
-    justify-content: flex-start;
     flex-wrap: wrap;
   }
 

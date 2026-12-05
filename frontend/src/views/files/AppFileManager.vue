@@ -24,7 +24,7 @@
             <div class="file-manager-toolbar">
               <el-breadcrumb
                 class="file-manager-breadcrumb"
-                separator="/"
+                separator="›"
                 aria-label="当前目录位置"
               >
                 <el-breadcrumb-item>
@@ -51,13 +51,16 @@
                 </el-breadcrumb-item>
               </el-breadcrumb>
               <div class="file-manager-toolbar-actions">
-                <el-checkbox
-                  v-model="batchMode"
+                <el-button
+                  size="small"
                   class="file-manager-batch-toggle"
+                  :type="batchMode ? 'primary' : undefined"
+                  :plain="batchMode"
                   :disabled="!selectedAccountId"
+                  @click="batchMode = !batchMode"
                 >
-                  批量操作
-                </el-checkbox>
+                  {{ batchMode ? '完成' : '批量选择' }}
+                </el-button>
                 <BrowseSortControl
                   v-if="sortReady && sortCapabilities"
                   :options="sortCapabilities"
@@ -122,20 +125,24 @@
               @row-contextmenu="handleRowContextMenu"
               @selection-change="handleFileSelectionChange"
             >
+              <template #empty>
+                <el-empty v-if="!initialLoading" description="当前目录为空" :image-size="80" />
+              </template>
               <!-- 选择列常驻，避免插入列时重建整页单元格；0 会触发 Element Plus 默认宽度。 -->
               <el-table-column type="selection" :width="batchMode ? 42 : 1" reserve-selection />
               <el-table-column label="名称" min-width="200">
                 <template #default="{ row }">
                   <div class="file-item-cell">
-                    <el-icon
-                      :size="18"
+                    <span
                       class="file-item-icon"
                       :class="{ 'is-directory': row.is_directory }"
                       role="img"
                       :aria-label="row.is_directory ? '文件夹' : '文件'"
                     >
-                      <component :is="getFileIconByName(row.name, row.is_directory)" />
-                    </el-icon>
+                      <el-icon :size="16" aria-hidden="true">
+                        <component :is="getFileIconByName(row.name, row.is_directory)" />
+                      </el-icon>
+                    </span>
                     <button
                       v-if="row.is_directory"
                       type="button"
@@ -164,7 +171,7 @@
                   }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="92" align="center">
+              <el-table-column label="操作" width="92" align="right">
                 <template #default="{ row }">
                   <el-button
                     size="small"
@@ -198,6 +205,9 @@
               @row-dblclick="handleRowDoubleClick"
               @selection-change="handleFileSelectionChange"
             >
+              <template #empty>
+                <el-empty v-if="!initialLoading" description="当前目录为空" :image-size="80" />
+              </template>
               <!-- 选择列常驻，避免插入列时重建整页单元格；0 会触发 Element Plus 默认宽度。 -->
               <el-table-column type="selection" :width="batchMode ? 42 : 1" reserve-selection />
               <el-table-column type="expand" width="30">
@@ -268,15 +278,16 @@
               <el-table-column label="文件">
                 <template #default="{ row }">
                   <div class="file-item-cell">
-                    <el-icon
-                      :size="18"
+                    <span
                       class="file-item-icon"
                       :class="{ 'is-directory': row.is_directory }"
                       role="img"
                       :aria-label="row.is_directory ? '文件夹' : '文件'"
                     >
-                      <component :is="getFileIconByName(row.name, row.is_directory)" />
-                    </el-icon>
+                      <el-icon :size="16" aria-hidden="true">
+                        <component :is="getFileIconByName(row.name, row.is_directory)" />
+                      </el-icon>
+                    </span>
                     <button
                       v-if="row.is_directory"
                       type="button"
@@ -292,13 +303,6 @@
               </el-table-column>
             </el-table>
 
-            <!-- 空状态 -->
-            <el-empty
-              v-if="!initialLoading && fileList.length === 0"
-              description="当前目录为空"
-              :image-size="80"
-            />
-
             <FileOperationMenu
               v-if="!isMobile"
               ref="fileOperationMenuRef"
@@ -306,15 +310,17 @@
             />
 
             <!-- 分页器 -->
-            <ResponsivePagination
-              v-model:current-page="currentPage"
-              v-model:page-size="pageSize"
-              :page-sizes="[50, 100, 200, 500]"
-              :total="total"
-              :is-mobile="isMobile"
-              @size-change="handlePageSizeChange"
-              @current-change="handlePageChange"
-            />
+            <div class="file-manager-pagination">
+              <ResponsivePagination
+                v-model:current-page="currentPage"
+                v-model:page-size="pageSize"
+                :page-sizes="[50, 100, 200, 500]"
+                :total="total"
+                :is-mobile="isMobile"
+                @size-change="handlePageSizeChange"
+                @current-change="handlePageChange"
+              />
+            </div>
           </template>
         </div>
       </div>
@@ -1776,17 +1782,24 @@ onUnmounted(() => {
 .file-item-cell {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
 }
 
 .file-item-icon {
-  width: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
   flex-shrink: 0;
+  background: var(--qms-brand-soft);
   color: var(--qms-brand);
 }
 
 .file-item-icon.is-directory {
+  background: var(--qms-warning-soft);
   color: var(--qms-warning);
 }
 
@@ -1842,8 +1855,10 @@ onUnmounted(() => {
 .file-content {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
   background: var(--qms-bg-surface);
-  padding: 16px 20px 20px;
+  padding: 0;
 }
 
 .file-manager-toolbar {
@@ -1852,8 +1867,8 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
-  padding-bottom: 12px;
-  margin-bottom: 12px;
+  padding: 12px 18px;
+  margin-bottom: 0;
   border-bottom: 1px solid var(--qms-hairline);
 }
 
@@ -1864,13 +1879,19 @@ onUnmounted(() => {
   overflow-wrap: anywhere;
 }
 
+.file-manager-breadcrumb :deep(.el-breadcrumb__separator) {
+  color: var(--qms-text-muted);
+  margin: 0 6px;
+}
+
 .file-manager-breadcrumb-btn {
   max-width: 100%;
   padding: 0;
   font: inherit;
+  font-weight: 500;
   line-height: inherit;
   vertical-align: baseline;
-  color: inherit;
+  color: var(--qms-brand);
   text-align: left;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -1880,7 +1901,8 @@ onUnmounted(() => {
 }
 
 .file-manager-breadcrumb-btn:hover {
-  color: var(--qms-brand);
+  color: var(--qms-brand-hover);
+  text-decoration: underline;
 }
 
 .file-manager-breadcrumb-btn.is-current {
@@ -1891,6 +1913,7 @@ onUnmounted(() => {
 
 .file-manager-breadcrumb-btn.is-current:hover {
   color: var(--qms-text-primary);
+  text-decoration: none;
 }
 
 .file-manager-breadcrumb-btn:focus-visible {
@@ -1906,13 +1929,29 @@ onUnmounted(() => {
   gap: 8px;
 }
 
+.file-manager-toolbar-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.file-operation-trigger {
+  --el-button-bg-color: var(--qms-bg-grouped);
+  --el-button-border-color: transparent;
+  --el-button-text-color: var(--qms-text-primary);
+  --el-button-hover-bg-color: var(--qms-bg-track);
+  --el-button-hover-border-color: transparent;
+  --el-button-hover-text-color: var(--qms-text-primary);
+  --el-button-active-bg-color: var(--qms-bg-hover);
+  --el-button-active-border-color: transparent;
+  --el-button-active-text-color: var(--qms-text-primary);
+}
+
 .file-manager-parent-directory {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
   min-height: 42px;
-  padding: 8px 12px;
+  padding: 8px 18px;
   border: 0;
   border-bottom: 1px solid var(--qms-hairline);
   background: var(--qms-bg-subtle);
@@ -1922,6 +1961,15 @@ onUnmounted(() => {
   font-weight: 500;
   text-align: left;
   cursor: pointer;
+}
+
+.file-manager-pagination {
+  padding: 12px 18px;
+  border-top: 1px solid var(--qms-hairline);
+}
+
+.file-manager-pagination :deep(.responsive-pagination) {
+  margin-top: 0;
 }
 
 .file-manager-parent-directory:hover:not(:disabled) {
@@ -1988,7 +2036,7 @@ onUnmounted(() => {
   }
 
   .file-content {
-    padding: 10px 12px 14px;
+    padding: 0;
     min-height: 55vh;
   }
 
@@ -1996,8 +2044,15 @@ onUnmounted(() => {
     align-items: flex-start;
     flex-direction: column;
     gap: 8px;
-    padding-bottom: 10px;
-    margin-bottom: 10px;
+    padding: 10px 12px;
+  }
+
+  .file-manager-parent-directory {
+    padding: 8px 12px;
+  }
+
+  .file-manager-pagination {
+    padding: 10px 12px;
   }
 
   .file-manager-toolbar-actions {

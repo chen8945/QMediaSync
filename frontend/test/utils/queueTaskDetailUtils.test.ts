@@ -5,6 +5,7 @@ import {
   buildUploadTaskDetailGroups,
   getDownloadQueueLocationSummary,
   getQueueRemotePathSummary,
+  getUploadIncrementalHint,
   getUploadQueueLocationSummary,
   getUploadTransportDetailSummary,
   type DownloadQueueTaskDetailInput,
@@ -43,19 +44,43 @@ const createUploadTask = (
 })
 
 describe('queueTaskDetailUtils', () => {
-  it('下载任务详情保留全部状态的文案和标签类型', () => {
-    const statuses: Array<[number, string, string]> = [
-      [0, '等待下载', 'info'],
+  it('下载与上传任务详情保留全部状态的文案和语义标签类型', () => {
+    const downloadStatuses: Array<[number, string, string]> = [
+      [0, '等待下载', 'warning'],
       [1, '正在下载', 'primary'],
       [2, '下载完成', 'success'],
       [3, '下载失败', 'danger'],
-      [4, '已取消', 'warning'],
+      [4, '已取消', 'info'],
     ]
-    for (const [status, value, tagType] of statuses) {
+    for (const [status, value, tagType] of downloadStatuses) {
       expect(getFields(buildDownloadTaskDetailGroups(createDownloadTask({ status })))).toEqual(
         expect.arrayContaining([expect.objectContaining({ key: 'status', value, tagType })]),
       )
     }
+
+    const uploadStatuses: Array<[number, string, string]> = [
+      [0, '等待上传', 'warning'],
+      [1, '正在上传', 'primary'],
+      [2, '上传完成', 'success'],
+      [3, '上传失败', 'danger'],
+      [4, '已取消', 'info'],
+      [5, '等待完成处理', 'primary'],
+      [6, '正在完成处理', 'primary'],
+    ]
+    for (const [status, value, tagType] of uploadStatuses) {
+      expect(getFields(buildUploadTaskDetailGroups(createUploadTask({ status })))).toEqual(
+        expect.arrayContaining([expect.objectContaining({ key: 'status', value, tagType })]),
+      )
+    }
+  })
+
+  it('仅在存在增量语义时返回上传结果提示，避免与状态胶囊重复', () => {
+    expect(getUploadIncrementalHint({ upload_result: 'rapid_upload' })).toBe('秒传成功')
+    expect(getUploadIncrementalHint({ upload_result: 'remote_exists' })).toBe('远端已存在')
+    expect(getUploadIncrementalHint({ upload_result: 'skipped_after_rapid_wait' })).toBe('跳过上传')
+    expect(getUploadIncrementalHint({ upload_phase: 'rapid_waiting' })).toBe('等待秒传')
+    expect(getUploadIncrementalHint({ upload_phase: 'multipart_uploading' })).toBe('')
+    expect(getUploadIncrementalHint({ upload_result: 'multipart_uploaded' })).toBe('')
   })
 
   // This test protects the queue summary contract shared by the upload and download pages.
@@ -150,16 +175,18 @@ describe('queueTaskDetailUtils', () => {
       ]),
     )
 
-    expect(getGroup(regularGroups, 'basic')).toMatchObject({ label: '基本信息', columns: 5 })
-    expect(getGroup(regularGroups, 'basic').fields.map((field) => field.label)).toEqual(
-      expect.arrayContaining(['任务 ID', '来源', '来源类型', '状态', '文件大小']),
+    expect(getGroup(regularGroups, 'summary')).toMatchObject({ label: '摘要指标', columns: 4 })
+    expect(getGroup(regularGroups, 'summary').fields.map((field) => field.label)).toEqual(
+      expect.arrayContaining(['任务 ID', '来源', '来源类型', '状态', '文件大小', '耗时']),
     )
-    expect(getGroup(regularGroups, 'transfer')).toMatchObject({ label: '传输信息', columns: 2 })
-    expect(getGroup(regularGroups, 'file')).toMatchObject({ label: '文件信息' })
-    expect(getGroup(regularGroups, 'time')).toMatchObject({ label: '执行时间', columns: 3 })
+    expect(getGroup(regularGroups, 'location')).toMatchObject({ label: '路径与标识', columns: 3 })
+    expect(getGroup(regularGroups, 'transfer')).toMatchObject({
+      label: '传输清理与错误',
+      columns: 2,
+    })
 
     const sizeOnlyGroups = buildDownloadTaskDetailGroups(createDownloadTask({ size: 1024 }))
-    expect(getGroup(sizeOnlyGroups, 'basic').fields).toEqual(
+    expect(getGroup(sizeOnlyGroups, 'summary').fields).toEqual(
       expect.arrayContaining([expect.objectContaining({ label: '文件大小', value: '1 KB' })]),
     )
     expect(sizeOnlyGroups.map((group) => group.key)).not.toContain('transfer')
@@ -261,16 +288,14 @@ describe('queueTaskDetailUtils', () => {
       ]),
     )
 
-    expect(getGroup(groups, 'basic')).toMatchObject({ label: '基本信息', columns: 4 })
-    expect(getGroup(groups, 'transfer')).toMatchObject({ label: '传输信息', columns: 3 })
-    expect(getGroup(groups, 'file')).toMatchObject({ label: '文件信息', columns: 3 })
-    expect(getGroup(groups, 'upload')).toMatchObject({ label: '上传信息', columns: 3 })
+    expect(getGroup(groups, 'summary')).toMatchObject({ label: '摘要指标', columns: 4 })
+    expect(getGroup(groups, 'location')).toMatchObject({ label: '路径与标识', columns: 3 })
+    expect(getGroup(groups, 'transfer')).toMatchObject({ label: '传输清理与错误', columns: 3 })
     expect(
-      getGroup(groups, 'upload')
+      getGroup(groups, 'transfer')
         .fields.slice(0, 3)
         .map((field) => field.label),
-    ).toEqual(['断点续传', '源文件清理', '相对监控根目录'])
-    expect(getGroup(groups, 'time')).toMatchObject({ label: '执行时间', columns: 3 })
+    ).toEqual(['断点续传', '源文件清理', '分片进度'])
 
     const internalFields = getFields(
       buildUploadTaskDetailGroups({

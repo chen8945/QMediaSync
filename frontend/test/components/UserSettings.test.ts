@@ -458,6 +458,37 @@ describe('两步验证设置', () => {
       '当前动态验证码',
     )
   })
+
+  it('生成两步验证配置后套用设置卡片并支持复制只读密钥', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    try {
+      const { wrapper } = mountPage(TwoFactorSettings, (config) => {
+        if (config.url?.endsWith('/status')) return ok({ enabled: false })
+        return ok({ secret: 'TOTPSECRET', otpauth_url: 'otpauth://totp/test?secret=TOTPSECRET' })
+      })
+      await flushPromises()
+      expect(wrapper.find('.qms-setting-group .qms-card').exists()).toBe(true)
+
+      await click(wrapper, '生成配置')
+      const copyButton = wrapper.get('button[aria-label="复制两步验证密钥"]')
+      await copyButton.trigger('click')
+      await flushPromises()
+
+      expect(writeText).toHaveBeenCalledExactlyOnceWith('TOTPSECRET')
+      expect(ElMessage.success).toHaveBeenCalledWith('两步验证密钥已复制到剪贴板')
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, 'clipboard', originalClipboard)
+      } else {
+        Reflect.deleteProperty(navigator, 'clipboard')
+      }
+    }
+  })
 })
 
 describe('LoginSessions 登录设备列表与撤销', () => {

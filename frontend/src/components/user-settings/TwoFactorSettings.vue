@@ -10,6 +10,11 @@ import {
   disableTwoFactor as requestTwoFactorDisable,
   userSettingsPublicMessages,
 } from '@/api/userSettings'
+import { useDeviceType } from '@/composables/useDeviceType'
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
+import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingRow from '@/components/common/SettingRow.vue'
+import SettingSection from '@/components/common/SettingSection.vue'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { showOperationResult } from '@/utils/operationFeedback'
 import type * as QRCodeNamespace from 'qrcode'
@@ -28,6 +33,7 @@ interface TwoFactorSetupData {
 }
 
 const http = useHttpClient()
+const { isMobile: checkIsMobile } = useDeviceType()
 
 const twoFactorStatus = reactive<TwoFactorStatus>({
   enabled: false,
@@ -130,115 +136,183 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="two-factor-section">
-    <h3 class="two-factor-title">两步验证</h3>
-    <el-alert
-      :title="twoFactorStatus.enabled ? '已启用' : '未启用'"
-      :type="twoFactorStatus.enabled ? 'success' : 'info'"
-      :closable="false"
-      class="two-factor-status"
-    />
+  <SettingSection
+    title="两步验证"
+    description="使用身份验证器应用生成的 6 位动态验证码保护管理员登录"
+    class="two-factor-section"
+  >
+    <SettingRow
+      label="当前状态"
+      :description="
+        twoFactorStatus.enabled
+          ? '已启用两步验证，登录时除密码外还需输入动态验证码。'
+          : '未启用两步验证，生成配置并绑定验证器后即可启用。'
+      "
+    >
+      <div class="two-factor-status-control">
+        <el-tag :type="twoFactorStatus.enabled ? 'success' : 'info'" effect="light" round>
+          {{ twoFactorStatus.enabled ? '已启用' : '未启用' }}
+        </el-tag>
+        <el-button
+          v-if="!twoFactorStatus.enabled"
+          type="primary"
+          :icon="Key"
+          :loading="twoFactorLoading"
+          :disabled="twoFactorSubmitting"
+          @click="setupTwoFactor"
+        >
+          生成配置
+        </el-button>
+      </div>
+    </SettingRow>
 
-    <template v-if="!twoFactorStatus.enabled">
-      <el-button
-        type="primary"
-        size="large"
-        :icon="Key"
-        :loading="twoFactorLoading"
-        :disabled="twoFactorSubmitting"
-        class="two-factor-setup-button"
-        @click="setupTwoFactor"
+    <template v-if="!twoFactorStatus.enabled && twoFactorQrCode">
+      <SettingRow
+        label="扫码或复制密钥"
+        layout="stacked"
+        description="使用身份验证器应用扫描下方二维码，或手动复制密钥完成添加。"
       >
-        生成配置
-      </el-button>
-      <div v-if="twoFactorQrCode" class="two-factor-setup">
-        <img :src="twoFactorQrCode" alt="TOTP QR Code" class="two-factor-qr" />
-        <el-input v-model="twoFactorSetup.secret" readonly aria-label="两步验证密钥" />
+        <div class="two-factor-bind">
+          <img :src="twoFactorQrCode" alt="TOTP QR Code" class="two-factor-qr" />
+          <div class="two-factor-secret-row">
+            <el-input
+              v-model="twoFactorSetup.secret"
+              readonly
+              aria-label="两步验证密钥"
+              class="two-factor-secret-input qms-mono"
+            />
+            <CopyTextButton
+              :text="twoFactorSetup.secret"
+              label="复制密钥"
+              copied-label="已复制"
+              success-message="两步验证密钥已复制到剪贴板"
+              aria-label="复制两步验证密钥"
+              size="default"
+              type="default"
+              :link="false"
+            />
+          </div>
+        </div>
+      </SettingRow>
+
+      <SettingRow label="动态验证码" description="输入验证器当前显示的 6 位数字验证码以确认启用。">
         <el-input
           v-model="twoFactorEnableCode"
           aria-label="动态验证码"
           placeholder="输入动态验证码确认启用"
           maxlength="6"
           inputmode="numeric"
+          class="two-factor-input qms-tabular"
         />
-        <el-button
-          type="primary"
-          size="large"
-          :icon="CircleCheck"
-          :loading="twoFactorSubmitting"
-          :disabled="twoFactorSubmitting"
-          @click="enableTwoFactor"
-        >
-          启用两步验证
-        </el-button>
-      </div>
+      </SettingRow>
+
+      <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
+        <template #actions>
+          <el-button
+            type="primary"
+            :icon="CircleCheck"
+            :loading="twoFactorSubmitting"
+            :disabled="twoFactorSubmitting"
+            @click="enableTwoFactor"
+          >
+            启用两步验证
+          </el-button>
+        </template>
+      </ResponsiveActionBar>
     </template>
 
-    <template v-else>
-      <div class="two-factor-disable">
+    <template v-else-if="twoFactorStatus.enabled">
+      <SettingRow label="当前密码" description="关闭两步验证前需要验证当前管理员密码。">
         <el-input
           v-model="twoFactorDisableForm.password"
           type="password"
           show-password
           aria-label="当前密码"
           placeholder="当前密码"
+          class="two-factor-input"
         />
+      </SettingRow>
+
+      <SettingRow label="当前动态验证码" description="输入验证器当前显示的 6 位动态验证码。">
         <el-input
           v-model="twoFactorDisableForm.totpCode"
           aria-label="当前动态验证码"
           placeholder="当前动态验证码"
           maxlength="6"
           inputmode="numeric"
+          class="two-factor-input qms-tabular"
         />
-        <el-button
-          type="danger"
-          size="large"
-          :icon="Lock"
-          :loading="twoFactorSubmitting"
-          :disabled="twoFactorSubmitting"
-          @click="disableTwoFactor"
-        >
-          关闭两步验证
-        </el-button>
-      </div>
+      </SettingRow>
+
+      <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
+        <template #actions>
+          <el-button
+            type="danger"
+            :icon="Lock"
+            :loading="twoFactorSubmitting"
+            :disabled="twoFactorSubmitting"
+            @click="disableTwoFactor"
+          >
+            关闭两步验证
+          </el-button>
+        </template>
+      </ResponsiveActionBar>
     </template>
-  </section>
+  </SettingSection>
 </template>
 
 <style scoped>
-.two-factor-section {
-  width: 100%;
-  display: grid;
-  gap: 12px;
+.two-factor-status-control {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
 }
 
-.two-factor-title {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-
-.two-factor-status {
-  width: fit-content;
-  max-width: 100%;
-  margin-bottom: 4px;
-}
-
-.two-factor-setup-button {
-  justify-self: start;
-}
-
-.two-factor-setup,
-.two-factor-disable {
-  display: grid;
+.two-factor-bind {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
   gap: 12px;
   width: 100%;
-  max-width: 360px;
 }
 
 .two-factor-qr {
   width: 180px;
   height: 180px;
+  padding: 8px;
+  box-sizing: border-box;
+  background: #ffffff;
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner);
+}
+
+.two-factor-secret-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 460px;
+}
+
+.two-factor-secret-input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.two-factor-input {
+  width: 260px;
+  max-width: 100%;
+}
+
+@media (max-width: 640px) {
+  .two-factor-secret-row {
+    max-width: none;
+  }
+
+  .two-factor-input {
+    width: 100%;
+  }
 }
 </style>

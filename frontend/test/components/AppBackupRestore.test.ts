@@ -50,7 +50,10 @@ describe('AppBackupRestore', () => {
       pageText.indexOf('重要提示：当前备份与恢复功能仍在完善'),
     )
 
-    await wrapper.get('#tab-upload').trigger('click')
+    const uploadOption = wrapper
+      .findAll('.el-segmented__item')
+      .find((item) => item.text().trim() === '上传备份')!
+    await uploadOption.get('input').setValue(true)
     await flushPromises()
 
     const fileInput = wrapper.get('input[type="file"]')

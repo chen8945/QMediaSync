@@ -1,192 +1,93 @@
 <template>
   <div class="main-content-container category-strategy-container">
-    <PageHeader />
+    <PageHeader>
+      <template #actions>
+        <div class="header-actions">
+          <el-segmented
+            v-model="activeTab"
+            :options="categoryTypeOptions"
+            :size="isMobile ? 'small' : 'default'"
+            aria-label="分类类型"
+            @change="handleTabChange"
+          />
+          <el-button type="primary" :icon="Plus" @click="handleAdd(activeTab)">
+            添加分类
+          </el-button>
+        </div>
+      </template>
+    </PageHeader>
 
-    <el-tabs v-model="activeTab" @tab-change="handleTabChange" type="card">
-      <!-- 电影分类 tab -->
-      <el-tab-pane label="电影" name="movie">
-        <div class="tab-content">
-          <div class="card-actions-header">
-            <el-button type="primary" :icon="Plus" @click="handleAdd('movie')" class="add-button">
-              添加分类
-            </el-button>
-          </div>
-
-          <div class="cards-container">
-            <el-card
-              shadow="never"
-              class="qms-card category-card"
-              v-for="row in movieCategories"
-              :key="row.id"
-            >
-              <template #header>
-                <div class="card-header">
-                  <div class="card-title">
-                    <el-tooltip class="box-item" :content="'ID：' + row.id" placement="bottom">
-                      #{{ row.id }} {{ row.name }}
-                    </el-tooltip>
-                  </div>
-                </div>
-              </template>
-
-              <div class="card-body">
-                <div class="info-item">
-                  <span class="info-label">语言：</span>
-                  <span class="info-value">
-                    {{
-                      row.language_array && row.language_array.length > 0
-                        ? row.language_array.map((l: string) => getLanguageName(l)).join(', ')
-                        : '全部语言'
-                    }}
-                  </span>
-                </div>
-                <div class="info-item">
-                  <span class="info-label">类别：</span>
-                  <span class="info-value">
-                    {{
-                      row.genre_id_array && row.genre_id_array.length > 0
-                        ? row.genre_id_array.map((g: number) => getMovieGenreName(g)).join(', ')
-                        : '全部分类'
-                    }}
-                  </span>
-                </div>
-                <div class="info-item">
-                  <span class="info-label">创建时间：</span>
-                  <span class="info-value qms-tabular">{{
-                    formatDateTime(row.created_at ? row.created_at : 0)
-                  }}</span>
-                </div>
-              </div>
-
-              <template #footer>
-                <div class="card-actions">
-                  <span v-if="row.id === 1" class="text-muted">系统预设</span>
-                  <template v-else>
-                    <el-tooltip content="编辑分类" placement="top">
-                      <el-button
-                        class="qms-card-tool"
-                        circle
-                        :icon="Edit"
-                        :disabled="deletingId !== null"
-                        aria-label="编辑分类"
-                        @click="handleEdit('movie', row)"
-                      />
-                    </el-tooltip>
-                    <el-tooltip content="删除分类" placement="top">
-                      <el-button
-                        class="qms-card-tool qms-card-tool--danger"
-                        circle
-                        :icon="Delete"
-                        :loading="isDeletingCategory('movie', row.id)"
-                        :disabled="deletingId !== null"
-                        aria-label="删除分类"
-                        @click="handleDelete('movie', row.id)"
-                      />
-                    </el-tooltip>
-                  </template>
-                </div>
-              </template>
-            </el-card>
-
-            <div v-if="movieCategories.length === 0" class="qms-card category-empty-state">
-              <el-empty description="暂无电影分类策略" :image-size="80" />
+    <div class="cards-container">
+      <el-card
+        shadow="never"
+        class="qms-card category-card"
+        v-for="row in activeCategories"
+        :key="`${activeTab}-${row.id}`"
+      >
+        <template #header>
+          <div class="card-header">
+            <div class="card-title">
+              <el-tooltip :content="'ID：' + row.id" placement="bottom">
+                #{{ row.id }} {{ row.name }}
+              </el-tooltip>
             </div>
           </div>
-        </div>
-      </el-tab-pane>
+        </template>
 
-      <!-- 电视剧分类 tab -->
-      <el-tab-pane label="电视剧" name="tvshow">
-        <div class="tab-content">
-          <div class="card-actions-header">
-            <el-button type="primary" :icon="Plus" @click="handleAdd('tvshow')" class="add-button">
-              添加分类
-            </el-button>
+        <div class="card-body">
+          <div class="info-item">
+            <span class="info-label">{{ activeTab === 'movie' ? '语言：' : '国家或地区：' }}</span>
+            <span class="info-value">{{ getRegionSummary(row) }}</span>
           </div>
-
-          <div class="cards-container">
-            <el-card
-              shadow="never"
-              class="qms-card category-card"
-              v-for="row in tvshowCategories"
-              :key="row.id"
-            >
-              <template #header>
-                <div class="card-header">
-                  <div class="card-title">
-                    <el-tooltip class="box-item" :content="'ID：' + row.id" placement="bottom">
-                      #{{ row.id }} {{ row.name }}
-                    </el-tooltip>
-                  </div>
-                </div>
-              </template>
-
-              <div class="card-body">
-                <div class="info-item">
-                  <span class="info-label">国家或地区：</span>
-                  <span class="info-value">
-                    {{
-                      row.country_array && row.country_array.length > 0
-                        ? row.country_array.map((c: string) => getCountryName(c)).join(', ')
-                        : '全部国家'
-                    }}
-                  </span>
-                </div>
-                <div class="info-item">
-                  <span class="info-label">类别：</span>
-                  <span class="info-value">
-                    {{
-                      row.genre_id_array && row.genre_id_array.length > 0
-                        ? row.genre_id_array.map((g: number) => getTvshowGenreName(g)).join(', ')
-                        : '全部分类'
-                    }}
-                  </span>
-                </div>
-                <div class="info-item">
-                  <span class="info-label">创建时间：</span>
-                  <span class="info-value qms-tabular">{{
-                    formatDateTime(row.created_at ? row.created_at : 0)
-                  }}</span>
-                </div>
-              </div>
-
-              <template #footer>
-                <div class="card-actions">
-                  <span v-if="row.id === 1" class="text-muted">系统预设</span>
-                  <template v-else>
-                    <el-tooltip content="编辑分类" placement="top">
-                      <el-button
-                        class="qms-card-tool"
-                        circle
-                        :icon="Edit"
-                        :disabled="deletingId !== null"
-                        aria-label="编辑分类"
-                        @click="handleEdit('tvshow', row)"
-                      />
-                    </el-tooltip>
-                    <el-tooltip content="删除分类" placement="top">
-                      <el-button
-                        class="qms-card-tool qms-card-tool--danger"
-                        circle
-                        :icon="Delete"
-                        :loading="isDeletingCategory('tvshow', row.id)"
-                        :disabled="deletingId !== null"
-                        aria-label="删除分类"
-                        @click="handleDelete('tvshow', row.id)"
-                      />
-                    </el-tooltip>
-                  </template>
-                </div>
-              </template>
-            </el-card>
-
-            <div v-if="tvshowCategories.length === 0" class="qms-card category-empty-state">
-              <el-empty description="暂无电视剧分类策略" :image-size="80" />
-            </div>
+          <div class="info-item">
+            <span class="info-label">类别：</span>
+            <span class="info-value">{{ getGenreSummary(row) }}</span>
+          </div>
+          <div class="info-item">
+            <span class="info-label">创建时间：</span>
+            <span class="info-value qms-tabular">{{
+              formatDateTime(row.created_at ? row.created_at : 0)
+            }}</span>
           </div>
         </div>
-      </el-tab-pane>
-    </el-tabs>
+
+        <template #footer>
+          <div class="card-actions">
+            <span v-if="row.id === 1" class="text-muted">系统预设</span>
+            <template v-else>
+              <el-tooltip content="编辑分类" placement="top">
+                <el-button
+                  class="qms-card-tool"
+                  circle
+                  :icon="Edit"
+                  :disabled="deletingId !== null"
+                  aria-label="编辑分类"
+                  @click="handleEdit(activeTab, row)"
+                />
+              </el-tooltip>
+              <el-tooltip content="删除分类" placement="top">
+                <el-button
+                  class="qms-card-tool qms-card-tool--danger"
+                  circle
+                  :icon="Delete"
+                  :loading="isDeletingCategory(activeTab, row.id)"
+                  :disabled="deletingId !== null"
+                  aria-label="删除分类"
+                  @click="handleDelete(activeTab, row.id)"
+                />
+              </el-tooltip>
+            </template>
+          </div>
+        </template>
+      </el-card>
+
+      <div v-if="activeCategories.length === 0" class="qms-card category-empty-state">
+        <el-empty
+          :description="activeTab === 'movie' ? '暂无电影分类策略' : '暂无电视剧分类策略'"
+          :image-size="80"
+        />
+      </div>
+    </div>
 
     <!-- 添加/编辑弹窗 -->
     <el-dialog
@@ -339,7 +240,16 @@ const formRules = {
   name: [{ required: true, message: '请输入分类名称', trigger: 'blur' }],
 }
 
+const categoryTypeOptions: { label: string; value: ScrapeCategoryType }[] = [
+  { label: '电影', value: 'movie' },
+  { label: '电视剧', value: 'tvshow' },
+]
+
 // 计算属性
+const activeCategories = computed(() => {
+  return activeTab.value === 'movie' ? movieCategories.value : tvshowCategories.value
+})
+
 const currentGenres = computed(() => {
   return activeTab.value === 'movie' ? movieGenres.value : tvshowGenres.value
 })
@@ -363,6 +273,25 @@ const getMovieGenreName = (id: number): string => {
 const getTvshowGenreName = (id: number): string => {
   const genre = tvshowGenres.value.find((g) => g.id === id)
   return genre ? genre.name : id.toString()
+}
+
+const getRegionSummary = (row: ScrapeCategory): string => {
+  if (activeTab.value === 'movie') {
+    return row.language_array && row.language_array.length > 0
+      ? row.language_array.map((l) => getLanguageName(l)).join(', ')
+      : '全部语言'
+  }
+  return row.country_array && row.country_array.length > 0
+    ? row.country_array.map((c) => getCountryName(c)).join(', ')
+    : '全部国家'
+}
+
+const getGenreSummary = (row: ScrapeCategory): string => {
+  if (!row.genre_id_array || row.genre_id_array.length === 0) {
+    return '全部分类'
+  }
+  const resolveGenre = activeTab.value === 'movie' ? getMovieGenreName : getTvshowGenreName
+  return row.genre_id_array.map((g) => resolveGenre(g)).join(', ')
 }
 
 const handleTabChange = () => {
@@ -561,6 +490,15 @@ onMounted(async () => {
 <style scoped>
 .category-strategy-container {
   border: 0;
+  max-width: var(--qms-page-max-width, 1360px);
+  margin: 0 auto;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .card-header {
@@ -579,7 +517,6 @@ onMounted(async () => {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 16px;
-  margin-top: 16px;
 }
 
 .category-card {
@@ -592,10 +529,6 @@ onMounted(async () => {
 
 .category-card:hover {
   border-color: var(--qms-border-strong);
-}
-
-.card-actions-header {
-  margin-bottom: 16px;
 }
 
 .card-body {
@@ -638,7 +571,7 @@ onMounted(async () => {
   margin-left: 0;
 }
 
-/* 管理卡片辅助工具按钮：统一 30px 中性圆形图标按钮，仅在悬停/聚焦显示语义色。 */
+/* 管理卡片辅助工具按钮：与 EntityCard 统一无框 30px 灰底圆形图标按钮，仅在悬停/聚焦显示语义色。 */
 .card-actions :deep(.el-button.qms-card-tool) {
   --el-button-size: 30px;
   flex: 0 0 auto;
@@ -649,28 +582,29 @@ onMounted(async () => {
   margin-left: 0;
   font-size: 14px;
   color: var(--qms-text-secondary);
-  background-color: var(--qms-bg-surface);
-  border-color: var(--qms-border-default);
+  background-color: var(--qms-bg-grouped);
+  border-color: transparent;
 }
 
 .card-actions :deep(.el-button.qms-card-tool:hover:not(.is-disabled)),
 .card-actions :deep(.el-button.qms-card-tool:focus-visible:not(.is-disabled)) {
   color: var(--qms-brand);
   background-color: var(--qms-brand-soft);
-  border-color: var(--qms-brand-border);
+  border-color: transparent;
 }
 
 .card-actions :deep(.el-button.qms-card-tool--danger:hover:not(.is-disabled)),
 .card-actions :deep(.el-button.qms-card-tool--danger:focus-visible:not(.is-disabled)) {
   color: var(--qms-danger);
   background-color: var(--qms-danger-soft);
-  border-color: var(--qms-danger-border);
+  border-color: transparent;
 }
 
 .card-actions :deep(.el-button.qms-card-tool.is-disabled) {
   color: var(--qms-text-muted);
-  background-color: var(--qms-bg-surface);
-  border-color: var(--qms-border-subtle);
+  background-color: var(--qms-bg-grouped);
+  border-color: transparent;
+  opacity: 0.55;
 }
 
 .category-empty-state {

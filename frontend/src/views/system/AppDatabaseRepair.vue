@@ -30,22 +30,33 @@ const repairDatabase = async () => {
   <div class="main-content-container database-repair-container">
     <PageHeader />
 
-    <div class="section-card qms-card">
-      <div class="repair-content">
+    <section class="qms-card repair-card">
+      <div class="repair-body">
         <p class="repair-description">
           本操作会补齐缺失的数据表、字段和索引，不会删除已存在的表和数据；PostgreSQL
-          会同步检查并修复主键序列。如果有以下问题：<br />
-          日志错误提示：SQL logic error: no such table: 表名 <br />
-          日志错误提示：pg duplicate key value violates unique constraint "表名_pkey" <br />
-          <br />
-
-          都可以执行修复数据库来解决问题。
+          会同步检查并修复主键序列。当日志出现以下报错时，可执行修复数据库来解决：
         </p>
-        <el-button type="warning" size="large" :loading="loading" @click="repairDatabase" round>
+
+        <ul class="qms-grouped-list repair-error-list">
+          <li class="qms-grouped-row repair-error-row">
+            <span class="repair-error-label">SQLite 缺表</span>
+            <code class="repair-error-code qms-mono">SQL logic error: no such table: 表名</code>
+          </li>
+          <li class="qms-grouped-row repair-error-row">
+            <span class="repair-error-label">PostgreSQL 序列冲突</span>
+            <code class="repair-error-code qms-mono">
+              pg duplicate key value violates unique constraint "表名_pkey"
+            </code>
+          </li>
+        </ul>
+      </div>
+
+      <div class="repair-footer">
+        <el-button type="warning" :loading="loading" @click="repairDatabase">
           {{ loading ? '修复中…' : '修复数据库' }}
         </el-button>
       </div>
-    </div>
+    </section>
   </div>
 </template>
 
@@ -55,41 +66,79 @@ const repairDatabase = async () => {
   max-width: 820px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
 }
 
 .database-repair-container :deep(.qms-page-header) {
   margin-bottom: 0;
 }
 
-.section-card {
-  background: var(--qms-bg-surface);
-  border-radius: var(--qms-radius-card);
-  padding: 24px;
-  box-shadow: var(--qms-shadow-card);
-  border: 1px solid var(--qms-border-subtle);
+.repair-card {
+  overflow: hidden;
 }
 
-.repair-content {
+.repair-body {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 20px;
-  padding: 20px 12px;
+  gap: 14px;
+  padding: 20px 22px;
 }
 
 .repair-description {
-  font-size: 13.5px;
-  color: var(--qms-text-regular);
-  text-align: left;
   margin: 0;
-  line-height: 1.7;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--qms-text-regular);
+}
+
+.repair-error-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.repair-error-row {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 6px 12px;
+}
+
+.repair-error-label {
+  flex-shrink: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--qms-text-secondary);
+}
+
+.repair-error-code {
+  min-width: 0;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--qms-code-bg);
+  color: var(--qms-text-primary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.repair-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 14px 22px;
+  border-top: 1px solid var(--qms-hairline);
 }
 
 @media (max-width: 768px) {
-  .section-card {
+  .repair-body {
     padding: 16px;
-    border-radius: var(--qms-radius-inner);
+  }
+
+  .repair-footer {
+    padding: 12px 16px;
+  }
+
+  .repair-footer :deep(.el-button) {
+    width: 100%;
   }
 }
 </style>

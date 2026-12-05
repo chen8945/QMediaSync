@@ -20,7 +20,6 @@
           :options="statusFilterOptions"
           :size="isMobile ? 'small' : 'default'"
           aria-label="按状态筛选"
-          class="status-filter-segmented"
         />
       </div>
 
@@ -203,16 +202,31 @@
                     @click="openSyncPathDialog(row)"
                   />
                 </el-tooltip>
-                <el-tooltip content="删除刮削目录" placement="top">
-                  <el-button
-                    class="qms-card-tool qms-card-tool--danger"
-                    circle
-                    :icon="Delete"
-                    :loading="row.deleting"
-                    aria-label="删除刮削目录"
-                    @click="handleDelete(row)"
-                  />
-                </el-tooltip>
+                <InlineConfirmPopover
+                  title="确定要删除该刮削目录吗？"
+                  :description="`将删除刮削目录“${row.source_path}”配置，不会删除网盘或本地媒体文件。`"
+                  confirm-text="确定删除"
+                  confirm-type="danger"
+                  placement="top-end"
+                  :loading="row.deleting"
+                  :disabled="Boolean(row.deleting)"
+                  @confirm="handleDelete(row)"
+                >
+                  <template #reference="{ open }">
+                    <span class="card-tool-trigger">
+                      <el-tooltip :disabled="open" content="删除刮削目录" placement="top">
+                        <el-button
+                          class="qms-card-tool qms-card-tool--danger"
+                          circle
+                          :icon="Delete"
+                          :loading="row.deleting"
+                          :disabled="row.deleting"
+                          aria-label="删除刮削目录"
+                        />
+                      </el-tooltip>
+                    </span>
+                  </template>
+                </InlineConfirmPopover>
               </div>
             </div>
           </template>
@@ -325,7 +339,6 @@ import { useHttpClient } from '@/http/client'
 import { accountPublicMessages, listAccounts } from '@/api/accounts'
 import { parseHttpError } from '@/http/errors'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { fetchSyncPaths, syncPathPublicMessages } from '@/api/syncPaths'
 import {
   fetchScrapePaths,
@@ -341,7 +354,7 @@ import {
 import type { SettingsSaveResult } from '@/api/types'
 import { onBeforeUnmount, onMounted, ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import {
   Plus,
   Loading,
@@ -589,22 +602,13 @@ const showSaveResult = (result: SettingsSaveResult, successMessage: string) => {
 
 const handleDelete = async (row: ScrapePath) => {
   if (row.deleting) return
+  row.deleting = true
   try {
-    await ElMessageBox.confirm('确定要删除这个刮削目录吗？', '确认删除', {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
-      type: 'warning',
-    })
-
-    row.deleting = true
-
     const result = await deleteScrapePath(http, row.id)
     showSaveResult(result, '删除刮削目录成功')
     void loadPathes()
   } catch (error) {
-    if (!isMessageBoxCancelError(error)) {
-      reportError(error, '删除刮削目录失败')
-    }
+    reportError(error, '删除刮削目录失败')
   } finally {
     row.deleting = false
   }
@@ -740,6 +744,8 @@ onMounted(async () => {
 <style scoped>
 .scrape-pathes-page {
   min-height: 100%;
+  max-width: var(--qms-page-max-width, 1360px);
+  margin: 0 auto;
   padding: 0;
 }
 
@@ -760,15 +766,10 @@ onMounted(async () => {
   margin-bottom: 16px;
 }
 
-.status-filter-segmented {
-  --el-segmented-bg-color: var(--qms-bg-track);
-  --el-segmented-item-hover-bg-color: var(--qms-bg-hover);
-}
-
 .pathes-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-  gap: 18px;
+  grid-template-columns: repeat(auto-fill, minmax(316px, 1fr));
+  gap: 16px;
   margin-bottom: 20px;
 }
 
@@ -928,6 +929,10 @@ onMounted(async () => {
   justify-content: flex-end;
   flex-wrap: nowrap;
   width: max-content;
+}
+
+.card-tool-trigger {
+  display: inline-flex;
 }
 
 .card-footer :deep(.el-button + .el-button) {

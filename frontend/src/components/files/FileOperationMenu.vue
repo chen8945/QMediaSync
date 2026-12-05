@@ -191,6 +191,7 @@ defineExpose({
     :trigger="[]"
     :trigger-keys="[]"
     :persistent="false"
+    popper-class="file-operation-dropdown-popper"
     :popper-options="{ strategy: 'fixed' }"
     @command="handleCommand"
     @visible-change="handleVisibleChange"
@@ -205,7 +206,9 @@ defineExpose({
         <el-dropdown-item command="MOVE">移动</el-dropdown-item>
         <el-dropdown-item command="COPY">复制</el-dropdown-item>
         <el-dropdown-item command="RENAME">重命名</el-dropdown-item>
-        <el-dropdown-item command="DELETE" divided>删除</el-dropdown-item>
+        <el-dropdown-item command="DELETE" divided class="file-operation-item-danger">
+          删除
+        </el-dropdown-item>
       </el-dropdown-menu>
     </template>
   </el-dropdown>
@@ -231,5 +234,20 @@ defineExpose({
   font-weight: 500;
   line-height: 1.4;
   color: var(--qms-text-muted);
+}
+
+:global(.file-operation-dropdown-popper.el-popper),
+:global(.file-operation-dropdown-popper .el-dropdown-menu) {
+  border-radius: var(--qms-radius-inner, 12px);
+}
+
+:global(.file-operation-dropdown-popper .file-operation-item-danger) {
+  color: var(--qms-danger);
+}
+
+:global(.file-operation-dropdown-popper .file-operation-item-danger:hover),
+:global(.file-operation-dropdown-popper .file-operation-item-danger:focus) {
+  background-color: var(--qms-danger-soft);
+  color: var(--qms-danger);
 }
 </style>

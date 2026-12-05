@@ -1,16 +1,18 @@
 // @vitest-environment happy-dom
 import { Cloudy, Setting } from '@element-plus/icons-vue'
-import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElPagination } from 'element-plus'
-import { createPinia } from 'pinia'
+import { createPinia, setActivePinia } from 'pinia'
 import { h } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import App from '@/App.vue'
+import AppSidebar from '@/components/shell/AppSidebar.vue'
 import { getIconComponent } from '@/components/common/iconRegistry'
 import { httpKey } from '@/http/client'
 import routes from '@/router'
+import { useAuthStore } from '@/stores/auth'
 
 enableAutoUnmount(afterEach)
 
@@ -154,6 +156,184 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     expect(accounts.meta.icon).toBe('Cloudy')
     expect(accounts.meta.page?.icon).toBe('Cloudy')
     expect(getIconComponent(accounts.meta.icon)).toBe(getIconComponent('Cloudy'))
+  })
+
+  it('侧边栏退出按钮使用原地确认气泡，支持取消/Esc/外部点击关闭，确认后直接触发登出', async () => {
+    const router = await createTestRouter('/accounts')
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const authStore = useAuthStore(pinia)
+    authStore.login({
+      user: { id: '1', username: 'admin' },
+      csrfToken: 'csrf-token',
+    })
+    const logoutSpy = vi.spyOn(authStore, 'logoutWithServer').mockImplementation(async () => {
+      authStore.clearAuth()
+      return { message: '已退出登录', warnings: [] }
+    })
+
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, router, ElementPlus],
+        provide: {
+          [httpKey]: {},
+        },
+        stubs: {
+          RouterView: { template: '<div />' },
+          ElDialog: { template: '<div />' },
+        },
+      },
+    })
+
+    const logoutBtn = wrapper.get('button.qms-sidebar-logout-btn')
+    expect(logoutBtn.find('svg.qms-sidebar-logout-icon').exists()).toBe(true)
+    expect(logoutBtn.attributes('aria-haspopup')).toBe('dialog')
+    expect(logoutBtn.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(false)
+
+    // 打开气泡但不触发登出
+    await logoutBtn.trigger('click')
+    expect(logoutBtn.attributes('aria-expanded')).toBe('true')
+    const popover = wrapper.get('.qms-sidebar-logout-popover[role="alertdialog"]')
+    expect(popover.text()).toContain('退出当前登录？')
+    expect(popover.text()).toContain('退出后需重新验证管理员密码。')
+    expect(logoutSpy).not.toHaveBeenCalled()
+
+    // 点击取消关闭
+    const cancelBtn = popover.findAll('button').find((button) => button.text().trim() === '取消')!
+    await cancelBtn.trigger('click')
+    expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(false)
+    expect(logoutSpy).not.toHaveBeenCalled()
+
+    // Esc 关闭
+    await logoutBtn.trigger('click')
+    expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(true)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(false)
+
+    // 外部 pointerdown 关闭
+    await logoutBtn.trigger('click')
+    expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(true)
+    document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(false)
+
+    // 点击确认退出直接调用 logoutWithServer 并跳转 /login（不弹 ElMessageBox）
+    await logoutBtn.trigger('click')
+    const confirmBtn = wrapper
+      .get('.qms-sidebar-logout-popover')
+      .findAll('button')
+      .find((button) => button.text().trim() === '确认退出')!
+    await confirmBtn.trigger('click')
+    await flushPromises()
+
+    expect(logoutSpy).toHaveBeenCalledTimes(1)
+    expect(document.body.querySelector('.el-message-box')).toBeNull()
+    expect(router.currentRoute.value.path).toBe('/login')
+  })
+
+  it('移动端抽屉内按 Esc 优先关闭退出气泡，抽屉收起时自动关闭气泡', async () => {
+    const router = await createTestRouter('/accounts')
+    const wrapper = mount(AppSidebar, {
+      props: {
+        isMobile: true,
+        isMenuOpen: true,
+        isDark: false,
+        username: 'admin',
+        loggingOut: false,
+      },
+      global: {
+        plugins: [router, ElementPlus],
+      },
+    })
+
+    await wrapper.get('button.qms-sidebar-logout-btn').trigger('click')
+    expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(true)
+
+    // 首次按 Esc 只收起退出气泡，不连带关闭抽屉
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(false)
+    expect(wrapper.emitted('closeMenu')).toBeUndefined()
+
+    // 再次按 Esc 关闭抽屉
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('closeMenu')).toHaveLength(1)
+
+    // 抽屉关闭时自动收起已打开的退出气泡
+    await wrapper.get('button.qms-sidebar-logout-btn').trigger('click')
+    expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(true)
+    await wrapper.setProps({ isMenuOpen: false })
+    expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(false)
+  })
+
+  it('移动端顶栏用户菜单支持两段式原地退出确认，不弹居中确认框', async () => {
+    vi.stubGlobal('innerWidth', 390)
+    const router = await createTestRouter('/accounts')
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const authStore = useAuthStore(pinia)
+    authStore.login({
+      user: { id: '1', username: 'admin' },
+      csrfToken: 'csrf-token',
+    })
+    const logoutSpy = vi.spyOn(authStore, 'logoutWithServer').mockImplementation(async () => {
+      authStore.clearAuth()
+      return { message: '已退出登录', warnings: [] }
+    })
+
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, router, ElementPlus],
+        provide: {
+          [httpKey]: {},
+        },
+        stubs: {
+          RouterView: { template: '<div />' },
+          ElDialog: { template: '<div />' },
+        },
+      },
+    })
+
+    await wrapper.get('[aria-label="打开用户菜单"]').trigger('click')
+    const userMenu = wrapper.get('[role="menu"][aria-label="用户菜单"]')
+    const logoutStep1 = userMenu
+      .findAll('button')
+      .find((button) => button.text().trim() === '退出登录')!
+    await logoutStep1.trigger('click')
+
+    // 原地切为两段式确认，尚未触发登出
+    const confirmBox = userMenu.get('[role="alertdialog"]')
+    expect(confirmBox.text()).toContain('确认退出登录？')
+    expect(logoutSpy).not.toHaveBeenCalled()
+
+    // 点击取消回到一步菜单
+    const cancelBtn = confirmBox
+      .findAll('button')
+      .find((button) => button.text().trim() === '取消')!
+    await cancelBtn.trigger('click')
+    expect(userMenu.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(userMenu.text()).toContain('退出登录')
+
+    // 再次进入并确认退出
+    await userMenu
+      .findAll('button')
+      .find((button) => button.text().trim() === '退出登录')!
+      .trigger('click')
+    await userMenu
+      .get('[role="alertdialog"]')
+      .findAll('button')
+      .find((button) => button.text().trim() === '确认退出')!
+      .trigger('click')
+    await flushPromises()
+
+    expect(logoutSpy).toHaveBeenCalledTimes(1)
+    expect(document.body.querySelector('.el-message-box')).toBeNull()
+    expect(router.currentRoute.value.path).toBe('/login')
   })
 })
 

@@ -2,9 +2,11 @@
 withDefaults(
   defineProps<{
     isMobile?: boolean
+    embedded?: boolean
   }>(),
   {
     isMobile: false,
+    embedded: false,
   },
 )
 </script>
@@ -12,7 +14,10 @@ withDefaults(
 <template>
   <div
     class="qms-action-bar responsive-action-bar"
-    :class="{ 'responsive-action-bar--mobile': isMobile }"
+    :class="{
+      'responsive-action-bar--mobile': isMobile,
+      'responsive-action-bar--embedded': embedded,
+    }"
   >
     <div class="responsive-action-bar__actions">
       <slot name="actions" />
@@ -79,5 +84,20 @@ withDefaults(
 
 .responsive-action-bar--mobile .responsive-action-bar__help {
   min-width: 0;
+}
+
+.responsive-action-bar--embedded {
+  margin: 0;
+  padding: 16px 20px;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.responsive-action-bar--embedded.responsive-action-bar--mobile {
+  padding: 14px 16px;
+  border-radius: 0;
 }
 </style>

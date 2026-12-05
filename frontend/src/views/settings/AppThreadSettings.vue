@@ -2,247 +2,300 @@
   <div class="main-content-container thread-settings-container">
     <PageHeader />
 
-    <el-form
-      :model="formData"
-      :label-position="checkIsMobile ? 'top' : 'left'"
-      :label-width="200"
-      class="thread-form"
-    >
-      <section class="qms-card thread-section-card">
-        <header class="thread-section-header">
-          <h2 class="thread-section-title">任务与接口并发</h2>
-          <p class="thread-section-subtitle">控制下载、上传及网盘接口的并发与分页参数</p>
-        </header>
-
-        <el-form-item label="同时下载任务数量" prop="downloadThreads">
-          <el-input-number
-            v-model="formData.downloadThreads"
-            :min="THREAD_LIMITS.downloadThreads.min"
-            :max="THREAD_LIMITS.downloadThreads.max"
-            :disabled="loading"
-            size="large"
-          />
-          <div class="form-help">
-            同时处理的下载任务数，也是每秒启动任务数的上限，范围 1 到
-            10。调低时让正在处理的任务完成，暂停状态不变。
+    <el-form :model="formData" class="thread-form">
+      <SettingSection title="任务与接口并发" description="控制下载、上传及网盘接口的并发与分页参数">
+        <SettingRow
+          label="同时下载任务数量"
+          prop="downloadThreads"
+          description="同时处理的下载任务数，也是每秒启动任务数的上限，范围 1 到 10。调低时让正在处理的任务完成，暂停状态不变。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.downloadThreads"
+              :min="THREAD_LIMITS.downloadThreads.min"
+              :max="THREAD_LIMITS.downloadThreads.max"
+              :disabled="loading"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">个</span>
           </div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="同时上传任务数量" prop="uploadThreads">
-          <el-input-number
-            v-model="formData.uploadThreads"
-            :min="THREAD_LIMITS.uploadThreads.min"
-            :max="THREAD_LIMITS.uploadThreads.max"
-            :step="1"
-            :precision="0"
-            :disabled="loading"
-            size="large"
-          />
-          <div class="form-help">
-            同时处理的上传任务数，包含准备、秒传等待和完成处理，范围 1 到 10，默认 1。
-            调低时让正在处理的任务完成，暂停状态不变。多个任务共用 115
-            接口请求上限，增加任务数不会提高每秒请求上限。
+        <SettingRow
+          label="同时上传任务数量"
+          prop="uploadThreads"
+          description="同时处理的上传任务数，包含准备、秒传等待和完成处理，范围 1 到 10，默认 1。调低时让正在处理的任务完成，暂停状态不变。多个任务共用 115 接口请求上限，增加任务数不会提高每秒请求上限。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.uploadThreads"
+              :min="THREAD_LIMITS.uploadThreads.min"
+              :max="THREAD_LIMITS.uploadThreads.max"
+              :step="1"
+              :precision="0"
+              :disabled="loading"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">个</span>
           </div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="网盘接口每秒请求数量" prop="fileDetailThreads">
-          <el-input-number
-            v-model="formData.fileDetailThreads"
-            :min="THREAD_LIMITS.fileDetailThreads.min"
-            :max="THREAD_LIMITS.fileDetailThreads.max"
-            :disabled="loading"
-            size="large"
-          />
-          <div class="form-help">
-            控制 115 或百度网盘开放平台每秒请求数，影响同步速度，范围 2 到 10。
+        <SettingRow
+          label="网盘接口每秒请求数量"
+          prop="fileDetailThreads"
+          description="控制 115 或百度网盘开放平台每秒请求数，影响同步速度，范围 2 到 10。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.fileDetailThreads"
+              :min="THREAD_LIMITS.fileDetailThreads.min"
+              :max="THREAD_LIMITS.fileDetailThreads.max"
+              :disabled="loading"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">次/秒</span>
           </div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="OpenList 接口并发数量" prop="openlistQPS">
-          <el-input-number
-            v-model="formData.openlistQPS"
-            :min="THREAD_LIMITS.openlistQPS.min"
-            :max="THREAD_LIMITS.openlistQPS.max"
-            :disabled="loading"
-            size="large"
-          />
-          <div class="form-help">
-            控制 OpenList 接口同时执行的请求数，影响同步速度，范围 2 到 10。
+        <SettingRow
+          label="OpenList 接口并发数量"
+          prop="openlistQPS"
+          description="控制 OpenList 接口同时执行的请求数，影响同步速度，范围 2 到 10。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.openlistQPS"
+              :min="THREAD_LIMITS.openlistQPS.min"
+              :max="THREAD_LIMITS.openlistQPS.max"
+              :disabled="loading"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">个</span>
           </div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="OpenList 接口重试次数" prop="openlistRetryCount">
-          <el-input-number
-            v-model="formData.openlistRetryCount"
-            :min="THREAD_LIMITS.openlistRetry.min"
-            :max="THREAD_LIMITS.openlistRetry.max"
-            :disabled="loading"
-            size="large"
-          />
-          <div class="form-help">
-            OpenList
-            接口请求失败后的重试次数。超过次数仍失败时会停止同步；次数越多，失败场景下耗时越长。范围
-            1 到 10。
+        <SettingRow
+          label="OpenList 接口重试次数"
+          prop="openlistRetryCount"
+          description="OpenList 接口请求失败后的重试次数。超过次数仍失败时会停止同步；次数越多，失败场景下耗时越长。范围 1 到 10。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.openlistRetryCount"
+              :min="THREAD_LIMITS.openlistRetry.min"
+              :max="THREAD_LIMITS.openlistRetry.max"
+              :disabled="loading"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">次</span>
           </div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="OpenList 接口重试间隔秒数" prop="openlistRetryDelay">
-          <el-input-number
-            v-model="formData.openlistRetryDelay"
-            :min="THREAD_LIMITS.openlistRetryDelay.min"
-            :max="THREAD_LIMITS.openlistRetryDelay.max"
-            :disabled="loading"
-            size="large"
-          />
-          <div class="form-help">
-            OpenList 接口每次重试的间隔时间，单位为秒。间隔越大，失败后恢复越慢，范围 30 到 3600。
+        <SettingRow
+          label="OpenList 接口重试间隔"
+          prop="openlistRetryDelay"
+          description="OpenList 接口每次重试的间隔时间，间隔越大失败后恢复越慢，范围 30 到 3600 秒。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.openlistRetryDelay"
+              :min="THREAD_LIMITS.openlistRetryDelay.min"
+              :max="THREAD_LIMITS.openlistRetryDelay.max"
+              :disabled="loading"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">秒</span>
           </div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="115 文件列表每页查询数量" prop="fileListPageSize">
-          <el-input-number
-            v-model="formData.fileListPageSize"
-            :min="THREAD_LIMITS.fileListPageSize.min"
-            :max="THREAD_LIMITS.fileListPageSize.max"
-            :disabled="loading"
-            size="large"
-          />
-          <div class="form-help">
-            115 网盘文件列表接口每页返回的文件数量。网络较慢时可减小此值避免超时，范围 100 到
-            1150，默认 1150。
+        <SettingRow
+          label="115 文件列表每页查询数量"
+          prop="fileListPageSize"
+          description="115 网盘文件列表接口每页返回的文件数量。网络较慢时可减小此值避免超时，范围 100 到 1150，默认 1150。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.fileListPageSize"
+              :min="THREAD_LIMITS.fileListPageSize.min"
+              :max="THREAD_LIMITS.fileListPageSize.max"
+              :disabled="loading"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">条</span>
           </div>
-        </el-form-item>
-      </section>
+        </SettingRow>
+      </SettingSection>
 
-      <section class="qms-card thread-section-card">
-        <header class="thread-section-header">
-          <h2 class="thread-section-title">115 直链缓存有效性检查</h2>
-          <p class="thread-section-subtitle">控制直链缓存命中后的 HEAD 探测与超时上限</p>
-        </header>
-
-        <el-form-item label="启用有效性检查" prop="urlValidityCheckEnabled">
+      <SettingSection
+        title="115 直链缓存有效性检查"
+        description="控制直链缓存命中后的 HEAD 探测与超时上限"
+      >
+        <SettingRow
+          label="启用有效性检查"
+          prop="urlValidityCheckEnabled"
+          description="仅影响 115 直链缓存命中后的 HEAD 检查。关闭后会直接使用缓存链接，不会发起 HEAD。"
+        >
           <el-switch
             v-model="formData.urlValidityCheckEnabled"
             :active-value="true"
             :inactive-value="false"
             :disabled="loading"
           />
-          <div class="form-help">
-            仅影响 115 直链缓存命中后的 HEAD 检查。关闭后会直接使用缓存链接，不会发起 HEAD。
-          </div>
-        </el-form-item>
-        <el-form-item label="有效性检查总超时秒数" prop="urlValidityCheckTimeoutSeconds">
-          <el-input-number
-            v-model="formData.urlValidityCheckTimeoutSeconds"
-            :min="THREAD_LIMITS.urlValidityCheckTimeout.min"
-            :max="THREAD_LIMITS.urlValidityCheckTimeout.max"
-            :step="1"
-            :precision="0"
-            :disabled="loading || !formData.urlValidityCheckEnabled"
-            size="large"
-          />
-          <div class="form-help">
-            HEAD 检查的总超时时间，范围 1 到 9 秒，默认 3 秒。该设置不影响百度网盘或 OpenList。
-          </div>
-        </el-form-item>
-      </section>
+        </SettingRow>
 
-      <section class="qms-card thread-section-card">
-        <header class="thread-section-header">
-          <h2 class="thread-section-title">115 秒传等待策略</h2>
-          <p class="thread-section-subtitle">上传初始化未命中秒传时的轮询等待与兜底策略</p>
-        </header>
+        <SettingRow
+          label="有效性检查总超时"
+          prop="urlValidityCheckTimeoutSeconds"
+          description="HEAD 检查的总超时时间，范围 1 到 9 秒，默认 3 秒。该设置不影响百度网盘或 OpenList。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.urlValidityCheckTimeoutSeconds"
+              :min="THREAD_LIMITS.urlValidityCheckTimeout.min"
+              :max="THREAD_LIMITS.urlValidityCheckTimeout.max"
+              :step="1"
+              :precision="0"
+              :disabled="loading || !formData.urlValidityCheckEnabled"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">秒</span>
+          </div>
+        </SettingRow>
+      </SettingSection>
 
-        <el-form-item label="启用秒传等待" prop="uploadRapidWaitEnabled">
+      <SettingSection
+        title="115 秒传等待策略"
+        description="上传初始化未命中秒传时的轮询等待与兜底策略"
+      >
+        <SettingRow
+          label="启用秒传等待"
+          prop="uploadRapidWaitEnabled"
+          description="上传初始化未命中秒传时，按配置重复尝试秒传；默认关闭。"
+        >
           <el-switch
             v-model="formData.uploadRapidWaitEnabled"
             :active-value="true"
             :inactive-value="false"
             :disabled="loading"
           />
-          <div class="form-help">上传初始化未命中秒传时，按配置重复尝试秒传；默认关闭。</div>
-        </el-form-item>
-        <el-form-item label="最小等待文件大小 (MB)" prop="uploadRapidWaitMinSizeMB">
-          <el-input-number
-            v-model="formData.uploadRapidWaitMinSizeMB"
-            :min="0"
-            :step="100"
-            :precision="0"
-            :disabled="loading || !formData.uploadRapidWaitEnabled"
-            size="large"
-          />
-          <div class="form-help">小于该大小的文件不进入秒传等待。设置为 0 表示不限制。</div>
-        </el-form-item>
-        <el-form-item label="强制等待文件大小 (MB)" prop="uploadRapidWaitForceSizeMB">
-          <el-input-number
-            v-model="formData.uploadRapidWaitForceSizeMB"
-            :min="0"
-            :step="100"
-            :precision="0"
-            :disabled="loading || !formData.uploadRapidWaitEnabled"
-            size="large"
-          />
-          <div class="form-help">达到该大小的文件会等待到超时。设置为 0 表示不启用强制等待。</div>
-        </el-form-item>
-        <el-form-item label="等待间隔秒数" prop="uploadRapidWaitIntervalSeconds">
-          <el-input-number
-            v-model="formData.uploadRapidWaitIntervalSeconds"
-            :min="1"
-            :max="3600"
-            :step="10"
-            :precision="0"
-            :disabled="loading || !formData.uploadRapidWaitEnabled"
-            size="large"
-          />
-          <div class="form-help">
-            没秒传成功时，每隔多少秒再问一次 115。间隔越短越快发现秒传，接口请求也会更多。
+        </SettingRow>
+
+        <SettingRow
+          label="最小等待文件大小"
+          prop="uploadRapidWaitMinSizeMB"
+          description="小于该大小的文件不进入秒传等待。设置为 0 表示不限制。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.uploadRapidWaitMinSizeMB"
+              :min="0"
+              :step="100"
+              :precision="0"
+              :disabled="loading || !formData.uploadRapidWaitEnabled"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">MB</span>
           </div>
-        </el-form-item>
-        <el-form-item label="等待超时秒数" prop="uploadRapidWaitTimeoutSeconds">
-          <el-input-number
-            v-model="formData.uploadRapidWaitTimeoutSeconds"
-            :min="0"
-            :max="86400"
-            :step="60"
-            :precision="0"
-            :disabled="loading || !formData.uploadRapidWaitEnabled"
-            size="large"
-          />
-          <div class="form-help">
-            最多等多久。到点后就停止等待，不会因为上面的间隔更长而多等；设置为 0
-            表示不等待，未命中秒传时直接进入真实上传。
+        </SettingRow>
+
+        <SettingRow
+          label="强制等待文件大小"
+          prop="uploadRapidWaitForceSizeMB"
+          description="达到该大小的文件会等待到超时。设置为 0 表示不启用强制等待。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.uploadRapidWaitForceSizeMB"
+              :min="0"
+              :step="100"
+              :precision="0"
+              :disabled="loading || !formData.uploadRapidWaitEnabled"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">MB</span>
           </div>
-        </el-form-item>
-        <el-form-item label="超时后跳过真实上传" prop="uploadRapidWaitSkipUpload">
+        </SettingRow>
+
+        <SettingRow
+          label="等待间隔"
+          prop="uploadRapidWaitIntervalSeconds"
+          description="没秒传成功时，每隔多少秒再问一次 115。间隔越短越快发现秒传，接口请求也会更多。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.uploadRapidWaitIntervalSeconds"
+              :min="1"
+              :max="3600"
+              :step="10"
+              :precision="0"
+              :disabled="loading || !formData.uploadRapidWaitEnabled"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">秒</span>
+          </div>
+        </SettingRow>
+
+        <SettingRow
+          label="等待超时"
+          prop="uploadRapidWaitTimeoutSeconds"
+          description="最多等多久。到点后就停止等待，不会因为上面的间隔更长而多等；设置为 0 表示不等待，未命中秒传时直接进入真实上传。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.uploadRapidWaitTimeoutSeconds"
+              :min="0"
+              :max="86400"
+              :step="60"
+              :precision="0"
+              :disabled="loading || !formData.uploadRapidWaitEnabled"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">秒</span>
+          </div>
+        </SettingRow>
+
+        <SettingRow
+          label="超时后跳过真实上传"
+          prop="uploadRapidWaitSkipUpload"
+          description="开启后，秒传等待超时不会进入 OSS 分片上传；该任务不会生成后续 STRM。"
+        >
           <el-switch
             v-model="formData.uploadRapidWaitSkipUpload"
             :active-value="true"
             :inactive-value="false"
             :disabled="loading || !formData.uploadRapidWaitEnabled"
           />
-          <div class="form-help">
-            开启后，秒传等待超时不会进入 OSS 分片上传；该任务不会生成后续 STRM。
-          </div>
-        </el-form-item>
-      </section>
+        </SettingRow>
 
-      <ResponsiveActionBar :is-mobile="checkIsMobile">
-        <template #actions>
-          <el-button
-            type="primary"
-            @click="saveSettings"
-            :loading="loading"
-            :disabled="!configLoaded"
-            size="large"
-            :icon="Check"
-          >
-            保存设置
-          </el-button>
-          <el-button v-if="!configLoaded" :loading="loading" @click="fetchThreadSettings">
-            重新加载
-          </el-button>
-        </template>
-      </ResponsiveActionBar>
+        <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
+          <template #actions>
+            <el-button
+              type="primary"
+              :loading="loading"
+              :disabled="!configLoaded"
+              :icon="Check"
+              @click="saveSettings"
+            >
+              保存设置
+            </el-button>
+            <el-button v-if="!configLoaded" :loading="loading" @click="fetchThreadSettings">
+              重新加载
+            </el-button>
+          </template>
+        </ResponsiveActionBar>
+      </SettingSection>
     </el-form>
 
     <!-- 保存状态显示 -->
@@ -252,6 +305,7 @@
       class="save-status"
       @close="saveStatus = null"
     />
+
     <div class="security-content">
       <div class="warning-section">
         <el-alert title="使用提示" type="warning" :closable="false" show-icon>
@@ -291,6 +345,8 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingRow from '@/components/common/SettingRow.vue'
+import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
@@ -482,44 +538,23 @@ async function saveSettings() {
 }
 
 .thread-form {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.thread-section-card {
-  padding: 20px 24px;
-}
-
-.thread-section-header {
-  margin-bottom: 18px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--qms-hairline);
-}
-
-.thread-section-title {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--qms-text-primary);
-  line-height: 1.4;
 }
 
-.thread-section-subtitle {
-  margin: 3px 0 0;
-  font-size: 12.5px;
+.setting-number-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.setting-number-input {
+  width: 148px;
+}
+
+.field-unit {
+  font-size: 13px;
   color: var(--qms-text-secondary);
-}
-
-.thread-section-card :deep(.el-form-item:last-child) {
-  margin-bottom: 0;
-}
-
-.form-help {
-  color: var(--qms-text-secondary);
-  font-size: 12.5px;
-  margin-top: 6px;
-  line-height: 1.5;
+  white-space: nowrap;
 }
 
 .save-status {
@@ -534,14 +569,15 @@ async function saveSettings() {
   border-radius: var(--qms-radius-inner);
 }
 
-@media (max-width: 768px) {
-  .thread-section-card {
-    padding: 16px;
-    border-radius: var(--qms-radius-inner);
+@media (max-width: 640px) {
+  .setting-number-control {
+    width: 100%;
   }
 
-  .thread-form :deep(.el-input-number) {
-    width: 100%;
+  .setting-number-input {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
   }
 }
 </style>

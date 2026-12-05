@@ -30,16 +30,20 @@
         :aria-pressed="selectedAccountId === account.id"
         @click="emit('select', account)"
       >
-        <span class="account-info">
-          <el-icon class="account-icon">
-            <component :is="getAccountIcon()" />
-          </el-icon>
-          <span class="account-details">
-            <span class="account-name">
-              {{ account.username }}
-              <span v-if="account.source_type === '115'">({{ account.user_id }})</span>
-            </span>
+        <span class="account-details">
+          <span class="account-name">
+            {{ account.username }}
+            <span v-if="account.source_type === '115'">({{ account.user_id }})</span>
+          </span>
+          <span class="account-meta-row">
             <span class="account-type">{{ getAccountTypeName(account.source_type) }}</span>
+            <span
+              v-if="typeof account.authorized === 'boolean'"
+              class="account-auth-status"
+              :class="account.authorized ? 'is-authorized' : 'is-unauthorized'"
+            >
+              {{ account.authorized ? '已授权' : '未授权' }}
+            </span>
           </span>
         </span>
       </button>
@@ -48,7 +52,7 @@
 </template>
 
 <script setup lang="ts">
-import { Files, InfoFilled } from '@element-plus/icons-vue'
+import { InfoFilled } from '@element-plus/icons-vue'
 import type { CloudAccount } from '@/types/account'
 
 defineProps<{
@@ -59,10 +63,6 @@ defineProps<{
 const emit = defineEmits<{
   select: [account: CloudAccount]
 }>()
-
-function getAccountIcon() {
-  return Files
-}
 
 function getAccountTypeName(sourceType: string): string {
   switch (sourceType) {
@@ -80,7 +80,7 @@ function getAccountTypeName(sourceType: string): string {
 
 <style scoped>
 .account-sidebar {
-  width: 248px;
+  width: 236px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -90,9 +90,8 @@ function getAccountTypeName(sourceType: string): string {
 }
 
 .sidebar-header {
-  padding: 14px 16px 10px;
+  padding: 14px 16px 6px;
   background: transparent;
-  border-bottom: 1px solid var(--qms-hairline);
 }
 
 .sidebar-title-row {
@@ -104,8 +103,9 @@ function getAccountTypeName(sourceType: string): string {
 
 .sidebar-header h3 {
   margin: 0;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--qms-text-secondary);
 }
 
@@ -128,7 +128,7 @@ function getAccountTypeName(sourceType: string): string {
 }
 
 .account-list {
-  padding: 8px;
+  padding: 6px 8px 10px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -139,7 +139,7 @@ function getAccountTypeName(sourceType: string): string {
 .account-item {
   display: block;
   width: 100%;
-  padding: 10px 12px;
+  padding: 9px 12px;
   border: 0;
   font: inherit;
   text-align: left;
@@ -159,26 +159,8 @@ function getAccountTypeName(sourceType: string): string {
   background: var(--qms-bg-active);
 }
 
-.account-info {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.account-icon {
-  font-size: 20px;
-  color: var(--qms-text-secondary);
-  flex-shrink: 0;
-}
-
-.account-item.active .account-icon {
-  color: var(--qms-brand);
-}
-
 .account-details {
   display: block;
-  flex: 1;
   min-width: 0;
 }
 
@@ -187,7 +169,7 @@ function getAccountTypeName(sourceType: string): string {
   font-size: 13.5px;
   font-weight: 500;
   color: var(--qms-text-primary);
-  margin-bottom: 2px;
+  margin-bottom: 3px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -198,10 +180,36 @@ function getAccountTypeName(sourceType: string): string {
   font-weight: 600;
 }
 
+.account-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
 .account-type {
-  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
   color: var(--qms-text-secondary);
+}
+
+.account-auth-status {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.account-auth-status.is-authorized {
+  color: var(--qms-success);
+}
+
+.account-auth-status.is-unauthorized {
+  color: var(--qms-danger);
 }
 
 @media (max-width: 768px) {
@@ -213,24 +221,16 @@ function getAccountTypeName(sourceType: string): string {
   }
 
   .sidebar-header {
-    padding: 8px 12px;
+    padding: 8px 12px 4px;
   }
 
   .account-list {
-    padding: 6px 8px;
+    padding: 4px 8px 8px;
     max-height: 98px;
   }
 
   .account-item {
     padding: 7px 10px;
-  }
-
-  .account-info {
-    gap: 8px;
-  }
-
-  .account-icon {
-    font-size: 18px;
   }
 }
 </style>

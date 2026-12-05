@@ -5,7 +5,6 @@
         <div class="action-section">
           <el-button
             type="primary"
-            size="large"
             :icon="Upload"
             :loading="backupStarting"
             :disabled="backupStore.isRunning || backupStore.restartRequired"
@@ -25,52 +24,53 @@
       class="backup-notice-alert"
     />
 
-    <section class="qms-card records-section">
-      <el-tabs v-model="activeTab" @tab-change="handleTabChange">
-        <el-tab-pane label="备份记录" name="records">
-          <ResponsiveRecordTable
-            :rows="backupRecords"
-            :columns="backupRecordColumns"
-            :actions="backupRecordActions"
-            :row-key="getBackupRecordRowKey"
-            :loading="recordsLoading"
-            :is-mobile="isMobile"
-            show-all-details
-            :detail-columns="3"
-            @action="handleBackupRecordAction"
-          >
-            <template #cell-status="{ row }">
-              <el-tag :type="getStatusTagType(row.status)" size="small">
-                {{ getStatusText(row.status) }}
-              </el-tag>
-            </template>
-            <template #cell-backup_type="{ row }">
-              <el-tag :type="row.backup_type === 'manual' ? 'primary' : 'info'" size="small">
-                {{ row.backup_type === 'manual' ? '手动' : '自动' }}
-              </el-tag>
-            </template>
-            <template #cell-created_at="{ row }">
-              <span class="qms-tabular">{{ formatDateTime(row.created_at) }}</span>
-            </template>
-            <template #cell-file_status="{ row }">
-              <el-tag :type="row.file_status === 'available' ? 'info' : 'warning'" size="small">
-                {{ getFileStatusText(row.file_status) }}
-              </el-tag>
-            </template>
-          </ResponsiveRecordTable>
+    <ResponsiveRecordTable
+      :rows="backupRecords"
+      :columns="backupRecordColumns"
+      :actions="backupRecordActions"
+      :row-key="getBackupRecordRowKey"
+      :loading="recordsLoading"
+      :is-mobile="isMobile"
+      show-all-details
+      :detail-columns="3"
+      :detail-copyable-keys="backupDetailCopyableKeys"
+      @action="handleBackupRecordAction"
+    >
+      <template #cell-id="{ row }">
+        <span class="qms-mono qms-tabular backup-record-id">#{{ row.id }}</span>
+      </template>
+      <template #cell-status="{ row }">
+        <el-tag :type="getStatusTagType(row.status)" size="small">
+          {{ getStatusText(row.status) }}
+        </el-tag>
+      </template>
+      <template #cell-backup_type="{ row }">
+        <el-tag :type="row.backup_type === 'manual' ? 'primary' : 'info'" size="small">
+          {{ row.backup_type === 'manual' ? '手动' : '自动' }}
+        </el-tag>
+      </template>
+      <template #cell-created_at="{ row }">
+        <span class="qms-tabular">{{ formatDateTime(row.created_at) }}</span>
+      </template>
+      <template #cell-file_status="{ row }">
+        <el-tag :type="row.file_status === 'available' ? 'info' : 'warning'" size="small">
+          {{ getFileStatusText(row.file_status) }}
+        </el-tag>
+      </template>
+      <template #cell-file_path="{ row }">
+        <span class="qms-mono backup-file-path">{{ row.file_path || '-' }}</span>
+      </template>
+    </ResponsiveRecordTable>
 
-          <ResponsivePagination
-            v-model:current-page="currentPage"
-            v-model:page-size="pageSize"
-            :total="totalRecords"
-            :page-sizes="[10, 20, 50, 100]"
-            :is-mobile="isMobile"
-            @current-change="loadBackupRecords"
-            @size-change="handlePageSizeChange"
-          />
-        </el-tab-pane>
-      </el-tabs>
-    </section>
+    <ResponsivePagination
+      v-model:current-page="currentPage"
+      v-model:page-size="pageSize"
+      :total="totalRecords"
+      :page-sizes="[10, 20, 50, 100]"
+      :is-mobile="isMobile"
+      @current-change="loadBackupRecords"
+      @size-change="handlePageSizeChange"
+    />
   </div>
 </template>
 
@@ -103,7 +103,7 @@ const showBackupOperationResult = (
 const backupStore = useBackupStore()
 const { isMobile } = useDeviceType()
 
-const activeTab = ref('records')
+const backupDetailCopyableKeys = ['file_path']
 const backupStarting = ref(false)
 const recordsLoading = ref(false)
 const restoringBackup = ref(false)
@@ -296,10 +296,6 @@ const loadBackupRecords = async () => {
 
 const handlePageSizeChange = () => {
   currentPage.value = 1
-  loadBackupRecords()
-}
-
-const handleTabChange = () => {
   loadBackupRecords()
 }
 
@@ -511,15 +507,12 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 
-.records-section {
-  padding: 16px 20px 20px;
-  margin-bottom: 20px;
+.backup-record-id {
+  color: var(--qms-text-primary);
+  font-weight: 600;
 }
 
-@media (max-width: 768px) {
-  .records-section {
-    padding: 12px 14px 16px;
-    border-radius: var(--qms-radius-inner);
-  }
+.backup-file-path {
+  font-size: 12.5px;
 }
 </style>

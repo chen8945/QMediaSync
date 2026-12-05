@@ -461,9 +461,10 @@ describe('sync records HTTP feedback', () => {
       record,
       remaining,
     ])
-    expect(wrapper.get('.sync-batch-bar').text()).toContain('批量选择')
-    expect(wrapper.get('.sync-batch-bar').text()).not.toContain('批量删除')
-    await wrapper.get('input[type="checkbox"]').setValue(true)
+    expect(wrapper.get('.sync-batch-bar').text()).toContain('批量删除')
+    expect(wrapper.find('.sync-batch-strip').exists()).toBe(false)
+    await click(wrapper, '批量删除')
+    expect(wrapper.get('.sync-batch-bar').text()).toContain('完成')
     expect(wrapper.get('.sync-batch-count').text()).toBe('已选 0 条')
     await click(wrapper, '选择全部记录')
     expect(wrapper.get('.sync-batch-count').text()).toBe('已选 2 条')
@@ -542,7 +543,7 @@ describe('sync records HTTP feedback', () => {
     expect(readReply).toHaveBeenCalledTimes(1)
 
     // 批量删除使用 InlineConfirmPopover，取消与 Esc 均不发送删除请求
-    await wrapper.get('input[type="checkbox"]').setValue(true)
+    await click(wrapper, '批量删除')
     await click(wrapper, '选择全部记录')
     await click(wrapper, '删除选中')
     expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
@@ -631,8 +632,7 @@ describe('sync records HTTP feedback', () => {
 
     expect(wrapper.get('.el-table').classes()).toContain('qms-table')
 
-    await wrapper.get('.sync-batch-bar input[type="checkbox"]').setValue(true)
-    await flushPromises()
+    await click(wrapper, '批量删除')
     const checkboxes = () => wrapper.findAll('.el-table__body-wrapper .el-checkbox__original')
     await checkboxes()[0]!.setValue(true)
     await flushPromises()

@@ -112,6 +112,7 @@
   --qms-switch-off: #e5e5ea;
   --qms-switch-on: #34c759;
   --qms-sidebar-width: 236px;
+  --qms-page-max-width: 1360px;
 
   /* 4 档同心圆角（附别名兼容 --qms-radius-md/lg/xl） */
   --qms-radius-card: 18px;
@@ -251,7 +252,7 @@ html[data-theme] {
 :root
   .el-button:not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(
     .el-button--danger
-  ):not(.el-button--info):not(.is-text):not(.is-link) {
+  ):not(.el-button--info):not(.is-text):not(.is-link):not(.qms-btn-tinted-danger) {
   --el-button-text-color: var(--qms-text-primary);
   --el-button-bg-color: var(--qms-bg-surface);
   --el-button-border-color: var(--qms-border-default);
@@ -378,17 +379,101 @@ html[data-theme] {
   --el-link-disabled-text-color: var(--qms-warning-disabled-text, var(--el-color-warning-light-5));
 }
 
-:root .el-button--danger:not(.is-plain):not(.is-text):not(.is-link):not(.is-dashed) {
+:root
+  .el-button--danger:not(.is-plain):not(.is-text):not(.is-link):not(.is-dashed):not(
+    .qms-btn-tinted-danger
+  ) {
   --el-button-text-color: var(--qms-on-danger);
   --el-button-hover-text-color: var(--qms-on-danger);
   --el-button-active-text-color: var(--qms-on-danger);
   --el-button-disabled-text-color: var(--qms-on-danger);
 }
 
-:root .el-button--danger.is-plain {
+:root .el-button--danger.is-plain:not(.qms-btn-tinted-danger) {
   --el-button-border-color: var(--qms-danger-border);
   --el-button-hover-text-color: var(--qms-on-danger);
   --el-button-active-text-color: var(--qms-on-danger);
+}
+
+/* 无硬框柔红危险按钮：不透明衬底叠柔红柔光，确保叠于浅蓝批量条等任意背景在 4 主题下均 >= 5.26:1 */
+:root
+  :is(
+    .el-button.el-button--danger.is-plain,
+    .el-button.el-button--danger,
+    .el-button,
+    .qms-btn-tinted-danger
+  ).qms-btn-tinted-danger {
+  --el-button-bg-color: var(--qms-bg-surface);
+  --el-button-border-color: transparent;
+  --el-button-text-color: var(--qms-danger);
+  --el-button-hover-bg-color: var(--qms-bg-surface);
+  --el-button-hover-border-color: transparent;
+  --el-button-hover-text-color: var(--qms-danger-hover);
+  --el-button-active-bg-color: var(--qms-danger);
+  --el-button-active-border-color: transparent;
+  --el-button-active-text-color: var(--qms-on-danger);
+  --el-button-disabled-bg-color: var(--qms-bg-surface);
+  --el-button-disabled-border-color: transparent;
+  --el-button-disabled-text-color: var(--qms-danger-disabled-text, var(--qms-danger-muted));
+  background-color: var(--qms-bg-surface);
+  background-image: linear-gradient(var(--qms-danger-soft), var(--qms-danger-soft));
+  border-color: transparent;
+  color: var(--qms-danger);
+}
+
+:root
+  :is(
+    .el-button.el-button--danger.is-plain,
+    .el-button.el-button--danger,
+    .el-button,
+    .qms-btn-tinted-danger
+  ).qms-btn-tinted-danger:hover:not(.is-disabled):not(:disabled),
+:root
+  :is(
+    .el-button.el-button--danger.is-plain,
+    .el-button.el-button--danger,
+    .el-button,
+    .qms-btn-tinted-danger
+  ).qms-btn-tinted-danger:focus-visible:not(.is-disabled):not(:disabled) {
+  background-color: var(--qms-bg-surface);
+  background-image: linear-gradient(var(--qms-danger-border), var(--qms-danger-border));
+  border-color: transparent;
+  color: var(--qms-danger-hover);
+}
+
+:root
+  :is(
+    .el-button.el-button--danger.is-plain,
+    .el-button.el-button--danger,
+    .el-button,
+    .qms-btn-tinted-danger
+  ).qms-btn-tinted-danger:active:not(.is-disabled):not(:disabled) {
+  background-color: var(--qms-danger);
+  background-image: none;
+  border-color: transparent;
+  color: var(--qms-on-danger);
+}
+
+:root
+  :is(
+    .el-button.el-button--danger.is-plain,
+    .el-button.el-button--danger,
+    .el-button,
+    .qms-btn-tinted-danger
+  ).qms-btn-tinted-danger:is(.is-disabled, :disabled),
+:root
+  :is(
+    .el-button.el-button--danger.is-plain,
+    .el-button.el-button--danger,
+    .el-button,
+    .qms-btn-tinted-danger
+  ).qms-btn-tinted-danger:is(.is-disabled, :disabled):is(:hover, :focus, :active) {
+  background-color: var(--qms-bg-surface);
+  background-image: linear-gradient(var(--qms-danger-soft), var(--qms-danger-soft));
+  border-color: transparent;
+  color: var(--qms-danger-disabled-text, var(--qms-danger-muted));
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 :root .el-button--danger.is-link {
@@ -643,18 +728,178 @@ html[data-theme] {
   top: 5px;
 }
 
-:root .el-radio-button {
-  --el-radio-button-checked-bg-color: var(--qms-brand-solid, var(--el-color-primary));
-  --el-radio-button-checked-border-color: var(--qms-brand-solid, var(--el-color-primary));
-  --el-radio-button-checked-text-color: var(--qms-on-brand);
+/* 全局 Apple 分段式单选按钮组：凹槽轨道 + 浮起滑块（4 主题 AA >= 4.5:1，窄屏自动换行，零阴影过渡） */
+:root .el-radio-group:has(> .el-radio-button) {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 3px;
+  background-color: var(--qms-bg-track);
+  border-radius: var(--qms-radius-control, 10px);
+  box-sizing: border-box;
 }
 
-:root .el-radio-button__original-radio:checked:not(:disabled) + .el-radio-button__inner,
+:root .el-radio-group:has(> .el-radio-button) .el-radio-button {
+  --el-radio-button-checked-bg-color: var(--qms-segmented-thumb, var(--qms-bg-surface));
+  --el-radio-button-checked-border-color: transparent;
+  --el-radio-button-checked-text-color: var(--qms-text-primary);
+  --el-radio-button-disabled-checked-fill: var(--qms-segmented-thumb, var(--qms-bg-surface));
+  display: inline-flex;
+}
+
+:root .el-radio-group:has(> .el-radio-button) .el-radio-button .el-radio-button__inner {
+  border: 0;
+  outline: none;
+  border-radius: 7.5px;
+  background-color: transparent;
+  color: var(--qms-text-regular);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.25;
+  padding: 6px 13px;
+  box-shadow: none;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
 :root
+  .el-radio-group:has(> .el-radio-button)
+  .el-radio-button.el-radio-button--small
+  .el-radio-button__inner {
+  border-radius: 7px;
+  font-size: 12px;
+  padding: 4px 10px;
+}
+
+:root
+  .el-radio-group:has(> .el-radio-button)
+  .el-radio-button.el-radio-button--large
+  .el-radio-button__inner {
+  border-radius: 7.5px;
+  font-size: 13.5px;
+  padding: 8px 16px;
+}
+
+:root
+  .el-radio-group:has(> .el-radio-button)
+  .el-radio-button:not(.is-active)
+  .el-radio-button__original-radio:not(:disabled)
+  + .el-radio-button__inner:hover {
+  background-color: var(--qms-bg-hover);
+  color: var(--qms-text-primary);
+}
+
+:root
+  .el-radio-group:has(> .el-radio-button)
   .el-radio-button.is-active
   .el-radio-button__original-radio:not(:disabled)
+  + .el-radio-button__inner,
+:root
+  .el-radio-group:has(> .el-radio-button)
+  .el-radio-button
+  .el-radio-button__original-radio:checked:not(:disabled)
   + .el-radio-button__inner {
-  color: var(--el-radio-button-checked-text-color);
+  border: 0;
+  background-color: var(--qms-segmented-thumb, var(--qms-bg-surface));
+  color: var(--qms-text-primary);
+  font-weight: 600;
+  box-shadow: var(--qms-segmented-thumb-shadow) !important;
+}
+
+:root
+  .el-radio-group:has(> .el-radio-button)
+  .el-radio-button
+  .el-radio-button__original-radio:focus-visible
+  + .el-radio-button__inner {
+  border: 0;
+  outline: 2px solid var(--qms-brand);
+  outline-offset: 1px;
+  border-radius: 7.5px;
+  z-index: 2;
+}
+
+:root
+  .el-radio-group:has(> .el-radio-button)
+  .el-radio-button
+  .el-radio-button__original-radio:disabled
+  + .el-radio-button__inner {
+  border: 0;
+  background-color: transparent;
+  color: var(--qms-text-regular);
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none !important;
+}
+
+:root
+  .el-radio-group:has(> .el-radio-button)
+  .el-radio-button
+  .el-radio-button__original-radio:disabled:checked
+  + .el-radio-button__inner {
+  background-color: var(--qms-segmented-thumb, var(--qms-bg-surface));
+  color: var(--qms-text-primary);
+  font-weight: 600;
+  opacity: 0.58;
+  box-shadow: var(--qms-segmented-thumb-shadow) !important;
+}
+
+/* 数字步进器：同心圆角、--qms-hairline 分割线与等宽数字 */
+:root .el-input-number {
+  border-radius: var(--qms-radius-control, 10px);
+}
+
+:root .el-input-number .el-input__inner {
+  font-variant-numeric: tabular-nums;
+}
+
+:root .el-input-number .el-input-number__increase,
+:root .el-input-number .el-input-number__decrease {
+  background-color: var(--qms-bg-subtle);
+  color: var(--qms-text-regular);
+  border-color: var(--qms-hairline);
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+:root .el-input-number .el-input-number__increase {
+  border-radius: 0 calc(var(--qms-radius-control, 10px) - 1px)
+    calc(var(--qms-radius-control, 10px) - 1px) 0;
+  border-left: 1px solid var(--qms-hairline);
+}
+
+:root .el-input-number .el-input-number__decrease {
+  border-radius: calc(var(--qms-radius-control, 10px) - 1px) 0 0
+    calc(var(--qms-radius-control, 10px) - 1px);
+  border-right: 1px solid var(--qms-hairline);
+}
+
+:root .el-input-number.is-controls-right .el-input-number__increase {
+  border-radius: 0 calc(var(--qms-radius-control, 10px) - 1px) 0 0;
+  border-left: 1px solid var(--qms-hairline);
+  border-bottom: 1px solid var(--qms-hairline);
+}
+
+:root .el-input-number.is-controls-right .el-input-number__decrease {
+  border-radius: 0 0 calc(var(--qms-radius-control, 10px) - 1px) 0;
+  border-left: 1px solid var(--qms-hairline);
+  border-right: 0;
+}
+
+:root .el-input-number:not(.is-disabled) .el-input-number__increase:hover:not(.is-disabled),
+:root .el-input-number:not(.is-disabled) .el-input-number__decrease:hover:not(.is-disabled) {
+  background-color: var(--qms-bg-hover);
+  color: var(--qms-brand);
+}
+
+:root .el-input-number.is-disabled .el-input-number__increase,
+:root .el-input-number.is-disabled .el-input-number__decrease {
+  background-color: var(--qms-bg-subtle);
+  border-color: var(--qms-hairline);
+  color: var(--qms-text-muted);
 }
 
 :root .el-radio__input.is-checked:not(.is-disabled) .el-radio__inner {
@@ -901,6 +1146,42 @@ html[data-theme] {
   height: 0;
 }
 
+:root .el-table.qms-table .el-table__expand-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--qms-radius-pill, 999px);
+  color: var(--qms-text-secondary);
+  background-color: transparent;
+  transition:
+    transform 150ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+:root .el-table.qms-table .el-table__expand-icon:hover:not(.is-disabled) {
+  background-color: var(--qms-bg-hover);
+  color: var(--qms-text-primary);
+}
+
+:root .el-table.qms-table .el-table__expand-icon.el-table__expand-icon--expanded {
+  transform: rotate(90deg);
+  color: var(--qms-brand);
+}
+
+:root
+  .el-table.qms-table
+  .el-table__expand-icon.el-table__expand-icon--expanded:hover:not(.is-disabled) {
+  background-color: var(--qms-brand-soft);
+  color: var(--qms-brand);
+}
+
+:root .el-table.qms-table .el-table__expand-icon > .el-icon {
+  font-size: 13px;
+}
+
 /* =========================================================================
  * 共享 Apple HIG 原语类（稳定公共契约，供页面与用户自定义 CSS 复用）
  * ========================================================================= */
@@ -963,6 +1244,62 @@ html[data-theme] {
   background: var(--qms-hairline);
 }
 
+.qms-setting-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.qms-setting-group + .qms-setting-group {
+  margin-top: 20px;
+}
+
+.qms-setting-group__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 0 4px;
+}
+
+.qms-setting-group__heading {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.qms-setting-group__title {
+  margin: 0;
+  padding: 0 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  color: var(--qms-text-secondary);
+}
+
+.qms-setting-group__header .qms-setting-group__title {
+  padding: 0;
+}
+
+.qms-setting-group__desc {
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--qms-text-secondary);
+}
+
+.qms-setting-group__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.qms-setting-group__card {
+  overflow: hidden;
+}
+
 .qms-setting-row {
   position: relative;
   display: flex;
@@ -981,6 +1318,263 @@ html[data-theme] {
   right: 20px;
   height: 1px;
   background: var(--qms-hairline);
+}
+
+.qms-setting-row--stacked {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.qms-setting-row--danger {
+  background: var(--qms-danger-soft);
+}
+
+.qms-setting-row__extra {
+  width: 100%;
+  margin-top: 10px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--qms-text-secondary);
+}
+
+.qms-setting-row__extra > :first-child {
+  margin-top: 0;
+}
+
+.qms-setting-row__extra > :last-child {
+  margin-bottom: 0;
+}
+
+.qms-setting-row__extra p {
+  margin: 0;
+}
+
+.qms-setting-row__extra p + p {
+  margin-top: 4px;
+}
+
+/* SettingRow 组件网格宿主（同时兼容非表单 div 与 <el-form-item> 校验/A11y 宿主） */
+:root .qms-setting-row--grid,
+:root .el-form-item.qms-setting-row,
+:root .el-form--label-top .el-form-item.qms-setting-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 16px;
+  row-gap: 0;
+  align-items: center;
+  margin-bottom: 0;
+  padding: 14px 20px;
+}
+
+:root .el-form-item.qms-setting-row > .el-form-item__content {
+  display: contents;
+  margin-left: 0 !important;
+}
+
+:root .qms-setting-row--grid > .qms-setting-row__label,
+:root .el-form-item.qms-setting-row > .el-form-item__label,
+:root .el-form--label-top .el-form-item.qms-setting-row > .el-form-item__label {
+  grid-column: 1;
+  grid-row: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  align-self: center;
+  width: auto;
+  height: auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--qms-text-primary);
+  text-align: left;
+}
+
+:root .qms-setting-row--grid.qms-setting-row--has-desc > .qms-setting-row__label,
+:root .el-form-item.qms-setting-row.qms-setting-row--has-desc > .el-form-item__label,
+:root
+  .el-form--label-top
+  .el-form-item.qms-setting-row.qms-setting-row--has-desc
+  > .el-form-item__label {
+  align-self: end;
+}
+
+:root .qms-setting-row--grid.qms-setting-row--danger > .qms-setting-row__label,
+:root .el-form-item.qms-setting-row.qms-setting-row--danger > .el-form-item__label,
+:root
+  .el-form--label-top
+  .el-form-item.qms-setting-row.qms-setting-row--danger
+  > .el-form-item__label {
+  color: var(--qms-danger);
+}
+
+.qms-setting-row__desc {
+  grid-column: 1;
+  grid-row: 2;
+  align-self: start;
+  margin-top: 3px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--qms-text-secondary);
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.qms-setting-row__desc p {
+  margin: 0;
+}
+
+.qms-setting-row__desc p + p {
+  margin-top: 4px;
+}
+
+.qms-setting-row__control {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  align-self: center;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.qms-setting-row--has-desc .qms-setting-row__control {
+  grid-row: 1 / span 2;
+}
+
+:root .el-form-item.qms-setting-row > .el-form-item__content > .el-form-item__error {
+  position: static;
+  grid-column: 1 / -1;
+  grid-row: 3;
+  padding-top: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.qms-setting-row--grid .qms-setting-row__extra,
+:root .el-form-item.qms-setting-row .qms-setting-row__extra {
+  grid-column: 1 / -1;
+  grid-row: 4;
+  margin-top: 10px;
+}
+
+:root .qms-setting-row--grid.qms-setting-row--stacked,
+:root .el-form-item.qms-setting-row.qms-setting-row--stacked,
+:root .el-form--label-top .el-form-item.qms-setting-row.qms-setting-row--stacked {
+  grid-template-columns: minmax(0, 1fr);
+  column-gap: 0;
+}
+
+:root .qms-setting-row--grid.qms-setting-row--stacked > .qms-setting-row__label,
+:root .el-form-item.qms-setting-row.qms-setting-row--stacked > .el-form-item__label,
+:root
+  .el-form--label-top
+  .el-form-item.qms-setting-row.qms-setting-row--stacked
+  > .el-form-item__label {
+  align-self: start;
+}
+
+.qms-setting-row--stacked .qms-setting-row__control {
+  grid-column: 1;
+  grid-row: 3;
+  justify-self: stretch;
+  justify-content: flex-start;
+  width: 100%;
+  margin-top: 10px;
+}
+
+:root
+  .el-form-item.qms-setting-row.qms-setting-row--stacked
+  > .el-form-item__content
+  > .el-form-item__error {
+  grid-column: 1;
+  grid-row: 4;
+}
+
+.qms-setting-row--grid.qms-setting-row--stacked .qms-setting-row__extra,
+:root .el-form-item.qms-setting-row.qms-setting-row--stacked .qms-setting-row__extra {
+  grid-column: 1;
+  grid-row: 5;
+}
+
+@media (max-width: 640px) {
+  .qms-setting-row,
+  :root .qms-setting-row--grid,
+  :root .el-form-item.qms-setting-row,
+  :root .el-form--label-top .el-form-item.qms-setting-row {
+    padding: 14px 16px;
+  }
+
+  .qms-setting-row + .qms-setting-row::before {
+    left: 16px;
+    right: 16px;
+  }
+
+  :root
+    .qms-setting-row--grid:not(.qms-setting-row--stacked):not(
+      :has(.qms-setting-row__control > .el-switch:only-child)
+    ),
+  :root
+    .el-form-item.qms-setting-row:not(.qms-setting-row--stacked):not(
+      :has(.qms-setting-row__control > .el-switch:only-child)
+    ),
+  :root
+    .el-form--label-top
+    .el-form-item.qms-setting-row:not(.qms-setting-row--stacked):not(
+      :has(.qms-setting-row__control > .el-switch:only-child)
+    ) {
+    grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
+  }
+
+  :root
+    .qms-setting-row--grid:not(.qms-setting-row--stacked):not(
+      :has(.qms-setting-row__control > .el-switch:only-child)
+    )
+    .qms-setting-row__control,
+  :root
+    .el-form-item.qms-setting-row:not(.qms-setting-row--stacked):not(
+      :has(.qms-setting-row__control > .el-switch:only-child)
+    )
+    .qms-setting-row__control {
+    grid-column: 1;
+    grid-row: 3;
+    justify-self: stretch;
+    justify-content: flex-start;
+    width: 100%;
+    margin-top: 10px;
+  }
+
+  :root
+    .el-form-item.qms-setting-row:not(.qms-setting-row--stacked):not(
+      :has(.qms-setting-row__control > .el-switch:only-child)
+    )
+    > .el-form-item__content
+    > .el-form-item__error {
+    grid-column: 1;
+    grid-row: 4;
+  }
+
+  :root
+    .qms-setting-row--grid:not(.qms-setting-row--stacked):not(
+      :has(.qms-setting-row__control > .el-switch:only-child)
+    )
+    .qms-setting-row__extra,
+  :root
+    .el-form-item.qms-setting-row:not(.qms-setting-row--stacked):not(
+      :has(.qms-setting-row__control > .el-switch:only-child)
+    )
+    .qms-setting-row__extra {
+    grid-column: 1;
+    grid-row: 5;
+  }
 }
 
 .qms-detail-card {

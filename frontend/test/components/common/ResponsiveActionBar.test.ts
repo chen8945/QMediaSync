@@ -19,4 +19,18 @@ describe('ResponsiveActionBar', () => {
     expect(wrapper.text()).toContain('提取媒体信息')
     expect(wrapper.text()).toContain('查看下载队列页')
   })
+
+  it('embedded 模式附加内嵌修饰类并保留默认独立卡片兼容', () => {
+    const standalone = mount(ResponsiveActionBar, {
+      slots: { actions: '<button type="button">保存</button>' },
+    })
+    expect(standalone.classes()).not.toContain('responsive-action-bar--embedded')
+
+    const embedded = mount(ResponsiveActionBar, {
+      props: { embedded: true },
+      slots: { actions: '<button type="button">保存</button>' },
+    })
+    expect(embedded.classes()).toContain('qms-action-bar')
+    expect(embedded.classes()).toContain('responsive-action-bar--embedded')
+  })
 })

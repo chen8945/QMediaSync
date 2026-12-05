@@ -77,8 +77,8 @@
       </el-menu-item>
     </el-menu>
 
-    <!-- 方案 A：左下角单色极简用户单行 -->
-    <div class="qms-sidebar-user">
+    <!-- 方案 A：左下角单色极简用户单行 + 零依赖原生就地退出确认气泡 -->
+    <div ref="userAreaRef" class="qms-sidebar-user">
       <div class="qms-sidebar-user__identity">
         <el-icon class="qms-sidebar-user__icon" :size="15" aria-hidden="true">
           <User />
@@ -86,16 +86,55 @@
         <span class="qms-sidebar-user__name">{{ username || '用户' }}</span>
       </div>
       <button
+        ref="logoutTriggerRef"
         type="button"
         class="qms-sidebar-logout-btn"
+        :class="{ 'is-open': logoutConfirmOpen }"
         title="退出登录"
         aria-label="退出登录"
-        @click="emit('logout')"
+        aria-haspopup="dialog"
+        :aria-expanded="logoutConfirmOpen"
+        @click="toggleLogoutConfirm"
       >
-        <el-icon :size="15" aria-hidden="true">
-          <SwitchButton />
-        </el-icon>
+        <svg
+          class="qms-sidebar-logout-icon"
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+          <polyline points="16 17 21 12 16 7" />
+          <line x1="21" y1="12" x2="9" y2="12" />
+        </svg>
       </button>
+
+      <div
+        v-if="logoutConfirmOpen"
+        class="qms-sidebar-logout-popover"
+        role="alertdialog"
+        aria-modal="false"
+        :aria-labelledby="logoutTitleId"
+        :aria-describedby="logoutDescId"
+      >
+        <div :id="logoutTitleId" class="qms-sidebar-logout-popover__title">退出当前登录？</div>
+        <p :id="logoutDescId" class="qms-sidebar-logout-popover__desc">
+          退出后需重新验证管理员密码。
+        </p>
+        <div class="qms-sidebar-logout-popover__actions">
+          <el-button size="small" :disabled="loggingOut" @click="closeLogoutConfirm(true)">
+            取消
+          </el-button>
+          <el-button type="danger" size="small" :loading="loggingOut" @click="handleConfirmLogout">
+            确认退出
+          </el-button>
+        </div>
+      </div>
     </div>
   </el-aside>
 </template>
@@ -105,23 +144,30 @@ import {
   computed,
   onUnmounted,
   ref,
+  useId,
   useTemplateRef,
   watch,
   type Component as VueComponent,
 } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { MenuInstance } from 'element-plus'
-import { Moon, QuestionFilled, Sunny, SwitchButton, User } from '@element-plus/icons-vue'
+import { Moon, QuestionFilled, Sunny, User } from '@element-plus/icons-vue'
 import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
 import { getIconComponent } from '@/components/common/iconRegistry'
 import type { PageMeta } from '@/router/pageMeta'
 
-const props = defineProps<{
-  isMobile: boolean
-  isMenuOpen: boolean
-  isDark: boolean
-  username: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    isMobile: boolean
+    isMenuOpen: boolean
+    isDark: boolean
+    username: string
+    loggingOut?: boolean
+  }>(),
+  {
+    loggingOut: false,
+  },
+)
 
 const emit = defineEmits<{
   toggleMenu: []
@@ -133,6 +179,12 @@ const emit = defineEmits<{
 const route = useRoute()
 const router = useRouter()
 const menuRef = useTemplateRef<MenuInstance>('menuRef')
+const userAreaRef = useTemplateRef<HTMLElement>('userAreaRef')
+const logoutTriggerRef = useTemplateRef<HTMLButtonElement>('logoutTriggerRef')
+const logoutConfirmOpen = ref(false)
+const logoutUid = useId()
+const logoutTitleId = `qms-sidebar-logout-title-${logoutUid}`
+const logoutDescId = `qms-sidebar-logout-desc-${logoutUid}`
 
 interface MenuItem {
   path: string
@@ -275,26 +327,93 @@ const openHelp = () => {
   window.open('https://github.com/chen8945/QMediaSync/wiki', '_blank', 'noopener,noreferrer')
 }
 
-const handleMobileMenuEscape = (event: KeyboardEvent) => {
-  if (event.key === 'Escape' && props.isMenuOpen) {
+const closeLogoutConfirm = (restoreFocus = false) => {
+  if (props.loggingOut) return
+  logoutConfirmOpen.value = false
+  if (restoreFocus) {
+    logoutTriggerRef.value?.focus()
+  }
+}
+
+const toggleLogoutConfirm = () => {
+  if (props.loggingOut) return
+  logoutConfirmOpen.value = !logoutConfirmOpen.value
+}
+
+const handleConfirmLogout = () => {
+  if (props.loggingOut) return
+  emit('logout')
+}
+
+const handleEscapeKey = (event: KeyboardEvent) => {
+  if (event.key !== 'Escape') return
+  if (logoutConfirmOpen.value) {
+    closeLogoutConfirm(true)
+    return
+  }
+  if (props.isMobile && props.isMenuOpen) {
     emit('closeMenu')
   }
 }
 
+const handleLogoutPointerDown = (event: PointerEvent) => {
+  if (props.loggingOut) return
+  const target = event.target as Node | null
+  if (target && userAreaRef.value?.contains(target)) return
+  logoutConfirmOpen.value = false
+}
+
 watch(
-  () => props.isMobile && props.isMenuOpen,
-  (open) => {
-    if (open) {
-      document.addEventListener('keydown', handleMobileMenuEscape)
+  () => (props.isMobile && props.isMenuOpen) || logoutConfirmOpen.value,
+  (active) => {
+    if (active) {
+      document.addEventListener('keydown', handleEscapeKey)
     } else {
-      document.removeEventListener('keydown', handleMobileMenuEscape)
+      document.removeEventListener('keydown', handleEscapeKey)
+    }
+  },
+  { immediate: true },
+)
+
+watch(logoutConfirmOpen, (open) => {
+  if (open) {
+    document.addEventListener('pointerdown', handleLogoutPointerDown, true)
+  } else {
+    document.removeEventListener('pointerdown', handleLogoutPointerDown, true)
+  }
+})
+
+watch(
+  () => props.isMenuOpen,
+  (open) => {
+    if (!open && props.isMobile) {
+      logoutConfirmOpen.value = false
+    }
+  },
+)
+
+watch(
+  () => route.fullPath,
+  () => {
+    if (!props.loggingOut) {
+      logoutConfirmOpen.value = false
+    }
+  },
+)
+
+watch(
+  () => props.loggingOut,
+  (next, prev) => {
+    if (prev && !next) {
+      logoutConfirmOpen.value = false
     }
   },
 )
 
 onUnmounted(() => {
   clearTimeout(menuScrollIdleTimer)
-  document.removeEventListener('keydown', handleMobileMenuEscape)
+  document.removeEventListener('keydown', handleEscapeKey)
+  document.removeEventListener('pointerdown', handleLogoutPointerDown, true)
 })
 </script>
 
@@ -358,9 +477,14 @@ onUnmounted(() => {
   color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 
-.qms-sidebar-logout-btn:hover {
+.qms-sidebar-logout-btn:hover,
+.qms-sidebar-logout-btn.is-open {
   background: var(--qms-danger-soft, var(--el-color-danger-light-9));
   color: var(--qms-danger, var(--el-color-danger));
+}
+
+.qms-sidebar-logout-icon {
+  display: block;
 }
 
 .qms-sidebar-theme-btn:active,
@@ -369,6 +493,7 @@ onUnmounted(() => {
 }
 
 .qms-sidebar-user {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -376,6 +501,45 @@ onUnmounted(() => {
   padding: 10px 14px;
   border-top: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
   flex: 0 0 auto;
+}
+
+.qms-sidebar-logout-popover {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: calc(100% + 8px);
+  z-index: 1020;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
+  background: var(--qms-bg-surface, var(--el-bg-color));
+  box-shadow: var(--qms-shadow-pop);
+}
+
+.qms-sidebar-logout-popover__title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
+}
+
+.qms-sidebar-logout-popover__desc {
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+}
+
+.qms-sidebar-logout-popover__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.qms-sidebar-logout-popover__actions .el-button + .el-button {
+  margin-left: 0;
 }
 
 .qms-sidebar-user__identity {

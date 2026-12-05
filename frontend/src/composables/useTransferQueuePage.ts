@@ -89,7 +89,6 @@ export function useTransferQueuePage<
   const canPauseAllTasks = computed(() => canPauseQueue(queueStatusSnapshot.value))
   const canResumeAllTasks = computed(() => canResumeQueue(queueStatusSnapshot.value))
   const { isMobile: isMobileView } = useDeviceType()
-  const tableHeight = computed(() => (isMobileView.value ? undefined : 'calc(100vh - 300px)'))
   const queueControlSize = computed<'small' | 'default'>(() =>
     isMobileView.value ? 'small' : 'default',
   )
@@ -186,19 +185,6 @@ export function useTransferQueuePage<
       return
     }
     toggleRowExpansion(row)
-  }
-
-  const tableRowClassName = ({ row }: { row: TTask }) => {
-    switch (row.status) {
-      case 2:
-        return 'success-row'
-      case 3:
-        return 'error-row'
-      case 4:
-        return 'cancelled-row'
-      default:
-        return ''
-    }
   }
 
   const handleExpandChange = (_row: TTask, expandedRows: TTask[]) => {
@@ -521,7 +507,6 @@ export function useTransferQueuePage<
     canPauseAllTasks,
     canResumeAllTasks,
     isMobileView,
-    tableHeight,
     queueControlSize,
     currentPage,
     pageSize,
@@ -536,7 +521,6 @@ export function useTransferQueuePage<
     getExpandButtonLabel,
     toggleRowExpansion,
     handleQueueRowClick,
-    tableRowClassName,
     handleExpandChange,
     removeQueueRowByTaskId,
     refreshQueue,

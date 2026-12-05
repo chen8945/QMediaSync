@@ -1,16 +1,11 @@
 <template>
   <div class="file-manager-batch-bar">
-    <span class="file-manager-batch-summary">已选 {{ selectedCount }} 项</span>
+    <span class="file-manager-batch-summary qms-tabular">已选 {{ selectedCount }} 项</span>
     <div class="file-manager-batch-actions">
       <el-button size="small" :disabled="loading" @click="emit('toggle-select-all')">
         全选
       </el-button>
-      <el-button
-        size="small"
-        type="primary"
-        :disabled="selectedCount === 0 || loading"
-        @click="emit('move')"
-      >
+      <el-button size="small" :disabled="selectedCount === 0 || loading" @click="emit('move')">
         移动
       </el-button>
       <el-button size="small" :disabled="selectedCount === 0 || loading" @click="emit('copy')">
@@ -25,7 +20,7 @@
       </el-button>
       <el-button
         size="small"
-        type="danger"
+        class="qms-btn-tinted-danger"
         :disabled="selectedCount === 0 || loading"
         @click="emit('delete')"
       >
@@ -59,11 +54,9 @@ const emit = defineEmits<{
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
-  padding: 10px 14px;
+  padding: 10px 18px;
   background: var(--qms-brand-soft);
-  border: 1px solid var(--qms-brand-border);
-  border-radius: var(--qms-radius-inner);
+  border-bottom: 1px solid var(--qms-brand-border);
 }
 
 .file-manager-batch-summary {
@@ -79,12 +72,16 @@ const emit = defineEmits<{
   gap: 6px;
 }
 
+.file-manager-batch-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
 @media (max-width: 768px) {
   .file-manager-batch-bar {
     align-items: flex-start;
     flex-direction: column;
     gap: 8px;
-    margin-bottom: 10px;
+    padding: 8px 12px;
   }
 
   .file-manager-batch-actions {

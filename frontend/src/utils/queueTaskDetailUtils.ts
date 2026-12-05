@@ -216,6 +216,8 @@ export const getDownloadStatusText = (status: number): string => {
 
 export const getDownloadStatusTagType = (status: number): QueueTagType => {
   switch (status) {
+    case 0:
+      return 'warning'
     case 1:
       return 'primary'
     case 2:
@@ -223,7 +225,7 @@ export const getDownloadStatusTagType = (status: number): QueueTagType => {
     case 3:
       return 'danger'
     case 4:
-      return 'warning'
+      return 'info'
     default:
       return 'info'
   }
@@ -252,6 +254,8 @@ export const getUploadStatusText = (status: number): string => {
 
 export const getUploadStatusTagType = (status: number): QueueTagType => {
   switch (status) {
+    case 0:
+      return 'warning'
     case 1:
     case 5:
     case 6:
@@ -261,7 +265,7 @@ export const getUploadStatusTagType = (status: number): QueueTagType => {
     case 3:
       return 'danger'
     case 4:
-      return 'warning'
+      return 'info'
     default:
       return 'info'
   }
@@ -304,6 +308,40 @@ export const getUploadStageSummaryLabel = (task: UploadQueueDisplayTask): string
   return label === '-' ? '' : label
 }
 
+export const getUploadIncrementalHint = (
+  task: Pick<UploadQueueDisplayTask, 'upload_phase' | 'upload_result'>,
+): string => {
+  switch (task.upload_result) {
+    case 'rapid_upload':
+      return '秒传成功'
+    case 'remote_exists':
+      return '远端已存在'
+    case 'skipped_after_rapid_wait':
+      return '跳过上传'
+    default:
+      break
+  }
+
+  switch (task.upload_phase) {
+    case 'rapid_waiting':
+    case 'rapid_init':
+      return '等待秒传'
+    case 'checking_remote':
+      return '检查远端'
+    case 'resume_uploading':
+    case 'resumed_uploading':
+      return '恢复上传'
+    case 'rapid_uploaded':
+      return '秒传成功'
+    case 'remote_exists':
+      return '远端已存在'
+    case 'skipped':
+      return '跳过上传'
+    default:
+      return ''
+  }
+}
+
 const getUploadTransportDetailRows = (
   task: UploadQueueTaskDetailInput,
 ): UploadTransportDetailRow[] => {
@@ -322,7 +360,7 @@ export const getUploadTransportDetailSummary = (task: UploadQueueTaskDetailInput
 export const buildDownloadTaskDetailGroups = (
   task: DownloadQueueTaskDetailInput,
 ): QueueTaskDetailGroup[] => {
-  const basicFields: QueueTaskDetailField[] = [
+  const summaryFields: QueueTaskDetailField[] = [
     { key: 'task-id', label: '任务 ID', value: String(task.id) },
     ...(hasText(task.source)
       ? [{ key: 'source', label: '来源', value: getDownloadSourceName(task.source) }]
@@ -339,18 +377,9 @@ export const buildDownloadTaskDetailGroups = (
   ]
 
   if (hasNumber(task.size)) {
-    basicFields.push({ key: 'size', label: '文件大小', value: formatFileSize(task.size) })
+    summaryFields.push({ key: 'size', label: '文件大小', value: formatFileSize(task.size) })
   }
-
-  const transmissionFields: QueueTaskDetailField[] = [...buildRetryFields(task)]
-  if (hasText(task.error)) {
-    transmissionFields.push({
-      key: 'error',
-      label: '失败原因',
-      value: task.error,
-      fullWidth: true,
-    })
-  }
+  summaryFields.push(...buildTimeFields(task, '结束时间'))
 
   const locationFields: QueueTaskDetailField[] = []
   const hasRemoteIdentity =
@@ -358,11 +387,12 @@ export const buildDownloadTaskDetailGroups = (
     task.source_type !== 'emby_media' &&
     task.source_type !== 'jellyfin_media'
   if (hasRemoteIdentity) {
-    if (hasText(task.remote_file_id)) {
+    if (hasText(task.remote_full_path)) {
       locationFields.push({
-        key: 'remote-file-id',
-        label: '远端文件 ID',
-        value: task.remote_file_id,
+        key: 'remote-full-path',
+        label: '远端完整路径',
+        value: task.remote_full_path,
+        fullWidth: true,
       })
     }
     if (hasText(task.remote_path)) {
@@ -373,12 +403,21 @@ export const buildDownloadTaskDetailGroups = (
         fullWidth: true,
       })
     }
-    if (hasText(task.remote_full_path)) {
+  }
+  if (hasText(task.local_full_path)) {
+    locationFields.push({
+      key: 'local-path',
+      label: '本地目标路径',
+      value: task.local_full_path,
+      fullWidth: true,
+    })
+  }
+  if (hasRemoteIdentity) {
+    if (hasText(task.remote_file_id)) {
       locationFields.push({
-        key: 'remote-full-path',
-        label: '远端完整路径',
-        value: task.remote_full_path,
-        fullWidth: true,
+        key: 'remote-file-id',
+        label: '远端文件 ID',
+        value: task.remote_file_id,
       })
     }
     if (task.source_type === '115' && hasText(task.remote_pick_code)) {
@@ -403,27 +442,28 @@ export const buildDownloadTaskDetailGroups = (
       })
     }
   }
-  if (hasText(task.local_full_path)) {
-    locationFields.push({
-      key: 'local-path',
-      label: '本地目标路径',
-      value: task.local_full_path,
+
+  const transferFields: QueueTaskDetailField[] = [...buildRetryFields(task)]
+  if (hasText(task.error)) {
+    transferFields.push({
+      key: 'error',
+      label: '失败原因',
+      value: task.error,
       fullWidth: true,
     })
   }
 
   return compactGroups([
-    createGroup('basic', '基本信息', hasNumber(task.size) ? 5 : 4, basicFields),
-    createGroup('transfer', '传输信息', 3, transmissionFields),
-    createGroup('file', '文件信息', 3, locationFields),
-    createGroup('time', '执行时间', 3, buildTimeFields(task, '结束时间')),
+    createGroup('summary', '摘要指标', 4, summaryFields),
+    createGroup('location', '路径与标识', 3, locationFields),
+    createGroup('transfer', '传输清理与错误', 3, transferFields),
   ])
 }
 
 export const buildUploadTaskDetailGroups = (
   task: UploadQueueTaskDetailInput,
 ): QueueTaskDetailGroup[] => {
-  const basicFields: QueueTaskDetailField[] = [
+  const summaryFields: QueueTaskDetailField[] = [
     { key: 'task-id', label: '任务 ID', value: String(task.id) },
     ...(hasText(task.source)
       ? [{ key: 'source', label: '来源', value: getUploadSourceName(task.source) }]
@@ -439,9 +479,8 @@ export const buildUploadTaskDetailGroups = (
     },
   ]
 
-  const transmissionFields: QueueTaskDetailField[] = []
   if (hasNumber(task.file_size)) {
-    transmissionFields.push({
+    summaryFields.push({
       key: 'size',
       label: '文件大小',
       value: formatFileSize(task.file_size),
@@ -449,19 +488,19 @@ export const buildUploadTaskDetailGroups = (
   }
   if (task.status === 1) {
     if (hasNumber(task.uploaded_bytes) || hasPositiveNumber(task.file_size)) {
-      transmissionFields.push({
+      summaryFields.push({
         key: 'uploaded-size',
         label: '已上传',
         value: getUploadedSizeLabel(task),
       })
     }
-    transmissionFields.push({
+    summaryFields.push({
       key: 'progress',
       label: '上传进度',
       value: `${getUploadProgressPercent(task)}%`,
     })
     if (hasPositiveNumber(task.upload_speed_bytes)) {
-      transmissionFields.push({
+      summaryFields.push({
         key: 'speed',
         label: '上传速度',
         value: formatByteRate(task.upload_speed_bytes),
@@ -469,7 +508,7 @@ export const buildUploadTaskDetailGroups = (
     }
   }
   if (hasText(task.upload_phase)) {
-    transmissionFields.push({
+    summaryFields.push({
       key: 'phase',
       label: '上传阶段',
       value: getUploadPhaseLabel(task),
@@ -481,21 +520,13 @@ export const buildUploadTaskDetailGroups = (
     hasText(task.upload_result) &&
     task.upload_result !== 'unknown'
   ) {
-    transmissionFields.push({
+    summaryFields.push({
       key: 'result',
       label: '上传结果',
       value: getUploadResultLabel(task),
     })
   }
-  transmissionFields.push(...buildRetryFields(task))
-  if (hasText(task.error)) {
-    transmissionFields.push({
-      key: 'error',
-      label: '失败原因',
-      value: task.error,
-      fullWidth: true,
-    })
-  }
+  summaryFields.push(...buildTimeFields(task, '完成时间'))
 
   const locationFields: QueueTaskDetailField[] = []
   if (hasText(task.local_full_path)) {
@@ -515,6 +546,14 @@ export const buildUploadTaskDetailGroups = (
       key: 'remote-full-path',
       label: '远端完整路径',
       value: task.remote_full_path,
+      fullWidth: true,
+    })
+  }
+  if (task.source === 'directory_monitor' && hasText(task.relative_path)) {
+    locationFields.push({
+      key: 'relative-path',
+      label: '相对监控根目录',
+      value: task.relative_path,
       fullWidth: true,
     })
   }
@@ -554,62 +593,66 @@ export const buildUploadTaskDetailGroups = (
   }
 
   const uploadRows = getUploadTaskDetailRows(task)
-  const uploadFields: QueueTaskDetailField[] = []
+  const transferFields: QueueTaskDetailField[] = []
   for (const label of ['断点续传', '源文件清理']) {
     const row = uploadRows.find((candidate) => candidate.label === label)
     if (row) {
-      uploadFields.push({ key: `upload-${row.label}`, label: row.label, value: row.value })
-    }
-  }
-  if (task.source === 'directory_monitor') {
-    if (hasText(task.relative_path)) {
-      uploadFields.push({
-        key: 'relative-path',
-        label: '相对监控根目录',
-        value: task.relative_path,
-      })
+      transferFields.push({ key: `upload-${row.label}`, label: row.label, value: row.value })
     }
   }
   for (const row of uploadRows) {
-    if (row.label === '断点续传' || row.label === '源文件清理') {
+    if (row.label === '断点续传' || row.label === '源文件清理' || row.label === '清理失败原因') {
       continue
     }
-    uploadFields.push({
+    transferFields.push({
       key: `upload-${row.label}`,
       label: row.label,
       value: row.value,
-      fullWidth: row.label === '清理失败原因',
     })
   }
-  if (task.source === 'directory_monitor') {
-    if (hasPositiveNumber(task.source_deleted_at)) {
-      uploadFields.push({
-        key: 'source-deleted-at',
-        label: '源文件删除时间',
-        value: formatDateTime(task.source_deleted_at),
-      })
-    }
+  if (task.source === 'directory_monitor' && hasPositiveNumber(task.source_deleted_at)) {
+    transferFields.push({
+      key: 'source-deleted-at',
+      label: '源文件删除时间',
+      value: formatDateTime(task.source_deleted_at),
+    })
   }
   if (task.upload_phase === 'rapid_waiting' && hasPositiveNumber(task.rapid_wait_attempts)) {
-    uploadFields.push({
+    transferFields.push({
       key: 'rapid-wait-attempts',
       label: '秒传等待尝试次数',
       value: `${task.rapid_wait_attempts} 次`,
     })
   }
   if (task.upload_phase === 'rapid_waiting' && hasPositiveNumber(task.rapid_wait_until)) {
-    uploadFields.push({
+    transferFields.push({
       key: 'rapid-wait-until',
       label: '秒传等待截止时间',
       value: formatDateTime(task.rapid_wait_until),
     })
   }
+  transferFields.push(...buildRetryFields(task))
+  const cleanupErrorRow = uploadRows.find((candidate) => candidate.label === '清理失败原因')
+  if (cleanupErrorRow) {
+    transferFields.push({
+      key: `upload-${cleanupErrorRow.label}`,
+      label: cleanupErrorRow.label,
+      value: cleanupErrorRow.value,
+      fullWidth: true,
+    })
+  }
+  if (hasText(task.error)) {
+    transferFields.push({
+      key: 'error',
+      label: '失败原因',
+      value: task.error,
+      fullWidth: true,
+    })
+  }
 
   return compactGroups([
-    createGroup('basic', '基本信息', 4, basicFields),
-    createGroup('transfer', '传输信息', 3, transmissionFields),
-    createGroup('file', '文件信息', 3, locationFields),
-    createGroup('upload', '上传信息', 3, uploadFields),
-    createGroup('time', '执行时间', 3, buildTimeFields(task, '完成时间')),
+    createGroup('summary', '摘要指标', 4, summaryFields),
+    createGroup('location', '路径与标识', 3, locationFields),
+    createGroup('transfer', '传输清理与错误', 3, transferFields),
   ])
 }

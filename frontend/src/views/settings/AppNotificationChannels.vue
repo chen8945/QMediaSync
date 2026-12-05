@@ -22,7 +22,7 @@
     </PageHeader>
 
     <div class="main-content-container">
-      <div v-if="channels.length === 0 && !loading" class="empty-state">
+      <div v-if="channels.length === 0 && !loading" class="qms-card empty-state">
         <el-empty description="暂无通知渠道" :image-size="80">
           <template #image>
             <el-icon :size="64" color="var(--el-text-color-placeholder)"><Bell /></el-icon>
@@ -58,7 +58,6 @@
               "
               @change="toggleChannelStatus(channel as ChannelWithStatus)"
               :loading="(channel as ChannelWithStatus)._switching"
-              size="small"
             />
           </div>
 
@@ -104,16 +103,31 @@
                   @click="showRulesDialog(channel)"
                 />
               </el-tooltip>
-              <el-tooltip content="删除渠道" placement="top">
-                <el-button
-                  class="qms-card-tool qms-card-tool--danger"
-                  circle
-                  :icon="Delete"
-                  :loading="(channel as ChannelWithStatus)._deleting"
-                  aria-label="删除渠道"
-                  @click="deleteChannel(channel as ChannelWithStatus)"
-                />
-              </el-tooltip>
+              <InlineConfirmPopover
+                :title="`确定删除渠道“${channel.channel_name}”吗？`"
+                description="此操作将同时删除所有相关配置和规则。"
+                confirm-text="确定删除"
+                confirm-type="danger"
+                placement="top-end"
+                :loading="(channel as ChannelWithStatus)._deleting"
+                :disabled="(channel as ChannelWithStatus)._deleting"
+                @confirm="deleteChannel(channel as ChannelWithStatus)"
+              >
+                <template #reference="{ open }">
+                  <span class="card-tool-trigger">
+                    <el-tooltip :disabled="open" content="删除渠道" placement="top">
+                      <el-button
+                        class="qms-card-tool qms-card-tool--danger"
+                        circle
+                        :icon="Delete"
+                        :loading="(channel as ChannelWithStatus)._deleting"
+                        :disabled="(channel as ChannelWithStatus)._deleting"
+                        aria-label="删除渠道"
+                      />
+                    </el-tooltip>
+                  </span>
+                </template>
+              </InlineConfirmPopover>
             </div>
           </div>
         </el-card>
@@ -256,7 +270,7 @@
 
 <script setup lang="ts">
 import { reactive, ref, onMounted, onBeforeUnmount, computed, watch, type Component } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import {
   Plus,
   Refresh,
@@ -289,8 +303,8 @@ import {
 import type { SettingsSaveResult } from '@/api/types'
 import { useHttpClient } from '@/http/client'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveIconButton from '@/components/common/ResponsiveIconButton.vue'
 import NotificationChannelFormFields, {
@@ -860,25 +874,13 @@ const testChannel = async (channel: ChannelWithStatus) => {
 // 删除渠道
 const deleteChannel = async (channel: ChannelWithStatus) => {
   if (channel._deleting) return
+  channel._deleting = true
   try {
-    await ElMessageBox.confirm(
-      `确定要删除渠道“${channel.channel_name}”吗？此操作将同时删除所有相关配置和规则。`,
-      '确认删除',
-      {
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
-        type: 'warning',
-      },
-    )
-
-    channel._deleting = true
     const result = await deleteNotificationChannel(http, channel.id)
     showSaveResult(result, '删除成功')
     loadChannels()
   } catch (error: unknown) {
-    if (!isMessageBoxCancelError(error)) {
-      reportError(error, '删除渠道失败')
-    }
+    reportError(error, '删除渠道失败')
   } finally {
     channel._deleting = false
   }
@@ -938,6 +940,8 @@ onMounted(() => {
 
 <style scoped>
 .notification-page {
+  max-width: var(--qms-page-max-width, 1360px);
+  margin: 0 auto;
   padding: 0;
 }
 
@@ -947,13 +951,13 @@ onMounted(() => {
 }
 
 .empty-state {
-  padding: 60px 0;
+  padding: 40px 20px;
   text-align: center;
 }
 
 .channels-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 16px;
 }
 
@@ -1075,11 +1079,15 @@ onMounted(() => {
   gap: 8px;
 }
 
+.card-tool-trigger {
+  display: inline-flex;
+}
+
 .channel-card-actions :deep(.el-button + .el-button) {
   margin-left: 0;
 }
 
-/* 管理卡片辅助工具按钮：统一 30px 中性圆形图标按钮，仅在悬停/聚焦显示语义色。 */
+/* 管理卡片辅助工具按钮：与 EntityCard 统一无框 30px 灰底圆形图标按钮，仅在悬停/聚焦显示语义色。 */
 .channel-card-actions :deep(.el-button.qms-card-tool) {
   --el-button-size: 30px;
   flex: 0 0 auto;
@@ -1090,28 +1098,29 @@ onMounted(() => {
   margin-left: 0;
   font-size: 14px;
   color: var(--qms-text-secondary);
-  background-color: var(--qms-bg-surface);
-  border-color: var(--qms-border-default);
+  background-color: var(--qms-bg-grouped);
+  border-color: transparent;
 }
 
 .channel-card-actions :deep(.el-button.qms-card-tool:hover:not(.is-disabled)),
 .channel-card-actions :deep(.el-button.qms-card-tool:focus-visible:not(.is-disabled)) {
   color: var(--qms-brand);
   background-color: var(--qms-brand-soft);
-  border-color: var(--qms-brand-border);
+  border-color: transparent;
 }
 
 .channel-card-actions :deep(.el-button.qms-card-tool--danger:hover:not(.is-disabled)),
 .channel-card-actions :deep(.el-button.qms-card-tool--danger:focus-visible:not(.is-disabled)) {
   color: var(--qms-danger);
   background-color: var(--qms-danger-soft);
-  border-color: var(--qms-danger-border);
+  border-color: transparent;
 }
 
 .channel-card-actions :deep(.el-button.qms-card-tool.is-disabled) {
   color: var(--qms-text-muted);
-  background-color: var(--qms-bg-surface);
-  border-color: var(--qms-border-subtle);
+  background-color: var(--qms-bg-grouped);
+  border-color: transparent;
+  opacity: 0.55;
 }
 
 .channel-type-selector-wrapper {

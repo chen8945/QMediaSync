@@ -2,44 +2,52 @@
   <div class="main-content-container tmdb-settings-container">
     <PageHeader />
 
-    <section class="qms-card tmdb-card">
-      <el-form
-        :model="formData"
-        :label-position="checkIsMobile ? 'top' : 'left'"
-        :label-width="120"
-        class="tmdb-form"
+    <el-form :model="formData" class="tmdb-form">
+      <SettingSection
+        title="接口与凭据"
+        description="配置 TMDB 与 fanart.tv 的代理、镜像地址和访问密钥"
       >
-        <el-form-item label="启用代理" prop="tmdbEnableProxy">
-          <el-switch
-            v-model="formData.tmdbEnableProxy"
-            active-text="启用"
-            inactive-text="禁用"
-            :disabled="loading"
-          />
-          <div class="form-help">如果当前环境可以直连 https://api.tmdb.org，请保持关闭</div>
-        </el-form-item>
+        <SettingRow
+          label="启用代理"
+          prop="tmdbEnableProxy"
+          description="如果当前环境可以直连 https://api.tmdb.org，请保持关闭"
+        >
+          <el-switch v-model="formData.tmdbEnableProxy" :disabled="loading" />
+        </SettingRow>
 
-        <el-form-item label="TMDB 接口地址" prop="tmdbUrl">
+        <SettingRow
+          label="TMDB 接口地址"
+          prop="tmdbUrl"
+          description="可填写镜像地址，不确定时可以留空"
+        >
           <el-input
             v-model="formData.tmdbUrl"
             placeholder="留空使用默认值：https://api.tmdb.org"
             :disabled="loading"
             maxlength="255"
+            class="setting-text-input"
           />
-          <div class="form-help">可填写镜像地址，不确定时可以留空</div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="TMDB 图片地址" prop="tmdbImageUrl">
+        <SettingRow
+          label="TMDB 图片地址"
+          prop="tmdbImageUrl"
+          description="可填写镜像地址，不确定时可以留空"
+        >
           <el-input
             v-model="formData.tmdbImageUrl"
             placeholder="留空使用默认值：https://image.tmdb.org"
             :disabled="loading"
             maxlength="255"
+            class="setting-text-input"
           />
-          <div class="form-help">可填写镜像地址，不确定时可以留空</div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="TMDB 密钥" prop="tmdbApiKey">
+        <SettingRow
+          label="TMDB 密钥"
+          prop="tmdbApiKey"
+          description="TMDB API Key，用于刮削元数据；不确定时可以留空"
+        >
           <el-input
             v-model="formData.tmdbApiKey"
             placeholder="系统已内置默认 Key，留空也可使用；填写自己的更稳定"
@@ -47,11 +55,15 @@
             :disabled="loading"
             show-password
             maxlength="255"
+            class="setting-text-input"
           />
-          <div class="form-help">TMDB API Key，用于刮削元数据；不确定时可以留空</div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="fanart.tv API Key" prop="fanartApiKey">
+        <SettingRow
+          label="fanart.tv API Key"
+          prop="fanartApiKey"
+          description="fanart.tv API Key，用于刮削艺术图；不确定时可以留空"
+        >
           <el-input
             v-model="formData.fanartApiKey"
             placeholder="系统已内置默认 Key，留空也可使用；填写自己的更稳定"
@@ -59,37 +71,45 @@
             :disabled="loading"
             show-password
             maxlength="255"
+            class="setting-text-input"
           />
-          <div class="form-help">fanart.tv API Key，用于刮削艺术图；不确定时可以留空</div>
-        </el-form-item>
+        </SettingRow>
+      </SettingSection>
 
-        <el-form-item label="首选元数据语言" prop="tmdbLanguage">
-          <el-radio-group v-model="formData.tmdbLanguage" :disabled="loading" size="large">
+      <SettingSection title="首选语言" description="刮削元数据和图片时优先使用的语言">
+        <SettingRow
+          label="首选元数据语言"
+          prop="tmdbLanguage"
+          description="如果首选语言没有数据，则获取英文数据"
+        >
+          <el-radio-group v-model="formData.tmdbLanguage" :disabled="loading">
             <el-radio-button value="zh-CN">中文</el-radio-button>
             <el-radio-button value="en-US">英文</el-radio-button>
           </el-radio-group>
-          <div class="form-help">如果首选语言没有数据，则获取英文数据</div>
-        </el-form-item>
-        <el-form-item label="首选图片语言" prop="tmdbImageLanguage">
-          <el-radio-group v-model="formData.tmdbImageLanguage" :disabled="loading" size="large">
+        </SettingRow>
+
+        <SettingRow
+          label="首选图片语言"
+          prop="tmdbImageLanguage"
+          description="如果首选语言没有数据，则获取英文图片"
+        >
+          <el-radio-group v-model="formData.tmdbImageLanguage" :disabled="loading">
             <el-radio-button value="zh-CN">中文</el-radio-button>
             <el-radio-button value="en-US">英文</el-radio-button>
           </el-radio-group>
-          <div class="form-help">如果首选语言没有数据，则获取英文图片</div>
-        </el-form-item>
+        </SettingRow>
 
-        <ResponsiveActionBar :is-mobile="checkIsMobile" class="settings-action-bar">
+        <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
           <template #actions>
-            <el-button @click="testConnection" :loading="testing" size="large" :icon="Refresh">
+            <el-button :loading="testing" :icon="Refresh" @click="testConnection">
               测试连通性
             </el-button>
             <el-button
               type="primary"
-              @click="saveSettings"
               :loading="loading"
               :disabled="loading || !settingsLoaded"
-              size="large"
               :icon="Check"
+              @click="saveSettings"
             >
               保存设置
             </el-button>
@@ -98,8 +118,8 @@
             </el-button>
           </template>
         </ResponsiveActionBar>
-      </el-form>
-    </section>
+      </SettingSection>
+    </el-form>
 
     <!-- 保存状态显示 -->
     <SettingsFeedbackAlert
@@ -153,6 +173,8 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingRow from '@/components/common/SettingRow.vue'
+import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
@@ -346,28 +368,13 @@ async function testConnection() {
   max-width: 820px;
 }
 
-.tmdb-card {
-  padding: 20px 24px;
-}
-
 .tmdb-form {
   margin: 0;
 }
 
-.form-help {
-  color: var(--qms-text-secondary);
-  font-size: 12.5px;
-  margin-top: 6px;
-  line-height: 1.5;
-}
-
-.settings-action-bar {
-  margin-top: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+.setting-text-input {
+  width: 340px;
+  max-width: 100%;
 }
 
 .save-status,
@@ -383,10 +390,15 @@ async function testConnection() {
   border-radius: var(--qms-radius-inner);
 }
 
-@media (max-width: 768px) {
-  .tmdb-card {
-    padding: 16px;
-    border-radius: var(--qms-radius-inner);
+@media (max-width: 1024px) {
+  .setting-text-input {
+    width: 260px;
+  }
+}
+
+@media (max-width: 640px) {
+  .setting-text-input {
+    width: 100%;
   }
 }
 </style>

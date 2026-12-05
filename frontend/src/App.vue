@@ -15,6 +15,7 @@
           :is-menu-open="isMenuOpen"
           :is-dark="isDark"
           :username="authStore.user?.username || ''"
+          :logging-out="authStore.isLoggingOut"
           @toggle-menu="toggleMenu"
           @close-menu="closeMenu"
           @toggle-dark="toggleDark"
@@ -28,6 +29,7 @@
             :title="currentPageTitle"
             :username="authStore.user?.username || ''"
             :is-menu-open="isMenuOpen"
+            :logging-out="authStore.isLoggingOut"
             @toggle-menu="toggleMenu"
             @logout="handleLogout"
           />
@@ -132,28 +134,12 @@ const closeMenu = () => {
 
 const handleLogout = async () => {
   if (authStore.isLoggingOut) return
-  try {
-    const [{ ElMessageBox }] = await Promise.all([
-      import('element-plus/es/components/message-box/index'),
-      // @ts-expect-error Element Plus style/css 副作用入口无 .d.ts 声明
-      import('element-plus/es/components/message-box/style/css'),
-    ])
-    await ElMessageBox.confirm('确定要退出登录吗？', '提示', {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
-      type: 'warning',
-    })
-
-    if (authStore.isLoggingOut) return
-    const result = await authStore.logoutWithServer(http)
-    if (authStore.isAuthenticated) return
-    const message = result?.message?.trim() || '已退出登录'
-    if (result?.warnings.length) ElMessage.warning([message, ...result.warnings].join('；'))
-    else ElMessage.success(message)
-    router.replace('/login')
-  } catch {
-    // 用户取消
-  }
+  const result = await authStore.logoutWithServer(http)
+  if (authStore.isAuthenticated) return
+  const message = result?.message?.trim() || '已退出登录'
+  if (result?.warnings.length) ElMessage.warning([message, ...result.warnings].join('；'))
+  else ElMessage.success(message)
+  router.replace('/login')
 }
 </script>
 

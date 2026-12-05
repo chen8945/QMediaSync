@@ -2,26 +2,26 @@
   <div class="main-content-container ai-settings-container">
     <PageHeader />
 
-    <section class="qms-card ai-card">
-      <el-form
-        :model="formData"
-        :label-position="checkIsMobile ? 'top' : 'left'"
-        :label-width="120"
-        :rules="formRules"
-        ref="formRef"
-        class="ai-form"
+    <el-form ref="formRef" :model="formData" :rules="formRules" class="ai-form">
+      <SettingSection
+        title="模型与接口配置"
+        description="配置兼容 OpenAI API 的模型服务地址、访问密钥和超时上限"
       >
-        <el-form-item label="API 接口地址" prop="aiBaseUrl">
+        <SettingRow
+          label="API 接口地址"
+          prop="aiBaseUrl"
+          description="例如：https://api.deepseek.com"
+        >
           <el-input
             v-model="formData.aiBaseUrl"
             placeholder="留空使用默认值：https://api.siliconflow.cn"
             :disabled="loading"
             maxlength="255"
+            class="setting-text-input"
           />
-          <div class="form-help">例如：https://api.deepseek.com</div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="API Key" prop="aiApiKey">
+        <SettingRow label="API Key" prop="aiApiKey" description="API 服务的访问密钥">
           <el-input
             v-model="formData.aiApiKey"
             placeholder="留空使用系统默认 Key；填写自己的更稳定"
@@ -29,52 +29,59 @@
             :disabled="loading"
             show-password
             maxlength="255"
+            class="setting-text-input"
           />
-          <div class="form-help">API 服务的访问密钥</div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="模型名称" prop="aiModelName">
+        <SettingRow
+          label="模型名称"
+          prop="aiModelName"
+          description="可在硅基流动模型广场或模型提供商的 API 文档中查看"
+        >
           <el-input
             v-model="formData.aiModelName"
             placeholder="留空使用默认值：deepseek-ai/DeepSeek-R1"
             :disabled="loading"
             maxlength="100"
+            class="setting-text-input"
           />
-          <div class="form-help">可在硅基流动模型广场或模型提供商的 API 文档中查看</div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="请求超时时间" prop="ai_timeout">
-          <el-input-number
-            v-model="formData.ai_timeout"
-            :disabled="loading"
-            :min="5"
-            :max="120"
-            :step="1"
-            style="width: 100%"
-          />
-          <div class="form-help">
-            单次 AI 请求的最长等待时间，单位为秒，默认 120 秒。调小后更容易超时失败。
+        <SettingRow
+          label="请求超时时间"
+          prop="ai_timeout"
+          description="单次 AI 请求的最长等待时间，默认 120 秒。调小后更容易超时失败。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.ai_timeout"
+              :disabled="loading"
+              :min="5"
+              :max="120"
+              :step="1"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">秒</span>
           </div>
-        </el-form-item>
+        </SettingRow>
 
-        <ResponsiveActionBar :is-mobile="checkIsMobile" class="settings-action-bar">
+        <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
           <template #actions>
             <el-button
-              @click="testConnection"
               :loading="testing"
               :disabled="loading"
-              size="large"
               :icon="Refresh"
+              @click="testConnection"
             >
               测试连通性
             </el-button>
             <el-button
               type="primary"
-              @click="saveSettings"
               :loading="loading"
               :disabled="loading || !settingsLoaded"
-              size="large"
               :icon="Check"
+              @click="saveSettings"
             >
               保存设置
             </el-button>
@@ -83,8 +90,8 @@
             </el-button>
           </template>
         </ResponsiveActionBar>
-      </el-form>
-    </section>
+      </SettingSection>
+    </el-form>
 
     <!-- 保存状态显示 -->
     <SettingsFeedbackAlert
@@ -140,6 +147,8 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingRow from '@/components/common/SettingRow.vue'
+import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
@@ -331,28 +340,29 @@ async function testConnection() {
   max-width: 820px;
 }
 
-.ai-card {
-  padding: 20px 24px;
-}
-
 .ai-form {
   margin: 0;
 }
 
-.form-help {
-  color: var(--qms-text-secondary);
-  font-size: 12.5px;
-  margin-top: 6px;
-  line-height: 1.5;
+.setting-text-input {
+  width: 340px;
+  max-width: 100%;
 }
 
-.settings-action-bar {
-  margin-top: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+.setting-number-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.setting-number-input {
+  width: 148px;
+}
+
+.field-unit {
+  font-size: 13px;
+  color: var(--qms-text-secondary);
+  white-space: nowrap;
 }
 
 .save-status,
@@ -368,10 +378,25 @@ async function testConnection() {
   border-radius: var(--qms-radius-inner);
 }
 
-@media (max-width: 768px) {
-  .ai-card {
-    padding: 16px;
-    border-radius: var(--qms-radius-inner);
+@media (max-width: 1024px) {
+  .setting-text-input {
+    width: 260px;
+  }
+}
+
+@media (max-width: 640px) {
+  .setting-text-input {
+    width: 100%;
+  }
+
+  .setting-number-control {
+    width: 100%;
+  }
+
+  .setting-number-input {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
   }
 }
 </style>

@@ -165,6 +165,7 @@ async function createWrapper(
       renderStubDefaultSlot: true,
       directives: { loading: {} },
       stubs: {
+        PageHeader: { template: '<header><slot name="actions" /></header>' },
         InlineConfirmPopover: false,
         ElPopover: popoverStub,
         ElSegmented: segmentedStub,
@@ -761,11 +762,11 @@ describe('AppScrapeRecords 请求失败', () => {
         1,
       )
 
-      // 首次请求返回后正常处理结果（未被代次推进误丢弃）并恢复按钮状态
+      // 首次请求返回后正常处理结果（未被代次推进误丢弃）并恢复按钮状态（清空选择后批量条隐藏）
       pending.resolve(success())
       await flushPromises()
       expect(messageSuccess).toHaveBeenCalledOnce()
-      expect(wrapper.find('.selected-count').text()).toBe('已选择 0 条记录')
+      expect(wrapper.find('.scrape-batch-bar').exists()).toBe(false)
     },
   )
 
@@ -819,7 +820,7 @@ describe('AppScrapeRecords 请求失败', () => {
     clearFailedDeferred.resolve(success())
     await flushPromises()
     expect(messageSuccess).toHaveBeenCalledWith('刮削失败记录已清除')
-    expect(wrapper.find('.selected-count').text()).toBe('已选择 0 条记录')
+    expect(wrapper.find('.scrape-batch-bar').exists()).toBe(false)
 
     // 3. 清空记录在途期间防双击且锁定全部 4 个入口
     await click(wrapper, '选择记录')
@@ -899,7 +900,7 @@ describe('AppScrapeRecords 请求失败', () => {
         plugins: [createPinia(), ElementPlus],
         provide: { [httpKey]: http },
         stubs: {
-          PageHeader: true,
+          PageHeader: { template: '<header><slot name="actions" /></header>' },
           ResponsivePagination: true,
           ElPopover: popoverStub,
         },
@@ -918,7 +919,7 @@ describe('AppScrapeRecords 请求失败', () => {
     // 重新整理所选记录 A：列表刷新经 mergeStableList 原地复用行 A 对象引用
     await triggerAction(wrapper, '重新整理所选')
     await flushPromises()
-    expect(wrapper.find('.selected-count').text()).toBe('已选择 0 条记录')
+    expect(wrapper.find('.scrape-batch-bar').exists()).toBe(false)
     expect((checkboxes()[0]!.element as HTMLInputElement).checked).toBe(false)
 
     // 仅勾选记录 B 并执行删除所选：行 A 不得静默复活并被一起删除
@@ -948,7 +949,7 @@ describe('AppScrapeRecords 请求失败', () => {
         plugins: [createPinia(), ElementPlus],
         provide: { [httpKey]: axios.create({ adapter }) },
         stubs: {
-          PageHeader: true,
+          PageHeader: { template: '<header><slot name="actions" /></header>' },
           ResponsivePagination: true,
           ElPopover: popoverStub,
         },
@@ -963,24 +964,27 @@ describe('AppScrapeRecords 请求失败', () => {
     expect(searchInput.attributes('placeholder')).toBe('按文件名模糊搜索')
   })
 
-  it('顶栏按钮去彩虹化且清除失败记录经 InlineConfirmPopover 支持取消与 Esc 防误触', async () => {
+  it('未选记录时批量条不占位，选中后浮现并去彩虹化，清除失败记录经 InlineConfirmPopover 支持取消与 Esc 防误触', async () => {
     const { wrapper, adapter } = await createWrapper()
     const btn = (label: string) =>
       wrapper.findAll('button').find((item) => item.text().trim() === label)!
 
-    // 次级操作统一中性按钮，高危删除保留 danger plain，仅筛选保留 primary 主层级
+    // 未选记录时不渲染批量条，不占据顶部高度
+    expect(wrapper.find('.scrape-batch-bar').exists()).toBe(false)
+
+    // 选中后浮现浅蓝批量条
+    await click(wrapper, '选择记录')
+    expect(wrapper.find('.scrape-batch-bar').exists()).toBe(true)
+
+    // 次级操作统一中性按钮，批量条内删除使用 .qms-btn-tinted-danger，全局清空保留 danger plain，仅筛选保留 primary 主层级
     for (const neutralLabel of ['导出识别错误', '重新整理所选', '合并电视剧集', '清除失败记录']) {
       expect(btn(neutralLabel).attributes('data-type'), `${neutralLabel} 应中性`).toBe('')
       expect(btn(neutralLabel).attributes('data-plain'), `${neutralLabel} 不应 plain`).toBe('false')
     }
-    for (const dangerPlainLabel of ['删除所选记录', '清空记录']) {
-      expect(btn(dangerPlainLabel).attributes('data-type'), `${dangerPlainLabel} 应 danger`).toBe(
-        'danger',
-      )
-      expect(btn(dangerPlainLabel).attributes('data-plain'), `${dangerPlainLabel} 应 plain`).toBe(
-        'true',
-      )
-    }
+    expect(btn('删除所选记录').classes()).toContain('qms-btn-tinted-danger')
+    expect(btn('删除所选记录').attributes('data-plain')).toBe('false')
+    expect(btn('清空记录').attributes('data-type')).toBe('danger')
+    expect(btn('清空记录').attributes('data-plain')).toBe('true')
     expect(btn('筛选').attributes('data-type')).toBe('primary')
     expect(btn('筛选').attributes('data-plain')).toBe('false')
 

@@ -693,7 +693,7 @@ svg {
 }
 .chart-detail dl > div {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 5px;
 }
 .chart-detail dt {
@@ -702,17 +702,20 @@ svg {
   gap: 4px;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
   font-size: 12px;
+  line-height: 1.4;
 }
 .chart-detail dd {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 12px;
+  line-height: 1.4;
   font-weight: 600;
   color: var(--series-color, var(--qms-text-primary, var(--el-text-color-primary)));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .chart-detail dd span {
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.4;
   font-weight: 500;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }

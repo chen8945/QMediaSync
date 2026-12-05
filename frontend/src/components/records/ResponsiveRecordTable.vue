@@ -62,7 +62,7 @@ const { visibleColumns, detailFields, rowHeightClass } = useResponsiveRecordTabl
   showAllDetails: computed(() => props.showAllDetails),
 })
 
-const hasDetails = computed(() => detailFields.value.length > 0)
+const hasDetails = computed(() => detailFields.value.length > 0 || Boolean(slots.expand))
 const getCellValue = (row: TRow, key: string) => (row as Record<string, unknown>)[key] ?? '-'
 const handleExpandChange = (row: TRow, expandedRows: TRow[]) => {
   emit('expandChange', row, expandedRows)
@@ -88,6 +88,7 @@ const handleRowClick = (row: TRow, _column: unknown, event: Event) => {
 
 defineExpose({
   clearSelection: () => tableRef.value?.clearSelection?.(),
+  toggleAllSelection: () => tableRef.value?.toggleAllSelection?.(),
 })
 </script>
 
@@ -105,7 +106,7 @@ defineExpose({
         'qms-table',
         'record-table',
         rowHeightClass,
-        { 'record-table--expandable': hasDetails },
+        { 'record-table--expandable': hasDetails, 'record-table--mobile': isMobile },
       ]"
       :show-overflow-tooltip="true"
       :tooltip-options="{ popperClass: 'qms-contained-tooltip', strategy: 'fixed' }"
@@ -127,12 +128,14 @@ defineExpose({
       <el-table-column v-if="hasDetails" type="expand" width="42">
         <template #default="{ row }">
           <div class="record-table-expand-body">
-            <RecordDetailDescriptions
-              :row="row"
-              :fields="detailFields"
-              :columns="isMobile ? 1 : detailColumns"
-              :copyable-keys="detailCopyableKeys"
-            />
+            <slot name="expand" :row="row">
+              <RecordDetailDescriptions
+                :row="row"
+                :fields="detailFields"
+                :columns="isMobile ? 1 : detailColumns"
+                :copyable-keys="detailCopyableKeys"
+              />
+            </slot>
           </div>
         </template>
       </el-table-column>
@@ -156,7 +159,9 @@ defineExpose({
         v-if="actions.length > 0 || Boolean(slots.actions)"
         label="操作"
         width="132"
-        align="center"
+        :align="isMobile ? 'center' : 'right'"
+        class-name="record-actions-column"
+        label-class-name="record-actions-column"
         :show-overflow-tooltip="false"
       >
         <template #default="{ row, $index }">
@@ -195,12 +200,16 @@ defineExpose({
   cursor: pointer;
 }
 
-.record-table--compact :deep(.el-table__cell) {
-  padding: 10px 0;
+.record-table--compact :deep(td.el-table__cell:not(.el-table__expanded-cell)) {
+  padding: 12px 0;
 }
 
-.record-table--comfortable :deep(.el-table__cell) {
-  padding: 12px 0;
+.record-table--comfortable :deep(td.el-table__cell:not(.el-table__expanded-cell)) {
+  padding: 14px 0;
+}
+
+.record-table:not(.record-table--mobile) :deep(.record-actions-column .record-actions) {
+  justify-content: flex-end;
 }
 
 .record-table :deep(.el-table__expanded-cell) {

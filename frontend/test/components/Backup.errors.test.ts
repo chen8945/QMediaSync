@@ -96,7 +96,10 @@ const click = async (wrapper: VueWrapper, label: string) => {
   await flushPromises()
 }
 const selectFile = async (wrapper: VueWrapper) => {
-  await wrapper.get('#tab-upload').trigger('click')
+  const uploadOption = wrapper
+    .findAll('.el-segmented__item')
+    .find((item) => item.text().trim() === '上传备份')!
+  await uploadOption.get('input').setValue(true)
   await flushPromises()
   const input = wrapper.get('input[type="file"]')
   Object.defineProperty(input.element, 'files', {

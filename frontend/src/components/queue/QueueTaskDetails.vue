@@ -9,10 +9,10 @@ import type {
 const props = withDefaults(
   defineProps<{
     groups: QueueTaskDetailGroup[]
-    maxColumns: 2 | 5
+    maxColumns: 2 | 4 | 5
   }>(),
   {
-    maxColumns: 5,
+    maxColumns: 4,
   },
 )
 
@@ -89,12 +89,8 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
 </script>
 
 <template>
-  <div class="queue-task-details">
-    <section
-      v-for="group in groups"
-      :key="group.key"
-      class="queue-task-detail-group qms-detail-card"
-    >
+  <div class="queue-task-details qms-detail-card">
+    <section v-for="group in groups" :key="group.key" class="queue-task-detail-section">
       <h3 class="queue-task-detail-title">{{ group.label }}</h3>
       <el-descriptions
         class="queue-task-detail-descriptions"
@@ -135,21 +131,24 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
 
 <style scoped>
 .queue-task-details {
-  display: grid;
-  gap: 12px;
-  padding: 6px 4px;
-}
-
-.queue-task-detail-group {
   min-width: 0;
 }
 
+.queue-task-detail-section {
+  min-width: 0;
+}
+
+.queue-task-detail-section + .queue-task-detail-section {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--qms-hairline);
+}
+
 .queue-task-detail-title {
-  margin: 0 0 10px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--qms-hairline);
-  font-size: 12px;
+  margin: 0 0 6px;
+  font-size: 11.5px;
   font-weight: 600;
+  letter-spacing: 0.01em;
   color: var(--qms-text-secondary);
 }
 
@@ -165,7 +164,7 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
 }
 
 .queue-task-detail-descriptions :deep(.el-descriptions__label.el-descriptions__cell) {
-  padding: 6px 12px 2px 0;
+  padding: 4px 12px 2px 0;
   border: 0;
   background: transparent;
   color: var(--qms-text-secondary);
@@ -174,7 +173,7 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
 }
 
 .queue-task-detail-descriptions :deep(.el-descriptions__content.el-descriptions__cell) {
-  padding: 0 12px 10px 0;
+  padding: 0 12px 8px 0;
   border: 0;
   background: transparent;
   color: var(--qms-text-primary);
@@ -204,9 +203,9 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
 }
 
 @media (max-width: 768px) {
-  .queue-task-details {
-    gap: 10px;
-    padding: 4px 0;
+  .queue-task-detail-section + .queue-task-detail-section {
+    margin-top: 10px;
+    padding-top: 10px;
   }
 
   .queue-task-detail-descriptions :deep(.el-descriptions__label.el-descriptions__cell) {
@@ -214,7 +213,7 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
   }
 
   .queue-task-detail-descriptions :deep(.el-descriptions__content.el-descriptions__cell) {
-    padding: 0 8px 8px 0;
+    padding: 0 8px 6px 0;
   }
 }
 </style>

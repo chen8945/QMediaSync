@@ -1,14 +1,6 @@
 import axios, { CanceledError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import {
-  ElMessage,
-  ElMessageBox,
-  ElOption,
-  ElSegmented,
-  ElSelect,
-  ElSwitch,
-  type MessageBoxData,
-} from 'element-plus'
+import { ElMessage, ElMessageBox, ElOption, ElSegmented, ElSelect, ElSwitch } from 'element-plus'
 import { defineComponent } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -136,7 +128,7 @@ const mountDirectories = async (
   }
   const confirmStop = async (index = 0) => {
     await act('停止同步', index)
-    const popover = document.body.querySelector('.qms-inline-confirm')
+    const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="停止"]')
     expect(popover, '停止确认气泡').toBeTruthy()
     const confirm = Array.from(popover!.querySelectorAll('button')).find(
       (button) => button.textContent?.trim() === '停止',
@@ -145,7 +137,18 @@ const mountDirectories = async (
     confirm!.click()
     await flushPromises()
   }
-  return { wrapper, reply, getReply, adapter, act, confirmStop }
+  const confirmDelete = async (index = 0) => {
+    await act('删除同步目录', index)
+    const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
+    expect(popover, '删除确认气泡').toBeTruthy()
+    const confirm = Array.from(popover!.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === '确定删除',
+    )
+    expect(confirm, '确定删除').toBeDefined()
+    confirm!.click()
+    await flushPromises()
+  }
+  return { wrapper, reply, getReply, adapter, act, confirmStop, confirmDelete }
 }
 
 const dialogButton = (wrapper: VueWrapper, label: string) =>
@@ -175,7 +178,7 @@ beforeEach(() => {
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }))
-  vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
+  vi.spyOn(ElMessageBox, 'confirm')
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 afterEach(() => {
@@ -207,7 +210,7 @@ describe('同步目录列表请求行为', () => {
   it.each(['增量同步', '全量同步', '删除同步目录'])(
     '%s 业务失败不改变卡片、不刷新或报成功',
     async (action) => {
-      const { wrapper, reply, getReply, act } = await mountDirectories()
+      const { wrapper, reply, getReply, act, confirmDelete } = await mountDirectories()
       reply.mockResolvedValueOnce({
         status: 500,
         message: '同步目录操作失败，请稍后重试',
@@ -216,7 +219,9 @@ describe('同步目录列表请求行为', () => {
         instance: '/request-errors/ComponentTestFailure0001',
       })
       const reads = getReply.mock.calls.length
-      await act(action)
+      if (action === '删除同步目录') await confirmDelete()
+      else await act(action)
+      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
       expect(reply).toHaveBeenCalledOnce()
       expect(wrapper.find('.directory-card').exists()).toBe(true)
       expect(wrapper.find('.is-running').exists()).toBe(false)
@@ -367,12 +372,13 @@ describe('同步目录列表请求行为', () => {
   it.each(['增量同步', '删除同步目录', '目录监控扫描'])(
     '%s 的取消和已处理 401 静默',
     async (action) => {
-      const { reply, act } = await mountDirectories()
+      const { reply, act, confirmDelete } = await mountDirectories()
       const handled = rejection('SESSION_INVALID', 401)
       markAuthInvalidationHandled(handled)
       for (const error of [new CanceledError(), handled]) {
         reply.mockRejectedValueOnce(error)
-        await act(action)
+        if (action === '删除同步目录') await confirmDelete()
+        else await act(action)
       }
       expect(reply).toHaveBeenCalledTimes(2)
       expect(ElMessage.error).not.toHaveBeenCalled()
@@ -448,7 +454,7 @@ describe('同步目录列表请求行为', () => {
       const { reply, act } = await mountDirectories(2)
       await act('停止同步')
       if (mode === 'button') {
-        const popover = document.body.querySelector('.qms-inline-confirm')
+        const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="停止"]')
         expect(popover, '停止确认气泡').toBeTruthy()
         const cancel = Array.from(popover!.querySelectorAll('button')).find(
           (button) => button.textContent?.trim() === '取消',
@@ -593,6 +599,44 @@ describe('同步目录列表请求行为', () => {
     stopDeferred.resolve({ status: 200, message: '', data: null })
     await flushPromises()
     expect(stopBtn.classes()).not.toContain('is-loading')
+  })
+
+  it.each(['button', 'escape'] as const)(
+    '删除同步目录使用就地气泡确认，通过 %s 取消不发送请求且不弹 ElMessageBox',
+    async (mode) => {
+      const { reply, act } = await mountDirectories()
+      await act('删除同步目录')
+      const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
+      expect(popover, '删除确认气泡').toBeTruthy()
+      if (mode === 'button') {
+        const cancel = Array.from(popover!.querySelectorAll('button')).find(
+          (button) => button.textContent?.trim() === '取消',
+        )!
+        cancel.click()
+      } else {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      }
+      await flushPromises()
+      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+      expect(reply).not.toHaveBeenCalled()
+    },
+  )
+
+  it('删除同步目录在途时显示 loading、禁用按钮并防止重入', async () => {
+    const deleteDeferred = createDeferred<APIResponse<unknown>>()
+    const { wrapper, reply, confirmDelete } = await mountDirectories()
+    reply.mockReturnValueOnce(deleteDeferred.promise)
+    await confirmDelete()
+    const deleteBtn = wrapper.get('button[aria-label="删除同步目录"]')
+    expect(deleteBtn.classes()).toContain('is-loading')
+    expect(deleteBtn.attributes('disabled')).toBeDefined()
+    await deleteBtn.trigger('click')
+    await flushPromises()
+    expect(reply).toHaveBeenCalledTimes(1)
+    deleteDeferred.resolve({ status: 200, message: '', data: null })
+    await flushPromises()
+    expect(deleteBtn.classes()).not.toContain('is-loading')
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
   })
 
   it('远端路径与监控目录提供 CopyTextButton，且辅助工具按钮为中性圆形按钮', async () => {

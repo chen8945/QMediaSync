@@ -23,9 +23,9 @@ afterEach(() => {
 })
 
 describe.each([
-  { component: AppDownloadQueue, queue: 'download', label: '下载' },
-  { component: AppUploadQueue, queue: 'upload', label: '上传' },
-])('$label 队列任务统计', ({ component, queue, label }) => {
+  { component: AppDownloadQueue, queue: 'download', label: '下载', processingLabel: '下载中' },
+  { component: AppUploadQueue, queue: 'upload', label: '上传', processingLabel: '上传中' },
+])('$label 队列任务统计', ({ component, queue, label, processingLabel }) => {
   it('复用全局快照显示剩余、排队和处理中，筛选与分页不改变统计口径', async () => {
     let snapshot = {
       running: true,
@@ -86,19 +86,34 @@ describe.each([
           }>
         ).map((option) => [option.value, option.label]),
       ).toEqual([
-        [-1, '全部状态'],
-        [0, '等待下载'],
-        [1, '正在下载'],
-        [2, '下载完成'],
-        [3, '下载失败'],
+        [-1, '全部'],
+        [0, '等待'],
+        [1, '下载中'],
+        [2, '已完成'],
+        [3, '失败'],
         [4, '已取消'],
+      ])
+    } else {
+      expect(
+        (
+          wrapper.getComponent({ name: 'ElSegmented' }).props('options') as Array<{
+            value: number
+            label: string
+          }>
+        ).map((option) => [option.value, option.label]),
+      ).toEqual([
+        [-1, '全部'],
+        [0, '等待'],
+        [1, '上传中'],
+        [2, '已完成'],
+        [3, '失败'],
       ])
     }
 
     expect(wrapper.find('.qms-table').exists()).toBe(true)
-    expect(statsText()).toBe('剩余0·排队0·处理中0')
+    expect(statsText()).toBe(`剩余0·排队0·${processingLabel}0`)
     await flushPromises()
-    expect(statsText()).toBe('剩余100·排队89·处理中11')
+    expect(statsText()).toBe(`剩余100·排队89·${processingLabel}11`)
     expect(get).toHaveBeenCalledTimes(2)
     expect(wrapper.find(`[aria-label="查看${label}队列统计说明"]`).exists()).toBe(false)
 
@@ -110,25 +125,26 @@ describe.each([
       params: { page: 1, page_size: 20, status: 3 },
     })
     expect(wrapper.getComponent(ResponsivePagination).props('total')).toBe(30)
-    expect(statsText()).toBe('剩余100·排队89·处理中11')
+    expect(statsText()).toBe(`剩余100·排队89·${processingLabel}11`)
 
     wrapper.getComponent(ResponsivePagination).vm.$emit('current-change', 2)
     await flushPromises()
     expect(get).toHaveBeenLastCalledWith(endpoint, {
       params: { page: 2, page_size: 20, status: 3 },
     })
-    expect(statsText()).toBe('剩余100·排队89·处理中11')
+    expect(statsText()).toBe(`剩余100·排队89·${processingLabel}11`)
 
     snapshot = { ...snapshot, pending: 7, processing: 3 }
     await refreshButton.trigger('click')
     await flushPromises()
-    expect(statsText()).toBe('剩余10·排队7·处理中3')
+    expect(statsText()).toBe(`剩余10·排队7·${processingLabel}3`)
 
     snapshot = emptyQueueStatusSnapshot()
     filteredTotal = 0
     await refreshButton.trigger('click')
     await flushPromises()
-    expect(statsText()).toBe('剩余0·排队0·处理中0')
+    expect(statsText()).toBe(`剩余0·排队0·${processingLabel}0`)
+    expect(wrapper.findComponent(ResponsivePagination).exists()).toBe(false)
     expect(get).toHaveBeenCalledTimes(6)
   })
 })

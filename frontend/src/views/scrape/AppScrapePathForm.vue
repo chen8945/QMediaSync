@@ -24,6 +24,7 @@
         label-width="140px"
         :label-position="checkIsMobile ? 'top' : 'left'"
       >
+        <div class="form-section-title form-section-title--first">基础与路径</div>
         <el-form-item label="来源类型" prop="source_type" v-if="!isEditMode">
           <el-radio-group
             v-model="form.source_type"
@@ -168,6 +169,7 @@
           </div>
           <div class="form-tip">选择刮削后文件的存放位置</div>
         </el-form-item>
+        <div v-if="form.scrape_type !== 'only_scrape'" class="form-section-title">分类与重命名</div>
         <el-form-item
           label="开启二级分类"
           prop="enable_category"
@@ -221,6 +223,7 @@
             >
           </div>
         </el-form-item>
+        <div class="form-section-title">扫描过滤与性能</div>
         <el-form-item label="要删除的关键词" prop="delete_keyword">
           <MetadataExtInput
             v-model="form.delete_keyword"
@@ -237,7 +240,7 @@
             v-model="form.min_video_file_size"
             :min="0"
             :step="1"
-            style="width: 100%"
+            class="compact-number-input"
             placeholder="请输入最小视频文件大小"
             :disabled="loading"
           ></el-input-number>
@@ -282,19 +285,19 @@
                 : SCRAPE_THREAD_LIMITS.remoteMax
             "
             :step="1"
-            style="width: 100%"
+            class="compact-number-input"
           />
           <div class="form-help">
             本地文件刮削的最大并发数，值越高速度越快；网盘刮削不受该设置影响。默认
             5，只有配置了自己的 TMDB API Key 后才能修改本地目录并发数。
           </div>
         </el-form-item>
+        <div class="form-section-title">AI 识别与定时任务</div>
         <el-form-item label="启用 AI 识别" prop="enable_ai">
           <el-radio-group
             v-model="form.enable_ai"
             placeholder="请选择 AI 识别模式"
             :disabled="loading"
-            size="large"
           >
             <el-radio-button value="off">禁用</el-radio-button>
             <el-radio-button value="assist">辅助识别</el-radio-button>
@@ -850,8 +853,30 @@ onBeforeUnmount(() => {
 <style scoped>
 .form-card {
   width: 100%;
+  max-width: 960px;
   padding: 20px;
   margin-top: 16px;
+}
+
+.form-section-title {
+  margin: 22px 0 14px;
+  padding-top: 16px;
+  border-top: 1px solid var(--qms-hairline);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--qms-text-secondary);
+  letter-spacing: 0.01em;
+}
+
+.form-section-title--first {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.compact-number-input {
+  width: 100%;
+  max-width: 220px;
 }
 
 .form-footer {
@@ -874,10 +899,6 @@ onBeforeUnmount(() => {
   color: var(--qms-text-secondary);
   margin-top: 8px;
   line-height: 1.6;
-}
-
-.form-help p {
-  margin: 4px 0;
 }
 
 .pan-dir-input {

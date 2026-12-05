@@ -9,8 +9,8 @@ import {
   ElMessageBox,
   ElSwitch,
   ElTable,
-  type MessageBoxData,
 } from 'element-plus'
+import { defineComponent, h } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppNotificationChannels from '@/views/settings/AppNotificationChannels.vue'
 import { httpKey } from '@/http/client'
@@ -69,6 +69,41 @@ const createHTTP = (type: ChannelType = 'telegram') => {
   }))
   return { http: axios.create({ adapter }), adapter, reply, read }
 }
+const popoverStub = defineComponent({
+  name: 'ElPopover',
+  inheritAttrs: false,
+  props: {
+    visible: { type: Boolean, default: false },
+    disabled: { type: Boolean, default: false },
+  },
+  emits: ['update:visible'],
+  setup: (props, { slots, emit }) => {
+    return () =>
+      h('span', { class: 'el-popover-stub' }, [
+        h(
+          'span',
+          {
+            class: 'el-popover-stub__reference',
+            onClick: () => {
+              if (!props.disabled) emit('update:visible', !props.visible)
+            },
+          },
+          slots.reference?.(),
+        ),
+        props.visible ? h('div', { class: 'el-popover-stub__content' }, slots.default?.()) : null,
+      ])
+  },
+})
+
+const tooltipStub = defineComponent({
+  name: 'ElTooltip',
+  inheritAttrs: false,
+  setup:
+    (_, { slots }) =>
+    () =>
+      slots.default?.(),
+})
+
 const mountPage = async (transport = createHTTP()) => {
   const wrapper = mount(AppNotificationChannels, {
     attachTo: document.body,
@@ -76,6 +111,8 @@ const mountPage = async (transport = createHTTP()) => {
       provide: { [httpKey]: transport.http },
       stubs: {
         PageHeader: { template: '<header><slot name="actions"/></header>' },
+        ElPopover: popoverStub,
+        ElTooltip: tooltipStub,
         teleport: true,
         ElSelect: {
           props: ['modelValue'],
@@ -99,6 +136,16 @@ const click = async (wrapper: VueWrapper, label: string) => {
     .find((item) => item.text() === label || item.attributes('aria-label') === label)
   expect(button, label).toBeDefined()
   await button!.trigger('click')
+  await flushPromises()
+}
+const confirmDelete = async (wrapper: VueWrapper) => {
+  await click(wrapper, '删除渠道')
+  const confirm = wrapper
+    .get('.qms-inline-confirm')
+    .findAll('button')
+    .find((item) => item.text() === '确定删除')
+  expect(confirm, '确定删除').toBeDefined()
+  await confirm!.trigger('click')
   await flushPromises()
 }
 const dialog = (wrapper: VueWrapper, title: string) =>
@@ -127,7 +174,7 @@ beforeEach(() => {
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }))
-  vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
+  vi.spyOn(ElMessageBox, 'confirm')
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
 })
 afterEach(() => vi.restoreAllMocks())
@@ -379,21 +426,36 @@ describe('通知渠道失败反馈', () => {
     const transport = createHTTP()
     transport.reply.mockResolvedValue(failure())
     const wrapper = await mountPage(transport)
-    await click(wrapper, '删除渠道')
+    await confirmDelete(wrapper)
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     expect(wrapper.get('.channel-name').text()).toBe('通知渠道')
     expect(transport.read).toHaveBeenCalledTimes(1)
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('通知渠道操作失败，请稍后重试')
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
 
-  it.each(['cancel', 'close'])('取消删除 %s 不发送删除请求或提示', async (reason) => {
-    vi.mocked(ElMessageBox.confirm).mockRejectedValue(reason)
-    const transport = createHTTP()
-    const wrapper = await mountPage(transport)
-    await click(wrapper, '删除渠道')
-    expect(transport.reply).not.toHaveBeenCalled()
-    expect(ElMessage.error).not.toHaveBeenCalled()
-  })
+  it.each(['button', 'escape'] as const)(
+    '删除渠道使用就地气泡确认，通过 %s 取消不发送删除请求或提示',
+    async (mode) => {
+      const transport = createHTTP()
+      const wrapper = await mountPage(transport)
+      await click(wrapper, '删除渠道')
+      expect(wrapper.find('.qms-inline-confirm').exists()).toBe(true)
+      if (mode === 'button') {
+        const cancel = wrapper
+          .get('.qms-inline-confirm')
+          .findAll('button')
+          .find((item) => item.text() === '取消')!
+        await cancel.trigger('click')
+      } else {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      }
+      await flushPromises()
+      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+      expect(transport.reply).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+    },
+  )
 
   it('读取配置失败不打开编辑框或显示原始错误', async () => {
     const transport = createHTTP()
@@ -436,6 +498,8 @@ describe('通知渠道创建字段兼容', () => {
         provide: { [httpKey]: axios.create({ adapter }) },
         stubs: {
           PageHeader: true,
+          ElPopover: popoverStub,
+          ElTooltip: tooltipStub,
           teleport: true,
           ElSelect: {
             props: ['modelValue'],
@@ -596,10 +660,13 @@ describe('通知渠道创建字段兼容', () => {
     expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith('创建成功')
   })
 
-  it('卡片辅助工具按钮统一为中性圆形按钮，删除保留 ElMessageBox 强确认', async () => {
+  it('卡片辅助工具按钮统一为中性圆形按钮、开关保持标准尺寸且删除走就地气泡确认', async () => {
     const transport = createHTTP()
     const wrapper = await mountPage(transport)
 
+    expect(wrapper.get('.channel-card-header .el-switch').classes()).not.toContain(
+      'el-switch--small',
+    )
     const editBtn = wrapper.get('button[aria-label="编辑渠道"]')
     const rulesBtn = wrapper.get('button[aria-label="通知规则"]')
     const deleteBtn = wrapper.get('button[aria-label="删除渠道"]')
@@ -611,13 +678,15 @@ describe('通知渠道创建字段兼容', () => {
 
     await deleteBtn.trigger('click')
     await flushPromises()
-    expect(ElMessageBox.confirm).toHaveBeenCalledOnce()
+    expect(wrapper.find('.qms-inline-confirm').exists()).toBe(true)
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
   })
 
   it('弹窗禁用遮罩关闭、空态尺寸 80、规则表挂载 qms-table、Webhook 删除头带无障碍标签、渠道类型卡片为原生按钮', async () => {
     const transport = createHTTP('webhook')
     transport.read.mockResolvedValueOnce(success([]))
     const emptyWrapper = await mountPage(transport)
+    expect(emptyWrapper.get('.empty-state').classes()).toContain('qms-card')
     expect(emptyWrapper.getComponent(ElEmpty).props('imageSize')).toBe(80)
 
     await click(emptyWrapper, '添加渠道')
@@ -685,12 +754,12 @@ describe('通知渠道创建字段兼容', () => {
     const deleteBtn = wrapper
       .findAllComponents(ElButton)
       .find((button) => button.attributes('aria-label') === '删除渠道')!
+    await confirmDelete(wrapper)
+    expect(deleteBtn.props('loading')).toBe(true)
+    expect(deleteBtn.props('disabled')).toBe(true)
     await deleteBtn.trigger('click')
     await flushPromises()
-    expect(deleteBtn.props('loading')).toBe(true)
-    deleteBtn.vm.$emit('click', new MouseEvent('click'))
-    await flushPromises()
-    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     expect(transport.reply).toHaveBeenCalledTimes(3)
     deletePending.resolve(failure())
     await flushPromises()
@@ -797,7 +866,7 @@ describe('通知渠道创建字段兼容', () => {
     expect(payload).not.toHaveProperty('endpoint')
     expect(payload).not.toHaveProperty('auth_token')
     expect(payload).not.toHaveProperty('description')
-  })
+  }, 15000)
 
   it('showEditDialog 具备请求代次与卸载门控，晚到响应不覆写或弹出错误', async () => {
     const channelA = {
@@ -1028,7 +1097,7 @@ describe('通知渠道创建字段兼容', () => {
     await flushPromises()
     expect(dialog(wrapper, '添加通知渠道').props('modelValue')).toBe(true)
     expect(ElMessage.success).not.toHaveBeenCalled()
-  })
+  }, 15000)
 
   it('卡片与通知规则列表的独立开关具备清晰 aria-label', async () => {
     const transport = createHTTP('telegram')

@@ -2,23 +2,22 @@
   <div class="main-content-container strm-content">
     <PageHeader />
 
-    <!-- STRM 设置卡片 -->
+    <!-- STRM 设置表单 -->
     <el-form
       :model="strmData"
       :rules="formRules"
       :label-position="checkIsMobile ? 'top' : 'left'"
-      :label-width="180"
+      scroll-to-error
       class="strm-form"
       ref="formRef"
     >
-      <section class="qms-card strm-section-card">
-        <header class="strm-section-header">
-          <h2 class="strm-section-title">过滤规则</h2>
-          <p class="strm-section-subtitle">配置视频与元数据扩展名、最小体积及排除条件</p>
-        </header>
-
-        <!-- 排除名称 -->
-        <el-form-item label="排除名称" prop="exclude_name_arr">
+      <SettingSection title="过滤规则" description="配置视频与元数据扩展名、最小体积及排除条件">
+        <SettingRow
+          layout="stacked"
+          label="排除名称"
+          prop="exclude_name_arr"
+          description="完整匹配文件名（含扩展名）或目录名，不区分大小写；正则请填写下方“正则排除名称”。"
+        >
           <MetadataExtInput
             v-model="strmData.exclude_name_arr"
             placeholder="输入名称后按回车添加"
@@ -27,21 +26,26 @@
             :disabled="strmLoading"
             clearable
           />
-          <div class="form-help">
-            <p>完整匹配文件名（含扩展名）或目录名，不区分大小写；正则请填写下方“正则排除名称”。</p>
+          <template #extra>
             <p>任一排除规则命中即跳过，目录命中时也跳过其下全部内容。</p>
             <p>列表为空时不按名称排除；清空后需保存才会生效。</p>
-          </div>
-        </el-form-item>
-        <el-form-item label="正则排除名称" prop="exclude_name_regex_arr">
+          </template>
+        </SettingRow>
+
+        <SettingRow layout="stacked" label="正则排除名称" prop="exclude_name_regex_arr">
           <StrmRegexInput
             v-model="strmData.exclude_name_regex_arr"
             :disabled="strmLoading"
             clearable
           />
-        </el-form-item>
-        <!-- 视频文件扩展名 -->
-        <el-form-item label="视频文件扩展名" prop="video_ext_arr">
+        </SettingRow>
+
+        <SettingRow
+          layout="stacked"
+          label="视频文件扩展名"
+          prop="video_ext_arr"
+          description="指定需要生成 STRM 文件的视频文件扩展名，如：.mp4、.mkv、.avi、.mov 等。"
+        >
           <MetadataExtInput
             v-model="strmData.video_ext_arr"
             placeholder="输入扩展名后按回车添加，也可用逗号或分号分隔"
@@ -49,30 +53,37 @@
             :disabled="strmLoading"
             clearable
           />
-          <div class="form-help">
-            <p>指定需要生成 STRM 文件的视频文件扩展名，如：.mp4、.mkv、.avi、.mov 等</p>
+          <template #extra>
             <p>列表为空并保存后使用配置默认扩展名，重新打开时会显示生效列表。</p>
-          </div>
-        </el-form-item>
+          </template>
+        </SettingRow>
 
-        <!-- 最小文件大小 -->
-        <el-form-item label="最小文件大小 (MB)" prop="min_video_size">
-          <el-input-number
-            v-model="strmData.min_video_size"
-            :min="0"
-            :step="1"
-            :precision="0"
-            placeholder="输入最小文件大小"
-            :disabled="strmLoading"
-            class="limited-width-input"
-          />
-          <div class="form-help">
-            <p>小于此大小的视频文件将不会生成 STRM 文件，单位为 MB。设置为 0 表示不限制文件大小</p>
+        <SettingRow
+          label="最小文件大小"
+          prop="min_video_size"
+          description="小于此大小的视频文件将不会生成 STRM 文件，设置为 0 表示不限制。"
+        >
+          <div class="number-field">
+            <el-input-number
+              v-model="strmData.min_video_size"
+              :min="0"
+              :step="1"
+              :precision="0"
+              controls-position="right"
+              placeholder="输入最小文件大小"
+              :disabled="strmLoading"
+              class="compact-number-input qms-tabular"
+            />
+            <span class="field-unit">MB</span>
           </div>
-        </el-form-item>
+        </SettingRow>
 
-        <!-- 元数据扩展名 -->
-        <el-form-item label="元数据扩展名" prop="meta_ext_arr">
+        <SettingRow
+          layout="stacked"
+          label="元数据扩展名"
+          prop="meta_ext_arr"
+          description="指定需要处理的元数据文件扩展名，如：.jpg、.nfo、.srt、.ass 等。"
+        >
           <MetadataExtInput
             v-model="strmData.meta_ext_arr"
             placeholder="输入扩展名后按回车添加，也可用逗号或分号分隔"
@@ -80,21 +91,17 @@
             :disabled="strmLoading"
             clearable
           />
-          <div class="form-help">
-            <p>指定需要处理的元数据文件扩展名，如：.jpg、.nfo、.srt、.ass 等</p>
+          <template #extra>
             <p>列表为空并保存后使用配置默认扩展名，重新打开时会显示生效列表。</p>
-          </div>
-        </el-form-item>
-      </section>
+          </template>
+        </SettingRow>
+      </SettingSection>
 
-      <section class="qms-card strm-section-card">
-        <header class="strm-section-header">
-          <h2 class="strm-section-title">定时与访问地址</h2>
-          <p class="strm-section-subtitle">配置默认同步周期和 STRM 文件的基础访问地址</p>
-        </header>
-
-        <!-- 定时同步表达式 -->
-        <el-form-item label="定时同步表达式" prop="cron" :error="cronError">
+      <SettingSection
+        title="定时与访问地址"
+        description="配置默认同步周期和 STRM 文件的基础访问地址"
+      >
+        <SettingRow layout="stacked" label="定时同步表达式" prop="cron" :error="cronError">
           <CronPreviewInput
             v-model="strmData.cron"
             placeholder="输入 Cron 表达式，如：0 2 * * *"
@@ -104,57 +111,60 @@
             :times="cronTimes"
             :times-loading="cronTimesLoading"
           />
-        </el-form-item>
+        </SettingRow>
 
-        <!-- STRM 直连地址 -->
-        <el-form-item label="STRM 直连地址" prop="strm_base_url">
+        <SettingRow
+          layout="stacked"
+          label="STRM 直连地址"
+          prop="strm_base_url"
+          description="STRM 文件将使用此地址作为基础 URL，通常填写部署 QMediaSync 机器的 IP 和端口（如：http://192.168.1.100:12333），请确保媒体服务器可以访问。"
+        >
           <el-input
             v-model="strmData.strm_base_url"
             placeholder="输入 HTTP 地址，如：http://192.168.1.100:8080"
             :disabled="strmLoading"
             @input="updateStrmExample"
-            class="limited-width-input"
+            class="limited-width-input qms-mono"
           />
-          <div v-if="strmExample" class="strm-example-inline">
-            <span class="example-label">示例：</span>
-            <code class="example-url qms-mono">{{ strmExample }}</code>
-            <CopyTextButton
-              :text="strmExample"
-              label="复制"
-              aria-label="复制 STRM 示例地址"
-              size="small"
-            />
-          </div>
-          <div class="form-help">
-            <p>STRM 文件将使用此地址作为基础 URL，请确保媒体服务器可以访问此地址</p>
-            <p>通常填写部署 QMediaSync 机器的 IP 和端口，如：http://192.168.1.100:12333</p>
-          </div>
-        </el-form-item>
-      </section>
+          <template v-if="strmExample" #extra>
+            <div class="strm-example-inline">
+              <span class="example-label">示例：</span>
+              <code class="example-url qms-mono">{{ strmExample }}</code>
+              <CopyTextButton
+                :text="strmExample"
+                label="复制"
+                aria-label="复制 STRM 示例地址"
+                size="small"
+              />
+            </div>
+          </template>
+        </SettingRow>
+      </SettingSection>
 
-      <section class="qms-card strm-section-card">
-        <header class="strm-section-header">
-          <h2 class="strm-section-title">元数据与播放</h2>
-          <p class="strm-section-subtitle">控制本地元数据同步策略、路径附带与播放加速行为</p>
-        </header>
-
-        <el-form-item label="下载元数据" prop="download_meta">
+      <SettingSection
+        title="元数据与播放"
+        description="控制本地元数据同步策略、路径附带与播放加速行为"
+      >
+        <SettingRow label="下载元数据" prop="download_meta">
+          <template #description>
+            <p>选择“是”时，同步会下载本地缺失且未被排除的元数据文件。</p>
+            <p>
+              选择“否”时，同步不会下载缺失的元数据，<strong class="emphasis-strong"
+                >后续元数据处理也会跳过：已存在的保留，新增的不上传</strong
+              >。
+            </p>
+          </template>
           <el-radio-group v-model="strmData.download_meta" @change="changeDownloadMeta">
             <el-radio-button :value="1">是</el-radio-button>
             <el-radio-button :value="0">否</el-radio-button>
           </el-radio-group>
-          <div class="form-help">
-            <p>选择“是”时，同步会下载本地缺失且未被排除的元数据文件</p>
-            <p>
-              选择“否”时，同步不会下载缺失的元数据，<strong class="emphasis-strong"
-                >后续元数据处理也会跳过：已存在的保留，新增的不上传</strong
-              >
-            </p>
-          </div>
-        </el-form-item>
+        </SettingRow>
 
-        <!-- 同步完是否上传网盘不存在的元数据 -->
-        <el-form-item label="网盘不存在的元数据" prop="upload_meta">
+        <SettingRow
+          label="网盘不存在的元数据"
+          prop="upload_meta"
+          description="排除规则优先：命中的文件或整个目录不生成 STRM、不下载、不上传、不清理本地文件。"
+        >
           <el-radio-group v-model="strmData.upload_meta">
             <el-radio-button :value="2" :disabled="strmData.download_meta === 0"
               >删除</el-radio-button
@@ -164,75 +174,81 @@
             >
             <el-radio-button :value="0">保留</el-radio-button>
           </el-radio-group>
-          <div class="form-help">
-            <p>排除规则优先：命中的文件或整个目录不生成 STRM、不下载、不上传、不清理本地文件。</p>
-            <p>删除：本地存在但网盘不存在时，删除本地文件</p>
+          <template #extra>
             <p>
-              上传：普通父目录在网盘存在时上传；已删除、移动或改名导致原路径不存在时，删除本地文件。
+              删除：本地存在但网盘不存在时，删除本地文件；保留：不处理本地文件，即使网盘中已经不存在。
             </p>
             <p>
-              未命中排除规则时，以下附属目录可补建后上传：
-              <code>extrafanart</code
-              >、<code>exfanarts</code>、<code>extrafanarts</code>、<code>extras</code>、<code>specials</code>、<code>shorts</code>、<code>scenes</code>、<code>featurettes</code>、<code
-                >behind the scenes</code
-              >、<code>trailers</code>、<code>interviews</code>、<code>subs</code>
+              上传：普通父目录在网盘存在时上传；已删除、移动或改名导致原路径不存在时，删除本地文件。115
+              同步只在所属影片、剧名或季目录仍在原位置时补建附属目录，无法确认时保留本地文件。
             </p>
-            <p>
-              115 同步只在所属影片、剧名或季目录仍在原位置时补建附属目录，无法确认时保留本地文件。
-            </p>
-            <p>保留：不处理本地文件，即使网盘中已经不存在</p>
-          </div>
-        </el-form-item>
-        <el-form-item label="检查元数据修改时间" prop="check_meta_mtime">
+            <details class="setting-details">
+              <summary>可补建后上传的附属目录清单</summary>
+              <p>
+                未命中排除规则时，以下附属目录可补建后上传：
+                <code>extrafanart</code
+                >、<code>exfanarts</code>、<code>extrafanarts</code>、<code>extras</code>、<code>specials</code>、<code>shorts</code>、<code>scenes</code>、<code>featurettes</code>、<code
+                  >behind the scenes</code
+                >、<code>trailers</code>、<code>interviews</code>、<code>subs</code>
+              </p>
+            </details>
+          </template>
+        </SettingRow>
+
+        <SettingRow label="检查元数据修改时间" prop="check_meta_mtime">
+          <template #description>
+            <p>选择“是”时会比较网盘和本地文件的修改时间：</p>
+            <p>1. 网盘文件修改时间比本地文件新，则下载网盘文件替换本地文件；</p>
+            <p>2. 网盘文件修改时间比本地文件旧，则上传本地文件到网盘。</p>
+          </template>
           <el-radio-group v-model="strmData.check_meta_mtime">
             <el-radio-button :value="1">是</el-radio-button>
             <el-radio-button :value="0">否</el-radio-button>
           </el-radio-group>
-          <div class="form-help">
-            <p>
-              选择“是”时会比较网盘和本地文件的修改时间：<br />
-              &nbsp;&nbsp;&nbsp;&nbsp;1. 网盘文件修改时间比本地文件新，则下载网盘文件替换本地文件<br />
-              &nbsp;&nbsp;&nbsp;&nbsp;2. 网盘文件修改时间比本地文件旧，则上传本地文件到网盘
-            </p>
-          </div>
-        </el-form-item>
-        <!-- 同步完是否删除网盘不存在的空目录 -->
-        <el-form-item label="网盘不存在的空目录" prop="delete_dir">
+        </SettingRow>
+
+        <SettingRow
+          label="网盘不存在的空目录"
+          prop="delete_dir"
+          description="同步完成后，删除本地存在但网盘不存在的空目录。"
+        >
           <el-radio-group v-model="strmData.delete_dir">
             <el-radio-button :value="1">删除</el-radio-button>
             <el-radio-button :value="0">不删除</el-radio-button>
           </el-radio-group>
-          <div class="form-help">
-            <p>同步完成后，删除本地存在但网盘不存在的空目录</p>
-          </div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="给 STRM 链接添加路径" prop="add_path">
+        <SettingRow
+          label="给 STRM 链接添加路径"
+          prop="add_path"
+          description="可在 STRM 链接中附加完整原始路径或仅附加文件名，便于排查问题，也可兼容部分播放器。"
+        >
           <el-radio-group v-model="strmData.add_path" @change="updateStrmExample">
             <el-radio-button :value="1">完整路径</el-radio-button>
             <el-radio-button :value="2">文件名</el-radio-button>
             <el-radio-button :value="3">不添加</el-radio-button>
           </el-radio-group>
-          <div class="form-help">
-            <p>可在 STRM 链接中附加完整原始路径或仅附加文件名，便于排查问题，也可兼容部分播放器</p>
-          </div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="启用 STRM 预加载" prop="strm_preload_enabled">
-          <el-radio-group v-model="strmData.strm_preload_enabled" :disabled="strmLoading">
-            <el-radio-button :value="1">启用</el-radio-button>
-            <el-radio-button :value="0">关闭</el-radio-button>
-          </el-radio-group>
-          <div class="form-help">
+        <SettingRow label="启用 STRM 预加载" prop="strm_preload_enabled">
+          <template #description>
             <p>
               提前准备播放链接，减少点击播放和接着看下一集时的等待。适用于 Emby 302
               和飞牛影视反代，默认关闭，会增加少量网盘请求。
             </p>
             <p>部分播放器可能无法使用预加载功能。</p>
-          </div>
-        </el-form-item>
+          </template>
+          <el-radio-group v-model="strmData.strm_preload_enabled" :disabled="strmLoading">
+            <el-radio-button :value="1">启用</el-radio-button>
+            <el-radio-button :value="0">关闭</el-radio-button>
+          </el-radio-group>
+        </SettingRow>
 
-        <el-form-item label="启用 115 多端播放" prop="multi_playback_enabled">
+        <SettingRow
+          label="启用 115 多端播放"
+          prop="multi_playback_enabled"
+          description="实验性功能，目前只在部分播放器有效，最多支持两个设备；开启后同文件多 IP 播放仍可能触发 115 风控，请谨慎开启。"
+        >
           <el-radio-group
             v-model="strmData.multi_playback_enabled"
             :disabled="strmLoading || strmData.local_proxy === 1"
@@ -240,81 +256,78 @@
             <el-radio-button :value="1">启用</el-radio-button>
             <el-radio-button :value="0">关闭</el-radio-button>
           </el-radio-group>
-          <div class="form-help">
-            <p>该功能目前仅为实验性功能，目前只在部分播放器有效，解决方法还没找到，请谨慎开启。</p>
+          <template #extra>
             <p>
-              用于解决 115 对同一文件多端同时播放的限制，但是最多只支持两个设备；开启后同文件多 IP
-              播放仍可能触发 115 风控，请谨慎开启。
-            </p>
-            <p>
-              多台设备同时播放同一个 115 文件时，自动在网盘 /多端播放
+              多台设备同时播放同一个 115 文件时，自动在网盘
+              <code class="qms-mono">/多端播放</code>
               目录创建临时文件获取直链，临时文件会自动清理。
             </p>
             <p>
-              开启下方"启用本地代理播放"后，播放流量经本系统转发，115
+              开启下方“启用本地代理播放”后，播放流量经本系统转发，115
               不会感知多端，此开关自动失效并保留原设置；使用 8095 端口（Emby
               代理）播放时仍按本开关执行。
             </p>
-          </div>
-        </el-form-item>
+          </template>
+        </SettingRow>
 
-        <el-form-item label="启用本地代理播放" prop="local_proxy">
+        <SettingRow
+          label="启用本地代理播放"
+          prop="local_proxy"
+          description="使用 Emby 8096 端口播放时开启后流量经 QMediaSync 代理，可解决部分播放器 UA 不一致导致无法播放的问题。"
+        >
           <el-radio-group v-model="strmData.local_proxy">
             <el-radio-button :value="1">启用</el-radio-button>
             <el-radio-button :value="0">关闭</el-radio-button>
           </el-radio-group>
-          <div class="form-help">
+          <template #extra>
             <p>
               如果使用本项目的 Emby 代理 8095
               端口播放，除百度网盘外，其他网盘不受此开关影响（等同于关闭）。
             </p>
             <p>
-              如果使用 Emby 8096 端口播放，开启后流量会经过 QMediaSync 代理，可解决部分播放器因 UA
-              不一致导致无法播放的问题。
-            </p>
-            <p>
               百度网盘默认不支持 302。如果使用 8095 播放，且播放器不支持百度网盘 302，请开启此开关。
             </p>
-          </div>
-        </el-form-item>
-      </section>
+          </template>
+        </SettingRow>
 
-      <!-- 保存和重置按钮 -->
-      <ResponsiveActionBar :is-mobile="checkIsMobile">
-        <template #actions>
-          <el-button
-            type="primary"
-            @click="saveStrmConfig"
-            :loading="strmLoading"
-            :disabled="!strmConfigLoaded"
-            size="large"
-            :icon="Check"
-          >
-            保存 STRM 配置
-          </el-button>
-          <el-button v-if="!strmConfigLoaded" :loading="strmLoading" @click="loadStrmConfig">
-            重新加载
-          </el-button>
-        </template>
-      </ResponsiveActionBar>
+        <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
+          <template #actions>
+            <el-button
+              type="primary"
+              @click="saveStrmConfig"
+              :loading="strmLoading"
+              :disabled="!strmConfigLoaded"
+              size="large"
+              :icon="Check"
+            >
+              保存 STRM 配置
+            </el-button>
+            <el-button v-if="!strmConfigLoaded" :loading="strmLoading" @click="loadStrmConfig">
+              重新加载
+            </el-button>
+          </template>
+        </ResponsiveActionBar>
+      </SettingSection>
 
       <!-- STRM 配置状态显示 -->
       <SettingsFeedbackAlert :status="strmStatus" class="strm-status" @close="strmStatus = null" />
 
-      <section class="qms-card strm-section-card">
-        <header class="strm-section-header">
-          <h2 class="strm-section-title">STRM Webhook</h2>
-          <p class="strm-section-subtitle">外部自动化触发 STRM 同步的实验性能力</p>
-        </header>
-        <el-alert
-          type="warning"
-          show-icon
-          :closable="false"
-          class="webhook-warning"
-          title="STRM Webhook 仍处于测试阶段"
-          description="当前仅支持 115 网盘，接口字段和处理行为后续可能调整。请求字段、示例和边界说明请查看正式文档，建议先在少量目录验证后再接入自动化流程。"
-        />
-      </section>
+      <SettingSection
+        class="strm-webhook-section"
+        title="STRM Webhook"
+        description="外部自动化触发 STRM 同步的实验性能力"
+      >
+        <div class="webhook-notice-body">
+          <el-alert
+            type="warning"
+            show-icon
+            :closable="false"
+            class="webhook-warning"
+            title="STRM Webhook 仍处于测试阶段"
+            description="当前仅支持 115 网盘，接口字段和处理行为后续可能调整。请求字段、示例和边界说明请查看正式文档，建议先在少量目录验证后再接入自动化流程。"
+          />
+        </div>
+      </SettingSection>
     </el-form>
 
     <SettingsDirtyBar
@@ -341,6 +354,8 @@ import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingRow from '@/components/common/SettingRow.vue'
+import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
@@ -629,38 +644,30 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.strm-form {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
+.strm-content {
+  max-width: 860px;
+  min-width: 0;
 }
 
-.strm-section-card {
-  padding: 20px 24px;
+.strm-form :deep(.strm-regex-input .el-tag) {
+  background: var(--qms-brand-soft);
+  color: var(--qms-brand);
 }
 
-.strm-section-header {
-  margin-bottom: 18px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--qms-hairline);
+.number-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.strm-section-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--qms-text-primary);
-  line-height: 1.4;
+.compact-number-input {
+  width: 150px;
 }
 
-.strm-section-subtitle {
-  margin: 3px 0 0;
-  font-size: 12.5px;
+.field-unit {
+  font-size: 13px;
   color: var(--qms-text-secondary);
-}
-
-.strm-section-card :deep(.el-form-item:last-child) {
-  margin-bottom: 0;
+  flex-shrink: 0;
 }
 
 .emphasis-strong {
@@ -668,12 +675,33 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
+.setting-details {
+  margin-top: 6px;
+}
+
+.setting-details summary {
+  cursor: pointer;
+  color: var(--qms-brand);
+  font-weight: 500;
+}
+
+.setting-details p {
+  margin-top: 6px;
+}
+
+.strm-form :deep(.qms-setting-row__extra code:not(.example-url)) {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--qms-code-bg);
+  color: var(--qms-text-primary);
+  font-size: 12px;
+}
+
 .strm-example-inline {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-top: 8px;
   padding: 8px 12px;
   border-radius: var(--qms-radius-control);
   border: 1px solid var(--qms-border-subtle);
@@ -695,14 +723,34 @@ onBeforeUnmount(() => {
   word-break: break-all;
 }
 
+.strm-status {
+  margin-top: 16px;
+}
+
+.strm-webhook-section {
+  margin-top: 20px;
+}
+
+.webhook-notice-body {
+  padding: 16px 20px;
+}
+
 .webhook-warning {
   border-radius: var(--qms-radius-inner);
 }
 
-@media (max-width: 768px) {
-  .strm-section-card {
-    padding: 16px;
-    border-radius: var(--qms-radius-inner);
+@media (max-width: 640px) {
+  .number-field {
+    width: 100%;
+  }
+
+  .compact-number-input {
+    flex: 1;
+    width: auto;
+  }
+
+  .webhook-notice-body {
+    padding: 14px 16px;
   }
 }
 </style>

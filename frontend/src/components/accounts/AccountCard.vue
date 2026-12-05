@@ -104,7 +104,7 @@
               <el-progress
                 class="space-progress"
                 :percentage="getSpacePercentage(status.used_space, status.total_space)"
-                :stroke-width="8"
+                :stroke-width="6"
                 :show-text="false"
                 :color="getSpaceColor(status.used_space, status.total_space)"
               />
@@ -119,7 +119,7 @@
               <el-icon class="info-icon"><Medal /></el-icon>
               <span>会员等级</span>
             </span>
-            <el-tag size="small" type="warning" effect="plain">{{ status.member_level }}</el-tag>
+            <el-tag size="small" type="warning" effect="light">{{ status.member_level }}</el-tag>
           </div>
           <div
             class="qms-grouped-row info-row"
@@ -228,16 +228,31 @@
               @click="emit('edit', account)"
             />
           </el-tooltip>
-          <el-tooltip content="删除账号" placement="top">
-            <el-button
-              class="qms-card-tool qms-card-tool--danger"
-              circle
-              :icon="Delete"
-              :loading="deleting"
-              aria-label="删除账号"
-              @click="emit('delete', account)"
-            />
-          </el-tooltip>
+          <InlineConfirmPopover
+            :title="`确定删除账号“${account.name}”吗？`"
+            description="此操作不可恢复，删除后关联目录将无法继续使用该账号。"
+            confirm-text="确定删除"
+            confirm-type="danger"
+            placement="top-end"
+            :loading="deleting"
+            :disabled="deleting"
+            @confirm="emit('delete', account)"
+          >
+            <template #reference="{ open }">
+              <span class="card-tool-trigger">
+                <el-tooltip :disabled="open" content="删除账号" placement="top">
+                  <el-button
+                    class="qms-card-tool qms-card-tool--danger"
+                    circle
+                    :icon="Delete"
+                    :loading="deleting"
+                    :disabled="deleting"
+                    aria-label="删除账号"
+                  />
+                </el-tooltip>
+              </span>
+            </template>
+          </InlineConfirmPopover>
         </div>
       </div>
     </template>
@@ -392,7 +407,7 @@ const isExpiringSoon = (expireTime: string): boolean => {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
@@ -471,17 +486,16 @@ const isExpiringSoon = (expireTime: string): boolean => {
 }
 
 .disk-status-section {
-  background: var(--qms-bg-subtle);
-  border: 1px solid var(--qms-border-subtle);
-  border-radius: var(--qms-radius-inner);
-  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .status-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 8px;
+  padding: 0 2px;
 }
 
 .status-title {
@@ -494,7 +508,9 @@ const isExpiringSoon = (expireTime: string): boolean => {
   text-align: center;
   color: var(--qms-text-muted);
   font-size: 12.5px;
-  padding: 8px 0;
+  padding: 12px;
+  background: var(--qms-bg-grouped);
+  border-radius: var(--qms-radius-inner);
 }
 
 .space-row {
@@ -586,6 +602,10 @@ const isExpiringSoon = (expireTime: string): boolean => {
   justify-content: flex-end;
   flex-wrap: nowrap;
   width: max-content;
+}
+
+.card-tool-trigger {
+  display: inline-flex;
 }
 
 .card-footer :deep(.el-button + .el-button) {

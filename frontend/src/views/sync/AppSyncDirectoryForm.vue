@@ -16,6 +16,7 @@
         label-width="160px"
         :label-position="checkIsMobile ? 'top' : 'left'"
       >
+        <div class="form-section-title form-section-title--first">基础路径</div>
         <el-form-item
           label="同步源类型"
           prop="source_type"
@@ -132,6 +133,7 @@
           <div class="form-tip">STRM 和元数据实际存放目录（自动生成）</div>
         </el-form-item>
 
+        <div class="form-section-title">自定义 STRM 覆盖</div>
         <el-form-item label="自定义设置" prop="custom_config">
           <el-switch
             v-model="form.custom_config"
@@ -184,6 +186,7 @@
               STRM 文件将使用此地址作为基础 URL，留空则使用 STRM 设置中的值
             </div>
           </el-form-item>
+          <div class="form-section-title">文件过滤与排除规则</div>
           <el-form-item label="最小视频文件大小 (MB)" prop="min_video_size">
             <el-slider
               v-model="form.min_video_size"
@@ -303,6 +306,7 @@
               </template>
             </StrmRegexInput>
           </el-form-item>
+          <div class="form-section-title">元数据与链接策略</div>
           <el-form-item label="下载元数据" prop="download_meta">
             <el-radio-group v-model="form.download_meta">
               <el-radio-button :value="STRM_CUSTOM_OPTIONS.downloadMeta[0]"
@@ -1489,8 +1493,25 @@ onBeforeUnmount(() => {
 <style scoped>
 .form-card {
   width: 100%;
+  max-width: 960px;
   padding: 20px;
   margin-top: 16px;
+}
+
+.form-section-title {
+  margin: 22px 0 14px;
+  padding-top: 16px;
+  border-top: 1px solid var(--qms-hairline);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--qms-text-secondary);
+  letter-spacing: 0.01em;
+}
+
+.form-section-title--first {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 
 .form-footer {

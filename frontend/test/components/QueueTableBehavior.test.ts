@@ -356,8 +356,8 @@ describe.each([
       .findAll('button')
       .find((item) => item.text().trim() === '清空完成/失败')
     expect(clearFinishedBtn).toBeDefined()
-    expect(clearFinishedBtn!.classes()).toContain('el-button--danger')
-    expect(clearFinishedBtn!.classes()).toContain('is-plain')
+    expect(clearFinishedBtn!.classes()).toContain('qms-btn-tinted-danger')
+    expect(clearFinishedBtn!.classes()).not.toContain('is-plain')
 
     const rows = wrapper.findAll('.queue-table-desktop .el-table__row')
     expect(rows.length).toBeGreaterThan(0)
@@ -367,4 +367,35 @@ describe.each([
       expect(rowEl.classes()).not.toContain('cancelled-row')
     }
   })
+
+  if (queue === 'upload') {
+    it('低频状态下拉选择后取消主分段高亮并正确请求后端，点击主分段切回对应状态', async () => {
+      const { wrapper, adapter } = await mountQueue()
+      const dropdown = wrapper.getComponent({ name: 'ElDropdown' })
+      const segmented = wrapper.getComponent({ name: 'ElSegmented' })
+
+      dropdown.vm.$emit('command', 5)
+      await flushPromises()
+      await nextTick()
+
+      expect(segmented.props('modelValue')).toBeUndefined()
+      expect(wrapper.get('.more-status-trigger').classes()).toContain('is-active')
+      expect(wrapper.get('.more-status-trigger').text()).toContain('待后处理')
+      expect(
+        adapter.mock.calls.filter(([config]) => !config.url?.endsWith('/status')).at(-1)?.[0]
+          .params,
+      ).toEqual({ page: 1, page_size: 20, status: 5 })
+
+      const allOption = wrapper
+        .findAll('.el-segmented__item')
+        .find((item) => item.text().trim() === '全部')!
+      await allOption.get('input').setValue(true)
+      await flushPromises()
+      await nextTick()
+
+      expect(segmented.props('modelValue')).toBe(-1)
+      expect(wrapper.get('.more-status-trigger').classes()).not.toContain('is-active')
+      expect(wrapper.get('.more-status-trigger').text()).toContain('更多状态')
+    })
+  }
 })

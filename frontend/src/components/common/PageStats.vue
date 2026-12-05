@@ -35,6 +35,7 @@ defineProps<{
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
   width: 100%;
+  max-width: 1080px;
 }
 
 .qms-page-stats__item {
@@ -110,10 +111,14 @@ defineProps<{
   white-space: nowrap;
 }
 
+@media (max-width: 1024px) {
+  .qms-page-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 768px) {
   .qms-page-stats {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
   }
 

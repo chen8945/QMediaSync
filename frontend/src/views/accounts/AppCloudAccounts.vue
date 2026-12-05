@@ -25,7 +25,6 @@
           :options="statusFilterOptions"
           :size="isMobile ? 'small' : 'default'"
           aria-label="按状态筛选"
-          class="status-filter-segmented"
         />
       </div>
 
@@ -176,7 +175,6 @@ import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import type { CloudAccount, CloudDiskStatus } from '@/types/account'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import {
   CircleCheck,
   CircleClose,
@@ -187,7 +185,7 @@ import {
   Warning,
   WarningFilled,
 } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 interface AccountRow {
@@ -384,25 +382,13 @@ const showSaveResults = (results: SettingsSaveResult[], fallbackMessage: string)
 
 const handleDelete = async (row: AccountRow) => {
   if (row.deleting) return
+  row.deleting = true
   try {
-    await ElMessageBox.confirm(
-      `确定要删除账号 "${row.account.name}" 吗？此操作不可恢复。`,
-      '确认删除',
-      {
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
-        type: 'warning',
-      },
-    )
-
-    row.deleting = true
     const result = await deleteAccount(http, row.account.id)
     showSaveResults([result], '账号删除成功')
     loadAccounts()
   } catch (error) {
-    if (!isMessageBoxCancelError(error)) {
-      reportError(error, '删除账号失败')
-    }
+    reportError(error, '删除账号失败')
   } finally {
     row.deleting = false
   }
@@ -485,6 +471,8 @@ onUnmounted(() => {
 .cloud-accounts-page {
   position: relative;
   min-height: 100%;
+  max-width: var(--qms-page-max-width, 1360px);
+  margin: 0 auto;
   padding: 0;
 }
 
@@ -505,15 +493,10 @@ onUnmounted(() => {
   margin-bottom: 16px;
 }
 
-.status-filter-segmented {
-  --el-segmented-bg-color: var(--qms-bg-track);
-  --el-segmented-item-hover-bg-color: var(--qms-bg-hover);
-}
-
 .accounts-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-  gap: 18px;
+  grid-template-columns: repeat(auto-fill, minmax(316px, 1fr));
+  gap: 16px;
   margin-bottom: 20px;
 }
 

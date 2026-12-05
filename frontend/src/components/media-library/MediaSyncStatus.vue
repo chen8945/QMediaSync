@@ -9,6 +9,7 @@ import {
   WarningFilled,
   Loading,
 } from '@element-plus/icons-vue'
+import SettingSection from '@/components/common/SettingSection.vue'
 import type { MediaLibrarySyncInfo, MediaLibrarySyncMode } from '@/api/mediaLibrary'
 import { formatMaybeUnixDateTime, formatRelativeTime } from '@/utils/timeUtils'
 
@@ -54,238 +55,177 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 </script>
 
 <template>
-  <el-card class="qms-card sync-management-card" shadow="never">
-    <template #header>
-      <div class="card-header-wrapper">
-        <div class="card-header-icon sync-icon" aria-hidden="true">
-          <el-icon :size="20"><Refresh /></el-icon>
-        </div>
-        <div class="card-header-content">
-          <h3 class="card-title">同步状态</h3>
-          <p class="card-subtitle">查看 {{ productName }} 条目同步状态或手动启动同步</p>
-        </div>
-        <div class="card-header-action">
-          <el-button
-            type="primary"
-            @click="emit('start')"
-            :loading="starting"
-            :icon="Refresh"
-            :disabled="disabled || isSyncRunning"
-            size="default"
-          >
-            {{ isSyncRunning ? '同步进行中…' : '启动全量同步' }}
-          </el-button>
-        </div>
-      </div>
+  <SettingSection
+    class="sync-management-section"
+    title="同步状态"
+    :description="`查看 ${productName} 条目同步状态或手动启动同步`"
+  >
+    <template #actions>
+      <el-button
+        type="primary"
+        size="small"
+        :icon="Refresh"
+        :loading="starting"
+        :disabled="disabled || isSyncRunning"
+        @click="emit('start')"
+      >
+        {{ isSyncRunning ? '同步进行中…' : '启动全量同步' }}
+      </el-button>
     </template>
 
-    <el-alert
-      v-if="errorMessage"
-      :title="`查询 ${productName} 同步状态失败`"
-      :description="errorMessage"
-      type="error"
-      :closable="false"
-      show-icon
-      class="sync-status-error"
-      role="alert"
-    />
+    <div class="sync-management-body">
+      <el-alert
+        v-if="errorMessage"
+        :title="`查询 ${productName} 同步状态失败`"
+        :description="errorMessage"
+        type="error"
+        :closable="false"
+        show-icon
+        class="sync-status-error"
+        role="alert"
+      />
 
-    <div v-if="syncInfo" class="sync-info-grid">
-      <div class="sync-stat-card">
-        <div class="stat-icon status-icon" aria-hidden="true">
-          <el-icon :size="20"><Refresh /></el-icon>
-        </div>
-        <div class="stat-content">
-          <div class="stat-label">当前状态</div>
-          <div class="stat-value" :class="{ 'is-enabled': isSyncRunning }">
-            {{ currentSyncModeLabel }}
+      <div v-if="syncInfo" class="sync-info-grid">
+        <div class="sync-stat-card">
+          <div class="stat-icon status-icon" aria-hidden="true">
+            <el-icon :size="18"><Refresh /></el-icon>
           </div>
-          <div v-if="syncInfo.started_at" class="stat-helper qms-tabular">
-            开始：{{ formatSyncAbsoluteTime(syncInfo.started_at) }}
-          </div>
-        </div>
-      </div>
-
-      <div class="sync-stat-card">
-        <div class="stat-icon auto-sync-icon" aria-hidden="true">
-          <el-icon :size="20"><Timer /></el-icon>
-        </div>
-        <div class="stat-content">
-          <div class="stat-label">自动同步</div>
-          <div class="stat-value" :class="{ 'is-enabled': syncInfo.sync_enabled }">
-            {{ syncInfo.sync_enabled ? '已启用' : '已禁用' }}
+          <div class="stat-content">
+            <div class="stat-label">当前状态</div>
+            <div class="stat-value" :class="{ 'is-enabled': isSyncRunning }">
+              {{ currentSyncModeLabel }}
+            </div>
+            <div v-if="syncInfo.started_at" class="stat-helper qms-tabular">
+              开始：{{ formatSyncAbsoluteTime(syncInfo.started_at) }}
+            </div>
           </div>
         </div>
-      </div>
 
-      <div class="sync-stat-card">
-        <div class="stat-icon cycle-icon" aria-hidden="true">
-          <el-icon :size="20"><Clock /></el-icon>
-        </div>
-        <div class="stat-content">
-          <div class="stat-label">同步周期</div>
-          <div class="stat-value qms-mono qms-tabular">{{ syncInfo.sync_cron }}</div>
-        </div>
-      </div>
-
-      <div class="sync-stat-card">
-        <div class="stat-icon items-icon" aria-hidden="true">
-          <el-icon :size="20"><FolderOpened /></el-icon>
-        </div>
-        <div class="stat-content">
-          <div class="stat-label">已同步 Item 数</div>
-          <div class="stat-value highlight qms-tabular">{{ syncInfo.total_items || 0 }}</div>
-        </div>
-      </div>
-
-      <div class="sync-stat-card">
-        <div class="stat-icon time-icon" aria-hidden="true">
-          <el-icon :size="20"><Calendar /></el-icon>
-        </div>
-        <div class="stat-content">
-          <div class="stat-label">最近成功同步</div>
-          <div class="stat-value">{{ formatSyncRelativeTime(syncInfo.last_sync_time) }}</div>
-          <div class="stat-helper qms-tabular">{{ lastSuccessSyncHelper }}</div>
-        </div>
-      </div>
-
-      <div class="sync-stat-card">
-        <div class="stat-icon time-icon" aria-hidden="true">
-          <el-icon :size="20"><Calendar /></el-icon>
-        </div>
-        <div class="stat-content">
-          <div class="stat-label">最近增量同步</div>
-          <div class="stat-value">
-            {{ formatSyncRelativeTime(syncInfo.last_incremental_sync_at) }}
+        <div class="sync-stat-card">
+          <div class="stat-icon auto-sync-icon" aria-hidden="true">
+            <el-icon :size="18"><Timer /></el-icon>
           </div>
-          <div class="stat-helper qms-tabular">
-            {{ formatSyncAbsoluteTime(syncInfo.last_incremental_sync_at) }}
+          <div class="stat-content">
+            <div class="stat-label">自动同步</div>
+            <div class="stat-value" :class="{ 'is-enabled': syncInfo.sync_enabled }">
+              {{ syncInfo.sync_enabled ? '已启用' : '已禁用' }}
+            </div>
           </div>
         </div>
-      </div>
 
-      <div class="sync-stat-card">
-        <div class="stat-icon time-icon" aria-hidden="true">
-          <el-icon :size="20"><Calendar /></el-icon>
+        <div class="sync-stat-card">
+          <div class="stat-icon cycle-icon" aria-hidden="true">
+            <el-icon :size="18"><Clock /></el-icon>
+          </div>
+          <div class="stat-content">
+            <div class="stat-label">同步周期</div>
+            <div class="stat-value qms-mono qms-tabular">{{ syncInfo.sync_cron }}</div>
+          </div>
         </div>
-        <div class="stat-content">
-          <div class="stat-label">最近全量同步</div>
-          <div class="stat-value">{{ formatSyncRelativeTime(syncInfo.last_full_sync_at) }}</div>
-          <div class="stat-helper qms-tabular">
-            {{ formatSyncAbsoluteTime(syncInfo.last_full_sync_at) }}
+
+        <div class="sync-stat-card">
+          <div class="stat-icon items-icon" aria-hidden="true">
+            <el-icon :size="18"><FolderOpened /></el-icon>
+          </div>
+          <div class="stat-content">
+            <div class="stat-label">已同步 Item 数</div>
+            <div class="stat-value highlight qms-tabular">{{ syncInfo.total_items || 0 }}</div>
+          </div>
+        </div>
+
+        <div class="sync-stat-card">
+          <div class="stat-icon time-icon" aria-hidden="true">
+            <el-icon :size="18"><Calendar /></el-icon>
+          </div>
+          <div class="stat-content">
+            <div class="stat-label">最近成功同步</div>
+            <div class="stat-value">{{ formatSyncRelativeTime(syncInfo.last_sync_time) }}</div>
+            <div class="stat-helper qms-tabular">{{ lastSuccessSyncHelper }}</div>
+          </div>
+        </div>
+
+        <div class="sync-stat-card">
+          <div class="stat-icon time-icon" aria-hidden="true">
+            <el-icon :size="18"><Calendar /></el-icon>
+          </div>
+          <div class="stat-content">
+            <div class="stat-label">最近增量同步</div>
+            <div class="stat-value">
+              {{ formatSyncRelativeTime(syncInfo.last_incremental_sync_at) }}
+            </div>
+            <div class="stat-helper qms-tabular">
+              {{ formatSyncAbsoluteTime(syncInfo.last_incremental_sync_at) }}
+            </div>
+          </div>
+        </div>
+
+        <div class="sync-stat-card">
+          <div class="stat-icon time-icon" aria-hidden="true">
+            <el-icon :size="18"><Calendar /></el-icon>
+          </div>
+          <div class="stat-content">
+            <div class="stat-label">最近全量同步</div>
+            <div class="stat-value">{{ formatSyncRelativeTime(syncInfo.last_full_sync_at) }}</div>
+            <div class="stat-helper qms-tabular">
+              {{ formatSyncAbsoluteTime(syncInfo.last_full_sync_at) }}
+            </div>
+          </div>
+        </div>
+
+        <div class="sync-stat-card">
+          <div class="stat-icon items-icon" aria-hidden="true">
+            <el-icon :size="18"><FolderOpened /></el-icon>
+          </div>
+          <div class="stat-content">
+            <div class="stat-label">最近处理数量</div>
+            <div class="stat-value highlight qms-tabular">
+              {{ syncInfo.last_processed_count || 0 }}
+            </div>
+          </div>
+        </div>
+
+        <div v-if="syncInfo.last_error" class="sync-stat-card error-card">
+          <div class="stat-icon error-icon" aria-hidden="true">
+            <el-icon :size="18"><WarningFilled /></el-icon>
+          </div>
+          <div class="stat-content">
+            <div class="stat-label">最近错误</div>
+            <div class="stat-value error-text">上次同步失败，请查看服务日志</div>
           </div>
         </div>
       </div>
 
-      <div class="sync-stat-card">
-        <div class="stat-icon items-icon" aria-hidden="true">
-          <el-icon :size="20"><FolderOpened /></el-icon>
-        </div>
-        <div class="stat-content">
-          <div class="stat-label">最近处理数量</div>
-          <div class="stat-value highlight qms-tabular">
-            {{ syncInfo.last_processed_count || 0 }}
-          </div>
+      <div v-if="isSyncRunning" class="sync-progress">
+        <div class="progress-indicator">
+          <el-icon class="sync-progress-loading-icon" :size="18"><Loading /></el-icon>
+          <span>{{ currentSyncModeLabel }}进行中，请稍候…</span>
         </div>
       </div>
 
-      <div v-if="syncInfo.last_error" class="sync-stat-card error-card">
-        <div class="stat-icon error-icon" aria-hidden="true">
-          <el-icon :size="20"><WarningFilled /></el-icon>
-        </div>
-        <div class="stat-content">
-          <div class="stat-label">最近错误</div>
-          <div class="stat-value error-text">上次同步失败，请查看服务日志</div>
-        </div>
+      <div v-if="!syncInfo" class="sync-empty">
+        <el-empty description="暂无同步数据，请点击上方按钮启动同步" :image-size="60" />
       </div>
     </div>
-
-    <div v-if="isSyncRunning" class="sync-progress">
-      <div class="progress-indicator">
-        <el-icon class="sync-progress-loading-icon" :size="20"><Loading /></el-icon>
-        <span>{{ currentSyncModeLabel }}进行中，请稍候…</span>
-      </div>
-    </div>
-
-    <div v-if="!syncInfo" class="sync-empty">
-      <el-empty description="暂无同步数据，请点击上方按钮启动同步" :image-size="80" />
-    </div>
-  </el-card>
+  </SettingSection>
 </template>
 
 <style scoped>
-.sync-management-card {
-  width: 100%;
-  margin-right: 0;
+.sync-management-section {
   margin-bottom: 20px;
-  overflow: hidden;
-  border-radius: var(--qms-radius-card);
-  border: 1px solid var(--qms-border-subtle);
-  background: var(--qms-bg-surface);
-  box-shadow: var(--qms-shadow-card);
 }
 
-.sync-management-card :deep(.el-card__header) {
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--qms-hairline);
-}
-
-.sync-management-card :deep(.el-card__body) {
-  background: var(--qms-bg-surface);
-}
-
-.card-header-wrapper {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.card-header-icon {
-  width: 38px;
-  height: 38px;
-  border-radius: var(--qms-radius-control);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.sync-icon {
-  background: var(--qms-success-soft);
-  color: var(--qms-success);
-}
-
-.card-header-content {
-  flex: 1;
-  min-width: 0;
-}
-
-.card-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--qms-text-primary);
-  line-height: 1.4;
-}
-
-.card-subtitle {
-  margin: 2px 0 0;
-  font-size: 12.5px;
-  color: var(--qms-text-secondary);
-}
-
-.card-header-action {
-  margin-left: auto;
+.sync-management-body {
+  padding: 18px 20px;
 }
 
 .sync-info-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  gap: 12px;
 }
 
 .sync-status-error {
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 
 .sync-stat-card {
@@ -293,16 +233,15 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
   align-items: center;
   width: 100%;
   min-width: 0;
-  gap: 12px;
-  padding: 14px 16px;
+  gap: 10px;
+  padding: 12px 14px;
   background: var(--qms-bg-grouped);
   border-radius: var(--qms-radius-inner);
-  border: 1px solid var(--qms-border-subtle);
 }
 
 .stat-icon {
-  width: 40px;
-  height: 40px;
+  width: 34px;
+  height: 34px;
   border-radius: var(--qms-radius-control);
   display: flex;
   align-items: center;
@@ -348,11 +287,11 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 .stat-label {
   font-size: 12px;
   color: var(--qms-text-secondary);
-  margin-bottom: 3px;
+  margin-bottom: 2px;
 }
 
 .stat-value {
-  font-size: 16px;
+  font-size: 14.5px;
   font-weight: 600;
   color: var(--qms-text-primary);
   line-height: 1.35;
@@ -368,15 +307,16 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 }
 
 .stat-helper {
-  margin-top: 3px;
-  font-size: 12px;
+  margin-top: 2px;
+  font-size: 11.5px;
   color: var(--qms-text-secondary);
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
 .error-card {
-  border-color: var(--qms-danger-border);
+  grid-column: 1 / -1;
+  border: 1px solid var(--qms-danger-border);
   background: var(--qms-danger-soft);
 }
 
@@ -386,8 +326,8 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 }
 
 .sync-progress {
-  margin-top: 16px;
-  padding: 14px 16px;
+  margin-top: 14px;
+  padding: 12px 14px;
   background: var(--qms-brand-soft);
   border-radius: var(--qms-radius-inner);
   border: 1px solid var(--qms-brand-border);
@@ -396,9 +336,9 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 .progress-indicator {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   color: var(--qms-brand);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
 }
 
@@ -417,67 +357,23 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 }
 
 .sync-empty {
-  padding: 16px;
+  padding: 8px 0;
 }
 
-@media (max-width: 1200px) {
+@media (max-width: 900px) {
   .sync-info-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 768px) {
-  .sync-management-card {
-    border-radius: var(--qms-radius-inner);
-  }
-
-  .card-header-wrapper {
-    flex-wrap: wrap;
-  }
-
-  .card-header-icon {
-    width: 34px;
-    height: 34px;
-  }
-
-  .card-title {
-    font-size: 14.5px;
-  }
-
-  .card-subtitle {
-    font-size: 12px;
-  }
-
-  .card-header-action {
-    width: 100%;
-    margin-top: 8px;
-  }
-
-  .card-header-action .el-button {
-    width: 100%;
+@media (max-width: 520px) {
+  .sync-management-body {
+    padding: 14px 16px;
   }
 
   .sync-info-grid {
     grid-template-columns: 1fr;
     gap: 10px;
-  }
-
-  .sync-stat-card {
-    padding: 12px 14px;
-    gap: 10px;
-  }
-
-  .stat-icon {
-    width: 36px;
-    height: 36px;
-  }
-
-  .stat-value {
-    font-size: 15px;
-  }
-
-  .sync-progress {
-    padding: 12px;
   }
 }
 

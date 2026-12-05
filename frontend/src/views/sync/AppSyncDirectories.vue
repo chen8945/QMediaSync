@@ -23,7 +23,6 @@
           :options="statusFilterOptions"
           :size="isMobile ? 'small' : 'default'"
           aria-label="按状态筛选"
-          class="status-filter-segmented"
         />
       </div>
 
@@ -168,7 +167,6 @@
                     type="warning"
                     size="small"
                     plain
-                    :icon="RefreshRight"
                     :loading="row.startingMode === 'full'"
                     :disabled="row.startingMode === 'inc'"
                     aria-label="全量同步"
@@ -180,7 +178,6 @@
                     type="success"
                     size="small"
                     plain
-                    :icon="VideoPlay"
                     :loading="row.startingMode === 'inc'"
                     :disabled="row.startingMode === 'full'"
                     :aria-label="getStartButtonText(row)"
@@ -247,16 +244,31 @@
                     @click="openScrapePathDialog(row)"
                   />
                 </el-tooltip>
-                <el-tooltip content="删除同步目录" placement="top">
-                  <el-button
-                    class="qms-card-tool qms-card-tool--danger"
-                    circle
-                    :icon="Delete"
-                    :loading="row.deleting"
-                    aria-label="删除同步目录"
-                    @click="handleDelete(row)"
-                  />
-                </el-tooltip>
+                <InlineConfirmPopover
+                  title="确定要删除该同步目录吗？"
+                  :description="`不会删除已经同步的元数据和 STRM 文件，将删除同步目录“${row.local_path}”。`"
+                  confirm-text="确定删除"
+                  confirm-type="danger"
+                  placement="top-end"
+                  :loading="row.deleting"
+                  :disabled="Boolean(row.deleting)"
+                  @confirm="handleDelete(row)"
+                >
+                  <template #reference="{ open }">
+                    <span class="card-tool-trigger">
+                      <el-tooltip :disabled="open" content="删除同步目录" placement="top">
+                        <el-button
+                          class="qms-card-tool qms-card-tool--danger"
+                          circle
+                          :icon="Delete"
+                          :loading="row.deleting"
+                          :disabled="row.deleting"
+                          aria-label="删除同步目录"
+                        />
+                      </el-tooltip>
+                    </span>
+                  </template>
+                </InlineConfirmPopover>
               </div>
             </div>
           </template>
@@ -384,7 +396,6 @@ import {
 import { fetchScrapePaths } from '@/api/scrapePaths'
 import { parseHttpError } from '@/http/errors'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { showOperationResult as notifyOperationResult } from '@/utils/operationFeedback'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import EntityCard, { type EntityCardStatusTone } from '@/components/common/EntityCard.vue'
@@ -411,15 +422,13 @@ import {
   Plus,
   QuestionFilled,
   Refresh,
-  RefreshRight,
   Timer,
   User,
   Upload,
   VideoPause,
-  VideoPlay,
   Warning,
 } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
@@ -804,24 +813,13 @@ const handleEdit = (row: SyncDirectory) => {
 
 const handleDelete = async (row: SyncDirectory) => {
   if (row.deleting) return
+  row.deleting = true
   try {
-    await ElMessageBox.confirm(
-      `不会删除已经同步的元数据和 STRM 文件，确定要删除同步目录“${row.local_path}”吗？`,
-      '确认删除',
-      {
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
-        type: 'warning',
-      },
-    )
-
-    row.deleting = true
-
     const result = await deleteSyncPath(http, row.id)
     showOperationResult(result, '删除同步目录成功')
     void loadDirectories()
   } catch (error) {
-    if (!isMessageBoxCancelError(error)) reportRequestError(error, '删除同步目录失败')
+    reportRequestError(error, '删除同步目录失败')
   } finally {
     row.deleting = false
   }
@@ -1041,6 +1039,8 @@ onMounted(() => {
 .sync-directories-page {
   position: relative;
   min-height: 100%;
+  max-width: var(--qms-page-max-width, 1360px);
+  margin: 0 auto;
   padding: 0;
 }
 
@@ -1061,15 +1061,10 @@ onMounted(() => {
   margin-bottom: 16px;
 }
 
-.status-filter-segmented {
-  --el-segmented-bg-color: var(--qms-bg-track);
-  --el-segmented-item-hover-bg-color: var(--qms-bg-hover);
-}
-
 .directories-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-  gap: 18px;
+  grid-template-columns: repeat(auto-fill, minmax(316px, 1fr));
+  gap: 16px;
   margin-bottom: 20px;
 }
 
@@ -1214,19 +1209,23 @@ onMounted(() => {
   }
 }
 
+.directory-card :deep(.qms-entity-card__footer) {
+  padding: 12px 16px;
+}
+
 .card-footer {
   width: 100%;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .card-footer__primary,
 .card-footer__secondary {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -1234,10 +1233,18 @@ onMounted(() => {
   flex-wrap: wrap;
 }
 
+.card-footer__primary :deep(.el-button) {
+  padding: 5px 9px;
+}
+
 .card-footer__secondary {
   justify-content: flex-end;
   flex-wrap: nowrap;
   width: max-content;
+}
+
+.card-tool-trigger {
+  display: inline-flex;
 }
 
 .card-footer :deep(.el-button + .el-button) {
@@ -1354,6 +1361,10 @@ onMounted(() => {
 
   .card-path {
     font-size: 14px;
+  }
+
+  .directory-card :deep(.qms-entity-card__footer) {
+    padding: 10px 16px;
   }
 
   .card-footer {

@@ -111,4 +111,16 @@ describe('首页运行日志弹窗', () => {
       warnSpy.mockRestore()
     }
   })
+
+  it('使用提示卡片暴露稳定 .qms-usage-tips 类钩子，且圆形序号不混用 tabular-nums', async () => {
+    const wrapper = mountHome()
+    await flushPromises()
+
+    const tipsCard = wrapper.get('section.qms-usage-tips[aria-label="使用提示"]')
+    const badges = tipsCard.findAll('.notice-number')
+    expect(badges.map((badge) => badge.text())).toEqual(['1', '2', '3', '4', '5'])
+    badges.forEach((badge) => {
+      expect(badge.classes()).not.toContain('qms-tabular')
+    })
+  })
 })

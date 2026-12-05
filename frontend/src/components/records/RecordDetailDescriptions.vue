@@ -17,6 +17,16 @@ const props = withDefaults(
 )
 
 const DANGER_FIELD_KEYS = new Set(['fail_reason', 'ledger_error', 'failed_reason'])
+const MONO_FIELD_KEYS = new Set([
+  'id',
+  'path',
+  'file_path',
+  'local_path',
+  'remote_path',
+  'source_full_path',
+  'dest_full_path',
+  'tmdb_id',
+])
 const copyableKeySet = computed(() => new Set(props.copyableKeys))
 
 const getValue = (field: RecordDetailField<TRow>) => {
@@ -34,6 +44,9 @@ const isCopyable = (field: RecordDetailField<TRow>) => {
 
 const isDangerField = (field: RecordDetailField<TRow>) =>
   DANGER_FIELD_KEYS.has(field.key) && getValue(field) !== '-'
+
+const isMonoField = (field: RecordDetailField<TRow>) =>
+  MONO_FIELD_KEYS.has(field.key) || field.key.endsWith('_path')
 </script>
 
 <template>
@@ -57,6 +70,8 @@ const isDangerField = (field: RecordDetailField<TRow>) =>
               {
                 'record-detail__value--long': field.isLongText,
                 'record-detail__value--danger': isDangerField(field),
+                'qms-mono': isMonoField(field),
+                'record-detail__value--mono': isMonoField(field),
               },
             ]"
           >
@@ -102,6 +117,11 @@ const isDangerField = (field: RecordDetailField<TRow>) =>
   font-weight: 400;
 }
 
+.record-detail :deep(tbody tr:not(:first-child) > .el-descriptions__label.el-descriptions__cell) {
+  padding-top: 10px;
+  border-top: 1px solid var(--qms-hairline);
+}
+
 .record-detail :deep(.el-descriptions__content.el-descriptions__cell) {
   padding: 0 12px 10px 0;
   border: 0;
@@ -109,6 +129,10 @@ const isDangerField = (field: RecordDetailField<TRow>) =>
   color: var(--qms-text-primary);
   font-size: 13px;
   font-weight: 500;
+}
+
+.record-detail :deep(tbody tr:last-child > .el-descriptions__content.el-descriptions__cell) {
+  padding-bottom: 2px;
 }
 
 .record-detail__row {
@@ -129,6 +153,10 @@ const isDangerField = (field: RecordDetailField<TRow>) =>
 .record-detail__value--long {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+.record-detail__value--mono {
+  font-size: 12.5px;
 }
 
 .record-detail__value--danger {

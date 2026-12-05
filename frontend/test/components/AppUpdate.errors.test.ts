@@ -249,7 +249,7 @@ describe('更新页面请求反馈', () => {
       { version: 'v1.2.4', date: '', note: 'Release 1.2.4', url: 'https://example.test/124.zip' },
       ...releases,
     ]
-    const refreshButton = wrapper.findAll('button').find((btn) => btn.text().trim() === '刷新')
+    const refreshButton = wrapper.findAll('button').find((btn) => btn.text().trim() === '检查更新')
     expect(refreshButton).toBeDefined()
     await refreshButton!.trigger('click')
     await flushPromises()
@@ -258,8 +258,10 @@ describe('更新页面请求反馈', () => {
     expect(activeVersions().some((text) => text.includes('v1.2.4'))).toBe(false)
   })
 
-  it('版本更新操作按钮统一使用方圆按钮而不使用旧 round 胶囊样式', async () => {
+  it('仅配置单一更新渠道时隐藏渠道选择器，且操作按钮统一使用方圆按钮而不使用旧 round 胶囊样式', async () => {
     const { wrapper, click } = await setup()
+    expect(wrapper.find('.el-segmented').exists()).toBe(false)
+    expect(wrapper.find('.el-radio-group').exists()).toBe(false)
     const findBtn = (label: string) =>
       wrapper.findAll('button').find((btn) => btn.text().trim() === label)!
     expect(findBtn('手动下载').classes()).not.toContain('is-round')

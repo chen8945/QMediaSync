@@ -46,7 +46,7 @@ const handleLogDialogClose = () => {
       <HourlyStatsChart class="bento-chart-card" />
     </div>
 
-    <section class="qms-card notice-card" aria-label="使用提示">
+    <section class="qms-card qms-usage-tips notice-card" aria-label="使用提示">
       <div class="notice-card-header">
         <span class="notice-header-icon" aria-hidden="true">
           <el-icon><InfoFilled /></el-icon>
@@ -55,23 +55,23 @@ const handleLogDialogClose = () => {
       </div>
       <div class="qms-grouped-list notice-list">
         <div class="qms-grouped-row notice-item notice-important">
-          <span class="notice-number qms-tabular">1</span>
+          <span class="notice-number">1</span>
           <span>115 开放平台有频率限制，高频扫描可能触发限流，请按需开启定时任务。</span>
         </div>
         <div class="qms-grouped-row notice-item">
-          <span class="notice-number qms-tabular">2</span>
+          <span class="notice-number">2</span>
           <span>播放、下载与媒体提取等操作的总并发建议控制在 5 以内。</span>
         </div>
         <div class="qms-grouped-row notice-item">
-          <span class="notice-number qms-tabular">3</span>
+          <span class="notice-number">3</span>
           <span>建议将神医助手线程数设置为 1 或 2。</span>
         </div>
         <div class="qms-grouped-row notice-item">
-          <span class="notice-number qms-tabular">4</span>
+          <span class="notice-number">4</span>
           <span>刮削整理与 STRM 同步互不干扰，可在同步目录中按需关联触发。</span>
         </div>
         <div class="qms-grouped-row notice-item">
-          <span class="notice-number qms-tabular">5</span>
+          <span class="notice-number">5</span>
           <span>
             遇到问题请在
             <a
@@ -114,6 +114,8 @@ const handleLogDialogClose = () => {
 <style scoped>
 .home-container {
   width: 100%;
+  max-width: var(--qms-page-max-width, 1360px);
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -213,11 +215,17 @@ const handleLogDialogClose = () => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
+  box-sizing: border-box;
+  width: 20px;
   height: 20px;
-  background: var(--qms-bg-track, var(--el-fill-color-dark));
+  padding: 0;
+  margin-top: 1px;
+  background: var(--qms-bg-surface, var(--el-bg-color));
+  border: 1px solid var(--qms-border-default, var(--el-border-color));
   border-radius: 50%;
-  font-size: 11px;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
+  font-size: 12px;
+  line-height: 1;
   font-weight: 600;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
   flex-shrink: 0;
@@ -225,6 +233,7 @@ const handleLogDialogClose = () => {
 
 .notice-item.notice-important .notice-number {
   background: var(--qms-danger, var(--el-color-danger));
+  border-color: transparent;
   color: var(--qms-on-danger, var(--el-color-white));
 }
 

@@ -4,6 +4,8 @@ import { ElMessage } from 'element-plus'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingRow from '@/components/common/SettingRow.vue'
+import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
@@ -217,7 +219,7 @@ const handleExitSafeMode = () => {
       </section>
 
       <section class="appearance-section">
-        <div class="section-heading">主题配色</div>
+        <h2 class="qms-setting-group__title">主题配色</h2>
 
         <div class="theme-grid">
           <button
@@ -272,115 +274,103 @@ const handleExitSafeMode = () => {
         </div>
 
         <div class="qms-card follow-system-card">
-          <div class="qms-setting-row">
-            <div class="setting-copy">
-              <div class="setting-title">跟随系统外观</div>
-              <div class="setting-desc">
-                自动随设备浅色或深色模式切换（当前匹配：{{ resolvedTheme.label }}）
-              </div>
-            </div>
+          <SettingRow
+            label="跟随系统外观"
+            :description="`自动随设备浅色或深色模式切换（当前匹配：${resolvedTheme.label}）`"
+          >
             <el-switch v-model="followSystem" aria-label="跟随系统外观" />
-          </div>
+          </SettingRow>
         </div>
       </section>
 
-      <section class="appearance-section">
-        <div class="section-heading">自定义样式 (CSS)</div>
+      <SettingSection title="自定义样式 (CSS)">
+        <SettingRow
+          label="启用自定义样式"
+          description="仅保存在当前浏览器，不影响其他设备。可随时关闭开关对比效果。"
+        >
+          <el-switch v-model="customCssSwitch" aria-label="启用自定义样式" />
+        </SettingRow>
 
-        <div class="qms-card custom-css-card">
-          <div class="qms-setting-row">
-            <div class="setting-copy">
-              <div class="setting-title">启用自定义样式</div>
-              <div class="setting-desc">
-                仅保存在当前浏览器，不影响其他设备。可随时关闭开关对比效果。
-              </div>
-            </div>
-            <el-switch v-model="customCssSwitch" aria-label="启用自定义样式" />
-          </div>
+        <div class="custom-css-body">
+          <p class="custom-css-hint">
+            点击「应用样式」后才会生效。若误写样式导致页面异常，在网址末尾加上
+            <code class="qms-mono">?safe_theme=1</code> 即可临时跳过并恢复默认（登录页不受影响）。
+          </p>
 
-          <div class="custom-css-body">
-            <p class="custom-css-hint">
-              点击「应用样式」后才会生效。若误写样式导致页面异常，在网址末尾加上
-              <code class="qms-mono">?safe_theme=1</code> 即可临时跳过并恢复默认（登录页不受影响）。
-            </p>
-
-            <textarea
-              v-model="draftCss"
-              class="custom-css-editor qms-mono"
-              rows="7"
-              spellcheck="false"
-              aria-label="自定义 CSS 样式内容"
-              placeholder=".qms-shell {
+          <textarea
+            v-model="draftCss"
+            class="custom-css-editor qms-mono"
+            rows="7"
+            spellcheck="false"
+            aria-label="自定义 CSS 样式内容"
+            placeholder=".qms-shell {
   --qms-brand: #5856d6;
   --qms-radius-card: 14px;
 }"
-            />
+          />
 
-            <div class="editor-meta">
-              <span class="editor-bytes qms-tabular" :class="{ 'is-over-limit': isOverSizeLimit }">
-                已用 {{ formatBytes(draftValidation.bytes) }} / 32 KB
+          <div class="editor-meta">
+            <span class="editor-bytes qms-tabular" :class="{ 'is-over-limit': isOverSizeLimit }">
+              已用 {{ formatBytes(draftValidation.bytes) }} / 32 KB
+            </span>
+            <span v-if="hasUnsavedCss" class="editor-dirty">内容已修改，点击「应用样式」生效</span>
+          </div>
+
+          <SettingsFeedbackAlert :status="errorFeedback" :closable="false" />
+
+          <SettingsFeedbackAlert :status="warningFeedback" :closable="false" />
+
+          <ResponsiveActionBar :is-mobile="checkIsMobile" embedded class="custom-css-actions">
+            <template #actions>
+              <el-button type="primary" @click="handleApplyCss">应用样式</el-button>
+              <el-button @click="handleResetCss">恢复默认</el-button>
+              <CopyTextButton
+                :text="draftCss"
+                label="复制样式"
+                copied-label="已复制"
+                success-message="自定义样式已复制到剪贴板"
+                aria-label="复制自定义 CSS 样式"
+                size="default"
+                type="default"
+                :link="false"
+                :disabled="!hasCopyableCss"
+              />
+              <el-button @click="triggerImportCss">导入样式</el-button>
+              <el-button :disabled="!hasExportableCss" @click="handleExportCss">
+                导出样式
+              </el-button>
+            </template>
+          </ResponsiveActionBar>
+          <input
+            ref="fileInputRef"
+            type="file"
+            accept=".css,text/css"
+            class="sr-only-input"
+            @change="handleImportFile"
+          />
+
+          <div class="qms-grouped-list token-hints">
+            <div class="qms-grouped-row">
+              <span class="token-hint-label">常用配色变量</span>
+              <span class="token-hint-value qms-mono">
+                --qms-brand · --qms-bg-canvas · --qms-bg-surface
               </span>
-              <span v-if="hasUnsavedCss" class="editor-dirty"
-                >内容已修改，点击「应用样式」生效</span
-              >
             </div>
-
-            <SettingsFeedbackAlert :status="errorFeedback" :closable="false" />
-
-            <SettingsFeedbackAlert :status="warningFeedback" :closable="false" />
-
-            <ResponsiveActionBar :is-mobile="checkIsMobile" class="custom-css-actions">
-              <template #actions>
-                <el-button type="primary" @click="handleApplyCss">应用样式</el-button>
-                <el-button @click="handleResetCss">恢复默认</el-button>
-                <CopyTextButton
-                  :text="draftCss"
-                  label="复制样式"
-                  copied-label="已复制"
-                  success-message="自定义样式已复制到剪贴板"
-                  aria-label="复制自定义 CSS 样式"
-                  size="default"
-                  type="default"
-                  :link="false"
-                  :disabled="!hasCopyableCss"
-                />
-                <el-button @click="triggerImportCss">导入样式</el-button>
-                <el-button :disabled="!hasExportableCss" @click="handleExportCss">
-                  导出样式
-                </el-button>
-              </template>
-            </ResponsiveActionBar>
-            <input
-              ref="fileInputRef"
-              type="file"
-              accept=".css,text/css"
-              class="sr-only-input"
-              @change="handleImportFile"
-            />
-
-            <div class="qms-grouped-list token-hints">
-              <div class="qms-grouped-row">
-                <span class="token-hint-label">常用配色变量</span>
-                <span class="token-hint-value qms-mono">
-                  --qms-brand · --qms-bg-canvas · --qms-bg-surface
-                </span>
-              </div>
-              <div class="qms-grouped-row">
-                <span class="token-hint-label">圆角与布局</span>
-                <span class="token-hint-value qms-mono">
-                  --qms-radius-card · --qms-radius-inner · --qms-sidebar-width
-                </span>
-              </div>
-              <div class="qms-grouped-row">
-                <span class="token-hint-label">按页面定制</span>
-                <span class="token-hint-value qms-mono">
-                  [data-qms-page="home"] .qms-card { ... }
-                </span>
-              </div>
+            <div class="qms-grouped-row">
+              <span class="token-hint-label">圆角与布局</span>
+              <span class="token-hint-value qms-mono">
+                --qms-radius-card · --qms-radius-inner · --qms-sidebar-width
+              </span>
+            </div>
+            <div class="qms-grouped-row">
+              <span class="token-hint-label">按页面定制</span>
+              <span class="token-hint-value qms-mono">
+                [data-qms-page="home"] .qms-card { ... }
+              </span>
             </div>
           </div>
         </div>
-      </section>
+      </SettingSection>
     </div>
 
     <SettingsDirtyBar
@@ -408,14 +398,7 @@ const handleExitSafeMode = () => {
 .appearance-section {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-}
-
-.section-heading {
-  padding: 0 4px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--qms-text-secondary);
+  gap: 10px;
 }
 
 .safe-mode-card {
@@ -570,27 +553,8 @@ const handleExitSafeMode = () => {
   color: var(--qms-text-secondary);
 }
 
-.follow-system-card,
-.custom-css-card {
+.follow-system-card {
   overflow: hidden;
-}
-
-.setting-copy {
-  min-width: 0;
-  flex: 1 1 240px;
-}
-
-.setting-title {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--qms-text-primary);
-}
-
-.setting-desc {
-  margin-top: 3px;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--qms-text-secondary);
 }
 
 .custom-css-body {
@@ -657,11 +621,8 @@ const handleExitSafeMode = () => {
 }
 
 .custom-css-actions {
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+  padding: 4px 0 0;
+  border-top: 0;
 }
 
 .sr-only-input {

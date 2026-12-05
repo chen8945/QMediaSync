@@ -33,13 +33,30 @@
         <div class="user-menu-identity">{{ username || '用户' }}</div>
         <div class="user-menu-divider" role="separator" />
         <button
+          v-if="!confirmingLogout"
           type="button"
           class="user-menu-item user-menu-item--danger"
           role="menuitem"
-          @click="handleLogoutClick"
+          @click="confirmingLogout = true"
         >
           退出登录
         </button>
+        <div v-else class="user-menu-confirm" role="alertdialog" aria-label="确认退出登录">
+          <div class="user-menu-confirm__title">确认退出登录？</div>
+          <div class="user-menu-confirm__actions">
+            <el-button size="small" :disabled="loggingOut" @click="confirmingLogout = false">
+              取消
+            </el-button>
+            <el-button
+              type="danger"
+              size="small"
+              :loading="loggingOut"
+              @click="handleConfirmLogout"
+            >
+              确认退出
+            </el-button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -49,11 +66,17 @@
 import { onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { Menu, User } from '@element-plus/icons-vue'
 
-defineProps<{
-  title: string
-  username: string
-  isMenuOpen: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    title: string
+    username: string
+    isMenuOpen: boolean
+    loggingOut?: boolean
+  }>(),
+  {
+    loggingOut: false,
+  },
+)
 
 const emit = defineEmits<{
   toggleMenu: []
@@ -62,17 +85,24 @@ const emit = defineEmits<{
 
 const userMenuRef = useTemplateRef<HTMLElement>('userMenuRef')
 const userMenuOpen = ref(false)
+const confirmingLogout = ref(false)
 
 const closeUserMenu = () => {
+  if (props.loggingOut) return
   userMenuOpen.value = false
+  confirmingLogout.value = false
 }
 
 const toggleUserMenu = () => {
+  if (props.loggingOut) return
   userMenuOpen.value = !userMenuOpen.value
+  if (!userMenuOpen.value) {
+    confirmingLogout.value = false
+  }
 }
 
-const handleLogoutClick = () => {
-  closeUserMenu()
+const handleConfirmLogout = () => {
+  if (props.loggingOut) return
   emit('logout')
 }
 
@@ -93,10 +123,21 @@ watch(userMenuOpen, (open) => {
     document.addEventListener('keydown', handleKeydown)
     document.addEventListener('pointerdown', handlePointerDown, true)
   } else {
+    confirmingLogout.value = false
     document.removeEventListener('keydown', handleKeydown)
     document.removeEventListener('pointerdown', handlePointerDown, true)
   }
 })
+
+watch(
+  () => props.loggingOut,
+  (next, prev) => {
+    if (prev && !next) {
+      userMenuOpen.value = false
+      confirmingLogout.value = false
+    }
+  },
+)
 
 onUnmounted(() => {
   document.removeEventListener('keydown', handleKeydown)
@@ -180,9 +221,9 @@ onUnmounted(() => {
   top: calc(100% + 6px);
   right: 0;
   z-index: 900;
-  min-width: 148px;
+  min-width: 176px;
   padding: 6px;
-  border-radius: var(--qms-radius-inner, 12px);
+  border-radius: 14px;
   border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
   background: var(--qms-bg-surface, var(--el-bg-color));
   box-shadow: var(--qms-shadow-pop);
@@ -226,6 +267,29 @@ onUnmounted(() => {
 
 .user-menu-item--danger:hover {
   background: var(--qms-danger-soft, var(--el-color-danger-light-9));
+}
+
+.user-menu-confirm {
+  padding: 6px 8px 4px;
+}
+
+.user-menu-confirm__title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
+}
+
+.user-menu-confirm__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.user-menu-confirm__actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 @media (min-width: 769px) {

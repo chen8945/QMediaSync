@@ -31,8 +31,12 @@ describe('STRM 后处理结果', () => {
       global: {
         directives: { loading: () => {} },
         stubs: {
-          ElDialog: { template: '<div><slot /></div>' },
+          ElDialog: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
           ElButton: { template: '<button><slot /></button>' },
+          ElTag: {
+            props: ['type'],
+            template: '<span class="el-tag" :data-type="type"><slot /></span>',
+          },
           ElTable: defineComponent({
             props: ['data'],
             setup(props, { slots }) {
@@ -65,7 +69,12 @@ describe('STRM 后处理结果', () => {
       },
     })
     await flushPromises()
+    expect(wrapper.find('[data-title="STRM 处理结果"]').exists()).toBe(true)
+    expect(wrapper.find('.strm-results-dialog__table-wrap').exists()).toBe(true)
     expect(wrapper.find('.qms-table').exists()).toBe(true)
+    expect(wrapper.get('.strm-results-dialog__id').text()).toBe('#5')
+    expect(wrapper.get('.strm-results-dialog__id').classes()).toContain('qms-mono')
+    expect(wrapper.get('.el-tag').attributes('data-type')).toBe('success')
     expect(get).toHaveBeenLastCalledWith('/api/strm/tasks', {
       params: expect.objectContaining({ sync_path_id: 8, page_size: 20 }),
     })
@@ -97,7 +106,8 @@ describe('STRM 后处理结果', () => {
       params: expect.objectContaining({ parent_task_id: 5 }),
     })
     expect(wrapper.text()).toContain('已跳过')
-    expect(wrapper.text()).toContain('视频文件小于最小大小要求')
+    expect(wrapper.get('.el-tag').attributes('data-type')).toBe('warning')
+    expect(wrapper.get('.strm-results-dialog__skip-reason').text()).toBe('视频文件小于最小大小要求')
     get.mockResolvedValueOnce({
       status: 200,
       data: {
@@ -137,8 +147,12 @@ describe('STRM 后处理结果', () => {
       global: {
         directives: { loading: () => {} },
         stubs: {
-          ElDialog: { template: '<div><slot /></div>' },
+          ElDialog: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
           ElButton: { template: '<button><slot /></button>' },
+          ElTag: {
+            props: ['type'],
+            template: '<span class="el-tag" :data-type="type"><slot /></span>',
+          },
           ElTable: { template: '<div class="qms-table" />' },
           ElTableColumn: true,
           ResponsivePagination: true,

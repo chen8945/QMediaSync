@@ -89,7 +89,7 @@ const setup = async (hash = '#emby', existing = true, initialLibraries?: APIResp
     global: {
       plugins: [router],
       provide: { [httpKey]: axios.create({ adapter }) },
-      stubs: { PageHeader: true, RouterLink: true },
+      stubs: { RouterLink: true },
     },
   })
   await flushPromises()
@@ -99,9 +99,10 @@ const setup = async (hash = '#emby', existing = true, initialLibraries?: APIResp
       .find((item) => item.props('serverType') === product)!
   const tab = async (label: string) => {
     await wrapper
-      .findAll('[role="tab"]')
+      .findAll('.el-segmented__item')
       .find((item) => item.text() === label)!
-      .trigger('click')
+      .get('input')
+      .setValue(true)
     await flushPromises()
   }
   return { wrapper, router, configs, adapter, saveReply, statusReply, libraryReply, panel, tab }
@@ -436,10 +437,10 @@ describe('媒体库标签与独立表单', () => {
 
   it('深链与无效 hash 正确定位，状态显示模式/格式化时间并隐藏内部错误', async () => {
     const { router, wrapper } = await setup('#unknown')
-    expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('Emby')
+    expect(wrapper.get('.el-segmented__item.is-selected').text()).toBe('Emby')
     await router.replace('/settings/media-library#jellyfin')
     await flushPromises()
-    expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('Jellyfin')
+    expect(wrapper.get('.el-segmented__item.is-selected').text()).toBe('Jellyfin')
     const sync = mount(MediaSyncStatus, {
       props: {
         productName: 'Jellyfin',
@@ -462,13 +463,15 @@ describe('媒体库标签与独立表单', () => {
     expect(sync.get('button').attributes('disabled')).toBeDefined()
   })
 
-  it('Webhook 配置卡片禁用 hover 阴影过渡', async () => {
+  it('Webhook 配置分区采用静态卡片容器，不启用 hover 阴影过渡', async () => {
     const { panel } = await setup('#emby')
-    const webhookCard = panel('emby')
-      .findAllComponents({ name: 'ElCard' })
-      .find((card) => card.classes().includes('webhook-card'))
-    expect(webhookCard).toBeDefined()
-    expect(webhookCard!.props('shadow')).toBe('never')
+    const webhookCard = panel('emby').get('.webhook-section .qms-card')
+    expect(webhookCard.classes()).not.toContain('is-hover-shadow')
+    expect(
+      panel('emby')
+        .findAllComponents({ name: 'ElCard' })
+        .every((card) => card.props('shadow') !== 'hover'),
+    ).toBe(true)
   })
 
   it('API Key 输入框使用密码遮掩与可见切换，通知链接复用 CopyTextButton', async () => {

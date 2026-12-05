@@ -9,7 +9,6 @@ import {
   ElSegmented,
   ElSelect,
   ElSwitch,
-  type MessageBoxData,
 } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
@@ -131,12 +130,24 @@ const clickButton = async (wrapper: VueWrapper, label: string) => {
 
 const confirmStop = async (wrapper: VueWrapper) => {
   await clickButton(wrapper, '停止刮削')
-  const popover = document.body.querySelector('.qms-inline-confirm')
+  const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="停止"]')
   expect(popover, '停止确认气泡').toBeTruthy()
   const confirm = Array.from(popover!.querySelectorAll('button')).find(
     (button) => button.textContent?.trim() === '停止',
   )
   expect(confirm, '确认停止').toBeDefined()
+  confirm!.click()
+  await flushPromises()
+}
+
+const confirmDelete = async (wrapper: VueWrapper) => {
+  await clickButton(wrapper, '删除刮削目录')
+  const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
+  expect(popover, '删除确认气泡').toBeTruthy()
+  const confirm = Array.from(popover!.querySelectorAll('button')).find(
+    (button) => button.textContent?.trim() === '确定删除',
+  )
+  expect(confirm, '确定删除').toBeDefined()
   confirm!.click()
   await flushPromises()
 }
@@ -534,7 +545,7 @@ describe('刮削目录列表', () => {
       const wrapper = await mountPage(AppScrapePathes, http)
       await clickButton(wrapper, '停止刮削')
       if (mode === 'button') {
-        const popover = document.body.querySelector('.qms-inline-confirm')
+        const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="停止"]')
         expect(popover, '停止确认气泡').toBeTruthy()
         const cancel = Array.from(popover!.querySelectorAll('button')).find(
           (button) => button.textContent?.trim() === '取消',
@@ -613,8 +624,7 @@ describe('刮削目录列表', () => {
   })
 
   it('删除失败保留目录且不刷新列表', async () => {
-    // 当前 Element Plus 将返回类型声明成交叉类型，confirm 运行时仍返回动作字符串。
-    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
+    const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
     const http = createHTTP()
     http.delete.mockResolvedValue({
       status: 500,
@@ -627,15 +637,58 @@ describe('刮削目录列表', () => {
       },
     })
     const wrapper = await mountPage(AppScrapePathes, http)
-    await clickButton(wrapper, '删除刮削目录')
+    await confirmDelete(wrapper)
+    expect(confirmSpy).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('/media')
     expect(http.get).toHaveBeenCalledTimes(2)
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('请求处理失败')
   })
 
+  it.each(['button', 'escape'] as const)(
+    '删除刮削目录使用就地气泡确认，通过 %s 取消不发送请求且不弹 ElMessageBox',
+    async (mode) => {
+      const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
+      const http = createHTTP()
+      const wrapper = await mountPage(AppScrapePathes, http)
+      await clickButton(wrapper, '删除刮削目录')
+      const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
+      expect(popover, '删除确认气泡').toBeTruthy()
+      if (mode === 'button') {
+        const cancel = Array.from(popover!.querySelectorAll('button')).find(
+          (button) => button.textContent?.trim() === '取消',
+        )!
+        cancel.click()
+      } else {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      }
+      await flushPromises()
+      expect(confirmSpy).not.toHaveBeenCalled()
+      expect(http.delete).not.toHaveBeenCalled()
+    },
+  )
+
+  it('删除刮削目录在途时显示 loading、禁用按钮并防止重入', async () => {
+    const deleteDeferred = createDeferred<ReturnType<typeof success>>()
+    const http = createHTTP()
+    http.delete.mockReturnValueOnce(deleteDeferred.promise)
+    const wrapper = await mountPage(AppScrapePathes, http)
+
+    await confirmDelete(wrapper)
+    const deleteBtn = wrapper.get('button[aria-label="删除刮削目录"]')
+    expect(deleteBtn.classes()).toContain('is-loading')
+    expect(deleteBtn.attributes('disabled')).toBeDefined()
+    await deleteBtn.trigger('click')
+    await flushPromises()
+    expect(http.delete).toHaveBeenCalledTimes(1)
+
+    deleteDeferred.resolve(success())
+    await flushPromises()
+    expect(deleteBtn.classes()).not.toContain('is-loading')
+  })
+
   it('删除已提交的应用警告与后续列表读取失败分别报告', async () => {
-    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
+    const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
     const http = createHTTP()
     const wrapper = await mountPage(AppScrapePathes, http)
     const warning = '目录已删除，但定时任务应用失败，请重试'
@@ -644,8 +697,9 @@ describe('刮削目录列表', () => {
       data: { status: 200, data: null, warnings: [warning] },
     })
     http.get.mockRejectedValueOnce(failure(400, '目录列表读取失败'))
-    await clickButton(wrapper, '删除刮削目录')
+    await confirmDelete(wrapper)
 
+    expect(confirmSpy).not.toHaveBeenCalled()
     expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(warning)
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('目录列表读取失败')
     expect(ElMessage.success).not.toHaveBeenCalled()

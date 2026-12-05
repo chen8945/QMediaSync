@@ -15,12 +15,33 @@
           />
         </div>
         <div class="sync-batch-bar">
-          <el-checkbox v-model="batchMode" size="default">批量选择</el-checkbox>
-          <span v-if="batchMode" class="sync-batch-count qms-tabular">
-            已选 {{ selectedIds.length }} 条
-          </span>
+          <el-button
+            :type="batchMode ? 'primary' : undefined"
+            :plain="batchMode"
+            size="small"
+            @click="batchMode = !batchMode"
+          >
+            {{ batchMode ? '完成' : '批量删除' }}
+          </el-button>
+        </div>
+      </div>
+
+      <div v-if="batchMode" class="sync-batch-strip" role="region" aria-label="批量删除操作栏">
+        <div class="sync-batch-strip__left">
+          <span class="sync-batch-count qms-tabular">已选 {{ selectedIds.length }} 条</span>
+          <el-button
+            v-if="hasDeletableRecords"
+            link
+            type="primary"
+            size="small"
+            :disabled="hasActiveDeleteMutation"
+            @click="toggleSelectAllRecords"
+          >
+            全选
+          </el-button>
+        </div>
+        <div class="sync-batch-strip__actions">
           <InlineConfirmPopover
-            v-if="batchMode"
             :title="`确认删除选中的 ${selectedIds.length} 条同步记录？`"
             description="仅删除同步历史记录，不影响网盘与本地媒体文件。"
             confirm-text="确定删除"
@@ -31,8 +52,7 @@
           >
             <template #reference>
               <el-button
-                type="danger"
-                plain
+                class="qms-btn-tinted-danger"
                 size="small"
                 :disabled="selectedIds.length === 0 || hasActiveDeleteMutation"
                 :loading="batchDeleteLoading"
@@ -43,6 +63,7 @@
           </InlineConfirmPopover>
         </div>
       </div>
+
       <ResponsiveRecordTable
         ref="recordTableRef"
         class="sync-table"
@@ -53,12 +74,10 @@
         :is-mobile="isMobileView"
         :empty-text="statusFilter === 'all' ? '暂无记录' : '当前页无符合条件的同步记录'"
         :expanded-row-keys="pageState.expandedRowKeys"
-        show-all-details
         :detail-columns="3"
         :detail-copyable-keys="syncDetailCopyableKeys"
         :show-selection="batchMode"
         :selectable="isDeletableRecord"
-        :height="isMobileView ? 'calc(100vh - 250px)' : 'calc(100vh - 350px)'"
         @selection-change="handleSelectionChange"
         @expand-change="handleExpandChange"
       >
@@ -74,15 +93,117 @@
             </el-empty>
           </div>
         </template>
+        <template #expand="{ row }">
+          <div class="qms-detail-card sync-detail-card">
+            <div class="sync-detail-section sync-detail-metrics">
+              <div class="sync-detail-metric">
+                <div class="qms-detail-label">状态</div>
+                <div class="qms-detail-val">{{ getSyncTaskStatusText(row.status) }}</div>
+              </div>
+              <div class="sync-detail-metric">
+                <div class="qms-detail-label">生成耗时</div>
+                <div class="qms-detail-val qms-tabular sync-detail-duration-accent">
+                  {{
+                    getSyncGenerationDuration(
+                      row.start_time,
+                      row.end_time,
+                      row.generation_duration_ms,
+                    )
+                  }}
+                </div>
+              </div>
+              <div class="sync-detail-metric">
+                <div class="qms-detail-label">总耗时</div>
+                <div class="qms-detail-val qms-tabular">
+                  {{ getSyncTotalDuration(row.start_time, row.end_time, row) }}
+                </div>
+              </div>
+              <div class="sync-detail-metric">
+                <div class="qms-detail-label">文件记录更新</div>
+                <div class="qms-detail-val">{{ getSyncLedgerStatusText(row.ledger_status) }}</div>
+              </div>
+              <template v-if="isMobileView">
+                <div class="sync-detail-metric">
+                  <div class="qms-detail-label">开始时间</div>
+                  <div class="qms-detail-val qms-tabular">
+                    {{ row.start_time ? formatDateTime(row.start_time) : '-' }}
+                  </div>
+                </div>
+                <div class="sync-detail-metric">
+                  <div class="qms-detail-label">结束时间</div>
+                  <div class="qms-detail-val qms-tabular">
+                    {{ row.end_time ? formatDateTime(row.end_time) : '-' }}
+                  </div>
+                </div>
+              </template>
+            </div>
+
+            <div class="sync-detail-section sync-detail-summary">
+              <div class="sync-detail-field">
+                <div class="qms-detail-label">统计</div>
+                <div class="qms-detail-val qms-tabular">{{ getSyncStatsSummary(row) }}</div>
+              </div>
+              <div class="sync-detail-field">
+                <div class="qms-detail-label">处理结果</div>
+                <div class="qms-detail-val">{{ getSyncScanSummary(row.scan_result) }}</div>
+              </div>
+              <div class="sync-detail-paths">
+                <div class="sync-detail-field">
+                  <div class="qms-detail-label">网盘路径</div>
+                  <div class="sync-detail-copy-row">
+                    <span class="qms-detail-val qms-mono">{{ row.remote_path || '-' }}</span>
+                    <CopyTextButton
+                      v-if="row.remote_path"
+                      :text="row.remote_path"
+                      icon-only
+                      aria-label="复制网盘路径"
+                    />
+                  </div>
+                </div>
+                <div class="sync-detail-field">
+                  <div class="qms-detail-label">本地路径</div>
+                  <div class="sync-detail-copy-row">
+                    <span class="qms-detail-val qms-mono">{{ row.local_path || '-' }}</span>
+                    <CopyTextButton
+                      v-if="row.local_path"
+                      :text="row.local_path"
+                      icon-only
+                      aria-label="复制本地路径"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="sync-detail-section sync-detail-diagnostics">
+              <div class="sync-detail-field">
+                <div class="qms-detail-label">缺项清理</div>
+                <div class="qms-detail-val">{{ getSyncCleanupSummary(row) || '-' }}</div>
+              </div>
+              <div v-if="row.ledger_error" class="sync-detail-field">
+                <div class="qms-detail-label">文件记录更新原因</div>
+                <div class="sync-detail-copy-row">
+                  <span class="qms-detail-val sync-detail-error">{{ row.ledger_error }}</span>
+                  <CopyTextButton
+                    :text="row.ledger_error"
+                    icon-only
+                    aria-label="复制文件记录更新原因"
+                  />
+                </div>
+              </div>
+              <div v-if="row.fail_reason" class="sync-detail-field">
+                <div class="qms-detail-label">失败原因</div>
+                <div class="sync-detail-copy-row">
+                  <span class="qms-detail-val sync-detail-error">{{ row.fail_reason }}</span>
+                  <CopyTextButton :text="row.fail_reason" icon-only aria-label="复制失败原因" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </template>
         <template #actions="{ row }">
           <div class="sync-row-actions">
-            <el-button
-              type="primary"
-              :icon="View"
-              size="small"
-              link
-              @click="viewTaskDetail(row.id)"
-            >
+            <el-button type="primary" size="small" link @click="viewTaskDetail(row.id)">
               <span>详情</span>
             </el-button>
             <InlineConfirmPopover
@@ -99,7 +220,6 @@
               <template #reference>
                 <el-button
                   type="danger"
-                  :icon="Delete"
                   size="small"
                   link
                   :disabled="hasActiveDeleteMutation"
@@ -139,7 +259,9 @@
         <template #cell-local_path="{ row }">
           <div class="sync-path-cell">
             <span class="sync-path-cell__route qms-mono">
-              {{ row.remote_path || '-' }} => {{ row.local_path || '-' }}
+              <span class="sync-path-cell__source">{{ row.remote_path || '-' }}</span>
+              <span class="sync-path-cell__arrow" aria-hidden="true">→</span>
+              <span class="sync-path-cell__target">{{ row.local_path || '-' }}</span>
             </span>
           </div>
         </template>
@@ -161,6 +283,7 @@
 </template>
 
 <script setup lang="ts">
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
@@ -206,7 +329,6 @@ import {
 } from '@/utils/syncTaskStatusUtils'
 import { formatDateTime } from '@/utils/timeUtils'
 import { showOperationResult as notifyOperationResult } from '@/utils/operationFeedback'
-import { Delete, View } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import {
   computed,
@@ -255,7 +377,10 @@ const pageState = pageStateStore.getPageState('sync-records', {
 })
 const { initialLoading, isRefreshing, runRefresh } = useBackgroundRefresh()
 const pageContainerRef = useTemplateRef<HTMLElement>('pageContainerRef')
-const recordTableRef = useTemplateRef<{ clearSelection?: () => void }>('recordTableRef')
+const recordTableRef = useTemplateRef<{
+  clearSelection?: () => void
+  toggleAllSelection?: () => void
+}>('recordTableRef')
 const getPageScrollContainer = () =>
   pageContainerRef.value?.closest<HTMLElement>('.main-content') ?? pageContainerRef.value
 const syncRecords = ref<SyncRecord[]>([])
@@ -306,6 +431,20 @@ const isEmptyFilteredResult = computed(
 const resetStatusFilter = () => {
   statusFilter.value = 'all'
 }
+
+const hasDeletableRecords = computed(() => filteredSyncRecords.value.some(isDeletableRecord))
+
+const toggleSelectAllRecords = () => {
+  recordTableRef.value?.toggleAllSelection?.()
+}
+
+const getSyncStatsSummary = (row: SyncRecord) =>
+  `总文件 ${row.processed_files}，STRM ${row.created_strm}，元数据：下载 ${row.downloaded_meta} / 上传 ${row.uploaded_meta}，媒体库：${getEmbyRefreshDecision({ createdStrm: row.created_strm, downloadedMeta: row.downloaded_meta, status: row.status }).label}`
+
+const getSyncCleanupSummary = (row: SyncRecord) =>
+  [getSyncCleanupText(row.scan_result?.cleanup_status), row.scan_result?.cleanup_reason]
+    .filter(Boolean)
+    .join('：')
 
 // 批量删除相关状态
 const batchMode = ref(false)
@@ -464,8 +603,7 @@ const syncRecordColumns: RecordColumn<SyncRecord>[] = [
     detailField: {
       key: 'stats',
       label: '统计',
-      value: (row) =>
-        `总文件 ${row.processed_files}，STRM ${row.created_strm}，元数据：下载 ${row.downloaded_meta} / 上传 ${row.uploaded_meta}，媒体库：${getEmbyRefreshDecision({ createdStrm: row.created_strm, downloadedMeta: row.downloaded_meta, status: row.status }).label}`,
+      value: (row) => getSyncStatsSummary(row),
       span: 3,
     },
   },
@@ -530,10 +668,7 @@ const syncRecordColumns: RecordColumn<SyncRecord>[] = [
     detailField: {
       key: 'cleanup',
       label: '缺项清理',
-      value: (row) =>
-        [getSyncCleanupText(row.scan_result?.cleanup_status), row.scan_result?.cleanup_reason]
-          .filter(Boolean)
-          .join('：'),
+      value: (row) => getSyncCleanupSummary(row),
       span: 3,
       isLongText: true,
     },
@@ -920,13 +1055,29 @@ watch(statusFilter, () => {
   scrollbar-width: thin;
 }
 
-.status-filter-segmented {
-  --el-segmented-bg-color: var(--qms-bg-track);
-  --el-segmented-item-hover-bg-color: var(--qms-bg-hover);
-}
-
 .sync-batch-bar {
   flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sync-batch-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 10px 16px;
+  margin-bottom: 12px;
+  border-radius: var(--qms-radius-inner);
+  background: var(--qms-brand-soft);
+  border: 1px solid var(--qms-brand-border);
+}
+
+.sync-batch-strip__left,
+.sync-batch-strip__actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -934,8 +1085,9 @@ watch(statusFilter, () => {
 }
 
 .sync-batch-count {
-  color: var(--qms-text-secondary);
-  font-size: 12.5px;
+  color: var(--qms-text-primary);
+  font-size: 13px;
+  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -943,12 +1095,65 @@ watch(statusFilter, () => {
   padding: 12px 0;
 }
 
+.sync-detail-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.sync-detail-section + .sync-detail-section {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--qms-hairline);
+}
+
+.sync-detail-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+
+.sync-detail-summary,
+.sync-detail-diagnostics {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sync-detail-paths {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+
+.sync-detail-metric,
+.sync-detail-field {
+  min-width: 0;
+}
+
+.sync-detail-duration-accent {
+  color: var(--qms-brand);
+  font-weight: 600;
+}
+
+.sync-detail-copy-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sync-detail-error {
+  color: var(--qms-danger);
+}
+
 .sync-row-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
-  gap: 4px;
+  justify-content: flex-end;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -979,6 +1184,19 @@ watch(statusFilter, () => {
   overflow-wrap: anywhere;
 }
 
+.sync-path-cell__source {
+  color: var(--qms-text-secondary);
+}
+
+.sync-path-cell__arrow {
+  margin: 0 6px;
+  color: var(--qms-text-muted);
+}
+
+.sync-path-cell__target {
+  color: var(--qms-text-primary);
+}
+
 .sync-sub-status {
   color: var(--qms-text-muted);
 }
@@ -988,6 +1206,19 @@ watch(statusFilter, () => {
   .sync-toolbar {
     padding: 10px 12px;
     gap: 8px;
+  }
+
+  .sync-batch-strip {
+    padding: 8px 12px;
+  }
+
+  .sync-detail-metrics,
+  .sync-detail-paths {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .sync-row-actions {
+    justify-content: center;
   }
 
   .status-filter-bar {

@@ -1,13 +1,6 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import axios, { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
-import {
-  ElButton,
-  ElDialog,
-  ElMessage,
-  ElMessageBox,
-  ElSegmented,
-  type MessageBoxData,
-} from 'element-plus'
+import { ElButton, ElDialog, ElMessage, ElMessageBox, ElSegmented } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppCloudAccounts from '@/views/accounts/AppCloudAccounts.vue'
 import V115AuthorizationChangeDialog from '@/components/cloud-auth/V115AuthorizationChangeDialog.vue'
@@ -127,10 +120,20 @@ const click = async (wrapper: VueWrapper, text: string) => {
 const confirmAuthorize = async (wrapper: VueWrapper) => {
   await click(wrapper, '授权')
   const confirm = wrapper
-    .get('.qms-inline-confirm')
+    .get('.qms-inline-confirm[aria-label*="授权"]')
     .findAll('button')
     .find((item) => item.text() === '前往授权')
   expect(confirm, '前往授权').toBeDefined()
+  await confirm!.trigger('click')
+  await flushPromises()
+}
+const confirmDelete = async (wrapper: VueWrapper) => {
+  await click(wrapper, '删除账号')
+  const confirm = wrapper
+    .get('.qms-inline-confirm[aria-label*="删除账号"]')
+    .findAll('button')
+    .find((item) => item.text() === '确定删除')
+  expect(confirm, '确定删除').toBeDefined()
   await confirm!.trigger('click')
   await flushPromises()
 }
@@ -162,7 +165,7 @@ beforeEach(() => {
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }))
-  vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
+  vi.spyOn(ElMessageBox, 'confirm')
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
   vi.spyOn(window, 'open').mockReturnValue(null)
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
@@ -189,7 +192,8 @@ describe('云盘账号请求失败', () => {
       },
     }))
     const wrapper = await mountPage(transport)
-    await click(wrapper, '删除账号')
+    await confirmDelete(wrapper)
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     expect(transport.calls('/api/account/delete')).toHaveLength(1)
     expect(transport.calls('/api/account/list')).toHaveLength(2)
     if (hasMessage)
@@ -486,8 +490,11 @@ describe('云盘账号请求失败', () => {
   it.each(['编辑账号', '删除账号'])('%s 的请求失败不成功、不刷新', async (action) => {
     const transport = createHTTP(() => failure())
     const wrapper = await mountPage(transport)
-    await click(wrapper, action)
-    if (action === '编辑账号') {
+    if (action === '删除账号') {
+      await confirmDelete(wrapper)
+      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+    } else {
+      await click(wrapper, action)
       const form = dialog(wrapper, '编辑账号')
       await form.get('input[placeholder="请输入账号备注"]').setValue('修改保留')
       await click(form, '确定')
@@ -499,6 +506,45 @@ describe('云盘账号请求失败', () => {
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('账号操作失败，请稍后重试')
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(transport.calls('/api/account/list')).toHaveLength(1)
+  })
+
+  it.each(['button', 'escape'] as const)(
+    '删除账号使用就地气泡确认，通过 %s 取消不发送请求且不弹 ElMessageBox',
+    async (mode) => {
+      const transport = createHTTP()
+      const wrapper = await mountPage(transport)
+      await click(wrapper, '删除账号')
+      const popover = wrapper.get('.qms-inline-confirm[aria-label*="删除账号"]')
+      if (mode === 'button') {
+        const cancel = popover.findAll('button').find((item) => item.text() === '取消')!
+        await cancel.trigger('click')
+      } else {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      }
+      await flushPromises()
+      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+      expect(transport.calls('/api/account/delete')).toHaveLength(0)
+    },
+  )
+
+  it('删除账号在途时禁用按钮并防止重入重复提交', async () => {
+    const pending = deferred<Reply>()
+    const transport = createHTTP((config) =>
+      config.url === '/api/account/delete' ? pending.promise : success(),
+    )
+    const wrapper = await mountPage(transport)
+    await confirmDelete(wrapper)
+
+    const deleteBtn = wrapper.get('button[aria-label="删除账号"]')
+    expect(deleteBtn.classes()).toContain('is-loading')
+    expect(deleteBtn.attributes('disabled')).toBeDefined()
+    await deleteBtn.trigger('click')
+    await flushPromises()
+    expect(transport.calls('/api/account/delete')).toHaveLength(1)
+
+    pending.resolve(failure())
+    await flushPromises()
+    expect(deleteBtn.classes()).not.toContain('is-loading')
   })
 
   it('账号表单弹窗禁用遮罩关闭，卡片辅助按钮统一为中性圆形工具按钮', async () => {
@@ -550,7 +596,7 @@ describe('网盘状态请求和列表生命周期', () => {
       const wrapper = await mountPage(transport)
       expect(refreshButtons(wrapper)[0]!.props('loading')).toBe(true)
 
-      await click(wrapper, '删除账号')
+      await confirmDelete(wrapper)
       expect(wrapper.findAll('.account-card')).toHaveLength(0)
       expect(wrapper.text()).toContain('暂无网盘账号')
 
@@ -768,7 +814,7 @@ describe('云盘 OAuth 请求和生命周期', () => {
       await click(wrapper, '授权')
       if (mode === 'button') {
         const cancel = wrapper
-          .get('.qms-inline-confirm')
+          .get('.qms-inline-confirm[aria-label*="授权"]')
           .findAll('button')
           .find((item) => item.text() === '取消')!
         await cancel.trigger('click')
@@ -788,7 +834,7 @@ describe('云盘 OAuth 请求和生命周期', () => {
     ])
     const wrapper = await mountPage(transport)
     await click(wrapper, '授权')
-    expect(wrapper.find('.qms-inline-confirm').exists()).toBe(false)
+    expect(wrapper.find('.qms-inline-confirm[aria-label*="授权"]').exists()).toBe(false)
     expect(wrapper.getComponent(V115AuthorizationDialog).props('visible')).toBe(true)
   })
 

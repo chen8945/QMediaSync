@@ -9,17 +9,7 @@ import {
   useTemplateRef,
   watch,
 } from 'vue'
-import {
-  Check,
-  Refresh,
-  Monitor,
-  Link,
-  Key,
-  Setting,
-  InfoFilled,
-  WarningFilled,
-  FolderOpened,
-} from '@element-plus/icons-vue'
+import { Check, Refresh, Link, Key } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import {
   extractMediaLibraryMediaInfo,
@@ -43,6 +33,8 @@ import { parseHttpError } from '@/http/errors'
 import { formatMaybeUnixDateTime } from '@/utils/timeUtils'
 import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingRow from '@/components/common/SettingRow.vue'
+import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
@@ -414,53 +406,54 @@ onBeforeUnmount(() => {
         :rules="formRules"
         :disabled="!loaded || busy || syncStartLoading"
         :label-position="isMobile ? 'top' : 'left'"
-        :label-width="200"
+        scroll-to-error
         class="emby-form"
         ref="formRef"
         @submit.prevent="save"
       >
-        <el-card class="qms-card settings-card emby-server-card" shadow="never">
-          <template #header>
-            <div class="card-header-wrapper">
-              <div class="card-header-icon server-icon" aria-hidden="true">
-                <el-icon :size="20"><Monitor /></el-icon>
-              </div>
-              <div class="card-header-content">
-                <h2 class="card-title">{{ productName }} 服务器配置</h2>
-                <p class="card-subtitle">配置服务器连接信息</p>
-              </div>
-            </div>
-          </template>
-          <el-form-item :label="`启用 ${productName}`" prop="enabled">
+        <SettingSection :title="`${productName} 服务器配置`" description="配置服务器连接信息">
+          <SettingRow
+            :label="`启用 ${productName}`"
+            prop="enabled"
+            description="关闭后暂停此服务器的同步与联动，已保存的设置会保留。"
+          >
             <el-switch v-model="form.enabled" :aria-label="`启用 ${productName}`" />
-            <p class="form-help">关闭后暂停此服务器的同步与联动，已保存的设置会保留。</p>
-          </el-form-item>
-          <el-form-item :label="`${productName} 服务器地址`" prop="server_url">
+          </SettingRow>
+
+          <SettingRow
+            layout="stacked"
+            :label="`${productName} 服务器地址`"
+            prop="server_url"
+            description="填写完整服务地址，支持反向代理子路径。更改后请保存设置。"
+          >
             <el-input
               v-model="form.server_url"
               :placeholder="`请输入 ${productName} 服务器地址，格式：http://ip:port`"
               :aria-label="`${productName} 服务器地址`"
-              class="limited-width-input"
+              class="limited-width-input qms-mono"
               :prefix-icon="Link"
               clearable
             />
-            <p class="form-help">填写完整服务地址，支持反向代理子路径。更改后请保存设置。</p>
-          </el-form-item>
-          <el-form-item :label="`${productName} API Key`" prop="api_key">
+          </SettingRow>
+
+          <SettingRow
+            layout="stacked"
+            :label="`${productName} API Key`"
+            prop="api_key"
+            description="使用对应服务器生成的 API Key。同步、刷新和提取使用已保存的配置。"
+          >
             <el-input
               v-model="form.api_key"
               type="password"
               show-password
               :placeholder="`请输入 ${productName} API Key`"
               :aria-label="`${productName} API Key`"
-              class="limited-width-input"
+              class="limited-width-input qms-mono"
               :prefix-icon="Key"
             />
-            <p class="form-help">
-              使用对应服务器生成的 API Key。同步、刷新和提取使用已保存的配置。
-            </p>
-          </el-form-item>
-        </el-card>
+          </SettingRow>
+        </SettingSection>
+
         <MediaWebhookSettings
           :server-type="serverType"
           :product-name="productName"
@@ -471,186 +464,120 @@ onBeforeUnmount(() => {
           v-model:overview="form.enable_playback_overview"
           v-model:progress="form.enable_playback_progress"
         />
-        <el-card class="qms-card settings-card sync-features-card" shadow="never">
-          <template #header>
-            <div class="card-header-wrapper">
-              <div class="card-header-icon features-icon" aria-hidden="true">
-                <el-icon :size="20"><Setting /></el-icon>
-              </div>
-              <div class="card-header-content">
-                <h3 class="card-title">同步和功能配置</h3>
-                <p class="card-subtitle">配置 STRM 同步与媒体库联动功能</p>
-              </div>
-            </div>
-          </template>
 
-          <div class="feature-item">
-            <el-form-item label="入库后提取媒体信息" prop="enable_extract_media_info">
-              <div class="switch-wrapper">
-                <el-switch
-                  v-model="form.enable_extract_media_info"
-                  :active-value="1"
-                  :inactive-value="0"
-                  :disabled="busy"
-                />
-                <span class="switch-label" :class="{ 'is-active': form.enable_extract_media_info }">
-                  {{ form.enable_extract_media_info ? '启用' : '禁用' }}
-                </span>
-              </div>
-            </el-form-item>
-            <div class="feature-description">
-              <p class="feature-note">
-                QMediaSync 收到
-                {{ productName }} 入库通知后，会自动提取该资源的视频、音频、内封字幕等媒体信息，帮助
-                {{ productName }} 更快起播。
-              </p>
-            </div>
-          </div>
-
-          <el-divider class="feature-divider" />
-
-          <div class="feature-item">
-            <el-form-item label="启用同步" prop="sync_enabled">
-              <div class="switch-wrapper">
-                <el-switch
-                  v-model="form.sync_enabled"
-                  :active-value="1"
-                  :inactive-value="0"
-                  :disabled="busy"
-                />
-                <span class="switch-label" :class="{ 'is-active': form.sync_enabled }">
-                  {{ form.sync_enabled ? '已启用' : '已禁用' }}
-                </span>
-              </div>
-            </el-form-item>
-            <div class="feature-description">
-              <p class="feature-note">
-                启用后会把 {{ productName }} 条目同步到 QMediaSync
-                本地，并与网盘文件建立关联，用于刷新媒体库和联动删除网盘文件。
-              </p>
-            </div>
-          </div>
-
-          <!-- {{ productName }} 条目同步范围选择卡片 - 只有启用同步时才显示 -->
-          <el-card
-            v-if="form.sync_enabled === 1"
-            class="qms-card-sm settings-card library-selection-card"
-            shadow="never"
+        <SettingSection title="同步和功能配置" description="配置 STRM 同步与媒体库联动功能">
+          <SettingRow
+            label="入库后提取媒体信息"
+            prop="enable_extract_media_info"
+            :description="`QMediaSync 收到 ${productName} 入库通知后，会自动提取该资源的视频、音频、内封字幕等媒体信息，帮助 ${productName} 更快起播。`"
           >
-            <template #header>
-              <div class="card-header-wrapper">
-                <div class="card-header-icon library-icon" aria-hidden="true">
-                  <el-icon :size="20"><FolderOpened /></el-icon>
-                </div>
-                <div class="card-header-content">
-                  <h3 class="card-title">媒体库条目同步选择</h3>
-                  <p class="card-subtitle">选择需要同步条目的 {{ productName }} 媒体库</p>
-                </div>
-              </div>
-            </template>
+            <el-switch
+              v-model="form.enable_extract_media_info"
+              :active-value="1"
+              :inactive-value="0"
+              :disabled="busy"
+              aria-label="入库后提取媒体信息"
+            />
+          </SettingRow>
 
-            <el-form-item label="同步模式">
-              <el-radio-group v-model="form.sync_all_libraries" @change="handleSyncModeChange">
-                <el-radio :value="1">全部媒体库</el-radio>
-                <el-radio :value="0">指定媒体库</el-radio>
-              </el-radio-group>
-              <div class="form-help">
-                <el-icon><InfoFilled /></el-icon>
-                <span
-                  >选择“全部媒体库”会同步所有媒体库中的条目（包括未来新增的媒体库）；选择“指定媒体库”可手动选择需要同步条目的媒体库</span
-                >
-              </div>
-            </el-form-item>
+          <SettingRow
+            label="启用同步"
+            prop="sync_enabled"
+            :description="`启用后会把 ${productName} 条目同步到 QMediaSync 本地，并与网盘文件建立关联，用于刷新媒体库和联动删除网盘文件。`"
+          >
+            <el-switch
+              v-model="form.sync_enabled"
+              :active-value="1"
+              :inactive-value="0"
+              :disabled="busy"
+              aria-label="启用同步"
+            />
+          </SettingRow>
 
-            <el-form-item label="选择媒体库" v-if="form.sync_all_libraries === 0">
-              <el-checkbox-group v-model="selectedLibraryIds" class="library-checkbox-group">
-                <el-checkbox
-                  v-for="lib in availableLibraries"
-                  :key="lib.library_id"
-                  :value="lib.library_id"
-                  class="library-checkbox"
-                >
-                  {{ lib.name }}
-                </el-checkbox>
-              </el-checkbox-group>
-              <div class="form-help" v-if="availableLibraries.length === 0">
-                <el-icon><WarningFilled /></el-icon>
-                <span class="warning-text">请先保存服务器连接配置，再重新选择媒体库</span>
-              </div>
-            </el-form-item>
-          </el-card>
+          <SettingRow
+            v-if="form.sync_enabled === 1"
+            label="同步模式"
+            description="选择“全部媒体库”会同步所有媒体库中的条目（包括未来新增的媒体库）；选择“指定媒体库”可手动选择需要同步条目的媒体库。"
+          >
+            <el-radio-group v-model="form.sync_all_libraries" @change="handleSyncModeChange">
+              <el-radio :value="1">全部媒体库</el-radio>
+              <el-radio :value="0">指定媒体库</el-radio>
+            </el-radio-group>
+          </SettingRow>
 
-          <el-divider class="feature-divider" />
-
-          <div class="feature-item" :class="{ 'is-disabled': !form.sync_enabled }">
-            <el-form-item label="同步时间" prop="sync_cron" :error="cronError">
-              <CronPreviewInput
-                v-model="form.sync_cron"
-                :placeholder="`请输入 Cron 表达式，如：${CRON_DEFAULTS.embySync}`"
-                :disabled="busy || !form.sync_enabled"
-                input-class="limited-width-input"
-                clearable
-                :times="cronNextTimes"
-                :times-loading="cronTimesLoading"
-                times-label="接下来 5 次执行时间："
-                @blur="fetchCronNextTimes"
+          <SettingRow
+            v-if="form.sync_enabled === 1 && form.sync_all_libraries === 0"
+            layout="stacked"
+            label="选择媒体库"
+            :description="`选择需要同步条目的 ${productName} 媒体库`"
+          >
+            <el-checkbox-group
+              v-if="availableLibraries.length > 0"
+              v-model="selectedLibraryIds"
+              class="library-checkbox-group"
+            >
+              <el-checkbox
+                v-for="lib in availableLibraries"
+                :key="lib.library_id"
+                :value="lib.library_id"
+                class="library-checkbox"
               >
-                <template #help>
-                  <div class="form-help">
-                    <el-icon><InfoFilled /></el-icon>
-                    <span
-                      >Cron 表达式，格式：分 时 日 月 周（如：{{
-                        CRON_DEFAULTS.embySync
-                      }}
-                      表示每小时整点执行）</span
-                    >
-                  </div>
-                </template>
-              </CronPreviewInput>
-            </el-form-item>
-            <el-form-item label="每日首次全量同步" prop="enable_daily_first_full_sync">
-              <div class="switch-wrapper">
-                <el-switch
-                  v-model="form.enable_daily_first_full_sync"
-                  :active-value="1"
-                  :inactive-value="0"
-                  :disabled="busy || !form.sync_enabled"
-                />
-                <span
-                  class="switch-label"
-                  :class="{ 'is-active': form.enable_daily_first_full_sync }"
-                >
-                  {{ form.enable_daily_first_full_sync ? '启用' : '禁用' }}
-                </span>
-              </div>
-              <div class="form-help">
-                <el-icon><InfoFilled /></el-icon>
-                <span>启用后，每天第一次定时同步执行全量同步，之后当天定时同步执行增量同步</span>
-              </div>
-            </el-form-item>
-          </div>
+                {{ lib.name }}
+              </el-checkbox>
+            </el-checkbox-group>
+            <p v-else class="warning-text">请先保存服务器连接配置，再重新选择媒体库</p>
+          </SettingRow>
 
-          <el-divider class="feature-divider" />
+          <SettingRow
+            layout="stacked"
+            label="同步时间"
+            prop="sync_cron"
+            :error="cronError"
+            :description="`Cron 表达式，格式：分 时 日 月 周（如：${CRON_DEFAULTS.embySync} 表示每小时整点执行）`"
+            :class="{ 'is-disabled': !form.sync_enabled }"
+          >
+            <CronPreviewInput
+              v-model="form.sync_cron"
+              :placeholder="`请输入 Cron 表达式，如：${CRON_DEFAULTS.embySync}`"
+              :disabled="busy || !form.sync_enabled"
+              input-class="limited-width-input"
+              clearable
+              :times="cronNextTimes"
+              :times-loading="cronTimesLoading"
+              times-label="接下来 5 次执行时间："
+              @blur="fetchCronNextTimes"
+            />
+          </SettingRow>
 
-          <div class="feature-item" :class="{ 'is-disabled': !form.sync_enabled }">
-            <el-form-item label="同步后刷新媒体库" prop="enable_refresh_library">
-              <div class="switch-wrapper">
-                <el-switch
-                  v-model="form.enable_refresh_library"
-                  :active-value="1"
-                  :inactive-value="0"
-                  :disabled="busy || !form.sync_enabled"
-                />
-                <span class="switch-label" :class="{ 'is-active': form.enable_refresh_library }">
-                  {{ form.enable_refresh_library ? '启用' : '禁用' }}
-                </span>
-              </div>
-            </el-form-item>
-            <div class="feature-description">
-              <p>
-                开启后，已保存的 STRM 同步目录新增 STRM 或元数据下载任务，以及上传后 STRM
-                实际新增或更新时，QMediaSync 会通知 {{ productName }} 刷新相关媒体。
-              </p>
+          <SettingRow
+            label="每日首次全量同步"
+            prop="enable_daily_first_full_sync"
+            description="启用后，每天第一次定时同步执行全量同步，之后当天定时同步执行增量同步。"
+            :class="{ 'is-disabled': !form.sync_enabled }"
+          >
+            <el-switch
+              v-model="form.enable_daily_first_full_sync"
+              :active-value="1"
+              :inactive-value="0"
+              :disabled="busy || !form.sync_enabled"
+              aria-label="每日首次全量同步"
+            />
+          </SettingRow>
+
+          <SettingRow
+            label="同步后刷新媒体库"
+            prop="enable_refresh_library"
+            :description="`开启后，已保存的 STRM 同步目录新增 STRM 或元数据下载任务，以及上传后 STRM 实际新增或更新时，QMediaSync 会通知 ${productName} 刷新相关媒体。`"
+            :class="{ 'is-disabled': !form.sync_enabled }"
+          >
+            <el-switch
+              v-model="form.enable_refresh_library"
+              :active-value="1"
+              :inactive-value="0"
+              :disabled="busy || !form.sync_enabled"
+              aria-label="同步后刷新媒体库"
+            />
+            <template #extra>
               <p>
                 请先完成一次条目全量同步，建立媒体库与同步目录的关联。刷新会等待相关同步和元数据下载结束；是否扫描完成，以
                 {{ productName }} 中的实际结果为准。条目同步本身不会触发服务器扫描。
@@ -659,81 +586,75 @@ onBeforeUnmount(() => {
                 临时手动同步不触发刷新；STRM Webhook
                 需由调用方显式开启刷新。服务器实时监控可作为补充。
               </p>
-            </div>
-          </div>
+            </template>
+          </SettingRow>
 
-          <el-divider class="feature-divider" />
-
-          <div class="feature-item danger-item">
-            <div class="delete-settings" :class="{ 'is-disabled': !form.sync_enabled }">
-              <el-form-item label="删除时联动删除网盘文件" prop="enable_delete_netdisk">
-                <div class="switch-wrapper">
-                  <el-switch
-                    v-model="form.enable_delete_netdisk"
-                    :active-value="1"
-                    :inactive-value="0"
-                    :disabled="busy || !form.sync_enabled"
-                    class="danger-switch"
-                  />
-                  <span class="switch-label" :class="{ 'is-danger': form.enable_delete_netdisk }">
-                    {{ form.enable_delete_netdisk ? '启用' : '禁用' }}
-                  </span>
-                </div>
-              </el-form-item>
-              <div class="feature-description">
-                <p>
-                  开启前，请先完成当前服务器的条目全量同步，并
-                  <template v-if="serverType === 'jellyfin'"
-                    >配置 Jellyfin 官方 Webhook 插件，</template
-                  >
-                  <template v-else>在 Emby 中配置媒体删除通知，</template>
-                  确认 STRM、同步目录与网盘源文件对应。收到删除通知后，QMediaSync 会核对原条目、STRM
-                  和文件归属，再删除已确认的网盘源文件及附件。
-                </p>
-                <el-alert type="warning" :closable="false" class="danger-alert">
-                  <p>
-                    电影、整季或整剧满足目录清理条件时，可能删除整个网盘目录，包括其中的其他文件和子目录；条件不足时，仅处理已确认的文件及附件。仍被本服务器其他媒体使用的文件会保留。
-                  </p>
-                  <p>
-                    只想清理本地 STRM
-                    时，请先关闭并保存。关闭期间收到的删除通知不会在重新开启后补删。
-                  </p>
-                  <p>
-                    删除仅核验本服务器的媒体；多个服务器共用源文件时，各端不会互相检查引用，请自行管理。
-                  </p>
-                </el-alert>
-              </div>
-            </div>
-          </div>
-        </el-card>
-
-        <ResponsiveActionBar :is-mobile="isMobile">
-          <template #actions>
-            <el-button
-              type="primary"
-              size="large"
-              :icon="Check"
-              :loading="busy"
-              :disabled="!loaded || busy || syncStartLoading"
-              @click="save"
-              >保存设置</el-button
-            >
-
-            <el-button v-if="!loaded" :disabled="busy" @click="loadSettings">重试加载</el-button>
-            <el-button
-              size="large"
-              :icon="Refresh"
-              :disabled="!savedEnabled || !savedConnection || busy || syncStartLoading"
-              @click="extract"
-              >提取媒体信息</el-button
-            >
-          </template>
-          <template #help
-            ><p>
-              提取结果可在<router-link to="/download-queue">下载队列页</router-link>查看。
-            </p></template
+          <SettingRow
+            label="删除时联动删除网盘文件"
+            prop="enable_delete_netdisk"
+            :danger="true"
+            :class="['danger-item', { 'is-disabled': !form.sync_enabled }]"
           >
-        </ResponsiveActionBar>
+            <template #description>
+              开启前，请先完成当前服务器的条目全量同步，并
+              <template v-if="serverType === 'jellyfin'"
+                >配置 Jellyfin 官方 Webhook 插件，</template
+              >
+              <template v-else>在 Emby 中配置媒体删除通知，</template>
+              确认 STRM、同步目录与网盘源文件对应。收到删除通知后，QMediaSync 会核对原条目、STRM
+              和文件归属，再删除已确认的网盘源文件及附件。
+            </template>
+            <el-switch
+              v-model="form.enable_delete_netdisk"
+              :active-value="1"
+              :inactive-value="0"
+              :disabled="busy || !form.sync_enabled"
+              class="danger-switch"
+              aria-label="删除时联动删除网盘文件"
+            />
+            <template #extra>
+              <el-alert type="warning" :closable="false" class="danger-alert">
+                <p>
+                  电影、整季或整剧满足目录清理条件时，可能删除整个网盘目录，包括其中的其他文件和子目录；条件不足时，仅处理已确认的文件及附件。仍被本服务器其他媒体使用的文件会保留。
+                </p>
+                <p>
+                  只想清理本地 STRM 时，请先关闭并保存。关闭期间收到的删除通知不会在重新开启后补删。
+                </p>
+                <p>
+                  删除仅核验本服务器的媒体；多个服务器共用源文件时，各端不会互相检查引用，请自行管理。
+                </p>
+              </el-alert>
+            </template>
+          </SettingRow>
+
+          <ResponsiveActionBar :is-mobile="isMobile" embedded>
+            <template #actions>
+              <el-button
+                type="primary"
+                size="large"
+                :icon="Check"
+                :loading="busy"
+                :disabled="!loaded || busy || syncStartLoading"
+                @click="save"
+                >保存设置</el-button
+              >
+
+              <el-button v-if="!loaded" :disabled="busy" @click="loadSettings">重试加载</el-button>
+              <el-button
+                size="large"
+                :icon="Refresh"
+                :disabled="!savedEnabled || !savedConnection || busy || syncStartLoading"
+                @click="extract"
+                >提取媒体信息</el-button
+              >
+            </template>
+            <template #help
+              ><p>
+                提取结果可在<router-link to="/download-queue">下载队列页</router-link>查看。
+              </p></template
+            >
+          </ResponsiveActionBar>
+        </SettingSection>
       </el-form>
       <SettingsFeedbackAlert
         :status="feedback"
@@ -776,261 +697,67 @@ onBeforeUnmount(() => {
 }
 
 .emby-settings-wrapper {
-  margin: 0 auto;
-}
-
-.emby-form {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  margin-bottom: 24px;
-}
-
-.settings-card {
-  width: 100%;
-  margin-right: 0;
-  overflow: hidden;
-  border-radius: var(--qms-radius-card);
-  border: 1px solid var(--qms-border-subtle);
-  background: var(--qms-bg-surface);
-  box-shadow: var(--qms-shadow-card);
-}
-
-.settings-card :deep(.el-card__header) {
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--qms-hairline);
-}
-
-.settings-card :deep(.el-card__body) {
-  background: var(--qms-bg-surface);
-}
-
-.library-selection-card {
-  border-radius: var(--qms-radius-inner);
-  background: var(--qms-bg-grouped);
-  box-shadow: none;
-}
-
-.library-selection-card :deep(.el-card__body) {
-  background: var(--qms-bg-grouped);
-}
-
-.card-header-wrapper {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.card-header-icon {
-  width: 38px;
-  height: 38px;
-  border-radius: var(--qms-radius-control);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.server-icon {
-  background: var(--qms-brand-soft);
-  color: var(--qms-brand);
-}
-
-.features-icon {
-  background: var(--qms-teal-soft);
-  color: var(--qms-teal);
-}
-
-.library-icon {
-  background: var(--qms-accent-soft);
-  color: var(--qms-accent);
-}
-
-.card-header-content {
-  flex: 1;
+  max-width: 860px;
   min-width: 0;
 }
 
-.card-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--qms-text-primary);
-  line-height: 1.4;
-}
-
-.card-subtitle {
-  margin: 2px 0 0;
-  font-size: 12.5px;
-  color: var(--qms-text-secondary);
+.emby-form {
+  margin-bottom: 20px;
 }
 
 .limited-width-input,
 .media-server-settings :deep(.limited-width-input) {
+  width: 100%;
   max-width: 600px;
 }
 
-.form-help {
+.library-checkbox-group {
   display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  font-size: 13px;
-  color: var(--qms-text-secondary);
-  margin-top: 8px;
-  line-height: 1.55;
+  flex-wrap: wrap;
+  gap: 8px 16px;
 }
 
-.form-help .el-icon {
-  margin-top: 3px;
-  flex-shrink: 0;
-}
-
-.switch-wrapper {
-  display: flex;
-  align-items: center;
-  gap: 12px;
+.warning-text {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--qms-warning);
 }
 
 .danger-switch {
   --el-switch-on-color: var(--qms-danger);
 }
 
-.switch-label {
-  font-size: 13.5px;
-  color: var(--qms-text-secondary);
-  font-weight: 500;
-  transition: color 0.15s ease;
-}
-
-.switch-label.is-active {
-  color: var(--qms-success);
-}
-
-.switch-label.is-danger {
-  color: var(--qms-danger);
-}
-
-.warning-text {
-  color: var(--qms-warning);
-}
-
-.feature-item {
-  padding: 16px 0;
-}
-
-.feature-item:first-child {
-  padding-top: 0;
-}
-
-.feature-item.is-disabled,
-.delete-settings.is-disabled {
+.emby-form :deep(.qms-setting-row.is-disabled) {
   opacity: 0.55;
   pointer-events: none;
 }
 
-.danger-item {
-  background: var(--qms-danger-soft);
-  padding: 18px 20px;
-  border-radius: var(--qms-radius-inner);
-  border: 1px solid var(--qms-danger-border);
-}
-
 .danger-alert {
-  margin-bottom: 12px;
   border-radius: var(--qms-radius-control);
 }
 
-.feature-description {
-  font-size: 13px;
-  color: var(--qms-text-regular);
-  line-height: 1.75;
-  margin-top: 8px;
+.danger-alert p {
+  margin: 0;
 }
 
-.feature-description p {
-  margin: 6px 0;
-}
-
-.feature-note {
-  color: var(--qms-text-secondary);
-}
-
-.feature-divider {
-  margin: 16px 0;
-  border-color: var(--qms-hairline);
+.danger-alert p + p {
+  margin-top: 6px;
 }
 
 .emby-status-alert,
 .readback-failure {
-  margin-bottom: 20px;
+  margin-bottom: 16px;
   border-radius: var(--qms-radius-inner);
 }
 
 @media (max-width: 768px) {
-  .emby-settings-wrapper {
-    max-width: 100%;
-  }
-
-  .emby-form {
-    gap: 16px;
-  }
-
-  .settings-card {
-    border-radius: var(--qms-radius-inner);
-  }
-
-  .card-header-wrapper {
-    flex-wrap: wrap;
-  }
-
-  .card-header-icon {
-    width: 34px;
-    height: 34px;
-  }
-
-  .card-title {
-    font-size: 14.5px;
-  }
-
-  .card-subtitle {
-    font-size: 12px;
-  }
-
   .limited-width-input,
   .media-server-settings :deep(.limited-width-input) {
     max-width: 100%;
   }
 
-  .form-help {
-    flex-wrap: wrap;
-  }
-
-  .feature-item {
-    padding: 12px 0;
-  }
-
-  .danger-item {
-    padding: 14px;
-  }
-
   .danger-alert {
     font-size: 12px;
-  }
-}
-
-@media (max-width: 480px) {
-  .switch-wrapper {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-  }
-
-  .switch-label {
-    font-size: 13px;
-  }
-
-  .feature-description {
-    font-size: 12.5px;
   }
 }
 </style>

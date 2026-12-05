@@ -454,7 +454,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: '下载队列',
       page: {
-        description: '同步产生的下载任务与进度，每日 1 点清理 7 天前记录',
+        description: '同步产生的元数据下载任务',
         icon: 'Download',
         variant: 'compact',
       },

@@ -1,5 +1,5 @@
 <template>
-  <div class="backup-settings-container">
+  <div class="main-content-container backup-settings-container">
     <PageHeader />
 
     <el-alert
@@ -9,18 +9,24 @@
       class="backup-notice-alert"
     />
 
-    <section class="qms-card backup-settings-card">
-      <el-form
-        :model="configForm"
-        label-width="120px"
-        :label-position="isMobile ? 'top' : 'left'"
-        hide-required-asterisk
-      >
-        <el-form-item label="启用自动备份">
+    <el-form :model="configForm" hide-required-asterisk class="backup-form">
+      <SettingSection title="自动备份策略" description="控制定时备份计划及历史备份的保留上限">
+        <SettingRow
+          label="启用自动备份"
+          prop="backup_enabled"
+          description="开启后将按下方定时策略自动创建数据库备份。"
+        >
           <el-switch v-model="configForm.backup_enabled" :active-value="1" :inactive-value="0" />
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="定时策略" required :error="cronError" class="backup-cron-field">
+        <SettingRow
+          label="定时策略"
+          prop="backup_cron"
+          layout="stacked"
+          required
+          :error="cronError"
+          class="backup-cron-field"
+        >
           <CronPreviewInput
             v-model="configForm.backup_cron"
             :times="cronTimes"
@@ -34,33 +40,48 @@
               />
             </template>
           </CronPreviewInput>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="保留天数" required>
-          <el-input-number
-            v-model="configForm.backup_retention"
-            :min="1"
-            :max="365"
-            controls-position="right"
-          />
-          <span class="field-unit">天</span>
-        </el-form-item>
+        <SettingRow
+          label="保留天数"
+          prop="backup_retention"
+          required
+          description="超过保留天数的历史备份会自动清理，范围 1 到 365 天。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="configForm.backup_retention"
+              :min="1"
+              :max="365"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">天</span>
+          </div>
+        </SettingRow>
 
-        <el-form-item label="最大备份数" required>
-          <el-input-number
-            v-model="configForm.backup_max_count"
-            :min="1"
-            :max="100"
-            controls-position="right"
-          />
-          <span class="field-unit">个</span>
-        </el-form-item>
+        <SettingRow
+          label="最大备份数"
+          prop="backup_max_count"
+          required
+          description="达到上限时会删除较早的自动备份，范围 1 到 100 个。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="configForm.backup_max_count"
+              :min="1"
+              :max="100"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">个</span>
+          </div>
+        </SettingRow>
 
-        <ResponsiveActionBar :is-mobile="isMobile" class="backup-settings-actions">
+        <ResponsiveActionBar :is-mobile="isMobile" embedded>
           <template #actions>
             <el-button
               type="primary"
-              size="large"
               :icon="Check"
               :loading="configSaving"
               :disabled="!configLoaded || configLoading"
@@ -73,8 +94,8 @@
             </el-button>
           </template>
         </ResponsiveActionBar>
-      </el-form>
-    </section>
+      </SettingSection>
+    </el-form>
 
     <SettingsFeedbackAlert
       :status="saveStatus"
@@ -108,6 +129,8 @@ import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import CronSelector from '@/components/common/CronSelector.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingRow from '@/components/common/SettingRow.vue'
+import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
@@ -291,7 +314,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .backup-settings-container {
-  max-width: 960px;
+  max-width: 820px;
 }
 
 .backup-notice-alert {
@@ -299,35 +322,43 @@ onBeforeUnmount(() => {
   border-radius: var(--qms-radius-inner);
 }
 
-.backup-settings-card {
-  padding: 20px 24px;
+.backup-form {
+  margin: 0;
+}
+
+.backup-cron-field :deep(.qms-cron-preview) {
+  width: 100%;
+}
+
+.setting-number-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.setting-number-input {
+  width: 148px;
 }
 
 .field-unit {
-  margin-left: 8px;
+  font-size: 13px;
   color: var(--qms-text-secondary);
-}
-
-.backup-cron-field :deep(.el-form-item__content) {
-  max-width: 720px;
-}
-
-.backup-settings-actions {
-  margin-top: 8px;
+  white-space: nowrap;
 }
 
 .backup-save-status {
   margin-top: 16px;
 }
 
-@media (max-width: 768px) {
-  .backup-settings-card {
-    padding: 16px;
-    border-radius: var(--qms-radius-inner);
+@media (max-width: 640px) {
+  .setting-number-control {
+    width: 100%;
   }
 
-  .backup-cron-field :deep(.el-form-item__content) {
-    max-width: none;
+  .setting-number-input {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
   }
 }
 </style>

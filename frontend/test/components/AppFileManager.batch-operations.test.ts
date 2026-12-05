@@ -52,7 +52,7 @@ const click = async (wrapper: VueWrapper, label: string) => {
   await flushPromises()
 }
 const toggleBatchMode = async (wrapper: VueWrapper) => {
-  await wrapper.get('.file-manager-batch-toggle input').setValue(true)
+  await wrapper.get('.file-manager-batch-toggle').trigger('click')
   await flushPromises()
 }
 const selectRow = async (wrapper: VueWrapper, index: number) => {

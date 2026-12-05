@@ -8,6 +8,8 @@ import { Check } from '@element-plus/icons-vue'
 import { onMounted, reactive, shallowRef } from 'vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingRow from '@/components/common/SettingRow.vue'
+import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
@@ -180,15 +182,14 @@ onMounted(() => {
   <div class="main-content-container log-settings-container">
     <PageHeader />
 
-    <section class="qms-card log-card">
-      <el-form
-        :model="formData"
-        :label-position="checkIsMobile ? 'top' : 'left'"
-        :label-width="120"
-        class="log-form"
-      >
-        <el-form-item label="日志等级" prop="level">
-          <el-radio-group v-model="formData.level" :disabled="loading" size="large">
+    <el-form :model="formData" class="log-form">
+      <SettingSection title="日志输出">
+        <SettingRow
+          label="日志等级"
+          prop="level"
+          description="控制主日志及各子系统的记录详略程度，排查问题时可临时切换为调试级别。"
+        >
+          <el-radio-group v-model="formData.level" :disabled="loading">
             <el-radio-button
               v-for="option in LOG_LEVEL_OPTIONS"
               :key="option.value"
@@ -197,49 +198,74 @@ onMounted(() => {
               {{ option.label }}
             </el-radio-button>
           </el-radio-group>
-        </el-form-item>
+        </SettingRow>
+      </SettingSection>
 
-        <el-form-item label="单文件最大大小" prop="maxSizeMB">
-          <el-input-number
-            v-model="formData.maxSizeMB"
-            :disabled="loading"
-            :min="LOG_ROTATION_LIMITS.maxSizeMB.min"
-            :max="LOG_ROTATION_LIMITS.maxSizeMB.max"
-            :step="1"
-            controls-position="right"
-          />
-          <span class="field-unit">MB</span>
-        </el-form-item>
+      <SettingSection
+        title="日志轮转与保留"
+        description="历史日志按天数和数量清理，达到任一上限会删除较早的日志。"
+      >
+        <SettingRow
+          label="单文件最大大小"
+          prop="maxSizeMB"
+          description="单个日志文件达到上限后自动切分归档，范围 1 到 1024 MB。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.maxSizeMB"
+              :disabled="loading"
+              :min="LOG_ROTATION_LIMITS.maxSizeMB.min"
+              :max="LOG_ROTATION_LIMITS.maxSizeMB.max"
+              :step="1"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">MB</span>
+          </div>
+        </SettingRow>
 
-        <el-form-item label="保留备份数" prop="maxBackups">
-          <el-input-number
-            v-model="formData.maxBackups"
-            :disabled="loading"
-            :min="LOG_ROTATION_LIMITS.maxBackups.min"
-            :max="LOG_ROTATION_LIMITS.maxBackups.max"
-            :step="1"
-            controls-position="right"
-          />
-        </el-form-item>
+        <SettingRow
+          label="保留备份数"
+          prop="maxBackups"
+          description="最多保留的历史归档日志数量，范围 1 到 100 个。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.maxBackups"
+              :disabled="loading"
+              :min="LOG_ROTATION_LIMITS.maxBackups.min"
+              :max="LOG_ROTATION_LIMITS.maxBackups.max"
+              :step="1"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">个</span>
+          </div>
+        </SettingRow>
 
-        <el-form-item label="保留天数" prop="maxAgeDays">
-          <el-input-number
-            v-model="formData.maxAgeDays"
-            :disabled="loading"
-            :min="LOG_ROTATION_LIMITS.maxAgeDays.min"
-            :max="LOG_ROTATION_LIMITS.maxAgeDays.max"
-            :step="1"
-            controls-position="right"
-          />
-          <span class="field-unit">天</span>
-        </el-form-item>
+        <SettingRow
+          label="保留天数"
+          prop="maxAgeDays"
+          description="超过保留天数的历史日志将在维护时自动清理，范围 1 到 365 天。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="formData.maxAgeDays"
+              :disabled="loading"
+              :min="LOG_ROTATION_LIMITS.maxAgeDays.min"
+              :max="LOG_ROTATION_LIMITS.maxAgeDays.max"
+              :step="1"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">天</span>
+          </div>
+        </SettingRow>
 
-        <p class="retention-hint">历史日志按天数和数量清理，达到任一上限会删除较早的日志。</p>
-        <ResponsiveActionBar :is-mobile="checkIsMobile" class="settings-action-bar">
+        <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
           <template #actions>
             <el-button
               type="primary"
-              size="large"
               :icon="Check"
               :loading="loading"
               :disabled="!configLoaded"
@@ -252,8 +278,8 @@ onMounted(() => {
             </el-button>
           </template>
         </ResponsiveActionBar>
-      </el-form>
-    </section>
+      </SettingSection>
+    </el-form>
 
     <SettingsFeedbackAlert
       :status="saveStatus"
@@ -277,47 +303,39 @@ onMounted(() => {
   max-width: 820px;
 }
 
-.log-card {
-  padding: 20px 24px;
-}
-
 .log-form {
   margin: 0;
 }
 
-.retention-hint {
-  margin: 4px 0 0;
-  font-size: 12.5px;
-  color: var(--qms-text-secondary);
-  line-height: 1.5;
+.setting-number-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.settings-action-bar {
-  margin-top: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+.setting-number-input {
+  width: 148px;
 }
 
 .field-unit {
-  margin-left: 8px;
+  font-size: 13px;
   color: var(--qms-text-secondary);
-}
-
-.log-form :deep(.el-input-number) {
-  width: 180px;
+  white-space: nowrap;
 }
 
 .save-status {
   margin-top: 16px;
 }
 
-@media (max-width: 768px) {
-  .log-card {
-    padding: 16px;
-    border-radius: var(--qms-radius-inner);
+@media (max-width: 640px) {
+  .setting-number-control {
+    width: 100%;
+  }
+
+  .setting-number-input {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
   }
 
   .log-form :deep(.el-radio-group) {
@@ -328,6 +346,7 @@ onMounted(() => {
 
   .log-form :deep(.el-radio-button__inner) {
     width: 100%;
+    text-align: center;
   }
 }
 </style>

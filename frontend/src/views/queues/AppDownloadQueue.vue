@@ -10,6 +10,7 @@
       v-model:status-filter="statusFilter"
       :status-options="downloadStatusOptions"
       stats-aria-label="下载队列任务统计"
+      processing-label="下载中"
       :remaining-tasks="remainingTasks"
       :pending-tasks="queueStatusSnapshot.pending"
       :processing-tasks="queueStatusSnapshot.processing"
@@ -30,15 +31,23 @@
         style="width: 100%"
         v-loading="initialLoading || queryLoading"
         :show-header="queueData.length > 0"
-        empty-text="暂无下载任务"
         :row-key="(row: DownloadTask) => String(row.id)"
         :expand-row-keys="pageState.expandedRowKeys"
         @expand-change="handleExpandChange"
         @row-click="handleQueueRowClick"
-        :height="tableHeight"
         flexible
         class="qms-table queue-table-mobile"
       >
+        <template #empty>
+          <el-empty
+            :image-size="64"
+            :description="statusFilter !== -1 ? '当前筛选状态下暂无下载任务' : '暂无下载任务'"
+          >
+            <el-button v-if="statusFilter !== -1" size="small" @click="handleStatusChange(-1)">
+              查看全部
+            </el-button>
+          </el-empty>
+        </template>
         <!-- 隐藏 1px 展开载体列仅负责挂接 Element Plus 展开行，可见交互由紧邻的 QueueTaskExpandButton 承载，避免默认展开列占宽。 -->
         <el-table-column
           type="expand"
@@ -79,13 +88,15 @@
           <template #default="scope">
             <div class="mobile-task-summary">
               <div class="mobile-task-meta">
-                <span class="mobile-task-id"># {{ scope.row.id }}</span>
-                <el-tag size="small" effect="plain">{{
-                  getDownloadSourceName(scope.row.source)
-                }}</el-tag>
-                <el-tag size="small" :type="getTaskSourceTypeTagType(scope.row.source_type)">
-                  {{ getTaskSourceTypeName(scope.row.source_type) }}
-                </el-tag>
+                <span class="mobile-task-meta-text">
+                  <span class="mobile-task-id">#{{ scope.row.id }}</span>
+                  <span class="task-meta-sep" aria-hidden="true">·</span>
+                  <span>{{ getDownloadSourceName(scope.row.source) }}</span>
+                  <span class="task-meta-sep" aria-hidden="true">·</span>
+                  <span class="task-source-type-accent">
+                    {{ getTaskSourceTypeName(scope.row.source_type) }}
+                  </span>
+                </span>
                 <el-tag size="small" :type="getDownloadStatusTagType(scope.row.status)">
                   {{ getDownloadStatusText(scope.row.status) }}
                 </el-tag>
@@ -93,7 +104,9 @@
               <div class="mobile-task-title-row">
                 <span class="mobile-task-file-name">{{ getDownloadTaskName(scope.row) }}</span>
               </div>
-              <div class="mobile-task-metrics">文件大小：{{ formatFileSize(scope.row.size) }}</div>
+              <div class="mobile-task-metrics qms-tabular">
+                文件大小：{{ formatFileSize(scope.row.size) }}
+              </div>
             </div>
           </template>
         </el-table-column>
@@ -104,15 +117,23 @@
         :data="queueData"
         style="width: 100%"
         v-loading="initialLoading || queryLoading"
-        empty-text="暂无下载任务"
         :row-key="(row: DownloadTask) => String(row.id)"
         :expand-row-keys="pageState.expandedRowKeys"
         @expand-change="handleExpandChange"
         @row-click="handleQueueRowClick"
-        :height="tableHeight"
         flexible
         class="qms-table queue-table-desktop"
       >
+        <template #empty>
+          <el-empty
+            :image-size="64"
+            :description="statusFilter !== -1 ? '当前筛选状态下暂无下载任务' : '暂无下载任务'"
+          >
+            <el-button v-if="statusFilter !== -1" size="small" @click="handleStatusChange(-1)">
+              查看全部
+            </el-button>
+          </el-empty>
+        </template>
         <!-- 隐藏 1px 展开载体列仅负责挂接 Element Plus 展开行，可见交互由紧邻的 QueueTaskExpandButton 承载，避免默认展开列占宽。 -->
         <el-table-column
           type="expand"
@@ -129,7 +150,7 @@
             >
               <QueueTaskDetails
                 :groups="buildDownloadTaskDetailGroups(scope.row)"
-                :max-columns="5"
+                :max-columns="4"
               />
             </section>
           </template>
@@ -159,84 +180,83 @@
               >
                 <span class="desktop-task-file-name">{{ getDownloadTaskName(scope.row) }}</span>
                 <span class="desktop-task-meta">
-                  <span class="desktop-task-id"># {{ scope.row.id }}</span> ·
-                  <el-tag class="desktop-task-source" size="small" effect="plain">
-                    {{ getDownloadSourceName(scope.row.source) }}
-                  </el-tag>
-                  ·
-                  <el-tag
-                    class="desktop-task-source-type"
-                    size="small"
-                    :type="getTaskSourceTypeTagType(scope.row.source_type)"
-                  >
+                  <span class="desktop-task-id">#{{ scope.row.id }}</span>
+                  <span class="task-meta-sep" aria-hidden="true">·</span>
+                  <span>{{ getDownloadSourceName(scope.row.source) }}</span>
+                  <span class="task-meta-sep" aria-hidden="true">·</span>
+                  <span class="task-source-type-accent">
                     {{ getTaskSourceTypeName(scope.row.source_type) }}
-                  </el-tag>
+                  </span>
                 </span>
               </div>
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="status" label="状态" width="96">
+        <el-table-column prop="status" label="状态" width="104">
           <template #default="scope">
-            <div v-if="scope.row.error">
-              <el-tag
-                :type="getDownloadStatusTagType(scope.row.status)"
-                @mouseenter="showCellTooltip($event, scope.row.error)"
-                @mouseleave="hideCellTooltip($event)"
-              >
-                <el-icon>
-                  <WarningFilled />
-                </el-icon>
-                {{ getDownloadStatusText(scope.row.status) }}
-              </el-tag>
-            </div>
-            <div v-else>
-              <el-tag :type="getDownloadStatusTagType(scope.row.status)">
-                {{ getDownloadStatusText(scope.row.status) }}
-              </el-tag>
-            </div>
+            <el-tag
+              v-if="scope.row.error"
+              :type="getDownloadStatusTagType(scope.row.status)"
+              class="has-detail-tooltip"
+              @mouseenter="showCellTooltip($event, scope.row.error)"
+              @mouseleave="hideCellTooltip($event)"
+            >
+              <el-icon class="status-error-icon">
+                <WarningFilled />
+              </el-icon>
+              {{ getDownloadStatusText(scope.row.status) }}
+            </el-tag>
+            <el-tag v-else :type="getDownloadStatusTagType(scope.row.status)">
+              {{ getDownloadStatusText(scope.row.status) }}
+            </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="size" label="大小" width="96">
+        <el-table-column prop="size" label="大小" width="104">
           <template #default="scope">
             <span class="qms-tabular">{{ formatFileSize(scope.row.size) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="下载位置" min-width="168">
+        <el-table-column label="下载位置" min-width="180">
           <template #default="scope">
-            <span
+            <div
               v-if="getDownloadQueueLocationSummary(scope.row)"
-              class="desktop-location-summary"
+              class="desktop-location-summary qms-mono"
               @mouseenter="showCellTooltip($event, getDownloadQueueLocationSummary(scope.row))"
               @mouseleave="hideCellTooltip($event)"
             >
-              <template
-                v-if="
-                  scope.row.source_type !== 'local' &&
-                  scope.row.source_type !== 'emby_media' &&
-                  scope.row.source_type !== 'jellyfin_media' &&
-                  scope.row.remote_full_path &&
-                  scope.row.local_full_path
-                "
-              >
-                {{ scope.row.remote_full_path }}<br />
-                <span class="desktop-location-direction">下载至</span>
-                {{ scope.row.local_full_path }}
+              <template v-if="hasDownloadPathPair(scope.row)">
+                <span class="location-line location-source">
+                  {{ getQueueRemotePathSummary(scope.row.remote_full_path) }}
+                </span>
+                <span class="location-line location-target">
+                  <span class="location-arrow" aria-hidden="true">→</span>
+                  {{ scope.row.local_full_path }}
+                </span>
               </template>
-              <template v-else>{{ getDownloadQueueLocationSummary(scope.row) }}</template>
-            </span>
+              <span v-else class="location-line location-target">
+                {{ getDownloadQueueLocationSummary(scope.row) }}
+              </span>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column prop="start_time" label="时间" width="196">
+        <el-table-column
+          prop="start_time"
+          label="时间"
+          width="136"
+          class-name="queue-time-column"
+          label-class-name="queue-time-column"
+        >
           <template #default="scope">
-            <div class="queue-time-summary">
-              <span v-if="scope.row.start_time"
-                >开始时间：{{ formatDateTime(scope.row.start_time) }}</span
-              >
-              <span v-if="scope.row.end_time"
-                >结束时间：{{ formatDateTime(scope.row.end_time) }}</span
-              >
-              <span v-if="scope.row.retry_count > 0">重试 {{ scope.row.retry_count }} 次</span>
+            <div class="queue-time-summary qms-tabular">
+              <span v-if="scope.row.start_time" class="queue-time-primary">
+                {{ formatDateTime(scope.row.start_time) }}
+              </span>
+              <span v-if="scope.row.end_time" class="queue-time-secondary">
+                {{ formatDateTime(scope.row.end_time) }}
+              </span>
+              <span v-if="scope.row.retry_count > 0" class="queue-time-retry">
+                重试 {{ scope.row.retry_count }} 次
+              </span>
             </div>
           </template>
         </el-table-column>
@@ -258,6 +278,7 @@
     />
 
     <ResponsivePagination
+      v-if="total > 0"
       v-model:current-page="currentPage"
       v-model:page-size="pageSize"
       :page-sizes="[10, 20, 50, 100]"
@@ -291,25 +312,22 @@ import {
 } from '@/api/downloadQueue'
 import { useTransferQueuePage } from '@/composables/useTransferQueuePage'
 import { formatFileSize } from '@/utils/fileSizeUtils'
-import {
-  getDownloadSourceName,
-  getTaskSourceTypeName,
-  getTaskSourceTypeTagType,
-} from '@/utils/taskSourceUtils'
+import { getDownloadSourceName, getTaskSourceTypeName } from '@/utils/taskSourceUtils'
 import { formatDateTime } from '@/utils/timeUtils'
 import {
   buildDownloadTaskDetailGroups,
   getDownloadStatusTagType,
   getDownloadStatusText,
   getDownloadQueueLocationSummary,
+  getQueueRemotePathSummary,
 } from '@/utils/queueTaskDetailUtils'
 
 const downloadStatusOptions: ReadonlyArray<QueueStatusOption> = [
-  { label: '全部状态', value: -1 },
-  { label: '等待下载', value: 0 },
-  { label: '正在下载', value: 1 },
-  { label: '下载完成', value: 2 },
-  { label: '下载失败', value: 3 },
+  { label: '全部', value: -1 },
+  { label: '等待', value: 0 },
+  { label: '下载中', value: 1 },
+  { label: '已完成', value: 2 },
+  { label: '失败', value: 3 },
   { label: '已取消', value: 4 },
 ]
 
@@ -329,7 +347,6 @@ const {
   canPauseAllTasks,
   canResumeAllTasks,
   isMobileView,
-  tableHeight,
   queueControlSize,
   currentPage,
   pageSize,
@@ -366,6 +383,12 @@ const {
 })
 
 const getDownloadTaskName = (task: DownloadTask): string => task.file_name || task.remote_file_id
+
+const hasDownloadPathPair = (task: DownloadTask): boolean =>
+  task.source_type !== 'local' &&
+  task.source_type !== 'emby_media' &&
+  task.source_type !== 'jellyfin_media' &&
+  Boolean(task.local_full_path)
 
 const getDownloadTaskTooltipContent = (task: DownloadTask): string =>
   [
@@ -429,7 +452,7 @@ const resumeAllTasks = () =>
 }
 
 .queue-task-details-region {
-  padding: 10px 16px 14px;
+  padding: 12px 16px 14px;
   background: var(--qms-bg-grouped);
 }
 
@@ -446,7 +469,7 @@ const resumeAllTasks = () =>
 .desktop-task-file-name {
   display: -webkit-box;
   overflow: hidden;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--qms-text-primary);
   line-height: 1.4;
   overflow-wrap: anywhere;
@@ -469,32 +492,71 @@ const resumeAllTasks = () =>
   color: var(--qms-text-secondary);
 }
 
-.desktop-task-source,
-.desktop-task-source-type {
-  vertical-align: baseline;
+.task-meta-sep {
+  margin: 0 4px;
+  color: var(--qms-text-muted);
+}
+
+.task-source-type-accent {
+  color: var(--qms-brand);
+  font-weight: 500;
+}
+
+.has-detail-tooltip {
+  cursor: help;
+}
+
+.status-error-icon {
+  margin-right: 2px;
+  vertical-align: -2px;
 }
 
 .desktop-location-summary {
-  display: -webkit-box;
-  overflow: hidden;
-  white-space: pre-line;
-  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
   line-height: 1.45;
-  color: var(--qms-text-regular);
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
 }
 
-.desktop-location-direction {
-  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+.location-line {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.location-source {
+  color: var(--qms-text-secondary);
+}
+
+.location-target {
+  color: var(--qms-text-primary);
+}
+
+.location-arrow {
+  margin-right: 4px;
+  color: var(--qms-text-muted);
 }
 
 .queue-time-summary {
   min-width: 0;
-  font-size: 12px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   color: var(--qms-text-secondary);
+}
+
+.queue-time-primary {
+  color: var(--qms-text-regular);
+}
+
+.queue-time-secondary {
+  color: var(--qms-text-secondary);
+}
+
+.queue-time-retry {
+  color: var(--qms-warning);
 }
 
 .mobile-task-summary {
@@ -504,17 +566,33 @@ const resumeAllTasks = () =>
   min-width: 0;
 }
 
-.mobile-task-title-row,
-.mobile-task-meta {
+.mobile-task-title-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
 
+.mobile-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mobile-task-meta-text {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 12px;
+  color: var(--qms-text-secondary);
+}
+
 .mobile-task-file-name {
   flex: 1 1 0;
   min-width: 0;
+  font-weight: 600;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--qms-text-primary);
@@ -522,12 +600,13 @@ const resumeAllTasks = () =>
 
 .mobile-task-id,
 .desktop-task-id {
-  color: var(--qms-brand);
+  color: var(--qms-text-secondary);
   font-family: var(--qms-font-mono);
   font-variant-numeric: tabular-nums;
 }
 
 .mobile-task-metrics {
+  font-size: 12px;
   color: var(--qms-text-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -550,6 +629,10 @@ const resumeAllTasks = () =>
   justify-content: center;
   height: 100%;
   padding: 0;
+}
+
+:deep(.queue-time-column > .cell) {
+  padding: 0 8px;
 }
 
 :deep(.queue-table-desktop .el-table__row),

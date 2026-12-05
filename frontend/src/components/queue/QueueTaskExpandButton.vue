@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CaretRight } from '@element-plus/icons-vue'
+import { ArrowRight } from '@element-plus/icons-vue'
 
 defineProps<{
   expanded: boolean
@@ -13,38 +13,71 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <el-button
+  <button
+    type="button"
     class="queue-task-expand-button"
     :class="{ 'is-expanded': expanded }"
-    link
-    type="primary"
-    :icon="CaretRight"
     :aria-label="label"
     :title="label"
     :aria-expanded="expanded"
     :aria-controls="controls"
     @click.stop="emit('toggle')"
-  />
+  >
+    <el-icon class="queue-task-expand-icon" aria-hidden="true">
+      <ArrowRight />
+    </el-icon>
+  </button>
 </template>
 
 <style scoped>
 .queue-task-expand-button {
-  width: 24px;
-  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
   padding: 0;
+  border: 0;
+  border-radius: var(--qms-radius-pill, 999px);
+  background: transparent;
+  color: var(--qms-text-muted);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
-.queue-task-expand-button :deep(.el-icon) {
-  font-size: 14px;
-  transition: transform 0.15s ease;
+.queue-task-expand-button:hover {
+  background: var(--qms-bg-hover);
+  color: var(--qms-text-primary);
 }
 
-.queue-task-expand-button.is-expanded :deep(.el-icon) {
+.queue-task-expand-button:focus-visible {
+  outline: 2px solid var(--qms-brand);
+  outline-offset: 1px;
+}
+
+.queue-task-expand-button.is-expanded {
+  color: var(--qms-brand);
+}
+
+.queue-task-expand-button.is-expanded:hover {
+  background: var(--qms-brand-soft);
+  color: var(--qms-brand);
+}
+
+.queue-task-expand-icon {
+  font-size: 13px;
+  transition: transform 150ms ease;
+}
+
+.queue-task-expand-button.is-expanded .queue-task-expand-icon {
   transform: rotate(90deg);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .queue-task-expand-button :deep(.el-icon) {
+  .queue-task-expand-button,
+  .queue-task-expand-icon {
     transition: none;
   }
 }

@@ -3,44 +3,44 @@
   <div class="main-content-container proxy-section">
     <PageHeader />
 
-    <section class="qms-card proxy-card">
-      <el-form
-        :model="proxyData"
-        :label-position="checkIsMobile ? 'top' : 'left'"
-        :label-width="120"
-        class="proxy-form"
-      >
-        <el-form-item label="代理地址" prop="proxy_url">
+    <el-form :model="proxyData" class="proxy-form">
+      <SettingSection title="出站代理" description="配置全局 HTTP 或 SOCKS5 代理，留空表示直连网络">
+        <SettingRow
+          label="代理地址"
+          prop="proxy_url"
+          layout="stacked"
+          :description="PROXY_URL_HELP"
+        >
           <el-input
             v-model="proxyData.proxy_url"
-            @update:model-value="markProxyCredentialsEdited"
             :placeholder="PROXY_URL_PLACEHOLDER"
             :disabled="proxyLoading || proxyConfigLoading"
             clearable
+            @update:model-value="markProxyCredentialsEdited"
           />
-          <div class="form-help">{{ PROXY_URL_HELP }}</div>
-          <div v-if="credentialsMasked" class="form-help proxy-credentials-masked">
-            {{ PROXY_CREDENTIALS_MASKED_HINT }}
-          </div>
-        </el-form-item>
-        <ResponsiveActionBar :is-mobile="checkIsMobile" class="settings-action-bar">
+          <template v-if="credentialsMasked" #extra>
+            <p class="proxy-credentials-masked">
+              {{ PROXY_CREDENTIALS_MASKED_HINT }}
+            </p>
+          </template>
+        </SettingRow>
+
+        <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
           <template #actions>
             <el-button
-              size="large"
               :icon="Connection"
-              @click="testProxy"
               :loading="testingProxy"
               :disabled="proxyLoading || proxyConfigLoading"
+              @click="testProxy"
             >
               测试
             </el-button>
             <el-button
               type="primary"
-              size="large"
               :icon="Check"
-              @click="saveProxy"
               :loading="proxyLoading"
               :disabled="testingProxy || proxyConfigLoading || !proxyConfigLoaded"
+              @click="saveProxy"
             >
               保存
             </el-button>
@@ -49,8 +49,8 @@
             </el-button>
           </template>
         </ResponsiveActionBar>
-      </el-form>
-    </section>
+      </SettingSection>
+    </el-form>
 
     <!-- 代理状态显示 -->
     <SettingsFeedbackAlert :status="proxyStatus" class="proxy-status" @close="proxyStatus = null" />
@@ -96,6 +96,8 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingRow from '@/components/common/SettingRow.vue'
+import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
@@ -350,47 +352,19 @@ onMounted(() => {
 
 <style scoped>
 .proxy-section {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.proxy-card {
-  padding: 20px 24px;
+  max-width: 820px;
 }
 
 .proxy-form {
   margin: 0;
 }
 
-.proxy-form .el-form-item {
-  margin-bottom: 20px;
-}
-
-.settings-action-bar {
-  margin-top: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-.form-help {
-  font-size: 12.5px;
-  color: var(--qms-text-secondary);
-  margin-top: 6px;
-  line-height: 1.5;
-}
-
 .proxy-credentials-masked {
   color: var(--qms-warning);
 }
 
-@media (max-width: 768px) {
-  .proxy-card {
-    padding: 16px;
-    border-radius: var(--qms-radius-inner);
-  }
+.proxy-status,
+.proxy-readback-status {
+  margin-top: 16px;
 }
 </style>

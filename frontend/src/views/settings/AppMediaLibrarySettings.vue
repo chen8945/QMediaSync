@@ -6,6 +6,12 @@ import MediaServerSettings from '@/components/media-library/MediaServerSettings.
 import FnosProxySettings from '@/components/media-library/FnosProxySettings.vue'
 
 type MediaTab = 'emby' | 'jellyfin' | 'fnos'
+const tabOptions: Array<{ label: string; value: MediaTab }> = [
+  { label: 'Emby', value: 'emby' },
+  { label: 'Jellyfin', value: 'jellyfin' },
+  { label: '飞牛影视', value: 'fnos' },
+]
+
 const route = useRoute()
 const router = useRouter()
 const activeTab = computed<MediaTab>(() =>
@@ -13,7 +19,7 @@ const activeTab = computed<MediaTab>(() =>
 )
 const visited = reactive(new Set<MediaTab>())
 watch(activeTab, (tab) => visited.add(tab), { immediate: true })
-const selectTab = (tab: string | number) => {
+const selectTab = (tab: string | number | boolean) => {
   if (tab === 'emby' || tab === 'jellyfin' || tab === 'fnos')
     void router.replace({ path: route.path, query: route.query, hash: `#${tab}` })
 }
@@ -21,53 +27,46 @@ const selectTab = (tab: string | number) => {
 
 <template>
   <div class="main-content-container media-library-content">
-    <PageHeader />
-    <el-tabs :model-value="activeTab" @tab-change="selectTab">
-      <el-tab-pane label="Emby" name="emby">
-        <MediaServerSettings
-          v-if="visited.has('emby')"
-          server-type="emby"
-          :active="activeTab === 'emby'"
+    <PageHeader>
+      <template #actions>
+        <el-segmented
+          class="media-library-tabs"
+          :model-value="activeTab"
+          :options="tabOptions"
+          aria-label="媒体库服务"
+          @change="selectTab"
         />
-      </el-tab-pane>
-      <el-tab-pane label="Jellyfin" name="jellyfin">
-        <MediaServerSettings
-          v-if="visited.has('jellyfin')"
-          server-type="jellyfin"
-          :active="activeTab === 'jellyfin'"
-        />
-      </el-tab-pane>
-      <el-tab-pane label="飞牛影视" name="fnos">
-        <FnosProxySettings v-if="visited.has('fnos')" :active="activeTab === 'fnos'" />
-      </el-tab-pane>
-    </el-tabs>
+      </template>
+    </PageHeader>
+    <div class="media-library-panels">
+      <MediaServerSettings
+        v-if="visited.has('emby')"
+        v-show="activeTab === 'emby'"
+        server-type="emby"
+        :active="activeTab === 'emby'"
+      />
+      <MediaServerSettings
+        v-if="visited.has('jellyfin')"
+        v-show="activeTab === 'jellyfin'"
+        server-type="jellyfin"
+        :active="activeTab === 'jellyfin'"
+      />
+      <FnosProxySettings
+        v-if="visited.has('fnos')"
+        v-show="activeTab === 'fnos'"
+        :active="activeTab === 'fnos'"
+      />
+    </div>
   </div>
 </template>
 
 <style scoped>
 .media-library-content {
+  max-width: 860px;
   min-width: 0;
 }
 
-.media-library-content :deep(.el-tabs__header) {
-  margin-bottom: 18px;
-}
-
-.media-library-content :deep(.el-tabs__nav-wrap::after) {
-  background-color: var(--qms-hairline);
-}
-
-.media-library-content :deep(.el-tabs__item) {
-  color: var(--qms-text-secondary);
-  font-weight: 500;
-}
-
-.media-library-content :deep(.el-tabs__item.is-active) {
-  color: var(--qms-brand);
-  font-weight: 600;
-}
-
-.media-library-content :deep(.el-tabs__content) {
-  overflow: visible;
+.media-library-panels {
+  min-width: 0;
 }
 </style>

@@ -11,6 +11,8 @@ import {
   type FnosProxySettings,
 } from '@/api/fnosProxy'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingRow from '@/components/common/SettingRow.vue'
+import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
@@ -190,53 +192,66 @@ onMounted(load)
         :rules="rules"
         :disabled="disabled"
         :label-position="isMobile ? 'top' : 'left'"
-        :label-width="200"
+        :label-width="180"
         scroll-to-error
         @submit.prevent="save"
       >
-        <el-card shadow="never" class="qms-card fnos-section-card">
-          <template #header><h2 class="card-title">连接设置</h2></template>
-          <el-form-item label="启用反代" prop="enabled">
+        <SettingSection title="连接设置">
+          <SettingRow
+            label="启用反代"
+            prop="enabled"
+            description="在飞牛影视网页和支持 Emby 连接方式的播放器中播放 STRM 媒体。"
+          >
             <el-switch v-model="form.enabled" aria-label="启用反代" />
-            <p class="form-help">在飞牛影视网页和支持 Emby 连接方式的播放器中播放 STRM 媒体。</p>
-          </el-form-item>
-          <el-form-item label="飞牛影视地址" prop="fnos_url">
+          </SettingRow>
+
+          <SettingRow
+            layout="stacked"
+            label="飞牛影视地址"
+            prop="fnos_url"
+            description="填写完整服务地址，包含 http:// 或 https:// 和所需端口。"
+          >
             <el-input
               v-model="form.fnos_url"
               aria-label="飞牛影视地址"
               placeholder="如 http://192.168.1.10:8005"
+              class="limited-width-input qms-mono"
               clearable
             />
-            <p class="form-help">填写完整服务地址，包含 http:// 或 https:// 和所需端口。</p>
-          </el-form-item>
-          <p class="form-help">
-            想减少播放等待？可前往
-            <router-link to="/settings/strm">STRM 设置</router-link>开启预加载。
-          </p>
-        </el-card>
-        <el-card shadow="never" class="qms-card fnos-section-card">
-          <FnosPathMappings v-model="form.path_mappings" :disabled="disabled" />
-        </el-card>
-        <ResponsiveActionBar :is-mobile="isMobile" class="fnos-save-actions">
-          <template #actions>
-            <el-button
-              type="primary"
-              size="large"
-              :icon="Check"
-              :loading="saving"
-              :disabled="disabled"
-              native-type="submit"
-            >
-              保存设置
-            </el-button>
-          </template>
-        </ResponsiveActionBar>
-        <SettingsFeedbackAlert
-          :status="feedback"
-          :auto-reveal="props.active !== false"
-          class="settings-feedback"
-          @close="feedback = null"
-        />
+            <template #extra>
+              <p>
+                想减少播放等待？可前往
+                <router-link to="/settings/strm">STRM 设置</router-link>开启预加载。
+              </p>
+            </template>
+          </SettingRow>
+        </SettingSection>
+
+        <SettingSection>
+          <div class="fnos-mappings-body">
+            <FnosPathMappings v-model="form.path_mappings" :disabled="disabled" />
+          </div>
+          <ResponsiveActionBar :is-mobile="isMobile" embedded class="fnos-save-actions">
+            <template #actions>
+              <el-button
+                type="primary"
+                size="large"
+                :icon="Check"
+                :loading="saving"
+                :disabled="disabled"
+                native-type="submit"
+              >
+                保存设置
+              </el-button>
+            </template>
+          </ResponsiveActionBar>
+          <SettingsFeedbackAlert
+            :status="feedback"
+            :auto-reveal="props.active !== false"
+            class="settings-feedback"
+            @close="feedback = null"
+          />
+        </SettingSection>
       </el-form>
       <SettingsDirtyBar
         :dirty="isDirty"
@@ -250,12 +265,20 @@ onMounted(load)
 </template>
 
 <style scoped>
+.fnos-proxy-content {
+  max-width: 860px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 .fnos-settings-wrapper {
   width: 100%;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
 }
 
 .load-state {
@@ -277,30 +300,37 @@ onMounted(load)
 }
 
 .fnos-settings-form {
-  display: grid;
   min-width: 0;
-  gap: 20px;
 }
 
-.fnos-settings-wrapper :deep(.el-card) {
+.limited-width-input {
   width: 100%;
-  min-width: 0;
-  margin: 0;
-  border-radius: var(--qms-radius-card);
-  border: 1px solid var(--qms-border-subtle);
-  background: var(--qms-bg-surface);
-  box-shadow: var(--qms-shadow-card);
+  max-width: 600px;
 }
 
-.fnos-section-card :deep(.el-card__header) {
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--qms-hairline);
+.fnos-mappings-body {
+  padding: 18px 20px;
 }
 
-.card-title {
-  margin: 0;
+.fnos-mappings-body :deep(.card-title) {
+  margin: 0 0 8px;
   font-size: 15px;
   font-weight: 600;
   color: var(--qms-text-primary);
+}
+
+.settings-feedback {
+  width: auto;
+  margin: 0 20px 16px;
+}
+
+@media (max-width: 640px) {
+  .fnos-mappings-body {
+    padding: 14px 16px;
+  }
+
+  .settings-feedback {
+    margin: 0 16px 14px;
+  }
 }
 </style>

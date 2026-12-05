@@ -1,87 +1,12 @@
 <template>
   <div class="scrape-records-container" ref="pageContainerRef">
     <div class="header-section">
-      <PageHeader class="scrape-records-page-header" />
-
-      <div class="top-actions qms-card-sm">
-        <div class="action-group">
-          <div class="action-buttons">
-            <el-tooltip
-              content="将所选识别错误记录导出为文件，方便反馈问题"
-              placement="top"
-              popper-class="qms-contained-tooltip"
-              :popper-options="{ strategy: 'fixed' }"
-              :append-to="pageContainerRef ?? undefined"
-            >
-              <el-button @click="handleExportErrors" :disabled="selectedRecords.length === 0"
-                >导出识别错误</el-button
-              >
-            </el-tooltip>
-            <InlineConfirmPopover
-              :title="`确认删除选中的 ${selectedRecords.length} 条记录？`"
-              description="删除后对应文件会在下次扫描时重新识别和刮削。"
-              confirm-text="确定删除"
-              confirm-type="danger"
-              :disabled="selectedRecords.length === 0 || hasActiveBatchMutation"
-              :loading="deletingSelected"
-              @confirm="handleDeleteSelectedRecords"
-            >
-              <template #reference="{ open }">
-                <span class="action-trigger-wrap">
-                  <el-tooltip
-                    :disabled="open"
-                    content="删除刮削记录后，对应文件会在下次扫描时重新识别和刮削。"
-                    placement="top"
-                    popper-class="qms-contained-tooltip"
-                    :popper-options="{ strategy: 'fixed' }"
-                    :append-to="pageContainerRef ?? undefined"
-                  >
-                    <el-button
-                      type="danger"
-                      plain
-                      :disabled="selectedRecords.length === 0 || hasActiveBatchMutation"
-                      :loading="deletingSelected"
-                      >删除所选记录</el-button
-                    >
-                  </el-tooltip>
-                </span>
-              </template>
-            </InlineConfirmPopover>
-            <InlineConfirmPopover
-              :title="`确认重新整理选中的 ${selectedRecords.length} 条记录？`"
-              description="所选记录会被标记为待整理，并在下次整理时重试。"
-              confirm-text="确定"
-              confirm-type="warning"
-              :disabled="selectedRecords.length === 0 || hasActiveBatchMutation"
-              :loading="renamingSelected"
-              @confirm="handleRename"
-            >
-              <template #reference="{ open }">
-                <span class="action-trigger-wrap">
-                  <el-tooltip
-                    :disabled="open"
-                    content="请选择整理失败的记录；所选记录会被标记为待整理，并在下次整理时重试。"
-                    placement="top"
-                    popper-class="qms-contained-tooltip"
-                    :popper-options="{ strategy: 'fixed' }"
-                    :append-to="pageContainerRef ?? undefined"
-                  >
-                    <el-button
-                      :disabled="selectedRecords.length === 0 || hasActiveBatchMutation"
-                      :loading="renamingSelected"
-                      >重新整理所选</el-button
-                    >
-                  </el-tooltip>
-                </span>
-              </template>
-            </InlineConfirmPopover>
-          </div>
-          <div class="selected-count">已选择 {{ selectedRecords.length }} 条记录</div>
-        </div>
-        <div class="action-group">
-          <div class="action-buttons">
+      <PageHeader class="scrape-records-page-header">
+        <template #actions>
+          <div class="global-action-buttons">
             <el-tooltip content="将同一部电视剧的所有集合并为一条记录，方便查看" placement="top">
               <el-button
+                :size="isMobileView ? 'small' : 'default'"
                 :type="isMerged ? 'primary' : undefined"
                 :plain="isMerged"
                 @click="toggleMergeEpisodes"
@@ -100,7 +25,11 @@
             >
               <template #reference>
                 <span class="action-trigger-wrap">
-                  <el-button :loading="clearingFailed" :disabled="hasActiveBatchMutation">
+                  <el-button
+                    :size="isMobileView ? 'small' : 'default'"
+                    :loading="clearingFailed"
+                    :disabled="hasActiveBatchMutation"
+                  >
                     清除失败记录
                   </el-button>
                 </span>
@@ -110,6 +39,7 @@
               <el-button
                 type="danger"
                 plain
+                :size="isMobileView ? 'small' : 'default'"
                 :loading="truncatingAll"
                 :disabled="hasActiveBatchMutation"
                 @click="handleTruncateAll"
@@ -118,8 +48,8 @@
               </el-button>
             </el-tooltip>
           </div>
-        </div>
-      </div>
+        </template>
+      </PageHeader>
 
       <div class="search-filter-section qms-card-sm">
         <div class="status-filter-bar">
@@ -148,6 +78,85 @@
           </el-select>
           <el-button type="primary" @click="applyFilter">筛选</el-button>
           <el-button @click="resetFilter">重置</el-button>
+        </div>
+      </div>
+
+      <div
+        v-if="selectedRecords.length > 0"
+        class="scrape-batch-bar"
+        role="region"
+        aria-label="刮削记录批量操作栏"
+      >
+        <div class="selected-count qms-tabular">已选择 {{ selectedRecords.length }} 条记录</div>
+        <div class="action-buttons">
+          <el-tooltip
+            content="将所选识别错误记录导出为文件，方便反馈问题"
+            placement="top"
+            popper-class="qms-contained-tooltip"
+            :popper-options="{ strategy: 'fixed' }"
+            :append-to="pageContainerRef ?? undefined"
+          >
+            <el-button size="small" @click="handleExportErrors">导出识别错误</el-button>
+          </el-tooltip>
+          <InlineConfirmPopover
+            :title="`确认重新整理选中的 ${selectedRecords.length} 条记录？`"
+            description="所选记录会被标记为待整理，并在下次整理时重试。"
+            confirm-text="确定"
+            confirm-type="warning"
+            :disabled="hasActiveBatchMutation"
+            :loading="renamingSelected"
+            @confirm="handleRename"
+          >
+            <template #reference="{ open }">
+              <span class="action-trigger-wrap">
+                <el-tooltip
+                  :disabled="open"
+                  content="请选择整理失败的记录；所选记录会被标记为待整理，并在下次整理时重试。"
+                  placement="top"
+                  popper-class="qms-contained-tooltip"
+                  :popper-options="{ strategy: 'fixed' }"
+                  :append-to="pageContainerRef ?? undefined"
+                >
+                  <el-button
+                    size="small"
+                    :disabled="hasActiveBatchMutation"
+                    :loading="renamingSelected"
+                    >重新整理所选</el-button
+                  >
+                </el-tooltip>
+              </span>
+            </template>
+          </InlineConfirmPopover>
+          <InlineConfirmPopover
+            :title="`确认删除选中的 ${selectedRecords.length} 条记录？`"
+            description="删除后对应文件会在下次扫描时重新识别和刮削。"
+            confirm-text="确定删除"
+            confirm-type="danger"
+            :disabled="hasActiveBatchMutation"
+            :loading="deletingSelected"
+            @confirm="handleDeleteSelectedRecords"
+          >
+            <template #reference="{ open }">
+              <span class="action-trigger-wrap">
+                <el-tooltip
+                  :disabled="open"
+                  content="删除刮削记录后，对应文件会在下次扫描时重新识别和刮削。"
+                  placement="top"
+                  popper-class="qms-contained-tooltip"
+                  :popper-options="{ strategy: 'fixed' }"
+                  :append-to="pageContainerRef ?? undefined"
+                >
+                  <el-button
+                    class="qms-btn-tinted-danger"
+                    size="small"
+                    :disabled="hasActiveBatchMutation"
+                    :loading="deletingSelected"
+                    >删除所选记录</el-button
+                  >
+                </el-tooltip>
+              </span>
+            </template>
+          </InlineConfirmPopover>
         </div>
       </div>
     </div>
@@ -210,14 +219,16 @@
               @mouseenter="showPathTooltip($event, row)"
               @mouseleave="hidePathTooltip($event)"
             >
-              <p class="path-text">{{ row.source_full_path }}</p>
-              <p class="scrape-path-cell__rename">
-                <el-tag :type="getRenameTypeTagType(row.rename_type)">
+              <div class="scrape-path-line scrape-path-line--source qms-mono">
+                {{ row.source_full_path || '-' }}
+              </div>
+              <div class="scrape-path-line scrape-path-line--dest">
+                <el-tag size="small" :type="getRenameTypeTagType(row.rename_type)">
                   {{ getRenameTypeName(row.rename_type) }}
                 </el-tag>
-                <span>到</span>
-              </p>
-              <p class="path-text">{{ row.dest_full_path }}</p>
+                <span class="scrape-path-arrow" aria-hidden="true">→</span>
+                <span class="scrape-path-dest-text qms-mono">{{ row.dest_full_path || '-' }}</span>
+              </div>
             </div>
           </template>
         </ResponsiveRecordTable>
@@ -1488,7 +1499,7 @@ const getSourceTypeTagType = (type: string): string => {
     case 'openlist':
       return 'success'
     case 'baidupan':
-      return 'danger'
+      return 'warning'
     default:
       return 'info'
   }
@@ -1649,28 +1660,15 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.top-actions {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px 16px;
-  margin-bottom: 12px;
-  padding: 14px 16px;
-  flex-wrap: wrap;
-}
-
-.action-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
+.global-action-buttons,
 .action-buttons {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
 }
 
+.global-action-buttons :deep(.el-button + .el-button),
 .action-buttons :deep(.el-button + .el-button) {
   margin-left: 0;
 }
@@ -1679,10 +1677,25 @@ onUnmounted(() => {
   display: inline-flex;
 }
 
+.scrape-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 10px 16px;
+  margin-bottom: 12px;
+  border-radius: var(--qms-radius-inner);
+  background: var(--qms-brand-soft);
+  border: 1px solid var(--qms-brand-border);
+}
+
 .selected-count {
-  color: var(--qms-text-secondary);
-  font-size: 12.5px;
+  color: var(--qms-text-primary);
+  font-size: 13px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .search-filter-section {
@@ -1690,18 +1703,13 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 10px;
   padding: 12px 16px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .status-filter-bar {
   max-width: 100%;
   overflow-x: auto;
   scrollbar-width: thin;
-}
-
-.status-filter-segmented {
-  --el-segmented-bg-color: var(--qms-bg-track);
-  --el-segmented-item-hover-bg-color: var(--qms-bg-hover);
 }
 
 .search-filter-controls {
@@ -1733,8 +1741,9 @@ onUnmounted(() => {
 }
 
 .scrape-path-cell {
-  display: grid;
-  gap: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -1751,18 +1760,32 @@ onUnmounted(() => {
   justify-content: center;
 }
 
-.path-text {
-  margin: 0;
+.scrape-path-line {
   min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
-.scrape-path-cell__rename {
+.scrape-path-line--source {
+  color: var(--qms-text-secondary);
+}
+
+.scrape-path-line--dest {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  margin: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.scrape-path-arrow {
+  color: var(--qms-text-muted);
+}
+
+.scrape-path-dest-text {
+  color: var(--qms-text-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 768px) {
@@ -1771,24 +1794,21 @@ onUnmounted(() => {
     display: block;
   }
 
-  .top-actions {
+  .scrape-batch-bar {
     flex-direction: column;
-    padding: 12px;
+    align-items: stretch;
+    padding: 10px 12px;
   }
 
-  .action-group {
-    width: 100%;
-  }
-
+  .global-action-buttons,
   .action-buttons {
     width: 100%;
   }
 
+  .global-action-buttons .el-button,
   .action-buttons .el-button {
     flex: 1;
     min-width: 0;
-    font-size: 13px;
-    padding: 8px 12px;
   }
 
   .action-trigger-wrap {

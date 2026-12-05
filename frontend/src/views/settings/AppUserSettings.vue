@@ -2,24 +2,23 @@
   <div class="main-content-container user-settings-container">
     <PageHeader />
 
-    <section class="qms-card user-card">
-      <el-form
-        :model="formData"
-        :label-position="checkIsMobile ? 'top' : 'left'"
-        :label-width="90"
-        class="user-form"
-      >
-        <el-form-item label="用户名" prop="username">
+    <el-form :model="formData" class="user-form">
+      <SettingSection title="管理员账号" description="修改后台登录用户名或管理员密码">
+        <SettingRow
+          label="用户名"
+          prop="username"
+          description="用户名长度必须在 3 到 20 个字符之间"
+        >
           <el-input
             v-model="formData.username"
             placeholder="请输入新的管理员用户名"
             :disabled="formDisabled"
             maxlength="20"
+            class="setting-text-input"
           />
-          <div class="form-help">用户名长度必须在 3 到 20 个字符之间</div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="密码" prop="password">
+        <SettingRow label="密码" prop="password" description="密码长度至少 6 个字符">
           <el-input
             v-model="formData.password"
             placeholder="请输入管理员密码"
@@ -27,11 +26,11 @@
             :disabled="formDisabled"
             show-password
             maxlength="100"
+            class="setting-text-input"
           />
-          <div class="form-help">密码长度至少 6 个字符</div>
-        </el-form-item>
+        </SettingRow>
 
-        <el-form-item label="确认密码" prop="confirmPassword">
+        <SettingRow label="确认密码" prop="confirmPassword" description="请再次输入密码以确认">
           <el-input
             v-model="formData.confirmPassword"
             placeholder="请再次输入密码"
@@ -39,19 +38,18 @@
             :disabled="formDisabled"
             show-password
             maxlength="100"
+            class="setting-text-input"
           />
-          <div class="form-help">请再次输入密码以确认</div>
-        </el-form-item>
+        </SettingRow>
 
-        <ResponsiveActionBar :is-mobile="checkIsMobile" class="settings-action-bar">
+        <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
           <template #actions>
             <el-button
               type="primary"
-              @click="saveSettings"
               :disabled="!canSubmit"
               :loading="saving"
-              size="large"
               :icon="Check"
+              @click="saveSettings"
             >
               保存设置
             </el-button>
@@ -65,11 +63,12 @@
             </el-button>
           </template>
         </ResponsiveActionBar>
-      </el-form>
-    </section>
+      </SettingSection>
+    </el-form>
 
     <!-- 保存状态显示 -->
     <SettingsFeedbackAlert :status="saveStatus" :closable="false" class="save-status" />
+
     <div class="security-content">
       <div class="warning-section">
         <el-alert title="重要提醒" type="warning" :closable="false" show-icon>
@@ -79,7 +78,8 @@
         </el-alert>
       </div>
     </div>
-    <TwoFactorSettings />
+
+    <TwoFactorSettings class="two-factor-block" />
 
     <SettingsDirtyBar
       :dirty="isDirty"
@@ -110,6 +110,8 @@ import TwoFactorSettings from '@/components/user-settings/TwoFactorSettings.vue'
 import { validatePassword, validateUsername } from '@/utils/userCredentials'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingRow from '@/components/common/SettingRow.vue'
+import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
@@ -299,53 +301,43 @@ const loadCurrentUsername = async () => {
 
 <style scoped>
 .user-settings-container {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.user-card {
-  padding: 20px 24px;
+  max-width: 820px;
 }
 
 .user-form {
-  width: 100%;
+  margin: 0;
 }
 
-.user-form .el-form-item {
-  margin-bottom: 20px;
+.setting-text-input {
+  width: 300px;
+  max-width: 100%;
 }
 
-.form-help {
-  font-size: 12.5px;
-  color: var(--qms-text-secondary);
-  margin-top: 6px;
-  line-height: 1.45;
-}
-
-.settings-action-bar {
+.save-status {
   margin-top: 16px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
 }
 
 .security-content {
-  font-size: 13.5px;
-  line-height: 1.6;
+  margin-top: 20px;
 }
 
 .warning-section :deep(.el-alert) {
   border-radius: var(--qms-radius-inner);
 }
 
-@media (max-width: 768px) {
-  .user-card {
-    padding: 16px;
-    border-radius: var(--qms-radius-inner);
+.two-factor-block {
+  margin-top: 20px;
+}
+
+@media (max-width: 1024px) {
+  .setting-text-input {
+    width: 240px;
+  }
+}
+
+@media (max-width: 640px) {
+  .setting-text-input {
+    width: 100%;
   }
 }
 </style>
