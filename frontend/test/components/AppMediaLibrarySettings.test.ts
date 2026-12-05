@@ -9,8 +9,9 @@ import MediaSyncStatus from '@/components/media-library/MediaSyncStatus.vue'
 import { httpKey } from '@/http/client'
 import { createDeferred } from '../support/deferred'
 import type { APIResponse } from '@/api/types'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElNotification, type NotificationOptions } from 'element-plus'
 import { copyText } from '@/utils/clipboard'
+import { closeSettingsNotification } from '@/utils/settingsFeedback'
 
 vi.mock('@/utils/clipboard', () => ({ copyText: vi.fn() }))
 
@@ -122,11 +123,22 @@ const selectSyncMode = async (wrapper: VueWrapper, label: string) => {
     .setValue(true)
   await flushPromises()
 }
+type NotificationSpyCall = [Partial<NotificationOptions>]
+const spyNotifications = () => ({
+  success: vi.spyOn(ElNotification, 'success').mockImplementation(() => ({ close: vi.fn() })),
+  warning: vi.spyOn(ElNotification, 'warning').mockImplementation(() => ({ close: vi.fn() })),
+  error: vi.spyOn(ElNotification, 'error').mockImplementation(() => ({ close: vi.fn() })),
+  info: vi.spyOn(ElNotification, 'info').mockImplementation(() => ({ close: vi.fn() })),
+})
+let notifications: ReturnType<typeof spyNotifications>
+
 enableAutoUnmount(afterEach)
 beforeEach(() => {
+  notifications = spyNotifications()
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 afterEach(() => {
+  closeSettingsNotification()
   vi.restoreAllMocks()
 })
 
@@ -140,11 +152,13 @@ describe('媒体库标签与独立表单', () => {
     })
     const settings = panel(serverType)
     expect(settings.get('.library-checkbox').text()).toBe('当前电影库')
-    expect(settings.find('.emby-status-alert').exists()).toBe(true)
-    expect(settings.get('.emby-status-alert').find('.el-alert--warning').exists()).toBe(true)
-    expect(settings.get('.emby-status-alert').text()).toContain(warning)
-    expect(settings.get('.emby-status-alert').text()).not.toContain('已保存')
-    expect(settings.find('.readback-failure').exists()).toBe(false)
+    expect(settings.find('.emby-status-alert').exists()).toBe(false)
+    expect(notifications.warning).toHaveBeenCalledTimes(1)
+    const [call] = notifications.warning.mock.calls[0] as NotificationSpyCall
+    expect(call).toMatchObject({ position: 'top-right', duration: 0, showClose: true })
+    expect(call.title).toContain('清理未完成')
+    expect(call.message).toContain(warning)
+    expect(call.message).not.toContain('已保存')
   })
 
   it.each(
@@ -162,6 +176,8 @@ describe('媒体库标签与独立表单', () => {
       const message = '本轮配置已保存'
       const cleanupWarning = '媒体库列表已更新，部分清理尚未完成'
       expect(settings.find('.emby-status-alert').exists()).toBe(false)
+      expect(notifications.success).not.toHaveBeenCalled()
+      expect(notifications.warning).not.toHaveBeenCalled()
       saveReply.mockResolvedValueOnce({ status: 200, data: null, message, warnings: saveWarnings })
       libraryReply.mockResolvedValue({
         status: 200,
@@ -169,19 +185,30 @@ describe('媒体库标签与独立表单', () => {
         warnings: [cleanupWarning],
       })
       await act(settings, '保存设置')
-      const feedback = settings.get('.emby-status-alert').text()
-      expect(feedback).toContain(message)
-      expect(feedback).toContain(cleanupWarning)
-      for (const warning of saveWarnings) expect(feedback).toContain(warning)
-      expect(settings.get('.emby-status-alert').find('.el-alert--warning').exists()).toBe(true)
-      expect(settings.find('.readback-failure').exists()).toBe(false)
+      const [call] = notifications.warning.mock.calls.at(-1) as NotificationSpyCall
+      expect(call).toMatchObject({
+        title: '配置已保存，媒体库清理未完成',
+        position: 'top-right',
+        duration: 0,
+        showClose: true,
+      })
+      expect(call.message).toContain(message)
+      expect(call.message).toContain(cleanupWarning)
+      for (const warning of saveWarnings) expect(call.message).toContain(warning)
+      expect(notifications.error).not.toHaveBeenCalled()
+      expect(settings.find('.emby-status-alert').exists()).toBe(false)
       expect(settings.get('.library-checkbox').text()).toBe('当前电影库')
 
+      const warningCountBeforeSwitch = notifications.warning.mock.calls.length
+      const warningHandle = notifications.warning.mock.results.at(-1)!.value as {
+        close: ReturnType<typeof vi.fn>
+      }
       libraryReply.mockResolvedValue({ status: 200, data: [] })
       await selectSyncMode(settings, '全部媒体库')
       await selectSyncMode(settings, '指定媒体库')
       expect(settings.findAll('.library-checkbox')).toHaveLength(0)
-      expect(settings.get('.emby-status-alert').text()).toBe(feedback)
+      expect(notifications.warning).toHaveBeenCalledTimes(warningCountBeforeSwitch)
+      expect(warningHandle.close).not.toHaveBeenCalled()
     },
   )
 
@@ -202,14 +229,21 @@ describe('媒体库标签与独立表单', () => {
       data: [{ library_id: 'current', name: '当前媒体库' }],
     })
     await act(settings, '保存设置')
-    const feedback = settings.get('.emby-status-alert').text()
+    expect(notifications.warning).toHaveBeenCalledTimes(1)
+    const warningHandle = notifications.warning.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+    const [call] = notifications.warning.mock.calls[0] as NotificationSpyCall
+    expect(call.message).toContain('本轮配置已保存')
+    expect(call.message).toContain('通知应用尚待完成')
     pending.resolve({
       status: 200,
       data: [{ library_id: 'old', name: '过期媒体库' }],
       warnings: ['过期清理警告'],
     })
     await flushPromises()
-    expect(settings.get('.emby-status-alert').text()).toBe(feedback)
+    expect(notifications.warning).toHaveBeenCalledTimes(1)
+    expect(warningHandle.close).not.toHaveBeenCalled()
     expect(settings.get('.library-checkbox').text()).toBe('当前媒体库')
     expect(settings.text()).not.toContain('过期')
   })
@@ -227,16 +261,22 @@ describe('媒体库标签与独立表单', () => {
       warnings: ['提取稍后完成'],
     })
     await act(settings, '提取媒体信息')
-    const feedback = settings.get('.emby-status-alert').text()
-    expect(feedback).toContain('本轮提取已受理')
-    expect(feedback).toContain('提取稍后完成')
+    expect(notifications.warning).toHaveBeenCalledTimes(1)
+    const warningHandle = notifications.warning.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+    const [call] = notifications.warning.mock.calls[0] as NotificationSpyCall
+    expect(call).toMatchObject({ title: '触发提取媒体信息成功', duration: 0 })
+    expect(call.message).toContain('本轮提取已受理')
+    expect(call.message).toContain('提取稍后完成')
     pending.resolve({
       status: 200,
       data: [{ library_id: 'old', name: '过期媒体库' }],
       warnings: ['过期清理警告'],
     })
     await flushPromises()
-    expect(settings.get('.emby-status-alert').text()).toBe(feedback)
+    expect(notifications.warning).toHaveBeenCalledTimes(1)
+    expect(warningHandle.close).not.toHaveBeenCalled()
   })
 
   it('首次访问才挂载，切换保留各端草稿、开关与 query，不重读配置', async () => {
@@ -290,18 +330,31 @@ describe('媒体库标签与独立表单', () => {
     })
     await flushPromises()
     await tab('Emby')
-    expect(panel('emby').get('.emby-status-alert').text()).toContain('代理未应用，请重新保存')
-    expect(panel('emby').get('.emby-status-alert').text()).toContain('配置已保存，尚未完全生效')
-    expect(panel('emby').get('.readback-failure').text()).toContain('已保存，但刷新失败')
+    expect(notifications.warning).toHaveBeenCalledTimes(1)
+    const [warningCall] = notifications.warning.mock.calls[0] as NotificationSpyCall
+    expect(warningCall).toMatchObject({ title: '配置已保存，尚未完全生效', duration: 0 })
+    expect(warningCall.message).toContain('代理未应用，请重新保存')
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    const [errorCall] = notifications.error.mock.calls[0] as NotificationSpyCall
+    expect(errorCall).toMatchObject({ duration: 0 })
+    expect(errorCall.title).toContain('已保存，但刷新失败')
+    const warningHandle = notifications.warning.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+    const errorHandle = notifications.error.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+    expect(warningHandle.close).not.toHaveBeenCalled()
     const save = panel('emby')
       .findAll('button')
       .find((item) => item.text() === '保存设置')!
     expect(save.attributes('disabled')).toBeUndefined()
     await act(panel('emby'), '保存设置')
     expect(saveReply).toHaveBeenCalledTimes(2)
-    expect(panel('emby').text()).not.toContain('代理未应用')
-    expect(panel('emby').find('.readback-failure').exists()).toBe(false)
-    expect(panel('emby').get('.emby-status-alert').text()).toContain('保存成功')
+    expect(warningHandle.close).toHaveBeenCalledTimes(1)
+    expect(errorHandle.close).toHaveBeenCalledTimes(1)
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    expect((notifications.success.mock.calls[0] as NotificationSpyCall)[0].title).toBe('保存成功')
     await tab('Jellyfin')
     expect(panel('jellyfin').get('input[aria-label="Jellyfin API Key"]').element).toHaveProperty(
       'value',
@@ -329,17 +382,27 @@ describe('媒体库标签与独立表单', () => {
     })
     await flushPromises()
     expect(statusReply).toHaveBeenCalledTimes(2)
-    expect(emby.get('.emby-status-alert').text()).toContain('代理未应用，请重新保存')
+    expect(notifications.warning).toHaveBeenCalledTimes(1)
+    expect((notifications.warning.mock.calls[0] as NotificationSpyCall)[0].message).toContain(
+      '代理未应用，请重新保存',
+    )
     const save = emby.findAll('button').find((item) => item.text() === '保存设置')!
     expect(save.attributes('disabled')).toBeUndefined()
 
     status.resolve()
     await flushPromises()
-    const saveFeedback = emby.get('.emby-status-alert').text()
-    const readbackFailure = emby.get('.readback-failure').text()
-    expect(saveFeedback).toContain('代理未应用，请重新保存')
-    expect(saveFeedback).toContain('配置已保存，尚未完全生效')
-    expect(readbackFailure).toContain('配置已保存，但刷新失败')
+    const [saveCall] = notifications.warning.mock.calls[0] as NotificationSpyCall
+    const [readbackCall] = notifications.error.mock.calls[0] as NotificationSpyCall
+    const warningHandle = notifications.warning.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+    const readbackHandle = notifications.error.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+    expect(saveCall.title).toContain('配置已保存，尚未完全生效')
+    expect(saveCall.message).toContain('代理未应用，请重新保存')
+    expect(readbackCall.title).toContain('配置已保存，但刷新失败')
+    expect(warningHandle.close).not.toHaveBeenCalled()
     const sync = emby.getComponent(MediaSyncStatus)
     expect(sync.get('[role="alert"]').text()).toContain('查询 Emby 同步状态失败')
     expect(sync.get('[role="alert"]').text()).toContain('无法获取服务器响应')
@@ -349,8 +412,8 @@ describe('媒体库标签与独立表单', () => {
     await tab('Jellyfin')
     await tab('Emby')
     expect(sync.find('[role="alert"]').exists()).toBe(false)
-    expect(emby.get('.emby-status-alert').text()).toBe(saveFeedback)
-    expect(emby.get('.readback-failure').text()).toBe(readbackFailure)
+    expect(warningHandle.close).not.toHaveBeenCalled()
+    expect(readbackHandle.close).not.toHaveBeenCalled()
   })
 
   it('服务端新默认关闭，显式启用与关闭分别提交，禁用保留连接和分项设置', async () => {
@@ -407,15 +470,20 @@ describe('媒体库标签与独立表单', () => {
       instance: '/request-errors/ComponentTestFailure0001',
     })
     await act(panel('emby'), '提取媒体信息')
-    expect(panel('emby').text()).toContain('请手动调整服务器配置')
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    expect((notifications.error.mock.calls[0] as NotificationSpyCall)[0].message).toContain(
+      '请手动调整服务器配置',
+    )
     expect(adapter.mock.calls.at(-1)?.[0].data).toBeUndefined()
     const message = '服务器受理测试媒体提取'
     const warning = '测试媒体提取尚待完成'
     saveReply.mockResolvedValueOnce({ status: 202, data: null, message, warnings: [warning] })
     await act(panel('emby'), '提取媒体信息')
-    expect(panel('emby').text()).toContain(message)
-    expect(panel('emby').text()).toContain(warning)
-    expect(panel('emby').find('.el-alert--warning').exists()).toBe(true)
+    expect(notifications.warning).toHaveBeenCalledTimes(1)
+    const [warningCall] = notifications.warning.mock.calls[0] as NotificationSpyCall
+    expect(warningCall.message).toContain(message)
+    expect(warningCall.message).toContain(warning)
+    expect(warningCall.duration).toBe(0)
     expect(panel('emby').get('input[aria-label="Emby 服务器地址"]').element).toHaveProperty(
       'value',
       'http://unsaved:8096',

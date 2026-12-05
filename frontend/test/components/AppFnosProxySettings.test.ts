@@ -1,11 +1,13 @@
 import axios, { AxiosError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ElNotification, type NotificationOptions } from 'element-plus'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AppFnosProxySettings from '@/components/media-library/FnosProxySettings.vue'
 import type { FnosProxySettings } from '@/api/fnosProxy'
 import type { APIResponse } from '@/api/types'
 import { httpKey } from '@/http/client'
+import { closeSettingsNotification } from '@/utils/settingsFeedback'
 import { createDeferred } from '../support/deferred'
 
 const settings = (): FnosProxySettings => ({
@@ -73,32 +75,58 @@ const mountSettings = async (initial = settings(), failLoad = false) => {
   return { wrapper, read, write, adapter, save, router }
 }
 
+type NotificationSpyCall = [Partial<NotificationOptions>]
+const spyNotifications = () => ({
+  success: vi.spyOn(ElNotification, 'success').mockImplementation(() => ({ close: vi.fn() })),
+  warning: vi.spyOn(ElNotification, 'warning').mockImplementation(() => ({ close: vi.fn() })),
+  error: vi.spyOn(ElNotification, 'error').mockImplementation(() => ({ close: vi.fn() })),
+  info: vi.spyOn(ElNotification, 'info').mockImplementation(() => ({ close: vi.fn() })),
+})
+let notifications: ReturnType<typeof spyNotifications>
+
 enableAutoUnmount(afterEach)
+beforeEach(() => {
+  notifications = spyNotifications()
+})
 afterEach(() => {
+  closeSettingsNotification()
   vi.restoreAllMocks()
   document.body.innerHTML = ''
 })
 
 describe('飞牛影视反代设置', () => {
-  it('保存消息与应用警告到达原反馈，保留已保存的配置', async () => {
+  it('保存消息与应用警告路由至右上角通知，保留已保存的配置', async () => {
     const data = settings()
     const { wrapper, write, save } = await mountSettings(data)
     const message = '服务器确认已保存飞牛测试配置'
     write.mockResolvedValueOnce({ status: 200, data, message })
     await save()
-    expect(wrapper.get('.settings-feedback').text()).toContain(message)
+    expect(wrapper.find('.settings-feedback').exists()).toBe(false)
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    expect((notifications.success.mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      title: '保存成功',
+      message,
+      duration: 3500,
+      position: 'top-right',
+      showClose: true,
+    })
+    const firstHandle = notifications.success.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     const warning = '测试代理应用需要重试'
     write.mockResolvedValueOnce({ status: 200, data, message, warnings: [warning] })
     await save()
-    const feedback = wrapper.get('.settings-feedback')
-    expect(feedback.text()).toContain(message)
-    expect(feedback.text()).toContain(warning)
-    expect(
-      wrapper
-        .findAllComponents({ name: 'ElAlert' })
-        .find((alert) => alert.text().includes(warning))!
-        .props('type'),
-    ).toBe('warning')
+    expect(firstHandle.close).toHaveBeenCalledTimes(1)
+    expect(notifications.warning).toHaveBeenCalledTimes(1)
+    const [warningCall] = notifications.warning.mock.calls[0] as NotificationSpyCall
+    expect(warningCall).toMatchObject({
+      title: '设置未完全应用',
+      duration: 0,
+      position: 'top-right',
+      showClose: true,
+    })
+    expect(warningCall.message).toContain(message)
+    expect(warningCall.message).toContain(warning)
   })
 
   it('预加载仅引导到 STRM 设置，不增加独立开关、请求或保存字段', async () => {
@@ -119,6 +147,11 @@ describe('飞牛影视反代设置', () => {
     const { wrapper, write, save } = await mountSettings(settings(), true)
     expect(button(wrapper, '保存设置').attributes('disabled')).toBeDefined()
     expect(wrapper.get('input[aria-label="飞牛影视地址"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.settings-feedback').text()).toContain('读取设置失败')
+    expect(notifications.error).not.toHaveBeenCalled()
+    await wrapper.get('.settings-feedback .el-alert__close-btn').trigger('click')
+    expect(wrapper.find('.settings-feedback').exists()).toBe(false)
+    expect(button(wrapper, '保存设置').attributes('disabled')).toBeDefined()
     await save()
     expect(write).not.toHaveBeenCalled()
     await button(wrapper, '重试加载').trigger('click')
@@ -130,6 +163,7 @@ describe('飞牛影视反代设置', () => {
     expect(wrapper.get('[role="switch"]').attributes('aria-label')).toBe('启用反代')
     await save()
     expect(write).toHaveBeenCalledTimes(1)
+    expect(notifications.success).toHaveBeenCalledTimes(1)
   })
 
   it('保存后更新运行状态，只提交三个配置字段，保存按钮不附带说明面板', async () => {
@@ -154,14 +188,18 @@ describe('飞牛影视反代设置', () => {
     ).toEqual(saved.config)
     expect(read).toHaveBeenCalledTimes(1)
     expect(scroll).not.toHaveBeenCalled()
-    const feedback = wrapper.get('.settings-feedback')
-    expect(feedback.get('.el-alert__title').text()).toBe('保存成功')
-    expect(feedback.get('.el-alert__description').text()).toBe('设置已保存并应用')
-    expect(feedback.text()).toContain('设置已保存并应用')
+    expect(wrapper.find('.settings-feedback').exists()).toBe(false)
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    expect((notifications.success.mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      title: '保存成功',
+      message: '设置已保存并应用',
+      duration: 3500,
+      position: 'top-right',
+      showClose: true,
+    })
     expect(wrapper.get('.runtime-status').text()).toBe('运行中')
     expect(wrapper.find('.restart-notice').exists()).toBe(false)
     const actions = wrapper.get('.fnos-save-actions')
-    expect(actions.element.nextElementSibling).toBe(feedback.element)
     expect(wrapper.get('.fnos-status .runtime-status').text()).toBe('运行中')
     expect(
       wrapper.get('.fnos-status').element.compareDocumentPosition(wrapper.get('form').element) &
@@ -177,8 +215,6 @@ describe('飞牛影视反代设置', () => {
     expect(wrapper.text()).not.toContain('修改设置可能中断当前飞牛播放连接')
     expect(wrapper.text()).toContain('在飞牛影视网页和支持 Emby 连接方式的播放器中播放 STRM 媒体')
     expect(wrapper.text()).not.toContain('重启')
-    await feedback.get('.el-alert__close-btn').trigger('click')
-    expect(wrapper.find('.settings-feedback').exists()).toBe(false)
   })
 
   it('已启用时地址无效不能提交，保留填写内容供修正', async () => {
@@ -201,7 +237,7 @@ describe('飞牛影视反代设置', () => {
     expect(write).toHaveBeenCalledTimes(1)
   })
 
-  it('已保存但 HTTPS 应用失败时，按钮旁显示警告并更新顶部状态，再次保存可恢复', async () => {
+  it('已保存但 HTTPS 应用失败时，弹出持久警告并更新顶部状态，再次保存可恢复', async () => {
     const current = settings()
     current.config = {
       ...current.config,
@@ -220,19 +256,19 @@ describe('飞牛影视反代设置', () => {
     await wrapper.find('.el-switch').trigger('click')
     await wrapper.get('input[aria-label="飞牛影视地址"]').setValue('http://fnos:8005')
     await save()
-    const feedback = wrapper.get('.settings-feedback')
-    expect(
-      wrapper
-        .findAllComponents({ name: 'ElAlert' })
-        .find((alert) => alert.classes().includes('settings-feedback'))!
-        .props('type'),
-    ).toBe('warning')
-    expect(feedback.get('.el-alert__title').text()).toBe('设置未完全应用')
-    expect(feedback.get('.el-alert__description').text()).toContain('已保存但未能完全应用')
-    expect(feedback.get('.el-alert__description').text()).toContain(
-      '设置已保存，请检查运行状态后重新保存',
-    )
-    expect(wrapper.get('.fnos-save-actions').element.nextElementSibling).toBe(feedback.element)
+    expect(notifications.warning).toHaveBeenCalledTimes(1)
+    const [warningCall] = notifications.warning.mock.calls[0] as NotificationSpyCall
+    expect(warningCall).toMatchObject({
+      title: '设置未完全应用',
+      duration: 0,
+      position: 'top-right',
+      showClose: true,
+    })
+    expect(warningCall.message).toContain('已保存但未能完全应用')
+    expect(warningCall.message).toContain('设置已保存，请检查运行状态后重新保存')
+    const warningHandle = notifications.warning.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     expect(wrapper.get('.runtime-status').text()).toBe('运行异常')
     expect(wrapper.get('.runtime-error').text()).toContain('HTTPS 证书无效')
     expect(
@@ -249,9 +285,15 @@ describe('飞牛影视反代设置', () => {
     }
     write.mockResolvedValueOnce({ status: 200, message: '', data: recovered })
     await save()
+    expect(warningHandle.close).toHaveBeenCalledTimes(1)
     expect(wrapper.get('.runtime-status').text()).toBe('运行中')
     expect(wrapper.find('.runtime-error').exists()).toBe(false)
-    expect(wrapper.get('.settings-feedback').text()).toContain('设置已保存并应用')
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    expect((notifications.success.mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      title: '保存成功',
+      message: '设置已保存并应用',
+      duration: 3500,
+    })
     expect(read).toHaveBeenCalledTimes(1)
     expect(write).toHaveBeenCalledTimes(2)
   })
@@ -292,12 +334,16 @@ describe('飞牛影视反代设置', () => {
     })
     await wrapper.get('input[aria-label="飞牛影视地址"]').setValue('http://new-fnos:8005')
     await save()
-    expect(wrapper.text()).toContain('设置暂时无法保存')
-    expect(wrapper.text()).not.toContain('设置已保存')
-    const feedback = wrapper.get('.settings-feedback')
-    expect(feedback.get('.el-alert__title').text()).toBe('保存失败')
-    expect(feedback.get('.el-alert__description').text()).toBe('设置暂时无法保存')
-    expect(wrapper.get('.fnos-save-actions').element.nextElementSibling).toBe(feedback.element)
+    expect(wrapper.find('.settings-feedback').exists()).toBe(false)
+    expect(notifications.success).not.toHaveBeenCalled()
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    expect((notifications.error.mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      title: '保存失败',
+      message: '设置暂时无法保存',
+      duration: 0,
+      position: 'top-right',
+      showClose: true,
+    })
     expect(
       (wrapper.get('input[aria-label="飞牛影视地址"]').element as HTMLInputElement).value,
     ).toBe('http://new-fnos:8005')
@@ -317,39 +363,37 @@ describe('飞牛影视反代设置', () => {
     expect(write).not.toHaveBeenCalled()
   })
 
-  it.each(['保存成功', '设置未完全应用', '保存失败'])(
-    '按钮位于视口底部时，将%s提示滚入视口',
-    async (title) => {
-      const { wrapper, write, save } = await mountSettings()
-      const result = settings()
-      if (title === '设置未完全应用') result.runtime.last_error = 'HTTPS 证书无效'
-      write.mockResolvedValueOnce(
-        title === '保存失败'
-          ? {
-              status: 500,
-              message: '设置暂时无法保存',
-              data: null,
-              error_code: 'TEST_REQUEST_FAILED',
-              instance: '/request-errors/ComponentTestFailure0001',
-            }
-          : { status: 200, message: '', data: result },
-      )
-      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-        this: HTMLElement,
-      ) {
-        return DOMRect.fromRect({
-          y: this.classList.contains('settings-feedback') ? window.innerHeight + 20 : 0,
-          width: 400,
-          height: 80,
-        })
-      })
-      const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
-      await save()
-      expect(wrapper.get('.settings-feedback .el-alert__title').text()).toBe(title)
-      expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
-      expect(scroll.mock.contexts).toContain(wrapper.get('.settings-feedback').element)
-    },
-  )
+  it.each([
+    ['保存成功', 'success', 3500],
+    ['设置未完全应用', 'warning', 0],
+    ['保存失败', 'error', 0],
+  ] as const)('%s 统一通过右上角通知展示且不触发视口滚动', async (title, level, duration) => {
+    const { wrapper, write, save } = await mountSettings()
+    const result = settings()
+    if (title === '设置未完全应用') result.runtime.last_error = 'HTTPS 证书无效'
+    write.mockResolvedValueOnce(
+      title === '保存失败'
+        ? {
+            status: 500,
+            message: '设置暂时无法保存',
+            data: null,
+            error_code: 'TEST_REQUEST_FAILED',
+            instance: '/request-errors/ComponentTestFailure0001',
+          }
+        : { status: 200, message: '', data: result },
+    )
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
+    await save()
+    expect(scroll).not.toHaveBeenCalled()
+    expect(wrapper.find('.settings-feedback').exists()).toBe(false)
+    expect(notifications[level]).toHaveBeenCalledTimes(1)
+    expect((notifications[level].mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      title,
+      duration,
+      position: 'top-right',
+      showClose: true,
+    })
+  })
 
   it('提交期间锁定表单和映射，重复保存不重复请求', async () => {
     const { wrapper, write, save } = await mountSettings()

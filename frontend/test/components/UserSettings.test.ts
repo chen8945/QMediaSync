@@ -1,7 +1,13 @@
 // @vitest-environment happy-dom
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import axios, { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
-import { ElMessage, ElMessageBox, ElTableColumn, type MessageBoxData } from 'element-plus'
+import {
+  ElMessage,
+  ElMessageBox,
+  ElNotification,
+  ElTableColumn,
+  type MessageBoxData,
+} from 'element-plus'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppUserSettings from '@/views/settings/AppUserSettings.vue'
@@ -11,6 +17,7 @@ import { httpKey } from '@/http/client'
 import { markAuthInvalidationHandled } from '@/http/errors'
 import { useAuthStore } from '@/stores/auth'
 import type { APIResponse } from '@/api/types'
+import { SHORT_SUCCESS_DURATION_MS, closeSettingsNotification } from '@/utils/settingsFeedback'
 import { createDeferred } from '../support/deferred'
 
 const { router } = vi.hoisted(() => ({ router: { replace: vi.fn() } }))
@@ -134,9 +141,14 @@ beforeEach(() => {
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'success').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'warning').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'error').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'info').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
 })
 afterEach(() => {
+  closeSettingsNotification()
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
   document.body.innerHTML = ''
   vi.restoreAllMocks()
@@ -194,12 +206,21 @@ describe('用户凭据设置', () => {
     [fail(), '服务暂不可用'],
     [fail(403, 'REQUEST_ORIGIN_INVALID'), '访问地址校验失败'],
     [fail(403, 'CSRF_TOKEN_INVALID'), '请求安全校验失败'],
-  ])('写入失败只显示提示条并保留输入和会话', async (reply, message) => {
+  ])('写入失败展示右上角错误通知并保留输入和会话', async (reply, message) => {
     const { wrapper, auth } = mountPage(AppUserSettings, () => reply)
     await wrapper.get('input[placeholder="请输入管理员密码"]').setValue('NewPass123')
     await wrapper.get('input[placeholder="请再次输入密码"]').setValue('NewPass123')
     await click(wrapper, '保存设置')
-    expect(wrapper.text()).toContain(message)
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存用户设置失败',
+        message: expect.stringContaining(message),
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(wrapper.find('.save-status').exists()).toBe(false)
     expect(
       wrapper.get<HTMLInputElement>('input[placeholder="请输入管理员密码"]').element.value,
     ).toBe('NewPass123')
@@ -224,9 +245,24 @@ describe('用户凭据设置', () => {
     await click(wrapper, '保存设置')
     expect(auth.isAuthenticated).toBe(!requiresLogin)
     expect(router.replace).toHaveBeenCalledTimes(requiresLogin ? 1 : 0)
-    expect(wrapper.text()).toContain('服务端凭据操作结果')
-    expect(wrapper.text()).toContain('凭据应用提醒')
+    if (requiresLogin) {
+      expect(ElMessage.warning).toHaveBeenCalledWith('服务端凭据操作结果；凭据应用提醒；已退出登录')
+      expect(ElNotification.warning).not.toHaveBeenCalled()
+      expect(ElNotification.success).not.toHaveBeenCalled()
+    } else {
+      expect(ElNotification.warning).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '服务端凭据操作结果',
+          message: '用户名和密码已更新，下次登录时请使用新的凭据；凭据应用提醒',
+          duration: 0,
+          position: 'top-right',
+          showClose: true,
+        }),
+      )
+      expect(ElMessage.warning).not.toHaveBeenCalled()
+    }
     expect(ElMessage.success).not.toHaveBeenCalled()
+    expect(wrapper.find('.save-status').exists()).toBe(false)
     expect(
       wrapper.get<HTMLInputElement>('input[placeholder="请输入管理员密码"]').element.value,
     ).toBe('')
@@ -241,7 +277,8 @@ describe('用户凭据设置', () => {
     })
     await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('newadmin')
     await click(wrapper, '保存设置')
-    expect(wrapper.text()).not.toContain('保存用户设置失败')
+    expect(wrapper.find('.save-status').exists()).toBe(false)
+    expect(ElNotification.error).not.toHaveBeenCalled()
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
   })
@@ -273,7 +310,9 @@ describe('用户凭据设置', () => {
     // 首次加载失败后保持禁用并展示重试加载入口，阻止提交
     firstRead.resolve(fail())
     await flushPromises()
-    expect(wrapper.text()).toContain('加载当前用户名失败')
+    expect(wrapper.get('.save-status').text()).toContain('加载当前用户名失败')
+    expect(wrapper.find('.save-status .el-alert--error').exists()).toBe(true)
+    expect(ElNotification.error).not.toHaveBeenCalled()
     expect(usernameInput().attributes('disabled')).toBeDefined()
     expect(saveButton().attributes('disabled')).toBeDefined()
     expect(wrapper.findAll('button').some((button) => button.text() === '重试加载')).toBe(true)
@@ -283,6 +322,7 @@ describe('用户凭据设置', () => {
 
     // 点击重试加载成功后恢复表单并允许保存
     await click(wrapper, '重试加载')
+    expect(wrapper.find('.save-status').exists()).toBe(false)
     expect(usernameInput().element.value).toBe('loadedadmin')
     expect(usernameInput().attributes('disabled')).toBeUndefined()
     expect(wrapper.findAll('button').some((button) => button.text() === '重试加载')).toBe(false)
@@ -292,6 +332,17 @@ describe('用户凭据设置', () => {
     expect(saveButton().attributes('disabled')).toBeUndefined()
     await click(wrapper, '保存设置')
     expect(request.mock.calls.filter(([config]) => config.method === 'post')).toHaveLength(1)
+    expect(ElNotification.success).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '用户设置已保存',
+        message: '用户名和密码已更新，下次登录时请使用新的凭据',
+        duration: SHORT_SUCCESS_DURATION_MS,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(ElMessage.success).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
   })
 })
 

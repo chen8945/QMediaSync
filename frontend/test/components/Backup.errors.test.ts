@@ -2,7 +2,13 @@ import axios, { AxiosError, CanceledError, type AxiosInstance } from 'axios'
 import { isVNode, nextTick } from 'vue'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { ElMessage, ElMessageBox, ElSelect, type MessageBoxData } from 'element-plus'
+import {
+  ElMessage,
+  ElMessageBox,
+  ElNotification,
+  ElSelect,
+  type MessageBoxData,
+} from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppBackupSettings from '@/views/backup/AppBackupSettings.vue'
 import AppBackupRestore from '@/views/backup/AppBackupRestore.vue'
@@ -12,6 +18,7 @@ import { httpKey } from '@/http/client'
 import { useBackupStore } from '@/stores/backup'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
 import type { APIResponse } from '@/api/types'
+import { SHORT_SUCCESS_DURATION_MS, closeSettingsNotification } from '@/utils/settingsFeedback'
 import { createDeferred } from '../support/deferred'
 
 const extractNoticeText = (node: unknown): string => {
@@ -118,10 +125,15 @@ beforeEach(() => {
   vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'info').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'success').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'warning').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'error').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'info').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 afterEach(() => {
+  closeSettingsNotification()
   vi.clearAllTimers()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -133,16 +145,89 @@ describe('备份页面失败反馈', () => {
     const message = '服务器确认已保存备份测试配置'
     reply.mockResolvedValueOnce({ status: 200, data: null, message })
     await click(wrapper, '保存配置')
-    expect(wrapper.get('.backup-save-status').text()).toContain(message)
+    expect(ElNotification.success).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存成功',
+        message,
+        duration: SHORT_SUCCESS_DURATION_MS,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(wrapper.find('.backup-save-status').exists()).toBe(false)
     expect(ElMessage.success).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+
+    const successHandle = vi.mocked(ElNotification.success).mock.results[0]?.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     const warning = '测试备份配置应用需要重试'
     reply.mockResolvedValueOnce({ status: 200, data: null, message, warnings: [warning] })
     await click(wrapper, '保存配置')
-    const alert = wrapper.get('.backup-save-status')
-    expect(alert.text()).toContain(message)
-    expect(alert.text()).toContain(warning)
-    expect(alert.find('.el-alert--warning').exists()).toBe(true)
+    expect(successHandle.close).toHaveBeenCalledTimes(1)
+    expect(ElNotification.warning).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '配置已保存，尚未完全生效',
+        message: `${message}；${warning}`,
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(wrapper.find('.backup-save-status').exists()).toBe(false)
     expect(ElMessage.success).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+
+  it('首次读取备份配置失败在页面内展示错误提示并禁止保存，重试成功后可保存', async () => {
+    let configReads = 0
+    const adapter = vi.fn(async (config) => {
+      if (config.method === 'get' && config.url.endsWith('/config')) {
+        configReads += 1
+        if (configReads === 1) {
+          return {
+            config,
+            status: 500,
+            statusText: 'Internal Server Error',
+            headers: {},
+            data: {
+              status: 500,
+              data: null,
+              message: '备份配置读取失败',
+              error_code: 'TEST_REQUEST_FAILED',
+              instance: '/request-errors/ComponentTestFailure0001',
+            },
+          }
+        }
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: configData },
+        }
+      }
+      return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: [] } }
+    })
+    const pinia = createPinia()
+    const wrapper = mount(AppBackupSettings, {
+      global: {
+        plugins: [pinia],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: { PageHeader: true },
+      },
+    })
+    await flushPromises()
+    expect(wrapper.get('.backup-save-status').text()).toContain('加载备份配置失败')
+    expect(wrapper.get('.backup-save-status').text()).toContain('备份配置读取失败')
+    expect(wrapper.find('.backup-save-status .el-alert--error').exists()).toBe(true)
+    expect(ElNotification.error).not.toHaveBeenCalled()
+    const saveButton = wrapper.findAll('button').find((button) => button.text() === '保存配置')!
+    expect(saveButton.attributes('disabled')).toBeDefined()
+
+    await click(wrapper, '重试加载')
+    expect(wrapper.find('.backup-save-status').exists()).toBe(false)
+    expect(saveButton.attributes('disabled')).toBeUndefined()
   })
 
   it('从服务器目录恢复文件只发送文件名，保留原有回执与进度流程', async () => {
@@ -273,9 +358,18 @@ describe('备份页面失败反馈', () => {
     read.mockClear()
     await click(wrapper, '保存配置')
     expect((retention.element as HTMLInputElement).value).toBe('12')
-    expect(wrapper.get('.backup-save-status').text()).toContain('备份目录不可写')
-    expect(wrapper.get('.backup-save-status').find('.el-alert--error').exists()).toBe(true)
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存备份配置失败',
+        message: expect.stringContaining('备份目录不可写'),
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(wrapper.find('.backup-save-status').exists()).toBe(false)
     expect(ElMessage.success).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
     expect(read).not.toHaveBeenCalled()
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('secret')
   })
@@ -291,7 +385,16 @@ describe('备份页面失败反馈', () => {
     })
     await click(wrapper, '保存配置')
     await vi.advanceTimersByTimeAsync(100)
-    expect(wrapper.get('.backup-save-status').text()).toContain('备份配置保存成功')
+    expect(ElNotification.success).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存成功',
+        message: '备份配置保存成功',
+        duration: SHORT_SUCCESS_DURATION_MS,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(ElNotification.error).not.toHaveBeenCalled()
     expect(wrapper.get('.el-form-item__error').text()).toContain('Cron 表达式无效')
     expect(ElMessage.error).not.toHaveBeenCalled()
   })

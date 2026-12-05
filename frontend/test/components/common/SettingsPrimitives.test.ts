@@ -63,7 +63,7 @@ describe('SettingsFeedbackAlert', () => {
     document.body.innerHTML = ''
   })
 
-  it('内置视口滚动：新提示越界时滚入视口，关闭 autoReveal 时不滚动', async () => {
+  it('内联提示不再触发 scrollIntoView 滚动', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
       DOMRect.fromRect({ y: window.innerHeight + 40, width: 400, height: 60 }),
     )
@@ -78,17 +78,9 @@ describe('SettingsFeedbackAlert', () => {
       status: { title: '保存成功', type: 'success', description: '已保存' },
     })
     await nextTick()
-    expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'nearest' })
-
-    scroll.mockClear()
-    await wrapper.setProps({
-      status: { title: '初次读取失败', type: 'error', description: '网络不可用', reveal: false },
-    })
-    await nextTick()
     expect(scroll).not.toHaveBeenCalled()
 
     await wrapper.setProps({
-      autoReveal: false,
       status: { title: '保存失败', type: 'error', description: '写盘失败' },
     })
     await nextTick()

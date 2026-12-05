@@ -202,6 +202,15 @@ OAuth 回调参数收集：
 
 详情将远端目录路径、远端完整路径、远端文件 ID 和 PickCode 分别展示。文件 ID、PickCode、SHA1 / MD5 和覆盖旧文件 ID 只在来源语义成立且值非空时显示；OpenList 可展示可用对象 ID 和明确的哈希，local 与 Emby 不展示远端身份，下载直链和其他隐藏执行字段绝不进入摘要或详情。
 
+## settingsFeedback.ts
+
+设置页与操作结果的右上角浮动通知辅助（基于 Element Plus `ElNotification`）：
+
+- `SettingsFeedback`、`SettingsNotificationOptions`
+- `SHORT_SUCCESS_DURATION_MS`（`3500`）、`LONG_SUCCESS_DURATION_MS`（`5500`）、`LONG_DESCRIPTION_THRESHOLD`（`28`）
+- `notifySettingsFeedback(feedback, options)`：在右上角（`position: 'top-right'`、`showClose: true`）展示通知；若传入 `options.scope` 且同域旧通知仍在显示，先安全关闭旧通知再打开新通知。`warning` 与 `error` 默认持久显示（`duration: 0`），`success` 与 `info` 按裁剪后描述长度自动取 `3500ms`（`< 28` 字符）或 `5500ms`（`>= 28` 字符），也支持通过 `options.duration` 显式覆盖。
+- `closeSettingsNotification(scope)`：关闭并清理指定 `scope` 的受追踪通知；省略参数时关闭并清空全部受追踪通知。
+
 ## sourceTypeUtils.ts
 
 同步来源类型展示配置：

@@ -7,13 +7,14 @@ import {
   mount,
   type VueWrapper,
 } from '@vue/test-utils'
-import { ElFormItem, ElMessage } from 'element-plus'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ElFormItem, ElMessage, ElNotification } from 'element-plus'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppStrmSettings from '@/views/sync/AppStrmSettings.vue'
 import AppSyncDirectoryForm from '@/views/sync/AppSyncDirectoryForm.vue'
 import type { StrmSettings } from '@/api/systemSettings'
 import type { APIResponse } from '@/api/types'
 import { httpKey } from '@/http/client'
+import { LONG_SUCCESS_DURATION_MS, closeSettingsNotification } from '@/utils/settingsFeedback'
 import { createDeferred } from '../support/deferred'
 
 vi.mock('vue-router', () => ({
@@ -47,7 +48,14 @@ const originalWidth = window.innerWidth
 const wrappers: VueWrapper[] = []
 
 enableAutoUnmount(afterEach)
+beforeEach(() => {
+  vi.spyOn(ElNotification, 'success').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'warning').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'error').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'info').mockImplementation(() => ({ close: vi.fn() }))
+})
 afterEach(() => {
+  closeSettingsNotification()
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
   window.innerWidth = originalWidth
   vi.restoreAllMocks()
@@ -321,6 +329,10 @@ describe('STRM 预加载设置', () => {
   })
 
   it.each([0, 1] as const)('已保存值为 %i 时可切换并沿用原设置接口保存', async (initial) => {
+    const messageSuccess = vi
+      .spyOn(ElMessage, 'success')
+      .mockImplementation(() => ({ close: vi.fn() }))
+    const messageError = vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
     const { wrapper, save, payloads } = mountPreloadSettings({
       ...baseSettings,
       strm_preload_enabled: initial,
@@ -330,7 +342,17 @@ describe('STRM 预加载设置', () => {
     await preloadItem(wrapper).get(`input[value="${target}"]`).setValue(true)
     await save()
     expect(payloads()).toEqual([{ ...baseSettings, strm_preload_enabled: target }])
-    expect(wrapper.get('.strm-status').text()).toContain('STRM 配置已保存')
+    expect(ElNotification.success).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'STRM 配置已保存',
+        duration: LONG_SUCCESS_DURATION_MS,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(wrapper.find('.strm-status').exists()).toBe(false)
+    expect(messageSuccess).not.toHaveBeenCalled()
+    expect(messageError).not.toHaveBeenCalled()
     expect(
       preloadItem(wrapper).get<HTMLInputElement>(`input[value="${target}"]`).element.checked,
     ).toBe(true)
@@ -338,6 +360,10 @@ describe('STRM 预加载设置', () => {
 
   it('保存失败本地化字段错误、保留选择且不自动重发', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
+    const messageSuccess = vi
+      .spyOn(ElMessage, 'success')
+      .mockImplementation(() => ({ close: vi.fn() }))
+    const messageError = vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
     const { wrapper, write, save, payloads } = mountPreloadSettings()
     await flushPromises()
     write.mockResolvedValueOnce({
@@ -349,9 +375,21 @@ describe('STRM 预加载设置', () => {
     })
     await preloadItem(wrapper).get('input[value="1"]').setValue(true)
     await save()
-    expect(wrapper.get('.strm-status').text()).toContain('保存 STRM 配置失败')
-    expect(wrapper.get('.strm-status').text()).toContain('STRM 预加载设置无效')
-    expect(wrapper.get('.strm-status').text()).not.toContain('strm_preload_enabled')
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存 STRM 配置失败',
+        message: expect.stringContaining('STRM 预加载设置无效'),
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    const errorNotice = vi.mocked(ElNotification.error).mock.calls[0]?.[0] as
+      { message?: string } | undefined
+    expect(errorNotice?.message).not.toContain('strm_preload_enabled')
+    expect(wrapper.find('.strm-status').exists()).toBe(false)
+    expect(messageError).not.toHaveBeenCalled()
+    expect(messageSuccess).not.toHaveBeenCalled()
     expect(preloadItem(wrapper).get<HTMLInputElement>('input[value="1"]').element.checked).toBe(
       true,
     )
@@ -366,14 +404,25 @@ describe('STRM 预加载设置', () => {
     await save()
     expect(write).not.toHaveBeenCalled()
     expect(wrapper.get('.strm-status').text()).toContain('加载 STRM 配置失败')
+    expect(wrapper.find('.strm-status .el-alert--error').exists()).toBe(true)
+    expect(ElNotification.error).not.toHaveBeenCalled()
     await wrapper
       .findAll('button')
       .find((button) => button.text() === '重新加载')!
       .trigger('click')
     await flushPromises()
+    expect(wrapper.find('.strm-status').exists()).toBe(false)
     expect(saveSettingsButton(wrapper).attributes('disabled')).toBeUndefined()
     await save()
     expect(write).toHaveBeenCalledTimes(1)
+    expect(ElNotification.success).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'STRM 配置已保存',
+        duration: LONG_SUCCESS_DURATION_MS,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
   })
 
   it('窄屏提供可聚焦的选择和通俗说明，不显示内部参数', async () => {
@@ -646,15 +695,39 @@ describe('STRM 排除规则保存与读回', () => {
 
       expect(page === 'global' ? http.post : http.put).toHaveBeenCalledOnce()
       expect(wrapper.get('.el-tag code').element.textContent).toBe(pattern)
-      await vi.waitFor(() =>
-        expect(wrapper.text()).toContain(
-          page === 'global' ? '正则表达式无效' : '第 1 条：正则表达式无效',
-        ),
-      )
-      expect(wrapper.text()).not.toContain('检查网络连接')
+      if (page === 'global') {
+        await vi.waitFor(() =>
+          expect(ElNotification.error).toHaveBeenCalledWith(
+            expect.objectContaining({
+              title: '保存 STRM 配置失败',
+              message: expect.stringContaining('正则表达式无效'),
+              duration: 0,
+              position: 'top-right',
+              showClose: true,
+            }),
+          ),
+        )
+        const errorNotice = vi.mocked(ElNotification.error).mock.calls[0]?.[0] as
+          { message?: string } | undefined
+        expect(errorNotice?.message).not.toContain('检查网络连接')
+        expect(ElMessage.error).not.toHaveBeenCalled()
+      } else {
+        await vi.waitFor(() => expect(wrapper.text()).toContain('第 1 条：正则表达式无效'))
+        expect(wrapper.text()).not.toContain('检查网络连接')
+      }
       await wrapper.get('.strm-regex-input .el-tag__close').trigger('click')
       await savePage(wrapper, page)
       expect(page === 'global' ? http.post : http.put).toHaveBeenCalledTimes(2)
+      if (page === 'global') {
+        expect(ElNotification.success).toHaveBeenCalledWith(
+          expect.objectContaining({
+            title: 'STRM 配置已保存',
+            duration: LONG_SUCCESS_DURATION_MS,
+            position: 'top-right',
+            showClose: true,
+          }),
+        )
+      }
       wrappers.pop()!.unmount()
       const reloaded = await mountStrmPage(page, http)
       expect(reloaded.findAll('.el-tag code')).toHaveLength(0)

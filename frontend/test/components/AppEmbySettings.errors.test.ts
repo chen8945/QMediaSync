@@ -1,10 +1,11 @@
 import axios, { AxiosError, CanceledError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElNotification, type NotificationOptions } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MediaServerSettings from '@/components/media-library/MediaServerSettings.vue'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { closeSettingsNotification } from '@/utils/settingsFeedback'
 import type { APIResponse } from '@/api/types'
 import { createDeferred } from '../support/deferred'
 
@@ -89,14 +90,25 @@ const input = (wrapper: VueWrapper, label: string) =>
     .find((item) => item.find('.el-form-item__label').text() === label)!
     .get('input')
 
+type NotificationSpyCall = [Partial<NotificationOptions>]
+const spyNotifications = () => ({
+  success: vi.spyOn(ElNotification, 'success').mockImplementation(() => ({ close: vi.fn() })),
+  warning: vi.spyOn(ElNotification, 'warning').mockImplementation(() => ({ close: vi.fn() })),
+  error: vi.spyOn(ElNotification, 'error').mockImplementation(() => ({ close: vi.fn() })),
+  info: vi.spyOn(ElNotification, 'info').mockImplementation(() => ({ close: vi.fn() })),
+})
+let notifications: ReturnType<typeof spyNotifications>
+
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+  notifications = spyNotifications()
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 afterEach(() => {
+  closeSettingsNotification()
   vi.clearAllTimers()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -110,7 +122,14 @@ describe('Emby 设置请求反馈', () => {
     await act('保存设置')
     const post = adapter.mock.calls.find(([config]) => config.method === 'post')![0]
     expect(JSON.parse(post.data)).toMatchObject({ enabled: false, sync_enabled: 0 })
-    expect(wrapper.get('.emby-status-alert').text()).toContain('保存成功')
+    expect(wrapper.find('.emby-status-alert').exists()).toBe(false)
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    expect((notifications.success.mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      title: '保存成功',
+      duration: 3500,
+      position: 'top-right',
+      showClose: true,
+    })
   })
 
   it('首次读取失败不能保存默认配置，重试读取成功后才允许保存', async () => {
@@ -119,6 +138,8 @@ describe('Emby 设置请求反馈', () => {
     )
     const save = () => wrapper.findAll('button').find((button) => button.text() === '保存设置')!
     expect(save().attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.emby-status-alert').text()).toContain('请求被 QMediaSync 拒绝')
+    expect(notifications.error).not.toHaveBeenCalled()
     await act('保存设置')
     expect(reply).not.toHaveBeenCalled()
     getReply.mockResolvedValueOnce({
@@ -127,12 +148,14 @@ describe('Emby 设置请求反馈', () => {
       data: { exists: true, config: settings },
     })
     await act('重试加载')
+    expect(wrapper.find('.emby-status-alert').exists()).toBe(false)
     expect((input(wrapper, 'Emby 服务器地址').element as HTMLInputElement).value).toBe(
       settings.emby_url,
     )
     expect(save().attributes('disabled')).toBeUndefined()
     await act('保存设置')
     expect(reply).toHaveBeenCalledTimes(1)
+    expect(notifications.success).toHaveBeenCalledTimes(1)
   })
 
   it('业务失败保留输入和选择，只显示一次具体原因', async () => {
@@ -147,9 +170,16 @@ describe('Emby 设置请求反馈', () => {
       instance: '/request-errors/ComponentTestFailure0001',
     })
     await act('保存设置')
-    expect(wrapper.get('.emby-status-alert').text()).toContain('保存 Emby 配置失败')
-    expect(wrapper.text()).not.toContain('保存成功')
-    expect(wrapper.get('.emby-status-alert').text()).toContain('Emby 配置暂时不可写')
+    expect(wrapper.find('.emby-status-alert').exists()).toBe(false)
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    expect((notifications.error.mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      title: '保存 Emby 配置失败',
+      message: 'Emby 配置暂时不可写',
+      duration: 0,
+      position: 'top-right',
+      showClose: true,
+    })
+    expect(notifications.success).not.toHaveBeenCalled()
     expect((input(wrapper, 'Emby 服务器地址').element as HTMLInputElement).value).toBe(
       'http://changed:8096',
     )
@@ -163,22 +193,26 @@ describe('Emby 设置请求反馈', () => {
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('private')
+    const errorHandle = notifications.error.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     await vi.advanceTimersByTimeAsync(6000)
-    expect(wrapper.get('.emby-status-alert').text()).toContain('保存 Emby 配置失败')
+    expect(errorHandle.close).not.toHaveBeenCalled()
   })
 
   it.each([
     ['REQUEST_ORIGIN_INVALID', '访问地址校验失败'],
     ['CSRF_TOKEN_INVALID', '请求安全校验失败'],
   ])('提取请求被 %s 拒绝时不会误报 Emby 连通性', async (code, message) => {
-    const { wrapper, reply, act } = await mountSettings()
+    const { reply, act } = await mountSettings()
     reply.mockRejectedValueOnce(rejectedRequest(code))
     await act('提取媒体信息')
-    expect(wrapper.get('.emby-status-alert').text()).toContain('请求被 QMediaSync 拒绝')
-    expect(wrapper.get('.emby-status-alert').text()).toContain(message)
-    expect(wrapper.get('.emby-status-alert').text()).not.toMatch(
-      /无法连接|网络错误|提取媒体信息成功/,
-    )
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    const [call] = notifications.error.mock.calls[0] as NotificationSpyCall
+    expect(call.title).toBe('请求被 QMediaSync 拒绝')
+    expect(call.message).toContain(message)
+    expect(call.message).not.toMatch(/无法连接|网络错误|提取媒体信息成功/)
+    expect(call.duration).toBe(0)
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
 
@@ -187,23 +221,39 @@ describe('Emby 设置请求反馈', () => {
     await input(wrapper, 'Emby 服务器地址').setValue('http://changed:8096')
     getReply.mockRejectedValueOnce(new AxiosError('private-key', 'ERR_NETWORK'))
     await act('保存设置')
-    expect(wrapper.get('.readback-failure').text()).toContain('Emby 配置已保存，但刷新失败')
-    expect(wrapper.get('.readback-failure').text()).toContain('无法获取服务器响应')
-    expect(wrapper.get('.emby-status-alert').text()).toContain('保存成功')
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    const successHandle = notifications.success.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    expect((notifications.error.mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      title: 'Emby 配置已保存，但刷新失败',
+      duration: 0,
+    })
+    expect((notifications.error.mock.calls[0] as NotificationSpyCall)[0].message).toContain(
+      '无法获取服务器响应',
+    )
+    expect(successHandle.close).not.toHaveBeenCalled()
+    const readbackHandle = notifications.error.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     expect((input(wrapper, 'Emby 服务器地址').element as HTMLInputElement).value).toBe(
       'http://changed:8096',
     )
     expect(ElMessage.error).not.toHaveBeenCalled()
     await act('保存设置')
     expect(reply).toHaveBeenCalledTimes(2)
-    expect(wrapper.get('.emby-status-alert').text()).toContain('保存成功')
+    expect(successHandle.close).toHaveBeenCalledTimes(1)
+    expect(readbackHandle.close).toHaveBeenCalledTimes(1)
+    expect(notifications.success).toHaveBeenCalledTimes(2)
   })
 
   it('同步全部媒体库时，初始加载和保存均不请求媒体库', async () => {
-    const { wrapper, getReply, act } = await mountSettings()
+    const { getReply, act } = await mountSettings()
     await act('保存设置')
     expect(getReply.mock.calls.some(([url]) => url.endsWith('/emby/libraries'))).toBe(false)
-    expect(wrapper.get('.emby-status-alert').text()).toContain('保存成功')
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    expect((notifications.success.mock.calls[0] as NotificationSpyCall)[0].title).toBe('保存成功')
   })
 
   it('首次读取配置成功但媒体库失败时允许保存，提示不能声称已保存', async () => {
@@ -213,8 +263,12 @@ describe('Emby 设置请求反馈', () => {
       { ...settings, sync_all_libraries: 0 },
       new AxiosError('unavailable', 'ERR_NETWORK'),
     )
-    expect(wrapper.get('.emby-status-alert').text()).toContain('无法获取 Emby 媒体库')
-    expect(wrapper.get('.emby-status-alert').text()).not.toContain('已保存')
+    expect(wrapper.find('.emby-status-alert').exists()).toBe(false)
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    const [call] = notifications.error.mock.calls[0] as NotificationSpyCall
+    expect(call.title).toContain('无法获取 Emby 媒体库')
+    expect(call.title).not.toContain('已保存')
+    expect(call.message).not.toContain('已保存')
     expect(
       wrapper
         .findAll('button')
@@ -225,18 +279,28 @@ describe('Emby 设置请求反馈', () => {
 
   it('保存后媒体库刷新失败保留已保存上下文，不覆盖成保存成功', async () => {
     const config = { ...settings, sync_all_libraries: 0 }
-    const { wrapper, getReply, act } = await mountSettings(undefined, '', config)
+    const { getReply, act } = await mountSettings(undefined, '', config)
     getReply.mockImplementation(async (url: string) => {
       if (url.endsWith('/emby/libraries')) throw new AxiosError('private-key', 'ERR_NETWORK')
       return { status: 200, message: '', data: { exists: true, config } }
     })
     await act('保存设置')
-    const alert = wrapper.get('.readback-failure').text()
-    expect(alert).toContain('Emby 配置已保存，但无法获取媒体库')
-    expect(alert).not.toContain('保存成功')
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    const successHandle = notifications.success.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    const [errorCall] = notifications.error.mock.calls[0] as NotificationSpyCall
+    expect(errorCall.title).toContain('Emby 配置已保存，但无法获取媒体库')
+    expect(errorCall.title).not.toContain('保存成功')
+    expect(errorCall.duration).toBe(0)
+    expect(successHandle.close).not.toHaveBeenCalled()
     expect(ElMessage.error).not.toHaveBeenCalled()
+    const errorHandle = notifications.error.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     await vi.advanceTimersByTimeAsync(6000)
-    expect(wrapper.get('.readback-failure').text()).toContain('无法获取媒体库')
+    expect(errorHandle.close).not.toHaveBeenCalled()
   })
 
   it('保存前的选库请求失败不能覆盖已提交配置的应用警告', async () => {
@@ -263,28 +327,34 @@ describe('Emby 设置请求反馈', () => {
     await act('保存设置')
     libraries.resolve()
     await flushPromises()
-    const feedbackDuringReadback = wrapper.get('.emby-status-alert').text()
+    expect(notifications.warning).toHaveBeenCalledTimes(1)
+    const warningHandle = notifications.warning.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+    const [duringReadback] = notifications.warning.mock.calls[0] as NotificationSpyCall
+    expect(duringReadback.title).toContain('配置已保存，尚未完全生效')
+    expect(duringReadback.message).toContain('代理未应用，请重新保存')
     readback.resolve({
       status: 200,
       message: '',
       data: { exists: true, config: { ...settings, sync_all_libraries: 0 } },
     })
     await flushPromises()
-    expect(feedbackDuringReadback).toContain('代理未应用，请重新保存')
-    expect(feedbackDuringReadback).toContain('配置已保存，尚未完全生效')
-    expect(wrapper.get('.emby-status-alert').text()).toContain('代理未应用，请重新保存')
-    expect(wrapper.find('.readback-failure').exists()).toBe(false)
+    expect(notifications.error).not.toHaveBeenCalled()
+    expect(warningHandle.close).not.toHaveBeenCalled()
   })
 
   it.each(['REQUEST_ORIGIN_INVALID', 'CSRF_TOKEN_INVALID'])(
     '保存后回读被 %s 拒绝仍说明配置已保存',
     async (code) => {
-      const { wrapper, getReply, act } = await mountSettings()
+      const { getReply, act } = await mountSettings()
       getReply.mockRejectedValueOnce(rejectedRequest(code))
       await act('保存设置')
-      expect(wrapper.get('.readback-failure').text()).toContain('Emby 配置已保存，但刷新失败')
-      expect(wrapper.get('.readback-failure').text()).toContain('请求被 QMediaSync 拒绝')
-      expect(wrapper.get('.readback-failure').text()).toContain('校验失败')
+      expect(notifications.error).toHaveBeenCalledTimes(1)
+      const [call] = notifications.error.mock.calls[0] as NotificationSpyCall
+      expect(call.title).toContain('Emby 配置已保存，但刷新失败')
+      expect(call.message).toContain('请求被 QMediaSync 拒绝')
+      expect(call.message).toContain('校验失败')
     },
   )
 
@@ -292,6 +362,7 @@ describe('Emby 设置请求反馈', () => {
     const { wrapper } = await mountSettings(rejectedRequest('REQUEST_ORIGIN_INVALID'))
     expect(wrapper.get('.emby-status-alert').text()).toContain('请求被 QMediaSync 拒绝')
     expect(wrapper.get('.emby-status-alert').text()).toContain('访问地址校验失败')
+    expect(notifications.error).not.toHaveBeenCalled()
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
 
@@ -305,6 +376,9 @@ describe('Emby 设置请求反馈', () => {
         reply.mockRejectedValueOnce(error)
         await act(action)
         expect(wrapper.find('.emby-status-alert').exists()).toBe(false)
+        expect(notifications.error).not.toHaveBeenCalled()
+        expect(notifications.warning).not.toHaveBeenCalled()
+        expect(notifications.success).not.toHaveBeenCalled()
       }
       expect(ElMessage.error).not.toHaveBeenCalled()
       expect(ElMessage.success).not.toHaveBeenCalled()
@@ -313,7 +387,7 @@ describe('Emby 设置请求反馈', () => {
   )
 
   it('启动业务失败不发起状态刷新或轮询，并展示固定原因', async () => {
-    const { wrapper, reply, getReply, act } = await mountSettings()
+    const { reply, getReply, act } = await mountSettings()
     const readsBeforeStart = getReply.mock.calls.length
     reply.mockResolvedValueOnce({
       status: 500,
@@ -323,10 +397,18 @@ describe('Emby 设置请求反馈', () => {
       instance: '/request-errors/ComponentTestFailure0001',
     })
     await act('启动全量同步')
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    expect((notifications.error.mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      duration: 0,
+      message: '已有 Emby 条目同步任务正在运行，请稍后再试',
+    })
+    expect(notifications.success).not.toHaveBeenCalled()
+    const errorHandle = notifications.error.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     await vi.advanceTimersByTimeAsync(6000)
-    expect(wrapper.get('.emby-status-alert').text()).toContain('已有 Emby 条目同步任务正在运行')
+    expect(errorHandle.close).not.toHaveBeenCalled()
     expect(getReply).toHaveBeenCalledTimes(readsBeforeStart)
-    expect(wrapper.text()).not.toContain('同步已启动')
   })
 
   it('保存请求在途时禁用启动同步，避免保存结果覆盖同步反馈', async () => {
@@ -367,6 +449,8 @@ describe('Emby 设置请求反馈', () => {
     await vi.advanceTimersByTimeAsync(100)
     expect(wrapper.get('.el-form-item__error').text()).toContain('访问地址校验失败')
     expect(wrapper.find('.emby-status-alert').exists()).toBe(false)
+    expect(notifications.error).not.toHaveBeenCalled()
+    expect(notifications.success).not.toHaveBeenCalled()
     expect(wrapper.get('.el-form-item__error').text()).not.toContain('请检查表达式格式')
   })
 
@@ -380,6 +464,10 @@ describe('Emby 设置请求反馈', () => {
       instance: '/request-errors/ComponentTestFailure0001',
     })
     await act('保存设置')
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    const errorHandle = notifications.error.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     const cron = input(wrapper, '同步时间')
     const old = createDeferred<APIResponse<unknown>>()
     getReply.mockReturnValueOnce(old.promise)
@@ -411,7 +499,8 @@ describe('Emby 设置请求反馈', () => {
     await flushPromises()
     await vi.advanceTimersByTimeAsync(100)
     expect(wrapper.find('.el-form-item__error').exists()).toBe(false)
-    expect(wrapper.get('.emby-status-alert').text()).toContain('Emby 配置暂时不可写')
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    expect(errorHandle.close).not.toHaveBeenCalled()
   })
 
   it('同步错误卡片不渲染后台异常中的 URL 和凭据', async () => {
@@ -450,27 +539,21 @@ describe('Emby 设置请求反馈', () => {
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
   })
 
-  it('初次读取、媒体提取与同步启动反馈不触发视口滚动，保存反馈触发滚动', async () => {
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-      this: HTMLElement,
-    ) {
-      return DOMRect.fromRect({
-        y: this.classList.contains('emby-status-alert') ? window.innerHeight + 40 : 0,
-        width: 400,
-        height: 80,
-      })
-    })
+  it('初次读取失败保持内联重试条，提取、同步与保存通过右上角通知展示且不触发视口滚动', async () => {
     const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
-    await mountSettings(rejectedRequest('REQUEST_ORIGIN_INVALID'))
+    const failed = await mountSettings(rejectedRequest('REQUEST_ORIGIN_INVALID'))
+    expect(failed.wrapper.find('.emby-status-alert').exists()).toBe(true)
     expect(scroll).not.toHaveBeenCalled()
 
     const { act } = await mountSettings()
     await act('提取媒体信息')
-    expect(scroll).not.toHaveBeenCalled()
     await act('启动全量同步')
-    expect(scroll).not.toHaveBeenCalled()
     await act('保存设置')
-    expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
+    expect(scroll).not.toHaveBeenCalled()
+    expect(notifications.success).toHaveBeenCalledTimes(3)
+    for (const [call] of notifications.success.mock.calls as NotificationSpyCall[]) {
+      expect(call).toMatchObject({ position: 'top-right', showClose: true, duration: 3500 })
+    }
   })
 
   it('取消勾选媒体库后再重新勾选不因数组顺序变化触发假 dirty', async () => {

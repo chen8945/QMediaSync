@@ -11,9 +11,12 @@ import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
-import SettingsFeedbackAlert, {
+import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
+import {
+  closeSettingsNotification,
+  notifySettingsFeedback,
   type SettingsFeedback,
-} from '@/components/common/SettingsFeedbackAlert.vue'
+} from '@/utils/settingsFeedback'
 import { parseHttpError } from '@/http/errors'
 import {
   fetchLogSettings,
@@ -25,7 +28,7 @@ const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
 const loading = shallowRef(false)
 const configLoaded = shallowRef(false)
-const saveStatus = shallowRef<SettingsFeedback | null>(null)
+const loadError = shallowRef<SettingsFeedback | null>(null)
 const LOG_ROTATION_LIMITS = {
   maxSizeMB: { min: 1, max: 1024 },
   maxBackups: { min: 1, max: 100 },
@@ -94,7 +97,7 @@ function validateLogSettingForm(): string | null {
 
 async function fetchLogSetting() {
   if (loading.value) return
-  saveStatus.value = null
+  loadError.value = null
   try {
     loading.value = true
     const settings = await fetchLogSettings(http)
@@ -112,11 +115,10 @@ async function fetchLogSetting() {
     })
     if (!parsed.shouldNotify) return
     console.error('获取日志设置失败：', parsed.diagnostics)
-    saveStatus.value = {
+    loadError.value = {
       title: '获取日志设置失败',
       type: 'error',
       description: parsed.message,
-      reveal: false,
     }
   } finally {
     loading.value = false
@@ -125,14 +127,17 @@ async function fetchLogSetting() {
 
 async function saveLogSetting() {
   if (!configLoaded.value || loading.value) return
-  saveStatus.value = null
+  closeSettingsNotification('log-settings')
   const validationError = validateLogSettingForm()
   if (validationError) {
-    saveStatus.value = {
-      title: '保存失败',
-      type: 'error',
-      description: validationError,
-    }
+    notifySettingsFeedback(
+      {
+        title: '保存失败',
+        type: 'error',
+        description: validationError,
+      },
+      { scope: 'log-settings' },
+    )
     return
   }
 
@@ -149,13 +154,16 @@ async function saveLogSetting() {
     formData.maxBackups = normalizeNumber(settings.maxBackups, formData.maxBackups)
     formData.maxAgeDays = normalizeNumber(settings.maxAgeDays, formData.maxAgeDays)
     markSaved()
-    saveStatus.value = {
-      title: settings.warnings.length ? '设置已保存，尚未完全生效' : '保存成功',
-      type: settings.warnings.length ? 'warning' : 'success',
-      description: settings.warnings.length
-        ? [settings.message?.trim(), ...settings.warnings].filter(Boolean).join('；')
-        : settings.message?.trim() || '日志设置已保存',
-    }
+    notifySettingsFeedback(
+      {
+        title: settings.warnings.length ? '设置已保存，尚未完全生效' : '保存成功',
+        type: settings.warnings.length ? 'warning' : 'success',
+        description: settings.warnings.length
+          ? [settings.message?.trim(), ...settings.warnings].filter(Boolean).join('；')
+          : settings.message?.trim() || '日志设置已保存',
+      },
+      { scope: 'log-settings' },
+    )
   } catch (error) {
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存日志设置失败，请稍后重试',
@@ -163,11 +171,14 @@ async function saveLogSetting() {
     })
     if (!parsed.shouldNotify) return
     console.error('保存日志设置失败：', parsed.diagnostics)
-    saveStatus.value = {
-      title: '保存失败',
-      type: 'error',
-      description: parsed.message,
-    }
+    notifySettingsFeedback(
+      {
+        title: '保存失败',
+        type: 'error',
+        description: parsed.message,
+      },
+      { scope: 'log-settings' },
+    )
   } finally {
     loading.value = false
   }
@@ -281,12 +292,7 @@ onMounted(() => {
       </SettingSection>
     </el-form>
 
-    <SettingsFeedbackAlert
-      :status="saveStatus"
-      :auto-close-ms="3000"
-      class="save-status"
-      @close="saveStatus = null"
-    />
+    <SettingsFeedbackAlert :status="loadError" class="save-status" @close="loadError = null" />
 
     <SettingsDirtyBar
       :dirty="isDirty"

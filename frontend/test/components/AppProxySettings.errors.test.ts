@@ -1,11 +1,12 @@
 import axios, { AxiosError, CanceledError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElNotification } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppProxySettings from '@/views/settings/AppProxySettings.vue'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
 import type { APIResponse } from '@/api/types'
+import { SHORT_SUCCESS_DURATION_MS, closeSettingsNotification } from '@/utils/settingsFeedback'
 
 const masked = 'http://xxxxx:xxxxx@proxy:8080'
 const privateURL = 'http://private-user:private-password@proxy:8080'
@@ -60,9 +61,14 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'success').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'warning').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'error').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'info').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 afterEach(() => {
+  closeSettingsNotification()
   vi.restoreAllMocks()
   document.body.innerHTML = ''
 })
@@ -75,9 +81,18 @@ describe('代理设置请求反馈', () => {
     await wrapper.get('input').setValue(privateURL)
     reply.mockResolvedValueOnce({ status: 200, data: null, message, warnings: [warning] })
     await act('测试')
-    expect(wrapper.get('.proxy-status').text()).toContain(message)
-    expect(wrapper.get('.proxy-status').text()).toContain(warning)
-    expect(wrapper.find('.el-alert--warning').exists()).toBe(true)
+    expect(ElNotification.warning).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '代理测试成功',
+        message: `${message}；${warning}`,
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(wrapper.find('.proxy-status').exists()).toBe(false)
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(ElMessage.success).not.toHaveBeenCalled()
     expect(wrapper.get('input').element).toHaveProperty('value', privateURL)
   })
 
@@ -91,39 +106,83 @@ describe('代理设置请求反馈', () => {
       if (readback === 'failure')
         getReply.mockRejectedValueOnce(new AxiosError(privateURL, 'ERR_NETWORK'))
       await act('保存')
-      expect(wrapper.get('.proxy-status').text()).toContain(warning)
-      expect(wrapper.get('.proxy-status').text()).toContain('尚未完全生效')
+      expect(ElNotification.warning).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '代理设置已保存，尚未完全生效',
+          message: warning,
+          duration: 0,
+          position: 'top-right',
+          showClose: true,
+        }),
+      )
+      const warningHandle = vi.mocked(ElNotification.warning).mock.results[0]?.value as {
+        close: ReturnType<typeof vi.fn>
+      }
       if (readback === 'failure') {
-        expect(wrapper.get('.proxy-readback-status').text()).toContain('已保存，但刷新失败')
+        expect(ElNotification.error).toHaveBeenCalledWith(
+          expect.objectContaining({
+            title: '代理设置已保存，但刷新失败',
+            duration: 0,
+            position: 'top-right',
+            showClose: true,
+          }),
+        )
+        expect(warningHandle.close).not.toHaveBeenCalled()
         expect(wrapper.get('input').element).toHaveProperty('value', privateURL)
       } else {
-        expect(wrapper.find('.proxy-readback-status').exists()).toBe(false)
+        expect(ElNotification.error).not.toHaveBeenCalled()
+        expect(ElNotification.success).not.toHaveBeenCalled()
         expect(wrapper.get('input').element).toHaveProperty('value', masked)
       }
       expect(
-        wrapper
-          .findAll('[role="alert"]')
-          .map((alert) => alert.text())
-          .join(' '),
+        JSON.stringify([
+          ...vi.mocked(ElNotification.warning).mock.calls,
+          ...vi.mocked(ElNotification.error).mock.calls,
+        ]),
       ).not.toContain('private')
+      const errorHandle = vi.mocked(ElNotification.error).mock.results[0]?.value as
+        { close: ReturnType<typeof vi.fn> } | undefined
       await act('保存')
-      expect(wrapper.get('.proxy-status').text()).toContain('代理设置已保存')
-      expect(wrapper.get('.proxy-status').text()).not.toContain(warning)
-      expect(wrapper.find('.proxy-readback-status').exists()).toBe(false)
+      expect(warningHandle.close).toHaveBeenCalledTimes(1)
+      if (readback === 'failure') {
+        expect(errorHandle?.close).toHaveBeenCalledTimes(1)
+      }
+      expect(ElNotification.success).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '代理设置已保存',
+          duration: SHORT_SUCCESS_DURATION_MS,
+          position: 'top-right',
+          showClose: true,
+        }),
+      )
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
     },
   )
 
   it('首次读取失败不能保存默认空配置，重试读取成功后才允许保存', async () => {
     const { wrapper, reply, act } = await mountSettings(rejectedRequest('REQUEST_ORIGIN_INVALID'))
     const save = () => wrapper.findAll('button').find((button) => button.text() === '保存')!
+    expect(wrapper.get('.proxy-status').text()).toContain('访问地址校验失败')
+    expect(wrapper.find('.proxy-status .el-alert--error').exists()).toBe(true)
+    expect(ElNotification.error).not.toHaveBeenCalled()
     expect(save().attributes('disabled')).toBeDefined()
     await act('保存')
     expect(reply).not.toHaveBeenCalled()
     await act('重试加载')
+    expect(wrapper.find('.proxy-status').exists()).toBe(false)
     expect((wrapper.get('input').element as HTMLInputElement).value).toBe(masked)
     expect(save().attributes('disabled')).toBeUndefined()
     await act('保存')
     expect(reply).toHaveBeenCalledTimes(1)
+    expect(ElNotification.success).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '代理设置已保存',
+        duration: SHORT_SUCCESS_DURATION_MS,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
   })
 
   it('业务失败不回读、不报成功，输入与诊断安全边界保留', async () => {
@@ -137,9 +196,21 @@ describe('代理设置请求反馈', () => {
       instance: '/request-errors/ComponentTestFailure0001',
     })
     await act('保存')
-    expect(wrapper.get('.proxy-status').text()).toContain('保存代理设置失败')
-    expect(wrapper.get('.proxy-status').text()).not.toMatch(/private|已保存/)
-    expect(wrapper.get('.proxy-status').text()).toContain('代理配置暂时不可写')
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存代理设置失败',
+        message: expect.stringContaining('代理配置暂时不可写'),
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    const errorNotice = vi.mocked(ElNotification.error).mock.calls[0]?.[0] as
+      { title?: string; message?: string } | undefined
+    expect(`${errorNotice?.title ?? ''} ${errorNotice?.message ?? ''}`).not.toMatch(
+      /private|已保存/,
+    )
+    expect(ElNotification.success).not.toHaveBeenCalled()
     expect((wrapper.get('input').element as HTMLInputElement).value).toBe(privateURL)
     expect(getReply).toHaveBeenCalledTimes(1)
     expect(ElMessage.error).not.toHaveBeenCalled()
@@ -167,15 +238,35 @@ describe('代理设置请求反馈', () => {
             : {}),
         })
       await act('保存')
-      expect(wrapper.get('.proxy-status').text()).toContain('代理设置已保存，但刷新失败')
-      expect(wrapper.get('.proxy-status').text()).not.toMatch(/private|已设置代理服务器/)
-      if (failure === 'business')
-        expect(wrapper.get('.proxy-status').text()).toContain('代理配置暂时不可读')
+      expect(ElNotification.error).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '代理设置已保存，但刷新失败',
+          duration: 0,
+          position: 'top-right',
+          showClose: true,
+        }),
+      )
+      const errorNotice = vi.mocked(ElNotification.error).mock.calls[0]?.[0] as
+        { title?: string; message?: string } | undefined
+      expect(errorNotice?.message).not.toMatch(/private|已设置代理服务器/)
+      if (failure === 'business') expect(errorNotice?.message).toContain('代理配置暂时不可读')
+      expect(ElNotification.success).not.toHaveBeenCalled()
       expect((wrapper.get('input').element as HTMLInputElement).value).toBe(privateURL)
       expect(ElMessage.error).not.toHaveBeenCalled()
       expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('private')
+      const errorHandle = vi.mocked(ElNotification.error).mock.results[0]?.value as {
+        close: ReturnType<typeof vi.fn>
+      }
       await act('保存')
-      expect(wrapper.get('.proxy-status').text()).toContain('代理设置已保存')
+      expect(errorHandle.close).toHaveBeenCalledTimes(1)
+      expect(ElNotification.success).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '代理设置已保存',
+          duration: SHORT_SUCCESS_DURATION_MS,
+          position: 'top-right',
+          showClose: true,
+        }),
+      )
     },
   )
 
@@ -184,8 +275,18 @@ describe('代理设置请求反馈', () => {
     await wrapper.get('input').setValue(`  ${privateURL}  `)
     await act('保存')
     expect((wrapper.get('input').element as HTMLInputElement).value).toBe(masked)
-    expect(wrapper.get('.proxy-status').text()).toContain('代理设置已保存')
-    expect(wrapper.get('.proxy-status').text()).not.toContain('private')
+    expect(ElNotification.success).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '代理设置已保存',
+        duration: SHORT_SUCCESS_DURATION_MS,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(
+      (vi.mocked(ElNotification.success).mock.calls[0]?.[0] as { message?: string })?.message,
+    ).not.toContain('private')
+    expect(ElMessage.success).not.toHaveBeenCalled()
     expect(
       JSON.parse(adapter.mock.calls.find(([config]) => config.method === 'post')![0].data),
     ).toEqual({ http_proxy: privateURL, preserve_proxy_credentials: false })
@@ -200,19 +301,26 @@ describe('代理设置请求反馈', () => {
     ['REQUEST_ORIGIN_INVALID', '访问地址校验失败'],
     ['CSRF_TOKEN_INVALID', '请求安全校验失败'],
   ])('测试请求被 %s 拒绝不误导检查代理连通性', async (code, message) => {
-    const { wrapper, reply, act } = await mountSettings()
+    const { reply, act } = await mountSettings()
     reply.mockRejectedValueOnce(rejectedRequest(code))
     await act('测试')
-    expect(wrapper.get('.proxy-status').text()).toContain('请求被 QMediaSync 拒绝')
-    expect(wrapper.get('.proxy-status').text()).toContain(message)
-    expect(wrapper.get('.proxy-status').text()).not.toMatch(
-      /无法连接|检查网络连接和代理设置|private/,
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '请求被 QMediaSync 拒绝',
+        message: expect.stringContaining(message),
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
     )
+    expect(
+      (vi.mocked(ElNotification.error).mock.calls[0]?.[0] as { message?: string })?.message,
+    ).not.toMatch(/无法连接|检查网络连接和代理设置|private/)
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
 
   it('已核验的连接失败仍展示代理原因', async () => {
-    const { wrapper, reply, act } = await mountSettings()
+    const { reply, act } = await mountSettings()
     reply.mockResolvedValueOnce({
       status: 500,
       message: '出站代理连接测试失败',
@@ -221,9 +329,16 @@ describe('代理设置请求反馈', () => {
       instance: '/request-errors/ComponentTestFailure0001',
     })
     await act('测试')
-    expect(wrapper.get('.proxy-status').text()).toContain(
-      '出站代理连接测试失败，请检查代理配置和服务状态',
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '代理测试失败',
+        message: expect.stringContaining('出站代理连接测试失败，请检查代理配置和服务状态'),
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
     )
+    expect(ElMessage.error).not.toHaveBeenCalled()
   })
 
   it.each(['保存', '测试'])('%s 的取消和已处理认证错误不重复提示', async (action) => {
@@ -234,6 +349,7 @@ describe('代理设置请求反馈', () => {
       reply.mockRejectedValueOnce(error)
       await act(action)
       expect(wrapper.find('.proxy-status').exists()).toBe(false)
+      expect(ElNotification.error).not.toHaveBeenCalled()
     }
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
@@ -244,6 +360,8 @@ describe('代理设置请求反馈', () => {
     expect(wrapper.get('.proxy-status').text()).toContain('请求被 QMediaSync 拒绝')
     expect(wrapper.get('.proxy-status').text()).toContain('访问地址校验失败')
     expect(wrapper.get('.proxy-status').text()).not.toContain('private')
+    expect(wrapper.find('.proxy-status .el-alert--error').exists()).toBe(true)
+    expect(ElNotification.error).not.toHaveBeenCalled()
   })
 
   it('主保存按钮使用主题蓝、挂载 .qms-action-bar，放弃更改恢复脱敏凭据保留状态', async () => {
@@ -279,7 +397,14 @@ describe('代理设置请求反馈', () => {
 
     getReply.mockRejectedValueOnce(new AxiosError(privateURL, 'ERR_NETWORK'))
     await act('保存')
-    expect(wrapper.get('.proxy-status').text()).toContain('代理设置已保存，但刷新失败')
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '代理设置已保存，但刷新失败',
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
 
     await wrapper.get('input').setValue('http://draft:8080')
@@ -289,33 +414,24 @@ describe('代理设置请求反馈', () => {
     expect((wrapper.get('input').element as HTMLInputElement).value).toBe(privateURL)
   })
 
-  it('初始读取失败不触发反馈滚动，保存结果越界才触发滚动', async () => {
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
-      DOMRect.fromRect({ y: window.innerHeight + 40, width: 400, height: 60 }),
-    )
-    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
-
-    const { wrapper, act } = await mountSettings(rejectedRequest('REQUEST_ORIGIN_INVALID'))
-    expect(wrapper.get('.proxy-status').text()).toContain('访问地址校验失败')
-    expect(scroll).not.toHaveBeenCalled()
-
-    await act('重试加载')
-    expect(scroll).not.toHaveBeenCalled()
-
-    await act('保存')
-    expect(wrapper.get('.proxy-status').text()).toContain('代理设置已保存')
-    expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'nearest' })
-  })
-
   it.each(['REQUEST_ORIGIN_INVALID', 'CSRF_TOKEN_INVALID'])(
     '保存后回读被 %s 拒绝仍说明代理已保存',
     async (code) => {
-      const { wrapper, getReply, act } = await mountSettings()
+      const { getReply, act } = await mountSettings()
       getReply.mockRejectedValueOnce(rejectedRequest(code))
       await act('保存')
-      expect(wrapper.get('.proxy-status').text()).toContain('代理设置已保存，但刷新失败')
-      expect(wrapper.get('.proxy-status').text()).toContain('请求被 QMediaSync 拒绝')
-      expect(wrapper.get('.proxy-status').text()).toContain('校验失败')
+      expect(ElNotification.error).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '代理设置已保存，但刷新失败',
+          message: expect.stringContaining('请求被 QMediaSync 拒绝'),
+          duration: 0,
+          position: 'top-right',
+          showClose: true,
+        }),
+      )
+      expect(
+        (vi.mocked(ElNotification.error).mock.calls[0]?.[0] as { message?: string })?.message,
+      ).toContain('校验失败')
     },
   )
 })

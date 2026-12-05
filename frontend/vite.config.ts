@@ -31,6 +31,7 @@ const elementPlusComponentModules: Record<string, string> = {
 const elementPlusRuntimeModules: Record<string, string> = {
   ElMessage: 'message',
   ElMessageBox: 'message-box',
+  ElNotification: 'notification',
 }
 
 const toKebab = (name: string) =>
@@ -237,7 +238,7 @@ export default defineConfig(({ mode }) => ({
             },
             {
               name: 'vendor-element-feedback',
-              test: /[\\/]node_modules[\\/]element-plus[\\/]es[\\/]components[\\/](?:loading|empty|text|divider|tag|card|breadcrumb|breadcrumb-item|skeleton|skeleton-item|alert|dialog|overlay|focus-trap|teleport)[\\/]/,
+              test: /[\\/]node_modules[\\/]element-plus[\\/]es[\\/]components[\\/](?:loading|empty|text|divider|tag|card|breadcrumb|breadcrumb-item|skeleton|skeleton-item|alert|notification|dialog|overlay|focus-trap|teleport)[\\/]/,
               priority: 65,
             },
             {
@@ -270,7 +271,7 @@ export default defineConfig(({ mode }) => ({
               name(moduleId, ctx) {
                 const normalized = moduleId.split('\\').join('/')
                 if (
-                  !/\/src\/(?:api\/(?!backup\.ts$)|constants\/|utils\/|composables\/(?:useActiveRequestGate|useBackgroundRefresh|useDirectoryOperationRefresh|useFeedbackScroll|usePageScrollRestore|useSettingsDirty|useStableList|useVersion)\.ts|components\/common\/(?:CopyTextButton|EntityCard|PageFooterTips|PageHeader|PageStats|ResponsiveActionBar|SettingsDirtyBar|SettingsFeedbackAlert)\.vue)/.test(
+                  !/\/src\/(?:api\/(?!backup\.ts$)|constants\/|utils\/|composables\/(?:useActiveRequestGate|useBackgroundRefresh|useDirectoryOperationRefresh|usePageScrollRestore|useSettingsDirty|useStableList|useVersion)\.ts|components\/common\/(?:CopyTextButton|EntityCard|PageFooterTips|PageHeader|PageStats|ResponsiveActionBar|SettingsDirtyBar|SettingsFeedbackAlert)\.vue)/.test(
                     normalized,
                   )
                 ) {

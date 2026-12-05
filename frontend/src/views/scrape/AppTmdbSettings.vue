@@ -121,21 +121,8 @@
       </SettingSection>
     </el-form>
 
-    <!-- 保存状态显示 -->
-    <SettingsFeedbackAlert
-      :status="saveStatus"
-      :auto-close-ms="3000"
-      class="save-status"
-      @close="clearSaveStatus"
-    />
-
-    <!-- 测试状态显示 -->
-    <SettingsFeedbackAlert
-      :status="testStatus"
-      :auto-close-ms="5000"
-      class="test-status"
-      @close="clearTestStatus"
-    />
+    <!-- 初始读取失败状态显示 -->
+    <SettingsFeedbackAlert :status="loadError" class="save-status" @close="loadError = null" />
 
     <div class="security-content">
       <div class="warning-section">
@@ -176,9 +163,12 @@ import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
-import SettingsFeedbackAlert, {
+import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
+import {
+  closeSettingsNotification,
+  notifySettingsFeedback,
   type SettingsFeedback,
-} from '@/components/common/SettingsFeedbackAlert.vue'
+} from '@/utils/settingsFeedback'
 
 interface TmdbSettings {
   tmdbUrl: string
@@ -192,21 +182,14 @@ interface TmdbSettings {
   local_max_threads: number
 }
 
+const saveScope = 'tmdb-settings:save'
+const testScope = 'tmdb-settings:test'
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
 const loading = ref(false)
 const settingsLoaded = ref(false)
 const testing = ref(false)
-const saveStatus = ref<SettingsFeedback | null>(null)
-const testStatus = ref<SettingsFeedback | null>(null)
-
-const clearSaveStatus = () => {
-  saveStatus.value = null
-}
-
-const clearTestStatus = () => {
-  testStatus.value = null
-}
+const loadError = ref<SettingsFeedback | null>(null)
 
 // 表单数据
 const formData = reactive<TmdbSettings>({
@@ -232,7 +215,8 @@ async function fetchTmdbSettings() {
   if (loading.value) return
   try {
     loading.value = true
-    clearSaveStatus()
+    loadError.value = null
+    closeSettingsNotification(saveScope)
     const settings = await getTmdbSettings(http)
 
     formData.tmdbUrl = settings.tmdb_url || ''
@@ -254,11 +238,10 @@ async function fetchTmdbSettings() {
     })
     if (!parsed.shouldNotify) return
     console.error('获取 TMDB 设置失败：', parsed.diagnostics)
-    saveStatus.value = {
+    loadError.value = {
       title: '获取设置失败',
       type: 'error',
       description: parsed.message,
-      reveal: false,
     }
   } finally {
     loading.value = false
@@ -270,7 +253,8 @@ async function saveSettings() {
   if (!settingsLoaded.value || loading.value) return
   try {
     loading.value = true
-    clearSaveStatus()
+    loadError.value = null
+    closeSettingsNotification(saveScope)
 
     const payload = {
       tmdb_url: formData.tmdbUrl,
@@ -291,13 +275,16 @@ async function saveSettings() {
     const result = await saveTmdbSettings(http, payload)
     markSaved(savedForm)
 
-    saveStatus.value = {
-      title: result.warnings.length ? '设置已保存，尚未完全生效' : '保存成功',
-      type: result.warnings.length ? 'warning' : 'success',
-      description: result.warnings.length
-        ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
-        : result.message?.trim() || '刮削设置已成功保存',
-    }
+    notifySettingsFeedback(
+      {
+        title: result.warnings.length ? '设置已保存，尚未完全生效' : '保存成功',
+        type: result.warnings.length ? 'warning' : 'success',
+        description: result.warnings.length
+          ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
+          : result.message?.trim() || '刮削设置已成功保存',
+      },
+      { scope: saveScope },
+    )
   } catch (error) {
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存刮削设置失败，请稍后重试',
@@ -305,7 +292,10 @@ async function saveSettings() {
     })
     if (!parsed.shouldNotify) return
     console.error('保存 TMDB 设置失败：', parsed.diagnostics)
-    saveStatus.value = { title: '保存失败', type: 'error', description: parsed.message }
+    notifySettingsFeedback(
+      { title: '保存失败', type: 'error', description: parsed.message },
+      { scope: saveScope },
+    )
   } finally {
     loading.value = false
   }
@@ -315,7 +305,7 @@ async function saveSettings() {
 async function testConnection() {
   try {
     testing.value = true
-    clearTestStatus()
+    closeSettingsNotification(testScope)
 
     const payload = {
       tmdb_url: formData.tmdbUrl,
@@ -331,22 +321,28 @@ async function testConnection() {
 
     // 根据接口返回结果显示不同的状态
     if (connected.data) {
-      testStatus.value = {
-        title: '连接成功',
-        type: connected.warnings.length ? 'warning' : 'success',
-        description: connected.warnings.length
-          ? [connected.message?.trim(), ...connected.warnings].filter(Boolean).join('；')
-          : connected.message?.trim() || 'TMDB 连通性测试成功',
-      }
+      notifySettingsFeedback(
+        {
+          title: '连接成功',
+          type: connected.warnings.length ? 'warning' : 'success',
+          description: connected.warnings.length
+            ? [connected.message?.trim(), ...connected.warnings].filter(Boolean).join('；')
+            : connected.message?.trim() || 'TMDB 连通性测试成功',
+        },
+        { scope: testScope },
+      )
     } else {
-      testStatus.value = {
-        title: '连接失败',
-        type: 'error',
-        description: [
-          connected.message?.trim() || 'TMDB 连通性测试失败，请检查设置',
-          ...connected.warnings,
-        ].join('；'),
-      }
+      notifySettingsFeedback(
+        {
+          title: '连接失败',
+          type: 'error',
+          description: [
+            connected.message?.trim() || 'TMDB 连通性测试失败，请检查设置',
+            ...connected.warnings,
+          ].join('；'),
+        },
+        { scope: testScope },
+      )
       return
     }
   } catch (error) {
@@ -356,7 +352,10 @@ async function testConnection() {
     })
     if (!parsed.shouldNotify) return
     console.error('测试 TMDB 连通性失败：', parsed.diagnostics)
-    testStatus.value = { title: '测试失败', type: 'error', description: parsed.message }
+    notifySettingsFeedback(
+      { title: '测试失败', type: 'error', description: parsed.message },
+      { scope: testScope },
+    )
   } finally {
     testing.value = false
   }
@@ -368,8 +367,7 @@ async function testConnection() {
   margin: 0;
 }
 
-.save-status,
-.test-status {
+.save-status {
   margin-top: 16px;
 }
 

@@ -73,12 +73,27 @@
           使用 <code>(?i)</code> 忽略大小写，使用 <code>^…$</code> 匹配完整名称；不使用
           <code>/abc/i</code> 格式。
         </p>
-        <ul>
-          <li><code>sample</code>：名称包含 sample，区分大小写</li>
-          <li><code>(?i)(sample|trailer)</code>：名称包含 sample 或 trailer，忽略大小写</li>
-          <li><code>(?i)^extras$</code>：完整名称为 extras，忽略大小写</li>
-          <li><code>(?i)^sample\.[^.]+$</code>：文件名为 sample 加扩展名，忽略大小写</li>
-          <li><code>^\.</code>：名称以点开头</li>
+        <ul class="qms-code-example-list regex-example-list">
+          <li class="qms-code-example-row">
+            <code class="qms-mono qms-code-example-code">sample</code>
+            <span class="qms-code-example-desc">名称包含 sample，区分大小写</span>
+          </li>
+          <li class="qms-code-example-row">
+            <code class="qms-mono qms-code-example-code">(?i)(sample|trailer)</code>
+            <span class="qms-code-example-desc">名称包含 sample 或 trailer，忽略大小写</span>
+          </li>
+          <li class="qms-code-example-row">
+            <code class="qms-mono qms-code-example-code">(?i)^extras$</code>
+            <span class="qms-code-example-desc">完整名称为 extras，忽略大小写</span>
+          </li>
+          <li class="qms-code-example-row">
+            <code class="qms-mono qms-code-example-code">(?i)^sample\.[^.]+$</code>
+            <span class="qms-code-example-desc">文件名为 sample 加扩展名，忽略大小写</span>
+          </li>
+          <li class="qms-code-example-row">
+            <code class="qms-mono qms-code-example-code">^\.</code>
+            <span class="qms-code-example-desc">名称以点开头</span>
+          </li>
         </ul>
       </details>
     </div>
@@ -162,6 +177,18 @@ watch(showInput, async (visible) => {
 
 summary {
   cursor: pointer;
+}
+
+.regex-example-list {
+  margin-top: 6px;
+}
+
+details p code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--qms-code-bg, var(--el-fill-color-light));
+  color: var(--qms-text-primary, var(--el-text-color-primary));
+  font-family: var(--qms-font-mono, ui-monospace, 'SF Mono', Menlo, Consolas, monospace);
 }
 
 code {

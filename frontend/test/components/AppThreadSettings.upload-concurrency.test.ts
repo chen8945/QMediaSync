@@ -1,9 +1,11 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { ElMessage, ElNotification } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AppThreadSettings from '@/views/settings/AppThreadSettings.vue'
 import { SERVER_URL } from '@/const'
 import { httpKey } from '@/http/client'
+import { SHORT_SUCCESS_DURATION_MS, closeSettingsNotification } from '@/utils/settingsFeedback'
 
 const existingSettings = {
   download_threads: 2,
@@ -73,10 +75,17 @@ enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   vi.useFakeTimers()
+  vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'success').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'warning').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'error').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'info').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 
 afterEach(() => {
+  closeSettingsNotification()
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
@@ -91,13 +100,36 @@ describe('AppThreadSettings 同时上传任务数', () => {
       status: 200,
     })
     await save()
-    expect(wrapper.get('.save-status').text()).toContain(warning)
-    expect(wrapper.get('.save-status').text()).toContain('尚未完全生效')
+    expect(ElNotification.warning).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: expect.stringContaining('尚未完全生效'),
+        message: expect.stringContaining(warning),
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(wrapper.find('.save-status').exists()).toBe(false)
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(ElMessage.success).not.toHaveBeenCalled()
     expect(input.element).toHaveProperty('value', '4')
+    const warningHandle = vi.mocked(ElNotification.warning).mock.results[0]?.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     await vi.advanceTimersByTimeAsync(6000)
-    expect(wrapper.get('.save-status').text()).toContain(warning)
+    expect(warningHandle.close).not.toHaveBeenCalled()
     await save()
-    expect(wrapper.get('.save-status').text()).toContain('保存成功')
+    expect(warningHandle.close).toHaveBeenCalledTimes(1)
+    expect(ElNotification.success).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存成功',
+        duration: SHORT_SUCCESS_DURATION_MS,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(ElMessage.success).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -114,7 +146,7 @@ describe('AppThreadSettings 同时上传任务数', () => {
   })
 
   it.each([1, 10])('保存边界值 %s，同时保留其他配置', async (value) => {
-    const { wrapper, http, input, save } = await mountSettings({ upload_threads: 3 })
+    const { http, input, save } = await mountSettings({ upload_threads: 3 })
 
     await input.setValue(String(value))
     await save()
@@ -123,17 +155,35 @@ describe('AppThreadSettings 同时上传任务数', () => {
       ...existingSettings,
       upload_threads: value,
     })
-    expect(wrapper.get('.save-status').text()).toContain('保存成功')
+    expect(ElNotification.success).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存成功',
+        duration: SHORT_SUCCESS_DURATION_MS,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(ElMessage.success).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
   })
 
   it.each(['', '0', '11', '1.5'])('保存前拒绝输入 "%s"', async (value) => {
-    const { wrapper, http, input, save } = await mountSettings()
+    const { http, input, save } = await mountSettings()
 
     await input.setValue(value)
     await save()
 
     expect(http.post).not.toHaveBeenCalled()
-    expect(wrapper.get('.save-status').text()).toContain('同时上传任务数必须是 1 到 10 的整数')
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存失败',
+        message: '同时上传任务数必须是 1 到 10 的整数',
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(ElMessage.error).not.toHaveBeenCalled()
   })
 
   it.each([null, undefined])('保存前拒绝空值 %s', async (value) => {
@@ -145,7 +195,16 @@ describe('AppThreadSettings 同时上传任务数', () => {
     await save()
 
     expect(http.post).not.toHaveBeenCalled()
-    expect(wrapper.get('.save-status').text()).toContain('同时上传任务数必须是 1 到 10 的整数')
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存失败',
+        message: '同时上传任务数必须是 1 到 10 的整数',
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(ElMessage.error).not.toHaveBeenCalled()
   })
 
   it('显示后端保存失败的原因，并允许重新保存', async () => {
@@ -163,11 +222,31 @@ describe('AppThreadSettings 同时上传任务数', () => {
 
     await save()
 
-    expect(wrapper.get('.save-status').text()).toContain('保存失败')
-    expect(wrapper.get('.save-status').text()).toContain('更新线程数失败')
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存失败',
+        message: expect.stringContaining('更新线程数失败'),
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(ElMessage.error).not.toHaveBeenCalled()
     expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+    const errorHandle = vi.mocked(ElNotification.error).mock.results[0]?.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     await save()
     expect(http.post).toHaveBeenCalledTimes(2)
-    expect(wrapper.get('.save-status').text()).toContain('保存成功')
+    expect(errorHandle.close).toHaveBeenCalledTimes(1)
+    expect(ElNotification.success).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存成功',
+        duration: SHORT_SUCCESS_DURATION_MS,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(ElMessage.success).not.toHaveBeenCalled()
   })
 })

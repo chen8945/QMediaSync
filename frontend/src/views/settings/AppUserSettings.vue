@@ -66,8 +66,8 @@
       </SettingSection>
     </el-form>
 
-    <!-- 保存状态显示 -->
-    <SettingsFeedbackAlert :status="saveStatus" :closable="false" class="save-status" />
+    <!-- 用户名加载失败显示 -->
+    <SettingsFeedbackAlert :status="loadError" class="save-status" @close="loadError = null" />
 
     <div class="security-content">
       <div class="warning-section">
@@ -113,9 +113,12 @@ import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
-import SettingsFeedbackAlert, {
+import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
+import {
+  closeSettingsNotification,
+  notifySettingsFeedback,
   type SettingsFeedback,
-} from '@/components/common/SettingsFeedbackAlert.vue'
+} from '@/utils/settingsFeedback'
 interface UserSettings {
   username: string
   password: string
@@ -130,7 +133,7 @@ const initialCachedUsername = authStore.user?.username?.trim() || ''
 const initialLoading = shallowRef(false)
 const userLoaded = shallowRef(initialCachedUsername !== '')
 const saving = shallowRef(false)
-const saveStatus = shallowRef<SettingsFeedback | null>(null)
+const loadError = shallowRef<SettingsFeedback | null>(null)
 const originalUsername = shallowRef(initialCachedUsername)
 let mounted = true
 
@@ -200,13 +203,13 @@ const saveSettings = async () => {
   if (!canSubmit.value) {
     return
   }
+  closeSettingsNotification('user-settings')
   if (!validateForm()) {
     return
   }
 
   try {
     saving.value = true
-    saveStatus.value = null
 
     const savedUsername = formData.username.trim()
     const result = await changeUserCredentials(http, {
@@ -214,11 +217,6 @@ const saveSettings = async () => {
       new_password: formData.password,
     })
 
-    saveStatus.value = {
-      title: result.message?.trim() || '用户设置已保存',
-      type: result.warnings.length ? 'warning' : 'success',
-      description: ['用户名和密码已更新，下次登录时请使用新的凭据', ...result.warnings].join('；'),
-    }
     formData.username = savedUsername
     formData.confirmPassword = ''
     formData.password = ''
@@ -232,26 +230,35 @@ const saveSettings = async () => {
       if (result.warnings.length) ElMessage.warning(message)
       else ElMessage.success(message)
       void router.replace('/login')
+    } else {
+      notifySettingsFeedback(
+        {
+          title: result.message?.trim() || '用户设置已保存',
+          type: result.warnings.length ? 'warning' : 'success',
+          description: ['用户名和密码已更新，下次登录时请使用新的凭据', ...result.warnings].join(
+            '；',
+          ),
+        },
+        { scope: 'user-settings' },
+      )
     }
   } catch (error) {
-    showSettingsError(error, '保存用户设置失败')
+    const failure = parseHttpError(error, {
+      publicMessages: userSettingsPublicMessages,
+      fallbackMessage: '保存用户设置失败',
+    })
+    if (!failure.shouldNotify) return
+    console.error('保存用户设置失败', failure.diagnostics)
+    notifySettingsFeedback(
+      {
+        title: '保存用户设置失败',
+        type: 'error',
+        description: failure.message,
+      },
+      { scope: 'user-settings' },
+    )
   } finally {
     saving.value = false
-  }
-}
-
-const showSettingsError = (error: unknown, fallbackMessage: string, reveal = true) => {
-  const failure = parseHttpError(error, {
-    publicMessages: userSettingsPublicMessages,
-    fallbackMessage,
-  })
-  if (!failure.shouldNotify) return
-  console.error(fallbackMessage, failure.diagnostics)
-  saveStatus.value = {
-    title: fallbackMessage,
-    type: 'error',
-    description: failure.message,
-    reveal,
   }
 }
 
@@ -267,7 +274,7 @@ onBeforeUnmount(() => {
 // 加载当前用户名
 const loadCurrentUsername = async () => {
   if (initialLoading.value) return
-  saveStatus.value = null
+  loadError.value = null
   const cachedUsername = authStore.user?.username?.trim() || ''
   if (cachedUsername !== '') {
     formData.username = cachedUsername
@@ -292,7 +299,17 @@ const loadCurrentUsername = async () => {
     userLoaded.value = false
     originalUsername.value = ''
     resetDirty()
-    showSettingsError(error, '加载当前用户名失败', false)
+    const failure = parseHttpError(error, {
+      publicMessages: userSettingsPublicMessages,
+      fallbackMessage: '加载当前用户名失败',
+    })
+    if (!failure.shouldNotify) return
+    console.error('加载当前用户名失败', failure.diagnostics)
+    loadError.value = {
+      title: '加载当前用户名失败',
+      type: 'error',
+      description: failure.message,
+    }
   } finally {
     if (mounted) initialLoading.value = false
   }

@@ -97,13 +97,15 @@ const repairDatabase = async () => {
 }
 
 .repair-error-row {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  align-items: baseline;
   justify-content: flex-start;
   gap: 6px 12px;
 }
 
 .repair-error-label {
   flex-shrink: 0;
+  min-width: 136px;
   font-size: 12.5px;
   font-weight: 500;
   color: var(--qms-text-secondary);
@@ -128,6 +130,14 @@ const repairDatabase = async () => {
 }
 
 @media (max-width: 768px) {
+  .repair-error-row {
+    flex-wrap: wrap;
+  }
+
+  .repair-error-label {
+    min-width: auto;
+  }
+
   .repair-body {
     padding: 16px;
   }

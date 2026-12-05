@@ -189,17 +189,50 @@ const updateField = <K extends keyof NotificationChannelFormData>(
         @update:model-value="updateField('template', $event)"
       />
       <div class="webhook-template-help">
-        支持的变量：<br />
-        &#123;&#123;title&#125;&#125; - 通知标题<br />
-        &#123;&#123;content&#125;&#125; - 通知内容<br />
-        &#123;&#123;timestamp&#125;&#125; - 时间戳<br />
-        &#123;&#123;image&#125;&#125; - 图片 URL（如果有） <br />
-        POST JSON 示例：
-        {"title":"&#123;&#123;title&#125;&#125;","content":"&#123;&#123;content&#125;&#125;"}
-        <br />
-        POST Form 示例： title=&#123;&#123;title&#125;&#125;&content=&#123;&#123;content&#125;&#125;
-        <br />
-        GET/Text 示例：【&#123;&#123;title&#125;&#125;】&#123;&#123;content&#125;&#125;
+        <div class="webhook-help-section">
+          <p class="webhook-help-title">支持的变量</p>
+          <ul class="qms-code-example-list">
+            <li class="qms-code-example-row">
+              <code class="qms-mono qms-code-example-code">&#123;&#123;title&#125;&#125;</code>
+              <span class="qms-code-example-desc">通知标题</span>
+            </li>
+            <li class="qms-code-example-row">
+              <code class="qms-mono qms-code-example-code">&#123;&#123;content&#125;&#125;</code>
+              <span class="qms-code-example-desc">通知内容</span>
+            </li>
+            <li class="qms-code-example-row">
+              <code class="qms-mono qms-code-example-code">&#123;&#123;timestamp&#125;&#125;</code>
+              <span class="qms-code-example-desc">时间戳</span>
+            </li>
+            <li class="qms-code-example-row">
+              <code class="qms-mono qms-code-example-code">&#123;&#123;image&#125;&#125;</code>
+              <span class="qms-code-example-desc">图片 URL（如果有）</span>
+            </li>
+          </ul>
+        </div>
+        <div class="webhook-help-section">
+          <p class="webhook-help-title">格式示例</p>
+          <ul class="qms-code-example-list">
+            <li class="qms-code-example-row">
+              <span class="qms-code-example-label">POST JSON</span>
+              <code class="qms-mono qms-code-example-code webhook-example-snippet">
+                {"title":"&#123;&#123;title&#125;&#125;","content":"&#123;&#123;content&#125;&#125;"}
+              </code>
+            </li>
+            <li class="qms-code-example-row">
+              <span class="qms-code-example-label">POST Form</span>
+              <code class="qms-mono qms-code-example-code webhook-example-snippet">
+                title=&#123;&#123;title&#125;&#125;&amp;content=&#123;&#123;content&#125;&#125;
+              </code>
+            </li>
+            <li class="qms-code-example-row">
+              <span class="qms-code-example-label">GET/Text</span>
+              <code class="qms-mono qms-code-example-code webhook-example-snippet">
+                【&#123;&#123;title&#125;&#125;】&#123;&#123;content&#125;&#125;
+              </code>
+            </li>
+          </ul>
+        </div>
       </div>
     </el-form-item>
     <el-form-item v-if="modelValue.method === 'GET'" label="查询参数名">
@@ -295,9 +328,27 @@ const updateField = <K extends keyof NotificationChannelFormData>(
 }
 
 .webhook-template-help {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.55;
   color: var(--qms-text-secondary);
-  margin-top: 4px;
+  margin-top: 8px;
+}
+
+.webhook-help-title {
+  margin: 0 0 6px;
+  font-weight: 600;
+  color: var(--qms-text-regular);
+}
+
+.webhook-example-snippet {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 </style>

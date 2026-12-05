@@ -65,10 +65,18 @@ defineSlots<{
 
       <div v-if="examples?.length" class="qms-cron-preview__examples">
         <p class="qms-cron-preview__heading">{{ examplesLabel }}</p>
-        <ul class="qms-cron-preview__example-list">
-          <li v-for="item in examples" :key="item.expr" class="qms-cron-preview__example-item">
-            <code class="qms-mono qms-cron-preview__code">{{ item.expr }}</code>
-            <span>- {{ item.desc }}</span>
+        <ul
+          class="qms-code-example-list qms-code-example-list--with-action qms-cron-preview__example-list"
+        >
+          <li
+            v-for="item in examples"
+            :key="item.expr"
+            class="qms-code-example-row qms-cron-preview__example-item"
+          >
+            <code class="qms-mono qms-code-example-code qms-cron-preview__code">{{
+              item.expr
+            }}</code>
+            <span class="qms-code-example-desc">{{ item.desc }}</span>
             <CopyTextButton
               :text="item.expr"
               icon-only
@@ -116,28 +124,6 @@ defineSlots<{
   margin: 0 0 6px;
   font-weight: 600;
   color: var(--qms-text-regular, var(--el-text-color-regular));
-}
-
-.qms-cron-preview__example-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-  padding-left: 18px;
-}
-
-.qms-cron-preview__example-item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.qms-cron-preview__code {
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: var(--qms-code-bg, var(--el-fill-color-light));
-  color: var(--qms-brand, var(--el-color-primary));
 }
 
 .qms-cron-preview__times {

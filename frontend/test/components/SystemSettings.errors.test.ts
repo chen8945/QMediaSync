@@ -1,6 +1,6 @@
 import axios, { AxiosError, AxiosHeaders, CanceledError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElNotification } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Component } from 'vue'
 import AppStrmSettings from '@/views/sync/AppStrmSettings.vue'
@@ -9,6 +9,11 @@ import AppLogSettings from '@/views/settings/AppLogSettings.vue'
 import type { APIResponse } from '@/api/types'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import {
+  LONG_SUCCESS_DURATION_MS,
+  SHORT_SUCCESS_DURATION_MS,
+  closeSettingsNotification,
+} from '@/utils/settingsFeedback'
 import { createDeferred } from '../support/deferred'
 
 const strmSettings = {
@@ -149,9 +154,14 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'success').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'warning').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'error').mockImplementation(() => ({ close: vi.fn() }))
+  vi.spyOn(ElNotification, 'info').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 afterEach(() => {
+  closeSettingsNotification()
   vi.clearAllTimers()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -160,18 +170,46 @@ afterEach(() => {
 describe.each(pages)(
   '$name 设置失败反馈',
   ({ component, settings, field, changed, action, status }) => {
-    it('保存消息透传，提交后的应用警告进入原有反馈', async () => {
+    const expectedSuccessDuration =
+      component === AppStrmSettings ? LONG_SUCCESS_DURATION_MS : SHORT_SUCCESS_DURATION_MS
+
+    it('保存消息透传，提交后的应用警告进入右上角通知', async () => {
       const { wrapper, reply, act } = await mountSettings(component, settings)
       const message = '服务器确认已保存测试配置'
       reply.mockResolvedValueOnce({ status: 200, data: settings, message })
       await act(action)
-      expect(wrapper.get(status).text()).toContain(message)
+      expect(ElNotification.success).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining(message),
+          duration: expectedSuccessDuration,
+          position: 'top-right',
+          showClose: true,
+        }),
+      )
+      expect(wrapper.find(status).exists()).toBe(false)
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+
+      const successHandle = vi.mocked(ElNotification.success).mock.results[0]?.value as {
+        close: ReturnType<typeof vi.fn>
+      }
       const warning = '测试配置已保存，运行应用需要重试'
       reply.mockResolvedValueOnce({ status: 200, data: settings, message, warnings: [warning] })
       await act(action)
-      expect(wrapper.get(status).text()).toContain(message)
-      expect(wrapper.get(status).text()).toContain(warning)
-      expect(wrapper.find('.el-alert--warning').exists()).toBe(true)
+      expect(successHandle.close).toHaveBeenCalledTimes(1)
+      expect(ElNotification.warning).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining(warning),
+          duration: 0,
+          position: 'top-right',
+          showClose: true,
+        }),
+      )
+      const warningNotice = vi.mocked(ElNotification.warning).mock.calls[0]?.[0] as
+        { message?: string } | undefined
+      expect(warningNotice?.message).toContain(message)
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
     })
 
     it('请求失败保留输入且不显示成功，日志只含安全诊断', async () => {
@@ -188,9 +226,21 @@ describe.each(pages)(
 
       await act(action)
 
-      expect(wrapper.get(status).text()).toContain('失败')
-      expect(wrapper.get(status).text()).not.toMatch(/保存成功|已保存/)
-      expect(wrapper.get(status).text()).toContain('配置暂时不可写，请稍后重试')
+      expect(ElNotification.error).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: expect.stringContaining('失败'),
+          message: expect.stringContaining('配置暂时不可写，请稍后重试'),
+          duration: 0,
+          position: 'top-right',
+          showClose: true,
+        }),
+      )
+      const errorNotice = vi.mocked(ElNotification.error).mock.calls[0]?.[0] as
+        { title?: string; message?: string } | undefined
+      expect(`${errorNotice?.title ?? ''} ${errorNotice?.message ?? ''}`).not.toMatch(
+        /保存成功|已保存/,
+      )
+      expect(wrapper.find(status).exists()).toBe(false)
       expect((input.element as HTMLInputElement).value).toBe(changed)
       expect(input.attributes('disabled')).toBeUndefined()
       expect(ElMessage.error).not.toHaveBeenCalled()
@@ -205,15 +255,21 @@ describe.each(pages)(
     it.each([
       ['REQUEST_ORIGIN_INVALID', '访问地址校验失败'],
       ['CSRF_TOKEN_INVALID', '请求安全校验失败'],
-    ])('保存被 %s 拒绝时只展示可关闭提示条', async (code, message) => {
+    ])('保存被 %s 拒绝时展示可关闭右上角错误通知', async (code, message) => {
       const { wrapper, reply, act } = await mountSettings(component, settings)
       reply.mockRejectedValueOnce(rejectedRequest(code))
       await act(action)
-      expect(wrapper.get(status).text()).toContain(message)
+      expect(ElNotification.error).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining(message),
+          duration: 0,
+          position: 'top-right',
+          showClose: true,
+        }),
+      )
+      expect(wrapper.find(status).exists()).toBe(false)
       expect(ElMessage.error).not.toHaveBeenCalled()
       expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('token-secret')
-      await wrapper.get(`${status} .el-alert__close-btn`).trigger('click')
-      expect(wrapper.find(status).exists()).toBe(false)
     })
 
     it('读取业务失败不会写入失败响应附带的配置', async () => {
@@ -225,6 +281,7 @@ describe.each(pages)(
         instance: '/request-errors/ComponentTestFailure0001',
       })
       expect(wrapper.get(status).text()).toContain('失败')
+      expect(wrapper.find(`${status} .el-alert--error`).exists()).toBe(true)
       expect((fieldInput(wrapper, field).element as HTMLInputElement).value).not.toBe(
         String(
           'strm_base_url' in settings
@@ -235,6 +292,7 @@ describe.each(pages)(
         ),
       )
       expect(wrapper.get(status).text()).toContain('配置暂时不可读，请稍后重试')
+      expect(ElNotification.error).not.toHaveBeenCalled()
       expect(ElMessage.error).not.toHaveBeenCalled()
       expect(adapter).toHaveBeenCalledTimes(1)
     })
@@ -248,6 +306,7 @@ describe.each(pages)(
       const save = () => wrapper.findAll('button').find((button) => button.text() === action)!
       await fieldInput(wrapper, field).setValue(changed)
       await wrapper.get(`${status} .el-alert__close-btn`).trigger('click')
+      expect(wrapper.find(status).exists()).toBe(false)
       expect(save().attributes('disabled')).toBeDefined()
       wrapper
         .findAllComponents({ name: 'ElButton' })
@@ -259,6 +318,7 @@ describe.each(pages)(
       expect(save().attributes('disabled')).toBeUndefined()
       await act(action)
       expect(reply).toHaveBeenCalledTimes(1)
+      expect(ElNotification.success).toHaveBeenCalledTimes(1)
     })
 
     it('取消和已处理认证失效在保存及读取时保持静默', async () => {
@@ -269,8 +329,10 @@ describe.each(pages)(
         reply.mockRejectedValueOnce(failure)
         await act(action)
         expect(wrapper.find(status).exists()).toBe(false)
+        expect(ElNotification.error).not.toHaveBeenCalled()
         const loaded = await mountSettings(component, settings, failure)
         expect(loaded.wrapper.find(status).exists()).toBe(false)
+        expect(ElNotification.error).not.toHaveBeenCalled()
       }
       expect(ElMessage.error).not.toHaveBeenCalled()
       expect(ElMessage.success).not.toHaveBeenCalled()
@@ -278,7 +340,7 @@ describe.each(pages)(
     })
 
     it('写入超时提示结果未确认，不自动重发', async () => {
-      const { wrapper, reply, act } = await mountSettings(component, settings)
+      const { reply, act } = await mountSettings(component, settings)
       reply.mockRejectedValueOnce(
         new AxiosError('timeout secret', 'ETIMEDOUT', {
           method: 'post',
@@ -286,7 +348,15 @@ describe.each(pages)(
         }),
       )
       await act(action)
-      expect(wrapper.get(status).text()).toContain('操作结果尚未确认')
+      expect(ElNotification.error).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining('操作结果尚未确认'),
+          duration: 0,
+          position: 'top-right',
+          showClose: true,
+        }),
+      )
+      expect(ElMessage.error).not.toHaveBeenCalled()
       expect(reply).toHaveBeenCalledTimes(1)
     })
 
@@ -313,14 +383,35 @@ describe.each(pages)(
       expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
     })
 
-    it('先前成功的计时器不会清除新的失败提示', async () => {
-      const { wrapper, reply, act } = await mountSettings(component, settings)
+    it('新失败通知替换先前成功通知且持续保留不自动关闭', async () => {
+      const { reply, act } = await mountSettings(component, settings)
       await act(action)
-      expect(wrapper.get(status).text()).toMatch(/保存成功|已保存/)
+      expect(ElNotification.success).toHaveBeenCalledWith(
+        expect.objectContaining({
+          duration: expectedSuccessDuration,
+          position: 'top-right',
+          showClose: true,
+        }),
+      )
+      const successHandle = vi.mocked(ElNotification.success).mock.results[0]?.value as {
+        close: ReturnType<typeof vi.fn>
+      }
       reply.mockRejectedValueOnce(rejectedRequest('REQUEST_ORIGIN_INVALID'))
       await act(action)
+      expect(successHandle.close).toHaveBeenCalledTimes(1)
+      expect(ElNotification.error).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining('访问地址校验失败'),
+          duration: 0,
+          position: 'top-right',
+          showClose: true,
+        }),
+      )
+      const errorHandle = vi.mocked(ElNotification.error).mock.results[0]?.value as {
+        close: ReturnType<typeof vi.fn>
+      }
       await vi.advanceTimersByTimeAsync(6000)
-      expect(wrapper.get(status).text()).toContain('访问地址校验失败')
+      expect(errorHandle.close).not.toHaveBeenCalled()
     })
   },
 )
@@ -342,7 +433,17 @@ describe('STRM 校验与 Cron', () => {
       }),
     )
     await act('保存 STRM 配置')
-    expect(wrapper.get('.strm-status').text()).toContain('正则排除名称第 1 条：正则表达式无效')
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存 STRM 配置失败',
+        message: expect.stringContaining('正则排除名称第 1 条：正则表达式无效'),
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(wrapper.find('.strm-status').exists()).toBe(false)
+    expect(ElMessage.error).not.toHaveBeenCalled()
     expect(wrapper.get('.strm-regex-input .el-tag code').element.textContent).toBe(
       strmSettings.exclude_name_regex_arr[0],
     )
@@ -354,6 +455,17 @@ describe('STRM 校验与 Cron', () => {
     const { wrapper, cronReply, act } = await mountSettings(AppStrmSettings, strmSettings)
     expect(wrapper.text()).toContain('2026-09-21 02:00:00')
     await act('保存 STRM 配置')
+    expect(ElNotification.success).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'STRM 配置已保存',
+        duration: LONG_SUCCESS_DURATION_MS,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    const successHandle = vi.mocked(ElNotification.success).mock.results[0]?.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     cronReply.mockResolvedValue({
       status: 500,
       message: 'cron：仅支持 5 位 cron 表达式或 robfig 描述符',
@@ -370,7 +482,8 @@ describe('STRM 校验与 Cron', () => {
     expect(wrapper.get('.el-form-item__error').text()).toContain(
       '仅支持 5 位 Cron 表达式或 robfig 描述符',
     )
-    expect(wrapper.get('.strm-status').text()).toContain('STRM 配置已保存')
+    expect(successHandle.close).not.toHaveBeenCalled()
+    expect(ElNotification.error).not.toHaveBeenCalled()
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
 
@@ -407,6 +520,7 @@ describe('STRM 校验与 Cron', () => {
     expect(cronReply).toHaveBeenCalledTimes(3)
     expect(wrapper.find('.qms-cron-preview__times').exists()).toBe(false)
     expect(wrapper.find('.strm-status').exists()).toBe(false)
+    expect(ElNotification.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
   })
 })
@@ -426,6 +540,14 @@ describe('日志生效配置', () => {
     expect((fieldInput(wrapper, '保留备份数').element as HTMLInputElement).value).toBe('8')
     expect((fieldInput(wrapper, '保留天数').element as HTMLInputElement).value).toBe('20')
     expect(wrapper.get('.el-radio-button.is-active input').attributes('value')).toBe('warn')
-    expect(wrapper.get('.save-status').text()).toContain('保存成功')
+    expect(ElNotification.success).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存成功',
+        duration: SHORT_SUCCESS_DURATION_MS,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(ElMessage.success).not.toHaveBeenCalled()
   })
 })

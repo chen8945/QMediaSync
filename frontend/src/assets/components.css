@@ -190,3 +190,66 @@
 .strm-status {
   margin-top: 20px;
 }
+
+/* 示例与代码说明列表：共享 CSS Grid 列对齐原语，窄屏回落为逐行换行。 */
+.qms-code-example-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.qms-code-example-list--with-action {
+  grid-template-columns: max-content max-content auto;
+  justify-content: start;
+}
+
+.qms-code-example-row {
+  display: contents;
+}
+
+.qms-code-example-code {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--qms-code-bg, var(--el-fill-color-light));
+  color: var(--qms-brand, var(--el-color-primary));
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.qms-code-example-label {
+  justify-self: start;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--qms-text-regular, var(--el-text-color-regular));
+  white-space: nowrap;
+}
+
+.qms-code-example-desc {
+  min-width: 0;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .qms-code-example-list,
+  .qms-code-example-list--with-action {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .qms-code-example-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+  }
+}

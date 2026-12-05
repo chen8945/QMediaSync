@@ -98,10 +98,9 @@
     </el-form>
 
     <SettingsFeedbackAlert
-      :status="saveStatus"
-      :auto-close-ms="3000"
+      :status="loadError"
       class="backup-save-status"
-      @close="saveStatus = null"
+      @close="loadError = null"
     />
 
     <SettingsDirtyBar
@@ -132,9 +131,12 @@ import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
-import SettingsFeedbackAlert, {
+import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
+import {
+  closeSettingsNotification,
+  notifySettingsFeedback,
   type SettingsFeedback,
-} from '@/components/common/SettingsFeedbackAlert.vue'
+} from '@/utils/settingsFeedback'
 
 const http = useHttpClient()
 const { isMobile } = useDeviceType()
@@ -155,7 +157,7 @@ const cronTimes = ref<(string | number)[]>([])
 const cronTimesLoading = ref(false)
 const cronError = ref('')
 const backupCustomCron = shallowRef('')
-const saveStatus = ref<SettingsFeedback | null>(null)
+const loadError = ref<SettingsFeedback | null>(null)
 let pageActive = true
 const cronRequestGate = createActiveRequestGate(() => pageActive)
 let cronTimer: ReturnType<typeof setTimeout> | undefined
@@ -177,7 +179,7 @@ const backupErrorMessages = { ...backupAPI.backupPublicMessages, ...systemSettin
 const loadBackupConfig = async () => {
   if (configLoading.value) return
   configLoading.value = true
-  saveStatus.value = null
+  loadError.value = null
   try {
     const config = await backupAPI.fetchBackupConfig(http)
     if (!pageActive) return
@@ -204,13 +206,12 @@ const loadBackupConfig = async () => {
       fallbackMessage: '加载备份配置失败',
       publicMessages: backupErrorMessages,
     })
-    if (parsed.shouldNotify) {
+    if (parsed.shouldNotify && !configLoaded.value) {
       console.error('加载备份配置失败', parsed.diagnostics)
-      saveStatus.value = {
+      loadError.value = {
         title: '加载备份配置失败',
         type: 'error',
         description: parsed.message,
-        reveal: false,
       }
     }
   } finally {
@@ -221,23 +222,26 @@ const loadBackupConfig = async () => {
 const saveConfig = async () => {
   if (!configLoaded.value || configLoading.value || configSaving.value) return
   configSaving.value = true
-  saveStatus.value = null
+  closeSettingsNotification('backup-settings')
   const savedSnapshot = cloneSettingsValue(configForm)
   try {
     const result = await backupAPI.saveBackupConfig(http, savedSnapshot)
     if (!pageActive) return
     markSaved(savedSnapshot)
-    saveStatus.value = result.warnings.length
-      ? {
-          title: '配置已保存，尚未完全生效',
-          type: 'warning',
-          description: [result.message?.trim(), ...result.warnings].filter(Boolean).join('；'),
-        }
-      : {
-          title: '保存成功',
-          type: 'success',
-          description: result.message?.trim() || '备份配置保存成功',
-        }
+    notifySettingsFeedback(
+      result.warnings.length
+        ? {
+            title: '配置已保存，尚未完全生效',
+            type: 'warning',
+            description: [result.message?.trim(), ...result.warnings].filter(Boolean).join('；'),
+          }
+        : {
+            title: '保存成功',
+            type: 'success',
+            description: result.message?.trim() || '备份配置保存成功',
+          },
+      { scope: 'backup-settings' },
+    )
     await loadCronTimes()
   } catch (error: unknown) {
     if (!pageActive) return
@@ -247,7 +251,10 @@ const saveConfig = async () => {
     })
     if (parsed.shouldNotify) {
       console.error('保存备份配置失败', parsed.diagnostics)
-      saveStatus.value = { title: '保存备份配置失败', type: 'error', description: parsed.message }
+      notifySettingsFeedback(
+        { title: '保存备份配置失败', type: 'error', description: parsed.message },
+        { scope: 'backup-settings' },
+      )
     }
   } finally {
     if (pageActive) configSaving.value = false

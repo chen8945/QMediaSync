@@ -1,10 +1,11 @@
 import axios, { CanceledError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElNotification, type NotificationOptions } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Component } from 'vue'
 import AppAiSettings from '@/views/scrape/AppAiSettings.vue'
 import AppTmdbSettings from '@/views/scrape/AppTmdbSettings.vue'
+import { closeSettingsNotification } from '@/utils/settingsFeedback'
 import type { APIResponse } from '@/api/types'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
@@ -88,14 +89,25 @@ const rejectedRequest = (errorCode: string, status = 403) =>
     config: { method: 'post', url: '/api/scrape/test?api_key=token-secret' },
   })
 
+type NotificationSpyCall = [Partial<NotificationOptions>]
+const spyNotifications = () => ({
+  success: vi.spyOn(ElNotification, 'success').mockImplementation(() => ({ close: vi.fn() })),
+  warning: vi.spyOn(ElNotification, 'warning').mockImplementation(() => ({ close: vi.fn() })),
+  error: vi.spyOn(ElNotification, 'error').mockImplementation(() => ({ close: vi.fn() })),
+  info: vi.spyOn(ElNotification, 'info').mockImplementation(() => ({ close: vi.fn() })),
+})
+let notifications: ReturnType<typeof spyNotifications>
+
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  notifications = spyNotifications()
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 afterEach(() => {
+  closeSettingsNotification()
   vi.clearAllTimers()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -109,18 +121,37 @@ describe.each([
     urlLabel: 'TMDB 接口地址',
   },
 ])('$name 设置失败反馈', ({ component, urlLabel }) => {
-  it('保存消息透传，提交后的应用警告进入原有反馈', async () => {
+  it('保存消息透传，提交后的应用警告通过通知展示', async () => {
     const { wrapper, reply, act } = await mountSettings(component)
     const message = '服务器确认已保存测试配置'
     reply.mockResolvedValueOnce({ status: 200, data: null, message })
     await act('保存设置')
-    expect(wrapper.get('.save-status').text()).toContain(message)
+    expect(wrapper.find('.save-status').exists()).toBe(false)
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    expect((notifications.success.mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      title: '保存成功',
+      message,
+      duration: 3500,
+      position: 'top-right',
+      showClose: true,
+    })
+    const successHandle = notifications.success.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     const warning = '测试配置已保存，运行应用需要重试'
     reply.mockResolvedValueOnce({ status: 200, data: null, message, warnings: [warning] })
     await act('保存设置')
-    expect(wrapper.get('.save-status').text()).toContain(message)
-    expect(wrapper.get('.save-status').text()).toContain(warning)
-    expect(wrapper.find('.el-alert--warning').exists()).toBe(true)
+    expect(successHandle.close).toHaveBeenCalledTimes(1)
+    expect(notifications.warning).toHaveBeenCalledTimes(1)
+    const [warningCall] = notifications.warning.mock.calls[0] as NotificationSpyCall
+    expect(warningCall).toMatchObject({
+      title: '设置已保存，尚未完全生效',
+      duration: 0,
+      position: 'top-right',
+      showClose: true,
+    })
+    expect(warningCall.message).toContain(message)
+    expect(warningCall.message).toContain(warning)
   })
 
   it('连通性测试保留服务端消息和警告，TMDB 仍使用布尔结果判断', async () => {
@@ -129,9 +160,12 @@ describe.each([
     const warning = '测试连接需要人工检查'
     reply.mockResolvedValueOnce({ status: 200, data: true, message, warnings: [warning] })
     await act('测试连通性')
-    expect(wrapper.get('.test-status').text()).toContain(message)
-    expect(wrapper.get('.test-status').text()).toContain(warning)
-    expect(wrapper.find('.el-alert--warning').exists()).toBe(true)
+    expect(wrapper.find('.test-status').exists()).toBe(false)
+    expect(notifications.warning).toHaveBeenCalledTimes(1)
+    const [call] = notifications.warning.mock.calls[0] as NotificationSpyCall
+    expect(call).toMatchObject({ duration: 0, position: 'top-right', showClose: true })
+    expect(call.message).toContain(message)
+    expect(call.message).toContain(warning)
   })
 
   it('请求失败保留输入，恢复操作按钮，且不显示保存成功', async () => {
@@ -148,8 +182,16 @@ describe.each([
 
     await act('保存设置')
 
-    expect(wrapper.get('.save-status').text()).toContain('配置文件不可写')
-    expect(wrapper.text()).not.toContain('保存成功')
+    expect(wrapper.find('.save-status').exists()).toBe(false)
+    expect(notifications.success).not.toHaveBeenCalled()
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    expect((notifications.error.mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      title: '保存失败',
+      message: '配置文件不可写',
+      duration: 0,
+      position: 'top-right',
+      showClose: true,
+    })
     expect((input.element as HTMLInputElement).value).toBe('https://changed.example.com')
     expect(input.attributes('disabled')).toBeUndefined()
     expect(ElMessage.error).not.toHaveBeenCalled()
@@ -162,7 +204,7 @@ describe.each([
   })
 
   it('测试的业务失败即使携带 data:true 也不显示连接成功', async () => {
-    const { wrapper, reply, act } = await mountSettings(component)
+    const { reply, act } = await mountSettings(component)
     reply.mockResolvedValueOnce({
       status: 500,
       message: '接口地址不可达',
@@ -171,31 +213,43 @@ describe.each([
       instance: '/request-errors/ComponentTestFailure0001',
     })
     await act('测试连通性')
-    expect(wrapper.get('.test-status').text()).toContain('测试失败')
-    expect(wrapper.get('.test-status').text()).not.toContain('连接成功')
-    expect(wrapper.get('.test-status').text()).not.toContain('测试成功')
-    expect(wrapper.get('.test-status').text()).toContain('接口地址不可达')
+    expect(notifications.success).not.toHaveBeenCalled()
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    const [call] = notifications.error.mock.calls[0] as NotificationSpyCall
+    expect(call).toMatchObject({
+      title: '测试失败',
+      message: '接口地址不可达',
+      duration: 0,
+    })
+    expect(call.title).not.toContain('连接成功')
+    expect(call.title).not.toContain('测试成功')
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
 
   it.each([
     ['REQUEST_ORIGIN_INVALID', '访问地址校验失败'],
     ['CSRF_TOKEN_INVALID', '请求安全校验失败'],
-  ])('测试请求被 %s 拒绝时展示请求原因，错误条持续保留', async (code, message) => {
-    const { wrapper, reply, act } = await mountSettings(component)
+  ])('测试请求被 %s 拒绝时展示请求原因，错误通知持久保留', async (code, message) => {
+    const { reply, act } = await mountSettings(component)
     reply.mockRejectedValueOnce(rejectedRequest(code))
     await act('测试连通性')
 
-    expect(wrapper.get('.test-status').text()).toContain('测试失败')
-    expect(wrapper.get('.test-status').text()).toContain(message)
-    expect(wrapper.get('.test-status').text()).not.toContain('连接失败')
-    expect(wrapper.get('.test-status').text()).not.toContain('网络连接和设置')
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    const [call] = notifications.error.mock.calls[0] as NotificationSpyCall
+    expect(call.title).toBe('测试失败')
+    expect(call.message).toContain(message)
+    expect(call.title).not.toContain('连接失败')
+    expect(call.message).not.toContain('网络连接和设置')
+    expect(call.duration).toBe(0)
     expect(ElMessage.error).not.toHaveBeenCalled()
+    const errorHandle = notifications.error.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     await vi.advanceTimersByTimeAsync(6000)
-    expect(wrapper.get('.test-status').text()).toContain(message)
+    expect(errorHandle.close).not.toHaveBeenCalled()
   })
 
-  it('读取设置失败只显示已有错误条，保留空表单默认值', async () => {
+  it('读取设置失败只显示内联重试提示条，保留空表单默认值', async () => {
     const { wrapper } = await mountSettings(
       component,
       settings,
@@ -204,6 +258,7 @@ describe.each([
     expect(wrapper.get('.save-status').text()).toContain('获取设置失败')
     expect(wrapper.get('.save-status').text()).toContain('访问地址校验失败')
     expect((fieldInput(wrapper, urlLabel).element as HTMLInputElement).value).toBe('')
+    expect(notifications.error).not.toHaveBeenCalled()
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
 
@@ -237,7 +292,11 @@ describe.each([
     )
     await act('保存设置')
     expect(reply).toHaveBeenCalledTimes(1)
-    expect(wrapper.get('.save-status').text()).toContain('保存成功')
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    expect((notifications.success.mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      title: '保存成功',
+      duration: 3500,
+    })
   })
 
   it('首次读取在途时禁止保存默认配置', async () => {
@@ -257,29 +316,51 @@ describe.each([
     expect(save.attributes('disabled')).toBeUndefined()
   })
 
-  it.each([
-    ['保存设置', '.save-status'],
-    ['测试连通性', '.test-status'],
-  ])('%s 提示关闭后，新错误仍显示且不被旧成功计时器清除', async (action, statusSelector) => {
-    const { wrapper, reply, act } = await mountSettings(component)
+  it.each(['保存设置', '测试连通性'] as const)(
+    '%s 通知关闭后，新错误仍显示且不被旧成功计时器清除',
+    async (action) => {
+      const { reply, act } = await mountSettings(component)
+      reply.mockResolvedValueOnce({ status: 200, message: '', data: true })
+      await act(action)
+      expect(notifications.success).toHaveBeenCalledTimes(1)
+      const [successOptions] = notifications.success.mock.calls[0] as NotificationSpyCall
+      successOptions.onClose?.({} as never)
+
+      reply.mockRejectedValueOnce(rejectedRequest('REQUEST_ORIGIN_INVALID'))
+      await act(action)
+      expect(notifications.error).toHaveBeenCalledTimes(1)
+      expect((notifications.error.mock.calls[0] as NotificationSpyCall)[0].message).toContain(
+        '访问地址校验失败',
+      )
+      const firstErrorHandle = notifications.error.mock.results[0]!.value as {
+        close: ReturnType<typeof vi.fn>
+      }
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(firstErrorHandle.close).not.toHaveBeenCalled()
+
+      const [firstErrorOptions] = notifications.error.mock.calls[0] as NotificationSpyCall
+      firstErrorOptions.onClose?.({} as never)
+      reply.mockRejectedValueOnce(rejectedRequest('CSRF_TOKEN_INVALID'))
+      await act(action)
+      expect(notifications.error).toHaveBeenCalledTimes(2)
+      expect((notifications.error.mock.calls[1] as NotificationSpyCall)[0].message).toContain(
+        '请求安全校验失败',
+      )
+    },
+  )
+
+  it('保存与测试连通性使用独立 scope，互不覆盖', async () => {
+    const { reply, act } = await mountSettings(component)
+    await act('保存设置')
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    const saveHandle = notifications.success.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+
     reply.mockResolvedValueOnce({ status: 200, message: '', data: true })
-    await act(action)
-    await wrapper.get(`${statusSelector} .el-alert__close-btn`).trigger('click')
-    expect(wrapper.find(statusSelector).exists()).toBe(false)
-
-    reply.mockRejectedValueOnce(rejectedRequest('REQUEST_ORIGIN_INVALID'))
-    await act(action)
-    expect(wrapper.get(statusSelector).isVisible()).toBe(true)
-    expect(wrapper.get(statusSelector).text()).toContain('访问地址校验失败')
-    await vi.advanceTimersByTimeAsync(6000)
-    expect(wrapper.get(statusSelector).text()).toContain('访问地址校验失败')
-
-    await wrapper.get(`${statusSelector} .el-alert__close-btn`).trigger('click')
-    expect(wrapper.find(statusSelector).exists()).toBe(false)
-    reply.mockRejectedValueOnce(rejectedRequest('CSRF_TOKEN_INVALID'))
-    await act(action)
-    expect(wrapper.get(statusSelector).isVisible()).toBe(true)
-    expect(wrapper.get(statusSelector).text()).toContain('请求安全校验失败')
+    await act('测试连通性')
+    expect(notifications.success).toHaveBeenCalledTimes(2)
+    expect(saveHandle.close).not.toHaveBeenCalled()
   })
 
   it.each(['保存设置', '测试连通性'])('取消或已处理的认证失败不在%s时重复提示', async (action) => {
@@ -290,7 +371,9 @@ describe.each([
       reply.mockRejectedValueOnce(failure)
       await act(action)
       expect(wrapper.find('.save-status').exists()).toBe(false)
-      expect(wrapper.find('.test-status').exists()).toBe(false)
+      expect(notifications.error).not.toHaveBeenCalled()
+      expect(notifications.warning).not.toHaveBeenCalled()
+      expect(notifications.success).not.toHaveBeenCalled()
     }
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -321,14 +404,28 @@ describe.each([
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
   })
 
-  it('之前保存成功的计时器不会清除新的保存失败提示', async () => {
-    const { wrapper, reply, act } = await mountSettings(component)
+  it('之前保存成功的计时器不会清除新的保存失败提示，且长描述采用 5500ms', async () => {
+    const { reply, act } = await mountSettings(component)
+    reply.mockResolvedValueOnce({
+      status: 200,
+      data: null,
+      message: '服务器已确认保存超过二十八个字符的长说明文案用于测试延长停留时长',
+    })
     await act('保存设置')
-    expect(wrapper.get('.save-status').text()).toContain('保存成功')
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    expect((notifications.success.mock.calls[0] as NotificationSpyCall)[0].duration).toBe(5500)
+    const successHandle = notifications.success.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     reply.mockRejectedValueOnce(rejectedRequest('REQUEST_ORIGIN_INVALID'))
     await act('保存设置')
+    expect(successHandle.close).toHaveBeenCalledTimes(1)
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    const errorHandle = notifications.error.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     await vi.advanceTimersByTimeAsync(6000)
-    expect(wrapper.get('.save-status').text()).toContain('访问地址校验失败')
+    expect(errorHandle.close).not.toHaveBeenCalled()
   })
 })
 
@@ -341,10 +438,12 @@ describe('AI 识别设置', () => {
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('如果填写了模型名称，必须填写 API Key')
     expect((fieldInput(wrapper, '模型名称').element as HTMLInputElement).value).toBe('model')
     expect(wrapper.find('.save-status').exists()).toBe(false)
+    expect(notifications.error).not.toHaveBeenCalled()
+    expect(notifications.success).not.toHaveBeenCalled()
   })
 
   it('业务失败展示字段原因与服务端测试失败原因', async () => {
-    const { wrapper, reply, act } = await mountSettings(AppAiSettings)
+    const { reply, act } = await mountSettings(AppAiSettings)
     reply.mockResolvedValueOnce({
       status: 500,
       message: 'ai_base_url：只支持 http 或 https',
@@ -353,7 +452,13 @@ describe('AI 识别设置', () => {
       instance: '/request-errors/ComponentTestFailure0001',
     })
     await act('保存设置')
-    expect(wrapper.get('.save-status').text()).toContain('AI 接口地址只支持 HTTP 或 HTTPS')
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    expect((notifications.error.mock.calls[0] as NotificationSpyCall)[0].message).toContain(
+      'AI 接口地址只支持 HTTP 或 HTTPS',
+    )
+    const saveErrorHandle = notifications.error.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
 
     reply.mockResolvedValueOnce({
       status: 500,
@@ -363,11 +468,18 @@ describe('AI 识别设置', () => {
       instance: '/request-errors/ComponentTestFailure0001',
     })
     await act('测试连通性')
-    expect(wrapper.get('.test-status').text()).toContain('AI 服务返回 401')
-    expect(wrapper.get('.test-status').text()).not.toContain('测试成功')
+    expect(notifications.error).toHaveBeenCalledTimes(2)
+    expect(saveErrorHandle.close).not.toHaveBeenCalled()
+    const [testErrorCall] = notifications.error.mock.calls[1] as NotificationSpyCall
+    expect(testErrorCall.title).toBe('测试失败')
+    expect(testErrorCall.title).not.toContain('测试成功')
+    expect(testErrorCall.message).toContain('AI 服务返回 401')
     expect(ElMessage.error).not.toHaveBeenCalled()
+    const testErrorHandle = notifications.error.mock.results[1]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     await vi.advanceTimersByTimeAsync(6000)
-    expect(wrapper.find('.test-status').exists()).toBe(true)
+    expect(testErrorHandle.close).not.toHaveBeenCalled()
   })
 
   it('连接测试与保存都使用当前草稿的地址、密钥、模型和超时', async () => {
@@ -404,19 +516,34 @@ describe('AI 识别设置', () => {
 })
 
 describe('TMDB 刮削设置', () => {
-  it('请求成功但 data:false 表示连接失败，之前测试成功的计时器不清除错误条', async () => {
-    const { wrapper, reply, act } = await mountSettings(AppTmdbSettings)
+  it('请求成功但 data:false 表示连接失败，之前测试成功的计时器不清除错误通知', async () => {
+    const { reply, act } = await mountSettings(AppTmdbSettings)
     reply.mockResolvedValueOnce({ status: 200, message: '', data: true })
     await act('测试连通性')
-    expect(wrapper.get('.test-status').text()).toContain('连接成功')
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    expect((notifications.success.mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      title: '连接成功',
+      duration: 3500,
+    })
+    const successHandle = notifications.success.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
 
     reply.mockResolvedValueOnce({ status: 200, message: '', data: false })
     await act('测试连通性')
-    expect(wrapper.get('.test-status').text()).toContain('连接失败')
-    expect(wrapper.get('.test-status').text()).toContain('TMDB 连通性测试失败，请检查设置')
+    expect(successHandle.close).toHaveBeenCalledTimes(1)
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    expect((notifications.error.mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      title: '连接失败',
+      message: 'TMDB 连通性测试失败，请检查设置',
+      duration: 0,
+    })
     expect(ElMessage.error).not.toHaveBeenCalled()
+    const errorHandle = notifications.error.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
     await vi.advanceTimersByTimeAsync(6000)
-    expect(wrapper.get('.test-status').text()).toContain('连接失败')
+    expect(errorHandle.close).not.toHaveBeenCalled()
   })
 
   it('保留隐藏凭据、语言和 fanart 配置，无 TMDB Key 时仍保存默认线程数', async () => {

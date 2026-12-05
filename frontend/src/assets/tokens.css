@@ -1151,7 +1151,10 @@ html[data-theme] {
 }
 
 :root .el-message {
-  --el-message-padding: 10px 15px;
+  --el-message-padding: 10px 16px;
+  --el-message-close-icon-color: var(--qms-text-secondary);
+  --el-message-close-hover-color: var(--qms-text-primary);
+  max-width: min(560px, calc(100vw - 32px));
   border-radius: var(--qms-radius-inner, 12px);
   box-shadow: var(--qms-shadow-pop);
 }
@@ -1163,9 +1166,143 @@ html[data-theme] {
   box-shadow: var(--qms-shadow-pop);
 }
 
+:root .el-message.el-message--success {
+  border-color: var(--qms-success-border);
+}
+
+:root .el-message.el-message--warning {
+  border-color: var(--qms-warning-border);
+}
+
+:root .el-message.el-message--error {
+  border-color: var(--qms-danger-border);
+}
+
+:root .el-message.el-message--info {
+  border-color: var(--qms-info-border);
+}
+
 :root .el-message .el-message__content {
   font-size: 13.5px;
+  font-weight: 500;
   line-height: 1.45;
+}
+
+/* 浮动通知卡片（ElNotification）：Apple HIG 不透明衬底、语义描边与响应式安全宽度 */
+:root .el-notification {
+  --el-notification-width: 368px;
+  --el-notification-padding: 14px 36px 14px 16px;
+  --el-notification-radius: 14px;
+  --el-notification-shadow: var(--qms-shadow-pop);
+  --el-notification-border-color: var(--qms-border-default);
+  --el-notification-icon-size: 20px;
+  --el-notification-group-margin-left: 12px;
+  --el-notification-group-margin-right: 0;
+  --el-notification-title-font-size: 14px;
+  --el-notification-title-color: var(--qms-text-primary);
+  --el-notification-content-font-size: 13px;
+  --el-notification-content-color: var(--qms-text-regular);
+  --el-notification-close-color: var(--qms-text-secondary);
+  --el-notification-close-hover-color: var(--qms-text-primary);
+  width: var(--el-notification-width);
+  max-width: calc(100vw - 24px);
+  padding: var(--el-notification-padding);
+  border-radius: var(--el-notification-radius);
+  border: 1px solid var(--el-notification-border-color);
+  background-color: var(--qms-bg-surface);
+  box-shadow: var(--el-notification-shadow);
+  align-items: flex-start;
+}
+
+:root .el-notification .el-notification__icon {
+  height: var(--el-notification-icon-size);
+  width: var(--el-notification-icon-size);
+  font-size: var(--el-notification-icon-size);
+  margin-top: 1px;
+}
+
+:root .el-notification .el-notification__title {
+  font-size: var(--el-notification-title-font-size);
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--el-notification-title-color);
+}
+
+:root .el-notification .el-notification__content {
+  margin: 4px 0 0;
+  font-size: var(--el-notification-content-font-size);
+  line-height: 1.55;
+  color: var(--el-notification-content-color);
+  overflow-wrap: anywhere;
+}
+
+:root .el-notification .el-notification__closeBtn {
+  top: 14px;
+  right: 14px;
+  color: var(--el-notification-close-color);
+}
+
+:root .el-notification .el-notification__closeBtn:hover {
+  color: var(--el-notification-close-hover-color);
+}
+
+:root .el-notification.qms-settings-notification--success {
+  --el-notification-border-color: var(--qms-success-border);
+  border-color: var(--qms-success-border);
+  background-color: var(--qms-bg-surface);
+  background-image: linear-gradient(var(--qms-success-soft), var(--qms-success-soft));
+}
+
+:root .el-notification.qms-settings-notification--warning {
+  --el-notification-border-color: var(--qms-warning-border);
+  border-color: var(--qms-warning-border);
+  background-color: var(--qms-bg-surface);
+  background-image: linear-gradient(var(--qms-warning-soft), var(--qms-warning-soft));
+}
+
+:root .el-notification.qms-settings-notification--error {
+  --el-notification-border-color: var(--qms-danger-border);
+  border-color: var(--qms-danger-border);
+  background-color: var(--qms-bg-surface);
+  background-image: linear-gradient(var(--qms-danger-soft), var(--qms-danger-soft));
+}
+
+:root .el-notification.qms-settings-notification--info {
+  --el-notification-border-color: var(--qms-info-border);
+  border-color: var(--qms-info-border);
+  background-color: var(--qms-bg-surface);
+  background-image: linear-gradient(var(--qms-info-soft), var(--qms-info-soft));
+}
+
+:root .el-notification .el-notification__icon.el-notification--success {
+  color: var(--qms-success);
+}
+
+:root .el-notification .el-notification__icon.el-notification--warning {
+  color: var(--qms-warning);
+}
+
+:root .el-notification .el-notification__icon.el-notification--error {
+  color: var(--qms-danger);
+}
+
+:root .el-notification .el-notification__icon.el-notification--info {
+  color: var(--qms-info);
+}
+
+@media (max-width: 640px) {
+  :root .el-notification {
+    --el-notification-width: calc(100vw - 24px);
+    width: var(--el-notification-width);
+  }
+
+  :root .el-notification.right {
+    right: 12px;
+  }
+
+  :root .el-notification.left {
+    left: 12px;
+  }
 }
 
 /* 数据表格统一质感（.qms-table 挂在 <el-table> 节点上） */

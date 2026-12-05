@@ -298,13 +298,8 @@
       </SettingSection>
     </el-form>
 
-    <!-- 保存状态显示 -->
-    <SettingsFeedbackAlert
-      :status="saveStatus"
-      :auto-close-ms="3000"
-      class="save-status"
-      @close="saveStatus = null"
-    />
+    <!-- 加载失败显示 -->
+    <SettingsFeedbackAlert :status="loadError" class="save-status" @close="loadError = null" />
 
     <div class="security-content">
       <div class="warning-section">
@@ -348,9 +343,12 @@ import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
-import SettingsFeedbackAlert, {
+import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
+import {
+  closeSettingsNotification,
+  notifySettingsFeedback,
   type SettingsFeedback,
-} from '@/components/common/SettingsFeedbackAlert.vue'
+} from '@/utils/settingsFeedback'
 
 interface ThreadSettings {
   downloadThreads: number
@@ -374,7 +372,7 @@ const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
 const loading = ref(false)
 const configLoaded = ref(false)
-const saveStatus = ref<SettingsFeedback | null>(null)
+const loadError = ref<SettingsFeedback | null>(null)
 
 // 表单数据
 const formData = reactive<ThreadSettings>({
@@ -418,7 +416,7 @@ onMounted(async () => {
 // 获取线程设置
 async function fetchThreadSettings() {
   if (loading.value) return
-  saveStatus.value = null
+  loadError.value = null
   try {
     loading.value = true
     const settings = await getThreadSettings(http)
@@ -452,11 +450,12 @@ async function fetchThreadSettings() {
     })
     if (!parsed.shouldNotify) return
     console.error('获取线程设置失败：', parsed.diagnostics)
-    saveStatus.value = {
-      title: '获取线程设置失败',
-      type: 'error',
-      description: parsed.message,
-      reveal: false,
+    if (!configLoaded.value) {
+      loadError.value = {
+        title: '获取线程设置失败',
+        type: 'error',
+        description: parsed.message,
+      }
     }
   } finally {
     loading.value = false
@@ -466,7 +465,7 @@ async function fetchThreadSettings() {
 // 保存线程设置
 async function saveSettings() {
   if (!configLoaded.value || loading.value) return
-  saveStatus.value = null
+  closeSettingsNotification('thread-settings')
   const uploadThreads = formData.uploadThreads
   if (
     typeof uploadThreads !== 'number' ||
@@ -474,11 +473,14 @@ async function saveSettings() {
     uploadThreads < THREAD_LIMITS.uploadThreads.min ||
     uploadThreads > THREAD_LIMITS.uploadThreads.max
   ) {
-    saveStatus.value = {
-      title: '保存失败',
-      type: 'error',
-      description: `同时上传任务数必须是 ${THREAD_LIMITS.uploadThreads.min} 到 ${THREAD_LIMITS.uploadThreads.max} 的整数`,
-    }
+    notifySettingsFeedback(
+      {
+        title: '保存失败',
+        type: 'error',
+        description: `同时上传任务数必须是 ${THREAD_LIMITS.uploadThreads.min} 到 ${THREAD_LIMITS.uploadThreads.max} 的整数`,
+      },
+      { scope: 'thread-settings' },
+    )
     return
   }
 
@@ -507,13 +509,16 @@ async function saveSettings() {
     const result = await saveThreadSettings(http, payload)
     markSaved(savedForm)
 
-    saveStatus.value = {
-      title: result.warnings.length ? '线程设置已保存，尚未完全生效' : '保存成功',
-      type: result.warnings.length ? 'warning' : 'success',
-      description: result.warnings.length
-        ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
-        : result.message?.trim() || '线程设置已成功保存',
-    }
+    notifySettingsFeedback(
+      {
+        title: result.warnings.length ? '线程设置已保存，尚未完全生效' : '保存成功',
+        type: result.warnings.length ? 'warning' : 'success',
+        description: result.warnings.length
+          ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
+          : result.message?.trim() || '线程设置已成功保存',
+      },
+      { scope: 'thread-settings' },
+    )
   } catch (error) {
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存线程设置失败，请稍后重试',
@@ -521,11 +526,14 @@ async function saveSettings() {
     })
     if (!parsed.shouldNotify) return
     console.error('保存线程设置失败：', parsed.diagnostics)
-    saveStatus.value = {
-      title: '保存失败',
-      type: 'error',
-      description: parsed.message,
-    }
+    notifySettingsFeedback(
+      {
+        title: '保存失败',
+        type: 'error',
+        description: parsed.message,
+      },
+      { scope: 'thread-settings' },
+    )
   } finally {
     loading.value = false
   }

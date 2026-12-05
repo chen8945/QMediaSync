@@ -52,14 +52,8 @@
       </SettingSection>
     </el-form>
 
-    <!-- 代理状态显示 -->
-    <SettingsFeedbackAlert :status="proxyStatus" class="proxy-status" @close="proxyStatus = null" />
-    <SettingsFeedbackAlert
-      :status="proxyReadbackStatus"
-      :auto-reveal="false"
-      class="proxy-readback-status"
-      @close="proxyReadbackStatus = null"
-    />
+    <!-- 代理加载失败显示 -->
+    <SettingsFeedbackAlert :status="loadError" class="proxy-status" @close="loadError = null" />
 
     <SettingsDirtyBar
       :dirty="isDirty"
@@ -99,9 +93,12 @@ import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
-import SettingsFeedbackAlert, {
+import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
+import {
+  closeSettingsNotification,
+  notifySettingsFeedback,
   type SettingsFeedback,
-} from '@/components/common/SettingsFeedbackAlert.vue'
+} from '@/utils/settingsFeedback'
 const { isMobile: checkIsMobile } = useDeviceType()
 interface ProxyData {
   proxy_url: string
@@ -114,8 +111,7 @@ const proxyLoading = ref(false)
 const proxyConfigLoading = ref(false)
 const proxyConfigLoaded = ref(false)
 const testingProxy = ref(false)
-const proxyStatus = ref<SettingsFeedback | null>(null)
-const proxyReadbackStatus = ref<SettingsFeedback | null>(null)
+const loadError = ref<SettingsFeedback | null>(null)
 // 已保存的凭据是否被后端脱敏，决定是否展示占位串说明
 const credentialsMasked = ref(false)
 // 初始脱敏值尚未编辑时可自动请求保留当前凭据；用户输入后，xxxxx 是可保存的普通凭据。
@@ -205,23 +201,24 @@ const markProxyCredentialsEdited = (): void => {
 const shouldPreserveProxyCredentials = (): boolean =>
   credentialsMasked.value && !proxyCredentialsEdited.value
 
-const showProxyFailure = (error: unknown, title: string, preserveTitle = false, reveal = true) => {
+const buildProxyFailureFeedback = (
+  error: unknown,
+  title: string,
+  preserveTitle = false,
+): SettingsFeedback | null => {
   const failure = parseHttpError(error, {
     publicMessages: proxySettingsPublicMessages,
     fallbackMessage: title,
   })
-  if (!failure.shouldNotify) return
+  if (!failure.shouldNotify) return null
   console.error(title, failure.diagnostics)
   const qmsRejected = failure.kind === 'origin' || failure.kind === 'csrf'
-  const status: SettingsFeedback = {
+  return {
     title: !preserveTitle && qmsRejected ? '请求被 QMediaSync 拒绝' : title,
     type: 'error',
     description:
       preserveTitle && qmsRejected ? `请求被 QMediaSync 拒绝：${failure.message}` : failure.message,
-    reveal,
   }
-  if (preserveTitle && proxyStatus.value?.type === 'warning') proxyReadbackStatus.value = status
-  else proxyStatus.value = status
 }
 
 // 测试代理连接
@@ -240,8 +237,8 @@ const testProxy = async () => {
 
   try {
     testingProxy.value = true
-    proxyStatus.value = null
-    proxyReadbackStatus.value = null
+    closeSettingsNotification('proxy-settings')
+    closeSettingsNotification('proxy-settings:readback')
 
     // 与校验用的是同一份规范化结果，否则带首尾空白的地址会通过校验但在后端解析失败
     const requestData = {
@@ -250,15 +247,19 @@ const testProxy = async () => {
     }
 
     const result = await testProxyConnection(http, requestData)
-    proxyStatus.value = {
-      title: '代理测试成功',
-      type: result.warnings.length ? 'warning' : 'success',
-      description: result.warnings.length
-        ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
-        : result.message?.trim() || '代理服务器连接正常，可以正常使用',
-    }
+    notifySettingsFeedback(
+      {
+        title: '代理测试成功',
+        type: result.warnings.length ? 'warning' : 'success',
+        description: result.warnings.length
+          ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
+          : result.message?.trim() || '代理服务器连接正常，可以正常使用',
+      },
+      { scope: 'proxy-settings' },
+    )
   } catch (error) {
-    showProxyFailure(error, '代理测试失败')
+    const feedback = buildProxyFailureFeedback(error, '代理测试失败')
+    if (feedback) notifySettingsFeedback(feedback, { scope: 'proxy-settings' })
   } finally {
     testingProxy.value = false
   }
@@ -279,8 +280,8 @@ const saveProxy = async () => {
 
   try {
     proxyLoading.value = true
-    proxyStatus.value = null
-    proxyReadbackStatus.value = null
+    closeSettingsNotification('proxy-settings')
+    closeSettingsNotification('proxy-settings:readback')
 
     const requestData = {
       http_proxy: trimmedUrl,
@@ -294,35 +295,43 @@ const saveProxy = async () => {
     }
     const result = await saveProxySettings(http, requestData)
     markSaved(savedSnapshot)
-    if (result.warnings.length) {
-      proxyStatus.value = {
-        title: '代理设置已保存，尚未完全生效',
-        type: 'warning',
-        description: [result.message?.trim(), ...result.warnings].filter(Boolean).join('；'),
-      }
+    const hasWarnings = result.warnings.length > 0
+    if (hasWarnings) {
+      notifySettingsFeedback(
+        {
+          title: '代理设置已保存，尚未完全生效',
+          type: 'warning',
+          description: [result.message?.trim(), ...result.warnings].filter(Boolean).join('；'),
+        },
+        { scope: 'proxy-settings' },
+      )
     }
     // 脱敏回读失败保留用户输入和已提交配置的应用警告。
-    if (!(await loadProxy('代理设置已保存，但刷新失败'))) return
-    if (result.warnings.length) return
-    proxyStatus.value = {
-      title: '代理设置已保存',
-      type: 'success',
-      description:
-        result.message?.trim() ||
-        (proxyData.proxy_url ? '已设置代理服务器' : '已清除代理设置，使用直连网络'),
-    }
+    if (!(await loadProxy('代理设置已保存，但刷新失败', hasWarnings))) return
+    if (hasWarnings) return
+    notifySettingsFeedback(
+      {
+        title: '代理设置已保存',
+        type: 'success',
+        description:
+          result.message?.trim() ||
+          (proxyData.proxy_url ? '已设置代理服务器' : '已清除代理设置，使用直连网络'),
+      },
+      { scope: 'proxy-settings' },
+    )
   } catch (error) {
-    showProxyFailure(error, '保存代理设置失败')
+    const feedback = buildProxyFailureFeedback(error, '保存代理设置失败')
+    if (feedback) notifySettingsFeedback(feedback, { scope: 'proxy-settings' })
   } finally {
     proxyLoading.value = false
   }
 }
 
 // 加载代理设置
-const loadProxy = async (refreshFailureTitle?: string) => {
+const loadProxy = async (refreshFailureTitle?: string, preserveActiveWarning = false) => {
   if (proxyConfigLoading.value) return false
   proxyConfigLoading.value = true
-  if (!proxyConfigLoaded.value) proxyStatus.value = null
+  if (!proxyConfigLoaded.value) loadError.value = null
   try {
     const data = await fetchProxySettings(http)
     proxyData.proxy_url = data.http_proxy
@@ -333,12 +342,20 @@ const loadProxy = async (refreshFailureTitle?: string) => {
     return true
   } catch (error) {
     if (!proxyConfigLoaded.value) resetDirty()
-    showProxyFailure(
+    const feedback = buildProxyFailureFeedback(
       error,
       refreshFailureTitle ?? '加载代理设置失败',
       !!refreshFailureTitle,
-      !!refreshFailureTitle,
     )
+    if (feedback) {
+      if (!proxyConfigLoaded.value && !refreshFailureTitle) {
+        loadError.value = feedback
+      } else {
+        notifySettingsFeedback(feedback, {
+          scope: preserveActiveWarning ? 'proxy-settings:readback' : 'proxy-settings',
+        })
+      }
+    }
     return false
   } finally {
     proxyConfigLoading.value = false
@@ -359,8 +376,7 @@ onMounted(() => {
   color: var(--qms-warning);
 }
 
-.proxy-status,
-.proxy-readback-status {
+.proxy-status {
   margin-top: 16px;
 }
 </style>

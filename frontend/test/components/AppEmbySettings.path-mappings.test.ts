@@ -1,10 +1,12 @@
 import axios, { AxiosError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { ElNotification, type NotificationOptions } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MediaServerSettings from '@/components/media-library/MediaServerSettings.vue'
 import type { MediaLibraryPathMapping } from '@/api/mediaLibrary'
 import type { APIResponse } from '@/api/types'
 import { httpKey } from '@/http/client'
+import { closeSettingsNotification } from '@/utils/settingsFeedback'
 import { createDeferred } from '../support/deferred'
 
 const originalMapping: MediaLibraryPathMapping = {
@@ -82,12 +84,23 @@ const click = async (wrapper: VueWrapper, label: string) => {
   await button(wrapper, label).trigger('click')
   await flushPromises()
 }
+type NotificationSpyCall = [Partial<NotificationOptions>]
+const spyNotifications = () => ({
+  success: vi.spyOn(ElNotification, 'success').mockImplementation(() => ({ close: vi.fn() })),
+  warning: vi.spyOn(ElNotification, 'warning').mockImplementation(() => ({ close: vi.fn() })),
+  error: vi.spyOn(ElNotification, 'error').mockImplementation(() => ({ close: vi.fn() })),
+  info: vi.spyOn(ElNotification, 'info').mockImplementation(() => ({ close: vi.fn() })),
+})
+let notifications: ReturnType<typeof spyNotifications>
+
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+  notifications = spyNotifications()
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 afterEach(() => {
+  closeSettingsNotification()
   vi.clearAllTimers()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -127,7 +140,8 @@ describe('Emby 手工 STRM 路径映射入口隐藏', () => {
     })
     expect(JSON.parse(post.data)).not.toHaveProperty('path_mappings')
     expect(storedConfig.path_mappings).toEqual(latestMappings)
-    expect(wrapper.text()).toContain('保存成功')
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    expect((notifications.success.mock.calls[0] as NotificationSpyCall)[0].title).toBe('保存成功')
   })
 
   it('无手工映射时正常保存设置', async () => {
@@ -138,7 +152,8 @@ describe('Emby 手工 STRM 路径映射入口隐藏', () => {
     const post = adapter.mock.calls.find(([config]) => config.method === 'post')![0]
     expect(JSON.parse(post.data)).not.toHaveProperty('path_mappings')
     expect(storedConfig.path_mappings).toEqual([])
-    expect(wrapper.text()).toContain('保存成功')
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    expect((notifications.success.mock.calls[0] as NotificationSpyCall)[0].title).toBe('保存成功')
   })
 
   it('保存失败后重试仍保留已有映射', async () => {
@@ -151,7 +166,11 @@ describe('Emby 手工 STRM 路径映射入口隐藏', () => {
       instance: '/request-errors/ComponentTestFailure0001',
     })
     await click(wrapper, '保存设置')
-    expect(wrapper.text()).toContain('配置暂时不可写')
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    expect((notifications.error.mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      message: '配置暂时不可写',
+      duration: 0,
+    })
     await click(wrapper, '保存设置')
     expect(save).toHaveBeenCalledTimes(2)
     const posts = adapter.mock.calls.filter(([config]) => config.method === 'post')
@@ -159,7 +178,8 @@ describe('Emby 手工 STRM 路径映射入口隐藏', () => {
       expect(JSON.parse(config.data)).not.toHaveProperty('path_mappings')
     }
     expect(storedConfig.path_mappings).toEqual([originalMapping])
-    expect(wrapper.text()).toContain('保存成功')
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    expect((notifications.success.mock.calls[0] as NotificationSpyCall)[0].title).toBe('保存成功')
   })
 
   it('保存成功后的回读失败不会清空后续保存中的映射', async () => {
@@ -170,7 +190,11 @@ describe('Emby 手工 STRM 路径映射入口隐藏', () => {
     adapter.mockRejectedValueOnce(new AxiosError('unavailable', 'ERR_NETWORK'))
     pending.resolve({ status: 200, message: '', data: { restart_required: false }, warnings: [] })
     await flushPromises()
-    expect(wrapper.text()).toContain('Emby 配置已保存，但刷新失败')
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    expect((notifications.error.mock.calls[0] as NotificationSpyCall)[0]).toMatchObject({
+      title: 'Emby 配置已保存，但刷新失败',
+      duration: 0,
+    })
     await click(wrapper, '保存设置')
     expect(save).toHaveBeenCalledTimes(2)
     const posts = adapter.mock.calls.filter(([config]) => config.method === 'post')

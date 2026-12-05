@@ -304,8 +304,8 @@
       </SettingSection>
     </el-form>
 
-    <!-- STRM 配置状态显示 -->
-    <SettingsFeedbackAlert :status="strmStatus" class="strm-status" @close="strmStatus = null" />
+    <!-- STRM 配置加载失败显示 -->
+    <SettingsFeedbackAlert :status="loadError" class="strm-status" @close="loadError = null" />
 
     <el-alert
       type="warning"
@@ -342,9 +342,12 @@ import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
-import SettingsFeedbackAlert, {
+import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
+import {
+  closeSettingsNotification,
+  notifySettingsFeedback,
   type SettingsFeedback,
-} from '@/components/common/SettingsFeedbackAlert.vue'
+} from '@/utils/settingsFeedback'
 import StrmRegexInput from '@/components/sync/StrmRegexInput.vue'
 import { strmRegexListError } from '@/utils/strmRegex'
 import { parseHttpError } from '@/http/errors'
@@ -366,7 +369,7 @@ const formRef = useTemplateRef<FormInstance>('formRef')
 // STRM 配置相关状态
 const strmLoading = ref(false)
 const strmConfigLoaded = ref(false)
-const strmStatus = ref<SettingsFeedback | null>(null)
+const loadError = ref<SettingsFeedback | null>(null)
 const strmExample = ref('')
 
 // Cron 下次执行时间相关状态
@@ -468,6 +471,7 @@ const saveStrmConfig = async () => {
   if (!strmConfigLoaded.value || strmLoading.value) return
   // 验证表单
   if (!formRef.value) return
+  closeSettingsNotification('strm-settings')
 
   try {
     await formRef.value.validate()
@@ -477,22 +481,24 @@ const saveStrmConfig = async () => {
 
   try {
     strmLoading.value = true
-    strmStatus.value = null
 
     const savedSnapshot = cloneSettingsValue(strmData)
     const result = await saveStrmSettings(http, strmData)
     markSaved(savedSnapshot)
-    strmStatus.value = {
-      title: result.warnings.length ? 'STRM 配置已保存，尚未完全生效' : 'STRM 配置已保存',
-      type: result.warnings.length ? 'warning' : 'success',
-      description: [
-        result.message?.trim(),
-        ...result.warnings,
-        '配置已保存；STRM 后处理从下一小批任务起使用新配置，完整同步在本轮结束前继续使用原配置；播放设置用于后续播放请求。',
-      ]
-        .filter(Boolean)
-        .join('；'),
-    }
+    notifySettingsFeedback(
+      {
+        title: result.warnings.length ? 'STRM 配置已保存，尚未完全生效' : 'STRM 配置已保存',
+        type: result.warnings.length ? 'warning' : 'success',
+        description: [
+          result.message?.trim(),
+          ...result.warnings,
+          '配置已保存；STRM 后处理从下一小批任务起使用新配置，完整同步在本轮结束前继续使用原配置；播放设置用于后续播放请求。',
+        ]
+          .filter(Boolean)
+          .join('；'),
+      },
+      { scope: 'strm-settings' },
+    )
   } catch (error) {
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存 STRM 配置失败，请稍后重试',
@@ -501,13 +507,16 @@ const saveStrmConfig = async () => {
     if (!parsed.shouldNotify) return
     console.error('保存 STRM 配置失败：', parsed.diagnostics)
     const issue = strmRegexValidationIssue(parsed)
-    strmStatus.value = {
-      title: '保存 STRM 配置失败',
-      type: 'error',
-      description: issue
-        ? `正则排除名称第 ${issue.position} 条：${issue.reason === 'empty' ? '正则表达式不能为空' : '正则表达式无效，请检查 Go 正则语法'}`
-        : parsed.message,
-    }
+    notifySettingsFeedback(
+      {
+        title: '保存 STRM 配置失败',
+        type: 'error',
+        description: issue
+          ? `正则排除名称第 ${issue.position} 条：${issue.reason === 'empty' ? '正则表达式不能为空' : '正则表达式无效，请检查 Go 正则语法'}`
+          : parsed.message,
+      },
+      { scope: 'strm-settings' },
+    )
   } finally {
     strmLoading.value = false
   }
@@ -516,7 +525,7 @@ const saveStrmConfig = async () => {
 // 加载 STRM 配置
 const loadStrmConfig = async () => {
   if (strmLoading.value) return
-  strmStatus.value = null
+  loadError.value = null
   try {
     strmLoading.value = true
     const config = await fetchStrmSettings(http)
@@ -553,11 +562,12 @@ const loadStrmConfig = async () => {
     })
     if (!parsed.shouldNotify) return
     console.error('加载 STRM 配置失败：', parsed.diagnostics)
-    strmStatus.value = {
-      title: '加载 STRM 配置失败',
-      type: 'error',
-      description: parsed.message,
-      reveal: false,
+    if (!strmConfigLoaded.value) {
+      loadError.value = {
+        title: '加载 STRM 配置失败',
+        type: 'error',
+        description: parsed.message,
+      }
     }
   } finally {
     strmLoading.value = false

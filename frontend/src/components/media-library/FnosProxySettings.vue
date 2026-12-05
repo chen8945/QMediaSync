@@ -14,9 +14,12 @@ import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
-import SettingsFeedbackAlert, {
+import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
+import {
+  closeSettingsNotification,
+  notifySettingsFeedback,
   type SettingsFeedback,
-} from '@/components/common/SettingsFeedbackAlert.vue'
+} from '@/utils/settingsFeedback'
 import FnosPathMappings from '@/components/fnos-proxy/FnosPathMappings.vue'
 import FnosProxyStatus from '@/components/fnos-proxy/FnosProxyStatus.vue'
 import { useDeviceType } from '@/composables/useDeviceType'
@@ -24,7 +27,8 @@ import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 
-const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
+withDefaults(defineProps<{ active?: boolean }>(), { active: true })
+const notificationScope = 'fnos-proxy'
 const http = useHttpClient()
 const { isMobile } = useDeviceType()
 const formRef = useTemplateRef<FormInstance>('formRef')
@@ -38,7 +42,7 @@ const savedEnabled = shallowRef(false)
 const loaded = shallowRef(false)
 const loading = shallowRef(false)
 const saving = shallowRef(false)
-const feedback = shallowRef<SettingsFeedback | null>(null)
+const loadError = shallowRef<SettingsFeedback | null>(null)
 const disabled = computed(() => !loaded.value || loading.value || saving.value)
 const {
   isDirty,
@@ -70,21 +74,34 @@ const applySettings = (settings: FnosProxySettings) => {
   savedEnabled.value = settings.config.enabled
   runtime.value = settings.runtime
 }
-const showFailure = (error: unknown, title: string, reveal = true) => {
+const showLoadFailure = (error: unknown, title: string) => {
   const failure = parseHttpError(error, { fallbackMessage: title })
   if (failure.shouldNotify) {
-    feedback.value = {
+    loadError.value = {
       type: 'error',
       title,
       description: fnosProxyPublicMessage(failure.message),
-      reveal,
     }
+  }
+}
+const showSaveFailure = (error: unknown, title: string) => {
+  const failure = parseHttpError(error, { fallbackMessage: title })
+  if (failure.shouldNotify) {
+    notifySettingsFeedback(
+      {
+        type: 'error',
+        title,
+        description: fnosProxyPublicMessage(failure.message),
+      },
+      { scope: notificationScope },
+    )
   }
 }
 const load = async () => {
   if (loading.value || saving.value) return
   loading.value = true
-  feedback.value = null
+  loadError.value = null
+  closeSettingsNotification(notificationScope)
   try {
     const result = await fetchFnosProxySettings(http)
     if (!mounted) return
@@ -94,7 +111,7 @@ const load = async () => {
   } catch (error) {
     if (mounted) {
       resetDirty()
-      showFailure(error, '读取设置失败', false)
+      showLoadFailure(error, '读取设置失败')
     }
   } finally {
     if (mounted) loading.value = false
@@ -136,7 +153,8 @@ const save = async () => {
     return
   }
   if (!mounted) return
-  feedback.value = null
+  loadError.value = null
+  closeSettingsNotification(notificationScope)
   try {
     const result = await saveFnosProxySettings(http, {
       enabled: form.enabled,
@@ -146,7 +164,7 @@ const save = async () => {
     if (!mounted) return
     applySettings(result)
     markSaved()
-    feedback.value =
+    notifySettingsFeedback(
       result.warnings.length || result.runtime.last_error || result.runtime.restart_required
         ? {
             title: '设置未完全应用',
@@ -161,9 +179,11 @@ const save = async () => {
             title: '保存成功',
             type: 'success',
             description: result.message?.trim() || '设置已保存并应用',
-          }
+          },
+      { scope: notificationScope },
+    )
   } catch (error) {
-    if (mounted) showFailure(error, '保存失败')
+    if (mounted) showSaveFailure(error, '保存失败')
   } finally {
     if (mounted) {
       saving.value = false
@@ -246,10 +266,9 @@ onMounted(load)
             </template>
           </ResponsiveActionBar>
           <SettingsFeedbackAlert
-            :status="feedback"
-            :auto-reveal="props.active !== false"
+            :status="loadError"
             class="settings-feedback"
-            @close="feedback = null"
+            @close="loadError = null"
           />
         </SettingSection>
       </el-form>

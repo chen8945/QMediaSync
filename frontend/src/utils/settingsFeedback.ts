@@ -1,0 +1,95 @@
+import { ElNotification, type NotificationHandle } from 'element-plus'
+
+export interface SettingsFeedback {
+  title: string
+  type: 'success' | 'warning' | 'error' | 'info'
+  description: string
+}
+
+export interface SettingsNotificationOptions {
+  scope?: string
+  duration?: number
+}
+
+export const SHORT_SUCCESS_DURATION_MS = 3500
+export const LONG_SUCCESS_DURATION_MS = 5500
+export const LONG_DESCRIPTION_THRESHOLD = 28
+
+const activeScopedNotifications = new Map<string, NotificationHandle>()
+
+const closeHandleSafely = (handle: NotificationHandle): void => {
+  try {
+    handle.close()
+  } catch {
+    // 通知实例可能已提前卸载或关闭，忽略重复关闭异常。
+  }
+}
+
+/** 在右上角展示设置或操作结果浮动通知，并按 scope 替换同域旧通知。 */
+export function notifySettingsFeedback(
+  feedback: SettingsFeedback,
+  options?: SettingsNotificationOptions,
+): NotificationHandle {
+  const scope = options?.scope
+  if (scope) {
+    const prev = activeScopedNotifications.get(scope)
+    if (prev) {
+      activeScopedNotifications.delete(scope)
+      closeHandleSafely(prev)
+    }
+  }
+
+  const duration =
+    options?.duration !== undefined
+      ? options.duration
+      : feedback.type === 'warning' || feedback.type === 'error'
+        ? 0
+        : (feedback.description ?? '').trim().length >= LONG_DESCRIPTION_THRESHOLD
+          ? LONG_SUCCESS_DURATION_MS
+          : SHORT_SUCCESS_DURATION_MS
+
+  let initialized = false
+  let closedDuringInit = false
+  const handle = ElNotification[feedback.type]({
+    title: feedback.title,
+    message: feedback.description,
+    duration,
+    position: 'top-right',
+    showClose: true,
+    customClass: `qms-settings-notification qms-settings-notification--${feedback.type}`,
+    offset: 4,
+    onClose: () => {
+      if (!initialized) {
+        closedDuringInit = true
+        return
+      }
+      if (scope && activeScopedNotifications.get(scope) === handle) {
+        activeScopedNotifications.delete(scope)
+      }
+    },
+  })
+  initialized = true
+
+  if (scope && !closedDuringInit) {
+    activeScopedNotifications.set(scope, handle)
+  }
+
+  return handle
+}
+
+/** 关闭指定 scope 的通知；未传 scope 时关闭并清空全部受追踪通知。 */
+export function closeSettingsNotification(scope?: string): void {
+  if (scope !== undefined) {
+    const handle = activeScopedNotifications.get(scope)
+    if (!handle) return
+    activeScopedNotifications.delete(scope)
+    closeHandleSafely(handle)
+    return
+  }
+
+  const handles = [...activeScopedNotifications.values()]
+  activeScopedNotifications.clear()
+  for (const handle of handles) {
+    closeHandleSafely(handle)
+  }
+}

@@ -36,15 +36,20 @@ import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
-import SettingsFeedbackAlert, {
+import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
+import {
+  closeSettingsNotification,
+  notifySettingsFeedback,
   type SettingsFeedback,
-} from '@/components/common/SettingsFeedbackAlert.vue'
+} from '@/utils/settingsFeedback'
 import MediaWebhookSettings from './MediaWebhookSettings.vue'
 import MediaSyncStatus from './MediaSyncStatus.vue'
 
 const props = defineProps<{ serverType: MediaServerType; active: boolean }>()
 // eslint-disable-next-line vue/no-setup-props-reactivity-loss -- 实例在页面生命周期内固定绑定产品，切标签只改变 active。
 const serverType = props.serverType
+const notificationScope = `media-library:${serverType}`
+const readbackScope = `media-library:${serverType}:readback`
 const productName = serverType === 'emby' ? 'Emby' : 'Jellyfin'
 const http = useHttpClient()
 const { isMobile } = useDeviceType()
@@ -79,8 +84,8 @@ const selectedLibraryIds = ref<string[]>([])
 const cronNextTimes = ref<string[]>([])
 const cronTimesLoading = ref(false)
 const cronError = ref('')
-const readbackFailure = ref('')
-const feedback = ref<SettingsFeedback | null>(null)
+const loadError = ref<SettingsFeedback | null>(null)
+let lastSaveDescription = ''
 let mounted = true
 const cronGate = createActiveRequestGate(() => mounted)
 const libraryGate = createActiveRequestGate(() => mounted)
@@ -141,16 +146,19 @@ const failureMessage = (error: unknown, title: string) => {
   console.error(title, failure.diagnostics)
   return failure
 }
-const showFailure = (error: unknown, title: string, reveal = true) => {
+const showActionFailure = (error: unknown, title: string, scope = notificationScope) => {
   const failure = failureMessage(error, title)
-  if (failure)
-    feedback.value = {
-      title:
-        failure.kind === 'origin' || failure.kind === 'csrf' ? '请求被 QMediaSync 拒绝' : title,
-      type: 'error',
-      description: failure.message,
-      reveal,
-    }
+  if (failure) {
+    notifySettingsFeedback(
+      {
+        title:
+          failure.kind === 'origin' || failure.kind === 'csrf' ? '请求被 QMediaSync 拒绝' : title,
+        type: 'error',
+        description: failure.message,
+      },
+      { scope },
+    )
+  }
 }
 const syncFailure = computed(() =>
   syncError.value
@@ -163,9 +171,9 @@ const syncFailure = computed(() =>
 watch(syncFailure, (failure) => {
   if (failure?.shouldNotify) console.error(`查询 ${productName} 同步状态失败`, failure.diagnostics)
 })
-const clearFeedback = () => {
-  feedback.value = null
-  readbackFailure.value = ''
+const clearActionNotifications = () => {
+  closeSettingsNotification(notificationScope)
+  closeSettingsNotification(readbackScope)
 }
 const formRules: FormRules = {
   server_url: [
@@ -177,6 +185,7 @@ const formRules: FormRules = {
   ],
 }
 const loadConfig = async (afterSave = false) => {
+  loadError.value = null
   try {
     const result = await fetchMediaLibraryConfig(http, serverType)
     if (!mounted) return false
@@ -204,11 +213,30 @@ const loadConfig = async (afterSave = false) => {
       : `加载 ${productName} 配置失败`
     if (afterSave) {
       const failure = failureMessage(error, title)
-      if (failure)
-        readbackFailure.value = `${title}：${failure.kind === 'origin' || failure.kind === 'csrf' ? '请求被 QMediaSync 拒绝：' : ''}${failure.message}`
+      if (failure) {
+        notifySettingsFeedback(
+          {
+            title,
+            type: 'error',
+            description:
+              failure.kind === 'origin' || failure.kind === 'csrf'
+                ? `请求被 QMediaSync 拒绝：${failure.message}`
+                : failure.message,
+          },
+          { scope: readbackScope },
+        )
+      }
     } else {
       resetDirty()
-      showFailure(error, title, false)
+      const failure = failureMessage(error, title)
+      if (failure) {
+        loadError.value = {
+          title:
+            failure.kind === 'origin' || failure.kind === 'csrf' ? '请求被 QMediaSync 拒绝' : title,
+          type: 'error',
+          description: failure.message,
+        }
+      }
     }
     return false
   }
@@ -220,20 +248,23 @@ const loadLibraries = async (afterSave = false) => {
     const result = await fetchMediaLibraryLibraries(http, serverType)
     if (!libraryGate.isCurrent(requestId)) return
     availableLibraries.value = result.libraries
-    if (result.warnings.length)
-      feedback.value = {
-        title: afterSave
-          ? '配置已保存，媒体库清理未完成'
-          : `${productName} 媒体库列表已更新，清理未完成`,
-        type: 'warning',
-        description: [
-          afterSave ? feedback.value?.description || `${productName} 配置已保存` : '',
-          ...result.warnings,
-        ]
-          .filter(Boolean)
-          .join('；'),
-        reveal: afterSave,
-      }
+    if (result.warnings.length) {
+      notifySettingsFeedback(
+        {
+          title: afterSave
+            ? '配置已保存，媒体库清理未完成'
+            : `${productName} 媒体库列表已更新，清理未完成`,
+          type: 'warning',
+          description: [
+            afterSave ? lastSaveDescription || `${productName} 配置已保存` : '',
+            ...result.warnings,
+          ]
+            .filter(Boolean)
+            .join('；'),
+        },
+        { scope: notificationScope },
+      )
+    }
   } catch (error) {
     if (!libraryGate.isCurrent(requestId)) return
     const title = afterSave
@@ -241,14 +272,30 @@ const loadLibraries = async (afterSave = false) => {
       : `无法获取 ${productName} 媒体库`
     if (afterSave) {
       const failure = failureMessage(error, title)
-      if (failure) readbackFailure.value = `${title}：${failure.message}`
-    } else showFailure(error, title, false)
+      if (failure) {
+        notifySettingsFeedback(
+          {
+            title,
+            type: 'error',
+            description:
+              failure.kind === 'origin' || failure.kind === 'csrf'
+                ? `请求被 QMediaSync 拒绝：${failure.message}`
+                : failure.message,
+          },
+          { scope: readbackScope },
+        )
+      }
+    } else {
+      showActionFailure(error, title)
+    }
   }
 }
 const loadSettings = async () => {
   if (busy.value) return
   busy.value = true
-  clearFeedback()
+  loadError.value = null
+  lastSaveDescription = ''
+  clearActionNotifications()
   try {
     if (await loadConfig()) await loadLibraries()
   } finally {
@@ -270,7 +317,9 @@ const save = async () => {
     return
   }
   if (!mounted) return
-  clearFeedback()
+  loadError.value = null
+  lastSaveDescription = ''
+  clearActionNotifications()
   const savedSnapshot = cloneSettingsValue(getDirtyState())
   try {
     // 隐藏映射不提交，保留服务器上更新后的映射。
@@ -287,17 +336,23 @@ const save = async () => {
     savedSyncEnabled.value = Boolean(form.sync_enabled)
     savedConnection.value = Boolean(form.server_url.trim() && form.api_key.trim())
     markSaved(savedSnapshot)
-    feedback.value = {
-      title: result.warnings.length ? '配置已保存，尚未完全生效' : '保存成功',
-      type: result.warnings.length ? 'warning' : 'success',
-      description: [result.message?.trim() || `${productName} 配置已保存`, ...result.warnings].join(
-        '；',
-      ),
-    }
+    const saveDescription = [
+      result.message?.trim() || `${productName} 配置已保存`,
+      ...result.warnings,
+    ].join('；')
+    lastSaveDescription = saveDescription
+    notifySettingsFeedback(
+      {
+        title: result.warnings.length ? '配置已保存，尚未完全生效' : '保存成功',
+        type: result.warnings.length ? 'warning' : 'success',
+        description: saveDescription,
+      },
+      { scope: notificationScope },
+    )
     if (await loadConfig(true)) await loadLibraries(true)
     void refreshStatus()
   } catch (error) {
-    if (mounted) showFailure(error, `保存 ${productName} 配置失败`)
+    if (mounted) showActionFailure(error, `保存 ${productName} 配置失败`)
   } finally {
     if (mounted) {
       busy.value = false
@@ -308,24 +363,27 @@ const extract = async () => {
   if (busy.value || syncStartLoading.value || !savedEnabled.value || !savedConnection.value) return
   libraryGate.invalidate()
   busy.value = true
-  clearFeedback()
+  clearActionNotifications()
   try {
     const result = await extractMediaLibraryMediaInfo(http, serverType)
-    if (mounted)
-      feedback.value = {
-        title: '触发提取媒体信息成功',
-        type: result.warnings.length ? 'warning' : 'success',
-        description: [
-          result.message?.trim(),
-          ...result.warnings,
-          '已提交提取任务，请在下载队列查看进度',
-        ]
-          .filter(Boolean)
-          .join('；'),
-        reveal: false,
-      }
+    if (mounted) {
+      notifySettingsFeedback(
+        {
+          title: '触发提取媒体信息成功',
+          type: result.warnings.length ? 'warning' : 'success',
+          description: [
+            result.message?.trim(),
+            ...result.warnings,
+            '已提交提取任务，请在下载队列查看进度',
+          ]
+            .filter(Boolean)
+            .join('；'),
+        },
+        { scope: notificationScope },
+      )
+    }
   } catch (error) {
-    if (mounted) showFailure(error, '触发提取媒体信息失败', false)
+    if (mounted) showActionFailure(error, '触发提取媒体信息失败')
   } finally {
     if (mounted) busy.value = false
   }
@@ -334,21 +392,23 @@ const startSync = async () => {
   if (isStartSyncDisabled.value) return
   libraryGate.invalidate()
   syncStartLoading.value = true
-  clearFeedback()
+  clearActionNotifications()
   try {
     const result = await startMediaLibrarySync(http, serverType)
     if (!mounted) return
-    feedback.value = {
-      title: '同步请求已受理',
-      type: result.warnings.length ? 'warning' : 'success',
-      description: result.warnings.length
-        ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
-        : result.message?.trim() || `${productName} 条目同步请求已受理`,
-      reveal: false,
-    }
+    notifySettingsFeedback(
+      {
+        title: '同步请求已受理',
+        type: result.warnings.length ? 'warning' : 'success',
+        description: result.warnings.length
+          ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
+          : result.message?.trim() || `${productName} 条目同步请求已受理`,
+      },
+      { scope: notificationScope },
+    )
     await refreshStatus(true)
   } catch (error) {
-    if (mounted) showFailure(error, `启动 ${productName} 同步失败`, false)
+    if (mounted) showActionFailure(error, `启动 ${productName} 同步失败`)
   } finally {
     if (mounted) syncStartLoading.value = false
   }
@@ -657,19 +717,9 @@ onBeforeUnmount(() => {
         </SettingSection>
       </el-form>
       <SettingsFeedbackAlert
-        :status="feedback"
-        :auto-reveal="active"
+        :status="loadError"
         class="emby-status-alert"
-        @close="clearFeedback"
-      />
-      <el-alert
-        v-if="readbackFailure"
-        :title="readbackFailure"
-        type="error"
-        :closable="false"
-        show-icon
-        class="readback-failure"
-        role="alert"
+        @close="loadError = null"
       />
       <MediaSyncStatus
         :product-name="productName"
@@ -750,8 +800,7 @@ onBeforeUnmount(() => {
   margin-top: 6px;
 }
 
-.emby-status-alert,
-.readback-failure {
+.emby-status-alert {
   margin-bottom: 16px;
   border-radius: var(--qms-radius-inner);
 }

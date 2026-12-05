@@ -27,6 +27,17 @@ describe('CronPreviewInput', () => {
     expect(wrapper.emitted('change')).toEqual([['0 3 * * *']])
     expect(wrapper.emitted('blur')).toHaveLength(1)
     expect(wrapper.get('.custom-help').text()).toBe('帮助提示')
+    expect(
+      wrapper
+        .find(
+          '.qms-cron-preview__example-list.qms-code-example-list.qms-code-example-list--with-action',
+        )
+        .exists(),
+    ).toBe(true)
+    expect(wrapper.find('.qms-cron-preview__example-item.qms-code-example-row').exists()).toBe(true)
+    expect(wrapper.get('.qms-code-example-code').text()).toBe('0 0 * * *')
+    expect(wrapper.get('.qms-code-example-desc').text()).toBe('每天 0 点')
+    expect(wrapper.get('.qms-code-example-desc').text()).not.toContain('- ')
     expect(wrapper.get('.qms-cron-preview__examples').text()).toContain('0 0 * * *')
     expect(wrapper.get('.qms-cron-preview__examples').text()).toContain('每天 0 点')
     expect(wrapper.get('.qms-cron-preview__times').text()).toContain('接下来 2 次执行时间：')
