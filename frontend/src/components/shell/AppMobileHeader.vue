@@ -18,6 +18,7 @@
 
     <div ref="userMenuRef" class="user-menu">
       <button
+        ref="userBtnRef"
         type="button"
         class="user-btn"
         aria-label="打开用户菜单"
@@ -29,22 +30,34 @@
           <User />
         </el-icon>
       </button>
-      <div v-if="userMenuOpen" class="user-menu-popover" role="menu" aria-label="用户菜单">
+      <div v-if="userMenuOpen" class="user-menu-popover">
         <div class="user-menu-identity">{{ username || '用户' }}</div>
-        <div class="user-menu-divider" role="separator" />
-        <button
-          v-if="!confirmingLogout"
-          type="button"
-          class="user-menu-item user-menu-item--danger"
-          role="menuitem"
-          @click="confirmingLogout = true"
+        <div class="user-menu-divider" aria-hidden="true" />
+        <div v-if="!confirmingLogout" role="menu" aria-label="用户菜单">
+          <button
+            type="button"
+            class="user-menu-item user-menu-item--danger"
+            role="menuitem"
+            @click="confirmingLogout = true"
+          >
+            退出登录
+          </button>
+        </div>
+        <div
+          v-else
+          class="user-menu-confirm"
+          role="alertdialog"
+          aria-modal="false"
+          aria-label="确认退出登录"
         >
-          退出登录
-        </button>
-        <div v-else class="user-menu-confirm" role="alertdialog" aria-label="确认退出登录">
           <div class="user-menu-confirm__title">确认退出登录？</div>
           <div class="user-menu-confirm__actions">
-            <el-button size="small" :disabled="loggingOut" @click="confirmingLogout = false">
+            <el-button
+              ref="logoutCancelBtnRef"
+              size="small"
+              :disabled="loggingOut"
+              @click="cancelLogoutConfirm"
+            >
               取消
             </el-button>
             <el-button
@@ -63,7 +76,9 @@
 </template>
 
 <script setup lang="ts">
-import { onUnmounted, ref, useTemplateRef, watch } from 'vue'
+import { nextTick, onUnmounted, ref, useTemplateRef, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import type { ButtonInstance } from 'element-plus'
 import { Menu, User } from '@element-plus/icons-vue'
 
 const props = withDefaults(
@@ -83,14 +98,26 @@ const emit = defineEmits<{
   logout: []
 }>()
 
+const route = useRoute()
 const userMenuRef = useTemplateRef<HTMLElement>('userMenuRef')
+const userBtnRef = useTemplateRef<HTMLButtonElement>('userBtnRef')
+const logoutCancelBtnRef = useTemplateRef<ButtonInstance>('logoutCancelBtnRef')
 const userMenuOpen = ref(false)
 const confirmingLogout = ref(false)
 
-const closeUserMenu = () => {
+const closeUserMenu = (restoreFocus = false) => {
   if (props.loggingOut) return
   userMenuOpen.value = false
   confirmingLogout.value = false
+  if (restoreFocus) {
+    userBtnRef.value?.focus()
+  }
+}
+
+const cancelLogoutConfirm = () => {
+  if (props.loggingOut) return
+  confirmingLogout.value = false
+  userBtnRef.value?.focus()
 }
 
 const toggleUserMenu = () => {
@@ -108,7 +135,7 @@ const handleConfirmLogout = () => {
 
 const handleKeydown = (event: KeyboardEvent) => {
   if (event.key === 'Escape') {
-    closeUserMenu()
+    closeUserMenu(true)
   }
 }
 
@@ -128,6 +155,24 @@ watch(userMenuOpen, (open) => {
     document.removeEventListener('pointerdown', handlePointerDown, true)
   }
 })
+
+watch(confirmingLogout, async (confirming) => {
+  if (!confirming) return
+  await nextTick()
+  if (userMenuOpen.value && confirmingLogout.value) {
+    logoutCancelBtnRef.value?.ref?.focus()
+  }
+})
+
+watch(
+  () => route.fullPath,
+  () => {
+    if (!props.loggingOut) {
+      userMenuOpen.value = false
+      confirmingLogout.value = false
+    }
+  },
+)
 
 watch(
   () => props.loggingOut,
@@ -306,6 +351,13 @@ onUnmounted(() => {
 
   .page-title {
     font-size: 16px;
+  }
+}
+
+@media (max-width: 768px) and (max-height: 500px) and (orientation: landscape) {
+  .mobile-header {
+    padding: 6px 12px;
+    margin: -8px -8px 8px -8px;
   }
 }
 </style>

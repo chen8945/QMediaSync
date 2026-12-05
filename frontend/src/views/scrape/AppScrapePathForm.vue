@@ -236,14 +236,18 @@
           </div>
         </el-form-item>
         <el-form-item label="最小视频文件大小" prop="min_video_file_size">
-          <el-input-number
-            v-model="form.min_video_file_size"
-            :min="0"
-            :step="1"
-            class="compact-number-input"
-            placeholder="请输入最小视频文件大小"
-            :disabled="loading"
-          ></el-input-number>
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="form.min_video_file_size"
+              :min="0"
+              :step="1"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+              placeholder="请输入最小视频文件大小"
+              :disabled="loading"
+            />
+            <span class="field-unit">MB</span>
+          </div>
           <div class="form-tip">单位：MB，小于此值的视频文件将被忽略</div>
         </el-form-item>
         <el-form-item label="视频文件扩展名" prop="video_ext_list">
@@ -275,18 +279,22 @@
           </div>
         </el-form-item>
         <el-form-item label="刮削线程数" prop="max_threads">
-          <el-input-number
-            v-model="form.max_threads"
-            :disabled="loading"
-            :min="SCRAPE_THREAD_LIMITS.min"
-            :max="
-              form.source_type === 'local'
-                ? SCRAPE_THREAD_LIMITS.localMax
-                : SCRAPE_THREAD_LIMITS.remoteMax
-            "
-            :step="1"
-            class="compact-number-input"
-          />
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="form.max_threads"
+              :disabled="loading"
+              :min="SCRAPE_THREAD_LIMITS.min"
+              :max="
+                form.source_type === 'local'
+                  ? SCRAPE_THREAD_LIMITS.localMax
+                  : SCRAPE_THREAD_LIMITS.remoteMax
+              "
+              :step="1"
+              controls-position="right"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">个</span>
+          </div>
           <div class="form-help">
             本地文件刮削的最大并发数，值越高速度越快；网盘刮削不受该设置影响。默认
             5，只有配置了自己的 TMDB API Key 后才能修改本地目录并发数。
@@ -404,7 +412,7 @@
     <el-dialog
       v-model="showDirDialog"
       :title="isSelectSource ? '选择来源目录' : '选择目标目录'"
-      :width="checkIsMobile ? '90%' : '600px'"
+      width="min(600px, calc(100vw - 32px))"
       :close-on-click-modal="false"
       body-class="directory-selector"
       destroy-on-close
@@ -443,6 +451,7 @@ import { ArrowLeft } from '@element-plus/icons-vue'
 import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { navigateBackOrReplace } from '@/utils/navigation'
+import { showOperationResult } from '@/utils/operationFeedback'
 import { sourceTypeOptions } from '@/utils/sourceTypeUtils'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
 import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
@@ -548,6 +557,8 @@ const accountsLoading = ref(false)
 const selectedCronPreset = ref('')
 let pageActive = true
 const cronRequestGate = createActiveRequestGate(() => pageActive)
+const accountsRequestGate = createActiveRequestGate(() => pageActive)
+const directoryRequestGate = createActiveRequestGate(() => pageActive)
 
 const showDirDialog = ref(false)
 const tempSelectedDir = ref<DirInfo | null>(null)
@@ -556,6 +567,7 @@ const selectedSourceType = ref('')
 const selectedAccountId = ref(0)
 
 const reportError = (error: unknown, fallbackMessage: string) => {
+  if (!pageActive) return
   notifyHttpError(error, fallbackMessage, { ...scrapePathErrorOptions, fallbackMessage })
 }
 
@@ -564,6 +576,7 @@ const goBack = () => {
 }
 
 const returnToScrapePathList = () => {
+  if (!pageActive) return
   void router.replace({ name: 'scrape-pathes' })
 }
 
@@ -585,33 +598,47 @@ const handleSourceTypeChange = () => {
     form.rename_type = ''
   }
   if (form.source_type !== 'local') {
-    loadAccounts()
+    void loadAccounts()
+  } else {
+    accountsRequestGate.invalidate()
+    accounts.value = []
+    accountsLoading.value = false
   }
 }
 
 const loadAccounts = async () => {
+  if (!pageActive) return
+  const requestId = accountsRequestGate.next()
+  const sourceType = form.source_type
   accounts.value = []
   try {
     accountsLoading.value = true
-    accounts.value = await listAccounts(http, form.source_type)
+    const loadedAccounts = await listAccounts(http, sourceType)
+    if (!accountsRequestGate.isCurrent(requestId)) return
+    accounts.value = loadedAccounts
   } catch (error) {
+    if (!accountsRequestGate.isCurrent(requestId)) return
     notifyHttpError(error, '加载账号列表失败：', {
       publicMessages: accountPublicMessages,
       fallbackMessage: '加载账号列表失败',
     })
     accounts.value = []
   } finally {
-    accountsLoading.value = false
+    if (accountsRequestGate.isCurrent(requestId)) {
+      accountsLoading.value = false
+    }
   }
 }
 
 const loadDirectoryData = async (id: number) => {
-  if (loading.value) return
+  if (!pageActive || loading.value) return
+  const requestId = directoryRequestGate.next()
   try {
     loading.value = true
     directoryLoaded.value = false
     directoryLoadError.value = ''
     const directory = await fetchScrapePath(http, id)
+    if (!directoryRequestGate.isCurrent(requestId)) return
     if (!directory || directory.id !== id) throw new Error('刮削目录响应不完整')
     form.id = directory.id || 0
     form.source_type = directory.source_type
@@ -640,6 +667,7 @@ const loadDirectoryData = async (id: number) => {
     form.max_threads = parseInt(directory.max_threads + '') || SCRAPE_THREAD_LIMITS.remoteMax
     directoryLoaded.value = true
   } catch (error) {
+    if (!directoryRequestGate.isCurrent(requestId)) return
     const failure = parseHttpError(error, {
       ...scrapePathErrorOptions,
       fallbackMessage: '加载刮削目录失败',
@@ -649,7 +677,9 @@ const loadDirectoryData = async (id: number) => {
       console.error('加载刮削目录失败', failure.diagnostics)
     }
   } finally {
-    loading.value = false
+    if (directoryRequestGate.isCurrent(requestId)) {
+      loading.value = false
+    }
   }
 }
 
@@ -720,7 +750,7 @@ const applyCronPreset = () => {
 const saveIdempotencyKey = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`
 
 const handleSubmit = async () => {
-  if (loading.value || (isEditMode.value && !directoryLoaded.value)) return
+  if (!pageActive || loading.value || (isEditMode.value && !directoryLoaded.value)) return
   if (!formRef.value) return
   if (form.scrape_type !== 'only_scrape' && form.dest_path_id === '') {
     ElMessage.error('请先选择目标路径，并确认重命名模板已填写')
@@ -728,6 +758,7 @@ const handleSubmit = async () => {
   }
   // 表单校验失败由字段自身展示，避免把校验对象作为请求错误处理。
   if (!(await formRef.value.validate().catch(() => false))) return
+  if (!pageActive) return
   const renameType = form.scrape_type === 'only_scrape' ? 'same' : form.rename_type
 
   try {
@@ -768,19 +799,21 @@ const handleSubmit = async () => {
       },
       saveIdempotencyKey,
     )
+    if (!pageActive) return
 
     if (result.submitted) ElMessage.success('已保存')
-    else if (result.warnings.length)
-      ElMessage.warning([result.message?.trim(), ...result.warnings].filter(Boolean).join('；'))
     else
-      ElMessage.success(
-        result.message?.trim() || (isEditMode.value ? '编辑刮削目录成功' : '添加刮削目录成功'),
-      )
+      showOperationResult(result, isEditMode.value ? '编辑刮削目录成功' : '添加刮削目录成功', {
+        includeFallbackWithWarnings: false,
+      })
     returnToScrapePathList()
   } catch (error) {
+    if (!pageActive) return
     reportError(error, isEditMode.value ? '编辑刮削目录失败' : '添加刮削目录失败')
   } finally {
-    loading.value = false
+    if (pageActive) {
+      loading.value = false
+    }
   }
 }
 
@@ -847,6 +880,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   pageActive = false
   cronRequestGate.invalidate()
+  accountsRequestGate.invalidate()
+  directoryRequestGate.invalidate()
 })
 </script>
 
@@ -877,9 +912,41 @@ onBeforeUnmount(() => {
   border-top: 0;
 }
 
-.compact-number-input {
-  width: 100%;
-  max-width: 220px;
+.setting-number-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.setting-number-input {
+  width: 150px;
+  max-width: 100%;
+}
+
+.field-unit {
+  display: inline-block;
+  min-width: 40px;
+  text-align: left;
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--qms-text-secondary);
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .setting-number-control {
+    width: 100%;
+  }
+
+  .setting-number-input {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+  }
+
+  .field-unit {
+    min-width: auto;
+  }
 }
 
 .form-footer {
@@ -889,19 +956,6 @@ onBeforeUnmount(() => {
   margin-top: 20px;
   padding-top: 16px;
   border-top: 1px solid var(--qms-hairline);
-}
-
-.form-tip {
-  font-size: 12px;
-  color: var(--qms-text-secondary);
-  margin-top: 4px;
-}
-
-.form-help {
-  font-size: 12px;
-  color: var(--qms-text-secondary);
-  margin-top: 8px;
-  line-height: 1.6;
 }
 
 .pan-dir-input {

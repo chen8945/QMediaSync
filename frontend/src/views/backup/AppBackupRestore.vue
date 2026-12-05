@@ -110,13 +110,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, useTemplateRef } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef } from 'vue'
 import { UploadFilled, CircleCheck } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, type UploadFile, type UploadInstance } from 'element-plus'
 import { useHttpClient } from '@/http/client'
 import * as backupAPI from '@/api/backup'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
+import { showOperationResult } from '@/utils/operationFeedback'
 import { useBackupStore } from '@/stores/backup'
 import { formatFileSize } from '@/utils/fileSizeUtils'
 import { formatDateTime } from '@/utils/timeUtils'
@@ -139,6 +140,11 @@ const restoreSourceOptions = [
 const restoreDisabled = computed(
   () => restoreStarting.value || backupStore.isRunning || backupStore.restartRequired,
 )
+let mounted = true
+
+onBeforeUnmount(() => {
+  mounted = false
+})
 
 const handleFileChange = (uploadFile: UploadFile) => {
   const file = uploadFile.raw
@@ -180,6 +186,7 @@ const clearFile = () => {
 const restoreServerFile = (file: backupAPI.BackupFile) => startRestore(file)
 
 const startRestore = async (serverFile?: backupAPI.BackupFile) => {
+  if (!mounted) return
   const uploadFile = selectedFile.value
   if (restoreDisabled.value || (!serverFile && !uploadFile)) return
   restoreStarting.value = true
@@ -200,23 +207,25 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
         dangerouslyUseHTMLString: true,
       },
     )
+    if (!mounted) return
 
     const result = serverFile
       ? await backupAPI.restoreBackup(http, { file_name: serverFile.file_name })
       : await backupAPI.uploadAndRestoreBackup(http, uploadFile!)
-    if (result.warnings.length)
-      ElMessage.warning([result.message?.trim(), ...result.warnings].filter(Boolean).join('；'))
-    else ElMessage.success(result.message?.trim() || '恢复任务已启动')
     backupStore.startProgressPolling('restore', http, result.data?.restore_receipt)
+    if (!mounted) return
+    showOperationResult(result, '恢复任务已启动', { includeFallbackWithWarnings: false })
     if (!serverFile) clearFile()
   } catch (error: unknown) {
-    if (isMessageBoxCancelError(error)) return
+    if (!mounted || isMessageBoxCancelError(error)) return
     notifyHttpError(error, '启动恢复任务失败', {
       fallbackMessage: '启动恢复任务失败',
       publicMessages: backupAPI.backupPublicMessages,
     })
   } finally {
-    restoreStarting.value = false
+    if (mounted) {
+      restoreStarting.value = false
+    }
   }
 }
 </script>
@@ -329,7 +338,6 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
 @media (max-width: 768px) {
   .restore-upload-card {
     padding: 16px;
-    border-radius: var(--qms-radius-inner);
   }
 
   .action-buttons {

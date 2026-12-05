@@ -357,4 +357,103 @@ describe('分类策略请求', () => {
     await flushPromises()
     expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith('删除成功')
   })
+
+  it('分类表单原生 submit 拦截默认提交并防重入', async () => {
+    const http = createHTTP()
+    const pending = createDeferred<ReturnType<typeof success>>()
+    http.post.mockReturnValueOnce(pending.promise)
+    const wrapper = await mountPage(http)
+    await clickButton(wrapper, '编辑分类')
+    const dialog = wrapper.findComponent(ElDialog)
+    const formEl = dialog.get('form').element
+
+    const firstSubmit = new Event('submit', { bubbles: true, cancelable: true })
+    formEl.dispatchEvent(firstSubmit)
+    await flushPromises()
+    expect(firstSubmit.defaultPrevented).toBe(true)
+    expect(http.post).toHaveBeenCalledTimes(1)
+
+    const duplicateSubmit = new Event('submit', { bubbles: true, cancelable: true })
+    formEl.dispatchEvent(duplicateSubmit)
+    await flushPromises()
+    expect(duplicateSubmit.defaultPrevented).toBe(true)
+    expect(http.post).toHaveBeenCalledTimes(1)
+
+    pending.resolve(success())
+    await flushPromises()
+    expect(dialog.props('modelValue')).toBe(false)
+    expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith('编辑成功')
+  })
+
+  it('快速切换标签（movie -> tvshow -> movie）丢弃过期分类响应与错误', async () => {
+    const staleMovie = createDeferred<ReturnType<typeof success>>()
+    const staleTvshow = createDeferred<ReturnType<typeof success>>()
+    const latestMovie = createDeferred<ReturnType<typeof success>>()
+    let movieCalls = 0
+    const http = createHTTP()
+    const baseGet = http.get.getMockImplementation()!
+    http.get.mockImplementation((url) => {
+      if (url.endsWith('/movie-categories')) {
+        movieCalls += 1
+        return movieCalls === 1 ? staleMovie.promise : latestMovie.promise
+      }
+      if (url.endsWith('/tvshow-categories')) return staleTvshow.promise
+      return baseGet(url)
+    })
+
+    const wrapper = await mountPage(http)
+    await chooseTvshow(wrapper)
+    const movieSegment = wrapper
+      .findAll('.el-segmented__item')
+      .find((segment) => segment.text().trim() === '电影')!
+    await movieSegment.get('input').setValue(true)
+    await flushPromises()
+
+    latestMovie.resolve(success([{ ...movie, id: 20, name: '最新电影分类' }]))
+    await flushPromises()
+    staleTvshow.resolve(failureBody)
+    staleMovie.resolve(success([{ ...movie, id: 10, name: '过期电影分类' }]))
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('最新电影分类')
+    expect(wrapper.text()).not.toContain('过期电影分类')
+    expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+
+  it('卸载后在途分类加载、保存与删除响应不弹窗或更新状态', async () => {
+    const savePending = createDeferred<ReturnType<typeof success>>()
+    const deletePending = createDeferred<ReturnType<typeof success>>()
+    const http = createHTTP()
+    http.post.mockReturnValueOnce(savePending.promise)
+    http.delete.mockReturnValueOnce(deletePending.promise)
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
+
+    const wrapper = await mountPage(http)
+    await clickButton(wrapper, '编辑分类')
+    const dialog = wrapper.findComponent(ElDialog)
+    await dialog
+      .findAll('button')
+      .find((item) => item.text().trim() === '确认')!
+      .trigger('click')
+    await flushPromises()
+
+    wrapper.unmount()
+    savePending.resolve(success())
+    await flushPromises()
+    expect(dialog.props('modelValue')).toBe(true)
+    expect(ElMessage.success).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+
+    const listPending = createDeferred<ReturnType<typeof success>>()
+    const secondHttp = createHTTP()
+    const baseGet = secondHttp.get.getMockImplementation()!
+    secondHttp.get.mockImplementation((url) =>
+      url.endsWith('/movie-categories') ? listPending.promise : baseGet(url),
+    )
+    const secondWrapper = await mountPage(secondHttp)
+    secondWrapper.unmount()
+    listPending.resolve(failureBody)
+    await flushPromises()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+  })
 })

@@ -101,19 +101,32 @@
 
         <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
           <template #actions>
-            <el-button :loading="testing" :icon="Refresh" @click="testConnection">
+            <el-button
+              size="large"
+              :loading="testing"
+              :disabled="loading || testing"
+              :icon="Refresh"
+              @click="testConnection"
+            >
               测试连通性
             </el-button>
             <el-button
               type="primary"
+              size="large"
               :loading="loading"
-              :disabled="loading || !settingsLoaded"
+              :disabled="loading || testing || !settingsLoaded"
               :icon="Check"
               @click="saveSettings"
             >
               保存设置
             </el-button>
-            <el-button v-if="!settingsLoaded" :loading="loading" @click="fetchTmdbSettings">
+            <el-button
+              v-if="!settingsLoaded"
+              size="large"
+              :loading="loading"
+              :disabled="testing"
+              @click="fetchTmdbSettings"
+            >
               重试加载
             </el-button>
           </template>
@@ -138,7 +151,7 @@
     <SettingsDirtyBar
       :dirty="isDirty"
       :saving="loading"
-      :save-disabled="!settingsLoaded"
+      :save-disabled="!settingsLoaded || testing"
       @save="saveSettings"
       @discard="discard"
     />
@@ -146,7 +159,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, onMounted } from 'vue'
+import { reactive, ref, onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue'
 import { Check, Refresh } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
@@ -190,6 +203,8 @@ const loading = ref(false)
 const settingsLoaded = ref(false)
 const testing = ref(false)
 const loadError = ref<SettingsFeedback | null>(null)
+let mounted = true
+let pageActive = true
 
 // 表单数据
 const formData = reactive<TmdbSettings>({
@@ -205,19 +220,40 @@ const formData = reactive<TmdbSettings>({
 })
 const { isDirty, markSaved, reset: resetDirty, discard } = useSettingsDirty(formData)
 
+const clearNotifications = () => {
+  closeSettingsNotification(saveScope)
+  closeSettingsNotification(testScope)
+}
+
 // 页面挂载时获取当前设置
 onMounted(async () => {
   await fetchTmdbSettings()
 })
 
+onActivated(() => {
+  pageActive = true
+})
+
+onDeactivated(() => {
+  pageActive = false
+  clearNotifications()
+})
+
+onBeforeUnmount(() => {
+  mounted = false
+  pageActive = false
+  clearNotifications()
+})
+
 // 获取 TMDB 设置
 async function fetchTmdbSettings() {
-  if (loading.value) return
+  if (loading.value || testing.value) return
   try {
     loading.value = true
     loadError.value = null
     closeSettingsNotification(saveScope)
     const settings = await getTmdbSettings(http)
+    if (!pageActive) return
 
     formData.tmdbUrl = settings.tmdb_url || ''
     formData.tmdbImageUrl = settings.tmdb_image_url || ''
@@ -231,6 +267,7 @@ async function fetchTmdbSettings() {
     settingsLoaded.value = true
     markSaved()
   } catch (error) {
+    if (!pageActive) return
     resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '获取刮削设置失败，请稍后重试',
@@ -244,13 +281,13 @@ async function fetchTmdbSettings() {
       description: parsed.message,
     }
   } finally {
-    loading.value = false
+    if (mounted) loading.value = false
   }
 }
 
 // 保存 TMDB 设置
 async function saveSettings() {
-  if (!settingsLoaded.value || loading.value) return
+  if (!settingsLoaded.value || loading.value || testing.value) return
   try {
     loading.value = true
     loadError.value = null
@@ -273,6 +310,7 @@ async function saveSettings() {
 
     const savedForm = { ...formData }
     const result = await saveTmdbSettings(http, payload)
+    if (!pageActive) return
     markSaved(savedForm)
 
     notifySettingsFeedback(
@@ -286,6 +324,7 @@ async function saveSettings() {
       { scope: saveScope },
     )
   } catch (error) {
+    if (!pageActive) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存刮削设置失败，请稍后重试',
       publicMessages: scrapeSettingsPublicMessages,
@@ -297,12 +336,13 @@ async function saveSettings() {
       { scope: saveScope },
     )
   } finally {
-    loading.value = false
+    if (mounted) loading.value = false
   }
 }
 
 // 测试 TMDB 连通性
 async function testConnection() {
+  if (loading.value || testing.value) return
   try {
     testing.value = true
     closeSettingsNotification(testScope)
@@ -318,6 +358,7 @@ async function testConnection() {
     }
 
     const connected = await testTmdbConnection(http, payload)
+    if (!pageActive) return
 
     // 根据接口返回结果显示不同的状态
     if (connected.data) {
@@ -346,6 +387,7 @@ async function testConnection() {
       return
     }
   } catch (error) {
+    if (!pageActive) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '测试 TMDB 连通性失败，请稍后重试',
       publicMessages: scrapeSettingsPublicMessages,
@@ -357,7 +399,7 @@ async function testConnection() {
       { scope: testScope },
     )
   } finally {
-    testing.value = false
+    if (mounted) testing.value = false
   }
 }
 </script>

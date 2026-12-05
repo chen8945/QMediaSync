@@ -93,16 +93,25 @@
       title="新建文件夹"
       width="min(400px, calc(100vw - 32px))"
       :close-on-click-modal="false"
+      :close-on-press-escape="!createLoading"
+      :show-close="!createLoading"
+      :before-close="handleCreateDialogBeforeClose"
       append-to-body
     >
-      <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-position="top">
+      <el-form
+        ref="createFormRef"
+        :model="createForm"
+        :rules="createRules"
+        label-position="top"
+        @submit.prevent="handleCreateDirectory"
+      >
         <el-form-item label="文件夹名称" prop="name">
           <el-input v-model="createForm.name" placeholder="请输入文件夹名称" clearable />
         </el-form-item>
       </el-form>
       <template #footer>
         <span class="dialog-footer">
-          <el-button @click="showCreateDialog = false">取消</el-button>
+          <el-button :disabled="createLoading" @click="showCreateDialog = false">取消</el-button>
           <el-button
             type="primary"
             :loading="createLoading"
@@ -133,6 +142,7 @@ import {
 import { browseSortQuery, sortLocalDirectories, useBrowseSort } from '@/composables/useBrowseSort'
 import BrowseSortControl from './BrowseSortControl.vue'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
+import { showOperationResult } from '@/utils/operationFeedback'
 import { fetchIsFnOS } from '@/api/update'
 
 interface Props {
@@ -538,6 +548,11 @@ onBeforeUnmount(() => {
   invalidateRequests()
 })
 
+const handleCreateDialogBeforeClose = (done: () => void) => {
+  if (createLoading.value) return
+  done()
+}
+
 const openCreateDialog = () => {
   if (!createParent.value || loading.value || props.submitting) return
 
@@ -567,9 +582,7 @@ const handleCreateDirectory = async () => {
 
     if (disposed || contextId !== latestRootLoadId) return
     const newDirectory = result.data
-    const message = result.message?.trim() || '创建文件夹成功'
-    if (result.warnings.length) ElMessage.warning([message, ...result.warnings].join('；'))
-    else ElMessage.success(message)
+    showOperationResult(result, '创建文件夹成功')
     showCreateDialog.value = false
     createForm.value.name = ''
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, shallowRef } from 'vue'
+import { onBeforeUnmount, onMounted, shallowRef } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Delete, Refresh } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
@@ -13,6 +13,7 @@ import {
 import { formatDateTime } from '@/utils/timeUtils'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { showOperationResult } from '@/utils/operationFeedback'
+import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
@@ -23,6 +24,15 @@ const sessions = shallowRef<LoginSession[]>([])
 const loading = shallowRef(false)
 const revokingId = shallowRef<string | null>(null)
 const revokingOthers = shallowRef(false)
+let mounted = true
+const sessionsRequestGate = createActiveRequestGate(() => mounted)
+const sessionMutationGate = createActiveRequestGate(() => mounted)
+
+onBeforeUnmount(() => {
+  mounted = false
+  sessionsRequestGate.invalidate()
+  sessionMutationGate.invalidate()
+})
 
 const reportError = (error: unknown, fallbackMessage: string) => {
   notifyHttpError(error, fallbackMessage, {
@@ -32,13 +42,19 @@ const reportError = (error: unknown, fallbackMessage: string) => {
 }
 
 const loadSessions = async () => {
+  const requestId = sessionsRequestGate.next()
   loading.value = true
   try {
-    sessions.value = await fetchLoginSessions(http)
+    const items = await fetchLoginSessions(http)
+    if (!sessionsRequestGate.isCurrent(requestId)) return
+    sessions.value = items
   } catch (error) {
+    if (!sessionsRequestGate.isCurrent(requestId)) return
     reportError(error, '加载登录设备失败')
   } finally {
-    loading.value = false
+    if (sessionsRequestGate.isCurrent(requestId)) {
+      loading.value = false
+    }
   }
 }
 
@@ -48,29 +64,39 @@ const revokeSession = async (session: LoginSession) => {
     return
   }
   if (revokingId.value || revokingOthers.value) return
+  const requestId = sessionMutationGate.next()
   revokingId.value = session.session_id
   try {
     const result = await revokeLoginSession(http, session.session_id)
+    if (!sessionMutationGate.isCurrent(requestId)) return
     showOperationResult(result, '登录设备已撤销')
     await loadSessions()
   } catch (error) {
+    if (!sessionMutationGate.isCurrent(requestId)) return
     reportError(error, '撤销登录设备失败')
   } finally {
-    revokingId.value = null
+    if (sessionMutationGate.isCurrent(requestId)) {
+      revokingId.value = null
+    }
   }
 }
 
 const revokeOthers = async () => {
   if (revokingOthers.value || revokingId.value) return
+  const requestId = sessionMutationGate.next()
   revokingOthers.value = true
   try {
     const result = await revokeOtherLoginSessions(http)
+    if (!sessionMutationGate.isCurrent(requestId)) return
     showOperationResult(result, '其他登录设备已撤销')
     await loadSessions()
   } catch (error) {
+    if (!sessionMutationGate.isCurrent(requestId)) return
     reportError(error, '撤销其他登录设备失败')
   } finally {
-    revokingOthers.value = false
+    if (sessionMutationGate.isCurrent(requestId)) {
+      revokingOthers.value = false
+    }
   }
 }
 
@@ -147,8 +173,9 @@ onMounted(() => {
           </template>
         </el-table-column>
         <el-table-column label="操作" width="130" :fixed="isMobile ? false : 'right'">
-          <template #default="{ row }">
+          <template #default="{ row, $index }">
             <InlineConfirmPopover
+              v-if="$index >= 0"
               title="确定撤销该登录设备吗？"
               description="撤销后该设备需要重新登录。"
               confirm-text="撤销"

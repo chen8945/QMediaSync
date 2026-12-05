@@ -4,23 +4,30 @@
     title="重新识别"
     width="min(700px, calc(100vw - 32px))"
     :close-on-click-modal="false"
-    :before-close="beforeClose"
-    @update:model-value="emit('update:visible', $event)"
+    :close-on-press-escape="!reidentifying"
+    :show-close="!reidentifying"
+    :before-close="handleBeforeClose"
+    @update:model-value="handleVisibleUpdate"
   >
     <div class="re-scrape-dialog-content">
       <div class="search-section">
         <el-form
           :label-position="isMobile ? 'top' : 'right'"
           :label-width="isMobile ? 'auto' : '80px'"
+          :disabled="Boolean(reidentifying)"
           @submit.prevent
         >
           <el-form-item label="文件名">
             <el-text>{{ form.originalFileName }}</el-text>
           </el-form-item>
           <el-form-item label="搜索方式">
-            <el-radio-group :model-value="searchMode" @update:model-value="handleSearchModeUpdate">
-              <el-radio value="name">名称+年份</el-radio>
-              <el-radio value="tmdb">TMDB ID</el-radio>
+            <el-radio-group
+              :model-value="searchMode"
+              :disabled="Boolean(reidentifying)"
+              @update:model-value="handleSearchModeUpdate"
+            >
+              <el-radio-button value="name">名称+年份</el-radio-button>
+              <el-radio-button value="tmdb">TMDB ID</el-radio-button>
             </el-radio-group>
           </el-form-item>
           <div v-if="searchMode === 'name'" class="search-row">
@@ -107,8 +114,12 @@
                 原名：{{ item.original_title }}
               </div>
               <div class="result-meta">
-                <el-tag size="small" type="info">{{ item.year || '未知年份' }}</el-tag>
-                <el-tag size="small" type="warning">TMDB ID：{{ item.tmdb_id }}</el-tag>
+                <el-tag size="small" type="info" class="qms-tabular">{{
+                  item.year || '未知年份'
+                }}</el-tag>
+                <el-tag size="small" type="warning" class="qms-tabular"
+                  >TMDB ID：{{ item.tmdb_id }}</el-tag
+                >
               </div>
               <div class="result-overview" v-if="item.overview">
                 {{ item.overview }}
@@ -118,8 +129,9 @@
               <el-button
                 type="primary"
                 size="small"
-                @click="emit('select-result', item)"
                 :loading="item.selecting"
+                :disabled="Boolean(reidentifying)"
+                @click="handleSelectResult(item)"
               >
                 选择
               </el-button>
@@ -129,13 +141,19 @@
       </div>
 
       <div class="empty-results" v-if="hasSearched && searchResults.length === 0">
-        <el-empty description="未找到匹配结果" :image-size="80" />
+        <el-empty description="未找到匹配结果" :image-size="60" />
       </div>
     </div>
     <template #footer>
       <div class="dialog-footer">
-        <el-button @click="emit('cancel')">取消</el-button>
-        <el-button type="primary" :icon="Search" @click="emit('search')" :loading="searchLoading">
+        <el-button :disabled="Boolean(reidentifying)" @click="handleCancel">取消</el-button>
+        <el-button
+          type="primary"
+          :icon="Search"
+          :loading="searchLoading"
+          :disabled="Boolean(reidentifying)"
+          @click="handleSearch"
+        >
           搜索
         </el-button>
       </div>
@@ -172,6 +190,7 @@ const props = defineProps<{
   searchMode: ReScrapeSearchMode
   searchResults: SelectableTmdbSearchResult[]
   searchLoading: boolean
+  reidentifying?: boolean
   hasSearched: boolean
   beforeClose?: (done: () => void) => void
 }>()
@@ -193,6 +212,7 @@ const updateFormField = <K extends keyof ReScrapeFormState>(
   key: K,
   value: ReScrapeFormState[K],
 ) => {
+  if (props.reidentifying) return
   emit('update:form', {
     ...props.form,
     [key]: value,
@@ -200,10 +220,40 @@ const updateFormField = <K extends keyof ReScrapeFormState>(
 }
 
 const handleSearchModeUpdate = (value: string | number | boolean | undefined) => {
+  if (props.reidentifying) return
   if (value === 'name' || value === 'tmdb') {
     emit('update:searchMode', value)
     emit('search-mode-change', value)
   }
+}
+
+const handleBeforeClose = (done: () => void) => {
+  if (props.reidentifying) return
+  if (props.beforeClose) {
+    props.beforeClose(done)
+    return
+  }
+  done()
+}
+
+const handleVisibleUpdate = (value: boolean) => {
+  if (!value && props.reidentifying) return
+  emit('update:visible', value)
+}
+
+const handleCancel = () => {
+  if (props.reidentifying) return
+  emit('cancel')
+}
+
+const handleSearch = () => {
+  if (props.reidentifying || props.searchLoading) return
+  emit('search')
+}
+
+const handleSelectResult = (item: SelectableTmdbSearchResult) => {
+  if (props.reidentifying) return
+  emit('select-result', item)
 }
 </script>
 

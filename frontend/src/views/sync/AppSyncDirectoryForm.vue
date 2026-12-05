@@ -369,12 +369,11 @@
               <el-radio-button :value="STRM_CUSTOM_OPTIONS.checkMetaMtime[1]">否</el-radio-button>
             </el-radio-group>
             <div class="form-help">
-              <p>
-                选择“是”时会比较网盘和本地文件的修改时间：<br />
-                &nbsp;&nbsp;&nbsp;&nbsp;1.
-                网盘文件修改时间比本地文件新，则下载网盘文件替换本地文件<br />
-                &nbsp;&nbsp;&nbsp;&nbsp;2. 网盘文件修改时间比本地文件旧，则上传本地文件到网盘
-              </p>
+              <p>选择“是”时会比较网盘和本地文件的修改时间：</p>
+              <ol class="form-help-list">
+                <li>网盘文件修改时间比本地文件新，则下载网盘文件替换本地文件</li>
+                <li>网盘文件修改时间比本地文件旧，则上传本地文件到网盘</li>
+              </ol>
             </div>
           </el-form-item>
           <el-form-item label="网盘不存在的空目录" prop="delete_dir">
@@ -438,7 +437,7 @@
     <el-dialog
       v-model="showDirDialog"
       :title="directoryDialogTitle"
-      :width="checkIsMobile ? '90%' : '600px'"
+      width="min(600px, calc(100vw - 32px))"
       :close-on-click-modal="false"
       body-class="directory-selector"
       destroy-on-close
@@ -496,7 +495,9 @@ import {
 } from '@/api/syncPaths'
 import { useSyncDirectorySave } from '@/composables/useSyncDirectorySave'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
-import CronPreviewInput, { type CronPresetExample } from '@/components/common/CronPreviewInput.vue'
+import CronPreviewInput, {
+  DEFAULT_CRON_PRESET_EXAMPLES,
+} from '@/components/common/CronPreviewInput.vue'
 import DirectoryUploadRulesEditor, {
   type DirectoryUploadRuleField,
   type DirectoryUploadRuleFieldErrors,
@@ -617,11 +618,10 @@ const cronTimes = ref<(string | number)[]>([])
 const cronTimesLoading = ref(false)
 let pageActive = true
 const cronRequestGate = createActiveRequestGate(() => pageActive)
-const syncCronExamples: readonly CronPresetExample[] = [
-  { expr: '0 0 * * *', desc: '每天 0 点执行' },
-  { expr: '0 */6 * * *', desc: '每 6 小时执行一次' },
-  { expr: '0 2 * * *', desc: '每天凌晨 2 点执行' },
-]
+const accountsRequestGate = createActiveRequestGate(() => pageActive)
+const directoryRequestGate = createActiveRequestGate(() => pageActive)
+const importStrmGate = createActiveRequestGate(() => pageActive)
+const syncCronExamples = DEFAULT_CRON_PRESET_EXAMPLES.slice(0, 3)
 const strmExample = ref('')
 const directoryUploadLoading = ref(false)
 const directoryUploadRulesLoadFailed = ref(false)
@@ -705,7 +705,8 @@ const reportRequestError = (error: unknown, fallbackMessage: string) => {
   })
 }
 
-const loadDirectoryUploadRules = async (syncPathId: number) => {
+const loadDirectoryUploadRules = async (syncPathId: number, directoryRequestId: number) => {
+  if (!directoryRequestGate.isCurrent(directoryRequestId)) return
   if (!syncPathId || form.source_type !== '115') {
     resetDirectoryUploadRules()
     return
@@ -715,6 +716,7 @@ const loadDirectoryUploadRules = async (syncPathId: number) => {
     directoryUploadLoading.value = true
     directoryUploadRulesLoadFailed.value = false
     const rules = await fetchDirectoryUploadRules(http, syncPathId)
+    if (!directoryRequestGate.isCurrent(directoryRequestId)) return
     if (rules.length > 0) {
       fillDirectoryUploadRules(rules)
     } else {
@@ -723,10 +725,13 @@ const loadDirectoryUploadRules = async (syncPathId: number) => {
       activeDirectoryUploadRuleClientId.value = null
     }
   } catch (error) {
+    if (!directoryRequestGate.isCurrent(directoryRequestId)) return
     reportRequestError(error, '加载目录监控上传配置失败')
     directoryUploadRulesLoadFailed.value = true
   } finally {
-    directoryUploadLoading.value = false
+    if (directoryRequestGate.isCurrent(directoryRequestId)) {
+      directoryUploadLoading.value = false
+    }
   }
 }
 
@@ -1124,10 +1129,12 @@ const importStrmSettingsLoading = ref(false)
 const importFromStrmSettings = async (
   field: 'video_ext' | 'meta_ext' | 'exclude_name' | 'exclude_name_regex',
 ) => {
-  if (loading.value || importStrmSettingsLoading.value) return
+  if (!pageActive || loading.value || importStrmSettingsLoading.value) return
+  const requestId = importStrmGate.next()
   try {
     importStrmSettingsLoading.value = true
     const data = await fetchStrmSettings(http)
+    if (!importStrmGate.isCurrent(requestId)) return
 
     if (data) {
       const imported: unknown = data[`${field}_arr`] ?? []
@@ -1151,9 +1158,12 @@ const importFromStrmSettings = async (
       ElMessage.error('获取全局 STRM 设置失败')
     }
   } catch (error) {
+    if (!importStrmGate.isCurrent(requestId)) return
     reportRequestError(error, '获取全局 STRM 设置失败')
   } finally {
-    importStrmSettingsLoading.value = false
+    if (importStrmGate.isCurrent(requestId)) {
+      importStrmSettingsLoading.value = false
+    }
   }
 }
 
@@ -1176,6 +1186,7 @@ const goBack = () => {
 }
 
 const returnToDirectoryList = () => {
+  if (!pageActive) return
   void router.replace({ name: 'sync-directories' })
 }
 
@@ -1204,8 +1215,12 @@ const handleAccountChange = () => {
 const handleSourceTypeChange = () => {
   form.account_id = ''
   handleAccountChange()
+  accounts.value = []
   if (form.source_type !== 'local') {
-    loadAccounts()
+    void loadAccounts()
+  } else {
+    accountsRequestGate.invalidate()
+    accountsLoading.value = false
   }
   if (form.source_type !== '115') {
     resetDirectoryUploadRules()
@@ -1213,29 +1228,36 @@ const handleSourceTypeChange = () => {
 }
 
 const loadAccounts = async () => {
-  accounts.value = []
+  if (!pageActive) return
+  const targetSourceType = form.source_type
+  const requestId = accountsRequestGate.next()
   try {
     accountsLoading.value = true
     const data = await listAccounts(http)
-    for (const account of data) {
-      if (account.source_type !== form.source_type) continue
-      accounts.value.push(account)
-    }
+    if (!accountsRequestGate.isCurrent(requestId)) return
+    accounts.value = data.filter((account) => account.source_type === targetSourceType)
   } catch (error) {
+    if (!accountsRequestGate.isCurrent(requestId)) return
     notifyHttpError(error, '加载账号列表失败：', {
       publicMessages: accountPublicMessages,
       fallbackMessage: '加载账号列表失败',
     })
     accounts.value = []
   } finally {
-    accountsLoading.value = false
+    if (accountsRequestGate.isCurrent(requestId)) {
+      accountsLoading.value = false
+    }
   }
 }
 
 const loadVersionInfo = async () => {
+  if (!pageActive) return
   try {
-    versionInfo.value = await fetchSystemVersion(http)
+    const info = await fetchSystemVersion(http)
+    if (!pageActive) return
+    versionInfo.value = info
   } catch (error) {
+    if (!pageActive) return
     const failure = parseHttpError(error)
     if (failure.shouldNotify) console.error('加载系统版本信息失败：', failure.diagnostics)
     versionInfo.value = null
@@ -1243,10 +1265,13 @@ const loadVersionInfo = async () => {
 }
 
 const loadDirectoryData = async (id: number) => {
+  if (!pageActive) return
+  const requestId = directoryRequestGate.next()
   try {
     loading.value = true
     directoryLoadFailed.value = false
     const directory = await fetchSyncPath(http, id)
+    if (!directoryRequestGate.isCurrent(requestId)) return
     form.id = directory.id
     form.account_id = directory.account_id
     form.local_path = directory.local_path
@@ -1276,12 +1301,15 @@ const loadDirectoryData = async (id: number) => {
     if (form.strm_base_url) {
       updateStrmExample()
     }
-    await loadDirectoryUploadRules(directory.id)
+    await loadDirectoryUploadRules(directory.id, requestId)
   } catch (error) {
+    if (!directoryRequestGate.isCurrent(requestId)) return
     directoryLoadFailed.value = true
     reportRequestError(error, '加载同步目录失败')
   } finally {
-    loading.value = false
+    if (directoryRequestGate.isCurrent(requestId)) {
+      loading.value = false
+    }
   }
 }
 
@@ -1388,7 +1416,7 @@ const confirmSelectDir = async () => {
 }
 
 const handleSubmit = async () => {
-  if (!formRef.value || loading.value || importStrmSettingsLoading.value) return
+  if (!pageActive || !formRef.value || loading.value || importStrmSettingsLoading.value) return
 
   try {
     loading.value = true
@@ -1397,6 +1425,7 @@ const handleSubmit = async () => {
     } catch {
       return
     }
+    if (!pageActive) return
     if (directoryLoadFailed.value) {
       ElMessage.error('同步目录加载失败，请刷新后再保存')
       return
@@ -1414,6 +1443,7 @@ const handleSubmit = async () => {
       buildSaveSyncPathPayload(),
       createIdempotencyKey.value,
       (saved) => {
+        if (!pageActive) return
         for (const warning of saved.warnings) {
           ElMessage.warning(warning)
         }
@@ -1427,6 +1457,7 @@ const handleSubmit = async () => {
         returnToDirectoryList()
       },
     )
+    if (!pageActive) return
     if (!result) {
       directoryUploadRuleFieldErrors.value = {}
       syncPathFieldErrors.value = {}
@@ -1449,9 +1480,12 @@ const handleSubmit = async () => {
       return
     }
   } catch (error) {
+    if (!pageActive) return
     reportRequestError(error, isEditMode.value ? '编辑同步目录失败' : '添加同步目录失败')
   } finally {
-    loading.value = false
+    if (pageActive) {
+      loading.value = false
+    }
   }
 }
 
@@ -1476,6 +1510,7 @@ watch(
 
 onMounted(async () => {
   await loadVersionInfo()
+  if (!pageActive) return
 
   const id = route.params.id as string
   if (id) {
@@ -1487,6 +1522,9 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   pageActive = false
   cronRequestGate.invalidate()
+  accountsRequestGate.invalidate()
+  directoryRequestGate.invalidate()
+  importStrmGate.invalidate()
 })
 </script>
 
@@ -1526,21 +1564,9 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--qms-hairline);
 }
 
-.form-tip {
-  font-size: 12px;
-  color: var(--qms-text-secondary);
-  margin-top: 4px;
-}
-
-.form-help {
-  font-size: 12px;
-  color: var(--qms-text-secondary);
-  margin-top: 8px;
-  line-height: 1.6;
-}
-
-.form-help p {
+.form-help-list {
   margin: 4px 0;
+  padding-left: 18px;
 }
 
 .emphasis-strong {
@@ -1591,26 +1617,15 @@ onBeforeUnmount(() => {
 
 .strm-example-inline {
   margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   padding: 8px 12px;
   background: var(--qms-bg-grouped);
   border: 1px solid var(--qms-border-subtle);
   border-radius: var(--qms-radius-control);
   font-size: 12px;
-}
-
-.example-label {
-  color: var(--qms-text-secondary);
-  font-weight: 500;
-}
-
-.example-url {
-  color: var(--qms-brand);
-  background: var(--qms-bg-surface);
-  padding: 2px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--qms-border-subtle);
-  font-family: var(--qms-font-mono);
-  word-break: break-all;
 }
 
 .sync-directory-form-page.is-mobile .form-card {

@@ -13,6 +13,7 @@ import { defineComponent, h, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ScrapeReScrapeDialog from '@/components/scrape/ScrapeReScrapeDialog.vue'
 import AppScrapeRecords from '@/views/scrape/AppScrapeRecords.vue'
+import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
 import { httpKey } from '@/http/client'
 import { markAuthInvalidationHandled } from '@/http/errors'
 import type { ScrapeRecord } from '@/api/scrapeRecords'
@@ -189,9 +190,17 @@ async function createWrapper(
             '<input :value="modelValue" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" />',
         },
         ElDialog: {
-          props: ['modelValue', 'title', 'width', 'closeOnClickModal'],
+          props: [
+            'modelValue',
+            'title',
+            'width',
+            'closeOnClickModal',
+            'closeOnPressEscape',
+            'showClose',
+            'beforeClose',
+          ],
           template:
-            '<section v-if="modelValue" role="dialog" :aria-label="title" :data-width="width" :data-close-on-click-modal="String(closeOnClickModal)"><slot /><slot name="footer" /></section>',
+            '<section v-if="modelValue" role="dialog" :aria-label="title" :data-width="width" :data-close-on-click-modal="String(closeOnClickModal)" :data-close-on-press-escape="String(closeOnPressEscape)" :data-show-close="String(showClose)"><slot /><slot name="footer" /></section>',
         },
         ElForm: {
           props: ['labelPosition', 'labelWidth'],
@@ -293,6 +302,7 @@ function expectNoSuccessOrSecrets() {
 
 beforeEach(() => {
   sessionStorage.clear()
+  vi.mocked(useRealtimeEvent).mockClear()
   messageError = vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
   messageSuccess = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }))
@@ -504,6 +514,134 @@ describe('AppScrapeRecords 请求失败', () => {
     },
   )
 
+  it('重新识别在途期间锁定关闭、搜索与其它选择按钮，失败后解除锁定', async () => {
+    const secondResult = {
+      ...result,
+      tmdb_id: 551,
+      title: '第二部电影',
+    }
+    const pending = createDeferred<ReturnType<typeof success>>()
+    const { wrapper, adapter } = await createWrapper((config) => {
+      if (config.url?.endsWith('/tmdb-search')) return success([result, secondResult])
+      if (config.url?.endsWith('/re-scrape')) return pending.promise
+      return undefined
+    })
+
+    await openSearch(wrapper)
+    await click(wrapper, '搜索')
+
+    const dialog = () => wrapper.get('[role="dialog"][aria-label="重新识别"]')
+    const selectButtons = () =>
+      dialog()
+        .findAll('button')
+        .filter((item) => item.text().trim() === '选择')
+    const cancelBtn = () =>
+      dialog()
+        .findAll('button')
+        .find((item) => item.text().trim() === '取消')!
+    const searchBtn = () =>
+      dialog()
+        .findAll('button')
+        .find((item) => item.text().trim() === '搜索')!
+
+    expect(selectButtons()).toHaveLength(2)
+    await selectButtons()[0]!.trigger('click')
+    await flushPromises()
+
+    expect(dialog().attributes('data-close-on-click-modal')).toBe('false')
+    expect(dialog().attributes('data-close-on-press-escape')).toBe('false')
+    expect(dialog().attributes('data-show-close')).toBe('false')
+    expect(cancelBtn().attributes('disabled')).toBeDefined()
+    expect(searchBtn().attributes('disabled')).toBeDefined()
+    expect(selectButtons()[0]!.attributes('disabled')).toBeDefined()
+    expect(selectButtons()[1]!.attributes('disabled')).toBeDefined()
+
+    // 在途期间点击另一条选择、搜索、取消及触发 before-close 均被拦截
+    await selectButtons()[1]!.trigger('click')
+    await searchBtn().trigger('click')
+    await cancelBtn().trigger('click')
+    const reScrapeDialog = wrapper.findComponent(ScrapeReScrapeDialog)
+    reScrapeDialog.vm.$emit('update:visible', false)
+    reScrapeDialog.vm.$emit('cancel')
+    reScrapeDialog.vm.$emit('search')
+    reScrapeDialog.vm.$emit('select-result', secondResult)
+    const beforeClose = reScrapeDialog.props('beforeClose') as
+      ((done: () => void) => void) | undefined
+    const doneSpy = vi.fn()
+    beforeClose?.(doneSpy)
+    await flushPromises()
+
+    expect(doneSpy).not.toHaveBeenCalled()
+    expect(wrapper.find('[role="dialog"][aria-label="重新识别"]').exists()).toBe(true)
+    expect(
+      adapter.mock.calls.filter(([config]) => config.url?.endsWith('/re-scrape')),
+    ).toHaveLength(1)
+    expect(
+      adapter.mock.calls.filter(([config]) => config.url?.endsWith('/tmdb-search')),
+    ).toHaveLength(1)
+
+    // 失败后释放锁并允许重新选择或取消关闭
+    pending.resolve(failureBody)
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"][aria-label="重新识别"]').exists()).toBe(true)
+    expect(dialog().attributes('data-close-on-press-escape')).toBe('true')
+    expect(dialog().attributes('data-show-close')).toBe('true')
+    expect(cancelBtn().attributes('disabled')).toBeUndefined()
+    expect(searchBtn().attributes('disabled')).toBeUndefined()
+    expect(selectButtons()[1]!.attributes('disabled')).toBeUndefined()
+
+    await cancelBtn().trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"][aria-label="重新识别"]').exists()).toBe(false)
+  })
+
+  it.each(['success', 'failure'] as const)(
+    '重新识别在途期间 SSE 刷新移除当前记录后，%s 仍正常提示并关闭弹窗',
+    async (kind) => {
+      let currentRows = [...records]
+      const reScrapePending = createDeferred<ReturnType<typeof success>>()
+      const { wrapper, listCalls } = await createWrapper((config) => {
+        if (config.url?.endsWith('/scrape/records') && config.method === 'get') {
+          return success({ list: currentRows, total: currentRows.length })
+        }
+        if (config.url?.endsWith('/re-scrape')) return reScrapePending.promise
+        return undefined
+      })
+
+      await openSearch(wrapper, 2)
+      await click(wrapper, '搜索')
+      await click(wrapper, '选择')
+      expect(wrapper.find('[role="dialog"][aria-label="重新识别"]').exists()).toBe(true)
+
+      const itemCompleteCall = vi
+        .mocked(useRealtimeEvent)
+        .mock.calls.find(([eventType]) => eventType === 'scraper_item_complete')
+      expect(itemCompleteCall).toBeDefined()
+
+      currentRows = [makeRecord(7), makeRecord(9, 'scraped')]
+      itemCompleteCall?.[1]?.({})
+      await flushPromises()
+      expect(listCalls()).toBe(2)
+      expect(wrapper.find('[role="dialog"][aria-label="重新识别"]').exists()).toBe(true)
+
+      reScrapePending.resolve(kind === 'success' ? success(null, '重新识别已受理') : failureBody)
+      await flushPromises()
+
+      expect(wrapper.find('[role="dialog"][aria-label="重新识别"]').exists()).toBe(false)
+      if (kind === 'success') {
+        expect(messageSuccess).toHaveBeenCalledExactlyOnceWith('重新识别已受理')
+        expect(messageError).not.toHaveBeenCalled()
+        expect(listCalls()).toBe(3)
+      } else {
+        expect(messageError).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining('重新识别失败：'),
+        )
+        expect(messageSuccess).not.toHaveBeenCalled()
+        expect(listCalls()).toBe(2)
+      }
+    },
+  )
+
   it.each(['success', 'failure'])('旧重新识别 %s 不能关闭新的弹窗或触发刷新', async (kind) => {
     const pending = createDeferred<ReturnType<typeof success>>()
     const { wrapper, listCalls } = await createWrapper((config) =>
@@ -512,7 +650,9 @@ describe('AppScrapeRecords 请求失败', () => {
     await openSearch(wrapper)
     await click(wrapper, '搜索')
     await click(wrapper, '选择')
-    await click(wrapper, '取消')
+    // 列表重新筛选使旧记录操作上下文失效，随后打开另一条记录的弹窗
+    await wrapper.find('input[placeholder="按文件名模糊搜索"]').setValue('新筛选')
+    await click(wrapper, '筛选')
     await click(wrapper, '重新识别 7')
     pending.resolve(kind === 'success' ? success() : failureBody)
     await flushPromises()
@@ -522,7 +662,44 @@ describe('AppScrapeRecords 请求失败', () => {
     )
     expect(messageSuccess).not.toHaveBeenCalled()
     expect(messageError).not.toHaveBeenCalled()
+    expect(listCalls()).toBe(2)
+  })
+
+  it.each(['success', 'failure'])('卸载后旧重新识别与搜索 %s 不会触发提示或刷新', async (kind) => {
+    const searchPending = createDeferred<ReturnType<typeof success>>()
+    const reScrapePending = createDeferred<ReturnType<typeof success>>()
+    let reScrapeMode = false
+    const { wrapper, listCalls } = await createWrapper((config) => {
+      if (config.url?.endsWith('/tmdb-search')) {
+        return reScrapeMode ? success([result]) : searchPending.promise
+      }
+      if (config.url?.endsWith('/re-scrape')) return reScrapePending.promise
+      return undefined
+    })
+
+    await openSearch(wrapper)
+    await click(wrapper, '搜索')
+    wrapper.unmount()
+    searchPending.resolve(kind === 'success' ? success([result]) : failureBody)
+    await flushPromises()
+    expect(messageError).not.toHaveBeenCalled()
     expect(listCalls()).toBe(1)
+
+    reScrapeMode = true
+    const second = await createWrapper((config) => {
+      if (config.url?.endsWith('/tmdb-search')) return success([result])
+      if (config.url?.endsWith('/re-scrape')) return reScrapePending.promise
+      return undefined
+    })
+    await openSearch(second.wrapper)
+    await click(second.wrapper, '搜索')
+    await click(second.wrapper, '选择')
+    second.wrapper.unmount()
+    reScrapePending.resolve(kind === 'success' ? success() : failureBody)
+    await flushPromises()
+    expect(messageSuccess).not.toHaveBeenCalled()
+    expect(messageError).not.toHaveBeenCalled()
+    expect(second.listCalls()).toBe(1)
   })
 
   it('切换筛选后旧删除响应不能清空当前选择或重复刷新', async () => {
@@ -588,7 +765,11 @@ describe('AppScrapeRecords 请求失败', () => {
     const { wrapper, adapter } = await createWrapper()
     await click(wrapper, '选择记录')
     await click(wrapper, '导出识别错误')
-    expect(open).toHaveBeenCalledWith('/api/scrape/records/export?ids=2,7,9', '_blank')
+    expect(open).toHaveBeenCalledWith(
+      '/api/scrape/records/export?ids=2,7,9',
+      '_blank',
+      'noopener,noreferrer',
+    )
     expect(adapter).toHaveBeenCalledTimes(1)
     expect(messageSuccess).toHaveBeenCalledWith('导出请求已发送')
   })
@@ -860,6 +1041,7 @@ describe('AppScrapeRecords 请求失败', () => {
 
       await click(wrapper, '重新识别 301')
       const rollbackDialog = wrapper.get('[role="dialog"][aria-label="注意"]')
+      expect(rollbackDialog.attributes('data-width')).toBe('min(320px, calc(100vw - 32px))')
       expect(rollbackDialog.attributes('data-close-on-click-modal')).toBe('false')
 
       await click(wrapper, '确认')
@@ -1184,5 +1366,63 @@ describe('ScrapeReScrapeDialog 移动端季/集表单布局', () => {
 
     Object.defineProperty(window, 'innerWidth', { value: 1200, configurable: true })
     window.dispatchEvent(new Event('resize'))
+  })
+
+  it('ScrapeReScrapeDialog 在 reidentifying=true 时禁用取消、搜索、选择并拦截关闭事件', async () => {
+    const wrapper = mount(ScrapeReScrapeDialog, {
+      props: {
+        visible: true,
+        form: {
+          type: 'movie',
+          id: 1,
+          name: '测试电影',
+          year: '2025',
+          tmdb_id: '',
+          originalFileName: 'Movie.2025.mkv',
+          season: -1,
+          episode: -1,
+          status: 'scrape_failed',
+        },
+        searchMode: 'name',
+        searchResults: [
+          { ...result, tmdb_id: 101, selecting: true },
+          { ...result, tmdb_id: 102, selecting: false },
+        ],
+        searchLoading: false,
+        reidentifying: true,
+        hasSearched: true,
+        beforeClose: (done) => done(),
+      },
+      global: {
+        stubs: {
+          ElDialog: {
+            name: 'ElDialog',
+            props: ['closeOnClickModal', 'closeOnPressEscape', 'showClose', 'beforeClose'],
+            template: '<div role="dialog"><slot /><slot name="footer" /></div>',
+          },
+        },
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    const elDialog = wrapper.getComponent({ name: 'ElDialog' })
+    expect(elDialog.props('closeOnClickModal')).toBe(false)
+    expect(elDialog.props('closeOnPressEscape')).toBe(false)
+    expect(elDialog.props('showClose')).toBe(false)
+
+    const doneSpy = vi.fn()
+    ;(elDialog.props('beforeClose') as (done: () => void) => void)(doneSpy)
+    expect(doneSpy).not.toHaveBeenCalled()
+
+    elDialog.vm.$emit('update:modelValue', false)
+    for (const btn of wrapper.findAll('button')) {
+      expect(btn.attributes('disabled')).toBeDefined()
+      await btn.trigger('click')
+    }
+    expect(wrapper.emitted('update:visible')).toBeUndefined()
+    expect(wrapper.emitted('cancel')).toBeUndefined()
+    expect(wrapper.emitted('search')).toBeUndefined()
+    expect(wrapper.emitted('select-result')).toBeUndefined()
   })
 })

@@ -12,6 +12,7 @@ import {
 } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
+import DirectoryRelationDialog from '@/components/sync/DirectoryRelationDialog.vue'
 import AppScrapePathForm from '@/views/scrape/AppScrapePathForm.vue'
 import AppScrapePathes from '@/views/scrape/AppScrapePathes.vue'
 import { httpKey } from '@/http/client'
@@ -907,7 +908,8 @@ describe('刮削目录列表', () => {
     await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
     await clickButton(dialog, '确定')
-    await clickButton(dialog, '取消')
+    wrapper.getComponent(DirectoryRelationDialog).vm.$emit('update:modelValue', false)
+    await flushPromises()
     await clickButton(wrapper, '关联同步目录')
     pending.resolve(success())
     await flushPromises()
@@ -1046,5 +1048,77 @@ describe('刮削目录列表', () => {
     expect(wrapper.findAll('.path-card')).toHaveLength(1)
     expect(wrapper.text()).toContain('/media/idle-cron')
     expect(http.get).toHaveBeenCalledTimes(initialReads)
+  })
+
+  it.each(['success', 'failure'])(
+    '卸载后删除、启停与定时切换 %s 均不弹窗或补发刷新',
+    async (kind) => {
+      const deletePending = createDeferred<void>()
+      const startPending = createDeferred<void>()
+      const cronPending = createDeferred<void>()
+      const http = createHTTP({ ...directory, enable_cron: false, is_running: 0 })
+      http.delete.mockImplementationOnce(async () => {
+        await deletePending.promise
+        if (kind === 'failure') throw failure(500, 'late delete error')
+        return success()
+      })
+      http.post.mockImplementation(async (url) => {
+        if (url.endsWith('/toggle-cron')) {
+          await cronPending.promise
+          if (kind === 'failure') throw failure(500, 'late cron error')
+          return success()
+        }
+        await startPending.promise
+        if (kind === 'failure') throw failure(500, 'late start error')
+        return success()
+      })
+      const wrapper = await mountPage(AppScrapePathes, http)
+      const readsBeforeActions = http.get.mock.calls.length
+
+      await confirmDelete(wrapper)
+      await wrapper.get('button[aria-label="启动刮削"]').trigger('click')
+      await wrapper.get('[role="switch"]').trigger('click')
+      await flushPromises()
+
+      wrapper.unmount()
+      deletePending.resolve()
+      startPending.resolve()
+      cronPending.resolve()
+      await flushPromises()
+
+      expect(http.get).toHaveBeenCalledTimes(readsBeforeActions)
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.warning).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(console.error).not.toHaveBeenCalled()
+    },
+  )
+
+  it('卸载后停止任务与账号列表迟到失败均保持静默', async () => {
+    const accountsPending = createDeferred<void>()
+    const stopPending = createDeferred<void>()
+    const http = createHTTP({ ...directory, is_running: 2 })
+    const baseGet = http.get.getMockImplementation()!
+    http.get.mockImplementation(async (url, config) => {
+      if (url.endsWith('/account/list')) {
+        await accountsPending.promise
+        throw failure(500, 'late account error')
+      }
+      return baseGet(url, config)
+    })
+    http.post.mockImplementationOnce(async () => {
+      await stopPending.promise
+      throw failure(500, 'late stop error')
+    })
+    const wrapper = await mountPage(AppScrapePathes, http)
+
+    await confirmStop(wrapper)
+    wrapper.unmount()
+    accountsPending.resolve()
+    stopPending.resolve()
+    await flushPromises()
+
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(console.error).not.toHaveBeenCalled()
   })
 })

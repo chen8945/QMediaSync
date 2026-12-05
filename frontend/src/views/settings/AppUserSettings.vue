@@ -2,7 +2,14 @@
   <div class="main-content-container user-settings-container">
     <PageHeader />
 
-    <el-form :model="formData" class="user-form">
+    <el-form
+      ref="formRef"
+      :model="formData"
+      :rules="formRules"
+      scroll-to-error
+      class="user-form"
+      @submit.prevent="saveSettings"
+    >
       <SettingSection title="管理员账号" description="修改后台登录用户名或管理员密码">
         <SettingRow
           label="用户名"
@@ -46,6 +53,7 @@
           <template #actions>
             <el-button
               type="primary"
+              size="large"
               :disabled="!canSubmit"
               :loading="saving"
               :icon="Check"
@@ -55,6 +63,7 @@
             </el-button>
             <el-button
               v-if="!userLoaded"
+              size="large"
               :loading="initialLoading"
               :disabled="saving"
               @click="loadCurrentUsername"
@@ -86,14 +95,23 @@
       :saving="saving"
       :save-disabled="!canSubmit"
       @save="saveSettings"
-      @discard="discard"
+      @discard="discardChanges"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, shallowRef } from 'vue'
-import { ElMessage } from 'element-plus'
+import {
+  computed,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  reactive,
+  shallowRef,
+  useTemplateRef,
+} from 'vue'
+import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Check } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
@@ -135,7 +153,9 @@ const userLoaded = shallowRef(initialCachedUsername !== '')
 const saving = shallowRef(false)
 const loadError = shallowRef<SettingsFeedback | null>(null)
 const originalUsername = shallowRef(initialCachedUsername)
+const formRef = useTemplateRef<FormInstance>('formRef')
 let mounted = true
+let pageActive = true
 
 const formData = reactive<UserSettings>({
   username: initialCachedUsername,
@@ -155,6 +175,12 @@ const {
   }),
 })
 
+const discardChanges = () => {
+  if (discard()) {
+    formRef.value?.clearValidate()
+  }
+}
+
 if (initialCachedUsername !== '') {
   markSaved({ username: initialCachedUsername, password: '', confirmPassword: '' })
 }
@@ -169,32 +195,52 @@ const canSubmit = computed(
   () => userLoaded.value && !initialLoading.value && !saving.value && hasCredentialChanges.value,
 )
 
-// 表单验证
-const validateForm = (): boolean => {
-  const usernameError = validateUsername(formData.username)
-  if (usernameError) {
-    ElMessage.error(usernameError)
-    return false
-  }
+const formRules: FormRules = {
+  username: [
+    {
+      validator: (_rule, value: string, callback) => {
+        const usernameError = validateUsername(value ?? '')
+        callback(usernameError ? new Error(usernameError) : undefined)
+      },
+      trigger: 'blur',
+    },
+  ],
+  password: [
+    {
+      validator: (_rule, value: string, callback) => {
+        if (value) {
+          const passwordError = validatePassword(value)
+          callback(passwordError ? new Error(passwordError) : undefined)
+          return
+        }
+        if (formData.confirmPassword) {
+          callback(new Error('请输入密码'))
+          return
+        }
+        callback()
+      },
+      trigger: 'blur',
+    },
+  ],
+  confirmPassword: [
+    {
+      validator: (_rule, value: string, callback) => {
+        if (formData.password !== (value ?? '')) {
+          callback(new Error('两次输入的密码不一致'))
+          return
+        }
+        callback()
+      },
+      trigger: 'blur',
+    },
+  ],
+}
 
-  if (formData.password) {
-    const passwordError = validatePassword(formData.password)
-    if (passwordError) {
-      ElMessage.error(passwordError)
-      return false
-    }
-  }
-
-  if (!formData.password && formData.confirmPassword) {
-    ElMessage.error('请输入密码')
-    return false
-  }
-
-  if (formData.password !== formData.confirmPassword) {
-    ElMessage.error('两次输入的密码不一致')
-    return false
-  }
-
+const validateFormFallback = (): boolean => {
+  if (validateUsername(formData.username)) return false
+  if (formData.password && validatePassword(formData.password)) return false
+  if (!formData.password && formData.confirmPassword) return false
+  if (formData.password !== formData.confirmPassword) return false
   return true
 }
 
@@ -203,10 +249,13 @@ const saveSettings = async () => {
   if (!canSubmit.value) {
     return
   }
-  closeSettingsNotification('user-settings')
-  if (!validateForm()) {
+  const valid = formRef.value?.validate
+    ? await formRef.value.validate().catch(() => false)
+    : validateFormFallback()
+  if (!valid || !pageActive) {
     return
   }
+  closeSettingsNotification('user-settings')
 
   try {
     saving.value = true
@@ -216,12 +265,14 @@ const saveSettings = async () => {
       username: savedUsername,
       new_password: formData.password,
     })
+    if (!pageActive) return
 
     formData.username = savedUsername
     formData.confirmPassword = ''
     formData.password = ''
     originalUsername.value = savedUsername
     markSaved({ username: savedUsername, password: '', confirmPassword: '' })
+    formRef.value?.clearValidate()
     if (result.data === true) {
       authStore.clearAuth()
       const message = [result.message?.trim(), ...result.warnings, '已退出登录']
@@ -243,6 +294,7 @@ const saveSettings = async () => {
       )
     }
   } catch (error) {
+    if (!pageActive) return
     const failure = parseHttpError(error, {
       publicMessages: userSettingsPublicMessages,
       fallbackMessage: '保存用户设置失败',
@@ -258,7 +310,7 @@ const saveSettings = async () => {
       { scope: 'user-settings' },
     )
   } finally {
-    saving.value = false
+    if (mounted) saving.value = false
   }
 }
 
@@ -267,8 +319,19 @@ onMounted(() => {
   void loadCurrentUsername()
 })
 
+onActivated(() => {
+  pageActive = true
+})
+
+onDeactivated(() => {
+  pageActive = false
+  closeSettingsNotification('user-settings')
+})
+
 onBeforeUnmount(() => {
   mounted = false
+  pageActive = false
+  closeSettingsNotification('user-settings')
 })
 
 // 加载当前用户名
@@ -288,14 +351,14 @@ const loadCurrentUsername = async () => {
   userLoaded.value = false
   try {
     const user = await fetchCurrentUser(http)
-    if (!mounted) return
+    if (!pageActive) return
     const loadedUsername = user.username.trim()
     formData.username = loadedUsername
     originalUsername.value = loadedUsername
     userLoaded.value = true
     markSaved({ username: originalUsername.value, password: '', confirmPassword: '' })
   } catch (error) {
-    if (!mounted) return
+    if (!pageActive) return
     userLoaded.value = false
     originalUsername.value = ''
     resetDirty()

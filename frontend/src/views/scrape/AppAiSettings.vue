@@ -69,8 +69,9 @@
         <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
           <template #actions>
             <el-button
+              size="large"
               :loading="testing"
-              :disabled="loading"
+              :disabled="loading || testing"
               :icon="Refresh"
               @click="testConnection"
             >
@@ -78,14 +79,21 @@
             </el-button>
             <el-button
               type="primary"
+              size="large"
               :loading="loading"
-              :disabled="loading || !settingsLoaded"
+              :disabled="loading || testing || !settingsLoaded"
               :icon="Check"
               @click="saveSettings"
             >
               保存设置
             </el-button>
-            <el-button v-if="!settingsLoaded" :loading="loading" @click="fetchAiSettings">
+            <el-button
+              v-if="!settingsLoaded"
+              size="large"
+              :loading="loading"
+              :disabled="testing"
+              @click="fetchAiSettings"
+            >
               重试加载
             </el-button>
           </template>
@@ -111,7 +119,7 @@
     <SettingsDirtyBar
       :dirty="isDirty"
       :saving="loading"
-      :save-disabled="!settingsLoaded"
+      :save-disabled="!settingsLoaded || testing"
       @save="saveSettings"
       @discard="discardChanges"
     />
@@ -119,8 +127,17 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, onMounted, computed, useTemplateRef } from 'vue'
-import { ElMessage, type FormInstance } from 'element-plus'
+import {
+  reactive,
+  ref,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  useTemplateRef,
+  watch,
+} from 'vue'
+import type { FormInstance, FormRules } from 'element-plus'
 import { Check, Refresh } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
@@ -160,6 +177,8 @@ const settingsLoaded = ref(false)
 const testing = ref(false)
 const loadError = ref<SettingsFeedback | null>(null)
 const formRef = useTemplateRef<FormInstance>('formRef')
+let mounted = true
+let pageActive = true
 
 // 表单数据
 const formData = reactive<AiSettings>({
@@ -176,42 +195,76 @@ const discardChanges = () => {
 }
 
 // 动态表单验证规则
-const formRules = computed(() => {
-  return {
-    aiBaseUrl: [
-      {
-        message: '请输入 API 接口地址',
-        trigger: 'blur',
+const formRules: FormRules = {
+  aiApiKey: [
+    {
+      validator: (_rule, value: string, callback) => {
+        const key = (value ?? '').trim()
+        if (formData.aiModelName.trim() && !key) {
+          callback(new Error('如果填写了模型名称，必须填写 API Key'))
+          return
+        }
+        if (formData.aiBaseUrl.trim() && !key) {
+          callback(new Error('如果填写了 API 接口地址，必须填写模型名称和 API Key'))
+          return
+        }
+        callback()
       },
-    ],
-    aiApiKey: [
-      {
-        message: '请输入 API Key',
-        trigger: 'blur',
+      trigger: 'blur',
+    },
+  ],
+  aiModelName: [
+    {
+      validator: (_rule, value: string, callback) => {
+        if (formData.aiBaseUrl.trim() && !(value ?? '').trim()) {
+          callback(new Error('如果填写了 API 接口地址，必须填写模型名称和 API Key'))
+          return
+        }
+        callback()
       },
-    ],
-    aiModelName: [
-      {
-        message: '请输入模型名称',
-        trigger: 'blur',
-      },
-    ],
-  }
+      trigger: 'blur',
+    },
+  ],
+}
+
+watch([() => formData.aiBaseUrl, () => formData.aiApiKey, () => formData.aiModelName], () => {
+  formRef.value?.clearValidate(['aiApiKey', 'aiModelName'])
 })
+
+const clearNotifications = () => {
+  closeSettingsNotification(saveScope)
+  closeSettingsNotification(testScope)
+}
 
 // 页面挂载时获取当前设置
 onMounted(async () => {
   await fetchAiSettings()
 })
 
+onActivated(() => {
+  pageActive = true
+})
+
+onDeactivated(() => {
+  pageActive = false
+  clearNotifications()
+})
+
+onBeforeUnmount(() => {
+  mounted = false
+  pageActive = false
+  clearNotifications()
+})
+
 // 获取 AI 设置
 async function fetchAiSettings() {
-  if (loading.value) return
+  if (loading.value || testing.value) return
   try {
     loading.value = true
     loadError.value = null
     closeSettingsNotification(saveScope)
     const settings = await getAiSettings(http)
+    if (!pageActive) return
     formData.aiBaseUrl = settings.ai_base_url || ''
     formData.aiApiKey = settings.ai_api_key || ''
     formData.aiModelName = settings.ai_model_name || ''
@@ -219,6 +272,7 @@ async function fetchAiSettings() {
     settingsLoaded.value = true
     markSaved()
   } catch (error) {
+    if (!pageActive) return
     resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '获取 AI 设置失败，请稍后重试',
@@ -232,7 +286,7 @@ async function fetchAiSettings() {
       description: parsed.message,
     }
   } finally {
-    loading.value = false
+    if (mounted) loading.value = false
   }
 }
 
@@ -245,23 +299,16 @@ const buildSettingsPayload = () => ({
 
 // 保存 AI 设置
 async function saveSettings() {
-  if (!settingsLoaded.value || loading.value) return
-  if (!(await formRef.value?.validate().catch(() => false))) return
+  if (!settingsLoaded.value || loading.value || testing.value) return
+  if (!(await formRef.value?.validate().catch(() => false)) || !pageActive) return
   try {
-    if (formData.aiModelName && !formData.aiApiKey) {
-      ElMessage.error('如果填写了模型名称，必须填写 API Key')
-      return
-    }
-    if (formData.aiBaseUrl && (!formData.aiApiKey || !formData.aiModelName)) {
-      ElMessage.error('如果填写了 API 接口地址，必须填写模型名称和 API Key')
-      return
-    }
     loading.value = true
     loadError.value = null
     closeSettingsNotification(saveScope)
 
     const payload = buildSettingsPayload()
     const result = await saveAiSettings(http, payload)
+    if (!pageActive) return
     markSaved({
       aiBaseUrl: payload.ai_base_url,
       aiApiKey: payload.ai_api_key,
@@ -280,6 +327,7 @@ async function saveSettings() {
       { scope: saveScope },
     )
   } catch (error) {
+    if (!pageActive) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存 AI 设置失败，请稍后重试',
       publicMessages: scrapeSettingsPublicMessages,
@@ -291,18 +339,20 @@ async function saveSettings() {
       { scope: saveScope },
     )
   } finally {
-    loading.value = false
+    if (mounted) loading.value = false
   }
 }
 
 // 测试 AI 连通性
 async function testConnection() {
-  if (!(await formRef.value?.validate().catch(() => false))) return
+  if (loading.value || testing.value) return
+  if (!(await formRef.value?.validate().catch(() => false)) || !pageActive) return
   try {
     testing.value = true
     closeSettingsNotification(testScope)
 
     const result = await testAiConnection(http, buildSettingsPayload())
+    if (!pageActive) return
 
     notifySettingsFeedback(
       {
@@ -315,6 +365,7 @@ async function testConnection() {
       { scope: testScope },
     )
   } catch (error) {
+    if (!pageActive) return
     const parsed = parseHttpError(error, {
       fallbackMessage: 'AI 服务连通性测试失败，请检查设置',
       publicMessages: scrapeSettingsPublicMessages,
@@ -326,7 +377,7 @@ async function testConnection() {
       { scope: testScope },
     )
   } finally {
-    testing.value = false
+    if (mounted) testing.value = false
   }
 }
 </script>

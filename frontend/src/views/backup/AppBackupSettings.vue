@@ -82,6 +82,7 @@
           <template #actions>
             <el-button
               type="primary"
+              size="large"
               :icon="Check"
               :loading="configSaving"
               :disabled="!configLoaded || configLoading"
@@ -89,7 +90,12 @@
             >
               保存配置
             </el-button>
-            <el-button v-if="!configLoaded" :loading="configLoading" @click="loadBackupConfig">
+            <el-button
+              v-if="!configLoaded"
+              size="large"
+              :loading="configLoading"
+              @click="loadBackupConfig"
+            >
               重试加载
             </el-button>
           </template>
@@ -115,7 +121,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onBeforeUnmount, onMounted, watch, shallowRef, useTemplateRef } from 'vue'
+import {
+  ref,
+  reactive,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  watch,
+  shallowRef,
+  useTemplateRef,
+} from 'vue'
 import { Check } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
@@ -158,6 +174,7 @@ const cronTimesLoading = ref(false)
 const cronError = ref('')
 const backupCustomCron = shallowRef('')
 const loadError = ref<SettingsFeedback | null>(null)
+let mounted = true
 let pageActive = true
 const cronRequestGate = createActiveRequestGate(() => pageActive)
 let cronTimer: ReturnType<typeof setTimeout> | undefined
@@ -215,7 +232,7 @@ const loadBackupConfig = async () => {
       }
     }
   } finally {
-    if (pageActive) configLoading.value = false
+    if (mounted) configLoading.value = false
   }
 }
 
@@ -257,7 +274,7 @@ const saveConfig = async () => {
       )
     }
   } finally {
-    if (pageActive) configSaving.value = false
+    if (mounted) configSaving.value = false
   }
 }
 
@@ -312,10 +329,23 @@ onMounted(() => {
   loadBackupConfig()
 })
 
-onBeforeUnmount(() => {
+onActivated(() => {
+  pageActive = true
+})
+
+onDeactivated(() => {
   pageActive = false
   cronRequestGate.invalidate()
   clearTimeout(cronTimer)
+  closeSettingsNotification('backup-settings')
+})
+
+onBeforeUnmount(() => {
+  mounted = false
+  pageActive = false
+  cronRequestGate.invalidate()
+  clearTimeout(cronTimer)
+  closeSettingsNotification('backup-settings')
 })
 </script>
 

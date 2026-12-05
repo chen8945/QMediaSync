@@ -5,7 +5,7 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useHttpClient } from '@/http/client'
 import { Check } from '@element-plus/icons-vue'
-import { onMounted, reactive, shallowRef } from 'vue'
+import { onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, shallowRef } from 'vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
@@ -29,6 +29,8 @@ const { isMobile: checkIsMobile } = useDeviceType()
 const loading = shallowRef(false)
 const configLoaded = shallowRef(false)
 const loadError = shallowRef<SettingsFeedback | null>(null)
+let mounted = true
+let pageActive = true
 const LOG_ROTATION_LIMITS = {
   maxSizeMB: { min: 1, max: 1024 },
   maxBackups: { min: 1, max: 100 },
@@ -101,6 +103,7 @@ async function fetchLogSetting() {
   try {
     loading.value = true
     const settings = await fetchLogSettings(http)
+    if (!pageActive) return
     formData.level = normalizeLevel(settings.level)
     formData.maxSizeMB = normalizeNumber(settings.maxSizeMB, 10)
     formData.maxBackups = normalizeNumber(settings.maxBackups, 15)
@@ -108,6 +111,7 @@ async function fetchLogSetting() {
     configLoaded.value = true
     markSaved()
   } catch (error) {
+    if (!pageActive) return
     resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '获取日志设置失败，请稍后重试',
@@ -121,7 +125,7 @@ async function fetchLogSetting() {
       description: parsed.message,
     }
   } finally {
-    loading.value = false
+    if (mounted) loading.value = false
   }
 }
 
@@ -149,6 +153,7 @@ async function saveLogSetting() {
       maxBackups: formData.maxBackups,
       maxAgeDays: formData.maxAgeDays,
     })
+    if (!pageActive) return
     formData.level = normalizeLevel(settings.level)
     formData.maxSizeMB = normalizeNumber(settings.maxSizeMB, formData.maxSizeMB)
     formData.maxBackups = normalizeNumber(settings.maxBackups, formData.maxBackups)
@@ -165,6 +170,7 @@ async function saveLogSetting() {
       { scope: 'log-settings' },
     )
   } catch (error) {
+    if (!pageActive) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存日志设置失败，请稍后重试',
       publicMessages: systemSettingsPublicMessages,
@@ -180,12 +186,27 @@ async function saveLogSetting() {
       { scope: 'log-settings' },
     )
   } finally {
-    loading.value = false
+    if (mounted) loading.value = false
   }
 }
 
 onMounted(() => {
   void fetchLogSetting()
+})
+
+onActivated(() => {
+  pageActive = true
+})
+
+onDeactivated(() => {
+  pageActive = false
+  closeSettingsNotification('log-settings')
+})
+
+onBeforeUnmount(() => {
+  mounted = false
+  pageActive = false
+  closeSettingsNotification('log-settings')
 })
 </script>
 
@@ -277,6 +298,7 @@ onMounted(() => {
           <template #actions>
             <el-button
               type="primary"
+              size="large"
               :icon="Check"
               :loading="loading"
               :disabled="!configLoaded"
@@ -284,7 +306,12 @@ onMounted(() => {
             >
               保存设置
             </el-button>
-            <el-button v-if="!configLoaded" :loading="loading" @click="fetchLogSetting">
+            <el-button
+              v-if="!configLoaded"
+              size="large"
+              :loading="loading"
+              @click="fetchLogSetting"
+            >
               重新加载
             </el-button>
           </template>

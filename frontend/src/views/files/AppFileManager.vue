@@ -403,6 +403,7 @@ import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { getFileType, getFileIconByName } from '@/utils/fileIconUtils'
 import { formatFileSize } from '@/utils/fileSizeUtils'
 import { formatDateTime } from '@/utils/timeUtils'
+import { showOperationResult } from '@/utils/operationFeedback'
 import {
   copyFiles,
   createDirectory,
@@ -1259,10 +1260,11 @@ const showFileResult = (
   fallback: string,
   type: 'success' | 'info' = 'success',
 ) => {
-  const message = result.message?.trim() || fallback
-  if (result.warnings.length) ElMessage.warning([message, ...result.warnings].join('；'))
-  else if (type === 'info') ElMessage.info(message)
-  else ElMessage.success(message)
+  if (type === 'info' && !result.warnings.length) {
+    ElMessage.info(result.message?.trim() || fallback)
+    return
+  }
+  showOperationResult(result, fallback)
 }
 
 async function handleDeleteItem(item: FileSystemItem) {

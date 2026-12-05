@@ -1,6 +1,12 @@
 import axios, { AxiosError, CanceledError, type AxiosInstance } from 'axios'
 import { isVNode, nextTick } from 'vue'
-import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import {
+  DOMWrapper,
+  enableAutoUnmount,
+  flushPromises,
+  mount,
+  type VueWrapper,
+} from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import {
   ElMessage,
@@ -102,6 +108,20 @@ const click = async (wrapper: VueWrapper, label: string) => {
   await button!.trigger('click')
   await flushPromises()
 }
+const visibleConfirmPopovers = () =>
+  new DOMWrapper(document.body)
+    .findAll('.qms-inline-confirm')
+    .filter((popover) => popover.isVisible())
+const confirmInlineRecordDelete = async (wrapper: VueWrapper) => {
+  await click(wrapper, '删除')
+  await vi.waitFor(() => expect(visibleConfirmPopovers()).toHaveLength(1))
+  const confirmButton = visibleConfirmPopovers()[0]!
+    .findAll('button')
+    .find((button) => button.text() === '确定删除')
+  expect(confirmButton, '确定删除').toBeDefined()
+  await confirmButton!.trigger('click')
+  await flushPromises()
+}
 const selectFile = async (wrapper: VueWrapper) => {
   const uploadOption = wrapper
     .findAll('.el-segmented__item')
@@ -134,6 +154,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   closeSettingsNotification()
+  document.body.innerHTML = ''
   vi.clearAllTimers()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -493,23 +514,23 @@ describe('备份页面失败反馈', () => {
   })
 
   it('备份记录分页受请求代次保护，删除受行级防重入锁保护，卸载后旧失败静默', async () => {
-    const page1 = Array.from({ length: 20 }, (_, idx) => ({
+    const page1 = Array.from({ length: 3 }, (_, idx) => ({
       ...record,
       id: idx + 1,
       file_path: `/backups/p1-${idx + 1}.zip`,
     }))
     const { wrapper, read, reply } = await setup(AppBackupRecords, page1)
 
-    // 行级删除防重入锁
+    // 行级删除防重入锁（经 InlineConfirmPopover 确认）
     const pendingDelete = createDeferred<APIResponse<unknown>>()
     reply.mockReturnValueOnce(pendingDelete.promise)
     const firstDeleteBtn = () =>
       wrapper.findAll('button').find((button) => button.text() === '删除')!
-    await firstDeleteBtn().trigger('click')
-    await flushPromises()
+    await confirmInlineRecordDelete(wrapper)
     expect(firstDeleteBtn().attributes('disabled')).toBeDefined()
     await firstDeleteBtn().trigger('click')
     await flushPromises()
+    expect(visibleConfirmPopovers()).toHaveLength(0)
     expect(reply).toHaveBeenCalledTimes(1)
     pendingDelete.resolve({ status: 200, message: '', data: null })
     await flushPromises()
@@ -555,6 +576,32 @@ describe('备份页面失败反馈', () => {
     await flushPromises()
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
+
+  it.each(['button', 'escape'] as const)(
+    '备份记录删除就地确认气泡通过 %s 取消，不触发删除也不调用 ElMessageBox.confirm',
+    async (mode) => {
+      const { wrapper, reply } = await setup(AppBackupRecords)
+      vi.mocked(ElMessageBox.confirm).mockClear()
+      const deleteBtn = () => wrapper.findAll('button').find((button) => button.text() === '删除')!
+
+      await deleteBtn().trigger('click')
+      await flushPromises()
+      await vi.waitFor(() => expect(visibleConfirmPopovers()).toHaveLength(1))
+      if (mode === 'button') {
+        await visibleConfirmPopovers()[0]!
+          .findAll('button')
+          .find((button) => button.text() === '取消')!
+          .trigger('click')
+      } else {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      }
+      await flushPromises()
+      await vi.waitFor(() => expect(visibleConfirmPopovers()).toHaveLength(0))
+
+      expect(reply).not.toHaveBeenCalled()
+      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+    },
+  )
 
   it('上传备份文件信息卡使用无硬格线 .qms-detail-card 风格，文件列表表格含 .qms-table', async () => {
     const { wrapper } = await setup(AppBackupRestore)
@@ -643,7 +690,8 @@ describe('备份页面失败反馈', () => {
       instance: '/request-errors/ComponentTestFailure0001',
     })
     read.mockClear()
-    await click(wrapper, label)
+    if (label === '删除') await confirmInlineRecordDelete(wrapper)
+    else await click(wrapper, label)
     await vi.advanceTimersByTimeAsync(2000)
     expect(poll).not.toHaveBeenCalled()
     expect(read).not.toHaveBeenCalled()
@@ -765,7 +813,7 @@ describe('备份页面失败反馈', () => {
     expect(read).not.toHaveBeenCalled()
   })
 
-  it('手动备份请求在途卸载时仍启动全局进度轮询，但不再调度延迟列表刷新', async () => {
+  it('手动备份请求在途卸载时仍启动全局进度轮询，但不再调度延迟列表刷新且跳过提示', async () => {
     const { wrapper, reply, read, poll } = await setup(AppBackupRecords)
     const pending = createDeferred<APIResponse<unknown>>()
     reply.mockReturnValueOnce(pending.promise)
@@ -773,10 +821,179 @@ describe('备份页面失败反馈', () => {
     const button = wrapper.findAll('button').find((entry) => entry.text() === '手动备份')!
     await button.trigger('click')
     wrapper.unmount()
-    pending.resolve({ status: 200, message: '', data: null })
+    pending.resolve({ status: 200, message: '手动备份已启动', data: null })
     await flushPromises()
     expect(poll).toHaveBeenCalledWith('backup', expect.anything())
+    expect(ElMessage.success).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(2500)
     expect(read).not.toHaveBeenCalled()
+  })
+
+  it('手动备份、下载与恢复确认在途卸载时保持视图侧静默，服务端恢复已受理仍保留进度轮询', async () => {
+    // 1. AppBackupRecords: 手动备份失败在途卸载静默
+    const manualFailed = await setup(AppBackupRecords)
+    const manualPending = createDeferred<APIResponse<unknown>>()
+    manualFailed.reply.mockReturnValueOnce(manualPending.promise)
+    await manualFailed.wrapper
+      .findAll('button')
+      .find((entry) => entry.text() === '手动备份')!
+      .trigger('click')
+    manualFailed.wrapper.unmount()
+    manualPending.resolve({
+      status: 500,
+      message: '备份启动失败',
+      data: null,
+      error_code: 'TEST_REQUEST_FAILED',
+      instance: '/request-errors/ComponentTestFailure0001',
+    })
+    await flushPromises()
+    expect(manualFailed.poll).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+
+    // 2. AppBackupRecords: 下载备份在途卸载后不触发下载链接或错误提示
+    for (const outcome of ['success', 'failure'] as const) {
+      const dl = await setup(AppBackupRecords)
+      const createURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:unmounted')
+      const pending = createDeferred<unknown>()
+      dl.read.mockImplementationOnce(() => pending.promise)
+      await dl.wrapper
+        .findAll('button')
+        .find((entry) => entry.text() === '下载')!
+        .trigger('click')
+      dl.wrapper.unmount()
+      if (outcome === 'success') {
+        pending.resolve(new Blob(['PK']))
+      } else {
+        pending.resolve(
+          new Blob(
+            [
+              JSON.stringify({
+                status: 404,
+                data: null,
+                message: '备份记录不存在',
+                error_code: 'BACKUP_NOT_FOUND',
+                instance: '/request-errors/ComponentTestFailure0001',
+              }),
+            ],
+            { type: 'application/json' },
+          ),
+        )
+      }
+      await flushPromises()
+      expect(createURL).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      createURL.mockRestore()
+    }
+
+    const clearMessages = () => {
+      vi.mocked(ElMessage.info).mockClear()
+      vi.mocked(ElMessage.success).mockClear()
+      vi.mocked(ElMessage.warning).mockClear()
+      vi.mocked(ElMessage.error).mockClear()
+    }
+
+    // 3. AppBackupRecords: 恢复确认框在途卸载后不发起恢复；恢复请求已受理卸载保留全局进度轮询但跳过提示
+    clearMessages()
+    const confirmPending = createDeferred<MessageBoxData>()
+    vi.mocked(ElMessageBox.confirm).mockReturnValueOnce(confirmPending.promise)
+    const recConfirm = await setup(AppBackupRecords)
+    await recConfirm.wrapper
+      .findAll('button')
+      .find((entry) => entry.text() === '恢复')!
+      .trigger('click')
+    recConfirm.wrapper.unmount()
+    confirmPending.resolve('confirm' as MessageBoxData)
+    await flushPromises()
+    expect(recConfirm.reply).not.toHaveBeenCalled()
+    expect(recConfirm.poll).not.toHaveBeenCalled()
+    expect(ElMessage.info).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+
+    for (const outcome of ['success', 'failure'] as const) {
+      clearMessages()
+      const recRestore = await setup(AppBackupRecords)
+      const pending = createDeferred<APIResponse<unknown>>()
+      recRestore.reply.mockReturnValueOnce(pending.promise)
+      await recRestore.wrapper
+        .findAll('button')
+        .find((entry) => entry.text() === '恢复')!
+        .trigger('click')
+      await flushPromises()
+      clearMessages()
+      recRestore.wrapper.unmount()
+      pending.resolve(
+        outcome === 'success'
+          ? { status: 202, message: '恢复已启动', data: { restore_receipt: 'rec-unmount' } }
+          : {
+              status: 500,
+              message: '恢复失败',
+              data: null,
+              error_code: 'TEST_REQUEST_FAILED',
+              instance: '/request-errors/ComponentTestFailure0001',
+            },
+      )
+      await flushPromises()
+      if (outcome === 'success') {
+        expect(recRestore.poll).toHaveBeenCalledWith('restore', expect.anything(), 'rec-unmount')
+        expect(ElMessage.success).not.toHaveBeenCalled()
+        expect(ElMessage.warning).not.toHaveBeenCalled()
+      } else {
+        expect(recRestore.poll).not.toHaveBeenCalled()
+        expect(ElMessage.error).not.toHaveBeenCalled()
+      }
+    }
+
+    // 4. AppBackupRestore: 确认框在途卸载不触发上传/恢复；上传恢复已受理卸载保留轮询并跳过提示与文件清理
+    clearMessages()
+    const restoreConfirmPending = createDeferred<MessageBoxData>()
+    vi.mocked(ElMessageBox.confirm).mockReturnValueOnce(restoreConfirmPending.promise)
+    const restoreConfirm = await setup(AppBackupRestore)
+    await selectFile(restoreConfirm.wrapper)
+    await restoreConfirm.wrapper
+      .findAll('button')
+      .find((entry) => entry.text() === '开始恢复')!
+      .trigger('click')
+    restoreConfirm.wrapper.unmount()
+    restoreConfirmPending.resolve('confirm' as MessageBoxData)
+    await flushPromises()
+    expect(restoreConfirm.reply).not.toHaveBeenCalled()
+    expect(restoreConfirm.poll).not.toHaveBeenCalled()
+    expect(ElMessage.info).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+
+    for (const outcome of ['success', 'failure'] as const) {
+      clearMessages()
+      const uploadRestore = await setup(AppBackupRestore)
+      await selectFile(uploadRestore.wrapper)
+      const pending = createDeferred<APIResponse<unknown>>()
+      uploadRestore.reply.mockReturnValueOnce(pending.promise)
+      await uploadRestore.wrapper
+        .findAll('button')
+        .find((entry) => entry.text() === '开始恢复')!
+        .trigger('click')
+      await flushPromises()
+      clearMessages()
+      uploadRestore.wrapper.unmount()
+      pending.resolve(
+        outcome === 'success'
+          ? { status: 202, message: '上传恢复已启动', data: { restore_receipt: 'up-unmount' } }
+          : {
+              status: 500,
+              message: '上传恢复失败',
+              data: null,
+              error_code: 'TEST_REQUEST_FAILED',
+              instance: '/request-errors/ComponentTestFailure0001',
+            },
+      )
+      await flushPromises()
+      if (outcome === 'success') {
+        expect(uploadRestore.poll).toHaveBeenCalledWith('restore', expect.anything(), 'up-unmount')
+        expect(ElMessage.success).not.toHaveBeenCalled()
+        expect(ElMessage.info).not.toHaveBeenCalled()
+      } else {
+        expect(uploadRestore.poll).not.toHaveBeenCalled()
+        expect(ElMessage.error).not.toHaveBeenCalled()
+      }
+    }
   })
 })

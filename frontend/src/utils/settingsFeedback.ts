@@ -1,4 +1,5 @@
 import { ElNotification, type NotificationHandle } from 'element-plus'
+import { registerSettingsFeedbackCloser } from '@/utils/settingsFeedbackRegistry'
 
 export interface SettingsFeedback {
   title: string
@@ -14,6 +15,29 @@ export interface SettingsNotificationOptions {
 export const SHORT_SUCCESS_DURATION_MS = 3500
 export const LONG_SUCCESS_DURATION_MS = 5500
 export const LONG_DESCRIPTION_THRESHOLD = 28
+
+const DESKTOP_NOTIFICATION_OFFSET = 4
+const MOBILE_BREAKPOINT_PX = 768
+const MOBILE_MIN_NOTIFICATION_OFFSET = 56
+const MOBILE_HEADER_GAP_PX = 12
+const ELEMENT_NOTIFICATION_GAP_PX = 16
+
+const getNotificationOffset = (): number => {
+  if (typeof window === 'undefined' || window.innerWidth > MOBILE_BREAKPOINT_PX) {
+    return DESKTOP_NOTIFICATION_OFFSET
+  }
+  const mobileHeader = document.querySelector<HTMLElement>('.qms-mobile-header')
+  if (mobileHeader) {
+    const rect = mobileHeader.getBoundingClientRect()
+    if (rect.bottom > 0) {
+      return Math.max(
+        MOBILE_MIN_NOTIFICATION_OFFSET,
+        Math.ceil(rect.bottom) + MOBILE_HEADER_GAP_PX - ELEMENT_NOTIFICATION_GAP_PX,
+      )
+    }
+  }
+  return MOBILE_MIN_NOTIFICATION_OFFSET
+}
 
 const activeScopedNotifications = new Map<string, NotificationHandle>()
 
@@ -57,7 +81,7 @@ export function notifySettingsFeedback(
     position: 'top-right',
     showClose: true,
     customClass: `qms-settings-notification qms-settings-notification--${feedback.type}`,
-    offset: 4,
+    offset: getNotificationOffset(),
     onClose: () => {
       if (!initialized) {
         closedDuringInit = true
@@ -93,3 +117,5 @@ export function closeSettingsNotification(scope?: string): void {
     closeHandleSafely(handle)
   }
 }
+
+registerSettingsFeedbackCloser(() => closeSettingsNotification())

@@ -68,14 +68,16 @@
           <span>{{ menu.meta.title }}</span>
         </el-menu-item>
       </template>
-      <!-- 使用帮助 -->
-      <el-menu-item index="help" @click="openHelp">
-        <el-icon>
+    </el-menu>
+
+    <div class="qms-sidebar-help">
+      <button type="button" class="qms-sidebar-help-btn" @click="openHelp">
+        <el-icon class="qms-sidebar-help-btn__icon" :size="16" aria-hidden="true">
           <QuestionFilled />
         </el-icon>
         <span>使用帮助</span>
-      </el-menu-item>
-    </el-menu>
+      </button>
+    </div>
 
     <!-- 方案 A：左下角单色极简用户单行 + 零依赖原生就地退出确认气泡 -->
     <div ref="userAreaRef" class="qms-sidebar-user">
@@ -325,6 +327,9 @@ watch(activeParentMenuIndex, (index) => {
 
 const openHelp = () => {
   window.open('https://github.com/chen8945/QMediaSync/wiki', '_blank', 'noopener,noreferrer')
+  if (props.isMobile && props.isMenuOpen) {
+    emit('closeMenu')
+  }
 }
 
 const closeLogoutConfirm = (restoreFocus = false) => {
@@ -616,6 +621,37 @@ onUnmounted(() => {
   pointer-events: none;
 }
 
+.qms-sidebar-help {
+  flex: 0 0 auto;
+  padding: 0 10px 8px;
+}
+
+.qms-sidebar-help-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 36px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: var(--qms-radius-control, 10px);
+  background: transparent;
+  font: inherit;
+  font-size: 13.5px;
+  color: var(--qms-text-regular, var(--el-text-color-regular));
+  text-align: left;
+  cursor: pointer;
+}
+
+.qms-sidebar-help-btn:hover {
+  background-color: var(--qms-bg-hover, rgba(0, 0, 0, 0.042));
+}
+
+.qms-sidebar-help-btn__icon {
+  flex: 0 0 auto;
+  font-size: 16px;
+}
+
 .el-aside .el-collapse-transition-enter-active {
   transition: none;
   animation: submenu-fade var(--submenu-fade-in) ease-out;
@@ -675,6 +711,15 @@ onUnmounted(() => {
   .mobile-aside .el-sub-menu__title > .el-icon:not(.el-sub-menu__icon-arrow) {
     width: 22px;
     margin-right: 10px;
+  }
+
+  .mobile-aside .qms-sidebar-help-btn {
+    height: 48px;
+    gap: 10px;
+  }
+
+  .mobile-aside .qms-sidebar-help-btn__icon {
+    width: 22px;
   }
 }
 

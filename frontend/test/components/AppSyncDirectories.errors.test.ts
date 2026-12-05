@@ -6,6 +6,8 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppSyncDirectories from '@/views/sync/AppSyncDirectories.vue'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
+import EntityCard from '@/components/common/EntityCard.vue'
+import DirectoryRelationDialog from '@/components/sync/DirectoryRelationDialog.vue'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
 import type { APIResponse } from '@/api/types'
@@ -26,7 +28,14 @@ vi.mock('@/composables/useRealtimeEvents', () => ({
   ) => events.set(name, { update, reconnect }),
 }))
 const DialogStub = defineComponent({
-  props: { modelValue: Boolean },
+  props: {
+    modelValue: Boolean,
+    closeOnClickModal: Boolean,
+    closeOnPressEscape: Boolean,
+    showClose: Boolean,
+    beforeClose: Function,
+  },
+  emits: ['update:modelValue'],
   template: '<section v-if="modelValue" role="dialog"><slot /><slot name="footer" /></section>',
 })
 const rejection = (code: string, status = 403) =>
@@ -200,8 +209,7 @@ describe('同步目录列表请求行为', () => {
         warnings: [warning],
       })
       await act(action)
-      expect(wrapper.find('.is-waiting').exists()).toBe(true)
-      expect(wrapper.find('.is-running').exists()).toBe(false)
+      expect(wrapper.getComponent(EntityCard).props('statusTone')).toBe('waiting')
       expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(`${message}；${warning}`)
       expect(ElMessage.success).not.toHaveBeenCalled()
     },
@@ -224,8 +232,7 @@ describe('同步目录列表请求行为', () => {
       expect(ElMessageBox.confirm).not.toHaveBeenCalled()
       expect(reply).toHaveBeenCalledOnce()
       expect(wrapper.find('.directory-card').exists()).toBe(true)
-      expect(wrapper.find('.is-running').exists()).toBe(false)
-      expect(wrapper.find('.is-waiting').exists()).toBe(false)
+      expect(wrapper.getComponent(EntityCard).props('statusTone')).toBe('idle')
       expect(getReply).toHaveBeenCalledTimes(reads)
       expect(ElMessage.success).not.toHaveBeenCalled()
       expect(ElMessage.error).toHaveBeenCalledOnce()
@@ -310,7 +317,7 @@ describe('同步目录列表请求行为', () => {
     await flushPromises()
     oldStatus.resolve(relationSuccess({ list: [{ id: 12, is_running: 2 }], total: 1 }))
     await flushPromises()
-    expect(wrapper.get('.directory-card').classes()).not.toContain('is-running')
+    expect(wrapper.getComponent(EntityCard).props('statusTone')).toBe('idle')
     const lateStatus = createDeferred<APIResponse<unknown>>()
     getReply.mockReturnValueOnce(lateStatus.promise)
     refreshStatus({})
@@ -350,11 +357,11 @@ describe('同步目录列表请求行为', () => {
     const { wrapper, reply, act, confirmStop } = await mountDirectories()
     reply.mockResolvedValueOnce({ status: 200, message: '', data: { is_running: 2 } })
     await act('增量同步')
-    expect(wrapper.get('.directory-card').classes()).toContain('is-running')
+    expect(wrapper.getComponent(EntityCard).props('statusTone')).toBe('running')
     vi.mocked(ElMessage.success).mockClear()
     reply.mockRejectedValueOnce(rejection('REQUEST_ORIGIN_INVALID'))
     await confirmStop()
-    expect(wrapper.get('.directory-card').classes()).toContain('is-running')
+    expect(wrapper.getComponent(EntityCard).props('statusTone')).toBe('running')
     expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining('访问地址校验失败'))
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
@@ -428,24 +435,24 @@ describe('同步目录列表请求行为', () => {
     update({ sync_path_id: 12, sync_id: 1, sequence: 2, is_running: 2, event_time: 10 })
     update({ sync_path_id: 12, sync_id: 1, sequence: 1, is_running: 0, event_time: 9 })
     await flushPromises()
-    expect(wrapper.get('.directory-card').classes()).toContain('is-running')
+    expect(wrapper.getComponent(EntityCard).props('statusTone')).toBe('running')
     getReply.mockRejectedValueOnce(rejection('REQUEST_ORIGIN_INVALID'))
     events.get('sync_task_created')!.reconnect!()
     await flushPromises()
     expect(wrapper.find('.directory-card').exists()).toBe(true)
-    expect(wrapper.get('.directory-card').classes()).toContain('is-running')
+    expect(wrapper.getComponent(EntityCard).props('statusTone')).toBe('running')
   })
   it('停止响应成功只表示请求已受理，等待实时状态确认停止', async () => {
     const { wrapper, confirmStop } = await mountDirectories(2)
     await confirmStop()
     expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     expect(ElMessage.success).toHaveBeenCalledWith('已请求停止同步任务')
-    expect(wrapper.get('.directory-card').classes()).toContain('is-running')
+    expect(wrapper.getComponent(EntityCard).props('statusTone')).toBe('running')
     events
       .get('sync_task_updated')!
       .update({ sync_path_id: 12, sync_id: 1, sequence: 1, is_running: 0 })
     await flushPromises()
-    expect(wrapper.get('.directory-card').classes()).not.toContain('is-running')
+    expect(wrapper.getComponent(EntityCard).props('statusTone')).toBe('idle')
   })
 
   it.each(['button', 'escape'] as const)(
@@ -530,7 +537,7 @@ describe('同步目录列表请求行为', () => {
       config.url.endsWith('/sync/path/start'),
     )!
     expect(JSON.parse(startWrite[0].data)).toEqual({ id: 102 })
-    expect(wrapper.get('.directory-card').classes()).toContain('is-waiting')
+    expect(wrapper.getComponent(EntityCard).props('statusTone')).toBe('waiting')
     expect(getReply).toHaveBeenCalledTimes(initialReads)
   })
 
@@ -690,7 +697,7 @@ describe('同步目录列表请求行为', () => {
         event_time: 100,
       })
       await flushPromises()
-      expect(wrapper.get('.directory-card').classes()).toContain('is-running')
+      expect(wrapper.getComponent(EntityCard).props('statusTone')).toBe('running')
       update({
         sync_path_id: 12,
         sync_id: 2,
@@ -700,7 +707,7 @@ describe('同步目录列表请求行为', () => {
         event_time: 99,
       })
       await flushPromises()
-      expect(wrapper.get('.directory-card').classes()).not.toContain('is-running')
+      expect(wrapper.getComponent(EntityCard).props('statusTone')).toBe('idle')
     },
   )
 
@@ -715,16 +722,48 @@ describe('同步目录列表请求行为', () => {
       ledger_status: 'completed',
     })
     await flushPromises()
-    expect(wrapper.get('.directory-card').classes()).toContain('is-running')
+    expect(wrapper.getComponent(EntityCard).props('statusTone')).toBe('running')
   })
 
   it.each([4, 5, 6])('新终态 %s 恢复目录的可启动状态', async (status) => {
     const { wrapper } = await mountDirectories(2)
     events.get('sync_task_updated')!.update({ sync_path_id: 12, sync_id: 1, sequence: 1, status })
     await flushPromises()
-    expect(wrapper.get('.directory-card').classes()).not.toContain('is-running')
+    expect(wrapper.getComponent(EntityCard).props('statusTone')).toBe('idle')
     expect(wrapper.find('button[aria-label="停止同步"]').exists()).toBe(false)
   })
+
+  it.each(['delete', 'fullStart', 'start', 'stop', 'scan', 'cron'] as const)(
+    '页面卸载后在途 %s 操作不再提示或刷新列表',
+    async (action) => {
+      const pending = createDeferred<APIResponse<unknown>>()
+      const { wrapper, reply, getReply, act, confirmDelete, confirmStop } = await mountDirectories(
+        action === 'stop' ? 2 : 0,
+      )
+      const readsBefore = getReply.mock.calls.length
+      reply.mockReturnValueOnce(pending.promise)
+
+      if (action === 'delete') await confirmDelete()
+      else if (action === 'fullStart') await act('全量同步')
+      else if (action === 'start') await act('增量同步')
+      else if (action === 'stop') await confirmStop()
+      else if (action === 'scan') await act('目录监控扫描')
+      else {
+        await wrapper.get('[role="switch"]').trigger('click')
+        await flushPromises()
+      }
+
+      wrapper.unmount()
+      pending.resolve(action === 'cron' ? relationFailure() : relationSuccess({ is_running: 2 }))
+      await flushPromises()
+
+      expect(getReply).toHaveBeenCalledTimes(readsBefore)
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.warning).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(console.error).not.toHaveBeenCalled()
+    },
+  )
 })
 
 describe('同步目录关联窗口请求归属', () => {
@@ -915,7 +954,8 @@ describe('同步目录关联窗口请求归属', () => {
     await dialogButton(wrapper, '确定').trigger('click')
     await flushPromises()
     expect(reply).toHaveBeenCalledOnce()
-    await dialogButton(wrapper, '取消').trigger('click')
+    wrapper.getComponent(DirectoryRelationDialog).vm.$emit('update:modelValue', false)
+    await flushPromises()
     await act('关联刮削目录', 1)
     expect(dialogButton(wrapper, '确定').classes()).not.toContain('is-loading')
     wrapper.getComponent(ElSelect).vm.$emit('update:modelValue', [7])
@@ -989,5 +1029,42 @@ describe('同步目录关联窗口请求归属', () => {
     await act('关联刮削目录')
     const dialog = wrapper.getComponent(DialogStub)
     expect(dialog.attributes('width')).toBe('min(500px, calc(100vw - 32px))')
+  })
+
+  it('保存关联期间锁定弹窗关闭方式，结束后恢复可关闭', async () => {
+    const { wrapper, reply, act } = await mountDirectories()
+    const save = createDeferred<APIResponse<unknown>>()
+    reply.mockReturnValueOnce(save.promise)
+
+    await act('关联刮削目录')
+    const dialog = wrapper.getComponent(DialogStub)
+    expect(dialog.props('closeOnClickModal')).toBe(false)
+    expect(dialog.props('closeOnPressEscape')).toBe(true)
+    expect(dialog.props('showClose')).toBe(true)
+
+    await dialogButton(wrapper, '确定').trigger('click')
+    await flushPromises()
+
+    expect(dialog.props('closeOnPressEscape')).toBe(false)
+    expect(dialog.props('showClose')).toBe(false)
+    expect(dialogButton(wrapper, '取消').attributes('disabled')).toBeDefined()
+    const done = vi.fn()
+    ;(dialog.props('beforeClose') as (fn: () => void) => void)(done)
+    expect(done).not.toHaveBeenCalled()
+    await dialogButton(wrapper, '取消').trigger('click')
+    dialog.vm.$emit('update:modelValue', false)
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+
+    save.resolve(relationFailure())
+    await flushPromises()
+    expect(dialog.props('closeOnPressEscape')).toBe(true)
+    expect(dialog.props('showClose')).toBe(true)
+    expect(dialogButton(wrapper, '取消').attributes('disabled')).toBeUndefined()
+    ;(dialog.props('beforeClose') as (fn: () => void) => void)(done)
+    expect(done).toHaveBeenCalledOnce()
+    await dialogButton(wrapper, '取消').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
   })
 })

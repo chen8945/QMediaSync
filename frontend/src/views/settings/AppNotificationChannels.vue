@@ -63,7 +63,7 @@
 
           <div class="channel-card-body">
             <div class="channel-meta">
-              <span class="meta-item">
+              <span class="meta-item qms-tabular">
                 <el-icon><Clock /></el-icon>
                 {{ formatDateTime(channel.created_at) }}
               </span>
@@ -138,7 +138,7 @@
     <el-dialog
       v-model="createDialogVisible"
       title="添加通知渠道"
-      :width="checkIsMobile ? '95%' : '600px'"
+      width="min(600px, calc(100vw - 32px))"
       :close-on-click-modal="false"
       :close-on-press-escape="!creating"
       :show-close="!creating"
@@ -210,7 +210,7 @@
     <el-dialog
       v-model="rulesDialogVisible"
       :title="`${currentChannel?.channel_name} - 通知规则`"
-      :width="checkIsMobile ? '95%' : '600px'"
+      width="min(600px, calc(100vw - 32px))"
       top="5vh"
     >
       <el-table class="qms-table" :data="currentRules" v-loading="rulesLoading">
@@ -240,7 +240,7 @@
     <el-dialog
       v-model="editDialogVisible"
       :title="`编辑渠道 - ${editingChannel?.channel_name}`"
-      :width="checkIsMobile ? '95%' : '600px'"
+      width="min(600px, calc(100vw - 32px))"
       :close-on-click-modal="false"
       :close-on-press-escape="!updating"
       :show-close="!updating"
@@ -303,6 +303,7 @@ import {
 import type { SettingsSaveResult } from '@/api/types'
 import { useHttpClient } from '@/http/client'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
+import { showOperationResult } from '@/utils/operationFeedback'
 import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
@@ -358,10 +359,15 @@ const currentChannel = ref<NotificationChannel | null>(null)
 const currentRules = ref<NotificationRule[]>([])
 const rulesLoading = ref(false)
 let isActive = true
+const channelsRequestGate = createActiveRequestGate(() => isActive)
 const rulesRequestGate = createActiveRequestGate(() => isActive && rulesDialogVisible.value)
 const editRequestGate = createActiveRequestGate(() => isActive)
 const createSubmitGate = createActiveRequestGate(() => isActive && createDialogVisible.value)
 const editSubmitGate = createActiveRequestGate(() => isActive && editDialogVisible.value)
+const invalidateRulesRequest = () => {
+  rulesRequestGate.invalidate()
+  rulesLoading.value = false
+}
 const invalidateEditRequest = () => {
   editRequestGate.invalidate()
   editLoading.value = false
@@ -374,7 +380,7 @@ const invalidateEditSubmit = () => {
   editSubmitGate.invalidate()
   updating.value = false
 }
-watch(rulesDialogVisible, () => rulesRequestGate.invalidate(), { flush: 'sync' })
+watch(rulesDialogVisible, () => invalidateRulesRequest(), { flush: 'sync' })
 watch(
   createDialogVisible,
   (visible) => {
@@ -394,7 +400,9 @@ watch(
 )
 onBeforeUnmount(() => {
   isActive = false
-  rulesRequestGate.invalidate()
+  channelsRequestGate.invalidate()
+  loading.value = false
+  invalidateRulesRequest()
   invalidateEditRequest()
   invalidateCreateSubmit()
   invalidateEditSubmit()
@@ -506,9 +514,12 @@ const channelFormModel = computed<NotificationChannelFormData>({
 
 // 加载渠道列表
 const loadChannels = async () => {
+  if (!isActive) return
+  const requestId = channelsRequestGate.next()
   loading.value = true
   try {
     const data = await fetchNotificationChannels(http)
+    if (!channelsRequestGate.isCurrent(requestId)) return
     channels.value = data.map((channel: NotificationChannel): ChannelWithStatus => ({
       ...channel,
       _switching: false,
@@ -516,9 +527,12 @@ const loadChannels = async () => {
       _deleting: false,
     }))
   } catch (error: unknown) {
+    if (!channelsRequestGate.isCurrent(requestId)) return
     reportError(error, '加载通知渠道失败')
   } finally {
-    loading.value = false
+    if (channelsRequestGate.isCurrent(requestId)) {
+      loading.value = false
+    }
   }
 }
 
@@ -559,6 +573,7 @@ const resetChannelForm = () => {
 
 // 显示编辑对话框
 const showEditDialog = async (channel: NotificationChannel) => {
+  if (!isActive) return
   const requestId = editRequestGate.next()
   editingChannel.value = channel
   editLoading.value = true
@@ -633,9 +648,7 @@ const showEditDialog = async (channel: NotificationChannel) => {
 }
 
 const showSaveResult = (result: SettingsSaveResult, successMessage: string) => {
-  if (result.warnings.length)
-    ElMessage.warning([result.message?.trim(), ...result.warnings].filter(Boolean).join('；'))
-  else ElMessage.success(result.message?.trim() || successMessage)
+  showOperationResult(result, successMessage, { includeFallbackWithWarnings: false })
 }
 
 // 创建渠道
@@ -763,17 +776,21 @@ const createChannel = async () => {
 
 // 切换渠道状态
 const toggleChannelStatus = async (channel: ChannelWithStatus) => {
-  if (channel._switching) return
+  if (!isActive || channel._switching) return
   channel._switching = true
   try {
     const result = await setNotificationChannelEnabled(http, channel.id, channel.is_enabled)
+    if (!isActive) return
     showSaveResult(result, channel.is_enabled ? '已启用' : '已禁用')
   } catch (error: unknown) {
+    if (!isActive) return
     // 恢复原状态
     channel.is_enabled = !channel.is_enabled
     reportError(error, '切换渠道状态失败')
   } finally {
-    channel._switching = false
+    if (isActive) {
+      channel._switching = false
+    }
   }
 }
 
@@ -859,35 +876,44 @@ const updateChannel = async () => {
 
 // 测试渠道
 const testChannel = async (channel: ChannelWithStatus) => {
-  if (channel._testing) return
+  if (!isActive || channel._testing) return
   channel._testing = true
   try {
     const result = await testNotificationChannel(http, channel.id)
+    if (!isActive) return
     showSaveResult(result, '测试消息已发送，请检查设备')
   } catch (error: unknown) {
+    if (!isActive) return
     reportError(error, '发送通知测试消息失败，请检查渠道配置或查看服务日志')
   } finally {
-    channel._testing = false
+    if (isActive) {
+      channel._testing = false
+    }
   }
 }
 
 // 删除渠道
 const deleteChannel = async (channel: ChannelWithStatus) => {
-  if (channel._deleting) return
+  if (!isActive || channel._deleting) return
   channel._deleting = true
   try {
     const result = await deleteNotificationChannel(http, channel.id)
+    if (!isActive) return
     showSaveResult(result, '删除成功')
-    loadChannels()
+    void loadChannels()
   } catch (error: unknown) {
+    if (!isActive) return
     reportError(error, '删除渠道失败')
   } finally {
-    channel._deleting = false
+    if (isActive) {
+      channel._deleting = false
+    }
   }
 }
 
 // 显示规则对话框
 const showRulesDialog = async (channel: NotificationChannel) => {
+  if (!isActive) return
   currentChannel.value = channel
   rulesDialogVisible.value = true
   await loadRules(channel.id)
@@ -914,7 +940,13 @@ const loadRules = async (channelId: number) => {
 
 // 更新规则
 const updateRule = async (rule: RuleWithStatus) => {
-  if (rule._updating) return
+  if (!isActive || rule._updating) return
+  const isCurrentRuleContext = () =>
+    isActive &&
+    rulesDialogVisible.value &&
+    currentChannel.value?.id === rule.channel_id &&
+    currentRules.value.includes(rule)
+  if (!isCurrentRuleContext()) return
   rule._updating = true
   try {
     const result = await saveNotificationRule(http, {
@@ -922,14 +954,17 @@ const updateRule = async (rule: RuleWithStatus) => {
       event_type: rule.event_type,
       is_enabled: rule.is_enabled,
     })
-
+    if (!isCurrentRuleContext()) return
     showSaveResult(result, '更新成功')
   } catch (error: unknown) {
+    if (!isCurrentRuleContext()) return
     // 恢复原状态
     rule.is_enabled = !rule.is_enabled
     reportError(error, '更新通知规则失败')
   } finally {
-    rule._updating = false
+    if (isCurrentRuleContext()) {
+      rule._updating = false
+    }
   }
 }
 
@@ -1083,42 +1118,6 @@ onMounted(() => {
 
 .channel-card-actions :deep(.el-button + .el-button) {
   margin-left: 0;
-}
-
-/* 管理卡片辅助工具按钮：与 EntityCard 统一无框 30px 灰底圆形图标按钮，仅在悬停/聚焦显示语义色。 */
-.channel-card-actions :deep(.el-button.qms-card-tool) {
-  --el-button-size: 30px;
-  flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
-  min-width: 30px;
-  padding: 0;
-  margin-left: 0;
-  font-size: 14px;
-  color: var(--qms-text-secondary);
-  background-color: var(--qms-bg-grouped);
-  border-color: transparent;
-}
-
-.channel-card-actions :deep(.el-button.qms-card-tool:hover:not(.is-disabled)),
-.channel-card-actions :deep(.el-button.qms-card-tool:focus-visible:not(.is-disabled)) {
-  color: var(--qms-brand);
-  background-color: var(--qms-brand-soft);
-  border-color: transparent;
-}
-
-.channel-card-actions :deep(.el-button.qms-card-tool--danger:hover:not(.is-disabled)),
-.channel-card-actions :deep(.el-button.qms-card-tool--danger:focus-visible:not(.is-disabled)) {
-  color: var(--qms-danger);
-  background-color: var(--qms-danger-soft);
-  border-color: transparent;
-}
-
-.channel-card-actions :deep(.el-button.qms-card-tool.is-disabled) {
-  color: var(--qms-text-muted);
-  background-color: var(--qms-bg-grouped);
-  border-color: transparent;
-  opacity: 0.55;
 }
 
 .channel-type-selector-wrapper {

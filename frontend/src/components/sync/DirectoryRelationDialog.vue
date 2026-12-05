@@ -4,7 +4,7 @@ export interface DirectoryRelationOption {
   label: string
 }
 
-defineProps<{
+const props = defineProps<{
   modelValue: boolean
   selectedIds: number[]
   title: string
@@ -25,6 +25,26 @@ const emit = defineEmits<{
   reload: []
   save: []
 }>()
+
+const handleBeforeClose = (done: () => void) => {
+  if (props.saving) return
+  done()
+}
+
+const handleVisibleUpdate = (visible: boolean) => {
+  if (!visible && props.saving) return
+  emit('update:modelValue', visible)
+}
+
+const handleCancel = () => {
+  if (props.saving) return
+  emit('update:modelValue', false)
+}
+
+const handleSave = () => {
+  if (!props.ready || props.saving) return
+  emit('save')
+}
 </script>
 
 <template>
@@ -33,7 +53,10 @@ const emit = defineEmits<{
     :title="title"
     width="min(500px, calc(100vw - 32px))"
     :close-on-click-modal="false"
-    @update:model-value="emit('update:modelValue', $event)"
+    :close-on-press-escape="!saving"
+    :show-close="!saving"
+    :before-close="handleBeforeClose"
+    @update:model-value="handleVisibleUpdate"
   >
     <div class="relation-dialog-content">
       <p class="dialog-tip">{{ tip }}</p>
@@ -67,9 +90,14 @@ const emit = defineEmits<{
     </div>
     <template #footer>
       <span class="dialog-footer">
-        <el-button @click="emit('update:modelValue', false)">取消</el-button>
-        <el-button v-if="loadFailed" @click="emit('reload')">重新加载</el-button>
-        <el-button type="primary" :loading="saving" :disabled="!ready" @click="emit('save')">
+        <el-button :disabled="saving" @click="handleCancel">取消</el-button>
+        <el-button v-if="loadFailed" :disabled="saving" @click="emit('reload')">重新加载</el-button>
+        <el-button
+          type="primary"
+          :loading="saving"
+          :disabled="!ready || saving"
+          @click="handleSave"
+        >
           确定
         </el-button>
       </span>

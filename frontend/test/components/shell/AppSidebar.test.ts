@@ -3,7 +3,7 @@ import { Cloudy, Setting } from '@element-plus/icons-vue'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElPagination } from 'element-plus'
 import { createPinia, setActivePinia } from 'pinia'
-import { h } from 'vue'
+import { defineComponent, h } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -116,6 +116,9 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     vi.stubGlobal('innerWidth', 390)
     const wrapper = await mountApp('/accounts')
 
+    const mainEl = wrapper.get('.qms-main')
+    expect(mainEl.attributes('inert')).toBeUndefined()
+
     const menuButton = wrapper.get('button[aria-controls="mobile-navigation"]')
     expect(menuButton.attributes('aria-label')).toBe('打开菜单')
     expect(menuButton.attributes('aria-expanded')).toBe('false')
@@ -123,6 +126,10 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     await menuButton.trigger('click')
     expect(menuButton.attributes('aria-label')).toBe('关闭菜单')
     expect(menuButton.attributes('aria-expanded')).toBe('true')
+    expect(mainEl.attributes('inert')).toBeDefined()
+
+    await menuButton.trigger('click')
+    expect(mainEl.attributes('inert')).toBeUndefined()
 
     const userMenuTrigger = wrapper.get('[aria-label="打开用户菜单"]')
     const userMenuSelector = '[role="menu"][aria-label="用户菜单"]'
@@ -306,26 +313,47 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
       .find((button) => button.text().trim() === '退出登录')!
     await logoutStep1.trigger('click')
 
-    // 原地切为两段式确认，尚未触发登出
-    const confirmBox = userMenu.get('[role="alertdialog"]')
+    // 原地切为两段式确认，alertdialog 不嵌套在 role="menu" 内，且焦点移入取消按钮、尚未触发登出
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.user-menu-popover [role="menu"]').exists()).toBe(false)
+    const confirmBox = wrapper.get('.user-menu-popover [role="alertdialog"]')
+    expect(confirmBox.element.closest('[role="menu"]')).toBeNull()
     expect(confirmBox.text()).toContain('确认退出登录？')
     expect(logoutSpy).not.toHaveBeenCalled()
 
-    // 点击取消回到一步菜单
+    // 取消按钮获得焦点；点击取消回到一步菜单并恢复焦点到用户按钮
     const cancelBtn = confirmBox
       .findAll('button')
       .find((button) => button.text().trim() === '取消')!
+    expect(document.activeElement).toBe(cancelBtn.element)
     await cancelBtn.trigger('click')
-    expect(userMenu.find('[role="alertdialog"]').exists()).toBe(false)
-    expect(userMenu.text()).toContain('退出登录')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    const restoredMenu = wrapper.get('[role="menu"][aria-label="用户菜单"]')
+    expect(restoredMenu.text()).toContain('退出登录')
+    expect(document.activeElement).toBe(wrapper.get('.user-btn').element)
+
+    // Esc 关闭用户菜单时同样恢复焦点到用户按钮
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.user-menu-popover').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('.user-btn').element)
+
+    // 路由切换自动关闭已打开的用户菜单
+    await wrapper.get('[aria-label="打开用户菜单"]').trigger('click')
+    expect(wrapper.find('.user-menu-popover').exists()).toBe(true)
+    await router.push('/settings/user')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.user-menu-popover').exists()).toBe(false)
 
     // 再次进入并确认退出
-    await userMenu
+    await wrapper.get('[aria-label="打开用户菜单"]').trigger('click')
+    await wrapper
+      .get('[role="menu"][aria-label="用户菜单"]')
       .findAll('button')
       .find((button) => button.text().trim() === '退出登录')!
       .trigger('click')
-    await userMenu
-      .get('[role="alertdialog"]')
+    await wrapper
+      .get('.user-menu-popover [role="alertdialog"]')
       .findAll('button')
       .find((button) => button.text().trim() === '确认退出')!
       .trigger('click')
@@ -334,6 +362,94 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     expect(logoutSpy).toHaveBeenCalledTimes(1)
     expect(document.body.querySelector('.el-message-box')).toBeNull()
     expect(router.currentRoute.value.path).toBe('/login')
+  })
+
+  it('侧边栏“使用帮助”渲染在 el-menu 之外，点击仅打开外链并关闭移动端抽屉，不触发路由跳转', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const router = await createTestRouter('/accounts')
+    const pushSpy = vi.spyOn(router, 'push')
+
+    const wrapper = mount(AppSidebar, {
+      props: {
+        isMobile: true,
+        isMenuOpen: true,
+        isDark: false,
+        username: 'admin',
+      },
+      global: {
+        plugins: [router, ElementPlus],
+      },
+    })
+
+    const helpButton = wrapper.get('button.qms-sidebar-help-btn')
+    expect(helpButton.attributes('type')).toBe('button')
+    expect(helpButton.text()).toContain('使用帮助')
+    expect(helpButton.element.closest('.el-menu')).toBeNull()
+
+    await helpButton.trigger('click')
+    await flushPromises()
+
+    expect(openSpy).toHaveBeenCalledWith(
+      'https://github.com/chen8945/QMediaSync/wiki',
+      '_blank',
+      'noopener,noreferrer',
+    )
+    expect(pushSpy).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.path).toBe('/accounts')
+    expect(wrapper.emitted('closeMenu')).toHaveLength(1)
+  })
+
+  it('App 通过 ComponentErrorBoundary 捕获页面渲染异常并支持重试恢复', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let shouldThrow = true
+    const ThrowingRoutePage = defineComponent({
+      setup() {
+        return () => {
+          if (shouldThrow) {
+            throw new Error('boom')
+          }
+          return h('div', { class: 'recovered-route-page' }, '正常渲染')
+        }
+      },
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: routes.getRoutes().map((route) => ({
+        path: route.path,
+        name: route.name,
+        meta: route.meta,
+        component: route.path === '/accounts' ? ThrowingRoutePage : { template: '<div />' },
+      })),
+    })
+    await router.push('/accounts')
+    await router.isReady()
+
+    const wrapper = mount(App, {
+      global: {
+        plugins: [createPinia(), router, ElementPlus],
+        provide: {
+          [httpKey]: {},
+        },
+        stubs: {
+          ElDialog: { template: '<div />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    const fallback = wrapper.get('[data-testid="component-error-boundary"]')
+    expect(fallback.attributes('role')).toBe('alert')
+    expect(fallback.text()).toContain('页面渲染出现异常')
+    expect(consoleErrorSpy).toHaveBeenCalled()
+
+    shouldThrow = false
+    const retryBtn = fallback.findAll('button').find((button) => button.text().trim() === '重试')!
+    await retryBtn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="component-error-boundary"]').exists()).toBe(false)
+    expect(wrapper.get('.recovered-route-page').text()).toBe('正常渲染')
   })
 })
 

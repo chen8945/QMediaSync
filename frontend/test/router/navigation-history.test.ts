@@ -1,13 +1,16 @@
 // @vitest-environment happy-dom
+import { ElNotification } from 'element-plus'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import router from '@/router'
 import { useAuthStore } from '@/stores/auth'
+import { closeSettingsNotification, notifySettingsFeedback } from '@/utils/settingsFeedback'
 import { hasAppBackHistory, navigateBackOrReplace } from '../../src/utils/navigation'
 
 describe('router history behavior', () => {
   afterEach(() => {
+    closeSettingsNotification()
     vi.restoreAllMocks()
   })
 
@@ -80,5 +83,33 @@ describe('router history behavior', () => {
     for (const route of pageRoutes) {
       expect(typeof route.components?.default, String(route.name)).toBe('object')
     }
+  })
+
+  it('路由切换完成后自动清理未关闭的设置浮动通知，被取消的导航保留原通知', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const authStore = useAuthStore(pinia)
+    authStore.login({ user: { id: '1', username: 'admin' }, csrfToken: 'csrf' })
+
+    await router.push('/settings/proxy')
+    await router.isReady()
+
+    const closeMock = vi.fn()
+    vi.spyOn(ElNotification, 'error').mockReturnValue({ close: closeMock })
+    notifySettingsFeedback(
+      { title: '保存失败', type: 'error', description: '持久化错误通知' },
+      { scope: 'proxy-settings' },
+    )
+
+    const removeBlocker = router.beforeEach(() => false)
+    try {
+      await router.push('/accounts')
+    } finally {
+      removeBlocker()
+    }
+    expect(closeMock).not.toHaveBeenCalled()
+
+    await router.push('/accounts')
+    expect(closeMock).toHaveBeenCalledTimes(1)
   })
 })

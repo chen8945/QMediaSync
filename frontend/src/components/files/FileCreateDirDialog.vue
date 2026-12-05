@@ -16,6 +16,7 @@
       :rules="createRules"
       :label-position="isMobile ? 'top' : 'right'"
       :label-width="isMobile ? 'auto' : '100px'"
+      @submit.prevent="handleConfirm"
     >
       <el-form-item label="文件夹名称" prop="name">
         <el-input

@@ -311,7 +311,7 @@ describe('Emby 设置请求反馈', () => {
       throw new AxiosError('private-library-key', 'ERR_NETWORK')
     })
     await wrapper
-      .findAll('.el-radio')
+      .findAll('.el-radio-button')
       .find((radio) => radio.text() === '指定媒体库')!
       .get('input')
       .setValue(true)

@@ -1,8 +1,19 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
-import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
+import CronPreviewInput, {
+  DEFAULT_CRON_PRESET_EXAMPLES,
+} from '@/components/common/CronPreviewInput.vue'
 
 describe('CronPreviewInput', () => {
+  it('导出 4 个标准 Cron 常用示例预设', () => {
+    expect(DEFAULT_CRON_PRESET_EXAMPLES).toHaveLength(4)
+    expect(DEFAULT_CRON_PRESET_EXAMPLES.map((item) => item.expr)).toEqual([
+      '0 0 * * *',
+      '0 */6 * * *',
+      '0 2 * * *',
+      '0 0 * * 0',
+    ])
+  })
   it('透传输入值与 blur/change 事件，展示示例与下次执行时间', async () => {
     const wrapper = mount(CronPreviewInput, {
       props: {

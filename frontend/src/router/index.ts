@@ -3,6 +3,7 @@ import { createQMediaSyncHashHistory } from './history'
 import { createAsyncRouteComponent } from './asyncRoute'
 import { useAuthStore } from '@/stores/auth'
 import { http } from '@/http/client'
+import { closeRegisteredSettingsNotifications } from '@/utils/settingsFeedbackRegistry'
 import type { PageMeta } from './pageMeta'
 
 const AppHome = createAsyncRouteComponent('AppHome', () => import('@/views/dashboard/AppHome.vue'))
@@ -794,9 +795,14 @@ router.beforeEach(async (to) => {
   return true
 })
 
-router.afterEach((to, _from, failure) => {
-  if (!failure && to.meta.title) {
-    document.title = `${to.meta.title} - QMediaSync`
+router.afterEach((to, from, failure) => {
+  if (!failure) {
+    if (to.fullPath !== from.fullPath) {
+      closeRegisteredSettingsNotifications()
+    }
+    if (to.meta.title) {
+      document.title = `${to.meta.title} - QMediaSync`
+    }
   }
 })
 

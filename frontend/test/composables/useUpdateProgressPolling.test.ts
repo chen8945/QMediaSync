@@ -595,4 +595,52 @@ describe('useUpdate 请求失败', () => {
     expect(ElMessage.error).toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  it('并发刷新版本列表时，较早返回的旧响应不覆盖新列表且不提前结束 loading', async () => {
+    const { update, wrapper } = await mountUpdate()
+    const firstList = deferred<{
+      status: number
+      data: {
+        status: number
+        data: Array<{ version: string; date: string; note: string; url: string }>
+      }
+    }>()
+    const secondList = deferred<{
+      status: number
+      data: {
+        status: number
+        data: Array<{ version: string; date: string; note: string; url: string }>
+      }
+    }>()
+
+    getMock.mockReturnValueOnce(firstList.promise).mockReturnValueOnce(secondList.promise)
+
+    const p1 = update.loadUpdateList(true)
+    const p2 = update.loadUpdateList(true)
+    expect(update.updateLoading.value).toBe(true)
+
+    secondList.resolve({
+      status: 200,
+      data: {
+        status: 200,
+        data: [{ version: 'v2.0.0', date: '', note: 'new', url: 'https://example.test/2.zip' }],
+      },
+    })
+    await p2
+    expect(update.updateLoading.value).toBe(false)
+    expect(update.updateList.value.map((item) => item.version)).toEqual(['v2.0.0'])
+
+    firstList.resolve({
+      status: 200,
+      data: {
+        status: 200,
+        data: [{ version: 'v1.0.0', date: '', note: 'old', url: 'https://example.test/1.zip' }],
+      },
+    })
+    await p1
+    expect(update.updateList.value.map((item) => item.version)).toEqual(['v2.0.0'])
+    expect(update.updateLoading.value).toBe(false)
+
+    wrapper.unmount()
+  })
 })

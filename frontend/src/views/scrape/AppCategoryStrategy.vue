@@ -25,28 +25,29 @@
         :key="`${activeTab}-${row.id}`"
       >
         <template #header>
-          <div class="card-header">
+          <div class="category-card-header">
             <div class="card-title">
               <el-tooltip :content="'ID：' + row.id" placement="bottom">
-                #{{ row.id }} {{ row.name }}
+                <span class="qms-tabular">#{{ row.id }}</span>
               </el-tooltip>
+              {{ row.name }}
             </div>
           </div>
         </template>
 
-        <div class="card-body">
-          <div class="info-item">
+        <div class="category-card-body">
+          <div class="category-info-item">
             <span class="info-label">{{ activeTab === 'movie' ? '语言：' : '国家或地区：' }}</span>
             <span class="info-value">{{ getRegionSummary(row) }}</span>
           </div>
-          <div class="info-item">
+          <div class="category-info-item">
             <span class="info-label">类别：</span>
             <span class="info-value">{{ getGenreSummary(row) }}</span>
           </div>
-          <div class="info-item">
+          <div class="category-info-item">
             <span class="info-label">创建时间：</span>
             <span class="info-value qms-tabular">{{
-              formatDateTime(row.created_at ? row.created_at : 0)
+              row.created_at ? formatDateTime(row.created_at) : ''
             }}</span>
           </div>
         </div>
@@ -106,6 +107,7 @@
         :rules="formRules"
         :label-position="isMobile ? 'top' : 'right'"
         :label-width="isMobile ? 'auto' : '100px'"
+        @submit.prevent="handleSubmit"
       >
         <el-form-item label="分类名称" prop="name">
           <el-input v-model="formData.name" placeholder="请输入分类名称" />
@@ -168,8 +170,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, useTemplateRef } from 'vue'
-import { ElMessage, ElMessageBox, type FormInstance } from 'element-plus'
+import { ref, reactive, computed, onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
+import { ElMessageBox, type FormInstance } from 'element-plus'
 import {
   deleteScrapeCategory,
   fetchScrapeCategories,
@@ -181,8 +183,11 @@ import {
   type ScrapeCategory,
   type ScrapeCategoryType,
 } from '@/api/scrapeCategories'
+import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
+import { showOperationResult } from '@/utils/operationFeedback'
+import { formatDateTime } from '@/utils/timeUtils'
 import { useHttpClient } from '@/http/client'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { Plus, Edit, Delete } from '@element-plus/icons-vue'
@@ -198,25 +203,14 @@ const editingType = ref<'movie' | 'tvshow'>('movie')
 const submitting = ref(false)
 const deletingId = ref<string | null>(null)
 let confirmingDelete = false
+let mounted = true
+const categoriesRequestGate = createActiveRequestGate(() => mounted)
 const formRef = useTemplateRef<FormInstance>('formRef')
 const http = useHttpClient()
 
 const getDeletingKey = (type: ScrapeCategoryType, id: number) => `${type}:${id}`
 const isDeletingCategory = (type: ScrapeCategoryType, id: number) =>
   deletingId.value === getDeletingKey(type, id)
-
-// 时间格式化函数
-const formatDateTime = (timestamp: number) => {
-  if (!timestamp) return ''
-  const date = new Date(timestamp * 1000) // 转换为毫秒
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  const hours = String(date.getHours()).padStart(2, '0')
-  const minutes = String(date.getMinutes()).padStart(2, '0')
-  const seconds = String(date.getSeconds()).padStart(2, '0')
-  return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`
-}
 
 const movieCategories = ref<ScrapeCategory[]>([])
 const tvshowCategories = ref<ScrapeCategory[]>([])
@@ -299,6 +293,7 @@ const handleTabChange = () => {
 }
 
 const reportError = (error: unknown, fallbackMessage: string, refreshAfterSuccess = false) => {
+  if (!mounted) return
   const messagePrefix = refreshAfterSuccess ? '操作已成功，但刷新分类列表失败' : undefined
   notifyHttpError(error, fallbackMessage, {
     fallbackMessage: messagePrefix ?? fallbackMessage,
@@ -309,41 +304,57 @@ const reportError = (error: unknown, fallbackMessage: string, refreshAfterSucces
 
 const loadLanguages = async () => {
   try {
-    languages.value = await fetchScrapeLanguages(http)
+    const data = await fetchScrapeLanguages(http)
+    if (!mounted) return
+    languages.value = data
   } catch (error) {
+    if (!mounted) return
     reportError(error, '加载语言列表失败')
   }
 }
 
 const loadCountries = async () => {
   try {
-    countries.value = await fetchScrapeCountries(http)
+    const data = await fetchScrapeCountries(http)
+    if (!mounted) return
+    countries.value = data
   } catch (error) {
+    if (!mounted) return
     reportError(error, '加载国家列表失败')
   }
 }
 
 const loadMovieGenres = async () => {
   try {
-    movieGenres.value = await fetchScrapeGenres(http, 'movie')
+    const data = await fetchScrapeGenres(http, 'movie')
+    if (!mounted) return
+    movieGenres.value = data
   } catch (error) {
+    if (!mounted) return
     reportError(error, '加载电影类别失败')
   }
 }
 
 const loadTvshowGenres = async () => {
   try {
-    tvshowGenres.value = await fetchScrapeGenres(http, 'tvshow')
+    const data = await fetchScrapeGenres(http, 'tvshow')
+    if (!mounted) return
+    tvshowGenres.value = data
   } catch (error) {
+    if (!mounted) return
     reportError(error, '加载电视剧类别失败')
   }
 }
 
 const loadCategories = async (refreshAfterSuccess = false) => {
+  if (!mounted) return
+  const requestId = categoriesRequestGate.next()
+  const type = activeTab.value
   try {
-    const type = activeTab.value
     // 按发起请求时的分类类型写回，避免切换页签后写入另一类列表。
-    const categories = (await fetchScrapeCategories(http, type)).map((item) => ({
+    const response = await fetchScrapeCategories(http, type)
+    if (!categoriesRequestGate.isCurrent(requestId)) return
+    const categories = response.map((item) => ({
       id: item.id,
       name: item.name,
       language_array: item.language_array || [],
@@ -358,6 +369,7 @@ const loadCategories = async (refreshAfterSuccess = false) => {
       tvshowCategories.value = categories
     }
   } catch (error) {
+    if (!categoriesRequestGate.isCurrent(requestId)) return
     reportError(error, '加载分类列表失败', refreshAfterSuccess)
   }
 }
@@ -391,7 +403,7 @@ const handleEdit = (type: 'movie' | 'tvshow', row: ScrapeCategory) => {
 
 const handleDelete = async (type: 'movie' | 'tvshow', id: number) => {
   const key = getDeletingKey(type, id)
-  if (confirmingDelete || deletingId.value !== null) return
+  if (!mounted || confirmingDelete || deletingId.value !== null) return
 
   try {
     confirmingDelete = true
@@ -401,22 +413,23 @@ const handleDelete = async (type: 'movie' | 'tvshow', id: number) => {
       type: 'warning',
     })
     confirmingDelete = false
+    if (!mounted) return
 
     if (deletingId.value !== null) return
     deletingId.value = key
 
     const result = await deleteScrapeCategory(http, type, id)
-    if (result.warnings.length > 0)
-      ElMessage.warning([result.message?.trim(), ...result.warnings].filter(Boolean).join('；'))
-    else ElMessage.success(result.message?.trim() || '删除成功')
+    if (!mounted) return
+    showOperationResult(result, '删除成功', { includeFallbackWithWarnings: false })
     await loadCategories(true)
   } catch (error: unknown) {
+    if (!mounted) return
     if (!isMessageBoxCancelError(error)) {
       reportError(error, '删除分类失败')
     }
   } finally {
     confirmingDelete = false
-    if (deletingId.value === key) {
+    if (mounted && deletingId.value === key) {
       deletingId.value = null
     }
   }
@@ -442,13 +455,14 @@ const handleDialogClose = () => {
 }
 
 const handleSubmit = async () => {
-  if (submitting.value || !formRef.value) return
+  if (!mounted || submitting.value || !formRef.value) return
 
   const action = dialogType.value === 'add' ? '添加' : '编辑'
   submitting.value = true
   try {
     // 表单校验失败由字段自身展示，避免把校验对象作为请求错误处理。
     if (!(await formRef.value.validate().catch(() => false))) return
+    if (!mounted) return
 
     const payload: ScrapeCategory = {
       id: dialogType.value === 'add' ? 0 : formData.id,
@@ -463,15 +477,17 @@ const handleSubmit = async () => {
     }
 
     const result = await saveScrapeCategory(http, editingType.value, payload)
-    if (result.warnings.length)
-      ElMessage.warning([result.message?.trim(), ...result.warnings].filter(Boolean).join('；'))
-    else ElMessage.success(result.message?.trim() || `${action}成功`)
+    if (!mounted) return
+    showOperationResult(result, `${action}成功`, { includeFallbackWithWarnings: false })
     dialogVisible.value = false
     await loadCategories(true)
   } catch (error: unknown) {
+    if (!mounted) return
     reportError(error, `${action}分类失败`)
   } finally {
-    submitting.value = false
+    if (mounted) {
+      submitting.value = false
+    }
   }
 }
 
@@ -484,6 +500,11 @@ onMounted(async () => {
     loadTvshowGenres(),
     loadCategories(),
   ])
+})
+
+onBeforeUnmount(() => {
+  mounted = false
+  categoriesRequestGate.invalidate()
 })
 </script>
 
@@ -499,7 +520,7 @@ onMounted(async () => {
   gap: 10px;
 }
 
-.card-header {
+.category-card-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -529,19 +550,19 @@ onMounted(async () => {
   border-color: var(--qms-border-strong);
 }
 
-.card-body {
+.category-card-body {
   padding: 6px 0;
   min-height: 120px;
 }
 
-.info-item {
+.category-info-item {
   display: flex;
   align-items: flex-start;
   margin-bottom: 10px;
   font-size: 13px;
 }
 
-.info-item:last-child {
+.category-info-item:last-child {
   margin-bottom: 0;
 }
 
@@ -567,42 +588,6 @@ onMounted(async () => {
 
 .card-actions :deep(.el-button + .el-button) {
   margin-left: 0;
-}
-
-/* 管理卡片辅助工具按钮：与 EntityCard 统一无框 30px 灰底圆形图标按钮，仅在悬停/聚焦显示语义色。 */
-.card-actions :deep(.el-button.qms-card-tool) {
-  --el-button-size: 30px;
-  flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
-  min-width: 30px;
-  padding: 0;
-  margin-left: 0;
-  font-size: 14px;
-  color: var(--qms-text-secondary);
-  background-color: var(--qms-bg-grouped);
-  border-color: transparent;
-}
-
-.card-actions :deep(.el-button.qms-card-tool:hover:not(.is-disabled)),
-.card-actions :deep(.el-button.qms-card-tool:focus-visible:not(.is-disabled)) {
-  color: var(--qms-brand);
-  background-color: var(--qms-brand-soft);
-  border-color: transparent;
-}
-
-.card-actions :deep(.el-button.qms-card-tool--danger:hover:not(.is-disabled)),
-.card-actions :deep(.el-button.qms-card-tool--danger:focus-visible:not(.is-disabled)) {
-  color: var(--qms-danger);
-  background-color: var(--qms-danger-soft);
-  border-color: transparent;
-}
-
-.card-actions :deep(.el-button.qms-card-tool.is-disabled) {
-  color: var(--qms-text-muted);
-  background-color: var(--qms-bg-grouped);
-  border-color: transparent;
-  opacity: 0.55;
 }
 
 .category-empty-state {

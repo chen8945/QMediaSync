@@ -445,4 +445,217 @@ describe('同步目录表单错误行为', () => {
     await flushPromises()
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
+
+  it.each(['success', 'failure'] as const)(
+    '保存期间卸载页面后，%s 响应不再触发提示或 router.replace 跳转',
+    async (outcome) => {
+      const { wrapper, saveReply, replace, submit } = await mountForm()
+      const pending = createDeferred<APIResponse<unknown>>()
+      saveReply.mockReturnValueOnce(pending.promise)
+
+      await submit()
+      wrapper.unmount()
+
+      if (outcome === 'success') {
+        pending.resolve({
+          status: 200,
+          message: '',
+          data: {
+            sync_path: { id: 12 },
+            directory_upload: { enabled: false, rules: [] },
+          },
+          warnings: ['不应弹出的警告'],
+        })
+      } else {
+        pending.resolve({
+          status: 500,
+          message: '不应弹出的失败',
+          data: null,
+          error_code: 'TEST_REQUEST_FAILED',
+          instance: '/request-errors/ComponentTestFailure0001',
+        })
+      }
+      await flushPromises()
+
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.warning).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(replace).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['directory', 'rules'] as const)(
+    '加载 %s 期间卸载页面后失败不弹出错误提示',
+    async (stage) => {
+      const pending = createDeferred<unknown>()
+      const getReply = vi.fn(async (url: string): Promise<unknown> => {
+        if (url.endsWith('/version'))
+          return {
+            status: 200,
+            data: { version: 'v1', date: '', isWindows: false, isRelease: false },
+          }
+        if (url.endsWith('/sync/path/12')) {
+          return stage === 'directory' ? pending.promise : { status: 200, data: directory }
+        }
+        if (url.endsWith('/directory-upload/rules')) {
+          return stage === 'rules' ? pending.promise : { status: 200, data: { list: [] } }
+        }
+        return { status: 200, data: [] }
+      })
+      const adapter = vi.fn(async (config) => {
+        const responseBody = await getReply(config.url)
+        return {
+          config,
+          status: (responseBody as { status: number }).status,
+          statusText: 'OK',
+          headers: {},
+          data: responseBody,
+        }
+      })
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: '/sync-directory/:id', component: { template: '<div />' } },
+          {
+            path: '/sync-directories',
+            name: 'sync-directories',
+            component: { template: '<div />' },
+          },
+        ],
+      })
+      await router.push('/sync-directory/12')
+      await router.isReady()
+      const wrapper = mount(AppSyncDirectoryForm, {
+        global: {
+          plugins: [router],
+          provide: { [httpKey]: axios.create({ adapter }) },
+          stubs: { PageHeader: true, DirectorySelector: SelectorStub, ElDialog: DialogStub },
+        },
+      })
+      await flushPromises()
+
+      wrapper.unmount()
+      pending.resolve({
+        status: 403,
+        message: '请求来源无效',
+        error_code: 'REQUEST_ORIGIN_INVALID',
+        data: null,
+        instance: '/request-errors/ComponentTestFailure0001',
+      })
+      await flushPromises()
+
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(console.error).not.toHaveBeenCalled()
+    },
+  )
+
+  it('快速切换同步源类型时账号列表不混用、不重复，且忽略过期失败与卸载后响应', async () => {
+    const first = createDeferred<unknown>()
+    const second = createDeferred<unknown>()
+    const third = createDeferred<unknown>()
+    let accountCall = 0
+    const getReply = vi.fn(async (url: string): Promise<unknown> => {
+      if (url.endsWith('/version'))
+        return {
+          status: 200,
+          data: { version: 'v1', date: '', isWindows: false, isRelease: false },
+        }
+      if (url.endsWith('/account/list')) {
+        accountCall += 1
+        if (accountCall === 1) return first.promise
+        if (accountCall === 2) return second.promise
+        return third.promise
+      }
+      return { status: 200, data: [] }
+    })
+    const adapter = vi.fn(async (config) => {
+      const responseBody = await getReply(config.url)
+      return {
+        config,
+        status: (responseBody as { status: number }).status,
+        statusText: 'OK',
+        headers: {},
+        data: responseBody,
+      }
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/sync-directory/add', component: { template: '<div />' } },
+        { path: '/sync-directories', name: 'sync-directories', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/sync-directory/add')
+    await router.isReady()
+    const wrapper = mount(AppSyncDirectoryForm, {
+      global: {
+        plugins: [router],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: { PageHeader: true, DirectorySelector: SelectorStub, ElDialog: DialogStub },
+      },
+    })
+    await flushPromises()
+
+    const sourceSelect = field(wrapper, '同步源类型').findComponent(ElSelect)
+    const switchSource = async (type: string) => {
+      sourceSelect.vm.$emit('update:modelValue', type)
+      sourceSelect.vm.$emit('change', type)
+      await nextTick()
+    }
+
+    // 快速切换 115 -> openlist -> 115，旧请求乱序返回或失败均不得污染当前账号列表
+    await switchSource('115')
+    await switchSource('openlist')
+    await switchSource('115')
+
+    third.resolve({
+      status: 200,
+      data: [
+        { id: 1, name: '115 最新账号', source_type: '115' },
+        { id: 2, name: 'OpenList 账号', source_type: 'openlist' },
+      ],
+    })
+    await flushPromises()
+
+    // 较早的 openlist 请求失败和较早的 115 请求晚到都不应覆盖或重复插入
+    second.resolve({
+      status: 403,
+      message: '请求来源无效',
+      error_code: 'REQUEST_ORIGIN_INVALID',
+      data: null,
+      instance: '/request-errors/ComponentTestFailure0001',
+    })
+    first.resolve({
+      status: 200,
+      data: [
+        { id: 1, name: '115 最新账号', source_type: '115' },
+        { id: 9, name: '115 旧账号', source_type: '115' },
+      ],
+    })
+    await flushPromises()
+
+    const accountSelect = field(wrapper, '网盘账号').findComponent(ElSelect)
+    expect(accountSelect.props('loading')).toBe(false)
+    const optionValues = accountSelect
+      .findAllComponents({ name: 'ElOption' })
+      .map((opt) => ({ label: opt.props('label'), value: opt.props('value') }))
+    expect(optionValues).toEqual([{ label: '115 最新账号', value: 1 }])
+    expect(ElMessage.error).not.toHaveBeenCalled()
+
+    // 卸载后在途账号查询失败保持静默
+    accountCall = 0
+    const unmountPending = createDeferred<unknown>()
+    getReply.mockImplementationOnce(async () => unmountPending.promise)
+    await switchSource('openlist')
+    wrapper.unmount()
+    unmountPending.resolve({
+      status: 403,
+      message: '请求来源无效',
+      error_code: 'REQUEST_ORIGIN_INVALID',
+      data: null,
+      instance: '/request-errors/ComponentTestFailure0001',
+    })
+    await flushPromises()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+  })
 })

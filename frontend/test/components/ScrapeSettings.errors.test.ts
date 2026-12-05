@@ -155,12 +155,11 @@ describe.each([
   })
 
   it('连通性测试保留服务端消息和警告，TMDB 仍使用布尔结果判断', async () => {
-    const { wrapper, reply, act } = await mountSettings(component)
+    const { reply, act } = await mountSettings(component)
     const message = '服务器确认测试连接结果'
     const warning = '测试连接需要人工检查'
     reply.mockResolvedValueOnce({ status: 200, data: true, message, warnings: [warning] })
     await act('测试连通性')
-    expect(wrapper.find('.test-status').exists()).toBe(false)
     expect(notifications.warning).toHaveBeenCalledTimes(1)
     const [call] = notifications.warning.mock.calls[0] as NotificationSpyCall
     expect(call).toMatchObject({ duration: 0, position: 'top-right', showClose: true })
@@ -404,6 +403,31 @@ describe.each([
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
   })
 
+  it('测试连通性与保存互斥禁用且底栏按钮使用 large 尺寸，卸载时关闭通知', async () => {
+    const { wrapper, reply } = await mountSettings(component)
+    const saveBtn = wrapper.findAll('button').find((button) => button.text() === '保存设置')!
+    const testBtn = wrapper.findAll('button').find((button) => button.text() === '测试连通性')!
+    expect(saveBtn.classes()).toContain('el-button--large')
+    expect(testBtn.classes()).toContain('el-button--large')
+
+    const pendingTest = createDeferred<APIResponse<unknown>>()
+    reply.mockReturnValueOnce(pendingTest.promise)
+    await testBtn.trigger('click')
+    await flushPromises()
+    expect(testBtn.attributes('disabled')).toBeDefined()
+    expect(saveBtn.attributes('disabled')).toBeDefined()
+
+    pendingTest.resolve({ status: 200, message: '', data: true })
+    await flushPromises()
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+    const handle = notifications.success.mock.results[0]!.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+
+    wrapper.unmount()
+    expect(handle.close).toHaveBeenCalledTimes(1)
+  })
+
   it('之前保存成功的计时器不会清除新的保存失败提示，且长描述采用 5500ms', async () => {
     const { reply, act } = await mountSettings(component)
     reply.mockResolvedValueOnce({
@@ -430,16 +454,30 @@ describe.each([
 })
 
 describe('AI 识别设置', () => {
-  it('保留模型名称与 API Key 的本地关联校验，不发送无效保存请求', async () => {
+  it('保留模型名称与 API Key 的本地关联校验，保存与测试均内联提示而不发送无效请求', async () => {
     const { wrapper, reply, act } = await mountSettings(AppAiSettings)
     await fieldInput(wrapper, 'API Key').setValue('')
     await act('保存设置')
     expect(reply).not.toHaveBeenCalled()
-    expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('如果填写了模型名称，必须填写 API Key')
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    await vi.waitFor(() =>
+      expect(wrapper.get('.el-form-item__error').text()).toContain(
+        '如果填写了模型名称，必须填写 API Key',
+      ),
+    )
     expect((fieldInput(wrapper, '模型名称').element as HTMLInputElement).value).toBe('model')
     expect(wrapper.find('.save-status').exists()).toBe(false)
     expect(notifications.error).not.toHaveBeenCalled()
     expect(notifications.success).not.toHaveBeenCalled()
+
+    await act('测试连通性')
+    expect(reply).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    await vi.waitFor(() =>
+      expect(wrapper.get('.el-form-item__error').text()).toContain(
+        '如果填写了模型名称，必须填写 API Key',
+      ),
+    )
   })
 
   it('业务失败展示字段原因与服务端测试失败原因', async () => {

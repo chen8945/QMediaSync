@@ -3,13 +3,8 @@
     <PageHeader>
       <template #actions>
         <div class="header-actions">
-          <el-button
-            type="primary"
-            class="add-btn"
-            :icon="Plus"
-            @click="showAddAccountDialog = true"
-          >
-            <span class="btn-text">添加账号</span>
+          <el-button type="primary" :icon="Plus" @click="showAddAccountDialog = true">
+            添加账号
           </el-button>
         </div>
       </template>
@@ -381,16 +376,20 @@ const showSaveResults = (results: SettingsSaveResult[], fallbackMessage: string)
 }
 
 const handleDelete = async (row: AccountRow) => {
-  if (row.deleting) return
+  if (!pageRequestGate.isCurrent(pageRequestId) || row.deleting) return
   row.deleting = true
   try {
     const result = await deleteAccount(http, row.account.id)
+    if (!pageRequestGate.isCurrent(pageRequestId)) return
     showSaveResults([result], '账号删除成功')
     loadAccounts()
   } catch (error) {
+    if (!pageRequestGate.isCurrent(pageRequestId)) return
     reportError(error, '删除账号失败')
   } finally {
-    row.deleting = false
+    if (pageRequestGate.isCurrent(pageRequestId)) {
+      row.deleting = false
+    }
   }
 }
 
@@ -400,12 +399,13 @@ const handleEdit = (account: CloudAccount) => {
 }
 
 const handleUpdateAccount = async (payload: EditAccountSubmitPayload) => {
-  if (editAccountLoading.value) return
+  if (!pageRequestGate.isCurrent(pageRequestId) || editAccountLoading.value) return
   editAccountLoading.value = true
   const results: SettingsSaveResult[] = []
   try {
     if (payload.openListConfig) {
       results.push(await saveOpenListAccount(http, payload.openListConfig))
+      if (!pageRequestGate.isCurrent(pageRequestId)) return
     }
 
     results.push(
@@ -415,11 +415,13 @@ const handleUpdateAccount = async (payload: EditAccountSubmitPayload) => {
         app_id_name: payload.app_id_name,
       }),
     )
+    if (!pageRequestGate.isCurrent(pageRequestId)) return
 
     showEditAccountDialog.value = false
     loadAccounts()
     showSaveResults(results, '账号更新成功')
   } catch (error) {
+    if (!pageRequestGate.isCurrent(pageRequestId)) return
     const savedMessage =
       results
         .map((result) => result.message?.trim())
@@ -433,27 +435,33 @@ const handleUpdateAccount = async (payload: EditAccountSubmitPayload) => {
         : undefined,
     })
   } finally {
-    editAccountLoading.value = false
+    if (pageRequestGate.isCurrent(pageRequestId)) {
+      editAccountLoading.value = false
+    }
   }
 }
 
 const handleAddAccount = async (submit: AddAccountSubmitPayload) => {
-  if (addAccountLoading.value) return
+  if (!pageRequestGate.isCurrent(pageRequestId) || addAccountLoading.value) return
   addAccountLoading.value = true
   try {
     const result =
       submit.kind === 'openlist'
         ? await saveOpenListAccount(http, submit.payload)
         : await createAccount(http, submit.payload)
+    if (!pageRequestGate.isCurrent(pageRequestId)) return
 
     showSaveResults([result], '添加账号成功')
     showAddAccountDialog.value = false
     loadAccounts()
     addFormResetSeed.value += 1
   } catch (error) {
+    if (!pageRequestGate.isCurrent(pageRequestId)) return
     reportError(error, '添加账号失败')
   } finally {
-    addAccountLoading.value = false
+    if (pageRequestGate.isCurrent(pageRequestId)) {
+      addAccountLoading.value = false
+    }
   }
 }
 

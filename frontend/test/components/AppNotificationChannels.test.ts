@@ -12,6 +12,7 @@ import {
 } from 'element-plus'
 import { defineComponent, h } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import ResponsiveIconButton from '@/components/common/ResponsiveIconButton.vue'
 import AppNotificationChannels from '@/views/settings/AppNotificationChannels.vue'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
@@ -1111,4 +1112,147 @@ describe('通知渠道创建字段兼容', () => {
     const ruleSwitchInput = rulesDialog.get('.el-switch input')
     expect(ruleSwitchInput.attributes('aria-label')).toBe('启用通知规则：STRM 同步完成')
   })
+
+  it('loadChannels 具备请求代次与卸载门控，忽略过期响应和卸载后错误', async () => {
+    const channel = (id: number, channel_name: string) => ({
+      id,
+      channel_type: 'telegram' as const,
+      channel_name,
+      is_enabled: true,
+      created_at: 1,
+      updated_at: 1,
+    })
+    const transport = createHTTP('telegram')
+    const wrapper = await mountPage(transport)
+
+    const stale = createDeferred<ReturnType<typeof success>>()
+    const latest = createDeferred<ReturnType<typeof success>>()
+    const unmountPending = createDeferred<ReturnType<typeof success>>()
+    transport.read
+      .mockReturnValueOnce(stale.promise)
+      .mockReturnValueOnce(latest.promise)
+      .mockReturnValueOnce(unmountPending.promise)
+
+    const refreshBtn = wrapper
+      .findAllComponents(ResponsiveIconButton)
+      .find((button) => button.props('label') === '刷新')!
+    refreshBtn.vm.$emit('click', new MouseEvent('click'))
+    refreshBtn.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(transport.read).toHaveBeenCalledTimes(3)
+
+    latest.resolve(success([channel(8, '最新渠道')]))
+    await flushPromises()
+    expect(wrapper.get('.channel-name').text()).toBe('最新渠道')
+
+    stale.resolve(failure())
+    await flushPromises()
+    expect(wrapper.get('.channel-name').text()).toBe('最新渠道')
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(console.error).not.toHaveBeenCalled()
+
+    refreshBtn.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    wrapper.unmount()
+    unmountPending.resolve(failure())
+    await flushPromises()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(console.error).not.toHaveBeenCalled()
+  })
+
+  it.each(['switch', 'test', 'delete'] as const)(
+    '渠道 %s 在卸载后不再提示、回滚或刷新列表',
+    async (action) => {
+      const transport = createHTTP('telegram')
+      const wrapper = await mountPage(transport)
+      const pending = createDeferred<ReturnType<typeof success>>()
+      transport.reply.mockReturnValueOnce(pending.promise)
+      const readsBefore = transport.read.mock.calls.length
+
+      if (action === 'switch') {
+        await wrapper.get('.channel-card-header .el-switch').trigger('click')
+        await flushPromises()
+      } else if (action === 'test') {
+        await click(wrapper, '测试')
+      } else {
+        await confirmDelete(wrapper)
+      }
+
+      wrapper.unmount()
+      pending.resolve(action === 'switch' ? failure() : success())
+      await flushPromises()
+
+      expect(transport.read).toHaveBeenCalledTimes(readsBefore)
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.warning).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(console.error).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['close', 'switchChannel', 'unmount'] as const)(
+    '规则更新在 %s 后不再弹出提示或回滚新窗口开关状态',
+    async (scenario) => {
+      const channelA = {
+        id: 7,
+        channel_type: 'telegram' as const,
+        channel_name: '渠道 A',
+        is_enabled: true,
+        created_at: 1,
+        updated_at: 1,
+      }
+      const channelB = {
+        id: 8,
+        channel_type: 'telegram' as const,
+        channel_name: '渠道 B',
+        is_enabled: true,
+        created_at: 1,
+        updated_at: 1,
+      }
+      const transport = createHTTP('telegram')
+      transport.read.mockImplementation(async (url: string) => {
+        if (url.endsWith('/channels')) return success([channelA, channelB])
+        if (url.includes('/7/'))
+          return success([{ id: 5, channel_id: 7, event_type: 'sync_finish', is_enabled: true }])
+        return success([{ id: 6, channel_id: 8, event_type: 'sync_finish', is_enabled: true }])
+      })
+      const wrapper = await mountPage(transport)
+      const openRules = async (index: number) => {
+        await wrapper
+          .findAll('button')
+          .filter((item) => item.attributes('aria-label') === '通知规则')
+          [index]!.trigger('click')
+        await flushPromises()
+      }
+
+      await openRules(0)
+      const pending = createDeferred<ReturnType<typeof success>>()
+      transport.reply.mockReturnValueOnce(pending.promise)
+      const rulesDialogA = dialog(wrapper, '渠道 A - 通知规则')
+      await rulesDialogA.get('.el-switch').trigger('click')
+      await flushPromises()
+
+      if (scenario === 'close') {
+        await click(rulesDialogA, '关闭')
+      } else if (scenario === 'switchChannel') {
+        await click(rulesDialogA, '关闭')
+        await openRules(1)
+      } else {
+        wrapper.unmount()
+      }
+
+      pending.resolve(failure())
+      await flushPromises()
+
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.warning).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(console.error).not.toHaveBeenCalled()
+      if (scenario === 'switchChannel') {
+        expect(dialog(wrapper, '渠道 B - 通知规则').get('.el-switch').classes()).toContain(
+          'is-checked',
+        )
+      }
+    },
+  )
 })

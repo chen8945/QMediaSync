@@ -93,11 +93,21 @@ const isFnOS = ref(false)
 const isFnOSLoading = ref(false)
 const isFnOSChecked = ref(false)
 
+const markdownRenderer = shallowRef<MarkdownRenderer | null>(null)
+let isMounted = true
+
+onBeforeUnmount(() => {
+  isMounted = false
+})
+
 const checkIsFnOS = async () => {
   try {
     isFnOSLoading.value = true
-    isFnOS.value = await fetchIsFnOS(http)
+    const fnos = await fetchIsFnOS(http)
+    if (!isMounted) return
+    isFnOS.value = fnos
   } catch (error) {
+    if (!isMounted) return
     const failure = parseHttpError(error, {
       fallbackMessage: '检查飞牛环境失败',
       publicMessages: updatePublicMessages,
@@ -105,20 +115,15 @@ const checkIsFnOS = async () => {
     if (failure.shouldNotify) console.error('检查飞牛环境失败', failure.diagnostics)
     isFnOS.value = false
   } finally {
-    isFnOSLoading.value = false
-    isFnOSChecked.value = true
+    if (isMounted) {
+      isFnOSLoading.value = false
+      isFnOSChecked.value = true
+    }
   }
 }
 
 onMounted(() => {
   checkIsFnOS()
-})
-
-const markdownRenderer = shallowRef<MarkdownRenderer | null>(null)
-let isMounted = true
-
-onBeforeUnmount(() => {
-  isMounted = false
 })
 
 watch(
@@ -338,7 +343,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
         <CircleCheck />
       </el-icon>
       <h3>安装包已下载，正在更新中</h3>
-      <p>
+      <p class="qms-tabular">
         系统将在 <strong>{{ countdown }}</strong> 秒后自动刷新页面
       </p>
       <div class="dialog-tips">

@@ -66,4 +66,59 @@ describe('V115AuthorizationChangeDialog', () => {
     expect(wrapper.getComponent({ name: 'ElDialog' }).props('closeOnClickModal')).toBe(false)
     expect(wrapper.emitted('update:visible')).toEqual([[false]])
   })
+
+  it('拦截表单原生 submit 事件并复用确认校验与提交逻辑', async () => {
+    const wrapper = mount(V115AuthorizationChangeDialog, {
+      props: {
+        visible: true,
+        account: {
+          id: 42,
+          name: '原账号',
+          user_id: 'old-user',
+          source_type: '115',
+          auth_source_type: 'built_in_appid',
+          auth_provider: 'official_pkce',
+          app_id: '100197665',
+          app_id_name: 'Q115-STRM',
+        },
+      },
+      global: {
+        stubs: {
+          V115AppSelector: { template: '<div data-test="selector" />' },
+          ElDialog: {
+            name: 'ElDialog',
+            props: ['closeOnClickModal'],
+            template: '<div><slot /><slot name="footer" /></div>',
+          },
+          ElAlert: { template: '<div><slot name="title" /><slot /></div>' },
+          ElForm: { template: '<form><slot /></form>' },
+          ElCheckbox: {
+            props: ['modelValue'],
+            emits: ['update:modelValue'],
+            template:
+              '<label><input data-test="risk-checkbox" type="checkbox" :checked="modelValue" @change="$emit(\'update:modelValue\', true)" /><slot /></label>',
+          },
+          ElButton: {
+            props: ['disabled'],
+            emits: ['click'],
+            template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+          },
+        },
+      },
+    })
+
+    const form = wrapper.get('form').element
+    const unconfirmedSubmit = new Event('submit', { bubbles: true, cancelable: true })
+    form.dispatchEvent(unconfirmedSubmit)
+    expect(unconfirmedSubmit.defaultPrevented).toBe(true)
+    expect(wrapper.emitted('confirmed')).toBeUndefined()
+    expect(wrapper.emitted('update:visible')).toBeUndefined()
+
+    await wrapper.get('[data-test="risk-checkbox"]').setValue(true)
+    const confirmedSubmit = new Event('submit', { bubbles: true, cancelable: true })
+    form.dispatchEvent(confirmedSubmit)
+    expect(confirmedSubmit.defaultPrevented).toBe(true)
+    expect(wrapper.emitted('confirmed')).toHaveLength(1)
+    expect(wrapper.emitted('update:visible')).toEqual([[false]])
+  })
 })

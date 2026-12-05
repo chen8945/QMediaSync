@@ -3,6 +3,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { parseHttpError, type ParsedHttpError } from '@/http/errors'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
+import { showOperationResult } from '@/utils/operationFeedback'
 import type { SettingsSaveResult } from '@/api/types'
 import type { QueueMutationContextSnapshot } from './useQueueMutationContext'
 
@@ -91,9 +92,7 @@ export function useQueueMutations(options: UseQueueMutationsOptions) {
       if (clearPending) {
         options.onClearPendingSuccess?.()
       }
-      const message = result.message?.trim() || operation.successMessage
-      if (result.warnings.length) ElMessage.warning([message, ...result.warnings].join('；'))
-      else ElMessage.success(message)
+      showOperationResult(result, operation.successMessage)
 
       snapshotContext.value = context
       try {

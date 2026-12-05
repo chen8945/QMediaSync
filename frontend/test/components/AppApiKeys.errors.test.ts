@@ -1,14 +1,6 @@
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
-import {
-  ElButton,
-  ElDialog,
-  ElMessage,
-  ElMessageBox,
-  ElSwitch,
-  ElTableColumn,
-  type MessageBoxData,
-} from 'element-plus'
+import { ElButton, ElDialog, ElMessage, ElMessageBox, ElSwitch, ElTableColumn } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppApiKeys from '@/views/settings/AppApiKeys.vue'
 import { httpKey } from '@/http/client'
@@ -62,6 +54,23 @@ const clickButton = async (wrapper: VueWrapper, label: string) => {
   await button!.trigger('click')
   await flushPromises()
 }
+const visibleConfirmPopovers = () =>
+  new DOMWrapper(document.body)
+    .findAll('.qms-inline-confirm')
+    .filter((popover) => popover.isVisible())
+const confirmInlineDelete = async (wrapper: VueWrapper, index = 0) => {
+  const trigger = wrapper.findAll('button').filter((button) => button.text() === '删除')[index]
+  expect(trigger, '删除按钮').toBeDefined()
+  await trigger!.trigger('click')
+  await flushPromises()
+  await vi.waitFor(() => expect(visibleConfirmPopovers()).toHaveLength(1))
+  const confirmButton = visibleConfirmPopovers()[0]!
+    .findAll('button')
+    .find((button) => button.text() === '确定删除')
+  expect(confirmButton, '确定删除').toBeDefined()
+  await confirmButton!.trigger('click')
+  await flushPromises()
+}
 const openCreate = async (wrapper: VueWrapper) => {
   await clickButton(wrapper, '生成 API Key')
   const dialog = wrapper.findAllComponents(ElDialog)[0]
@@ -77,6 +86,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
+  document.body.innerHTML = ''
   vi.restoreAllMocks()
 })
 
@@ -84,7 +94,6 @@ describe('API Key 请求失败行为', () => {
   it.each(['create', 'toggle', 'delete'] as const)(
     '%s 成功反馈保留消息、警告和已提交结果',
     async (action) => {
-      vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
       const http = createHTTP()
       const reply = {
         status: 200,
@@ -108,7 +117,7 @@ describe('API Key 请求失败行为', () => {
         await wrapper.get('[role="switch"]').trigger('click')
         await flushPromises()
       } else {
-        await clickButton(wrapper, '删除')
+        await confirmInlineDelete(wrapper)
       }
       expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(
         '服务端密钥操作结果；密钥操作附加提醒',
@@ -236,11 +245,10 @@ describe('API Key 请求失败行为', () => {
   })
 
   it('删除失败保留原列表，不进行成功刷新', async () => {
-    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
     const http = createHTTP()
     http.delete.mockRejectedValue(failure())
     const wrapper = await mountPage(http)
-    await clickButton(wrapper, '删除')
+    await confirmInlineDelete(wrapper)
     expect(http.delete).toHaveBeenCalledExactlyOnceWith('/api/api-keys/4')
     expect(http.get).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('qms_ci')
@@ -262,24 +270,33 @@ describe('API Key 请求失败行为', () => {
     expect(console.error).not.toHaveBeenCalled()
   })
 
-  it.each(['cancel', 'close'])('取消删除 %s 不发请求', async (action) => {
-    vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue(action)
+  it.each(['button', 'escape'] as const)('删除就地气泡通过 %s 取消不发请求', async (mode) => {
+    const confirmBox = vi.spyOn(ElMessageBox, 'confirm')
     const http = createHTTP()
     const wrapper = await mountPage(http)
     await clickButton(wrapper, '删除')
+    await vi.waitFor(() => expect(visibleConfirmPopovers()).toHaveLength(1))
+    expect(visibleConfirmPopovers()[0]!.text()).toContain('确认删除“CI”吗？')
+    if (mode === 'button') {
+      await visibleConfirmPopovers()[0]!
+        .findAll('button')
+        .find((button) => button.text() === '取消')!
+        .trigger('click')
+    } else {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    }
+    await flushPromises()
+    await vi.waitFor(() => expect(visibleConfirmPopovers()).toHaveLength(0))
+    expect(confirmBox).not.toHaveBeenCalled()
     expect(http.delete).not.toHaveBeenCalled()
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
   })
 
-  it('删除操作具备行级防重入锁，确认与请求在途期间禁止重复触发且不阻塞其他行', async () => {
+  it('删除操作具备行级防重入锁，请求在途期间禁止重复触发且不阻塞其他行', async () => {
     const rowA = { ...row, id: 4, name: 'CI', key_prefix: 'qms_ci' }
     const rowB = { ...row, id: 5, name: 'Deploy', key_prefix: 'qms_dep' }
-    const confirmDeferred = createRejectableDeferred<MessageBoxData>()
     const deleteDeferred = createRejectableDeferred<ReturnType<typeof success>>()
-    const confirmSpy = vi
-      .spyOn(ElMessageBox, 'confirm')
-      .mockReturnValueOnce(confirmDeferred.promise)
     const http = createHTTP()
     http.get.mockResolvedValue(success([rowA, rowB]))
     http.delete.mockReturnValueOnce(deleteDeferred.promise)
@@ -289,19 +306,8 @@ describe('API Key 请求失败行为', () => {
       wrapper.findAllComponents(ElButton).filter((button) => button.text() === '删除')
     const switches = () => wrapper.findAllComponents(ElSwitch)
 
-    // 弹出确认框期间：当前行禁用（不提前转圈），再次触发不重复弹窗，其他行不受影响
-    deleteButtons()[0]!.vm.$emit('click', new MouseEvent('click'))
-    await flushPromises()
-    expect(deleteButtons()[0]!.props('disabled')).toBe(true)
-    expect(deleteButtons()[0]!.props('loading')).toBe(false)
-    expect(deleteButtons()[1]!.props('disabled')).toBe(false)
-    deleteButtons()[0]!.vm.$emit('click', new MouseEvent('click'))
-    await flushPromises()
-    expect(confirmSpy).toHaveBeenCalledTimes(1)
-
-    // 确认后进入删除在途：当前行按钮 loading + disabled、开关 disabled，重触发不发二次 DELETE
-    confirmDeferred.resolve('confirm' as MessageBoxData)
-    await flushPromises()
+    // 确认后进入删除在途：当前行按钮 loading + disabled、开关 disabled，其他行不受影响，重触发不发二次 DELETE
+    await confirmInlineDelete(wrapper, 0)
     expect(deleteButtons()[0]!.props('loading')).toBe(true)
     expect(deleteButtons()[0]!.props('disabled')).toBe(true)
     expect(switches()[0]!.props('disabled')).toBe(true)
@@ -309,7 +315,7 @@ describe('API Key 请求失败行为', () => {
 
     deleteButtons()[0]!.vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
-    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(visibleConfirmPopovers()).toHaveLength(0)
     expect(http.delete).toHaveBeenCalledTimes(1)
 
     // 删除失败后释放行级锁
@@ -440,4 +446,118 @@ describe('API Key 请求失败行为', () => {
     expect(createdInput.attributes('readonly')).toBeDefined()
     expect(createdInput.element.value).toBe('qms_created_once')
   })
+
+  it('创建表单回车走异步提交且防重复提交，提交在途锁定关闭，关闭重开或卸载后丢弃过期响应', async () => {
+    const firstCreate = createRejectableDeferred<{
+      status: number
+      data: { status: number; data: typeof row & { key: string } }
+    }>()
+    const secondCreate = createRejectableDeferred<{
+      status: number
+      data: { status: number; data: typeof row & { key: string } }
+    }>()
+    const unmountCreate = createRejectableDeferred<{
+      status: number
+      data: { status: number; data: typeof row & { key: string } }
+    }>()
+    const http = createHTTP()
+    http.post
+      .mockReturnValueOnce(firstCreate.promise)
+      .mockReturnValueOnce(secondCreate.promise)
+      .mockReturnValueOnce(unmountCreate.promise)
+
+    const wrapper = await mountPage(http)
+    const createDialog = await openCreate(wrapper)
+    const form = createDialog.get('form')
+    const submitEvent = new Event('submit', { bubbles: true, cancelable: true })
+    form.element.dispatchEvent(submitEvent)
+    await flushPromises()
+
+    expect(submitEvent.defaultPrevented).toBe(true)
+    expect(http.post).toHaveBeenCalledTimes(1)
+
+    // 在途期间锁定关闭并防重复提交
+    const cancelBtn = createDialog
+      .findAllComponents(ElButton)
+      .find((button) => button.text() === '取消')!
+    const submitBtn = createDialog
+      .findAllComponents(ElButton)
+      .find((button) => button.text() === '生成')!
+    expect(cancelBtn.props('disabled')).toBe(true)
+    expect(submitBtn.props('disabled')).toBe(true)
+    expect(createDialog.props('showClose')).toBe(false)
+    expect(createDialog.props('closeOnPressEscape')).toBe(false)
+    expect(createDialog.props('closeOnClickModal')).toBe(false)
+    const done = vi.fn()
+    createDialog.props('beforeClose')?.(done)
+    expect(done).not.toHaveBeenCalled()
+
+    form.element.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    submitBtn.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(http.post).toHaveBeenCalledTimes(1)
+
+    // 若在途期间弹窗被关闭并重开，旧响应返回不得打开密钥展示窗或弹出提示
+    createDialog.vm.$emit('update:modelValue', false)
+    await flushPromises()
+    await clickButton(wrapper, '生成 API Key')
+    expect(cancelBtn.props('disabled')).toBe(false)
+
+    firstCreate.resolve(success({ ...row, key: 'qms_stale_key' }) as never)
+    await flushPromises()
+    expect(wrapper.findAllComponents(ElDialog)[1]!.props('modelValue')).toBe(false)
+    expect(ElMessage.success).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(http.get).toHaveBeenCalledTimes(1)
+
+    // 取消当前空提交后重新发起，测试失败场景再测试卸载丢弃
+    await createDialog.get('input').setValue('reopened')
+    await clickButton(createDialog, '生成')
+    expect(http.post).toHaveBeenCalledTimes(2)
+    createDialog.vm.$emit('update:modelValue', false)
+    await flushPromises()
+    secondCreate.reject(failure())
+    await flushPromises()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+
+    // 重新打开并发起请求后卸载组件，过期成功和失败都不再弹窗或打开明文弹窗
+    await openCreate(wrapper)
+    await clickButton(createDialog, '生成')
+    expect(http.post).toHaveBeenCalledTimes(3)
+    wrapper.unmount()
+    unmountCreate.resolve(success({ ...row, key: 'qms_after_unmount' }) as never)
+    await flushPromises()
+    expect(ElMessage.success).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(http.get).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['success', 'failure'] as const)(
+    '状态切换请求在途卸载后，%s 不触发列表刷新、状态回滚或错误提示',
+    async (outcome) => {
+      const pending = createRejectableDeferred<ReturnType<typeof success>>()
+      const http = createHTTP()
+      http.put.mockReturnValueOnce(pending.promise)
+      const wrapper = await mountPage(http)
+
+      await wrapper.get('[role="switch"]').trigger('click')
+      await flushPromises()
+      expect(http.put).toHaveBeenCalledTimes(1)
+      expect(http.get).toHaveBeenCalledTimes(1)
+
+      wrapper.unmount()
+      if (outcome === 'success') {
+        pending.resolve(success())
+      } else {
+        pending.reject(failure())
+      }
+      await flushPromises()
+
+      expect(http.get).toHaveBeenCalledTimes(1)
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.warning).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(console.error).not.toHaveBeenCalled()
+    },
+  )
 })

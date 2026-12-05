@@ -5,7 +5,9 @@ import { ElMessage } from 'element-plus'
 import * as updateAPI from '@/api/update'
 import { parseHttpError } from '@/http/errors'
 import { fetchSystemVersion } from '@/api/systemInfo'
+import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
+import { showOperationResult } from '@/utils/operationFeedback'
 import { parseSafeExternalHttpUrl } from '@/utils/externalUrl'
 import type { UpdateInfo, UpdateProgress, UpdateChannel, UpdateStatus } from '@/api/update'
 export type { UpdateInfo, UpdateProgress, UpdateChannel, UpdateStatus } from '@/api/update'
@@ -49,6 +51,7 @@ export function useUpdate() {
   let pendingStartGeneration: number | null = null
   let pageActive = true
   let countdownTimer: ReturnType<typeof setInterval> | null = null
+  const listRequestGate = createActiveRequestGate(() => pageActive)
 
   const clearProgressTimer = () => {
     if (progressTimer) {
@@ -65,20 +68,23 @@ export function useUpdate() {
   }
 
   const loadUpdateList = async (force = false) => {
+    const requestId = listRequestGate.next()
     try {
       updateLoading.value = true
       const updates = await updateAPI.fetchUpdateList(http, updateChannel.value, force)
-      if (!pageActive) return
+      if (!listRequestGate.isCurrent(requestId)) return
       updateList.value = updates.map((item) => ({ ...item, url: item.url || '' }))
     } catch (error) {
-      if (!pageActive) return
+      if (!listRequestGate.isCurrent(requestId)) return
       notifyHttpError(error, '加载最新版本列表失败', {
         fallbackMessage: '加载最新版本列表失败',
         publicMessages: updateAPI.updatePublicMessages,
       })
       updateList.value = []
     } finally {
-      updateLoading.value = false
+      if (listRequestGate.isCurrent(requestId)) {
+        updateLoading.value = false
+      }
     }
   }
 
@@ -345,9 +351,7 @@ export function useUpdate() {
       if (!pageActive || generation !== operationGeneration) return
       stopProgressPolling()
       resetUpdateState()
-      if (result.warnings.length)
-        ElMessage.warning([result.message?.trim(), ...result.warnings].filter(Boolean).join('；'))
-      else ElMessage.success(result.message?.trim() || '已取消更新')
+      showOperationResult(result, '已取消更新', { includeFallbackWithWarnings: false })
       scheduleUpdateListRefresh(1000)
     } catch (error) {
       if (!pageActive || generation !== operationGeneration) return
@@ -375,6 +379,7 @@ export function useUpdate() {
 
   const cleanup = () => {
     pageActive = false
+    listRequestGate.invalidate()
     pollingActive = false
     operationGeneration += 1
     pollingGeneration += 1

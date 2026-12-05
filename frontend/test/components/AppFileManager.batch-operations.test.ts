@@ -1205,8 +1205,12 @@ describe('AppFileManager 批量操作', () => {
       .findAllComponents(ElDialog)
       .find((item) => item.props('title') === '新建文件夹')!
     const dialog = dialogComp.get('.el-dialog')
+    const form = dialog.get('form')
     await dialog.get('input[placeholder="请输入文件夹名称"]').setValue('新建目录')
-    await click(wrapper, '确定')
+    const submitEvent = new Event('submit', { bubbles: true, cancelable: true })
+    form.element.dispatchEvent(submitEvent)
+    await flushPromises()
+    expect(submitEvent.defaultPrevented).toBe(true)
 
     expect(button(wrapper, '取消').attributes('disabled')).toBeDefined()
     expect(button(wrapper, '确定').attributes('disabled')).toBeDefined()

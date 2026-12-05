@@ -284,17 +284,18 @@ describe('云盘账号请求失败', () => {
     const transport = createHTTP(() => pending.promise)
     const wrapper = await mountPage(transport)
     const form = await openAddForm(wrapper)
-    const confirm = form.findAllComponents(ElButton).find((button) => button.text() === '确定')!
-    confirm.vm.$emit('click', new MouseEvent('click'))
-    confirm.vm.$emit('click', new MouseEvent('click'))
+    const confirm = () =>
+      form.findAllComponents(ElButton).find((button) => button.text() === '确定')!
+    confirm().vm.$emit('click', new MouseEvent('click'))
+    confirm().vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
-    expect(confirm.props('loading')).toBe(true)
+    expect(confirm().props('loading')).toBe(true)
     expect(transport.calls('/api/account/add')).toHaveLength(1)
     pending.resolve(failure())
     await flushPromises()
-    expect(confirm.props('loading')).toBe(false)
+    expect(confirm().props('loading')).toBe(false)
     expect(form.props('modelValue')).toBe(true)
-    confirm.vm.$emit('click', new MouseEvent('click'))
+    confirm().vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
     expect(transport.calls('/api/account/add')).toHaveLength(2)
   })
@@ -312,20 +313,21 @@ describe('云盘账号请求失败', () => {
     const wrapper = await mountPage(transport)
     await click(wrapper, '编辑账号')
     const form = dialog(wrapper, '编辑账号')
-    const confirm = form.findAllComponents(ElButton).find((button) => button.text() === '确定')!
+    const confirm = () =>
+      form.findAllComponents(ElButton).find((button) => button.text() === '确定')!
 
-    confirm.vm.$emit('click', new MouseEvent('click'))
-    confirm.vm.$emit('click', new MouseEvent('click'))
+    confirm().vm.$emit('click', new MouseEvent('click'))
+    confirm().vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
-    expect(confirm.props('loading')).toBe(true)
+    expect(confirm().props('loading')).toBe(true)
     expect(transport.calls('/api/account/update')).toHaveLength(1)
 
     pending.resolve(failure())
     await flushPromises()
-    expect(confirm.props('loading')).toBe(false)
+    expect(confirm().props('loading')).toBe(false)
     expect(form.props('modelValue')).toBe(true)
 
-    confirm.vm.$emit('click', new MouseEvent('click'))
+    confirm().vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
     expect(transport.calls('/api/account/update')).toHaveLength(2)
     expect(form.props('modelValue')).toBe(false)
@@ -547,8 +549,15 @@ describe('云盘账号请求失败', () => {
     expect(deleteBtn.classes()).not.toContain('is-loading')
   })
 
-  it('账号表单弹窗禁用遮罩关闭，卡片辅助按钮统一为中性圆形工具按钮', async () => {
-    const wrapper = await mountPage()
+  it('账号表单弹窗禁用遮罩关闭、采用响应式宽度，支持添加/编辑表单回车提交并在途锁定关闭', async () => {
+    const addPending = deferred<Reply>()
+    const editPending = deferred<Reply>()
+    const transport = createHTTP((config) => {
+      if (config.url === '/api/account/add') return addPending.promise
+      if (config.url === '/api/account/update') return editPending.promise
+      return success()
+    })
+    const wrapper = await mountPage(transport)
     const editBtn = wrapper.get('button[aria-label="编辑账号"]')
     const deleteBtn = wrapper.get('button[aria-label="删除账号"]')
     expect(editBtn.classes()).toContain('qms-card-tool')
@@ -556,10 +565,60 @@ describe('云盘账号请求失败', () => {
     expect(deleteBtn.classes()).toContain('qms-card-tool')
     expect(deleteBtn.classes()).toContain('qms-card-tool--danger')
 
-    await click(wrapper, '添加账号')
-    expect(dialog(wrapper, '添加账号').props('closeOnClickModal')).toBe(false)
+    const addDialog = await openAddForm(wrapper)
+    expect(addDialog.props('closeOnClickModal')).toBe(false)
+    expect(addDialog.props('width')).toBe('min(500px, calc(100vw - 32px))')
+
+    const addSubmit = new Event('submit', { bubbles: true, cancelable: true })
+    addDialog.get('form').element.dispatchEvent(addSubmit)
+    await flushPromises()
+    expect(addSubmit.defaultPrevented).toBe(true)
+    expect(transport.calls('/api/account/add')).toHaveLength(1)
+
+    const addCancel = addDialog
+      .findAllComponents(ElButton)
+      .find((button) => button.text() === '取消')!
+    expect(addCancel.props('disabled')).toBe(true)
+    expect(addDialog.props('showClose')).toBe(false)
+    expect(addDialog.props('closeOnPressEscape')).toBe(false)
+    const addDone = vi.fn()
+    addDialog.props('beforeClose')?.(addDone)
+    expect(addDone).not.toHaveBeenCalled()
+    addDialog.vm.$emit('update:modelValue', false)
+    await flushPromises()
+    expect(addDialog.props('modelValue')).toBe(true)
+
+    addPending.resolve(success())
+    await flushPromises()
+    expect(addDialog.props('modelValue')).toBe(false)
+
     await click(wrapper, '编辑账号')
-    expect(dialog(wrapper, '编辑账号').props('closeOnClickModal')).toBe(false)
+    const editDialog = dialog(wrapper, '编辑账号')
+    expect(editDialog.props('closeOnClickModal')).toBe(false)
+    expect(editDialog.props('width')).toBe('min(500px, calc(100vw - 32px))')
+
+    const editSubmit = new Event('submit', { bubbles: true, cancelable: true })
+    editDialog.get('form').element.dispatchEvent(editSubmit)
+    await flushPromises()
+    expect(editSubmit.defaultPrevented).toBe(true)
+    expect(transport.calls('/api/account/update')).toHaveLength(1)
+
+    const editCancel = editDialog
+      .findAllComponents(ElButton)
+      .find((button) => button.text() === '取消')!
+    expect(editCancel.props('disabled')).toBe(true)
+    expect(editDialog.props('showClose')).toBe(false)
+    expect(editDialog.props('closeOnPressEscape')).toBe(false)
+    const editDone = vi.fn()
+    editDialog.props('beforeClose')?.(editDone)
+    expect(editDone).not.toHaveBeenCalled()
+    editDialog.vm.$emit('update:modelValue', false)
+    await flushPromises()
+    expect(editDialog.props('modelValue')).toBe(true)
+
+    editPending.resolve(success())
+    await flushPromises()
+    expect(editDialog.props('modelValue')).toBe(false)
   })
 })
 
@@ -1363,4 +1422,82 @@ describe('云盘 OAuth 请求和生命周期', () => {
     expect(wrapper.findAll('.account-card')).toHaveLength(2)
     expect(transport.calls('/api/account/list')).toHaveLength(initialListCalls)
   })
+
+  it.each(['success', 'failure'] as const)(
+    '删除、添加与编辑账号请求在途卸载后，%s 均不再刷新列表或弹出提示',
+    async (outcome) => {
+      // 删除在途卸载
+      const deletePending = deferred<Reply>()
+      const deleteTransport = createHTTP((config) =>
+        config.url === '/api/account/delete' ? deletePending.promise : success(),
+      )
+      const deleteWrapper = await mountPage(deleteTransport)
+      await confirmDelete(deleteWrapper)
+      deleteWrapper.unmount()
+      deletePending.resolve(outcome === 'success' ? success() : failure())
+      await flushPromises()
+      expect(deleteTransport.calls('/api/account/list')).toHaveLength(1)
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(console.error).not.toHaveBeenCalled()
+
+      // 添加在途卸载
+      const addPending = deferred<Reply>()
+      const addTransport = createHTTP((config) =>
+        config.url === '/api/account/add' ? addPending.promise : success(),
+      )
+      const addWrapper = await mountPage(addTransport)
+      await click(await openAddForm(addWrapper), '确定')
+      addWrapper.unmount()
+      addPending.resolve(outcome === 'success' ? success() : failure())
+      await flushPromises()
+      expect(addTransport.calls('/api/account/list')).toHaveLength(1)
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(console.error).not.toHaveBeenCalled()
+
+      // OpenList 编辑：保存配置在途卸载后，不继续提交 updateAccount 也不提示
+      const openListPending = deferred<Reply>()
+      const openListTransport = createHTTP(
+        (config) => (config.url === '/api/account/openlist' ? openListPending.promise : success()),
+        [
+          {
+            ...account,
+            source_type: 'openlist',
+            auth_type: 'token',
+            base_url: 'https://old.example',
+          },
+        ],
+      )
+      const openListWrapper = await mountPage(openListTransport)
+      await click(openListWrapper, '编辑账号')
+      const openListForm = dialog(openListWrapper, '编辑 OpenList 账号')
+      await openListForm.get('input[placeholder="请输入令牌"]').setValue('token-private')
+      await click(openListForm, '确定')
+      openListWrapper.unmount()
+      openListPending.resolve(outcome === 'success' ? success() : failure())
+      await flushPromises()
+      expect(openListTransport.calls('/api/account/update')).toHaveLength(0)
+      expect(openListTransport.calls('/api/account/list')).toHaveLength(1)
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(console.error).not.toHaveBeenCalled()
+
+      // 普通编辑：updateAccount 在途卸载后不刷新也不提示
+      const updatePending = deferred<Reply>()
+      const updateTransport = createHTTP((config) =>
+        config.url === '/api/account/update' ? updatePending.promise : success(),
+      )
+      const updateWrapper = await mountPage(updateTransport)
+      await click(updateWrapper, '编辑账号')
+      await click(dialog(updateWrapper, '编辑账号'), '确定')
+      updateWrapper.unmount()
+      updatePending.resolve(outcome === 'success' ? success() : failure())
+      await flushPromises()
+      expect(updateTransport.calls('/api/account/list')).toHaveLength(1)
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(console.error).not.toHaveBeenCalled()
+    },
+  )
 })

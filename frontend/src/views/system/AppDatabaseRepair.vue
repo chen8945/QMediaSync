@@ -1,27 +1,36 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { onBeforeUnmount, ref } from 'vue'
 import { repairDatabase as requestDatabaseRepair } from '@/api/systemMaintenance'
 import { useHttpClient } from '@/http/client'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
+import { showOperationResult } from '@/utils/operationFeedback'
 import PageHeader from '@/components/common/PageHeader.vue'
 
 const http = useHttpClient()
 const loading = ref(false)
+let mounted = true
+
+onBeforeUnmount(() => {
+  mounted = false
+  loading.value = false
+})
 
 const repairDatabase = async () => {
+  if (!mounted || loading.value) return
   try {
     loading.value = true
     const result = await requestDatabaseRepair(http)
-    if (result.warnings.length)
-      ElMessage.warning([result.message?.trim(), ...result.warnings].filter(Boolean).join('；'))
-    else ElMessage.success(result.message?.trim() || '数据库修复成功')
+    if (!mounted) return
+    showOperationResult(result, '数据库修复成功', { includeFallbackWithWarnings: false })
   } catch (error) {
+    if (!mounted) return
     notifyHttpError(error, '数据库修复失败：', {
       fallbackMessage: '数据库修复失败',
     })
   } finally {
-    loading.value = false
+    if (mounted) {
+      loading.value = false
+    }
   }
 }
 </script>
@@ -52,7 +61,7 @@ const repairDatabase = async () => {
       </div>
 
       <div class="repair-footer">
-        <el-button type="warning" :loading="loading" @click="repairDatabase">
+        <el-button type="warning" :loading="loading" :disabled="loading" @click="repairDatabase">
           {{ loading ? '修复中…' : '修复数据库' }}
         </el-button>
       </div>

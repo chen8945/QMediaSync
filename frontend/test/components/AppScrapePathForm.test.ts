@@ -88,7 +88,7 @@ const mountForm = async (existing?: Partial<ScrapePath>, accountList = accounts)
       .trigger('click')
     await flushPromises()
   }
-  return { wrapper, http, submit }
+  return { wrapper, http, router, submit }
 }
 
 const field = (wrapper: VueWrapper, label: string) =>
@@ -216,6 +216,100 @@ describe('刮削目录表单请求失败行为', () => {
     await flushPromises()
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(ElMessage.warning).not.toHaveBeenCalled()
+  })
+
+  it.each(['success', 'failure'])('卸载后保存 %s 不会触发提示或路由跳转', async (kind) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }))
+    const { wrapper, http, router, submit } = await mountForm(undefined, [])
+    const replaceSpy = vi.spyOn(router, 'replace')
+
+    await choose(wrapper, 'local')
+    await choose(wrapper, 'only_scrape')
+    await chooseDirectory(wrapper, '来源路径', '/source')
+
+    const pending = createDeferred<void>()
+    http.post.mockImplementationOnce(async () => {
+      await pending.promise
+      if (kind === 'failure') throw new Error('late save failure')
+      return { status: 200, data: { status: 200, data: null } }
+    })
+    await submit()
+    expect(http.post).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+    pending.resolve()
+    await flushPromises()
+
+    expect(replaceSpy).not.toHaveBeenCalled()
+    expect(ElMessage.success).not.toHaveBeenCalled()
+    expect(ElMessage.warning).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+
+  it('快速切换来源类型及切回本地时丢弃过期账号响应，卸载后加载失败保持静默', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const firstAccounts = createDeferred<void>()
+    const secondAccounts = createDeferred<unknown>()
+    const thirdAccounts = createDeferred<void>()
+    let accountCall = 0
+    const http = {
+      get: vi.fn(async (url: string) => {
+        if (url.endsWith('/account/list')) {
+          accountCall += 1
+          if (accountCall === 1) {
+            await firstAccounts.promise
+            throw new Error('stale 115 error')
+          }
+          if (accountCall === 2) return secondAccounts.promise
+          await thirdAccounts.promise
+          throw new Error('late unmount accounts error')
+        }
+        return { status: 200, data: { status: 200, data: null } }
+      }),
+      post: vi.fn(),
+    }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/scrape/add', component: { template: '<div />' } },
+        { path: '/scrape/pathes', name: 'scrape-pathes', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/scrape/add')
+    const wrapper = mount(AppScrapePathForm, {
+      attachTo: document.body,
+      global: {
+        plugins: [router],
+        provide: { [httpKey]: http },
+        stubs: { PageHeader: true, ElDialog: DialogStub, DirectorySelector: SelectorStub },
+      },
+    })
+    await flushPromises()
+
+    // 115 -> openlist：openlist 先返回后，迟到的 115 失败或列表不得覆盖或报错
+    await choose(wrapper, 'openlist')
+    secondAccounts.resolve({
+      status: 200,
+      data: {
+        status: 200,
+        data: [{ id: 3, source_type: 'openlist', name: '新 OpenList 账号', authorized: true }],
+      },
+    })
+    await flushPromises()
+
+    firstAccounts.resolve()
+    await flushPromises()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(field(wrapper, '网盘账号').findComponent(ElSelect).props('loading')).toBe(false)
+
+    // 切回 115 后再切到 local，旧 115 请求卸载/切换后均静默
+    await choose(wrapper, '115')
+    await choose(wrapper, 'local')
+    wrapper.unmount()
+    thirdAccounts.resolve()
+    await flushPromises()
+    expect(ElMessage.error).not.toHaveBeenCalled()
   })
 })
 

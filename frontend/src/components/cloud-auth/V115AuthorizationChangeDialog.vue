@@ -86,7 +86,7 @@ const submit = () => {
         </div>
       </el-alert>
 
-      <el-form class="authorization-change-form" label-position="top">
+      <el-form class="authorization-change-form" label-position="top" @submit.prevent="submit">
         <V115AppSelector
           v-model:auth-mode="selection.authMode"
           v-model:selected-qr-app="selection.selectedQrApp"

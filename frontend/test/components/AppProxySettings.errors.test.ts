@@ -22,6 +22,15 @@ const rejectedRequest = (errorCode: string, status = 403) =>
     },
     config: { method: 'post', url: '/api/setting/test-http-proxy?token=private-token' },
   })
+const createDeferred = <T>() => {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
 const mountSettings = async (loadError?: unknown) => {
   const getReply = vi.fn<() => Promise<APIResponse<unknown>>>().mockResolvedValue({
     status: 200,
@@ -434,4 +443,28 @@ describe('代理设置请求反馈', () => {
       ).toContain('校验失败')
     },
   )
+
+  it('测试与保存互斥禁用且底栏按钮使用 large 尺寸，卸载时关闭通知并丢弃迟到测试响应', async () => {
+    const { wrapper, reply } = await mountSettings()
+    const saveBtn = wrapper.findAll('button').find((button) => button.text() === '保存')!
+    const testBtn = wrapper.findAll('button').find((button) => button.text() === '测试')!
+    expect(saveBtn.classes()).toContain('el-button--large')
+    expect(testBtn.classes()).toContain('el-button--large')
+
+    const pendingTest = createDeferred<APIResponse<unknown>>()
+    reply.mockReturnValueOnce(pendingTest.promise)
+    await testBtn.trigger('click')
+    await flushPromises()
+
+    expect(testBtn.attributes('disabled')).toBeDefined()
+    expect(saveBtn.attributes('disabled')).toBeDefined()
+    await saveBtn.trigger('click')
+    await flushPromises()
+    expect(reply).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+    pendingTest.resolve({ status: 200, message: '迟到测试成功', data: null })
+    await flushPromises()
+    expect(ElNotification.success).not.toHaveBeenCalled()
+  })
 })

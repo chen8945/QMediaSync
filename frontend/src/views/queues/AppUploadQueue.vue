@@ -51,7 +51,7 @@
       >
         <template #empty>
           <el-empty
-            :image-size="64"
+            :image-size="80"
             :description="statusFilter !== -1 ? '当前筛选状态下暂无上传任务' : '暂无上传任务'"
           >
             <el-button v-if="statusFilter !== -1" size="small" @click="handleStatusChange(-1)">
@@ -176,7 +176,7 @@
       >
         <template #empty>
           <el-empty
-            :image-size="64"
+            :image-size="80"
             :description="statusFilter !== -1 ? '当前筛选状态下暂无上传任务' : '暂无上传任务'"
           >
             <el-button v-if="statusFilter !== -1" size="small" @click="handleStatusChange(-1)">

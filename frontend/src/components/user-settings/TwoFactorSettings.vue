@@ -1,6 +1,14 @@
 <script setup lang="ts">
-import { onMounted, reactive, shallowRef } from 'vue'
-import { ElMessage } from 'element-plus'
+import {
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  reactive,
+  shallowRef,
+  useTemplateRef,
+} from 'vue'
+import type { FormInstance, FormRules } from 'element-plus'
 import { Key, CircleCheck, Lock } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
 import {
@@ -15,8 +23,8 @@ import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
-import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { showOperationResult } from '@/utils/operationFeedback'
+import { parseHttpError } from '@/http/errors'
+import { closeSettingsNotification, notifySettingsFeedback } from '@/utils/settingsFeedback'
 import type * as QRCodeNamespace from 'qrcode'
 
 type QrCodeModule = typeof QRCodeNamespace & {
@@ -32,8 +40,15 @@ interface TwoFactorSetupData {
   otpauth_url: string
 }
 
+const twoFactorScope = 'user-settings:2fa'
+const readbackScope = 'user-settings:2fa:readback'
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
+let mounted = true
+let pageActive = true
+
+const enableFormRef = useTemplateRef<FormInstance>('enableFormRef')
+const disableFormRef = useTemplateRef<FormInstance>('disableFormRef')
 
 const twoFactorStatus = reactive<TwoFactorStatus>({
   enabled: false,
@@ -42,7 +57,9 @@ const twoFactorSetup = reactive<TwoFactorSetupData>({
   secret: '',
   otpauth_url: '',
 })
-const twoFactorEnableCode = shallowRef('')
+const twoFactorEnableForm = reactive({
+  enableCode: '',
+})
 const twoFactorDisableForm = reactive({
   password: '',
   totpCode: '',
@@ -51,87 +68,157 @@ const twoFactorLoading = shallowRef(false)
 const twoFactorSubmitting = shallowRef(false)
 const twoFactorQrCode = shallowRef('')
 
-const reportError = (error: unknown, fallbackMessage: string) => {
-  notifyHttpError(error, fallbackMessage, {
-    publicMessages: userSettingsPublicMessages,
-    fallbackMessage,
-  })
+const enableRules: FormRules = {
+  enableCode: [{ required: true, message: '请输入动态验证码', trigger: 'blur' }],
+}
+const disableRules: FormRules = {
+  password: [{ required: true, message: '请输入当前密码', trigger: 'blur' }],
+  totpCode: [{ required: true, message: '请输入当前动态验证码', trigger: 'blur' }],
 }
 
-const loadTwoFactorStatus = async () => {
+const clearNotifications = () => {
+  closeSettingsNotification(twoFactorScope)
+  closeSettingsNotification(readbackScope)
+}
+
+const reportError = (error: unknown, title: string, scope = twoFactorScope) => {
+  const failure = parseHttpError(error, {
+    publicMessages: userSettingsPublicMessages,
+    fallbackMessage: title,
+  })
+  if (!failure.shouldNotify) return
+  console.error(title, failure.diagnostics)
+  notifySettingsFeedback(
+    {
+      title,
+      type: 'error',
+      description: failure.message,
+    },
+    { scope },
+  )
+}
+
+const loadTwoFactorStatus = async (afterMutation = false) => {
   try {
     const data = await fetchTwoFactorStatus(http)
+    if (!pageActive) return
     twoFactorStatus.enabled = data.enabled
   } catch (error) {
-    reportError(error, '加载两步验证状态失败')
+    if (!pageActive) return
+    reportError(error, '加载两步验证状态失败', afterMutation ? readbackScope : twoFactorScope)
   }
 }
 
 const setupTwoFactor = async () => {
   if (twoFactorLoading.value || twoFactorSubmitting.value) return
+  clearNotifications()
   twoFactorLoading.value = true
   try {
     const data = await requestTwoFactorSetup(http)
+    if (!pageActive) return
     const qrCodeModule = (await import('qrcode')) as QrCodeModule
     const toDataURL = qrCodeModule.default?.toDataURL ?? qrCodeModule.toDataURL
     const qrCode = await toDataURL(data.otpauth_url)
+    if (!pageActive) return
     twoFactorSetup.secret = data.secret
     twoFactorSetup.otpauth_url = data.otpauth_url
     twoFactorQrCode.value = qrCode
   } catch (error) {
+    if (!pageActive) return
     reportError(error, '生成两步验证密钥失败')
   } finally {
-    twoFactorLoading.value = false
+    if (mounted) twoFactorLoading.value = false
   }
 }
 
 const enableTwoFactor = async () => {
   if (twoFactorSubmitting.value) return
-  if (!twoFactorEnableCode.value) {
-    ElMessage.error('请输入动态验证码')
-    return
-  }
+  const valid = enableFormRef.value?.validate
+    ? await enableFormRef.value.validate().catch(() => false)
+    : Boolean(twoFactorEnableForm.enableCode)
+  if (!valid || !pageActive) return
+  clearNotifications()
   twoFactorSubmitting.value = true
   try {
-    const result = await requestTwoFactorEnable(http, twoFactorEnableCode.value)
-    showOperationResult(result, '两步验证已启用')
-    twoFactorEnableCode.value = ''
+    const result = await requestTwoFactorEnable(http, twoFactorEnableForm.enableCode)
+    if (!pageActive) return
+    notifySettingsFeedback(
+      {
+        title: result.warnings.length ? '两步验证已启用，存在提醒' : '两步验证已启用',
+        type: result.warnings.length ? 'warning' : 'success',
+        description: result.warnings.length
+          ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
+          : result.message?.trim() || '两步验证已成功启用',
+      },
+      { scope: twoFactorScope },
+    )
+    twoFactorEnableForm.enableCode = ''
     twoFactorSetup.secret = ''
     twoFactorSetup.otpauth_url = ''
     twoFactorQrCode.value = ''
-    await loadTwoFactorStatus()
+    enableFormRef.value?.clearValidate()
+    await loadTwoFactorStatus(true)
   } catch (error) {
+    if (!pageActive) return
     reportError(error, '启用两步验证失败')
   } finally {
-    twoFactorSubmitting.value = false
+    if (mounted) twoFactorSubmitting.value = false
   }
 }
 
 const disableTwoFactor = async () => {
   if (twoFactorSubmitting.value) return
-  if (!twoFactorDisableForm.password || !twoFactorDisableForm.totpCode) {
-    ElMessage.error('请输入当前密码和当前动态验证码')
-    return
-  }
+  const valid = disableFormRef.value?.validate
+    ? await disableFormRef.value.validate().catch(() => false)
+    : Boolean(twoFactorDisableForm.password && twoFactorDisableForm.totpCode)
+  if (!valid || !pageActive) return
+  clearNotifications()
   twoFactorSubmitting.value = true
   try {
     const result = await requestTwoFactorDisable(http, {
       password: twoFactorDisableForm.password,
       totp_code: twoFactorDisableForm.totpCode,
     })
-    showOperationResult(result, '两步验证已关闭')
+    if (!pageActive) return
+    notifySettingsFeedback(
+      {
+        title: result.warnings.length ? '两步验证已关闭，存在提醒' : '两步验证已关闭',
+        type: result.warnings.length ? 'warning' : 'success',
+        description: result.warnings.length
+          ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
+          : result.message?.trim() || '两步验证已成功关闭',
+      },
+      { scope: twoFactorScope },
+    )
     twoFactorDisableForm.password = ''
     twoFactorDisableForm.totpCode = ''
-    await loadTwoFactorStatus()
+    disableFormRef.value?.clearValidate()
+    await loadTwoFactorStatus(true)
   } catch (error) {
+    if (!pageActive) return
     reportError(error, '关闭两步验证失败')
   } finally {
-    twoFactorSubmitting.value = false
+    if (mounted) twoFactorSubmitting.value = false
   }
 }
 
 onMounted(() => {
-  loadTwoFactorStatus()
+  void loadTwoFactorStatus()
+})
+
+onActivated(() => {
+  pageActive = true
+})
+
+onDeactivated(() => {
+  pageActive = false
+  clearNotifications()
+})
+
+onBeforeUnmount(() => {
+  mounted = false
+  pageActive = false
+  clearNotifications()
 })
 </script>
 
@@ -166,7 +253,14 @@ onMounted(() => {
       </div>
     </SettingRow>
 
-    <template v-if="!twoFactorStatus.enabled && twoFactorQrCode">
+    <el-form
+      v-if="!twoFactorStatus.enabled && twoFactorQrCode"
+      ref="enableFormRef"
+      :model="twoFactorEnableForm"
+      :rules="enableRules"
+      hide-required-asterisk
+      @submit.prevent="enableTwoFactor"
+    >
       <SettingRow
         label="扫码或复制密钥"
         layout="stacked"
@@ -194,9 +288,13 @@ onMounted(() => {
         </div>
       </SettingRow>
 
-      <SettingRow label="动态验证码" description="输入验证器当前显示的 6 位数字验证码以确认启用。">
+      <SettingRow
+        label="动态验证码"
+        prop="enableCode"
+        description="输入验证器当前显示的 6 位数字验证码以确认启用。"
+      >
         <el-input
-          v-model="twoFactorEnableCode"
+          v-model="twoFactorEnableForm.enableCode"
           aria-label="动态验证码"
           placeholder="输入动态验证码确认启用"
           maxlength="6"
@@ -209,6 +307,7 @@ onMounted(() => {
         <template #actions>
           <el-button
             type="primary"
+            size="large"
             :icon="CircleCheck"
             :loading="twoFactorSubmitting"
             :disabled="twoFactorSubmitting"
@@ -218,10 +317,21 @@ onMounted(() => {
           </el-button>
         </template>
       </ResponsiveActionBar>
-    </template>
+    </el-form>
 
-    <template v-else-if="twoFactorStatus.enabled">
-      <SettingRow label="当前密码" description="关闭两步验证前需要验证当前管理员密码。">
+    <el-form
+      v-else-if="twoFactorStatus.enabled"
+      ref="disableFormRef"
+      :model="twoFactorDisableForm"
+      :rules="disableRules"
+      hide-required-asterisk
+      @submit.prevent="disableTwoFactor"
+    >
+      <SettingRow
+        label="当前密码"
+        prop="password"
+        description="关闭两步验证前需要验证当前管理员密码。"
+      >
         <el-input
           v-model="twoFactorDisableForm.password"
           type="password"
@@ -232,7 +342,11 @@ onMounted(() => {
         />
       </SettingRow>
 
-      <SettingRow label="当前动态验证码" description="输入验证器当前显示的 6 位动态验证码。">
+      <SettingRow
+        label="当前动态验证码"
+        prop="totpCode"
+        description="输入验证器当前显示的 6 位动态验证码。"
+      >
         <el-input
           v-model="twoFactorDisableForm.totpCode"
           aria-label="当前动态验证码"
@@ -247,6 +361,7 @@ onMounted(() => {
         <template #actions>
           <el-button
             type="danger"
+            size="large"
             :icon="Lock"
             :loading="twoFactorSubmitting"
             :disabled="twoFactorSubmitting"
@@ -256,7 +371,7 @@ onMounted(() => {
           </el-button>
         </template>
       </ResponsiveActionBar>
-    </template>
+    </el-form>
   </SettingSection>
 </template>
 

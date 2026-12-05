@@ -38,7 +38,7 @@
             <el-switch
               :model-value="row.is_active"
               :loading="row._updating"
-              :disabled="isRowDeleteBusy(row.id)"
+              :disabled="isRowDeleting(row.id)"
               :aria-label="`启用 API Key ${row.name || row.key_prefix}`"
               active-text="启用"
               inactive-text="停用"
@@ -48,26 +48,40 @@
         </el-table-column>
         <el-table-column label="最后使用" min-width="200">
           <template #default="{ row }">
-            <span class="qms-tabular">{{ formatDateSafe(row.last_used_at) }}</span>
+            <span class="qms-tabular">{{ formatUnixDateTime(row.last_used_at) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="创建时间" min-width="200">
           <template #default="{ row }">
-            <span class="qms-tabular">{{ formatDateSafe(row.created_at) }}</span>
+            <span class="qms-tabular">{{ formatUnixDateTime(row.created_at) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="140" :fixed="isMobile ? false : 'right'">
-          <template #default="{ row }">
-            <el-button
-              type="danger"
-              size="small"
-              :icon="Delete"
+          <template #default="{ row, $index }">
+            <InlineConfirmPopover
+              v-if="$index >= 0"
+              :title="`确认删除“${row.name}”吗？`"
+              :description="`前缀 ${row.key_prefix}，删除后无法恢复。`"
+              confirm-text="确定删除"
+              confirm-type="danger"
+              placement="left"
+              :disabled="isRowDeleting(row.id)"
               :loading="isRowDeleting(row.id)"
-              :disabled="isRowDeleteBusy(row.id)"
-              @click="confirmDelete(row)"
+              @confirm="deleteKey(row)"
             >
-              删除
-            </el-button>
+              <template #reference>
+                <el-button
+                  type="danger"
+                  size="small"
+                  link
+                  :icon="Delete"
+                  :loading="isRowDeleting(row.id)"
+                  :disabled="isRowDeleting(row.id)"
+                >
+                  删除
+                </el-button>
+              </template>
+            </InlineConfirmPopover>
           </template>
         </el-table-column>
       </el-table>
@@ -77,10 +91,18 @@
   <el-dialog
     v-model="createDialogVisible"
     title="生成 API Key"
-    :width="isMobile ? '90%' : '480px'"
+    width="min(480px, calc(100vw - 32px))"
     :close-on-click-modal="false"
+    :close-on-press-escape="!creating"
+    :show-close="!creating"
+    :before-close="handleCreateDialogBeforeClose"
   >
-    <el-form :model="createForm" :label-position="isMobile ? 'top' : 'left'" label-width="100px">
+    <el-form
+      :model="createForm"
+      :label-position="isMobile ? 'top' : 'left'"
+      label-width="100px"
+      @submit.prevent="createKey"
+    >
       <el-form-item label="名称" required>
         <el-input
           v-model="createForm.name"
@@ -92,15 +114,17 @@
     </el-form>
 
     <template #footer>
-      <el-button @click="createDialogVisible = false">取消</el-button>
-      <el-button type="primary" :loading="creating" @click="createKey"> 生成 </el-button>
+      <el-button :disabled="creating" @click="closeCreateDialog">取消</el-button>
+      <el-button type="primary" :loading="creating" :disabled="creating" @click="createKey">
+        生成
+      </el-button>
     </template>
   </el-dialog>
 
   <el-dialog
     v-model="createdKeyDialogVisible"
     title="请立即保存新密钥"
-    :width="isMobile ? '90%' : '520px'"
+    width="min(520px, calc(100vw - 32px))"
     :close-on-click-modal="false"
     :close-on-press-escape="false"
   >
@@ -133,8 +157,10 @@
       </div>
       <div class="key-meta">
         <span>名称：{{ createdKey.name }}</span>
-        <span>前缀：{{ createdKey.key_prefix }}</span>
-        <span>创建时间：{{ formatDateTime(createdKey.created_at) }}</span>
+        <span
+          >前缀：<span class="qms-mono">{{ createdKey.key_prefix }}</span></span
+        >
+        <span class="qms-tabular">创建时间：{{ formatUnixDateTime(createdKey.created_at) }}</span>
       </div>
     </div>
 
@@ -145,8 +171,8 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { Plus, Refresh, Delete } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
 import {
@@ -160,10 +186,10 @@ import {
 } from '@/api/apiKeys'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { showOperationResult } from '@/utils/operationFeedback'
-import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
-import { formatDateTime } from '@/utils/timeUtils'
+import { formatUnixDateTime } from '@/utils/timeUtils'
 import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 
@@ -177,26 +203,35 @@ const createdKeyDialogVisible = ref(false)
 const createForm = reactive({ name: '' })
 const creating = ref(false)
 const createdKey = ref<CreatedApiKey | null>(null)
-const confirmingDeleteIds = ref(new Set<number>())
 const deletingIds = ref(new Set<number>())
 const { isMobile } = useDeviceType()
 let mounted = true
 const keysRequestGate = createActiveRequestGate(() => mounted)
+const createSubmitGate = createActiveRequestGate(() => mounted && createDialogVisible.value)
+
+const invalidateCreateSubmit = () => {
+  createSubmitGate.invalidate()
+  creating.value = false
+}
 
 const isRowDeleting = (id: number) => deletingIds.value.has(id)
-const isRowDeleteBusy = (id: number) =>
-  deletingIds.value.has(id) || confirmingDeleteIds.value.has(id)
+
+watch(
+  createDialogVisible,
+  (visible) => {
+    if (!visible) invalidateCreateSubmit()
+  },
+  { flush: 'sync' },
+)
 
 onBeforeUnmount(() => {
   mounted = false
   keysRequestGate.invalidate()
+  invalidateCreateSubmit()
 })
 
-const formatDateSafe = (value?: number | null) => {
-  return formatDateTime(value || 0)
-}
-
 const loadKeys = async (refreshAfterSuccess = false) => {
+  if (!mounted) return
   const requestId = keysRequestGate.next()
   loading.value = true
   try {
@@ -218,85 +253,94 @@ const loadKeys = async (refreshAfterSuccess = false) => {
   }
 }
 
+const handleCreateDialogBeforeClose = (done: () => void) => {
+  if (creating.value) return
+  done()
+}
+
+const closeCreateDialog = () => {
+  if (creating.value) return
+  createDialogVisible.value = false
+}
+
 const openCreateDialog = () => {
+  invalidateCreateSubmit()
   createForm.name = ''
   createDialogVisible.value = true
 }
 
 const createKey = async () => {
-  if (!createForm.name.trim()) {
+  if (creating.value) return
+  const name = createForm.name.trim()
+  if (!name) {
     ElMessage.warning('请输入 API Key 名称')
     return
   }
+  const requestId = createSubmitGate.next()
   try {
     creating.value = true
-    const result = await createApiKey(http, createForm.name.trim())
+    const result = await createApiKey(http, name)
+    if (!createSubmitGate.isCurrent(requestId)) return
+    creating.value = false
     createdKey.value = result.data
     createDialogVisible.value = false
     createdKeyDialogVisible.value = true
     showOperationResult(result, 'API Key 创建成功')
     await loadKeys(true)
   } catch (error) {
+    if (!createSubmitGate.isCurrent(requestId)) return
     notifyHttpError(error, '创建 API Key 失败', {
       fallbackMessage: '创建 API Key 失败',
       publicMessages: apiKeyPublicMessages,
     })
   } finally {
-    creating.value = false
+    if (createSubmitGate.isCurrent(requestId)) {
+      creating.value = false
+    }
   }
 }
 
 const toggleStatus = async (row: ApiKeyItem, isActive: boolean) => {
-  if (row._updating || isRowDeleteBusy(row.id)) return
+  if (!mounted || row._updating || isRowDeleting(row.id)) return
   const original = row.is_active
   row.is_active = isActive
   row._updating = true
   try {
     const result = await updateApiKeyStatus(http, row.id, isActive)
+    if (!mounted) return
     showOperationResult(result, isActive ? '已启用' : '已禁用')
     // 刷新时间等可能变化；回读失败不撤销已经成功的状态更新。
     await loadKeys(true)
   } catch (error) {
+    if (!mounted) return
     row.is_active = original
     notifyHttpError(error, '更新 API Key 状态失败', {
       fallbackMessage: '更新 API Key 状态失败',
       publicMessages: apiKeyPublicMessages,
     })
   } finally {
-    row._updating = false
+    if (mounted) {
+      row._updating = false
+    }
   }
 }
 
-const confirmDelete = async (row: ApiKey) => {
-  if (isRowDeleteBusy(row.id)) return
-  confirmingDeleteIds.value.add(row.id)
+const deleteKey = async (row: ApiKey) => {
+  if (isRowDeleting(row.id)) return
+  deletingIds.value.add(row.id)
   try {
-    await ElMessageBox.confirm(
-      `确认删除“${row.name}”（前缀 ${row.key_prefix}）吗？删除后无法恢复。`,
-      '删除确认',
-      {
-        type: 'warning',
-        confirmButtonText: '删除',
-        cancelButtonText: '取消',
-      },
-    )
-
-    confirmingDeleteIds.value.delete(row.id)
-    deletingIds.value.add(row.id)
-
     const result = await deleteApiKey(http, row.id)
     if (!mounted) return
     showOperationResult(result, '删除成功')
     await loadKeys(true)
   } catch (error) {
-    if (mounted && !isMessageBoxCancelError(error)) {
+    if (mounted) {
       notifyHttpError(error, '删除 API Key 失败', {
         fallbackMessage: '删除 API Key 失败',
         publicMessages: apiKeyPublicMessages,
       })
     }
   } finally {
-    confirmingDeleteIds.value.delete(row.id)
     deletingIds.value.delete(row.id)
   }
 }

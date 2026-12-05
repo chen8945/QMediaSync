@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ElMessage } from 'element-plus'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AppProxySettings from '@/views/settings/AppProxySettings.vue'
 import {
@@ -15,6 +15,7 @@ import {
 import { httpKey } from '@/http/client'
 
 const messageError = vi.spyOn(ElMessage, 'error').mockImplementation(() => undefined as never)
+enableAutoUnmount(afterEach)
 
 const createHTTP = (httpProxy = '', credentialsMasked = '0') => ({
   get: vi.fn().mockResolvedValue({
@@ -27,31 +28,17 @@ const createHTTP = (httpProxy = '', credentialsMasked = '0') => ({
 const mountProxySettings = async (httpProxy = '', credentialsMasked = '0') => {
   const http = createHTTP(httpProxy, credentialsMasked)
   const wrapper = mount(AppProxySettings, {
+    attachTo: document.body,
     global: {
       provide: { [httpKey]: http },
       stubs: {
         PageHeader: true,
-        ElForm: { template: '<form><slot /></form>' },
-        ElFormItem: { template: '<div><slot /></div>' },
-        ElInput: {
-          props: ['modelValue', 'disabled', 'placeholder'],
-          template:
-            '<input :value="modelValue" :disabled="disabled" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" />',
-        },
-        ElButton: {
-          props: ['disabled', 'loading'],
-          template: '<button :disabled="disabled || loading"><slot /></button>',
-        },
-        ElAlert: {
-          props: ['title', 'description'],
-          template: '<section><strong>{{ title }}</strong><p>{{ description }}</p></section>',
-        },
       },
     },
   })
   await flushPromises()
 
-  // 通过保存按钮走完整校验路径，返回面向用户的错误提示；地址合法时返回 null
+  // 通过保存按钮走完整校验路径，返回字段内联错误；地址合法时返回 null
   const saveProxyUrl = async (raw: string): Promise<string | null> => {
     messageError.mockClear()
     http.post.mockClear()
@@ -61,10 +48,14 @@ const mountProxySettings = async (httpProxy = '', credentialsMasked = '0') => {
     await saveButton!.trigger('click')
     await flushPromises()
 
-    if (messageError.mock.calls.length === 0) {
+    expect(messageError).not.toHaveBeenCalled()
+    if (!wrapper.find('.el-form-item.is-error').exists()) {
       return null
     }
-    return String(messageError.mock.calls[0][0])
+    await vi.waitFor(() => {
+      expect(wrapper.find('.el-form-item__error').exists()).toBe(true)
+    })
+    return wrapper.get('.el-form-item__error').text().trim()
   }
 
   return { wrapper, http, saveProxyUrl }
@@ -72,6 +63,10 @@ const mountProxySettings = async (httpProxy = '', credentialsMasked = '0') => {
 
 beforeEach(() => {
   messageError.mockClear()
+})
+
+afterEach(() => {
+  document.body.innerHTML = ''
 })
 
 describe('AppProxySettings 代理地址校验', () => {
@@ -127,11 +122,25 @@ describe('AppProxySettings 代理地址校验', () => {
     }
   })
 
-  it('留空表示清除代理，不做协议校验', async () => {
-    const { saveProxyUrl, http } = await mountProxySettings()
+  it('留空表示清除代理，不做协议校验；测试空地址时内联提示', async () => {
+    const { wrapper, saveProxyUrl, http } = await mountProxySettings()
 
     expect(await saveProxyUrl('   ')).toBeNull()
     expect(http.post).toHaveBeenCalled()
+
+    http.post.mockClear()
+    await wrapper.find('input').setValue('   ')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '测试')!
+      .trigger('click')
+    await flushPromises()
+
+    expect(http.post).not.toHaveBeenCalled()
+    expect(messageError).not.toHaveBeenCalled()
+    await vi.waitFor(() =>
+      expect(wrapper.get('.el-form-item__error').text().trim()).toBe('请输入代理服务器地址'),
+    )
   })
 })
 
@@ -164,7 +173,9 @@ describe('AppProxySettings 脱敏凭据意图', () => {
     const { wrapper, http } = await mountProxySettings(maskedProxy, '1')
 
     expect(wrapper.text()).toContain(PROXY_CREDENTIALS_MASKED_HINT)
-    await wrapper.find('input').setValue(maskedProxy)
+    const input = wrapper.find('input')
+    await input.setValue('')
+    await input.setValue(maskedProxy)
     expect(wrapper.text()).not.toContain(PROXY_CREDENTIALS_MASKED_HINT)
     await findButton(wrapper, '保存').trigger('click')
     await flushPromises()

@@ -2,6 +2,7 @@
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import axios, { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
 import {
+  ElButton,
   ElMessage,
   ElMessageBox,
   ElNotification,
@@ -344,6 +345,49 @@ describe('用户凭据设置', () => {
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
+
+  it('校验失败时在设置行内联高亮提示且不关闭已有通知、不发请求；卸载丢弃在途保存并关闭通知', async () => {
+    const firstSave = createDeferred<Reply>()
+    let postCount = 0
+    const { wrapper, auth } = mountPage(AppUserSettings, (config) => {
+      if (config.method === 'post') {
+        postCount += 1
+        return postCount === 1 ? fail() : firstSave.promise
+      }
+      return ok(false)
+    })
+
+    const saveBtn = wrapper.findAll('button').find((button) => button.text() === '保存设置')!
+    expect(saveBtn.classes()).toContain('el-button--large')
+
+    // 先产生一条错误通知
+    await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('validuser')
+    await click(wrapper, '保存设置')
+    expect(ElNotification.error).toHaveBeenCalledTimes(1)
+    const errorHandle = vi.mocked(ElNotification.error).mock.results[0]?.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+
+    // 输入非法短用户名触发内联校验错误：不关闭现有错误通知、不弹 ElMessage.error、不发请求
+    await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('ab')
+    await click(wrapper, '保存设置')
+    expect(postCount).toBe(1)
+    expect(errorHandle.close).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(wrapper.get('.el-form-item__error').text()).toContain('3'))
+
+    // 卸载时清理已打开的通知并丢弃在途保存的认证清理与跳转
+    await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('validnext')
+    await saveBtn.trigger('click')
+    wrapper.unmount()
+    expect(errorHandle.close).toHaveBeenCalledTimes(1)
+
+    firstSave.resolve(ok(true))
+    await flushPromises()
+    expect(auth.isAuthenticated).toBe(true)
+    expect(router.replace).not.toHaveBeenCalled()
+    expect(ElMessage.success).not.toHaveBeenCalled()
+  })
 })
 
 describe('两步验证设置', () => {
@@ -379,9 +423,15 @@ describe('两步验证设置', () => {
       await wrapper.get('input[placeholder="当前动态验证码"]').setValue('123456')
       await click(wrapper, '关闭两步验证')
     }
-    expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(
-      '服务端两步验证结果；两步验证附加提醒',
+    expect(ElNotification.warning).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: '服务端两步验证结果；两步验证附加提醒',
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
     )
+    expect(ElMessage.warning).not.toHaveBeenCalled()
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('TOTPSECRET')
@@ -403,7 +453,16 @@ describe('两步验证设置', () => {
     expect(
       wrapper.get<HTMLInputElement>('input[placeholder="输入动态验证码确认启用"]').element.value,
     ).toBe('123456')
-    expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('服务暂不可用')
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '启用两步验证失败',
+        message: '服务暂不可用',
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(ElMessage.error).not.toHaveBeenCalled()
     expect(request.mock.calls.filter(([config]) => config.url?.endsWith('/status'))).toHaveLength(1)
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toMatch(
@@ -422,9 +481,16 @@ describe('两步验证设置', () => {
     expect(wrapper.get<HTMLInputElement>('input[placeholder="当前密码"]').element.value).toBe(
       'Pass123',
     )
-    expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
-      '访问地址校验失败。使用反向代理时，请检查域名、协议和端口的转发配置',
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '关闭两步验证失败',
+        message: '访问地址校验失败。使用反向代理时，请检查域名、协议和端口的转发配置',
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
     )
+    expect(ElMessage.error).not.toHaveBeenCalled()
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
 
@@ -539,6 +605,37 @@ describe('两步验证设置', () => {
         Reflect.deleteProperty(navigator, 'clipboard')
       }
     }
+  })
+
+  it('空动态验证码内联拦截，卸载关闭两步验证通知，底栏按钮使用 large 尺寸', async () => {
+    const { wrapper, request } = mountPage(TwoFactorSettings, (config) => {
+      if (config.url?.endsWith('/status')) return ok({ enabled: false })
+      if (config.url?.endsWith('/setup'))
+        return ok({ secret: 'TOTPSECRET', otpauth_url: 'otpauth://totp/test?secret=TOTPSECRET' })
+      return fail()
+    })
+    await flushPromises()
+    await click(wrapper, '生成配置')
+
+    const enableBtn = wrapper.findAll('button').find((button) => button.text() === '启用两步验证')!
+    expect(enableBtn.classes()).toContain('el-button--large')
+
+    await enableBtn.trigger('click')
+    await flushPromises()
+    await vi.waitFor(() =>
+      expect(wrapper.get('.el-form-item__error').text()).toContain('请输入动态验证码'),
+    )
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(request.mock.calls.filter(([config]) => config.url?.endsWith('/enable'))).toHaveLength(0)
+
+    await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
+    await enableBtn.trigger('click')
+    await flushPromises()
+    const errorHandle = vi.mocked(ElNotification.error).mock.results[0]?.value as {
+      close: ReturnType<typeof vi.fn>
+    }
+    wrapper.unmount()
+    expect(errorHandle.close).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -706,6 +803,93 @@ describe('LoginSessions 登录设备列表与撤销', () => {
         .findAllComponents(ElTableColumn)
         .find((column) => (column.props() as { label?: string }).label === '操作')!
       expect((mobileActionColumn.props() as { fixed?: boolean | string }).fixed).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: originalWidth,
+      })
+    }
+  })
+
+  it('固定操作列在探测阶段不挂载隐藏幽灵浮层，并发刷新与卸载后丢弃过期响应', async () => {
+    const originalWidth = window.innerWidth
+    try {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: 1280,
+      })
+      const initial = [{ ...sessions[0]!, session_id: 'sid-init', user_agent: 'Initial Browser' }]
+      const stale = [{ ...sessions[0]!, session_id: 'sid-stale', user_agent: 'Stale Browser' }]
+      const latest = [{ ...sessions[0]!, session_id: 'sid-latest', user_agent: 'Latest Browser' }]
+      const refreshFirst = createDeferred<Reply>()
+      const refreshSecond = createDeferred<Reply>()
+      const refreshAfterUnmount = createDeferred<Reply>()
+      let getCount = 0
+      const { wrapper } = mountPage(LoginSessions, (config) => {
+        if (config.method !== 'get') return ok(null)
+        getCount += 1
+        if (getCount === 1) return ok(initial)
+        if (getCount === 2) return refreshFirst.promise
+        if (getCount === 3) return refreshSecond.promise
+        return refreshAfterUnmount.promise
+      })
+      await flushPromises()
+
+      // 桌面端固定操作列不得在 Element Plus .hidden-columns 探测槽中挂载按钮/气泡
+      expect(wrapper.find('.hidden-columns button').exists()).toBe(false)
+
+      // 并发刷新：先返回的旧刷新不得覆盖新刷新状态或提前结束 loading
+      const refreshBtn = () =>
+        wrapper.findAllComponents(ElButton).find((button) => button.text().trim() === '刷新')!
+      refreshBtn().vm.$emit('click', new MouseEvent('click'))
+      refreshBtn().vm.$emit('click', new MouseEvent('click'))
+      await flushPromises()
+      expect(refreshBtn().props('loading')).toBe(true)
+
+      refreshFirst.resolve(ok(stale))
+      await flushPromises()
+      expect(wrapper.text()).toContain('Initial Browser')
+      expect(wrapper.text()).not.toContain('Stale Browser')
+      expect(refreshBtn().props('loading')).toBe(true)
+
+      refreshSecond.resolve(ok(latest))
+      await flushPromises()
+      expect(wrapper.text()).toContain('Latest Browser')
+      expect(refreshBtn().props('loading')).toBe(false)
+
+      // 卸载后在途刷新失败保持静默
+      refreshBtn().vm.$emit('click', new MouseEvent('click'))
+      await flushPromises()
+      wrapper.unmount()
+      refreshAfterUnmount.resolve(fail())
+      await flushPromises()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+
+      // 卸载后在途单项撤销与撤销其他设备均不弹窗或补发刷新
+      const revokeDeferred = createDeferred<Reply>()
+      const revokeMounted = mountPage(LoginSessions, (config) =>
+        config.method === 'get' ? ok(sessions) : revokeDeferred.promise,
+      )
+      await flushPromises()
+      await confirmInlineAction(revokeMounted.wrapper, '撤销')
+      revokeMounted.wrapper.unmount()
+      revokeDeferred.resolve(ok(null))
+      await flushPromises()
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(revokeMounted.request.mock.calls.filter(([c]) => c.method === 'get')).toHaveLength(1)
+
+      const revokeOthersDeferred = createDeferred<Reply>()
+      const revokeOthersMounted = mountPage(LoginSessions, (config) =>
+        config.method === 'get' ? ok(sessions) : revokeOthersDeferred.promise,
+      )
+      await flushPromises()
+      await confirmInlineAction(revokeOthersMounted.wrapper, '撤销其他设备')
+      revokeOthersMounted.wrapper.unmount()
+      revokeOthersDeferred.resolve(fail())
+      await flushPromises()
+      expect(ElMessage.error).not.toHaveBeenCalled()
     } finally {
       Object.defineProperty(window, 'innerWidth', {
         configurable: true,

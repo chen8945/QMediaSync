@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppDatabaseRepair from '@/views/system/AppDatabaseRepair.vue'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { createDeferred } from '../support/deferred'
 
 const wrappers: VueWrapper[] = []
 const failure = (status: number, error_code?: string) =>
@@ -110,5 +111,63 @@ describe('数据库修复请求', () => {
     await runRepair(vi.fn().mockResolvedValue({ status: 200, data: { status: 200, data: null } }))
     expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith('数据库修复成功')
     expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+
+  it('修复请求在途期间禁止重入，卸载后完成或失败均保持静默', async () => {
+    const firstPending = createDeferred<{ status: number; data: { status: number; data: null } }>()
+    const post = vi.fn().mockReturnValueOnce(firstPending.promise)
+    const wrapper = mount(AppDatabaseRepair, {
+      global: { provide: { [httpKey]: { post } }, stubs: { PageHeader: true } },
+    })
+    wrappers.push(wrapper)
+
+    const button = wrapper.get('button')
+    await button.trigger('click')
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(button.text()).toBe('修复中…')
+
+    await button.trigger('click')
+    await flushPromises()
+    expect(post).toHaveBeenCalledTimes(1)
+
+    firstPending.resolve({ status: 200, data: { status: 200, data: null } })
+    await flushPromises()
+    expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith('数据库修复成功')
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(button.text()).toBe('修复数据库')
+
+    for (const outcome of ['success', 'failure'] as const) {
+      vi.mocked(ElMessage.success).mockClear()
+      vi.mocked(ElMessage.error).mockClear()
+      vi.mocked(console.error).mockClear()
+      const unmountPending = createDeferred<unknown>()
+      const unmountPost = vi.fn().mockReturnValueOnce(unmountPending.promise)
+      const unmountWrapper = mount(AppDatabaseRepair, {
+        global: { provide: { [httpKey]: { post: unmountPost } }, stubs: { PageHeader: true } },
+      })
+      wrappers.push(unmountWrapper)
+
+      await unmountWrapper.get('button').trigger('click')
+      unmountWrapper.unmount()
+      if (outcome === 'success') {
+        unmountPending.resolve({ status: 200, data: { status: 200, data: null } })
+      } else {
+        unmountPending.resolve({
+          status: 500,
+          data: {
+            status: 500,
+            message: '修复失败',
+            data: null,
+            instance: '/request-errors/ComponentTestFailure0001',
+            error_code: 'TEST_REQUEST_FAILED',
+          },
+        })
+      }
+      await flushPromises()
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(console.error).not.toHaveBeenCalled()
+    }
   })
 })

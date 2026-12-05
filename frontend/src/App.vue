@@ -23,7 +23,11 @@
         />
 
         <!-- 主内容区 -->
-        <el-main class="main-content qms-main" :data-qms-page="String(route.name || '')">
+        <el-main
+          class="main-content qms-main"
+          :data-qms-page="String(route.name || '')"
+          :inert="isMobile && isMenuOpen"
+        >
           <AppMobileHeader
             v-if="isMobile"
             :title="currentPageTitle"
@@ -37,12 +41,18 @@
             <RealtimeStatusBanner />
             <DirectoryOperations />
             <router-view v-slot="{ Component, route: routeView }">
-              <keep-alive :include="cachedComponentNames" :max="isMobile ? 2 : 3">
-                <component
-                  :is="Component"
-                  :key="getRouteViewKey(routeView.name, routeView.fullPath)"
-                />
-              </keep-alive>
+              <ComponentErrorBoundary
+                ref="errorBoundaryRef"
+                :reset-key="routeView.fullPath"
+                @home="handleErrorGoHome"
+              >
+                <keep-alive :include="cachedComponentNames" :max="isMobile ? 2 : 3">
+                  <component
+                    :is="Component"
+                    :key="getRouteViewKey(routeView.name, routeView.fullPath)"
+                  />
+                </keep-alive>
+              </ComponentErrorBoundary>
             </router-view>
           </div>
         </el-main>
@@ -54,10 +64,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
+import ComponentErrorBoundary from '@/components/common/ComponentErrorBoundary.vue'
 import AppMobileHeader from '@/components/shell/AppMobileHeader.vue'
 import AppSidebar from '@/components/shell/AppSidebar.vue'
 import DirectoryOperations from '@/components/shell/DirectoryOperations.vue'
@@ -69,6 +79,7 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import { http } from '@/http/client'
 import { useAuthStore } from '@/stores/auth'
 import { setAppearanceRoute } from '@/theme/appearance'
+import { showOperationResult } from '@/utils/operationFeedback'
 
 const GlobalBackupProgressDialog = defineAsyncComponent(
   () => import('@/components/backup/GlobalBackupProgressDialog.vue'),
@@ -80,6 +91,8 @@ const authStore = useAuthStore()
 const { isMobile } = useDeviceType()
 const { isDark, toggleDark } = useAppearance()
 const isMenuOpen = ref(false)
+const errorBoundaryRef =
+  useTemplateRef<InstanceType<typeof ComponentErrorBoundary>>('errorBoundaryRef')
 
 watch(
   () => route.name,
@@ -134,13 +147,19 @@ const closeMenu = () => {
   isMenuOpen.value = false
 }
 
+const handleErrorGoHome = async () => {
+  if (route.path === '/') {
+    errorBoundaryRef.value?.reset()
+    return
+  }
+  await router.push('/')
+}
+
 const handleLogout = async () => {
   if (authStore.isLoggingOut) return
   const result = await authStore.logoutWithServer(http)
   if (authStore.isAuthenticated) return
-  const message = result?.message?.trim() || '已退出登录'
-  if (result?.warnings.length) ElMessage.warning([message, ...result.warnings].join('；'))
-  else ElMessage.success(message)
+  showOperationResult(result ?? { message: '', warnings: [] }, '已退出登录')
   router.replace('/login')
 }
 </script>

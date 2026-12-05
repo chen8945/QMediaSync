@@ -3,16 +3,20 @@
     :model-value="visible"
     :title="dialogTitle"
     class="account-dialog"
-    :width="isMobile ? 'min(500px, calc(100vw - 32px))' : '500px'"
+    width="min(500px, calc(100vw - 32px))"
     :align-center="isMobile"
     :close-on-click-modal="false"
-    @update:model-value="emit('update:visible', $event)"
+    :close-on-press-escape="!loading"
+    :show-close="!loading"
+    :before-close="handleBeforeClose"
+    @update:model-value="handleVisibleUpdate"
   >
     <el-form
       v-if="mode === 'add'"
       :model="newAccountForm"
       :label-position="isMobile ? 'top' : 'right'"
       :label-width="isMobile ? 'auto' : '100px'"
+      @submit.prevent="handleSubmit"
     >
       <el-form-item label="网盘类型">
         <el-select v-model="newAccountForm.type" placeholder="请选择网盘类型">
@@ -71,6 +75,7 @@
       :model="editAccountForm"
       :label-position="isMobile ? 'top' : 'right'"
       :label-width="isMobile ? 'auto' : '100px'"
+      @submit.prevent="handleSubmit"
     >
       <el-form-item label="账号备注">
         <el-input v-model="editAccountForm.name" placeholder="请输入账号备注" />
@@ -120,8 +125,10 @@
 
     <template #footer>
       <span class="dialog-footer">
-        <el-button @click="emit('update:visible', false)">取消</el-button>
-        <el-button type="primary" :loading="loading" @click="handleSubmit"> 确定 </el-button>
+        <el-button :disabled="loading" @click="handleCancel">取消</el-button>
+        <el-button type="primary" :loading="loading" :disabled="loading" @click="handleSubmit">
+          确定
+        </el-button>
       </span>
     </template>
   </el-dialog>
@@ -337,6 +344,21 @@ const hasOpenListConfigChanged = (): boolean => {
     (editAccountForm.value.auth_type === 'token' && editAccountForm.value.token.trim() !== '') ||
     editAccountForm.value.password !== ''
   )
+}
+
+const handleBeforeClose = (done: () => void) => {
+  if (props.loading) return
+  done()
+}
+
+const handleVisibleUpdate = (value: boolean) => {
+  if (!value && props.loading) return
+  emit('update:visible', value)
+}
+
+const handleCancel = () => {
+  if (props.loading) return
+  emit('update:visible', false)
 }
 
 const handleSubmit = () => {

@@ -858,4 +858,54 @@ describe('DirectorySelector', () => {
     expect(error).not.toHaveBeenCalled()
     expect(consoleError).not.toHaveBeenCalled()
   })
+
+  it('新建文件夹提交期间禁用取消并阻止关闭弹窗，表单回车走异步提交', async () => {
+    const pendingCreate = createDeferred<{
+      status: number
+      data: { status: number; data: typeof emptyDirectory }
+    }>()
+    const get = vi
+      .fn()
+      .mockResolvedValue({ data: { status: 200, data: [emptyDirectory] }, status: 200 })
+    const post = vi.fn().mockReturnValue(pendingCreate.promise)
+    const wrapper = mountSelector(get, {}, post)
+
+    await flushPromises()
+    await wrapper.get('[role="treeitem"]').trigger('click')
+    await flushPromises()
+
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('新建文件夹'))!
+      .trigger('click')
+    await flushPromises()
+
+    const dialog = Array.from(document.body.querySelectorAll<HTMLElement>('.el-dialog')).at(-1)!
+    const form = dialog.querySelector('form')!
+    const input = dialog.querySelector<HTMLInputElement>('.el-input__inner')!
+    const cancelButton = Array.from(dialog.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === '取消',
+    )!
+
+    input.value = '提交中目录'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+
+    const submitEvent = new Event('submit', { bubbles: true, cancelable: true })
+    form.dispatchEvent(submitEvent)
+    await flushPromises()
+
+    expect(submitEvent.defaultPrevented).toBe(true)
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(cancelButton.disabled).toBe(true)
+    expect(dialog.querySelector('.el-dialog__headerbtn')).toBeNull()
+
+    cancelButton.click()
+    dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(dialog.style.display).not.toBe('none')
+
+    pendingCreate.resolve({ data: { status: 200, data: emptyDirectory }, status: 200 })
+    await flushPromises()
+  })
 })

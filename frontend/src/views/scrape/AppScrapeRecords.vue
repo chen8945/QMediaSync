@@ -4,7 +4,11 @@
       <PageHeader class="scrape-records-page-header">
         <template #actions>
           <div class="global-action-buttons">
-            <el-tooltip content="将同一部电视剧的所有集合并为一条记录，方便查看" placement="top">
+            <el-tooltip
+              content="将同一部电视剧的所有集合并为一条记录，方便查看"
+              placement="top"
+              popper-class="qms-contained-tooltip"
+            >
               <el-button
                 :size="isMobileView ? 'small' : 'default'"
                 :type="isMerged ? 'primary' : undefined"
@@ -185,10 +189,10 @@
               <el-icon class="is-loading">
                 <Loading />
               </el-icon>
-              <el-text class="mx-1" type="primary">刮削中…</el-text>
+              <el-text type="primary">刮削中…</el-text>
             </span>
             <span class="info-value" v-else>
-              <el-text class="mx-1" type="info" size="small">未执行</el-text>
+              <el-text type="info" size="small">未执行</el-text>
             </span>
           </template>
           <template #cell-status="{ row }">
@@ -283,13 +287,15 @@
 
     <!-- 重新识别对话框 -->
     <ScrapeReScrapeDialog
-      v-model:visible="showReScrapeDialog"
+      :visible="showReScrapeDialog"
       v-model:form="reScrapeForm"
       v-model:search-mode="searchMode"
       :search-results="searchResults"
       :search-loading="searchLoading"
+      :reidentifying="reidentifying"
       :has-searched="hasSearched"
       :before-close="handleReScrapeDialogBeforeClose"
+      @update:visible="handleReScrapeDialogVisibleUpdate"
       @search-mode-change="handleSearchModeChange"
       @search="searchTmdb"
       @select-result="selectSearchResult"
@@ -524,6 +530,7 @@ function startRecordActionContext(record: ScrapeRecord): RecordActionContextSnap
 function isRecordActionContextCurrent(
   snapshot: RecordActionContextSnapshot | null,
   recordId?: number,
+  options?: { allowMissingRecord?: boolean },
 ): snapshot is RecordActionContextSnapshot {
   const activeSnapshot = activeRecordActionContext.value
 
@@ -535,7 +542,7 @@ function isRecordActionContextCurrent(
     activeSnapshot.contextVersion === snapshot.contextVersion &&
     snapshot.contextVersion === recordActionContextVersion.value &&
     (recordId === undefined || snapshot.recordId === recordId) &&
-    records.value.some((record) => record.id === snapshot.recordId)
+    (options?.allowMissingRecord || records.value.some((record) => record.id === snapshot.recordId))
   )
 }
 
@@ -548,6 +555,7 @@ function resetRecordActionState() {
   reScrapeForm.value = createDefaultReScrapeForm()
   searchResults.value = []
   searchLoading.value = false
+  reidentifying.value = false
   hasSearched.value = false
   searchMode.value = 'name'
 }
@@ -975,7 +983,7 @@ const handleExportErrors = () => {
     const downloadUrl = getScrapeRecordsExportUrl(ids)
 
     // 在新窗口打开下载
-    if (!window.open(downloadUrl, '_blank')) {
+    if (!window.open(downloadUrl, '_blank', 'noopener,noreferrer')) {
       ElMessage.error('浏览器阻止了下载窗口，请允许弹出窗口后重试')
       return
     }
@@ -1092,10 +1100,14 @@ const showReScrapeDialog = ref(false)
 const reScrapeForm = ref<ReScrapeFormState>(createDefaultReScrapeForm())
 const searchResults = ref<SelectableTmdbSearchResult[]>([])
 const searchLoading = ref(false)
+const reidentifying = ref(false)
 const hasSearched = ref(false)
 const searchMode = ref<ReScrapeSearchMode>('name')
 
 const handleSearchModeChange = (mode: ReScrapeSearchMode) => {
+  if (reidentifying.value) {
+    return
+  }
   searchResults.value = []
   hasSearched.value = false
   if (mode === 'name') {
@@ -1113,10 +1125,23 @@ const handleSearchModeChange = (mode: ReScrapeSearchMode) => {
 }
 
 const closeReScrapeDialog = () => {
+  if (reidentifying.value) {
+    return
+  }
   invalidateRecordActionContext()
 }
 
+const handleReScrapeDialogVisibleUpdate = (visible: boolean) => {
+  if (!visible && reidentifying.value) {
+    return
+  }
+  showReScrapeDialog.value = visible
+}
+
 const handleReScrapeDialogBeforeClose = (done: DialogCloseDone) => {
+  if (reidentifying.value) {
+    return
+  }
   done()
   invalidateRecordActionContext()
 }
@@ -1127,6 +1152,9 @@ const handleRollbackDialogBeforeClose = (done: DialogCloseDone) => {
 }
 
 const searchTmdb = async () => {
+  if (reidentifying.value || searchLoading.value) {
+    return
+  }
   const operationContext = activeRecordActionContext.value
   const recordId = reScrapeForm.value.id
   if (!isRecordActionContextCurrent(operationContext, recordId)) {
@@ -1184,13 +1212,16 @@ const searchTmdb = async () => {
       messagePrefix: '搜索失败',
     })
   } finally {
-    if (isRecordActionContextCurrent(operationContext, recordId)) {
+    if (isPageActive && activeRecordActionContext.value === operationContext) {
       searchLoading.value = false
     }
   }
 }
 
 const selectSearchResult = async (item: SelectableTmdbSearchResult) => {
+  if (reidentifying.value || searchLoading.value || !showReScrapeDialog.value) {
+    return
+  }
   const operationContext = activeRecordActionContext.value
   const recordId = reScrapeForm.value.id
   if (!isRecordActionContextCurrent(operationContext, recordId)) {
@@ -1198,6 +1229,7 @@ const selectSearchResult = async (item: SelectableTmdbSearchResult) => {
   }
 
   try {
+    reidentifying.value = true
     item.selecting = true
 
     const params = {
@@ -1209,13 +1241,9 @@ const selectSearchResult = async (item: SelectableTmdbSearchResult) => {
         Number(reScrapeForm.value.episode) >= 0 ? parseInt(`${reScrapeForm.value.episode}`) : -1,
     }
 
-    if (!isRecordActionContextCurrent(operationContext, recordId)) {
-      return
-    }
-
     const result = await reidentifyScrapeRecord(http, params)
 
-    if (!isRecordActionContextCurrent(operationContext, recordId)) {
+    if (!isRecordActionContextCurrent(operationContext, recordId, { allowMissingRecord: true })) {
       return
     }
 
@@ -1223,7 +1251,7 @@ const selectSearchResult = async (item: SelectableTmdbSearchResult) => {
     invalidateRecordActionContext()
     loadRecords()
   } catch (error) {
-    if (!isRecordActionContextCurrent(operationContext, recordId)) {
+    if (!isRecordActionContextCurrent(operationContext, recordId, { allowMissingRecord: true })) {
       return
     }
     notifyHttpError(error, '重新识别失败：', {
@@ -1231,8 +1259,14 @@ const selectSearchResult = async (item: SelectableTmdbSearchResult) => {
       fallbackMessage: '请稍后重试',
       messagePrefix: '重新识别失败',
     })
+    if (!records.value.some((record) => record.id === recordId)) {
+      invalidateRecordActionContext()
+    }
   } finally {
     item.selecting = false
+    if (isPageActive && activeRecordActionContext.value === operationContext) {
+      reidentifying.value = false
+    }
   }
 }
 

@@ -283,6 +283,7 @@
           <template #actions>
             <el-button
               type="primary"
+              size="large"
               :loading="loading"
               :disabled="!configLoaded"
               :icon="Check"
@@ -290,7 +291,12 @@
             >
               保存设置
             </el-button>
-            <el-button v-if="!configLoaded" :loading="loading" @click="fetchThreadSettings">
+            <el-button
+              v-if="!configLoaded"
+              size="large"
+              :loading="loading"
+              @click="fetchThreadSettings"
+            >
               重新加载
             </el-button>
           </template>
@@ -325,7 +331,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, onMounted } from 'vue'
+import { onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue'
 import { Check } from '@element-plus/icons-vue'
 import { THREAD_LIMITS } from '@/constants/validation'
 import { useHttpClient } from '@/http/client'
@@ -373,6 +379,8 @@ const { isMobile: checkIsMobile } = useDeviceType()
 const loading = ref(false)
 const configLoaded = ref(false)
 const loadError = ref<SettingsFeedback | null>(null)
+let mounted = true
+let pageActive = true
 
 // 表单数据
 const formData = reactive<ThreadSettings>({
@@ -413,6 +421,21 @@ onMounted(async () => {
   await fetchThreadSettings()
 })
 
+onActivated(() => {
+  pageActive = true
+})
+
+onDeactivated(() => {
+  pageActive = false
+  closeSettingsNotification('thread-settings')
+})
+
+onBeforeUnmount(() => {
+  mounted = false
+  pageActive = false
+  closeSettingsNotification('thread-settings')
+})
+
 // 获取线程设置
 async function fetchThreadSettings() {
   if (loading.value) return
@@ -420,6 +443,7 @@ async function fetchThreadSettings() {
   try {
     loading.value = true
     const settings = await getThreadSettings(http)
+    if (!pageActive) return
 
     formData.downloadThreads = settings.download_threads
     formData.uploadThreads = settings.upload_threads ?? 1
@@ -443,6 +467,7 @@ async function fetchThreadSettings() {
     configLoaded.value = true
     markSaved()
   } catch (error) {
+    if (!pageActive) return
     if (!configLoaded.value) resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '获取线程设置失败，请稍后重试',
@@ -458,7 +483,7 @@ async function fetchThreadSettings() {
       }
     }
   } finally {
-    loading.value = false
+    if (mounted) loading.value = false
   }
 }
 
@@ -507,6 +532,7 @@ async function saveSettings() {
 
     const savedForm = { ...formData }
     const result = await saveThreadSettings(http, payload)
+    if (!pageActive) return
     markSaved(savedForm)
 
     notifySettingsFeedback(
@@ -520,6 +546,7 @@ async function saveSettings() {
       { scope: 'thread-settings' },
     )
   } catch (error) {
+    if (!pageActive) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存线程设置失败，请稍后重试',
       publicMessages: systemSettingsPublicMessages,
@@ -535,7 +562,7 @@ async function saveSettings() {
       { scope: 'thread-settings' },
     )
   } finally {
-    loading.value = false
+    if (mounted) loading.value = false
   }
 }
 </script>
