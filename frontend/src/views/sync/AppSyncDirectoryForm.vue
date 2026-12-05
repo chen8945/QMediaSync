@@ -1491,9 +1491,14 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.sync-directory-form-page {
+  width: 100%;
+  max-width: var(--qms-settings-max-width, 1120px);
+  margin: 0 auto;
+}
+
 .form-card {
   width: 100%;
-  max-width: 960px;
   padding: 20px;
   margin-top: 16px;
 }

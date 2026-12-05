@@ -337,32 +337,12 @@ async function testConnection() {
 
 <style scoped>
 .ai-settings-container {
-  max-width: 820px;
+  max-width: var(--qms-settings-max-width, 1120px);
+  margin: 0 auto;
 }
 
 .ai-form {
   margin: 0;
-}
-
-.setting-text-input {
-  width: 340px;
-  max-width: 100%;
-}
-
-.setting-number-control {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.setting-number-input {
-  width: 148px;
-}
-
-.field-unit {
-  font-size: 13px;
-  color: var(--qms-text-secondary);
-  white-space: nowrap;
 }
 
 .save-status,
@@ -376,27 +356,5 @@ async function testConnection() {
 
 .warning-section :deep(.el-alert) {
   border-radius: var(--qms-radius-inner);
-}
-
-@media (max-width: 1024px) {
-  .setting-text-input {
-    width: 260px;
-  }
-}
-
-@media (max-width: 640px) {
-  .setting-text-input {
-    width: 100%;
-  }
-
-  .setting-number-control {
-    width: 100%;
-  }
-
-  .setting-number-input {
-    flex: 1 1 0;
-    width: auto;
-    min-width: 0;
-  }
 }
 </style>

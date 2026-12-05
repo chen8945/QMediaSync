@@ -979,6 +979,7 @@ async function loadAccountList() {
       password: item.password,
       app_id_name: item.app_id_name,
       app_id: item.app_id,
+      deprecated: item.deprecated,
       token_failed_reason: item.token_failed_reason || '',
     }))
 

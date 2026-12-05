@@ -38,11 +38,13 @@
           <span class="account-meta-row">
             <span class="account-type">{{ getAccountTypeName(account.source_type) }}</span>
             <span
-              v-if="typeof account.authorized === 'boolean'"
+              v-for="abnormalStatus in [getAccountAbnormalStatus(account)].filter(Boolean)"
+              :key="abnormalStatus!.label"
               class="account-auth-status"
-              :class="account.authorized ? 'is-authorized' : 'is-unauthorized'"
+              :class="`is-${abnormalStatus!.tone}`"
+              :title="abnormalStatus!.title"
             >
-              {{ account.authorized ? '已授权' : '未授权' }}
+              {{ abnormalStatus!.label }}
             </span>
           </span>
         </span>
@@ -63,6 +65,26 @@ defineProps<{
 const emit = defineEmits<{
   select: [account: CloudAccount]
 }>()
+
+interface AccountAbnormalStatus {
+  label: string
+  tone: 'danger' | 'warning'
+  title: string
+}
+
+function getAccountAbnormalStatus(account: CloudAccount): AccountAbnormalStatus | null {
+  const failedReason = account.token_failed_reason?.trim()
+  if (failedReason) {
+    return { label: '授权失败', tone: 'danger', title: failedReason }
+  }
+  if (account.authorized === false) {
+    return { label: '未授权', tone: 'danger', title: '账号未授权' }
+  }
+  if (account.deprecated) {
+    return { label: '已停用', tone: 'warning', title: '账号已停用' }
+  }
+  return null
+}
 
 function getAccountTypeName(sourceType: string): string {
   switch (sourceType) {
@@ -204,12 +226,16 @@ function getAccountTypeName(sourceType: string): string {
   white-space: nowrap;
 }
 
-.account-auth-status.is-authorized {
-  color: var(--qms-success);
+.account-auth-status.is-danger {
+  color: var(--qms-danger);
 }
 
-.account-auth-status.is-unauthorized {
-  color: var(--qms-danger);
+.account-item.active .account-auth-status.is-danger {
+  color: var(--qms-danger-hover);
+}
+
+.account-auth-status.is-warning {
+  color: var(--qms-warning);
 }
 
 @media (max-width: 768px) {

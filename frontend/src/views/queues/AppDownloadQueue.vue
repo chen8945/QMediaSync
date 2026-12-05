@@ -242,7 +242,7 @@
         <el-table-column
           prop="start_time"
           label="时间"
-          width="136"
+          width="168"
           class-name="queue-time-column"
           label-class-name="queue-time-column"
         >
@@ -273,7 +273,13 @@
       :content="activeCellTooltip?.content ?? ''"
       placement="top"
       popper-class="qms-contained-tooltip"
-      :popper-options="{ strategy: 'fixed' }"
+      :popper-options="{
+        strategy: 'fixed',
+        modifiers: [
+          { name: 'preventOverflow', options: { padding: 12 } },
+          { name: 'flip', options: { padding: 12 } },
+        ],
+      }"
       append-to="body"
     />
 

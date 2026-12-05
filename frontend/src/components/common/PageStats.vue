@@ -32,10 +32,10 @@ defineProps<{
 <style scoped>
 .qms-page-stats {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(4, minmax(0, 196px));
+  gap: 12px;
   width: 100%;
-  max-width: 1080px;
+  max-width: 820px;
 }
 
 .qms-page-stats__item {
@@ -113,12 +113,15 @@ defineProps<{
 
 @media (max-width: 1024px) {
   .qms-page-stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 240px));
+    max-width: 492px;
   }
 }
 
 @media (max-width: 768px) {
   .qms-page-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-width: 100%;
     gap: 8px;
   }
 

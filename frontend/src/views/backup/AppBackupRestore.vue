@@ -226,7 +226,8 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
 
 <style scoped>
 .backup-restore-container {
-  max-width: 1000px;
+  max-width: var(--qms-settings-max-width, 1120px);
+  margin: 0 auto;
 }
 
 .restore-notices {

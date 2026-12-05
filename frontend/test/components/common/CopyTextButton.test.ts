@@ -61,6 +61,7 @@ describe('CopyTextButton', () => {
     const wrapper = mountCopyButton({ text: '0 2 * * *' })
     const button = wrapper.get('button')
     expect(button.text()).toBe('复制')
+    expect(button.attributes('title')).toBe('复制')
     expect(button.attributes('aria-label')).toBe('复制')
     expect(button.attributes('data-type')).toBe('primary')
 
@@ -175,6 +176,7 @@ describe('CopyTextButton', () => {
     expect(button.text()).toBe('')
     expect(button.classes()).toContain('is-icon-only')
     expect(button.classes()).not.toContain('is-copied')
+    expect(button.attributes('title')).toBe('复制路径')
     expect(button.attributes('aria-label')).toBe('复制路径')
 
     await button.trigger('click')

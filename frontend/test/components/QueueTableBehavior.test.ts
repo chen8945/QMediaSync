@@ -263,7 +263,13 @@ describe.each([
     expect(tooltips).toHaveLength(1)
     expect(tooltips[0]!.props('virtualTriggering')).toBe(true)
     expect(tooltips[0]!.props('popperClass')).toBe('qms-contained-tooltip')
-    expect(tooltips[0]!.props('popperOptions')).toEqual({ strategy: 'fixed' })
+    expect(tooltips[0]!.props('popperOptions')).toEqual({
+      strategy: 'fixed',
+      modifiers: [
+        { name: 'preventOverflow', options: { padding: 12 } },
+        { name: 'flip', options: { padding: 12 } },
+      ],
+    })
     expect(tooltips[0]!.props('visible')).toBe(false)
 
     // 悬停任务摘要触发单例 Tooltip，移出后关闭

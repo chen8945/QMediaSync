@@ -300,27 +300,12 @@ onMounted(() => {
 
 <style scoped>
 .log-settings-container {
-  max-width: 820px;
+  max-width: var(--qms-settings-max-width, 1120px);
+  margin: 0 auto;
 }
 
 .log-form {
   margin: 0;
-}
-
-.setting-number-control {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.setting-number-input {
-  width: 148px;
-}
-
-.field-unit {
-  font-size: 13px;
-  color: var(--qms-text-secondary);
-  white-space: nowrap;
 }
 
 .save-status {
@@ -328,16 +313,6 @@ onMounted(() => {
 }
 
 @media (max-width: 640px) {
-  .setting-number-control {
-    width: 100%;
-  }
-
-  .setting-number-input {
-    flex: 1 1 0;
-    width: auto;
-    min-width: 0;
-  }
-
   .log-form :deep(.el-radio-group) {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

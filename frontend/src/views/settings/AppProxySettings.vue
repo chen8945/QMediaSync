@@ -352,7 +352,8 @@ onMounted(() => {
 
 <style scoped>
 .proxy-section {
-  max-width: 820px;
+  max-width: var(--qms-settings-max-width, 1120px);
+  margin: 0 auto;
 }
 
 .proxy-form {

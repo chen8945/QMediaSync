@@ -361,7 +361,8 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 <style scoped>
 .update-page {
   width: 100%;
-  max-width: 820px;
+  max-width: var(--qms-settings-max-width, 1120px);
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 20px;

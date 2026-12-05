@@ -101,6 +101,7 @@ onUnmounted(() => {
     :text="textButton"
     :icon="copied ? Check : CopyDocument"
     :disabled="disabled || !text"
+    :title="resolvedAriaLabel"
     :aria-label="resolvedAriaLabel"
     @click="handleCopy"
   >

@@ -365,16 +365,12 @@ async function testConnection() {
 
 <style scoped>
 .tmdb-settings-container {
-  max-width: 820px;
+  max-width: var(--qms-settings-max-width, 1120px);
+  margin: 0 auto;
 }
 
 .tmdb-form {
   margin: 0;
-}
-
-.setting-text-input {
-  width: 340px;
-  max-width: 100%;
 }
 
 .save-status,
@@ -388,17 +384,5 @@ async function testConnection() {
 
 .warning-section :deep(.el-alert) {
   border-radius: var(--qms-radius-inner);
-}
-
-@media (max-width: 1024px) {
-  .setting-text-input {
-    width: 260px;
-  }
-}
-
-@media (max-width: 640px) {
-  .setting-text-input {
-    width: 100%;
-  }
 }
 </style>

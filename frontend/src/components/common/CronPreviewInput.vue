@@ -71,7 +71,7 @@ defineSlots<{
             <span>- {{ item.desc }}</span>
             <CopyTextButton
               :text="item.expr"
-              label="复制"
+              icon-only
               :aria-label="`复制 Cron 示例 ${item.expr}`"
               size="small"
             />

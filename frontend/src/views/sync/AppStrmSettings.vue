@@ -63,7 +63,7 @@
           prop="min_video_size"
           description="小于此大小的视频文件将不会生成 STRM 文件，设置为 0 表示不限制。"
         >
-          <div class="number-field">
+          <div class="setting-number-control">
             <el-input-number
               v-model="strmData.min_video_size"
               :min="0"
@@ -72,7 +72,7 @@
               controls-position="right"
               placeholder="输入最小文件大小"
               :disabled="strmLoading"
-              class="compact-number-input qms-tabular"
+              class="setting-number-input qms-tabular"
             />
             <span class="field-unit">MB</span>
           </div>
@@ -130,12 +130,6 @@
             <div class="strm-example-inline">
               <span class="example-label">示例：</span>
               <code class="example-url qms-mono">{{ strmExample }}</code>
-              <CopyTextButton
-                :text="strmExample"
-                label="复制"
-                aria-label="复制 STRM 示例地址"
-                size="small"
-              />
             </div>
           </template>
         </SettingRow>
@@ -350,7 +344,6 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
 import { createActiveRequestGate } from '@/composables/useActiveRequestGate'
 import PageHeader from '@/components/common/PageHeader.vue'
-import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
@@ -645,29 +638,14 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .strm-content {
-  max-width: 860px;
+  max-width: var(--qms-settings-max-width, 1120px);
+  margin: 0 auto;
   min-width: 0;
 }
 
 .strm-form :deep(.strm-regex-input .el-tag) {
   background: var(--qms-brand-soft);
   color: var(--qms-brand);
-}
-
-.number-field {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.compact-number-input {
-  width: 150px;
-}
-
-.field-unit {
-  font-size: 13px;
-  color: var(--qms-text-secondary);
-  flex-shrink: 0;
 }
 
 .emphasis-strong {
@@ -740,15 +718,6 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 640px) {
-  .number-field {
-    width: 100%;
-  }
-
-  .compact-number-input {
-    flex: 1;
-    width: auto;
-  }
-
   .webhook-notice-body {
     padding: 14px 16px;
   }

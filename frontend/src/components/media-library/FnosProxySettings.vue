@@ -266,7 +266,6 @@ onMounted(load)
 
 <style scoped>
 .fnos-proxy-content {
-  max-width: 860px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -305,7 +304,7 @@ onMounted(load)
 
 .limited-width-input {
   width: 100%;
-  max-width: 600px;
+  max-width: 680px;
 }
 
 .fnos-mappings-body {

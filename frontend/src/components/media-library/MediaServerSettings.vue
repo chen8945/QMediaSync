@@ -697,7 +697,6 @@ onBeforeUnmount(() => {
 }
 
 .emby-settings-wrapper {
-  max-width: 860px;
   min-width: 0;
 }
 
@@ -708,7 +707,7 @@ onBeforeUnmount(() => {
 .limited-width-input,
 .media-server-settings :deep(.limited-width-input) {
   width: 100%;
-  max-width: 600px;
+  max-width: 680px;
 }
 
 .library-checkbox-group {

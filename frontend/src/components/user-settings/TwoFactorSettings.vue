@@ -183,8 +183,7 @@ onMounted(() => {
             />
             <CopyTextButton
               :text="twoFactorSetup.secret"
-              label="复制密钥"
-              copied-label="已复制"
+              icon-only
               success-message="两步验证密钥已复制到剪贴板"
               aria-label="复制两步验证密钥"
               size="default"
@@ -302,8 +301,14 @@ onMounted(() => {
 }
 
 .two-factor-input {
-  width: 260px;
+  width: 340px;
   max-width: 100%;
+}
+
+@media (max-width: 1024px) {
+  .two-factor-input {
+    width: 260px;
+  }
 }
 
 @media (max-width: 640px) {

@@ -301,16 +301,12 @@ const loadCurrentUsername = async () => {
 
 <style scoped>
 .user-settings-container {
-  max-width: 820px;
+  max-width: var(--qms-settings-max-width, 1120px);
+  margin: 0 auto;
 }
 
 .user-form {
   margin: 0;
-}
-
-.setting-text-input {
-  width: 300px;
-  max-width: 100%;
 }
 
 .save-status {
@@ -327,17 +323,5 @@ const loadCurrentUsername = async () => {
 
 .two-factor-block {
   margin-top: 20px;
-}
-
-@media (max-width: 1024px) {
-  .setting-text-input {
-    width: 240px;
-  }
-}
-
-@media (max-width: 640px) {
-  .setting-text-input {
-    width: 100%;
-  }
 }
 </style>

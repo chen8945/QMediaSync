@@ -96,7 +96,8 @@
 
 /* 有限宽度输入框 */
 .limited-width-input {
-  max-width: 500px;
+  width: 100%;
+  max-width: 680px;
 }
 
 /* 名称、扩展名和 STRM 正则共用标签布局，文本解析仍由各组件负责。 */

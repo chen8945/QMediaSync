@@ -672,4 +672,88 @@ describe('AppFileManager KeepAlive 淘汰后上下文恢复', () => {
     expect(state.currentPage).toBe(1)
     expect(state.fileManager).toEqual({ selectedAccountId: null, pathItems: [] })
   })
+
+  it('左侧网盘账号栏仅展示未授权或异常状态，已授权健康账号不显示状态文字', async () => {
+    const accounts = [
+      {
+        id: 1,
+        name: 'healthy',
+        username: '健康账号',
+        user_id: 'u1',
+        source_type: '115',
+        authorized: true,
+        token_failed_reason: '',
+        deprecated: false,
+        created_at: 1,
+      },
+      {
+        id: 2,
+        name: 'unauth',
+        username: '未授权账号',
+        user_id: 'u2',
+        source_type: 'openlist',
+        authorized: false,
+        token_failed_reason: '',
+        created_at: 2,
+      },
+      {
+        id: 3,
+        name: 'failed',
+        username: '失败账号',
+        user_id: 'u3',
+        source_type: 'baidupan',
+        authorized: false,
+        token_failed_reason: 'refresh_token expired',
+        created_at: 3,
+      },
+      {
+        id: 4,
+        name: 'deprecated',
+        username: '停用账号',
+        user_id: 'u4',
+        source_type: '115',
+        authorized: true,
+        deprecated: true,
+        created_at: 4,
+      },
+    ]
+
+    const http = {
+      get: vi.fn((url: string) => {
+        if (url.endsWith('/account/list')) {
+          return Promise.resolve({ data: { status: 200, data: accounts }, status: 200 })
+        }
+        return Promise.reject(new Error(`unexpected url: ${url}`))
+      }),
+    }
+
+    const wrapper = shallowMount(AppFileManager, {
+      global: {
+        plugins: [createPinia()],
+        provide: { [httpKey]: http },
+        stubs: {
+          ElCard: { template: '<section><slot name="header" /><slot /></section>' },
+          FileAccountSidebar: false,
+        },
+      },
+    })
+
+    await flushPromises()
+    await flushPromises()
+
+    const items = wrapper.findAll('.account-item')
+    expect(items).toHaveLength(4)
+    expect(items[0]!.find('.account-auth-status').exists()).toBe(false)
+    expect(items[0]!.text()).not.toContain('已授权')
+
+    expect(items[1]!.get('.account-auth-status').text()).toBe('未授权')
+    expect(items[1]!.get('.account-auth-status').classes()).toContain('is-danger')
+
+    expect(items[2]!.get('.account-auth-status').text()).toBe('授权失败')
+    expect(items[2]!.get('.account-auth-status').attributes('title')).toBe('refresh_token expired')
+    expect(items[2]!.get('.account-auth-status').classes()).toContain('is-danger')
+
+    expect(items[3]!.get('.account-auth-status').text()).toBe('已停用')
+    expect(items[3]!.get('.account-auth-status').classes()).toContain('is-warning')
+  })
 })

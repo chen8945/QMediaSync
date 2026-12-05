@@ -121,7 +121,14 @@
             aria-label="新生成的 API Key"
             class="qms-mono"
           />
-          <CopyTextButton :text="createdKey.key" :link="false" size="default" />
+          <CopyTextButton
+            :text="createdKey.key"
+            icon-only
+            type="default"
+            :link="false"
+            size="default"
+            aria-label="复制 API Key"
+          />
         </div>
       </div>
       <div class="key-meta">

@@ -39,8 +39,7 @@ const webhookUrl = computed(
         <template #append>
           <CopyTextButton
             :text="webhookUrl"
-            label="复制"
-            copied-label="已复制"
+            icon-only
             success-message="Webhook 链接已复制到剪贴板"
             size="default"
             type="default"
