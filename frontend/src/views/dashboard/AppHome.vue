@@ -21,7 +21,7 @@ const handleLogDialogClose = () => {
 
 <template>
   <div class="home-container">
-    <PageHeader class="home-page-header" icon="" :show-identity-on-mobile="true">
+    <PageHeader class="home-page-header" :show-identity-on-mobile="true">
       <template #actions>
         <div class="home-header__actions">
           <el-button

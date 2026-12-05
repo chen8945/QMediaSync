@@ -245,6 +245,7 @@ const { queueStats, queueStatsLoading } = useQueueStats()
 .highlight-card {
   padding: 12px 14px;
   border-radius: var(--qms-radius-inner, 12px);
+  text-align: center;
 }
 
 .highlight-teal {

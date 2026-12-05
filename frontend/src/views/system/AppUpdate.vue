@@ -37,7 +37,6 @@ import { CircleCheck, InfoFilled, Promotion, Refresh } from '@element-plus/icons
 import { fetchIsFnOS, updatePublicMessages } from '@/api/update'
 import { parseHttpError } from '@/http/errors'
 import { useHttpClient } from '@/http/client'
-import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 
 const http = useHttpClient()
@@ -170,7 +169,6 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
       <section class="qms-card section-card current-version-card">
         <div v-if="versionInfo" class="current-version-hero">
           <div class="current-version-identity">
-            <BrandLogoMark :size="48" :radius="12" class="current-version-logo" />
             <div class="version-info">
               <div class="version-heading-row">
                 <span class="version-kicker">当前版本</span>
@@ -388,10 +386,6 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   align-items: center;
   gap: 16px;
   min-width: 0;
-}
-
-.current-version-logo {
-  flex-shrink: 0;
 }
 
 .current-version-actions {

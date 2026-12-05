@@ -61,11 +61,17 @@
                 >
                   {{ batchMode ? '完成' : '批量选择' }}
                 </el-button>
+                <span class="toolbar-divider" aria-hidden="true" />
                 <BrowseSortControl
                   v-if="sortReady && sortCapabilities"
                   :options="sortCapabilities"
                   :model-value="sortSelection"
                   @change="handleSortChange"
+                />
+                <span
+                  v-if="sortReady && sortCapabilities"
+                  class="toolbar-divider"
+                  aria-hidden="true"
                 />
                 <el-button
                   :icon="Refresh"
@@ -1934,6 +1940,13 @@ onUnmounted(() => {
   margin-left: 0;
 }
 
+.toolbar-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--qms-hairline);
+  flex-shrink: 0;
+}
+
 .file-operation-trigger {
   --el-button-bg-color: var(--qms-bg-grouped);
   --el-button-border-color: transparent;
@@ -2059,6 +2072,10 @@ onUnmounted(() => {
   .file-manager-toolbar-actions {
     justify-content: flex-start;
     width: 100%;
+  }
+
+  .toolbar-divider {
+    display: none;
   }
 }
 </style>

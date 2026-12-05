@@ -922,6 +922,18 @@ html[data-theme] {
   transition: none;
 }
 
+:root .el-select--small .el-select__wrapper {
+  min-height: 28px;
+  padding: 2px 8px;
+  font-size: 12.5px;
+  border-radius: calc(var(--qms-radius-control, 10px) - 2px);
+}
+
+:root .el-input--small .el-input__wrapper {
+  min-height: 28px;
+  border-radius: calc(var(--qms-radius-control, 10px) - 2px);
+}
+
 :root .el-input__wrapper.is-focus,
 :root .el-select__wrapper.is-focused,
 :root .el-textarea__inner:focus {
@@ -1883,8 +1895,9 @@ html[data-theme] {
   transition: transform 80ms ease;
 }
 
-:is(button, a, select, [tabindex]):focus-visible,
-:is(input, textarea):not(.el-input__inner):not(.el-textarea__inner):focus-visible {
+:is(button, a, select, input, textarea, [tabindex]):not(.el-input__inner):not(
+    .el-textarea__inner
+  ):not(.el-select__input):not(.el-select__wrapper):focus-visible {
   outline: 2px solid var(--qms-brand);
   outline-offset: 2px;
 }

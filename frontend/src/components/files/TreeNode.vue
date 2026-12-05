@@ -26,9 +26,11 @@
           <ArrowDown v-else />
         </el-icon>
       </button>
-      <el-icon class="folder-icon">
-        <Folder />
-      </el-icon>
+      <span class="folder-badge" aria-hidden="true">
+        <el-icon class="folder-icon" :size="14">
+          <Folder />
+        </el-icon>
+      </span>
       <span class="node-label">{{ node.name }}</span>
       <el-icon v-if="loadState === 'loading'" class="is-loading loading-icon" aria-hidden="true">
         <Loading />
@@ -43,6 +45,9 @@
       >
         重试
       </button>
+      <el-icon v-if="nodeId === selectedId" class="selected-check" aria-hidden="true">
+        <Check />
+      </el-icon>
     </div>
     <div
       v-if="node.expanded && node.children && node.children.length > 0"
@@ -67,7 +72,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowRight, ArrowDown, Folder, Loading } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowRight, Check, Folder, Loading } from '@element-plus/icons-vue'
 
 interface TreeNodeData {
   id: string
@@ -125,33 +130,40 @@ const handleKeydown = (event: KeyboardEvent) => {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 36px;
+  min-height: 34px;
   padding: 4px 8px;
+  color: var(--qms-text-primary);
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: calc(var(--qms-radius-control, 10px) - 2px);
   transition:
-    background-color 0.2s,
-    color 0.2s;
+    background-color 100ms ease,
+    color 100ms ease;
 }
 
 .node-content:hover {
-  background-color: var(--el-fill-color-light);
+  background: var(--qms-bg-hover);
 }
 
 .node-content.is-selected {
-  background-color: var(--el-color-primary-light-9);
+  background: var(--qms-bg-active);
+  color: var(--qms-brand);
+  font-weight: 600;
+}
+
+.tree-node:focus-visible {
+  outline: none;
 }
 
 .tree-node:focus-visible > .node-content {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--qms-brand);
   outline-offset: 1px;
 }
 
 .expand-button,
 .expand-placeholder {
-  flex: 0 0 32px;
-  width: 32px;
-  height: 32px;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -159,24 +171,28 @@ const handleKeydown = (event: KeyboardEvent) => {
 
 .expand-button {
   padding: 0;
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   cursor: pointer;
   background: transparent;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   transition:
-    color 0.2s,
-    background-color 0.2s;
+    color 100ms ease,
+    background-color 100ms ease;
 }
 
 .expand-button:hover:not(:disabled) {
-  color: var(--el-color-primary);
-  background-color: var(--el-color-primary-light-9);
+  color: var(--qms-brand);
+  background: var(--qms-brand-soft);
+}
+
+.node-content.is-selected .expand-button {
+  color: var(--qms-brand);
 }
 
 .expand-button:focus-visible,
 .retry-button:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--qms-brand);
   outline-offset: 1px;
 }
 
@@ -184,36 +200,62 @@ const handleKeydown = (event: KeyboardEvent) => {
   cursor: wait;
 }
 
+.folder-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  background: var(--qms-warning-soft);
+  color: var(--qms-warning);
+}
+
+.node-content.is-selected .folder-badge {
+  background: var(--qms-brand-solid, var(--qms-brand));
+  color: var(--qms-on-brand);
+}
+
 .folder-icon {
-  color: var(--el-color-primary);
+  color: inherit;
 }
 
 .node-label {
   flex: 1;
   min-width: 0;
-  font-size: 14px;
-  color: var(--el-text-color-primary);
+  font-size: 13.5px;
+  color: inherit;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .loading-icon {
+  flex-shrink: 0;
   font-size: 14px;
-  color: var(--el-color-primary);
+  color: var(--qms-brand);
+}
+
+.selected-check {
+  flex-shrink: 0;
+  font-size: 14px;
+  color: var(--qms-brand);
 }
 
 .retry-button {
-  padding: 2px 4px;
-  color: var(--el-color-danger);
+  flex-shrink: 0;
+  padding: 2px 6px;
+  font-size: 12px;
+  color: var(--qms-danger);
   cursor: pointer;
   background: transparent;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
 }
 
 .retry-button:hover {
-  background-color: var(--el-color-danger-light-9);
+  background: var(--qms-danger-soft);
 }
 
 .node-children {

@@ -206,6 +206,13 @@ const headerClasses = computed(() => [
   justify-content: flex-start;
 }
 
+.qms-page-header--actions-layout-stacked .qms-page-header__actions :deep(.el-button.is-link) {
+  padding-left: 0;
+  padding-right: 0;
+  height: auto;
+  font-size: 13px;
+}
+
 .qms-page-header--actions-layout-stacked .qms-page-header__main {
   order: 2;
 }

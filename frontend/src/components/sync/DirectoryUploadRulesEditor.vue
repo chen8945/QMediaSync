@@ -67,7 +67,7 @@ const getRuleGeneralError = (rule: DirectoryUploadRuleForm): string =>
 </script>
 
 <template>
-  <el-divider content-position="left">目录监控上传</el-divider>
+  <div class="form-section-title">目录监控上传</div>
   <el-form-item label="目录监控上传">
     <el-switch
       :model-value="enabled"
@@ -242,6 +242,16 @@ const getRuleGeneralError = (rule: DirectoryUploadRuleForm): string =>
 </template>
 
 <style scoped>
+.form-section-title {
+  margin: 22px 0 14px;
+  padding-top: 16px;
+  border-top: 1px solid var(--qms-hairline);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--qms-text-secondary);
+  letter-spacing: 0.01em;
+}
+
 .form-tip {
   font-size: 12px;
   color: var(--qms-text-secondary);

@@ -5,7 +5,6 @@
       :title="`同步任务详情 #${taskId}`"
       actions-position="start"
       actions-layout="stacked"
-      icon=""
       show-identity-on-mobile
     >
       <template #actions>

@@ -1,7 +1,7 @@
 <template>
   <div class="directory-selector">
     <div class="selector-toolbar">
-      <el-breadcrumb class="directory-breadcrumb" separator="/" aria-label="当前目录位置">
+      <el-breadcrumb class="directory-breadcrumb" separator="›" aria-label="当前目录位置">
         <el-breadcrumb-item>{{ rootPathLabel }}</el-breadcrumb-item>
         <el-breadcrumb-item v-for="node in breadcrumbNodes" :key="node.id">
           <button
@@ -70,17 +70,22 @@
     </div>
 
     <div class="footer-buttons">
-      <el-button :disabled="!createParent || loading || submitting" @click="openCreateDialog"
+      <el-button
+        :icon="FolderAdd"
+        :disabled="!createParent || loading || submitting"
+        @click="openCreateDialog"
         >新建文件夹</el-button
       >
-      <el-button :disabled="submitting" @click="handleCancel">取消</el-button>
-      <el-button
-        type="primary"
-        :loading="submitting"
-        :disabled="!selectedDir || loading || submitting"
-        @click="handleButtonSelect"
-        >选择</el-button
-      >
+      <div class="footer-actions-right">
+        <el-button :disabled="submitting" @click="handleCancel">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="submitting"
+          :disabled="!selectedDir || loading || submitting"
+          @click="handleButtonSelect"
+          >选择</el-button
+        >
+      </div>
     </div>
 
     <el-dialog
@@ -114,7 +119,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import { Refresh } from '@element-plus/icons-vue'
+import { FolderAdd, Refresh } from '@element-plus/icons-vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { useHttpClient } from '@/http/client'
 import type { DirInfo } from '@/types/files'
@@ -621,7 +626,7 @@ defineExpose({
 
 .selector-toolbar-actions {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   max-width: 100%;
   gap: 8px;
 }
@@ -635,6 +640,11 @@ defineExpose({
   min-width: 0;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.directory-breadcrumb :deep(.el-breadcrumb__separator) {
+  color: var(--qms-text-muted);
+  margin: 0 6px;
 }
 
 .directory-breadcrumb :deep(.el-breadcrumb__item) {
@@ -651,9 +661,10 @@ defineExpose({
   max-width: 100%;
   padding: 0;
   font: inherit;
+  font-weight: 500;
   line-height: inherit;
   vertical-align: baseline;
-  color: inherit;
+  color: var(--qms-brand);
   text-align: left;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -663,12 +674,14 @@ defineExpose({
 }
 
 .breadcrumb-button:hover {
-  color: var(--el-color-primary);
+  color: var(--qms-brand-hover);
+  text-decoration: underline;
 }
 
 .breadcrumb-button:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--qms-brand);
   outline-offset: 1px;
+  border-radius: 4px;
 }
 
 .tree-loading-container {
@@ -680,6 +693,10 @@ defineExpose({
 .tree-container {
   height: 100%;
   overflow-y: auto;
+  background: var(--qms-bg-grouped);
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner, 12px);
+  padding: 6px;
 }
 
 .empty-state {
@@ -692,10 +709,21 @@ defineExpose({
 .footer-buttons {
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
   gap: 10px;
   padding-top: 12px;
-  border-top: 1px solid var(--el-border-color-lighter);
+  border-top: 1px solid var(--qms-hairline);
+}
+
+.footer-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.footer-actions-right :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 @media (max-width: 768px) {
@@ -708,11 +736,16 @@ defineExpose({
   }
 
   .footer-buttons {
-    justify-content: stretch;
+    flex-direction: column;
+    align-items: stretch;
   }
 
-  .footer-buttons :deep(.el-button) {
-    flex: 1 1 auto;
+  .footer-actions-right {
+    width: 100%;
+  }
+
+  .footer-actions-right :deep(.el-button) {
+    flex: 1 1 0;
     min-width: 0;
   }
 }

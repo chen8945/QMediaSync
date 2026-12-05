@@ -1,8 +1,8 @@
 <template>
   <div class="sync-directory-form-page" :class="{ 'is-mobile': checkIsMobile }">
-    <PageHeader actions-position="start">
+    <PageHeader actions-position="start" actions-layout="stacked">
       <template #actions>
-        <el-button type="primary" :icon="ArrowLeft" @click="goBack" size="large" link>
+        <el-button type="primary" :icon="ArrowLeft" @click="goBack" size="small" link>
           返回同步目录
         </el-button>
       </template>

@@ -26,6 +26,7 @@ const { keyword, items, total, loading, errorMessage, hasMore, search, loadMore,
   })
 const dropdownVisible = shallowRef(false)
 const showDefaultRemoteOptions = shallowRef(false)
+const loadingMode = shallowRef<'search' | 'load'>('load')
 const remoteSearchHint = '输入应用名或 APP ID 搜索更多内置应用'
 const customOption: V115AppSelectOption = {
   label: '自定义 APP ID',
@@ -59,6 +60,23 @@ const selectOptions = computed(() => {
   }
   return [...defaultOptions.value, customOption]
 })
+const settledOptions = shallowRef<V115AppSelectOption[]>([])
+watch(
+  [selectOptions, loading],
+  ([nextOptions, isLoading]) => {
+    if (!isLoading) {
+      settledOptions.value = nextOptions
+    }
+  },
+  { immediate: true, flush: 'pre' },
+)
+const isRefreshingOptions = computed(
+  () => loading.value && Boolean(keyword.value.trim()) && remoteOptions.value.length === 0,
+)
+const renderedOptions = computed(() =>
+  isRefreshingOptions.value ? settledOptions.value : selectOptions.value,
+)
+const loadingStatusText = computed(() => (loadingMode.value === 'search' ? '搜索中…' : '加载中…'))
 const visibleRemoteCount = computed(() => {
   if (keyword.value.trim()) {
     return remoteOptions.value.length
@@ -81,9 +99,12 @@ const showDropdownFooter = computed(() => Boolean(showLoadMoreButton.value || re
 const selectedValue = computed({
   get: () => selectedQrApp.value.appId,
   set: (value) => {
-    const option = [...defaultOptions.value, ...remoteOptions.value, customOption].find(
-      (item) => item.value === value,
-    )
+    const option = [
+      ...defaultOptions.value,
+      ...remoteOptions.value,
+      ...settledOptions.value,
+      customOption,
+    ].find((item) => item.value === value)
     selectedQrApp.value = {
       appId: value,
       appName: option?.appName || option?.label || value,
@@ -110,16 +131,19 @@ const handleSearch = (value: unknown) => {
   showDefaultRemoteOptions.value = false
   keyword.value = nextKeyword
   if (!nextKeyword.trim()) {
+    loadingMode.value = 'load'
     reset()
     if (dropdownVisible.value) {
       void search()
     }
     return
   }
+  loadingMode.value = 'search'
   void search()
 }
 
 const handleLoadMore = () => {
+  loadingMode.value = 'load'
   if (!keyword.value.trim() && !showDefaultRemoteOptions.value) {
     showDefaultRemoteOptions.value = true
     if (items.value.length === 0) {
@@ -133,6 +157,7 @@ const handleLoadMore = () => {
 const handleVisibleChange = (visible: boolean) => {
   dropdownVisible.value = visible
   if (visible && !keyword.value.trim() && total.value === 0 && !loading.value) {
+    loadingMode.value = 'load'
     showDefaultRemoteOptions.value = false
     void search()
   }
@@ -158,15 +183,21 @@ watch(showCustomFields, (visible) => {
       remote-show-suffix
       placeholder="选择或搜索 115 开放平台 APP ID"
       :remote-method="handleSearch"
-      :loading="loading"
       @visible-change="handleVisibleChange"
     >
       <template v-if="dropdownVisible" #header>
-        <div class="v115-select-hint">{{ remoteSearchHint }}</div>
+        <div class="v115-select-header">
+          <span class="v115-select-hint">{{ remoteSearchHint }}</span>
+          <span v-if="loading" class="v115-select-status" aria-live="polite">
+            {{ loadingStatusText }}
+          </span>
+        </div>
       </template>
       <el-option
-        v-for="option in selectOptions"
+        v-for="option in renderedOptions"
         :key="option.value"
+        class="v115-select-option"
+        :class="{ 'is-refreshing': isRefreshingOptions }"
         :label="option.label"
         :value="option.value"
       />
@@ -179,6 +210,7 @@ watch(showCustomFields, (visible) => {
             text
             type="primary"
             :loading="loading"
+            @mousedown.prevent
             @click.stop="handleLoadMore"
           >
             加载更多
@@ -214,11 +246,39 @@ watch(showCustomFields, (visible) => {
   width: 100%;
 }
 
+.v115-select-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+  padding: 4px 0;
+}
+
 .v115-select-hint {
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   font-size: 12px;
   line-height: 18px;
-  padding: 4px 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.v115-select-status {
+  color: var(--qms-brand);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.v115-select-option {
+  transition: opacity 120ms ease;
+}
+
+.v115-select-option.is-refreshing {
+  opacity: 0.65;
 }
 
 .v115-select-footer {
@@ -230,7 +290,7 @@ watch(showCustomFields, (visible) => {
 }
 
 .v115-result-summary {
-  color: var(--el-text-color-secondary);
+  color: var(--qms-text-secondary);
   font-size: 12px;
 }
 
