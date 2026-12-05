@@ -375,7 +375,7 @@ const pageState = pageStateStore.getPageState('sync-records', {
     status: 'all',
   },
 })
-const { initialLoading, isRefreshing, runRefresh } = useBackgroundRefresh()
+const { hasLoaded, initialLoading, isRefreshing, runRefresh } = useBackgroundRefresh()
 const pageContainerRef = useTemplateRef<HTMLElement>('pageContainerRef')
 const recordTableRef = useTemplateRef<{
   clearSelection?: () => void
@@ -383,6 +383,11 @@ const recordTableRef = useTemplateRef<{
 }>('recordTableRef')
 const getPageScrollContainer = () =>
   pageContainerRef.value?.closest<HTMLElement>('.main-content') ?? pageContainerRef.value
+const { cancelPendingRestore } = usePageScrollRestore({
+  pageKey: 'sync-records',
+  getScrollContainer: getPageScrollContainer,
+  isReady: () => hasLoaded.value,
+})
 const syncRecords = ref<SyncRecord[]>([])
 const queryLoading = ref(false)
 const { isMobile: isMobileView } = useDeviceType()
@@ -743,6 +748,7 @@ function clearSelectedRecords() {
 }
 
 function clearSyncRecordsForQuerySwitch() {
+  cancelPendingRestore()
   queryLoading.value = true
   syncRecordsRequestGate.invalidate()
   invalidateDeleteOperationContext()
@@ -791,7 +797,7 @@ const loadSyncRecords = async () => {
         })
 
         if (!syncRecordsRequestGate.isCurrent(requestId)) {
-          return
+          return false
         }
 
         let rows: SyncRecord[] = (data.records || []).map((item) => ({
@@ -831,11 +837,13 @@ const loadSyncRecords = async () => {
           retainExistingKeys(pageState.expandedRowKeys, syncRecords.value, (row) => row.id),
         )
         total.value = data.total || 0
+        return true
       } catch (error) {
         if (!syncRecordsRequestGate.isCurrent(requestId)) {
-          return
+          return false
         }
         reportSyncRecordError(error, '加载同步记录失败', true)
+        return false
       }
     })
   } finally {
@@ -895,11 +903,6 @@ const deactivateSyncRecordsPage = () => {
 onMounted(activateSyncRecordsPage)
 
 onActivated(activateSyncRecordsPage)
-
-usePageScrollRestore({
-  pageKey: 'sync-records',
-  getScrollContainer: getPageScrollContainer,
-})
 
 onDeactivated(deactivateSyncRecordsPage)
 

@@ -393,7 +393,7 @@ const pageState = pageStateStore.getPageState('scrape-records', {
     name: '',
   },
 })
-const { initialLoading, isRefreshing, runRefresh } = useBackgroundRefresh()
+const { hasLoaded, initialLoading, isRefreshing, runRefresh } = useBackgroundRefresh()
 const pageContainerRef = useTemplateRef<HTMLElement>('pageContainerRef')
 const recordTableRef = useTemplateRef<{ clearSelection?: () => void }>('recordTableRef')
 const activeStatusTooltip = shallowRef<{ trigger: HTMLElement; content: string } | null>(null)
@@ -436,6 +436,11 @@ const hidePathTooltip = (event: MouseEvent) => {
 }
 const getPageScrollContainer = () =>
   pageContainerRef.value?.closest<HTMLElement>('.main-content') ?? pageContainerRef.value
+const { cancelPendingRestore } = usePageScrollRestore({
+  pageKey: 'scrape-records',
+  getScrollContainer: getPageScrollContainer,
+  isReady: () => hasLoaded.value,
+})
 const records = ref<ScrapeRecord[]>([])
 const originalRecords = ref<ScrapeRecord[]>([])
 const isMerged = ref(false)
@@ -804,11 +809,13 @@ function finishRecordsQuerySwitchLoading() {
 }
 
 async function loadRecordsForQuerySwitch() {
+  cancelPendingRestore()
   clearRecordsForReload({ resetTotal: true })
   await loadRecords()
 }
 
 async function loadRecordsForPageChange() {
+  cancelPendingRestore()
   clearRecordsForReload({ resetTotal: false })
   await loadRecords()
 }
@@ -854,7 +861,7 @@ const loadRecords = async () => {
         const response = await fetchScrapeRecords(http, params)
 
         if (!scrapeRecordsRequestGate.isCurrent(requestId)) {
-          return
+          return false
         }
 
         const rows = response.list || []
@@ -864,15 +871,17 @@ const loadRecords = async () => {
           retainExistingKeys(pageState.expandedRowKeys, records.value, (row) => row.id),
         )
         total.value = response.total
+        return true
       } catch (error) {
         if (!scrapeRecordsRequestGate.isCurrent(requestId)) {
-          return
+          return false
         }
         notifyHttpError(error, '加载刮削记录失败：', {
           ...scrapeRecordErrorOptions,
           fallbackMessage: '请稍后重试',
           messagePrefix: '加载刮削记录失败',
         })
+        return false
       }
     })
   } finally {
@@ -1665,11 +1674,6 @@ const deactivateScrapeRecordsPage = () => {
 onMounted(activateScrapeRecordsPage)
 
 onActivated(activateScrapeRecordsPage)
-
-usePageScrollRestore({
-  pageKey: 'scrape-records',
-  getScrollContainer: getPageScrollContainer,
-})
 
 onDeactivated(deactivateScrapeRecordsPage)
 

@@ -2,15 +2,20 @@
 import axios, { type InternalAxiosRequestConfig } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, shallowMount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { defineComponent, h, KeepAlive, ref } from 'vue'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import AppFileManager from '@/views/files/AppFileManager.vue'
 import AppDownloadQueue from '@/views/queues/AppDownloadQueue.vue'
 import AppUploadQueue from '@/views/queues/AppUploadQueue.vue'
+import AppScrapeRecords from '@/views/scrape/AppScrapeRecords.vue'
+import AppSyncRecords from '@/views/sync/AppSyncRecords.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import { realtimeSupported, useRealtimeEvent } from '@/composables/useRealtimeEvents'
 import { httpKey } from '@/http/client'
 import { usePageStateStore } from '@/stores/pageState'
+import { browseSortOptions } from '../support/browseSort'
 
 class MockEventSource {
   static readonly CONNECTING = 0
@@ -93,6 +98,288 @@ const tableStub = defineComponent({
       )
   },
 })
+
+const setupClampableMainContent = (el: HTMLElement) => {
+  const clientHeight = 400
+  let storedScrollTop = 0
+
+  const computeScrollHeight = () => {
+    const rowCount = el.querySelectorAll('.scroll-list-row').length
+    if (rowCount > 0) {
+      return 160 + rowCount * 40
+    }
+    if (el.querySelector('[data-testid="other-page"]')) {
+      return 1200
+    }
+    return 160
+  }
+
+  const clampScrollTop = (value: number) => {
+    const maxScrollTop = Math.max(0, computeScrollHeight() - clientHeight)
+    if (!Number.isFinite(value)) return 0
+    return Math.max(0, Math.min(value, maxScrollTop))
+  }
+
+  Object.defineProperties(el, {
+    clientHeight: {
+      configurable: true,
+      get: () => clientHeight,
+    },
+    scrollHeight: {
+      configurable: true,
+      get: computeScrollHeight,
+    },
+    scrollTop: {
+      configurable: true,
+      get: () => clampScrollTop(storedScrollTop),
+      set: (value: number) => {
+        storedScrollTop = clampScrollTop(Number(value))
+      },
+    },
+  })
+}
+
+const makeSyncRecords = (count = 30) =>
+  Array.from({ length: count }, (_, index) => ({
+    id: index + 1,
+    created_at: 1000 + index,
+    finish_at: 1010 + index,
+    status: 2,
+    sub_status: 0,
+    total: 10,
+    new_strm: 5,
+    new_meta: 0,
+    new_upload: 0,
+    local_path: `/strm/dir-${index + 1}`,
+    remote_path: `/movies/dir-${index + 1}`,
+    fail_reason: '',
+  }))
+
+const makeScrapeRecords = (count = 30) =>
+  Array.from({ length: count }, (_, index) => ({
+    id: index + 1,
+    status: 'renamed',
+    type: 'movie',
+    path: `/media/movie-${index + 1}`,
+    file_name: `movie-${index + 1}.mkv`,
+    media_name: `电影 ${index + 1}`,
+    original_name: '',
+    year: 2024,
+    tmdb_id: 100 + index,
+    season_number: -1,
+    episode_number: -1,
+    failed_reason: '',
+    created_at: 0,
+    updated_at: 0,
+    scanned_at: 0,
+    scraped_at: 0,
+    renamed_at: 0,
+    audio_count: 0,
+    subtitle_count: 0,
+    resolution: '',
+    resolution_level: '',
+    is_hdr: false,
+    category_name: '',
+    new_dest_path: '',
+    new_dest_name: '',
+    path_is_scraping: false,
+    source_full_path: '',
+    dest_full_path: '',
+    source_type: 'local',
+    rename_type: 'move',
+    scrape_type: 'tmdb',
+  }))
+
+const makeFiles = (count = 30) =>
+  Array.from({ length: count }, (_, index) => ({
+    id: `file-${index + 1}`,
+    name: `movie-${index + 1}.mkv`,
+    size: 1024,
+    modified_time: 1000 + index,
+    is_directory: false,
+  }))
+
+const scrollRecordTableStub = defineComponent({
+  props: { rows: { type: Array, default: () => [] } },
+  setup: (props, { expose }) => {
+    expose({ clearSelection: vi.fn(), toggleAllSelection: vi.fn() })
+    return () =>
+      h(
+        'div',
+        { class: 'scroll-record-table' },
+        (props.rows as Array<{ id: number | string }>).map((row) =>
+          h('div', { key: row.id, class: 'scroll-list-row' }, String(row.id)),
+        ),
+      )
+  },
+})
+
+const scrollFileTableStub = defineComponent({
+  props: { data: { type: Array, default: () => [] } },
+  setup: (props, { expose }) => {
+    expose({
+      clearSelection: vi.fn(),
+      toggleRowSelection: vi.fn(),
+      toggleAllSelection: vi.fn(),
+    })
+    return () =>
+      h(
+        'div',
+        { class: 'scroll-file-table' },
+        (props.data as Array<{ id: string; name: string }>).map((row) =>
+          h('div', { key: row.id, class: 'scroll-list-row' }, row.name),
+        ),
+      )
+  },
+})
+
+const scrollLifecycleTargets = [
+  {
+    label: 'AppSyncRecords',
+    name: 'AppSyncRecords',
+    pageKey: 'sync-records',
+    component: AppSyncRecords,
+    listUrlSuffix: '/sync/records',
+    listPayload: () => ({ records: makeSyncRecords(30), total: 30 }),
+    needsAccountSelect: false,
+  },
+  {
+    label: 'AppScrapeRecords',
+    name: 'AppScrapeRecords',
+    pageKey: 'scrape-records',
+    component: AppScrapeRecords,
+    listUrlSuffix: '/scrape/records',
+    listPayload: () => ({ list: makeScrapeRecords(30), total: 30 }),
+    needsAccountSelect: false,
+  },
+  {
+    label: 'AppFileManager',
+    name: 'AppFileManager',
+    pageKey: 'file-manager',
+    component: AppFileManager,
+    listUrlSuffix: '/path/files',
+    listPayload: () => ({ list: makeFiles(30), total: 30, page: 1, page_size: 50 }),
+    needsAccountSelect: true,
+  },
+] as const
+
+async function mountScrollLifecycleTarget(target: (typeof scrollLifecycleTargets)[number]) {
+  let respondList: () => Promise<unknown> | unknown = target.listPayload
+  let listCallCount = 0
+  const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
+    const url = config.url ?? ''
+    let data: unknown
+    if (url.endsWith('/account/list')) {
+      data = [
+        {
+          id: 1,
+          name: 'media',
+          username: '媒体账号',
+          user_id: 'u1',
+          source_type: '115',
+          authorized: true,
+          created_at: 1,
+        },
+      ]
+    } else if (url.endsWith('/path/sort-options')) {
+      data = browseSortOptions('115', 'files')
+    } else if (url.endsWith(target.listUrlSuffix)) {
+      listCallCount += 1
+      data = await respondList()
+    } else {
+      data = null
+    }
+    return {
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: { status: 200, data },
+    }
+  })
+
+  let unmountedTarget = false
+
+  const OtherNonCachedPage = defineComponent({
+    name: 'OtherNonCachedScrollPage',
+    setup() {
+      return () => h('div', { 'data-testid': 'other-page' }, 'other')
+    },
+  })
+
+  const EvictorCachedPage = defineComponent({
+    name: 'EvictorCachedScrollPage',
+    setup() {
+      return () => h('div', { 'data-testid': 'other-page' }, 'evictor')
+    },
+  })
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/', component: { template: '<div />' } }],
+  })
+  await router.push('/')
+  await router.isReady()
+
+  const currentView = ref<'target' | 'other' | 'evictor'>('target')
+  const Host = defineComponent({
+    setup: () => () =>
+      h('div', { class: 'main-content' }, [
+        h(KeepAlive, { include: [target.name, 'EvictorCachedScrollPage'], max: 1 }, () =>
+          currentView.value === 'target'
+            ? h(target.component, {
+                onVnodeUnmounted: () => {
+                  unmountedTarget = true
+                },
+              })
+            : currentView.value === 'other'
+              ? h(OtherNonCachedPage)
+              : h(EvictorCachedPage),
+        ),
+      ]),
+  })
+
+  const pinia = createPinia()
+  const wrapper = shallowMount(Host, {
+    global: {
+      plugins: [pinia, router],
+      provide: { [httpKey]: axios.create({ adapter }) },
+      directives: { loading: {} },
+      stubs: {
+        PageHeader: { template: '<header><slot name="actions" /></header>' },
+        ResponsivePagination: { template: '<div />' },
+        ResponsiveRecordTable: scrollRecordTableStub,
+        ElTable: scrollFileTableStub,
+        FileAccountSidebar: false,
+        KeepAlive: false,
+        OtherNonCachedScrollPage: false,
+        EvictorCachedScrollPage: false,
+        [target.name]: false,
+      },
+    },
+  })
+
+  const mainContent = wrapper.get('.main-content').element as HTMLElement
+  setupClampableMainContent(mainContent)
+
+  await flushPromises()
+  if (target.needsAccountSelect) {
+    await wrapper.findAll('.account-item')[0]!.trigger('click')
+    await flushPromises()
+  }
+
+  return {
+    wrapper,
+    pinia,
+    mainContent,
+    currentView,
+    setRespondList: (fn: () => Promise<unknown> | unknown) => {
+      respondList = fn
+    },
+    getListCallCount: () => listCallCount,
+    isUnmountedTarget: () => unmountedTarget,
+  }
+}
 
 enableAutoUnmount(afterEach)
 
@@ -365,4 +652,134 @@ describe('KeepAlive 页面生命周期与资源收敛', () => {
       status: 3,
     })
   })
+
+  it.each(scrollLifecycleTargets)(
+    '$label 在 KeepAlive :max="1" LRU 淘汰重建且异步列表加载完成后准确恢复 scrollTop',
+    async (target) => {
+      const { wrapper, pinia, mainContent, currentView, setRespondList, isUnmountedTarget } =
+        await mountScrollLifecycleTarget(target)
+
+      expect(wrapper.findAll('.scroll-list-row')).toHaveLength(30)
+      const firstInstanceRoot = mainContent.firstElementChild
+
+      mainContent.scrollTop = 640
+      expect(mainContent.scrollTop).toBe(640)
+
+      // 先切往非缓存页触发 onDeactivated 保存 scrollTop，再切入另一缓存页触发 :max="1" LRU 淘汰目标页
+      currentView.value = 'other'
+      await flushPromises()
+      expect(wrapper.find('[data-testid="other-page"]').exists()).toBe(true)
+
+      const pageStateStore = usePageStateStore(pinia)
+      expect(pageStateStore.getPageState(target.pageKey).scrollTop).toBe(640)
+
+      currentView.value = 'evictor'
+      await flushPromises()
+      expect(isUnmountedTarget()).toBe(true)
+      expect(pageStateStore.getPageState(target.pageKey).scrollTop).toBe(640)
+
+      // 另一页面产生独立滚动偏移
+      mainContent.scrollTop = 240
+      expect(mainContent.scrollTop).toBe(240)
+
+      // 返回目标页且列表异步请求尚未返回：先清除前序残留偏移，不提前恢复而被钳位为 0
+      const pendingList = deferred<unknown>()
+      setRespondList(() => pendingList.promise)
+      currentView.value = 'target'
+      await nextTick()
+      await nextTick()
+      await flushPromises()
+
+      expect(mainContent.firstElementChild).not.toBe(firstInstanceRoot)
+      expect(wrapper.findAll('.scroll-list-row')).toHaveLength(0)
+      expect(mainContent.scrollTop).toBe(0)
+      expect(pageStateStore.getPageState(target.pageKey).scrollTop).toBe(640)
+
+      // 列表请求返回并完成渲染后，scrollTop 准确恢复到 640
+      pendingList.resolve(target.listPayload())
+      await flushPromises()
+
+      expect(wrapper.findAll('.scroll-list-row')).toHaveLength(30)
+      expect(mainContent.scrollTop).toBe(640)
+    },
+  )
+
+  it.each(scrollLifecycleTargets)(
+    '$label 在 KeepAlive 淘汰重建首刷中途离页丢弃迟到响应后，再次进入仍等待有效快照恢复 scrollTop 至 640',
+    async (target) => {
+      const {
+        wrapper,
+        pinia,
+        mainContent,
+        currentView,
+        setRespondList,
+        getListCallCount,
+        isUnmountedTarget,
+      } = await mountScrollLifecycleTarget(target)
+
+      expect(wrapper.findAll('.scroll-list-row')).toHaveLength(30)
+      const firstInstanceRoot = mainContent.firstElementChild
+
+      mainContent.scrollTop = 640
+      expect(mainContent.scrollTop).toBe(640)
+
+      // a) 切到 other 保存 scrollTop=640 后切到 evictor 触发 LRU 淘汰
+      currentView.value = 'other'
+      await flushPromises()
+      const pageStateStore = usePageStateStore(pinia)
+      expect(pageStateStore.getPageState(target.pageKey).scrollTop).toBe(640)
+
+      currentView.value = 'evictor'
+      await flushPromises()
+      expect(isUnmountedTarget()).toBe(true)
+      expect(pageStateStore.getPageState(target.pageKey).scrollTop).toBe(640)
+
+      // b) 重新进入目标页发起延迟请求 #1，在请求 #1 未返回前切走至 other
+      const pendingList1 = deferred<unknown>()
+      setRespondList(() => pendingList1.promise)
+      const callsBeforeReq1 = getListCallCount()
+      currentView.value = 'target'
+      await nextTick()
+      await nextTick()
+      await flushPromises()
+
+      expect(mainContent.firstElementChild).not.toBe(firstInstanceRoot)
+      expect(getListCallCount()).toBe(callsBeforeReq1 + 1)
+      expect(wrapper.findAll('.scroll-list-row')).toHaveLength(0)
+
+      currentView.value = 'other'
+      await flushPromises()
+      expect(wrapper.find('[data-testid="other-page"]').exists()).toBe(true)
+      expect(pageStateStore.getPageState(target.pageKey).scrollTop).toBe(640)
+
+      // c) 在停用态 resolve 请求 #1（被 gate 丢弃）且在 other 页滚动到 240
+      mainContent.scrollTop = 240
+      expect(mainContent.scrollTop).toBe(240)
+      pendingList1.resolve(target.listPayload())
+      await flushPromises()
+
+      expect(mainContent.scrollTop).toBe(240)
+      expect(pageStateStore.getPageState(target.pageKey).scrollTop).toBe(640)
+
+      // d) 再次切回目标页发起延迟请求 #2：空列表阶段保持 0 且不覆盖已保存 640，待加载渲染完成后恢复 640
+      const pendingList2 = deferred<unknown>()
+      setRespondList(() => pendingList2.promise)
+      const callsBeforeReq2 = getListCallCount()
+      currentView.value = 'target'
+      await nextTick()
+      await nextTick()
+      await flushPromises()
+
+      expect(getListCallCount()).toBe(callsBeforeReq2 + 1)
+      expect(wrapper.findAll('.scroll-list-row')).toHaveLength(0)
+      expect(mainContent.scrollTop).toBe(0)
+      expect(pageStateStore.getPageState(target.pageKey).scrollTop).toBe(640)
+
+      pendingList2.resolve(target.listPayload())
+      await flushPromises()
+
+      expect(wrapper.findAll('.scroll-list-row')).toHaveLength(30)
+      expect(mainContent.scrollTop).toBe(640)
+    },
+  )
 })

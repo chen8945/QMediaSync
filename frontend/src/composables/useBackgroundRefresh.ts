@@ -15,7 +15,9 @@ export function useBackgroundRefresh() {
     isRefreshing.value = true
     try {
       const result = await loader()
-      hasLoaded.value = true
+      if (result !== false) {
+        hasLoaded.value = true
+      }
       return result
     } finally {
       isRefreshing.value = false

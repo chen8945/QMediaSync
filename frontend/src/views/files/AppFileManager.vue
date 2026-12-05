@@ -534,7 +534,7 @@ delete pageState.filters.sortOrder
 if (!fileManagerPageSizes.includes(pageState.pageSize as (typeof fileManagerPageSizes)[number])) {
   pageStateStore.setPagination('file-manager', pageState.currentPage, 50)
 }
-const { initialLoading, isRefreshing, runRefresh } = useBackgroundRefresh()
+const { hasLoaded, initialLoading, isRefreshing, runRefresh } = useBackgroundRefresh()
 const pageContainerRef = useTemplateRef<HTMLElement>('pageContainerRef')
 const fileOperationMenuRef =
   useTemplateRef<InstanceType<typeof FileOperationMenu>>('fileOperationMenuRef')
@@ -578,6 +578,11 @@ const closeOperationMenu = () => {
 }
 const getPageScrollContainer = () =>
   pageContainerRef.value?.closest<HTMLElement>('.main-content') ?? pageContainerRef.value
+const { cancelPendingRestore } = usePageScrollRestore({
+  pageKey: 'file-manager',
+  getScrollContainer: getPageScrollContainer,
+  isReady: () => hasLoaded.value,
+})
 const currentPath = computed({
   get: () => String(pageState.filters.currentPath ?? ''),
   set: (value) => pageStateStore.setFilter('file-manager', 'currentPath', value),
@@ -929,6 +934,7 @@ watch(isMobile, () => {
 })
 
 function clearFileListForContextSwitch() {
+  cancelPendingRestore()
   invalidateFileOperationContext()
   fileListRequestGate.invalidate()
   fileListAbortController?.abort()
@@ -939,6 +945,7 @@ function clearFileListForContextSwitch() {
 }
 
 function clearFileListForPageChange() {
+  cancelPendingRestore()
   closeOperationMenu()
   fileListRequestGate.invalidate()
   fileListAbortController?.abort()
@@ -997,6 +1004,7 @@ async function loadAccountList() {
       selectedAccountId.value = null
       setPathItems([])
       pageStateStore.setPagination('file-manager', 1, pageState.pageSize)
+      pageStateStore.setScrollTop('file-manager', 0)
       clearFileListForContextSwitch()
     } else if (!selectedAccountId.value && pathItems.value.length > 0) {
       setPathItems([])
@@ -1055,11 +1063,11 @@ async function loadFileList(options: LoadFileListOptions = {}) {
 
   try {
     await runRefresh(async () => {
-      if (!(await prepareSort()) || !fileListRequestGate.isCurrent(requestId)) return
+      if (!(await prepareSort()) || !fileListRequestGate.isCurrent(requestId)) return false
       const requestedSort = { ...sortSelection.value }
       const accountId = selectedAccountId.value
       if (!accountId) {
-        return
+        return false
       }
 
       const currentItemId =
@@ -1077,7 +1085,7 @@ async function loadFileList(options: LoadFileListOptions = {}) {
       const data = await fetchFiles(http, requestParams, fileListAbortController.signal)
 
       if (!fileListRequestGate.isCurrent(requestId)) {
-        return
+        return false
       }
 
       const { list: items, total: responseTotal } = normalizeNetFileListPayload(data, {
@@ -1089,10 +1097,11 @@ async function loadFileList(options: LoadFileListOptions = {}) {
 
       const pageStart = (currentPage.value - 1) * pageSize.value
       if (responseTotal > 0 && pageStart >= responseTotal) {
+        cancelPendingRestore()
         clearFileSelection()
         pageStateStore.setPagination('file-manager', 1, pageSize.value)
         await loadFileList({ refresh: options.refresh })
-        return
+        return false
       }
 
       const rows = items.map((item: FileSystemItem) => ({
@@ -1118,6 +1127,7 @@ async function loadFileList(options: LoadFileListOptions = {}) {
       )
       total.value = responseTotal
       commitSort(requestedSort)
+      return true
     })
   } catch (error) {
     if (!fileListRequestGate.isCurrent(requestId)) {
@@ -1752,9 +1762,14 @@ async function activateFileManagerPage() {
   }
   isPageActive = true
   await loadAccountList()
-  if (selectedAccountId.value) {
-    await loadFileList()
+  if (!isPageActive) {
+    return
   }
+  if (!selectedAccountId.value) {
+    cancelPendingRestore()
+    return
+  }
+  await loadFileList()
 }
 
 function deactivateFileManagerPage() {
@@ -1771,11 +1786,6 @@ function deactivateFileManagerPage() {
 onMounted(activateFileManagerPage)
 
 onActivated(activateFileManagerPage)
-
-usePageScrollRestore({
-  pageKey: 'file-manager',
-  getScrollContainer: getPageScrollContainer,
-})
 
 onDeactivated(deactivateFileManagerPage)
 
