@@ -146,7 +146,9 @@ function getAccountTypeName(sourceType: string): string {
   background: transparent;
   border-radius: var(--qms-radius-control);
   cursor: pointer;
-  transition: background-color 100ms ease;
+  transition:
+    background-color 100ms ease,
+    transform 80ms ease;
 }
 
 .account-item:hover {

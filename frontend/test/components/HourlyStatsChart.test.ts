@@ -68,6 +68,8 @@ describe('首页小时趋势', () => {
     const { wrapper } = await render()
     expect(wrapper.get('[aria-label="请求汇总"]').text()).toContain('1,200')
     expect(wrapper.findAll('rect.requests')).toHaveLength(2)
+    expect(wrapper.findAll('defs linearGradient')).toHaveLength(2)
+    expect(wrapper.find('path.trend-area').exists()).toBe(true)
     expect(wrapper.find('polyline').exists()).toBe(true)
     expect(wrapper.findAll('rect.throttled')).toHaveLength(2)
     const buttons = wrapper.findAll('button[aria-pressed]')
@@ -110,7 +112,7 @@ describe('首页小时趋势', () => {
       left: 10,
       width: 300,
     } as DOMRect)
-    const svg = wrapper.get('svg')
+    const svg = wrapper.get('svg[role="img"]')
     await svg.trigger('pointermove', { clientX: 80, pointerType: 'mouse' })
     await flushAnimationFrame()
     expect(wrapper.get('time').text()).toBe(formatDateTime(start))
@@ -142,7 +144,7 @@ describe('首页小时趋势', () => {
       left: 10,
       width: 300,
     } as DOMRect)
-    const svg = wrapper.get('svg')
+    const svg = wrapper.get('svg[role="img"]')
 
     await svg.trigger('pointermove', { clientX: 80, pointerType: 'mouse' })
     await svg.trigger('pointermove', { clientX: 120, pointerType: 'mouse' })
@@ -232,10 +234,10 @@ describe('首页小时趋势', () => {
     expect(wrapper.find('.chart-detail').exists()).toBe(true)
     expect(wrapper.find('time').exists()).toBe(false)
 
-    const svg = wrapper.get('svg')
+    const svg = wrapper.get('svg[role="img"]')
     await svg.trigger('pointerdown', { clientX: 80, pointerType: 'mouse' })
     expect(wrapper.get('time').text()).toBe(formatDateTime(start))
-    expect(wrapper.find('.chart-detail-lock').exists()).toBe(true)
+    expect(wrapper.get('.chart-detail-lock').text()).toBe('已锁定 · 再点取消')
 
     // 锁定态下鼠标滑过其他柱条或移出图表不改变已锁定读数
     await svg.trigger('pointermove', { clientX: 240, pointerType: 'mouse' })

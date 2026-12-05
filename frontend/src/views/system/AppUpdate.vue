@@ -227,7 +227,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
                 <!-- eslint-disable-next-line vue/no-v-html -->
                 <div class="update-note qms-prose" v-html="renderMarkdown(update.note)"></div>
                 <div class="update-actions" v-if="!update.current">
-                  <el-button type="default" size="small" @click="handleDownloadClick(update)" round>
+                  <el-button type="default" size="small" @click="handleDownloadClick(update)">
                     手动下载
                   </el-button>
                   <el-button
@@ -235,7 +235,6 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
                     size="small"
                     @click="updateToVersion(update.version)"
                     :disabled="isUpdating"
-                    round
                   >
                     在线更新
                   </el-button>
@@ -268,7 +267,6 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
                     type="danger"
                     size="small"
                     @click="cancelUpdate"
-                    round
                   >
                     取消
                   </el-button>

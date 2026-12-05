@@ -128,4 +128,66 @@ describe('响应式记录表', () => {
     const selectionEvents = wrapper.emitted('selectionChange')
     expect(selectionEvents?.at(-1)).toEqual([[]])
   })
+
+  it('支持 #actions 与 #empty 自定义插槽并阻止行内确认浮层点击误触展开', async () => {
+    const columns: RecordColumn<unknown>[] = [
+      {
+        key: 'name',
+        label: '名称',
+        priority: 'primary',
+        detailField: { key: 'name', label: '名称', value: (row) => (row as { name: string }).name },
+      },
+    ]
+
+    const emptyWrapper = mount(ResponsiveRecordTable, {
+      props: {
+        rows: [],
+        columns,
+        rowKey: (row: unknown) => (row as { id: number }).id,
+      },
+      slots: {
+        empty: '<div class="custom-empty">空态<button type="button">查看全部</button></div>',
+      },
+      global: { plugins: [ElementPlus] },
+    })
+    await flushPromises()
+    expect(emptyWrapper.find('.custom-empty').exists()).toBe(true)
+    expect(emptyWrapper.text()).toContain('查看全部')
+
+    const actionWrapper = mount(ResponsiveRecordTable, {
+      props: {
+        rows: [{ id: 1, name: '记录 1' }],
+        columns,
+        rowKey: (row: unknown) => (row as { id: number }).id,
+        showAllDetails: true,
+      },
+      slots: {
+        actions:
+          '<div class="qms-inline-confirm"><button type="button" class="custom-action">自定义删除</button></div>',
+      },
+      global: { plugins: [ElementPlus] },
+    })
+    await flushPromises()
+    expect(actionWrapper.find('.hidden-columns button').exists()).toBe(false)
+    expect(actionWrapper.findAll('.custom-action')).toHaveLength(1)
+    expect(actionWrapper.find('.custom-action').exists()).toBe(true)
+    await actionWrapper.get('.qms-inline-confirm').trigger('click')
+    await flushPromises()
+    expect(actionWrapper.emitted('expandChange')).toBeUndefined()
+
+    const defaultActionsWrapper = mount(ResponsiveRecordTable, {
+      props: {
+        rows: [{ id: 1, name: '记录 1' }],
+        columns,
+        actions: [{ key: 'restore', label: '恢复' }],
+        rowKey: (row: unknown) => (row as { id: number }).id,
+      },
+      global: { plugins: [ElementPlus] },
+    })
+    await flushPromises()
+    expect(defaultActionsWrapper.find('.hidden-columns button').exists()).toBe(false)
+    expect(defaultActionsWrapper.findAll('button').map((btn) => btn.text().trim())).toEqual([
+      '恢复',
+    ])
+  })
 })

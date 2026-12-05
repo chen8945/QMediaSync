@@ -28,33 +28,35 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div v-if="dirty" class="qms-dirty-bar" role="region" aria-live="polite" :aria-label="message">
-    <div class="qms-dirty-bar__info">
-      <span class="qms-dirty-bar__dot" aria-hidden="true" />
-      <span class="qms-dirty-bar__message">{{ message }}</span>
+  <Transition name="qms-dirty-bar">
+    <div v-if="dirty" class="qms-dirty-bar" role="region" aria-live="polite" :aria-label="message">
+      <div class="qms-dirty-bar__info">
+        <span class="qms-dirty-bar__dot" aria-hidden="true" />
+        <span class="qms-dirty-bar__message">{{ message }}</span>
+      </div>
+      <div class="qms-dirty-bar__actions">
+        <el-button v-if="showDiscard" :disabled="saving" @click="emit('discard')">
+          {{ discardLabel }}
+        </el-button>
+        <el-button
+          type="primary"
+          :icon="Check"
+          :loading="saving"
+          :disabled="saving || saveDisabled"
+          @click="emit('save')"
+        >
+          {{ saveLabel }}
+        </el-button>
+      </div>
     </div>
-    <div class="qms-dirty-bar__actions">
-      <el-button v-if="showDiscard" :disabled="saving" @click="emit('discard')">
-        {{ discardLabel }}
-      </el-button>
-      <el-button
-        type="primary"
-        :icon="Check"
-        :loading="saving"
-        :disabled="saving || saveDisabled"
-        @click="emit('save')"
-      >
-        {{ saveLabel }}
-      </el-button>
-    </div>
-  </div>
+  </Transition>
 </template>
 
 <style scoped>
 .qms-dirty-bar {
   position: sticky;
   bottom: 12px;
-  z-index: 5;
+  z-index: 9;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -63,9 +65,22 @@ const emit = defineEmits<{
   margin-top: 20px;
   padding: 12px 18px;
   background: var(--qms-bg-surface, var(--el-bg-color));
-  border: 1px solid var(--qms-border-default, var(--el-border-color));
+  border: 1px solid var(--qms-brand-border, var(--el-color-primary-light-7));
   border-radius: var(--qms-radius-inner, 12px);
-  box-shadow: var(--qms-shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.08));
+  box-shadow: var(--qms-shadow-pop, 0 14px 40px -4px rgba(0, 0, 0, 0.16));
+}
+
+.qms-dirty-bar-enter-active,
+.qms-dirty-bar-leave-active {
+  transition:
+    opacity 160ms ease,
+    transform 160ms ease;
+}
+
+.qms-dirty-bar-enter-from,
+.qms-dirty-bar-leave-to {
+  opacity: 0;
+  transform: translateY(8px);
 }
 
 .qms-dirty-bar__info {
@@ -110,6 +125,18 @@ const emit = defineEmits<{
   .qms-dirty-bar__actions {
     width: 100%;
     justify-content: flex-end;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qms-dirty-bar-enter-active,
+  .qms-dirty-bar-leave-active {
+    transition: none;
+  }
+
+  .qms-dirty-bar-enter-from,
+  .qms-dirty-bar-leave-to {
+    transform: none;
   }
 }
 </style>

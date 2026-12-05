@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount } from 'vue'
-import { DocumentCopy, Link } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { computed } from 'vue'
+import { Link } from '@element-plus/icons-vue'
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import { SERVER_URL } from '@/const'
 import type { MediaServerType } from '@/api/mediaLibrary'
-import { copyText } from '@/utils/clipboard'
 
 const props = defineProps<{
   serverType: MediaServerType
@@ -16,20 +15,10 @@ const auth = defineModel<number>('auth', { required: true })
 const notification = defineModel<number>('notification', { required: true })
 const overview = defineModel<number>('overview', { required: true })
 const progress = defineModel<number>('progress', { required: true })
-let mounted = true
-onBeforeUnmount(() => {
-  mounted = false
-})
 const webhookUrl = computed(
   () =>
     `${SERVER_URL === '/api' ? window.location.origin : SERVER_URL.replace(/\/api$/, '')}/${props.serverType}/webhook`,
 )
-const copyWebhookUrl = async () => {
-  const copied = await copyText(webhookUrl.value)
-  if (!mounted || !props.active) return
-  if (copied) ElMessage.success('Webhook 链接已复制到剪贴板')
-  else ElMessage.error('复制失败，请手动复制')
-}
 </script>
 
 <template>
@@ -40,9 +29,18 @@ const copyWebhookUrl = async () => {
     </template>
     <el-form-item :label="`${productName} 通知链接`">
       <el-input :model-value="webhookUrl" readonly :prefix-icon="Link" class="limited-width-input">
-        <template #append
-          ><el-button :icon="DocumentCopy" @click="copyWebhookUrl">复制</el-button></template
-        >
+        <template #append>
+          <CopyTextButton
+            :text="webhookUrl"
+            label="复制"
+            copied-label="已复制"
+            success-message="Webhook 链接已复制到剪贴板"
+            size="default"
+            type="default"
+            :link="false"
+            aria-label="复制通知链接"
+          />
+        </template>
       </el-input>
       <p v-if="serverType === 'jellyfin'" class="form-help">
         安装 Jellyfin 官方 Webhook 插件，添加 Generic Destination，将此链接设为 Webhook URL。

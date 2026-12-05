@@ -83,6 +83,8 @@ html[data-theme='starlight'] {
   --qms-shadow-sm: 0 1px 3px rgba(45, 36, 20, 0.04);
   --qms-card-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --qms-shadow-pop: 0 14px 36px rgba(45, 36, 20, 0.16);
+  --qms-segmented-thumb-shadow:
+    0 1px 3px rgba(45, 36, 20, 0.12), 0 0 0 0.5px rgba(45, 36, 20, 0.05);
 
   --qms-code-bg: #ebe6dc;
   --qms-code-pre-bg: #f5f2eb;

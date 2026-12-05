@@ -13,10 +13,7 @@
               :popper-options="{ strategy: 'fixed' }"
               :append-to="pageContainerRef ?? undefined"
             >
-              <el-button
-                type="primary"
-                @click="handleExportErrors"
-                :disabled="selectedRecords.length === 0"
+              <el-button @click="handleExportErrors" :disabled="selectedRecords.length === 0"
                 >导出识别错误</el-button
               >
             </el-tooltip>
@@ -41,6 +38,7 @@
                   >
                     <el-button
                       type="danger"
+                      plain
                       :disabled="selectedRecords.length === 0 || hasActiveBatchMutation"
                       :loading="deletingSelected"
                       >删除所选记录</el-button
@@ -69,7 +67,6 @@
                     :append-to="pageContainerRef ?? undefined"
                   >
                     <el-button
-                      type="warning"
                       :disabled="selectedRecords.length === 0 || hasActiveBatchMutation"
                       :loading="renamingSelected"
                       >重新整理所选</el-button
@@ -92,17 +89,27 @@
                 {{ isMerged ? '显示电视剧集' : '合并电视剧集' }}
               </el-button>
             </el-tooltip>
-            <el-button
-              type="warning"
-              :loading="clearingFailed"
+            <InlineConfirmPopover
+              title="确认清除所有刮削失败记录？"
+              description="将清除全部刮削失败的记录，对应文件会在下次扫描时重新识别和刮削。"
+              confirm-text="确定清除"
+              confirm-type="danger"
               :disabled="hasActiveBatchMutation"
-              @click="handleDeleteFailedRecords"
+              :loading="clearingFailed"
+              @confirm="handleDeleteFailedRecords"
             >
-              清除失败记录
-            </el-button>
+              <template #reference>
+                <span class="action-trigger-wrap">
+                  <el-button :loading="clearingFailed" :disabled="hasActiveBatchMutation">
+                    清除失败记录
+                  </el-button>
+                </span>
+              </template>
+            </InlineConfirmPopover>
             <el-tooltip content="删除所有刮削记录，慎用！" placement="top">
               <el-button
                 type="danger"
+                plain
                 :loading="truncatingAll"
                 :disabled="hasActiveBatchMutation"
                 @click="handleTruncateAll"

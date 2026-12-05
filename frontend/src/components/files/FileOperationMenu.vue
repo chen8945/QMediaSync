@@ -14,13 +14,39 @@ const emit = defineEmits<{
   command: [operation: FileOperationType, row: FileSystemItem]
 }>()
 
+type MenuVirtualRef = HTMLElement | { getBoundingClientRect: () => DOMRect }
+
 const dropdownRef = useTemplateRef<DropdownInstance>('dropdownRef')
 const menuRef = useTemplateRef<ComponentPublicInstance>('menuRef')
 const activeRow = shallowRef<FileSystemItem | null>(null)
-const virtualRef = shallowRef<HTMLElement | undefined>(undefined)
+const virtualRef = shallowRef<MenuVirtualRef | undefined>(undefined)
 const isOpen = shallowRef(false)
 let closingTriggerEl: HTMLElement | null = null
 let openSequence = 0
+
+const createPointAnchor = (clientX: number, clientY: number): MenuVirtualRef => ({
+  getBoundingClientRect: () =>
+    ({
+      x: clientX,
+      y: clientY,
+      width: 0,
+      height: 0,
+      top: clientY,
+      right: clientX,
+      bottom: clientY,
+      left: clientX,
+      toJSON: () => ({
+        x: clientX,
+        y: clientY,
+        width: 0,
+        height: 0,
+        top: clientY,
+        right: clientX,
+        bottom: clientY,
+        left: clientX,
+      }),
+    }) as DOMRect,
+})
 
 const getPopperElement = (): HTMLElement | null => {
   const menuEl = menuRef.value?.$el
@@ -45,10 +71,8 @@ const handleEscapeKeydown = (event: KeyboardEvent) => {
 
 const handleOutsidePointerDown = (event: PointerEvent) => {
   if (!isOpen.value) return
-  if (
-    isEventInsideElement(event, virtualRef.value) ||
-    isEventInsideElement(event, getPopperElement())
-  ) {
+  const triggerEl = virtualRef.value instanceof HTMLElement ? virtualRef.value : null
+  if (isEventInsideElement(event, triggerEl) || isEventInsideElement(event, getPopperElement())) {
     return
   }
   close()
@@ -114,6 +138,17 @@ const open = async (row: FileSystemItem, triggerEl: HTMLElement) => {
   dropdownRef.value?.handleOpen()
 }
 
+const openAtPoint = async (row: FileSystemItem, clientX: number, clientY: number) => {
+  closingTriggerEl = null
+  const seq = ++openSequence
+  activeRow.value = row
+  virtualRef.value = createPointAnchor(clientX, clientY)
+  await nextTick()
+  if (seq !== openSequence) return
+  isOpen.value = true
+  dropdownRef.value?.handleOpen()
+}
+
 const handleVisibleChange = (visible: boolean) => {
   isOpen.value = visible
   if (!visible) {
@@ -141,6 +176,7 @@ const handleCommand = (command: FileOperationType) => {
 
 defineExpose({
   open,
+  openAtPoint,
   close,
   markTriggerPointerDown,
 })
@@ -161,6 +197,9 @@ defineExpose({
   >
     <template #dropdown>
       <el-dropdown-menu ref="menuRef">
+        <li v-if="activeRow" class="file-operation-menu-header" role="presentation">
+          <span class="file-operation-menu-name">{{ activeRow.name }}</span>
+        </li>
         <el-dropdown-item command="STRM_GENERATE">STRM 生成</el-dropdown-item>
         <!-- 刮削整理与生成 ED2K 尚未实装，入口保持隐藏；处理分支留在父组件。 -->
         <el-dropdown-item command="MOVE">移动</el-dropdown-item>
@@ -171,3 +210,26 @@ defineExpose({
     </template>
   </el-dropdown>
 </template>
+
+<style scoped>
+.file-operation-menu-header {
+  max-width: 220px;
+  padding: 6px 12px 7px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--qms-hairline);
+  list-style: none;
+  pointer-events: none;
+  user-select: none;
+}
+
+.file-operation-menu-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--qms-text-muted);
+}
+</style>

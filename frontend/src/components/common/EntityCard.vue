@@ -52,15 +52,11 @@ defineSlots<{
   flex-direction: column;
   min-width: 0;
   overflow: hidden;
-  background: var(--qms-bg-surface, var(--el-bg-color));
-  border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
-  border-radius: var(--qms-radius-card, 18px);
-  box-shadow: var(--qms-shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.04));
-  transition: border-color 0.15s ease;
+  transition: border-color 120ms ease;
 }
 
 .qms-entity-card:hover {
-  border-color: var(--qms-border-strong, var(--el-border-color));
+  border-color: var(--qms-border-default, var(--el-border-color));
 }
 
 .qms-card-status-bar {
@@ -70,11 +66,11 @@ defineSlots<{
 }
 
 .qms-card-status-bar--running {
-  background: var(--qms-status-running, var(--el-color-success));
+  background: var(--qms-status-running-bar, var(--qms-status-running, var(--el-color-success)));
 }
 
 .qms-card-status-bar--waiting {
-  background: var(--qms-status-waiting, var(--el-color-warning));
+  background: var(--qms-status-waiting-bar, var(--qms-status-waiting, var(--el-color-warning)));
 }
 
 .qms-card-status-bar--danger {
@@ -90,14 +86,17 @@ defineSlots<{
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
+  padding: 18px 20px 12px;
 }
 
 .qms-entity-card__body {
   flex: 1 1 auto;
   min-width: 0;
   padding: 16px 20px;
+}
+
+.qms-entity-card__header + .qms-entity-card__body {
+  padding-top: 0;
 }
 
 .qms-entity-card__footer {
@@ -107,15 +106,15 @@ defineSlots<{
   justify-content: flex-end;
   gap: 8px;
   padding: 12px 20px;
-  background: var(--qms-bg-subtle, var(--el-fill-color-lighter));
-  border-top: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
+  background: transparent;
+  border-top: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
 }
 
 .qms-entity-card__footer :deep(.el-button + .el-button) {
   margin-left: 0;
 }
 
-/* 管理卡片辅助工具按钮：统一 30px 中性圆形图标按钮，仅在悬停/聚焦显示语义色。 */
+/* 管理卡片辅助工具按钮：统一无框 30px 中性圆形图标按钮，仅在悬停/聚焦显示语义色。 */
 .qms-entity-card__footer :deep(.el-button.qms-card-tool) {
   --el-button-size: 30px;
   flex: 0 0 auto;
@@ -126,34 +125,46 @@ defineSlots<{
   margin-left: 0;
   font-size: 14px;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
-  background-color: var(--qms-bg-surface, var(--el-bg-color));
-  border-color: var(--qms-border-default, var(--el-border-color));
+  background-color: var(--qms-bg-grouped, var(--el-fill-color));
+  border-color: transparent;
 }
 
 .qms-entity-card__footer :deep(.el-button.qms-card-tool:hover:not(.is-disabled)),
 .qms-entity-card__footer :deep(.el-button.qms-card-tool:focus-visible:not(.is-disabled)) {
   color: var(--qms-brand, var(--el-color-primary));
   background-color: var(--qms-brand-soft, var(--el-color-primary-light-9));
-  border-color: var(--qms-brand-border, var(--el-color-primary-light-5));
+  border-color: transparent;
 }
 
 .qms-entity-card__footer :deep(.el-button.qms-card-tool--danger:hover:not(.is-disabled)),
 .qms-entity-card__footer :deep(.el-button.qms-card-tool--danger:focus-visible:not(.is-disabled)) {
   color: var(--qms-danger, var(--el-color-danger));
   background-color: var(--qms-danger-soft, var(--el-color-danger-light-9));
-  border-color: var(--qms-danger-border, var(--el-color-danger-light-5));
+  border-color: transparent;
+}
+
+.qms-entity-card__footer :deep(.el-button.qms-card-tool:active:not(.is-disabled)) {
+  transform: scale(0.92);
 }
 
 .qms-entity-card__footer :deep(.el-button.qms-card-tool.is-disabled) {
   color: var(--qms-text-muted, var(--el-text-color-placeholder));
-  background-color: var(--qms-bg-surface, var(--el-bg-color));
-  border-color: var(--qms-border-subtle, var(--el-border-color-lighter));
+  background-color: var(--qms-bg-grouped, var(--el-fill-color));
+  border-color: transparent;
+  opacity: 0.55;
 }
 
 @media (max-width: 768px) {
-  .qms-entity-card__header,
+  .qms-entity-card__header {
+    padding: 14px 16px 10px;
+  }
+
   .qms-entity-card__body {
     padding: 14px 16px;
+  }
+
+  .qms-entity-card__header + .qms-entity-card__body {
+    padding-top: 0;
   }
 
   .qms-entity-card__footer {

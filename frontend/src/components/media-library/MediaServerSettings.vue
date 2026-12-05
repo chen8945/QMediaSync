@@ -449,6 +449,8 @@ onBeforeUnmount(() => {
           <el-form-item :label="`${productName} API Key`" prop="api_key">
             <el-input
               v-model="form.api_key"
+              type="password"
+              show-password
               :placeholder="`请输入 ${productName} API Key`"
               :aria-label="`${productName} API Key`"
               class="limited-width-input"

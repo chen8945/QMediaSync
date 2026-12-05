@@ -1,28 +1,34 @@
 <template>
   <div class="mobile-header qms-mobile-header">
     <div class="left-section">
-      <el-button
-        link
+      <button
+        type="button"
         class="menu-toggle"
-        :icon="Menu"
         :aria-label="isMenuOpen ? '关闭菜单' : '打开菜单'"
         :aria-expanded="isMenuOpen"
         aria-controls="mobile-navigation"
         @click="emit('toggleMenu')"
-      />
+      >
+        <el-icon :size="16" aria-hidden="true">
+          <Menu />
+        </el-icon>
+      </button>
       <h1 class="page-title">{{ title }}</h1>
     </div>
 
     <div ref="userMenuRef" class="user-menu">
-      <el-button
-        link
+      <button
+        type="button"
         class="user-btn"
-        :icon="User"
         aria-label="打开用户菜单"
         aria-haspopup="menu"
         :aria-expanded="userMenuOpen"
         @click="toggleUserMenu"
-      />
+      >
+        <el-icon :size="16" aria-hidden="true">
+          <User />
+        </el-icon>
+      </button>
       <div v-if="userMenuOpen" class="user-menu-popover" role="menu" aria-label="用户菜单">
         <div class="user-menu-identity">{{ username || '用户' }}</div>
         <div class="user-menu-divider" role="separator" />
@@ -100,6 +106,9 @@ onUnmounted(() => {
 
 <style scoped>
 .mobile-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
   display: flex;
   min-width: 0;
   align-items: center;
@@ -118,11 +127,36 @@ onUnmounted(() => {
   flex: 1 1 auto;
 }
 
-.menu-toggle {
+.menu-toggle,
+.user-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 auto;
-  margin-right: 10px;
-  font-size: 18px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background-color: var(--qms-bg-grouped, var(--el-fill-color));
   color: var(--qms-text-regular, var(--el-text-color-regular));
+  cursor: pointer;
+  transition: transform 80ms ease;
+}
+
+.menu-toggle {
+  margin-right: 10px;
+}
+
+.menu-toggle:hover,
+.user-btn:hover {
+  background-color: var(--qms-bg-track, var(--el-fill-color-dark));
+  color: var(--qms-text-primary, var(--el-text-color-primary));
+}
+
+.menu-toggle:active,
+.user-btn:active {
+  transform: scale(0.92);
 }
 
 .page-title {
@@ -139,12 +173,6 @@ onUnmounted(() => {
 .user-menu {
   position: relative;
   flex: 0 0 auto;
-}
-
-.user-btn {
-  flex: 0 0 auto;
-  font-size: 18px;
-  color: var(--qms-text-regular, var(--el-text-color-regular));
 }
 
 .user-menu-popover {

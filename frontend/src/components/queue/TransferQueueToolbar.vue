@@ -4,7 +4,6 @@
       <div class="header-actions">
         <div class="queue-control-actions">
           <el-button
-            type="info"
             class="queue-neutral-btn"
             :size="controlSize"
             :loading="backgroundRefreshing"
@@ -12,7 +11,6 @@
             >刷新</el-button
           >
           <el-button
-            type="warning"
             class="queue-neutral-btn"
             :size="controlSize"
             :disabled="mutationPending || !canPauseAll"
@@ -20,7 +18,6 @@
             >全部暂停</el-button
           >
           <el-button
-            type="success"
             class="queue-neutral-btn"
             :size="controlSize"
             :disabled="mutationPending || !canResumeAll"
@@ -171,8 +168,8 @@ const emit = defineEmits<{
   --el-button-active-border-color: var(--qms-border-strong);
   --el-button-active-text-color: var(--qms-text-primary);
   --el-button-disabled-bg-color: var(--qms-bg-subtle);
-  --el-button-disabled-border-color: var(--qms-border-subtle);
-  --el-button-disabled-text-color: var(--qms-text-muted);
+  --el-button-disabled-border-color: var(--qms-border-default);
+  --el-button-disabled-text-color: var(--qms-text-secondary);
 }
 
 .queue-toolbar-row {

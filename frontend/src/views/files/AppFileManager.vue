@@ -31,6 +31,8 @@
                   <button
                     type="button"
                     class="file-manager-breadcrumb-btn"
+                    :class="{ 'is-current': pathItems.length === 0 }"
+                    :aria-current="pathItems.length === 0 ? 'page' : undefined"
                     @click="navigateToPath(-1)"
                   >
                     根目录
@@ -40,6 +42,8 @@
                   <button
                     type="button"
                     class="file-manager-breadcrumb-btn"
+                    :class="{ 'is-current': index === pathItems.length - 1 }"
+                    :aria-current="index === pathItems.length - 1 ? 'page' : undefined"
                     @click="navigateToPath(index)"
                   >
                     {{ item.name }}
@@ -115,13 +119,14 @@
               :row-key="(row: FileSystemItem) => String(row.id || row.path)"
               style="width: 100%"
               @row-dblclick="handleRowDoubleClick"
+              @row-contextmenu="handleRowContextMenu"
               @selection-change="handleFileSelectionChange"
             >
               <!-- 选择列常驻，避免插入列时重建整页单元格；0 会触发 Element Plus 默认宽度。 -->
               <el-table-column type="selection" :width="batchMode ? 42 : 1" reserve-selection />
               <el-table-column label="名称" min-width="300">
                 <template #default="{ row }">
-                  <div style="display: flex; align-items: center; gap: 8px">
+                  <div class="file-item-cell">
                     <el-icon
                       :size="18"
                       class="file-item-icon"
@@ -131,7 +136,16 @@
                     >
                       <component :is="getFileIconByName(row.name, row.is_directory)" />
                     </el-icon>
-                    <span>{{ row.name }}</span>
+                    <button
+                      v-if="row.is_directory"
+                      type="button"
+                      class="file-directory-link"
+                      @click.stop="openDirectory(row)"
+                      @dblclick.stop
+                    >
+                      {{ row.name }}
+                    </button>
+                    <span v-else>{{ row.name }}</span>
                   </div>
                 </template>
               </el-table-column>
@@ -153,7 +167,6 @@
               <el-table-column label="操作" width="120" align="center">
                 <template #default="{ row }">
                   <el-button
-                    type="primary"
                     size="small"
                     class="file-operation-trigger"
                     :aria-label="`操作 ${row.name}`"
@@ -171,12 +184,17 @@
               v-else
               ref="fileTableRef"
               v-loading="initialLoading"
-              :class="['qms-table', { 'batch-selection-hidden': !batchMode }]"
+              :class="[
+                'qms-table',
+                'file-manager-mobile-table',
+                { 'batch-selection-hidden': !batchMode },
+              ]"
               :data="fileList"
               :row-key="(row: FileSystemItem) => String(row.id || row.path)"
               :expand-row-keys="pageState.expandedRowKeys"
               @expand-change="handleExpandChange"
               style="width: 100%"
+              @row-click="handleMobileRowClick"
               @row-dblclick="handleRowDoubleClick"
               @selection-change="handleFileSelectionChange"
             >
@@ -249,7 +267,7 @@
               </el-table-column>
               <el-table-column label="文件">
                 <template #default="{ row }">
-                  <div style="display: flex; align-items: center; gap: 8px">
+                  <div class="file-item-cell">
                     <el-icon
                       :size="18"
                       class="file-item-icon"
@@ -259,7 +277,16 @@
                     >
                       <component :is="getFileIconByName(row.name, row.is_directory)" />
                     </el-icon>
-                    <span>{{ row.name }}</span>
+                    <button
+                      v-if="row.is_directory"
+                      type="button"
+                      class="file-directory-link"
+                      @click.stop="openDirectory(row)"
+                      @dblclick.stop
+                    >
+                      {{ row.name }}
+                    </button>
+                    <span v-else>{{ row.name }}</span>
                   </div>
                 </template>
               </el-table-column>
@@ -517,6 +544,20 @@ const openRowOperationMenu = (row: FileSystemItem, event: MouseEvent) => {
   const triggerEl = resolveOperationTriggerElement(event)
   if (!triggerEl) return
   void fileOperationMenuRef.value?.open?.(row, triggerEl)
+}
+
+const handleRowContextMenu = (row: FileSystemItem, _column: unknown, event?: MouseEvent) => {
+  event?.preventDefault()
+  if (!event) return
+  const fallbackTrigger =
+    event.target instanceof Element
+      ? (event.target.closest('tr')?.querySelector<HTMLElement>('.file-operation-trigger') ?? null)
+      : null
+  if (event.clientX === 0 && event.clientY === 0 && fallbackTrigger) {
+    void fileOperationMenuRef.value?.open?.(row, fallbackTrigger)
+    return
+  }
+  void fileOperationMenuRef.value?.openAtPoint?.(row, event.clientX, event.clientY)
 }
 
 const closeOperationMenu = () => {
@@ -1103,18 +1144,39 @@ function handleSortChange(value: BrowseSortValue) {
 
 // 导航到指定路径
 function navigateToPath(index: number) {
+  if (index === pathItems.value.length - 1) {
+    return
+  }
   setPathItems(pathItems.value.slice(0, index + 1))
+  pageStateStore.setPagination('file-manager', 1, pageState.pageSize)
+  loadFileListForContextSwitch()
+}
+
+function openDirectory(row: FileSystemItem) {
+  if (!row.is_directory) return
+  setPathItems([...pathItems.value, row])
   pageStateStore.setPagination('file-manager', 1, pageState.pageSize)
   loadFileListForContextSwitch()
 }
 
 // 处理行双击事件（进入目录）
 function handleRowDoubleClick(row: FileSystemItem) {
-  if (row.is_directory) {
-    setPathItems([...pathItems.value, row])
-    pageStateStore.setPagination('file-manager', 1, pageState.pageSize)
-    loadFileListForContextSwitch()
+  openDirectory(row)
+}
+
+function handleMobileRowClick(row: FileSystemItem, _column: unknown, event?: Event) {
+  const target = event?.target instanceof Element ? event.target : null
+  if (
+    target?.closest(
+      'button, a, input, textarea, select, label, .el-button, .el-checkbox, .el-switch, .el-select, .el-table__expand-icon',
+    )
+  ) {
+    return
   }
+  if (typeof window !== 'undefined' && window.getSelection?.()?.toString()) {
+    return
+  }
+  fileTableRef.value?.toggleRowExpansion(row)
 }
 
 const handleExpandChange = (row: FileSystemItem, expandedRows: FileSystemItem[]) => {
@@ -1711,6 +1773,13 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.file-item-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .file-item-icon {
   width: 18px;
   flex-shrink: 0;
@@ -1719,6 +1788,33 @@ onUnmounted(() => {
 
 .file-item-icon.is-directory {
   color: var(--qms-warning);
+}
+
+.file-directory-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--qms-text-primary);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  word-break: break-word;
+  transition: transform 80ms ease;
+}
+
+.file-directory-link:hover {
+  color: var(--qms-brand);
+}
+
+.file-directory-link:focus-visible {
+  outline: 2px solid var(--qms-brand);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.file-manager-mobile-table :deep(.el-table__row) {
+  cursor: pointer;
 }
 
 .file-meta-secondary {
@@ -1784,6 +1880,16 @@ onUnmounted(() => {
 
 .file-manager-breadcrumb-btn:hover {
   color: var(--qms-brand);
+}
+
+.file-manager-breadcrumb-btn.is-current {
+  color: var(--qms-text-primary);
+  font-weight: 600;
+  cursor: default;
+}
+
+.file-manager-breadcrumb-btn.is-current:hover {
+  color: var(--qms-text-primary);
 }
 
 .file-manager-breadcrumb-btn:focus-visible {

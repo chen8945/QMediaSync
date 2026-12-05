@@ -172,9 +172,14 @@ async function createWrapper(
         ScrapeReScrapeDialog: false,
         ScrapeRollbackDialog: false,
         ElButton: {
-          props: ['disabled', 'loading', 'type', 'plain'],
+          props: {
+            disabled: Boolean,
+            loading: Boolean,
+            type: { type: String, default: '' },
+            plain: Boolean,
+          },
           template:
-            '<button :disabled="disabled || loading" :data-type="type ?? \'\'" :data-plain="String(Boolean(plain))"><slot /></button>',
+            '<button :disabled="disabled || loading" :data-type="type" :data-plain="String(plain)"><slot /></button>',
         },
         ElInput: {
           props: ['modelValue', 'placeholder'],
@@ -253,6 +258,7 @@ async function click(wrapper: VueWrapper, label: string) {
 const inlineConfirmButtons: Record<string, string> = {
   删除所选记录: '确定删除',
   重新整理所选: '确定',
+  清除失败记录: '确定清除',
 }
 
 async function triggerAction(wrapper: VueWrapper, label: string) {
@@ -797,14 +803,15 @@ describe('AppScrapeRecords 请求失败', () => {
     await flushPromises()
     expect(messageSuccess).toHaveBeenCalledWith('删除成功')
 
-    // 2. 清除失败记录在途期间防双击且锁定全部 4 个入口
+    // 2. 清除失败记录经 InlineConfirmPopover 确认后在途防重入且锁定全部 4 个入口
     await click(wrapper, '选择记录')
-    await click(wrapper, '清除失败记录')
+    await triggerAction(wrapper, '清除失败记录')
     for (const label of ['删除所选记录', '重新整理所选', '清除失败记录', '清空记录']) {
       expect(btn(label).attributes('disabled'), `${label} 应禁用`).toBeDefined()
     }
     await btn('清除失败记录').trigger('click')
     await flushPromises()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
     expect(
       adapter.mock.calls.filter(([config]) => config.url?.endsWith('/scrape/clear-failed')),
     ).toHaveLength(1)
@@ -954,6 +961,48 @@ describe('AppScrapeRecords 请求失败', () => {
       'input.el-input__inner[aria-label="按文件名模糊搜索"]',
     )
     expect(searchInput.attributes('placeholder')).toBe('按文件名模糊搜索')
+  })
+
+  it('顶栏按钮去彩虹化且清除失败记录经 InlineConfirmPopover 支持取消与 Esc 防误触', async () => {
+    const { wrapper, adapter } = await createWrapper()
+    const btn = (label: string) =>
+      wrapper.findAll('button').find((item) => item.text().trim() === label)!
+
+    // 次级操作统一中性按钮，高危删除保留 danger plain，仅筛选保留 primary 主层级
+    for (const neutralLabel of ['导出识别错误', '重新整理所选', '合并电视剧集', '清除失败记录']) {
+      expect(btn(neutralLabel).attributes('data-type'), `${neutralLabel} 应中性`).toBe('')
+      expect(btn(neutralLabel).attributes('data-plain'), `${neutralLabel} 不应 plain`).toBe('false')
+    }
+    for (const dangerPlainLabel of ['删除所选记录', '清空记录']) {
+      expect(btn(dangerPlainLabel).attributes('data-type'), `${dangerPlainLabel} 应 danger`).toBe(
+        'danger',
+      )
+      expect(btn(dangerPlainLabel).attributes('data-plain'), `${dangerPlainLabel} 应 plain`).toBe(
+        'true',
+      )
+    }
+    expect(btn('筛选').attributes('data-type')).toBe('primary')
+    expect(btn('筛选').attributes('data-plain')).toBe('false')
+
+    // 清除失败记录点选打开就地气泡，取消不发请求
+    await click(wrapper, '清除失败记录')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    await click(wrapper, '取消')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(
+      adapter.mock.calls.filter(([config]) => config.url?.endsWith('/scrape/clear-failed')),
+    ).toHaveLength(0)
+
+    // Esc 关闭就地气泡同样不发请求、不调用 ElMessageBox.confirm
+    await click(wrapper, '清除失败记录')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(
+      adapter.mock.calls.filter(([config]) => config.url?.endsWith('/scrape/clear-failed')),
+    ).toHaveLength(0)
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
   })
 })
 

@@ -14,10 +14,20 @@
     </PageHeader>
 
     <div class="pathes-content">
-      <div class="pathes-grid" v-if="pathes.length > 0">
+      <div v-if="pathes.length > 0" class="status-filter-bar">
+        <el-segmented
+          v-model="statusFilter"
+          :options="statusFilterOptions"
+          :size="isMobile ? 'small' : 'default'"
+          aria-label="按状态筛选"
+          class="status-filter-segmented"
+        />
+      </div>
+
+      <div class="pathes-grid" v-if="filteredPathes.length > 0">
         <EntityCard
           class="path-card"
-          v-for="row in pathes"
+          v-for="row in filteredPathes"
           :key="row.id"
           :class="{ 'is-running': row.is_running === 2, 'is-waiting': row.is_running === 1 }"
           :status-tone="getPathStatusTone(row)"
@@ -27,7 +37,15 @@
               <el-tooltip :content="'目录 ID：' + row.id" placement="bottom">
                 <span class="card-id qms-tabular">#{{ row.id }}</span>
               </el-tooltip>
-              <span class="card-path">{{ row.source_path }}</span>
+              <div class="card-path-group">
+                <span class="card-path">{{ row.source_path }}</span>
+                <CopyTextButton
+                  v-if="row.source_path"
+                  :text="row.source_path"
+                  icon-only
+                  aria-label="复制源路径"
+                />
+              </div>
             </div>
             <el-tag :type="sourceTypeTagMap[row.source_type]" class="source-tag" effect="light">
               {{ sourceTypeMap[row.source_type] }}
@@ -201,6 +219,12 @@
         </EntityCard>
       </div>
 
+      <div class="qms-card empty-state" v-else-if="pathes.length > 0 && !loading">
+        <el-empty description="当前状态下暂无刮削目录" :image-size="80">
+          <el-button @click="statusFilter = 'all'">查看全部</el-button>
+        </el-empty>
+      </div>
+
       <div class="qms-card empty-state" v-else-if="!loading">
         <el-empty description="暂无刮削目录" :image-size="80">
           <el-button type="primary" :icon="Plus" @click="goToAdd">添加刮削目录</el-button>
@@ -287,6 +311,7 @@
 </template>
 
 <script setup lang="ts">
+import { useDeviceType } from '@/composables/useDeviceType'
 import { useDirectoryOperationRefresh } from '@/composables/useDirectoryOperationRefresh'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import EntityCard, { type EntityCardStatusTone } from '@/components/common/EntityCard.vue'
@@ -352,10 +377,14 @@ interface ScrapePath extends ScrapePathData {
   cronToggling?: boolean
 }
 
+type ScrapePathStatusFilter = 'all' | 'running' | 'waiting' | 'idle' | 'cron'
+
+const { isMobile } = useDeviceType()
 const http = useHttpClient()
 const router = useRouter()
 
 const pathes = ref<ScrapePath[]>([])
+const statusFilter = ref<ScrapePathStatusFilter>('all')
 const loading = ref(false)
 const accounts = ref<CloudAccount[]>([])
 const accountsLoading = ref(false)
@@ -413,7 +442,29 @@ const reportError = (error: unknown, fallbackMessage: string) => {
 
 const runningCount = computed(() => pathes.value.filter((p) => p.is_running === 2).length)
 const waitingCount = computed(() => pathes.value.filter((p) => p.is_running === 1).length)
+const idleCount = computed(() => pathes.value.filter((p) => p.is_running === 0).length)
 const cronEnabledCount = computed(() => pathes.value.filter((p) => p.enable_cron).length)
+const statusFilterOptions = computed<{ label: string; value: ScrapePathStatusFilter }[]>(() => [
+  { label: `全部 (${pathes.value.length})`, value: 'all' },
+  { label: `运行中 (${runningCount.value})`, value: 'running' },
+  { label: `等待中 (${waitingCount.value})`, value: 'waiting' },
+  { label: `空闲 (${idleCount.value})`, value: 'idle' },
+  { label: `定时任务 (${cronEnabledCount.value})`, value: 'cron' },
+])
+const filteredPathes = computed(() => {
+  switch (statusFilter.value) {
+    case 'running':
+      return pathes.value.filter((p) => p.is_running === 2)
+    case 'waiting':
+      return pathes.value.filter((p) => p.is_running === 1)
+    case 'idle':
+      return pathes.value.filter((p) => p.is_running === 0)
+    case 'cron':
+      return pathes.value.filter((p) => p.enable_cron)
+    default:
+      return pathes.value
+  }
+})
 const stats = computed(() => [
   { icon: FolderOpened, value: pathes.value.length, label: '总目录数', tone: 'total' },
   { icon: Loading, value: runningCount.value, label: '运行中', tone: 'running' },
@@ -702,6 +753,18 @@ onMounted(async () => {
   padding: 0;
 }
 
+.status-filter-bar {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  margin-bottom: 16px;
+}
+
+.status-filter-segmented {
+  --el-segmented-bg-color: var(--qms-bg-track);
+  --el-segmented-item-hover-bg-color: var(--qms-bg-hover);
+}
+
 .pathes-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
@@ -713,9 +776,17 @@ onMounted(async () => {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.card-path-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .card-id {

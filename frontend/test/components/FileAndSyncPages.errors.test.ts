@@ -54,7 +54,10 @@ const recordTableStub = defineComponent({
       <span>{{ row.remote_path }}</span>
       <slot name="cell-status" :row="row" />
       <span v-for="column in columns" :key="column.key" :data-field="column.key">{{ column.detailField?.value(row) }}</span>
-      <button @click="$emit('action', { actionKey: 'delete', row })">删除记录</button>
+      <slot name="actions" :row="row" />
+    </div>
+    <div v-if="rows.length === 0" class="record-empty">
+      <slot name="empty" />
     </div>
     <button v-if="showSelection" @click="$emit('selectionChange', rows)">选择全部记录</button>
   </div>`,
@@ -127,10 +130,15 @@ const handled401 = () => {
   return error
 }
 const button = (wrapper: VueWrapper, label: string) =>
-  wrapper.findAll('button').find((item) => item.text() === label)!
+  wrapper.findAll('button').find((item) => item.text().trim() === label)!
 const click = async (wrapper: VueWrapper, label: string) => {
   await button(wrapper, label).trigger('click')
   await flushPromises()
+}
+const confirmSingleDelete = async (wrapper: VueWrapper) => {
+  await click(wrapper, '删除')
+  expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+  await click(wrapper, '确定删除')
 }
 const mountPage = async (
   kind: 'files' | 'records' | 'directories' = 'files',
@@ -405,10 +413,46 @@ describe('sync records HTTP feedback', () => {
   it('rejects single deletion business failure without reporting success', async () => {
     const { wrapper, writeReply, readReply } = await mountPage('records')
     writeReply.mockResolvedValueOnce(envelope(null, 500, '记录不存在'))
-    await click(wrapper, '删除记录')
+    await confirmSingleDelete(wrapper)
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('记录不存在')
     expect(ElMessage.success).not.toHaveBeenCalled()
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     expect(readReply).toHaveBeenCalledTimes(1)
+  })
+
+  it('行内单条删除经 InlineConfirmPopover 支持取消、Esc 与在途防重入', async () => {
+    const { wrapper, writeReply } = await mountPage('records')
+
+    // 取消按钮关闭气泡，不发删除请求
+    await click(wrapper, '删除')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    await click(wrapper, '取消')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(writeReply).not.toHaveBeenCalled()
+
+    // Esc 关闭气泡，不发删除请求
+    await click(wrapper, '删除')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(writeReply).not.toHaveBeenCalled()
+
+    // 确认后在途期间禁用删除按钮并阻止重入
+    const pendingDelete = createDeferred<unknown>()
+    writeReply.mockReturnValueOnce(pendingDelete.promise)
+    await confirmSingleDelete(wrapper)
+    expect(writeReply).toHaveBeenCalledTimes(1)
+    expect(button(wrapper, '删除').attributes('disabled')).toBeDefined()
+    await button(wrapper, '删除').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(writeReply).toHaveBeenCalledTimes(1)
+
+    pendingDelete.resolve(envelope(null))
+    await flushPromises()
+    expect(ElMessage.success).toHaveBeenCalledWith('删除成功')
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
   })
 
   it('removes confirmed deletions, keeps failed selection and reports partial cleanup safely', async () => {
@@ -417,8 +461,12 @@ describe('sync records HTTP feedback', () => {
       record,
       remaining,
     ])
+    expect(wrapper.get('.sync-batch-bar').text()).toContain('批量选择')
+    expect(wrapper.get('.sync-batch-bar').text()).not.toContain('批量删除')
     await wrapper.get('input[type="checkbox"]').setValue(true)
+    expect(wrapper.get('.sync-batch-count').text()).toBe('已选 0 条')
     await click(wrapper, '选择全部记录')
+    expect(wrapper.get('.sync-batch-count').text()).toBe('已选 2 条')
     writeReply.mockResolvedValueOnce(
       envelope(
         { deleted_ids: [1], failures: [{ id: 2, reason: 'private log path' }] },
@@ -427,7 +475,7 @@ describe('sync records HTTP feedback', () => {
       ),
     )
     readReply.mockResolvedValueOnce(envelope({ records: [remaining], total: 29 }))
-    await click(wrapper, '批量删除')
+    await click(wrapper, '删除选中')
     expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
     await click(wrapper, '确定删除')
     expect(ElMessageBox.confirm).not.toHaveBeenCalled()
@@ -440,30 +488,31 @@ describe('sync records HTTP feedback', () => {
     expect(JSON.stringify(vi.mocked(ElMessage.error).mock.calls)).not.toContain('private')
     expect(readReply).toHaveBeenCalledTimes(2)
     expect(writeReply).toHaveBeenCalledTimes(1)
-    expect(button(wrapper, '批量删除').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('.sync-batch-count').text()).toBe('已选 1 条')
+    expect(button(wrapper, '删除选中').attributes('disabled')).toBeUndefined()
     const request = adapter.mock.calls.find(([config]) => config.method === 'post')![0]
     expect(request.timeout).toBe(60000)
     expect(request.headers.get('Content-Type')).toBe('application/json')
-    await click(wrapper, '批量删除')
+    await click(wrapper, '删除选中')
     await click(wrapper, '确定删除')
     expect(ElMessage.success).toHaveBeenCalledWith('批量删除成功')
-    expect(button(wrapper, '批量删除').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.sync-batch-count').text()).toBe('已选 0 条')
+    expect(button(wrapper, '删除选中').attributes('disabled')).toBeDefined()
   })
 
-  it('分段控件零请求即时按状态过滤当前页记录，就地确认取消不发删除且表格挂 .qms-table', async () => {
+  it('分段控件零请求即时按状态过滤当前页记录，空筛选提供查看全部复位且批量删除支持取消', async () => {
     const rows = [
       { ...record, id: 1, status: 1, remote_path: '运行中目录' },
       { ...record, id: 2, status: 2, remote_path: '已完成目录' },
       { ...record, id: 3, status: 3, remote_path: '失败目录' },
       { ...record, id: 4, status: 5, remote_path: '扫描不完整目录' },
-      { ...record, id: 5, status: 6, remote_path: '已取消目录' },
     ]
     const { wrapper, readReply, writeReply } = await mountPage('records', rows)
 
     expect(wrapper.find('.sync-table').exists()).toBe(true)
     expect(wrapper.find('.sync-table').classes()).not.toContain('qms-table')
     expect(readReply).toHaveBeenCalledTimes(1)
-    expect(wrapper.findAll('.record-row')).toHaveLength(5)
+    expect(wrapper.findAll('.record-row')).toHaveLength(4)
 
     const clickSegment = async (label: string) => {
       const item = wrapper.findAll('.el-segmented__item').find((el) => el.text().trim() === label)
@@ -484,18 +533,18 @@ describe('sync records HTTP feedback', () => {
     expect(wrapper.findAll('.record-row')).toHaveLength(1)
     expect(wrapper.text()).toContain('扫描不完整目录')
 
+    // 切到无匹配记录的筛选时展示空筛选说明与「查看全部」复位按钮
     await clickSegment('已取消')
-    expect(wrapper.findAll('.record-row')).toHaveLength(1)
-    expect(wrapper.text()).toContain('已取消目录')
-
-    await clickSegment('全部')
-    expect(wrapper.findAll('.record-row')).toHaveLength(5)
+    expect(wrapper.findAll('.record-row')).toHaveLength(0)
+    expect(wrapper.get('.record-empty').text()).toContain('当前页无符合条件的同步记录')
+    await click(wrapper, '查看全部')
+    expect(wrapper.findAll('.record-row')).toHaveLength(4)
     expect(readReply).toHaveBeenCalledTimes(1)
 
     // 批量删除使用 InlineConfirmPopover，取消与 Esc 均不发送删除请求
     await wrapper.get('input[type="checkbox"]').setValue(true)
     await click(wrapper, '选择全部记录')
-    await click(wrapper, '批量删除')
+    await click(wrapper, '删除选中')
     expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
     await click(wrapper, '取消')
     expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
@@ -508,7 +557,7 @@ describe('sync records HTTP feedback', () => {
     async (error) => {
       const { wrapper, writeReply } = await mountPage('records')
       writeReply.mockRejectedValueOnce(error)
-      await click(wrapper, '删除记录')
+      await confirmSingleDelete(wrapper)
       expect(ElMessage.error).not.toHaveBeenCalled()
       expect(ElMessage.success).not.toHaveBeenCalled()
     },
@@ -517,7 +566,7 @@ describe('sync records HTTP feedback', () => {
   it('reports successful deletion separately from a failed snapshot reload', async () => {
     const { wrapper, readReply } = await mountPage('records')
     readReply.mockResolvedValueOnce(envelope(null, 500, '数据库繁忙'))
-    await click(wrapper, '删除记录')
+    await confirmSingleDelete(wrapper)
     expect(ElMessage.success).toHaveBeenCalledWith('删除成功')
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('加载同步记录失败：数据库繁忙')
     expect(wrapper.text()).toContain('原记录')
@@ -531,7 +580,7 @@ describe('sync records HTTP feedback', () => {
       .mockResolvedValueOnce(
         envelope({ records: [{ ...record, remote_path: '新页面' }], total: 30 }),
       )
-    await click(wrapper, '删除记录')
+    await confirmSingleDelete(wrapper)
     await click(wrapper, '第二页')
     old.resolve(envelope(null, 500, 'private old SQL'))
     await flushPromises()
@@ -588,7 +637,7 @@ describe('sync records HTTP feedback', () => {
     await checkboxes()[0]!.setValue(true)
     await flushPromises()
 
-    await click(wrapper, '批量删除')
+    await click(wrapper, '删除选中')
     await click(wrapper, '确定删除')
     // 批量删除成功但随后的列表刷新失败，row1 仍保留在当前表格，但内部勾选态必须已清空
     expect((checkboxes()[0]!.element as HTMLInputElement).checked).toBe(false)
@@ -596,7 +645,7 @@ describe('sync records HTTP feedback', () => {
     // 仅勾选 row2 再次批量删除，不得把 row1 一起静默提交
     await checkboxes()[1]!.setValue(true)
     await flushPromises()
-    await click(wrapper, '批量删除')
+    await click(wrapper, '删除选中')
     await click(wrapper, '确定删除')
 
     const deleteBodies = adapter.mock.calls

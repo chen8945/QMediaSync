@@ -19,9 +19,19 @@
     </PageHeader>
 
     <div class="accounts-content">
-      <div class="accounts-grid" v-if="accountRows.length > 0">
+      <div v-if="accountRows.length > 0" class="status-filter-bar">
+        <el-segmented
+          v-model="statusFilter"
+          :options="statusFilterOptions"
+          :size="isMobile ? 'small' : 'default'"
+          aria-label="按状态筛选"
+          class="status-filter-segmented"
+        />
+      </div>
+
+      <div class="accounts-grid" v-if="filteredAccountRows.length > 0">
         <AccountCard
-          v-for="row in accountRows"
+          v-for="row in filteredAccountRows"
           :key="row.account.id"
           :account="row.account"
           :status="row.status"
@@ -35,6 +45,12 @@
           @edit="handleEdit"
           @delete="handleDelete(row)"
         />
+      </div>
+
+      <div class="qms-card empty-state" v-else-if="accountRows.length > 0 && !loading">
+        <el-empty description="当前状态下暂无网盘账号" :image-size="80">
+          <el-button @click="statusFilter = 'all'">查看全部</el-button>
+        </el-empty>
       </div>
 
       <div class="qms-card empty-state" v-else-if="!loading">
@@ -181,6 +197,8 @@ interface AccountRow {
   deleting: boolean
 }
 
+type CloudAccountStatusFilter = 'all' | 'authorized' | 'unauthorized' | 'failed'
+
 const { isMobile } = useDeviceType()
 const http = useHttpClient()
 
@@ -192,6 +210,7 @@ const reportError = (error: unknown, fallbackMessage: string) => {
 }
 
 const accountRows = ref<AccountRow[]>([])
+const statusFilter = ref<CloudAccountStatusFilter>('all')
 const accountStatusRequests = new WeakMap<AccountRow, symbol>()
 const pageRequestGate = createActiveRequestGate(() => true)
 const pageRequestId = pageRequestGate.next()
@@ -213,6 +232,28 @@ const failedCount = computed(
   () =>
     accountRows.value.filter((r) => r.account.token_failed_reason && !r.account.authorized).length,
 )
+const statusFilterOptions = computed<{ label: string; value: CloudAccountStatusFilter }[]>(() => [
+  { label: `全部 (${accountRows.value.length})`, value: 'all' },
+  { label: `已授权 (${authorizedCount.value})`, value: 'authorized' },
+  { label: `未授权 (${unauthorizedCount.value})`, value: 'unauthorized' },
+  { label: `授权失败 (${failedCount.value})`, value: 'failed' },
+])
+const filteredAccountRows = computed(() => {
+  switch (statusFilter.value) {
+    case 'authorized':
+      return accountRows.value.filter((r) => r.account.authorized)
+    case 'unauthorized':
+      return accountRows.value.filter(
+        (r) => !r.account.authorized && !r.account.token_failed_reason,
+      )
+    case 'failed':
+      return accountRows.value.filter(
+        (r) => Boolean(r.account.token_failed_reason) && !r.account.authorized,
+      )
+    default:
+      return accountRows.value
+  }
+})
 const stats = computed(() => [
   { icon: User, value: accountRows.value.length, label: '总账号数', tone: 'total' },
   { icon: CircleCheck, value: authorizedCount.value, label: '已授权', tone: 'authorized' },
@@ -455,6 +496,18 @@ onUnmounted(() => {
 
 .accounts-content {
   padding: 0;
+}
+
+.status-filter-bar {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  margin-bottom: 16px;
+}
+
+.status-filter-segmented {
+  --el-segmented-bg-color: var(--qms-bg-track);
+  --el-segmented-item-hover-bg-color: var(--qms-bg-hover);
 }
 
 .accounts-grid {

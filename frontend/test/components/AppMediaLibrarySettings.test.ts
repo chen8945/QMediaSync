@@ -3,6 +3,7 @@ import { createRouter, createMemoryHistory } from 'vue-router'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppMediaLibrarySettings from '@/views/settings/AppMediaLibrarySettings.vue'
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import MediaServerSettings from '@/components/media-library/MediaServerSettings.vue'
 import MediaSyncStatus from '@/components/media-library/MediaSyncStatus.vue'
 import { httpKey } from '@/http/client'
@@ -468,5 +469,21 @@ describe('媒体库标签与独立表单', () => {
       .find((card) => card.classes().includes('webhook-card'))
     expect(webhookCard).toBeDefined()
     expect(webhookCard!.props('shadow')).toBe('never')
+  })
+
+  it('API Key 输入框使用密码遮掩与可见切换，通知链接复用 CopyTextButton', async () => {
+    const { panel } = await setup('#emby')
+    const emby = panel('emby')
+    const apiKeyInput = emby.get('input[aria-label="Emby API Key"]')
+    expect(apiKeyInput.attributes('type')).toBe('password')
+
+    vi.mocked(copyText).mockResolvedValueOnce(true)
+    const success = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
+    const copyComp = emby.findComponent(CopyTextButton)
+    expect(copyComp.exists()).toBe(true)
+    expect(copyComp.props('text')).toBe(`${window.location.origin}/emby/webhook`)
+    await act(emby, '复制')
+    expect(success).toHaveBeenCalledWith('Webhook 链接已复制到剪贴板')
+    expect(copyComp.text()).toContain('已复制')
   })
 })

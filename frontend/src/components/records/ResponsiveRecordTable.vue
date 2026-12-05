@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="TRow">
-import { computed, useTemplateRef } from 'vue'
+import { computed, useSlots, useTemplateRef } from 'vue'
 import type { TableInstance } from 'element-plus'
 import { useResponsiveRecordTable } from '@/composables/useResponsiveRecordTable'
 import type {
@@ -52,6 +52,7 @@ const emit = defineEmits<{
   expandChange: [row: TRow, expandedRows: TRow[]]
 }>()
 
+const slots = useSlots()
 const tableRef = useTemplateRef<TableInstance>('tableRef')
 
 const { visibleColumns, detailFields, rowHeightClass } = useResponsiveRecordTable({
@@ -74,7 +75,7 @@ const handleRowClick = (row: TRow, _column: unknown, event: Event) => {
   const target = event?.target as HTMLElement | null
   if (
     target?.closest(
-      'button, a, input, textarea, select, label, .el-button, .el-checkbox, .el-switch, .el-select, .el-table__expand-icon',
+      'button, a, input, textarea, select, label, .el-button, .el-checkbox, .el-switch, .el-select, .el-table__expand-icon, .qms-inline-confirm, .el-popover-stub',
     )
   ) {
     return
@@ -113,6 +114,9 @@ defineExpose({
       @expand-change="handleExpandChange"
       @row-click="handleRowClick"
     >
+      <template v-if="slots.empty" #empty>
+        <slot name="empty" />
+      </template>
       <el-table-column
         v-if="showSelection"
         type="selection"
@@ -148,9 +152,21 @@ defineExpose({
           </slot>
         </template>
       </el-table-column>
-      <el-table-column v-if="actions.length > 0" label="操作" width="132" align="center">
-        <template #default="{ row }">
-          <RecordActionButtons :row="row" :actions="actions" @action="emit('action', $event)" />
+      <el-table-column
+        v-if="actions.length > 0 || Boolean(slots.actions)"
+        label="操作"
+        width="132"
+        align="center"
+        :show-overflow-tooltip="false"
+      >
+        <template #default="{ row, $index }">
+          <slot v-if="$index >= 0 && slots.actions" name="actions" :row="row" />
+          <RecordActionButtons
+            v-else-if="$index >= 0"
+            :row="row"
+            :actions="actions"
+            @action="emit('action', $event)"
+          />
         </template>
       </el-table-column>
     </el-table>
@@ -180,11 +196,11 @@ defineExpose({
 }
 
 .record-table--compact :deep(.el-table__cell) {
-  padding: 6px 0;
+  padding: 10px 0;
 }
 
 .record-table--comfortable :deep(.el-table__cell) {
-  padding: 10px 0;
+  padding: 12px 0;
 }
 
 .record-table :deep(.el-table__expanded-cell) {

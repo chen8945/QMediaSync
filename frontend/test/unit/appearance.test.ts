@@ -1,4 +1,5 @@
 import { mount } from '@vue/test-utils'
+import { ElMessage } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
@@ -90,6 +91,12 @@ describe('外观与主题引擎 (appearance)', () => {
       'dark',
       'starlight',
       'midnight-titanium',
+    ])
+    expect(BUILTIN_THEMES.map((item) => item.preview.brand)).toEqual([
+      '#005ec2',
+      '#52a6ff',
+      '#0f685c',
+      '#38bdf8',
     ])
     expect(document.documentElement.getAttribute('data-theme')).toBe('light')
     expect(document.documentElement.classList.contains('dark')).toBe(false)
@@ -489,5 +496,58 @@ describe('BrandLogoMark 与 AppAppearanceSettings 组件', () => {
     await resetBtn!.trigger('click')
     expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+  })
+
+  it('跟随系统外观时卡片徽章显示「跟随系统」，点击固定时轻量提示且校验报错/警告不重复弹 toast', async () => {
+    const infoSpy = vi.spyOn(ElMessage, 'info').mockImplementation(() => ({ close: vi.fn() }))
+    const errorSpy = vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
+    const warningSpy = vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }))
+    const successSpy = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        {
+          path: '/settings/appearance',
+          name: 'settings-appearance',
+          component: AppAppearanceSettings,
+        },
+      ],
+    })
+    await router.push('/settings/appearance')
+    await router.isReady()
+    setAppearanceRoute('settings-appearance')
+
+    const { setTheme } = useAppearance()
+    setTheme('system')
+
+    const wrapper = mount(AppAppearanceSettings, {
+      global: { plugins: [router] },
+    })
+
+    const lightCard = wrapper.get('[data-theme-option="light"]')
+    expect(lightCard.text()).toContain('跟随系统')
+    expect(lightCard.text()).not.toContain('使用中')
+
+    await lightCard.trigger('click')
+    expect(lightCard.text()).toContain('使用中')
+    expect(lightCard.text()).not.toContain('跟随系统')
+    expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('已关闭跟随系统'))
+
+    const textarea = wrapper.get('textarea')
+    const applyBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '应用样式')!
+
+    // 校验失败只展示 SettingsFeedbackAlert，不重复弹 ElMessage.error
+    await textarea.setValue('@import "https://evil.example/x.css";')
+    await applyBtn.trigger('click')
+    expect(wrapper.find('.el-alert--error').exists()).toBe(true)
+    expect(errorSpy).not.toHaveBeenCalled()
+
+    // 存在性能警告时只展示 SettingsFeedbackAlert，不重复弹 ElMessage.warning
+    await textarea.setValue('.qms-card { backdrop-filter: blur(8px); }')
+    await applyBtn.trigger('click')
+    expect(wrapper.find('.el-alert--warning').exists()).toBe(true)
+    expect(warningSpy).not.toHaveBeenCalled()
+    expect(successSpy).not.toHaveBeenCalled()
   })
 })

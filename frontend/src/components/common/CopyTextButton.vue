@@ -94,6 +94,7 @@ onUnmounted(() => {
 <template>
   <el-button
     class="qms-copy-button"
+    :class="{ 'is-icon-only': iconOnly, 'is-copied': copied }"
     :type="copied ? 'success' : type"
     :size="size"
     :link="link"
@@ -112,5 +113,17 @@ onUnmounted(() => {
 <style scoped>
 .qms-copy-button {
   flex-shrink: 0;
+}
+
+.qms-copy-button.is-icon-only:not(.is-copied) {
+  --el-button-text-color: var(--qms-text-muted, var(--el-text-color-placeholder));
+  --el-button-hover-link-text-color: var(--qms-brand, var(--el-color-primary));
+  --el-button-hover-text-color: var(--qms-brand, var(--el-color-primary));
+  --el-button-active-color: var(--qms-brand-active, var(--qms-brand, var(--el-color-primary)));
+}
+
+.qms-copy-button.is-icon-only:not(.is-copied):not(.is-disabled):hover,
+.qms-copy-button.is-icon-only:not(.is-copied):not(.is-disabled):focus-visible {
+  color: var(--qms-brand, var(--el-color-primary));
 }
 </style>

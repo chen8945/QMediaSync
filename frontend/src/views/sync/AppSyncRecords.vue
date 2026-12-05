@@ -15,14 +15,17 @@
           />
         </div>
         <div class="sync-batch-bar">
-          <el-checkbox v-model="batchMode" size="large">批量删除</el-checkbox>
+          <el-checkbox v-model="batchMode" size="default">批量选择</el-checkbox>
+          <span v-if="batchMode" class="sync-batch-count qms-tabular">
+            已选 {{ selectedIds.length }} 条
+          </span>
           <InlineConfirmPopover
             v-if="batchMode"
             :title="`确认删除选中的 ${selectedIds.length} 条同步记录？`"
             description="仅删除同步历史记录，不影响网盘与本地媒体文件。"
             confirm-text="确定删除"
             confirm-type="danger"
-            :disabled="selectedIds.length === 0 || batchDeleteLoading"
+            :disabled="selectedIds.length === 0 || hasActiveDeleteMutation"
             :loading="batchDeleteLoading"
             @confirm="batchDeleteRecords"
           >
@@ -31,10 +34,10 @@
                 type="danger"
                 plain
                 size="small"
-                :disabled="selectedIds.length === 0"
+                :disabled="selectedIds.length === 0 || hasActiveDeleteMutation"
                 :loading="batchDeleteLoading"
               >
-                批量删除
+                删除选中
               </el-button>
             </template>
           </InlineConfirmPopover>
@@ -45,7 +48,6 @@
         class="sync-table"
         :rows="filteredSyncRecords"
         :columns="syncRecordColumns"
-        :actions="syncRecordActions"
         :row-key="getSyncRecordRowKey"
         :loading="initialLoading || queryLoading"
         :is-mobile="isMobileView"
@@ -59,8 +61,56 @@
         :height="isMobileView ? 'calc(100vh - 250px)' : 'calc(100vh - 350px)'"
         @selection-change="handleSelectionChange"
         @expand-change="handleExpandChange"
-        @action="handleSyncRecordAction"
       >
+        <template #empty>
+          <div class="sync-empty-state">
+            <el-empty
+              :description="isEmptyFilteredResult ? '当前页无符合条件的同步记录' : '暂无同步记录'"
+              :image-size="80"
+            >
+              <el-button v-if="isEmptyFilteredResult" @click="resetStatusFilter">
+                查看全部
+              </el-button>
+            </el-empty>
+          </div>
+        </template>
+        <template #actions="{ row }">
+          <div class="sync-row-actions">
+            <el-button
+              type="primary"
+              :icon="View"
+              size="small"
+              link
+              @click="viewTaskDetail(row.id)"
+            >
+              <span>详情</span>
+            </el-button>
+            <InlineConfirmPopover
+              v-if="!batchMode && isDeletableRecord(row)"
+              :title="`确认删除同步记录 #${row.id}？`"
+              description="仅删除同步历史记录，不影响网盘与本地媒体文件。"
+              confirm-text="确定删除"
+              confirm-type="danger"
+              placement="left"
+              :disabled="hasActiveDeleteMutation"
+              :loading="deletingRecordId === row.id"
+              @confirm="deleteRecord(row.id)"
+            >
+              <template #reference>
+                <el-button
+                  type="danger"
+                  :icon="Delete"
+                  size="small"
+                  link
+                  :disabled="hasActiveDeleteMutation"
+                  :loading="deletingRecordId === row.id"
+                >
+                  <span>删除</span>
+                </el-button>
+              </template>
+            </InlineConfirmPopover>
+          </div>
+        </template>
         <template #cell-id="{ row }">
           <span class="qms-mono qms-tabular sync-record-id">#{{ row.id }}</span>
         </template>
@@ -131,7 +181,7 @@ import { mergeStableList, retainExistingKeys } from '@/composables/useStableList
 import { usePageScrollRestore } from '@/composables/usePageScrollRestore'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
 import { usePageStateStore } from '@/stores/pageState'
-import type { RecordAction, RecordActionPayload, RecordColumn } from '@/types/recordTable'
+import type { RecordColumn } from '@/types/recordTable'
 import {
   applySyncRecordEventPatch,
   type SyncRecordEventType,
@@ -244,13 +294,28 @@ const filteredSyncRecords = computed(() =>
     : syncRecords.value.filter((row) => matchesSyncRecordStatus(row, statusFilter.value)),
 )
 
+const isEmptyFilteredResult = computed(
+  () =>
+    !initialLoading.value &&
+    !queryLoading.value &&
+    statusFilter.value !== 'all' &&
+    syncRecords.value.length > 0 &&
+    filteredSyncRecords.value.length === 0,
+)
+
+const resetStatusFilter = () => {
+  statusFilter.value = 'all'
+}
+
 // 批量删除相关状态
 const batchMode = ref(false)
 const selectedIds = ref<number[]>([])
 
 // 删除 loading 状态
 const deleteLoading = ref(false)
+const deletingRecordId = ref<number | null>(null)
 const batchDeleteLoading = ref(false)
+const hasActiveDeleteMutation = computed(() => deleteLoading.value || batchDeleteLoading.value)
 const deleteOperationContextVersion = ref(0)
 const activeDeleteOperationContext = ref<SyncRecordDeleteContextSnapshot | null>(null)
 
@@ -498,6 +563,7 @@ function invalidateDeleteOperationContext() {
   deleteOperationContextVersion.value += 1
   activeDeleteOperationContext.value = null
   deleteLoading.value = false
+  deletingRecordId.value = null
   batchDeleteLoading.value = false
 }
 
@@ -713,29 +779,7 @@ onUnmounted(() => {
 // 只有已经终结的生成任务允许删除。
 const isDeletableRecord = (row: SyncRecord) => isSyncTaskTerminal(row.status)
 
-const syncRecordActions: RecordAction<SyncRecord>[] = [
-  { key: 'detail', label: '详情', type: 'primary', icon: View },
-  {
-    key: 'delete',
-    label: '删除',
-    type: 'danger',
-    icon: Delete,
-    visible: (row) => !batchMode.value && isDeletableRecord(row),
-    disabled: () => deleteLoading.value,
-  },
-]
-
-const handleSyncRecordAction = ({ actionKey, row }: RecordActionPayload<SyncRecord>) => {
-  if (actionKey === 'detail') {
-    viewTaskDetail(row.id)
-    return
-  }
-  if (actionKey === 'delete') {
-    void deleteRecord(row.id)
-  }
-}
-
-// 单条删除，无需确认
+// 单条删除（经行内 InlineConfirmPopover 确认）
 const reportDeleteFailure = async (error: unknown, fallbackMessage: string) => {
   const failure = parseHttpError(error, {
     fallbackMessage,
@@ -757,6 +801,7 @@ const reportDeleteFailure = async (error: unknown, fallbackMessage: string) => {
 }
 
 const deleteRecord = async (id: number) => {
+  if (hasActiveDeleteMutation.value) return
   const operationContext = startDeleteOperationContext('single')
 
   try {
@@ -765,6 +810,7 @@ const deleteRecord = async (id: number) => {
     }
 
     deleteLoading.value = true
+    deletingRecordId.value = id
     const result = await deleteSyncRecords(http, [id])
     if (!isDeleteOperationContextCurrent(operationContext, 'single')) {
       return
@@ -780,6 +826,7 @@ const deleteRecord = async (id: number) => {
   } finally {
     if (isDeleteOperationContextCurrent(operationContext, 'single')) {
       deleteLoading.value = false
+      deletingRecordId.value = null
       finishDeleteOperationContext(operationContext, 'single')
     }
   }
@@ -787,7 +834,7 @@ const deleteRecord = async (id: number) => {
 
 // 批量删除
 const batchDeleteRecords = async () => {
-  if (batchDeleteLoading.value || selectedIds.value.length === 0) return
+  if (hasActiveDeleteMutation.value || selectedIds.value.length === 0) return
 
   const ids = [...selectedIds.value]
   const operationContext = startDeleteOperationContext('batch')
@@ -829,11 +876,10 @@ watch(batchMode, (val) => {
   if (!val) clearSelectedRecords()
 })
 
-// 状态筛选变化时裁剪已隐藏的选中项，避免误删未显示记录
+// 状态筛选变化时清空选中态并同步清理内部表格选区，避免隐藏行在切回后静默复活
 watch(statusFilter, () => {
   if (selectedIds.value.length > 0) {
-    const visibleIds = new Set(filteredSyncRecords.value.map((row) => row.id))
-    selectedIds.value = selectedIds.value.filter((id) => visibleIds.has(id))
+    clearSelectedRecords()
   }
 })
 </script>
@@ -882,8 +928,32 @@ watch(statusFilter, () => {
 .sync-batch-bar {
   flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+}
+
+.sync-batch-count {
+  color: var(--qms-text-secondary);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.sync-empty-state {
+  padding: 12px 0;
+}
+
+.sync-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sync-row-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .sync-record-id {

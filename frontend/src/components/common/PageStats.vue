@@ -31,19 +31,19 @@ defineProps<{
 
 <style scoped>
 .qms-page-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
   width: 100%;
 }
 
 .qms-page-stats__item {
   display: flex;
-  min-width: 144px;
+  min-width: 0;
   align-items: center;
   gap: 12px;
   padding: 12px 16px;
-  border: 0;
+  border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
   border-radius: var(--qms-radius-inner, 12px);
   background: var(--qms-bg-surface, var(--el-bg-color));
   box-shadow: var(--qms-shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.04)), var(--qms-card-bevel, none);
@@ -83,8 +83,8 @@ defineProps<{
 }
 
 .qms-page-stats__icon--cron {
-  background: var(--qms-info-soft, var(--el-color-info-light-9));
-  color: var(--qms-info, var(--el-text-color-secondary));
+  background: var(--qms-accent-soft, var(--el-color-info-light-9));
+  color: var(--qms-accent, var(--el-text-color-secondary));
 }
 
 .qms-page-stats__info {
@@ -96,9 +96,9 @@ defineProps<{
 .qms-page-stats__value {
   color: var(--qms-text-primary, var(--el-text-color-primary));
   font-size: 20px;
-  font-weight: 600;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.02em;
   line-height: 1.2;
 }
 

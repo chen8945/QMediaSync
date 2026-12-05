@@ -329,4 +329,42 @@ describe.each([
 
     expect(singletonTooltip.props('visible')).toBe(false)
   })
+
+  it('工具栏中性按钮不挂载冲突语义 type 类，桌面表不套旧版整行彩底类', async () => {
+    const { wrapper } = await mountQueue()
+
+    const neutralLabels = [
+      '刷新',
+      '全部暂停',
+      '全部恢复',
+      '重试失败',
+      '清空等待',
+      ...(queue === 'upload' ? ['处理结果'] : []),
+    ]
+    for (const btnLabel of neutralLabels) {
+      const btn = wrapper.findAll('button').find((item) => item.text().trim() === btnLabel)
+      expect(btn, `中性按钮 ${btnLabel}`).toBeDefined()
+      expect(btn!.classes()).toContain('queue-neutral-btn')
+      expect(btn!.classes()).not.toContain('el-button--info')
+      expect(btn!.classes()).not.toContain('el-button--warning')
+      expect(btn!.classes()).not.toContain('el-button--success')
+      expect(btn!.classes()).not.toContain('el-button--primary')
+      expect(btn!.classes()).not.toContain('el-button--danger')
+    }
+
+    const clearFinishedBtn = wrapper
+      .findAll('button')
+      .find((item) => item.text().trim() === '清空完成/失败')
+    expect(clearFinishedBtn).toBeDefined()
+    expect(clearFinishedBtn!.classes()).toContain('el-button--danger')
+    expect(clearFinishedBtn!.classes()).toContain('is-plain')
+
+    const rows = wrapper.findAll('.queue-table-desktop .el-table__row')
+    expect(rows.length).toBeGreaterThan(0)
+    for (const rowEl of rows) {
+      expect(rowEl.classes()).not.toContain('success-row')
+      expect(rowEl.classes()).not.toContain('error-row')
+      expect(rowEl.classes()).not.toContain('cancelled-row')
+    }
+  })
 })

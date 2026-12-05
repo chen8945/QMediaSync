@@ -42,7 +42,6 @@
         :expand-row-keys="pageState.expandedRowKeys"
         @expand-change="handleExpandChange"
         @row-click="handleQueueRowClick"
-        :row-class-name="tableRowClassName"
         :height="tableHeight"
         flexible
         class="qms-table queue-table-mobile"
@@ -126,6 +125,10 @@
                 <div class="queue-progress-track">
                   <div
                     class="queue-progress-fill"
+                    :class="{
+                      'is-done': scope.row.status === 2,
+                      'is-failed': scope.row.status === 3,
+                    }"
                     :style="{ transform: `scaleX(${getUploadProgressScale(scope.row)})` }"
                   />
                 </div>
@@ -145,7 +148,6 @@
         :expand-row-keys="pageState.expandedRowKeys"
         @expand-change="handleExpandChange"
         @row-click="handleQueueRowClick"
-        :row-class-name="tableRowClassName"
         :height="tableHeight"
         flexible
         class="qms-table queue-table-desktop"
@@ -179,7 +181,7 @@
           </template>
         </el-table-column>
         <el-table-column
-          width="44"
+          width="40"
           align="center"
           class-name="queue-expand-column"
           label-class-name="queue-expand-column"
@@ -193,7 +195,7 @@
             />
           </template>
         </el-table-column>
-        <el-table-column label="任务" width="320">
+        <el-table-column label="任务" min-width="188">
           <template #default="scope">
             <div class="desktop-task-summary">
               <div
@@ -241,7 +243,7 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="progress_percent" label="进度" width="160">
+        <el-table-column prop="progress_percent" label="进度" width="140">
           <template #default="scope">
             <div class="progress-cell">
               <div
@@ -254,6 +256,10 @@
                 <div class="queue-progress-track">
                   <div
                     class="queue-progress-fill"
+                    :class="{
+                      'is-done': scope.row.status === 2,
+                      'is-failed': scope.row.status === 3,
+                    }"
                     :style="{ transform: `scaleX(${getUploadProgressScale(scope.row)})` }"
                   />
                 </div>
@@ -268,7 +274,7 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="upload_phase" label="结果" width="180">
+        <el-table-column prop="upload_phase" label="结果" width="140">
           <template #default="scope">
             <div class="stage-result-cell">
               <el-tag
@@ -289,7 +295,7 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="上传位置" min-width="200">
+        <el-table-column label="上传位置" min-width="148">
           <template #default="scope">
             <span
               v-if="getUploadQueueLocationSummary(scope.row)"
@@ -312,7 +318,7 @@
             </span>
           </template>
         </el-table-column>
-        <el-table-column prop="start_time" label="时间" width="260">
+        <el-table-column prop="start_time" label="时间" width="196">
           <template #default="scope">
             <div class="queue-time-summary">
               <span v-if="scope.row.start_time"
@@ -474,7 +480,6 @@ const {
   getExpandButtonLabel,
   toggleRowExpansion,
   handleQueueRowClick,
-  tableRowClassName,
   handleExpandChange,
   removeQueueRowByTaskId,
   refreshQueue,
@@ -629,9 +634,15 @@ const resumeAllTasks = () =>
 .queue-time-summary span {
   display: block;
   overflow: hidden;
-  line-height: 1.4;
+  line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.desktop-task-meta {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--qms-text-secondary);
 }
 
 .desktop-task-source,
@@ -643,7 +654,9 @@ const resumeAllTasks = () =>
   display: -webkit-box;
   overflow: hidden;
   white-space: pre-line;
-  line-height: 1.4;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--qms-text-regular);
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
@@ -655,6 +668,7 @@ const resumeAllTasks = () =>
 
 .queue-time-summary {
   min-width: 0;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--qms-text-secondary);
 }
@@ -695,6 +709,14 @@ const resumeAllTasks = () =>
   transition: transform 0.2s ease;
 }
 
+.queue-progress-fill.is-done {
+  background-color: var(--qms-status-running);
+}
+
+.queue-progress-fill.is-failed {
+  background-color: var(--qms-danger);
+}
+
 .queue-progress-text {
   flex-shrink: 0;
   min-width: 36px;
@@ -723,12 +745,15 @@ const resumeAllTasks = () =>
 
 .stage-result-cell {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   min-width: 0;
 }
 
 .stage-detail-link {
+  flex-shrink: 0;
+  white-space: nowrap;
   cursor: help;
   font-size: 12px;
 }
@@ -802,10 +827,6 @@ const resumeAllTasks = () =>
   padding: 0;
 }
 
-:deep(.queue-table-desktop .el-table__body tr > td.el-table__cell) {
-  height: 110px;
-}
-
 :deep(.queue-table-desktop .el-table__row),
 :deep(.queue-table-mobile .el-table__row) {
   cursor: pointer;
@@ -814,19 +835,6 @@ const resumeAllTasks = () =>
 :deep(.el-table__expanded-cell) {
   padding: 0;
   background: var(--qms-bg-grouped);
-}
-
-/* 表格行样式 */
-:deep(.success-row) {
-  background-color: var(--qms-success-soft);
-}
-
-:deep(.error-row) {
-  background-color: var(--qms-danger-soft);
-}
-
-:deep(.cancelled-row) {
-  background-color: var(--qms-bg-subtle);
 }
 
 /* 移动端适配 */

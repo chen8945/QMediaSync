@@ -57,9 +57,6 @@
           </template>
           <!-- 遍历子菜单 -->
           <el-menu-item v-for="child in menu.children" :key="child.path" :index="child.path">
-            <el-icon>
-              <component :is="child.iconComponent" :key="child.meta.icon" />
-            </el-icon>
             <span>{{ child.meta.title }}</span>
           </el-menu-item>
         </el-sub-menu>
@@ -408,8 +405,12 @@ onUnmounted(() => {
   --el-menu-hover-bg-color: var(--qms-bg-hover, rgba(0, 0, 0, 0.042));
   --el-menu-text-color: var(--qms-text-regular, var(--el-text-color-regular));
   --el-menu-active-color: var(--qms-brand, var(--el-color-primary));
-  --el-menu-item-height: 40px;
-  --el-menu-sub-item-height: 36px;
+  --el-menu-base-level-padding: 11px;
+  --el-menu-level-padding: 23px;
+  --el-menu-icon-width: 16px;
+  --el-menu-item-height: 36px;
+  --el-menu-sub-item-height: 34px;
+  --el-menu-item-font-size: 13.5px;
 
   background-color: transparent;
   border-right: none;
@@ -429,6 +430,16 @@ onUnmounted(() => {
   border-radius: var(--qms-radius-control, 10px);
   margin-bottom: 2px;
   transition: none;
+}
+
+.el-aside .el-menu-item > .el-icon,
+.el-aside .el-sub-menu__title > .el-icon:not(.el-sub-menu__icon-arrow) {
+  margin-right: 7px;
+  font-size: 16px;
+}
+
+.el-aside .el-sub-menu .el-menu-item {
+  font-size: 13px;
 }
 
 .el-aside .el-menu-item.is-active {
@@ -484,6 +495,10 @@ onUnmounted(() => {
     height: 100vh;
     background-color: rgba(0, 0, 0, 0.45);
     z-index: 1000;
+  }
+
+  .mobile-aside .el-menu-vertical {
+    --el-menu-level-padding: 32px;
   }
 
   .mobile-aside .el-menu-item,

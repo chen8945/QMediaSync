@@ -106,8 +106,6 @@ const handleLogDialogClose = () => {
         log-path="app.log"
         :is-real-time="true"
         fullscreen
-        height="calc(100dvh - 210px)"
-        mobile-height="calc(100dvh - 170px)"
       />
     </div>
   </el-dialog>
@@ -140,7 +138,7 @@ const handleLogDialogClose = () => {
 
 .bento-grid {
   display: grid;
-  grid-template-columns: 336px minmax(0, 1fr);
+  grid-template-columns: minmax(290px, 320px) minmax(0, 1fr);
   gap: 20px;
   align-items: stretch;
 }
@@ -240,33 +238,43 @@ const handleLogDialogClose = () => {
   text-decoration: underline;
 }
 
-.log-dialog {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
 .log-dialog-content {
+  flex: 1 1 auto;
+  min-height: 0;
   width: 100%;
-  height: 100%;
   display: flex;
   flex-direction: column;
 }
 
-:deep(.log-dialog .el-dialog__body),
-.log-dialog :deep(.el-dialog__body) {
+:global(.el-dialog.is-fullscreen.log-dialog) {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
   padding: 0;
   overflow: hidden;
-  height: calc(100% - 60px);
+  border: 0;
+  border-radius: 0;
 }
 
-:deep(.log-dialog .el-dialog__header),
-.log-dialog :deep(.el-dialog__header) {
-  padding: 10px 20px;
+:global(.el-dialog.is-fullscreen.log-dialog .el-dialog__header) {
+  flex: 0 0 auto;
+  padding: 12px 20px;
+  margin: 0;
   border-bottom: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
 }
 
-@media (max-width: 1120px) {
+:global(.el-dialog.is-fullscreen.log-dialog .el-dialog__body) {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px 16px;
+  overflow: hidden;
+}
+
+@media (max-width: 960px) {
   .bento-grid {
     grid-template-columns: 1fr;
   }
@@ -288,6 +296,10 @@ const handleLogDialogClose = () => {
 
   .notice-card {
     padding: 16px;
+  }
+
+  :global(.el-dialog.is-fullscreen.log-dialog .el-dialog__body) {
+    padding: 8px 10px 10px;
   }
 }
 </style>

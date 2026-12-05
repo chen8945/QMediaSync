@@ -6,11 +6,13 @@ import {
   ElFormItem,
   ElMessage,
   ElMessageBox,
+  ElSegmented,
   ElSelect,
   ElSwitch,
   type MessageBoxData,
 } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import AppScrapePathForm from '@/views/scrape/AppScrapePathForm.vue'
 import AppScrapePathes from '@/views/scrape/AppScrapePathes.vue'
 import { httpKey } from '@/http/client'
@@ -945,5 +947,50 @@ describe('刮削目录列表', () => {
     const dialog = wrapper.findComponent(ElDialog)
     expect(dialog.props('title')).toBe('关联同步目录')
     expect(dialog.props('width')).toBe('min(500px, calc(100vw - 32px))')
+  })
+
+  it('状态分段筛选零后端请求即时过滤，支持空筛选复位与源路径一键复制', async () => {
+    const rows: ScrapePath[] = [
+      { ...directory, id: 21, source_path: '/media/running', is_running: 2, enable_cron: false },
+      { ...directory, id: 22, source_path: '/media/idle-cron', is_running: 0, enable_cron: true },
+    ]
+    const http = createHTTP()
+    const baseGet = http.get.getMockImplementation()!
+    http.get.mockImplementation((url, config) =>
+      url.endsWith('/scrape/pathes') ? Promise.resolve(success(rows)) : baseGet(url, config),
+    )
+
+    const wrapper = await mountPage(AppScrapePathes, http)
+    const initialReads = http.get.mock.calls.length
+    expect(wrapper.findAll('.path-card')).toHaveLength(2)
+
+    const sourceCopyBtns = wrapper
+      .findAllComponents(CopyTextButton)
+      .filter((btn) => btn.props('ariaLabel') === '复制源路径')
+    expect(sourceCopyBtns.map((btn) => btn.props('text'))).toEqual([
+      '/media/running',
+      '/media/idle-cron',
+    ])
+
+    const segmented = wrapper.getComponent(ElSegmented)
+    segmented.vm.$emit('update:modelValue', 'running')
+    await flushPromises()
+    expect(http.get).toHaveBeenCalledTimes(initialReads)
+    expect(wrapper.findAll('.path-card')).toHaveLength(1)
+    expect(wrapper.text()).toContain('/media/running')
+    expect(wrapper.text()).not.toContain('/media/idle-cron')
+
+    segmented.vm.$emit('update:modelValue', 'waiting')
+    await flushPromises()
+    expect(wrapper.findAll('.path-card')).toHaveLength(0)
+    expect(wrapper.text()).toContain('当前状态下暂无刮削目录')
+    await clickButton(wrapper, '查看全部')
+    expect(wrapper.findAll('.path-card')).toHaveLength(2)
+
+    segmented.vm.$emit('update:modelValue', 'cron')
+    await flushPromises()
+    expect(wrapper.findAll('.path-card')).toHaveLength(1)
+    expect(wrapper.text()).toContain('/media/idle-cron')
+    expect(http.get).toHaveBeenCalledTimes(initialReads)
   })
 })

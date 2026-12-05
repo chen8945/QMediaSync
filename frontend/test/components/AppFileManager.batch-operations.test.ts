@@ -186,6 +186,7 @@ enableAutoUnmount(afterEach)
 describe('AppFileManager 批量操作', () => {
   beforeEach(() => {
     Object.defineProperty(window, 'innerWidth', { value: 1200, configurable: true })
+    window.dispatchEvent(new Event('resize'))
     sessionStorage.clear()
     localStorage.clear()
     vi.restoreAllMocks()
@@ -1273,5 +1274,127 @@ describe('AppFileManager 批量操作', () => {
     await flushPromises()
     expect(ElMessage.success).toHaveBeenCalledWith('移动成功')
     expect(dialog.isVisible()).toBe(false)
+  })
+
+  it('行内操作按钮为中性默认样式，品牌蓝仅留给新建文件夹', async () => {
+    const { wrapper } = await mountPage()
+    const triggers = wrapper.findAll('.file-operation-trigger')
+    expect(triggers).toHaveLength(2)
+    for (const trigger of triggers) {
+      expect(trigger.classes()).not.toContain('el-button--primary')
+    }
+    expect(button(wrapper, '新建文件夹').classes()).toContain('el-button--primary')
+  })
+
+  it.each([1200, 600])('宽度 %s 下单击文件夹名称可直接进入目录', async (width) => {
+    await resize(width)
+    const folder = { ...file, id: 'dir-1', name: 'Movies', is_directory: true }
+    const { wrapper, readReply } = await mountPage('115', '', false, {
+      ...filesPage,
+      list: [folder, secondFile],
+      total: 2,
+    })
+    readReply.mockResolvedValueOnce(envelope({ ...filesPage, list: [], total: 0 }))
+
+    const dirLink = wrapper.get('button.file-directory-link')
+    expect(dirLink.text().trim()).toBe('Movies')
+    await dirLink.trigger('click')
+    await flushPromises()
+
+    expect(readReply).toHaveBeenLastCalledWith(
+      expect.stringContaining('/path/files'),
+      expect.objectContaining({ path: 'dir-1', page: 1 }),
+    )
+    expect(wrapper.get('.file-manager-breadcrumb-btn[aria-current="page"]').text().trim()).toBe(
+      'Movies',
+    )
+  })
+
+  it('面包屑末尾当前目录标记 aria-current="page" 且点击不重复刷新', async () => {
+    const { wrapper, readReply } = await mountPage('115', 'parent-1')
+    const currentBtn = wrapper.get('.file-manager-breadcrumb-btn[aria-current="page"]')
+    expect(currentBtn.text().trim()).toBe('source')
+
+    const readsBefore = readReply.mock.calls.filter(([url]) => url.endsWith('/path/files')).length
+    await currentBtn.trigger('click')
+    await flushPromises()
+    expect(readReply.mock.calls.filter(([url]) => url.endsWith('/path/files'))).toHaveLength(
+      readsBefore,
+    )
+
+    // 点击父级根目录仍正常导航并刷新
+    await wrapper.findAll('.file-manager-breadcrumb-btn')[0]!.trigger('click')
+    await flushPromises()
+    expect(readReply.mock.calls.filter(([url]) => url.endsWith('/path/files'))).toHaveLength(
+      readsBefore + 1,
+    )
+    expect(wrapper.get('.file-manager-breadcrumb-btn[aria-current="page"]').text().trim()).toBe(
+      '根目录',
+    )
+  })
+
+  it('移动端表格支持整行轻点展开并忽略按钮与文字拖选', async () => {
+    await resize(600)
+    const { wrapper } = await mountPage()
+    const rows = wrapper.findAll('.el-table__row')
+    expect(rows).toHaveLength(2)
+    expect(wrapper.find('.file-manager-mobile-detail').exists()).toBe(false)
+
+    // 文字选中时点击行不展开
+    vi.spyOn(window, 'getSelection').mockReturnValueOnce({
+      toString: () => 'movie.mkv',
+    } as Selection)
+    await rows[0]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.file-manager-mobile-detail').exists()).toBe(false)
+
+    // 普通轻点整行展开详情卡
+    await rows[0]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.file-manager-mobile-detail').exists()).toBe(true)
+
+    // 再次轻点收起
+    await rows[0]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.file-manager-mobile-detail').exists()).toBe(false)
+  })
+
+  it('桌面表格右键复用同一单例操作菜单，顶部展示文件名并阻止默认右键菜单', async () => {
+    const flushDropdownTimer = async () => {
+      await flushPromises()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await flushPromises()
+    }
+    const { wrapper } = await mountPage('115', '', true)
+    expect(wrapper.findAllComponents(ElDropdown)).toHaveLength(1)
+
+    const rows = wrapper.findAll('.el-table__row')
+    const event = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 160,
+      clientY: 220,
+    })
+    rows[1]!.element.dispatchEvent(event)
+    await flushDropdownTimer()
+
+    expect(event.defaultPrevented).toBe(true)
+    expect(wrapper.findAllComponents(ElDropdown)).toHaveLength(1)
+    const header = new DOMWrapper(document.body).find('.file-operation-menu-name')
+    expect(header.exists()).toBe(true)
+    expect(header.text().trim()).toBe('backup.mkv')
+
+    const deleteItem = new DOMWrapper(document.body)
+      .findAll('.el-dropdown-menu__item')
+      .find((item) => item.text().trim() === '删除')!
+    expect(deleteItem).toBeDefined()
+    await deleteItem.trigger('pointerdown')
+    await deleteItem.trigger('click')
+    await flushDropdownTimer()
+    expect(ElMessageBox.confirm).toHaveBeenCalledWith(
+      '确认删除“backup.mkv”吗？',
+      '确认删除',
+      expect.any(Object),
+    )
   })
 })

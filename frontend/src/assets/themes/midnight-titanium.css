@@ -29,6 +29,9 @@ html[data-theme='midnight-titanium'] {
   --qms-brand-soft: rgba(56, 189, 248, 0.15);
   --qms-brand-border: rgba(56, 189, 248, 0.3);
   --qms-on-brand: #08101c;
+  --qms-segmented-thumb: #2a3c59;
+  --qms-segmented-thumb-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(186, 230, 253, 0.1);
 
   --qms-icon-bg: linear-gradient(155deg, #1e2e47 0%, #0f192b 100%);
   --qms-icon-rim:

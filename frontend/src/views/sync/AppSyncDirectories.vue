@@ -169,7 +169,8 @@
                     size="small"
                     plain
                     :icon="RefreshRight"
-                    :loading="row.starting"
+                    :loading="row.startingMode === 'full'"
+                    :disabled="row.startingMode === 'inc'"
                     aria-label="全量同步"
                     @click="handleFullStart(row)"
                   >
@@ -180,7 +181,8 @@
                     size="small"
                     plain
                     :icon="VideoPlay"
-                    :loading="row.starting"
+                    :loading="row.startingMode === 'inc'"
+                    :disabled="row.startingMode === 'full'"
                     :aria-label="getStartButtonText(row)"
                     @click="handleStart(row)"
                   >
@@ -442,7 +444,7 @@ import type { SyncLedgerState } from '@/types/syncTaskStream'
 
 interface SyncDirectory extends SyncPath {
   deleting?: boolean
-  starting?: boolean
+  startingMode?: 'full' | 'inc' | null
   stopping?: boolean
   cronToggling?: boolean
 }
@@ -826,9 +828,9 @@ const handleDelete = async (row: SyncDirectory) => {
 }
 
 const handleFullStart = async (row: SyncDirectory) => {
-  if (row.starting || row.stopping) return
+  if (row.startingMode || row.stopping) return
   try {
-    row.starting = true
+    row.startingMode = 'full'
 
     const result = await startSyncPath(http, row.id, true)
     applySyncPathRunningStatus(row.id, Number(result.data?.is_running ?? 1))
@@ -836,14 +838,14 @@ const handleFullStart = async (row: SyncDirectory) => {
   } catch (error) {
     reportRequestError(error, '启动同步目录失败')
   } finally {
-    row.starting = false
+    row.startingMode = null
   }
 }
 
 const handleStart = async (row: SyncDirectory) => {
-  if (row.starting || row.stopping) return
+  if (row.startingMode || row.stopping) return
   try {
-    row.starting = true
+    row.startingMode = 'inc'
 
     const result = await startSyncPath(http, row.id)
     applySyncPathRunningStatus(row.id, Number(result.data?.is_running ?? 1))
@@ -851,12 +853,12 @@ const handleStart = async (row: SyncDirectory) => {
   } catch (error) {
     reportRequestError(error, '启动同步目录失败')
   } finally {
-    row.starting = false
+    row.startingMode = null
   }
 }
 
 const handleStop = async (row: SyncDirectory) => {
-  if (row.stopping || row.starting) return
+  if (row.stopping || row.startingMode) return
   try {
     row.stopping = true
 

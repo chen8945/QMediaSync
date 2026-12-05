@@ -161,4 +161,27 @@ describe('CopyTextButton', () => {
     expect(copyText).not.toHaveBeenCalled()
     disabledWrapper.unmount()
   })
+
+  it('iconOnly 模式不渲染文字并挂载静音图标样式类，复制成功后切为已复制态', async () => {
+    vi.mocked(copyText).mockResolvedValue(true)
+    vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
+
+    const wrapper = mountCopyButton({
+      text: '/media/movies',
+      iconOnly: true,
+      ariaLabel: '复制路径',
+    })
+    const button = wrapper.get('button')
+    expect(button.text()).toBe('')
+    expect(button.classes()).toContain('is-icon-only')
+    expect(button.classes()).not.toContain('is-copied')
+    expect(button.attributes('aria-label')).toBe('复制路径')
+
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(button.classes()).toContain('is-copied')
+    expect(button.attributes('data-type')).toBe('success')
+    wrapper.unmount()
+  })
 })

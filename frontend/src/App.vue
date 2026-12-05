@@ -1,53 +1,59 @@
 <template>
-  <SafeThemeBanner />
+  <el-config-provider :locale="zhCn">
+    <SafeThemeBanner />
 
-  <!-- 登录页面 -->
-  <div v-if="route.name === 'login'" class="login-layout">
-    <router-view />
-  </div>
+    <!-- 登录页面 -->
+    <div v-if="route.name === 'login'" class="login-layout">
+      <router-view />
+    </div>
 
-  <!-- 主应用布局 -->
-  <div v-else class="common-layout qms-shell">
-    <el-container>
-      <AppSidebar
-        :is-mobile="isMobile"
-        :is-menu-open="isMenuOpen"
-        :is-dark="isDark"
-        :username="authStore.user?.username || ''"
-        @toggle-menu="toggleMenu"
-        @close-menu="closeMenu"
-        @toggle-dark="toggleDark"
-        @logout="handleLogout"
-      />
-
-      <!-- 主内容区 -->
-      <el-main class="main-content qms-main" :data-qms-page="String(route.name || '')">
-        <AppMobileHeader
-          v-if="isMobile"
-          :title="currentPageTitle"
-          :username="authStore.user?.username || ''"
+    <!-- 主应用布局 -->
+    <div v-else class="common-layout qms-shell">
+      <el-container>
+        <AppSidebar
+          :is-mobile="isMobile"
           :is-menu-open="isMenuOpen"
+          :is-dark="isDark"
+          :username="authStore.user?.username || ''"
           @toggle-menu="toggleMenu"
+          @close-menu="closeMenu"
+          @toggle-dark="toggleDark"
           @logout="handleLogout"
         />
-        <RealtimeStatusBanner />
-        <DirectoryOperations />
-        <router-view v-slot="{ Component, route: routeView }">
-          <keep-alive :include="cachedComponentNames" :max="isMobile ? 2 : 3">
-            <component :is="Component" :key="getRouteViewKey(routeView.name, routeView.fullPath)" />
-          </keep-alive>
-        </router-view>
-      </el-main>
-    </el-container>
-  </div>
 
-  <GlobalBackupProgressDialog v-if="backupDialogActive" />
+        <!-- 主内容区 -->
+        <el-main class="main-content qms-main" :data-qms-page="String(route.name || '')">
+          <AppMobileHeader
+            v-if="isMobile"
+            :title="currentPageTitle"
+            :username="authStore.user?.username || ''"
+            :is-menu-open="isMenuOpen"
+            @toggle-menu="toggleMenu"
+            @logout="handleLogout"
+          />
+          <RealtimeStatusBanner />
+          <DirectoryOperations />
+          <router-view v-slot="{ Component, route: routeView }">
+            <keep-alive :include="cachedComponentNames" :max="isMobile ? 2 : 3">
+              <component
+                :is="Component"
+                :key="getRouteViewKey(routeView.name, routeView.fullPath)"
+              />
+            </keep-alive>
+          </router-view>
+        </el-main>
+      </el-container>
+    </div>
+
+    <GlobalBackupProgressDialog v-if="backupDialogActive" />
+  </el-config-provider>
 </template>
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import AppMobileHeader from '@/components/shell/AppMobileHeader.vue'
 import AppSidebar from '@/components/shell/AppSidebar.vue'
 import DirectoryOperations from '@/components/shell/DirectoryOperations.vue'

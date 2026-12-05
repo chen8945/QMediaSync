@@ -1,6 +1,13 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import axios, { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
-import { ElButton, ElDialog, ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
+import {
+  ElButton,
+  ElDialog,
+  ElMessage,
+  ElMessageBox,
+  ElSegmented,
+  type MessageBoxData,
+} from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppCloudAccounts from '@/views/accounts/AppCloudAccounts.vue'
 import V115AuthorizationChangeDialog from '@/components/cloud-auth/V115AuthorizationChangeDialog.vue'
@@ -1276,4 +1283,38 @@ describe('云盘 OAuth 请求和生命周期', () => {
       expect(authorizeButton.props('disabled')).toBe(false)
     },
   )
+
+  it('状态分段筛选零后端请求即时过滤已授权/未授权/授权失败，并支持空筛选查看全部复位', async () => {
+    const transport = createHTTP(
+      () => success(),
+      [
+        { ...account, id: 101, name: '已授权账号', authorized: true, token_failed_reason: '' },
+        { ...account, id: 102, name: '未授权账号', authorized: false, token_failed_reason: '' },
+      ],
+    )
+    const wrapper = await mountPage(transport)
+    const initialListCalls = transport.calls('/api/account/list').length
+    expect(wrapper.findAll('.account-card')).toHaveLength(2)
+
+    const segmented = wrapper.getComponent(ElSegmented)
+    segmented.vm.$emit('update:modelValue', 'authorized')
+    await flushPromises()
+    expect(wrapper.findAll('.account-card')).toHaveLength(1)
+    expect(wrapper.text()).toContain('已授权账号')
+    expect(wrapper.text()).not.toContain('未授权账号')
+
+    segmented.vm.$emit('update:modelValue', 'unauthorized')
+    await flushPromises()
+    expect(wrapper.findAll('.account-card')).toHaveLength(1)
+    expect(wrapper.text()).toContain('未授权账号')
+    expect(wrapper.text()).not.toContain('已授权账号')
+
+    segmented.vm.$emit('update:modelValue', 'failed')
+    await flushPromises()
+    expect(wrapper.findAll('.account-card')).toHaveLength(0)
+    expect(wrapper.text()).toContain('当前状态下暂无网盘账号')
+    await click(wrapper, '查看全部')
+    expect(wrapper.findAll('.account-card')).toHaveLength(2)
+    expect(transport.calls('/api/account/list')).toHaveLength(initialListCalls)
+  })
 })

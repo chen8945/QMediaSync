@@ -154,6 +154,7 @@ const headerClasses = computed(() => [
 
 .qms-page-header__stats {
   display: flex;
+  width: 100%;
   min-width: 0;
   align-self: flex-start;
   align-items: flex-start;

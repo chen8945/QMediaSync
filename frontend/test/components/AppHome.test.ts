@@ -19,10 +19,19 @@ vi.mock('@/components/log/AppLogViewer.vue', () => ({
     props: {
       logPath: { type: String, default: '' },
       isRealTime: { type: Boolean, default: false },
+      fullscreen: { type: Boolean, default: false },
+      height: { type: String, default: '' },
+      mobileHeight: { type: String, default: '' },
     },
     setup(props, { expose }) {
       onMounted(() => {
-        logViewerMounts({ logPath: props.logPath, isRealTime: props.isRealTime })
+        logViewerMounts({
+          logPath: props.logPath,
+          isRealTime: props.isRealTime,
+          fullscreen: props.fullscreen,
+          height: props.height,
+          mobileHeight: props.mobileHeight,
+        })
       })
       expose({ disconnect })
       return () => h('div', { class: 'log-viewer-double' })
@@ -77,6 +86,9 @@ describe('首页运行日志弹窗', () => {
       expect(logViewerMounts).toHaveBeenCalledExactlyOnceWith({
         logPath: 'app.log',
         isRealTime: true,
+        fullscreen: true,
+        height: '',
+        mobileHeight: '',
       })
       expect(document.body.querySelector('.log-viewer-double')).not.toBeNull()
       expect(disconnect).not.toHaveBeenCalled()

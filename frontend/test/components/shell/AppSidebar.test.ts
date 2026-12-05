@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import { Cloudy, Setting } from '@element-plus/icons-vue'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElPagination } from 'element-plus'
 import { createPinia } from 'pinia'
+import { h } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -49,7 +50,7 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     vi.unstubAllGlobals()
   })
 
-  it('初始渲染系统设置菜单时立即显示父子菜单图标', async () => {
+  it('初始渲染系统设置菜单时立即显示一级菜单图标，二级子菜单不渲染冗余图标', async () => {
     const wrapper = await mountApp('/settings/emby')
 
     const settingsSubMenu = wrapper
@@ -62,7 +63,51 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     }
     expect(settingsSubMenu.exists()).toBe(true)
     expect(settingsSubMenu.find('.el-sub-menu__title .el-icon svg').exists()).toBe(true)
-    expect(settingsSubMenu.findAll('.el-menu-item .el-icon svg').length).toBeGreaterThan(0)
+    expect(settingsSubMenu.findAll('.el-menu-item').length).toBeGreaterThan(0)
+    expect(settingsSubMenu.findAll('.el-menu-item .el-icon')).toHaveLength(0)
+  })
+
+  it('App 通过 el-config-provider 注入中文语言包，分页展示中文文案', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: routes.getRoutes().map((route) => ({
+        path: route.path,
+        name: route.name,
+        meta: route.meta,
+        component: {
+          render: () =>
+            h(ElPagination, {
+              total: 42,
+              currentPage: 1,
+              pageSize: 20,
+              pageSizes: [20, 50],
+              layout: 'total, sizes, prev, pager, next, jumper',
+              'onUpdate:currentPage': () => undefined,
+              'onUpdate:pageSize': () => undefined,
+            }),
+        },
+      })),
+    })
+    await router.push('/accounts')
+    await router.isReady()
+
+    const wrapper = mount(App, {
+      global: {
+        plugins: [createPinia(), router, ElementPlus],
+        provide: {
+          [httpKey]: {},
+        },
+        stubs: {
+          ElDialog: { template: '<div />' },
+        },
+      },
+    })
+
+    const paginationText = wrapper.get('.el-pagination').text()
+    expect(paginationText).toContain('共 42 条')
+    expect(paginationText).toContain('前往')
+    expect(paginationText).not.toContain('Total')
+    expect(paginationText).not.toContain('Go to')
   })
 
   it('移动端顶栏提供完整无障碍属性、抽屉展开状态与页面标题', async () => {

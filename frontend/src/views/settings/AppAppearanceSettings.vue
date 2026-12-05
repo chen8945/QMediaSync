@@ -75,7 +75,7 @@ const errorFeedback = computed<SettingsFeedback | null>(() =>
 const warningFeedback = computed<SettingsFeedback | null>(() =>
   feedbackWarnings.value.length > 0
     ? {
-        title: '样式提示',
+        title: '自定义样式已应用，存在提示',
         type: 'warning',
         description: feedbackWarnings.value.join('；'),
       }
@@ -89,24 +89,34 @@ const formatBytes = (bytes: number): string => {
 
 const isThemeCardSelected = (themeId: BuiltinThemeId): boolean => resolvedTheme.value.id === themeId
 
+const getThemeCardBadge = (themeId: BuiltinThemeId, fallbackBadge: string): string => {
+  if (!isThemeCardSelected(themeId)) return fallbackBadge
+  return followSystem.value ? '跟随系统' : '使用中'
+}
+
 const handleSelectTheme = (themeId: BuiltinThemeId) => {
+  const wasFollowSystem = followSystem.value
   setTheme(themeId)
+  if (wasFollowSystem) {
+    const label = themes.find((item) => item.id === themeId)?.label ?? themeId
+    ElMessage.info(`已关闭跟随系统，固定为「${label}」`)
+  }
 }
 
 const handleApplyCss = () => {
   const result = applyCustomCss(draftCss.value)
-  feedbackError.value = result.error ?? ''
+  feedbackError.value = result.ok ? '' : (result.error ?? '自定义样式校验未通过')
   feedbackWarnings.value = result.warnings
 
   if (!result.ok) {
-    ElMessage.error(result.error ?? '自定义样式校验未通过')
     return
   }
 
   markCssSaved(draftCss.value)
   if (result.warnings.length > 0) {
-    ElMessage.warning('自定义样式已应用，但存在性能或外部资源提示')
-  } else if (draftCss.value.trim()) {
+    return
+  }
+  if (draftCss.value.trim()) {
     ElMessage.success('自定义样式已应用')
   } else {
     ElMessage.success('已清空自定义样式')
@@ -141,29 +151,24 @@ const handleImportFile = async (event: Event) => {
     if (file.size > MAX_CUSTOM_CSS_BYTES * 2) {
       feedbackError.value = '所选样式文件过大，请控制在 32 KB 以内。'
       feedbackWarnings.value = []
-      ElMessage.error(feedbackError.value)
       return
     }
     const content = await file.text()
     const result = importCustomCss(content)
-    feedbackError.value = result.error ?? ''
+    feedbackError.value = result.ok ? '' : (result.error ?? '导入样式校验未通过')
     feedbackWarnings.value = result.warnings
 
     if (!result.ok) {
-      ElMessage.error(result.error ?? '导入样式校验未通过')
       return
     }
 
     draftCss.value = content
-    if (result.warnings.length > 0) {
-      ElMessage.warning('样式文件已导入并应用，请留意下方提示')
-    } else {
+    if (result.warnings.length === 0) {
       ElMessage.success('样式文件已导入并应用')
     }
   } catch {
     feedbackError.value = '读取样式文件失败，请确认文件可正常读取。'
     feedbackWarnings.value = []
-    ElMessage.error(feedbackError.value)
   } finally {
     if (input) input.value = ''
   }
@@ -258,7 +263,7 @@ const handleExitSafeMode = () => {
                 :type="isThemeCardSelected(theme.id) ? 'primary' : 'info'"
                 effect="light"
               >
-                {{ isThemeCardSelected(theme.id) ? '使用中' : theme.badge }}
+                {{ getThemeCardBadge(theme.id, theme.badge) }}
               </el-tag>
             </div>
 

@@ -28,7 +28,14 @@ html[data-theme='dark'] {
   --qms-brand-disabled-text: #3b6d9e;
   --qms-brand-soft: rgba(77, 163, 255, 0.14);
   --qms-brand-border: rgba(77, 163, 255, 0.32);
-  --qms-on-brand: #0b0b0d;
+  --qms-brand-solid: #0066d6;
+  --qms-brand-solid-hover: #0a6fe8;
+  --qms-brand-solid-active: #0055b3;
+  --qms-brand-solid-muted: #2c568a;
+  --qms-on-brand: #ffffff;
+  --qms-segmented-thumb: #3a3a3f;
+  --qms-segmented-thumb-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 
   --qms-icon-bg: linear-gradient(155deg, #282b34 0%, #15171e 100%);
   --qms-icon-rim:

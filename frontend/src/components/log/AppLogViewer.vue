@@ -449,6 +449,51 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   padding: 0;
 }
 
+.log-viewer-container.is-fullscreen {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  gap: 0;
+}
+
+.log-viewer-container.is-fullscreen .log-card {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.log-viewer-container.is-fullscreen .log-card :deep(.el-card__header) {
+  flex: 0 0 auto;
+}
+
+.log-viewer-container.is-fullscreen .log-card :deep(.el-card__body) {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.log-viewer-container.is-fullscreen .log-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.log-viewer-container.is-fullscreen .logs {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+
+.log-viewer-container.is-fullscreen .log-info {
+  flex: 0 0 auto;
+}
+
 .log-card {
   width: 100%;
   max-width: none;
@@ -673,6 +718,8 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   }
 
   .log-viewer-container.is-fullscreen .logs {
+    flex: 1 1 auto;
+    height: auto;
     min-height: 0;
   }
 
