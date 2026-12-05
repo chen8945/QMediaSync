@@ -2,7 +2,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
 import { usePageScrollRestore } from '@/composables/usePageScrollRestore'
 import { usePageStateStore } from '@/stores/pageState'
@@ -190,5 +190,276 @@ describe('usePageScrollRestore', () => {
 
     expect(wrapper.findAll('[data-scroll-row]')).toHaveLength(30)
     expect(mainContent.scrollTop).toBe(0)
+  })
+
+  it('声明式上下文切换在挂起阶段取消恢复并归零 store.scrollTop，在已加载阶段仅清 store.scrollTop 不改 DOM', async () => {
+    const pinia = createPinia()
+    const pageStateStore = usePageStateStore(pinia)
+    pageStateStore.setScrollTop('context-list', 640)
+
+    const delayedRows = createDeferred<string[]>()
+    const isMerged = ref(false)
+
+    const ListPage = defineComponent({
+      name: 'ContextSwitchListPage',
+      setup() {
+        const containerRef = ref<HTMLElement | null>(null)
+        const rows = ref<string[]>([])
+        const { hasLoaded, runRefresh } = useBackgroundRefresh()
+        usePageScrollRestore({
+          pageKey: 'context-list',
+          getScrollContainer: containerRef,
+          isReady: () => hasLoaded.value,
+          getExtraContextKey: () => String(isMerged.value),
+        })
+
+        void runRefresh(async () => {
+          rows.value = await delayedRows.promise
+        })
+
+        return () =>
+          h(
+            'div',
+            { ref: containerRef, class: 'test-list-page' },
+            rows.value.map((row) => h('div', { key: row, 'data-scroll-row': 'true' }, row)),
+          )
+      },
+    })
+
+    const OtherPage = defineComponent({
+      setup() {
+        return () => h('div', { 'data-other-tall': 'true' }, 'other')
+      },
+    })
+
+    const activeView = ref<'list' | 'other'>('list')
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          h('div', { class: 'main-content' }, [
+            h(KeepAlive, { max: 2 }, () =>
+              activeView.value === 'list' ? h(ListPage) : h(OtherPage),
+            ),
+          ])
+      },
+    })
+
+    const wrapper = mount(Host, { global: { plugins: [pinia] } })
+    const mainContent = wrapper.get('.main-content').element as HTMLElement
+    setupClampableMainContent(mainContent, { computeScrollHeight: computeMainContentScrollHeight })
+
+    await nextTick()
+    await nextTick()
+    expect(mainContent.scrollTop).toBe(0)
+
+    // 挂起阶段变更筛选，应自动取消恢复并将 store.scrollTop 归零
+    pageStateStore.setFilter('context-list', 'status', 'failed')
+    expect(pageStateStore.getPageState('context-list').scrollTop).toBe(0)
+
+    delayedRows.resolve(createRows(30))
+    await flushPromises()
+    expect(mainContent.scrollTop).toBe(0)
+
+    // 已加载阶段先保存并切走再回到本页，使 DOM 与 store.scrollTop 均为 520
+    mainContent.scrollTop = 520
+    activeView.value = 'other'
+    await flushPromises()
+    activeView.value = 'list'
+    await nextTick()
+    await nextTick()
+    expect(pageStateStore.getPageState('context-list').scrollTop).toBe(520)
+    expect(mainContent.scrollTop).toBe(520)
+
+    // 仅 expandedRowKeys 变化不清空 scrollTop；extraContextKey 变化仅清 store.scrollTop 不强改 DOM
+    pageStateStore.setExpandedRowKeys('context-list', ['row-1'])
+    expect(pageStateStore.getPageState('context-list').scrollTop).toBe(520)
+
+    isMerged.value = true
+    expect(pageStateStore.getPageState('context-list').scrollTop).toBe(0)
+    expect(mainContent.scrollTop).toBe(520)
+  })
+
+  it('pendingRestore 期间触发 wheel / touchmove 手势会立即取消恢复并解绑监听，保留用户滚动位置', async () => {
+    for (const gestureEvent of ['wheel', 'touchmove'] as const) {
+      const pinia = createPinia()
+      const pageStateStore = usePageStateStore(pinia)
+      pageStateStore.setScrollTop('gesture-list', 640)
+
+      const delayedRows = createDeferred<string[]>()
+      const activeView = ref<'other' | 'list'>('other')
+
+      const ListPage = defineComponent({
+        name: 'GestureYieldListPage',
+        setup() {
+          const containerRef = ref<HTMLElement | null>(null)
+          const rows = ref<string[]>([])
+          const { hasLoaded, runRefresh } = useBackgroundRefresh()
+          usePageScrollRestore({
+            pageKey: 'gesture-list',
+            getScrollContainer: containerRef,
+            isReady: () => hasLoaded.value,
+          })
+
+          void runRefresh(async () => {
+            rows.value = await delayedRows.promise
+          })
+
+          return () =>
+            h(
+              'div',
+              { ref: containerRef, class: 'test-list-page' },
+              rows.value.map((row) => h('div', { key: row, 'data-scroll-row': 'true' }, row)),
+            )
+        },
+      })
+
+      const OtherPage = defineComponent({
+        setup() {
+          return () => h('div', { 'data-other-tall': 'true' }, 'other')
+        },
+      })
+
+      const Host = defineComponent({
+        setup() {
+          return () =>
+            h('div', { class: 'main-content' }, [
+              h(KeepAlive, { max: 2 }, () =>
+                activeView.value === 'list' ? h(ListPage) : h(OtherPage),
+              ),
+            ])
+        },
+      })
+
+      const wrapper = mount(Host, { global: { plugins: [pinia] } })
+      const mainContent = wrapper.get('.main-content').element as HTMLElement
+      setupClampableMainContent(mainContent, {
+        computeScrollHeight: () => 1200,
+      })
+
+      const addSpy = vi.spyOn(mainContent, 'addEventListener')
+      const removeSpy = vi.spyOn(mainContent, 'removeEventListener')
+
+      activeView.value = 'list'
+      await nextTick()
+      await nextTick()
+
+      const boundTypes = addSpy.mock.calls.map(([type]) => type)
+      expect(boundTypes).toContain('wheel')
+      expect(boundTypes).toContain('touchmove')
+      expect(boundTypes).not.toContain('scroll')
+      for (const [, , opts] of addSpy.mock.calls) {
+        expect(opts).toEqual({ passive: true })
+      }
+
+      mainContent.scrollTop = 120
+      mainContent.dispatchEvent(new Event(gestureEvent))
+
+      const removedTypes = removeSpy.mock.calls.map(([type]) => type)
+      expect(removedTypes).toContain('wheel')
+      expect(removedTypes).toContain('touchmove')
+
+      delayedRows.resolve(createRows(30))
+      await flushPromises()
+      expect(mainContent.scrollTop).toBe(120)
+
+      wrapper.unmount()
+    }
+  })
+
+  it('先调用 usePageScrollRestore 不覆盖业务默认值，动态切换滚动容器后会重绑手势并在失活时保存新容器偏移', async () => {
+    const pinia = createPinia()
+    const pageStateStore = usePageStateStore(pinia)
+
+    const delayedRows = createDeferred<string[]>()
+    const useAltContainer = ref(false)
+    const activeView = ref<'list' | 'other'>('list')
+    let registeredDefaults!: ReturnType<typeof pageStateStore.getPageState>
+
+    const ListPage = defineComponent({
+      name: 'DynamicContainerListPage',
+      setup() {
+        const rows = ref<string[]>([])
+        const { hasLoaded, runRefresh } = useBackgroundRefresh()
+        const primaryRef = ref<HTMLElement | null>(null)
+        const secondaryRef = ref<HTMLElement | null>(null)
+
+        usePageScrollRestore({
+          pageKey: 'dynamic-container',
+          getScrollContainer: () => (useAltContainer.value ? secondaryRef.value : primaryRef.value),
+          isReady: () => hasLoaded.value,
+        })
+
+        // 刻意晚于 usePageScrollRestore 声明业务默认值，确保不先创建空占位吞掉 defaults
+        registeredDefaults = pageStateStore.getPageState('dynamic-container', {
+          pageSize: 50,
+          filters: { status: 'failed' },
+        })
+        pageStateStore.setScrollTop('dynamic-container', 640)
+
+        void runRefresh(async () => {
+          rows.value = await delayedRows.promise
+        })
+
+        return () =>
+          useAltContainer.value
+            ? h(
+                'div',
+                { key: 'b', ref: secondaryRef, class: 'scroll-box-b' },
+                rows.value.map((row) => h('div', { key: row, 'data-scroll-row': 'true' }, row)),
+              )
+            : h(
+                'div',
+                { key: 'a', ref: primaryRef, class: 'scroll-box-a' },
+                rows.value.map((row) => h('div', { key: row, 'data-scroll-row': 'true' }, row)),
+              )
+      },
+    })
+
+    const OtherPage = defineComponent({
+      setup() {
+        return () => h('div', { 'data-other-tall': 'true' }, 'other')
+      },
+    })
+
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          h(KeepAlive, { max: 2 }, () => (activeView.value === 'list' ? h(ListPage) : h(OtherPage)))
+      },
+    })
+
+    const wrapper = mount(Host, { global: { plugins: [pinia] } })
+    await nextTick()
+
+    expect(registeredDefaults.pageSize).toBe(50)
+    expect(registeredDefaults.filters).toEqual({ status: 'failed' })
+
+    const boxA = wrapper.get('.scroll-box-a').element as HTMLElement
+    setupClampableMainContent(boxA, { computeScrollHeight: () => 1200 })
+
+    const protoAddSpy = vi.spyOn(HTMLElement.prototype, 'addEventListener')
+    useAltContainer.value = true
+    await flushPromises()
+
+    const boxB = wrapper.get('.scroll-box-b').element as HTMLElement
+    setupClampableMainContent(boxB, { computeScrollHeight: () => 1200 })
+    expect(protoAddSpy.mock.instances).toContain(boxB)
+    protoAddSpy.mockRestore()
+
+    const removeSpyB = vi.spyOn(boxB, 'removeEventListener')
+
+    boxB.scrollTop = 180
+    boxB.dispatchEvent(new Event('wheel'))
+    expect(removeSpyB.mock.calls.map(([type]) => type)).toContain('wheel')
+
+    delayedRows.resolve(createRows(30))
+    await flushPromises()
+    expect(boxB.scrollTop).toBe(180)
+
+    activeView.value = 'other'
+    await flushPromises()
+    expect(pageStateStore.getPageState('dynamic-container').scrollTop).toBe(180)
+
+    wrapper.unmount()
   })
 })

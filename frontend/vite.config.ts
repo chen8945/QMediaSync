@@ -270,7 +270,7 @@ export default defineConfig(({ mode }) => ({
               name(moduleId, ctx) {
                 const normalized = moduleId.split('\\').join('/')
                 if (
-                  !/\/src\/(?:api\/(?!backup\.ts$)|constants\/|utils\/|composables\/(?:useActiveRequestGate|useBackgroundRefresh|useDirectoryOperationRefresh|usePageScrollRestore|useSettingsDirty|useStableList|useVersion)\.ts|components\/common\/(?:CopyTextButton|EntityCard|PageFooterTips|PageHeader|PageStats|ResponsiveActionBar|SettingsDirtyBar|SettingsFeedbackAlert)\.vue)/.test(
+                  !/\/src\/(?:api\/(?!backup\.ts$)|constants\/|utils\/|composables\/(?:useActiveRequestGate|useBackgroundRefresh|useDirectoryOperationRefresh|useOperationContext|usePageScrollRestore|useScopedSettingsFeedback|useSettingsDirty|useStableList|useVersion|useVirtualTooltip)\.ts|components\/common\/(?:CopyTextButton|EntityCard|PageFooterTips|PageHeader|PageStats|ResponsiveActionBar|SettingsDirtyBar|SettingsFeedbackAlert)\.vue)/.test(
                     normalized,
                   )
                 ) {
