@@ -1,6 +1,8 @@
 package v115open
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -274,5 +276,90 @@ func TestRefreshTokenUsesRequestCredentialSnapshot(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// 刷新请求已进入 HTTP 发送并成功解析后，在投递 respChan 前收到取消仍应保留轮换凭据。
+func TestRefreshTokenContextPreservesRotatedTokenWhenCanceledBeforeQueueDelivery(t *testing.T) {
+	withUnlimitedOpenAPIRequests(t)
+	executor := GetGlobalExecutor()
+	t.Cleanup(func() {
+		executor.SetStatSaver(nil)
+		executor.throttleManager.ClearThrottled()
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var statHookCalled atomic.Bool
+	executor.SetStatSaver(func(_ int64, rawURL, _ string, _ int64, _ bool) {
+		if rawURL != "https://passportapi.115.com/open/refreshToken" {
+			return
+		}
+		statHookCalled.Store(true)
+		cancel()
+		time.Sleep(20 * time.Millisecond)
+	})
+
+	transport := &refreshStubTransport{
+		response: `{"state":true,"code":0,"data":{"access_token":"new-access-token","refresh_token":"new-refresh-token","expires_in":7200}}`,
+	}
+	client := newRefreshTestClient(transport)
+
+	tokenData, err := client.RefreshTokenContext(ctx, "old-refresh-token")
+	if !statHookCalled.Load() {
+		t.Fatal("statSaver 钩子未触发，未能构造队列投递前取消窗口")
+	}
+	if err != nil {
+		t.Fatalf("已解析成功的刷新响应在投递窗口被取消后不应返回错误：%v", err)
+	}
+	if tokenData == nil || tokenData.AccessToken != "new-access-token" || tokenData.RefreshToken != "new-refresh-token" || tokenData.ExpiresIn != 7200 {
+		t.Fatalf("返回的轮换凭据异常：%#v", tokenData)
+	}
+	credentials := client.credentialSnapshot()
+	if credentials.accessToken != "new-access-token" || credentials.refreshToken != "new-refresh-token" {
+		t.Fatalf("客户端凭据未更新为新轮换凭据：%#v", credentials)
+	}
+	if got := transport.requests.Load(); got != 1 {
+		t.Fatalf("期望仅发起 1 次 HTTP 请求，实际 %d 次", got)
+	}
+}
+
+// 刷新请求在真正派发 HTTP 前处于限流等待时收到取消，应立即返回且不发送 HTTP。
+func TestRefreshTokenContextCancelsImmediatelyBeforeDispatch(t *testing.T) {
+	withUnlimitedOpenAPIRequests(t)
+	executor := GetGlobalExecutor()
+	t.Cleanup(func() {
+		executor.SetStatSaver(nil)
+		executor.throttleManager.ClearThrottled()
+	})
+	executor.SetThrottledForTesting(true)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	transport := &refreshStubTransport{
+		response: `{"state":true,"code":0,"data":{"access_token":"new-access-token","refresh_token":"new-refresh-token","expires_in":7200}}`,
+	}
+	client := newRefreshTestClient(transport)
+
+	timer := time.AfterFunc(20*time.Millisecond, cancel)
+	defer timer.Stop()
+
+	started := time.Now()
+	_, err := client.RefreshTokenContext(ctx, "old-refresh-token")
+	elapsed := time.Since(started)
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("派发前取消未立即返回，耗时=%s，err=%v", elapsed, err)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("期望返回 context.Canceled，实际为 %v", err)
+	}
+	if got := transport.requests.Load(); got != 0 {
+		t.Fatalf("派发前取消不应发送 HTTP 请求，实际发送 %d 次", got)
+	}
+	credentials := client.credentialSnapshot()
+	if credentials.accessToken != "old-access-token" || credentials.refreshToken != "old-refresh-token" {
+		t.Fatalf("派发前取消不应修改客户端凭据：%#v", credentials)
 	}
 }

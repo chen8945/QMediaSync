@@ -1,6 +1,7 @@
 package v115open
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -308,6 +309,14 @@ func (qe *QueueExecutor) handleRequest(req *QueuedRequest) {
 	// 发送请求
 	if req.Playback && qe.throttleManager.IsThrottled() {
 		replyRequestError(req, NewOpenAPIError(REQUEST_MAX_LIMIT_CODE, "115 接口正在限流"))
+		return
+	}
+	if !req.claimDispatch() {
+		replyRequestError(req, context.Canceled)
+		return
+	}
+	if err := req.Ctx.Err(); err != nil {
+		replyRequestError(req, err)
 		return
 	}
 	httpStart := time.Now()

@@ -4,9 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"resty.dev/v3"
+)
+
+const (
+	queuedRequestPending int32 = iota
+	queuedRequestDispatched
+	queuedRequestCanceled
 )
 
 // QueuedRequest 队列中的请求
@@ -34,6 +41,16 @@ type QueuedRequest struct {
 	BeforeSend func() error
 	// 请求局部凭据副本，仅供诊断；入队后不再修改。
 	logSecrets []string
+	// 协调调用方取消与执行器派发，避免请求在即将发送 HTTP 前后丢失已轮换的凭据。
+	dispatchState atomic.Int32
+}
+
+func (r *QueuedRequest) claimDispatch() bool {
+	return r.dispatchState.CompareAndSwap(queuedRequestPending, queuedRequestDispatched)
+}
+
+func (r *QueuedRequest) cancelBeforeDispatch() bool {
+	return r.dispatchState.CompareAndSwap(queuedRequestPending, queuedRequestCanceled)
 }
 
 // RequestResponse 请求响应

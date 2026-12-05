@@ -224,18 +224,21 @@ func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestC
 		var queueResp *RequestResponse
 		select {
 		case <-ctx.Done():
-			return nil, nil, ctx.Err()
+			if queuedReq.cancelBeforeDispatch() {
+				return nil, nil, ctx.Err()
+			}
+			queueResp = <-respChan
 		case queueResp = <-respChan:
 		}
 		lastRequest = queueResp
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
 		if queueResp == nil {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
 			return nil, nil, fmt.Errorf("115 请求未返回结果")
 		}
 
-		if queueResp.Error == nil && queueResp.RespData != nil {
+		if queueResp.Error == nil && queueResp.RespData != nil && (queueResp.RespData.State || ctx.Err() == nil) {
 			// 请求成功，转换为 RespBase 格式
 			respBase := &RespBase[json.RawMessage]{
 				State:   0,
@@ -249,6 +252,9 @@ func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestC
 				respBase.State = 1
 			}
 			return queueResp.Response, respBase, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
 		}
 
 		lastErr = queueResp.Error
