@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -79,8 +78,12 @@ func (s *Scan115Impl) GetNetFileFiles() error {
 	s.pathTasks = make(chan string, threadCount)
 	// 启动一个控制 buffer 的 context
 	bufferCtx, cancelBuffer := context.WithCancel(context.Background())
+	bufferDone := make(chan struct{})
 	// 启动 buffer 到任务队列的转移协程
-	go s.bufferMonitor(bufferCtx)
+	go func() {
+		defer close(bufferDone)
+		s.bufferMonitor(bufferCtx)
+	}()
 	// 加入根目录
 	s.wg = sync.WaitGroup{}
 	s.addPathToTasks(s.scrapePath.SourcePathId)
@@ -99,6 +102,7 @@ func (s *Scan115Impl) GetNetFileFiles() error {
 	s.wg.Wait()        // 等待最后一个目录处理完
 	close(s.pathTasks) // 关闭 pathTasks，释放资源
 	cancelBuffer()     // 取消 bufferMonitor 上下文，释放资源
+	<-bufferDone
 	return nil
 }
 
@@ -112,124 +116,132 @@ func (s *Scan115Impl) startPathWorkWithLimiter(workerID int) {
 			if !ok {
 				return
 			}
-			offset := 0
-			limit := s.threadSettings.GetFileListPageSize()
-			// 记录图片、NFO、字幕文件
-			// 如果发现了视频文件，则查找对应的图片、NFO、字幕文件
-			// 如果没发现视频文件，则清空
-			picFiles := make([]*localFile, 0)
-			nfoFiles := make([]*localFile, 0)
-			subFiles := make([]*localFile, 0)
-			videoFiles := make([]*localFile, 0)
-			parentPath := ""
-		pageloop:
-			for {
-				// 分页取文件夹内容
-				// 查询目录下所有文件和文件夹
-				helpers.AppLogger.Infof("worker %d 开始处理目录 %s，offset=%d，limit=%d", workerID, pathId, offset, limit)
-				fsList, err := list115ScanFilesPage(s.ctx, s.client, pathId, offset, limit)
-				if err != nil {
-					if strings.Contains(err.Error(), "context canceled") {
-						s.wg.Done()
-						helpers.AppLogger.Infof("worker %d 处理目录 %s 失败：上下文已取消", workerID, pathId)
-						return
-					}
-					helpers.AppLogger.Errorf("worker %d 处理目录 %s 失败：错误类型=%T", workerID, pathId, err)
-					continue pageloop
-				}
-				parentPath = fsList.PathStr
-				// 取完就跳出
-				if len(fsList.Data) == 0 {
-					break pageloop
-				}
-			fileloop:
-				for _, file := range fsList.Data {
-					if !s.CheckIsRunning() {
-						s.wg.Done()
-						return
-					}
-					if helpers.IsV115PlaybackPath(filepath.Join(parentPath, file.FileName)) {
-						continue fileloop
-					}
-					if file.FileCategory == v115open.TypeDir {
-						// 是目录，加入队列
-						s.addPathToTasks(file.FileId)
-						continue fileloop
-					}
-					if file.Aid != "1" {
-						helpers.AppLogger.Infof("文件 %s 已放入回收站或删除，跳过", file.FileName)
-						continue
-					}
-					// 检查文件是否允许处理
-					if !s.scrapePath.CheckFileIsAllowed(file.FileName, file.FileSize) {
-						continue
-					}
-					// 检查文件是否已处理，如果已在数据库中，则直接跳过
-					exists := models.CheckExistsFileIdAndName(file.FileId, s.scrapePath.ID)
-					if exists {
-						helpers.AppLogger.Infof("文件 %s 已在数据库中，跳过", file.FileName)
-						continue
-					}
-					ext := filepath.Ext(file.FileName)
-					helpers.AppLogger.Infof("开始处理文件 %s 扩展名 %s", file.FileName, ext)
-					if slices.Contains(models.SubtitleExtArr, ext) {
-						helpers.AppLogger.Infof("文件 %s 是字幕文件", file.FileName)
-						subFiles = append(subFiles, &localFile{
-							Id:       file.FileId,
-							PickCode: file.PickCode,
-							Name:     file.FileName,
-							Size:     file.FileSize,
-							Path:     filepath.Join(parentPath, file.FileName),
-						})
-						continue fileloop
-					}
-					if slices.Contains(models.ImageExtArr, ext) {
-						helpers.AppLogger.Infof("文件 %s 是图片文件", file.FileName)
-						picFiles = append(picFiles, &localFile{
-							Id:       file.FileId,
-							PickCode: file.PickCode,
-							Name:     file.FileName,
-							Size:     file.FileSize,
-							Path:     filepath.Join(parentPath, file.FileName),
-						})
-						continue fileloop
-					}
-					if ext == ".nfo" {
-						helpers.AppLogger.Infof("文件 %s 是 NFO 文件", file.FileName)
-						nfoFiles = append(nfoFiles, &localFile{
-							Id:       file.FileId,
-							PickCode: file.PickCode,
-							Name:     file.FileName,
-							Size:     file.FileSize,
-							Path:     filepath.Join(parentPath, file.FileName),
-						})
-						continue fileloop
-					}
-					if s.scrapePath.IsVideoFile(file.FileName) {
-						videoFiles = append(videoFiles, &localFile{
-							Id:       file.FileId,
-							PickCode: file.PickCode,
-							Name:     file.FileName,
-							Size:     file.FileSize,
-							Path:     filepath.Join(parentPath, file.FileName),
-						})
-						continue fileloop
-					}
-				}
-				offset += limit
-				if offset >= fsList.Count {
-					break pageloop
-				}
-			}
-
-			// 处理视频文件
-			verr := s.processVideoFile(parentPath, pathId, videoFiles, picFiles, nfoFiles, subFiles)
-			if verr != nil {
-				s.wg.Done()
+			if !s.processDirTask(workerID, pathId) {
 				return
 			}
-			// 任务完成，通知 WaitGroup
-			s.wg.Done()
 		}
 	}
+}
+
+func (s *Scan115Impl) processDirTask(workerID int, pathId string) bool {
+	defer s.wg.Done()
+	offset := 0
+	limit := s.threadSettings.GetFileListPageSize()
+	// 记录图片、NFO、字幕文件
+	// 如果发现了视频文件，则查找对应的图片、NFO、字幕文件
+	// 如果没发现视频文件，则清空
+	picFiles := make([]*localFile, 0)
+	nfoFiles := make([]*localFile, 0)
+	subFiles := make([]*localFile, 0)
+	videoFiles := make([]*localFile, 0)
+	parentPath := ""
+	retryCount := 0
+pageloop:
+	for {
+		if !s.CheckIsRunning() {
+			return false
+		}
+		// 分页取文件夹内容
+		// 查询目录下所有文件和文件夹
+		helpers.AppLogger.Infof("worker %d 开始处理目录 %s，offset=%d，limit=%d", workerID, pathId, offset, limit)
+		fsList, err := list115ScanFilesPage(s.ctx, s.client, pathId, offset, limit)
+		if err != nil {
+			retry, canceled := s.shouldRetryPage(workerID, pathId, retryCount, err)
+			if canceled {
+				return false
+			}
+			if !retry {
+				return true
+			}
+			retryCount++
+			continue pageloop
+		}
+		retryCount = 0
+		parentPath = fsList.PathStr
+		// 取完就跳出
+		if len(fsList.Data) == 0 {
+			break pageloop
+		}
+	fileloop:
+		for _, file := range fsList.Data {
+			if !s.CheckIsRunning() {
+				return false
+			}
+			if helpers.IsV115PlaybackPath(filepath.Join(parentPath, file.FileName)) {
+				continue fileloop
+			}
+			if file.FileCategory == v115open.TypeDir {
+				// 是目录，加入队列
+				s.addPathToTasks(file.FileId)
+				continue fileloop
+			}
+			if file.Aid != "1" {
+				helpers.AppLogger.Infof("文件 %s 已放入回收站或删除，跳过", file.FileName)
+				continue
+			}
+			// 检查文件是否允许处理
+			if !s.scrapePath.CheckFileIsAllowed(file.FileName, file.FileSize) {
+				continue
+			}
+			// 检查文件是否已处理，如果已在数据库中，则直接跳过
+			exists := models.CheckExistsFileIdAndName(file.FileId, s.scrapePath.ID)
+			if exists {
+				helpers.AppLogger.Infof("文件 %s 已在数据库中，跳过", file.FileName)
+				continue
+			}
+			ext := filepath.Ext(file.FileName)
+			helpers.AppLogger.Infof("开始处理文件 %s 扩展名 %s", file.FileName, ext)
+			if slices.Contains(models.SubtitleExtArr, ext) {
+				helpers.AppLogger.Infof("文件 %s 是字幕文件", file.FileName)
+				subFiles = append(subFiles, &localFile{
+					Id:       file.FileId,
+					PickCode: file.PickCode,
+					Name:     file.FileName,
+					Size:     file.FileSize,
+					Path:     filepath.Join(parentPath, file.FileName),
+				})
+				continue fileloop
+			}
+			if slices.Contains(models.ImageExtArr, ext) {
+				helpers.AppLogger.Infof("文件 %s 是图片文件", file.FileName)
+				picFiles = append(picFiles, &localFile{
+					Id:       file.FileId,
+					PickCode: file.PickCode,
+					Name:     file.FileName,
+					Size:     file.FileSize,
+					Path:     filepath.Join(parentPath, file.FileName),
+				})
+				continue fileloop
+			}
+			if ext == ".nfo" {
+				helpers.AppLogger.Infof("文件 %s 是 NFO 文件", file.FileName)
+				nfoFiles = append(nfoFiles, &localFile{
+					Id:       file.FileId,
+					PickCode: file.PickCode,
+					Name:     file.FileName,
+					Size:     file.FileSize,
+					Path:     filepath.Join(parentPath, file.FileName),
+				})
+				continue fileloop
+			}
+			if s.scrapePath.IsVideoFile(file.FileName) {
+				videoFiles = append(videoFiles, &localFile{
+					Id:       file.FileId,
+					PickCode: file.PickCode,
+					Name:     file.FileName,
+					Size:     file.FileSize,
+					Path:     filepath.Join(parentPath, file.FileName),
+				})
+				continue fileloop
+			}
+		}
+		offset += limit
+		if offset >= fsList.Count {
+			break pageloop
+		}
+	}
+
+	// 处理视频文件
+	verr := s.processVideoFile(parentPath, pathId, videoFiles, picFiles, nfoFiles, subFiles)
+	return verr == nil
 }

@@ -250,3 +250,87 @@ func TestManagerDetectsReplacementBeforeFirstPoll(t *testing.T) {
 		t.Fatal("首次读取复用了原文件位置")
 	}
 }
+
+func TestManagerSubscribeCatchUpDoesNotBlockOtherFilesOrOnStop(t *testing.T) {
+	dir := t.TempDir()
+	slowPath := filepath.Join(dir, "slow.log")
+	fastPath := filepath.Join(dir, "fast.log")
+	slowContent := "2025/11/29 12:33:09.000001 [INFO] slow-line\n"
+	if err := os.WriteFile(slowPath, []byte(slowContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fastPath, []byte("2025/11/29 12:33:09.000002 [INFO] fast-line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origRead := readEntriesFromCursor
+	t.Cleanup(func() { readEntriesFromCursor = origRead })
+
+	catchUpEntered := make(chan struct{})
+	releaseCatchUp := make(chan struct{})
+	var enterOnce sync.Once
+	readEntriesFromCursor = func(path string, cursor int64, limit int, expectedFileID string) ([]Entry, int64, int64, error) {
+		if path == slowPath {
+			enterOnce.Do(func() { close(catchUpEntered) })
+			<-releaseCatchUp
+		}
+		return origRead(path, cursor, limit, expectedFileID)
+	}
+
+	manager := NewManager()
+	ctx := t.Context()
+
+	// 先建立一个位于 EOF 的订阅，使共享 tailer 的 cursor > 0。
+	_, closeInitial, err := manager.Subscribe(ctx, slowPath, int64(len(slowContent)), 8, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeInitial()
+
+	// 第二个订阅从 cursor=0 开始触发 catch-up 磁盘读取并阻塞。
+	slowSubDone := make(chan error, 1)
+	var slowClose func()
+	go func() {
+		_, unsub, err := manager.Subscribe(ctx, slowPath, 0, 8, "")
+		slowClose = unsub
+		slowSubDone <- err
+	}()
+
+	select {
+	case <-catchUpEntered:
+	case <-time.After(time.Second):
+		close(releaseCatchUp)
+		t.Fatal("slow.log 未进入补读阶段")
+	}
+
+	// 当 slow.log 阻塞在磁盘补读时，fast.log 的订阅与退订（onStop 删除 tailer）都必须立刻完成。
+	fastDone := make(chan error, 1)
+	go func() {
+		_, closeFast, err := manager.Subscribe(ctx, fastPath, 0, 8, "")
+		if err != nil {
+			fastDone <- err
+			return
+		}
+		closeFast()
+		fastDone <- nil
+	}()
+
+	select {
+	case err := <-fastDone:
+		if err != nil {
+			close(releaseCatchUp)
+			t.Fatalf("fast.log 订阅/退订失败：%v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		close(releaseCatchUp)
+		t.Fatal("slow.log 磁盘补读阻塞了其他日志的订阅或 onStop")
+	}
+
+	close(releaseCatchUp)
+	if err := <-slowSubDone; err != nil {
+		t.Fatalf("slow.log 补读订阅失败：%v", err)
+	}
+	if slowClose != nil {
+		slowClose()
+	}
+}

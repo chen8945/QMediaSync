@@ -132,3 +132,115 @@ func TestMediaLibraryRefreshStopRetainsRemainingBatch(t *testing.T) {
 		}
 	}
 }
+
+func TestStopEmbyLibraryRefreshCoordinatorCancelsStalledHTTP(t *testing.T) {
+	for _, stage := range []string{"identity", "refresh"} {
+		t.Run(stage, func(t *testing.T) {
+			oldDB, oldActive := db.Db, IsStrmSyncTaskActiveFunc
+			t.Cleanup(func() { db.Db, IsStrmSyncTaskActiveFunc = oldDB, oldActive })
+			setupEmbyRefreshTestDB(t)
+
+			entered, requestCancelled := make(chan struct{}), make(chan struct{})
+			var enteredOnce sync.Once
+			var unblockRefresh atomic.Bool
+			var completedRefresh atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/System/Ping") {
+					fmt.Fprint(w, "Emby Server")
+					return
+				}
+				if strings.HasSuffix(r.URL.Path, "/System/Info/Public") {
+					if stage == "identity" && !unblockRefresh.Load() {
+						enteredOnce.Do(func() { close(entered) })
+						<-r.Context().Done()
+						close(requestCancelled)
+						return
+					}
+					fmt.Fprint(w, `{"Id":"original-server","ProductName":"Emby Server"}`)
+					return
+				}
+				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/Refresh") {
+					if unblockRefresh.Load() {
+						completedRefresh.Add(1)
+						w.WriteHeader(http.StatusNoContent)
+						return
+					}
+					enteredOnce.Do(func() { close(entered) })
+					<-r.Context().Done()
+					close(requestCancelled)
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			t.Cleanup(server.Close)
+			t.Cleanup(StopEmbyLibraryRefreshCoordinator)
+
+			if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Updates(map[string]any{"enabled": true, "emby_url": server.URL}).Error; err != nil {
+				t.Fatal(err)
+			}
+			task := newPendingEmbyLibraryRefreshTask("lib-1", "Movies", []uint{10}, nowUnix()-20, EmbyRefreshTarget{MediaServerType: MediaServerEmby, ServerID: "original-server"})
+			if err := db.Db.Create(task).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			InitEmbyLibraryRefreshCoordinator()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("stalled refresh request did not start")
+			}
+
+			started := time.Now()
+			StopEmbyLibraryRefreshCoordinator()
+			if elapsed := time.Since(started); elapsed >= 2*time.Second {
+				t.Fatalf("StopEmbyLibraryRefreshCoordinator() blocked on HTTP timeout: %v", elapsed)
+			}
+			select {
+			case <-requestCancelled:
+			case <-time.After(time.Second):
+				t.Fatal("StopEmbyLibraryRefreshCoordinator() did not cancel in-flight HTTP request")
+			}
+
+			var stoppedTask EmbyLibraryRefreshTask
+			if err := db.Db.First(&stoppedTask, task.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if stage == "refresh" {
+				if stoppedTask.Status != EmbyLibraryRefreshStatusRefreshing {
+					t.Fatalf("canceled in-flight refresh status = %q, want %q", stoppedTask.Status, EmbyLibraryRefreshStatusRefreshing)
+				}
+				unblockRefresh.Store(true)
+				InitEmbyLibraryRefreshCoordinator()
+				if err := db.Db.First(&stoppedTask, task.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if stoppedTask.Status != EmbyLibraryRefreshStatusPending {
+					t.Fatalf("restarted coordinator did not reset refreshing task to pending: %+v", stoppedTask)
+				}
+				if err := db.Db.Model(&stoppedTask).Update("refresh_after_at", nowUnix()-1).Error; err != nil {
+					t.Fatal(err)
+				}
+				TriggerEmbyLibraryRefreshCheck()
+				deadline := time.After(5 * time.Second)
+				ticker := time.NewTicker(10 * time.Millisecond)
+				defer ticker.Stop()
+				for stoppedTask.Status != EmbyLibraryRefreshStatusCompleted {
+					select {
+					case <-deadline:
+						t.Fatalf("recovered refresh task did not complete: %+v", stoppedTask)
+					case <-ticker.C:
+						if err := db.Db.First(&stoppedTask, task.ID).Error; err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				if completedRefresh.Load() != 1 {
+					t.Fatalf("recovered refresh request count = %d, want 1", completedRefresh.Load())
+				}
+				StopEmbyLibraryRefreshCoordinator()
+			} else if stoppedTask.Status != EmbyLibraryRefreshStatusPending {
+				t.Fatalf("canceled identity check status = %q, want %q", stoppedTask.Status, EmbyLibraryRefreshStatusPending)
+			}
+		})
+	}
+}

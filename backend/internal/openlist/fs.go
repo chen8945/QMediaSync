@@ -201,6 +201,9 @@ func (c *Client) UploadFileDetailContext(ctx context.Context, path string) (*Fil
 }
 
 func (c *Client) fileDetailContext(ctx context.Context, path string, options *RequestConfig) (*FileDetail, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	path = strings.ReplaceAll(path, "\\", "/")
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
@@ -227,6 +230,9 @@ func (c *Client) Upload(localFile string, remotePath string) (*UploadResult, err
 
 // UploadContext 沿用上传协议并响应调用方取消。
 func (c *Client) UploadContext(ctx context.Context, localFile string, remotePath string) (*UploadResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	remotePath = strings.ReplaceAll(remotePath, "\\", "/")
 	if !strings.HasPrefix(remotePath, "/") {
 		remotePath = "/" + remotePath
@@ -367,8 +373,14 @@ func (c *Client) UploadUseHttp(filePath string, remotePath string) (uploadResult
 	return &result.Data.Task, nil
 }
 
+// GetRawUrl 获取文件直链；需要响应取消时请使用 GetRawUrlContext。
 func (c *Client) GetRawUrl(filePath string) string {
-	fileDetail, err := c.FileDetail(filePath)
+	return c.GetRawUrlContext(context.Background(), filePath)
+}
+
+// GetRawUrlContext 获取文件直链并响应调用方取消。
+func (c *Client) GetRawUrlContext(ctx context.Context, filePath string) string {
+	fileDetail, err := c.FileDetailContext(ctx, filePath)
 	if err != nil {
 		helpers.OpenListLog.Errorf("获取 OpenList 文件直链失败，路径=%q，错误类型=%T", filePath, err)
 		return ""
@@ -380,7 +392,16 @@ func (c *Client) GetRawUrl(filePath string) string {
 	return fileDetail.RawURL
 }
 
+// Mkdir 创建目录；需要响应取消时请使用 MkdirContext。
 func (c *Client) Mkdir(path string) error {
+	return c.MkdirContext(context.Background(), path)
+}
+
+// MkdirContext 创建目录并响应调用方取消。
+func (c *Client) MkdirContext(ctx context.Context, path string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	path = strings.ReplaceAll(path, "\\", "/")
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
@@ -391,7 +412,7 @@ func (c *Client) Mkdir(path string) error {
 	reqData := &fileListReq{
 		Path: path,
 	}
-	req := c.client.R().SetBody(reqData).SetMethod(http.MethodPost)
+	req := c.client.R().SetContext(ctx).SetBody(reqData).SetMethod(http.MethodPost)
 	_, err := c.doRequest("/api/fs/mkdir", req, nil)
 	if err != nil {
 		return err
@@ -399,13 +420,27 @@ func (c *Client) Mkdir(path string) error {
 	return nil
 }
 
+// Move 移动文件；需要响应取消时请使用 MoveContext。
 func (c *Client) Move(oldPath, newPath string, names []string) error {
-	_, err := c.MoveWithTasks(oldPath, newPath, names)
+	return c.MoveContext(context.Background(), oldPath, newPath, names)
+}
+
+// MoveContext 移动文件并响应调用方取消。
+func (c *Client) MoveContext(ctx context.Context, oldPath, newPath string, names []string) error {
+	_, err := c.MoveWithTasksContext(ctx, oldPath, newPath, names)
 	return err
 }
 
 // MoveWithTasks 返回已创建的后台任务 ID；空列表表示同步完成。
 func (c *Client) MoveWithTasks(oldPath, newPath string, names []string) ([]string, error) {
+	return c.MoveWithTasksContext(context.Background(), oldPath, newPath, names)
+}
+
+// MoveWithTasksContext 移动文件并返回后台任务 ID，同时响应调用方取消。
+func (c *Client) MoveWithTasksContext(ctx context.Context, oldPath, newPath string, names []string) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	oldPath = strings.ReplaceAll(oldPath, "\\", "/")
 	if !strings.HasPrefix(oldPath, "/") {
 		oldPath = "/" + oldPath
@@ -429,7 +464,7 @@ func (c *Client) MoveWithTasks(oldPath, newPath string, names []string) ([]strin
 			ID string `json:"id"`
 		} `json:"tasks"`
 	}]{}
-	req := c.client.R().SetBody(reqData).SetMethod(http.MethodPost).SetResult(result)
+	req := c.client.R().SetContext(ctx).SetBody(reqData).SetMethod(http.MethodPost).SetResult(result)
 	// 响应丢失时操作可能已生效，不自动重发写入；认证恢复沿用客户端逻辑。
 	_, err := c.doRequest("/api/fs/move", req, MakeRequestConfig(0, 0, 0))
 	if err != nil {
@@ -445,13 +480,27 @@ func (c *Client) MoveWithTasks(oldPath, newPath string, names []string) ([]strin
 	return taskIDs, nil
 }
 
+// Copy 复制文件；需要响应取消时请使用 CopyContext。
 func (c *Client) Copy(oldPath, newPath string, names []string) error {
-	_, err := c.CopyWithTasks(oldPath, newPath, names)
+	return c.CopyContext(context.Background(), oldPath, newPath, names)
+}
+
+// CopyContext 复制文件并响应调用方取消。
+func (c *Client) CopyContext(ctx context.Context, oldPath, newPath string, names []string) error {
+	_, err := c.CopyWithTasksContext(ctx, oldPath, newPath, names)
 	return err
 }
 
 // CopyWithTasks 返回已创建的后台任务 ID；空列表表示同步完成。
 func (c *Client) CopyWithTasks(oldPath, newPath string, names []string) ([]string, error) {
+	return c.CopyWithTasksContext(context.Background(), oldPath, newPath, names)
+}
+
+// CopyWithTasksContext 复制文件并返回后台任务 ID，同时响应调用方取消。
+func (c *Client) CopyWithTasksContext(ctx context.Context, oldPath, newPath string, names []string) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	oldPath = strings.ReplaceAll(oldPath, "\\", "/")
 	if !strings.HasPrefix(oldPath, "/") {
 		oldPath = "/" + oldPath
@@ -475,7 +524,7 @@ func (c *Client) CopyWithTasks(oldPath, newPath string, names []string) ([]strin
 			ID string `json:"id"`
 		} `json:"tasks"`
 	}]{}
-	req := c.client.R().SetBody(reqData).SetMethod(http.MethodPost).SetResult(result)
+	req := c.client.R().SetContext(ctx).SetBody(reqData).SetMethod(http.MethodPost).SetResult(result)
 	// 响应丢失时操作可能已生效，不自动重发写入；认证恢复沿用客户端逻辑。
 	_, err := c.doRequest("/api/fs/copy", req, MakeRequestConfig(0, 0, 0))
 	if err != nil {
@@ -494,6 +543,14 @@ func (c *Client) CopyWithTasks(oldPath, newPath string, names []string) ([]strin
 // RenameNoReplace 使用单文件接口拒绝已有同名目标，不改变刮削使用的 Rename 语义。
 // ponytail: 上游先检查再改名；跨客户端的原子不覆盖保证需由存储驱动实现。
 func (c *Client) RenameNoReplace(path, newName string) error {
+	return c.RenameNoReplaceContext(context.Background(), path, newName)
+}
+
+// RenameNoReplaceContext 使用单文件接口拒绝已有同名目标并响应调用方取消。
+func (c *Client) RenameNoReplaceContext(ctx context.Context, path, newName string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	path = strings.ReplaceAll(path, "\\", "/")
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
@@ -504,7 +561,7 @@ func (c *Client) RenameNoReplace(path, newName string) error {
 		Overwrite bool   `json:"overwrite"`
 	}{Path: path, Name: newName}
 	result := &Resp[any]{}
-	req := c.client.R().SetBody(data).SetMethod(http.MethodPost).SetResult(result)
+	req := c.client.R().SetContext(ctx).SetBody(data).SetMethod(http.MethodPost).SetResult(result)
 	if _, err := c.doRequest("/api/fs/rename", req, MakeRequestConfig(0, 0, 0)); err != nil {
 		return err
 	}
@@ -514,7 +571,16 @@ func (c *Client) RenameNoReplace(path, newName string) error {
 	return nil
 }
 
+// Rename 重命名文件或目录；需要响应取消时请使用 RenameContext。
 func (c *Client) Rename(path, oldName, newName string) error {
+	return c.RenameContext(context.Background(), path, oldName, newName)
+}
+
+// RenameContext 重命名文件或目录并响应调用方取消。
+func (c *Client) RenameContext(ctx context.Context, path, oldName, newName string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	path = strings.ReplaceAll(path, "\\", "/")
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
@@ -539,7 +605,7 @@ func (c *Client) Rename(path, oldName, newName string) error {
 		},
 	}
 	result := &Resp[any]{}
-	req := c.client.R().SetBody(reqData).SetMethod(http.MethodPost).SetResult(result)
+	req := c.client.R().SetContext(ctx).SetBody(reqData).SetMethod(http.MethodPost).SetResult(result)
 	_, err := c.doRequest("/api/fs/batch_rename", req, nil)
 	if err != nil {
 		return err
@@ -562,6 +628,9 @@ func (c *Client) DelContext(ctx context.Context, path string, names []string) er
 }
 
 func (c *Client) deleteFiles(ctx context.Context, path string, names []string, options *RequestConfig) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	path = strings.ReplaceAll(path, "\\", "/")
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path

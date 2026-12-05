@@ -1,6 +1,7 @@
 package synccron
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -32,11 +33,11 @@ func selectScheduledEmbySyncMode(config *models.EmbyConfig, now time.Time) strin
 	return models.EmbySyncModeFull
 }
 
-var performScheduledMediaLibrarySync = func(kind models.MediaServerType, mode string) (int, error) {
+var performScheduledMediaLibrarySync = func(ctx context.Context, kind models.MediaServerType, mode string) (int, error) {
 	if mode == models.EmbySyncModeFull {
-		return emby.PerformMediaLibrarySync(kind)
+		return emby.PerformMediaLibrarySyncContext(ctx, kind)
 	}
-	return emby.PerformMediaLibraryIncrementalSync(kind)
+	return emby.PerformMediaLibraryIncrementalSyncContext(ctx, kind)
 }
 
 var mediaLibraryCronEntries = make(map[models.MediaServerType]cron.EntryID)
@@ -82,14 +83,25 @@ func updateMediaLibraryCronLocked(kind models.MediaServerType) error {
 	if !enabled {
 		return nil
 	}
+	jobCtx := ensureGlobalCronContextLocked()
 	entry, err := GlobalCron.AddFunc(config.SyncCron, func() {
+		if jobCtx.Err() != nil {
+			return
+		}
 		config, err := models.ReadMediaLibraryConfigSnapshot(kind)
 		if err != nil || db.IsMaintenance(db.Db) || !config.Enabled || config.SyncEnabled != 1 || config.EmbyUrl == "" || config.EmbyApiKey == "" {
 			return
 		}
-		_, err = performScheduledMediaLibrarySync(kind, selectScheduledEmbySyncMode(config, time.Now()))
-		if err != nil {
-			helpers.AppLogger.Warnf("%s 定时同步失败：%v", kind.DisplayName(), err)
+		if jobCtx.Err() != nil {
+			return
+		}
+		_, err = performScheduledMediaLibrarySync(jobCtx, kind, selectScheduledEmbySyncMode(config, time.Now()))
+		if err != nil && helpers.AppLogger != nil {
+			if jobCtx.Err() != nil || errors.Is(err, context.Canceled) {
+				helpers.AppLogger.Infof("%s 定时同步已取消：%v", kind.DisplayName(), err)
+			} else {
+				helpers.AppLogger.Warnf("%s 定时同步失败：%v", kind.DisplayName(), err)
+			}
 		}
 	})
 	if err == nil {

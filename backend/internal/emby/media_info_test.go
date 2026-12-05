@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -144,5 +145,81 @@ func TestCollectMediaLibraryInfoUsesMainStreamAndPreservesManualScope(t *testing
 	}
 	if !foundSecond {
 		t.Fatal("manual extraction must retain all-libraries scope")
+	}
+}
+
+func TestStartParseMediaLibraryInfoStopAndShutdown(t *testing.T) {
+	setupMediaInfoTestDB(t)
+	t.Cleanup(func() {
+		_ = StopParseMediaLibraryInfo(context.Background())
+		mediaInfoLifecycle.mu.Lock()
+		mediaInfoLifecycle.stopped = false
+		mediaInfoLifecycle.shutdown = false
+		mediaInfoLifecycle.mu.Unlock()
+		embyMediaInfoRunning.Store(0)
+	})
+
+	entered, cancelled := make(chan struct{}), make(chan struct{})
+	var enteredOnce, cancelledOnce sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/System/Info/Public") {
+			fmt.Fprint(w, `{"Id":"original","ProductName":"Emby Server"}`)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/emby/Users") {
+			fmt.Fprint(w, `[{"Id":"player","Policy":{"EnableAllFolders":true,"EnableMediaPlayback":true}}]`)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/emby/Library/MediaFolders") {
+			fmt.Fprint(w, `{"Items":[{"Id":"first","Name":"first"}]}`)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/emby/Users/player/Items") {
+			enteredOnce.Do(func() { close(entered) })
+			<-r.Context().Done()
+			cancelledOnce.Do(func() { close(cancelled) })
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	config := models.EmbyConfig{Enabled: true, EmbyUrl: server.URL, EmbyApiKey: "key"}
+	if err := db.Db.Create(&config).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := StartParseMediaLibraryInfo(models.MediaServerEmby); err != nil {
+		t.Fatalf("StartParseMediaLibraryInfo() error = %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("media info scan did not enter /Items request")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := StopParseMediaLibraryInfo(ctx); err != nil {
+		t.Fatalf("StopParseMediaLibraryInfo() error = %v", err)
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("StopParseMediaLibraryInfo() did not cancel in-flight scan")
+	}
+	if embyMediaInfoRunning.Load() != 0 {
+		t.Fatal("StopParseMediaLibraryInfo() returned before running flag cleared")
+	}
+	if err := StartParseMediaLibraryInfo(models.MediaServerEmby); !errors.Is(err, ErrMediaLibraryUnavailable) {
+		t.Fatalf("stopped media info accepted new scan: %v", err)
+	}
+
+	ResumeParseMediaLibraryInfo()
+	if err := ShutdownParseMediaLibraryInfo(ctx); err != nil {
+		t.Fatalf("ShutdownParseMediaLibraryInfo() error = %v", err)
+	}
+	ResumeParseMediaLibraryInfo()
+	if err := StartParseMediaLibraryInfo(models.MediaServerEmby); !errors.Is(err, ErrMediaLibraryUnavailable) {
+		t.Fatalf("shutdown media info reopened admission: %v", err)
 	}
 }

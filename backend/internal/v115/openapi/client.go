@@ -175,12 +175,20 @@ func (c *OpenClient) setAuthTokenIfCurrent(expectedToken, expectedRefreshToken, 
 func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestConfig, secrets ...string) (response *resty.Response, data *RespBase[json.RawMessage], err error) {
 	credentials := c.credentialSnapshot()
 	logSecrets := append([]string{credentials.accessToken, credentials.refreshToken}, secrets...)
-	req.SetContext(context.WithValue(req.Context(), requestLogSecretsContextKey{}, append([]string(nil), logSecrets...)))
+	ctx := req.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx = context.WithValue(ctx, requestLogSecretsContextKey{}, append([]string(nil), logSecrets...))
+	req.SetContext(ctx)
 	var lastRequest *RequestResponse
 	defer func() {
 		c.logRequestFailure(req.Method, url, lastRequest, requestLogFailureCause(lastRequest, err), logSecrets...)
 		err = helpers.WithLogSecrets(err, logSecrets...)
 	}()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	// 设置超时时间
 	req.SetTimeout(options.Timeout)
 	// 设置默认头
@@ -190,6 +198,9 @@ func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestC
 
 	var lastErr error
 	for attempt := 0; attempt <= options.MaxRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		// 使用全局队列执行器处理请求
 		executor := GetGlobalExecutor()
 		respChan := make(chan *RequestResponse, 1)
@@ -202,7 +213,7 @@ func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestC
 			BypassRateLimit: options.BypassRateLimit,
 			ResponseChan:    respChan,
 			CreatedAt:       time.Now(),
-			Ctx:             context.Background(),
+			Ctx:             ctx,
 			logSecrets:      logSecrets,
 		}
 
@@ -210,8 +221,19 @@ func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestC
 		executor.EnqueueRequest(queuedReq)
 
 		// 等待响应
-		queueResp := <-respChan
+		var queueResp *RequestResponse
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case queueResp = <-respChan:
+		}
 		lastRequest = queueResp
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		if queueResp == nil {
+			return nil, nil, fmt.Errorf("115 请求未返回结果")
+		}
 
 		if queueResp.Error == nil && queueResp.RespData != nil {
 			// 请求成功，转换为 RespBase 格式
@@ -275,7 +297,9 @@ func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestC
 		if attempt < options.MaxRetries && lastErr != nil {
 			helpers.V115Log.Warnf("%s %s 请求失败，错误类型=%T", req.Method, url, lastErr)
 			helpers.V115Log.Warnf("%s %s 请求失败，%.0f 秒后重试（第 %d 次尝试）", req.Method, url, options.RetryDelay.Seconds(), attempt+1)
-			time.Sleep(options.RetryDelay)
+			if err := sleepWithTimer(ctx, options.RetryDelay); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	return nil, nil, lastErr
@@ -386,14 +410,18 @@ func (c *OpenClient) doAuthRequest(ctx context.Context, url string, req *resty.R
 			return queueResp.Response, queueResp.RespBytes, lastErr
 		}
 
-		// 如果是限流错误，不重试
+		// 如果是限流错误，仅在仍有重试额度时等待 1 分钟后再重试
 		if queueResp.IsThrottled {
-			helpers.V115Log.Warn("检测到限流，等待 1 分钟后重试")
-			// 等待 1 分钟后重试
-			if err := sleepWithTimer(ctx, time.Minute); err != nil {
-				return nil, nil, err
+			if attempt < options.MaxRetries {
+				helpers.V115Log.Warn("检测到限流，等待 1 分钟后重试")
+				// 等待 1 分钟后重试
+				if err := sleepWithTimer(ctx, time.Minute); err != nil {
+					return nil, nil, err
+				}
+				continue
 			}
-			continue
+			lastRespBytes = queueResp.RespBytes
+			break
 		}
 
 		// 其他错误开始重试

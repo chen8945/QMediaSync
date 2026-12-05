@@ -21,7 +21,7 @@ func prepareEmbyIndex(ctx context.Context, client *embyclientrestgo.Client, conf
 	if err != nil {
 		return models.EmbyIndexToken{MediaServerType: config.MediaServerType}, err
 	}
-	return models.BeginEmbyIndexRead(serverID, config)
+	return models.BeginEmbyIndexReadContext(ctx, serverID, config)
 }
 
 // prepareEmbyIndexForSync 在全量或增量同步开始前恢复真实存活项的暂定删除屏障。

@@ -1,6 +1,7 @@
 package baidupan
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -189,4 +190,75 @@ func TestRefreshTokenMissingCredentialFieldsRetries(t *testing.T) {
 	if got := requests.Load(); got != int32(refreshRetryCount+1) {
 		t.Fatalf("缺少凭据字段应请求内重试共 %d 次，实际 %d 次", refreshRetryCount+1, got)
 	}
+}
+
+func TestRefreshTokenContextCancelsWaitAndRequest(t *testing.T) {
+	t.Run("cancel_during_retry_wait", func(t *testing.T) {
+		setupRefreshRelayTest(t, nil)
+		refreshRetryDelay = 5 * time.Second
+		oldClient := refreshTokenHTTPClient
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var attempts atomic.Int32
+		refreshTokenHTTPClient = &http.Client{Timeout: 5 * time.Second, Transport: &failingRefreshTransport{
+			networkErr: errors.New("temporary network error"),
+		}}
+		// 首轮失败后立即取消，确保不等待 5 秒重试延时。
+		transport := &failingRefreshTransport{networkErr: errors.New("temporary network error")}
+		refreshTokenHTTPClient = &http.Client{Timeout: 5 * time.Second, Transport: roundTripFuncTest(func(req *http.Request) (*http.Response, error) {
+			if attempts.Add(1) == 1 {
+				go func() {
+					time.Sleep(10 * time.Millisecond)
+					cancel()
+				}()
+			}
+			return transport.RoundTrip(req)
+		})}
+		t.Cleanup(func() { refreshTokenHTTPClient = oldClient })
+
+		started := time.Now()
+		_, err := RefreshTokenContext(ctx, 1, "old-refresh-token")
+		if !errors.Is(err, context.Canceled) || time.Since(started) >= time.Second {
+			t.Fatalf("取消重试等待失败：elapsed=%v err=%v", time.Since(started), err)
+		}
+		if attempts.Load() != 1 {
+			t.Fatalf("取消后不应继续重试：attempts=%d", attempts.Load())
+		}
+	})
+
+	t.Run("cancel_in_flight_request", func(t *testing.T) {
+		setupRefreshRelayTest(t, nil)
+		oldClient := refreshTokenHTTPClient
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		entered := make(chan struct{})
+		refreshTokenHTTPClient = &http.Client{Timeout: 30 * time.Second, Transport: roundTripFuncTest(func(req *http.Request) (*http.Response, error) {
+			close(entered)
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})}
+		t.Cleanup(func() { refreshTokenHTTPClient = oldClient })
+
+		result := make(chan error, 1)
+		go func() {
+			_, err := RefreshTokenContext(ctx, 1, "old-refresh-token")
+			result <- err
+		}()
+		<-entered
+		cancel()
+		select {
+		case err := <-result:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("取消在途刷新请求错误不符：%v", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("取消在途刷新请求未及时返回")
+		}
+	})
+}
+
+type roundTripFuncTest func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFuncTest) RoundTrip(r *http.Request) (*http.Response, error) {
+	return fn(r)
 }

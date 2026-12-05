@@ -27,6 +27,8 @@ type QueueExecutor struct {
 	lifecycleMu sync.Mutex
 	// 请求队列通道，缓冲 100
 	requestQueue chan *QueuedRequest
+	// 绕过速率限制的快速通道，避免播放等请求被普通限流或配额等待阻塞。
+	bypassQueue chan *QueuedRequest
 	// Worker 数量
 	workerCount int
 	// 是否正在运行
@@ -85,6 +87,7 @@ func NewQueueExecutor(qps, qpm, qph int) *QueueExecutor {
 
 	executor := &QueueExecutor{
 		requestQueue:    make(chan *QueuedRequest, 100), // 缓冲 100
+		bypassQueue:     make(chan *QueuedRequest, 100),
 		workerCount:     workerCount,
 		throttleManager: NewThrottleManager(),
 		stats:           NewRequestStats(10000),
@@ -160,23 +163,33 @@ func (qe *QueueExecutor) startLocked() {
 		return
 	}
 	qe.running = true
-	// 检查 requestQueue 通道是否已关闭，若已关闭则重新创建
+	// 检查 requestQueue 和 bypassQueue 通道是否已关闭，若已关闭则重新创建
 	if qe.requestQueue == nil {
 		qe.requestQueue = make(chan *QueuedRequest, 100)
 	}
+	if qe.bypassQueue == nil {
+		qe.bypassQueue = make(chan *QueuedRequest, 100)
+	}
 	queue := qe.requestQueue
+	bypassQueue := qe.bypassQueue
 	workerCount := qe.workerCount
+	bypassWorkerCount := min(max(workerCount, 1), 4)
 	qpsConfig := qe.qpsConfig
 	qpmConfig := qe.qpmConfig
 	qphConfig := qe.qphConfig
 
-	helpers.V115Log.Infof("启动 115 开放平台队列执行器，Worker 数量：%d，QPS：%d，QPM：%d，QPH：%d",
-		workerCount, qpsConfig, qpmConfig, qphConfig)
+	helpers.V115Log.Infof("启动 115 开放平台队列执行器，Worker 数量：%d（快速通道：%d），QPS：%d，QPM：%d，QPH：%d",
+		workerCount, bypassWorkerCount, qpsConfig, qpmConfig, qphConfig)
 
 	// 启动 Worker
 	for i := range workerCount {
 		qe.workerWG.Add(1)
 		go qe.worker(i, queue)
+	}
+	// 启动独立快速通道 Worker，防止播放等高优先级请求在普通队列中饿死。
+	for i := range bypassWorkerCount {
+		qe.workerWG.Add(1)
+		go qe.worker(workerCount+i, bypassQueue)
 	}
 	qe.Unlock()
 }
@@ -196,15 +209,22 @@ func (qe *QueueExecutor) stopLocked() {
 	}
 	qe.running = false
 	requestQueue := qe.requestQueue
+	bypassQueue := qe.bypassQueue
 	qe.requestQueue = nil
+	qe.bypassQueue = nil
 
 	helpers.V115Log.Infof("停止 115 开放平台队列执行器")
 	qe.Unlock()
 
-	// 关闭队列通道，worker 会处理完已入队的缓冲请求后退出。
-	if requestQueue != nil {
+	// 等待已取得队列快照的入队者完成发送后再关闭队列通道，worker 会排空已入队请求后退出。
+	if requestQueue != nil || bypassQueue != nil {
 		qe.enqueueWG.Wait()
-		close(requestQueue)
+		if requestQueue != nil {
+			close(requestQueue)
+		}
+		if bypassQueue != nil {
+			close(bypassQueue)
+		}
 	}
 	qe.workerWG.Wait()
 }
@@ -267,16 +287,6 @@ func (qe *QueueExecutor) handleRequest(req *QueuedRequest) {
 		if err := qphLimiter.Wait(req.Ctx); err != nil {
 			replyRequestError(req, fmt.Errorf("QPH 限制错误：%w", err))
 			return
-		}
-	} else {
-		// 播放请求：只检查限流状态，不检查速率限制
-		// 但仍然等待限流恢复
-		if qe.throttleManager.IsThrottled() {
-			if req.Playback {
-				replyRequestError(req, NewOpenAPIError(REQUEST_MAX_LIMIT_CODE, "115 接口正在限流"))
-				return
-			}
-			qe.throttleManager.WaitThrottleRecovery(req.Ctx)
 		}
 	}
 	if err := req.Ctx.Err(); err != nil {
@@ -573,25 +583,36 @@ func replyRequestError(req *QueuedRequest, err error) {
 
 // EnqueueRequest 将请求加入队列，队列满时允许请求上下文取消等待。
 func (qe *QueueExecutor) EnqueueRequest(req *QueuedRequest) {
+	if req == nil {
+		return
+	}
 	qe.Lock()
-	if !qe.running || qe.requestQueue == nil {
+	targetQueue := qe.requestQueue
+	if req.BypassRateLimit {
+		targetQueue = qe.bypassQueue
+	}
+	if !qe.running || targetQueue == nil {
 		qe.Unlock()
-		if req == nil || !isPreloadOperation(req.Ctx) {
+		if !isPreloadOperation(req.Ctx) {
 			helpers.V115Log.Error("队列执行器未启动")
 		}
-		if req != nil && req.ResponseChan != nil {
+		if req.ResponseChan != nil {
 			replyRequestError(req, fmt.Errorf("队列执行器未启动"))
 		}
 		return
 	}
+	if req.Playback && qe.throttleManager.IsThrottled() {
+		qe.Unlock()
+		replyRequestError(req, NewOpenAPIError(REQUEST_MAX_LIMIT_CODE, "115 接口正在限流"))
+		return
+	}
 
-	requestQueue := qe.requestQueue
 	qe.enqueueWG.Add(1)
 	qe.Unlock()
 	defer qe.enqueueWG.Done()
 
 	select {
-	case requestQueue <- req:
+	case targetQueue <- req:
 	case <-req.Ctx.Done():
 		replyRequestError(req, req.Ctx.Err())
 	}

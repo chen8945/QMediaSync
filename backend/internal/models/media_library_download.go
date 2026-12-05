@@ -52,6 +52,17 @@ func runnableDownloadTaskQuery(query *gorm.DB) *gorm.DB {
 
 // AddDownloadTaskFromMediaLibrary 保存可证明的原服务器身份，执行时再核验本端当前连接。
 func AddDownloadTaskFromMediaLibrary(config *EmbyConfig, serverID, itemID, itemName string) error {
+	return AddDownloadTaskFromMediaLibraryContext(context.Background(), config, serverID, itemID, itemName)
+}
+
+// AddDownloadTaskFromMediaLibraryContext 支持取消上下文地创建媒体信息提取下载任务。
+func AddDownloadTaskFromMediaLibraryContext(ctx context.Context, config *EmbyConfig, serverID, itemID, itemName string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if config == nil {
 		return errors.New("媒体库配置不存在")
 	}
@@ -70,7 +81,7 @@ func AddDownloadTaskFromMediaLibrary(config *EmbyConfig, serverID, itemID, itemN
 		APIKey  string
 	}
 	kind := string(config.MediaServerType)
-	if err := db.Db.Table(mediaLibraryConfigTable(config.MediaServerType)).
+	if err := db.Db.WithContext(ctx).Table(mediaLibraryConfigTable(config.MediaServerType)).
 		Select("enabled, " + kind + "_url AS url, " + kind + "_api_key AS api_key").
 		Order("id ASC").Take(&current).Error; err != nil {
 		return err
@@ -81,6 +92,9 @@ func AddDownloadTaskFromMediaLibrary(config *EmbyConfig, serverID, itemID, itemN
 	if current.URL != config.EmbyUrl || current.APIKey != config.EmbyApiKey {
 		return errors.New("媒体库连接在提取扫描期间发生变化")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	task := &DbDownloadTask{
 		Source: DownloadSource(config.MediaServerType + "_media"), SourceType: SourceType(config.MediaServerType + "_media"),
 		MediaServerID: serverID, EmbyItemId: itemID, FileName: itemName, Status: DownloadStatusPending,
@@ -88,7 +102,7 @@ func AddDownloadTaskFromMediaLibrary(config *EmbyConfig, serverID, itemID, itemN
 	if existing := findActiveDownloadTaskByDeduplicationKeys(task); existing != nil {
 		return activeDownloadTaskExistsError(existing)
 	}
-	if err := createDownloadTaskWithDB(db.Db, task); err != nil {
+	if err := createDownloadTaskWithDB(db.Db.WithContext(ctx), task); err != nil {
 		return err
 	}
 	publishDownloadQueueChanged(task, "created")

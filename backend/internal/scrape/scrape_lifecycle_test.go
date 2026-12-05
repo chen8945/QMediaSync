@@ -44,6 +44,43 @@ func TestCompletedScrapeCancelsOwnedContext(t *testing.T) {
 	}
 }
 
+func TestRollbackDoesNotMarkScrapePathRunningOrLeakContext(t *testing.T) {
+	setupRenameTemplateTestDB(t)
+	root := t.TempDir()
+	path := &models.ScrapePath{
+		SourceType: models.SourceTypeLocal, MediaType: models.MediaTypeMovie,
+		SourcePath: root, SourcePathId: root, DestPath: root, DestPathId: root,
+		ScrapeType: models.ScrapeTypeOnlyRename, MaxThreads: 1,
+	}
+	if err := db.Db.Create(path).Error; err != nil {
+		t.Fatal(err)
+	}
+	file := &models.ScrapeMediaFile{
+		ScrapePathId: path.ID, MediaType: models.MediaTypeOther,
+		Status: models.ScrapeMediaStatusRollbacking,
+	}
+	if err := db.Db.Create(file).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	scraper := NewScrape(path)
+	if err := scraper.Rollback(file); err != nil {
+		t.Fatalf("Rollback() error = %v", err)
+	}
+	var refreshed models.ScrapePath
+	if err := db.Db.First(&refreshed, path.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.IsScraping || path.IsRunning() {
+		t.Fatalf("Rollback() left scrape path running: db=%v mem=%v", refreshed.IsScraping, path.IsRunning())
+	}
+	select {
+	case <-scraper.ctx.Done():
+	default:
+		t.Fatal("Rollback() leaked child context without calling ctxCancel")
+	}
+}
+
 func TestMovieReleaseDateFailureAndCancellation(t *testing.T) {
 	for _, canceled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("canceled=%t", canceled), func(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -64,12 +65,155 @@ func SetMediaLibrarySyncRunning(kind models.MediaServerType, running bool) error
 	return nil
 }
 
+type mediaTaskLifecycle struct {
+	mu          sync.Mutex
+	stopped     bool
+	shutdown    bool
+	ctx         context.Context
+	cancel      context.CancelFunc
+	wg          *sync.WaitGroup
+	draining    []chan struct{}
+	activeKinds map[models.MediaServerType]bool
+}
+
+func (l *mediaTaskLifecycle) ensureRunningLocked() (context.Context, *sync.WaitGroup) {
+	if l.ctx == nil {
+		l.ctx, l.cancel = context.WithCancel(context.Background())
+		l.wg = &sync.WaitGroup{}
+	}
+	return l.ctx, l.wg
+}
+
+func (l *mediaTaskLifecycle) stop(ctx context.Context, permanent bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	l.mu.Lock()
+	l.stopped = true
+	if permanent {
+		l.shutdown = true
+	}
+	cancel := l.cancel
+	wg := l.wg
+	if wg != nil {
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		l.draining = append(l.draining, done)
+	}
+	l.cancel = nil
+	l.ctx = nil
+	l.wg = nil
+	draining := slices.Clone(l.draining)
+	l.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	for _, done := range draining {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	l.mu.Lock()
+	l.draining = slices.DeleteFunc(l.draining, func(ch chan struct{}) bool {
+		select {
+		case <-ch:
+			return true
+		default:
+			return false
+		}
+	})
+	l.mu.Unlock()
+	return nil
+}
+
+func (l *mediaTaskLifecycle) resume() {
+	l.mu.Lock()
+	if !l.shutdown {
+		l.stopped = false
+	}
+	l.mu.Unlock()
+}
+
+var manualMediaSyncLifecycle mediaTaskLifecycle
+
+// StartManualMediaLibrarySync 启动受生命周期管理的手动媒体库条目同步，停止或关闭期间拒绝新任务。
+func StartManualMediaLibrarySync(kind models.MediaServerType) error {
+	if err := kind.Validate(); err != nil {
+		return err
+	}
+	manualMediaSyncLifecycle.mu.Lock()
+	if manualMediaSyncLifecycle.stopped || manualMediaSyncLifecycle.shutdown {
+		manualMediaSyncLifecycle.mu.Unlock()
+		return ErrMediaLibraryUnavailable
+	}
+	if IsMediaLibrarySyncRunning(kind) || manualMediaSyncLifecycle.activeKinds[kind] {
+		manualMediaSyncLifecycle.mu.Unlock()
+		return ErrEmbySyncBusy
+	}
+	ctx, wg := manualMediaSyncLifecycle.ensureRunningLocked()
+	if manualMediaSyncLifecycle.activeKinds == nil {
+		manualMediaSyncLifecycle.activeKinds = make(map[models.MediaServerType]bool)
+	}
+	manualMediaSyncLifecycle.activeKinds[kind] = true
+	wg.Add(1)
+	manualMediaSyncLifecycle.mu.Unlock()
+
+	go func() {
+		defer func() {
+			manualMediaSyncLifecycle.mu.Lock()
+			delete(manualMediaSyncLifecycle.activeKinds, kind)
+			manualMediaSyncLifecycle.mu.Unlock()
+			wg.Done()
+		}()
+		if _, err := PerformMediaLibrarySyncContext(ctx, kind); err != nil && helpers.AppLogger != nil {
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+				helpers.AppLogger.Infof("%s 手动条目同步已取消：%v", kind.DisplayName(), err)
+			} else {
+				helpers.AppLogger.Warnf("%s 条目同步失败：%v", kind.DisplayName(), err)
+			}
+		}
+	}()
+	return nil
+}
+
+// StopManualMediaLibrarySync 停止接收新的手动媒体库同步，取消并等待在途手动同步退出。
+func StopManualMediaLibrarySync(ctx context.Context) error {
+	return manualMediaSyncLifecycle.stop(ctx, false)
+}
+
+// ShutdownManualMediaLibrarySync 永久停止手动媒体库同步并等待在途任务退出。
+func ShutdownManualMediaLibrarySync(ctx context.Context) error {
+	return manualMediaSyncLifecycle.stop(ctx, true)
+}
+
+// ResumeManualMediaLibrarySync 在未永久关闭时恢复手动媒体库同步受理。
+func ResumeManualMediaLibrarySync() {
+	manualMediaSyncLifecycle.resume()
+}
+
 // PerformEmbySync 全量同步 Emby 条目到本地数据库。
 func PerformEmbySync() (int, error) { return PerformMediaLibrarySync(models.MediaServerEmby) }
 
 // PerformMediaLibrarySync 同步所属端的全部条目。
-func PerformMediaLibrarySync(kind models.MediaServerType) (result int, err error) {
+func PerformMediaLibrarySync(kind models.MediaServerType) (int, error) {
+	return PerformMediaLibrarySyncContext(context.Background(), kind)
+}
+
+// PerformMediaLibrarySyncContext 同步所属端的全部条目，并支持通过 ctx 取消远端请求和流水线。
+func PerformMediaLibrarySyncContext(ctx context.Context, kind models.MediaServerType) (result int, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := kind.Validate(); err != nil {
+		return 0, err
+	}
+	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	startedAt := time.Now()
@@ -124,10 +268,10 @@ func PerformMediaLibrarySync(kind models.MediaServerType) (result int, err error
 	}()
 
 	client := config.Client()
-	if _, err = client.GetServerID(context.Background()); err != nil {
+	if _, err = client.GetServerID(ctx); err != nil {
 		return 0, err
 	}
-	users, err := client.GetUsersWithAllLibrariesAccess()
+	users, err := client.GetUsersWithAllLibrariesAccessContext(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -135,14 +279,14 @@ func PerformMediaLibrarySync(kind models.MediaServerType) (result int, err error
 		return 0, errors.New("没有找到可访问全部媒体库的媒体服务器用户")
 	}
 
-	libs, err := client.GetAllMediaLibraries()
+	libs, err := client.GetAllMediaLibrariesContext(ctx)
 	if err != nil {
 		return 0, err
 	}
 	if len(libs) == 0 {
 		return 0, errors.New("未获取到任何媒体库")
 	}
-	if err := models.UpsertEmbyLibraries(kind, libs); err != nil {
+	if err := models.UpsertEmbyLibrariesContext(ctx, kind, libs); err != nil {
 		return 0, err
 	}
 
@@ -176,7 +320,7 @@ func PerformMediaLibrarySync(kind models.MediaServerType) (result int, err error
 		}
 	}
 
-	token, _, err = prepareEmbyIndexForSync(context.Background(), client, config)
+	token, _, err = prepareEmbyIndexForSync(ctx, client, config)
 	if err != nil {
 		return 0, err
 	}
@@ -190,19 +334,33 @@ func PerformMediaLibrarySync(kind models.MediaServerType) (result int, err error
 	handled := make(map[string]bool)
 	var runErrors []error
 	for _, lib := range libs {
-		count, gerr := syncEmbyLibrary(context.Background(), client,
+		if err := ctx.Err(); err != nil {
+			runErrors = append(runErrors, fmt.Errorf("媒体库 %s 同步失败：%w", lib.ID, err))
+			break
+		}
+		count, gerr := syncEmbyLibrary(ctx, client,
 			embyclientrestgo.EmbyItemsQuery{LibraryID: lib.ID, Fields: embyIncrementalFields},
 			lib.Name, syncRunID, lastSeenAt, token, handled)
 		processed += count
 		if gerr == nil {
-			gerr = models.CleanupEmbyLibrarySnapshot(token, lib.ID, syncRunID)
+			if err := ctx.Err(); err != nil {
+				gerr = err
+			} else {
+				gerr = models.CleanupEmbyLibrarySnapshotContext(ctx, token, lib.ID, syncRunID)
+			}
 		}
 		if gerr != nil {
 			runErrors = append(runErrors, fmt.Errorf("媒体库 %s 同步失败：%w", lib.ID, gerr))
+			if ctx.Err() != nil {
+				break
+			}
 		}
 	}
 	if len(runErrors) > 0 {
 		return int(processed), errors.Join(runErrors...)
+	}
+	if err := ctx.Err(); err != nil {
+		return int(processed), err
 	}
 	completed = true
 	return int(processed), nil
@@ -226,8 +384,19 @@ func PerformEmbyIncrementalSync() (int, error) {
 }
 
 // PerformMediaLibraryIncrementalSync 增量同步所属端的条目。
-func PerformMediaLibraryIncrementalSync(kind models.MediaServerType) (result int, err error) {
+func PerformMediaLibraryIncrementalSync(kind models.MediaServerType) (int, error) {
+	return PerformMediaLibraryIncrementalSyncContext(context.Background(), kind)
+}
+
+// PerformMediaLibraryIncrementalSyncContext 增量同步所属端的条目，并支持通过 ctx 取消远端请求和流水线。
+func PerformMediaLibraryIncrementalSyncContext(ctx context.Context, kind models.MediaServerType) (result int, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := kind.Validate(); err != nil {
+		return 0, err
+	}
+	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	startedAt := time.Now()
@@ -276,14 +445,14 @@ func PerformMediaLibraryIncrementalSync(kind models.MediaServerType) (result int
 	}()
 
 	client := config.Client()
-	if _, err = client.GetServerID(context.Background()); err != nil {
+	if _, err = client.GetServerID(ctx); err != nil {
 		return 0, err
 	}
-	libs, err := client.GetAllMediaLibraries()
+	libs, err := client.GetAllMediaLibrariesContext(ctx)
 	if err != nil {
 		return 0, err
 	}
-	if err := models.UpsertEmbyLibraries(kind, libs); err != nil {
+	if err := models.UpsertEmbyLibrariesContext(ctx, kind, libs); err != nil {
 		return 0, err
 	}
 	if config.SyncAllLibraries == 0 {
@@ -306,7 +475,7 @@ func PerformMediaLibraryIncrementalSync(kind models.MediaServerType) (result int
 	}
 
 	var recoveredSurvivors bool
-	token, recoveredSurvivors, err = prepareEmbyIndexForSync(context.Background(), client, config)
+	token, recoveredSurvivors, err = prepareEmbyIndexForSync(ctx, client, config)
 	if err != nil {
 		return 0, err
 	}
@@ -317,8 +486,11 @@ func PerformMediaLibraryIncrementalSync(kind models.MediaServerType) (result int
 	}
 	handledItemIDs := make(map[string]bool)
 	for _, lib := range libs {
+		if err := ctx.Err(); err != nil {
+			return int(processed), err
+		}
 		count, gerr := syncEmbyLibrary(
-			context.Background(), client,
+			ctx, client,
 			embyclientrestgo.EmbyItemsQuery{
 				LibraryID:         lib.ID,
 				Limit:             100,
@@ -335,6 +507,9 @@ func PerformMediaLibraryIncrementalSync(kind models.MediaServerType) (result int
 		if gerr != nil {
 			return int(processed), gerr
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return int(processed), err
 	}
 	completed = true
 	return int(processed), nil

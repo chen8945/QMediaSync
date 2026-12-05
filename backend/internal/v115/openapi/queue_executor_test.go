@@ -445,3 +445,71 @@ func TestQueueExecutorRejectsHTTPFailureDespiteSuccessBody(t *testing.T) {
 		})
 	}
 }
+
+func TestBypassRateLimitDoesNotStarveBehindBlockedNormalWorkers(t *testing.T) {
+	ensureOpenAPITestLoggers()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"state":true,"code":0,"data":{}}`)
+	}))
+	t.Cleanup(server.Close)
+
+	executor := NewQueueExecutor(100, 1, 6000)
+	executor.workerCount = 2
+	// 耗尽唯一配额，使普通 worker 阻塞在 qpmLimiter.Wait 上。
+	if !executor.qpmLimiter.Allow() {
+		t.Fatal("无法耗尽测试 QPM 配额")
+	}
+	executor.Start()
+	t.Cleanup(executor.Stop)
+
+	blockedCtx, cancelBlocked := context.WithCancel(t.Context())
+	defer cancelBlocked()
+
+	restyClient := resty.New()
+	t.Cleanup(func() { _ = restyClient.Close() })
+
+	// 占满全部普通 worker（以及额外排队项）
+	for range 4 {
+		req := restyClient.R().SetContext(blockedCtx)
+		req.Method = http.MethodGet
+		respChan := make(chan *RequestResponse, 1)
+		executor.EnqueueRequest(&QueuedRequest{
+			URL:          server.URL,
+			Method:       http.MethodGet,
+			Request:      req,
+			ResponseChan: respChan,
+			CreatedAt:    time.Now(),
+			Ctx:          blockedCtx,
+		})
+	}
+	// 让普通 worker 先领取任务并进入限速等待
+	time.Sleep(30 * time.Millisecond)
+
+	// 播放 / BypassRateLimit 请求必须走独立快速通道，在普通 worker 全被阻塞时仍立即成功。
+	playbackCtx, cancelPlayback := context.WithTimeout(t.Context(), time.Second)
+	defer cancelPlayback()
+	pbReq := restyClient.R().SetContext(playbackCtx)
+	pbReq.Method = http.MethodGet
+	pbRespChan := make(chan *RequestResponse, 1)
+	executor.EnqueueRequest(&QueuedRequest{
+		URL:             server.URL,
+		Method:          http.MethodGet,
+		Request:         pbReq,
+		BypassRateLimit: true,
+		Playback:        true,
+		ResponseChan:    pbRespChan,
+		CreatedAt:       time.Now(),
+		Ctx:             playbackCtx,
+	})
+
+	select {
+	case resp := <-pbRespChan:
+		if resp == nil || resp.Error != nil {
+			t.Fatalf("BypassRateLimit 请求被普通队列阻塞或失败：%#v", resp)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("BypassRateLimit 请求在普通 worker 阻塞时发生饿死")
+	}
+}

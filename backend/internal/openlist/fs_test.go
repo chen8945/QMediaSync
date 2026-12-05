@@ -432,3 +432,57 @@ func TestDelContextDoesNotAuthenticateAndReplay(t *testing.T) {
 		t.Fatal("cancelled deletion sent")
 	}
 }
+
+func TestContextMethodsPropagateCancellation(t *testing.T) {
+	previousLogger := helpers.OpenListLog
+	helpers.OpenListLog = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.OpenListLog = previousLogger })
+
+	for _, tc := range []struct {
+		name string
+		call func(context.Context, *Client) error
+	}{
+		{name: "FileDetailContext", call: func(ctx context.Context, c *Client) error { _, err := c.FileDetailContext(ctx, "/a"); return err }},
+		{name: "MkdirContext", call: func(ctx context.Context, c *Client) error { return c.MkdirContext(ctx, "/a") }},
+		{name: "MoveContext", call: func(ctx context.Context, c *Client) error { return c.MoveContext(ctx, "/a", "/b", []string{"f"}) }},
+		{name: "CopyContext", call: func(ctx context.Context, c *Client) error { return c.CopyContext(ctx, "/a", "/b", []string{"f"}) }},
+		{name: "RenameContext", call: func(ctx context.Context, c *Client) error { return c.RenameContext(ctx, "/a", "old", "new") }},
+		{name: "DelContext", call: func(ctx context.Context, c *Client) error { return c.DelContext(ctx, "/a", []string{"f"}) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				close(started)
+				select {
+				case <-r.Context().Done():
+				case <-time.After(3 * time.Second):
+				}
+			}))
+			defer server.Close()
+
+			c := NewTemporaryClient(server.URL, "", "", "token")
+			defer c.Close()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			result := make(chan error, 1)
+			go func() { result <- tc.call(ctx, c) }()
+
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s 未发起 HTTP 请求", tc.name)
+			}
+			cancel()
+			select {
+			case err := <-result:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("%s 期望取消错误，得到 %v", tc.name, err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s 未随 context 取消退出", tc.name)
+			}
+		})
+	}
+}

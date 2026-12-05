@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/robfig/cron/v3"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
@@ -51,26 +50,61 @@ func stopAllTasks(ctx context.Context) error {
 	if err := stopWebhookWorker(ctx); err != nil {
 		return fmt.Errorf("停止媒体服务器 Webhook 后台处理失败：%w", err)
 	}
+	var embyTaskMu sync.Mutex
+	var embyTaskErrs []error
+	var embyTaskWG sync.WaitGroup
+	for _, stopFn := range []func(context.Context) error{
+		emby.StopManualMediaLibrarySync,
+		emby.StopParseMediaLibraryInfo,
+	} {
+		embyTaskWG.Go(func() {
+			if err := stopFn(ctx); err != nil {
+				embyTaskMu.Lock()
+				embyTaskErrs = append(embyTaskErrs, err)
+				embyTaskMu.Unlock()
+			}
+		})
+	}
+	embyTaskWG.Wait()
+	if len(embyTaskErrs) > 0 {
+		return fmt.Errorf("停止媒体库后台任务失败：%w", errors.Join(embyTaskErrs...))
+	}
 	models.StopEmbyLibraryRefreshCoordinator()
+	// 先取消并等待 115 多端播放清理，避免每小时清理阻塞 GlobalCron.Stop() 耗尽恢复排空预算。
+	if err := playback.DefaultManager.Shutdown(ctx); err != nil {
+		return fmt.Errorf("等待 115 多端播放清理退出失败：%w", err)
+	}
 	if queue := synccron.GlobalNewSyncQueueManager; queue != nil {
 		if err := queue.StopAllContext(ctx); err != nil {
 			return fmt.Errorf("等待同步任务队列退出失败：%w", err)
 		}
 	}
-	for _, scheduler := range []*cron.Cron{synccron.SyncCron, synccron.GlobalCron, synccron.TokenCron} {
-		if scheduler == nil {
-			continue
-		}
+	if synccron.SyncCron != nil {
 		select {
-		case <-scheduler.Stop().Done():
+		case <-synccron.SyncCron.Stop().Done():
 		case <-ctx.Done():
 			return fmt.Errorf("等待定时任务退出失败：%w", ctx.Err())
 		}
 	}
 	select {
+	case <-synccron.StopGlobalCron().Done():
+	case <-ctx.Done():
+		return fmt.Errorf("等待定时任务退出失败：%w", ctx.Err())
+	}
+	select {
+	case <-synccron.StopTokenCron().Done():
+	case <-ctx.Done():
+		return fmt.Errorf("等待 Token 刷新定时任务退出失败：%w", ctx.Err())
+	}
+	select {
 	case <-synccron.StopScrapeCron().Done():
 	case <-ctx.Done():
 		return fmt.Errorf("等待刮削定时任务退出失败：%w", ctx.Err())
+	}
+	select {
+	case <-synccron.StopScrapeRollbackCron().Done():
+	case <-ctx.Done():
+		return fmt.Errorf("等待刮削回滚定时任务退出失败：%w", ctx.Err())
 	}
 	if models.GlobalDownloadQueue != nil {
 		if err := models.GlobalDownloadQueue.Shutdown(ctx); err != nil {
@@ -118,6 +152,8 @@ func startAllTasks() error {
 			return err
 		}
 	}
+	emby.ResumeManualMediaLibrarySync()
+	emby.ResumeParseMediaLibraryInfo()
 	models.InitEmbyLibraryRefreshCoordinator()
 	if err := startWebhookWorker(); err != nil {
 		return fmt.Errorf("恢复媒体服务器 Webhook 后台处理失败：%w", err)

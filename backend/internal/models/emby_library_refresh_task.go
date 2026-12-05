@@ -44,8 +44,9 @@ var embyRefreshCheckChan = make(chan struct{}, 1)
 var embyRefreshCoordinatorOnce sync.Once
 var embyRefreshCoordinatorState = struct {
 	sync.Mutex
-	stop chan struct{}
-	done chan struct{}
+	stop   chan struct{}
+	done   chan struct{}
+	cancel context.CancelFunc
 }{}
 var mediaRefreshExecutionLocks = map[MediaServerType]*sync.Mutex{MediaServerEmby: {}, MediaServerJellyfin: {}}
 var embyRefreshDownloadEventBatch = &downloadEventBatch{
@@ -1611,12 +1612,14 @@ func InitEmbyLibraryRefreshCoordinator() {
 	resetRefreshingEmbyLibraryRefreshTasks()
 	embyRefreshCoordinatorOnce.Do(func() { helpers.Subscribe(helpers.DownloadTaskStatusChangedEvent, HandleDownloadTaskStatusChanged) })
 	stop, done := make(chan struct{}), make(chan struct{})
-	embyRefreshCoordinatorState.stop, embyRefreshCoordinatorState.done = stop, done
+	ctx, cancel := context.WithCancel(context.Background())
+	embyRefreshCoordinatorState.stop, embyRefreshCoordinatorState.done, embyRefreshCoordinatorState.cancel = stop, done, cancel
 	go func() {
+		defer cancel()
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() { defer wg.Done(); runEmbyLibraryRefreshDownloadEventBatcher(stop) }()
-		go func() { defer wg.Done(); runEmbyLibraryRefreshScanner(stop) }()
+		go func() { defer wg.Done(); runEmbyLibraryRefreshScanner(ctx, stop) }()
 		wg.Wait()
 		close(done)
 	}()
@@ -1630,10 +1633,13 @@ func StopEmbyLibraryRefreshCoordinator() {
 	if embyRefreshCoordinatorState.stop == nil {
 		return
 	}
+	if embyRefreshCoordinatorState.cancel != nil {
+		embyRefreshCoordinatorState.cancel()
+	}
 	close(embyRefreshCoordinatorState.stop)
 	<-embyRefreshCoordinatorState.done
 	resetEmbyRefreshTimerState()
-	embyRefreshCoordinatorState.stop, embyRefreshCoordinatorState.done = nil, nil
+	embyRefreshCoordinatorState.stop, embyRefreshCoordinatorState.done, embyRefreshCoordinatorState.cancel = nil, nil, nil
 }
 
 func resetRefreshingEmbyLibraryRefreshTasks() {
@@ -1675,7 +1681,7 @@ func updatePendingEmbyRefreshTaskCheckResult(task *EmbyLibraryRefreshTask, now i
 	})
 }
 
-func runEmbyLibraryRefreshScanner(stop <-chan struct{}) {
+func runEmbyLibraryRefreshScanner(ctx context.Context, stop <-chan struct{}) {
 	ticker := time.NewTicker(time.Duration(DefaultEmbyRefreshScanSeconds) * time.Second)
 	defer ticker.Stop()
 	workers := map[MediaServerType]chan struct{}{MediaServerEmby: make(chan struct{}, 1), MediaServerJellyfin: make(chan struct{}, 1)}
@@ -1688,7 +1694,7 @@ func runEmbyLibraryRefreshScanner(stop <-chan struct{}) {
 					return
 				case <-wake:
 					if isMediaLibraryRefreshEnabled(kind) {
-						checkPendingMediaLibraryRefreshTasks(kind, nowUnix(), stop)
+						checkPendingMediaLibraryRefreshTasks(ctx, kind, nowUnix(), stop)
 					}
 					ScheduleNextEmbyLibraryRefreshCheck()
 				}
@@ -1753,12 +1759,15 @@ func CheckPendingEmbyLibraryRefreshTasks() {
 	}
 	var wg sync.WaitGroup
 	for _, kind := range kinds {
-		wg.Go(func() { checkPendingMediaLibraryRefreshTasks(kind, now, nil) })
+		wg.Go(func() { checkPendingMediaLibraryRefreshTasks(context.Background(), kind, now, nil) })
 	}
 	wg.Wait()
 }
 
-func checkPendingMediaLibraryRefreshTasks(kind MediaServerType, now int64, stop <-chan struct{}) {
+func checkPendingMediaLibraryRefreshTasks(ctx context.Context, kind MediaServerType, now int64, stop <-chan struct{}) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	lock := mediaRefreshExecutionLocks[kind]
 	if lock == nil || !lock.TryLock() {
 		return
@@ -1779,6 +1788,9 @@ func checkPendingMediaLibraryRefreshTasks(kind MediaServerType, now int64, stop 
 		case <-stop:
 			return
 		default:
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		task := tasks[i]
 		ready, reason, err := IsEmbyLibraryRefreshTaskReady(&task, now)
@@ -1805,15 +1817,25 @@ func checkPendingMediaLibraryRefreshTasks(kind MediaServerType, now int64, stop 
 			helpers.AppLogger.Debugf("媒体库 %s 暂不刷新，原因：%s", task.LibraryName, reason)
 			continue
 		}
-		if err := refreshEmbyLibraryTask(&task); err != nil {
+		if err := refreshEmbyLibraryTaskContext(ctx, &task); err != nil {
 			helpers.AppLogger.Errorf("刷新 媒体库 %s 失败：%v", task.LibraryName, err)
 		}
 	}
 }
 
 func refreshEmbyLibraryTask(task *EmbyLibraryRefreshTask) error {
+	return refreshEmbyLibraryTaskContext(context.Background(), task)
+}
+
+func refreshEmbyLibraryTaskContext(ctx context.Context, task *EmbyLibraryRefreshTask) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if task == nil || !isMediaLibraryRefreshEnabled(task.MediaServerType) {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	var current EmbyLibraryRefreshTask
 	if err := db.Db.First(&current, task.ID).Error; err != nil {
@@ -1832,8 +1854,11 @@ func refreshEmbyLibraryTask(task *EmbyLibraryRefreshTask) error {
 	if task.ServerID == "" {
 		return cancelEmbyRefreshTaskForIdentity(task, "刷新任务缺少原服务器身份，请重新提交")
 	}
-	serverID, err := client.GetServerID(context.Background())
+	serverID, err := client.GetServerID(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
 		return updatePendingEmbyRefreshTaskCheckResult(task, nowUnix(), err)
 	}
 	if serverID != task.ServerID {
@@ -1843,7 +1868,10 @@ func refreshEmbyLibraryTask(task *EmbyLibraryRefreshTask) error {
 	if err != nil || !claimed {
 		return err
 	}
-	if executeErr := executeEmbyRefreshTask(client, task, config); executeErr != nil {
+	if executeErr := executeEmbyRefreshTaskContext(ctx, client, task, config); executeErr != nil {
+		if ctx.Err() != nil || errors.Is(executeErr, context.Canceled) {
+			return executeErr
+		}
 		if errors.Is(executeErr, errMediaLibraryRefreshConfigChanged) {
 			return db.Db.Model(&EmbyLibraryRefreshTask{}).Where("id = ? AND status = ?", task.ID, EmbyLibraryRefreshStatusRefreshing).Updates(map[string]any{"status": EmbyLibraryRefreshStatusPending, "last_checked_at": nowUnix(), "error": ""}).Error
 		}
@@ -1919,8 +1947,15 @@ func claimEmbyRefreshTaskForExecution(task *EmbyLibraryRefreshTask, expectedConf
 }
 
 func executeEmbyRefreshTask(client *embyclientrestgo.Client, task *EmbyLibraryRefreshTask, configs ...*EmbyConfig) error {
+	return executeEmbyRefreshTaskContext(context.Background(), client, task, configs...)
+}
+
+func executeEmbyRefreshTaskContext(ctx context.Context, client *embyclientrestgo.Client, task *EmbyLibraryRefreshTask, configs ...*EmbyConfig) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	refreshLibrary := func(libraryID, libraryName string) error {
-		if err := client.RefreshLibrary(libraryID, libraryName); err != nil {
+		if err := client.RefreshLibraryContext(ctx, libraryID, libraryName); err != nil {
 			return err
 		}
 		helpers.AppLogger.Infof("已触发 %s 媒体库 %s => %s 刷新", task.MediaServerType.DisplayName(), libraryID, libraryName)
@@ -1965,7 +2000,10 @@ func executeEmbyRefreshTask(client *embyclientrestgo.Client, task *EmbyLibraryRe
 			if err := checkConfig(); err != nil {
 				return err
 			}
-			if err := client.RefreshItem(itemId, task.LibraryName, task.ItemRecursive); err != nil {
+			if err := client.RefreshItemContext(ctx, itemId, task.LibraryName, task.ItemRecursive); err != nil {
+				if ctx.Err() != nil {
+					return err
+				}
 				resolution, resolveErr := resolveEmbyTargetLibraryWithDB(db.Db, EmbyRefreshTarget{MediaServerType: task.MediaServerType, ServerID: task.ServerID,
 					TargetType:          EmbyRefreshTargetTypeItem,
 					ItemID:              itemId,
@@ -1979,7 +2017,7 @@ func executeEmbyRefreshTask(client *embyclientrestgo.Client, task *EmbyLibraryRe
 					return err
 				}
 				if !resolution.Resolved {
-					resolution = resolveEmbyTargetLibraryRemote(EmbyRefreshTarget{MediaServerType: task.MediaServerType, ServerID: task.ServerID, TargetType: EmbyRefreshTargetTypeItem, ItemID: itemId}, configs...)
+					resolution = resolveEmbyTargetLibraryRemoteContext(ctx, EmbyRefreshTarget{MediaServerType: task.MediaServerType, ServerID: task.ServerID, TargetType: EmbyRefreshTargetTypeItem, ItemID: itemId}, configs...)
 				}
 				if !resolution.Resolved {
 					return err

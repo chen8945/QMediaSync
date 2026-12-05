@@ -1,6 +1,9 @@
 package synccron
 
 import (
+	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,7 +55,7 @@ func TestMediaLibraryCronUpdatesOnlyRequestedEndpoint(t *testing.T) {
 	jellyfinEntry := mediaLibraryCronEntries[models.MediaServerJellyfin]
 	var calledKind models.MediaServerType
 	var calledMode string
-	performScheduledMediaLibrarySync = func(kind models.MediaServerType, mode string) (int, error) {
+	performScheduledMediaLibrarySync = func(ctx context.Context, kind models.MediaServerType, mode string) (int, error) {
 		calledKind, calledMode = kind, mode
 		return 0, nil
 	}
@@ -130,5 +133,100 @@ func TestSelectScheduledEmbySyncMode(t *testing.T) {
 				t.Fatalf("selectScheduledEmbySyncMode() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestStopGlobalCronCancelsScheduledMediaLibrarySync(t *testing.T) {
+	oldDB, oldCron, oldEntries, oldPerform := db.Db, GlobalCron, mediaLibraryCronEntries, performScheduledMediaLibrarySync
+	globalCronMu.Lock()
+	oldCtx, oldCancel := globalCronCtx, globalCronCancel
+	globalCronCtx, globalCronCancel = nil, nil
+	globalCronMu.Unlock()
+	t.Cleanup(func() {
+		<-StopGlobalCron().Done()
+		globalCronMu.Lock()
+		globalCronCtx, globalCronCancel = oldCtx, oldCancel
+		globalCronMu.Unlock()
+		db.Db = oldDB
+		GlobalCron = oldCron
+		mediaLibraryCronEntries = oldEntries
+		performScheduledMediaLibrarySync = oldPerform
+	})
+
+	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Db = testDB
+	if err := testDB.AutoMigrate(&models.EmbyConfig{}, &models.JellyfinConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	config := models.EmbyConfig{Enabled: true, SyncEnabled: 1, EmbyUrl: "http://media.local", EmbyApiKey: "test-key", SyncCron: "0 * * * *"}
+	if err := testDB.Create(&config).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	GlobalCron = cron.New()
+	mediaLibraryCronEntries = make(map[models.MediaServerType]cron.EntryID)
+	if err := UpdateMediaLibraryCron(models.MediaServerEmby); err != nil {
+		t.Fatal(err)
+	}
+	entry := mediaLibraryCronEntries[models.MediaServerEmby]
+
+	entered := make(chan struct{})
+	cancelled := make(chan error, 1)
+	var enteredOnce sync.Once
+	performScheduledMediaLibrarySync = func(ctx context.Context, kind models.MediaServerType, mode string) (int, error) {
+		enteredOnce.Do(func() { close(entered) })
+		<-ctx.Done()
+		cancelled <- ctx.Err()
+		return 0, ctx.Err()
+	}
+
+	GlobalCron.Start()
+	done := make(chan struct{})
+	go func() {
+		GlobalCron.Entry(entry).Job.Run()
+		close(done)
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("scheduled media library sync did not enter callback")
+	}
+
+	started := time.Now()
+	<-StopGlobalCron().Done()
+	if elapsed := time.Since(started); elapsed >= time.Second {
+		t.Fatalf("StopGlobalCron() blocked too long: %v", elapsed)
+	}
+	select {
+	case err := <-cancelled:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("scheduled media sync err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("StopGlobalCron() did not cancel scheduled media library sync context")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("scheduled media library sync job did not exit")
+	}
+
+	// 验证重启更新后重新获得未取消的生命周期上下文。
+	GlobalCron = cron.New()
+	if err := UpdateMediaLibraryCron(models.MediaServerEmby); err != nil {
+		t.Fatal(err)
+	}
+	restartedCtx := make(chan error, 1)
+	performScheduledMediaLibrarySync = func(ctx context.Context, kind models.MediaServerType, mode string) (int, error) {
+		restartedCtx <- ctx.Err()
+		return 0, nil
+	}
+	GlobalCron.Entry(mediaLibraryCronEntries[models.MediaServerEmby]).Job.Run()
+	if err := <-restartedCtx; err != nil {
+		t.Fatalf("restarted schedule inherited canceled context: %v", err)
 	}
 }

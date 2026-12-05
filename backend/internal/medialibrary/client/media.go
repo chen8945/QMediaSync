@@ -185,6 +185,9 @@ func (c *Client) RefreshLibrary(libraryID, libraryName string) error {
 
 // RefreshLibraryContext 保留 Emby 原库刷新参数，并支持生命周期取消。
 func (c *Client) RefreshLibraryContext(ctx context.Context, libraryID, libraryName string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if _, err := c.CheckConnection(ctx); err != nil {
 		return err
 	}
@@ -204,6 +207,9 @@ func (c *Client) RefreshItem(itemID, itemName string, recursive bool) error {
 
 // RefreshItemContext 按已确认产品选择刷新参数并保留调用取消。
 func (c *Client) RefreshItemContext(ctx context.Context, itemID, itemName string, recursive bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if strings.TrimSpace(itemID) == "" {
 		return errors.New("媒体条目 ID 不能为空")
 	}

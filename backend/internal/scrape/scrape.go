@@ -131,9 +131,7 @@ func (s *Scrape) init() error {
 		helpers.AppLogger.Errorf("初始化刮削目录 %s 失败：%v", s.scrapePath.SourcePath, err)
 		return err
 	}
-	// 2. 记录开始状态
-	s.scrapePath.SetRunning()
-	// 3. 创建刮削临时目录
+	// 2. 创建刮削临时目录
 	s.CreateTmpRotDir()
 	switch s.scrapePath.SourceType {
 	case models.SourceTypeLocal:
@@ -210,6 +208,7 @@ func (s *Scrape) Stop() {
 
 // 识别错误就回滚所有刮削好的元数据
 func (s *Scrape) Rollback(mediaFile *models.ScrapeMediaFile) (err error) {
+	defer s.ctxCancel()
 	defer func() {
 		if r := recover(); r != nil {
 			helpers.AppLogger.Errorf("回滚时发生 panic：%v", r)
@@ -219,11 +218,11 @@ func (s *Scrape) Rollback(mediaFile *models.ScrapeMediaFile) (err error) {
 	if err := s.init(); err != nil {
 		return err
 	}
-	defer s.scrapeImpl.Close()
 	if s.scrapeImpl == nil {
 		helpers.AppLogger.Errorf("刮削实现为空")
 		return errors.New("刮削实现为空")
 	}
+	defer s.scrapeImpl.Close()
 	if mediaFile == nil {
 		helpers.AppLogger.Errorf("刮削文件为空")
 		return errors.New("刮削文件为空")

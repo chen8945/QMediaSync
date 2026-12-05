@@ -19,26 +19,39 @@ type RenameOpenList struct {
 
 func NewRenameOpenList(ctx context.Context, scrapePath *models.ScrapePath, client *openlist.Client) *RenameOpenList {
 	return &RenameOpenList{
-		scrapePath: scrapePath,
-		ctx:        ctx,
-		client:     client,
+		RenameBase: RenameBase{
+			scrapePath: scrapePath,
+			ctx:        ctx,
+		},
+		client: client,
 	}
 }
 
+func (r *RenameOpenList) context() context.Context {
+	if r != nil && r.ctx != nil {
+		return r.ctx
+	}
+	return context.Background()
+}
+
 func (r *RenameOpenList) RenameAndMove(mediaFile *models.ScrapeMediaFile, destPath, destPathId, newName string) error {
+	ctx := r.context()
 	oldPath := mediaFile.PathId
 	if oldPath == "" && mediaFile.MediaType == models.MediaTypeTvShow {
 		oldPath = mediaFile.TvshowPathId
 	}
 	destName := filepath.Join(destPath, newName)
-	detail, _ := r.client.FileDetail(destName)
+	detail, err := r.client.FileDetailContext(ctx, destName)
+	if err != nil && ctx.Err() != nil {
+		return err
+	}
 	if detail != nil && detail.Name != "" {
 		helpers.AppLogger.Infof("文件 %s 已存在，无需移动", destName)
 		return nil
 	}
 	if mediaFile.VideoFilename != newName {
 		// 改名
-		err := r.client.Rename(oldPath, mediaFile.VideoFilename, newName)
+		err := r.client.RenameContext(ctx, oldPath, mediaFile.VideoFilename, newName)
 		if err != nil {
 			helpers.AppLogger.Errorf("OpenList 重命名文件失败：错误类型=%T", err)
 			return err
@@ -63,14 +76,18 @@ func (r *RenameOpenList) RenameAndMove(mediaFile *models.ScrapeMediaFile, destPa
 }
 
 func (r *RenameOpenList) move(mediaFile *models.ScrapeMediaFile, newName, newPathId, oldPath string) error {
+	ctx := r.context()
 	helpers.AppLogger.Infof("OpenList 准备将文件 %s 从 %s 移动到新文件夹 %s", newName, oldPath, newPathId)
 	// 检查是否存在
 	destFullPath := filepath.Join(newPathId, newName)
-	detail, _ := r.client.FileDetail(destFullPath)
+	detail, err := r.client.FileDetailContext(ctx, destFullPath)
+	if err != nil && ctx.Err() != nil {
+		return err
+	}
 	if detail != nil && detail.Name != "" {
 		helpers.AppLogger.Infof("文件 %s 已存在，无需移动", destFullPath)
 	} else {
-		err := r.client.Move(oldPath, newPathId, []string{newName})
+		err := r.client.MoveContext(ctx, oldPath, newPathId, []string{newName})
 		if err != nil {
 			helpers.AppLogger.Errorf("OpenList 移动文件失败：错误类型=%T", err)
 			return err
@@ -79,7 +96,10 @@ func (r *RenameOpenList) move(mediaFile *models.ScrapeMediaFile, newName, newPat
 		}
 	}
 	// 查询一下详情
-	detail, _ = r.client.FileDetail(destFullPath)
+	detail, err = r.client.FileDetailContext(ctx, destFullPath)
+	if err != nil && ctx.Err() != nil {
+		return err
+	}
 	if detail == nil || detail.Name == "" {
 		helpers.AppLogger.Errorf("OpenList 移动文件 %s 后，查询详情失败", destFullPath)
 		return errors.New("移动文件后，查询详情失败")
@@ -116,17 +136,23 @@ func (r *RenameOpenList) move(mediaFile *models.ScrapeMediaFile, newName, newPat
 			files = append(files, sub.FileName)
 		}
 		// 移动字幕文件到新目录
-		err := r.client.Move(oldPath, newPathId, files)
+		err := r.client.MoveContext(ctx, oldPath, newPathId, files)
 		if err != nil {
 			helpers.AppLogger.Errorf("OpenList 移动字幕文件失败：错误类型=%T", err)
+			if ctx.Err() != nil {
+				return err
+			}
 		}
 		// 改名
 		for _, sub := range mediaFile.SubtitleFiles {
 			newSubName := strings.Replace(sub.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
 			if newSubName != sub.FileName {
-				err := r.client.Rename(newPathId, sub.FileName, newSubName)
+				err := r.client.RenameContext(ctx, newPathId, sub.FileName, newSubName)
 				if err != nil {
 					helpers.AppLogger.Errorf("OpenList 重命名字幕文件失败：错误类型=%T", err)
+					if ctx.Err() != nil {
+						return err
+					}
 				} else {
 					helpers.AppLogger.Infof("字幕文件 %s 重命名成功：%s", newPathId+"/"+sub.FileName, newSubName)
 				}
@@ -149,7 +175,7 @@ func (r *RenameOpenList) move(mediaFile *models.ScrapeMediaFile, newName, newPat
 				files = append(files, imageFile.FileName)
 			}
 			// 移动图片文件到新目录
-			err := r.client.Move(oldPath, newPathId, files)
+			err := r.client.MoveContext(ctx, oldPath, newPathId, files)
 			if err != nil {
 				helpers.AppLogger.Errorf("OpenList 移动图片文件失败：错误类型=%T", err)
 				return err
@@ -160,7 +186,7 @@ func (r *RenameOpenList) move(mediaFile *models.ScrapeMediaFile, newName, newPat
 				newImageName := strings.Replace(imageFile.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
 				if newImageName != imageFile.FileName {
 					// 改名
-					err := r.client.Rename(newPathId, imageFile.FileName, newImageName)
+					err := r.client.RenameContext(ctx, newPathId, imageFile.FileName, newImageName)
 					if err != nil {
 						helpers.AppLogger.Errorf("OpenList 重命名图片文件失败：错误类型=%T", err)
 						return err
@@ -174,16 +200,22 @@ func (r *RenameOpenList) move(mediaFile *models.ScrapeMediaFile, newName, newPat
 		if mediaFile.NfoFileId != "" {
 			newNfoName := strings.Replace(mediaFile.NfoFileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
 			// 移动 NFO 文件到新目录
-			err := r.client.Move(oldPath, newPathId, []string{mediaFile.NfoFileName})
+			err := r.client.MoveContext(ctx, oldPath, newPathId, []string{mediaFile.NfoFileName})
 			if err != nil {
 				helpers.AppLogger.Errorf("OpenList 移动 NFO 文件 %s 失败：错误类型=%T", mediaFile.NfoFileName, err)
+				if ctx.Err() != nil {
+					return err
+				}
 			}
 			// 检查是否需要改名
 			if newNfoName != mediaFile.NfoFileName {
 				// 改名
-				err := r.client.Rename(newPathId, mediaFile.NfoFileName, newNfoName)
+				err := r.client.RenameContext(ctx, newPathId, mediaFile.NfoFileName, newNfoName)
 				if err != nil {
 					helpers.AppLogger.Errorf("OpenList 重命名 NFO 文件 %s 失败：错误类型=%T", mediaFile.NfoFileName, err)
+					if ctx.Err() != nil {
+						return err
+					}
 				} else {
 					helpers.AppLogger.Infof("NFO 文件 %s 成功重命名为 %s", mediaFile.NfoFileName, newNfoName)
 				}
@@ -194,7 +226,8 @@ func (r *RenameOpenList) move(mediaFile *models.ScrapeMediaFile, newName, newPat
 }
 
 func (r *RenameOpenList) copy(mediaFile *models.ScrapeMediaFile, newName, newPathId, oldPath string) error {
-	err := r.client.Copy(oldPath, newPathId, []string{newName})
+	ctx := r.context()
+	err := r.client.CopyContext(ctx, oldPath, newPathId, []string{newName})
 	if err != nil {
 		helpers.AppLogger.Errorf("OpenList 复制文件失败：错误类型=%T", err)
 		return err
@@ -203,7 +236,10 @@ func (r *RenameOpenList) copy(mediaFile *models.ScrapeMediaFile, newName, newPat
 	}
 	destFullPath := filepath.ToSlash(filepath.Join(newPathId, newName))
 	// 查询一下详情
-	detail, _ := r.client.FileDetail(filepath.ToSlash(filepath.Join(newPathId, newName)))
+	detail, err := r.client.FileDetailContext(ctx, filepath.ToSlash(filepath.Join(newPathId, newName)))
+	if err != nil && ctx.Err() != nil {
+		return err
+	}
 	if detail == nil || detail.Name == "" {
 		helpers.AppLogger.Errorf("OpenList 复制文件 %s 后，查询详情失败", destFullPath)
 		return errors.New("复制文件后，查询详情失败")
@@ -243,9 +279,12 @@ func (r *RenameOpenList) copy(mediaFile *models.ScrapeMediaFile, newName, newPat
 			}
 		}
 		// 移动字幕文件到新目录
-		err := r.client.Copy(oldPath, newPathId, files)
+		err := r.client.CopyContext(ctx, oldPath, newPathId, files)
 		if err != nil {
 			helpers.AppLogger.Errorf("OpenList 复制字幕文件失败：错误类型=%T", err)
+			if ctx.Err() != nil {
+				return err
+			}
 		}
 		// 改名
 		for _, sub := range mediaFile.SubtitleFiles {
@@ -253,9 +292,12 @@ func (r *RenameOpenList) copy(mediaFile *models.ScrapeMediaFile, newName, newPat
 			newSubName := strings.Replace(sub.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
 			if newSubName != sub.FileName {
 				// 改名
-				err := r.client.Rename(newPathId, sub.FileName, newSubName)
+				err := r.client.RenameContext(ctx, newPathId, sub.FileName, newSubName)
 				if err != nil {
 					helpers.AppLogger.Errorf("OpenList 重命名字幕文件失败：错误类型=%T", err)
+					if ctx.Err() != nil {
+						return err
+					}
 				} else {
 					helpers.AppLogger.Infof("字幕文件 %s 重命名成功：%s", newPathId+"/"+sub.FileName, newSubName)
 				}
@@ -277,7 +319,7 @@ func (r *RenameOpenList) copy(mediaFile *models.ScrapeMediaFile, newName, newPat
 				files = append(files, imageFile.FileName)
 			}
 			// 移动图片文件到新目录
-			err := r.client.Copy(oldPath, newPathId, files)
+			err := r.client.CopyContext(ctx, oldPath, newPathId, files)
 			if err != nil {
 				helpers.AppLogger.Errorf("OpenList 复制图片文件失败：错误类型=%T", err)
 				return err
@@ -288,7 +330,7 @@ func (r *RenameOpenList) copy(mediaFile *models.ScrapeMediaFile, newName, newPat
 				newImageName := strings.Replace(imageFile.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
 				if newImageName != imageFile.FileName {
 					// 改名
-					err := r.client.Rename(newPathId, imageFile.FileName, newImageName)
+					err := r.client.RenameContext(ctx, newPathId, imageFile.FileName, newImageName)
 					if err != nil {
 						helpers.AppLogger.Errorf("OpenList 重命名图片文件失败：错误类型=%T", err)
 						return err
@@ -302,16 +344,22 @@ func (r *RenameOpenList) copy(mediaFile *models.ScrapeMediaFile, newName, newPat
 		if mediaFile.NfoFileId != "" {
 			newNfoName := strings.Replace(mediaFile.NfoFileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
 			// 移动 NFO 文件到新目录
-			err := r.client.Copy(oldPath, newPathId, []string{mediaFile.NfoFileName})
+			err := r.client.CopyContext(ctx, oldPath, newPathId, []string{mediaFile.NfoFileName})
 			if err != nil {
 				helpers.AppLogger.Errorf("OpenList 复制 NFO 文件 %s 失败：错误类型=%T", mediaFile.NfoFileName, err)
+				if ctx.Err() != nil {
+					return err
+				}
 			}
 			// 检查是否需要改名
 			if newNfoName != mediaFile.NfoFileName {
 				// 改名
-				err := r.client.Rename(newPathId, mediaFile.NfoFileName, newNfoName)
+				err := r.client.RenameContext(ctx, newPathId, mediaFile.NfoFileName, newNfoName)
 				if err != nil {
 					helpers.AppLogger.Errorf("OpenList 重命名 NFO 文件 %s 失败：错误类型=%T", mediaFile.NfoFileName, err)
+					if ctx.Err() != nil {
+						return err
+					}
 				} else {
 					helpers.AppLogger.Infof("NFO 文件 %s 成功重命名为 %s", mediaFile.NfoFileName, newNfoName)
 				}
@@ -322,10 +370,14 @@ func (r *RenameOpenList) copy(mediaFile *models.ScrapeMediaFile, newName, newPat
 }
 
 func (r *RenameOpenList) CheckAndMkDir(destFullPath string, rootPath, rootPathId string) (string, error) {
-	fsDetail, err := r.client.FileDetail(destFullPath)
+	ctx := r.context()
+	fsDetail, err := r.client.FileDetailContext(ctx, destFullPath)
+	if err != nil && ctx.Err() != nil {
+		return destFullPath, err
+	}
 	if err != nil || (fsDetail != nil && fsDetail.Name == "") {
 		// 创建文件夹
-		err = r.client.Mkdir(destFullPath)
+		err = r.client.MkdirContext(ctx, destFullPath)
 		if err != nil {
 			helpers.AppLogger.Errorf("创建文件夹失败：%s，错误类型=%T", destFullPath, err)
 			return destFullPath, err
@@ -335,11 +387,12 @@ func (r *RenameOpenList) CheckAndMkDir(destFullPath string, rootPath, rootPathId
 }
 
 func (r *RenameOpenList) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp *models.ScrapePath) error {
+	ctx := r.context()
 	sourcePath := mediaFile.PathId
 	if sourcePath == "" && mediaFile.MediaType == models.MediaTypeTvShow {
 		sourcePath = mediaFile.TvshowPathId
 	}
-	fsDetail, err := r.client.FileList(r.ctx, sourcePath, 1, 10)
+	fsDetail, err := r.client.FileList(ctx, sourcePath, 1, 10)
 	if err != nil {
 		helpers.AppLogger.Errorf("获取 OpenList 文件列表失败：ID=%s，错误类型=%T", mediaFile.PathId, err)
 		return err
@@ -358,7 +411,7 @@ func (r *RenameOpenList) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile
 			return nil
 		}
 		// 删除目录
-		err := r.client.Del(filepath.Dir(sourcePath), []string{filepath.Base(sourcePath)})
+		err := r.client.DelContext(ctx, filepath.Dir(sourcePath), []string{filepath.Base(sourcePath)})
 		if err != nil {
 			helpers.AppLogger.Errorf("删除 OpenList 文件失败：%s，错误类型=%T", sourcePath, err)
 			return err
@@ -373,14 +426,14 @@ func (r *RenameOpenList) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile
 			helpers.AppLogger.Info("电视剧的父目录是来源根路径，不删除")
 			return nil
 		}
-		fsDetail, err := r.client.FileList(r.ctx, tvshowParentId, 1, 10)
+		fsDetail, err := r.client.FileList(ctx, tvshowParentId, 1, 10)
 		if err != nil {
 			helpers.AppLogger.Errorf("删除 OpenList 文件失败：%s，错误类型=%T", mediaFile.PathId, err)
 			return err
 		}
 		if fsDetail.Total == 0 || sp.ForceDeleteSourcePath {
 			// 删除目录
-			err := r.client.Del(tvshowParentId, []string{filepath.Base(tvshowParentId)})
+			err := r.client.DelContext(ctx, tvshowParentId, []string{filepath.Base(tvshowParentId)})
 			if err != nil {
 				helpers.AppLogger.Errorf("删除 OpenList 文件失败：%s，错误类型=%T", mediaFile.TvshowPathId, err)
 				return err
@@ -393,7 +446,7 @@ func (r *RenameOpenList) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile
 }
 
 func (r *RenameOpenList) ReadFileContent(fileId string) ([]byte, error) {
-	url := r.client.GetRawUrl(fileId)
+	url := r.client.GetRawUrlContext(r.context(), fileId)
 	if url == "" {
 		helpers.AppLogger.Errorf("获取 OpenList 文件下载链接失败：fileId=%s，URL 为空", fileId)
 		return nil, errors.New("获取 OpenList 文件下载链接失败，URL 为空")
@@ -408,16 +461,26 @@ func (r *RenameOpenList) ReadFileContent(fileId string) ([]byte, error) {
 }
 
 func (r *RenameOpenList) CheckAndDeleteFiles(mediaFile *models.ScrapeMediaFile, files []models.WillDeleteFile) error {
+	ctx := r.context()
 	for _, f := range files {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		// 检查是否存在
-		fsDetail, err := r.client.FileDetail(f.FullFilePath)
+		fsDetail, err := r.client.FileDetailContext(ctx, f.FullFilePath)
+		if err != nil && ctx.Err() != nil {
+			return err
+		}
 		if err != nil || (fsDetail != nil && fsDetail.Name == "") {
 			helpers.AppLogger.Infof("OpenList 文件不存在，无需删除：路径：%s", f.FullFilePath)
 			continue
 		}
-		err = r.client.Del(filepath.Dir(f.FullFilePath), []string{filepath.Base(f.FullFilePath)})
+		err = r.client.DelContext(ctx, filepath.Dir(f.FullFilePath), []string{filepath.Base(f.FullFilePath)})
 		if err != nil {
 			helpers.AppLogger.Errorf("删除 OpenList 文件失败：路径：%s，错误类型=%T", f.FullFilePath, err)
+			if ctx.Err() != nil {
+				return err
+			}
 			continue
 		}
 		helpers.AppLogger.Infof("删除 OpenList 文件成功，路径：%s", f.FullFilePath)
@@ -426,15 +489,19 @@ func (r *RenameOpenList) CheckAndDeleteFiles(mediaFile *models.ScrapeMediaFile, 
 }
 
 func (r *RenameOpenList) MoveFiles(f models.MoveNewFileToSourceFile) error {
+	ctx := r.context()
 	// 检查旧文件是否存在
 	newFileId := filepath.Join(f.PathId, filepath.Base(f.FileId))
-	fsDetail, err := r.client.FileDetail(newFileId)
+	fsDetail, err := r.client.FileDetailContext(ctx, newFileId)
+	if err != nil && ctx.Err() != nil {
+		return err
+	}
 	if err == nil || (fsDetail != nil && fsDetail.Name != "") {
 		helpers.AppLogger.Infof("OpenList 文件存在，无需移动：路径：%s", newFileId)
 		return nil
 	}
 	// 移动文件
-	err = r.client.Move(filepath.Dir(f.FileId), f.PathId, []string{filepath.Base(f.FileId)})
+	err = r.client.MoveContext(ctx, filepath.Dir(f.FileId), f.PathId, []string{filepath.Base(f.FileId)})
 	if err != nil {
 		helpers.AppLogger.Errorf("移动 OpenList 文件失败：%s => %s，错误类型=%T", f.FileId, newFileId, err)
 		return err
@@ -444,17 +511,21 @@ func (r *RenameOpenList) MoveFiles(f models.MoveNewFileToSourceFile) error {
 }
 
 func (r *RenameOpenList) DeleteDir(path, pathId string) error {
-	return r.client.Del(filepath.Dir(pathId), []string{filepath.Base(pathId)})
+	return r.client.DelContext(r.context(), filepath.Dir(pathId), []string{filepath.Base(pathId)})
 }
 
 func (r *RenameOpenList) Rename(fileId, newName string) error {
-	return r.client.Rename(filepath.Dir(fileId), filepath.Base(fileId), newName)
+	return r.client.RenameContext(r.context(), filepath.Dir(fileId), filepath.Base(fileId), newName)
 }
 
 // 检查文件是否存在，存在就重命名，并返回新的文件 ID
 func (r *RenameOpenList) ExistsAndRename(fileId, newName string) (string, error) {
+	ctx := r.context()
 	// 检查是否存在
-	fsDetail, err := r.client.FileDetail(fileId)
+	fsDetail, err := r.client.FileDetailContext(ctx, fileId)
+	if err != nil && ctx.Err() != nil {
+		return "", err
+	}
 	if err != nil || (fsDetail != nil && fsDetail.Name == "") {
 		helpers.AppLogger.Infof("OpenList 文件不存在，无需重命名：文件 ID：%s", fileId)
 		return "", nil

@@ -32,6 +32,11 @@ type scanBaseImpl struct {
 	pathTasks  chan string
 }
 
+var (
+	scanPageMaxRetries   = 3
+	scanPageRetryBackoff = 1 * time.Second
+)
+
 func (s *scanBaseImpl) CheckIsRunning() bool {
 	select {
 	case <-s.ctx.Done():
@@ -42,15 +47,43 @@ func (s *scanBaseImpl) CheckIsRunning() bool {
 }
 
 func (s *scanBaseImpl) addPathToTasks(path string) {
+	s.wg.Add(1)
 	select {
 	case <-s.ctx.Done():
+		s.wg.Done()
 		return
 	case s.pathTasks <- path:
-		s.wg.Add(1)
 		helpers.AppLogger.Infof("任务 %s 已添加到 channel", path)
 	default:
-		// 超时，尝试添加到缓冲区
+		// channel 已满时先回退本次计数，再由 addToBuffer 在运行态检查下重新登记。
+		s.wg.Done()
 		s.addToBuffer(path)
+	}
+}
+
+// shouldRetryPage 判断目录分页读取失败后是否应继续重试，并执行可取消的指数退避。
+// 返回 retry=true 表示已完成退避等待可重试；canceled=true 表示上下文已取消或任务已停止。
+func (s *scanBaseImpl) shouldRetryPage(workerID int, pathID string, retryCount int, err error) (retry bool, canceled bool) {
+	if s.ctx.Err() != nil || errors.Is(err, context.Canceled) {
+		helpers.AppLogger.Infof("worker %d 处理目录 %s 失败：上下文已取消", workerID, pathID)
+		return false, true
+	}
+	if retryCount >= scanPageMaxRetries {
+		helpers.AppLogger.Errorf("worker %d 处理目录 %s 分页失败已达最大重试次数（%d 次），跳过该目录：原因=%q，错误类型=%T",
+			workerID, pathID, scanPageMaxRetries, helpers.SafeLogError(err), err)
+		return false, false
+	}
+	delay := scanPageRetryBackoff << retryCount
+	helpers.AppLogger.Warnf("worker %d 处理目录 %s 失败，%v 后进行第 %d/%d 次重试：原因=%q，错误类型=%T",
+		workerID, pathID, delay, retryCount+1, scanPageMaxRetries, helpers.SafeLogError(err), err)
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-s.ctx.Done():
+		helpers.AppLogger.Infof("worker %d 处理目录 %s 重试等待已取消", workerID, pathID)
+		return false, true
+	case <-timer.C:
+		return true, false
 	}
 }
 

@@ -1,12 +1,15 @@
 package github
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"net/url"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"qmediasync/internal/validation"
 )
@@ -51,11 +54,18 @@ type Manager struct {
 	testTimeout time.Duration // 测试超时时间
 	cacheValid  time.Duration // 缓存有效期
 	httpProxy   string        // HTTP 代理
+	configGen   uint64        // 配置与清理代次，防止慢探测覆盖更新后的配置
+	probeGroup  singleflight.Group
 }
 
 const (
 	// GithubProxyURL 内置 GitHub 代理 URL（系统加速节点）
 	GithubProxyURL = "https://gh.llkk.cc"
+)
+
+var (
+	githubReleaseProbeURL       = "https://api.github.com/repos/chen8945/QMediaSync/releases"
+	errConfigChangedDuringProbe = errors.New("github config changed during probe")
 )
 
 var defaultManager *Manager
@@ -76,6 +86,7 @@ func UpdateConfig(httpProxy string) {
 	defer defaultManager.Unlock()
 
 	defaultManager.httpProxy = httpProxy
+	defaultManager.configGen++
 
 	// 清除缓存，以便使用新配置
 	defaultManager.closeIdleConnectionsLocked()
@@ -127,7 +138,7 @@ func (m *Manager) TestConnection(connType ConnectionType, proxyURL string) bool 
 		defer transport.CloseIdleConnections()
 	}
 
-	resp, err := client.Get("https://api.github.com/repos/chen8945/QMediaSync/releases")
+	resp, err := client.Get(githubReleaseProbeURL)
 	if err != nil {
 		return false
 	}
@@ -138,33 +149,74 @@ func (m *Manager) TestConnection(connType ConnectionType, proxyURL string) bool 
 
 // GetBestConnection 获取最佳连接方式（带缓存）
 func (m *Manager) GetBestConnection() (*GitHubAccess, error) {
-	m.RLock()
-	// 检查缓存是否有效
-	if m.current != nil && time.Since(m.current.LastTested) < m.cacheValid {
+	const maxConfigRetries = 3
+	for attempt := range maxConfigRetries {
+		m.RLock()
+		// 在读锁内复制值并标记 Cached，避免解锁后读写 m.current 与 UpdateConfig 产生数据竞争。
+		if m.current != nil && time.Since(m.current.LastTested) < m.cacheValid {
+			cached := *m.current
+			m.RUnlock()
+			cached.Cached = true
+			logPrintf("使用缓存的 GitHub 连接：%s", cached.Type)
+			return &cached, nil
+		}
+		httpProxy := m.httpProxy
+		gen := m.configGen
 		m.RUnlock()
-		m.current.Cached = true // 标记为缓存
-		logPrintf("使用缓存的 GitHub 连接：%s", m.current.Type)
-		return m.current, nil
+
+		result, err, _ := m.probeGroup.Do(fmt.Sprintf("%d:%s", gen, httpProxy), func() (any, error) {
+			m.Lock()
+			if m.current != nil && time.Since(m.current.LastTested) < m.cacheValid {
+				cached := *m.current
+				m.Unlock()
+				cached.Cached = true
+				return cached, nil
+			}
+			currentProxy := m.httpProxy
+			currentGen := m.configGen
+			// 回收过期私有池的空闲连接；探测失败时仍保留缓存对象供调用方回退。
+			m.closeIdleConnectionsLocked()
+			m.Unlock()
+
+			// 网络探测在锁外执行，避免 3 秒级串行探测长时间阻塞 UpdateConfig 或其他调用方。
+			access, probeErr := m.probeBestConnection(currentProxy)
+			if probeErr != nil {
+				return nil, probeErr
+			}
+
+			m.Lock()
+			if m.configGen != currentGen {
+				m.Unlock()
+				if attempt+1 < maxConfigRetries {
+					closeAccessIdleConnections(access)
+					return nil, errConfigChangedDuringProbe
+				}
+				return *access, nil
+			}
+			m.current = access
+			res := *access
+			m.Unlock()
+			return res, nil
+		})
+		if errors.Is(err, errConfigChangedDuringProbe) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		access := result.(GitHubAccess)
+		return &access, nil
 	}
-	m.RUnlock()
+	return nil, fmt.Errorf("无法连接到 GitHub，请检查网络或代理设置")
+}
 
-	m.Lock()
-	defer m.Unlock()
-
-	// 双重检查，避免重复测试
-	if m.current != nil && time.Since(m.current.LastTested) < m.cacheValid {
-		m.current.Cached = true // 标记为缓存
-		return m.current, nil
-	}
-	// 回收过期私有池的空闲连接；探测失败时仍保留缓存对象供调用方回退。
-	m.closeIdleConnectionsLocked()
-
+func (m *Manager) probeBestConnection(httpProxy string) (*GitHubAccess, error) {
 	// 1. 测试用户代理（优先使用用户代理，因为直连可能无法下载安装包）
-	if m.httpProxy != "" {
-		if m.TestConnection(ConnectionTypeProxy, m.httpProxy) {
-			proxy, err := url.Parse(m.httpProxy)
+	if httpProxy != "" {
+		if m.TestConnection(ConnectionTypeProxy, httpProxy) {
+			proxy, err := url.Parse(httpProxy)
 			if err == nil {
-				m.current = &GitHubAccess{
+				access := &GitHubAccess{
 					Type: ConnectionTypeProxy,
 					Client: &http.Client{
 						Timeout:   30 * time.Second,
@@ -176,25 +228,25 @@ func (m *Manager) GetBestConnection() (*GitHubAccess, error) {
 					Cached:     false,
 				}
 				logPrintf("GitHub 连接方式：用户代理")
-				return m.current, nil
+				return access, nil
 			}
 		}
 		// 如果用户配置了代理但代理不可用，直接返回错误
 		// 参考原始 TestGitHub 逻辑：如果 proxy != ""，返回 failed
 		// 该错误会被上层写进日志（helpers.TestGithub），必须使用脱敏地址
-		return nil, fmt.Errorf("用户配置的代理不可用：%s", validation.RedactProxyURL(m.httpProxy))
+		return nil, fmt.Errorf("用户配置的代理不可用：%s", validation.RedactProxyURL(httpProxy))
 	}
 
 	// 2. 测试直连
 	if m.TestConnection(ConnectionTypeDirect, "") {
-		m.current = &GitHubAccess{
+		access := &GitHubAccess{
 			Type:       ConnectionTypeDirect,
 			Client:     &http.Client{Timeout: 30 * time.Second}, // 使用较长超时
 			LastTested: time.Now(),
 			Cached:     false,
 		}
 		logPrintf("GitHub 连接方式：直连")
-		return m.current, nil
+		return access, nil
 	}
 
 	// 3. 测试 GitHub 代理 URL（仅在用户未配置代理时）
@@ -202,7 +254,7 @@ func (m *Manager) GetBestConnection() (*GitHubAccess, error) {
 	if m.TestConnection(ConnectionTypeGitHubProxy, GithubProxyURL) {
 		proxy, err := url.Parse(GithubProxyURL)
 		if err == nil {
-			m.current = &GitHubAccess{
+			access := &GitHubAccess{
 				Type: ConnectionTypeGitHubProxy,
 				Client: &http.Client{
 					Timeout:   30 * time.Second,
@@ -213,7 +265,7 @@ func (m *Manager) GetBestConnection() (*GitHubAccess, error) {
 				Cached:     false,
 			}
 			logPrintf("GitHub 连接方式：GitHub 代理 URL（%s）", GithubProxyURL)
-			return m.current, nil
+			return access, nil
 		}
 	}
 
@@ -246,6 +298,7 @@ func (m *Manager) GetClientWithCache() (*http.Client, error) {
 func (m *Manager) ClearCache() {
 	m.Lock()
 	defer m.Unlock()
+	m.configGen++
 	m.closeIdleConnectionsLocked()
 	m.current = nil
 	logPrintf("GitHub 连接缓存已清除")
@@ -253,7 +306,11 @@ func (m *Manager) ClearCache() {
 
 // closeIdleConnectionsLocked 在持有写锁时回收私有连接池，不关闭共享默认池或活动请求。
 func (m *Manager) closeIdleConnectionsLocked() {
-	if m.current != nil && m.current.Client != nil && m.current.Client.Transport != nil {
-		m.current.Client.CloseIdleConnections()
+	closeAccessIdleConnections(m.current)
+}
+
+func closeAccessIdleConnections(access *GitHubAccess) {
+	if access != nil && access.Client != nil && access.Client.Transport != nil {
+		access.Client.CloseIdleConnections()
 	}
 }

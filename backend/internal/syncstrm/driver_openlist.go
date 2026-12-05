@@ -111,7 +111,10 @@ func (d *openListDriver) CreateDirRecursively(ctx context.Context, path string) 
 	notExistIndex := -1
 	for i := range slices.Backward(pathParts) {
 		dir := filepath.Join(pathParts[:i+1]...)
-		fsDetail, err := d.client.FileDetail(dir)
+		fsDetail, err := d.client.FileDetailContext(ctx, dir)
+		if ctx != nil && ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
 		if isFatalSyncError(err) {
 			return "", "", fmt.Errorf("查询目录失败：%s，错误：%w", dir, err)
 		}
@@ -128,7 +131,7 @@ func (d *openListDriver) CreateDirRecursively(ctx context.Context, path string) 
 	// 正向创建
 	for i := notExistIndex; i < len(pathParts); i++ {
 		dir := filepath.Join(pathParts[:i+1]...)
-		err := d.client.Mkdir(dir)
+		err := d.client.MkdirContext(ctx, dir)
 		if err != nil {
 			return "", "", fmt.Errorf("创建目录失败：%s，错误：%w", dir, err)
 		}
@@ -150,7 +153,7 @@ func (d *openListDriver) CreateDirRecursively(ctx context.Context, path string) 
 }
 
 func (d *openListDriver) GetPathIdByPath(ctx context.Context, path string) (string, error) {
-	fsDetail, err := d.client.FileDetail(path)
+	fsDetail, err := d.client.FileDetailContext(ctx, path)
 	if err != nil {
 		return "", fmt.Errorf("路径 %s 不存在：%w", path, err)
 	}
@@ -186,7 +189,7 @@ func (d *openListDriver) GetFilesByPathId(ctx context.Context, rootPathId string
 
 // 所有文件详情，含路径
 func (d *openListDriver) DetailByFileId(ctx context.Context, fileId string) (*SyncFileCache, error) {
-	fsDetail, err := d.client.FileDetail(fileId)
+	fsDetail, err := d.client.FileDetailContext(ctx, fileId)
 	if err != nil {
 		return nil, fmt.Errorf("文件 ID %s 不存在：%w", fileId, err)
 	}
@@ -239,7 +242,7 @@ func (d *openListDriver) DeleteFile(ctx context.Context, parentId string, fileId
 		names[i] = filepath.Base(fileId)
 	}
 
-	err := d.client.Del(parentId, names)
+	err := d.client.DelContext(ctx, parentId, names)
 	if err != nil {
 		return err
 	}

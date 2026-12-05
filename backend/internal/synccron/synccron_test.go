@@ -618,3 +618,69 @@ func TestRefreshOAuthAccessTokenReplayAnchorsExpiryAtRotationTime(t *testing.T) 
 		t.Fatalf("补写应按轮换时刻锚定过期时间（约 %d），实际：%d", anchoredExpiry, account.TokenExpiriesTime)
 	}
 }
+
+func TestStopTokenCronCancelsPersistRetrySleep(t *testing.T) {
+	setupTokenRefreshTest(t)
+	created := createExpiredV115Account(t)
+	tokenPersistRetryCount = 5
+	tokenPersistRetryDelay = 5 * time.Second
+	refreshV115Token = func(account models.Account) (*v115open.TokenData, error) {
+		return &v115open.TokenData{
+			AccessToken:  "new-access-token",
+			RefreshToken: "new-refresh-token",
+			ExpiresIn:    7200,
+		}, nil
+	}
+	retrying := make(chan struct{})
+	var attempts int
+	persistAccountToken = func(account *models.Account, token string, refreshToken string, expiresIn int64) error {
+		attempts++
+		if attempts == 1 {
+			close(retrying)
+		}
+		return fmt.Errorf("database is locked")
+	}
+
+	InitTokenCron()
+	t.Cleanup(func() { <-StopTokenCron().Done() })
+
+	tokenCronMu.Lock()
+	ctx := tokenCronCancel
+	scheduler := TokenCron
+	tokenCronMu.Unlock()
+	if ctx == nil || scheduler == nil {
+		t.Fatal("InitTokenCron 未初始化生命周期上下文")
+	}
+
+	done := make(chan struct{})
+	go func() {
+		// 使用与 InitTokenCron 相同的 cron 生命周期上下文验证 StopTokenCron 取消语义。
+		for _, entry := range scheduler.Entries() {
+			entry.Job.Run()
+		}
+		close(done)
+	}()
+
+	select {
+	case <-retrying:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Token 刷新落库重试未启动")
+	}
+
+	started := time.Now()
+	<-StopTokenCron().Done()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("StopTokenCron 未取消落库重试等待")
+	}
+	if elapsed := time.Since(started); elapsed >= time.Second {
+		t.Fatalf("StopTokenCron 等待了重试延时：%v", elapsed)
+	}
+	if attempts != 1 {
+		t.Fatalf("取消后不应继续落库重试：attempts=%d", attempts)
+	}
+	if _, ok := pendingTokenPersists[created.ID]; !ok {
+		t.Fatal("取消等待时已轮换的凭据仍应保留待写记录")
+	}
+}

@@ -3,7 +3,10 @@ package github
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -358,5 +361,93 @@ func TestManagerRetiresPrivateConnections(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestManagerProbeOutsideLockDoesNotBlockUpdateConfigAndCacheCopyRaceFree(t *testing.T) {
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	var startOnce sync.Once
+	var probeCalls atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probeCalls.Add(1)
+		startOnce.Do(func() { close(probeStarted) })
+		<-releaseProbe
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+
+	previousURL := githubReleaseProbeURL
+	previousDefault := defaultManager
+	githubReleaseProbeURL = server.URL
+	t.Cleanup(func() {
+		githubReleaseProbeURL = previousURL
+		defaultManager = previousDefault
+	})
+
+	manager := &Manager{
+		testTimeout: 3 * time.Second,
+		cacheValid:  time.Minute,
+	}
+	defaultManager = manager
+
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := manager.GetBestConnection()
+		firstErr <- err
+	}()
+
+	select {
+	case <-probeStarted:
+	case <-time.After(time.Second):
+		t.Fatal("探测请求未发出")
+	}
+
+	// 探测阻塞期间，UpdateConfig 必须立即获取锁更新配置并使旧探测代次失效。
+	updated := make(chan struct{})
+	go func() {
+		UpdateConfig("http://127.0.0.1:1")
+		close(updated)
+	}()
+
+	select {
+	case <-updated:
+	case <-time.After(300 * time.Millisecond):
+		close(releaseProbe)
+		t.Fatal("UpdateConfig 被持锁的 HTTP 探测阻塞")
+	}
+
+	close(releaseProbe)
+	if err := <-firstErr; err == nil {
+		t.Fatal("配置切换为不可用代理后，重测应返回代理不可用错误而非缓存旧直连")
+	}
+	if _, err := manager.GetClientWithCache(); err == nil {
+		t.Fatal("配置更新期间的旧探测结果不应污染缓存")
+	}
+
+	// 验证并发 GetBestConnection 与 UpdateConfig 在 -race 下无数据竞争。
+	UpdateConfig("")
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 10 {
+				access, err := manager.GetBestConnection()
+				if err == nil && access != nil {
+					_ = access.Cached
+					_ = access.Type
+				}
+			}
+		})
+	}
+	wg.Go(func() {
+		for range 5 {
+			UpdateConfig("")
+			time.Sleep(time.Millisecond)
+		}
+	})
+	wg.Wait()
+	if probeCalls.Load() == 0 {
+		t.Fatal("预期至少执行一次本地探测")
 	}
 }

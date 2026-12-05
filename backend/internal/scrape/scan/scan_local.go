@@ -14,6 +14,8 @@ import (
 	"qmediasync/internal/models"
 )
 
+var readLocalDir = os.ReadDir
+
 // 从本地目录扫描需要刮削的文件入库
 type ScanLocalImpl struct {
 	scanBaseImpl
@@ -59,10 +61,14 @@ func (s *ScanLocalImpl) GetNetFileFiles() error {
 	// 初始化路径队列，容量为接口线程数
 	threadCount := models.GetThreadSettingsSnapshot().FileDetailThreads
 	s.pathTasks = make(chan string, threadCount)
-	// 启动一个控制 buffer 的 context
-	bufferCtx, cancel := context.WithCancel(s.ctx)
+	// 使用独立 context 控制 bufferMonitor，确保 s.ctx 取消时先排空 pathBuffer 并回退 WaitGroup 计数再退出。
+	bufferCtx, cancel := context.WithCancel(context.Background())
+	bufferDone := make(chan struct{})
 	// 启动 buffer 到任务队列的转移协程
-	go s.bufferMonitor(bufferCtx)
+	go func() {
+		defer close(bufferDone)
+		s.bufferMonitor(bufferCtx)
+	}()
 	// 加入根目录
 	s.wg = sync.WaitGroup{}
 	s.addPathToTasks(s.scrapePath.SourcePathId)
@@ -85,6 +91,7 @@ func (s *ScanLocalImpl) GetNetFileFiles() error {
 	s.wg.Wait()        // 等待最后一个目录处理完
 	close(s.pathTasks) // 关闭 pathTasks，释放资源
 	cancel()           // 取消 bufferCtx，让 bufferMonitor 退出
+	<-bufferDone
 	return nil
 }
 
@@ -98,83 +105,84 @@ func (s *ScanLocalImpl) startPathWorkWithLimiter(workerID int) {
 			if !ok {
 				return
 			}
-			// 记录图片、NFO、字幕文件
-			// 如果发现了视频文件，则查找对应的图片、NFO、字幕文件
-			// 如果没发现视频文件，则清空
-			picFiles := make([]*localFile, 0)
-			nfoFiles := make([]*localFile, 0)
-			subFiles := make([]*localFile, 0)
-			videoFiles := make([]*localFile, 0)
-			parentPath := ""
-			// 分页取文件夹内容
-			// 查询目录下所有文件和文件夹
-			helpers.AppLogger.Infof("worker %d 开始处理目录 %s", workerID, pathId)
-			fsList, err := os.ReadDir(pathId)
-			if err != nil {
-				helpers.AppLogger.Errorf("worker %d 处理目录 %s 失败：%v", workerID, pathId, err)
-				continue
-			}
-			parentPath = pathId
-			// 取完就跳出
-			if len(fsList) > 0 {
-			fileloop:
-				for _, dirEntry := range fsList {
-					// 检查是否停止任务
-					if !s.CheckIsRunning() {
-						s.wg.Done()
-						return
-					}
-					fullFilePathName := filepath.Join(parentPath, dirEntry.Name())
-					if dirEntry.IsDir() {
-						// 是目录，加入队列
-						s.addPathToTasks(fullFilePathName)
-						continue fileloop
-					}
-					info, _ := dirEntry.Info()
-					file := localFile{
-						Id:       fullFilePathName,
-						PickCode: fullFilePathName,
-						Name:     dirEntry.Name(),
-						Size:     info.Size(),
-						Path:     fullFilePathName,
-					}
-					// 检查文件是否允许处理
-					if !s.scrapePath.CheckFileIsAllowed(file.Name, file.Size) {
-						continue fileloop
-					}
-
-					// 检查文件是否已处理，如果已在数据库中，则直接跳过
-					exists := models.CheckExistsFileIdAndName(fullFilePathName, s.scrapePath.ID)
-					if exists {
-						helpers.AppLogger.Infof("文件 %s 已在数据库中，跳过", fullFilePathName)
-						continue fileloop
-					}
-					ext := filepath.Ext(file.Name)
-					if slices.Contains(models.SubtitleExtArr, ext) {
-						subFiles = append(subFiles, &file)
-						continue fileloop
-					}
-					if slices.Contains(models.ImageExtArr, ext) {
-						picFiles = append(picFiles, &file)
-						continue fileloop
-					}
-					if ext == ".nfo" {
-						nfoFiles = append(nfoFiles, &file)
-						continue fileloop
-					}
-					if s.scrapePath.IsVideoFile(file.Name) {
-						videoFiles = append(videoFiles, &file)
-						continue fileloop
-					}
-				}
-			}
-			verr := s.processVideoFile(parentPath, pathId, videoFiles, picFiles, nfoFiles, subFiles)
-			if verr != nil {
-				s.wg.Done()
+			if !s.processDirTask(workerID, pathId) {
 				return
 			}
-			// 任务完成，减少 wg 计数
-			s.wg.Done()
 		}
 	}
+}
+
+func (s *ScanLocalImpl) processDirTask(workerID int, pathId string) bool {
+	defer s.wg.Done()
+	// 记录图片、NFO、字幕文件
+	// 如果发现了视频文件，则查找对应的图片、NFO、字幕文件
+	// 如果没发现视频文件，则清空
+	picFiles := make([]*localFile, 0)
+	nfoFiles := make([]*localFile, 0)
+	subFiles := make([]*localFile, 0)
+	videoFiles := make([]*localFile, 0)
+	// 查询目录下所有文件和文件夹
+	helpers.AppLogger.Infof("worker %d 开始处理目录 %s", workerID, pathId)
+	fsList, err := readLocalDir(pathId)
+	if err != nil {
+		helpers.AppLogger.Errorf("worker %d 处理目录 %s 失败：%v", workerID, pathId, err)
+		return true
+	}
+	parentPath := pathId
+	if len(fsList) > 0 {
+	fileloop:
+		for _, dirEntry := range fsList {
+			// 检查是否停止任务
+			if !s.CheckIsRunning() {
+				return false
+			}
+			fullFilePathName := filepath.Join(parentPath, dirEntry.Name())
+			if dirEntry.IsDir() {
+				// 是目录，加入队列
+				s.addPathToTasks(fullFilePathName)
+				continue fileloop
+			}
+			info, infoErr := dirEntry.Info()
+			if infoErr != nil || info == nil {
+				continue fileloop
+			}
+			file := localFile{
+				Id:       fullFilePathName,
+				PickCode: fullFilePathName,
+				Name:     dirEntry.Name(),
+				Size:     info.Size(),
+				Path:     fullFilePathName,
+			}
+			// 检查文件是否允许处理
+			if !s.scrapePath.CheckFileIsAllowed(file.Name, file.Size) {
+				continue fileloop
+			}
+
+			// 检查文件是否已处理，如果已在数据库中，则直接跳过
+			exists := models.CheckExistsFileIdAndName(fullFilePathName, s.scrapePath.ID)
+			if exists {
+				helpers.AppLogger.Infof("文件 %s 已在数据库中，跳过", fullFilePathName)
+				continue fileloop
+			}
+			ext := filepath.Ext(file.Name)
+			if slices.Contains(models.SubtitleExtArr, ext) {
+				subFiles = append(subFiles, &file)
+				continue fileloop
+			}
+			if slices.Contains(models.ImageExtArr, ext) {
+				picFiles = append(picFiles, &file)
+				continue fileloop
+			}
+			if ext == ".nfo" {
+				nfoFiles = append(nfoFiles, &file)
+				continue fileloop
+			}
+			if s.scrapePath.IsVideoFile(file.Name) {
+				videoFiles = append(videoFiles, &file)
+				continue fileloop
+			}
+		}
+	}
+	verr := s.processVideoFile(parentPath, pathId, videoFiles, picFiles, nfoFiles, subFiles)
+	return verr == nil
 }

@@ -40,11 +40,18 @@ func startMediaLibrarySync(c *gin.Context, kind models.MediaServerType) {
 		return
 	}
 
-	go func() {
-		if _, err := emby.PerformMediaLibrarySync(kind); err != nil {
-			helpers.AppLogger.Warnf("%s 条目同步失败：%v", kind.DisplayName(), err)
+	if err := emby.StartManualMediaLibrarySync(kind); err != nil {
+		if errors.Is(err, emby.ErrEmbySyncBusy) {
+			httpapi.Failure(c, http.StatusConflict, httpapi.Error{Code: "MEDIA_LIBRARY_SYNC_RUNNING", Message: "已有媒体库条目同步任务正在运行，请稍后再试", Cause: err})
+			return
 		}
-	}()
+		if errors.Is(err, emby.ErrMediaLibraryUnavailable) {
+			httpapi.Failure(c, http.StatusConflict, httpapi.Error{Code: "MEDIA_LIBRARY_SYNC_UNAVAILABLE", Message: "请先配置并启用媒体库同步", Cause: err})
+			return
+		}
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "启动媒体库同步失败", Cause: err})
+		return
+	}
 	httpapi.Success(c, http.StatusAccepted, gin.H{"status": "submitted", "media_server_type": kind}, "媒体库条目同步任务已受理")
 }
 

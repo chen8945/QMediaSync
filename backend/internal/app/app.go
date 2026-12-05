@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -30,7 +31,6 @@ import (
 	v115open "qmediasync/internal/v115/openapi"
 
 	"github.com/gin-gonic/gin"
-	"github.com/robfig/cron/v3"
 )
 
 var QMSApp *App
@@ -150,6 +150,28 @@ func (app *App) Stop() {
 		helpers.AppLogger.Warnf("等待媒体库通知后台处理结束失败：%v", err)
 	}
 	cancelWebhook()
+	embyTaskCtx, cancelEmbyTasks := context.WithTimeout(context.Background(), 10*time.Second)
+	var embyTaskMu sync.Mutex
+	var embyTaskErrs []error
+	var embyTaskWG sync.WaitGroup
+	for _, stopFn := range []func(context.Context) error{
+		emby.ShutdownManualMediaLibrarySync,
+		emby.ShutdownParseMediaLibraryInfo,
+	} {
+		embyTaskWG.Go(func() {
+			if err := stopFn(embyTaskCtx); err != nil {
+				embyTaskMu.Lock()
+				embyTaskErrs = append(embyTaskErrs, err)
+				embyTaskMu.Unlock()
+			}
+		})
+	}
+	embyTaskWG.Wait()
+	cancelEmbyTasks()
+	if len(embyTaskErrs) > 0 {
+		drained = false
+		helpers.AppLogger.Warnf("等待媒体库手动任务退出失败：%v", errors.Join(embyTaskErrs...))
+	}
 	models.StopEmbyLibraryRefreshCoordinator()
 	// 关闭同步任务执行队列
 	if queue := synccron.GlobalNewSyncQueueManager; queue != nil {
@@ -195,13 +217,18 @@ func (app *App) Stop() {
 	directoryupload.StopDirectoryUploadService()
 	// 关闭 STRM 生成 worker
 	syncstrm.StopStrmGenerationWorker()
+	// 先取消并等待 115 多端播放清理，避免每小时清理阻塞 GlobalCron.Stop() 并导致共享资源跳过关闭。
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := playback.DefaultManager.Shutdown(cleanupCtx); err != nil {
+		drained = false
+		helpers.AppLogger.Warnf("等待 115 多端播放清理退出失败：%v", err)
+	}
+	cancelCleanup()
 	// 关闭定时任务（包含备份定时任务）
 	cronCtx, cancelCron := context.WithTimeout(context.Background(), 5*time.Second)
-	cronStops := []context.Context{synccron.StopScrapeCron()}
-	for _, scheduler := range []*cron.Cron{synccron.GlobalCron, synccron.SyncCron, synccron.TokenCron} {
-		if scheduler != nil {
-			cronStops = append(cronStops, scheduler.Stop())
-		}
+	cronStops := []context.Context{synccron.StopScrapeCron(), synccron.StopTokenCron(), synccron.StopGlobalCron()}
+	if synccron.SyncCron != nil {
+		cronStops = append(cronStops, synccron.SyncCron.Stop())
 	}
 	for _, stopped := range cronStops {
 		select {
@@ -211,14 +238,19 @@ func (app *App) Stop() {
 			helpers.AppLogger.Warnf("定时任务尚未退出：%v", cronCtx.Err())
 		}
 	}
-	cancelCron()
-	// 播放清理退出后再释放共享连接池；未完成的目录由下次定时维护回收。
-	cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 10*time.Second)
-	if err := playback.DefaultManager.Shutdown(cleanupCtx); err != nil {
-		drained = false
-		helpers.AppLogger.Warnf("等待 115 多端播放清理退出失败：%v", err)
+	// GlobalCron 退出后再停止回滚协程，防止退出前最后一次调度重新拉起回滚任务。
+	rollbackStopped := synccron.StopScrapeRollbackCron()
+	select {
+	case <-rollbackStopped.Done():
+	default:
+		select {
+		case <-rollbackStopped.Done():
+		case <-cronCtx.Done():
+			drained = false
+			helpers.AppLogger.Warnf("刮削回滚定时任务尚未退出：%v", cronCtx.Err())
+		}
 	}
-	cancelCleanup()
+	cancelCron()
 	if !drained {
 		helpers.AppLogger.Warnf("仍有后台工作未退出，保留它们使用的共享连接与日志")
 		return

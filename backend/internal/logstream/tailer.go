@@ -33,6 +33,8 @@ func NewManager() *Manager {
 	return &Manager{tailers: make(map[string]*Tailer)}
 }
 
+var readEntriesFromCursor = ReadEntriesFromCursor
+
 // Subscribe 订阅指定日志文件的新行。
 func (m *Manager) Subscribe(ctx context.Context, path string, startCursor int64, buffer int, expectedFileID string) (<-chan Message, func(), error) {
 	canonical, err := filepath.Abs(path)
@@ -43,7 +45,7 @@ func (m *Manager) Subscribe(ctx context.Context, path string, startCursor int64,
 	if err != nil {
 		return nil, nil, err
 	}
-	defer file.Close()
+	_ = file.Close()
 	if startCursor < 0 || startCursor > info.Size() {
 		return nil, nil, ErrCursorInvalid
 	}
@@ -51,31 +53,43 @@ func (m *Manager) Subscribe(ctx context.Context, path string, startCursor int64,
 		buffer = 128
 	}
 
-	m.mu.Lock()
-	tailer := m.tailers[canonical]
-	if tailer != nil {
-		select {
-		case <-tailer.done:
-			tailer = nil
-		default:
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
 		}
-	}
-	if tailer == nil {
-		tailer = newTailer(canonical, startCursor, func() {
-			m.mu.Lock()
-			if m.tailers[canonical] == tailer {
-				delete(m.tailers, canonical)
+		m.mu.Lock()
+		tailer := m.tailers[canonical]
+		if tailer != nil {
+			select {
+			case <-tailer.done:
+				tailer = nil
+			default:
 			}
-			m.mu.Unlock()
-		})
-		tailer.fileID = fileID
-		m.tailers[canonical] = tailer
-		go tailer.run()
+		}
+		if tailer == nil {
+			var created *Tailer
+			created = newTailer(canonical, startCursor, func() {
+				m.mu.Lock()
+				if m.tailers[canonical] == created {
+					delete(m.tailers, canonical)
+				}
+				m.mu.Unlock()
+			})
+			created.fileID = fileID
+			m.tailers[canonical] = created
+			tailer = created
+			go tailer.run()
+		}
+		// 释放全局 Manager.mu 后再执行可能涉及磁盘补读的订阅过程，避免阻塞其他日志订阅与 onStop。
+		m.mu.Unlock()
+
+		ch, unsubscribe, stopped := tailer.subscribe(ctx, startCursor, buffer, fileID)
+		if stopped {
+			continue
+		}
+		tailer.stop()
+		return ch, unsubscribe, nil
 	}
-	ch, unsubscribe := tailer.subscribe(ctx, startCursor, buffer, fileID)
-	m.mu.Unlock()
-	tailer.stop()
-	return ch, unsubscribe, nil
 }
 
 // TailerCount 返回当前 tailer 数量，用于测试和诊断。
@@ -117,9 +131,11 @@ func newTailer(path string, startCursor int64, onStop func()) *Tailer {
 	}
 }
 
-func (t *Tailer) subscribe(ctx context.Context, startCursor int64, buffer int, fileID string) (<-chan Message, func()) {
+func (t *Tailer) subscribe(ctx context.Context, startCursor int64, buffer int, fileID string) (<-chan Message, func(), bool) {
 	sub := &subscriber{ch: make(chan Message, buffer), cursor: startCursor, fileID: fileID}
-	t.sendCatchUp(sub, startCursor)
+	if t.sendCatchUpWithStatus(sub, startCursor, true) {
+		return nil, nil, true
+	}
 
 	var once sync.Once
 	unsubscribe := func() {
@@ -132,45 +148,71 @@ func (t *Tailer) subscribe(ctx context.Context, startCursor int64, buffer int, f
 		<-ctx.Done()
 		unsubscribe()
 	}()
-	return sub.ch, unsubscribe
+	return sub.ch, unsubscribe, false
 }
 
 func (t *Tailer) sendCatchUp(sub *subscriber, startCursor int64) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	select {
-	case <-t.done:
-		sub.resync("tailer_stopped")
-		return
-	default:
-	}
-	if sub.fileID != "" && sub.fileID != t.fileID {
-		sub.resync("log_file_rotated")
-		return
-	}
-	// 补读与注册串行，避免实时消息越过补读中的较旧记录。
-	if startCursor < t.cursor-int64(len(t.leftover)) {
-		entries, nextCursor, _, err := ReadEntriesFromCursor(t.path, startCursor, 500, t.fileID)
+	t.sendCatchUpWithStatus(sub, startCursor, false)
+}
+
+func (t *Tailer) sendCatchUpWithStatus(sub *subscriber, startCursor int64, retryOnStop bool) bool {
+	cursor := startCursor
+	var expectedFileID string
+	const maxCatchUpRounds = 4
+	for round := range maxCatchUpRounds {
+		t.mu.Lock()
+		select {
+		case <-t.done:
+			t.mu.Unlock()
+			if !retryOnStop {
+				sub.resync("tailer_stopped")
+			}
+			return true
+		default:
+		}
+		if (sub.fileID != "" && sub.fileID != t.fileID) || (expectedFileID != "" && expectedFileID != t.fileID) {
+			t.mu.Unlock()
+			sub.resync("log_file_rotated")
+			return false
+		}
+		committedCursor := t.cursor - int64(len(t.leftover))
+		if cursor >= committedCursor {
+			// 已追平当前已提交位置，持锁完成订阅注册，避免后续广播越过补读记录。
+			t.subs[sub] = struct{}{}
+			t.mu.Unlock()
+			return false
+		}
+		if round == maxCatchUpRounds-1 {
+			t.mu.Unlock()
+			sub.resync("catch_up_limit_reached")
+			return false
+		}
+		expectedFileID = t.fileID
+		t.mu.Unlock()
+
+		// 磁盘补读在锁外执行，避免大文件或慢 I/O 阻塞该文件的其他读写或全局订阅。
+		entries, nextCursor, _, err := readEntriesFromCursor(t.path, cursor, 500, expectedFileID)
 		if err != nil {
 			reason := "log_read_failed"
 			if errors.Is(err, ErrCursorInvalid) {
 				reason = "log_file_rotated"
 			}
 			sub.resync(reason)
-			return
+			return false
 		}
 		for _, entry := range entries {
 			if !sub.send(Message{Type: "log_append", Entry: entry, Cursor: entry.Cursor}) {
 				sub.resync("subscriber_queue_full")
-				return
+				return false
 			}
 		}
-		if nextCursor < t.cursor-int64(len(t.leftover)) {
+		if nextCursor < committedCursor {
 			sub.resync("catch_up_limit_reached")
-			return
+			return false
 		}
+		cursor = nextCursor
 	}
-	t.subs[sub] = struct{}{}
+	return false
 }
 
 func (t *Tailer) unsubscribe(sub *subscriber) {

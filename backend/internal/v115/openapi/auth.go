@@ -1,10 +1,11 @@
 package v115open
 
 import (
-	"qmediasync/internal/helpers"
-
+	"context"
 	"fmt"
 	"time"
+
+	"qmediasync/internal/helpers"
 )
 
 type QrCodeScanStatus int // 二维码扫码状态
@@ -167,9 +168,17 @@ var (
 	refreshTokenRetryDelay = 10 * time.Second
 )
 
-// 刷新 115 开放平台的 access_token
+// RefreshToken 刷新 115 开放平台的 access_token。
 // https://passportapi.115.com/open/refreshToken
 func (c *OpenClient) RefreshToken(refreshToken string) (*TokenData, error) {
+	return c.RefreshTokenContext(context.Background(), refreshToken)
+}
+
+// RefreshTokenContext 支持调用取消的 115 开放平台访问凭证刷新入口。
+func (c *OpenClient) RefreshTokenContext(ctx context.Context, refreshToken string) (*TokenData, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	credentials := c.credentialSnapshot()
 	if refreshToken == "" {
 		refreshToken = credentials.refreshToken
@@ -178,7 +187,7 @@ func (c *OpenClient) RefreshToken(refreshToken string) (*TokenData, error) {
 	expectedRefreshToken := refreshToken
 	data := make(map[string]string)
 	data["refresh_token"] = refreshToken
-	req := c.client.R().SetFormData(data).SetMethod("POST")
+	req := c.client.R().SetContext(ctx).SetFormData(data).SetMethod("POST")
 	refreshConfig := &RequestConfig{
 		MaxRetries: refreshTokenRetryCount,
 		RetryDelay: refreshTokenRetryDelay,

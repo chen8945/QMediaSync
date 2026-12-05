@@ -183,6 +183,14 @@ func ReadEmbyConfigSnapshot() (*EmbyConfig, error) {
 
 // BeginEmbyIndexRead 必须在读取条目或第一页之前调用；服务器 ID 必须来自实际服务。
 func BeginEmbyIndexRead(serverID string, config *EmbyConfig) (token EmbyIndexToken, err error) {
+	return BeginEmbyIndexReadContext(context.Background(), serverID, config)
+}
+
+// BeginEmbyIndexReadContext 支持取消上下文地冻结索引读取版本。
+func BeginEmbyIndexReadContext(ctx context.Context, serverID string, config *EmbyConfig) (token EmbyIndexToken, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if config == nil {
 		return token, ErrEmbyIdentityAmbiguous
 	}
@@ -190,11 +198,14 @@ func BeginEmbyIndexRead(serverID string, config *EmbyConfig) (token EmbyIndexTok
 		return token, err
 	}
 	token.MediaServerType = config.MediaServerType
+	if err := ctx.Err(); err != nil {
+		return token, err
+	}
 	if strings.TrimSpace(serverID) == "" {
 		return token, ErrEmbyIdentityAmbiguous
 	}
 	resetCursor := false
-	err = db.Db.Transaction(func(tx *gorm.DB) error {
+	err = db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		state, err := lockEmbyIndexState(tx, config.MediaServerType)
 		if err != nil {
 			return err
@@ -992,10 +1003,21 @@ func upsertEmbyMediaItem(tx *gorm.DB, item *EmbyMediaItem) error {
 
 // CleanupEmbyLibrarySnapshot 清理当前索引但保留不可变证据；失败或删除交错禁止清理。
 func CleanupEmbyLibrarySnapshot(token EmbyIndexToken, libraryID, syncRunID string) error {
+	return CleanupEmbyLibrarySnapshotContext(context.Background(), token, libraryID, syncRunID)
+}
+
+// CleanupEmbyLibrarySnapshotContext 支持取消上下文地清理本轮未出现的媒体库索引。
+func CleanupEmbyLibrarySnapshotContext(ctx context.Context, token EmbyIndexToken, libraryID, syncRunID string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if libraryID == "" || syncRunID == "" {
 		return errors.New("媒体服务器清理缺少媒体库或批次")
 	}
-	return db.Db.Transaction(func(tx *gorm.DB) error {
+	return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := checkEmbyToken(tx, token); err != nil {
 			return err
 		}

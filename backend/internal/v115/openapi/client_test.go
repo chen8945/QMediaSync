@@ -491,6 +491,30 @@ func TestDoAuthRequestCancellationStopsRetryWait(t *testing.T) {
 	}
 }
 
+func TestDoRequestCancellationStopsRetryWait(t *testing.T) {
+	withUnlimitedOpenAPIRequests(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	previousLogger := helpers.V115Log
+	helpers.V115Log = &helpers.QLogger{Logger: log.New(cancelRetryLogWriter{cancel: cancel}, "", 0)}
+	t.Cleanup(func() { helpers.V115Log = previousLogger })
+	transport := &refreshStubTransport{response: `{"state":false,"code":12345,"message":"fixture failure"}`}
+	client := newRefreshTestClient(transport)
+	started := time.Now()
+	_, _, err := client.doRequest("https://passportapi.115.com/open/authDeviceCode",
+		client.client.R().SetContext(ctx).SetMethod("GET"),
+		&RequestConfig{BypassRateLimit: true, Timeout: time.Second, MaxRetries: 3, RetryDelay: 5 * time.Second})
+	if !errors.Is(err, context.Canceled) || transport.requests.Load() != 1 || time.Since(started) >= 500*time.Millisecond {
+		t.Fatalf("doRequest 取消后不能等待或重试：错误=%v，请求数=%d，耗时=%s", err, transport.requests.Load(), time.Since(started))
+	}
+	_, _, err = client.doRequest("https://passportapi.115.com/open/authDeviceCode",
+		client.client.R().SetContext(ctx).SetMethod("GET"),
+		&RequestConfig{BypassRateLimit: true, Timeout: time.Second})
+	if !errors.Is(err, context.Canceled) || transport.requests.Load() != 1 {
+		t.Fatal("doRequest 已取消请求不能再次进入队列")
+	}
+}
+
 func TestOpenClientSourceReadCancellationStopsHTTP(t *testing.T) {
 	withUnlimitedOpenAPIRequests(t)
 	for _, operation := range []struct {
@@ -620,4 +644,40 @@ func TestDoAuthRequestPreservesAuthenticationErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDoAuthRequestThrottledFinalAttemptDoesNotSleep(t *testing.T) {
+	withUnlimitedOpenAPIRequests(t)
+	executor := GetGlobalExecutor()
+	executor.throttleManager.Lock()
+	originalDuration := executor.throttleManager.throttleDuration
+	executor.throttleManager.throttleDuration = time.Millisecond
+	executor.throttleManager.Unlock()
+	t.Cleanup(func() {
+		executor.throttleManager.ClearThrottled()
+		executor.throttleManager.Lock()
+		executor.throttleManager.throttleDuration = originalDuration
+		executor.throttleManager.Unlock()
+	})
+
+	transport := &refreshStubTransport{
+		response: fmt.Sprintf(`{"state":false,"code":%d,"message":"rate limited"}`, REQUEST_MAX_LIMIT_CODE),
+	}
+	client := newRefreshTestClient(transport)
+	started := time.Now()
+	_, raw, err := client.doAuthRequest(
+		t.Context(),
+		OPEN_BASE_URL+"/open/ufile/files",
+		client.client.R().SetMethod("GET"),
+		&RequestConfig{BypassRateLimit: true, Timeout: time.Second, MaxRetries: 0, RetryDelay: time.Millisecond},
+		nil,
+	)
+	if elapsed := time.Since(started); elapsed >= 500*time.Millisecond {
+		t.Fatalf("末次限流失败不应再等待 60 秒：elapsed=%v err=%v", elapsed, err)
+	}
+	if err == nil || len(raw) == 0 || transport.requests.Load() != 1 {
+		t.Fatalf("末次限流失败返回值异常：err=%v raw=%q requests=%d", err, string(raw), transport.requests.Load())
+	}
+	// 等待 1ms 恢复定时器退出，避免在测试结束或并发读日志后触发。
+	executor.throttleManager.WaitThrottleRecovery(t.Context())
 }

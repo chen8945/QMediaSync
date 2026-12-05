@@ -90,7 +90,19 @@ var (
 
 var refreshTokenHTTPClient = &http.Client{Timeout: 60 * time.Second}
 
+// RefreshToken 通过授权中转刷新百度网盘访问凭证。
 func RefreshToken(accountId uint, refreshToken string) (*RefreshResponse, error) {
+	return RefreshTokenContext(context.Background(), accountId, refreshToken)
+}
+
+// RefreshTokenContext 支持生命周期取消的百度网盘访问凭证刷新。
+func RefreshTokenContext(ctx context.Context, accountId uint, refreshToken string) (*RefreshResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// 生成 state 参数
 	type stateData struct {
 		Time         int64  `json:"time"`
@@ -112,12 +124,28 @@ func RefreshToken(accountId uint, refreshToken string) (*RefreshResponse, error)
 
 	var lastErr error
 	for attempt := 0; attempt <= refreshRetryCount; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if attempt > 0 {
-			time.Sleep(refreshRetryDelay)
+			timer := time.NewTimer(refreshRetryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
 		}
 		// 发送 GET 请求
-		resp, err := refreshTokenHTTPClient.Get(oauthUrl)
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, oauthUrl, nil)
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		resp, err := refreshTokenHTTPClient.Do(req)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			// 网络错误（DNS、超时、连接失败）保留凭据，重试
 			lastErr = err
 			continue
@@ -125,6 +153,9 @@ func RefreshToken(accountId uint, refreshToken string) (*RefreshResponse, error)
 		body, ioErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if ioErr != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			lastErr = ioErr
 			continue
 		}

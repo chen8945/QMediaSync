@@ -21,16 +21,25 @@ import (
 
 const syncRecordRetentionDays = 7
 
-// refreshV115Token 使用账号快照客户端刷新 115 访问凭证；变量形式便于测试注入失败场景。
-// 使用快照客户端刷新，避免远端旧结果先修改共享客户端，再被条件落库拒绝。
-var refreshV115Token = func(account models.Account) (*v115open.TokenData, error) {
+// refreshV115Token 供测试注入 115 刷新结果；为 nil 时调用带取消上下文的默认刷新实现。
+var refreshV115Token func(account models.Account) (*v115open.TokenData, error)
+
+// refreshBaiduToken 供测试注入百度网盘刷新结果；为 nil 时调用带取消上下文的默认刷新实现。
+var refreshBaiduToken func(accountId uint, refreshToken string) (*baidupan.RefreshResponse, error)
+
+func executeRefreshV115Token(ctx context.Context, account models.Account) (*v115open.TokenData, error) {
+	if refreshV115Token != nil {
+		return refreshV115Token(account)
+	}
 	client := v115open.NewClient(account.ID, account.AppId, account.Token, account.RefreshToken)
-	return client.RefreshToken(account.RefreshToken)
+	return client.RefreshTokenContext(ctx, account.RefreshToken)
 }
 
-// refreshBaiduToken 通过授权中转刷新百度网盘访问凭证；变量形式便于测试注入失败场景。
-var refreshBaiduToken = func(accountId uint, refreshToken string) (*baidupan.RefreshResponse, error) {
-	return baidupan.RefreshToken(accountId, refreshToken)
+func executeRefreshBaiduToken(ctx context.Context, accountID uint, refreshToken string) (*baidupan.RefreshResponse, error) {
+	if refreshBaiduToken != nil {
+		return refreshBaiduToken(accountID, refreshToken)
+	}
+	return baidupan.RefreshTokenContext(ctx, accountID, refreshToken)
 }
 
 // persistAccountToken 将轮换后的凭据写入数据库；变量形式便于测试注入落库失败场景。
@@ -62,9 +71,17 @@ type pendingToken struct {
 var pendingTokenPersists = make(map[uint]pendingToken)
 
 var GlobalCron *cron.Cron
-var globalCronMu sync.Mutex
+var (
+	globalCronMu     sync.Mutex
+	globalCronCtx    context.Context
+	globalCronCancel context.CancelFunc
+)
 var SyncCron *cron.Cron
 var TokenCron *cron.Cron
+var (
+	tokenCronMu     sync.Mutex
+	tokenCronCancel context.CancelFunc
+)
 
 var tokenRefreshRunning int32 = 0
 
@@ -136,7 +153,19 @@ func StartSyncCron() {
 	}
 }
 
+// RefreshOAuthAccessToken 执行一轮 OAuth 访问凭证刷新。
 func RefreshOAuthAccessToken() {
+	RefreshOAuthAccessTokenContext(context.Background())
+}
+
+// RefreshOAuthAccessTokenContext 支持通过 ctx 取消等待和网络请求。
+func RefreshOAuthAccessTokenContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	// 检查是否已在运行，防止并发执行
 	if !atomic.CompareAndSwapInt32(&tokenRefreshRunning, 0, 1) {
 		helpers.AppLogger.Warn("Token 刷新任务已在运行，跳过本次执行")
@@ -156,10 +185,13 @@ func RefreshOAuthAccessToken() {
 	}
 	now := time.Now().Unix()
 	for _, account := range accounts {
+		if ctx.Err() != nil {
+			return
+		}
 		// 上一轮轮换结果落库失败时优先补写，补写成功前不再发起刷新，
 		// 避免用已被轮换消费的旧 refresh_token 触发判死清空
 		if pending, ok := pendingTokenPersists[account.ID]; ok {
-			replayPendingTokenPersist(&account, pending)
+			replayPendingTokenPersist(ctx, &account, pending)
 			continue
 		}
 		if account.RefreshToken == "" {
@@ -175,8 +207,11 @@ func RefreshOAuthAccessToken() {
 			helpers.AppLogger.Infof("开始刷新 115 账号 Token，账号 ID：%d，115 用户名：%s", account.ID, account.Username)
 			expectedToken := account.Token
 			expectedRefreshToken := account.RefreshToken
-			tokenData, err := refreshV115Token(account)
+			tokenData, err := executeRefreshV115Token(ctx, account)
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				if !v115open.IsRefreshTokenDead(err) {
 					// 网络错误或可重试的业务失败保留凭据，等待下一轮定时刷新
 					helpers.AppLogger.Warnf("刷新 115 访问凭证失败，保留凭据等待下轮重试，账号 ID：%d，原因=%q，错误类型=%T", account.ID, helpers.SafeLogError(err, expectedToken, expectedRefreshToken), err)
@@ -188,7 +223,6 @@ func RefreshOAuthAccessToken() {
 					continue
 				}
 				v115open.UpdateTokenIfCurrent(account.ID, expectedToken, expectedRefreshToken, "", "")
-				ctx := context.Background()
 				notif := &models.Notification{
 					Type:      models.SystemAlert,
 					Title:     "🔐 115 开放平台访问凭证已失效",
@@ -204,7 +238,7 @@ func RefreshOAuthAccessToken() {
 				continue
 			}
 			// 更新账号的 Token；落库失败时保留待写记录，避免轮换结果随响应丢弃
-			if err := persistTokenWithRetry(&account, tokenData.AccessToken, tokenData.RefreshToken, tokenData.ExpiresIn); err != nil {
+			if err := persistTokenWithRetry(ctx, &account, tokenData.AccessToken, tokenData.RefreshToken, tokenData.ExpiresIn); err != nil {
 				if !models.IsTokenCredentialsChanged(err) {
 					pendingTokenPersists[account.ID] = pendingToken{
 						source:          models.SourceType115,
@@ -233,8 +267,11 @@ func RefreshOAuthAccessToken() {
 			}
 			expectedToken := account.Token
 			// 向授权服务器发送刷新请求，拿到新 Token
-			resp, err := refreshBaiduToken(account.ID, account.RefreshToken)
+			resp, err := executeRefreshBaiduToken(ctx, account.ID, account.RefreshToken)
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				if !baidupan.IsRefreshTokenDead(err) {
 					// 网络错误或可重试的业务失败保留凭据，等待下一轮定时刷新
 					helpers.AppLogger.Warnf("刷新百度网盘 Token 失败，保留凭据等待下轮重试，账号 ID：%d：%s", account.ID, err.Error())
@@ -246,7 +283,6 @@ func RefreshOAuthAccessToken() {
 					continue
 				}
 				baidupan.UpdateTokenIfCurrent(account.ID, expectedToken, "")
-				ctx := context.Background()
 				notif := &models.Notification{
 					Type:      models.SystemAlert,
 					Title:     "🔐 百度网盘开放平台访问凭证已失效",
@@ -262,7 +298,7 @@ func RefreshOAuthAccessToken() {
 				continue
 			}
 			// 更新账号的 Token；落库失败时保留待写记录，避免轮换结果随响应丢弃
-			if err := persistTokenWithRetry(&account, resp.AccessToken, resp.RefreshToken, resp.ExpiresIn); err != nil {
+			if err := persistTokenWithRetry(ctx, &account, resp.AccessToken, resp.RefreshToken, resp.ExpiresIn); err != nil {
 				if !models.IsTokenCredentialsChanged(err) {
 					pendingTokenPersists[account.ID] = pendingToken{
 						source:          models.SourceTypeBaiduPan,
@@ -298,9 +334,12 @@ func RefreshOAuthAccessToken() {
 }
 
 // persistTokenWithRetry 带重试写入轮换后的凭据；凭据被并发覆盖时重试无意义，立即返回。
-func persistTokenWithRetry(account *models.Account, token string, refreshToken string, expiresIn int64) error {
+func persistTokenWithRetry(ctx context.Context, account *models.Account, token string, refreshToken string, expiresIn int64) error {
 	var err error
 	for attempt := 1; attempt <= tokenPersistRetryCount; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err = persistAccountToken(account, token, refreshToken, expiresIn); err == nil {
 			return nil
 		}
@@ -308,7 +347,13 @@ func persistTokenWithRetry(account *models.Account, token string, refreshToken s
 			return err
 		}
 		if attempt < tokenPersistRetryCount {
-			time.Sleep(tokenPersistRetryDelay)
+			timer := time.NewTimer(tokenPersistRetryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
 		}
 	}
 	return err
@@ -317,7 +362,7 @@ func persistTokenWithRetry(account *models.Account, token string, refreshToken s
 // replayPendingTokenPersist 补写上一轮落库失败的轮换结果。
 // 无论补写成功、凭据已被覆盖还是仍然失败，本轮都不再发起刷新：
 // 旧的 refresh_token 已被服务端消费，再刷新只会触发判死清空。
-func replayPendingTokenPersist(account *models.Account, pending pendingToken) {
+func replayPendingTokenPersist(ctx context.Context, account *models.Account, pending pendingToken) {
 	if account.Token == pending.token && account.RefreshToken == pending.refreshToken {
 		// 轮换结果已通过其他路径写入数据库（如写库实际成功但返回了错误）
 		syncCachedToken(account, pending)
@@ -333,7 +378,7 @@ func replayPendingTokenPersist(account *models.Account, pending pendingToken) {
 	}
 	// 按轮换时刻锚定过期时间，补写延迟不得延长凭证有效期
 	expiresIn := max(pending.rotatedAt+pending.expiresIn-time.Now().Unix(), 1)
-	if err := persistTokenWithRetry(account, pending.token, pending.refreshToken, expiresIn); err != nil {
+	if err := persistTokenWithRetry(ctx, account, pending.token, pending.refreshToken, expiresIn); err != nil {
 		if models.IsTokenCredentialsChanged(err) {
 			delete(pendingTokenPersists, account.ID)
 			helpers.AppLogger.Infof("账号 %d 凭据已更新，丢弃待写的轮换结果", account.ID)
@@ -364,61 +409,203 @@ func startClearDownloadUploadTasks() {
 	models.ClearExpireDownloadTasks()
 }
 
-var RollBackCronStart bool = false
+var (
+	rollbackCronRunning atomic.Bool
+	rollbackCronMu      sync.Mutex
+	rollbackCronCancel  context.CancelFunc
+	rollbackCronDone    chan struct{}
+	rollbackBatchDelay  = 10 * time.Second
+)
 
+// rollbackScrapeMediaFile 执行单条刮削记录回滚，变量形式便于测试注入失败或慢操作。
+var rollbackScrapeMediaFile = func(scrapePath *models.ScrapePath, mediaFile *models.ScrapeMediaFile) error {
+	if scrapePath == nil {
+		return fmt.Errorf("未找到刮削目录 %d", mediaFile.ScrapePathId)
+	}
+	s := scrape.NewScrape(scrapePath)
+	return s.Rollback(mediaFile)
+}
+
+// StopScrapeRollbackCron 取消正在运行的刮削回滚协程，并返回等待其退出的 context。
+func StopScrapeRollbackCron() context.Context {
+	rollbackCronMu.Lock()
+	cancel := rollbackCronCancel
+	done := rollbackCronDone
+	rollbackCronMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	stoppedCtx, finish := context.WithCancel(context.Background())
+	if done == nil {
+		finish()
+		return stoppedCtx
+	}
+	go func() {
+		<-done
+		finish()
+	}()
+	return stoppedCtx
+}
+
+// StartScrapeRollbackCron 启动非重叠的刮削回滚任务，处理所有处于回滚中的媒体记录。
 func StartScrapeRollbackCron() {
-	if RollBackCronStart {
+	rollbackCronMu.Lock()
+	if rollbackCronRunning.Load() {
+		rollbackCronMu.Unlock()
 		helpers.AppLogger.Info("刮削回滚任务已在运行")
 		return
 	}
-	RollBackCronStart = true
-	defer func() {
-		RollBackCronStart = false
-	}()
-	go func() {
-		limit := 10
-		offset := 0
-		for {
-			// 从数据库中获取所有状态为回滚中的记录
-			var mediaFiles []*models.ScrapeMediaFile
-			err := db.Db.Where("status = ?", models.ScrapeMediaStatusRollbacking).Limit(limit).Offset(offset).Find(&mediaFiles).Error
-			if err != nil {
-				helpers.AppLogger.Errorf("获取刮削失败的媒体文件失败：%v", err)
-				return
-			}
-			if len(mediaFiles) == 0 {
-				// helpers.AppLogger.Info("没有刮削失败的媒体文件")
-				return
-			}
-			helpers.AppLogger.Infof("获取到 %d 个刮削失败的媒体文件", len(mediaFiles))
-			// 遍历所有媒体文件，进行回滚操作
-			for _, mediaFile := range mediaFiles {
-				scrapePath := models.GetScrapePathByID(mediaFile.ScrapePathId)
-				scrape := scrape.NewScrape(scrapePath)
-				err := scrape.Rollback(mediaFile)
-				if err != nil {
-					helpers.AppLogger.Errorf("回滚媒体文件 %s 失败：原因=%q，错误类型=%T", mediaFile.Name, helpers.SafeLogError(err), err)
-				} else {
-					helpers.AppLogger.Infof("成功回滚媒体文件 %s", mediaFile.Name)
-				}
-			}
-			// 每次处理完休息 10 秒
-			time.Sleep(10 * time.Second)
-		}
-	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	rollbackCronRunning.Store(true)
+	rollbackCronCancel = cancel
+	rollbackCronDone = done
+	rollbackCronMu.Unlock()
 
+	go func() {
+		defer func() {
+			rollbackCronMu.Lock()
+			if rollbackCronDone == done {
+				rollbackCronCancel = nil
+				rollbackCronDone = nil
+			}
+			rollbackCronRunning.Store(false)
+			rollbackCronMu.Unlock()
+			close(done)
+			cancel()
+		}()
+		runScrapeRollbackLoop(ctx)
+	}()
 }
 
-func InitTokenCron() {
-	if TokenCron != nil {
-		TokenCron.Stop()
+func runScrapeRollbackLoop(ctx context.Context) {
+	const limit = 10
+	var lastID uint
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		// 按主键游标递增查询，防止失败或未支持的记录卡住 offset=0 引发死循环。
+		var mediaFiles []*models.ScrapeMediaFile
+		err := db.Db.Where("status = ? AND id > ?", models.ScrapeMediaStatusRollbacking, lastID).
+			Order("id ASC").Limit(limit).Find(&mediaFiles).Error
+		if err != nil {
+			helpers.AppLogger.Errorf("获取刮削失败的媒体文件失败：%v", err)
+			return
+		}
+		if len(mediaFiles) == 0 {
+			return
+		}
+		helpers.AppLogger.Infof("获取到 %d 个刮削失败的媒体文件", len(mediaFiles))
+		for _, mediaFile := range mediaFiles {
+			if ctx.Err() != nil {
+				return
+			}
+			lastID = mediaFile.ID
+			scrapePath := models.GetScrapePathByID(mediaFile.ScrapePathId)
+			if err := rollbackScrapeMediaFile(scrapePath, mediaFile); err != nil {
+				helpers.AppLogger.Errorf("回滚媒体文件 %s 失败：原因=%q，错误类型=%T", mediaFile.Name, helpers.SafeLogError(err), err)
+				markScrapeRollbackFailed(mediaFile.ID, helpers.SafeLogError(err))
+			} else if moved := markScrapeRollbackFailed(mediaFile.ID, "当前媒体类型暂不支持回滚"); moved {
+				// 诸如电视剧存根或“其他”类型会返回 nil 且不改状态，必须移出 rollbacking 避免下轮重复死循环。
+				helpers.AppLogger.Warnf("媒体文件 %s 未执行回滚且仍处于回滚中，已标记为整理失败", mediaFile.Name)
+			} else {
+				helpers.AppLogger.Infof("成功回滚媒体文件 %s", mediaFile.Name)
+			}
+		}
+		if len(mediaFiles) < limit {
+			return
+		}
+		timer := time.NewTimer(rollbackBatchDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 	}
-	TokenCron = cron.New()
-	TokenCron.AddFunc("*/5 * * * *", func() {
+}
+
+func markScrapeRollbackFailed(id uint, reason string) bool {
+	res := db.Db.Model(&models.ScrapeMediaFile{}).
+		Where("id = ? AND status = ?", id, models.ScrapeMediaStatusRollbacking).
+		Updates(map[string]any{
+			"status":        models.ScrapeMediaStatusRenameFailed,
+			"failed_reason": reason,
+		})
+	if res.Error != nil {
+		helpers.AppLogger.Errorf("更新刮削回滚失败状态失败（ID=%d）：%v", id, res.Error)
+		return false
+	}
+	return res.RowsAffected > 0
+}
+
+// StopTokenCron 取消 Token 定时刷新任务上下文并停止调度器，返回等待在途回调退出的 context。
+func StopTokenCron() context.Context {
+	tokenCronMu.Lock()
+	cancel := tokenCronCancel
+	tokenCronCancel = nil
+	scheduler := TokenCron
+	tokenCronMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if scheduler != nil {
+		return scheduler.Stop()
+	}
+	ctx, finish := context.WithCancel(context.Background())
+	finish()
+	return ctx
+}
+
+// InitTokenCron 启动 OAuth Token 定时刷新调度，并为每轮执行绑定可取消的生命周期上下文。
+func InitTokenCron() {
+	tokenCronMu.Lock()
+	oldCancel := tokenCronCancel
+	oldScheduler := TokenCron
+	ctx, cancel := context.WithCancel(context.Background())
+	scheduler := cron.New()
+	scheduler.AddFunc("*/5 * * * *", func() {
 		// helpers.AppLogger.Info("定时刷新 115 的访问凭证")
-		RefreshOAuthAccessToken()
+		RefreshOAuthAccessTokenContext(ctx)
 	})
-	TokenCron.Start()
+	TokenCron = scheduler
+	tokenCronCancel = cancel
+	tokenCronMu.Unlock()
+	if oldCancel != nil {
+		oldCancel()
+	}
+	if oldScheduler != nil {
+		oldScheduler.Stop()
+	}
+	scheduler.Start()
+}
+
+func ensureGlobalCronContextLocked() context.Context {
+	if globalCronCtx == nil || globalCronCtx.Err() != nil {
+		globalCronCtx, globalCronCancel = context.WithCancel(context.Background())
+	}
+	return globalCronCtx
+}
+
+// StopGlobalCron 取消全局定时任务生命周期上下文并停止调度器，返回等待在途回调退出的 context。
+func StopGlobalCron() context.Context {
+	globalCronMu.Lock()
+	cancel := globalCronCancel
+	globalCronCancel = nil
+	globalCronCtx = nil
+	scheduler := GlobalCron
+	globalCronMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if scheduler != nil {
+		return scheduler.Stop()
+	}
+	ctx, finish := context.WithCancel(context.Background())
+	finish()
+	return ctx
 }
 
 // 初始化定时任务
@@ -428,9 +615,15 @@ func InitCron() {
 	if db.IsMaintenance(db.Db) {
 		return
 	}
+	if globalCronCancel != nil {
+		globalCronCancel()
+		globalCronCancel = nil
+		globalCronCtx = nil
+	}
 	if GlobalCron != nil {
 		GlobalCron.Stop()
 	}
+	globalCronCtx, globalCronCancel = context.WithCancel(context.Background())
 	GlobalCron = cron.New()
 	GlobalCron.AddFunc("0 1 * * *", func() {
 		startClearDownloadUploadTasks()

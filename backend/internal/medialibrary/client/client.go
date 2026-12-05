@@ -85,6 +85,9 @@ func identifyProduct(name string) Product {
 
 // CheckConnection 复用明确品牌结果，仅在产品错配或调用取消时阻止业务。
 func (c *Client) CheckConnection(ctx context.Context) (ConnectionInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return ConnectionInfo{}, err
 	}
@@ -187,6 +190,9 @@ func (c *Client) probeProduct(ctx context.Context) ConnectionInfo {
 
 // GetServerID 读取真实实例身份；产品探测失败不能代替身份或权限校验。
 func (c *Client) GetServerID(ctx context.Context) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if _, err := c.checkExpected(ConnectionInfo{}); err != nil {
 		return "", err
 	}

@@ -122,23 +122,38 @@ func (*EmbyLibrary) TableName() string {
 
 // UpsertEmbyLibraries 更新或创建媒体库记录
 func UpsertEmbyLibraries(kind MediaServerType, libs []embyclientrestgo.EmbyLibrary) error {
+	return UpsertEmbyLibrariesContext(context.Background(), kind, libs)
+}
+
+// UpsertEmbyLibrariesContext 支持取消上下文地更新或创建媒体库记录。
+func UpsertEmbyLibrariesContext(ctx context.Context, kind MediaServerType, libs []embyclientrestgo.EmbyLibrary) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := kind.Validate(); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dbConn := db.Db.WithContext(ctx)
 	for _, lib := range libs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		existing := &EmbyLibrary{}
-		err := db.Db.Where("media_server_type = ?", kind).Where("library_id = ?", lib.ID).First(existing).Error
+		err := dbConn.Where("media_server_type = ?", kind).Where("library_id = ?", lib.ID).First(existing).Error
 		switch {
 		case err == nil:
 			if existing.Name != lib.Name {
 				existing.Name = lib.Name
-				if uerr := db.Db.Save(existing).Error; uerr != nil {
+				if uerr := dbConn.Save(existing).Error; uerr != nil {
 					return uerr
 				}
 			}
 		case err == gorm.ErrRecordNotFound:
 			rec := &EmbyLibrary{MediaServerType: kind, Name: lib.Name, LibraryId: lib.ID}
-			if cerr := db.Db.Save(rec).Error; cerr != nil {
+			if cerr := dbConn.Save(rec).Error; cerr != nil {
 				return cerr
 			}
 		default:

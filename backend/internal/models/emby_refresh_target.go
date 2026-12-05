@@ -492,6 +492,16 @@ func resolvedEmbyLibrary(libraryID string, libraryName string, source EmbyLibrar
 }
 
 func resolveEmbyTargetLibraryRemote(target EmbyRefreshTarget, configs ...*EmbyConfig) EmbyLibraryResolution {
+	return resolveEmbyTargetLibraryRemoteContext(context.Background(), target, configs...)
+}
+
+func resolveEmbyTargetLibraryRemoteContext(ctx context.Context, target EmbyRefreshTarget, configs ...*EmbyConfig) EmbyLibraryResolution {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return EmbyLibraryResolution{}
+	}
 	var config *EmbyConfig
 	var err error
 	if len(configs) > 0 {
@@ -514,7 +524,11 @@ func resolveEmbyTargetLibraryRemote(target EmbyRefreshTarget, configs ...*EmbyCo
 	}
 	if done, ok := embyRemoteLibraryResolutionCache.inFlight[cacheKey]; ok {
 		embyRemoteLibraryResolutionCache.Unlock()
-		<-done
+		select {
+		case <-ctx.Done():
+			return EmbyLibraryResolution{}
+		case <-done:
+		}
 		if resolution, ok := getCachedEmbyRemoteLibraryResolution(cacheKey); ok {
 			return resolution
 		}
@@ -524,7 +538,7 @@ func resolveEmbyTargetLibraryRemote(target EmbyRefreshTarget, configs ...*EmbyCo
 	embyRemoteLibraryResolutionCache.inFlight[cacheKey] = done
 	embyRemoteLibraryResolutionCache.Unlock()
 
-	resolution := resolveEmbyTargetLibraryRemoteUncached(target, config)
+	resolution := resolveEmbyTargetLibraryRemoteUncachedContext(ctx, target, config)
 	embyRemoteLibraryResolutionCache.Lock()
 	delete(embyRemoteLibraryResolutionCache.inFlight, cacheKey)
 	if resolution.Resolved || len(resolution.Candidates) > 0 {
@@ -552,6 +566,13 @@ func getCachedEmbyRemoteLibraryResolution(cacheKey string) (EmbyLibraryResolutio
 }
 
 func resolveEmbyTargetLibraryRemoteUncached(target EmbyRefreshTarget, configs ...*EmbyConfig) EmbyLibraryResolution {
+	return resolveEmbyTargetLibraryRemoteUncachedContext(context.Background(), target, configs...)
+}
+
+func resolveEmbyTargetLibraryRemoteUncachedContext(ctx context.Context, target EmbyRefreshTarget, configs ...*EmbyConfig) EmbyLibraryResolution {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var config *EmbyConfig
 	var err error
 	if len(configs) > 0 {
@@ -563,7 +584,7 @@ func resolveEmbyTargetLibraryRemoteUncached(target EmbyRefreshTarget, configs ..
 		return EmbyLibraryResolution{}
 	}
 	client := config.Client()
-	libraries, err := client.GetItemLibraryId(target.ItemID)
+	libraries, err := client.GetItemLibraryIDContext(ctx, target.ItemID)
 	if err != nil {
 		helpers.AppLogger.Warnf("远端解析 媒体条目 %s 所属媒体库失败：%v", target.ItemID, err)
 		return EmbyLibraryResolution{}

@@ -75,12 +75,12 @@ func (tm *ThrottleManager) markThrottled(stats *RequestStats, quiet bool) {
 	}
 
 	// 启动恢复计时器
-	go tm.startRecoveryTimer(quiet)
+	go tm.startRecoveryTimer(tm.throttleDuration, quiet)
 }
 
 // startRecoveryTimer 启动恢复计时器
-func (tm *ThrottleManager) startRecoveryTimer(quiet bool) {
-	time.Sleep(tm.throttleDuration)
+func (tm *ThrottleManager) startRecoveryTimer(duration time.Duration, quiet bool) {
+	time.Sleep(duration)
 
 	tm.Lock()
 	defer tm.Unlock()
@@ -100,20 +100,18 @@ func (tm *ThrottleManager) startRecoveryTimer(quiet bool) {
 
 // WaitThrottleRecovery 等待限流恢复，如果当前不在限流状态则立即返回
 func (tm *ThrottleManager) WaitThrottleRecovery(ctx context.Context) {
+	if !tm.IsThrottled() {
+		return
+	}
+
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+
 	for {
-		if !tm.IsThrottled() {
-			return
-		}
-
-		// 创建一个定时器来定期检查
-		ticker := time.NewTicker(500 * time.Millisecond)
-		defer ticker.Stop()
-
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			// 继续检查
 			if !tm.IsThrottled() {
 				return
 			}

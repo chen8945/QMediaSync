@@ -19,6 +19,22 @@ var ErrMediaLibraryUnavailable = errors.New("media library unavailable")
 
 var embyMediaInfoRunning atomic.Int32
 var jellyfinMediaInfoRunning atomic.Int32
+var mediaInfoLifecycle mediaTaskLifecycle
+
+// StopParseMediaLibraryInfo 停止接收新的媒体信息提取扫描，取消并等待在途扫描退出。
+func StopParseMediaLibraryInfo(ctx context.Context) error {
+	return mediaInfoLifecycle.stop(ctx, false)
+}
+
+// ShutdownParseMediaLibraryInfo 永久停止媒体信息提取扫描并等待在途扫描退出。
+func ShutdownParseMediaLibraryInfo(ctx context.Context) error {
+	return mediaInfoLifecycle.stop(ctx, true)
+}
+
+// ResumeParseMediaLibraryInfo 在未永久关闭时恢复媒体信息提取扫描受理。
+func ResumeParseMediaLibraryInfo() {
+	mediaInfoLifecycle.resume()
+}
 
 // StartParseEmbyMediaInfo 保留原 Emby 提取入口。
 func StartParseEmbyMediaInfo() bool {
@@ -44,26 +60,51 @@ func StartParseMediaLibraryInfo(kind models.MediaServerType) error {
 	if kind == models.MediaServerJellyfin {
 		running = &jellyfinMediaInfoRunning
 	}
-	if !running.CompareAndSwap(0, 1) {
+	mediaInfoLifecycle.mu.Lock()
+	if mediaInfoLifecycle.stopped || mediaInfoLifecycle.shutdown {
+		mediaInfoLifecycle.mu.Unlock()
 		return ErrMediaLibraryUnavailable
 	}
+	if !running.CompareAndSwap(0, 1) {
+		mediaInfoLifecycle.mu.Unlock()
+		return ErrMediaLibraryUnavailable
+	}
+	ctx, wg := mediaInfoLifecycle.ensureRunningLocked()
+	wg.Add(1)
+	mediaInfoLifecycle.mu.Unlock()
+
 	product := "Emby"
 	if kind == models.MediaServerJellyfin {
 		product = "Jellyfin"
 	}
 	go func() {
+		defer wg.Done()
 		defer running.Store(0)
-		count, err := collectMediaLibraryInfo(context.Background(), config)
+		count, err := collectMediaLibraryInfo(ctx, config)
 		if err != nil {
-			helpers.AppLogger.Errorf("%s 媒体信息提取扫描失败：%v", product, err)
+			if helpers.AppLogger != nil {
+				if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+					helpers.AppLogger.Infof("%s 媒体信息提取扫描已取消：%v", product, err)
+				} else {
+					helpers.AppLogger.Errorf("%s 媒体信息提取扫描失败：%v", product, err)
+				}
+			}
 			return
 		}
-		helpers.AppLogger.Infof("%s 媒体信息提取已加入下载队列，共 %d 项", product, count)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("%s 媒体信息提取已加入下载队列，共 %d 项", product, count)
+		}
 	}()
 	return nil
 }
 
 func collectMediaLibraryInfo(ctx context.Context, config *models.EmbyConfig) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	client := config.Client()
 	serverID, err := client.GetServerID(ctx)
 	if err != nil {
@@ -89,13 +130,19 @@ func collectMediaLibraryInfo(ctx context.Context, config *models.EmbyConfig) (in
 	}
 	count := 0
 	for _, library := range libraries {
+		if err := ctx.Err(); err != nil {
+			return count, err
+		}
 		err := client.FetchMediaItemsByLibraryID(ctx, embyclientrestgo.EmbyItemsQuery{
 			LibraryID: library.ID, UserID: userID, Fields: "MediaStreams",
 		}, func(item embyclientrestgo.BaseItemDtoV2) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if !needsMediaLibraryInfo(item) {
 				return nil
 			}
-			err := models.AddDownloadTaskFromMediaLibrary(config, serverID, item.Id, item.Name)
+			err := models.AddDownloadTaskFromMediaLibraryContext(ctx, config, serverID, item.Id, item.Name)
 			if errors.Is(err, models.ErrActiveDownloadTaskExists) {
 				return nil
 			}
