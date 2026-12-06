@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createPinia, setActivePinia } from 'pinia'
+import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import axios, { AxiosError, type AxiosResponse } from 'axios'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAuthStore } from '../../src/stores/auth'
@@ -218,6 +218,58 @@ describe('cookie-only auth store', () => {
 
     await vi.advanceTimersByTimeAsync(1000)
     expect(store.isLoggingOut).toBe(false)
+  })
+
+  it('logoutWithServer 在途期间并发 clearAuth 会复位 isLoggingOut，且 Pinia 销毁时清理冷却定时器', async () => {
+    vi.useFakeTimers()
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useAuthStore(pinia)
+    store.login({ user: { id: '1', username: 'admin' }, csrfToken: 'csrf-1' })
+
+    let resolveLogout!: () => void
+    const http = axios.create({
+      adapter: (config) =>
+        new Promise<AxiosResponse>((resolve) => {
+          resolveLogout = () =>
+            resolve({
+              config,
+              headers: {},
+              statusText: 'OK',
+              status: 200,
+              data: { status: 200, data: null, message: '已退出' },
+            })
+        }),
+    })
+
+    const pendingLogout = store.logoutWithServer(http)
+    expect(store.isLoggingOut).toBe(true)
+
+    // 模拟在途期间并发 clearAuth（如修改凭据后主动清会话）
+    store.clearAuth()
+    resolveLogout()
+    await pendingLogout
+    expect(store.isAuthenticated).toBe(false)
+    expect(store.isLoggingOut).toBe(false)
+
+    // 正常退出进入 1s 冷却期后销毁 Pinia scope，应清理定时器并复位 isLoggingOut
+    store.login({ user: { id: '2', username: 'admin-2' }, csrfToken: 'csrf-2' })
+    const fastHttp = axios.create({
+      adapter: async (config) => ({
+        config,
+        headers: {},
+        statusText: 'OK',
+        status: 200,
+        data: { status: 200, data: null, message: '已退出' },
+      }),
+    })
+    await store.logoutWithServer(fastHttp)
+    expect(store.isLoggingOut).toBe(true)
+    expect(vi.getTimerCount()).toBe(1)
+
+    disposePinia(pinia)
+    expect(store.isLoggingOut).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('受限存储抛出 SecurityError 时，bootstrapAuth / login / clearAuth 不抛未捕获异常且尽力清理可用存储', async () => {

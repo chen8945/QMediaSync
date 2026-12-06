@@ -407,6 +407,14 @@ export function initAppearance(adapter?: AppearanceStorageAdapter): void {
   }
 }
 
+export function ensureCustomCssOrder(): void {
+  if (typeof document === 'undefined' || !document.head) return
+  const styleEl = document.getElementById(USER_CUSTOM_CSS_STYLE_ID)
+  if (styleEl instanceof HTMLStyleElement && document.head.lastElementChild !== styleEl) {
+    document.head.appendChild(styleEl)
+  }
+}
+
 export function setAppearanceRoute(routeName: string | symbol | null | undefined): void {
   const normalized = typeof routeName === 'string' ? routeName.trim() : ''
   // 登录页与首次初始化/未就绪路由态强制物理隔离自定义 CSS。

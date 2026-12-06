@@ -11,7 +11,7 @@ import {
 import { parseHttpError, type ParsedHttpError } from '@/http/errors'
 import { clearPageStateStorage, usePageStateStore } from '@/stores/pageState'
 import { defineStore, getActivePinia } from 'pinia'
-import { computed, shallowRef } from 'vue'
+import { computed, onScopeDispose, shallowRef } from 'vue'
 
 export type { User, UserSession } from '@/api/auth'
 
@@ -62,6 +62,8 @@ export const useAuthStore = defineStore('auth', () => {
     }
     isLoggingOut.value = false
   }
+
+  onScopeDispose(clearLogoutCooldown)
 
   const isAuthenticated = computed(() => authStatus.value === 'authenticated' && !!user.value)
 
@@ -157,6 +159,8 @@ export const useAuthStore = defineStore('auth', () => {
           logoutCooldownTimer = null
           isLoggingOut.value = false
         }, 1000)
+      } else if (!isAuthenticated.value && logoutCooldownTimer === null) {
+        isLoggingOut.value = false
       }
     }
   }

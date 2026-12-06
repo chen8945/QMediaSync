@@ -4,6 +4,7 @@ import {
   onActivated,
   onBeforeUnmount,
   onDeactivated,
+  onMounted,
   onUnmounted,
   ref,
   watch,
@@ -187,12 +188,16 @@ export function usePageScrollRestore(options: UsePageScrollRestoreOptions) {
     { flush: 'post' },
   )
 
-  onActivated(() => {
+  const activateScrollRestore = (forceIfContainerChanged = false) => {
+    const nextContainer = resolveScrollContainer()
+    if (isActive && (!forceIfContainerChanged || activeScrollContainer === nextContainer)) {
+      return
+    }
     isUnmounting = false
     isActive = true
     activeRef.value = true
     unbindGestureListeners()
-    activeScrollContainer = resolveScrollContainer()
+    activeScrollContainer = nextContainer
     const generation = ++restoreGeneration
     const targetTop = pageStateStore.peekPageState(options.pageKey)?.scrollTop ?? 0
     if (targetTop > 0 && !isReady()) {
@@ -206,7 +211,10 @@ export function usePageScrollRestore(options: UsePageScrollRestoreOptions) {
     }
     pendingRestore = false
     applyScrollTop(generation, targetTop)
-  })
+  }
+
+  onMounted(() => activateScrollRestore(false))
+  onActivated(() => activateScrollRestore(true))
 
   onBeforeUnmount(() => {
     isUnmounting = true

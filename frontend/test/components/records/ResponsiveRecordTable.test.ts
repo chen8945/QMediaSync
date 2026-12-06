@@ -242,4 +242,53 @@ describe('响应式记录表', () => {
       '恢复',
     ])
   })
+
+  it('未传 expandedRowKeys 时采用非受控模式，数据刷新后保留已展开行', async () => {
+    const columns: RecordColumn<unknown>[] = [
+      {
+        key: 'name',
+        label: '名称',
+        priority: 'primary',
+      },
+      {
+        key: 'detail',
+        label: '说明',
+        priority: 'detail',
+        detailField: {
+          key: 'detail',
+          label: '说明',
+          value: (row) => (row as { detail: string }).detail,
+        },
+      },
+    ]
+
+    const wrapper = mount(ResponsiveRecordTable, {
+      props: {
+        rows: [
+          { id: 1, name: '备份 1', detail: '首次加载详情' },
+          { id: 2, name: '备份 2', detail: '第二条详情' },
+        ],
+        columns,
+        rowKey: (row: unknown) => (row as { id: number }).id,
+      },
+      global: { plugins: [ElementPlus] },
+    })
+    await flushPromises()
+
+    await wrapper.findAll('.el-table__expand-icon')[0]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.record-table-expand-body').exists()).toBe(true)
+    expect(wrapper.get('.record-table-expand-body').text()).toContain('首次加载详情')
+
+    // 刷新列表为新对象引用但保留相同 rowKey 时，已展开行不应被默认空数组收起
+    await wrapper.setProps({
+      rows: [
+        { id: 1, name: '备份 1', detail: '刷新后详情' },
+        { id: 2, name: '备份 2', detail: '第二条详情' },
+      ],
+    })
+    await flushPromises()
+    expect(wrapper.find('.record-table-expand-body').exists()).toBe(true)
+    expect(wrapper.get('.record-table-expand-body').text()).toContain('刷新后详情')
+  })
 })

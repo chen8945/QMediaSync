@@ -603,11 +603,11 @@ svg {
   cursor: pointer;
 }
 .axis-labels {
-  fill: var(--qms-text-muted, var(--el-text-color-secondary));
+  fill: var(--qms-text-secondary, var(--el-text-color-secondary));
   font-size: 11px;
 }
 .date-label {
-  fill: var(--qms-text-muted, var(--el-text-color-placeholder));
+  fill: var(--qms-text-secondary, var(--el-text-color-secondary));
   font-size: 10px;
 }
 .grid-line {

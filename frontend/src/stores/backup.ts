@@ -74,7 +74,6 @@ export const useBackupStore = defineStore('backup', () => {
     restoreReceipt = type === 'restore' ? receipt : undefined
     taskType.value = type
     showProgressDialog.value = true
-    activateBackupDialog()
     errorRetryCount.value = 0
     progressQueryError.value = ''
     resumeProgressPolling()

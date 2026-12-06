@@ -209,7 +209,7 @@
           </template>
           <template #cell-type="{ row }">
             <el-tag :type="getTypeTagType(row.type)">
-              {{ getTypeName(row.type) }}
+              {{ getScrapeMediaTypeLabel(row.type) }}
             </el-tag>
           </template>
           <template #cell-source_type="{ row }">
@@ -228,7 +228,7 @@
               </div>
               <div class="scrape-path-line scrape-path-line--dest">
                 <el-tag size="small" :type="getRenameTypeTagType(row.rename_type)">
-                  {{ getRenameTypeName(row.rename_type) }}
+                  {{ getScrapeRenameTypeLabel(row.rename_type) }}
                 </el-tag>
                 <span class="scrape-path-arrow" aria-hidden="true">→</span>
                 <span class="scrape-path-dest-text qms-mono">{{ row.dest_full_path || '-' }}</span>
@@ -247,7 +247,13 @@
           :content="activeCellTooltipContent"
           placement="top"
           popper-class="qms-contained-tooltip"
-          :popper-options="{ strategy: 'fixed' }"
+          :popper-options="{
+            strategy: 'fixed',
+            modifiers: [
+              { name: 'preventOverflow', options: { padding: 12 } },
+              { name: 'flip', options: { padding: 12 } },
+            ],
+          }"
           :append-to="pageContainerRef ?? undefined"
         />
 
@@ -267,7 +273,7 @@
     <ScrapeRecordDetailDialog
       v-model:visible="showDetailDialog"
       :record="selectedRecord"
-      :type-label="selectedRecord ? getTypeName(selectedRecord.type) : ''"
+      :type-label="selectedRecord ? getScrapeMediaTypeLabel(selectedRecord.type) : ''"
       :status-label="selectedRecord ? getStatusName(selectedRecord.status) : ''"
     />
 
@@ -341,6 +347,7 @@ import { useVirtualTooltip } from '@/composables/useVirtualTooltip'
 import { usePageStateStore } from '@/stores/pageState'
 import type { RecordAction, RecordActionPayload, RecordColumn } from '@/types/recordTable'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
+import { getScrapeMediaTypeLabel, getScrapeRenameTypeLabel } from '@/utils/scrapeOptionLabels'
 import { sourceTypeTagMap } from '@/utils/sourceTypeUtils'
 import { getTaskSourceTypeName } from '@/utils/taskSourceUtils'
 import { formatDateTime } from '@/utils/timeUtils'
@@ -767,12 +774,12 @@ const loadRecords = async (options?: { allowPageClamp?: boolean }) => {
     return
   }
 
-  const requestId = scrapeRecordsRequestGate.next()
-
   if (isRefreshing.value) {
     pendingScrapeRecordsRefresh.value = true
     return
   }
+
+  const requestId = scrapeRecordsRequestGate.next()
 
   let clampedReloadNeeded = false
   try {
@@ -886,33 +893,6 @@ const handleStatusFilterChange = (value: string | number | boolean) => {
   statusFilter.value = String(value)
   applyFilter()
 }
-
-// // 处理搜索
-// const handleSearch = () => {
-//   // 搜索逻辑
-//   if (searchKeyword.value) {
-//     // 如果有搜索关键词，使用本地过滤
-//     if (isMerged.value) {
-//       // 如果处于合并状态，先还原再过滤
-//       records.value = JSON.parse(JSON.stringify(originalRecords.value))
-//     }
-
-//     const keyword = searchKeyword.value.toLowerCase()
-//     records.value = originalRecords.value.filter(record =>
-//       (record.file_name && record.file_name.toLowerCase().includes(keyword)) ||
-//       (record.path && record.path.toLowerCase().includes(keyword))
-//     )
-//   } else {
-//     // 如果没有搜索关键词，重新加载
-//     if (isMerged.value) {
-//       // 如果处于合并状态，保持合并状态
-//       toggleMergeEpisodes()
-//       toggleMergeEpisodes()
-//     } else {
-//       loadRecords()
-//     }
-//   }
-// }
 
 // 重置筛选
 const resetFilter = () => {
@@ -1202,6 +1182,19 @@ const searchTmdb = async () => {
   }
 }
 
+const parseReScrapeNumber = (value: unknown): number => {
+  if (typeof value === 'number') {
+    return Number.isInteger(value) && value >= 0 ? value : -1
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed) return -1
+    const parsed = Number(trimmed)
+    return Number.isInteger(parsed) && parsed >= 0 ? parsed : -1
+  }
+  return -1
+}
+
 const selectSearchResult = async (item: SelectableTmdbSearchResult) => {
   if (reidentifying.value || searchLoading.value || !showReScrapeDialog.value) {
     return
@@ -1221,10 +1214,8 @@ const selectSearchResult = async (item: SelectableTmdbSearchResult) => {
     const params = {
       id: recordId,
       tmdb_id: item.tmdb_id,
-      season:
-        Number(reScrapeForm.value.season) >= 0 ? parseInt(`${reScrapeForm.value.season}`) : -1,
-      episode:
-        Number(reScrapeForm.value.episode) >= 0 ? parseInt(`${reScrapeForm.value.episode}`) : -1,
+      season: parseReScrapeNumber(reScrapeForm.value.season),
+      episode: parseReScrapeNumber(reScrapeForm.value.episode),
     }
 
     const result = await reidentifyScrapeRecord(http, params)
@@ -1269,8 +1260,8 @@ const reScrape = (record: ScrapeRecord) => {
     year: record.year?.toString() || '',
     tmdb_id: '',
     originalFileName: record.file_name || '',
-    season: record.season_number || -1,
-    episode: parseInt(record.episode_number + '') || -1,
+    season: parseReScrapeNumber(record.season_number),
+    episode: parseReScrapeNumber(record.episode_number),
     status: record.status || '',
   }
   if (record.status === 'renamed') {
@@ -1488,18 +1479,6 @@ const getTypeTagType = (type: string): string => {
   }
 }
 
-// 获取类型名称
-const getTypeName = (type: string): string => {
-  switch (type) {
-    case 'movie':
-      return '电影'
-    case 'tvshow':
-      return '电视剧'
-    default:
-      return '其他'
-  }
-}
-
 // 获取类型标签类型
 const getRenameTypeTagType = (type: string): string => {
   switch (type) {
@@ -1513,21 +1492,6 @@ const getRenameTypeTagType = (type: string): string => {
       return 'info'
     default:
       return 'info'
-  }
-}
-
-const getRenameTypeName = (type: string): string => {
-  switch (type) {
-    case 'move':
-      return '移动'
-    case 'copy':
-      return '复制'
-    case 'hard_symlink':
-      return '硬链接'
-    case 'soft_symlink':
-      return '软链接'
-    default:
-      return '其他'
   }
 }
 

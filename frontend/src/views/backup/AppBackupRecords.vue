@@ -41,6 +41,8 @@
             type="primary"
             size="small"
             link
+            :disabled="downloadingIds.has(row.id)"
+            :loading="downloadingIds.has(row.id)"
             @click="downloadBackup(row.id, getFilenameFromPath(row.file_path))"
           >
             <span>下载</span>
@@ -118,15 +120,16 @@
 </template>
 
 <script setup lang="ts">
-import { h, ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { Upload } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { useHttpClient } from '@/http/client'
 import * as backupAPI from '@/api/backup'
+import { confirmDatabaseRestore } from '@/components/backup/backupRestoreConfirm'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { useBackupStore } from '@/stores/backup'
@@ -151,12 +154,12 @@ const backupDetailCopyableKeys = ['file_path']
 const backupStarting = ref(false)
 const recordsLoading = ref(false)
 const restoringBackup = ref(false)
+const downloadingIds = ref(new Set<number>())
 const deletingIds = ref(new Set<number>())
 const backupRecords = ref<BackupRecordListItem[]>([])
 const currentPage = ref(1)
 const pageSize = ref(20)
 const totalRecords = ref(0)
-let mounted = true
 const recordsGate = useActiveRequestGate()
 let recordsRefreshTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -275,30 +278,28 @@ const backupRecordColumns: RecordColumn<BackupRecordListItem>[] = [
 const getBackupRecordRowKey = (row: BackupRecordListItem) => row.id
 
 const startManualBackup = async () => {
-  if (!mounted || backupStarting.value) return
+  if (!recordsGate.isActive() || backupStarting.value) return
   backupStarting.value = true
   try {
     const result = await backupAPI.createBackup(http, '手动备份')
     backupStore.startProgressPolling('backup', http)
-    if (!mounted) return
+    if (!recordsGate.isActive()) return
     showBackupOperationResult(result, '备份任务已启动')
     clearRecordsRefreshTimer()
     recordsRefreshTimer = setTimeout(() => {
       recordsRefreshTimer = null
-      if (mounted) loadBackupRecords()
+      if (recordsGate.isActive()) loadBackupRecords()
     }, 2000)
   } catch (error: unknown) {
-    if (!mounted) return
+    if (!recordsGate.isActive()) return
     reportError(error, '启动备份任务失败')
   } finally {
-    if (mounted) {
-      backupStarting.value = false
-    }
+    backupStarting.value = false
   }
 }
 
 const loadBackupRecords = async () => {
-  if (!mounted) return
+  if (!recordsGate.isActive()) return
   const requestId = recordsGate.next()
   recordsLoading.value = true
   try {
@@ -327,113 +328,84 @@ const handlePageSizeChange = () => {
 
 const getFilenameFromPath = (filePath: string): string => {
   if (!filePath) return 'backup.zip'
-  return filePath.split('/').pop() || 'backup.zip'
+  return filePath.split(/[/\\]/).pop() || 'backup.zip'
 }
 
 const downloadBackup = async (recordId: number, filename: string) => {
-  if (!mounted) return
+  if (!recordsGate.isActive() || downloadingIds.value.has(recordId)) return
+  downloadingIds.value.add(recordId)
   try {
     const data = await backupAPI.downloadBackup(http, recordId)
-    if (!mounted) return
+    if (!recordsGate.isActive()) return
     const url = window.URL.createObjectURL(new Blob([data]))
     const link = document.createElement('a')
     link.href = url
     link.setAttribute('download', filename)
     document.body.appendChild(link)
     link.click()
-    link.remove()
-    window.URL.revokeObjectURL(url)
+    setTimeout(() => {
+      link.remove()
+      window.URL.revokeObjectURL(url)
+    }, 100)
   } catch (error: unknown) {
-    if (!mounted) return
+    if (!recordsGate.isActive()) return
     reportError(error, '下载备份文件失败')
+  } finally {
+    downloadingIds.value.delete(recordId)
   }
 }
 
 const deleteBackupRecord = async (recordId: number) => {
-  if (!mounted || deletingIds.value.has(recordId)) return
+  if (!recordsGate.isActive() || deletingIds.value.has(recordId)) return
   deletingIds.value.add(recordId)
   try {
     const result = await backupAPI.deleteBackup(http, recordId)
-    if (!mounted) return
+    if (!recordsGate.isActive()) return
     showBackupOperationResult(result, '备份记录已删除')
     await loadBackupRecords()
   } catch (error: unknown) {
-    if (mounted) {
+    if (recordsGate.isActive()) {
       reportError(error, '删除备份记录失败')
     }
   } finally {
-    if (mounted) {
-      deletingIds.value.delete(recordId)
-    }
+    deletingIds.value.delete(recordId)
   }
 }
 
 const handleRestoreBackup = async (record: BackupRecordListItem) => {
-  if (!mounted || restoringBackup.value || backupStore.isRunning || backupStore.restartRequired) {
+  if (
+    !recordsGate.isActive() ||
+    restoringBackup.value ||
+    backupStore.isRunning ||
+    backupStore.restartRequired
+  ) {
     return
   }
   restoringBackup.value = true
   try {
-    const confirmContent = h('div', { style: 'line-height: 1.8;' }, [
-      h('p', [h('strong', '备份时间：'), formatDateTime(record.created_at)]),
-      h('p', [
-        h('strong', '备份类型：'),
-        record.backup_type === 'manual' ? '手动备份' : '自动备份',
-      ]),
-      ...(record.created_reason
-        ? [h('p', [h('strong', '备份原因：'), record.created_reason])]
-        : []),
-      h(
-        'p',
-        '此操作将替换当前业务数据，本实例的备份历史保留，导入失败会回滚；如果提交结果异常，请查看日志核验数据。',
-      ),
-      h('p', '迁移时请一并保留原 config/，尤其是 encryption.key。'),
-      h(
-        'p',
+    await confirmDatabaseRestore({
+      title: '确认恢复备份',
+      details: [
+        { label: '备份时间', value: formatDateTime(record.created_at) },
         {
-          style:
-            'color: var(--el-color-danger); font-weight: bold; font-size: 16px; margin-top: 8px;',
+          label: '备份类型',
+          value: record.backup_type === 'manual' ? '手动备份' : '自动备份',
         },
-        '恢复期间服务暂停；进入维护后，无论恢复成功或失败，都需重启应用服务后重新登录。支持的运行方式可在结果弹窗中点击“重启服务”。',
-      ),
-    ])
-
-    await ElMessageBox.confirm(confirmContent, '确认恢复备份', {
-      confirmButtonText: '确认恢复',
-      cancelButtonText: '取消',
-      type: 'warning',
+        ...(record.created_reason ? [{ label: '备份原因', value: record.created_reason }] : []),
+      ],
     })
-    if (!mounted) return
+    if (!recordsGate.isActive()) return
 
-    // 用户确认后，调用恢复 API
-    await restoreBackup(record.id)
-  } catch (error) {
-    if (!mounted) return
-    reportError(error, '恢复备份失败')
-  } finally {
-    if (mounted) {
-      restoringBackup.value = false
-    }
-  }
-}
-
-const restoreBackup = async (recordId: number) => {
-  if (!mounted) return
-  try {
-    restoringBackup.value = true
     ElMessage.info('正在启动恢复任务…')
-
-    const result = await backupAPI.restoreBackup(http, recordId)
+    const result = await backupAPI.restoreBackup(http, record.id)
     backupStore.startProgressPolling('restore', http, result.data?.restore_receipt)
-    if (!mounted) return
+    if (!recordsGate.isActive()) return
     showBackupOperationResult(result, '恢复任务已启动')
   } catch (error) {
-    if (!mounted) return
+    if (!recordsGate.isActive()) return
     reportError(error, '恢复备份失败')
   } finally {
-    if (mounted) {
-      restoringBackup.value = false
-    }
+    restoringBackup.value = false
   }
 }
 
@@ -494,7 +466,6 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  mounted = false
   clearRecordsRefreshTimer()
 })
 </script>

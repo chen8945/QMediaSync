@@ -75,9 +75,11 @@ const {
   cronTimesLoading,
   cronError,
   refresh: fetchCronNextTimes,
+  reset: resetCronPreview,
 } = useCronPreview({
   http,
   expression: () => form.sync_cron,
+  enabled: () => loaded.value && form.sync_enabled === 1,
 })
 const formDisabled = computed(() => !loaded.value || busy.value || syncStartLoading.value)
 const loadError = ref<SettingsFeedback | null>(null)
@@ -110,7 +112,12 @@ const {
     selectedLibraryIds.value = [...snapshot.selectedLibraryIds]
     form.selected_libraries = JSON.stringify(snapshot.selectedLibraryIds)
     libraryGate.invalidate()
-    if (form.sync_all_libraries === 0 && availableLibraries.value.length === 0) {
+    resetCronPreview()
+    if (
+      form.sync_enabled === 1 &&
+      form.sync_all_libraries === 0 &&
+      availableLibraries.value.length === 0
+    ) {
       void loadLibraries()
     }
     formRef.value?.clearValidate()
@@ -235,7 +242,7 @@ const loadConfig = async (afterSave = false) => {
   }
 }
 const loadLibraries = async (afterSave = false) => {
-  if (form.sync_all_libraries !== 0) return
+  if (form.sync_enabled !== 1 || form.sync_all_libraries !== 0) return
   const requestId = libraryGate.next()
   try {
     const result = await fetchMediaLibraryLibraries(http, serverType)
@@ -295,9 +302,13 @@ const loadSettings = async () => {
     if (isMounted()) busy.value = false
   }
 }
+const handleSyncEnabledChange = (value: string | number | boolean) => {
+  libraryGate.invalidate()
+  if (value === 1 && form.sync_all_libraries === 0) void loadLibraries()
+}
 const handleSyncModeChange = (value: number) => {
   libraryGate.invalidate()
-  if (value === 0) void loadLibraries()
+  if (value === 0 && form.sync_enabled === 1) void loadLibraries()
 }
 const save = async () => {
   if (!loaded.value || busy.value || syncStartLoading.value || !formRef.value) return
@@ -500,6 +511,7 @@ onMounted(loadSettings)
               :active-value="1"
               :inactive-value="0"
               aria-label="启用同步"
+              @change="handleSyncEnabledChange"
             />
           </SettingRow>
 

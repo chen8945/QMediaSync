@@ -50,11 +50,11 @@ const classifyHighlightColor = (raw: string): 'danger' | 'warning' | null => {
   const rgb = parseRgbChannels(value)
   if (!rgb) return null
   const [r, g, b] = rgb
+  if (r >= 180 && g >= 75 && g <= 185 && b <= 90 && r - b >= 90 && g - b >= 40) {
+    return 'warning'
+  }
   if (r >= 165 && r - g >= 60 && r - b >= 60) {
     return 'danger'
-  }
-  if (r >= 180 && g >= 75 && g <= 185 && b <= 90 && r - b >= 90) {
-    return 'warning'
   }
   return null
 }
@@ -258,7 +258,7 @@ const sanitizeHtml = (content: string): string => {
 
 .announcement-time {
   font-size: 12px;
-  color: var(--qms-text-muted, var(--el-text-color-secondary));
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
   white-space: nowrap;
 }
 

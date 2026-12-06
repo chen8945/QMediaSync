@@ -56,8 +56,8 @@
               :aria-label="
                 channel.channel_name ? `启用通知渠道：${channel.channel_name}` : '启用通知渠道'
               "
-              @change="toggleChannelStatus(channel as ChannelWithStatus)"
-              :loading="(channel as ChannelWithStatus)._switching"
+              @change="toggleChannelStatus(channel)"
+              :loading="isChannelSwitching(channel.id)"
             />
           </div>
 
@@ -77,8 +77,8 @@
                 type="primary"
                 plain
                 :icon="Promotion"
-                @click="testChannel(channel as ChannelWithStatus)"
-                :loading="(channel as ChannelWithStatus)._testing"
+                @click="testChannel(channel)"
+                :loading="isChannelTesting(channel.id)"
               >
                 测试
               </el-button>
@@ -109,9 +109,9 @@
                 confirm-text="确定删除"
                 confirm-type="danger"
                 placement="top-end"
-                :loading="(channel as ChannelWithStatus)._deleting"
-                :disabled="(channel as ChannelWithStatus)._deleting"
-                @confirm="deleteChannel(channel as ChannelWithStatus)"
+                :loading="isChannelDeleting(channel.id)"
+                :disabled="isChannelDeleting(channel.id)"
+                @confirm="deleteChannel(channel)"
               >
                 <template #reference="{ open }">
                   <span class="card-tool-trigger">
@@ -120,8 +120,8 @@
                         class="qms-card-tool qms-card-tool--danger"
                         circle
                         :icon="Delete"
-                        :loading="(channel as ChannelWithStatus)._deleting"
-                        :disabled="(channel as ChannelWithStatus)._deleting"
+                        :loading="isChannelDeleting(channel.id)"
+                        :disabled="isChannelDeleting(channel.id)"
                         aria-label="删除渠道"
                       />
                     </el-tooltip>
@@ -325,13 +325,6 @@ import {
   type ChannelType,
 } from '@/utils/notificationUtils'
 
-// 渠道状态扩展接口
-interface ChannelWithStatus extends NotificationChannel {
-  _switching: boolean
-  _testing: boolean
-  _deleting: boolean
-}
-
 // 规则状态扩展接口
 interface RuleWithStatus extends NotificationRule {
   _updating: boolean
@@ -352,6 +345,12 @@ const creating = ref(false)
 const updating = ref(false)
 const editLoading = ref(false)
 const channels = ref<NotificationChannel[]>([])
+const switchingChannelIds = ref(new Set<number>())
+const testingChannelIds = ref(new Set<number>())
+const deletingChannelIds = ref(new Set<number>())
+const isChannelSwitching = (id: number) => switchingChannelIds.value.has(id)
+const isChannelTesting = (id: number) => testingChannelIds.value.has(id)
+const isChannelDeleting = (id: number) => deletingChannelIds.value.has(id)
 const createDialogVisible = ref(false)
 const editDialogVisible = ref(false)
 const rulesDialogVisible = ref(false)
@@ -518,12 +517,7 @@ const loadChannels = async () => {
   try {
     const data = await fetchNotificationChannels(http)
     if (!channelsRequestGate.isCurrent(requestId)) return
-    channels.value = data.map((channel: NotificationChannel): ChannelWithStatus => ({
-      ...channel,
-      _switching: false,
-      _testing: false,
-      _deleting: false,
-    }))
+    channels.value = data
   } catch (error: unknown) {
     if (!channelsRequestGate.isCurrent(requestId)) return
     reportError(error, '加载通知渠道失败')
@@ -773,22 +767,25 @@ const createChannel = async () => {
 }
 
 // 切换渠道状态
-const toggleChannelStatus = async (channel: ChannelWithStatus) => {
-  if (!channelsRequestGate.isActive() || channel._switching) return
-  channel._switching = true
+const toggleChannelStatus = async (channel: NotificationChannel) => {
+  const channelId = channel.id
+  if (!channelsRequestGate.isActive() || isChannelSwitching(channelId)) return
+  const targetEnabled = channel.is_enabled
+  switchingChannelIds.value.add(channelId)
   try {
-    const result = await setNotificationChannelEnabled(http, channel.id, channel.is_enabled)
+    const result = await setNotificationChannelEnabled(http, channelId, targetEnabled)
     if (!channelsRequestGate.isActive()) return
-    showSaveResult(result, channel.is_enabled ? '已启用' : '已禁用')
+    showSaveResult(result, targetEnabled ? '已启用' : '已禁用')
   } catch (error: unknown) {
     if (!channelsRequestGate.isActive()) return
     // 恢复原状态
-    channel.is_enabled = !channel.is_enabled
+    const current = channels.value.find((item) => item.id === channelId)
+    if (current) {
+      current.is_enabled = !targetEnabled
+    }
     reportError(error, '切换渠道状态失败')
   } finally {
-    if (channelsRequestGate.isActive()) {
-      channel._switching = false
-    }
+    switchingChannelIds.value.delete(channelId)
   }
 }
 
@@ -873,29 +870,30 @@ const updateChannel = async () => {
 }
 
 // 测试渠道
-const testChannel = async (channel: ChannelWithStatus) => {
-  if (!channelsRequestGate.isActive() || channel._testing) return
-  channel._testing = true
+const testChannel = async (channel: NotificationChannel) => {
+  const channelId = channel.id
+  if (!channelsRequestGate.isActive() || isChannelTesting(channelId)) return
+  testingChannelIds.value.add(channelId)
   try {
-    const result = await testNotificationChannel(http, channel.id)
+    const result = await testNotificationChannel(http, channelId)
     if (!channelsRequestGate.isActive()) return
     showSaveResult(result, '测试消息已发送，请检查设备')
   } catch (error: unknown) {
     if (!channelsRequestGate.isActive()) return
     reportError(error, '发送通知测试消息失败，请检查渠道配置或查看服务日志')
   } finally {
-    if (channelsRequestGate.isActive()) {
-      channel._testing = false
-    }
+    testingChannelIds.value.delete(channelId)
   }
 }
 
 // 删除渠道
-const deleteChannel = async (channel: ChannelWithStatus) => {
-  if (!channelsRequestGate.isActive() || channel._deleting) return
-  channel._deleting = true
+const deleteChannel = async (channel: NotificationChannel) => {
+  const channelId = channel.id
+  if (!channelsRequestGate.isActive() || isChannelDeleting(channelId)) return
+  invalidateEditRequest()
+  deletingChannelIds.value.add(channelId)
   try {
-    const result = await deleteNotificationChannel(http, channel.id)
+    const result = await deleteNotificationChannel(http, channelId)
     if (!channelsRequestGate.isActive()) return
     showSaveResult(result, '删除成功')
     void loadChannels()
@@ -903,15 +901,14 @@ const deleteChannel = async (channel: ChannelWithStatus) => {
     if (!channelsRequestGate.isActive()) return
     reportError(error, '删除渠道失败')
   } finally {
-    if (channelsRequestGate.isActive()) {
-      channel._deleting = false
-    }
+    deletingChannelIds.value.delete(channelId)
   }
 }
 
 // 显示规则对话框
 const showRulesDialog = async (channel: NotificationChannel) => {
   if (!channelsRequestGate.isActive()) return
+  invalidateEditRequest()
   currentChannel.value = channel
   rulesDialogVisible.value = true
   await loadRules(channel.id)

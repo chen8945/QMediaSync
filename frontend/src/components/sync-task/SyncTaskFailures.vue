@@ -86,6 +86,7 @@ onBeforeUnmount(() => controller?.abort())
       </ul>
     </div>
     <span v-else-if="!loading && !errorMessage">{{ recorded ? '无失败范围' : '未记录' }}</span>
+    <!-- 保留空 @update:current-page 监听：Vue defineModel 需要显式监听 update:current-page 才能保持受控态，防止翻页失败后分页器高亮停留在失败页 -->
     <ResponsivePagination
       v-if="total > 100"
       :is-mobile="isMobile"
@@ -95,6 +96,7 @@ onBeforeUnmount(() => controller?.abort())
       :current-page="page"
       :page-size="100"
       :total="total"
+      @update:current-page="() => {}"
       @current-change="load"
     />
   </div>

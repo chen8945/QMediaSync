@@ -189,9 +189,9 @@ describe.each([
   { component: AppDownloadQueue, queue: 'download', label: '下载' },
   { component: AppUploadQueue, queue: 'upload', label: '上传' },
 ])('$label 队列真实 API 交互', ({ component, queue, label }) => {
-  const setup = (cached = false) => {
+  const setup = (cached = false, initialListHandler?: Handler) => {
     const handlers: { list: Handler; status: Handler; write: Handler } = {
-      list: () => ok(listData()),
+      list: initialListHandler ?? (() => ok(listData())),
       status: () => ok(queueStatus),
       write: () => ok(),
     }
@@ -542,6 +542,83 @@ describe.each([
     expect(state.calls('get')).toHaveLength(6)
   })
 
+  it('隐藏标签页收到 statusChangedEvent 或重连通知时不发快照请求也不重建轮询', async () => {
+    const state = setup()
+    await flushPromises()
+    const baselineGets = state.calls('get').length
+
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+
+    mocks.events.get(`${queue}_queue_status_changed`)!.event({ running: false })
+    mocks.events.get(`${queue}_queue_status_changed`)!.reconnect!()
+    await flushPromises()
+    expect(state.calls('get')).toHaveLength(baselineGets)
+
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(state.calls('get')).toHaveLength(baselineGets)
+  })
+
+  it('高频 SSE 到达时合并补读且不丢弃在途 HTTP 快照，首刷遮罩可正常解除', async () => {
+    const firstSnapshot = deferred<Reply>()
+    const followUpSnapshot = deferred<Reply>()
+    let listCallCount = 0
+    const state = setup(false, () => {
+      listCallCount += 1
+      return listCallCount === 1 ? firstSnapshot.promise : followUpSnapshot.promise
+    })
+    const isInitialOverlayVisible = () => {
+      const mask = state.wrapper.find('.el-loading-mask')
+      return mask.exists() && mask.isVisible()
+    }
+    const toolbar = () => state.wrapper.getComponent({ name: 'TransferQueueToolbar' })
+    const flushLoadingState = async () => {
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(400)
+      await flushPromises()
+    }
+
+    // 首刷在途：应展示首屏加载遮罩，不进入后台刷新态
+    await flushPromises()
+    expect(listCallCount).toBe(1)
+    expect(isInitialOverlayVisible()).toBe(true)
+    expect(toolbar().props('backgroundRefreshing')).toBe(false)
+
+    // 首刷在途期间连续到达多条结构性 SSE 与状态事件：不能废弃 firstSnapshot，也不并发新请求
+    mocks.events.get(`${queue}_queue_changed`)!.event({ reason: 'created' })
+    mocks.events.get(`${queue}_queue_changed`)!.event({ reason: 'updated' })
+    mocks.events.get(`${queue}_queue_status_changed`)!.event({ running: true })
+    await flushPromises()
+    expect(listCallCount).toBe(1)
+
+    firstSnapshot.resolve(
+      ok({
+        ...listData(),
+        list: [{ ...rows[0], file_name: 'in-flight-applied.mkv' }],
+        total: 1,
+      }),
+    )
+    await flushLoadingState()
+
+    // 首刷快照必须先被立即应用并解除首屏遮罩，合并后的补读走后台静默刷新
+    expect(state.wrapper.get('.queue-rows').text()).toContain('in-flight-applied.mkv')
+    expect(isInitialOverlayVisible()).toBe(false)
+    expect(toolbar().props('backgroundRefreshing')).toBe(true)
+    expect(listCallCount).toBe(2)
+
+    followUpSnapshot.resolve(
+      ok({
+        ...listData(),
+        list: [{ ...rows[1], file_name: 'converged.mkv' }],
+        total: 1,
+      }),
+    )
+    await flushLoadingState()
+    expect(state.wrapper.get('.queue-rows').text()).toContain('converged.mkv')
+    expect(isInitialOverlayVisible()).toBe(false)
+    expect(toolbar().props('backgroundRefreshing')).toBe(false)
+  })
+
   it('total 缩小时钳位页码并单次重载目标页（防死循环），total 归零后复位到第 1 页', async () => {
     const state = setup()
     state.handlers.list = () => ok({ ...listData(), total: 50 })
@@ -737,6 +814,153 @@ describe.each([
       })
       await flushPromises()
       expect(state.calls('get')).toHaveLength(baselineGets + 1)
+    })
+
+    it('在途 HTTP 快照返回时不被旧 progress SSE 回退或误删，且不触发额外请求', async () => {
+      const state = setup()
+      await flushPromises()
+
+      const pendingSnapshot = deferred<Reply>()
+      state.handlers.list = () => pendingSnapshot.promise
+      const getsBefore = state.calls('get').length
+
+      // 切换筛选到已完成（status=2），在 HTTP 快照返回前收到较早的 progress SSE（status=1）
+      const segmented = state.wrapper.getComponent({ name: 'ElSegmented' })
+      segmented.vm.$emit('update:modelValue', 2)
+      segmented.vm.$emit('change', 2)
+      await flushPromises()
+      expect(state.calls('get')).toHaveLength(getsBefore + 1)
+
+      mocks.events.get('upload_queue_changed')!.event({
+        reason: 'progress',
+        task_id: '1',
+        status: 1,
+        progress_percent: 60,
+        source_cleanup_status: 'pending',
+        source_deleted_at: 0,
+      })
+      await flushPromises()
+
+      // 权威终态 HTTP 快照返回：不应被旧 progress patch 回退或因 statusFilter=2 误删行，也不应额外补发请求
+      pendingSnapshot.resolve(
+        ok({
+          ...listData(),
+          list: [
+            {
+              ...rows[0],
+              status: 2,
+              progress_percent: 100,
+              source_cleanup_status: 'completed',
+              source_deleted_at: 1700001234,
+            },
+          ],
+          total: 1,
+          queue_status: { ...queueStatus, pending: 0, processing: 0, completed: 2 },
+        }),
+      )
+      await flushPromises()
+
+      expect(state.calls('get')).toHaveLength(getsBefore + 1)
+      const renderedRows = state.wrapper.getComponent(tableStub).props('data') as Array<
+        Record<string, unknown>
+      >
+      expect(renderedRows).toHaveLength(1)
+      expect(renderedRows[0]).toMatchObject({
+        id: '1',
+        status: 2,
+        progress_percent: 100,
+        source_cleanup_status: 'completed',
+        source_deleted_at: 1700001234,
+      })
+    })
+
+    it('在途 HTTP 期间收到 source_cleanup_changed 时合并触发单次权威补读并收敛到 completed', async () => {
+      const state = setup()
+      await flushPromises()
+
+      const firstSnapshot = deferred<Reply>()
+      const followUpSnapshot = deferred<Reply>()
+      let listCallIndex = 0
+      state.handlers.list = () => {
+        listCallIndex += 1
+        return listCallIndex === 1 ? firstSnapshot.promise : followUpSnapshot.promise
+      }
+      const getsBefore = state.calls('get').length
+
+      // 结构性 completed 事件触发快照拉取（模拟服务端此时读库仍为 source_cleanup_status='pending'）
+      mocks.events.get('upload_queue_changed')!.event({
+        reason: 'completed',
+        task_id: '1',
+        status: 2,
+      })
+      await flushPromises()
+      expect(state.calls('get')).toHaveLength(getsBefore + 1)
+
+      // HTTP 在途期间收到 source_cleanup_changed（多次也只合并为一次权威补读）
+      mocks.events.get('upload_queue_changed')!.event({
+        reason: 'source_cleanup_changed',
+        task_id: '1',
+        source_cleanup_status: 'completed',
+        source_deleted_at: 1700001234,
+      })
+      mocks.events.get('upload_queue_changed')!.event({
+        reason: 'source_cleanup_changed',
+        task_id: '1',
+        source_cleanup_status: 'completed',
+        source_deleted_at: 1700001234,
+      })
+      await flushPromises()
+      expect(state.calls('get')).toHaveLength(getsBefore + 1)
+
+      // 较旧快照返回 pending，随后自动发起单次合并补读
+      firstSnapshot.resolve(
+        ok({
+          ...listData(),
+          list: [
+            {
+              ...rows[0],
+              status: 2,
+              progress_percent: 100,
+              source_cleanup_status: 'pending',
+              source_deleted_at: 0,
+            },
+            rows[1],
+          ],
+          queue_status: { ...queueStatus, pending: 0, processing: 0, completed: 2 },
+        }),
+      )
+      await flushPromises()
+      expect(state.calls('get')).toHaveLength(getsBefore + 2)
+
+      followUpSnapshot.resolve(
+        ok({
+          ...listData(),
+          list: [
+            {
+              ...rows[0],
+              status: 2,
+              progress_percent: 100,
+              source_cleanup_status: 'completed',
+              source_deleted_at: 1700001234,
+            },
+            rows[1],
+          ],
+          queue_status: { ...queueStatus, pending: 0, processing: 0, completed: 2 },
+        }),
+      )
+      await flushPromises()
+
+      expect(state.calls('get')).toHaveLength(getsBefore + 2)
+      const renderedRows = state.wrapper.getComponent(tableStub).props('data') as Array<
+        Record<string, unknown>
+      >
+      expect(renderedRows[0]).toMatchObject({
+        id: '1',
+        status: 2,
+        progress_percent: 100,
+        source_cleanup_status: 'completed',
+        source_deleted_at: 1700001234,
+      })
     })
   }
 })

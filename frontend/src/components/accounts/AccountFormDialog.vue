@@ -308,6 +308,15 @@ const getAddAccountValidationMessage = (): string | null => {
   if (Array.from(accountName).length > 64) {
     return '账号备注不能超过 64 个字符'
   }
+  if (sourceType === '115' && form.auth_mode === 'qr') {
+    const selectedAppId = (form.selected_qr_app?.appId ?? '').trim()
+    if (!selectedAppId) {
+      return '请选择 115 开放平台 APP ID'
+    }
+    if (selectedAppId === 'custom' && !form.custom_v115_app_id.trim()) {
+      return '请填写自定义 APP ID'
+    }
+  }
   return null
 }
 

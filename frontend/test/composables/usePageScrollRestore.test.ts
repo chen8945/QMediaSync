@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
+import { defineComponent, h, KeepAlive, nextTick, ref, type Component } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
 import { usePageScrollRestore } from '@/composables/usePageScrollRestore'
+import { createAsyncRouteComponent } from '@/router/asyncRoute'
 import { useAuthStore } from '@/stores/auth'
 import { usePageStateStore } from '@/stores/pageState'
 import { createDeferred } from '../support/deferred'
@@ -525,5 +527,323 @@ describe('usePageScrollRestore', () => {
     await flushPromises()
     expect(pageStateStore.peekPageState('logout-list')).toBeUndefined()
     expect(sessionStorage.getItem('qmediasync-page-state')).toBeNull()
+  })
+
+  it('KeepAlive 包裹 createAsyncRouteComponent 异步首载时仍完成 F5 恢复、首次离页保存与上下文变更归零', async () => {
+    const pinia = createPinia()
+    const pageStateStore = usePageStateStore(pinia)
+    pageStateStore.setScrollTop('async-first-load', 640)
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        {
+          path: '/',
+          component: { template: '<div />' },
+          meta: { title: '异步列表', requiresAuth: false },
+        },
+      ],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const chunkDeferred = createDeferred<Component>()
+    const rowsDeferred = createDeferred<string[]>()
+
+    const RealListPage = defineComponent({
+      name: 'RealAsyncListPage',
+      setup() {
+        const containerRef = ref<HTMLElement | null>(null)
+        const rows = ref<string[]>([])
+        const { hasLoaded, runRefresh } = useBackgroundRefresh()
+        pageStateStore.getPageState('async-first-load')
+        usePageScrollRestore({
+          pageKey: 'async-first-load',
+          getScrollContainer: containerRef,
+          isReady: () => hasLoaded.value,
+        })
+
+        void runRefresh(async () => {
+          rows.value = await rowsDeferred.promise
+        })
+
+        return () =>
+          h(
+            'div',
+            { ref: containerRef, class: 'test-list-page' },
+            rows.value.map((row) => h('div', { key: row, 'data-scroll-row': 'true' }, row)),
+          )
+      },
+    })
+
+    const AsyncListRoute = createAsyncRouteComponent(
+      'AsyncScrollListPage',
+      () => chunkDeferred.promise,
+    )
+    const OtherPage = defineComponent({
+      name: 'AsyncScrollOtherPage',
+      setup: () => () => h('div', { 'data-other-tall': 'true' }, 'other'),
+    })
+
+    const activeView = ref<'other' | 'list'>('other')
+    const Host = defineComponent({
+      setup: () => () =>
+        h('div', { class: 'main-content' }, [
+          h(KeepAlive, { include: ['AsyncScrollListPage'], max: 2 }, () =>
+            activeView.value === 'list' ? h(AsyncListRoute) : h(OtherPage),
+          ),
+        ]),
+    })
+
+    const wrapper = mount(Host, { global: { plugins: [pinia, router] } })
+    const mainContent = wrapper.get('.main-content').element as HTMLElement
+    setupClampableMainContent(mainContent, { computeScrollHeight: computeMainContentScrollHeight })
+
+    mainContent.scrollTop = 220
+    expect(mainContent.scrollTop).toBe(220)
+
+    // 首次进入懒加载路由：先显示 RouteLoading，模块就绪后挂载真实页面（Vue 3.5 仅触发 onMounted）
+    activeView.value = 'list'
+    await nextTick()
+    expect(wrapper.find('[data-testid="route-loading"]').exists()).toBe(true)
+
+    chunkDeferred.resolve(RealListPage)
+    await flushPromises()
+
+    // 首刷未完成前先清零前序页面滚动偏移，并保留待恢复的 640
+    expect(mainContent.scrollTop).toBe(0)
+    expect(pageStateStore.getPageState('async-first-load').scrollTop).toBe(640)
+
+    // 列表就绪后准确完成 F5 恢复
+    rowsDeferred.resolve(createRows(30))
+    await flushPromises()
+    expect(mainContent.scrollTop).toBe(640)
+
+    // 首次懒加载访问滚动到 720 后离页，onDeactivated 必须准确保存 720 而非 0
+    mainContent.scrollTop = 720
+    activeView.value = 'other'
+    await flushPromises()
+    expect(pageStateStore.getPageState('async-first-load').scrollTop).toBe(720)
+
+    // 返回缓存页恢复到 720
+    mainContent.scrollTop = 100
+    activeView.value = 'list'
+    await nextTick()
+    await nextTick()
+    expect(mainContent.scrollTop).toBe(720)
+
+    // 验证异步首载期间的上下文切换会取消挂起恢复并归零 store.scrollTop
+    pageStateStore.setScrollTop('async-context-reset', 520)
+    const contextChunk = createDeferred<Component>()
+    const contextRows = createDeferred<string[]>()
+    const AsyncContextRoute = createAsyncRouteComponent(
+      'AsyncContextResetPage',
+      () => contextChunk.promise,
+    )
+    const contextWrapper = mount(
+      defineComponent({
+        setup: () => () =>
+          h('div', { class: 'main-content' }, [
+            h(KeepAlive, { include: ['AsyncContextResetPage'], max: 2 }, () =>
+              h(AsyncContextRoute),
+            ),
+          ]),
+      }),
+      { global: { plugins: [pinia, router] } },
+    )
+    const contextMain = contextWrapper.get('.main-content').element as HTMLElement
+    setupClampableMainContent(contextMain, { computeScrollHeight: computeMainContentScrollHeight })
+
+    contextChunk.resolve(
+      defineComponent({
+        name: 'RealAsyncContextResetPage',
+        setup() {
+          const containerRef = ref<HTMLElement | null>(null)
+          const rows = ref<string[]>([])
+          const { hasLoaded, runRefresh } = useBackgroundRefresh()
+          pageStateStore.getPageState('async-context-reset')
+          usePageScrollRestore({
+            pageKey: 'async-context-reset',
+            getScrollContainer: containerRef,
+            isReady: () => hasLoaded.value,
+          })
+          void runRefresh(async () => {
+            rows.value = await contextRows.promise
+          })
+          return () =>
+            h(
+              'div',
+              { ref: containerRef, class: 'test-list-page' },
+              rows.value.map((row) => h('div', { key: row, 'data-scroll-row': 'true' }, row)),
+            )
+        },
+      }),
+    )
+    await flushPromises()
+
+    pageStateStore.setFilter('async-context-reset', 'status', 'failed')
+    expect(pageStateStore.getPageState('async-context-reset').scrollTop).toBe(0)
+
+    contextRows.resolve(createRows(30))
+    await flushPromises()
+    expect(contextMain.scrollTop).toBe(0)
+  })
+
+  it('懒加载 KeepAlive 路由在模块就绪前离页并离屏挂载后，再次返回仍绑定 .main-content 恢复并保存滚动位置', async () => {
+    const pinia = createPinia()
+    const pageStateStore = usePageStateStore(pinia)
+    pageStateStore.setScrollTop('async-offscreen-ready', 640)
+    pageStateStore.setScrollTop('async-offscreen-pending', 520)
+    pageStateStore.setScrollTop('async-offscreen-gesture', 480)
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        {
+          path: '/',
+          component: { template: '<div />' },
+          meta: { title: '离屏异步页', requiresAuth: false },
+        },
+      ],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const createAsyncCase = (pageKey: string, routeName: string) => {
+      const chunkDeferred = createDeferred<Component>()
+      const rowsDeferred = createDeferred<string[]>()
+      const RealPage = defineComponent({
+        name: `${routeName}Inner`,
+        setup() {
+          const containerRef = ref<HTMLElement | null>(null)
+          const rows = ref<string[]>([])
+          const { hasLoaded, runRefresh } = useBackgroundRefresh()
+          pageStateStore.getPageState(pageKey)
+          usePageScrollRestore({
+            pageKey,
+            getScrollContainer: containerRef,
+            isReady: () => hasLoaded.value,
+          })
+          void runRefresh(async () => {
+            rows.value = await rowsDeferred.promise
+          })
+          return () =>
+            h(
+              'div',
+              { ref: containerRef, class: 'test-list-page' },
+              rows.value.map((row) => h('div', { key: row, 'data-scroll-row': 'true' }, row)),
+            )
+        },
+      })
+      const AsyncRoute = createAsyncRouteComponent(routeName, () => chunkDeferred.promise)
+      return { chunkDeferred, rowsDeferred, RealPage, AsyncRoute }
+    }
+
+    const readyCase = createAsyncCase('async-offscreen-ready', 'OffscreenReadyPage')
+    const pendingCase = createAsyncCase('async-offscreen-pending', 'OffscreenPendingPage')
+    const gestureCase = createAsyncCase('async-offscreen-gesture', 'OffscreenGesturePage')
+    const OtherPage = defineComponent({
+      name: 'OffscreenOtherPage',
+      setup: () => () => h('div', { 'data-other-tall': 'true' }, 'other'),
+    })
+
+    const activeView = ref<'other' | 'ready' | 'pending' | 'gesture'>('ready')
+    const Host = defineComponent({
+      setup: () => () =>
+        h('div', { class: 'main-content' }, [
+          h(
+            KeepAlive,
+            {
+              include: ['OffscreenReadyPage', 'OffscreenPendingPage', 'OffscreenGesturePage'],
+              max: 3,
+            },
+            () => {
+              if (activeView.value === 'ready') return h(readyCase.AsyncRoute)
+              if (activeView.value === 'pending') return h(pendingCase.AsyncRoute)
+              if (activeView.value === 'gesture') return h(gestureCase.AsyncRoute)
+              return h(OtherPage)
+            },
+          ),
+        ]),
+    })
+
+    const wrapper = mount(Host, { global: { plugins: [pinia, router] } })
+    const mainContent = wrapper.get('.main-content').element as HTMLElement
+    setupClampableMainContent(mainContent, { computeScrollHeight: computeMainContentScrollHeight })
+
+    // 场景 1：进入懒加载页 -> 模块未就绪即切往 other -> 离屏完成模块与数据加载 -> 返回后恢复 640 且离页保存 780
+    await nextTick()
+    expect(wrapper.find('[data-testid="route-loading"]').exists()).toBe(true)
+
+    activeView.value = 'other'
+    await flushPromises()
+    mainContent.scrollTop = 220
+    expect(mainContent.scrollTop).toBe(220)
+
+    readyCase.chunkDeferred.resolve(readyCase.RealPage)
+    await flushPromises()
+    readyCase.rowsDeferred.resolve(createRows(30))
+    await flushPromises()
+    // 离屏加载不得干扰当前 other 页的滚动位置
+    expect(mainContent.scrollTop).toBe(220)
+
+    activeView.value = 'ready'
+    await nextTick()
+    await nextTick()
+    expect(mainContent.scrollTop).toBe(640)
+
+    mainContent.scrollTop = 780
+    activeView.value = 'other'
+    await flushPromises()
+    expect(pageStateStore.getPageState('async-offscreen-ready').scrollTop).toBe(780)
+
+    // 场景 2：离屏挂载后数据尚未就绪 -> 返回时先清零前序偏移 -> 数据就绪后恢复 520
+    activeView.value = 'pending'
+    await nextTick()
+    expect(wrapper.find('[data-testid="route-loading"]').exists()).toBe(true)
+
+    activeView.value = 'other'
+    await flushPromises()
+    mainContent.scrollTop = 200
+    pendingCase.chunkDeferred.resolve(pendingCase.RealPage)
+    await flushPromises()
+
+    activeView.value = 'pending'
+    await nextTick()
+    await nextTick()
+    expect(mainContent.scrollTop).toBe(0)
+
+    pendingCase.rowsDeferred.resolve(createRows(30))
+    await flushPromises()
+    expect(mainContent.scrollTop).toBe(520)
+
+    // 场景 3：离屏挂载后数据尚未就绪 -> 返回时手势监听迁至 .main-content -> wheel 手势取消挂起恢复并解绑监听
+    activeView.value = 'gesture'
+    await nextTick()
+    expect(wrapper.find('[data-testid="route-loading"]').exists()).toBe(true)
+
+    activeView.value = 'other'
+    await flushPromises()
+    mainContent.scrollTop = 240
+    const addSpy = vi.spyOn(mainContent, 'addEventListener')
+    const removeSpy = vi.spyOn(mainContent, 'removeEventListener')
+    gestureCase.chunkDeferred.resolve(gestureCase.RealPage)
+    await flushPromises()
+    expect(addSpy.mock.calls.map(([type]) => type)).not.toContain('wheel')
+
+    activeView.value = 'gesture'
+    await nextTick()
+    await nextTick()
+    expect(mainContent.scrollTop).toBe(0)
+    expect(addSpy.mock.calls.map(([type]) => type)).toContain('wheel')
+
+    mainContent.dispatchEvent(new Event('wheel'))
+    expect(removeSpy.mock.calls.map(([type]) => type)).toContain('wheel')
+    addSpy.mockRestore()
+    removeSpy.mockRestore()
+
+    gestureCase.rowsDeferred.resolve(createRows(30))
+    await flushPromises()
+    expect(mainContent.scrollTop).toBe(0)
   })
 })

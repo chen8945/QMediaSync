@@ -1,10 +1,14 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import axios, { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
 import { ElButton, ElDialog, ElMessage, ElMessageBox, ElSegmented } from 'element-plus'
+import { effectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppCloudAccounts from '@/views/accounts/AppCloudAccounts.vue'
+import V115AppSelector from '@/components/cloud-auth/V115AppSelector.vue'
 import V115AuthorizationChangeDialog from '@/components/cloud-auth/V115AuthorizationChangeDialog.vue'
 import V115AuthorizationDialog from '@/components/cloud-auth/V115AuthorizationDialog.vue'
+import type { V115CreatePayload } from '@/components/cloud-auth/v115AuthSources'
+import { useCloudAccountOAuth } from '@/composables/useCloudAccountOAuth'
 import type { CloudAccount, CloudDiskStatus } from '@/api/accounts'
 import type { APIResponse } from '@/api/types'
 import { httpKey } from '@/http/client'
@@ -46,7 +50,7 @@ const account: CloudAccount = {
   auth_provider: 'moviepilot',
   app_id: 'moviepilot',
 }
-const replacement = {
+const replacement: V115CreatePayload = {
   auth_source_type: 'third_party_service',
   auth_provider: 'moviepilot',
   app_id: 'moviepilot',
@@ -150,7 +154,6 @@ const openAddForm = async (wrapper: VueWrapper, source = '115') => {
 const prepareReplacement = async (wrapper: VueWrapper, payload = replacement) => {
   await click(wrapper, '更换授权')
   wrapper.getComponent(V115AuthorizationChangeDialog).vm.$emit('confirmed', payload)
-  wrapper.getComponent(V115AuthorizationChangeDialog).vm.$emit('update:visible', false)
   await flushPromises()
 }
 const deferred = <T>() => {
@@ -529,7 +532,7 @@ describe('云盘账号请求失败', () => {
     },
   )
 
-  it('删除账号在途时禁用按钮并防止重入重复提交', async () => {
+  it('删除账号在途时禁用按钮并防止重入重复提交，列表刷新后仍保持按 ID 索引的删除锁', async () => {
     const pending = deferred<Reply>()
     const transport = createHTTP((config) =>
       config.url === '/api/account/delete' ? pending.promise : success(),
@@ -537,16 +540,68 @@ describe('云盘账号请求失败', () => {
     const wrapper = await mountPage(transport)
     await confirmDelete(wrapper)
 
-    const deleteBtn = wrapper.get('button[aria-label="删除账号"]')
-    expect(deleteBtn.classes()).toContain('is-loading')
-    expect(deleteBtn.attributes('disabled')).toBeDefined()
-    await deleteBtn.trigger('click')
+    const deleteBtn = () => wrapper.get('button[aria-label="删除账号"]')
+    expect(deleteBtn().classes()).toContain('is-loading')
+    expect(deleteBtn().attributes('disabled')).toBeDefined()
+
+    // 列表刷新替换行对象后，同 ID 账号的删除锁仍保留
+    wrapper.getComponent(V115AuthorizationDialog).vm.$emit('confirmed')
+    await flushPromises()
+    expect(transport.calls('/api/account/list')).toHaveLength(2)
+    expect(deleteBtn().classes()).toContain('is-loading')
+    expect(deleteBtn().attributes('disabled')).toBeDefined()
+    await deleteBtn().trigger('click')
     await flushPromises()
     expect(transport.calls('/api/account/delete')).toHaveLength(1)
 
     pending.resolve(failure())
     await flushPromises()
-    expect(deleteBtn.classes()).not.toContain('is-loading')
+    expect(deleteBtn().classes()).not.toContain('is-loading')
+  })
+
+  it('账号列表刷新失败保留现有账号快照，不清空已加载列表', async () => {
+    let listCalls = 0
+    const transport = createHTTP()
+    transport.request.mockImplementation(async (config) => {
+      if (config.url === '/api/account/list') {
+        listCalls += 1
+        const reply = listCalls === 1 ? success([account]) : failure('暂时无法连接服务')
+        const response = { ...reply, config, headers: {}, statusText: '' }
+        if (reply.status >= 400) {
+          throw new AxiosError('Request failed', 'ERR_BAD_RESPONSE', config, {}, response)
+        }
+        return response
+      }
+      return { ...success(), config, headers: {}, statusText: '' }
+    })
+    const wrapper = await mountPage(transport)
+    expect(wrapper.findAll('.account-card')).toHaveLength(1)
+    expect(wrapper.text()).toContain('我的网盘')
+
+    wrapper.getComponent(V115AuthorizationDialog).vm.$emit('confirmed')
+    await flushPromises()
+    expect(listCalls).toBe(2)
+    expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('暂时无法连接服务')
+    expect(wrapper.findAll('.account-card')).toHaveLength(1)
+    expect(wrapper.text()).toContain('我的网盘')
+  })
+
+  it('新建 115 扫码账号清空 APP ID 或留空自定义 APP ID 时拦截提交', async () => {
+    const transport = createHTTP()
+    const wrapper = await mountPage(transport)
+    const form = await openAddForm(wrapper, '115')
+    const selector = form.getComponent(V115AppSelector)
+
+    selector.vm.$emit('update:selectedQrApp', { appId: '', appName: '' })
+    await click(form, '确定')
+    expect(ElMessage.warning).toHaveBeenLastCalledWith('请选择 115 开放平台 APP ID')
+    expect(transport.calls('/api/account/add')).toHaveLength(0)
+
+    selector.vm.$emit('update:selectedQrApp', { appId: 'custom', appName: '自定义 APP ID' })
+    selector.vm.$emit('update:customAppId', '  ')
+    await click(form, '确定')
+    expect(ElMessage.warning).toHaveBeenLastCalledWith('请填写自定义 APP ID')
+    expect(transport.calls('/api/account/add')).toHaveLength(0)
   })
 
   it('账号表单弹窗禁用遮罩关闭、采用响应式宽度，支持添加/编辑表单回车提交并在途锁定关闭', async () => {
@@ -994,15 +1049,90 @@ describe('云盘 OAuth 请求和生命周期', () => {
     expect(wrapper.getComponent(V115AuthorizationDialog).props('visible')).toBe(true)
   })
 
-  it('更换授权准备业务失败不启动 OAuth、不改变账号', async () => {
-    const transport = createHTTP(() => failure())
+  it('更换授权准备在途锁定弹窗、失败保留弹窗不丢草稿、成功后才关闭', async () => {
+    const firstAttempt = deferred<Reply>()
+    let prepareCalls = 0
+    const transport = createHTTP((config) => {
+      if (config.url?.endsWith('/prepare')) {
+        prepareCalls += 1
+        return prepareCalls === 1
+          ? firstAttempt.promise
+          : success({ authorization_id: 'retry-ok', expires_in: 600 })
+      }
+      if (config.url?.endsWith('/oauth-url')) return oauthURL
+      return success()
+    })
     const wrapper = await mountPage(transport)
-    await prepareReplacement(wrapper)
+    await click(wrapper, '更换授权')
+    const changeDialog = () => wrapper.getComponent(V115AuthorizationChangeDialog)
+    expect(changeDialog().props('visible')).toBe(true)
+    expect(changeDialog().props('loading')).toBe(false)
+
+    changeDialog().vm.$emit('confirmed', replacement)
+    await flushPromises()
+    expect(changeDialog().props('visible')).toBe(true)
+    expect(changeDialog().props('loading')).toBe(true)
+
+    firstAttempt.resolve(failure())
+    await flushPromises()
+    expect(changeDialog().props('visible')).toBe(true)
+    expect(changeDialog().props('loading')).toBe(false)
     expect(transport.calls('/api/115/oauth-url')).toHaveLength(0)
     expect(loadPendingV115Authorization()).toBeNull()
     expect(wrapper.get('.card-name').text()).toBe('我的网盘')
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('账号操作失败，请稍后重试')
     expect(ElMessage.success).not.toHaveBeenCalled()
+
+    // 失败后弹窗保持打开，重试成功后才关闭
+    changeDialog().vm.$emit('confirmed', replacement)
+    await flushPromises()
+    expect(changeDialog().props('visible')).toBe(false)
+    expect(changeDialog().props('loading')).toBe(false)
+    expect(transport.calls('/api/115/oauth-url')).toHaveLength(1)
+  })
+
+  it('取消旧更换授权准备后启动新准备，旧准备迟到结算不得提前清空新准备 loading', async () => {
+    const firstPrepare = deferred<Reply>()
+    const secondPrepare = deferred<Reply>()
+    let prepareCalls = 0
+    const transport = createHTTP((config) => {
+      if (config.url?.endsWith('/prepare')) {
+        prepareCalls += 1
+        return prepareCalls === 1 ? firstPrepare.promise : secondPrepare.promise
+      }
+      return success()
+    })
+    const scope = effectScope()
+    const oauth = scope.run(() =>
+      useCloudAccountOAuth({
+        http: transport.http,
+        onAuthorized: vi.fn(),
+        onError: vi.fn(),
+      }),
+    )!
+    try {
+      await oauth.handleChangeAuthorization(account)
+      void oauth.prepareV115AuthorizationChange(replacement)
+      expect(oauth.preparingAuthorizationChange.value).toBe(true)
+
+      await oauth.cancelActiveAuthorizationFlow()
+      expect(oauth.preparingAuthorizationChange.value).toBe(false)
+
+      await oauth.handleChangeAuthorization(account)
+      void oauth.prepareV115AuthorizationChange(replacement)
+      expect(oauth.preparingAuthorizationChange.value).toBe(true)
+
+      // 旧准备迟到结算（无论失败或成功）均不得解锁当前在途的新准备
+      firstPrepare.resolve(failure())
+      await flushPromises()
+      expect(oauth.preparingAuthorizationChange.value).toBe(true)
+
+      secondPrepare.resolve(failure())
+      await flushPromises()
+      expect(oauth.preparingAuthorizationChange.value).toBe(false)
+    } finally {
+      scope.stop()
+    }
   })
 
   it('更换授权 ID 贯穿准备、地址、状态；业务失败取消会话并停止轮询', async () => {
@@ -1133,6 +1263,9 @@ describe('云盘 OAuth 请求和生命周期', () => {
     expect(transport.calls('/api/115/oauth-status')).toHaveLength(0)
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
     document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    // 恢复可见后应立即补查一次，无需等待 3 秒周期
+    expect(transport.calls('/api/115/oauth-status')).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(12000)
     expect(transport.calls('/api/115/oauth-status')).toHaveLength(1)
     wrapper.unmount()
@@ -1642,7 +1775,6 @@ describe('云盘 OAuth 请求和生命周期', () => {
     await changeBtn.trigger('click')
     await flushPromises()
     wrapper.getComponent(V115AuthorizationChangeDialog).vm.$emit('confirmed', replacement)
-    wrapper.getComponent(V115AuthorizationChangeDialog).vm.$emit('update:visible', false)
     await flushPromises()
 
     expect(transport.calls('/api/115/oauth-url')).toHaveLength(1)

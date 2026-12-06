@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, shallowMount } from '@vue/test-utils'
+import ElementPlus from 'element-plus'
 import { afterEach, expect, it, vi } from 'vitest'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import SyncTaskFailures from '@/components/sync-task/SyncTaskFailures.vue'
@@ -86,4 +87,38 @@ it('为本页全部失败记录和每条失败范围提供 CopyTextButton', asyn
     expect(itemCopy.exists()).toBe(true)
     expect(itemCopy.props('iconOnly')).toBe(true)
   }
+})
+
+it('真实分页器翻页失败后高亮停留在上一成功页，并允许直接再次点击失败页重试', async () => {
+  const first = { kind: 'file' as const, path: '/第一页', reason: '读取失败' }
+  const second = { kind: 'directory' as const, path: '/第二页', reason: '目录失败' }
+  vi.mocked(fetchSyncTaskFailures)
+    .mockResolvedValueOnce({ entries: [first], total: 300, recorded: true })
+    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    .mockResolvedValueOnce({ entries: [second], total: 300, recorded: true })
+  const wrapper = mount(SyncTaskFailures, {
+    props: { syncId: 8, status: 5 },
+    global: { plugins: [ElementPlus] },
+  })
+  await flushPromises()
+
+  const clickPage = async (pageNumber: string) => {
+    const target = wrapper
+      .findAll('.el-pager li.number')
+      .find((item) => item.text().trim() === pageNumber)
+    expect(target, `页码 ${pageNumber}`).toBeDefined()
+    await target!.trigger('click')
+    await flushPromises()
+  }
+
+  expect(wrapper.get('.el-pager li.number.is-active').text().trim()).toBe('1')
+  await clickPage('2')
+  expect(wrapper.text()).toContain('/第一页')
+  expect(wrapper.get('.el-pager li.number.is-active').text().trim()).toBe('1')
+
+  await clickPage('2')
+  expect(vi.mocked(fetchSyncTaskFailures).mock.calls.map((call) => call[1])).toEqual([0, 100, 100])
+  expect(wrapper.get('.el-pager li.number.is-active').text().trim()).toBe('2')
+  expect(wrapper.text()).toContain('/第二页')
+  expect(wrapper.text()).not.toContain('/第一页')
 })

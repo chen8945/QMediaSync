@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, shallowRef } from 'vue'
+import { onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import { fetchBackupFiles, type BackupFile } from '@/api/backup'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
@@ -19,6 +19,7 @@ const directory = shallowRef('')
 const loading = shallowRef(false)
 const loadError = shallowRef('')
 let active = true
+let loaded = false
 
 const columns: RecordColumn<BackupFile>[] = [
   { key: 'file_name', label: '文件名', priority: 'primary', minWidth: 240 },
@@ -44,6 +45,7 @@ const loadFiles = async () => {
     if (!active || props.disabled) return
     directory.value = result.directory
     files.value = result.files
+    loaded = true
   } catch (error) {
     if (!active || props.disabled) return
     const parsed = parseHttpError(error, { fallbackMessage: '加载服务器备份文件失败' })
@@ -56,6 +58,15 @@ const loadFiles = async () => {
 const handleAction = ({ actionKey, row }: RecordActionPayload<BackupFile>) => {
   if (actionKey === 'restore' && !props.disabled && !loading.value) emit('restore', row)
 }
+
+watch(
+  () => props.disabled,
+  (disabled, previousDisabled) => {
+    if (previousDisabled && !disabled && !loaded) {
+      void loadFiles()
+    }
+  },
+)
 
 onMounted(loadFiles)
 onUnmounted(() => {

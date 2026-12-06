@@ -209,7 +209,7 @@ async function createWrapper(
         ElTooltip: {
           props: ['content', 'visible', 'popperOptions', 'disabled'],
           template:
-            '<span data-testid="tooltip" :data-visible="String(Boolean(visible))" :data-disabled="String(Boolean(disabled))" :data-content="content" :data-strategy="popperOptions?.strategy ?? \'\'"><slot /></span>',
+            '<span data-testid="tooltip" :data-visible="String(Boolean(visible))" :data-disabled="String(Boolean(disabled))" :data-content="content" :data-strategy="popperOptions?.strategy ?? \'\'" :data-popper-modifiers="JSON.stringify(popperOptions?.modifiers ?? [])"><slot /></span>',
         },
         ElDescriptions: {
           name: 'ElDescriptions',
@@ -228,10 +228,10 @@ async function createWrapper(
           template: '<button data-testid="copy-btn" :data-text="text" :aria-label="ariaLabel" />',
         },
         ResponsiveRecordTable: {
-          props: ['rows', 'actions'],
+          props: ['rows', 'actions', 'loading'],
           emits: ['selection-change', 'action'],
           template: `
-            <div>
+            <div data-testid="record-table" :data-loading="String(Boolean(loading))">
               <button @click="$emit('selection-change', rows)">选择记录</button>
               <div v-for="row in rows" :key="row.id">
                 <slot name="cell-path" :row="row" />
@@ -791,7 +791,7 @@ describe('AppScrapeRecords 请求失败', () => {
         ...makeRecord(103),
         source_full_path: '/source/only.mkv',
         dest_full_path: '',
-        rename_type: 'hard_symlink',
+        rename_type: 'same',
       },
     ]
     const { wrapper } = await createWrapper((config) =>
@@ -802,11 +802,16 @@ describe('AppScrapeRecords 请求失败', () => {
 
     const pathCells = wrapper.findAll('.scrape-path-cell')
     expect(pathCells).toHaveLength(3)
+    expect(pathCells[2]!.text()).toContain('不整理')
 
     await pathCells[0]!.trigger('mouseenter')
     const fullTooltip = wrapper.find('[data-testid="tooltip"][data-visible="true"]')
     expect(fullTooltip.exists()).toBe(true)
     expect(fullTooltip.attributes('data-strategy')).toBe('fixed')
+    expect(JSON.parse(fullTooltip.attributes('data-popper-modifiers') || '[]')).toEqual([
+      { name: 'preventOverflow', options: { padding: 12 } },
+      { name: 'flip', options: { padding: 12 } },
+    ])
     expect(fullTooltip.attributes('data-content')).toBe(
       '/source/movie.mkv\n到\n/dest/Movie (2024)/movie.mkv',
     )
@@ -1354,6 +1359,92 @@ describe('AppScrapeRecords 请求失败', () => {
       expect(messageError).not.toHaveBeenCalled()
     },
   )
+
+  it('在途刷新期间收到高频 scraper_item_complete 事件不丢弃当前快照，合并补读一次且解除首刷 loading', async () => {
+    const firstSnapshot = createDeferred<ReturnType<typeof success>>()
+    const secondSnapshot = createDeferred<ReturnType<typeof success>>()
+    let fetchCount = 0
+    const { wrapper, listCalls } = await createWrapper((config) => {
+      if (config.url?.endsWith('/scrape/records') && config.method === 'get') {
+        fetchCount += 1
+        return fetchCount === 1 ? firstSnapshot.promise : secondSnapshot.promise
+      }
+      return undefined
+    })
+
+    expect(listCalls()).toBe(1)
+    expect(wrapper.get('[data-testid="record-table"]').attributes('data-loading')).toBe('true')
+
+    const itemCompleteCall = vi
+      .mocked(useRealtimeEvent)
+      .mock.calls.find(([eventType]) => eventType === 'scraper_item_complete')
+    expect(itemCompleteCall).toBeDefined()
+
+    // 在途期间连续收到多条 SSE 事件：不得推进请求代次丢弃首次快照
+    for (let i = 0; i < 5; i += 1) {
+      itemCompleteCall?.[1]?.({})
+    }
+    expect(listCalls()).toBe(1)
+
+    firstSnapshot.resolve(success({ list: [makeRecord(101)], total: 1 }))
+    await flushPromises()
+    expect(wrapper.text()).toContain('重新识别 101')
+    expect(wrapper.get('[data-testid="record-table"]').attributes('data-loading')).toBe('false')
+    expect(listCalls()).toBe(2)
+
+    secondSnapshot.resolve(success({ list: [makeRecord(102)], total: 1 }))
+    await flushPromises()
+    expect(wrapper.text()).toContain('重新识别 102')
+    expect(listCalls()).toBe(2)
+  })
+
+  it('重新识别保留第 0 季/集（S00 特别篇），清空季/集输入时提交 -1 而非 NaN/null', async () => {
+    const specialEpisode: ScrapeRecord = {
+      ...makeRecord(88, 'scrape_failed'),
+      type: 'tvshow',
+      media_name: '特别篇剧集',
+      season_number: 0,
+      episode_number: 0,
+    }
+    const { wrapper, adapter } = await createWrapper((config) => {
+      if (config.url?.endsWith('/scrape/records') && config.method === 'get') {
+        return success({ list: [specialEpisode], total: 1 })
+      }
+      return undefined
+    })
+
+    await click(wrapper, '重新识别 88')
+    const seasonInput = () => wrapper.get<HTMLInputElement>('input[placeholder="季数"]')
+    const episodeInput = () => wrapper.get<HTMLInputElement>('input[placeholder="集数"]')
+    expect(seasonInput().element.value).toBe('0')
+    expect(episodeInput().element.value).toBe('0')
+
+    await click(wrapper, '搜索')
+    await click(wrapper, '选择')
+    const reScrapeRequests = () =>
+      adapter.mock.calls.filter(([config]) => config.url?.endsWith('/re-scrape'))
+    expect(reScrapeRequests()).toHaveLength(1)
+    expect(JSON.parse(reScrapeRequests()[0]![0].data)).toEqual({
+      id: 88,
+      tmdb_id: 550,
+      season: 0,
+      episode: 0,
+    })
+
+    // 再次打开并清空季/集输入，必须提交 -1 而非 null
+    await click(wrapper, '重新识别 88')
+    await seasonInput().setValue('')
+    await episodeInput().setValue('')
+    await click(wrapper, '搜索')
+    await click(wrapper, '选择')
+    expect(reScrapeRequests()).toHaveLength(2)
+    expect(JSON.parse(reScrapeRequests()[1]![0].data)).toEqual({
+      id: 88,
+      tmdb_id: 550,
+      season: -1,
+      episode: -1,
+    })
+  })
 })
 
 describe('AppScrapeRecords 分页', () => {

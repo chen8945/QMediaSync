@@ -37,7 +37,7 @@ const props = withDefaults(
     density: 'compact',
     emptyText: '暂无记录',
     height: undefined,
-    expandedRowKeys: () => [],
+    expandedRowKeys: undefined,
     showSelection: false,
     selectable: undefined,
     showAllDetails: false,

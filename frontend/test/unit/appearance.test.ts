@@ -1,15 +1,17 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { ElMessage } from 'element-plus'
+import { defineComponent, h } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
-import { useAppearance } from '@/composables/useAppearance'
+import { useAppearance, useSafeThemeActions } from '@/composables/useAppearance'
 import {
   APPEARANCE_STORAGE_KEY,
   MAX_CUSTOM_CSS_BYTES,
   USER_CUSTOM_CSS_STYLE_ID,
+  ensureCustomCssOrder,
   initAppearance,
   resetAppearanceForTests,
   setAppearanceRoute,
@@ -444,6 +446,82 @@ describe('外观与主题引擎 (appearance)', () => {
     expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(
       '.qms-card { border-radius: 14px; }',
     )
+  })
+
+  it('ensureCustomCssOrder 在懒加载样式表追加后将自定义 CSS 重新置底', () => {
+    initAppearance()
+    const { applyCustomCss } = useAppearance()
+    applyCustomCss('.qms-card { border-radius: 14px; }')
+    const styleEl = document.getElementById(USER_CUSTOM_CSS_STYLE_ID)
+    expect(styleEl).not.toBeNull()
+
+    const lazyLink = document.createElement('link')
+    lazyLink.rel = 'stylesheet'
+    document.head.appendChild(lazyLink)
+    try {
+      expect(document.head.lastElementChild).toBe(lazyLink)
+      ensureCustomCssOrder()
+      expect(document.head.lastElementChild).toBe(styleEl)
+    } finally {
+      lazyLink.remove()
+    }
+  })
+
+  it('在 /login 页退出或清空安全模式时一并剥离 redirect 中的 safe_theme 参数并保留其他查询与片段', async () => {
+    setLocationUrl('/#/settings/media-library?tab=1&safe_theme=1#jellyfin')
+    initAppearance()
+    expect(useAppearance().safeModeActive.value).toBe(true)
+
+    let actions!: ReturnType<typeof useSafeThemeActions>
+    const LoginStub = defineComponent({
+      setup() {
+        actions = useSafeThemeActions()
+        return () => h('div', 'login')
+      },
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/login', name: 'login', component: LoginStub },
+        {
+          path: '/settings/media-library',
+          name: 'settings-media',
+          component: { template: '<div />' },
+        },
+      ],
+    })
+    await router.push({
+      name: 'login',
+      query: { redirect: '/settings/media-library?tab=1&safe_theme=1#jellyfin' },
+    })
+    await router.isReady()
+
+    const wrapper = mount(LoginStub, { global: { plugins: [router] } })
+
+    // 仅 redirect 携带 safe_theme（顶层无 safe_theme）时仍应剥离，保留 tab=1 与 #jellyfin
+    actions.exitSafeMode()
+    await flushPromises()
+    expect(actions.safeModeActive.value).toBe(false)
+    expect(router.currentRoute.value.query).toEqual({
+      redirect: '/settings/media-library?tab=1#jellyfin',
+    })
+
+    // 顶层 safe_theme 与 redirect 内 safe_theme 共存时应一并清理
+    await router.replace({
+      name: 'login',
+      query: {
+        safe_theme: '1',
+        redirect: '/settings/appearance?safe_theme=true',
+      },
+    })
+    actions.clearCustomCssAndExitSafeMode()
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({
+      redirect: '/settings/appearance',
+    })
+
+    wrapper.unmount()
   })
 })
 

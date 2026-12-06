@@ -108,7 +108,7 @@ function ensureSource() {
       realtimeConnectionState.value = 'disconnected'
     }
   } catch {
-    realtimeConnectionState.value = 'reconnecting'
+    realtimeConnectionState.value = 'disconnected'
   }
 }
 

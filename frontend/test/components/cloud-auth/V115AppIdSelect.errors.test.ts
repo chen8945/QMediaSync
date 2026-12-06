@@ -285,4 +285,34 @@ describe('APP ID 选择器请求错误', () => {
     expect(wrapper.find('.v115-load-more-button').exists()).toBe(false)
     expect(wrapper.findAll('.v115-option').map((item) => item.text())).toContain('远程应用2')
   })
+
+  it('无搜索词展开默认远程列表时底部统计口径与后端 total 对齐并去重', async () => {
+    const get = vi.fn().mockResolvedValueOnce(
+      appIdsSuccess(
+        [
+          { app_id: '100197849', app_name: 'QMediaSync', display_name: 'QMediaSync' },
+          { app_id: '100197847', app_name: 'MoviePilot-115', display_name: 'MoviePilot-115' },
+          { app_id: '100197303', app_name: 'OpenList', display_name: 'OpenList' },
+          { app_id: '100195313', app_name: 'CloudDrive', display_name: 'CloudDrive' },
+          { app_id: '100195125', app_name: '媒体播放器', display_name: '媒体播放器' },
+          { app_id: '1001', app_name: '扩展应用', display_name: '扩展应用' },
+          { app_id: '1001', app_name: '扩展应用', display_name: '扩展应用' },
+        ],
+        6,
+      ),
+    )
+
+    const wrapper = mountSelect(get)
+    await wrapper.get('input').trigger('focus')
+    await flushPromises()
+
+    await wrapper.get('.v115-load-more-button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('.v115-result-summary').text()).toBe('已显示 6 / 6')
+    expect(wrapper.find('.v115-load-more-button').exists()).toBe(false)
+    expect(
+      wrapper.findAll('.v115-option').filter((item) => item.text() === '扩展应用'),
+    ).toHaveLength(1)
+  })
 })

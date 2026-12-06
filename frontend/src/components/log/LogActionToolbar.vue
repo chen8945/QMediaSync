@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { Close, Connection, Delete, Download, View } from '@element-plus/icons-vue'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     connected: boolean
+    sessionActive?: boolean
     showRealtimeControls?: boolean
     connectDisabled?: boolean
     disconnectDisabled?: boolean
@@ -12,6 +14,7 @@ withDefaults(
     compact?: boolean
   }>(),
   {
+    sessionActive: undefined,
     showRealtimeControls: true,
     connectDisabled: false,
     disconnectDisabled: false,
@@ -20,6 +23,8 @@ withDefaults(
     compact: false,
   },
 )
+
+const isRealtimeSessionActive = computed(() => props.sessionActive ?? props.connected)
 
 const emit = defineEmits<{
   connect: []
@@ -39,7 +44,7 @@ const emit = defineEmits<{
           :icon="Connection"
           aria-label="连接实时日志"
           size="small"
-          :disabled="connected || connectDisabled"
+          :disabled="isRealtimeSessionActive || connectDisabled"
           @click="emit('connect')"
         >
           <span class="button-text">连接</span>
@@ -51,7 +56,7 @@ const emit = defineEmits<{
           :icon="Close"
           aria-label="断开实时日志"
           size="small"
-          :disabled="!connected || disconnectDisabled"
+          :disabled="!isRealtimeSessionActive || disconnectDisabled"
           @click="emit('disconnect')"
         >
           <span class="button-text">断开</span>

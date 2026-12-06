@@ -45,6 +45,7 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
   )
   const selectedV115AuthorizationAccount = ref<CloudAccount | null>(null)
   const showV115AuthorizationChangeDialog = ref(false)
+  const preparingAuthorizationChange = ref(false)
   const authorizationFlowBusy = ref(false)
   const isOAuthPolling = ref(false)
   const oauthPopupBlocked = ref(false)
@@ -136,6 +137,7 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
     selectedV115Account.value = null
     showV115AuthDialog.value = false
     showV115AuthorizationChangeDialog.value = false
+    preparingAuthorizationChange.value = false
     authorizationFlowBusy.value = keepBusy
 
     const toCancel = new Map<string, number>()
@@ -294,7 +296,11 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
         }
         return
       }
-      startPolling()
+      if (oauthPollingTimer !== null) {
+        window.clearInterval(oauthPollingTimer)
+        oauthPollingTimer = null
+      }
+      void poll()
     }
     document.addEventListener('visibilitychange', oauthPollingVisibilityHandler)
     startPolling()
@@ -483,6 +489,7 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
     const account = selectedV115AuthorizationAccount.value
     if (!account) return
     authorizationFlowBusy.value = true
+    preparingAuthorizationChange.value = true
     const runId = oauthPollingRunId
 
     try {
@@ -497,6 +504,8 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
         return
       }
 
+      preparingAuthorizationChange.value = false
+      showV115AuthorizationChangeDialog.value = false
       savePendingV115Authorization({ accountId: account.id, authorizationId })
       activeV115ChangeAuthorization.value = { accountId: account.id, authorizationId }
       if (payload.auth_provider === 'official_pkce') {
@@ -509,6 +518,10 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
       if (disposed || runId !== oauthPollingRunId) return
       authorizationFlowBusy.value = false
       onError(error, '准备更换授权失败')
+    } finally {
+      if (!disposed && runId === oauthPollingRunId) {
+        preparingAuthorizationChange.value = false
+      }
     }
   }
 
@@ -643,6 +656,7 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
     }
     oauthPollingContext = null
     selectedV115Account.value = null
+    preparingAuthorizationChange.value = false
     authorizationFlowBusy.value = false
     if (oauthContext?.authorizationId) {
       void cancelAndClearPendingAuthorization(oauthContext.accountId, oauthContext.authorizationId)
@@ -663,6 +677,7 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
     selectedV115AuthorizationId,
     selectedV115AuthorizationAccount,
     showV115AuthorizationChangeDialog,
+    preparingAuthorizationChange,
     authorizationFlowBusy,
     isOAuthPolling,
     oauthPopupBlocked,

@@ -74,8 +74,6 @@
         :is-mobile="isMobileView"
         :empty-text="statusFilter === 'all' ? '暂无记录' : '当前页无符合条件的同步记录'"
         :expanded-row-keys="pageState.expandedRowKeys"
-        :detail-columns="3"
-        :detail-copyable-keys="syncDetailCopyableKeys"
         :show-selection="batchMode"
         :selectable="isDeletableRecord"
         @selection-change="handleSelectionChange"
@@ -537,159 +535,13 @@ useRealtimeEvent('sync_task_deleted', (data) => patchSyncRecordFromEvent(data, '
 useRealtimeEvent('strm_sync_task_start', onLegacySyncEvent)
 useRealtimeEvent('strm_sync_task_complete', onLegacySyncEvent)
 
-const syncDetailCopyableKeys = ['fail_reason', 'ledger_error', 'local_path', 'remote_path']
-
 const syncRecordColumns: RecordColumn<SyncRecord>[] = [
   { key: 'id', label: '任务 ID', priority: 'primary', width: 88, align: 'center' },
-  {
-    key: 'status',
-    label: '状态',
-    priority: 'primary',
-    width: 112,
-    align: 'center',
-    detailField: {
-      key: 'status',
-      label: '状态',
-      value: (row) => getSyncTaskStatusText(row.status),
-    },
-  },
+  { key: 'status', label: '状态', priority: 'primary', width: 112, align: 'center' },
   { key: 'sub_status', label: '子状态', priority: 'secondary', minWidth: 112 },
-  {
-    key: 'start_time',
-    label: '开始时间',
-    priority: 'secondary',
-    minWidth: 168,
-    detailField: {
-      key: 'start_time',
-      label: '开始时间',
-      value: (row) => (row.start_time ? formatDateTime(row.start_time) : '-'),
-    },
-  },
-  {
-    key: 'end_time',
-    label: '结束时间',
-    priority: 'secondary',
-    minWidth: 168,
-    detailField: {
-      key: 'end_time',
-      label: '结束时间',
-      value: (row) => (row.end_time ? formatDateTime(row.end_time) : '-'),
-    },
-  },
-  {
-    key: 'local_path',
-    label: '同步路径',
-    priority: 'primary',
-    minWidth: 260,
-    detailField: {
-      key: 'local_path',
-      label: '本地路径',
-      value: (row) => row.local_path,
-      span: 3,
-      isLongText: true,
-    },
-  },
-  {
-    key: 'remote_path',
-    label: '网盘路径',
-    priority: 'detail',
-    detailField: {
-      key: 'remote_path',
-      label: '网盘路径',
-      value: (row) => row.remote_path,
-      span: 3,
-      isLongText: true,
-    },
-  },
-  {
-    key: 'stats',
-    label: '统计',
-    priority: 'detail',
-    detailField: {
-      key: 'stats',
-      label: '统计',
-      value: (row) => getSyncStatsSummary(row),
-      span: 3,
-    },
-  },
-  {
-    key: 'scan_result',
-    label: '处理结果',
-    priority: 'detail',
-    detailField: {
-      key: 'scan_result',
-      label: '处理结果',
-      value: (row) => getSyncScanSummary(row.scan_result),
-      span: 3,
-    },
-  },
-  {
-    key: 'ledger_status',
-    label: '文件记录更新',
-    priority: 'detail',
-    detailField: {
-      key: 'ledger_status',
-      label: '文件记录更新',
-      value: (row) => getSyncLedgerStatusText(row.ledger_status),
-    },
-  },
-  {
-    key: 'generation_duration',
-    label: '生成耗时',
-    priority: 'detail',
-    detailField: {
-      key: 'generation_duration',
-      label: '生成耗时',
-      value: (row) =>
-        getSyncGenerationDuration(row.start_time, row.end_time, row.generation_duration_ms),
-    },
-  },
-  {
-    key: 'total_duration',
-    label: '总耗时',
-    priority: 'detail',
-    detailField: {
-      key: 'total_duration',
-      label: '总耗时',
-      value: (row) => getSyncTotalDuration(row.start_time, row.end_time, row),
-    },
-  },
-  {
-    key: 'ledger_error',
-    label: '文件记录更新原因',
-    priority: 'detail',
-    detailField: {
-      key: 'ledger_error',
-      label: '文件记录更新原因',
-      value: (row) => row.ledger_error || '-',
-      span: 3,
-      isLongText: true,
-    },
-  },
-  {
-    key: 'cleanup',
-    label: '缺项清理',
-    priority: 'detail',
-    detailField: {
-      key: 'cleanup',
-      label: '缺项清理',
-      value: (row) => getSyncCleanupSummary(row),
-      span: 3,
-      isLongText: true,
-    },
-  },
-  {
-    key: 'fail_reason',
-    label: '失败原因',
-    priority: 'detail',
-    detailField: {
-      key: 'fail_reason',
-      label: '失败原因',
-      value: (row) => row.fail_reason || '-',
-      span: 3,
-      isLongText: true,
-    },
-  },
+  { key: 'start_time', label: '开始时间', priority: 'secondary', minWidth: 168 },
+  { key: 'end_time', label: '结束时间', priority: 'secondary', minWidth: 168 },
+  { key: 'local_path', label: '同步路径', priority: 'primary', minWidth: 260 },
 ]
 
 const handleExpandChange = (row: SyncRecord, expandedRows: SyncRecord[]) => {

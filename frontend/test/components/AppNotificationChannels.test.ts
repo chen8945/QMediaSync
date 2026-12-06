@@ -1255,4 +1255,152 @@ describe('通知渠道创建字段兼容', () => {
       }
     },
   )
+
+  it('渠道切换、测试与删除行锁按 ID 维护，并发刷新后不丢失锁定且切换失败回滚现行对象', async () => {
+    const channelA = {
+      id: 7,
+      channel_type: 'telegram' as const,
+      channel_name: '渠道 A',
+      is_enabled: true,
+      created_at: 1,
+      updated_at: 1,
+    }
+    const channelB = {
+      id: 8,
+      channel_type: 'telegram' as const,
+      channel_name: '渠道 B',
+      is_enabled: true,
+      created_at: 1,
+      updated_at: 1,
+    }
+    const switchPending = createDeferred<ReturnType<typeof success>>()
+    const testPending = createDeferred<ReturnType<typeof success>>()
+    const deletePending = createDeferred<ReturnType<typeof success>>()
+    const transport = createHTTP('telegram')
+    transport.read
+      .mockResolvedValueOnce(success([{ ...channelA }, { ...channelB }]))
+      // 模拟并发刷新替换列表数组，且返回 channelA 为 false 以验证回滚作用于新对象
+      .mockResolvedValueOnce(success([{ ...channelA, is_enabled: false }, { ...channelB }]))
+    transport.reply
+      .mockReturnValueOnce(switchPending.promise)
+      .mockReturnValueOnce(testPending.promise)
+      .mockReturnValueOnce(deletePending.promise)
+
+    const wrapper = await mountPage(transport)
+    const switches = () => wrapper.findAllComponents(ElSwitch)
+    const testButtons = () =>
+      wrapper.findAllComponents(ElButton).filter((button) => button.text() === '测试')
+    const deleteButtons = () =>
+      wrapper
+        .findAllComponents(ElButton)
+        .filter((button) => button.attributes('aria-label') === '删除渠道')
+
+    // 分别在途发起切换（渠道 A）、测试（渠道 A）、删除（渠道 B）
+    await switches()[0]!.trigger('click')
+    await flushPromises()
+    await testButtons()[0]!.trigger('click')
+    await flushPromises()
+    await deleteButtons()[1]!.trigger('click')
+    await flushPromises()
+    const confirmBtn = wrapper
+      .get('.qms-inline-confirm')
+      .findAll('button')
+      .find((item) => item.text() === '确定删除')!
+    await confirmBtn.trigger('click')
+    await flushPromises()
+    expect(transport.reply).toHaveBeenCalledTimes(3)
+
+    // 触发列表刷新替换 channels.value 数组，三类按 ID 维护的行锁必须保留
+    const refreshBtn = wrapper
+      .findAllComponents(ResponsiveIconButton)
+      .find((button) => button.props('label') === '刷新')!
+    refreshBtn.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(switches()[0]!.props('loading')).toBe(true)
+    expect(testButtons()[0]!.props('loading')).toBe(true)
+    expect(deleteButtons()[1]!.props('loading')).toBe(true)
+    expect(deleteButtons()[1]!.props('disabled')).toBe(true)
+
+    // 刷新后重复触发不得发起重复请求
+    switches()[0]!.vm.$emit('change', true)
+    testButtons()[0]!.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(transport.reply).toHaveBeenCalledTimes(3)
+
+    // 切换失败后回滚刷新后的现行渠道 A（恢复 is_enabled=true），并释放全部行锁
+    switchPending.resolve(failure())
+    testPending.resolve(success())
+    deletePending.resolve(failure())
+    await flushPromises()
+    expect(switches()[0]!.props('loading')).toBe(false)
+    expect(testButtons()[0]!.props('loading')).toBe(false)
+    expect(deleteButtons()[1]!.props('loading')).toBe(false)
+    expect(wrapper.findAll('.channel-card-header .el-switch')[0]!.classes()).toContain('is-checked')
+  })
+
+  it.each(['rules', 'delete'] as const)(
+    '在途编辑查询在打开 %s 操作后立即作废，迟到响应不再串弹编辑弹窗',
+    async (action) => {
+      const channelA = {
+        id: 7,
+        channel_type: 'telegram' as const,
+        channel_name: '渠道 A',
+        is_enabled: true,
+        created_at: 1,
+        updated_at: 1,
+      }
+      const channelB = {
+        id: 8,
+        channel_type: 'telegram' as const,
+        channel_name: '渠道 B',
+        is_enabled: true,
+        created_at: 1,
+        updated_at: 1,
+      }
+      const editDetailA = createDeferred<ReturnType<typeof success>>()
+      const transport = createHTTP('telegram')
+      transport.read.mockImplementation(async (url: string) => {
+        if (url.endsWith('/channels')) return success([channelA, channelB])
+        if (url.endsWith('/7')) return editDetailA.promise
+        if (url.endsWith('/rules'))
+          return success([{ id: 6, channel_id: 8, event_type: 'sync_finish', is_enabled: true }])
+        return success({ channel: channelB, config: initialConfig })
+      })
+
+      const wrapper = await mountPage(transport)
+      const editButtons = wrapper
+        .findAllComponents(ElButton)
+        .filter((button) => button.attributes('aria-label') === '编辑渠道')
+
+      // 点击渠道 A 编辑，进入异步详情加载
+      editButtons[0]!.vm.$emit('click', new MouseEvent('click'))
+      await flushPromises()
+      expect(editButtons[0]!.props('loading')).toBe(true)
+
+      if (action === 'rules') {
+        const rulesButtons = wrapper
+          .findAllComponents(ElButton)
+          .filter((button) => button.attributes('aria-label') === '通知规则')
+        await rulesButtons[1]!.trigger('click')
+        await flushPromises()
+        expect(dialog(wrapper, '渠道 B - 通知规则').props('modelValue')).toBe(true)
+      } else {
+        await confirmDelete(wrapper)
+      }
+
+      // 此时迟到的渠道 A 编辑详情返回，不得弹出编辑弹窗
+      editDetailA.resolve(
+        success({
+          channel: channelA,
+          config: { bot_token: 'late-token', chat_id: '100' },
+        }),
+      )
+      await flushPromises()
+      expect(dialog(wrapper, '编辑渠道 - 渠道 A').props('modelValue')).toBe(false)
+      expect(editButtons[0]!.props('loading')).toBe(false)
+      if (action === 'rules') {
+        expect(dialog(wrapper, '渠道 B - 通知规则').props('modelValue')).toBe(true)
+      }
+    },
+  )
 })

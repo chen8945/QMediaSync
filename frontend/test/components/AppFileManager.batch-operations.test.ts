@@ -680,8 +680,7 @@ describe('AppFileManager 批量操作', () => {
     writeReply.mockReturnValueOnce(result.promise)
     await click(wrapper, `${action}到根目录`)
 
-    await dialog.get('.el-dialog__headerbtn').trigger('click')
-    await flushPromises()
+    expect(dialog.find('.el-dialog__headerbtn').exists()).toBe(false)
     expect(dialog.isVisible()).toBe(true)
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await flushPromises()
@@ -917,11 +916,10 @@ describe('AppFileManager 批量操作', () => {
     await flushPromises()
     await click(wrapper, '选择')
 
-    // 提交在途：选择/取消按钮禁用，关闭按钮、Esc、取消均不能关闭弹窗或中断提交
+    // 提交在途：选择/取消按钮禁用，隐藏关闭按钮且 Esc、取消均不能关闭弹窗或中断提交
     expect(button(wrapper, '选择').attributes('disabled')).toBeDefined()
     expect(button(wrapper, '取消').attributes('disabled')).toBeDefined()
-    await dialog.get('.el-dialog__headerbtn').trigger('click')
-    await flushPromises()
+    expect(dialog.find('.el-dialog__headerbtn').exists()).toBe(false)
     expect(dialog.isVisible()).toBe(true)
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await flushPromises()

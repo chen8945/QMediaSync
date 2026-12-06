@@ -15,6 +15,18 @@
       </el-button>
     </el-alert>
 
+    <div v-if="directoryUploadRulesFeedback" class="rules-load-alert">
+      <SettingsFeedbackAlert :status="directoryUploadRulesFeedback" :closable="false" />
+      <el-button
+        class="rules-load-alert__retry"
+        :loading="directoryUploadLoading"
+        :disabled="loading || directoryUploadLoading"
+        @click="reloadDirectoryUploadRules"
+      >
+        重新加载规则
+      </el-button>
+    </div>
+
     <section class="qms-card form-card">
       <el-form
         ref="formRef"
@@ -287,7 +299,7 @@
           </el-form-item>
           <div class="form-section-title">元数据与链接策略</div>
           <el-form-item label="下载元数据" prop="download_meta">
-            <el-radio-group v-model="form.download_meta">
+            <el-radio-group v-model="form.download_meta" @change="handleDownloadMetaChange">
               <el-radio-button :value="STRM_CUSTOM_OPTIONS.downloadMeta[0]"
                 >使用 STRM 设置</el-radio-button
               >
@@ -393,7 +405,7 @@
           :enabled="directoryUploadEnabled"
           :rules="directoryUploadRules"
           :rule-field-errors="directoryUploadRuleFieldErrors"
-          :disabled="formDisabled || directoryUploadLoading"
+          :disabled="formDisabled || directoryUploadLoading || directoryUploadRulesLoadFailed"
           :is-mobile="checkIsMobile"
           @toggle-enabled="handleDirectoryUploadEnabledChange"
           @add-rule="addDirectoryUploadRule()"
@@ -410,7 +422,12 @@
           type="primary"
           @click="handleSubmit"
           :loading="loading"
-          :disabled="formDisabled || importStrmSettingsLoading"
+          :disabled="
+            formDisabled ||
+            importStrmSettingsLoading ||
+            directoryUploadLoading ||
+            directoryUploadRulesLoadFailed
+          "
         >
           {{ isEditMode ? '保存修改' : '确定添加' }}
         </el-button>
@@ -475,6 +492,9 @@ import {
 } from '@/api/syncPaths'
 import { useSyncDirectorySave } from '@/composables/useSyncDirectorySave'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
+import SettingsFeedbackAlert, {
+  type SettingsFeedback,
+} from '@/components/common/SettingsFeedbackAlert.vue'
 import CronPreviewInput, {
   DEFAULT_CRON_PRESET_EXAMPLES,
 } from '@/components/common/CronPreviewInput.vue'
@@ -601,15 +621,27 @@ const versionInfo = ref<VersionInfo | null>(null)
 
 const accountsRequestGate = useActiveRequestGate()
 const directoryRequestGate = useActiveRequestGate()
+const directoryUploadRulesRequestGate = useActiveRequestGate()
 const importStrmGate = useActiveRequestGate()
 const syncCronExamples = DEFAULT_CRON_PRESET_EXAMPLES.slice(0, 3)
 const strmExample = ref('')
 const directoryUploadLoading = ref(false)
 const directoryUploadRulesLoadFailed = ref(false)
+const directoryUploadRulesLoadError = shallowRef('')
 const directoryUploadRules = ref<DirectoryUploadRuleForm[]>([])
 const directoryUploadRuleFieldErrors = ref<Record<number, DirectoryUploadRuleFieldErrors>>({})
 const syncPathFieldErrors = ref<Partial<Record<keyof typeof form, string>>>({})
 let nextDirectoryUploadRuleClientId = 1
+
+const directoryUploadRulesFeedback = computed<SettingsFeedback | null>(() =>
+  directoryUploadRulesLoadFailed.value && directoryUploadRulesLoadError.value
+    ? {
+        type: 'error',
+        title: '目录监控上传规则加载失败',
+        description: directoryUploadRulesLoadError.value,
+      }
+    : null,
+)
 
 const canConfigureDirectoryUpload = computed(
   () => form.source_type === '115' && (isEditMode.value || !!form.account_id),
@@ -623,6 +655,12 @@ const directoryUploadEnabled = computed({
 
 const getSyncPathFieldError = (field: keyof typeof form): string =>
   syncPathFieldErrors.value[field] || ''
+
+const clearSyncPathFieldError = (field: keyof typeof form) => {
+  if (syncPathFieldErrors.value[field]) {
+    delete syncPathFieldErrors.value[field]
+  }
+}
 
 const setSyncPathFieldError = (field: string, message: string) => {
   const regexField = field.match(/^exclude_name_regex_arr(?:\[(\d+)\])?$/)
@@ -666,8 +704,11 @@ const createDirectoryUploadRuleForm = (
 })
 
 const resetDirectoryUploadRules = () => {
+  directoryUploadRulesRequestGate.invalidate()
+  directoryUploadLoading.value = false
   form.directory_upload_enabled = false
   directoryUploadRulesLoadFailed.value = false
+  directoryUploadRulesLoadError.value = ''
   directoryUploadRules.value = []
   directoryUploadRuleFieldErrors.value = {}
   activeDirectoryUploadRuleClientId.value = null
@@ -675,6 +716,7 @@ const resetDirectoryUploadRules = () => {
 
 const fillDirectoryUploadRules = (rules: DirectoryUploadRule[]) => {
   directoryUploadRulesLoadFailed.value = false
+  directoryUploadRulesLoadError.value = ''
   directoryUploadRules.value = rules.map((rule) => createDirectoryUploadRuleForm(rule))
   directoryUploadRuleFieldErrors.value = {}
 }
@@ -686,8 +728,9 @@ const reportRequestError = (error: unknown, fallbackMessage: string) => {
   })
 }
 
-const loadDirectoryUploadRules = async (syncPathId: number, directoryRequestId: number) => {
-  if (!directoryRequestGate.isCurrent(directoryRequestId)) return
+const loadDirectoryUploadRules = async (syncPathId: number) => {
+  if (!directoryUploadRulesRequestGate.isActive()) return
+  const requestId = directoryUploadRulesRequestGate.next()
   if (!syncPathId || form.source_type !== '115') {
     resetDirectoryUploadRules()
     return
@@ -695,25 +738,45 @@ const loadDirectoryUploadRules = async (syncPathId: number, directoryRequestId: 
 
   try {
     directoryUploadLoading.value = true
-    directoryUploadRulesLoadFailed.value = false
     const rules = await fetchDirectoryUploadRules(http, syncPathId)
-    if (!directoryRequestGate.isCurrent(directoryRequestId)) return
+    if (!directoryUploadRulesRequestGate.isCurrent(requestId)) return
     if (rules.length > 0) {
       fillDirectoryUploadRules(rules)
     } else {
+      directoryUploadRulesLoadFailed.value = false
+      directoryUploadRulesLoadError.value = ''
       directoryUploadRules.value = []
       directoryUploadRuleFieldErrors.value = {}
       activeDirectoryUploadRuleClientId.value = null
     }
   } catch (error) {
-    if (!directoryRequestGate.isCurrent(directoryRequestId)) return
-    reportRequestError(error, '加载目录监控上传配置失败')
+    if (!directoryUploadRulesRequestGate.isCurrent(requestId)) return
     directoryUploadRulesLoadFailed.value = true
+    const failure = parseHttpError(error, {
+      publicMessages: { ...systemSettingsPublicMessages, ...syncPathPublicMessages },
+      fallbackMessage: '加载目录监控上传配置失败',
+    })
+    if (failure.shouldNotify) {
+      directoryUploadRulesLoadError.value = failure.message
+      console.error('加载目录监控上传配置失败', failure.diagnostics)
+    }
   } finally {
-    if (directoryRequestGate.isCurrent(directoryRequestId)) {
+    if (directoryUploadRulesRequestGate.isCurrent(requestId)) {
       directoryUploadLoading.value = false
     }
   }
+}
+
+const reloadDirectoryUploadRules = () => {
+  if (
+    !directoryRequestGate.isActive() ||
+    loading.value ||
+    directoryUploadLoading.value ||
+    !form.id
+  ) {
+    return
+  }
+  void loadDirectoryUploadRules(form.id)
 }
 
 const trimTrailingSlash = (value: string): string => {
@@ -1135,6 +1198,16 @@ const importFromStrmSettings = async (
   }
 }
 
+const handleDownloadMetaChange = () => {
+  if (
+    form.download_meta === STRM_CUSTOM_OPTIONS.downloadMeta[1] &&
+    (form.upload_meta === STRM_CUSTOM_OPTIONS.uploadMeta[2] ||
+      form.upload_meta === STRM_CUSTOM_OPTIONS.uploadMeta[3])
+  ) {
+    form.upload_meta = STRM_CUSTOM_OPTIONS.uploadMeta[1]
+  }
+}
+
 const updateStrmExample = () => {
   if (form.strm_base_url) {
     const baseUrl = form.strm_base_url.replace(/\/$/, '')
@@ -1159,6 +1232,8 @@ const returnToDirectoryList = () => {
 }
 
 const handleAccountChange = () => {
+  clearSyncPathFieldError('account_id')
+  clearSyncPathFieldError('base_cid')
   form.base_cid = ''
   form.root_path_parts = undefined
   selectedRootLocalPath.value = ''
@@ -1181,6 +1256,7 @@ const handleAccountChange = () => {
 }
 
 const handleSourceTypeChange = () => {
+  clearSyncPathFieldError('source_type')
   form.account_id = ''
   handleAccountChange()
   accounts.value = []
@@ -1242,6 +1318,11 @@ const loadDirectoryData = async (id: number) => {
     directoryLoaded.value = false
     directoryLoadFailed.value = false
     directoryLoadError.value = ''
+    directoryUploadRulesRequestGate.invalidate()
+    directoryUploadLoading.value = false
+    directoryUploadRulesLoadFailed.value = false
+    directoryUploadRulesLoadError.value = ''
+    syncPathFieldErrors.value = {}
     const directory = await fetchSyncPath(http, id)
     if (!directoryRequestGate.isCurrent(requestId)) return
     form.id = directory.id
@@ -1274,7 +1355,7 @@ const loadDirectoryData = async (id: number) => {
       updateStrmExample()
     }
     directoryLoaded.value = true
-    await loadDirectoryUploadRules(directory.id, requestId)
+    await loadDirectoryUploadRules(directory.id)
   } catch (error) {
     if (!directoryRequestGate.isCurrent(requestId)) return
     directoryLoadFailed.value = true
@@ -1360,6 +1441,7 @@ const confirmSelectDir = async () => {
 
   if (directorySelectTarget.value === 'strmLocal') {
     form.local_path = selectedDir.path ? selectedDir.path : selectedDir.name
+    clearSyncPathFieldError('local_path')
   } else if (directorySelectTarget.value === 'uploadMonitor') {
     const rule = getDirectoryUploadRuleByClientId(activeDirectoryUploadRuleClientId.value)
     if (rule) {
@@ -1376,6 +1458,7 @@ const confirmSelectDir = async () => {
     }
   } else {
     form.base_cid = selectedDir.id
+    clearSyncPathFieldError('base_cid')
     form.root_path_parts = selectedDir.root_path_parts
     selectedRootLocalPath.value = selectedDir.local_relative_path || ''
     selectedDirPath.value = selectedDir.path
@@ -1401,7 +1484,8 @@ const handleSubmit = async () => {
     !directoryRequestGate.isActive() ||
     !formRef.value ||
     loading.value ||
-    importStrmSettingsLoading.value
+    importStrmSettingsLoading.value ||
+    directoryUploadLoading.value
   )
     return
   if (directoryLoadFailed.value || (isEditMode.value && !directoryLoaded.value)) {
@@ -1415,6 +1499,7 @@ const handleSubmit = async () => {
 
   try {
     loading.value = true
+    syncPathFieldErrors.value = {}
     try {
       await formRef.value.validate()
     } catch {
@@ -1496,6 +1581,18 @@ onMounted(async () => {
 
 <style scoped>
 .sync-directory-form-page {
+  width: 100%;
+}
+
+.rules-load-alert {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.rules-load-alert :deep(.qms-settings-feedback-alert) {
   width: 100%;
 }
 

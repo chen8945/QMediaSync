@@ -87,6 +87,7 @@ let notifications: ReturnType<typeof spyNotifications>
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   notifications = spyNotifications()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 afterEach(() => {
   closeSettingsNotification()
@@ -146,6 +147,7 @@ describe('飞牛影视反代设置', () => {
   it('默认关闭且首次读取失败禁止编辑和保存，重试后可保存', async () => {
     const { wrapper, write, save } = await mountSettings(settings(), true)
     expect(button(wrapper, '保存设置').attributes('disabled')).toBeDefined()
+    expect(console.error).toHaveBeenCalledWith('读取设置失败', expect.any(Object))
     expect(button(wrapper, '重试加载').classes()).toContain('el-button--large')
     expect(button(wrapper, '重试加载').attributes('disabled')).toBeUndefined()
     expect(wrapper.get('input[aria-label="飞牛影视地址"]').attributes('disabled')).toBeDefined()
@@ -361,6 +363,7 @@ describe('飞牛影视反代设置', () => {
           .element as HTMLInputElement
       ).value,
     ).toBe('/media/strm')
+    expect(console.error).toHaveBeenCalledWith('保存失败', expect.objectContaining({ status: 500 }))
     expect(read).toHaveBeenCalledTimes(1)
   })
 

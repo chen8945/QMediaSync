@@ -37,7 +37,7 @@
           <template #default="{ row }">
             <el-switch
               :model-value="row.is_active"
-              :loading="row._updating"
+              :loading="isRowUpdating(row.id)"
               :disabled="isRowDeleting(row.id)"
               :aria-label="`启用 API Key ${row.name || row.key_prefix}`"
               active-text="启用"
@@ -193,16 +193,15 @@ import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 
-type ApiKeyItem = ApiKey & { _updating?: boolean }
-
 const http = useHttpClient()
-const apiKeys = ref<ApiKeyItem[]>([])
+const apiKeys = ref<ApiKey[]>([])
 const loading = ref(false)
 const createDialogVisible = ref(false)
 const createdKeyDialogVisible = ref(false)
 const createForm = reactive({ name: '' })
 const creating = ref(false)
 const createdKey = ref<CreatedApiKey | null>(null)
+const updatingIds = ref(new Set<number>())
 const deletingIds = ref(new Set<number>())
 const { isMobile } = useDeviceType()
 const keysRequestGate = useActiveRequestGate()
@@ -213,6 +212,7 @@ const invalidateCreateSubmit = () => {
   creating.value = false
 }
 
+const isRowUpdating = (id: number) => updatingIds.value.has(id)
 const isRowDeleting = (id: number) => deletingIds.value.has(id)
 
 watch(
@@ -230,7 +230,7 @@ const loadKeys = async (refreshAfterSuccess = false) => {
   try {
     const items = await fetchApiKeys(http)
     if (!keysRequestGate.isCurrent(requestId)) return
-    apiKeys.value = items.map((item) => ({ ...item, _updating: false }))
+    apiKeys.value = items
   } catch (error) {
     if (!keysRequestGate.isCurrent(requestId)) return
     const messagePrefix = refreshAfterSuccess ? '操作已成功，但刷新 API Key 列表失败' : undefined
@@ -293,28 +293,30 @@ const createKey = async () => {
   }
 }
 
-const toggleStatus = async (row: ApiKeyItem, isActive: boolean) => {
-  if (!keysRequestGate.isActive() || row._updating || isRowDeleting(row.id)) return
+const toggleStatus = async (row: ApiKey, isActive: boolean) => {
+  const rowId = row.id
+  if (!keysRequestGate.isActive() || isRowUpdating(rowId) || isRowDeleting(rowId)) return
   const original = row.is_active
   row.is_active = isActive
-  row._updating = true
+  updatingIds.value.add(rowId)
   try {
-    const result = await updateApiKeyStatus(http, row.id, isActive)
+    const result = await updateApiKeyStatus(http, rowId, isActive)
     if (!keysRequestGate.isActive()) return
     showOperationResult(result, isActive ? '已启用' : '已禁用')
     // 刷新时间等可能变化；回读失败不撤销已经成功的状态更新。
     await loadKeys(true)
   } catch (error) {
     if (!keysRequestGate.isActive()) return
-    row.is_active = original
+    const currentRow = apiKeys.value.find((item) => item.id === rowId)
+    if (currentRow) {
+      currentRow.is_active = original
+    }
     notifyHttpError(error, '更新 API Key 状态失败', {
       fallbackMessage: '更新 API Key 状态失败',
       publicMessages: apiKeyPublicMessages,
     })
   } finally {
-    if (keysRequestGate.isActive()) {
-      row._updating = false
-    }
+    updatingIds.value.delete(rowId)
   }
 }
 

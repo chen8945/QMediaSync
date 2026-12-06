@@ -546,6 +546,7 @@ const {
     }
     return true
   },
+  shouldRefreshAfterInFlightPatch: (data) => data.reason === 'source_cleanup_changed',
 })
 
 const getUploadTaskName = (task: UploadTask): string => task.file_name || task.local_full_path

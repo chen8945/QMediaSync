@@ -61,7 +61,7 @@
           :status-loading="row.statusLoading"
           :authorization-flow-busy="authorizationFlowBusy"
           :authorizable="isAuthorizableSource(row.account.source_type)"
-          :deleting="row.deleting"
+          :deleting="deletingIds.has(row.account.id)"
           @refresh-status="loadAccountStatus(row, true)"
           @authorize="handleAuthorize"
           @change-authorization="handleChangeAuthorization"
@@ -92,43 +92,43 @@
       </div>
 
       <PageFooterTips title="使用说明">
-        <div class="tips-content">
-          <div class="tip-group">
-            <div class="tip-group-title">
+        <div class="qms-footer-tips__groups">
+          <div class="qms-footer-tips__group">
+            <div class="qms-footer-tips__group-title">
               <el-icon><Warning /></el-icon>
               <span>操作流程</span>
             </div>
-            <div class="tip-group-items">
-              <div class="tip-item">
-                <span class="tip-bullet">1.</span>
+            <div class="qms-footer-tips__list">
+              <div class="qms-footer-tips__item">
+                <span class="qms-footer-tips__bullet">1.</span>
                 <span>点击“添加账号”，选择网盘类型并填写相关信息</span>
               </div>
-              <div class="tip-item">
-                <span class="tip-bullet">2.</span>
+              <div class="qms-footer-tips__item">
+                <span class="qms-footer-tips__bullet">2.</span>
                 <span>添加成功后，点击列表中的“授权”完成账号绑定</span>
               </div>
-              <div class="tip-item tip-highlight">
-                <span class="tip-bullet">•</span>
+              <div class="qms-footer-tips__item qms-footer-tips__item--highlight">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span>只有已授权的账号才能用于 STRM 同步目录配置</span>
               </div>
             </div>
           </div>
-          <div class="tip-group">
-            <div class="tip-group-title">
+          <div class="qms-footer-tips__group">
+            <div class="qms-footer-tips__group-title">
               <el-icon><Key /></el-icon>
               <span>授权说明</span>
             </div>
-            <div class="tip-group-items">
-              <div class="tip-item">
-                <span class="tip-bullet">•</span>
+            <div class="qms-footer-tips__list">
+              <div class="qms-footer-tips__item">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span>115 网盘：通过 OAuth 授权，将跳转到授权页面</span>
               </div>
-              <div class="tip-item">
-                <span class="tip-bullet">•</span>
+              <div class="qms-footer-tips__item">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span>百度网盘：通过 OAuth 授权，将跳转到授权页面</span>
               </div>
-              <div class="tip-item">
-                <span class="tip-bullet">•</span>
+              <div class="qms-footer-tips__item">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span>OpenList：支持用户名密码或令牌两种认证方式</span>
               </div>
             </div>
@@ -167,6 +167,7 @@
   <V115AuthorizationChangeDialog
     v-model:visible="showV115AuthorizationChangeDialog"
     :account="selectedV115AuthorizationAccount"
+    :loading="preparingAuthorizationChange"
     @confirmed="prepareV115AuthorizationChange"
   />
 </template>
@@ -216,7 +217,6 @@ interface AccountRow {
   account: CloudAccount
   status?: CloudDiskStatus
   statusLoading: boolean
-  deleting: boolean
 }
 
 type CloudAccountStatusFilter = 'all' | 'authorized' | 'unauthorized' | 'failed'
@@ -233,6 +233,7 @@ const reportError = (error: unknown, fallbackMessage: string) => {
 
 const accountRows = ref<AccountRow[]>([])
 const statusFilter = ref<CloudAccountStatusFilter>('all')
+const deletingIds = ref(new Set<number>())
 const accountStatusRequests = new WeakMap<AccountRow, symbol>()
 const accountsListGate = useActiveRequestGate()
 const loading = ref(false)
@@ -313,7 +314,6 @@ const loadAccounts = async () => {
       },
       status: undefined,
       statusLoading: false,
-      deleting: false,
     }))
     accountRows.value.forEach((row) => {
       if (
@@ -326,7 +326,6 @@ const loadAccounts = async () => {
   } catch (error) {
     if (!accountsListGate.isCurrent(requestId)) return
     reportError(error, '加载账号列表失败')
-    accountRows.value = []
   } finally {
     if (accountsListGate.isCurrent(requestId)) loading.value = false
   }
@@ -338,6 +337,7 @@ const {
   selectedV115AuthorizationId,
   selectedV115AuthorizationAccount,
   showV115AuthorizationChangeDialog,
+  preparingAuthorizationChange,
   authorizationFlowBusy,
   isOAuthPolling,
   oauthPopupBlocked,
@@ -412,10 +412,11 @@ const showSaveResults = (results: SettingsSaveResult[], fallbackMessage: string)
 }
 
 const handleDelete = async (row: AccountRow) => {
-  if (!accountsListGate.isActive() || row.deleting) return
-  row.deleting = true
+  const accountId = row.account.id
+  if (!accountsListGate.isActive() || deletingIds.value.has(accountId)) return
+  deletingIds.value.add(accountId)
   try {
-    const result = await deleteAccount(http, row.account.id)
+    const result = await deleteAccount(http, accountId)
     if (!accountsListGate.isActive()) return
     showSaveResults([result], '账号删除成功')
     loadAccounts()
@@ -423,9 +424,7 @@ const handleDelete = async (row: AccountRow) => {
     if (!accountsListGate.isActive()) return
     reportError(error, '删除账号失败')
   } finally {
-    if (accountsListGate.isActive()) {
-      row.deleting = false
-    }
+    deletingIds.value.delete(accountId)
   }
 }
 
@@ -591,103 +590,10 @@ onMounted(async () => {
   color: var(--qms-brand);
 }
 
-.tips-content {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-  padding-top: 6px;
-}
-
-.tip-group {
-  min-width: 0;
-  padding-right: 18px;
-  border-right: 1px solid var(--qms-hairline);
-}
-
-.tip-group:last-child {
-  padding-right: 0;
-  border-right: none;
-}
-
-.tip-group-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 10px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--qms-hairline);
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--qms-text-primary);
-}
-
-.tip-group-title .el-icon {
-  color: var(--qms-warning);
-  font-size: 15px;
-}
-
-.tip-group-items {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.tip-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--qms-text-regular);
-  line-height: 1.6;
-}
-
-.tip-bullet {
-  flex-shrink: 0;
-  width: 14px;
-  color: var(--qms-text-muted);
-  text-align: center;
-}
-
-.tip-highlight {
-  background: var(--qms-warning-soft);
-  padding: 8px 10px;
-  border-radius: var(--qms-radius-control);
-  border-left: 3px solid var(--qms-warning);
-}
-
-.tip-highlight .tip-bullet {
-  color: var(--qms-warning);
-}
-
-.tip-highlight span:last-child {
-  color: var(--qms-text-primary);
-}
-
 @media (max-width: 768px) {
   .accounts-grid {
     grid-template-columns: 1fr;
     gap: 12px;
-  }
-
-  .tips-content {
-    grid-template-columns: 1fr;
-    gap: 14px;
-  }
-
-  .tip-group {
-    padding-right: 0;
-    padding-bottom: 14px;
-    border-right: none;
-    border-bottom: 1px solid var(--qms-hairline);
-  }
-
-  .tip-group:last-child {
-    padding-bottom: 0;
-    border-bottom: none;
-  }
-
-  .tip-item {
-    font-size: 12.5px;
   }
 }
 

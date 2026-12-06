@@ -560,4 +560,41 @@ describe('API Key 请求失败行为', () => {
       expect(console.error).not.toHaveBeenCalled()
     },
   )
+
+  it('状态切换采用按 ID 维护的行锁：并发刷新列表后仍保持锁定，失败时回滚当前行而非旧对象', async () => {
+    const rowA = { ...row, id: 4, name: 'CI', key_prefix: 'qms_ci', is_active: true }
+    const rowB = { ...row, id: 5, name: 'Deploy', key_prefix: 'qms_dep', is_active: true }
+    const togglePending = createRejectableDeferred<ReturnType<typeof success>>()
+    const http = createHTTP()
+    http.get
+      .mockResolvedValueOnce(success([{ ...rowA }, { ...rowB }]))
+      // 模拟并发刷新返回新行对象且状态为切换目标值，验证失败回滚写入新行对象而非脱离列表的旧引用
+      .mockResolvedValueOnce(success([{ ...rowA, is_active: false }, { ...rowB }]))
+    http.put.mockReturnValueOnce(togglePending.promise)
+
+    const wrapper = await mountPage(http)
+    const switches = () => wrapper.findAllComponents(ElSwitch)
+
+    // 发起行 A 状态切换（true -> false）
+    await wrapper.findAll('[role="switch"]')[0]!.trigger('click')
+    await flushPromises()
+    expect(http.put).toHaveBeenCalledTimes(1)
+    expect(switches()[0]!.props('loading')).toBe(true)
+    expect(switches()[1]!.props('loading')).toBe(false)
+
+    // 在途期间触发列表刷新替换整表数组，行 A 锁不得被刷新清空，且重复触发不发二次 PUT
+    await clickButton(wrapper, '刷新')
+    expect(http.get).toHaveBeenCalledTimes(2)
+    expect(switches()[0]!.props('loading')).toBe(true)
+    switches()[0]!.vm.$emit('change', true)
+    await flushPromises()
+    expect(http.put).toHaveBeenCalledTimes(1)
+
+    // 切换失败后应按 ID 定位刷新后的现行对象回滚为 original=true，并释放行锁
+    togglePending.reject(failure())
+    await flushPromises()
+    expect(switches()[0]!.props('loading')).toBe(false)
+    expect(wrapper.findAll('[role="switch"]')[0]!.attributes('aria-checked')).toBe('true')
+    expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('API Key 操作失败，请稍后重试')
+  })
 })

@@ -59,16 +59,16 @@ const handleKeydown = (event: KeyboardEvent) => {
 
 const detachKeydown = () => {
   if (typeof window !== 'undefined') {
-    window.removeEventListener('keydown', handleKeydown)
+    window.removeEventListener('keydown', handleKeydown, true)
   }
 }
 
 watch(visible, (open) => {
   if (typeof window === 'undefined') return
   if (open) {
-    window.addEventListener('keydown', handleKeydown)
+    window.addEventListener('keydown', handleKeydown, true)
   } else {
-    window.removeEventListener('keydown', handleKeydown)
+    window.removeEventListener('keydown', handleKeydown, true)
   }
 })
 

@@ -64,6 +64,7 @@ export interface UseTransferQueuePageOptions<
   getActiveTable: (isMobile: boolean) => TableInstance | null | undefined
   getScrollContainer: (() => HTMLElement | null) | Readonly<Ref<HTMLElement | null>>
   onQueueChangedPatch?: (data: Record<string, unknown>) => boolean
+  shouldRefreshAfterInFlightPatch?: (data: Record<string, unknown>) => boolean
 }
 
 export function useTransferQueuePage<
@@ -217,7 +218,7 @@ export function useTransferQueuePage<
   }
 
   const startAutoRefresh = () => {
-    if (refreshTimer.value || !hasActiveQueueWork.value) {
+    if (refreshTimer.value || !hasActiveQueueWork.value || document.hidden) {
       return
     }
 
@@ -251,12 +252,12 @@ export function useTransferQueuePage<
       return { status: 'stale' }
     }
 
-    const requestId = queueDataRequestGate.next()
-
     if (isRefreshing.value) {
       pendingQueueDataRefresh.value = true
       return queueDataRefreshPromise ?? { status: 'stale' }
     }
+
+    const requestId = queueDataRequestGate.next()
 
     const refreshPromise = (async () => {
       let loaded: QueueSnapshotResult = { status: 'stale' }
@@ -301,6 +302,7 @@ export function useTransferQueuePage<
             )
             pruneExpandedRowsAfterLoad()
             syncAutoRefresh()
+            queryLoading.value = false
             loaded = { status: 'loaded' }
             return true
           } catch (error) {
@@ -316,6 +318,7 @@ export function useTransferQueuePage<
               console.error(options.listErrorFallback, parsed.diagnostics)
               ElMessage.error(parsed.message)
             }
+            queryLoading.value = false
             loaded = { status: 'failed', error: parsed }
             return false
           }
@@ -377,7 +380,10 @@ export function useTransferQueuePage<
     clearQueue: runClearQueue,
     runMutation,
   } = useQueueMutations({
-    reloadQueue: () => loadQueueData(),
+    reloadQueue: () => {
+      queueDataRequestGate.invalidate()
+      return loadQueueData()
+    },
     reloadQueueStatus: loadQueueStatus,
     isContextCurrent: isQueueMutationContextCurrent,
     startContext: startQueueMutationContext,
@@ -399,12 +405,14 @@ export function useTransferQueuePage<
     pageSize.value = val
     currentPage.value = 1
     queryLoading.value = true
+    queueDataRequestGate.invalidate()
     void loadQueueData()
   }
 
   const handleCurrentChange = (val: number) => {
     currentPage.value = val
     queryLoading.value = true
+    queueDataRequestGate.invalidate()
     void loadQueueData()
   }
 
@@ -412,6 +420,7 @@ export function useTransferQueuePage<
     statusFilter.value = val
     currentPage.value = 1
     queryLoading.value = true
+    queueDataRequestGate.invalidate()
     void loadQueueData()
   }
 
@@ -444,12 +453,12 @@ export function useTransferQueuePage<
           running: data.running,
         }
       }
-      if (isPageActive) {
+      if (isPageActive && !document.hidden) {
         void loadQueueData()
       }
     },
     () => {
-      if (isPageActive) void loadQueueData()
+      if (isPageActive && !document.hidden) void loadQueueData()
     },
   )
 
@@ -458,6 +467,9 @@ export function useTransferQueuePage<
       return
     }
     if (options.onQueueChangedPatch?.(data)) {
+      if (isRefreshing.value && options.shouldRefreshAfterInFlightPatch?.(data)) {
+        pendingQueueDataRefresh.value = true
+      }
       syncAutoRefresh()
       return
     }

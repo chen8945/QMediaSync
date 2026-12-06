@@ -1348,4 +1348,183 @@ describe('AppLogViewer', () => {
     expect(measuredIds).toContain('log-1000')
     expect(el.scrollHeight).toBe(1000 * 24)
   })
+
+  it('connecting 与 reconnecting 期间禁用连接、启用断开，点击断开可中止连接与补读恢复', async () => {
+    vi.stubGlobal('EventSource', MockEventSource)
+    let catchUpSignal: AbortSignal | undefined
+    let resolveCatchUp!: (response: Response) => void
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(logReply([], 0, 10))
+      .mockImplementationOnce((_url, options: RequestInit) => {
+        catchUpSignal = options.signal ?? undefined
+        return new Promise<Response>((resolve) => {
+          resolveCatchUp = resolve
+        })
+      })
+    vi.stubGlobal('fetch', fetch)
+
+    const wrapper = mount(AppLogViewer, { props: { logPath: 'app.log', isRealTime: true } })
+    await flushPromises()
+
+    const connectBtn = () => wrapper.get('button[aria-label="连接实时日志"]')
+    const disconnectBtn = () => wrapper.get('button[aria-label="断开实时日志"]')
+
+    // 1. 首次 connecting（EventSource 尚未 onopen）：禁用连接、启用断开，点击断开可关闭流
+    const firstSource = MockEventSource.instances[0]!
+    const firstClose = vi.spyOn(firstSource, 'close')
+    expect(wrapper.text()).toContain('● 正在连接')
+    expect(connectBtn().attributes('disabled')).toBeDefined()
+    expect(disconnectBtn().attributes('disabled')).toBeUndefined()
+
+    await disconnectBtn().trigger('click')
+    await flushPromises()
+    expect(firstClose).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('● 已断开')
+    expect(connectBtn().attributes('disabled')).toBeUndefined()
+    expect(disconnectBtn().attributes('disabled')).toBeDefined()
+
+    // 2. 重新连接后进入 browser reconnecting（未 CLOSED）：禁用连接、启用断开
+    await connectBtn().trigger('click')
+    await flushPromises()
+    const secondSource = MockEventSource.instances[1]!
+    secondSource.onopen?.()
+    await flushPromises()
+    secondSource.onerror?.(new Event('error'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('正在重新连接')
+    expect(connectBtn().attributes('disabled')).toBeDefined()
+    expect(disconnectBtn().attributes('disabled')).toBeUndefined()
+
+    // 3. 进入 CLOSED 触发 recover() 补读期间：禁用连接、启用断开，点击断开中止补读且不重开流
+    secondSource.readyState = MockEventSource.CLOSED
+    secondSource.onerror?.(new Event('error'))
+    await flushPromises()
+    expect(catchUpSignal).toBeDefined()
+    expect(catchUpSignal!.aborted).toBe(false)
+    expect(connectBtn().attributes('disabled')).toBeDefined()
+    expect(disconnectBtn().attributes('disabled')).toBeUndefined()
+
+    await disconnectBtn().trigger('click')
+    await flushPromises()
+    expect(catchUpSignal!.aborted).toBe(true)
+    expect(connectBtn().attributes('disabled')).toBeUndefined()
+    expect(disconnectBtn().attributes('disabled')).toBeDefined()
+
+    // 迟到的补读响应不得重新创建 EventSource
+    const instancesBeforeResolve = MockEventSource.instances.length
+    resolveCatchUp(
+      new Response(
+        JSON.stringify({
+          status: 200,
+          data: { file_id: 'file-a', entries: [], cursor: 20, has_more: false },
+        }),
+      ),
+    )
+    await flushPromises()
+    expect(MockEventSource.instances).toHaveLength(instancesBeforeResolve)
+  })
+
+  it('切换日志路径或开启实时模式后，初始快照加载期间进入 connecting 且可点击断开中止建连', async () => {
+    vi.stubGlobal('EventSource', MockEventSource)
+    let pendingSignal: AbortSignal | undefined
+    let resolvePending!: (response: Response) => void
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(logReply([], 0, 10))
+      .mockImplementationOnce((_url, options: RequestInit) => {
+        pendingSignal = options.signal ?? undefined
+        return new Promise<Response>((resolve) => {
+          resolvePending = resolve
+        })
+      })
+    vi.stubGlobal('fetch', fetch)
+
+    const wrapper = mount(AppLogViewer, { props: { logPath: 'first.log', isRealTime: false } })
+    await flushPromises()
+    expect(MockEventSource.instances).toHaveLength(0)
+
+    // 切换 logPath 并开启实时模式：在初始快照在途期间应显示 connecting、禁用连接、启用断开
+    await wrapper.setProps({ logPath: 'second.log', isRealTime: true })
+    await flushPromises()
+
+    const connectBtn = () => wrapper.get('button[aria-label="连接实时日志"]')
+    const disconnectBtn = () => wrapper.get('button[aria-label="断开实时日志"]')
+
+    expect(pendingSignal).toBeDefined()
+    expect(pendingSignal!.aborted).toBe(false)
+    expect(wrapper.text()).toContain('● 正在连接')
+    expect(connectBtn().attributes('disabled')).toBeDefined()
+    expect(disconnectBtn().attributes('disabled')).toBeUndefined()
+
+    // 点击断开：中止在途初始快照，回到已断开并重新启用连接按钮，后续迟到响应不建流
+    await disconnectBtn().trigger('click')
+    await flushPromises()
+    expect(pendingSignal!.aborted).toBe(true)
+    expect(wrapper.text()).toContain('● 已断开')
+    expect(connectBtn().attributes('disabled')).toBeUndefined()
+    expect(disconnectBtn().attributes('disabled')).toBeDefined()
+
+    resolvePending(logReply([], 0, 20, 20, 'file-b'))
+    await flushPromises()
+    expect(MockEventSource.instances).toHaveLength(0)
+  })
+
+  it('已断开实时日志后翻页遇 LOG_CURSOR_INVALID 恢复最新窗口，不残留 reconnecting 也不锁死连接按钮', async () => {
+    vi.stubGlobal('EventSource', MockEventSource)
+    const entry = (cursor: number, message: string) => ({
+      level: 'info',
+      timestamp: 't',
+      message,
+      cursor,
+    })
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(logReply([entry(20, '旧文件最新')], 10, 20, 20, 'file-a'))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: 409,
+            data: null,
+            error_code: 'LOG_CURSOR_INVALID',
+            message: '日志位置已变化',
+            instance: '/request-errors/ComponentTestFailure0001',
+          }),
+          { status: 409 },
+        ),
+      )
+      .mockResolvedValueOnce(logReply([entry(30, '轮转后新日志')], 0, 30, 30, 'file-b'))
+    vi.stubGlobal('fetch', fetch)
+
+    const wrapper = mount(AppLogViewer, { props: { logPath: 'app.log', isRealTime: true } })
+    await flushPromises()
+
+    const connectBtn = () => wrapper.get('button[aria-label="连接实时日志"]')
+    const disconnectBtn = () => wrapper.get('button[aria-label="断开实时日志"]')
+
+    // 主动断开实时日志
+    MockEventSource.instances[0]!.onopen?.()
+    await flushPromises()
+    await disconnectBtn().trigger('click')
+    await flushPromises()
+    expect(connectBtn().attributes('disabled')).toBeUndefined()
+    expect(disconnectBtn().attributes('disabled')).toBeDefined()
+
+    // 断开状态下向下滚动加载更早历史命中 LOG_CURSOR_INVALID -> recover(true) 重载最新窗口
+    await wrapper.get('.logs').trigger('wheel', { deltaY: 100 })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('轮转后新日志')
+    expect(wrapper.text()).toContain('● 已断开')
+    expect(wrapper.text()).not.toContain('正在重新连接')
+    expect(MockEventSource.instances).toHaveLength(1)
+    expect(connectBtn().attributes('disabled')).toBeUndefined()
+    expect(disconnectBtn().attributes('disabled')).toBeDefined()
+
+    // 点击连接应可正常重新建立新文件的实时流
+    await connectBtn().trigger('click')
+    await flushPromises()
+    expect(MockEventSource.instances).toHaveLength(2)
+    expect(MockEventSource.instances[1]!.url).toContain('file_id=file-b')
+  })
 })

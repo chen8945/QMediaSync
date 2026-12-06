@@ -1,5 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { ElMessage, ElSelect } from 'element-plus'
+import { ElInputNumber, ElMessage, ElSelect } from 'element-plus'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { defineComponent, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -515,6 +515,41 @@ describe.each([390, 1280])('刮削目录选项联动（宽度 %i）', (width) =>
     expect(wrapper.get<HTMLInputElement>('input[value="only_rename"]').element.checked).toBe(true)
     expect(wrapper.get('input[value="only_scrape"]').attributes('disabled')).toBeDefined()
     expect(field(wrapper, '文件重命名模板').get('input').element.value).toBe('{num}')
+  })
+
+  it('从本地切回远程来源时将超限刮削线程数钳制到远程上限，未超限时保留原值', async () => {
+    const { wrapper, http, submit } = await mountForm()
+    const threadsInput = () => field(wrapper, '刮削线程数').getComponent(ElInputNumber)
+
+    await choose(wrapper, 'local')
+    threadsInput().vm.$emit('update:modelValue', 10)
+    await nextTick()
+    expect(threadsInput().props('modelValue')).toBe(10)
+
+    await choose(wrapper, '115')
+    expect(threadsInput().props('modelValue')).toBe(5)
+
+    // 低于远程上限的值切换来源后保持不变
+    await choose(wrapper, 'local')
+    threadsInput().vm.$emit('update:modelValue', 3)
+    await nextTick()
+    await choose(wrapper, '115')
+    expect(threadsInput().props('modelValue')).toBe(3)
+
+    // 再次设超限并提交验证请求体不会发出超限值
+    await choose(wrapper, 'local')
+    threadsInput().vm.$emit('update:modelValue', 12)
+    await nextTick()
+    await choose(wrapper, '115')
+    await chooseAccount(wrapper, 1)
+    await choose(wrapper, 'move')
+    await fillDirectories(wrapper)
+    await submit()
+    expect(http.post).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ source_type: '115', max_threads: 5 }),
+      expect.any(Object),
+    )
   })
 })
 

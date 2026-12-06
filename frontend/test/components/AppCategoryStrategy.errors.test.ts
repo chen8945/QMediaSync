@@ -492,4 +492,41 @@ describe('分类策略请求', () => {
     await vi.waitFor(() => expect(dialog.text()).toContain('请输入分类名称'))
     expect(http.post).not.toHaveBeenCalled()
   })
+
+  it('保存成功后在关闭弹窗前释放提交锁，列表刷新未完成时立即重开弹窗不被冻结', async () => {
+    const refreshPending = createDeferred<ReturnType<typeof success>>()
+    let categoryReads = 0
+    const http = createHTTP()
+    const baseGet = http.get.getMockImplementation()!
+    http.get.mockImplementation((url) => {
+      if (url.endsWith('/movie-categories')) {
+        categoryReads += 1
+        return categoryReads === 1 ? baseGet(url) : refreshPending.promise
+      }
+      return baseGet(url)
+    })
+
+    const wrapper = await mountPage(http)
+    await clickButton(wrapper, '编辑分类')
+    const dialog = wrapper.findComponent(ElDialog)
+    await clickButton(dialog, '确认')
+
+    // 保存已成功并关闭弹窗，列表刷新仍在途
+    expect(dialog.props('modelValue')).toBe(false)
+    expect(categoryReads).toBe(2)
+
+    // 立即重开添加弹窗，不得继承上一次提交锁而冻结
+    await clickButton(wrapper, '添加分类')
+    expect(dialog.props('modelValue')).toBe(true)
+    expect(dialog.props('showClose')).toBe(true)
+    expect(dialog.props('closeOnPressEscape')).toBe(true)
+    const cancelBtn = dialog.findAll('button').find((item) => item.text().trim() === '取消')!
+    const confirmBtn = dialog.findAll('button').find((item) => item.text().trim() === '确认')!
+    expect(cancelBtn.attributes('disabled')).toBeUndefined()
+    expect(confirmBtn.attributes('disabled')).toBeUndefined()
+
+    refreshPending.resolve(success([{ ...movie, name: '刷新后的分类' }]))
+    await flushPromises()
+    expect(wrapper.text()).toContain('刷新后的分类')
+  })
 })

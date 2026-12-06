@@ -14,6 +14,7 @@
           <div class="header-actions">
             <LogActionToolbar
               :connected="isConnected"
+              :session-active="isSessionActive"
               :show-realtime-controls="isRealTime"
               :download-disabled="!props.logPath.trim()"
               @connect="connect"
@@ -140,7 +141,15 @@ const buffer = useLogBuffer()
 const logLines = buffer.logs
 const selectedLogLevels = ref<LogLevel[]>([...DEFAULT_VISIBLE_LOG_LEVELS])
 const streamConnectionState = ref<StreamConnectionState>('idle')
+const recovering = ref(false)
 const isConnected = computed(() => streamConnectionState.value === 'connected')
+const isSessionActive = computed(
+  () =>
+    Boolean(stream.value) ||
+    recovering.value ||
+    streamConnectionState.value === 'connecting' ||
+    streamConnectionState.value === 'reconnecting',
+)
 const loading = ref(false)
 const logsContainer = useTemplateRef<HTMLElement>('logsContainer')
 const { viewLogFile, downloadLogFile } = useLogFileActions()
@@ -178,8 +187,8 @@ let cursor: number | undefined
 let hasInitialSnapshot = false
 let unregisterStream: (() => void) | null = null
 let requestID = 0
+let recoveryID = 0
 let controller: AbortController | null = null
-let recovering = false
 let liveRequested = false
 let closedRecoveryAttempted = false
 
@@ -258,19 +267,24 @@ const disconnect = (current = stream.value) => {
 }
 const stop = () => {
   liveRequested = false
+  recoveryID += 1
+  recovering.value = false
   cancelRequest()
   cancelHistory()
   disconnect()
 }
 const recover = async (reset: boolean) => {
-  if (recovering) return
-  recovering = true
+  if (recovering.value) return
+  const currentRecoveryID = ++recoveryID
+  recovering.value = true
   disconnect()
   cancelRequest()
   const currentID = ++requestID
   const current = new AbortController()
   controller = current
-  streamConnectionState.value = 'reconnecting'
+  if (liveRequested && props.isRealTime) {
+    streamConnectionState.value = 'reconnecting'
+  }
   let reloaded = false
   try {
     if (reset || cursor === undefined || fileID === undefined) {
@@ -282,7 +296,7 @@ const recover = async (reset: boolean) => {
       // shortcut: 一次恢复最多补读 20 页，持续落后时回到最新窗口，历史仍可分页。
       for (let page = 0; page < 20 && more; page++) {
         const data = await fetchLogCatchUp(props.logPath, cursor!, current.signal, fileID)
-        if (currentID !== requestID) return
+        if (currentID !== requestID || currentRecoveryID !== recoveryID) return
         buffer.append(data.entries)
         cursor = data.cursor
         more = data.has_more
@@ -293,18 +307,24 @@ const recover = async (reset: boolean) => {
         addSystemLog('实时日志积压较多，已恢复最新窗口；较早内容可通过历史分页查看')
       }
     }
+    if (currentRecoveryID !== recoveryID) return
     buffer.flush()
     if (reloaded || !current.signal.aborted) openStream()
   } catch (error) {
-    if (!current.signal.aborted && currentID === requestID) {
+    if (!current.signal.aborted && currentID === requestID && currentRecoveryID === recoveryID) {
       const changed = parseHttpError(error).diagnostics.errorCode === 'LOG_CURSOR_INVALID'
       if (await loadInitialLogs(changed)) {
         if (changed) addSystemLog('日志位置已变化，已重新加载最新窗口')
-        if (props.isRealTime) openStream()
+        if (props.isRealTime && currentRecoveryID === recoveryID) openStream()
       }
     }
   } finally {
-    recovering = false
+    if (currentRecoveryID === recoveryID) {
+      recovering.value = false
+      if (!stream.value && streamConnectionState.value === 'reconnecting') {
+        streamConnectionState.value = 'idle'
+      }
+    }
   }
 }
 const openStream = () => {
@@ -389,7 +409,7 @@ const openStream = () => {
   })
 }
 const connect = async () => {
-  if (stream.value || recovering) return
+  if (stream.value || recovering.value || streamConnectionState.value === 'connecting') return
   closedRecoveryAttempted = false
   liveRequested = true
   if (!props.logPath.trim()) {
@@ -405,6 +425,8 @@ watch(
   async ([path, live], previous) => {
     closedRecoveryAttempted = false
     liveRequested = live
+    recoveryID += 1
+    recovering.value = false
     disconnect()
     cancelRequest()
     if (path !== previous?.[0]) {
@@ -415,6 +437,7 @@ watch(
       fileID = undefined
       hasInitialSnapshot = false
     }
+    if (path.trim() && live) streamConnectionState.value = 'connecting'
     if (path.trim() && (await loadInitialLogs()) && live && props.isRealTime) openStream()
   },
 )

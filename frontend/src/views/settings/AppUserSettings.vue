@@ -141,7 +141,6 @@ const initialLoading = shallowRef(false)
 const userLoaded = shallowRef(initialCachedUsername !== '')
 const saving = shallowRef(false)
 const loadError = shallowRef<SettingsFeedback | null>(null)
-const originalUsername = shallowRef(initialCachedUsername)
 const formRef = useTemplateRef<FormInstance>('formRef')
 
 const formData = reactive<UserSettings>({
@@ -174,12 +173,8 @@ if (initialCachedUsername !== '') {
 
 const formDisabled = computed(() => initialLoading.value || saving.value || !userLoaded.value)
 
-const hasCredentialChanges = computed(
-  () => formData.username.trim() !== originalUsername.value || formData.password !== '',
-)
-
 const canSubmit = computed(
-  () => userLoaded.value && !initialLoading.value && !saving.value && hasCredentialChanges.value,
+  () => userLoaded.value && !initialLoading.value && !saving.value && isDirty.value,
 )
 
 const formRules: FormRules = {
@@ -247,7 +242,6 @@ const saveSettings = async () => {
     formData.username = savedUsername
     formData.confirmPassword = ''
     formData.password = ''
-    originalUsername.value = savedUsername
     markSaved({ username: savedUsername, password: '', confirmPassword: '' })
     formRef.value?.clearValidate()
     if (result.data === true) {
@@ -297,9 +291,8 @@ const loadCurrentUsername = async () => {
   const cachedUsername = authStore.user?.username?.trim() || ''
   if (cachedUsername !== '') {
     formData.username = cachedUsername
-    originalUsername.value = cachedUsername
     userLoaded.value = true
-    markSaved({ username: originalUsername.value, password: '', confirmPassword: '' })
+    markSaved({ username: cachedUsername, password: '', confirmPassword: '' })
     return
   }
 
@@ -310,13 +303,11 @@ const loadCurrentUsername = async () => {
     if (!isActive()) return
     const loadedUsername = user.username.trim()
     formData.username = loadedUsername
-    originalUsername.value = loadedUsername
     userLoaded.value = true
-    markSaved({ username: originalUsername.value, password: '', confirmPassword: '' })
+    markSaved({ username: loadedUsername, password: '', confirmPassword: '' })
   } catch (error) {
     if (!isActive()) return
     userLoaded.value = false
-    originalUsername.value = ''
     resetDirty()
     const failure = parseHttpError(error, {
       publicMessages: userSettingsPublicMessages,
@@ -346,10 +337,6 @@ const loadCurrentUsername = async () => {
 
 .security-content {
   margin-top: 20px;
-}
-
-.warning-section :deep(.el-alert) {
-  border-radius: var(--qms-radius-inner);
 }
 
 .two-factor-block {

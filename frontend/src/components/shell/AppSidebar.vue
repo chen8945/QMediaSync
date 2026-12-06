@@ -129,7 +129,12 @@
           退出后需重新验证管理员密码。
         </p>
         <div class="qms-sidebar-logout-popover__actions">
-          <el-button size="small" :disabled="loggingOut" @click="closeLogoutConfirm(true)">
+          <el-button
+            ref="logoutCancelBtnRef"
+            size="small"
+            :disabled="loggingOut"
+            @click="closeLogoutConfirm(true)"
+          >
             取消
           </el-button>
           <el-button type="danger" size="small" :loading="loggingOut" @click="handleConfirmLogout">
@@ -144,6 +149,7 @@
 <script setup lang="ts">
 import {
   computed,
+  nextTick,
   onUnmounted,
   ref,
   useId,
@@ -152,7 +158,7 @@ import {
   type Component as VueComponent,
 } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import type { MenuInstance } from 'element-plus'
+import type { ButtonInstance, MenuInstance } from 'element-plus'
 import { Moon, QuestionFilled, Sunny, User } from '@element-plus/icons-vue'
 import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
 import { getIconComponent } from '@/components/common/iconRegistry'
@@ -183,6 +189,7 @@ const router = useRouter()
 const menuRef = useTemplateRef<MenuInstance>('menuRef')
 const userAreaRef = useTemplateRef<HTMLElement>('userAreaRef')
 const logoutTriggerRef = useTemplateRef<HTMLButtonElement>('logoutTriggerRef')
+const logoutCancelBtnRef = useTemplateRef<ButtonInstance>('logoutCancelBtnRef')
 const logoutConfirmOpen = ref(false)
 const logoutUid = useId()
 const logoutTitleId = `qms-sidebar-logout-title-${logoutUid}`
@@ -380,9 +387,13 @@ watch(
   { immediate: true },
 )
 
-watch(logoutConfirmOpen, (open) => {
+watch(logoutConfirmOpen, async (open) => {
   if (open) {
     document.addEventListener('pointerdown', handleLogoutPointerDown, true)
+    await nextTick()
+    if (logoutConfirmOpen.value) {
+      logoutCancelBtnRef.value?.ref?.focus()
+    }
   } else {
     document.removeEventListener('pointerdown', handleLogoutPointerDown, true)
   }

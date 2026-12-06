@@ -199,26 +199,31 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     expect(logoutBtn.attributes('aria-expanded')).toBe('false')
     expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(false)
 
-    // 打开气泡但不触发登出
+    // 打开气泡但不触发登出，且焦点移入取消按钮
     await logoutBtn.trigger('click')
+    await wrapper.vm.$nextTick()
     expect(logoutBtn.attributes('aria-expanded')).toBe('true')
     const popover = wrapper.get('.qms-sidebar-logout-popover[role="alertdialog"]')
     expect(popover.text()).toContain('退出当前登录？')
     expect(popover.text()).toContain('退出后需重新验证管理员密码。')
     expect(logoutSpy).not.toHaveBeenCalled()
 
-    // 点击取消关闭
+    // 取消按钮获得焦点；点击取消关闭并恢复焦点到退出按钮
     const cancelBtn = popover.findAll('button').find((button) => button.text().trim() === '取消')!
+    expect(document.activeElement).toBe(cancelBtn.element)
     await cancelBtn.trigger('click')
     expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(false)
+    expect(document.activeElement).toBe(logoutBtn.element)
     expect(logoutSpy).not.toHaveBeenCalled()
 
-    // Esc 关闭
+    // Esc 关闭并恢复焦点
     await logoutBtn.trigger('click')
+    await wrapper.vm.$nextTick()
     expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(true)
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await wrapper.vm.$nextTick()
     expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(false)
+    expect(document.activeElement).toBe(logoutBtn.element)
 
     // 外部 pointerdown 关闭
     await logoutBtn.trigger('click')

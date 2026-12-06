@@ -278,4 +278,43 @@ describe('InlineConfirmPopover', () => {
     expect(stopPropagationSpy).not.toHaveBeenCalled()
     expect(onCancel).not.toHaveBeenCalled()
   })
+
+  it('在捕获阶段拦截 Escape，优先阻断 document 冒泡监听（如嵌套弹窗）并在关闭后解绑', async () => {
+    const documentEscapeHandler = vi.fn()
+    document.addEventListener('keydown', documentEscapeHandler)
+
+    const wrapper = mount(InlineConfirmPopover, {
+      attachTo: document.body,
+      props: {
+        title: '确认清空规则？',
+      },
+      slots: {
+        reference: '<button type="button">清空</button>',
+      },
+      global: { stubs: createStubs() },
+    })
+
+    try {
+      await wrapper.get('.el-popover-stub__reference').trigger('click')
+      expect(wrapper.find('.qms-inline-confirm').exists()).toBe(true)
+
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+      await nextTick()
+
+      expect(wrapper.find('.qms-inline-confirm').exists()).toBe(false)
+      expect(wrapper.emitted('cancel')).toHaveLength(1)
+      expect(documentEscapeHandler).not.toHaveBeenCalled()
+
+      // 关闭后已按 capture=true 解绑，后续 Escape 正常到达 document 冒泡监听
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+      expect(documentEscapeHandler).toHaveBeenCalledTimes(1)
+    } finally {
+      document.removeEventListener('keydown', documentEscapeHandler)
+      wrapper.unmount()
+    }
+  })
 })

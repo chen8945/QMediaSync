@@ -293,7 +293,7 @@ export default defineConfig(({ mode }) => ({
               name(moduleId, ctx) {
                 const normalized = moduleId.split('\\').join('/')
                 if (
-                  !/\/src\/(?:components\/common\/(?:CronPreviewInput|CronSelector|MetadataExtInput)\.vue|components\/sync\/(?:DirectoryRelationDialog|StrmRegexInput)\.vue|components\/files\/(?:BrowseSortControl|DirectorySelector|TreeNode)\.vue|composables\/useBrowseSort\.ts)/.test(
+                  !/\/src\/(?:components\/common\/(?:CronPreviewInput|CronSelector|MetadataExtInput)\.vue|components\/sync\/(?:DirectoryRelationDialog|StrmRegexInput)\.vue|components\/files\/(?:BrowseSortControl|DirectorySelector|TreeNode)\.vue|composables\/(?:useBrowseSort|useCronPreview|useDirectoryRelationDialog)\.ts)/.test(
                     normalized,
                   )
                 ) {

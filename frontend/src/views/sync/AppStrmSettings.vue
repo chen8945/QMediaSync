@@ -149,7 +149,11 @@
               >。
             </p>
           </template>
-          <el-radio-group v-model="strmData.download_meta" @change="changeDownloadMeta">
+          <el-radio-group
+            v-model="strmData.download_meta"
+            :disabled="strmLoading"
+            @change="changeDownloadMeta"
+          >
             <el-radio-button :value="1">是</el-radio-button>
             <el-radio-button :value="0">否</el-radio-button>
           </el-radio-group>
@@ -160,7 +164,7 @@
           prop="upload_meta"
           description="排除规则优先：命中的文件或整个目录不生成 STRM、不下载、不上传、不清理本地文件。"
         >
-          <el-radio-group v-model="strmData.upload_meta">
+          <el-radio-group v-model="strmData.upload_meta" :disabled="strmLoading">
             <el-radio-button :value="2" :disabled="strmData.download_meta === 0"
               >删除</el-radio-button
             >
@@ -196,7 +200,7 @@
             <p>1. 网盘文件修改时间比本地文件新，则下载网盘文件替换本地文件；</p>
             <p>2. 网盘文件修改时间比本地文件旧，则上传本地文件到网盘。</p>
           </template>
-          <el-radio-group v-model="strmData.check_meta_mtime">
+          <el-radio-group v-model="strmData.check_meta_mtime" :disabled="strmLoading">
             <el-radio-button :value="1">是</el-radio-button>
             <el-radio-button :value="0">否</el-radio-button>
           </el-radio-group>
@@ -207,7 +211,7 @@
           prop="delete_dir"
           description="同步完成后，删除本地存在但网盘不存在的空目录。"
         >
-          <el-radio-group v-model="strmData.delete_dir">
+          <el-radio-group v-model="strmData.delete_dir" :disabled="strmLoading">
             <el-radio-button :value="1">删除</el-radio-button>
             <el-radio-button :value="0">不删除</el-radio-button>
           </el-radio-group>
@@ -218,7 +222,11 @@
           prop="add_path"
           description="可在 STRM 链接中附加完整原始路径或仅附加文件名，便于排查问题，也可兼容部分播放器。"
         >
-          <el-radio-group v-model="strmData.add_path" @change="updateStrmExample">
+          <el-radio-group
+            v-model="strmData.add_path"
+            :disabled="strmLoading"
+            @change="updateStrmExample"
+          >
             <el-radio-button :value="1">完整路径</el-radio-button>
             <el-radio-button :value="2">文件名</el-radio-button>
             <el-radio-button :value="3">不添加</el-radio-button>
@@ -270,7 +278,7 @@
           prop="local_proxy"
           description="使用 Emby 8096 端口播放时开启后流量经 QMediaSync 代理，可解决部分播放器 UA 不一致导致无法播放的问题。"
         >
-          <el-radio-group v-model="strmData.local_proxy">
+          <el-radio-group v-model="strmData.local_proxy" :disabled="strmLoading">
             <el-radio-button :value="1">启用</el-radio-button>
             <el-radio-button :value="0">关闭</el-radio-button>
           </el-radio-group>

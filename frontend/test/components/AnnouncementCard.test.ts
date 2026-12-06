@@ -97,4 +97,29 @@ describe('AnnouncementCard', () => {
     expect(fonts[1]!.attributes('size')).toBeUndefined()
     expect(fonts[1]!.classes()).toContain('qms-announcement-danger')
   })
+
+  it('常见橙/琥珀色 Hex 与 RGB 归一化为 warning，红系警示色仍归为 danger', async () => {
+    const html = [
+      '<span style="color: #ffa500;">标准橙</span>',
+      '<span style="color: #e6a23c;">Element 琥珀</span>',
+      '<span style="color: #ff9900;">亮橙</span>',
+      '<span style="color: #f97316;">Tailwind 橙</span>',
+      '<span style="color: rgb(255, 165, 0);">RGB 橙</span>',
+      '<span style="color: #ff4d4f;">柔红警示</span>',
+      '<span style="color: #f56c6c;">Element 红</span>',
+    ].join('')
+
+    const wrapper = await mountAnnouncementCard(html)
+    const spans = wrapper.get('.content-text').findAll('span')
+    expect(spans).toHaveLength(7)
+
+    for (let i = 0; i < 5; i += 1) {
+      expect(spans[i]!.classes()).toContain('qms-announcement-warning')
+      expect(spans[i]!.classes()).not.toContain('qms-announcement-danger')
+    }
+    for (let i = 5; i < 7; i += 1) {
+      expect(spans[i]!.classes()).toContain('qms-announcement-danger')
+      expect(spans[i]!.classes()).not.toContain('qms-announcement-warning')
+    }
+  })
 })

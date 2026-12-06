@@ -53,7 +53,7 @@ const recordTableStub = defineComponent({
     <div v-for="row in rows" :key="row.id" class="record-row">
       <span>{{ row.remote_path }}</span>
       <slot name="cell-status" :row="row" />
-      <span v-for="column in columns" :key="column.key" :data-field="column.key">{{ column.detailField?.value(row) }}</span>
+      <slot name="expand" :row="row" />
       <slot name="actions" :row="row" />
     </div>
     <div v-if="rows.length === 0" class="record-empty">
@@ -62,6 +62,23 @@ const recordTableStub = defineComponent({
     <button v-if="showSelection" @click="$emit('selectionChange', rows)">选择全部记录</button>
   </div>`,
 })
+const expandFieldLabels: Record<string, string> = {
+  status: '状态',
+  generation_duration: '生成耗时',
+  total_duration: '总耗时',
+  ledger_status: '文件记录更新',
+  stats: '统计',
+  ledger_error: '文件记录更新原因',
+}
+const readExpandField = (wrapper: VueWrapper, key: string) => {
+  const label = expandFieldLabels[key] ?? key
+  return wrapper
+    .findAll('.sync-detail-metric, .sync-detail-field')
+    .find((item) => item.get('.qms-detail-label').text().trim() === label)!
+    .get('.qms-detail-val')
+    .text()
+    .trim()
+}
 const pageStub = defineComponent({
   props: ['total', 'currentPage'],
   emits: ['currentChange'],
@@ -659,7 +676,7 @@ describe('同步记录后台状态', () => {
   it('HTTP 刷新、后台事件和重连保留生成结果并更新总耗时', async () => {
     vi.mocked(useRealtimeEvent).mockClear()
     const { wrapper, readReply } = await mountPage('records')
-    const field = (key: string) => wrapper.get(`[data-field="${key}"]`).text()
+    const field = (key: string) => readExpandField(wrapper, key)
     expect(field('generation_duration')).toBe('1 秒')
     expect(field('ledger_status')).toBe('未记录')
     expect(field('total_duration')).toBe('未记录')
@@ -736,7 +753,7 @@ describe('同步记录 HTTP 快照与实时事件交错', () => {
       ...page,
       refresh: () => refresh({}),
       patch,
-      field: (key: string) => page.wrapper.get(`[data-field="${key}"]`).text(),
+      field: (key: string) => readExpandField(page.wrapper, key),
     }
   }
 

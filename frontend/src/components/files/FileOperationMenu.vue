@@ -233,7 +233,7 @@ defineExpose({
   font-size: 12px;
   font-weight: 500;
   line-height: 1.4;
-  color: var(--qms-text-muted);
+  color: var(--qms-text-secondary);
 }
 
 :global(.file-operation-dropdown-popper.el-popper),

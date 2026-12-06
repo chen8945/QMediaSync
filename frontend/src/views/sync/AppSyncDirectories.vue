@@ -27,7 +27,7 @@
           class="directory-card"
           v-for="row in filteredDirectories"
           :key="row.id"
-          :status-tone="getDirectoryStatusTone(row)"
+          :status-tone="getDirectoryRunStatusTone(row)"
         >
           <template #header>
             <div class="card-title-wrapper">
@@ -105,7 +105,7 @@
                   v-model="row.enable_cron"
                   :active-value="true"
                   :inactive-value="false"
-                  :loading="row.cronToggling"
+                  :loading="isCronToggling(row.id)"
                   aria-label="定时同步"
                   @change="toggleCron(row)"
                 />
@@ -161,8 +161,8 @@
                     type="warning"
                     size="small"
                     plain
-                    :loading="row.startingMode === 'full'"
-                    :disabled="row.startingMode === 'inc'"
+                    :loading="getStartingMode(row.id) === 'full'"
+                    :disabled="getStartingMode(row.id) === 'inc'"
                     aria-label="全量同步"
                     @click="handleFullStart(row)"
                   >
@@ -172,8 +172,8 @@
                     type="success"
                     size="small"
                     plain
-                    :loading="row.startingMode === 'inc'"
-                    :disabled="row.startingMode === 'full'"
+                    :loading="getStartingMode(row.id) === 'inc'"
+                    :disabled="getStartingMode(row.id) === 'full'"
                     :aria-label="getStartButtonText(row)"
                     @click="handleStart(row)"
                   >
@@ -186,8 +186,8 @@
                   description="将请求中断当前同步任务，可随时重新启动。"
                   confirm-text="停止"
                   confirm-type="warning"
-                  :loading="row.stopping"
-                  :disabled="row.stopping"
+                  :loading="isStopping(row.id)"
+                  :disabled="isStopping(row.id)"
                   @confirm="handleStop(row)"
                 >
                   <template #reference>
@@ -196,7 +196,7 @@
                       size="small"
                       plain
                       :icon="VideoPause"
-                      :loading="row.stopping"
+                      :loading="isStopping(row.id)"
                       aria-label="停止同步"
                     >
                       停止
@@ -244,8 +244,8 @@
                   confirm-text="确定删除"
                   confirm-type="danger"
                   placement="top-end"
-                  :loading="row.deleting"
-                  :disabled="Boolean(row.deleting)"
+                  :loading="isDeleting(row.id)"
+                  :disabled="isDeleting(row.id)"
                   @confirm="handleDelete(row)"
                 >
                   <template #reference="{ open }">
@@ -255,8 +255,8 @@
                           class="qms-card-tool qms-card-tool--danger"
                           circle
                           :icon="Delete"
-                          :loading="row.deleting"
-                          :disabled="row.deleting"
+                          :loading="isDeleting(row.id)"
+                          :disabled="isDeleting(row.id)"
                           aria-label="删除同步目录"
                         />
                       </el-tooltip>
@@ -304,60 +304,60 @@
       />
 
       <PageFooterTips title="使用说明">
-        <div class="tips-content">
-          <div class="tip-group">
-            <div class="tip-group-title">
+        <div class="qms-footer-tips__groups">
+          <div class="qms-footer-tips__group">
+            <div class="qms-footer-tips__group-title">
               <el-icon><Warning /></el-icon>
               <span>115 网盘</span>
             </div>
-            <div class="tip-group-items">
-              <div class="tip-item">
-                <span class="tip-bullet">•</span>
+            <div class="qms-footer-tips__list">
+              <div class="qms-footer-tips__item">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span
                   >无法感知网盘文件夹重命名等操作；如果同步后的文件夹名称不对，可以手动点击<strong
                     >“全量同步”</strong
                   ></span
                 >
               </div>
-              <div class="tip-item">
-                <span class="tip-bullet">•</span>
+              <div class="qms-footer-tips__item">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span
                   >“全量同步”会删除所有缓存数据（不会删除本地文件），然后重新同步网盘文件变更</span
                 >
               </div>
-              <div class="tip-item tip-highlight">
-                <span class="tip-bullet">•</span>
+              <div class="qms-footer-tips__item qms-footer-tips__item--highlight">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span
                   >请按照电影和电视剧分开添加同步目录，电影的同步速度非常快，电视剧的同步速度较慢</span
                 >
               </div>
             </div>
           </div>
-          <div class="tip-group">
-            <div class="tip-group-title">
+          <div class="qms-footer-tips__group">
+            <div class="qms-footer-tips__group-title">
               <el-icon><Timer /></el-icon>
               <span>百度网盘</span>
             </div>
-            <div class="tip-group-items">
-              <div class="tip-item">
-                <span class="tip-bullet">•</span>
+            <div class="qms-footer-tips__list">
+              <div class="qms-footer-tips__item">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span
                   >只查询上次同步时间之后修改的文件列表，不会查询所有文件、无法感知文件和文件夹删除</span
                 >
               </div>
-              <div class="tip-item">
-                <span class="tip-bullet">•</span>
+              <div class="qms-footer-tips__item">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span
                   >增量同步目前只能单线程执行；每分钟最多 8 次请求，每次最多 1000
                   个文件。单次变更超过 8000 个文件时，同步会比较慢</span
                 >
               </div>
-              <div class="tip-item">
-                <span class="tip-bullet">•</span>
+              <div class="qms-footer-tips__item">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span>“全量同步”会删除所有缓存数据（不会删除本地文件），然后递归查询所有文件</span>
               </div>
-              <div class="tip-item tip-highlight">
-                <span class="tip-bullet">•</span>
+              <div class="qms-footer-tips__item qms-footer-tips__item--highlight">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span>每天第一次同步会执行“全量同步”，后续同步会执行“增量同步”</span>
               </div>
             </div>
@@ -392,7 +392,7 @@ import { parseHttpError } from '@/http/errors'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { showOperationResult as notifyOperationResult } from '@/utils/operationFeedback'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
-import EntityCard, { type EntityCardStatusTone } from '@/components/common/EntityCard.vue'
+import EntityCard from '@/components/common/EntityCard.vue'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageFooterTips from '@/components/common/PageFooterTips.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
@@ -429,6 +429,7 @@ import { useRouter } from 'vue-router'
 import {
   getDirectoryRunStatusClass,
   getDirectoryRunStatusText,
+  getDirectoryRunStatusTone,
 } from '@/utils/directoryRunStatusUtils'
 import { sourceTypeTagMap, sourceTypeMap } from '@/utils/sourceTypeUtils'
 import {
@@ -446,14 +447,8 @@ import {
 import type { DirectoryUploadRule } from '@/types/directoryUpload'
 import type { SyncLedgerState } from '@/types/syncTaskStream'
 
-interface SyncDirectory extends SyncPath {
-  deleting?: boolean
-  startingMode?: 'full' | 'inc' | null
-  stopping?: boolean
-  cronToggling?: boolean
-}
+type SyncDirectory = SyncPath
 
-type DirectoryUploadRuleState = DirectoryUploadRule & { scanning?: boolean }
 type SyncDirectoryStatusFilter = 'all' | 'running' | 'waiting' | 'idle' | 'cron'
 
 interface SyncTaskEventPayload extends SyncLedgerState {
@@ -485,15 +480,18 @@ const openStrmResultsDialog = () => {
   showStrmResultsDialog.value = true
 }
 
-const getDirectoryStatusTone = (row: SyncDirectory): EntityCardStatusTone => {
-  if (row.is_running === 2) return 'running'
-  if (row.is_running === 1) return 'waiting'
-  return 'idle'
-}
-
 const directories = ref<SyncDirectory[]>([])
 const statusFilter = ref<SyncDirectoryStatusFilter>('all')
-const directoryUploadRules = ref<Record<number, DirectoryUploadRuleState[]>>({})
+const startingModes = ref<Map<number, 'full' | 'inc'>>(new Map())
+const stoppingIds = ref<Set<number>>(new Set())
+const cronTogglingIds = ref<Set<number>>(new Set())
+const deletingIds = ref<Set<number>>(new Set())
+const scanningUploadIds = ref<Set<number>>(new Set())
+const getStartingMode = (id: number) => startingModes.value.get(id) ?? null
+const isStopping = (id: number) => stoppingIds.value.has(id)
+const isCronToggling = (id: number) => cronTogglingIds.value.has(id)
+const isDeleting = (id: number) => deletingIds.value.has(id)
+const directoryUploadRules = ref<Record<number, DirectoryUploadRule[]>>({})
 const directoryUploadRulesLoadFailed = ref(false)
 const loading = ref(false)
 const total = ref(0)
@@ -572,7 +570,7 @@ const stats = computed(() => [
   { icon: Timer, value: cronEnabledCount.value, label: '定时同步', tone: 'cron' },
 ])
 
-const getDirectoryUploadRules = (row: SyncDirectory): DirectoryUploadRuleState[] => {
+const getDirectoryUploadRules = (row: SyncDirectory): DirectoryUploadRule[] => {
   return directoryUploadRules.value[row.id] || []
 }
 
@@ -584,7 +582,7 @@ const hasEnabledDirectoryUploadRules = (row: SyncDirectory): boolean => {
 }
 
 const isDirectoryUploadScanning = (row: SyncDirectory): boolean => {
-  return getEnabledDirectoryUploadRules(getDirectoryUploadRules(row)).some((rule) => rule.scanning)
+  return scanningUploadIds.value.has(row.id)
 }
 
 const getDirectoryUploadStatusText = (row: SyncDirectory): string => {
@@ -627,17 +625,24 @@ const getStartButtonText = (row: SyncDirectory) => {
 }
 
 const GetFullPath = (row: SyncDirectory) => {
-  // const pathSeparator = row.local_path.startsWith('/') ? '/' : '\\'
   if (row.source_type === 'local') {
     return row.local_path
   }
-  // let remotePath = row.remote_path
-  // if (pathSeparator === '/') {
-  //   remotePath = remotePath.replace(/\\/g, pathSeparator)
-  // } else {
-  //   remotePath = remotePath.replace(/\//g, pathSeparator)
-  // }
-  return `${row.local_path}/${row.remote_path}`
+  const localPath = row.local_path || ''
+  const rawSubPath = row.root_local_path || row.remote_path || ''
+  const useBackslash = localPath.includes('\\') && !localPath.includes('/')
+  const separator = useBackslash ? '\\' : '/'
+  const cleanSubPath = rawSubPath
+    .replace(/^[/\\]+/, '')
+    .replace(useBackslash ? /\//g : /\\/g, separator)
+  if (!cleanSubPath) {
+    return localPath
+  }
+  if (!localPath) {
+    return rawSubPath
+  }
+  const cleanLocalPath = localPath.replace(/[/\\]+$/, '')
+  return `${cleanLocalPath}${separator}${cleanSubPath}`
 }
 
 const reportRequestError = (error: unknown, fallbackMessage: string) => {
@@ -650,6 +655,7 @@ const reportRequestError = (error: unknown, fallbackMessage: string) => {
 const loadDirectories = async () => {
   if (!directoryRequestGate.isActive()) return
   const requestId = directoryRequestGate.next()
+  statusRefreshPending = false
   statusRequestGate.invalidate()
   try {
     loading.value = true
@@ -726,9 +732,17 @@ const updatePathesStatus = async () => {
 const applySyncPathRunningStatus = (syncPathId: number, isRunning: number) => {
   const path = directories.value.find((item) => item.id === syncPathId)
   if (!path) {
+    statusRequestGate.invalidate()
     void updatePathesStatus()
     return
   }
+  if (path.is_running === isRunning) {
+    return
+  }
+  if (statusRefreshInFlight) {
+    statusRefreshPending = true
+  }
+  statusRequestGate.invalidate()
   path.is_running = isRunning
 }
 
@@ -739,6 +753,7 @@ const patchSyncPathStatus = (raw: Record<string, unknown>) => {
   }
 
   if (payload.deleted) {
+    statusRequestGate.invalidate()
     lastSyncPathEventSequence.delete(payload.sync_id || payload.sync_path_id)
     void updatePathesStatus()
     return
@@ -772,22 +787,21 @@ const patchSyncPathStatus = (raw: Record<string, unknown>) => {
     return
   }
 
-  const path = directories.value.find((item) => item.id === payload.sync_path_id)
-  if (!path) {
-    void updatePathesStatus()
-    return
-  }
-
   if (isSyncTaskTerminal(payload.status)) {
-    path.is_running = 0
+    applySyncPathRunningStatus(payload.sync_path_id, 0)
     return
   }
   if (payload.status === 0) {
-    path.is_running = 1
+    applySyncPathRunningStatus(payload.sync_path_id, 1)
     return
   }
   if (payload.status === 1) {
-    path.is_running = 2
+    applySyncPathRunningStatus(payload.sync_path_id, 2)
+    return
+  }
+  if (!directories.value.some((item) => item.id === payload.sync_path_id)) {
+    statusRequestGate.invalidate()
+    void updatePathesStatus()
   }
 }
 
@@ -800,10 +814,11 @@ const handleEdit = (row: SyncDirectory) => {
 }
 
 const handleDelete = async (row: SyncDirectory) => {
-  if (!directoryRequestGate.isActive() || row.deleting) return
-  row.deleting = true
+  const id = row.id
+  if (!directoryRequestGate.isActive() || deletingIds.value.has(id)) return
+  deletingIds.value.add(id)
   try {
-    const result = await deleteSyncPath(http, row.id)
+    const result = await deleteSyncPath(http, id)
     if (!directoryRequestGate.isActive()) return
     showOperationResult(result, '删除同步目录成功')
     void loadDirectories()
@@ -811,62 +826,69 @@ const handleDelete = async (row: SyncDirectory) => {
     if (!directoryRequestGate.isActive()) return
     reportRequestError(error, '删除同步目录失败')
   } finally {
-    if (directoryRequestGate.isActive()) row.deleting = false
+    deletingIds.value.delete(id)
   }
 }
 
 const handleFullStart = async (row: SyncDirectory) => {
-  if (!directoryRequestGate.isActive() || row.startingMode || row.stopping) return
+  const id = row.id
+  if (!directoryRequestGate.isActive() || startingModes.value.has(id) || stoppingIds.value.has(id))
+    return
   try {
-    row.startingMode = 'full'
+    startingModes.value.set(id, 'full')
 
-    const result = await startSyncPath(http, row.id, true)
+    const result = await startSyncPath(http, id, true)
     if (!directoryRequestGate.isActive()) return
-    applySyncPathRunningStatus(row.id, Number(result.data?.is_running ?? 1))
+    applySyncPathRunningStatus(id, Number(result.data?.is_running ?? 1))
     showOperationResult(result, `同步目录“${row.local_path}”请求已受理`)
   } catch (error) {
     if (!directoryRequestGate.isActive()) return
     reportRequestError(error, '启动同步目录失败')
   } finally {
-    if (directoryRequestGate.isActive()) row.startingMode = null
+    startingModes.value.delete(id)
   }
 }
 
 const handleStart = async (row: SyncDirectory) => {
-  if (!directoryRequestGate.isActive() || row.startingMode || row.stopping) return
+  const id = row.id
+  if (!directoryRequestGate.isActive() || startingModes.value.has(id) || stoppingIds.value.has(id))
+    return
   try {
-    row.startingMode = 'inc'
+    startingModes.value.set(id, 'inc')
 
-    const result = await startSyncPath(http, row.id)
+    const result = await startSyncPath(http, id)
     if (!directoryRequestGate.isActive()) return
-    applySyncPathRunningStatus(row.id, Number(result.data?.is_running ?? 1))
+    applySyncPathRunningStatus(id, Number(result.data?.is_running ?? 1))
     showOperationResult(result, `同步目录“${row.local_path}”请求已受理`)
   } catch (error) {
     if (!directoryRequestGate.isActive()) return
     reportRequestError(error, '启动同步目录失败')
   } finally {
-    if (directoryRequestGate.isActive()) row.startingMode = null
+    startingModes.value.delete(id)
   }
 }
 
 const handleStop = async (row: SyncDirectory) => {
-  if (!directoryRequestGate.isActive() || row.stopping || row.startingMode) return
+  const id = row.id
+  if (!directoryRequestGate.isActive() || stoppingIds.value.has(id) || startingModes.value.has(id))
+    return
   try {
-    row.stopping = true
+    stoppingIds.value.add(id)
 
-    const result = await stopSyncPath(http, row.id)
+    const result = await stopSyncPath(http, id)
     if (!directoryRequestGate.isActive()) return
     showOperationResult(result, '已请求停止同步任务')
   } catch (error) {
     if (!directoryRequestGate.isActive()) return
     reportRequestError(error, '停止同步目录失败')
   } finally {
-    if (directoryRequestGate.isActive()) row.stopping = false
+    stoppingIds.value.delete(id)
   }
 }
 
 const scanDirectoryUploadRule = async (row: SyncDirectory) => {
-  if (!directoryRequestGate.isActive()) return
+  const id = row.id
+  if (!directoryRequestGate.isActive() || scanningUploadIds.value.has(id)) return
   if (directoryUploadRulesLoadFailed.value) {
     ElMessage.warning('目录监控上传规则加载失败，请刷新后重试')
     return
@@ -885,13 +907,10 @@ const scanDirectoryUploadRule = async (row: SyncDirectory) => {
     ElMessage.warning('目录监控上传未启用')
     return
   }
-  if (enabledRules.some((rule) => rule.scanning)) return
 
+  scanningUploadIds.value.add(id)
   try {
-    enabledRules.forEach((rule) => {
-      rule.scanning = true
-    })
-    const data = await scanSyncPathDirectoryUpload(http, row.id)
+    const data = await scanSyncPathDirectoryUpload(http, id)
     if (!directoryRequestGate.isActive()) return
     const accepted = data?.accepted
     const summary = data.submitted
@@ -918,28 +937,26 @@ const scanDirectoryUploadRule = async (row: SyncDirectory) => {
       reportRequestError(error, '触发扫描失败')
     }
   } finally {
-    if (directoryRequestGate.isActive()) {
-      enabledRules.forEach((rule) => {
-        rule.scanning = false
-      })
-    }
+    scanningUploadIds.value.delete(id)
   }
 }
 
 const toggleCron = async (row: SyncDirectory) => {
-  if (!directoryRequestGate.isActive() || row.cronToggling) return
+  const id = row.id
+  if (!directoryRequestGate.isActive() || cronTogglingIds.value.has(id)) return
   const nextEnabled = row.enable_cron
-  row.cronToggling = true
+  cronTogglingIds.value.add(id)
   try {
-    const result = await toggleSyncPathCron(http, row.id, nextEnabled)
+    const result = await toggleSyncPathCron(http, id, nextEnabled)
     if (!directoryRequestGate.isActive()) return
     showOperationResult(result, nextEnabled ? '开启定时同步成功' : '关闭定时同步成功')
   } catch (error) {
     if (!directoryRequestGate.isActive()) return
-    row.enable_cron = !nextEnabled
+    const currentRow = directories.value.find((item) => item.id === id)
+    if (currentRow) currentRow.enable_cron = !nextEnabled
     reportRequestError(error, '切换定时同步状态失败')
   } finally {
-    if (directoryRequestGate.isActive()) row.cronToggling = false
+    cronTogglingIds.value.delete(id)
   }
 }
 
@@ -1196,82 +1213,6 @@ onMounted(() => {
   color: var(--qms-brand);
 }
 
-.tips-content {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-  padding-top: 6px;
-}
-
-.tip-group {
-  min-width: 0;
-  padding-right: 18px;
-  border-right: 1px solid var(--qms-hairline);
-}
-
-.tip-group:last-child {
-  padding-right: 0;
-  border-right: none;
-}
-
-.tip-group-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 10px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--qms-hairline);
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--qms-text-primary);
-}
-
-.tip-group-title .el-icon {
-  color: var(--qms-warning);
-  font-size: 15px;
-}
-
-.tip-group-items {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.tip-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--qms-text-regular);
-  line-height: 1.6;
-}
-
-.tip-bullet {
-  flex-shrink: 0;
-  width: 14px;
-  color: var(--qms-text-muted);
-  text-align: center;
-}
-
-.tip-item strong {
-  color: var(--qms-brand);
-}
-
-.tip-highlight {
-  background: var(--qms-warning-soft);
-  padding: 8px 10px;
-  border-radius: var(--qms-radius-control);
-  border-left: 3px solid var(--qms-warning);
-}
-
-.tip-highlight .tip-bullet {
-  color: var(--qms-warning);
-}
-
-.tip-highlight span:last-child {
-  color: var(--qms-text-primary);
-}
-
 @media (max-width: 768px) {
   .header-actions {
     flex-wrap: wrap;
@@ -1313,27 +1254,6 @@ onMounted(() => {
 
   .card-footer__secondary :deep(.el-button.is-circle) {
     flex: 0 0 auto;
-  }
-
-  .tips-content {
-    grid-template-columns: 1fr;
-    gap: 14px;
-  }
-
-  .tip-group {
-    padding-right: 0;
-    padding-bottom: 14px;
-    border-right: none;
-    border-bottom: 1px solid var(--qms-hairline);
-  }
-
-  .tip-group:last-child {
-    padding-bottom: 0;
-    border-bottom: none;
-  }
-
-  .tip-item {
-    font-size: 12.5px;
   }
 }
 

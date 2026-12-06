@@ -26,7 +26,7 @@
           class="path-card"
           v-for="row in filteredPathes"
           :key="row.id"
-          :status-tone="getPathStatusTone(row)"
+          :status-tone="getDirectoryRunStatusTone(row)"
         >
           <template #header>
             <div class="card-title-wrapper">
@@ -63,7 +63,7 @@
                   <el-icon class="info-icon"><VideoCamera /></el-icon>
                   <span>媒体类型</span>
                 </span>
-                <span class="info-value">{{ getMediaTypeText(row.media_type) }}</span>
+                <span class="info-value">{{ getScrapeMediaTypeLabel(row.media_type) }}</span>
               </div>
 
               <div class="qms-grouped-row info-row">
@@ -97,7 +97,7 @@
                   <el-icon class="info-icon"><Sort /></el-icon>
                   <span>整理方式</span>
                 </span>
-                <span class="info-value">{{ getRenameTypeText(row.rename_type) }}</span>
+                <span class="info-value">{{ getScrapeRenameTypeLabel(row.rename_type) }}</span>
               </div>
 
               <div class="qms-grouped-row info-row toggle-row">
@@ -109,7 +109,7 @@
                   v-model="row.enable_cron"
                   :active-value="true"
                   :inactive-value="false"
-                  :loading="row.cronToggling"
+                  :loading="cronTogglingIds.has(row.id)"
                   aria-label="定时任务"
                   @change="toggleCron(row)"
                 />
@@ -145,7 +145,7 @@
                   size="small"
                   plain
                   :icon="VideoPlay"
-                  :loading="row.starting"
+                  :loading="startingIds.has(row.id)"
                   aria-label="启动刮削"
                   @click="handleScan(row)"
                 >
@@ -157,8 +157,8 @@
                   description="将请求中断当前刮削任务，可随时重新启动。"
                   confirm-text="停止"
                   confirm-type="warning"
-                  :loading="row.stopping"
-                  :disabled="row.stopping"
+                  :loading="stoppingIds.has(row.id)"
+                  :disabled="stoppingIds.has(row.id)"
                   @confirm="handleStop(row)"
                 >
                   <template #reference>
@@ -167,7 +167,7 @@
                       size="small"
                       plain
                       :icon="VideoPause"
-                      :loading="row.stopping"
+                      :loading="stoppingIds.has(row.id)"
                       aria-label="停止刮削"
                     >
                       停止
@@ -205,8 +205,8 @@
                   confirm-text="确定删除"
                   confirm-type="danger"
                   placement="top-end"
-                  :loading="row.deleting"
-                  :disabled="Boolean(row.deleting)"
+                  :loading="deletingIds.has(row.id)"
+                  :disabled="deletingIds.has(row.id)"
                   @confirm="handleDelete(row)"
                 >
                   <template #reference="{ open }">
@@ -216,8 +216,8 @@
                           class="qms-card-tool qms-card-tool--danger"
                           circle
                           :icon="Delete"
-                          :loading="row.deleting"
-                          :disabled="row.deleting"
+                          :loading="deletingIds.has(row.id)"
+                          :disabled="deletingIds.has(row.id)"
                           aria-label="删除刮削目录"
                         />
                       </el-tooltip>
@@ -248,49 +248,49 @@
       </div>
 
       <PageFooterTips title="使用说明">
-        <div class="tips-content">
-          <div class="tip-group">
-            <div class="tip-group-title">
+        <div class="qms-footer-tips__groups">
+          <div class="qms-footer-tips__group">
+            <div class="qms-footer-tips__group-title">
               <el-icon><Warning /></el-icon>
               <span>基本规则</span>
             </div>
-            <div class="tip-group-items">
-              <div class="tip-item tip-highlight">
-                <span class="tip-bullet">•</span>
+            <div class="qms-footer-tips__list">
+              <div class="qms-footer-tips__item qms-footer-tips__item--highlight">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span>来源路径请按照电影和电视剧区分，不要设置成同一个文件夹</span>
               </div>
-              <div class="tip-item">
-                <span class="tip-bullet">•</span>
+              <div class="qms-footer-tips__item">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span>字幕等其他文件的处理方式都是移动到目标位置，不受整理方式的影响</span>
               </div>
-              <div class="tip-item">
-                <span class="tip-bullet">•</span>
+              <div class="qms-footer-tips__item">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span>开启定时任务后，每 13 分钟执行一次</span>
               </div>
             </div>
           </div>
-          <div class="tip-group">
-            <div class="tip-group-title">
+          <div class="qms-footer-tips__group">
+            <div class="qms-footer-tips__group-title">
               <el-icon><Setting /></el-icon>
               <span>性能设置</span>
             </div>
-            <div class="tip-group-items">
-              <div class="tip-item">
-                <span class="tip-bullet">•</span>
+            <div class="qms-footer-tips__list">
+              <div class="qms-footer-tips__item">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span
                   >默认刮削并发数为 5；并发越高速度越快，但触发 TMDB 或网盘限流的概率也会增加</span
                 >
               </div>
-              <div class="tip-item">
-                <span class="tip-bullet">•</span>
+              <div class="qms-footer-tips__item">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span
                   >如需调整并发数，请在
                   <router-link to="/settings/tmdb">刮削设置</router-link> 中配置自己的 TMDB API
                   Key；否则会使用默认并发数</span
                 >
               </div>
-              <div class="tip-item">
-                <span class="tip-bullet">•</span>
+              <div class="qms-footer-tips__item">
+                <span class="qms-footer-tips__bullet">•</span>
                 <span
                   >刮削流程：扫描待刮削文件 → 刮削 →
                   整理。文件较多时，首次刮削可能需要较长时间</span
@@ -328,7 +328,7 @@ import { useDirectoryOperationRefresh } from '@/composables/useDirectoryOperatio
 import { useDirectoryRelationDialog } from '@/composables/useDirectoryRelationDialog'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
-import EntityCard, { type EntityCardStatusTone } from '@/components/common/EntityCard.vue'
+import EntityCard from '@/components/common/EntityCard.vue'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageFooterTips from '@/components/common/PageFooterTips.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
@@ -349,7 +349,7 @@ import {
   fetchScrapeSyncPathIDs,
   saveScrapeSyncPathIDs,
   scrapePathErrorOptions,
-  type ScrapePath as ScrapePathData,
+  type ScrapePath,
 } from '@/api/scrapePaths'
 import type { SettingsSaveResult } from '@/api/types'
 import { onBeforeUnmount, onMounted, ref, computed } from 'vue'
@@ -380,15 +380,10 @@ import { formatDateTime } from '@/utils/timeUtils'
 import {
   getDirectoryRunStatusClass,
   getDirectoryRunStatusText,
+  getDirectoryRunStatusTone,
 } from '@/utils/directoryRunStatusUtils'
+import { getScrapeMediaTypeLabel, getScrapeRenameTypeLabel } from '@/utils/scrapeOptionLabels'
 import { sourceTypeTagMap, sourceTypeMap } from '@/utils/sourceTypeUtils'
-
-interface ScrapePath extends ScrapePathData {
-  deleting?: boolean
-  starting?: boolean
-  stopping?: boolean
-  cronToggling?: boolean
-}
 
 type ScrapePathStatusFilter = 'all' | 'running' | 'waiting' | 'idle' | 'cron'
 
@@ -399,6 +394,10 @@ const router = useRouter()
 const pathes = ref<ScrapePath[]>([])
 const statusFilter = ref<ScrapePathStatusFilter>('all')
 const loading = ref(false)
+const startingIds = ref(new Set<number>())
+const stoppingIds = ref(new Set<number>())
+const cronTogglingIds = ref(new Set<number>())
+const deletingIds = ref(new Set<number>())
 const accounts = ref<CloudAccount[]>([])
 const accountsLoading = ref(false)
 type PathRefreshMode = 'snapshot' | 'status'
@@ -451,12 +450,6 @@ const stats = computed(() => [
   { icon: Timer, value: cronEnabledCount.value, label: '定时任务', tone: 'cron' },
 ])
 
-const getPathStatusTone = (row: ScrapePath): EntityCardStatusTone => {
-  if (row.is_running === 2) return 'running'
-  if (row.is_running === 1) return 'waiting'
-  return 'idle'
-}
-
 const goToAdd = () => {
   router.push('/scrape-path/add')
 }
@@ -471,15 +464,6 @@ const getAccountName = (accountId?: number): string => {
   return account ? account.name : ''
 }
 
-const getMediaTypeText = (mediaType: string): string => {
-  const typeMap: Record<string, string> = {
-    movie: '电影',
-    tvshow: '电视剧',
-    other: '其他',
-  }
-  return typeMap[mediaType] || mediaType
-}
-
 const getScrapeTypeText = (scrapeType: string): string => {
   const typeMap: Record<string, string> = {
     only_scrape: '仅刮削',
@@ -487,17 +471,6 @@ const getScrapeTypeText = (scrapeType: string): string => {
     only_rename: '仅整理',
   }
   return typeMap[scrapeType] || scrapeType
-}
-
-const getRenameTypeText = (renameType: string): string => {
-  const typeMap: Record<string, string> = {
-    move: '移动',
-    copy: '复制',
-    soft_symlink: '软链接',
-    hard_symlink: '硬链接',
-    same: '-',
-  }
-  return typeMap[renameType] || renameType
 }
 
 const refreshPathes = async (mode: PathRefreshMode) => {
@@ -573,10 +546,11 @@ const showSaveResult = (result: SettingsSaveResult, successMessage: string) => {
 }
 
 const handleDelete = async (row: ScrapePath) => {
-  if (!pathRefreshGate.isActive() || row.deleting) return
-  row.deleting = true
+  const pathId = row.id
+  if (!pathRefreshGate.isActive() || deletingIds.value.has(pathId)) return
+  deletingIds.value.add(pathId)
   try {
-    const result = await deleteScrapePath(http, row.id)
+    const result = await deleteScrapePath(http, pathId)
     if (!pathRefreshGate.isActive()) return
     showSaveResult(result, '删除刮削目录成功')
     void loadPathes()
@@ -584,62 +558,62 @@ const handleDelete = async (row: ScrapePath) => {
     if (!pathRefreshGate.isActive()) return
     reportError(error, '删除刮削目录失败')
   } finally {
-    if (pathRefreshGate.isActive()) {
-      row.deleting = false
-    }
+    deletingIds.value.delete(pathId)
   }
 }
 
 const handleScan = async (row: ScrapePath) => {
-  if (!pathRefreshGate.isActive() || row.starting || row.stopping) return
+  const pathId = row.id
+  if (!pathRefreshGate.isActive() || startingIds.value.has(pathId) || stoppingIds.value.has(pathId))
+    return
+  startingIds.value.add(pathId)
   try {
-    row.starting = true
-    const result = await startScrapePath(http, row.id)
+    const result = await startScrapePath(http, pathId)
     if (!pathRefreshGate.isActive()) return
     showSaveResult(result, '刮削请求已受理')
   } catch (error) {
     if (!pathRefreshGate.isActive()) return
     reportError(error, '启动刮削任务失败')
   } finally {
-    if (pathRefreshGate.isActive()) {
-      row.starting = false
-    }
+    startingIds.value.delete(pathId)
   }
 }
 
 const handleStop = async (row: ScrapePath) => {
-  if (!pathRefreshGate.isActive() || row.stopping || row.starting) return
+  const pathId = row.id
+  if (!pathRefreshGate.isActive() || stoppingIds.value.has(pathId) || startingIds.value.has(pathId))
+    return
+  stoppingIds.value.add(pathId)
   try {
-    row.stopping = true
-    const result = await stopScrapePath(http, row.id)
+    const result = await stopScrapePath(http, pathId)
     if (!pathRefreshGate.isActive()) return
     showSaveResult(result, '刮削任务已停止')
   } catch (error) {
     if (!pathRefreshGate.isActive()) return
     reportError(error, '停止刮削任务失败')
   } finally {
-    if (pathRefreshGate.isActive()) {
-      row.stopping = false
-    }
+    stoppingIds.value.delete(pathId)
   }
 }
 
 const toggleCron = async (row: ScrapePath) => {
-  if (!pathRefreshGate.isActive() || row.cronToggling) return
+  const pathId = row.id
+  if (!pathRefreshGate.isActive() || cronTogglingIds.value.has(pathId)) return
   const nextEnabled = row.enable_cron
-  row.cronToggling = true
+  cronTogglingIds.value.add(pathId)
   try {
-    const result = await toggleScrapePathCron(http, row.id || 0, nextEnabled)
+    const result = await toggleScrapePathCron(http, pathId || 0, nextEnabled)
     if (!pathRefreshGate.isActive()) return
     showSaveResult(result, nextEnabled ? '开启定时任务成功' : '关闭定时任务成功')
   } catch (error) {
     if (!pathRefreshGate.isActive()) return
-    row.enable_cron = !nextEnabled
+    const currentRow = pathes.value.find((item) => item.id === pathId)
+    if (currentRow) {
+      currentRow.enable_cron = !nextEnabled
+    }
     reportError(error, '切换定时任务状态失败')
   } finally {
-    if (pathRefreshGate.isActive()) {
-      row.cronToggling = false
-    }
+    cronTogglingIds.value.delete(pathId)
   }
 }
 
@@ -909,87 +883,6 @@ onMounted(async () => {
   color: var(--qms-brand);
 }
 
-.tips-content {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-  padding-top: 6px;
-}
-
-.tip-group {
-  min-width: 0;
-  padding-right: 18px;
-  border-right: 1px solid var(--qms-hairline);
-}
-
-.tip-group:last-child {
-  padding-right: 0;
-  border-right: none;
-}
-
-.tip-group-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 10px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--qms-hairline);
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--qms-text-primary);
-}
-
-.tip-group-title .el-icon {
-  color: var(--qms-brand);
-  font-size: 15px;
-}
-
-.tip-group-items {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.tip-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--qms-text-regular);
-  line-height: 1.6;
-}
-
-.tip-item a {
-  color: var(--qms-brand);
-  text-decoration: none;
-}
-
-.tip-item a:hover {
-  text-decoration: underline;
-}
-
-.tip-bullet {
-  flex-shrink: 0;
-  width: 14px;
-  color: var(--qms-text-muted);
-  text-align: center;
-}
-
-.tip-highlight {
-  background: var(--qms-warning-soft);
-  padding: 8px 10px;
-  border-radius: var(--qms-radius-control);
-  border-left: 3px solid var(--qms-warning);
-}
-
-.tip-highlight .tip-bullet {
-  color: var(--qms-warning);
-}
-
-.tip-highlight span:last-child {
-  color: var(--qms-text-primary);
-}
-
 @media (max-width: 768px) {
   .pathes-grid {
     grid-template-columns: 1fr;
@@ -1019,27 +912,6 @@ onMounted(async () => {
     display: flex;
     justify-content: flex-end;
     width: 100%;
-  }
-
-  .tips-content {
-    grid-template-columns: 1fr;
-    gap: 14px;
-  }
-
-  .tip-group {
-    padding-right: 0;
-    padding-bottom: 14px;
-    border-right: none;
-    border-bottom: 1px solid var(--qms-hairline);
-  }
-
-  .tip-group:last-child {
-    padding-bottom: 0;
-    border-bottom: none;
-  }
-
-  .tip-item {
-    font-size: 12.5px;
   }
 }
 

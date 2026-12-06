@@ -584,7 +584,7 @@ const getTimelineItems = () => {
 }
 
 .timeline-step:not(.completed):not(.current) .step-title {
-  color: var(--qms-text-muted);
+  color: var(--qms-text-secondary);
 }
 
 .step-time {
@@ -592,10 +592,6 @@ const getTimelineItems = () => {
   color: var(--qms-text-secondary);
   margin-bottom: 2px;
   font-variant-numeric: tabular-nums;
-}
-
-.timeline-step:not(.completed):not(.current) .step-time {
-  color: var(--qms-text-muted);
 }
 
 .step-duration {

@@ -14,6 +14,7 @@
               v-model="formData.downloadThreads"
               :min="THREAD_LIMITS.downloadThreads.min"
               :max="THREAD_LIMITS.downloadThreads.max"
+              :precision="0"
               :disabled="loading"
               controls-position="right"
               class="setting-number-input qms-tabular"
@@ -52,6 +53,7 @@
               v-model="formData.fileDetailThreads"
               :min="THREAD_LIMITS.fileDetailThreads.min"
               :max="THREAD_LIMITS.fileDetailThreads.max"
+              :precision="0"
               :disabled="loading"
               controls-position="right"
               class="setting-number-input qms-tabular"
@@ -70,6 +72,7 @@
               v-model="formData.openlistQPS"
               :min="THREAD_LIMITS.openlistQPS.min"
               :max="THREAD_LIMITS.openlistQPS.max"
+              :precision="0"
               :disabled="loading"
               controls-position="right"
               class="setting-number-input qms-tabular"
@@ -88,6 +91,7 @@
               v-model="formData.openlistRetryCount"
               :min="THREAD_LIMITS.openlistRetry.min"
               :max="THREAD_LIMITS.openlistRetry.max"
+              :precision="0"
               :disabled="loading"
               controls-position="right"
               class="setting-number-input qms-tabular"
@@ -106,6 +110,7 @@
               v-model="formData.openlistRetryDelay"
               :min="THREAD_LIMITS.openlistRetryDelay.min"
               :max="THREAD_LIMITS.openlistRetryDelay.max"
+              :precision="0"
               :disabled="loading"
               controls-position="right"
               class="setting-number-input qms-tabular"
@@ -124,6 +129,7 @@
               v-model="formData.fileListPageSize"
               :min="THREAD_LIMITS.fileListPageSize.min"
               :max="THREAD_LIMITS.fileListPageSize.max"
+              :precision="0"
               :disabled="loading"
               controls-position="right"
               class="setting-number-input qms-tabular"
@@ -353,23 +359,31 @@ import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 
+type OptionalNumber = number | null | undefined
+
 interface ThreadSettings {
-  downloadThreads: number
-  uploadThreads: number | null | undefined
-  fileDetailThreads: number
-  openlistQPS: number
-  openlistRetryCount: number
-  openlistRetryDelay: number
-  fileListPageSize: number
+  downloadThreads: OptionalNumber
+  uploadThreads: OptionalNumber
+  fileDetailThreads: OptionalNumber
+  openlistQPS: OptionalNumber
+  openlistRetryCount: OptionalNumber
+  openlistRetryDelay: OptionalNumber
+  fileListPageSize: OptionalNumber
   urlValidityCheckEnabled: boolean
-  urlValidityCheckTimeoutSeconds: number
+  urlValidityCheckTimeoutSeconds: OptionalNumber
   uploadRapidWaitEnabled: boolean
-  uploadRapidWaitTimeoutSeconds: number
-  uploadRapidWaitIntervalSeconds: number
-  uploadRapidWaitMinSizeMB: number
-  uploadRapidWaitForceSizeMB: number
+  uploadRapidWaitTimeoutSeconds: OptionalNumber
+  uploadRapidWaitIntervalSeconds: OptionalNumber
+  uploadRapidWaitMinSizeMB: OptionalNumber
+  uploadRapidWaitForceSizeMB: OptionalNumber
   uploadRapidWaitSkipUpload: boolean
 }
+
+const MAX_RAPID_WAIT_SIZE_MB = Math.floor(Number.MAX_SAFE_INTEGER / (1024 * 1024))
+const RAPID_WAIT_LIMITS = {
+  intervalSeconds: { min: 1, max: 3600 },
+  timeoutSeconds: { min: 0, max: 86400 },
+} as const
 
 const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['thread-settings'])
 const http = useHttpClient()
@@ -468,21 +482,130 @@ async function fetchThreadSettings() {
   }
 }
 
+function validateIntegerField(
+  label: string,
+  value: OptionalNumber,
+  min: number,
+  max: number,
+): string | null {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    return `${label}必须是 ${min} 到 ${max} 的整数`
+  }
+  return null
+}
+
+function validateNonNegativeSizeMB(label: string, value: OptionalNumber): string | null {
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < 0 ||
+    value > MAX_RAPID_WAIT_SIZE_MB
+  ) {
+    return `${label}必须是大于等于 0 的有效整数`
+  }
+  return null
+}
+
+function buildValidatedPayload(): { payload: ThreadSettingsPayload } | { error: string } {
+  const error =
+    validateIntegerField(
+      '同时下载任务数量',
+      formData.downloadThreads,
+      THREAD_LIMITS.downloadThreads.min,
+      THREAD_LIMITS.downloadThreads.max,
+    ) ??
+    validateIntegerField(
+      '同时上传任务数',
+      formData.uploadThreads,
+      THREAD_LIMITS.uploadThreads.min,
+      THREAD_LIMITS.uploadThreads.max,
+    ) ??
+    validateIntegerField(
+      '网盘接口每秒请求数量',
+      formData.fileDetailThreads,
+      THREAD_LIMITS.fileDetailThreads.min,
+      THREAD_LIMITS.fileDetailThreads.max,
+    ) ??
+    validateIntegerField(
+      'OpenList 接口并发数量',
+      formData.openlistQPS,
+      THREAD_LIMITS.openlistQPS.min,
+      THREAD_LIMITS.openlistQPS.max,
+    ) ??
+    validateIntegerField(
+      'OpenList 接口重试次数',
+      formData.openlistRetryCount,
+      THREAD_LIMITS.openlistRetry.min,
+      THREAD_LIMITS.openlistRetry.max,
+    ) ??
+    validateIntegerField(
+      'OpenList 接口重试间隔',
+      formData.openlistRetryDelay,
+      THREAD_LIMITS.openlistRetryDelay.min,
+      THREAD_LIMITS.openlistRetryDelay.max,
+    ) ??
+    validateIntegerField(
+      '115 文件列表每页查询数量',
+      formData.fileListPageSize,
+      THREAD_LIMITS.fileListPageSize.min,
+      THREAD_LIMITS.fileListPageSize.max,
+    ) ??
+    validateIntegerField(
+      '有效性检查总超时',
+      formData.urlValidityCheckTimeoutSeconds,
+      THREAD_LIMITS.urlValidityCheckTimeout.min,
+      THREAD_LIMITS.urlValidityCheckTimeout.max,
+    ) ??
+    validateNonNegativeSizeMB('最小等待文件大小', formData.uploadRapidWaitMinSizeMB) ??
+    validateNonNegativeSizeMB('强制等待文件大小', formData.uploadRapidWaitForceSizeMB) ??
+    validateIntegerField(
+      '等待间隔',
+      formData.uploadRapidWaitIntervalSeconds,
+      RAPID_WAIT_LIMITS.intervalSeconds.min,
+      RAPID_WAIT_LIMITS.intervalSeconds.max,
+    ) ??
+    validateIntegerField(
+      '等待超时',
+      formData.uploadRapidWaitTimeoutSeconds,
+      RAPID_WAIT_LIMITS.timeoutSeconds.min,
+      RAPID_WAIT_LIMITS.timeoutSeconds.max,
+    )
+
+  if (error) {
+    return { error }
+  }
+
+  return {
+    payload: {
+      download_threads: formData.downloadThreads as number,
+      upload_threads: formData.uploadThreads as number,
+      file_detail_threads: formData.fileDetailThreads as number,
+      openlist_qps: formData.openlistQPS as number,
+      openlist_retry: formData.openlistRetryCount as number,
+      openlist_retry_delay: formData.openlistRetryDelay as number,
+      file_list_page_size: formData.fileListPageSize as number,
+      url_validity_check_enabled: formData.urlValidityCheckEnabled ? 1 : 0,
+      url_validity_check_timeout_seconds: formData.urlValidityCheckTimeoutSeconds as number,
+      upload_rapid_wait_enabled: formData.uploadRapidWaitEnabled ? 1 : 0,
+      upload_rapid_wait_timeout_seconds: formData.uploadRapidWaitTimeoutSeconds as number,
+      upload_rapid_wait_interval_seconds: formData.uploadRapidWaitIntervalSeconds as number,
+      upload_rapid_wait_min_size: mbToBytes(formData.uploadRapidWaitMinSizeMB as number),
+      upload_rapid_wait_force_size: mbToBytes(formData.uploadRapidWaitForceSizeMB as number),
+      upload_rapid_wait_skip_upload: formData.uploadRapidWaitSkipUpload ? 1 : 0,
+    },
+  }
+}
+
 // 保存线程设置
 async function saveSettings() {
   if (!configLoaded.value || loading.value) return
   close()
-  const uploadThreads = formData.uploadThreads
-  if (
-    typeof uploadThreads !== 'number' ||
-    !Number.isInteger(uploadThreads) ||
-    uploadThreads < THREAD_LIMITS.uploadThreads.min ||
-    uploadThreads > THREAD_LIMITS.uploadThreads.max
-  ) {
+  const validated = buildValidatedPayload()
+  if ('error' in validated) {
     notify({
       title: '保存失败',
       type: 'error',
-      description: `同时上传任务数必须是 ${THREAD_LIMITS.uploadThreads.min} 到 ${THREAD_LIMITS.uploadThreads.max} 的整数`,
+      description: validated.error,
     })
     return
   }
@@ -490,26 +613,8 @@ async function saveSettings() {
   try {
     loading.value = true
 
-    const payload: ThreadSettingsPayload = {
-      download_threads: formData.downloadThreads,
-      upload_threads: uploadThreads,
-      file_detail_threads: formData.fileDetailThreads,
-      openlist_qps: formData.openlistQPS,
-      openlist_retry: formData.openlistRetryCount,
-      openlist_retry_delay: formData.openlistRetryDelay,
-      file_list_page_size: formData.fileListPageSize,
-      url_validity_check_enabled: formData.urlValidityCheckEnabled ? 1 : 0,
-      url_validity_check_timeout_seconds: formData.urlValidityCheckTimeoutSeconds,
-      upload_rapid_wait_enabled: formData.uploadRapidWaitEnabled ? 1 : 0,
-      upload_rapid_wait_timeout_seconds: formData.uploadRapidWaitTimeoutSeconds,
-      upload_rapid_wait_interval_seconds: formData.uploadRapidWaitIntervalSeconds,
-      upload_rapid_wait_min_size: mbToBytes(formData.uploadRapidWaitMinSizeMB),
-      upload_rapid_wait_force_size: mbToBytes(formData.uploadRapidWaitForceSizeMB),
-      upload_rapid_wait_skip_upload: formData.uploadRapidWaitSkipUpload ? 1 : 0,
-    }
-
     const savedForm = { ...formData }
-    const result = await saveThreadSettings(http, payload)
+    const result = await saveThreadSettings(http, validated.payload)
     if (!isActive()) return
     markSaved(savedForm)
 
@@ -550,9 +655,5 @@ async function saveSettings() {
 
 .security-content {
   margin-top: 20px;
-}
-
-.warning-section :deep(.el-alert) {
-  border-radius: var(--qms-radius-inner);
 }
 </style>

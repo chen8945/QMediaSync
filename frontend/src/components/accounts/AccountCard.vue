@@ -494,7 +494,7 @@ const isExpiringSoon = (expireTime: string): boolean => {
 
 .no-status {
   text-align: center;
-  color: var(--qms-text-muted);
+  color: var(--qms-text-secondary);
   font-size: 12.5px;
   padding: 12px;
   background: var(--qms-bg-grouped);

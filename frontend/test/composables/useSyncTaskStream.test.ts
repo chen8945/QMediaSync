@@ -719,4 +719,96 @@ describe('useSyncTaskStream', () => {
       expect(vi.getTimerCount()).toBe(0)
     },
   )
+
+  it('首屏 HTTP 返回终态时关闭并行 SSE，且后续 onerror 不重启轮询或切入重连态', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('EventSource', MockEventSource)
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          status: 200,
+          data: { ...snapshot.task, status: 2, finish_at: 100, ledger_status: 'completed' },
+        }),
+      ),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const stream = withSetup(() => useSyncTaskStream(8))
+    const source = MockEventSource.instances[0]!
+    await flushPromises()
+
+    expect(stream.terminal.value).toBe(true)
+    expect(source.closed).toBe(true)
+    expect(stream.connectionState.value).toBe('idle')
+
+    source.readyState = MockEventSource.CLOSED
+    source.onerror?.(new Event('error'))
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(15000)
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(stream.connectionState.value).toBe('idle')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('降级轮询在页面隐藏时暂停，恢复可见后立即拉取并重启轮询，disconnect 后清理监听', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('EventSource', undefined)
+    let hidden = false
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    })
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 200, data: { ...snapshot.task, total: 1 } })),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 200, data: { ...snapshot.task, total: 2 } })),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 200, data: { ...snapshot.task, total: 3 } })),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      const stream = withSetup(() => useSyncTaskStream(8))
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(1)
+
+      hidden = true
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(15000)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+
+      hidden = false
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(stream.task.value?.total).toBe(2)
+      expect(vi.getTimerCount()).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+      expect(stream.task.value?.total).toBe(3)
+
+      stream.disconnect()
+      expect(vi.getTimerCount()).toBe(0)
+      hidden = true
+      document.dispatchEvent(new Event('visibilitychange'))
+      hidden = false
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+    } finally {
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        get: () => false,
+      })
+    }
+  })
 })

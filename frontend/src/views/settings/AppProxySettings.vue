@@ -22,7 +22,7 @@
           <el-input
             v-model="proxyData.proxy_url"
             :placeholder="PROXY_URL_PLACEHOLDER"
-            :disabled="proxyLoading || proxyConfigLoading"
+            :disabled="proxyLoading || proxyConfigLoading || testingProxy"
             clearable
             @update:model-value="handleProxyUrlInput"
           />

@@ -112,9 +112,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef } from 'vue'
 import { UploadFilled, CircleCheck } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox, type UploadFile, type UploadInstance } from 'element-plus'
+import { ElMessage, type UploadFile, type UploadInstance } from 'element-plus'
 import { useHttpClient } from '@/http/client'
 import * as backupAPI from '@/api/backup'
+import { confirmDatabaseRestore } from '@/components/backup/backupRestoreConfirm'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { showOperationResult } from '@/utils/operationFeedback'
@@ -192,21 +193,10 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
   restoreStarting.value = true
 
   try {
-    await ElMessageBox.confirm(
-      `<div style="line-height: 1.8;">
-        <p>此操作将替换当前业务数据，本实例的备份历史保留，导入失败会回滚；如果提交结果异常，请查看日志核验数据。</p>
-        <p>迁移时请一并保留原 config/，尤其是 encryption.key。</p>
-        <p style="color: var(--el-color-danger); font-weight: bold; font-size: 16px; margin-top: 8px;">恢复期间服务暂停；进入维护后，无论恢复成功或失败，都需重启应用服务后重新登录。支持的运行方式可在结果弹窗中点击“重启服务”。</p>
-      </div>`,
-      '危险操作确认',
-      {
-        confirmButtonText: '确认恢复',
-        cancelButtonText: '取消',
-        type: 'warning',
-        confirmButtonClass: 'el-button--danger',
-        dangerouslyUseHTMLString: true,
-      },
-    )
+    await confirmDatabaseRestore({
+      title: '危险操作确认',
+      confirmButtonClass: 'el-button--danger',
+    })
     if (!mounted) return
 
     const result = serverFile

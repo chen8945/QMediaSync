@@ -551,3 +551,62 @@ describe('日志生效配置', () => {
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
 })
+
+describe('线程设置数值校验', () => {
+  it('所有整型步进器声明 precision=0，清空任意数值字段时阻止提交 null 并保留脏状态', async () => {
+    const fullThreadSettings = {
+      ...threadSettings,
+      url_validity_check_enabled: 1,
+      upload_rapid_wait_enabled: 1,
+      upload_rapid_wait_timeout_seconds: 120,
+      upload_rapid_wait_interval_seconds: 30,
+      upload_rapid_wait_min_size: 100 * 1024 * 1024,
+      upload_rapid_wait_force_size: 500 * 1024 * 1024,
+      upload_rapid_wait_skip_upload: 0,
+    }
+    const { wrapper, reply, act } = await mountSettings(AppThreadSettings, fullThreadSettings)
+
+    const numberInputs = wrapper.findAllComponents({ name: 'ElInputNumber' })
+    expect(numberInputs).toHaveLength(12)
+    for (const control of numberInputs) {
+      expect(control.props('precision')).toBe(0)
+    }
+
+    const cases = [
+      { label: '有效性检查总超时', expectedError: '有效性检查总超时必须是 1 到 9 的整数' },
+      { label: '最小等待文件大小', expectedError: '最小等待文件大小必须是大于等于 0 的有效整数' },
+      { label: '等待间隔', expectedError: '等待间隔必须是 1 到 3600 的整数' },
+      { label: '等待超时', expectedError: '等待超时必须是 0 到 86400 的整数' },
+      { label: '同时下载任务数量', expectedError: '同时下载任务数量必须是 1 到 10 的整数' },
+      {
+        label: '115 文件列表每页查询数量',
+        expectedError: '115 文件列表每页查询数量必须是 100 到 1150 的整数',
+      },
+    ] as const
+
+    for (const { label, expectedError } of cases) {
+      const formItem = wrapper
+        .findAll('.el-form-item')
+        .find((item) => item.find('.el-form-item__label').text() === label)!
+      const numberControl = formItem.getComponent({ name: 'ElInputNumber' })
+      numberControl.vm.$emit('update:modelValue', null)
+      await flushPromises()
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+      await act('保存设置')
+      expect(reply).not.toHaveBeenCalled()
+      expect(ElNotification.success).not.toHaveBeenCalled()
+      expect(ElNotification.error).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          title: '保存失败',
+          message: expectedError,
+          duration: 0,
+        }),
+      )
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+      await act('放弃更改')
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+    }
+  })
+})

@@ -565,6 +565,10 @@ const handleSourceTypeChange = () => {
     form.rename_type = ''
   }
   if (form.source_type !== 'local') {
+    form.max_threads = Math.min(
+      Number(form.max_threads) || SCRAPE_THREAD_LIMITS.remoteMax,
+      SCRAPE_THREAD_LIMITS.remoteMax,
+    )
     void loadAccounts()
   } else {
     accountsRequestGate.invalidate()

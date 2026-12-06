@@ -19,9 +19,15 @@ interface V115AuthorizationChangeAccount extends V115AccountAuthInfo {
 
 const visible = defineModel<boolean>('visible', { required: true })
 
-const props = defineProps<{
-  account: V115AuthorizationChangeAccount | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    account: V115AuthorizationChangeAccount | null
+    loading?: boolean
+  }>(),
+  {
+    loading: false,
+  },
+)
 
 const emit = defineEmits<{
   confirmed: [payload: V115CreatePayload]
@@ -46,33 +52,52 @@ watch(
   },
 )
 
+const handleBeforeClose = (done: () => void) => {
+  if (props.loading) return
+  done()
+}
+
+const handleVisibleUpdate = (value: boolean) => {
+  if (!value && props.loading) return
+  visible.value = value
+}
+
+const handleCancel = () => {
+  if (props.loading) return
+  visible.value = false
+}
+
 const submit = () => {
-  if (!props.account || !riskConfirmed.value) return
+  if (!props.account || !riskConfirmed.value || props.loading) return
 
   const payload = buildV115CreatePayload(selection)
   if (payload.auth_source_type === 'custom_appid') {
-    if (!payload.app_id.trim()) {
+    if (!(payload.app_id ?? '').trim()) {
       ElMessage.warning('请填写自定义 APP ID')
       return
     }
-    if (!payload.custom_app_name?.trim()) {
-      ElMessage.warning('请填写自定义应用名')
+  } else if (payload.auth_source_type === 'built_in_appid') {
+    if (!(payload.app_id ?? '').trim()) {
+      ElMessage.warning('请选择 115 开放平台 APP ID')
       return
     }
   }
 
   emit('confirmed', payload)
-  visible.value = false
 }
 </script>
 
 <template>
   <el-dialog
-    v-model="visible"
+    :model-value="visible"
     title="更换 115 授权"
     width="min(560px, calc(100vw - 32px))"
     :close-on-click-modal="false"
+    :close-on-press-escape="!loading"
+    :show-close="!loading"
+    :before-close="handleBeforeClose"
     destroy-on-close
+    @update:model-value="handleVisibleUpdate"
   >
     <template v-if="account">
       <el-alert type="warning" :closable="false">
@@ -86,7 +111,12 @@ const submit = () => {
         </div>
       </el-alert>
 
-      <el-form class="authorization-change-form" label-position="top" @submit.prevent="submit">
+      <el-form
+        class="authorization-change-form"
+        label-position="top"
+        :disabled="loading"
+        @submit.prevent="submit"
+      >
         <V115AppSelector
           v-model:auth-mode="selection.authMode"
           v-model:selected-qr-app="selection.selectedQrApp"
@@ -101,8 +131,13 @@ const submit = () => {
     </template>
 
     <template #footer>
-      <el-button @click="visible = false">取消</el-button>
-      <el-button type="primary" :disabled="!account || !riskConfirmed" @click="submit">
+      <el-button :disabled="loading" @click="handleCancel">取消</el-button>
+      <el-button
+        type="primary"
+        :loading="loading"
+        :disabled="!account || !riskConfirmed || loading"
+        @click="submit"
+      >
         确认更换授权
       </el-button>
     </template>

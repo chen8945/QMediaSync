@@ -290,16 +290,53 @@ describe('同步目录表单错误行为', () => {
     expect(replace).toHaveBeenCalledWith({ name: 'sync-directories' })
   })
 
-  it('规则读取失败不能把空规则集合保存回去', async () => {
-    const { submit, saveReply, replace } = await mountForm(
+  it('规则读取失败展示页内持久告警与重试入口并锁定保存，重试成功后解锁并可保存', async () => {
+    const loadedRule = {
+      id: 7,
+      sync_path_id: 12,
+      enabled: true,
+      monitor_path: '/watch',
+      remote_root_path: '/remote',
+      remote_root_id: 'root',
+      recursive: true,
+      watch_mode: 'auto',
+      upload_metadata: false,
+      startup_scan_enabled: true,
+      processed_cache_ttl_seconds: 600,
+      delete_source_after_success: false,
+      overwrite_mode: 'skip_same',
+      ignore_patterns: [],
+    }
+    const { wrapper, getReply, saveReply, replace, submit, adapter } = await mountForm(
       true,
       undefined,
       failure('REQUEST_ORIGIN_INVALID'),
     )
+    const saveBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '保存修改')!
+    const retryBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '重新加载规则')!
+    expect(wrapper.find('.qms-settings-feedback-alert').exists()).toBe(true)
+    expect(wrapper.get('.qms-settings-feedback-alert').text()).toContain('目录监控上传规则加载失败')
+    expect(wrapper.get('.qms-settings-feedback-alert').text()).toContain('访问地址校验失败')
+    expect(wrapper.find('.qms-settings-feedback-alert .el-alert__close-btn').exists()).toBe(false)
+    expect(retryBtn).toBeDefined()
+    expect(retryBtn.attributes('disabled')).toBeUndefined()
+    expect(saveBtn.attributes('disabled')).toBeDefined()
     await submit()
     expect(saveReply).not.toHaveBeenCalled()
-    expect(ElMessage.error).toHaveBeenCalledWith('目录监控上传规则加载失败，请刷新或重试后再保存')
     expect(replace).not.toHaveBeenCalled()
+
+    // 点击重新加载规则成功后清除告警、回填规则并解锁保存
+    getReply.mockResolvedValueOnce({ status: 200, data: { list: [loadedRule] } })
+    await retryBtn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.qms-settings-feedback-alert').exists()).toBe(false)
+    expect(saveBtn.attributes('disabled')).toBeUndefined()
+    await submit()
+    expect(saveReply).toHaveBeenCalledOnce()
+    const write = adapter.mock.calls.find(([config]) => config.method === 'put')![0]
+    expect(JSON.parse(write.data).directory_upload.rules).toHaveLength(1)
+    expect(replace).toHaveBeenCalledWith({ name: 'sync-directories' })
   })
 
   it('详情读取取消保留页面且不提示、不导航', async () => {
@@ -747,15 +784,66 @@ describe('同步目录表单错误行为', () => {
     await submit()
     expect(saveReply).toHaveBeenCalledOnce()
 
-    // 规则加载失败时，保存守卫先于表单必填校验拦截
+    // 规则加载失败时禁用保存按钮，且直接触发保存守卫也先于表单必填校验拦截
     const rulesFailed = await mountForm(true, undefined, failure('REQUEST_ORIGIN_INVALID'), {
       ...directory,
       local_path: '',
     })
+    const rulesFailedSaveBtn = rulesFailed.wrapper
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '保存修改')!
+    expect(rulesFailedSaveBtn.attributes('disabled')).toBeDefined()
     vi.mocked(ElMessage.error).mockClear()
-    await rulesFailed.submit()
+    rulesFailed.wrapper
+      .findAllComponents({ name: 'ElButton' })
+      .find((btn) => btn.text().trim() === '保存修改')!
+      .vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
     expect(rulesFailed.saveReply).not.toHaveBeenCalled()
     expect(ElMessage.error).toHaveBeenCalledWith('目录监控上传规则加载失败，请刷新或重试后再保存')
     expect(rulesFailed.wrapper.text()).not.toContain('请选择目标目录')
+  })
+
+  it('关闭下载元数据会联动重置已选的上传/删除元数据策略，且改选字段或重提时清理旧服务端字段错误', async () => {
+    const { wrapper, saveReply, submit, adapter } = await mountForm(true, undefined, undefined, {
+      ...directory,
+      download_meta: 1,
+      upload_meta: 2,
+    })
+
+    // 切换 download_meta 为 0（否）后，upload_meta 从 2（删除）重置为 0（保留）
+    const downloadRadioGroup = field(wrapper, '下载元数据').findComponent({ name: 'ElRadioGroup' })
+    downloadRadioGroup.vm.$emit('update:modelValue', 0)
+    downloadRadioGroup.vm.$emit('change', 0)
+    await nextTick()
+    const uploadRadioGroup = field(wrapper, '网盘不存在的元数据').findComponent({
+      name: 'ElRadioGroup',
+    })
+    expect(uploadRadioGroup.props('modelValue')).toBe(0)
+
+    // 服务端字段错误在重新选择目标目录后立即清除
+    saveReply.mockResolvedValueOnce({
+      status: 400,
+      message: '参数校验失败',
+      data: null,
+      error_code: 'INVALID_REQUEST',
+      instance: '/request-errors/ComponentTestFailure0001',
+      field_errors: [{ field: 'local_path', message: '不能为空' }],
+    })
+    await submit()
+    await vi.waitFor(() => expect(field(wrapper, '目标路径').text()).toContain('不能为空'))
+
+    await field(wrapper, '目标路径').get('button').trigger('click')
+    const selector = wrapper.findComponent(SelectorStub)
+    selector.vm.$emit('update:modelValue', { id: '/strm-next', path: '/strm-next', name: 'strm' })
+    await nextTick()
+    selector.vm.$emit('select')
+    await nextTick()
+    expect(field(wrapper, '目标路径').text()).not.toContain('不能为空')
+
+    await submit()
+    const putRequest = adapter.mock.calls.filter(([config]) => config.method === 'put').at(-1)![0]
+    expect(JSON.parse(putRequest.data).sync_path.setting.download_meta).toBe(0)
+    expect(JSON.parse(putRequest.data).sync_path.setting.upload_meta).toBe(0)
   })
 })

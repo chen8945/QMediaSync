@@ -345,7 +345,7 @@ onMounted(() => {
             placeholder="输入动态验证码确认启用"
             maxlength="6"
             inputmode="numeric"
-            class="two-factor-input qms-tabular"
+            class="setting-text-input qms-tabular"
           />
         </SettingRow>
 
@@ -380,11 +380,12 @@ onMounted(() => {
         >
           <el-input
             v-model="twoFactorDisableForm.password"
+            :disabled="twoFactorSubmitting"
             type="password"
             show-password
             aria-label="当前密码"
             placeholder="当前密码"
-            class="two-factor-input"
+            class="setting-text-input"
           />
         </SettingRow>
 
@@ -395,11 +396,12 @@ onMounted(() => {
         >
           <el-input
             v-model="twoFactorDisableForm.totpCode"
+            :disabled="twoFactorSubmitting"
             aria-label="当前动态验证码"
             placeholder="当前动态验证码"
             maxlength="6"
             inputmode="numeric"
-            class="two-factor-input qms-tabular"
+            class="setting-text-input qms-tabular"
           />
         </SettingRow>
 
@@ -472,24 +474,9 @@ onMounted(() => {
   min-width: 0;
 }
 
-.two-factor-input {
-  width: 340px;
-  max-width: 100%;
-}
-
-@media (max-width: 1024px) {
-  .two-factor-input {
-    width: 260px;
-  }
-}
-
 @media (max-width: 640px) {
   .two-factor-secret-row {
     max-width: none;
-  }
-
-  .two-factor-input {
-    width: 100%;
   }
 }
 </style>

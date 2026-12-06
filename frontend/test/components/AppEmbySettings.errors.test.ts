@@ -663,4 +663,108 @@ describe('Emby 设置请求反馈', () => {
       ).toBeUndefined()
     }
   })
+
+  it('关闭同步时即使已选指定媒体库，加载、保存与放弃更改均不请求媒体库；开启后按需加载、关闭时作废在途选库', async () => {
+    const offlineConfig = {
+      ...settings,
+      sync_enabled: 0,
+      sync_all_libraries: 0,
+    }
+    const { wrapper, getReply, act } = await mountSettings(
+      undefined,
+      '',
+      offlineConfig,
+      new AxiosError('server offline', 'ERR_NETWORK'),
+    )
+    const libraryCalls = () =>
+      getReply.mock.calls.filter(([url]) => url.endsWith('/emby/libraries'))
+
+    // 初始加载不请求媒体库、不弹出错误
+    expect(libraryCalls()).toHaveLength(0)
+    expect(notifications.error).not.toHaveBeenCalled()
+
+    // 停用同步状态下保存也不请求媒体库
+    await act('保存设置')
+    expect(libraryCalls()).toHaveLength(0)
+    expect(notifications.error).not.toHaveBeenCalled()
+    expect(notifications.success).toHaveBeenCalledTimes(1)
+
+    // 修改其他字段后放弃更改也不请求媒体库
+    await input(wrapper, 'Emby API Key').setValue('draft-key')
+    await act('放弃更改')
+    expect(libraryCalls()).toHaveLength(0)
+
+    // 切换开启同步时，因 sync_all_libraries === 0 应按需触发选库；立即关闭则作废在途选库请求
+    const pendingLibraries = createDeferred<APIResponse<unknown>>()
+    getReply.mockImplementation(async (url: string) => {
+      if (url.endsWith('/emby/libraries')) return pendingLibraries.promise
+      if (url.endsWith('/setting/emby-config'))
+        return { status: 200, message: '', data: { exists: true, config: offlineConfig } }
+      return { status: 200, message: '', data: { is_running: false } }
+    })
+
+    const syncSwitch = wrapper
+      .findAll('.el-form-item')
+      .find((item) => item.find('.el-form-item__label').text() === '启用同步')!
+      .get('.el-switch')
+    await syncSwitch.trigger('click')
+    await flushPromises()
+    expect(libraryCalls()).toHaveLength(1)
+
+    // 切回关闭同步：使在途选库失效
+    await syncSwitch.trigger('click')
+    await flushPromises()
+    pendingLibraries.resolve({
+      status: 500,
+      message: '已失效的选库失败',
+      data: null,
+      error_code: 'TEST_REQUEST_FAILED',
+      instance: '/request-errors/ComponentTestFailure0001',
+    })
+    await flushPromises()
+    expect(notifications.error).not.toHaveBeenCalled()
+  })
+
+  it('关闭同步时立即清除 Cron 预览错误，且在途 Cron 失败不再回写到禁用行', async () => {
+    const { wrapper, getReply } = await mountSettings()
+    const syncSwitch = wrapper
+      .findAll('.el-form-item')
+      .find((item) => item.find('.el-form-item__label').text() === '启用同步')!
+      .get('.el-switch')
+    const cron = input(wrapper, '同步时间')
+
+    // 先触发一次同步失败并显示错误，随后关闭同步应立即清空错误
+    getReply.mockRejectedValueOnce(rejectedRequest('REQUEST_ORIGIN_INVALID'))
+    await cron.setValue('bad-cron')
+    await cron.trigger('blur')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(wrapper.get('.el-form-item__error').text()).toContain('访问地址校验失败')
+
+    await syncSwitch.trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(wrapper.find('.el-form-item__error').exists()).toBe(false)
+
+    // 重新开启同步发起在途 Cron 校验，响应前再次关闭同步，迟到失败不得回写
+    await syncSwitch.trigger('click')
+    await flushPromises()
+    const pendingCron = createDeferred<APIResponse<unknown>>()
+    getReply.mockReturnValueOnce(pendingCron.promise)
+    await cron.trigger('blur')
+    await flushPromises()
+
+    await syncSwitch.trigger('click')
+    await flushPromises()
+    pendingCron.resolve({
+      status: 500,
+      message: '过期 Cron 错误',
+      data: null,
+      error_code: 'TEST_REQUEST_FAILED',
+      instance: '/request-errors/ComponentTestFailure0001',
+    })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(wrapper.find('.el-form-item__error').exists()).toBe(false)
+  })
 })

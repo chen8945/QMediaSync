@@ -458,6 +458,7 @@ describe('代理设置请求反馈', () => {
 
     expect(testBtn.attributes('disabled')).toBeDefined()
     expect(saveBtn.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('input').attributes('disabled')).toBeDefined()
     await saveBtn.trigger('click')
     await flushPromises()
     expect(reply).toHaveBeenCalledTimes(1)

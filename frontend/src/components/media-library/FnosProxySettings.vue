@@ -78,6 +78,7 @@ const applySettings = (settings: FnosProxySettings) => {
 const showLoadFailure = (error: unknown, title: string) => {
   const failure = parseHttpError(error, { fallbackMessage: title })
   if (failure.shouldNotify) {
+    console.error(title, failure.diagnostics)
     loadError.value = {
       type: 'error',
       title,
@@ -88,6 +89,7 @@ const showLoadFailure = (error: unknown, title: string) => {
 const showSaveFailure = (error: unknown, title: string) => {
   const failure = parseHttpError(error, { fallbackMessage: title })
   if (failure.shouldNotify) {
+    console.error(title, failure.diagnostics)
     notify({
       type: 'error',
       title,

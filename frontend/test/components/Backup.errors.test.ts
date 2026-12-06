@@ -9,6 +9,7 @@ import {
 } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import {
+  ElInputNumber,
   ElMessage,
   ElMessageBox,
   ElNotification,
@@ -353,9 +354,8 @@ describe('备份页面失败反馈', () => {
       expect(notice).toContain('encryption.key')
       expect(notice).toContain('重启应用服务')
       expect(notice).toContain('重新登录')
-      if (!upload) {
-        expect(lastCall?.[2]).not.toHaveProperty('dangerouslyUseHTMLString', true)
-      }
+      expect(lastCall?.[2]).not.toHaveProperty('dangerouslyUseHTMLString', true)
+      expect(isVNode(lastCall?.[0])).toBe(true)
       expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(
         'test-restore-receipt',
       )
@@ -699,8 +699,10 @@ describe('备份页面失败反馈', () => {
     expect(ElMessage.error).toHaveBeenCalledTimes(1)
   })
 
-  it('下载错误 JSON 不生成文件，正常 ZIP 沿用记录文件名', async () => {
-    const { wrapper, read } = await setup(AppBackupRecords)
+  it('下载错误 JSON 不生成文件，正常 ZIP 沿用记录文件名（兼容 Windows 路径）、防重入且延时释放 URL', async () => {
+    const { wrapper, read } = await setup(AppBackupRecords, [
+      { ...record, file_path: 'C:\\backups\\kept-name.zip' },
+    ])
     const createURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:backup')
     const revokeURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     const clickLink = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
@@ -723,10 +725,273 @@ describe('备份页面失败反馈', () => {
     await click(wrapper, '下载')
     expect(createURL).not.toHaveBeenCalled()
     expect(ElMessage.error).toHaveBeenCalledWith('备份记录不存在')
-    await click(wrapper, '下载')
+
+    // 并发点击同一行下载受 downloadingIds 锁保护
+    const pendingDownload = createDeferred<Blob>()
+    read.mockReturnValueOnce(pendingDownload.promise)
+    const downloadButton = () =>
+      wrapper.findAll('button').find((button) => button.text() === '下载')!
+    await downloadButton().trigger('click')
+    expect(downloadButton().attributes('disabled')).toBeDefined()
+    await downloadButton().trigger('click')
+    expect(read.mock.calls.filter(([url]) => url.includes('/download/'))).toHaveLength(2)
+
+    pendingDownload.resolve(new Blob(['PK archive']))
+    await flushPromises()
     expect(createURL).toHaveBeenCalledTimes(1)
     expect((clickLink.mock.instances[0] as HTMLAnchorElement).download).toBe('kept-name.zip')
+    expect(revokeURL).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(100)
     expect(revokeURL).toHaveBeenCalledWith('blob:backup')
+  })
+
+  it('BackupFileList 在 disabled=true 挂载跳过首刷，恢复可用后自动补读且已加载后不重复请求', async () => {
+    const pinia = createPinia()
+    const store = useBackupStore(pinia)
+    store.progress = { running: true, status: 'running' }
+
+    const read = vi.fn(async () => ({
+      status: 200,
+      data: {
+        directory: '/config/backups',
+        files: [{ file_name: 'auto-reloaded.zip', file_size: 256, modified_at: 1 }],
+      },
+    }))
+    const adapter = vi.fn(async (config) => {
+      const responseBody = await read()
+      return { config, status: 200, statusText: 'OK', headers: {}, data: responseBody }
+    })
+
+    const wrapper = mount(AppBackupRestore, {
+      global: {
+        plugins: [pinia],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: { PageHeader: { template: '<div><slot name="actions" /></div>' } },
+      },
+    })
+    await flushPromises()
+    expect(read).not.toHaveBeenCalled()
+
+    store.progress = { running: false, status: 'completed' }
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('auto-reloaded.zip')
+
+    // 再次禁用再恢复可用时，已成功加载不再发冗余请求
+    store.progress = { running: true, status: 'running' }
+    await flushPromises()
+    store.progress = { running: false, status: 'completed' }
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('备份设置支持 backup_max_count 为 0（不限制）到 1000，并在加载/保存期间禁用输入', async () => {
+    const pendingConfig = createDeferred<{ status: number; data: typeof configData }>()
+    const pendingSave = createDeferred<APIResponse<unknown>>()
+    let currentSaveResolver: (() => Promise<APIResponse<unknown>>) | null = null
+    const submittedPayloads: Array<Record<string, unknown>> = []
+    const adapter = vi.fn(async (config) => {
+      if (config.method === 'get' && config.url.endsWith('/config')) {
+        const body = await pendingConfig.promise
+        return { config, status: 200, statusText: 'OK', headers: {}, data: body }
+      }
+      if (config.method === 'put') {
+        submittedPayloads.push(JSON.parse(config.data as string) as Record<string, unknown>)
+        const body = currentSaveResolver
+          ? await currentSaveResolver()
+          : { status: 200, message: '', data: null }
+        return { config, status: 200, statusText: 'OK', headers: {}, data: body }
+      }
+      return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: [] } }
+    })
+
+    const wrapper = mount(AppBackupSettings, {
+      global: {
+        plugins: [createPinia()],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: { PageHeader: true },
+      },
+    })
+    await nextTick()
+
+    const spinbuttons = () =>
+      wrapper.findAll('input').filter((input) => input.attributes('role') === 'spinbutton')
+    expect(spinbuttons()[1]!.attributes('disabled')).toBeDefined()
+
+    pendingConfig.resolve({
+      status: 200,
+      data: { ...configData, backup_max_count: 0 },
+    })
+    await flushPromises()
+
+    expect(spinbuttons()[1]!.attributes('disabled')).toBeUndefined()
+    expect(spinbuttons()[1]!.attributes('aria-valuemin')).toBe('0')
+    expect(spinbuttons()[1]!.attributes('aria-valuemax')).toBe('1000')
+    expect((spinbuttons()[1]!.element as HTMLInputElement).value).toBe('0')
+
+    // 直接保存原 0（不限制）配置时不应被控件钳位为 1
+    await click(wrapper, '保存配置')
+    expect(submittedPayloads[0]?.backup_max_count).toBe(0)
+
+    await spinbuttons()[1]!.setValue('1000')
+    await spinbuttons()[1]!.trigger('change')
+    expect((spinbuttons()[1]!.element as HTMLInputElement).value).toBe('1000')
+
+    currentSaveResolver = () => pendingSave.promise
+    await wrapper
+      .findAll('button')
+      .find((btn) => btn.text() === '保存配置')!
+      .trigger('click')
+    expect(spinbuttons()[1]!.attributes('disabled')).toBeDefined()
+
+    pendingSave.resolve({ status: 200, message: '', data: null })
+    await flushPromises()
+    expect(submittedPayloads[1]?.backup_max_count).toBe(1000)
+    expect(spinbuttons()[1]!.attributes('disabled')).toBeUndefined()
+  })
+
+  it('备份设置清空保留天数或最大备份数时拦截提交并保留未保存状态，合法 0 可正常保存', async () => {
+    const { wrapper, reply, adapter } = await setup(AppBackupSettings)
+    const numberInputs = wrapper.findAllComponents(ElInputNumber)
+    expect(numberInputs).toHaveLength(2)
+    expect(numberInputs[0]!.props('precision')).toBe(0)
+    expect(numberInputs[1]!.props('precision')).toBe(0)
+
+    const spinbuttons = wrapper
+      .findAll('input')
+      .filter((input) => input.attributes('role') === 'spinbutton')
+    expect(spinbuttons).toHaveLength(2)
+    const [retentionInput, maxCountInput] = spinbuttons
+
+    // 清空保留天数（变为 null）应阻止保存并保留脏状态
+    await retentionInput!.setValue('')
+    await retentionInput!.trigger('change')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+    await click(wrapper, '保存配置')
+    expect(reply).not.toHaveBeenCalled()
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存备份配置失败',
+        message: '保留天数必须是 1 到 365 的整数',
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(ElNotification.success).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    // 恢复保留天数并清空最大备份数（变为 null）也应阻止保存并保留脏状态
+    vi.mocked(ElNotification.error).mockClear()
+    await retentionInput!.setValue('7')
+    await retentionInput!.trigger('change')
+    await maxCountInput!.setValue('')
+    await maxCountInput!.trigger('change')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+    await click(wrapper, '保存配置')
+    expect(reply).not.toHaveBeenCalled()
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存备份配置失败',
+        message: '最大备份数必须是 0 到 1000 的整数',
+        duration: 0,
+        position: 'top-right',
+        showClose: true,
+      }),
+    )
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    // 填入合法 0（不限制）后可正常保存并清除脏状态
+    await maxCountInput!.setValue('0')
+    await maxCountInput!.trigger('change')
+    await click(wrapper, '保存配置')
+    expect(reply).toHaveBeenCalledTimes(1)
+    const putCall = adapter.mock.calls.find(([config]) => config.method === 'put')?.[0]
+    expect(JSON.parse(putCall.data as string)).toEqual(
+      expect.objectContaining({
+        backup_retention: 7,
+        backup_max_count: 0,
+      }),
+    )
+    expect(ElNotification.success).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+  })
+
+  it('备份设置保存前 JS 校验拒绝空值、非整数与越界输入并保留脏状态', async () => {
+    const put = vi
+      .fn()
+      .mockResolvedValue({ data: { status: 200, message: '', data: null }, status: 200 })
+    const get = vi.fn(async (url: string) => {
+      if (url.endsWith('/config')) return { data: { status: 200, data: configData }, status: 200 }
+      return { data: { status: 200, data: ['2026-07-30 03:00:00'] }, status: 200 }
+    })
+
+    const wrapper = mount(AppBackupSettings, {
+      global: {
+        provide: { [httpKey]: { get, put } as unknown as AxiosInstance },
+        stubs: {
+          PageHeader: true,
+          ElInputNumber: {
+            name: 'ElInputNumber',
+            props: ['modelValue', 'min', 'max', 'precision'],
+            emits: ['update:modelValue'],
+            template: '<input type="number" :value="modelValue ?? \'\'" />',
+          },
+        },
+      },
+    })
+    await flushPromises()
+
+    const [retentionInput, maxCountInput] = wrapper.findAllComponents({ name: 'ElInputNumber' })
+    const cases: Array<{ index: 0 | 1; value: number | null; expectedMessage: string }> = [
+      { index: 0, value: null, expectedMessage: '保留天数必须是 1 到 365 的整数' },
+      { index: 0, value: 1.5, expectedMessage: '保留天数必须是 1 到 365 的整数' },
+      { index: 0, value: 0, expectedMessage: '保留天数必须是 1 到 365 的整数' },
+      { index: 0, value: 366, expectedMessage: '保留天数必须是 1 到 365 的整数' },
+      { index: 1, value: null, expectedMessage: '最大备份数必须是 0 到 1000 的整数' },
+      { index: 1, value: 2.5, expectedMessage: '最大备份数必须是 0 到 1000 的整数' },
+      { index: 1, value: -1, expectedMessage: '最大备份数必须是 0 到 1000 的整数' },
+      { index: 1, value: 1001, expectedMessage: '最大备份数必须是 0 到 1000 的整数' },
+    ]
+    const inputs = [retentionInput!, maxCountInput!]
+
+    for (const { index, value, expectedMessage } of cases) {
+      retentionInput!.vm.$emit('update:modelValue', 7)
+      maxCountInput!.vm.$emit('update:modelValue', 10)
+      await nextTick()
+
+      vi.mocked(ElNotification.error).mockClear()
+      inputs[index]!.vm.$emit('update:modelValue', value)
+      await nextTick()
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+      await click(wrapper, '保存配置')
+      expect(put).not.toHaveBeenCalled()
+      expect(ElNotification.error).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '保存备份配置失败',
+          message: expectedMessage,
+          duration: 0,
+          position: 'top-right',
+          showClose: true,
+        }),
+      )
+      expect(ElNotification.success).not.toHaveBeenCalled()
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+    }
+
+    // 改为合法 0 后应正常提交并清除脏状态
+    retentionInput!.vm.$emit('update:modelValue', 7)
+    maxCountInput!.vm.$emit('update:modelValue', 0)
+    await nextTick()
+    await click(wrapper, '保存配置')
+    expect(put).toHaveBeenCalledExactlyOnceWith(
+      '/api/backup/config',
+      expect.objectContaining({ backup_retention: 7, backup_max_count: 0 }),
+    )
+    expect(ElNotification.success).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
   })
 
   it('加载与默认值不同的 Cron 时只查询一次下次执行时间', async () => {

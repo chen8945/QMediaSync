@@ -9,7 +9,13 @@
       class="backup-notice-alert"
     />
 
-    <el-form :model="configForm" hide-required-asterisk class="backup-form" @submit.prevent>
+    <el-form
+      :model="configForm"
+      :disabled="configLoading || configSaving"
+      hide-required-asterisk
+      class="backup-form"
+      @submit.prevent
+    >
       <SettingSection title="自动备份策略" description="控制定时备份计划及历史备份的保留上限">
         <SettingRow
           label="启用自动备份"
@@ -51,8 +57,9 @@
           <div class="setting-number-control">
             <el-input-number
               v-model="configForm.backup_retention"
-              :min="1"
-              :max="365"
+              :min="BACKUP_LIMITS.retention.min"
+              :max="BACKUP_LIMITS.retention.max"
+              :precision="0"
               controls-position="right"
               class="setting-number-input qms-tabular"
             />
@@ -64,13 +71,14 @@
           label="最大备份数"
           prop="backup_max_count"
           required
-          description="达到上限时会删除较早的自动备份，范围 1 到 100 个。"
+          description="达到上限时会删除较早的自动备份，0 表示不限制，范围 0 到 1000 个。"
         >
           <div class="setting-number-control">
             <el-input-number
               v-model="configForm.backup_max_count"
-              :min="1"
-              :max="100"
+              :min="BACKUP_LIMITS.maxCount.min"
+              :max="BACKUP_LIMITS.maxCount.max"
+              :precision="0"
               controls-position="right"
               class="setting-number-input qms-tabular"
             />
@@ -145,12 +153,27 @@ const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['backu
 const http = useHttpClient()
 const { isMobile } = useDeviceType()
 
-const configForm = reactive({
-  backup_enabled: 1 as 0 | 1,
+type OptionalNumber = number | null | undefined
+
+const BACKUP_LIMITS = {
+  retention: { min: 1, max: 365 },
+  maxCount: { min: 0, max: 1000 },
+} as const
+
+interface BackupConfigForm {
+  backup_enabled: 0 | 1
+  backup_cron: string
+  backup_retention: OptionalNumber
+  backup_max_count: OptionalNumber
+  backup_compress: 0 | 1
+}
+
+const configForm = reactive<BackupConfigForm>({
+  backup_enabled: 1,
   backup_cron: '0 3 * * *',
   backup_retention: 7,
   backup_max_count: 10,
-  backup_compress: 1 as 0 | 1,
+  backup_compress: 1,
 })
 
 const configLoading = ref(false)
@@ -229,11 +252,62 @@ const loadBackupConfig = async () => {
   }
 }
 
+const validateIntegerField = (
+  label: string,
+  value: OptionalNumber,
+  min: number,
+  max: number,
+): string | null => {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    return `${label}必须是 ${min} 到 ${max} 的整数`
+  }
+  return null
+}
+
+const buildValidatedPayload = (): { payload: backupAPI.BackupConfigInput } | { error: string } => {
+  const error =
+    validateIntegerField(
+      '保留天数',
+      configForm.backup_retention,
+      BACKUP_LIMITS.retention.min,
+      BACKUP_LIMITS.retention.max,
+    ) ??
+    validateIntegerField(
+      '最大备份数',
+      configForm.backup_max_count,
+      BACKUP_LIMITS.maxCount.min,
+      BACKUP_LIMITS.maxCount.max,
+    )
+
+  if (error) {
+    return { error }
+  }
+
+  return {
+    payload: {
+      backup_enabled: configForm.backup_enabled,
+      backup_cron: configForm.backup_cron,
+      backup_retention: configForm.backup_retention as number,
+      backup_max_count: configForm.backup_max_count as number,
+      backup_compress: configForm.backup_compress,
+    },
+  }
+}
+
 const saveConfig = async () => {
   if (!configLoaded.value || configLoading.value || configSaving.value) return
+  const validated = buildValidatedPayload()
+  if ('error' in validated) {
+    notify({
+      title: '保存备份配置失败',
+      type: 'error',
+      description: validated.error,
+    })
+    return
+  }
   configSaving.value = true
   close()
-  const savedSnapshot = cloneSettingsValue(configForm)
+  const savedSnapshot = cloneSettingsValue(validated.payload)
   try {
     const result = await backupAPI.saveBackupConfig(http, savedSnapshot)
     if (!isActive()) return

@@ -171,7 +171,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
+import { ref, reactive, computed, onMounted, useTemplateRef } from 'vue'
 import { ElMessageBox, type FormInstance } from 'element-plus'
 import {
   deleteScrapeCategory,
@@ -204,7 +204,6 @@ const editingType = ref<'movie' | 'tvshow'>('movie')
 const submitting = ref(false)
 const deletingId = ref<string | null>(null)
 let confirmingDelete = false
-let mounted = true
 const categoriesRequestGate = useActiveRequestGate()
 const formRef = useTemplateRef<FormInstance>('formRef')
 const http = useHttpClient()
@@ -294,7 +293,7 @@ const handleTabChange = () => {
 }
 
 const reportError = (error: unknown, fallbackMessage: string, refreshAfterSuccess = false) => {
-  if (!mounted) return
+  if (!categoriesRequestGate.isActive()) return
   const messagePrefix = refreshAfterSuccess ? '操作已成功，但刷新分类列表失败' : undefined
   notifyHttpError(error, fallbackMessage, {
     fallbackMessage: messagePrefix ?? fallbackMessage,
@@ -306,10 +305,10 @@ const reportError = (error: unknown, fallbackMessage: string, refreshAfterSucces
 const loadLanguages = async () => {
   try {
     const data = await fetchScrapeLanguages(http)
-    if (!mounted) return
+    if (!categoriesRequestGate.isActive()) return
     languages.value = data
   } catch (error) {
-    if (!mounted) return
+    if (!categoriesRequestGate.isActive()) return
     reportError(error, '加载语言列表失败')
   }
 }
@@ -317,10 +316,10 @@ const loadLanguages = async () => {
 const loadCountries = async () => {
   try {
     const data = await fetchScrapeCountries(http)
-    if (!mounted) return
+    if (!categoriesRequestGate.isActive()) return
     countries.value = data
   } catch (error) {
-    if (!mounted) return
+    if (!categoriesRequestGate.isActive()) return
     reportError(error, '加载国家列表失败')
   }
 }
@@ -328,10 +327,10 @@ const loadCountries = async () => {
 const loadMovieGenres = async () => {
   try {
     const data = await fetchScrapeGenres(http, 'movie')
-    if (!mounted) return
+    if (!categoriesRequestGate.isActive()) return
     movieGenres.value = data
   } catch (error) {
-    if (!mounted) return
+    if (!categoriesRequestGate.isActive()) return
     reportError(error, '加载电影类别失败')
   }
 }
@@ -339,16 +338,16 @@ const loadMovieGenres = async () => {
 const loadTvshowGenres = async () => {
   try {
     const data = await fetchScrapeGenres(http, 'tvshow')
-    if (!mounted) return
+    if (!categoriesRequestGate.isActive()) return
     tvshowGenres.value = data
   } catch (error) {
-    if (!mounted) return
+    if (!categoriesRequestGate.isActive()) return
     reportError(error, '加载电视剧类别失败')
   }
 }
 
 const loadCategories = async (refreshAfterSuccess = false) => {
-  if (!mounted) return
+  if (!categoriesRequestGate.isActive()) return
   const requestId = categoriesRequestGate.next()
   const type = activeTab.value
   try {
@@ -404,7 +403,7 @@ const handleEdit = (type: 'movie' | 'tvshow', row: ScrapeCategory) => {
 
 const handleDelete = async (type: 'movie' | 'tvshow', id: number) => {
   const key = getDeletingKey(type, id)
-  if (!mounted || confirmingDelete || deletingId.value !== null) return
+  if (!categoriesRequestGate.isActive() || confirmingDelete || deletingId.value !== null) return
 
   try {
     confirmingDelete = true
@@ -414,23 +413,23 @@ const handleDelete = async (type: 'movie' | 'tvshow', id: number) => {
       type: 'warning',
     })
     confirmingDelete = false
-    if (!mounted) return
+    if (!categoriesRequestGate.isActive()) return
 
     if (deletingId.value !== null) return
     deletingId.value = key
 
     const result = await deleteScrapeCategory(http, type, id)
-    if (!mounted) return
+    if (!categoriesRequestGate.isActive()) return
     showOperationResult(result, '删除成功', { includeFallbackWithWarnings: false })
     await loadCategories(true)
   } catch (error: unknown) {
-    if (!mounted) return
+    if (!categoriesRequestGate.isActive()) return
     if (!isMessageBoxCancelError(error)) {
       reportError(error, '删除分类失败')
     }
   } finally {
     confirmingDelete = false
-    if (mounted && deletingId.value === key) {
+    if (categoriesRequestGate.isActive() && deletingId.value === key) {
       deletingId.value = null
     }
   }
@@ -454,14 +453,15 @@ const handleDialogClose = () => {
 }
 
 const handleSubmit = async () => {
-  if (!mounted || submitting.value || !formRef.value) return
+  if (!categoriesRequestGate.isActive() || submitting.value || !formRef.value) return
 
   const action = dialogType.value === 'add' ? '添加' : '编辑'
   submitting.value = true
+  let saved = false
   try {
     // 表单校验失败由字段自身展示，避免把校验对象作为请求错误处理。
     if (!(await formRef.value.validate().catch(() => false))) return
-    if (!mounted) return
+    if (!categoriesRequestGate.isActive()) return
 
     const payload: ScrapeCategory = {
       id: dialogType.value === 'add' ? 0 : formData.id,
@@ -476,17 +476,20 @@ const handleSubmit = async () => {
     }
 
     const result = await saveScrapeCategory(http, editingType.value, payload)
-    if (!mounted) return
+    if (!categoriesRequestGate.isActive()) return
     showOperationResult(result, `${action}成功`, { includeFallbackWithWarnings: false })
-    dialogVisible.value = false
-    await loadCategories(true)
+    saved = true
   } catch (error: unknown) {
-    if (!mounted) return
+    if (!categoriesRequestGate.isActive()) return
     reportError(error, `${action}分类失败`)
   } finally {
-    if (mounted) {
+    if (categoriesRequestGate.isActive()) {
       submitting.value = false
     }
+  }
+  if (saved && categoriesRequestGate.isActive()) {
+    dialogVisible.value = false
+    await loadCategories(true)
   }
 }
 
@@ -499,10 +502,6 @@ onMounted(async () => {
     loadTvshowGenres(),
     loadCategories(),
   ])
-})
-
-onBeforeUnmount(() => {
-  mounted = false
 })
 </script>
 
@@ -595,7 +594,7 @@ onBeforeUnmount(() => {
 
 .text-muted {
   font-size: 12.5px;
-  color: var(--qms-text-muted);
+  color: var(--qms-text-secondary);
 }
 
 @media (max-width: 768px) {

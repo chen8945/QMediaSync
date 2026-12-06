@@ -538,6 +538,12 @@ describe('两步验证设置', () => {
       await flushPromises()
       expect(submitBtn().classes()).toContain('is-loading')
       expect(submitBtn().attributes('disabled')).toBeDefined()
+      if (action === 'disable') {
+        expect(wrapper.get('input[placeholder="当前密码"]').attributes('disabled')).toBeDefined()
+        expect(
+          wrapper.get('input[placeholder="当前动态验证码"]').attributes('disabled'),
+        ).toBeDefined()
+      }
 
       // 再次点击（含组件事件重入）均不会发出第二次 POST
       await submitBtn().trigger('click')

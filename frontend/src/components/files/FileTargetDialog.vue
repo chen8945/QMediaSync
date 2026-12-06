@@ -6,6 +6,7 @@
     destroy-on-close
     :close-on-click-modal="false"
     :close-on-press-escape="!loading"
+    :show-close="!loading"
     :before-close="handleBeforeClose"
     @update:model-value="handleVisibleUpdate"
     @closed="emit('closed')"

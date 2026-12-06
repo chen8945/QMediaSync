@@ -39,15 +39,20 @@ const defaultOptions = computed<V115AppSelectOption[]>(() => [
   ...featuredBuiltInAppIDs,
 ])
 const defaultOptionValues = computed(() => new Set(defaultOptions.value.map((item) => item.value)))
-const remoteOptions = computed<V115AppSelectOption[]>(() =>
-  items.value
-    .filter((item) => item.deprecated !== true)
-    .map((item) => ({
+const remoteOptions = computed<V115AppSelectOption[]>(() => {
+  const seen = new Set<string>()
+  const options: V115AppSelectOption[] = []
+  for (const item of items.value) {
+    if (item.deprecated === true || seen.has(item.app_id)) continue
+    seen.add(item.app_id)
+    options.push({
       label: item.display_name || item.app_name,
       value: item.app_id,
       appName: item.app_name,
-    })),
-)
+    })
+  }
+  return options
+})
 const defaultRemoteOptions = computed(() =>
   remoteOptions.value.filter((item) => !defaultOptionValues.value.has(item.value)),
 )
@@ -78,11 +83,8 @@ const renderedOptions = computed(() =>
 )
 const loadingStatusText = computed(() => (loadingMode.value === 'search' ? '搜索中…' : '加载中…'))
 const visibleRemoteCount = computed(() => {
-  if (keyword.value.trim()) {
+  if (keyword.value.trim() || showDefaultRemoteOptions.value) {
     return remoteOptions.value.length
-  }
-  if (showDefaultRemoteOptions.value) {
-    return defaultRemoteOptions.value.length
   }
   return 0
 })
@@ -99,15 +101,16 @@ const showDropdownFooter = computed(() => Boolean(showLoadMoreButton.value || re
 const selectedValue = computed({
   get: () => selectedQrApp.value.appId,
   set: (value) => {
+    const nextValue = typeof value === 'string' ? value : ''
     const option = [
       ...defaultOptions.value,
       ...remoteOptions.value,
       ...settledOptions.value,
       customOption,
-    ].find((item) => item.value === value)
+    ].find((item) => item.value === nextValue)
     selectedQrApp.value = {
-      appId: value,
-      appName: option?.appName || option?.label || value,
+      appId: nextValue,
+      appName: option?.appName || option?.label || nextValue,
     }
   },
 })

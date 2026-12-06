@@ -130,7 +130,7 @@ const { queueStats, queueStatsLoading } = useQueueStats()
 .title-sub {
   margin: 2px 0 0;
   font-size: 12px;
-  color: var(--qms-text-muted, var(--el-text-color-secondary));
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
 .status-badge {

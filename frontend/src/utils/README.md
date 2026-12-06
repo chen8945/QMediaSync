@@ -50,10 +50,13 @@ const { isMobile } = useDeviceType()
 
 同步目录与刮削目录运行状态的展示映射：
 
+- `DirectoryRunStatusRow`
+- `DirectoryRunStatusTone`
 - `getDirectoryRunStatusClass(row)`
+- `getDirectoryRunStatusTone(row)`
 - `getDirectoryRunStatusText(row)`
 
-按 `is_running`（2 运行中 / 1 等待中 / 其他 空闲）返回状态类名或文本；类名对应的卡片样式由各页面自身定义。
+按 `is_running`（2 运行中 / 1 等待中 / 其他 空闲）返回状态类名、`EntityCard` 色调（`'running' | 'waiting' | 'idle'`）或文本；类名对应的卡片样式由各页面自身定义。
 
 ## directoryUploadRules.ts
 
@@ -201,6 +204,13 @@ OAuth 回调参数收集：
 这些函数只把接口已返回的队列字段组织为摘要或展开详情，且省略不适用或空值字段；不修改队列状态、请求、SSE payload 或本地列表。`getQueueRemotePathSummary` 仅接受远端完整路径，历史记录缺失时返回明确的未知路径文案，不会把文件 ID 回退显示为路径。下载与上传摘要函数都会排除不应作为远端身份展示的字段；本地复制上传以“复制到”明确展示本地目标。展开详情使用轻量的纵向标签布局，并按分组独立指定列数：基本信息紧凑排列，上传传输信息优先并列展示大小、阶段和结果，文件信息中的路径独占整行，执行时间包含开始、结束和可计算的耗时。上传信息优先并列展示断点续传、源文件清理和相对监控根目录。上传传输详情 Tooltip 会同时包含续传、分片、目录监控源文件清理信息和实际存在的完整失败原因。
 
 详情将远端目录路径、远端完整路径、远端文件 ID 和 PickCode 分别展示。文件 ID、PickCode、SHA1 / MD5 和覆盖旧文件 ID 只在来源语义成立且值非空时显示；OpenList 可展示可用对象 ID 和明确的哈希，local 与 Emby 不展示远端身份，下载直链和其他隐藏执行字段绝不进入摘要或详情。
+
+## scrapeOptionLabels.ts
+
+刮削目录与刮削记录共用的媒体类型与整理方式展示文案映射：
+
+- `getScrapeMediaTypeLabel(mediaType)`：`movie` → `电影`、`tvshow` → `电视剧`、`other` → `其他`，未知非空值回退原值，空值回退 `其他`。
+- `getScrapeRenameTypeLabel(renameType)`：`move` → `移动`、`copy` → `复制`、`soft_symlink` → `软链接`、`hard_symlink` → `硬链接`、`same` → `不整理`，未知非空值回退原值，空值回退 `其他`。
 
 ## settingsFeedback.ts
 

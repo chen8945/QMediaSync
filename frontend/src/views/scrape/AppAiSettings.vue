@@ -350,8 +350,4 @@ async function testConnection() {
 .security-content {
   margin-top: 20px;
 }
-
-.warning-section :deep(.el-alert) {
-  border-radius: var(--qms-radius-inner);
-}
 </style>

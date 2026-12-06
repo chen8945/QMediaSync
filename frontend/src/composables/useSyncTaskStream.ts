@@ -41,6 +41,8 @@ export function useSyncTaskStream(
   const source = shallowRef<EventSource | null>(null)
   let unregisterSource: (() => void) | null = null
   let pollTimer: ReturnType<typeof setInterval> | null = null
+  let activePolling: { currentID: number; generation: number } | null = null
+  let visibilityListenerAttached = false
   let revision = 0
   let sequence = 0
   let taskController: AbortController | null = null
@@ -53,9 +55,15 @@ export function useSyncTaskStream(
   const isRunning = computed(() => task.value?.status === 0 || task.value?.status === 1)
 
   const clearPolling = () => {
-    if (!pollTimer) return
-    clearInterval(pollTimer)
-    pollTimer = null
+    activePolling = null
+    if (pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+    if (visibilityListenerAttached && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      visibilityListenerAttached = false
+    }
   }
 
   const closeSource = (currentSource = source.value) => {
@@ -181,7 +189,10 @@ export function useSyncTaskStream(
       errorMessage.value = ''
       terminal.value = isSyncTaskStreamTerminal(nextTask)
       loading.value = false
-      if (terminal.value) clearPolling()
+      if (terminal.value) {
+        clearPolling()
+        closeSource()
+      }
     } catch (error) {
       if (
         controller.signal.aborted ||
@@ -210,16 +221,47 @@ export function useSyncTaskStream(
   const startFallbackPolling = (currentID: number) => {
     clearPolling()
     const generation = fallbackGeneration
+    activePolling = { currentID, generation }
+    if (!visibilityListenerAttached && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+      visibilityListenerAttached = true
+    }
+    if (typeof document !== 'undefined' && document.hidden) return
     void loadFallbackTask(currentID, generation).then(() => {
-      // 非终态且未因认证/权限/不存在终止时继续按间隔轮询，即使首包失败 task 仍为空。
+      // 非终态、未因认证/权限/不存在终止且页面可见时继续按间隔轮询，即使首包失败 task 仍为空。
       if (
+        activePolling?.currentID === currentID &&
+        activePolling.generation === generation &&
         generation === fallbackGeneration &&
         !terminal.value &&
-        Number(toValue(syncId)) === currentID
+        Number(toValue(syncId)) === currentID &&
+        !(typeof document !== 'undefined' && document.hidden)
       ) {
+        if (pollTimer) clearInterval(pollTimer)
         pollTimer = setInterval(() => void loadFallbackTask(currentID, generation), 5000)
       }
     })
+  }
+
+  function handleVisibilityChange() {
+    if (!activePolling) return
+    const { currentID, generation } = activePolling
+    if (
+      generation !== fallbackGeneration ||
+      terminal.value ||
+      Number(toValue(syncId)) !== currentID
+    ) {
+      clearPolling()
+      return
+    }
+    if (typeof document !== 'undefined' && document.hidden) {
+      if (pollTimer) {
+        clearInterval(pollTimer)
+        pollTimer = null
+      }
+      return
+    }
+    startFallbackPolling(currentID)
   }
 
   const connect = () => {
@@ -251,6 +293,10 @@ export function useSyncTaskStream(
     currentSource.onerror = (event) => {
       if ('data' in event) return
       if (source.value !== currentSource) return
+      if (terminal.value) {
+        closeSource(currentSource)
+        return
+      }
       // CLOSED 表示浏览器不会再自动重连，改用与不支持 SSE 时相同的降级轮询。
       if (currentSource.readyState === EventSource.CLOSED) {
         closeSource(currentSource)

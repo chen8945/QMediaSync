@@ -1098,4 +1098,135 @@ describe('DirectorySelector', () => {
     expect(reopenedCancel.disabled).toBe(false)
     expect(reopenedDialog.querySelector('.el-dialog__headerbtn')).not.toBeNull()
   })
+
+  it('新建文件夹关闭弹窗后的刷新窗口内禁用面包屑、树节点、取消与选择，刷新结束后恢复', async () => {
+    vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
+    const parent = { id: 'parent', name: '父目录', path: '/parent' }
+    const other = { id: 'other', name: '其他目录', path: '/other' }
+    const createdDirectory = { id: 'created', name: '新建目录', path: '/parent/created' }
+    const pendingPostCreateRefresh = createDeferred<{
+      status: number
+      data: { status: number; data: (typeof createdDirectory)[] }
+    }>()
+    const get = vi.fn(
+      (_url: string, { params }: { params: { parent_id: string; refresh?: number } }) => {
+        if (params.parent_id === '') {
+          return Promise.resolve({ data: { status: 200, data: [parent, other] }, status: 200 })
+        }
+        if (params.parent_id === 'parent' && params.refresh) {
+          return pendingPostCreateRefresh.promise
+        }
+        return Promise.resolve({ data: { status: 200, data: [] }, status: 200 })
+      },
+    )
+    const post = vi
+      .fn()
+      .mockResolvedValue({ data: { status: 200, data: createdDirectory }, status: 200 })
+    const wrapper = mountSelector(get, {}, post)
+
+    await flushPromises()
+    await wrapper.findAll('[role="treeitem"]')[0]!.trigger('click')
+    await flushPromises()
+
+    const createButton = wrapper
+      .findAllComponents(ElButton)
+      .find((button) => button.text().includes('新建文件夹'))!
+    await createButton.trigger('click')
+    await flushPromises()
+
+    const dialog = Array.from(document.body.querySelectorAll<HTMLElement>('.el-dialog')).at(-1)!
+    const input = dialog.querySelector<HTMLInputElement>('.el-input__inner')!
+    input.value = '新建目录'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    Array.from(dialog.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('确定'))!
+      .click()
+    await flushPromises()
+    await flushPromises()
+
+    const breadcrumbBtn = wrapper.get('[data-testid="directory-breadcrumb-parent"]')
+    const cancelBtn = wrapper.findAll('button').find((button) => button.text().trim() === '取消')!
+    const selectBtn = wrapper.findAll('button').find((button) => button.text().trim() === '选择')!
+
+    expect(breadcrumbBtn.attributes('disabled')).toBeDefined()
+    expect(wrapper.findAll('[role="treeitem"]')[1]!.attributes('aria-disabled')).toBe('true')
+    expect(cancelBtn.attributes('disabled')).toBeDefined()
+    expect(selectBtn.attributes('disabled')).toBeDefined()
+
+    const emittedBefore = (wrapper.emitted('update:modelValue') || []).length
+    await wrapper.findAll('[role="treeitem"]')[1]!.trigger('click')
+    await cancelBtn.trigger('click')
+    await selectBtn.trigger('click')
+    expect(wrapper.emitted('update:modelValue') || []).toHaveLength(emittedBefore)
+    expect(wrapper.emitted('cancel')).toBeUndefined()
+    expect(wrapper.emitted('select')).toBeUndefined()
+
+    pendingPostCreateRefresh.resolve({
+      data: { status: 200, data: [createdDirectory] },
+      status: 200,
+    })
+    await flushPromises()
+
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toMatchObject(createdDirectory)
+    expect(breadcrumbBtn.attributes('disabled')).toBeUndefined()
+    expect(cancelBtn.attributes('disabled')).toBeUndefined()
+    expect(selectBtn.attributes('disabled')).toBeUndefined()
+  })
+
+  it('受限根目录新建成功后刷新前使此前根目录请求失效，迟到旧响应不得覆盖新目录', async () => {
+    vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
+    const createdDirectory = { id: 'created', name: '新建目录', path: '/source/created' }
+    const staleDirectory = { id: 'stale', name: '过期目录', path: '/source/stale' }
+    const pendingPostCreateRefresh = createDeferred<{
+      status: number
+      data: { status: number; data: (typeof createdDirectory)[] }
+    }>()
+    let refreshCallCount = 0
+    const get = vi.fn((_url: string, { params }: { params: { refresh?: number } }) => {
+      if (params.refresh) {
+        refreshCallCount += 1
+        return pendingPostCreateRefresh.promise
+      }
+      return Promise.resolve({ data: { status: 200, data: [] }, status: 200 })
+    })
+    const post = vi
+      .fn()
+      .mockResolvedValue({ data: { status: 200, data: createdDirectory }, status: 200 })
+    const wrapper = mountSelector(get, { rootId: 'source-root', rootPath: '/source' }, post)
+
+    await flushPromises()
+
+    const createButton = wrapper
+      .findAllComponents(ElButton)
+      .find((button) => button.text().includes('新建文件夹'))!
+    await createButton.trigger('click')
+    await flushPromises()
+
+    const dialog = Array.from(document.body.querySelectorAll<HTMLElement>('.el-dialog')).at(-1)!
+    const input = dialog.querySelector<HTMLInputElement>('.el-input__inner')!
+    input.value = '新建目录'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    Array.from(dialog.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('确定'))!
+      .click()
+    await flushPromises()
+    await flushPromises()
+
+    expect(refreshCallCount).toBe(1)
+
+    // 切换上下文（触发新根目录加载并使在途新建刷新失效）后，迟到的旧刷新不得回写且 createLoading 正常复位
+    const nextRootDir = { id: 'next-root-dir', name: '新根子目录', path: '/next/dir' }
+    get.mockResolvedValueOnce({ data: { status: 200, data: [nextRootDir] }, status: 200 })
+    await wrapper.setProps({ rootId: 'next-root', rootPath: '/next' })
+    await flushPromises()
+
+    pendingPostCreateRefresh.resolve({ data: { status: 200, data: [staleDirectory] }, status: 200 })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('新根子目录')
+    expect(wrapper.text()).not.toContain('过期目录')
+    expect(createButton.attributes('disabled')).toBeUndefined()
+  })
 })

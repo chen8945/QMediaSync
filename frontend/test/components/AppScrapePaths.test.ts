@@ -1121,4 +1121,52 @@ describe('刮削目录列表', () => {
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
   })
+
+  it('列表全量刷新替换行对象后仍保留按 ID 索引的定时切换锁并在失败时回滚当前行，仅刮削整理方式显示不整理', async () => {
+    const cronDeferred = createDeferred<void>()
+    const http = createHTTP({
+      ...directory,
+      scrape_type: 'only_scrape',
+      rename_type: 'same',
+      enable_cron: false,
+    })
+    http.post.mockImplementationOnce(async () => {
+      await cronDeferred.promise
+      throw failure(500, '切换定时任务失败')
+    })
+    const wrapper = await mountPage(AppScrapePathes, http)
+
+    expect(wrapper.text()).toContain('不整理')
+
+    const cronSwitch = () => wrapper.getComponent(ElSwitch)
+    await cronSwitch().get('[role="switch"]').trigger('click')
+    await flushPromises()
+    expect(cronSwitch().props('loading')).toBe(true)
+
+    // 并发全量快照刷新替换行对象（模拟重连返回最新快照且 enable_cron 仍为 true/新对象）
+    http.get.mockResolvedValueOnce(
+      success([
+        {
+          ...directory,
+          scrape_type: 'only_scrape',
+          rename_type: 'same',
+          enable_cron: true,
+        },
+      ]),
+    )
+    realtimeListeners.get('scraper_task_start')?.onReconnect?.()
+    await flushPromises()
+
+    // 行级锁应按 ID 保持，不因列表刷新而丢失或允许重复提交
+    expect(cronSwitch().props('loading')).toBe(true)
+    await cronSwitch().get('[role="switch"]').trigger('click')
+    await flushPromises()
+    expect(http.post.mock.calls.filter(([url]) => url.endsWith('/toggle-cron'))).toHaveLength(1)
+
+    // 失败时按 ID 定位当前列表行回滚开关并释放锁
+    cronDeferred.resolve()
+    await flushPromises()
+    expect(cronSwitch().props('loading')).toBe(false)
+    expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('false')
+  })
 })

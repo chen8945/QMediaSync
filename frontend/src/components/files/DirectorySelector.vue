@@ -7,7 +7,7 @@
           <button
             type="button"
             class="breadcrumb-button"
-            :disabled="loading || submitting"
+            :disabled="loading || createLoading || submitting"
             :data-testid="`directory-breadcrumb-${node.id}`"
             @click="handleBreadcrumbNavigate(node)"
           >
@@ -62,7 +62,7 @@
             :selected-id="selectedDir?.id"
             :source-type="sourceType"
             :account-id="accountId"
-            :disabled="loading || submitting"
+            :disabled="loading || createLoading || submitting"
             @select="handleNodeSelect"
             @toggle="handleToggle"
             @retry="retryNode"
@@ -79,11 +79,11 @@
         >新建文件夹</el-button
       >
       <div class="footer-actions-right">
-        <el-button :disabled="submitting" @click="handleCancel">取消</el-button>
+        <el-button :disabled="createLoading || submitting" @click="handleCancel">取消</el-button>
         <el-button
           type="primary"
           :loading="submitting"
-          :disabled="!selectedDir || loading || submitting"
+          :disabled="!selectedDir || loading || createLoading || submitting"
           @click="handleButtonSelect"
           >选择</el-button
         >
@@ -247,6 +247,7 @@ function invalidateRequests() {
 
 const showCreateDialog = ref(false)
 const createLoading = ref(false)
+let createToken = 0
 const createFormRef = useTemplateRef<FormInstance>('createFormRef')
 const createForm = ref({ name: '' })
 const createRules = ref<FormRules>({
@@ -472,7 +473,7 @@ const handleSortChange = (value: BrowseSortValue) => {
 }
 
 const handleToggle = async (node: TreeNodeData) => {
-  if (loading.value || props.submitting || node.isLeaf) return
+  if (loading.value || createLoading.value || props.submitting || node.isLeaf) return
 
   if (node.expanded) {
     node.expanded = false
@@ -487,12 +488,12 @@ const handleToggle = async (node: TreeNodeData) => {
 }
 
 const handleNodeSelect = (node: TreeNodeData) => {
-  if (loading.value || props.submitting) return
+  if (loading.value || createLoading.value || props.submitting) return
   selectDirectory(node)
 }
 
 const handleBreadcrumbNavigate = (directory: DirInfo) => {
-  if (loading.value || props.submitting) return
+  if (loading.value || createLoading.value || props.submitting) return
   const node = findNode(treeData.value, directory.id)
   if (!node) return
 
@@ -501,24 +502,26 @@ const handleBreadcrumbNavigate = (directory: DirInfo) => {
 }
 
 const retryNode = async (node: TreeNodeData) => {
-  if (loading.value || props.submitting) return
+  if (loading.value || createLoading.value || props.submitting) return
   await loadNodeChildren(node, { force: true })
 }
 
 const handleCancel = () => {
-  if (props.submitting) return
+  if (createLoading.value || props.submitting) return
   resetState()
   emit('cancel')
 }
 
 const handleButtonSelect = () => {
-  if (loading.value || props.submitting || !selectedDir.value) return
+  if (loading.value || createLoading.value || props.submitting || !selectedDir.value) return
 
   emit('select')
   if (props.resetOnSelect) resetState()
 }
 
 const resetState = () => {
+  createToken += 1
+  createLoading.value = false
   selectedDir.value = null
   emit('update:modelValue', null)
   void loadRootDirectories()
@@ -533,6 +536,7 @@ watch(
       selectedDir.value = null
       emit('update:modelValue', null)
       showCreateDialog.value = false
+      createToken += 1
       createLoading.value = false
     }
     void loadRootDirectories()
@@ -578,12 +582,13 @@ const handleCreateDirectory = async () => {
   if (!createFormRef.value || !parent || loading.value || createLoading.value || props.submitting)
     return
 
-  const contextId = latestRootLoadId
+  let activeRootLoadId = latestRootLoadId
+  const token = ++createToken
   try {
     createLoading.value = true
     // 表单校验失败由字段自身展示，避免把校验对象作为请求错误处理。
     if (!(await createFormRef.value.validate().catch(() => false))) return
-    if (disposed || contextId !== latestRootLoadId) return
+    if (disposed || activeRootLoadId !== latestRootLoadId || token !== createToken) return
 
     const result = await createDirectory(http, {
       parent_id: parent.id,
@@ -593,7 +598,7 @@ const handleCreateDirectory = async () => {
       account_id: props.accountId,
     })
 
-    if (disposed || contextId !== latestRootLoadId) return
+    if (disposed || activeRootLoadId !== latestRootLoadId || token !== createToken) return
     const newDirectory = result.data
     showOperationResult(result, '创建文件夹成功')
     showCreateDialog.value = false
@@ -608,24 +613,28 @@ const handleCreateDirectory = async () => {
           notify: false,
           refresh: true,
         })
-        if (!loaded) return
+        if (!loaded || disposed || activeRootLoadId !== latestRootLoadId || token !== createToken)
+          return
         parentNode.expanded = !parentNode.isLeaf
       } else if (parent.id === props.rootId) {
+        invalidateRequests()
+        activeRootLoadId = latestRootLoadId
         const directories = await requestDirectories(props.rootId, props.rootPath, true)
-        if (disposed || contextId !== latestRootLoadId) return
+        if (disposed || activeRootLoadId !== latestRootLoadId || token !== createToken) return
         treeData.value = directories.map(createNode)
       }
       const createdNode = findNode(treeData.value, newDirectory.id)
       if (createdNode) selectDirectory(createdNode)
     } catch (error) {
-      if (!disposed && contextId === latestRootLoadId) {
+      if (!disposed && activeRootLoadId === latestRootLoadId && token === createToken) {
         reportDirectoryError(error, '文件夹已创建，但刷新目录失败，请点击刷新重试', true)
       }
     }
   } catch (error) {
-    if (!disposed && contextId === latestRootLoadId) reportDirectoryError(error, '创建文件夹失败')
+    if (!disposed && activeRootLoadId === latestRootLoadId && token === createToken)
+      reportDirectoryError(error, '创建文件夹失败')
   } finally {
-    if (contextId === latestRootLoadId) createLoading.value = false
+    if (token === createToken) createLoading.value = false
   }
 }
 

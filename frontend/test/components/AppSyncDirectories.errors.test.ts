@@ -787,6 +787,346 @@ describe('同步目录列表请求行为', () => {
     expect(statusCalls.at(-1)?.[0].params).toEqual({ page: 1, page_size: 9999 })
     expect(wrapper.findAllComponents(EntityCard)[1]!.props('statusTone')).toBe('running')
   })
+
+  it.each(['start', 'sse-is-running', 'sse-status'] as const)(
+    '在途 updatePathesStatus 旧快照在 %s 更新目录 B 运行态后被废弃，并补发一次刷新收敛目录 A',
+    async (source) => {
+      const { wrapper, getReply, reply, act } = await mountDirectories(0, [12, 13])
+      const readsBefore = getReply.mock.calls.length
+      const staleStatus = createDeferred<APIResponse<unknown>>()
+      const followUpStatus = createDeferred<APIResponse<unknown>>()
+      getReply.mockReturnValueOnce(staleStatus.promise).mockReturnValueOnce(followUpStatus.promise)
+
+      // 触发在途的 updatePathesStatus 快照请求（例如目录 A 的传统事件）
+      events.get('strm_sync_task_start')!.update({})
+      await flushPromises()
+      expect(getReply).toHaveBeenCalledTimes(readsBefore + 1)
+
+      const expectedBRunning = source === 'start' ? 1 : 2
+      const expectedBTone = source === 'start' ? 'waiting' : 'running'
+      if (source === 'start') {
+        reply.mockResolvedValueOnce({ status: 200, message: '', data: { is_running: 1 } })
+        await act('增量同步', 1)
+      } else if (source === 'sse-is-running') {
+        events
+          .get('sync_task_updated')!
+          .update({ sync_path_id: 13, sync_id: 1, sequence: 1, is_running: 2 })
+        await flushPromises()
+      } else {
+        events
+          .get('sync_task_updated')!
+          .update({ sync_path_id: 13, sync_id: 1, sequence: 1, status: 1 })
+        await flushPromises()
+      }
+      expect(wrapper.findAllComponents(EntityCard)[1]!.props('statusTone')).toBe(expectedBTone)
+
+      // 晚到的旧快照携带 is_running=0 不得覆盖目录 B，同时 finally 补发一次状态刷新
+      staleStatus.resolve(
+        relationSuccess({
+          list: [
+            { id: 12, is_running: 0 },
+            { id: 13, is_running: 0 },
+          ],
+          total: 2,
+        }),
+      )
+      await flushPromises()
+      expect(wrapper.findAllComponents(EntityCard)[1]!.props('statusTone')).toBe(expectedBTone)
+      expect(getReply).toHaveBeenCalledTimes(readsBefore + 2)
+
+      // 补发快照返回后收敛目录 A 的最新运行态，目录 B 保持不回退
+      followUpStatus.resolve(
+        relationSuccess({
+          list: [
+            { id: 12, is_running: 2 },
+            { id: 13, is_running: expectedBRunning },
+          ],
+          total: 2,
+        }),
+      )
+      await flushPromises()
+      expect(wrapper.findAllComponents(EntityCard)[0]!.props('statusTone')).toBe('running')
+      expect(wrapper.findAllComponents(EntityCard)[1]!.props('statusTone')).toBe(expectedBTone)
+      expect(getReply).toHaveBeenCalledTimes(readsBefore + 2)
+    },
+  )
+
+  it('在途 updatePathesStatus 收到无状态变化的进度事件时，不废弃请求也不触发多余补读', async () => {
+    const { wrapper, getReply } = await mountDirectories(0, [], {
+      customDirectories: [
+        {
+          id: 12,
+          base_cid: 'cid-12',
+          local_path: '/strm/a',
+          remote_path: '/remote/a',
+          source_type: '115',
+          account_id: 1,
+          account_name: 'acc',
+          enable_cron: false,
+          directory_upload_enabled: false,
+          is_running: 0,
+        },
+        {
+          id: 13,
+          base_cid: 'cid-13',
+          local_path: '/strm/b',
+          remote_path: '/remote/b',
+          source_type: '115',
+          account_id: 1,
+          account_name: 'acc',
+          enable_cron: false,
+          directory_upload_enabled: false,
+          is_running: 2,
+        },
+      ],
+    })
+    const readsBefore = getReply.mock.calls.length
+    const inFlightStatus = createDeferred<APIResponse<unknown>>()
+    getReply.mockReturnValueOnce(inFlightStatus.promise)
+
+    events.get('strm_sync_task_start')!.update({})
+    await flushPromises()
+    expect(getReply).toHaveBeenCalledTimes(readsBefore + 1)
+
+    // 目录 13 已处于运行中（is_running=2），连续进度事件不会改变运行态
+    const update = events.get('sync_task_updated')!.update
+    update({ sync_path_id: 13, sync_id: 2, sequence: 1, status: 1 })
+    update({ sync_path_id: 13, sync_id: 2, sequence: 2, is_running: 2 })
+    await flushPromises()
+
+    // 在途快照正常落盘更新目录 12，且不触发额外请求
+    inFlightStatus.resolve(
+      relationSuccess({
+        list: [
+          { id: 12, is_running: 2 },
+          { id: 13, is_running: 2 },
+        ],
+        total: 2,
+      }),
+    )
+    await flushPromises()
+    expect(wrapper.findAllComponents(EntityCard)[0]!.props('statusTone')).toBe('running')
+    expect(wrapper.findAllComponents(EntityCard)[1]!.props('statusTone')).toBe('running')
+    expect(getReply).toHaveBeenCalledTimes(readsBefore + 1)
+  })
+
+  it('loadDirectories 清除待补发的状态刷新标记，被取代的在途状态请求结束时不额外请求', async () => {
+    const { wrapper, getReply } = await mountDirectories(0, [12, 13])
+    const originalGet = getReply.getMockImplementation()!
+    const staleStatus = createDeferred<APIResponse<unknown>>()
+    getReply.mockReturnValueOnce(staleStatus.promise)
+
+    // 先触发在途状态刷新，再由目录 13 的状态变化挂起 statusRefreshPending
+    events.get('strm_sync_task_start')!.update({})
+    await flushPromises()
+    events
+      .get('sync_task_updated')!
+      .update({ sync_path_id: 13, sync_id: 1, sequence: 1, is_running: 2 })
+    await flushPromises()
+
+    // 全量刷新返回最新列表并清除 statusRefreshPending
+    getReply.mockImplementationOnce(async () =>
+      relationSuccess({
+        list: [
+          {
+            id: 12,
+            base_cid: 'root',
+            local_path: '/strm',
+            remote_path: '/remote',
+            source_type: '115',
+            account_id: 1,
+            account_name: 'my-account',
+            enable_cron: false,
+            directory_upload_enabled: true,
+            is_running: 2,
+          },
+          {
+            id: 13,
+            base_cid: 'root',
+            local_path: '/strm',
+            remote_path: '/remote',
+            source_type: '115',
+            account_id: 1,
+            account_name: 'my-account',
+            enable_cron: false,
+            directory_upload_enabled: true,
+            is_running: 2,
+          },
+        ],
+        total: 2,
+      }),
+    )
+    getReply.mockImplementationOnce((url) => originalGet(url))
+    events.get('sync_task_created')!.reconnect!()
+    await flushPromises()
+
+    const readsAfterLoad = getReply.mock.calls.length
+    staleStatus.resolve(
+      relationSuccess({
+        list: [
+          { id: 12, is_running: 0 },
+          { id: 13, is_running: 0 },
+        ],
+        total: 2,
+      }),
+    )
+    await flushPromises()
+
+    expect(wrapper.findAllComponents(EntityCard)[0]!.props('statusTone')).toBe('running')
+    expect(wrapper.findAllComponents(EntityCard)[1]!.props('statusTone')).toBe('running')
+    expect(getReply).toHaveBeenCalledTimes(readsAfterLoad)
+  })
+
+  it('toggleCron 在途期间列表刷新保留 ID 锁并防重入，失败时回滚刷新后的当前行', async () => {
+    const cronDeferred = createDeferred<APIResponse<unknown>>()
+    const { wrapper, getReply, reply } = await mountDirectories(0, [12])
+    const originalGet = getReply.getMockImplementation()!
+
+    reply.mockReturnValueOnce(cronDeferred.promise)
+    await wrapper.getComponent(ElSwitch).get('[role="switch"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.getComponent(ElSwitch).props('loading')).toBe(true)
+    expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('true')
+
+    // 列表全量刷新替换为新行对象（模拟新行仍显示 enable_cron=true）
+    getReply.mockImplementationOnce(async () => ({
+      status: 200,
+      message: '',
+      data: {
+        list: [
+          {
+            id: 12,
+            base_cid: 'root',
+            local_path: '/strm',
+            remote_path: '/remote',
+            source_type: '115',
+            account_id: 1,
+            account_name: 'my-account',
+            enable_cron: true,
+            directory_upload_enabled: true,
+            is_running: 0,
+          },
+        ],
+        total: 1,
+      },
+    }))
+    getReply.mockImplementationOnce((url) => originalGet(url))
+    events.get('sync_task_created')!.reconnect!()
+    await flushPromises()
+
+    // 刷新后的新卡片仍保留 loading 锁并阻止重入
+    const refreshedSwitch = wrapper.getComponent(ElSwitch)
+    expect(refreshedSwitch.props('loading')).toBe(true)
+    refreshedSwitch.vm.$emit('change', false)
+    await flushPromises()
+    expect(reply).toHaveBeenCalledTimes(1)
+
+    // 切换失败后回滚刷新后的实时行对象并释放锁
+    cronDeferred.resolve(relationFailure())
+    await flushPromises()
+    expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('false')
+    expect(wrapper.getComponent(ElSwitch).props('loading')).toBe(false)
+    expect(ElMessage.error).toHaveBeenCalledWith('同步目录操作失败，请稍后重试')
+  })
+
+  it.each(['start', 'stop', 'delete'] as const)(
+    '列表刷新替换行对象期间，%s 在途锁按 ID 保留并继续防重入',
+    async (action) => {
+      const pending = createDeferred<APIResponse<unknown>>()
+      const { wrapper, reply, act, confirmStop, confirmDelete } = await mountDirectories(
+        action === 'stop' ? 2 : 0,
+        [12],
+      )
+      reply.mockReturnValueOnce(pending.promise)
+
+      if (action === 'start') await act('全量同步')
+      else if (action === 'stop') await confirmStop()
+      else await confirmDelete()
+      expect(reply).toHaveBeenCalledTimes(1)
+
+      // 触发列表全量刷新，替换 directories 数组中的所有行对象
+      events.get('sync_task_created')!.reconnect!()
+      await flushPromises()
+
+      if (action === 'start') {
+        const fullBtn = wrapper.get('button[aria-label="全量同步"]')
+        const incBtn = wrapper.get('button[aria-label="增量同步"]')
+        expect(fullBtn.classes()).toContain('is-loading')
+        expect(incBtn.attributes('disabled')).toBeDefined()
+        await fullBtn.trigger('click')
+        await incBtn.trigger('click')
+      } else if (action === 'stop') {
+        const stopBtn = wrapper.get('button[aria-label="停止同步"]')
+        expect(stopBtn.classes()).toContain('is-loading')
+        await stopBtn.trigger('click')
+      } else {
+        const deleteBtn = wrapper.get('button[aria-label="删除同步目录"]')
+        expect(deleteBtn.classes()).toContain('is-loading')
+        expect(deleteBtn.attributes('disabled')).toBeDefined()
+        await deleteBtn.trigger('click')
+      }
+      await flushPromises()
+      expect(reply).toHaveBeenCalledTimes(1)
+
+      pending.resolve(
+        action === 'start'
+          ? { status: 200, message: '', data: { is_running: 0 } }
+          : { status: 200, message: '', data: null },
+      )
+      await flushPromises()
+
+      if (action === 'start') {
+        expect(wrapper.get('button[aria-label="全量同步"]').classes()).not.toContain('is-loading')
+        expect(wrapper.get('button[aria-label="增量同步"]').attributes('disabled')).toBeUndefined()
+      } else if (action === 'stop') {
+        expect(wrapper.get('button[aria-label="停止同步"]').classes()).not.toContain('is-loading')
+      } else {
+        expect(wrapper.get('button[aria-label="删除同步目录"]').classes()).not.toContain(
+          'is-loading',
+        )
+        expect(
+          wrapper.get('button[aria-label="删除同步目录"]').attributes('disabled'),
+        ).toBeUndefined()
+      }
+    },
+  )
+
+  it('目录监控扫描在途期间刷新列表与规则仍按目录 ID 保留锁，结束后释放', async () => {
+    const pending = createDeferred<APIResponse<unknown>>()
+    const { wrapper, getReply, reply, act } = await mountDirectories(0, [12])
+    const ruleReads = () =>
+      getReply.mock.calls.filter(([url]) => url.endsWith('/directory-upload/rules')).length
+    const ruleReadsBefore = ruleReads()
+    reply.mockReturnValueOnce(pending.promise)
+
+    await act('目录监控扫描')
+    expect(reply).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('button[aria-label="目录监控扫描"]').classes()).toContain('is-loading')
+
+    // 触发全量列表与规则刷新，替换目录与目录监控规则对象
+    events.get('sync_task_created')!.reconnect!()
+    await flushPromises()
+    expect(ruleReads()).toBe(ruleReadsBefore + 1)
+
+    const scanBtn = wrapper.get('button[aria-label="目录监控扫描"]')
+    expect(scanBtn.classes()).toContain('is-loading')
+    expect(scanBtn.attributes('disabled')).toBeDefined()
+    await scanBtn.trigger('click')
+    wrapper
+      .findAllComponents({ name: 'ElButton' })
+      .find((btn) => btn.attributes('aria-label') === '目录监控扫描')!
+      .vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(reply).toHaveBeenCalledTimes(1)
+
+    pending.resolve({ status: 200, message: '', data: { accepted: 2 } })
+    await flushPromises()
+    expect(wrapper.get('button[aria-label="目录监控扫描"]').classes()).not.toContain('is-loading')
+    expect(wrapper.get('button[aria-label="目录监控扫描"]').attributes('disabled')).toBeUndefined()
+
+    await act('目录监控扫描')
+    expect(reply).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('同步目录关联窗口请求归属', () => {
