@@ -173,6 +173,7 @@ func (c *OpenClient) setAuthTokenIfCurrent(expectedToken, expectedRefreshToken, 
 
 // doRequest 带重试的请求方法（使用全局队列）
 func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestConfig, secrets ...string) (response *resty.Response, data *RespBase[json.RawMessage], err error) {
+	method := req.Method
 	credentials := c.credentialSnapshot()
 	logSecrets := append([]string{credentials.accessToken, credentials.refreshToken}, secrets...)
 	ctx := req.Context()
@@ -183,7 +184,7 @@ func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestC
 	req.SetContext(ctx)
 	var lastRequest *RequestResponse
 	defer func() {
-		c.logRequestFailure(req.Method, url, lastRequest, requestLogFailureCause(lastRequest, err), logSecrets...)
+		c.logRequestFailure(method, url, lastRequest, requestLogFailureCause(lastRequest, err), logSecrets...)
 		err = helpers.WithLogSecrets(err, logSecrets...)
 	}()
 	if err := ctx.Err(); err != nil {
@@ -208,7 +209,7 @@ func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestC
 		queuedReq := &QueuedRequest{
 			AccountID:       c.AccountId,
 			URL:             url,
-			Method:          req.Method,
+			Method:          method,
 			Request:         req,
 			BypassRateLimit: options.BypassRateLimit,
 			ResponseChan:    respChan,
@@ -301,8 +302,8 @@ func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestC
 
 		// 其他错误开始重试
 		if attempt < options.MaxRetries && lastErr != nil {
-			helpers.V115Log.Warnf("%s %s 请求失败，错误类型=%T", req.Method, url, lastErr)
-			helpers.V115Log.Warnf("%s %s 请求失败，%.0f 秒后重试（第 %d 次尝试）", req.Method, url, options.RetryDelay.Seconds(), attempt+1)
+			helpers.V115Log.Warnf("%s %s 请求失败，错误类型=%T", method, url, lastErr)
+			helpers.V115Log.Warnf("%s %s 请求失败，%.0f 秒后重试（第 %d 次尝试）", method, url, options.RetryDelay.Seconds(), attempt+1)
 			if err := sleepWithTimer(ctx, options.RetryDelay); err != nil {
 				return nil, nil, err
 			}
@@ -314,6 +315,7 @@ func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestC
 // doAuthRequest 带重试的认证请求方法（使用全局队列）
 func (c *OpenClient) doAuthRequest(ctx context.Context, url string, req *resty.Request, options *RequestConfig, respData any) (response *resty.Response, raw []byte, err error) {
 	defer beginRequestDirectoryWrite(c.AccountId, url, req)()
+	method := req.Method
 	credentials := c.credentialSnapshot()
 	logSecrets := []string{credentials.accessToken, credentials.refreshToken}
 	ctx = context.WithValue(ctx, requestLogSecretsContextKey{}, append([]string(nil), logSecrets...))
@@ -325,7 +327,7 @@ func (c *OpenClient) doAuthRequest(ctx context.Context, url string, req *resty.R
 			cause = deletionDetailAbsenceError(lastRequest.RespBytes, cause)
 		}
 		if !c.playback && !isPreloadOperation(ctx) && !(options != nil && options.DeletionDetail && IsAlreadyDeleted(cause)) {
-			c.logRequestFailure(req.Method, url, lastRequest, cause, logSecrets...)
+			c.logRequestFailure(method, url, lastRequest, cause, logSecrets...)
 		}
 		err = helpers.WithLogSecrets(err, logSecrets...)
 	}()
@@ -359,7 +361,7 @@ func (c *OpenClient) doAuthRequest(ctx context.Context, url string, req *resty.R
 		queuedReq := &QueuedRequest{
 			AccountID:       c.AccountId,
 			URL:             url,
-			Method:          req.Method,
+			Method:          method,
 			Request:         req,
 			BypassRateLimit: options.BypassRateLimit,
 			ResponseChan:    respChan,
@@ -391,7 +393,7 @@ func (c *OpenClient) doAuthRequest(ctx context.Context, url string, req *resty.R
 				// 解包响应数据
 				if unmarshalErr := json.Unmarshal(queueResp.RespData.Data, respData); unmarshalErr != nil {
 					helpers.V115Log.Errorf("115 %s %s 解包响应数据失败，账号=%d，原因=%q，错误类型=%T",
-						req.Method, requestLogEndpoint(url), c.AccountId, helpers.SafeLogError(unmarshalErr, logSecrets...), unmarshalErr)
+						method, requestLogEndpoint(url), c.AccountId, helpers.SafeLogError(unmarshalErr, logSecrets...), unmarshalErr)
 					return queueResp.Response, queueResp.RespBytes, nil
 				}
 			}
@@ -432,8 +434,8 @@ func (c *OpenClient) doAuthRequest(ctx context.Context, url string, req *resty.R
 
 		// 其他错误开始重试
 		if attempt < options.MaxRetries && lastErr != nil {
-			helpers.V115Log.Warnf("%s %s 请求失败，错误类型=%T", req.Method, url, lastErr)
-			helpers.V115Log.Warnf("%s %s 请求失败，%.0f 秒后重试（第 %d 次尝试）", req.Method, url, options.RetryDelay.Seconds(), attempt+1)
+			helpers.V115Log.Warnf("%s %s 请求失败，错误类型=%T", method, url, lastErr)
+			helpers.V115Log.Warnf("%s %s 请求失败，%.0f 秒后重试（第 %d 次尝试）", method, url, options.RetryDelay.Seconds(), attempt+1)
 			if err := sleepWithTimer(ctx, options.RetryDelay); err != nil {
 				return nil, nil, err
 			}

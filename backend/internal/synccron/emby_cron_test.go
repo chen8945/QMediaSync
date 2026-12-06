@@ -3,6 +3,8 @@ package synccron
 import (
 	"context"
 	"errors"
+	"io"
+	"log"
 	"sync"
 	"testing"
 	"time"
@@ -12,7 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
-
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -228,5 +230,149 @@ func TestStopGlobalCronCancelsScheduledMediaLibrarySync(t *testing.T) {
 	GlobalCron.Entry(mediaLibraryCronEntries[models.MediaServerEmby]).Job.Run()
 	if err := <-restartedCtx; err != nil {
 		t.Fatalf("restarted schedule inherited canceled context: %v", err)
+	}
+}
+
+func TestUpdateStrmCronAndInitCronPreserveInFlightMediaLibrarySync(t *testing.T) {
+	oldDB, oldCron, oldEntries, oldPerform := db.Db, GlobalCron, mediaLibraryCronEntries, performScheduledMediaLibrarySync
+	oldSettings, oldLogger := models.SettingsGlobal, helpers.AppLogger
+	oldStrmPlan, oldStrmEntry, oldStrmExpr := strmCronPlan, strmCronEntry, strmCronExpression
+	oldBackupPlan, oldBackupEntry, oldBackupExpr := backupCronPlan, backupCronEntry, backupCronExpression
+	globalCronMu.Lock()
+	oldCtx, oldCancel, oldRetired := globalCronCtx, globalCronCancel, retiredCronStops
+	globalCronCtx, globalCronCancel, retiredCronStops = nil, nil, nil
+	globalCronMu.Unlock()
+
+	release := make(chan struct{})
+	releaseSync := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(func() {
+		releaseSync()
+		<-StopGlobalCron().Done()
+		globalCronMu.Lock()
+		globalCronCtx, globalCronCancel, retiredCronStops = oldCtx, oldCancel, oldRetired
+		strmCronPlan, strmCronEntry, strmCronExpression = oldStrmPlan, oldStrmEntry, oldStrmExpr
+		backupCronPlan, backupCronEntry, backupCronExpression = oldBackupPlan, oldBackupEntry, oldBackupExpr
+		globalCronMu.Unlock()
+		db.Db = oldDB
+		GlobalCron = oldCron
+		mediaLibraryCronEntries = oldEntries
+		performScheduledMediaLibrarySync = oldPerform
+		models.SettingsGlobal = oldSettings
+		helpers.AppLogger = oldLogger
+	})
+
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Db = testDB
+	if err := testDB.AutoMigrate(&models.EmbyConfig{}, &models.JellyfinConfig{}, &models.BackupConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	models.SettingsGlobal = &models.Settings{SettingStrm: models.SettingStrm{Cron: "11 2 * * *"}}
+	if err := testDB.Create(&models.BackupConfig{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	embyCfg := models.EmbyConfig{MediaServerType: models.MediaServerEmby, Enabled: true, SyncEnabled: 1, EmbyUrl: "http://media.local", EmbyApiKey: "test-key", SyncCron: "37 4 * * *"}
+	if err := testDB.Create(&embyCfg).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	GlobalCron = nil
+	mediaLibraryCronEntries = make(map[models.MediaServerType]cron.EntryID)
+	InitCron()
+
+	initialCron := GlobalCron
+	initialStrmEntry := strmCronEntry
+	initialEmbyEntry := mediaLibraryCronEntries[models.MediaServerEmby]
+	if initialCron == nil || initialStrmEntry == 0 || initialEmbyEntry == 0 {
+		t.Fatalf("InitCron() missing schedules: cron=%v strm=%d emby=%d", initialCron, initialStrmEntry, initialEmbyEntry)
+	}
+
+	entered := make(chan struct{})
+	cancelled := make(chan error, 1)
+	var enteredOnce sync.Once
+	var capturedCtx context.Context
+	performScheduledMediaLibrarySync = func(ctx context.Context, kind models.MediaServerType, mode string) (int, error) {
+		capturedCtx = ctx
+		enteredOnce.Do(func() { close(entered) })
+		<-ctx.Done()
+		cancelled <- ctx.Err()
+		<-release
+		return 0, ctx.Err()
+	}
+
+	// 通过 GlobalCron 调度触发真实 Emby 回调，使 robfig/cron 追踪在途任务退出。
+	embyJob := initialCron.Entry(initialEmbyEntry).Job
+	var triggerOnce sync.Once
+	initialCron.Remove(initialEmbyEntry)
+	mediaLibraryCronEntries[models.MediaServerEmby] = initialCron.Schedule(cron.Every(20*time.Millisecond), cron.FuncJob(func() {
+		triggerOnce.Do(func() { embyJob.Run() })
+	}))
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("scheduled Emby sync did not enter callback")
+	}
+
+	// 1. 仅更新 STRM 全局 Cron：不替换 GlobalCron，不移除媒体库条目，也不取消在途媒体库同步。
+	updatedStrm := models.SettingsGlobal.SettingStrm
+	updatedStrm.Cron = "22 3 * * *"
+	models.SettingsGlobal.SettingStrm = updatedStrm
+	if err := UpdateStrmCron(); err != nil {
+		t.Fatalf("UpdateStrmCron() error = %v", err)
+	}
+	if GlobalCron != initialCron {
+		t.Fatal("UpdateStrmCron() replaced GlobalCron scheduler")
+	}
+	if strmCronEntry == initialStrmEntry || strmCronExpression != "22 3 * * *" {
+		t.Fatalf("UpdateStrmCron() did not update STRM entry cleanly: entry=%d expr=%q", strmCronEntry, strmCronExpression)
+	}
+	if initialCron.Entry(initialStrmEntry).ID != 0 {
+		t.Fatal("UpdateStrmCron() left previous STRM schedule registered")
+	}
+	if mediaLibraryCronEntries[models.MediaServerEmby] == 0 {
+		t.Fatal("UpdateStrmCron() lost Emby schedule entry")
+	}
+	if err := capturedCtx.Err(); err != nil {
+		t.Fatalf("UpdateStrmCron() cancelled in-flight media library sync: %v", err)
+	}
+
+	// 2. InitCron 重建调度器同样保留已有活跃上下文，并保存旧调度器的 Stop 句柄以便停机排空。
+	InitCron()
+	if GlobalCron == initialCron {
+		t.Fatal("InitCron() did not allocate a fresh GlobalCron scheduler")
+	}
+	if err := capturedCtx.Err(); err != nil {
+		t.Fatalf("InitCron() cancelled in-flight media library sync: %v", err)
+	}
+	select {
+	case err := <-cancelled:
+		t.Fatalf("InitCron() cancelled in-flight media library sync: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// 3. 停机/维护 StopGlobalCron() 必须取消并等待被 InitCron() 替换的旧调度器在途回调退出。
+	stopCtx := StopGlobalCron()
+	select {
+	case err := <-cancelled:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("StopGlobalCron() err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("StopGlobalCron() did not cancel retired scheduler media library sync")
+	}
+	select {
+	case <-stopCtx.Done():
+		t.Fatal("StopGlobalCron() returned done before retired scheduler callback exited")
+	case <-time.After(50 * time.Millisecond):
+	}
+	releaseSync()
+	select {
+	case <-stopCtx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopGlobalCron() did not complete after retired scheduler callback exited")
 	}
 }

@@ -392,7 +392,10 @@ func (qe *QueueExecutor) executeRequest(req *QueuedRequest) (*resty.Response, *R
 	var response *resty.Response
 	var err error
 
-	method := req.Request.Method
+	method := req.Method
+	if method == "" {
+		method = req.Request.Method
+	}
 	switch method {
 	case "GET":
 		response, err = req.Request.Get(req.URL)

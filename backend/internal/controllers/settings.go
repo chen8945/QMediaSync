@@ -181,18 +181,17 @@ func UpdateStrmConfig(c *gin.Context) {
 		return
 	}
 	modelReq := req.ToModel()
-	previousStrm, _ := models.SettingsGlobal.StrmSnapshot()
 	// 更新设置
 	if !models.SettingsGlobal.UpdateStrm(modelReq, req.MultiPlaybackEnabled, req.StrmPreloadEnabled) {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "更新 STRM 配置失败"})
 		return
 	}
-	currentStrm, _ := models.SettingsGlobal.StrmSnapshot()
-	if previousStrm.Cron != currentStrm.Cron {
-		// 如果 Cron 发生变化，重启任务
-		synccron.InitCron()
+	var warnings []string
+	if err := synccron.UpdateStrmCron(); err != nil {
+		helpers.AppLogger.Warnf("STRM 配置已保存，但全局定时同步更新失败：%v", err)
+		warnings = append(warnings, "STRM 配置已保存，但全局定时同步未更新，请重新保存重试")
 	}
-	httpapi.Success(c, http.StatusOK, nil, "STRM 配置已更新")
+	httpapi.Success(c, http.StatusOK, nil, "STRM 配置已更新", warnings...)
 }
 
 // GetCronNextTime 获取 Cron 表达式的下次执行时间。

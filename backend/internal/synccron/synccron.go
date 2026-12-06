@@ -2,6 +2,7 @@ package synccron
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -72,9 +73,13 @@ var pendingTokenPersists = make(map[uint]pendingToken)
 
 var GlobalCron *cron.Cron
 var (
-	globalCronMu     sync.Mutex
-	globalCronCtx    context.Context
-	globalCronCancel context.CancelFunc
+	globalCronMu       sync.Mutex
+	globalCronCtx      context.Context
+	globalCronCancel   context.CancelFunc
+	retiredCronStops   []context.Context
+	strmCronPlan       *cron.Cron
+	strmCronEntry      cron.EntryID
+	strmCronExpression string
 )
 var SyncCron *cron.Cron
 var TokenCron *cron.Cron
@@ -590,6 +595,70 @@ func ensureGlobalCronContextLocked() context.Context {
 	return globalCronCtx
 }
 
+func currentGlobalStrmCron() string {
+	if models.SettingsGlobal == nil {
+		return ""
+	}
+	strm, _ := models.SettingsGlobal.StrmSnapshot()
+	return strm.Cron
+}
+
+func appendRetiredCronStopLocked(stopCtx context.Context) {
+	if len(retiredCronStops) > 0 {
+		active := retiredCronStops[:0]
+		for _, existing := range retiredCronStops {
+			if existing != nil && existing.Err() == nil {
+				active = append(active, existing)
+			}
+		}
+		for i := len(active); i < len(retiredCronStops); i++ {
+			retiredCronStops[i] = nil
+		}
+		retiredCronStops = active
+	}
+	if stopCtx != nil && stopCtx.Err() == nil {
+		retiredCronStops = append(retiredCronStops, stopCtx)
+	}
+}
+
+func updateStrmCronLocked(expression string) error {
+	if GlobalCron == nil {
+		return nil
+	}
+	if strmCronPlan != GlobalCron {
+		strmCronPlan, strmCronEntry, strmCronExpression = GlobalCron, 0, ""
+	}
+	if expression == strmCronExpression && (expression == "" || GlobalCron.Entry(strmCronEntry).ID == strmCronEntry) {
+		return nil
+	}
+	var entry cron.EntryID
+	if expression != "" {
+		var err error
+		entry, err = GlobalCron.AddFunc(expression, func() {
+			// helpers.AppLogger.Info("启动 115 网盘同步任务")
+			StartSyncCron()
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if strmCronEntry != 0 {
+		GlobalCron.Remove(strmCronEntry)
+	}
+	strmCronEntry, strmCronExpression = entry, expression
+	return nil
+}
+
+// UpdateStrmCron 仅更新全局 STRM 定时同步计划，保留在途媒体库同步与其他全局任务。
+func UpdateStrmCron() error {
+	globalCronMu.Lock()
+	defer globalCronMu.Unlock()
+	if db.IsMaintenance(db.Db) {
+		return errors.New("数据库维护期间无法应用 STRM 定时同步")
+	}
+	return updateStrmCronLocked(currentGlobalStrmCron())
+}
+
 // StopGlobalCron 取消全局定时任务生命周期上下文并停止调度器，返回等待在途回调退出的 context。
 func StopGlobalCron() context.Context {
 	globalCronMu.Lock()
@@ -597,16 +666,40 @@ func StopGlobalCron() context.Context {
 	globalCronCancel = nil
 	globalCronCtx = nil
 	scheduler := GlobalCron
+	retired := retiredCronStops
+	retiredCronStops = nil
 	globalCronMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	if scheduler != nil {
-		return scheduler.Stop()
+	var waits []context.Context
+	for _, stopCtx := range retired {
+		if stopCtx != nil && stopCtx.Err() == nil {
+			waits = append(waits, stopCtx)
+		}
 	}
-	ctx, finish := context.WithCancel(context.Background())
-	finish()
-	return ctx
+	if scheduler != nil {
+		if stopCtx := scheduler.Stop(); stopCtx != nil && stopCtx.Err() == nil {
+			waits = append(waits, stopCtx)
+		}
+	}
+	switch len(waits) {
+	case 0:
+		ctx, finish := context.WithCancel(context.Background())
+		finish()
+		return ctx
+	case 1:
+		return waits[0]
+	default:
+		ctx, finish := context.WithCancel(context.Background())
+		go func() {
+			for _, stopCtx := range waits {
+				<-stopCtx.Done()
+			}
+			finish()
+		}()
+		return ctx
+	}
 }
 
 // 初始化定时任务
@@ -616,23 +709,18 @@ func InitCron() {
 	if db.IsMaintenance(db.Db) {
 		return
 	}
-	if globalCronCancel != nil {
-		globalCronCancel()
-		globalCronCancel = nil
-		globalCronCtx = nil
-	}
+	ensureGlobalCronContextLocked()
 	if GlobalCron != nil {
-		GlobalCron.Stop()
+		appendRetiredCronStopLocked(GlobalCron.Stop())
 	}
-	globalCronCtx, globalCronCancel = context.WithCancel(context.Background())
 	GlobalCron = cron.New()
 	GlobalCron.AddFunc("0 1 * * *", func() {
 		startClearDownloadUploadTasks()
 	})
-	GlobalCron.AddFunc(models.SettingsGlobal.Cron, func() {
-		// helpers.AppLogger.Info("启动 115 网盘同步任务")
-		StartSyncCron()
-	})
+	strmCronPlan, strmCronEntry, strmCronExpression = GlobalCron, 0, ""
+	if err := updateStrmCronLocked(currentGlobalStrmCron()); err != nil && helpers.AppLogger != nil {
+		helpers.AppLogger.Warnf("初始化 STRM 全局定时同步失败：%v", err)
+	}
 	GlobalCron.AddFunc("0 0 * * *", func() {
 		// 每天 0 点清理过期的同步记录
 		// helpers.AppLogger.Info("清理过期的同步记录")

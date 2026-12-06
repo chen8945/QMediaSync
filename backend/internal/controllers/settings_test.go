@@ -16,12 +16,14 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/robfig/cron/v3"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
+	"qmediasync/internal/synccron"
 )
 
 func TestRequiredRequestFieldsUseDomainValidation(t *testing.T) {
@@ -746,5 +748,86 @@ func TestParseMediaLibraryDistinguishesReadFailureFromUnavailable(t *testing.T) 
 				}
 			})
 		}
+	}
+}
+
+func TestUpdateStrmConfigUpdatesOnlyStrmCronEntry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	originalSettings, originalLogger, originalCron := models.SettingsGlobal, helpers.AppLogger, synccron.GlobalCron
+	t.Cleanup(func() {
+		<-synccron.StopGlobalCron().Done()
+		models.SettingsGlobal, helpers.AppLogger, synccron.GlobalCron = originalSettings, originalLogger, originalCron
+	})
+	setupControllerTestDB(t, &models.Settings{})
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	models.SettingsGlobal = &models.Settings{
+		SettingStrm: models.SettingStrm{
+			Cron:        "11 2 * * *",
+			StrmBaseUrl: "http://old.local",
+			AddPath:     3,
+		},
+	}
+	if err := db.Db.Create(models.SettingsGlobal).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	synccron.GlobalCron = cron.New()
+	unrelatedEntry, err := synccron.GlobalCron.AddFunc("37 4 * * *", func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := synccron.UpdateStrmCron(); err != nil {
+		t.Fatal(err)
+	}
+	synccron.GlobalCron.Start()
+	initialScheduler := synccron.GlobalCron
+
+	findEntryByMinuteHour := func(minute, hour uint) cron.EntryID {
+		for _, entry := range synccron.GlobalCron.Entries() {
+			if schedule, ok := entry.Schedule.(*cron.SpecSchedule); ok && schedule.Minute == 1<<minute && schedule.Hour == 1<<hour {
+				return entry.ID
+			}
+		}
+		return 0
+	}
+	if findEntryByMinuteHour(11, 2) == 0 {
+		t.Fatal("initial STRM schedule not registered")
+	}
+
+	router := gin.New()
+	router.POST("/setting/strm-config", UpdateStrmConfig)
+
+	postStrm := func(cronExpr, baseURL string) {
+		body, err := json.Marshal(map[string]any{
+			"strm_base_url": baseURL,
+			"cron":          cronExpr,
+			"add_path":      3,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/setting/strm-config", bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		var result httpapi.APIResponse[any]
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != http.StatusOK || result.Status != http.StatusOK || len(result.Warnings) != 0 {
+			t.Fatalf("unexpected UpdateStrmConfig response: HTTP %d body=%s err=%v", response.Code, response.Body, err)
+		}
+	}
+
+	postStrm("23 5 * * *", "http://new.local")
+	updatedEntry := findEntryByMinuteHour(23, 5)
+	if updatedEntry == 0 || findEntryByMinuteHour(11, 2) != 0 {
+		t.Fatalf("STRM schedule not updated cleanly: entries=%+v", synccron.GlobalCron.Entries())
+	}
+	if synccron.GlobalCron != initialScheduler || synccron.GlobalCron.Entry(unrelatedEntry).ID != unrelatedEntry {
+		t.Fatal("UpdateStrmConfig replaced GlobalCron or disturbed unrelated cron entries")
+	}
+
+	// 重复保存相同 Cron 不重建已有 STRM 定时条目。
+	postStrm("23 5 * * *", "http://again.local")
+	if findEntryByMinuteHour(23, 5) != updatedEntry {
+		t.Fatal("unchanged STRM Cron rebuilt existing entry")
 	}
 }
