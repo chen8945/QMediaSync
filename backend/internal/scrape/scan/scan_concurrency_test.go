@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -304,6 +305,9 @@ func TestCloudScanPageLoopBoundedErrorExitAndCancel(t *testing.T) {
 		if got := attempts.Load(); got != int32(scanPageMaxRetries+1) {
 			t.Fatalf("115 重试次数 = %d，期望 %d", got, scanPageMaxRetries+1)
 		}
+		if err := s.scanError(); err == nil || !strings.Contains(err.Error(), "failing") {
+			t.Fatalf("115 重试耗尽应记录失败目录错误，实际为：%v", err)
+		}
 
 		attempts.Store(0)
 		s2 := New115ScanImpl(&models.ScrapePath{ID: 1, SourceType: models.SourceType115}, nil, ctx)
@@ -313,6 +317,9 @@ func TestCloudScanPageLoopBoundedErrorExitAndCancel(t *testing.T) {
 		runWorker(t, ctx, s2.pathTasks, &s2.wg, s2.startPathWorkWithLimiter)
 		if got := attempts.Load(); got != 1 {
 			t.Fatalf("115 context.Canceled 应立即退出，实际请求 %d 次", got)
+		}
+		if err := s2.scanError(); err != nil {
+			t.Fatalf("115 context.Canceled 不应记录分页重试耗尽错误，实际为：%v", err)
 		}
 	})
 
@@ -332,6 +339,9 @@ func TestCloudScanPageLoopBoundedErrorExitAndCancel(t *testing.T) {
 		if got := attempts.Load(); got != int32(scanPageMaxRetries+1) {
 			t.Fatalf("百度网盘重试次数 = %d，期望 %d", got, scanPageMaxRetries+1)
 		}
+		if err := s.scanError(); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "/failing") {
+			t.Fatalf("百度网盘重试耗尽应记录包含目录与原始原因的错误，实际为：%v", err)
+		}
 	})
 
 	t.Run("openlist_bounded_exhaustion", func(t *testing.T) {
@@ -350,5 +360,273 @@ func TestCloudScanPageLoopBoundedErrorExitAndCancel(t *testing.T) {
 		if got := attempts.Load(); got != int32(scanPageMaxRetries+1) {
 			t.Fatalf("OpenList 重试次数 = %d，期望 %d", got, scanPageMaxRetries+1)
 		}
+		if err := s.scanError(); err == nil || !strings.Contains(err.Error(), "/failing") || !strings.Contains(err.Error(), "network failure") {
+			t.Fatalf("OpenList 重试耗尽应记录包含目录与原始原因的错误，实际为：%v", err)
+		}
 	})
+}
+
+func TestCloudScanGetNetFileFilesPropagatesRetryExhaustion(t *testing.T) {
+	origRetries, origBackoff := scanPageMaxRetries, scanPageRetryBackoff
+	orig115Detail, orig115List := get115ScanPathDetail, list115ScanFilesPage
+	origBaiduExists, origBaiduList := checkBaiduPanScanPathExists, listBaiduPanScanFilesPage
+	origOpenlistExists, origOpenlistList := checkOpenlistScanPathExists, listOpenlistScanFilesPage
+	t.Cleanup(func() {
+		scanPageMaxRetries, scanPageRetryBackoff = origRetries, origBackoff
+		get115ScanPathDetail, list115ScanFilesPage = orig115Detail, orig115List
+		checkBaiduPanScanPathExists, listBaiduPanScanFilesPage = origBaiduExists, origBaiduList
+		checkOpenlistScanPathExists, listOpenlistScanFilesPage = origOpenlistExists, origOpenlistList
+	})
+
+	type providerSpec struct {
+		name      string
+		setupRoot func(rootID string)
+		newScan   func(ctx context.Context, sp *models.ScrapePath) interface{ GetNetFileFiles() error }
+		source    models.SourceType
+		rootID    string
+		badID     string
+		goodID    string
+		upstream  error
+	}
+
+	err115 := errors.New("115 list timeout")
+	errBaidu := errors.New("baidu list 500")
+	errOpenlist := errors.New("openlist network down")
+
+	providers := []providerSpec{
+		{
+			name:   "115",
+			source: models.SourceType115,
+			rootID: "root-cid",
+			badID:  "bad-cid",
+			goodID: "good-cid",
+			setupRoot: func(rootID string) {
+				get115ScanPathDetail = func(_ context.Context, _ *v115open.OpenClient, pathID string) (*v115open.FileDetail, error) {
+					return &v115open.FileDetail{FileId: pathID}, nil
+				}
+			},
+			newScan: func(ctx context.Context, sp *models.ScrapePath) interface{ GetNetFileFiles() error } {
+				return New115ScanImpl(sp, nil, ctx)
+			},
+			upstream: err115,
+		},
+		{
+			name:   "baidupan",
+			source: models.SourceTypeBaiduPan,
+			rootID: "/root",
+			badID:  "/root/bad",
+			goodID: "/root/good",
+			setupRoot: func(_ string) {
+				checkBaiduPanScanPathExists = func(_ context.Context, _ *baidupan.Client, _ string) (bool, error) {
+					return true, nil
+				}
+			},
+			newScan: func(ctx context.Context, sp *models.ScrapePath) interface{ GetNetFileFiles() error } {
+				return NewBaiduPanScanImpl(sp, nil, ctx)
+			},
+			upstream: errBaidu,
+		},
+		{
+			name:   "openlist",
+			source: models.SourceTypeOpenList,
+			rootID: "/root",
+			badID:  filepath.Join("/root", "bad"),
+			goodID: filepath.Join("/root", "good"),
+			setupRoot: func(_ string) {
+				checkOpenlistScanPathExists = func(_ *openlist.Client, _ string) error {
+					return nil
+				}
+			},
+			newScan: func(ctx context.Context, sp *models.ScrapePath) interface{ GetNetFileFiles() error } {
+				return NewOpenlistScanImpl(sp, nil, ctx)
+			},
+			upstream: errOpenlist,
+		},
+	}
+
+	modes := []struct {
+		name        string
+		mode        string
+		wantErr     bool
+		wantErrPath bool
+		wantSaved   int
+	}{
+		{name: "root_exhaustion_returns_error", mode: "root_fail", wantErr: true, wantErrPath: true, wantSaved: 0},
+		{name: "bad_subdir_fails_while_healthy_sibling_saves", mode: "partial_fail", wantErr: true, wantErrPath: true, wantSaved: 1},
+		{name: "transient_failure_recovers_within_retries", mode: "transient_recover", wantErr: false, wantSaved: 1},
+	}
+
+	for _, p := range providers {
+		for _, m := range modes {
+			t.Run(p.name+"/"+m.name, func(t *testing.T) {
+				setupScanTestEnv(t)
+				scanPageMaxRetries = 2
+				scanPageRetryBackoff = time.Millisecond
+				p.setupRoot(p.rootID)
+
+				var rootCalls atomic.Int32
+				switch p.source {
+				case models.SourceType115:
+					list115ScanFilesPage = func(_ context.Context, _ *v115open.OpenClient, parentID string, _, _ int) (*v115open.FileListResp, error) {
+						switch m.mode {
+						case "root_fail":
+							return nil, p.upstream
+						case "transient_recover":
+							if rootCalls.Add(1) == 1 {
+								return nil, p.upstream
+							}
+							return &v115open.FileListResp{
+								RespBaseBool: v115open.RespBaseBool[[]v115open.File]{Data: []v115open.File{
+									{FileId: "vid-1", PickCode: "pk-1", FileName: "movie.mkv", FileCategory: v115open.TypeFile, Aid: "1", FileSize: 100},
+								}},
+								PathStr: "/root",
+								Count:   1,
+							}, nil
+						default:
+							switch parentID {
+							case p.rootID:
+								return &v115open.FileListResp{
+									RespBaseBool: v115open.RespBaseBool[[]v115open.File]{Data: []v115open.File{
+										{FileId: p.badID, FileName: "bad", FileCategory: v115open.TypeDir, Aid: "1"},
+										{FileId: p.goodID, FileName: "good", FileCategory: v115open.TypeDir, Aid: "1"},
+									}},
+									PathStr: "/root",
+									Count:   2,
+								}, nil
+							case p.badID:
+								return nil, p.upstream
+							case p.goodID:
+								return &v115open.FileListResp{
+									RespBaseBool: v115open.RespBaseBool[[]v115open.File]{Data: []v115open.File{
+										{FileId: "vid-good", PickCode: "pk-good", FileName: "movie.mkv", FileCategory: v115open.TypeFile, Aid: "1", FileSize: 100},
+									}},
+									PathStr: "/root/good",
+									Count:   1,
+								}, nil
+							}
+						}
+						return &v115open.FileListResp{}, nil
+					}
+				case models.SourceTypeBaiduPan:
+					listBaiduPanScanFilesPage = func(_ context.Context, _ *baidupan.Client, parentPath string, _ int, _ int32, _ int32, _ int32) ([]*baidupan.FileInfo, error) {
+						switch m.mode {
+						case "root_fail":
+							return nil, p.upstream
+						case "transient_recover":
+							if rootCalls.Add(1) == 1 {
+								return nil, p.upstream
+							}
+							return []*baidupan.FileInfo{
+								{FsId: 101, ServerFilename: "movie.mkv", Size: 100, IsDir: 0},
+							}, nil
+						default:
+							switch parentPath {
+							case p.rootID:
+								return []*baidupan.FileInfo{
+									{FsId: 1, ServerFilename: "bad", IsDir: 1},
+									{FsId: 2, ServerFilename: "good", IsDir: 1},
+								}, nil
+							case p.badID:
+								return nil, p.upstream
+							case p.goodID:
+								return []*baidupan.FileInfo{
+									{FsId: 102, ServerFilename: "movie.mkv", Size: 100, IsDir: 0},
+								}, nil
+							}
+						}
+						return nil, nil
+					}
+				case models.SourceTypeOpenList:
+					listOpenlistScanFilesPage = func(_ context.Context, _ *openlist.Client, path string, _ int, _ int) (*openlist.FileListResp, error) {
+						switch m.mode {
+						case "root_fail":
+							return nil, p.upstream
+						case "transient_recover":
+							if rootCalls.Add(1) == 1 {
+								return nil, p.upstream
+							}
+							return &openlist.FileListResp{
+								Content: []openlist.FileListItemInfo{
+									{Name: "movie.mkv", Size: 100, IsDir: false},
+								},
+							}, nil
+						default:
+							switch path {
+							case p.rootID:
+								return &openlist.FileListResp{
+									Content: []openlist.FileListItemInfo{
+										{Name: "bad", IsDir: true},
+										{Name: "good", IsDir: true},
+									},
+								}, nil
+							case p.badID:
+								return nil, p.upstream
+							case p.goodID:
+								return &openlist.FileListResp{
+									Content: []openlist.FileListItemInfo{
+										{Name: "movie.mkv", Size: 100, IsDir: false},
+									},
+								}, nil
+							}
+						}
+						return &openlist.FileListResp{}, nil
+					}
+				}
+
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				sp := &models.ScrapePath{
+					ID:           1,
+					SourceType:   p.source,
+					SourcePath:   p.rootID,
+					SourcePathId: p.rootID,
+					MediaType:    models.MediaTypeMovie,
+					VideoExtList: []string{".mkv"},
+				}
+				scanner := p.newScan(ctx, sp)
+				done := make(chan error, 1)
+				go func() {
+					done <- scanner.GetNetFileFiles()
+				}()
+
+				var err error
+				select {
+				case err = <-done:
+				case <-ctx.Done():
+					t.Fatalf("%s/%s 扫描未在超时内完成", p.name, m.name)
+				}
+				// 触发 s.ctx.Done() 清理 GetNetFileFiles() 内部的取消监听协程。
+				cancel()
+
+				if m.wantErr {
+					if err == nil {
+						t.Fatalf("期望返回非 nil 扫描错误，实际为 nil")
+					}
+					if !errors.Is(err, p.upstream) {
+						t.Fatalf("返回错误未保留原始失败原因：%v", err)
+					}
+					wantDir := p.rootID
+					if m.mode == "partial_fail" {
+						wantDir = p.badID
+					}
+					if m.wantErrPath && !strings.Contains(err.Error(), wantDir) {
+						t.Fatalf("错误信息 %q 未包含失败目录 %q", err.Error(), wantDir)
+					}
+				} else if err != nil {
+					t.Fatalf("期望扫描恢复成功，实际返回错误：%v", err)
+				}
+
+				var scanned []models.ScrapeMediaFile
+				if dbErr := db.Db.Find(&scanned).Error; dbErr != nil {
+					t.Fatal(dbErr)
+				}
+				if len(scanned) != m.wantSaved {
+					t.Fatalf("入库文件数 = %d，期望 %d：%+v", len(scanned), m.wantSaved, scanned)
+				}
+				if m.wantSaved == 1 && scanned[0].VideoFilename != "movie.mkv" {
+					t.Fatalf("正常目录文件未正确入库：%+v", scanned[0])
+				}
+			})
+		}
+	}
 }

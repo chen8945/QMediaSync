@@ -25,6 +25,10 @@ func New115ScanImpl(scrapePath *models.ScrapePath, client *v115open.OpenClient, 
 	return &Scan115Impl{ctx: ctx, scrapePath: scrapePath, client: client, threadSettings: models.GetThreadSettingsSnapshot()}
 }
 
+var get115ScanPathDetail = func(ctx context.Context, client *v115open.OpenClient, pathID string) (*v115open.FileDetail, error) {
+	return client.GetFsDetailByCid(ctx, pathID)
+}
+
 var list115ScanFilesPage = func(ctx context.Context, client *v115open.OpenClient, parentID string, offset, limit int) (*v115open.FileListResp, error) {
 	return client.GetFsList(ctx, parentID, true, false, true, offset, limit)
 }
@@ -58,6 +62,7 @@ func (s *Scan115Impl) CheckPathExists() error {
 // 递归扫描指定路径下的所有文件
 // 返回收集到的待刮削文件总数
 func (s *Scan115Impl) GetNetFileFiles() error {
+	s.resetScanErrors()
 	// 批次号
 	s.BatchNo = time.Now().Format("20060102150405000")
 	// 检查是否停止任务
@@ -65,11 +70,11 @@ func (s *Scan115Impl) GetNetFileFiles() error {
 		return errors.New("任务已停止")
 	}
 	// 检查来源目录 ID 是否存在
-	sourceDetail, err := s.client.GetFsDetailByCid(s.ctx, s.scrapePath.SourcePathId)
+	sourceDetail, err := get115ScanPathDetail(s.ctx, s.client, s.scrapePath.SourcePathId)
 	if err != nil {
 		return fmt.Errorf("刮削目录 %s => %s 疑似不存在，请检查或编辑后重新选择来源目录：%w", s.scrapePath.SourcePathId, s.scrapePath.SourcePath, err)
 	}
-	if sourceDetail.FileId == "" {
+	if sourceDetail == nil || sourceDetail.FileId == "" {
 		ferr := fmt.Errorf("刮削目录 %s => %s 疑似不存在，请检查或编辑后重新选择来源目录：%v", s.scrapePath.SourcePathId, s.scrapePath.SourcePath, err)
 		return ferr
 	}
@@ -103,7 +108,7 @@ func (s *Scan115Impl) GetNetFileFiles() error {
 	close(s.pathTasks) // 关闭 pathTasks，释放资源
 	cancelBuffer()     // 取消 bufferMonitor 上下文，释放资源
 	<-bufferDone
-	return nil
+	return s.scanError()
 }
 
 func (s *Scan115Impl) startPathWorkWithLimiter(workerID int) {

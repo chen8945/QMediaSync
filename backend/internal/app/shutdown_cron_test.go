@@ -85,12 +85,12 @@ func TestAppStopShutsDownPlaybackBeforeGlobalCron(t *testing.T) {
 	}
 	setupFnosStartupTest(t)
 	entered, cancelled := make(chan struct{}), make(chan struct{})
-	var enteredOnce sync.Once
+	var enteredOnce, cancelledOnce sync.Once
 	client := v115open.NewPlaybackClient(1, "app", "token", "refresh")
 	client.SetTransport(fnosPlaybackTransport(func(r *http.Request) (*http.Response, error) {
 		enteredOnce.Do(func() { close(entered) })
 		<-r.Context().Done()
-		close(cancelled)
+		cancelledOnce.Do(func() { close(cancelled) })
 		return nil, r.Context().Err()
 	}))
 	var startedOnce sync.Once
@@ -115,7 +115,7 @@ func TestAppStopShutsDownPlaybackBeforeGlobalCron(t *testing.T) {
 	}
 	select {
 	case <-cancelled:
-	default:
+	case <-time.After(time.Second):
 		t.Fatal("playback cleanup request was not cancelled by App.Stop()")
 	}
 }

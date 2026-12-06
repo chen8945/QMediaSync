@@ -207,15 +207,16 @@ func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestC
 		respChan := make(chan *RequestResponse, 1)
 
 		queuedReq := &QueuedRequest{
-			AccountID:       c.AccountId,
-			URL:             url,
-			Method:          method,
-			Request:         req,
-			BypassRateLimit: options.BypassRateLimit,
-			ResponseChan:    respChan,
-			CreatedAt:       time.Now(),
-			Ctx:             ctx,
-			logSecrets:      logSecrets,
+			AccountID:            c.AccountId,
+			URL:                  url,
+			Method:               method,
+			Request:              req,
+			BypassRateLimit:      options.BypassRateLimit,
+			DispatchGraceTimeout: options.DispatchGraceTimeout,
+			ResponseChan:         respChan,
+			CreatedAt:            time.Now(),
+			Ctx:                  ctx,
+			logSecrets:           logSecrets,
 		}
 
 		// 将请求加入队列

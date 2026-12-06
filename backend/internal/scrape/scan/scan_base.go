@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,19 +24,57 @@ type localFile struct {
 	Path     string
 }
 type scanBaseImpl struct {
-	ctx        context.Context
-	scrapePath *models.ScrapePath
-	BatchNo    string
-	pathBuffer []string     // pathTasks 满了时，先放入这里
-	mu         sync.RWMutex // 保护缓冲区的锁
-	wg         sync.WaitGroup
-	pathTasks  chan string
+	ctx          context.Context
+	scrapePath   *models.ScrapePath
+	BatchNo      string
+	pathBuffer   []string     // pathTasks 满了时，先放入这里
+	mu           sync.RWMutex // 保护缓冲区的锁
+	wg           sync.WaitGroup
+	pathTasks    chan string
+	scanErrMu    sync.Mutex // 保护分页重试耗尽时的错误收集，不与 pathBuffer 锁混用
+	scanErrs     []error
+	scanErrCount int
 }
+
+const maxRecordedScanErrors = 50
 
 var (
 	scanPageMaxRetries   = 3
 	scanPageRetryBackoff = 1 * time.Second
 )
+
+func (s *scanBaseImpl) resetScanErrors() {
+	s.scanErrMu.Lock()
+	defer s.scanErrMu.Unlock()
+	s.scanErrs = nil
+	s.scanErrCount = 0
+}
+
+func (s *scanBaseImpl) recordScanError(pathID string, err error) {
+	if err == nil {
+		return
+	}
+	wrapped := fmt.Errorf("目录 %s 分页扫描失败（重试 %d 次后仍失败）：%w", pathID, scanPageMaxRetries, err)
+	s.scanErrMu.Lock()
+	defer s.scanErrMu.Unlock()
+	s.scanErrCount++
+	if len(s.scanErrs) < maxRecordedScanErrors {
+		s.scanErrs = append(s.scanErrs, wrapped)
+	}
+}
+
+func (s *scanBaseImpl) scanError() error {
+	s.scanErrMu.Lock()
+	defer s.scanErrMu.Unlock()
+	if s.scanErrCount == 0 {
+		return nil
+	}
+	errs := slices.Clone(s.scanErrs)
+	if s.scanErrCount > len(errs) {
+		errs = append(errs, fmt.Errorf("另有 %d 个目录分页扫描失败", s.scanErrCount-len(errs)))
+	}
+	return errors.Join(errs...)
+}
 
 func (s *scanBaseImpl) CheckIsRunning() bool {
 	select {
@@ -71,6 +110,7 @@ func (s *scanBaseImpl) shouldRetryPage(workerID int, pathID string, retryCount i
 	if retryCount >= scanPageMaxRetries {
 		helpers.AppLogger.Errorf("worker %d 处理目录 %s 分页失败已达最大重试次数（%d 次），跳过该目录：原因=%q，错误类型=%T",
 			workerID, pathID, scanPageMaxRetries, helpers.SafeLogError(err), err)
+		s.recordScanError(pathID, err)
 		return false, false
 	}
 	delay := scanPageRetryBackoff << retryCount

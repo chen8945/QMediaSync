@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"strings"
 	"sync"
@@ -362,4 +364,260 @@ func TestRefreshTokenContextCancelsImmediatelyBeforeDispatch(t *testing.T) {
 	if credentials.accessToken != "old-access-token" || credentials.refreshToken != "old-refresh-token" {
 		t.Fatalf("派发前取消不应修改客户端凭据：%#v", credentials)
 	}
+}
+
+type refreshRewriteTransport struct {
+	base     http.RoundTripper
+	target   *url.URL
+	requests atomic.Int32
+}
+
+func (rt *refreshRewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt.requests.Add(1)
+	cloned := req.Clone(req.Context())
+	cloned.URL.Scheme = rt.target.Scheme
+	cloned.URL.Host = rt.target.Host
+	return rt.base.RoundTrip(cloned)
+}
+
+func TestRefreshTokenContextDispatchedGraceAndCancel(t *testing.T) {
+	withUnlimitedOpenAPIRequests(t)
+	executor := GetGlobalExecutor()
+	t.Cleanup(func() {
+		executor.SetStatSaver(nil)
+		executor.throttleManager.ClearThrottled()
+	})
+
+	t.Run("dispatched_cancel_completes_within_grace_window", func(t *testing.T) {
+		oldGrace := refreshTokenDispatchGrace
+		refreshTokenDispatchGrace = time.Second
+		t.Cleanup(func() { refreshTokenDispatchGrace = oldGrace })
+
+		entered := make(chan struct{})
+		allowBody := make(chan struct{})
+		var bodyReleased sync.Once
+		t.Cleanup(func() { bodyReleased.Do(func() { close(allowBody) }) })
+		var serverSawCancel atomic.Bool
+		var gotRefreshToken atomic.Value
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := r.ParseForm(); err == nil {
+				gotRefreshToken.Store(r.Form.Get("refresh_token"))
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			close(entered)
+			select {
+			case <-allowBody:
+			case <-r.Context().Done():
+				serverSawCancel.Store(true)
+				return
+			}
+			_, _ = w.Write([]byte(`{"state":true,"code":0,"data":{"access_token":"new-access-token","refresh_token":"new-refresh-token","expires_in":7200}}`))
+		}))
+		defer server.Close()
+
+		target, err := url.Parse(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		transport := &refreshRewriteTransport{base: server.Client().Transport, target: target}
+		client := newRefreshTestClient(transport)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		type result struct {
+			token *TokenData
+			err   error
+		}
+		resCh := make(chan result, 1)
+		go func() {
+			token, callErr := client.RefreshTokenContext(ctx, "old-refresh-token")
+			resCh <- result{token: token, err: callErr}
+		}()
+
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("请求未到达本地测试服务端")
+		}
+
+		cancel()
+		releaseTimer := time.AfterFunc(25*time.Millisecond, func() {
+			bodyReleased.Do(func() { close(allowBody) })
+		})
+		defer releaseTimer.Stop()
+
+		var res result
+		select {
+		case res = <-resCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("已派发刷新在宽限期内未返回")
+		}
+		if res.err != nil {
+			t.Fatalf("已派发请求收到取消后应在宽限内收完响应，实际返回错误：%v", res.err)
+		}
+		if serverSawCancel.Load() {
+			t.Fatal("宽限期内底层 HTTP 请求不应被提前中断")
+		}
+		if got, _ := gotRefreshToken.Load().(string); got != "old-refresh-token" {
+			t.Fatalf("服务端收到 refresh_token = %q，期望 %q", got, "old-refresh-token")
+		}
+		if res.token == nil || res.token.AccessToken != "new-access-token" || res.token.RefreshToken != "new-refresh-token" || res.token.ExpiresIn != 7200 {
+			t.Fatalf("返回的轮换凭据异常：%#v", res.token)
+		}
+		credentials := client.credentialSnapshot()
+		if credentials.accessToken != "new-access-token" || credentials.refreshToken != "new-refresh-token" {
+			t.Fatalf("客户端凭据未更新：%#v", credentials)
+		}
+		if got := transport.requests.Load(); got != 1 {
+			t.Fatalf("期望仅发起 1 次 HTTP 请求，实际 %d 次", got)
+		}
+	})
+
+	t.Run("dispatched_cancel_aborts_after_grace_timeout_when_server_hangs", func(t *testing.T) {
+		withFastRefreshRetry(t)
+		oldGrace := refreshTokenDispatchGrace
+		refreshTokenDispatchGrace = 40 * time.Millisecond
+		t.Cleanup(func() { refreshTokenDispatchGrace = oldGrace })
+
+		entered := make(chan struct{})
+		serverDone := make(chan struct{})
+		serverRelease := make(chan struct{})
+		var releaseOnce sync.Once
+		var serverSawCancel atomic.Bool
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer close(serverDone)
+			// 读完 POST 请求体后 net/http 才会启动后台读，从而感知客户端在宽限超时后断开。
+			_ = r.ParseForm()
+			close(entered)
+			select {
+			case <-r.Context().Done():
+				serverSawCancel.Store(true)
+			case <-serverRelease:
+			}
+		}))
+		// LIFO：先释放阻塞中的 handler，再关闭 httptest.Server，避免超时清理阻塞。
+		defer server.Close()
+		defer releaseOnce.Do(func() { close(serverRelease) })
+
+		target, err := url.Parse(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		transport := &refreshRewriteTransport{base: server.Client().Transport, target: target}
+		client := newRefreshTestClient(transport)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		type result struct {
+			err     error
+			elapsed time.Duration
+		}
+		resCh := make(chan result, 1)
+		started := time.Now()
+		go func() {
+			_, callErr := client.RefreshTokenContext(ctx, "old-refresh-token")
+			resCh <- result{err: callErr, elapsed: time.Since(started)}
+		}()
+
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("请求未到达本地测试服务端")
+		}
+
+		cancel()
+		var res result
+		select {
+		case res = <-resCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("服务端挂死时宽限超时未及时中止")
+		}
+		if !errors.Is(res.err, context.Canceled) {
+			t.Fatalf("期望宽限超时后返回 context.Canceled，实际为 %v", res.err)
+		}
+		if res.elapsed >= 500*time.Millisecond {
+			t.Fatalf("宽限超时耗时过长，耗时=%s", res.elapsed)
+		}
+		select {
+		case <-serverDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("服务端处理协程未在宽限到期后感知取消并退出")
+		}
+		if !serverSawCancel.Load() {
+			t.Fatal("宽限超时后服务端应感知到 r.Context() 被取消")
+		}
+		if got := transport.requests.Load(); got != 1 {
+			t.Fatalf("取消后不应重试，实际发起 %d 次请求", got)
+		}
+		credentials := client.credentialSnapshot()
+		if credentials.accessToken != "old-access-token" || credentials.refreshToken != "old-refresh-token" {
+			t.Fatalf("失败退出不应覆盖客户端旧凭据：%#v", credentials)
+		}
+	})
+
+	t.Run("retry_backoff_still_cancels_immediately", func(t *testing.T) {
+		oldCount, oldDelay, oldGrace := refreshTokenRetryCount, refreshTokenRetryDelay, refreshTokenDispatchGrace
+		refreshTokenRetryCount = 2
+		refreshTokenRetryDelay = 5 * time.Second
+		refreshTokenDispatchGrace = 40 * time.Millisecond
+		t.Cleanup(func() {
+			refreshTokenRetryCount, refreshTokenRetryDelay, refreshTokenDispatchGrace = oldCount, oldDelay, oldGrace
+		})
+
+		firstAttempt := make(chan struct{})
+		var firstOnce sync.Once
+		transport := &refreshStubTransport{
+			networkErr: fmt.Errorf(`Post "https://passportapi.115.com/open/refreshToken": dial tcp: connection refused`),
+			onRequest: func(*http.Request) {
+				firstOnce.Do(func() { close(firstAttempt) })
+			},
+		}
+		client := newRefreshTestClient(transport)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		type result struct {
+			err     error
+			elapsed time.Duration
+		}
+		resCh := make(chan result, 1)
+		started := time.Now()
+		go func() {
+			_, callErr := client.RefreshTokenContext(ctx, "old-refresh-token")
+			resCh <- result{err: callErr, elapsed: time.Since(started)}
+		}()
+
+		select {
+		case <-firstAttempt:
+		case <-time.After(2 * time.Second):
+			t.Fatal("首次请求未触发")
+		}
+		cancelTimer := time.AfterFunc(20*time.Millisecond, cancel)
+		defer cancelTimer.Stop()
+
+		var res result
+		select {
+		case res = <-resCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("重试退避期间取消未能及时退出")
+		}
+		if !errors.Is(res.err, context.Canceled) {
+			t.Fatalf("期望返回 context.Canceled，实际为 %v", res.err)
+		}
+		if res.elapsed >= 500*time.Millisecond {
+			t.Fatalf("重试退避取消未立即返回，耗时=%s", res.elapsed)
+		}
+		if got := transport.requests.Load(); got != 1 {
+			t.Fatalf("退避取消后不应发起第二次请求，实际 %d 次", got)
+		}
+	})
 }

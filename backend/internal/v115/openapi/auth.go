@@ -162,10 +162,12 @@ func (c *OpenClient) GetToken(codeData *QrCodeDataReturn) (*TokenData, error) {
 	return tokenData, nil
 }
 
-// 刷新访问凭证的请求内重试参数；使用变量便于测试缩短重试等待
+// 刷新访问凭证的请求内重试与已派发取消宽限参数；使用变量便于测试缩短等待。
+// 宽限需显著小于 App.Stop() 给全部定时任务的 5 秒收尾总预算，为写库留出余量。
 var (
-	refreshTokenRetryCount = 5
-	refreshTokenRetryDelay = 10 * time.Second
+	refreshTokenRetryCount    = 5
+	refreshTokenRetryDelay    = 10 * time.Second
+	refreshTokenDispatchGrace = 3 * time.Second
 )
 
 // RefreshToken 刷新 115 开放平台的 access_token。
@@ -189,9 +191,10 @@ func (c *OpenClient) RefreshTokenContext(ctx context.Context, refreshToken strin
 	data["refresh_token"] = refreshToken
 	req := c.client.R().SetContext(ctx).SetFormData(data).SetMethod("POST")
 	refreshConfig := &RequestConfig{
-		MaxRetries: refreshTokenRetryCount,
-		RetryDelay: refreshTokenRetryDelay,
-		Timeout:    300 * time.Second,
+		MaxRetries:           refreshTokenRetryCount,
+		RetryDelay:           refreshTokenRetryDelay,
+		Timeout:              300 * time.Second,
+		DispatchGraceTimeout: refreshTokenDispatchGrace,
 	}
 	_, respData, err := c.doRequest("https://passportapi.115.com/open/refreshToken", req, refreshConfig, expectedAccessToken, expectedRefreshToken)
 	if err != nil {

@@ -24,6 +24,10 @@ func NewBaiduPanScanImpl(scrapePath *models.ScrapePath, client *baidupan.Client,
 	return &ScanBaiduPanImpl{ctx: ctx, scrapePath: scrapePath, client: client}
 }
 
+var checkBaiduPanScanPathExists = func(ctx context.Context, client *baidupan.Client, path string) (bool, error) {
+	return client.PathExists(ctx, path)
+}
+
 var listBaiduPanScanFilesPage = func(ctx context.Context, client *baidupan.Client, parentPath string, onlyDir int, showEmby int32, start int32, limit int32) ([]*baidupan.FileInfo, error) {
 	return client.GetFileList(ctx, parentPath, onlyDir, showEmby, start, limit)
 }
@@ -51,6 +55,7 @@ func (s *ScanBaiduPanImpl) CheckPathExists() error {
 // 递归扫描指定路径下的所有文件
 // 返回收集到的待刮削文件总数
 func (s *ScanBaiduPanImpl) GetNetFileFiles() error {
+	s.resetScanErrors()
 	// 批次号
 	s.BatchNo = time.Now().Format("20060102150405000")
 	// 检查是否停止任务
@@ -58,9 +63,9 @@ func (s *ScanBaiduPanImpl) GetNetFileFiles() error {
 		return errors.New("任务已停止")
 	}
 	// 检查源目录是否存在
-	_, err := s.client.PathExists(s.ctx, s.scrapePath.SourcePathId)
+	_, err := checkBaiduPanScanPathExists(s.ctx, s.client, s.scrapePath.SourcePathId)
 	if err != nil {
-		return fmt.Errorf("源目录 %s 不存在或者其他错误：%v", s.scrapePath.SourcePathId, err)
+		return fmt.Errorf("源目录 %s 不存在或者其他错误：%w", s.scrapePath.SourcePathId, err)
 	}
 	// 初始化路径队列，容量为接口线程数
 	threadCount := models.GetThreadSettingsSnapshot().FileDetailThreads
@@ -92,7 +97,7 @@ func (s *ScanBaiduPanImpl) GetNetFileFiles() error {
 	close(s.pathTasks) // 关闭 pathTasks，释放资源
 	cancelBuffer()     // 让 bufferMonitor 退出
 	<-bufferDone
-	return nil
+	return s.scanError()
 }
 
 func (s *ScanBaiduPanImpl) startPathWorkWithLimiter(workerID int) {

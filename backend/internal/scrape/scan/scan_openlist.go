@@ -24,6 +24,11 @@ func NewOpenlistScanImpl(scrapePath *models.ScrapePath, client *openlist.Client,
 	return &ScanOpenlistImpl{ctx: ctx, scrapePath: scrapePath, client: client}
 }
 
+var checkOpenlistScanPathExists = func(client *openlist.Client, path string) error {
+	_, err := client.FileDetail(path)
+	return err
+}
+
 var listOpenlistScanFilesPage = func(ctx context.Context, client *openlist.Client, path string, page int, perPage int) (*openlist.FileListResp, error) {
 	return client.FileList(ctx, path, page, perPage)
 }
@@ -51,6 +56,7 @@ func (s *ScanOpenlistImpl) CheckPathExists() error {
 // 递归扫描指定路径下的所有文件
 // 返回收集到的待刮削文件总数
 func (s *ScanOpenlistImpl) GetNetFileFiles() error {
+	s.resetScanErrors()
 	// 批次号
 	s.BatchNo = time.Now().Format("20060102150405000")
 	// 检查是否停止任务
@@ -58,8 +64,7 @@ func (s *ScanOpenlistImpl) GetNetFileFiles() error {
 		return errors.New("任务已停止")
 	}
 	// 检查源目录是否存在
-	_, err := s.client.FileDetail(s.scrapePath.SourcePathId)
-	if err != nil {
+	if err := checkOpenlistScanPathExists(s.client, s.scrapePath.SourcePathId); err != nil {
 		return fmt.Errorf("源目录 %s 不存在或者其他错误：%w", s.scrapePath.SourcePathId, err)
 	}
 	// 初始化路径队列，容量为接口线程数
@@ -92,7 +97,7 @@ func (s *ScanOpenlistImpl) GetNetFileFiles() error {
 	close(s.pathTasks) // 关闭 pathTasks，释放资源
 	cancelBuffer()     // 让 bufferMonitor 退出
 	<-bufferDone
-	return nil
+	return s.scanError()
 }
 
 func (s *ScanOpenlistImpl) startPathWorkWithLimiter(workerID int) {

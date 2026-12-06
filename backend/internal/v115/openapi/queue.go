@@ -39,6 +39,8 @@ type QueuedRequest struct {
 	Ctx context.Context
 	// 排队结束后、发送 HTTP 前核验；不能在回调中等待同一队列请求。
 	BeforeSend func() error
+	// 已派发到 HTTP 执行阶段后收到调用方取消时，继续等待响应完成的有界宽限。
+	DispatchGraceTimeout time.Duration
 	// 请求局部凭据副本，仅供诊断；入队后不再修改。
 	logSecrets []string
 	// 协调调用方取消与执行器派发，避免请求在即将发送 HTTP 前后丢失已轮换的凭据。

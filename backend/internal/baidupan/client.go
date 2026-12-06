@@ -82,10 +82,12 @@ func IsRefreshTokenDead(err error) bool {
 	return false
 }
 
-// 刷新访问凭证的请求内重试参数与超时；使用变量便于测试缩短重试等待
+// 刷新访问凭证的请求内重试与已派发取消宽限参数；使用变量便于测试缩短等待。
+// 宽限需显著小于 App.Stop() 给全部定时任务的 5 秒收尾总预算，为写库留出余量。
 var (
-	refreshRetryCount = 5
-	refreshRetryDelay = 10 * time.Second
+	refreshRetryCount    = 5
+	refreshRetryDelay    = 10 * time.Second
+	refreshDispatchGrace = 3 * time.Second
 )
 
 var refreshTokenHTTPClient = &http.Client{Timeout: 60 * time.Second}
@@ -93,6 +95,62 @@ var refreshTokenHTTPClient = &http.Client{Timeout: 60 * time.Second}
 // RefreshToken 通过授权中转刷新百度网盘访问凭证。
 func RefreshToken(accountId uint, refreshToken string) (*RefreshResponse, error) {
 	return RefreshTokenContext(context.Background(), accountId, refreshToken)
+}
+
+// withRefreshDispatchGrace 为已派发的单次刷新请求提供有界取消宽限。
+// 调用方取消上下文后，按 grace 启动一次性倒计时，让已发往中转的请求有机会收完响应，
+// 同时避免远端挂死时无限拖延停机排空；返回值需由调用方 defer 执行。
+func withRefreshDispatchGrace(ctx context.Context, grace time.Duration) (context.Context, func()) {
+	if grace <= 0 || ctx == nil {
+		return ctx, func() {}
+	}
+	detachedCtx, cancelDetached := context.WithCancel(context.WithoutCancel(ctx))
+	var (
+		mu       sync.Mutex
+		finished bool
+		timer    *time.Timer
+	)
+	stopAfter := context.AfterFunc(ctx, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if finished {
+			return
+		}
+		timer = time.AfterFunc(grace, cancelDetached)
+	})
+	return detachedCtx, func() {
+		stopAfter()
+		mu.Lock()
+		finished = true
+		activeTimer := timer
+		timer = nil
+		mu.Unlock()
+		if activeTimer != nil {
+			activeTimer.Stop()
+		}
+		cancelDetached()
+	}
+}
+
+func doRefreshTokenAttempt(ctx context.Context, oauthURL string) (body []byte, retryable bool, err error) {
+	reqCtx, cleanup := withRefreshDispatchGrace(ctx, refreshDispatchGrace)
+	defer cleanup()
+
+	req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, oauthURL, nil)
+	if reqErr != nil {
+		return nil, false, reqErr
+	}
+	resp, err := refreshTokenHTTPClient.Do(req)
+	if err != nil {
+		return nil, true, err
+	}
+	defer resp.Body.Close()
+
+	body, ioErr := io.ReadAll(resp.Body)
+	if ioErr != nil {
+		return nil, true, ioErr
+	}
+	return body, false, nil
 }
 
 // RefreshTokenContext 支持生命周期取消的百度网盘访问凭证刷新。
@@ -136,13 +194,12 @@ func RefreshTokenContext(ctx context.Context, accountId uint, refreshToken strin
 			case <-timer.C:
 			}
 		}
-		// 发送 GET 请求
-		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, oauthUrl, nil)
-		if reqErr != nil {
-			return nil, reqErr
-		}
-		resp, err := refreshTokenHTTPClient.Do(req)
+		// 发送 GET 请求并读取完整响应，单次尝试在函数返回时立即清理宽限资源。
+		body, retryable, err := doRefreshTokenAttempt(ctx, oauthUrl)
 		if err != nil {
+			if !retryable {
+				return nil, err
+			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -150,17 +207,11 @@ func RefreshTokenContext(ctx context.Context, accountId uint, refreshToken strin
 			lastErr = err
 			continue
 		}
-		body, ioErr := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if ioErr != nil {
+		var refreshResp RefreshResponse
+		if jsonErr := json.Unmarshal(body, &refreshResp); jsonErr != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			lastErr = ioErr
-			continue
-		}
-		var refreshResp RefreshResponse
-		if jsonErr := json.Unmarshal(body, &refreshResp); jsonErr != nil {
 			// 非 JSON 响应（如网关错误页）重试
 			excerpt := []rune(string(body))
 			if len(excerpt) > 100 {
@@ -174,6 +225,9 @@ func RefreshTokenContext(ctx context.Context, accountId uint, refreshToken strin
 			return nil, &OAuthError{Code: refreshResp.Error, Description: refreshResp.ErrorDescription}
 		}
 		if refreshResp.AccessToken == "" || refreshResp.ExpiresIn <= 0 {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			// 缺少有效凭据字段的异常响应重试
 			lastErr = fmt.Errorf("百度刷新访问凭证响应缺少有效凭据字段")
 			continue

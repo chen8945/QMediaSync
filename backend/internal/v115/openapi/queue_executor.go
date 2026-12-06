@@ -386,6 +386,7 @@ func (qe *QueueExecutor) handleRequest(req *QueuedRequest) {
 func (qe *QueueExecutor) executeRequest(req *QueuedRequest) (*resty.Response, *RespBaseBool[json.RawMessage], []byte, error) {
 	// 调用方取消等待后，实际请求可能仍在执行；直到 HTTP 结束才恢复复用。
 	defer beginRequestDirectoryWrite(req.AccountID, req.URL, req.Request)()
+	defer applyDispatchGraceContext(req)()
 	req.Request.SetResponseForceContentType("application/json")
 	logQueuedRequestInput(req)
 
@@ -512,6 +513,48 @@ func (qe *QueueExecutor) executeRequest(req *QueuedRequest) (*resty.Response, *R
 	}
 
 	return response, resp, resBytes, nil
+}
+
+// applyDispatchGraceContext 为已进入 HTTP 执行阶段的请求提供有界取消宽限。
+// 调用方取消上下文后，按 DispatchGraceTimeout 启动一次性倒计时，让已发出的非幂等请求
+// 有机会收完响应，同时避免远端挂死时拖延停机排空；返回的函数必须由调用方 defer 执行。
+func applyDispatchGraceContext(req *QueuedRequest) func() {
+	if req == nil || req.DispatchGraceTimeout <= 0 || req.Request == nil || req.Ctx == nil {
+		return func() {}
+	}
+	origCtx := req.Request.Context()
+	restoreCtx := origCtx
+	if restoreCtx == nil {
+		restoreCtx = req.Ctx
+	}
+	detachedCtx, cancelDetached := context.WithCancel(context.WithoutCancel(restoreCtx))
+	var (
+		mu       sync.Mutex
+		finished bool
+		timer    *time.Timer
+	)
+	stopAfter := context.AfterFunc(req.Ctx, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if finished {
+			return
+		}
+		timer = time.AfterFunc(req.DispatchGraceTimeout, cancelDetached)
+	})
+	req.Request.SetContext(detachedCtx)
+	return func() {
+		stopAfter()
+		mu.Lock()
+		finished = true
+		activeTimer := timer
+		timer = nil
+		mu.Unlock()
+		if activeTimer != nil {
+			activeTimer.Stop()
+		}
+		cancelDetached()
+		req.Request.SetContext(restoreCtx)
+	}
 }
 
 func logQueuedRequestInput(req *QueuedRequest) {
