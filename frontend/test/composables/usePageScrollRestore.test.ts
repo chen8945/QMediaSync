@@ -5,6 +5,7 @@ import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
 import { usePageScrollRestore } from '@/composables/usePageScrollRestore'
+import { useAuthStore } from '@/stores/auth'
 import { usePageStateStore } from '@/stores/pageState'
 import { createDeferred } from '../support/deferred'
 
@@ -71,6 +72,8 @@ describe('usePageScrollRestore', () => {
       name: 'CachedListPage',
       setup() {
         mountCount += 1
+        const pageStateStore = usePageStateStore()
+        pageStateStore.getPageState('cached-list')
         const containerRef = ref<HTMLElement | null>(null)
         const rows = ref<string[]>([])
         const { hasLoaded, runRefresh } = useBackgroundRefresh()
@@ -461,5 +464,66 @@ describe('usePageScrollRestore', () => {
     expect(pageStateStore.getPageState('dynamic-container').scrollTop).toBe(180)
 
     wrapper.unmount()
+  })
+
+  it('退出登录或 401 清空认证后，当前活跃的 KeepAlive 页面停用或卸载不会复活 pageState 与 sessionStorage', async () => {
+    const pinia = createPinia()
+    const authStore = useAuthStore(pinia)
+    const pageStateStore = usePageStateStore(pinia)
+
+    const ListPage = defineComponent({
+      name: 'LogoutCleanupListPage',
+      setup() {
+        pageStateStore.getPageState('logout-list', { currentPage: 2 })
+        const containerRef = ref<HTMLElement | null>(null)
+        const rows = ref<string[]>([])
+        const { hasLoaded, runRefresh } = useBackgroundRefresh()
+        usePageScrollRestore({
+          pageKey: 'logout-list',
+          getScrollContainer: containerRef,
+          isReady: () => hasLoaded.value,
+        })
+
+        void runRefresh(async () => {
+          rows.value = createRows(30)
+        })
+
+        return () =>
+          h(
+            'div',
+            { ref: containerRef, class: 'test-list-page' },
+            rows.value.map((row) => h('div', { key: row, 'data-scroll-row': 'true' }, row)),
+          )
+      },
+    })
+
+    const showShell = ref(true)
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          showShell.value
+            ? h('div', { class: 'main-content' }, [h(KeepAlive, { max: 2 }, () => h(ListPage))])
+            : h('div', { class: 'login-layout' }, 'login')
+      },
+    })
+
+    const wrapper = mount(Host, { global: { plugins: [pinia] } })
+    const mainContent = wrapper.get('.main-content').element as HTMLElement
+    setupClampableMainContent(mainContent, { computeScrollHeight: computeMainContentScrollHeight })
+
+    await flushPromises()
+    mainContent.scrollTop = 480
+    expect(sessionStorage.getItem('qmediasync-page-state')).not.toBeNull()
+
+    // 模拟退出登录 / 401 认证失效：先清认证，再切换至登录布局卸载 KeepAlive
+    authStore.clearAuth()
+    await nextTick()
+    expect(pageStateStore.peekPageState('logout-list')).toBeUndefined()
+    expect(sessionStorage.getItem('qmediasync-page-state')).toBeNull()
+
+    showShell.value = false
+    await flushPromises()
+    expect(pageStateStore.peekPageState('logout-list')).toBeUndefined()
+    expect(sessionStorage.getItem('qmediasync-page-state')).toBeNull()
   })
 })

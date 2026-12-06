@@ -13,7 +13,7 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import type { SettingsFeedback } from '@/utils/settingsFeedback'
+import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 import { parseHttpError } from '@/http/errors'
 import {
   fetchLogSettings,
@@ -152,13 +152,12 @@ async function saveLogSetting() {
     formData.maxBackups = normalizeNumber(settings.maxBackups, formData.maxBackups)
     formData.maxAgeDays = normalizeNumber(settings.maxAgeDays, formData.maxAgeDays)
     markSaved()
-    notify({
-      title: settings.warnings.length ? '设置已保存，尚未完全生效' : '保存成功',
-      type: settings.warnings.length ? 'warning' : 'success',
-      description: settings.warnings.length
-        ? [settings.message?.trim(), ...settings.warnings].filter(Boolean).join('；')
-        : settings.message?.trim() || '日志设置已保存',
-    })
+    notify(
+      buildSettingsSaveFeedback(settings, {
+        successTitle: '保存成功',
+        fallbackMessage: '日志设置已保存',
+      }),
+    )
   } catch (error) {
     if (!isActive()) return
     const parsed = parseHttpError(error, {
@@ -186,7 +185,7 @@ onMounted(() => {
   <div class="main-content-container log-settings-container">
     <PageHeader />
 
-    <el-form :model="formData" class="log-form">
+    <el-form :model="formData" class="log-form" @submit.prevent>
       <SettingSection title="日志输出">
         <SettingRow
           label="日志等级"

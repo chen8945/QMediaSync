@@ -1,4 +1,5 @@
 import { closeAllRealtimeSources } from '@/composables/realtimeSources'
+import { notifyBackupAuthCleared } from '@/composables/useBackupDialogSignal'
 import type { AxiosInstance } from 'axios'
 import {
   fetchSession,
@@ -30,10 +31,18 @@ export type SessionRefreshResult = {
 }
 
 const clearLegacyWebStorage = () => {
-  localStorage.removeItem('auth_token')
-  localStorage.removeItem('auth_user')
-  sessionStorage.removeItem('auth_token')
-  sessionStorage.removeItem('auth_user')
+  try {
+    globalThis.localStorage?.removeItem('auth_token')
+    globalThis.localStorage?.removeItem('auth_user')
+  } catch {
+    // 存储受限或沙箱环境中跳过旧键清理，不阻断认证流程。
+  }
+  try {
+    globalThis.sessionStorage?.removeItem('auth_token')
+    globalThis.sessionStorage?.removeItem('auth_user')
+  } catch {
+    // 存储受限或沙箱环境中跳过旧键清理，不阻断认证流程。
+  }
 }
 
 export const useAuthStore = defineStore('auth', () => {
@@ -80,6 +89,7 @@ export const useAuthStore = defineStore('auth', () => {
     if (activePinia) {
       usePageStateStore(activePinia).clearAllStates()
     }
+    notifyBackupAuthCleared()
   }
 
   const applySessionResponse = (data?: SessionResponseData) => {

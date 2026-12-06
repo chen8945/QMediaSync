@@ -764,6 +764,29 @@ describe('同步目录列表请求行为', () => {
       expect(console.error).not.toHaveBeenCalled()
     },
   )
+
+  it('updatePathesStatus 携带分页参数以更新超过 20 条的目录运行状态', async () => {
+    const { wrapper, getReply, adapter } = await mountDirectories(0, [1, 25])
+    expect(wrapper.findAllComponents(EntityCard)).toHaveLength(2)
+
+    getReply.mockResolvedValueOnce(
+      relationSuccess({
+        list: [
+          { id: 1, is_running: 0 },
+          { id: 25, is_running: 2 },
+        ],
+        total: 25,
+      }),
+    )
+    events.get('strm_sync_task_start')!.update({})
+    await flushPromises()
+
+    const statusCalls = adapter.mock.calls.filter(([config]) =>
+      config.url?.endsWith('/sync/path-list'),
+    )
+    expect(statusCalls.at(-1)?.[0].params).toEqual({ page: 1, page_size: 9999 })
+    expect(wrapper.findAllComponents(EntityCard)[1]!.props('statusTone')).toBe('running')
+  })
 })
 
 describe('同步目录关联窗口请求归属', () => {

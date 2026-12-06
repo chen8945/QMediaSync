@@ -37,7 +37,7 @@
           font-weight: 500;
           cursor: pointer;
         "
-        @click="clearCustomCssAndExitSafeMode"
+        @click="handleClearAndExit"
       >
         清空并恢复
       </button>
@@ -53,7 +53,7 @@
           font-weight: 500;
           cursor: pointer;
         "
-        @click="exitSafeMode"
+        @click="handleExitSafeMode"
       >
         退出安全模式
       </button>
@@ -62,8 +62,12 @@
 </template>
 
 <script setup lang="ts">
-import { useAppearance } from '@/composables/useAppearance'
+import { useSafeThemeActions } from '@/composables/useAppearance'
 
 // 逃生条刻意使用固定的高对比内联配色，不跟随主题 Token：自定义 CSS 或主题变量损坏时仍须可读可点。
-const { safeModeActive, clearCustomCssAndExitSafeMode, exitSafeMode } = useAppearance()
+const {
+  safeModeActive,
+  clearCustomCssAndExitSafeMode: handleClearAndExit,
+  exitSafeMode: handleExitSafeMode,
+} = useSafeThemeActions()
 </script>

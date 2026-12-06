@@ -10,7 +10,7 @@ import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
 } from '@/components/common/SettingsFeedbackAlert.vue'
-import { useAppearance } from '@/composables/useAppearance'
+import { useAppearance, useSafeThemeActions } from '@/composables/useAppearance'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { MAX_CUSTOM_CSS_BYTES, validateCustomCss } from '@/theme/appearance'
@@ -22,18 +22,17 @@ const {
   themes,
   themePreference,
   resolvedTheme,
-  safeModeActive,
   customCss,
   customCssEnabled,
   setTheme,
   applyCustomCss,
   setCustomCssEnabled,
   resetCustomCss,
-  clearCustomCssAndExitSafeMode,
-  exitSafeMode,
   exportCustomCss,
   importCustomCss,
 } = useAppearance()
+
+const { safeModeActive, clearCustomCssAndExitSafeMode, exitSafeMode } = useSafeThemeActions()
 
 const draftCss = ref(customCss.value)
 const feedbackError = ref('')
@@ -303,7 +302,7 @@ const handleExitSafeMode = () => {
             rows="7"
             spellcheck="false"
             aria-label="自定义 CSS 样式内容"
-            placeholder=".qms-shell {
+            placeholder="html[data-theme] {
   --qms-brand: #5856d6;
   --qms-radius-card: 14px;
 }"
@@ -607,7 +606,7 @@ const handleExitSafeMode = () => {
   justify-content: space-between;
   gap: 8px;
   font-size: 12px;
-  color: var(--qms-text-muted);
+  color: var(--qms-text-secondary);
 }
 
 .editor-bytes.is-over-limit {

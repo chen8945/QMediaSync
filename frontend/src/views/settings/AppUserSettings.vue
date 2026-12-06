@@ -223,22 +223,12 @@ const formRules: FormRules = {
   ],
 }
 
-const validateFormFallback = (): boolean => {
-  if (validateUsername(formData.username)) return false
-  if (formData.password && validatePassword(formData.password)) return false
-  if (!formData.password && formData.confirmPassword) return false
-  if (formData.password !== formData.confirmPassword) return false
-  return true
-}
-
 // 保存设置
 const saveSettings = async () => {
   if (!canSubmit.value) {
     return
   }
-  const valid = formRef.value?.validate
-    ? await formRef.value.validate().catch(() => false)
-    : validateFormFallback()
+  const valid = await formRef.value?.validate().catch(() => false)
   if (!valid || !isActive()) {
     return
   }

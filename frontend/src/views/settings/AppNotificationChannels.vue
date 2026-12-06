@@ -174,6 +174,7 @@
         :model="channelForm"
         :label-position="checkIsMobile ? 'top' : 'left'"
         label-width="120px"
+        @submit.prevent
       >
         <el-form-item>
           <el-button
@@ -251,6 +252,7 @@
         :model="channelForm"
         :label-position="checkIsMobile ? 'top' : 'left'"
         label-width="120px"
+        @submit.prevent
       >
         <NotificationChannelFormFields
           v-model="channelFormModel"
@@ -269,7 +271,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, onMounted, onBeforeUnmount, computed, watch, type Component } from 'vue'
+import { reactive, ref, onMounted, computed, watch, type Component } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   Plus,
@@ -358,17 +360,16 @@ const editingChannel = ref<NotificationChannel | null>(null)
 const currentChannel = ref<NotificationChannel | null>(null)
 const currentRules = ref<NotificationRule[]>([])
 const rulesLoading = ref(false)
-let isActive = true
-const channelsRequestGate = useActiveRequestGate({ isActive: () => isActive })
+const channelsRequestGate = useActiveRequestGate()
 const rulesRequestGate = useActiveRequestGate({
-  isActive: () => isActive && rulesDialogVisible.value,
+  isActive: () => rulesDialogVisible.value,
 })
-const editRequestGate = useActiveRequestGate({ isActive: () => isActive })
+const editRequestGate = useActiveRequestGate()
 const createSubmitGate = useActiveRequestGate({
-  isActive: () => isActive && createDialogVisible.value,
+  isActive: () => createDialogVisible.value,
 })
 const editSubmitGate = useActiveRequestGate({
-  isActive: () => isActive && editDialogVisible.value,
+  isActive: () => editDialogVisible.value,
 })
 const invalidateRulesRequest = () => {
   rulesRequestGate.invalidate()
@@ -404,14 +405,6 @@ watch(
   },
   { flush: 'sync' },
 )
-onBeforeUnmount(() => {
-  isActive = false
-  loading.value = false
-  invalidateRulesRequest()
-  invalidateEditRequest()
-  invalidateCreateSubmit()
-  invalidateEditSubmit()
-})
 
 const handleCreateDialogBeforeClose = (done: () => void) => {
   if (creating.value) return
@@ -519,7 +512,7 @@ const channelFormModel = computed<NotificationChannelFormData>({
 
 // 加载渠道列表
 const loadChannels = async () => {
-  if (!isActive) return
+  if (!channelsRequestGate.isActive()) return
   const requestId = channelsRequestGate.next()
   loading.value = true
   try {
@@ -578,7 +571,7 @@ const resetChannelForm = () => {
 
 // 显示编辑对话框
 const showEditDialog = async (channel: NotificationChannel) => {
-  if (!isActive) return
+  if (!editRequestGate.isActive()) return
   const requestId = editRequestGate.next()
   editingChannel.value = channel
   editLoading.value = true
@@ -781,19 +774,19 @@ const createChannel = async () => {
 
 // 切换渠道状态
 const toggleChannelStatus = async (channel: ChannelWithStatus) => {
-  if (!isActive || channel._switching) return
+  if (!channelsRequestGate.isActive() || channel._switching) return
   channel._switching = true
   try {
     const result = await setNotificationChannelEnabled(http, channel.id, channel.is_enabled)
-    if (!isActive) return
+    if (!channelsRequestGate.isActive()) return
     showSaveResult(result, channel.is_enabled ? '已启用' : '已禁用')
   } catch (error: unknown) {
-    if (!isActive) return
+    if (!channelsRequestGate.isActive()) return
     // 恢复原状态
     channel.is_enabled = !channel.is_enabled
     reportError(error, '切换渠道状态失败')
   } finally {
-    if (isActive) {
+    if (channelsRequestGate.isActive()) {
       channel._switching = false
     }
   }
@@ -881,17 +874,17 @@ const updateChannel = async () => {
 
 // 测试渠道
 const testChannel = async (channel: ChannelWithStatus) => {
-  if (!isActive || channel._testing) return
+  if (!channelsRequestGate.isActive() || channel._testing) return
   channel._testing = true
   try {
     const result = await testNotificationChannel(http, channel.id)
-    if (!isActive) return
+    if (!channelsRequestGate.isActive()) return
     showSaveResult(result, '测试消息已发送，请检查设备')
   } catch (error: unknown) {
-    if (!isActive) return
+    if (!channelsRequestGate.isActive()) return
     reportError(error, '发送通知测试消息失败，请检查渠道配置或查看服务日志')
   } finally {
-    if (isActive) {
+    if (channelsRequestGate.isActive()) {
       channel._testing = false
     }
   }
@@ -899,18 +892,18 @@ const testChannel = async (channel: ChannelWithStatus) => {
 
 // 删除渠道
 const deleteChannel = async (channel: ChannelWithStatus) => {
-  if (!isActive || channel._deleting) return
+  if (!channelsRequestGate.isActive() || channel._deleting) return
   channel._deleting = true
   try {
     const result = await deleteNotificationChannel(http, channel.id)
-    if (!isActive) return
+    if (!channelsRequestGate.isActive()) return
     showSaveResult(result, '删除成功')
     void loadChannels()
   } catch (error: unknown) {
-    if (!isActive) return
+    if (!channelsRequestGate.isActive()) return
     reportError(error, '删除渠道失败')
   } finally {
-    if (isActive) {
+    if (channelsRequestGate.isActive()) {
       channel._deleting = false
     }
   }
@@ -918,7 +911,7 @@ const deleteChannel = async (channel: ChannelWithStatus) => {
 
 // 显示规则对话框
 const showRulesDialog = async (channel: NotificationChannel) => {
-  if (!isActive) return
+  if (!channelsRequestGate.isActive()) return
   currentChannel.value = channel
   rulesDialogVisible.value = true
   await loadRules(channel.id)
@@ -945,10 +938,9 @@ const loadRules = async (channelId: number) => {
 
 // 更新规则
 const updateRule = async (rule: RuleWithStatus) => {
-  if (!isActive || rule._updating) return
+  if (!channelsRequestGate.isActive() || rule._updating) return
   const isCurrentRuleContext = () =>
-    isActive &&
-    rulesDialogVisible.value &&
+    rulesRequestGate.isActive() &&
     currentChannel.value?.id === rule.channel_id &&
     currentRules.value.includes(rule)
   if (!isCurrentRuleContext()) return

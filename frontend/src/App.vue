@@ -49,7 +49,7 @@
                 <keep-alive :include="cachedComponentNames" :max="isMobile ? 2 : 3">
                   <component
                     :is="Component"
-                    :key="getRouteViewKey(routeView.name, routeView.fullPath)"
+                    :key="getRouteViewKey(routeView.name, routeView.path)"
                   />
                 </keep-alive>
               </ComponentErrorBoundary>
@@ -102,6 +102,13 @@ watch(
   { immediate: true },
 )
 
+watch(
+  () => route.fullPath,
+  () => {
+    isMenuOpen.value = false
+  },
+)
+
 watch(isMobile, (nextIsMobile) => {
   if (!nextIsMobile) {
     isMenuOpen.value = false
@@ -125,14 +132,14 @@ const cachedRouteNames = new Set([
   'file-manager',
 ])
 
-const getRouteViewKey = (routeName: unknown, fullPath: string) => {
+const getRouteViewKey = (routeName: unknown, routePath: string) => {
   if (
     typeof routeName === 'string' &&
     (routeName === 'settings-media-library' || cachedRouteNames.has(routeName))
   ) {
     return routeName
   }
-  return fullPath
+  return routePath
 }
 
 const currentPageTitle = computed(() =>
@@ -157,6 +164,7 @@ const handleErrorGoHome = async () => {
 
 const handleLogout = async () => {
   if (authStore.isLoggingOut) return
+  isMenuOpen.value = false
   const result = await authStore.logoutWithServer(http)
   if (authStore.isAuthenticated) return
   showOperationResult(result ?? { message: '', warnings: [] }, '已退出登录')

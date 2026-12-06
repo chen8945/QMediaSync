@@ -1,14 +1,5 @@
 <script setup lang="ts">
-import {
-  computed,
-  onDeactivated,
-  onMounted,
-  reactive,
-  ref,
-  toRef,
-  useTemplateRef,
-  watch,
-} from 'vue'
+import { computed, onMounted, reactive, ref, toRef, useTemplateRef, watch } from 'vue'
 import { Check, Refresh, Link, Key } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import {
@@ -22,23 +13,22 @@ import {
   type MediaLibraryLibraryOption,
   type MediaServerType,
 } from '@/api/mediaLibrary'
-import { fetchCronTimes, systemSettingsPublicMessages } from '@/api/systemSettings'
 import { CRON_DEFAULTS, HTTP_URL_PATTERN } from '@/constants/validation'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useCronPreview } from '@/composables/useCronPreview'
 import { useMediaLibrarySyncStatus } from '@/composables/useMediaLibrarySyncStatus'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
-import { formatMaybeUnixDateTime } from '@/utils/timeUtils'
 import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import type { SettingsFeedback } from '@/utils/settingsFeedback'
+import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 import MediaWebhookSettings from './MediaWebhookSettings.vue'
 import MediaSyncStatus from './MediaSyncStatus.vue'
 
@@ -48,7 +38,6 @@ const serverType = props.serverType
 const notificationScope = `media-library:${serverType}`
 const readbackScope = `media-library:${serverType}:readback`
 const { isMounted, close, notify } = useScopedSettingsFeedback([notificationScope, readbackScope])
-const cronGate = useActiveRequestGate()
 const libraryGate = useActiveRequestGate()
 const productName = serverType === 'emby' ? 'Emby' : 'Jellyfin'
 const http = useHttpClient()
@@ -81,9 +70,16 @@ const savedSyncEnabled = ref(false)
 const savedConnection = ref(false)
 const availableLibraries = ref<MediaLibraryLibraryOption[]>([])
 const selectedLibraryIds = ref<string[]>([])
-const cronNextTimes = ref<string[]>([])
-const cronTimesLoading = ref(false)
-const cronError = ref('')
+const {
+  cronTimes: cronNextTimes,
+  cronTimesLoading,
+  cronError,
+  refresh: fetchCronNextTimes,
+} = useCronPreview({
+  http,
+  expression: () => form.sync_cron,
+})
+const formDisabled = computed(() => !loaded.value || busy.value || syncStartLoading.value)
 const loadError = ref<SettingsFeedback | null>(null)
 let lastSaveDescription = ''
 type MediaServerDirtyState = {
@@ -333,19 +329,14 @@ const save = async () => {
     savedSyncEnabled.value = Boolean(form.sync_enabled)
     savedConnection.value = Boolean(form.server_url.trim() && form.api_key.trim())
     markSaved(savedSnapshot)
-    const saveDescription = [
-      result.message?.trim() || `${productName} 配置已保存`,
-      ...result.warnings,
-    ].join('；')
-    lastSaveDescription = saveDescription
-    notify(
-      {
-        title: result.warnings.length ? '配置已保存，尚未完全生效' : '保存成功',
-        type: result.warnings.length ? 'warning' : 'success',
-        description: saveDescription,
-      },
-      { scope: notificationScope },
-    )
+    const saveFeedback = buildSettingsSaveFeedback(result, {
+      successTitle: '保存成功',
+      warningTitle: '配置已保存，尚未完全生效',
+      fallbackMessage: `${productName} 配置已保存`,
+      includeFallbackWithWarnings: true,
+    })
+    lastSaveDescription = saveFeedback.description
+    notify(saveFeedback, { scope: notificationScope })
     if (await loadConfig(true)) await loadLibraries(true)
     void refreshStatus()
   } catch (error) {
@@ -394,13 +385,11 @@ const startSync = async () => {
     const result = await startMediaLibrarySync(http, serverType)
     if (!isMounted()) return
     notify(
-      {
-        title: '同步请求已受理',
-        type: result.warnings.length ? 'warning' : 'success',
-        description: result.warnings.length
-          ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
-          : result.message?.trim() || `${productName} 条目同步请求已受理`,
-      },
+      buildSettingsSaveFeedback(result, {
+        successTitle: '同步请求已受理',
+        warningTitle: '同步请求已受理',
+        fallbackMessage: `${productName} 条目同步请求已受理`,
+      }),
       { scope: notificationScope },
     )
     await refreshStatus(true)
@@ -410,43 +399,6 @@ const startSync = async () => {
     if (isMounted()) syncStartLoading.value = false
   }
 }
-const fetchCronNextTimes = async () => {
-  const requestId = cronGate.next()
-  cronError.value = ''
-  if (!form.sync_cron.trim()) {
-    cronNextTimes.value = []
-    cronTimesLoading.value = false
-    return
-  }
-  cronTimesLoading.value = true
-  try {
-    const times = await fetchCronTimes(http, form.sync_cron.trim())
-    if (cronGate.isCurrent(requestId)) cronNextTimes.value = times.map(formatMaybeUnixDateTime)
-  } catch (error) {
-    if (!cronGate.isCurrent(requestId)) return
-    cronNextTimes.value = []
-    const failure = parseHttpError(error, {
-      fallbackMessage: '获取 Cron 执行时间失败',
-      publicMessages: systemSettingsPublicMessages,
-    })
-    if (failure.shouldNotify) {
-      console.error('获取 Cron 执行时间失败', failure.diagnostics)
-      cronError.value = failure.message
-    }
-  } finally {
-    if (cronGate.isCurrent(requestId)) cronTimesLoading.value = false
-  }
-}
-watch(
-  () => form.sync_cron,
-  () => {
-    cronGate.invalidate()
-    cronNextTimes.value = []
-    cronTimesLoading.value = false
-    cronError.value = ''
-  },
-  { flush: 'sync' },
-)
 watch(
   () => props.active,
   (active) => {
@@ -456,9 +408,6 @@ watch(
   },
 )
 onMounted(loadSettings)
-onDeactivated(() => {
-  cronTimesLoading.value = false
-})
 </script>
 
 <template>
@@ -467,7 +416,7 @@ onDeactivated(() => {
       <el-form
         :model="form"
         :rules="formRules"
-        :disabled="!loaded || busy || syncStartLoading"
+        :disabled="formDisabled"
         :label-position="isMobile ? 'top' : 'left'"
         scroll-to-error
         class="emby-form"
@@ -520,8 +469,7 @@ onDeactivated(() => {
         <MediaWebhookSettings
           :server-type="serverType"
           :product-name="productName"
-          :disabled="!loaded || busy || syncStartLoading"
-          :active="active"
+          :disabled="formDisabled"
           v-model:auth="form.enable_auth"
           v-model:notification="form.enable_media_notification"
           v-model:overview="form.enable_playback_overview"
@@ -538,7 +486,6 @@ onDeactivated(() => {
               v-model="form.enable_extract_media_info"
               :active-value="1"
               :inactive-value="0"
-              :disabled="busy"
               aria-label="入库后提取媒体信息"
             />
           </SettingRow>
@@ -552,7 +499,6 @@ onDeactivated(() => {
               v-model="form.sync_enabled"
               :active-value="1"
               :inactive-value="0"
-              :disabled="busy"
               aria-label="启用同步"
             />
           </SettingRow>
@@ -602,7 +548,7 @@ onDeactivated(() => {
             <CronPreviewInput
               v-model="form.sync_cron"
               :placeholder="`请输入 Cron 表达式，如：${CRON_DEFAULTS.embySync}`"
-              :disabled="busy || !form.sync_enabled"
+              :disabled="formDisabled || !form.sync_enabled"
               input-class="limited-width-input"
               clearable
               :times="cronNextTimes"
@@ -622,7 +568,7 @@ onDeactivated(() => {
               v-model="form.enable_daily_first_full_sync"
               :active-value="1"
               :inactive-value="0"
-              :disabled="busy || !form.sync_enabled"
+              :disabled="formDisabled || !form.sync_enabled"
               aria-label="每日首次全量同步"
             />
           </SettingRow>
@@ -637,7 +583,7 @@ onDeactivated(() => {
               v-model="form.enable_refresh_library"
               :active-value="1"
               :inactive-value="0"
-              :disabled="busy || !form.sync_enabled"
+              :disabled="formDisabled || !form.sync_enabled"
               aria-label="同步后刷新媒体库"
             />
             <template #extra>
@@ -671,7 +617,7 @@ onDeactivated(() => {
               v-model="form.enable_delete_netdisk"
               :active-value="1"
               :inactive-value="0"
-              :disabled="busy || !form.sync_enabled"
+              :disabled="formDisabled || !form.sync_enabled"
               class="danger-switch"
               aria-label="删除时联动删除网盘文件"
             />
@@ -697,7 +643,7 @@ onDeactivated(() => {
                 size="large"
                 :icon="Check"
                 :loading="busy"
-                :disabled="!loaded || busy || syncStartLoading"
+                :disabled="formDisabled"
                 @click="save"
                 >保存设置</el-button
               >
@@ -712,7 +658,7 @@ onDeactivated(() => {
               <el-button
                 size="large"
                 :icon="Refresh"
-                :disabled="!savedEnabled || !savedConnection || busy || syncStartLoading"
+                :disabled="formDisabled || !savedEnabled || !savedConnection"
                 @click="extract"
                 >提取媒体信息</el-button
               >

@@ -1,17 +1,23 @@
 // @vitest-environment happy-dom
+import { CanceledError, type AxiosInstance } from 'axios'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { ElNotification, type NotificationHandle } from 'element-plus'
+import { ElMessage, ElNotification, type NotificationHandle } from 'element-plus'
 import { defineComponent, h, KeepAlive, nextTick, onActivated, ref, type VNode } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useCronPreview } from '@/composables/useCronPreview'
+import { useDirectoryRelationDialog } from '@/composables/useDirectoryRelationDialog'
 import { useOperationContext } from '@/composables/useOperationContext'
 import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { useVirtualTooltip } from '@/composables/useVirtualTooltip'
+import { HttpResponseError } from '@/http/errors'
 import { closeSettingsNotification } from '@/utils/settingsFeedback'
+import { createDeferred } from '../support/deferred'
 
 enableAutoUnmount(afterEach)
 afterEach(() => {
   closeSettingsNotification()
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -35,39 +41,38 @@ function mountInKeepAlive<T>(setupTarget: () => T, renderTarget?: () => VNode) {
 }
 
 describe('生命周期与反竞态组合函数', () => {
-  it('useActiveRequestGate 失活与卸载自动失效旧请求，重激活先于业务 onActivated 恢复', async () => {
+  it('useActiveRequestGate 失活与卸载自动失效旧请求，isActive 与生命周期保持一致，重激活先于业务 onActivated 恢复', async () => {
     const activatedIds: number[] = []
     const { wrapper, active, exposed } = mountInKeepAlive(() => {
       const gate = useActiveRequestGate()
-      const persistentGate = useActiveRequestGate({ invalidateOnDeactivate: false })
       onActivated(() => {
         activatedIds.push(gate.next())
       })
-      return { gate, persistentGate }
+      return { gate }
     })
 
     const firstId = activatedIds[0]
-    const persistentId = exposed.persistentGate.next()
+    expect(exposed.gate.isActive()).toBe(true)
     expect(exposed.gate.isCurrent(firstId)).toBe(true)
-    expect(exposed.persistentGate.isCurrent(persistentId)).toBe(true)
 
     active.value = false
     await nextTick()
+    expect(exposed.gate.isActive()).toBe(false)
     expect(exposed.gate.isCurrent(firstId)).toBe(false)
-    expect(exposed.persistentGate.isCurrent(persistentId)).toBe(true)
 
     active.value = true
     await nextTick()
     const secondId = activatedIds[1]
+    expect(exposed.gate.isActive()).toBe(true)
     expect(exposed.gate.isCurrent(firstId)).toBe(false)
     expect(exposed.gate.isCurrent(secondId)).toBe(true)
 
     wrapper.unmount()
+    expect(exposed.gate.isActive()).toBe(false)
     expect(exposed.gate.isCurrent(secondId)).toBe(false)
-    expect(exposed.persistentGate.isCurrent(persistentId)).toBe(false)
   })
 
-  it('useScopedSettingsFeedback 在 Tab 失活、KeepAlive 失活与卸载时自动关闭并静默拦截通知', async () => {
+  it('useScopedSettingsFeedback 在 KeepAlive 失活与卸载时自动关闭并静默拦截通知', async () => {
     const closeSpies: Array<ReturnType<typeof vi.fn>> = []
     const handles: NotificationHandle[] = []
     vi.spyOn(ElNotification, 'success').mockImplementation(() => {
@@ -77,10 +82,9 @@ describe('生命周期与反竞态组合函数', () => {
       handles.push(handle)
       return handle
     })
-    const tabActive = ref(true)
 
     const { wrapper, active, exposed } = mountInKeepAlive(() =>
-      useScopedSettingsFeedback(['ai', 'ai:readback'], { active: () => tabActive.value }),
+      useScopedSettingsFeedback(['ai', 'ai:readback']),
     )
 
     expect(exposed.notify({ title: '已保存', type: 'success', description: 'ok' })).toBe(handles[0])
@@ -90,23 +94,18 @@ describe('生命周期与反竞态组合函数', () => {
         { scope: 'ai:readback' },
       ),
     ).toBe(handles[1])
-    tabActive.value = false
-    expect(closeSpies[0]).toHaveBeenCalledTimes(1)
-    expect(closeSpies[1]).toHaveBeenCalledTimes(1)
-    expect(exposed.notify({ title: '忽略', type: 'success', description: 'skip' })).toBeNull()
 
-    tabActive.value = true
-    expect(exposed.notify({ title: '恢复', type: 'success', description: 'ok' })).toBe(handles[2])
     active.value = false
     await nextTick()
-    expect(closeSpies[2]).toHaveBeenCalledTimes(1)
+    expect(closeSpies[0]).toHaveBeenCalledTimes(1)
+    expect(closeSpies[1]).toHaveBeenCalledTimes(1)
     expect(exposed.notify({ title: '失活忽略', type: 'success', description: 'skip' })).toBeNull()
 
     active.value = true
     await nextTick()
-    expect(exposed.notify({ title: '重载', type: 'success', description: 'ok' })).toBe(handles[3])
+    expect(exposed.notify({ title: '重载', type: 'success', description: 'ok' })).toBe(handles[2])
     wrapper.unmount()
-    expect(closeSpies[3]).toHaveBeenCalledTimes(1)
+    expect(closeSpies[2]).toHaveBeenCalledTimes(1)
     expect(exposed.isMounted()).toBe(false)
     expect(exposed.isActive()).toBe(false)
   })
@@ -183,5 +182,204 @@ describe('生命周期与反竞态组合函数', () => {
     exposed.show({ currentTarget: elB }, 'tip-b')
     wrapper.unmount()
     expect(exposed.active.value).toBeNull()
+  })
+
+  it('useCronPreview 支持防抖、enabled 开关、可调用 Axios 实例安全读取与失活/卸载清理', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const get = vi.fn()
+    const callableHttp = Object.assign(
+      vi.fn(() => {
+        throw new Error('http 实例不得被当作 getter 执行')
+      }),
+      { get },
+    ) as unknown as AxiosInstance
+
+    const expression = ref('  0 2 * * *  ')
+    const enabled = ref(false)
+    const { wrapper, active, exposed } = mountInKeepAlive(() =>
+      useCronPreview({
+        http: callableHttp,
+        expression,
+        enabled,
+        debounceMs: 300,
+      }),
+    )
+
+    // enabled 为 false 时变化不触发请求，手动 refresh 也不发请求
+    expression.value = '  0 3 * * *  '
+    await vi.advanceTimersByTimeAsync(350)
+    await exposed.refresh()
+    expect(get).not.toHaveBeenCalled()
+
+    // enabled 切换为 true 后按防抖查询并裁剪参数
+    get.mockResolvedValueOnce({ status: 200, data: { status: 200, data: ['2026-08-01 03:00:00'] } })
+    enabled.value = true
+    await vi.advanceTimersByTimeAsync(299)
+    expect(get).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromises()
+    expect(callableHttp).not.toHaveBeenCalled()
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(get).toHaveBeenLastCalledWith('/api/setting/cron', { params: { cron: '0 3 * * *' } })
+    expect(exposed.cronTimes.value).toEqual(['2026-08-01 03:00:00'])
+
+    // 表达式变更立即同步清空旧结果；关闭 enabled 取消待执行防抖定时器
+    expression.value = '0 4 * * *'
+    expect(exposed.cronTimes.value).toEqual([])
+    enabled.value = false
+    await vi.advanceTimersByTimeAsync(350)
+    expect(get).toHaveBeenCalledTimes(1)
+
+    // 失活自动取消定时器与在途请求
+    enabled.value = true
+    await exposed.refresh() // 取消 enabled 翻转触发的防抖，立即发请求
+    const stalePending = createDeferred<{
+      status: number
+      data: { status: number; data: string[] }
+    }>()
+    get.mockReturnValueOnce(stalePending.promise)
+    const pendingRefresh = exposed.refresh()
+    expect(exposed.cronTimesLoading.value).toBe(true)
+    active.value = false
+    await nextTick()
+    expect(exposed.cronTimesLoading.value).toBe(false)
+    stalePending.resolve({ status: 200, data: { status: 200, data: ['过期时间'] } })
+    await pendingRefresh
+    await flushPromises()
+    expect(exposed.cronTimes.value).toEqual([])
+
+    // 重激活后错误写入 cronError；卸载清理待执行防抖
+    active.value = true
+    await nextTick()
+    get.mockRejectedValueOnce(
+      new HttpResponseError({
+        status: 400,
+        data: {
+          status: 400,
+          data: null,
+          message: 'cron：仅支持 5 位 cron 表达式或 robfig 描述符',
+          error_code: 'INVALID_REQUEST',
+          instance: '/request-errors/ComponentTestFailure0001',
+        },
+      }),
+    )
+    await exposed.refresh()
+    expect(exposed.cronError.value).toBe('仅支持 5 位 Cron 表达式或 robfig 描述符')
+
+    expression.value = '0 5 * * *'
+    expect(exposed.cronError.value).toBe('')
+    wrapper.unmount()
+    const callsBeforeUnmountAdvance = get.mock.calls.length
+    await vi.advanceTimersByTimeAsync(400)
+    expect(get).toHaveBeenCalledTimes(callsBeforeUnmountAdvance)
+  })
+
+  it('useDirectoryRelationDialog 保护部分加载失败阻断保存、并发切换与失活/卸载失效', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const successSpy = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
+
+    type Item = { id: number; name: string }
+    const loadOptions = vi.fn<(target: Item) => Promise<{ id: number; label: string }[]>>()
+    const loadRelated = vi.fn<(target: Item) => Promise<number[]>>()
+    const saveRelations =
+      vi.fn<(target: Item, ids: number[]) => Promise<{ message: string; warnings: string[] }>>()
+
+    const { wrapper, active, exposed } = mountInKeepAlive(() =>
+      useDirectoryRelationDialog<Item>({
+        loadOptions: ref(loadOptions),
+        loadRelated,
+        saveRelations,
+        loadErrorFallbackMessage: '加载关联失败',
+        saveSuccessFallbackMessage: '保存关联成功',
+        saveErrorFallbackMessage: '保存关联失败',
+      }),
+    )
+
+    // 仅候选项失败时：optionsLoadFailed 为 true、relationsLoadFailed 为 false，阻断保存
+    loadOptions.mockRejectedValueOnce(
+      new HttpResponseError({
+        status: 500,
+        data: {
+          status: 500,
+          data: null,
+          message: '候选失败',
+          error_code: 'TEST_REQUEST_FAILED',
+          instance: '/request-errors/ComponentTestFailure0002',
+        },
+      }),
+    )
+    loadRelated.mockResolvedValueOnce([1])
+    await exposed.open({ id: 10, name: 'dir-10' })
+    expect(exposed.optionsLoadFailed.value).toBe(true)
+    expect(exposed.relationsLoadFailed.value).toBe(false)
+    expect(exposed.loadFailed.value).toBe(true)
+    expect(exposed.ready.value).toBe(false)
+    expect(exposed.loadError.value).toBe('候选失败')
+    await exposed.save()
+    expect(saveRelations).not.toHaveBeenCalled()
+
+    // 取消错误静默（不写 loadError），但仍标记 relationsLoadFailed 并阻断保存
+    loadOptions.mockResolvedValueOnce([{ id: 1, label: '#1' }])
+    loadRelated.mockRejectedValueOnce(new CanceledError())
+    await exposed.reload()
+    expect(exposed.optionsLoadFailed.value).toBe(false)
+    expect(exposed.relationsLoadFailed.value).toBe(true)
+    expect(exposed.loadFailed.value).toBe(true)
+    expect(exposed.loadError.value).toBe('')
+    expect(exposed.ready.value).toBe(false)
+    await exposed.save()
+    expect(saveRelations).not.toHaveBeenCalled()
+
+    // 重试两者均成功后允许显式清空保存并关闭弹窗
+    loadOptions.mockResolvedValueOnce([{ id: 1, label: '#1' }])
+    loadRelated.mockResolvedValueOnce([1])
+    saveRelations.mockResolvedValueOnce({ message: '', warnings: [] })
+    await exposed.reload()
+    expect(exposed.ready.value).toBe(true)
+    expect(exposed.selectedIds.value).toEqual([1])
+    exposed.selectedIds.value = []
+    await exposed.save()
+    expect(saveRelations).toHaveBeenCalledExactlyOnceWith({ id: 10, name: 'dir-10' }, [])
+    expect(successSpy).toHaveBeenCalledExactlyOnceWith('保存关联成功')
+    expect(exposed.visible.value).toBe(false)
+
+    // 关闭与切换目标时，旧在途保存不关闭新窗口且不弹提示
+    loadOptions.mockResolvedValue([{ id: 2, label: '#2' }])
+    loadRelated.mockResolvedValue([2])
+    const staleSave = createDeferred<{ message: string; warnings: string[] }>()
+    saveRelations.mockReturnValueOnce(staleSave.promise)
+    await exposed.open({ id: 11, name: 'dir-11' })
+    const savingPromise = exposed.save()
+    exposed.visible.value = false
+    await exposed.open({ id: 12, name: 'dir-12' })
+    staleSave.resolve({ message: '旧保存', warnings: [] })
+    await savingPromise
+    await flushPromises()
+    expect(exposed.visible.value).toBe(true)
+    expect(exposed.target.value?.id).toBe(12)
+    expect(successSpy).toHaveBeenCalledTimes(1)
+
+    // KeepAlive 失活重置弹窗并使在途读取失效
+    const deactivatedLoad = createDeferred<number[]>()
+    loadRelated.mockReturnValueOnce(deactivatedLoad.promise)
+    const reloadPromise = exposed.reload()
+    active.value = false
+    await nextTick()
+    expect(exposed.visible.value).toBe(false)
+    expect(exposed.loading.value).toBe(false)
+    deactivatedLoad.resolve([99])
+    await reloadPromise
+    await flushPromises()
+    expect(exposed.selectedIds.value).toEqual([])
+
+    // 卸载后不再响应 open
+    active.value = true
+    await nextTick()
+    wrapper.unmount()
+    const callsBeforeOpen = loadOptions.mock.calls.length
+    await exposed.open({ id: 13, name: 'dir-13' })
+    expect(loadOptions).toHaveBeenCalledTimes(callsBeforeOpen)
   })
 })

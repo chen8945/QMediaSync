@@ -237,6 +237,7 @@ async function createWrapper(
                 <slot name="cell-path" :row="row" />
                 <template v-for="action in actions" :key="action.key">
                   <button v-if="!action.visible || action.visible(row)"
+                    :disabled="action.disabled ? action.disabled(row) : false"
                     @click="$emit('action', { actionKey: action.key, row })"
                   >{{ action.label }} {{ row.id }}</button>
                 </template>
@@ -1190,6 +1191,169 @@ describe('AppScrapeRecords 请求失败', () => {
     ).toHaveLength(0)
     expect(ElMessageBox.confirm).not.toHaveBeenCalled()
   })
+
+  it.each(['success', 'failure'] as const)(
+    'markAsFinished 在途防重入，且 SSE 移除当前行后 %s 仍正常提示并解除禁用',
+    async (outcome) => {
+      let currentRows = [...records]
+      const finishPending = createDeferred<ReturnType<typeof success>>()
+      const { wrapper, adapter } = await createWrapper((config) => {
+        if (config.url?.endsWith('/scrape/records') && config.method === 'get') {
+          return success({ list: currentRows, total: currentRows.length })
+        }
+        if (config.url?.endsWith('/scrape/finish')) return finishPending.promise
+        return undefined
+      })
+
+      const finishBtn = () =>
+        wrapper.findAll('button').find((item) => item.text().trim() === '标记已整理 9')!
+      await finishBtn().trigger('click')
+      await flushPromises()
+      expect(finishBtn().attributes('disabled')).toBeDefined()
+      await finishBtn().trigger('click')
+      await flushPromises()
+      expect(
+        adapter.mock.calls.filter(([config]) => config.url?.endsWith('/scrape/finish')),
+      ).toHaveLength(1)
+
+      // SSE 刷新移除了记录 9，保留另一条可标记记录 19 用于验证结束后解锁
+      currentRows = [makeRecord(2), makeRecord(19, 'scraped')]
+      const itemCompleteCall = vi
+        .mocked(useRealtimeEvent)
+        .mock.calls.find(([eventType]) => eventType === 'scraper_item_complete')
+      itemCompleteCall?.[1]?.({})
+      await flushPromises()
+      expect(
+        wrapper
+          .findAll('button')
+          .find((item) => item.text().trim() === '标记已整理 19')!
+          .attributes('disabled'),
+      ).toBeDefined()
+
+      finishPending.resolve(outcome === 'success' ? success(null, '已标记整理完成') : failureBody)
+      await flushPromises()
+
+      if (outcome === 'success') {
+        expect(messageSuccess).toHaveBeenCalledExactlyOnceWith('已标记整理完成')
+        expect(messageError).not.toHaveBeenCalled()
+      } else {
+        expect(messageError).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining('标记为已整理失败：'),
+        )
+        expect(messageSuccess).not.toHaveBeenCalled()
+      }
+      expect(
+        wrapper
+          .findAll('button')
+          .find((item) => item.text().trim() === '标记已整理 19')!
+          .attributes('disabled'),
+      ).toBeUndefined()
+    },
+  )
+
+  it.each([
+    ['详情 2', '刮削详情'],
+    ['重新识别 2', '重新识别'],
+  ] as const)(
+    'markAsFinished 在途期间打开 %s 保持按钮锁定，完成后仍提示并刷新且不关闭弹窗',
+    async (actionLabel, dialogLabel) => {
+      const finishPending = createDeferred<ReturnType<typeof success>>()
+      const { wrapper, adapter, listCalls } = await createWrapper((config) =>
+        config.url?.endsWith('/scrape/finish') ? finishPending.promise : undefined,
+      )
+
+      const finishBtn = () =>
+        wrapper.findAll('button').find((item) => item.text().trim() === '标记已整理 9')!
+
+      await finishBtn().trigger('click')
+      await flushPromises()
+      expect(finishBtn().attributes('disabled')).toBeDefined()
+
+      // 打开其他行弹窗时，不得解锁在途标记操作或使其上下文失效
+      await click(wrapper, actionLabel)
+      expect(wrapper.find(`[role="dialog"][aria-label="${dialogLabel}"]`).exists()).toBe(true)
+      expect(finishBtn().attributes('disabled')).toBeDefined()
+
+      await finishBtn().trigger('click')
+      await flushPromises()
+      expect(
+        adapter.mock.calls.filter(([config]) => config.url?.endsWith('/scrape/finish')),
+      ).toHaveLength(1)
+
+      finishPending.resolve(success(null, '已标记整理完成'))
+      await flushPromises()
+
+      expect(messageSuccess).toHaveBeenCalledExactlyOnceWith('已标记整理完成')
+      expect(messageError).not.toHaveBeenCalled()
+      expect(listCalls()).toBe(2)
+      expect(finishBtn().attributes('disabled')).toBeUndefined()
+      expect(wrapper.find(`[role="dialog"][aria-label="${dialogLabel}"]`).exists()).toBe(true)
+    },
+  )
+
+  it('切换筛选时使在途 markAsFinished 失效，解除禁用并忽略迟到响应', async () => {
+    const finishPending = createDeferred<ReturnType<typeof success>>()
+    const { wrapper, listCalls } = await createWrapper((config) =>
+      config.url?.endsWith('/scrape/finish') ? finishPending.promise : undefined,
+    )
+
+    const finishBtn = () =>
+      wrapper.findAll('button').find((item) => item.text().trim() === '标记已整理 9')!
+
+    await finishBtn().trigger('click')
+    await flushPromises()
+    expect(finishBtn().attributes('disabled')).toBeDefined()
+
+    await wrapper.find('input[placeholder="按文件名模糊搜索"]').setValue('新筛选')
+    await click(wrapper, '筛选')
+    expect(finishBtn().attributes('disabled')).toBeUndefined()
+
+    finishPending.resolve(success(null, '过期标记完成'))
+    await flushPromises()
+    expect(messageSuccess).not.toHaveBeenCalled()
+    expect(messageError).not.toHaveBeenCalled()
+    expect(listCalls()).toBe(2)
+  })
+
+  it.each(['success', 'failure'] as const)(
+    '重新识别切换搜索方式使在途 TMDB 搜索失效，旧 %s 响应不覆盖新模式结果',
+    async (oldOutcome) => {
+      const staleNameSearch = createDeferred<ReturnType<typeof success>>()
+      const tmdbIdResult = {
+        ...result,
+        tmdb_id: 999,
+        title: '按 TMDB ID 找到的新电影',
+      }
+      const { wrapper } = await createWrapper((config) => {
+        if (!config.url?.endsWith('/tmdb-search')) return undefined
+        if (config.params?.tmdb_id) return success([tmdbIdResult])
+        return staleNameSearch.promise
+      })
+
+      await openSearch(wrapper)
+      await click(wrapper, '搜索')
+      const reScrapeDialog = wrapper.findComponent(ScrapeReScrapeDialog)
+      expect(reScrapeDialog.props('searchLoading')).toBe(true)
+
+      // 搜索在途时切换到 TMDB ID 模式：立即失效旧请求并解除 loading
+      reScrapeDialog.vm.$emit('update:searchMode', 'tmdb')
+      reScrapeDialog.vm.$emit('search-mode-change', 'tmdb')
+      await flushPromises()
+      expect(reScrapeDialog.props('searchLoading')).toBe(false)
+
+      await wrapper.find('input[placeholder="请输入 TMDB ID"]').setValue('999')
+      await click(wrapper, '搜索')
+      expect(wrapper.find('.result-item').text()).toContain('按 TMDB ID 找到的新电影')
+
+      // 旧名称搜索迟到返回或报错均不得覆盖当前 TMDB ID 结果
+      staleNameSearch.resolve(oldOutcome === 'success' ? success([result]) : failureBody)
+      await flushPromises()
+      expect(wrapper.findAll('.result-item')).toHaveLength(1)
+      expect(wrapper.find('.result-item').text()).toContain('按 TMDB ID 找到的新电影')
+      expect(wrapper.text()).not.toContain('找到的电影')
+      expect(messageError).not.toHaveBeenCalled()
+    },
+  )
 })
 
 describe('AppScrapeRecords 分页', () => {
@@ -1316,6 +1480,84 @@ describe('AppScrapeRecords 分页', () => {
     expect(requestedPages).toEqual([1, 2])
     expect(pagination.attributes('data-current-page')).toBe('2')
     expect(pagination.attributes('data-total')).toBe('45')
+  })
+
+  it('当前页越界时回退到末页并只补读一次，持续越界不死循环且总数为 0 时复位到第一页', async () => {
+    sessionStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        'scrape-records': {
+          currentPage: 4,
+          pageSize: 20,
+          filters: { status: '', type: '', name: '' },
+          expandedRowKeys: [],
+          scrollTop: 0,
+        },
+      }),
+    )
+
+    const requestedPages: number[] = []
+    const http = {
+      get: vi.fn((url: string, config?: { params?: { page?: number } }) => {
+        if (!url.endsWith('/scrape/records')) {
+          return Promise.reject(new Error(`unexpected url: ${url}`))
+        }
+        const page = config?.params?.page ?? 1
+        requestedPages.push(page)
+        if (requestedPages.length === 1) {
+          return Promise.resolve({
+            data: { status: 200, data: { list: [], total: 25, page, page_size: 20 } },
+            status: 200,
+          })
+        }
+        if (requestedPages.length === 2) {
+          // 即使第二次仍返回越界总数，也不得继续循环补读
+          return Promise.resolve({
+            data: { status: 200, data: { list: [], total: 10, page, page_size: 20 } },
+            status: 200,
+          })
+        }
+        return Promise.resolve({
+          data: { status: 200, data: { list: [], total: 0, page, page_size: 20 } },
+          status: 200,
+        })
+      }),
+    }
+
+    const wrapper = shallowMount(AppScrapeRecords, {
+      global: {
+        plugins: [createPinia()],
+        provide: { [httpKey]: http },
+        stubs: {
+          ResponsiveRecordTable: {
+            props: ['rows'],
+            template: '<div data-testid="record-table"><slot /></div>',
+          },
+          ResponsivePagination: {
+            props: ['currentPage', 'pageSize', 'pageSizes', 'total', 'isMobile'],
+            template:
+              '<div data-testid="responsive-pagination" :data-current-page="currentPage" :data-total="total" />',
+          },
+        },
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(requestedPages).toEqual([4, 2])
+    expect(
+      wrapper.find('[data-testid="responsive-pagination"]').attributes('data-current-page'),
+    ).toBe('2')
+
+    const taskComplete = vi
+      .mocked(useRealtimeEvent)
+      .mock.calls.find(([eventType]) => eventType === 'scraper_task_complete')
+    taskComplete?.[1]?.({})
+    await flushPromises()
+    expect(requestedPages).toEqual([4, 2, 2])
+    expect(
+      wrapper.find('[data-testid="responsive-pagination"]').attributes('data-current-page'),
+    ).toBe('1')
   })
 })
 

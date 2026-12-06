@@ -1,5 +1,5 @@
 <template>
-  <div class="upload-queue-container">
+  <div ref="pageContainerRef" class="upload-queue-container">
     <TransferQueueToolbar
       header-class="upload-queue-page-header"
       :control-size="queueControlSize"
@@ -390,7 +390,7 @@
 </template>
 
 <script setup lang="ts">
-import { defineAsyncComponent, ref, useTemplateRef } from 'vue'
+import { defineAsyncComponent, onDeactivated, ref, useTemplateRef } from 'vue'
 import type { TableInstance } from 'element-plus'
 import { Document, WarningFilled } from '@element-plus/icons-vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
@@ -477,6 +477,7 @@ const isUploadQueuePatch = (data: Record<string, unknown>): boolean => {
   return progressPatchFields.some((field) => data[field] !== undefined)
 }
 
+const pageContainerRef = useTemplateRef<HTMLElement>('pageContainerRef')
 const mobileTableRef = useTemplateRef<TableInstance>('mobileTableRef')
 const desktopTableRef = useTemplateRef<TableInstance>('desktopTableRef')
 
@@ -528,6 +529,7 @@ const {
   statusChangedEvent: 'upload_queue_status_changed',
   queueChangedEvent: 'upload_queue_changed',
   getActiveTable: (isMobile) => (isMobile ? mobileTableRef.value : desktopTableRef.value),
+  getScrollContainer: pageContainerRef,
   // 上传队列例外：仅 progress / source_cleanup_changed 事件执行局部合并，其余原因回退权威快照刷新。
   onQueueChangedPatch: (data) => {
     if (!isUploadQueuePatch(data)) {
@@ -596,6 +598,10 @@ const openStrmResults = (uploadTaskId?: number) => {
   strmResultsUploadTaskId.value = uploadTaskId
   strmResultsVisible.value = true
 }
+
+onDeactivated(() => {
+  strmResultsVisible.value = false
+})
 
 const clearQueue = async () =>
   runClearQueue({

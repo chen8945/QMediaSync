@@ -140,4 +140,31 @@ describe('TreeNode', () => {
     expect(wrapper.emitted('select') || []).toHaveLength(1)
     expect(wrapper.emitted('toggle') || []).toHaveLength(1)
   })
+
+  it('disabled 为 true 时禁用展开与重试按钮并阻止点击和键盘激活', async () => {
+    const wrapper = mount(TreeNode, {
+      props: {
+        node: { ...node, loadState: 'error' as const },
+        selectedId: undefined,
+        sourceType: 'local',
+        accountId: 0,
+        disabled: true,
+      },
+    })
+
+    const treeItem = wrapper.get('[role="treeitem"]')
+    expect(treeItem.attributes('aria-disabled')).toBe('true')
+    expect(treeItem.attributes('tabindex')).toBe('-1')
+    expect(wrapper.get('[aria-label="展开目录"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[aria-label="重试加载目录"]').attributes('disabled')).toBeDefined()
+
+    await wrapper.get('.node-content').trigger('click')
+    await treeItem.trigger('keydown', { key: 'Enter' })
+    await wrapper.get('[aria-label="展开目录"]').trigger('click')
+    await wrapper.get('[aria-label="重试加载目录"]').trigger('click')
+
+    expect(wrapper.emitted('select')).toBeUndefined()
+    expect(wrapper.emitted('toggle')).toBeUndefined()
+    expect(wrapper.emitted('retry')).toBeUndefined()
+  })
 })

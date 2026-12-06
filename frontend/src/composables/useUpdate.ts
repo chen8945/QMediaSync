@@ -1,4 +1,4 @@
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useHttpClient } from '@/http/client'
 import { ElMessage } from 'element-plus'
 
@@ -30,6 +30,8 @@ export function useUpdate() {
   const updateList = ref<UpdateInfo[]>([])
   const updateLoading = ref(false)
   const isUpdating = ref(false)
+  const startingUpdate = ref(false)
+  const cancelling = ref(false)
   const updatingVersion = ref<string>('')
   const updateProgress = ref<UpdateProgress>({
     progress: 0,
@@ -49,9 +51,9 @@ export function useUpdate() {
   // 业务操作只随新任务、终态或卸载失效；切换可见性仅更新轮询代次。
   let operationGeneration = 0
   let pendingStartGeneration: number | null = null
-  let pageActive = true
+  let pendingCancelGeneration: number | null = null
   let countdownTimer: ReturnType<typeof setInterval> | null = null
-  const listRequestGate = useActiveRequestGate({ isActive: () => pageActive })
+  const listRequestGate = useActiveRequestGate()
 
   const clearProgressTimer = () => {
     if (progressTimer) {
@@ -90,10 +92,10 @@ export function useUpdate() {
 
   const checkUpdateStatusOnLoad = async () => {
     const generation = pollingGeneration
-    if (!pageActive || pendingStartGeneration !== null) return
+    if (!listRequestGate.isActive() || pendingStartGeneration !== null) return
     try {
       const progressData = await updateAPI.fetchUpdateProgress(http)
-      if (!pageActive || generation !== pollingGeneration) return
+      if (!listRequestGate.isActive() || generation !== pollingGeneration) return
       if (progressData && isUpdateRunningStatus(progressData.status)) {
         isUpdating.value = true
         updatingVersion.value = progressData.version || ''
@@ -106,7 +108,7 @@ export function useUpdate() {
         startProgressPolling()
       }
     } catch (error) {
-      if (!pageActive || generation !== pollingGeneration) return
+      if (!listRequestGate.isActive() || generation !== pollingGeneration) return
       const parsed = parseHttpError(error)
       if (parsed.shouldNotify) console.error('检查更新状态失败', parsed.diagnostics)
     }
@@ -114,6 +116,10 @@ export function useUpdate() {
 
   const resetUpdateState = () => {
     operationGeneration += 1
+    pendingStartGeneration = null
+    startingUpdate.value = false
+    pendingCancelGeneration = null
+    cancelling.value = false
     pollingActive = false
     clearProgressTimer()
     if (countdownTimer) {
@@ -134,6 +140,9 @@ export function useUpdate() {
   const updateToVersion = async (version: string) => {
     const generation = ++operationGeneration
     pendingStartGeneration = generation
+    startingUpdate.value = true
+    pendingCancelGeneration = null
+    cancelling.value = false
     clearRefreshTimer()
     stopProgressPolling()
     isUpdating.value = true
@@ -147,24 +156,28 @@ export function useUpdate() {
 
     try {
       await updateAPI.startUpdate(http, version, updateChannel.value)
-      if (!pageActive || generation !== operationGeneration) return
+      if (!listRequestGate.isActive() || generation !== operationGeneration) return
       pendingStartGeneration = null
+      startingUpdate.value = false
       startProgressPolling()
     } catch (error) {
-      if (!pageActive || generation !== operationGeneration) return
+      if (!listRequestGate.isActive() || generation !== operationGeneration) return
       resetUpdateState()
       notifyHttpError(error, '触发版本更新失败', {
         fallbackMessage: '触发版本更新失败',
         publicMessages: updateAPI.updatePublicMessages,
       })
     } finally {
-      if (pendingStartGeneration === generation) pendingStartGeneration = null
+      if (pendingStartGeneration === generation) {
+        pendingStartGeneration = null
+        startingUpdate.value = false
+      }
     }
   }
 
   const scheduleProgressPolling = (generation: number) => {
     if (
-      !pageActive ||
+      !listRequestGate.isActive() ||
       document.hidden ||
       !pollingActive ||
       generation !== pollingGeneration ||
@@ -172,7 +185,12 @@ export function useUpdate() {
     )
       return
     progressTimer = setInterval(() => {
-      if (!pageActive || document.hidden || !pollingActive || generation !== pollingGeneration)
+      if (
+        !listRequestGate.isActive() ||
+        document.hidden ||
+        !pollingActive ||
+        generation !== pollingGeneration
+      )
         return
       void checkUpdateProgress(generation)
     }, 1000)
@@ -183,7 +201,7 @@ export function useUpdate() {
     pollingGeneration += 1
     const generation = pollingGeneration
     clearProgressTimer()
-    if (!pageActive || document.hidden) return
+    if (!listRequestGate.isActive() || document.hidden) return
     void checkUpdateProgress(generation)
     scheduleProgressPolling(generation)
   }
@@ -223,12 +241,17 @@ export function useUpdate() {
   }
 
   const checkUpdateProgress = async (generation = pollingGeneration) => {
-    if (!pageActive || document.hidden || generation !== pollingGeneration || progressInFlight)
+    if (
+      !listRequestGate.isActive() ||
+      document.hidden ||
+      generation !== pollingGeneration ||
+      progressInFlight
+    )
       return
     progressInFlight = true
     try {
       const progressData = await updateAPI.fetchUpdateProgress(http)
-      if (!pageActive || document.hidden || generation !== pollingGeneration) return
+      if (!listRequestGate.isActive() || document.hidden || generation !== pollingGeneration) return
       if (!progressData) return
 
       if (progressData.progress !== undefined) updateProgress.value.progress = progressData.progress
@@ -244,20 +267,27 @@ export function useUpdate() {
           if (!updatingVersion.value) return
           try {
             const installed = await fetchSystemVersion(http)
-            if (!pageActive || document.hidden || generation !== pollingGeneration) return
+            if (!listRequestGate.isActive() || document.hidden || generation !== pollingGeneration)
+              return
             if (installed.version === updatingVersion.value) {
               operationGeneration += 1
+              pendingCancelGeneration = null
+              cancelling.value = false
               stopProgressPolling()
               updateProgress.value.status = 'completed'
               updateProgress.value.progress = 100
               showUpdateCompleteNotification()
               return
             }
+            operationGeneration += 1
+            pendingCancelGeneration = null
+            cancelling.value = false
             stopProgressPolling()
             ElMessage.error('更新未生效，请查看服务日志或手动下载安装')
             scheduleUpdateListRefresh(2000, true)
           } catch (versionError) {
-            if (!pageActive || document.hidden || generation !== pollingGeneration) return
+            if (!listRequestGate.isActive() || document.hidden || generation !== pollingGeneration)
+              return
             const failure = parseHttpError(versionError)
             if (failure.shouldNotify) console.error('确认更新版本失败', failure.diagnostics)
           }
@@ -265,6 +295,8 @@ export function useUpdate() {
         }
         if (status === 'completed') {
           operationGeneration += 1
+          pendingCancelGeneration = null
+          cancelling.value = false
           stopProgressPolling()
           updateProgress.value.progress = 100
           showUpdateCompleteNotification()
@@ -288,7 +320,7 @@ export function useUpdate() {
         }
       }
     } catch (error) {
-      if (!pageActive || document.hidden || generation !== pollingGeneration) return
+      if (!listRequestGate.isActive() || document.hidden || generation !== pollingGeneration) return
       const parsed = parseHttpError(error, {
         fallbackMessage: '查询更新进度失败',
         publicMessages: updateAPI.updatePublicMessages,
@@ -296,14 +328,18 @@ export function useUpdate() {
       if (!parsed.shouldNotify) return
       console.error('查询更新进度失败', parsed.diagnostics)
       if (parsed.kind === 'application') {
+        operationGeneration += 1
+        pendingCancelGeneration = null
+        cancelling.value = false
         stopProgressPolling()
+        updateProgress.value.status = ''
         ElMessage.error(parsed.message)
         scheduleUpdateListRefresh(2000, true)
       }
     } finally {
       progressInFlight = false
       if (
-        pageActive &&
+        listRequestGate.isActive() &&
         !document.hidden &&
         pollingActive &&
         generation === pollingGeneration &&
@@ -321,14 +357,14 @@ export function useUpdate() {
     const generation = pollingGeneration
     refreshTimer = setTimeout(() => {
       refreshTimer = null
-      if (!pageActive || generation !== pollingGeneration) return
+      if (!listRequestGate.isActive() || generation !== pollingGeneration) return
       if (reset) resetUpdateState()
       void loadUpdateList()
     }, delay)
   }
 
   const handleVisibilityChange = () => {
-    if (!pageActive) return
+    if (!listRequestGate.isActive()) return
     if (document.hidden) {
       clearProgressTimer()
     } else if (
@@ -345,20 +381,28 @@ export function useUpdate() {
   }
 
   const cancelUpdate = async () => {
+    if (!listRequestGate.isActive() || cancelling.value) return
     const generation = operationGeneration
+    pendingCancelGeneration = generation
+    cancelling.value = true
     try {
       const result = await updateAPI.cancelUpdate(http)
-      if (!pageActive || generation !== operationGeneration) return
+      if (!listRequestGate.isActive() || generation !== operationGeneration) return
       stopProgressPolling()
       resetUpdateState()
       showOperationResult(result, '已取消更新', { includeFallbackWithWarnings: false })
       scheduleUpdateListRefresh(1000)
     } catch (error) {
-      if (!pageActive || generation !== operationGeneration) return
+      if (!listRequestGate.isActive() || generation !== operationGeneration) return
       notifyHttpError(error, '取消更新失败，请稍后重试', {
         fallbackMessage: '取消更新失败，请稍后重试',
         publicMessages: updateAPI.updatePublicMessages,
       })
+    } finally {
+      if (pendingCancelGeneration === generation) {
+        pendingCancelGeneration = null
+        cancelling.value = false
+      }
     }
   }
 
@@ -378,8 +422,11 @@ export function useUpdate() {
   }
 
   const cleanup = () => {
-    pageActive = false
     pollingActive = false
+    pendingStartGeneration = null
+    startingUpdate.value = false
+    pendingCancelGeneration = null
+    cancelling.value = false
     operationGeneration += 1
     pollingGeneration += 1
     clearProgressTimer()
@@ -397,7 +444,7 @@ export function useUpdate() {
     })
   })
 
-  onUnmounted(() => {
+  onBeforeUnmount(() => {
     document.removeEventListener('visibilitychange', handleVisibilityChange)
     cleanup()
   })
@@ -406,6 +453,8 @@ export function useUpdate() {
     updateList,
     updateLoading,
     isUpdating,
+    startingUpdate,
+    cancelling,
     updatingVersion,
     updateProgress,
     showUpdateCompleteDialog,

@@ -50,6 +50,8 @@ const {
   updateList,
   updateLoading,
   isUpdating,
+  startingUpdate,
+  cancelling,
   updatingVersion,
   updateProgress,
   showUpdateCompleteDialog,
@@ -290,9 +292,11 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
                     }}</span>
                   </div>
                   <el-button
-                    v-if="updateProgress.status === 'downloading'"
+                    v-if="updateProgress.status === 'downloading' && !startingUpdate"
                     type="danger"
                     size="small"
+                    :loading="cancelling"
+                    :disabled="cancelling"
                     @click="cancelUpdate"
                   >
                     取消

@@ -43,10 +43,6 @@
   --qms-brand-muted: #66afff;
   --qms-brand-soft: rgba(0, 102, 204, 0.09);
   --qms-brand-border: rgba(0, 102, 204, 0.22);
-  --qms-brand-solid: var(--qms-brand);
-  --qms-brand-solid-hover: var(--qms-brand-hover);
-  --qms-brand-solid-active: var(--qms-brand-active);
-  --qms-brand-solid-muted: var(--qms-brand-muted);
   --qms-on-brand: #ffffff;
   --qms-segmented-thumb: var(--qms-bg-surface);
   --qms-segmented-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
@@ -906,10 +902,6 @@ html[data-theme] {
 
 :root .el-radio__input.is-checked:not(.is-disabled) .el-radio__inner::after {
   background-color: var(--qms-on-brand);
-}
-
-:root .route-load-error .route-load-error-retry {
-  background: var(--qms-brand-solid, var(--qms-brand, var(--el-color-primary)));
 }
 
 /* 输入框 / 选择器 / 多行文本 3px 柔光聚焦环（禁用 box-shadow 过渡） */

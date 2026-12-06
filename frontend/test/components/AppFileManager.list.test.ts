@@ -756,4 +756,50 @@ describe('AppFileManager KeepAlive 淘汰后上下文恢复', () => {
     expect(items[3]!.get('.account-auth-status').text()).toBe('已停用')
     expect(items[3]!.get('.account-auth-status').classes()).toContain('is-warning')
   })
+
+  it('首次账号列表加载失败时，即使会话保留 selectedAccountId 也不请求空 source_type 排序或文件列表', async () => {
+    primePaginationState()
+    const errorSpy = vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const http = {
+      get: vi.fn((url: string) => {
+        if (url.endsWith('/account/list')) {
+          return Promise.reject(new Error('account list unavailable'))
+        }
+        return Promise.reject(new Error(`unexpected url: ${url}`))
+      }),
+    }
+
+    const wrapper = shallowMount(AppFileManager, {
+      global: {
+        plugins: [createPinia()],
+        provide: { [httpKey]: http },
+        stubs: {
+          ElCard: { template: '<section><slot name="header" /><slot /></section>' },
+          FileAccountSidebar: false,
+          ElButton: false,
+        },
+      },
+    })
+
+    await flushPromises()
+    await flushPromises()
+
+    expect(errorSpy).toHaveBeenCalledOnce()
+    expect(http.get.mock.calls.filter(([url]) => url.endsWith('/path/sort-options'))).toHaveLength(
+      0,
+    )
+    expect(http.get.mock.calls.filter(([url]) => url.endsWith('/path/files'))).toHaveLength(0)
+
+    const refreshBtn = wrapper.findAll('button').find((item) => item.text().trim() === '刷新')
+    if (refreshBtn) {
+      await refreshBtn.trigger('click')
+      await flushPromises()
+    }
+    expect(http.get.mock.calls.filter(([url]) => url.endsWith('/path/sort-options'))).toHaveLength(
+      0,
+    )
+    expect(http.get.mock.calls.filter(([url]) => url.endsWith('/path/files'))).toHaveLength(0)
+  })
 })

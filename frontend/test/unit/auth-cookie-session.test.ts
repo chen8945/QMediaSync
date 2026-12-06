@@ -219,4 +219,52 @@ describe('cookie-only auth store', () => {
     await vi.advanceTimersByTimeAsync(1000)
     expect(store.isLoggingOut).toBe(false)
   })
+
+  it('受限存储抛出 SecurityError 时，bootstrapAuth / login / clearAuth 不抛未捕获异常且尽力清理可用存储', async () => {
+    const originalLocal = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    const originalSession = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+
+    try {
+      sessionStorage.setItem('auth_token', 'legacy-session-token')
+      sessionStorage.setItem('auth_user', 'legacy-session-user')
+
+      // 仅 localStorage 访问抛出 SecurityError 时，仍应清理 sessionStorage 旧键
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        get() {
+          throw new DOMException('localStorage blocked', 'SecurityError')
+        },
+      })
+
+      const store = useAuthStore()
+      const http = {
+        get: vi.fn().mockResolvedValue({
+          status: 200,
+          data: { status: 200, data: { authenticated: false } },
+        }),
+      }
+      await expect(store.bootstrapAuth(http as never)).resolves.toBe(false)
+      expect(sessionStorage.getItem('auth_token')).toBeNull()
+      expect(sessionStorage.getItem('auth_user')).toBeNull()
+
+      // localStorage 与 sessionStorage 同时抛 SecurityError 时，login 与 clearAuth 均静默降级不抛出
+      Object.defineProperty(globalThis, 'sessionStorage', {
+        configurable: true,
+        get() {
+          throw new DOMException('sessionStorage blocked', 'SecurityError')
+        },
+      })
+
+      expect(() =>
+        store.login({ user: { id: '1', username: 'admin' }, csrfToken: 'csrf-token' }),
+      ).not.toThrow()
+      expect(store.isAuthenticated).toBe(true)
+
+      expect(() => store.clearAuth()).not.toThrow()
+      expect(store.isAuthenticated).toBe(false)
+    } finally {
+      if (originalLocal) Object.defineProperty(globalThis, 'localStorage', originalLocal)
+      if (originalSession) Object.defineProperty(globalThis, 'sessionStorage', originalSession)
+    }
+  })
 })

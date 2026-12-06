@@ -610,4 +610,57 @@ describe('Emby 设置请求反馈', () => {
     await flushPromises()
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
   })
+
+  it('首次加载失败与同步启动在途期间锁定同步配置子控件，重试加载按钮仍可用', async () => {
+    const failed = await mountSettings(rejectedRequest('REQUEST_ORIGIN_INVALID'))
+    const retryBtn = failed.wrapper.findAll('button').find((btn) => btn.text() === '重试加载')!
+    expect(retryBtn.attributes('disabled')).toBeUndefined()
+    for (const label of [
+      '入库后提取媒体信息',
+      '启用同步',
+      '同步时间',
+      '每日首次全量同步',
+      '同步后刷新媒体库',
+      '删除时联动删除网盘文件',
+    ]) {
+      expect(
+        input(failed.wrapper, label).attributes('disabled'),
+        `${label} 加载失败应禁用`,
+      ).toBeDefined()
+    }
+
+    const { wrapper, reply, act } = await mountSettings()
+    const pendingSync = createDeferred<APIResponse<unknown>>()
+    reply.mockReturnValueOnce(pendingSync.promise)
+    await act('启动全量同步')
+    for (const label of [
+      '入库后提取媒体信息',
+      '启用同步',
+      '同步时间',
+      '每日首次全量同步',
+      '同步后刷新媒体库',
+      '删除时联动删除网盘文件',
+    ]) {
+      expect(
+        input(wrapper, label).attributes('disabled'),
+        `${label} 启动同步期间应禁用`,
+      ).toBeDefined()
+    }
+
+    pendingSync.resolve({ status: 200, message: '', data: null, warnings: [] })
+    await flushPromises()
+    for (const label of [
+      '入库后提取媒体信息',
+      '启用同步',
+      '同步时间',
+      '每日首次全量同步',
+      '同步后刷新媒体库',
+      '删除时联动删除网盘文件',
+    ]) {
+      expect(
+        input(wrapper, label).attributes('disabled'),
+        `${label} 启动完成后应恢复`,
+      ).toBeUndefined()
+    }
+  })
 })

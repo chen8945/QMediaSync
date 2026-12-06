@@ -4,13 +4,12 @@ export interface ActiveRequestGate {
   next: () => number
   invalidate: () => void
   isCurrent: (requestId: number) => boolean
+  isActive: () => boolean
 }
 
 export interface UseActiveRequestGateOptions {
   /** 附加活跃条件；将与组件生命周期状态共同决定请求是否有效。 */
   isActive?: () => boolean
-  /** KeepAlive 失活时是否自动失效旧请求，默认 `true`。 */
-  invalidateOnDeactivate?: boolean
 }
 
 export function createActiveRequestGate(isActive: () => boolean): ActiveRequestGate {
@@ -25,12 +24,15 @@ export function createActiveRequestGate(isActive: () => boolean): ActiveRequestG
     currentRequestId += 1
   }
 
-  const isCurrent = (requestId: number) => isActive() && requestId === currentRequestId
+  const checkActive = () => isActive()
+
+  const isCurrent = (requestId: number) => checkActive() && requestId === currentRequestId
 
   return {
     next,
     invalidate,
     isCurrent,
+    isActive: checkActive,
   }
 }
 
@@ -42,7 +44,6 @@ export function createActiveRequestGate(isActive: () => boolean): ActiveRequestG
  */
 export function useActiveRequestGate(options?: UseActiveRequestGateOptions): ActiveRequestGate {
   let lifecycleActive = true
-  const invalidateOnDeactivate = options?.invalidateOnDeactivate ?? true
 
   const gate = createActiveRequestGate(
     () => lifecycleActive && (options?.isActive ? options.isActive() : true),
@@ -53,10 +54,8 @@ export function useActiveRequestGate(options?: UseActiveRequestGateOptions): Act
   })
 
   onDeactivated(() => {
-    if (invalidateOnDeactivate) {
-      lifecycleActive = false
-      gate.invalidate()
-    }
+    lifecycleActive = false
+    gate.invalidate()
   })
 
   onBeforeUnmount(() => {

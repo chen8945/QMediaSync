@@ -36,7 +36,7 @@
             <span v-if="account.source_type === '115'">({{ account.user_id }})</span>
           </span>
           <span class="account-meta-row">
-            <span class="account-type">{{ getAccountTypeName(account.source_type) }}</span>
+            <span class="account-type">{{ sourceTypeMap[account.source_type] || '其他' }}</span>
             <span
               v-for="abnormalStatus in [getAccountAbnormalStatus(account)].filter(Boolean)"
               :key="abnormalStatus!.label"
@@ -56,6 +56,7 @@
 <script setup lang="ts">
 import { InfoFilled } from '@element-plus/icons-vue'
 import type { CloudAccount } from '@/types/account'
+import { sourceTypeMap } from '@/utils/sourceTypeUtils'
 
 defineProps<{
   accounts: CloudAccount[]
@@ -84,19 +85,6 @@ function getAccountAbnormalStatus(account: CloudAccount): AccountAbnormalStatus 
     return { label: '已停用', tone: 'warning', title: '账号已停用' }
   }
   return null
-}
-
-function getAccountTypeName(sourceType: string): string {
-  switch (sourceType) {
-    case '115':
-      return '115 网盘'
-    case 'openlist':
-      return 'OpenList'
-    case 'baidupan':
-      return '百度网盘'
-    default:
-      return '其他'
-  }
 }
 </script>
 

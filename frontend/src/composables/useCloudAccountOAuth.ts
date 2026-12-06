@@ -12,14 +12,16 @@ import { parseHttpError } from '@/http/errors'
 import type { CloudAccount } from '@/types/account'
 import { collectOAuthCallbackParams } from '@/utils/oauthCallback'
 import { parseSafeExternalHttpUrl } from '@/utils/externalUrl'
+import { showOperationResult } from '@/utils/operationFeedback'
 import {
   clearPendingV115Authorization,
   loadPendingV115Authorization,
   savePendingV115Authorization,
+  type PendingV115Authorization,
 } from '@/utils/v115AuthorizationSession'
 import type { AxiosInstance } from 'axios'
 import { ElMessage } from 'element-plus'
-import { onScopeDispose, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 
 export interface UseCloudAccountOAuthOptions {
   http: AxiosInstance
@@ -37,10 +39,16 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
 
   const selectedV115Account = ref<CloudAccount | null>(null)
   const showV115AuthDialog = ref(false)
-  const selectedV115AuthorizationId = ref<string | null>(null)
+  const activeV115ChangeAuthorization = ref<PendingV115Authorization | null>(null)
+  const selectedV115AuthorizationId = computed(
+    () => activeV115ChangeAuthorization.value?.authorizationId ?? null,
+  )
   const selectedV115AuthorizationAccount = ref<CloudAccount | null>(null)
   const showV115AuthorizationChangeDialog = ref(false)
   const authorizationFlowBusy = ref(false)
+  const isOAuthPolling = ref(false)
+  const oauthPopupBlocked = ref(false)
+  const oauthPollingUrl = ref('')
 
   let disposed = false
   let oauthPollingTimer: number | null = null
@@ -49,6 +57,16 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
   let oauthPollingContext: OAuthPollingContext | null = null
   let oauthPollingVisibilityHandler: (() => void) | null = null
 
+  const consumeActiveV115ChangeAuthorization = (
+    authorizationId?: string,
+  ): PendingV115Authorization | null => {
+    const current = activeV115ChangeAuthorization.value
+    if (!current) return null
+    if (authorizationId && current.authorizationId !== authorizationId) return null
+    activeV115ChangeAuthorization.value = null
+    return current
+  }
+
   const cancelAuthorizationSession = async (accountId: number, authorizationId?: string) => {
     if (!authorizationId) return true
     try {
@@ -56,6 +74,12 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
       return true
     } catch (error) {
       const failure = parseHttpError(error)
+      if (
+        failure.diagnostics.status === 404 ||
+        failure.diagnostics.errorCode === 'ACCOUNT_NOT_FOUND'
+      ) {
+        return true
+      }
       if (failure.shouldNotify) console.error('取消 115 授权会话失败', failure.diagnostics)
       return false
     }
@@ -73,6 +97,9 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
 
   const stopOAuthPolling = () => {
     oauthPollingRunId += 1
+    isOAuthPolling.value = false
+    oauthPopupBlocked.value = false
+    oauthPollingUrl.value = ''
     if (oauthPollingTimer !== null) {
       window.clearInterval(oauthPollingTimer)
       oauthPollingTimer = null
@@ -88,10 +115,8 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
     stopOAuthPolling()
     oauthPollingContext = null
     authorizationFlowBusy.value = false
-    if (context?.authorizationId && selectedV115AuthorizationId.value === context.authorizationId) {
-      selectedV115AuthorizationId.value = null
-    }
     if (context?.authorizationId) {
+      consumeActiveV115ChangeAuthorization(context.authorizationId)
       if (cancel) {
         void cancelAndClearPendingAuthorization(context.accountId, context.authorizationId)
       } else {
@@ -103,47 +128,44 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
   const cancelActiveAuthorizationFlow = async (flowOptions?: { keepBusy?: boolean }) => {
     const keepBusy = flowOptions?.keepBusy ?? false
     const oauthContext = oauthPollingContext
-    const qrAccountId = selectedV115Account.value?.id
-    const qrAuthorizationId = selectedV115AuthorizationId.value
+    const pendingChange = consumeActiveV115ChangeAuthorization()
     const pendingRedirectAuthorization = loadPendingV115Authorization()
 
     stopOAuthPolling()
     oauthPollingContext = null
-    selectedV115AuthorizationId.value = null
+    selectedV115Account.value = null
     showV115AuthDialog.value = false
     showV115AuthorizationChangeDialog.value = false
     authorizationFlowBusy.value = keepBusy
 
-    const cancellations: Promise<unknown>[] = []
+    const toCancel = new Map<string, number>()
     if (oauthContext?.authorizationId) {
-      cancellations.push(
-        cancelAndClearPendingAuthorization(oauthContext.accountId, oauthContext.authorizationId),
-      )
+      toCancel.set(oauthContext.authorizationId, oauthContext.accountId)
     }
-    if (qrAccountId && qrAuthorizationId && qrAuthorizationId !== oauthContext?.authorizationId) {
-      cancellations.push(cancelAndClearPendingAuthorization(qrAccountId, qrAuthorizationId))
+    if (pendingChange && !toCancel.has(pendingChange.authorizationId)) {
+      toCancel.set(pendingChange.authorizationId, pendingChange.accountId)
     }
     if (
       pendingRedirectAuthorization &&
-      pendingRedirectAuthorization.authorizationId !== oauthContext?.authorizationId &&
-      pendingRedirectAuthorization.authorizationId !== qrAuthorizationId
+      !toCancel.has(pendingRedirectAuthorization.authorizationId)
     ) {
-      cancellations.push(
-        cancelAndClearPendingAuthorization(
-          pendingRedirectAuthorization.accountId,
-          pendingRedirectAuthorization.authorizationId,
-        ),
+      toCancel.set(
+        pendingRedirectAuthorization.authorizationId,
+        pendingRedirectAuthorization.accountId,
       )
     }
-    await Promise.all(cancellations)
+    await Promise.all(
+      Array.from(toCancel.entries(), ([authorizationId, accountId]) =>
+        cancelAndClearPendingAuthorization(accountId, authorizationId),
+      ),
+    )
   }
 
   const handleV115QrConfirmed = () => {
-    const authorizationId = selectedV115AuthorizationId.value
-    selectedV115AuthorizationId.value = null
+    const pending = consumeActiveV115ChangeAuthorization()
     authorizationFlowBusy.value = false
-    if (authorizationId) {
-      clearPendingV115Authorization(authorizationId)
+    if (pending) {
+      clearPendingV115Authorization(pending.authorizationId)
     }
   }
 
@@ -152,11 +174,10 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
     (isVisible) => {
       if (!isVisible) {
         authorizationFlowBusy.value = false
-        const accountId = selectedV115Account.value?.id
-        const authorizationId = selectedV115AuthorizationId.value
-        selectedV115AuthorizationId.value = null
-        if (accountId && authorizationId) {
-          void cancelAndClearPendingAuthorization(accountId, authorizationId)
+        selectedV115Account.value = null
+        const pending = consumeActiveV115ChangeAuthorization()
+        if (pending) {
+          void cancelAndClearPendingAuthorization(pending.accountId, pending.authorizationId)
         }
       }
     },
@@ -173,6 +194,24 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
   const isAuthorizableSource = (sourceType: CloudAccount['source_type']) =>
     sourceType === '115' || sourceType === 'baidupan'
 
+  const openOAuthPopup = (safeUrl: string): boolean => {
+    const popup = window.open(safeUrl, '_blank')
+    if (popup) {
+      popup.opener = null
+      oauthPopupBlocked.value = false
+      return true
+    }
+    oauthPopupBlocked.value = true
+    ElMessage.warning('授权窗口被浏览器阻止，请允许弹窗或点击页面提示中的按钮手动打开授权页面')
+    return false
+  }
+
+  const openOAuthPollingUrl = () => {
+    const safeUrl = oauthPollingUrl.value
+    if (!safeUrl) return
+    openOAuthPopup(safeUrl)
+  }
+
   const poll115OAuthStatus = (
     accountId: number | undefined,
     state: string,
@@ -183,6 +222,7 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
     stopOAuthPolling()
     const runId = oauthPollingRunId
     oauthPollingContext = { accountId, authorizationId }
+    isOAuthPolling.value = true
     if (
       previousContext?.authorizationId &&
       (previousContext.accountId !== accountId ||
@@ -261,17 +301,32 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
   }
 
   const handle115OAuth = async (accountId: number, authorizationId?: string) => {
-    if (disposed) return
     const runId = oauthPollingRunId
+    const cancelIfStale = () => {
+      if (!authorizationId) return
+      const pending = consumeActiveV115ChangeAuthorization(authorizationId)
+      if (pending) {
+        void cancelAndClearPendingAuthorization(pending.accountId, pending.authorizationId)
+      }
+    }
     const cancelOnFailure = () => {
-      if (accountId && authorizationId) {
+      const pending = consumeActiveV115ChangeAuthorization(authorizationId)
+      if (pending) {
+        void cancelAndClearPendingAuthorization(pending.accountId, pending.authorizationId)
+      } else if (accountId && authorizationId) {
         void cancelAndClearPendingAuthorization(accountId, authorizationId)
       }
-      selectedV115AuthorizationId.value = null
       authorizationFlowBusy.value = false
     }
+    if (disposed) {
+      cancelIfStale()
+      return
+    }
     try {
-      if (disposed || runId !== oauthPollingRunId) return
+      if (disposed || runId !== oauthPollingRunId) {
+        cancelIfStale()
+        return
+      }
 
       const redirectUrl = window.location.href.split('?')[0]
       const data = await fetchV115OAuthURL(http, {
@@ -279,7 +334,10 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
         redirect_url: redirectUrl,
         ...(authorizationId ? { authorization_id: authorizationId } : {}),
       })
-      if (disposed || runId !== oauthPollingRunId) return
+      if (disposed || runId !== oauthPollingRunId) {
+        cancelIfStale()
+        return
+      }
 
       if (typeof data === 'string') {
         const rawUrl = data.trim()
@@ -296,21 +354,27 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
         }
         if (accountId && authorizationId) {
           savePendingV115Authorization({ accountId, authorizationId })
+          consumeActiveV115ChangeAuthorization(authorizationId)
         }
         window.location.href = safeUrl
         return
       }
       if (data.polling && data.state) {
+        let safeUrl = ''
         if (data.auth_url) {
-          const safeUrl = parseSafeExternalHttpUrl(data.auth_url)
-          if (!safeUrl) {
+          const parsedUrl = parseSafeExternalHttpUrl(data.auth_url)
+          if (!parsedUrl) {
             ElMessage.error('授权地址无效，仅支持 HTTP/HTTPS 链接')
             cancelOnFailure()
             return
           }
-          window.open(safeUrl, '_blank', 'noopener,noreferrer')
+          safeUrl = parsedUrl
         }
         poll115OAuthStatus(accountId, data.state, authorizationId)
+        if (safeUrl) {
+          oauthPollingUrl.value = safeUrl
+          openOAuthPopup(safeUrl)
+        }
         return
       }
       const rawAuthUrl = data.auth_url?.trim() || ''
@@ -323,6 +387,7 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
         }
         if (accountId && authorizationId) {
           savePendingV115Authorization({ accountId, authorizationId })
+          consumeActiveV115ChangeAuthorization(authorizationId)
         }
         window.location.href = safeUrl
         return
@@ -330,7 +395,10 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
       ElMessage.error('授权服务未返回授权地址')
       cancelOnFailure()
     } catch (error) {
-      if (disposed || runId !== oauthPollingRunId) return
+      if (disposed || runId !== oauthPollingRunId) {
+        cancelIfStale()
+        return
+      }
       onError(error, '获取 115 授权地址失败')
       cancelOnFailure()
     }
@@ -379,7 +447,7 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
     await cancelActiveAuthorizationFlow({ keepBusy: true })
     if (disposed) return
     if (row.source_type === '115') {
-      selectedV115AuthorizationId.value = null
+      activeV115ChangeAuthorization.value = null
       const action = getV115AuthAction(row)
       if (action === 'pkce') {
         selectedV115Account.value = row
@@ -430,7 +498,7 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
       }
 
       savePendingV115Authorization({ accountId: account.id, authorizationId })
-      selectedV115AuthorizationId.value = authorizationId
+      activeV115ChangeAuthorization.value = { accountId: account.id, authorizationId }
       if (payload.auth_provider === 'official_pkce') {
         selectedV115Account.value = account
         showV115AuthDialog.value = true
@@ -473,12 +541,14 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
 
       clearPendingV115Authorization(payload.authorization_id)
       if (disposed) return
-      const message = result.message?.trim()
+      const leadMessage = result.message?.trim()
         ? `${result.message.trim()}，2 秒后将自动刷新页面`
-        : '授权成功，2 秒后将自动刷新页面'
-      if (result.warnings.length)
-        ElMessage.warning({ message: [message, ...result.warnings].join('；'), duration: 2000 })
-      else ElMessage.success({ message, duration: 2000 })
+        : ''
+      showOperationResult(
+        { message: leadMessage, warnings: result.warnings },
+        '授权成功，2 秒后将自动刷新页面',
+        { duration: 2000 },
+      )
       if (oauthRedirectTimer !== null) {
         window.clearTimeout(oauthRedirectTimer)
       }
@@ -513,6 +583,7 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
       tokenData || urlParams.get('access_token') || urlParams.get('state'),
     )
 
+    let hasMismatchedPending = false
     if (
       pendingRedirectAuthorization &&
       (pendingRedirectAuthorization.authorizationId !== callbackAuthorizationId ||
@@ -520,11 +591,17 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
           (!hasValidCallbackAccountId ||
             pendingRedirectAuthorization.accountId !== callbackAccountId)))
     ) {
+      hasMismatchedPending = true
       await cancelAndClearPendingAuthorization(
         pendingRedirectAuthorization.accountId,
         pendingRedirectAuthorization.authorizationId,
       )
-      return
+      if (disposed) return
+      // 回调携带不匹配的 authorization_id 时仅取消原会话，不确认其他更换会话；
+      // 无 authorization_id 的普通 115 / 百度 OAuth 回调在清理陈旧记录后继续确认。
+      if (callbackAuthorizationId || (source !== '115' && source !== 'baidupan')) {
+        return
+      }
     }
 
     if (hasValidCallbackAccountId && hasCallbackData) {
@@ -533,7 +610,7 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
       return
     }
 
-    if (pendingRedirectAuthorization) {
+    if (pendingRedirectAuthorization && !hasMismatchedPending) {
       await cancelAndClearPendingAuthorization(
         pendingRedirectAuthorization.accountId,
         pendingRedirectAuthorization.authorizationId,
@@ -541,10 +618,23 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
     }
   }
 
+  const handlePageShow = (event: PageTransitionEvent) => {
+    if (disposed || !event.persisted) return
+    if (!isOAuthPolling.value && !showV115AuthDialog.value) {
+      authorizationFlowBusy.value = false
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pageshow', handlePageShow)
+  }
+
   const cleanup = () => {
     disposed = true
-    const qrAccountId = selectedV115Account.value?.id
-    const qrAuthorizationId = selectedV115AuthorizationId.value
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pageshow', handlePageShow)
+    }
+    const pendingChange = consumeActiveV115ChangeAuthorization()
     const oauthContext = oauthPollingContext
     stopOAuthPolling()
     if (oauthRedirectTimer !== null) {
@@ -552,13 +642,16 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
       oauthRedirectTimer = null
     }
     oauthPollingContext = null
-    selectedV115AuthorizationId.value = null
+    selectedV115Account.value = null
     authorizationFlowBusy.value = false
     if (oauthContext?.authorizationId) {
       void cancelAndClearPendingAuthorization(oauthContext.accountId, oauthContext.authorizationId)
     }
-    if (qrAccountId && qrAuthorizationId && qrAuthorizationId !== oauthContext?.authorizationId) {
-      void cancelAndClearPendingAuthorization(qrAccountId, qrAuthorizationId)
+    if (pendingChange && pendingChange.authorizationId !== oauthContext?.authorizationId) {
+      void cancelAndClearPendingAuthorization(
+        pendingChange.accountId,
+        pendingChange.authorizationId,
+      )
     }
   }
 
@@ -571,11 +664,15 @@ export function useCloudAccountOAuth(options: UseCloudAccountOAuthOptions) {
     selectedV115AuthorizationAccount,
     showV115AuthorizationChangeDialog,
     authorizationFlowBusy,
+    isOAuthPolling,
+    oauthPopupBlocked,
+    oauthPollingUrl,
     isAuthorizableSource,
     handleAuthorize,
     handleChangeAuthorization,
     prepareV115AuthorizationChange,
     handleV115QrConfirmed,
+    openOAuthPollingUrl,
     checkOAuthCallback,
     cancelActiveAuthorizationFlow,
     cleanup,

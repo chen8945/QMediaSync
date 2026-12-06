@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { mount } from '@vue/test-utils'
 import { ElMessage } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -351,6 +353,78 @@ describe('外观与主题引擎 (appearance)', () => {
     const saved = JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY) || '{}')
     expect(saved.customCss).toBe('')
     expect(saved.customCssEnabled).toBe(false)
+  })
+
+  it('兼容带二级 #fragment 的 Hash URL（?safe_theme=1#jellyfin）并完整保留片段', () => {
+    localStorage.setItem(
+      APPEARANCE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        theme: 'dark',
+        customCss: 'html[data-theme] { --qms-brand: #5856d6; }',
+        customCssEnabled: true,
+      }),
+    )
+    setLocationUrl('/#/settings/media-library?safe_theme=1#jellyfin')
+
+    initAppearance()
+    const { safeModeActive, exitSafeMode } = useAppearance()
+    expect(safeModeActive.value).toBe(true)
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+
+    exitSafeMode()
+    expect(safeModeActive.value).toBe(false)
+    expect(window.location.hash).toBe('#/settings/media-library#jellyfin')
+    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(
+      'html[data-theme] { --qms-brand: #5856d6; }',
+    )
+
+    // 同时包含其他 query 参数与 #fragment 时仅移除 safe_theme
+    setLocationUrl('/#/settings/media-library?tab=1&safe_theme=true#fnos')
+    initAppearance()
+    expect(useAppearance().safeModeActive.value).toBe(true)
+    useAppearance().exitSafeMode()
+    expect(window.location.hash).toBe('#/settings/media-library?tab=1#fnos')
+  })
+
+  it('index.html 首绘前内联脚本在受限存储或损坏 JSON 下仍写入默认主题与带 #fragment 的安全模式标记', () => {
+    const html = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8')
+    const inlineScript = html.match(/<script>([\s\S]*?)<\/script>/)?.[1]
+    expect(inlineScript).toBeTruthy()
+
+    const originalLocalStorage = Object.getOwnPropertyDescriptor(window, 'localStorage')
+    try {
+      // 场景 1：localStorage 抛 SecurityError，且 Hash URL 带二级 #fragment
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        get() {
+          throw new DOMException('Blocked', 'SecurityError')
+        },
+      })
+      setLocationUrl('/#/settings/media-library?safe_theme=1#jellyfin')
+      document.documentElement.removeAttribute('data-theme')
+      document.documentElement.removeAttribute('data-safe-theme')
+
+      new Function(inlineScript!)()
+
+      expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+      expect(document.documentElement.getAttribute('data-safe-theme')).toBe('1')
+    } finally {
+      if (originalLocalStorage) {
+        Object.defineProperty(window, 'localStorage', originalLocalStorage)
+      }
+    }
+
+    // 场景 2：localStorage 含损坏 JSON 时仍正常设置默认主题与安全模式标记
+    localStorage.setItem(APPEARANCE_STORAGE_KEY, '{invalid-json')
+    setLocationUrl('/#/settings/media-library?safe_theme=true#fnos')
+    document.documentElement.removeAttribute('data-theme')
+    document.documentElement.removeAttribute('data-safe-theme')
+
+    new Function(inlineScript!)()
+
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+    expect(document.documentElement.getAttribute('data-safe-theme')).toBe('1')
   })
 
   it('独立开关可在不丢失文本的前提下启停自定义样式', () => {

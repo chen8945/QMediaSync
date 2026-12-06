@@ -262,4 +262,45 @@ describe('更新页面请求反馈', () => {
     const { wrapper } = await setup()
     expect(wrapper.find('.el-segmented').exists()).toBe(false)
   })
+
+  it('启动请求在途隐藏取消按钮，取消请求在途锁定按钮并拦截重复点击', async () => {
+    const { wrapper, reply, adapter } = await setup()
+    let resolveStart!: (value: APIResponse<unknown>) => void
+    let resolveCancel!: (value: APIResponse<unknown>) => void
+    reply
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveStart = resolve
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveCancel = resolve
+        }),
+      )
+
+    const startBtn = wrapper.findAll('button').find((button) => button.text() === '在线更新')!
+    await startBtn.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.update-progress').exists()).toBe(true)
+    expect(wrapper.findAll('button').some((button) => button.text() === '取消')).toBe(false)
+
+    resolveStart({ status: 200, message: '', data: null })
+    await flushPromises()
+    const cancelBtn = () => wrapper.findAll('button').find((button) => button.text() === '取消')!
+    expect(cancelBtn()).toBeDefined()
+    expect(cancelBtn().attributes('disabled')).toBeUndefined()
+
+    await cancelBtn().trigger('click')
+    await flushPromises()
+    expect(cancelBtn().classes()).toContain('is-loading')
+    expect(cancelBtn().attributes('disabled')).toBeDefined()
+    await cancelBtn().trigger('click')
+    await flushPromises()
+    expect(adapter.mock.calls.filter(([c]) => c.url.endsWith('/cancel'))).toHaveLength(1)
+
+    resolveCancel({ status: 200, message: '已取消', data: null })
+    await flushPromises()
+    expect(wrapper.find('.update-progress').exists()).toBe(false)
+  })
 })

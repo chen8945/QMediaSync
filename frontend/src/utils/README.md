@@ -156,7 +156,7 @@ OAuth 回调参数收集：
 - `ShowOperationResultOptions`
 - `showOperationResult(result, fallbackMessage, options)`
 
-存在非空 `warnings` 时合并服务端 `message`（或按 `includeFallbackWithWarnings` 控制是否回退 `fallbackMessage`）与警告条目并以 `ElMessage.warning` 提示；无警告时以 `ElMessage.success(serverMessage || fallbackMessage)` 提示。
+存在非空 `warnings` 时合并服务端 `message`（或按 `includeFallbackWithWarnings` 控制是否回退 `fallbackMessage`，默认 `true`）与警告条目并以 `ElMessage.warning` 提示；无警告时以 `ElMessage.success(serverMessage || fallbackMessage)` 提示。可通过 `ShowOperationResultOptions.duration` 显式覆盖自动关闭毫秒数（省略时沿用 Element Plus 默认时长）。
 
 ## v115AuthorizationSession.ts
 
@@ -195,7 +195,7 @@ OAuth 回调参数收集：
 - `buildUploadTaskDetailGroups(task)`
 - `getQueueRemotePathSummary(remoteFullPath)`、`getDownloadQueueLocationSummary(task)`、`getUploadQueueLocationSummary(task)`
 - `getDownloadStatusText(status)`、`getDownloadStatusTagType(status)`、`getUploadStatusText(status)`、`getUploadStatusTagType(status)`
-- `getUploadStageSummaryLabel(task)`、`getUploadStageResultTagType(task)`
+- `getUploadStageSummaryLabel(task)`、`getUploadStageResultTagType(task)`、`getUploadIncrementalHint(task)`
 - `getUploadTransportDetailSummary(task)`
 
 这些函数只把接口已返回的队列字段组织为摘要或展开详情，且省略不适用或空值字段；不修改队列状态、请求、SSE payload 或本地列表。`getQueueRemotePathSummary` 仅接受远端完整路径，历史记录缺失时返回明确的未知路径文案，不会把文件 ID 回退显示为路径。下载与上传摘要函数都会排除不应作为远端身份展示的字段；本地复制上传以“复制到”明确展示本地目标。展开详情使用轻量的纵向标签布局，并按分组独立指定列数：基本信息紧凑排列，上传传输信息优先并列展示大小、阶段和结果，文件信息中的路径独占整行，执行时间包含开始、结束和可计算的耗时。上传信息优先并列展示断点续传、源文件清理和相对监控根目录。上传传输详情 Tooltip 会同时包含续传、分片、目录监控源文件清理信息和实际存在的完整失败原因。
@@ -206,7 +206,8 @@ OAuth 回调参数收集：
 
 设置页与操作结果的右上角浮动通知辅助（基于 Element Plus `ElNotification`）：
 
-- `SettingsFeedback`、`SettingsNotificationOptions`
+- `SettingsFeedback`、`SettingsNotificationOptions`、`SettingsSaveFeedbackOptions`
+- `buildSettingsSaveFeedback(result, options)`：将 `SettingsSaveResult`（`message` / `warnings`）构造为 `SettingsFeedback`；存在非空 `warnings` 时返回 `type: 'warning'`（标题默认 `'设置已保存，尚未完全生效'`，可由 `warningTitle` 覆盖），以 `；` 拼接服务端 `message`（按 `includeFallbackWithWarnings` 决定是否回退 `fallbackMessage`，默认 `false`）与 `warnings`；无警告时返回 `type: 'success'`，描述优先取服务端非空 `message`，缺省回退 `fallbackMessage`。
 - `SHORT_SUCCESS_DURATION_MS`（`3500`）、`LONG_SUCCESS_DURATION_MS`（`5500`）、`LONG_DESCRIPTION_THRESHOLD`（`28`）
 - `notifySettingsFeedback(feedback, options)`：在右上角（`position: 'top-right'`、`showClose: true`）展示通知；移动端（`<=768px`）自动避让 `.qms-mobile-header`，桌面端保留默认顶部偏移 `4`。若传入 `options.scope` 且同域旧通知仍在显示，先安全关闭旧通知再打开新通知。`warning` 与 `error` 默认持久显示（`duration: 0`），`success` 与 `info` 按裁剪后描述长度自动取 `3500ms`（`< 28` 字符）或 `5500ms`（`>= 28` 字符），也支持通过 `options.duration` 显式覆盖。
 - `closeSettingsNotification(scope)`：关闭并清理指定 `scope` 的受追踪通知；省略参数时关闭并清空全部受追踪通知。

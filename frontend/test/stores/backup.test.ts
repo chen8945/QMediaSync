@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AxiosError, CanceledError } from 'axios'
 import { ElMessage } from 'element-plus'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { backupDialogActive } from '@/composables/useBackupDialogSignal'
+import { useAuthStore } from '@/stores/auth'
 import { useBackupStore } from '@/stores/backup'
 import * as authAPI from '@/api/auth'
 import { createDeferred } from '../support/deferred'
@@ -481,7 +483,8 @@ describe('backup store 进度轮询', () => {
     expect(store.showProgressDialog).toBe(true)
     store.stopProgressPolling()
   })
-  it('业务失败计入连续失败次数且不写回成功进度', async () => {
+  it('业务失败计入连续失败次数且不写回成功进度，重试耗尽不自动刷新页面且支持关闭', async () => {
+    const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
     const http = {
       get: vi.fn().mockResolvedValue({
         status: 400,
@@ -500,10 +503,178 @@ describe('backup store 进度轮询', () => {
     expect(http.get).toHaveBeenCalledTimes(3)
     expect(store.errorRetryCount).toBe(3)
     expect(store.progress).toBeNull()
+    expect(store.isRunning).toBe(false)
+    expect(store.showProgressDialog).toBe(true)
+    expect(store.progressQueryError).toBe('进度文件不存在，请重新查询或关闭弹窗。')
     expect(ElMessage.success).not.toHaveBeenCalled()
-    expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('进度文件不存在。页面即将刷新…')
+    expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
+      '进度文件不存在，请重新查询或关闭弹窗。',
+    )
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('secret')
-    store.stopProgressPolling()
+
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(reload).not.toHaveBeenCalled()
+
+    store.closeProgressDialog()
+    expect(store.showProgressDialog).toBe(false)
+    expect(store.taskType).toBeNull()
+    expect(store.progressQueryError).toBe('')
+  })
+
+  it('备份运行中遭遇连续查询失败后停止运行态并保留错误供重新查询或关闭', async () => {
+    const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+    const http = {
+      get: vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: 200,
+          data: {
+            status: 200,
+            data: {
+              type: 'backup',
+              status: 'running',
+              is_running: true,
+              count: 2,
+              total: 5,
+              elapsed: 4,
+              desc: '导出中',
+              error_msg: '',
+            },
+          },
+        })
+        .mockRejectedValue(new HttpResponseError({ status: 503, data: null })),
+    }
+    const store = useBackupStore()
+    store.startProgressPolling('backup', http as never)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(store.isRunning).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(http.get).toHaveBeenCalledTimes(4)
+    expect(store.isRunning).toBe(false)
+    expect(store.isPolling).toBe(false)
+    expect(store.progress?.processed_tables).toBe(2)
+    expect(store.progressQueryError).toContain('请重新查询或关闭弹窗。')
+    expect(reload).not.toHaveBeenCalled()
+
+    http.get.mockResolvedValueOnce({
+      status: 200,
+      data: {
+        status: 200,
+        data: {
+          type: 'backup',
+          status: 'completed',
+          is_running: false,
+          count: 5,
+          total: 5,
+          elapsed: 10,
+          desc: '',
+          error_msg: '',
+        },
+      },
+    })
+    store.retryProgressPolling()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(store.progress?.status).toBe('completed')
+    expect(store.progressQueryError).toBe('')
+  })
+
+  it.each([false, true])(
+    '备份轮询遇到 401（handled=%s）时立即停止轮询并关闭弹窗',
+    async (handled) => {
+      const error = new HttpResponseError({
+        status: 401,
+        data: {
+          data: null,
+          message: '会话已失效',
+          error_code: 'SESSION_INVALID',
+          instance: '/request-errors/aaaaaaaaaaaaaaaaaaaaaaaa',
+          status: 401,
+        },
+      })
+      if (handled) markAuthInvalidationHandled(error)
+      const http = { get: vi.fn().mockRejectedValue(error) }
+      const store = useBackupStore()
+      store.startProgressPolling('backup', http as never)
+      expect(backupDialogActive.value).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(store.showProgressDialog).toBe(false)
+      expect(backupDialogActive.value).toBe(false)
+      expect(store.isPolling).toBe(false)
+      expect(store.taskType).toBeNull()
+      expect(store.errorRetryCount).toBe(0)
+      expect(ElMessage.error).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(http.get).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('authStore.clearAuth() 会立即关闭活跃备份弹窗，但保留恢复流程与回执', async () => {
+    const http = {
+      get: vi.fn().mockResolvedValue({
+        status: 200,
+        data: {
+          status: 200,
+          data: {
+            type: 'backup',
+            status: 'running',
+            is_running: true,
+            count: 1,
+            total: 4,
+            elapsed: 2,
+            desc: '备份中',
+            error_msg: '',
+          },
+        },
+      }),
+    }
+    const authStore = useAuthStore()
+    const backupStore = useBackupStore()
+
+    backupStore.startProgressPolling('backup', http as never)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(backupStore.showProgressDialog).toBe(true)
+    expect(backupStore.isPolling).toBe(true)
+
+    authStore.clearAuth()
+    expect(backupStore.showProgressDialog).toBe(false)
+    expect(backupDialogActive.value).toBe(false)
+    expect(backupStore.isPolling).toBe(false)
+    expect(backupStore.taskType).toBeNull()
+
+    const callsAfterClear = http.get.mock.calls.length
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(http.get).toHaveBeenCalledTimes(callsAfterClear)
+
+    // 恢复流程在 clearAuth() 后必须继续存活并保留 X-Restore-Receipt
+    http.get.mockResolvedValue({
+      status: 200,
+      data: {
+        status: 200,
+        data: {
+          type: 'restore',
+          status: 'running',
+          is_running: true,
+          count: 1,
+          total: 2,
+          elapsed: 1,
+          desc: '恢复中',
+          error_msg: '',
+        },
+      },
+    })
+    backupStore.startProgressPolling('restore', http as never, 'keep-restore-receipt')
+    authStore.clearAuth()
+    expect(backupStore.showProgressDialog).toBe(true)
+    expect(backupStore.taskType).toBe('restore')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(http.get).toHaveBeenLastCalledWith('/api/backup/status', {
+      headers: { 'X-Restore-Receipt': 'keep-restore-receipt' },
+      skipAuthInvalidation: true,
+    })
+    backupStore.stopProgressPolling()
   })
 
   it.each(['cancel', 'handled'])('%s 不计入失败次数，不弹重复错误', async (kind) => {

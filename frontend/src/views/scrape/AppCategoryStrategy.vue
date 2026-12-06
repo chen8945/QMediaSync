@@ -99,6 +99,7 @@
       :close-on-press-escape="!submitting"
       :show-close="!submitting"
       :before-close="handleDialogBeforeClose"
+      destroy-on-close
       @close="handleDialogClose"
     >
       <el-form
@@ -440,9 +441,7 @@ const resetForm = () => {
   formData.name = ''
   formData.languages = []
   formData.genres = []
-  if (formRef.value) {
-    formRef.value.resetFields()
-  }
+  formRef.value?.clearValidate()
 }
 
 const handleDialogBeforeClose = (done: () => void) => {

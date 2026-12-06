@@ -2,7 +2,7 @@
   <div class="main-content-container ai-settings-container">
     <PageHeader />
 
-    <el-form ref="formRef" :model="formData" :rules="formRules" class="ai-form">
+    <el-form ref="formRef" :model="formData" :rules="formRules" class="ai-form" @submit.prevent>
       <SettingSection
         title="模型与接口配置"
         description="配置兼容 OpenAI API 的模型服务地址、访问密钥和超时上限"
@@ -147,7 +147,7 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import type { SettingsFeedback } from '@/utils/settingsFeedback'
+import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 
 interface AiSettings {
   aiBaseUrl: string
@@ -284,13 +284,10 @@ async function saveSettings() {
     })
 
     notify(
-      {
-        title: result.warnings.length ? '设置已保存，尚未完全生效' : '保存成功',
-        type: result.warnings.length ? 'warning' : 'success',
-        description: result.warnings.length
-          ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
-          : result.message?.trim() || 'AI 识别设置已成功保存',
-      },
+      buildSettingsSaveFeedback(result, {
+        successTitle: '保存成功',
+        fallbackMessage: 'AI 识别设置已成功保存',
+      }),
       { scope: saveScope },
     )
   } catch (error) {
@@ -319,13 +316,11 @@ async function testConnection() {
     if (!isActive()) return
 
     notify(
-      {
-        title: '测试成功',
-        type: result.warnings.length ? 'warning' : 'success',
-        description: result.warnings.length
-          ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
-          : result.message?.trim() || 'AI 识别连接测试成功',
-      },
+      buildSettingsSaveFeedback(result, {
+        successTitle: '测试成功',
+        warningTitle: '测试成功',
+        fallbackMessage: 'AI 识别连接测试成功',
+      }),
       { scope: testScope },
     )
   } catch (error) {

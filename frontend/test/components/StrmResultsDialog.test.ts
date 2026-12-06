@@ -1,8 +1,9 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, KeepAlive, ref } from 'vue'
 import StrmResultsDialog from '@/components/sync/StrmResultsDialog.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
+import { notifyHttpError } from '@/utils/httpErrorNotification'
 
 const get = vi.fn()
 vi.mock('@/http/client', () => ({ useHttpClient: () => ({ get }) }))
@@ -169,6 +170,89 @@ describe('STRM 后处理结果', () => {
     window.dispatchEvent(new Event('resize'))
     await flushPromises()
     expect(wrapper.findComponent(ResponsivePagination).props('isMobile')).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('KeepAlive 停用时自身关闭弹窗、复位 loading 并抑制在途失败提示，重激活后可正常重载', async () => {
+    vi.mocked(notifyHttpError).mockClear()
+
+    let rejectPending!: (reason?: unknown) => void
+    const pending = new Promise<never>((_resolve, reject) => {
+      rejectPending = reject
+    })
+    get.mockReturnValueOnce(pending)
+
+    const active = ref(true)
+    const visible = ref(true)
+    const onUpdateVisible = vi.fn((value: boolean) => {
+      visible.value = value
+    })
+    const Host = defineComponent({
+      setup: () => () =>
+        h(KeepAlive, () =>
+          active.value
+            ? h(StrmResultsDialog, {
+                modelValue: visible.value,
+                'onUpdate:modelValue': onUpdateVisible,
+                uploadTaskId: 12,
+              })
+            : h('div', 'idle'),
+        ),
+    })
+
+    const wrapper = mount(Host, {
+      global: {
+        directives: { loading: () => {} },
+        stubs: {
+          ElDialog: {
+            props: ['modelValue', 'title'],
+            template:
+              '<div :data-visible="String(Boolean(modelValue))" :data-title="title"><slot /></div>',
+          },
+          ElButton: {
+            props: ['loading'],
+            template: '<button :data-loading="String(Boolean(loading))"><slot /></button>',
+          },
+          ElTag: true,
+          ElTable: { template: '<div class="qms-table" />' },
+          ElTableColumn: true,
+          ResponsivePagination: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const findRefreshButton = () =>
+      wrapper.findAll('button').find((button) => button.text() === '刷新结果')!
+
+    expect(wrapper.get('[data-title="STRM 处理结果"]').attributes('data-visible')).toBe('true')
+    expect(findRefreshButton().attributes('data-loading')).toBe('true')
+
+    active.value = false
+    await flushPromises()
+    expect(onUpdateVisible).toHaveBeenCalledExactlyOnceWith(false)
+
+    rejectPending(new Error('late failure'))
+    await flushPromises()
+    expect(notifyHttpError).not.toHaveBeenCalled()
+
+    active.value = true
+    await flushPromises()
+    expect(wrapper.get('[data-title="STRM 处理结果"]').attributes('data-visible')).toBe('false')
+    expect(findRefreshButton().attributes('data-loading')).toBe('false')
+
+    get.mockResolvedValueOnce({
+      status: 200,
+      data: { status: 200, data: { items: rows, total: 1 } },
+    })
+    visible.value = true
+    await flushPromises()
+    expect(wrapper.get('[data-title="STRM 处理结果"]').attributes('data-visible')).toBe('true')
+    expect(findRefreshButton().attributes('data-loading')).toBe('false')
+    expect(get).toHaveBeenLastCalledWith('/api/strm/tasks', {
+      params: expect.objectContaining({ upload_task_id: 12 }),
+    })
 
     wrapper.unmount()
   })

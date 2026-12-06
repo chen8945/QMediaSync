@@ -397,7 +397,7 @@ describe.each([390, 1280])('刮削目录选项联动（宽度 %i）', (width) =>
       await choose(wrapper, renameType)
       await fillDirectories(wrapper, '/old')
       await choose(wrapper, 'openlist')
-      expect(field(wrapper, '网盘账号').findComponent(ElSelect).props('modelValue')).toBe(0)
+      expect(field(wrapper, '网盘账号').findComponent(ElSelect).props('modelValue')).toBe('')
       expect(wrapper.text()).not.toContain('/old/source')
       await chooseAccount(wrapper, 3)
       expect(field(wrapper, '来源路径').get('input').element.value).toBe('')
@@ -515,5 +515,126 @@ describe.each([390, 1280])('刮削目录选项联动（宽度 %i）', (width) =>
     expect(wrapper.get<HTMLInputElement>('input[value="only_rename"]').element.checked).toBe(true)
     expect(wrapper.get('input[value="only_scrape"]').attributes('disabled')).toBeDefined()
     expect(field(wrapper, '文件重命名模板').get('input').element.value).toBe('{num}')
+  })
+})
+
+describe('刮削目录表单账号校验与加载失败锁定', () => {
+  it('远程来源默认网盘账号为空而非 0，仅刮削未选账号时校验拦截提交', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { wrapper, http, submit } = await mountForm()
+    expect(field(wrapper, '网盘账号').findComponent(ElSelect).props('modelValue')).toBe('')
+    await choose(wrapper, 'only_scrape')
+    await submit()
+    await vi.waitFor(() => expect(wrapper.text()).toContain('请选择网盘账号'))
+    expect(http.post).not.toHaveBeenCalled()
+  })
+
+  it('默认刮削和整理模式未选账号提交时触发表单字段校验，不提示隐藏的目标路径错误', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { wrapper, http, submit } = await mountForm()
+    expect(field(wrapper, '网盘账号').findComponent(ElSelect).props('modelValue')).toBe('')
+    expect(wrapper.findAll('.el-form-item__label').map((item) => item.text())).not.toContain(
+      '目标路径',
+    )
+    await submit()
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('请选择网盘账号')
+      expect(wrapper.text()).toContain('请选择整理方式')
+    })
+    expect(http.post).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(console.error).not.toHaveBeenCalled()
+  })
+
+  it('编辑加载失败后整表单及元数据输入保持禁用，重试成功后恢复可用', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    let shouldFail = true
+    const http = {
+      get: vi.fn(async (url: string) => {
+        if (url.endsWith('/scrape/pathes/12')) {
+          if (shouldFail) {
+            return {
+              status: 500,
+              data: {
+                status: 500,
+                message: '目录详情不可用',
+                data: null,
+                error_code: 'TEST_REQUEST_FAILED',
+                instance: '/request-errors/ComponentTestFailure0001',
+              },
+            }
+          }
+          return { status: 200, data: { status: 200, data: { ...directory } } }
+        }
+        return { status: 200, data: { status: 200, data: accounts } }
+      }),
+      post: vi.fn().mockResolvedValue({ status: 200, data: { status: 200, data: null } }),
+    }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/scrape/edit/:id', component: { template: '<div />' } },
+        { path: '/scrape/pathes', name: 'scrape-pathes', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/scrape/edit/12')
+    const wrapper = mount(AppScrapePathForm, {
+      attachTo: document.body,
+      global: {
+        plugins: [router],
+        provide: { [httpKey]: http },
+        stubs: { PageHeader: true, ElDialog: DialogStub, DirectorySelector: SelectorStub },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('目录详情不可用')
+    expect(field(wrapper, '文件夹重命名模板').get('input').attributes('disabled')).toBeDefined()
+    expect(field(wrapper, '来源路径').get('button').attributes('disabled')).toBeDefined()
+    expect(
+      field(wrapper, '要删除的关键词')
+        .findAll('button')
+        .find((btn) => btn.text().trim() === '+ 添加')!
+        .attributes('disabled'),
+    ).toBeDefined()
+    expect(
+      field(wrapper, '视频文件扩展名')
+        .findAll('button')
+        .find((btn) => btn.text().trim() === '+ 添加')!
+        .attributes('disabled'),
+    ).toBeDefined()
+    expect(
+      wrapper
+        .findAll('button')
+        .find((btn) => btn.text().trim() === '保存修改')!
+        .attributes('disabled'),
+    ).toBeDefined()
+
+    shouldFail = false
+    await wrapper
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '重新加载目录')!
+      .trigger('click')
+    await flushPromises()
+
+    expect(field(wrapper, '文件夹重命名模板').get('input').attributes('disabled')).toBeUndefined()
+    expect(
+      field(wrapper, '要删除的关键词')
+        .findAll('button')
+        .find((btn) => btn.text().trim() === '+ 添加')!
+        .attributes('disabled'),
+    ).toBeUndefined()
+    expect(
+      field(wrapper, '视频文件扩展名')
+        .findAll('button')
+        .find((btn) => btn.text().trim() === '+ 添加')!
+        .attributes('disabled'),
+    ).toBeUndefined()
+    expect(
+      wrapper
+        .findAll('button')
+        .find((btn) => btn.text().trim() === '保存修改')!
+        .attributes('disabled'),
+    ).toBeUndefined()
   })
 })

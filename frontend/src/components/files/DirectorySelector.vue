@@ -7,6 +7,7 @@
           <button
             type="button"
             class="breadcrumb-button"
+            :disabled="loading || submitting"
             :data-testid="`directory-breadcrumb-${node.id}`"
             @click="handleBreadcrumbNavigate(node)"
           >
@@ -61,6 +62,7 @@
             :selected-id="selectedDir?.id"
             :source-type="sourceType"
             :account-id="accountId"
+            :disabled="loading || submitting"
             @select="handleNodeSelect"
             @toggle="handleToggle"
             @retry="retryNode"
@@ -72,7 +74,7 @@
     <div class="footer-buttons">
       <el-button
         :icon="FolderAdd"
-        :disabled="!createParent || loading || submitting"
+        :disabled="!createParent || loading || createLoading || submitting"
         @click="openCreateDialog"
         >新建文件夹</el-button
       >
@@ -92,11 +94,13 @@
       v-model="showCreateDialog"
       title="新建文件夹"
       width="min(400px, calc(100vw - 32px))"
+      destroy-on-close
       :close-on-click-modal="false"
       :close-on-press-escape="!createLoading"
       :show-close="!createLoading"
       :before-close="handleCreateDialogBeforeClose"
       append-to-body
+      @closed="handleCreateDialogClosed"
     >
       <el-form
         ref="createFormRef"
@@ -127,7 +131,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { FolderAdd, Refresh } from '@element-plus/icons-vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { useHttpClient } from '@/http/client'
@@ -462,12 +466,13 @@ const refreshDirectories = () => {
   return reloadDirectories(true, true)
 }
 const handleSortChange = (value: BrowseSortValue) => {
+  if (createLoading.value || props.submitting) return
   chooseSort(value)
   void reloadDirectories(true)
 }
 
 const handleToggle = async (node: TreeNodeData) => {
-  if (loading.value || node.isLeaf) return
+  if (loading.value || props.submitting || node.isLeaf) return
 
   if (node.expanded) {
     node.expanded = false
@@ -482,12 +487,12 @@ const handleToggle = async (node: TreeNodeData) => {
 }
 
 const handleNodeSelect = (node: TreeNodeData) => {
-  if (loading.value) return
+  if (loading.value || props.submitting) return
   selectDirectory(node)
 }
 
 const handleBreadcrumbNavigate = (directory: DirInfo) => {
-  if (loading.value) return
+  if (loading.value || props.submitting) return
   const node = findNode(treeData.value, directory.id)
   if (!node) return
 
@@ -496,7 +501,7 @@ const handleBreadcrumbNavigate = (directory: DirInfo) => {
 }
 
 const retryNode = async (node: TreeNodeData) => {
-  if (loading.value) return
+  if (loading.value || props.submitting) return
   await loadNodeChildren(node, { force: true })
 }
 
@@ -553,11 +558,19 @@ const handleCreateDialogBeforeClose = (done: () => void) => {
   done()
 }
 
+const handleCreateDialogClosed = () => {
+  createFormRef.value?.clearValidate()
+}
+
 const openCreateDialog = () => {
-  if (!createParent.value || loading.value || props.submitting) return
+  if (!createParent.value || loading.value || createLoading.value || props.submitting) return
 
   createForm.value.name = ''
+  createFormRef.value?.clearValidate()
   showCreateDialog.value = true
+  void nextTick(() => {
+    createFormRef.value?.clearValidate()
+  })
 }
 
 const handleCreateDirectory = async () => {
@@ -686,9 +699,14 @@ defineExpose({
   border: 0;
 }
 
-.breadcrumb-button:hover {
+.breadcrumb-button:hover:not(:disabled) {
   color: var(--qms-brand-hover);
   text-decoration: underline;
+}
+
+.breadcrumb-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .breadcrumb-button:focus-visible {

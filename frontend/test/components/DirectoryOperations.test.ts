@@ -508,4 +508,107 @@ describe('目录操作结果', () => {
     expect(wrapper!.find('[role="alert"]').exists()).toBe(false)
     expect(wrapper!.text()).toContain('已完成')
   })
+
+  it('SSE 已连接但存在追踪任务时，快照或单条补查遇到瞬态 500 仍重试并在恢复终态后停止轮询', async () => {
+    realtimeConnectionState.value = 'connected'
+    const serverError = new HttpResponseError({
+      status: 500,
+      data: {
+        status: 500,
+        data: null,
+        message: '服务暂不可用',
+        error_code: 'INTERNAL_ERROR',
+        instance: '/request-errors/servererr000000000000002',
+      },
+    })
+
+    // 场景 A：刚提交任务后整表查询遇到 500，2 秒后自动重试并拿到终态
+    vi.mocked(fetchDirectoryOperations)
+      .mockRejectedValueOnce(serverError)
+      .mockResolvedValueOnce([operation('completed')])
+
+    const completed = vi.fn()
+    const unsubscribeCompleted = onDirectoryOperationCompleted(completed)
+    try {
+      await show('/settings/user')
+      await flushPromises()
+      emitDirectoryOperationSubmitted(7)
+      await flushPromises()
+      expect(fetchDirectoryOperations).toHaveBeenCalledTimes(1)
+      expect(wrapper!.get('[role="alert"]').text()).toContain('服务暂不可用')
+
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(fetchDirectoryOperations).toHaveBeenCalledTimes(2)
+      expect(completed).toHaveBeenCalledOnce()
+      expect(wrapper!.find('[role="alert"]').exists()).toBe(false)
+      expect(unsubscribeMocks[0]).toHaveBeenCalledOnce()
+
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(fetchDirectoryOperations).toHaveBeenCalledTimes(2)
+    } finally {
+      unsubscribeCompleted()
+    }
+
+    // 场景 B：目录页已有运行中操作，收到事件后单条补查遇到 500，2 秒后重试恢复终态并停止轮询
+    wrapper!.unmount()
+    wrapper = undefined
+    vi.mocked(fetchDirectoryOperations).mockReset()
+    vi.mocked(fetchDirectoryOperation).mockReset()
+    vi.mocked(fetchDirectoryOperations)
+      .mockResolvedValueOnce([operation('running')])
+      .mockResolvedValue([])
+    vi.mocked(fetchDirectoryOperation)
+      .mockRejectedValueOnce(serverError)
+      .mockResolvedValueOnce(operation('completed'))
+
+    const completed2 = vi.fn()
+    const unsubscribeCompleted2 = onDirectoryOperationCompleted(completed2)
+    try {
+      await show('/sync-directories')
+      await flushPromises()
+      expect(fetchDirectoryOperations).toHaveBeenCalledTimes(1)
+
+      const listener = vi.mocked(subscribeRealtime).mock.calls.at(-1)![1]
+      listener({ id: 7, status: 'completed' })
+      await flushPromises()
+      expect(fetchDirectoryOperation).toHaveBeenCalledTimes(1)
+      expect(wrapper!.get('[role="alert"]').text()).toContain('服务暂不可用')
+
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(fetchDirectoryOperation).toHaveBeenCalledTimes(2)
+      expect(completed2).toHaveBeenCalledOnce()
+      expect(wrapper!.find('[role="alert"]').exists()).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(fetchDirectoryOperations).toHaveBeenCalledTimes(3)
+    } finally {
+      unsubscribeCompleted2()
+    }
+  })
+
+  it('SSE 已连接且存在追踪任务时，遇到 403 鉴权失败不安排重试定时器', async () => {
+    realtimeConnectionState.value = 'connected'
+    const forbiddenError = new HttpResponseError({
+      status: 403,
+      data: {
+        status: 403,
+        data: null,
+        message: '无权限访问',
+        error_code: 'FORBIDDEN',
+        instance: '/request-errors/forbidden000000000000001',
+      },
+    })
+    vi.mocked(fetchDirectoryOperations).mockRejectedValueOnce(forbiddenError)
+
+    await show('/settings/user')
+    await flushPromises()
+    emitDirectoryOperationSubmitted(7)
+    await flushPromises()
+    expect(fetchDirectoryOperations).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(fetchDirectoryOperations).toHaveBeenCalledTimes(1)
+  })
 })

@@ -16,6 +16,7 @@ import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useOperationContext } from '@/composables/useOperationContext'
+import { usePageScrollRestore } from '@/composables/usePageScrollRestore'
 import { useQueueMutations, type QueueSnapshotResult } from '@/composables/useQueueMutations'
 import { useRealtimeEvent, type RealtimeEventType } from '@/composables/useRealtimeEvents'
 import { mergeStableList, retainExistingKeys } from '@/composables/useStableList'
@@ -61,6 +62,7 @@ export interface UseTransferQueuePageOptions<
   statusChangedEvent: RealtimeEventType
   queueChangedEvent: RealtimeEventType
   getActiveTable: (isMobile: boolean) => TableInstance | null | undefined
+  getScrollContainer: (() => HTMLElement | null) | Readonly<Ref<HTMLElement | null>>
   onQueueChangedPatch?: (data: Record<string, unknown>) => boolean
 }
 
@@ -75,7 +77,13 @@ export function useTransferQueuePage<
     pageSize: 20,
     filters: { status: -1 },
   })
-  const { initialLoading, backgroundRefreshing, isRefreshing, runRefresh } = useBackgroundRefresh()
+  const { hasLoaded, initialLoading, backgroundRefreshing, isRefreshing, runRefresh } =
+    useBackgroundRefresh()
+  usePageScrollRestore({
+    pageKey: options.pageKey,
+    getScrollContainer: options.getScrollContainer,
+    isReady: () => hasLoaded.value,
+  })
   const queueData = ref<TTask[]>([]) as Ref<TTask[]>
   const queryLoading = ref(false)
   const total = ref(0)
@@ -238,7 +246,7 @@ export function useTransferQueuePage<
     }
   }
 
-  const loadQueueData = async (): Promise<QueueSnapshotResult> => {
+  const loadQueueData = async (allowPageClamp = true): Promise<QueueSnapshotResult> => {
     if (!isPageActive) {
       return { status: 'stale' }
     }
@@ -252,17 +260,35 @@ export function useTransferQueuePage<
 
     const refreshPromise = (async () => {
       let loaded: QueueSnapshotResult = { status: 'stale' }
+      let clampReload = false
       try {
-        const result = await runRefresh<QueueSnapshotResult>(async () => {
+        await runRefresh<boolean>(async () => {
           try {
+            const requestedPage = currentPage.value
+            const requestedPageSize = Math.max(1, pageSize.value)
             const data = await options.fetchList(http, {
-              page: currentPage.value,
-              page_size: pageSize.value,
+              page: requestedPage,
+              page_size: requestedPageSize,
               status: statusFilter.value,
             })
 
             if (!queueDataRequestGate.isCurrent(requestId)) {
-              return { status: 'stale' }
+              loaded = { status: 'stale' }
+              return false
+            }
+
+            if (data.total <= 0) {
+              if (currentPage.value > 1) {
+                currentPage.value = 1
+              }
+            } else if (allowPageClamp && (requestedPage - 1) * requestedPageSize >= data.total) {
+              const clampedPage = Math.max(1, Math.ceil(data.total / requestedPageSize))
+              if (clampedPage !== currentPage.value) {
+                currentPage.value = clampedPage
+                clampReload = true
+                loaded = { status: 'stale' }
+                return false
+              }
             }
 
             const rows = data.list || []
@@ -275,10 +301,12 @@ export function useTransferQueuePage<
             )
             pruneExpandedRowsAfterLoad()
             syncAutoRefresh()
-            return { status: 'loaded' }
+            loaded = { status: 'loaded' }
+            return true
           } catch (error) {
             if (!queueDataRequestGate.isCurrent(requestId)) {
-              return { status: 'stale' }
+              loaded = { status: 'stale' }
+              return false
             }
             const parsed = parseHttpError(error, {
               fallbackMessage: options.listErrorFallback,
@@ -288,14 +316,15 @@ export function useTransferQueuePage<
               console.error(options.listErrorFallback, parsed.diagnostics)
               ElMessage.error(parsed.message)
             }
-            return { status: 'failed', error: parsed }
+            loaded = { status: 'failed', error: parsed }
+            return false
           }
         })
-        loaded = result ?? { status: 'stale' }
       } finally {
-        if (pendingQueueDataRefresh.value && isPageActive) {
+        if ((pendingQueueDataRefresh.value || clampReload) && isPageActive) {
+          const shouldAllowClamp = pendingQueueDataRefresh.value
           pendingQueueDataRefresh.value = false
-          loaded = await loadQueueData()
+          loaded = await loadQueueData(shouldAllowClamp)
         }
         queryLoading.value = false
       }
@@ -348,7 +377,7 @@ export function useTransferQueuePage<
     clearQueue: runClearQueue,
     runMutation,
   } = useQueueMutations({
-    reloadQueue: loadQueueData,
+    reloadQueue: () => loadQueueData(),
     reloadQueueStatus: loadQueueStatus,
     isContextCurrent: isQueueMutationContextCurrent,
     startContext: startQueueMutationContext,

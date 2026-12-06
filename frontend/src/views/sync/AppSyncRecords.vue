@@ -729,7 +729,8 @@ const reportSyncRecordError = (error: unknown, fallbackMessage: string, isRead =
 }
 
 // 加载同步记录
-const loadSyncRecords = async () => {
+const loadSyncRecords = async (options?: { allowPageClamp?: boolean }) => {
+  const allowPageClamp = options?.allowPageClamp ?? true
   if (!isPageActive) {
     finishSyncRecordsQuerySwitchLoading()
     return
@@ -742,6 +743,7 @@ const loadSyncRecords = async () => {
     return
   }
 
+  let clampedReloadNeeded = false
   const requestEvents: SyncTaskRecordEventPayload[] = []
   inFlightSyncRecordEvents = requestEvents
   try {
@@ -754,6 +756,23 @@ const loadSyncRecords = async () => {
 
         if (!syncRecordsRequestGate.isCurrent(requestId)) {
           return false
+        }
+
+        const nextTotal = data.total || 0
+        if (nextTotal === 0 && currentPage.value > 1) {
+          currentPage.value = 1
+        } else if (
+          allowPageClamp &&
+          nextTotal > 0 &&
+          (currentPage.value - 1) * pageSize.value >= nextTotal
+        ) {
+          const clampedPage = Math.max(1, Math.ceil(nextTotal / pageSize.value))
+          if (clampedPage !== currentPage.value) {
+            currentPage.value = clampedPage
+            total.value = nextTotal
+            clampedReloadNeeded = true
+            return false
+          }
         }
 
         let rows: SyncRecord[] = (data.records || []).map((item) => ({
@@ -780,7 +799,7 @@ const loadSyncRecords = async () => {
         for (const payload of requestEvents) {
           rows = applySyncRecordEventPatch({
             records: rows,
-            total: data.total || 0,
+            total: nextTotal,
             currentPage: currentPage.value,
             pageSize: pageSize.value,
             eventType: 'sync_task_updated',
@@ -792,7 +811,7 @@ const loadSyncRecords = async () => {
           'sync-records',
           retainExistingKeys(pageState.expandedRowKeys, syncRecords.value, (row) => row.id),
         )
-        total.value = data.total || 0
+        total.value = nextTotal
         return true
       } catch (error) {
         if (!syncRecordsRequestGate.isCurrent(requestId)) {
@@ -806,7 +825,9 @@ const loadSyncRecords = async () => {
     inFlightSyncRecordEvents = null
     if (pendingSyncRecordsRefresh.value && isPageActive) {
       pendingSyncRecordsRefresh.value = false
-      await loadSyncRecords()
+      await loadSyncRecords({ allowPageClamp: !clampedReloadNeeded })
+    } else if (clampedReloadNeeded && isPageActive) {
+      await loadSyncRecords({ allowPageClamp: false })
     }
     finishSyncRecordsQuerySwitchLoading()
   }
@@ -895,10 +916,6 @@ const deleteRecord = async (id: number) => {
   const operationContext = deleteOperationContext.start({ mode: 'single' })
 
   try {
-    if (!deleteOperationContext.isCurrent(operationContext, (c) => c.mode === 'single')) {
-      return
-    }
-
     deleteLoading.value = true
     deletingRecordId.value = id
     const result = await deleteSyncRecords(http, [id])
@@ -930,10 +947,6 @@ const batchDeleteRecords = async () => {
   const operationContext = deleteOperationContext.start({ mode: 'batch' })
 
   try {
-    if (!deleteOperationContext.isCurrent(operationContext, (c) => c.mode === 'batch')) {
-      return
-    }
-
     batchDeleteLoading.value = true
     const result = await deleteSyncRecords(http, ids, { batch: true })
     if (!deleteOperationContext.isCurrent(operationContext, (c) => c.mode === 'batch')) {

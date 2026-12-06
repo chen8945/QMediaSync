@@ -1,4 +1,5 @@
-import { readonly } from 'vue'
+import { inject, readonly } from 'vue'
+import { routeLocationKey, routerKey } from 'vue-router'
 import {
   applyCustomCss,
   clearCustomCssAndExitSafeMode,
@@ -36,5 +37,36 @@ export function useAppearance() {
     exportCustomCss,
     importCustomCss,
     setAppearanceRoute,
+  }
+}
+
+export function useSafeThemeActions() {
+  const state = getAppearanceState()
+  const router = inject(routerKey, null)
+  const route = inject(routeLocationKey, null)
+
+  const syncRouterSafeThemeQuery = () => {
+    if (!router || !route || route.query.safe_theme === undefined) return
+    const nextQuery = { ...route.query }
+    delete nextQuery.safe_theme
+    void router
+      .replace({
+        path: route.path,
+        query: nextQuery,
+        hash: route.hash,
+      })
+      .catch(() => undefined)
+  }
+
+  return {
+    safeModeActive: readonly(state.safeModeActive),
+    clearCustomCssAndExitSafeMode: () => {
+      clearCustomCssAndExitSafeMode()
+      syncRouterSafeThemeQuery()
+    },
+    exitSafeMode: () => {
+      exitSafeMode()
+      syncRouterSafeThemeQuery()
+    },
   }
 }

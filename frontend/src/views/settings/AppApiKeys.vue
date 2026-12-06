@@ -171,7 +171,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plus, Refresh, Delete } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
@@ -205,7 +205,6 @@ const creating = ref(false)
 const createdKey = ref<CreatedApiKey | null>(null)
 const deletingIds = ref(new Set<number>())
 const { isMobile } = useDeviceType()
-let mounted = true
 const keysRequestGate = useActiveRequestGate()
 const createSubmitGate = useActiveRequestGate({ isActive: () => createDialogVisible.value })
 
@@ -224,13 +223,8 @@ watch(
   { flush: 'sync' },
 )
 
-onBeforeUnmount(() => {
-  mounted = false
-  invalidateCreateSubmit()
-})
-
 const loadKeys = async (refreshAfterSuccess = false) => {
-  if (!mounted) return
+  if (!keysRequestGate.isActive()) return
   const requestId = keysRequestGate.next()
   loading.value = true
   try {
@@ -300,25 +294,25 @@ const createKey = async () => {
 }
 
 const toggleStatus = async (row: ApiKeyItem, isActive: boolean) => {
-  if (!mounted || row._updating || isRowDeleting(row.id)) return
+  if (!keysRequestGate.isActive() || row._updating || isRowDeleting(row.id)) return
   const original = row.is_active
   row.is_active = isActive
   row._updating = true
   try {
     const result = await updateApiKeyStatus(http, row.id, isActive)
-    if (!mounted) return
+    if (!keysRequestGate.isActive()) return
     showOperationResult(result, isActive ? '已启用' : '已禁用')
     // 刷新时间等可能变化；回读失败不撤销已经成功的状态更新。
     await loadKeys(true)
   } catch (error) {
-    if (!mounted) return
+    if (!keysRequestGate.isActive()) return
     row.is_active = original
     notifyHttpError(error, '更新 API Key 状态失败', {
       fallbackMessage: '更新 API Key 状态失败',
       publicMessages: apiKeyPublicMessages,
     })
   } finally {
-    if (mounted) {
+    if (keysRequestGate.isActive()) {
       row._updating = false
     }
   }
@@ -329,11 +323,11 @@ const deleteKey = async (row: ApiKey) => {
   deletingIds.value.add(row.id)
   try {
     const result = await deleteApiKey(http, row.id)
-    if (!mounted) return
+    if (!keysRequestGate.isActive()) return
     showOperationResult(result, '删除成功')
     await loadKeys(true)
   } catch (error) {
-    if (mounted) {
+    if (keysRequestGate.isActive()) {
       notifyHttpError(error, '删除 API Key 失败', {
         fallbackMessage: '删除 API Key 失败',
         publicMessages: apiKeyPublicMessages,

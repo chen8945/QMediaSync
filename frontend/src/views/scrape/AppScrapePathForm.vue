@@ -20,9 +20,10 @@
         ref="formRef"
         :model="form"
         :rules="formRules"
-        :disabled="isEditMode && !directoryLoaded"
+        :disabled="formDisabled"
         label-width="140px"
         :label-position="checkIsMobile ? 'top' : 'left'"
+        @submit.prevent
       >
         <div class="form-section-title form-section-title--first">基础与路径</div>
         <el-form-item label="来源类型" prop="source_type" v-if="!isEditMode">
@@ -53,7 +54,6 @@
             v-model="form.account_id"
             placeholder="请选择网盘账号"
             :loading="accountsLoading"
-            :disabled="loading"
             @change="handleAccountChange"
           >
             <template v-for="account in accounts">
@@ -71,7 +71,7 @@
           <el-radio-group
             v-model="form.media_type"
             placeholder="请选择媒体类型"
-            :disabled="loading || isEditMode"
+            :disabled="formDisabled || isEditMode"
             @change="handleMediaTypeChange"
           >
             <el-radio-button value="movie">电影</el-radio-button>
@@ -82,10 +82,14 @@
         </el-form-item>
         <el-form-item label="操作方式" prop="scrape_type">
           <el-radio-group v-model="form.scrape_type">
-            <el-radio-button value="only_scrape" :disabled="form.media_type === 'other'"
+            <el-radio-button
+              value="only_scrape"
+              :disabled="formDisabled || form.media_type === 'other'"
               >仅刮削</el-radio-button
             >
-            <el-radio-button value="scrape_and_rename" :disabled="form.media_type === 'other'"
+            <el-radio-button
+              value="scrape_and_rename"
+              :disabled="formDisabled || form.media_type === 'other'"
               >刮削和整理</el-radio-button
             >
             <el-radio-button value="only_rename">仅整理</el-radio-button>
@@ -102,10 +106,14 @@
           <el-radio-group v-model="form.rename_type">
             <el-radio-button value="move">移动</el-radio-button>
             <el-radio-button value="copy">复制</el-radio-button>
-            <el-radio-button value="soft_symlink" :disabled="form.source_type !== 'local'"
+            <el-radio-button
+              value="soft_symlink"
+              :disabled="formDisabled || form.source_type !== 'local'"
               >软链接</el-radio-button
             >
-            <el-radio-button value="hard_symlink" :disabled="form.source_type !== 'local'"
+            <el-radio-button
+              value="hard_symlink"
+              :disabled="formDisabled || form.source_type !== 'local'"
               >硬链接</el-radio-button
             >
           </el-radio-group>
@@ -126,15 +134,8 @@
           "
         >
           <div class="pan-dir-input">
-            <el-input
-              v-model="form.source_path"
-              placeholder="点击选择按钮选择目录"
-              :disabled="loading"
-              readonly
-            />
-            <el-button type="primary" @click="openDirSelector(true)" :disabled="loading">
-              选择目录
-            </el-button>
+            <el-input v-model="form.source_path" placeholder="点击选择按钮选择目录" readonly />
+            <el-button type="primary" @click="openDirSelector(true)"> 选择目录 </el-button>
           </div>
           <div v-if="form.source_path != ''" class="selected-path-inline">
             <span class="path-label">选中目录路径：</span>
@@ -153,15 +154,8 @@
           "
         >
           <div class="pan-dir-input">
-            <el-input
-              v-model="form.dest_path"
-              placeholder="点击选择按钮选择目标目录"
-              :disabled="loading"
-              readonly
-            />
-            <el-button type="primary" @click="openDirSelector(false)" :disabled="loading">
-              选择目录
-            </el-button>
+            <el-input v-model="form.dest_path" placeholder="点击选择按钮选择目标目录" readonly />
+            <el-button type="primary" @click="openDirSelector(false)"> 选择目录 </el-button>
           </div>
           <div v-if="form.dest_path != ''" class="selected-path-inline">
             <span class="path-label">选中目录路径：</span>
@@ -175,12 +169,7 @@
           prop="enable_category"
           v-if="form.scrape_type !== 'only_scrape'"
         >
-          <el-switch
-            v-model="form.enable_category"
-            :active-value="true"
-            :inactive-value="false"
-            :disabled="loading"
-          />
+          <el-switch v-model="form.enable_category" :active-value="true" :inactive-value="false" />
           <div class="form-tip">
             开启后会按二级分类策略组织文件，并在目标路径下先创建二级分类目录
           </div>
@@ -190,11 +179,7 @@
           prop="folder_name_template"
           v-if="form.scrape_type !== 'only_scrape'"
         >
-          <el-input
-            v-model="form.folder_name_template"
-            :disabled="loading"
-            placeholder="留空保留原名称"
-          />
+          <el-input v-model="form.folder_name_template" placeholder="留空保留原名称" />
           <div class="form-tip">
             详细请参考：<a
               href="https://github.com/chen8945/QMediaSync/wiki/%E6%95%B4%E7%90%86%E6%96%87%E4%BB%B6%EF%BC%88%E5%A4%B9%EF%BC%89%E6%A8%A1%E6%9D%BF%E5%8F%AF%E7%94%A8%E5%8F%98%E9%87%8F"
@@ -209,11 +194,7 @@
           prop="file_name_template"
           v-if="form.scrape_type !== 'only_scrape'"
         >
-          <el-input
-            v-model="form.file_name_template"
-            :disabled="loading"
-            placeholder="留空保留原名称"
-          />
+          <el-input v-model="form.file_name_template" placeholder="留空保留原名称" />
           <div class="form-tip">
             详细请参考：<a
               href="https://github.com/chen8945/QMediaSync/wiki/%E6%95%B4%E7%90%86%E6%96%87%E4%BB%B6%EF%BC%88%E5%A4%B9%EF%BC%89%E6%A8%A1%E6%9D%BF%E5%8F%AF%E7%94%A8%E5%8F%98%E9%87%8F"
@@ -230,6 +211,7 @@
             placeholder="输入关键词后按回车添加"
             class="meta-ext-input limited-width-input"
             :autoAddDot="false"
+            :disabled="formDisabled"
           />
           <div class="form-tip">
             从视频文件名中提取影视剧标题前会先删除这些关键词，有助于提升识别准确率
@@ -244,7 +226,6 @@
               controls-position="right"
               class="setting-number-input qms-tabular"
               placeholder="请输入最小视频文件大小"
-              :disabled="loading"
             />
             <span class="field-unit">MB</span>
           </div>
@@ -255,6 +236,7 @@
             v-model="form.video_ext_list"
             placeholder="输入视频文件扩展名后按回车添加"
             class="meta-ext-input limited-width-input"
+            :disabled="formDisabled"
           />
           <div class="form-tip">支持的视频文件扩展名，用于筛选视频文件</div>
         </el-form-item>
@@ -263,7 +245,6 @@
             v-model="form.exclude_no_image_actor"
             :active-value="true"
             :inactive-value="false"
-            :disabled="loading"
           />
           <div class="form-tip">没有头像的演员不会加入到 NFO 文件中</div>
         </el-form-item>
@@ -272,7 +253,6 @@
             v-model="form.force_delete_source_path"
             :active-value="true"
             :inactive-value="false"
-            :disabled="loading"
           />
           <div class="form-tip">
             开启后，整理完成会强制删除源文件所在目录（常用于清理残留广告文件）；关闭时只会删除空目录
@@ -282,7 +262,6 @@
           <div class="setting-number-control">
             <el-input-number
               v-model="form.max_threads"
-              :disabled="loading"
               :min="SCRAPE_THREAD_LIMITS.min"
               :max="
                 form.source_type === 'local'
@@ -302,11 +281,7 @@
         </el-form-item>
         <div class="form-section-title">AI 识别与定时任务</div>
         <el-form-item label="启用 AI 识别" prop="enable_ai">
-          <el-radio-group
-            v-model="form.enable_ai"
-            placeholder="请选择 AI 识别模式"
-            :disabled="loading"
-          >
+          <el-radio-group v-model="form.enable_ai" placeholder="请选择 AI 识别模式">
             <el-radio-button value="off">禁用</el-radio-button>
             <el-radio-button value="assist">辅助识别</el-radio-button>
             <el-radio-button value="enforce">强制使用</el-radio-button>
@@ -322,7 +297,7 @@
             v-model="form.ai_prompt"
             type="textarea"
             placeholder="请输入 AI 提示词"
-            :disabled="loading || form.enable_ai === 'off'"
+            :disabled="formDisabled || form.enable_ai === 'off'"
             :rows="4"
             maxlength="1000"
           />
@@ -334,12 +309,7 @@
           </div>
         </el-form-item>
         <el-form-item label="定时任务" prop="enable_cron">
-          <el-switch
-            v-model="form.enable_cron"
-            :active-value="true"
-            :inactive-value="false"
-            :disabled="loading"
-          />
+          <el-switch v-model="form.enable_cron" :active-value="true" :inactive-value="false" />
           <div class="form-tip">开启后会按 Cron 表达式定时执行刮削任务</div>
         </el-form-item>
         <template v-if="form.enable_cron">
@@ -347,7 +317,7 @@
             <CronPreviewInput
               v-model="form.cron_expression"
               placeholder="0 3 * * *"
-              :disabled="loading"
+              :disabled="formDisabled"
               @change="validateCronExpression"
             >
               <template #help>
@@ -367,7 +337,6 @@
               v-model="selectedCronPreset"
               placeholder="选择预设模板"
               @change="applyCronPreset"
-              :disabled="loading"
             >
               <el-option label="每天凌晨 3 点" value="0 3 * * *" />
               <el-option label="每天凌晨 2 点" value="0 2 * * *" />
@@ -384,12 +353,7 @@
           prop="enable_fanart_tv"
           v-if="form.media_type == 'movie'"
         >
-          <el-switch
-            v-model="form.enable_fanart_tv"
-            :active-value="true"
-            :inactive-value="false"
-            :disabled="loading"
-          />
+          <el-switch v-model="form.enable_fanart_tv" :active-value="true" :inactive-value="false" />
           <div class="form-tip">
             开启后会从 fanart.tv 下载高清图片，速度较慢，可能降低刮削效率。
           </div>
@@ -444,7 +408,7 @@ import {
   scrapePathErrorOptions,
   type ScrapePath,
 } from '@/api/scrapePaths'
-import { onBeforeUnmount, onMounted, ref, reactive, shallowRef, watch, useTemplateRef } from 'vue'
+import { computed, onMounted, ref, reactive, shallowRef, watch, useTemplateRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
@@ -474,18 +438,22 @@ const defaultAiPrompSuffix = [
 ].join('\n')
 
 const { isMobile: checkIsMobile } = useDeviceType()
-const isEditMode = ref(false)
+const isEditMode = ref(Boolean(route.params.id))
 const loading = ref(false)
 const directoryLoaded = shallowRef(false)
 const directoryLoadError = shallowRef('')
+const formDisabled = computed(() => loading.value || (isEditMode.value && !directoryLoaded.value))
 
 const formRef = useTemplateRef<FormInstance>('formRef')
 const form = reactive<
-  Omit<ScrapePath, 'is_running' | 'cron_expression'> & { cron_expression: string }
+  Omit<ScrapePath, 'is_running' | 'cron_expression' | 'account_id'> & {
+    account_id: number | ''
+    cron_expression: string
+  }
 >({
   id: 0,
   source_type: '115',
-  account_id: 0,
+  account_id: '',
   media_type: 'movie',
   source_path: '',
   source_path_id: '',
@@ -555,10 +523,9 @@ const accounts = ref<CloudAccount[]>([])
 const accountsLoading = ref(false)
 
 const selectedCronPreset = ref('')
-let pageActive = true
-const cronRequestGate = useActiveRequestGate({ isActive: () => pageActive })
-const accountsRequestGate = useActiveRequestGate({ isActive: () => pageActive })
-const directoryRequestGate = useActiveRequestGate({ isActive: () => pageActive })
+const cronRequestGate = useActiveRequestGate()
+const accountsRequestGate = useActiveRequestGate()
+const directoryRequestGate = useActiveRequestGate()
 
 const showDirDialog = ref(false)
 const tempSelectedDir = ref<DirInfo | null>(null)
@@ -567,7 +534,7 @@ const selectedSourceType = ref('')
 const selectedAccountId = ref(0)
 
 const reportError = (error: unknown, fallbackMessage: string) => {
-  if (!pageActive) return
+  if (!directoryRequestGate.isActive()) return
   notifyHttpError(error, fallbackMessage, { ...scrapePathErrorOptions, fallbackMessage })
 }
 
@@ -576,7 +543,7 @@ const goBack = () => {
 }
 
 const returnToScrapePathList = () => {
-  if (!pageActive) return
+  if (!directoryRequestGate.isActive()) return
   void router.replace({ name: 'scrape-pathes' })
 }
 
@@ -592,7 +559,7 @@ const handleAccountChange = () => {
 }
 
 const handleSourceTypeChange = () => {
-  form.account_id = 0
+  form.account_id = ''
   handleAccountChange()
   if (form.source_type !== 'local' && ['soft_symlink', 'hard_symlink'].includes(form.rename_type)) {
     form.rename_type = ''
@@ -607,7 +574,7 @@ const handleSourceTypeChange = () => {
 }
 
 const loadAccounts = async () => {
-  if (!pageActive) return
+  if (!accountsRequestGate.isActive()) return
   const requestId = accountsRequestGate.next()
   const sourceType = form.source_type
   accounts.value = []
@@ -631,7 +598,7 @@ const loadAccounts = async () => {
 }
 
 const loadDirectoryData = async (id: number) => {
-  if (!pageActive || loading.value) return
+  if (!directoryRequestGate.isActive() || loading.value) return
   const requestId = directoryRequestGate.next()
   try {
     loading.value = true
@@ -642,7 +609,7 @@ const loadDirectoryData = async (id: number) => {
     if (!directory || directory.id !== id) throw new Error('刮削目录响应不完整')
     form.id = directory.id || 0
     form.source_type = directory.source_type
-    form.account_id = directory.account_id
+    form.account_id = directory.account_id || ''
     form.media_type = directory.media_type
     form.source_path = directory.source_path
     form.source_path_id = directory.source_path_id
@@ -706,7 +673,7 @@ const confirmSelectDir = () => {
 
 // 验证并解析 Cron 表达式
 const validateCronExpression = async () => {
-  if (!pageActive) return
+  if (!cronRequestGate.isActive()) return
   const expression = form.cron_expression?.trim() || ''
   if (!expression) {
     cronRequestGate.invalidate()
@@ -750,15 +717,20 @@ const applyCronPreset = () => {
 const saveIdempotencyKey = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`
 
 const handleSubmit = async () => {
-  if (!pageActive || loading.value || (isEditMode.value && !directoryLoaded.value)) return
+  if (
+    !directoryRequestGate.isActive() ||
+    loading.value ||
+    (isEditMode.value && !directoryLoaded.value)
+  )
+    return
   if (!formRef.value) return
+  // 表单校验失败由字段自身展示，避免把校验对象作为请求错误处理。
+  if (!(await formRef.value.validate().catch(() => false))) return
+  if (!directoryRequestGate.isActive()) return
   if (form.scrape_type !== 'only_scrape' && form.dest_path_id === '') {
     ElMessage.error('请先选择目标路径，并确认重命名模板已填写')
     return
   }
-  // 表单校验失败由字段自身展示，避免把校验对象作为请求错误处理。
-  if (!(await formRef.value.validate().catch(() => false))) return
-  if (!pageActive) return
   const renameType = form.scrape_type === 'only_scrape' ? 'same' : form.rename_type
 
   try {
@@ -772,7 +744,7 @@ const handleSubmit = async () => {
           ? {}
           : {
               source_type: form.source_type,
-              account_id: form.source_type !== 'local' ? form.account_id : 0,
+              account_id: form.source_type !== 'local' ? Number(form.account_id) || 0 : 0,
               media_type: form.media_type,
             }),
         source_path: form.source_path,
@@ -799,7 +771,7 @@ const handleSubmit = async () => {
       },
       saveIdempotencyKey,
     )
-    if (!pageActive) return
+    if (!directoryRequestGate.isActive()) return
 
     if (result.submitted) ElMessage.success('已保存')
     else
@@ -808,10 +780,10 @@ const handleSubmit = async () => {
       })
     returnToScrapePathList()
   } catch (error) {
-    if (!pageActive) return
+    if (!directoryRequestGate.isActive()) return
     reportError(error, isEditMode.value ? '编辑刮削目录失败' : '添加刮削目录失败')
   } finally {
-    if (pageActive) {
+    if (directoryRequestGate.isActive()) {
       loading.value = false
     }
   }
@@ -875,10 +847,6 @@ onMounted(async () => {
   } else {
     await loadAccounts()
   }
-})
-
-onBeforeUnmount(() => {
-  pageActive = false
 })
 </script>
 

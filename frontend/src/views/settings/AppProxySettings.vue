@@ -111,7 +111,7 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import type { SettingsFeedback } from '@/utils/settingsFeedback'
+import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 const { isMobile: checkIsMobile } = useDeviceType()
 interface ProxyData {
   proxy_url: string
@@ -277,9 +277,7 @@ const testProxy = async () => {
     return
   }
 
-  const valid = formRef.value?.validate
-    ? await formRef.value.validate().catch(() => false)
-    : !validateProxyUrl(trimmedUrl)
+  const valid = await formRef.value?.validate().catch(() => false)
   if (!valid || !isActive()) {
     return
   }
@@ -297,13 +295,11 @@ const testProxy = async () => {
     const result = await testProxyConnection(http, requestData)
     if (!isActive()) return
     notify(
-      {
-        title: '代理测试成功',
-        type: result.warnings.length ? 'warning' : 'success',
-        description: result.warnings.length
-          ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
-          : result.message?.trim() || '代理服务器连接正常，可以正常使用',
-      },
+      buildSettingsSaveFeedback(result, {
+        successTitle: '代理测试成功',
+        warningTitle: '代理测试成功',
+        fallbackMessage: '代理服务器连接正常，可以正常使用',
+      }),
       { scope: proxyScope },
     )
   } catch (error) {
@@ -326,9 +322,7 @@ const saveProxy = async () => {
     return
   proxyTestError.value = ''
   const trimmedUrl = proxyData.proxy_url.trim()
-  const valid = formRef.value?.validate
-    ? await formRef.value.validate().catch(() => false)
-    : !trimmedUrl || !validateProxyUrl(trimmedUrl)
+  const valid = await formRef.value?.validate().catch(() => false)
   if (!valid || !isActive()) {
     return
   }
@@ -353,11 +347,11 @@ const saveProxy = async () => {
     const hasWarnings = result.warnings.length > 0
     if (hasWarnings) {
       notify(
-        {
-          title: '代理设置已保存，尚未完全生效',
-          type: 'warning',
-          description: [result.message?.trim(), ...result.warnings].filter(Boolean).join('；'),
-        },
+        buildSettingsSaveFeedback(result, {
+          successTitle: '代理设置已保存',
+          warningTitle: '代理设置已保存，尚未完全生效',
+          fallbackMessage: '代理设置已保存',
+        }),
         { scope: proxyScope },
       )
     }
@@ -365,13 +359,11 @@ const saveProxy = async () => {
     if (!(await loadProxy('代理设置已保存，但刷新失败', hasWarnings))) return
     if (!isActive() || hasWarnings) return
     notify(
-      {
-        title: '代理设置已保存',
-        type: 'success',
-        description:
-          result.message?.trim() ||
-          (proxyData.proxy_url ? '已设置代理服务器' : '已清除代理设置，使用直连网络'),
-      },
+      buildSettingsSaveFeedback(result, {
+        successTitle: '代理设置已保存',
+        warningTitle: '代理设置已保存，尚未完全生效',
+        fallbackMessage: proxyData.proxy_url ? '已设置代理服务器' : '已清除代理设置，使用直连网络',
+      }),
       { scope: proxyScope },
     )
   } catch (error) {

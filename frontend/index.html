@@ -9,8 +9,13 @@
     <script>
       ;(() => {
         try {
-          const raw = localStorage.getItem('qms:appearance:v1')
-          const saved = raw ? JSON.parse(raw) : null
+          let saved = null
+          try {
+            const raw = localStorage.getItem('qms:appearance:v1')
+            saved = raw ? JSON.parse(raw) : null
+          } catch {
+            // 忽略受限存储环境或损坏配置，继续应用默认主题与安全模式标记
+          }
           const pref = saved && typeof saved.theme === 'string' ? saved.theme : 'light'
           const darkThemes = { dark: true, 'midnight-titanium': true }
           const validThemes = {
@@ -26,9 +31,13 @@
             return val === '1' || val === 'true'
           }
           const hashIdx = location.hash.indexOf('?')
-          const safe =
-            hasSafe(location.search.slice(1)) ||
-            (hashIdx >= 0 && hasSafe(location.hash.slice(hashIdx + 1)))
+          let hashQuery = ''
+          if (hashIdx >= 0) {
+            const afterQuery = location.hash.slice(hashIdx + 1)
+            const fragIdx = afterQuery.indexOf('#')
+            hashQuery = fragIdx >= 0 ? afterQuery.slice(0, fragIdx) : afterQuery
+          }
+          const safe = hasSafe(location.search.slice(1)) || (hashQuery !== '' && hasSafe(hashQuery))
           const theme =
             pref === 'system'
               ? prefersDark
@@ -44,7 +53,7 @@
           root.style.colorScheme = isDark ? 'dark' : 'light'
           if (safe) root.setAttribute('data-safe-theme', '1')
         } catch {
-          // 忽略受限存储环境
+          // 忽略受限运行环境异常
         }
       })()
     </script>

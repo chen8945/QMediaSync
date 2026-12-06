@@ -71,42 +71,54 @@
         class="progress-alert"
       />
     </div>
-    <template v-if="backupStore.taskType === 'restore' && !backupStore.isRunning" #footer>
-      <el-button
-        v-if="backupStore.progress?.status === 'unknown'"
-        :loading="backupStore.isPolling"
-        @click="backupStore.retryProgressPolling"
-      >
-        重新查询
-      </el-button>
-      <el-button
-        v-else-if="backupStore.restartPhase === 'ready'"
-        type="primary"
-        @click="loginAfterRestore"
-      >
-        重新登录
-      </el-button>
-      <template v-else-if="backupStore.restartRequired">
+    <template v-if="showDialogFooter" #footer>
+      <template v-if="showBackupErrorFooter">
         <el-button
-          v-if="backupStore.canRestart || restartingService"
           type="primary"
-          :loading="restartingService"
-          :disabled="!backupStore.canRestart"
-          @click="backupStore.requestRestart"
+          :loading="backupStore.isPolling"
+          @click="backupStore.retryProgressPolling"
         >
-          {{ restartingService ? '正在重启服务' : '重启服务' }}
+          重新查询
+        </el-button>
+        <el-button @click="backupStore.closeProgressDialog">关闭</el-button>
+      </template>
+      <template v-else>
+        <el-button
+          v-if="backupStore.progress?.status === 'unknown'"
+          :loading="backupStore.isPolling"
+          @click="backupStore.retryProgressPolling"
+        >
+          重新查询
         </el-button>
         <el-button
-          v-if="!restartingService"
-          :loading="backupStore.restartPhase === 'checking'"
-          @click="backupStore.checkRestartStatus"
+          v-else-if="backupStore.restartPhase === 'ready'"
+          type="primary"
+          @click="loginAfterRestore"
         >
-          检查服务状态
+          重新登录
+        </el-button>
+        <template v-else-if="backupStore.restartRequired">
+          <el-button
+            v-if="backupStore.canRestart || restartingService"
+            type="primary"
+            :loading="restartingService"
+            :disabled="!backupStore.canRestart"
+            @click="backupStore.requestRestart"
+          >
+            {{ restartingService ? '正在重启服务' : '重启服务' }}
+          </el-button>
+          <el-button
+            v-if="!restartingService"
+            :loading="backupStore.restartPhase === 'checking'"
+            @click="backupStore.checkRestartStatus"
+          >
+            检查服务状态
+          </el-button>
+        </template>
+        <el-button v-else-if="backupStore.progress" @click="backupStore.closeProgressDialog">
+          关闭
         </el-button>
       </template>
-      <el-button v-else-if="backupStore.progress" @click="backupStore.closeProgressDialog">
-        关闭
-      </el-button>
     </template>
   </el-dialog>
 </template>
@@ -139,6 +151,18 @@ const backupDialogTitle = computed(() => {
 
 const restartingService = computed(() =>
   ['requesting', 'waiting'].includes(backupStore.restartPhase),
+)
+
+const showBackupErrorFooter = computed(
+  () =>
+    backupStore.taskType === 'backup' &&
+    !backupStore.isRunning &&
+    Boolean(backupStore.progressQueryError),
+)
+
+const showDialogFooter = computed(
+  () =>
+    (backupStore.taskType === 'restore' && !backupStore.isRunning) || showBackupErrorFooter.value,
 )
 
 const restartStatusMessage = computed(() => {

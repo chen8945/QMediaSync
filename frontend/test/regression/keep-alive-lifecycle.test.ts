@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-import axios, { type InternalAxiosRequestConfig } from 'axios'
+import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, shallowMount } from '@vue/test-utils'
+import { ElButton, ElDialog, ElMessage } from 'element-plus'
 import { createPinia } from 'pinia'
 import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -58,10 +59,12 @@ class MockEventSource {
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((done) => {
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((done, fail) => {
     resolve = done
+    reject = fail
   })
-  return { promise, resolve }
+  return { promise, resolve, reject }
 }
 
 const makeActiveQueueRows = () => [
@@ -199,6 +202,35 @@ const makeFiles = (count = 30) =>
     is_directory: false,
   }))
 
+const makeIdleQueueRows = (count = 30) =>
+  Array.from({ length: count }, (_, index) => ({
+    id: index + 1,
+    file_name: `task-${index + 1}.mkv`,
+    status: 2,
+    source: 'strm_sync',
+    source_type: '115',
+    remote_file_id: `rf-${index + 1}`,
+    remote_full_path: `/movies/task-${index + 1}.mkv`,
+    local_full_path: `/local/task-${index + 1}.mkv`,
+    size: 1024,
+    file_size: 1024,
+    uploaded_bytes: 1024,
+    progress_percent: 100,
+    start_time: 1000 + index,
+    end_time: 1010 + index,
+    retry_count: 0,
+  }))
+
+const idleQueueStatus = {
+  running: true,
+  pending: 0,
+  processing: 0,
+  completed: 30,
+  failed: 0,
+  cancelled: 0,
+  total: 30,
+}
+
 const scrollRecordTableStub = defineComponent({
   props: { rows: { type: Array, default: () => [] } },
   setup: (props, { expose }) => {
@@ -221,13 +253,14 @@ const scrollFileTableStub = defineComponent({
       clearSelection: vi.fn(),
       toggleRowSelection: vi.fn(),
       toggleAllSelection: vi.fn(),
+      doLayout: vi.fn(),
     })
     return () =>
       h(
         'div',
         { class: 'scroll-file-table' },
-        (props.data as Array<{ id: string; name: string }>).map((row) =>
-          h('div', { key: row.id, class: 'scroll-list-row' }, row.name),
+        (props.data as Array<{ id: string | number; name?: string; file_name?: string }>).map(
+          (row) => h('div', { key: row.id, class: 'scroll-list-row' }, row.name ?? row.file_name),
         ),
       )
   },
@@ -261,6 +294,34 @@ const scrollLifecycleTargets = [
     listPayload: () => ({ list: makeFiles(30), total: 30, page: 1, page_size: 50 }),
     needsAccountSelect: true,
   },
+  {
+    label: 'AppDownloadQueue',
+    name: 'AppDownloadQueue',
+    pageKey: 'download-queue',
+    component: AppDownloadQueue,
+    listUrlSuffix: '/download/queue',
+    listPayload: () => ({
+      list: makeIdleQueueRows(30),
+      total: 30,
+      downloading: 0,
+      queue_status: idleQueueStatus,
+    }),
+    needsAccountSelect: false,
+  },
+  {
+    label: 'AppUploadQueue',
+    name: 'AppUploadQueue',
+    pageKey: 'upload-queue',
+    component: AppUploadQueue,
+    listUrlSuffix: '/upload/queue',
+    listPayload: () => ({
+      list: makeIdleQueueRows(30),
+      total: 30,
+      uploading: 0,
+      queue_status: idleQueueStatus,
+    }),
+    needsAccountSelect: false,
+  },
 ] as const
 
 async function mountScrollLifecycleTarget(
@@ -286,6 +347,8 @@ async function mountScrollLifecycleTarget(
       ]
     } else if (url.endsWith('/path/sort-options')) {
       data = browseSortOptions('115', 'files')
+    } else if (url.endsWith('/status')) {
+      data = idleQueueStatus
     } else if (url.endsWith(target.listUrlSuffix)) {
       listCallCount += 1
       data = await respondList()
@@ -350,6 +413,7 @@ async function mountScrollLifecycleTarget(
       directives: { loading: {} },
       stubs: {
         PageHeader: { template: '<header><slot name="actions" /></header>' },
+        TransferQueueToolbar: { template: '<div />' },
         ResponsivePagination: { template: '<div />' },
         ResponsiveRecordTable: scrollRecordTableStub,
         ElTable: scrollFileTableStub,
@@ -838,5 +902,128 @@ describe('KeepAlive 页面生命周期与资源收敛', () => {
 
     expect(wrapper.findAll('.scroll-list-row')).toHaveLength(30)
     expect(mainContent.scrollTop).toBe(0)
+  })
+
+  it('AppUploadQueue 在 StrmResultsDialog 打开且请求在途时停用，关闭弹窗、复位 loading 并抑制迟到错误提示', async () => {
+    const errorSpy = vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    let strmResultsResponder: (
+      config: InternalAxiosRequestConfig,
+    ) => Promise<unknown> | unknown = () => ({
+      items: [],
+      total: 0,
+    })
+
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
+      const url = config.url ?? ''
+      let data: unknown
+      if (url.endsWith('/status')) {
+        data = idleQueueStatus
+      } else if (url.endsWith('/upload/queue')) {
+        data = {
+          list: makeIdleQueueRows(1),
+          total: 1,
+          uploading: 0,
+          queue_status: idleQueueStatus,
+        }
+      } else if (url.endsWith('/strm/tasks')) {
+        data = await strmResultsResponder(config)
+      } else {
+        data = null
+      }
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: { status: 200, data },
+      }
+    })
+
+    const active = ref(true)
+    const Host = defineComponent({
+      setup: () => () => h(KeepAlive, () => (active.value ? h(AppUploadQueue) : h('div', 'idle'))),
+    })
+
+    const wrapper = mount(Host, {
+      global: {
+        plugins: [createPinia()],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        directives: { loading: () => {} },
+        stubs: {
+          TransferQueueToolbar: { template: '<div><slot name="header-actions" /></div>' },
+          ElTooltip: true,
+          ElTable: tableStub,
+          ElTableColumn: true,
+          ResponsivePagination: true,
+        },
+      },
+    })
+
+    await flushPromises()
+
+    const pendingResults = deferred<unknown>()
+    let strmRequestConfig: InternalAxiosRequestConfig | undefined
+    strmResultsResponder = (config) => {
+      strmRequestConfig = config
+      return pendingResults.promise
+    }
+
+    const findButtonByText = (label: string) =>
+      wrapper.findAll('button').find((button) => button.text().trim() === label)!
+    const findRefreshButton = () =>
+      wrapper.findAllComponents(ElButton).find((button) => button.text().trim() === '刷新结果')!
+
+    await findButtonByText('处理结果').trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+
+    expect(wrapper.getComponent(ElDialog).props('modelValue')).toBe(true)
+    expect(document.body.classList.contains('el-popup-parent--hidden')).toBe(true)
+    expect(findRefreshButton().props('loading')).toBe(true)
+    expect(strmRequestConfig).toBeDefined()
+
+    // 离开上传队列页：停用后立即关闭弹窗并释放 body 滚动锁
+    active.value = false
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(200)
+    await flushPromises()
+
+    expect(document.body.classList.contains('el-popup-parent--hidden')).toBe(false)
+
+    // 迟到的 fetchStrmResults 错误不得在离页后弹出提示
+    pendingResults.reject(new AxiosError('network down', 'ERR_NETWORK', strmRequestConfig))
+    await flushPromises()
+    expect(errorSpy).not.toHaveBeenCalled()
+
+    // 重新激活后弹窗保持关闭且 loading 已复位；再次打开可正常加载新结果
+    active.value = true
+    await flushPromises()
+
+    expect(wrapper.getComponent(ElDialog).props('modelValue')).toBe(false)
+    expect(findRefreshButton().props('loading')).toBe(false)
+
+    strmResultsResponder = () => ({
+      items: [
+        {
+          id: 9,
+          task_type: 'file',
+          file_name: 'after-reactivate.mkv',
+          status: 'completed',
+        },
+      ],
+      total: 1,
+    })
+    await findButtonByText('处理结果').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.getComponent(ElDialog).props('modelValue')).toBe(true)
+    expect(findRefreshButton().props('loading')).toBe(false)
+    expect(wrapper.text()).toContain('after-reactivate.mkv')
+
+    wrapper.unmount()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(document.body.classList.contains('el-popup-parent--hidden')).toBe(false)
   })
 })

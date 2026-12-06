@@ -14,6 +14,35 @@
     </PageHeader>
 
     <div class="accounts-content">
+      <el-alert
+        v-if="isOAuthPolling"
+        :type="oauthPopupBlocked ? 'warning' : 'info'"
+        :closable="false"
+        show-icon
+        class="oauth-polling-alert"
+      >
+        <template #title>
+          {{
+            oauthPopupBlocked
+              ? '授权窗口已被浏览器阻止，请手动打开授权页面或取消当前授权'
+              : '正在等待 115 授权完成，请在新打开的页面中确认授权'
+          }}
+        </template>
+        <div class="oauth-polling-actions">
+          <el-button
+            v-if="oauthPollingUrl"
+            type="primary"
+            size="small"
+            @click="openOAuthPollingUrl"
+          >
+            打开授权页面
+          </el-button>
+          <el-button type="danger" size="small" plain @click="cancelActiveAuthorizationFlow()">
+            取消授权
+          </el-button>
+        </div>
+      </el-alert>
+
       <div v-if="accountRows.length > 0" class="status-filter-bar">
         <el-segmented
           v-model="statusFilter"
@@ -170,6 +199,7 @@ import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import type { CloudAccount, CloudDiskStatus } from '@/types/account'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
+import { showOperationResult } from '@/utils/operationFeedback'
 import {
   CircleCheck,
   CircleClose,
@@ -180,7 +210,6 @@ import {
   Warning,
   WarningFilled,
 } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
 import { computed, onMounted, ref } from 'vue'
 
 interface AccountRow {
@@ -205,8 +234,7 @@ const reportError = (error: unknown, fallbackMessage: string) => {
 const accountRows = ref<AccountRow[]>([])
 const statusFilter = ref<CloudAccountStatusFilter>('all')
 const accountStatusRequests = new WeakMap<AccountRow, symbol>()
-const pageRequestGate = useActiveRequestGate()
-const pageRequestId = pageRequestGate.next()
+const accountsListGate = useActiveRequestGate()
 const loading = ref(false)
 const showAddAccountDialog = ref(false)
 const addAccountLoading = ref(false)
@@ -255,11 +283,12 @@ const stats = computed(() => [
 ])
 
 const loadAccounts = async () => {
-  if (!pageRequestGate.isCurrent(pageRequestId)) return
+  if (!accountsListGate.isActive()) return
+  const requestId = accountsListGate.next()
   try {
     loading.value = true
     const data = await listAccounts(http)
-    if (!pageRequestGate.isCurrent(pageRequestId)) return
+    if (!accountsListGate.isCurrent(requestId)) return
     accountRows.value = data.map((item) => ({
       account: {
         id: item.id,
@@ -295,11 +324,11 @@ const loadAccounts = async () => {
       }
     })
   } catch (error) {
-    if (!pageRequestGate.isCurrent(pageRequestId)) return
+    if (!accountsListGate.isCurrent(requestId)) return
     reportError(error, '加载账号列表失败')
     accountRows.value = []
   } finally {
-    if (pageRequestGate.isCurrent(pageRequestId)) loading.value = false
+    if (accountsListGate.isCurrent(requestId)) loading.value = false
   }
 }
 
@@ -310,12 +339,17 @@ const {
   selectedV115AuthorizationAccount,
   showV115AuthorizationChangeDialog,
   authorizationFlowBusy,
+  isOAuthPolling,
+  oauthPopupBlocked,
+  oauthPollingUrl,
   isAuthorizableSource,
   handleAuthorize,
   handleChangeAuthorization,
   prepareV115AuthorizationChange,
   handleV115QrConfirmed,
+  openOAuthPollingUrl,
   checkOAuthCallback,
+  cancelActiveAuthorizationFlow,
 } = useCloudAccountOAuth({
   http,
   onAuthorized: loadAccounts,
@@ -329,7 +363,7 @@ const handleV115Authorized = () => {
 
 const loadAccountStatus = async (row: AccountRow, notify = false) => {
   if (
-    !pageRequestGate.isCurrent(pageRequestId) ||
+    !accountsListGate.isActive() ||
     !accountRows.value.includes(row) ||
     (row.account.source_type !== '115' && row.account.source_type !== 'baidupan')
   ) {
@@ -340,7 +374,7 @@ const loadAccountStatus = async (row: AccountRow, notify = false) => {
   accountStatusRequests.set(row, requestId)
   // 列表刷新会替换行对象，同一行的新请求也会使旧请求失效。
   const isCurrentRequest = () =>
-    pageRequestGate.isCurrent(pageRequestId) &&
+    accountsListGate.isActive() &&
     accountRows.value.includes(row) &&
     accountStatusRequests.get(row) === requestId
   row.statusLoading = true
@@ -365,29 +399,31 @@ const loadAccountStatus = async (row: AccountRow, notify = false) => {
 }
 
 const showSaveResults = (results: SettingsSaveResult[], fallbackMessage: string) => {
-  const message =
-    results
-      .map((result) => result.message?.trim())
-      .filter(Boolean)
-      .join('；') || fallbackMessage
-  const warnings = results.flatMap((result) => result.warnings)
-  if (warnings.length) ElMessage.warning([message, ...warnings].filter(Boolean).join('；'))
-  else ElMessage.success(message)
+  showOperationResult(
+    {
+      message: results
+        .map((result) => result.message?.trim())
+        .filter(Boolean)
+        .join('；'),
+      warnings: results.flatMap((result) => result.warnings),
+    },
+    fallbackMessage,
+  )
 }
 
 const handleDelete = async (row: AccountRow) => {
-  if (!pageRequestGate.isCurrent(pageRequestId) || row.deleting) return
+  if (!accountsListGate.isActive() || row.deleting) return
   row.deleting = true
   try {
     const result = await deleteAccount(http, row.account.id)
-    if (!pageRequestGate.isCurrent(pageRequestId)) return
+    if (!accountsListGate.isActive()) return
     showSaveResults([result], '账号删除成功')
     loadAccounts()
   } catch (error) {
-    if (!pageRequestGate.isCurrent(pageRequestId)) return
+    if (!accountsListGate.isActive()) return
     reportError(error, '删除账号失败')
   } finally {
-    if (pageRequestGate.isCurrent(pageRequestId)) {
+    if (accountsListGate.isActive()) {
       row.deleting = false
     }
   }
@@ -399,29 +435,29 @@ const handleEdit = (account: CloudAccount) => {
 }
 
 const handleUpdateAccount = async (payload: EditAccountSubmitPayload) => {
-  if (!pageRequestGate.isCurrent(pageRequestId) || editAccountLoading.value) return
+  if (!accountsListGate.isActive() || editAccountLoading.value) return
   editAccountLoading.value = true
   const results: SettingsSaveResult[] = []
   try {
     if (payload.openListConfig) {
       results.push(await saveOpenListAccount(http, payload.openListConfig))
-      if (!pageRequestGate.isCurrent(pageRequestId)) return
+      if (!accountsListGate.isActive()) return
     }
 
     results.push(
       await updateAccount(http, {
         id: payload.id,
         name: payload.name,
-        app_id_name: payload.app_id_name,
+        ...(payload.app_id_name !== undefined ? { app_id_name: payload.app_id_name } : {}),
       }),
     )
-    if (!pageRequestGate.isCurrent(pageRequestId)) return
+    if (!accountsListGate.isActive()) return
 
     showEditAccountDialog.value = false
     loadAccounts()
     showSaveResults(results, '账号更新成功')
   } catch (error) {
-    if (!pageRequestGate.isCurrent(pageRequestId)) return
+    if (!accountsListGate.isActive()) return
     const savedMessage =
       results
         .map((result) => result.message?.trim())
@@ -435,31 +471,31 @@ const handleUpdateAccount = async (payload: EditAccountSubmitPayload) => {
         : undefined,
     })
   } finally {
-    if (pageRequestGate.isCurrent(pageRequestId)) {
+    if (accountsListGate.isActive()) {
       editAccountLoading.value = false
     }
   }
 }
 
 const handleAddAccount = async (submit: AddAccountSubmitPayload) => {
-  if (!pageRequestGate.isCurrent(pageRequestId) || addAccountLoading.value) return
+  if (!accountsListGate.isActive() || addAccountLoading.value) return
   addAccountLoading.value = true
   try {
     const result =
       submit.kind === 'openlist'
         ? await saveOpenListAccount(http, submit.payload)
         : await createAccount(http, submit.payload)
-    if (!pageRequestGate.isCurrent(pageRequestId)) return
+    if (!accountsListGate.isActive()) return
 
     showSaveResults([result], '添加账号成功')
     showAddAccountDialog.value = false
     loadAccounts()
     addFormResetSeed.value += 1
   } catch (error) {
-    if (!pageRequestGate.isCurrent(pageRequestId)) return
+    if (!accountsListGate.isActive()) return
     reportError(error, '添加账号失败')
   } finally {
-    if (pageRequestGate.isCurrent(pageRequestId)) {
+    if (accountsListGate.isActive()) {
       addAccountLoading.value = false
     }
   }
@@ -486,6 +522,23 @@ onMounted(async () => {
 
 .accounts-content {
   padding: 0;
+}
+
+.oauth-polling-alert {
+  margin-bottom: 16px;
+  border-radius: var(--qms-radius-inner);
+}
+
+.oauth-polling-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.oauth-polling-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .status-filter-bar {

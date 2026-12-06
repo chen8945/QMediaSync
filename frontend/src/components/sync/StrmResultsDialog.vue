@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { onUnmounted, ref, watch } from 'vue'
+import { onDeactivated, ref, watch } from 'vue'
 import { fetchStrmResults, strmResultStatus, type StrmResult } from '@/api/strmResults'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useHttpClient } from '@/http/client'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 
+const requestGate = useActiveRequestGate()
 const visible = defineModel<boolean>({ required: true })
 const props = defineProps<{ uploadTaskId?: number; syncPathId?: number }>()
 const http = useHttpClient()
@@ -16,7 +18,6 @@ const page = ref(1)
 const pageSize = ref(20)
 const parent = ref<StrmResult>()
 const loading = ref(false)
-let request = 0
 
 type StrmResultTagType = 'success' | 'primary' | 'warning' | 'danger' | 'info'
 
@@ -35,11 +36,9 @@ function statusTagType(status: string): StrmResultTagType {
       return 'info'
   }
 }
-onUnmounted(() => {
-  ++request
-})
+
 async function load() {
-  const current = ++request
+  const requestId = requestGate.next()
   loading.value = true
   try {
     const result = await fetchStrmResults(http, {
@@ -49,39 +48,51 @@ async function load() {
       sync_path_id: props.syncPathId,
       parent_task_id: parent.value?.id,
     })
-    if (current === request) {
+    if (requestGate.isCurrent(requestId)) {
       items.value = result.items
       total.value = result.total
     }
   } catch (error) {
-    if (current === request) {
+    if (requestGate.isCurrent(requestId)) {
       items.value = []
       total.value = 0
       notifyHttpError(error, '读取 STRM 结果失败')
     }
   } finally {
-    if (current === request) loading.value = false
+    if (requestGate.isCurrent(requestId)) {
+      loading.value = false
+    }
   }
 }
+
 function resizePage() {
   page.value = 1
   void load()
 }
+
 function showChildren(item?: StrmResult) {
   parent.value = item
   page.value = 1
   void load()
 }
+
+onDeactivated(() => {
+  visible.value = false
+  loading.value = false
+})
+
 watch(
   () => [visible.value, props.uploadTaskId, props.syncPathId],
   () => {
-    ++request
-    if (visible.value) {
-      parent.value = undefined
-      page.value = 1
-      items.value = []
-      void load()
+    requestGate.invalidate()
+    if (!visible.value) {
+      loading.value = false
+      return
     }
+    parent.value = undefined
+    page.value = 1
+    items.value = []
+    void load()
   },
   { immediate: true },
 )

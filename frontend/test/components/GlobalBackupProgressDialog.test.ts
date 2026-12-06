@@ -233,4 +233,119 @@ describe('GlobalBackupProgressDialog 与无依赖懒挂载信号', () => {
     expect(backupDialogActive.value).toBe(false)
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
   })
+
+  it('备份进度查询重试耗尽后展示「重新查询」与「关闭」操作，支持恢复轮询或手动关闭', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { wrapper, store } = await setup()
+    const http = {
+      get: vi.fn().mockRejectedValue(
+        new HttpResponseError({
+          status: 503,
+          data: {
+            status: 503,
+            data: null,
+            message: '服务暂不可用',
+            error_code: 'SERVER_BUSY',
+            instance: '/request-errors/ComponentTestFailure0002',
+          },
+        }),
+      ),
+    }
+
+    store.startProgressPolling('backup', http as never)
+    await vi.advanceTimersByTimeAsync(7000)
+    await flushPromises()
+
+    expect(wrapper.get('[role="dialog"]').text()).toContain('服务暂不可用，请重新查询或关闭弹窗。')
+    expect(button(wrapper, '重新查询')).toBeDefined()
+    expect(button(wrapper, '关闭')).toBeDefined()
+
+    // 先验证「重新查询」可重新触发轮询并恢复
+    http.get.mockResolvedValueOnce({
+      status: 200,
+      data: {
+        status: 200,
+        data: {
+          type: 'backup',
+          status: 'running',
+          is_running: true,
+          count: 3,
+          total: 5,
+          elapsed: 8,
+          desc: '继续导出中',
+          error_msg: '',
+        },
+      },
+    })
+    await button(wrapper, '重新查询')!.trigger('click')
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+    expect(wrapper.get('[role="dialog"]').text()).toContain('继续导出中')
+    expect(button(wrapper, '关闭')).toBeUndefined()
+
+    // 再次重试耗尽后通过「关闭」退出并复位信号
+    await vi.advanceTimersByTimeAsync(6000)
+    await flushPromises()
+    expect(button(wrapper, '关闭')).toBeDefined()
+    await button(wrapper, '关闭')!.trigger('click')
+    await flushPromises()
+
+    expect(store.showProgressDialog).toBe(false)
+    expect(backupDialogActive.value).toBe(false)
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+  })
+
+  it('备份遇到 401 或认证清空时自动关闭弹窗，而恢复弹窗保持打开', async () => {
+    const { wrapper, store, auth } = await setup()
+    const http = {
+      get: vi.fn().mockRejectedValue(
+        new HttpResponseError({
+          status: 401,
+          data: {
+            status: 401,
+            data: null,
+            message: '会话失效',
+            error_code: 'SESSION_INVALID',
+            instance: '/request-errors/ComponentTestFailure0003',
+          },
+        }),
+      ),
+    }
+
+    store.startProgressPolling('backup', http as never)
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+    expect(store.showProgressDialog).toBe(false)
+    expect(backupDialogActive.value).toBe(false)
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+
+    // 恢复任务在 auth.clearAuth() 后仍保持弹窗可见
+    http.get.mockResolvedValue({
+      status: 200,
+      data: {
+        status: 200,
+        data: {
+          type: 'restore',
+          status: 'running',
+          is_running: true,
+          count: 1,
+          total: 2,
+          elapsed: 1,
+          desc: '恢复中',
+          error_msg: '',
+        },
+      },
+    })
+    store.startProgressPolling('restore', http as never, 'receipt-keep')
+    await flushPromises()
+    auth.clearAuth()
+    await flushPromises()
+    expect(store.showProgressDialog).toBe(true)
+    expect(backupDialogActive.value).toBe(true)
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+    store.stopProgressPolling()
+  })
 })

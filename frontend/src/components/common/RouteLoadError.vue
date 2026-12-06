@@ -46,7 +46,7 @@ const reload = () => window.location.reload()
   padding: 9px 14px;
   border: 0;
   border-radius: 4px;
-  background: var(--qms-brand, var(--el-color-primary));
+  background: var(--qms-brand-solid, var(--qms-brand, var(--el-color-primary)));
   color: var(--qms-on-brand, var(--el-color-white));
   cursor: pointer;
   font: inherit;

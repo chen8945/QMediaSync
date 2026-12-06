@@ -6,7 +6,7 @@ import { browseSortOptions } from '../support/browseSort'
 
 import DirectorySelector from '@/components/files/DirectorySelector.vue'
 import BrowseSortControl from '@/components/files/BrowseSortControl.vue'
-import { ElMessage } from 'element-plus'
+import { ElButton, ElDialog, ElMessage } from 'element-plus'
 import { httpKey } from '@/http/client'
 import { HttpResponseError } from '@/http/errors'
 
@@ -859,6 +859,56 @@ describe('DirectorySelector', () => {
     expect(consoleError).not.toHaveBeenCalled()
   })
 
+  it('新建文件夹空名校验失败后取消并重开弹窗会清除残留校验错误', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const get = vi
+      .fn()
+      .mockResolvedValue({ data: { status: 200, data: [emptyDirectory] }, status: 200 })
+    const post = vi.fn()
+    const wrapper = mountSelector(get, {}, post)
+
+    await flushPromises()
+    await wrapper.get('[role="treeitem"]').trigger('click')
+    await flushPromises()
+
+    const createButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('新建文件夹'))!
+    await createButton.trigger('click')
+    await flushPromises()
+
+    const dialogComponent = wrapper.findComponent(ElDialog)
+    const dialog = Array.from(document.body.querySelectorAll<HTMLElement>('.el-dialog')).at(-1)!
+    Array.from(dialog.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('确定'))!
+      .click()
+    await flushPromises()
+
+    expect(post).not.toHaveBeenCalled()
+    await vi.waitFor(() =>
+      expect(dialog.querySelector('.el-form-item__error')?.textContent).toContain(
+        '请输入文件夹名称',
+      ),
+    )
+
+    Array.from(dialog.querySelectorAll('button'))
+      .find((button) => button.textContent?.trim() === '取消')!
+      .click()
+    await flushPromises()
+    expect(dialogComponent.props('modelValue')).toBe(false)
+
+    await createButton.trigger('click')
+    await flushPromises()
+    expect(dialogComponent.props('modelValue')).toBe(true)
+
+    const reopenedDialog = Array.from(document.body.querySelectorAll<HTMLElement>('.el-dialog')).at(
+      -1,
+    )!
+    expect(reopenedDialog.querySelector('.el-form-item.is-error')).toBeNull()
+    expect(reopenedDialog.textContent).not.toContain('请输入文件夹名称')
+    await vi.waitFor(() => expect(reopenedDialog.querySelector('.el-form-item__error')).toBeNull())
+  })
+
   it('新建文件夹提交期间禁用取消并阻止关闭弹窗，表单回车走异步提交', async () => {
     const pendingCreate = createDeferred<{
       status: number
@@ -907,5 +957,145 @@ describe('DirectorySelector', () => {
 
     pendingCreate.resolve({ data: { status: 200, data: emptyDirectory }, status: 200 })
     await flushPromises()
+  })
+
+  it('submitting 为 true 时锁定面包屑、树节点、重试与排序，阻止变更选择或重发目录请求', async () => {
+    vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const parent = { id: 'parent', name: '父目录', path: '/parent' }
+    const child = { id: 'child', name: '子目录', path: '/parent/child' }
+    const broken = { id: 'broken', name: '异常目录', path: '/broken' }
+    let brokenFail = true
+    const get = vi.fn((_url: string, { params }: { params: { parent_id: string } }) => {
+      if (params.parent_id === '') {
+        return Promise.resolve({ data: { status: 200, data: [parent, broken] }, status: 200 })
+      }
+      if (params.parent_id === 'parent') {
+        return Promise.resolve({ data: { status: 200, data: [child] }, status: 200 })
+      }
+      if (params.parent_id === 'broken' && brokenFail) {
+        return Promise.reject(new Error('broken child'))
+      }
+      return Promise.resolve({ data: { status: 200, data: [] }, status: 200 })
+    })
+    const wrapper = mountSelector(get, { sourceType: '115', accountId: 1 })
+    await flushPromises()
+
+    // 触发 broken 加载失败以展示重试按钮，再选中 parent -> child 展示面包屑
+    await wrapper.findAll('[role="treeitem"]')[1]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[aria-label="重试加载目录"]').exists()).toBe(true)
+
+    await wrapper.findAll('[role="treeitem"]')[0]!.trigger('click')
+    await flushPromises()
+    await wrapper.findAll('[role="treeitem"]')[1]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toMatchObject(child)
+
+    const getCountBeforeSubmitting = get.mock.calls.length
+    const emittedBeforeSubmitting = (wrapper.emitted('update:modelValue') || []).length
+
+    await wrapper.setProps({ submitting: true })
+    await flushPromises()
+
+    const parentBreadcrumb = wrapper.get('[data-testid="directory-breadcrumb-parent"]')
+    const retryButton = wrapper.get('[aria-label="重试加载目录"]')
+    expect(parentBreadcrumb.attributes('disabled')).toBeDefined()
+    expect(retryButton.attributes('disabled')).toBeDefined()
+    expect(wrapper.findAll('[role="treeitem"]')[0]!.attributes('aria-disabled')).toBe('true')
+
+    await parentBreadcrumb.trigger('click')
+    await wrapper.findAll('[role="treeitem"]')[0]!.trigger('click')
+    await wrapper.findAll('[role="treeitem"]')[0]!.trigger('keydown', { key: 'Enter' })
+    await retryButton.trigger('click')
+    wrapper
+      .findComponent(BrowseSortControl)
+      .vm.$emit('change', { sort_by: 'time', sort_order: 'desc' })
+    await flushPromises()
+
+    expect(get).toHaveBeenCalledTimes(getCountBeforeSubmitting)
+    expect(wrapper.emitted('update:modelValue') || []).toHaveLength(emittedBeforeSubmitting)
+
+    // 解除 submitting 后恢复交互
+    brokenFail = false
+    await wrapper.setProps({ submitting: false })
+    await flushPromises()
+    expect(parentBreadcrumb.attributes('disabled')).toBeUndefined()
+    expect(retryButton.attributes('disabled')).toBeUndefined()
+
+    await parentBreadcrumb.trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toMatchObject(parent)
+    await retryButton.trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(getCountBeforeSubmitting + 1)
+  })
+
+  it('新建文件夹后目录刷新期间禁用新建按钮并阻止重开锁定弹窗，刷新完成后恢复', async () => {
+    vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
+    const createdDirectory = { id: 'created', name: '新建目录', path: '/source/created' }
+    const pendingRefresh = createDeferred<{
+      status: number
+      data: { status: number; data: (typeof createdDirectory)[] }
+    }>()
+    const get = vi.fn((_url: string, { params }: { params: { refresh?: number } }) =>
+      params.refresh
+        ? pendingRefresh.promise
+        : Promise.resolve({ data: { status: 200, data: [] }, status: 200 }),
+    )
+    const post = vi
+      .fn()
+      .mockResolvedValue({ data: { status: 200, data: createdDirectory }, status: 200 })
+    const wrapper = mountSelector(get, { rootId: 'source-root', rootPath: '/source' }, post)
+
+    await flushPromises()
+    const createButton = wrapper
+      .findAllComponents(ElButton)
+      .find((button) => button.text().includes('新建文件夹'))!
+    await createButton.trigger('click')
+    await flushPromises()
+
+    const dialogComponent = wrapper.findComponent(ElDialog)
+    expect(dialogComponent.props('modelValue')).toBe(true)
+
+    const dialog = Array.from(document.body.querySelectorAll<HTMLElement>('.el-dialog')).at(-1)!
+    const input = dialog.querySelector<HTMLInputElement>('.el-input__inner')!
+    const confirmButton = Array.from(dialog.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('确定'),
+    )!
+
+    input.value = '新建目录'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    confirmButton.click()
+    await flushPromises()
+    await flushPromises()
+
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(dialogComponent.props('modelValue')).toBe(false)
+    expect(createButton.attributes('disabled')).toBeDefined()
+
+    await createButton.trigger('click')
+    createButton.vm.$emit('click', new MouseEvent('click'))
+    await flushPromises()
+    expect(dialogComponent.props('modelValue')).toBe(false)
+
+    pendingRefresh.resolve({ data: { status: 200, data: [createdDirectory] }, status: 200 })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('新建目录')
+    expect(createButton.attributes('disabled')).toBeUndefined()
+
+    await createButton.trigger('click')
+    await flushPromises()
+    expect(dialogComponent.props('modelValue')).toBe(true)
+    const reopenedDialog = Array.from(document.body.querySelectorAll<HTMLElement>('.el-dialog')).at(
+      -1,
+    )!
+    const reopenedCancel = Array.from(reopenedDialog.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === '取消',
+    )!
+    expect(reopenedCancel.disabled).toBe(false)
+    expect(reopenedDialog.querySelector('.el-dialog__headerbtn')).not.toBeNull()
   })
 })

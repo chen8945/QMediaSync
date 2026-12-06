@@ -399,6 +399,7 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import PageStats from '@/components/common/PageStats.vue'
 import DirectoryRelationDialog from '@/components/sync/DirectoryRelationDialog.vue'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useDirectoryRelationDialog } from '@/composables/useDirectoryRelationDialog'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useHttpClient } from '@/http/client'
@@ -423,7 +424,7 @@ import {
   Warning,
 } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   getDirectoryRunStatusClass,
@@ -498,51 +499,42 @@ const loading = ref(false)
 const total = ref(0)
 const currentPage = ref(1)
 const pageSize = ref(9999)
-let isPageActive = true
-const directoryRequestGate = useActiveRequestGate({ isActive: () => isPageActive })
-const statusRequestGate = useActiveRequestGate({ isActive: () => isPageActive })
+const directoryRequestGate = useActiveRequestGate()
+const statusRequestGate = useActiveRequestGate()
 let statusRefreshInFlight = false
 let statusRefreshPending = false
 let statusErrorNotified = false
 
-const deactivateRequests = () => {
-  isPageActive = false
-  statusRefreshPending = false
-}
-
-const showScrapePathDialog = ref(false)
-const selectedScrapePathIds = ref<number[]>([])
-const scrapePathOptions = ref<{ id: number; label: string }[]>([])
-const scrapePathsLoading = ref(false)
-const saveScrapePathLoading = ref(false)
-const scrapeRelationLoaded = ref(false)
-const scrapePathLoadFailed = ref(false)
-const scrapePathLoadError = ref('')
-const currentSyncDirectory = ref<SyncDirectory | null>(null)
-let scrapePathRequestId = 0
-
-const isScrapePathRequestCurrent = (requestId: number, directoryId: number) =>
-  isPageActive &&
-  requestId === scrapePathRequestId &&
-  showScrapePathDialog.value &&
-  currentSyncDirectory.value?.id === directoryId
-
-watch(
-  showScrapePathDialog,
-  (visible) => {
-    if (visible) return
-    scrapePathRequestId += 1
-    currentSyncDirectory.value = null
-    scrapeRelationLoaded.value = false
-    scrapePathsLoading.value = false
-    saveScrapePathLoading.value = false
+const {
+  visible: showScrapePathDialog,
+  selectedIds: selectedScrapePathIds,
+  options: scrapePathOptions,
+  loading: scrapePathsLoading,
+  saving: saveScrapePathLoading,
+  ready: scrapeRelationLoaded,
+  loadFailed: scrapePathLoadFailed,
+  loadError: scrapePathLoadError,
+  open: openScrapePathDialog,
+  reload: loadScrapePathRelation,
+  save: saveScrapePathRelation,
+} = useDirectoryRelationDialog<SyncDirectory>({
+  loadOptions: async () => {
+    const data = await fetchScrapePaths(http, { source_type: 'local' })
+    return (data || []).map((item) => ({
+      id: item.id,
+      label: `#${item.id} - ${item.source_path}`,
+    }))
   },
-  { flush: 'sync' },
-)
+  loadRelated: (directory) => fetchSyncPathScrapeRelations(http, directory.id),
+  saveRelations: (directory, ids) => saveSyncPathScrapeRelations(http, directory.id, ids),
+  loadErrorFallbackMessage: '加载关联刮削目录失败',
+  saveSuccessFallbackMessage: '关联刮削目录成功',
+  saveErrorFallbackMessage: '关联刮削目录失败',
+  publicMessages: syncPathPublicMessages,
+})
 
 onBeforeUnmount(() => {
-  deactivateRequests()
-  scrapePathRequestId += 1
+  statusRefreshPending = false
 })
 
 const lastSyncPathEventSequence = new Map<number, number>()
@@ -656,7 +648,7 @@ const reportRequestError = (error: unknown, fallbackMessage: string) => {
 }
 
 const loadDirectories = async () => {
-  if (!isPageActive) return
+  if (!directoryRequestGate.isActive()) return
   const requestId = directoryRequestGate.next()
   statusRequestGate.invalidate()
   try {
@@ -699,7 +691,7 @@ const loadDirectoryUploadRules = async (requestId: number) => {
 }
 
 const updatePathesStatus = async () => {
-  if (!isPageActive) return
+  if (!statusRequestGate.isActive()) return
   if (statusRefreshInFlight) {
     statusRefreshPending = true
     return
@@ -707,7 +699,10 @@ const updatePathesStatus = async () => {
   const requestId = statusRequestGate.next()
   statusRefreshInFlight = true
   try {
-    const data = await fetchSyncPaths(http)
+    const data = await fetchSyncPaths(http, {
+      page: currentPage.value,
+      page_size: pageSize.value,
+    })
     if (!statusRequestGate.isCurrent(requestId)) return
     statusErrorNotified = false
     for (const p of data.list) {
@@ -721,7 +716,7 @@ const updatePathesStatus = async () => {
     }
   } finally {
     statusRefreshInFlight = false
-    if (isPageActive && statusRefreshPending) {
+    if (statusRequestGate.isActive() && statusRefreshPending) {
       statusRefreshPending = false
       void updatePathesStatus()
     }
@@ -805,73 +800,73 @@ const handleEdit = (row: SyncDirectory) => {
 }
 
 const handleDelete = async (row: SyncDirectory) => {
-  if (!isPageActive || row.deleting) return
+  if (!directoryRequestGate.isActive() || row.deleting) return
   row.deleting = true
   try {
     const result = await deleteSyncPath(http, row.id)
-    if (!isPageActive) return
+    if (!directoryRequestGate.isActive()) return
     showOperationResult(result, '删除同步目录成功')
     void loadDirectories()
   } catch (error) {
-    if (!isPageActive) return
+    if (!directoryRequestGate.isActive()) return
     reportRequestError(error, '删除同步目录失败')
   } finally {
-    if (isPageActive) row.deleting = false
+    if (directoryRequestGate.isActive()) row.deleting = false
   }
 }
 
 const handleFullStart = async (row: SyncDirectory) => {
-  if (!isPageActive || row.startingMode || row.stopping) return
+  if (!directoryRequestGate.isActive() || row.startingMode || row.stopping) return
   try {
     row.startingMode = 'full'
 
     const result = await startSyncPath(http, row.id, true)
-    if (!isPageActive) return
+    if (!directoryRequestGate.isActive()) return
     applySyncPathRunningStatus(row.id, Number(result.data?.is_running ?? 1))
     showOperationResult(result, `同步目录“${row.local_path}”请求已受理`)
   } catch (error) {
-    if (!isPageActive) return
+    if (!directoryRequestGate.isActive()) return
     reportRequestError(error, '启动同步目录失败')
   } finally {
-    if (isPageActive) row.startingMode = null
+    if (directoryRequestGate.isActive()) row.startingMode = null
   }
 }
 
 const handleStart = async (row: SyncDirectory) => {
-  if (!isPageActive || row.startingMode || row.stopping) return
+  if (!directoryRequestGate.isActive() || row.startingMode || row.stopping) return
   try {
     row.startingMode = 'inc'
 
     const result = await startSyncPath(http, row.id)
-    if (!isPageActive) return
+    if (!directoryRequestGate.isActive()) return
     applySyncPathRunningStatus(row.id, Number(result.data?.is_running ?? 1))
     showOperationResult(result, `同步目录“${row.local_path}”请求已受理`)
   } catch (error) {
-    if (!isPageActive) return
+    if (!directoryRequestGate.isActive()) return
     reportRequestError(error, '启动同步目录失败')
   } finally {
-    if (isPageActive) row.startingMode = null
+    if (directoryRequestGate.isActive()) row.startingMode = null
   }
 }
 
 const handleStop = async (row: SyncDirectory) => {
-  if (!isPageActive || row.stopping || row.startingMode) return
+  if (!directoryRequestGate.isActive() || row.stopping || row.startingMode) return
   try {
     row.stopping = true
 
     const result = await stopSyncPath(http, row.id)
-    if (!isPageActive) return
+    if (!directoryRequestGate.isActive()) return
     showOperationResult(result, '已请求停止同步任务')
   } catch (error) {
-    if (!isPageActive) return
+    if (!directoryRequestGate.isActive()) return
     reportRequestError(error, '停止同步目录失败')
   } finally {
-    if (isPageActive) row.stopping = false
+    if (directoryRequestGate.isActive()) row.stopping = false
   }
 }
 
 const scanDirectoryUploadRule = async (row: SyncDirectory) => {
-  if (!isPageActive) return
+  if (!directoryRequestGate.isActive()) return
   if (directoryUploadRulesLoadFailed.value) {
     ElMessage.warning('目录监控上传规则加载失败，请刷新后重试')
     return
@@ -897,7 +892,7 @@ const scanDirectoryUploadRule = async (row: SyncDirectory) => {
       rule.scanning = true
     })
     const data = await scanSyncPathDirectoryUpload(http, row.id)
-    if (!isPageActive) return
+    if (!directoryRequestGate.isActive()) return
     const accepted = data?.accepted
     const summary = data.submitted
       ? '扫描已提交，后台将继续处理'
@@ -909,7 +904,7 @@ const scanDirectoryUploadRule = async (row: SyncDirectory) => {
       summary,
     )
   } catch (error) {
-    if (!isPageActive) return
+    if (!directoryRequestGate.isActive()) return
     const failure = parseHttpError(error, {
       publicMessages: syncPathPublicMessages,
       fallbackMessage: '触发扫描失败',
@@ -923,7 +918,7 @@ const scanDirectoryUploadRule = async (row: SyncDirectory) => {
       reportRequestError(error, '触发扫描失败')
     }
   } finally {
-    if (isPageActive) {
+    if (directoryRequestGate.isActive()) {
       enabledRules.forEach((rule) => {
         rule.scanning = false
       })
@@ -932,95 +927,19 @@ const scanDirectoryUploadRule = async (row: SyncDirectory) => {
 }
 
 const toggleCron = async (row: SyncDirectory) => {
-  if (!isPageActive || row.cronToggling) return
+  if (!directoryRequestGate.isActive() || row.cronToggling) return
   const nextEnabled = row.enable_cron
   row.cronToggling = true
   try {
     const result = await toggleSyncPathCron(http, row.id, nextEnabled)
-    if (!isPageActive) return
+    if (!directoryRequestGate.isActive()) return
     showOperationResult(result, nextEnabled ? '开启定时同步成功' : '关闭定时同步成功')
   } catch (error) {
-    if (!isPageActive) return
+    if (!directoryRequestGate.isActive()) return
     row.enable_cron = !nextEnabled
     reportRequestError(error, '切换定时同步状态失败')
   } finally {
-    if (isPageActive) row.cronToggling = false
-  }
-}
-
-const loadScrapePathRelation = async () => {
-  const directoryId = currentSyncDirectory.value?.id
-  if (!isPageActive || !directoryId || !showScrapePathDialog.value) return
-  const requestId = ++scrapePathRequestId
-  scrapeRelationLoaded.value = false
-  scrapePathLoadFailed.value = false
-  scrapePathLoadError.value = ''
-  selectedScrapePathIds.value = []
-  scrapePathOptions.value = []
-  saveScrapePathLoading.value = false
-  try {
-    scrapePathsLoading.value = true
-    const [data, selectedIds] = await Promise.all([
-      fetchScrapePaths(http, { source_type: 'local' }),
-      fetchSyncPathScrapeRelations(http, directoryId),
-    ])
-    if (!isScrapePathRequestCurrent(requestId, directoryId)) return
-    scrapePathOptions.value = (data || []).map((item) => ({
-      id: item.id,
-      label: `#${item.id} - ${item.source_path}`,
-    }))
-    selectedScrapePathIds.value = selectedIds
-    scrapeRelationLoaded.value = true
-  } catch (error) {
-    if (!isScrapePathRequestCurrent(requestId, directoryId)) return
-    scrapePathLoadFailed.value = true
-    const failure = parseHttpError(error, {
-      publicMessages: syncPathPublicMessages,
-      fallbackMessage: '加载关联刮削目录失败',
-    })
-    if (failure.shouldNotify) {
-      scrapePathLoadError.value = failure.message
-      console.error('加载关联刮削目录失败', failure.diagnostics)
-    }
-  } finally {
-    if (isScrapePathRequestCurrent(requestId, directoryId)) scrapePathsLoading.value = false
-  }
-}
-
-const openScrapePathDialog = async (row: SyncDirectory) => {
-  if (!isPageActive) return
-  currentSyncDirectory.value = row
-  showScrapePathDialog.value = true
-  await loadScrapePathRelation()
-}
-
-const saveScrapePathRelation = async () => {
-  if (
-    !isPageActive ||
-    !scrapeRelationLoaded.value ||
-    !showScrapePathDialog.value ||
-    saveScrapePathLoading.value
-  )
-    return
-  const directoryId = currentSyncDirectory.value?.id
-  if (!directoryId) {
-    ElMessage.error('同步目录 ID 不存在')
-    return
-  }
-  const requestId = scrapePathRequestId
-  const selectedIds = [...selectedScrapePathIds.value]
-
-  try {
-    saveScrapePathLoading.value = true
-    const result = await saveSyncPathScrapeRelations(http, directoryId, selectedIds)
-    if (!isScrapePathRequestCurrent(requestId, directoryId)) return
-    notifyOperationResult(result, '关联刮削目录成功', { includeFallbackWithWarnings: false })
-    showScrapePathDialog.value = false
-  } catch (error) {
-    if (!isScrapePathRequestCurrent(requestId, directoryId)) return
-    reportRequestError(error, '关联刮削目录失败')
-  } finally {
-    if (isScrapePathRequestCurrent(requestId, directoryId)) saveScrapePathLoading.value = false
+    if (directoryRequestGate.isActive()) row.cronToggling = false
   }
 }
 

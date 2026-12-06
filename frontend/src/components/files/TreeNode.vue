@@ -2,14 +2,18 @@
   <div
     class="tree-node"
     role="treeitem"
-    tabindex="0"
+    :tabindex="disabled ? -1 : 0"
     :aria-selected="nodeId === selectedId"
     :aria-expanded="isLeaf ? undefined : node.expanded"
     :aria-busy="loadState === 'loading'"
+    :aria-disabled="disabled ? 'true' : undefined"
     @click="handleActivate"
     @keydown="handleKeydown"
   >
-    <div class="node-content" :class="{ 'is-selected': nodeId === selectedId }">
+    <div
+      class="node-content"
+      :class="{ 'is-selected': nodeId === selectedId, 'is-disabled': disabled }"
+    >
       <span v-if="isLeaf" class="expand-placeholder" aria-hidden="true"></span>
       <button
         v-else
@@ -17,7 +21,7 @@
         type="button"
         :aria-label="node.expanded ? '收起目录' : '展开目录'"
         :aria-expanded="node.expanded"
-        :disabled="loadState === 'loading'"
+        :disabled="disabled || loadState === 'loading'"
         @click.stop="handleToggle"
         @keydown.stop
       >
@@ -40,7 +44,8 @@
         class="retry-button"
         type="button"
         aria-label="重试加载目录"
-        @click.stop="emit('retry', node)"
+        :disabled="disabled"
+        @click.stop="handleRetry"
         @keydown.stop
       >
         重试
@@ -62,6 +67,7 @@
         :selected-id="selectedId"
         :source-type="sourceType"
         :account-id="accountId"
+        :disabled="disabled"
         @select="$emit('select', $event)"
         @toggle="$emit('toggle', $event)"
         @retry="$emit('retry', $event)"
@@ -90,9 +96,12 @@ interface Props {
   selectedId?: string
   sourceType: string
   accountId?: number
+  disabled?: boolean
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), {
+  disabled: false,
+})
 
 const emit = defineEmits<{
   select: [node: TreeNodeData]
@@ -105,15 +114,23 @@ const loadState = computed(() => props.node.loadState)
 const isLeaf = computed(() => props.node.isLeaf === true)
 
 const handleActivate = () => {
+  if (props.disabled) return
   emit('select', props.node)
   emit('toggle', props.node)
 }
 
 const handleToggle = () => {
+  if (props.disabled) return
   emit('toggle', props.node)
 }
 
+const handleRetry = () => {
+  if (props.disabled) return
+  emit('retry', props.node)
+}
+
 const handleKeydown = (event: KeyboardEvent) => {
+  if (props.disabled) return
   if (event.key !== 'Enter' && event.key !== ' ') return
   event.preventDefault()
   event.stopPropagation()
@@ -140,8 +157,12 @@ const handleKeydown = (event: KeyboardEvent) => {
     color 100ms ease;
 }
 
-.node-content:hover {
+.node-content:hover:not(.is-disabled) {
   background: var(--qms-bg-hover);
+}
+
+.node-content.is-disabled {
+  cursor: not-allowed;
 }
 
 .node-content.is-selected {
@@ -254,8 +275,13 @@ const handleKeydown = (event: KeyboardEvent) => {
   border-radius: 6px;
 }
 
-.retry-button:hover {
+.retry-button:hover:not(:disabled) {
   background: var(--qms-danger-soft);
+}
+
+.retry-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .node-children {

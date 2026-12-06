@@ -319,4 +319,23 @@ describe('usePageStateStore', () => {
       clearPageStateStorage()
     })
   })
+
+  it('peekPageState 只读返回已有状态，不存在时返回 undefined 且不写入 sessionStorage', async () => {
+    installMemorySessionStorage()
+
+    const store = createStore()
+    assert.equal(store.peekPageState('sync-records'), undefined)
+    await nextTick()
+    assert.equal(memory.has(storageKey), false)
+
+    store.getPageState('sync-records', { currentPage: 2 })
+    assert.equal(store.peekPageState('sync-records')?.currentPage, 2)
+    await nextTick()
+    assert.equal(memory.has(storageKey), true)
+
+    store.clearAllStates()
+    assert.equal(store.peekPageState('sync-records'), undefined)
+    await nextTick()
+    assert.equal(memory.has(storageKey), false)
+  })
 })

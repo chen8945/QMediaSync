@@ -10,6 +10,7 @@
       scroll-to-error
       class="strm-form"
       ref="formRef"
+      @submit.prevent
     >
       <SettingSection title="过滤规则" description="配置视频与元数据扩展名、最小体积及排除条件">
         <SettingRow
@@ -335,17 +336,9 @@
 <script setup lang="ts">
 import { useHttpClient } from '@/http/client'
 import { Check } from '@element-plus/icons-vue'
-import {
-  onBeforeUnmount,
-  onDeactivated,
-  onMounted,
-  reactive,
-  ref,
-  watch,
-  useTemplateRef,
-} from 'vue'
+import { onMounted, reactive, ref, useTemplateRef } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
-import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useCronPreview } from '@/composables/useCronPreview'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
@@ -366,14 +359,12 @@ import { parseHttpError } from '@/http/errors'
 import {
   fetchStrmSettings,
   saveStrmSettings,
-  fetchCronTimes,
   strmRegexValidationIssue,
   systemSettingsPublicMessages,
   type StrmSettings,
 } from '@/api/systemSettings'
 
 const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['strm-settings'])
-const cronRequestGate = useActiveRequestGate()
 const { isMobile: checkIsMobile } = useDeviceType()
 const http = useHttpClient()
 
@@ -385,12 +376,6 @@ const strmLoading = ref(false)
 const strmConfigLoaded = ref(false)
 const loadError = ref<SettingsFeedback | null>(null)
 const strmExample = ref('')
-
-// Cron 下次执行时间相关状态
-const cronTimes = ref<(string | number)[]>([])
-const cronTimesLoading = ref(false)
-const cronError = ref('')
-let cronTimer: ReturnType<typeof setTimeout> | undefined
 
 // 默认 STRM 配置
 const defaultStrmData: StrmSettings = {
@@ -412,6 +397,19 @@ const defaultStrmData: StrmSettings = {
 }
 
 const strmData = reactive<StrmSettings>({ ...defaultStrmData })
+const {
+  cronTimes,
+  cronTimesLoading,
+  cronError,
+  refresh: loadCronTimes,
+} = useCronPreview({
+  http,
+  expression: () => strmData.cron,
+  enabled: strmConfigLoaded,
+  debounceMs: 300,
+  trim: false,
+  fallbackMessage: '查询 Cron 执行时间失败，请稍后重试',
+})
 const { isDirty, markSaved, reset: resetDirty, discard } = useSettingsDirty(strmData)
 
 const discardStrmChanges = () => {
@@ -578,70 +576,14 @@ const loadStrmConfig = async () => {
   }
 }
 
-// 查询 Cron 下次执行时间
-const loadCronTimes = async () => {
-  if (!isActive()) return
-  clearTimeout(cronTimer)
-  const requestId = cronRequestGate.next()
-  cronError.value = ''
-  if (!strmData.cron.trim()) {
-    cronTimes.value = []
-    cronTimesLoading.value = false
-    return
-  }
-
-  try {
-    cronTimesLoading.value = true
-    const times = await fetchCronTimes(http, strmData.cron)
-    if (!cronRequestGate.isCurrent(requestId)) return
-    cronTimes.value = times
-  } catch (error) {
-    if (!cronRequestGate.isCurrent(requestId)) return
-    cronTimes.value = []
-    const parsed = parseHttpError(error, {
-      fallbackMessage: '查询 Cron 执行时间失败，请稍后重试',
-      publicMessages: systemSettingsPublicMessages,
-    })
-    if (!parsed.shouldNotify) return
-    console.error('查询 Cron 执行时间失败：', parsed.diagnostics)
-    cronError.value = parsed.message
-  } finally {
-    if (cronRequestGate.isCurrent(requestId)) cronTimesLoading.value = false
-  }
-}
-
 const changeDownloadMeta = () => {
   if (strmData.download_meta === 0) {
     strmData.upload_meta = 0
   }
 }
 
-// 监听 Cron 表达式变化
-watch(
-  () => strmData.cron,
-  (newCron) => {
-    cronRequestGate.invalidate()
-    clearTimeout(cronTimer)
-    cronTimes.value = []
-    cronError.value = ''
-    cronTimesLoading.value = false
-    if (strmConfigLoaded.value && newCron.trim())
-      cronTimer = setTimeout(() => void loadCronTimes(), 300)
-  },
-  { flush: 'sync' },
-)
-
 onMounted(() => {
   loadStrmConfig()
-})
-
-onDeactivated(() => {
-  clearTimeout(cronTimer)
-  cronTimesLoading.value = false
-})
-
-onBeforeUnmount(() => {
-  clearTimeout(cronTimer)
 })
 </script>
 

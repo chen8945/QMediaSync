@@ -1,5 +1,5 @@
 <template>
-  <div class="download-queue-container">
+  <div ref="pageContainerRef" class="download-queue-container">
     <TransferQueueToolbar
       header-class="download-queue-page-header"
       :control-size="queueControlSize"
@@ -337,6 +337,7 @@ const downloadStatusOptions: ReadonlyArray<QueueStatusOption> = [
   { label: '已取消', value: 4 },
 ]
 
+const pageContainerRef = useTemplateRef<HTMLElement>('pageContainerRef')
 const mobileTableRef = useTemplateRef<TableInstance>('mobileTableRef')
 const desktopTableRef = useTemplateRef<TableInstance>('desktopTableRef')
 
@@ -386,6 +387,7 @@ const {
   statusChangedEvent: 'download_queue_status_changed',
   queueChangedEvent: 'download_queue_changed',
   getActiveTable: (isMobile) => (isMobile ? mobileTableRef.value : desktopTableRef.value),
+  getScrollContainer: pageContainerRef,
 })
 
 const getDownloadTaskName = (task: DownloadTask): string => task.file_name || task.remote_file_id

@@ -900,4 +900,80 @@ describe('同步记录 HTTP 快照与实时事件交错', () => {
     expect(readReply).toHaveBeenCalledTimes(2)
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
+
+  it('当前页越界时回退到末页并只补读一次，总数为 0 时复位至第一页不重复请求', async () => {
+    sessionStorage.setItem(
+      'qmediasync-page-state',
+      JSON.stringify({
+        'sync-records': {
+          currentPage: 3,
+          pageSize: 20,
+          filters: { status: 'all' },
+          expandedRowKeys: [],
+          scrollTop: 0,
+        },
+      }),
+    )
+    const requestedPages: number[] = []
+    const readReply = vi.fn(async (_url: string, params?: Record<string, unknown>) => {
+      const page = Number(params?.page ?? 1)
+      requestedPages.push(page)
+      if (requestedPages.length === 1) {
+        return envelope({ records: [], total: 25 })
+      }
+      if (requestedPages.length === 2) {
+        return envelope({
+          records: [{ ...record, id: 21, remote_path: '回退后的第二页记录' }],
+          total: 25,
+        })
+      }
+      return envelope({ records: [], total: 0 })
+    })
+    const adapter = vi.fn(async (config) => {
+      const body = await readReply(config.url, config.params)
+      return {
+        config,
+        status: (body as { status: number }).status,
+        statusText: 'OK',
+        headers: {},
+        data: body,
+      }
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', component: { template: '<div />' } }],
+    })
+    await router.push('/')
+    await router.isReady()
+    vi.mocked(useRealtimeEvent).mockClear()
+
+    const wrapper = mount(AppSyncRecords, {
+      global: {
+        plugins: [createPinia(), router],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: {
+          PageHeader: true,
+          ElDialog: DialogStub,
+          ElPopover: popoverStub,
+          ResponsiveRecordTable: recordTableStub,
+          ResponsivePagination: pageStub,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(requestedPages).toEqual([3, 2])
+    expect(wrapper.text()).toContain('回退后的第二页记录')
+    expect(wrapper.getComponent(pageStub).props('currentPage')).toBe(2)
+
+    // 总数归零时将当前页复位到 1，不再发起多余请求
+    const legacyRefresh = vi
+      .mocked(useRealtimeEvent)
+      .mock.calls.find(([name]) => name === 'strm_sync_task_complete')![1]
+    legacyRefresh({})
+    await flushPromises()
+    expect(requestedPages).toEqual([3, 2, 2])
+    const savedState = JSON.parse(sessionStorage.getItem('qmediasync-page-state') || '{}')
+    expect(savedState['sync-records'].currentPage).toBe(1)
+  })
 })

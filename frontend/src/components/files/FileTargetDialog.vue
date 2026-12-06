@@ -87,7 +87,7 @@ function handleCancel() {
 }
 
 .dir-selector-container {
-  height: 400px;
+  height: min(400px, calc(100dvh - 220px));
   border: 1px solid var(--qms-border-subtle);
   border-radius: var(--qms-radius-inner);
   padding: 12px;

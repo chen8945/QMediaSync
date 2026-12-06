@@ -12,7 +12,11 @@ import {
 } from '@/api/backup'
 import { parseHttpError } from '@/http/errors'
 import { fetchSession } from '@/api/auth'
-import { activateBackupDialog, deactivateBackupDialog } from '@/composables/useBackupDialogSignal'
+import {
+  activateBackupDialog,
+  deactivateBackupDialog,
+  registerBackupAuthClearHandler,
+} from '@/composables/useBackupDialogSignal'
 
 export const useBackupStore = defineStore('backup', () => {
   const progress = ref<BackupProgress | null>(null)
@@ -181,6 +185,12 @@ export const useBackupStore = defineStore('backup', () => {
         }
         return
       }
+      if (taskType.value === 'backup' && parsed.kind === 'unauthorized') {
+        stopProgressPolling()
+        showProgressDialog.value = false
+        resetState()
+        return
+      }
       if (!parsed.shouldNotify) return
       console.error('轮询进度失败', parsed.diagnostics)
       errorRetryCount.value++
@@ -198,17 +208,9 @@ export const useBackupStore = defineStore('backup', () => {
           ElMessage.warning(progressQueryError.value)
           return
         }
-        ElMessage.error(`${parsed.message}。页面即将刷新…`)
-        const stoppedGeneration = pollingGeneration.value
-        setTimeout(() => {
-          if (
-            stoppedGeneration !== pollingGeneration.value ||
-            !pageVisible.value ||
-            document.hidden
-          )
-            return
-          location.reload()
-        }, 2000)
+        progressQueryError.value = `${parsed.message}，请重新查询或关闭弹窗。`
+        progress.value = progress.value ? { ...progress.value, running: false } : null
+        ElMessage.error(progressQueryError.value)
       }
     } finally {
       pollInFlight.value = false
@@ -391,20 +393,36 @@ export const useBackupStore = defineStore('backup', () => {
   }
 
   const closeProgressDialog = () => {
-    if (isRunning.value || restartRequired.value || progress.value?.status === 'unknown') return
+    if (isRunning.value) return
+    if (
+      taskType.value !== 'backup' &&
+      (restartRequired.value || progress.value?.status === 'unknown')
+    )
+      return
     stopProgressPolling()
     showProgressDialog.value = false
     resetState()
   }
 
+  const unregisterAuthClearHandler = registerBackupAuthClearHandler(() => {
+    if (taskType.value === 'restore') return
+    if (!showProgressDialog.value && !isPolling.value && taskType.value === null) return
+    stopProgressPolling()
+    showProgressDialog.value = false
+    resetState()
+  })
+
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', handleVisibilityChange)
-    onScopeDispose(() => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange)
-      stopProgressPolling()
-      deactivateBackupDialog()
-    })
   }
+  onScopeDispose(() => {
+    unregisterAuthClearHandler()
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+    stopProgressPolling()
+    deactivateBackupDialog()
+  })
 
   return {
     progress,

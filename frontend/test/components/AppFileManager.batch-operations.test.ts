@@ -1201,6 +1201,156 @@ describe('AppFileManager 批量操作', () => {
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
     expect(dialog.props('modelValue')).toBe(true)
+
+    // 取消后重新打开新建文件夹弹窗，不得残留上次的空名校验红字
+    await click(wrapper, '取消')
+    await flushPromises()
+    expect(dialog.props('modelValue')).toBe(false)
+
+    await click(wrapper, '新建文件夹')
+    await flushPromises()
+    expect(dialog.props('modelValue')).toBe(true)
+    expect(dialog.text()).not.toContain('请输入文件夹名称')
+  })
+
+  it('移动完成后在列表刷新期间重开弹窗不锁定，且旧刷新结束不清除新提交的加载态', async () => {
+    const { wrapper, readReply, writeReply } = await mountPage('115', '123', true)
+    await fileAction(wrapper, 'MOVE', 0)
+
+    const refreshAfterFirstMove = createDeferred<unknown>()
+    readReply.mockImplementationOnce(async () => refreshAfterFirstMove.promise)
+    await click(wrapper, '移动到根目录')
+
+    const moveDialog = () =>
+      wrapper
+        .findAllComponents(ElDialog)
+        .find((item) => item.props('title') === '移动到' || item.props('title') === '批量移动')!
+
+    expect(ElMessage.success).toHaveBeenCalledWith('移动成功')
+    expect(moveDialog().props('modelValue')).toBe(false)
+
+    // 在列表刷新尚未完成时立即通过行内菜单重开移动弹窗：必须处于可操作未锁定态
+    await fileAction(wrapper, 'MOVE', 1)
+    const dialogEl = moveDialog().get('.el-dialog')
+    const dialogBtn = (label: string) =>
+      dialogEl.findAll('button').find((item) => item.text().trim() === label)!
+    expect(dialogEl.isVisible()).toBe(true)
+    expect(dialogBtn('取消').attributes('disabled')).toBeUndefined()
+    expect(dialogBtn('移动到根目录').attributes('disabled')).toBeUndefined()
+
+    // 发起第二次移动（挂起），此时第一次移动后的列表刷新落地不得清除第二次移动的 loading 锁
+    const secondMove = createDeferred<unknown>()
+    writeReply.mockReturnValueOnce(secondMove.promise)
+    await dialogBtn('移动到根目录').trigger('click')
+    await flushPromises()
+    expect(dialogBtn('取消').attributes('disabled')).toBeDefined()
+
+    refreshAfterFirstMove.resolve(envelope(filesPage))
+    await flushPromises()
+    expect(dialogBtn('取消').attributes('disabled')).toBeDefined()
+    expect(dialogEl.isVisible()).toBe(true)
+
+    secondMove.resolve(envelope({ status: 'completed', task_ids: [] }))
+    await flushPromises()
+    expect(dialogEl.isVisible()).toBe(false)
+  })
+
+  it('批量删除在途切换账号立即解除批量锁，旧请求返回不干扰新上下文中的批量提交', async () => {
+    const firstDelete = createDeferred<unknown>()
+    const secondDelete = createDeferred<unknown>()
+    const { wrapper, writeReply } = await mountPage()
+    writeReply.mockReturnValueOnce(firstDelete.promise).mockReturnValueOnce(secondDelete.promise)
+
+    await toggleBatchMode(wrapper)
+    await selectRow(wrapper, 0)
+    await click(wrapper, '删除')
+    expect(button(wrapper, '全选').attributes('disabled')).toBeDefined()
+
+    // 切换账号使旧上下文失效，批量加载锁立即复位
+    await wrapper.get('.account-item').trigger('click')
+    await flushPromises()
+    expect(button(wrapper, '全选').attributes('disabled')).toBeUndefined()
+
+    // 在新上下文发起新的批量删除（挂起），旧请求此时落地不得提前解开新删除的锁
+    await selectRow(wrapper, 1)
+    await click(wrapper, '删除')
+    expect(button(wrapper, '全选').attributes('disabled')).toBeDefined()
+
+    firstDelete.resolve(envelope(null))
+    await flushPromises()
+    expect(button(wrapper, '全选').attributes('disabled')).toBeDefined()
+    expect(ElMessage.success).not.toHaveBeenCalled()
+
+    secondDelete.resolve(envelope(null))
+    await flushPromises()
+    expect(ElMessage.success).toHaveBeenCalledWith('已删除 1 项')
+    expect(button(wrapper, '全选').attributes('disabled')).toBeUndefined()
+  })
+
+  it('批量删除在途期间打开新建文件夹或行内操作，不解除批量锁、不误锁移动弹窗且保留删除结果', async () => {
+    const pendingDelete = createDeferred<unknown>()
+    const { wrapper, writeReply, readReply } = await mountPage('115', '123', true)
+    writeReply.mockReturnValueOnce(pendingDelete.promise)
+
+    await toggleBatchMode(wrapper)
+    await selectRow(wrapper, 0)
+    await click(wrapper, '删除')
+    expect(button(wrapper, '全选').attributes('disabled')).toBeDefined()
+    expect(button(wrapper, '删除').attributes('disabled')).toBeDefined()
+
+    // 打开工具栏「新建文件夹」弹窗不得解除批量删除锁
+    await click(wrapper, '新建文件夹')
+    const createDialog = wrapper
+      .findAllComponents(ElDialog)
+      .find((item) => item.props('title') === '新建文件夹')!
+    expect(createDialog.props('modelValue')).toBe(true)
+    expect(button(wrapper, '全选').attributes('disabled')).toBeDefined()
+    expect(button(wrapper, '删除').attributes('disabled')).toBeDefined()
+
+    // 切到行内单项「移动」弹窗：批量删除锁保持生效，且单项移动弹窗不被批量删除误锁
+    await fileAction(wrapper, 'MOVE', 1)
+    expect(createDialog.props('modelValue')).toBe(false)
+    const moveDialog = wrapper
+      .findAllComponents(ElDialog)
+      .find((item) => item.props('title') === '移动到')!
+    expect(moveDialog.props('modelValue')).toBe(true)
+    const moveDialogEl = moveDialog.get('.el-dialog')
+    const moveDialogBtn = (label: string) =>
+      moveDialogEl.findAll('button').find((item) => item.text().trim() === label)!
+    expect(moveDialogBtn('取消').attributes('disabled')).toBeUndefined()
+    expect(moveDialogBtn('移动到根目录').attributes('disabled')).toBeUndefined()
+    expect(button(wrapper, '全选').attributes('disabled')).toBeDefined()
+    expect(button(wrapper, '删除').attributes('disabled')).toBeDefined()
+
+    // 行内发起「重命名」同样不得使同目录在途批量删除失效或解除批量锁
+    let rejectRename!: (reason?: unknown) => void
+    const renamePrompt = new Promise<MessageBoxData>((_, reject) => {
+      rejectRename = reject
+    })
+    vi.mocked(ElMessageBox.prompt).mockReturnValueOnce(renamePrompt)
+    await fileAction(wrapper, 'RENAME', 1)
+    expect(button(wrapper, '全选').attributes('disabled')).toBeDefined()
+    rejectRename('cancel')
+    await flushPromises()
+    expect(button(wrapper, '全选').attributes('disabled')).toBeDefined()
+
+    // 在途批量删除完成后仍须反馈结果、清空选择、刷新列表并解除批量锁
+    const fileReadsBeforeResolve = readReply.mock.calls.filter(([url]) =>
+      url.endsWith('/path/files'),
+    ).length
+    pendingDelete.resolve(envelope(null))
+    await flushPromises()
+
+    expect(ElMessage.success).toHaveBeenCalledWith('已删除 1 项')
+    expect(batchSummary(wrapper)).toBe('已选 0 项')
+    expect(readReply.mock.calls.filter(([url]) => url.endsWith('/path/files'))).toHaveLength(
+      fileReadsBeforeResolve + 1,
+    )
+    expect(readReply).toHaveBeenLastCalledWith(
+      expect.stringContaining('/path/files'),
+      expect.objectContaining({ refresh: 1 }),
+    )
+    expect(button(wrapper, '全选').attributes('disabled')).toBeUndefined()
   })
 
   it('新建文件夹提交在途期间禁用取消与关闭并阻断重复提交，完成后提示成功并刷新列表', async () => {

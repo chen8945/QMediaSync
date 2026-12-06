@@ -150,6 +150,7 @@ async function refresh() {
   request = controller
   const signal = controller.signal
   let retry = true
+  let hadTransientFailure = false
   try {
     const next = [...(await fetchDirectoryOperations(http, signal))]
     if (stopped || !trackingActive || request !== controller) return
@@ -191,6 +192,8 @@ async function refresh() {
         }
         if (parsed.response?.status === 401 || parsed.response?.status === 403) {
           retry = false
+        } else if (parsed.shouldNotify) {
+          hadTransientFailure = true
         }
         if (!firstMissingFailure && parsed.shouldNotify) {
           firstMissingFailure = parsed
@@ -225,7 +228,11 @@ async function refresh() {
     if (request !== controller) return
     const parsed = parseHttpError(failure, { fallbackMessage: '无法刷新目录操作，请重试' })
     if (parsed.shouldNotify && !stopped && trackingActive) error.value = parsed.message
-    if (parsed.response?.status === 401 || parsed.response?.status === 403) retry = false
+    if (parsed.response?.status === 401 || parsed.response?.status === 403) {
+      retry = false
+    } else if (parsed.shouldNotify) {
+      hadTransientFailure = true
+    }
   } finally {
     if (request !== controller) return
     request = undefined
@@ -237,7 +244,9 @@ async function refresh() {
       } else if (
         retry &&
         !isDocumentHidden() &&
-        (again || realtimeConnectionState.value !== 'connected')
+        (again ||
+          realtimeConnectionState.value !== 'connected' ||
+          (hasTrackedWork.value && hadTransientFailure))
       ) {
         const delay = again ? 0 : hasTrackedWork.value ? 2000 : 30000
         timer = setTimeout(() => void refresh(), delay)

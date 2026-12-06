@@ -27,7 +27,11 @@ vi.mock('vue-router', () => ({
   useRoute: () => ({ path: '/', meta: {} }),
 }))
 vi.mock('qrcode', () => ({
-  default: { toDataURL: vi.fn().mockResolvedValue('data:image/png;base64,AA==') },
+  default: {
+    toDataURL: vi.fn((text: string) =>
+      Promise.resolve(`data:image/png;base64,${encodeURIComponent(text)}`),
+    ),
+  },
 }))
 
 interface Reply {
@@ -636,6 +640,191 @@ describe('两步验证设置', () => {
     }
     wrapper.unmount()
     expect(errorHandle.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('初始状态加载中与失败时不渲染未启用或生成配置，重试加载成功后恢复交互', async () => {
+    const initialStatus = createDeferred<Reply>()
+    let statusCalls = 0
+    const { wrapper, request } = mountPage(TwoFactorSettings, (config) => {
+      if (config.url?.endsWith('/status')) {
+        statusCalls += 1
+        if (statusCalls === 1) return initialStatus.promise
+        if (statusCalls === 2) return ok({ enabled: false })
+      }
+      return ok(null)
+    })
+
+    // 初始请求在途：仅显示加载中，不展示未启用或生成配置
+    expect(wrapper.text()).toContain('加载中…')
+    expect(wrapper.text()).not.toContain('未启用')
+    expect(wrapper.findAll('button').some((b) => b.text() === '生成配置')).toBe(false)
+
+    // 初始加载失败：展示页面内错误提示与重试按钮，不误显示未启用
+    initialStatus.resolve(fail())
+    await flushPromises()
+    expect(wrapper.text()).toContain('加载失败')
+    expect(wrapper.text()).not.toContain('未启用')
+    expect(wrapper.get('.two-factor-load-error').text()).toContain('加载两步验证状态失败')
+    expect(ElNotification.error).not.toHaveBeenCalled()
+    expect(wrapper.findAll('button').some((b) => b.text() === '生成配置')).toBe(false)
+    expect(wrapper.findAll('button').some((b) => b.text() === '重试加载')).toBe(true)
+
+    // 关闭错误提示条后仍禁止生成配置并保留重试入口
+    await wrapper.get('.two-factor-load-error .el-alert__close-btn').trigger('click')
+    expect(wrapper.find('.two-factor-load-error').exists()).toBe(false)
+    expect(wrapper.findAll('button').some((b) => b.text() === '生成配置')).toBe(false)
+
+    // 重试加载成功后恢复为未启用并开放生成配置
+    await click(wrapper, '重试加载')
+    expect(wrapper.text()).toContain('未启用')
+    expect(wrapper.findAll('button').some((b) => b.text() === '生成配置')).toBe(true)
+    expect(request.mock.calls.filter(([c]) => c.url?.endsWith('/status'))).toHaveLength(2)
+  })
+
+  it.each(['enable', 'disable'] as const)(
+    '%s 成功但状态回读失败时仍立即更新已启用/未启用状态并独立报告回读失败',
+    async (action) => {
+      let statusReads = 0
+      const { wrapper } = mountPage(TwoFactorSettings, (config) => {
+        if (config.url?.endsWith('/status')) {
+          statusReads += 1
+          return statusReads === 1 ? ok({ enabled: action === 'disable' }) : fail()
+        }
+        if (config.url?.endsWith('/setup'))
+          return ok({ secret: 'TOTPSECRET', otpauth_url: 'otpauth://totp/test?secret=TOTPSECRET' })
+        return ok(null)
+      })
+      await flushPromises()
+
+      if (action === 'enable') {
+        await click(wrapper, '生成配置')
+        await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
+        await click(wrapper, '启用两步验证')
+        expect(wrapper.text()).toContain('已启用')
+        expect(wrapper.findAll('button').some((b) => b.text() === '关闭两步验证')).toBe(true)
+      } else {
+        await wrapper.get('input[placeholder="当前密码"]').setValue('Pass123')
+        await wrapper.get('input[placeholder="当前动态验证码"]').setValue('123456')
+        await click(wrapper, '关闭两步验证')
+        expect(wrapper.text()).toContain('未启用')
+        expect(wrapper.findAll('button').some((b) => b.text() === '生成配置')).toBe(true)
+      }
+
+      expect(ElNotification.success).toHaveBeenCalledTimes(1)
+      expect(ElNotification.error).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '加载两步验证状态失败',
+          duration: 0,
+        }),
+      )
+    },
+  )
+
+  it('重新生成配置在途时禁用验证码输入与启用按钮并拦截提交，完成后展示最新密钥与二维码并正常启用', async () => {
+    const secondSetup = createDeferred<Reply>()
+    let setupCalls = 0
+    let enabled = false
+    const { wrapper, request } = mountPage(TwoFactorSettings, (config) => {
+      if (config.url?.endsWith('/status')) return ok({ enabled })
+      if (config.url?.endsWith('/setup')) {
+        setupCalls += 1
+        return setupCalls === 1
+          ? ok({ secret: 'FIRST-SECRET', otpauth_url: 'otpauth://totp/test?secret=FIRST-SECRET' })
+          : secondSetup.promise
+      }
+      if (config.url?.endsWith('/enable')) {
+        enabled = true
+        return ok(null)
+      }
+      return ok(null)
+    })
+    await flushPromises()
+
+    await click(wrapper, '生成配置')
+    const secretInput = () => wrapper.get<HTMLInputElement>('input[aria-label="两步验证密钥"]')
+    const enableCodeInput = () =>
+      wrapper.get<HTMLInputElement>('input[placeholder="输入动态验证码确认启用"]')
+    const enableBtn = () => wrapper.findAll('button').find((b) => b.text() === '启用两步验证')!
+    const enableCalls = () =>
+      request.mock.calls.filter(([config]) => config.url?.endsWith('/enable'))
+
+    expect(secretInput().element.value).toBe('FIRST-SECRET')
+    const firstQrSrc = wrapper.get('img').attributes('src')
+    expect(firstQrSrc).toContain('FIRST-SECRET')
+    await enableCodeInput().setValue('123456')
+
+    // 二次点击生成配置进入加载态：验证码输入框与启用按钮均被禁用
+    const setupBtn = wrapper.findAll('button').find((b) => b.text() === '生成配置')!
+    await setupBtn.trigger('click')
+    await flushPromises()
+    expect(enableCodeInput().attributes('disabled')).toBeDefined()
+    expect(enableBtn().attributes('disabled')).toBeDefined()
+
+    // 加载期间无论点击启用按钮、按回车还是直接触发表单提交，均不得发起启用请求
+    await enableBtn().trigger('click')
+    await enableCodeInput().trigger('keydown.enter')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(enableCalls()).toHaveLength(0)
+    expect(wrapper.text()).toContain('未启用')
+    expect(wrapper.text()).not.toContain('已启用')
+
+    // 重新生成配置完成后展示最新密钥与二维码，并恢复输入与启用交互
+    secondSetup.resolve(
+      ok({ secret: 'SECOND-SECRET', otpauth_url: 'otpauth://totp/test?secret=SECOND-SECRET' }),
+    )
+    await flushPromises()
+    expect(secretInput().element.value).toBe('SECOND-SECRET')
+    expect(wrapper.get('img').attributes('src')).toContain('SECOND-SECRET')
+    expect(wrapper.get('img').attributes('src')).not.toBe(firstQrSrc)
+    expect(enableCodeInput().attributes('disabled')).toBeUndefined()
+    expect(enableBtn().attributes('disabled')).toBeUndefined()
+
+    await enableCodeInput().setValue('654321')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(enableCalls()).toHaveLength(1)
+    expect(JSON.parse(String(enableCalls()[0]![0].data))).toEqual({ totp_code: '654321' })
+    expect(wrapper.text()).toContain('已启用')
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('SECOND-SECRET')
+  })
+
+  it('启用表单校验在途时开始重新生成配置，校验通过后不再并发发起启用请求', async () => {
+    const secondSetup = createDeferred<Reply>()
+    let setupCalls = 0
+    const { wrapper, request } = mountPage(TwoFactorSettings, (config) => {
+      if (config.url?.endsWith('/status')) return ok({ enabled: false })
+      if (config.url?.endsWith('/setup')) {
+        setupCalls += 1
+        return setupCalls === 1
+          ? ok({ secret: 'FIRST-SECRET', otpauth_url: 'otpauth://totp/test?secret=FIRST-SECRET' })
+          : secondSetup.promise
+      }
+      return ok(null)
+    })
+    await flushPromises()
+
+    await click(wrapper, '生成配置')
+    await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
+
+    const setupBtn = wrapper.findAll('button').find((b) => b.text() === '生成配置')!
+    const submitPromise = wrapper.get('form').trigger('submit')
+    const setupPromise = setupBtn.trigger('click')
+    await Promise.all([submitPromise, setupPromise])
+    await flushPromises()
+
+    expect(request.mock.calls.filter(([config]) => config.url?.endsWith('/setup'))).toHaveLength(2)
+    expect(request.mock.calls.filter(([config]) => config.url?.endsWith('/enable'))).toHaveLength(0)
+    expect(wrapper.text()).toContain('未启用')
+
+    secondSetup.resolve(
+      ok({ secret: 'SECOND-SECRET', otpauth_url: 'otpauth://totp/test?secret=SECOND-SECRET' }),
+    )
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="两步验证密钥"]').element.value).toBe(
+      'SECOND-SECRET',
+    )
   })
 })
 

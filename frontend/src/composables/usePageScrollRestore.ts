@@ -2,6 +2,7 @@ import {
   computed,
   nextTick,
   onActivated,
+  onBeforeUnmount,
   onDeactivated,
   onUnmounted,
   ref,
@@ -36,6 +37,7 @@ export function usePageScrollRestore(options: UsePageScrollRestoreOptions) {
   const isReady = options.isReady ?? (() => true)
 
   let isActive = false
+  let isUnmounting = false
   const activeRef = ref(false)
   let pendingRestore = false
   let restoreGeneration = 0
@@ -110,7 +112,10 @@ export function usePageScrollRestore(options: UsePageScrollRestoreOptions) {
     if (!activeRef.value) {
       return null
     }
-    const state = pageStateStore.getPageState(options.pageKey)
+    const state = pageStateStore.peekPageState(options.pageKey)
+    if (!state) {
+      return null
+    }
     const sortedFilters = Object.entries(state.filters).sort(([a], [b]) =>
       a < b ? -1 : a > b ? 1 : 0,
     )
@@ -135,7 +140,14 @@ export function usePageScrollRestore(options: UsePageScrollRestoreOptions) {
   watch(
     contextKey,
     (nextKey, prevKey) => {
-      if (isActive && prevKey !== null && nextKey !== null && nextKey !== prevKey) {
+      if (!isActive || prevKey === null) {
+        return
+      }
+      if (nextKey === null) {
+        cancelPendingRestore()
+        return
+      }
+      if (nextKey !== prevKey) {
         cancelPendingRestore()
         pageStateStore.setScrollTop(options.pageKey, 0)
       }
@@ -151,7 +163,7 @@ export function usePageScrollRestore(options: UsePageScrollRestoreOptions) {
       }
       pendingRestore = false
       const generation = ++restoreGeneration
-      const targetTop = pageStateStore.getPageState(options.pageKey).scrollTop
+      const targetTop = pageStateStore.peekPageState(options.pageKey)?.scrollTop ?? 0
       applyScrollTop(generation, targetTop)
     },
     { flush: 'post' },
@@ -176,12 +188,13 @@ export function usePageScrollRestore(options: UsePageScrollRestoreOptions) {
   )
 
   onActivated(() => {
+    isUnmounting = false
     isActive = true
     activeRef.value = true
     unbindGestureListeners()
     activeScrollContainer = resolveScrollContainer()
     const generation = ++restoreGeneration
-    const targetTop = pageStateStore.getPageState(options.pageKey).scrollTop
+    const targetTop = pageStateStore.peekPageState(options.pageKey)?.scrollTop ?? 0
     if (targetTop > 0 && !isReady()) {
       pendingRestore = true
       if (activeScrollContainer) {
@@ -195,6 +208,10 @@ export function usePageScrollRestore(options: UsePageScrollRestoreOptions) {
     applyScrollTop(generation, targetTop)
   })
 
+  onBeforeUnmount(() => {
+    isUnmounting = true
+  })
+
   onDeactivated(() => {
     const shouldPreservePending = pendingRestore
     isActive = false
@@ -204,7 +221,7 @@ export function usePageScrollRestore(options: UsePageScrollRestoreOptions) {
     unbindGestureListeners()
     const scrollContainer = activeScrollContainer ?? resolveScrollContainer()
     activeScrollContainer = null
-    if (!shouldPreservePending) {
+    if (!shouldPreservePending && !isUnmounting && pageStateStore.peekPageState(options.pageKey)) {
       pageStateStore.setScrollTop(options.pageKey, scrollContainer?.scrollTop || 0)
     }
   })

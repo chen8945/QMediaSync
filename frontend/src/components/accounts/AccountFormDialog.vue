@@ -162,7 +162,7 @@ export type AddAccountSubmitPayload =
 export interface EditAccountSubmitPayload {
   id: number
   name: string
-  app_id_name: string
+  app_id_name?: string
   openListConfig?: OpenListAccountPayload
 }
 
@@ -206,6 +206,7 @@ const createDefaultNewAccountForm = () => ({
 const createDefaultEditAccountForm = () => ({
   id: 0,
   source_type: '',
+  auth_source_type: undefined as CloudAccount['auth_source_type'],
   base_url: '',
   username: '',
   password: '',
@@ -231,6 +232,7 @@ const syncEditAccountForm = (account: CloudAccount) => {
   editAccountForm.value = {
     id: account.id,
     source_type: account.source_type,
+    auth_source_type: account.auth_source_type,
     name: account.name,
     base_url: account.base_url,
     username: account.username,
@@ -271,6 +273,7 @@ const dialogTitle = computed(() => {
 const canEditCustomAppName = computed(() =>
   isCustomV115App({
     source_type: editAccountForm.value.source_type,
+    auth_source_type: editAccountForm.value.auth_source_type,
     app_id: editAccountForm.value.app_id,
   }),
 )
@@ -435,7 +438,7 @@ const handleSubmit = () => {
   emit('submit-edit', {
     id: editAccountForm.value.id,
     name: editAccountForm.value.name,
-    app_id_name: editAccountForm.value.app_id_name,
+    ...(canEditCustomAppName.value ? { app_id_name: editAccountForm.value.app_id_name } : {}),
     openListConfig,
   })
 }

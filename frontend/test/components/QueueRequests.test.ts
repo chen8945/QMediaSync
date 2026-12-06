@@ -368,7 +368,7 @@ describe.each([
     await flushPromises()
     expect(state.calls('get')).toHaveLength(3)
     state.handlers.list = () =>
-      ok({ ...listData(), list: [{ ...rows[1], file_name: 'latest.mkv' }], total: 1 })
+      ok({ ...listData(), list: [{ ...rows[1], file_name: 'latest.mkv' }], total: 21 })
     old.resolve({
       status: 400,
       message: 'secret obsolete failure',
@@ -540,6 +540,166 @@ describe.each([
     state.wrapper.unmount()
     await vi.advanceTimersByTimeAsync(10000)
     expect(state.calls('get')).toHaveLength(6)
+  })
+
+  it('total 缩小时钳位页码并单次重载目标页（防死循环），total 归零后复位到第 1 页', async () => {
+    const state = setup()
+    state.handlers.list = () => ok({ ...listData(), total: 50 })
+    await flushPromises()
+
+    state.wrapper.getComponent(ResponsivePagination).vm.$emit('current-change', 3)
+    await flushPromises()
+    expect(state.adapter.mock.calls.at(-1)![0].params).toEqual({
+      page: 3,
+      page_size: 20,
+      status: -1,
+    })
+
+    // 列表总数从 50 缩至 25：第 3 页溢出 -> 钳位到第 2 页并单次重载；
+    // 若重载响应再次返回更小 total（10），防死循环保护应停止继续自动重载。
+    const listCallsBeforeClamp = state.adapter.mock.calls.filter(([config]) =>
+      config.url?.endsWith(`/${queue}/queue`),
+    ).length
+    let clampReplyIndex = 0
+    state.handlers.list = () => {
+      clampReplyIndex += 1
+      if (clampReplyIndex === 1) {
+        return ok({ ...listData(), list: [], total: 25 })
+      }
+      return ok({ ...listData(), list: [{ ...rows[1], file_name: 'clamped.mkv' }], total: 10 })
+    }
+    await state.button('刷新').trigger('click')
+    await flushPromises()
+
+    const listCallsAfterClamp = state.adapter.mock.calls.filter(([config]) =>
+      config.url?.endsWith(`/${queue}/queue`),
+    )
+    expect(listCallsAfterClamp).toHaveLength(listCallsBeforeClamp + 2)
+    expect(listCallsAfterClamp.at(-2)![0].params).toEqual({
+      page: 3,
+      page_size: 20,
+      status: -1,
+    })
+    expect(listCallsAfterClamp.at(-1)![0].params).toEqual({
+      page: 2,
+      page_size: 20,
+      status: -1,
+    })
+    expect(state.wrapper.get('.queue-rows').text()).toContain('clamped.mkv')
+
+    // total 归零时复位 currentPage 到 1 且不额外补发请求，后续有新任务时从第 1 页读取
+    const listCallsBeforeEmpty = listCallsAfterClamp.length
+    state.handlers.list = () => ok({ ...listData(), list: [], total: 0 })
+    await state.button('刷新').trigger('click')
+    await flushPromises()
+    expect(
+      state.adapter.mock.calls.filter(([config]) => config.url?.endsWith(`/${queue}/queue`)),
+    ).toHaveLength(listCallsBeforeEmpty + 1)
+    expect(state.wrapper.findComponent(ResponsivePagination).exists()).toBe(false)
+
+    state.handlers.list = () =>
+      ok({ ...listData(), list: [{ ...rows[0], file_name: 'new-item.mkv' }], total: 1 })
+    await state.button('刷新').trigger('click')
+    await flushPromises()
+    const lastListCall = state.adapter.mock.calls
+      .filter(([config]) => config.url?.endsWith(`/${queue}/queue`))
+      .at(-1)!
+    expect(lastListCall[0].params).toEqual({
+      page: 1,
+      page_size: 20,
+      status: -1,
+    })
+    expect(state.wrapper.get('.queue-rows').text()).toContain('new-item.mkv')
+  })
+
+  it('首屏加载失败或停用丢弃后保持未就绪态，重试期间仍显示首屏加载遮罩', async () => {
+    let initialResponder: Handler = failure('network')
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
+      const responseBody = config.url?.endsWith('/status')
+        ? ok(queueStatus)
+        : await initialResponder(config)
+      return {
+        config,
+        status: (responseBody as { status: number }).status,
+        statusText: '',
+        headers: {},
+        data: responseBody,
+      }
+    })
+    const visible = ref(true)
+    const host = defineComponent({
+      setup: () => () => h(KeepAlive, () => (visible.value ? h(component) : h('div'))),
+    })
+    const wrapper = shallowMount(host, {
+      global: {
+        plugins: [createPinia()],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: {
+          PageHeader: { template: '<header><slot name="actions" /></header>' },
+          TransferQueueToolbar: false,
+          InlineConfirmPopover: false,
+          ElPopover: popoverStub,
+          ElSegmented: segmentedStub,
+          ElButton: false,
+          ElTable: tableStub,
+          KeepAlive: false,
+          AppDownloadQueue: false,
+          AppUploadQueue: false,
+        },
+      },
+    })
+    const findRefresh = () =>
+      wrapper.findAll('button').find((item) => item.text().trim() === '刷新')!
+    const isInitialOverlayVisible = () => {
+      const mask = wrapper.find('.el-loading-mask')
+      return mask.exists() && mask.isVisible()
+    }
+    const toolbar = () => wrapper.getComponent({ name: 'TransferQueueToolbar' })
+
+    const flushLoadingState = async () => {
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(400)
+      await flushPromises()
+    }
+
+    await flushLoadingState()
+    expect(isInitialOverlayVisible()).toBe(false)
+    expect(toolbar().props('backgroundRefreshing')).toBe(false)
+
+    // 重试挂起：由于首屏失败未置 hasLoaded = true，点击刷新仍显示首屏遮罩而非后台静默刷新
+    const retryPending = deferred<Reply>()
+    initialResponder = () => retryPending.promise
+    await findRefresh().trigger('click')
+    expect(isInitialOverlayVisible()).toBe(true)
+    expect(toolbar().props('backgroundRefreshing')).toBe(false)
+
+    // 在途期间失活并将迟到响应作为 stale 丢弃，重新激活仍应显示首屏加载遮罩
+    visible.value = false
+    await flushPromises()
+    retryPending.resolve(ok(listData()))
+    await flushLoadingState()
+
+    const reactivatedPending = deferred<Reply>()
+    initialResponder = () => reactivatedPending.promise
+    visible.value = true
+    await flushPromises()
+    expect(isInitialOverlayVisible()).toBe(true)
+    expect(toolbar().props('backgroundRefreshing')).toBe(false)
+
+    reactivatedPending.resolve(ok(listData()))
+    await flushLoadingState()
+    expect(isInitialOverlayVisible()).toBe(false)
+    expect(toolbar().props('backgroundRefreshing')).toBe(false)
+
+    // 有效快照应用后，再次刷新走后台静默刷新，不再开启首屏遮罩
+    const bgPending = deferred<Reply>()
+    initialResponder = () => bgPending.promise
+    await findRefresh().trigger('click')
+    expect(isInitialOverlayVisible()).toBe(false)
+    expect(toolbar().props('backgroundRefreshing')).toBe(true)
+    bgPending.resolve(ok(listData()))
+    await flushLoadingState()
+    expect(toolbar().props('backgroundRefreshing')).toBe(false)
   })
 
   if (queue === 'upload') {

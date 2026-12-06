@@ -98,7 +98,7 @@
             <FileBatchBar
               v-if="batchMode"
               :selected-count="selectedFileItems.length"
-              :loading="batchOperateLoading"
+              :loading="batchDeleteLoading || fileTargetLoading"
               @toggle-select-all="toggleSelectAllFiles"
               @move="openBatchTargetDialog('move')"
               @copy="openBatchTargetDialog('copy')"
@@ -339,7 +339,7 @@
       :loading="createLoading"
       @cancel="handleCreateDirectoryDialogCancel"
       @confirm="handleCreateDirectory"
-      @closed="resetCreateDirectoryDialog"
+      @closed="handleCreateDirectoryDialogClosed"
     />
 
     <FileStrmTargetDialog
@@ -353,7 +353,7 @@
       :loading="strmGenerateLoading"
       @cancel="handleStrmTargetDialogCancel"
       @select="confirmStrmGenerate"
-      @closed="resetStrmTargetDialog"
+      @closed="handleStrmTargetDialogClosed"
     />
 
     <FileTargetDialog
@@ -364,12 +364,12 @@
       :operation="fileTargetOperation"
       :source-type="fileTargetSourceType"
       :account-id="fileTargetAccountId"
-      :loading="batchOperateLoading"
-      :root-action-disabled="!isFileTargetOperationContextCurrent(fileTargetOperationContext)"
+      :loading="fileTargetLoading"
+      :root-action-disabled="!isFileTargetContextReady"
       @confirm-root="confirmFileRootTargetOperation"
       @select="confirmFileTargetOperation"
       @cancel="handleFileTargetDialogCancel"
-      @closed="resetFileTargetDialog"
+      @closed="handleFileTargetDialogClosed"
     />
   </div>
 </template>
@@ -381,6 +381,7 @@ import {
   onMounted,
   onActivated,
   onDeactivated,
+  onBeforeUnmount,
   onUnmounted,
   useTemplateRef,
   watch,
@@ -394,7 +395,10 @@ import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
 import { browseSortQuery, useBrowseSort } from '@/composables/useBrowseSort'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useHttpClient } from '@/http/client'
-import { useOperationContext } from '@/composables/useOperationContext'
+import {
+  useOperationContext,
+  type OperationContextSnapshot,
+} from '@/composables/useOperationContext'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { accountPublicMessages, listAccounts } from '@/api/accounts'
 import { usePageScrollRestore } from '@/composables/usePageScrollRestore'
@@ -714,7 +718,32 @@ const pendingFileListRefresh = ref<LoadFileListOptions | null>(null)
 let isPageActive = false
 const accountListRequestGate = useActiveRequestGate({ isActive: () => isPageActive })
 const fileListRequestGate = useActiveRequestGate({ isActive: () => isPageActive })
-const fileOperationContext = useOperationContext({
+const directoryMutationGate = useActiveRequestGate({ isActive: () => isPageActive })
+let directoryContextId = directoryMutationGate.next()
+
+type DirectoryMutationSnapshot = {
+  contextId: number
+  accountId: number | null
+  parentId: string
+}
+
+type FileDialogKind = 'strm' | 'create-dir' | 'file-target'
+
+type FileDialogPayload = {
+  kind: FileDialogKind
+  accountId: number | null
+  parentId: string
+  parentPath: string
+  sourceType: CloudAccount['source_type'] | null
+}
+
+type FileDialogSnapshot = OperationContextSnapshot<FileDialogPayload>
+
+const batchDeleteLoading = ref(false)
+let batchDeleteToken = 0
+const fileTargetLoading = ref(false)
+let fileTargetToken = 0
+const fileOperationContext = useOperationContext<FileDialogPayload>({
   isActive: () => isPageActive,
   onInvalidate: () => {
     closeOperationMenu()
@@ -733,8 +762,6 @@ const showStrmTargetDialog = ref(false)
 const strmTargetDir = ref<DirInfo | null>(null)
 // 提交目标在打开弹窗时快照；单项为单个生成，多项为批量逐项提交。
 const strmSourceItems = ref<FileSystemItem[]>([])
-const strmOperationContext = ref<FileOperationContextSnapshot | null>(null)
-const createDirectoryOperationContext = ref<FileOperationContextSnapshot | null>(null)
 const strmGenerateLoading = ref(false)
 const isBatchStrmOperation = ref(false)
 
@@ -743,12 +770,11 @@ type BatchFileTargetOperation = 'move' | 'copy'
 const fileTableRef = useTemplateRef<TableInstance>('fileTableRef')
 const batchMode = ref(false)
 const selectedFileItems = ref<FileSystemItem[]>([])
-const batchOperateLoading = ref(false)
 let batchDeleteConfirmationPending = false
+let batchDeleteConfirmationToken = 0
 const showFileTargetDialog = ref(false)
 const fileTargetOperation = ref<BatchFileTargetOperation | null>(null)
 const fileTargetDir = ref<DirInfo | null>(null)
-const fileTargetOperationContext = ref<FileOperationContextSnapshot | null>(null)
 const singleTargetItem = ref<FileSystemItem | null>(null)
 // 目录选择器的来源信息在打开弹窗时快照，关闭弹窗后保持不变：
 // DirectorySelector 监听 sourceType/accountId 变化会重新加载目录，
@@ -779,14 +805,6 @@ const strmSourceInfoText = computed(() => {
   return `${strmSourceItems.value.length} 项`
 })
 
-interface FileOperationContextSnapshot {
-  accountId: number | null
-  parentId: string
-  parentPath: string
-  sourceType: CloudAccount['source_type'] | null
-  contextVersion: number
-}
-
 function setPathItems(items: FileSystemItem[]) {
   pathItems.value = items
   currentPath.value = items.map((item) => item.name).join('/')
@@ -806,57 +824,71 @@ function getSelectedAccount() {
   return selectedAccount.value
 }
 
-function createFileOperationContextSnapshot(): FileOperationContextSnapshot {
+function captureDirectoryMutationContext(): DirectoryMutationSnapshot {
+  return {
+    contextId: directoryContextId,
+    accountId: selectedAccountId.value,
+    parentId: getCurrentParentId(),
+  }
+}
+
+function isDirectoryMutationCurrent(snapshot: DirectoryMutationSnapshot): boolean {
+  return (
+    directoryMutationGate.isCurrent(snapshot.contextId) &&
+    snapshot.accountId === selectedAccountId.value &&
+    snapshot.parentId === getCurrentParentId()
+  )
+}
+
+function invalidateDirectoryContext() {
+  directoryContextId = directoryMutationGate.next()
+  fileOperationContext.invalidate()
+  batchDeleteConfirmationToken += 1
+  batchDeleteConfirmationPending = false
+  batchDeleteToken += 1
+  batchDeleteLoading.value = false
+  fileTargetToken += 1
+  fileTargetLoading.value = false
+}
+
+function startFileOperation(kind: FileDialogKind): FileDialogSnapshot {
   const account = getSelectedAccount()
 
-  return {
+  return fileOperationContext.start({
+    kind,
     accountId: selectedAccountId.value,
     parentId: getCurrentParentId(),
     parentPath: getCurrentParentPath(),
     sourceType: account?.source_type ?? null,
-    contextVersion: fileOperationContext.version.value,
-  }
+  })
 }
 
-function isFileOperationContextCurrent(
-  snapshot: FileOperationContextSnapshot | null,
-): snapshot is FileOperationContextSnapshot {
-  return (
-    isPageActive &&
-    !!snapshot &&
-    snapshot.accountId === selectedAccountId.value &&
-    snapshot.parentId === getCurrentParentId() &&
-    snapshot.contextVersion === fileOperationContext.version.value
+function isCurrentFileOperation(
+  snapshot: FileDialogSnapshot | null | undefined,
+  kind?: FileDialogKind,
+): snapshot is FileDialogSnapshot {
+  return fileOperationContext.isCurrent(
+    snapshot,
+    (current) =>
+      (kind === undefined || current.kind === kind) &&
+      current.accountId === selectedAccountId.value &&
+      current.parentId === getCurrentParentId(),
   )
 }
 
-function isStrmOperationContextCurrent(
-  snapshot: FileOperationContextSnapshot | null,
-): snapshot is FileOperationContextSnapshot {
-  return strmOperationContext.value === snapshot && isFileOperationContextCurrent(snapshot)
-}
-
-function isCreateDirectoryOperationContextCurrent(
-  snapshot: FileOperationContextSnapshot | null,
-): snapshot is FileOperationContextSnapshot {
-  return (
-    createDirectoryOperationContext.value === snapshot && isFileOperationContextCurrent(snapshot)
-  )
-}
-
-function isFileTargetOperationContextCurrent(
-  snapshot: FileOperationContextSnapshot | null,
-): snapshot is FileOperationContextSnapshot {
-  return fileTargetOperationContext.value === snapshot && isFileOperationContextCurrent(snapshot)
-}
+const isFileTargetContextReady = computed(() =>
+  isCurrentFileOperation(fileOperationContext.active.value, 'file-target'),
+)
 
 function resetStrmTargetDialog() {
   showStrmTargetDialog.value = false
   strmSourceItems.value = []
   strmTargetDir.value = null
-  strmOperationContext.value = null
   strmGenerateLoading.value = false
   isBatchStrmOperation.value = false
+  if (fileOperationContext.active.value?.kind === 'strm') {
+    fileOperationContext.finish(fileOperationContext.active.value)
+  }
 }
 
 function handleStrmTargetDialogCancel() {
@@ -864,11 +896,19 @@ function handleStrmTargetDialogCancel() {
   resetStrmTargetDialog()
 }
 
+function handleStrmTargetDialogClosed() {
+  if (!showStrmTargetDialog.value) {
+    resetStrmTargetDialog()
+  }
+}
+
 function resetCreateDirectoryDialog() {
   showCreateDialog.value = false
   createDirName.value = ''
-  createDirectoryOperationContext.value = null
   createLoading.value = false
+  if (fileOperationContext.active.value?.kind === 'create-dir') {
+    fileOperationContext.finish(fileOperationContext.active.value)
+  }
 }
 
 function handleCreateDirectoryDialogCancel() {
@@ -876,17 +916,35 @@ function handleCreateDirectoryDialogCancel() {
   resetCreateDirectoryDialog()
 }
 
+function handleCreateDirectoryDialogClosed() {
+  if (!showCreateDialog.value) {
+    resetCreateDirectoryDialog()
+  }
+}
+
 function resetFileTargetDialog() {
   showFileTargetDialog.value = false
   fileTargetOperation.value = null
   fileTargetDir.value = null
-  fileTargetOperationContext.value = null
   singleTargetItem.value = null
+  if (fileOperationContext.active.value?.kind === 'file-target') {
+    fileOperationContext.finish(fileOperationContext.active.value)
+  }
+  if (fileTargetLoading.value) {
+    fileTargetToken += 1
+    fileTargetLoading.value = false
+  }
 }
 
 function handleFileTargetDialogCancel() {
-  if (batchOperateLoading.value) return
+  if (fileTargetLoading.value) return
   resetFileTargetDialog()
+}
+
+function handleFileTargetDialogClosed() {
+  if (!showFileTargetDialog.value) {
+    resetFileTargetDialog()
+  }
 }
 
 function clearFileSelection() {
@@ -921,10 +979,11 @@ watch(isMobile, () => {
   closeOperationMenu()
   clearFileSelection()
   if (batchDeleteConfirmationPending) {
+    batchDeleteConfirmationToken += 1
     batchDeleteConfirmationPending = false
     ElMessageBox.close()
   }
-  if (!batchOperateLoading.value && !singleTargetItem.value) {
+  if (!fileTargetLoading.value && !singleTargetItem.value) {
     resetFileTargetDialog()
   }
   if (!strmGenerateLoading.value && isBatchStrmOperation.value) {
@@ -933,7 +992,7 @@ watch(isMobile, () => {
 })
 
 function clearFileListForContextSwitch() {
-  fileOperationContext.invalidate()
+  invalidateDirectoryContext()
   fileListRequestGate.invalidate()
   fileListAbortController?.abort()
   fileList.value = []
@@ -964,18 +1023,18 @@ const strmStorePath = computed(() => {
 // const isMobileDevice = computed(() => isMobile())
 
 // 加载网盘账号列表
-async function loadAccountList() {
+async function loadAccountList(): Promise<boolean> {
   const requestId = accountListRequestGate.next()
 
   if (!accountListRequestGate.isCurrent(requestId)) {
-    return
+    return false
   }
 
   try {
     const data = await listAccounts(http)
 
     if (!accountListRequestGate.isCurrent(requestId)) {
-      return
+      return false
     }
 
     accountList.value = data.map((item) => ({
@@ -1006,15 +1065,17 @@ async function loadAccountList() {
       setPathItems([])
       pageStateStore.setPagination('file-manager', 1, pageState.pageSize)
     }
+    return true
   } catch (error) {
     if (!accountListRequestGate.isCurrent(requestId)) {
-      return
+      return false
     }
     notifyHttpError(error, '加载账号列表失败：', {
       publicMessages: accountPublicMessages,
       fallbackMessage: '加载账号列表失败',
     })
     accountList.value = []
+    return false
   }
 }
 
@@ -1050,7 +1111,7 @@ async function loadFileList(options: LoadFileListOptions = {}) {
     return
   }
 
-  if (!selectedAccountId.value) {
+  if (!selectedAccountId.value || !selectedAccount.value?.source_type) {
     fileList.value = []
     total.value = 0
     pageStateStore.setExpandedRowKeys('file-manager', [])
@@ -1059,6 +1120,9 @@ async function loadFileList(options: LoadFileListOptions = {}) {
 
   try {
     await runRefresh(async () => {
+      if (!selectedAccountId.value || !selectedAccount.value?.source_type) {
+        return false
+      }
       if (!(await prepareSort()) || !fileListRequestGate.isCurrent(requestId)) return false
       const requestedSort = { ...sortSelection.value }
       const accountId = selectedAccountId.value
@@ -1274,7 +1338,7 @@ const showFileResult = (
 }
 
 async function handleDeleteItem(item: FileSystemItem) {
-  const operationContext = createFileOperationContextSnapshot()
+  const mutationContext = captureDirectoryMutationContext()
 
   try {
     await ElMessageBox.confirm(
@@ -1287,29 +1351,29 @@ async function handleDeleteItem(item: FileSystemItem) {
       },
     )
 
-    if (!isFileOperationContextCurrent(operationContext)) {
+    if (!isDirectoryMutationCurrent(mutationContext)) {
       return
     }
 
-    if (!operationContext.accountId) {
+    if (!mutationContext.accountId) {
       ElMessage.warning('请先选择网盘账号')
       return
     }
 
     const result = await deleteFile(http, {
-      parent_id: operationContext.parentId,
+      parent_id: mutationContext.parentId,
       file_id: item.id,
-      account_id: operationContext.accountId,
+      account_id: mutationContext.accountId,
     })
 
-    if (!isFileOperationContextCurrent(operationContext)) {
+    if (!isDirectoryMutationCurrent(mutationContext)) {
       return
     }
 
     showFileResult(result, '删除成功')
     await loadFileList({ refresh: true })
   } catch (error) {
-    if (!isFileOperationContextCurrent(operationContext)) {
+    if (!isDirectoryMutationCurrent(mutationContext)) {
       return
     }
 
@@ -1320,7 +1384,7 @@ async function handleDeleteItem(item: FileSystemItem) {
 }
 
 async function handleRenameItem(item: FileSystemItem) {
-  const operationContext = createFileOperationContextSnapshot()
+  const mutationContext = captureDirectoryMutationContext()
   let result: SettingsSaveResult | undefined
 
   try {
@@ -1332,11 +1396,11 @@ async function handleRenameItem(item: FileSystemItem) {
       inputErrorMessage: '请输入新名称',
       beforeClose: async (action, instance, done) => {
         if (instance.confirmButtonLoading) return
-        if (action !== 'confirm' || !isFileOperationContextCurrent(operationContext)) {
+        if (action !== 'confirm' || !isDirectoryMutationCurrent(mutationContext)) {
           done()
           return
         }
-        if (!operationContext.accountId) {
+        if (!mutationContext.accountId) {
           ElMessage.warning('请先选择网盘账号')
           return
         }
@@ -1344,16 +1408,16 @@ async function handleRenameItem(item: FileSystemItem) {
         instance.confirmButtonLoading = true
         try {
           result = await renameFile(http, {
-            parent_id: operationContext.parentId,
+            parent_id: mutationContext.parentId,
             file_id: item.id,
             new_name: instance.inputValue.trim(),
-            account_id: operationContext.accountId,
+            account_id: mutationContext.accountId,
           })
           // 提交期间被拦截的取消动作不能把已完成的写入变成取消结果。
           instance.action = 'confirm'
           done()
         } catch (error) {
-          if (isFileOperationContextCurrent(operationContext)) {
+          if (isDirectoryMutationCurrent(mutationContext)) {
             reportFileError(error, '重命名失败')
           } else {
             done()
@@ -1364,14 +1428,14 @@ async function handleRenameItem(item: FileSystemItem) {
       },
     })
 
-    if (!result || !isFileOperationContextCurrent(operationContext)) {
+    if (!result || !isDirectoryMutationCurrent(mutationContext)) {
       return
     }
 
     showFileResult(result, '重命名成功')
     await loadFileList({ refresh: true })
   } catch (error) {
-    if (!isFileOperationContextCurrent(operationContext)) {
+    if (!isDirectoryMutationCurrent(mutationContext)) {
       return
     }
 
@@ -1383,13 +1447,15 @@ async function handleRenameItem(item: FileSystemItem) {
 
 async function handleBatchDelete() {
   const items = selectedFileItems.value
-  if (items.length === 0) {
+  if (items.length === 0 || batchDeleteLoading.value || fileTargetLoading.value) {
     return
   }
 
-  const operationContext = createFileOperationContextSnapshot()
+  const mutationContext = captureDirectoryMutationContext()
   const folderCount = items.filter((item) => item.is_directory).length
+  const confirmToken = ++batchDeleteConfirmationToken
   let submitted = false
+  let operateToken: number | null = null
 
   try {
     batchDeleteConfirmationPending = true
@@ -1402,35 +1468,49 @@ async function handleBatchDelete() {
         type: 'warning',
       },
     )
-    batchDeleteConfirmationPending = false
+    const isCurrentConfirm = confirmToken === batchDeleteConfirmationToken
+    if (isCurrentConfirm) {
+      batchDeleteConfirmationPending = false
+    }
 
-    if (items !== selectedFileItems.value || !isFileOperationContextCurrent(operationContext)) {
+    if (
+      !isCurrentConfirm ||
+      items !== selectedFileItems.value ||
+      batchDeleteLoading.value ||
+      fileTargetLoading.value ||
+      !isDirectoryMutationCurrent(mutationContext)
+    ) {
       return
     }
 
-    if (!operationContext.accountId) {
+    if (!mutationContext.accountId) {
       ElMessage.warning('请先选择网盘账号')
       return
     }
 
-    batchOperateLoading.value = true
+    operateToken = ++batchDeleteToken
+    batchDeleteLoading.value = true
 
     submitted = true
     const result = await deleteFiles(http, {
-      parent_id: operationContext.parentId,
+      parent_id: mutationContext.parentId,
       file_ids: items.map((item) => item.id),
-      account_id: operationContext.accountId,
+      account_id: mutationContext.accountId,
     })
 
-    if (!isFileOperationContextCurrent(operationContext)) {
+    if (!isDirectoryMutationCurrent(mutationContext)) {
       return
     }
 
     showFileResult(result, `已删除 ${items.length} 项`)
     clearFileSelection()
+    if (operateToken === batchDeleteToken) {
+      batchDeleteToken += 1
+      batchDeleteLoading.value = false
+    }
     await loadFileList({ refresh: true })
   } catch (error) {
-    if (!isFileOperationContextCurrent(operationContext)) {
+    if (!isDirectoryMutationCurrent(mutationContext)) {
       return
     }
 
@@ -1438,33 +1518,40 @@ async function handleBatchDelete() {
       reportFileError(error, '批量删除失败')
       if (submitted) {
         clearFileSelection()
+        if (operateToken === batchDeleteToken) {
+          batchDeleteToken += 1
+          batchDeleteLoading.value = false
+        }
         await loadFileList({ refresh: true })
       }
     }
   } finally {
-    batchDeleteConfirmationPending = false
-    batchOperateLoading.value = false
+    if (confirmToken === batchDeleteConfirmationToken) {
+      batchDeleteConfirmationPending = false
+    }
+    if (operateToken !== null && operateToken === batchDeleteToken) {
+      batchDeleteLoading.value = false
+    }
   }
 }
 
 // 单个和批量 STRM 生成共用目标目录弹窗；提交列表在打开时快照，
 // 弹窗打开期间的选择变化不影响本次提交范围。
 function openStrmTargetDialog(items: FileSystemItem[], isBatch = false) {
-  const operationContext = createFileOperationContextSnapshot()
-  if (!operationContext.accountId) {
+  if (!selectedAccountId.value) {
     ElMessage.warning('请先选择网盘账号')
     return
   }
 
+  startFileOperation('strm')
   strmSourceItems.value = items
   isBatchStrmOperation.value = isBatch
   strmTargetDir.value = null
-  strmOperationContext.value = operationContext
   showStrmTargetDialog.value = true
 }
 
 function openBatchStrmDialog() {
-  if (selectedFileItems.value.length === 0) {
+  if (selectedFileItems.value.length === 0 || batchDeleteLoading.value || fileTargetLoading.value) {
     return
   }
 
@@ -1472,19 +1559,19 @@ function openBatchStrmDialog() {
 }
 
 function openBatchTargetDialog(operation: BatchFileTargetOperation) {
-  if (selectedFileItems.value.length === 0) {
+  if (selectedFileItems.value.length === 0 || batchDeleteLoading.value || fileTargetLoading.value) {
     return
   }
 
-  const operationContext = createFileOperationContextSnapshot()
-  if (!operationContext.accountId || !operationContext.sourceType) {
+  const account = getSelectedAccount()
+  if (!selectedAccountId.value || !account?.source_type) {
     ElMessage.warning('请先选择网盘账号')
     return
   }
 
+  const operationContext = startFileOperation('file-target')
   fileTargetOperation.value = operation
   fileTargetDir.value = null
-  fileTargetOperationContext.value = operationContext
   singleTargetItem.value = null
   fileTargetSourceType.value = operationContext.sourceType ?? ''
   fileTargetAccountId.value = operationContext.accountId ?? 0
@@ -1492,25 +1579,25 @@ function openBatchTargetDialog(operation: BatchFileTargetOperation) {
 }
 
 function openSingleTargetDialog(operation: BatchFileTargetOperation, item: FileSystemItem) {
-  const operationContext = createFileOperationContextSnapshot()
-  if (!operationContext.accountId || !operationContext.sourceType) {
+  const account = getSelectedAccount()
+  if (!selectedAccountId.value || !account?.source_type) {
     ElMessage.warning('请先选择网盘账号')
     return
   }
 
+  const operationContext = startFileOperation('file-target')
   fileTargetOperation.value = operation
   fileTargetDir.value = null
-  fileTargetOperationContext.value = operationContext
   singleTargetItem.value = item
-  fileTargetSourceType.value = operationContext.sourceType
-  fileTargetAccountId.value = operationContext.accountId
+  fileTargetSourceType.value = operationContext.sourceType ?? ''
+  fileTargetAccountId.value = operationContext.accountId ?? 0
   showFileTargetDialog.value = true
 }
 
 async function confirmFileRootTargetOperation() {
   if (
-    batchOperateLoading.value ||
-    !isFileTargetOperationContextCurrent(fileTargetOperationContext.value)
+    fileTargetLoading.value ||
+    !isCurrentFileOperation(fileOperationContext.active.value, 'file-target')
   ) {
     return
   }
@@ -1524,7 +1611,7 @@ async function confirmFileRootTargetOperation() {
 }
 
 async function confirmFileTargetOperation() {
-  if (batchOperateLoading.value) {
+  if (fileTargetLoading.value) {
     return
   }
 
@@ -1535,8 +1622,8 @@ async function confirmFileTargetOperation() {
     return
   }
 
-  const operationContext = fileTargetOperationContext.value
-  if (!isFileTargetOperationContextCurrent(operationContext)) {
+  const operationContext = fileOperationContext.active.value
+  if (!isCurrentFileOperation(operationContext, 'file-target')) {
     resetFileTargetDialog()
     return
   }
@@ -1548,8 +1635,9 @@ async function confirmFileTargetOperation() {
 
   const isSingleOperation = singleTargetItem.value !== null
   const items = isSingleOperation ? [singleTargetItem.value!] : selectedFileItems.value
+  const operateToken = ++fileTargetToken
   try {
-    batchOperateLoading.value = true
+    fileTargetLoading.value = true
 
     const payload = {
       parent_id: operationContext.parentId,
@@ -1560,7 +1648,7 @@ async function confirmFileTargetOperation() {
     const result =
       operation === 'move' ? await moveFiles(http, payload) : await copyFiles(http, payload)
 
-    if (!isFileTargetOperationContextCurrent(operationContext)) {
+    if (!isCurrentFileOperation(operationContext, 'file-target')) {
       return
     }
 
@@ -1579,44 +1667,51 @@ async function confirmFileTargetOperation() {
       showFileResult(result, operation === 'move' ? '移动成功' : '复制成功')
     }
     resetFileTargetDialog()
+    if (operateToken === fileTargetToken) {
+      fileTargetToken += 1
+      fileTargetLoading.value = false
+    }
     if (!isSingleOperation) {
       clearFileSelection()
     }
     await loadFileList({ refresh: true })
   } catch (error) {
-    if (!isFileTargetOperationContextCurrent(operationContext)) {
+    if (!isCurrentFileOperation(operationContext, 'file-target')) {
       return
     }
 
     reportFileError(error, operation === 'move' ? '移动失败' : '复制失败')
     resetFileTargetDialog()
+    if (operateToken === fileTargetToken) {
+      fileTargetToken += 1
+      fileTargetLoading.value = false
+    }
     clearFileSelection()
     await loadFileList({ refresh: true })
   } finally {
-    // 成功路径会先 resetFileTargetDialog 清掉上下文，这里必须无条件复位，
-    // 否则 batchOperateLoading 卡在 true 导致批量操作栏按钮全部禁用。
-    batchOperateLoading.value = false
+    if (operateToken === fileTargetToken) {
+      fileTargetLoading.value = false
+    }
   }
 }
 
 function openCreateDialog() {
-  const operationContext = createFileOperationContextSnapshot()
-
-  if (!operationContext.accountId || !operationContext.sourceType) {
+  const account = getSelectedAccount()
+  if (!selectedAccountId.value || !account?.source_type) {
     ElMessage.warning('请先选择网盘账号')
     return
   }
 
+  startFileOperation('create-dir')
   createDirName.value = ''
-  createDirectoryOperationContext.value = operationContext
   showCreateDialog.value = true
 }
 
 async function handleCreateDirectory() {
   if (createLoading.value || !createDialogRef.value) return
 
-  const operationContext = createDirectoryOperationContext.value
-  if (!isCreateDirectoryOperationContextCurrent(operationContext)) {
+  const operationContext = fileOperationContext.active.value
+  if (!isCurrentFileOperation(operationContext, 'create-dir')) {
     resetCreateDirectoryDialog()
     return
   }
@@ -1631,7 +1726,7 @@ async function handleCreateDirectory() {
     const validated = await createDialogRef.value.validate()
     if (!validated) return
 
-    if (!isCreateDirectoryOperationContextCurrent(operationContext)) {
+    if (!isCurrentFileOperation(operationContext, 'create-dir')) {
       return
     }
 
@@ -1643,7 +1738,7 @@ async function handleCreateDirectory() {
       account_id: operationContext.accountId,
     })
 
-    if (!isCreateDirectoryOperationContextCurrent(operationContext)) {
+    if (!isCurrentFileOperation(operationContext, 'create-dir')) {
       return
     }
 
@@ -1651,13 +1746,13 @@ async function handleCreateDirectory() {
     resetCreateDirectoryDialog()
     await loadFileList({ refresh: true })
   } catch (error) {
-    if (!isCreateDirectoryOperationContextCurrent(operationContext)) {
+    if (!isCurrentFileOperation(operationContext, 'create-dir')) {
       return
     }
 
     reportFileError(error, '创建文件夹失败')
   } finally {
-    if (createDirectoryOperationContext.value === operationContext) {
+    if (isCurrentFileOperation(operationContext, 'create-dir')) {
       createLoading.value = false
     }
   }
@@ -1672,8 +1767,8 @@ async function confirmStrmGenerate() {
     return
   }
 
-  const operationContext = strmOperationContext.value
-  if (!isStrmOperationContextCurrent(operationContext)) {
+  const operationContext = fileOperationContext.active.value
+  if (!isCurrentFileOperation(operationContext, 'strm')) {
     resetStrmTargetDialog()
     return
   }
@@ -1692,7 +1787,7 @@ async function confirmStrmGenerate() {
     let firstError: unknown = null
     for (const item of items) {
       // 提交期间目录或账号被切换时中止剩余提交，避免向新上下文误发任务
-      if (!isStrmOperationContextCurrent(operationContext)) {
+      if (!isCurrentFileOperation(operationContext, 'strm')) {
         return
       }
 
@@ -1704,14 +1799,14 @@ async function confirmStrmGenerate() {
         })
         results.push(result)
       } catch (error) {
-        if (!isStrmOperationContextCurrent(operationContext)) {
+        if (!isCurrentFileOperation(operationContext, 'strm')) {
           return
         }
         firstError ??= error
       }
     }
 
-    if (!isStrmOperationContextCurrent(operationContext)) {
+    if (!isCurrentFileOperation(operationContext, 'strm')) {
       return
     }
 
@@ -1746,7 +1841,7 @@ async function confirmStrmGenerate() {
     // 全部失败时保留弹窗和已选目标目录，便于修正后重试，与单个提交一致
     reportFileError(firstError, items.length > 1 ? '批量 STRM 生成失败' : 'STRM 生成失败')
   } finally {
-    if (strmOperationContext.value === operationContext) {
+    if (isCurrentFileOperation(operationContext, 'strm')) {
       strmGenerateLoading.value = false
     }
   }
@@ -1757,11 +1852,12 @@ async function activateFileManagerPage() {
     return
   }
   isPageActive = true
-  await loadAccountList()
+  directoryContextId = directoryMutationGate.next()
+  const loaded = await loadAccountList()
   if (!isPageActive) {
     return
   }
-  if (!selectedAccountId.value) {
+  if (!loaded || !selectedAccountId.value || !selectedAccount.value?.source_type) {
     cancelPendingRestore()
     return
   }
@@ -1772,6 +1868,7 @@ function deactivateFileManagerPage() {
   isPageActive = false
   pendingFileListRefresh.value = null
   fileListAbortController?.abort()
+  invalidateDirectoryContext()
   clearFileSelection()
 }
 
@@ -1781,6 +1878,8 @@ onMounted(activateFileManagerPage)
 onActivated(activateFileManagerPage)
 
 onDeactivated(deactivateFileManagerPage)
+
+onBeforeUnmount(invalidateDirectoryContext)
 
 onUnmounted(deactivateFileManagerPage)
 </script>

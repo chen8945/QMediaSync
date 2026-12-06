@@ -11,7 +11,6 @@ const props = defineProps<{
   serverType: MediaServerType
   productName: string
   disabled: boolean
-  active: boolean
 }>()
 const auth = defineModel<number>('auth', { required: true })
 const notification = defineModel<number>('notification', { required: true })

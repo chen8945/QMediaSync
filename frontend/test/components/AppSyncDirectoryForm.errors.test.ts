@@ -658,4 +658,104 @@ describe('同步目录表单错误行为', () => {
     await flushPromises()
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
+
+  it('编辑模式首帧即识别编辑态并并行加载版本与目录详情，版本晚到后同步更新路径格式', async () => {
+    const versionPending = createDeferred<unknown>()
+    const dirPending = createDeferred<unknown>()
+    const requestedUrls: string[] = []
+    const adapter = vi.fn(async (config) => {
+      requestedUrls.push(config.url)
+      let responseBody: unknown = { status: 200, data: { list: [] } }
+      if (config.url.endsWith('/version')) responseBody = await versionPending.promise
+      else if (config.url.endsWith('/sync/path/12')) responseBody = await dirPending.promise
+      return {
+        config,
+        status: (responseBody as { status: number }).status,
+        statusText: 'OK',
+        headers: {},
+        data: responseBody,
+      }
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/sync-directory/:id', component: { template: '<div />' } },
+        { path: '/sync-directories', name: 'sync-directories', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/sync-directory/12')
+    await router.isReady()
+
+    const wrapper = mount(AppSyncDirectoryForm, {
+      global: {
+        plugins: [router],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: { PageHeader: true, DirectorySelector: SelectorStub, ElDialog: DialogStub },
+      },
+    })
+    await nextTick()
+
+    // 首帧即处于编辑模式，不闪现新增专用字段，且并行发起 /version 与 /sync/path/12
+    expect(wrapper.text()).not.toContain('同步源类型')
+    const saveBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '保存修改')!
+    expect(saveBtn).toBeDefined()
+    expect(saveBtn.attributes('disabled')).toBeDefined()
+    expect(requestedUrls.some((url) => url.endsWith('/version'))).toBe(true)
+    expect(requestedUrls.some((url) => url.endsWith('/sync/path/12'))).toBe(true)
+
+    dirPending.resolve({ status: 200, data: { ...directory, local_path: 'D:\\strm' } })
+    await flushPromises()
+    expect((field(wrapper, 'STRM 存放目录').get('input').element as HTMLInputElement).value).toBe(
+      'D:\\strm//remote',
+    )
+
+    versionPending.resolve({
+      status: 200,
+      data: { version: 'v1', date: '', isWindows: true, isRelease: false },
+    })
+    await flushPromises()
+    expect((field(wrapper, 'STRM 存放目录').get('input').element as HTMLInputElement).value).toBe(
+      'D:\\strm\\remote',
+    )
+    expect(saveBtn.attributes('disabled')).toBeUndefined()
+  })
+
+  it('编辑详情加载失败锁定表单并展示页面内重试按钮，重试成功后解锁并可保存', async () => {
+    const { wrapper, getReply, saveReply, submit } = await mountForm(
+      true,
+      failure('REQUEST_ORIGIN_INVALID'),
+    )
+    const saveBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '保存修改')!
+    expect(wrapper.get('.el-alert--error').text()).toContain('访问地址校验失败')
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(saveBtn.attributes('disabled')).toBeDefined()
+    expect(field(wrapper, '来源路径').get('button').attributes('disabled')).toBeDefined()
+    expect(
+      field(wrapper, '自定义设置').get('input[role="switch"]').attributes('disabled'),
+    ).toBeDefined()
+
+    // 点击重新加载目录后恢复正常
+    getReply.mockResolvedValueOnce({ status: 200, data: directory })
+    const retryBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '重新加载目录')!
+    expect(retryBtn.attributes('disabled')).toBeUndefined()
+    await retryBtn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.el-alert--error').exists()).toBe(false)
+    expect(saveBtn.attributes('disabled')).toBeUndefined()
+    expect(field(wrapper, '来源路径').get('button').attributes('disabled')).toBeUndefined()
+    await submit()
+    expect(saveReply).toHaveBeenCalledOnce()
+
+    // 规则加载失败时，保存守卫先于表单必填校验拦截
+    const rulesFailed = await mountForm(true, undefined, failure('REQUEST_ORIGIN_INVALID'), {
+      ...directory,
+      local_path: '',
+    })
+    vi.mocked(ElMessage.error).mockClear()
+    await rulesFailed.submit()
+    expect(rulesFailed.saveReply).not.toHaveBeenCalled()
+    expect(ElMessage.error).toHaveBeenCalledWith('目录监控上传规则加载失败，请刷新或重试后再保存')
+    expect(rulesFailed.wrapper.text()).not.toContain('请选择目标目录')
+  })
 })

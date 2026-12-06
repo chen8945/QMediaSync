@@ -9,7 +9,7 @@
       class="backup-notice-alert"
     />
 
-    <el-form :model="configForm" hide-required-asterisk class="backup-form">
+    <el-form :model="configForm" hide-required-asterisk class="backup-form" @submit.prevent>
       <SettingSection title="自动备份策略" description="控制定时备份计划及历史备份的保留上限">
         <SettingRow
           label="启用自动备份"
@@ -121,22 +121,13 @@
 </template>
 
 <script setup lang="ts">
-import {
-  ref,
-  reactive,
-  onBeforeUnmount,
-  onDeactivated,
-  onMounted,
-  watch,
-  shallowRef,
-  useTemplateRef,
-} from 'vue'
+import { ref, reactive, onMounted, shallowRef, useTemplateRef } from 'vue'
 import { Check } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import * as backupAPI from '@/api/backup'
-import { fetchCronTimes, systemSettingsPublicMessages } from '@/api/systemSettings'
-import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { systemSettingsPublicMessages } from '@/api/systemSettings'
+import { useCronPreview } from '@/composables/useCronPreview'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
@@ -148,10 +139,9 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import type { SettingsFeedback } from '@/utils/settingsFeedback'
+import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 
 const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['backup-settings'])
-const cronRequestGate = useActiveRequestGate()
 const http = useHttpClient()
 const { isMobile } = useDeviceType()
 
@@ -167,12 +157,22 @@ const configLoading = ref(false)
 const configLoaded = ref(false)
 const configSaving = ref(false)
 const cronSelectorRef = useTemplateRef<InstanceType<typeof CronSelector>>('cronSelectorRef')
-const cronTimes = ref<(string | number)[]>([])
-const cronTimesLoading = ref(false)
-const cronError = ref('')
 const backupCustomCron = shallowRef('')
 const loadError = ref<SettingsFeedback | null>(null)
-let cronTimer: ReturnType<typeof setTimeout> | undefined
+const backupErrorMessages = { ...backupAPI.backupPublicMessages, ...systemSettingsPublicMessages }
+const {
+  cronTimes,
+  cronTimesLoading,
+  cronError,
+  refresh: loadCronTimes,
+} = useCronPreview({
+  http,
+  expression: () => configForm.backup_cron,
+  enabled: configLoaded,
+  debounceMs: 300,
+  fallbackMessage: '查询 Cron 执行时间失败',
+  publicMessages: backupErrorMessages,
+})
 const {
   isDirty,
   markSaved,
@@ -185,8 +185,6 @@ const {
     cronSelectorRef.value?.syncFromModel?.(snapshot.backup_cron)
   },
 })
-
-const backupErrorMessages = { ...backupAPI.backupPublicMessages, ...systemSettingsPublicMessages }
 
 const loadBackupConfig = async () => {
   if (configLoading.value) return
@@ -241,17 +239,11 @@ const saveConfig = async () => {
     if (!isActive()) return
     markSaved(savedSnapshot)
     notify(
-      result.warnings.length
-        ? {
-            title: '配置已保存，尚未完全生效',
-            type: 'warning',
-            description: [result.message?.trim(), ...result.warnings].filter(Boolean).join('；'),
-          }
-        : {
-            title: '保存成功',
-            type: 'success',
-            description: result.message?.trim() || '备份配置保存成功',
-          },
+      buildSettingsSaveFeedback(result, {
+        successTitle: '保存成功',
+        warningTitle: '配置已保存，尚未完全生效',
+        fallbackMessage: '备份配置保存成功',
+      }),
     )
     await loadCronTimes()
   } catch (error: unknown) {
@@ -269,64 +261,8 @@ const saveConfig = async () => {
   }
 }
 
-const loadCronTimes = async () => {
-  if (!isActive()) return
-  clearTimeout(cronTimer)
-  const requestId = cronRequestGate.next()
-  cronError.value = ''
-  const expression = configForm.backup_cron.trim()
-  if (!expression) {
-    cronTimes.value = []
-    cronTimesLoading.value = false
-    return
-  }
-
-  try {
-    cronTimesLoading.value = true
-    const times = await fetchCronTimes(http, expression)
-    if (!cronRequestGate.isCurrent(requestId)) return
-    cronTimes.value = times
-  } catch (error) {
-    if (!cronRequestGate.isCurrent(requestId)) return
-    cronTimes.value = []
-    const parsed = parseHttpError(error, {
-      fallbackMessage: '查询 Cron 执行时间失败',
-      publicMessages: backupErrorMessages,
-    })
-    if (!parsed.shouldNotify) return
-    console.error('查询 Cron 执行时间失败', parsed.diagnostics)
-    cronError.value = parsed.message
-  } finally {
-    if (cronRequestGate.isCurrent(requestId)) cronTimesLoading.value = false
-  }
-}
-
-watch(
-  () => configForm.backup_cron,
-  (newCron) => {
-    cronRequestGate.invalidate()
-    clearTimeout(cronTimer)
-    cronTimes.value = []
-    cronError.value = ''
-    cronTimesLoading.value = false
-    if (configLoaded.value && newCron.trim()) {
-      cronTimer = setTimeout(() => void loadCronTimes(), 300)
-    }
-  },
-  { flush: 'sync' },
-)
-
 onMounted(() => {
   loadBackupConfig()
-})
-
-onDeactivated(() => {
-  clearTimeout(cronTimer)
-  cronTimesLoading.value = false
-})
-
-onBeforeUnmount(() => {
-  clearTimeout(cronTimer)
 })
 </script>
 

@@ -1,4 +1,5 @@
 import { ElNotification, type NotificationHandle } from 'element-plus'
+import type { SettingsSaveResult } from '@/api/types'
 import { registerSettingsFeedbackCloser } from '@/utils/settingsFeedbackRegistry'
 
 export interface SettingsFeedback {
@@ -10,6 +11,46 @@ export interface SettingsFeedback {
 export interface SettingsNotificationOptions {
   scope?: string
   duration?: number
+}
+
+export interface SettingsSaveFeedbackOptions {
+  successTitle: string
+  warningTitle?: string
+  fallbackMessage: string
+  /** 当服务端未返回 message 但存在 warnings 时，是否在警告前拼接 fallbackMessage（默认 false）。 */
+  includeFallbackWithWarnings?: boolean
+}
+
+const DEFAULT_SAVE_WARNING_TITLE = '设置已保存，尚未完全生效'
+
+/**
+ * 将 `SettingsSaveResult` 转换为 `SettingsFeedback`。
+ *
+ * 存在警告时返回 `type: 'warning'`，标题优先使用 `warningTitle`（默认 `'设置已保存，尚未完全生效'`），
+ * 描述按 `；` 拼接服务端 `message`（可选回退 `fallbackMessage`）与 `warnings`；
+ * 无警告时返回 `type: 'success'`，描述优先使用服务端非空 `message`，缺省回退 `fallbackMessage`。
+ */
+export function buildSettingsSaveFeedback(
+  result: Pick<SettingsSaveResult, 'message' | 'warnings'>,
+  options: SettingsSaveFeedbackOptions,
+): SettingsFeedback {
+  const serverMessage = result.message?.trim()
+  if (result.warnings.length > 0) {
+    const leadMessage = options.includeFallbackWithWarnings
+      ? serverMessage || options.fallbackMessage
+      : serverMessage
+    return {
+      title: options.warningTitle ?? DEFAULT_SAVE_WARNING_TITLE,
+      type: 'warning',
+      description:
+        [leadMessage, ...result.warnings].filter(Boolean).join('；') || options.fallbackMessage,
+    }
+  }
+  return {
+    title: options.successTitle,
+    type: 'success',
+    description: serverMessage || options.fallbackMessage,
+  }
 }
 
 export const SHORT_SUCCESS_DURATION_MS = 3500

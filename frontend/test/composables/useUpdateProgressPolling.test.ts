@@ -643,4 +643,198 @@ describe('useUpdate 请求失败', () => {
 
     wrapper.unmount()
   })
+
+  it('startingUpdate 跟踪启动请求在途态，cancelling 互斥阻止并发重复取消并在失败后释放', async () => {
+    const { update, wrapper } = await mountUpdate()
+    const startPending = deferred<{ status: number; data: { status: number; data: null } }>()
+    postMock.mockReturnValueOnce(startPending.promise)
+
+    const startPromise = update.updateToVersion('v-next')
+    expect(update.startingUpdate.value).toBe(true)
+    startPending.resolve({ status: 200, data: { status: 200, data: null } })
+    await startPromise
+    await flushPromises()
+    expect(update.startingUpdate.value).toBe(false)
+
+    postMock.mockClear()
+    const cancelPending = deferred<{ status: number; data: { status: number; data: null } }>()
+    postMock.mockReturnValueOnce(cancelPending.promise)
+
+    const firstCancel = update.cancelUpdate()
+    expect(update.cancelling.value).toBe(true)
+    const duplicateCancel = update.cancelUpdate()
+    await duplicateCancel
+    expect(postMock).toHaveBeenCalledTimes(1)
+
+    cancelPending.reject(originFailure())
+    await firstCancel
+    expect(update.cancelling.value).toBe(false)
+    expect(update.isUpdating.value).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it.each(['cancelled', 'failed'] as const)(
+    'v1 取消在途时轮询先观察到 %s 复位，启动 v2 不残留 cancelling 锁定且 v1 晚到 finally 不解除 v2 取消锁',
+    async (terminalStatus) => {
+      const { update, wrapper } = await mountUpdate()
+      getMock.mockResolvedValue({
+        status: 200,
+        data: { status: 200, data: { status: 'downloading', progress: 20 } },
+      })
+      await update.updateToVersion('v1')
+      await flushPromises()
+
+      const v1CancelPending = deferred<{ status: number; data: { status: number; data: null } }>()
+      postMock.mockReturnValueOnce(v1CancelPending.promise)
+      const v1Cancel = update.cancelUpdate()
+      expect(update.cancelling.value).toBe(true)
+
+      getMock.mockResolvedValueOnce({
+        status: 200,
+        data: { status: 200, data: { status: terminalStatus, progress: 20 } },
+      })
+      await vi.advanceTimersByTimeAsync(1000)
+      await flushPromises()
+      expect(update.isUpdating.value).toBe(false)
+      expect(update.cancelling.value).toBe(false)
+
+      await update.updateToVersion('v2')
+      await flushPromises()
+      expect(update.isUpdating.value).toBe(true)
+      expect(update.updatingVersion.value).toBe('v2')
+      expect(update.cancelling.value).toBe(false)
+
+      postMock.mockClear()
+      vi.mocked(ElMessage.error).mockClear()
+      vi.mocked(ElMessage.success).mockClear()
+      const v2CancelPending = deferred<{ status: number; data: { status: number; data: null } }>()
+      postMock.mockReturnValueOnce(v2CancelPending.promise)
+      const v2Cancel = update.cancelUpdate()
+      expect(update.cancelling.value).toBe(true)
+      expect(postMock).toHaveBeenCalledTimes(1)
+
+      if (terminalStatus === 'cancelled') {
+        v1CancelPending.resolve({ status: 200, data: { status: 200, data: null } })
+      } else {
+        v1CancelPending.reject(originFailure())
+      }
+      await v1Cancel
+      await flushPromises()
+
+      expect(update.isUpdating.value).toBe(true)
+      expect(update.updatingVersion.value).toBe('v2')
+      expect(update.cancelling.value).toBe(true)
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(ElMessage.success).not.toHaveBeenCalled()
+
+      await update.cancelUpdate()
+      expect(postMock).toHaveBeenCalledTimes(1)
+
+      v2CancelPending.resolve({ status: 200, data: { status: 200, data: null } })
+      await v2Cancel
+      expect(update.isUpdating.value).toBe(false)
+      expect(update.cancelling.value).toBe(false)
+      expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith('已取消更新')
+
+      wrapper.unmount()
+    },
+  )
+
+  it.each([
+    ['idle-mismatch', 'success'],
+    ['idle-mismatch', 'failure'],
+    ['application-error', 'success'],
+    ['application-error', 'failure'],
+  ] as const)(
+    '延迟重置错误分支（%s）发生时立即失效在途取消（%s），不弹出冲突提示也不覆盖 2 秒复位',
+    async (branch, cancelOutcome) => {
+      const { update, wrapper } = await mountUpdate()
+      getMock.mockResolvedValue({
+        status: 200,
+        data: { status: 200, data: { status: 'downloading', progress: 40 } },
+      })
+      await update.updateToVersion('v-next')
+      await flushPromises()
+      expect(update.isUpdating.value).toBe(true)
+      expect(update.updateProgress.value.status).toBe('downloading')
+
+      const cancelPending = deferred<{ status: number; data: { status: number; data: null } }>()
+      postMock.mockReturnValueOnce(cancelPending.promise)
+      const cancelPromise = update.cancelUpdate()
+      expect(update.cancelling.value).toBe(true)
+
+      getMock.mockImplementation(async (url: string) => {
+        if (url.includes('/update/last')) return { status: 200, data: { status: 200, data: [] } }
+        if (branch === 'idle-mismatch') {
+          return url.endsWith('/version')
+            ? {
+                status: 200,
+                data: {
+                  status: 200,
+                  data: { version: 'v-old', date: '', isWindows: false, isRelease: true },
+                },
+              }
+            : { status: 200, data: { status: 200, data: { status: 'idle', progress: 40 } } }
+        }
+        return {
+          status: 400,
+          data: {
+            status: 400,
+            data: null,
+            message: '更新状态查询被拒绝',
+            error_code: 'INVALID_REQUEST',
+            instance: '/request-errors/aaaaaaaaaaaaaaaaaaaaaaaa',
+          },
+        }
+      })
+
+      await vi.advanceTimersByTimeAsync(1000)
+      await flushPromises()
+
+      expect(update.cancelling.value).toBe(false)
+      expect(update.isUpdating.value).toBe(true)
+      expect(update.updatingVersion.value).toBe('v-next')
+      if (branch === 'application-error') {
+        expect(update.updateProgress.value.status).toBe('')
+        expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('更新状态查询被拒绝')
+      } else {
+        expect(update.updateProgress.value.status).toBe('idle')
+        expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
+          '更新未生效，请查看服务日志或手动下载安装',
+        )
+      }
+
+      getMock.mockClear()
+      await vi.advanceTimersByTimeAsync(500)
+      if (cancelOutcome === 'success') {
+        cancelPending.resolve({ status: 200, data: { status: 200, data: null } })
+      } else {
+        cancelPending.reject(originFailure())
+      }
+      await cancelPromise
+      await flushPromises()
+
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(ElMessage.error).toHaveBeenCalledTimes(1)
+      expect(update.isUpdating.value).toBe(true)
+      expect(update.cancelling.value).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1000)
+      await flushPromises()
+      expect(update.isUpdating.value).toBe(true)
+      expect(getMock).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+      expect(update.isUpdating.value).toBe(false)
+      expect(update.updatingVersion.value).toBe('')
+      expect(getMock.mock.calls.some(([url]) => String(url).includes('/update/progress'))).toBe(
+        false,
+      )
+      expect(getMock.mock.calls.some(([url]) => String(url).includes('/update/last'))).toBe(true)
+
+      wrapper.unmount()
+    },
+  )
 })

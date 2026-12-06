@@ -620,6 +620,63 @@ describe('云盘账号请求失败', () => {
     await flushPromises()
     expect(editDialog.props('modelValue')).toBe(false)
   })
+
+  it.each([
+    {
+      label: '内置 115 应用',
+      row: {
+        ...account,
+        auth_source_type: 'built_in_appid' as const,
+        auth_provider: 'official_pkce' as const,
+        app_id: '100197849',
+        app_id_name: 'QMediaSync',
+      },
+      editable: false,
+    },
+    {
+      label: '第三方 115 应用',
+      row: {
+        ...account,
+        auth_source_type: 'third_party_service' as const,
+        auth_provider: 'moviepilot' as const,
+        app_id: 'moviepilot',
+        app_id_name: 'MoviePilot',
+      },
+      editable: false,
+    },
+    {
+      label: '自定义 115 应用',
+      row: {
+        ...account,
+        auth_source_type: 'custom_appid' as const,
+        auth_provider: 'official_pkce' as const,
+        app_id: '999999',
+        app_id_name: '自建应用',
+      },
+      editable: true,
+    },
+  ])('编辑 $label 时按 auth_source_type 控制应用名展示与提交', async ({ row, editable }) => {
+    const transport = createHTTP(() => success(), [row])
+    const wrapper = await mountPage(transport)
+    await click(wrapper, '编辑账号')
+    const editDialog = dialog(wrapper, '编辑账号')
+
+    const appNameInput = editDialog.find('input[placeholder="请输入应用名，可留空"]')
+    expect(appNameInput.exists()).toBe(editable)
+
+    if (editable) {
+      await appNameInput.setValue('更新后的自建应用')
+    }
+    await click(editDialog, '确定')
+
+    const payload = JSON.parse(transport.calls('/api/account/update')[0]!.data)
+    if (editable) {
+      expect(payload).toEqual({ id: row.id, name: row.name, app_id_name: '更新后的自建应用' })
+    } else {
+      expect(payload).toEqual({ id: row.id, name: row.name })
+      expect(payload).not.toHaveProperty('app_id_name')
+    }
+  })
 })
 
 describe('网盘状态请求和列表生命周期', () => {
@@ -835,6 +892,46 @@ describe('网盘状态请求和列表生命周期', () => {
     expect(transport.calls('/api/115/status')).toHaveLength(0)
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
+  })
+
+  it('并发加载账号列表时拒绝过期响应，不覆写最新列表或提前结束加载', async () => {
+    const staleList = deferred<Reply>()
+    const latestList = deferred<Reply>()
+    let listCall = 0
+    const transport = createHTTP()
+    transport.request.mockImplementation(async (config) => {
+      if (config.url === '/api/account/list') {
+        listCall += 1
+        const reply =
+          listCall === 1
+            ? success([account])
+            : listCall === 2
+              ? await staleList.promise
+              : await latestList.promise
+        return { ...reply, config, headers: {}, statusText: '' }
+      }
+      return { ...success(), config, headers: {}, statusText: '' }
+    })
+
+    const wrapper = await mountPage(transport)
+    // 连续触发两次并发 loadAccounts（第二次覆盖第一次）
+    wrapper.getComponent(V115AuthorizationDialog).vm.$emit('confirmed')
+    wrapper.getComponent(V115AuthorizationDialog).vm.$emit('confirmed')
+    await flushPromises()
+    expect(transport.calls('/api/account/list')).toHaveLength(3)
+    expect(wrapper.find('.loading-state').exists()).toBe(true)
+
+    // 旧请求先返回：不得覆写列表也不得提前清除 loading
+    staleList.resolve(success([{ ...account, id: 100, name: '过期账号' }]))
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('过期账号')
+    expect(wrapper.find('.loading-state').exists()).toBe(true)
+
+    // 最新请求返回：更新列表并结束 loading
+    latestList.resolve(success([{ ...account, id: 101, name: '最新账号' }]))
+    await flushPromises()
+    expect(wrapper.text()).toContain('最新账号')
+    expect(wrapper.find('.loading-state').exists()).toBe(false)
   })
 })
 
@@ -1500,4 +1597,165 @@ describe('云盘 OAuth 请求和生命周期', () => {
       expect(console.error).not.toHaveBeenCalled()
     },
   )
+
+  it('在途获取 115 OAuth 地址期间离开页面会用当前变更账号 ID 取消会话且不误用旧二维码账号', async () => {
+    const qrAccount: CloudAccount = {
+      ...account,
+      id: 10,
+      name: '二维码账号',
+      auth_source_type: 'built_in_appid',
+      auth_provider: 'official_pkce',
+      app_id: '100197849',
+    }
+    const oauthAccount: CloudAccount = {
+      ...account,
+      id: 42,
+      name: 'OAuth 账号',
+    }
+    const pendingOAuthUrl = deferred<Reply>()
+    const transport = createHTTP(
+      (config) => {
+        if (config.url?.endsWith('/prepare'))
+          return success({ authorization_id: 'in-flight-url-id', expires_in: 600 })
+        if (config.url?.endsWith('/oauth-url')) return pendingOAuthUrl.promise
+        return success()
+      },
+      [qrAccount, oauthAccount],
+    )
+    const wrapper = await mountPage(transport)
+
+    // 先打开并关闭账号 10 的二维码弹窗，确保关闭后不会残留旧账号引用
+    const qrAuthBtn = wrapper
+      .findAll('.account-card')[0]!
+      .findAll('button')
+      .find((b) => b.text() === '授权')!
+    await qrAuthBtn.trigger('click')
+    await flushPromises()
+    wrapper.getComponent(V115AuthorizationDialog).vm.$emit('update:visible', false)
+    await flushPromises()
+
+    // 对账号 42 发起更换授权（OAuth），在 fetchV115OAuthURL 在途时卸载页面
+    const changeBtn = wrapper
+      .findAll('.account-card')[1]!
+      .findAll('button')
+      .find((b) => b.text() === '更换授权')!
+    await changeBtn.trigger('click')
+    await flushPromises()
+    wrapper.getComponent(V115AuthorizationChangeDialog).vm.$emit('confirmed', replacement)
+    wrapper.getComponent(V115AuthorizationChangeDialog).vm.$emit('update:visible', false)
+    await flushPromises()
+
+    expect(transport.calls('/api/115/oauth-url')).toHaveLength(1)
+    wrapper.unmount()
+    await flushPromises()
+
+    expect(transport.calls('/api/account/authorization/cancel')).toHaveLength(1)
+    expect(JSON.parse(transport.calls('/api/account/authorization/cancel')[0]!.data)).toEqual({
+      account_id: 42,
+      authorization_id: 'in-flight-url-id',
+    })
+    expect(loadPendingV115Authorization()).toBeNull()
+
+    // 迟到的 oauth-url 响应既不弹窗也不重复取消
+    pendingOAuthUrl.resolve(oauthURL)
+    await flushPromises()
+    expect(window.open).not.toHaveBeenCalled()
+    expect(transport.calls('/api/account/authorization/cancel')).toHaveLength(1)
+  })
+
+  it('原账号已删除返回 404 时清理陈旧暂存会话，并继续确认无 authorization_id 的普通 OAuth 回调', async () => {
+    vi.useFakeTimers()
+    window.history.replaceState({}, '', '/?account_id=42&source=baidupan&token_data=baidu-token')
+    savePendingV115Authorization({ accountId: 99, authorizationId: 'deleted-account-session' })
+
+    const transport = createHTTP((config) => {
+      if (config.url?.endsWith('/cancel'))
+        return failure('账号 ID 不存在', 404, 'ACCOUNT_NOT_FOUND')
+      return success()
+    })
+    await mountPage(transport)
+
+    expect(transport.calls('/api/account/authorization/cancel')).toHaveLength(1)
+    expect(JSON.parse(transport.calls('/api/account/authorization/cancel')[0]!.data)).toEqual({
+      account_id: 99,
+      authorization_id: 'deleted-account-session',
+    })
+    expect(loadPendingV115Authorization()).toBeNull()
+    expect(transport.calls('/api/baidupan/oauth-confirm')).toHaveLength(1)
+    expect(JSON.parse(transport.calls('/api/baidupan/oauth-confirm')[0]!.data)).toEqual({
+      account_id: 42,
+      data: 'baidu-token',
+    })
+    expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith({
+      message: '授权成功，2 秒后将自动刷新页面',
+      duration: 2000,
+    })
+    expect(console.error).not.toHaveBeenCalled()
+  })
+
+  it('轮询 OAuth 置空弹窗 opener、支持拦截提示与页面内「取消授权」中止流程', async () => {
+    vi.useFakeTimers()
+    const popup = { opener: window as Window | null }
+    vi.mocked(window.open).mockReturnValueOnce(popup as unknown as Window)
+
+    const transport = createHTTP((config) => {
+      if (config.url?.endsWith('/prepare'))
+        return success({ authorization_id: 'poll-cancel-id', expires_in: 600 })
+      if (config.url?.endsWith('/oauth-url')) return oauthURL
+      return success({ done: false })
+    })
+    const wrapper = await mountPage(transport)
+    await prepareReplacement(wrapper)
+
+    expect(window.open).toHaveBeenCalledWith('https://authorize.example/login', '_blank')
+    expect(popup.opener).toBeNull()
+    expect(ElMessage.warning).not.toHaveBeenCalled()
+    expect(wrapper.find('.oauth-polling-alert').exists()).toBe(true)
+
+    await click(wrapper, '取消授权')
+    expect(wrapper.find('.oauth-polling-alert').exists()).toBe(false)
+    expect(JSON.parse(transport.calls('/api/account/authorization/cancel')[0]!.data)).toEqual({
+      account_id: 42,
+      authorization_id: 'poll-cancel-id',
+    })
+    expect(loadPendingV115Authorization()).toBeNull()
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(transport.calls('/api/115/oauth-status')).toHaveLength(0)
+
+    // 弹窗被拦截（window.open 返回 null）时给出警告提示并提供手动打开入口
+    vi.mocked(window.open).mockReturnValueOnce(null)
+    await confirmAuthorize(wrapper)
+    expect(ElMessage.warning).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.oauth-polling-alert').text()).toContain('阻止')
+    const reopenedPopup = { opener: window as Window | null }
+    vi.mocked(window.open).mockReturnValueOnce(reopenedPopup as unknown as Window)
+    await click(wrapper, '打开授权页面')
+    expect(reopenedPopup.opener).toBeNull()
+  })
+
+  it('从 bfcache 返回触发 persisted pageshow 时重置授权按钮忙态，卸载后移除监听', async () => {
+    const transport = createHTTP(
+      (config) =>
+        config.url === '/api/baidupan/oauth-url'
+          ? success('https://openapi.baidu.com/oauth')
+          : success(),
+      [{ ...account, source_type: 'baidupan' }],
+    )
+    const wrapper = await mountPage(transport)
+    await confirmAuthorize(wrapper)
+
+    const authorizeButton = () =>
+      wrapper.findAllComponents(ElButton).find((button) => button.text() === '授权')!
+    expect(authorizeButton().props('disabled')).toBe(true)
+
+    // persisted=false 不误解锁
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: false }))
+    await flushPromises()
+    expect(authorizeButton().props('disabled')).toBe(true)
+
+    // persisted=true 模拟浏览器从 bfcache 后退恢复，立即解锁按钮
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    await flushPromises()
+    expect(authorizeButton().props('disabled')).toBe(false)
+  })
 })

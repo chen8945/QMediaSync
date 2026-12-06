@@ -1,10 +1,17 @@
 // @vitest-environment happy-dom
-import { ElNotification, type NotificationHandle, type NotificationOptions } from 'element-plus'
+import {
+  ElMessage,
+  ElNotification,
+  type NotificationHandle,
+  type NotificationOptions,
+} from 'element-plus'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { showOperationResult } from '@/utils/operationFeedback'
 import {
   LONG_DESCRIPTION_THRESHOLD,
   LONG_SUCCESS_DURATION_MS,
   SHORT_SUCCESS_DURATION_MS,
+  buildSettingsSaveFeedback,
   closeSettingsNotification,
   notifySettingsFeedback,
 } from '@/utils/settingsFeedback'
@@ -300,5 +307,100 @@ describe('settingsFeedback', () => {
       { scope: 'desktop-test' },
     )
     expect((desktopSpy.mock.calls[0] as SpyCallArgs)[0].offset).toBe(4)
+  })
+
+  it('buildSettingsSaveFeedback 按警告有无与回退选项生成一致反馈对象', () => {
+    expect(
+      buildSettingsSaveFeedback(
+        { message: '  服务端成功文案  ', warnings: [] },
+        { successTitle: '保存成功', fallbackMessage: '默认成功' },
+      ),
+    ).toEqual({
+      title: '保存成功',
+      type: 'success',
+      description: '服务端成功文案',
+    })
+
+    expect(
+      buildSettingsSaveFeedback(
+        { message: '   ', warnings: [] },
+        { successTitle: '保存成功', fallbackMessage: '默认成功' },
+      ),
+    ).toEqual({
+      title: '保存成功',
+      type: 'success',
+      description: '默认成功',
+    })
+
+    expect(
+      buildSettingsSaveFeedback(
+        { message: '', warnings: ['应用告警 1', '应用告警 2'] },
+        { successTitle: '保存成功', fallbackMessage: '默认成功' },
+      ),
+    ).toEqual({
+      title: '设置已保存，尚未完全生效',
+      type: 'warning',
+      description: '应用告警 1；应用告警 2',
+    })
+
+    expect(
+      buildSettingsSaveFeedback(
+        { message: '已保存', warnings: ['需要重试'] },
+        {
+          successTitle: '保存成功',
+          warningTitle: '配置已保存，尚未完全生效',
+          fallbackMessage: '默认成功',
+        },
+      ),
+    ).toEqual({
+      title: '配置已保存，尚未完全生效',
+      type: 'warning',
+      description: '已保存；需要重试',
+    })
+
+    expect(
+      buildSettingsSaveFeedback(
+        { message: '', warnings: ['代理未应用'] },
+        {
+          successTitle: '保存成功',
+          warningTitle: '配置已保存，尚未完全生效',
+          fallbackMessage: 'Emby 配置已保存',
+          includeFallbackWithWarnings: true,
+        },
+      ),
+    ).toEqual({
+      title: '配置已保存，尚未完全生效',
+      type: 'warning',
+      description: 'Emby 配置已保存；代理未应用',
+    })
+  })
+})
+
+describe('operationFeedback', () => {
+  it('showOperationResult 默认保持字符串调用，并在传入 duration 时转发配置对象', () => {
+    const successSpy = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
+    const warningSpy = vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }))
+
+    showOperationResult({ message: '', warnings: [] }, '默认成功')
+    expect(successSpy).toHaveBeenLastCalledWith('默认成功')
+
+    showOperationResult({ message: '', warnings: ['提示 A'] }, '默认成功')
+    expect(warningSpy).toHaveBeenLastCalledWith('默认成功；提示 A')
+
+    showOperationResult({ message: '', warnings: ['提示 B'] }, '默认成功', {
+      includeFallbackWithWarnings: false,
+    })
+    expect(warningSpy).toHaveBeenLastCalledWith('提示 B')
+
+    showOperationResult({ message: '授权完成', warnings: [] }, '默认成功', { duration: 2000 })
+    expect(successSpy).toHaveBeenLastCalledWith({ message: '授权完成', duration: 2000 })
+
+    showOperationResult({ message: '授权完成', warnings: ['已自动刷新'] }, '默认成功', {
+      duration: 2000,
+    })
+    expect(warningSpy).toHaveBeenLastCalledWith({
+      message: '授权完成；已自动刷新',
+      duration: 2000,
+    })
   })
 })

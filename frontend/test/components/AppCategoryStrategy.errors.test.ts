@@ -456,4 +456,40 @@ describe('分类策略请求', () => {
     await flushPromises()
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
+
+  it('编辑分类后再打开添加分类（同页签及跨页签）保持空白表单，不被旧 initialValue 污染', async () => {
+    const http = createHTTP()
+    const wrapper = await mountPage(http)
+
+    // 先在电影页签打开编辑弹窗再关闭
+    await clickButton(wrapper, '编辑分类')
+    let dialog = wrapper.findComponent(ElDialog)
+    expect(dialog.get<HTMLInputElement>('input').element.value).toBe('电影规则')
+    await clickButton(dialog, '取消')
+    expect(dialog.props('modelValue')).toBe(false)
+
+    // 同页签再次打开添加弹窗，表单必须完全清空
+    await clickButton(wrapper, '添加分类')
+    dialog = wrapper.findComponent(ElDialog)
+    expect(dialog.get<HTMLInputElement>('input').element.value).toBe('')
+    expect(dialog.findAllComponents(ElSelect)[0]!.props('modelValue')).toEqual([])
+    expect(dialog.findAllComponents(ElSelect)[1]!.props('modelValue')).toEqual([])
+    await clickButton(dialog, '取消')
+
+    // 切换到电视剧页签先编辑再添加，同样不得残留旧值
+    await chooseTvshow(wrapper)
+    await clickButton(wrapper, '编辑分类')
+    dialog = wrapper.findComponent(ElDialog)
+    expect(dialog.get<HTMLInputElement>('input').element.value).toBe('剧集规则')
+    await clickButton(dialog, '取消')
+
+    await clickButton(wrapper, '添加分类')
+    dialog = wrapper.findComponent(ElDialog)
+    expect(dialog.get<HTMLInputElement>('input').element.value).toBe('')
+    expect(dialog.findAllComponents(ElSelect)[0]!.props('modelValue')).toEqual([])
+    expect(dialog.findAllComponents(ElSelect)[1]!.props('modelValue')).toEqual([])
+    await clickButton(dialog, '确认')
+    await vi.waitFor(() => expect(dialog.text()).toContain('请输入分类名称'))
+    expect(http.post).not.toHaveBeenCalled()
+  })
 })

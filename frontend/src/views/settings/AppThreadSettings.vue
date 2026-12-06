@@ -2,7 +2,7 @@
   <div class="main-content-container thread-settings-container">
     <PageHeader />
 
-    <el-form :model="formData" class="thread-form">
+    <el-form :model="formData" class="thread-form" @submit.prevent>
       <SettingSection title="任务与接口并发" description="控制下载、上传及网盘接口的并发与分页参数">
         <SettingRow
           label="同时下载任务数量"
@@ -351,7 +351,7 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import type { SettingsFeedback } from '@/utils/settingsFeedback'
+import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 
 interface ThreadSettings {
   downloadThreads: number
@@ -513,13 +513,13 @@ async function saveSettings() {
     if (!isActive()) return
     markSaved(savedForm)
 
-    notify({
-      title: result.warnings.length ? '线程设置已保存，尚未完全生效' : '保存成功',
-      type: result.warnings.length ? 'warning' : 'success',
-      description: result.warnings.length
-        ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
-        : result.message?.trim() || '线程设置已成功保存',
-    })
+    notify(
+      buildSettingsSaveFeedback(result, {
+        successTitle: '保存成功',
+        warningTitle: '线程设置已保存，尚未完全生效',
+        fallbackMessage: '线程设置已成功保存',
+      }),
+    )
   } catch (error) {
     if (!isActive()) return
     const parsed = parseHttpError(error, {

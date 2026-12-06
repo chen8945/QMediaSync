@@ -231,6 +231,9 @@ export const usePageStateStore = defineStore('page-state', () => {
   const states = ref<Record<string, PageState>>(initialStates)
   let lastSerialized = Object.keys(initialStates).length > 0 ? JSON.stringify(initialStates) : ''
 
+  const peekPageState = (key: string): PageState | undefined =>
+    hasOwnPageState(states.value, key) ? states.value[key] : undefined
+
   const getPageState = (key: string, defaults: PageStateDefaults = {}) => {
     if (!hasOwnPageState(states.value, key)) {
       states.value[key] = createPageState(defaults)
@@ -338,6 +341,7 @@ export const usePageStateStore = defineStore('page-state', () => {
   )
 
   return {
+    peekPageState,
     getPageState,
     setPagination,
     setFilter,

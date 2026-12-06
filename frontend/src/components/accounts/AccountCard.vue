@@ -343,8 +343,8 @@ const needsOAuthRedirectConfirm = computed(() => {
   return false
 })
 
-const oauthProviderLabel = computed(() =>
-  props.account.source_type === 'baidupan' ? '百度网盘' : '115 网盘',
+const oauthProviderLabel = computed(
+  () => sourceTypeMap[props.account.source_type] ?? props.account.source_type,
 )
 
 const oauthConfirmTitle = computed(() => `前往${oauthProviderLabel.value}授权？`)

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
@@ -52,13 +52,7 @@ describe('SettingsDirtyBar', () => {
 })
 
 describe('SettingsFeedbackAlert', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  })
-
   afterEach(() => {
-    vi.clearAllTimers()
-    vi.useRealTimers()
     vi.restoreAllMocks()
     document.body.innerHTML = ''
   })
@@ -85,54 +79,5 @@ describe('SettingsFeedbackAlert', () => {
     })
     await nextTick()
     expect(scroll).not.toHaveBeenCalled()
-  })
-
-  it('autoCloseMs 仅自动关闭 success/info，warning 与 error 保留，卸载自动清理定时器', async () => {
-    const onClose = vi.fn()
-    const wrapper = mount(SettingsFeedbackAlert, {
-      props: {
-        status: {
-          title: '保存成功',
-          type: 'success',
-          description: 'ok',
-        } as SettingsFeedback | null,
-        autoCloseMs: 3000,
-        onClose,
-      },
-    })
-
-    expect(wrapper.get('.el-alert').text()).toContain('保存成功')
-    await vi.advanceTimersByTimeAsync(2999)
-    expect(onClose).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(1)
-    expect(onClose).toHaveBeenCalledTimes(1)
-
-    // warning 不自动关闭
-    await wrapper.setProps({
-      status: { title: '尚未完全生效', type: 'warning', description: '请重试' },
-    })
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(onClose).toHaveBeenCalledTimes(1)
-
-    // error 不自动关闭，同时取消先前定时器
-    await wrapper.setProps({
-      status: { title: '再次成功', type: 'success', description: 'ok' },
-    })
-    await wrapper.setProps({
-      status: { title: '保存失败', type: 'error', description: '失败原因' },
-    })
-    expect(wrapper.get('.el-alert').text()).toContain('保存失败')
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(onClose).toHaveBeenCalledTimes(1)
-
-    // 卸载时清理未到期定时器，不再触发 close
-    await wrapper.setProps({
-      status: { title: '即将卸载', type: 'info', description: 'info' },
-    })
-    expect(vi.getTimerCount()).toBe(1)
-    wrapper.unmount()
-    expect(vi.getTimerCount()).toBe(0)
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

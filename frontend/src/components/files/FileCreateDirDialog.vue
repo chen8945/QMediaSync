@@ -3,12 +3,13 @@
     :model-value="visible"
     title="新建文件夹"
     width="min(440px, calc(100vw - 32px))"
+    destroy-on-close
     :close-on-click-modal="false"
     :close-on-press-escape="!loading"
     :show-close="!loading"
     :before-close="handleBeforeClose"
     @update:model-value="handleVisibleUpdate"
-    @closed="emit('closed')"
+    @closed="handleClosed"
   >
     <el-form
       ref="createFormRef"
@@ -39,7 +40,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, useTemplateRef } from 'vue'
+import { computed, nextTick, useTemplateRef, watch } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { useDeviceType } from '@/composables/useDeviceType'
 
@@ -88,6 +89,23 @@ function handleConfirm() {
   if (props.loading) return
   emit('confirm')
 }
+
+function handleClosed() {
+  createFormRef.value?.clearValidate()
+  emit('closed')
+}
+
+watch(
+  () => props.visible,
+  (visible) => {
+    createFormRef.value?.clearValidate()
+    if (visible) {
+      void nextTick(() => {
+        createFormRef.value?.clearValidate()
+      })
+    }
+  },
+)
 
 async function validate(): Promise<boolean> {
   if (!createFormRef.value) return false

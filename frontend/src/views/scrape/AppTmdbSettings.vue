@@ -2,7 +2,7 @@
   <div class="main-content-container tmdb-settings-container">
     <PageHeader />
 
-    <el-form :model="formData" class="tmdb-form">
+    <el-form :model="formData" class="tmdb-form" @submit.prevent>
       <SettingSection
         title="接口与凭据"
         description="配置 TMDB 与 fanart.tv 的代理、镜像地址和访问密钥"
@@ -178,7 +178,7 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import type { SettingsFeedback } from '@/utils/settingsFeedback'
+import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 
 interface TmdbSettings {
   tmdbUrl: string
@@ -290,13 +290,10 @@ async function saveSettings() {
     markSaved(savedForm)
 
     notify(
-      {
-        title: result.warnings.length ? '设置已保存，尚未完全生效' : '保存成功',
-        type: result.warnings.length ? 'warning' : 'success',
-        description: result.warnings.length
-          ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
-          : result.message?.trim() || '刮削设置已成功保存',
-      },
+      buildSettingsSaveFeedback(result, {
+        successTitle: '保存成功',
+        fallbackMessage: '刮削设置已成功保存',
+      }),
       { scope: saveScope },
     )
   } catch (error) {
@@ -336,13 +333,11 @@ async function testConnection() {
     // 根据接口返回结果显示不同的状态
     if (connected.data) {
       notify(
-        {
-          title: '连接成功',
-          type: connected.warnings.length ? 'warning' : 'success',
-          description: connected.warnings.length
-            ? [connected.message?.trim(), ...connected.warnings].filter(Boolean).join('；')
-            : connected.message?.trim() || 'TMDB 连通性测试成功',
-        },
+        buildSettingsSaveFeedback(connected, {
+          successTitle: '连接成功',
+          warningTitle: '连接成功',
+          fallbackMessage: 'TMDB 连通性测试成功',
+        }),
         { scope: testScope },
       )
     } else {

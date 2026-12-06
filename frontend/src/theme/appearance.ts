@@ -110,6 +110,24 @@ const localStorageAppearanceAdapter: AppearanceStorageAdapter = {
 
 const isSafeThemeFlag = (value: string | null): boolean => value === '1' || value === 'true'
 
+const splitHashQuery = (
+  hash: string,
+): { hashPath: string; queryPart: string; fragmentPart: string } | null => {
+  const queryIndex = hash.indexOf('?')
+  if (queryIndex < 0) return null
+  const hashPath = hash.slice(0, queryIndex)
+  const afterQuery = hash.slice(queryIndex + 1)
+  const fragmentIndex = afterQuery.indexOf('#')
+  if (fragmentIndex < 0) {
+    return { hashPath, queryPart: afterQuery, fragmentPart: '' }
+  }
+  return {
+    hashPath,
+    queryPart: afterQuery.slice(0, fragmentIndex),
+    fragmentPart: afterQuery.slice(fragmentIndex),
+  }
+}
+
 function hasSafeThemeParam(
   search: string = typeof window !== 'undefined' ? window.location.search : '',
   hash: string = typeof window !== 'undefined' ? window.location.hash : '',
@@ -121,9 +139,9 @@ function hasSafeThemeParam(
     }
   }
   if (hash) {
-    const queryIndex = hash.indexOf('?')
-    if (queryIndex >= 0) {
-      const hashParams = new URLSearchParams(hash.slice(queryIndex + 1))
+    const parsedHash = splitHashQuery(hash)
+    if (parsedHash) {
+      const hashParams = new URLSearchParams(parsedHash.queryPart)
       if (isSafeThemeFlag(hashParams.get('safe_theme'))) {
         return true
       }
@@ -158,14 +176,15 @@ const stripSafeThemeFromUrl = (): void => {
 
     let nextHash = hash
     if (hash) {
-      const queryIndex = hash.indexOf('?')
-      if (queryIndex >= 0) {
-        const hashPath = hash.slice(0, queryIndex)
-        const hashParams = new URLSearchParams(hash.slice(queryIndex + 1))
+      const parsedHash = splitHashQuery(hash)
+      if (parsedHash) {
+        const hashParams = new URLSearchParams(parsedHash.queryPart)
         if (hashParams.has('safe_theme')) {
           hashParams.delete('safe_theme')
           const serialized = hashParams.toString()
-          nextHash = serialized ? `${hashPath}?${serialized}` : hashPath
+          nextHash = serialized
+            ? `${parsedHash.hashPath}?${serialized}${parsedHash.fragmentPart}`
+            : `${parsedHash.hashPath}${parsedHash.fragmentPart}`
         }
       }
     }

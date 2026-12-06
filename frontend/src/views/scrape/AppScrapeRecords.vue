@@ -213,8 +213,8 @@
             </el-tag>
           </template>
           <template #cell-source_type="{ row }">
-            <el-tag :type="getSourceTypeTagType(row.source_type)">
-              {{ getSourceTypeName(row.source_type) }}
+            <el-tag :type="sourceTypeTagMap[row.source_type] ?? 'info'">
+              {{ getTaskSourceTypeName(row.source_type) }}
             </el-tag>
           </template>
           <template #cell-path="{ row }">
@@ -341,6 +341,8 @@ import { useVirtualTooltip } from '@/composables/useVirtualTooltip'
 import { usePageStateStore } from '@/stores/pageState'
 import type { RecordAction, RecordActionPayload, RecordColumn } from '@/types/recordTable'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
+import { sourceTypeTagMap } from '@/utils/sourceTypeUtils'
+import { getTaskSourceTypeName } from '@/utils/taskSourceUtils'
 import { formatDateTime } from '@/utils/timeUtils'
 import { showOperationResult as notifyOperationResult } from '@/utils/operationFeedback'
 import {
@@ -446,9 +448,17 @@ const showRollbackDialog = ref(false)
 const pendingScrapeRecordsRefresh = ref(false)
 let isPageActive = false
 const scrapeRecordsRequestGate = useActiveRequestGate({ isActive: () => isPageActive })
+const tmdbSearchGate = useActiveRequestGate({ isActive: () => isPageActive })
+const finishingRecordId = ref<number | null>(null)
 const recordActionContext = useOperationContext<{ recordId: number }>({
   isActive: () => isPageActive,
   onInvalidate: resetRecordActionState,
+})
+const finishOperationContext = useOperationContext<{ recordId: number }>({
+  isActive: () => isPageActive,
+  onInvalidate: () => {
+    finishingRecordId.value = null
+  },
 })
 const batchMutationContext = useOperationContext({
   isActive: () => isPageActive,
@@ -507,7 +517,22 @@ function isRecordActionContextCurrent(
   )
 }
 
+function isFinishOperationContextCurrent(
+  snapshot: OperationContextSnapshot<{ recordId: number }> | null,
+  recordId: number,
+  options?: { allowMissingRecord?: boolean },
+): snapshot is OperationContextSnapshot<{ recordId: number }> {
+  return finishOperationContext.isCurrent(
+    snapshot,
+    (current) =>
+      current.recordId === recordId &&
+      (options?.allowMissingRecord ||
+        records.value.some((record) => record.id === current.recordId)),
+  )
+}
+
 function resetRecordActionState() {
+  tmdbSearchGate.invalidate()
   showDetailDialog.value = false
   selectedRecord.value = null
   showReScrapeDialog.value = false
@@ -651,6 +676,7 @@ const scrapeRecordActions: RecordAction<ScrapeRecord>[] = [
     type: 'success',
     icon: Finished,
     visible: canMarkAsFinished,
+    disabled: () => finishingRecordId.value !== null,
   },
 ]
 
@@ -705,6 +731,7 @@ function clearRecordsForReload({ resetTotal }: { resetTotal: boolean }) {
   queryLoading.value = true
   scrapeRecordsRequestGate.invalidate()
   recordActionContext.invalidate()
+  finishOperationContext.invalidate()
   batchMutationContext.invalidate()
   records.value = []
   originalRecords.value = []
@@ -733,7 +760,8 @@ async function loadRecordsForPageChange() {
 }
 
 // 加载刮削记录
-const loadRecords = async () => {
+const loadRecords = async (options?: { allowPageClamp?: boolean }) => {
+  const allowPageClamp = options?.allowPageClamp ?? true
   if (!isPageActive) {
     finishRecordsQuerySwitchLoading()
     return
@@ -746,6 +774,7 @@ const loadRecords = async () => {
     return
   }
 
+  let clampedReloadNeeded = false
   try {
     await runRefresh(async () => {
       try {
@@ -776,13 +805,30 @@ const loadRecords = async () => {
           return false
         }
 
+        const nextTotal = response.total || 0
+        if (nextTotal === 0 && currentPage.value > 1) {
+          currentPage.value = 1
+        } else if (
+          allowPageClamp &&
+          nextTotal > 0 &&
+          (currentPage.value - 1) * pageSize.value >= nextTotal
+        ) {
+          const clampedPage = Math.max(1, Math.ceil(nextTotal / pageSize.value))
+          if (clampedPage !== currentPage.value) {
+            currentPage.value = clampedPage
+            total.value = nextTotal
+            clampedReloadNeeded = true
+            return false
+          }
+        }
+
         const rows = response.list || []
         applyLoadedScrapeRecords(rows)
         pageStateStore.setExpandedRowKeys(
           'scrape-records',
           retainExistingKeys(pageState.expandedRowKeys, records.value, (row) => row.id),
         )
-        total.value = response.total
+        total.value = nextTotal
         return true
       } catch (error) {
         if (!scrapeRecordsRequestGate.isCurrent(requestId)) {
@@ -799,7 +845,9 @@ const loadRecords = async () => {
   } finally {
     if (pendingScrapeRecordsRefresh.value && isPageActive) {
       pendingScrapeRecordsRefresh.value = false
-      await loadRecords()
+      await loadRecords({ allowPageClamp: !clampedReloadNeeded })
+    } else if (clampedReloadNeeded && isPageActive) {
+      await loadRecords({ allowPageClamp: false })
     }
     finishRecordsQuerySwitchLoading()
   }
@@ -934,10 +982,6 @@ const handleDeleteSelectedRecords = async () => {
   const operationContext = batchMutationContext.start()
 
   try {
-    if (!batchMutationContext.isCurrent(operationContext)) {
-      return
-    }
-
     deletingSelected.value = true
     const ids = selectedRecords.value.map((record) => record.id)
     const result = await deleteScrapeRecords(http, ids)
@@ -981,10 +1025,6 @@ const handleRename = async () => {
   const operationContext = batchMutationContext.start()
 
   try {
-    if (!batchMutationContext.isCurrent(operationContext)) {
-      return
-    }
-
     renamingSelected.value = true
     const ids = selectedRecords.value.map((record) => record.id)
     const result = await renameFailedScrapeRecords(http, ids)
@@ -1035,6 +1075,8 @@ const handleSearchModeChange = (mode: ReScrapeSearchMode) => {
   if (reidentifying.value) {
     return
   }
+  tmdbSearchGate.invalidate()
+  searchLoading.value = false
   searchResults.value = []
   hasSearched.value = false
   if (mode === 'name') {
@@ -1063,6 +1105,10 @@ const handleReScrapeDialogVisibleUpdate = (visible: boolean) => {
     return
   }
   showReScrapeDialog.value = visible
+  if (!visible) {
+    tmdbSearchGate.invalidate()
+    searchLoading.value = false
+  }
 }
 
 const handleReScrapeDialogBeforeClose = (done: DialogCloseDone) => {
@@ -1100,6 +1146,8 @@ const searchTmdb = async () => {
     }
   }
 
+  const searchRequestId = tmdbSearchGate.next()
+
   try {
     searchLoading.value = true
     hasSearched.value = false
@@ -1120,7 +1168,10 @@ const searchTmdb = async () => {
 
     const response = await searchScrapeTmdb(http, params)
 
-    if (!isRecordActionContextCurrent(operationContext, recordId)) {
+    if (
+      !tmdbSearchGate.isCurrent(searchRequestId) ||
+      !isRecordActionContextCurrent(operationContext, recordId)
+    ) {
       return
     }
 
@@ -1130,7 +1181,10 @@ const searchTmdb = async () => {
     }))
     hasSearched.value = true
   } catch (error) {
-    if (!isRecordActionContextCurrent(operationContext, recordId)) {
+    if (
+      !tmdbSearchGate.isCurrent(searchRequestId) ||
+      !isRecordActionContextCurrent(operationContext, recordId)
+    ) {
       return
     }
     notifyHttpError(error, 'TMDB 搜索失败：', {
@@ -1139,7 +1193,10 @@ const searchTmdb = async () => {
       messagePrefix: '搜索失败',
     })
   } finally {
-    if (isPageActive && recordActionContext.active.value === operationContext) {
+    if (
+      tmdbSearchGate.isCurrent(searchRequestId) &&
+      recordActionContext.active.value === operationContext
+    ) {
       searchLoading.value = false
     }
   }
@@ -1154,6 +1211,8 @@ const selectSearchResult = async (item: SelectableTmdbSearchResult) => {
   if (!isRecordActionContextCurrent(operationContext, recordId)) {
     return
   }
+
+  tmdbSearchGate.invalidate()
 
   try {
     reidentifying.value = true
@@ -1240,10 +1299,6 @@ const handleDeleteFailedRecords = async () => {
   const operationContext = batchMutationContext.start()
 
   try {
-    if (!batchMutationContext.isCurrent(operationContext)) {
-      return
-    }
-
     clearingFailed.value = true
     const result = await clearFailedScrapeRecords(http)
 
@@ -1279,10 +1334,6 @@ const handleTruncateAll = async () => {
   const operationContext = batchMutationContext.start()
 
   try {
-    if (!batchMutationContext.isCurrent(operationContext)) {
-      return
-    }
-
     // 第一次确认
     await ElMessageBox.confirm('此操作将删除所有刮削记录，是否继续？', '警告', {
       confirmButtonText: '确定',
@@ -1339,7 +1390,11 @@ const handleTruncateAll = async () => {
 }
 
 const markAsFinished = async (record: ScrapeRecord) => {
-  const operationContext = recordActionContext.start({ recordId: record.id })
+  if (finishingRecordId.value !== null) {
+    return
+  }
+  const operationContext = finishOperationContext.start({ recordId: record.id })
+  finishingRecordId.value = record.id
 
   try {
     // 显示确认对话框
@@ -1353,13 +1408,15 @@ const markAsFinished = async (record: ScrapeRecord) => {
       },
     )
 
-    if (!isRecordActionContextCurrent(operationContext, record.id)) {
+    if (!isFinishOperationContextCurrent(operationContext, record.id)) {
       return
     }
 
     const result = await finishScrapeRecord(http, record.id)
 
-    if (!isRecordActionContextCurrent(operationContext, record.id)) {
+    if (
+      !isFinishOperationContextCurrent(operationContext, record.id, { allowMissingRecord: true })
+    ) {
       return
     }
 
@@ -1367,7 +1424,9 @@ const markAsFinished = async (record: ScrapeRecord) => {
     // 刷新记录列表
     loadRecords()
   } catch (error) {
-    if (!isRecordActionContextCurrent(operationContext, record.id)) {
+    if (
+      !isFinishOperationContextCurrent(operationContext, record.id, { allowMissingRecord: true })
+    ) {
       return
     }
     // 如果用户取消操作，不显示错误消息
@@ -1379,8 +1438,14 @@ const markAsFinished = async (record: ScrapeRecord) => {
       })
     }
   } finally {
-    if (isRecordActionContextCurrent(operationContext, record.id)) {
-      recordActionContext.invalidate()
+    if (
+      finishOperationContext.isCurrent(
+        operationContext,
+        (current) => current.recordId === record.id,
+      )
+    ) {
+      finishingRecordId.value = null
+      finishOperationContext.finish(operationContext)
     }
   }
 }
@@ -1432,37 +1497,6 @@ const getTypeName = (type: string): string => {
       return '电视剧'
     default:
       return '其他'
-  }
-}
-
-const getSourceTypeName = (type: string): string => {
-  switch (type) {
-    case 'local':
-      return '本地文件'
-    case '115':
-      return '115 网盘'
-    case 'openlist':
-      return 'OpenList'
-    case 'baidupan':
-      return '百度网盘'
-    default:
-      return '其他'
-  }
-}
-
-// 获取类型标签类型
-const getSourceTypeTagType = (type: string): string => {
-  switch (type) {
-    case 'local':
-      return 'warning'
-    case '115':
-      return 'primary'
-    case 'openlist':
-      return 'success'
-    case 'baidupan':
-      return 'warning'
-    default:
-      return 'info'
   }
 }
 

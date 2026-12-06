@@ -8,13 +8,22 @@
       </template>
     </PageHeader>
 
+    <el-alert v-if="directoryLoadError" type="error" :closable="false" show-icon>
+      <template #title>{{ directoryLoadError }}</template>
+      <el-button :loading="loading" @click="loadDirectoryData(Number(route.params.id))">
+        重新加载目录
+      </el-button>
+    </el-alert>
+
     <section class="qms-card form-card">
       <el-form
         ref="formRef"
         :model="form"
         :rules="formRules"
+        :disabled="formDisabled"
         label-width="160px"
         :label-position="checkIsMobile ? 'top' : 'left'"
+        @submit.prevent
       >
         <div class="form-section-title form-section-title--first">基础路径</div>
         <el-form-item
@@ -53,7 +62,6 @@
             v-model="form.account_id"
             placeholder="请选择网盘账号"
             :loading="accountsLoading"
-            :disabled="loading"
             @change="handleAccountChange"
           >
             <el-option
@@ -76,15 +84,8 @@
           "
         >
           <div class="pan-dir-input">
-            <el-input
-              v-model="form.base_cid"
-              placeholder="点击选择按钮选择网盘目录"
-              :disabled="loading"
-              readonly
-            />
-            <el-button type="primary" @click="openDirSelector(false)" :disabled="loading">
-              选择目录
-            </el-button>
+            <el-input v-model="form.base_cid" placeholder="点击选择按钮选择网盘目录" readonly />
+            <el-button type="primary" @click="openDirSelector(false)"> 选择目录 </el-button>
           </div>
           <div v-if="selectedDirPath" class="selected-path-inline">
             <span class="path-label">选中目录路径：</span>
@@ -103,15 +104,8 @@
           "
         >
           <div class="pan-dir-input">
-            <el-input
-              v-model="form.local_path"
-              placeholder="点击选择按钮选择本地目录"
-              :disabled="loading"
-              readonly
-            />
-            <el-button type="primary" @click="openDirSelector(true)" :disabled="loading">
-              选择目录
-            </el-button>
+            <el-input v-model="form.local_path" placeholder="点击选择按钮选择本地目录" readonly />
+            <el-button type="primary" @click="openDirSelector(true)"> 选择目录 </el-button>
           </div>
           <div class="form-tip">选择本地目录作为 STRM 文件的存放位置</div>
         </el-form-item>
@@ -135,12 +129,7 @@
 
         <div class="form-section-title">自定义 STRM 覆盖</div>
         <el-form-item label="自定义设置" prop="custom_config">
-          <el-switch
-            v-model="form.custom_config"
-            :active-value="true"
-            :inactive-value="false"
-            :disabled="loading"
-          />
+          <el-switch v-model="form.custom_config" :active-value="true" :inactive-value="false" />
           <div class="form-tip">
             开启后可自定义 STRM 配置，包括扩展名和排除规则；否则使用 STRM 设置中的值
           </div>
@@ -152,19 +141,14 @@
 
         <template v-if="form.custom_config">
           <el-form-item label="启用定时同步" prop="enable_cron">
-            <el-switch
-              v-model="form.enable_cron"
-              :active-value="true"
-              :inactive-value="false"
-              :disabled="loading"
-            />
+            <el-switch v-model="form.enable_cron" :active-value="true" :inactive-value="false" />
             <div class="form-tip">开启后将按照定时表达式自动执行同步任务</div>
           </el-form-item>
           <el-form-item label="定时同步表达式" prop="cron">
             <CronPreviewInput
               v-model="form.cron"
               placeholder="留空则使用 STRM 设置中的表达式"
-              :disabled="loading"
+              :disabled="formDisabled"
               :examples="syncCronExamples"
               :times="cronTimes"
               :times-loading="cronTimesLoading"
@@ -175,7 +159,6 @@
             <el-input
               v-model="form.strm_base_url"
               placeholder="留空则使用 STRM 设置中的地址"
-              :disabled="loading"
               @input="updateStrmExample"
             />
             <div v-if="strmExample" class="strm-example-inline">
@@ -208,7 +191,7 @@
               v-model="form.video_ext"
               placeholder="输入扩展名后按回车添加，也可用逗号或分号分隔"
               class="meta-ext-input limited-width-input"
-              :disabled="loading || importStrmSettingsLoading"
+              :disabled="formDisabled || importStrmSettingsLoading"
               clearable
             >
               <template #actions>
@@ -216,7 +199,6 @@
                   type="primary"
                   size="small"
                   plain
-                  :disabled="loading"
                   :loading="importStrmSettingsLoading"
                   @click="importFromStrmSettings('video_ext')"
                 >
@@ -233,7 +215,7 @@
               v-model="form.meta_ext"
               placeholder="输入扩展名后按回车添加，也可用逗号或分号分隔"
               class="meta-ext-input limited-width-input"
-              :disabled="loading || importStrmSettingsLoading"
+              :disabled="formDisabled || importStrmSettingsLoading"
               clearable
             >
               <template #actions>
@@ -241,7 +223,6 @@
                   type="primary"
                   size="small"
                   plain
-                  :disabled="loading"
                   :loading="importStrmSettingsLoading"
                   @click="importFromStrmSettings('meta_ext')"
                 >
@@ -259,7 +240,7 @@
               :autoAddDot="false"
               placeholder="输入名称后按回车添加，也可用逗号或分号分隔"
               class="meta-ext-input limited-width-input"
-              :disabled="loading || importStrmSettingsLoading"
+              :disabled="formDisabled || importStrmSettingsLoading"
               clearable
             >
               <template #actions>
@@ -267,7 +248,6 @@
                   type="primary"
                   size="small"
                   plain
-                  :disabled="loading"
                   :loading="importStrmSettingsLoading"
                   @click="importFromStrmSettings('exclude_name')"
                 >
@@ -287,7 +267,7 @@
           >
             <StrmRegexInput
               v-model="form.exclude_name_regex"
-              :disabled="loading || importStrmSettingsLoading"
+              :disabled="formDisabled || importStrmSettingsLoading"
               clearable
               inherit
               @update:model-value="syncPathFieldErrors.exclude_name_regex = ''"
@@ -297,7 +277,6 @@
                   type="primary"
                   size="small"
                   plain
-                  :disabled="loading"
                   :loading="importStrmSettingsLoading"
                   @click="importFromStrmSettings('exclude_name_regex')"
                 >
@@ -331,12 +310,16 @@
               >
               <el-radio-button
                 :value="STRM_CUSTOM_OPTIONS.uploadMeta[3]"
-                :disabled="form.download_meta === STRM_CUSTOM_OPTIONS.downloadMeta[1]"
+                :disabled="
+                  formDisabled || form.download_meta === STRM_CUSTOM_OPTIONS.downloadMeta[1]
+                "
                 >删除</el-radio-button
               >
               <el-radio-button
                 :value="STRM_CUSTOM_OPTIONS.uploadMeta[2]"
-                :disabled="form.download_meta === STRM_CUSTOM_OPTIONS.downloadMeta[1]"
+                :disabled="
+                  formDisabled || form.download_meta === STRM_CUSTOM_OPTIONS.downloadMeta[1]
+                "
                 >上传</el-radio-button
               >
               <el-radio-button :value="STRM_CUSTOM_OPTIONS.uploadMeta[1]">保留</el-radio-button>
@@ -410,7 +393,7 @@
           :enabled="directoryUploadEnabled"
           :rules="directoryUploadRules"
           :rule-field-errors="directoryUploadRuleFieldErrors"
-          :disabled="loading || directoryUploadLoading"
+          :disabled="formDisabled || directoryUploadLoading"
           :is-mobile="checkIsMobile"
           @toggle-enabled="handleDirectoryUploadEnabledChange"
           @add-rule="addDirectoryUploadRule()"
@@ -427,7 +410,7 @@
           type="primary"
           @click="handleSubmit"
           :loading="loading"
-          :disabled="importStrmSettingsLoading"
+          :disabled="formDisabled || importStrmSettingsLoading"
         >
           {{ isEditMode ? '保存修改' : '确定添加' }}
         </el-button>
@@ -459,11 +442,7 @@
 
 <script setup lang="ts">
 import { fetchSystemVersion } from '@/api/systemInfo'
-import {
-  fetchCronTimes,
-  fetchStrmSettings,
-  systemSettingsPublicMessages,
-} from '@/api/systemSettings'
+import { fetchStrmSettings, systemSettingsPublicMessages } from '@/api/systemSettings'
 import PageHeader from '@/components/common/PageHeader.vue'
 import { STRM_CUSTOM_OPTIONS } from '@/constants/validation'
 import { useHttpClient } from '@/http/client'
@@ -472,10 +451,10 @@ import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { accountPublicMessages, listAccounts } from '@/api/accounts'
 import {
   computed,
-  onBeforeUnmount,
   onMounted,
   ref,
   reactive,
+  shallowRef,
   watch,
   useTemplateRef,
   type Ref,
@@ -484,6 +463,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useCronPreview } from '@/composables/useCronPreview'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { navigateBackOrReplace } from '@/utils/navigation'
 import { sourceTypeOptions } from '@/utils/sourceTypeUtils'
@@ -530,9 +510,14 @@ const route = useRoute()
 const router = useRouter()
 
 const { isMobile: checkIsMobile } = useDeviceType()
-const isEditMode = ref(false)
-const loading = ref(false)
+const initialEditMode = Boolean(route.params.id)
+const isEditMode = ref(initialEditMode)
+const loading = ref(initialEditMode)
+const directoryLoaded = shallowRef(false)
 const directoryLoadFailed = ref(false)
+const directoryLoadError = shallowRef('')
+const directoryLoading = shallowRef(false)
+const formDisabled = computed(() => loading.value || (isEditMode.value && !directoryLoaded.value))
 const createIdempotencyKey = ref(generateCreateIdempotencyKey())
 
 const formRef = useTemplateRef<FormInstance>('formRef')
@@ -614,13 +599,9 @@ const activeDirectoryUploadRuleClientId = ref<number | null>(null)
 
 const versionInfo = ref<VersionInfo | null>(null)
 
-const cronTimes = ref<(string | number)[]>([])
-const cronTimesLoading = ref(false)
-let pageActive = true
-const cronRequestGate = useActiveRequestGate({ isActive: () => pageActive })
-const accountsRequestGate = useActiveRequestGate({ isActive: () => pageActive })
-const directoryRequestGate = useActiveRequestGate({ isActive: () => pageActive })
-const importStrmGate = useActiveRequestGate({ isActive: () => pageActive })
+const accountsRequestGate = useActiveRequestGate()
+const directoryRequestGate = useActiveRequestGate()
+const importStrmGate = useActiveRequestGate()
 const syncCronExamples = DEFAULT_CRON_PRESET_EXAMPLES.slice(0, 3)
 const strmExample = ref('')
 const directoryUploadLoading = ref(false)
@@ -1099,37 +1080,24 @@ const buildSaveSyncPathPayload = (): SaveSyncPathPayload => {
   }
 }
 
-const loadCronTimes = async () => {
-  if (!pageActive) return
-  if (!form.cron || !form.cron.trim()) {
-    cronRequestGate.invalidate()
-    cronTimes.value = []
-    cronTimesLoading.value = false
-    return
-  }
-
-  const requestId = cronRequestGate.next()
-  try {
-    cronTimesLoading.value = true
-    const times = await fetchCronTimes(http, form.cron)
-    if (!cronRequestGate.isCurrent(requestId)) return
-    cronTimes.value = times
-  } catch (error) {
-    if (!cronRequestGate.isCurrent(requestId)) return
-    cronTimes.value = []
+const {
+  cronTimes,
+  cronTimesLoading,
+  refresh: loadCronTimes,
+} = useCronPreview({
+  http,
+  expression: () => form.cron,
+  trim: false,
+  onError: (error) => {
     reportRequestError(error, '获取 Cron 执行时间失败')
-  } finally {
-    if (cronRequestGate.isCurrent(requestId)) {
-      cronTimesLoading.value = false
-    }
-  }
-}
+  },
+})
 
 const importStrmSettingsLoading = ref(false)
 const importFromStrmSettings = async (
   field: 'video_ext' | 'meta_ext' | 'exclude_name' | 'exclude_name_regex',
 ) => {
-  if (!pageActive || loading.value || importStrmSettingsLoading.value) return
+  if (!importStrmGate.isActive() || loading.value || importStrmSettingsLoading.value) return
   const requestId = importStrmGate.next()
   try {
     importStrmSettingsLoading.value = true
@@ -1186,7 +1154,7 @@ const goBack = () => {
 }
 
 const returnToDirectoryList = () => {
-  if (!pageActive) return
+  if (!directoryRequestGate.isActive()) return
   void router.replace({ name: 'sync-directories' })
 }
 
@@ -1228,7 +1196,7 @@ const handleSourceTypeChange = () => {
 }
 
 const loadAccounts = async () => {
-  if (!pageActive) return
+  if (!accountsRequestGate.isActive()) return
   const targetSourceType = form.source_type
   const requestId = accountsRequestGate.next()
   try {
@@ -1251,13 +1219,14 @@ const loadAccounts = async () => {
 }
 
 const loadVersionInfo = async () => {
-  if (!pageActive) return
+  if (!directoryRequestGate.isActive()) return
   try {
     const info = await fetchSystemVersion(http)
-    if (!pageActive) return
+    if (!directoryRequestGate.isActive()) return
     versionInfo.value = info
+    updateStrmPath()
   } catch (error) {
-    if (!pageActive) return
+    if (!directoryRequestGate.isActive()) return
     const failure = parseHttpError(error)
     if (failure.shouldNotify) console.error('加载系统版本信息失败：', failure.diagnostics)
     versionInfo.value = null
@@ -1265,11 +1234,14 @@ const loadVersionInfo = async () => {
 }
 
 const loadDirectoryData = async (id: number) => {
-  if (!pageActive) return
+  if (!directoryRequestGate.isActive() || directoryLoading.value) return
   const requestId = directoryRequestGate.next()
   try {
+    directoryLoading.value = true
     loading.value = true
+    directoryLoaded.value = false
     directoryLoadFailed.value = false
+    directoryLoadError.value = ''
     const directory = await fetchSyncPath(http, id)
     if (!directoryRequestGate.isCurrent(requestId)) return
     form.id = directory.id
@@ -1301,13 +1273,22 @@ const loadDirectoryData = async (id: number) => {
     if (form.strm_base_url) {
       updateStrmExample()
     }
+    directoryLoaded.value = true
     await loadDirectoryUploadRules(directory.id, requestId)
   } catch (error) {
     if (!directoryRequestGate.isCurrent(requestId)) return
     directoryLoadFailed.value = true
-    reportRequestError(error, '加载同步目录失败')
+    const failure = parseHttpError(error, {
+      publicMessages: { ...systemSettingsPublicMessages, ...syncPathPublicMessages },
+      fallbackMessage: '加载同步目录失败',
+    })
+    if (failure.shouldNotify) {
+      directoryLoadError.value = failure.message
+      console.error('加载同步目录失败', failure.diagnostics)
+    }
   } finally {
     if (directoryRequestGate.isCurrent(requestId)) {
+      directoryLoading.value = false
       loading.value = false
     }
   }
@@ -1416,7 +1397,21 @@ const confirmSelectDir = async () => {
 }
 
 const handleSubmit = async () => {
-  if (!pageActive || !formRef.value || loading.value || importStrmSettingsLoading.value) return
+  if (
+    !directoryRequestGate.isActive() ||
+    !formRef.value ||
+    loading.value ||
+    importStrmSettingsLoading.value
+  )
+    return
+  if (directoryLoadFailed.value || (isEditMode.value && !directoryLoaded.value)) {
+    ElMessage.error('同步目录加载失败，请刷新后再保存')
+    return
+  }
+  if (directoryUploadRulesLoadFailed.value) {
+    ElMessage.error('目录监控上传规则加载失败，请刷新或重试后再保存')
+    return
+  }
 
   try {
     loading.value = true
@@ -1425,15 +1420,7 @@ const handleSubmit = async () => {
     } catch {
       return
     }
-    if (!pageActive) return
-    if (directoryLoadFailed.value) {
-      ElMessage.error('同步目录加载失败，请刷新后再保存')
-      return
-    }
-    if (directoryUploadRulesLoadFailed.value) {
-      ElMessage.error('目录监控上传规则加载失败，请刷新或重试后再保存')
-      return
-    }
+    if (!directoryRequestGate.isActive()) return
     updateStrmPath()
     if (!validateDirectoryUploadRules()) {
       return
@@ -1443,7 +1430,7 @@ const handleSubmit = async () => {
       buildSaveSyncPathPayload(),
       createIdempotencyKey.value,
       (saved) => {
-        if (!pageActive) return
+        if (!directoryRequestGate.isActive()) return
         for (const warning of saved.warnings) {
           ElMessage.warning(warning)
         }
@@ -1457,7 +1444,7 @@ const handleSubmit = async () => {
         returnToDirectoryList()
       },
     )
-    if (!pageActive) return
+    if (!directoryRequestGate.isActive()) return
     if (!result) {
       directoryUploadRuleFieldErrors.value = {}
       syncPathFieldErrors.value = {}
@@ -1480,10 +1467,10 @@ const handleSubmit = async () => {
       return
     }
   } catch (error) {
-    if (!pageActive) return
+    if (!directoryRequestGate.isActive()) return
     reportRequestError(error, isEditMode.value ? '编辑同步目录失败' : '添加同步目录失败')
   } finally {
-    if (pageActive) {
+    if (directoryRequestGate.isActive()) {
       loading.value = false
     }
   }
@@ -1496,31 +1483,14 @@ watch(
   },
 )
 
-watch(
-  () => form.cron,
-  (newVal, oldVal) => {
-    if (newVal !== oldVal) {
-      cronRequestGate.invalidate()
-      cronTimes.value = []
-      cronTimesLoading.value = false
-    }
-  },
-  { flush: 'sync' },
-)
-
 onMounted(async () => {
-  await loadVersionInfo()
-  if (!pageActive) return
-
   const id = route.params.id as string
   if (id) {
     isEditMode.value = true
-    await loadDirectoryData(Number(id))
+    await Promise.all([loadVersionInfo(), loadDirectoryData(Number(id))])
+  } else {
+    await loadVersionInfo()
   }
-})
-
-onBeforeUnmount(() => {
-  pageActive = false
 })
 </script>
 

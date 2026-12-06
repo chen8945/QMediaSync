@@ -15,7 +15,7 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import type { SettingsFeedback } from '@/utils/settingsFeedback'
+import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 import FnosPathMappings from '@/components/fnos-proxy/FnosPathMappings.vue'
 import FnosProxyStatus from '@/components/fnos-proxy/FnosProxyStatus.vue'
 import { useDeviceType } from '@/composables/useDeviceType'
@@ -162,21 +162,22 @@ const save = async () => {
     if (!isMounted()) return
     applySettings(result)
     markSaved()
+    const hasUnappliedRuntime = Boolean(
+      result.runtime.last_error || result.runtime.restart_required,
+    )
     notify(
-      result.warnings.length || result.runtime.last_error || result.runtime.restart_required
-        ? {
+      result.warnings.length || !hasUnappliedRuntime
+        ? buildSettingsSaveFeedback(result, {
+            successTitle: '保存成功',
+            warningTitle: '设置未完全应用',
+            fallbackMessage: '设置已保存并应用',
+          })
+        : {
             title: '设置未完全应用',
             type: 'warning',
-            description: result.warnings.length
-              ? [result.message?.trim(), ...result.warnings].filter(Boolean).join('；')
-              : [result.message?.trim(), '设置已保存，请检查运行状态后重新保存']
-                  .filter(Boolean)
-                  .join('；'),
-          }
-        : {
-            title: '保存成功',
-            type: 'success',
-            description: result.message?.trim() || '设置已保存并应用',
+            description: [result.message?.trim(), '设置已保存，请检查运行状态后重新保存']
+              .filter(Boolean)
+              .join('；'),
           },
     )
   } catch (error) {
