@@ -67,6 +67,12 @@ const confirmRename = async (name: string) => {
   await renameBox().get('.el-message-box__btns .el-button--primary').trigger('click')
   await flushPromises()
 }
+const waitMessageBoxTransition = async () => {
+  await new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  )
+  await flushPromises()
+}
 
 const resize = async (width: number) => {
   Object.defineProperty(window, 'innerWidth', { value: width, configurable: true })
@@ -203,7 +209,7 @@ describe('AppFileManager 批量操作', () => {
   afterEach(async () => {
     vi.mocked(ElMessageBox.close).mockRestore()
     ElMessageBox.close()
-    await flushPromises()
+    await waitMessageBoxTransition()
     sessionStorage.clear()
     localStorage.clear()
   })
@@ -1058,6 +1064,7 @@ describe('AppFileManager 批量操作', () => {
       'fixed.mkv',
     ])
     expect(ElMessage.success).toHaveBeenCalledWith('重命名成功')
+    await waitMessageBoxTransition()
     expect(renameBox()).toBeUndefined()
   })
 
@@ -1165,6 +1172,7 @@ describe('AppFileManager 批量操作', () => {
     result.resolve(envelope(null))
     await flushPromises()
     expect(ElMessage.success).toHaveBeenCalledWith('重命名成功')
+    await waitMessageBoxTransition()
     expect(renameBox()).toBeUndefined()
   })
 

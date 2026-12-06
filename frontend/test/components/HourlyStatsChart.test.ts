@@ -139,6 +139,10 @@ describe('首页小时趋势', () => {
 
     const { wrapper } = await render()
     await resizeTo(300)
+    // 排除初始加载阶段 v-loading 独立 Transition 触发的 rAF，仅统计后续 pointermove 节流行为。
+    queuedFrames.clear()
+    rafSpy.mockClear()
+    cafSpy.mockClear()
     const plot = wrapper.get('[role="group"]')
     const rectSpy = vi.spyOn(plot.element, 'getBoundingClientRect').mockReturnValue({
       left: 10,
