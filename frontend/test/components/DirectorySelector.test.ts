@@ -1124,8 +1124,13 @@ describe('DirectorySelector', () => {
       .mockResolvedValue({ data: { status: 200, data: createdDirectory }, status: 200 })
     const wrapper = mountSelector(get, {}, post)
 
+    const findTreeItem = (label: string) =>
+      wrapper
+        .findAll('[role="treeitem"]')
+        .find((item) => item.get('.node-label').text().trim() === label)!
+
     await flushPromises()
-    await wrapper.findAll('[role="treeitem"]')[0]!.trigger('click')
+    await findTreeItem('父目录').trigger('click')
     await flushPromises()
 
     const createButton = wrapper
@@ -1150,12 +1155,12 @@ describe('DirectorySelector', () => {
     const selectBtn = wrapper.findAll('button').find((button) => button.text().trim() === '选择')!
 
     expect(breadcrumbBtn.attributes('disabled')).toBeDefined()
-    expect(wrapper.findAll('[role="treeitem"]')[1]!.attributes('aria-disabled')).toBe('true')
+    expect(findTreeItem('其他目录').attributes('aria-disabled')).toBe('true')
     expect(cancelBtn.attributes('disabled')).toBeDefined()
     expect(selectBtn.attributes('disabled')).toBeDefined()
 
     const emittedBefore = (wrapper.emitted('update:modelValue') || []).length
-    await wrapper.findAll('[role="treeitem"]')[1]!.trigger('click')
+    await findTreeItem('其他目录').trigger('click')
     await cancelBtn.trigger('click')
     await selectBtn.trigger('click')
     expect(wrapper.emitted('update:modelValue') || []).toHaveLength(emittedBefore)
