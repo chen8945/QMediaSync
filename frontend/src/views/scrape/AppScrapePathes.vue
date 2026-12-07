@@ -3,7 +3,13 @@
     <PageHeader>
       <template #actions>
         <div class="header-actions">
-          <el-button type="primary" :icon="Plus" @click="goToAdd">添加刮削目录</el-button>
+          <el-button
+            type="primary"
+            :size="isMobile ? 'small' : 'default'"
+            :icon="Plus"
+            @click="goToAdd"
+            >添加刮削目录</el-button
+          >
         </div>
       </template>
       <template #stats>
@@ -12,14 +18,16 @@
     </PageHeader>
 
     <div class="pathes-content">
-      <div v-if="pathes.length > 0" class="status-filter-bar">
-        <el-segmented
-          v-model="statusFilter"
-          :options="statusFilterOptions"
-          :size="isMobile ? 'small' : 'default'"
-          aria-label="按状态筛选"
-        />
-      </div>
+      <StatusFilterBar
+        v-if="pathes.length > 0"
+        v-model="statusFilter"
+        :options="statusFilterOptions"
+        :is-mobile="isMobile"
+        mobile-mode="pills"
+        :size="isMobile ? 'small' : 'default'"
+        aria-label="按状态筛选"
+        class="pathes-status-filter"
+      />
 
       <div class="pathes-grid" v-if="filteredPathes.length > 0">
         <EntityCard
@@ -333,6 +341,7 @@ import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageFooterTips from '@/components/common/PageFooterTips.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import PageStats from '@/components/common/PageStats.vue'
+import StatusFilterBar from '@/components/common/StatusFilterBar.vue'
 import DirectoryRelationDialog from '@/components/sync/DirectoryRelationDialog.vue'
 import type { CloudAccount } from '@/types/account'
 import { useHttpClient } from '@/http/client'
@@ -687,10 +696,7 @@ onMounted(async () => {
   padding: 0;
 }
 
-.status-filter-bar {
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: thin;
+.pathes-status-filter {
   margin-bottom: 16px;
 }
 
@@ -720,7 +726,7 @@ onMounted(async () => {
 
 .card-id {
   display: inline-block;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 500;
   color: var(--qms-text-secondary);
   background: var(--qms-bg-grouped);
@@ -730,7 +736,7 @@ onMounted(async () => {
 }
 
 .card-path {
-  font-size: 15px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);
   word-break: break-all;
@@ -754,7 +760,7 @@ onMounted(async () => {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-secondary);
 }
 
@@ -773,14 +779,14 @@ onMounted(async () => {
 }
 
 .info-value {
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-primary);
   text-align: right;
   word-break: break-word;
 }
 
 .path-value {
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   word-break: break-all;
 }
 
@@ -795,7 +801,7 @@ onMounted(async () => {
   gap: 6px;
   padding: 4px 10px;
   border-radius: var(--qms-radius-pill);
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   font-weight: 500;
 }
 
@@ -884,34 +890,13 @@ onMounted(async () => {
 }
 
 @media (max-width: 768px) {
+  .pathes-status-filter {
+    margin-bottom: 12px;
+  }
+
   .pathes-grid {
     grid-template-columns: 1fr;
     gap: 12px;
-  }
-
-  .card-path {
-    font-size: 14px;
-  }
-
-  .card-footer {
-    grid-template-columns: 1fr;
-    gap: 10px;
-  }
-
-  .card-footer__primary {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
-    width: 100%;
-  }
-
-  .card-footer__primary :deep(.el-button) {
-    width: 100%;
-  }
-
-  .card-footer__secondary {
-    display: flex;
-    justify-content: flex-end;
-    width: 100%;
   }
 }
 

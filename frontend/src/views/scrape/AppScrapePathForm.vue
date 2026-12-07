@@ -378,7 +378,6 @@
       :title="isSelectSource ? '选择来源目录' : '选择目标目录'"
       width="min(600px, calc(100vw - 32px))"
       :close-on-click-modal="false"
-      body-class="directory-selector"
       destroy-on-close
     >
       <div class="dir-selector">
@@ -386,6 +385,7 @@
           v-model="tempSelectedDir"
           :source-type="selectedSourceType"
           :account-id="selectedAccountId"
+          :reset-on-select="false"
           @cancel="showDirDialog = false"
           @select="confirmSelectDir"
         />
@@ -869,7 +869,7 @@ onMounted(async () => {
   margin: 22px 0 14px;
   padding-top: 16px;
   border-top: 1px solid var(--qms-hairline);
-  font-size: 13px;
+  font-size: var(--qms-font-size-section-title, 13px);
   font-weight: 600;
   color: var(--qms-text-secondary);
   letter-spacing: 0.01em;
@@ -881,43 +881,6 @@ onMounted(async () => {
   border-top: 0;
 }
 
-.setting-number-control {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.setting-number-input {
-  width: 150px;
-  max-width: 100%;
-}
-
-.field-unit {
-  display: inline-block;
-  min-width: 40px;
-  text-align: left;
-  flex-shrink: 0;
-  font-size: 13px;
-  color: var(--qms-text-secondary);
-  white-space: nowrap;
-}
-
-@media (max-width: 640px) {
-  .setting-number-control {
-    width: 100%;
-  }
-
-  .setting-number-input {
-    flex: 1 1 0;
-    width: auto;
-    min-width: 0;
-  }
-
-  .field-unit {
-    min-width: auto;
-  }
-}
-
 .form-footer {
   display: flex;
   justify-content: flex-end;
@@ -927,14 +890,24 @@ onMounted(async () => {
   border-top: 1px solid var(--qms-hairline);
 }
 
+.form-footer :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
 .pan-dir-input {
   display: flex;
   gap: 8px;
-  align-items: flex-start;
+  align-items: center;
+  width: 100%;
 }
 
 .pan-dir-input .el-input {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pan-dir-input .el-button {
+  flex-shrink: 0;
 }
 
 .selected-path-inline {
@@ -943,7 +916,8 @@ onMounted(async () => {
   background: var(--qms-bg-grouped);
   border: 1px solid var(--qms-border-subtle);
   border-radius: var(--qms-radius-control);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
+  overflow-wrap: anywhere;
 }
 
 .path-label {
@@ -958,26 +932,39 @@ onMounted(async () => {
   border-radius: 6px;
   border: 1px solid var(--qms-border-subtle);
   font-family: var(--qms-font-mono);
+  word-break: break-word;
 }
 
 .dir-selector {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  height: min(500px, calc(100dvh - 32px));
-  max-height: calc(100dvh - 32px);
+  height: min(460px, calc(100dvh - 220px));
+  overflow-y: auto;
 }
 
 .scrape-path-form-page.is-mobile .form-card {
-  padding: 16px;
+  padding: 14px;
+  margin-top: 0;
 }
 
-.is-mobile .pan-dir-input {
-  flex-direction: column;
+.scrape-path-form-page.is-mobile .form-footer {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.is-mobile .pan-dir-input .el-button {
+.scrape-path-form-page.is-mobile .form-footer :deep(.el-button) {
   width: 100%;
+  min-width: 0;
+  height: var(--qms-control-height-cta, 34px);
+}
+
+@media (max-width: 768px) {
+  .dir-selector {
+    gap: 10px;
+    height: auto;
+    overflow: visible;
+  }
 }
 
 .meta-ext-input {

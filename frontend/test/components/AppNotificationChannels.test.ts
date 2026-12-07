@@ -586,7 +586,7 @@ describe('通知渠道创建字段兼容', () => {
     await click(wrapper, '编辑渠道')
     const form = dialog(wrapper, '编辑渠道 - 通知渠道')
     const deleteHeaderButton = form.get('.webhook-header-row button')
-    expect(deleteHeaderButton.attributes('aria-label')).toBe('删除 Header')
+    expect(deleteHeaderButton.attributes('aria-label')).toBe('删除 Header 1')
     await deleteHeaderButton.trigger('click')
     await form.get('select[placeholder="选择鉴权方式"]').setValue('none')
     const savedMessage = 'updated-channel-feedback'
@@ -704,7 +704,7 @@ describe('通知渠道创建字段兼容', () => {
     await createDialog.get('.channel-type-card.type-webhook').trigger('click')
     await click(createDialog, '添加 Header')
     expect(createDialog.get('.webhook-header-row button').attributes('aria-label')).toBe(
-      '删除 Header',
+      '删除 Header 1',
     )
 
     const wrapper = await mountPage(createHTTP('telegram'))
@@ -716,6 +716,55 @@ describe('通知渠道创建字段兼容', () => {
     const rulesDialog = dialog(wrapper, '通知渠道 - 通知规则')
     expect(rulesDialog.getComponent(ElTable).classes()).toContain('qms-table')
   })
+
+  it.each([
+    {
+      initialWidth: 390,
+      nextWidth: 1280,
+      initialOrder: ['webhook-header-name', 'webhook-header-remove', 'webhook-header-value'],
+      nextOrder: ['webhook-header-name', 'webhook-header-value', 'webhook-header-remove'],
+    },
+    {
+      initialWidth: 1280,
+      nextWidth: 768,
+      initialOrder: ['webhook-header-name', 'webhook-header-value', 'webhook-header-remove'],
+      nextOrder: ['webhook-header-name', 'webhook-header-remove', 'webhook-header-value'],
+    },
+  ])(
+    'Webhook 请求头按视口宽度（$initialWidth -> $nextWidth）保持 DOM 与视觉顺序一致',
+    async ({ initialWidth, nextWidth, initialOrder, nextOrder }) => {
+      const rowChildOrder = (form: VueWrapper) => {
+        const row = form.get('.webhook-header-row').element
+        return Array.from(row.children).map((child) =>
+          ['webhook-header-name', 'webhook-header-value', 'webhook-header-remove'].find((cls) =>
+            child.classList.contains(cls),
+          ),
+        )
+      }
+      const setViewport = async (width: number) => {
+        vi.stubGlobal('innerWidth', width)
+        window.dispatchEvent(new Event('resize'))
+        await flushPromises()
+      }
+
+      try {
+        await setViewport(initialWidth)
+        const wrapper = await mountPage(createHTTP('webhook'))
+        const form = await createForm(wrapper, 'webhook')
+        await click(form, '添加 Header')
+
+        expect(rowChildOrder(form)).toEqual(initialOrder)
+        expect(form.findAll('.webhook-header-row button')).toHaveLength(1)
+
+        await setViewport(nextWidth)
+        expect(rowChildOrder(form)).toEqual(nextOrder)
+        expect(form.findAll('.webhook-header-row button')).toHaveLength(1)
+      } finally {
+        vi.unstubAllGlobals()
+        window.dispatchEvent(new Event('resize'))
+      }
+    },
+  )
 
   it('渠道开关、测试、删除与表单提交具备防重入锁', async () => {
     const transport = createHTTP('telegram')

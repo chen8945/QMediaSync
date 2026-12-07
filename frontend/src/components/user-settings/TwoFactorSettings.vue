@@ -470,11 +470,11 @@ onMounted(() => {
 }
 
 .two-factor-secret-input {
-  flex: 1 1 220px;
+  flex: 1 1 180px;
   min-width: 0;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 768px) {
   .two-factor-secret-row {
     max-width: none;
   }

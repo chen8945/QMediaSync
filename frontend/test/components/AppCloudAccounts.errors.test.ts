@@ -732,6 +732,66 @@ describe('云盘账号请求失败', () => {
       expect(payload).not.toHaveProperty('app_id_name')
     }
   })
+
+  it('编辑账号提交前校验空白或超长备注及 OpenList 空白地址并零请求拦截', async () => {
+    // 1. 普通账号编辑：空白、纯空格和超过 64 字符的备注均弹出警告且不发送请求
+    const standardTransport = createHTTP()
+    const standardWrapper = await mountPage(standardTransport)
+    await click(standardWrapper, '编辑账号')
+    const editDialog = dialog(standardWrapper, '编辑账号')
+    const nameInput = editDialog.get('input[placeholder="请输入账号备注"]')
+
+    for (const [badName, expectedWarning] of [
+      ['', '请先填写账号备注'],
+      ['   ', '请先填写账号备注'],
+      ['a'.repeat(65), '账号备注不能超过 64 个字符'],
+    ] as const) {
+      vi.mocked(ElMessage.warning).mockClear()
+      await nameInput.setValue(badName)
+      await click(editDialog, '确定')
+
+      expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(expectedWarning)
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(editDialog.props('modelValue')).toBe(true)
+      expect(standardTransport.calls('/api/account/update')).toHaveLength(0)
+      expect(standardTransport.calls('/api/account/openlist')).toHaveLength(0)
+      expect(standardTransport.calls('/api/account/list')).toHaveLength(1)
+    }
+
+    // 2. OpenList 账号编辑：空白或纯空格访问地址弹出警告且不发送任何写请求
+    const openListTransport = createHTTP(
+      () => success(),
+      [
+        {
+          ...account,
+          source_type: 'openlist',
+          auth_type: 'token',
+          base_url: 'https://old.example',
+        },
+      ],
+    )
+    const openListWrapper = await mountPage(openListTransport)
+    await click(openListWrapper, '编辑账号')
+    const openListDialog = dialog(openListWrapper, '编辑 OpenList 账号')
+    const baseUrlInput = openListDialog.get(
+      'input[placeholder="请输入 OpenList 地址：http://ip:5244"]',
+    )
+
+    for (const badUrl of ['', '   ']) {
+      vi.mocked(ElMessage.warning).mockClear()
+      await baseUrlInput.setValue(badUrl)
+      await click(openListDialog, '确定')
+
+      expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith('请先填写 OpenList 访问地址')
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(ElMessage.success).not.toHaveBeenCalled()
+      expect(openListDialog.props('modelValue')).toBe(true)
+      expect(openListTransport.calls('/api/account/openlist')).toHaveLength(0)
+      expect(openListTransport.calls('/api/account/update')).toHaveLength(0)
+      expect(openListTransport.calls('/api/account/list')).toHaveLength(1)
+    }
+  })
 })
 
 describe('网盘状态请求和列表生命周期', () => {

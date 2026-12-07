@@ -14,6 +14,20 @@
   --qms-font-mono:
     ui-monospace, 'SF Mono', 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
 
+  /* 语义字号与控件尺度（桌面基准；移动端于 <=768px 统一收紧，保持跨组件字号一致） */
+  --qms-font-size-page-title: 20px;
+  --qms-font-size-section-title: 12.5px;
+  --qms-font-size-card-title: 15px;
+  --qms-font-size-body: 14px;
+  --qms-font-size-sub: 13px;
+  --qms-font-size-caption: 12.5px;
+  --qms-font-size-micro: 12px;
+  --qms-font-size-control: 14px;
+  --qms-font-size-control-sm: 12.5px;
+  --qms-control-height: 32px;
+  --qms-control-height-sm: 28px;
+  --qms-control-height-cta: 40px;
+
   /* 画布与表面层级 */
   --qms-bg-canvas: #f5f5f7;
   --qms-bg-sidebar: #efeff4;
@@ -187,6 +201,8 @@ html[data-theme] {
   --el-bg-color: var(--qms-bg-surface);
   --el-bg-color-page: var(--qms-bg-canvas);
   --el-bg-color-overlay: var(--qms-bg-surface);
+  --el-mask-color: color-mix(in srgb, var(--qms-bg-surface) 82%, transparent);
+  --el-mask-color-extra-light: color-mix(in srgb, var(--qms-bg-surface) 45%, transparent);
 
   --el-text-color-primary: var(--qms-text-primary);
   --el-text-color-regular: var(--qms-text-regular);
@@ -229,23 +245,35 @@ html[data-theme] {
 /* =========================================================================
  * Element Plus 苹果化控件、实心控件反色文字与浮层质感（高于按需加载的组件样式特异性）
  * ========================================================================= */
-:root .el-button--small:not(.is-link) {
-  --el-button-size: 28px;
+:root
+  .el-button--small:where(:not(.is-link):not(.is-circle):not(.responsive-icon-button--icon-only)) {
+  --el-button-size: var(--qms-control-height-sm);
   height: var(--el-button-size);
   padding: 5px 11px;
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-control-sm);
   border-radius: calc(var(--qms-radius-control, 10px) - 2px);
 }
 
 :root .el-button--small.is-circle {
   width: var(--el-button-size);
+  height: var(--el-button-size);
   padding: 0;
 }
 
+:root .el-button--small.is-circle:where(:not(.chart-refresh-btn):not(.qms-card-tool)) {
+  --el-button-size: var(--qms-control-height-sm);
+}
+
+:root .el-button.is-round:where(:not(.is-circle)) {
+  border-radius: var(--el-border-radius-round, var(--qms-radius-pill, 999px));
+}
+
 :root
-  .el-button:not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(
-    .el-button--danger
-  ):not(.el-button--info):not(.is-text):not(.is-link):not(.qms-btn-tinted-danger) {
+  .el-button:where(
+    :not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(
+        .el-button--danger
+      ):not(.el-button--info):not(.is-text):not(.is-link):not(.qms-btn-tinted-danger)
+  ) {
   --el-button-text-color: var(--qms-text-primary);
   --el-button-bg-color: var(--qms-bg-surface);
   --el-button-border-color: var(--qms-border-default);
@@ -257,6 +285,32 @@ html[data-theme] {
   --el-button-active-border-color: var(--qms-border-strong);
   --el-button-disabled-bg-color: var(--qms-bg-subtle);
   --el-button-disabled-border-color: var(--qms-border-subtle);
+  --el-button-disabled-text-color: var(--qms-text-muted);
+}
+
+:root
+  .el-button.is-plain:where(
+    :not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(
+        .el-button--danger
+      ):not(.el-button--info):not(.qms-btn-tinted-danger)
+  ),
+:root
+  .el-button.is-dashed:where(
+    :not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(
+        .el-button--danger
+      ):not(.el-button--info):not(.qms-btn-tinted-danger)
+  ) {
+  --el-button-hover-text-color: var(--qms-text-primary);
+  --el-button-hover-bg-color: var(--qms-bg-grouped);
+  --el-button-hover-border-color: var(--qms-border-strong);
+}
+
+:root.dark
+  .el-button:where(
+    :not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(
+        .el-button--danger
+      ):not(.el-button--info):not(.is-text):not(.is-link):not(.qms-btn-tinted-danger)
+  ):is(:disabled, .is-disabled) {
   --el-button-disabled-text-color: var(--qms-text-muted);
 }
 
@@ -288,6 +342,12 @@ html[data-theme] {
 
 :root .el-button--primary.is-link {
   --el-button-hover-link-text-color: var(--el-color-primary-light-3);
+  --el-button-active-color: var(--el-color-primary);
+}
+
+:root .el-button--primary.is-text {
+  --el-button-hover-text-color: var(--el-color-primary-light-3);
+  --el-button-active-text-color: var(--el-color-primary);
 }
 
 :root .el-button--primary:is(.is-plain, .is-text, .is-link, .is-dashed).is-disabled,
@@ -322,6 +382,12 @@ html[data-theme] {
 
 :root .el-button--success.is-link {
   --el-button-hover-link-text-color: var(--el-color-success-light-3);
+  --el-button-active-color: var(--el-color-success);
+}
+
+:root .el-button--success.is-text {
+  --el-button-hover-text-color: var(--el-color-success-light-3);
+  --el-button-active-text-color: var(--el-color-success);
 }
 
 :root .el-button--success:is(.is-plain, .is-text, .is-link, .is-dashed).is-disabled,
@@ -356,6 +422,12 @@ html[data-theme] {
 
 :root .el-button--warning.is-link {
   --el-button-hover-link-text-color: var(--el-color-warning-light-3);
+  --el-button-active-color: var(--el-color-warning);
+}
+
+:root .el-button--warning.is-text {
+  --el-button-hover-text-color: var(--el-color-warning-light-3);
+  --el-button-active-text-color: var(--el-color-warning);
 }
 
 :root .el-button--warning:is(.is-plain, .is-text, .is-link, .is-dashed).is-disabled,
@@ -471,6 +543,12 @@ html[data-theme] {
 
 :root .el-button--danger.is-link {
   --el-button-hover-link-text-color: var(--el-color-danger-light-3);
+  --el-button-active-color: var(--el-color-danger);
+}
+
+:root .el-button--danger.is-text:not(.qms-btn-tinted-danger) {
+  --el-button-hover-text-color: var(--el-color-danger-light-3);
+  --el-button-active-text-color: var(--el-color-danger);
 }
 
 :root .el-button--danger:is(.is-plain, .is-text, .is-link, .is-dashed).is-disabled,
@@ -506,6 +584,12 @@ html[data-theme] {
 
 :root .el-button--info.is-link {
   --el-button-hover-link-text-color: var(--el-color-info-light-3);
+  --el-button-active-color: var(--el-color-info);
+}
+
+:root .el-button--info.is-text {
+  --el-button-hover-text-color: var(--el-color-info-light-3);
+  --el-button-active-text-color: var(--el-color-info);
 }
 
 :root .el-button--info:is(.is-plain, .is-text, .is-link, .is-dashed).is-disabled,
@@ -580,13 +664,25 @@ html[data-theme] {
   --el-segmented-item-hover-color: var(--qms-text-primary);
   --el-segmented-item-hover-bg-color: var(--qms-bg-hover);
   --el-segmented-item-active-bg-color: var(--qms-bg-hover);
+  font-size: var(--qms-font-size-sub);
   border-radius: var(--qms-radius-control, 10px);
+}
+
+:root .el-segmented--small {
+  min-height: var(--qms-control-height-sm);
+  font-size: var(--qms-font-size-control-sm);
+}
+
+:root .el-segmented.qms-segmented--natural .el-segmented__item {
+  flex: 0 0 auto;
 }
 
 :root .el-segmented .el-segmented__item-selected {
   border-radius: 7.5px;
   box-shadow: var(--qms-segmented-thumb-shadow);
-  transition: transform 180ms ease;
+  transition:
+    transform 180ms ease,
+    width 180ms ease;
 }
 
 :root .el-segmented .el-segmented__item-selected.is-focus-visible::before {
@@ -613,6 +709,14 @@ html[data-theme] {
 
 :root .el-tag:not(.el-tag--plain):not(.is-plain):not(.is-hit) {
   border-color: transparent;
+}
+
+/* 中和 Element Plus el-tag 默认 el-zoom-in-center 初始入场过渡，首帧即显并避免 transition: all 抖动 */
+:root .el-tag.el-zoom-in-center-enter-from,
+:root .el-tag.el-zoom-in-center-enter-active {
+  opacity: 1;
+  transform: none;
+  transition: none;
 }
 
 :root .el-tag.el-tag--primary {
@@ -889,7 +993,11 @@ html[data-theme] {
 }
 
 :root .el-input-number.is-disabled .el-input-number__increase,
-:root .el-input-number.is-disabled .el-input-number__decrease {
+:root .el-input-number.is-disabled .el-input-number__decrease,
+:root .el-input-number.is-disabled .el-input-number__increase:hover,
+:root .el-input-number.is-disabled .el-input-number__decrease:hover,
+:root .el-input-number .el-input-number__increase.is-disabled,
+:root .el-input-number .el-input-number__decrease.is-disabled {
   background-color: var(--qms-bg-subtle);
   border-color: var(--qms-hairline);
   color: var(--qms-text-muted);
@@ -912,18 +1020,20 @@ html[data-theme] {
 }
 
 :root .el-select--small .el-select__wrapper {
-  min-height: 28px;
+  min-height: var(--qms-control-height-sm);
   padding: 2px 8px;
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-control-sm);
   border-radius: calc(var(--qms-radius-control, 10px) - 2px);
 }
 
 :root .el-input--small .el-input__wrapper {
-  min-height: 28px;
+  min-height: var(--qms-control-height-sm);
   border-radius: calc(var(--qms-radius-control, 10px) - 2px);
 }
 
 :root .el-input__wrapper.is-focus,
+:root .el-input-number__increase:hover ~ .el-input:not(.is-disabled) .el-input__wrapper.is-focus,
+:root .el-input-number__decrease:hover ~ .el-input:not(.is-disabled) .el-input__wrapper.is-focus,
 :root .el-select__wrapper.is-focused,
 :root .el-textarea__inner:focus {
   box-shadow:
@@ -931,9 +1041,21 @@ html[data-theme] {
     0 0 0 3px var(--qms-brand-soft);
 }
 
-:root .el-form-item.is-error .el-input__wrapper.is-focus,
-:root .el-form-item.is-error .el-select__wrapper.is-focused,
-:root .el-form-item.is-error .el-textarea__inner:focus {
+:root .el-form-item.is-error .el-form-item__content .el-input__wrapper.is-focus,
+:root
+  .el-form-item.is-error
+  .el-form-item__content
+  .el-input-number__increase:hover
+  ~ .el-input:not(.is-disabled)
+  .el-input__wrapper.is-focus,
+:root
+  .el-form-item.is-error
+  .el-form-item__content
+  .el-input-number__decrease:hover
+  ~ .el-input:not(.is-disabled)
+  .el-input__wrapper.is-focus,
+:root .el-form-item.is-error .el-form-item__content .el-select__wrapper.is-focused,
+:root .el-form-item.is-error .el-form-item__content .el-textarea__inner:focus {
   box-shadow:
     0 0 0 1px var(--qms-danger) inset,
     0 0 0 3px var(--qms-danger-soft);
@@ -1025,6 +1147,7 @@ html[data-theme] {
   --el-popover-border-color: var(--qms-border-subtle);
   --el-popover-border-radius: 14px;
   --el-popover-padding: 14px;
+  max-width: calc(100vw - 24px);
   border-radius: var(--el-popover-border-radius);
   border: 1px solid var(--el-popover-border-color);
   background: var(--el-popover-bg-color);
@@ -1066,6 +1189,7 @@ html[data-theme] {
   --el-messagebox-font-size: 16px;
   --el-messagebox-content-font-size: 13.5px;
   --el-messagebox-box-shadow: var(--qms-shadow-pop);
+  max-width: min(var(--el-messagebox-width, 420px), calc(100vw - 32px));
   padding: 20px 22px;
   background: var(--qms-bg-surface);
   border: 1px solid var(--qms-border-subtle);
@@ -1326,7 +1450,7 @@ html[data-theme] {
   padding: 11px 0;
 }
 
-:root .el-table.qms-table .el-table__cell:not(.el-table__expand-column) > .cell {
+.el-table.qms-table :where(.el-table__cell:not(.el-table__expand-column)) > .cell {
   padding: 0 12px;
 }
 
@@ -1467,7 +1591,7 @@ html[data-theme] {
 .qms-setting-group__title {
   margin: 0;
   padding: 0 4px;
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-section-title);
   font-weight: 600;
   line-height: 1.4;
   letter-spacing: 0.01em;
@@ -1480,7 +1604,7 @@ html[data-theme] {
 
 .qms-setting-group__desc {
   margin: 3px 0 0;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro);
   line-height: 1.5;
   color: var(--qms-text-secondary);
 }
@@ -1528,7 +1652,7 @@ html[data-theme] {
 .qms-setting-row__extra {
   width: 100%;
   margin-top: 10px;
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption);
   line-height: 1.6;
   color: var(--qms-text-secondary);
 }
@@ -1582,7 +1706,7 @@ html[data-theme] {
   min-width: 0;
   margin: 0;
   padding: 0;
-  font-size: 14px;
+  font-size: var(--qms-font-size-body);
   font-weight: 500;
   line-height: 1.45;
   color: var(--qms-text-primary);
@@ -1612,7 +1736,7 @@ html[data-theme] {
   grid-row: 2;
   align-self: start;
   margin-top: 3px;
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption);
   line-height: 1.5;
   color: var(--qms-text-secondary);
   min-width: 0;
@@ -1701,49 +1825,57 @@ html[data-theme] {
 }
 
 /* 设置行内控件统一尺度与单位右对齐（所有配置页共用唯一来源） */
-.qms-setting-row .setting-text-input {
+:is(.qms-setting-row, .el-form-item) .setting-text-input {
   width: 340px;
   max-width: 100%;
 }
 
-.qms-setting-row .setting-number-control {
+:is(.qms-setting-row, .el-form-item) .setting-number-control {
   display: inline-flex;
   align-items: center;
   gap: 8px;
 }
 
-.qms-setting-row .setting-number-input {
+:is(.qms-setting-row, .el-form-item) .setting-number-input {
   width: 150px;
   max-width: 100%;
 }
 
-.qms-setting-row .field-unit {
+:is(.qms-setting-row, .el-form-item) .field-unit {
   display: inline-block;
   min-width: 40px;
   text-align: left;
   flex-shrink: 0;
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub);
   color: var(--qms-text-secondary);
   white-space: nowrap;
 }
 
-@media (max-width: 1024px) and (min-width: 641px) {
-  .qms-setting-row .setting-text-input {
+@media (max-width: 1024px) and (min-width: 769px) {
+  :is(.qms-setting-row, .el-form-item) .setting-text-input {
     width: 260px;
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 768px) {
+  .qms-setting-group + .qms-setting-group {
+    margin-top: 16px;
+  }
+
   .qms-setting-row,
   :root .qms-setting-row--grid,
   :root .el-form-item.qms-setting-row,
   :root .el-form--label-top .el-form-item.qms-setting-row {
-    padding: 14px 16px;
+    padding: 11px 14px;
   }
 
   .qms-setting-row + .qms-setting-row::before {
-    left: 16px;
-    right: 16px;
+    left: 14px;
+    right: 14px;
+  }
+
+  .qms-setting-row--stacked .qms-setting-row__control {
+    margin-top: 8px;
   }
 
   :root
@@ -1778,7 +1910,7 @@ html[data-theme] {
     justify-self: stretch;
     justify-content: flex-start;
     width: 100%;
-    margin-top: 10px;
+    margin-top: 8px;
   }
 
   :root
@@ -1805,21 +1937,21 @@ html[data-theme] {
     grid-row: 5;
   }
 
-  .qms-setting-row .setting-text-input {
+  :is(.qms-setting-row, .el-form-item) .setting-text-input {
     width: 100%;
   }
 
-  .qms-setting-row .setting-number-control {
+  :is(.qms-setting-row, .el-form-item) .setting-number-control {
     width: 100%;
   }
 
-  .qms-setting-row .setting-number-input {
+  :is(.qms-setting-row, .el-form-item) .setting-number-input {
     flex: 1 1 0;
     width: auto;
     min-width: 0;
   }
 
-  .qms-setting-row .field-unit {
+  :is(.qms-setting-row, .el-form-item) .field-unit {
     min-width: auto;
   }
 }
@@ -1977,9 +2109,217 @@ html[data-theme] {
 }
 
 /* =========================================================================
+ * 移动端统一字号、控件密度、弹窗滚动与 iOS 防缩放守卫（唯一集中来源）
+ * ========================================================================= */
+@media (max-width: 768px) {
+  :root,
+  html.dark,
+  html[data-theme] {
+    --qms-font-size-page-title: 16.5px;
+    --qms-font-size-section-title: 12px;
+    --qms-font-size-card-title: 14px;
+    --qms-font-size-body: 13.5px;
+    --qms-font-size-sub: 12.5px;
+    --qms-font-size-caption: 12px;
+    --qms-font-size-micro: 11.5px;
+    --qms-font-size-control: 13.5px;
+    --qms-font-size-control-sm: 12px;
+    --qms-control-height-cta: 34px;
+
+    --el-font-size-base: var(--qms-font-size-body);
+    --el-font-size-small: var(--qms-font-size-caption);
+    --el-font-size-extra-small: var(--qms-font-size-micro);
+  }
+
+  /* 统一移动端按钮、输入、选择、分段器与标签页字号及紧凑密度 */
+  :root
+    .el-button:where(
+      :not(.is-link):not(.is-circle):not(.el-button--small):not(.el-button--large):not(
+          .qms-card-tool
+        ):not(.responsive-icon-button--icon-only)
+    ),
+  :root
+    .el-button.is-round:where(
+      :not(.is-link):not(.is-circle):not(.el-button--small):not(.el-button--large):not(
+          .qms-card-tool
+        ):not(.responsive-icon-button--icon-only)
+    ) {
+    font-size: var(--qms-font-size-control);
+    padding: 7px 13px;
+  }
+
+  :root
+    .el-button--small:where(
+      :not(.is-link):not(.is-circle):not(.qms-card-tool):not(.responsive-icon-button--icon-only)
+    ),
+  :root
+    .el-button--small.is-round:where(
+      :not(.is-link):not(.is-circle):not(.qms-card-tool):not(.responsive-icon-button--icon-only)
+    ) {
+    padding: 4px 10px;
+  }
+
+  :root .el-button.is-link {
+    font-size: var(--qms-font-size-control);
+  }
+
+  :root .el-button--small.is-link {
+    font-size: var(--qms-font-size-control-sm);
+  }
+
+  :root .el-input__wrapper,
+  :root .el-input__inner,
+  :root .el-textarea__inner,
+  :root .el-select__wrapper {
+    font-size: var(--qms-font-size-control);
+  }
+
+  :root .el-input--small .el-input__wrapper,
+  :root .el-input--small .el-input__inner {
+    font-size: var(--qms-font-size-control-sm);
+  }
+
+  :root .el-form-item__label {
+    font-size: var(--qms-font-size-body);
+  }
+
+  :root .el-segmented .el-segmented__item {
+    padding: 0 9px;
+  }
+
+  :root .el-segmented--small .el-segmented__item {
+    padding: 0 8px;
+  }
+
+  :root .el-radio-group:has(> .el-radio-button) .el-radio-button {
+    flex: 1 0 auto;
+  }
+
+  :root .el-radio-group:has(> .el-radio-button) .el-radio-button .el-radio-button__inner {
+    width: 100%;
+    text-align: center;
+    font-size: var(--qms-font-size-sub);
+    padding: 5px 9px;
+  }
+
+  :root
+    .el-radio-group:has(> .el-radio-button)
+    .el-radio-button.el-radio-button--small
+    .el-radio-button__inner {
+    font-size: var(--qms-font-size-control-sm);
+    padding: 4px 8px;
+  }
+
+  /* 仅 iOS Safari 对常规输入、多行文本与可搜索选择框保持 16px 防聚焦自动放大，排除 small 筛选 */
+  @supports (-webkit-touch-callout: none) {
+    :root .el-input:not(.el-input--small) .el-input__inner,
+    :root .el-textarea .el-textarea__inner,
+    :root textarea.custom-css-editor,
+    :root .el-select:not(.el-select--small) .el-select__input {
+      font-size: 16px;
+    }
+
+    :root .el-input:not(.el-input--small) .el-input__inner::placeholder,
+    :root .el-textarea .el-textarea__inner::placeholder,
+    :root textarea.custom-css-editor::placeholder {
+      font-size: 13px;
+    }
+  }
+
+  /* 移动端表格统一收紧字号与水平留白 */
+  :root .el-table.qms-table {
+    font-size: var(--qms-font-size-sub);
+  }
+
+  :root .el-table.qms-table th.el-table__cell {
+    font-size: var(--qms-font-size-caption);
+    padding: 8px 0;
+  }
+
+  .el-table.qms-table td.el-table__cell:where(:not(.el-table__expanded-cell)) {
+    font-size: var(--qms-font-size-sub);
+    padding: 9px 0;
+  }
+
+  .el-table.qms-table :where(.el-table__cell:not(.el-table__expand-column)) > .cell {
+    padding: 0 10px;
+  }
+
+  /* 移动端弹窗集中滚动与安全视口高度守卫 */
+  :root .el-dialog:not(.is-fullscreen) {
+    display: flex;
+    flex-direction: column;
+    --el-dialog-padding-primary: 16px;
+    --el-dialog-content-font-size: var(--qms-font-size-body);
+    max-height: calc(100dvh - 32px);
+    margin-top: 16px !important;
+    margin-bottom: 16px !important;
+  }
+
+  :root .el-dialog.is-align-center:not(.is-fullscreen) {
+    margin-top: auto !important;
+    margin-bottom: auto !important;
+  }
+
+  :root .el-dialog:not(.is-fullscreen) .el-dialog__header {
+    flex: 0 0 auto;
+    padding-bottom: 10px;
+  }
+
+  :root .el-dialog:not(.is-fullscreen) .el-dialog__title {
+    font-size: var(--qms-font-size-card-title);
+  }
+
+  :root .el-dialog:not(.is-fullscreen) .el-dialog__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  :root .el-dialog:not(.is-fullscreen) .el-dialog__footer {
+    flex: 0 0 auto;
+    padding-top: 12px;
+  }
+
+  :root .el-message-box {
+    --el-messagebox-font-size: 15px;
+    --el-messagebox-content-font-size: 13px;
+    padding: 16px 18px;
+  }
+
+  :root .el-message-box__title {
+    font-size: 15px;
+  }
+
+  .qms-prose {
+    font-size: 13px;
+  }
+
+  .qms-prose table {
+    display: block;
+    overflow-x: auto;
+    max-width: 100%;
+  }
+
+  .qms-prose img {
+    max-width: 100%;
+    height: auto;
+  }
+}
+
+@media (max-width: 480px) {
+  :root,
+  html.dark,
+  html[data-theme] {
+    --qms-font-size-page-title: 16px;
+  }
+}
+
+/* =========================================================================
  * 克制合成器微按压触感 & 键盘焦点环
  * ========================================================================= */
-.el-button {
+:root .el-button {
   transition:
     transform 80ms ease,
     background-color 100ms ease,
@@ -1987,7 +2327,7 @@ html[data-theme] {
     color 100ms ease;
 }
 
-.el-button:active:not(.is-disabled) {
+:root .el-button:active:not(.is-disabled) {
   transform: scale(0.97);
 }
 
@@ -2007,7 +2347,7 @@ html[data-theme] {
 }
 
 /* 开关与分段器只缩放旋钮/标签，不影响 Element Plus 的选中滑块定位。 */
-.el-switch .el-switch__core {
+:root .el-switch .el-switch__core {
   transition:
     border-color 160ms ease,
     background-color 160ms ease;
@@ -2021,13 +2361,13 @@ html[data-theme] {
   transform: scale(0.97);
 }
 
-.el-segmented__item-label {
+:root .el-segmented__item-label {
   transition: transform 80ms ease;
 }
 
 :is(button, a, select, input, textarea, [tabindex]):not(.el-input__inner):not(
     .el-textarea__inner
-  ):not(.el-select__input):not(.el-select__wrapper):focus-visible {
+  ):not(.el-select__input):not(.el-select__wrapper):not(.custom-css-editor):focus-visible {
   outline: 2px solid var(--qms-brand);
   outline-offset: 2px;
 }

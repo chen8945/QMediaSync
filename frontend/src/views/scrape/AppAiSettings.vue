@@ -10,21 +10,25 @@
         <SettingRow
           label="API 接口地址"
           prop="aiBaseUrl"
-          description="例如：https://api.deepseek.com"
+          description="例如 https://api.deepseek.com；留空使用默认值 https://api.siliconflow.cn"
         >
           <el-input
             v-model="formData.aiBaseUrl"
-            placeholder="留空使用默认值：https://api.siliconflow.cn"
+            placeholder="https://api.siliconflow.cn"
             :disabled="loading"
             maxlength="255"
             class="setting-text-input"
           />
         </SettingRow>
 
-        <SettingRow label="API Key" prop="aiApiKey" description="API 服务的访问密钥">
+        <SettingRow
+          label="API Key"
+          prop="aiApiKey"
+          description="API 服务的访问密钥；留空使用系统默认 Key，填写自己的更稳定"
+        >
           <el-input
             v-model="formData.aiApiKey"
-            placeholder="留空使用系统默认 Key；填写自己的更稳定"
+            placeholder="留空使用系统默认 Key"
             type="password"
             :disabled="loading"
             show-password
@@ -36,11 +40,11 @@
         <SettingRow
           label="模型名称"
           prop="aiModelName"
-          description="可在硅基流动模型广场或模型提供商的 API 文档中查看"
+          description="可在模型提供商 API 文档查看；留空使用默认 deepseek-ai/DeepSeek-R1"
         >
           <el-input
             v-model="formData.aiModelName"
-            placeholder="留空使用默认值：deepseek-ai/DeepSeek-R1"
+            placeholder="deepseek-ai/DeepSeek-R1"
             :disabled="loading"
             maxlength="100"
             class="setting-text-input"

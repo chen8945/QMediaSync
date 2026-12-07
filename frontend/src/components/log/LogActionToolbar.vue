@@ -112,29 +112,13 @@ const emit = defineEmits<{
 
 @media (max-width: 768px) {
   .log-action-toolbar {
-    justify-content: stretch;
+    justify-content: flex-start;
+    gap: 6px;
   }
 
-  .log-action-toolbar :deep(.el-button) {
-    flex: 1 1 calc(50% - 4px);
-  }
-
+  .log-action-toolbar :deep(.el-button),
   .log-action-toolbar :deep(.el-dropdown) {
-    flex: 1 1 calc(50% - 4px);
-  }
-
-  .log-action-toolbar :deep(.el-button-group) {
-    display: flex;
-    width: 100%;
-  }
-
-  .log-action-toolbar :deep(.el-dropdown__caret-button) {
     flex: 0 0 auto;
-  }
-
-  .log-action-toolbar.is-compact :deep(.el-button) {
-    flex: 1 1 auto;
-    min-width: 42px;
   }
 
   .log-action-toolbar.is-compact .button-text {

@@ -140,36 +140,40 @@
         <div v-else-if="!statusLoading" class="no-status">暂无状态信息</div>
       </div>
 
-      <div class="status-row">
-        <div class="status-indicator" :class="statusClass">
-          <el-icon v-if="account.token_failed_reason && !account.authorized">
-            <CircleClose />
-          </el-icon>
-          <el-icon v-else-if="account.authorized">
-            <CircleCheck />
-          </el-icon>
-          <el-icon v-else>
-            <WarningFilled />
-          </el-icon>
-          <span>{{ statusText }}</span>
+      <div class="status-block">
+        <div class="status-row">
+          <div class="status-indicator" :class="statusClass">
+            <el-icon v-if="account.token_failed_reason && !account.authorized">
+              <CircleClose />
+            </el-icon>
+            <el-icon v-else-if="account.authorized">
+              <CircleCheck />
+            </el-icon>
+            <el-icon v-else>
+              <WarningFilled />
+            </el-icon>
+            <span>{{ statusText }}</span>
+          </div>
         </div>
-        <el-tooltip
+        <p
           v-if="account.token_failed_reason && !account.authorized"
-          :content="account.token_failed_reason"
-          placement="top"
-          popper-class="qms-contained-tooltip"
-          append-to="body"
+          class="status-error-note"
+          role="note"
         >
-          <el-icon class="error-help-icon">
-            <QuestionFilled />
-          </el-icon>
-        </el-tooltip>
+          {{ account.token_failed_reason }}
+        </p>
       </div>
     </div>
 
     <template #footer>
-      <div class="card-footer">
-        <div class="card-footer__primary">
+      <div
+        class="card-footer"
+        :class="{
+          'card-footer--single-primary': !hasDualPrimaryActions,
+          'card-footer--no-primary': !hasPrimaryActions,
+        }"
+      >
+        <div v-if="hasPrimaryActions" class="card-footer__primary">
           <template v-if="authorizable">
             <InlineConfirmPopover
               v-if="needsOAuthRedirectConfirm"
@@ -281,7 +285,6 @@ import {
   Medal,
   PieChart,
   Postcard,
-  QuestionFilled,
   RefreshRight,
   WarningFilled,
 } from '@element-plus/icons-vue'
@@ -312,6 +315,11 @@ const emit = defineEmits<{
   edit: [account: CloudAccount]
   delete: [account: CloudAccount]
 }>()
+
+const hasPrimaryActions = computed(() => props.authorizable || props.account.source_type === '115')
+const hasDualPrimaryActions = computed(
+  () => props.authorizable && props.account.source_type === '115',
+)
 
 const v115AppInfoRows = computed(() =>
   props.account.source_type === '115' ? getV115AppInfoRows(props.account) : [],
@@ -408,7 +416,7 @@ const isExpiringSoon = (expireTime: string): boolean => {
 
 .card-id {
   display: inline-block;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 500;
   color: var(--qms-text-secondary);
   background: var(--qms-bg-grouped);
@@ -418,7 +426,7 @@ const isExpiringSoon = (expireTime: string): boolean => {
 }
 
 .card-name {
-  font-size: 15px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);
   word-break: break-all;
@@ -443,7 +451,7 @@ const isExpiringSoon = (expireTime: string): boolean => {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-secondary);
 }
 
@@ -462,14 +470,14 @@ const isExpiringSoon = (expireTime: string): boolean => {
 }
 
 .info-value {
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-primary);
   text-align: right;
   word-break: break-word;
 }
 
 .path-value {
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   word-break: break-all;
 }
 
@@ -487,7 +495,7 @@ const isExpiringSoon = (expireTime: string): boolean => {
 }
 
 .status-title {
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   font-weight: 600;
   color: var(--qms-text-secondary);
 }
@@ -495,7 +503,7 @@ const isExpiringSoon = (expireTime: string): boolean => {
 .no-status {
   text-align: center;
   color: var(--qms-text-secondary);
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   padding: 12px;
   background: var(--qms-bg-grouped);
   border-radius: var(--qms-radius-inner);
@@ -520,13 +528,19 @@ const isExpiringSoon = (expireTime: string): boolean => {
 }
 
 .space-text {
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
 }
 
 .expire-warning {
   color: var(--qms-danger);
   font-weight: 500;
+}
+
+.status-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .status-row {
@@ -541,7 +555,7 @@ const isExpiringSoon = (expireTime: string): boolean => {
   gap: 6px;
   padding: 4px 10px;
   border-radius: var(--qms-radius-pill);
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   font-weight: 500;
 }
 
@@ -560,10 +574,17 @@ const isExpiringSoon = (expireTime: string): boolean => {
   color: var(--qms-danger);
 }
 
-.error-help-icon {
-  font-size: 16px;
+.status-error-note {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: var(--qms-radius-control, 10px);
+  border-left: 3px solid var(--qms-danger);
+  background: var(--qms-danger-soft);
   color: var(--qms-danger);
-  cursor: help;
+  font-size: var(--qms-font-size-micro, 12px);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .card-footer {
@@ -572,6 +593,11 @@ const isExpiringSoon = (expireTime: string): boolean => {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
+}
+
+.card-footer--no-primary {
+  grid-template-columns: auto;
+  justify-content: end;
 }
 
 .card-footer__primary,
@@ -601,30 +627,22 @@ const isExpiringSoon = (expireTime: string): boolean => {
 }
 
 @media (max-width: 768px) {
-  .card-name {
-    font-size: 14px;
-  }
-
-  .space-info {
-    align-items: flex-start;
-  }
-
-  .card-footer {
+  .card-footer:not(.card-footer--single-primary) {
     grid-template-columns: 1fr;
     gap: 10px;
   }
 
-  .card-footer__primary {
+  .card-footer:not(.card-footer--single-primary) .card-footer__primary {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
     width: 100%;
   }
 
-  .card-footer__primary :deep(.el-button) {
+  .card-footer:not(.card-footer--single-primary) .card-footer__primary :deep(.el-button) {
     width: 100%;
   }
 
-  .card-footer__secondary {
+  .card-footer:not(.card-footer--single-primary) .card-footer__secondary {
     display: flex;
     justify-content: flex-end;
     width: 100%;
@@ -645,6 +663,16 @@ const isExpiringSoon = (expireTime: string): boolean => {
 
   .info-value {
     text-align: left;
+  }
+
+  .space-info {
+    align-items: flex-start;
+    width: 100%;
+    flex: none;
+  }
+
+  .space-progress {
+    max-width: 100%;
   }
 }
 </style>

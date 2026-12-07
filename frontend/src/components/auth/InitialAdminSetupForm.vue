@@ -156,7 +156,7 @@ const handleSubmit = async () => {
 .setup-hint {
   margin: 0 0 18px;
   color: var(--el-text-color-regular);
-  font-size: 14px;
+  font-size: var(--qms-font-size-body, 14px);
   text-align: center;
 }
 
@@ -166,25 +166,33 @@ const handleSubmit = async () => {
 
 .setup-button {
   width: 100%;
-  height: 44px;
-  font-size: 16px;
+  height: 40px;
+  font-size: 15px;
   font-weight: 500;
 }
 
 @media (max-width: 768px) {
+  .setup-hint {
+    margin-bottom: 14px;
+  }
+
   .initial-admin-form .el-form-item {
-    margin-bottom: 20px;
+    margin-bottom: 16px;
   }
 
   .setup-button {
-    height: 40px;
-    font-size: 15px;
+    height: 38px;
+    font-size: 14px;
   }
 }
 
 @media (max-width: 480px) {
+  .initial-admin-form .el-form-item {
+    margin-bottom: 14px;
+  }
+
   .setup-button {
-    height: 42px;
+    height: 36px;
   }
 }
 </style>

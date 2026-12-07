@@ -9,14 +9,7 @@
 
 /* 移动端全局优化 */
 @media (max-width: 768px) {
-  /* 防止 iOS 聚焦输入框时触发视口缩放 */
-  input,
-  textarea,
-  select {
-    font-size: 16px !important;
-  }
-
-  .el-form-item {
+  :root .el-form-item {
     margin-bottom: 16px;
   }
 
@@ -27,7 +20,7 @@
 
 /* 小屏设备优化 */
 @media (max-width: 480px) {
-  .el-form-item {
+  :root .el-form-item {
     margin-bottom: 14px;
   }
 

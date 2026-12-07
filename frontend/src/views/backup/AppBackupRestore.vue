@@ -46,7 +46,7 @@
 
     <section v-else class="qms-card restore-upload-card">
       <p class="upload-retention-note">
-        上传校验通过后，文件将保存到服务器备份目录。后续数据库恢复成功或失败都会保留，可在“服务器备份”中再次选择，无需重复上传。
+        上传校验通过后，文件将保存到服务器备份目录。后续数据库恢复成功或失败都会保留，可在“本地备份”中再次选择，无需重复上传。
       </p>
       <el-upload
         ref="uploadRef"
@@ -54,7 +54,9 @@
         :auto-upload="false"
         :limit="1"
         accept=".zip"
+        :show-file-list="false"
         :on-change="handleFileChange"
+        :on-remove="handleFileRemove"
         :on-exceed="handleExceed"
         :disabled="restoreStarting || backupStore.isRunning || backupStore.restartRequired"
         drag
@@ -69,6 +71,7 @@
       <div class="action-buttons">
         <el-button
           type="warning"
+          :size="isMobile ? 'small' : 'default'"
           :icon="CircleCheck"
           :loading="restoreStarting"
           :disabled="!selectedFile || backupStore.isRunning || backupStore.restartRequired"
@@ -77,6 +80,7 @@
           开始恢复
         </el-button>
         <el-button
+          :size="isMobile ? 'small' : 'default'"
           :disabled="
             !selectedFile || restoreStarting || backupStore.isRunning || backupStore.restartRequired
           "
@@ -178,9 +182,17 @@ const handleExceed = (files: File[]) => {
   }
 }
 
-const clearFile = () => {
+const resetSelectedFile = () => {
   selectedFile.value = null
   uploadRef.value?.clearFiles()
+}
+
+const handleFileRemove = () => {
+  resetSelectedFile()
+}
+
+const clearFile = () => {
+  resetSelectedFile()
   ElMessage.info('已清除选择的文件')
 }
 
@@ -239,7 +251,7 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
   justify-content: flex-start;
   line-height: 1.55;
   color: var(--qms-text-secondary);
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
 }
 
 .restore-tips-text {
@@ -284,36 +296,44 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
 
 .file-info-descriptions :deep(.el-descriptions__table) {
   width: 100%;
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
 }
 
-.file-info-descriptions :deep(.el-descriptions__label.el-descriptions__cell) {
+.file-info-descriptions
+  :deep(
+    .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
+  ) {
   padding: 6px 12px 2px 0;
   border: 0;
   background: transparent;
   color: var(--qms-text-secondary);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 400;
 }
 
-.file-info-descriptions :deep(.el-descriptions__content.el-descriptions__cell) {
+.file-info-descriptions
+  :deep(
+    .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
+  ) {
   padding: 0 12px 10px 0;
   border: 0;
   background: transparent;
   color: var(--qms-text-primary);
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   font-weight: 500;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .file-info__value--long {
-  overflow-wrap: anywhere;
   word-break: break-all;
 }
 
 .upload-retention-note {
   margin: 0 0 14px;
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   line-height: 1.55;
   color: var(--qms-text-secondary);
 }
@@ -327,15 +347,31 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
 
 @media (max-width: 768px) {
   .restore-upload-card {
-    padding: 16px;
+    padding: 14px 16px;
+  }
+
+  :deep(.el-upload-dragger) {
+    padding: 20px 16px;
   }
 
   .action-buttons {
-    flex-direction: column;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
   .action-buttons .el-button {
-    width: 100%;
+    flex: 1 1 0;
+  }
+
+  .file-info-descriptions
+    :deep(
+      .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
+    ),
+  .file-info-descriptions
+    :deep(
+      .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
+    ) {
+    padding-right: 0;
   }
 }
 </style>

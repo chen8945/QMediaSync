@@ -416,7 +416,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 }
 
 .version-kicker {
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 500;
   color: var(--qms-text-secondary);
 }
@@ -430,16 +430,17 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 }
 
 .version-info .version-date {
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-secondary);
 }
 
 .section-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  font-size: 15px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);
   margin-bottom: 16px;
@@ -508,14 +509,14 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 }
 
 .update-version .version-number {
-  font-size: 15px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);
 }
 
 .update-version .version-date {
   overflow-wrap: anywhere;
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   color: var(--qms-text-secondary);
 }
 
@@ -599,14 +600,14 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 }
 
 .dialog-content h3 {
-  font-size: 18px;
+  font-size: var(--qms-font-size-page-title, 18px);
   font-weight: 600;
   margin: 0 0 10px 0;
   color: var(--qms-text-primary);
 }
 
 .dialog-content p {
-  font-size: 14px;
+  font-size: var(--qms-font-size-body, 14px);
   color: var(--qms-text-regular);
   margin: 0 0 14px 0;
 }
@@ -619,7 +620,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 }
 
 .dialog-tips p {
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-secondary);
   margin: 0;
 }
@@ -636,7 +637,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 }
 
 .fnos-content p {
-  font-size: 14px;
+  font-size: var(--qms-font-size-body, 14px);
   color: var(--qms-text-regular);
   margin: 0;
   line-height: 1.65;
@@ -647,12 +648,8 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
     padding: 16px;
   }
 
-  .current-version-actions {
-    width: 100%;
-  }
-
-  .current-version-actions :deep(.el-button) {
-    width: 100%;
+  .version-info .version-number {
+    font-size: 18px;
   }
 
   .section-header {
@@ -667,9 +664,9 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 
   .update-collapse :deep(.el-collapse-item__header) {
     height: auto;
-    min-height: 52px;
-    padding-top: 10px;
-    padding-bottom: 10px;
+    min-height: 42px;
+    padding: 8px 12px;
+    line-height: 1.4;
   }
 
   .update-version {

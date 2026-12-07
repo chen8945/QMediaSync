@@ -56,32 +56,76 @@
       </PageHeader>
 
       <div class="search-filter-section qms-card-sm">
-        <div class="status-filter-bar">
-          <el-segmented
-            v-model="statusFilter"
-            :options="scrapeStatusOptions"
-            :size="isMobileView ? 'small' : 'default'"
-            aria-label="按状态筛选"
-            class="status-filter-segmented"
-            @change="handleStatusFilterChange"
-          />
-        </div>
+        <StatusFilterBar
+          v-if="!isMobileView"
+          v-model="statusFilter"
+          :options="scrapeStatusOptions"
+          :is-mobile="isMobileView"
+          mobile-mode="select"
+          size="default"
+          aria-label="按状态筛选"
+          select-prefix="状态"
+          class="scrape-status-filter"
+          @change="handleStatusFilterChange"
+        />
         <div class="search-filter-controls">
           <el-input
             v-model="nameFilter"
+            :size="isMobileView ? 'small' : 'default'"
             aria-label="按文件名模糊搜索"
             placeholder="按文件名模糊搜索"
             class="filter-input"
             @keyup.enter="applyFilter"
           />
-          <el-select v-model="typeFilter" placeholder="筛选类型" class="filter-select-small">
-            <el-option label="全部" value=""></el-option>
+          <el-button
+            v-if="isMobileView"
+            type="primary"
+            size="small"
+            class="filter-apply-btn"
+            @click="applyFilter"
+            >筛选</el-button
+          >
+          <StatusFilterBar
+            v-if="isMobileView"
+            v-model="statusFilter"
+            :options="scrapeStatusOptions"
+            :is-mobile="isMobileView"
+            mobile-mode="select"
+            size="small"
+            aria-label="按状态筛选"
+            select-prefix="状态"
+            class="scrape-status-filter"
+            @change="handleStatusFilterChange"
+          />
+          <el-select
+            v-model="typeFilter"
+            :size="isMobileView ? 'small' : 'default'"
+            aria-label="按类型筛选"
+            placeholder="筛选类型"
+            class="filter-select-small"
+          >
+            <template v-if="isMobileView" #prefix>
+              <span class="filter-select-prefix">类型</span>
+            </template>
+            <el-option label="全部" :value="ALL_SCRAPE_TYPE_VALUE"></el-option>
             <el-option label="电影" value="movie"></el-option>
             <el-option label="电视剧" value="tvshow"></el-option>
             <el-option label="其他" value="other"></el-option>
           </el-select>
-          <el-button type="primary" @click="applyFilter">筛选</el-button>
-          <el-button @click="resetFilter">重置</el-button>
+          <el-button
+            v-if="!isMobileView"
+            type="primary"
+            size="default"
+            class="filter-apply-btn"
+            @click="applyFilter"
+            >筛选</el-button
+          >
+          <el-button
+            :size="isMobileView ? 'small' : 'default'"
+            class="filter-reset-btn"
+            @click="resetFilter"
+            >重置</el-button
+          >
         </div>
       </div>
 
@@ -258,6 +302,7 @@
         />
 
         <ResponsivePagination
+          v-show="total > 0"
           v-model:current-page="currentPage"
           v-model:page-size="pageSize"
           :page-sizes="[20, 100, 200, 500]"
@@ -308,6 +353,7 @@
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
+import StatusFilterBar from '@/components/common/StatusFilterBar.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
 import ScrapeRecordDetailDialog from '@/components/scrape/ScrapeRecordDetailDialog.vue'
 import ScrapeReScrapeDialog, {
@@ -437,13 +483,24 @@ const scrapeStatusOptions = [
   { label: '整理失败', value: 'rename_failed' },
 ]
 
+const ALL_SCRAPE_TYPE_VALUE = 'all'
 const statusFilter = computed({
   get: () => String(pageState.filters.status ?? ''),
   set: (value) => pageStateStore.setFilter('scrape-records', 'status', value),
 })
 const typeFilter = computed({
-  get: () => String(pageState.filters.type ?? ''),
-  set: (value) => pageStateStore.setFilter('scrape-records', 'type', value),
+  get: () => {
+    const value = String(pageState.filters.type ?? '')
+    return value === '' ? ALL_SCRAPE_TYPE_VALUE : value
+  },
+  set: (value: string) => {
+    const normalized = String(value ?? '')
+    pageStateStore.setFilter(
+      'scrape-records',
+      'type',
+      normalized === ALL_SCRAPE_TYPE_VALUE ? '' : normalized,
+    )
+  },
 })
 const nameFilter = computed({
   get: () => String(pageState.filters.name ?? ''),
@@ -591,7 +648,14 @@ const scrapeRecordColumns: RecordColumn<ScrapeRecord>[] = [
     },
   },
   { key: 'type', label: '类型', priority: 'secondary', width: 88, align: 'center' },
-  { key: 'source_type', label: '来源', priority: 'secondary', width: 88, align: 'center' },
+  {
+    key: 'source_type',
+    label: '来源',
+    priority: 'secondary',
+    width: 104,
+    align: 'center',
+    showOverflowTooltip: false,
+  },
   {
     key: 'path',
     label: '文件路径',
@@ -797,7 +861,7 @@ const loadRecords = async (options?: { allowPageClamp?: boolean }) => {
         }
 
         // 添加类型筛选参数
-        if (typeFilter.value) {
+        if (typeFilter.value && typeFilter.value !== ALL_SCRAPE_TYPE_VALUE) {
           params.type = typeFilter.value
         }
 
@@ -897,7 +961,7 @@ const handleStatusFilterChange = (value: string | number | boolean) => {
 // 重置筛选
 const resetFilter = () => {
   statusFilter.value = ''
-  typeFilter.value = ''
+  typeFilter.value = ALL_SCRAPE_TYPE_VALUE
   nameFilter.value = '' // 重置名称搜索过滤器
   pageStateStore.setPagination('scrape-records', 1, pageState.pageSize)
   loadRecordsForQuerySwitch() // 重新加载数据
@@ -1638,7 +1702,7 @@ onUnmounted(() => {
 
 .selected-count {
   color: var(--qms-text-primary);
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -1652,10 +1716,9 @@ onUnmounted(() => {
   margin-bottom: 12px;
 }
 
-.status-filter-bar {
+.scrape-status-filter {
+  min-width: 0;
   max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: thin;
 }
 
 .search-filter-controls {
@@ -1671,6 +1734,12 @@ onUnmounted(() => {
 
 .filter-select-small {
   width: 120px;
+}
+
+.filter-select-prefix {
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  font-size: var(--qms-font-size-control-sm, 12px);
+  white-space: nowrap;
 }
 
 .table-section {
@@ -1708,9 +1777,11 @@ onUnmounted(() => {
 
 .scrape-path-line {
   min-width: 0;
-  font-size: 12px;
-  line-height: 1.45;
+  font-size: var(--qms-font-size-caption, 12px);
+  line-height: 1.55;
+  white-space: normal;
   overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .scrape-path-line--source {
@@ -1731,7 +1802,6 @@ onUnmounted(() => {
 .scrape-path-dest-text {
   color: var(--qms-text-primary);
   min-width: 0;
-  overflow-wrap: anywhere;
 }
 
 @media (max-width: 768px) {
@@ -1740,53 +1810,77 @@ onUnmounted(() => {
     display: block;
   }
 
+  .scrape-records-container :deep(.scrape-records-page-header) {
+    margin-bottom: 10px;
+  }
+
   .scrape-batch-bar {
     flex-direction: column;
     align-items: stretch;
+    gap: 8px;
     padding: 10px 12px;
   }
 
   .global-action-buttons,
   .action-buttons {
     width: 100%;
-  }
-
-  .global-action-buttons .el-button,
-  .action-buttons .el-button {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .action-trigger-wrap {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .action-trigger-wrap .el-button {
-    width: 100%;
+    gap: 6px 8px;
   }
 
   .search-filter-section {
-    padding: 12px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
   }
 
   .search-filter-controls {
-    flex-direction: column;
-    align-items: stretch;
+    display: contents;
   }
 
-  .filter-input,
+  .filter-input {
+    grid-column: 1 / 3;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .scrape-status-filter {
+    width: 100%;
+  }
+
   .filter-select-small {
     width: 100%;
+    min-width: 0;
   }
 
-  .search-filter-controls .el-button {
-    width: 100%;
-    margin-left: 0;
+  .scrape-status-cell {
+    width: auto;
+    justify-content: flex-start;
+  }
+
+  .scrape-status-tag {
+    width: auto;
   }
 
   .header-section {
     margin-bottom: 0;
+  }
+}
+
+@media (max-width: 360px) {
+  .search-filter-section {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+    padding: 10px;
+  }
+
+  .filter-input {
+    grid-column: 1;
+  }
+
+  .scrape-status-filter {
+    grid-column: 1 / -1;
   }
 }
 </style>

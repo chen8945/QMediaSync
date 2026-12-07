@@ -2,6 +2,7 @@
   <div class="mobile-header qms-mobile-header">
     <div class="left-section">
       <button
+        ref="menuToggleRef"
         type="button"
         class="menu-toggle"
         :aria-label="isMenuOpen ? '关闭菜单' : '打开菜单'"
@@ -16,58 +17,61 @@
       <h1 class="page-title">{{ title }}</h1>
     </div>
 
-    <div ref="userMenuRef" class="user-menu">
-      <button
-        ref="userBtnRef"
-        type="button"
-        class="user-btn"
-        aria-label="打开用户菜单"
-        aria-haspopup="menu"
-        :aria-expanded="userMenuOpen"
-        @click="toggleUserMenu"
-      >
-        <el-icon :size="16" aria-hidden="true">
-          <User />
-        </el-icon>
-      </button>
-      <div v-if="userMenuOpen" class="user-menu-popover">
-        <div class="user-menu-identity">{{ username || '用户' }}</div>
-        <div class="user-menu-divider" aria-hidden="true" />
-        <div v-if="!confirmingLogout" role="menu" aria-label="用户菜单">
-          <button
-            type="button"
-            class="user-menu-item user-menu-item--danger"
-            role="menuitem"
-            @click="confirmingLogout = true"
-          >
-            退出登录
-          </button>
-        </div>
-        <div
-          v-else
-          class="user-menu-confirm"
-          role="alertdialog"
-          aria-modal="false"
-          aria-label="确认退出登录"
+    <div class="right-section">
+      <div ref="actionsSlotRef" class="mobile-header-actions" />
+      <div ref="userMenuRef" class="user-menu">
+        <button
+          ref="userBtnRef"
+          type="button"
+          class="user-btn"
+          aria-label="打开用户菜单"
+          aria-haspopup="menu"
+          :aria-expanded="userMenuOpen"
+          @click="toggleUserMenu"
         >
-          <div class="user-menu-confirm__title">确认退出登录？</div>
-          <div class="user-menu-confirm__actions">
-            <el-button
-              ref="logoutCancelBtnRef"
-              size="small"
-              :disabled="loggingOut"
-              @click="cancelLogoutConfirm"
+          <el-icon :size="16" aria-hidden="true">
+            <User />
+          </el-icon>
+        </button>
+        <div v-if="userMenuOpen" class="user-menu-popover">
+          <div class="user-menu-identity">{{ username || '用户' }}</div>
+          <div class="user-menu-divider" aria-hidden="true" />
+          <div v-if="!confirmingLogout" role="menu" aria-label="用户菜单">
+            <button
+              type="button"
+              class="user-menu-item user-menu-item--danger"
+              role="menuitem"
+              @click="confirmingLogout = true"
             >
-              取消
-            </el-button>
-            <el-button
-              type="danger"
-              size="small"
-              :loading="loggingOut"
-              @click="handleConfirmLogout"
-            >
-              确认退出
-            </el-button>
+              退出登录
+            </button>
+          </div>
+          <div
+            v-else
+            class="user-menu-confirm"
+            role="alertdialog"
+            aria-modal="false"
+            aria-label="确认退出登录"
+          >
+            <div class="user-menu-confirm__title">确认退出登录？</div>
+            <div class="user-menu-confirm__actions">
+              <el-button
+                ref="logoutCancelBtnRef"
+                size="small"
+                :disabled="loggingOut"
+                @click="cancelLogoutConfirm"
+              >
+                取消
+              </el-button>
+              <el-button
+                type="danger"
+                size="small"
+                :loading="loggingOut"
+                @click="handleConfirmLogout"
+              >
+                确认退出
+              </el-button>
+            </div>
           </div>
         </div>
       </div>
@@ -76,10 +80,11 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onUnmounted, ref, useTemplateRef, watch } from 'vue'
+import { inject, nextTick, onBeforeUnmount, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { ButtonInstance } from 'element-plus'
 import { Menu, User } from '@element-plus/icons-vue'
+import { mobileHeaderActionsKey } from '@/composables/useMobileHeaderTarget'
 
 const props = withDefaults(
   defineProps<{
@@ -99,11 +104,30 @@ const emit = defineEmits<{
 }>()
 
 const route = useRoute()
+const actionsSlotRef = useTemplateRef<HTMLElement>('actionsSlotRef')
+const injectedHeaderActionsTarget = inject(mobileHeaderActionsKey, null)
 const userMenuRef = useTemplateRef<HTMLElement>('userMenuRef')
+const menuToggleRef = useTemplateRef<HTMLButtonElement>('menuToggleRef')
 const userBtnRef = useTemplateRef<HTMLButtonElement>('userBtnRef')
 const logoutCancelBtnRef = useTemplateRef<ButtonInstance>('logoutCancelBtnRef')
 const userMenuOpen = ref(false)
 const confirmingLogout = ref(false)
+let registeredActionsEl: HTMLElement | null = null
+
+watch(
+  actionsSlotRef,
+  (el) => {
+    if (!injectedHeaderActionsTarget) return
+    if (el) {
+      registeredActionsEl = el
+      injectedHeaderActionsTarget.value = el
+    } else if (registeredActionsEl && injectedHeaderActionsTarget.value === registeredActionsEl) {
+      injectedHeaderActionsTarget.value = null
+      registeredActionsEl = null
+    }
+  },
+  { immediate: true },
+)
 
 const closeUserMenu = (restoreFocus = false) => {
   if (props.loggingOut) return
@@ -165,6 +189,16 @@ watch(confirmingLogout, async (confirming) => {
 })
 
 watch(
+  () => props.isMenuOpen,
+  (open) => {
+    if (open && !props.loggingOut) {
+      userMenuOpen.value = false
+      confirmingLogout.value = false
+    }
+  },
+)
+
+watch(
   () => route.fullPath,
   () => {
     if (!props.loggingOut) {
@@ -184,17 +218,36 @@ watch(
   },
 )
 
+onBeforeUnmount(() => {
+  if (
+    injectedHeaderActionsTarget &&
+    registeredActionsEl &&
+    injectedHeaderActionsTarget.value === registeredActionsEl
+  ) {
+    injectedHeaderActionsTarget.value = null
+  }
+  registeredActionsEl = null
+})
+
 onUnmounted(() => {
   document.removeEventListener('keydown', handleKeydown)
   document.removeEventListener('pointerdown', handlePointerDown, true)
 })
+
+const focusMenuToggle = () => {
+  const el = menuToggleRef.value
+  if (!el || typeof el.focus !== 'function') return
+  el.focus({ preventScroll: true })
+}
+
+defineExpose({ focusMenuToggle })
 </script>
 
 <style scoped>
 .mobile-header {
-  position: sticky;
-  top: 0;
+  position: relative;
   z-index: 20;
+  flex: 0 0 auto;
   display: flex;
   min-width: 0;
   align-items: center;
@@ -202,7 +255,6 @@ onUnmounted(() => {
   gap: 8px;
   background-color: var(--qms-bg-surface, var(--el-bg-color));
   padding: 10px 14px;
-  margin: -12px -12px 10px -12px;
   border-bottom: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
 }
 
@@ -213,14 +265,72 @@ onUnmounted(() => {
   flex: 1 1 auto;
 }
 
+.right-section {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.mobile-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.mobile-header-actions:empty {
+  display: none;
+}
+
+.mobile-header-actions :deep(.qms-mobile-header-action) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--qms-brand-border, var(--el-color-primary-light-7));
+  border-radius: var(--qms-radius-pill, 999px);
+  background-color: var(--qms-brand-soft, var(--el-color-primary-light-9));
+  color: var(--qms-brand, var(--el-color-primary));
+  font: inherit;
+  font-size: var(--qms-font-size-control-sm, 12px);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease,
+    transform 80ms ease;
+}
+
+.mobile-header-actions :deep(.qms-mobile-header-action:hover:not(:disabled)),
+.mobile-header-actions :deep(.qms-mobile-header-action:focus-visible:not(:disabled)) {
+  background-color: var(--qms-brand-solid, var(--qms-brand, var(--el-color-primary)));
+  border-color: var(--qms-brand-solid, var(--qms-brand, var(--el-color-primary)));
+  color: var(--qms-on-brand, #ffffff);
+}
+
+.mobile-header-actions :deep(.qms-mobile-header-action:active:not(:disabled)) {
+  transform: scale(0.95);
+}
+
+.mobile-header-actions :deep(.qms-mobile-header-action:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .menu-toggle,
 .user-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -248,8 +358,9 @@ onUnmounted(() => {
 .page-title {
   min-width: 0;
   margin: 0;
-  font-size: 17px;
+  font-size: var(--qms-font-size-page-title, 16.5px);
   font-weight: 600;
+  line-height: 1.3;
   color: var(--qms-text-primary, var(--el-text-color-primary));
   flex: 1 1 auto;
   overflow-wrap: anywhere;
@@ -267,6 +378,7 @@ onUnmounted(() => {
   right: 0;
   z-index: 900;
   min-width: 176px;
+  max-width: calc(100vw - 24px);
   padding: 6px;
   border-radius: 14px;
   border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
@@ -346,18 +458,12 @@ onUnmounted(() => {
 @media (max-width: 480px) {
   .mobile-header {
     padding: 8px 12px;
-    margin: -10px -10px 8px -10px;
-  }
-
-  .page-title {
-    font-size: 16px;
   }
 }
 
 @media (max-width: 768px) and (max-height: 500px) and (orientation: landscape) {
   .mobile-header {
     padding: 6px 12px;
-    margin: -8px -8px 8px -8px;
   }
 }
 </style>

@@ -100,7 +100,7 @@ const emit = defineEmits<{
 
 .qms-dirty-bar__message {
   color: var(--qms-text-primary, var(--el-text-color-primary));
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   font-weight: 500;
   line-height: 1.4;
 }
@@ -119,12 +119,36 @@ const emit = defineEmits<{
 @media (max-width: 768px) {
   .qms-dirty-bar {
     bottom: 8px;
-    padding: 12px 14px;
+    margin-top: 12px;
+    padding: 8px 12px;
+    gap: 8px 10px;
+  }
+
+  .qms-dirty-bar__info {
+    flex: 1 1 auto;
+  }
+
+  .qms-dirty-bar__message {
+    font-size: var(--qms-font-size-caption, 12px);
+    line-height: 1.35;
   }
 
   .qms-dirty-bar__actions {
-    width: 100%;
+    flex: 1 0 auto;
+    gap: 6px;
     justify-content: flex-end;
+  }
+
+  .qms-dirty-bar__actions :deep(.el-button) {
+    height: var(--qms-control-height-sm, 28px);
+    padding: 4px 10px;
+    font-size: var(--qms-font-size-control-sm, 12px);
+  }
+}
+
+@media (max-width: 360px) {
+  .qms-dirty-bar__actions {
+    width: 100%;
   }
 }
 

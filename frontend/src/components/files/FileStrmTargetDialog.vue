@@ -91,14 +91,14 @@ function handleCancel() {
 .strm-target-dialog-content .dialog-tip {
   margin: 0;
   color: var(--qms-text-regular);
-  font-size: 14px;
+  font-size: var(--qms-font-size-body, 14px);
 }
 
 .strm-source-info {
   padding: 12px 14px;
   background: var(--qms-bg-grouped);
   border-radius: var(--qms-radius-inner);
-  font-size: 13.5px;
+  font-size: var(--qms-font-size-body, 13.5px);
 }
 
 .strm-source-info .source-label {
@@ -109,13 +109,15 @@ function handleCancel() {
 .strm-source-info .source-name {
   color: var(--qms-text-primary);
   font-weight: 500;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .strm-store-path {
   padding: 12px 14px;
   background: var(--qms-success-soft);
   border-radius: var(--qms-radius-inner);
-  font-size: 13.5px;
+  font-size: var(--qms-font-size-body, 13.5px);
   border: 1px solid var(--qms-success-border);
 }
 
@@ -136,8 +138,32 @@ function handleCancel() {
 
 .dir-selector-container {
   height: min(400px, calc(100dvh - 220px));
+  overflow-y: auto;
   border: 1px solid var(--qms-border-subtle);
   border-radius: var(--qms-radius-inner);
   padding: 12px;
+}
+
+@media (max-width: 768px) {
+  .strm-target-dialog-content {
+    gap: 10px;
+  }
+
+  .strm-target-dialog-content .dialog-tip,
+  .strm-source-info,
+  .strm-store-path {
+    font-size: var(--qms-font-size-sub, 12.5px);
+  }
+
+  .strm-source-info,
+  .strm-store-path {
+    padding: 8px 10px;
+  }
+
+  .dir-selector-container {
+    height: auto;
+    overflow: visible;
+    padding: 10px;
+  }
 }
 </style>

@@ -3,7 +3,7 @@ import axios, { AxiosError, CanceledError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus, { ElDropdown, ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
 import { createPinia } from 'pinia'
-import { defineComponent, h, nextTick } from 'vue'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppFileManager from '@/views/files/AppFileManager.vue'
@@ -240,11 +240,13 @@ const fileAction = async (wrapper: VueWrapper, command: string) => {
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   sessionStorage.clear()
-  vi.restoreAllMocks()
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
   vi.spyOn(console, 'error').mockImplementation(() => {})
+})
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('file manager HTTP feedback', () => {
@@ -845,6 +847,32 @@ describe('同步记录 HTTP 快照与实时事件交错', () => {
     expect(field('ledger_status')).toBe('记录更新完成')
   })
 
+  it('在途刷新期间 SSE 删除当前页记录使旧快照失效，补读失败时不复活已删除行或回退旧总数', async () => {
+    const { wrapper, readReply, refresh } = await mountRecords()
+    const deleted = vi
+      .mocked(useRealtimeEvent)
+      .mock.calls.find(([name]) => name === 'sync_task_deleted')![1]
+    expect(wrapper.text()).toContain('原记录')
+    expect(wrapper.getComponent(pageStub).props('total')).toBe(30)
+
+    const old = createDeferred<unknown>()
+    readReply
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(envelope(null, 500, '补读失败'))
+    refresh()
+    deleted({ sync_id: record.id, deleted: true })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('原记录')
+    expect(wrapper.getComponent(pageStub).props('total')).toBe(29)
+
+    old.resolve(envelope({ records: [record], total: 30 }))
+    await flushPromises()
+    expect(readReply).toHaveBeenCalledTimes(3)
+    expect(wrapper.text()).not.toContain('原记录')
+    expect(wrapper.getComponent(pageStub).props('total')).toBe(29)
+    expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('加载同步记录失败：补读失败')
+  })
+
   it('重复或旧序号事件不覆盖终态，也不使当前快照失效或补读', async () => {
     const { readReply, refresh, patch, field } = await mountRecords()
     patch('completed', 3)
@@ -992,5 +1020,111 @@ describe('同步记录 HTTP 快照与实时事件交错', () => {
     expect(requestedPages).toEqual([3, 2, 2])
     const savedState = JSON.parse(sessionStorage.getItem('qmediasync-page-state') || '{}')
     expect(savedState['sync-records'].currentPage).toBe(1)
+  })
+
+  it('KeepAlive 停用期间忽略 sync_task_updated，重新激活时拉取最新列表状态', async () => {
+    const initialRecord = {
+      ...record,
+      ledger_status: 'running',
+      ledger_finished_at: null,
+      remote_path: '停用前记录',
+    }
+    const activationReload = createDeferred<unknown>()
+    const readReply = vi
+      .fn()
+      .mockResolvedValueOnce(envelope({ records: [initialRecord], total: 1 }))
+      .mockReturnValueOnce(activationReload.promise)
+    const adapter = vi.fn(async (config) => {
+      const body =
+        config.method === 'get' ? await readReply(config.url, config.params) : envelope(null)
+      return {
+        config,
+        status: (body as { status: number }).status,
+        statusText: 'OK',
+        headers: {},
+        data: body,
+      }
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', component: { template: '<div />' } }],
+    })
+    await router.push('/')
+    await router.isReady()
+    vi.mocked(useRealtimeEvent).mockClear()
+
+    const active = ref(true)
+    const Host = defineComponent({
+      setup: () => () => h(KeepAlive, () => (active.value ? h(AppSyncRecords) : h('div', 'idle'))),
+    })
+
+    const wrapper = mount(Host, {
+      global: {
+        plugins: [createPinia(), router],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: {
+          PageHeader: true,
+          ElDialog: DialogStub,
+          ElPopover: popoverStub,
+          ResponsiveRecordTable: recordTableStub,
+          ResponsivePagination: pageStub,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(readReply).toHaveBeenCalledTimes(1)
+    expect(readExpandField(wrapper, 'ledger_status')).toBe('后台更新记录中')
+
+    const update = vi
+      .mocked(useRealtimeEvent)
+      .mock.calls.find(([name]) => name === 'sync_task_updated')![1]
+
+    // 停用缓存页：isPageActive 置为 false
+    active.value = false
+    await flushPromises()
+    await nextTick()
+
+    // 停用期间收到 sync_task_updated 必须被忽略（既不改动缓存状态，也不触发列表补读或污染序号）
+    update({
+      ...initialRecord,
+      sync_id: initialRecord.id,
+      sequence: 1,
+      status: 3,
+      new_strm: 99,
+      ledger_status: 'failed',
+      ledger_finished_at: 10,
+      ledger_error: '停用期间事件应被忽略',
+    })
+    await flushPromises()
+    expect(readReply).toHaveBeenCalledTimes(1)
+
+    // 重新激活：触发一次新快照拉取；响应未返回前缓存行仍保留停用前状态，未被停用期间事件改写
+    active.value = true
+    await flushPromises()
+    await nextTick()
+
+    expect(readReply).toHaveBeenCalledTimes(2)
+    expect(readExpandField(wrapper, 'ledger_status')).toBe('后台更新记录中')
+    expect(wrapper.text()).not.toContain('停用期间事件应被忽略')
+
+    // 激活刷新返回后渲染服务端最新状态
+    activationReload.resolve(
+      envelope({
+        records: [
+          {
+            ...initialRecord,
+            remote_path: '激活刷新后记录',
+            ledger_status: 'completed',
+            ledger_finished_at: 12,
+          },
+        ],
+        total: 1,
+      }),
+    )
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('激活刷新后记录')
+    expect(readExpandField(wrapper, 'ledger_status')).toBe('记录更新完成')
   })
 })

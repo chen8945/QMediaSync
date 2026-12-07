@@ -412,14 +412,14 @@ const handleExitSafeMode = () => {
 }
 
 .safe-mode-title {
-  font-size: 13.5px;
+  font-size: var(--qms-font-size-body, 13.5px);
   font-weight: 600;
   color: var(--qms-warning);
 }
 
 .safe-mode-desc {
   margin: 4px 0 0;
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   color: var(--qms-text-regular);
 }
 
@@ -446,6 +446,8 @@ const handleExitSafeMode = () => {
   border-color: var(--qms-border-subtle);
   color: inherit;
   font: inherit;
+  /* 主题切换会同时变更 CSS 变量与 .is-selected，跳过 border-color 过渡避免旧选中卡视觉滞留 */
+  transition: transform 80ms ease;
 }
 
 .theme-card.is-selected {
@@ -490,6 +492,7 @@ const handleExitSafeMode = () => {
 
 .preview-bar {
   display: block;
+  max-width: 100%;
   border-radius: var(--qms-radius-pill);
 }
 
@@ -536,7 +539,7 @@ const handleExitSafeMode = () => {
 }
 
 .theme-card-label {
-  font-size: 14px;
+  font-size: var(--qms-font-size-body, 14px);
   font-weight: 600;
   color: var(--qms-text-primary);
 }
@@ -547,7 +550,7 @@ const handleExitSafeMode = () => {
 
 .theme-card-desc {
   margin: 5px 0 0;
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   line-height: 1.5;
   color: var(--qms-text-secondary);
 }
@@ -566,7 +569,7 @@ const handleExitSafeMode = () => {
 
 .custom-css-hint {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   line-height: 1.6;
   color: var(--qms-text-secondary);
 }
@@ -605,7 +608,7 @@ const handleExitSafeMode = () => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
 }
 
@@ -619,7 +622,7 @@ const handleExitSafeMode = () => {
   font-weight: 500;
 }
 
-.custom-css-actions {
+.custom-css-body .custom-css-actions.responsive-action-bar--embedded {
   padding: 4px 0 0;
   border-top: 0;
 }
@@ -638,19 +641,67 @@ const handleExitSafeMode = () => {
 }
 
 .token-hint-value {
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-regular);
   text-align: right;
   word-break: break-word;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 768px) {
+  .appearance-content {
+    gap: 16px;
+  }
+
   .theme-grid {
-    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .theme-card {
+    padding: 10px;
+  }
+
+  .theme-preview {
+    height: 54px;
+    margin-bottom: 8px;
+  }
+
+  .theme-preview-sidebar {
+    width: 34px;
+    padding: 6px;
+    gap: 4px;
+  }
+
+  .theme-preview-main {
+    padding: 6px;
+    gap: 5px;
+  }
+
+  .preview-mini-card {
+    padding: 5px;
+    gap: 4px;
+  }
+
+  .theme-card-head {
+    flex-wrap: wrap;
+    gap: 4px 6px;
+  }
+
+  .theme-card-label {
+    font-size: var(--qms-font-size-sub, 12.5px);
+  }
+
+  .theme-card-desc {
+    font-size: var(--qms-font-size-micro, 11.5px);
+    line-height: 1.4;
   }
 
   .custom-css-body {
     padding: 14px 16px 16px;
+  }
+
+  .custom-css-editor {
+    font-size: 12px;
+    padding: 10px 12px;
   }
 
   .token-hints .qms-grouped-row {
@@ -661,6 +712,12 @@ const handleExitSafeMode = () => {
 
   .token-hint-value {
     text-align: left;
+  }
+}
+
+@media (max-width: 360px) {
+  .theme-grid {
+    grid-template-columns: 1fr;
   }
 }
 </style>

@@ -95,6 +95,7 @@ const getRuleGeneralError = (rule: DirectoryUploadRuleForm): string =>
           <el-button
             type="danger"
             plain
+            size="small"
             :icon="Delete"
             :disabled="disabled"
             @click="emit('removeRule', rule.clientId)"
@@ -235,7 +236,14 @@ const getRuleGeneralError = (rule: DirectoryUploadRuleForm): string =>
       </el-form-item>
     </div>
 
-    <el-button type="primary" plain :icon="Plus" :disabled="disabled" @click="emit('addRule')">
+    <el-button
+      class="add-rule-button"
+      type="primary"
+      plain
+      :icon="Plus"
+      :disabled="disabled"
+      @click="emit('addRule')"
+    >
       添加监控目录
     </el-button>
   </div>
@@ -246,7 +254,7 @@ const getRuleGeneralError = (rule: DirectoryUploadRuleForm): string =>
   margin: 22px 0 14px;
   padding-top: 16px;
   border-top: 1px solid var(--qms-hairline);
-  font-size: 13px;
+  font-size: var(--qms-font-size-section-title, 13px);
   font-weight: 600;
   color: var(--qms-text-secondary);
   letter-spacing: 0.01em;
@@ -271,14 +279,15 @@ const getRuleGeneralError = (rule: DirectoryUploadRuleForm): string =>
 
 .directory-upload-rule__header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   margin-bottom: 12px;
 }
 
 .directory-upload-rule__title {
-  font-size: 14px;
+  font-size: var(--qms-font-size-body, 14px);
   font-weight: 600;
   color: var(--qms-text-primary);
 }
@@ -296,29 +305,24 @@ const getRuleGeneralError = (rule: DirectoryUploadRuleForm): string =>
 .pan-dir-input {
   display: flex;
   gap: 8px;
-  align-items: flex-start;
+  align-items: center;
   width: 100%;
 }
 
 .pan-dir-input .el-input {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
-.directory-upload-rules.is-mobile .pan-dir-input {
-  flex-direction: column;
+.pan-dir-input .el-button {
+  flex-shrink: 0;
 }
 
-.directory-upload-rules.is-mobile .pan-dir-input .el-button {
-  width: 100%;
+.add-rule-button {
+  align-self: flex-start;
 }
 
-.directory-upload-rules.is-mobile .directory-upload-rule__header {
-  align-items: flex-start;
-  flex-direction: column;
-}
-
-.directory-upload-rules.is-mobile .directory-upload-rule__actions {
-  width: 100%;
-  justify-content: space-between;
+.directory-upload-rules.is-mobile .directory-upload-rule {
+  padding: 12px;
 }
 </style>

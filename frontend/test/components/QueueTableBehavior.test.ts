@@ -14,11 +14,7 @@ import { usePageStateStore } from '@/stores/pageState'
 vi.mock('@/composables/useRealtimeEvents', () => ({ useRealtimeEvent: vi.fn() }))
 
 const setViewportWidth = (width: number) => {
-  Object.defineProperty(window, 'innerWidth', {
-    configurable: true,
-    writable: true,
-    value: width,
-  })
+  vi.stubGlobal('innerWidth', width)
   window.dispatchEvent(new Event('resize'))
 }
 
@@ -119,6 +115,7 @@ describe.each([
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 
@@ -312,6 +309,26 @@ describe.each([
     await vi.advanceTimersByTimeAsync(200)
     await nextTick()
     expect(wrapper.find('.qms-table.queue-table-mobile').exists()).toBe(true)
+  })
+
+  it('桌面端与移动端 .hidden-columns 探测渲染均不挂载幽灵按钮或状态标签', async () => {
+    const { wrapper } = await mountQueue()
+
+    expect(wrapper.find('.queue-table-desktop .hidden-columns').exists()).toBe(true)
+    expect(wrapper.find('.queue-table-desktop .hidden-columns button').exists()).toBe(false)
+    expect(wrapper.find('.queue-table-desktop .hidden-columns .el-tag').exists()).toBe(false)
+    expect(wrapper.find('.queue-table-desktop .el-table__body-wrapper button').exists()).toBe(true)
+    expect(wrapper.find('.queue-table-desktop .el-table__body-wrapper .el-tag').exists()).toBe(true)
+
+    setViewportWidth(375)
+    await vi.advanceTimersByTimeAsync(200)
+    await nextTick()
+
+    expect(wrapper.find('.queue-table-mobile .hidden-columns').exists()).toBe(true)
+    expect(wrapper.find('.queue-table-mobile .hidden-columns button').exists()).toBe(false)
+    expect(wrapper.find('.queue-table-mobile .hidden-columns .el-tag').exists()).toBe(false)
+    expect(wrapper.find('.queue-table-mobile .el-table__body-wrapper button').exists()).toBe(true)
+    expect(wrapper.find('.queue-table-mobile .el-table__body-wrapper .el-tag').exists()).toBe(true)
   })
 
   it('悬停行在刷新中被移除时自动清理脱离 DOM 的单例 Tooltip', async () => {

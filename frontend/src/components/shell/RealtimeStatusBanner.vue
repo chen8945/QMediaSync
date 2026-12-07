@@ -37,4 +37,10 @@ import {
 .realtime-status-alert {
   margin-bottom: 16px;
 }
+
+@media (max-width: 768px) {
+  .realtime-status-alert {
+    margin-bottom: 10px;
+  }
+}
 </style>

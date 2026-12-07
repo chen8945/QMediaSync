@@ -136,25 +136,29 @@ const handleSubmit = async () => {
 
 .login-button {
   width: 100%;
-  height: 44px;
-  font-size: 16px;
+  height: 40px;
+  font-size: 15px;
   font-weight: 500;
 }
 
 @media (max-width: 768px) {
   .login-form .el-form-item {
-    margin-bottom: 20px;
+    margin-bottom: 16px;
   }
 
   .login-button {
-    height: 40px;
-    font-size: 15px;
+    height: 38px;
+    font-size: 14px;
   }
 }
 
 @media (max-width: 480px) {
+  .login-form .el-form-item {
+    margin-bottom: 14px;
+  }
+
   .login-button {
-    height: 42px;
+    height: 36px;
   }
 }
 </style>

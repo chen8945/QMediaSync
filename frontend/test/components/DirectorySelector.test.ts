@@ -62,6 +62,8 @@ const mountSelector = (
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   localStorage.clear()
+})
+afterEach(() => {
   vi.restoreAllMocks()
 })
 
@@ -1233,5 +1235,52 @@ describe('DirectorySelector', () => {
     expect(wrapper.text()).toContain('新根子目录')
     expect(wrapper.text()).not.toContain('过期目录')
     expect(createButton.attributes('disabled')).toBeUndefined()
+  })
+
+  it('点击取消仅重置选择并触发 cancel/reset，不发出额外 /path/list 请求；默认 resetOnSelect 选择仍会重载根目录', async () => {
+    const dir = { id: 'dir-1', name: '影视目录', path: '/media' }
+    const get = vi.fn((_url: string, { params }: { params: { parent_id: string } }) =>
+      Promise.resolve({
+        data: { status: 200, data: params.parent_id === '' ? [dir] : [] },
+        status: 200,
+      }),
+    )
+    const wrapper = mountSelector(get)
+
+    await flushPromises()
+    await wrapper.get('[role="treeitem"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([dir])
+    expect(get).toHaveBeenCalledTimes(2)
+
+    const cancelBtn = wrapper
+      .get('.footer-actions-right')
+      .findAll('button')
+      .find((button) => button.text().trim() === '取消')!
+    await cancelBtn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([null])
+    expect(wrapper.emitted('reset')).toHaveLength(1)
+    expect(wrapper.emitted('cancel')).toHaveLength(1)
+    expect(get).toHaveBeenCalledTimes(2)
+
+    await wrapper.get('[role="treeitem"]').trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(2)
+
+    const selectBtn = wrapper
+      .get('.footer-actions-right')
+      .findAll('button')
+      .find((button) => button.text().trim() === '选择')!
+    await selectBtn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.emitted('select')).toHaveLength(1)
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([null])
+    expect(wrapper.emitted('reset')).toHaveLength(2)
+    expect(get).toHaveBeenCalledTimes(3)
+    expect(get.mock.calls.at(-1)?.[0]).toMatch(/\/path\/list$/)
+    expect(get.mock.calls.at(-1)?.[1].params.parent_id).toBe('')
   })
 })

@@ -10,7 +10,12 @@
             aria-label="分类类型"
             @change="handleTabChange"
           />
-          <el-button type="primary" :icon="Plus" @click="handleAdd(activeTab)">
+          <el-button
+            type="primary"
+            :size="isMobile ? 'small' : 'default'"
+            :icon="Plus"
+            @click="handleAdd(activeTab)"
+          >
             添加分类
           </el-button>
         </div>
@@ -245,7 +250,7 @@ const activeCategories = computed(() => {
 })
 
 const currentGenres = computed(() => {
-  return activeTab.value === 'movie' ? movieGenres.value : tvshowGenres.value
+  return editingType.value === 'movie' ? movieGenres.value : tvshowGenres.value
 })
 
 // 方法
@@ -524,7 +529,7 @@ onMounted(async () => {
 }
 
 .card-title {
-  font-size: 15px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);
 }
@@ -556,7 +561,7 @@ onMounted(async () => {
   display: flex;
   align-items: flex-start;
   margin-bottom: 10px;
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
 }
 
 .category-info-item:last-child {
@@ -593,13 +598,18 @@ onMounted(async () => {
 }
 
 .text-muted {
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   color: var(--qms-text-secondary);
 }
 
 @media (max-width: 768px) {
   .cards-container {
     grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .category-card-body {
+    min-height: 0;
   }
 }
 </style>

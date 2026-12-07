@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import ElementPlus, { ElMessage } from 'element-plus'
+import ElementPlus, { ElMessage, ElUpload } from 'element-plus'
 import { createPinia, disposePinia, getActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,6 +12,8 @@ import { HttpResponseError } from '@/http/errors'
 import { useBackupStore } from '@/stores/backup'
 import { useAuthStore } from '@/stores/auth'
 import * as authAPI from '@/api/auth'
+
+enableAutoUnmount(afterEach)
 
 describe('AppBackupRestore', () => {
   afterEach(() => {
@@ -85,14 +87,72 @@ describe('AppBackupRestore', () => {
     expect(messageSuccess).toHaveBeenCalledExactlyOnceWith('文件已选择')
     expect(startRestoreBtn().attributes('disabled')).toBeUndefined()
   })
+
+  it('不渲染 .el-upload-list，触发 ElUpload on-remove 时清空已选文件并禁用开始恢复', async () => {
+    vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
+    const infoSpy = vi.spyOn(ElMessage, 'info').mockImplementation(() => ({ close: vi.fn() }))
+
+    const wrapper = mount(AppBackupRestore, {
+      global: {
+        plugins: [createPinia(), ElementPlus],
+        provide: {
+          [httpKey]: {
+            get: vi.fn().mockResolvedValue({
+              status: 200,
+              data: { status: 200, data: { directory: '/config/backups', files: [] } },
+            }),
+          },
+        },
+        stubs: { PageHeader: true },
+      },
+    })
+    try {
+      await flushPromises()
+
+      const uploadOption = wrapper
+        .findAll('.el-segmented__item')
+        .find((item) => item.text().trim() === '上传备份')!
+      await uploadOption.get('input').setValue(true)
+      await flushPromises()
+
+      const fileInput = wrapper.get('input[type="file"]')
+      const validFile = new File(['PK'], 'valid-backup.zip', { type: 'application/zip' })
+      Object.defineProperty(fileInput.element, 'files', {
+        configurable: true,
+        value: [validFile],
+      })
+      await fileInput.trigger('change')
+      await flushPromises()
+
+      const startRestoreBtn = () =>
+        wrapper.findAll('button').find((item) => item.text().trim() === '开始恢复')!
+      expect(wrapper.find('.el-upload-list').exists()).toBe(false)
+      expect(wrapper.find('.file-info').exists()).toBe(true)
+      expect(startRestoreBtn().attributes('disabled')).toBeUndefined()
+
+      const uploadComponent = wrapper.getComponent(ElUpload)
+      expect(uploadComponent.props('showFileList')).toBe(false)
+      const onRemove = uploadComponent.props('onRemove') as
+        ((file: unknown, files: unknown[]) => void) | undefined
+      expect(typeof onRemove).toBe('function')
+      onRemove!({ name: validFile.name, raw: validFile }, [])
+      await flushPromises()
+
+      expect(wrapper.find('.el-upload-list').exists()).toBe(false)
+      expect(wrapper.find('.file-info').exists()).toBe(false)
+      expect(startRestoreBtn().attributes('disabled')).toBeDefined()
+      expect(infoSpy).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })
 
 describe('恢复结果与重启服务交互', () => {
-  enableAutoUnmount(afterEach)
   beforeEach(() => {
     vi.useFakeTimers()
     vi.spyOn(authAPI, 'fetchSession').mockResolvedValue({ authenticated: false })
-    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
     for (const method of ['success', 'error', 'warning'] as const)
       vi.spyOn(ElMessage, method).mockImplementation(() => ({ close: vi.fn() }))
   })

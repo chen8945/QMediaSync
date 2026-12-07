@@ -577,6 +577,101 @@ describe('备份页面失败反馈', () => {
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
 
+  it('备份记录当前页越界时回退到末页并最多补读一次，总数为 0 时复位至第一页不重复请求', async () => {
+    const paginationStub = {
+      name: 'ResponsivePagination',
+      props: ['total', 'currentPage', 'pageSize', 'isMobile'],
+      emits: ['update:currentPage', 'update:pageSize', 'currentChange', 'sizeChange'],
+      template: '<div class="pagination-stub" :data-page="currentPage" :data-total="total" />',
+    }
+    const read = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+      status: 200,
+      data: { list: [record], total: 1 },
+    })
+    const reply = vi
+      .fn<() => Promise<APIResponse<unknown>>>()
+      .mockResolvedValue({ status: 200, message: '', data: null })
+    const adapter = vi.fn(async (config) => {
+      const responseBody = config.method === 'get' ? await read() : await reply()
+      return {
+        config,
+        status: (responseBody as { status: number }).status,
+        statusText: 'OK',
+        headers: {},
+        data: responseBody,
+      }
+    })
+    const pinia = createPinia()
+    vi.spyOn(useBackupStore(pinia), 'startProgressPolling').mockImplementation(() => {})
+    const wrapper = mount(AppBackupRecords, {
+      global: {
+        plugins: [pinia],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: {
+          PageHeader: { template: '<div><slot name="actions" /></div>' },
+          ResponsivePagination: paginationStub,
+        },
+      },
+    })
+    await flushPromises()
+
+    const listPages = () =>
+      adapter.mock.calls
+        .filter(([config]) => config.method === 'get' && config.url?.endsWith('/list'))
+        .map(([config]) => config.params?.page)
+
+    expect(listPages()).toEqual([1])
+
+    const pagination = wrapper.getComponent(paginationStub)
+
+    // 第 3 页返回 total: 25, list: [] -> 回退到第 2 页并只补读 1 次
+    read
+      .mockResolvedValueOnce({ status: 200, data: { list: [], total: 25 } })
+      .mockResolvedValueOnce({
+        status: 200,
+        data: {
+          list: [{ ...record, id: 25, file_path: '/backups/clamped-page-2.zip' }],
+          total: 25,
+        },
+      })
+    pagination.vm.$emit('update:currentPage', 3)
+    pagination.vm.$emit('currentChange', 3)
+    await flushPromises()
+
+    expect(listPages()).toEqual([1, 3, 2])
+    expect(wrapper.text()).toContain('clamped-page-2.zip')
+    expect(pagination.props('currentPage')).toBe(2)
+
+    // 即使补读第 2 页仍返回越界空列表（total: 10），也严格封顶只补读 1 次，不再二次钳位到第 1 页
+    read
+      .mockResolvedValueOnce({ status: 200, data: { list: [], total: 25 } })
+      .mockResolvedValueOnce({ status: 200, data: { list: [], total: 10 } })
+    pagination.vm.$emit('update:currentPage', 3)
+    pagination.vm.$emit('currentChange', 3)
+    await flushPromises()
+
+    expect(listPages()).toEqual([1, 3, 2, 3, 2])
+    expect(pagination.props('currentPage')).toBe(2)
+    expect(wrapper.text()).not.toContain('clamped-page-2.zip')
+
+    // 第 2 页收到 total: 0 时将 currentPage 归位为 1，且不额外发起补读
+    read.mockResolvedValueOnce({ status: 200, data: { list: [], total: 0 } })
+    pagination.vm.$emit('currentChange', 2)
+    await flushPromises()
+
+    expect(listPages()).toEqual([1, 3, 2, 3, 2, 2])
+    expect(wrapper.find('.pagination-stub').exists()).toBe(false)
+
+    // 后续刷新（如手动备份触发延迟刷新）直接请求第 1 页并恢复第 1 页分页展示
+    read.mockResolvedValueOnce({ status: 200, data: { list: [record], total: 1 } })
+    await click(wrapper, '手动备份')
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+
+    expect(listPages()).toEqual([1, 3, 2, 3, 2, 2, 1])
+    expect(wrapper.getComponent(paginationStub).props('currentPage')).toBe(1)
+  })
+
   it.each(['button', 'escape'] as const)(
     '备份记录删除就地确认气泡通过 %s 取消，不触发删除也不调用 ElMessageBox.confirm',
     async (mode) => {

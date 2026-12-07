@@ -32,7 +32,7 @@
           </el-tag>
           <span v-else>-</span>
         </el-descriptions-item>
-        <el-descriptions-item label="子状态">
+        <el-descriptions-item label="子状态" :span="isMobileView ? 2 : 1">
           <el-tag
             v-if="taskInfo && taskInfo.status === 1"
             type="primary"
@@ -43,12 +43,12 @@
           </el-tag>
           <span v-else>-</span>
         </el-descriptions-item>
-        <el-descriptions-item label="开始时间">
+        <el-descriptions-item label="开始时间" :span="isMobileView ? 2 : 1">
           <span class="qms-tabular">{{
             taskInfo?.start_time ? formatDateTime(taskInfo.start_time) : '-'
           }}</span>
         </el-descriptions-item>
-        <el-descriptions-item label="结束时间">
+        <el-descriptions-item label="结束时间" :span="isMobileView ? 2 : 1">
           <span class="qms-tabular">{{
             taskInfo?.end_time ? formatDateTime(taskInfo.end_time) : '-'
           }}</span>
@@ -81,7 +81,7 @@
             task ? getSyncTotalDuration(task.created_at, task.finish_at, task) : '-'
           }}</span>
         </el-descriptions-item>
-        <el-descriptions-item label="文件记录更新">
+        <el-descriptions-item label="文件记录更新" :span="isMobileView ? 2 : 1">
           {{ getSyncLedgerStatusText(task?.ledger_status) }}
         </el-descriptions-item>
         <el-descriptions-item label="处理结果" :span="detailColumns">
@@ -98,13 +98,15 @@
           </span>
         </el-descriptions-item>
         <el-descriptions-item label="媒体库刷新" :span="detailColumns">
-          <el-tag v-if="taskInfo" :type="embyRefreshDecision.type" effect="light">
-            {{ embyRefreshDecision.label }}
-          </el-tag>
+          <div v-if="taskInfo" class="emby-refresh-row">
+            <el-tag :type="embyRefreshDecision.type" effect="light">
+              {{ embyRefreshDecision.label }}
+            </el-tag>
+            <span class="emby-refresh-reason">
+              {{ embyRefreshDecision.reason }}
+            </span>
+          </div>
           <span v-else>-</span>
-          <span v-if="taskInfo" class="emby-refresh-reason">
-            {{ embyRefreshDecision.reason }}
-          </span>
         </el-descriptions-item>
         <el-descriptions-item v-if="task?.fail_reason" label="失败原因" :span="detailColumns">
           <template #label>
@@ -266,7 +268,7 @@ interface TaskInfo {
 const route = useRoute()
 const router = useRouter()
 const { isMobile: isMobileView } = useDeviceType()
-const detailColumns = computed(() => (isMobileView.value ? 1 : 3))
+const detailColumns = computed(() => (isMobileView.value ? 2 : 3))
 
 // 获取任务 ID
 const taskId = computed(() => Number(route.params.id))
@@ -416,7 +418,6 @@ const getTimelineItems = () => {
 <style scoped>
 .ledger-error,
 .task-error-text {
-  overflow-wrap: anywhere;
   color: var(--qms-danger);
 }
 
@@ -448,7 +449,7 @@ const getTimelineItems = () => {
 
 .task-section-card h3 {
   margin: 0 0 14px;
-  font-size: 15px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);
 }
@@ -464,32 +465,52 @@ const getTimelineItems = () => {
   border-spacing: 0;
 }
 
-.task-info-descriptions :deep(.el-descriptions__label.el-descriptions__cell) {
+.task-info-descriptions
+  :deep(
+    .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
+  ) {
   padding: 6px 14px 2px 0;
   border: 0;
   background: transparent;
   color: var(--qms-text-secondary);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 400;
 }
 
 .task-info-descriptions
-  :deep(tbody tr:not(:first-child) > .el-descriptions__label.el-descriptions__cell) {
+  :deep(
+    .el-descriptions__body
+      .el-descriptions__table
+      tbody
+      tr:not(:first-child)
+      > .el-descriptions__label.el-descriptions__cell
+  ) {
   padding-top: 10px;
   border-top: 1px solid var(--qms-hairline);
 }
 
-.task-info-descriptions :deep(.el-descriptions__content.el-descriptions__cell) {
+.task-info-descriptions
+  :deep(
+    .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
+  ) {
   padding: 0 14px 10px 0;
   border: 0;
   background: transparent;
   color: var(--qms-text-primary);
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   font-weight: 500;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .task-info-descriptions
-  :deep(tbody tr:last-child > .el-descriptions__content.el-descriptions__cell) {
+  :deep(
+    .el-descriptions__body
+      .el-descriptions__table
+      tbody
+      tr:last-child
+      > .el-descriptions__content.el-descriptions__cell
+  ) {
   padding-bottom: 2px;
 }
 
@@ -501,11 +522,19 @@ const getTimelineItems = () => {
   margin-top: 8px;
 }
 
+.emby-refresh-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
 .emby-refresh-reason {
-  margin-left: 8px;
   color: var(--qms-text-secondary);
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   font-weight: 400;
+  min-width: 0;
 }
 
 .horizontal-timeline {
@@ -636,45 +665,87 @@ const getTimelineItems = () => {
   }
 
   .task-section-card {
-    padding: 16px;
+    padding: 14px 16px;
+  }
+
+  .task-info-descriptions
+    :deep(
+      .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
+    ) {
+    padding: 6px 10px 2px 0;
+  }
+
+  .task-info-descriptions
+    :deep(
+      .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
+    ) {
+    padding: 0 10px 8px 0;
   }
 
   .horizontal-timeline {
-    padding: 8px 0 4px;
+    flex-direction: column;
+    align-items: stretch;
+    padding: 4px 0 0;
+    overflow-x: visible;
   }
 
   .timeline-step {
-    min-width: 100px;
+    flex-direction: row;
+    align-items: flex-start;
+    min-width: 0;
+    width: 100%;
+    gap: 12px;
+    padding-bottom: 16px;
+  }
+
+  .timeline-step:last-child {
+    padding-bottom: 0;
   }
 
   .step-content {
-    max-width: 90px;
+    text-align: left;
+    max-width: none;
+    flex: 1 1 auto;
+    min-width: 0;
+    padding-top: 2px;
   }
 
   .step-title {
-    font-size: 12px;
+    font-size: var(--qms-font-size-sub, 12.5px);
   }
 
   .step-time {
-    font-size: 11px;
+    font-size: var(--qms-font-size-micro, 11.5px);
   }
 
   .step-duration {
-    font-size: 11px;
+    font-size: var(--qms-font-size-micro, 11.5px);
   }
 
   .step-icon {
-    width: 35px;
-    height: 35px;
-    margin-bottom: 8px;
+    width: 32px;
+    height: 32px;
+    margin-bottom: 0;
+    flex-shrink: 0;
   }
 
   .step-icon .el-icon {
-    font-size: 18px;
+    font-size: 16px;
   }
 
   .step-connector {
-    top: 16px;
+    top: 32px;
+    bottom: 0;
+    left: 15px;
+    right: auto;
+    width: 2px;
+    height: auto;
+  }
+}
+
+@media (max-width: 480px) {
+  .task-section-card.task-logs-card {
+    padding: 10px;
   }
 }
 

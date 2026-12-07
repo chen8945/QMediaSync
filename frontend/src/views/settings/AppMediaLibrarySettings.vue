@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useDeviceType } from '@/composables/useDeviceType'
 import PageHeader from '@/components/common/PageHeader.vue'
 import MediaServerSettings from '@/components/media-library/MediaServerSettings.vue'
 import FnosProxySettings from '@/components/media-library/FnosProxySettings.vue'
@@ -14,6 +15,7 @@ const tabOptions: Array<{ label: string; value: MediaTab }> = [
 
 const route = useRoute()
 const router = useRouter()
+const { isMobile } = useDeviceType()
 const activeTab = computed<MediaTab>(() =>
   route.hash === '#jellyfin' ? 'jellyfin' : route.hash === '#fnos' ? 'fnos' : 'emby',
 )
@@ -33,6 +35,8 @@ const selectTab = (tab: string | number | boolean) => {
           class="media-library-tabs"
           :model-value="activeTab"
           :options="tabOptions"
+          :size="isMobile ? 'small' : 'default'"
+          :block="isMobile"
           aria-label="媒体库服务"
           @change="selectTab"
         />
@@ -67,5 +71,11 @@ const selectTab = (tab: string | number | boolean) => {
 
 .media-library-panels {
   min-width: 0;
+}
+
+@media (max-width: 768px) {
+  .media-library-content :deep(.media-library-tabs) {
+    width: 100%;
+  }
 }
 </style>

@@ -5,12 +5,14 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import VersionManager from '@/components/dashboard/VersionManager.vue'
 import QueueStatsCard from '@/components/queue/QueueStatsCard.vue'
 import AnnouncementCard from '@/components/dashboard/AnnouncementCard.vue'
+import { useMobileHeaderAction } from '@/composables/useMobileHeaderTarget'
 
 const HourlyStatsChart = defineAsyncComponent(
   () => import('@/components/dashboard/HourlyStatsChart.vue'),
 )
 const AppLogViewer = defineAsyncComponent(() => import('@/components/log/AppLogViewer.vue'))
 
+const { mobileHeaderTarget } = useMobileHeaderAction()
 const showLogDialog = ref(false)
 const logViewerRef = useTemplateRef<{ disconnect?: () => void }>('logViewerRef')
 
@@ -21,8 +23,8 @@ const handleLogDialogClose = () => {
 
 <template>
   <div class="home-container">
-    <PageHeader class="home-page-header" :show-identity-on-mobile="true">
-      <template #actions>
+    <PageHeader class="home-page-header">
+      <template v-if="!mobileHeaderTarget" #actions>
         <div class="home-header__actions">
           <el-button
             type="primary"
@@ -35,6 +37,20 @@ const handleLogDialogClose = () => {
         </div>
       </template>
     </PageHeader>
+
+    <Teleport v-if="mobileHeaderTarget" :to="mobileHeaderTarget">
+      <button
+        type="button"
+        class="qms-mobile-header-action"
+        aria-label="运行日志"
+        @click="showLogDialog = true"
+      >
+        <el-icon :size="14" aria-hidden="true">
+          <Document />
+        </el-icon>
+        <span>日志</span>
+      </button>
+    </Teleport>
 
     <AnnouncementCard />
 
@@ -184,7 +200,7 @@ const handleLogDialogClose = () => {
 
 .notice-card-title {
   margin: 0;
-  font-size: 14.5px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary, var(--el-text-color-primary));
 }
@@ -198,7 +214,7 @@ const handleLogDialogClose = () => {
   justify-content: flex-start;
   align-items: flex-start;
   gap: 10px;
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-regular, var(--el-text-color-regular));
   line-height: 1.55;
 }

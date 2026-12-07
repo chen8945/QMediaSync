@@ -31,7 +31,7 @@ export const confirmDatabaseRestore = ({
       'p',
       {
         style:
-          'color: var(--el-color-danger); font-weight: bold; font-size: 16px; margin-top: 8px;',
+          'color: var(--el-color-danger); font-weight: bold; font-size: 14px; margin-top: 8px;',
       },
       '恢复期间服务暂停；进入维护后，无论恢复成功或失败，都需重启应用服务后重新登录。支持的运行方式可在结果弹窗中点击“重启服务”。',
     ),

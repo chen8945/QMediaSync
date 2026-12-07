@@ -40,4 +40,8 @@ const emit = defineEmits<{
 .qms-settings-feedback-alert {
   border-radius: var(--qms-radius-inner, 12px);
 }
+
+.qms-settings-feedback-alert.save-status {
+  margin-top: 16px;
+}
 </style>

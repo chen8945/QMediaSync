@@ -1,6 +1,15 @@
 <template>
   <div class="file-manager-batch-bar">
     <span class="file-manager-batch-summary qms-tabular">已选 {{ selectedCount }} 项</span>
+    <el-button
+      v-if="isMobile"
+      size="small"
+      class="file-manager-batch-exit"
+      :disabled="loading"
+      @click="emit('exit')"
+    >
+      退出批量
+    </el-button>
     <div class="file-manager-batch-actions">
       <el-button size="small" :disabled="loading" @click="emit('toggle-select-all')">
         全选
@@ -26,12 +35,22 @@
       >
         删除
       </el-button>
-      <el-button size="small" :disabled="loading" @click="emit('exit')">退出批量</el-button>
     </div>
+    <el-button
+      v-if="!isMobile"
+      size="small"
+      class="file-manager-batch-exit"
+      :disabled="loading"
+      @click="emit('exit')"
+    >
+      退出批量
+    </el-button>
   </div>
 </template>
 
 <script setup lang="ts">
+import { useDeviceType } from '@/composables/useDeviceType'
+
 defineProps<{
   selectedCount: number
   loading: boolean
@@ -45,14 +64,16 @@ const emit = defineEmits<{
   delete: []
   exit: []
 }>()
+
+const { isMobile } = useDeviceType()
 </script>
 
 <style scoped>
 .file-manager-batch-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  justify-content: flex-end;
+  gap: 8px 6px;
   flex-wrap: wrap;
   padding: 10px 18px;
   background: var(--qms-brand-soft);
@@ -60,8 +81,9 @@ const emit = defineEmits<{
 }
 
 .file-manager-batch-summary {
+  margin-right: auto;
   color: var(--qms-brand);
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   font-weight: 600;
 }
 
@@ -78,13 +100,22 @@ const emit = defineEmits<{
 
 @media (max-width: 768px) {
   .file-manager-batch-bar {
-    align-items: flex-start;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 8px;
     padding: 8px 12px;
   }
 
+  .file-manager-batch-summary {
+    margin-right: 0;
+  }
+
+  .file-manager-batch-exit {
+    justify-self: end;
+  }
+
   .file-manager-batch-actions {
+    grid-column: 1 / -1;
     justify-content: flex-start;
     width: 100%;
   }

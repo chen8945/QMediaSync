@@ -13,7 +13,12 @@
   >
     <div class="file-target-dialog-content">
       <p class="dialog-tip">{{ tip }}</p>
-      <el-button :loading="loading" :disabled="rootActionDisabled" @click="emit('confirm-root')">
+      <el-button
+        class="root-target-button"
+        :loading="loading"
+        :disabled="rootActionDisabled"
+        @click="emit('confirm-root')"
+      >
         {{ operation === 'copy' ? '复制到根目录' : '移动到根目录' }}
       </el-button>
       <div class="dir-selector-container">
@@ -84,13 +89,34 @@ function handleCancel() {
 .file-target-dialog-content .dialog-tip {
   margin: 0;
   color: var(--qms-text-regular);
-  font-size: 14px;
+  font-size: var(--qms-font-size-body, 14px);
+}
+
+.root-target-button {
+  align-self: flex-start;
 }
 
 .dir-selector-container {
   height: min(400px, calc(100dvh - 220px));
+  overflow-y: auto;
   border: 1px solid var(--qms-border-subtle);
   border-radius: var(--qms-radius-inner);
   padding: 12px;
+}
+
+@media (max-width: 768px) {
+  .file-target-dialog-content {
+    gap: 10px;
+  }
+
+  .file-target-dialog-content .dialog-tip {
+    font-size: var(--qms-font-size-sub, 12.5px);
+  }
+
+  .dir-selector-container {
+    height: auto;
+    overflow: visible;
+    padding: 10px;
+  }
 }
 </style>

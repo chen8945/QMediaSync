@@ -301,26 +301,3 @@ onMounted(() => {
     />
   </div>
 </template>
-
-<style scoped>
-.log-form {
-  margin: 0;
-}
-
-.save-status {
-  margin-top: 16px;
-}
-
-@media (max-width: 640px) {
-  .log-form :deep(.el-radio-group) {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    width: 100%;
-  }
-
-  .log-form :deep(.el-radio-button__inner) {
-    width: 100%;
-    text-align: center;
-  }
-}
-</style>

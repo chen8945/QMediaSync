@@ -94,7 +94,7 @@ const repairDatabase = async () => {
 
 .repair-description {
   margin: 0;
-  font-size: 13.5px;
+  font-size: var(--qms-font-size-body, 14px);
   line-height: 1.65;
   color: var(--qms-text-regular);
 }
@@ -115,7 +115,7 @@ const repairDatabase = async () => {
 .repair-error-label {
   flex-shrink: 0;
   min-width: 136px;
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   font-weight: 500;
   color: var(--qms-text-secondary);
 }
@@ -126,7 +126,7 @@ const repairDatabase = async () => {
   border-radius: 6px;
   background: var(--qms-code-bg);
   color: var(--qms-text-primary);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   overflow-wrap: anywhere;
 }
 
@@ -153,10 +153,6 @@ const repairDatabase = async () => {
 
   .repair-footer {
     padding: 12px 16px;
-  }
-
-  .repair-footer :deep(.el-button) {
-    width: 100%;
   }
 }
 </style>

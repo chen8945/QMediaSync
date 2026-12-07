@@ -5,12 +5,15 @@
   <!-- 侧边栏 -->
   <el-aside
     id="mobile-navigation"
+    ref="asideRef"
+    :tabindex="isMobile ? -1 : undefined"
     :width="isMobile ? '250px' : 'var(--qms-sidebar-width, 236px)'"
     :inert="isMobile && !isMenuOpen"
     :class="[
       'qms-sidebar',
       {
         'mobile-aside': isMobile,
+        'mobile-aside--animated': isMobile && animateMobileDrawer,
         'mobile-aside-open': isMobile && isMenuOpen,
         'is-menu-scrolling': isMenuScrolling,
       },
@@ -156,6 +159,7 @@ import {
   useTemplateRef,
   watch,
   type Component as VueComponent,
+  type ComponentPublicInstance,
 } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { ButtonInstance, MenuInstance } from 'element-plus'
@@ -187,10 +191,12 @@ const emit = defineEmits<{
 const route = useRoute()
 const router = useRouter()
 const menuRef = useTemplateRef<MenuInstance>('menuRef')
+const asideRef = useTemplateRef<ComponentPublicInstance>('asideRef')
 const userAreaRef = useTemplateRef<HTMLElement>('userAreaRef')
 const logoutTriggerRef = useTemplateRef<HTMLButtonElement>('logoutTriggerRef')
 const logoutCancelBtnRef = useTemplateRef<ButtonInstance>('logoutCancelBtnRef')
 const logoutConfirmOpen = ref(false)
+const animateMobileDrawer = ref(false)
 const logoutUid = useId()
 const logoutTitleId = `qms-sidebar-logout-title-${logoutUid}`
 const logoutDescId = `qms-sidebar-logout-desc-${logoutUid}`
@@ -400,9 +406,23 @@ watch(logoutConfirmOpen, async (open) => {
 })
 
 watch(
-  () => props.isMenuOpen,
-  (open) => {
-    if (!open && props.isMobile) {
+  () => [props.isMobile, props.isMenuOpen] as const,
+  ([mobile, open]) => {
+    if (!mobile) {
+      animateMobileDrawer.value = false
+      return
+    }
+    if (open) {
+      animateMobileDrawer.value = true
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => [props.isMobile, props.isMenuOpen] as const,
+  ([mobile, open]) => {
+    if (mobile && !open && !props.loggingOut) {
       logoutConfirmOpen.value = false
     }
   },
@@ -431,6 +451,27 @@ onUnmounted(() => {
   document.removeEventListener('keydown', handleEscapeKey)
   document.removeEventListener('pointerdown', handleLogoutPointerDown, true)
 })
+
+const getAsideElement = (): HTMLElement | null => {
+  const el = asideRef.value?.$el as HTMLElement | undefined
+  return el && typeof el.focus === 'function' ? el : null
+}
+
+const focusNavigation = () => {
+  if (!props.isMobile || !props.isMenuOpen) return
+  const asideEl = getAsideElement()
+  if (!asideEl || asideEl.hasAttribute('inert')) return
+  asideEl.focus({ preventScroll: true })
+}
+
+const containsElement = (element: Node | null): boolean => {
+  const asideEl = getAsideElement()
+  return Boolean(
+    asideEl && element && typeof asideEl.contains === 'function' && asideEl.contains(element),
+  )
+}
+
+defineExpose({ focusNavigation, containsElement })
 </script>
 
 <style>
@@ -443,6 +484,10 @@ onUnmounted(() => {
   z-index: 1000;
   display: flex;
   flex-direction: column;
+}
+
+#mobile-navigation.mobile-aside:focus-visible {
+  outline-offset: -2px;
 }
 
 .qms-sidebar-brand {
@@ -525,6 +570,8 @@ onUnmounted(() => {
   right: 10px;
   bottom: calc(100% + 8px);
   z-index: 1020;
+  max-height: calc(100dvh - 120px);
+  overflow-y: auto;
   padding: 14px;
   border-radius: 14px;
   border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
@@ -689,13 +736,21 @@ onUnmounted(() => {
     height: 100vh !important;
     height: 100dvh !important;
     transform: translateX(-100%);
-    transition: transform 0.22s ease;
+    visibility: hidden;
     will-change: transform;
     z-index: 1001;
   }
 
+  .mobile-aside--animated {
+    transition:
+      transform 0.22s ease,
+      visibility 0s linear 0.22s;
+  }
+
   .mobile-aside-open {
     transform: translateX(0) !important;
+    visibility: visible;
+    transition-delay: 0s;
   }
 
   .mobile-overlay {
@@ -704,8 +759,15 @@ onUnmounted(() => {
     left: 0;
     width: 100vw;
     height: 100vh;
+    height: 100dvh;
     background-color: rgba(0, 0, 0, 0.45);
     z-index: 1000;
+  }
+
+  .mobile-aside .qms-sidebar-theme-btn,
+  .mobile-aside .qms-sidebar-logout-btn {
+    width: 32px;
+    height: 32px;
   }
 
   .mobile-aside .el-menu-vertical {
@@ -714,8 +776,13 @@ onUnmounted(() => {
 
   .mobile-aside .el-menu-item,
   .mobile-aside .el-sub-menu__title {
-    height: 48px !important;
-    line-height: 48px !important;
+    height: 42px !important;
+    line-height: 42px !important;
+    font-size: 14px;
+  }
+
+  .mobile-aside .el-sub-menu .el-menu-item {
+    font-size: 13.5px;
   }
 
   .mobile-aside .el-menu-item > .el-icon,
@@ -725,7 +792,8 @@ onUnmounted(() => {
   }
 
   .mobile-aside .qms-sidebar-help-btn {
-    height: 48px;
+    height: 42px;
+    font-size: 14px;
     gap: 10px;
   }
 
@@ -735,7 +803,8 @@ onUnmounted(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mobile-aside {
+  .mobile-aside,
+  .mobile-aside--animated {
     transition: none;
   }
 

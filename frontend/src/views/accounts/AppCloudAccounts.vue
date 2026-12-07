@@ -3,7 +3,12 @@
     <PageHeader>
       <template #actions>
         <div class="header-actions">
-          <el-button type="primary" :icon="Plus" @click="showAddAccountDialog = true">
+          <el-button
+            type="primary"
+            :size="isMobile ? 'small' : 'default'"
+            :icon="Plus"
+            @click="showAddAccountDialog = true"
+          >
             添加账号
           </el-button>
         </div>
@@ -43,14 +48,16 @@
         </div>
       </el-alert>
 
-      <div v-if="accountRows.length > 0" class="status-filter-bar">
-        <el-segmented
-          v-model="statusFilter"
-          :options="statusFilterOptions"
-          :size="isMobile ? 'small' : 'default'"
-          aria-label="按状态筛选"
-        />
-      </div>
+      <StatusFilterBar
+        v-if="accountRows.length > 0"
+        v-model="statusFilter"
+        :options="statusFilterOptions"
+        :is-mobile="isMobile"
+        mobile-mode="pills"
+        :size="isMobile ? 'small' : 'default'"
+        aria-label="按状态筛选"
+        class="accounts-status-filter"
+      />
 
       <div class="accounts-grid" v-if="filteredAccountRows.length > 0">
         <AccountCard
@@ -193,6 +200,7 @@ import V115AuthorizationDialog from '@/components/cloud-auth/V115AuthorizationDi
 import PageFooterTips from '@/components/common/PageFooterTips.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import PageStats from '@/components/common/PageStats.vue'
+import StatusFilterBar from '@/components/common/StatusFilterBar.vue'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useCloudAccountOAuth } from '@/composables/useCloudAccountOAuth'
 import { useDeviceType } from '@/composables/useDeviceType'
@@ -540,10 +548,7 @@ onMounted(async () => {
   margin-left: 0;
 }
 
-.status-filter-bar {
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: thin;
+.accounts-status-filter {
   margin-bottom: 16px;
 }
 
@@ -591,6 +596,10 @@ onMounted(async () => {
 }
 
 @media (max-width: 768px) {
+  .accounts-status-filter {
+    margin-bottom: 12px;
+  }
+
   .accounts-grid {
     grid-template-columns: 1fr;
     gap: 12px;

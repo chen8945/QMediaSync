@@ -51,46 +51,62 @@
                 </el-breadcrumb-item>
               </el-breadcrumb>
               <div class="file-manager-toolbar-actions">
-                <el-button
-                  size="small"
-                  class="file-manager-batch-toggle"
-                  :type="batchMode ? 'primary' : undefined"
-                  :plain="batchMode"
-                  :disabled="!selectedAccountId"
-                  @click="batchMode = !batchMode"
+                <div
+                  v-if="!isMobile && sortReady && sortCapabilities"
+                  class="file-manager-sort-slot"
                 >
-                  {{ batchMode ? '完成' : '批量选择' }}
-                </el-button>
-                <span class="toolbar-divider" aria-hidden="true" />
-                <BrowseSortControl
-                  v-if="sortReady && sortCapabilities"
-                  :options="sortCapabilities"
-                  :model-value="sortSelection"
-                  @change="handleSortChange"
-                />
+                  <BrowseSortControl
+                    :options="sortCapabilities"
+                    :model-value="sortSelection"
+                    @change="handleSortChange"
+                  />
+                </div>
                 <span
-                  v-if="sortReady && sortCapabilities"
+                  v-if="!isMobile && sortReady && sortCapabilities"
                   class="toolbar-divider"
                   aria-hidden="true"
                 />
-                <el-button
-                  :icon="Refresh"
-                  size="small"
-                  :loading="isRefreshing"
-                  :disabled="!selectedAccountId"
-                  @click="handleRefreshFileList"
+                <div class="file-manager-primary-actions">
+                  <el-button
+                    size="small"
+                    class="file-manager-batch-toggle"
+                    :type="batchMode ? 'primary' : undefined"
+                    :plain="batchMode"
+                    :disabled="!selectedAccountId"
+                    @click="batchMode = !batchMode"
+                  >
+                    {{ batchMode ? '完成' : '批量选择' }}
+                  </el-button>
+                  <el-button
+                    :icon="Refresh"
+                    size="small"
+                    :loading="isRefreshing"
+                    :disabled="!selectedAccountId"
+                    @click="handleRefreshFileList"
+                  >
+                    刷新
+                  </el-button>
+                  <el-button
+                    type="primary"
+                    :icon="FolderAdd"
+                    size="small"
+                    class="file-manager-create-btn"
+                    @click="openCreateDialog"
+                    :disabled="!selectedAccountId"
+                  >
+                    新建文件夹
+                  </el-button>
+                </div>
+                <div
+                  v-if="isMobile && sortReady && sortCapabilities"
+                  class="file-manager-sort-slot"
                 >
-                  刷新
-                </el-button>
-                <el-button
-                  type="primary"
-                  :icon="FolderAdd"
-                  size="small"
-                  @click="openCreateDialog"
-                  :disabled="!selectedAccountId"
-                >
-                  新建文件夹
-                </el-button>
+                  <BrowseSortControl
+                    :options="sortCapabilities"
+                    :model-value="sortSelection"
+                    @change="handleSortChange"
+                  />
+                </div>
               </div>
             </div>
 
@@ -158,7 +174,7 @@
                     >
                       {{ row.name }}
                     </button>
-                    <span v-else>{{ row.name }}</span>
+                    <span v-else class="file-item-name">{{ row.name }}</span>
                   </div>
                 </template>
               </el-table-column>
@@ -303,7 +319,7 @@
                     >
                       {{ row.name }}
                     </button>
-                    <span v-else>{{ row.name }}</span>
+                    <span v-else class="file-item-name">{{ row.name }}</span>
                   </div>
                 </template>
               </el-table-column>
@@ -316,7 +332,7 @@
             />
 
             <!-- 分页器 -->
-            <div class="file-manager-pagination">
+            <div v-show="total > 0" class="file-manager-pagination">
               <ResponsivePagination
                 v-model:current-page="currentPage"
                 v-model:page-size="pageSize"
@@ -1910,6 +1926,7 @@ onUnmounted(deactivateFileManagerPage)
 }
 
 .file-directory-link {
+  min-width: 0;
   padding: 0;
   border: 0;
   background: transparent;
@@ -1918,8 +1935,15 @@ onUnmounted(deactivateFileManagerPage)
   font-weight: 500;
   text-align: left;
   cursor: pointer;
+  overflow-wrap: anywhere;
   word-break: break-word;
   transition: transform 80ms ease;
+}
+
+.file-item-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .file-directory-link:hover {
@@ -1980,7 +2004,22 @@ onUnmounted(deactivateFileManagerPage)
 
 .file-manager-breadcrumb {
   flex: 1 1 160px;
+  max-width: 100%;
   min-width: min(160px, 100%);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.file-manager-breadcrumb :deep(.el-breadcrumb__item) {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.file-manager-breadcrumb :deep(.el-breadcrumb__inner) {
+  max-width: 100%;
+  min-width: 0;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -2035,7 +2074,20 @@ onUnmounted(deactivateFileManagerPage)
   gap: 8px;
 }
 
-.file-manager-toolbar-actions :deep(.el-button + .el-button) {
+.file-manager-sort-slot {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.file-manager-primary-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.file-manager-primary-actions :deep(.el-button + .el-button) {
   margin-left: 0;
 }
 
@@ -2046,7 +2098,7 @@ onUnmounted(deactivateFileManagerPage)
   flex-shrink: 0;
 }
 
-.file-operation-trigger {
+.el-button.file-operation-trigger {
   --el-button-bg-color: var(--qms-bg-grouped);
   --el-button-border-color: transparent;
   --el-button-text-color: var(--qms-text-primary);
@@ -2070,7 +2122,7 @@ onUnmounted(deactivateFileManagerPage)
   background: var(--qms-bg-subtle);
   color: var(--qms-brand);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   font-weight: 500;
   text-align: left;
   cursor: pointer;
@@ -2142,25 +2194,35 @@ onUnmounted(deactivateFileManagerPage)
   min-height: 360px;
 }
 
+@media (max-width: 1200px) {
+  .toolbar-divider {
+    display: none;
+  }
+}
+
 @media (max-width: 768px) {
   .file-manager-layout {
     flex-direction: column;
     min-height: auto;
   }
 
-  .file-content {
-    padding: 0;
-    min-height: 55vh;
-  }
-
   .file-manager-toolbar {
     align-items: flex-start;
     flex-direction: column;
+    flex-wrap: nowrap;
     gap: 8px;
     padding: 10px 12px;
   }
 
+  .file-manager-breadcrumb {
+    flex: 0 0 auto;
+    width: 100%;
+    min-width: 0;
+    font-size: var(--qms-font-size-sub, 12.5px);
+  }
+
   .file-manager-parent-directory {
+    min-height: 38px;
     padding: 8px 12px;
   }
 
@@ -2169,12 +2231,26 @@ onUnmounted(deactivateFileManagerPage)
   }
 
   .file-manager-toolbar-actions {
+    flex-direction: column;
+    align-items: stretch;
     justify-content: flex-start;
     width: 100%;
   }
 
-  .toolbar-divider {
-    display: none;
+  .file-manager-primary-actions {
+    display: flex;
+    width: 100%;
+    gap: 6px;
+  }
+
+  .file-manager-primary-actions :deep(.el-button.file-manager-create-btn) {
+    margin-left: auto;
+  }
+
+  .file-manager-sort-slot {
+    width: 100%;
+    padding-top: 8px;
+    border-top: 1px solid var(--qms-hairline);
   }
 }
 </style>

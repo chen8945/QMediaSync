@@ -508,7 +508,7 @@ const retryNode = async (node: TreeNodeData) => {
 
 const handleCancel = () => {
   if (createLoading.value || props.submitting) return
-  resetState()
+  resetState({ reload: false })
   emit('cancel')
 }
 
@@ -519,12 +519,12 @@ const handleButtonSelect = () => {
   if (props.resetOnSelect) resetState()
 }
 
-const resetState = () => {
+const resetState = ({ reload = true }: { reload?: boolean } = {}) => {
   createToken += 1
   createLoading.value = false
   selectedDir.value = null
   emit('update:modelValue', null)
-  void loadRootDirectories()
+  if (reload) void loadRootDirectories()
   emit('reset')
 }
 
@@ -656,14 +656,25 @@ defineExpose({
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
+  flex-shrink: 0;
   gap: 12px;
+}
+
+.directory-selector > :deep(.el-alert) {
+  flex-shrink: 0;
 }
 
 .selector-toolbar-actions {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   max-width: 100%;
   gap: 8px;
+}
+
+.selector-toolbar-actions :deep(.browse-sort-control),
+.selector-toolbar-actions :deep(.browse-sort-follow) {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .selector-toolbar-actions > .el-button {
@@ -684,10 +695,12 @@ defineExpose({
 
 .directory-breadcrumb :deep(.el-breadcrumb__item) {
   max-width: 100%;
+  min-width: 0;
 }
 
 .directory-breadcrumb :deep(.el-breadcrumb__inner) {
   max-width: 100%;
+  min-width: 0;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -726,8 +739,9 @@ defineExpose({
 
 .tree-loading-container {
   flex: 1;
-  min-height: 180px;
+  min-height: 140px;
   position: relative;
+  overflow: hidden;
 }
 
 .tree-container {
@@ -749,6 +763,7 @@ defineExpose({
 .footer-buttons {
   display: flex;
   flex-wrap: wrap;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -767,21 +782,46 @@ defineExpose({
 }
 
 @media (max-width: 768px) {
+  .directory-selector {
+    height: auto;
+    min-height: 100%;
+    gap: 8px;
+  }
+
+  .selector-toolbar {
+    gap: 8px;
+  }
+
   .directory-breadcrumb {
     flex-basis: 100%;
+    font-size: var(--qms-font-size-sub, 12.5px);
   }
 
   .selector-toolbar-actions {
     width: 100%;
   }
 
+  .tree-loading-container {
+    flex: 0 0 auto;
+    height: clamp(160px, 38dvh, 280px);
+  }
+
   .footer-buttons {
     flex-direction: column;
     align-items: stretch;
+    gap: 8px;
+    padding-top: 8px;
+  }
+
+  .footer-buttons :deep(.el-button) {
+    height: var(--qms-control-height, 32px);
+    padding: 6px 12px;
+    font-size: var(--qms-font-size-control, 13.5px);
   }
 
   .footer-actions-right {
     width: 100%;
+    gap: 8px;
   }
 
   .footer-actions-right :deep(.el-button) {

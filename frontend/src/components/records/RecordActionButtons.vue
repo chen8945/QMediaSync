@@ -46,4 +46,10 @@ const visibleActions = computed(() => props.actions.filter(isVisible))
 .record-actions :deep(.el-button + .el-button) {
   margin-left: 0;
 }
+
+@media (max-width: 768px) {
+  .record-actions {
+    gap: 6px 10px;
+  }
+}
 </style>

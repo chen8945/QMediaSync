@@ -44,10 +44,12 @@ function handleClick(event: MouseEvent) {
     :class="{ 'responsive-icon-button--icon-only': iconOnly }"
     @click="handleClick"
   >
-    <el-icon aria-hidden="true">
-      <component :is="icon" />
-    </el-icon>
-    <span v-if="!iconOnly" class="responsive-icon-button__label">{{ label }}</span>
+    <template v-if="!loading" #icon>
+      <component :is="icon" aria-hidden="true" />
+    </template>
+    <template v-if="!iconOnly" #default>
+      <span class="responsive-icon-button__label">{{ label }}</span>
+    </template>
   </el-button>
 </template>
 
@@ -56,12 +58,16 @@ function handleClick(event: MouseEvent) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
 }
 
 .responsive-icon-button--icon-only {
-  width: 36px;
-  height: 36px;
+  width: var(--qms-control-height, 32px);
+  height: var(--qms-control-height, 32px);
   padding: 0;
+}
+
+.responsive-icon-button--icon-only.el-button--small {
+  width: var(--qms-control-height-sm, 28px);
+  height: var(--qms-control-height-sm, 28px);
 }
 </style>

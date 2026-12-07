@@ -5,15 +5,16 @@
     <div class="sync-content">
       <!-- 状态筛选与批量删除控制 -->
       <div class="sync-toolbar qms-card-sm">
-        <div class="status-filter-bar">
-          <el-segmented
-            v-model="statusFilter"
-            :options="syncRecordStatusOptions"
-            :size="isMobileView ? 'small' : 'default'"
-            aria-label="按状态筛选"
-            class="status-filter-segmented"
-          />
-        </div>
+        <StatusFilterBar
+          v-model="statusFilter"
+          :options="syncRecordStatusOptions"
+          :is-mobile="isMobileView"
+          mobile-mode="select"
+          :size="isMobileView ? 'small' : 'default'"
+          aria-label="按状态筛选"
+          select-prefix="状态"
+          class="sync-status-filter"
+        />
         <div class="sync-batch-bar">
           <el-button
             :type="batchMode ? 'primary' : undefined"
@@ -121,13 +122,13 @@
                 <div class="qms-detail-val">{{ getSyncLedgerStatusText(row.ledger_status) }}</div>
               </div>
               <template v-if="isMobileView">
-                <div class="sync-detail-metric">
+                <div class="sync-detail-metric sync-detail-metric--wide">
                   <div class="qms-detail-label">开始时间</div>
                   <div class="qms-detail-val qms-tabular">
                     {{ row.start_time ? formatDateTime(row.start_time) : '-' }}
                   </div>
                 </div>
-                <div class="sync-detail-metric">
+                <div class="sync-detail-metric sync-detail-metric--wide">
                   <div class="qms-detail-label">结束时间</div>
                   <div class="qms-detail-val qms-tabular">
                     {{ row.end_time ? formatDateTime(row.end_time) : '-' }}
@@ -285,6 +286,7 @@ import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
+import StatusFilterBar from '@/components/common/StatusFilterBar.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
 import {
   deleteSyncRecords,
@@ -479,6 +481,9 @@ const lastSyncRecordEventSequence = new Map<number, number>()
 let inFlightSyncRecordEvents: SyncTaskRecordEventPayload[] | null = null
 
 const patchSyncRecordFromEvent = (raw: Record<string, unknown>, eventType: SyncRecordEventType) => {
+  if (!isPageActive) {
+    return
+  }
   const payload = raw as unknown as SyncTaskRecordEventPayload
   if (!payload.sync_id) {
     return
@@ -588,12 +593,14 @@ const loadSyncRecords = async (options?: { allowPageClamp?: boolean }) => {
     return
   }
 
-  const requestId = syncRecordsRequestGate.next()
-
   if (isRefreshing.value) {
+    // 重入调用由结构变化、删除、重连或分页触发（普通状态事件不进入此路径），需先使在途旧快照失效再合并补读
+    syncRecordsRequestGate.invalidate()
     pendingSyncRecordsRefresh.value = true
     return
   }
+
+  const requestId = syncRecordsRequestGate.next()
 
   let clampedReloadNeeded = false
   const requestEvents: SyncTaskRecordEventPayload[] = []
@@ -866,12 +873,10 @@ watch(statusFilter, () => {
   margin-bottom: 14px;
 }
 
-.status-filter-bar {
+.sync-status-filter {
   flex: 1 1 auto;
   min-width: 0;
   max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: thin;
 }
 
 .sync-batch-bar {
@@ -905,7 +910,7 @@ watch(statusFilter, () => {
 
 .sync-batch-count {
   color: var(--qms-text-primary);
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -918,6 +923,17 @@ watch(statusFilter, () => {
   display: flex;
   flex-direction: column;
   gap: 0;
+  min-width: 0;
+}
+
+.sync-detail-card .qms-detail-label {
+  font-size: var(--qms-font-size-micro, 12px);
+}
+
+.sync-detail-card .qms-detail-val {
+  font-size: var(--qms-font-size-sub, 13px);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .sync-detail-section + .sync-detail-section {
@@ -996,9 +1012,13 @@ watch(statusFilter, () => {
 }
 
 .sync-path-cell__route {
+  display: block;
+  width: 100%;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
+  white-space: normal;
   overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .sync-path-cell__source {
@@ -1021,30 +1041,37 @@ watch(statusFilter, () => {
 /* 移动端适配 */
 @media (max-width: 768px) {
   .sync-toolbar {
-    padding: 10px 12px;
+    flex-wrap: nowrap;
+    padding: 8px 12px;
     gap: 8px;
+  }
+
+  .sync-status-filter {
+    flex: 1 1 0;
   }
 
   .sync-batch-strip {
     padding: 8px 12px;
   }
 
-  .sync-detail-metrics,
-  .sync-detail-paths {
+  .sync-detail-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
   }
 
-  .sync-row-actions {
-    justify-content: center;
+  .sync-detail-metric--wide {
+    grid-column: 1 / -1;
   }
 
-  .status-filter-bar {
-    flex: 1 1 100%;
-    width: 100%;
+  .sync-detail-paths {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
   }
+}
 
-  .sync-table :deep(.record-table) {
-    font-size: 12px;
+@media (max-width: 360px) {
+  .sync-detail-metrics {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

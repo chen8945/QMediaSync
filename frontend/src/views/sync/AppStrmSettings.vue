@@ -49,7 +49,7 @@
         >
           <MetadataExtInput
             v-model="strmData.video_ext_arr"
-            placeholder="输入扩展名后按回车添加，也可用逗号或分号分隔"
+            placeholder="输入扩展名后按回车，支持逗号/分号分隔"
             class="meta-ext-input limited-width-input"
             :disabled="strmLoading"
             clearable
@@ -87,7 +87,7 @@
         >
           <MetadataExtInput
             v-model="strmData.meta_ext_arr"
-            placeholder="输入扩展名后按回车添加，也可用逗号或分号分隔"
+            placeholder="输入扩展名后按回车，支持逗号/分号分隔"
             class="meta-ext-input limited-width-input"
             :disabled="strmLoading"
             clearable
@@ -122,7 +122,7 @@
         >
           <el-input
             v-model="strmData.strm_base_url"
-            placeholder="输入 HTTP 地址，如：http://192.168.1.100:8080"
+            placeholder="http://192.168.1.100:12333"
             :disabled="strmLoading"
             @input="updateStrmExample"
             class="limited-width-input qms-mono"
@@ -629,7 +629,7 @@ onMounted(() => {
   border-radius: 5px;
   background: var(--qms-code-bg);
   color: var(--qms-text-primary);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
 }
 
 .strm-example-inline {
@@ -641,7 +641,7 @@ onMounted(() => {
   border-radius: var(--qms-radius-control);
   border: 1px solid var(--qms-border-subtle);
   background: var(--qms-bg-grouped);
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
 }
 
 .strm-status {

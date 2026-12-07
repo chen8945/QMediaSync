@@ -667,6 +667,7 @@ describe('KeepAlive 页面生命周期与资源收敛', () => {
         stubs: {
           PageHeader: { template: '<header><slot name="actions" /></header>' },
           TransferQueueToolbar: false,
+          StatusFilterBar: false,
           ElSegmented: {
             name: 'ElSegmented',
             props: ['modelValue', 'options'],
@@ -854,7 +855,9 @@ describe('KeepAlive 页面生命周期与资源收敛', () => {
   it('AppSyncRecords 在 KeepAlive LRU 淘汰重建首刷延迟加载期间切换状态筛选，立即清零 scrollTop 且渲染后不再回跳', async () => {
     const syncTarget = scrollLifecycleTargets[0]
     const { wrapper, pinia, mainContent, currentView, setRespondList, isUnmountedTarget } =
-      await mountScrollLifecycleTarget(syncTarget, { stubs: { ElSegmented: false } })
+      await mountScrollLifecycleTarget(syncTarget, {
+        stubs: { StatusFilterBar: false, ElSegmented: false },
+      })
 
     expect(wrapper.findAll('.scroll-list-row')).toHaveLength(30)
     mainContent.scrollTop = 640

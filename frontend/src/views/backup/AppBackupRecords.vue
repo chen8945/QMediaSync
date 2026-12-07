@@ -5,6 +5,7 @@
         <div class="action-section">
           <el-button
             type="primary"
+            :size="isMobile ? 'small' : 'default'"
             :icon="Upload"
             :loading="backupStarting"
             :disabled="backupStore.isRunning || backupStore.restartRequired"
@@ -108,6 +109,7 @@
     </ResponsiveRecordTable>
 
     <ResponsivePagination
+      v-if="totalRecords > 0"
       v-model:current-page="currentPage"
       v-model:page-size="pageSize"
       :total="totalRecords"
@@ -298,28 +300,51 @@ const startManualBackup = async () => {
   }
 }
 
-const loadBackupRecords = async () => {
+const loadBackupRecordsPage = async (allowPageClamp = true): Promise<void> => {
   if (!recordsGate.isActive()) return
   const requestId = recordsGate.next()
   recordsLoading.value = true
+  let clampReloadNeeded = false
   try {
+    const requestedPage = currentPage.value
+    const requestedPageSize = Math.max(1, pageSize.value)
     const records = await backupAPI.fetchBackupRecords(http, {
-      page: currentPage.value,
-      page_size: pageSize.value,
+      page: requestedPage,
+      page_size: requestedPageSize,
       type: 'all',
     })
     if (!recordsGate.isCurrent(requestId)) return
-    backupRecords.value = records.list
-    totalRecords.value = records.total
+    const list = records.list ?? []
+    if (records.total <= 0) {
+      if (currentPage.value !== 1) {
+        currentPage.value = 1
+      }
+    } else if (allowPageClamp && list.length === 0 && records.total > 0 && requestedPage > 1) {
+      const clampedPage = Math.max(1, Math.ceil(records.total / requestedPageSize))
+      if (clampedPage !== requestedPage) {
+        currentPage.value = clampedPage
+        totalRecords.value = records.total
+        clampReloadNeeded = true
+      }
+    }
+    if (!clampReloadNeeded) {
+      backupRecords.value = list
+      totalRecords.value = records.total
+    }
   } catch (error: unknown) {
     if (!recordsGate.isCurrent(requestId)) return
     reportError(error, '加载备份记录失败')
   } finally {
-    if (recordsGate.isCurrent(requestId)) {
+    if (!clampReloadNeeded && recordsGate.isCurrent(requestId)) {
       recordsLoading.value = false
     }
   }
+  if (clampReloadNeeded && recordsGate.isCurrent(requestId)) {
+    await loadBackupRecordsPage(false)
+  }
 }
+
+const loadBackupRecords = () => loadBackupRecordsPage(true)
 
 const handlePageSizeChange = () => {
   currentPage.value = 1
@@ -485,7 +510,7 @@ onBeforeUnmount(() => {
 
 .backup-progress-label {
   color: var(--qms-text-secondary);
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
 }
 
 .backup-record-id {
@@ -494,7 +519,7 @@ onBeforeUnmount(() => {
 }
 
 .backup-file-path {
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
 }
 
 .record-actions {
@@ -508,5 +533,11 @@ onBeforeUnmount(() => {
 
 .record-actions :deep(.el-button + .el-button) {
   margin-left: 0;
+}
+
+@media (max-width: 768px) {
+  .record-actions {
+    gap: 6px 10px;
+  }
 }
 </style>

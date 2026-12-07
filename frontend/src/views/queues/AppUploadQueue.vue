@@ -2,6 +2,7 @@
   <div ref="pageContainerRef" class="upload-queue-container">
     <TransferQueueToolbar
       header-class="upload-queue-page-header"
+      :is-mobile="isMobileView"
       :control-size="queueControlSize"
       :background-refreshing="backgroundRefreshing"
       :mutation-pending="isQueueMutationPending"
@@ -27,7 +28,7 @@
         <el-button
           class="queue-neutral-btn"
           :icon="Document"
-          :size="queueControlSize"
+          :size="isMobileView ? 'small' : 'default'"
           @click="openStrmResults()"
           >处理结果</el-button
         >
@@ -68,6 +69,7 @@
         >
           <template #default="scope">
             <section
+              v-if="scope.$index >= 0"
               :id="getDetailRegionId(scope.row)"
               class="queue-task-details-region"
               role="region"
@@ -95,6 +97,7 @@
         >
           <template #default="scope">
             <QueueTaskExpandButton
+              v-if="scope.$index >= 0"
               :expanded="isRowExpanded(scope.row)"
               :label="getExpandButtonLabel(scope.row)"
               :controls="isRowExpanded(scope.row) ? getDetailRegionId(scope.row) : undefined"
@@ -105,7 +108,7 @@
 
         <el-table-column prop="speed" label="上传文件">
           <template #default="scope">
-            <div class="mobile-task-summary">
+            <div v-if="scope.$index >= 0" class="mobile-task-summary">
               <div class="mobile-task-meta">
                 <span class="mobile-task-meta-text">
                   <span class="mobile-task-id">#{{ scope.row.id }}</span>
@@ -193,6 +196,7 @@
         >
           <template #default="scope">
             <section
+              v-if="scope.$index >= 0"
               :id="getDetailRegionId(scope.row)"
               class="queue-task-details-region"
               role="region"
@@ -220,6 +224,7 @@
         >
           <template #default="scope">
             <QueueTaskExpandButton
+              v-if="scope.$index >= 0"
               :expanded="isRowExpanded(scope.row)"
               :label="getExpandButtonLabel(scope.row)"
               :controls="isRowExpanded(scope.row) ? getDetailRegionId(scope.row) : undefined"
@@ -229,7 +234,7 @@
         </el-table-column>
         <el-table-column label="任务" min-width="200">
           <template #default="scope">
-            <div class="desktop-task-summary">
+            <div v-if="scope.$index >= 0" class="desktop-task-summary">
               <div
                 class="desktop-task-summary-text"
                 @mouseenter="showCellTooltip($event, getUploadTaskTooltipContent(scope.row))"
@@ -251,7 +256,7 @@
         </el-table-column>
         <el-table-column prop="status" label="状态" width="124">
           <template #default="scope">
-            <div class="status-cell">
+            <div v-if="scope.$index >= 0" class="status-cell">
               <el-tag
                 :type="getUploadStatusTagType(scope.row.status)"
                 :class="{ 'has-detail-tooltip': Boolean(getUploadStatusTooltip(scope.row)) }"
@@ -277,7 +282,7 @@
         </el-table-column>
         <el-table-column prop="progress_percent" label="进度" width="210">
           <template #default="scope">
-            <div class="progress-cell">
+            <div v-if="scope.$index >= 0" class="progress-cell">
               <div
                 class="queue-progress"
                 role="progressbar"
@@ -311,7 +316,7 @@
         <el-table-column label="上传位置" min-width="180">
           <template #default="scope">
             <div
-              v-if="getUploadQueueLocationSummary(scope.row)"
+              v-if="scope.$index >= 0 && getUploadQueueLocationSummary(scope.row)"
               class="desktop-location-summary qms-mono"
               @mouseenter="showCellTooltip($event, getUploadQueueLocationSummary(scope.row))"
               @mouseleave="hideCellTooltip($event)"
@@ -337,7 +342,7 @@
           label-class-name="queue-time-column"
         >
           <template #default="scope">
-            <div class="queue-time-summary qms-tabular">
+            <div v-if="scope.$index >= 0" class="queue-time-summary qms-tabular">
               <span v-if="scope.row.start_time" class="queue-time-primary">
                 {{ formatDateTime(scope.row.start_time) }}
               </span>
@@ -891,7 +896,7 @@ const resumeAllTasks = () =>
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
 }
 
@@ -924,7 +929,7 @@ const resumeAllTasks = () =>
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -945,7 +950,7 @@ const resumeAllTasks = () =>
   display: none;
 }
 
-:deep(.queue-expand-column .cell) {
+:deep(.el-table__cell.queue-expand-column > .cell) {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -953,7 +958,7 @@ const resumeAllTasks = () =>
   padding: 0;
 }
 
-:deep(.queue-time-column > .cell) {
+:deep(.el-table__cell.queue-time-column > .cell) {
   padding: 0 8px;
 }
 
@@ -973,15 +978,7 @@ const resumeAllTasks = () =>
     padding: 8px 10px 12px;
   }
 
-  :deep(.el-table) {
-    font-size: 12px;
-  }
-
-  :deep(.el-table th) {
-    padding: 8px 0;
-  }
-
-  :deep(.el-table td) {
+  :deep(.el-table.qms-table td:not(.el-table__expanded-cell)) {
     padding: 6px 0;
   }
 }

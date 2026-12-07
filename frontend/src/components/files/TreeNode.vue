@@ -245,7 +245,7 @@ const handleKeydown = (event: KeyboardEvent) => {
 .node-label {
   flex: 1;
   min-width: 0;
-  font-size: 13.5px;
+  font-size: var(--qms-font-size-body, 13.5px);
   color: inherit;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -286,5 +286,15 @@ const handleKeydown = (event: KeyboardEvent) => {
 
 .node-children {
   padding-left: 20px;
+}
+
+@media (max-width: 768px) {
+  .node-label {
+    font-size: var(--qms-font-size-sub, 12.5px);
+  }
+
+  .node-children {
+    padding-left: 12px;
+  }
 }
 </style>

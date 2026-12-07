@@ -222,6 +222,7 @@ describe.each([
         stubs: {
           PageHeader: { template: '<header><slot name="actions" /></header>' },
           TransferQueueToolbar: false,
+          StatusFilterBar: false,
           InlineConfirmPopover: false,
           ElPopover: popoverStub,
           ElSegmented: segmentedStub,
@@ -714,6 +715,7 @@ describe.each([
         stubs: {
           PageHeader: { template: '<header><slot name="actions" /></header>' },
           TransferQueueToolbar: false,
+          StatusFilterBar: false,
           InlineConfirmPopover: false,
           ElPopover: popoverStub,
           ElSegmented: segmentedStub,

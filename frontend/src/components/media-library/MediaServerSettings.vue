@@ -451,7 +451,7 @@ onMounted(loadSettings)
           >
             <el-input
               v-model="form.server_url"
-              :placeholder="`请输入 ${productName} 服务器地址，格式：http://ip:port`"
+              placeholder="如 http://192.168.1.10:8096"
               :aria-label="`${productName} 服务器地址`"
               class="limited-width-input qms-mono"
               :prefix-icon="Link"
@@ -559,7 +559,7 @@ onMounted(loadSettings)
           >
             <CronPreviewInput
               v-model="form.sync_cron"
-              :placeholder="`请输入 Cron 表达式，如：${CRON_DEFAULTS.embySync}`"
+              :placeholder="`如 ${CRON_DEFAULTS.embySync}`"
               :disabled="formDisabled || !form.sync_enabled"
               input-class="limited-width-input"
               clearable
@@ -729,7 +729,7 @@ onMounted(loadSettings)
 
 .warning-text {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   color: var(--qms-warning);
 }
 
@@ -749,7 +749,7 @@ onMounted(loadSettings)
   background: var(--qms-warning-soft);
   border-left: 3px solid var(--qms-warning);
   color: var(--qms-text-regular);
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   line-height: 1.6;
 }
 

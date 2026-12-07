@@ -106,7 +106,7 @@ defineProps<{
 .qms-page-stats__label {
   overflow: hidden;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
-  font-size: 12px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -143,9 +143,37 @@ defineProps<{
   .qms-page-stats__value {
     font-size: 16px;
   }
+}
+
+@media (max-width: 480px) {
+  .qms-page-stats__item {
+    padding: 8px 10px;
+  }
+
+  .qms-page-stats__icon {
+    flex-basis: 28px;
+    width: 28px;
+    height: 28px;
+    font-size: 14px;
+  }
+
+  .qms-page-stats__value {
+    font-size: 15px;
+  }
+}
+
+@media (max-width: 360px) {
+  .qms-page-stats {
+    gap: 6px;
+  }
+
+  .qms-page-stats__item {
+    gap: 6px;
+    padding: 8px;
+  }
 
   .qms-page-stats__label {
-    font-size: 11px;
+    font-size: var(--qms-font-size-micro, 11.5px);
   }
 }
 </style>

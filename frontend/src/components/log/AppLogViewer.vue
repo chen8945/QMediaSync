@@ -549,7 +549,7 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
 
 .card-title {
   margin: 0;
-  font-size: 20px;
+  font-size: var(--qms-font-size-page-title, 20px);
   font-weight: 600;
   color: var(--el-text-color-primary);
 }
@@ -634,7 +634,7 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
 
 .log-level-debug .log-level {
   background-color: var(--el-color-info-light-9);
-  color: var(--el-text-color-secondary);
+  color: var(--el-color-info);
 }
 
 .log-message {
@@ -651,9 +651,10 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
 .log-info {
   margin-top: 10px;
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  gap: 6px 12px;
 }
 
 .log-info > .el-button {
@@ -712,6 +713,18 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
 
 /* 移动端适配 */
 @media (max-width: 768px) {
+  .log-card :deep(.el-card__header) {
+    padding: 10px 12px;
+  }
+
+  .log-card :deep(.el-card__body) {
+    padding: 10px 12px;
+  }
+
+  .log-content {
+    margin-top: 0;
+  }
+
   .card-header {
     align-items: stretch;
     flex-direction: column;
@@ -721,21 +734,20 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   .header-title-group {
     align-items: stretch;
     flex-direction: column;
-    gap: 2px;
+    gap: 6px;
   }
 
-  .card-title {
-    font-size: 18px;
+  .log-viewer-container.is-fullscreen .card-title {
+    display: none;
   }
 
   .header-actions {
     align-items: stretch;
-    flex-direction: column;
+    justify-content: flex-start;
   }
 
   .logs {
     height: var(--log-viewer-mobile-height);
-    min-height: 360px;
     max-height: none;
     font-size: 12px;
   }
@@ -765,7 +777,7 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   }
 
   .log-message {
-    width: calc(100% - 60px);
+    min-width: 0;
   }
 }
 </style>

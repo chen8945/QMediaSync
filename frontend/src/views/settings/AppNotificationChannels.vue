@@ -214,13 +214,13 @@
       width="min(600px, calc(100vw - 32px))"
       top="5vh"
     >
-      <el-table class="qms-table" :data="currentRules" v-loading="rulesLoading">
-        <el-table-column prop="event_type" label="事件类型" width="180">
+      <el-table class="qms-table" :data="currentRules" v-loading="rulesLoading" style="width: 100%">
+        <el-table-column prop="event_type" label="事件类型" min-width="140">
           <template #default="{ row }">
             {{ getEventTypeName(row.event_type) }}
           </template>
         </el-table-column>
-        <el-table-column prop="is_enabled" label="启用状态">
+        <el-table-column prop="is_enabled" label="启用状态" width="88" align="right">
           <template #default="{ row }">
             <el-switch
               v-model="row.is_enabled"
@@ -1059,7 +1059,7 @@ onMounted(() => {
 
 .channel-name {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);
   white-space: nowrap;
@@ -1068,7 +1068,7 @@ onMounted(() => {
 }
 
 .channel-type-label {
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
 }
 
@@ -1085,7 +1085,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -1120,7 +1120,7 @@ onMounted(() => {
 
 .selector-title {
   margin: 0 0 16px;
-  font-size: 14px;
+  font-size: var(--qms-font-size-body, 14px);
   color: var(--qms-text-secondary);
 }
 
@@ -1203,7 +1203,7 @@ onMounted(() => {
 
 .channel-type-card .channel-type-name {
   display: block;
-  font-size: 15px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);
   margin-bottom: 4px;
@@ -1211,7 +1211,7 @@ onMounted(() => {
 
 .channel-type-card .channel-type-desc {
   display: block;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
 }
 
@@ -1219,7 +1219,6 @@ onMounted(() => {
   .header-actions {
     display: flex;
     width: 100%;
-    justify-content: center;
     gap: 8px;
   }
 
@@ -1238,20 +1237,17 @@ onMounted(() => {
   .channel-card-actions {
     justify-content: space-between;
   }
+
+  .channel-type-card {
+    gap: 12px;
+    padding: 12px;
+  }
 }
 
 @media (max-width: 480px) {
-  .header-actions {
-    gap: 8px;
-  }
-
   .channel-type-badge {
     width: 36px;
     height: 36px;
-  }
-
-  .channel-name {
-    font-size: 14px;
   }
 }
 </style>

@@ -311,7 +311,7 @@ onMounted(load)
 
 .fnos-mappings-body :deep(.card-title) {
   margin: 0 0 8px;
-  font-size: 15px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);
 }
@@ -320,7 +320,7 @@ onMounted(load)
   margin: 0;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 768px) {
   .fnos-mappings-body {
     padding: 14px 16px;
   }

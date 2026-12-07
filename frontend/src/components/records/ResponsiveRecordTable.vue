@@ -63,6 +63,22 @@ const { visibleColumns, detailFields, rowHeightClass } = useResponsiveRecordTabl
 })
 
 const hasDetails = computed(() => detailFields.value.length > 0 || Boolean(slots.expand))
+const hasRowActions = computed(() => props.actions.length > 0 || Boolean(slots.actions))
+const isMobileTitleHead = computed(() => visibleColumns.value[0]?.width == null)
+
+const isMobileHeadColumn = (column: RecordColumn<TRow>, index: number) => {
+  if (isMobileTitleHead.value) {
+    return index === 0
+  }
+  return column.width != null && column.width <= 140
+}
+
+const mobileHeadColumns = computed(() =>
+  visibleColumns.value.filter((column, index) => isMobileHeadColumn(column, index)),
+)
+const mobileBodyColumns = computed(() =>
+  visibleColumns.value.filter((column, index) => !isMobileHeadColumn(column, index)),
+)
 const getCellValue = (row: TRow, key: string) => (row as Record<string, unknown>)[key] ?? '-'
 const handleExpandChange = (row: TRow, expandedRows: TRow[]) => {
   emit('expandChange', row, expandedRows)
@@ -93,7 +109,7 @@ defineExpose({
 </script>
 
 <template>
-  <div :class="['qms-card', 'record-table-shell', { 'record-table-scroll': isMobile }]">
+  <div class="qms-card record-table-shell">
     <el-table
       ref="tableRef"
       v-loading="loading"
@@ -102,15 +118,20 @@ defineExpose({
       :expand-row-keys="expandedRowKeys"
       :height="height"
       :empty-text="emptyText"
+      :show-header="!isMobile || showSelection"
       :class="[
         'qms-table',
         'record-table',
         rowHeightClass,
-        { 'record-table--expandable': hasDetails, 'record-table--mobile': isMobile },
+        {
+          'record-table--expandable': hasDetails,
+          'record-table--mobile': isMobile,
+          'record-table--mobile-inset': isMobile && (showSelection || hasDetails),
+        },
       ]"
       :show-overflow-tooltip="true"
       :tooltip-options="{ popperClass: 'qms-contained-tooltip', strategy: 'fixed' }"
-      :style="{ width: isMobile ? 'max-content' : '100%' }"
+      style="width: 100%"
       @selection-change="emit('selectionChange', $event)"
       @expand-change="handleExpandChange"
       @row-click="handleRowClick"
@@ -121,13 +142,13 @@ defineExpose({
       <el-table-column
         v-if="showSelection"
         type="selection"
-        width="44"
+        :width="isMobile ? 38 : 44"
         align="center"
         :selectable="selectable"
       />
-      <el-table-column v-if="hasDetails" type="expand" width="42">
-        <template #default="{ row }">
-          <div class="record-table-expand-body">
+      <el-table-column v-if="hasDetails" type="expand" :width="isMobile ? 36 : 42">
+        <template #default="{ row, $index }">
+          <div v-if="$index >= 0" class="record-table-expand-body">
             <slot name="expand" :row="row">
               <RecordDetailDescriptions
                 :row="row"
@@ -140,40 +161,101 @@ defineExpose({
         </template>
       </el-table-column>
       <el-table-column
-        v-for="column in visibleColumns"
-        :key="column.key"
-        :label="column.label"
-        :width="column.width"
-        :min-width="column.minWidth"
-        :align="column.align"
-        :class-name="column.className"
-        :show-overflow-tooltip="column.showOverflowTooltip ?? true"
-      >
-        <template #default="{ row }">
-          <slot :name="`cell-${column.key}`" :row="row">
-            {{ getCellValue(row, column.key) }}
-          </slot>
-        </template>
-      </el-table-column>
-      <el-table-column
-        v-if="actions.length > 0 || Boolean(slots.actions)"
-        label="操作"
-        width="132"
-        :align="isMobile ? 'center' : 'right'"
-        class-name="record-actions-column"
-        label-class-name="record-actions-column"
+        v-if="isMobile"
+        label="记录"
+        min-width="0"
+        class-name="record-mobile-summary-column"
         :show-overflow-tooltip="false"
       >
         <template #default="{ row, $index }">
-          <slot v-if="$index >= 0 && slots.actions" name="actions" :row="row" />
-          <RecordActionButtons
-            v-else-if="$index >= 0"
-            :row="row"
-            :actions="actions"
-            @action="emit('action', $event)"
-          />
+          <div v-if="$index >= 0" class="record-mobile-row">
+            <slot name="mobile-row" :row="row" :columns="visibleColumns" :actions="actions">
+              <div
+                v-if="mobileHeadColumns.length > 0 || hasRowActions"
+                class="record-mobile-row__head"
+              >
+                <div class="record-mobile-row__primary">
+                  <div
+                    v-for="column in mobileHeadColumns"
+                    :key="column.key"
+                    :class="[
+                      'record-mobile-row__head-item',
+                      { 'record-mobile-row__head-item--title': isMobileTitleHead },
+                    ]"
+                  >
+                    <slot :name="`cell-${column.key}`" :row="row">
+                      {{ getCellValue(row, column.key) }}
+                    </slot>
+                  </div>
+                </div>
+                <div v-if="hasRowActions" class="record-mobile-row__actions">
+                  <slot v-if="slots.actions" name="actions" :row="row" />
+                  <RecordActionButtons
+                    v-else
+                    :row="row"
+                    :actions="actions"
+                    @action="emit('action', $event)"
+                  />
+                </div>
+              </div>
+              <div v-if="mobileBodyColumns.length > 0" class="record-mobile-row__body">
+                <div
+                  v-for="column in mobileBodyColumns"
+                  :key="column.key"
+                  :class="[
+                    'record-mobile-row__field',
+                    { 'record-mobile-row__field--inline': column.width != null },
+                  ]"
+                >
+                  <span class="record-mobile-row__label">{{ column.label }}</span>
+                  <div class="record-mobile-row__value">
+                    <slot :name="`cell-${column.key}`" :row="row">
+                      {{ getCellValue(row, column.key) }}
+                    </slot>
+                  </div>
+                </div>
+              </div>
+            </slot>
+          </div>
         </template>
       </el-table-column>
+      <template v-else>
+        <el-table-column
+          v-for="column in visibleColumns"
+          :key="column.key"
+          :label="column.label"
+          :width="column.width"
+          :min-width="column.minWidth"
+          :align="column.align"
+          :class-name="column.className"
+          :show-overflow-tooltip="column.showOverflowTooltip ?? true"
+        >
+          <template #default="{ row, $index }">
+            <slot v-if="$index >= 0" :name="`cell-${column.key}`" :row="row">
+              {{ getCellValue(row, column.key) }}
+            </slot>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-if="hasRowActions"
+          label="操作"
+          width="132"
+          align="right"
+          class-name="record-actions-column"
+          label-class-name="record-actions-column"
+          :show-overflow-tooltip="false"
+        >
+          <template #default="{ row, $index }">
+            <slot v-if="$index >= 0 && slots.actions" name="actions" :row="row" />
+            <RecordActionButtons
+              v-else-if="$index >= 0"
+              :row="row"
+              :actions="actions"
+              @action="emit('action', $event)"
+            />
+          </template>
+        </el-table-column>
+      </template>
     </el-table>
   </div>
 </template>
@@ -181,11 +263,6 @@ defineExpose({
 <style scoped>
 .record-table-shell {
   overflow: hidden;
-}
-
-.record-table-scroll {
-  max-width: 100%;
-  overflow-x: auto;
 }
 
 .record-table {
@@ -206,6 +283,123 @@ defineExpose({
 
 .record-table--comfortable :deep(td.el-table__cell:not(.el-table__expanded-cell)) {
   padding: 14px 0;
+}
+
+.record-table--mobile :deep(td.el-table__cell:not(.el-table__expanded-cell)) {
+  padding: 10px 0;
+  vertical-align: top;
+}
+
+.record-table--mobile :deep(.el-table-column--selection > .cell) {
+  padding: 0 4px;
+}
+
+.record-table--mobile :deep(.el-table__expand-column > .cell) {
+  padding: 0 2px;
+}
+
+.record-table--mobile :deep(.record-mobile-summary-column > .cell) {
+  padding: 0 12px;
+  white-space: normal;
+  overflow: visible;
+}
+
+.record-table--mobile-inset :deep(.record-mobile-summary-column > .cell) {
+  padding: 0 10px 0 4px;
+}
+
+.record-mobile-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.record-mobile-row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.record-mobile-row__primary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  flex: 1 1 110px;
+}
+
+.record-mobile-row__head-item {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.record-mobile-row__head-item--title {
+  flex: 1 1 100%;
+  font-size: var(--qms-font-size-body, 13.5px);
+  font-weight: 500;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.record-mobile-row__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 0 0 auto;
+  max-width: 100%;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.record-mobile-row__actions :deep(.record-actions),
+.record-mobile-row__actions :deep(.sync-row-actions) {
+  justify-content: flex-end;
+}
+
+.record-mobile-row__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.record-mobile-row__field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.record-mobile-row__field--inline {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.record-mobile-row__label {
+  flex: 0 0 auto;
+  font-size: var(--qms-font-size-micro, 11.5px);
+  line-height: 1.4;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+}
+
+.record-mobile-row__value {
+  min-width: 0;
+  max-width: 100%;
+  font-size: var(--qms-font-size-sub, 12.5px);
+  line-height: 1.45;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .record-table:not(.record-table--mobile) :deep(.record-actions-column .record-actions) {

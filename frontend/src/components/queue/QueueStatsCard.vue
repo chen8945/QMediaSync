@@ -121,7 +121,7 @@ const { queueStats, queueStatsLoading } = useQueueStats()
 
 .title-heading {
   margin: 0;
-  font-size: 14.5px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   line-height: 1.3;
   color: var(--qms-text-primary, var(--el-text-color-primary));
@@ -129,14 +129,14 @@ const { queueStats, queueStatsLoading } = useQueueStats()
 
 .title-sub {
   margin: 2px 0 0;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
 .status-badge {
   padding: 3px 10px;
   border-radius: var(--qms-radius-pill, 999px);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
@@ -232,7 +232,7 @@ const { queueStats, queueStatsLoading } = useQueueStats()
 
 .rate-label {
   margin-top: 4px;
-  font-size: 11.5px;
+  font-size: var(--qms-font-size-micro, 11.5px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
@@ -246,6 +246,7 @@ const { queueStats, queueStatsLoading } = useQueueStats()
   padding: 12px 14px;
   border-radius: var(--qms-radius-inner, 12px);
   text-align: center;
+  min-width: 0;
 }
 
 .highlight-teal {
@@ -264,7 +265,7 @@ const { queueStats, queueStatsLoading } = useQueueStats()
 }
 
 .highlight-label {
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 500;
 }
 
@@ -278,7 +279,7 @@ const { queueStats, queueStatsLoading } = useQueueStats()
 
 .highlight-unit {
   margin-left: 3px;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 500;
 }
 
@@ -294,6 +295,28 @@ const { queueStats, queueStatsLoading } = useQueueStats()
 
   .rate-value {
     font-size: 18px;
+  }
+
+  .highlight-value {
+    font-size: 17px;
+  }
+}
+
+@media (max-width: 360px) {
+  .rate-cell {
+    padding: 10px 4px;
+  }
+
+  .rate-value {
+    font-size: 15px;
+  }
+
+  .highlight-card {
+    padding: 10px;
+  }
+
+  .highlight-value {
+    font-size: 16px;
   }
 }
 </style>

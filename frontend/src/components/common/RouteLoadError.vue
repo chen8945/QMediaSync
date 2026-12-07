@@ -26,30 +26,34 @@ const reload = () => window.location.reload()
   place-content: center;
   justify-items: center;
   gap: 12px;
+  padding: 24px 20px;
   border: 1px solid var(--qms-danger-border, var(--el-color-danger-light-7));
-  border-radius: 8px;
+  border-radius: var(--qms-radius-card, 18px);
   background: var(--qms-danger-soft, var(--el-color-danger-light-9));
+  text-align: center;
 }
 
 .route-load-error-title {
   margin: 0;
   color: var(--qms-text-primary, var(--el-text-color-primary));
-  font-size: 20px;
+  font-size: var(--qms-font-size-page-title, 20px);
 }
 
 .route-load-error-message {
   margin: 0;
+  font-size: var(--qms-font-size-body, 14px);
   color: var(--qms-danger, var(--el-color-danger));
 }
 
 .route-load-error-retry {
-  padding: 9px 14px;
+  padding: 8px 14px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--qms-radius-control, 10px);
   background: var(--qms-brand-solid, var(--qms-brand, var(--el-color-primary)));
   color: var(--qms-on-brand, var(--el-color-white));
   cursor: pointer;
   font: inherit;
+  font-size: var(--qms-font-size-control, 14px);
 }
 
 .route-load-error-retry:focus-visible {
@@ -58,6 +62,10 @@ const reload = () => window.location.reload()
 }
 
 @media (max-width: 768px) {
+  .route-load-error {
+    padding: 20px 16px;
+  }
+
   .route-load-error-title {
     display: none;
   }

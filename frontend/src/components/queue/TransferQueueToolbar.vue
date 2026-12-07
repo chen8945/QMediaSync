@@ -7,48 +7,20 @@
 
   <div class="queue-toolbar qms-card-sm">
     <div class="queue-toolbar-top">
-      <div class="status-filter-bar">
-        <el-segmented
-          :model-value="primarySegmentedValue"
-          :options="segmentedOptions"
-          :size="controlSize"
-          aria-label="按状态筛选"
-          class="status-filter-segmented"
-          @update:model-value="handleSegmentedUpdate"
-          @change="handleSegmentedChange"
-        />
-        <el-dropdown
-          v-if="moreStatusOptions.length > 0"
-          trigger="click"
-          @command="handleMoreStatusCommand"
-        >
-          <el-button
-            class="more-status-trigger"
-            :class="{ 'is-active': Boolean(activeMoreStatusOption) }"
-            :size="controlSize"
-            :aria-label="
-              activeMoreStatusOption ? `更多状态：${activeMoreStatusOption.label}` : '更多状态'
-            "
-          >
-            <span>{{ activeMoreStatusOption ? activeMoreStatusOption.label : '更多状态' }}</span>
-            <el-icon class="el-icon--right more-status-caret" aria-hidden="true">
-              <ArrowDown />
-            </el-icon>
-          </el-button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item
-                v-for="option in moreStatusOptions"
-                :key="option.value"
-                :command="option.value"
-                :class="{ 'is-selected-status': option.value === statusFilter }"
-              >
-                {{ option.label }}
-              </el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </div>
+      <StatusFilterBar
+        :model-value="statusFilter"
+        :options="statusOptions"
+        :more-options="moreStatusOptions"
+        :is-mobile="resolvedIsMobile"
+        mobile-mode="select"
+        :size="controlSize"
+        aria-label="按状态筛选"
+        more-label="更多状态"
+        select-prefix="状态"
+        class="queue-status-filter"
+        @update:model-value="handleStatusFilterUpdate"
+        @change="handleStatusFilterChange"
+      />
 
       <div class="queue-stats qms-tabular" role="group" :aria-label="statsAriaLabel">
         <span class="queue-stat-item">
@@ -135,9 +107,10 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowDown, Refresh } from '@element-plus/icons-vue'
+import { Refresh } from '@element-plus/icons-vue'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
+import StatusFilterBar from '@/components/common/StatusFilterBar.vue'
 
 export interface QueueStatusOption {
   label: string
@@ -147,6 +120,7 @@ export interface QueueStatusOption {
 const props = withDefaults(
   defineProps<{
     headerClass?: string
+    isMobile?: boolean
     controlSize: 'small' | 'default'
     backgroundRefreshing: boolean
     mutationPending: boolean
@@ -163,20 +137,13 @@ const props = withDefaults(
   }>(),
   {
     headerClass: '',
+    isMobile: undefined,
     moreStatusOptions: () => [],
     processingLabel: '处理中',
   },
 )
 
-const segmentedOptions = computed(() => [...props.statusOptions])
-
-const activeMoreStatusOption = computed(
-  () => props.moreStatusOptions.find((option) => option.value === props.statusFilter) ?? null,
-)
-
-const primarySegmentedValue = computed<number | undefined>(() =>
-  activeMoreStatusOption.value ? undefined : props.statusFilter,
-)
+const resolvedIsMobile = computed(() => props.isMobile ?? props.controlSize === 'small')
 
 const emit = defineEmits<{
   refresh: []
@@ -189,20 +156,19 @@ const emit = defineEmits<{
   'status-change': [value: number]
 }>()
 
-const handleSegmentedUpdate = (value: string | number | boolean) => {
-  emit('update:statusFilter', Number(value))
-}
-
-const handleSegmentedChange = (value: string | number | boolean) => {
-  emit('status-change', Number(value))
-}
-
-const handleMoreStatusCommand = (command: string | number | object) => {
-  const status = Number(command)
+const handleStatusFilterUpdate = (value: string | number) => {
+  const status = Number(value)
   if (!Number.isFinite(status)) {
     return
   }
   emit('update:statusFilter', status)
+}
+
+const handleStatusFilterChange = (value: string | number) => {
+  const status = Number(value)
+  if (!Number.isFinite(status)) {
+    return
+  }
   emit('status-change', status)
 }
 </script>
@@ -224,34 +190,10 @@ const handleMoreStatusCommand = (command: string | number | object) => {
   gap: 10px 14px;
 }
 
-.status-filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+.queue-status-filter {
   flex: 1 1 auto;
   min-width: 0;
   max-width: 100%;
-}
-
-.status-filter-segmented {
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-
-.more-status-trigger.is-active {
-  --el-button-bg-color: var(--qms-brand-soft);
-  --el-button-border-color: var(--qms-brand-border);
-  --el-button-text-color: var(--qms-brand);
-  --el-button-hover-bg-color: var(--qms-brand-soft);
-  --el-button-hover-border-color: var(--qms-brand);
-  --el-button-hover-text-color: var(--qms-brand);
-  font-weight: 600;
-}
-
-.more-status-caret {
-  font-size: 12px;
 }
 
 .queue-stats {
@@ -264,7 +206,7 @@ const handleMoreStatusCommand = (command: string | number | object) => {
   background: var(--qms-bg-grouped);
   color: var(--qms-text-secondary);
   flex-wrap: wrap;
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   font-variant-numeric: tabular-nums;
 }
 
@@ -320,41 +262,28 @@ const handleMoreStatusCommand = (command: string | number | object) => {
     padding: 10px 12px;
   }
 
-  .status-filter-bar {
+  .queue-toolbar-top {
+    gap: 8px;
+  }
+
+  .queue-status-filter {
     flex: 1 1 100%;
     width: 100%;
   }
 
   .queue-stats {
     padding: 4px 10px;
-    font-size: 12px;
   }
 
   .queue-toolbar-actions {
-    flex-direction: column;
-    align-items: stretch;
+    justify-content: flex-start;
     gap: 6px;
     padding-top: 8px;
   }
 
-  .queue-control-actions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    width: 100%;
-    gap: 6px;
-  }
-
+  .queue-control-actions,
   .queue-cleanup-actions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    width: 100%;
-    gap: 6px;
-  }
-
-  .queue-control-actions :deep(.el-button),
-  .queue-cleanup-actions :deep(.el-button) {
-    width: 100%;
-    min-width: 0;
+    display: contents;
   }
 }
 </style>

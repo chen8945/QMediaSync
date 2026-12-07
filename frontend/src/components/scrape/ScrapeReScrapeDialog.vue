@@ -18,7 +18,7 @@
           @submit.prevent
         >
           <el-form-item label="文件名">
-            <el-text>{{ form.originalFileName }}</el-text>
+            <el-text class="original-file-name">{{ form.originalFileName }}</el-text>
           </el-form-item>
           <el-form-item label="搜索方式">
             <el-radio-group
@@ -263,6 +263,13 @@ const handleSelectResult = (item: SelectableTmdbSearchResult) => {
   overflow-y: auto;
 }
 
+.original-file-name {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .search-section {
   margin-bottom: 20px;
 }
@@ -300,7 +307,7 @@ const handleSelectResult = (item: SelectableTmdbSearchResult) => {
 
 .episode-label {
   color: var(--qms-text-regular);
-  font-size: 14px;
+  font-size: var(--qms-font-size-body, 14px);
   flex-shrink: 0;
 }
 
@@ -315,7 +322,7 @@ const handleSelectResult = (item: SelectableTmdbSearchResult) => {
   align-items: center;
   gap: 8px;
   margin-bottom: 12px;
-  font-size: 15px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);
 }
@@ -376,7 +383,7 @@ const handleSelectResult = (item: SelectableTmdbSearchResult) => {
 }
 
 .result-title {
-  font-size: 15px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);
   margin-bottom: 4px;
@@ -386,7 +393,7 @@ const handleSelectResult = (item: SelectableTmdbSearchResult) => {
 }
 
 .result-original-title {
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-secondary);
   margin-bottom: 8px;
   overflow: hidden;
@@ -396,12 +403,13 @@ const handleSelectResult = (item: SelectableTmdbSearchResult) => {
 
 .result-meta {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
 }
 
 .result-overview {
   margin-top: 8px;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
   line-height: 1.5;
   display: -webkit-box;
@@ -419,28 +427,54 @@ const handleSelectResult = (item: SelectableTmdbSearchResult) => {
   padding: 20px 0;
 }
 
-@media (max-width: 600px) {
-  .search-row {
-    flex-direction: column;
+@media (max-width: 768px) {
+  .re-scrape-dialog-content {
+    max-height: none;
+    overflow-y: visible;
   }
 
-  .search-row .year-input {
+  .results-list {
+    max-height: none;
+    overflow-y: visible;
+  }
+
+  .search-row {
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .search-row .year-input,
+  .search-row .tmdb-input {
     width: 100%;
+    max-width: 100%;
   }
 
   .result-item {
-    flex-direction: column;
-    align-items: flex-start;
+    display: grid;
+    grid-template-columns: 48px minmax(0, 1fr);
+    align-items: start;
+    gap: 10px 12px;
+    padding: 10px;
   }
 
   .result-poster {
+    grid-column: 1;
+    grid-row: 1;
+    width: 48px;
+    height: 72px;
+  }
+
+  .result-info {
+    grid-column: 2;
+    grid-row: 1;
     width: 100%;
-    height: 150px;
   }
 
   .result-action {
+    grid-column: 1 / -1;
+    grid-row: 2;
     width: 100%;
-    margin-top: 8px;
+    margin-top: 2px;
   }
 
   .result-action .el-button {

@@ -21,8 +21,10 @@ const selectedHour = computed(() => lockedHour.value ?? hoveredHour.value)
 const isLocked = computed(() => lockedHour.value !== null)
 const plot = useTemplateRef<HTMLDivElement>('plot')
 const width = ref(640)
-const left = 44
-const right = computed(() => width.value - 48)
+const isCompactChart = computed(() => width.value < 420)
+const left = computed(() => (isCompactChart.value ? 38 : 44))
+const right = computed(() => width.value - (isCompactChart.value ? 38 : 48))
+const axisLabelOffset = computed(() => (isCompactChart.value ? 5 : 8))
 const top = 22
 const bottom = 176
 const chartHeight = 216
@@ -67,10 +69,10 @@ const countMaximum = computed(() =>
   ),
 )
 const durationMaximum = computed(() => axisMaximum(points.value.map((point) => point.duration)))
-const stepWidth = computed(() => (right.value - left) / Math.max(1, points.value.length))
+const stepWidth = computed(() => (right.value - left.value) / Math.max(1, points.value.length))
 const barWidth = computed(() => Math.max(5, Math.min(18, stepWidth.value * 0.44)))
 const throttledBarWidth = computed(() => Math.max(4, Math.min(10, barWidth.value * 0.44)))
-const x = (index: number) => left + (index + 0.5) * stepWidth.value
+const x = (index: number) => left.value + (index + 0.5) * stepWidth.value
 const y = (value: number, maximum: number) => bottom - (value / maximum) * (bottom - top)
 const linePoints = computed(() =>
   points.value
@@ -123,7 +125,7 @@ const resolvePointerHourAt = (clientX: number): number | null => {
   const position = ((clientX - bounds.left) * width.value) / bounds.width
   const index = Math.max(
     0,
-    Math.min(points.value.length - 1, Math.floor((position - left) / stepWidth.value)),
+    Math.min(points.value.length - 1, Math.floor((position - left.value) / stepWidth.value)),
   )
   return points.value[index]!.hour
 }
@@ -318,10 +320,15 @@ onBeforeUnmount(() => {
               :y1="y(tick - 1, 4)"
               :y2="y(tick - 1, 4)"
             />
-            <text v-if="showCounts" :x="left - 8" :y="y(tick - 1, 4) + 4" text-anchor="end">
+            <text
+              v-if="showCounts"
+              :x="left - axisLabelOffset"
+              :y="y(tick - 1, 4) + 4"
+              text-anchor="end"
+            >
               {{ axisFormatter.format(((tick - 1) * countMaximum) / 4) }}
             </text>
-            <text v-if="visible.duration" :x="right + 8" :y="y(tick - 1, 4) + 4">
+            <text v-if="visible.duration" :x="right + axisLabelOffset" :y="y(tick - 1, 4) + 4">
               {{ axisFormatter.format(((tick - 1) * durationMaximum) / 4) }}
             </text>
           </g>
@@ -459,7 +466,7 @@ onBeforeUnmount(() => {
 }
 h2 {
   margin: 0;
-  font-size: 14.5px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   line-height: 1.3;
   color: var(--qms-text-primary, var(--el-text-color-primary));
@@ -497,7 +504,7 @@ h2 {
 .chart-period {
   margin: 2px 0 0;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   line-height: 1.4;
 }
 .chart-period-throttled {
@@ -723,24 +730,50 @@ svg {
   .chart-card {
     padding: 16px;
   }
+
+  .chart-header-controls {
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+  }
+
+  .chart-refresh-btn {
+    margin-left: auto;
+  }
+
+  .chart-legend {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 4px;
+  }
+
+  .chart-legend button {
+    padding: 0 8px;
+    font-size: var(--qms-font-size-micro, 11.5px);
+  }
 }
 @media (max-width: 480px) {
   .chart-card {
     padding: 14px 12px;
   }
-  .chart-period {
-    font-size: 11.5px;
-  }
   .chart-legend button {
-    height: 28px;
-    font-size: 11.5px;
+    height: 26px;
+    padding: 0 7px;
   }
   .chart-detail {
-    min-height: 44px;
-    padding: 8px 12px;
+    min-height: 36px;
+    padding: 6px 10px;
+    gap: 4px 10px;
+  }
+  .chart-detail time,
+  .chart-detail-placeholder,
+  .chart-detail dt,
+  .chart-detail dd,
+  .chart-detail dd span {
+    font-size: var(--qms-font-size-micro, 11.5px);
   }
   .chart-detail dl {
-    gap: 6px 12px;
+    gap: 4px 10px;
   }
 }
 </style>

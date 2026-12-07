@@ -1,7 +1,12 @@
 <template>
   <div class="metadata-ext-input-container">
     <div v-if="tags.length || !showInput || clearable || $slots.actions" class="tag-input-tags">
-      <el-tag v-for="(tag, index) in tags" :key="index" closable @close="removeTag(index)">
+      <el-tag
+        v-for="(tag, index) in tags"
+        :key="index"
+        :closable="!disabled"
+        @close="removeTag(index)"
+      >
         {{ tag }}
       </el-tag>
       <el-button
@@ -168,5 +173,15 @@ watch(showInput, async (visible) => {
 .metadata-ext-input-container {
   width: 100%;
   min-width: 0;
+}
+
+@media (max-width: 768px) {
+  .metadata-ext-input-container :deep(.el-input-group__append) {
+    padding: 0 10px;
+  }
+
+  .metadata-ext-input-container :deep(.el-input-group__append .el-button) {
+    margin: 0 -10px;
+  }
 }
 </style>

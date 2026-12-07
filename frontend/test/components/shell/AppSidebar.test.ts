@@ -31,9 +31,10 @@ const createTestRouter = async (initialPath: string) => {
   return router
 }
 
-const mountApp = async (initialPath: string) => {
+const mountApp = async (initialPath: string, attachTo?: HTMLElement | string) => {
   const router = await createTestRouter(initialPath)
   return mount(App, {
+    ...(attachTo ? { attachTo } : {}),
     global: {
       plugins: [createPinia(), router, ElementPlus],
       provide: {
@@ -49,6 +50,7 @@ const mountApp = async (initialPath: string) => {
 
 describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
 
@@ -117,7 +119,13 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     const wrapper = await mountApp('/accounts')
 
     const mainEl = wrapper.get('.qms-main')
+    const mobileHeaderEl = wrapper.get('.qms-mobile-header')
     expect(mainEl.attributes('inert')).toBeUndefined()
+    expect(mobileHeaderEl.attributes('inert')).toBeUndefined()
+
+    const userMenuTrigger = wrapper.get('[aria-label="打开用户菜单"]')
+    await userMenuTrigger.trigger('click')
+    expect(wrapper.find('[role="menu"][aria-label="用户菜单"]').exists()).toBe(true)
 
     const menuButton = wrapper.get('button[aria-controls="mobile-navigation"]')
     expect(menuButton.attributes('aria-label')).toBe('打开菜单')
@@ -127,11 +135,12 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     expect(menuButton.attributes('aria-label')).toBe('关闭菜单')
     expect(menuButton.attributes('aria-expanded')).toBe('true')
     expect(mainEl.attributes('inert')).toBeDefined()
+    expect(mobileHeaderEl.attributes('inert')).toBeDefined()
+    expect(wrapper.find('[role="menu"][aria-label="用户菜单"]').exists()).toBe(false)
 
     await menuButton.trigger('click')
     expect(mainEl.attributes('inert')).toBeUndefined()
-
-    const userMenuTrigger = wrapper.get('[aria-label="打开用户菜单"]')
+    expect(mobileHeaderEl.attributes('inert')).toBeUndefined()
     const userMenuSelector = '[role="menu"][aria-label="用户菜单"]'
     expect(userMenuTrigger.attributes('aria-haspopup')).toBe('menu')
     expect(userMenuTrigger.attributes('aria-expanded')).toBe('false')
@@ -155,6 +164,46 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
 
     const mobileTitle = wrapper.get('h1.page-title')
     expect(mobileTitle.text().trim()).toBe('网盘账号')
+  })
+
+  it('移动端抽屉展开时焦点移入侧栏容器，关闭恢复至菜单按钮，切回桌面端不残留 tabindex', async () => {
+    vi.stubGlobal('innerWidth', 390)
+    const wrapper = await mountApp('/accounts', document.body)
+
+    const menuButton = wrapper.get('button[aria-controls="mobile-navigation"]')
+    const aside = wrapper.get('#mobile-navigation')
+    expect(aside.attributes('tabindex')).toBe('-1')
+    expect(aside.attributes('inert')).toBeDefined()
+
+    ;(menuButton.element as HTMLButtonElement).focus()
+    expect(document.activeElement).toBe(menuButton.element)
+
+    // 展开抽屉后清除 :inert 并将焦点移入 #mobile-navigation
+    await menuButton.trigger('click')
+    await flushPromises()
+    expect(aside.attributes('inert')).toBeUndefined()
+    expect(document.activeElement).toBe(aside.element)
+
+    // 焦点位于侧栏内部子控件时，按 Esc 关闭抽屉后应恢复到移动端菜单按钮
+    const themeBtn = wrapper.get('button.qms-sidebar-theme-btn').element as HTMLButtonElement
+    themeBtn.focus()
+    expect(document.activeElement).toBe(themeBtn)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(aside.attributes('inert')).toBeDefined()
+    expect(document.activeElement).toBe(menuButton.element)
+
+    // 抽屉打开状态下视口切回桌面端时收起抽屉、不尝试恢复移动顶栏焦点并移除 tabindex
+    await menuButton.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(aside.element)
+
+    vi.stubGlobal('innerWidth', 1280)
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(wrapper.find('button[aria-controls="mobile-navigation"]').exists()).toBe(false)
+    expect(aside.attributes('tabindex')).toBeUndefined()
+    expect(aside.attributes('inert')).toBeUndefined()
   })
 
   it('网盘账号菜单使用云服务图标，并与页面头部图标字段分别保留', () => {
@@ -280,6 +329,61 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(true)
     await wrapper.setProps({ isMenuOpen: false })
     expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(false)
+  })
+
+  it('AppSidebar 仅在移动端打开抽屉后启用滑动过渡，切回桌面清除状态并关闭残留退出确认', async () => {
+    const addListenerSpy = vi.spyOn(document, 'addEventListener')
+    const removeListenerSpy = vi.spyOn(document, 'removeEventListener')
+    try {
+      const router = await createTestRouter('/accounts')
+      const wrapper = mount(AppSidebar, {
+        props: {
+          isMobile: false,
+          isMenuOpen: false,
+          isDark: false,
+          username: 'admin',
+          loggingOut: false,
+        },
+        global: {
+          plugins: [router, ElementPlus],
+        },
+      })
+
+      // 桌面缩窄到移动端但不打开抽屉时，不触发收起滑出过渡，并自动清理桌面打开的退出气泡
+      await wrapper.get('button.qms-sidebar-logout-btn').trigger('click')
+      expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(true)
+
+      const keydownAdditions = addListenerSpy.mock.calls.filter(([type]) => type === 'keydown')
+      expect(keydownAdditions).toHaveLength(1)
+      const escapeHandler = keydownAdditions[0]?.[1]
+      expect(escapeHandler).toBeTypeOf('function')
+
+      removeListenerSpy.mockClear()
+      await wrapper.setProps({ isMobile: true, isMenuOpen: false })
+      const aside = wrapper.get('.qms-sidebar')
+      expect(aside.classes()).toContain('mobile-aside')
+      expect(aside.classes()).not.toContain('mobile-aside--animated')
+      expect(wrapper.find('.qms-sidebar-logout-popover').exists()).toBe(false)
+
+      // 验证全局 Esc 监听已随桌面->移动关闭而解绑同一 handler
+      expect(removeListenerSpy).toHaveBeenCalledWith('keydown', escapeHandler)
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await wrapper.vm.$nextTick()
+      expect(wrapper.emitted('closeMenu')).toBeUndefined()
+
+      // 打开一次移动抽屉后启用过渡类，关闭抽屉保持过渡类以便动画收起
+      await wrapper.setProps({ isMenuOpen: true })
+      expect(aside.classes()).toContain('mobile-aside--animated')
+      await wrapper.setProps({ isMenuOpen: false })
+      expect(aside.classes()).toContain('mobile-aside--animated')
+
+      // 回到桌面端清理移动端过渡类
+      await wrapper.setProps({ isMobile: false, isMenuOpen: false })
+      expect(wrapper.get('.qms-sidebar').classes()).not.toContain('mobile-aside--animated')
+    } finally {
+      addListenerSpy.mockRestore()
+      removeListenerSpy.mockRestore()
+    }
   })
 
   it('移动端顶栏用户菜单支持两段式原地退出确认，不弹居中确认框', async () => {

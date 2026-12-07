@@ -176,6 +176,7 @@ const rootRules = [
 }
 .mapping-example summary {
   cursor: pointer;
+  font-size: var(--qms-font-size-sub, 13px);
 }
 .mapping-row {
   min-width: 0;
@@ -193,7 +194,7 @@ const rootRules = [
   margin-bottom: 12px;
 }
 .mapping-row__title {
-  font-size: 13.5px;
+  font-size: var(--qms-font-size-body, 13.5px);
   font-weight: 600;
   color: var(--qms-text-primary);
 }
@@ -204,12 +205,32 @@ const rootRules = [
   width: 100%;
 }
 .local-path-input .el-input {
-  flex: 1 1 200px;
+  flex: 1 1 160px;
+  min-width: 0;
 }
 .dir-selector {
   display: flex;
   flex-direction: column;
   height: clamp(280px, 50vh, 420px);
   min-height: 0;
+  overflow-y: auto;
+}
+
+@media (max-width: 768px) {
+  .mapping-row {
+    margin: 12px 0;
+    padding: 12px;
+  }
+
+  .mapping-row__header {
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .dir-selector {
+    height: auto;
+    overflow: visible;
+  }
 }
 </style>

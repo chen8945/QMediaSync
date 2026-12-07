@@ -67,18 +67,18 @@ const formatBuildTime = () => {
 
 .info-card-title {
   margin: 0;
-  font-size: 14.5px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 
 .info-label {
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
 .info-value {
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   color: var(--qms-text-primary, var(--el-text-color-primary));
   font-weight: 500;
 }
@@ -88,7 +88,7 @@ const formatBuildTime = () => {
   color: var(--qms-brand, var(--el-color-primary));
   padding: 2px 10px;
   border-radius: var(--qms-radius-pill, 999px);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 600;
 }
 
@@ -100,6 +100,13 @@ const formatBuildTime = () => {
 @media (max-width: 768px) {
   .system-info {
     padding: 16px;
+  }
+}
+
+@media (max-width: 360px) {
+  .info-row {
+    flex-wrap: wrap;
+    gap: 4px 8px;
   }
 }
 </style>

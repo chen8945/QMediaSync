@@ -6,12 +6,15 @@ import ElementPlus, {
   ElFormItem,
   ElMessage,
   ElMessageBox,
+  ElOption,
+  ElSelect,
   type MessageBoxData,
 } from 'element-plus'
 import { createPinia } from 'pinia'
 import { defineComponent, h, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ScrapeReScrapeDialog from '@/components/scrape/ScrapeReScrapeDialog.vue'
+import ScrapeRecordDetailDialog from '@/components/scrape/ScrapeRecordDetailDialog.vue'
 import AppScrapeRecords from '@/views/scrape/AppScrapeRecords.vue'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
 import { httpKey } from '@/http/client'
@@ -167,6 +170,7 @@ async function createWrapper(
       directives: { loading: {} },
       stubs: {
         PageHeader: { template: '<header><slot name="actions" /></header>' },
+        StatusFilterBar: false,
         InlineConfirmPopover: false,
         ElPopover: popoverStub,
         ElSegmented: segmentedStub,
@@ -218,9 +222,9 @@ async function createWrapper(
             '<div data-testid="el-descriptions" :data-border="String(Boolean(border))" :data-column="String(column ?? \'\')"><slot /></div>',
         },
         ElDescriptionsItem: {
-          props: ['label'],
+          props: ['label', 'span'],
           template:
-            '<div class="desc-item" :data-label="label"><div class="desc-label"><slot name="label">{{ label }}</slot></div><div class="desc-content"><slot /></div></div>',
+            '<div class="desc-item" :data-label="label" :data-span="String(span ?? 1)"><div class="desc-label"><slot name="label">{{ label }}</slot></div><div class="desc-content"><slot /></div></div>',
         },
         CopyTextButton: {
           name: 'CopyTextButton',
@@ -314,6 +318,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -899,6 +904,9 @@ describe('AppScrapeRecords 请求失败', () => {
     await click(wrapper, '详情 201')
     const descriptions = wrapper.get('[data-testid="el-descriptions"]')
     expect(descriptions.attributes('data-border')).toBe('false')
+    expect(descriptions.attributes('data-column')).toBe('2')
+    expect(wrapper.get('.desc-item[data-label="刮削时间"]').attributes('data-span')).toBe('2')
+    expect(wrapper.get('.desc-item[data-label="失败原因"]').attributes('data-span')).toBe('2')
     const copyButtons = wrapper.findAll('.desc-label [data-testid="copy-btn"]')
     expect(wrapper.find('.desc-content [data-testid="copy-btn"]').exists()).toBe(false)
     expect(copyButtons.map((btn) => btn.attributes('aria-label'))).toEqual([
@@ -1029,9 +1037,9 @@ describe('AppScrapeRecords 请求失败', () => {
 
   it('刮削弹窗使用响应式宽度、窄屏表单与列数切换及回滚遮罩保护', async () => {
     const renamedRecord = makeRecord(301, 'renamed')
-    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
-    window.dispatchEvent(new Event('resize'))
     try {
+      vi.stubGlobal('innerWidth', 390)
+      window.dispatchEvent(new Event('resize'))
       const { wrapper } = await createWrapper((config) =>
         config.url?.endsWith('/scrape/records') && config.method === 'get'
           ? success({ list: [renamedRecord], total: 1 })
@@ -1053,7 +1061,57 @@ describe('AppScrapeRecords 请求失败', () => {
       expect(reScrapeDialog.attributes('data-width')).toBe('min(700px, calc(100vw - 32px))')
       expect(reScrapeDialog.get('form').attributes('data-label-position')).toBe('top')
     } finally {
-      Object.defineProperty(window, 'innerWidth', { value: 1200, configurable: true })
+      vi.unstubAllGlobals()
+      window.dispatchEvent(new Event('resize'))
+    }
+  })
+
+  it('移动端筛选栏按视觉顺序渲染 DOM，切换回桌面端恢复分段栏在前且不重复渲染控件', async () => {
+    const orderClasses = [
+      'filter-input',
+      'filter-apply-btn',
+      'scrape-status-filter',
+      'filter-select-small',
+      'filter-reset-btn',
+    ] as const
+    const readFilterOrder = (wrapper: VueWrapper) =>
+      wrapper
+        .get('.search-filter-section')
+        .findAll(orderClasses.map((cls) => `.${cls}`).join(', '))
+        .map((node) => orderClasses.find((cls) => node.classes().includes(cls)))
+
+    try {
+      vi.stubGlobal('innerWidth', 390)
+      window.dispatchEvent(new Event('resize'))
+      const { wrapper } = await createWrapper()
+
+      expect(readFilterOrder(wrapper)).toEqual([
+        'filter-input',
+        'filter-apply-btn',
+        'scrape-status-filter',
+        'filter-select-small',
+        'filter-reset-btn',
+      ])
+      expect(wrapper.get('.search-filter-section .filter-apply-btn').text().trim()).toBe('筛选')
+      expect(wrapper.get('.search-filter-section .filter-reset-btn').text().trim()).toBe('重置')
+      expect(wrapper.findAll('.scrape-status-filter')).toHaveLength(1)
+      expect(wrapper.findAll('.filter-apply-btn')).toHaveLength(1)
+
+      vi.stubGlobal('innerWidth', 1200)
+      window.dispatchEvent(new Event('resize'))
+      await flushPromises()
+
+      expect(readFilterOrder(wrapper)).toEqual([
+        'scrape-status-filter',
+        'filter-input',
+        'filter-select-small',
+        'filter-apply-btn',
+        'filter-reset-btn',
+      ])
+      expect(wrapper.findAll('.scrape-status-filter')).toHaveLength(1)
+      expect(wrapper.findAll('.filter-apply-btn')).toHaveLength(1)
+    } finally {
+      vi.unstubAllGlobals()
       window.dispatchEvent(new Event('resize'))
     }
   })
@@ -1150,6 +1208,91 @@ describe('AppScrapeRecords 请求失败', () => {
       'input.el-input__inner[aria-label="按文件名模糊搜索"]',
     )
     expect(searchInput.attributes('placeholder')).toBe('按文件名模糊搜索')
+  })
+
+  it('类型筛选「全部」选项使用非空值，初始加载、切回及重置后均展示「全部」且不透传 type 参数', async () => {
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: success({ list: [], total: 0 }),
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+    }))
+    const wrapper = mount(AppScrapeRecords, {
+      attachTo: document.body,
+      global: {
+        plugins: [createPinia(), ElementPlus],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: {
+          PageHeader: { template: '<header><slot name="actions" /></header>' },
+          ResponsivePagination: true,
+          ElPopover: popoverStub,
+        },
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+    await nextTick()
+
+    const listParams = () =>
+      adapter.mock.calls
+        .filter(([config]) => config.url?.endsWith('/scrape/records') && config.method === 'get')
+        .map(([config]) => config.params as Record<string, unknown>)
+
+    expect(listParams()).toHaveLength(1)
+    expect(listParams()[0]).not.toHaveProperty('type')
+
+    const typeSelect = wrapper
+      .findAllComponents(ElSelect)
+      .find((select) => select.classes().includes('filter-select-small'))!
+    expect(typeSelect.exists()).toBe(true)
+
+    const optionByLabel = (label: string) =>
+      typeSelect.findAllComponents(ElOption).find((option) => option.props('label') === label)!
+
+    const allOption = optionByLabel('全部')
+    expect(allOption.exists()).toBe(true)
+    expect(allOption.props('value')).toBeTruthy()
+    expect(allOption.props('value')).not.toBe('')
+
+    const placeholderEl = () =>
+      wrapper.get('.filter-select-small .el-select__selected-item.el-select__placeholder')
+    expect(placeholderEl().text()).toBe('全部')
+    expect(placeholderEl().text()).not.toBe('筛选类型')
+    expect(placeholderEl().classes()).not.toContain('is-transparent')
+
+    await optionByLabel('电影').trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(placeholderEl().text()).toBe('电影')
+
+    await click(wrapper, '筛选')
+    expect(listParams()).toHaveLength(2)
+    expect(listParams()[1]).toMatchObject({ type: 'movie' })
+
+    await allOption.trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(placeholderEl().text()).toBe('全部')
+    expect(placeholderEl().text()).not.toBe('筛选类型')
+    expect(placeholderEl().classes()).not.toContain('is-transparent')
+
+    await click(wrapper, '筛选')
+    expect(listParams()).toHaveLength(3)
+    expect(listParams()[2]).not.toHaveProperty('type')
+
+    await optionByLabel('电视剧').trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(placeholderEl().text()).toBe('电视剧')
+
+    await click(wrapper, '重置')
+    await nextTick()
+    expect(placeholderEl().text()).toBe('全部')
+    expect(placeholderEl().text()).not.toBe('筛选类型')
+    expect(placeholderEl().classes()).not.toContain('is-transparent')
+    expect(listParams()).toHaveLength(4)
+    expect(listParams()[3]).not.toHaveProperty('type')
   })
 
   it('未选记录时批量条不占位，选中后浮现并去彩虹化，清除失败记录经 InlineConfirmPopover 支持取消与 Esc 防误触', async () => {
@@ -1654,49 +1797,50 @@ describe('AppScrapeRecords 分页', () => {
 
 describe('ScrapeReScrapeDialog 移动端季/集表单布局', () => {
   it('窄屏下季标签沿用 label-top，不把 season-episode-row 挂在 el-form-item 自身', async () => {
-    Object.defineProperty(window, 'innerWidth', { value: 320, configurable: true })
-    window.dispatchEvent(new Event('resize'))
-
-    const wrapper = mount(ScrapeReScrapeDialog, {
-      props: {
-        visible: true,
-        form: {
-          type: 'tvshow',
-          id: 1,
-          name: '测试剧集',
-          year: '2025',
-          tmdb_id: '',
-          originalFileName: 'Show.S01E02.mkv',
-          season: 1,
-          episode: 2,
-          status: 'scrape_failed',
+    try {
+      vi.stubGlobal('innerWidth', 320)
+      window.dispatchEvent(new Event('resize'))
+      const wrapper = mount(ScrapeReScrapeDialog, {
+        props: {
+          visible: true,
+          form: {
+            type: 'tvshow',
+            id: 1,
+            name: '测试剧集',
+            year: '2025',
+            tmdb_id: '',
+            originalFileName: 'Show.S01E02.mkv',
+            season: 1,
+            episode: 2,
+            status: 'scrape_failed',
+          },
+          searchMode: 'name',
+          searchResults: [],
+          searchLoading: false,
+          hasSearched: false,
         },
-        searchMode: 'name',
-        searchResults: [],
-        searchLoading: false,
-        hasSearched: false,
-      },
-      global: {
-        stubs: {
-          ElDialog: { template: '<div role="dialog"><slot /><slot name="footer" /></div>' },
+        global: {
+          stubs: {
+            ElDialog: { template: '<div role="dialog"><slot /><slot name="footer" /></div>' },
+          },
         },
-      },
-    })
-    wrappers.push(wrapper)
-    await flushPromises()
+      })
+      wrappers.push(wrapper)
+      await flushPromises()
 
-    expect(wrapper.findComponent(ElForm).props('labelPosition')).toBe('top')
-    const seasonFormItem = wrapper
-      .findAllComponents(ElFormItem)
-      .find((item) => item.props('label') === '季')!
-    expect(seasonFormItem.classes()).toContain('el-form-item--label-top')
-    expect(seasonFormItem.classes()).not.toContain('season-episode-row')
-    const seasonContentRow = seasonFormItem.get('.el-form-item__content .season-episode-row')
-    expect(seasonContentRow.findAll('.season-episode-input')).toHaveLength(2)
-    expect(seasonContentRow.text()).toContain('集')
-
-    Object.defineProperty(window, 'innerWidth', { value: 1200, configurable: true })
-    window.dispatchEvent(new Event('resize'))
+      expect(wrapper.findComponent(ElForm).props('labelPosition')).toBe('top')
+      const seasonFormItem = wrapper
+        .findAllComponents(ElFormItem)
+        .find((item) => item.props('label') === '季')!
+      expect(seasonFormItem.classes()).toContain('el-form-item--label-top')
+      expect(seasonFormItem.classes()).not.toContain('season-episode-row')
+      const seasonContentRow = seasonFormItem.get('.el-form-item__content .season-episode-row')
+      expect(seasonContentRow.findAll('.season-episode-input')).toHaveLength(2)
+      expect(seasonContentRow.text()).toContain('集')
+    } finally {
+      vi.unstubAllGlobals()
+      window.dispatchEvent(new Event('resize'))
+    }
   })
 
   it('ScrapeReScrapeDialog 在 reidentifying=true 时禁用取消、搜索、选择并拦截关闭事件', async () => {
@@ -1755,5 +1899,69 @@ describe('ScrapeReScrapeDialog 移动端季/集表单布局', () => {
     expect(wrapper.emitted('cancel')).toBeUndefined()
     expect(wrapper.emitted('search')).toBeUndefined()
     expect(wrapper.emitted('select-result')).toBeUndefined()
+  })
+})
+
+describe('ScrapeRecordDetailDialog 桌面端详情跨列布局', () => {
+  it('桌面端刮削时间与失败原因各自独占整行（colSpan === 2）', async () => {
+    try {
+      vi.stubGlobal('innerWidth', 1200)
+      window.dispatchEvent(new Event('resize'))
+      const wrapper = mount(ScrapeRecordDetailDialog, {
+        props: {
+          visible: true,
+          record: {
+            ...makeRecord(401),
+            scanned_at: 1700000000,
+            scraped_at: 1700000060,
+            failed_reason: 'TMDB 匹配超时',
+          },
+          typeLabel: '电影',
+          statusLabel: '刮削失败',
+        },
+        global: {
+          plugins: [ElementPlus],
+          stubs: {
+            ElDialog: { template: '<div role="dialog"><slot /></div>' },
+          },
+        },
+      })
+      wrappers.push(wrapper)
+      await flushPromises()
+
+      const rows = wrapper.findAll('tbody tr')
+      const findRow = (labelText: string) => {
+        for (let i = 0; i < rows.length; i += 2) {
+          const labels = rows[i]!.findAll('.el-descriptions__label')
+          const contents = rows[i + 1]!.findAll('.el-descriptions__content')
+          const index = labels.findIndex((cell) => cell.text().includes(labelText))
+          if (index >= 0) {
+            return {
+              labelCell: labels[index]!,
+              contentCell: contents[index]!,
+              rowSize: contents.length,
+            }
+          }
+        }
+        throw new Error(`未找到详情字段: ${labelText}`)
+      }
+
+      const scanned = findRow('识别时间')
+      expect(scanned.rowSize).toBe(2)
+      expect((scanned.contentCell.element as HTMLTableCellElement).colSpan).toBe(1)
+
+      const scraped = findRow('刮削时间')
+      expect(scraped.rowSize).toBe(1)
+      expect((scraped.labelCell.element as HTMLTableCellElement).colSpan).toBe(2)
+      expect((scraped.contentCell.element as HTMLTableCellElement).colSpan).toBe(2)
+
+      const failed = findRow('失败原因')
+      expect(failed.rowSize).toBe(1)
+      expect((failed.labelCell.element as HTMLTableCellElement).colSpan).toBe(2)
+      expect((failed.contentCell.element as HTMLTableCellElement).colSpan).toBe(2)
+    } finally {
+      vi.unstubAllGlobals()
+      window.dispatchEvent(new Event('resize'))
+    }
   })
 })

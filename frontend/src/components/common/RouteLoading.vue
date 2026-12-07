@@ -29,7 +29,7 @@ const pageTitle = computed(() => getPageTitle(route.meta))
 .route-loading {
   min-height: 360px;
   border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
-  border-radius: 8px;
+  border-radius: var(--qms-radius-card, 18px);
   background: var(--qms-bg-surface, var(--el-bg-color));
 }
 
@@ -44,7 +44,7 @@ const pageTitle = computed(() => getPageTitle(route.meta))
 .route-loading-title {
   margin: 0;
   color: var(--qms-text-primary, var(--el-text-color-primary));
-  font-size: 20px;
+  font-size: var(--qms-font-size-page-title, 20px);
   font-weight: 600;
 }
 
@@ -53,7 +53,7 @@ const pageTitle = computed(() => getPageTitle(route.meta))
   align-items: center;
   gap: 8px;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
 }
 
 .route-loading-spinner {
@@ -74,7 +74,7 @@ const pageTitle = computed(() => getPageTitle(route.meta))
 .route-loading-skeleton-row {
   display: block;
   height: 42px;
-  border-radius: 4px;
+  border-radius: var(--qms-radius-control, 10px);
   background: var(--qms-bg-grouped, var(--el-fill-color-light));
 }
 
@@ -93,10 +93,16 @@ const pageTitle = computed(() => getPageTitle(route.meta))
 @media (max-width: 768px) {
   .route-loading-header {
     justify-content: center;
+    padding: 16px;
   }
 
   .route-loading-title {
     display: none;
+  }
+
+  .route-loading-skeleton {
+    gap: 12px;
+    padding: 16px;
   }
 }
 </style>

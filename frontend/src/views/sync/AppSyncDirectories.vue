@@ -3,8 +3,19 @@
     <PageHeader>
       <template #actions>
         <div class="header-actions">
-          <el-button :icon="List" @click="openStrmResultsDialog">处理结果</el-button>
-          <el-button type="primary" :icon="Plus" @click="handleAdd">添加同步目录</el-button>
+          <el-button
+            :size="isMobile ? 'small' : 'default'"
+            :icon="List"
+            @click="openStrmResultsDialog"
+            >处理结果</el-button
+          >
+          <el-button
+            type="primary"
+            :size="isMobile ? 'small' : 'default'"
+            :icon="Plus"
+            @click="handleAdd"
+            >添加同步目录</el-button
+          >
         </div>
       </template>
       <template #stats>
@@ -13,14 +24,16 @@
     </PageHeader>
 
     <div class="directories-content">
-      <div v-if="directories.length > 0" class="status-filter-bar">
-        <el-segmented
-          v-model="statusFilter"
-          :options="statusFilterOptions"
-          :size="isMobile ? 'small' : 'default'"
-          aria-label="按状态筛选"
-        />
-      </div>
+      <StatusFilterBar
+        v-if="directories.length > 0"
+        v-model="statusFilter"
+        :options="statusFilterOptions"
+        :is-mobile="isMobile"
+        mobile-mode="pills"
+        :size="isMobile ? 'small' : 'default'"
+        aria-label="按状态筛选"
+        class="directories-status-filter"
+      />
 
       <div class="directories-grid" v-if="filteredDirectories.length > 0">
         <EntityCard
@@ -153,7 +166,10 @@
           </div>
 
           <template #footer>
-            <div class="card-footer">
+            <div
+              class="card-footer"
+              :class="{ 'card-footer--single-primary': !hasDualPrimaryActions(row) }"
+            >
               <div class="card-footer__primary">
                 <template v-if="row.is_running === 0">
                   <el-button
@@ -397,6 +413,7 @@ import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageFooterTips from '@/components/common/PageFooterTips.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import PageStats from '@/components/common/PageStats.vue'
+import StatusFilterBar from '@/components/common/StatusFilterBar.vue'
 import DirectoryRelationDialog from '@/components/sync/DirectoryRelationDialog.vue'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useDirectoryRelationDialog } from '@/composables/useDirectoryRelationDialog'
@@ -623,6 +640,9 @@ const getDirectoryUploadCopyText = (row: SyncDirectory): string => {
 const getStartButtonText = (row: SyncDirectory) => {
   return `${row.source_type === '115' || row.source_type === 'baidupan' ? '增量' : ''}同步`
 }
+
+const hasDualPrimaryActions = (row: SyncDirectory) =>
+  row.is_running === 0 && (row.source_type === '115' || row.source_type === 'baidupan')
 
 const GetFullPath = (row: SyncDirectory) => {
   if (row.source_type === 'local') {
@@ -1000,10 +1020,7 @@ onMounted(() => {
   padding: 0;
 }
 
-.status-filter-bar {
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: thin;
+.directories-status-filter {
   margin-bottom: 16px;
 }
 
@@ -1033,7 +1050,7 @@ onMounted(() => {
 
 .card-id {
   display: inline-block;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 500;
   color: var(--qms-text-secondary);
   background: var(--qms-bg-grouped);
@@ -1043,7 +1060,7 @@ onMounted(() => {
 }
 
 .card-path {
-  font-size: 15px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);
   word-break: break-all;
@@ -1067,7 +1084,7 @@ onMounted(() => {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-secondary);
 }
 
@@ -1095,14 +1112,14 @@ onMounted(() => {
 }
 
 .info-value {
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-primary);
   text-align: right;
   word-break: break-word;
 }
 
 .path-value {
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   word-break: break-all;
 }
 
@@ -1117,7 +1134,7 @@ onMounted(() => {
   gap: 6px;
   padding: 4px 10px;
   border-radius: var(--qms-radius-pill);
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   font-weight: 500;
 }
 
@@ -1218,37 +1235,37 @@ onMounted(() => {
     flex-wrap: wrap;
   }
 
+  .directories-status-filter {
+    margin-bottom: 12px;
+  }
+
   .directories-grid {
     grid-template-columns: 1fr;
     gap: 12px;
-  }
-
-  .card-path {
-    font-size: 14px;
   }
 
   .directory-card :deep(.qms-entity-card__footer) {
     padding: 10px 16px;
   }
 
-  .card-footer {
+  .card-footer:not(.card-footer--single-primary) {
     grid-template-columns: 1fr;
     gap: 10px;
   }
 
-  .card-footer__primary {
+  .card-footer:not(.card-footer--single-primary) .card-footer__primary {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
     width: 100%;
   }
 
-  .card-footer__secondary {
+  .card-footer:not(.card-footer--single-primary) .card-footer__secondary {
     display: flex;
     justify-content: flex-end;
     width: 100%;
   }
 
-  .card-footer__primary :deep(.el-button) {
+  .card-footer:not(.card-footer--single-primary) .card-footer__primary :deep(.el-button) {
     width: 100%;
   }
 

@@ -1,15 +1,18 @@
 // @vitest-environment happy-dom
 import { defineComponent, KeepAlive, nextTick, ref } from 'vue'
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
+
+enableAutoUnmount(afterEach)
 
 const ElPopoverStub = defineComponent({
   name: 'ElPopover',
   props: {
     visible: { type: Boolean, default: false },
     disabled: { type: Boolean, default: false },
+    placement: { type: String, default: '' },
     popperOptions: { type: Object, default: () => ({}) },
   },
   emits: ['update:visible'],
@@ -24,7 +27,9 @@ const ElPopoverStub = defineComponent({
     <div
       class="el-popover-stub"
       :data-visible="String(visible)"
+      :data-placement="placement"
       :data-strategy="popperOptions?.strategy || ''"
+      :data-modifiers="JSON.stringify(popperOptions?.modifiers || [])"
     >
       <div class="el-popover-stub__reference" @click="toggle">
         <slot name="reference" />
@@ -65,6 +70,7 @@ const createStubs = () => ({
 
 describe('InlineConfirmPopover', () => {
   afterEach(() => {
+    vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 
@@ -133,7 +139,7 @@ describe('InlineConfirmPopover', () => {
     wrapper.unmount()
   })
 
-  it('loading 为 true 时同时禁用取消和确认双按钮', async () => {
+  it('loading 为 true 时同时禁用取消和确认双按钮，按 Escape 与外部关闭均不触发关闭或取消', async () => {
     const wrapper = mount(InlineConfirmPopover, {
       props: {
         title: '确认删除所选记录？',
@@ -151,6 +157,34 @@ describe('InlineConfirmPopover', () => {
     expect(cancelButton?.attributes('disabled')).toBeDefined()
     expect(confirmButton?.attributes('disabled')).toBeDefined()
     expect(confirmButton?.attributes('data-loading')).toBe('true')
+
+    const escapeEvent = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+    const stopPropagationSpy = vi.spyOn(escapeEvent, 'stopPropagation')
+    window.dispatchEvent(escapeEvent)
+    await nextTick()
+    expect(stopPropagationSpy).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.qms-inline-confirm').exists()).toBe(true)
+    expect(wrapper.emitted('cancel')).toBeUndefined()
+
+    // 再次点击触发器或 el-popover 派发 update:visible(false) 在 loading 期间不能关闭气泡
+    await wrapper.get('.el-popover-stub__reference').trigger('click')
+    expect(wrapper.find('.qms-inline-confirm').exists()).toBe(true)
+    expect(wrapper.get('.el-popover-stub').attributes('data-visible')).toBe('true')
+
+    wrapper.findComponent(ElPopoverStub).vm.$emit('update:visible', false)
+    await nextTick()
+    expect(wrapper.find('.qms-inline-confirm').exists()).toBe(true)
+    expect(wrapper.get('.el-popover-stub').attributes('data-visible')).toBe('true')
+
+    await confirmButton!.trigger('click')
+    expect(wrapper.emitted('confirm')).toBeUndefined()
+    expect(wrapper.find('.qms-inline-confirm').exists()).toBe(true)
+
+    // loading 结束后恢复可关闭
+    await wrapper.setProps({ loading: false })
+    await wrapper.get('.el-popover-stub__reference').trigger('click')
+    expect(wrapper.find('.qms-inline-confirm').exists()).toBe(false)
+    expect(wrapper.get('.el-popover-stub').attributes('data-visible')).toBe('false')
 
     wrapper.unmount()
   })
@@ -315,6 +349,213 @@ describe('InlineConfirmPopover', () => {
     } finally {
       document.removeEventListener('keydown', documentEscapeHandler)
       wrapper.unmount()
+    }
+  })
+
+  it('随视口宽度在桌面与移动端间动态重映射 left/right 定位为 top-end，并透传 preventOverflow/flip 修饰器', async () => {
+    vi.stubGlobal('innerWidth', 1280)
+    try {
+      const wrapper = mount(InlineConfirmPopover, {
+        props: { title: '响应式确认', placement: 'left' },
+        slots: { reference: '<button type="button">删除</button>' },
+        global: { stubs: createStubs() },
+      })
+      const popper = wrapper.get('.el-popover-stub')
+      expect(popper.attributes('data-placement')).toBe('left')
+      expect(JSON.parse(popper.attributes('data-modifiers') ?? '[]')).toEqual([
+        { name: 'preventOverflow', options: { padding: 12 } },
+        { name: 'flip', options: { padding: 12 } },
+      ])
+
+      vi.stubGlobal('innerWidth', 375)
+      window.dispatchEvent(new Event('resize'))
+      await nextTick()
+      expect(popper.attributes('data-placement')).toBe('top-end')
+
+      await wrapper.setProps({ placement: 'right' })
+      expect(popper.attributes('data-placement')).toBe('top-end')
+
+      await wrapper.setProps({ placement: 'top' })
+      expect(popper.attributes('data-placement')).toBe('top')
+
+      await wrapper.setProps({ placement: 'left' })
+      vi.stubGlobal('innerWidth', 1280)
+      window.dispatchEvent(new Event('resize'))
+      await nextTick()
+      expect(popper.attributes('data-placement')).toBe('left')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('打开气泡时聚焦取消按钮，通过取消、Escape 与外部关闭时恢复焦点到触发按钮', async () => {
+    const wrapper = mount(InlineConfirmPopover, {
+      attachTo: document.body,
+      props: {
+        title: '确认删除？',
+      },
+      slots: {
+        reference: '<button type="button" data-test="trigger">触发</button>',
+      },
+      global: { stubs: createStubs() },
+    })
+
+    const trigger = wrapper.get('[data-test="trigger"]').element as HTMLButtonElement
+    trigger.focus()
+    expect(document.activeElement).toBe(trigger)
+
+    await wrapper.get('.el-popover-stub__reference').trigger('click')
+    await flushPromises()
+    const cancelBtn = wrapper.findAll('.qms-inline-confirm__actions button')[0]!.element
+    expect(document.activeElement).toBe(cancelBtn)
+
+    await wrapper.findAll('.qms-inline-confirm__actions button')[0]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.qms-inline-confirm').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger)
+
+    await wrapper.get('.el-popover-stub__reference').trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(
+      wrapper.findAll('.qms-inline-confirm__actions button')[0]!.element,
+    )
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    await flushPromises()
+    expect(wrapper.find('.qms-inline-confirm').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger)
+
+    await wrapper.get('.el-popover-stub__reference').trigger('click')
+    await flushPromises()
+    wrapper.findComponent(ElPopoverStub).vm.$emit('update:visible', false)
+    await flushPromises()
+    expect(wrapper.find('.qms-inline-confirm').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('loading 态打开时聚焦提示框容器；确认、外部转移焦点或卸载时不抢回触发按钮焦点', async () => {
+    const loadingWrapper = mount(InlineConfirmPopover, {
+      attachTo: document.body,
+      props: {
+        title: '处理中确认',
+        loading: true,
+      },
+      slots: {
+        reference: '<button type="button" data-test="loading-trigger">打开</button>',
+      },
+      global: { stubs: createStubs() },
+    })
+
+    const loadingTrigger = loadingWrapper.get('[data-test="loading-trigger"]')
+      .element as HTMLButtonElement
+    loadingTrigger.focus()
+    await loadingWrapper.get('.el-popover-stub__reference').trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(loadingWrapper.get('.qms-inline-confirm').element)
+    loadingWrapper.unmount()
+
+    let focusNextOnConfirm = false
+    const Host = defineComponent({
+      components: { InlineConfirmPopover },
+      setup() {
+        const nextRef = ref<HTMLButtonElement | null>(null)
+        const handleConfirm = () => {
+          if (focusNextOnConfirm) {
+            nextRef.value?.focus()
+          }
+        }
+        return { nextRef, handleConfirm }
+      },
+      template: `
+        <div>
+          <InlineConfirmPopover title="确认清空？" @confirm="handleConfirm">
+            <template #reference>
+              <button type="button" data-test="trigger">触发</button>
+            </template>
+          </InlineConfirmPopover>
+          <button ref="nextRef" type="button" data-test="next">后续元素</button>
+        </div>
+      `,
+    })
+
+    const wrapper = mount(Host, {
+      attachTo: document.body,
+      global: { stubs: createStubs() },
+    })
+    const trigger = wrapper.get('[data-test="trigger"]').element as HTMLButtonElement
+    const nextBtn = wrapper.get('[data-test="next"]').element as HTMLButtonElement
+
+    // 确认后不回抢焦点到触发按钮
+    trigger.focus()
+    await wrapper.get('.el-popover-stub__reference').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.qms-inline-confirm__actions button')[1]!.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).not.toBe(trigger)
+
+    // confirm 处理器显式移动焦点时，关闭气泡不会覆盖新焦点
+    focusNextOnConfirm = true
+    trigger.focus()
+    await wrapper.get('.el-popover-stub__reference').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.qms-inline-confirm__actions button')[1]!.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(nextBtn)
+
+    // 气泡展开期间焦点移到外部元素后关闭，不从外部元素抢回焦点
+    focusNextOnConfirm = false
+    trigger.focus()
+    await wrapper.get('.el-popover-stub__reference').trigger('click')
+    await flushPromises()
+    nextBtn.focus()
+    wrapper.findComponent(ElPopoverStub).vm.$emit('update:visible', false)
+    await flushPromises()
+    expect(document.activeElement).toBe(nextBtn)
+
+    // 打开态卸载与关闭后尚未完成 nextTick 时卸载，均不回抢仍连接在文档中的外部前置焦点
+    const externalFocus = document.createElement('button')
+    externalFocus.type = 'button'
+    externalFocus.textContent = '外部前置焦点'
+    document.body.appendChild(externalFocus)
+    const externalFocusSpy = vi.spyOn(externalFocus, 'focus')
+    try {
+      // 1) 打开状态下直接卸载不触发焦点恢复
+      externalFocus.focus()
+      externalFocusSpy.mockClear()
+      await wrapper.get('.el-popover-stub__reference').trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(
+        wrapper.findAll('.qms-inline-confirm__actions button')[0]!.element,
+      )
+      wrapper.unmount()
+      await flushPromises()
+      expect(externalFocus.isConnected).toBe(true)
+      expect(externalFocusSpy).not.toHaveBeenCalled()
+      expect(document.activeElement).not.toBe(externalFocus)
+
+      // 2) 关闭调度焦点恢复后、在 restorePreviousFocus 内部 nextTick 完成前卸载，同样不回抢焦点
+      const wrapper2 = mount(Host, {
+        attachTo: document.body,
+        global: { stubs: createStubs() },
+      })
+      externalFocus.focus()
+      externalFocusSpy.mockClear()
+      await wrapper2.get('.el-popover-stub__reference').trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(
+        wrapper2.findAll('.qms-inline-confirm__actions button')[0]!.element,
+      )
+      wrapper2.findComponent(ElPopoverStub).vm.$emit('update:visible', false)
+      await nextTick()
+      expect(externalFocusSpy).not.toHaveBeenCalled()
+      wrapper2.unmount()
+      await flushPromises()
+      expect(externalFocus.isConnected).toBe(true)
+      expect(externalFocusSpy).not.toHaveBeenCalled()
+      expect(document.activeElement).not.toBe(externalFocus)
+    } finally {
+      externalFocusSpy.mockRestore()
+      externalFocus.remove()
     }
   })
 })

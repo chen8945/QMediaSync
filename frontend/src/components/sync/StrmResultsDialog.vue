@@ -105,8 +105,12 @@ watch(
         上传完成或 Webhook 接收成功只表示进入处理队列。已跳过的文件会保留上传源文件。
       </p>
       <div class="strm-results-dialog__toolbar">
-        <el-button v-if="parent" @click="showChildren()">返回任务列表</el-button>
-        <el-button :loading="loading" @click="load">刷新结果</el-button>
+        <el-button v-if="parent" :size="isMobile ? 'small' : 'default'" @click="showChildren()">
+          返回任务列表
+        </el-button>
+        <el-button :size="isMobile ? 'small' : 'default'" :loading="loading" @click="load">
+          刷新结果
+        </el-button>
         <p v-if="parent" class="strm-results-dialog__scope qms-tabular">
           任务 <span class="qms-mono">#{{ parent.id }}</span> 的子项
         </p>
@@ -115,54 +119,109 @@ watch(
         <el-table
           class="qms-table"
           :data="items"
+          :show-header="!isMobile"
+          style="width: 100%"
           v-loading="loading"
           empty-text="暂无 STRM 后处理记录"
         >
-          <el-table-column prop="id" label="任务 ID" width="96">
-            <template #default="{ row }">
-              <span class="strm-results-dialog__id qms-mono qms-tabular">#{{ row.id }}</span>
+          <template v-if="!isMobile">
+            <el-table-column prop="id" label="任务 ID" width="96">
+              <template #default="{ row, $index }">
+                <span v-if="$index >= 0" class="strm-results-dialog__id qms-mono qms-tabular"
+                  >#{{ row.id }}</span
+                >
+              </template>
+            </el-table-column>
+            <el-table-column label="文件或目录" min-width="180"
+              ><template #default="{ row, $index }"
+                ><template v-if="$index >= 0">{{
+                  row.file_name || row.directory_path || '批量文件'
+                }}</template></template
+              ></el-table-column
+            >
+            <el-table-column label="状态" min-width="130">
+              <template #default="{ row, $index }">
+                <el-tag
+                  v-if="$index >= 0"
+                  :type="statusTagType(row.status)"
+                  size="small"
+                  effect="light"
+                >
+                  {{ strmResultStatus(row.status) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="跳过原因" min-width="140">
+              <template #default="{ row, $index }">
+                <template v-if="$index >= 0">
+                  <span
+                    v-if="row.skip_reason || row.status === 'skipped'"
+                    class="strm-results-dialog__skip-reason"
+                  >
+                    {{ row.skip_reason || '未记录' }}
+                  </span>
+                  <span v-else class="strm-results-dialog__muted">—</span>
+                </template>
+              </template>
+            </el-table-column>
+            <el-table-column label="目录 / 批量统计" min-width="220"
+              ><template #default="{ row, $index }"
+                ><template v-if="$index >= 0 && row.task_type !== 'file'"
+                  ><span class="qms-tabular"
+                    >总计 {{ row.total_items ?? '未记录' }}，完成
+                    {{ row.accepted_items ?? '未记录' }}，失败
+                    {{ row.failed_items ?? '未记录' }}，跳过
+                    {{ row.skipped_items ?? '未记录' }}</span
+                  ><el-button
+                    class="strm-results-dialog__children-btn"
+                    link
+                    type="primary"
+                    @click="showChildren(row)"
+                    >查看子项</el-button
+                  ></template
+                ><span v-else-if="$index >= 0" class="strm-results-dialog__muted">—</span></template
+              ></el-table-column
+            >
+          </template>
+          <el-table-column v-else min-width="0">
+            <template #default="{ row, $index }">
+              <div v-if="$index >= 0" class="strm-results-dialog__mobile-row">
+                <div class="strm-results-dialog__mobile-head">
+                  <span class="strm-results-dialog__id qms-mono qms-tabular">#{{ row.id }}</span>
+                  <el-tag :type="statusTagType(row.status)" size="small" effect="light">
+                    {{ strmResultStatus(row.status) }}
+                  </el-tag>
+                  <el-button
+                    v-if="row.task_type !== 'file'"
+                    class="strm-results-dialog__mobile-children-btn"
+                    size="small"
+                    link
+                    type="primary"
+                    @click="showChildren(row)"
+                  >
+                    查看子项
+                  </el-button>
+                </div>
+                <div class="strm-results-dialog__mobile-target">
+                  {{ row.file_name || row.directory_path || '批量文件' }}
+                </div>
+                <div
+                  v-if="row.skip_reason || row.status === 'skipped'"
+                  class="strm-results-dialog__mobile-meta strm-results-dialog__skip-reason"
+                >
+                  跳过原因：{{ row.skip_reason || '未记录' }}
+                </div>
+                <div
+                  v-if="row.task_type !== 'file'"
+                  class="strm-results-dialog__mobile-meta qms-tabular"
+                >
+                  总计 {{ row.total_items ?? '未记录' }} · 完成
+                  {{ row.accepted_items ?? '未记录' }} · 失败 {{ row.failed_items ?? '未记录' }} ·
+                  跳过 {{ row.skipped_items ?? '未记录' }}
+                </div>
+              </div>
             </template>
           </el-table-column>
-          <el-table-column label="文件或目录" min-width="180"
-            ><template #default="{ row }">{{
-              row.file_name || row.directory_path || '批量文件'
-            }}</template></el-table-column
-          >
-          <el-table-column label="状态" min-width="130">
-            <template #default="{ row }">
-              <el-tag :type="statusTagType(row.status)" size="small" effect="light">
-                {{ strmResultStatus(row.status) }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="跳过原因" min-width="140">
-            <template #default="{ row }">
-              <span
-                v-if="row.skip_reason || row.status === 'skipped'"
-                class="strm-results-dialog__skip-reason"
-              >
-                {{ row.skip_reason || '未记录' }}
-              </span>
-              <span v-else class="strm-results-dialog__muted">—</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="目录 / 批量统计" min-width="220"
-            ><template #default="{ row }"
-              ><template v-if="row.task_type !== 'file'"
-                ><span class="qms-tabular"
-                  >总计 {{ row.total_items ?? '未记录' }}，完成
-                  {{ row.accepted_items ?? '未记录' }}，失败
-                  {{ row.failed_items ?? '未记录' }}，跳过 {{ row.skipped_items ?? '未记录' }}</span
-                ><el-button
-                  class="strm-results-dialog__children-btn"
-                  link
-                  type="primary"
-                  @click="showChildren(row)"
-                  >查看子项</el-button
-                ></template
-              ><span v-else class="strm-results-dialog__muted">—</span></template
-            ></el-table-column
-          >
         </el-table>
       </div>
       <ResponsivePagination
@@ -187,7 +246,7 @@ watch(
 
 .strm-results-dialog__tip {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   line-height: 1.5;
   color: var(--qms-text-secondary);
 }
@@ -205,7 +264,7 @@ watch(
 
 .strm-results-dialog__scope {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-regular);
 }
 
@@ -216,7 +275,7 @@ watch(
 }
 
 .strm-results-dialog__id {
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   color: var(--qms-text-secondary);
 }
 
@@ -230,6 +289,46 @@ watch(
 
 .strm-results-dialog__children-btn {
   margin-left: 8px;
+}
+
+.strm-results-dialog__mobile-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.strm-results-dialog__mobile-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.strm-results-dialog__mobile-children-btn {
+  margin-left: auto;
+  padding: 0;
+}
+
+.strm-results-dialog__mobile-target {
+  color: var(--qms-text-primary);
+  font-size: var(--qms-font-size-sub, 12.5px);
+  font-weight: 500;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.strm-results-dialog__mobile-meta {
+  font-size: var(--qms-font-size-micro, 11.5px);
+  line-height: 1.45;
+  color: var(--qms-text-secondary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.strm-results-dialog__mobile-meta.strm-results-dialog__skip-reason {
+  color: var(--qms-warning);
 }
 
 .strm-results-dialog__pagination {

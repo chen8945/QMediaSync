@@ -20,19 +20,38 @@ const directionLabels = computed(() => {
   if (props.modelValue.sort_by === 'size') return ['从小到大', '从大到小']
   return ['升序', '降序']
 })
+const defaultFoldersFirst = computed(() => props.options.default.folders_first ?? true)
+const isDefaultSort = computed(() => {
+  const def = props.options.default
+  if (props.modelValue.sort_by !== def.sort_by) return false
+  if (props.modelValue.sort_by !== 'default' && props.modelValue.sort_order !== def.sort_order) {
+    return false
+  }
+  if (props.options.folders_first && props.modelValue.sort_by !== 'default') {
+    return (
+      (props.modelValue.folders_first ?? defaultFoldersFirst.value) === defaultFoldersFirst.value
+    )
+  }
+  return true
+})
 function changeField(field: NetFileSortBy) {
   emit('change', {
     sort_by: field,
     sort_order: field === 'time' || field === 'size' ? 'desc' : 'asc',
     ...(props.options.folders_first && field !== 'default'
-      ? { folders_first: props.modelValue.folders_first ?? props.options.default.folders_first }
+      ? { folders_first: props.modelValue.folders_first ?? defaultFoldersFirst.value }
       : {}),
   })
 }
 </script>
 
 <template>
-  <div v-if="options.fields.length > 1" class="browse-sort-control" aria-label="列表排序">
+  <div
+    v-if="options.fields.length > 1"
+    class="browse-sort-control"
+    role="group"
+    aria-label="列表排序"
+  >
     <el-select
       :model-value="modelValue.sort_by"
       class="browse-sort-field"
@@ -62,7 +81,7 @@ function changeField(field: NetFileSortBy) {
     </el-select>
     <el-checkbox
       v-if="options.folders_first && modelValue.sort_by !== 'default'"
-      :model-value="modelValue.folders_first"
+      :model-value="modelValue.folders_first ?? defaultFoldersFirst"
       :disabled="disabled"
       size="small"
       title="根目录系统文件夹可能优先显示"
@@ -70,6 +89,8 @@ function changeField(field: NetFileSortBy) {
       >文件夹置顶</el-checkbox
     >
     <el-button
+      v-if="!isDefaultSort"
+      class="browse-sort-reset"
       size="small"
       text
       :disabled="disabled"
@@ -88,13 +109,22 @@ function changeField(field: NetFileSortBy) {
   align-items: center;
   gap: 8px;
 }
+.browse-sort-control :deep(.el-checkbox) {
+  margin-right: 0;
+}
+.browse-sort-control .browse-sort-reset {
+  padding: 0 6px;
+}
 .browse-sort-field,
 .browse-sort-order {
   width: 100px;
 }
 .browse-sort-follow {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--qms-control-height-sm, 28px);
   color: var(--el-text-color-secondary);
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
 }
 
 @media (max-width: 768px) {
@@ -104,7 +134,7 @@ function changeField(field: NetFileSortBy) {
 
   .browse-sort-field,
   .browse-sort-order {
-    width: 88px;
+    width: 96px;
   }
 }
 </style>

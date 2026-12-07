@@ -12,7 +12,7 @@
           <p class="file-manager-summary-popover-text">浏览网盘目录，快速生成 STRM 或整理文件</p>
           <template #reference>
             <el-button
-              class="mobile-file-manager-info show-on-mobile"
+              class="mobile-file-manager-info"
               link
               :icon="InfoFilled"
               aria-label="页面说明"
@@ -113,13 +113,14 @@ function getAccountAbnormalStatus(account: CloudAccount): AccountAbnormalStatus 
 
 .sidebar-header h3 {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--qms-font-size-section-title, 12px);
   font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--qms-text-secondary);
 }
 
 .mobile-file-manager-info {
+  display: none;
   width: 24px;
   height: 24px;
   padding: 0;
@@ -176,7 +177,7 @@ function getAccountAbnormalStatus(account: CloudAccount): AccountAbnormalStatus 
 
 .account-name {
   display: block;
-  font-size: 13.5px;
+  font-size: var(--qms-font-size-body, 13.5px);
   font-weight: 500;
   color: var(--qms-text-primary);
   margin-bottom: 3px;
@@ -203,13 +204,17 @@ function getAccountAbnormalStatus(account: CloudAccount): AccountAbnormalStatus 
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
+}
+
+.account-item.active .account-type {
+  color: var(--qms-text-regular);
 }
 
 .account-auth-status {
   flex-shrink: 0;
-  font-size: 11.5px;
+  font-size: var(--qms-font-size-micro, 11.5px);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -229,7 +234,6 @@ function getAccountAbnormalStatus(account: CloudAccount): AccountAbnormalStatus 
 @media (max-width: 768px) {
   .account-sidebar {
     width: 100%;
-    max-height: 148px;
     border-right: 0;
     border-bottom: 1px solid var(--qms-hairline);
   }
@@ -238,13 +242,41 @@ function getAccountAbnormalStatus(account: CloudAccount): AccountAbnormalStatus 
     padding: 8px 12px 4px;
   }
 
+  .mobile-file-manager-info {
+    display: inline-flex;
+  }
+
   .account-list {
-    padding: 4px 8px 8px;
-    max-height: 98px;
+    flex-direction: row;
+    gap: 6px;
+    padding: 4px 12px 10px;
+    max-height: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .account-list::-webkit-scrollbar {
+    display: none;
   }
 
   .account-item {
-    padding: 7px 10px;
+    flex: 0 0 auto;
+    width: auto;
+    max-width: 220px;
+    padding: 6px 10px;
+    background: var(--qms-bg-surface);
+    border: 1px solid var(--qms-border-subtle);
+  }
+
+  .account-item.active {
+    border-color: var(--qms-brand-border);
+  }
+
+  .account-name {
+    font-size: var(--qms-font-size-sub, 12.5px);
+    margin-bottom: 2px;
   }
 }
 </style>

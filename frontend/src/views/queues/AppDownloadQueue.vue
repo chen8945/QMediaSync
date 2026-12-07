@@ -2,6 +2,7 @@
   <div ref="pageContainerRef" class="download-queue-container">
     <TransferQueueToolbar
       header-class="download-queue-page-header"
+      :is-mobile="isMobileView"
       :control-size="queueControlSize"
       :background-refreshing="backgroundRefreshing"
       :mutation-pending="isQueueMutationPending"
@@ -57,6 +58,7 @@
         >
           <template #default="scope">
             <section
+              v-if="scope.$index >= 0"
               :id="getDetailRegionId(scope.row)"
               class="queue-task-details-region"
               role="region"
@@ -77,6 +79,7 @@
         >
           <template #default="scope">
             <QueueTaskExpandButton
+              v-if="scope.$index >= 0"
               :expanded="isRowExpanded(scope.row)"
               :label="getExpandButtonLabel(scope.row)"
               :controls="isRowExpanded(scope.row) ? getDetailRegionId(scope.row) : undefined"
@@ -86,7 +89,7 @@
         </el-table-column>
         <el-table-column prop="speed" label="下载文件">
           <template #default="scope">
-            <div class="mobile-task-summary">
+            <div v-if="scope.$index >= 0" class="mobile-task-summary">
               <div class="mobile-task-meta">
                 <span class="mobile-task-meta-text">
                   <span class="mobile-task-id">#{{ scope.row.id }}</span>
@@ -143,6 +146,7 @@
         >
           <template #default="scope">
             <section
+              v-if="scope.$index >= 0"
               :id="getDetailRegionId(scope.row)"
               class="queue-task-details-region"
               role="region"
@@ -163,6 +167,7 @@
         >
           <template #default="scope">
             <QueueTaskExpandButton
+              v-if="scope.$index >= 0"
               :expanded="isRowExpanded(scope.row)"
               :label="getExpandButtonLabel(scope.row)"
               :controls="isRowExpanded(scope.row) ? getDetailRegionId(scope.row) : undefined"
@@ -172,7 +177,7 @@
         </el-table-column>
         <el-table-column label="任务" min-width="200">
           <template #default="scope">
-            <div class="desktop-task-summary">
+            <div v-if="scope.$index >= 0" class="desktop-task-summary">
               <div
                 class="desktop-task-summary-text"
                 @mouseenter="showCellTooltip($event, getDownloadTaskTooltipContent(scope.row))"
@@ -194,32 +199,36 @@
         </el-table-column>
         <el-table-column prop="status" label="状态" width="104">
           <template #default="scope">
-            <el-tag
-              v-if="scope.row.error"
-              :type="getDownloadStatusTagType(scope.row.status)"
-              class="has-detail-tooltip"
-              @mouseenter="showCellTooltip($event, scope.row.error)"
-              @mouseleave="hideCellTooltip($event)"
-            >
-              <el-icon class="status-error-icon">
-                <WarningFilled />
-              </el-icon>
-              {{ getDownloadStatusText(scope.row.status) }}
-            </el-tag>
-            <el-tag v-else :type="getDownloadStatusTagType(scope.row.status)">
-              {{ getDownloadStatusText(scope.row.status) }}
-            </el-tag>
+            <template v-if="scope.$index >= 0">
+              <el-tag
+                v-if="scope.row.error"
+                :type="getDownloadStatusTagType(scope.row.status)"
+                class="has-detail-tooltip"
+                @mouseenter="showCellTooltip($event, scope.row.error)"
+                @mouseleave="hideCellTooltip($event)"
+              >
+                <el-icon class="status-error-icon">
+                  <WarningFilled />
+                </el-icon>
+                {{ getDownloadStatusText(scope.row.status) }}
+              </el-tag>
+              <el-tag v-else :type="getDownloadStatusTagType(scope.row.status)">
+                {{ getDownloadStatusText(scope.row.status) }}
+              </el-tag>
+            </template>
           </template>
         </el-table-column>
         <el-table-column prop="size" label="大小" width="104">
           <template #default="scope">
-            <span class="qms-tabular">{{ formatFileSize(scope.row.size) }}</span>
+            <span v-if="scope.$index >= 0" class="qms-tabular">{{
+              formatFileSize(scope.row.size)
+            }}</span>
           </template>
         </el-table-column>
         <el-table-column label="下载位置" min-width="180">
           <template #default="scope">
             <div
-              v-if="getDownloadQueueLocationSummary(scope.row)"
+              v-if="scope.$index >= 0 && getDownloadQueueLocationSummary(scope.row)"
               class="desktop-location-summary qms-mono"
               @mouseenter="showCellTooltip($event, getDownloadQueueLocationSummary(scope.row))"
               @mouseleave="hideCellTooltip($event)"
@@ -247,7 +256,7 @@
           label-class-name="queue-time-column"
         >
           <template #default="scope">
-            <div class="queue-time-summary qms-tabular">
+            <div v-if="scope.$index >= 0" class="queue-time-summary qms-tabular">
               <span v-if="scope.row.start_time" class="queue-time-primary">
                 {{ formatDateTime(scope.row.start_time) }}
               </span>
@@ -593,7 +602,7 @@ const resumeAllTasks = () =>
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
 }
 
@@ -614,7 +623,7 @@ const resumeAllTasks = () =>
 }
 
 .mobile-task-metrics {
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -631,7 +640,7 @@ const resumeAllTasks = () =>
   display: none;
 }
 
-:deep(.queue-expand-column .cell) {
+:deep(.el-table__cell.queue-expand-column > .cell) {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -639,7 +648,7 @@ const resumeAllTasks = () =>
   padding: 0;
 }
 
-:deep(.queue-time-column > .cell) {
+:deep(.el-table__cell.queue-time-column > .cell) {
   padding: 0 8px;
 }
 
@@ -659,15 +668,7 @@ const resumeAllTasks = () =>
     padding: 8px 10px 12px;
   }
 
-  :deep(.el-table) {
-    font-size: 12px;
-  }
-
-  :deep(.el-table th) {
-    padding: 8px 0;
-  }
-
-  :deep(.el-table td) {
+  :deep(.el-table.qms-table td:not(.el-table__expanded-cell)) {
     padding: 6px 0;
   }
 }

@@ -326,6 +326,72 @@ describe('AppFileManager 批量操作', () => {
     expect(batchSummary(wrapper)).toBe('已选 2 项')
   })
 
+  it.each([
+    {
+      initialWidth: 390,
+      nextWidth: 1200,
+      initialOrder: [
+        'file-manager-batch-summary',
+        'file-manager-batch-exit',
+        'file-manager-batch-actions',
+      ],
+      nextOrder: [
+        'file-manager-batch-summary',
+        'file-manager-batch-actions',
+        'file-manager-batch-exit',
+      ],
+    },
+    {
+      initialWidth: 1200,
+      nextWidth: 768,
+      initialOrder: [
+        'file-manager-batch-summary',
+        'file-manager-batch-actions',
+        'file-manager-batch-exit',
+      ],
+      nextOrder: [
+        'file-manager-batch-summary',
+        'file-manager-batch-exit',
+        'file-manager-batch-actions',
+      ],
+    },
+  ])(
+    '批量操作栏按视口宽度（$initialWidth -> $nextWidth）保持 DOM 与视觉顺序一致',
+    async ({ initialWidth, nextWidth, initialOrder, nextOrder }) => {
+      const batchBarOrder = (wrapper: VueWrapper) => {
+        const bar = wrapper.get('.file-manager-batch-bar').element
+        return Array.from(bar.children).map((child) =>
+          [
+            'file-manager-batch-summary',
+            'file-manager-batch-actions',
+            'file-manager-batch-exit',
+          ].find((cls) => child.classList.contains(cls)),
+        )
+      }
+      const setViewport = async (width: number) => {
+        vi.stubGlobal('innerWidth', width)
+        window.dispatchEvent(new Event('resize'))
+        await flushPromises()
+      }
+
+      try {
+        await setViewport(initialWidth)
+        const { wrapper } = await mountPage()
+        await toggleBatchMode(wrapper)
+
+        expect(batchBarOrder(wrapper)).toEqual(initialOrder)
+        expect(wrapper.findAll('.file-manager-batch-exit')).toHaveLength(1)
+
+        await setViewport(nextWidth)
+        expect(batchBarOrder(wrapper)).toEqual(nextOrder)
+        expect(wrapper.findAll('.file-manager-batch-exit')).toHaveLength(1)
+      } finally {
+        vi.unstubAllGlobals()
+        window.dispatchEvent(new Event('resize'))
+      }
+    },
+  )
+
   it.each([1200, 600])('宽度 %s 下切换批量模式复用图标与菜单且不请求列表', async (width) => {
     await resize(width)
     const { wrapper, adapter } = await mountPage()

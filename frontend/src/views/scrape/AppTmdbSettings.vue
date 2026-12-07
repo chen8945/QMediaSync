@@ -18,11 +18,11 @@
         <SettingRow
           label="TMDB 接口地址"
           prop="tmdbUrl"
-          description="可填写镜像地址，不确定时可以留空"
+          description="可填写镜像地址，留空使用默认值 https://api.tmdb.org"
         >
           <el-input
             v-model="formData.tmdbUrl"
-            placeholder="留空使用默认值：https://api.tmdb.org"
+            placeholder="https://api.tmdb.org"
             :disabled="loading"
             maxlength="255"
             class="setting-text-input"
@@ -32,11 +32,11 @@
         <SettingRow
           label="TMDB 图片地址"
           prop="tmdbImageUrl"
-          description="可填写镜像地址，不确定时可以留空"
+          description="可填写镜像地址，留空使用默认值 https://image.tmdb.org"
         >
           <el-input
             v-model="formData.tmdbImageUrl"
-            placeholder="留空使用默认值：https://image.tmdb.org"
+            placeholder="https://image.tmdb.org"
             :disabled="loading"
             maxlength="255"
             class="setting-text-input"
@@ -46,11 +46,11 @@
         <SettingRow
           label="TMDB 密钥"
           prop="tmdbApiKey"
-          description="TMDB API Key，用于刮削元数据；不确定时可以留空"
+          description="TMDB API Key，用于刮削元数据；系统已内置默认 Key，留空可用，填写自己的更稳定"
         >
           <el-input
             v-model="formData.tmdbApiKey"
-            placeholder="系统已内置默认 Key，留空也可使用；填写自己的更稳定"
+            placeholder="留空使用内置默认 Key"
             type="password"
             :disabled="loading"
             show-password
@@ -62,11 +62,11 @@
         <SettingRow
           label="fanart.tv API Key"
           prop="fanartApiKey"
-          description="fanart.tv API Key，用于刮削艺术图；不确定时可以留空"
+          description="fanart.tv API Key，用于刮削艺术图；系统已内置默认 Key，留空可用，填写自己的更稳定"
         >
           <el-input
             v-model="formData.fanartApiKey"
-            placeholder="系统已内置默认 Key，留空也可使用；填写自己的更稳定"
+            placeholder="留空使用内置默认 Key"
             type="password"
             :disabled="loading"
             show-password

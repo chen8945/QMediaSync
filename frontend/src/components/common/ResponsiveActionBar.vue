@@ -58,7 +58,7 @@ withDefaults(
 
 .responsive-action-bar__help :deep(p) {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
   line-height: 1.6;
 }
@@ -66,20 +66,32 @@ withDefaults(
 .responsive-action-bar--mobile {
   flex-direction: column;
   align-items: stretch;
-  padding: 14px 16px;
-  gap: 12px;
+  padding: 12px 14px;
+  gap: 10px;
   border-radius: var(--qms-radius-inner, 12px);
 }
 
 .responsive-action-bar--mobile .responsive-action-bar__actions {
-  flex-direction: column;
-  gap: 12px;
+  align-items: center;
+  gap: 8px;
 }
 
 .responsive-action-bar--mobile .responsive-action-bar__actions :deep(.el-button) {
-  width: 100%;
+  flex: 1 1 130px;
   min-width: 0;
   justify-content: center;
+}
+
+.responsive-action-bar--mobile .responsive-action-bar__actions :deep(.el-button:only-child) {
+  flex: 0 1 auto;
+  min-width: 140px;
+}
+
+.responsive-action-bar--mobile .responsive-action-bar__actions :deep(.el-button--large) {
+  --el-button-size: var(--qms-control-height-cta, 34px);
+  height: var(--qms-control-height-cta, 34px);
+  padding: 6px 14px;
+  font-size: var(--qms-font-size-control, 13.5px);
 }
 
 .responsive-action-bar--mobile .responsive-action-bar__help {
@@ -97,7 +109,7 @@ withDefaults(
 }
 
 .responsive-action-bar--embedded.responsive-action-bar--mobile {
-  padding: 14px 16px;
+  padding: 12px 14px;
   border-radius: 0;
 }
 </style>

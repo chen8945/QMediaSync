@@ -47,21 +47,43 @@ const isDangerField = (field: RecordDetailField<TRow>) =>
 
 const isMonoField = (field: RecordDetailField<TRow>) =>
   MONO_FIELD_KEYS.has(field.key) || field.key.endsWith('_path')
+
+const fieldSpans = computed(() => {
+  const columns = props.columns
+  if (columns <= 1) {
+    return props.fields.map(() => 1)
+  }
+
+  const spans: number[] = []
+  let occupied = 0
+
+  for (let i = 0; i < props.fields.length; i += 1) {
+    const requested = Math.min(columns, Math.max(1, props.fields[i]?.span ?? 1))
+    if (occupied > 0 && occupied + requested > columns) {
+      spans[i - 1] = (spans[i - 1] ?? 1) + (columns - occupied)
+      occupied = 0
+    }
+    spans.push(requested)
+    occupied = (occupied + requested) % columns
+  }
+
+  return spans
+})
 </script>
 
 <template>
   <div class="qms-detail-card record-detail-card">
     <el-descriptions
-      :class="['record-detail', { 'record-detail--three-columns': columns === 3 }]"
+      :class="['record-detail', { 'record-detail--single-column': columns === 1 }]"
       :column="columns"
       direction="vertical"
       size="small"
     >
       <el-descriptions-item
-        v-for="field in fields"
+        v-for="(field, index) in fields"
         :key="field.key"
         :label="field.label"
-        :span="columns === 1 ? 1 : (field.span ?? 1)"
+        :span="fieldSpans[index] ?? 1"
       >
         <template #label>
           <span class="record-detail__label">
@@ -104,39 +126,67 @@ const isMonoField = (field: RecordDetailField<TRow>) =>
 }
 
 .record-detail :deep(.el-descriptions__table) {
+  table-layout: fixed;
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
 }
 
-.record-detail--three-columns :deep(.el-descriptions__table) {
-  table-layout: fixed;
-}
-
-.record-detail :deep(.el-descriptions__label.el-descriptions__cell) {
+.record-detail
+  :deep(
+    .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
+  ) {
   padding: 6px 12px 2px 0;
   border: 0;
   background: transparent;
   color: var(--qms-text-secondary);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 400;
 }
 
-.record-detail :deep(tbody tr:not(:first-child) > .el-descriptions__label.el-descriptions__cell) {
+.record-detail
+  :deep(
+    .el-descriptions__body
+      .el-descriptions__table
+      tbody
+      tr:not(:first-child)
+      > .el-descriptions__label.el-descriptions__cell
+  ) {
   padding-top: 10px;
   border-top: 1px solid var(--qms-hairline);
 }
 
-.record-detail :deep(.el-descriptions__content.el-descriptions__cell) {
+.record-detail
+  :deep(
+    .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
+  ) {
   padding: 0 12px 10px 0;
   border: 0;
   background: transparent;
   color: var(--qms-text-primary);
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   font-weight: 500;
 }
 
-.record-detail :deep(tbody tr:last-child > .el-descriptions__content.el-descriptions__cell) {
+.record-detail--single-column
+  :deep(
+    .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
+  ),
+.record-detail--single-column
+  :deep(
+    .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
+  ) {
+  padding-right: 0;
+}
+
+.record-detail
+  :deep(
+    .el-descriptions__body
+      .el-descriptions__table
+      tbody
+      tr:last-child
+      > .el-descriptions__content.el-descriptions__cell
+  ) {
   padding-bottom: 2px;
 }
 
@@ -159,15 +209,16 @@ const isMonoField = (field: RecordDetailField<TRow>) =>
   min-width: 0;
   font-variant-numeric: tabular-nums;
   color: var(--qms-text-primary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .record-detail__value--long {
-  overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
 .record-detail__value--mono {
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
 }
 
 .record-detail__value--danger {

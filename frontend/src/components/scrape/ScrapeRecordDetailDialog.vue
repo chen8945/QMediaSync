@@ -137,7 +137,7 @@
               formatDateTime(record.scanned_at)
             }}</span></el-descriptions-item
           >
-          <el-descriptions-item label="刮削时间"
+          <el-descriptions-item label="刮削时间" :span="fullSpan"
             ><span class="qms-tabular">{{
               formatDateTime(record.scraped_at)
             }}</span></el-descriptions-item
@@ -205,26 +205,35 @@ const emit = defineEmits<{
 
 .scrape-detail :deep(.el-descriptions__table) {
   width: 100%;
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
 }
 
-.scrape-detail :deep(.el-descriptions__label.el-descriptions__cell) {
+.scrape-detail
+  :deep(
+    .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
+  ) {
   padding: 6px 12px 2px 0;
   border: 0;
   background: transparent;
   color: var(--qms-text-secondary);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 400;
 }
 
-.scrape-detail :deep(.el-descriptions__content.el-descriptions__cell) {
+.scrape-detail
+  :deep(
+    .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
+  ) {
   padding: 0 12px 10px 0;
   border: 0;
   background: transparent;
   color: var(--qms-text-primary);
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   font-weight: 500;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .scrape-detail__label {
@@ -249,7 +258,6 @@ const emit = defineEmits<{
 }
 
 .scrape-detail__value--long {
-  overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
@@ -264,5 +272,23 @@ const emit = defineEmits<{
   word-break: break-all;
   max-height: 120px;
   overflow: auto;
+}
+
+@media (max-width: 768px) {
+  .detail-content {
+    max-height: none;
+    overflow-y: visible;
+  }
+
+  .scrape-detail
+    :deep(
+      .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
+    ),
+  .scrape-detail
+    :deep(
+      .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
+    ) {
+    padding-right: 0;
+  }
 }
 </style>

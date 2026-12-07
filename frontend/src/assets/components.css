@@ -5,17 +5,6 @@
   z-index: 10;
 }
 
-/* 与项目 768px 移动端断点一致，避免 Element Plus md（992px）断点混用。 */
-.show-on-mobile {
-  display: none !important;
-}
-
-@media (max-width: 768px) {
-  .show-on-mobile {
-    display: initial !important;
-  }
-}
-
 /* 容器样式：统一由 .main-content 提供单层 Shell 留白，页面根容器不再叠加内边距。 */
 .main-content-container {
   width: 100%;
@@ -26,7 +15,7 @@
 /* 卡片标题 */
 .card-title {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary, var(--el-text-color-primary));
 }
@@ -36,7 +25,7 @@
 .form-tip {
   width: 100%;
   margin-top: 6px;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
   line-height: 1.6;
 }
@@ -170,12 +159,12 @@
 }
 
 .info-label {
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary, var(--el-text-color-regular));
 }
 
 .info-value {
-  font-size: 14px;
+  font-size: var(--qms-font-size-body, 14px);
   color: var(--qms-text-primary, var(--el-text-color-primary));
   word-break: break-all;
   line-height: 1.5;
@@ -228,18 +217,31 @@
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 640px) {
-  .qms-code-example-list,
-  .qms-code-example-list--with-action {
+@media (max-width: 768px) {
+  .qms-code-example-list {
     display: flex;
     flex-direction: column;
+    align-items: stretch;
     gap: 6px;
   }
 
-  .qms-code-example-row {
+  .qms-code-example-list .qms-code-example-row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-start;
     gap: 4px 8px;
+    width: 100%;
+  }
+
+  .qms-code-example-list--with-action {
+    display: grid;
+    grid-template-columns: max-content minmax(0, max-content) auto;
+    align-items: center;
+    gap: 6px 10px;
+  }
+
+  .qms-code-example-list--with-action .qms-code-example-row {
+    display: contents;
   }
 }

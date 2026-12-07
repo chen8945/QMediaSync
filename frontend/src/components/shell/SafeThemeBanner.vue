@@ -2,6 +2,7 @@
   <!-- 安全模式逃生条（?safe_theme=1）：使用高优先级内联样式，确保极端场景下依然可读可点 -->
   <div
     v-if="safeModeActive"
+    class="safe-theme-banner"
     role="region"
     aria-label="外观安全模式"
     style="
@@ -27,6 +28,7 @@
     <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
       <button
         type="button"
+        class="safe-theme-banner__btn"
         style="
           background: #b45309;
           color: #ffffff;
@@ -43,6 +45,7 @@
       </button>
       <button
         type="button"
+        class="safe-theme-banner__btn"
         style="
           background: #ffffff;
           color: #92400e;
@@ -71,3 +74,17 @@ const {
   exitSafeMode: handleExitSafeMode,
 } = useSafeThemeActions()
 </script>
+
+<style scoped>
+@media (max-width: 768px) {
+  .safe-theme-banner {
+    padding: 8px 12px !important;
+    font-size: 12px !important;
+    gap: 8px !important;
+  }
+
+  .safe-theme-banner__btn {
+    padding: 4px 10px !important;
+  }
+}
+</style>

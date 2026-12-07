@@ -11,6 +11,7 @@
     <div v-else class="common-layout qms-shell">
       <el-container>
         <AppSidebar
+          ref="sidebarRef"
           :is-mobile="isMobile"
           :is-menu-open="isMenuOpen"
           :is-dark="isDark"
@@ -23,13 +24,11 @@
         />
 
         <!-- 主内容区 -->
-        <el-main
-          class="main-content qms-main"
-          :data-qms-page="String(route.name || '')"
-          :inert="isMobile && isMenuOpen"
-        >
+        <div class="qms-main-shell">
           <AppMobileHeader
             v-if="isMobile"
+            ref="mobileHeaderRef"
+            :inert="isMobile && isMenuOpen"
             :title="currentPageTitle"
             :username="authStore.user?.username || ''"
             :is-menu-open="isMenuOpen"
@@ -37,25 +36,31 @@
             @toggle-menu="toggleMenu"
             @logout="handleLogout"
           />
-          <div class="qms-main-inner">
-            <RealtimeStatusBanner />
-            <DirectoryOperations />
-            <router-view v-slot="{ Component, route: routeView }">
-              <ComponentErrorBoundary
-                ref="errorBoundaryRef"
-                :reset-key="routeView.fullPath"
-                @home="handleErrorGoHome"
-              >
-                <keep-alive :include="cachedComponentNames" :max="isMobile ? 2 : 3">
-                  <component
-                    :is="Component"
-                    :key="getRouteViewKey(routeView.name, routeView.path)"
-                  />
-                </keep-alive>
-              </ComponentErrorBoundary>
-            </router-view>
-          </div>
-        </el-main>
+          <el-main
+            class="main-content qms-main"
+            :data-qms-page="String(route.name || '')"
+            :inert="isMobile && isMenuOpen"
+          >
+            <div class="qms-main-inner">
+              <RealtimeStatusBanner />
+              <DirectoryOperations />
+              <router-view v-slot="{ Component, route: routeView }">
+                <ComponentErrorBoundary
+                  ref="errorBoundaryRef"
+                  :reset-key="routeView.fullPath"
+                  @home="handleErrorGoHome"
+                >
+                  <keep-alive :include="cachedComponentNames" :max="isMobile ? 2 : 3">
+                    <component
+                      :is="Component"
+                      :key="getRouteViewKey(routeView.name, routeView.path)"
+                    />
+                  </keep-alive>
+                </ComponentErrorBoundary>
+              </router-view>
+            </div>
+          </el-main>
+        </div>
       </el-container>
     </div>
 
@@ -64,7 +69,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import ComponentErrorBoundary from '@/components/common/ComponentErrorBoundary.vue'
@@ -76,6 +81,7 @@ import SafeThemeBanner from '@/components/shell/SafeThemeBanner.vue'
 import { useAppearance } from '@/composables/useAppearance'
 import { backupDialogActive } from '@/composables/useBackupDialogSignal'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { provideMobileHeaderTarget } from '@/composables/useMobileHeaderTarget'
 import { http } from '@/http/client'
 import { useAuthStore } from '@/stores/auth'
 import { setAppearanceRoute } from '@/theme/appearance'
@@ -90,7 +96,10 @@ const router = useRouter()
 const authStore = useAuthStore()
 const { isMobile } = useDeviceType()
 const { isDark, toggleDark } = useAppearance()
+provideMobileHeaderTarget()
 const isMenuOpen = ref(false)
+const sidebarRef = useTemplateRef<InstanceType<typeof AppSidebar>>('sidebarRef')
+const mobileHeaderRef = useTemplateRef<InstanceType<typeof AppMobileHeader>>('mobileHeaderRef')
 const errorBoundaryRef =
   useTemplateRef<InstanceType<typeof ComponentErrorBoundary>>('errorBoundaryRef')
 
@@ -109,9 +118,32 @@ watch(
   },
 )
 
-watch(isMobile, (nextIsMobile) => {
-  if (!nextIsMobile) {
-    isMenuOpen.value = false
+watch(isMobile, () => {
+  isMenuOpen.value = false
+})
+
+watch([isMobile, isMenuOpen], async ([mobile, open], [prevMobile, prevOpen]) => {
+  if (mobile && open && !prevOpen) {
+    await nextTick()
+    if (isMobile.value && isMenuOpen.value) {
+      sidebarRef.value?.focusNavigation?.()
+    }
+    return
+  }
+
+  if (mobile && prevMobile && prevOpen && !open) {
+    const activeElement = typeof document !== 'undefined' ? document.activeElement : null
+    const shouldRestore =
+      !activeElement ||
+      activeElement === document.body ||
+      activeElement === document.documentElement ||
+      Boolean(sidebarRef.value?.containsElement?.(activeElement))
+    if (!shouldRestore) return
+
+    await nextTick()
+    if (isMobile.value && !isMenuOpen.value) {
+      mobileHeaderRef.value?.focusMenuToggle?.()
+    }
   }
 })
 
@@ -199,7 +231,19 @@ const handleLogout = async () => {
   position: relative;
 }
 
+.qms-main-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
 .main-content {
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 24px 28px;
   background-color: var(--qms-bg-canvas, #f5f5f7);
   overflow-y: auto;

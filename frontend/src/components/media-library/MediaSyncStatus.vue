@@ -285,13 +285,13 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 }
 
 .stat-label {
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
   margin-bottom: 2px;
 }
 
 .stat-value {
-  font-size: 14.5px;
+  font-size: var(--qms-font-size-body, 14px);
   font-weight: 600;
   color: var(--qms-text-primary);
   line-height: 1.35;
@@ -308,7 +308,7 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 
 .stat-helper {
   margin-top: 2px;
-  font-size: 11.5px;
+  font-size: var(--qms-font-size-micro, 11.5px);
   color: var(--qms-text-secondary);
   line-height: 1.4;
   overflow-wrap: anywhere;
@@ -322,7 +322,7 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 
 .error-text {
   color: var(--qms-danger);
-  font-size: 13.5px;
+  font-size: var(--qms-font-size-sub, 13px);
 }
 
 .sync-progress {
@@ -360,20 +360,39 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
   padding: 8px 0;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1024px) {
   .sync-info-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 520px) {
+@media (max-width: 768px) {
   .sync-management-body {
-    padding: 14px 16px;
+    padding: 12px 14px;
   }
 
   .sync-info-grid {
+    gap: 8px;
+  }
+
+  .sync-stat-card {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .stat-icon {
+    width: 30px;
+    height: 30px;
+  }
+
+  .stat-value {
+    font-size: var(--qms-font-size-sub, 12.5px);
+  }
+}
+
+@media (max-width: 360px) {
+  .sync-info-grid {
     grid-template-columns: 1fr;
-    gap: 10px;
   }
 }
 

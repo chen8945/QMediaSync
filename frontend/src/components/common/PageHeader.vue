@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, useSlots } from 'vue'
+import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   getPageDescription,
@@ -26,7 +26,6 @@ defineSlots<{
 }>()
 
 const route = useRoute()
-const slots = useSlots()
 
 const resolvedTitle = computed(() => (props.title?.trim() ? props.title : getPageTitle(route.meta)))
 const resolvedDescription = computed(() =>
@@ -39,9 +38,6 @@ const resolvedVariant = computed(() => props.variant ?? getPageVariant(route.met
 const resolvedActionsPosition = computed(() => props.actionsPosition ?? 'end')
 const resolvedActionsLayout = computed(() => props.actionsLayout ?? 'inline')
 const titleIcon = computed(() => getIconComponent(resolvedIcon.value))
-const hasActions = computed(() => Boolean(slots.actions))
-const hasStats = computed(() => Boolean(slots.stats))
-const hasAside = computed(() => hasActions.value || hasStats.value)
 
 const headerClasses = computed(() => [
   `qms-page-header--${resolvedVariant.value}`,
@@ -49,15 +45,23 @@ const headerClasses = computed(() => [
   `qms-page-header--actions-layout-${resolvedActionsLayout.value}`,
   {
     'qms-page-header--show-identity-mobile': props.showIdentityOnMobile,
-    'qms-page-header--with-aside': hasAside.value,
-    'qms-page-header--with-actions': hasActions.value,
-    'qms-page-header--with-stats': hasStats.value,
   },
 ])
 </script>
 
 <template>
-  <section class="qms-page-header" :class="headerClasses" data-testid="page-header">
+  <section
+    class="qms-page-header"
+    :class="[
+      headerClasses,
+      {
+        'qms-page-header--with-aside': Boolean($slots.actions || $slots.stats),
+        'qms-page-header--with-actions': Boolean($slots.actions),
+        'qms-page-header--with-stats': Boolean($slots.stats),
+      },
+    ]"
+    data-testid="page-header"
+  >
     <div class="qms-page-header__top">
       <div class="qms-page-header__main">
         <div class="qms-page-header__identity">
@@ -136,7 +140,7 @@ const headerClasses = computed(() => [
 .qms-page-header__title {
   margin: 0;
   color: var(--qms-text-primary, var(--el-text-color-primary));
-  font-size: 20px;
+  font-size: var(--qms-font-size-page-title, 20px);
   font-weight: 600;
   letter-spacing: -0.015em;
   line-height: 1.3;
@@ -147,7 +151,7 @@ const headerClasses = computed(() => [
   max-width: 760px;
   margin: 3px 0 0;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -247,16 +251,9 @@ const headerClasses = computed(() => [
   }
 
   .qms-page-header__main {
+    display: none;
     width: 100%;
     flex: none;
-  }
-
-  .qms-page-header__identity {
-    display: none;
-  }
-
-  .qms-page-header:not(.qms-page-header--with-stats) .qms-page-header__main {
-    display: none;
   }
 
   .qms-page-header.qms-page-header--show-identity-mobile {
@@ -267,22 +264,10 @@ const headerClasses = computed(() => [
     display: block;
   }
 
-  .qms-page-header.qms-page-header--show-identity-mobile .qms-page-header__identity {
-    display: flex;
-  }
-
   .qms-page-header__icon {
     width: 18px;
     height: 22px;
     font-size: 18px;
-  }
-
-  .qms-page-header__title {
-    font-size: 17px;
-  }
-
-  .qms-page-header__description {
-    font-size: 12px;
   }
 
   .qms-page-header__actions {
@@ -313,6 +298,11 @@ const headerClasses = computed(() => [
   .qms-page-header__stats {
     width: 100%;
     margin-top: 0;
+  }
+
+  .qms-page-header--with-actions .qms-page-header__stats,
+  .qms-page-header--show-identity-mobile .qms-page-header__stats {
+    margin-top: 8px;
   }
 
   .qms-page-header--compact {

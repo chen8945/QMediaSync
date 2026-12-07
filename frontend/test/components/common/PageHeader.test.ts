@@ -1,10 +1,13 @@
 // @vitest-environment happy-dom
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
+import { defineComponent, nextTick, ref } from 'vue'
 import { createMemoryHistory, createRouter, type RouteMeta } from 'vue-router'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import PageHeader from '@/components/common/PageHeader.vue'
+
+enableAutoUnmount(afterEach)
 
 const mountPageHeader = async (meta: Partial<RouteMeta> = {}) => {
   const normalizedMeta: RouteMeta = {
@@ -101,5 +104,51 @@ describe('PageHeader', () => {
     expect(wrapper.classes()).toContain('qms-page-header--actions-layout-stacked')
     expect(wrapper.classes()).toContain('qms-page-header--actions-start')
     expect(wrapper.classes()).toContain('qms-page-header--show-identity-mobile')
+  })
+
+  it('动态增删 actions 插槽时同步更新 with-aside 与 with-actions 状态类', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        {
+          path: '/',
+          component: { template: '<div />' },
+          meta: { title: '首页', requiresAuth: false },
+        },
+      ],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const showActions = ref(true)
+    const Host = defineComponent({
+      components: { PageHeader },
+      setup: () => ({ showActions }),
+      template: `
+        <PageHeader>
+          <template v-if="showActions" #actions>
+            <button type="button">运行日志</button>
+          </template>
+        </PageHeader>
+      `,
+    })
+
+    const wrapper = mount(Host, {
+      global: { plugins: [router, ElementPlus] },
+    })
+
+    const header = wrapper.get('[data-testid="page-header"]')
+    expect(header.classes()).toContain('qms-page-header--with-aside')
+    expect(header.classes()).toContain('qms-page-header--with-actions')
+
+    showActions.value = false
+    await nextTick()
+    expect(header.classes()).not.toContain('qms-page-header--with-aside')
+    expect(header.classes()).not.toContain('qms-page-header--with-actions')
+
+    showActions.value = true
+    await nextTick()
+    expect(header.classes()).toContain('qms-page-header--with-aside')
+    expect(header.classes()).toContain('qms-page-header--with-actions')
   })
 })

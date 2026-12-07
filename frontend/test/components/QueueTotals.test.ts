@@ -63,6 +63,7 @@ describe.each([
         stubs: {
           PageHeader: { template: '<header><slot name="actions" /></header>' },
           TransferQueueToolbar: false,
+          StatusFilterBar: false,
           ElSegmented: {
             name: 'ElSegmented',
             props: ['modelValue', 'options'],

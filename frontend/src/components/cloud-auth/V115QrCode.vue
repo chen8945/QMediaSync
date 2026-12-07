@@ -58,6 +58,7 @@ watch(
 <template>
   <div class="v115-qr-code">
     <canvas
+      v-show="!renderError"
       ref="canvas"
       class="v115-qr-code__canvas"
       width="220"
@@ -74,14 +75,14 @@ watch(
 <style scoped>
 .v115-qr-code {
   position: relative;
-  width: 220px;
-  height: 220px;
+  width: min(220px, 55vw, 38dvh);
+  aspect-ratio: 1;
 }
 
 .v115-qr-code__canvas {
   display: block;
-  width: 220px;
-  height: 220px;
+  width: 100% !important;
+  height: 100% !important;
 }
 
 .v115-qr-code__error {
@@ -92,8 +93,12 @@ watch(
   padding: 16px;
   text-align: center;
   color: var(--el-color-danger);
-  background: var(--el-color-danger-light-9);
-  font-size: 13px;
+  background-color: var(--qms-bg-surface, var(--el-bg-color));
+  background-image: linear-gradient(
+    var(--qms-danger-soft, var(--el-color-danger-light-9)),
+    var(--qms-danger-soft, var(--el-color-danger-light-9))
+  );
+  font-size: var(--qms-font-size-sub, 13px);
   line-height: 1.4;
 }
 </style>

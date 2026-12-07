@@ -92,4 +92,10 @@ defineExpose({
 .cron-selector {
   width: 100%;
 }
+
+@media (max-width: 768px) {
+  .cron-selector :deep(.el-input-group__prepend) {
+    padding: 0 10px;
+  }
+}
 </style>

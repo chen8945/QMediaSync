@@ -148,19 +148,19 @@ onUnmounted(() => {
 }
 
 .backup-directory {
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-secondary);
   overflow-wrap: anywhere;
 }
 
 .backup-directory-path {
   color: var(--qms-text-primary);
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
 }
 
 .file-list-notice {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
   color: var(--qms-text-secondary);
   line-height: 1.55;
 }
@@ -170,6 +170,12 @@ onUnmounted(() => {
 }
 
 .backup-file-name {
-  font-size: 12.5px;
+  font-size: var(--qms-font-size-caption, 12.5px);
+}
+
+@media (max-width: 768px) {
+  .file-list-header {
+    padding: 10px 12px;
+  }
 }
 </style>

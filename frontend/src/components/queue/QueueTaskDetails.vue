@@ -9,7 +9,7 @@ import type {
 const props = withDefaults(
   defineProps<{
     groups: QueueTaskDetailGroup[]
-    maxColumns: 2 | 4 | 5
+    maxColumns: 1 | 2 | 4 | 5
   }>(),
   {
     maxColumns: 4,
@@ -49,8 +49,31 @@ const MONO_FIELD_KEYS = new Set([
 
 const ERROR_FIELD_KEYS = new Set(['error', 'upload-清理失败原因'])
 
-const getGroupColumns = (group: QueueTaskDetailGroup): QueueTaskDetailColumns =>
-  Math.min(group.columns, props.maxColumns) as QueueTaskDetailColumns
+const COMPACT_FULL_WIDTH_FIELD_KEYS = new Set([
+  'remote-file-id',
+  'remote-path-id',
+  'replaced-remote-file-id',
+  'remote-pick-code',
+  'remote-sha1',
+  'remote-md5',
+  'start-time',
+  'end-time',
+  'last-retry-time',
+  'source-deleted-at',
+  'rapid-wait-until',
+])
+
+const isFullWidthField = (field?: QueueTaskDetailField): boolean =>
+  Boolean(field?.fullWidth) ||
+  (props.maxColumns <= 2 && Boolean(field && COMPACT_FULL_WIDTH_FIELD_KEYS.has(field.key)))
+
+const getGroupColumns = (group: QueueTaskDetailGroup): QueueTaskDetailColumns => {
+  const compactFieldCount = group.fields.filter((field) => !isFullWidthField(field)).length
+  return Math.max(
+    1,
+    Math.min(group.columns, props.maxColumns, compactFieldCount || 1),
+  ) as QueueTaskDetailColumns
+}
 
 const getFieldSpan = (group: QueueTaskDetailGroup, fieldIndex: number): QueueTaskDetailColumns => {
   const columns = getGroupColumns(group)
@@ -58,7 +81,7 @@ const getFieldSpan = (group: QueueTaskDetailGroup, fieldIndex: number): QueueTas
 
   for (let index = 0; index <= fieldIndex; index += 1) {
     const field = group.fields[index]
-    if (field.fullWidth) {
+    if (isFullWidthField(field)) {
       if (index === fieldIndex) {
         return columns
       }
@@ -66,7 +89,7 @@ const getFieldSpan = (group: QueueTaskDetailGroup, fieldIndex: number): QueueTas
       continue
     }
 
-    const fillsRowBeforeFullWidthField = group.fields[index + 1]?.fullWidth
+    const fillsRowBeforeFullWidthField = isFullWidthField(group.fields[index + 1])
     const span = fillsRowBeforeFullWidthField ? columns - occupiedColumns : 1
     if (index === fieldIndex) {
       return span as QueueTaskDetailColumns
@@ -93,7 +116,10 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
     <section v-for="group in groups" :key="group.key" class="queue-task-detail-section">
       <h3 class="queue-task-detail-title">{{ group.label }}</h3>
       <el-descriptions
-        class="queue-task-detail-descriptions"
+        :class="[
+          'queue-task-detail-descriptions',
+          { 'queue-task-detail-descriptions--single': getGroupColumns(group) === 1 },
+        ]"
         :column="getGroupColumns(group)"
         direction="vertical"
         size="small"
@@ -150,7 +176,7 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
 
 .queue-task-detail-title {
   margin: 0 0 6px;
-  font-size: 11.5px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 600;
   letter-spacing: 0.01em;
   color: var(--qms-text-secondary);
@@ -167,22 +193,39 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
   border-spacing: 0;
 }
 
-.queue-task-detail-descriptions :deep(.el-descriptions__label.el-descriptions__cell) {
+.queue-task-detail-descriptions
+  :deep(
+    .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
+  ) {
   padding: 4px 12px 2px 0;
   border: 0;
   background: transparent;
   color: var(--qms-text-secondary);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 400;
 }
 
-.queue-task-detail-descriptions :deep(.el-descriptions__content.el-descriptions__cell) {
+.queue-task-detail-descriptions
+  :deep(
+    .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
+  ) {
   padding: 0 12px 8px 0;
   border: 0;
   background: transparent;
   color: var(--qms-text-primary);
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   font-weight: 500;
+}
+
+.queue-task-detail-descriptions--single
+  :deep(
+    .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
+  ),
+.queue-task-detail-descriptions--single
+  :deep(
+    .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
+  ) {
+  padding-right: 0;
 }
 
 .queue-task-detail-label {
@@ -210,12 +253,29 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
     padding-top: 10px;
   }
 
-  .queue-task-detail-descriptions :deep(.el-descriptions__label.el-descriptions__cell) {
+  .queue-task-detail-descriptions
+    :deep(
+      .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
+    ) {
     padding: 4px 8px 2px 0;
   }
 
-  .queue-task-detail-descriptions :deep(.el-descriptions__content.el-descriptions__cell) {
+  .queue-task-detail-descriptions
+    :deep(
+      .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
+    ) {
     padding: 0 8px 6px 0;
+  }
+
+  .queue-task-detail-descriptions.queue-task-detail-descriptions--single
+    :deep(
+      .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
+    ),
+  .queue-task-detail-descriptions.queue-task-detail-descriptions--single
+    :deep(
+      .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
+    ) {
+    padding-right: 0;
   }
 }
 </style>

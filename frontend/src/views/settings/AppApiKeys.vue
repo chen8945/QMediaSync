@@ -3,10 +3,22 @@
     <PageHeader>
       <template #actions>
         <div class="action-bar">
-          <el-button type="primary" :icon="Plus" @click="openCreateDialog">
+          <el-button
+            type="primary"
+            :size="isMobile ? 'small' : 'default'"
+            :icon="Plus"
+            @click="openCreateDialog"
+          >
             生成 API Key
           </el-button>
-          <el-button :icon="Refresh" @click="loadKeys()" :loading="loading"> 刷新 </el-button>
+          <el-button
+            :size="isMobile ? 'small' : 'default'"
+            :icon="Refresh"
+            @click="loadKeys()"
+            :loading="loading"
+          >
+            刷新
+          </el-button>
         </div>
       </template>
     </PageHeader>
@@ -24,39 +36,71 @@
         :data="apiKeys"
         v-loading="loading"
         stripe
+        :show-header="!isMobile"
         style="width: 100%"
         empty-text="暂无 API Key"
       >
-        <el-table-column prop="name" label="名称" min-width="80" />
-        <el-table-column prop="key_prefix" label="API Key 前缀" width="160">
-          <template #default="{ row }">
-            <el-tag type="info" class="qms-mono">{{ row.key_prefix }}</el-tag>
+        <template v-if="!isMobile">
+          <el-table-column prop="name" label="名称" min-width="80" />
+          <el-table-column prop="key_prefix" label="API Key 前缀" width="160">
+            <template #default="{ row }">
+              <el-tag type="info" class="qms-mono">{{ row.key_prefix }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="is_active" label="状态" width="200">
+            <template #default="{ row }">
+              <el-switch
+                :model-value="row.is_active"
+                :loading="isRowUpdating(row.id)"
+                :disabled="isRowDeleting(row.id)"
+                :aria-label="`启用 API Key ${row.name || row.key_prefix}`"
+                active-text="启用"
+                inactive-text="停用"
+                @change="toggleStatus(row, Boolean($event))"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column label="最后使用" min-width="200">
+            <template #default="{ row }">
+              <span class="qms-tabular">{{ formatUnixDateTime(row.last_used_at) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="创建时间" min-width="200">
+            <template #default="{ row }">
+              <span class="qms-tabular">{{ formatUnixDateTime(row.created_at) }}</span>
+            </template>
+          </el-table-column>
+        </template>
+        <el-table-column v-else label="API Key" min-width="0" class-name="api-key-mobile-column">
+          <template #default="{ row, $index }">
+            <div v-if="$index >= 0" class="api-key-mobile-row">
+              <div class="api-key-mobile-row__head">
+                <div class="api-key-mobile-row__identity">
+                  <span v-if="row.name" class="api-key-mobile-row__name">{{ row.name }}</span>
+                  <el-tag type="info" size="small" class="qms-mono">{{ row.key_prefix }}</el-tag>
+                </div>
+                <el-switch
+                  :model-value="row.is_active"
+                  :loading="isRowUpdating(row.id)"
+                  :disabled="isRowDeleting(row.id)"
+                  :aria-label="`启用 API Key ${row.name || row.key_prefix}`"
+                  size="small"
+                  @change="toggleStatus(row, Boolean($event))"
+                />
+              </div>
+              <div class="api-key-mobile-row__meta qms-tabular">
+                <span>最后使用：{{ formatUnixDateTime(row.last_used_at) }}</span>
+                <span>创建：{{ formatUnixDateTime(row.created_at) }}</span>
+              </div>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column prop="is_active" label="状态" width="200">
-          <template #default="{ row }">
-            <el-switch
-              :model-value="row.is_active"
-              :loading="isRowUpdating(row.id)"
-              :disabled="isRowDeleting(row.id)"
-              :aria-label="`启用 API Key ${row.name || row.key_prefix}`"
-              active-text="启用"
-              inactive-text="停用"
-              @change="toggleStatus(row, Boolean($event))"
-            />
-          </template>
-        </el-table-column>
-        <el-table-column label="最后使用" min-width="200">
-          <template #default="{ row }">
-            <span class="qms-tabular">{{ formatUnixDateTime(row.last_used_at) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="创建时间" min-width="200">
-          <template #default="{ row }">
-            <span class="qms-tabular">{{ formatUnixDateTime(row.created_at) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="140" :fixed="isMobile ? false : 'right'">
+        <el-table-column
+          label="操作"
+          :width="isMobile ? 76 : 140"
+          :fixed="isMobile ? false : 'right'"
+          :align="isMobile ? 'right' : 'left'"
+        >
           <template #default="{ row, $index }">
             <InlineConfirmPopover
               v-if="$index >= 0"
@@ -377,7 +421,51 @@ onMounted(() => {
 .alert-tip {
   margin: 4px 0 0;
   color: var(--qms-text-secondary);
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.api-key-mobile-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 0;
+}
+
+.api-key-mobile-row__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.api-key-mobile-row__identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.api-key-mobile-row__name {
+  font-size: var(--qms-font-size-body, 13.5px);
+  font-weight: 600;
+  color: var(--qms-text-primary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.api-key-mobile-row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  font-size: var(--qms-font-size-micro, 11.5px);
+  line-height: 1.45;
+  color: var(--qms-text-secondary);
 }
 
 .created-warning {
@@ -413,7 +501,17 @@ onMounted(() => {
   gap: 16px;
   flex-wrap: wrap;
   color: var(--qms-text-secondary);
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 768px) {
+  .api-keys-container {
+    gap: 12px;
+  }
+
+  .action-bar {
+    gap: 8px;
+  }
 }
 </style>

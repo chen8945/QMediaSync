@@ -93,7 +93,7 @@
         </el-form-item>
       </template>
       <template v-if="editAccountForm.source_type === 'openlist'">
-        <el-form-item label="访问地址" prop="baseUrl">
+        <el-form-item label="访问地址" prop="base_url">
           <el-input
             v-model="editAccountForm.base_url"
             placeholder="请输入 OpenList 地址：http://ip:5244"
@@ -278,6 +278,17 @@ const canEditCustomAppName = computed(() =>
   }),
 )
 
+const validateAccountName = (name: string): string | null => {
+  const accountName = name.trim()
+  if (!accountName) {
+    return '请先填写账号备注'
+  }
+  if (Array.from(accountName).length > 64) {
+    return '账号备注不能超过 64 个字符'
+  }
+  return null
+}
+
 const getAddAccountValidationMessage = (): string | null => {
   const form = newAccountForm.value
   const sourceType = form.type.trim()
@@ -301,12 +312,9 @@ const getAddAccountValidationMessage = (): string | null => {
     return null
   }
 
-  const accountName = form.name.trim()
-  if (!accountName) {
-    return '请先填写账号备注'
-  }
-  if (Array.from(accountName).length > 64) {
-    return '账号备注不能超过 64 个字符'
+  const nameError = validateAccountName(form.name)
+  if (nameError) {
+    return nameError
   }
   if (sourceType === '115' && form.auth_mode === 'qr') {
     const selectedAppId = (form.selected_qr_app?.appId ?? '').trim()
@@ -339,6 +347,22 @@ const getOpenListUpdateValidationMessage = (): string | null => {
     }
     if (!editAccountForm.value.password.trim()) {
       return '切换为用户名密码认证时请填写密码'
+    }
+  }
+  return null
+}
+
+const getEditAccountValidationMessage = (): string | null => {
+  const nameError = validateAccountName(editAccountForm.value.name)
+  if (nameError) {
+    return nameError
+  }
+  if (editAccountForm.value.source_type === 'openlist') {
+    if (!editAccountForm.value.base_url.trim()) {
+      return '请先填写 OpenList 访问地址'
+    }
+    if (hasOpenListConfigChanged()) {
+      return getOpenListUpdateValidationMessage()
     }
   }
   return null
@@ -423,14 +447,14 @@ const handleSubmit = () => {
     return
   }
 
+  const editValidationMessage = getEditAccountValidationMessage()
+  if (editValidationMessage) {
+    ElMessage.warning(editValidationMessage)
+    return
+  }
+
   let openListConfig: OpenListAccountPayload | undefined
   if (hasOpenListConfigChanged()) {
-    const validationMessage = getOpenListUpdateValidationMessage()
-    if (validationMessage) {
-      ElMessage.warning(validationMessage)
-      return
-    }
-
     openListConfig = {
       id: editAccountForm.value.id,
       base_url: editAccountForm.value.base_url,

@@ -72,53 +72,55 @@
       />
     </div>
     <template v-if="showDialogFooter" #footer>
-      <template v-if="showBackupErrorFooter">
-        <el-button
-          type="primary"
-          :loading="backupStore.isPolling"
-          @click="backupStore.retryProgressPolling"
-        >
-          重新查询
-        </el-button>
-        <el-button @click="backupStore.closeProgressDialog">关闭</el-button>
-      </template>
-      <template v-else>
-        <el-button
-          v-if="backupStore.progress?.status === 'unknown'"
-          :loading="backupStore.isPolling"
-          @click="backupStore.retryProgressPolling"
-        >
-          重新查询
-        </el-button>
-        <el-button
-          v-else-if="backupStore.restartPhase === 'ready'"
-          type="primary"
-          @click="loginAfterRestore"
-        >
-          重新登录
-        </el-button>
-        <template v-else-if="backupStore.restartRequired">
+      <div class="progress-dialog-footer">
+        <template v-if="showBackupErrorFooter">
           <el-button
-            v-if="backupStore.canRestart || restartingService"
             type="primary"
-            :loading="restartingService"
-            :disabled="!backupStore.canRestart"
-            @click="backupStore.requestRestart"
+            :loading="backupStore.isPolling"
+            @click="backupStore.retryProgressPolling"
           >
-            {{ restartingService ? '正在重启服务' : '重启服务' }}
+            重新查询
+          </el-button>
+          <el-button @click="backupStore.closeProgressDialog">关闭</el-button>
+        </template>
+        <template v-else>
+          <el-button
+            v-if="backupStore.progress?.status === 'unknown'"
+            :loading="backupStore.isPolling"
+            @click="backupStore.retryProgressPolling"
+          >
+            重新查询
           </el-button>
           <el-button
-            v-if="!restartingService"
-            :loading="backupStore.restartPhase === 'checking'"
-            @click="backupStore.checkRestartStatus"
+            v-else-if="backupStore.restartPhase === 'ready'"
+            type="primary"
+            @click="loginAfterRestore"
           >
-            检查服务状态
+            重新登录
+          </el-button>
+          <template v-else-if="backupStore.restartRequired">
+            <el-button
+              v-if="backupStore.canRestart || restartingService"
+              type="primary"
+              :loading="restartingService"
+              :disabled="!backupStore.canRestart"
+              @click="backupStore.requestRestart"
+            >
+              {{ restartingService ? '正在重启服务' : '重启服务' }}
+            </el-button>
+            <el-button
+              v-if="!restartingService"
+              :loading="backupStore.restartPhase === 'checking'"
+              @click="backupStore.checkRestartStatus"
+            >
+              检查服务状态
+            </el-button>
+          </template>
+          <el-button v-else-if="backupStore.progress" @click="backupStore.closeProgressDialog">
+            关闭
           </el-button>
         </template>
-        <el-button v-else-if="backupStore.progress" @click="backupStore.closeProgressDialog">
-          关闭
-        </el-button>
-      </template>
+      </div>
     </template>
   </el-dialog>
 </template>
@@ -216,20 +218,22 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   margin-top: 20px;
-  font-size: 14px;
+  font-size: var(--qms-font-size-body, 14px);
   color: var(--qms-text-regular, var(--el-text-color-regular));
 }
 
 .progress-tables {
   margin-top: 12px;
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
   text-align: center;
 }
 
 .progress-time {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-around;
+  gap: 12px;
   margin-top: 16px;
   padding: 12px;
   background-color: var(--qms-bg-subtle, var(--el-fill-color-light));
@@ -244,7 +248,7 @@ onUnmounted(() => {
 }
 
 .progress-time .label {
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
@@ -257,5 +261,17 @@ onUnmounted(() => {
 
 .progress-alert {
   margin-top: 16px;
+}
+
+.progress-dialog-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.progress-dialog-footer :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 </style>
