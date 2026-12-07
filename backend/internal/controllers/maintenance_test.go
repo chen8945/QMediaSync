@@ -12,16 +12,18 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/backup"
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 )
 
 func TestRestoreReceiptReadsStatusWithoutDatabaseAuthentication(t *testing.T) {
+	setupBackupControllerFiles(t)
 	oldDB := db.Db
 	db.Db = nil
 	t.Cleanup(func() { db.Db = oldDB })
@@ -108,9 +110,13 @@ func TestRestoreReceiptReadsStatusWithoutDatabaseAuthentication(t *testing.T) {
 }
 
 func TestRestoreRestartResponsesAndTrustedOrigins(t *testing.T) {
+	configruntime.Reset()
 	oldConfig := helpers.GlobalConfig
 	helpers.GlobalConfig.TrustedOrigins = []string{"https://trusted.example"}
-	t.Cleanup(func() { helpers.GlobalConfig = oldConfig })
+	t.Cleanup(func() {
+		helpers.GlobalConfig = oldConfig
+		configruntime.Reset()
+	})
 	for _, scenario := range []struct {
 		name, origin string
 		err          error

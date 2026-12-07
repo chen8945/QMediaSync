@@ -349,3 +349,69 @@ func TestFanartSingleflightLeaderCancellationDoesNotPoisonWaiter(t *testing.T) {
 		}
 	})
 }
+
+func TestFanartSingleflightDetachedLoggerMutationHasNoRace(t *testing.T) {
+	oldLogger := helpers.AppLogger
+	oldLevel := helpers.ConfiguredLogLevel()
+	helpers.SetGlobalLogLevel(helpers.LogLevelDebug)
+	t.Cleanup(func() {
+		helpers.AppLogger = oldLogger
+		helpers.SetGlobalLogLevel(oldLevel)
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+
+		client, err := NewClient("sf-key", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		client.SetBaseURL("https://fanart.invalid")
+		client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			close(entered)
+			<-release
+			return &http.Response{
+				StatusCode: http.StatusBadGateway,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":"upstream"}`)),
+				Request:    r,
+			}, nil
+		}))
+
+		leaderCtx, cancelLeader := context.WithCancel(t.Context())
+		defer cancelLeader()
+		leaderErrCh := make(chan error, 1)
+		go func() {
+			_, err := client.GetMovieImages(leaderCtx, 888)
+			leaderErrCh <- err
+		}()
+
+		<-entered
+
+		waiterDone := make(chan error, 1)
+		go func() {
+			_, err := client.GetMovieImages(t.Context(), 888)
+			waiterDone <- err
+		}()
+		synctest.Wait()
+
+		cancelLeader()
+		if err := <-leaderErrCh; !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled leader got %v, want context.Canceled", err)
+		}
+
+		// 释放单飞请求后立即并发改写全局 AppLogger，确保已脱离调用方的 singleflight 协程
+		// 只使用调用时捕获的 logger（触发 Debugf、SensitiveDebugText、Errorf 均无竞争）。
+		close(release)
+		helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+		helpers.AppLogger = nil
+
+		if err := <-waiterDone; err == nil {
+			t.Fatal("expected waiter to receive HTTP 502 error")
+		}
+	})
+}

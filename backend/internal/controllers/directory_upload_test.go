@@ -33,9 +33,11 @@ func setupDirectoryUploadControllerTest(t *testing.T) (*gin.Engine, *models.Sync
 		&models.DirectoryUploadProcessedFile{},
 	)
 	models.SettingsGlobal = &models.Settings{
-		VideoExtArr:  []string{".mkv", ".mp4"},
-		MetaExtArr:   []string{".nfo"},
-		MinVideoSize: 0,
+		SettingStrm: models.SettingStrm{
+			VideoExtArr:  []string{".mkv", ".mp4"},
+			MetaExtArr:   []string{".nfo"},
+			MinVideoSize: 0,
+		},
 	}
 	account := &models.Account{SourceType: models.SourceType115, Name: "115"}
 	if err := db.Db.Create(account).Error; err != nil {
@@ -48,7 +50,7 @@ func setupDirectoryUploadControllerTest(t *testing.T) (*gin.Engine, *models.Sync
 		LocalPath:              filepath.Join(t.TempDir(), "strm"),
 		RemotePath:             "/remote",
 		DirectoryUploadEnabled: true,
-		VideoExtArr:            []string{".mkv", ".mp4"}, MinVideoSize: 0,
+		SyncPathStrm:           models.SyncPathStrm{VideoExtArr: []string{".mkv", ".mp4"}, MinVideoSize: 0},
 	}
 	if err := db.Db.Create(syncPath).Error; err != nil {
 		t.Fatalf("创建同步目录失败: %v", err)
@@ -64,7 +66,7 @@ func setupDirectoryUploadControllerTest(t *testing.T) (*gin.Engine, *models.Sync
 func TestListDirectoryUploadRulesReturnsIgnorePatterns(t *testing.T) {
 	router, syncPath := setupDirectoryUploadControllerTest(t)
 	rule := &models.DirectoryUploadRule{
-		SyncPathId:                    syncPath.ID,
+		SyncPathId:                    models.UintPtr(syncPath.ID),
 		AccountId:                     syncPath.AccountId,
 		Enabled:                       true,
 		MonitorPath:                   t.TempDir(),
@@ -122,7 +124,7 @@ func TestScanDirectoryUploadSyncPathRuleReturnsAcceptedCount(t *testing.T) {
 		t.Fatalf("写入测试临时文件失败: %v", err)
 	}
 	if err := db.Db.Create(&models.DirectoryUploadRule{
-		SyncPathId:                    syncPath.ID,
+		SyncPathId:                    models.UintPtr(syncPath.ID),
 		AccountId:                     syncPath.AccountId,
 		Enabled:                       true,
 		MonitorPath:                   monitorPath,
@@ -162,7 +164,7 @@ func TestScanDirectoryUploadSyncPathRulesScansAllEnabledRules(t *testing.T) {
 	}
 	rules := []*models.DirectoryUploadRule{
 		{
-			SyncPathId:               syncPath.ID,
+			SyncPathId:               models.UintPtr(syncPath.ID),
 			AccountId:                syncPath.AccountId,
 			Enabled:                  true,
 			MonitorPath:              monitorOne,
@@ -173,7 +175,7 @@ func TestScanDirectoryUploadSyncPathRulesScansAllEnabledRules(t *testing.T) {
 			ProcessedCacheTTLSeconds: 600,
 		},
 		{
-			SyncPathId:               syncPath.ID,
+			SyncPathId:               models.UintPtr(syncPath.ID),
 			AccountId:                syncPath.AccountId,
 			Enabled:                  true,
 			MonitorPath:              monitorTwo,
@@ -184,7 +186,7 @@ func TestScanDirectoryUploadSyncPathRulesScansAllEnabledRules(t *testing.T) {
 			ProcessedCacheTTLSeconds: 600,
 		},
 		{
-			SyncPathId:               syncPath.ID,
+			SyncPathId:               models.UintPtr(syncPath.ID),
 			AccountId:                syncPath.AccountId,
 			Enabled:                  false,
 			MonitorPath:              monitorDisabled,
@@ -234,7 +236,7 @@ func TestScanDirectoryUploadSyncPathRulesUsesRequestContext(t *testing.T) {
 		t.Fatalf("写入测试视频失败: %v", err)
 	}
 	if err := db.Db.Create(&models.DirectoryUploadRule{
-		SyncPathId:               syncPath.ID,
+		SyncPathId:               models.UintPtr(syncPath.ID),
 		AccountId:                syncPath.AccountId,
 		Enabled:                  true,
 		MonitorPath:              monitorPath,
@@ -279,7 +281,7 @@ func TestDirectoryUploadRuntimeStatusReturnsItems(t *testing.T) {
 
 	monitorPath := t.TempDir()
 	rule := &models.DirectoryUploadRule{
-		SyncPathId:                    syncPath.ID,
+		SyncPathId:                    models.UintPtr(syncPath.ID),
 		AccountId:                     syncPath.AccountId,
 		Enabled:                       true,
 		MonitorPath:                   monitorPath,
@@ -338,7 +340,7 @@ func TestScanDirectoryUploadSyncPathRulesRejectsDisabledRules(t *testing.T) {
 		t.Fatalf("写入测试视频失败: %v", err)
 	}
 	rule := &models.DirectoryUploadRule{
-		SyncPathId:               syncPath.ID,
+		SyncPathId:               models.UintPtr(syncPath.ID),
 		AccountId:                syncPath.AccountId,
 		Enabled:                  true,
 		MonitorPath:              monitorPath,
@@ -397,7 +399,7 @@ func TestDirectoryUploadRuleScanIgnoresFutureMtime(t *testing.T) {
 		t.Fatalf("设置测试视频 mtime 失败: %v", err)
 	}
 	if err := db.Db.Create(&models.DirectoryUploadRule{
-		SyncPathId:                    syncPath.ID,
+		SyncPathId:                    models.UintPtr(syncPath.ID),
 		AccountId:                     syncPath.AccountId,
 		Enabled:                       true,
 		MonitorPath:                   monitorPath,
@@ -427,8 +429,8 @@ func TestScanDirectoryUploadRulesPreservesPartialAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := []models.DirectoryUploadRule{
-		{SyncPathId: syncPath.ID, AccountId: syncPath.AccountId, Enabled: true, MonitorPath: monitorPath, RemoteRootPath: "/remote", RemoteRootId: "root", Recursive: true, WatchMode: models.DirectoryUploadWatchModePolling, ProcessedCacheTTLSeconds: 600},
-		{SyncPathId: syncPath.ID, AccountId: syncPath.AccountId, Enabled: true, MonitorPath: filepath.Join(t.TempDir(), "missing"), RemoteRootPath: "/remote", RemoteRootId: "root", Recursive: true, WatchMode: models.DirectoryUploadWatchModePolling, ProcessedCacheTTLSeconds: 600},
+		{SyncPathId: models.UintPtr(syncPath.ID), AccountId: syncPath.AccountId, Enabled: true, MonitorPath: monitorPath, RemoteRootPath: "/remote", RemoteRootId: "root", Recursive: true, WatchMode: models.DirectoryUploadWatchModePolling, ProcessedCacheTTLSeconds: 600},
+		{SyncPathId: models.UintPtr(syncPath.ID), AccountId: syncPath.AccountId, Enabled: true, MonitorPath: filepath.Join(t.TempDir(), "missing"), RemoteRootPath: "/remote", RemoteRootId: "root", Recursive: true, WatchMode: models.DirectoryUploadWatchModePolling, ProcessedCacheTTLSeconds: 600},
 	}
 	for i := range rules {
 		if err := db.Db.Create(&rules[i]).Error; err != nil {

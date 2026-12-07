@@ -13,7 +13,7 @@ import (
 
 func TestRestoreSettingsDrainTimeoutKeepsMaintenanceAndData(t *testing.T) {
 	database, observer := setupRestoreMaintenanceTest(t)
-	if err := database.AutoMigrate(&models.EmbyConfig{}, &models.JellyfinConfig{}); err != nil {
+	if err := database.AutoMigrate(&models.MediaServerConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	models.StartMediaLibrarySettingsRuntime()
@@ -25,8 +25,8 @@ func TestRestoreSettingsDrainTimeoutKeepsMaintenanceAndData(t *testing.T) {
 	defer func() { finishApply(); saves.Wait() }()
 	saves.Go(func() {
 		_, err := models.SaveMediaLibrarySettings(context.Background(), models.MediaServerEmby,
-			models.MediaLibrarySettingsChange{Values: models.EmbyConfig{EmbyUrl: "http://saved.invalid", EmbyApiKey: "key"}}, nil,
-			func(context.Context, *models.EmbyConfig) []string {
+			models.MediaLibrarySettingsChange{Values: models.MediaServerConfig{ServerURL: "http://saved.invalid", APIKey: "key"}}, nil,
+			func(context.Context, *models.MediaServerConfig) []string {
 				close(applying)
 				<-release
 				return nil

@@ -261,7 +261,7 @@ func TestSnapshotSingleRecoveryRereadsChangedGroup(t *testing.T) {
 
 func TestSnapshotSingleRecoveryDoesNotIndexUnselectedLibrary(t *testing.T) {
 	f := setupSnapshotRecoveryFixture(t, 0)
-	if err := db.Db.Model(&models.EmbyConfig{}).Where("id = ?", f.config.ID).Updates(map[string]any{"sync_all_libraries": 0, "selected_libraries": `["other-library"]`}).Error; err != nil {
+	if err := db.Db.Model(&models.MediaServerConfig{}).Where("id = ?", f.config.ID).Updates(map[string]any{"sync_all_libraries": false, "selected_libraries": `["other-library"]`}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if changed, err := SyncEmbyItemByIDContext(t.Context(), "101"); err != nil || changed {

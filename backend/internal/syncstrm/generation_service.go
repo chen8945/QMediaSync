@@ -580,7 +580,7 @@ func (service *StrmGenerationService) buildFileCache(ctx context.Context, syncer
 		return nil, errors.New("STRM 生成任务缺少文件名")
 	}
 	if file.SourceType == models.SourceTypeBaiduPan && file.Path != "" {
-		// 和百度普通扫描保持一致：SyncFile.file_id 存完整路径，PickCode 存 fs_id。
+		// 和百度普通扫描保持一致：SyncFile.file_id 存完整路径，remote_object_id 存 fs_id。
 		file.FileId = pathpkg.Join(file.Path, file.FileName)
 	}
 	if file.SourceType == models.SourceType115 && len(file.Paths) == 0 {
@@ -1079,11 +1079,11 @@ func findExistingGeneratedSyncFile(ctx context.Context, syncPathID uint, fileID 
 	query := db.Db.WithContext(ctx).Where("sync_path_id = ?", syncPathID)
 	switch {
 	case fileID != "" && pickCode != "":
-		query = query.Where("(file_id = ? OR pick_code = ?)", fileID, pickCode)
+		query = query.Where("(file_id = ? OR v115_pick_code = ? OR remote_object_id = ?)", fileID, pickCode, pickCode)
 	case fileID != "":
 		query = query.Where("file_id = ?", fileID)
 	default:
-		query = query.Where("pick_code = ?", pickCode)
+		query = query.Where("(v115_pick_code = ? OR remote_object_id = ?)", pickCode, pickCode)
 	}
 	err := query.Order("id ASC").First(&existing).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {

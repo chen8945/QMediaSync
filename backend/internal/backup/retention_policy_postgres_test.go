@@ -22,7 +22,7 @@ func TestBackupRetentionConcurrentDeletionPostgres(t *testing.T) {
 		if err := conn.AutoMigrate(&backupTestItem{}, &models.Migrator{}); err != nil {
 			t.Fatal(err)
 		}
-		if err := conn.Create(&models.Migrator{VersionCode: models.MaxVersionCode}).Error; err != nil {
+		if err := conn.Create(&models.Migrator{SchemaVersion: models.MaxVersionCode}).Error; err != nil {
 			t.Fatal(err)
 		}
 		return conn

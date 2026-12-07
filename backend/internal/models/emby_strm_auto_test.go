@@ -17,7 +17,7 @@ import (
 )
 
 type embyAutoSTRMFixture struct {
-	config   EmbyConfig
+	config   MediaServerConfig
 	account  Account
 	root     SyncPath
 	token    EmbyIndexToken
@@ -34,14 +34,14 @@ func setupEmbyAutoSTRMTest(t *testing.T) *embyAutoSTRMFixture {
 func setupEmbyAutoSTRMDatabase(t *testing.T, setup cleanupPersistenceDatabase) *embyAutoSTRMFixture {
 	t.Helper()
 	conn, reopen := setup(t)
-	if err := conn.AutoMigrate(&EmbyConfig{}, &Account{}, &SyncPath{}, &SyncFile{}, &SyncRootEvidence{}, &Settings{}, &EmbyLibrarySyncPath{}); err != nil {
+	if err := conn.AutoMigrate(&MediaServerConfig{}, &Account{}, &SyncPath{}, &SyncFile{}, &SyncRootEvidence{}, &Settings{}, &EmbyLibrarySyncPath{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := MigrateEmbyDeletionSchema(conn); err != nil {
 		t.Fatal(err)
 	}
 	f := &embyAutoSTRMFixture{
-		config:  EmbyConfig{MediaServerType: MediaServerEmby, Enabled: true, EmbyUrl: "https://emby.invalid", EmbyApiKey: "fixture", SyncEnabled: 1, SyncAllLibraries: 1, EnableDeleteNetdisk: 1},
+		config:  MediaServerConfig{MediaServerType: MediaServerEmby, Enabled: true, ServerURL: "https://emby.invalid", APIKey: "fixture", SyncEnabled: true, SyncAllLibraries: true, DeleteNetdiskEnabled: true},
 		account: Account{SourceType: SourceType115, UserId: "auto-owner"},
 		reopen:  func() { reopen() },
 	}
@@ -135,8 +135,8 @@ func testEmbyAutoSTRMExternalReferencePersistsWithoutLedger(t *testing.T, setup 
 			if err := ValidateEmbySTRMReference(t.Context(), &f.config, reference); err != nil {
 				t.Fatal("validation must check the frozen location without searching a replacement", err)
 			}
-			config := EmbyConfig{MediaServerType: MediaServerEmby}
-			if err := db.Db.First(&config).Error; err != nil || len(config.PathMappings) != 0 {
+			config := MediaServerConfig{MediaServerType: MediaServerEmby}
+			if err := db.Db.Where("media_server_type = ?", MediaServerEmby).First(&config).Error; err != nil || len(config.PathMappings) != 0 {
 				t.Fatal("automatic location changed manual mappings", err)
 			}
 		})
@@ -356,7 +356,7 @@ func TestEmbyAutoSTRMPreparationCannotBindChangedObjects(t *testing.T) {
 			case "root_generation":
 				f.root.CreatedAt++
 			case "account":
-				if err := db.Db.Model(&f.account).Update("user_id", "replacement").Error; err != nil {
+				if err := db.Db.Model(&f.account).Update("provider_user_id", "replacement").Error; err != nil {
 					t.Fatal(err)
 				}
 			case "content":
@@ -367,8 +367,8 @@ func TestEmbyAutoSTRMPreparationCannotBindChangedObjects(t *testing.T) {
 				}
 			case "new_ledger":
 				file := SyncFile{SyncPathId: f.root.ID, AccountId: f.account.ID, SourceType: SourceType115,
-					FileId: "new", PickCode: "external", Path: "movies/Show/Season 1", FileName: "episode.mkv",
-					LocalFilePath: f.local, Sha1: "known", MTime: 1, IsVideo: true}
+					FileId: "new", V115PickCode: "external", RemoteDirPath: "movies/Show/Season 1", FileName: "episode.mkv",
+					LocalFilePath: f.local, ContentSHA1: "known", ModifiedAt: 1, IsVideo: true}
 				if err := db.Db.Create(&file).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -582,7 +582,7 @@ func TestEmbyAutoSTRMManagedSamePathKeepsLegacyGeneration(t *testing.T) {
 	if len(files) != 1 || files[0].Reference != (EmbySTRMReference{}) {
 		t.Fatal("unchanged managed path no longer has its legacy representation")
 	}
-	if err := db.Db.Model(&SyncPath{}).Where("id = ?", file.SyncPathId).Update("enable_cron", true).Error; err != nil {
+	if err := db.Db.Model(&SyncPath{}).Where("id = ?", file.SyncPathId).Update("cron_enabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := ApplyEmbySnapshots(token, []EmbyItemSnapshot{snapshot}); err != nil {
@@ -607,7 +607,7 @@ func TestEmbyAutoSTRMManagedPreparationRejectsRootChanges(t *testing.T) {
 	if len(snapshot.cleanupFiles) != 1 || snapshot.cleanupFiles[0].Reference.AutoSyncPathID == 0 {
 		t.Fatal("managed reference was not prepared")
 	}
-	if err := db.Db.Model(&SyncPath{}).Where("id = ?", file.SyncPathId).Update("base_cid", "replacement").Error; err != nil {
+	if err := db.Db.Model(&SyncPath{}).Where("id = ?", file.SyncPathId).Update("remote_root_id", "replacement").Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := ApplyEmbySnapshots(token, []EmbyItemSnapshot{snapshot}); !errors.Is(err, ErrEmbySnapshotStale) {
@@ -619,7 +619,7 @@ func TestJellyfinManagedSTRMSourceRecovery(t *testing.T) {
 	for _, mode := range []string{"recovered", "explicit-many-roots", "same-path-many-roots", "native", "wrong-account", "wrong-code", "unmanaged", "mapping-conflict"} {
 		t.Run(mode, func(t *testing.T) {
 			f := setupEmbyAutoSTRMTest(t)
-			file := SyncFile{SyncPathId: f.root.ID, SourceType: f.account.SourceType, AccountId: f.account.ID, FileId: "video-id", ParentId: "season-root", PickCode: "external", IsVideo: true, Path: "movies/Show/Season 1", FileName: "episode.mkv", LocalFilePath: f.local}
+			file := SyncFile{SyncPathId: f.root.ID, SourceType: f.account.SourceType, AccountId: f.account.ID, FileId: "video-id", ParentId: "season-root", V115PickCode: "external", IsVideo: true, RemoteDirPath: "movies/Show/Season 1", FileName: "episode.mkv", LocalFilePath: f.local}
 			if mode != "unmanaged" {
 				if err := db.Db.Create(&file).Error; err != nil {
 					t.Fatal(err)
@@ -647,7 +647,7 @@ func TestJellyfinManagedSTRMSourceRecovery(t *testing.T) {
 				content = strings.ReplaceAll(content, "external", "other")
 			}
 			writeEmbyAutoSTRMTestFile(t, f.local, content)
-			collector := EmbyDirectoryEvidenceCollector{pathConfig: &EmbyConfig{MediaServerType: MediaServerJellyfin}}
+			collector := EmbyDirectoryEvidenceCollector{pathConfig: &MediaServerConfig{MediaServerType: MediaServerJellyfin}}
 			if mode == "explicit-many-roots" {
 				collector.pathConfig.PathMappings = []EmbyPathMapping{{EmbyRoot: "/emby", LocalRoot: f.root.GetFullLocalPath()}}
 			}
@@ -685,21 +685,17 @@ func TestJellyfinManagedSTRMRecoveryFailurePreservesBoundSnapshot(t *testing.T) 
 	for _, mode := range []string{"unreadable", "wrong-account", "wrong-code"} {
 		t.Run(mode, func(t *testing.T) {
 			f := setupEmbyAutoSTRMTest(t)
-			if err := db.Db.AutoMigrate(&JellyfinConfig{}); err != nil {
-				t.Fatal(err)
-			}
 			config := f.config
+			config.ID = 0
 			config.MediaServerType = MediaServerJellyfin
-			stored := JellyfinConfig(config)
-			if err := db.Db.Create(&stored).Error; err != nil {
+			if err := db.Db.Create(&config).Error; err != nil {
 				t.Fatal(err)
 			}
-			config = EmbyConfig(stored)
 			token, err := BeginEmbyIndexRead("jellyfin-server", &config)
 			if err != nil {
 				t.Fatal(err)
 			}
-			file := SyncFile{SyncPathId: f.root.ID, SourceType: f.account.SourceType, AccountId: f.account.ID, FileId: "video-id", ParentId: "season-root", PickCode: "external", IsVideo: true, Path: "movies/Show/Season 1", FileName: "episode.mkv", LocalFilePath: f.local}
+			file := SyncFile{SyncPathId: f.root.ID, SourceType: f.account.SourceType, AccountId: f.account.ID, FileId: "video-id", ParentId: "season-root", V115PickCode: "external", IsVideo: true, RemoteDirPath: "movies/Show/Season 1", FileName: "episode.mkv", LocalFilePath: f.local}
 			if err := db.Db.Create(&file).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -746,7 +742,7 @@ func TestJellyfinManagedSTRMRecoveryFailurePreservesBoundSnapshot(t *testing.T) 
 				t.Fatal(readErr)
 			}
 			var links int64
-			if readErr := db.Db.Model(&EmbyMediaSyncFile{}).Where("media_server_type = ? AND emby_item_id = ? AND sync_file_id = ?", MediaServerJellyfin, before.ItemId, file.ID).Count(&links).Error; readErr != nil {
+			if readErr := db.Db.Model(&EmbyMediaSyncFile{}).Where("media_server_type = ? AND item_id = ? AND sync_file_id = ?", MediaServerJellyfin, before.ItemId, file.ID).Count(&links).Error; readErr != nil {
 				t.Fatal(readErr)
 			}
 			if err == nil || after.PickCode != before.PickCode || after.MediaSourcePath != before.MediaSourcePath || after.SnapshotID != before.SnapshotID || after.Generation != before.Generation || links != 1 {

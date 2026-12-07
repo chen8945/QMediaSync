@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/helpers"
 
 	"github.com/gin-gonic/gin"
@@ -96,7 +97,37 @@ func originAllowed(c *gin.Context, rawOrigin string) bool {
 	if !helpers.IsRelease && originMatchesList(origin, defaultTrustedOrigins) {
 		return true
 	}
-	return originMatchesList(origin, helpers.GlobalConfig.TrustedOrigins)
+	return originMatchesList(origin, currentTrustedOrigins())
+}
+
+func currentTrustedOrigins() []string {
+	snap := configruntime.Current()
+	if snap.Generation > 0 {
+		return snap.AccessSecurity.TrustedOrigins
+	}
+	return helpers.GlobalConfig.TrustedOrigins
+}
+
+func currentNewAuthServer() string {
+	snap := configruntime.Current()
+	if snap.Generation > 0 && strings.TrimSpace(snap.Advanced.NewAuthServer) != "" {
+		return snap.Advanced.NewAuthServer
+	}
+	if strings.TrimSpace(helpers.GlobalConfig.NewAuthServer) != "" {
+		return helpers.GlobalConfig.NewAuthServer
+	}
+	return snap.Advanced.NewAuthServer
+}
+
+func currentBaiduPanAppID() string {
+	snap := configruntime.Current()
+	if snap.Generation > 0 && strings.TrimSpace(snap.Advanced.BaiduPanAppID) != "" {
+		return snap.Advanced.BaiduPanAppID
+	}
+	if strings.TrimSpace(helpers.GlobalConfig.BaiDuPanAppId) != "" {
+		return helpers.GlobalConfig.BaiDuPanAppId
+	}
+	return snap.Advanced.BaiduPanAppID
 }
 
 func requestOriginAllowed(c *gin.Context) bool {

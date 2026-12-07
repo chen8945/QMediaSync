@@ -32,13 +32,13 @@ func Test115CachedAndPreloadedDirectoriesHonorRegexOnlyExclusions(t *testing.T) 
 	var preloaded []pathQueueItem
 	for _, directory := range directories {
 		row := &models.SyncFile{
-			SyncPathId: syncPath.ID,
-			AccountId:  account.ID,
-			FileId:     directory.id,
-			FileType:   v115open.TypeDir,
-			FileName:   directory.name,
-			Path:       directory.path,
-			SourceType: models.SourceType115,
+			SyncPathId:    syncPath.ID,
+			AccountId:     account.ID,
+			FileId:        directory.id,
+			FileType:      v115open.TypeDir,
+			FileName:      directory.name,
+			RemoteDirPath: directory.path,
+			SourceType:    models.SourceType115,
 		}
 		if err := db.Db.Create(row).Error; err != nil {
 			t.Fatal(err)

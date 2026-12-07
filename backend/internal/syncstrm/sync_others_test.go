@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"qmediasync/internal/baidupan"
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
@@ -30,9 +31,15 @@ import (
 func setupStrmExclusionTestDB(t *testing.T) (*models.Account, *models.SyncPath) {
 	t.Helper()
 	originalDB, originalSettings := db.Db, models.SettingsGlobal
+	originalSnap := configruntime.Current()
 	originalLogger, original115Logger, originalConfigDir := helpers.AppLogger, helpers.V115Log, helpers.ConfigDir
 	t.Cleanup(func() {
 		db.Db, models.SettingsGlobal = originalDB, originalSettings
+		if originalSnap.Generation == 0 {
+			configruntime.Reset()
+		} else {
+			configruntime.Publish(originalSnap)
+		}
 		helpers.AppLogger, helpers.V115Log, helpers.ConfigDir = originalLogger, original115Logger, originalConfigDir
 	})
 	account, syncPath := setupStrmGenerationServiceTestDB(t)
@@ -70,6 +77,10 @@ func TestStartFileHonorsGlobalExclusions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			models.SettingsGlobal.ExcludeNameArr = tt.exact
 			models.SettingsGlobal.ExcludeNameRegexArr = tt.patterns
+			snap := configruntime.Current()
+			snap.StrmDefaults.ExcludeNames = tt.exact
+			snap.StrmDefaults.ExcludeNameRegex = tt.patterns
+			configruntime.Publish(snap)
 			file := &SyncFileCache{
 				FileId:     "file-excluded",
 				ParentId:   "parent-id",

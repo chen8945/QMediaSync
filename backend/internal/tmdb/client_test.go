@@ -565,3 +565,80 @@ func TestTMDBRetryAfterCappedAt60Seconds(t *testing.T) {
 		}
 	})
 }
+
+func TestTMDBSingleflightDetachedLoggerMutationHasNoRaceAndNilLoggerSafe(t *testing.T) {
+	oldLogger := helpers.TMDBLog
+	t.Cleanup(func() { helpers.TMDBLog = oldLogger })
+
+	synctest.Test(t, func(t *testing.T) {
+		helpers.TMDBLog = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var attempts atomic.Int32
+
+		client, err := NewClient("sf-key", "", "https://tmdb.invalid", "zh-CN", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		client.rateLimiter = nil
+		client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if attempts.Add(1) == 1 {
+				close(entered)
+				<-release
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"status_message":"busy"}`)),
+					Request:    r,
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"status_message":"denied"}`)),
+				Request:    r,
+			}, nil
+		}))
+
+		leaderCtx, cancelLeader := context.WithCancel(t.Context())
+		defer cancelLeader()
+		leaderErrCh := make(chan error, 1)
+		go func() {
+			_, err := client.GetMovieDetail(leaderCtx, 888, "zh-CN")
+			leaderErrCh <- err
+		}()
+
+		<-entered
+
+		waiterDone := make(chan error, 1)
+		go func() {
+			_, err := client.GetMovieDetail(t.Context(), 888, "zh-CN")
+			waiterDone <- err
+		}()
+		synctest.Wait()
+
+		cancelLeader()
+		if err := <-leaderErrCh; !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled leader got %v, want context.Canceled", err)
+		}
+
+		// 释放单飞请求后立即并发改写全局 TMDBLog，确保已脱离调用方的 singleflight 协程
+		// 只使用调用时捕获的 logger（触发 Infof、Warnf、Errorf 均无竞争）。
+		close(release)
+		helpers.TMDBLog = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+		helpers.TMDBLog = nil
+
+		if err := <-waiterDone; err == nil {
+			t.Fatal("expected waiter to receive 401 error after 503 retry")
+		}
+		if attempts.Load() != 2 {
+			t.Fatalf("attempts = %d, want 2", attempts.Load())
+		}
+
+		if _, err := client.GetMovieDetail(t.Context(), 889, "zh-CN"); err == nil {
+			t.Fatal("expected 401 error with nil TMDBLog")
+		}
+	})
+}

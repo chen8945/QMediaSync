@@ -43,7 +43,7 @@ func runnableDownloadTaskQuery(query *gorm.DB) *gorm.DB {
 			query.AddError(err)
 			return query
 		}
-		if config.Enabled && config.EmbyUrl != "" && config.EmbyApiKey != "" {
+		if config.Enabled && config.ServerURL != "" && config.APIKey != "" {
 			enabled = append(enabled, DownloadSource(kind+"_media"))
 		}
 	}
@@ -51,12 +51,12 @@ func runnableDownloadTaskQuery(query *gorm.DB) *gorm.DB {
 }
 
 // AddDownloadTaskFromMediaLibrary 保存可证明的原服务器身份，执行时再核验本端当前连接。
-func AddDownloadTaskFromMediaLibrary(config *EmbyConfig, serverID, itemID, itemName string) error {
+func AddDownloadTaskFromMediaLibrary(config *MediaServerConfig, serverID, itemID, itemName string) error {
 	return AddDownloadTaskFromMediaLibraryContext(context.Background(), config, serverID, itemID, itemName)
 }
 
 // AddDownloadTaskFromMediaLibraryContext 支持取消上下文地创建媒体信息提取下载任务。
-func AddDownloadTaskFromMediaLibraryContext(ctx context.Context, config *EmbyConfig, serverID, itemID, itemName string) error {
+func AddDownloadTaskFromMediaLibraryContext(ctx context.Context, config *MediaServerConfig, serverID, itemID, itemName string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -76,20 +76,20 @@ func AddDownloadTaskFromMediaLibraryContext(ctx context.Context, config *EmbyCon
 		return errors.New("媒体提取任务缺少服务器或条目身份")
 	}
 	var current struct {
-		Enabled bool
-		URL     string
-		APIKey  string
+		Enabled   bool   `gorm:"column:enabled"`
+		ServerURL string `gorm:"column:server_url"`
+		APIKey    string `gorm:"column:api_key"`
 	}
-	kind := string(config.MediaServerType)
-	if err := db.Db.WithContext(ctx).Table(mediaLibraryConfigTable(config.MediaServerType)).
-		Select("enabled, " + kind + "_url AS url, " + kind + "_api_key AS api_key").
-		Order("id ASC").Take(&current).Error; err != nil {
+	if err := db.Db.WithContext(ctx).Model(&MediaServerConfig{}).
+		Select("enabled, server_url, api_key").
+		Where("media_server_type = ?", config.MediaServerType).
+		Take(&current).Error; err != nil {
 		return err
 	}
 	if !current.Enabled {
 		return errMediaLibraryDownloadDisabled
 	}
-	if current.URL != config.EmbyUrl || current.APIKey != config.EmbyApiKey {
+	if current.ServerURL != config.ServerURL || current.APIKey != config.APIKey {
 		return errors.New("媒体库连接在提取扫描期间发生变化")
 	}
 	if err := ctx.Err(); err != nil {
@@ -97,7 +97,7 @@ func AddDownloadTaskFromMediaLibraryContext(ctx context.Context, config *EmbyCon
 	}
 	task := &DbDownloadTask{
 		Source: DownloadSource(config.MediaServerType + "_media"), SourceType: SourceType(config.MediaServerType + "_media"),
-		MediaServerID: serverID, EmbyItemId: itemID, FileName: itemName, Status: DownloadStatusPending,
+		MediaServerID: serverID, MediaServerItemId: itemID, FileName: itemName, Status: DownloadStatusPending,
 	}
 	if existing := findActiveDownloadTaskByDeduplicationKeys(task); existing != nil {
 		return activeDownloadTaskExistsError(existing)
@@ -110,7 +110,7 @@ func AddDownloadTaskFromMediaLibraryContext(ctx context.Context, config *EmbyCon
 	return nil
 }
 
-func authorizeMediaLibraryDownload(ctx context.Context, task *DbDownloadTask) (*EmbyConfig, *embyclientrestgo.Client, string, error) {
+func authorizeMediaLibraryDownload(ctx context.Context, task *DbDownloadTask) (*MediaServerConfig, *embyclientrestgo.Client, string, error) {
 	kind, err := mediaLibraryDownloadKind(task)
 	if err != nil {
 		return nil, nil, "", err
@@ -122,7 +122,7 @@ func authorizeMediaLibraryDownload(ctx context.Context, task *DbDownloadTask) (*
 	if !config.Enabled {
 		return nil, nil, "", errMediaLibraryDownloadDisabled
 	}
-	if config.EmbyUrl == "" || config.EmbyApiKey == "" || task.EmbyItemId == "" {
+	if config.ServerURL == "" || config.APIKey == "" || task.MediaServerItemId == "" {
 		return nil, nil, "", errors.New("媒体提取任务或连接不完整")
 	}
 	client := config.Client()
@@ -150,7 +150,7 @@ func authorizeMediaLibraryDownload(ctx context.Context, task *DbDownloadTask) (*
 	return nil, nil, "", errors.New("没有可访问全部媒体库且允许播放的提取用户")
 }
 
-func validateLegacyMediaDownload(task *DbDownloadTask, config *EmbyConfig) error {
+func validateLegacyMediaDownload(task *DbDownloadTask, config *MediaServerConfig) error {
 	if config.MediaServerType != MediaServerEmby {
 		return errors.New("旧提取任务没有可证明的原服务器身份")
 	}
@@ -158,9 +158,9 @@ func validateLegacyMediaDownload(task *DbDownloadTask, config *EmbyConfig) error
 	if err != nil {
 		return errors.New("旧媒体提取地址无效")
 	}
-	base, err := url.Parse(strings.TrimRight(config.EmbyUrl, "/"))
+	base, err := url.Parse(strings.TrimRight(config.ServerURL, "/"))
 	if err != nil || address.User != nil || address.Fragment != "" || address.Scheme != base.Scheme || address.Host != base.Host ||
-		address.Path != base.Path+"/emby/Items/"+task.EmbyItemId+"/PlaybackInfo" || address.Query().Get("api_key") != config.EmbyApiKey {
+		address.Path != base.Path+"/emby/Items/"+task.MediaServerItemId+"/PlaybackInfo" || address.Query().Get("api_key") != config.APIKey {
 		return errors.New("旧提取任务无法核对原连接，不能替换地址或凭据")
 	}
 	return nil
@@ -181,22 +181,23 @@ func (task *DbDownloadTask) downloadMediaLibraryInfo(parent context.Context) {
 	}
 	if err == nil {
 		var item *embyclientrestgo.BaseItemDtoV2
-		item, err = client.GetItemDetailByUserContext(ctx, task.EmbyItemId, userID)
+		item, err = client.GetItemDetailByUserContext(ctx, task.MediaServerItemId, userID)
 		if err == nil {
 			var current struct {
-				Enabled bool
-				URL     string
-				APIKey  string
+				Enabled   bool   `gorm:"column:enabled"`
+				ServerURL string `gorm:"column:server_url"`
+				APIKey    string `gorm:"column:api_key"`
 			}
-			kind := string(config.MediaServerType)
-			readErr := db.Db.WithContext(ctx).Table(mediaLibraryConfigTable(config.MediaServerType)).
-				Select("enabled, " + kind + "_url AS url, " + kind + "_api_key AS api_key").Order("id ASC").Take(&current).Error
+			readErr := db.Db.WithContext(ctx).Model(&MediaServerConfig{}).
+				Select("enabled, server_url, api_key").
+				Where("media_server_type = ?", config.MediaServerType).
+				Take(&current).Error
 			if readErr != nil {
 				err = readErr
 			} else if !current.Enabled {
 				task.keepMediaLibraryDownloadPending()
 				return
-			} else if current.URL != config.EmbyUrl || current.APIKey != config.EmbyApiKey {
+			} else if current.ServerURL != config.ServerURL || current.APIKey != config.APIKey {
 				err = errors.New("媒体库连接在提取期间发生变化")
 			} else {
 				task.Downloading()
@@ -220,7 +221,7 @@ func (task *DbDownloadTask) keepMediaLibraryDownloadPending() {
 	// 关闭期间保留待办，重新启用后领取，不消耗失败重试。
 	task.Status = DownloadStatusPending
 	task.StartTime = 0
-	if err := db.Db.Model(task).Updates(map[string]any{"status": DownloadStatusPending, "start_time": 0}).Error; err != nil {
+	if err := db.Db.Model(task).Updates(map[string]any{"status": DownloadStatusPending, "started_at": 0}).Error; err != nil {
 		helpers.AppLogger.Errorf("保留媒体提取待办失败：%v", err)
 		return
 	}

@@ -17,12 +17,12 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/robfig/cron/v3"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/backup"
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
@@ -37,7 +37,7 @@ func TestUpdateBackupConfigRemovesDisabledSchedule(t *testing.T) {
 	helpers.ConfigDir = t.TempDir()
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	models.GlobalBackupService, synccron.GlobalCron = nil, nil
-	models.SettingsGlobal = &models.Settings{Cron: "0 * * * *"}
+	models.SettingsGlobal = &models.Settings{SettingStrm: models.SettingStrm{Cron: "0 * * * *"}}
 	t.Cleanup(func() {
 		if synccron.GlobalCron != nil {
 			<-synccron.GlobalCron.Stop().Done()

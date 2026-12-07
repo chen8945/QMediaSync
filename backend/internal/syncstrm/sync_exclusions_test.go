@@ -248,7 +248,7 @@ func TestSyncExclusionsPreserveLocalSTRMName(t *testing.T) {
 					t.Fatal(err)
 				}
 				for i := range rows {
-					rows[i].Path = "Media/Extras/Movies"
+					rows[i].RemoteDirPath = "Media/Extras/Movies"
 					rows[i].LocalFilePath = filepath.ToSlash(filepath.Join(s.TargetPath, "Media", "Extras／Movies", filepath.Base(rows[i].LocalFilePath)))
 				}
 			}
@@ -385,7 +385,7 @@ func TestSyncExclusionsProtectBeforeGeneration(t *testing.T) {
 		}
 		if err := db.Db.Model(sp).Updates(map[string]any{
 			"source_type": models.SourceTypeLocal, "account_id": 0, "remote_path": source, "local_path": target,
-			"custom_config": true, "exclude_name": `["movie.mkv"]`, "video_ext": `[".mkv", ".mp4"]`,
+			"custom_config": true, "exclude_names_json": `["movie.mkv"]`, "video_exts_json": `[".mkv", ".mp4"]`,
 		}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -491,9 +491,12 @@ func TestSyncExclusionsPreparationQueries(t *testing.T) {
 
 func exclusionTestFile(s *SyncStrm, id, parent, name string, video bool) models.SyncFile {
 	row := models.SyncFile{SyncPathId: s.SyncPathId, AccountId: s.Account.ID, SourceType: s.Account.SourceType,
-		FileId: id, FileName: name, ParentId: "parent", Path: parent, FileType: v115open.TypeFile,
-		IsVideo: video, IsMeta: !video, MTime: 1, PickCode: id}
-	if s.Account.SourceType != models.SourceType115 {
+		FileId: id, FileName: name, ParentId: "parent", RemoteDirPath: parent, FileType: v115open.TypeFile,
+		IsVideo: video, IsMeta: !video, ModifiedAt: 1}
+	if s.Account.SourceType == models.SourceType115 {
+		row.RemoteObjectId = id
+		row.V115PickCode = id
+	} else {
 		row.ParentId, row.FileId = parent, filepath.Join(parent, name)
 	}
 	row.LocalFilePath = s.MakeFullLocalPath(&row)

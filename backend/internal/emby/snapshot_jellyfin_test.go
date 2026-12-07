@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
@@ -297,8 +297,9 @@ func TestJellyfinSyncPersistsGUIDLinksAndPreservesFailedRun(t *testing.T) {
 	t.Cleanup(server.Close)
 	// 映射的 QMediaSync 可访问根是本机绝对路径，需按平台补齐盘符；Emby 侧根保持原格式。
 	localRoot := testfs.LocalPath("/local")
-	config := models.JellyfinConfig{MediaServerType: models.MediaServerJellyfin,
-		EmbyUrl: server.URL, EmbyApiKey: "fixture", SyncEnabled: 1, Enabled: true, SyncAllLibraries: 1, LastSavedCursorAt: 100,
+	config := models.MediaServerConfig{
+		MediaServerType: models.MediaServerJellyfin,
+		ServerURL:       server.URL, APIKey: "fixture", SyncEnabled: true, Enabled: true, SyncAllLibraries: true, LastSavedCursorAt: 100,
 		PathMappingsJSON: fmt.Sprintf(`[{"emby_root":"/jellyfin","local_root":%q}]`, localRoot),
 	}
 	if err := conn.Create(&config).Error; err != nil {
@@ -306,12 +307,12 @@ func TestJellyfinSyncPersistsGUIDLinksAndPreservesFailedRun(t *testing.T) {
 	}
 	files := make(map[string]uint)
 	for _, id := range []string{jellyfinVersionA, jellyfinVersionB, jellyfinPart} {
-		file := models.SyncFile{PickCode: id, SyncPathId: 1, LocalFilePath: filepath.Join(localRoot, id+".strm")}
+		file := models.SyncFile{SourceType: models.SourceType115, V115PickCode: id, SyncPathId: 1, LocalFilePath: filepath.Join(localRoot, id+".strm")}
 		if err := conn.Create(&file).Error; err != nil {
 			t.Fatal(err)
 		}
 		files[id] = file.ID
-		if err := conn.Create(&models.SyncFile{PickCode: id, SyncPathId: 1, LocalFilePath: filepath.Join(testfs.LocalPath("/other"), id+".strm")}).Error; err != nil {
+		if err := conn.Create(&models.SyncFile{SourceType: models.SourceType115, V115PickCode: id, SyncPathId: 1, LocalFilePath: filepath.Join(testfs.LocalPath("/other"), id+".strm")}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -320,7 +321,7 @@ func TestJellyfinSyncPersistsGUIDLinksAndPreservesFailedRun(t *testing.T) {
 		sync func() (int, error)
 	}{{"full", func() (int, error) { return PerformMediaLibrarySync(models.MediaServerJellyfin) }}, {"incremental", func() (int, error) { return PerformMediaLibraryIncrementalSync(models.MediaServerJellyfin) }}, {"repeat_full", func() (int, error) { return PerformMediaLibrarySync(models.MediaServerJellyfin) }}} {
 		t.Run(run.name, func(t *testing.T) {
-			var before models.JellyfinConfig
+			var before models.MediaServerConfig
 			if err := conn.First(&before).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -344,7 +345,7 @@ func TestJellyfinSyncPersistsGUIDLinksAndPreservesFailedRun(t *testing.T) {
 			if query.Get("MinDateLastSaved") != wantMinDate || query.Get("SortBy") != "DateCreated,SortName" {
 				t.Fatalf("Jellyfin scan query = %v, want MinDateLastSaved=%q with supported sorting", query, wantMinDate)
 			}
-			var after models.JellyfinConfig
+			var after models.MediaServerConfig
 			if err := conn.First(&after).Error; err != nil || after.LastSavedCursorAt < startedAt || after.LastSavedCursorAt > time.Now().Unix() {
 				t.Fatalf("success cursor outside scan-start window: %+v error=%v", after, err)
 			}
@@ -376,7 +377,7 @@ func TestJellyfinSyncPersistsGUIDLinksAndPreservesFailedRun(t *testing.T) {
 	if err := conn.Where("media_server_type = ? AND item_id = ?", models.MediaServerJellyfin, jellyfinPart).First(&syncedPart).Error; err != nil || syncedPart.PartOfItemID != jellyfinVersionA || syncedPart.LibraryId != jellyfinLibrary {
 		t.Fatalf("hidden part lost verified parent/library: %+v err=%v", syncedPart, err)
 	}
-	var before models.JellyfinConfig
+	var before models.MediaServerConfig
 	if err := conn.First(&before).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +398,7 @@ func TestJellyfinSyncPersistsGUIDLinksAndPreservesFailedRun(t *testing.T) {
 				if _, err := run.sync(); err == nil {
 					t.Fatal("incomplete Jellyfin scan reported success")
 				}
-				var after models.JellyfinConfig
+				var after models.MediaServerConfig
 				if err := conn.First(&after).Error; err != nil || after.LastSavedCursorAt != before.LastSavedCursorAt || after.LastFullSyncAt != before.LastFullSyncAt || after.LastError == "" {
 					t.Fatalf("failure advanced success state: %+v error=%v", after, err)
 				}

@@ -27,6 +27,10 @@ type EmbyObservedEvidenceIndex struct {
 	SeriesID        string          `json:"series_id" gorm:"index:idx_emby_observed_series,priority:3"`
 }
 
+func (*EmbyObservedEvidenceIndex) TableName() string {
+	return "media_server_observed_evidence_indices"
+}
+
 func embyObservedEvidenceItem(evidence EmbyItemEvidence, serverID, serverConfigKey string) (EmbyMediaItem, error) {
 	var item EmbyMediaItem
 	if evidence.ID == 0 || evidence.ServerID != serverID || evidence.ServerConfigKey != serverConfigKey {
@@ -158,8 +162,8 @@ func embyObservationScopeID(item EmbyMediaItem, itemType string) string {
 }
 
 func embyObservedIndexQuery(tx *gorm.DB, record EmbyWebhookRecord) *gorm.DB {
-	return tx.Model(&EmbyObservedEvidenceIndex{}).Table("emby_observed_evidence_indices AS o").
-		Joins("JOIN emby_webhook_records AS r ON r.media_server_type = o.media_server_type AND r.id = o.record_id AND r.server_id = o.server_id AND r.server_config_key = o.server_config_key").
+	return tx.Model(&EmbyObservedEvidenceIndex{}).Table("media_server_observed_evidence_indices AS o").
+		Joins("JOIN media_server_webhook_records AS r ON r.media_server_type = o.media_server_type AND r.id = o.record_id AND r.server_id = o.server_id AND r.server_config_key = o.server_config_key").
 		Where("o.media_server_type = ? AND o.server_id = ? AND o.server_config_key = ? AND r.observed_at > 0 AND r.observation_json <> ''", record.MediaServerType, record.ServerID, record.ServerConfigKey)
 }
 

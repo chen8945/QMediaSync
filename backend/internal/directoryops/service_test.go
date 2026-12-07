@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 )
 
 func operationTestDB(t *testing.T) *gorm.DB {

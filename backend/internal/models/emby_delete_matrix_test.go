@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/testfs"
 	v115open "qmediasync/internal/v115/openapi"
@@ -29,7 +29,7 @@ type deletionMatrixVideo struct {
 
 type deletionMatrix struct {
 	snapshots []EmbyItemSnapshot
-	config    *EmbyConfig
+	config    *MediaServerConfig
 	token     EmbyIndexToken
 	roots     map[uint]SyncPath
 	files     map[string]SyncFile
@@ -56,11 +56,11 @@ func setupDeletionMatrix(t *testing.T, videos []deletionMatrixVideo) *deletionMa
 		db.Db, helpers.AppLogger = previousDB, previousLogger
 		_ = sqlDB.Close()
 	})
-	if err := conn.AutoMigrate(&EmbyConfig{}, &EmbyLibrarySyncPath{}, &EmbyMediaItem{}, &EmbyMediaSyncFile{}, &EmbyIndexState{}, &EmbyItemState{}, &EmbyItemEvidence{}, &EmbyItemMembership{}, &SyncFile{}, &SyncPath{}, &Account{}); err != nil {
+	if err := conn.AutoMigrate(&MediaServerConfig{}, &EmbyLibrarySyncPath{}, &EmbyMediaItem{}, &EmbyMediaSyncFile{}, &EmbyIndexState{}, &EmbyItemState{}, &EmbyItemEvidence{}, &EmbyItemMembership{}, &SyncFile{}, &SyncPath{}, &Account{}); err != nil {
 		t.Fatal(err)
 	}
 	matrix := &deletionMatrix{
-		config: &EmbyConfig{MediaServerType: MediaServerEmby, Enabled: true, EmbyUrl: "http://emby.invalid", EmbyApiKey: "offline-test", SyncEnabled: 1, SyncAllLibraries: 1, EnableDeleteNetdisk: 1},
+		config: &MediaServerConfig{MediaServerType: MediaServerEmby, Enabled: true, ServerURL: "http://emby.invalid", APIKey: "offline-test", SyncEnabled: true, SyncAllLibraries: true, DeleteNetdiskEnabled: true},
 		roots:  map[uint]SyncPath{}, files: map[string]SyncFile{}, remote: map[string]EmbyRemoteFile{}, fail: map[string]bool{},
 	}
 	if err := conn.Create(matrix.config).Error; err != nil {
@@ -105,7 +105,7 @@ func setupDeletionMatrix(t *testing.T, videos []deletionMatrixVideo) *deletionMa
 		matrix.files[video.id] = file
 		item := EmbyMediaItem{
 			BaseModel: BaseModel{ID: video.localID}, ItemId: video.id, Type: video.kind, Name: "shared-title",
-			Path: file.LocalFilePath, PickCode: file.PickCode, LibraryId: "library", SeasonId: video.season, SeriesId: video.series,
+			Path: file.LocalFilePath, PickCode: file.V115PickCode, LibraryId: "library", SeasonId: video.season, SeriesId: video.series,
 			PartOfItemID: video.parent, VersionOfItemID: video.version, DateCreated: "2026-10-01T00:00:00Z",
 		}
 		for _, candidate := range videos {
@@ -116,7 +116,7 @@ func setupDeletionMatrix(t *testing.T, videos []deletionMatrixVideo) *deletionMa
 		if item.PartCount != 0 {
 			item.PartCount++
 		}
-		source := EmbySnapshotSource{ID: "source-" + video.id, ItemID: video.id, Path: "http://qms.test/stream?pickcode=" + file.PickCode, PickCode: file.PickCode}
+		source := EmbySnapshotSource{ID: "source-" + video.id, ItemID: video.id, Path: "http://qms.test/stream?pickcode=" + file.V115PickCode, PickCode: file.V115PickCode}
 		item.MediaSourcePath = source.Path
 		snapshots = append(snapshots, EmbyItemSnapshot{Item: item, Sources: []EmbySnapshotSource{source}, MembersComplete: video.kind != "Video"})
 	}
@@ -149,8 +149,8 @@ func (matrix *deletionMatrix) addFile(t *testing.T, account uint, id, directory,
 	file := SyncFile{
 		SourceType: SourceType115, AccountId: account, SyncPathId: root.ID, FileId: id,
 		ParentId: "parent-" + directory, FileName: name, FileType: v115open.TypeFile, FileSize: 100,
-		PickCode: "pick-" + id, Path: directory, LocalFilePath: filepath.Join(root.GetFullLocalPath(), relative, localName),
-		Sha1: "hash-" + id, MTime: 1234, IsVideo: video, IsMeta: meta,
+		V115PickCode: "pick-" + id, RemoteDirPath: directory, LocalFilePath: filepath.Join(root.GetFullLocalPath(), relative, localName),
+		ContentSHA1: "hash-" + id, ModifiedAt: 1234, IsVideo: video, IsMeta: meta,
 	}
 	if isDir {
 		file.FileType = v115open.TypeDir
@@ -159,8 +159,8 @@ func (matrix *deletionMatrix) addFile(t *testing.T, account uint, id, directory,
 		t.Fatal(err)
 	}
 	matrix.remote[deletionMatrixKey(account, id)] = EmbyRemoteFile{
-		FileID: id, ParentID: file.ParentId, FileName: name, Path: directory, PickCode: file.PickCode,
-		SHA1: file.Sha1, FileSize: file.FileSize, MTime: file.MTime, FileCreatedAt: file.CreatedAt, IsDir: isDir,
+		FileID: id, ParentID: file.ParentId, FileName: name, Path: directory, PickCode: file.V115PickCode,
+		SHA1: file.ContentSHA1, FileSize: file.FileSize, MTime: file.ModifiedAt, FileCreatedAt: file.CreatedAt, IsDir: isDir,
 	}
 	return file
 }
@@ -570,7 +570,7 @@ func assertDeletionMatrixOwner(t *testing.T, id string, exists bool) {
 	if err := db.Db.Model(&EmbyMediaItem{}).Where("item_id = ?", id).Count(&items).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Model(&EmbyMediaSyncFile{}).Where("emby_item_id = ?", id).Count(&links).Error; err != nil {
+	if err := db.Db.Model(&EmbyMediaSyncFile{}).Where("item_id = ?", id).Count(&links).Error; err != nil {
 		t.Fatal(err)
 	}
 	want := int64(0)
@@ -616,7 +616,7 @@ func TestEmbyDeletionMatrixEpisodePart2CanReindex(t *testing.T) {
 	}
 	snapshot := EmbyItemSnapshot{
 		Item:            EmbyMediaItem{ItemId: "203", Type: "Episode", Path: file.LocalFilePath, LibraryId: "library", SeasonId: "900", SeriesId: "800"},
-		Sources:         []EmbySnapshotSource{{ID: "source-203", ItemID: "203", Path: "http://qms.test/stream?pickcode=" + file.PickCode, PickCode: file.PickCode}},
+		Sources:         []EmbySnapshotSource{{ID: "source-203", ItemID: "203", Path: "http://qms.test/stream?pickcode=" + file.V115PickCode, PickCode: file.V115PickCode}},
 		MembersComplete: true,
 	}
 	if err := ApplyEmbySnapshots(fresh, []EmbyItemSnapshot{snapshot}); err != nil {
@@ -624,7 +624,7 @@ func TestEmbyDeletionMatrixEpisodePart2CanReindex(t *testing.T) {
 	}
 	assertDeletionMatrixOwner(t, "203", true)
 	var link EmbyMediaSyncFile
-	if err := db.Db.Where("emby_item_id = ?", 203).First(&link).Error; err != nil || link.SyncFileId != file.ID {
+	if err := db.Db.Where("item_id = ?", "203").First(&link).Error; err != nil || link.SyncFileId != file.ID {
 		t.Fatalf("new part2 identity did not retain its physical file: %+v error=%v", link, err)
 	}
 }

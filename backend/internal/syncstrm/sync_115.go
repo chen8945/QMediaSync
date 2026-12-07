@@ -152,19 +152,19 @@ func (s *SyncStrm) GetExistsPath() (int64, error) {
 	invalid := make(map[string]bool)
 	var rows []models.SyncFile
 	err := db.Db.WithContext(s.Context).
-		Select("id", "file_id", "parent_id", "path", "file_name", "m_time").
+		Select("id", "file_id", "parent_id", "remote_dir_path", "file_name", "modified_at").
 		Where("file_type = ? AND sync_path_id = ? AND account_id = ? AND source_type = ?",
 			v115open.TypeDir, s.SyncPathId, s.Account.ID, models.SourceType115).
 		FindInBatches(&rows, 256, func(_ *gorm.DB, _ int) error {
 			for _, row := range rows {
-				fullPath := helpers.Join115RemotePath(row.Path, row.FileName)
+				fullPath := helpers.Join115RemotePath(row.RemoteDirPath, row.FileName)
 				if row.FileId == "" || !valid115FileName(row.FileName) || !strmRemotePathWithin(fullPath, s.SourcePath) {
 					invalid[row.FileId] = true
 					continue
 				}
 
-				fact := verified115Path{path: strings.TrimPrefix(fullPath, "/"), name: row.FileName, parentPath: row.Path, parentID: row.ParentId,
-					within: true, root: row.FileId == s.SourcePathId, mtime: row.MTime}
+				fact := verified115Path{path: strings.TrimPrefix(fullPath, "/"), name: row.FileName, parentPath: row.RemoteDirPath, parentID: row.ParentId,
+					within: true, root: row.FileId == s.SourcePathId, mtime: row.ModifiedAt}
 				if old, ok := facts[row.FileId]; ok && (old.path != fact.path || old.parentID != fact.parentID) {
 					invalid[row.FileId] = true
 				}

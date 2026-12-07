@@ -134,10 +134,10 @@ func TestAppStopCancelsGlobalCronMediaLibrarySyncAndManualTasks(t *testing.T) {
 	if err := models.MigrateEmbyDeletionSchema(db.Db); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.AutoMigrate(&models.EmbyConfig{}, &models.JellyfinConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}, &models.SyncPath{}, &models.Account{}, &models.Media{}, &models.ScrapePath{}, &models.SyncRootEvidence{}, &models.DbDownloadTask{}, &models.BackupConfig{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}, &models.SyncPath{}, &models.Account{}, &models.Media{}, &models.ScrapePath{}, &models.SyncRootEvidence{}, &models.DbDownloadTask{}, &models.BackupConfig{}); err != nil {
 		t.Fatal(err)
 	}
-	models.SettingsGlobal = &models.Settings{Cron: "0 * * * *"}
+	models.SettingsGlobal = &models.Settings{SettingStrm: models.SettingStrm{Cron: "0 * * * *"}}
 	if err := db.Db.Create(&models.BackupConfig{}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -188,11 +188,11 @@ func TestAppStopCancelsGlobalCronMediaLibrarySyncAndManualTasks(t *testing.T) {
 	defer jellyfinServer.Close()
 
 	// 使用不与 InitCron 其他内置任务重叠的表达式定位 Emby 定时条目。
-	embyCfg := models.EmbyConfig{MediaServerType: models.MediaServerEmby, Enabled: true, SyncEnabled: 1, EmbyUrl: embyServer.URL, EmbyApiKey: "k1", SyncCron: "37 4 * * *"}
+	embyCfg := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, SyncEnabled: true, SyncAllLibraries: true, ServerURL: embyServer.URL, APIKey: "k1", SyncCron: "37 4 * * *"}
 	if err := db.Db.Create(&embyCfg).Error; err != nil {
 		t.Fatal(err)
 	}
-	jfCfg := models.JellyfinConfig{MediaServerType: models.MediaServerJellyfin, Enabled: true, SyncEnabled: 0, EmbyUrl: jellyfinServer.URL, EmbyApiKey: "k2", SyncCron: "38 4 * * *"}
+	jfCfg := models.MediaServerConfig{MediaServerType: models.MediaServerJellyfin, Enabled: true, SyncEnabled: false, ServerURL: jellyfinServer.URL, APIKey: "k2", SyncCron: "38 4 * * *"}
 	if err := db.Db.Create(&jfCfg).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestAppStopCancelsGlobalCronMediaLibrarySyncAndManualTasks(t *testing.T) {
 		triggerOnce.Do(func() { embyEntry.Job.Run() })
 	}))
 
-	if err := db.Db.Model(&models.JellyfinConfig{}).Where("id > 0").Update("sync_enabled", 1).Error; err != nil {
+	if err := db.Db.Model(&models.MediaServerConfig{}).Where("media_server_type = ?", models.MediaServerJellyfin).Update("sync_enabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := emby.StartManualMediaLibrarySync(models.MediaServerJellyfin); err != nil {

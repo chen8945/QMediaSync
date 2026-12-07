@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/emby"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
@@ -36,6 +37,16 @@ func logSettingResponse(logConfig helpers.ConfigLog) LogSettingResponse {
 
 // GetLogSetting 获取日志设置。
 func GetLogSetting(c *gin.Context) {
+	if snap := configruntime.Current(); snap.Generation > 0 {
+		httpapi.Success(c, http.StatusOK, LogSettingResponse{
+			Level:      snap.LogPolicy.Level,
+			Levels:     helpers.LogLevelNames(),
+			MaxSizeMB:  snap.LogPolicy.MaxSizeMB,
+			MaxBackups: snap.LogPolicy.MaxBackups,
+			MaxAgeDays: snap.LogPolicy.MaxAgeDays,
+		}, "获取日志设置成功")
+		return
+	}
 	httpapi.Success(c, http.StatusOK, logSettingResponse(helpers.LogConfigSnapshot()), "获取日志设置成功")
 }
 
@@ -51,7 +62,7 @@ func UpdateLogSetting(c *gin.Context) {
 		return
 	}
 	level, _ := helpers.ParseLogLevel(req.Level)
-	saved, err := helpers.UpdateLogSetting(helpers.LogSettingPatch{Level: level, MaxSizeMB: req.MaxSizeMB, MaxBackups: req.MaxBackups, MaxAgeDays: req.MaxAgeDays})
+	saved, err := models.UpdateLogSettingPatchInDB(c.Request.Context(), helpers.LogSettingPatch{Level: level, MaxSizeMB: req.MaxSizeMB, MaxBackups: req.MaxBackups, MaxAgeDays: req.MaxAgeDays})
 	if err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "保存日志设置失败", Cause: err})
 		return

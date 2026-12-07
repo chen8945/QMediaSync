@@ -84,15 +84,15 @@ func setupEmbySnapshotPostgres(t *testing.T) (*gorm.DB, string) {
 	return conn, schema
 }
 
-func seedEmbyPostgresSnapshot(t *testing.T, conn *gorm.DB) (*EmbyConfig, EmbyIndexToken, EmbyItemSnapshot) {
+func seedEmbyPostgresSnapshot(t *testing.T, conn *gorm.DB) (*MediaServerConfig, EmbyIndexToken, EmbyItemSnapshot) {
 	t.Helper()
-	if err := conn.AutoMigrate(&EmbyConfig{}, &Account{}, &SyncPath{}, &SyncFile{}, &EmbyLibrarySyncPath{}); err != nil {
+	if err := conn.AutoMigrate(&MediaServerConfig{}, &Account{}, &SyncPath{}, &SyncFile{}, &EmbyLibrarySyncPath{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := MigrateEmbyDeletionSchema(conn); err != nil {
 		t.Fatal(err)
 	}
-	config := &EmbyConfig{MediaServerType: MediaServerEmby, Enabled: true, EmbyUrl: "http://emby.invalid", EmbyApiKey: "isolated-test-key", SyncEnabled: 1}
+	config := &MediaServerConfig{MediaServerType: MediaServerEmby, Enabled: true, ServerURL: "http://emby.invalid", APIKey: "isolated-test-key", SyncEnabled: true}
 	account := Account{SourceType: SourceType115, UserId: "isolated-user"}
 	if err := conn.Create(config).Error; err != nil {
 		t.Fatal(err)
@@ -104,7 +104,7 @@ func seedEmbyPostgresSnapshot(t *testing.T, conn *gorm.DB) (*EmbyConfig, EmbyInd
 	if err := conn.Create(&root).Error; err != nil {
 		t.Fatal(err)
 	}
-	file := SyncFile{SourceType: SourceType115, AccountId: account.ID, SyncPathId: root.ID, FileId: "video-1", ParentId: "root", FileName: "movie.mkv", Path: "/media", LocalFilePath: filepath.Join(root.GetFullLocalPath(), "movie.strm"), PickCode: "pick-1", Sha1: "generation-1", FileSize: 42, IsVideo: true}
+	file := SyncFile{SourceType: SourceType115, AccountId: account.ID, SyncPathId: root.ID, FileId: "video-1", ParentId: "root", FileName: "movie.mkv", RemoteDirPath: "/media", LocalFilePath: filepath.Join(root.GetFullLocalPath(), "movie.strm"), V115PickCode: "pick-1", ContentSHA1: "generation-1", FileSize: 42, IsVideo: true}
 	if err := conn.Create(&file).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func seedEmbyPostgresSnapshot(t *testing.T, conn *gorm.DB) (*EmbyConfig, EmbyInd
 	}
 	snapshot := EmbyItemSnapshot{
 		Item:    EmbyMediaItem{ItemId: "9101", Name: "original", Type: "Movie", LibraryId: "100", Path: file.LocalFilePath, DateCreated: "2026-10-01T00:00:00Z", LastSeenSyncRun: "old-run"},
-		Sources: []EmbySnapshotSource{{ID: "source-1", ItemID: "9101", Path: "http://media.invalid/video", PickCode: file.PickCode}},
+		Sources: []EmbySnapshotSource{{ID: "source-1", ItemID: "9101", Path: "http://media.invalid/video", PickCode: file.V115PickCode}},
 	}
 	if err := ApplyEmbySnapshots(token, []EmbyItemSnapshot{snapshot}); err != nil {
 		t.Fatal(err)
@@ -180,7 +180,7 @@ func TestEmbySnapshotPostgresSnapshotSerializesWithDeletion(t *testing.T) {
 		}
 	}()
 	if err := conn.Callback().Create().Before("gorm:create").Register("test:hold_emby_snapshot", func(tx *gorm.DB) {
-		if tx.Statement.Table != conn.NamingStrategy.TableName("EmbyItemEvidence") {
+		if tx.Statement.Table != (&EmbyItemEvidence{}).TableName() {
 			return
 		}
 		var pid int
@@ -363,7 +363,7 @@ func TestEmbySnapshotPostgresNewGenerationNeverRevivesOldToken(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Model(&SyncFile{}).Where("file_id = ?", "video-1").Updates(map[string]any{"file_id": "replacement", "sha1": "generation-2"}).Error; err != nil {
+	if err := conn.Model(&SyncFile{}).Where("file_id = ?", "video-1").Updates(map[string]any{"file_id": "replacement", "content_sha1": "generation-2"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	token, err := BeginEmbyIndexRead(oldToken.ServerID, config)
@@ -397,11 +397,11 @@ func TestEmbySnapshotPostgresConfigChangesRejectOldReads(t *testing.T) {
 				fields := map[string]any{}
 				switch change {
 				case "url":
-					fields["emby_url"] = "http://another.invalid"
+					fields["server_url"] = "http://another.invalid"
 				case "key":
-					fields["emby_api_key"] = "another-isolated-key"
+					fields["api_key"] = "another-isolated-key"
 				case "disabled":
-					fields["sync_enabled"] = 0
+					fields["sync_enabled"] = false
 				}
 				if err := conn.Model(config).Updates(fields).Error; err != nil {
 					t.Fatal(err)
@@ -449,7 +449,7 @@ func TestEmbySnapshotPostgresCleanupAcrossBatchesRollsBack(t *testing.T) {
 		Update("last_seen_sync_run", "current-run").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Exec(`INSERT INTO emby_media_items
+	if err := conn.Exec(`INSERT INTO media_server_items
 		(item_id, item_id_int, server_id, library_id, last_seen_sync_run)
 		SELECT lpad(to_hex(n), 32, '0'), 0, ?,
 			CASE WHEN n = 20003 THEN 'other-library' ELSE '100' END,
@@ -458,11 +458,11 @@ func TestEmbySnapshotPostgresCleanupAcrossBatchesRollsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	var source EmbyMediaSyncFile
-	if err := conn.Where("emby_item_id = ?", snapshot.Item.ItemId).First(&source).Error; err != nil {
+	if err := conn.Where("item_id = ?", snapshot.Item.ItemId).First(&source).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Exec(`INSERT INTO emby_media_sync_files (emby_item_id, sync_file_id, sync_path_id)
-		SELECT item_id, ?, ? FROM emby_media_items WHERE length(item_id) = 32`,
+	if err := conn.Exec(`INSERT INTO media_server_item_sync_files (item_id, sync_file_id, sync_path_id)
+		SELECT item_id, ?, ? FROM media_server_items WHERE length(item_id) = 32`,
 		source.SyncFileId, source.SyncPathId).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +473,7 @@ func TestEmbySnapshotPostgresCleanupAcrossBatchesRollsBack(t *testing.T) {
 	injected := errors.New("second cleanup batch failed")
 	deletes, failTail := 0, true
 	if err := conn.Callback().Delete().Before("gorm:delete").Register("test:fail_cleanup_tail", func(tx *gorm.DB) {
-		if tx.Statement.Table == conn.NamingStrategy.TableName("EmbyMediaItem") {
+		if tx.Statement.Table == "media_server_items" {
 			deletes++
 			if failTail && deletes == 2 {
 				tx.AddError(injected)
@@ -495,9 +495,6 @@ func TestEmbySnapshotPostgresCleanupAcrossBatchesRollsBack(t *testing.T) {
 	want := []string{fmt.Sprintf("%032x", 20002), fmt.Sprintf("%032x", 20003), snapshot.Item.ItemId}
 	for _, model := range []any{&EmbyMediaItem{}, &EmbyMediaSyncFile{}} {
 		column := "item_id"
-		if _, ok := model.(*EmbyMediaSyncFile); ok {
-			column = "emby_item_id"
-		}
 		var remaining []string
 		if err := conn.Model(model).Order(column).Pluck(column, &remaining).Error; err != nil || !reflect.DeepEqual(remaining, want) {
 			t.Fatalf("%T cleanup changed current run/other library or left a tail: %v, %v", model, remaining, err)

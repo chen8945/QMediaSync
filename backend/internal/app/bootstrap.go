@@ -11,6 +11,7 @@ import (
 
 	"qmediasync/internal/backup"
 	"qmediasync/internal/baidupan"
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/controllers"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/database"
@@ -104,7 +105,8 @@ func initTimeZone() {
 
 func initOthers() error {
 	helpers.InitEventBus() // 初始化事件总线
-	models.LoadSettings()  // 从数据库加载设置
+	models.LoadSettings()  // 从数据库加载设置并发布 configruntime 快照
+	db.InitCacheWithSize(configruntime.Current().Advanced.CacheSizeBytes)
 	httpProxy := models.GetHTTPProxy()
 	// 初始化 GitHub 访问管理器与云盘客户端代理
 	github.InitManager(httpProxy)
@@ -230,25 +232,32 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-func initEnv() bool {
-	log.Printf("当前版本号：%s，发布日期：%s\n", build.Version, build.PublishDate)
-	// 将版本写入 helper
-	helpers.Version = build.Version
-	helpers.ReleaseDate = build.PublishDate
-	// 加载环境变量配置
-	helpers.LoadEnvFromFile(filepath.Join(helpers.RootDir, "config", ".env"))
-	// 取值优先级：环境变量（config/.env 已经过上面的 LoadEnvFromFile 覆盖真实 env） > 编译期 ldflags 注入值。
+func loadBootEnvFromResolvedFile() {
+	// 优先加载 ConfigDir/.env，缺失时回退 RootDir/config/.env；不阻塞启动流程。
+	if err := helpers.LoadEnvFromFile(helpers.ResolveConfigFilePath(".env")); err != nil {
+		log.Printf("加载环境变量配置文件失败：%v", err)
+	}
+	// 取值优先级：环境变量（.env 已经过上面的 LoadEnvFromFile 覆盖真实 env） > 编译期 ldflags 注入值。
 	helpers.DEFAULT_SC_API_KEY = firstNonEmpty(os.Getenv("SC_API_KEY"), build.SCAPIKey)
 	helpers.DEFAULT_TMDB_API_KEY = firstNonEmpty(os.Getenv("TMDB_API_KEY"), build.TMDBAPIKey)
 	helpers.DEFAULT_TMDB_ACCESS_TOKEN = firstNonEmpty(os.Getenv("TMDB_ACCESS_TOKEN"), build.TMDBAccessToken)
 	// 默认密钥基线只在启动读取，网页配置由任务快照按优先级解析。
 	helpers.DEFAULT_FANART_API_KEY = firstNonEmpty(os.Getenv("FANART_API_KEY"), build.FanartAPIKey)
 	helpers.OAuthRelayEncryptionKey = firstNonEmpty(os.Getenv("OAUTH_RELAY_ENCRYPTION_KEY"), build.OAuthRelayEncryptionKey)
+}
+
+func initEnv() bool {
+	log.Printf("当前版本号：%s，发布日期：%s\n", build.Version, build.PublishDate)
+	// 将版本写入 helper
+	helpers.Version = build.Version
+	helpers.ReleaseDate = build.PublishDate
 	initTimeZone() // 设置东 8 区
+	// getDataAndConfigDir 仅读取进程环境中的系统目录变量，必须先于 .env 加载以确定最终 ConfigDir。
 	if err := getDataAndConfigDir(); err != nil {
 		log.Printf("初始化配置目录失败：%v", err)
 		return false
 	}
+	loadBootEnvFromResolvedFile()
 	log.Printf("当前工作目录：%s\n", helpers.RootDir)
 	log.Printf("当前配置文件目录：%s\n", helpers.ConfigDir)
 	if err := checkLegacyDatabaseState(); err != nil {
@@ -289,6 +298,11 @@ func initEnv() bool {
 		helpers.AppLogger.Errorf("数据库启动失败：%v", err)
 		return false
 	}
+	// 数据库初始化或升级提交后再持久化自动生成的 JWT 密钥，避免迁移失败前提前覆写旧配置。
+	if err := helpers.EnsureJWTSecret(); err != nil {
+		helpers.AppLogger.Errorf("保存自动生成的 JWT 密钥失败：%v", err)
+		return false
+	}
 	// 后台任务和 Cron 启动前归并旧进程的备份状态，避免误改本次运行的任务。
 	if err := models.ReconcileInterruptedBackups(); err != nil {
 		helpers.AppLogger.Errorf("更新上次未结束的备份状态失败：%v", err)
@@ -300,7 +314,6 @@ func initEnv() bool {
 		return false
 	}
 
-	db.InitCache() // 初始化内存缓存
 	if err := initOthers(); err != nil {
 		helpers.AppLogger.Errorf("初始化后台服务失败：%v", err)
 		QMSApp.Stop()

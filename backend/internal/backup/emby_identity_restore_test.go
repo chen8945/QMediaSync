@@ -3,14 +3,11 @@ package backup
 import (
 	"archive/zip"
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -50,7 +47,7 @@ func testRestoreEmbyIdentitySchemaCompatibility(t *testing.T, setup func(*testin
 					failure := errors.New("injected identity restore failure")
 					if rollback {
 						if err := conn.Callback().Create().Before("gorm:create").Register("test:identity_restore", func(tx *gorm.DB) {
-							if tx.Statement.Table == "emby_media_sync_files" {
+							if tx.Statement.Table == "media_server_item_sync_files" {
 								tx.AddError(failure)
 							}
 						}); err != nil {
@@ -71,7 +68,7 @@ func testRestoreEmbyIdentitySchemaCompatibility(t *testing.T, setup func(*testin
 					}
 					assertRestoredEmbyIdentities(t, conn)
 					var storedVersion models.Migrator
-					if err := conn.First(&storedVersion).Error; err != nil || storedVersion.VersionCode != models.MaxVersionCode {
+					if err := conn.First(&storedVersion).Error; err != nil || storedVersion.SchemaVersion != models.MaxVersionCode {
 						t.Fatalf("schema version was not finalized: %+v %v", storedVersion, err)
 					}
 				})
@@ -90,7 +87,7 @@ func seedEmbyIdentityRestoreDatabase(t *testing.T, conn *gorm.DB) {
 		t.Fatal(err)
 	}
 	for _, row := range []any{
-		&models.Migrator{BaseModel: models.BaseModel{ID: 1}, VersionCode: models.MaxVersionCode},
+		&models.Migrator{BaseModel: models.BaseModel{ID: 1}, SchemaVersion: models.MaxVersionCode},
 		&models.EmbyMediaItem{BaseModel: models.BaseModel{ID: 1}, ItemId: "00042", ItemIdInt: 42},
 		&models.EmbyMediaItem{BaseModel: models.BaseModel{ID: 2}, ItemId: restoredGUID, ItemIdInt: restoredLargeID},
 		&models.EmbyMediaSyncFile{BaseModel: models.BaseModel{ID: 1}, EmbyItemId: "00042", SyncFileId: 12},
@@ -103,12 +100,12 @@ func seedEmbyIdentityRestoreDatabase(t *testing.T, conn *gorm.DB) {
 			t.Fatal(err)
 		}
 	}
-	if err := conn.Model(&models.EmbyMediaSyncFile{}).Where("id = ?", 4).UpdateColumn("emby_item_id", nil).Error; err != nil {
+	if err := conn.Model(&models.EmbyMediaSyncFile{}).Where("id = ?", 4).UpdateColumn("item_id", nil).Error; err != nil {
 		t.Fatal(err)
 	}
 	// NULL 身份不能遮盖同编号的有效身份，也不能把孤儿编号改成空字符串。
 	for i, id := range []int64{42, 77} {
-		if err := conn.Table("emby_media_items").Create(map[string]any{"id": i + 3, "item_id": nil, "item_id_int": id}).Error; err != nil {
+		if err := conn.Table("media_server_items").Create(map[string]any{"id": i + 3, "item_id": nil, "item_id_int": id}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -118,10 +115,10 @@ func assertRestoredEmbyIdentities(t *testing.T, conn *gorm.DB) {
 	t.Helper()
 	var links []struct {
 		ID         uint
-		EmbyItemID *string
+		ItemID     *string `gorm:"column:item_id"`
 		SyncFileID uint
 	}
-	if err := conn.Table("emby_media_sync_files").Order("id").Find(&links).Error; err != nil {
+	if err := conn.Table("media_server_item_sync_files").Order("id").Find(&links).Error; err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"00042", restoredGUID, "99", "", "77"}
@@ -133,11 +130,11 @@ func assertRestoredEmbyIdentities(t *testing.T, conn *gorm.DB) {
 			t.Fatalf("link identity or file reference changed: %+v", link)
 		}
 		if i == 3 {
-			if link.EmbyItemID != nil {
+			if link.ItemID != nil {
 				t.Fatal("NULL link identity was replaced")
 			}
-		} else if link.EmbyItemID == nil || *link.EmbyItemID != want[i] {
-			t.Fatalf("link %d did not preserve source identity: %+v", link.ID, link.EmbyItemID)
+		} else if link.ItemID == nil || *link.ItemID != want[i] {
+			t.Fatalf("link %d did not preserve source identity: %+v", link.ID, link.ItemID)
 		}
 	}
 	if !conn.Migrator().HasIndex(&models.EmbyMediaSyncFile{}, "idx_emby_media_item_id") {
@@ -145,64 +142,54 @@ func assertRestoredEmbyIdentities(t *testing.T, conn *gorm.DB) {
 	}
 }
 
-// 独立生成历史整数清单与旧模型 JSON，避免使用生产适配器构造测试输入。
+// 独立生成历史整数清单与旧模型 JSON，覆写 v66..v71 媒体身份兼容路径。
 func embyIdentityBackupDirectory(t *testing.T, conn *gorm.DB, format string, version int) string {
 	t.Helper()
-	dir := t.TempDir()
-	if err := writeLogicalBackup(conn, dir, nil); err != nil {
-		t.Fatal(err)
+	linkIDs := []any{"00042", restoredGUID, "99", nil, "77"}
+	if version < 71 {
+		linkIDs = []any{int64(42), restoredLargeID, int64(99), nil, int64(77)}
 	}
-	manifest, err := prepareLogicalBackup(dir, conn)
-	if err != nil {
-		t.Fatal(err)
+	mediaRows := []map[string]any{
+		{"id": int64(1), "media_server_type": "emby", "item_id": "00042", "item_id_int": int64(42)},
+		{"id": int64(2), "media_server_type": "emby", "item_id": restoredGUID, "item_id_int": restoredLargeID},
+		{"id": int64(3), "media_server_type": "emby", "item_id": nil, "item_id_int": int64(42)},
+		{"id": int64(4), "media_server_type": "emby", "item_id": nil, "item_id_int": int64(77)},
 	}
-	manifest.SchemaVersion = version
-	for i := range manifest.Tables {
-		table := &manifest.Tables[i]
-		var content bytes.Buffer
-		if err := readLogicalRows(dir, *table, func(row map[string]any) error {
-			if version < 71 {
-				delete(row, "media_server_type")
-			}
-			if table.Name == "migrator" {
-				row["version_code"] = int64(version)
-			} else if table.Name == "emby_media_sync_files" && version < 71 {
-				row["emby_item_id"] = []any{int64(42), restoredLargeID, int64(99), nil, int64(77)}[row["id"].(int64)-1]
-			}
-			return json.NewEncoder(&content).Encode(row)
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if version < 71 {
-			table.Columns = slices.DeleteFunc(table.Columns, func(column logicalColumn) bool { return column.Name == "media_server_type" })
-		}
-		if table.Name == "emby_media_sync_files" && version < 71 {
-			for j := range table.Columns {
-				if table.Columns[j].Name == "emby_item_id" {
-					table.Columns[j] = logicalColumn{Name: "emby_item_id", Type: "unsigned_integer", Bits: 64}
-				}
-			}
-		}
-		path := filepath.Join(dir, table.File)
-		if format == "legacy" {
-			path = filepath.Join(dir, table.ModelName+".json")
-		}
-		if err := os.WriteFile(path, content.Bytes(), 0600); err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(content.Bytes())
-		table.SHA256 = hex.EncodeToString(sum[:])
+	linkRows := make([]map[string]any, 0, 5)
+	for i, idVal := range linkIDs {
+		linkRows = append(linkRows, map[string]any{
+			"id": int64(i + 1), "media_server_type": "emby", "emby_item_id": idVal, "sync_file_id": int64(i + 12),
+		})
 	}
 	if format == "legacy" {
-		if err := os.Remove(filepath.Join(dir, logicalManifestFile)); err != nil {
-			t.Fatal(err)
+		dir := t.TempDir()
+		writeLines := func(name string, items []map[string]any) {
+			var buf bytes.Buffer
+			for _, item := range items {
+				copied := make(map[string]any, len(item))
+				for k, v := range item {
+					if version < 71 && k == "media_server_type" {
+						continue
+					}
+					copied[k] = v
+				}
+				if err := json.NewEncoder(&buf).Encode(copied); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), buf.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if err := os.RemoveAll(filepath.Join(dir, "tables")); err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		writeCompatibilityManifest(t, dir, manifest)
+		writeLines("Migrator.json", []map[string]any{{"id": int64(1), "version_code": int64(version)}})
+		writeLines("EmbyMediaItem.json", mediaRows)
+		writeLines("EmbyMediaSyncFile.json", linkRows)
+		return dir
 	}
+	dir, _ := writeHistoricalV74LogicalDir(t, conn, version, map[string][]map[string]any{
+		"emby_media_items":      mediaRows,
+		"emby_media_sync_files": linkRows,
+	})
 	return dir
 }
 
@@ -228,8 +215,8 @@ func testRestoreLegacyEmbyIdentityPreflight(t *testing.T, setup func(*testing.T)
 				delete(files, "EmbyMediaItem.json")
 			case "current_partial":
 				delete(files, "EmbyMediaItem.json")
-				files["Migrator.json"] = fmt.Sprintf("{\"id\":1,\"version_code\":%d}\n", models.MaxVersionCode)
-				files["EmbyMediaSyncFile.json"] = fmt.Sprintf("{\"id\":1,\"emby_item_id\":%q,\"sync_file_id\":12}\n", restoredGUID)
+				files["Migrator.json"] = fmt.Sprintf("{\"id\":1,\"schema_version\":%d}\n", models.MaxVersionCode)
+				files["EmbyMediaSyncFile.json"] = fmt.Sprintf("{\"id\":1,\"item_id\":%q,\"sync_file_id\":12}\n", restoredGUID)
 			case "null_link":
 				files["EmbyMediaSyncFile.json"] = "{\"id\":1,\"emby_item_id\":null,\"sync_file_id\":12}\n"
 			default:
@@ -243,7 +230,7 @@ func testRestoreLegacyEmbyIdentityPreflight(t *testing.T, setup func(*testing.T)
 					t.Fatal(err)
 				}
 				var stored *string
-				if err := conn.Table("emby_media_sync_files").Select("emby_item_id").Where("id = ?", 1).Row().Scan(&stored); err != nil {
+				if err := conn.Table("media_server_item_sync_files").Select("item_id").Where("id = ?", 1).Row().Scan(&stored); err != nil {
 					t.Fatal(err)
 				}
 				if scenario == "null_link" && stored != nil {

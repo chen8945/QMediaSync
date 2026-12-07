@@ -21,11 +21,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/models"
 	"qmediasync/internal/playback"
 )
@@ -653,7 +653,7 @@ func TestPreloadNativeFixedProxyCanPrepareFirstDetail(t *testing.T) {
 		models.LoadSettings()
 		t.Cleanup(func() {
 			stored.LocalProxy = 0
-			if err := database.Model(&stored).Update("local_proxy", 0).Error; err != nil {
+			if err := database.Model(&stored).Update("local_proxy_enabled", 0).Error; err != nil {
 				t.Error(err)
 			}
 			models.LoadSettings()

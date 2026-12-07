@@ -143,8 +143,8 @@ func newNotificationTestServer(handler http.Handler) *httptest.Server {
 }
 
 func TestEmbyNotificationEpisodeBuffer(t *testing.T) {
-	conn := setupControllerTestDB(t, &models.EmbyConfig{})
-	config := &models.EmbyConfig{Enabled: true, EnableMediaNotification: 1, MediaServerType: models.MediaServerEmby, EmbyUrl: "http://emby.invalid", EmbyApiKey: "test"}
+	conn := setupControllerTestDB(t, &models.MediaServerConfig{})
+	config := &models.MediaServerConfig{Enabled: true, MediaNotificationEnabled: true, MediaServerType: models.MediaServerEmby, ServerURL: "http://emby.invalid", APIKey: "test"}
 	if err := conn.Create(config).Error; err != nil {
 		t.Fatal(err)
 	}

@@ -74,7 +74,7 @@ func TestWebhookLegacyIntegerInputJSON(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := setupCleanupWorkerTest(t, "Movie", false)
 			if name == "local_only" {
-				if err := db.Db.Model(&f.config).Update("enable_delete_netdisk", 0).Error; err != nil {
+				if err := db.Db.Model(&f.config).Update("delete_netdisk_enabled", false).Error; err != nil {
 					t.Fatal(err)
 				}
 			}

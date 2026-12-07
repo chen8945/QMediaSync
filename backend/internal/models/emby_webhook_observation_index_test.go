@@ -67,11 +67,11 @@ func testEmbyObservedIndexHistoryReads(t *testing.T, setup func(*testing.T) (Emb
 			if err := db.Db.Callback().Query().After("gorm:query").Register("test:observation_query_count", func(tx *gorm.DB) {
 				queries++
 				switch tx.Statement.Table {
-				case "emby_webhook_records":
+				case "media_server_webhook_records":
 					if strings.Contains(tx.Statement.SQL.String(), "observation_json") {
 						observedRows += tx.RowsAffected
 					}
-				case "emby_item_evidences":
+				case "media_server_item_evidences":
 					evidenceRows += tx.RowsAffected
 				}
 			}); err != nil {
@@ -132,7 +132,7 @@ func assertEmbyObservedIndexBatches(t *testing.T, token EmbyIndexToken, count in
 	assertWebhookCount(t, &EmbyObservedEvidenceIndex{}, int64(count+1))
 	batchQueries := map[string]int{}
 	if err := db.Db.Callback().Query().After("gorm:query").Register("test:observation_batches", func(tx *gorm.DB) {
-		if tx.Statement.Table == "emby_webhook_records" || tx.Statement.Table == "emby_item_evidences" || tx.Statement.Table == "emby_item_states" {
+		if tx.Statement.Table == "media_server_webhook_records" || tx.Statement.Table == "media_server_item_evidences" || tx.Statement.Table == "media_server_item_states" {
 			batchQueries[tx.Statement.Table]++
 			if len(tx.Statement.Vars) > embyObservationBatchSize+2 {
 				t.Errorf("unbounded IN query: table=%s vars=%d", tx.Statement.Table, len(tx.Statement.Vars))
@@ -208,7 +208,7 @@ func TestEmbyObservedIndexSaveRollsBack(t *testing.T) {
 			}
 			injected := errors.New("observation save failure")
 			callback := func(tx *gorm.DB) {
-				if stage == "index" && tx.Statement.Table == "emby_observed_evidence_indices" || stage == "record" && tx.Statement.Table == "emby_webhook_records" {
+				if stage == "index" && tx.Statement.Table == "media_server_observed_evidence_indices" || stage == "record" && tx.Statement.Table == "media_server_webhook_records" {
 					tx.AddError(injected)
 				}
 			}
@@ -287,7 +287,7 @@ func TestEmbyObservedIndexRepairPublishesCompleteIndex(t *testing.T) {
 			injected := errors.New("repair index failure")
 			if fail {
 				if err := db.Db.Callback().Create().Before("gorm:create").Register("test:observation_repair", func(tx *gorm.DB) {
-					if tx.Statement.Table == "emby_observed_evidence_indices" {
+					if tx.Statement.Table == "media_server_observed_evidence_indices" {
 						tx.AddError(injected)
 					}
 				}); err != nil {

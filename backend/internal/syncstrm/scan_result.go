@@ -95,7 +95,7 @@ func (s *SyncStrm) recordOtherDirectoryFailure(ctx context.Context, item pathQue
 	}
 	var previous []models.SyncFile
 	if err := db.Db.WithContext(ctx).
-		Where("sync_path_id = ? AND account_id = ? AND source_type = ? AND pick_code = ? AND file_type = ?",
+		Where("sync_path_id = ? AND account_id = ? AND source_type = ? AND remote_object_id = ? AND file_type = ?",
 			s.SyncPathId, s.Account.ID, models.SourceTypeBaiduPan, item.PickCode, v115open.TypeDir).
 		Limit(2).Find(&previous).Error; err != nil {
 		return fatalSyncError(fmt.Errorf("查询百度失败目录的旧位置：%w", err))
@@ -107,7 +107,7 @@ func (s *SyncStrm) recordOtherDirectoryFailure(ctx context.Context, item pathQue
 	old := previous[0]
 	oldPath := normalizedScanPath(old.FileId)
 	if old.FileId == "" || !pathWithin(s.SourcePath, oldPath) ||
-		oldPath != normalizedScanPath(filepath.Join(old.Path, old.FileName)) {
+		oldPath != normalizedScanPath(filepath.Join(old.RemoteDirPath, old.FileName)) {
 		protectRoot()
 		return nil
 	}
@@ -426,19 +426,21 @@ func (s *SyncStrm) cleanupProtected(local string, isDir bool) bool {
 }
 
 func (s *SyncStrm) ledgerProtected(file *models.SyncFile) bool {
-	if s.isExcludedFile(&SyncFileCache{FileName: file.FileName, Path: file.Path, ParentId: file.ParentId, SourceType: file.SourceType}) {
+	if s.isExcludedFile(&SyncFileCache{FileName: file.FileName, Path: file.RemoteDirPath, ParentId: file.ParentId, SourceType: file.SourceType}) {
 		return true
 	}
 	s.scanMu.Lock()
 	for _, failure := range s.scanFailures {
 		if failure.Kind == "directory" && (pathWithin(failure.Path, s.SourcePath) ||
-			pathWithin(failure.Path, filepath.Join(file.Path, file.FileName)) ||
+			pathWithin(failure.Path, filepath.Join(file.RemoteDirPath, file.FileName)) ||
 			(file.SourceType == models.SourceTypeBaiduPan && pathWithin(failure.Path, file.FileId))) {
 			s.scanMu.Unlock()
 			return true
 		}
 	}
-	idProtected := s.protectedFileIDs[file.FileId] || (file.PickCode != "" && s.protectedPickCodes[file.PickCode])
+	idProtected := s.protectedFileIDs[file.FileId] ||
+		(file.V115PickCode != "" && s.protectedPickCodes[file.V115PickCode]) ||
+		(file.SourceType == models.SourceTypeBaiduPan && file.RemoteObjectId != "" && s.protectedPickCodes[file.RemoteObjectId])
 	s.scanMu.Unlock()
 	local := file.LocalFilePath
 	if local == "" {
@@ -496,8 +498,18 @@ func (s *SyncStrm) prepareCleanupProtection() error {
 		addRows(rows)
 	}
 	for start := 0; start < len(pickCodes); start += 256 {
+		chunk := pickCodes[start:min(start+256, len(pickCodes))]
 		var rows []models.SyncFile
-		if err := db.Db.WithContext(s.Context).Where("sync_path_id = ? AND pick_code IN ?", s.SyncPathId, pickCodes[start:min(start+256, len(pickCodes))]).Find(&rows).Error; err != nil {
+		q := db.Db.WithContext(s.Context).Where("sync_path_id = ?", s.SyncPathId)
+		switch s.Account.SourceType {
+		case models.SourceType115:
+			q = q.Where("v115_pick_code IN ?", chunk)
+		case models.SourceTypeBaiduPan:
+			q = q.Where("remote_object_id IN ?", chunk)
+		default:
+			q = q.Where("(v115_pick_code IN ? OR remote_object_id IN ?)", chunk, chunk)
+		}
+		if err := q.Find(&rows).Error; err != nil {
 			return fatalSyncError(err)
 		}
 		addRows(rows)

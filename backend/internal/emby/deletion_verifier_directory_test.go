@@ -38,9 +38,11 @@ func TestEmbyDirectoryLiveRetentionUsesDirectPhysicalIdentity(t *testing.T) {
 				code = "20"
 			}
 			if test.ledger {
-				file := models.SyncFile{SourceType: test.source, AccountId: 1, FileId: "20", Path: "/cloud/Old", FileName: "old.mkv", PickCode: code}
+				file := models.SyncFile{SourceType: test.source, AccountId: 1, FileId: "20", RemoteObjectId: "20", RemoteDirPath: "/cloud/Old", FileName: "old.mkv", V115PickCode: code}
 				if test.source == models.SourceTypeBaiduPan {
-					file.FileId = path.Join(file.Path, file.FileName)
+					file.FileId = path.Join(file.RemoteDirPath, file.FileName)
+					file.RemoteObjectId = code
+					file.V115PickCode = ""
 				}
 				if test.otherID {
 					foreign := file
@@ -49,6 +51,7 @@ func TestEmbyDirectoryLiveRetentionUsesDirectPhysicalIdentity(t *testing.T) {
 						t.Fatal(err)
 					}
 					file.FileId = "30"
+					file.RemoteObjectId = "30"
 				}
 				if err := f.conn.Create(&file).Error; err != nil {
 					t.Fatal(err)

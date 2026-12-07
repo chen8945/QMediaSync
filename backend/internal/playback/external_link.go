@@ -115,7 +115,7 @@ func ExternalLinkIdentity(raw, ua string) string {
 // CachedExternalLink 只返回同一规范化源地址与完整 UA 的有效结果。
 func CachedExternalLink(raw, ua string) (ExternalLink, bool) {
 	var link ExternalLink
-	if db.Cache.CacheInstance == nil || json.Unmarshal(db.Cache.Get(ExternalLinkIdentity(raw, ua)), &link) != nil ||
+	if !db.Cache.Available() || json.Unmarshal(db.Cache.Get(ExternalLinkIdentity(raw, ua)), &link) != nil ||
 		!link.ExpiresAt.After(time.Now()) || !ValidExternalURL(link.URL) || (link.Status != http.StatusOK && link.Status != http.StatusPartialContent) {
 		return ExternalLink{}, false
 	}
@@ -142,7 +142,7 @@ func WaitExternalLink(ctx context.Context, raw, ua string) (ExternalLink, bool) 
 }
 
 func cacheExternalLink(raw, ua string, link ExternalLink) error {
-	if db.Cache.CacheInstance == nil {
+	if !db.Cache.Available() {
 		return db.ErrCacheUnavailable
 	}
 	encoded, err := json.Marshal(link)
@@ -167,7 +167,7 @@ func NewExternalPreload(raw, ua string, transport http.RoundTripper) (string, fu
 		if ctx.Err() != nil || !task.Valid() {
 			return PreloadResult{Outcome: PreloadSkipped, Reason: "canceled"}
 		}
-		if db.Cache.CacheInstance == nil {
+		if !db.Cache.Available() {
 			return PreloadResult{Outcome: PreloadSkipped, Reason: "cache_unavailable"}
 		}
 		if !task.BindSource(account, identity) {

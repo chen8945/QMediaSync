@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 )
@@ -45,8 +45,7 @@ func setupEmbyRefreshTestDB(t *testing.T) {
 	t.Cleanup(func() { sqlDB.Close() })
 	db.Db = testDb
 	if err := db.Db.AutoMigrate(
-		&EmbyConfig{},
-		&JellyfinConfig{},
+		&MediaServerConfig{},
 		&EmbyIndexState{},
 		&EmbyMediaItem{},
 		&EmbyMediaSyncFile{},
@@ -69,7 +68,7 @@ func setupEmbyRefreshTestDB(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(server.Close)
-	if err := db.Db.Create(&EmbyConfig{Enabled: true, EmbyUrl: server.URL, EmbyApiKey: "test-key", EnableRefreshLibrary: 1}).Error; err != nil {
+	if err := db.Db.Create(&MediaServerConfig{MediaServerType: MediaServerEmby, Enabled: true, ServerURL: server.URL, APIKey: "test-key", RefreshLibraryEnabled: true}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -108,7 +107,7 @@ func TestCreateEmbyLibraryRefreshTaskIfAbsentDoesNotAbortAfterDuplicate(t *testi
 func TestRequestEmbyLibraryRefreshBySyncPathIdUsesResolvedItemTargets(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
 	const syncPathID = 10
-	syncFile := &SyncFile{SyncPathId: syncPathID, FileId: "remote-file", PickCode: "pick-code", IsVideo: true}
+	syncFile := &SyncFile{SyncPathId: syncPathID, FileId: "remote-file", V115PickCode: "pick-code", IsVideo: true}
 	if err := db.Db.Create(syncFile).Error; err != nil {
 		t.Fatalf("创建同步文件失败: %v", err)
 	}
@@ -116,7 +115,7 @@ func TestRequestEmbyLibraryRefreshBySyncPathIdUsesResolvedItemTargets(t *testing
 	if err := db.Db.Create(item).Error; err != nil {
 		t.Fatalf("创建 Emby 条目失败: %v", err)
 	}
-	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: syncPathID, SyncFileId: syncFile.ID, EmbyItemId: item.ItemId, PickCode: syncFile.PickCode}).Error; err != nil {
+	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: syncPathID, SyncFileId: syncFile.ID, EmbyItemId: item.ItemId, PickCode: syncFile.V115PickCode}).Error; err != nil {
 		t.Fatalf("创建 Emby 文件关联失败: %v", err)
 	}
 	if err := db.Db.Create(&EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影库", SyncPathId: syncPathID}).Error; err != nil {
@@ -257,7 +256,7 @@ func TestRequestEmbyLibraryRefreshMergesSameLibrary(t *testing.T) {
 
 func TestRequestEmbyLibraryRefreshSkipsDisabledConfig(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("enable_refresh_library", 0).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("refresh_library_enabled", false).Error; err != nil {
 		t.Fatal(err)
 	}
 	db.Db.Create(&EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 10})
@@ -334,7 +333,7 @@ func TestRefreshTaskKeepsSyncFileFallbackForOldDownloadTasks(t *testing.T) {
 func TestRefreshTaskKeepsSyncFileFallbackForNullSyncPathIDOldDownloadTasks(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
 	db.Db.Create(&SyncFile{ID: 1, SyncPathId: 10})
-	if err := db.Db.Exec("INSERT INTO db_download_tasks (sync_file_id, sync_path_id, status) VALUES (?, NULL, ?)", 1, DownloadStatusPending).Error; err != nil {
+	if err := db.Db.Exec("INSERT INTO download_tasks (sync_file_id, sync_path_id, status) VALUES (?, NULL, ?)", 1, DownloadStatusPending).Error; err != nil {
 		t.Fatalf("插入 NULL sync_path_id 旧下载任务失败: %v", err)
 	}
 
@@ -584,7 +583,7 @@ func TestRefreshItemFailureRepairsIncorrectFallbackBeforeLibraryRefresh(t *testi
 		http.NotFound(w, r)
 	}))
 	defer server.Close()
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", server.URL).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -694,7 +693,7 @@ func TestExecuteEmbyRefreshTaskDoesNotUseFallbackWithoutItemIDs(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", server.URL).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -953,7 +952,7 @@ func TestCheckPendingEmbyLibraryRefreshTasksRefreshesOnlyDueLibraries(t *testing
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", server.URL).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -1162,7 +1161,7 @@ func TestRefreshTaskCancelsAfterDeadline(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", server.URL).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -2229,11 +2228,11 @@ func TestUpdatePendingEmbyRefreshTaskCheckResultDoesNotOverwriteChangedTask(t *t
 				updatedTask := *task
 				updatedTask.SetSyncPathIds([]uint{10, 11})
 				if err := db.Db.Model(&EmbyLibraryRefreshTask{}).Where("id = ?", task.ID).Updates(map[string]any{
-					"last_event_at":     now + 1,
-					"refresh_after_at":  now + DefaultEmbyRefreshDebounceSeconds + 1,
-					"deadline_at":       now + 200,
-					"sync_path_ids_str": updatedTask.SyncPathIdsStr,
-					"error":             "",
+					"last_event_at":      now + 1,
+					"refresh_after_at":   now + DefaultEmbyRefreshDebounceSeconds + 1,
+					"deadline_at":        now + 200,
+					"sync_path_ids_json": updatedTask.SyncPathIdsStr,
+					"error":              "",
 				}).Error; err != nil {
 					t.Fatalf("模拟并发新事件失败: %v", err)
 				}
@@ -2345,7 +2344,7 @@ func TestRefreshEmbyLibraryTaskDoesNotClaimExtendedDebounceTask(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", server.URL).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
 

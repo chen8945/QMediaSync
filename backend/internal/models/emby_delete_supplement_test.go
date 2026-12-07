@@ -16,13 +16,13 @@ import (
 
 func seedEmbyExternalDeletion(t *testing.T, conn *gorm.DB, sameObject bool) (EmbyWebhookRecord, EmbyDeletionPlan, *embyJointTestProvider) {
 	t.Helper()
-	if err := conn.AutoMigrate(&EmbyConfig{}, &Account{}, &SyncPath{}, &SyncFile{}, &SyncRootEvidence{}, &Settings{}, &EmbyLibrarySyncPath{}); err != nil {
+	if err := conn.AutoMigrate(&MediaServerConfig{}, &Account{}, &SyncPath{}, &SyncFile{}, &SyncRootEvidence{}, &Settings{}, &EmbyLibrarySyncPath{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := MigrateEmbyDeletionSchema(conn); err != nil {
 		t.Fatal(err)
 	}
-	config := EmbyConfig{MediaServerType: MediaServerEmby, Enabled: true, EmbyUrl: "http://emby.invalid", EmbyApiKey: "external-test", SyncEnabled: 1, EnableDeleteNetdisk: 1,
+	config := MediaServerConfig{MediaServerType: MediaServerEmby, Enabled: true, ServerURL: "http://emby.invalid", APIKey: "external-test", SyncEnabled: true, DeleteNetdiskEnabled: true,
 		PathMappings: []EmbyPathMapping{{EmbyRoot: "/emby", LocalRoot: t.TempDir()}},
 	}
 	config.PathMappingsJSON = embyJSON(config.PathMappings)
@@ -121,7 +121,7 @@ func TestEmbyExternalDeletionRejectsConflictingEvidence(t *testing.T) {
 		mutate func(*testing.T, *EmbyDeletionPlan)
 	}{
 		{name: "account principal changed", mutate: func(t *testing.T, plan *EmbyDeletionPlan) {
-			if err := db.Db.Model(&Account{}).Where("id = ?", plan.Targets[0].File.AccountID).Update("user_id", "new-owner").Error; err != nil {
+			if err := db.Db.Model(&Account{}).Where("id = ?", plan.Targets[0].File.AccountID).Update("provider_user_id", "new-owner").Error; err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -131,7 +131,7 @@ func TestEmbyExternalDeletionRejectsConflictingEvidence(t *testing.T) {
 			}
 		}},
 		{name: "snapshot replaced", mutate: func(t *testing.T, plan *EmbyDeletionPlan) {
-			if err := db.Db.Model(&EmbyItemState{}).Where("item_id = ?", plan.Targets[0].Owners[0].ItemID).Update("snapshot_id", 999).Error; err != nil {
+			if err := db.Db.Model(&EmbyItemState{}).Where("item_id = ?", plan.Targets[0].Owners[0].ItemID).Update("evidence_id", 999).Error; err != nil {
 				t.Fatal(err)
 			}
 		}},

@@ -6,12 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestLogEffectiveStrmConfigUsesGlobalSources(t *testing.T) {

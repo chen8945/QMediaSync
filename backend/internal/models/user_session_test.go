@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"qmediasync/internal/db"
-
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 )
 
 func setupUserSessionTestDB(t *testing.T) *User {

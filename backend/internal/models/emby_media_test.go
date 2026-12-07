@@ -5,12 +5,12 @@ import (
 	"log"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
-
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 )
 
 func setupEmbyMediaTestDB(t *testing.T) {
@@ -65,7 +65,7 @@ func TestCleanupStaleEmbyMediaItemsByLibrarySyncRun只清理当前库旧批次(t
 	}
 
 	var remainingRelations []EmbyMediaSyncFile
-	if err := db.Db.Order("emby_item_id").Find(&remainingRelations).Error; err != nil {
+	if err := db.Db.Order("item_id").Find(&remainingRelations).Error; err != nil {
 		t.Fatalf("查询剩余 EmbyMediaSyncFile 失败: %v", err)
 	}
 	gotRelations := make([]string, 0, len(remainingRelations))

@@ -202,7 +202,7 @@ func TestStrmConfigMultiPlaybackSave(t *testing.T) {
 			setupControllerTestDB(t, &models.Settings{})
 			models.SettingsGlobal = &models.Settings{
 				MultiPlaybackEnabled: tt.previous,
-				Cron:                 "0 * * * *", StrmBaseUrl: "http://old.local",
+				SettingStrm:          models.SettingStrm{Cron: "0 * * * *", StrmBaseUrl: "http://old.local"},
 			}
 			if err := db.Db.Create(models.SettingsGlobal).Error; err != nil {
 				t.Fatal(err)
@@ -273,7 +273,7 @@ func TestStrmConfigRegexSaveRoundTripAndValidation(t *testing.T) {
 	})
 	setupControllerTestDB(t, &models.Settings{})
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	models.SettingsGlobal = &models.Settings{Cron: "0 * * * *"}
+	models.SettingsGlobal = &models.Settings{SettingStrm: models.SettingStrm{Cron: "0 * * * *"}}
 	if err := db.Db.Create(models.SettingsGlobal).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -337,13 +337,11 @@ func TestStrmConfigRegexSaveRoundTripAndValidation(t *testing.T) {
 
 func TestStrmConfigEmptyExtensionsUseConfiguredDefaults(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	originalSettings, originalLogger, originalStrm := models.SettingsGlobal, helpers.AppLogger, helpers.GlobalConfig.Strm
+	originalSettings, originalLogger := models.SettingsGlobal, helpers.AppLogger
 	t.Cleanup(func() {
-		models.SettingsGlobal, helpers.AppLogger, helpers.GlobalConfig.Strm = originalSettings, originalLogger, originalStrm
+		models.SettingsGlobal, helpers.AppLogger = originalSettings, originalLogger
 	})
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	helpers.GlobalConfig.Strm.VideoExt = []string{".configured-video"}
-	helpers.GlobalConfig.Strm.MetaExt = []string{".configured-meta"}
 
 	for _, tt := range []struct {
 		name                string
@@ -352,11 +350,11 @@ func TestStrmConfigEmptyExtensionsUseConfiguredDefaults(t *testing.T) {
 		omitExtensions      bool
 		failWrite           bool
 	}{
-		{name: "清空视频扩展名", video: []string{}, meta: []string{".nfo"}, wantVideo: helpers.GlobalConfig.Strm.VideoExt, wantMeta: []string{".nfo"}},
-		{name: "清空元数据扩展名", video: []string{".mkv"}, meta: []string{}, wantVideo: []string{".mkv"}, wantMeta: helpers.GlobalConfig.Strm.MetaExt},
-		{name: "清空两类扩展名", video: []string{}, meta: []string{}, wantVideo: helpers.GlobalConfig.Strm.VideoExt, wantMeta: helpers.GlobalConfig.Strm.MetaExt},
-		{name: "null 扩展名使用默认值", wantVideo: helpers.GlobalConfig.Strm.VideoExt, wantMeta: helpers.GlobalConfig.Strm.MetaExt},
-		{name: "省略扩展名使用默认值", omitExtensions: true, wantVideo: helpers.GlobalConfig.Strm.VideoExt, wantMeta: helpers.GlobalConfig.Strm.MetaExt},
+		{name: "清空视频扩展名", video: []string{}, meta: []string{".nfo"}, wantVideo: helpers.DefaultStrmVideoExts, wantMeta: []string{".nfo"}},
+		{name: "清空元数据扩展名", video: []string{".mkv"}, meta: []string{}, wantVideo: []string{".mkv"}, wantMeta: helpers.DefaultStrmMetaExts},
+		{name: "清空两类扩展名", video: []string{}, meta: []string{}, wantVideo: helpers.DefaultStrmVideoExts, wantMeta: helpers.DefaultStrmMetaExts},
+		{name: "null 扩展名使用默认值", wantVideo: helpers.DefaultStrmVideoExts, wantMeta: helpers.DefaultStrmMetaExts},
+		{name: "省略扩展名使用默认值", omitExtensions: true, wantVideo: helpers.DefaultStrmVideoExts, wantMeta: helpers.DefaultStrmMetaExts},
 		{name: "保存失败保留旧设置", video: []string{}, meta: []string{}, failWrite: true},
 		{name: "null 扩展名保存失败保留旧设置", failWrite: true},
 		{name: "省略扩展名保存失败保留旧设置", omitExtensions: true, failWrite: true},
@@ -491,12 +489,14 @@ func TestUpdateThreadsApplies115RateConfigAfterSaving(t *testing.T) {
 
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	settings := &models.Settings{
-		DownloadThreads:    1,
-		FileDetailThreads:  2,
-		OpenlistQPS:        2,
-		OpenlistRetry:      1,
-		OpenlistRetryDelay: 30,
-		FileListPageSize:   1150,
+		SettingThreads: models.SettingThreads{
+			DownloadThreads:    1,
+			FileDetailThreads:  2,
+			OpenlistQPS:        2,
+			OpenlistRetry:      1,
+			OpenlistRetryDelay: 30,
+			FileListPageSize:   1150,
+		},
 	}
 	if err := db.Db.Create(settings).Error; err != nil {
 		t.Fatalf("创建测试 settings 失败：%v", err)
@@ -611,8 +611,11 @@ func TestUpdateThreadsUploadConcurrency(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			setupControllerTestDB(t, &models.Settings{}, &models.DbDownloadTask{})
 			settings := &models.Settings{
-				DownloadThreads: 1, UploadThreads: 7, FileDetailThreads: 3,
-				OpenlistQPS: 2, OpenlistRetry: 1, OpenlistRetryDelay: 30, FileListPageSize: 1150}
+				SettingThreads: models.SettingThreads{
+					DownloadThreads: 1, UploadThreads: 7, FileDetailThreads: 3,
+					OpenlistQPS: 2, OpenlistRetry: 1, OpenlistRetryDelay: 30, FileListPageSize: 1150,
+				},
+			}
 			if err := db.Db.Create(settings).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -719,7 +722,7 @@ func TestParseMediaLibraryDistinguishesReadFailureFromUnavailable(t *testing.T) 
 	} {
 		for _, failRead := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/readFailure=%v", handler.name, failRead), func(t *testing.T) {
-				conn := setupControllerTestDB(t, &models.EmbyConfig{}, &models.JellyfinConfig{})
+				conn := setupControllerTestDB(t, &models.MediaServerConfig{})
 				var logs bytes.Buffer
 				previous := helpers.AppLogger
 				helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logs, "", 0)}

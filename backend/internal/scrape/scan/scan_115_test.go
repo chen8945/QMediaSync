@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	v115open "qmediasync/internal/v115/openapi"
-
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 )
 
 func Test115ScanExcludesPlaybackDirectoryAndSubtree(t *testing.T) {

@@ -32,11 +32,12 @@ import (
 
 func setup115PlaybackCache(t *testing.T) {
 	t.Helper()
-	previousCache, previousLogger := db.Cache, helpers.AppLogger
-	db.Cache = db.CacheGlobal{CacheInstance: freecache.NewCache(1024 * 1024), CacheSize: 1024 * 1024}
+	prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1024*1024), 1024*1024)
+	previousLogger := helpers.AppLogger
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	t.Cleanup(func() {
-		db.Cache, helpers.AppLogger = previousCache, previousLogger
+		db.Cache.SwapInstance(prevCache, prevSize)
+		helpers.AppLogger = previousLogger
 	})
 }
 
@@ -56,7 +57,7 @@ func setup115PlaybackSettings(t *testing.T, settings *models.Settings) {
 	models.LoadSettings()
 	t.Cleanup(func() {
 		fields := previousThreads.ToMap()
-		fields["local_proxy"], fields["multi_playback_enabled"] = previousSnapshot.LocalProxy, previousSnapshot.MultiPlaybackEnabled
+		fields["local_proxy_enabled"], fields["multi_playback_enabled"] = previousSnapshot.LocalProxy, previousSnapshot.MultiPlaybackEnabled
 		fields["strm_preload_enabled"], fields["strm_base_url"] = previousSnapshot.PreloadEnabled, previousSnapshot.StrmBaseURL
 		if err := db.Db.Model(settings).Updates(fields).Error; err != nil {
 			t.Error(err)
@@ -476,8 +477,8 @@ func TestCopy115URLRequiresAccountScoped115FileIdentity(t *testing.T) {
 	setupControllerTestDB(t, &models.SyncFile{})
 	account := &models.Account{ID: 1, UserId: "uid-1"}
 	for _, file := range []models.SyncFile{
-		{AccountId: 2, SourceType: models.SourceType115, PickCode: "same-pick", FileId: "other-account"},
-		{AccountId: 1, SourceType: models.SourceTypeBaiduPan, PickCode: "same-pick", FileId: "other-provider"},
+		{AccountId: 2, SourceType: models.SourceType115, V115PickCode: "same-pick", FileId: "other-account"},
+		{AccountId: 1, SourceType: models.SourceTypeBaiduPan, V115PickCode: "same-pick", RemoteObjectId: "same-pick", FileId: "other-provider"},
 	} {
 		if err := db.Db.Create(&file).Error; err != nil {
 			t.Fatal(err)
@@ -486,7 +487,7 @@ func TestCopy115URLRequiresAccountScoped115FileIdentity(t *testing.T) {
 	if _, err := copy115URL(context.Background(), account, "same-pick", "player"); err == nil {
 		t.Fatal("不能借用其他账号或其他来源的文件 ID")
 	}
-	file := models.SyncFile{AccountId: 1, SourceType: models.SourceType115, PickCode: "same-pick"}
+	file := models.SyncFile{AccountId: 1, SourceType: models.SourceType115, V115PickCode: "same-pick"}
 	if err := db.Db.Create(&file).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +532,7 @@ func TestGet115UrlByPickCodeIsolationFailureDoesNotRedirect(t *testing.T) {
 			}
 			source := playback.SourceKey{AccountID: account.ID, UserID: account.UserId, PickCode: "protected-pick"}
 			if tt.indexed {
-				file := models.SyncFile{AccountId: account.ID, SourceType: models.SourceType115, PickCode: source.PickCode}
+				file := models.SyncFile{AccountId: account.ID, SourceType: models.SourceType115, V115PickCode: source.PickCode}
 				if tt.sdkFailure {
 					file.FileId = "original-file"
 				}

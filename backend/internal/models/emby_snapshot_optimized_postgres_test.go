@@ -49,7 +49,7 @@ func holdOptimizedSnapshotEvidence(t *testing.T, conn *gorm.DB, kind MediaServer
 	unlock := func() { once.Do(func() { close(release) }) }
 	name := "test:hold_optimized_evidence"
 	if err := conn.Callback().Create().After("gorm:create").Register(name, func(tx *gorm.DB) {
-		if tx.Error != nil || tx.Statement.Table != "emby_item_evidences" {
+		if tx.Error != nil || tx.Statement.Table != "media_server_item_evidences" {
 			return
 		}
 		evidence, ok := tx.Statement.Dest.(*EmbyItemEvidence)
@@ -92,10 +92,7 @@ func testEmbySnapshotIndependentWritesProgress(t *testing.T, secondKind MediaSer
 	first.Item.MediaServerType = token.MediaServerType
 	secondID, secondToken := "9202", token
 	if secondKind == MediaServerJellyfin {
-		if err := conn.AutoMigrate(&JellyfinConfig{}); err != nil {
-			t.Fatal(err)
-		}
-		if err := conn.Create(&JellyfinConfig{Enabled: true, SyncEnabled: 1, EmbyUrl: config.EmbyUrl, EmbyApiKey: config.EmbyApiKey}).Error; err != nil {
+		if err := conn.Create(&MediaServerConfig{MediaServerType: MediaServerJellyfin, Enabled: true, SyncEnabled: true, ServerURL: config.ServerURL, APIKey: config.APIKey}).Error; err != nil {
 			t.Fatal(err)
 		}
 		secondConfig, err := ReadMediaLibraryConfigSnapshot(secondKind)
@@ -224,7 +221,7 @@ func TestEmbySnapshotOptimizedPostgresSyncPathDeletionWaitsBeforeRootLock(t *tes
 	unlock := func() { released.Do(func() { close(release) }) }
 	const callback = "test:hold_optimized_file_prefetch"
 	if err := conn.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
-		if tx.Error != nil || tx.RowsAffected == 0 || tx.Statement.Table != "sync_files" || !strings.Contains(tx.Statement.SQL.String(), "pick_code IN") {
+		if tx.Error != nil || tx.RowsAffected == 0 || tx.Statement.Table != "sync_files" || !strings.Contains(tx.Statement.SQL.String(), "v115_pick_code IN") {
 			return
 		}
 		// 此时持有文件共享锁，尚未读取同步根；旧删除顺序会形成 root/file 等待环。

@@ -16,14 +16,14 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
-
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // 真实响应的字段筛选、脱敏和测试补充见 testdata/audit-corpus-provenance.md。
@@ -105,8 +105,8 @@ func setupAuditCorpus(t *testing.T) *auditCorpusReplay {
 
 	server := httptest.NewServer(http.HandlerFunc(replay.serveHTTP))
 	t.Cleanup(server.Close)
-	if err := db.Db.Create(&models.EmbyConfig{MediaServerType: models.MediaServerEmby,
-		EmbyUrl: server.URL, EmbyApiKey: "offline-fixture-only", SyncEnabled: 1, Enabled: true, SyncAllLibraries: 1,
+	if err := db.Db.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerEmby,
+		ServerURL: server.URL, APIKey: "offline-fixture-only", SyncEnabled: true, Enabled: true, SyncAllLibraries: true,
 		LastSavedCursorAt: 1782698400,
 	}).Error; err != nil {
 		t.Fatal(err)
@@ -184,7 +184,7 @@ func TestEmbyAuditCorpusIndexesEveryPhysicalFile(t *testing.T) {
 			}
 			replay.assertMappings(t)
 			replay.assertRequests(t, mode.name)
-			var config models.EmbyConfig
+			var config models.MediaServerConfig
 			if err := db.Db.First(&config).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -256,7 +256,7 @@ func (replay *auditCorpusReplay) assertMappings(t *testing.T) {
 	}
 	filesByCode := make(map[string]models.SyncFile, 157)
 	for _, file := range replay.fixture.SyncFiles {
-		filesByCode[file.PickCode] = file
+		filesByCode[file.V115PickCode] = file
 	}
 	seenFiles := make(map[uint]bool, 157)
 	for id, want := range expected {
@@ -303,7 +303,7 @@ func (replay *auditCorpusReplay) assertMappings(t *testing.T) {
 		if err := json.Unmarshal([]byte(evidence.FilesJSON), &frozen); err != nil {
 			t.Fatal(err)
 		}
-		if len(frozen) != 1 || frozen[0].Reason != "" || frozen[0].AccountID != 1 || frozen[0].AccountIdentity == "" || frozen[0].FileID != file.FileId || frozen[0].SHA1 != file.Sha1 {
+		if len(frozen) != 1 || frozen[0].Reason != "" || frozen[0].AccountID != 1 || frozen[0].AccountIdentity == "" || frozen[0].FileID != file.FileId || frozen[0].SHA1 != file.ContentSHA1 {
 			t.Fatalf("item %s frozen identity incomplete: %+v", id, frozen)
 		}
 		if parent := parents[id]; parent != "" {

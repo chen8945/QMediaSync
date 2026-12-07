@@ -53,14 +53,14 @@ func TestMediaLibraryRefreshStopRetainsRemainingBatch(t *testing.T) {
 					releaseOnce.Do(func() { close(release) })
 					StopEmbyLibraryRefreshCoordinator()
 				})
-				if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("enabled", false).Error; err != nil {
+				if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("enabled", false).Error; err != nil {
 					t.Fatal(err)
 				}
 				if kind == MediaServerJellyfin {
-					if err := db.Db.Create(&JellyfinConfig{Enabled: true, EmbyUrl: server.URL, EmbyApiKey: "key", EnableRefreshLibrary: 1}).Error; err != nil {
+					if err := db.Db.Create(&MediaServerConfig{MediaServerType: MediaServerJellyfin, Enabled: true, ServerURL: server.URL, APIKey: "key", RefreshLibraryEnabled: true}).Error; err != nil {
 						t.Fatal(err)
 					}
-				} else if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Updates(map[string]any{"enabled": true, "emby_url": server.URL}).Error; err != nil {
+				} else if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Updates(map[string]any{"enabled": true, "server_url": server.URL}).Error; err != nil {
 					t.Fatal(err)
 				}
 				tasks := make([]*EmbyLibraryRefreshTask, 0, 2)
@@ -175,7 +175,7 @@ func TestStopEmbyLibraryRefreshCoordinatorCancelsStalledHTTP(t *testing.T) {
 			t.Cleanup(server.Close)
 			t.Cleanup(StopEmbyLibraryRefreshCoordinator)
 
-			if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Updates(map[string]any{"enabled": true, "emby_url": server.URL}).Error; err != nil {
+			if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Updates(map[string]any{"enabled": true, "server_url": server.URL}).Error; err != nil {
 				t.Fatal(err)
 			}
 			task := newPendingEmbyLibraryRefreshTask("lib-1", "Movies", []uint{10}, nowUnix()-20, EmbyRefreshTarget{MediaServerType: MediaServerEmby, ServerID: "original-server"})

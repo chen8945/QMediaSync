@@ -71,7 +71,7 @@ func TestDeleteSyncRecordsHTTPPreservesPartialResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldSettings, oldGlobalCron, oldSyncCron := models.SettingsGlobal, synccron.GlobalCron, synccron.SyncCron
-	models.SettingsGlobal = &models.Settings{Cron: "0 0 * * *"}
+	models.SettingsGlobal = &models.Settings{SettingStrm: models.SettingStrm{Cron: "0 0 * * *"}}
 	synccron.GlobalCron, synccron.SyncCron = nil, nil
 	t.Cleanup(func() {
 		if synccron.GlobalCron != nil && synccron.GlobalCron != oldGlobalCron {

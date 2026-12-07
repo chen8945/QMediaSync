@@ -19,7 +19,7 @@ func TestJellyfinDeletionRetainsUnresolvedManagedLiveSource(t *testing.T) {
 	for _, mode := range []string{"shared", "independent", "native", "unmanaged"} {
 		t.Run(mode, func(t *testing.T) {
 			f := setupWebhookWorkerTest(t, false)
-			if err := db.Db.AutoMigrate(&models.JellyfinConfig{}, &models.Settings{}); err != nil {
+			if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.Settings{}); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.Db.Create(&models.Settings{SettingStrm: models.SettingStrm{StrmBaseUrl: "http://qms.local"}}).Error; err != nil {
@@ -29,7 +29,7 @@ func TestJellyfinDeletionRetainsUnresolvedManagedLiveSource(t *testing.T) {
 			liveFile.BaseModel = models.BaseModel{}
 			liveFile.LocalFilePath = filepath.Join(filepath.Dir(f.file.LocalFilePath), "live.strm")
 			if mode != "shared" {
-				liveFile.FileId, liveFile.PickCode = "independent-file", "independent-pick"
+				liveFile.FileId, liveFile.V115PickCode = "independent-file", "independent-pick"
 			}
 			if mode != "unmanaged" {
 				if err := db.Db.Create(&liveFile).Error; err != nil {
@@ -63,13 +63,11 @@ func TestJellyfinDeletionRetainsUnresolvedManagedLiveSource(t *testing.T) {
 				}
 			}))
 			t.Cleanup(server.Close)
-			config := models.JellyfinConfig{Enabled: true, EmbyUrl: server.URL, EmbyApiKey: "fixture", SyncEnabled: 1, SyncAllLibraries: 1, EnableDeleteNetdisk: 1}
+			config := models.MediaServerConfig{MediaServerType: models.MediaServerJellyfin, Enabled: true, ServerURL: server.URL, APIKey: "fixture", SyncEnabled: true, SyncAllLibraries: true, DeleteNetdiskEnabled: true}
 			if err := db.Db.Create(&config).Error; err != nil {
 				t.Fatal(err)
 			}
-			current := models.EmbyConfig(config)
-			current.MediaServerType = models.MediaServerJellyfin
-			token, err := models.BeginEmbyIndexRead("server-a", &current)
+			token, err := models.BeginEmbyIndexRead("server-a", &config)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -117,7 +115,7 @@ func TestJellyfinDeletionRetainsUnresolvedManagedLiveSource(t *testing.T) {
 			if oldCount != 1 || newCount != 0 {
 				t.Fatalf("verification changed index or live GUID already indexed: old=%d new=%d", oldCount, newCount)
 			}
-			content := fmt.Sprintf("http://qms.local/115/url/movie.mkv?pickcode=%s&userid=fixture-owner", liveFile.PickCode)
+			content := fmt.Sprintf("http://qms.local/115/url/movie.mkv?pickcode=%s&userid=fixture-owner", liveFile.V115PickCode)
 			if err := os.WriteFile(liveFile.LocalFilePath, []byte(content), 0600); err != nil {
 				t.Fatal(err)
 			}

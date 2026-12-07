@@ -272,7 +272,7 @@ func Test115FileAnomaliesKeepIndependentVideos(t *testing.T) {
 			}
 			old := filepath.Join(s.TargetPath, "Media", "old.strm")
 			writeScopeFile(t, old)
-			row := models.SyncFile{SyncPathId: syncPath.ID, AccountId: account.ID, SourceType: models.SourceType115, FileId: "bad", FileName: "old.mkv", Path: "Media", LocalFilePath: old, IsVideo: true}
+			row := models.SyncFile{SyncPathId: syncPath.ID, AccountId: account.ID, SourceType: models.SourceType115, FileId: "bad", FileName: "old.mkv", RemoteDirPath: "Media", LocalFilePath: old, IsVideo: true}
 			if err := db.Db.Create(&row).Error; err != nil {
 				t.Fatal(err)
 			}

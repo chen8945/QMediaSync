@@ -2,7 +2,6 @@ package backup
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -51,7 +49,7 @@ func testRestoreEmbySyncSchemaCompatibility(t *testing.T, setup func(*testing.T)
 						"SyncFile.json":   "{\"id\":12,\"sync_path_id\":7,\"file_id\":\"video\",\"path\":\"/media\"}\n",
 					}, zip.Deflate)
 				}
-				if err := conn.Model(&models.EmbyConfig{}).Where("id = ?", config.ID).UpdateColumn("emby_url", "http://target.invalid").Error; err != nil {
+				if err := conn.Model(&models.MediaServerConfig{}).Where("id = ?", config.ID).UpdateColumn("server_url", "http://target.invalid").Error; err != nil {
 					t.Fatal(err)
 				}
 				indexErr := errors.New("schema compatibility index failure")
@@ -65,8 +63,8 @@ func testRestoreEmbySyncSchemaCompatibility(t *testing.T, setup func(*testing.T)
 					}
 				}
 				err := Restore(archive)
-				var restored models.EmbyConfig
-				if readErr := conn.First(&restored, config.ID).Error; readErr != nil {
+				var restored models.MediaServerConfig
+				if readErr := conn.Where("media_server_type = ?", models.MediaServerEmby).First(&restored).Error; readErr != nil {
 					t.Fatal(readErr)
 				}
 				var roots []models.SyncRootEvidence
@@ -74,21 +72,21 @@ func testRestoreEmbySyncSchemaCompatibility(t *testing.T, setup func(*testing.T)
 					t.Fatal(readErr)
 				}
 				var version models.Migrator
-				if readErr := conn.First(&version).Error; readErr != nil || version.VersionCode != models.MaxVersionCode {
+				if readErr := conn.First(&version).Error; readErr != nil || version.SchemaVersion != models.MaxVersionCode {
 					t.Fatalf("restored schema version: %+v, %v", version, readErr)
 				}
 				if failIndex {
 					if !errors.Is(err, indexErr) || GetRunningResult().RestoreOutcome != "rolled_back" {
 						t.Fatalf("expected confirmed rollback: %v, %+v", err, GetRunningResult())
 					}
-					if restored.EmbyUrl != "http://target.invalid" || restored.PathMappingsJSON != config.PathMappingsJSON || !reflect.DeepEqual(roots, []models.SyncRootEvidence{root}) {
+					if restored.ServerURL != "http://target.invalid" || restored.PathMappingsJSON != config.PathMappingsJSON || !reflect.DeepEqual(roots, []models.SyncRootEvidence{root}) {
 						t.Fatal("failed adaptation changed target configuration or root authority")
 					}
 				} else {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if restored.EmbyUrl != config.EmbyUrl || restored.PathMappingsJSON != "[]" || restored.LastSyncTime != 0 || len(roots) != 0 {
+					if restored.ServerURL != config.ServerURL || restored.PathMappingsJSON != "[]" || restored.LastSyncedAt != 0 || len(roots) != 0 {
 						t.Fatalf("old backup did not restore explicit empty defaults: %+v, roots=%d", restored, len(roots))
 					}
 					root.ID = 0
@@ -109,10 +107,10 @@ func testRestoreEmbySyncSchemaCompatibility(t *testing.T, setup func(*testing.T)
 	}
 }
 
-func seedSchemaCompatibilityDatabase(t *testing.T, conn *gorm.DB) (models.EmbyConfig, models.SyncRootEvidence) {
+func seedSchemaCompatibilityDatabase(t *testing.T, conn *gorm.DB) (models.MediaServerConfig, models.SyncRootEvidence) {
 	t.Helper()
 	// 故意缩减模型清单，版本适配不能凭空增加未注册的业务模型。
-	models.AllTables = []any{&models.EmbyConfig{}, &models.SyncRootEvidence{}, &models.Migrator{}, &models.SyncFile{}}
+	models.AllTables = []any{&models.MediaServerConfig{}, &models.SyncRootEvidence{}, &models.Migrator{}, &models.SyncFile{}}
 	if err := conn.AutoMigrate(models.AllTables...); err != nil {
 		t.Fatal(err)
 	}
@@ -122,17 +120,17 @@ func seedSchemaCompatibilityDatabase(t *testing.T, conn *gorm.DB) (models.EmbyCo
 	if err := conn.Where("1 = 1").Delete(&models.Migrator{}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&models.Migrator{BaseModel: models.BaseModel{ID: 1}, VersionCode: models.MaxVersionCode}).Error; err != nil {
+	if err := conn.Create(&models.Migrator{BaseModel: models.BaseModel{ID: 1}, SchemaVersion: models.MaxVersionCode}).Error; err != nil {
 		t.Fatal(err)
 	}
-	config := models.EmbyConfig{BaseModel: models.BaseModel{ID: 1}, EmbyUrl: "http://source.invalid", PathMappingsJSON: `[{"emby_root":"/emby","local_root":"/strm","sync_path_id":7}]`}
+	config := models.MediaServerConfig{BaseModel: models.BaseModel{ID: 1}, MediaServerType: models.MediaServerEmby, ServerURL: "http://source.invalid", PathMappingsJSON: `[{"emby_root":"/emby","local_root":"/strm","sync_path_id":7}]`}
 	root := models.SyncRootEvidence{
 		BaseModel: models.BaseModel{ID: 11}, SyncPathID: 7, SourceType: models.SourceType115,
 		AccountID: 3, AccountIdentity: "account-3", RootFileID: "42", RootPath: "/media",
 		AncestorsJSON: `[{"file_id":"0","path":"/"},{"file_id":"42","parent_id":"0","path":"/media"}]`,
 		ObservedAt:    100, InvalidatedAt: 110,
 	}
-	for _, row := range []any{&config, &root, &models.SyncFile{BaseModel: models.BaseModel{ID: 12}, SyncPathId: 7, FileId: "video", Path: "/media"}} {
+	for _, row := range []any{&config, &root, &models.SyncFile{BaseModel: models.BaseModel{ID: 12}, SyncPathId: 7, FileId: "video", RemoteDirPath: "/media"}} {
 		if err := conn.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -140,58 +138,19 @@ func seedSchemaCompatibilityDatabase(t *testing.T, conn *gorm.DB) (models.EmbyCo
 	return config, root
 }
 
-// schema67BackupDirectory 从真实导出中只移除版本 67 没有的字段和表，独立于生产适配器。
+// schema67BackupDirectory 构造版本 67 的真实历史逻辑归档，验证严格清单校验与兼容恢复。
 func schema67BackupDirectory(t *testing.T, conn *gorm.DB) (string, *logicalManifest) {
 	t.Helper()
-	dir := t.TempDir()
-	if err := writeLogicalBackup(conn, dir, nil); err != nil {
-		t.Fatal(err)
-	}
-	manifest, err := prepareLogicalBackup(dir, conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest.SchemaVersion = 67
-	manifest.Excluded = slices.DeleteFunc(manifest.Excluded, func(item logicalExclusion) bool {
-		return item.Name == "fnos_proxy_config"
+	return writeHistoricalV74LogicalDir(t, conn, 67, map[string][]map[string]any{
+		"emby_config": {{
+			"id": int64(1), "emby_url": "http://source.invalid", "last_sync_time": int64(0),
+			"sync_cron": "0 * * * *", "sync_mode": models.EmbySyncModeIdle, "selected_libraries": "[]",
+			"sync_all_libraries": int64(1), "enable_auth": int64(1), "enable_daily_first_full_sync": int64(1),
+		}},
+		"sync_files": {{
+			"id": int64(12), "sync_path_id": int64(7), "file_id": "video", "path": "/media",
+		}},
 	})
-	var tables []logicalTable
-	for _, table := range manifest.Tables {
-		if table.Name == "sync_root_evidences" || table.Name == "fnos_proxy_config" {
-			if err := os.Remove(filepath.Join(dir, table.File)); err != nil {
-				t.Fatal(err)
-			}
-			continue
-		}
-		if table.Name == "emby_config" || table.Name == "migrator" {
-			var content bytes.Buffer
-			if err := readLogicalRows(dir, table, func(row map[string]any) error {
-				if table.Name == "emby_config" {
-					delete(row, "path_mappings_json")
-					delete(row, "enabled")
-				} else {
-					row["version_code"] = int64(67)
-				}
-				return json.NewEncoder(&content).Encode(row)
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, table.File), content.Bytes(), 0600); err != nil {
-				t.Fatal(err)
-			}
-			sum := sha256.Sum256(content.Bytes())
-			table.SHA256 = hex.EncodeToString(sum[:])
-			if table.Name == "emby_config" {
-				table.Columns = slices.DeleteFunc(table.Columns, func(column logicalColumn) bool {
-					return column.Name == "path_mappings_json" || column.Name == "enabled"
-				})
-			}
-		}
-		tables = append(tables, table)
-	}
-	manifest.Tables = tables
-	writeCompatibilityManifest(t, dir, manifest)
-	return dir, manifest
 }
 
 func writeCompatibilityManifest(t *testing.T, dir string, manifest *logicalManifest) {
@@ -306,7 +265,7 @@ func testRestoreLegacyRootEvidenceDependencies(t *testing.T, setup func(*testing
 					return &restoreMaintenance{database: conn}, nil
 				}
 				archive := writeBackupArchive(t, map[string]string{
-					"Migrator.json":  fmt.Sprintf("{\"id\":1,\"version_code\":%d}\n", models.MaxVersionCode),
+					"Migrator.json":  "{\"id\":1,\"version_code\":74}\n",
 					replacement.file: replacement.row + "\n",
 				}, zip.Store)
 				err := Restore(archive)
@@ -343,7 +302,7 @@ func testRestoreLegacyRootEvidenceDependencies(t *testing.T, setup func(*testing
 					}
 				}
 				var restoredRoot models.SyncRootEvidence
-				var restoredConfig models.EmbyConfig
+				var restoredConfig models.MediaServerConfig
 				if err := conn.First(&restoredRoot, root.ID).Error; err != nil || !reflect.DeepEqual(restoredRoot, root) {
 					t.Fatalf("partial restore changed root evidence: %+v %v", restoredRoot, err)
 				}

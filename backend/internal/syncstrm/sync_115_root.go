@@ -189,7 +189,7 @@ func (s *SyncStrm) prepare115SyncRoot() error {
 				return fmt.Errorf("同步根配置已变更，请重新启动同步")
 			}
 			if err := syncPositionTransaction(db.Db.WithContext(s.Context), true, func(tx *gorm.DB) error {
-				return tx.Model(&models.SyncPath{}).Where("id = ?", s.SyncPathId).Updates(map[string]any{"root_paths_str": sp.RootPathsStr, "base_cid": root.FileId, "remote_path": sp.RemotePath}).Error
+				return tx.Model(&models.SyncPath{}).Where("id = ?", s.SyncPathId).Updates(map[string]any{"root_paths_json": sp.RootPathsStr, "remote_root_id": root.FileId, "remote_path": sp.RemotePath}).Error
 			}); err != nil {
 				return err
 			}

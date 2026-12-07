@@ -7,11 +7,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"qmediasync/internal/db"
-	"qmediasync/internal/models"
-
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
+	"qmediasync/internal/models"
 )
 
 func TestCleanupUsesLatestFileDependency(t *testing.T) {

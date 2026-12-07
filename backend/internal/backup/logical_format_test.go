@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -71,7 +71,7 @@ func TestLogicalTablesCoverPersistentFieldsAndExplicitExclusions(t *testing.T) {
 	}
 	want := map[string][]string{
 		"users":                {"two_factor_secret", "two_factor_pending_secret", "singleton_key"},
-		"api_keys":             {"key_hash", "is_active"},
+		"api_keys":             {"key_hash", "enabled"},
 		"upload_sessions":      {"id", "callback"},
 		"logical_test_records": {"secret", "nullable", "created_at"},
 	}
@@ -313,8 +313,8 @@ func TestLogicalBackupLongCredentialsPassPostgresPreflight(t *testing.T) {
 	}
 	if err := readLogicalRows(dir, manifest.Tables[0], func(row map[string]any) error {
 		for name, value := range map[string]string{
-			"token": want.Token, "refresh_token": want.RefreshToken, "username": want.Username,
-			"password": want.Password, "token_failed_reason": want.TokenFailedReason,
+			"access_token": want.Token, "refresh_token": want.RefreshToken, "username": want.Username,
+			"password": want.Password, "token_error": want.TokenFailedReason,
 		} {
 			if row[name] != value {
 				return fmt.Errorf("column %s changed", name)
@@ -416,52 +416,13 @@ func TestLogicalBackupRejectsUnknownOrMissingSourceColumns(t *testing.T) {
 	}
 }
 
-func TestLogicalBackupDeclaresRetiredColumnsWithoutChangingSource(t *testing.T) {
+func TestLogicalBackupV75HasNoRetiredColumnsAndRetainsV74Compatibility(t *testing.T) {
 	testDB := setupBackupTest(t)
-	models.AllTables = []any{models.Migrator{}, models.EmbyMediaItem{}, models.BackupConfig{}, models.Settings{}, models.SyncPath{}}
+	models.AllTables = []any{models.Migrator{}, models.EmbyMediaItem{}, models.BackupConfig{}, models.Settings{}, models.SyncPath{}, models.FnosProxyConfig{}}
 	for _, model := range models.AllTables {
 		if err := testDB.AutoMigrate(model); err != nil {
 			t.Fatal(err)
 		}
-	}
-	retired := map[string][]string{
-		"emby_media_items": {"emby_data"},
-		"backup_config":    {"maintenance_mode", "maintenance_mode_time"},
-		"settings":         {"bai_du_pan_qps", "bai_du_pan_qpm", "bai_du_pan_qph", "bai_du_pan_qpt"},
-		"sync_paths":       {"baidu_sync_method"},
-	}
-	retiredValue := func(column string) any {
-		if column == "emby_data" {
-			return "retired-value"
-		}
-		return int64(73)
-	}
-	for table, columns := range retired {
-		if err := testDB.Table(table).Create(map[string]any{"id": 1}).Error; err != nil {
-			t.Fatal(err)
-		}
-		for _, column := range columns {
-			dataType := "INTEGER"
-			if column == "emby_data" {
-				dataType = "TEXT"
-			}
-			if err := testDB.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + dataType).Error; err != nil {
-				t.Fatal(err)
-			}
-			if err := testDB.Table(table).Where("id = ?", 1).UpdateColumn(column, retiredValue(column)).Error; err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	// 实际升级不会 DROP 这些旧列；备份不得因模型已移除它们而拒绝已升级的数据库。
-	if err := testDB.Exec("CREATE TABLE emby_media_sync_files (id INTEGER PRIMARY KEY AUTOINCREMENT, emby_item_id INTEGER)").Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := testDB.Exec("UPDATE migrator SET version_code = 66").Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := models.Migrate(); err != nil {
-		t.Fatal(err)
 	}
 	dir := t.TempDir()
 	if err := writeLogicalBackup(testDB, dir, nil); err != nil {
@@ -471,79 +432,46 @@ func TestLogicalBackupDeclaresRetiredColumnsWithoutChangingSource(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(manifest.Excluded) != 8 {
-		t.Fatalf("retired exclusions=%d, want 8", len(manifest.Excluded))
+	if len(manifest.Excluded) != 0 {
+		t.Fatalf("v75 live manifest must not declare retired columns: %+v", manifest.Excluded)
 	}
-	declared := make(map[string]bool)
-	for _, exclusion := range manifest.Excluded {
-		if exclusion.Column == "" || exclusion.Reason == "" {
-			t.Fatal("retired columns must be identified explicitly")
-		}
-		declared[exclusion.Name+"."+exclusion.Column] = true
+	// v75 禁止静默跳过未注册列（含历史上已物理清除的旧列）。
+	if err := testDB.Exec("ALTER TABLE settings ADD COLUMN bai_du_pan_qps INTEGER").Error; err != nil {
+		t.Fatal(err)
 	}
-	for table, columns := range retired {
-		for _, column := range columns {
-			if !declared[table+"."+column] {
-				t.Fatalf("retired column %s.%s missing from manifest", table, column)
-			}
-			var actual any
-			if err := testDB.Table(table).Select(column).Where("id = ?", 1).Row().Scan(&actual); err != nil || !reflect.DeepEqual(actual, retiredValue(column)) {
-				t.Fatalf("backup changed retired column %s.%s: %v", table, column, err)
-			}
-		}
+	if err := writeLogicalBackup(testDB, t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), "bai_du_pan_qps") {
+		t.Fatalf("v75 export must reject stray retired columns: %v", err)
 	}
-	for _, table := range manifest.Tables {
-		if err := readLogicalRows(dir, table, func(row map[string]any) error {
-			for _, column := range retired[table.Name] {
-				if _, exists := row[column]; exists {
-					return fmt.Errorf("retired column %s still exported as business data", column)
-				}
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// 排除清单描述当前 schema 的统一规则；不要求目标数据库也残留旧列。
-	fresh, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+
+	// 冻结的 v74 逻辑描述符仍必须声明全部 5 张表的 11 个历史退休列，保证旧版逻辑备份预检与恢复可用。
+	_, v74Excluded, err := logicalTablesV74(testDB)
 	if err != nil {
 		t.Fatal(err)
 	}
-	connection, err := fresh.DB()
-	if err != nil {
-		t.Fatal(err)
+	wantV74Retired := []string{
+		"emby_media_items.emby_data",
+		"backup_config.maintenance_mode",
+		"backup_config.maintenance_mode_time",
+		"settings.bai_du_pan_qps",
+		"settings.bai_du_pan_qpm",
+		"settings.bai_du_pan_qph",
+		"settings.bai_du_pan_qpt",
+		"sync_paths.baidu_sync_method",
+		"fnos_proxy_config.listen_port",
+		"fnos_proxy_config.https_enabled",
+		"fnos_proxy_config.https_port",
 	}
-	connection.SetMaxOpenConns(1)
-	t.Cleanup(func() { _ = connection.Close() })
-	postgresTarget := fresh.Session(&gorm.Session{NewDB: true})
-	postgresTarget.Dialector = postgresSequenceFailureDialect{Dialector: fresh.Dialector}
-	if _, err := prepareLogicalBackup(dir, postgresTarget); err != nil {
-		t.Fatal(err)
+	if len(v74Excluded) != len(wantV74Retired) {
+		t.Fatalf("v74 retired exclusions=%d, want %d: %+v", len(v74Excluded), len(wantV74Retired), v74Excluded)
 	}
-	for _, model := range models.AllTables {
-		if err := fresh.AutoMigrate(model); err != nil {
-			t.Fatal(err)
+	declared := make(map[string]bool, len(v74Excluded))
+	for _, item := range v74Excluded {
+		declared[item.Name+"."+item.Column] = true
+	}
+	for _, key := range wantV74Retired {
+		if !declared[key] {
+			t.Fatalf("v74 frozen descriptor missing retired column %s", key)
 		}
-	}
-	if err := fresh.Create(&models.Migrator{VersionCode: models.MaxVersionCode}).Error; err != nil {
-		t.Fatal(err)
-	}
-	freshDir := t.TempDir()
-	if err := writeLogicalBackup(fresh, freshDir, nil); err != nil {
-		t.Fatal(err)
-	}
-	freshManifest, err := prepareLogicalBackup(freshDir, testDB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(freshManifest.Excluded, manifest.Excluded) {
-		t.Fatal("fresh and upgraded schema must declare the same retirement policy")
-	}
-	if err := testDB.Exec("ALTER TABLE settings ADD COLUMN unknown_live_data TEXT").Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := writeLogicalBackup(testDB, t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), "unknown_live_data") {
-		t.Fatalf("unknown extra column must still fail explicitly: %v", err)
 	}
 }
 
@@ -579,11 +507,11 @@ func TestLogicalBackupRejectsInvalidSchemaVersion(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "old":
-				if err := testDB.Exec("UPDATE migrator SET version_code = ?", models.MaxVersionCode-1).Error; err != nil {
+				if err := testDB.Exec("UPDATE migrator SET schema_version = ?", models.MaxVersionCode-1).Error; err != nil {
 					t.Fatal(err)
 				}
 			case "duplicate":
-				if err := testDB.Create(&models.Migrator{VersionCode: models.MaxVersionCode}).Error; err != nil {
+				if err := testDB.Create(&models.Migrator{SchemaVersion: models.MaxVersionCode}).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -594,31 +522,33 @@ func TestLogicalBackupRejectsInvalidSchemaVersion(t *testing.T) {
 	}
 }
 
-func TestLogicalBackupAfterVersion60TransferMigration(t *testing.T) {
+func TestLogicalBackupAfterV74OnlineUpgradeToV75(t *testing.T) {
 	registered := models.AllTables
 	testDB := setupBackupTest(t)
 	models.AllTables = registered
-	for _, model := range registered {
-		if err := testDB.AutoMigrate(model); err != nil {
+	// 在空库上按冻结的 v74 影子表建库并写入代表性数据，执行真实 models.Migrate() 在线升级至 v75，再验证 v75 逻辑导出。
+	for _, table := range []string{"migrator", "backup_records", "backup_configs", "backup_test_items", "backup_other_test_items"} {
+		if err := testDB.Migrator().DropTable(table); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, model := range []any{models.SyncFile{}, models.DbDownloadTask{}, models.DbUploadTask{}} {
-		if err := testDB.Migrator().DropTable(model); err != nil {
-			t.Fatal(err)
-		}
+	v74Models := []any{
+		&v74Migrator{}, &v74Account{}, &v74Settings{}, &v74SyncPath{}, &v74SyncFile{},
+		&v74DbDownloadTask{}, &v74DbUploadTask{}, &v74EmbyConfig{}, &v74JellyfinConfig{},
 	}
-	// 复用模型迁移测试中的 60 版传输结构，验证真实升级入口会清除已迁移的旧列。
-	for _, statement := range []string{
-		`CREATE TABLE sync_files (id integer primary key, source_type text, file_id text, pick_code text, sha1 text, path text, file_name text)`,
-		`CREATE TABLE db_download_tasks (id integer primary key, source text, source_type text, sync_file_id integer, remote_file_id text, remote_path text, file_name text)`,
-		`CREATE TABLE db_upload_tasks (id integer primary key, source text, source_type text, sync_file_id integer, remote_file_id text, remote_path_id text, file_name text, completed_remote_file_id text, completed_pick_code text)`,
-		`INSERT INTO sync_files (id, source_type, file_id, pick_code, sha1, path, file_name) VALUES (1, '115', 'file-id', 'pick-code', 'sha1', '/remote', 'movie.mkv')`,
-		`INSERT INTO db_download_tasks (id, source, source_type, sync_file_id, remote_file_id, remote_path, file_name) VALUES (1, 'strm_sync', '115', 1, 'legacy-pick', '/remote', 'movie.mkv')`,
-		`INSERT INTO db_upload_tasks (id, source, source_type, sync_file_id, remote_file_id, remote_path_id, file_name, completed_remote_file_id, completed_pick_code) VALUES (1, 'strm_sync', '115', 1, '/upload/movie.mkv', 'parent-id', 'movie.mkv', 'completed-id', 'completed-pick')`,
-		`UPDATE migrator SET version_code = 60`,
+	if err := testDB.AutoMigrate(v74Models...); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []any{
+		&v74Migrator{BaseModel: models.BaseModel{ID: 1}, VersionCode: 74},
+		&v74Account{BaseModel: models.BaseModel{ID: 1}, Name: "acc-115", SourceType: models.SourceType115, UserId: "u-115", Token: "tok-115"},
+		&v74Settings{BaseModel: models.BaseModel{ID: 1}, MinVideoSize: 104857600},
+		&v74SyncPath{BaseModel: models.BaseModel{ID: 1}, AccountId: 1, SourceType: models.SourceType115, BaseCid: "root-1", RemotePath: "/movies"},
+		&v74SyncFile{BaseModel: models.BaseModel{ID: 1}, SourceType: models.SourceType115, AccountId: 1, SyncPathId: 1, FileId: "fid-1", PickCode: "pc-1", Sha1: "sha1-1", Path: "/movies", FileName: "movie.mkv"},
+		&v74DbUploadTask{BaseModel: models.BaseModel{ID: 1}, Source: models.UploadSourceStrm, SourceType: models.SourceType115, SyncFileId: 1, RemoteFileId: "completed-id", RemotePickCode: "completed-pick", RemotePathId: "parent-id", FileName: "movie.mkv"},
+		&v74EmbyConfig{BaseModel: models.BaseModel{ID: 1}, Enabled: true, EmbyUrl: "http://emby.invalid", EmbyApiKey: "emby-key", SyncEnabled: 1},
 	} {
-		if err := testDB.Exec(statement).Error; err != nil {
+		if err := testDB.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -633,12 +563,15 @@ func TestLogicalBackupAfterVersion60TransferMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if manifest.SchemaVersion != models.MaxVersionCode {
+		t.Fatalf("schema_version=%d, want %d", manifest.SchemaVersion, models.MaxVersionCode)
+	}
 	for _, table := range manifest.Tables {
-		if table.Name != "db_upload_tasks" {
+		if table.Name != "upload_tasks" {
 			continue
 		}
 		if err := readLogicalRows(dir, table, func(row map[string]any) error {
-			if row["remote_file_id"] != "completed-id" || row["remote_pick_code"] != "completed-pick" {
+			if row["remote_file_id"] != "completed-id" || row["remote_pick_code"] != "completed-pick" || row["remote_parent_id"] != "parent-id" {
 				return errors.New("migrated remote identity lost in backup")
 			}
 			return nil
@@ -727,7 +660,7 @@ func TestPrepareLogicalBackupChecksActualMigrationVersion(t *testing.T) {
 			if err := readLogicalRows(dir, manifest.Tables[0], func(value map[string]any) error { row = value; return nil }); err != nil {
 				t.Fatal(err)
 			}
-			row["version_code"] = int64(models.MaxVersionCode - 1)
+			row["schema_version"] = int64(models.MaxVersionCode - 1)
 			content, err := json.Marshal(row)
 			if err != nil {
 				t.Fatal(err)
@@ -835,7 +768,7 @@ func TestLogicalBackupUsesSingleSnapshotAcrossTables(t *testing.T) {
 	if err := source.AutoMigrate(&models.Migrator{}, &backupTestItem{}, &backupOtherTestItem{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := source.Create(&models.Migrator{VersionCode: models.MaxVersionCode}).Error; err != nil {
+	if err := source.Create(&models.Migrator{SchemaVersion: models.MaxVersionCode}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := source.Create(&backupTestItem{ID: 1, Name: "before"}).Error; err != nil {

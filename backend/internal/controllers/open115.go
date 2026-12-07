@@ -259,7 +259,7 @@ func Get115UrlByPickCode(c *gin.Context) {
 	var account *models.Account
 	if userId == "" {
 		// 查询 SyncFile
-		syncFile, err := models.GetFileByPickCode(pickCode)
+		syncFile, err := models.Get115FileByPickCode(pickCode)
 		if err != nil {
 			writeCloudFileLookupError(c, err)
 			return

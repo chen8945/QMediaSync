@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -78,7 +78,7 @@ func setupBackupTest(t *testing.T) *gorm.DB {
 	if err := testDB.AutoMigrate(&backupTestItem{}, &backupOtherTestItem{}, &models.BackupRecord{}, &models.BackupConfig{}, &models.Migrator{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := testDB.Create(&models.Migrator{VersionCode: models.MaxVersionCode}).Error; err != nil {
+	if err := testDB.Create(&models.Migrator{SchemaVersion: models.MaxVersionCode}).Error; err != nil {
 		t.Fatal(err)
 	}
 	return testDB
@@ -100,7 +100,7 @@ func TestBackupTerminalStatusAndHistory(t *testing.T) {
 				}
 			case "record_directory":
 				if err := testDB.Callback().Create().After("gorm:create").Register("test:block_backup_directory", func(tx *gorm.DB) {
-					if tx.Statement.Schema.Table != "backup_record" {
+					if tx.Statement.Schema.Table != "backup_records" {
 						return
 					}
 					path := filepath.Join(helpers.ConfigDir, "backups")
@@ -130,7 +130,7 @@ func TestBackupTerminalStatusAndHistory(t *testing.T) {
 					return errors.New("zip close failed")
 				}
 			case "record_finish":
-				if err := testDB.Exec(`CREATE TRIGGER fail_record_update BEFORE UPDATE ON backup_record BEGIN SELECT RAISE(ABORT, 'write failed'); END`).Error; err != nil {
+				if err := testDB.Exec(`CREATE TRIGGER fail_record_update BEFORE UPDATE ON backup_records BEGIN SELECT RAISE(ABORT, 'write failed'); END`).Error; err != nil {
 					t.Fatal(err)
 				}
 			case "panic":
@@ -355,7 +355,7 @@ func TestRestoreSyncFileSiblingPathIndex(t *testing.T) {
 			if err := testDB.Create(&models.SyncFile{FileId: "old", FileName: "old.mkv"}).Error; err != nil {
 				t.Fatal(err)
 			}
-			want := models.SyncFile{SyncPathId: 10, FileId: "restored", FileName: "完整'名称.mkv", Path: "/媒体/目录", Uploaded: true, Processed: true}
+			want := models.SyncFile{SyncPathId: 10, FileId: "restored", FileName: "完整'名称.mkv", RemoteDirPath: "/媒体/目录", Uploaded: true, Processed: true}
 			record, err := json.Marshal(want)
 			if err != nil {
 				t.Fatal(err)
@@ -422,7 +422,7 @@ func TestRestoreSyncFileSiblingPathIndex(t *testing.T) {
 				if len(rows) != 0 {
 					t.Fatalf("空备份应恢复为空表：%d", len(rows))
 				}
-			} else if len(rows) != 1 || rows[0].FileId != want.FileId || rows[0].FileName != want.FileName || rows[0].Path != want.Path || !rows[0].Uploaded || !rows[0].Processed {
+			} else if len(rows) != 1 || rows[0].FileId != want.FileId || rows[0].FileName != want.FileName || rows[0].RemoteDirPath != want.RemoteDirPath || !rows[0].Uploaded || !rows[0].Processed {
 				t.Fatalf("恢复记录不完整：%+v", rows)
 			}
 			if failIndex {

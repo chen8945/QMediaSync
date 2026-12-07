@@ -139,7 +139,7 @@ func prepareRestorePlan(dir string, database *gorm.DB) (*restorePlan, error) {
 				return nil, err
 			}
 			// prepareLogicalBackup 已校验全部归档内容；本机历史不参与后续 DDL、导入或序列重置。
-			if entry.schema.Table == "backup_record" {
+			if entry.schema.Table == "backup_record" || entry.schema.Table == "backup_records" {
 				continue
 			}
 			entry.rowCount = table.RowCount
@@ -150,30 +150,45 @@ func prepareRestorePlan(dir string, database *gorm.DB) (*restorePlan, error) {
 		}
 	} else {
 		helpers.AppLogger.Warnf("正在恢复旧格式备份：旧包未保存的字段无法补回，缺少的业务表保持原状")
-		versionTable, exists, err := prepareLegacyRestoreTable(dir, "Migrator", &models.Migrator{}, database, 0)
+		hasMigratorFile, detectedVersion, isLegacyV75, err := detectLegacyArchiveVersion(dir)
 		if err != nil {
 			return nil, err
 		}
-		if exists {
-			sourceVersion = versionTable.sourceVersion
+		if hasMigratorFile {
+			sourceVersion = detectedVersion
 		} else {
 			sourceVersion = models.MaxVersionCode
+			isLegacyV75 = true
 		}
-		for _, model := range models.AllTables {
-			if restoreRebuildsModel(model) {
-				continue
-			}
-			entry, exists, err := prepareLegacyRestoreTable(dir, helpers.GetStructName(model), model, database, sourceVersion)
-			if err != nil {
-				return nil, err
-			}
-			if exists && entry.schema.Table != "backup_record" {
-				plan.tables = append(plan.tables, entry)
-				if entry.schema.Table == "migrator" {
-					sourceVersion = entry.sourceVersion
+		if isLegacyV75 {
+			for _, model := range models.AllTables {
+				if restoreRebuildsModel(model) {
+					continue
 				}
-			} else if entry.schema.Table == "migrator" {
-				return nil, fmt.Errorf("%w：旧备份缺少 Migrator.json，无法确认数据库版本", ErrArchiveInvalid)
+				entry, exists, err := prepareLegacyRestoreTable(dir, helpers.GetStructName(model), model, database, sourceVersion)
+				if err != nil {
+					return nil, err
+				}
+				if exists && entry.schema.Table != "backup_record" && entry.schema.Table != "backup_records" {
+					plan.tables = append(plan.tables, entry)
+				} else if !exists && entry.schema.Table == "migrator" {
+					return nil, fmt.Errorf("%w：旧备份缺少 Migrator.json，无法确认数据库版本", ErrArchiveInvalid)
+				}
+			}
+		} else {
+			for _, legacyEntry := range legacyV74RestoreEntries() {
+				entry, exists, err := prepareLegacyRestoreTable(dir, legacyEntry.modelName, legacyEntry.model, database, sourceVersion)
+				if err != nil {
+					return nil, err
+				}
+				if exists && entry.schema.Table != "backup_record" && entry.schema.Table != "backup_records" {
+					plan.tables = append(plan.tables, entry)
+					if entry.schema.Table == "migrator" {
+						sourceVersion = entry.sourceVersion
+					}
+				} else if !exists && entry.schema.Table == "migrator" {
+					return nil, fmt.Errorf("%w：旧备份缺少 Migrator.json，无法确认数据库版本", ErrArchiveInvalid)
+				}
 			}
 		}
 	}
@@ -204,18 +219,9 @@ func prepareRestorePlan(dir string, database *gorm.DB) (*restorePlan, error) {
 	if sourceVersion < 72 {
 		adaptSyncDurationRestorePlan(plan)
 	}
-	if sourceVersion < 74 {
-		for i := range plan.tables {
-			table := &plan.tables[i]
-			if table.schema.Table == "migrator" {
-				readRows := table.readRows
-				table.readRows = func(consume func(map[string]any) error) error {
-					return readRows(func(row map[string]any) error {
-						row["version_code"] = int64(models.MaxVersionCode)
-						return consume(row)
-					})
-				}
-			}
+	if sourceVersion < models.MaxVersionCode {
+		if err := adaptV74ToV75RestorePlan(database, plan); err != nil {
+			return nil, err
 		}
 	}
 	// 浏览器会话一律清空；派生索引只从恢复后的原始记录重建。
@@ -379,7 +385,7 @@ func checkLegacyRestoreDependencies(database *gorm.DB, plan *restorePlan) error 
 		}
 		if table.schema.Table == "sync_root_evidences" {
 			// 根链没有外键，但必须与同一份账号、同步目录及根下账本一起恢复。
-			for _, dependency := range []string{"account", "sync_paths", "sync_files"} {
+			for _, dependency := range []string{"accounts", "sync_paths", "sync_files"} {
 				if replaced[dependency] {
 					return fmt.Errorf("%w：旧备份缺少关联表 %s，不能单独替换其引用的 %s", ErrArchiveUnsupported, table.schema.Table, dependency)
 				}
@@ -411,6 +417,19 @@ func applyRestorePlan(tx *gorm.DB, plan *restorePlan) error {
 			return restoreDBError(fmt.Sprintf("删除表 %s 失败", plan.tables[i].schema.Table), err)
 		}
 	}
+	// 清理目标库中可能残留的 pre-v75 旧表名；无条件保留 backup_records，仅在 backup_records 已存在时才删除旧 backup_record。
+	for _, legacyTable := range legacyV74DropTableNames {
+		if tx.Migrator().HasTable(legacyTable) {
+			if err := tx.Migrator().DropTable(legacyTable); err != nil {
+				return restoreDBError(fmt.Sprintf("删除旧表 %s 失败", legacyTable), err)
+			}
+		}
+	}
+	if tx.Migrator().HasTable("backup_records") && tx.Migrator().HasTable("backup_record") {
+		if err := tx.Migrator().DropTable("backup_record"); err != nil {
+			return restoreDBError("删除旧表 backup_record 失败", err)
+		}
+	}
 	if err := models.CreateRestoreSchema(tx, allModels); err != nil {
 		return restoreDBError("创建恢复表结构失败", err)
 	}
@@ -418,16 +437,36 @@ func applyRestorePlan(tx *gorm.DB, plan *restorePlan) error {
 		if table.readRows == nil {
 			continue
 		}
+		batchSize := restoreInsertBatchSize(tx.Dialector.Name(), len(table.schema.DBNames))
+		batch := make([]map[string]any, 0, batchSize)
 		var imported int64
-		if err := table.readRows(func(row map[string]any) error {
-			// map 写入只使用显式数据库列，不执行模型 hooks、默认值或自动时间赋值。
-			if err := tx.Session(&gorm.Session{SkipHooks: true, SkipDefaultTransaction: true}).
-				Table(table.schema.Table).Create(&row).Error; err != nil {
-				return restoreDBError(fmt.Sprintf("%s 第 %d 行写入失败", table.schema.Table, imported+1), err)
+		flushBatch := func() error {
+			if len(batch) == 0 {
+				return nil
 			}
-			imported++
+			startRow := imported + 1
+			// map 批量写入只使用显式完整列集合，不执行模型 hooks、默认值或自动时间赋值。
+			if err := tx.Session(&gorm.Session{SkipHooks: true, SkipDefaultTransaction: true}).
+				Table(table.schema.Table).CreateInBatches(batch, batchSize).Error; err != nil {
+				if len(batch) == 1 {
+					return restoreDBError(fmt.Sprintf("%s 第 %d 行写入失败", table.schema.Table, startRow), err)
+				}
+				return restoreDBError(fmt.Sprintf("%s 第 %d 行起共 %d 行写入失败", table.schema.Table, startRow, len(batch)), err)
+			}
+			imported += int64(len(batch))
+			batch = batch[:0]
+			return nil
+		}
+		if err := table.readRows(func(row map[string]any) error {
+			batch = append(batch, normalizeRestoreRow(table.schema, row))
+			if len(batch) >= batchSize {
+				return flushBatch()
+			}
 			return nil
 		}); err != nil {
+			return err
+		}
+		if err := flushBatch(); err != nil {
 			return err
 		}
 		if imported != table.rowCount {
@@ -502,10 +541,17 @@ func prepareLegacyRestoreTable(dir, modelName string, model any, database *gorm.
 	table.readRows = func(consume func(map[string]any) error) error {
 		return readLegacyRows(path, table, func(row map[string]any) error {
 			if table.schema.Table == "migrator" {
-				version, _ := row["version_code"].(int64)
-				table.sourceVersion = int(version)
-				if err := adaptLegacyVersion(row); err != nil {
-					return err
+				if version, ok := row["schema_version"].(int64); ok {
+					table.sourceVersion = int(version)
+					if version != int64(models.MaxVersionCode) {
+						return fmt.Errorf("%w：旧备份数据库版本不兼容，需先使用对应版本程序升级后重新备份", ErrArchiveUnsupported)
+					}
+				} else {
+					version, _ := row["version_code"].(int64)
+					table.sourceVersion = int(version)
+					if err := adaptLegacyVersion(row); err != nil {
+						return err
+					}
 				}
 			}
 			return consume(row)
@@ -528,15 +574,143 @@ func prepareLegacyRestoreTable(dir, modelName string, model any, database *gorm.
 
 func adaptLegacyVersion(row map[string]any) error {
 	version, ok := row["version_code"].(int64)
-	if ok && version == int64(models.MaxVersionCode) {
-		return nil
-	}
-	// 旧版结构差异在计划中按来源版本转换，版本值最终统一推进。
+	// 旧版结构差异在计划中按来源版本转换，最终由 adaptV74ToV75RestorePlan 推进为 schema_version = 75。
 	if ok && version >= 66 && version < int64(models.MaxVersionCode) {
-		row["version_code"] = int64(models.MaxVersionCode)
 		return nil
 	}
 	return fmt.Errorf("%w：旧备份数据库版本不兼容，需先使用对应版本程序升级后重新备份", ErrArchiveUnsupported)
+}
+
+// detectLegacyArchiveVersion 探测 v1 无清单 JSON 归档的 Migrator.json 是 v75 还是 v66–v74。
+func detectLegacyArchiveVersion(dir string) (exists bool, version int, isV75 bool, err error) {
+	path := filepath.Join(dir, "Migrator.json")
+	if _, statErr := os.Stat(path); statErr != nil {
+		if os.IsNotExist(statErr) {
+			return false, 0, false, nil
+		}
+		return false, 0, false, fmt.Errorf("读取 Migrator 备份失败：%w", statErr)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false, 0, false, fmt.Errorf("打开 migrator 备份失败：%w", err)
+	}
+	defer file.Close()
+
+	var firstRow map[string]json.RawMessage
+	rowCount := 0
+	if err := readBackupRows(file, maxBackupRowSize, func(line json.RawMessage) error {
+		rowCount++
+		if rowCount > 1 {
+			return fmt.Errorf("%w：旧备份版本记录必须有且仅有一条", ErrArchiveInvalid)
+		}
+		if err := validateJSONUnicode(line); err != nil {
+			return fmt.Errorf("%w：migrator 第 %d 行：%w", ErrArchiveInvalid, rowCount, err)
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(line, &raw); err != nil || raw == nil {
+			return fmt.Errorf("%w：migrator 第 %d 行：记录必须是有效 JSON 对象", ErrArchiveInvalid, rowCount)
+		}
+		firstRow = raw
+		return nil
+	}); err != nil {
+		return false, 0, false, err
+	}
+	if rowCount != 1 {
+		return false, 0, false, fmt.Errorf("%w：旧备份版本记录必须有且仅有一条", ErrArchiveInvalid)
+	}
+	raw := firstRow
+	findRaw := func(names ...string) (json.RawMessage, bool) {
+		for _, target := range names {
+			if val, ok := raw[target]; ok {
+				return val, true
+			}
+		}
+		for key, val := range raw {
+			for _, target := range names {
+				if strings.EqualFold(key, target) {
+					return val, true
+				}
+			}
+		}
+		return nil, false
+	}
+
+	if encoded, ok := findRaw("schema_version", "SchemaVersion"); ok {
+		decoded, err := decodeLogicalValue(logicalColumn{Name: "schema_version", Type: "integer", Bits: 64}, encoded)
+		if err != nil {
+			return false, 0, false, fmt.Errorf("%w：migrator 第 1 行：列 schema_version：%w", ErrArchiveInvalid, err)
+		}
+		v, _ := decoded.(int64)
+		if v == int64(models.MaxVersionCode) {
+			return true, models.MaxVersionCode, true, nil
+		}
+		return false, 0, false, fmt.Errorf("%w：旧备份数据库版本不兼容，需先使用对应版本程序升级后重新备份", ErrArchiveUnsupported)
+	}
+	if encoded, ok := findRaw("version_code", "VersionCode"); ok {
+		decoded, err := decodeLogicalValue(logicalColumn{Name: "version_code", Type: "integer", Bits: 64}, encoded)
+		if err != nil {
+			return false, 0, false, fmt.Errorf("%w：migrator 第 1 行：列 version_code：%w", ErrArchiveInvalid, err)
+		}
+		v, _ := decoded.(int64)
+		if v >= 66 && v < int64(models.MaxVersionCode) {
+			return true, int(v), false, nil
+		}
+		return false, 0, false, fmt.Errorf("%w：旧备份数据库版本不兼容，需先使用对应版本程序升级后重新备份", ErrArchiveUnsupported)
+	}
+	return false, 0, false, fmt.Errorf("%w：旧备份数据库版本不兼容，需先使用对应版本程序升级后重新备份", ErrArchiveUnsupported)
+}
+
+// restoreInsertBatchSize 按目标数据库绑定参数上限动态计算批量写入大小，避免宽表触发参数溢出。
+func restoreInsertBatchSize(dialectorName string, colCount int) int {
+	const maxBatchSize = 500
+	maxParams := 999
+	if dialectorName == "postgres" {
+		maxParams = 60000
+	}
+	if colCount <= 0 {
+		colCount = 1
+	}
+	return max(1, min(maxBatchSize, maxParams/colCount))
+}
+
+// normalizeRestoreRow 确保同批所有 map[string]any 拥有与目标模型完全一致的列键集合，
+// 防止 GORM CreateInBatches 因行键不一致而丢列或报错，同时完整保留显式 SQL NULL。
+func normalizeRestoreRow(targetSchema *schema.Schema, row map[string]any) map[string]any {
+	normalized := make(map[string]any, len(targetSchema.DBNames))
+	for _, col := range targetSchema.DBNames {
+		if val, exists := row[col]; exists {
+			normalized[col] = val
+			continue
+		}
+		field := targetSchema.FieldsByDBName[col]
+		normalized[col] = defaultZeroValueForRestoreField(field)
+	}
+	return normalized
+}
+
+func defaultZeroValueForRestoreField(field *schema.Field) any {
+	if field == nil {
+		return nil
+	}
+	if field.FieldType != nil && field.FieldType.Kind() == reflect.Pointer {
+		return nil
+	}
+	switch field.GORMDataType {
+	case schema.Int, schema.Uint:
+		return int64(0)
+	case schema.Float:
+		return float64(0)
+	case schema.Bool:
+		return false
+	case schema.String:
+		return ""
+	case schema.Bytes:
+		return []byte{}
+	case schema.Time:
+		return time.Time{}
+	default:
+		return nil
+	}
 }
 
 func readLegacyRows(path string, table restoreTable, consume func(map[string]any) error) error {

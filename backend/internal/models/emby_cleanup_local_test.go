@@ -85,14 +85,14 @@ func TestEmbyLocalDirectoryUsesOnlyMatchingCurrentEvidence(t *testing.T) {
 			}
 			switch scenario {
 			case "sync_scope_changed", "connection_changed":
-				config := EmbyConfig{MediaServerType: MediaServerEmby}
-				if err := db.Db.First(&config).Error; err != nil {
+				config := MediaServerConfig{MediaServerType: MediaServerEmby}
+				if err := db.Db.Where("media_server_type = ?", MediaServerEmby).First(&config).Error; err != nil {
 					t.Fatal(err)
 				}
 				if scenario == "sync_scope_changed" {
-					config.SyncAllLibraries, config.SelectedLibraries = 0, `["lib"]`
+					config.SyncAllLibraries, config.SelectedLibraries = false, `["lib"]`
 				} else {
-					config.EmbyApiKey = "changed-key"
+					config.APIKey = "changed-key"
 				}
 				if err := db.Db.Save(&config).Error; err != nil {
 					t.Fatal(err)
@@ -109,7 +109,7 @@ func TestEmbyLocalDirectoryUsesOnlyMatchingCurrentEvidence(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "file_replaced":
-				if err := db.Db.Model(&file).Update("sha1", "replacement").Error; err != nil {
+				if err := db.Db.Model(&file).Update("content_sha1", "replacement").Error; err != nil {
 					t.Fatal(err)
 				}
 			case "root_invalidated":
@@ -184,7 +184,7 @@ func TestEmbyLocalDirectoryReusesEvidenceAfterPathFormatting(t *testing.T) {
 	}
 	for _, changed := range []bool{false, true} {
 		if changed {
-			file.Sha1 = "replacement"
+			file.ContentSHA1 = "replacement"
 			if err := SaveSyncFilePosition(db.Db, &file); err != nil {
 				t.Fatal(err)
 			}
@@ -209,11 +209,11 @@ func TestEmbyLocalDirectoryReusesEvidenceAfterPathFormatting(t *testing.T) {
 
 func TestEmbyFrozenMatchesLedgerKeepsIdentityChecks(t *testing.T) {
 	row := SyncFile{BaseModel: BaseModel{ID: 1, CreatedAt: 10}, SyncPathId: 2, SourceType: SourceType115, AccountId: 3,
-		FileId: "video", ParentId: "parent", FileName: "E01.mkv", Path: "/remote", LocalFilePath: "F:/STRM/E01.strm",
-		PickCode: "pick", Sha1: "sha", FileSize: 100, MTime: 20}
+		FileId: "video", ParentId: "parent", FileName: "E01.mkv", RemoteDirPath: "/remote", LocalFilePath: "F:/STRM/E01.strm",
+		V115PickCode: "pick", ContentSHA1: "sha", FileSize: 100, ModifiedAt: 20}
 	frozen := EmbyFrozenFile{SyncFileID: row.ID, FileCreatedAt: row.CreatedAt, SyncPathID: row.SyncPathId, SourceType: row.SourceType, AccountID: row.AccountId,
-		FileID: row.FileId, ParentID: row.ParentId, FileName: row.FileName, Path: row.Path, LocalFilePath: row.LocalFilePath,
-		PickCode: row.PickCode, SHA1: row.Sha1, FileSize: row.FileSize, MTime: row.MTime}
+		FileID: row.FileId, ParentID: row.ParentId, FileName: row.FileName, Path: row.RemoteDirPath, LocalFilePath: row.LocalFilePath,
+		PickCode: row.V115PickCode, SHA1: row.ContentSHA1, FileSize: row.FileSize, MTime: row.ModifiedAt}
 	for _, tt := range []struct {
 		name   string
 		change func(*EmbyFrozenFile)
@@ -264,7 +264,7 @@ func TestEmbyLocalDirectoryTransactionRejectsPreparedDirectoryChanges(t *testing
 					t.Fatal(err)
 				}
 			case "directory_moved":
-				if err := db.Db.Model(&SyncFile{}).Where("file_id = ?", "show-root").Updates(map[string]any{"path": "/movies/moved", "parent_id": "new-parent"}).Error; err != nil {
+				if err := db.Db.Model(&SyncFile{}).Where("file_id = ?", "show-root").Updates(map[string]any{"remote_dir_path": "/movies/moved", "parent_id": "new-parent"}).Error; err != nil {
 					t.Fatal(err)
 				}
 			case "root_invalidated":
@@ -365,13 +365,13 @@ func TestEmbySeasonPosterQueryUsesExactDirectory(t *testing.T) {
 	for i := range 101 {
 		poster := file
 		poster.BaseModel = BaseModel{}
-		poster.FileId, poster.PickCode, poster.FileName = fmt.Sprint("poster-", i), fmt.Sprint("poster-", i), "season01-poster.jpg"
+		poster.FileId, poster.V115PickCode, poster.FileName = fmt.Sprint("poster-", i), fmt.Sprint("poster-", i), "season01-poster.jpg"
 		poster.IsVideo, poster.IsMeta, poster.ParentId = false, true, "show-root"
-		poster.Path = fmt.Sprintf("/movies/Other-%d", i)
+		poster.RemoteDirPath = fmt.Sprintf("/movies/Other-%d", i)
 		if i == 0 {
-			poster.Path = "/movies/Show"
+			poster.RemoteDirPath = "/movies/Show"
 		}
-		poster.LocalFilePath = filepath.Join(testfs.LocalPath("/strm"), poster.Path, poster.FileName)
+		poster.LocalFilePath = filepath.Join(testfs.LocalPath("/strm"), poster.RemoteDirPath, poster.FileName)
 		if err := db.Db.Create(&poster).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -388,7 +388,7 @@ func TestEmbySeasonPosterQueryUsesExactDirectory(t *testing.T) {
 				if arg == "season01-poster.jpg" {
 					queries++
 					returned += tx.RowsAffected
-					if !strings.Contains(sql, "path IN") {
+					if !strings.Contains(sql, "remote_dir_path IN") {
 						t.Errorf("海报查询缺少精确目录条件：%s", sql)
 					}
 				}
@@ -419,8 +419,8 @@ func TestEmbyLocalDirectoryKeepsRolesWithoutFileAndUsesExplicitMapping(t *testin
 			mapped := mode != "unmapped"
 			_, file, _ := setupEmbyDirectoryObservation(t)
 			setupEmbySourceSettings(t, "https://qms.test")
-			config := EmbyConfig{MediaServerType: MediaServerEmby}
-			if err := db.Db.First(&config).Error; err != nil {
+			config := MediaServerConfig{MediaServerType: MediaServerEmby}
+			if err := db.Db.Where("media_server_type = ?", MediaServerEmby).First(&config).Error; err != nil {
 				t.Fatal(err)
 			}
 			mapping := EmbyPathMapping{EmbyRoot: "/external", LocalRoot: testfs.LocalPath("/mounted")}
@@ -508,8 +508,8 @@ func TestEmbyLocalDirectorySameCodeDifferentAccountKeepsUnboundScope(t *testing.
 	if err := db.Db.Save(&file).Error; err != nil {
 		t.Fatal(err)
 	}
-	config := EmbyConfig{MediaServerType: MediaServerEmby}
-	if err := db.Db.First(&config).Error; err != nil {
+	config := MediaServerConfig{MediaServerType: MediaServerEmby}
+	if err := db.Db.Where("media_server_type = ?", MediaServerEmby).First(&config).Error; err != nil {
 		t.Fatal(err)
 	}
 	config.PathMappings = []EmbyPathMapping{{EmbyRoot: "/external", LocalRoot: testfs.LocalPath("/mounted"), SyncPathID: originalRoot}}
@@ -588,13 +588,13 @@ func TestEmbyLocalBaiduDirectoryReusesHistoricalFSIDsWithoutHTTP(t *testing.T) {
 			if err := db.Db.Save(&account).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := db.Db.Model(&SyncPath{}).Where("id = ?", file.SyncPathId).Updates(map[string]any{"source_type": SourceTypeBaiduPan, "base_cid": "/movies"}).Error; err != nil {
+			if err := db.Db.Model(&SyncPath{}).Where("id = ?", file.SyncPathId).Updates(map[string]any{"source_type": SourceTypeBaiduPan, "remote_root_id": "/movies"}).Error; err != nil {
 				t.Fatal(err)
 			}
 			if err := db.Db.Where("sync_path_id = ?", file.SyncPathId).Delete(&SyncRootEvidence{}).Error; err != nil {
 				t.Fatal(err)
 			}
-			file.SourceType, file.FileId, file.ParentId, file.PickCode = SourceTypeBaiduPan, file.Path+"/"+file.FileName, file.Path, "1001"
+			file.SourceType, file.FileId, file.ParentId, file.V115PickCode, file.RemoteObjectId = SourceTypeBaiduPan, file.RemoteDirPath+"/"+file.FileName, file.RemoteDirPath, "", "1001"
 			if err := db.Db.Save(&file).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -605,7 +605,7 @@ func TestEmbyLocalBaiduDirectoryReusesHistoricalFSIDsWithoutHTTP(t *testing.T) {
 			}
 			if scenario != "no_history" {
 				// 旧版本已经记录了真实 fsid 父链；升级不能把它换成路径 ID 或重新查询。
-				chain := []EmbyDirectoryAncestor{{FileID: "0", Path: "/"}, {FileID: "11", ParentID: "0", Path: "/movies"}, {FileID: "12", ParentID: "11", Path: "/movies/Show"}, {FileID: "13", ParentID: "12", Path: file.Path}}
+				chain := []EmbyDirectoryAncestor{{FileID: "0", Path: "/"}, {FileID: "11", ParentID: "0", Path: "/movies"}, {FileID: "12", ParentID: "11", Path: "/movies/Show"}, {FileID: "13", ParentID: "12", Path: file.RemoteDirPath}}
 				for i, role := range roles {
 					nodeIndex := i + 2
 					node := chain[nodeIndex]
@@ -620,18 +620,18 @@ func TestEmbyLocalBaiduDirectoryReusesHistoricalFSIDsWithoutHTTP(t *testing.T) {
 			}
 			switch scenario {
 			case "file_replaced":
-				file.PickCode = "replacement-fsid"
+				file.RemoteObjectId = "replacement-fsid"
 				if err := db.Db.Save(&file).Error; err != nil {
 					t.Fatal(err)
 				}
 				snapshot = snapshotForFile(file)
 				snapshot.Item.Type, snapshot.Item.SeriesId, snapshot.Item.SeasonId = "Episode", "201", "202"
 			case "content_changed":
-				if err := db.Db.Model(&file).Update("sha1", "replacement").Error; err != nil {
+				if err := db.Db.Model(&file).Update("content_md5", "replacement").Error; err != nil {
 					t.Fatal(err)
 				}
 			case "directory_replaced":
-				directory := SyncFile{SourceType: SourceTypeBaiduPan, AccountId: file.AccountId, SyncPathId: file.SyncPathId, FileType: v115open.TypeDir, FileId: "/movies/Show", ParentId: "/movies", Path: "/movies", FileName: "Show", PickCode: "replaced-directory"}
+				directory := SyncFile{SourceType: SourceTypeBaiduPan, AccountId: file.AccountId, SyncPathId: file.SyncPathId, FileType: v115open.TypeDir, FileId: "/movies/Show", ParentId: "/movies", RemoteDirPath: "/movies", FileName: "Show", RemoteObjectId: "replaced-directory"}
 				if err := db.Db.Create(&directory).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -650,7 +650,7 @@ func TestEmbyLocalBaiduDirectoryReusesHistoricalFSIDsWithoutHTTP(t *testing.T) {
 			}
 			if scenario == "directory_moved_after_prepare" {
 				directory := SyncFile{SourceType: SourceTypeBaiduPan, AccountId: file.AccountId, SyncPathId: file.SyncPathId, FileType: v115open.TypeDir,
-					FileId: "/movies/Renamed", ParentId: "/movies", Path: "/movies", FileName: "Renamed", PickCode: "12"}
+					FileId: "/movies/Renamed", ParentId: "/movies", RemoteDirPath: "/movies", FileName: "Renamed", RemoteObjectId: "12"}
 				if err := db.Db.Create(&directory).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -672,16 +672,16 @@ func TestEmbyBaiduScrapeMovieEvidenceRequiresSameFSID(t *testing.T) {
 	if err := db.Db.AutoMigrate(&Media{}, &ScrapePath{}); err != nil {
 		t.Fatal(err)
 	}
-	file.SourceType, file.PickCode = SourceTypeBaiduPan, "2002"
+	file.SourceType, file.V115PickCode, file.RemoteObjectId = SourceTypeBaiduPan, "", "2002"
 	scrapePath := ScrapePath{SourceType: file.SourceType, AccountId: file.AccountId}
 	if err := db.Db.Create(&scrapePath).Error; err != nil {
 		t.Fatal(err)
 	}
-	output := Media{ScrapePathId: scrapePath.ID, MediaType: MediaTypeMovie, Status: MediaStatusRenamed, VideoFileId: file.FileId, VideoFileName: file.FileName, Path: file.Path, PathId: file.ParentId}
+	output := Media{ScrapePathId: scrapePath.ID, MediaType: MediaTypeMovie, Status: MediaStatusRenamed, VideoFileId: file.FileId, VideoFileName: file.FileName, Path: file.RemoteDirPath, PathId: file.ParentId}
 	if err := db.Db.Create(&output).Error; err != nil {
 		t.Fatal(err)
 	}
-	frozen := EmbyFrozenFile{SourceType: file.SourceType, AccountID: file.AccountId, FileID: file.FileId, ParentID: file.ParentId, PickCode: file.PickCode, Path: file.Path, FileName: file.FileName, LocalFilePath: file.LocalFilePath}
+	frozen := EmbyFrozenFile{SourceType: file.SourceType, AccountID: file.AccountId, FileID: file.FileId, ParentID: file.ParentId, PickCode: file.RemoteObjectId, Path: file.RemoteDirPath, FileName: file.FileName, LocalFilePath: file.LocalFilePath}
 	for _, fsid := range []string{"", "1001", "2002"} {
 		t.Run("historical_"+fsid, func(t *testing.T) {
 			if err := db.Db.Model(&output).Update("video_pick_code", fsid).Error; err != nil {

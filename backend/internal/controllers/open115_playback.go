@@ -86,7 +86,7 @@ func resolve115URLMiss(
 func copy115URL(ctx context.Context, account *models.Account, pickCode, ua string) (string, error) {
 	var file models.SyncFile
 	if err := db.Db.WithContext(ctx).
-		Where("account_id = ? AND source_type = ? AND pick_code = ?", account.ID, models.SourceType115, pickCode).
+		Where("account_id = ? AND source_type = ? AND v115_pick_code = ?", account.ID, models.SourceType115, pickCode).
 		First(&file).Error; err != nil {
 		return "", fmt.Errorf("%w：查询原文件身份失败：%w", err115LocalFileLookup, err)
 	}
@@ -94,6 +94,6 @@ func copy115URL(ctx context.Context, account *models.Account, pickCode, ua strin
 	client := v115open.NewPlaybackClient(account.ID, account.AppId, account.Token, account.RefreshToken)
 	return v115Playback.CopyURL(ctx,
 		playback.SourceKey{AccountID: account.ID, UserID: account.UserId, PickCode: pickCode},
-		playback.File{ID: file.FileId, SHA1: file.Sha1, Size: file.FileSize}, ua, client,
+		playback.File{ID: file.FileId, SHA1: file.ContentSHA1, Size: file.FileSize}, ua, client,
 	)
 }

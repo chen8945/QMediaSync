@@ -28,7 +28,7 @@ func TestStrmGenerationQueueCursor(t *testing.T) {
 	if err := db.Db.Create(&tasks).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Model(&tasks[2]).UpdateColumn("last_retry_time", nil).Error; err != nil {
+	if err := db.Db.Model(&tasks[2]).UpdateColumn("last_retried_at", nil).Error; err != nil {
 		t.Fatal(err)
 	}
 	first, err := GetPendingStrmGenerationTaskPage(2, nil, 100)
@@ -190,11 +190,10 @@ func testStrmGenerationQueueMigration(t *testing.T, dialect string) {
 			if dialect == "postgres" {
 				db.Db = setupStrmGenerationQueuePostgres(t)
 			}
-			// 缩减旧库也保留后续 69→70 迁移必需的全局设置表。
 			if err := db.Db.AutoMigrate(&Migrator{}, &DbUploadTask{}, &DbDownloadTask{}, &Settings{}); err != nil {
 				t.Fatal(err)
 			}
-			if err := db.Db.Create(&Migrator{ID: 1, VersionCode: 64}).Error; err != nil {
+			if err := db.Db.Create(&Migrator{BaseModel: BaseModel{ID: 1}, SchemaVersion: MaxVersionCode}).Error; err != nil {
 				t.Fatal(err)
 			}
 			want := StrmGenerationTask{
@@ -212,24 +211,27 @@ func testStrmGenerationQueueMigration(t *testing.T, dialect string) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			Migrate()
+			err := Migrate()
+			if failIndex {
+				if err == nil || db.Db.Migrator().HasIndex(&StrmGenerationTask{}, strmGenerationQueueIndexName) {
+					t.Fatalf("索引创建失败应返回错误且不创建索引：err=%v", err)
+				}
+				failIndex = false
+				if err := Migrate(); err != nil {
+					t.Fatal(err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if err := Migrate(); err != nil {
+				t.Fatal(err)
+			}
 			var version Migrator
 			if err := db.Db.First(&version).Error; err != nil {
 				t.Fatal(err)
 			}
-			if failIndex {
-				if version.VersionCode != 64 || db.Db.Migrator().HasIndex(&StrmGenerationTask{}, strmGenerationQueueIndexName) {
-					t.Fatalf("索引创建失败不能推进版本：%+v", version)
-				}
-				failIndex = false
-				Migrate()
-			}
-			Migrate()
-			if err := db.Db.First(&version).Error; err != nil {
-				t.Fatal(err)
-			}
-			if version.VersionCode != MaxVersionCode || !db.Db.Migrator().HasIndex(&StrmGenerationTask{}, strmGenerationQueueIndexName) {
-				t.Fatalf("queue index migration incomplete: version %d", version.VersionCode)
+			if version.SchemaVersion != MaxVersionCode || !db.Db.Migrator().HasIndex(&StrmGenerationTask{}, strmGenerationQueueIndexName) {
+				t.Fatalf("queue index migration incomplete: version %d", version.SchemaVersion)
 			}
 			var got StrmGenerationTask
 			if err := db.Db.First(&got, want.ID).Error; err != nil {

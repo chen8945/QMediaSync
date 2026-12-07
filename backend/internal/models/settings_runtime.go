@@ -33,21 +33,23 @@ const (
 // 刮削基本设置
 type ScrapeSettings struct {
 	BaseModel
-	HttpProxy         string   `gorm:"-" json:"-"`                                     // 捕获本轮使用的出站代理
-	TmdbUrl           string   `json:"tmdb_url" form:"tmdb_url"`                       // TMDB API URL，如果不设置则使用默认值
-	TmdbImageUrl      string   `json:"tmdb_image_url" form:"tmdb_image_url"`           // TMDB 图片 URL，如果不设置则使用默认值
-	TmdbApiKey        string   `json:"api_key" form:"api_key"`                         // TMDB API Key，如果不设置则使用默认值
-	TmdbAccessToken   string   `json:"tmdb_access_token" form:"tmdb_access_token"`     // TMDB Access Token，如果不设置则使用默认值
-	TmdbLanguage      string   `json:"tmdb_language" form:"tmdb_language"`             // TMDB 语言，默认值为"zh-CN"
-	TmdbImageLanguage string   `json:"tmdb_image_language" form:"tmdb_image_language"` // TMDB 图片语言，默认值为"en-US"
-	TmdbEnableProxy   bool     `json:"tmdb_enable_proxy" form:"tmdb_enable_proxy"`     // 是否启用 TMDB 代理
-	EnableAi          AiAction `json:"enable_ai" form:"enable_ai"`                     // 是否启用 AI 识别
-	AiBaseUrl         string   `json:"ai_base_url" form:"ai_base_url"`                 // AI 识别基础 URL
-	AiApiKey          string   `json:"ai_api_key" form:"ai_api_key"`                   // AI 识别 API Key
-	AiModelName       string   `json:"ai_model_name" form:"ai_model_name"`             // AI 识别模型名称
-	AiPrompt          string   `json:"ai_prompt" form:"ai_prompt"`                     // AI 识别提示词，如果留空则使用默认值
-	AiTimeout         int      `json:"ai_timeout" form:"ai_timeout"`                   // AI 识别超时时间，单位秒，默认值为 120
-	FanartApiKey      string   `json:"fanart_api_key" form:"fanart_api_key"`           // Fanart.tv API Key，如果不设置则使用默认值
+	HttpProxy         string   `gorm:"-" json:"-"`                                                                         // 捕获本轮使用的出站代理
+	TmdbUrl           string   `json:"tmdb_url" form:"tmdb_url"`                                                           // TMDB API URL，如果不设置则使用默认值
+	TmdbImageUrl      string   `json:"tmdb_image_url" form:"tmdb_image_url"`                                               // TMDB 图片 URL，如果不设置则使用默认值
+	TmdbApiKey        string   `json:"tmdb_api_key" form:"tmdb_api_key" gorm:"column:tmdb_api_key"`                        // TMDB API Key，如果不设置则使用默认值
+	TmdbAccessToken   string   `json:"tmdb_access_token" form:"tmdb_access_token"`                                         // TMDB Access Token，如果不设置则使用默认值
+	TmdbLanguage      string   `json:"tmdb_language" form:"tmdb_language"`                                                 // TMDB 语言，默认值为"zh-CN"
+	TmdbImageLanguage string   `json:"tmdb_image_language" form:"tmdb_image_language"`                                     // TMDB 图片语言，默认值为"en-US"
+	TmdbEnableProxy   bool     `json:"tmdb_enable_proxy" form:"tmdb_enable_proxy"`                                         // 是否启用 TMDB 代理
+	EnableAi          AiAction `json:"enable_ai" form:"enable_ai" gorm:"column:ai_mode;default:'assist'"`                  // 是否启用 AI 识别
+	AIProtocol        string   `json:"ai_protocol" form:"ai_protocol" gorm:"column:ai_protocol;default:'openai_chat'"`     // AI 协议类型
+	AIEnableProxy     bool     `json:"ai_enable_proxy" form:"ai_enable_proxy" gorm:"column:ai_enable_proxy;default:false"` // AI 请求是否使用系统代理
+	AiBaseUrl         string   `json:"ai_base_url" form:"ai_base_url"`                                                     // AI 识别基础 URL
+	AiApiKey          string   `json:"ai_api_key" form:"ai_api_key"`                                                       // AI 识别 API Key
+	AiModelName       string   `json:"ai_model_name" form:"ai_model_name"`                                                 // AI 识别模型名称
+	AiPrompt          string   `json:"ai_prompt" form:"ai_prompt"`                                                         // AI 识别提示词，如果留空则使用默认值
+	AiTimeout         int      `json:"ai_timeout" form:"ai_timeout" gorm:"column:ai_timeout_seconds"`                      // AI 识别超时时间，单位秒
+	FanartApiKey      string   `json:"fanart_api_key" form:"fanart_api_key"`                                               // Fanart.tv API Key，如果不设置则使用默认值
 }
 
 const (
@@ -206,7 +208,7 @@ func publishLoadedSettings(settings Settings) {
 	committedSettings.Store(&next)
 }
 
-func loadScrapeSettings() (*ScrapeSettings, error) {
+func loadScrapeSettingsLocked() (*ScrapeSettings, error) {
 	var loaded ScrapeSettings
 	if err := db.Db.First(&loaded).Error; err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -226,7 +228,7 @@ func loadScrapeSettings() (*ScrapeSettings, error) {
 	return &loaded, nil
 }
 
-// LoadScrapeSettings 加载刮削设置；运行中与保存共用写入顺序。
+// LoadScrapeSettings 加载刮削设置；运行中与保存共用同一写锁顺序。
 func LoadScrapeSettings() *ScrapeSettings {
 	if isSettingsRuntimeStarted() {
 		if _, err := submitSettingsCommand(context.Background(), settingsCommand{kind: settingsReloadScrape}); err != nil {
@@ -236,7 +238,12 @@ func LoadScrapeSettings() *ScrapeSettings {
 		loaded := GetScrapeSettingsSnapshot()
 		return &loaded
 	}
-	loaded, err := loadScrapeSettings()
+	var loaded *ScrapeSettings
+	err := withSettingsWriteLock(func() error {
+		var loadErr error
+		loaded, loadErr = loadScrapeSettingsLocked()
+		return loadErr
+	})
 	if err != nil {
 		helpers.AppLogger.Errorf("加载刮削设置失败：%v", err)
 		return nil
@@ -310,12 +317,10 @@ const (
 
 type settingsCommand struct {
 	kind                settingsCommandKind
-	ctx                 context.Context
 	scrape              ScrapeSettings
 	threads             ThreadSettingsUpdate
 	proxy               string
 	preserveCredentials *bool
-	result              chan settingsCommandResult
 }
 
 type settingsCommandResult struct {
@@ -324,9 +329,10 @@ type settingsCommandResult struct {
 }
 
 type settingsRuntime struct {
-	commands  chan settingsCommand
-	done      chan struct{}
 	accepting bool
+	inFlight  int
+	drained   chan struct{}
+	closed    bool
 }
 
 var settingsRuntimeMu sync.Mutex
@@ -347,33 +353,22 @@ func SetThreadSettingsApplyHook(apply func(SettingThreadAndRapidWait) error) {
 	threadSettingsApply.Store(&threadSettingsApplyHook{apply: apply})
 }
 
-// StartSettingsRuntime 在加载完成后启动唯一的有限设置写入拥有者。
+// StartSettingsRuntime 在加载完成后开放设置写入并由统一 settingsWriteMu 同步串行执行。
 func StartSettingsRuntime() error {
 	settingsRuntimeMu.Lock()
 	defer settingsRuntimeMu.Unlock()
 	if activeSettingsRuntime != nil {
-		select {
-		case <-activeSettingsRuntime.done:
-		default:
-			if activeSettingsRuntime.accepting {
-				return nil
-			}
+		if activeSettingsRuntime.accepting {
+			return nil
+		}
+		if !activeSettingsRuntime.closed {
 			return errors.New("设置写入仍在停止中")
 		}
 	}
-	runtime := &settingsRuntime{commands: make(chan settingsCommand, 16), done: make(chan struct{}), accepting: true}
-	activeSettingsRuntime = runtime
-	go func() {
-		defer close(runtime.done)
-		for command := range runtime.commands {
-			if err := command.ctx.Err(); err != nil {
-				command.result <- settingsCommandResult{err: err}
-				continue
-			}
-			// SQL 保留请求取消；提交成功后始终完成同笔发布与本地应用。
-			command.result <- applySettingsCommand(command.ctx, command)
-		}
-	}()
+	activeSettingsRuntime = &settingsRuntime{
+		accepting: true,
+		drained:   make(chan struct{}),
+	}
 	return nil
 }
 
@@ -383,20 +378,26 @@ func isSettingsRuntimeStarted() bool {
 	return activeSettingsRuntime != nil
 }
 
-// StopSettingsRuntime 先拒绝新命令，再锁外等待已接收命令完成。
+// StopSettingsRuntime 先拒绝新写入，再等待已受理的在途写入与发布完成。
 func StopSettingsRuntime(ctx context.Context) error {
 	settingsRuntimeMu.Lock()
 	runtime := activeSettingsRuntime
-	if runtime != nil && runtime.accepting {
-		runtime.accepting = false
-		close(runtime.commands)
-	}
-	settingsRuntimeMu.Unlock()
 	if runtime == nil {
+		settingsRuntimeMu.Unlock()
 		return nil
 	}
+	if runtime.accepting {
+		runtime.accepting = false
+		if runtime.inFlight == 0 && !runtime.closed {
+			runtime.closed = true
+			close(runtime.drained)
+		}
+	}
+	drained := runtime.drained
+	settingsRuntimeMu.Unlock()
+
 	select {
-	case <-runtime.done:
+	case <-drained:
 		settingsRuntimeMu.Lock()
 		if activeSettingsRuntime == runtime {
 			activeSettingsRuntime = nil
@@ -412,23 +413,27 @@ func submitSettingsCommand(ctx context.Context, command settingsCommand) ([]stri
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	command.ctx = ctx
-	command.result = make(chan settingsCommandResult, 1)
 	settingsRuntimeMu.Lock()
 	runtime := activeSettingsRuntime
 	if runtime == nil || !runtime.accepting {
 		settingsRuntimeMu.Unlock()
 		return nil, errors.New("设置写入当前不可用")
 	}
-	select {
-	case runtime.commands <- command:
+	runtime.inFlight++
+	settingsRuntimeMu.Unlock()
+
+	defer func() {
+		settingsRuntimeMu.Lock()
+		runtime.inFlight--
+		if !runtime.accepting && runtime.inFlight == 0 && !runtime.closed {
+			runtime.closed = true
+			close(runtime.drained)
+		}
 		settingsRuntimeMu.Unlock()
-	default:
-		settingsRuntimeMu.Unlock()
-		return nil, errors.New("设置保存繁忙，请重试")
-	}
-	// 维护许可由调用者持有；接收后等待实际完成，不随 HTTP 取消提前释放。
-	result := <-command.result
+	}()
+
+	// 受理后同步持有统一写锁完成落库、快照发布与本地应用。
+	result := applySettingsCommand(ctx, command)
 	return result.warnings, result.err
 }
 
@@ -484,78 +489,134 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 		return settingsCommandResult{}
 	}
 	if command.kind == settingsReloadScrape {
-		_, err := loadScrapeSettings()
+		var err error
+		_ = withSettingsWriteLock(func() error {
+			_, err = loadScrapeSettingsLocked()
+			return err
+		})
 		return settingsCommandResult{err: err}
 	}
-	next := currentSettingsSnapshot()
-	var update map[string]any
-	var model any
-	switch command.kind {
-	case settingsSaveTMDB:
-		s := command.scrape
-		next.Scrape.TmdbApiKey, next.Scrape.TmdbAccessToken = s.TmdbApiKey, s.TmdbAccessToken
-		next.Scrape.TmdbUrl, next.Scrape.TmdbImageUrl = s.TmdbUrl, s.TmdbImageUrl
-		next.Scrape.TmdbLanguage, next.Scrape.TmdbImageLanguage = s.TmdbLanguage, s.TmdbImageLanguage
-		next.Scrape.TmdbEnableProxy, next.Scrape.FanartApiKey = s.TmdbEnableProxy, s.FanartApiKey
-		update = map[string]any{"tmdb_api_key": s.TmdbApiKey, "tmdb_access_token": s.TmdbAccessToken, "tmdb_url": s.TmdbUrl, "tmdb_image_url": s.TmdbImageUrl, "tmdb_language": s.TmdbLanguage, "tmdb_image_language": s.TmdbImageLanguage, "tmdb_enable_proxy": s.TmdbEnableProxy, "fanart_api_key": s.FanartApiKey}
-		model = &next.Scrape
-	case settingsSaveAI:
-		s := command.scrape
-		next.Scrape.AiApiKey, next.Scrape.AiBaseUrl, next.Scrape.AiModelName, next.Scrape.AiTimeout = s.AiApiKey, s.AiBaseUrl, s.AiModelName, s.AiTimeout
-		update = map[string]any{"ai_api_key": s.AiApiKey, "ai_base_url": s.AiBaseUrl, "ai_model_name": s.AiModelName, "ai_timeout": s.AiTimeout}
-		model = &next.Scrape
-	case settingsSaveProxy:
-		next.Scrape.HttpProxy = ResolveHTTPProxy(command.proxy, next.Scrape.HttpProxy, command.preserveCredentials)
-		update = map[string]any{"http_proxy": next.Scrape.HttpProxy}
-		model = &Settings{BaseModel: BaseModel{ID: next.SettingsID}}
-	case settingsSaveThreads:
-		next.Threads = command.threads.Merge(next.Threads)
-		update = next.Threads.ToMap()
-		model = &Settings{BaseModel: BaseModel{ID: next.SettingsID}}
-	}
-	result := db.Db.WithContext(ctx).Model(model).Updates(update)
-	if result.Error != nil {
-		// GORM 追加回滚错误时可能丢失原取消错误链。
-		return settingsCommandResult{err: errors.Join(result.Error, ctx.Err())}
-	}
-	if result.RowsAffected == 0 {
-		return settingsCommandResult{err: errors.New("没有找到要更新的设置记录")}
-	}
-	committedSettings.Store(&next)
-	warnings := make([]string, 0)
-	switch command.kind {
-	case settingsSaveProxy:
-		github.UpdateConfig(next.Scrape.HttpProxy)
-		if err := baidupan.SetHTTPProxy(next.Scrape.HttpProxy); err != nil {
-			helpers.AppLogger.Warnf("代理已保存，百度网盘客户端应用失败：%v", err)
-			warnings = append(warnings, "设置已保存，百度网盘客户端代理应用失败，请重新保存重试")
+
+	var result settingsCommandResult
+	_ = withSettingsWriteLock(func() error {
+		if err := ctx.Err(); err != nil {
+			result = settingsCommandResult{err: err}
+			return err
 		}
-		if err := openlist.SetHTTPProxy(next.Scrape.HttpProxy); err != nil {
-			helpers.AppLogger.Warnf("代理已保存，OpenList 客户端应用失败：%v", err)
-			warnings = append(warnings, "设置已保存，OpenList 客户端代理应用失败，请重新保存重试")
+		next := currentSettingsSnapshot()
+		var update map[string]any
+		var model any
+		switch command.kind {
+		case settingsSaveTMDB:
+			s := command.scrape
+			next.Scrape.TmdbApiKey, next.Scrape.TmdbAccessToken = s.TmdbApiKey, s.TmdbAccessToken
+			next.Scrape.TmdbUrl, next.Scrape.TmdbImageUrl = s.TmdbUrl, s.TmdbImageUrl
+			next.Scrape.TmdbLanguage, next.Scrape.TmdbImageLanguage = s.TmdbLanguage, s.TmdbImageLanguage
+			next.Scrape.TmdbEnableProxy, next.Scrape.FanartApiKey = s.TmdbEnableProxy, s.FanartApiKey
+			update = map[string]any{
+				"tmdb_api_key":        s.TmdbApiKey,
+				"tmdb_access_token":   s.TmdbAccessToken,
+				"tmdb_url":            s.TmdbUrl,
+				"tmdb_image_url":      s.TmdbImageUrl,
+				"tmdb_language":       s.TmdbLanguage,
+				"tmdb_image_language": s.TmdbImageLanguage,
+				"tmdb_enable_proxy":   s.TmdbEnableProxy,
+				"fanart_api_key":      s.FanartApiKey,
+			}
+			model = &next.Scrape
+		case settingsSaveAI:
+			s := command.scrape
+			next.Scrape.AiApiKey, next.Scrape.AiBaseUrl, next.Scrape.AiModelName, next.Scrape.AiTimeout = s.AiApiKey, s.AiBaseUrl, s.AiModelName, s.AiTimeout
+			update = map[string]any{
+				"ai_api_key":         s.AiApiKey,
+				"ai_base_url":        s.AiBaseUrl,
+				"ai_model_name":      s.AiModelName,
+				"ai_timeout_seconds": s.AiTimeout,
+			}
+			if s.AIProtocol != "" {
+				next.Scrape.AIProtocol = s.AIProtocol
+				update["ai_protocol"] = s.AIProtocol
+			}
+			if s.EnableAi != "" {
+				next.Scrape.EnableAi = s.EnableAi
+				update["ai_mode"] = s.EnableAi
+			}
+			if s.AiPrompt != "" {
+				next.Scrape.AiPrompt = s.AiPrompt
+				update["ai_prompt"] = s.AiPrompt
+			}
+			model = &next.Scrape
+		case settingsSaveProxy:
+			next.Scrape.HttpProxy = ResolveHTTPProxy(command.proxy, next.Scrape.HttpProxy, command.preserveCredentials)
+			update = map[string]any{"outbound_proxy_url": next.Scrape.HttpProxy}
+			model = &Settings{BaseModel: BaseModel{ID: next.SettingsID}}
+		case settingsSaveThreads:
+			next.Threads = command.threads.Merge(next.Threads)
+			update = next.Threads.ToMap()
+			model = &Settings{BaseModel: BaseModel{ID: next.SettingsID}}
 		}
+		dbResult := db.Db.WithContext(ctx).Model(model).Updates(update)
+		if dbResult.Error != nil {
+			// GORM 追加回滚错误时可能丢失原取消错误链。
+			result = settingsCommandResult{err: errors.Join(dbResult.Error, ctx.Err())}
+			return result.err
+		}
+		if dbResult.RowsAffected == 0 {
+			result = settingsCommandResult{err: errors.New("没有找到要更新的设置记录")}
+			return result.err
+		}
+		committedSettings.Store(&next)
+		if SettingsGlobal != nil {
+			switch command.kind {
+			case settingsSaveProxy:
+				SettingsGlobal.HttpProxy = next.Scrape.HttpProxy
+				publishCurrentConfigRuntimeSnapshotLocked()
+			case settingsSaveThreads:
+				SettingsGlobal.SettingThreads = next.Threads.SettingThreads
+				SettingsGlobal.SettingUploadRapidWait = next.Threads.SettingUploadRapidWait
+				SettingsGlobal.SettingURLValidityCheck = next.Threads.SettingURLValidityCheck
+				publishCurrentConfigRuntimeSnapshotLocked()
+			}
+		}
+		warnings := make([]string, 0)
+		switch command.kind {
+		case settingsSaveProxy:
+			github.UpdateConfig(next.Scrape.HttpProxy)
+			if err := baidupan.SetHTTPProxy(next.Scrape.HttpProxy); err != nil {
+				helpers.AppLogger.Warnf("代理已保存，百度网盘客户端应用失败：%v", err)
+				warnings = append(warnings, "设置已保存，百度网盘客户端代理应用失败，请重新保存重试")
+			}
+			if err := openlist.SetHTTPProxy(next.Scrape.HttpProxy); err != nil {
+				helpers.AppLogger.Warnf("代理已保存，OpenList 客户端应用失败：%v", err)
+				warnings = append(warnings, "设置已保存，OpenList 客户端代理应用失败，请重新保存重试")
+			}
+		case settingsSaveThreads:
+			if GlobalDownloadQueue != nil {
+				GlobalDownloadQueue.UpdateConcurrency(next.Threads.DownloadThreads)
+			}
+			if GlobalUploadQueue != nil {
+				GlobalUploadQueue.UpdateConcurrency(next.Threads.UploadThreads)
+			}
+			openlist.SetRateLimitConfig(next.Threads.OpenlistQPS, next.Threads.OpenlistRetry, next.Threads.OpenlistRetryDelay)
+			if hook := threadSettingsApply.Load(); hook != nil {
+				if err := hook.apply(next.Threads); err != nil {
+					helpers.AppLogger.Warnf("线程设置已保存，请求额度应用失败：%v", err)
+					warnings = append(warnings, "设置已保存，请求额度应用失败，请重新保存重试")
+				}
+			}
+		}
+		result = settingsCommandResult{warnings: warnings}
+		return nil
+	})
+	if result.err == nil && command.kind == settingsSaveProxy {
 		if manager := notificationmanager.GlobalEnhancedNotificationManager; manager != nil {
 			if err := manager.LoadChannels(); err != nil {
 				helpers.AppLogger.Warnf("代理已保存，通知渠道应用失败：%v", err)
-				warnings = append(warnings, "设置已保存，通知渠道应用失败，请重新保存重试")
-			}
-		}
-	case settingsSaveThreads:
-		if GlobalDownloadQueue != nil {
-			GlobalDownloadQueue.UpdateConcurrency(next.Threads.DownloadThreads)
-		}
-		if GlobalUploadQueue != nil {
-			GlobalUploadQueue.UpdateConcurrency(next.Threads.UploadThreads)
-		}
-		openlist.SetRateLimitConfig(next.Threads.OpenlistQPS, next.Threads.OpenlistRetry, next.Threads.OpenlistRetryDelay)
-		if hook := threadSettingsApply.Load(); hook != nil {
-			if err := hook.apply(next.Threads); err != nil {
-				helpers.AppLogger.Warnf("线程设置已保存，请求额度应用失败：%v", err)
-				warnings = append(warnings, "设置已保存，请求额度应用失败，请重新保存重试")
+				result.warnings = append(result.warnings, "设置已保存，通知渠道应用失败，请重新保存重试")
 			}
 		}
 	}
-	return settingsCommandResult{warnings: warnings}
+	return result
 }
 
 // TestTmdb 测试独立草稿客户端，不发布业务配置。

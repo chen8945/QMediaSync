@@ -150,7 +150,7 @@ Webhook 任务按实际处理批次使用配置，修改从下一小批生效；
 
 刷新目标优先保持 item 精度。每个发生变化的文件会先解析为 Movie、Episode、Season、Series 等 item；解析不到可靠 item 时回退同步目录关联媒体库。目标集合会去重，同一媒体库内如果出现 library fallback，该媒体库内其他 item 目标会被覆盖，不再单独提交；不同媒体库互不影响。
 
-提交不在 STRM worker 内直接请求媒体服务器。每端连接已配置、总开关与刷新开关开启且存在可靠关联目标时，协调器才会创建或合并 `emby_library_refresh_tasks`；其他情况会跳过刷新。两端按类型与原 ServerID 隔离目标；防抖、同媒体库关联同步目录的等待范围、可重试失败下载和最长等待后取消等规则由 [媒体库同步](../architecture/emby-library-sync.md) 统一维护。
+提交不在 STRM worker 内直接请求媒体服务器。每端连接已配置、总开关与刷新开关开启且存在可靠关联目标时，协调器才会创建或合并 `media_server_refresh_tasks`；其他情况会跳过刷新。两端按类型与原 ServerID 隔离目标；防抖、同媒体库关联同步目录的等待范围、可重试失败下载和最长等待后取消等规则由 [媒体库同步](../architecture/emby-library-sync.md) 统一维护。
 
 上传完成、远端已存在等非 Webhook STRM 任务保持原有行为：STRM 变更后可向各启用端逐文件提交刷新，不受 Webhook 默认开关影响。
 

@@ -91,7 +91,7 @@ func TestAppWebhookStartup(t *testing.T) {
 	}
 	if mode == "backup_reconciliation_failure" {
 		if err := db.Db.Exec(`CREATE TRIGGER reject_backup_reconciliation
-			BEFORE UPDATE ON backup_record
+			BEFORE UPDATE ON backup_records
 			BEGIN SELECT RAISE(FAIL, 'backup reconciliation rejected'); END`).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -99,16 +99,16 @@ func TestAppWebhookStartup(t *testing.T) {
 	if mode == "recovery_failure" {
 		// 迁移仍可完成，只有恢复遗留 running 工作时才触发真实 SQL 错误。
 		if err := db.Db.Exec(`CREATE TRIGGER reject_webhook_recovery
-			BEFORE UPDATE ON emby_webhook_records
+			BEFORE UPDATE ON media_server_webhook_records
 			BEGIN SELECT RAISE(FAIL, 'startup recovery rejected'); END`).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
 	if mode == "download_recovery_failure" || mode == "upload_recovery_failure" {
-		table := "db_download_tasks"
+		table := "download_tasks"
 		var task any = &models.DbDownloadTask{Status: models.DownloadStatusDownloading}
 		if mode == "upload_recovery_failure" {
-			table = "db_upload_tasks"
+			table = "upload_tasks"
 			task = &models.DbUploadTask{Status: models.UploadStatusUploading}
 		}
 		if err := db.Db.Create(task).Error; err != nil {

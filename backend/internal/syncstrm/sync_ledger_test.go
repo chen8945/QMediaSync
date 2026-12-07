@@ -21,14 +21,15 @@ import (
 )
 
 func ledgerTestFile(i int) models.SyncFile {
+	fileID := fmt.Sprintf("file-%04d", i)
 	return models.SyncFile{
 		BaseModel:  models.BaseModel{CreatedAt: 100, UpdatedAt: 200},
 		SourceType: models.SourceType115, AccountId: 7, SyncPathId: 1,
-		FileId: fmt.Sprintf("file-%04d", i), ParentId: "old-parent", FileName: fmt.Sprintf("old-%d.mkv", i),
-		FileSize: 8192, FileType: v115open.TypeFile, MTime: 123,
-		PickCode: "old-pick", Sha1: "old-sha1", Path: "/old", LocalFilePath: fmt.Sprintf("/target/old-%d.strm", i),
-		ThumbUrl: "old-thumb", OpenlistSign: "old-sign", OpenlistObjectId: "old-object",
-		OpenlistSHA1: "old-open-sha1", OpenlistMD5: "old-md5",
+		FileId: fileID, ParentId: "old-parent", FileName: fmt.Sprintf("old-%d.mkv", i),
+		FileSize: 8192, FileType: v115open.TypeFile, ModifiedAt: 123,
+		V115PickCode: "old-pick", RemoteObjectId: fileID, ContentSHA1: "old-sha1", ContentMD5: "",
+		RemoteDirPath: "/old", LocalFilePath: fmt.Sprintf("/target/old-%d.strm", i),
+		ThumbUrl: "old-thumb", OpenlistSign: "old-sign",
 		IsVideo: true, IsMeta: true, Uploaded: true, Processed: true,
 	}
 }
@@ -36,17 +37,28 @@ func ledgerTestFile(i int) models.SyncFile {
 func ledgerTestCache(row models.SyncFile, changed bool) *SyncFileCache {
 	file := &SyncFileCache{
 		SourceType: row.SourceType, FileId: row.FileId, ParentId: row.ParentId, FileName: row.FileName,
-		FileSize: row.FileSize, MTime: row.MTime, PickCode: row.PickCode, Sha1: row.Sha1,
-		Path: row.Path, LocalFilePath: row.LocalFilePath, ThumbUrl: row.ThumbUrl,
-		OpenlistSign: row.OpenlistSign, OpenlistObjectId: row.OpenlistObjectId,
-		OpenlistSHA1: row.OpenlistSHA1, OpenlistMD5: row.OpenlistMD5,
+		FileSize: row.FileSize, MTime: row.ModifiedAt,
+		Path: row.RemoteDirPath, LocalFilePath: row.LocalFilePath, ThumbUrl: row.ThumbUrl,
+		OpenlistSign: row.OpenlistSign,
+	}
+	switch row.SourceType {
+	case models.SourceType115:
+		file.PickCode = row.V115PickCode
+		file.Sha1 = row.ContentSHA1
+	case models.SourceTypeBaiduPan:
+		file.PickCode = row.RemoteObjectId
+		file.Sha1 = row.ContentMD5
+	case models.SourceTypeOpenList:
+		file.OpenlistObjectId = row.RemoteObjectId
+		file.OpenlistSHA1 = row.ContentSHA1
+		file.OpenlistMD5 = row.ContentMD5
 	}
 	if changed {
 		file.ParentId, file.FileName, file.Path = "new-parent", "new-'?电影.mkv", "/new"
 		file.FileSize, file.MTime, file.PickCode, file.Sha1 = 0, 0, "", ""
 		file.LocalFilePath, file.ThumbUrl = "/target/new-"+row.FileId+".strm", ""
 		file.OpenlistSign, file.OpenlistObjectId = "", "new-object"
-		file.OpenlistSHA1, file.OpenlistMD5 = "new-sha1", ""
+		file.OpenlistSHA1, file.OpenlistMD5 = "new-sha1", "new-md5"
 	}
 	return file
 }
@@ -95,9 +107,7 @@ func TestSyncLedgerBatchBoundariesAndFields(t *testing.T) {
 				batchSize, parameterLimit := 32, 999
 				if db.Db.Dialector.Name() == "postgres" {
 					parameterLimit = 65535
-					if mode == "changed" {
-						batchSize = 256
-					}
+					batchSize = 256
 				}
 				if mode == "unchanged" {
 					batchSize = 256
@@ -118,6 +128,13 @@ func TestSyncLedgerBatchBoundariesAndFields(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := db.Db.Callback().Update().After("gorm:update").Register("ledger_test_update", checkWrite); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Db.Callback().Raw().After("gorm:raw").Register("ledger_test_raw_update", func(tx *gorm.DB) {
+					if tx.Statement.Table == "sync_files" && strings.HasPrefix(strings.TrimSpace(tx.Statement.SQL.String()), "UPDATE sync_files") {
+						checkWrite(tx)
+					}
+				}); err != nil {
 					t.Fatal(err)
 				}
 				syncer := ledgerTestSync(t, files)
@@ -142,10 +159,11 @@ func TestSyncLedgerBatchBoundariesAndFields(t *testing.T) {
 						want.FileType, want.IsVideo, want.IsMeta, want.Uploaded, want.Processed = "", false, false, false, false
 					}
 					if mode == "changed" {
-						want.ParentId, want.FileName, want.Path = "new-parent", "new-'?电影.mkv", "/new"
-						want.FileSize, want.MTime, want.PickCode, want.Sha1 = 0, 0, "", ""
+						want.ParentId, want.FileName, want.RemoteDirPath = "new-parent", "new-'?电影.mkv", "/new"
+						want.FileSize, want.ModifiedAt, want.V115PickCode, want.ContentSHA1 = 0, 0, "", ""
+						want.RemoteObjectId, want.ContentMD5 = want.FileId, ""
 						want.LocalFilePath, want.ThumbUrl = "/target/new-"+want.FileId+".strm", ""
-						want.OpenlistSign, want.OpenlistObjectId, want.OpenlistSHA1, want.OpenlistMD5 = "", "new-object", "new-sha1", ""
+						want.OpenlistSign = ""
 					}
 					if !reflect.DeepEqual(actual, want) {
 						t.Fatalf("第 %d 行字段不符：\ngot=%+v\nwant=%+v", i, actual, want)
@@ -210,6 +228,13 @@ func TestSyncLedgerLocalPathFormat(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			if err := db.Db.Callback().Raw().After("gorm:raw").Register("ledger_format_raw_updates", func(tx *gorm.DB) {
+				if tx.Statement.Table == "sync_files" && strings.HasPrefix(strings.TrimSpace(tx.Statement.SQL.String()), "UPDATE sync_files") {
+					updates = append(updates, len(syncLedgerColumns)+1)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
 			if err := syncer.handleTempTableDiff(); err != nil {
 				t.Fatal(err)
 			}
@@ -258,7 +283,7 @@ func TestSyncLedgerLocalPathFormat(t *testing.T) {
 			t.Fatal(err)
 		}
 		row := ledgerTestFile(0)
-		row.Path, row.LocalFilePath = sp.RemotePath, filepath.Join(sp.GetFullLocalPath(), "E01.strm")
+		row.RemoteDirPath, row.LocalFilePath = sp.RemotePath, filepath.Join(sp.GetFullLocalPath(), "E01.strm")
 		if err := db.Db.Create(&row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -349,6 +374,16 @@ func TestSyncLedgerChangedPageRollbackAndFreshRetry(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Db.Callback().Raw().Before("gorm:raw").Register("ledger_test_raw_failure", func(tx *gorm.DB) {
+		if tx.Statement.Table == "sync_files" && strings.HasPrefix(strings.TrimSpace(tx.Statement.SQL.String()), "UPDATE sync_files") {
+			calls++
+			if calls == failAt {
+				tx.AddError(wantErr)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
 	syncer := ledgerTestSync(t, newFiles())
 	if err := syncer.handleTempTableDiff(); !errors.Is(err, wantErr) {
 		t.Fatalf("错误=%v，期望 %v", err, wantErr)
@@ -374,7 +409,7 @@ func TestSyncLedgerChangedPageRollbackAndFreshRetry(t *testing.T) {
 	}
 	for i, actual := range got {
 		if i < 256 {
-			if actual.Path != "/new" || actual.ID != rows[i].ID || !actual.Processed || !actual.Uploaded {
+			if actual.RemoteDirPath != "/new" || actual.ID != rows[i].ID || !actual.Processed || !actual.Uploaded {
 				t.Fatalf("已提交页内容错误：%+v", actual)
 			}
 		} else if !reflect.DeepEqual(actual, rows[i]) {
@@ -388,6 +423,9 @@ func TestSyncLedgerChangedPageRollbackAndFreshRetry(t *testing.T) {
 	if err := db.Db.Callback().Update().Remove("ledger_test_failure"); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Db.Callback().Raw().Remove("ledger_test_raw_failure"); err != nil {
+		t.Fatal(err)
+	}
 	// 下一次任务重建扫描缓存，保留已提交行的 ID，不复用旧快照。
 	if err := ledgerTestSync(t, newFiles()).handleTempTableDiff(); err != nil {
 		t.Fatal(err)
@@ -397,7 +435,7 @@ func TestSyncLedgerChangedPageRollbackAndFreshRetry(t *testing.T) {
 		t.Fatalf("重试行数=%d err=%v", len(got), err)
 	}
 	for i, actual := range got {
-		if actual.ID != rows[i].ID || actual.Path != "/new" || !actual.Processed || !actual.Uploaded {
+		if actual.ID != rows[i].ID || actual.RemoteDirPath != "/new" || !actual.Processed || !actual.Uploaded {
 			t.Fatalf("重试结果错误：%+v", actual)
 		}
 	}
@@ -450,7 +488,7 @@ func TestSyncLedgerUsesEarliestStoredIdentity(t *testing.T) {
 			if incremental {
 				wantCount = 257
 			}
-			if len(got) != wantCount || got[0].ID != rows[0].ID || got[0].Path != "/new" {
+			if len(got) != wantCount || got[0].ID != rows[0].ID || got[0].RemoteDirPath != "/new" {
 				t.Fatalf("未保留最早记录：%+v", got)
 			}
 			if incremental && !reflect.DeepEqual(got[1:], rows[1:]) {
@@ -463,19 +501,113 @@ func TestSyncLedgerUsesEarliestStoredIdentity(t *testing.T) {
 func TestSyncLedgerNormalizesLegacyNullSyncFields(t *testing.T) {
 	setupSyncStateTestDB(t)
 	row := ledgerTestFile(0)
-	row.Sha1, row.FileSize = "", 0
+	row.ContentSHA1, row.FileSize = "", 0
 	if err := db.Db.Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Exec("UPDATE sync_files SET sha1 = NULL, file_size = NULL, uploaded = NULL WHERE id = ?", row.ID).Error; err != nil {
+	if err := db.Db.Exec("UPDATE sync_files SET content_sha1 = NULL, file_size = NULL, uploaded = NULL WHERE id = ?", row.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := ledgerTestSync(t, []*SyncFileCache{ledgerTestCache(row, false)}).handleTempTableDiff(); err != nil {
 		t.Fatal(err)
 	}
 	var count int64
-	if err := db.Db.Model(&models.SyncFile{}).Where("id = ? AND sha1 = '' AND file_size = 0 AND uploaded IS NULL", row.ID).Count(&count).Error; err != nil || count != 1 {
+	if err := db.Db.Model(&models.SyncFile{}).Where("id = ? AND content_sha1 = '' AND file_size = 0 AND uploaded IS NULL", row.ID).Count(&count).Error; err != nil || count != 1 {
 		t.Fatalf("未按原语义写零值，或覆盖其他状态：count=%d err=%v", count, err)
+	}
+}
+
+func TestSyncLedgerFourProviderDeOverloading(t *testing.T) {
+	cases := []struct {
+		name               string
+		sourceType         models.SourceType
+		cache              *SyncFileCache
+		wantFileID         string
+		wantRemoteObjectID string
+		wantV115PickCode   string
+		wantContentSHA1    string
+		wantContentMD5     string
+	}{
+		{
+			name:       "115",
+			sourceType: models.SourceType115,
+			cache: &SyncFileCache{
+				SourceType: models.SourceType115, FileId: "115-fid", ParentId: "115-pid", Path: "/media",
+				FileName: "movie.mkv", PickCode: "pc115", Sha1: "sha115", FileSize: 100, MTime: 1000,
+				OpenlistObjectId: "ignored-obj", OpenlistSHA1: "ignored-sha", OpenlistMD5: "ignored-md5",
+			},
+			wantFileID:         "115-fid",
+			wantRemoteObjectID: "115-fid",
+			wantV115PickCode:   "pc115",
+			wantContentSHA1:    "sha115",
+			wantContentMD5:     "",
+		},
+		{
+			name:       "baidupan",
+			sourceType: models.SourceTypeBaiduPan,
+			cache: &SyncFileCache{
+				SourceType: models.SourceTypeBaiduPan, FileId: "/media/movie.mkv", ParentId: "/media", Path: "/media",
+				FileName: "movie.mkv", PickCode: "987654321", Sha1: "baidumd5", FileSize: 200, MTime: 2000,
+			},
+			wantFileID:         "/media/movie.mkv",
+			wantRemoteObjectID: "987654321",
+			wantV115PickCode:   "",
+			wantContentSHA1:    "",
+			wantContentMD5:     "baidumd5",
+		},
+		{
+			name:       "openlist",
+			sourceType: models.SourceTypeOpenList,
+			cache: &SyncFileCache{
+				SourceType: models.SourceTypeOpenList, ParentId: "/media", Path: "/media",
+				FileName: "movie.mkv", PickCode: "ignored-pc", Sha1: "ignored-sha",
+				OpenlistObjectId: "ol-obj-1", OpenlistSHA1: "ol-sha1", OpenlistMD5: "ol-md5",
+				FileSize: 300, MTime: 3000,
+			},
+			wantFileID:         "/media/movie.mkv",
+			wantRemoteObjectID: "ol-obj-1",
+			wantV115PickCode:   "",
+			wantContentSHA1:    "ol-sha1",
+			wantContentMD5:     "ol-md5",
+		},
+		{
+			name:       "local",
+			sourceType: models.SourceTypeLocal,
+			cache: &SyncFileCache{
+				SourceType: models.SourceTypeLocal, FileId: "/local/movie.mkv", ParentId: "/local", Path: "/local",
+				FileName: "movie.mkv", PickCode: "ignored-pc", Sha1: "ignored-sha",
+				OpenlistObjectId: "ignored-obj", OpenlistSHA1: "ignored-sha", OpenlistMD5: "ignored-md5",
+				FileSize: 400, MTime: 4000,
+			},
+			wantFileID:         "/local/movie.mkv",
+			wantRemoteObjectID: "",
+			wantV115PickCode:   "",
+			wantContentSHA1:    "",
+			wantContentMD5:     "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupSyncStateTestDB(t)
+			syncer := ledgerTestSync(t, []*SyncFileCache{tc.cache})
+			syncer.Account.SourceType = tc.sourceType
+			if err := syncer.handleTempTableDiff(); err != nil {
+				t.Fatal(err)
+			}
+			var got models.SyncFile
+			if err := db.Db.Where("sync_path_id = ?", 1).First(&got).Error; err != nil {
+				t.Fatal(err)
+			}
+			if got.FileId != tc.wantFileID ||
+				got.RemoteObjectId != tc.wantRemoteObjectID ||
+				got.V115PickCode != tc.wantV115PickCode ||
+				got.ContentSHA1 != tc.wantContentSHA1 ||
+				got.ContentMD5 != tc.wantContentMD5 ||
+				got.RemoteDirPath != tc.cache.Path ||
+				got.ModifiedAt != tc.cache.MTime {
+				t.Fatalf("4-provider de-overloading mismatch: got=%+v", got)
+			}
+		})
 	}
 }
 

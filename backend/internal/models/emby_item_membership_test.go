@@ -102,11 +102,11 @@ func testEmbyItemMembershipHistoryReads(t *testing.T, setup func(*testing.T) (Em
 					const callback = "test:membership_receipt_rows"
 					if err := db.Db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
 						sql := tx.Statement.SQL.String()
-						if strings.Contains(sql, "emby_item_evidences") {
+						if strings.Contains(sql, "media_server_item_evidences") {
 							evidenceRows += tx.RowsAffected
 							queries = append(queries, query{sql, slices.Clone(tx.Statement.Vars)})
 						}
-						if strings.Contains(sql, "emby_item_memberships") {
+						if strings.Contains(sql, "media_server_item_memberships") {
 							membershipRows += tx.RowsAffected
 							queries = append(queries, query{sql, slices.Clone(tx.Statement.Vars)})
 						}
@@ -245,7 +245,7 @@ func TestEmbyItemMembershipWriteFailureRollsBackSnapshotAndReceipt(t *testing.T)
 			injected := errors.New("injected membership failure")
 			const callback = "test:membership_write_failure"
 			if err := db.Db.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
-				if tx.Statement.Table == "emby_item_memberships" {
+				if tx.Statement.Table == "media_server_item_memberships" {
 					row, ok := tx.Statement.Dest.(*EmbyItemMembership)
 					if writer != "detach" || ok && row.ItemID == "102" {
 						tx.AddError(injected)

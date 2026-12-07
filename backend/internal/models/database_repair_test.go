@@ -38,7 +38,7 @@ func TestDatabaseRepairAndStartupRejectUntrustedVersion(t *testing.T) {
 						t.Fatal(err)
 					}
 					for _, version := range test.versions {
-						if err := db.Db.Create(&Migrator{VersionCode: version}).Error; err != nil {
+						if err := db.Db.Create(&Migrator{SchemaVersion: version}).Error; err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -65,7 +65,7 @@ func TestDatabaseRepairAndStartupRejectUntrustedVersion(t *testing.T) {
 				}
 				if !test.missing {
 					var versions []int
-					if err := db.Db.Model(&Migrator{}).Order("id").Pluck("version_code", &versions).Error; err != nil || !reflect.DeepEqual(versions, append([]int{}, test.versions...)) {
+					if err := db.Db.Model(&Migrator{}).Order("id").Pluck("schema_version", &versions).Error; err != nil || !reflect.DeepEqual(versions, append([]int{}, test.versions...)) {
 						t.Fatalf("rejected operation changed versions: %v err=%v", versions, err)
 					}
 				}
@@ -90,7 +90,7 @@ func TestRepairDatabaseRestoresMissingSchemaWithVersion(t *testing.T) {
 	}
 	assertSyncFileLookupIndexes(t)
 	version, err := readMigrationRecord(db.Db)
-	if err != nil || version.VersionCode != MaxVersionCode {
+	if err != nil || version.SchemaVersion != MaxVersionCode {
 		t.Fatalf("repair changed trusted version metadata: %+v, %v", version, err)
 	}
 }
@@ -141,12 +141,12 @@ func TestRestoreIndexesRejectDuplicatesWithoutChangingTasks(t *testing.T) {
 	}{
 		{
 			name: "download", model: DbDownloadTask{},
-			sql: `INSERT INTO db_download_tasks (id, source, source_type, account_id, dedup_scope_hash, dedup_locator_hash, status)
+			sql: `INSERT INTO download_tasks (id, source, source_type, account_id, dedup_scope_hash, dedup_locator_hash, status)
 				VALUES (1, 'sync', '115', 1, 'scope', 'locator', 0), (2, 'sync', '115', 1, 'scope', 'locator', 0)`,
 		},
 		{
 			name: "upload", model: DbUploadTask{},
-			sql: `INSERT INTO db_upload_tasks (id, source, source_type, account_id, remote_full_path, status)
+			sql: `INSERT INTO upload_tasks (id, source, source_type, account_id, remote_full_path, status)
 				VALUES (1, 'sync', '115', 1, '/duplicate/file', 0), (2, 'sync', '115', 1, '/duplicate/file', 0)`,
 		},
 	} {

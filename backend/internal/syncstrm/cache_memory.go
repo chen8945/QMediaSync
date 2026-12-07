@@ -159,27 +159,47 @@ func (b *SyncFileCache) GetLocalFilePath(targetPath, sourcePath string) string {
 
 // 将 SyncFileCache 转换为 models.SyncFile
 func (d *SyncFileCache) GetSyncFile(s *SyncStrm, openlistBaseUrl string) *models.SyncFile {
+	_ = openlistBaseUrl
+	fileID := d.GetFileId()
+	var v115PickCode, remoteObjectID, contentSHA1, contentMD5 string
+	switch d.SourceType {
+	case models.SourceType115:
+		remoteObjectID = fileID
+		v115PickCode = d.PickCode
+		contentSHA1 = d.Sha1
+	case models.SourceTypeBaiduPan:
+		remoteObjectID = d.PickCode
+		contentMD5 = d.Sha1
+		if contentMD5 == "" {
+			contentMD5 = d.OpenlistMD5
+		}
+	case models.SourceTypeOpenList:
+		remoteObjectID = d.OpenlistObjectId
+		contentSHA1 = d.OpenlistSHA1
+		contentMD5 = d.OpenlistMD5
+	case models.SourceTypeLocal:
+		// 本地文件不写入云端对象标识与内容校验字段。
+	}
 	syncFile := &models.SyncFile{
-		AccountId:        s.Account.ID,
-		SyncPathId:       s.SyncPathId,
-		SourceType:       d.SourceType,
-		FileId:           d.GetFileId(),
-		ParentId:         d.ParentId,
-		Path:             d.GetPath(),
-		FileName:         d.FileName,
-		FileSize:         d.FileSize,
-		FileType:         d.FileType,
-		MTime:            d.MTime,
-		PickCode:         d.GetPickCode(openlistBaseUrl),
-		OpenlistSign:     d.OpenlistSign,
-		OpenlistObjectId: d.OpenlistObjectId,
-		OpenlistSHA1:     d.OpenlistSHA1,
-		OpenlistMD5:      d.OpenlistMD5,
-		ThumbUrl:         d.ThumbUrl,
-		Sha1:             d.Sha1,
-		IsVideo:          d.IsVideo,
-		IsMeta:           d.IsMeta,
-		LocalFilePath:    d.GetLocalFilePath(s.TargetPath, s.SourcePath),
+		AccountId:      s.Account.ID,
+		SyncPathId:     s.SyncPathId,
+		SourceType:     d.SourceType,
+		FileId:         fileID,
+		ParentId:       d.ParentId,
+		RemoteDirPath:  d.GetPath(),
+		FileName:       d.FileName,
+		FileSize:       d.FileSize,
+		FileType:       d.FileType,
+		ModifiedAt:     d.MTime,
+		V115PickCode:   v115PickCode,
+		RemoteObjectId: remoteObjectID,
+		ContentSHA1:    contentSHA1,
+		ContentMD5:     contentMD5,
+		OpenlistSign:   d.OpenlistSign,
+		ThumbUrl:       d.ThumbUrl,
+		IsVideo:        d.IsVideo,
+		IsMeta:         d.IsMeta,
+		LocalFilePath:  d.GetLocalFilePath(s.TargetPath, s.SourcePath),
 	}
 	return syncFile
 }

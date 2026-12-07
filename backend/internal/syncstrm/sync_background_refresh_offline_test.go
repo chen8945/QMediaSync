@@ -29,7 +29,7 @@ func TestFullSyncDownstreamRetainsOfflineRefresh(t *testing.T) {
 					}
 					sqlDB.SetMaxOpenConns(1)
 					t.Cleanup(func() { sqlDB.Close() })
-					if err := db.Db.AutoMigrate(&models.JellyfinConfig{}, &models.EmbyIndexState{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}); err != nil {
+					if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyIndexState{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}); err != nil {
 						t.Fatal(err)
 					}
 					models.IsStrmSyncTaskActiveFunc = func(uint) bool { return false }
@@ -58,16 +58,9 @@ func TestFullSyncDownstreamRetainsOfflineRefresh(t *testing.T) {
 						http.NotFound(w, r)
 					}))
 					t.Cleanup(server.Close)
-					config := models.EmbyConfig{Enabled: true, MediaServerType: kind, EmbyUrl: server.URL, EmbyApiKey: "key", EnableRefreshLibrary: 1}
-					if kind == models.MediaServerJellyfin {
-						c := models.JellyfinConfig(config)
-						if err := db.Db.Create(&c).Error; err != nil {
-							t.Fatal(err)
-						}
-					} else {
-						if err := db.Db.Create(&config).Error; err != nil {
-							t.Fatal(err)
-						}
+					config := models.MediaServerConfig{Enabled: true, MediaServerType: kind, ServerURL: server.URL, APIKey: "key", RefreshLibraryEnabled: true}
+					if err := db.Db.Create(&config).Error; err != nil {
+						t.Fatal(err)
 					}
 					t.Cleanup(func() {
 						if err := models.UpdateMediaLibraryConfig(kind, map[string]any{"enabled": false}); err != nil {

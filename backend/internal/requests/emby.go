@@ -1,18 +1,75 @@
 package requests
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 
 	"qmediasync/internal/models"
 	"qmediasync/internal/validation"
 )
 
-// UpdateEmbyConfigRequest 更新 Emby 配置请求。
+type boolOrIntFlag int
+
+func (f *boolOrIntFlag) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*f = 0
+		return nil
+	}
+	var b bool
+	if err := json.Unmarshal(trimmed, &b); err == nil {
+		if b {
+			*f = 1
+		} else {
+			*f = 0
+		}
+		return nil
+	}
+	var n int
+	if err := json.Unmarshal(trimmed, &n); err != nil {
+		return err
+	}
+	*f = boolOrIntFlag(n)
+	return nil
+}
+
+type boolOrIntBool bool
+
+func (f *boolOrIntBool) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*f = false
+		return nil
+	}
+	var b bool
+	if err := json.Unmarshal(trimmed, &b); err == nil {
+		*f = boolOrIntBool(b)
+		return nil
+	}
+	var n int
+	if err := json.Unmarshal(trimmed, &n); err != nil {
+		return err
+	}
+	switch n {
+	case 0:
+		*f = false
+	case 1:
+		*f = true
+	default:
+		return fmt.Errorf("enabled 必须是布尔值或 0/1")
+	}
+	return nil
+}
+
+// UpdateEmbyConfigRequest 更新媒体库配置请求（Phase 2 兼容 0/1 数值与 bool 开关）。
 type UpdateEmbyConfigRequest struct {
 	Enabled                  *bool                     `json:"enabled"`
 	EnableMediaNotification  *int                      `json:"enable_media_notification"`
 	EmbyURL                  string                    `json:"emby_url"`
 	EmbyAPIKey               string                    `json:"emby_api_key"`
+	JellyfinURL              string                    `json:"jellyfin_url"`
+	JellyfinAPIKey           string                    `json:"jellyfin_api_key"`
 	EnableDeleteNetdisk      int                       `json:"enable_delete_netdisk"`
 	EnableRefreshLibrary     int                       `json:"enable_refresh_library"`
 	EnableExtractMediaInfo   int                       `json:"enable_extract_media_info"`
@@ -25,6 +82,63 @@ type UpdateEmbyConfigRequest struct {
 	EnablePlaybackOverview   int                       `json:"enable_playback_overview"`
 	EnablePlaybackProgress   int                       `json:"enable_playback_progress"`
 	PathMappings             *[]models.EmbyPathMapping `json:"path_mappings"`
+}
+
+// UnmarshalJSON 兼容 0/1 整数和 bool 类型的开关字段。
+func (r *UpdateEmbyConfigRequest) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Enabled                  *boolOrIntBool            `json:"enabled"`
+		EnableMediaNotification  *boolOrIntFlag            `json:"enable_media_notification"`
+		EmbyURL                  string                    `json:"emby_url"`
+		EmbyAPIKey               string                    `json:"emby_api_key"`
+		JellyfinURL              string                    `json:"jellyfin_url"`
+		JellyfinAPIKey           string                    `json:"jellyfin_api_key"`
+		EnableDeleteNetdisk      boolOrIntFlag             `json:"enable_delete_netdisk"`
+		EnableRefreshLibrary     boolOrIntFlag             `json:"enable_refresh_library"`
+		EnableExtractMediaInfo   boolOrIntFlag             `json:"enable_extract_media_info"`
+		EnableAuth               boolOrIntFlag             `json:"enable_auth"`
+		SyncEnabled              boolOrIntFlag             `json:"sync_enabled"`
+		SyncCron                 string                    `json:"sync_cron"`
+		SelectedLibraries        string                    `json:"selected_libraries"`
+		SyncAllLibraries         boolOrIntFlag             `json:"sync_all_libraries"`
+		EnableDailyFirstFullSync *boolOrIntFlag            `json:"enable_daily_first_full_sync"`
+		EnablePlaybackOverview   boolOrIntFlag             `json:"enable_playback_overview"`
+		EnablePlaybackProgress   boolOrIntFlag             `json:"enable_playback_progress"`
+		PathMappings             *[]models.EmbyPathMapping `json:"path_mappings"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*r = UpdateEmbyConfigRequest{
+		EmbyURL:                raw.EmbyURL,
+		EmbyAPIKey:             raw.EmbyAPIKey,
+		JellyfinURL:            raw.JellyfinURL,
+		JellyfinAPIKey:         raw.JellyfinAPIKey,
+		EnableDeleteNetdisk:    int(raw.EnableDeleteNetdisk),
+		EnableRefreshLibrary:   int(raw.EnableRefreshLibrary),
+		EnableExtractMediaInfo: int(raw.EnableExtractMediaInfo),
+		EnableAuth:             int(raw.EnableAuth),
+		SyncEnabled:            int(raw.SyncEnabled),
+		SyncCron:               raw.SyncCron,
+		SelectedLibraries:      raw.SelectedLibraries,
+		SyncAllLibraries:       int(raw.SyncAllLibraries),
+		EnablePlaybackOverview: int(raw.EnablePlaybackOverview),
+		EnablePlaybackProgress: int(raw.EnablePlaybackProgress),
+		PathMappings:           raw.PathMappings,
+	}
+	if raw.Enabled != nil {
+		v := bool(*raw.Enabled)
+		r.Enabled = &v
+	}
+	if raw.EnableMediaNotification != nil {
+		v := int(*raw.EnableMediaNotification)
+		r.EnableMediaNotification = &v
+	}
+	if raw.EnableDailyFirstFullSync != nil {
+		v := int(*raw.EnableDailyFirstFullSync)
+		r.EnableDailyFirstFullSync = &v
+	}
+	return nil
 }
 
 // Validate 校验 Emby 配置请求。

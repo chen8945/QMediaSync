@@ -325,14 +325,14 @@ func TestPrepareEmbyDeletionSupplementsKeepsUnboundOtherAccount(t *testing.T) {
 	f := setupExternalDeletionTest(t)
 	f.remote.addFile("10")
 	remote := f.remote.files["10"]
-	remote.PickCode = f.file.PickCode
+	remote.PickCode = f.file.V115PickCode
 	f.remote.files["10"] = remote
 	snapshot := workerSnapshot(f.file)
 	snapshot.Item.Path = "/emby-external/101.strm"
-	snapshot.Sources[0].Path = "http://qms/115/newurl?userid=fixture-owner&pickcode=" + f.file.PickCode
+	snapshot.Sources[0].Path = "http://qms/115/newurl?userid=fixture-owner&pickcode=" + f.file.V115PickCode
 	snapshot.Sources = append(snapshot.Sources, models.EmbySnapshotSource{
-		ID: "other-account-source", ItemID: snapshot.Item.ItemId, PickCode: f.file.PickCode,
-		Path: "http://qms/115/newurl?userid=" + f.account.UserId + "&pickcode=" + f.file.PickCode,
+		ID: "other-account-source", ItemID: snapshot.Item.ItemId, PickCode: f.file.V115PickCode,
+		Path: "http://qms/115/newurl?userid=" + f.account.UserId + "&pickcode=" + f.file.V115PickCode,
 	})
 	f.apply(t, snapshot)
 	record := f.receive(t)
@@ -434,7 +434,7 @@ func TestPrepareEmbyDeletionSupplementsRepeatedSourceIDKeepsObjectBindings(t *te
 	}
 	snapshot := workerSnapshot(f.file)
 	snapshot.Item.Path = "/emby-external/101.strm"
-	snapshot.Sources[0].Path = "http://qms/115/newurl?userid=" + f.account.UserId + "&pickcode=" + f.file.PickCode
+	snapshot.Sources[0].Path = "http://qms/115/newurl?userid=" + f.account.UserId + "&pickcode=" + f.file.V115PickCode
 	snapshot.Sources = append(snapshot.Sources, models.EmbySnapshotSource{
 		ID: snapshot.Sources[0].ID, ItemID: snapshot.Item.ItemId, PickCode: "external-20",
 		Path: "http://qms/115/newurl?userid=" + f.account.UserId + "&pickcode=external-20",

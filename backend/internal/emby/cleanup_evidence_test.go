@@ -379,12 +379,12 @@ func TestEmbyWebhookEarlyObservationUsesLocalDirectoryWithoutCloudHTTP(t *testin
 	if err := db.Db.Model(&root).Update("account_id", account.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	f.file.Path, f.file.ParentId = "/movies/Work", "201"
+	f.file.RemoteDirPath, f.file.ParentId = "/movies/Work", "201"
 	f.file.LocalFilePath = filepath.Join(root.GetFullLocalPath(), "Work", "movie.strm")
 	if err := db.Db.Save(&f.file).Error; err != nil {
 		t.Fatal(err)
 	}
-	directory := models.SyncFile{SourceType: root.SourceType, AccountId: account.ID, SyncPathId: root.ID, FileType: v115open.TypeDir, FileId: "201", ParentId: root.BaseCid, Path: "/movies", FileName: "Work"}
+	directory := models.SyncFile{SourceType: root.SourceType, AccountId: account.ID, SyncPathId: root.ID, FileType: v115open.TypeDir, FileId: "201", ParentId: root.BaseCid, RemoteDirPath: "/movies", FileName: "Work"}
 	if err := db.Db.Create(&directory).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -417,8 +417,8 @@ func TestEmbyWebhookEarlyObservationUsesLocalDirectoryWithoutCloudHTTP(t *testin
 		}
 	}))
 	defer server.Close()
-	f.config.EmbyUrl = server.URL
-	if err := db.Db.Model(&f.config).Update("emby_url", server.URL).Error; err != nil {
+	f.config.ServerURL = server.URL
+	if err := db.Db.Model(&f.config).Update("server_url", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := models.BeginEmbyIndexRead("server-a", &f.config); err != nil {
@@ -463,7 +463,7 @@ func TestEmbyCleanupLocalReadFailureReachesCaller(t *testing.T) {
 	t.Cleanup(func() { db.Db.Callback().Query().Remove(callback) })
 	snapshots := []models.EmbyItemSnapshot{workerSnapshot(f.file)}
 	collector := embyCleanupEvidenceCollector{}
-	err := collector.enrich(t.Context(), embyclientrestgo.NewClient(f.config.EmbyUrl, "fixture"), snapshots)
+	err := collector.enrich(t.Context(), embyclientrestgo.NewClient(f.config.ServerURL, "fixture"), snapshots)
 	if injections != 1 {
 		t.Fatalf("本地目录资料查询注入次数=%d，期望 1", injections)
 	}

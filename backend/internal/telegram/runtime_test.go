@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/go-telegram/bot/models"
 	"gorm.io/gorm"
 
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/notification"
 	"qmediasync/internal/notificationmanager"

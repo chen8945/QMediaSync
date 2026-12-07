@@ -16,7 +16,7 @@ import (
 
 func baiduDirectoryFailureRow(s *SyncStrm, remote, id, local string, directory bool) models.SyncFile {
 	file := models.SyncFile{SyncPathId: s.SyncPathId, AccountId: s.Account.ID, SourceType: models.SourceTypeBaiduPan,
-		FileId: remote, PickCode: id, ParentId: filepath.Dir(remote), Path: filepath.Dir(remote), FileName: filepath.Base(remote),
+		FileId: remote, RemoteObjectId: id, ParentId: filepath.Dir(remote), RemoteDirPath: filepath.Dir(remote), FileName: filepath.Base(remote),
 		FileType: v115open.TypeFile, IsVideo: !directory, LocalFilePath: local}
 	if directory {
 		file.FileType = v115open.TypeDir

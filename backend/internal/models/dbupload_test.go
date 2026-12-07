@@ -134,11 +134,11 @@ func TestAddUploadTaskFromSyncFileKeepsOnlyStableParentID(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			setupQueueStatusTestDB(t)
 			file := &SyncFile{
-				ID:         uint(index + 1),
-				SourceType: tt.sourceType,
-				ParentId:   tt.parentID,
-				Path:       "/remote/target",
-				FileName:   "movie.mkv",
+				BaseModel:     BaseModel{ID: uint(index + 1)},
+				SourceType:    tt.sourceType,
+				ParentId:      tt.parentID,
+				RemoteDirPath: "/remote/target",
+				FileName:      "movie.mkv",
 			}
 			if err := AddUploadTaskFromSyncFile(file); err != nil {
 				t.Fatalf("创建上传任务失败: %v", err)
@@ -163,7 +163,7 @@ func Test115UploadPreservesNameBoundariesForGeneration(t *testing.T) {
 			parent, localParent = "/Media/FE-094/FC2", "/target/Media/FE-094／FC2"
 		}
 		name := "A/../B.nfo"
-		file := &SyncFile{SyncPathId: 1, SourceType: SourceType115, ParentId: "parent-id", Path: parent, FileName: name,
+		file := &SyncFile{SyncPathId: 1, SourceType: SourceType115, ParentId: "parent-id", RemoteDirPath: parent, FileName: name,
 			LocalFilePath: localParent + "/" + helpers.Local115Name(name), FileSize: 16}
 		if err := AddUploadTaskFromSyncFile(file); err != nil {
 			t.Fatal(err)
@@ -208,18 +208,18 @@ func TestAddUploadTaskFromSyncFileKeepsOnlyStableReplacedFileID(t *testing.T) {
 		{
 			name: "百度使用 fs_id 作为旧文件 ID",
 			file: SyncFile{
-				SourceType: SourceTypeBaiduPan,
-				FileId:     "/remote/baidu/movie.mkv",
-				PickCode:   "baidu-old-fs-id",
+				SourceType:     SourceTypeBaiduPan,
+				FileId:         "/remote/baidu/movie.mkv",
+				RemoteObjectId: "baidu-old-fs-id",
 			},
 			wantOldID: "baidu-old-fs-id",
 		},
 		{
 			name: "OpenList 使用对象 ID 作为旧文件 ID",
 			file: SyncFile{
-				SourceType:       SourceTypeOpenList,
-				FileId:           "/remote/openlist/movie.mkv",
-				OpenlistObjectId: "openlist-old-object-id",
+				SourceType:     SourceTypeOpenList,
+				FileId:         "/remote/openlist/movie.mkv",
+				RemoteObjectId: "openlist-old-object-id",
 			},
 			wantOldID: "openlist-old-object-id",
 		},
@@ -238,7 +238,7 @@ func TestAddUploadTaskFromSyncFileKeepsOnlyStableReplacedFileID(t *testing.T) {
 			setupQueueStatusTestDB(t)
 			file := tt.file
 			file.BaseModel.ID = uint(index + 1)
-			file.Path = "/remote/target"
+			file.RemoteDirPath = "/remote/target"
 			file.FileName = "movie.mkv"
 			if err := AddUploadTaskFromSyncFile(&file); err != nil {
 				t.Fatalf("创建上传任务失败: %v", err)
@@ -263,12 +263,12 @@ func TestAddUploadTaskFromSyncFileDeduplicatesActiveTasksWithinStorageScope(t *t
 
 	newFile := func(id uint, sourceType SourceType, accountID, syncPathID uint) *SyncFile {
 		return &SyncFile{
-			ID:         id,
-			SourceType: sourceType,
-			AccountId:  accountID,
-			SyncPathId: syncPathID,
-			Path:       "/remote/target",
-			FileName:   "movie.mkv",
+			BaseModel:     BaseModel{ID: id},
+			SourceType:    sourceType,
+			AccountId:     accountID,
+			SyncPathId:    syncPathID,
+			RemoteDirPath: "/remote/target",
+			FileName:      "movie.mkv",
 		}
 	}
 
@@ -349,8 +349,8 @@ func test115UploadTargetIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, file := range []*SyncFile{
-		{ID: 1, SourceType: SourceType115, AccountId: 1, ParentId: "1", Path: "/Media", FileName: "A/B.nfo"},
-		{ID: 2, SourceType: SourceType115, AccountId: 1, ParentId: "2", Path: "/Media/A", FileName: "B.nfo"},
+		{BaseModel: BaseModel{ID: 1}, SourceType: SourceType115, AccountId: 1, ParentId: "1", RemoteDirPath: "/Media", FileName: "A/B.nfo"},
+		{BaseModel: BaseModel{ID: 2}, SourceType: SourceType115, AccountId: 1, ParentId: "2", RemoteDirPath: "/Media/A", FileName: "B.nfo"},
 	} {
 		if err := AddUploadTaskFromSyncFile(file); err != nil {
 			t.Fatalf("不同真实目标不应因拼平路径相同而拒绝：%v", err)
@@ -363,7 +363,7 @@ func test115UploadTargetIdentity(t *testing.T) {
 	if len(tasks) != 2 || tasks[0].RemoteFullPath != tasks[1].RemoteFullPath {
 		t.Fatalf("测试未覆盖拼平路径相同的两个上传目标：%+v", tasks)
 	}
-	duplicate := &SyncFile{ID: 3, SourceType: SourceType115, AccountId: 1, ParentId: "1", Path: "/RenamedMedia", FileName: "A/B.nfo"}
+	duplicate := &SyncFile{BaseModel: BaseModel{ID: 3}, SourceType: SourceType115, AccountId: 1, ParentId: "1", RemoteDirPath: "/RenamedMedia", FileName: "A/B.nfo"}
 	if err := AddUploadTaskFromSyncFile(duplicate); err == nil {
 		t.Fatalf("同一父 ID 和原名不应因展示路径变化重复入队：%v", err)
 	}
@@ -451,35 +451,82 @@ func TestClearExpireUploadTasksDeletesTasksOlderThanSevenDays(t *testing.T) {
 	setupQueueStatusTestDB(t)
 
 	now := time.Now().Unix()
-	seed := []*DbUploadTask{
-		{
-			CreatedAt:      now - 8*24*3600,
-			Source:         UploadSourceStrm,
-			SourceType:     SourceType115,
-			AccountId:      1,
-			RemoteFullPath: "/remote/old-pending.mkv",
-			Status:         UploadStatusPending,
-		},
-		{
-			CreatedAt:      now - 6*24*3600,
-			Source:         UploadSourceStrm,
-			SourceType:     SourceType115,
-			AccountId:      1,
-			RemoteFullPath: "/remote/recent-pending.mkv",
-			Status:         UploadStatusPending,
-		},
-		{
-			CreatedAt:      now - 8*24*3600,
-			Source:         UploadSourceStrm,
-			SourceType:     SourceType115,
-			AccountId:      1,
-			RemoteFullPath: "/remote/old-completed.mkv",
-			Status:         UploadStatusCompleted,
-		},
+	oldPending := &DbUploadTask{
+		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600},
+		Source:         UploadSourceStrm,
+		SourceType:     SourceType115,
+		AccountId:      1,
+		RemoteFullPath: "/remote/old-pending.mkv",
+		Status:         UploadStatusPending,
 	}
-	for _, task := range seed {
+	oldUploading := &DbUploadTask{
+		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600},
+		Source:         UploadSourceStrm,
+		SourceType:     SourceType115,
+		AccountId:      1,
+		RemoteFullPath: "/remote/old-uploading.mkv",
+		Status:         UploadStatusUploading,
+	}
+	oldPendingFinalize := &DbUploadTask{
+		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600},
+		Source:         UploadSourceStrm,
+		SourceType:     SourceType115,
+		AccountId:      1,
+		RemoteFullPath: "/remote/old-pending-finalize.mkv",
+		Status:         UploadStatusRemoteCompletedPendingFinalize,
+	}
+	recentCompleted := &DbUploadTask{
+		BaseModel:      BaseModel{CreatedAt: now - 6*24*3600},
+		Source:         UploadSourceStrm,
+		SourceType:     SourceType115,
+		AccountId:      1,
+		RemoteFullPath: "/remote/recent-completed.mkv",
+		Status:         UploadStatusCompleted,
+	}
+	oldCompleted := &DbUploadTask{
+		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600},
+		Source:         UploadSourceStrm,
+		SourceType:     SourceType115,
+		AccountId:      1,
+		RemoteFullPath: "/remote/old-completed.mkv",
+		Status:         UploadStatusCompleted,
+	}
+	oldFailed := &DbUploadTask{
+		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600},
+		Source:         UploadSourceStrm,
+		SourceType:     SourceType115,
+		AccountId:      1,
+		RemoteFullPath: "/remote/old-failed.mkv",
+		Status:         UploadStatusFailed,
+	}
+	oldCancelled := &DbUploadTask{
+		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600},
+		Source:         UploadSourceStrm,
+		SourceType:     SourceType115,
+		AccountId:      1,
+		RemoteFullPath: "/remote/old-cancelled.mkv",
+		Status:         UploadStatusCancelled,
+	}
+	for _, task := range []*DbUploadTask{
+		oldPending,
+		oldUploading,
+		oldPendingFinalize,
+		recentCompleted,
+		oldCompleted,
+		oldFailed,
+		oldCancelled,
+	} {
 		if err := db.Db.Create(task).Error; err != nil {
 			t.Fatalf("创建测试上传任务失败: %v", err)
+		}
+	}
+
+	activeSession := &UploadSession{UploadTaskId: oldUploading.ID, Status: UploadSessionStatusMultipart}
+	expiredTaskSession := &UploadSession{UploadTaskId: oldFailed.ID, Status: UploadSessionStatusFailed}
+	orphanSession := &UploadSession{UploadTaskId: 99999, Status: UploadSessionStatusCompleted}
+	for _, session := range []*UploadSession{activeSession, expiredTaskSession, orphanSession} {
+		if err := db.Db.Create(session).Error; err != nil {
+			t.Fatalf("创建上传会话失败: %v", err)
 		}
 	}
 
@@ -491,7 +538,220 @@ func TestClearExpireUploadTasksDeletesTasksOlderThanSevenDays(t *testing.T) {
 	if err := db.Db.Order("id").Find(&remaining).Error; err != nil {
 		t.Fatalf("查询剩余上传任务失败: %v", err)
 	}
-	if len(remaining) != 1 || remaining[0].RemoteFullPath != "/remote/recent-pending.mkv" {
-		t.Fatalf("清理后剩余上传任务 = %+v，期望仅保留 7 天内的任务", remaining)
+	remainingIDs := make(map[uint]bool, len(remaining))
+	for _, task := range remaining {
+		remainingIDs[task.ID] = true
+	}
+	for _, kept := range []*DbUploadTask{oldPending, oldUploading, oldPendingFinalize, recentCompleted} {
+		if !remainingIDs[kept.ID] {
+			t.Fatalf("期望保留上传任务 ID=%d (%s)，实际被误删", kept.ID, kept.RemoteFullPath)
+		}
+	}
+	for _, deleted := range []*DbUploadTask{oldCompleted, oldFailed, oldCancelled} {
+		if remainingIDs[deleted.ID] {
+			t.Fatalf("期望清理过期终态上传任务 ID=%d (%s)，实际仍存在", deleted.ID, deleted.RemoteFullPath)
+		}
+	}
+
+	var sessions []UploadSession
+	if err := db.Db.Order("id").Find(&sessions).Error; err != nil {
+		t.Fatalf("查询剩余上传会话失败: %v", err)
+	}
+	if len(sessions) != 1 || sessions[0].ID != activeSession.ID {
+		t.Fatalf("清理后剩余上传会话 = %+v，期望仅保留活跃任务会话 ID=%d", sessions, activeSession.ID)
+	}
+}
+
+func TestUploadTaskFinishAndClearPathsCleanupUploadSessions(t *testing.T) {
+	setupQueueStatusTestDB(t)
+
+	completedTask := &DbUploadTask{Status: UploadStatusUploading}
+	cancelledTask := &DbUploadTask{Status: UploadStatusUploading}
+	pendingTask := &DbUploadTask{Status: UploadStatusPending}
+	failedTask := &DbUploadTask{Status: UploadStatusFailed}
+	for _, task := range []*DbUploadTask{completedTask, cancelledTask, pendingTask, failedTask} {
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatalf("创建上传任务失败: %v", err)
+		}
+		if err := db.Db.Create(&UploadSession{UploadTaskId: task.ID, Status: UploadSessionStatusMultipart}).Error; err != nil {
+			t.Fatalf("创建上传会话失败: %v", err)
+		}
+	}
+
+	completedTask.Complete()
+	cancelledTask.Cancel()
+	var count int64
+	if err := db.Db.Model(&UploadSession{}).Where("upload_task_id IN ?", []uint{completedTask.ID, cancelledTask.ID}).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("完成或取消任务后应清理关联上传会话，剩余 count=%d", count)
+	}
+
+	if err := ClearPendingUploadTasks(); err != nil {
+		t.Fatalf("ClearPendingUploadTasks 失败: %v", err)
+	}
+	if err := ClearUploadSuccessAndFailed(); err != nil {
+		t.Fatalf("ClearUploadSuccessAndFailed 失败: %v", err)
+	}
+	if err := db.Db.Model(&UploadSession{}).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("清空待上传与成功/失败任务后不应残留上传会话，剩余 count=%d", count)
+	}
+}
+
+func TestClearExpiredUploadTasksWithDBProtectsDependenciesAndRecentEndTime(t *testing.T) {
+	setupQueueStatusTestDB(t)
+	if err := db.Db.AutoMigrate(&DirectoryUploadProcessedFile{}, &StrmGenerationTask{}); err != nil {
+		t.Fatalf("迁移关联表失败: %v", err)
+	}
+
+	now := time.Unix(1_800_000_000, 0)
+	cutoff := now.AddDate(0, 0, -7).Unix()
+	old10d := now.AddDate(0, 0, -10).Unix()
+	recent2d := now.AddDate(0, 0, -2).Unix()
+
+	// (a) 超过 7 天的已完成任务但仍在等待源文件清理：必须保留任务及其会话。
+	pendingCleanupTask := &DbUploadTask{
+		BaseModel:           BaseModel{CreatedAt: old10d, UpdatedAt: old10d},
+		EndTime:             old10d,
+		Status:              UploadStatusCompleted,
+		SourceCleanupStatus: UploadSourceCleanupStatusPending,
+		RemoteFullPath:      "/remote/pending-cleanup.mkv",
+	}
+	// (b1) 超过 7 天的已完成任务仍被待补发 STRM 的目录监控账本引用：必须保留。
+	awaitingStrmTask := &DbUploadTask{
+		BaseModel:           BaseModel{CreatedAt: old10d, UpdatedAt: old10d},
+		EndTime:             old10d,
+		Status:              UploadStatusCompleted,
+		SourceCleanupStatus: UploadSourceCleanupStatusNone,
+		RemoteFullPath:      "/remote/awaiting-strm.mkv",
+	}
+	// (b2) 超过 7 天的已完成任务仍关联活跃 STRM 生成任务：必须保留。
+	activeStrmTask := &DbUploadTask{
+		BaseModel:           BaseModel{CreatedAt: old10d, UpdatedAt: old10d},
+		EndTime:             old10d,
+		Status:              UploadStatusCompleted,
+		SourceCleanupStatus: UploadSourceCleanupStatusCompleted,
+		RemoteFullPath:      "/remote/active-strm.mkv",
+	}
+	// (c) 创建于 10 天前但 2 天前才完成：按 ended_at 保护，必须保留。
+	recentEndedTask := &DbUploadTask{
+		BaseModel:           BaseModel{CreatedAt: old10d, UpdatedAt: recent2d},
+		EndTime:             recent2d,
+		Status:              UploadStatusCompleted,
+		SourceCleanupStatus: UploadSourceCleanupStatusCompleted,
+		RemoteFullPath:      "/remote/recent-ended.mkv",
+	}
+	// (d) 超过 7 天、无待删源且仅关联终态 STRM/终态账本的已完成任务：可安全清理。
+	eligibleTask := &DbUploadTask{
+		BaseModel:           BaseModel{CreatedAt: old10d, UpdatedAt: old10d},
+		EndTime:             old10d,
+		Status:              UploadStatusCompleted,
+		SourceCleanupStatus: UploadSourceCleanupStatusCompleted,
+		RemoteFullPath:      "/remote/eligible.mkv",
+	}
+	for _, task := range []*DbUploadTask{pendingCleanupTask, awaitingStrmTask, activeStrmTask, recentEndedTask, eligibleTask} {
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatalf("创建上传任务失败: %v", err)
+		}
+	}
+
+	// 为每条任务都写入一个会话，再额外写入 1 条孤儿会话，验证会话删除与任务删除共用同一准入条件。
+	sessionsByTask := make(map[uint]uint, 5)
+	for _, task := range []*DbUploadTask{pendingCleanupTask, awaitingStrmTask, activeStrmTask, recentEndedTask, eligibleTask} {
+		sess := &UploadSession{UploadTaskId: task.ID, Status: UploadSessionStatusMultipart}
+		if err := db.Db.Create(sess).Error; err != nil {
+			t.Fatalf("创建上传会话失败: %v", err)
+		}
+		sessionsByTask[task.ID] = sess.ID
+	}
+	orphanSession := &UploadSession{UploadTaskId: 999999, Status: UploadSessionStatusCompleted}
+	if err := db.Db.Create(orphanSession).Error; err != nil {
+		t.Fatalf("创建孤儿上传会话失败: %v", err)
+	}
+
+	// 目录监控账本：awaitingStrmTask 为 uploaded_pending_strm（应保护）；eligibleTask 为 uploaded（终态不保护）。
+	for _, rec := range []*DirectoryUploadProcessedFile{
+		{
+			SourceKey:    "key-awaiting-strm",
+			Result:       DirectoryUploadProcessedResultUploadedPendingStrm,
+			UploadTaskId: awaitingStrmTask.ID,
+			ProcessedAt:  old10d,
+			LastSeenAt:   old10d,
+		},
+		{
+			SourceKey:    "key-eligible-uploaded",
+			Result:       DirectoryUploadProcessedResultUploaded,
+			UploadTaskId: eligibleTask.ID,
+			ProcessedAt:  old10d,
+			LastSeenAt:   old10d,
+		},
+	} {
+		if err := db.Db.Create(rec).Error; err != nil {
+			t.Fatalf("创建目录监控账本失败: %v", err)
+		}
+	}
+
+	// STRM 生成任务：activeStrmTask 关联 running（应保护）；eligibleTask 关联 completed（终态不保护）。
+	for _, strmTask := range []*StrmGenerationTask{
+		{
+			BaseModel:    BaseModel{CreatedAt: old10d, UpdatedAt: old10d},
+			UploadTaskId: activeStrmTask.ID,
+			Status:       StrmGenerationStatusRunning,
+		},
+		{
+			BaseModel:    BaseModel{CreatedAt: old10d, UpdatedAt: old10d},
+			UploadTaskId: eligibleTask.ID,
+			Status:       StrmGenerationStatusCompleted,
+		},
+	} {
+		if err := db.Db.Create(strmTask).Error; err != nil {
+			t.Fatalf("创建 STRM 生成任务失败: %v", err)
+		}
+	}
+
+	tasksDeleted, sessionsDeleted, err := ClearExpiredUploadTasksWithDB(db.Db, cutoff)
+	if err != nil {
+		t.Fatalf("ClearExpiredUploadTasksWithDB 失败: %v", err)
+	}
+	if tasksDeleted != 1 || sessionsDeleted != 2 {
+		t.Fatalf("清理数量 = tasks:%d sessions:%d，期望 tasks:1 sessions:2（1 级联 + 1 孤儿）", tasksDeleted, sessionsDeleted)
+	}
+
+	var remainingTasks []DbUploadTask
+	if err := db.Db.Order("id ASC").Find(&remainingTasks).Error; err != nil {
+		t.Fatal(err)
+	}
+	remainingTaskIDs := make(map[uint]bool, len(remainingTasks))
+	for _, task := range remainingTasks {
+		remainingTaskIDs[task.ID] = true
+	}
+	for _, kept := range []*DbUploadTask{pendingCleanupTask, awaitingStrmTask, activeStrmTask, recentEndedTask} {
+		if !remainingTaskIDs[kept.ID] {
+			t.Fatalf("受保护上传任务 %s (id=%d) 被误删", kept.RemoteFullPath, kept.ID)
+		}
+	}
+	if remainingTaskIDs[eligibleTask.ID] {
+		t.Fatalf("符合清理条件的上传任务 %s (id=%d) 未被删除", eligibleTask.RemoteFullPath, eligibleTask.ID)
+	}
+
+	var remainingSessions []UploadSession
+	if err := db.Db.Order("id ASC").Find(&remainingSessions).Error; err != nil {
+		t.Fatal(err)
+	}
+	remainingSessionIDs := make(map[uint]bool, len(remainingSessions))
+	for _, sess := range remainingSessions {
+		remainingSessionIDs[sess.ID] = true
+	}
+	for _, kept := range []*DbUploadTask{pendingCleanupTask, awaitingStrmTask, activeStrmTask, recentEndedTask} {
+		if !remainingSessionIDs[sessionsByTask[kept.ID]] {
+			t.Fatalf("受保护上传任务 %s 的会话被误删", kept.RemoteFullPath)
+		}
+	}
+	if remainingSessionIDs[sessionsByTask[eligibleTask.ID]] || remainingSessionIDs[orphanSession.ID] {
+		t.Fatalf("过期任务会话与孤儿会话应已清理，剩余=%+v", remainingSessions)
 	}
 }

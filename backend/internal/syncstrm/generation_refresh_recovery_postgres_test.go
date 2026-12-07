@@ -12,7 +12,7 @@ import (
 func TestStrmRefreshRecoveryPostgres(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) {
 		account, sp := setupGenerationRetryPostgresTestDB(t)
-		if err := db.Db.AutoMigrate(&models.EmbyConfig{}, &models.JellyfinConfig{}); err != nil {
+		if err := db.Db.AutoMigrate(&models.MediaServerConfig{}); err != nil {
 			t.Fatal(err)
 		}
 		testLegacyStrmParentRefreshFinalizes(t, account, sp)

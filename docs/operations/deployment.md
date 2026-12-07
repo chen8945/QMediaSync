@@ -20,11 +20,11 @@
 
 配置文件、SQLite 数据库、备份、日志和本机加密密钥都依赖配置目录。升级、迁移或重建容器时必须保留该目录及现有数据库。更新替换程序文件，新版本启动时可能升级数据库结构；需要回退能力时，提前备份与旧版本配套的数据库和配置。旧实例遗留的内嵌 PostgreSQL 数据也应保留，升级前按 [数据库运维](database.md#旧内嵌数据库) 完成数据处理；当前版本不提供旧库自动迁移。
 
-默认 HTTP 端口为 `12333`。Docker 和发布二进制部署中，主程序只有在运行目录 `config/server.crt` 和 `config/server.key` 都存在时才额外监听 HTTPS `12332`。Emby 302 服务使用 `8095`（HTTP）和 `8094`（HTTPS）；仅在已配置 Emby 时启动。端口、证书和代理层细节分别见 [配置、密钥与日志](configuration.md) 与 [反向代理与 SSE](reverse-proxy.md)。
+默认 HTTP 端口为 `12333`。主程序、Emby 302 与飞牛影视反代均通过 `helpers.ResolveTLSCertPair()` 优先在当前配置目录 `ConfigDir` 查找成对的 `server.crt` 和 `server.key`，缺失时回退到程序根目录 `config/`（绝不跨目录混配），只有同时找到有效证书对时才额外监听 HTTPS `12332`（主站）、`8094`（Emby 302）和 `9006`（飞牛反代）。Emby 302 服务仅在已配置 Emby 时启动。端口、证书和代理层细节分别见 [配置、密钥与日志](configuration.md) 与 [反向代理与 SSE](reverse-proxy.md)。
 
-Emby 海报、背景原图模式通过持久化主配置 `config/config.yaml` 的 `emby302.images_original` 开启，默认关闭，修改后重启 QMediaSync 即可，无需重建镜像。流量和图片标记变化见 [Emby 302 图片与自定义脚本](configuration.md#emby-302-图片与自定义脚本)。
+Emby 海报、背景原图模式自 schema 75 起保存在数据库 `media_server_configs.proxy_options_json`（由旧版 `config.yaml` 中的 `emby302.images_original` 自动迁入，不再写入引导 `config.yaml`），默认关闭，变更后需重启 QMediaSync 生效，无需重建镜像。流量和图片标记变化见 [Emby 302 图片与自定义脚本](configuration.md#emby-302-图片与自定义脚本)。
 
-飞牛影视反代默认关闭，网页保存后立即应用本模块，不重启主站或 Emby。内置固定 HTTP `9005`；主站证书和私钥均存在时自动尝试 HTTPS `9006`，缺任一文件仅 HTTP，HTTPS 失败不停止 HTTP。Docker 可发布为 `19005:9005` 等宿主机端口，并需挂载同一批 STRM；二进制部署需释放固定端口。新增／替换证书和数据库恢复仍需按原方式重启，fnOS 下须区分程序根目录与业务共享配置目录。完整操作见 [飞牛影视反代运维](fnos-proxy.md)。
+飞牛影视反代默认关闭，网页保存后立即应用本模块，不重启主站或 Emby。内置固定 HTTP `9005`；按上述 `ConfigDir` 优先、`RootDir/config` 回退规则检测到成对证书和私钥时自动尝试 HTTPS `9006`，缺任一文件仅 HTTP，HTTPS 失败不停止 HTTP。Docker 可发布为 `19005:9005` 等宿主机端口，并需挂载同一批 STRM；二进制部署需释放固定端口。新增／替换证书和数据库恢复仍需按原方式重启。完整操作见 [飞牛影视反代运维](fnos-proxy.md)。
 
 ## Docker
 

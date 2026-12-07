@@ -21,9 +21,8 @@ import (
 func TestExternalPreloadSharedWithEmbyPlayback(t *testing.T) {
 	for _, path := range []string{"/plugin/%E7%89%87%E5%90%8D%2Fredirect?key=a%2fb+z&x=1&x=2", "/115/newurl?opaque=third-party"} {
 		t.Run(path, func(t *testing.T) {
-			oldCache := db.Cache
-			db.Cache = db.CacheGlobal{CacheInstance: freecache.NewCache(1 << 20)}
-			t.Cleanup(func() { db.Cache = oldCache })
+			prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1<<20), 1<<20)
+			t.Cleanup(func() { db.Cache.SwapInstance(prevCache, prevSize) })
 			var sourceCalls, cdnCalls atomic.Int32
 			const firstUA = "Player/1.0"
 			cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -172,9 +171,8 @@ func TestExternalPreloadSuccessfulResolutionLearnsUA(t *testing.T) {
 		{name: "response cache hit", path: "/d/movie.mkv", cacheHit: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			oldCache := db.Cache
-			db.Cache = db.CacheGlobal{CacheInstance: freecache.NewCache(1 << 20)}
-			t.Cleanup(func() { db.Cache = oldCache })
+			prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1<<20), 1<<20)
+			t.Cleanup(func() { db.Cache.SwapInstance(prevCache, prevSize) })
 			var sourceCalls atomic.Int32
 			source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				sourceCalls.Add(1)

@@ -144,7 +144,9 @@ func TestEmbyJointBatchGuardsAndUnknownUsers(t *testing.T) {
 			p.addFile(t, 1, "new", "/movies", "Movie.mp4", true, false, false)
 		}},
 		{name: "authorization revoked at send", mutate: func(_ *testing.T, _ *EmbyDeletionPlan, p *embyJointTestProvider) {
-			p.before = func() { db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("enable_delete_netdisk", 0) }
+			p.before = func() {
+				db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("delete_netdisk_enabled", false)
+			}
 		}},
 		{name: "attempt write failed", before: func([]EmbyDeletionTarget) error { return errors.New("database unavailable") }},
 	} {

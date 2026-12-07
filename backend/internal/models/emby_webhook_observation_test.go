@@ -39,7 +39,7 @@ func TestEmbyObservedEvidenceUsesNewestSuccessfulRead(t *testing.T) {
 			if err := FinishEmbyWebhook(t.Context(), newerReceipt, EmbyWebhookRetry, "index busy", now+7200, false); err != nil {
 				t.Fatal(err)
 			}
-			file.FileId, file.PickCode, file.Sha1 = "f2", "p2", "sha2"
+			file.FileId, file.V115PickCode, file.ContentSHA1 = "f2", "p2", "sha2"
 			if err := db.Db.Save(&file).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -114,7 +114,7 @@ func TestEmbyObservedEvidenceAdoptionRebindsExistingIndex(t *testing.T) {
 			}
 			file := originalFile
 			file.BaseModel = BaseModel{}
-			file.FileId, file.PickCode, file.Sha1 = "f2", "p2", "sha2"
+			file.FileId, file.V115PickCode, file.ContentSHA1 = "f2", "p2", "sha2"
 			if err := db.Db.Create(&file).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -130,7 +130,7 @@ func TestEmbyObservedEvidenceAdoptionRebindsExistingIndex(t *testing.T) {
 			injected := errors.New("receipt failed after adoption")
 			if failReceipt {
 				if err := db.Db.Callback().Create().Before("gorm:create").Register("test:observation_receipt_fail", func(tx *gorm.DB) {
-					if tx.Statement.Table == "emby_webhook_records" {
+					if tx.Statement.Table == "media_server_webhook_records" {
 						tx.AddError(injected)
 					}
 				}); err != nil {
@@ -167,7 +167,7 @@ func TestEmbyObservedEvidenceAdoptionRebindsExistingIndex(t *testing.T) {
 			if current.SnapshotID != owner.Evidence.ID || current.Generation != before.Generation+1 || current.Generation != state.Generation {
 				t.Fatalf("index identity differs from adopted evidence: item=%+v evidence=%+v", current, owner.Evidence)
 			}
-			if len(links) != 1 || links[0].SnapshotID != current.SnapshotID || links[0].SyncFileId != file.ID || links[0].PickCode != file.PickCode || links[0].SourceID != "new-source" {
+			if len(links) != 1 || links[0].SnapshotID != current.SnapshotID || links[0].SyncFileId != file.ID || links[0].PickCode != file.V115PickCode || links[0].SourceID != "new-source" {
 				t.Fatalf("old file association survived adoption: %+v", links)
 			}
 			plan := webhookModelPlan(t, deleted)
@@ -281,7 +281,7 @@ func TestEmbyObservedEvidenceNewestMembershipPreventsOlderAdoption(t *testing.T)
 	}
 }
 
-func prepareEmbyObservedSurvivor(t *testing.T, event string) (*EmbyConfig, SyncFile, EmbyWebhookRecord, EmbyWebhookRecord, EmbyIndexToken) {
+func prepareEmbyObservedSurvivor(t *testing.T, event string) (*MediaServerConfig, SyncFile, EmbyWebhookRecord, EmbyWebhookRecord, EmbyIndexToken) {
 	t.Helper()
 	config, token, file := setupEmbyWebhookModelTest(t)
 	if err := ApplyEmbySnapshots(token, []EmbyItemSnapshot{snapshotForFile(file)}); err != nil {
@@ -375,7 +375,7 @@ func TestEmbyObservedSurvivorAdmissionRejectsConflicts(t *testing.T) {
 			}
 		}},
 		{name: "snapshot beyond read watermark", mutate: func(t *testing.T, _ *EmbyWebhookRecord, token *EmbyIndexToken, _ SyncFile) {
-			if err := db.Db.Model(&EmbyItemState{}).Where("item_id = ?", "101").Update("snapshot_id", token.EvidenceHighWatermark+1).Error; err != nil {
+			if err := db.Db.Model(&EmbyItemState{}).Where("item_id = ?", "101").Update("evidence_id", token.EvidenceHighWatermark+1).Error; err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -459,13 +459,13 @@ func TestEmbyVerifiedSurvivorsGroupRollsBackOnAnyConflict(t *testing.T) {
 				t.Fatal(err)
 			}
 			if conflict == "watermark" {
-				if err := db.Db.Model(&EmbyItemState{}).Where("item_id = ?", "102").Update("snapshot_id", token.EvidenceHighWatermark+1).Error; err != nil {
+				if err := db.Db.Model(&EmbyItemState{}).Where("item_id = ?", "102").Update("evidence_id", token.EvidenceHighWatermark+1).Error; err != nil {
 					t.Fatal(err)
 				}
 			} else {
 				updates := 0
 				if err := db.Db.Callback().Update().Before("gorm:update").Register("test:group_admit_failure", func(tx *gorm.DB) {
-					if tx.Statement.Table == "emby_item_states" {
+					if tx.Statement.Table == "media_server_item_states" {
 						updates++
 						if updates == 2 {
 							tx.AddError(errors.New("second member failed"))
@@ -498,12 +498,12 @@ func TestEmbyObservedSurvivorsRequireMainIDInVerifiedGroup(t *testing.T) {
 	}
 }
 
-func prepareEmbyHiddenBarrier(t *testing.T) (*EmbyConfig, SyncFile, SyncFile, EmbyWebhookRecord, EmbyDeletionPlan) {
+func prepareEmbyHiddenBarrier(t *testing.T) (*MediaServerConfig, SyncFile, SyncFile, EmbyWebhookRecord, EmbyDeletionPlan) {
 	t.Helper()
 	config, token, rootFile := setupEmbyWebhookModelTest(t)
 	partFile := rootFile
 	partFile.BaseModel = BaseModel{}
-	partFile.FileId, partFile.PickCode, partFile.FileName = "part-file", "part-code", "movie-part2.mkv"
+	partFile.FileId, partFile.V115PickCode, partFile.FileName = "part-file", "part-code", "movie-part2.mkv"
 	partFile.LocalFilePath = strings.TrimSuffix(rootFile.LocalFilePath, ".strm") + "-part2.strm"
 	if err := db.Db.Create(&partFile).Error; err != nil {
 		t.Fatal(err)
@@ -597,7 +597,7 @@ func TestEmbyCompleteParentDetachesOnlyCurrentDeletedMemberEdge(t *testing.T) {
 		t.Fatal(err)
 	}
 	var beforeLinks []EmbyMediaSyncFile
-	if err := db.Db.Where("emby_item_id = ?", 102).Find(&beforeLinks).Error; err != nil {
+	if err := db.Db.Where("item_id = ?", "102").Find(&beforeLinks).Error; err != nil {
 		t.Fatal(err)
 	}
 	currentRoot := snapshotForFile(rootFile)
@@ -622,7 +622,7 @@ func TestEmbyCompleteParentDetachesOnlyCurrentDeletedMemberEdge(t *testing.T) {
 		t.Fatalf("history lost parent relation: %+v err=%v", historicMember, err)
 	}
 	var links []EmbyMediaSyncFile
-	if err := db.Db.Where("emby_item_id = ?", 102).Find(&links).Error; err != nil || !slices.Equal(links, beforeLinks) {
+	if err := db.Db.Where("item_id = ?", "102").Find(&links).Error; err != nil || !slices.Equal(links, beforeLinks) {
 		t.Fatalf("pending links changed: %+v err=%v", links, err)
 	}
 	var unchanged EmbyWebhookRecord

@@ -10,11 +10,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/models"
 )
 
@@ -65,7 +65,7 @@ func TestVerifyEmbyDeletionProtectsSurvivorsAndUnknownInventory(t *testing.T) {
 				t.Fatal(err)
 			}
 			db.Db = conn
-			if err := conn.AutoMigrate(&models.EmbyConfig{}); err != nil {
+			if err := conn.AutoMigrate(&models.MediaServerConfig{}); err != nil {
 				t.Fatal(err)
 			}
 			root := t.TempDir()
@@ -123,7 +123,7 @@ func TestVerifyEmbyDeletionProtectsSurvivorsAndUnknownInventory(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			config := models.EmbyConfig{MediaServerType: models.MediaServerEmby, EmbyUrl: server.URL, EmbyApiKey: "fixture", SyncEnabled: 1, Enabled: true, SyncAllLibraries: 0, SelectedLibraries: `["unrelated"]`}
+			config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: server.URL, APIKey: "fixture", SyncEnabled: true, Enabled: true, SyncAllLibraries: false, SelectedLibraries: `["unrelated"]`}
 			if err := conn.Create(&config).Error; err != nil {
 				t.Fatal(err)
 			}

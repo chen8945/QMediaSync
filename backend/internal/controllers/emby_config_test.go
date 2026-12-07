@@ -34,7 +34,7 @@ func setupEmbyConfigControllerTest(t *testing.T) *gin.Engine {
 	return setupEmbyConfigControllerTestWithApply(t, nil)
 }
 
-func setupEmbyConfigControllerTestWithApply(t *testing.T, apply func(context.Context, *models.EmbyConfig) error, databasePath ...string) *gin.Engine {
+func setupEmbyConfigControllerTestWithApply(t *testing.T, apply func(context.Context, *models.MediaServerConfig) error, databasePath ...string) *gin.Engine {
 	t.Helper()
 
 	gin.SetMode(gin.TestMode)
@@ -45,7 +45,7 @@ func setupEmbyConfigControllerTestWithApply(t *testing.T, apply func(context.Con
 	if len(databasePath) != 0 {
 		filename = databasePath[0]
 	}
-	setupControllerTestDBAt(t, filename, &models.EmbyConfig{}, &models.JellyfinConfig{})
+	setupControllerTestDBAt(t, filename, &models.MediaServerConfig{})
 	models.StartMediaLibrarySettingsRuntime()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -66,7 +66,7 @@ func setupEmbyConfigControllerTestWithApply(t *testing.T, apply func(context.Con
 func TestUpdateEmbyConfigPathMappingsCompatibilityAndClear(t *testing.T) {
 	r := setupEmbyConfigControllerTest(t)
 	r.GET("/emby/config", GetEmbyConfig)
-	config := models.EmbyConfig{EmbyUrl: "http://emby.local", EmbyApiKey: "key", SyncEnabled: 1,
+	config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: "http://emby.local", APIKey: "key", SyncEnabled: true,
 		SyncCron: "0 * * * *", PathMappingsJSON: `[{"emby_root":"/emby","local_root":"/mnt/strm"}]`}
 	if err := db.Db.Create(&config).Error; err != nil {
 		t.Fatal(err)
@@ -85,7 +85,7 @@ func TestUpdateEmbyConfigPathMappingsCompatibilityAndClear(t *testing.T) {
 			if response.Status != http.StatusOK {
 				t.Fatalf("save failed: %+v", response)
 			}
-			stored, err := models.ReadEmbyConfigSnapshot()
+			stored, err := models.ReadMediaLibraryConfigSnapshot(models.MediaServerEmby)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -119,7 +119,7 @@ func TestUpdateEmbyConfigPathMappingsValidationAndPersistence(t *testing.T) {
 	if err := db.Db.Create(&syncPath).Error; err != nil {
 		t.Fatal(err)
 	}
-	config := models.EmbyConfig{EmbyUrl: "http://emby.local", SyncEnabled: 1, SyncCron: "0 * * * *", LastFullSyncAt: 20}
+	config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: "http://emby.local", SyncEnabled: true, SyncCron: "0 * * * *", LastFullSyncAt: 20}
 	if err := db.Db.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestUpdateEmbyConfigPathMappingsValidationAndPersistence(t *testing.T) {
 	if response.Status != http.StatusOK {
 		t.Fatalf("save failed: %+v", response)
 	}
-	stored, err := models.ReadEmbyConfigSnapshot()
+	stored, err := models.ReadMediaLibraryConfigSnapshot(models.MediaServerEmby)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestUpdateEmbyConfigPathMappingsValidationAndPersistence(t *testing.T) {
 		name, mappings string
 		source         models.SourceType
 		accountID      uint
-	} {
+	}{
 		{"unknown root", fmt.Sprintf(`[{"emby_root":"/other","local_root":%q,"sync_path_id":99}]`, localRoot), models.SourceType115, 1},
 		{"unsupported root", fmt.Sprintf(`[{"emby_root":"/other","local_root":%q,"sync_path_id":9}]`, localRoot), models.SourceTypeLocal, 1},
 		{"overlap", fmt.Sprintf(`[{"emby_root":"/other","local_root":%q},{"emby_root":"/other/sub","local_root":%q}]`, localRoot, localRoot), models.SourceType115, 1},
@@ -162,11 +162,11 @@ func TestUpdateEmbyConfigPathMappingsValidationAndPersistence(t *testing.T) {
 			if response.Status != http.StatusBadRequest {
 				t.Fatalf("accepted invalid mapping: %+v", response)
 			}
-			fresh, err := models.ReadEmbyConfigSnapshot()
+			fresh, err := models.ReadMediaLibraryConfigSnapshot(models.MediaServerEmby)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if fresh.EmbyUrl != stored.EmbyUrl || fresh.PathMappingsJSON != stored.PathMappingsJSON {
+			if fresh.ServerURL != stored.ServerURL || fresh.PathMappingsJSON != stored.PathMappingsJSON {
 				t.Fatal("rejected save changed config")
 			}
 		})
@@ -175,13 +175,13 @@ func TestUpdateEmbyConfigPathMappingsValidationAndPersistence(t *testing.T) {
 
 func TestUpdateEmbyConfigMappingWriteFailureAndConcurrentState(t *testing.T) {
 	r := setupEmbyConfigControllerTest(t)
-	config := models.EmbyConfig{EmbyUrl: "http://emby.local", SyncEnabled: 1, SyncCron: "0 * * * *",
+	config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: "http://emby.local", SyncEnabled: true, SyncAllLibraries: true, SyncCron: "0 * * * *",
 		PathMappingsJSON: `[{"emby_root":"/emby","local_root":"/mnt/old"}]`}
 	if err := db.Db.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Db.Callback().Update().Before("gorm:update").Register("test:reject_mapping_write", func(tx *gorm.DB) {
-		if tx.Statement.Table == "emby_config" {
+		if tx.Statement.Table == "media_server_configs" {
 			tx.AddError(errors.New("injected mapping write failure"))
 		}
 	}); err != nil {
@@ -194,7 +194,7 @@ func TestUpdateEmbyConfigMappingWriteFailureAndConcurrentState(t *testing.T) {
 	if err := db.Db.Callback().Update().Remove("test:reject_mapping_write"); err != nil {
 		t.Fatal(err)
 	}
-	stored, err := models.ReadEmbyConfigSnapshot()
+	stored, err := models.ReadMediaLibraryConfigSnapshot(models.MediaServerEmby)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,14 +202,14 @@ func TestUpdateEmbyConfigMappingWriteFailureAndConcurrentState(t *testing.T) {
 		t.Fatal("failed write lost mappings")
 	}
 	// 同步状态更新不拥有路径配置，不能由空类型化数组触发清空。
-	if err := db.Db.Model(&models.EmbyConfig{}).Where("id = ?", config.ID).Updates(map[string]any{"is_running": true, "last_saved_cursor_at": 99}).Error; err != nil {
+	if err := db.Db.Model(&models.MediaServerConfig{}).Where("id = ?", config.ID).Updates(map[string]any{"is_running": true, "last_saved_cursor_at": 99}).Error; err != nil {
 		t.Fatal(err)
 	}
 	response = requestMediaLibraryConfig(t, r, models.MediaServerEmby, `{"emby_url":"http://emby.local","sync_enabled":1,"sync_cron":"0 * * * *","sync_all_libraries":1}`)
 	if response.Status != http.StatusOK {
 		t.Fatalf("save failed: %+v", response)
 	}
-	stored, err = models.ReadEmbyConfigSnapshot()
+	stored, err = models.ReadMediaLibraryConfigSnapshot(models.MediaServerEmby)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestUpdateEmbyConfigMappingWriteFailureAndConcurrentState(t *testing.T) {
 
 func TestUpdateEmbyConfigMappingLookupAndDecodeFailure(t *testing.T) {
 	r := setupEmbyConfigControllerTest(t)
-	config := models.EmbyConfig{EmbyUrl: "http://emby.local", PathMappingsJSON: `[]`}
+	config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: "http://emby.local", PathMappingsJSON: `[]`}
 	if err := db.Db.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -236,10 +236,10 @@ func TestUpdateEmbyConfigMappingLookupAndDecodeFailure(t *testing.T) {
 		t.Fatalf("decode failure hidden: %+v", response)
 	}
 	var persistedURL string
-	if err := db.Db.Model(&models.EmbyConfig{}).Select("emby_url").Row().Scan(&persistedURL); err != nil {
+	if err := db.Db.Model(&models.MediaServerConfig{}).Select("server_url").Row().Scan(&persistedURL); err != nil {
 		t.Fatal(err)
 	}
-	if persistedURL != config.EmbyUrl {
+	if persistedURL != config.ServerURL {
 		t.Fatal("failed read overwrote configuration")
 	}
 }
@@ -265,7 +265,7 @@ func TestGetEmbyLibraries连接失败隐藏密钥(t *testing.T) {
 	r.GET("/emby/libraries", GetEmbyLibraries)
 	server := httptest.NewServer(http.NotFoundHandler())
 	server.Close()
-	if err := db.Db.Create(&models.EmbyConfig{Enabled: true, EmbyUrl: server.URL, EmbyApiKey: "private-emby-key"}).Error; err != nil {
+	if err := db.Db.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, ServerURL: server.URL, APIKey: "private-emby-key"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
@@ -277,14 +277,15 @@ func TestGetEmbyLibraries连接失败隐藏密钥(t *testing.T) {
 
 func TestUpdateEmbyConfig省略每日首次全量同步字段时保留现有配置(t *testing.T) {
 	r := setupEmbyConfigControllerTest(t)
-	if err := db.Db.Create(&models.EmbyConfig{
-		EmbyUrl:                  "http://emby.local",
-		EmbyApiKey:               "api-key",
-		SyncEnabled:              1,
-		SyncCron:                 "0 * * * *",
-		EnableDailyFirstFullSync: 1,
+	if err := db.Db.Create(&models.MediaServerConfig{
+		MediaServerType:           models.MediaServerEmby,
+		ServerURL:                 "http://emby.local",
+		APIKey:                    "api-key",
+		SyncEnabled:               true,
+		SyncCron:                  "0 * * * *",
+		DailyFirstFullSyncEnabled: true,
 	}).Error; err != nil {
-		t.Fatalf("创建 EmbyConfig 失败: %v", err)
+		t.Fatalf("创建 MediaServerConfig 失败: %v", err)
 	}
 
 	body := bytes.NewBufferString(`{
@@ -303,28 +304,28 @@ func TestUpdateEmbyConfig省略每日首次全量同步字段时保留现有配�
 	if w.Code != http.StatusOK {
 		t.Fatalf("HTTP = %d, body=%s", w.Code, w.Body.String())
 	}
-	var config models.EmbyConfig
-	if err := db.Db.First(&config).Error; err != nil {
-		t.Fatalf("查询 EmbyConfig 失败: %v", err)
+	var config models.MediaServerConfig
+	if err := db.Db.Where("media_server_type = ?", models.MediaServerEmby).First(&config).Error; err != nil {
+		t.Fatalf("查询 MediaServerConfig 失败: %v", err)
 	}
-	if config.EnableDailyFirstFullSync != 1 {
-		t.Fatalf("EnableDailyFirstFullSync = %d, want 1", config.EnableDailyFirstFullSync)
+	if !config.DailyFirstFullSyncEnabled {
+		t.Fatalf("DailyFirstFullSyncEnabled = %v, want true", config.DailyFirstFullSyncEnabled)
 	}
 }
 
 func TestUpdateEmbyConfigDoesNotOverwriteConcurrentSyncState(t *testing.T) {
 	r := setupEmbyConfigControllerTest(t)
-	config := models.EmbyConfig{EmbyUrl: "http://emby.local", EmbyApiKey: "key", SyncEnabled: 1, SyncCron: "0 * * * *", LastSavedCursorAt: 10}
+	config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: "http://emby.local", APIKey: "key", SyncEnabled: true, SyncAllLibraries: true, SyncCron: "0 * * * *", LastSavedCursorAt: 10}
 	if err := db.Db.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}
 	triggered := false
 	if err := db.Db.Callback().Update().Before("gorm:update").Register("test:advance_emby_cursor", func(tx *gorm.DB) {
-		if triggered || tx.Statement.Table != "emby_config" {
+		if triggered || tx.Statement.Table != "media_server_configs" {
 			return
 		}
 		triggered = true
-		if err := tx.Session(&gorm.Session{NewDB: true}).Model(&models.EmbyConfig{}).Where("id = ?", config.ID).Updates(map[string]any{"last_saved_cursor_at": 99, "is_running": true, "sync_mode": models.EmbySyncModeIncremental}).Error; err != nil {
+		if err := tx.Session(&gorm.Session{NewDB: true}).Model(&models.MediaServerConfig{}).Where("id = ?", config.ID).Updates(map[string]any{"last_saved_cursor_at": 99, "is_running": true, "sync_mode": models.EmbySyncModeIncremental}).Error; err != nil {
 			t.Error(err)
 		}
 	}); err != nil {
@@ -339,8 +340,8 @@ func TestUpdateEmbyConfigDoesNotOverwriteConcurrentSyncState(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatal(response.Body.String())
 	}
-	var fresh models.EmbyConfig
-	db.Db.First(&fresh)
+	var fresh models.MediaServerConfig
+	db.Db.Where("media_server_type = ?", models.MediaServerEmby).First(&fresh)
 	if !triggered || fresh.LastSavedCursorAt != 99 || !fresh.IsRunning || fresh.SyncMode != models.EmbySyncModeIncremental {
 		t.Fatalf("settings overwrote concurrent state: %+v", fresh)
 	}
@@ -348,7 +349,7 @@ func TestUpdateEmbyConfigDoesNotOverwriteConcurrentSyncState(t *testing.T) {
 
 func TestUpdateEmbyConfigScopeChangeResetsSuccessfulWatermarks(t *testing.T) {
 	r := setupEmbyConfigControllerTest(t)
-	config := models.EmbyConfig{EmbyUrl: "http://old-emby.local", EmbyApiKey: "key", SyncEnabled: 1, SyncCron: "0 * * * *", LastSavedCursorAt: 10, LastFullSyncAt: 20, LastSyncTime: 20}
+	config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: "http://old-emby.local", APIKey: "key", SyncEnabled: true, SyncCron: "0 * * * *", LastSavedCursorAt: 10, LastFullSyncAt: 20, LastSyncedAt: 20}
 	if err := db.Db.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -359,15 +360,16 @@ func TestUpdateEmbyConfigScopeChangeResetsSuccessfulWatermarks(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatal(response.Body.String())
 	}
-	var fresh models.EmbyConfig
-	db.Db.First(&fresh)
-	if fresh.LastSavedCursorAt != 0 || fresh.LastFullSyncAt != 0 || fresh.LastSyncTime != 0 {
+	var fresh models.MediaServerConfig
+	db.Db.Where("media_server_type = ?", models.MediaServerEmby).First(&fresh)
+	if fresh.LastSavedCursorAt != 0 || fresh.LastFullSyncAt != 0 || fresh.LastSyncedAt != 0 {
 		t.Fatalf("new server retained old watermarks: %+v", fresh)
 	}
 }
 
 func TestMediaLibraryConfigSaveIsolatedAndExplicitZeros(t *testing.T) {
 	router := setupEmbyConfigControllerTest(t)
+	router.GET("/emby/config", GetEmbyConfig)
 	for _, kind := range []models.MediaServerType{models.MediaServerEmby, models.MediaServerJellyfin} {
 		body := fmt.Sprintf(`{"%s_url":"http://offline.invalid/%s","%s_api_key":"%s-key","enabled":false,"enable_media_notification":0,"enable_auth":0,"sync_enabled":0,"sync_all_libraries":0,"enable_daily_first_full_sync":0}`, kind, kind, kind, kind)
 		response := requestMediaLibraryConfig(t, router, kind, body)
@@ -378,7 +380,7 @@ func TestMediaLibraryConfigSaveIsolatedAndExplicitZeros(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if config.MediaServerType != kind || config.ID != 1 || config.Enabled || config.EnableMediaNotification != 0 || config.EnableAuth != 0 || config.SyncEnabled != 0 || config.SyncAllLibraries != 0 || config.EnableDailyFirstFullSync != 0 {
+		if config.MediaServerType != kind || config.ID == 0 || config.Enabled || config.MediaNotificationEnabled || config.WebhookAuthEnabled || config.SyncEnabled || config.SyncAllLibraries || config.DailyFirstFullSyncEnabled {
 			t.Fatalf("%s explicit zero or ownership changed: %+v", kind, config)
 		}
 		if config.CreatedAt <= 0 || config.UpdatedAt <= 0 || config.SyncMode != models.EmbySyncModeIdle || config.SelectedLibraries != "[]" {
@@ -394,7 +396,7 @@ func TestMediaLibraryConfigSaveIsolatedAndExplicitZeros(t *testing.T) {
 			t.Fatalf("offline save failed: %+v", response)
 		}
 		config, err := models.ReadMediaLibraryConfigSnapshot(models.MediaServerJellyfin)
-		if err != nil || !config.Enabled || config.EnableMediaNotification != 1 {
+		if err != nil || !config.Enabled || !config.MediaNotificationEnabled {
 			t.Fatalf("omitted enabled/notification lost saved values: %+v %v", config, err)
 		}
 	}
@@ -403,25 +405,30 @@ func TestMediaLibraryConfigSaveIsolatedAndExplicitZeros(t *testing.T) {
 	}
 	for _, kind := range []models.MediaServerType{models.MediaServerEmby, models.MediaServerJellyfin} {
 		config, err := models.ReadMediaLibraryConfigSnapshot(kind)
-		if err != nil || config.Enabled || config.EnableMediaNotification != 0 || config.EmbyUrl != "http://offline.invalid/"+string(kind) {
+		if err != nil || config.Enabled || config.MediaNotificationEnabled || config.ServerURL != "http://offline.invalid/"+string(kind) {
 			t.Fatalf("%s explicit disable changed other configuration: %+v %v", kind, config, err)
 		}
 	}
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/jellyfin/config", nil))
-	if !strings.Contains(response.Body.String(), `"jellyfin_url"`) || strings.Contains(response.Body.String(), `"emby_url"`) {
+	if !strings.Contains(response.Body.String(), `"jellyfin_url"`) || strings.Contains(response.Body.String(), `"emby_url"`) || !strings.Contains(response.Body.String(), `"last_sync_time"`) || !strings.Contains(response.Body.String(), `"sync_enabled":0`) {
 		t.Fatalf("Jellyfin response fields: %s", response.Body)
+	}
+	embyResponse := httptest.NewRecorder()
+	router.ServeHTTP(embyResponse, httptest.NewRequest(http.MethodGet, "/emby/config", nil))
+	if !strings.Contains(embyResponse.Body.String(), `"emby_url"`) || strings.Contains(embyResponse.Body.String(), `"jellyfin_url"`) || !strings.Contains(embyResponse.Body.String(), `"last_sync_time"`) || !strings.Contains(embyResponse.Body.String(), `"sync_enabled":0`) {
+		t.Fatalf("Emby response fields: %s", embyResponse.Body)
 	}
 }
 
 func TestMediaLibraryConfigSavedWarningCanRetrySameValues(t *testing.T) {
 	router := setupEmbyConfigControllerTest(t)
-	if err := db.Db.Create(&models.JellyfinConfig{EmbyUrl: "http://offline.invalid", EmbyApiKey: "old-key"}).Error; err != nil {
+	if err := db.Db.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerJellyfin, ServerURL: "http://offline.invalid", APIKey: "old-key"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	saved := false
 	if err := db.Db.Callback().Update().After("gorm:after_update").Register("test:mark_config_saved", func(tx *gorm.DB) {
-		if tx.Statement.Table == "jellyfin_config" {
+		if tx.Statement.Table == "media_server_configs" {
 			saved = true
 		}
 	}); err != nil {
@@ -429,7 +436,7 @@ func TestMediaLibraryConfigSavedWarningCanRetrySameValues(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Db.Callback().Update().Remove("test:mark_config_saved") })
 	if err := db.Db.Callback().Query().Before("gorm:query").Register("test:fail_config_apply", func(tx *gorm.DB) {
-		if saved && tx.Statement.Table == "jellyfin_config" {
+		if saved && tx.Statement.Table == "media_server_configs" {
 			tx.AddError(errors.New("injected post-commit reload failure"))
 		}
 	}); err != nil {
@@ -451,7 +458,7 @@ func TestMediaLibraryConfigSavedWarningCanRetrySameValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	config, err := models.ReadMediaLibraryConfigSnapshot(models.MediaServerJellyfin)
-	if err != nil || !config.Enabled || config.EmbyApiKey != "new-key" {
+	if err != nil || !config.Enabled || config.APIKey != "new-key" {
 		t.Fatalf("application failure rolled back saved values: %+v %v", config, err)
 	}
 	response = requestMediaLibraryConfig(t, router, models.MediaServerJellyfin, body)
@@ -530,10 +537,7 @@ func TestMediaLibraryLibrariesCanConfigureDisabledService(t *testing.T) {
 				fmt.Fprintf(w, `{"Items":[{"Id":%q,"Name":"Movies"}]}`, id)
 			}))
 			defer server.Close()
-			var config any = &models.EmbyConfig{EmbyUrl: server.URL, EmbyApiKey: "key"}
-			if kind == models.MediaServerJellyfin {
-				config = &models.JellyfinConfig{EmbyUrl: server.URL, EmbyApiKey: "key"}
-			}
+			config := &models.MediaServerConfig{MediaServerType: kind, ServerURL: server.URL, APIKey: "key"}
 			if err := db.Db.Create(config).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -556,7 +560,7 @@ func TestMediaLibraryLibrariesCanConfigureDisabledService(t *testing.T) {
 					}
 					if stage == "empty-cleanup-failure" {
 						if err := db.Db.Callback().Delete().Before("gorm:delete").Register("test:fail_library_cleanup", func(tx *gorm.DB) {
-							if tx.Statement.Table == "emby_library_sync_paths" {
+							if tx.Statement.Table == "media_server_library_sync_paths" {
 								tx.AddError(errors.New("injected library cleanup failure"))
 							}
 						}); err != nil {
@@ -619,7 +623,7 @@ func TestMediaLibraryLibrariesCanConfigureDisabledService(t *testing.T) {
 
 func TestMediaLibrarySyncStatusDoesNotHideCountFailure(t *testing.T) {
 	router := setupEmbyConfigControllerTest(t)
-	if err := db.Db.Create(&models.EmbyConfig{}).Error; err != nil {
+	if err := db.Db.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerEmby}).Error; err != nil {
 		t.Fatal(err)
 	}
 	router.GET("/emby/status", GetEmbySyncStatus)
@@ -653,22 +657,22 @@ func TestMediaLibraryDisableCancelsOnlyCommittedEmbyPreloads(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var session *embypreload.Session
-			router := setupEmbyConfigControllerTestWithApply(t, func(_ context.Context, config *models.EmbyConfig) error {
+			router := setupEmbyConfigControllerTestWithApply(t, func(_ context.Context, config *models.MediaServerConfig) error {
 				if !config.Enabled {
 					session.Deactivate()
 					session.Retire()
 				}
 				return nil
 			})
-			if err := db.Db.Create(&models.EmbyConfig{Enabled: true, EmbyUrl: "http://offline.invalid", EmbyApiKey: "key"}).Error; err != nil {
+			if err := db.Db.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, ServerURL: "http://offline.invalid", APIKey: "key"}).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := db.Db.Create(&models.JellyfinConfig{Enabled: true, EmbyUrl: "http://offline.invalid", EmbyApiKey: "key"}).Error; err != nil {
+			if err := db.Db.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerJellyfin, Enabled: true, ServerURL: "http://offline.invalid", APIKey: "key"}).Error; err != nil {
 				t.Fatal(err)
 			}
 			if test.fail {
 				if err := db.Db.Callback().Update().Before("gorm:update").Register("test:reject_preload_disable", func(tx *gorm.DB) {
-					if tx.Statement.Table == "emby_config" {
+					if tx.Statement.Table == "media_server_configs" {
 						tx.AddError(errors.New("injected config failure"))
 					}
 				}); err != nil {
@@ -745,28 +749,25 @@ func TestMediaLibraryDisableCancelsOnlyCommittedEmbyPreloads(t *testing.T) {
 }
 
 func TestMediaLibraryConfigSavesKeepCommitOrderWithinEachService(t *testing.T) {
-	router := setupEmbyConfigControllerTest(t)
-	if err := db.Db.Create(&models.EmbyConfig{Enabled: true, EmbyUrl: "http://offline.invalid", EmbyApiKey: "key"}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Db.Create(&models.JellyfinConfig{}).Error; err != nil {
-		t.Fatal(err)
-	}
 	firstCommitted, releaseFirst := make(chan struct{}), make(chan struct{})
 	var blockFirst atomic.Bool
 	var releaseOnce sync.Once
 	var saves sync.WaitGroup
 	release := func() { releaseOnce.Do(func() { close(releaseFirst) }) }
 	defer func() { release(); saves.Wait() }()
-	if err := db.Db.Callback().Update().After("gorm:commit_or_rollback_transaction").Register("test:pause_committed_emby_save", func(tx *gorm.DB) {
-		if tx.Statement.Table == "emby_config" && tx.Error == nil && blockFirst.CompareAndSwap(false, true) {
+	router := setupEmbyConfigControllerTestWithApply(t, func(_ context.Context, config *models.MediaServerConfig) error {
+		if config.MediaServerType == models.MediaServerEmby && blockFirst.CompareAndSwap(false, true) {
 			close(firstCommitted)
 			<-releaseFirst
 		}
-	}); err != nil {
+		return nil
+	})
+	if err := db.Db.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, ServerURL: "http://offline.invalid", APIKey: "key"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Db.Callback().Update().Remove("test:pause_committed_emby_save") })
+	if err := db.Db.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerJellyfin}).Error; err != nil {
+		t.Fatal(err)
+	}
 	submit := func(kind models.MediaServerType, enabled bool, done chan<- *httptest.ResponseRecorder) {
 		defer saves.Done()
 		body := fmt.Sprintf(`{"%s_url":"http://offline.invalid","%s_api_key":"key","enabled":%t}`, kind, kind, enabled)
@@ -829,17 +830,17 @@ func TestMediaLibraryConfigCancellationFollowsCommitBoundary(t *testing.T) {
 		t.Run(fmt.Sprintf("committed=%t", committed), func(t *testing.T) {
 			applied := make(chan error, 1)
 			// 取消可能丢弃 SQLite 的唯一连接，文件库保留需要核验的回滚结果。
-			router := setupEmbyConfigControllerTestWithApply(t, func(ctx context.Context, config *models.EmbyConfig) error {
+			router := setupEmbyConfigControllerTestWithApply(t, func(ctx context.Context, config *models.MediaServerConfig) error {
 				applied <- ctx.Err()
 				return nil
 			}, filepath.Join(t.TempDir(), "emby-cancel.db"))
-			if err := db.Db.Create(&models.EmbyConfig{EmbyUrl: "http://original.invalid", EmbyApiKey: "old"}).Error; err != nil {
+			if err := db.Db.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: "http://original.invalid", APIKey: "old"}).Error; err != nil {
 				t.Fatal(err)
 			}
 			reached, release := make(chan struct{}), make(chan struct{})
 			releaseSave := sync.OnceFunc(func() { close(release) })
 			callback := func(tx *gorm.DB) {
-				if tx.Statement.Table == "emby_config" {
+				if tx.Statement.Table == "media_server_configs" {
 					close(reached)
 					<-release
 				}
@@ -886,7 +887,7 @@ func TestMediaLibraryConfigCancellationFollowsCommitBoundary(t *testing.T) {
 			if committed {
 				wantURL = "http://saved.invalid"
 			}
-			if err != nil || config.EmbyUrl != wantURL {
+			if err != nil || config.ServerURL != wantURL {
 				t.Fatalf("saved configuration=%+v, err=%v", config, err)
 			}
 			if committed {

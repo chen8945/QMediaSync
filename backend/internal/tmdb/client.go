@@ -255,6 +255,7 @@ func doTMDBJSON[T any](
 		return nil, err
 	}
 
+	logger := helpers.TMDBLog
 	key := c.cacheKey(method, path, query)
 	if useCache {
 		if cached, ok := c.cache.get(key, time.Now()); ok {
@@ -265,22 +266,28 @@ func doTMDBJSON[T any](
 		}
 	}
 
-	fetch := func(fetchCtx context.Context) ([]byte, error) {
-		resp, err := c.doRequest(fetchCtx, method, path, query, options)
+	fetch := func(fetchCtx context.Context, fetchLogger *helpers.QLogger) ([]byte, error) {
+		resp, err := c.doRequestWithLogger(fetchCtx, fetchLogger, method, path, query, options)
 		if err != nil {
-			helpers.TMDBLog.Errorf("%s：%s", errLabel, helpers.SafeLogError(err, c.apiKey, c.accessToken))
+			if fetchLogger != nil {
+				fetchLogger.Errorf("%s：%s", errLabel, helpers.SafeLogError(err, c.apiKey, c.accessToken))
+			}
 			return nil, err
 		}
 		if !resp.IsSuccess() {
 			detail := formatErrorDetail(resp)
 			errMsg := helpers.WithLogSecrets(fmt.Errorf("%s：%s", errLabel, detail), c.apiKey, c.accessToken)
-			helpers.TMDBLog.Errorf("%s：%s", errLabel, helpers.SafeLogError(errMsg))
+			if fetchLogger != nil {
+				fetchLogger.Errorf("%s：%s", errLabel, helpers.SafeLogError(errMsg))
+			}
 			return nil, errMsg
 		}
 		var check T
 		if err := json.Unmarshal(resp.Body, &check); err != nil {
 			decodeErr := helpers.WithLogSecrets(fmt.Errorf("%s：%w", errLabel, err), c.apiKey, c.accessToken)
-			helpers.TMDBLog.Errorf("%s：%s", errLabel, helpers.SafeLogError(decodeErr))
+			if fetchLogger != nil {
+				fetchLogger.Errorf("%s：%s", errLabel, helpers.SafeLogError(decodeErr))
+			}
 			return nil, decodeErr
 		}
 		if useCache {
@@ -296,7 +303,7 @@ func doTMDBJSON[T any](
 			flightTimeout := singleflightTimeout(c.httpClient.Timeout(), options)
 			flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flightTimeout)
 			defer cancel()
-			return fetch(flightCtx)
+			return fetch(flightCtx, logger)
 		})
 		select {
 		case <-ctx.Done():
@@ -308,7 +315,7 @@ func doTMDBJSON[T any](
 			raw, _ = res.Val.([]byte)
 		}
 	} else {
-		raw, err = fetch(ctx)
+		raw, err = fetch(ctx, logger)
 		if err != nil {
 			return nil, err
 		}
@@ -367,6 +374,10 @@ func cloneQuery(q url.Values) url.Values {
 
 // doRequest 执行 HTTP 请求，支持限流配额、HTTP 429 Retry-After 与 5xx/传输错误重试。
 func (c *Client) doRequest(ctx context.Context, method string, path string, query url.Values, options *RequestConfig) (*cloudkit.Response, error) {
+	return c.doRequestWithLogger(ctx, helpers.TMDBLog, method, path, query, options)
+}
+
+func (c *Client) doRequestWithLogger(ctx context.Context, logger *helpers.QLogger, method string, path string, query url.Values, options *RequestConfig) (*cloudkit.Response, error) {
 	if options == nil {
 		options = DefaultRequestConfig()
 	}
@@ -411,7 +422,9 @@ func (c *Client) doRequest(ctx context.Context, method string, path string, quer
 		}
 
 		resp, err := c.httpClient.Do(ctx, spec, attemptOpts)
-		helpers.TMDBLog.Infof("%s %s 请求", method, path)
+		if logger != nil {
+			logger.Infof("%s %s 请求", method, path)
+		}
 
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -428,12 +441,14 @@ func (c *Client) doRequest(ctx context.Context, method string, path string, quer
 			return resp, nil
 		}
 
-		if err != nil {
-			helpers.TMDBLog.Warnf("%s %s 请求失败，%.2f 秒后重试（第 %d 次尝试），错误：%s",
-				method, path, delay.Seconds(), attempt+1, helpers.SafeLogError(err, c.apiKey, c.accessToken))
-		} else {
-			helpers.TMDBLog.Warnf("%s %s 返回 HTTP %d，%.2f 秒后重试（第 %d 次尝试）",
-				method, path, resp.StatusCode, delay.Seconds(), attempt+1)
+		if logger != nil {
+			if err != nil {
+				logger.Warnf("%s %s 请求失败，%.2f 秒后重试（第 %d 次尝试），错误：%s",
+					method, path, delay.Seconds(), attempt+1, helpers.SafeLogError(err, c.apiKey, c.accessToken))
+			} else {
+				logger.Warnf("%s %s 返回 HTTP %d，%.2f 秒后重试（第 %d 次尝试）",
+					method, path, resp.StatusCode, delay.Seconds(), attempt+1)
+			}
 		}
 
 		if delay > 0 {

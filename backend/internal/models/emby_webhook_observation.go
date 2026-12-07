@@ -159,7 +159,7 @@ func admitEmbyVerifiedSurvivorsTx(tx *gorm.DB, token EmbyIndexToken, itemIDs []s
 		return false, nil
 	}
 	for _, state := range states {
-		result := tx.Model(&EmbyItemState{}).Where("id = ? AND server_id = ? AND item_id = ? AND revision = ? AND snapshot_id = ? AND deleted = ?", state.ID, token.ServerID, state.ItemID, state.Revision, state.SnapshotID, true).Update("deleted", false)
+		result := tx.Model(&EmbyItemState{}).Where("id = ? AND server_id = ? AND item_id = ? AND revision = ? AND evidence_id = ? AND deleted = ?", state.ID, token.ServerID, state.ItemID, state.Revision, state.SnapshotID, true).Update("deleted", false)
 		if result.Error != nil {
 			return false, result.Error
 		}
@@ -296,7 +296,7 @@ func adoptEmbyObservedEvidenceTx(tx *gorm.DB, index *EmbyIndexState, record Emby
 			if err := json.Unmarshal([]byte(evidence.FilesJSON), &files); err != nil {
 				return nil, err
 			}
-			if err := tx.Where("media_server_type = ? AND emby_item_id = ? AND snapshot_id = ?", record.MediaServerType, item.ItemId, state.SnapshotID).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
+			if err := tx.Where("media_server_type = ? AND item_id = ? AND snapshot_id = ?", record.MediaServerType, item.ItemId, state.SnapshotID).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
 				return nil, err
 			}
 			for _, file := range files {
@@ -323,7 +323,7 @@ func freezeEmbySnapshotSidecars(tx *gorm.DB, files []EmbyFrozenFile) ([]EmbyFroz
 	sidecars := []EmbyFrozenFile{}
 	seen := map[uint]bool{}
 	for _, video := range files {
-		candidates, err := embyApplyFileCandidates(tx, "sidecars:"+embyJSON([]any{video.SourceType, video.AccountID, video.Path}), tx.Where("source_type = ? AND account_id = ? AND path = ? AND is_meta = ? AND is_video = ?", video.SourceType, video.AccountID, video.Path, true, false).Order("id"))
+		candidates, err := embyApplyFileCandidates(tx, "sidecars:"+embyJSON([]any{video.SourceType, video.AccountID, video.Path}), tx.Where("source_type = ? AND account_id = ? AND remote_dir_path = ? AND is_meta = ? AND is_video = ?", video.SourceType, video.AccountID, video.Path, true, false).Order("id"))
 		if err != nil {
 			return nil, err
 		}

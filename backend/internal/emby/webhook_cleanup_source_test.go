@@ -46,14 +46,14 @@ func TestWebhookCleanupPreservesLiveCrossFolderSource(t *testing.T) {
 			if err := os.WriteFile(local, []byte(playback), 0600); err != nil {
 				t.Fatal(err)
 			}
-			remote := models.EmbyRemoteFile{FileID: "live-remote", ParentID: f.file.ParentId, Path: f.file.Path, FileName: "live.mkv", PickCode: "p-live", SHA1: "live-sha", FileSize: 250, MTime: 123}
+			remote := models.EmbyRemoteFile{FileID: "live-remote", ParentID: f.file.ParentId, Path: f.file.RemoteDirPath, FileName: "live.mkv", PickCode: "p-live", SHA1: "live-sha", FileSize: 250, MTime: 123}
 			f.cloud.files[remote.FileID] = remote
 			if test.indexed {
 				file := f.file
 				file.BaseModel = models.BaseModel{}
-				file.FileId, file.FileName, file.PickCode, file.Sha1, file.FileSize, file.LocalFilePath = remote.FileID, remote.FileName, remote.PickCode, remote.SHA1, remote.FileSize, local
+				file.FileId, file.FileName, file.V115PickCode, file.ContentSHA1, file.FileSize, file.LocalFilePath = remote.FileID, remote.FileName, remote.PickCode, remote.SHA1, remote.FileSize, local
 				if test.staleLedger {
-					file.Path, file.ParentId = path.Join(root.RemotePath, "OldLocation"), "old-parent"
+					file.RemoteDirPath, file.ParentId = path.Join(root.RemotePath, "OldLocation"), "old-parent"
 				}
 				if err := db.Db.Create(&file).Error; err != nil {
 					t.Fatal(err)
@@ -164,7 +164,7 @@ func TestWebhookCleanupSourceVerificationCounts115HTTP(t *testing.T) {
 				if file.ID == f.file.ID {
 					f.file = *file
 				}
-				cloud[file.FileId] = models.EmbyRemoteFile{FileID: file.FileId, ParentID: file.ParentId, Path: file.Path, FileName: file.FileName, PickCode: file.PickCode, SHA1: file.Sha1, FileSize: file.FileSize, MTime: file.MTime}
+				cloud[file.FileId] = models.EmbyRemoteFile{FileID: file.FileId, ParentID: file.ParentId, Path: file.RemoteDirPath, FileName: file.FileName, PickCode: file.V115PickCode, SHA1: file.ContentSHA1, FileSize: file.FileSize, MTime: file.ModifiedAt}
 			}
 			snapshot := workerSnapshot(f.file)
 			if err := models.ApplyEmbySnapshots(f.token, []models.EmbyItemSnapshot{snapshot}); err != nil {
@@ -206,9 +206,9 @@ func TestWebhookCleanupSourceVerificationCounts115HTTP(t *testing.T) {
 				t.Fatal(err)
 			}
 			if test.indexed {
-				file := models.SyncFile{SourceType: root.SourceType, AccountId: account.ID, SyncPathId: root.ID, FileId: live.FileID, ParentId: live.ParentID, Path: live.Path, FileName: live.FileName, PickCode: live.PickCode, IsVideo: true, LocalFilePath: liveLocal}
+				file := models.SyncFile{SourceType: root.SourceType, AccountId: account.ID, SyncPathId: root.ID, FileId: live.FileID, ParentId: live.ParentID, RemoteDirPath: live.Path, FileName: live.FileName, V115PickCode: live.PickCode, IsVideo: true, LocalFilePath: liveLocal}
 				if test.staleLedger {
-					file.ParentId, file.Path = "3", "/movies/Other"
+					file.ParentId, file.RemoteDirPath = "3", "/movies/Other"
 				}
 				if err := db.Db.Create(&file).Error; err != nil {
 					t.Fatal(err)
@@ -449,7 +449,7 @@ func TestWebhookCleanupSourceVerificationCountsBaiduHTTP(t *testing.T) {
 				file := &files[i]
 				id := uint64(10 + i)
 				file.SourceType, file.AccountId = root.SourceType, root.AccountId
-				file.FileId, file.ParentId, file.PickCode = path.Join(file.Path, file.FileName), file.Path, strconv.FormatUint(id, 10)
+				file.FileId, file.ParentId, file.RemoteObjectId, file.V115PickCode, file.ContentMD5, file.ContentSHA1 = path.Join(file.RemoteDirPath, file.FileName), file.RemoteDirPath, strconv.FormatUint(id, 10), "", file.ContentSHA1, ""
 				if err := db.Db.Save(file).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -457,10 +457,12 @@ func TestWebhookCleanupSourceVerificationCountsBaiduHTTP(t *testing.T) {
 					f.file = *file
 				}
 				selected = append(selected, file.FileId)
-				cloud[id] = &baidupan.FileInfo{FsId: id, Path: file.FileId, ServerFilename: file.FileName, Size: uint64(file.FileSize), ServerMtime: uint64(file.MTime), Md5: file.Sha1}
+				cloud[id] = &baidupan.FileInfo{FsId: id, Path: file.FileId, ServerFilename: file.FileName, Size: uint64(file.FileSize), ServerMtime: uint64(file.ModifiedAt), Md5: file.ContentMD5}
 			}
 			snapshot := workerSnapshot(f.file)
-			snapshot.Sources[0].Path = "http://qms/stream?pickcode=" + f.file.PickCode
+			snapshot.Item.PickCode = f.file.RemoteObjectId
+			snapshot.Sources[0].Path = "http://qms/stream?pickcode=" + f.file.RemoteObjectId
+			snapshot.Sources[0].PickCode = f.file.RemoteObjectId
 			if err := models.ApplyEmbySnapshots(f.token, []models.EmbyItemSnapshot{snapshot}); err != nil {
 				t.Fatal(err)
 			}
@@ -500,7 +502,7 @@ func TestWebhookCleanupSourceVerificationCountsBaiduHTTP(t *testing.T) {
 				livePath = "/movies/Other/live.mkv"
 			}
 			if test.knownDisjoint {
-				live := models.SyncFile{SourceType: root.SourceType, AccountId: account.ID, SyncPathId: root.ID, FileId: livePath, ParentId: path.Dir(livePath), Path: path.Dir(livePath), FileName: path.Base(livePath), PickCode: "20", IsVideo: true, LocalFilePath: liveLocal}
+				live := models.SyncFile{SourceType: root.SourceType, AccountId: account.ID, SyncPathId: root.ID, FileId: livePath, ParentId: path.Dir(livePath), RemoteDirPath: path.Dir(livePath), FileName: path.Base(livePath), RemoteObjectId: "20", IsVideo: true, LocalFilePath: liveLocal}
 				if err := db.Db.Create(&live).Error; err != nil {
 					t.Fatal(err)
 				}

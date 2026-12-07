@@ -32,16 +32,22 @@ func EnsureRestoreIndexes(tx *gorm.DB, tables []any) error {
 		}
 		var err error
 		switch stmt.Schema.Table {
-		case "db_download_tasks":
+		case "accounts":
+			err = createAccountIdentityUniqueIndexes(tx)
+		case "media_server_configs":
+			err = createMediaServerConfigTypeUniqueIndex(tx)
+		case "notification_rules":
+			err = createNotificationRuleUniqueIndex(tx)
+		case "download_tasks":
 			err = createActiveDownloadTaskUniqueIndex(tx)
-		case "db_upload_tasks":
+		case "upload_tasks":
 			err = createActiveUploadTaskUniqueIndex(tx)
 		case "sync_files":
 			err = EnsureSyncFileLookupIndexes(tx)
 			if err == nil {
 				err = EnsureEmbySyncFileLookupIndexes(tx)
 			}
-		case "emby_media_items":
+		case "media_server_items":
 			err = EnsureEmbyMediaLookupIndexes(tx)
 		case "strm_generation_tasks":
 			err = EnsureStrmGenerationQueueIndex(tx)
@@ -53,9 +59,39 @@ func EnsureRestoreIndexes(tx *gorm.DB, tables []any) error {
 	return nil
 }
 
+func createAccountIdentityUniqueIndexes(tx *gorm.DB) error {
+	if err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ` + accountNameUniqueIndexName + `
+		ON accounts (name)
+		WHERE name <> ''`).Error; err != nil {
+		return fmt.Errorf("创建账号名称唯一索引失败：%w", err)
+	}
+	if err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ` + accountUserIDUniqueIndexName + `
+		ON accounts (provider_user_id)
+		WHERE provider_user_id <> ''`).Error; err != nil {
+		return fmt.Errorf("创建账号用户 ID 唯一索引失败：%w", err)
+	}
+	return nil
+}
+
+func createMediaServerConfigTypeUniqueIndex(tx *gorm.DB) error {
+	if err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_media_server_configs_type
+		ON media_server_configs (media_server_type)`).Error; err != nil {
+		return fmt.Errorf("创建媒体服务器配置类型唯一索引失败：%w", err)
+	}
+	return nil
+}
+
+func createNotificationRuleUniqueIndex(tx *gorm.DB) error {
+	if err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_rules_channel_event
+		ON notification_rules (channel_id, event_type)`).Error; err != nil {
+		return fmt.Errorf("创建通知规则联合唯一索引失败：%w", err)
+	}
+	return nil
+}
+
 func createActiveDownloadTaskUniqueIndex(tx *gorm.DB) error {
-	if err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_db_download_tasks_active_target
-		ON db_download_tasks (source, source_type, account_id, dedup_scope_hash, dedup_locator_hash)
+	if err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ` + activeDownloadTaskUniqueIndexName + `
+		ON download_tasks (source, source_type, account_id, dedup_scope_hash, dedup_locator_hash)
 		WHERE dedup_scope_hash IS NOT NULL AND dedup_scope_hash <> ''
 			AND dedup_locator_hash IS NOT NULL AND dedup_locator_hash <> ''
 			AND status IN (0, 1)`).Error; err != nil {
@@ -65,8 +101,8 @@ func createActiveDownloadTaskUniqueIndex(tx *gorm.DB) error {
 }
 
 func createActiveUploadTaskUniqueIndex(tx *gorm.DB) error {
-	if err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_db_upload_tasks_active_target
-		ON db_upload_tasks (source, source_type, account_id, (` + uploadTaskTargetSQL + `))
+	if err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ` + activeUploadTaskUniqueIndexName + `
+		ON upload_tasks (source, source_type, account_id, (` + uploadTaskTargetSQL + `))
 		WHERE ` + activeUploadTaskPredicateSQL).Error; err != nil {
 		return fmt.Errorf("创建活跃上传任务唯一索引失败：%w", err)
 	}

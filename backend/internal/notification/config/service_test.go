@@ -10,10 +10,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/notification"
@@ -206,7 +206,7 @@ func TestNewRulePreservesRequestedEnabledState(t *testing.T) {
 			if err := conn.Where("channel_id = ? AND event_type = ?", input.ChannelID, input.EventType).First(&saved).Error; err != nil {
 				t.Fatal(err)
 			}
-			if saved.IsEnabled != test.enabled || saved.CreatedAt.IsZero() || saved.UpdatedAt.IsZero() {
+			if saved.IsEnabled != test.enabled || saved.CreatedAt == 0 || saved.UpdatedAt == 0 {
 				t.Fatalf("saved rule: enabled=%v created_at=%v updated_at=%v", saved.IsEnabled, saved.CreatedAt, saved.UpdatedAt)
 			}
 		})

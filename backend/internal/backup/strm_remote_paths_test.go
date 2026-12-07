@@ -38,7 +38,7 @@ func TestStrmRemotePathsBackupCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	const paths = `[{"file_id":"parent","name":"A/B"}]`
-	if err := conn.Model(&task).UpdateColumn("remote_paths_str", paths).Error; err != nil {
+	if err := conn.Model(&task).UpdateColumn("remote_paths_json", paths).Error; err != nil {
 		t.Fatal(err)
 	}
 	archive = logicalArchiveForRestore(t, conn)
@@ -52,7 +52,7 @@ func TestStrmRemotePathsBackupCompatibility(t *testing.T) {
 		t.Fatalf("新备份丢失根组件：%+v %v", root, err)
 	}
 	var version models.Migrator
-	if err := conn.First(&version).Error; err != nil || version.VersionCode != models.MaxVersionCode {
+	if err := conn.First(&version).Error; err != nil || version.SchemaVersion != models.MaxVersionCode {
 		t.Fatalf("恢复版本未推进：%+v %v", version, err)
 	}
 }

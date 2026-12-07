@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"qmediasync/internal/db"
-	"qmediasync/internal/helpers"
-
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
+	"qmediasync/internal/helpers"
 )
 
 func setupStrmGenerationTaskTestDB(t *testing.T) {
@@ -959,7 +959,7 @@ func TestStrmGenerationRetryLegacyNulls(t *testing.T) {
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Model(task).Updates(map[string]any{"retry_count": nil, "last_retry_time": nil}).Error; err != nil {
+	if err := db.Db.Model(task).Updates(map[string]any{"retry_count": nil, "last_retried_at": nil}).Error; err != nil {
 		t.Fatal(err)
 	}
 	tasks, err := GetPendingStrmGenerationTasks(1)

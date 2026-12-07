@@ -29,7 +29,7 @@ const notificationTestUser = "33333333333333333333333333333333"
 
 func setupMediaNotificationDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	conn := setupControllerTestDB(t, &models.EmbyConfig{}, &models.JellyfinConfig{}, &models.EmbyIndexState{}, &models.EmbyItemState{},
+	conn := setupControllerTestDB(t, &models.MediaServerConfig{}, &models.EmbyIndexState{}, &models.EmbyItemState{},
 		&models.EmbyItemEvidence{}, &models.EmbyItemMembership{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}, &models.EmbyWebhookRecord{},
 		&models.EmbyWebhookTarget{}, &models.DbDownloadTask{}, &notification.NotificationChannel{}, &notification.NotificationRule{}, &notification.CustomWebhookChannelConfig{})
 	previousLogger := helpers.AppLogger
@@ -38,19 +38,22 @@ func setupMediaNotificationDB(t *testing.T) *gorm.DB {
 	return conn
 }
 
-func saveNotificationConfig(t *testing.T, conn *gorm.DB, kind models.MediaServerType, url string, notify, extract int) *models.EmbyConfig {
+func saveNotificationConfig(t *testing.T, conn *gorm.DB, kind models.MediaServerType, url string, notify, extract int) *models.MediaServerConfig {
 	t.Helper()
-	config := &models.EmbyConfig{Enabled: true, MediaServerType: kind, EmbyUrl: url, EmbyApiKey: "test", EnableMediaNotification: notify, EnableExtractMediaInfo: extract, EnableDeleteNetdisk: 1, SyncEnabled: 1}
-	if kind == models.MediaServerJellyfin {
-		stored := models.JellyfinConfig(*config)
-		if err := conn.Create(&stored).Error; err != nil {
-			t.Fatal(err)
-		}
-		config.ID = stored.ID
-	} else if err := conn.Create(config).Error; err != nil {
+	config := &models.MediaServerConfig{
+		Enabled:                  true,
+		MediaServerType:          kind,
+		ServerURL:                url,
+		APIKey:                   "test",
+		MediaNotificationEnabled: notify == 1,
+		ExtractMediaInfoEnabled:  extract == 1,
+		DeleteNetdiskEnabled:     true,
+		SyncEnabled:              true,
+	}
+	if err := conn.Create(config).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := models.UpdateMediaLibraryConfig(kind, map[string]any{"enable_auth": 0}); err != nil {
+	if err := models.UpdateMediaLibraryConfig(kind, map[string]any{"webhook_auth_enabled": false}); err != nil {
 		t.Fatal(err)
 	}
 	return config
@@ -152,7 +155,7 @@ func TestMediaLibraryWebhookSendsSharedRules(t *testing.T) {
 				}
 			})
 		}
-		if err := models.UpdateMediaLibraryConfig(kind, map[string]any{"enable_media_notification": 0}); err != nil {
+		if err := models.UpdateMediaLibraryConfig(kind, map[string]any{"media_notification_enabled": false}); err != nil {
 			t.Fatal(err)
 		}
 		n := newMediaNotifier(config)
@@ -168,7 +171,7 @@ func TestMediaLibraryWebhookSendsSharedRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager.ReloadRules()
-	if err := models.UpdateMediaLibraryConfig(models.MediaServerEmby, map[string]any{"enable_media_notification": 1}); err != nil {
+	if err := models.UpdateMediaLibraryConfig(models.MediaServerEmby, map[string]any{"media_notification_enabled": true}); err != nil {
 		t.Fatal(err)
 	}
 	config, err := models.ReadMediaLibraryConfigSnapshot(models.MediaServerEmby)
@@ -252,7 +255,7 @@ func TestMediaLibraryNotificationOffKeepsBusiness(t *testing.T) {
 				t.Fatalf("无历史GUID回调制造授权来源：%+v %v", frozen, err)
 			}
 			// 控制器不启动持久删除执行者；无来源的收件只保留待核验数据。
-			if err := models.UpdateMediaLibraryConfig(kind, map[string]any{"enable_extract_media_info": 0}); err != nil {
+			if err := models.UpdateMediaLibraryConfig(kind, map[string]any{"extract_media_info_enabled": false}); err != nil {
 				t.Fatal(err)
 			}
 			event.Item.ID = "11111111111111111111111111111111"
@@ -337,7 +340,7 @@ func TestMediaLibrarySeriesBuffersIsolateConnections(t *testing.T) {
 	n := newMediaNotifier(embyConfig)
 	n.addEpisode("series", 1, 1, "episode", "Emby", time.Now(), false)
 	newMediaNotifier(jellyfinConfig).addEpisode("series", 2, 2, "episode", "Jellyfin", time.Now(), false)
-	if err := models.UpdateMediaLibraryConfig(models.MediaServerEmby, map[string]any{"emby_api_key": "rotated"}); err != nil {
+	if err := models.UpdateMediaLibraryConfig(models.MediaServerEmby, map[string]any{"api_key": "rotated"}); err != nil {
 		t.Fatal(err)
 	}
 	rotated, err := models.ReadMediaLibraryConfigSnapshot(models.MediaServerEmby)

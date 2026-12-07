@@ -16,6 +16,7 @@ var sqliteEmbyLookupIndexes = []struct {
 	{&SyncFile{}, syncFileSidecarLookupIndexName},
 	{&SyncFile{}, syncFileDirectoryNameIndexName},
 	{&SyncFile{}, syncFileDirectoryPickCodeIndexName},
+	{&SyncFile{}, syncFileDirectoryRemoteObjectIndexName},
 	{&EmbyMediaItem{}, embyMediaPartLookupIndexName},
 	{&EmbyMediaItem{}, embyMediaVersionLookupIndexName},
 }
@@ -63,7 +64,7 @@ func seedEmbyMemberIndexRows(t *testing.T, conn *gorm.DB) func(*gorm.DB) {
 	if err := conn.Create(&rows).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Exec("INSERT INTO emby_media_items (id, item_id, server_id, part_of_item_id, version_of_item_id) VALUES (3, 'null-member', NULL, NULL, NULL)").Error; err != nil {
+	if err := conn.Exec("INSERT INTO media_server_items (id, item_id, server_id, part_of_item_id, version_of_item_id) VALUES (3, 'null-member', NULL, NULL, NULL)").Error; err != nil {
 		t.Fatal(err)
 	}
 	return func(current *gorm.DB) {
@@ -88,7 +89,7 @@ func TestSQLiteEmbyLookupIndexesIndependentTables(t *testing.T) {
 		seed   func(*testing.T, *gorm.DB) func(*gorm.DB)
 	}{
 		{"sync_files", &SyncFile{}, &EmbyMediaItem{}, EnsureEmbySyncFileLookupIndexes, seedSyncFileNameIndexRows},
-		{"emby_media_items", &EmbyMediaItem{}, &SyncFile{}, EnsureEmbyMediaLookupIndexes, seedEmbyMemberIndexRows},
+		{"media_server_items", &EmbyMediaItem{}, &SyncFile{}, EnsureEmbyMediaLookupIndexes, seedEmbyMemberIndexRows},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			setupFreshInitializationSQLite(t)
@@ -161,7 +162,7 @@ func TestSQLiteEmbyLookupIndexesRepairAndRetry(t *testing.T) {
 	}
 }
 
-func TestSQLiteEmbyLookupIndexesStartAtVersion67(t *testing.T) {
+func TestSQLiteEmbyLookupIndexesRejectPreV74Upgrade(t *testing.T) {
 	setupFreshInitializationSQLite(t)
 	if err := Migrate(); err != nil {
 		t.Fatal(err)
@@ -171,17 +172,11 @@ func TestSQLiteEmbyLookupIndexesStartAtVersion67(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := db.Db.Migrator().DropTable(&SyncRootEvidence{}); err != nil {
+	if err := db.Db.Model(&Migrator{}).Where("1 = 1").UpdateColumn("schema_version", 67).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Model(&Migrator{}).Where("1 = 1").UpdateColumn("version_code", 64).Error; err != nil {
-		t.Fatal(err)
-	}
-	_, injected, _ := failFreshInitialization(t, db.Db, freshInitializationFailure{
-		name: "version67_table", operation: "raw", sql: "CREATE TABLE", model: &SyncRootEvidence{},
-	})
-	if err := Migrate(); err == nil || !*injected {
-		t.Fatalf("must reach and stop at version 67: reached=%v err=%v", *injected, err)
+	if err := Migrate(); err == nil {
+		t.Fatal("v67 database should be rejected without modifying indexes")
 	}
 	assertEmbyMigrationVersion(t, db.Db, 67)
 	assertSQLiteEmbyIndexesAbsent(t, db.Db)

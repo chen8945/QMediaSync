@@ -112,7 +112,7 @@ type embyDeletionVerificationStamp struct {
 	Revision        int64
 	EvidenceID      uint
 	CurrentConfig   string
-	DeletionEnabled int64
+	DeletionEnabled bool
 }
 
 // newEmbyDeletionVerificationContext 必须在获得 scope 后创建；释放、重取或重领后丢弃。
@@ -132,7 +132,7 @@ func invalidateEmbyDeletionVerification(ctx context.Context) {
 func readEmbyDeletionVerificationStamp(ctx context.Context, input models.EmbyDeletionInput) (embyDeletionVerificationStamp, error) {
 	var stamp embyDeletionVerificationStamp
 	err := db.Db.WithContext(ctx).Model(&models.EmbyIndexState{}).
-		Select("server_id, server_config_key, config_key, revision, (SELECT COALESCE(MAX(id), 0) FROM emby_item_evidences WHERE media_server_type = ?) AS evidence_id", input.MediaServerType).
+		Select("server_id, server_config_key, config_key, revision, (SELECT COALESCE(MAX(id), 0) FROM media_server_item_evidences WHERE media_server_type = ?) AS evidence_id", input.MediaServerType).
 		Where("media_server_type = ?", input.MediaServerType).Take(&stamp).Error
 	if err != nil {
 		return stamp, err
@@ -145,8 +145,8 @@ func readEmbyDeletionVerificationStamp(ctx context.Context, input models.EmbyDel
 		return stamp, models.ErrEmbySnapshotStale
 	}
 	stamp.CurrentConfig = models.EmbyConfigIdentity(config)
-	stamp.DeletionEnabled = int64(config.EnableDeleteNetdisk)
-	if !config.Enabled || config.SyncEnabled != 1 || config.EnableDeleteNetdisk != 1 {
+	stamp.DeletionEnabled = config.DeleteNetdiskEnabled
+	if !config.Enabled || !config.SyncEnabled || !config.DeleteNetdiskEnabled {
 		return stamp, models.ErrEmbyDeleteDisabled
 	}
 	return stamp, nil
@@ -540,7 +540,7 @@ func embyOwnerVerificationFiles(owner models.EmbyDeletionOwner, target models.Em
 	return files, nil
 }
 
-func verifyEmbyFileReference(ctx context.Context, config *models.EmbyConfig, owner models.EmbyDeletionOwner, file models.EmbyFrozenFile) error {
+func verifyEmbyFileReference(ctx context.Context, config *models.MediaServerConfig, owner models.EmbyDeletionOwner, file models.EmbyFrozenFile) error {
 	if file.Reason != "" {
 		return models.ErrEmbyIdentityAmbiguous
 	}
@@ -654,19 +654,26 @@ func verifyEmbyDirectoryLiveItems(ctx context.Context, scope models.EmbyDirector
 				loaded = true
 			}
 			matches := files[canonicalEmbySource(source.PickCode)]
+			if len(matches) == 0 && scope.Root.SourceType == models.SourceTypeOpenList {
+				if u, err := url.Parse(source.Path); err == nil {
+					if _, remote, found := strings.Cut(u.Path, "/d/"); found && remote != "" {
+						matches = files[canonicalEmbySource("/"+remote)]
+					}
+				}
+			}
 			for _, file := range matches {
 				physicalID := file.FileId
 				if scope.Root.SourceType == models.SourceTypeBaiduPan {
-					// 百度账本 FileId 是历史路径，PickCode 才是稳定 fsid。
-					physicalID = file.PickCode
+					// 百度账本 FileId 是历史路径，RemoteObjectId 才是稳定 fsid。
+					physicalID = file.RemoteObjectId
 				}
 				if physicalID != "" && physicalIDs[physicalID] {
 					return errors.New("媒体服务器存活来源仍使用待删除目录中的文件")
 				}
-				if file.Path == "" || file.FileName == "" {
+				if file.RemoteDirPath == "" || file.FileName == "" {
 					return errors.New("媒体服务器存活来源的记录位置不完整")
 				}
-				if embyVerificationPathWithin(remoteRoot, path.Join("/", file.Path, file.FileName)) {
+				if embyVerificationPathWithin(remoteRoot, path.Join("/", file.RemoteDirPath, file.FileName)) {
 					return errors.New("媒体服务器存活来源仍使用待删除目录中的文件")
 				}
 			}
@@ -700,15 +707,34 @@ func embyDirectorySourceLedger(ctx context.Context, root models.EmbyFrozenFile) 
 		}
 	}
 	var files []models.SyncFile
-	if err := db.Db.WithContext(ctx).Model(&models.SyncFile{}).
-		Select("file_id, pick_code, path, file_name").Where("source_type = ? AND account_id = ? AND pick_code <> ''", root.SourceType, root.AccountID).
-		Find(&files).Error; err != nil {
+	query := db.Db.WithContext(ctx).Model(&models.SyncFile{}).Where("source_type = ? AND account_id = ?", root.SourceType, root.AccountID)
+	switch root.SourceType {
+	case models.SourceType115:
+		query = query.Select("file_id, v115_pick_code, remote_dir_path, file_name").Where("v115_pick_code <> ''")
+	case models.SourceTypeBaiduPan:
+		query = query.Select("file_id, remote_object_id, remote_dir_path, file_name").Where("remote_object_id <> ''")
+	case models.SourceTypeOpenList:
+		query = query.Select("file_id, remote_object_id, remote_dir_path, file_name").Where("file_id <> ''")
+	default:
+		query = query.Select("file_id, v115_pick_code, remote_object_id, remote_dir_path, file_name")
+	}
+	if err := query.Find(&files).Error; err != nil {
 		return nil, err
 	}
 	bySource := map[string][]models.SyncFile{}
 	for _, file := range files {
-		key := canonicalEmbySource(file.PickCode)
-		bySource[key] = append(bySource[key], file)
+		var lookupKey string
+		switch root.SourceType {
+		case models.SourceType115:
+			lookupKey = canonicalEmbySource(file.V115PickCode)
+		case models.SourceTypeBaiduPan:
+			lookupKey = canonicalEmbySource(file.RemoteObjectId)
+		case models.SourceTypeOpenList:
+			lookupKey = canonicalEmbySource(file.FileId)
+		}
+		if lookupKey != "" {
+			bySource[lookupKey] = append(bySource[lookupKey], file)
+		}
 	}
 	if cache != nil && cache.loaded {
 		if cache.ledger == nil {

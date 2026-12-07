@@ -41,15 +41,15 @@ func (s *SyncStrm) MakeFullLocalPath(file *models.SyncFile) string {
 		baseName := strings.TrimSuffix(fileName, ext)
 		fileName = baseName + ".strm"
 	}
-	parent := file.Path
+	parent := file.RemoteDirPath
 	if file.SourceType == models.SourceType115 {
 		fileName = helpers.Local115Name(fileName)
 		parent = helpers.Local115Path(parent)
 	}
 	fullPath := filepath.Join(s.TargetPath, parent, fileName)
 	if s.Account.SourceType == models.SourceTypeLocal {
-		// 本地不能拼接完整的 file.Path
-		relPath, err := filepath.Rel(s.SourcePath, file.Path)
+		// 本地不能拼接完整的 file.RemoteDirPath
+		relPath, err := filepath.Rel(s.SourcePath, file.RemoteDirPath)
 		if err != nil {
 			return ""
 		}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/helpers"
 )
 
@@ -65,6 +66,28 @@ func defaultOAuthHTTPClient() *http.Client {
 
 type relayOAuthProvider struct{}
 
+func currentAuthServer() string {
+	snap := configruntime.Current()
+	if snap.Generation > 0 && strings.TrimSpace(snap.Advanced.AuthServer) != "" {
+		return snap.Advanced.AuthServer
+	}
+	if strings.TrimSpace(helpers.GlobalConfig.AuthServer) != "" {
+		return helpers.GlobalConfig.AuthServer
+	}
+	return snap.Advanced.AuthServer
+}
+
+func currentNewAuthServer() string {
+	snap := configruntime.Current()
+	if snap.Generation > 0 && strings.TrimSpace(snap.Advanced.NewAuthServer) != "" {
+		return snap.Advanced.NewAuthServer
+	}
+	if strings.TrimSpace(helpers.GlobalConfig.NewAuthServer) != "" {
+		return helpers.GlobalConfig.NewAuthServer
+	}
+	return snap.Advanced.NewAuthServer
+}
+
 func (provider relayOAuthProvider) BuildAuth(_ context.Context, req OAuthURLRequest) (OAuthURLResult, error) {
 	clientID := strings.TrimSpace(req.AppID)
 	if clientID == "" {
@@ -101,11 +124,11 @@ func (provider relayOAuthProvider) BuildAuth(_ context.Context, req OAuthURLRequ
 	if err != nil {
 		return OAuthURLResult{}, err
 	}
-	baseURL := helpers.GlobalConfig.AuthServer
+	baseURL := currentAuthServer()
 	if req.Provider == ProviderQMediaSync || clientID == BuiltInRelayQMediaSync {
-		baseURL = helpers.GlobalConfig.NewAuthServer
+		baseURL = currentNewAuthServer()
 	}
-	return OAuthURLResult{AuthURL: fmt.Sprintf("%s/115.php?action=code&state=%s", strings.TrimRight(baseURL, "/"), stateEncoded)}, nil
+	return OAuthURLResult{AuthURL: fmt.Sprintf("%s/115.php?action=code&state=%s", strings.TrimRight(strings.TrimSpace(baseURL), "/"), stateEncoded)}, nil
 }
 
 func (provider relayOAuthProvider) Confirm(_ context.Context, payload map[string]string) (OAuthTokenResult, error) {

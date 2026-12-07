@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/testfs"
 )
@@ -69,13 +69,13 @@ func setupCleanupSQLite(t *testing.T) (*gorm.DB, func() *gorm.DB) {
 
 func seedCleanupPersistence(t *testing.T, conn *gorm.DB) (EmbyIndexToken, EmbyItemSnapshot) {
 	t.Helper()
-	if err := conn.AutoMigrate(&EmbyConfig{}, &Account{}, &SyncPath{}, &SyncFile{}, &SyncRootEvidence{}, &EmbyLibrarySyncPath{}); err != nil {
+	if err := conn.AutoMigrate(&MediaServerConfig{}, &Account{}, &SyncPath{}, &SyncFile{}, &SyncRootEvidence{}, &EmbyLibrarySyncPath{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := MigrateEmbyDeletionSchema(conn); err != nil {
 		t.Fatal(err)
 	}
-	config := EmbyConfig{MediaServerType: MediaServerEmby, Enabled: true, EmbyUrl: "http://emby.invalid", EmbyApiKey: "cleanup-test-key", SyncEnabled: 1, EnableDeleteNetdisk: 1}
+	config := MediaServerConfig{MediaServerType: MediaServerEmby, Enabled: true, ServerURL: "http://emby.invalid", APIKey: "cleanup-test-key", SyncEnabled: true, DeleteNetdiskEnabled: true}
 	account := Account{SourceType: SourceType115, UserId: "cleanup-test-user"}
 	for _, value := range []any{&config, &account} {
 		if err := conn.Create(value).Error; err != nil {
@@ -86,11 +86,11 @@ func seedCleanupPersistence(t *testing.T, conn *gorm.DB) (EmbyIndexToken, EmbyIt
 	if err := conn.Create(&root).Error; err != nil {
 		t.Fatal(err)
 	}
-	file := SyncFile{SourceType: SourceType115, AccountId: account.ID, SyncPathId: root.ID, FileId: "video", ParentId: "movie-dir", FileName: "movie.mkv", Path: "/movies/Feature", LocalFilePath: filepath.Join(root.GetFullLocalPath(), "Feature/movie.strm"), PickCode: "cleanup-pick", Sha1: "video-generation", FileSize: 42, MTime: 123, IsVideo: true}
+	file := SyncFile{SourceType: SourceType115, AccountId: account.ID, SyncPathId: root.ID, FileId: "video", ParentId: "movie-dir", FileName: "movie.mkv", RemoteDirPath: "/movies/Feature", LocalFilePath: filepath.Join(root.GetFullLocalPath(), "Feature/movie.strm"), V115PickCode: "cleanup-pick", ContentSHA1: "video-generation", FileSize: 42, ModifiedAt: 123, IsVideo: true}
 	if err := conn.Create(&file).Error; err != nil {
 		t.Fatal(err)
 	}
-	sidecar := SyncFile{SourceType: file.SourceType, AccountId: file.AccountId, SyncPathId: file.SyncPathId, FileId: "sidecar", ParentId: file.ParentId, FileName: "movie.nfo", Path: file.Path, LocalFilePath: filepath.Join(root.GetFullLocalPath(), "Feature/movie.nfo"), Sha1: "sidecar-generation", FileSize: 15, MTime: 124, IsMeta: true}
+	sidecar := SyncFile{SourceType: file.SourceType, AccountId: file.AccountId, SyncPathId: file.SyncPathId, FileId: "sidecar", ParentId: file.ParentId, FileName: "movie.nfo", RemoteDirPath: file.RemoteDirPath, LocalFilePath: filepath.Join(root.GetFullLocalPath(), "Feature/movie.nfo"), ContentSHA1: "sidecar-generation", FileSize: 15, ModifiedAt: 124, IsMeta: true}
 	if err := conn.Create(&sidecar).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func testCleanupPersistence(t *testing.T, setup cleanupPersistenceDatabase) {
 		writes := 0
 		const callback = "test:cleanup_atomic_results"
 		if err := conn.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
-			if tx.Statement.Table == "emby_webhook_targets" {
+			if tx.Statement.Table == "media_server_webhook_targets" {
 				writes++
 				if writes == 2 {
 					tx.AddError(injected)

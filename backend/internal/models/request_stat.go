@@ -10,15 +10,15 @@ import (
 // RequestStat 请求统计记录
 type RequestStat struct {
 	BaseModel
-	RequestTime int64  `json:"request_time" gorm:"index"` // 请求时间戳（秒）
+	RequestTime int64  `json:"request_time" gorm:"column:requested_at;index"` // 请求时间戳（秒）
 	URL         string `json:"url" gorm:"type:text"`
 	Method      string `json:"method" gorm:"type:varchar(10)"`
-	Duration    int64  `json:"duration"`     // 响应时间（毫秒）
-	IsThrottled bool   `json:"is_throttled"` // 是否限流
+	Duration    int64  `json:"duration" gorm:"column:duration_ms"` // 响应时间（毫秒）
+	IsThrottled bool   `json:"is_throttled"`                       // 是否限流
 	AccountID   uint   `json:"account_id" gorm:"index;default:0"`
 }
 
-func (*RequestStat) TableName() string {
+func (RequestStat) TableName() string {
 	return "request_stats"
 }
 
@@ -30,8 +30,8 @@ func CreateRequestStat(stat *RequestStat) error {
 // GetRequestStatsByDateRange 获取指定日期范围内的请求统计
 func GetRequestStatsByDateRange(startTime, endTime int64) ([]RequestStat, error) {
 	var stats []RequestStat
-	err := db.Db.Where("request_time >= ? AND request_time <= ?", startTime, endTime).
-		Order("request_time ASC").
+	err := db.Db.Where("requested_at >= ? AND requested_at <= ?", startTime, endTime).
+		Order("requested_at ASC").
 		Find(&stats).Error
 	return stats, err
 }
@@ -40,7 +40,7 @@ func GetRequestStatsByDateRange(startTime, endTime int64) ([]RequestStat, error)
 func GetRequestStatsCount(startTime, endTime int64) (int64, error) {
 	var count int64
 	err := db.Db.Model(&RequestStat{}).
-		Where("request_time >= ? AND request_time <= ?", startTime, endTime).
+		Where("requested_at >= ? AND requested_at <= ?", startTime, endTime).
 		Count(&count).Error
 	return count, err
 }
@@ -49,7 +49,7 @@ func GetRequestStatsCount(startTime, endTime int64) (int64, error) {
 func GetThrottledRequestsCount(startTime, endTime int64) (int64, error) {
 	var count int64
 	err := db.Db.Model(&RequestStat{}).
-		Where("request_time >= ? AND request_time <= ? AND is_throttled = ?", startTime, endTime, true).
+		Where("requested_at >= ? AND requested_at <= ? AND is_throttled = ?", startTime, endTime, true).
 		Count(&count).Error
 	return count, err
 }
@@ -75,7 +75,7 @@ func GetRequestStatsWindow(now int64, timeWindowSeconds int) (RequestStatsWindow
 
 	countBetween := func(startTime, endTime int64, count *int64) error {
 		return db.Db.Model(&RequestStat{}).
-			Where("request_time >= ? AND request_time <= ?", startTime, endTime).
+			Where("requested_at >= ? AND requested_at <= ?", startTime, endTime).
 			Count(count).Error
 	}
 
@@ -92,7 +92,7 @@ func GetRequestStatsWindow(now int64, timeWindowSeconds int) (RequestStatsWindow
 		return stats, err
 	}
 	if err := db.Db.Model(&RequestStat{}).
-		Where("request_time >= ? AND request_time <= ? AND is_throttled = ?", windowStart, now, true).
+		Where("requested_at >= ? AND requested_at <= ? AND is_throttled = ?", windowStart, now, true).
 		Count(&stats.ThrottledCount).Error; err != nil {
 		return stats, err
 	}
@@ -101,8 +101,8 @@ func GetRequestStatsWindow(now int64, timeWindowSeconds int) (RequestStatsWindow
 		AvgDuration sql.NullFloat64 `gorm:"column:avg_duration"`
 	}
 	if err := db.Db.Model(&RequestStat{}).
-		Select("AVG(duration) AS avg_duration").
-		Where("request_time >= ? AND request_time <= ?", windowStart, now).
+		Select("AVG(duration_ms) AS avg_duration").
+		Where("requested_at >= ? AND requested_at <= ?", windowStart, now).
 		Scan(&avgResult).Error; err != nil {
 		return stats, err
 	}
@@ -122,25 +122,25 @@ func GetHourlyRequestStats(startTime, endTime int64) ([]map[string]any, error) {
 	if db.IsPostgres() {
 		query = `
 			SELECT 
-				EXTRACT(EPOCH FROM date_trunc('hour', to_timestamp(request_time)))::bigint as hour_ts,
+				EXTRACT(EPOCH FROM date_trunc('hour', to_timestamp(requested_at)))::bigint as hour_ts,
 				COUNT(*) as total_requests,
 				SUM(CASE WHEN is_throttled THEN 1 ELSE 0 END) as throttled_requests,
-				AVG(duration) as avg_duration
+				AVG(duration_ms) as avg_duration
 			FROM request_stats
-			WHERE request_time >= ? AND request_time <= ?
-			GROUP BY date_trunc('hour', to_timestamp(request_time))
+			WHERE requested_at >= ? AND requested_at <= ?
+			GROUP BY date_trunc('hour', to_timestamp(requested_at))
 			ORDER BY hour_ts ASC
 		`
 	} else {
 		query = `
 			SELECT 
-				(CAST(request_time / 3600 AS INTEGER) * 3600) as hour_ts,
+				(CAST(requested_at / 3600 AS INTEGER) * 3600) as hour_ts,
 				COUNT(*) as total_requests,
 				SUM(CASE WHEN is_throttled THEN 1 ELSE 0 END) as throttled_requests,
-				AVG(duration) as avg_duration
+				AVG(duration_ms) as avg_duration
 			FROM request_stats
-			WHERE request_time >= ? AND request_time <= ?
-			GROUP BY CAST(request_time / 3600 AS INTEGER)
+			WHERE requested_at >= ? AND requested_at <= ?
+			GROUP BY CAST(requested_at / 3600 AS INTEGER)
 			ORDER BY hour_ts ASC
 		`
 	}
@@ -164,25 +164,25 @@ func GetDailyRequestStats(startTime, endTime int64) ([]map[string]any, error) {
 	if db.IsPostgres() {
 		query = `
 			SELECT 
-				to_char(to_timestamp(request_time), 'YYYY-MM-DD') as date,
+				to_char(to_timestamp(requested_at), 'YYYY-MM-DD') as date,
 				COUNT(*) as total_requests,
 				SUM(CASE WHEN is_throttled THEN 1 ELSE 0 END) as throttled_requests,
-				AVG(duration) as avg_duration
+				AVG(duration_ms) as avg_duration
 			FROM request_stats
-			WHERE request_time >= ? AND request_time <= ?
-			GROUP BY to_char(to_timestamp(request_time), 'YYYY-MM-DD')
+			WHERE requested_at >= ? AND requested_at <= ?
+			GROUP BY to_char(to_timestamp(requested_at), 'YYYY-MM-DD')
 			ORDER BY date ASC
 		`
 	} else {
 		query = `
 			SELECT 
-				strftime('%Y-%m-%d', datetime(request_time, 'unixepoch')) as date,
+				strftime('%Y-%m-%d', datetime(requested_at, 'unixepoch')) as date,
 				COUNT(*) as total_requests,
 				SUM(CASE WHEN is_throttled THEN 1 ELSE 0 END) as throttled_requests,
-				AVG(duration) as avg_duration
+				AVG(duration_ms) as avg_duration
 			FROM request_stats
-			WHERE request_time >= ? AND request_time <= ?
-			GROUP BY strftime('%Y-%m-%d', datetime(request_time, 'unixepoch'))
+			WHERE requested_at >= ? AND requested_at <= ?
+			GROUP BY strftime('%Y-%m-%d', datetime(requested_at, 'unixepoch'))
 			ORDER BY date ASC
 		`
 	}
@@ -211,12 +211,12 @@ func decodeBase64Value(results []map[string]any, fieldName string) {
 }
 func CleanOldRequestStats(days int) error {
 	cutoffTime := time.Now().AddDate(0, 0, -days).Unix()
-	return db.Db.Where("request_time < ?", cutoffTime).Delete(&RequestStat{}).Error
+	return db.Db.Where("requested_at < ?", cutoffTime).Delete(&RequestStat{}).Error
 }
 
 // CleanOldRequestStatsByHours 清理指定小时之前的请求统计记录
 func CleanOldRequestStatsByHours(hours int) error {
 	cutoffTime := time.Now().Add(-time.Duration(hours) * time.Hour).Unix()
-	result := db.Db.Where("request_time < ?", cutoffTime).Delete(&RequestStat{})
+	result := db.Db.Where("requested_at < ?", cutoffTime).Delete(&RequestStat{})
 	return result.Error
 }

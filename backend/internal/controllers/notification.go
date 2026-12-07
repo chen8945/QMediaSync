@@ -39,8 +39,8 @@ func toNotificationChannelResponse(channel models.NotificationChannel) notificat
 		ChannelName: channel.ChannelName,
 		Description: channel.Description,
 		IsEnabled:   channel.IsEnabled,
-		CreatedAt:   channel.CreatedAt.Unix(),
-		UpdatedAt:   channel.UpdatedAt.Unix(),
+		CreatedAt:   channel.CreatedAt,
+		UpdatedAt:   channel.UpdatedAt,
 	}
 }
 

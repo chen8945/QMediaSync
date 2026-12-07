@@ -1143,8 +1143,8 @@ func (task *DbUploadTask) uploadStrmScopes(ctx context.Context) ([]syncscope.Sco
 	}
 	scopes = append(scopes, syncscope.Scope{
 		SyncPathID: file.SyncPathId, SourceType: string(file.SourceType), AccountID: file.AccountId,
-		RemotePath: file.Path, LocalPath: file.LocalFilePath,
-		Global: file.SourceType == "" || file.Path == "" || file.LocalFilePath == "",
+		RemotePath: file.RemoteDirPath, LocalPath: file.LocalFilePath,
+		Global: file.SourceType == "" || file.RemoteDirPath == "" || file.LocalFilePath == "",
 	})
 	return scopes, nil
 }
@@ -1207,7 +1207,7 @@ func (task *DbUploadTask) prepareStrmGenerationAfterUpload(ctx context.Context) 
 				parentID = syncFile.ParentId
 			}
 			if remotePath == "" {
-				remotePath = syncFile.Path
+				remotePath = syncFile.RemoteDirPath
 			}
 			if fileName == "" {
 				fileName = syncFile.FileName
@@ -1216,10 +1216,10 @@ func (task *DbUploadTask) prepareStrmGenerationAfterUpload(ctx context.Context) 
 				fileSize = syncFile.FileSize
 			}
 			if sha1 == "" {
-				sha1 = syncFile.Sha1
+				sha1 = syncFile.ContentSHA1
 			}
 			if mtime == 0 {
-				mtime = syncFile.MTime
+				mtime = syncFile.ModifiedAt
 			}
 		}
 	}
@@ -1264,20 +1264,21 @@ func (task *DbUploadTask) prepareStrmGenerationAfterUpload(ctx context.Context) 
 		strmPickCode,
 	)
 	return &StrmGenerationTask{
-		Source:       source,
-		TaskType:     StrmGenerationTaskTypeFile,
-		UploadTaskId: task.ID,
-		SyncPathId:   syncPathID,
-		AccountId:    accountID,
-		FileId:       task.RemoteFileId,
-		ParentId:     parentID,
-		PickCode:     strmPickCode,
-		Path:         remotePath,
-		FileName:     fileName,
-		FileSize:     fileSize,
-		Sha1:         sha1,
-		Mtime:        mtime,
-		RequestHash:  requestHash,
+		Source:                source,
+		TaskType:              StrmGenerationTaskTypeFile,
+		UploadTaskId:          task.ID,
+		SyncPathId:            syncPathID,
+		DirectoryUploadRuleId: task.DirectoryUploadRuleId,
+		AccountId:             accountID,
+		FileId:                task.RemoteFileId,
+		ParentId:              parentID,
+		PickCode:              strmPickCode,
+		Path:                  remotePath,
+		FileName:              fileName,
+		FileSize:              fileSize,
+		Sha1:                  sha1,
+		Mtime:                 mtime,
+		RequestHash:           requestHash,
 	}, nil
 }
 

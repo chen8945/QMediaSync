@@ -2,7 +2,7 @@
 
 > 职责：定义飞牛影视反代的配置 API、运行状态和播放接管边界。
 >
-> 权威范围：本文档维护接口与跨模块不变量；配置步骤、证书和网络部署见 [飞牛影视反代运维](../operations/fnos-proxy.md)，持久化结构见 [数据库 schema](database-schema.md#fnos_proxy_config)。
+> 权威范围：本文档维护接口与跨模块不变量；配置步骤、证书和网络部署见 [飞牛影视反代运维](../operations/fnos-proxy.md)，持久化结构见 [数据库 schema](database-schema.md#fnos_proxy_configs)。
 >
 > 修改时机：修改配置字段、状态语义、鉴权、接管路由、来源缓存或内部转交规则时必须同步更新。
 >

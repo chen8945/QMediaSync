@@ -20,7 +20,7 @@ func ResolveMetadataSource(task *models.DbUploadTask) (string, error) {
 	if rule == nil {
 		return "", errors.New("元数据源文件缺少目录监控规则")
 	}
-	if rule.SyncPathId != task.SyncPathId || rule.AccountId != task.AccountId {
+	if rule.SyncPathIDValue() != task.SyncPathId || rule.AccountId != task.AccountId {
 		return "", errors.New("元数据源文件的目录监控规则与上传任务不匹配")
 	}
 	if strings.TrimSpace(rule.MonitorPath) == "" {

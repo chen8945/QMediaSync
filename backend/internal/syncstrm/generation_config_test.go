@@ -103,7 +103,7 @@ func TestGenerationBatchConfigBoundary(t *testing.T) {
 
 func TestGenerationConfigInheritanceAndIsolation(t *testing.T) {
 	defaults := models.SettingStrm{StrmBaseUrl: "global", DownloadMeta: 1, UploadMeta: 2, DeleteDir: 1, CheckMetaMtime: 1, AddPath: 3, MinVideoSize: 42, VideoExtArr: []string{".mkv"}, MetaExtArr: []string{".nfo"}, ExcludeNameArr: []string{"skip"}, ExcludeNameRegexArr: []string{"^skip"}}
-	path := &models.SyncPath{SettingStrm: models.GetStrmSettingDefault(), SourceType: models.SourceTypeOpenList}
+	path := &models.SyncPath{SyncPathStrm: models.SyncPathStrm(models.GetStrmSettingDefault()), SourceType: models.SourceTypeOpenList}
 	config := configFromSyncPathDefaults(path, defaults)
 	if config.StrmBaseUrl != "" || config.MinVideoSize != 42 || config.EnableDownloadMeta != 1 || !config.DelEmptyLocalDir || config.StrmUrlNeedPath != 3 || config.CheckMetaMtime != 1 || config.NetNotFoundFileAction != 2 {
 		t.Fatalf("继承错误：%+v", config)

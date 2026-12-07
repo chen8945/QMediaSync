@@ -6,11 +6,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"qmediasync/internal/db"
-	"qmediasync/internal/helpers"
-
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
+	"qmediasync/internal/helpers"
 )
 
 func setupDirectoryUploadRuleTestDB(t *testing.T) {
@@ -35,7 +35,7 @@ func TestSaveDirectoryUploadRulesCancelsPendingCleanupBeforeDeletingRule(t *test
 		t.Fatalf("创建同步目录失败: %v", err)
 	}
 	rule := &DirectoryUploadRule{
-		SyncPathId:               syncPath.ID,
+		SyncPathId:               UintPtr(syncPath.ID),
 		AccountId:                syncPath.AccountId,
 		Enabled:                  true,
 		MonitorPath:              filepath.Join(t.TempDir(), "watch"),
@@ -93,7 +93,7 @@ func TestSaveDirectoryUploadRulesCancelsPendingCleanupWhenRemoteBoundaryChanges(
 				t.Fatalf("创建同步目录失败: %v", err)
 			}
 			rule := &DirectoryUploadRule{
-				SyncPathId:               syncPath.ID,
+				SyncPathId:               UintPtr(syncPath.ID),
 				AccountId:                syncPath.AccountId,
 				Enabled:                  true,
 				MonitorPath:              filepath.Join(t.TempDir(), "watch"),
@@ -146,7 +146,7 @@ func TestDirectoryUploadRuleSaveAndDefaults(t *testing.T) {
 	}
 
 	rule := &DirectoryUploadRule{
-		SyncPathId:     syncPath.ID,
+		SyncPathId:     UintPtr(syncPath.ID),
 		AccountId:      syncPath.AccountId,
 		Enabled:        true,
 		MonitorPath:    "/watch",
@@ -197,7 +197,7 @@ func TestDirectoryUploadRuleSaveAndDefaults(t *testing.T) {
 	}
 }
 
-func TestSaveDirectoryUploadRulesForSyncPathReplacesFinalSetAndPreservesRuleEnabled(t *testing.T) {
+func TestSaveDirectoryUploadRulesForSyncPathReplacesFinalSetAndDisablesRulesWhenMasterOff(t *testing.T) {
 	setupDirectoryUploadRuleTestDB(t)
 
 	syncPath := &SyncPath{
@@ -213,7 +213,7 @@ func TestSaveDirectoryUploadRulesForSyncPathReplacesFinalSetAndPreservesRuleEnab
 	}
 
 	kept := &DirectoryUploadRule{
-		SyncPathId:     syncPath.ID,
+		SyncPathId:     UintPtr(syncPath.ID),
 		AccountId:      syncPath.AccountId,
 		Enabled:        true,
 		MonitorPath:    filepath.Join(t.TempDir(), "keep"),
@@ -222,7 +222,7 @@ func TestSaveDirectoryUploadRulesForSyncPathReplacesFinalSetAndPreservesRuleEnab
 		Recursive:      true,
 	}
 	removed := &DirectoryUploadRule{
-		SyncPathId:     syncPath.ID,
+		SyncPathId:     UintPtr(syncPath.ID),
 		AccountId:      syncPath.AccountId,
 		Enabled:        true,
 		MonitorPath:    filepath.Join(t.TempDir(), "remove"),
@@ -248,7 +248,7 @@ func TestSaveDirectoryUploadRulesForSyncPathReplacesFinalSetAndPreservesRuleEnab
 
 	kept.MonitorPath = filepath.Join(t.TempDir(), "updated")
 	created := &DirectoryUploadRule{
-		SyncPathId:     syncPath.ID,
+		SyncPathId:     UintPtr(syncPath.ID),
 		AccountId:      syncPath.AccountId,
 		Enabled:        false,
 		MonitorPath:    filepath.Join(t.TempDir(), "created"),
@@ -264,19 +264,12 @@ func TestSaveDirectoryUploadRulesForSyncPathReplacesFinalSetAndPreservesRuleEnab
 		t.Fatalf("保存后规则数量 = %d，期望 2", len(saved))
 	}
 
-	var reloaded SyncPath
-	if err := db.Db.First(&reloaded, syncPath.ID).Error; err != nil {
-		t.Fatalf("读取同步目录失败: %v", err)
-	}
-	if reloaded.DirectoryUploadEnabled {
-		t.Fatal("目录监控总开关应被关闭")
-	}
 	var keptReloaded DirectoryUploadRule
 	if err := db.Db.First(&keptReloaded, kept.ID).Error; err != nil {
 		t.Fatalf("读取保留规则失败: %v", err)
 	}
-	if !keptReloaded.Enabled {
-		t.Fatal("关闭总开关不应修改规则自身 enabled")
+	if keptReloaded.Enabled {
+		t.Fatal("关闭总开关后，v75 独立规则的 enabled 应同步置为 false")
 	}
 	if keptReloaded.MonitorPath != kept.MonitorPath {
 		t.Fatalf("保留规则监控目录 = %s，期望 %s", keptReloaded.MonitorPath, kept.MonitorPath)
@@ -297,58 +290,61 @@ func TestSaveDirectoryUploadRulesForSyncPathReplacesFinalSetAndPreservesRuleEnab
 	}
 }
 
-func TestGetEnabledDirectoryUploadRulesRequiresSyncPathMasterEnabled(t *testing.T) {
+func TestGetEnabledDirectoryUploadRulesReturnsBoundAndStandaloneEnabledRules(t *testing.T) {
 	setupDirectoryUploadRuleTestDB(t)
 
-	disabledSyncPath := &SyncPath{
-		AccountId:              3,
-		SourceType:             SourceType115,
-		LocalPath:              filepath.Join(t.TempDir(), "disabled-strm"),
-		RemotePath:             "/disabled",
-		BaseCid:                "disabled-root",
-		DirectoryUploadEnabled: false,
+	syncPath := &SyncPath{
+		AccountId:  3,
+		SourceType: SourceType115,
+		LocalPath:  filepath.Join(t.TempDir(), "enabled-strm"),
+		RemotePath: "/enabled",
+		BaseCid:    "enabled-root",
 	}
-	enabledSyncPath := &SyncPath{
-		AccountId:              3,
-		SourceType:             SourceType115,
-		LocalPath:              filepath.Join(t.TempDir(), "enabled-strm"),
-		RemotePath:             "/enabled",
-		BaseCid:                "enabled-root",
-		DirectoryUploadEnabled: true,
-	}
-	if err := db.Db.Create(&[]*SyncPath{disabledSyncPath, enabledSyncPath}).Error; err != nil {
+	if err := db.Db.Create(syncPath).Error; err != nil {
 		t.Fatalf("创建同步目录失败: %v", err)
 	}
-	rules := []*DirectoryUploadRule{
-		{
-			SyncPathId:     disabledSyncPath.ID,
-			AccountId:      3,
-			Enabled:        true,
-			MonitorPath:    filepath.Join(t.TempDir(), "disabled-rule"),
-			RemoteRootPath: "/disabled/uploads",
-			RemoteRootId:   "disabled-upload",
-			Recursive:      true,
-		},
-		{
-			SyncPathId:     enabledSyncPath.ID,
-			AccountId:      3,
-			Enabled:        true,
-			MonitorPath:    filepath.Join(t.TempDir(), "enabled-rule"),
-			RemoteRootPath: "/enabled/uploads",
-			RemoteRootId:   "enabled-upload",
-			Recursive:      true,
-		},
+	disabledRule := &DirectoryUploadRule{
+		SyncPathId:     UintPtr(syncPath.ID),
+		AccountId:      3,
+		SourceType:     SourceType115,
+		Enabled:        false,
+		MonitorPath:    filepath.Join(t.TempDir(), "disabled-rule"),
+		RemoteRootPath: "/enabled/disabled",
+		RemoteRootId:   "disabled-upload",
+		Recursive:      true,
 	}
-	if err := db.Db.Create(&rules).Error; err != nil {
-		t.Fatalf("创建目录监控规则失败: %v", err)
+	enabledRule := &DirectoryUploadRule{
+		SyncPathId:     UintPtr(syncPath.ID),
+		AccountId:      3,
+		SourceType:     SourceType115,
+		Enabled:        true,
+		MonitorPath:    filepath.Join(t.TempDir(), "enabled-rule"),
+		RemoteRootPath: "/enabled/uploads",
+		RemoteRootId:   "enabled-upload",
+		Recursive:      true,
+	}
+	standaloneRule := &DirectoryUploadRule{
+		SyncPathId:     nil,
+		AccountId:      3,
+		SourceType:     SourceType115,
+		Enabled:        true,
+		MonitorPath:    filepath.Join(t.TempDir(), "standalone-rule"),
+		RemoteRootPath: "/standalone/uploads",
+		RemoteRootId:   "standalone-upload",
+		Recursive:      true,
+	}
+	for _, rule := range []*DirectoryUploadRule{disabledRule, enabledRule, standaloneRule} {
+		if err := createDirectoryUploadRuleWithDB(db.Db, rule); err != nil {
+			t.Fatalf("创建目录监控规则失败: %v", err)
+		}
 	}
 
 	enabledRules, err := GetEnabledDirectoryUploadRules()
 	if err != nil {
 		t.Fatalf("查询启用目录监控规则失败: %v", err)
 	}
-	if len(enabledRules) != 1 || enabledRules[0].SyncPathId != enabledSyncPath.ID {
-		t.Fatalf("启用规则 = %+v，期望只返回总开关开启的同步目录规则", enabledRules)
+	if len(enabledRules) != 2 || enabledRules[0].SyncPathIDValue() != syncPath.ID || enabledRules[1].SyncPathId != nil {
+		t.Fatalf("启用规则 = %+v，期望返回绑定启用规则与独立启用规则", enabledRules)
 	}
 }
 
@@ -367,7 +363,7 @@ func TestSaveDirectoryUploadRuleRejectsDuplicateScope(t *testing.T) {
 	}
 
 	rule := &DirectoryUploadRule{
-		SyncPathId:     syncPath.ID,
+		SyncPathId:     UintPtr(syncPath.ID),
 		AccountId:      syncPath.AccountId,
 		Enabled:        true,
 		MonitorPath:    "/watch",
@@ -379,7 +375,7 @@ func TestSaveDirectoryUploadRuleRejectsDuplicateScope(t *testing.T) {
 	}
 
 	duplicate := &DirectoryUploadRule{
-		SyncPathId:     syncPath.ID,
+		SyncPathId:     UintPtr(syncPath.ID),
 		AccountId:      syncPath.AccountId,
 		Enabled:        false,
 		MonitorPath:    "/watch",
@@ -417,7 +413,7 @@ func TestDeleteSyncPathByIdDeletesDirectoryUploadRules(t *testing.T) {
 
 	rules := []*DirectoryUploadRule{
 		{
-			SyncPathId:     deletedSyncPath.ID,
+			SyncPathId:     UintPtr(deletedSyncPath.ID),
 			AccountId:      3,
 			Enabled:        true,
 			MonitorPath:    "/watch/deleted",
@@ -425,7 +421,7 @@ func TestDeleteSyncPathByIdDeletesDirectoryUploadRules(t *testing.T) {
 			RemoteRootId:   "upload-deleted",
 		},
 		{
-			SyncPathId:     keptSyncPath.ID,
+			SyncPathId:     UintPtr(keptSyncPath.ID),
 			AccountId:      3,
 			Enabled:        true,
 			MonitorPath:    "/watch/kept",

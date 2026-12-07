@@ -6,11 +6,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"qmediasync/internal/db"
-	"qmediasync/internal/models"
-
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
+	"qmediasync/internal/models"
 )
 
 func setupSyncCronTest(t *testing.T) *models.SyncPath {
@@ -37,7 +37,7 @@ func setupSyncCronTest(t *testing.T) *models.SyncPath {
 		t.Fatal(err)
 	}
 	row := &models.SyncPath{SourceType: models.SourceType115, AccountId: 1, EnableCron: true,
-		BaseCid: "fixture", SettingStrm: models.SettingStrm{Cron: "@every 1h"}}
+		BaseCid: "fixture", SyncPathStrm: models.SyncPathStrm{Cron: "@every 1h"}}
 	if err := handle.Create(row).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -61,19 +61,19 @@ func TestSyncCronFailedReloadKeepsScheduleAndCanRecover(t *testing.T) {
 	if !errors.Is(err, failure) || SyncCron != plan || SyncCron.Entry(entry.ID).ID != entry.ID {
 		t.Fatalf("读取失败应保留原计划并返回原因：%v", err)
 	}
-	if err := db.Db.Model(row).Update("cron", "invalid").Error; err != nil {
+	if err := db.Db.Model(row).Update("cron_expression", "invalid").Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := InitSyncCronWithError(); err == nil || SyncCron.Entry(entry.ID).ID != entry.ID {
 		t.Fatal("无效计划不应替换原定时任务")
 	}
-	if err := db.Db.Model(row).Updates(map[string]any{"cron": "@every 2h", "enable_cron": false}).Error; err != nil {
+	if err := db.Db.Model(row).Updates(map[string]any{"cron_expression": "@every 2h", "cron_enabled": false}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := InitSyncCronWithError(); err != nil || len(SyncCron.Entries()) != 0 {
 		t.Fatalf("修复配置后应正常应用关闭状态：%v", err)
 	}
-	if err := db.Db.Model(row).Update("enable_cron", true).Error; err != nil {
+	if err := db.Db.Model(row).Update("cron_enabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := InitSyncCronWithError(); err != nil || len(SyncCron.Entries()) != 1 {

@@ -336,7 +336,7 @@ func TestSyncTaskStreamReconnectUsesTerminalSnapshotAfterSubscription(t *testing
 					return
 				}
 				finished := &models.Sync{Status: status, FinishAt: 100, ScanResult: &realtime.SyncScanResult{SucceededFiles: 1, Failures: []realtime.SyncScanFailure{}, CleanupStatus: "completed"}}
-				err := testDB.Model(&models.Sync{}).Where("id = ?", task.ID).Select("status", "finish_at", "scan_result").Updates(finished).Error
+				err := testDB.Model(&models.Sync{}).Where("id = ?", task.ID).Select("status", "finished_at", "scan_result").Updates(finished).Error
 				if err != nil {
 					tx.AddError(err)
 				}

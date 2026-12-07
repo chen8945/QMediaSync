@@ -11,9 +11,9 @@ import (
 	"testing"
 
 	"qmediasync/internal/db/database"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 
-	"github.com/glebarez/sqlite"
 	"github.com/jackc/pgx/v5"
 	"gorm.io/gorm"
 )
@@ -32,7 +32,8 @@ func TestOpenExistingSQLiteURI(t *testing.T) {
 			t.Fatalf("解析 SQLite URI %q：%v", dsn, err)
 		}
 		if parsed.Scheme != "file" || parsed.Host != "" || parsed.Path != tc.want ||
-			parsed.Query().Get("mode") != "rw" || parsed.Query().Get("_pragma") != "busy_timeout(10000)" {
+			parsed.Query().Get("mode") != "rw" || parsed.Query().Get("_pragma") != "busy_timeout(10000)" ||
+			parsed.Query().Get("_time_format") != "sqlite" {
 			t.Errorf("SQLite URI 未保留绝对文件路径和只打开已有文件的选项：%q", dsn)
 		}
 	}
@@ -213,4 +214,118 @@ func TestBuildPostgresDSNAndSafePostgresSummary(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInitSqlite3NewFileAndOptimizeSQLite(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "fresh.db")
+	conn := InitSqlite3(dbPath)
+	sqlDB, err := conn.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	info, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatalf("新建 SQLite 文件不存在：%v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("新建 SQLite 文件权限应为 0600，实际为 %#o", info.Mode().Perm())
+	}
+
+	var busyTimeout int
+	if err := conn.Raw("PRAGMA busy_timeout").Scan(&busyTimeout).Error; err != nil {
+		t.Fatal(err)
+	}
+	if busyTimeout != 10000 {
+		t.Fatalf("InitSqlite3 的 busy_timeout 应为 10000，实际为 %d", busyTimeout)
+	}
+
+	if err := OptimizeSQLite(conn); err != nil {
+		t.Fatalf("OptimizeSQLite 执行失败：%v", err)
+	}
+	if err := OptimizeSQLite(nil); err != nil {
+		t.Fatalf("OptimizeSQLite(nil) 不应报错：%v", err)
+	}
+	if err := OptimizeSQLite(&gorm.DB{}); err != nil {
+		t.Fatalf("OptimizeSQLite(&gorm.DB{}) 不应报错：%v", err)
+	}
+
+	// 验证 InitSqlite3 对已含查询参数的 DSN 动态使用 '&' 而非重复 '?'。
+	queryDBPath := filepath.Join(t.TempDir(), "with_query.db")
+	queryURI := (&url.URL{
+		Scheme:   "file",
+		Path:     "/" + strings.TrimPrefix(filepath.ToSlash(queryDBPath), "/"),
+		RawQuery: "cache=shared",
+	}).String()
+	queryConn := InitSqlite3(queryURI)
+	querySQL, err := queryConn.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = querySQL.Close() })
+
+	var queryTimeout int
+	if err := queryConn.Raw("PRAGMA busy_timeout").Scan(&queryTimeout).Error; err != nil {
+		t.Fatal(err)
+	}
+	if queryTimeout != 10000 {
+		t.Fatalf("带查询参数 DSN 的 busy_timeout 应为 10000，实际为 %d", queryTimeout)
+	}
+}
+
+func TestEnsureNewSQLiteFileMode(t *testing.T) {
+	t.Run("preserves existing file mode and content", func(t *testing.T) {
+		dir := t.TempDir()
+		existingPath := filepath.Join(dir, "existing.db")
+		wantContent := []byte("existing-sqlite-content")
+		if err := os.WriteFile(existingPath, wantContent, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(existingPath, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		ensureNewSQLiteFileMode(existingPath)
+
+		info, err := os.Stat(existingPath)
+		if err != nil {
+			t.Fatalf("已有文件被意外删除：%v", err)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
+			t.Fatalf("已有文件权限不应被修改：got=%#o want=0644", info.Mode().Perm())
+		}
+		gotContent, err := os.ReadFile(existingPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(gotContent) != string(wantContent) {
+			t.Fatalf("已有文件内容被意外修改：got=%q want=%q", gotContent, wantContent)
+		}
+	})
+
+	t.Run("skips memory and URI DSNs without creating files", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+
+		ensureNewSQLiteFileMode("")
+		ensureNewSQLiteFileMode(":memory:")
+		ensureNewSQLiteFileMode("file:relative.db")
+		ensureNewSQLiteFileMode("file:" + filepath.ToSlash(filepath.Join(dir, "abs.db")))
+		ensureNewSQLiteFileMode(filepath.Join(dir, "query.db") + "?mode=rwc")
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			names := make([]string, 0, len(entries))
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			t.Fatalf("跳过场景不应创建任何文件，实际创建了：%v", names)
+		}
+	})
 }

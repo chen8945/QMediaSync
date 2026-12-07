@@ -145,8 +145,8 @@ func findEmbyItemBySyncFile(syncFile *SyncFile, kinds ...MediaServerType) (*Emby
 		return nil, nil
 	}
 	query := db.Db.Where("sync_file_id = ?", syncFile.ID)
-	if syncFile.PickCode != "" {
-		query = db.Db.Where("sync_file_id = ? OR pick_code = ?", syncFile.ID, syncFile.PickCode)
+	if lookupKey := syncFileLookupKey(*syncFile); lookupKey != "" {
+		query = db.Db.Where("sync_file_id = ? OR pick_code = ?", syncFile.ID, lookupKey)
 	}
 	var relation EmbyMediaSyncFile
 	err := query.Where("media_server_type = ?", kind).Order("id ASC").First(&relation).Error
@@ -193,11 +193,11 @@ func resolveEmbyRefreshTargetWithSiblingFallback(target EmbyRefreshTarget, syncP
 
 func resolveSiblingSeasonOrSeries(syncFile *SyncFile, kinds ...MediaServerType) (EmbyRefreshTarget, bool, error) {
 	kind := refreshServerType(kinds...)
-	if syncFile == nil || syncFile.Path == "" || syncFile.SyncPathId == 0 {
+	if syncFile == nil || syncFile.RemoteDirPath == "" || syncFile.SyncPathId == 0 {
 		return EmbyRefreshTarget{MediaServerType: kind}, false, nil
 	}
 	var siblings []SyncFile
-	query := db.Db.Where("sync_path_id = ? AND path = ?", syncFile.SyncPathId, syncFile.Path)
+	query := db.Db.Where("sync_path_id = ? AND remote_dir_path = ?", syncFile.SyncPathId, syncFile.RemoteDirPath)
 	if syncFile.ID > 0 {
 		query = query.Where("id <> ?", syncFile.ID)
 	}
@@ -263,7 +263,7 @@ func findEmbyItemByPath(syncFile *SyncFile, kinds ...MediaServerType) (*embyclie
 		return nil, nil
 	}
 	config, err := ReadMediaLibraryConfigSnapshot(kind)
-	if err != nil || !config.Enabled || config.EmbyUrl == "" || config.EmbyApiKey == "" {
+	if err != nil || !config.Enabled || config.ServerURL == "" || config.APIKey == "" {
 		return nil, err
 	}
 	client := config.Client()
@@ -491,28 +491,28 @@ func resolvedEmbyLibrary(libraryID string, libraryName string, source EmbyLibrar
 	}
 }
 
-func resolveEmbyTargetLibraryRemote(target EmbyRefreshTarget, configs ...*EmbyConfig) EmbyLibraryResolution {
+func resolveEmbyTargetLibraryRemote(target EmbyRefreshTarget, configs ...*MediaServerConfig) EmbyLibraryResolution {
 	return resolveEmbyTargetLibraryRemoteContext(context.Background(), target, configs...)
 }
 
-func resolveEmbyTargetLibraryRemoteContext(ctx context.Context, target EmbyRefreshTarget, configs ...*EmbyConfig) EmbyLibraryResolution {
+func resolveEmbyTargetLibraryRemoteContext(ctx context.Context, target EmbyRefreshTarget, configs ...*MediaServerConfig) EmbyLibraryResolution {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if ctx.Err() != nil {
 		return EmbyLibraryResolution{}
 	}
-	var config *EmbyConfig
+	var config *MediaServerConfig
 	var err error
 	if len(configs) > 0 {
 		config = configs[0]
 	} else {
 		config, err = ReadMediaLibraryConfigSnapshot(refreshTargetServerType(target))
 	}
-	if err != nil || !config.Enabled || target.ItemID == "" || config.EmbyUrl == "" || config.EmbyApiKey == "" {
+	if err != nil || !config.Enabled || target.ItemID == "" || config.ServerURL == "" || config.APIKey == "" {
 		return EmbyLibraryResolution{}
 	}
-	cacheKey := string(config.MediaServerType) + "\x00" + config.EmbyUrl + "\x00" + config.EmbyApiKey + "\x00" + target.ServerID + "\x00" + target.ItemID
+	cacheKey := string(config.MediaServerType) + "\x00" + config.ServerURL + "\x00" + config.APIKey + "\x00" + target.ServerID + "\x00" + target.ItemID
 	if resolution, ok := getCachedEmbyRemoteLibraryResolution(cacheKey); ok {
 		return resolution
 	}
@@ -565,15 +565,15 @@ func getCachedEmbyRemoteLibraryResolution(cacheKey string) (EmbyLibraryResolutio
 	return entry.resolution, true
 }
 
-func resolveEmbyTargetLibraryRemoteUncached(target EmbyRefreshTarget, configs ...*EmbyConfig) EmbyLibraryResolution {
+func resolveEmbyTargetLibraryRemoteUncached(target EmbyRefreshTarget, configs ...*MediaServerConfig) EmbyLibraryResolution {
 	return resolveEmbyTargetLibraryRemoteUncachedContext(context.Background(), target, configs...)
 }
 
-func resolveEmbyTargetLibraryRemoteUncachedContext(ctx context.Context, target EmbyRefreshTarget, configs ...*EmbyConfig) EmbyLibraryResolution {
+func resolveEmbyTargetLibraryRemoteUncachedContext(ctx context.Context, target EmbyRefreshTarget, configs ...*MediaServerConfig) EmbyLibraryResolution {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var config *EmbyConfig
+	var config *MediaServerConfig
 	var err error
 	if len(configs) > 0 {
 		config = configs[0]
@@ -660,7 +660,7 @@ func ResolveMediaLibraryRefreshTargets(syncFile *SyncFile) ([]EmbyRefreshTarget,
 			errs = append(errs, err)
 			continue
 		}
-		if !config.Enabled || config.EnableRefreshLibrary == 0 || config.EmbyUrl == "" || config.EmbyApiKey == "" {
+		if !config.Enabled || !config.RefreshLibraryEnabled || config.ServerURL == "" || config.APIKey == "" {
 			continue
 		}
 		target, err := ResolveMediaLibraryRefreshTarget(kind, syncFile)

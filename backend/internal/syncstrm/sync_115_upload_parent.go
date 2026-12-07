@@ -410,7 +410,7 @@ func (s *SyncStrm) previous115UploadDirectoryID(remotePath string) (string, erro
 	if err := db.Db.WithContext(s.Context).
 		Where("sync_path_id = ? AND account_id = ? AND source_type = ? AND file_type = ?",
 			s.SyncPathId, s.Account.ID, models.SourceType115, v115open.TypeDir).
-		Where("path IN ? AND file_name = ?", parents, filepath.Base(remotePath)).
+		Where("remote_dir_path IN ? AND file_name = ?", parents, filepath.Base(remotePath)).
 		Limit(2).Find(&previous).Error; err != nil {
 		return "", fatalSyncError(fmt.Errorf("查询 115 上传父目录的旧身份：%w", err))
 	}

@@ -269,7 +269,7 @@ func TestScrapeSTRMProtectsOldLocation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		sp, mediaFile, run := setupScrapeSTRMScope(t, false)
 		oldPath := filepath.Join(t.TempDir(), "old.strm")
-		old := models.SyncFile{SyncPathId: sp.ID, SourceType: models.SourceTypeLocal, FileId: mediaFile.Media.VideoFileId, Path: "/old", FileName: "old.mkv", LocalFilePath: oldPath}
+		old := models.SyncFile{SyncPathId: sp.ID, SourceType: models.SourceTypeLocal, FileId: mediaFile.Media.VideoFileId, RemoteDirPath: "/old", FileName: "old.mkv", LocalFilePath: oldPath}
 		if err := db.Db.Create(&old).Error; err != nil {
 			t.Fatal(err)
 		}

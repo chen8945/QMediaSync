@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coocood/freecache"
-
 	"qmediasync/internal/db"
 )
 
@@ -44,7 +42,7 @@ func TestManagerSlotIdentityAndExpiry(t *testing.T) {
 
 func TestManagerSlotSurvivesURLCacheEvictionWithoutExtendingExpiry(t *testing.T) {
 	manager := NewManager()
-	cache := db.CacheGlobal{CacheInstance: freecache.NewCache(1 << 20)}
+	cache := db.NewCache(1 << 20)
 	source := SourceKey{AccountID: 1, UserID: "115-user", PickCode: "original"}
 	slot := Slot{Mode: ModeDirect, UA: "Player A"}
 	other := Slot{Mode: ModeDirect, UA: "Player B"}

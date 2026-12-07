@@ -9,11 +9,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -40,7 +40,7 @@ func testJellyfinSyncPreparationFailure(t *testing.T, conn *gorm.DB, mode, fault
 	db.Db, helpers.AppLogger = conn, &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	t.Cleanup(func() { db.Db, helpers.AppLogger = previousDB, previousLogger; jellyfinSyncRunning.Store(0) })
 	setupSnapshotTestTables(t)
-	if err := conn.Create(&models.EmbyConfig{IsRunning: true, SyncMode: models.EmbySyncModeFull, StartedAt: 123, LastError: "keep Emby state"}).Error; err != nil {
+	if err := conn.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerEmby, IsRunning: true, SyncMode: models.EmbySyncModeFull, StartedAt: 123, LastError: "keep Emby state"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	var broken atomic.Bool
@@ -55,12 +55,12 @@ func testJellyfinSyncPreparationFailure(t *testing.T, conn *gorm.DB, mode, fault
 				}
 				column, value := "selected_libraries", any(`["changed"]`)
 				if fault == "connection" {
-					column, value = "jellyfin_url", "http://127.0.0.1:1/changed"
+					column, value = "server_url", "http://127.0.0.1:1/changed"
 				}
 				if fault == "disabled" {
 					column, value = "enabled", false
 				}
-				if err := conn.Table("jellyfin_config").Where("id > 0").Update(column, value).Error; err != nil {
+				if err := conn.Table("media_server_configs").Where("media_server_type = ?", models.MediaServerJellyfin).Update(column, value).Error; err != nil {
 					t.Error(err)
 				}
 			}
@@ -78,11 +78,11 @@ func testJellyfinSyncPreparationFailure(t *testing.T, conn *gorm.DB, mode, fault
 		}
 	}))
 	t.Cleanup(server.Close)
-	config := models.JellyfinConfig{MediaServerType: models.MediaServerJellyfin, Enabled: true, SyncEnabled: 1, EmbyUrl: server.URL, EmbyApiKey: "fixture", SyncAllLibraries: 0, SelectedLibraries: `["` + jellyfinLibrary + `"]`, LastSavedCursorAt: 100, LastFullSyncAt: 50}
+	config := models.MediaServerConfig{MediaServerType: models.MediaServerJellyfin, Enabled: true, SyncEnabled: true, ServerURL: server.URL, APIKey: "fixture", SyncAllLibraries: false, SelectedLibraries: `["` + jellyfinLibrary + `"]`, LastSavedCursorAt: 100, LastFullSyncAt: 50}
 	if err := conn.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Model(&config).Update("sync_all_libraries", 0).Error; err != nil {
+	if err := conn.Model(&config).Update("sync_all_libraries", false).Error; err != nil {
 		t.Fatal(err)
 	}
 	run := func() error {
@@ -101,25 +101,25 @@ func testJellyfinSyncPreparationFailure(t *testing.T, conn *gorm.DB, mode, fault
 	if err := run(); err == nil {
 		t.Fatal("preparation fault unexpectedly succeeded")
 	}
-	var emby models.EmbyConfig
-	var jellyfin models.JellyfinConfig
-	if err := conn.First(&emby).Error; err != nil {
+	var emby models.MediaServerConfig
+	var jellyfin models.MediaServerConfig
+	if err := conn.Where("media_server_type = ?", models.MediaServerEmby).First(&emby).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.First(&jellyfin).Error; err != nil {
+	if err := conn.Where("media_server_type = ?", models.MediaServerJellyfin).First(&jellyfin).Error; err != nil {
 		t.Fatal(err)
 	}
 	if !emby.IsRunning || emby.SyncMode != models.EmbySyncModeFull || emby.StartedAt != 123 || emby.LastError != "keep Emby state" || jellyfin.IsRunning || jellyfin.SyncMode != models.EmbySyncModeIdle || jellyfin.LastError == "" || jellyfin.LastSavedCursorAt != 100 || jellyfin.LastFullSyncAt != 50 {
 		t.Fatalf("wrong runtime finalized: Emby=%+v Jellyfin=%+v", emby, jellyfin)
 	}
 	broken.Store(false)
-	if err := conn.Table("jellyfin_config").Where("id = ?", config.ID).Updates(map[string]any{"selected_libraries": `["` + jellyfinLibrary + `"]`, "jellyfin_url": server.URL, "enabled": true}).Error; err != nil {
+	if err := conn.Table("media_server_configs").Where("id = ?", config.ID).Updates(map[string]any{"selected_libraries": `["` + jellyfinLibrary + `"]`, "server_url": server.URL, "enabled": true}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := run(); err != nil {
 		t.Fatalf("sync did not recover: %v", err)
 	}
-	if err := conn.First(&jellyfin).Error; err != nil {
+	if err := conn.Where("media_server_type = ?", models.MediaServerJellyfin).First(&jellyfin).Error; err != nil {
 		t.Fatal(err)
 	}
 	if jellyfin.IsRunning || jellyfin.LastError != "" {

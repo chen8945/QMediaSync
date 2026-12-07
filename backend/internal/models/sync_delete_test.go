@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"qmediasync/internal/db"
-	"qmediasync/internal/helpers"
-
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
+	"qmediasync/internal/helpers"
 )
 
 func setupSyncDeleteTestDB(t *testing.T) {
@@ -117,27 +117,53 @@ func TestDeleteTemporarySyncRecordById允许删除待处理记录(t *testing.T) 
 	}
 }
 
-func TestClearExpiredSyncRecords清理过期待处理记录(t *testing.T) {
+func TestClearExpiredSyncRecords仅清理过期终态记录并保留运行中记录(t *testing.T) {
 	setupSyncDeleteTestDB(t)
-	expired := &Sync{
-		CreatedAt:  time.Now().AddDate(0, 0, -8).Unix(),
-		SyncPathId: 1,
-		Status:     SyncStatusPending,
-		LocalPath:  "/local",
-		RemotePath: "/remote",
-	}
-	if err := db.Db.Create(expired).Error; err != nil {
-		t.Fatalf("创建过期同步记录失败: %v", err)
+	expiredAt := time.Now().AddDate(0, 0, -8).Unix()
+	recentAt := time.Now().AddDate(0, 0, -2).Unix()
+
+	expiredPending := &Sync{BaseModel: BaseModel{CreatedAt: expiredAt}, SyncPathId: 1, Status: SyncStatusPending, LocalPath: "/local", RemotePath: "/remote/pending"}
+	expiredInProgress := &Sync{BaseModel: BaseModel{CreatedAt: expiredAt}, SyncPathId: 1, Status: SyncStatusInProgress, LocalPath: "/local", RemotePath: "/remote/in-progress"}
+	expiredCompleted := &Sync{BaseModel: BaseModel{CreatedAt: expiredAt}, SyncPathId: 1, Status: SyncStatusCompleted, LocalPath: "/local", RemotePath: "/remote/completed"}
+	expiredFailed := &Sync{BaseModel: BaseModel{CreatedAt: expiredAt}, SyncPathId: 1, Status: SyncStatusFailed, LocalPath: "/local", RemotePath: "/remote/failed"}
+	expiredCancelled := &Sync{BaseModel: BaseModel{CreatedAt: expiredAt}, SyncPathId: 1, Status: SyncStatusCancelled, LocalPath: "/local", RemotePath: "/remote/cancelled"}
+	recentCompleted := &Sync{BaseModel: BaseModel{CreatedAt: recentAt}, SyncPathId: 1, Status: SyncStatusCompleted, LocalPath: "/local", RemotePath: "/remote/recent"}
+
+	for _, record := range []*Sync{
+		expiredPending,
+		expiredInProgress,
+		expiredCompleted,
+		expiredFailed,
+		expiredCancelled,
+		recentCompleted,
+	} {
+		if err := db.Db.Create(record).Error; err != nil {
+			t.Fatalf("创建同步记录失败: %v", err)
+		}
 	}
 
 	ClearExpiredSyncRecords(7)
 
-	var count int64
-	if err := db.Db.Model(&Sync{}).Where("id = ?", expired.ID).Count(&count).Error; err != nil {
-		t.Fatalf("统计同步记录失败: %v", err)
+	var remaining []Sync
+	if err := db.Db.Order("id ASC").Find(&remaining).Error; err != nil {
+		t.Fatalf("查询剩余同步记录失败: %v", err)
 	}
-	if count != 0 {
-		t.Fatalf("过期待处理同步记录未清理，count = %d", count)
+	gotIDs := make(map[uint]bool, len(remaining))
+	for _, record := range remaining {
+		gotIDs[record.ID] = true
+	}
+	for _, kept := range []*Sync{expiredPending, expiredInProgress, recentCompleted} {
+		if !gotIDs[kept.ID] {
+			t.Fatalf("期望保留同步记录 ID=%d (status=%d)，实际已被误删", kept.ID, kept.Status)
+		}
+	}
+	for _, deleted := range []*Sync{expiredCompleted, expiredFailed, expiredCancelled} {
+		if gotIDs[deleted.ID] {
+			t.Fatalf("期望清理过期终态同步记录 ID=%d (status=%d)，实际仍存在", deleted.ID, deleted.Status)
+		}
+	}
+	if len(remaining) != 3 {
+		t.Fatalf("剩余同步记录数量 = %d，期望 3", len(remaining))
 	}
 }
 

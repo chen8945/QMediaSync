@@ -17,19 +17,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+
 	"qmediasync/internal/backup"
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/controllers"
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/emby302/web/webport"
 	"qmediasync/internal/fnosproxy"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	v115open "qmediasync/internal/v115/openapi"
-
-	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 type fnosRestoreItem struct {
@@ -178,6 +179,7 @@ func TestFnosPlaybackRestoreAdmission(t *testing.T) {
 
 func setupFnosStartupTest(t *testing.T) {
 	t.Helper()
+	configruntime.Reset()
 	previousDB, previousConfig, previousLogger, previousRoot := db.Db, helpers.GlobalConfig, helpers.AppLogger, helpers.RootDir
 	conn, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "fnos.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
@@ -198,6 +200,7 @@ func setupFnosStartupTest(t *testing.T) {
 			t.Error(err)
 		}
 		db.Db, helpers.GlobalConfig, helpers.AppLogger, helpers.RootDir = previousDB, previousConfig, previousLogger, previousRoot
+		configruntime.Reset()
 	})
 }
 
@@ -366,7 +369,7 @@ func TestFnosProxyTrustedRootsAndAccountScopedCandidates(t *testing.T) {
 			t.Fatal(err)
 		}
 		file := models.SyncFile{AccountId: account.ID, SyncPathId: path.ID, SourceType: models.SourceType115,
-			PickCode: "same-code", FileId: account.UserId, IsVideo: true,
+			V115PickCode: "same-code", FileId: account.UserId, IsVideo: true,
 			LocalFilePath: filepath.Join(path.GetFullLocalPath(), account.UserId+".strm")}
 		if err := db.Db.Create(&file).Error; err != nil {
 			t.Fatal(err)
@@ -394,5 +397,41 @@ func TestFnosProxyTrustedRootsAndAccountScopedCandidates(t *testing.T) {
 	cancel()
 	if _, err := fnosOutputRoots(ctx); err == nil {
 		t.Fatal("canceled request still read output roots")
+	}
+}
+
+func TestFnosIdentityCandidatesBaiduPanUsesRemoteObjectID(t *testing.T) {
+	setupFnosStartupTest(t)
+	if err := db.Db.AutoMigrate(&models.Settings{}, &models.SyncPath{}, &models.SyncFile{}, &models.Account{}, &models.ScrapePath{}); err != nil {
+		t.Fatal(err)
+	}
+	settings := models.Settings{SettingStrm: models.SettingStrm{StrmBaseUrl: "http://private-qms:12333"}}
+	if err := db.Db.Create(&settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	previous := models.SettingsGlobal
+	models.SettingsGlobal = &settings
+	t.Cleanup(func() { models.SettingsGlobal = previous })
+	root := t.TempDir()
+	account := models.Account{SourceType: models.SourceTypeBaiduPan, UserId: "bd-owner"}
+	if err := db.Db.Create(&account).Error; err != nil {
+		t.Fatal(err)
+	}
+	path := models.SyncPath{LocalPath: root, RemotePath: "Movies", SourceType: models.SourceTypeBaiduPan, AccountId: account.ID, BaseCid: "bd-root"}
+	if err := db.Db.Create(&path).Error; err != nil {
+		t.Fatal(err)
+	}
+	file := models.SyncFile{
+		AccountId: account.ID, SyncPathId: path.ID, SourceType: models.SourceTypeBaiduPan,
+		RemoteObjectId: "987654321", FileId: "987654321", IsVideo: true,
+		LocalFilePath: filepath.Join(path.GetFullLocalPath(), "baidu-movie.strm"),
+	}
+	if err := db.Db.Create(&file).Error; err != nil {
+		t.Fatal(err)
+	}
+	source := fnosproxy.Source{URL: settings.StrmBaseUrl + "/baidupan/url/movie.mkv?userid=bd-owner&pickcode=987654321"}
+	candidates, err := fnosIdentityCandidates(t.Context(), source)
+	if err != nil || len(candidates) != 1 || candidates[0].Path != file.LocalFilePath {
+		t.Fatalf("baidupan candidate lookup via remote_object_id failed: %+v err=%v", candidates, err)
 	}
 }

@@ -39,6 +39,10 @@ type EmbyIndexState struct {
 	Revision        int64           `json:"revision"`
 }
 
+func (*EmbyIndexState) TableName() string {
+	return "media_server_index_states"
+}
+
 // EmbyItemState 的代际不依赖普通 UpdatedAt；清理当前索引不会删除此记录。
 type EmbyItemState struct {
 	BaseModel
@@ -46,10 +50,14 @@ type EmbyItemState struct {
 	ServerID        string          `json:"server_id" gorm:"uniqueIndex:idx_emby_item_state,priority:1"`
 	ItemID          string          `json:"item_id" gorm:"uniqueIndex:idx_emby_item_state,priority:2"`
 	Generation      int64           `json:"generation"`
-	SnapshotID      uint            `json:"snapshot_id"`
+	SnapshotID      uint            `json:"snapshot_id" gorm:"column:evidence_id;index"`
 	IdentityKey     string          `json:"identity_key"`
 	Deleted         bool            `json:"deleted"`
 	Revision        int64           `json:"revision"`
+}
+
+func (*EmbyItemState) TableName() string {
+	return "media_server_item_states"
 }
 
 // EmbyItemEvidence 保存不可变身份与成员证据，不能随全量索引清理删除。
@@ -67,6 +75,10 @@ type EmbyItemEvidence struct {
 	SourcesJSON     string          `json:"sources_json" gorm:"type:text"`
 	FilesJSON       string          `json:"files_json" gorm:"type:text"`
 	SidecarsJSON    string          `json:"sidecars_json" gorm:"type:text"`
+}
+
+func (*EmbyItemEvidence) TableName() string {
+	return "media_server_item_evidences"
 }
 
 // EmbyFrozenFile 是不含凭据的物理文件证据。Reason 非空的证据不能直接用于删除。
@@ -122,7 +134,7 @@ type EmbyItemSnapshot struct {
 	MediaDirectories       []EmbyMediaDirectory
 	DirectoryScopes        []EmbyDirectoryScope
 	cleanupFiles           []EmbyFrozenFile
-	pathConfig             *EmbyConfig
+	pathConfig             *MediaServerConfig
 	frozenSources          []EmbySnapshotSource
 	evidenceItem           *EmbyMediaItem
 	preparedSTRMReferences map[int]embyPreparedSTRMReference
@@ -139,24 +151,49 @@ type EmbyIndexToken struct {
 }
 
 // EmbyServerConfigIdentity 独立标识服务连接，不含同步选库，不能把同步范围当作删除白名单。
-func EmbyServerConfigIdentity(config *EmbyConfig) string {
+func EmbyServerConfigIdentity(config *MediaServerConfig) string {
 	if config == nil {
 		return ""
 	}
-	return embyDigest([]any{config.ID, strings.TrimRight(config.EmbyUrl, "/"), config.EmbyApiKey})
+	return embyDigest([]any{config.ID, strings.TrimRight(config.ServerURL, "/"), config.APIKey})
+}
+
+// MediaServerConfigIdentity 是 EmbyServerConfigIdentity 的语义别名。
+func MediaServerConfigIdentity(config *MediaServerConfig) string {
+	return EmbyServerConfigIdentity(config)
 }
 
 // EmbyConfigIdentity 绑定配置行、服务地址与服务授权；不保存明文凭据。
-func EmbyConfigIdentity(config *EmbyConfig) string {
+func EmbyConfigIdentity(config *MediaServerConfig) string {
 	if config == nil {
 		return ""
 	}
+	return computeEmbyConfigIdentity(
+		EmbyServerConfigIdentity(config),
+		boolToInt(config.SyncEnabled),
+		boolToInt(config.SyncAllLibraries),
+		config.SelectedLibraries,
+		config.PathMappings,
+	)
+}
+
+// LegacyV74EmbyServerConfigIdentity 按 v74 规则计算旧服务连接身份摘要，供 74→75 迁移与旧备份恢复重算键。
+func LegacyV74EmbyServerConfigIdentity(id uint, url, apiKey string) string {
+	return embyDigest([]any{id, strings.TrimRight(url, "/"), apiKey})
+}
+
+// LegacyV74EmbyConfigIdentity 按 v74 规则计算旧配置范围身份摘要，供 74→75 迁移与旧备份恢复重算键。
+func LegacyV74EmbyConfigIdentity(id uint, url, apiKey string, syncEnabled, syncAllLibraries int, selectedLibraries string, pathMappings []EmbyPathMapping) string {
+	return computeEmbyConfigIdentity(LegacyV74EmbyServerConfigIdentity(id, url, apiKey), syncEnabled, syncAllLibraries, selectedLibraries, pathMappings)
+}
+
+func computeEmbyConfigIdentity(serverConfigKey string, syncEnabled, syncAllLibraries int, selectedLibraries string, pathMappings []EmbyPathMapping) string {
 	selected := ""
-	if config.SyncAllLibraries == 0 {
+	if syncAllLibraries == 0 {
 		libraries := []string{}
-		if config.SelectedLibraries != "" {
-			if err := json.Unmarshal([]byte(config.SelectedLibraries), &libraries); err != nil {
-				selected = config.SelectedLibraries
+		if selectedLibraries != "" {
+			if err := json.Unmarshal([]byte(selectedLibraries), &libraries); err != nil {
+				selected = selectedLibraries
 			}
 		}
 		if selected == "" {
@@ -164,11 +201,11 @@ func EmbyConfigIdentity(config *EmbyConfig) string {
 			selected = embyJSON(slices.Compact(libraries))
 		}
 	}
-	values := []any{EmbyServerConfigIdentity(config), config.SyncEnabled, config.SyncAllLibraries, selected}
-	if len(config.PathMappings) != 0 {
-		mappings, err := NormalizeEmbyPathMappings(config.PathMappings)
+	values := []any{serverConfigKey, syncEnabled, syncAllLibraries, selected}
+	if len(pathMappings) != 0 {
+		mappings, err := NormalizeEmbyPathMappings(pathMappings)
 		if err != nil {
-			return embyDigest(append(values, config.PathMappings))
+			return embyDigest(append(values, pathMappings))
 		}
 		slices.SortFunc(mappings, func(a, b EmbyPathMapping) int { return strings.Compare(a.EmbyRoot, b.EmbyRoot) })
 		values = append(values, mappings)
@@ -177,17 +214,17 @@ func EmbyConfigIdentity(config *EmbyConfig) string {
 }
 
 // ReadEmbyConfigSnapshot 读取独立配置值，不改写供旧调用方使用的全局缓存。
-func ReadEmbyConfigSnapshot() (*EmbyConfig, error) {
+func ReadEmbyConfigSnapshot() (*MediaServerConfig, error) {
 	return ReadMediaLibraryConfigSnapshot(MediaServerEmby)
 }
 
 // BeginEmbyIndexRead 必须在读取条目或第一页之前调用；服务器 ID 必须来自实际服务。
-func BeginEmbyIndexRead(serverID string, config *EmbyConfig) (token EmbyIndexToken, err error) {
+func BeginEmbyIndexRead(serverID string, config *MediaServerConfig) (token EmbyIndexToken, err error) {
 	return BeginEmbyIndexReadContext(context.Background(), serverID, config)
 }
 
 // BeginEmbyIndexReadContext 支持取消上下文地冻结索引读取版本。
-func BeginEmbyIndexReadContext(ctx context.Context, serverID string, config *EmbyConfig) (token EmbyIndexToken, err error) {
+func BeginEmbyIndexReadContext(ctx context.Context, serverID string, config *MediaServerConfig) (token EmbyIndexToken, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -217,7 +254,7 @@ func BeginEmbyIndexReadContext(ctx context.Context, serverID string, config *Emb
 		if state.ServerID != serverID || state.ConfigKey != key {
 			resetCursor = state.ServerID != ""
 			if resetCursor {
-				if err := tx.Table(mediaLibraryConfigTable(config.MediaServerType)).Where("id = ?", config.ID).Updates(map[string]any{"last_saved_cursor_at": 0, "last_full_sync_at": 0, "last_incremental_sync_at": 0, "last_sync_time": 0, "last_success_sync_mode": ""}).Error; err != nil {
+				if err := tx.Model(&MediaServerConfig{}).Where("id = ? AND media_server_type = ?", config.ID, config.MediaServerType).Updates(map[string]any{"last_saved_cursor_at": 0, "last_full_sync_at": 0, "last_incremental_sync_at": 0, "last_synced_at": 0, "last_success_sync_mode": ""}).Error; err != nil {
 					return err
 				}
 			}
@@ -238,7 +275,7 @@ func BeginEmbyIndexReadContext(ctx context.Context, serverID string, config *Emb
 		return EmbyIndexToken{MediaServerType: config.MediaServerType}, err
 	}
 	if err == nil && resetCursor {
-		config.LastSavedCursorAt, config.LastFullSyncAt, config.LastIncrementalSyncAt, config.LastSyncTime = 0, 0, 0, 0
+		config.LastSavedCursorAt, config.LastFullSyncAt, config.LastIncrementalSyncAt, config.LastSyncedAt = 0, 0, 0, 0
 		config.LastSuccessSyncMode = ""
 	}
 	return token, err
@@ -280,7 +317,7 @@ func checkEmbyConfig(tx *gorm.DB, kind MediaServerType, key string) error {
 	if err != nil {
 		return err
 	}
-	if !config.Enabled || config.SyncEnabled != 1 || EmbyConfigIdentity(config) != key {
+	if !config.Enabled || !config.SyncEnabled || EmbyConfigIdentity(config) != key {
 		return ErrEmbySnapshotStale
 	}
 	return nil
@@ -512,10 +549,10 @@ func detachEmbyMembership(tx *gorm.DB, token EmbyIndexToken, member EmbyMediaIte
 	if err := tx.Model(&EmbyMediaItem{}).Where("id = ?", member.ID).Updates(map[string]any{field: "", "snapshot_id": evidence.ID}).Error; err != nil {
 		return err
 	}
-	if err := tx.Model(&EmbyMediaSyncFile{}).Where("media_server_type = ? AND emby_item_id = ? AND snapshot_id = ?", token.MediaServerType, member.ItemId, member.SnapshotID).Update("snapshot_id", evidence.ID).Error; err != nil {
+	if err := tx.Model(&EmbyMediaSyncFile{}).Where("media_server_type = ? AND item_id = ? AND snapshot_id = ?", token.MediaServerType, member.ItemId, member.SnapshotID).Update("snapshot_id", evidence.ID).Error; err != nil {
 		return err
 	}
-	if err := tx.Model(&state).Updates(map[string]any{"snapshot_id": evidence.ID, "revision": token.Revision}).Error; err != nil {
+	if err := tx.Model(&state).Updates(map[string]any{"evidence_id": evidence.ID, "revision": token.Revision}).Error; err != nil {
 		return err
 	}
 	state.SnapshotID = evidence.ID
@@ -574,7 +611,7 @@ func applyEmbySnapshot(tx *gorm.DB, token EmbyIndexToken, snapshot *EmbyItemSnap
 			return err
 		}
 	} else if previousState.Generation != state.Generation || previousState.SnapshotID != state.SnapshotID || previousState.IdentityKey != state.IdentityKey || previousState.Revision != state.Revision || previousState.Deleted != state.Deleted {
-		if err := tx.Model(&state).Select("generation", "snapshot_id", "identity_key", "revision", "deleted").Updates(&state).Error; err != nil {
+		if err := tx.Model(&state).Select("generation", "evidence_id", "identity_key", "revision", "deleted").Updates(&state).Error; err != nil {
 			return err
 		}
 	}
@@ -585,7 +622,7 @@ func applyEmbySnapshot(tx *gorm.DB, token EmbyIndexToken, snapshot *EmbyItemSnap
 func buildEmbySnapshotEvidence(tx *gorm.DB, token EmbyIndexToken, snapshot *EmbyItemSnapshot, state *EmbyItemState) (EmbyItemEvidence, []EmbyFrozenFile, error) {
 	item := &snapshot.Item
 	cache := embyApplyCacheFrom(tx)
-	var config *EmbyConfig
+	var config *MediaServerConfig
 	if cache != nil {
 		config = cache.config
 	} else {
@@ -700,10 +737,18 @@ func resolveEmbySnapshotFiles(tx *gorm.DB, snapshot EmbyItemSnapshot) ([]EmbyFro
 	config := snapshot.pathConfig
 	loadReference := func() (EmbySTRMReference, error) {
 		if config == nil {
-			config = &EmbyConfig{}
-			if err := tx.First(config).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			kind := snapshot.Item.MediaServerType
+			if kind == "" {
+				kind = MediaServerEmby
+			}
+			loaded, err := readMediaLibraryConfigTx(tx, kind)
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return EmbySTRMReference{}, err
 			}
+			if loaded == nil {
+				loaded = &MediaServerConfig{MediaServerType: kind}
+			}
+			config = loaded
 		}
 		return ResolveEmbySTRMReference(config, snapshot.Item.Path), nil
 	}
@@ -712,13 +757,51 @@ func resolveEmbySnapshotFiles(tx *gorm.DB, snapshot EmbyItemSnapshot) ([]EmbyFro
 			return nil, ErrEmbyIdentityAmbiguous
 		}
 		var candidates []SyncFile
-		query := tx.Model(&SyncFile{})
-		if source.PickCode != "" {
-			query = query.Where("pick_code = ?", source.PickCode)
-			// 明确的账号声明可以消除同码跨账号歧义；未知路由仍保留旧版唯一绑定。
-			if sourceType, userID, _, recognized := embySourceAccountHint(source); recognized {
-				accounts := tx.Model(&Account{}).Select("id").Where("source_type = ? AND user_id = ?", sourceType, userID)
-				query = query.Where("source_type = ? AND account_id IN (?)", sourceType, accounts)
+		cache := embyApplyCacheFrom(tx)
+		sourceType, userID, _, recognized := embySourceAccountHint(source)
+		isOpenListURL := !recognized && strings.Contains(source.Path, "/d/")
+		if isOpenListURL {
+			// OpenList 的签名会变化且不再占用 v115_pick_code，已确定账号后复用稳定路径账本。
+			resolved, err := resolveEmbySourceIdentity(tx, source)
+			if err != nil {
+				return nil, err
+			}
+			if resolved.SourceType == SourceTypeOpenList && resolved.AccountID != 0 && resolved.ObjectID != "" {
+				query := tx.Model(&SyncFile{}).Where("source_type = ? AND account_id = ? AND file_id = ?", resolved.SourceType, resolved.AccountID, resolved.ObjectID)
+				candidates, err = embyApplyFileCandidates(tx, "source:"+embyJSON(source), query.Order("id"))
+				if err != nil {
+					return nil, err
+				}
+			}
+		} else if source.PickCode != "" {
+			if cache != nil {
+				cache.pickUses[source.PickCode]++
+				candidates = append([]SyncFile(nil), cache.picks[source.PickCode]...)
+				if recognized {
+					candidates = slices.DeleteFunc(candidates, func(candidate SyncFile) bool {
+						account := cache.accounts[candidate.AccountId]
+						return candidate.SourceType != sourceType || account.SourceType != sourceType || account.UserId != userID
+					})
+				}
+			} else {
+				query := tx.Model(&SyncFile{})
+				if recognized {
+					// 明确的账号声明可以消除同码跨账号歧义；未知路由仍保留旧版唯一绑定。
+					accounts := tx.Model(&Account{}).Select("id").Where("source_type = ? AND provider_user_id = ?", sourceType, userID)
+					switch sourceType {
+					case SourceTypeBaiduPan:
+						query = query.Where("source_type = ? AND remote_object_id = ? AND account_id IN (?)", SourceTypeBaiduPan, source.PickCode, accounts)
+					default:
+						query = query.Where("source_type = ? AND v115_pick_code = ? AND account_id IN (?)", sourceType, source.PickCode, accounts)
+					}
+				} else {
+					query = query.Where("(source_type = ? AND v115_pick_code = ?) OR (source_type = ? AND remote_object_id = ?)", SourceType115, source.PickCode, SourceTypeBaiduPan, source.PickCode)
+				}
+				var err error
+				candidates, err = embyApplyFileCandidates(tx, "source:"+embyJSON(source), query.Order("id"))
+				if err != nil {
+					return nil, err
+				}
 			}
 		} else {
 			resolved, err := resolveEmbySourceIdentity(tx, source)
@@ -728,38 +811,13 @@ func resolveEmbySnapshotFiles(tx *gorm.DB, snapshot EmbyItemSnapshot) ([]EmbyFro
 			if resolved.ObjectKind != "local_path" && (resolved.ObjectKind != "openlist_path" || resolved.AccountID == 0) {
 				continue
 			}
-			query = query.Where("source_type = ? AND file_id = ?", resolved.SourceType, resolved.ObjectID)
+			query := tx.Model(&SyncFile{}).Where("source_type = ? AND file_id = ?", resolved.SourceType, resolved.ObjectID)
 			if resolved.AccountID != 0 {
 				query = query.Where("account_id = ?", resolved.AccountID)
 			}
-		}
-		cache := embyApplyCacheFrom(tx)
-		if cache != nil && source.PickCode != "" {
-			cache.pickUses[source.PickCode]++
-			candidates = append([]SyncFile(nil), cache.picks[source.PickCode]...)
-			if sourceType, userID, _, recognized := embySourceAccountHint(source); recognized {
-				candidates = slices.DeleteFunc(candidates, func(candidate SyncFile) bool {
-					account := cache.accounts[candidate.AccountId]
-					return candidate.SourceType != sourceType || account.SourceType != sourceType || account.UserId != userID
-				})
-			}
-		} else {
-			var err error
 			candidates, err = embyApplyFileCandidates(tx, "source:"+embyJSON(source), query.Order("id"))
 			if err != nil {
 				return nil, err
-			}
-		}
-		if len(candidates) == 0 && strings.Contains(source.Path, "/d/") {
-			// OpenList 的签名会变化，已确定账号后复用稳定路径账本，不以旧签名失配否决绑定。
-			resolved, err := resolveEmbySourceIdentity(tx, source)
-			if err != nil {
-				return nil, err
-			}
-			if resolved.SourceType == SourceTypeOpenList && resolved.AccountID != 0 && resolved.ObjectID != "" {
-				if err := tx.Where("source_type = ? AND account_id = ? AND file_id = ?", resolved.SourceType, resolved.AccountID, resolved.ObjectID).Find(&candidates).Error; err != nil {
-					return nil, err
-				}
 			}
 		}
 		if len(candidates) > 1 {
@@ -814,27 +872,62 @@ func resolveEmbySnapshotFiles(tx *gorm.DB, snapshot EmbyItemSnapshot) ([]EmbyFro
 	return files, nil
 }
 
-func freezeEmbyFile(tx *gorm.DB, file SyncFile, sourceID, itemPath string, configs ...*EmbyConfig) (EmbyFrozenFile, error) {
-	frozen := EmbyFrozenFile{
+// syncFileLookupKey 返回 SyncFile 在媒体服务器关联和历史证据中的兼容查找键：
+// 115 使用 v115_pick_code，百度网盘使用 remote_object_id (fs_id)，其他来源为空。
+func syncFileLookupKey(file SyncFile) string {
+	switch file.SourceType {
+	case SourceType115:
+		return file.V115PickCode
+	case SourceTypeBaiduPan:
+		return file.RemoteObjectId
+	default:
+		return ""
+	}
+}
+
+// syncFileFrozenHashes 将 v75 SyncFile 拆位后的对象 ID 与哈希映射回 EmbyFrozenFile 兼容字段。
+func syncFileFrozenHashes(file SyncFile) (sha1, openlistObjectID, openlistSHA1, openlistMD5 string) {
+	switch file.SourceType {
+	case SourceTypeOpenList:
+		return "", file.RemoteObjectId, file.ContentSHA1, file.ContentMD5
+	case SourceTypeBaiduPan:
+		hash := file.ContentMD5
+		if hash == "" {
+			hash = file.ContentSHA1
+		}
+		return hash, "", "", ""
+	default:
+		return file.ContentSHA1, "", "", ""
+	}
+}
+
+func embyFrozenFileFromSyncFile(file SyncFile, accountIdentity, sourceID string) EmbyFrozenFile {
+	sha1, openlistObjectID, openlistSHA1, openlistMD5 := syncFileFrozenHashes(file)
+	return EmbyFrozenFile{
 		SyncFileID:       file.ID,
 		SyncPathID:       file.SyncPathId,
 		SourceType:       file.SourceType,
 		AccountID:        file.AccountId,
+		AccountIdentity:  accountIdentity,
 		FileID:           file.FileId,
 		ParentID:         file.ParentId,
 		FileName:         file.FileName,
-		Path:             file.Path,
+		Path:             file.RemoteDirPath,
 		LocalFilePath:    file.LocalFilePath,
-		PickCode:         sanitizeEmbyEvidencePath(file.PickCode),
-		OpenlistObjectID: file.OpenlistObjectId,
-		OpenlistSHA1:     file.OpenlistSHA1,
-		OpenlistMD5:      file.OpenlistMD5,
-		SHA1:             file.Sha1,
+		PickCode:         sanitizeEmbyEvidencePath(syncFileLookupKey(file)),
+		OpenlistObjectID: openlistObjectID,
+		OpenlistSHA1:     openlistSHA1,
+		OpenlistMD5:      openlistMD5,
+		SHA1:             sha1,
 		FileSize:         file.FileSize,
-		MTime:            file.MTime,
+		MTime:            file.ModifiedAt,
 		FileCreatedAt:    file.CreatedAt,
 		SourceID:         sourceID,
 	}
+}
+
+func freezeEmbyFile(tx *gorm.DB, file SyncFile, sourceID, itemPath string, configs ...*MediaServerConfig) (EmbyFrozenFile, error) {
+	frozen := embyFrozenFileFromSyncFile(file, "", sourceID)
 	root, rootErr := loadEmbyApplyRoot(tx, file.SyncPathId)
 	if err := rootErr; errors.Is(err, gorm.ErrRecordNotFound) {
 		frozen.Reason = "missing_sync_root"
@@ -843,7 +936,7 @@ func freezeEmbyFile(tx *gorm.DB, file SyncFile, sourceID, itemPath string, confi
 		return frozen, err
 	}
 	frozen.LocalRoot, frozen.RemoteRoot, frozen.RootFileID = root.GetFullLocalPath(), root.RemotePath, root.BaseCid
-	if root.AccountId != file.AccountId || root.SourceType != file.SourceType || !embyPathWithin(frozen.LocalRoot, file.LocalFilePath) || !embyRemotePathWithin(file.SourceType, root.RemotePath, file.Path) {
+	if root.AccountId != file.AccountId || root.SourceType != file.SourceType || !embyPathWithin(frozen.LocalRoot, file.LocalFilePath) || !embyRemotePathWithin(file.SourceType, root.RemotePath, file.RemoteDirPath) {
 		frozen.Reason = "sync_scope_mismatch"
 	}
 	if itemPath == "" {
@@ -863,19 +956,23 @@ func freezeEmbyFile(tx *gorm.DB, file SyncFile, sourceID, itemPath string, confi
 	if file.FileId == "" {
 		frozen.Reason = "missing_file_identity"
 	}
-	if file.Sha1 == "" && file.OpenlistSHA1 == "" && file.OpenlistMD5 == "" && file.MTime == 0 {
+	if file.ContentSHA1 == "" && file.ContentMD5 == "" && file.ModifiedAt == 0 {
 		frozen.Reason = "missing_file_generation"
 	}
-	var config *EmbyConfig
+	var config *MediaServerConfig
 	if len(configs) != 0 {
 		config = configs[0]
 	}
 	if itemPath != "" && (itemPath != file.LocalFilePath || config != nil) {
 		if config == nil {
-			config = &EmbyConfig{}
-			if err := tx.First(config).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			loaded, err := readMediaLibraryConfigTx(tx, MediaServerEmby)
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return frozen, err
 			}
+			if loaded == nil {
+				loaded = &MediaServerConfig{MediaServerType: MediaServerEmby}
+			}
+			config = loaded
 		}
 		reference := ResolveEmbySTRMReference(config, itemPath)
 		if reference.LocalRoot == "" && reference.Reason == "" && itemPath != file.LocalFilePath && frozen.Reason == "" {
@@ -984,9 +1081,9 @@ func upsertEmbyMediaItem(tx *gorm.DB, item *EmbyMediaItem) error {
 		"production_year",
 		"premiere_date",
 		"date_created",
-		"date_created_time",
+		"item_created_at",
 		"date_modified",
-		"date_modified_time",
+		"item_modified_at",
 		"is_folder",
 		"last_seen_at",
 		"part_count",
@@ -1034,7 +1131,7 @@ func CleanupEmbyLibrarySnapshotContext(ctx context.Context, token EmbyIndexToken
 		}
 		for batch := range slices.Chunk(ids, batchSize) {
 			items := tx.Model(&EmbyMediaItem{}).Select("item_id").Where("id IN ?", batch)
-			if err := tx.Where("media_server_type = ? AND emby_item_id IN (?)", token.MediaServerType, items).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
+			if err := tx.Where("media_server_type = ? AND item_id IN (?)", token.MediaServerType, items).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
 				return err
 			}
 			if err := tx.Where("id IN ?", batch).Delete(&EmbyMediaItem{}).Error; err != nil {
@@ -1115,7 +1212,7 @@ func FinishEmbyIndexSyncRun(token EmbyIndexToken, mode string, processed, finish
 		if runErr != nil {
 			updates["last_error"] = redactEmbySnapshotError(runErr.Error())
 		} else {
-			updates["last_sync_time"] = finishedAt
+			updates["last_synced_at"] = finishedAt
 			updates["last_success_sync_mode"] = mode
 			switch mode {
 			case EmbySyncModeFull:
@@ -1127,7 +1224,7 @@ func FinishEmbyIndexSyncRun(token EmbyIndexToken, mode string, processed, finish
 				updates["last_saved_cursor_at"] = gorm.Expr("CASE WHEN COALESCE(last_saved_cursor_at, 0) < ? THEN ? ELSE last_saved_cursor_at END", cursorAt, cursorAt)
 			}
 		}
-		return tx.Table(mediaLibraryConfigTable(token.MediaServerType)).Where("id > 0").Updates(updates).Error
+		return tx.Model(&MediaServerConfig{}).Where("media_server_type = ?", token.MediaServerType).Updates(updates).Error
 	})
 	return errors.Join(validationErr, err)
 }

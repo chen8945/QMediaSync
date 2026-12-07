@@ -135,11 +135,11 @@ func loadEmbyLocalDirectoryView(tx *gorm.DB, kind MediaServerType, serverID stri
 	// 百度账本的父 ID 是路径，先建立所有目录 fsid 后才能核对直接父子关系。
 	baiduIDs := map[string]string{}
 	for _, directory := range directories {
-		if full, valid := embyLedgerDirectoryPath(directory); valid && directory.SourceType == SourceTypeBaiduPan && directory.PickCode != "" {
-			if previous := baiduIDs[full]; previous != "" && previous != directory.PickCode {
+		if full, valid := embyLedgerDirectoryPath(directory); valid && directory.SourceType == SourceTypeBaiduPan && directory.RemoteObjectId != "" {
+			if previous := baiduIDs[full]; previous != "" && previous != directory.RemoteObjectId {
 				view.conflicts[full] = true
 			}
-			baiduIDs[full] = directory.PickCode
+			baiduIDs[full] = directory.RemoteObjectId
 		}
 	}
 	for _, directory := range directories {
@@ -149,7 +149,7 @@ func loadEmbyLocalDirectoryView(tx *gorm.DB, kind MediaServerType, serverID stri
 		}
 		id := directory.FileId
 		if file.SourceType == SourceTypeBaiduPan {
-			id = directory.PickCode
+			id = directory.RemoteObjectId
 		}
 		if id == "" {
 			continue
@@ -174,7 +174,7 @@ func embyRootEvidenceMatches(root SyncRootEvidence, file EmbyFrozenFile) bool {
 }
 
 func embyLedgerDirectoryPath(directory SyncFile) (string, bool) {
-	parent, ok := embyRemoteDirectory(directory.Path)
+	parent, ok := embyRemoteDirectory(directory.RemoteDirPath)
 	if !ok || !embyDeleteBasename(directory.FileName) {
 		return "", false
 	}
@@ -185,11 +185,11 @@ func embyLedgerDirectoryPath(directory SyncFile) (string, bool) {
 // 也不会将历史提交时间写成新的网盘观察时间。
 func addEmbyCurrentDirectoryEvidence(tx *gorm.DB, kind MediaServerType, serverID string, rootFile EmbyFrozenFile, view *embyLocalDirectoryView) error {
 	var evidences []EmbyItemEvidence
-	query := tx.Table("emby_item_evidences AS e").Select("DISTINCT e.*").
-		Joins("JOIN emby_item_states AS s ON s.snapshot_id = e.id AND s.media_server_type = e.media_server_type AND s.server_id = e.server_id AND s.item_id = e.item_id AND s.generation = e.generation AND s.identity_key = e.identity_key").
-		Joins("JOIN emby_media_items AS i ON i.snapshot_id = e.id AND i.media_server_type = e.media_server_type AND i.server_id = e.server_id AND i.item_id = e.item_id AND i.generation = e.generation").
-		Joins("JOIN emby_media_sync_files AS l ON l.media_server_type = i.media_server_type AND l.emby_item_id = i.item_id AND l.snapshot_id = e.id").
-		Joins("JOIN emby_index_states AS current_server ON current_server.media_server_type = e.media_server_type AND current_server.server_id = e.server_id AND current_server.server_config_key = e.server_config_key AND current_server.server_config_key <> ''").
+	query := tx.Table("media_server_item_evidences AS e").Select("DISTINCT e.*").
+		Joins("JOIN media_server_item_states AS s ON s.evidence_id = e.id AND s.media_server_type = e.media_server_type AND s.server_id = e.server_id AND s.item_id = e.item_id AND s.generation = e.generation AND s.identity_key = e.identity_key").
+		Joins("JOIN media_server_items AS i ON i.snapshot_id = e.id AND i.media_server_type = e.media_server_type AND i.server_id = e.server_id AND i.item_id = e.item_id AND i.generation = e.generation").
+		Joins("JOIN media_server_item_sync_files AS l ON l.media_server_type = i.media_server_type AND l.item_id = i.item_id AND l.snapshot_id = e.id").
+		Joins("JOIN media_server_index_states AS current_server ON current_server.media_server_type = e.media_server_type AND current_server.server_id = e.server_id AND current_server.server_config_key = e.server_config_key AND current_server.server_config_key <> ''").
 		Where("e.media_server_type = ? AND l.sync_path_id = ? AND s.deleted = ?", kind, rootFile.SyncPathID, false)
 	if serverID != "" {
 		query = query.Where("e.server_id = ?", serverID)
@@ -240,7 +240,8 @@ func embySameDirectoryRoot(left, right EmbyFrozenFile) bool {
 }
 
 func embyFrozenMatchesLedger(file EmbyFrozenFile, row SyncFile) bool {
-	return file.Reason == "" && row.ID != 0 && file.SyncFileID == row.ID && file.FileCreatedAt == row.CreatedAt && file.SyncPathID == row.SyncPathId && file.AccountID == row.AccountId && file.SourceType == row.SourceType && file.FileID == row.FileId && file.ParentID == row.ParentId && file.FileName == row.FileName && file.Path == row.Path && sameSyncFileLocalPath(file.LocalFilePath, row.LocalFilePath) && file.PickCode == row.PickCode && file.SHA1 == row.Sha1 && file.FileSize == row.FileSize && file.MTime == row.MTime
+	sha1, openlistObjectID, openlistSHA1, openlistMD5 := syncFileFrozenHashes(row)
+	return file.Reason == "" && row.ID != 0 && file.SyncFileID == row.ID && file.FileCreatedAt == row.CreatedAt && file.SyncPathID == row.SyncPathId && file.AccountID == row.AccountId && file.SourceType == row.SourceType && file.FileID == row.FileId && file.ParentID == row.ParentId && file.FileName == row.FileName && file.Path == row.RemoteDirPath && sameSyncFileLocalPath(file.LocalFilePath, row.LocalFilePath) && file.PickCode == sanitizeEmbyEvidencePath(syncFileLookupKey(row)) && file.SHA1 == sha1 && file.OpenlistObjectID == openlistObjectID && file.OpenlistSHA1 == openlistSHA1 && file.OpenlistMD5 == openlistMD5 && file.FileSize == row.FileSize && file.MTime == row.ModifiedAt
 }
 
 // ValidateEmbyDirectoryScopesTx 在原快照事务内重新检查根链及涉及的目录节点，准备缓存
@@ -283,7 +284,7 @@ func ValidateEmbyDirectoryScopesTx(tx *gorm.DB, files []EmbyFrozenFile, scopes [
 		query := tx.Where("source_type = ? AND account_id = ? AND sync_path_id = ? AND file_type = ?", scope.Root.SourceType, scope.Root.AccountID, scope.Root.SyncPathID, v115open.TypeDir).Session(&gorm.Session{})
 		identityColumn := "file_id"
 		if scope.Root.SourceType == SourceTypeBaiduPan {
-			identityColumn = "pick_code"
+			identityColumn = "remote_object_id"
 		}
 		var queries []*gorm.DB
 		if tx.Dialector.Name() == "sqlite" {
@@ -294,7 +295,7 @@ func ValidateEmbyDirectoryScopesTx(tx *gorm.DB, files []EmbyFrozenFile, scopes [
 					continue
 				}
 				identities = append(identities, node.FileID)
-				queries = append(queries, query.Where("path IN ? AND file_name = ?", embyDirectoryPathRepresentations(path.Dir(node.Path)), path.Base(node.Path)))
+				queries = append(queries, query.Where("remote_dir_path IN ? AND file_name = ?", embyDirectoryPathRepresentations(path.Dir(node.Path)), path.Base(node.Path)))
 			}
 			for _, identity := range identities {
 				queries = append(queries, query.Where(identityColumn+" = ?", identity))
@@ -306,7 +307,7 @@ func ValidateEmbyDirectoryScopesTx(tx *gorm.DB, files []EmbyFrozenFile, scopes [
 				if !embyRemotePathWithin(scope.Root.SourceType, scope.Root.RemoteRoot, node.Path) {
 					continue
 				}
-				alternatives = append(alternatives, "("+identityColumn+" = ? OR (path IN ? AND file_name = ?))")
+				alternatives = append(alternatives, "("+identityColumn+" = ? OR (remote_dir_path IN ? AND file_name = ?))")
 				args = append(args, node.FileID, embyDirectoryPathRepresentations(path.Dir(node.Path)), path.Base(node.Path))
 			}
 			if len(alternatives) > 0 {
@@ -344,7 +345,7 @@ func ValidateEmbyDirectoryScopesTx(tx *gorm.DB, files []EmbyFrozenFile, scopes [
 				if !embyRemoteDirectoriesMatch(row.SourceType, row.ParentId, path.Dir(full)) {
 					view.conflicts[full] = true
 				}
-				id, parent = row.PickCode, view.nodes[path.Dir(full)].FileID
+				id, parent = row.RemoteObjectId, view.nodes[path.Dir(full)].FileID
 				if id == "" {
 					continue
 				}

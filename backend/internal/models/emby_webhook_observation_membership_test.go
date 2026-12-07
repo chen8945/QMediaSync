@@ -31,7 +31,7 @@ func TestEmbyObservedEvidencePreservesUnconfirmedCurrentMembership(t *testing.T)
 	}
 }
 
-func assertEmbyObservedCurrentMembership(t *testing.T, config *EmbyConfig, seed SyncFile, itemType, scenario string, wantExcluded bool) {
+func assertEmbyObservedCurrentMembership(t *testing.T, config *MediaServerConfig, seed SyncFile, itemType, scenario string, wantExcluded bool) {
 	t.Helper()
 	withScopedEvidence := wantExcluded && itemType == "Season"
 	ids := []string{"101", "102"}
@@ -42,11 +42,11 @@ func assertEmbyObservedCurrentMembership(t *testing.T, config *EmbyConfig, seed 
 	for _, id := range ids {
 		file := seed
 		file.BaseModel = BaseModel{}
-		file.FileId, file.PickCode, file.Sha1 = "member-"+id, "pick-"+id, "sha-"+id
+		file.FileId, file.V115PickCode, file.ContentSHA1 = "member-"+id, "pick-"+id, "sha-"+id
 		file.FileName = "member-" + id + ".mkv"
 		file.LocalFilePath = filepath.Join(filepath.Dir(seed.LocalFilePath), "member-"+id+".strm")
 		if withScopedEvidence && id == "101" {
-			file.Path, file.ParentId = path.Join(seed.Path, "Moved", "Season 1"), "moved-season-dir"
+			file.RemoteDirPath, file.ParentId = path.Join(seed.RemoteDirPath, "Moved", "Season 1"), "moved-season-dir"
 			file.LocalFilePath = filepath.Join(filepath.Dir(seed.LocalFilePath), "Moved", "Season 1", "member-101.strm")
 		}
 		if err := db.Db.Create(&file).Error; err != nil {
@@ -73,8 +73,8 @@ func assertEmbyObservedCurrentMembership(t *testing.T, config *EmbyConfig, seed 
 			poster := file
 			poster.BaseModel = BaseModel{}
 			poster.FileId, poster.FileName, poster.ParentId = "moved-season-poster", "season01-poster.jpg", "moved-series-dir"
-			poster.PickCode, poster.Sha1, poster.IsVideo, poster.IsMeta = "poster-pick", "poster-sha", false, true
-			poster.Path = path.Dir(file.Path)
+			poster.V115PickCode, poster.ContentSHA1, poster.IsVideo, poster.IsMeta = "poster-pick", "poster-sha", false, true
+			poster.RemoteDirPath = path.Dir(file.RemoteDirPath)
 			poster.LocalFilePath = filepath.Join(filepath.Dir(filepath.Dir(file.LocalFilePath)), poster.FileName)
 			if err := db.Db.Create(&poster).Error; err != nil {
 				t.Fatal(err)
@@ -84,9 +84,9 @@ func assertEmbyObservedCurrentMembership(t *testing.T, config *EmbyConfig, seed 
 				t.Fatal(err)
 			}
 			nodes := []EmbyDirectoryAncestor{
-				{FileID: "0", Path: "/"}, {FileID: frozen.RootFileID, ParentID: "0", Path: seed.Path},
-				{FileID: "moved-series-dir", ParentID: frozen.RootFileID, Path: poster.Path},
-				{FileID: file.ParentId, ParentID: "moved-series-dir", Path: file.Path},
+				{FileID: "0", Path: "/"}, {FileID: frozen.RootFileID, ParentID: "0", Path: seed.RemoteDirPath},
+				{FileID: "moved-series-dir", ParentID: frozen.RootFileID, Path: poster.RemoteDirPath},
+				{FileID: file.ParentId, ParentID: "moved-series-dir", Path: file.RemoteDirPath},
 			}
 			if err := db.Db.AutoMigrate(&SyncRootEvidence{}); err != nil {
 				t.Fatal(err)
@@ -98,7 +98,7 @@ func assertEmbyObservedCurrentMembership(t *testing.T, config *EmbyConfig, seed 
 			}
 			for _, node := range nodes[2:] {
 				directory := SyncFile{SyncPathId: file.SyncPathId, SourceType: file.SourceType, AccountId: file.AccountId, FileType: v115open.TypeDir,
-					FileId: node.FileID, ParentId: node.ParentID, Path: path.Dir(node.Path), FileName: path.Base(node.Path)}
+					FileId: node.FileID, ParentId: node.ParentID, RemoteDirPath: path.Dir(node.Path), FileName: path.Base(node.Path)}
 				if err := db.Db.Create(&directory).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -119,7 +119,7 @@ func assertEmbyObservedCurrentMembership(t *testing.T, config *EmbyConfig, seed 
 		sidecar := file
 		sidecar.BaseModel = BaseModel{}
 		sidecar.FileId, sidecar.FileName = "member-"+id+"-nfo", "member-"+id+".nfo"
-		sidecar.PickCode, sidecar.Sha1 = "nfo-pick-"+id, "nfo-sha-"+id
+		sidecar.V115PickCode, sidecar.ContentSHA1 = "nfo-pick-"+id, "nfo-sha-"+id
 		sidecar.LocalFilePath = filepath.Join(filepath.Dir(file.LocalFilePath), sidecar.FileName)
 		sidecar.IsVideo, sidecar.IsMeta = false, true
 		if err := db.Db.Create(&sidecar).Error; err != nil {

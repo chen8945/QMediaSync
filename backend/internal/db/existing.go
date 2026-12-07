@@ -12,9 +12,9 @@ import (
 	"strings"
 
 	"qmediasync/internal/db/database"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -93,7 +93,7 @@ func existingSQLiteDSN(path string) string {
 	path = "/" + strings.TrimPrefix(filepath.ToSlash(path), "/")
 	dsn := url.URL{Scheme: "file", Path: path}
 	dsn.RawQuery = url.Values{"mode": {"rw"}, "_pragma": {"busy_timeout(10000)"}}.Encode()
-	return dsn.String()
+	return sqlite.NormalizeDSN(dsn.String())
 }
 
 // BuildPostgresDSN 使用 URL 编码安全构造 PostgreSQL 连接串，避免凭据特殊字符破坏 DSN 结构。

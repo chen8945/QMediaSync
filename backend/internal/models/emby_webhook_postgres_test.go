@@ -20,11 +20,11 @@ import (
 	"qmediasync/internal/testfs"
 )
 
-func setupEmbyWebhookPostgres(t *testing.T) (*gorm.DB, string, *EmbyConfig, EmbyIndexToken, EmbyItemSnapshot) {
+func setupEmbyWebhookPostgres(t *testing.T) (*gorm.DB, string, *MediaServerConfig, EmbyIndexToken, EmbyItemSnapshot) {
 	t.Helper()
 	conn, schema := setupEmbySnapshotPostgres(t)
 	config, token, snapshot := seedEmbyPostgresSnapshot(t, conn)
-	if err := conn.Model(config).Update("enable_delete_netdisk", 1).Error; err != nil {
+	if err := conn.Model(config).Update("delete_netdisk_enabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	return conn, schema, config, token, snapshot
@@ -76,7 +76,7 @@ func TestEmbyWebhookPostgresReceiptRollsBackDeletionBarrier(t *testing.T) {
 	injected := errors.New("injected receipt failure")
 	fail := true
 	if err := conn.Callback().Create().Before("gorm:create").Register("test:emby_receipt_failure", func(tx *gorm.DB) {
-		if fail && tx.Statement.Table == conn.NamingStrategy.TableName("EmbyWebhookRecord") {
+		if fail && tx.Statement.Table == (&EmbyWebhookRecord{}).TableName() {
 			tx.AddError(injected)
 		}
 	}); err != nil {
@@ -294,14 +294,14 @@ func reopenEmbyWebhookPostgres(t *testing.T, old *gorm.DB, schema string) *gorm.
 
 func TestEmbyWebhookPostgresReceiptAuthorizationNeverIncreases(t *testing.T) {
 	conn, _, config, _, _ := setupEmbyWebhookPostgres(t)
-	if err := conn.Model(config).Update("enable_delete_netdisk", 0).Error; err != nil {
+	if err := conn.Model(config).Update("delete_netdisk_enabled", false).Error; err != nil {
 		t.Fatal(err)
 	}
 	record, err := SaveEmbyWebhook(t.Context(), embyPostgresEnvelope("library.deleted", "9101"))
 	if err != nil || record.Authorized || loadEmbyWebhookInputPostgres(t, record).Authorized {
 		t.Fatalf("disabled receipt gained authorization: %+v, %v", record, err)
 	}
-	if err := conn.Model(config).Update("enable_delete_netdisk", 1).Error; err != nil {
+	if err := conn.Model(config).Update("delete_netdisk_enabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	claimed := claimEmbyWebhookPostgres(t, time.Now().Unix())
@@ -343,7 +343,7 @@ func TestEmbyWebhookPostgresObservationAdoptedWithoutIndexMutation(t *testing.T)
 	assertEmbyPostgresCount(t, conn, &EmbyItemEvidence{}, 2)
 	injected := errors.New("injected receipt failure after observation adoption")
 	if err := conn.Callback().Create().Before("gorm:create").Register("test:emby_observed_receipt_failure", func(tx *gorm.DB) {
-		if tx.Statement.Table == conn.NamingStrategy.TableName("EmbyWebhookRecord") {
+		if tx.Statement.Table == (&EmbyWebhookRecord{}).TableName() {
 			tx.AddError(injected)
 		}
 	}); err != nil {
@@ -386,7 +386,7 @@ func TestEmbyWebhookPostgresNewSnapshotPreventsOldObservationAdoption(t *testing
 	if err := SaveEmbyObservedEvidence(t.Context(), record, token, []EmbyItemSnapshot{snapshot}); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Model(&SyncFile{}).Where("file_id = ?", "video-1").Updates(map[string]any{"file_id": "new-physical-file", "sha1": "new-content"}).Error; err != nil {
+	if err := conn.Model(&SyncFile{}).Where("file_id = ?", "video-1").Updates(map[string]any{"file_id": "new-physical-file", "content_sha1": "new-content"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	snapshot.Item.Name = "current object"
@@ -415,7 +415,7 @@ func TestEmbyWebhookPostgresReceiptBlocksLateObservedEvidence(t *testing.T) {
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
 	if err := conn.Callback().Create().Before("gorm:create").Register("test:hold_emby_receipt", func(tx *gorm.DB) {
-		if tx.Statement.Table != conn.NamingStrategy.TableName("EmbyWebhookRecord") {
+		if tx.Statement.Table != (&EmbyWebhookRecord{}).TableName() {
 			return
 		}
 		var pid int
@@ -501,7 +501,7 @@ func TestEmbyWebhookPostgresIndependentObservationsSurviveOtherDeletion(t *testi
 
 func TestEmbyWebhookPostgresObservationRejectsSnapshotCommittedDuringRead(t *testing.T) {
 	conn, _, record, token, snapshot := prepareEmbyPostgresObservation(t)
-	if err := conn.Model(&SyncFile{}).Where("file_id = ?", "video-1").Updates(map[string]any{"file_id": "new-physical-file", "sha1": "new-content"}).Error; err != nil {
+	if err := conn.Model(&SyncFile{}).Where("file_id = ?", "video-1").Updates(map[string]any{"file_id": "new-physical-file", "content_sha1": "new-content"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := ApplyEmbySnapshots(token, []EmbyItemSnapshot{snapshot}); err != nil {
@@ -587,7 +587,7 @@ func TestEmbyWebhookPostgresVerifiedGroupAdmissionAtomic(t *testing.T) {
 	}
 	updates := 0
 	if err := conn.Callback().Update().Before("gorm:update").Register("test:pg_group_admission_failure", func(tx *gorm.DB) {
-		if tx.Statement.Table == "emby_item_states" {
+		if tx.Statement.Table == "media_server_item_states" {
 			updates++
 			if updates == 2 {
 				tx.AddError(errors.New("second member update failed"))

@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/robfig/cron/v3"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -31,15 +31,16 @@ func TestMediaLibraryCronUpdatesOnlyRequestedEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Db = testDB
-	if err := testDB.AutoMigrate(&models.EmbyConfig{}, &models.JellyfinConfig{}); err != nil {
+	if err := testDB.AutoMigrate(&models.MediaServerConfig{}); err != nil {
 		t.Fatal(err)
 	}
-	config := models.EmbyConfig{Enabled: true, SyncEnabled: 1, EmbyUrl: "http://media.local", EmbyApiKey: "test-key", SyncCron: "0 * * * *", EnableDailyFirstFullSync: 1}
+	config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, SyncEnabled: true, ServerURL: "http://media.local", APIKey: "test-key", SyncCron: "0 * * * *", DailyFirstFullSyncEnabled: true}
 	if err := testDB.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}
-	jellyfin := models.JellyfinConfig(config)
+	jellyfin := config
 	jellyfin.ID = 0
+	jellyfin.MediaServerType = models.MediaServerJellyfin
 	if err := testDB.Create(&jellyfin).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +66,7 @@ func TestMediaLibraryCronUpdatesOnlyRequestedEndpoint(t *testing.T) {
 	if calledKind != models.MediaServerEmby || calledMode != models.EmbySyncModeFull {
 		t.Fatalf("scheduled=%s/%s", calledKind, calledMode)
 	}
-	if err := testDB.Model(&models.EmbyConfig{}).Where("id > 0").Update("enabled", false).Error; err != nil {
+	if err := testDB.Model(&models.MediaServerConfig{}).Where("media_server_type = ?", models.MediaServerEmby).Update("enabled", false).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := UpdateMediaLibraryCron(models.MediaServerEmby); err != nil {
@@ -91,38 +92,38 @@ func TestSelectScheduledEmbySyncMode(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		config *models.EmbyConfig
+		config *models.MediaServerConfig
 		want   string
 	}{
 		{
 			name: "关闭每日首次全量同步时执行增量",
-			config: &models.EmbyConfig{
-				EnableDailyFirstFullSync: 0,
-				LastFullSyncAt:           0,
+			config: &models.MediaServerConfig{
+				DailyFirstFullSyncEnabled: false,
+				LastFullSyncAt:            0,
 			},
 			want: models.EmbySyncModeIncremental,
 		},
 		{
 			name: "启用且从未全量同步时执行全量",
-			config: &models.EmbyConfig{
-				EnableDailyFirstFullSync: 1,
-				LastFullSyncAt:           0,
+			config: &models.MediaServerConfig{
+				DailyFirstFullSyncEnabled: true,
+				LastFullSyncAt:            0,
 			},
 			want: models.EmbySyncModeFull,
 		},
 		{
 			name: "启用且今天尚未全量成功时执行全量",
-			config: &models.EmbyConfig{
-				EnableDailyFirstFullSync: 1,
-				LastFullSyncAt:           yesterdayFullSync,
+			config: &models.MediaServerConfig{
+				DailyFirstFullSyncEnabled: true,
+				LastFullSyncAt:            yesterdayFullSync,
 			},
 			want: models.EmbySyncModeFull,
 		},
 		{
 			name: "启用且今天已有全量成功时执行增量",
-			config: &models.EmbyConfig{
-				EnableDailyFirstFullSync: 1,
-				LastFullSyncAt:           todayFullSync,
+			config: &models.MediaServerConfig{
+				DailyFirstFullSyncEnabled: true,
+				LastFullSyncAt:            todayFullSync,
 			},
 			want: models.EmbySyncModeIncremental,
 		},
@@ -160,10 +161,10 @@ func TestStopGlobalCronCancelsScheduledMediaLibrarySync(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Db = testDB
-	if err := testDB.AutoMigrate(&models.EmbyConfig{}, &models.JellyfinConfig{}); err != nil {
+	if err := testDB.AutoMigrate(&models.MediaServerConfig{}); err != nil {
 		t.Fatal(err)
 	}
-	config := models.EmbyConfig{Enabled: true, SyncEnabled: 1, EmbyUrl: "http://media.local", EmbyApiKey: "test-key", SyncCron: "0 * * * *"}
+	config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, SyncEnabled: true, ServerURL: "http://media.local", APIKey: "test-key", SyncCron: "0 * * * *"}
 	if err := testDB.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -267,14 +268,14 @@ func TestUpdateStrmCronAndInitCronPreserveInFlightMediaLibrarySync(t *testing.T)
 		t.Fatal(err)
 	}
 	db.Db = testDB
-	if err := testDB.AutoMigrate(&models.EmbyConfig{}, &models.JellyfinConfig{}, &models.BackupConfig{}); err != nil {
+	if err := testDB.AutoMigrate(&models.MediaServerConfig{}, &models.BackupConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	models.SettingsGlobal = &models.Settings{SettingStrm: models.SettingStrm{Cron: "11 2 * * *"}}
 	if err := testDB.Create(&models.BackupConfig{}).Error; err != nil {
 		t.Fatal(err)
 	}
-	embyCfg := models.EmbyConfig{MediaServerType: models.MediaServerEmby, Enabled: true, SyncEnabled: 1, EmbyUrl: "http://media.local", EmbyApiKey: "test-key", SyncCron: "37 4 * * *"}
+	embyCfg := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, SyncEnabled: true, ServerURL: "http://media.local", APIKey: "test-key", SyncCron: "37 4 * * *"}
 	if err := testDB.Create(&embyCfg).Error; err != nil {
 		t.Fatal(err)
 	}

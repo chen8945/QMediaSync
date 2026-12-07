@@ -8,10 +8,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -101,14 +101,14 @@ func TestHandleTempTableDiffRefreshesOpenListRemoteIdentity(t *testing.T) {
 	}
 
 	existing := &models.SyncFile{
-		SourceType:       models.SourceTypeOpenList,
-		SyncPathId:       1,
-		FileId:           "/remote/movie.mkv",
-		ParentId:         "/remote",
-		FileName:         "movie.mkv",
-		OpenlistObjectId: "old-object-id",
-		OpenlistSHA1:     "old-sha1",
-		OpenlistMD5:      "old-md5",
+		SourceType:     models.SourceTypeOpenList,
+		SyncPathId:     1,
+		FileId:         "/remote/movie.mkv",
+		ParentId:       "/remote",
+		FileName:       "movie.mkv",
+		RemoteObjectId: "old-object-id",
+		ContentSHA1:    "old-sha1",
+		ContentMD5:     "old-md5",
 	}
 	if err := db.Db.Create(existing).Error; err != nil {
 		t.Fatalf("创建已有同步文件失败: %v", err)
@@ -141,7 +141,7 @@ func TestHandleTempTableDiffRefreshesOpenListRemoteIdentity(t *testing.T) {
 	if err := db.Db.First(&got, existing.ID).Error; err != nil {
 		t.Fatalf("读取同步文件失败: %v", err)
 	}
-	if got.OpenlistObjectId != "new-object-id" || got.OpenlistSHA1 != "new-sha1" || got.OpenlistMD5 != "new-md5" {
+	if got.RemoteObjectId != "new-object-id" || got.ContentSHA1 != "new-sha1" || got.ContentMD5 != "new-md5" {
 		t.Fatalf("OpenList 远端身份未刷新: %+v", got)
 	}
 }
@@ -158,13 +158,13 @@ func TestHandleTempTableDiffKeepsBaiduPathShapedSyncFile(t *testing.T) {
 	}
 
 	existing := &models.SyncFile{
-		SourceType: models.SourceTypeBaiduPan,
-		SyncPathId: 1,
-		FileId:     "/remote/movie.mkv",
-		ParentId:   "/remote",
-		Path:       "/remote",
-		FileName:   "movie.mkv",
-		PickCode:   "baidu-fs-id",
+		SourceType:     models.SourceTypeBaiduPan,
+		SyncPathId:     1,
+		FileId:         "/remote/movie.mkv",
+		ParentId:       "/remote",
+		RemoteDirPath:  "/remote",
+		FileName:       "movie.mkv",
+		RemoteObjectId: "baidu-fs-id",
 	}
 	if err := db.Db.Create(existing).Error; err != nil {
 		t.Fatalf("创建已有百度 SyncFile 失败: %v", err)

@@ -24,7 +24,7 @@ import (
 const embyTempImagePrefix = "qms_emby_"
 
 type mediaNotifier struct {
-	config *models.EmbyConfig
+	config *models.MediaServerConfig
 	client *embyclientrestgo.Client
 	userID string
 }
@@ -112,7 +112,7 @@ var playbackNotifications = struct {
 	events map[string]time.Time
 }{events: make(map[string]time.Time)}
 
-func newMediaNotifier(config *models.EmbyConfig) *mediaNotifier {
+func newMediaNotifier(config *models.MediaServerConfig) *mediaNotifier {
 	return &mediaNotifier{config: config, client: config.Client()}
 }
 
@@ -129,7 +129,7 @@ func (n *mediaNotifier) scopeKey() string {
 
 func (n *mediaNotifier) enabled() bool {
 	current, err := models.ReadMediaLibraryConfigSnapshot(n.config.MediaServerType)
-	return err == nil && current.Enabled && current.EnableMediaNotification == 1 &&
+	return err == nil && current.Enabled && current.MediaNotificationEnabled &&
 		models.EmbyServerConfigIdentity(current) == models.EmbyServerConfigIdentity(n.config)
 }
 
@@ -415,13 +415,13 @@ func (n *mediaNotifier) handlePlayback(ctx context.Context, webhook models.EmbyP
 	n.send(ctx, notif, detail)
 }
 
-func formatPlaybackNotificationContent(config *models.EmbyConfig, webhook *models.EmbyPlaybackWebhook, detail *embyclientrestgo.BaseItemDtoV2) string {
+func formatPlaybackNotificationContent(config *models.MediaServerConfig, webhook *models.EmbyPlaybackWebhook, detail *embyclientrestgo.BaseItemDtoV2) string {
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "用户：%s\n设备：%s (%s)\n", webhook.GetUserName(), webhook.GetDeviceName(), webhook.GetClientName())
 	if webhook.Item.Type == "Episode" {
 		fmt.Fprintf(&buf, "电视剧：%s\n季集：S%dE%d\n", webhook.Item.SeriesName, webhook.Item.SeasonNumber, webhook.Item.EpisodeNumber)
 	}
-	if config.EnablePlaybackProgress == 1 {
+	if config.PlaybackProgressEnabled {
 		position, runtime := webhook.PlaybackInfo.PositionTicks, webhook.PlaybackInfo.MediaSource.RunTimeTicks
 		if position > 0 && runtime > 0 {
 			fmt.Fprintf(&buf, "播放进度：%s / %s (%.0f%%)\n", formatTicksToTime(position), formatTicksToTime(runtime), float64(position)/float64(runtime)*100)
@@ -429,7 +429,7 @@ func formatPlaybackNotificationContent(config *models.EmbyConfig, webhook *model
 			fmt.Fprintf(&buf, "时长：%s\n", formatTicksToTime(runtime))
 		}
 	}
-	if config.EnablePlaybackOverview == 1 && detail != nil && detail.Overview != "" {
+	if config.PlaybackOverviewEnabled && detail != nil && detail.Overview != "" {
 		overview := []rune(detail.Overview)
 		if len(overview) > 100 {
 			overview = append(overview[:100], '…')

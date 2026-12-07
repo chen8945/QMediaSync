@@ -5,15 +5,15 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 )
 
 func TestScrapePathReadsKeepOtherPathsAfterDecodeFailure(t *testing.T) {
-	for _, field := range []string{"video_ext", "deleted_keyword"} {
+	for _, field := range []string{"video_exts_json", "delete_keywords_json"} {
 		t.Run(field, func(t *testing.T) {
 			conn, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 			if err != nil {

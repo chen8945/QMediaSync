@@ -150,7 +150,7 @@ func TestOpenListTokenSaveChecksOriginalCredentialsAtWrite(t *testing.T) {
 		{name: "地址变化但 Token 相同", changes: map[string]any{"base_url": "http://new.invalid"}},
 		{name: "密码变化但 Token 相同", changes: map[string]any{"password": "new-password"}},
 		{name: "用户名变化但 Token 相同", changes: map[string]any{"username": "new-user"}},
-		{name: "Token 已更新", changes: map[string]any{"token": "new-token"}},
+		{name: "Token 已更新", changes: map[string]any{"access_token": "new-token"}},
 		{name: "来源已变化", changes: map[string]any{"source_type": SourceType115}},
 		{name: "账号已删除", deleted: true},
 	} {
@@ -175,7 +175,7 @@ func TestOpenListTokenSaveChecksOriginalCredentialsAtWrite(t *testing.T) {
 			release := sync.OnceFunc(func() { close(gate) })
 			// 在模型已经拿到事件、构造写入条件后改库，验证守卫由 UPDATE 原子判定。
 			if err := db.Db.Callback().Update().Before("gorm:begin_transaction").Register("test:pause_openlist_token_save", func(tx *gorm.DB) {
-				if fields, ok := tx.Statement.Dest.(map[string]any); ok && fields["token"] == "login-token" {
+				if fields, ok := tx.Statement.Dest.(map[string]any); ok && fields["access_token"] == "login-token" {
 					close(ready)
 					<-gate
 				}
@@ -211,7 +211,7 @@ func TestOpenListTokenSaveChecksOriginalCredentialsAtWrite(t *testing.T) {
 				if saved.TokenExpiriesTime <= time.Now().Unix() || client.GetAuthToken() != "login-token" {
 					t.Error("正常刷新未更新数据库有效期或共享 Token")
 				}
-			} else if token, ok := tc.changes["token"].(string); ok {
+			} else if token, ok := tc.changes["access_token"].(string); ok {
 				wantToken = token
 			}
 			if saved.Token != wantToken {

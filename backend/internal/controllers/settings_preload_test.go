@@ -45,7 +45,10 @@ func TestStrmConfigPreloadCompatibilityAndRoundTrip(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			setupControllerTestDB(t, &models.Settings{})
-			models.SettingsGlobal = &models.Settings{StrmPreloadEnabled: tt.previous, Cron: "0 * * * *", StrmBaseUrl: "http://qms.invalid"}
+			models.SettingsGlobal = &models.Settings{
+				StrmPreloadEnabled: tt.previous,
+				SettingStrm:        models.SettingStrm{Cron: "0 * * * *", StrmBaseUrl: "http://qms.invalid"},
+			}
 			if err := db.Db.Create(models.SettingsGlobal).Error; err != nil {
 				t.Fatal(err)
 			}

@@ -93,7 +93,7 @@ QMediaSync 是媒体同步和刮削系统，用于管理 115 网盘、百度网�
 
 ### 数据模型
 
-- 新增业务表默认嵌入 `BaseModel`，时间使用 Unix 秒 `int64`。`internal/notification` 的通知渠道、渠道配置和规则表是历史例外，直接使用 GORM 的 `time.Time` 创建 / 更新时间；除非同时设计并验证迁移，不得为统一风格单独改写这些表的时间语义。
+- 新增业务表默认嵌入 `BaseModel`，时间使用 Unix 秒 `int64`。自 schema 75 起，所有 `notification_*` 通知渠道、渠道配置和规则表也已统一为 Unix 秒 `int64`（历史 `time.Time` 例外已移除）。
 - JSON 标签使用 `snake_case`；GORM 约束通过明确标签表达，例如 `primaryKey`、`unique`、`index` 和字段类型。
 - 数组字段沿用 JSON 切片和 JSON 字符串双存储模式；枚举使用 `string` 类型和常量；非标准表名使用 `TableName()`。
 - 修改模型、迁移或存储值时，必须同步阅读和更新 [数据库 schema 与迁移](../reference/database-schema.md)。
@@ -101,7 +101,7 @@ QMediaSync 是媒体同步和刮削系统，用于管理 115 网盘、百度网�
 ## 配置、密钥和日志
 
 - fnOS 模板位于 `packaging/fnos/`，安装钩子不得生成或覆盖业务配置；首次配置交接与数据保留边界见 [部署](../operations/deployment.md#飞牛-fpk)。正式版 manifest 版本随 release 提交更新，打包只校验；Beta 仅在临时打包副本写入测试版本，源码 manifest 不回写或提交，见 [发布](../operations/release.md#飞牛-fpk)。
-- 主配置为 `config/config.yaml`，兼容旧 `config.yml`；敏感变量文件从程序根目录的 `config/.env` 加载并覆盖真实环境变量，不随飞牛共享配置目录改变，路径区别见 [配置](../operations/configuration.md#第三方密钥与本机敏感数据)。
+- 主配置为 `config/config.yaml`，兼容旧 `config.yml`；敏感变量文件通过 `helpers.ResolveConfigFilePath(".env")` 优先从 `helpers.ConfigDir/.env` 加载并覆盖真实环境变量，缺失时回退到程序根目录 `helpers.RootDir/config/.env`，路径区别见 [配置](../operations/configuration.md#第三方密钥与本机敏感数据)。
 - 默认 API 密钥为 `FANART_API_KEY`、`TMDB_API_KEY`、`TMDB_ACCESS_TOKEN` 和 `SC_API_KEY`，可由 ldflags 或运行环境设置。取值优先级为 UI 配置（DB）> 环境变量 / `config/.env` > ldflags。
 - 本机敏感数据密钥由 `helpers.InitEncryptionKey()` 每实例生成并保存到 `config/encryption.key`，不使用 `ENCRYPTION_KEY` 环境变量或 ldflags。
 - OAuth 中转共享密钥为 `OAUTH_RELAY_ENCRYPTION_KEY`；环境变量或 `config/.env` 优先于 `main.OAuthRelayEncryptionKey` ldflags。

@@ -52,22 +52,30 @@ type SyncPath struct {
 	ScopeLocalRoot string `gorm:"-" json:"-"`
 	scopeHeld      []syncscope.Scope
 	BaseModel
-	SettingStrm
-	CustomConfig           bool                      `json:"custom_config"`          // 是否自定义配置
-	BaseCid                string                    `json:"base_cid" gorm:"unique"` // 同步源路径的目录 ID
-	LocalPath              string                    `json:"local_path"`             // 存放 STRM 文件和元数据文件的本地路径
-	RemotePath             string                    `json:"remote_path"`            // 同步源路径
-	RootPathsStr           string                    `json:"-" gorm:"type:text;default:''"`
+	SyncPathStrm
+	CustomConfig           bool                      `json:"custom_config"`                                // 是否自定义配置
+	BaseCid                string                    `json:"base_cid" gorm:"column:remote_root_id;unique"` // 同步源路径的目录 ID
+	LocalPath              string                    `json:"local_path"`                                   // 存放 STRM 文件和元数据文件的本地路径
+	RemotePath             string                    `json:"remote_path"`                                  // 同步源路径
+	RootPathsStr           string                    `json:"-" gorm:"column:root_paths_json;type:text;default:''"`
 	RootPathParts          []v115open.FileDetailPath `json:"root_path_parts,omitempty" gorm:"-"`
-	RootLocalPath          string                    `json:"root_local_path,omitempty" gorm:"-"`            // 转换后的本地相对根。
-	SourceType             SourceType                `json:"source_type"`                                   // 同步源类型，无法编辑
-	AccountId              uint                      `json:"account_id"`                                    // 对应来源的账号 ID，无法编辑
-	EnableCron             bool                      `json:"enable_cron"`                                   // 是否启用定时同步
-	DirectoryUploadEnabled bool                      `json:"directory_upload_enabled" gorm:"default:false"` // 是否启用目录监控上传总开关
-	LastSyncAt             int64                     `json:"last_sync_at"`                                  // 上次同步时间
-	AccountName            string                    `json:"account_name" gorm:"-"`                         // 账号名，不参与数据库操作，仅供前端使用
-	IsFullSync             bool                      `json:"is_full_sync"`                                  // 是否全量同步，默认 false
-	IsRunning              int                       `json:"is_running" gorm:"-"`                           // 是否正在运行：0 未运行，1 已在队列，2 正在运行
+	RootLocalPath          string                    `json:"root_local_path,omitempty" gorm:"-"`     // 转换后的本地相对根。
+	SourceType             SourceType                `json:"source_type"`                            // 同步源类型，无法编辑
+	AccountId              uint                      `json:"account_id"`                             // 对应来源的账号 ID，无法编辑
+	EnableCron             bool                      `json:"enable_cron" gorm:"column:cron_enabled"` // 是否启用定时同步
+	DirectoryUploadEnabled bool                      `json:"directory_upload_enabled" gorm:"-"`      // 由 directory_upload_rules 动态计算，不再持久化于 sync_paths
+	LastSyncAt             int64                     `json:"last_sync_at"`                           // 上次同步时间
+	AccountName            string                    `json:"account_name" gorm:"-"`                  // 账号名，不参与数据库操作，仅供前端使用
+	IsFullSync             bool                      `json:"is_full_sync"`                           // 是否全量同步，默认 false
+	IsRunning              int                       `json:"is_running" gorm:"-"`                    // 是否正在运行：0 未运行，1 已在队列，2 正在运行
+}
+
+// StrmSetting 返回同步目录内嵌 STRM 配置对应的 SettingStrm 值副本。
+func (sp *SyncPath) StrmSetting() SettingStrm {
+	if sp == nil {
+		return SettingStrm{}
+	}
+	return SettingStrm(sp.SyncPathStrm)
 }
 
 // SyncPathWriteInput 描述同步目录事务写入字段。
@@ -112,6 +120,7 @@ func NotifyStrmOriginsChanged() {
 
 func GetStrmSettingDefault() SettingStrm {
 	return SettingStrm{
+		LocalProxy:          -1,
 		StrmBaseUrl:         "",
 		Cron:                "",
 		MinVideoSize:        -1,
@@ -165,49 +174,49 @@ func (sp *SyncPath) SaveScrapePaths(scrapePathIds []uint) error {
 
 func (sp *SyncPath) GetUploadMeta() int {
 	if sp.UploadMeta == -1 {
-		return SettingsGlobal.UploadMeta
+		return currentStrmDefaultsForSyncPath().UploadMeta
 	}
 	return sp.UploadMeta
 }
 
 func (sp *SyncPath) GetDownloadMeta() int {
 	if sp.DownloadMeta == -1 {
-		return SettingsGlobal.DownloadMeta
+		return currentStrmDefaultsForSyncPath().DownloadMeta
 	}
 	return sp.DownloadMeta
 }
 
 func (sp *SyncPath) GetDeleteDir() int {
 	if sp.DeleteDir == -1 {
-		return SettingsGlobal.DeleteDir
+		return currentStrmDefaultsForSyncPath().DeleteDir
 	}
 	return sp.DeleteDir
 }
 
 func (sp *SyncPath) GetMinVideoSize() int64 {
 	if sp.MinVideoSize == -1 {
-		return SettingsGlobal.MinVideoSize
+		return currentStrmDefaultsForSyncPath().MinVideoSizeMB
 	}
 	return sp.MinVideoSize
 }
 
 func (sp *SyncPath) GetVideoExt() []string {
 	if len(sp.VideoExtArr) == 0 {
-		return SettingsGlobal.VideoExtArr
+		return currentStrmDefaultsForSyncPath().VideoExts
 	}
 	return sp.VideoExtArr
 }
 
 func (sp *SyncPath) GetMetaExt() []string {
 	if len(sp.MetaExtArr) == 0 {
-		return SettingsGlobal.MetaExtArr
+		return currentStrmDefaultsForSyncPath().MetaExts
 	}
 	return sp.MetaExtArr
 }
 
 func (sp *SyncPath) GetExcludeNameArr() []string {
 	if len(sp.ExcludeNameArr) == 0 {
-		return SettingsGlobal.ExcludeNameArr
+		return currentStrmDefaultsForSyncPath().ExcludeNames
 	}
 	return sp.ExcludeNameArr
 }
@@ -215,7 +224,7 @@ func (sp *SyncPath) GetExcludeNameArr() []string {
 // GetExcludeNameRegexArr 返回自定义正则排除名称，空列表继承全局设置。
 func (sp *SyncPath) GetExcludeNameRegexArr() []string {
 	if len(sp.ExcludeNameRegexArr) == 0 {
-		return SettingsGlobal.ExcludeNameRegexArr
+		return currentStrmDefaultsForSyncPath().ExcludeNameRegex
 	}
 	return sp.ExcludeNameRegexArr
 }
@@ -224,26 +233,26 @@ func (sp *SyncPath) GetAddPath() int {
 	if sp.AddPath != -1 {
 		return sp.AddPath
 	}
-	return SettingsGlobal.AddPath
+	return currentStrmDefaultsForSyncPath().AddPath
 }
 
 func (sp *SyncPath) GetCheckMetaMtime() int {
 	if sp.CheckMetaMtime == -1 {
-		return SettingsGlobal.CheckMetaMtime
+		return currentStrmDefaultsForSyncPath().CheckMetaMtime
 	}
 	return sp.CheckMetaMtime
 }
 
 func (sp *SyncPath) GetCron() string {
 	if sp.Cron == "" {
-		return SettingsGlobal.Cron
+		return currentStrmDefaultsForSyncPath().Cron
 	}
 	return sp.Cron
 }
 
 func (sp *SyncPath) GetStrmBaseUrl() string {
 	if sp.StrmBaseUrl == "" {
-		return SettingsGlobal.StrmBaseUrl
+		return currentStrmDefaultsForSyncPath().StrmBaseURL
 	}
 	return sp.StrmBaseUrl
 }
@@ -331,7 +340,7 @@ func applySyncPathWriteInput(syncPath *SyncPath, input SyncPathWriteInput) error
 	syncPath.EnableCron = input.EnableCron
 	syncPath.DirectoryUploadEnabled = input.DirectoryUploadEnabled
 	syncPath.CustomConfig = input.CustomConfig
-	syncPath.SettingStrm = setting
+	syncPath.SyncPathStrm = SyncPathStrm(setting)
 	return nil
 }
 
@@ -399,7 +408,9 @@ func (sp *SyncPath) GetFullLocalPath() string {
 }
 
 func (sp *SyncPath) ParseVideoAndMetaExt() {
-	sp.SettingStrm = *sp.SettingStrm.DecodeArr(false)
+	if decoded := sp.SyncPathStrm.DecodeArr(false); decoded != nil {
+		sp.SyncPathStrm = *decoded
+	}
 }
 
 func (sp *SyncPath) UpdateLastSync() error {
@@ -412,7 +423,7 @@ func (sp *SyncPath) UpdateLastSync() error {
 }
 
 func (sp *SyncPath) ToggleCron() error {
-	if err := updateSyncPathField(sp.ID, "enable_cron", !sp.EnableCron); err != nil {
+	if err := updateSyncPathField(sp.ID, "cron_enabled", !sp.EnableCron); err != nil {
 		return err
 	}
 	sp.EnableCron = !sp.EnableCron
@@ -506,6 +517,16 @@ func DeleteSyncPathWithCommit(ctx context.Context, id uint, committed func(*gorm
 				return err
 			}
 		}
+		for _, model := range []any{
+			&SyncRootEvidence{}, &SyncPathScrapePath{}, &ScrapeStrmPath{}, &SyncPathIdempotencyRecord{},
+		} {
+			if !tx.Migrator().HasTable(model) {
+				continue
+			}
+			if err := tx.Where("sync_path_id = ?", id).Delete(model).Error; err != nil {
+				return err
+			}
+		}
 		if committed != nil {
 			return committed(tx)
 		}
@@ -519,6 +540,38 @@ func DeleteSyncPathWithCommit(ctx context.Context, id uint, committed func(*gorm
 	return err
 }
 
+func hydrateSyncPathDirectoryUploadEnabled(ctx context.Context, syncPaths ...*SyncPath) {
+	if len(syncPaths) == 0 || db.Db == nil {
+		return
+	}
+	ids := make([]uint, 0, len(syncPaths))
+	for _, sp := range syncPaths {
+		if sp != nil && sp.ID != 0 {
+			ids = append(ids, sp.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	var enabledIDs []uint
+	if err := db.Db.WithContext(ctx).
+		Model(&DirectoryUploadRule{}).
+		Distinct("sync_path_id").
+		Where("sync_path_id IN ? AND enabled = ?", ids, true).
+		Pluck("sync_path_id", &enabledIDs).Error; err != nil {
+		return
+	}
+	enabledSet := make(map[uint]bool, len(enabledIDs))
+	for _, id := range enabledIDs {
+		enabledSet[id] = true
+	}
+	for _, sp := range syncPaths {
+		if sp != nil {
+			sp.DirectoryUploadEnabled = enabledSet[sp.ID]
+		}
+	}
+}
+
 // GetSyncPathByID 读取同步目录并保留数据库错误。
 func GetSyncPathByID(ctx context.Context, id uint) (*SyncPath, error) {
 	var syncPath SyncPath
@@ -526,6 +579,7 @@ func GetSyncPathByID(ctx context.Context, id uint) (*SyncPath, error) {
 		return nil, err
 	}
 	syncPath.ParseVideoAndMetaExt()
+	hydrateSyncPathDirectoryUploadEnabled(ctx, &syncPath)
 	return &syncPath, nil
 }
 
@@ -562,7 +616,7 @@ func GetSyncPathListWithContext(ctx context.Context, page, pageSize int, enableC
 	offset := (page - 1) * pageSize
 	query := db.Db.WithContext(ctx).Model(&SyncPath{})
 	if enableCron {
-		query.Where("enable_cron = ?", enableCron)
+		query.Where("cron_enabled = ?", enableCron)
 	}
 	if sourceType != "" {
 		query.Where("source_type = ?", sourceType)
@@ -573,6 +627,7 @@ func GetSyncPathListWithContext(ctx context.Context, page, pageSize int, enableC
 	if err := query.Offset(offset).Limit(pageSize).Order("id DESC").Find(&syncPaths).Error; err != nil {
 		return nil, 0, err
 	}
+	hydrateSyncPathDirectoryUploadEnabled(ctx, syncPaths...)
 	accountCache := make(map[uint]*Account)
 	var accountErr error
 	for _, syncPath := range syncPaths {

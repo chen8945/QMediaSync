@@ -34,7 +34,7 @@ type embyDirectoryCandidate struct {
 type EmbyDirectoryEvidenceCollector struct {
 	roots      map[string]*embyLocalDirectoryView
 	strmRoots  map[string][]SyncPath
-	pathConfig *EmbyConfig
+	pathConfig *MediaServerConfig
 }
 
 // Enrich 保存可验证的季剧祖先、电影物理父目录或受管电影输出目录；缺少能力时保留原文件快照。
@@ -175,7 +175,7 @@ func (c *EmbyDirectoryEvidenceCollector) loadPathConfig(ctx context.Context, kin
 			return err
 		}
 		if config == nil {
-			config = &EmbyConfig{MediaServerType: kind}
+			config = &MediaServerConfig{MediaServerType: kind}
 		}
 		c.pathConfig = config
 	}
@@ -242,7 +242,7 @@ func freezeEmbyScopedMetadata(tx *gorm.DB, snapshot EmbyItemSnapshot, scopes []E
 				continue
 			}
 			name := fmt.Sprintf("season%02d-poster.jpg", snapshot.Item.ParentIndexNumber)
-			candidates, err := embyApplyFileCandidates(tx, "scoped-meta:"+embyJSON([]any{series.Root.SourceType, series.Root.AccountID, path.Join(series.Root.Path, series.Root.FileName), name}), tx.Where("source_type = ? AND account_id = ? AND path IN ? AND file_name = ? AND is_meta = ? AND is_video = ?", series.Root.SourceType, series.Root.AccountID, embyDirectoryPathRepresentations(path.Join(series.Root.Path, series.Root.FileName)), name, true, false).Order("id"))
+			candidates, err := embyApplyFileCandidates(tx, "scoped-meta:"+embyJSON([]any{series.Root.SourceType, series.Root.AccountID, path.Join(series.Root.Path, series.Root.FileName), name}), tx.Where("source_type = ? AND account_id = ? AND remote_dir_path IN ? AND file_name = ? AND is_meta = ? AND is_video = ?", series.Root.SourceType, series.Root.AccountID, embyDirectoryPathRepresentations(path.Join(series.Root.Path, series.Root.FileName)), name, true, false).Order("id"))
 			if err != nil {
 				return nil, err
 			}
@@ -251,7 +251,7 @@ func freezeEmbyScopedMetadata(tx *gorm.DB, snapshot EmbyItemSnapshot, scopes []E
 				if series.Root.SourceType == SourceTypeBaiduPan {
 					parentMatches = embyRemoteDirectoriesMatch(series.Root.SourceType, candidate.ParentId, path.Join(series.Root.Path, series.Root.FileName))
 				}
-				if !embyRemoteDirectoriesMatch(series.Root.SourceType, candidate.Path, path.Join(series.Root.Path, series.Root.FileName)) || !parentMatches || !embyLocalFilePathsMatch(candidate.LocalFilePath, filepath.Join(series.LocalPath, name)) {
+				if !embyRemoteDirectoriesMatch(series.Root.SourceType, candidate.RemoteDirPath, path.Join(series.Root.Path, series.Root.FileName)) || !parentMatches || !embyLocalFilePathsMatch(candidate.LocalFilePath, filepath.Join(series.LocalPath, name)) {
 					continue
 				}
 				frozen, err := freezeEmbyFile(tx, candidate, "", candidate.LocalFilePath)

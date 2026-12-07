@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"qmediasync/internal/db"
-
-	"github.com/glebarez/sqlite"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 )
 
 func TestRecoverAdmin(t *testing.T) {
@@ -57,7 +57,10 @@ func testRecoverAdmin(t *testing.T, openDB func(*testing.T) *gorm.DB) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := openDB(t)
-			if err := conn.AutoMigrate(&User{}, &UserSession{}, &ApiKey{}, &Account{}); err != nil {
+			if err := conn.AutoMigrate(&Migrator{}, &User{}, &UserSession{}, &ApiKey{}, &Account{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.Create(&Migrator{SchemaVersion: MaxVersionCode}).Error; err != nil {
 				t.Fatal(err)
 			}
 			hash, err := bcrypt.GenerateFromPassword([]byte("old-password-123"), bcrypt.MinCost)
@@ -207,4 +210,45 @@ func testRecoverAdmin(t *testing.T, openDB func(*testing.T) *gorm.DB) {
 			}
 		})
 	}
+}
+
+func TestVerifyAdminRecoverySchemaVersionEnforcesSingleMigratorRow(t *testing.T) {
+	openDB := func(t *testing.T) *gorm.DB {
+		t.Helper()
+		conn, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "recovery_ver.db")), &gorm.Config{
+			Logger: logger.Default.LogMode(logger.Silent),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sqlDB, err := conn.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sqlDB.Close() })
+		if err := conn.AutoMigrate(&Migrator{}); err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+
+	t.Run("zero_rows", func(t *testing.T) {
+		conn := openDB(t)
+		if err := verifyAdminRecoverySchemaVersion(conn); err == nil {
+			t.Fatal("空 migrator 表应拒绝管理员恢复")
+		}
+	})
+
+	t.Run("multiple_rows", func(t *testing.T) {
+		conn := openDB(t)
+		if err := conn.Create(&Migrator{BaseModel: BaseModel{ID: 1}, SchemaVersion: MaxVersionCode}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&Migrator{BaseModel: BaseModel{ID: 2}, SchemaVersion: MaxVersionCode}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := verifyAdminRecoverySchemaVersion(conn); err == nil {
+			t.Fatal("多条 migrator 记录应拒绝管理员恢复")
+		}
+	})
 }

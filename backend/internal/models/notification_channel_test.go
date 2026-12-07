@@ -5,10 +5,10 @@ import (
 	"errors"
 	"testing"
 
-	"qmediasync/internal/db"
-
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 )
 
 func setupNotificationPersistenceTest(t *testing.T) *gorm.DB {
@@ -119,7 +119,7 @@ func testNotificationPersistence(t *testing.T, conn *gorm.DB) {
 		if err := conn.Where("channel_id = ? AND event_type = ?", channel.ID, SystemAlert).First(&rule).Error; err != nil {
 			t.Fatal(err)
 		}
-		if rule.IsEnabled || rule.CreatedAt.IsZero() || rule.UpdatedAt.IsZero() {
+		if rule.IsEnabled || rule.CreatedAt == 0 || rule.UpdatedAt == 0 {
 			t.Fatalf("规则未保留显式 false 或时间字段: %+v", rule)
 		}
 	}

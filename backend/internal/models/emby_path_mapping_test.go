@@ -84,7 +84,7 @@ func TestNormalizeEmbyPathMappings(t *testing.T) {
 
 func TestEmbyConfigPathMappingsDecode(t *testing.T) {
 	for _, raw := range []string{"", "[]", "null"} {
-		config := EmbyConfig{PathMappingsJSON: raw}
+		config := MediaServerConfig{PathMappingsJSON: raw}
 		if err := config.AfterFind(nil); err != nil {
 			t.Fatal(err)
 		}
@@ -103,7 +103,7 @@ func TestEmbyConfigPathMappingsDecode(t *testing.T) {
 			t.Fatal("storage JSON exposed")
 		}
 	}
-	config := EmbyConfig{PathMappingsJSON: "{broken"}
+	config := MediaServerConfig{PathMappingsJSON: "{broken"}
 	if err := config.AfterFind(nil); err == nil {
 		t.Fatal("corrupt mappings accepted")
 	}

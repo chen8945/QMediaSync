@@ -47,7 +47,7 @@ func TestDirectoryUploadStartupReportsIncompleteRules(t *testing.T) {
 			t.Cleanup(StopDirectoryUploadService)
 			path, healthy := createDirectoryUploadRuleForTest(t, t.TempDir())
 			missing := filepath.Join(t.TempDir(), "missing")
-			broken := &models.DirectoryUploadRule{SyncPathId: path.ID, AccountId: path.AccountId, Enabled: true, MonitorPath: missing, RemoteRootPath: "/remote", RemoteRootId: "remote-root", WatchMode: models.DirectoryUploadWatchModeFSNotify, StartupScanEnabled: true}
+			broken := &models.DirectoryUploadRule{SyncPathId: models.UintPtr(path.ID), AccountId: path.AccountId, Enabled: true, MonitorPath: missing, RemoteRootPath: "/remote", RemoteRootId: "remote-root", WatchMode: models.DirectoryUploadWatchModeFSNotify, StartupScanEnabled: true}
 			if err := db.Db.Create(broken).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -93,7 +93,7 @@ func TestReloadDirectoryUploadRetriesOnlyMissingRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	monitor := t.TempDir()
-	healthy := &models.DirectoryUploadRule{SyncPathId: path.ID, AccountId: path.AccountId, Enabled: true, MonitorPath: monitor, RemoteRootPath: "/remote", RemoteRootId: "remote-root", WatchMode: models.DirectoryUploadWatchModePolling}
+	healthy := &models.DirectoryUploadRule{SyncPathId: models.UintPtr(path.ID), AccountId: path.AccountId, Enabled: true, MonitorPath: monitor, RemoteRootPath: "/remote", RemoteRootId: "remote-root", WatchMode: models.DirectoryUploadWatchModePolling}
 	if err := db.Db.Create(healthy).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestReloadDirectoryUploadPreservesUnchangedRuntimeAndRetriesFailure(t *test
 	if err := db.Db.Model(rule).UpdateColumn("updated_at", time.Now().Unix()+1).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Model(&models.SyncPath{}).Where("id = ?", rule.SyncPathId).Update("meta_ext", `[".jpg"]`).Error; err != nil {
+	if err := db.Db.Model(&models.SyncPath{}).Where("id = ?", rule.SyncPathIDValue()).Update("meta_exts_json", `[".jpg"]`).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := ReloadDirectoryUploadServiceWithError(); err != nil {
@@ -298,9 +298,9 @@ func TestReloadDirectoryUploadAppliesEffectiveExtensions(t *testing.T) {
 			t.Cleanup(StopDirectoryUploadService)
 			monitor := t.TempDir()
 			path, rule := createDirectoryUploadRuleForTest(t, monitor)
-			column, ext, initial, changed := "video_ext", ".avi", `[".mkv"]`, `[".mkv",".avi"]`
+			column, ext, initial, changed := "video_exts_json", ".avi", `[".mkv"]`, `[".mkv",".avi"]`
 			if test.metadata {
-				column, ext, initial, changed = "meta_ext", ".srt", `[".nfo"]`, `[".nfo",".srt"]`
+				column, ext, initial, changed = "meta_exts_json", ".srt", `[".nfo"]`, `[".nfo",".srt"]`
 			}
 			if test.inherit {
 				initial = "[]"
@@ -324,6 +324,7 @@ func TestReloadDirectoryUploadAppliesEffectiveExtensions(t *testing.T) {
 				} else {
 					models.SettingsGlobal.VideoExtArr = []string{".mkv", ext}
 				}
+				models.PublishSettingsSnapshot(*models.SettingsGlobal)
 			} else if err := db.Db.Model(path).Update(column, changed).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -824,7 +825,7 @@ func TestStartRuleStartupScanPreflightFailsForInvalidRoot(t *testing.T) {
 		{
 			name: "同步目录缺失",
 			prepare: func(t *testing.T, rule *models.DirectoryUploadRule) {
-				rule.SyncPathId = 999_999
+				rule.SyncPathId = models.UintPtr(999_999)
 			},
 			wantError: "启动补偿扫描失败",
 		},

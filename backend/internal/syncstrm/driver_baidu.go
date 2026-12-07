@@ -173,6 +173,7 @@ func (d *BaiduPanDriver) DetailByFileId(ctx context.Context, pathLocator string)
 		fileItem.IsMeta = false
 	} else {
 		fileItem.PickCode = fmt.Sprintf("%d", resp.FsId)
+		fileItem.Sha1 = resp.Md5
 		fileItem.IsVideo = d.s.IsValidVideoExt(fileItem.FileName)
 		fileItem.IsMeta = d.s.IsValidMetaExt(fileItem.FileName)
 	}

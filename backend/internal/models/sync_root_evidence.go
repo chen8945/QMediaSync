@@ -182,13 +182,13 @@ func SaveSyncRootEvidenceTx(tx *gorm.DB, evidence SyncRootEvidence, expectedRoot
 	evidence.AncestorsJSON = string(raw)
 	evidence.InvalidatedAt = 0
 	if root.BaseCid != evidence.RootFileID {
-		updates := map[string]any{"base_cid": evidence.RootFileID}
+		updates := map[string]any{"remote_root_id": evidence.RootFileID}
 		if len(root.RootPathParts) > 0 {
 			root.BaseCid = evidence.RootFileID
 			if err := root.Set115RootPaths(rootEvidenceParts(evidence.Ancestors)); err != nil {
 				return err
 			}
-			updates["root_paths_str"] = root.RootPathsStr
+			updates["root_paths_json"] = root.RootPathsStr
 		}
 		if err := tx.Model(&SyncPath{}).Where("id = ?", root.ID).Updates(updates).Error; err != nil {
 			return fmt.Errorf("保存同步根当前身份失败：%w", err)

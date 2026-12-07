@@ -393,7 +393,7 @@ func TestUploadQueueShutdownCancelsFinalizeClaimSQL(t *testing.T) {
 	const callback = "test:block_upload_finalize_claim"
 	if err := db.Db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
 		updates, ok := tx.Statement.Dest.(map[string]any)
-		if !ok || tx.Statement.Table != "db_upload_tasks" || updates["status"] != UploadStatusRemoteCompletedFinalizing {
+		if !ok || tx.Statement.Table != "upload_tasks" || updates["status"] != UploadStatusRemoteCompletedFinalizing {
 			return
 		}
 		entered <- struct{}{}
@@ -613,7 +613,7 @@ func TestUploadQueueAddTaskWakesImmediately(t *testing.T) {
 		SourceType:    SourceType115,
 		SyncPathId:    3,
 		FileName:      "wake-upload.strm",
-		Path:          "/shows",
+		RemoteDirPath: "/shows",
 		ParentId:      "pid-1",
 		LocalFilePath: filepath.Join(t.TempDir(), "wake-upload.strm"),
 		FileSize:      42,

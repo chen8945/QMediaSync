@@ -26,7 +26,7 @@ type embyApplyMembershipRow struct {
 
 type embyApplyCache struct {
 	memberships        map[string]embyApplyMembershipRow
-	config             *EmbyConfig
+	config             *MediaServerConfig
 	media              map[string]EmbyMediaItem
 	states             map[string]EmbyItemState
 	evidence           map[uint]EmbyItemEvidence
@@ -59,7 +59,7 @@ func embyApplyCacheFrom(tx *gorm.DB) *embyApplyCache {
 	return cache
 }
 
-func newEmbyApplyCache(config *EmbyConfig) *embyApplyCache {
+func newEmbyApplyCache(config *MediaServerConfig) *embyApplyCache {
 	return &embyApplyCache{
 		config:             config,
 		media:              map[string]EmbyMediaItem{},
@@ -83,7 +83,7 @@ func newEmbyApplyCache(config *EmbyConfig) *embyApplyCache {
 }
 
 // lockEmbyApplyGuard 不改动通用 checkEmbyToken，普通提交不能升级共享锁。
-func lockEmbyApplyGuard(tx *gorm.DB, token EmbyIndexToken, exclusive bool) (*EmbyConfig, error) {
+func lockEmbyApplyGuard(tx *gorm.DB, token EmbyIndexToken, exclusive bool) (*MediaServerConfig, error) {
 	var state EmbyIndexState
 	if tx.Dialector.Name() == "postgres" {
 		strength := "SHARE"
@@ -110,7 +110,7 @@ func lockEmbyApplyGuard(tx *gorm.DB, token EmbyIndexToken, exclusive bool) (*Emb
 	if err != nil {
 		return nil, err
 	}
-	if !config.Enabled || config.SyncEnabled != 1 || EmbyConfigIdentity(config) != token.ConfigKey {
+	if !config.Enabled || !config.SyncEnabled || EmbyConfigIdentity(config) != token.ConfigKey {
 		return nil, ErrEmbySnapshotStale
 	}
 	return config, nil
@@ -203,7 +203,7 @@ func loadEmbyApplyItems(tx *gorm.DB, token EmbyIndexToken, snapshots []EmbyItemS
 		// 预读位于索引保护和条目锁内；NULL 记录仍必须修复，不能当作相同投影。
 		var memberships []embyApplyMembershipRow
 		if err := tx.Model(&EmbyItemMembership{}).
-			Select("emby_item_memberships.*, (server_config_key IS NULL OR snapshot_id IS NULL OR item_type IS NULL OR part_of_item_id IS NULL OR season_id IS NULL OR series_id IS NULL) AS has_null").
+			Select("media_server_item_memberships.*, (server_config_key IS NULL OR evidence_id IS NULL OR item_type IS NULL OR part_of_item_id IS NULL OR season_id IS NULL OR series_id IS NULL) AS has_null").
 			Where("media_server_type = ? AND server_id = ? AND item_id IN ?", token.MediaServerType, token.ServerID, ids).Find(&memberships).Error; err != nil {
 			return err
 		}
@@ -238,7 +238,7 @@ func loadEmbyApplyItems(tx *gorm.DB, token EmbyIndexToken, snapshots []EmbyItemS
 		}
 	}
 	var links []EmbyMediaSyncFile
-	if err := tx.Where("media_server_type = ? AND emby_item_id IN ?", token.MediaServerType, ids).Order("id").Find(&links).Error; err != nil {
+	if err := tx.Where("media_server_type = ? AND item_id IN ?", token.MediaServerType, ids).Order("id").Find(&links).Error; err != nil {
 		return err
 	}
 	for _, link := range links {
@@ -253,7 +253,10 @@ func loadEmbyApplySources(tx *gorm.DB, snapshots []EmbyItemSnapshot, cache *emby
 	for _, snapshot := range snapshots {
 		for _, source := range snapshot.Sources {
 			if source.PickCode != "" {
-				codes = append(codes, source.PickCode)
+				_, _, _, hasAccountHint := embySourceAccountHint(source)
+				if hasAccountHint || !strings.Contains(source.Path, "/d/") {
+					codes = append(codes, source.PickCode)
+				}
 			}
 		}
 		for _, scope := range snapshot.DirectoryScopes {
@@ -264,7 +267,7 @@ func loadEmbyApplySources(tx *gorm.DB, snapshots []EmbyItemSnapshot, cache *emby
 	slices.Sort(codes)
 	codes = slices.Compact(codes)
 	if len(codes) > 0 {
-		query := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("pick_code IN ?", codes).Order("id")
+		query := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("(source_type = ? AND v115_pick_code IN ?) OR (source_type = ? AND remote_object_id IN ?)", SourceType115, codes, SourceTypeBaiduPan, codes).Order("id")
 		files, err := embyApplyFileCandidates(tx, "group-picks:"+embyJSON(codes), query)
 		if err != nil {
 			return err
@@ -297,7 +300,9 @@ func loadEmbyApplySources(tx *gorm.DB, snapshots []EmbyItemSnapshot, cache *emby
 		}
 		for _, file := range files {
 			cache.files[file.ID] = file
-			cache.picks[file.PickCode] = append(cache.picks[file.PickCode], file)
+			if lookupKey := syncFileLookupKey(file); lookupKey != "" {
+				cache.picks[lookupKey] = append(cache.picks[lookupKey], file)
+			}
 			roots = append(roots, file.SyncPathId)
 			accounts = append(accounts, file.AccountId)
 		}
@@ -497,13 +502,13 @@ func applyEmbyProjection(tx *gorm.DB, item *EmbyMediaItem, existing EmbyMediaIte
 		fields = append(fields, "date_created")
 	}
 	if existing.DateCreatedTime != item.DateCreatedTime {
-		fields = append(fields, "date_created_time")
+		fields = append(fields, "item_created_at")
 	}
 	if existing.DateModified != item.DateModified {
 		fields = append(fields, "date_modified")
 	}
 	if existing.DateModifiedTime != item.DateModifiedTime {
-		fields = append(fields, "date_modified_time")
+		fields = append(fields, "item_modified_at")
 	}
 	if existing.IsFolder != item.IsFolder {
 		fields = append(fields, "is_folder")
@@ -542,7 +547,7 @@ func replaceEmbyLinks(tx *gorm.DB, item *EmbyMediaItem, files []EmbyFrozenFile, 
 			}
 			cache.files[current.ID] = current
 		}
-		desired = append(desired, EmbyMediaSyncFile{MediaServerType: item.MediaServerType, EmbyItemId: item.ItemId, SyncFileId: file.SyncFileID, SyncPathId: file.SyncPathID, PickCode: current.PickCode, SnapshotID: item.SnapshotID, SourceID: file.SourceID})
+		desired = append(desired, EmbyMediaSyncFile{MediaServerType: item.MediaServerType, EmbyItemId: item.ItemId, SyncFileId: file.SyncFileID, SyncPathId: file.SyncPathID, PickCode: syncFileLookupKey(current), SnapshotID: item.SnapshotID, SourceID: file.SourceID})
 	}
 	current := cache.links[item.ItemId]
 	sortLinks := func(rows []EmbyMediaSyncFile) {
@@ -572,7 +577,7 @@ func replaceEmbyLinks(tx *gorm.DB, item *EmbyMediaItem, files []EmbyFrozenFile, 
 		return nil
 	}
 	if len(current) > 0 {
-		if err := tx.Where("media_server_type = ? AND emby_item_id = ?", item.MediaServerType, item.ItemId).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
+		if err := tx.Where("media_server_type = ? AND item_id = ?", item.MediaServerType, item.ItemId).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
 			return err
 		}
 	}
@@ -600,10 +605,10 @@ func saveEmbyApplyMembership(tx *gorm.DB, state EmbyItemState, evidence EmbyItem
 			}
 		}
 	}
-	columns := []string{"server_config_key", "snapshot_id", "item_type", "part_of_item_id", "season_id", "series_id"}
+	columns := []string{"server_config_key", "evidence_id", "item_type", "part_of_item_id", "season_id", "series_id"}
 	conditions := make([]clause.Expression, 0, len(columns))
 	for _, name := range columns {
-		conditions = append(conditions, clause.Expr{SQL: "? IS DISTINCT FROM ?", Vars: []any{clause.Column{Table: "emby_item_memberships", Name: name}, clause.Column{Table: "excluded", Name: name}}})
+		conditions = append(conditions, clause.Expr{SQL: "? IS DISTINCT FROM ?", Vars: []any{clause.Column{Table: "media_server_item_memberships", Name: name}, clause.Column{Table: "excluded", Name: name}}})
 	}
 	err = tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "media_server_type"}, {Name: "server_id"}, {Name: "item_id"}}, DoUpdates: clause.AssignmentColumns(append(columns, "updated_at")), Where: clause.Where{Exprs: []clause.Expression{clause.Or(conditions...)}}}).Create(&row).Error
 	if err == nil && cache != nil && cache.memberships != nil {
@@ -675,7 +680,7 @@ func loadEmbyApplySourceAccounts(tx *gorm.DB, sourceType SourceType, userID stri
 		tx = tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
 	}
 	var rows []Account
-	if err := tx.Where("source_type = ? AND user_id = ?", sourceType, userID).Order("id").Limit(2).Find(&rows).Error; err != nil {
+	if err := tx.Where("source_type = ? AND provider_user_id = ?", sourceType, userID).Order("id").Limit(2).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	if cache != nil {
@@ -694,7 +699,7 @@ func loadEmbyApplySourceAccounts(tx *gorm.DB, sourceType SourceType, userID stri
 				return nil
 			}
 			var current []Account
-			if err := tx.Where("source_type = ? AND user_id = ?", sourceType, userID).Order("id").Limit(2).Find(&current).Error; err != nil {
+			if err := tx.Where("source_type = ? AND provider_user_id = ?", sourceType, userID).Order("id").Limit(2).Find(&current).Error; err != nil {
 				return err
 			}
 			if len(current) != len(expected) || len(current) > 0 && !reflect.DeepEqual(current, expected) {

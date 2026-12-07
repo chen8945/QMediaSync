@@ -101,6 +101,8 @@ AI 识别连接测试通过错误链识别上游等待超时，返回 `504 / UPS
 
 通知规则保存引用不存在或已删除的渠道时，返回 `404 / NOTIFICATION_CHANNEL_NOT_FOUND`，不写入或应用规则；渠道查询故障返回安全的 `500 / INTERNAL_ERROR`。规则保存与渠道删除的并发边界见 [通知规则](database-schema.md#notification_rules)。
 
+手动触发数据库历史清理与空间整理（`POST /api/database/cleanup`）时，若恢复维护窗口已激活，进入请求的路由中间件 `RestoreMaintenanceMiddleware` 会先拦截并返回 `503 / DATABASE_MAINTENANCE`；若已有自动或手动清理正在运行，或已准入的清理任务在 `db.AcquireOperation` 阶段遇到恢复维护门禁，则返回 `409 / CLEANUP_IN_PROGRESS`；其余内部错误仍返回安全的 `500 / INTERNAL_ERROR`。清理策略与开关见 [历史数据自动留存与手动清理](../operations/database.md#历史数据自动留存与手动清理)。
+
 ## 请求、任务与应用结果
 
 目录操作的 HTTP `202` 表示待办已经持久受理；最终写入、应用警告及失败原因通过操作查询结果返回，不能提前显示操作完成。普通目录保存可直接返回成功，运行服务应用通过事务内待办自动重试，业务完成与运行应用分开。具体入口与状态见 [后台目录操作](sync-path-api.md#后台目录操作)。

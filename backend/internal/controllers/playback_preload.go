@@ -115,10 +115,14 @@ func NewPlaybackPreload(input PlaybackPreloadSource) (string, func(context.Conte
 			account := &models.Account{}
 			lookup := db.Db.WithContext(ctx).Where("source_type = ?", provider)
 			if request.UserID != "" {
-				lookup = lookup.Where("user_id = ?", request.UserID)
+				lookup = lookup.Where("provider_user_id = ?", request.UserID)
 			} else {
 				var file models.SyncFile
-				if db.Db.WithContext(ctx).Where("source_type = ? AND pick_code = ?", provider, request.PickCode).First(&file).Error != nil {
+				column := "v115_pick_code"
+				if provider == string(models.SourceTypeBaiduPan) {
+					column = "remote_object_id"
+				}
+				if db.Db.WithContext(ctx).Where("source_type = ? AND "+column+" = ?", provider, request.PickCode).First(&file).Error != nil {
 					return playback.PreloadResult{Outcome: playback.PreloadSkipped, Reason: "account_lookup_failed"}
 				}
 				lookup = lookup.Where("id = ?", file.AccountId)
@@ -169,7 +173,7 @@ func warmPlaybackPreload(ctx context.Context, task *playback.PreloadTask, prepar
 	if ctx.Err() != nil || !task.Valid() {
 		return skipped
 	}
-	if db.Cache.CacheInstance == nil {
+	if !db.Cache.Available() {
 		return playback.PreloadResult{Outcome: playback.PreloadSkipped, Reason: "cache_unavailable"}
 	}
 	if prepared.account.TokenExpiriesTime > 0 && prepared.account.TokenExpiriesTime <= time.Now().Unix() {

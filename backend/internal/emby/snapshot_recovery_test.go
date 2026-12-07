@@ -16,18 +16,18 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
 )
 
 type snapshotRecoveryFixture struct {
-	config        models.EmbyConfig
+	config        models.MediaServerConfig
 	oldToken      models.EmbyIndexToken
 	records       []models.EmbyWebhookRecord
 	provider      *webhookTestProvider
@@ -62,13 +62,13 @@ func setupSnapshotRecoveryFixture(t *testing.T, absentBarriers int) *snapshotRec
 	partItems := map[string]embyclientrestgo.BaseItemDtoV2{}
 	snapshots := []models.EmbyItemSnapshot{}
 	for _, id := range []string{"101", "102", "201", "202"} {
-		file := models.SyncFile{SourceType: models.SourceType115, AccountId: 1, SyncPathId: 1, FileId: "file-" + id, ParentId: "root", FileName: id + ".mkv", Path: "/movies", LocalFilePath: filepath.Join(root.GetFullLocalPath(), id+".strm"), PickCode: "pick-" + id, Sha1: "hash-" + id, FileSize: 100, MTime: 123, IsVideo: true}
+		file := models.SyncFile{SourceType: models.SourceType115, AccountId: 1, SyncPathId: 1, FileId: "file-" + id, ParentId: "root", FileName: id + ".mkv", RemoteDirPath: "/movies", LocalFilePath: filepath.Join(root.GetFullLocalPath(), id+".strm"), V115PickCode: "pick-" + id, ContentSHA1: "hash-" + id, FileSize: 100, ModifiedAt: 123, IsVideo: true}
 		if err := conn.Create(&file).Error; err != nil {
 			t.Fatal(err)
 		}
-		f.provider.files[file.FileId] = models.EmbyRemoteFile{FileID: file.FileId, ParentID: file.ParentId, FileName: file.FileName, Path: file.Path, PickCode: file.PickCode, SHA1: file.Sha1, FileSize: file.FileSize, MTime: file.MTime}
-		item := embyclientrestgo.BaseItemDtoV2{Id: id, Type: "Movie", Path: file.LocalFilePath, Name: "initial", MediaSources: []embyclientrestgo.MediaSource{{ID: "source-" + id, ItemID: id, Path: "http://qms/stream?pickcode=" + file.PickCode}}}
-		saved := models.EmbyItemSnapshot{Item: models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ItemId: id, Type: item.Type, Path: file.LocalFilePath, LibraryId: "99", Name: item.Name, PickCode: file.PickCode}, Sources: []models.EmbySnapshotSource{{ID: "source-" + id, ItemID: id, Path: item.MediaSources[0].Path, PickCode: file.PickCode}}, MembersComplete: true}
+		f.provider.files[file.FileId] = models.EmbyRemoteFile{FileID: file.FileId, ParentID: file.ParentId, FileName: file.FileName, Path: file.RemoteDirPath, PickCode: file.V115PickCode, SHA1: file.ContentSHA1, FileSize: file.FileSize, MTime: file.ModifiedAt}
+		item := embyclientrestgo.BaseItemDtoV2{Id: id, Type: "Movie", Path: file.LocalFilePath, Name: "initial", MediaSources: []embyclientrestgo.MediaSource{{ID: "source-" + id, ItemID: id, Path: "http://qms/stream?pickcode=" + file.V115PickCode}}}
+		saved := models.EmbyItemSnapshot{Item: models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ItemId: id, Type: item.Type, Path: file.LocalFilePath, LibraryId: "99", Name: item.Name, PickCode: file.V115PickCode}, Sources: []models.EmbySnapshotSource{{ID: "source-" + id, ItemID: id, Path: item.MediaSources[0].Path, PickCode: file.V115PickCode}}, MembersComplete: true}
 		if strings.HasSuffix(id, "01") {
 			item.PartCount = 2
 			saved.Item.PartCount = 2
@@ -143,7 +143,7 @@ func setupSnapshotRecoveryFixture(t *testing.T, absentBarriers int) *snapshotRec
 		}
 	}))
 	t.Cleanup(server.Close)
-	f.config = models.EmbyConfig{MediaServerType: models.MediaServerEmby, EmbyUrl: server.URL, EmbyApiKey: "fixture", SyncEnabled: 1, Enabled: true, SyncAllLibraries: 1, EnableDeleteNetdisk: 1, LastSavedCursorAt: 10000, LastFullSyncAt: 50}
+	f.config = models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: server.URL, APIKey: "fixture", SyncEnabled: true, Enabled: true, SyncAllLibraries: true, DeleteNetdiskEnabled: true, LastSavedCursorAt: 10000, LastFullSyncAt: 50}
 	if err := conn.Create(&f.config).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestSnapshotRecoveryConcurrentDeleteRejectsOldReads(t *testing.T) {
 			if _, err := PerformEmbySync(); !errors.Is(err, models.ErrEmbySnapshotStale) {
 				t.Fatalf("competing delete did not reject old read: %v", err)
 			}
-			var config models.EmbyConfig
+			var config models.MediaServerConfig
 			if err := db.Db.First(&config).Error; err != nil {
 				t.Fatal(err)
 			}

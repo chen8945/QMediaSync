@@ -36,7 +36,7 @@ type webhookWorker struct {
 	done        chan struct{}
 	serviceWake map[models.MediaServerType]chan struct{}
 	observe     func(context.Context, models.EmbyWebhookRecord) error
-	syncItem    func(context.Context, *models.EmbyConfig, string, string) (bool, error)
+	syncItem    func(context.Context, *models.MediaServerConfig, string, string) (bool, error)
 	verify      models.EmbyDeletionVerifier
 	provider    models.EmbyDeleteProviderFactory
 }
@@ -252,7 +252,7 @@ func (worker *webhookWorker) processSync(ctx context.Context, record models.Emby
 	if !config.Enabled {
 		return finishEmbyWebhook(ctx, record, models.EmbyWebhookRetry, "service_disabled", time.Now().Add(time.Second).Unix(), false)
 	}
-	if config.SyncEnabled != 1 || models.EmbyServerConfigIdentity(config) != record.ServerConfigKey {
+	if !config.SyncEnabled || models.EmbyServerConfigIdentity(config) != record.ServerConfigKey {
 		return finishEmbyWebhook(ctx, record, models.EmbyWebhookUnresolved, "sync_disabled_or_connection_changed", 0, false)
 	}
 	if record.ItemType == "Series" || record.ItemType == "Season" || record.ItemType == "Folder" || record.ItemType == "Playlist" {
@@ -388,7 +388,7 @@ func (worker *webhookWorker) processDeletion(ctx context.Context, record models.
 	if !record.Authorized || !input.Authorized {
 		return worker.processLocalDeletion(ctx, record, input)
 	}
-	if config.SyncEnabled != 1 || config.EnableDeleteNetdisk != 1 {
+	if !config.SyncEnabled || !config.DeleteNetdiskEnabled {
 		return finishEmbyWebhook(ctx, record, models.EmbyWebhookUnresolved, "deletion_disabled", 0, false)
 	}
 	if !input.CleanupPolicy.AllowsJointBatch() {

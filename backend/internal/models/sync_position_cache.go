@@ -212,15 +212,15 @@ func readSyncLogicalPositions(ctx context.Context, handle *gorm.DB, id uint, all
 		if allFiles && ok && entry.globalEpoch == globalEpoch && entry.pathVersion == pathVersion {
 			return entry.files, nil
 		}
-		query := handle.WithContext(ctx).Model(&SyncFile{}).Select("id", "source_type", "account_id", "path", "local_file_path").Where("sync_path_id = ?", id).Order("id")
+		query := handle.WithContext(ctx).Model(&SyncFile{}).Select("id", "source_type", "account_id", "remote_dir_path", "local_file_path").Where("sync_path_id = ?", id).Order("id")
 		if !allFiles {
 			switch {
 			case fileID != "" && pickCode != "":
-				query = query.Where("(file_id = ? OR pick_code = ?)", fileID, pickCode)
+				query = query.Where("(file_id = ? OR v115_pick_code = ? OR remote_object_id = ?)", fileID, pickCode, pickCode)
 			case fileID != "":
-				query = query.Where("file_id = ?", fileID)
+				query = query.Where("(file_id = ? OR remote_object_id = ?)", fileID, fileID)
 			case pickCode != "":
-				query = query.Where("pick_code = ?", pickCode)
+				query = query.Where("(v115_pick_code = ? OR remote_object_id = ?)", pickCode, pickCode)
 			default:
 				return nil, nil
 			}
@@ -270,7 +270,7 @@ func readSyncLogicalPositions(ctx context.Context, handle *gorm.DB, id uint, all
 
 // SameSyncFilePosition 只比较范围发现依赖的位置和归属，忽略内容、时间、签名与 Windows 普通分隔符差异。
 func SameSyncFilePosition(a, b *SyncFile) bool {
-	return a != nil && b != nil && a.SyncPathId == b.SyncPathId && a.SourceType == b.SourceType && a.AccountId == b.AccountId && a.Path == b.Path && sameSyncFileLocalPath(a.LocalFilePath, b.LocalFilePath)
+	return a != nil && b != nil && a.SyncPathId == b.SyncPathId && a.SourceType == b.SourceType && a.AccountId == b.AccountId && a.RemoteDirPath == b.RemoteDirPath && sameSyncFileLocalPath(a.LocalFilePath, b.LocalFilePath)
 }
 
 // SaveSyncFilePosition 保存单文件或元数据记录，同时维护逻辑位置版本。

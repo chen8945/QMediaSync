@@ -13,7 +13,7 @@ import (
 func setupEmbyDirectoryObservation(t *testing.T) (EmbyIndexToken, SyncFile, EmbyDirectoryEvidenceCollector) {
 	t.Helper()
 	_, token, file := setupEmbySnapshotModelTest(t)
-	file.Path, file.ParentId = "/movies/Show/Season 1", "season-root"
+	file.RemoteDirPath, file.ParentId = "/movies/Show/Season 1", "season-root"
 	file.LocalFilePath = testfs.LocalPath("/strm/movies/Show/Season 1/episode.strm")
 	file.FileName = "episode.mkv"
 	if err := db.Db.Save(&file).Error; err != nil {
@@ -43,8 +43,8 @@ func seedEmbyLocalRoot(t *testing.T, file SyncFile) {
 		t.Fatal(err)
 	}
 	directories := []SyncFile{
-		{SourceType: file.SourceType, AccountId: file.AccountId, SyncPathId: file.SyncPathId, FileType: v115open.TypeDir, FileId: "show-root", ParentId: "root", Path: "/movies", FileName: "Show"},
-		{SourceType: file.SourceType, AccountId: file.AccountId, SyncPathId: file.SyncPathId, FileType: v115open.TypeDir, FileId: "season-root", ParentId: "show-root", Path: "/movies/Show", FileName: "Season 1"},
+		{SourceType: file.SourceType, AccountId: file.AccountId, SyncPathId: file.SyncPathId, FileType: v115open.TypeDir, FileId: "show-root", ParentId: "root", RemoteDirPath: "/movies", FileName: "Show"},
+		{SourceType: file.SourceType, AccountId: file.AccountId, SyncPathId: file.SyncPathId, FileType: v115open.TypeDir, FileId: "season-root", ParentId: "show-root", RemoteDirPath: "/movies/Show", FileName: "Season 1"},
 	}
 	if err := db.Db.Create(&directories).Error; err != nil {
 		t.Fatal(err)
@@ -58,8 +58,8 @@ func TestEmbyDirectoryObservationPersistsPhysicalScopesAndSeasonPoster(t *testin
 	poster := file
 	poster.BaseModel = BaseModel{}
 	poster.FileId, poster.FileName, poster.ParentId = "poster", "season01-poster.jpg", "show-root"
-	poster.Path, poster.LocalFilePath = "/movies/Show", testfs.LocalPath("/strm/movies/Show/season01-poster.jpg")
-	poster.PickCode, poster.IsVideo, poster.IsMeta = "poster-code", false, true
+	poster.RemoteDirPath, poster.LocalFilePath = "/movies/Show", testfs.LocalPath("/strm/movies/Show/season01-poster.jpg")
+	poster.V115PickCode, poster.IsVideo, poster.IsMeta = "poster-code", false, true
 	if err := db.Db.Create(&poster).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestEmbyDirectoryObservationDoesNotGrantFromNameOrChangedLedger(t *testing.
 				t.Fatal(err)
 			}
 			if name == "changed_ledger" {
-				file.FileId, file.Sha1 = "replacement", "different"
+				file.FileId, file.ContentSHA1 = "replacement", "different"
 				if err := db.Db.Save(&file).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -160,7 +160,7 @@ func TestEmbyMovieDirectoryRequiresPositiveEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := Media{ScrapePathId: scrapePath.ID, MediaType: MediaTypeMovie, Status: MediaStatusRenamed,
-		VideoFileId: file.FileId, VideoFileName: file.FileName, Path: file.Path, PathId: file.ParentId}
+		VideoFileId: file.FileId, VideoFileName: file.FileName, Path: file.RemoteDirPath, PathId: file.ParentId}
 	if err := db.Db.Create(&output).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -211,15 +211,13 @@ func TestEmbyMoviePhysicalDirectoryReachesDeletionCapture(t *testing.T) {
 
 func TestJellyfinManagedMovieDirectoryPersistsWithoutScrapeOrPhysicalFolder(t *testing.T) {
 	_, file, collector := setupEmbyDirectoryObservation(t)
-	if err := db.Db.AutoMigrate(&JellyfinConfig{}, &Media{}, &ScrapePath{}); err != nil {
+	if err := db.Db.AutoMigrate(&Media{}, &ScrapePath{}); err != nil {
 		t.Fatal(err)
 	}
-	config := EmbyConfig{MediaServerType: MediaServerJellyfin, Enabled: true, SyncEnabled: 1, EnableDeleteNetdisk: 1, EmbyUrl: "http://jellyfin", EmbyApiKey: "key", SyncAllLibraries: 1}
-	stored := JellyfinConfig(config)
-	if err := db.Db.Create(&stored).Error; err != nil {
+	config := MediaServerConfig{MediaServerType: MediaServerJellyfin, Enabled: true, SyncEnabled: true, DeleteNetdiskEnabled: true, ServerURL: "http://jellyfin", APIKey: "key", SyncAllLibraries: true}
+	if err := db.Db.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}
-	config = EmbyConfig(stored)
 	token, err := BeginEmbyIndexRead("jellyfin-server", &config)
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +262,7 @@ func TestJellyfinManagedMovieDirectoryPersistsWithoutScrapeOrPhysicalFolder(t *t
 	snapshot = snapshotForFile(file)
 	snapshot.Item.Type = "Movie"
 	file.LocalFilePath = testfs.LocalPath("/strm/movies/root-movie.strm")
-	file.Path = "/movies"
+	file.RemoteDirPath = "/movies"
 	file.ParentId = "root"
 	if err := db.Db.Save(&file).Error; err != nil {
 		t.Fatal(err)
@@ -280,14 +278,10 @@ func TestJellyfinGUIDSeasonSeriesScopesReachDeletionPlan(t *testing.T) {
 	for _, kind := range []string{"Season", "Series"} {
 		t.Run(kind, func(t *testing.T) {
 			_, file, collector := setupEmbyDirectoryObservation(t)
-			if err := db.Db.AutoMigrate(&JellyfinConfig{}); err != nil {
+			config := MediaServerConfig{MediaServerType: MediaServerJellyfin, Enabled: true, SyncEnabled: true, DeleteNetdiskEnabled: true, ServerURL: "http://jellyfin", APIKey: "key", SyncAllLibraries: true}
+			if err := db.Db.Create(&config).Error; err != nil {
 				t.Fatal(err)
 			}
-			stored := JellyfinConfig(EmbyConfig{MediaServerType: MediaServerJellyfin, Enabled: true, SyncEnabled: 1, EnableDeleteNetdisk: 1, EmbyUrl: "http://jellyfin", EmbyApiKey: "key", SyncAllLibraries: 1})
-			if err := db.Db.Create(&stored).Error; err != nil {
-				t.Fatal(err)
-			}
-			config := EmbyConfig(stored)
 			token, err := BeginEmbyIndexRead("jellyfin-server", &config)
 			if err != nil {
 				t.Fatal(err)

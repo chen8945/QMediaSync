@@ -67,17 +67,14 @@ func TestGenerationSkippedPostgres(t *testing.T) {
 			if err := conn.Create(&historical).Error; err != nil {
 				t.Fatal(err)
 			}
-			for _, field := range []string{"SkipReason", "SkippedItems"} {
-				if err := conn.Migrator().DropColumn(&models.StrmGenerationTask{}, field); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := conn.Create(&models.Migrator{VersionCode: 64}).Error; err != nil {
+			if err := conn.Create(&models.Migrator{SchemaVersion: models.MaxVersionCode}).Error; err != nil {
 				t.Fatal(err)
 			}
-			models.Migrate()
+			if err := models.Migrate(); err != nil {
+				t.Fatal(err)
+			}
 			var version models.Migrator
-			if err := conn.First(&version).Error; err != nil || version.VersionCode != models.MaxVersionCode {
+			if err := conn.First(&version).Error; err != nil || version.SchemaVersion != models.MaxVersionCode {
 				t.Fatalf("migration: version=%+v err=%v", version, err)
 			}
 			for _, field := range []string{"SkipReason", "SkippedItems"} {

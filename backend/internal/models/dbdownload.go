@@ -44,35 +44,39 @@ const (
 type DbDownloadTask struct {
 	BaseModel
 	AccountId         uint           `json:"account_id"`
-	SyncFileId        uint           `json:"sync_file_id"`                           // 115 文件 ID
-	SyncPathId        uint           `json:"sync_path_id" gorm:"index"`              // 所属同步目录 ID
-	SourceType        SourceType     `json:"source_type"`                            // 任务来源类型
-	RemoteFileId      string         `json:"remote_file_id" gorm:"index:idx_source"` // 远端服务返回的稳定文件 ID
-	FileName          string         `json:"file_name"`                              // 文件名，用来显示
-	RemotePath        string         `json:"remote_path"`                            // 远程路径，不含文件名
-	RemoteFullPath    string         `json:"remote_full_path"`                       // 创建任务时确定的远端完整路径，包含文件名
-	RemotePickCode    string         `json:"remote_pick_code"`                       // 115 PickCode
-	RemoteSha1        string         `json:"remote_sha1"`                            // 远端明确返回的 SHA1
-	RemoteMd5         string         `json:"remote_md5"`                             // 远端 MD5 字段；百度为云端哈希，不用于内容校验
-	RemoteDownloadUrl string         `json:"-"`                                      // 下载执行使用的直链或提取地址，不暴露给前端
-	EmbyItemId        string         `json:"-"`                                      // Emby 媒体提取执行定位，不暴露给前端
-	MediaServerID     string         `json:"-"`                                      // 新媒体提取任务的原服务器身份；旧 URL 任务留空
-	LocalSourcePath   string         `json:"-"`                                      // 本地复制任务源路径，不暴露给前端
-	DedupScopeHash    string         `json:"-"`                                      // 活跃任务去重范围摘要，不暴露给前端
-	DedupLocatorHash  string         `json:"-"`                                      // 活跃任务去重定位摘要，不暴露给前端
-	ReplaceBaseline   string         `json:"-"`                                      // 允许替换的旧文件内容、大小和修改时间
-	PublishedSHA256   string         `json:"-"`                                      // 已校验内容的摘要，用于发布后恢复
-	LocalFullPath     string         `json:"local_full_path"`                        // 本地文件路径，下载到这个位置，仅补缺或按 ReplaceBaseline 替换
-	Source            DownloadSource `json:"source" gorm:"index:idx_source"`         // 下载来源存储值，展示文案由前端映射
-	Status            DownloadStatus `json:"status" gorm:"index:idx_status"`         // 下载状态
-	Size              int64          `json:"size"`                                   // 文件大小
-	StartTime         int64          `json:"start_time"`                             // 开始时间
-	EndTime           int64          `json:"end_time"`                               // 结束时间
-	Error             string         `json:"error"`                                  // 错误信息
-	MTime             int64          `json:"mtime"`                                  // 文件修改时间，下载完文件后要设置为这个时间
-	RetryCount        int            `json:"retry_count" gorm:"default:0"`           // 已重试次数
-	LastRetryTime     int64          `json:"last_retry_time" gorm:"default:0"`       // 最近重试时间
-	Account           *Account       `json:"-" gorm:"-"`                             // 账户信息
+	SyncFileId        uint           `json:"sync_file_id"`                                            // 115 文件 ID
+	SyncPathId        uint           `json:"sync_path_id" gorm:"index"`                               // 所属同步目录 ID
+	SourceType        SourceType     `json:"source_type"`                                             // 任务来源类型
+	RemoteFileId      string         `json:"remote_file_id" gorm:"index:idx_source"`                  // 远端服务返回的稳定文件 ID
+	FileName          string         `json:"file_name"`                                               // 文件名，用来显示
+	RemotePath        string         `json:"remote_path"`                                             // 远程路径，不含文件名
+	RemoteFullPath    string         `json:"remote_full_path"`                                        // 创建任务时确定的远端完整路径，包含文件名
+	RemotePickCode    string         `json:"remote_pick_code"`                                        // 115 PickCode
+	RemoteSha1        string         `json:"remote_sha1"`                                             // 远端明确返回的 SHA1
+	RemoteMd5         string         `json:"remote_md5"`                                              // 远端 MD5 字段；百度为云端哈希，不用于内容校验
+	RemoteDownloadUrl string         `json:"-"`                                                       // 下载执行使用的直链或提取地址，不暴露给前端
+	MediaServerItemId string         `json:"-" gorm:"column:media_server_item_id;index"`              // 媒体服务器条目提取执行定位，不暴露给前端
+	MediaServerID     string         `json:"-"`                                                       // 新媒体提取任务的原服务器身份；旧 URL 任务留空
+	LocalSourcePath   string         `json:"-"`                                                       // 本地复制任务源路径，不暴露给前端
+	DedupScopeHash    string         `json:"-"`                                                       // 活跃任务去重范围摘要，不暴露给前端
+	DedupLocatorHash  string         `json:"-"`                                                       // 活跃任务去重定位摘要，不暴露给前端
+	ReplaceBaseline   string         `json:"-"`                                                       // 允许替换的旧文件内容、大小和修改时间
+	PublishedSHA256   string         `json:"-"`                                                       // 已校验内容的摘要，用于发布后恢复
+	LocalFullPath     string         `json:"local_full_path"`                                         // 本地文件路径，下载到这个位置，仅补缺或按 ReplaceBaseline 替换
+	Source            DownloadSource `json:"source" gorm:"index:idx_source"`                          // 下载来源存储值，展示文案由前端映射
+	Status            DownloadStatus `json:"status" gorm:"index:idx_status"`                          // 下载状态
+	Size              int64          `json:"size" gorm:"column:file_size"`                            // 文件大小
+	StartTime         int64          `json:"start_time" gorm:"column:started_at"`                     // 开始时间
+	EndTime           int64          `json:"end_time" gorm:"column:ended_at"`                         // 结束时间
+	Error             string         `json:"error" gorm:"column:error_message"`                       // 错误信息
+	MTime             int64          `json:"mtime"`                                                   // 文件修改时间，下载完文件后要设置为这个时间
+	RetryCount        int            `json:"retry_count" gorm:"default:0"`                            // 已重试次数
+	LastRetryTime     int64          `json:"last_retry_time" gorm:"column:last_retried_at;default:0"` // 最近重试时间
+	Account           *Account       `json:"-" gorm:"-"`                                              // 账户信息
+}
+
+func (DbDownloadTask) TableName() string {
+	return "download_tasks"
 }
 
 // ErrActiveDownloadTaskExists 表示已有同目标的待下载或下载中任务。
@@ -82,6 +86,14 @@ func activeDownloadTaskStatuses() []DownloadStatus {
 	return []DownloadStatus{
 		DownloadStatusPending,
 		DownloadStatusDownloading,
+	}
+}
+
+func terminalDownloadTaskStatuses() []DownloadStatus {
+	return []DownloadStatus{
+		DownloadStatusCompleted,
+		DownloadStatusFailed,
+		DownloadStatusCancelled,
 	}
 }
 
@@ -107,7 +119,9 @@ func isActiveDownloadTaskUniqueConstraintError(err error) bool {
 		return false
 	}
 	message := strings.ToLower(err.Error())
-	return strings.Contains(message, activeDownloadTaskUniqueIndexName) ||
+	return strings.Contains(message, "idx_download_tasks_active_target") ||
+		strings.Contains(message, activeDownloadTaskUniqueIndexName) ||
+		strings.Contains(message, "unique constraint failed: download_tasks.source, download_tasks.source_type, download_tasks.account_id, download_tasks.dedup_scope_hash, download_tasks.dedup_locator_hash") ||
 		strings.Contains(message, "unique constraint failed: db_download_tasks.source, db_download_tasks.source_type, db_download_tasks.account_id, db_download_tasks.dedup_scope_hash, db_download_tasks.dedup_locator_hash")
 }
 
@@ -226,8 +240,8 @@ func (task *DbDownloadTask) DownloadContext(ctx context.Context) {
 	defer func() {
 		if ctx.Err() != nil && (task.Status == DownloadStatusDownloading || task.Status == DownloadStatusFailed) {
 			result := db.Db.Model(&DbDownloadTask{}).
-				Where("id = ? AND status IN ? AND start_time = ?", task.ID, []DownloadStatus{DownloadStatusDownloading, DownloadStatusFailed}, task.StartTime).
-				Updates(map[string]any{"status": DownloadStatusPending, "start_time": 0, "end_time": 0, "error": ""})
+				Where("id = ? AND status IN ? AND started_at = ?", task.ID, []DownloadStatus{DownloadStatusDownloading, DownloadStatusFailed}, task.StartTime).
+				Updates(map[string]any{"status": DownloadStatusPending, "started_at": 0, "ended_at": 0, "error_message": ""})
 			if result.Error != nil {
 				helpers.AppLogger.Errorf("保留取消下载的待办失败：%v", result.Error)
 				return
@@ -506,7 +520,7 @@ func setDownloadTaskDeduplicationKeys(task *DbDownloadTask) {
 	case SourceTypeEmbyMedia, SourceTypeJellyfinMedia:
 		if task.MediaServerID != "" {
 			scope = "media_server_id:" + task.MediaServerID
-			locator = "media_item_id:" + task.EmbyItemId
+			locator = "media_item_id:" + task.MediaServerItemId
 		} else {
 			locator = "remote_download_url:" + task.RemoteDownloadUrl
 		}
@@ -568,11 +582,27 @@ func AddDownloadTaskFromSyncFile(file *SyncFile, replaceBaseline ...string) erro
 
 	// 先在当前远端存储范围内检查是否存在。稳定文件 ID 缺失时，OpenList 和本地复制任务使用仅供执行的定位值去重。
 	uniqueRemoteID := file.FileId
-	if file.SourceType == SourceTypeOpenList {
-		uniqueRemoteID = file.OpenlistObjectId
-	}
-	if file.SourceType == SourceTypeBaiduPan {
-		uniqueRemoteID = file.PickCode
+	openlistDownloadURL := ""
+	localSourcePath := ""
+	switch file.SourceType {
+	case SourceType115:
+		if uniqueRemoteID == "" {
+			uniqueRemoteID = file.RemoteObjectId
+		}
+	case SourceTypeOpenList:
+		uniqueRemoteID = file.RemoteObjectId
+		if account := file.GetAccount(); account != nil && account.BaseUrl != "" && file.FileId != "" {
+			openlistDownloadURL = helpers.MakeOpenListUrl(account.BaseUrl, file.OpenlistSign, file.FileId)
+		} else if strings.HasPrefix(file.V115PickCode, "http://") || strings.HasPrefix(file.V115PickCode, "https://") {
+			openlistDownloadURL = file.V115PickCode
+		}
+	case SourceTypeBaiduPan:
+		uniqueRemoteID = file.RemoteObjectId
+	case SourceTypeLocal:
+		localSourcePath = file.FileId
+		if localSourcePath == "" {
+			localSourcePath = file.V115PickCode
+		}
 	}
 	var existing *DbDownloadTask
 	switch file.SourceType {
@@ -580,10 +610,10 @@ func AddDownloadTaskFromSyncFile(file *SyncFile, replaceBaseline ...string) erro
 		if uniqueRemoteID != "" {
 			existing = checkDownloadTaskExist(scope, uniqueRemoteID)
 		} else {
-			existing = checkDownloadTaskExistByColumn(scope, "remote_download_url", file.PickCode)
+			existing = checkDownloadTaskExistByColumn(scope, "remote_download_url", openlistDownloadURL)
 		}
 	case SourceTypeLocal:
-		existing = checkDownloadTaskExistByColumn(scope, "local_source_path", file.PickCode)
+		existing = checkDownloadTaskExistByColumn(scope, "local_source_path", localSourcePath)
 	default:
 		existing = checkDownloadTaskExist(scope, uniqueRemoteID)
 	}
@@ -599,39 +629,36 @@ func AddDownloadTaskFromSyncFile(file *SyncFile, replaceBaseline ...string) erro
 		SyncPathId:     file.SyncPathId,
 		RemoteFileId:   uniqueRemoteID,
 		FileName:       file.FileName,
-		RemotePath:     file.Path,
-		RemoteFullPath: remoteFullPath(file.Path, file.FileName),
+		RemotePath:     file.RemoteDirPath,
+		RemoteFullPath: remoteFullPath(file.RemoteDirPath, file.FileName),
 		LocalFullPath:  file.LocalFilePath,
 		Source:         DownloadSource(source),
 		Status:         DownloadStatusPending,
 		Size:           file.FileSize,
 		SourceType:     file.SourceType,
-		MTime:          file.MTime,
+		MTime:          file.ModifiedAt,
 	}
 	if len(replaceBaseline) > 0 {
 		task.ReplaceBaseline = replaceBaseline[0]
 	}
 	if file.SourceType == SourceType115 {
-		if file.Path != "" && file.FileName != "" {
-			task.RemoteFullPath = helpers.Join115RemotePath(file.Path, file.FileName)
+		if file.RemoteDirPath != "" && file.FileName != "" {
+			task.RemoteFullPath = helpers.Join115RemotePath(file.RemoteDirPath, file.FileName)
 		}
-		task.RemotePickCode = file.PickCode
-		task.RemoteSha1 = file.Sha1
+		task.RemotePickCode = file.V115PickCode
+		task.RemoteSha1 = file.ContentSHA1
 	}
 	if file.SourceType == SourceTypeBaiduPan {
 		task.RemotePickCode = ""
 		task.RemoteSha1 = ""
-		task.RemoteMd5 = file.Sha1
+		task.RemoteMd5 = file.ContentMD5
 	}
 	if file.SourceType == SourceTypeOpenList {
-		task.RemoteDownloadUrl = file.PickCode
-		task.RemoteFileId = file.OpenlistObjectId
+		task.RemoteDownloadUrl = openlistDownloadURL
+		task.RemoteFileId = file.RemoteObjectId
 		task.RemotePickCode = ""
-		task.RemoteSha1 = ""
-		task.RemoteMd5 = file.OpenlistMD5
-		if file.OpenlistSHA1 != "" {
-			task.RemoteSha1 = file.OpenlistSHA1
-		}
+		task.RemoteSha1 = file.ContentSHA1
+		task.RemoteMd5 = file.ContentMD5
 	}
 	if file.SourceType == SourceTypeLocal {
 		task.RemoteFileId = ""
@@ -640,7 +667,7 @@ func AddDownloadTaskFromSyncFile(file *SyncFile, replaceBaseline ...string) erro
 		task.RemoteMd5 = ""
 		task.RemotePath = ""
 		task.RemoteFullPath = ""
-		task.LocalSourcePath = file.PickCode
+		task.LocalSourcePath = localSourcePath
 	}
 	err := createDownloadTaskWithDB(db.Db, task)
 	if errors.Is(err, ErrActiveDownloadTaskExists) {
@@ -700,26 +727,24 @@ func retryFailedDownloadTasks(ctx context.Context, maxRetry int) error {
 		if task.isMediaLibraryDownload() {
 			// 调度只检查本地条件，远端实例与权限留在执行入口核验。
 			kind, err := mediaLibraryDownloadKind(task)
-			if err != nil || task.EmbyItemId == "" {
+			if err != nil || task.MediaServerItemId == "" {
 				skipped++
 				continue
 			}
-			prefix := string(kind)
-			query = query.Where("EXISTS (SELECT 1 FROM "+mediaLibraryConfigTable(kind)+
-				" WHERE enabled = ? AND "+prefix+"_url <> '' AND "+prefix+"_api_key <> '')", true)
+			query = query.Where("EXISTS (SELECT 1 FROM media_server_configs WHERE media_server_type = ? AND enabled = ? AND server_url <> '' AND api_key <> '')", kind, true)
 		}
 		setDownloadTaskDeduplicationKeys(task)
 		updateData := map[string]any{
 			"status":          DownloadStatusPending,
-			"error":           "",
+			"error_message":   "",
 			"retry_count":     gorm.Expr("retry_count + 1"),
-			"last_retry_time": time.Now().Unix(),
+			"last_retried_at": time.Now().Unix(),
 		}
 		if task.DedupScopeHash != "" && task.DedupLocatorHash != "" {
 			updateData["dedup_scope_hash"] = task.DedupScopeHash
 			updateData["dedup_locator_hash"] = task.DedupLocatorHash
 			query = query.Where(`NOT EXISTS (
-				SELECT 1 FROM db_download_tasks
+				SELECT 1 FROM download_tasks
 				WHERE source = ? AND source_type = ? AND account_id = ? AND dedup_scope_hash = ? AND dedup_locator_hash = ? AND status IN ?
 			)`, task.Source, task.SourceType, task.AccountId, task.DedupScopeHash, task.DedupLocatorHash, activeDownloadTaskStatuses())
 		}
@@ -771,10 +796,10 @@ func getPendingDownloadTaskSyncPathIdsWithDB(tx *gorm.DB) ([]uint, error) {
 	}
 	var rows []syncPathIDRow
 	err := tx.Model(&DbDownloadTask{}).
-		Select("DISTINCT COALESCE(NULLIF(db_download_tasks.sync_path_id, 0), sync_files.sync_path_id) AS sync_path_id").
-		Joins("LEFT JOIN sync_files ON sync_files.id = db_download_tasks.sync_file_id").
-		Where("db_download_tasks.status = ?", DownloadStatusPending).
-		Where("COALESCE(NULLIF(db_download_tasks.sync_path_id, 0), sync_files.sync_path_id) > 0").
+		Select("DISTINCT COALESCE(NULLIF(download_tasks.sync_path_id, 0), sync_files.sync_path_id) AS sync_path_id").
+		Joins("LEFT JOIN sync_files ON sync_files.id = download_tasks.sync_file_id").
+		Where("download_tasks.status = ?", DownloadStatusPending).
+		Where("COALESCE(NULLIF(download_tasks.sync_path_id, 0), sync_files.sync_path_id) > 0").
 		Scan(&rows).Error
 	if err != nil {
 		return nil, err
@@ -824,17 +849,29 @@ func ClearDownloadPendingTasks() error {
 	return nil
 }
 
-func ClearExpireDownloadTasks() error {
-	err := db.Db.Model(&DbDownloadTask{}).
-		Where("created_at < ?", time.Now().AddDate(0, 0, -7).Unix()).
-		Delete(&DbDownloadTask{}).Error
-	if err != nil {
-		helpers.AppLogger.Errorf("清除 7 天前的下载任务失败：%v", err)
-		return err
-	} else {
-		helpers.AppLogger.Infof("已清除 7 天前的下载任务")
+// ClearExpiredDownloadTasksWithDB 删除指定截止时间之前的终态下载任务，优先按结束时间判断，绝不删除待下载或下载中任务。
+func ClearExpiredDownloadTasksWithDB(conn *gorm.DB, cutoff int64) (int64, error) {
+	if conn == nil {
+		return 0, errors.New("数据库连接为空")
 	}
-	return err
+	result := conn.Model(&DbDownloadTask{}).
+		Where("status IN ? AND (CASE WHEN ended_at > 0 THEN ended_at ELSE created_at END) < ?", terminalDownloadTaskStatuses(), cutoff).
+		Delete(&DbDownloadTask{})
+	return result.RowsAffected, result.Error
+}
+
+func ClearExpireDownloadTasks() error {
+	_, err := ClearExpiredDownloadTasksWithDB(db.Db, time.Now().AddDate(0, 0, -7).Unix())
+	if err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("清除 7 天前的终态下载任务失败：%v", err)
+		}
+		return err
+	}
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Debugf("已清除 7 天前的终态下载任务")
+	}
+	return nil
 }
 
 func ClearDownloadSuccessAndFailed() error {

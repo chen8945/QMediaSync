@@ -6,11 +6,11 @@
 >
 > 修改时机：修改媒体服务器设置、刷新入口、条目同步、任务状态、目标解析、去抖或 Webhook 行为时必须更新本文档。
 >
-> 相关代码：`backend/internal/medialibrary/client/`、`backend/internal/emby/`、`backend/internal/emby302/`、`backend/internal/models/media_library*.go`、`backend/internal/models/emby_*.go`、`backend/internal/models/jellyfin_config.go`、`backend/internal/synccron/`、`backend/internal/controllers/media_library*.go`、`backend/internal/controllers/emby*.go`、`backend/internal/requests/jellyfin_webhook.go`、`frontend/src/components/media-library/`。
+> 相关代码：`backend/internal/medialibrary/client/`、`backend/internal/emby/`、`backend/internal/emby302/`、`backend/internal/models/media_server_config.go`、`backend/internal/models/media_library*.go`、`backend/internal/models/emby_*.go`、`backend/internal/models/jellyfin_config.go`、`backend/internal/synccron/`、`backend/internal/controllers/media_library*.go`、`backend/internal/controllers/emby*.go`、`backend/internal/requests/jellyfin_webhook.go`、`frontend/src/components/media-library/`。
 
 ## 独立配置与入口
 
-“系统设置 → 媒体库”包含 Emby、Jellyfin 和飞牛影视三个标签。Emby 与 Jellyfin 各配置一台服务器，可以同时启用，分别保存连接、总开关、功能开关、选库、Cron、路径映射和同步状态。两端分别使用 `emby_config` 与 `jellyfin_config`；业务沿用原媒体表，以固定的 `media_server_type=emby|jellyfin` 隔离。来源存储类型与媒体服务器类型是不同概念。
+“系统设置 → 媒体库”包含 Emby、Jellyfin 和飞牛影视三个标签。Emby 与 Jellyfin 各配置一台服务器，可以同时启用，分别保存连接、总开关、功能开关、选库、Cron、路径映射和同步状态。两端配置统一保存到 `media_server_configs`（按 `media_server_type=emby|jellyfin` 唯一隔离）；业务沿用共用媒体表，同样以固定的 `media_server_type=emby|jellyfin` 隔离。来源存储类型与媒体服务器类型是不同概念。
 
 新配置的 `enabled` 默认关闭。关闭总开关保留设置，阻止本端新的同步、刷新、Webhook 业务和提取执行；另一端不受影响。`enable_media_notification` 只控制本端媒体通知发送，关闭它不停止索引、提取或已授权的删除处理。`enable_extract_media_info` 只控制新增媒体的自动入队；手动“提取媒体信息”和已入队任务仍按总开关、原服务器身份和播放权限执行。
 
@@ -50,7 +50,7 @@ Jellyfin UUID 在分页去重前规范化为 32 位小写非零值。静态 `Med
 
 合集库通过 `CollectionType=boxsets` 从两端共用的媒体库入口排除；Jellyfin 系统播放列表集合还通过 `Type=ManualPlaylistsFolder` 或 `CollectionType=playlists` 排除。这些逻辑集合不参与 QMediaSync 的选库、索引或媒体信息提取，其中引用的影片仍通过原电影或电视剧库处理。普通媒体库即使同名为“合集”或 Playlists 也保留，不按名称、普通 `CollectionFolder` 类型或目录列表是否为空过滤。
 
-查询媒体库得到完整成功的空 `Items`，或排除逻辑集合后已无普通媒体库时，清理当前端的 `emby_libraries` 缓存及 `emby_library_sync_paths` 关联，并返回空列表；另一端的库和关联保留。失败、缺失/null `Items` 或损坏响应不触发清理。非空清单只清理已不在本端清单中的库，媒体条目、同步配置和持久任务不扩大级联；清理数据库失败仍返回 `200`、成功清单和顶层 `warnings`。Emby/Jellyfin 设置页保留清单并展示清理警告，保存后刷新追加警告且保留已保存说明和原应用警告；请求失效边界见 [前端开发](../engineering/frontend-development.md#媒体库设置)。
+查询媒体库得到完整成功的空 `Items`，或排除逻辑集合后已无普通媒体库时，清理当前端的 `media_server_libraries` 缓存及 `media_server_library_sync_paths` 关联，并返回空列表；另一端的库和关联保留。失败、缺失/null `Items` 或损坏响应不触发清理。非空清单只清理已不在本端清单中的库，媒体条目、同步配置和持久任务不扩大级联；清理数据库失败仍返回 `200`、成功清单和顶层 `warnings`。Emby/Jellyfin 设置页保留清单并展示清理警告，保存后刷新追加警告且保留已保存说明和原应用警告；请求失效边界见 [前端开发](../engineering/frontend-development.md#媒体库设置)。
 
 STRM 原生 HTTP 来源直接使用。Jellyfin 返回本地 STRM 来源时，先有界补读有权限用户的同一条目详情，核对条目类型、实际路径和来源归属；仍未提供 URL 的受管 STRM，利用已有同步文件与可信路径对应只读本地内容，再交给现有来源及账号身份解析。不会访问播放 URL、查询网盘或根据文件名猜测身份；正常原生来源不产生这类补读，也不按 Jellyfin 版本分流。该兼容只补足 QMediaSync 的来源关联，不修改 Jellyfin 数据库或修复其媒体探测。
 
@@ -76,7 +76,7 @@ Jellyfin 不使用 Emby 远端 `Path` 查询；刷新按本端本地 item、同�
 
 - 本端总开关已启用，已配置 URL 和 API Key，并启用 `enable_refresh_library`。
 - 刷新来源必须属于已保存的同步目录，临时同步目录不提交刷新。
-- 建议先完成一次本端链路 B 的条目同步，用于建立 `emby_media_items`、`emby_media_sync_files` 和 `emby_library_sync_paths` 关联。没有 item 关联时会尝试回退媒体库刷新；同步目录也没有媒体库关联时会跳过提交。
+- 建议先完成一次本端链路 B 的条目同步，用于建立 `media_server_items`、`media_server_item_sync_files` 和 `media_server_library_sync_paths` 关联。没有 item 关联时会尝试回退媒体库刷新；同步目录也没有媒体库关联时会跳过提交。
 
 #### 当前有效入口
 
@@ -124,7 +124,7 @@ STRM Webhook 的具体规则：
 - 前端当前只有“同步后刷新媒体库”开关，没有“立即刷新媒体库”按钮，也没有独立的刷新 API。
 - `models.RefreshEmbyLibraryBySyncPathId(...)` 是直接请求 Emby 的旧函数，当前没有生产调用方；当前刷新统一经过任务协调器。
 - Telegram `strm_scrape` 对应的同步、刮削后刷新代码仍存在，但命令注册已注释，不属于当前有效入口。
-- `refresh_library` 状态值已经在后端常量和前端文案中定义，但刷新协调器当前不会设置 `emby_config.sync_mode`，因此 `/api/emby/sync/status` 不展示刷新任务的实际运行状态。
+- `refresh_library` 状态值已经在后端常量和前端文案中定义，但刷新协调器当前不会设置 `media_server_configs.sync_mode`，因此 `/api/emby/sync/status` 不展示刷新任务的实际运行状态。
 
 #### 统一运行流程
 
@@ -136,7 +136,7 @@ STRM Webhook 的具体规则：
             item 优先，媒体库兜底
                     │
                     ▼
-    创建或合并 emby_library_refresh_tasks
+    创建或合并 media_server_refresh_tasks
             task_key 去重 + 10 秒防抖
                     │
                     ▼
@@ -161,7 +161,7 @@ STRM Webhook 的具体规则：
 
 刷新目标按以下顺序解析：
 
-1. 根据 `sync_file_id` 或 PickCode 查询本地 `emby_media_sync_files` 和 `emby_media_items` 关联。
+1. 根据 `sync_file_id` 或 PickCode 查询本地 `media_server_item_sync_files` 和 `media_server_items` 关联。
 2. 已有关联的 Movie、Video、Episode 刷新对应 item。
 3. 同季新增剧集没有自身 Episode 关联时，按同步目录和路径查找同目录 sibling Episode，只检查最新的 50 条记录并排除自身。优先刷新 Season，缺少 Season 时刷新 Series。Season、Series 和 Folder 使用递归刷新。
 4. 本地索引无法定位 item 时，Emby 按 STRM 本地路径请求 `/Items?Path=...` 做一次兜底查询；Jellyfin 跳过此查询。
@@ -279,7 +279,7 @@ POST /emby/Items/{libraryId}/Refresh
 
 - 只调用 Emby 刷新接口。
 - 不拉取 Emby item。
-- 不写入 `emby_media_items`。
+- 不写入 `media_server_items`。
 - 不建立 PickCode 和 `sync_files` 关联。
 - 不和链路 B 串成一个长任务。
 
@@ -388,7 +388,7 @@ PostgreSQL 删除同步目录和批量写入文件账本时，必须在修改任
 
 SQLite 构建 membership 时可复用本次已构造的 evidence 条目，无法保证与 JSON 解码等价时沿用持久 JSON 路径；PostgreSQL 使用 JSON 路径。两库都完整持久保存 evidence JSON，复用只减少内存中的重复解析，不改变证据格式和删除授权。SQLite 的直接条目、分段和版本成员分别逐 ID 等值读取，合并后保持原排序；直接条目 ID 保持全局语义，分段和版本成员按服务器限定。
 
-索引全量清旧只移除当前媒体项／关联，保留不可变物理证据。冻结证据包括已有 SyncFile 的来源、账号主体、同步根、file_id 与独立哈希／mtime，以及当时已知的旁车身份；缺字段和路径冲突保留原因，不能升级为删除授权。旧 ServerId 为空的历史行需要成功同步补全，不能自动认定属于当前服务器。主项完整响应解除旧成员关系时沿用旧文件证据，不重新绑定当前账本的同路径新文件；仍带删除屏障的消失成员只解除当前索引中的成员关系，不修改屏障、冻结证据和未完成删除工作。同步范围摘要仅用于索引提交，删除必须核对独立服务连接身份；选库变化不构成删除白名单。结构与保留约束见 [数据库 schema](../reference/database-schema.md#emby_index_statesemby_item_statesemby_item_evidences)。
+索引全量清旧只移除当前媒体项／关联，保留不可变物理证据。冻结证据包括已有 SyncFile 的来源、账号主体、同步根、file_id 与独立哈希／mtime，以及当时已知的旁车身份；缺字段和路径冲突保留原因，不能升级为删除授权。旧 ServerId 为空的历史行需要成功同步补全，不能自动认定属于当前服务器。主项完整响应解除旧成员关系时沿用旧文件证据，不重新绑定当前账本的同路径新文件；仍带删除屏障的消失成员只解除当前索引中的成员关系，不修改屏障、冻结证据和未完成删除工作。同步范围摘要仅用于索引提交，删除必须核对独立服务连接身份；选库变化不构成删除白名单。结构与保留约束见 [数据库 schema](../reference/database-schema.md#media_server_index_statesmedia_server_item_statesmedia_server_item_evidences)。
 
 ### 手动全量同步
 
@@ -520,10 +520,10 @@ GET /emby/Users/{UserId}/Items/{itemId}?Fields=DateCreated,DateModified,Path,Med
 
 规则：
 
-- 返回单条 Movie、Video 或 Episode 时，连同已确认的版本／分段物理快照写入本地 `emby_media_items`；其他类型不会补物理详情或入库。
+- 返回单条 Movie、Video 或 Episode 时，连同已确认的版本／分段物理快照写入本地 `media_server_items`；其他类型不会补物理详情或入库。
 - 写入前会通过 `/Items/{itemId}/Ancestors` 和 `/Library/VirtualFolders` 解析真实所属媒体库，不能把 Episode 的 `ParentId` 当作媒体库 ID。
 - 当 `sync_all_libraries=0` 时，解析出的媒体库 ID 不在 `selected_libraries` 中会跳过本次单条同步。
-- 解析到 PickCode 时建立 `emby_media_sync_files` 关联。
+- 解析到 PickCode 时建立 `media_server_item_sync_files` 关联。
 - 空结果或不支持的类型只记录日志，不触发全量同步。
 - Webhook 单条同步沿用本次核验的配置快照与父收件原 ServerID；地址或同地址实例变化都不能转投新服务器。它不推进 `last_saved_cursor_at`。
 - 同步忙时返回可识别的 `ErrEmbySyncBusy`；该结果与远端不存在不同，不声称条目已处理。
@@ -679,7 +679,7 @@ Emby 与 Jellyfin 的删除保护均限于本端：另一端索引、成员、�
 
 一轮 Emby 核验复用存在外部变化的时效窗口；目录 API 也不能原子约束最后读取之后的外部写入或移出。实施和验收必须分别记录这些限制，不能承诺零竞态或固定完成秒数。
 
-删除执行仅接受版本 2 清理政策和版本 2 元数据封装。缺失、旧版或未知政策的可执行收件保持 `unresolved`；冻结成员包含旧旁车数组、损坏数据或未知元数据版本时，拒绝构建及执行计划，也不清理本地关联，不自动改写为当前格式。现有本地 STRM／元数据对账与上传策略保持原义，不自动补删历史残留。持久格式说明见 [Emby 身份与事件存储](../reference/database-schema.md#emby_index_statesemby_item_statesemby_item_evidences)。
+删除执行仅接受版本 2 清理政策和版本 2 元数据封装。缺失、旧版或未知政策的可执行收件保持 `unresolved`；冻结成员包含旧旁车数组、损坏数据或未知元数据版本时，拒绝构建及执行计划，也不清理本地关联，不自动改写为当前格式。现有本地 STRM／元数据对账与上传策略保持原义，不自动补删历史残留。持久格式说明见 [媒体身份与事件存储](../reference/database-schema.md#media_server_index_statesmedia_server_item_statesmedia_server_item_evidences)。
 
 ## 同步运行状态
 
@@ -709,13 +709,13 @@ Web 设置页由 `api/mediaLibrary.ts` 封装两端配置、媒体库、提取�
 
 手动提取受理返回 HTTP `202` 和 `data.status="submitted"`；本端未启用、连接未配置完整或已有提取任务运行返回 `409`、`MEDIA_LIBRARY_UNAVAILABLE`。读取配置的数据库故障返回 `500 / INTERNAL_ERROR`，诊断保留原始原因，不作为配置或运行状态冲突。受理后的扫描失败仍由后台任务处理，不回写已返回的受理响应。
 
-新提取任务以 `source`／`source_type=emby_media|jellyfin_media` 保存归属，持久化隐藏的 `emby_item_id`、`media_server_id`，不保存新的地址／密钥；重试只允许同端同实例更换当前地址／密钥，不能把旧任务投向另一实例。旧任务无法证明原身份时不自动替换凭据。只有 HTTP 200、合法 JSON、无 `ErrorCode` 且具备适用主流 codec 才能完成；非成功 HTTP、JSON 错误及无可用媒体流不能标记提取成功；自动单条入队只忽略活跃重复任务，其他失败记录日志。队列字段见 [下载任务](../reference/database-schema.md#db_download_tasks)。
+新提取任务以 `source`／`source_type=emby_media|jellyfin_media` 保存归属，持久化隐藏的 `media_server_item_id`、`media_server_id`，不保存新的地址／密钥；重试只允许同端同实例更换当前地址／密钥，不能把旧任务投向另一实例。旧任务无法证明原身份时不自动替换凭据。只有 HTTP 200、合法 JSON、无 `ErrorCode` 且具备适用主流 codec 才能完成；非成功 HTTP、JSON 错误及无可用媒体流不能标记提取成功；自动单条入队只忽略活跃重复任务，其他失败记录日志。队列字段见 [下载任务](../reference/database-schema.md#download_tasks)。
 
 程序启动并完成数据库迁移后，会分别清理两端上次进程异常退出遗留的 `is_running=true` 状态，避免全量、增量和 Webhook 单条同步长期被旧运行标记阻塞。该清理只复位 `is_running`、`sync_mode` 和 `started_at`，并写入 `last_error` 说明原因；不会推进或清空 `last_sync_time`、`last_full_sync_at`、`last_incremental_sync_at` 和 `last_saved_cursor_at`。
 
 ## 升级和迁移说明
 
-当前 schema 为 71；媒体库结构变更与旧关联字符串转换一并在 70→71 事务中完成。新库直接建立两份默认关闭的配置；升级已有 Emby 配置设置 `enabled=true`、`enable_media_notification=1`，其他原连接及功能值保留，Jellyfin 默认关闭且不继承旧连接。旧 Emby 地址实际指向 Jellyfin 时不自动搬迁，用户需在对应标签手动配置。
+当前 schema 已升级至 75：两端配置合并入 `media_server_configs`（并在 `media_server_configs` 中新增持久化 Emby 302 运行参数 `proxy_options_json` 与自定义资产 `custom_assets_json`），12 张 `emby_*` 业务与证据表统一重命名为 `media_server_*`（具体见 [74 → 75 迁移与表名对照](../reference/database-schema.md#重点迁移历史35)）。媒体库结构变更与旧关联字符串转换由历史 70→71 事务演进而来；新库直接建立 `media_server_configs` 中两端默认关闭的配置，从 v74 升级时合并原 `emby_config` 与 `jellyfin_config` 并保留原配置值及状态。旧 Emby 地址实际指向 Jellyfin 时不自动搬迁，用户需在对应标签手动配置。
 
 两端配置状态、业务归属与复合键见 [媒体业务归属](../reference/database-schema.md#媒体业务归属)，完整初始化、迁移及归档版本规则由数据库文档维护。
 
@@ -732,7 +732,7 @@ Web 设置页由 `api/mediaLibrary.ts` 封装两端配置、媒体库、提取�
 - 配置、索引、同步水位、刷新任务和删除证据按固定媒体类型隔离；普通查询不能省略或猜测类型。
 - 新配置默认关闭，关闭通知只停止发送；入库自动提取分项不能阻止手动提取。
 - 同类型原 ServerID 不匹配时不能向新实例重放旧提取、刷新或删除工作；冻结身份和授权不被新设置扩大。
-- 刷新统一写入 `emby_library_refresh_tasks` 并由协调器执行，生产链路不得直接调用旧的立即刷新函数。
+- 刷新统一写入 `media_server_refresh_tasks` 并由协调器执行，生产链路不得直接调用旧的立即刷新函数。
 - 非 Webhook 任务仅在 STRM 实际变化后请求刷新；Webhook 默认不刷新，只有显式 `refresh_emby=true` 且满足变化条件时才提交。
 - 批量和目录扫描父任务仅在全部子任务成功且有变化时提交累计集合；单项双端解析部分失败时，已核验的另一端可先经协调器投递，任务仍保留失败。
 - item 目标优先，可靠证据不足时才回退到关联媒体库；多库且无可靠证据时保持 unresolved，不任选媒体库。

@@ -35,11 +35,14 @@ func (b *externalTestBody) Close() error { b.closes++; return nil }
 
 func setupExternalLinkTest(t *testing.T) {
 	t.Helper()
-	previousCache, previousPreloader := db.Cache, DefaultPreloader
-	db.Cache = db.CacheGlobal{CacheInstance: freecache.NewCache(1 << 20)}
+	prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1<<20), 1<<20)
+	previousPreloader := DefaultPreloader
 	DefaultPreloader = NewPreloader()
 	preloadLogger(t, io.Discard, helpers.LogLevelDebug)
-	t.Cleanup(func() { db.Cache, DefaultPreloader = previousCache, previousPreloader })
+	t.Cleanup(func() {
+		db.Cache.SwapInstance(prevCache, prevSize)
+		DefaultPreloader = previousPreloader
+	})
 }
 
 func externalTestCandidate(t *testing.T, raw, ua string, transport http.RoundTripper) PreloadCandidate {
@@ -333,7 +336,7 @@ func TestExternalPreloadRequiresSuccessfulCacheWrite(t *testing.T) {
 				wantOutcome, wantCalls := PreloadFailed, 1
 				switch state {
 				case "unavailable_before":
-					db.Cache.CacheInstance = nil
+					db.Cache.SwapInstance(nil, 0)
 					wantReason, wantOutcome, wantCalls = "cache_unavailable", PreloadSkipped, 0
 				case "expired", "subsecond":
 					expires := time.Now().Unix() + 300
@@ -349,7 +352,7 @@ func TestExternalPreloadRequiresSuccessfulCacheWrite(t *testing.T) {
 				transport := externalTestTransport(func(*http.Request) (*http.Response, error) {
 					calls++
 					if state == "unavailable" {
-						db.Cache.CacheInstance = nil
+						db.Cache.SwapInstance(nil, 0)
 					}
 					return &http.Response{StatusCode: http.StatusPartialContent, Header: make(http.Header), Body: http.NoBody}, nil
 				})
@@ -383,7 +386,7 @@ func TestResolveExternalLinkKeepsValidURLWhenCacheWriteFails(t *testing.T) {
 			setupExternalLinkTest(t)
 			raw := "http://moviepilot/video"
 			if state == "unavailable" {
-				db.Cache.CacheInstance = nil
+				db.Cache.SwapInstance(nil, 0)
 			} else {
 				raw += "?padding=" + strings.Repeat("x", 2048)
 			}

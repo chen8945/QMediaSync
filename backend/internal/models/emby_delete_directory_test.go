@@ -82,10 +82,10 @@ func setupEmbyDirectoryTest(t *testing.T, itemType string) (EmbyDeletionInput, *
 	previous := db.Db
 	t.Cleanup(func() { db.Db = previous })
 	config, token, file := setupEmbySnapshotModelTest(t)
-	if err := db.Db.Model(config).Update("enable_delete_netdisk", 1).Error; err != nil {
+	if err := db.Db.Model(config).Update("delete_netdisk_enabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
-	file.Path, file.ParentId, file.LocalFilePath = "/movies/Work", "work-root", testfs.LocalPath("/strm/movies/Work/movie.strm")
+	file.RemoteDirPath, file.ParentId, file.LocalFilePath = "/movies/Work", "work-root", testfs.LocalPath("/strm/movies/Work/movie.strm")
 	if err := db.Db.Save(&file).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func addEmbyDirectoryRetainedUser(t *testing.T, input EmbyDeletionInput, complet
 	file := input.Owners[0].Files[0]
 	file.SyncFileID, file.FileID, file.PickCode, file.FileName = 0, "other-file", "other-code", "other.mkv"
 	file.LocalFilePath = testfs.LocalPath("/strm/movies/Work/other.strm")
-	row := SyncFile{SourceType: file.SourceType, AccountId: file.AccountID, SyncPathId: file.SyncPathID, FileId: file.FileID, ParentId: file.ParentID, Path: file.Path, LocalFilePath: file.LocalFilePath, FileName: file.FileName, FileSize: file.FileSize, Sha1: file.SHA1, MTime: file.MTime, PickCode: file.PickCode, IsVideo: true}
+	row := SyncFile{SourceType: file.SourceType, AccountId: file.AccountID, SyncPathId: file.SyncPathID, FileId: file.FileID, ParentId: file.ParentID, RemoteDirPath: file.Path, LocalFilePath: file.LocalFilePath, FileName: file.FileName, FileSize: file.FileSize, ContentSHA1: file.SHA1, ModifiedAt: file.MTime, V115PickCode: file.PickCode, IsVideo: true}
 	if err := db.Db.Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestEmbyDirectoryHighestProvenRootAndEscapedSubtree(t *testing.T) {
 	}
 	// 分隔边界和 SQL 通配符都不能扩大子树。
 	for _, directory := range []string{"/movies/Work-other", "/movies/Work_%", "/movies/Work/sub", "movies/Work/sub"} {
-		row := SyncFile{SourceType: providerSource(input), AccountId: input.DirectoryScopes[0].Root.AccountID, Path: directory, FileId: directory, FileName: "extra.mkv"}
+		row := SyncFile{SourceType: providerSource(input), AccountId: input.DirectoryScopes[0].Root.AccountID, RemoteDirPath: directory, FileId: directory, FileName: "extra.mkv"}
 		if err := db.Db.Create(&row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -567,7 +567,7 @@ func TestEmbyDirectoryScopedSeasonMetadata(t *testing.T) {
 			input, provider := setupEmbyDirectoryTest(t, itemType)
 			season := input.DirectoryScopes[0]
 			season.MediaType, season.ItemID = "Season", "200"
-			row := SyncFile{SourceType: season.Root.SourceType, AccountId: season.Root.AccountID, SyncPathId: season.Root.SyncPathID, FileId: "season-poster", ParentId: "root", Path: "/movies", FileName: "season01-poster.jpg", LocalFilePath: path.Join(season.Root.LocalRoot, "season01-poster.jpg"), FileSize: 25, MTime: 9, Sha1: "poster-hash", IsMeta: true}
+			row := SyncFile{SourceType: season.Root.SourceType, AccountId: season.Root.AccountID, SyncPathId: season.Root.SyncPathID, FileId: "season-poster", ParentId: "root", RemoteDirPath: "/movies", FileName: "season01-poster.jpg", LocalFilePath: path.Join(season.Root.LocalRoot, "season01-poster.jpg"), FileSize: 25, ModifiedAt: 9, ContentSHA1: "poster-hash", IsMeta: true}
 			if err := db.Db.Create(&row).Error; err != nil {
 				t.Fatal(err)
 			}

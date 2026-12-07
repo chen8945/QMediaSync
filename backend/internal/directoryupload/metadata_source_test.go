@@ -60,7 +60,7 @@ func TestResolveMetadataSource(t *testing.T) {
 			case "wrong_account":
 				rule.AccountId++
 			case "wrong_sync_path":
-				rule.SyncPathId++
+				rule.SyncPathId = models.UintPtr(rule.SyncPathIDValue() + 1)
 			}
 			if err := db.Db.Save(rule).Error; err != nil {
 				t.Fatal(err)

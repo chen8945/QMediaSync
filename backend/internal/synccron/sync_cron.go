@@ -33,8 +33,8 @@ func InitSyncCronWithError() error {
 	revision := syncCronState.revision
 	syncCronState.Unlock()
 	var paths []models.SyncPath
-	if err := db.Db.Select("id, account_id, source_type, cron").
-		Where("enable_cron = ? AND cron <> ?", true, "").Order("id ASC").Find(&paths).Error; err != nil {
+	if err := db.Db.Select("id, account_id, source_type, cron_expression").
+		Where("cron_enabled = ? AND cron_expression <> ?", true, "").Order("id ASC").Find(&paths).Error; err != nil {
 		return fmt.Errorf("读取同步目录定时设置失败：%w", err)
 	}
 	entries := make(map[uint]*syncCronEntry, len(paths))

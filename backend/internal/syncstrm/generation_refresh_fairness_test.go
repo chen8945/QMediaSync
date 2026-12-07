@@ -40,7 +40,7 @@ func testStrmRefreshRetryHealthyEndpoint(t *testing.T, account *models.Account, 
 		sqlDB.SetMaxOpenConns(1)
 		t.Cleanup(func() { sqlDB.Close() })
 	}
-	if err := db.Db.AutoMigrate(&models.DbDownloadTask{}, &models.EmbyConfig{}, &models.JellyfinConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.EmbyLibraryRefreshTask{}, &models.EmbyIndexState{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.DbDownloadTask{}, &models.MediaServerConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.EmbyLibraryRefreshTask{}, &models.EmbyIndexState{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}); err != nil {
 		t.Fatal(err)
 	}
 	var offline atomic.Bool
@@ -67,10 +67,7 @@ func testStrmRefreshRetryHealthyEndpoint(t *testing.T, account *models.Account, 
 			http.NotFound(w, r)
 		}))
 		t.Cleanup(server.Close)
-		var config any = &models.EmbyConfig{Enabled: true, EmbyUrl: server.URL, EmbyApiKey: "fixture", EnableRefreshLibrary: 1}
-		if kind == models.MediaServerJellyfin {
-			config = &models.JellyfinConfig{Enabled: true, EmbyUrl: server.URL, EmbyApiKey: "fixture", EnableRefreshLibrary: 1}
-		}
+		config := &models.MediaServerConfig{MediaServerType: kind, Enabled: true, ServerURL: server.URL, APIKey: "fixture", RefreshLibraryEnabled: true}
 		if err := db.Db.Create(config).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -203,7 +200,7 @@ func TestStrmRefreshSubmissionProgressCancellationAndSaveFailure(t *testing.T) {
 			if fault == "stale" {
 				newer := *task
 				newer.SetRefreshTargets(targets[1:])
-				if err := db.Db.Model(task).Update("refresh_targets_str", newer.RefreshTargetsStr).Error; err != nil {
+				if err := db.Db.Model(task).Update("refresh_targets_json", newer.RefreshTargetsStr).Error; err != nil {
 					t.Fatal(err)
 				}
 				// 模拟仍持有旧快照的收尾请求，不能覆盖更新后的进度。
@@ -218,7 +215,7 @@ func TestStrmRefreshSubmissionProgressCancellationAndSaveFailure(t *testing.T) {
 			if fault == "database" {
 				const callback = "test:refresh_progress_failure"
 				if err := db.Db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
-					if values, ok := tx.Statement.Dest.(map[string]any); ok && tx.Statement.Table == "strm_generation_tasks" && values["refresh_targets_str"] != nil {
+					if values, ok := tx.Statement.Dest.(map[string]any); ok && tx.Statement.Table == "strm_generation_tasks" && values["refresh_targets_json"] != nil {
 						tx.AddError(saveErr)
 					}
 				}); err != nil {
@@ -282,7 +279,7 @@ func TestStrmRefreshSubmissionProgressWithLegacyNullTargets(t *testing.T) {
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Model(task).Update("refresh_targets_str", nil).Error; err != nil {
+	if err := db.Db.Model(task).Update("refresh_targets_json", nil).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Db.First(task, task.ID).Error; err != nil {

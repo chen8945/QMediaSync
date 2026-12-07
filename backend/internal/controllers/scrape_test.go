@@ -367,7 +367,10 @@ func TestReScrapePreservesTMDBFailureSource(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				io.WriteString(w, "private TMDB cause "+secret+" "+accessToken)
 			}))
-			defer server.Close()
+			defer func() {
+				server.CloseClientConnections()
+				server.Close()
+			}()
 			if tt.network {
 				server.Close()
 			}
@@ -465,7 +468,7 @@ func TestRescrapeErrorPreservesLocalConfigurationCause(t *testing.T) {
 	}
 }
 
-func TestScrapeRecordsRetainHistoryAfterPathDeletion(t *testing.T) {
+func TestScrapePathDeletionCascadesRecordsAndHandlesOrphansAndFaults(t *testing.T) {
 	conn := setupDirectoryOperations(t)
 	previousLogger := helpers.AppLogger
 	var logs bytes.Buffer
@@ -500,9 +503,15 @@ func TestScrapeRecordsRetainHistoryAfterPathDeletion(t *testing.T) {
 	if _, err := models.ReadScrapePath(t.Context(), 1); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("path not deleted: %v", err)
 	}
-	response := httptest.NewRecorder()
-	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/records", nil))
-	var result httpapi.APIResponse[struct {
+	var remainingPath1Records int64
+	if err := conn.Model(&models.ScrapeMediaFile{}).Where("scrape_path_id = ?", 1).Count(&remainingPath1Records).Error; err != nil {
+		t.Fatal(err)
+	}
+	if remainingPath1Records != 0 {
+		t.Fatalf("delete path must cascade-delete all path 1 records (including renamed), remaining=%d", remainingPath1Records)
+	}
+
+	type scrapeRecordsResponse = httpapi.APIResponse[struct {
 		Total int64 `json:"total"`
 		List  []*struct {
 			ID             uint   `json:"id"`
@@ -519,26 +528,58 @@ func TestScrapeRecordsRetainHistoryAfterPathDeletion(t *testing.T) {
 			PathIsRenaming bool   `json:"path_is_renaming"`
 		} `json:"list"`
 	}]
+
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/records", nil))
+	var result scrapeRecordsResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != http.StatusOK || result.Data.Total != 3 || len(result.Data.List) != 3 {
-		t.Fatalf("history count changed: %s", response.Body)
+	if response.Code != http.StatusOK || result.Data.Total != 1 || len(result.Data.List) != 1 {
+		t.Fatalf("expected only live path record after cascade deletion: %s", response.Body)
 	}
-	for i, row := range result.Data.List {
-		if row == nil || row.ID != uint(3-i) {
-			t.Fatalf("history row lost or ordering changed: %s", response.Body)
-		}
-		if row.ID == 3 {
-			if row.Name != "Current movie" || !row.PathIsScraping || row.SourceType != "local" || row.RenameType != "copy" || row.ScrapeType != "scrape_and_rename" {
-				t.Fatalf("live path projection lost: %+v", row)
-			}
-		} else {
-			if row.Name == "" || row.Status != "renamed" || row.FileName != "old.mkv" || row.RenamedAt != 1233+int64(row.ID) || row.SourceFullPath == "" || row.DestFullPath == "" || row.SourceType != "" || row.RenameType != "" || row.ScrapeType != "" || row.PathIsScraping || row.PathIsRenaming {
-				t.Fatalf("orphan history fields lost: %+v", row)
-			}
-		}
+	liveRow := result.Data.List[0]
+	if liveRow == nil || liveRow.ID != 3 || liveRow.Name != "Current movie" || !liveRow.PathIsScraping || liveRow.SourceType != "local" || liveRow.RenameType != "copy" || liveRow.ScrapeType != "scrape_and_rename" {
+		t.Fatalf("live path projection lost: %+v", liveRow)
 	}
+
+	// 防御性回归：若库中仍存在指向缺失 scrape_path_id 的历史孤儿记录，列表应安全降级返回空目录属性，而非返回 null 或报错。
+	orphan := &models.ScrapeMediaFile{
+		BaseModel:        models.BaseModel{ID: 10},
+		ScrapePathId:     999,
+		MediaType:        models.MediaTypeMovie,
+		Status:           models.ScrapeMediaStatusRenamed,
+		Name:             "Orphan movie",
+		Path:             "/original/orphan",
+		SourcePath:       "/original",
+		DestPath:         "/library",
+		NewPathName:      "orphan",
+		VideoFilename:    "old.mkv",
+		NewVideoBaseName: "new",
+		VideoExt:         ".mkv",
+		RenameTime:       1236,
+	}
+	if err := conn.Create(orphan).Error; err != nil {
+		t.Fatal(err)
+	}
+	response = httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/records", nil))
+	var withOrphan scrapeRecordsResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &withOrphan); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusOK || withOrphan.Data.Total != 2 || len(withOrphan.Data.List) != 2 {
+		t.Fatalf("expected orphan and live records: %s", response.Body)
+	}
+	orphanRow := withOrphan.Data.List[0]
+	if orphanRow == nil || orphanRow.ID != 10 || orphanRow.Name != "Orphan movie" || orphanRow.Status != "renamed" || orphanRow.FileName != "old.mkv" || orphanRow.RenamedAt != 1236 || orphanRow.SourceFullPath == "" || orphanRow.DestFullPath == "" || orphanRow.SourceType != "" || orphanRow.RenameType != "" || orphanRow.ScrapeType != "" || orphanRow.PathIsScraping || orphanRow.PathIsRenaming {
+		t.Fatalf("orphan history fields lost: %+v", orphanRow)
+	}
+	liveRow = withOrphan.Data.List[1]
+	if liveRow == nil || liveRow.ID != 3 || liveRow.Name != "Current movie" || !liveRow.PathIsScraping || liveRow.SourceType != "local" || liveRow.RenameType != "copy" || liveRow.ScrapeType != "scrape_and_rename" {
+		t.Fatalf("live path projection lost alongside orphan: %+v", liveRow)
+	}
+
 	cause := errors.New("private directory read failure")
 	if err := conn.Callback().Query().Before("gorm:query").Register("fixture_history_path_read_failure", func(tx *gorm.DB) {
 		if tx.Statement.Table == "scrape_paths" {

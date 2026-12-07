@@ -22,8 +22,8 @@ func TestLedgerUpdateChecksProtectedDestinationAndFreshPickCode(t *testing.T) {
 	s.Account.SourceType = models.SourceType115
 	s.SourcePath = "/media"
 	old := []models.SyncFile{
-		{SyncPathId: 7, FileId: "moving", Path: "/media/safe", FileName: "movie.mkv", LocalFilePath: filepath.Join(s.TargetPath, "media/safe/movie.strm"), PickCode: "old-moving", IsVideo: true},
-		{SyncPathId: 7, FileId: "replacement", Path: "/media/safe", FileName: "replacement.mkv", LocalFilePath: filepath.Join(s.TargetPath, "media/safe/replacement.strm"), PickCode: "old-id", IsVideo: true},
+		{SyncPathId: 7, SourceType: models.SourceType115, FileId: "moving", RemoteDirPath: "/media/safe", FileName: "movie.mkv", LocalFilePath: filepath.Join(s.TargetPath, "media/safe/movie.strm"), V115PickCode: "old-moving", IsVideo: true},
+		{SyncPathId: 7, SourceType: models.SourceType115, FileId: "replacement", RemoteDirPath: "/media/safe", FileName: "replacement.mkv", LocalFilePath: filepath.Join(s.TargetPath, "media/safe/replacement.strm"), V115PickCode: "old-id", IsVideo: true},
 	}
 	if err := db.Db.Create(&old).Error; err != nil {
 		t.Fatal(err)
@@ -45,10 +45,10 @@ func TestLedgerUpdateChecksProtectedDestinationAndFreshPickCode(t *testing.T) {
 	if err := db.Db.Order("id").Find(&rows).Error; err != nil {
 		t.Fatal(err)
 	}
-	if rows[0].Path != old[0].Path || rows[0].LocalFilePath != old[0].LocalFilePath || rows[0].PickCode != old[0].PickCode {
+	if rows[0].RemoteDirPath != old[0].RemoteDirPath || rows[0].LocalFilePath != old[0].LocalFilePath || rows[0].V115PickCode != old[0].V115PickCode {
 		t.Errorf("protected destination overwrote prior ledger: %+v", rows[0])
 	}
-	if rows[1].PickCode != "new-id" {
+	if rows[1].V115PickCode != "new-id" {
 		t.Errorf("fresh identity not committed: %+v", rows[1])
 	}
 }
@@ -57,7 +57,7 @@ func TestFailedMoveProtectsLegacyLedgerWithoutLocalPath(t *testing.T) {
 	s := newScanResultTestSync(t)
 	s.Account.SourceType = models.SourceType115
 	s.SourcePath = "/media"
-	old := models.SyncFile{SyncPathId: 7, FileId: "moving", Path: "/media/old", FileName: "movie.mkv", IsVideo: true}
+	old := models.SyncFile{SyncPathId: 7, SourceType: models.SourceType115, FileId: "moving", RemoteDirPath: "/media/old", FileName: "movie.mkv", IsVideo: true}
 	if err := db.Db.Create(&old).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -198,14 +198,14 @@ func TestBaiduPositiveMoveDoesNotReturnFromOldLedgerNextIncrement(t *testing.T) 
 				}
 				return baidupan.FileListAllResponse{}
 			})
-			old := models.SyncFile{SyncPathId: s.SyncPathId, SourceType: models.SourceTypeBaiduPan, FileId: "/media/old.mkv", PickCode: "1", Path: "/media", ParentId: "/media", FileName: "old.mkv", FileType: v115open.TypeFile, IsVideo: true}
+			old := models.SyncFile{SyncPathId: s.SyncPathId, SourceType: models.SourceTypeBaiduPan, FileId: "/media/old.mkv", RemoteObjectId: "1", RemoteDirPath: "/media", ParentId: "/media", FileName: "old.mkv", FileType: v115open.TypeFile, IsVideo: true}
 			if err := db.Db.Create(&old).Error; err != nil {
 				t.Fatal(err)
 			}
 			if mode == "update" {
 				existing := old
 				existing.ID, existing.FileId, existing.FileName = 0, "/media/new.mkv", "new.mkv"
-				existing.PickCode = "2"
+				existing.RemoteObjectId = "2"
 				if err := db.Db.Create(&existing).Error; err != nil {
 					t.Fatal(err)
 				}

@@ -133,12 +133,12 @@ func TestEmbyOpenListPlanDeletesVideoAndSidecarWithDownloadURLs(t *testing.T) {
 	if err := db.Db.Save(&account).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Model(&SyncPath{}).Where("id = ?", video.SyncPathId).Updates(map[string]any{"source_type": SourceTypeOpenList, "base_cid": "/movies"}).Error; err != nil {
+	if err := db.Db.Model(&SyncPath{}).Where("id = ?", video.SyncPathId).Updates(map[string]any{"source_type": SourceTypeOpenList, "remote_root_id": "/movies"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	video.SourceType, video.FileId, video.ParentId = SourceTypeOpenList, "/movies/movie.mkv", "/movies"
-	video.Sha1, video.OpenlistObjectId, video.OpenlistSHA1 = "", "video-object", "video-hash"
-	video.PickCode = helpers.MakeOpenListUrl(server.URL, "test-sign", video.FileId)
+	video.RemoteObjectId, video.ContentSHA1, video.V115PickCode = "video-object", "video-hash", ""
+	videoURL := helpers.MakeOpenListUrl(server.URL, "test-sign", video.FileId)
 	if err := db.Db.Save(&video).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -146,21 +146,20 @@ func TestEmbyOpenListPlanDeletesVideoAndSidecarWithDownloadURLs(t *testing.T) {
 	sidecar.BaseModel = BaseModel{}
 	sidecar.FileId, sidecar.FileName = "/movies/movie.nfo", "movie.nfo"
 	sidecar.LocalFilePath = filepath.Join(filepath.Dir(video.LocalFilePath), "movie.nfo")
-	sidecar.OpenlistObjectId, sidecar.OpenlistSHA1 = "nfo-object", "nfo-hash"
-	sidecar.PickCode = helpers.MakeOpenListUrl(server.URL, "test-sign", sidecar.FileId)
+	sidecar.RemoteObjectId, sidecar.ContentSHA1, sidecar.V115PickCode = "nfo-object", "nfo-hash", ""
 	sidecar.IsVideo, sidecar.IsMeta = false, true
 	if err := db.Db.Create(&sidecar).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range []SyncFile{video, sidecar} {
-		entries[file.FileName] = openlist.FileListItemInfo{Name: file.FileName, ID: file.OpenlistObjectId, Size: file.FileSize, Modified: time.Unix(file.MTime, 0).UTC().Format(time.RFC3339), HashInfoMap: map[string]string{"sha1": file.OpenlistSHA1}}
+		entries[file.FileName] = openlist.FileListItemInfo{Name: file.FileName, ID: file.RemoteObjectId, Size: file.FileSize, Modified: time.Unix(file.ModifiedAt, 0).UTC().Format(time.RFC3339), HashInfoMap: map[string]string{"sha1": file.ContentSHA1}}
 	}
 	entries["notes.txt"] = openlist.FileListItemInfo{Name: "notes.txt", ID: "unknown-object"}
-	if err := db.Db.Model(config).Update("enable_delete_netdisk", 1).Error; err != nil {
+	if err := db.Db.Model(config).Update("delete_netdisk_enabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	snapshot := snapshotForFile(video)
-	snapshot.Item.MediaSourcePath, snapshot.Sources[0].Path = video.PickCode, video.PickCode
+	snapshot.Item.MediaSourcePath, snapshot.Sources[0].Path, snapshot.Sources[0].PickCode = videoURL, videoURL, videoURL
 	if err := ApplyEmbySnapshots(token, []EmbyItemSnapshot{snapshot}); err != nil {
 		t.Fatal(err)
 	}
@@ -180,8 +179,8 @@ func TestEmbyOpenListPlanDeletesVideoAndSidecarWithDownloadURLs(t *testing.T) {
 		t.Fatalf("targets=%d issues=%v error=%v", len(plan.Targets), plan.Issues, err)
 	}
 	for _, target := range plan.Targets {
-		if target.File.PickCode == "" || strings.Contains(target.File.PickCode, "test-sign") || target.Key != EmbyDeletionFileKey(target.File) {
-			t.Fatalf("frozen URL or key changed: %+v", target)
+		if target.File.OpenlistObjectID == "" || strings.Contains(target.File.PickCode, "test-sign") || target.Key != EmbyDeletionFileKey(target.File) {
+			t.Fatalf("frozen OpenList identity or key changed: %+v", target)
 		}
 	}
 	results := ExecuteEmbyDeletionBatch(t.Context(), plan, plan.Targets, provider, allowEmbyDeleteTest, func([]EmbyDeletionTarget) error { return nil })

@@ -18,11 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/emby"
 	"qmediasync/internal/helpers"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
@@ -80,15 +80,18 @@ func setupLocalEvidenceDatabase(t *testing.T, dialector gorm.Dialector) func() {
 	}
 	open()
 	if err := db.Db.AutoMigrate(&models.Account{}, &models.SyncPath{}, &models.Sync{}, &models.SyncFile{},
-		&models.DbDownloadTask{}, &models.DbUploadTask{}, &models.Settings{}, &models.EmbyConfig{}, &models.JellyfinConfig{},
+		&models.DbDownloadTask{}, &models.DbUploadTask{}, &models.Settings{}, &models.MediaServerConfig{},
 		&models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.EmbyLibraryRefreshTask{},
-		&models.Media{}, &models.ScrapePath{}, &models.SyncPathScrapePath{}); err != nil {
+		&models.Media{}, &models.ScrapePath{}, &models.SyncPathScrapePath{}, &models.SyncRootEvidence{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := models.MigrateEmbyDeletionSchema(db.Db); err != nil {
 		t.Fatal(err)
 	}
-	if err := models.MigrateEmbySyncEvidenceSchema(db.Db); err != nil {
+	if err := models.EnsureEmbySyncFileLookupIndexes(db.Db); err != nil {
+		t.Fatal(err)
+	}
+	if err := models.EnsureEmbyMediaLookupIndexes(db.Db); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Db.Create(models.SettingsGlobal).Error; err != nil {
@@ -155,7 +158,7 @@ func testSTRMLocalEvidenceSurvivesReopenAndEmbySync(t *testing.T, dialector gorm
 	reopen := setupLocalEvidenceDatabase(t, dialector)
 	account := models.Account{BaseModel: models.BaseModel{ID: uint(time.Now().UnixNano())}, SourceType: models.SourceType115, UserId: "local-evidence-user", Token: "fixture"}
 	root := models.SyncPath{SourceType: models.SourceType115, AccountId: account.ID, BaseCid: "10", RemotePath: "Media", LocalPath: t.TempDir(),
-		SettingStrm: models.SettingStrm{DownloadMeta: 1}}
+		SyncPathStrm: models.SyncPathStrm{DownloadMeta: 1}}
 	if err := db.Db.Create(&account).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +374,7 @@ func testSTRMLocalEvidenceSurvivesReopenAndEmbySync(t *testing.T, dialector gorm
 		}
 	}))
 	t.Cleanup(embyServer.Close)
-	config := models.EmbyConfig{Enabled: true, MediaServerType: models.MediaServerEmby, EmbyUrl: embyServer.URL, EmbyApiKey: "fixture", SyncEnabled: 1, SyncAllLibraries: 1, EnableDeleteNetdisk: 1}
+	config := models.MediaServerConfig{Enabled: true, MediaServerType: models.MediaServerEmby, ServerURL: embyServer.URL, APIKey: "fixture", SyncEnabled: true, SyncAllLibraries: true, DeleteNetdiskEnabled: true}
 	if err := db.Db.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -498,7 +501,7 @@ func waitLocalEvidenceWebhook(t *testing.T, id uint) models.EmbyWebhookRecord {
 func assertLocalEvidenceSnapshot(t *testing.T) models.EmbyItemEvidence {
 	t.Helper()
 	var evidence models.EmbyItemEvidence
-	if err := db.Db.Table("emby_item_evidences AS e").Select("e.*").Joins("JOIN emby_item_states AS s ON s.snapshot_id = e.id").Where("s.item_id = ?", "101").First(&evidence).Error; err != nil {
+	if err := db.Db.Table("media_server_item_evidences AS e").Select("e.*").Joins("JOIN media_server_item_states AS s ON s.evidence_id = e.id").Where("s.item_id = ?", "101").First(&evidence).Error; err != nil {
 		t.Fatal(err)
 	}
 	var files []models.EmbyFrozenFile

@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"database/sql"
@@ -56,23 +57,10 @@ type logicalExclusion struct {
 	Reason string `json:"reason"`
 }
 
-// retiredLogicalColumns 仅列出已经从模型和业务入口删除、但历史迁移没有 DROP 的列。
-// emby_data 在 30→31 迁移中清空；其余字段在旧配置模型替换时停用，不能再次作为业务数据恢复。
-func retiredLogicalColumns(table string) []string {
-	switch table {
-	case "emby_media_items":
-		return []string{"emby_data"}
-	case "backup_config":
-		return []string{"maintenance_mode", "maintenance_mode_time"}
-	case "settings":
-		return []string{"bai_du_pan_qps", "bai_du_pan_qpm", "bai_du_pan_qph", "bai_du_pan_qpt"}
-	case "sync_paths":
-		return []string{"baidu_sync_method"}
-	case "fnos_proxy_config":
-		return []string{"listen_port", "https_enabled", "https_port"}
-	default:
-		return nil
-	}
+// retiredLogicalColumns 在 v75 物理清理全部历史退休列后恒返回 nil。
+// 历史 v67–v74 逻辑归档的退休列清单由 schema_v74_compat.go 的 retiredV74LogicalColumns 独立维护。
+func retiredLogicalColumns(_ string) []string {
+	return nil
 }
 
 type logicalManifest struct {
@@ -133,8 +121,12 @@ func describeLogicalTable(database *gorm.DB, model any) (logicalTable, error) {
 	if err := statement.Parse(model); err != nil {
 		return logicalTable{}, fmt.Errorf("解析备份模型失败：%w", err)
 	}
+	modelName := statement.Schema.ModelType.Name()
+	if namer, ok := model.(logicalModelNamer); ok {
+		modelName = namer.LogicalModelName()
+	}
 	table := logicalTable{
-		Name: statement.Schema.Table, ModelName: statement.Schema.ModelType.Name(), Model: model,
+		Name: statement.Schema.Table, ModelName: modelName, Model: model,
 	}
 	table.File = "tables/" + table.ModelName + ".json"
 	for _, name := range statement.Schema.DBNames {
@@ -239,7 +231,7 @@ func writeLogicalBackup(database *gorm.DB, dir string, progress func(logicalTabl
 		if err := tx.Find(&versions).Error; err != nil {
 			return fmt.Errorf("读取备份数据库版本失败：%w", err)
 		}
-		if len(versions) != 1 || versions[0].VersionCode != models.MaxVersionCode {
+		if len(versions) != 1 || versions[0].SchemaVersion != models.MaxVersionCode {
 			return errors.New("数据库结构版本不完整或与当前程序不一致，不能创建备份")
 		}
 		tables, excluded, err := logicalTables(tx)
@@ -248,7 +240,7 @@ func writeLogicalBackup(database *gorm.DB, dir string, progress func(logicalTabl
 		}
 		manifest := logicalManifest{
 			ApplicationVersion: helpers.Version,
-			FormatVersion:      logicalFormatVersion, SchemaVersion: versions[0].VersionCode,
+			FormatVersion:      logicalFormatVersion, SchemaVersion: versions[0].SchemaVersion,
 			SourceEngine: tx.Dialector.Name(), CreatedAt: time.Now().UTC(), TimePrecision: logicalTimePrecision,
 			Tables: tables, Excluded: excluded,
 		}
@@ -287,8 +279,9 @@ func writeLogicalTable(database *gorm.DB, dir string, table *logicalTable, remai
 		return fmt.Errorf("创建备份表 %s 文件失败：%w", table.Name, err)
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
+	bufWriter := bufio.NewWriterSize(file, 64*1024)
 	hash := sha256.New()
-	writer := io.MultiWriter(file, hash)
+	writer := io.MultiWriter(bufWriter, hash)
 	statement := &gorm.Statement{DB: database}
 	quoted := make([]string, len(table.Columns))
 	for i, column := range table.Columns {
@@ -299,17 +292,20 @@ func writeLogicalTable(database *gorm.DB, dir string, table *logicalTable, remai
 		return fmt.Errorf("读取备份表 %s 失败：%w", table.Name, err)
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
+	colCount := len(table.Columns)
+	values := make([]any, colCount)
+	pointers := make([]any, colCount)
+	for i := range values {
+		pointers[i] = &values[i]
+	}
+	record := make(map[string]any, colCount)
 	table.RowCount = 0
 	for rows.Next() {
-		values := make([]any, len(table.Columns))
-		pointers := make([]any, len(values))
-		for i := range values {
-			pointers[i] = &values[i]
-		}
+		clear(values)
 		if err := rows.Scan(pointers...); err != nil {
 			return fmt.Errorf("读取备份表 %s 第 %d 行失败：%w", table.Name, table.RowCount+1, err)
 		}
-		record := make(map[string]any, len(values))
+		clear(record)
 		for i, value := range values {
 			column := table.Columns[i]
 			encoded, err := encodeLogicalValue(column, value)
@@ -325,6 +321,9 @@ func writeLogicalTable(database *gorm.DB, dir string, table *logicalTable, remai
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("读取备份表 %s 失败：%w", table.Name, err)
+	}
+	if err := bufWriter.Flush(); err != nil {
+		return fmt.Errorf("刷新备份表 %s 写入缓冲失败：%w", table.Name, err)
 	}
 	table.SHA256 = hex.EncodeToString(hash.Sum(nil))
 	return nil
@@ -693,17 +692,29 @@ func prepareLogicalBackup(dir string, database *gorm.DB) (*logicalManifest, erro
 	if manifest.TimePrecision != logicalTimePrecision || (manifest.SourceEngine != "sqlite" && manifest.SourceEngine != "postgres") {
 		return nil, fmt.Errorf("%w：备份清单的数据库引擎或时间精度无效", ErrArchiveInvalid)
 	}
-	expected, exclusions, err := logicalTables(database)
+	var expected []logicalTable
+	var exclusions []logicalExclusion
+	if manifest.SchemaVersion == models.MaxVersionCode {
+		expected, exclusions, err = logicalTables(database)
+	} else {
+		expected, exclusions, err = logicalTablesV74(database)
+		if err == nil {
+			expected = logicalTablesForSchemaVersion(expected, manifest.SchemaVersion)
+			exclusions = logicalExclusionsForSchemaVersion(exclusions, manifest.SchemaVersion)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	expected = logicalTablesForSchemaVersion(expected, manifest.SchemaVersion)
-	exclusions = logicalExclusionsForSchemaVersion(exclusions, manifest.SchemaVersion)
 	if len(manifest.Tables) != len(expected) || !reflect.DeepEqual(manifest.Excluded, exclusions) {
 		return nil, fmt.Errorf("%w：备份清单的表集合或明确排除项与当前程序不一致", ErrArchiveInvalid)
 	}
 	if err := validateLogicalFiles(dir, expected); err != nil {
 		return nil, err
+	}
+	versionCol := "schema_version"
+	if manifest.SchemaVersion < models.MaxVersionCode {
+		versionCol = "version_code"
 	}
 	for i := range expected {
 		actual, want := &manifest.Tables[i], expected[i]
@@ -714,16 +725,12 @@ func prepareLogicalBackup(dir string, database *gorm.DB) (*logicalManifest, erro
 			return nil, fmt.Errorf("%w：备份表 %s 的行数或校验值无效", ErrArchiveInvalid, want.Name)
 		}
 		actual.Model = want.Model
-		isMigrator := false
-		switch want.Model.(type) {
-		case models.Migrator, *models.Migrator:
-			isMigrator = true
-		}
+		isMigrator := want.Name == "migrator"
 		if isMigrator && actual.RowCount != 1 {
 			return nil, fmt.Errorf("%w：备份数据库版本表必须且只能包含一条记录", ErrArchiveInvalid)
 		}
 		if err := readLogicalRows(dir, *actual, func(row map[string]any) error {
-			if isMigrator && row["version_code"] != int64(manifest.SchemaVersion) {
+			if isMigrator && row[versionCol] != int64(manifest.SchemaVersion) {
 				return fmt.Errorf("%w：数据库版本记录与备份清单不一致", ErrArchiveInvalid)
 			}
 			if err := validateLogicalTargetRow(database, *actual, row); err != nil {

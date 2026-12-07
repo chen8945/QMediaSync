@@ -144,9 +144,8 @@ func TestInternalRootEndpointsWithConfiguredPrefix(t *testing.T) {
 
 func TestExternalPreloadSharedByCompatibleAndNativePlayback(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		oldCache := db.Cache
-		db.Cache = db.CacheGlobal{CacheInstance: freecache.NewCache(1 << 20)}
-		t.Cleanup(func() { db.Cache = oldCache })
+		prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1<<20), 1<<20)
+		t.Cleanup(func() { db.Cache.SwapInstance(prevCache, prevSize) })
 		var resolverCalls, cdnCalls, roots, handoffs atomic.Int64
 		cdn := preloadTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			cdnCalls.Add(1)
@@ -294,9 +293,8 @@ func TestExternalNativeCacheMissKeepsOriginalResponse(t *testing.T) {
 func TestExternalPlaybackWaitsForExistingPreload(t *testing.T) {
 	for _, mode := range []string{"compatible", "native"} {
 		runPreloadTest(t, mode, func(t *testing.T) {
-			oldCache := db.Cache
-			db.Cache = db.CacheGlobal{CacheInstance: freecache.NewCache(1 << 20)}
-			t.Cleanup(func() { db.Cache = oldCache })
+			prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1<<20), 1<<20)
+			t.Cleanup(func() { db.Cache.SwapInstance(prevCache, prevSize) })
 			entered, release := make(chan struct{}), make(chan struct{})
 			var calls atomic.Int64
 			upstream := preloadTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -12,7 +12,7 @@
 
 上传队列是进程内的全局实例，各同步批次共用它。一个 worker 同步处理一个任务的文件准备、秒传等待、上传和完成处理；并发限制约束完整任务，而非单个接口请求。配置入口与保存生效规则见 [上传队列并发](../operations/configuration.md#上传队列并发)。
 
-上传和下载任务表由每日 01:00 的定时清理统一维护，删除创建时间超过 7 天的任务，与 STRM 同步记录的 7 天保留策略一致；清理条件只判断创建时间，不区分任务状态，排队中超过 7 天的未执行任务会一并删除，上传队列页面和下载队列页面对此有相应说明。手动“清空”接口的语义不变：清空只影响对应状态的任务，不受定时清理影响。
+上传和下载任务表由每日 `04:00` 数据库维护清理（`database.CleanupService.RunScheduled` 及 `POST /api/database/cleanup` 的 `clean_sync_and_transfer` 分类）统一维护，保留窗口为 **7 天**（优先按结束时间 `ended_at` 计算，缺失时回退创建时间 `created_at`）。清理**仅删除终态任务**（`completed`/`failed`/`cancelled`），绝不删除等待中（`pending`）、执行中（`uploading`/`downloading`）及待收尾（`remote_completed_pending_finalize`/`remote_completed_finalizing`）任务；对于上传任务，还会额外保护仍待清理源文件的记录（`source_cleanup_status = 'pending'`）以及仍被待入队或活跃 STRM 任务（含 `uploaded_pending_strm`/`remote_exists_pending_strm`/`strm_enqueue_failed` 账本或非终态 `strm_generation_tasks`）引用的记录，并级联删除关联及孤儿 `upload_sessions`。手动“清空”接口的语义不变：清空只影响对应状态的任务，不受定时清理影响。完整留存窗口与安全边界见 [历史数据自动留存与手动清理](../operations/database.md#历史数据自动留存与手动清理)。
 
 上传普通任务执行前以数据库条件更新抢占等待任务；远端完成任务继续使用 `5 → 6` 的原子收尾抢占，收尾失败回到等待完成处理，不能重新传输文件。候选、名额和暂停的共同边界见[传输队列生命周期](#下载队列与共同生命周期)。
 
@@ -193,7 +193,7 @@ Copy 因传输中断、响应损坏等导致结果不明时，仅在请求及副
 
 ## 目录监控上传
 
-目录监控上传规则绑定一个同步目录，只支持 115 Open API 上传目标。一个同步目录可以配置多条目录监控上传规则，每条规则对应一个本地监控目录和一个远端上传根目录。目录监控上传有两层开关：`sync_paths.directory_upload_enabled` 是同步目录总开关，`directory_upload_rules.enabled` 是单条规则开关。运行时只加载总开关开启且规则自身启用的规则；关闭总开关不会修改各规则的 `enabled`，下次重新打开时会保留上一次的规则启停状态。
+目录监控上传规则绑定一个同步目录，只支持 115 Open API 上传目标。一个同步目录可以配置多条目录监控上传规则，每条规则对应一个本地监控目录和一个远端上传根目录。自 schema `75` 起，旧 `sync_paths.directory_upload_enabled` 数据库列已在 `74 → 75` 升级中物理删除，改为非持久化（`gorm:"-"`）的 API／运行时派生字段，由该同步目录下是否存在 `enabled = true` 的绑定规则（`EXISTS`）动态计算；目录监控运行时直接按 `directory_upload_rules.enabled = true` 加载启用规则。通过聚合接口保存目录监控时，若将聚合总开关 `directory_upload.enabled` 设为 `false`，服务端会把该同步目录下所有绑定规则的 `enabled` 置为 `false`（总开关开启时至少需保留一条启用规则）。
 
 规则接口：
 
@@ -234,7 +234,7 @@ fsnotify 文件事件候选在通过递归、忽略规则和扩展名过滤后�
 
 所有上传入口还由数据库部分唯一索引保护：`source + source_type + account_id + 真实目标身份` 在完整路径非空且任务为等待上传、上传中、等待完成处理或正在完成处理时只能存在一条记录。115 优先复用已有父目录 ID 与原名，避免把 `Media` 下的 `A/B.nfo` 和 `Media/A` 下的 `B.nfo` 误当成同一目标；缺少可靠 ID 的旧任务及其他来源仍按完整路径。应用层预检查只用于返回明确状态，不能替代该约束；并发创建时由索引拒绝后到达的插入。失败任务不占用该范围，允许创建替代任务；重试失败任务前会按同一身份重新检查，已有活跃替代任务时保留旧失败任务及其错误和重试次数。表达式及升级边界见 [数据库 schema](../reference/database-schema.md#版本-6162-迁移与回退)。
 
-目录上传服务启动时会立即清理一次 processed 账本，运行期间默认每 24 小时清理一次；同一清理周期会先筛选关联 completed STRM 的 pending 源文件清理任务并执行补偿，再删除过期 processed 账本、终态内存缓存和 recently queued 内存缓存。补偿统计只计入实际完成源文件删除或文件不存在的幂等收敛，不把因规则关闭或安全校验跳过的任务计为已清理。`queued` 记录在关联上传任务不存在或已结束时可清理；等待 STRM 的记录在关联上传任务不存在时可清理；`failed` 和成功终态记录需要超过默认 30 天阈值，其中成功终态还必须确认本地源文件已不存在。
+目录上传服务启动时会立即清理一次 processed 账本，运行期间默认每 24 小时清理一次；同一清理周期会先筛选关联 completed STRM 的 pending 源文件清理任务并执行补偿，再删除过期 processed 账本、终态内存缓存和 recently queued 内存缓存。补偿统计只计入实际完成源文件删除或文件不存在的幂等收敛，不把因规则关闭或安全校验跳过的任务计为已清理。`queued` 记录在关联上传任务不存在或已结束时可清理；`pending_replace` 记录在 `last_seen_at <= cutoff`（默认超过 30 天）且无关联或同路径活跃上传任务引用时可清理；等待 STRM 的记录在关联上传任务不存在时可清理；`failed` 和成功终态记录需要超过默认 30 天阈值，其中成功终态还必须确认本地源文件已不存在（同一清理逻辑也由每日 `04:00` 数据库维护的 `clean_sync_and_transfer` 分类统一调用）。
 
 默认忽略隐藏路径、带 `.part`、`.tmp`、`.download`、`.aria2`、`.torrent` 临时后缀的文件或目录，以及 `@Recycle`、`#recycle`、`.Trash`、`.Trashes` 回收站目录和规则中的 `ignore_patterns`；不会按 `.nfo`、`.jpg`、`.png` 等元数据扩展名做默认忽略，`upload_metadata=true` 时仍可按同步目录配置上传元数据文件。规则列表接口会把持久化的忽略规则解析为 `ignore_patterns` 数组返回，避免页面保存其他目录监控配置时丢失已有忽略规则。
 
@@ -242,7 +242,7 @@ fsnotify 文件事件候选在通过递归、忽略规则和扩展名过滤后�
 
 创建任务前的本地活跃上传检查使用调用方 context，只查询是否存在符合来源、本地完整路径和活跃状态的任务。数据库查询失败或取消时返回错误，目录监控停止本次入队，不把查询失败解释成没有活跃任务；已有任务继续按原状态处理。
 
-目录监控上传只创建 `db_upload_tasks.source = directory_monitor` 的上传任务，真实上传仍由全局上传队列执行。任务会写入 `sync_path_id`、`relative_path`、`source_fingerprint`、`local_mtime_ns`、创建时确定的 `remote_full_path` 和 115 父目录 ID `remote_path_id`，其中 `source_fingerprint` 使用 `v1:size:mtime_ns`。远端同名且内容一致时会直接写入该远端文件的 ID、PickCode 和 SHA1；`replace_conflict` 只有在旧远端文件删除成功后才写入 `replaced_remote_file_id`，删除失败不伪造覆盖记录。与此同时会写入 `directory_upload_processed_files`：待上传任务记录为 `queued`；远端上传结果确认后，任务会先进入 `remote_completed_pending_finalize`，收尾 worker 通过数据库条件更新抢占为 `remote_completed_finalizing`，并清除上一次收尾错误后才推进本地账本和 STRM 入队；上传完成并保存上传任务最终结果后按 `upload_result` 先更新为 `uploaded_pending_strm` 或 `remote_exists_pending_strm`；STRM 入队成功后才更新为终态 `uploaded` 或 `remote_exists`；STRM 入队失败时记录为 `strm_enqueue_failed`，后续扫描同一 fingerprint 时只重试 STRM 入队，不重新上传源文件。收尾失败会退回 `remote_completed_pending_finalize` 供队列重试，进程重启时遗留的 `remote_completed_finalizing` 也会恢复为等待完成处理。`replace_conflict` 删除远端冲突文件前会先写入 `pending_replace`，创建上传任务后再推进为 `queued`。`skipped_after_rapid_wait` 不写入终态。远端同名且内容一致时创建完成态上传任务并进入同一 STRM 入队流程，按 `skip_same` 跳过远端冲突时记录为 `skipped_existing`。因此任务会出现在上传队列页面。
+目录监控上传只创建 `upload_tasks.source = directory_monitor` 的上传任务，真实上传仍由全局上传队列执行。任务会写入 `sync_path_id`、`directory_upload_rule_id`、`relative_path`、`source_fingerprint`、`local_mtime_ns`、创建时确定的 `remote_full_path` 和 115 父目录 ID `remote_parent_id`，其中 `source_fingerprint` 使用 `v1:size:mtime_ns`。远端同名且内容一致时会直接写入该远端文件的 ID、PickCode 和 SHA1；`replace_conflict` 只有在旧远端文件删除成功后才写入 `replaced_remote_file_id`，删除失败不伪造覆盖记录。与此同时会写入 `directory_upload_processed_files`：待上传任务记录为 `queued`；远端上传结果确认后，任务会先进入 `remote_completed_pending_finalize`，收尾 worker 通过数据库条件更新抢占为 `remote_completed_finalizing`，并清除上一次收尾错误后才推进本地账本和 STRM 入队；上传完成并保存上传任务最终结果后按 `upload_result` 先更新为 `uploaded_pending_strm` 或 `remote_exists_pending_strm`；STRM 入队成功后才更新为终态 `uploaded` 或 `remote_exists`；STRM 入队失败时记录为 `strm_enqueue_failed`，后续扫描同一 fingerprint 时只重试 STRM 入队，不重新上传源文件。收尾失败会退回 `remote_completed_pending_finalize` 供队列重试，进程重启时遗留的 `remote_completed_finalizing` 也会恢复为等待完成处理。`replace_conflict` 删除远端冲突文件前会先写入 `pending_replace`，创建上传任务后再推进为 `queued`。`skipped_after_rapid_wait` 不写入终态。远端同名且内容一致时创建完成态上传任务并进入同一 STRM 入队流程，按 `skip_same` 跳过远端冲突时记录为 `skipped_existing`。因此任务会出现在上传队列页面。
 
 目录监控成功创建待上传任务后，会向 `app.log` 写入 `[目录上传] 已创建上传任务` INFO 日志，包含规则 ID、上传任务 ID、本地路径、远端目标路径、远端父目录 ID、文件大小和源文件清理状态。远端已存在同内容文件时不会记录为真实上传，而是在 STRM 后处理任务创建成功后写入 `[目录上传] 远端已存在同内容文件，已创建 STRM 后处理任务`，包含上传任务 ID、STRM 任务 ID 和远端文件 ID。
 

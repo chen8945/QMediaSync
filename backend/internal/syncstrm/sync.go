@@ -20,6 +20,7 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/baidupan"
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
@@ -488,7 +489,7 @@ func configFromSyncPath(syncPath *models.SyncPath) SyncStrmConfig {
 }
 
 func configFromSyncPathDefaults(syncPath *models.SyncPath, defaults models.SettingStrm) SyncStrmConfig {
-	setting := syncPath.SettingStrm
+	setting := syncPath.StrmSetting()
 	if setting.DownloadMeta == -1 {
 		setting.DownloadMeta = defaults.DownloadMeta
 	}
@@ -537,7 +538,7 @@ func configFromSyncPathDefaults(syncPath *models.SyncPath, defaults models.Setti
 	}
 	if syncPath.SourceType == models.SourceTypeOpenList {
 		// OpenList 只使用自定义的 STRM 直连地址
-		config.StrmBaseUrl = syncPath.SettingStrm.StrmBaseUrl
+		config.StrmBaseUrl = syncPath.StrmBaseUrl
 	}
 	return config
 }
@@ -591,18 +592,38 @@ func formatStrmConfigArray(values []string) string {
 
 // 直接同步某个路径（可以是目录，也可以是文件）
 func NewSyncStrmByPath(account *models.Account, sourcePath, sourcePathId string, targetPath string, isFile bool) *SyncStrm {
-	config := SyncStrmConfig{
-		EnableDownloadMeta:    int64(models.SettingsGlobal.DownloadMeta),
-		MinVideoSize:          int64(models.SettingsGlobal.MinVideoSize),
-		VideoExt:              models.SettingsGlobal.VideoExtArr,
-		MetaExt:               models.SettingsGlobal.MetaExtArr,
-		ExcludeNames:          models.SettingsGlobal.ExcludeNameArr,
-		ExcludeNameRegexes:    models.SettingsGlobal.ExcludeNameRegexArr,
-		NetNotFoundFileAction: models.SyncTreeItemMetaAction(models.SettingsGlobal.UploadMeta),
-		StrmUrlNeedPath:       models.SettingsGlobal.AddPath,
-		DelEmptyLocalDir:      models.SettingsGlobal.DeleteDir == 1,
-		CheckMetaMtime:        models.SettingsGlobal.CheckMetaMtime,
-		StrmBaseUrl:           models.SettingsGlobal.StrmBaseUrl,
+	snap := configruntime.Current()
+	var config SyncStrmConfig
+	if snap.Generation > 0 {
+		defaults := snap.StrmDefaults
+		config = SyncStrmConfig{
+			EnableDownloadMeta:    int64(defaults.DownloadMeta),
+			MinVideoSize:          defaults.MinVideoSizeMB,
+			VideoExt:              slices.Clone(defaults.VideoExts),
+			MetaExt:               slices.Clone(defaults.MetaExts),
+			ExcludeNames:          slices.Clone(defaults.ExcludeNames),
+			ExcludeNameRegexes:    slices.Clone(defaults.ExcludeNameRegex),
+			NetNotFoundFileAction: models.SyncTreeItemMetaAction(defaults.UploadMeta),
+			StrmUrlNeedPath:       defaults.AddPath,
+			DelEmptyLocalDir:      defaults.DeleteDir == 1,
+			CheckMetaMtime:        defaults.CheckMetaMtime,
+			StrmBaseUrl:           defaults.StrmBaseURL,
+		}
+	} else {
+		defaults, _ := models.SettingsGlobal.StrmSnapshot()
+		config = SyncStrmConfig{
+			EnableDownloadMeta:    int64(defaults.DownloadMeta),
+			MinVideoSize:          defaults.MinVideoSize,
+			VideoExt:              slices.Clone(defaults.VideoExtArr),
+			MetaExt:               slices.Clone(defaults.MetaExtArr),
+			ExcludeNames:          slices.Clone(defaults.ExcludeNameArr),
+			ExcludeNameRegexes:    slices.Clone(defaults.ExcludeNameRegexArr),
+			NetNotFoundFileAction: models.SyncTreeItemMetaAction(defaults.UploadMeta),
+			StrmUrlNeedPath:       defaults.AddPath,
+			DelEmptyLocalDir:      defaults.DeleteDir == 1,
+			CheckMetaMtime:        defaults.CheckMetaMtime,
+			StrmBaseUrl:           defaults.StrmBaseUrl,
+		}
 	}
 	return NewSyncStrm(account, 0, sourcePath, sourcePathId, targetPath, config, false, 0, isFile)
 }
@@ -1242,16 +1263,16 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 							FileId:        "", // 上传前 FileId 为空
 							ParentId:      parentPathId,
 							FileName:      remoteName,
-							Path:          remotePath,
+							RemoteDirPath: remotePath,
 							FileSize:      info.Size(),
-							MTime:         info.ModTime().Unix(),
+							ModifiedAt:    info.ModTime().Unix(),
 							IsMeta:        isMeta,
 							IsVideo:       isVideo,
 							LocalFilePath: path,
 						}
-						s.Sync.Logger.Infof("准备添加上传任务，路径检查：文件 ID=%s，路径=%s，文件名=%s", db115File.FileId, db115File.Path, db115File.FileName)
+						s.Sync.Logger.Infof("准备添加上传任务，路径检查：文件 ID=%s，路径=%s，文件名=%s", db115File.FileId, db115File.RemoteDirPath, db115File.FileName)
 						if err := models.AddUploadTaskFromSyncFile(db115File); err != nil {
-							s.Sync.Logger.Warnf("添加本地元数据上传任务失败：local_path=%s，remote_path=%s，错误=%v", db115File.LocalFilePath, db115File.Path, err)
+							s.Sync.Logger.Warnf("添加本地元数据上传任务失败：local_path=%s，remote_path=%s，错误=%v", db115File.LocalFilePath, db115File.RemoteDirPath, err)
 							s.recordLocalFileFailure(path, err)
 							return fatalSyncError(err)
 						}

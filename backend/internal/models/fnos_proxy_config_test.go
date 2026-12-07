@@ -2,7 +2,6 @@ package models
 
 import (
 	"context"
-	"reflect"
 	"testing"
 
 	"gorm.io/gorm"
@@ -26,9 +25,9 @@ func testFnosProxyConfigExtraColumns(t *testing.T, conn *gorm.DB) {
 		t.Fatal(err)
 	}
 	for _, query := range []string{
-		"ALTER TABLE fnos_proxy_config ADD COLUMN listen_port INTEGER NOT NULL DEFAULT 0",
-		"ALTER TABLE fnos_proxy_config ADD COLUMN https_enabled BOOLEAN NOT NULL DEFAULT FALSE",
-		"ALTER TABLE fnos_proxy_config ADD COLUMN https_port INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE fnos_proxy_configs ADD COLUMN listen_port INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE fnos_proxy_configs ADD COLUMN https_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+		"ALTER TABLE fnos_proxy_configs ADD COLUMN https_port INTEGER NOT NULL DEFAULT 0",
 	} {
 		if err := conn.Exec(query).Error; err != nil {
 			t.Fatal(err)
@@ -38,7 +37,7 @@ func testFnosProxyConfigExtraColumns(t *testing.T, conn *gorm.DB) {
 	if err := SaveFnosProxyConfig(ctx, FnosProxyConfig{Enabled: true, FnosURL: "http://fnos.invalid:8005"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Exec("UPDATE fnos_proxy_config SET listen_port = 9005, https_enabled = TRUE, https_port = 9006 WHERE id = 1").Error; err != nil {
+	if err := conn.Exec("UPDATE fnos_proxy_configs SET listen_port = 9005, https_enabled = TRUE, https_port = 9006 WHERE id = 1").Error; err != nil {
 		t.Fatal(err)
 	}
 	config, err := ReadFnosProxyConfig(ctx)
@@ -60,7 +59,7 @@ func testFnosProxyConfigExtraColumns(t *testing.T, conn *gorm.DB) {
 		HTTPSEnabled bool `gorm:"column:https_enabled"`
 		HTTPSPort    int  `gorm:"column:https_port"`
 	}
-	if err := conn.Table("fnos_proxy_config").First(&obsolete, "id = ?", 1).Error; err != nil ||
+	if err := conn.Table("fnos_proxy_configs").First(&obsolete, "id = ?", 1).Error; err != nil ||
 		obsolete.ListenPort != 9005 || !obsolete.HTTPSEnabled || obsolete.HTTPSPort != 9006 {
 		t.Fatalf("saving must not modify or drop unused columns: %+v %v", obsolete, err)
 	}
@@ -124,65 +123,15 @@ func testFnosProxyConfigPersistence(t *testing.T, conn *gorm.DB) {
 	}
 }
 
-func TestFnosProxyMigrationSQLite(t *testing.T) {
-	for _, scenario := range []string{"upgrade", "table_failure", "version_failure"} {
-		t.Run(scenario, func(t *testing.T) {
-			reopen := setupFreshInitializationSQLite(t)
-			testFnosProxyMigration(t, db.Db, reopen, scenario)
-		})
-	}
-}
-
-func testFnosProxyMigration(t *testing.T, conn *gorm.DB, reopen func() *gorm.DB, scenario string) {
-	t.Helper()
+func TestFnosProxyMigrationRejectsPreV74SQLite(t *testing.T) {
+	setupFreshInitializationSQLite(t)
 	if err := Migrate(); err != nil {
 		t.Fatal(err)
 	}
-	createLegacyEmbyLinkTable(t, conn)
-	var original Settings
-	if err := conn.First(&original).Error; err != nil {
+	if err := db.Db.Model(&Migrator{}).Where("id = 1").UpdateColumn("schema_version", 68).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Migrator().DropTable(&FnosProxyConfig{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Model(&Migrator{}).Where("id = 1").UpdateColumn("version_code", 68).Error; err != nil {
-		t.Fatal(err)
-	}
-	if scenario != "upgrade" {
-		failure := freshInitializationFailure{name: scenario, operation: "raw", sql: "CREATE TABLE", model: &FnosProxyConfig{}}
-		if scenario == "version_failure" {
-			failure.operation, failure.model = "update", &Migrator{}
-		}
-		remove, injected, _ := failFreshInitialization(t, conn, failure)
-		err := Migrate()
-		if err == nil || !*injected {
-			t.Fatalf("migration failure must propagate: %v", err)
-		}
-		remove()
-		if conn.Migrator().HasTable(&FnosProxyConfig{}) {
-			t.Fatal("failed migration retained new table")
-		}
-		assertEmbyMigrationVersion(t, conn, 68)
-		conn = reopen()
-		assertEmbyMigrationVersion(t, conn, 68)
-		if conn.Migrator().HasTable(&FnosProxyConfig{}) {
-			t.Fatal("reopened failed migration retained new table")
-		}
-	}
-	for range 2 {
-		if err := Migrate(); err != nil {
-			t.Fatal(err)
-		}
-		assertEmbyMigrationVersion(t, conn, MaxVersionCode)
-		var count int64
-		if err := conn.Model(&FnosProxyConfig{}).Count(&count).Error; err != nil || count != 0 {
-			t.Fatalf("migration must leave defaults absent: %d %v", count, err)
-		}
-		var got Settings
-		if err := conn.First(&got).Error; err != nil || !reflect.DeepEqual(got, original) {
-			t.Fatalf("migration changed old settings: %+v %v", got, err)
-		}
-		conn = reopen()
+	if err := Migrate(); err == nil {
+		t.Fatal("v68 database should be rejected by v74 online upgrade floor")
 	}
 }

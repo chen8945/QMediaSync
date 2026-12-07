@@ -222,12 +222,12 @@ func generationTaskScopesWithPath(ctx context.Context, task *models.StrmGenerati
 		}
 	}
 	// 旧记录可能还在改配置前的位置；文件任务只查自己的记录。
-	query := db.Db.WithContext(ctx).Model(&models.SyncFile{}).Select("id", "source_type", "account_id", "path", "file_name", "local_file_path").Where("sync_path_id = ?", task.SyncPathId)
+	query := db.Db.WithContext(ctx).Model(&models.SyncFile{}).Select("id", "source_type", "account_id", "remote_dir_path", "file_name", "local_file_path").Where("sync_path_id = ?", task.SyncPathId)
 	if task.TaskType == models.StrmGenerationTaskTypeFile {
 		if file.GetFileId() == "" && file.PickCode == "" {
 			return append(scopes, syncscope.Scope{Global: true}), nil
 		}
-		query = query.Where("(file_id <> '' AND file_id = ?) OR (pick_code <> '' AND pick_code = ?)", file.GetFileId(), file.PickCode)
+		query = query.Where("(file_id <> '' AND file_id = ?) OR (v115_pick_code <> '' AND v115_pick_code = ?) OR (remote_object_id <> '' AND remote_object_id = ?)", file.GetFileId(), file.PickCode, file.PickCode)
 	}
 	query = query.Session(&gorm.Session{})
 	var afterID uint
@@ -237,11 +237,11 @@ func generationTaskScopesWithPath(ctx context.Context, task *models.StrmGenerati
 			return nil, err
 		}
 		for _, previous := range old {
-			if previous.LocalFilePath == "" || previous.Path == "" || previous.SourceType == "" {
+			if previous.LocalFilePath == "" || previous.RemoteDirPath == "" || previous.SourceType == "" {
 				return append(scopes, syncscope.Scope{Global: true}), nil
 			}
 			scopes = append(scopes, syncscope.Scope{SourceType: string(previous.SourceType), AccountID: previous.AccountId,
-				RemotePath: filepath.ToSlash(filepath.Join(previous.Path, previous.FileName)), LocalPath: previous.LocalFilePath})
+				RemotePath: filepath.ToSlash(filepath.Join(previous.RemoteDirPath, previous.FileName)), LocalPath: previous.LocalFilePath})
 		}
 		if len(old) < 256 {
 			return scopes, nil

@@ -21,8 +21,8 @@ func createEmbyRefreshSyncFile(t *testing.T, syncPathID uint, path, fileName, pi
 		SourceType:    SourceType115,
 		FileId:        "file-" + pickCode,
 		ParentId:      "parent-" + pickCode,
-		PickCode:      pickCode,
-		Path:          path,
+		V115PickCode:  pickCode,
+		RemoteDirPath: path,
 		FileName:      fileName,
 		LocalFilePath: "/strm" + path + "/" + fileName[:len(fileName)-4] + ".strm",
 		IsVideo:       true,
@@ -67,7 +67,7 @@ func TestResolveEmbyRefreshTargetUsesExistingMovieItem(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
 	syncFile := createEmbyRefreshSyncFile(t, 10, "/remote/movie", "movie.mkv", "movie")
 	createEmbyRefreshItem(t, "101", "Movie", "", "")
-	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "101", SyncFileId: syncFile.ID, PickCode: syncFile.PickCode}).Error; err != nil {
+	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "101", SyncFileId: syncFile.ID, PickCode: syncFile.V115PickCode}).Error; err != nil {
 		t.Fatalf("创建关联失败: %v", err)
 	}
 
@@ -84,7 +84,7 @@ func TestResolveEmbyRefreshTargetUsesExistingEpisodeItem(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
 	syncFile := createEmbyRefreshSyncFile(t, 10, "/remote/show/Season 01", "episode.mkv", "episode")
 	createEmbyRefreshItem(t, "201", "Episode", "301", "401")
-	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "201", SyncFileId: syncFile.ID, PickCode: syncFile.PickCode}).Error; err != nil {
+	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "201", SyncFileId: syncFile.ID, PickCode: syncFile.V115PickCode}).Error; err != nil {
 		t.Fatalf("创建关联失败: %v", err)
 	}
 
@@ -106,7 +106,7 @@ func TestResolveEmbyRefreshTargetFillsLibraryNameFromGlobalSyncPathRelation(t *t
 	if err := db.Db.Model(&EmbyMediaItem{}).Where("item_id = ?", "202").Update("library_id", "lib-tv").Error; err != nil {
 		t.Fatalf("更新 item 媒体库失败: %v", err)
 	}
-	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "202", SyncFileId: syncFile.ID, PickCode: syncFile.PickCode}).Error; err != nil {
+	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "202", SyncFileId: syncFile.ID, PickCode: syncFile.V115PickCode}).Error; err != nil {
 		t.Fatalf("创建关联失败: %v", err)
 	}
 
@@ -140,7 +140,7 @@ func TestResolveEmbyTargetLibraryRemoteCachesAndCoalescesSameItem(t *testing.T) 
 		}
 	}))
 	defer server.Close()
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", server.URL).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -176,7 +176,7 @@ func TestResolveEmbyRefreshTargetUsesSeasonThenSeriesForNewEpisode(t *testing.T)
 	setupEmbyRefreshTestDB(t)
 	existing := createEmbyRefreshSyncFile(t, 10, "/remote/show/Season 01", "episode01.mkv", "ep1")
 	createEmbyRefreshItem(t, "201", "Episode", "301", "401")
-	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "201", SyncFileId: existing.ID, PickCode: existing.PickCode}).Error; err != nil {
+	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "201", SyncFileId: existing.ID, PickCode: existing.V115PickCode}).Error; err != nil {
 		t.Fatalf("创建关联失败: %v", err)
 	}
 	newEpisode := createEmbyRefreshSyncFile(t, 10, "/remote/show/Season 01", "episode02.mkv", "ep2")
@@ -217,7 +217,7 @@ func TestResolveEmbyRefreshTargetSiblingPathIndexKeepsCandidateBounds(t *testing
 	bindEpisode := func(file *SyncFile, itemID int64) {
 		t.Helper()
 		createEmbyRefreshItem(t, fmt.Sprint(itemID), "Episode", fmt.Sprint(itemID+100), "series")
-		if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: file.SyncPathId, SyncFileId: file.ID, EmbyItemId: fmt.Sprint(itemID), PickCode: file.PickCode}).Error; err != nil {
+		if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: file.SyncPathId, SyncFileId: file.ID, EmbyItemId: fmt.Sprint(itemID), PickCode: file.V115PickCode}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -239,18 +239,18 @@ func TestResolveEmbyRefreshTargetSiblingPathIndexKeepsCandidateBounds(t *testing
 	if target, err := ResolveEmbyRefreshTarget(self); err != nil || target.ItemID != "1000" {
 		t.Fatalf("自身 item 仍应优先于同目录 Season：%+v %v", target, err)
 	}
-	if target, found, err := resolveSiblingSeasonOrSeries(&SyncFile{SyncPathId: 10, Path: "/remote/missing"}); err != nil || found {
+	if target, found, err := resolveSiblingSeasonOrSeries(&SyncFile{SyncPathId: 10, RemoteDirPath: "/remote/missing"}); err != nil || found {
 		t.Fatalf("不存在的目录不应返回候选：%+v %v", target, err)
 	}
 	if db.Db.Dialector.Name() == "sqlite" {
 		var columns []struct{ Name string }
 		if err := db.Db.Raw("PRAGMA index_info(" + syncFileSiblingPathIndexName + ")").Scan(&columns).Error; err != nil ||
-			len(columns) != 2 || columns[0].Name != "sync_path_id" || columns[1].Name != "path" {
+			len(columns) != 2 || columns[0].Name != "sync_path_id" || columns[1].Name != "remote_dir_path" {
 			t.Fatalf("目录索引列不正确：%+v %v", columns, err)
 		}
 		for _, path := range []string{directory, "/remote/missing"} {
 			var plan []struct{ Detail string }
-			if err := db.Db.Raw("EXPLAIN QUERY PLAN SELECT * FROM sync_files WHERE sync_path_id = ? AND path = ? AND id <> ? ORDER BY id DESC LIMIT 50", 10, path, self.ID).Scan(&plan).Error; err != nil {
+			if err := db.Db.Raw("EXPLAIN QUERY PLAN SELECT * FROM sync_files WHERE sync_path_id = ? AND remote_dir_path = ? AND id <> ? ORDER BY id DESC LIMIT 50", 10, path, self.ID).Scan(&plan).Error; err != nil {
 				t.Fatal(err)
 			}
 			if len(plan) != 1 || !strings.Contains(plan[0].Detail, syncFileSiblingPathIndexName) {
@@ -279,7 +279,7 @@ func TestResolveEmbyRefreshTargetUsesSiblingLibraryEvidenceFromSameEpisode(t *te
 	}).Error; err != nil {
 		t.Fatalf("创建带媒体库 sibling item 失败: %v", err)
 	}
-	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "201", SyncFileId: withLibrary.ID, PickCode: withLibrary.PickCode}).Error; err != nil {
+	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "201", SyncFileId: withLibrary.ID, PickCode: withLibrary.V115PickCode}).Error; err != nil {
 		t.Fatalf("创建带媒体库 sibling 关联失败: %v", err)
 	}
 	withoutLibrary := createEmbyRefreshSyncFile(t, 10, "/remote/show/Season 01", "episode02.mkv", "same-sibling-empty")
@@ -296,7 +296,7 @@ func TestResolveEmbyRefreshTargetUsesSiblingLibraryEvidenceFromSameEpisode(t *te
 	}).Error; err != nil {
 		t.Fatalf("创建无媒体库 sibling item 失败: %v", err)
 	}
-	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "202", SyncFileId: withoutLibrary.ID, PickCode: withoutLibrary.PickCode}).Error; err != nil {
+	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "202", SyncFileId: withoutLibrary.ID, PickCode: withoutLibrary.V115PickCode}).Error; err != nil {
 		t.Fatalf("创建无媒体库 sibling 关联失败: %v", err)
 	}
 	newEpisode := createEmbyRefreshSyncFile(t, 10, "/remote/show/Season 01", "episode03.mkv", "same-sibling-new")
@@ -313,7 +313,7 @@ func TestResolveEmbyRefreshTargetUsesSiblingLibraryEvidenceFromSameEpisode(t *te
 func TestResolveEmbyRefreshTargetFallsBackToPathLookupWhenLocalRelationIsStale(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
 	syncFile := createEmbyRefreshSyncFile(t, 10, "/remote/movie", "movie.mkv", "stale")
-	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "999", SyncFileId: syncFile.ID, PickCode: syncFile.PickCode}).Error; err != nil {
+	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "999", SyncFileId: syncFile.ID, PickCode: syncFile.V115PickCode}).Error; err != nil {
 		t.Fatalf("创建陈旧关联失败: %v", err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -328,7 +328,7 @@ func TestResolveEmbyRefreshTargetFallsBackToPathLookupWhenLocalRelationIsStale(t
 		fmt.Fprint(w, `{"Items":[{"Id":"501","Name":"path movie","Type":"Movie","Path":"`+syncFile.LocalFilePath+`"}],"TotalRecordCount":1}`)
 	}))
 	defer server.Close()
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", server.URL).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -363,7 +363,7 @@ func TestResolveEmbyRefreshTargetPathLookupUsesAncestorsInMultipleLibrarySyncPat
 		}
 	}))
 	defer server.Close()
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", server.URL).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -397,7 +397,7 @@ func TestResolveEmbyRefreshTargetPathLookupPrefersAncestorsOverUniqueSyncPathLib
 		}
 	}))
 	defer server.Close()
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", server.URL).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -431,7 +431,7 @@ func TestResolveEmbyRefreshTargetResolvesSiblingSeasonLibraryConflictFromAncesto
 		}).Error; err != nil {
 			t.Fatalf("创建 sibling item 失败: %v", err)
 		}
-		if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: itemID, SyncFileId: sibling.ID, PickCode: sibling.PickCode}).Error; err != nil {
+		if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: itemID, SyncFileId: sibling.ID, PickCode: sibling.V115PickCode}).Error; err != nil {
 			t.Fatalf("创建 sibling 关联失败: %v", err)
 		}
 	}
@@ -451,7 +451,7 @@ func TestResolveEmbyRefreshTargetResolvesSiblingSeasonLibraryConflictFromAncesto
 		}
 	}))
 	defer server.Close()
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", server.URL).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -492,7 +492,7 @@ func TestResolveEmbyRefreshTargetPathLookupPrefersSiblingLibraryOverAncestors(t 
 		}
 	}))
 	defer server.Close()
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", server.URL).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -512,7 +512,7 @@ func TestResolveEmbyRefreshTargetUsesCachedItemWithoutNetworkValidation(t *testi
 	if err := db.Db.Model(&EmbyMediaItem{}).Where("item_id = ?", "101").Update("last_seen_at", 0).Error; err != nil {
 		t.Fatalf("标记本地 Emby item 缓存未确认失败: %v", err)
 	}
-	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "101", SyncFileId: syncFile.ID, PickCode: syncFile.PickCode}).Error; err != nil {
+	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "101", SyncFileId: syncFile.ID, PickCode: syncFile.V115PickCode}).Error; err != nil {
 		t.Fatalf("创建关联失败: %v", err)
 	}
 	requestCount := 0
@@ -525,7 +525,7 @@ func TestResolveEmbyRefreshTargetUsesCachedItemWithoutNetworkValidation(t *testi
 		http.NotFound(w, r)
 	}))
 	defer server.Close()
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", server.URL).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -585,7 +585,7 @@ func TestRequestEmbyRefreshBySyncFileDedupesSameItem(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
 	syncFile := createEmbyRefreshSyncFile(t, 10, "/remote/movie", "movie.mkv", "dedupe")
 	createEmbyRefreshItem(t, "101", "Movie", "", "")
-	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "101", SyncFileId: syncFile.ID, PickCode: syncFile.PickCode}).Error; err != nil {
+	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "101", SyncFileId: syncFile.ID, PickCode: syncFile.V115PickCode}).Error; err != nil {
 		t.Fatalf("创建关联失败: %v", err)
 	}
 
@@ -614,7 +614,7 @@ func TestRequestEmbyRefreshBySyncFileStoresFallbackLibraryForItem(t *testing.T) 
 	db.Db.Create(&EmbyLibrarySyncPath{LibraryId: "lib-tv", LibraryName: "剧集", SyncPathId: 10})
 	syncFile := createEmbyRefreshSyncFile(t, 10, "/remote/show/Season 01", "episode.mkv", "episode-fallback")
 	createEmbyRefreshItem(t, "301", "Episode", "401", "501")
-	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "301", SyncFileId: syncFile.ID, PickCode: syncFile.PickCode}).Error; err != nil {
+	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "301", SyncFileId: syncFile.ID, PickCode: syncFile.V115PickCode}).Error; err != nil {
 		t.Fatalf("创建关联失败: %v", err)
 	}
 
@@ -637,7 +637,7 @@ func TestResolveEmbyRefreshTargetUsesItemLibraryInsteadOfFirstSyncPathLibrary(t 
 	db.Db.Create(&EmbyLibrarySyncPath{LibraryId: "lib-tv", LibraryName: "剧集", SyncPathId: 10})
 	syncFile := createEmbyRefreshSyncFile(t, 10, "/remote/show/Season 01", "episode.mkv", "episode-real-library")
 	createEmbyRefreshItem(t, "301", "Episode", "401", "501")
-	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "301", SyncFileId: syncFile.ID, PickCode: syncFile.PickCode}).Error; err != nil {
+	if err := db.Db.Create(&EmbyMediaSyncFile{SyncPathId: 10, EmbyItemId: "301", SyncFileId: syncFile.ID, PickCode: syncFile.V115PickCode}).Error; err != nil {
 		t.Fatalf("创建关联失败: %v", err)
 	}
 
@@ -890,7 +890,7 @@ func TestEmbyRefreshTargetWaitsForSameSyncPathDownloads(t *testing.T) {
 		t.Fatalf("创建刷新任务失败: %v", err)
 	}
 	for _, status := range []DownloadStatus{DownloadStatusPending, DownloadStatusDownloading} {
-		db.Db.Exec("DELETE FROM db_download_tasks")
+		db.Db.Exec("DELETE FROM download_tasks")
 		if err := db.Db.Create(&DbDownloadTask{SyncPathId: 10, Status: status}).Error; err != nil {
 			t.Fatalf("创建下载任务失败: %v", err)
 		}

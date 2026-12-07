@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/models"
 	"qmediasync/internal/testfs"
 )
@@ -48,7 +48,7 @@ func TestBackupRestoreEmbyCleanupAuthorityAndAttempts(t *testing.T) {
 		columns map[string]any
 	}{
 		{&models.EmbyWebhookRecord{}, map[string]any{"plan_json": "corrupted after backup"}},
-		{&models.EmbyConfig{}, map[string]any{"path_mappings_json": "[]"}},
+		{&models.MediaServerConfig{}, map[string]any{"path_mappings_json": "[]"}},
 		{&models.SyncRootEvidence{}, map[string]any{"ancestors_json": "[]", "observed_at": 0, "invalidated_at": 0}},
 		{&models.EmbyItemEvidence{}, map[string]any{"sources_json": "[]", "sidecars_json": "corrupted after backup"}},
 	} {
@@ -75,7 +75,7 @@ func TestBackupRestoreEmbyCleanupAuthorityAndAttempts(t *testing.T) {
 type embyCleanupBackupFixture struct {
 	record       models.EmbyWebhookRecord
 	plan         models.EmbyDeletionPlan
-	config       models.EmbyConfig
+	config       models.MediaServerConfig
 	rootEvidence models.SyncRootEvidence
 	records      []models.EmbyWebhookRecord
 	evidence     []models.EmbyItemEvidence
@@ -99,14 +99,14 @@ func seedEmbyCleanupBackup(t *testing.T, conn *gorm.DB) embyCleanupBackupFixture
 	if _, err := models.NormalizeEmbyPathMappings(mappings); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Model(&models.EmbyConfig{}).Where("id = ?", 1).Updates(map[string]any{
-		"enabled": true, "emby_url": "http://emby.invalid", "emby_api_key": "backup-test-key", "sync_enabled": 1,
-		"enable_delete_netdisk": 1, "path_mappings_json": cleanupBackupJSON(t, mappings),
+	if err := conn.Model(&models.MediaServerConfig{}).Where("media_server_type = ?", models.MediaServerEmby).Updates(map[string]any{
+		"enabled": true, "server_url": "http://emby.invalid", "api_key": "backup-test-key", "sync_enabled": true,
+		"delete_netdisk_enabled": true, "path_mappings_json": cleanupBackupJSON(t, mappings),
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	config := models.EmbyConfig{MediaServerType: models.MediaServerEmby}
-	if err := conn.First(&config, 1).Error; err != nil {
+	var config models.MediaServerConfig
+	if err := conn.Where("media_server_type = ?", models.MediaServerEmby).First(&config).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Model(&models.Settings{}).Where("id = ?", 1).Update("strm_base_url", "https://qms.invalid").Error; err != nil {
@@ -125,7 +125,7 @@ func seedEmbyCleanupBackup(t *testing.T, conn *gorm.DB) embyCleanupBackupFixture
 	if err := conn.Create(&rootEvidence).Error; err != nil {
 		t.Fatal(err)
 	}
-	file := models.SyncFile{SourceType: account.SourceType, AccountId: account.ID, SyncPathId: root.ID, FileId: "video", ParentId: "feature-dir", FileName: "movie.mkv", Path: "/movies/Feature", LocalFilePath: filepath.Join(root.GetFullLocalPath(), "Feature/movie.strm"), PickCode: "backup-pick", Sha1: "video-generation", FileSize: 100, MTime: 123, IsVideo: true}
+	file := models.SyncFile{SourceType: account.SourceType, AccountId: account.ID, SyncPathId: root.ID, FileId: "video", ParentId: "feature-dir", FileName: "movie.mkv", RemoteDirPath: "/movies/Feature", LocalFilePath: filepath.Join(root.GetFullLocalPath(), "Feature/movie.strm"), V115PickCode: "backup-pick", RemoteObjectId: "video", ContentSHA1: "video-generation", FileSize: 100, ModifiedAt: 123, IsVideo: true}
 	if err := conn.Create(&file).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func seedEmbyCleanupBackup(t *testing.T, conn *gorm.DB) embyCleanupBackupFixture
 	snapshot := models.EmbyItemSnapshot{
 		Item: models.EmbyMediaItem{ItemId: "101", Type: "Movie", Path: "/emby/电影/Feature/movie.strm", LibraryId: "1"},
 		Sources: []models.EmbySnapshotSource{
-			{ID: "source", ItemID: "101", PickCode: file.PickCode, Path: "https://qms.invalid/115/newurl?pickcode=" + file.PickCode + "&userid=" + account.UserId},
+			{ID: "source", ItemID: "101", PickCode: file.V115PickCode, Path: "https://qms.invalid/115/newurl?pickcode=" + file.V115PickCode + "&userid=" + account.UserId},
 			{ID: "external-source", ItemID: "101", PickCode: "external-pick", Path: "https://qms.invalid/115/newurl?pickcode=external-pick&userid=" + account.UserId},
 		},
 		MembersComplete:  true,

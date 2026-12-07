@@ -73,7 +73,7 @@ func TestLoginFailuresDistinguishCredentialRejectionFromInternalError(t *testing
 			defaultLoginRateLimiter = NewLoginRateLimiter(5, 15*time.Minute, 15*time.Minute)
 			t.Cleanup(func() { defaultLoginRateLimiter = oldLimiter })
 			if err := db.Db.Model(user).Updates(map[string]any{
-				"password": hash, "two_factor_enabled": tc.twoFactor, "two_factor_secret": encrypted,
+				"password_hash": hash, "two_factor_enabled": tc.twoFactor, "two_factor_secret": encrypted,
 			}).Error; err != nil {
 				t.Fatal(err)
 			}

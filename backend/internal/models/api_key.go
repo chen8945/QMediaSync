@@ -14,13 +14,13 @@ import (
 // ApiKey 表示 API Key 认证密钥。
 type ApiKey struct {
 	BaseModel
-	UserID     uint   `gorm:"index;not null" json:"user_id"`           // 关联的用户 ID
-	Name       string `gorm:"not null" json:"name"`                    // API Key 名称/描述
-	KeyHash    string `gorm:"unique;not null;index" json:"-"`          // API Key 的 SHA256 哈希值（不返回给前端）
-	KeyPrefix  string `gorm:"not null" json:"key_prefix"`              // API Key 前缀（前 8 位明文，用于显示）
-	LastUsedAt int64  `gorm:"default:0" json:"last_used_at"`           // 最后使用时间
-	IsActive   bool   `gorm:"default:true" json:"is_active"`           // 是否启用
-	User       *User  `gorm:"foreignKey:UserID" json:"user,omitempty"` // 关联的用户对象
+	UserID     uint   `gorm:"index;not null" json:"user_id"`                      // 关联的用户 ID
+	Name       string `gorm:"not null" json:"name"`                               // API Key 名称/描述
+	KeyHash    string `gorm:"unique;not null;index" json:"-"`                     // API Key 的 SHA256 哈希值（不返回给前端）
+	KeyPrefix  string `gorm:"not null" json:"key_prefix"`                         // API Key 前缀（前 8 位明文，用于显示）
+	LastUsedAt int64  `gorm:"default:0" json:"last_used_at"`                      // 最后使用时间
+	IsActive   bool   `gorm:"column:enabled;default:true;index" json:"is_active"` // 是否启用
+	User       *User  `gorm:"foreignKey:UserID" json:"user,omitempty"`            // 关联的用户对象
 }
 
 // TableName 表名
@@ -95,7 +95,7 @@ func ValidateAPIKey(key string) (*ApiKey, error) {
 	keyHash := HashAPIKey(key)
 
 	var apiKey ApiKey
-	result := db.Db.Where("key_hash = ? AND is_active = ?", keyHash, true).First(&apiKey)
+	result := db.Db.Where("key_hash = ? AND enabled = ?", keyHash, true).First(&apiKey)
 	if result.Error != nil {
 		return nil, result.Error
 	}
@@ -161,7 +161,7 @@ func DeleteAPIKey(id uint, userID uint) error {
 // UpdateAPIKeyStatus 更新 API Key 的启用/禁用状态
 func UpdateAPIKeyStatus(id uint, userID uint, isActive bool) error {
 	// 确保只能更新自己的 API Key
-	result := db.Db.Model(&ApiKey{}).Where("id = ? AND user_id = ?", id, userID).Update("is_active", isActive)
+	result := db.Db.Model(&ApiKey{}).Where("id = ? AND user_id = ?", id, userID).Update("enabled", isActive)
 	if result.Error != nil {
 		helpers.AppLogger.Errorf("更新 API Key 状态失败：%v", result.Error)
 		return result.Error

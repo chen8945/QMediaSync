@@ -22,7 +22,7 @@ func TestEmbyWebhookPostgresInitialAbsenceIsAtomicAndSurvivesReopen(t *testing.T
 		t.Fatal(err)
 	}
 	metadata.BaseModel = BaseModel{}
-	metadata.FileId, metadata.FileName, metadata.PickCode = "nfo-1", "movie.nfo", ""
+	metadata.FileId, metadata.FileName, metadata.V115PickCode = "nfo-1", "movie.nfo", ""
 	metadata.LocalFilePath = filepath.Join(filepath.Dir(snapshot.Item.Path), metadata.FileName)
 	metadata.IsVideo, metadata.IsMeta = false, true
 	if err := conn.Create(&metadata).Error; err != nil {

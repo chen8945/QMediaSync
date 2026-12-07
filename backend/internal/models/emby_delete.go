@@ -148,7 +148,7 @@ func captureEmbyDeletionTx(tx *gorm.DB, kind MediaServerType, serverID, itemID, 
 		return input, err
 	}
 	input.ServerConfigKey = EmbyServerConfigIdentity(config)
-	input.Authorized = config.Enabled && config.SyncEnabled == 1 && config.EnableDeleteNetdisk == 1
+	input.Authorized = config.Enabled && config.SyncEnabled && config.DeleteNetdiskEnabled
 	if serverID == "" || serverID != state.ServerID || state.ServerConfigKey != input.ServerConfigKey {
 		return input, ErrEmbyIdentityAmbiguous
 	}
@@ -195,7 +195,7 @@ func captureEmbyDeletionTx(tx *gorm.DB, kind MediaServerType, serverID, itemID, 
 		if !selected[owner.Item.ItemId] {
 			continue
 		}
-		if err := tx.Where("media_server_type = ? AND emby_item_id = ? AND snapshot_id = ?", kind, owner.Item.ItemId, owner.Evidence.ID).Find(&owner.Links).Error; err != nil {
+		if err := tx.Where("media_server_type = ? AND item_id = ? AND snapshot_id = ?", kind, owner.Item.ItemId, owner.Evidence.ID).Find(&owner.Links).Error; err != nil {
 			return input, err
 		}
 		for i := range owner.Links {
@@ -231,7 +231,7 @@ func captureEmbyDeletionTx(tx *gorm.DB, kind MediaServerType, serverID, itemID, 
 			}
 			dirs[key] = true
 			var siblings []SyncFile
-			if err := tx.Where("source_type = ? AND account_id = ? AND path = ?", file.SourceType, file.AccountID, file.Path).Find(&siblings).Error; err != nil {
+			if err := tx.Where("source_type = ? AND account_id = ? AND remote_dir_path = ?", file.SourceType, file.AccountID, file.Path).Find(&siblings).Error; err != nil {
 				return input, err
 			}
 			for _, sibling := range siblings {
@@ -762,7 +762,7 @@ func validateEmbyDeletionTarget(ctx context.Context, plan EmbyDeletionPlan, targ
 			return ErrEmbyIdentityAmbiguous
 		}
 		itemPath := file.LocalFilePath
-		var referenceConfig *EmbyConfig
+		var referenceConfig *MediaServerConfig
 		if file.Reference.EmbyPath != "" {
 			if err := validateEmbySTRMReferenceTx(conn, config, file.Reference); err != nil {
 				return err
@@ -779,7 +779,7 @@ func validateEmbyDeletionTarget(ctx context.Context, plan EmbyDeletionPlan, targ
 		if err != nil {
 			return err
 		}
-		if frozen != file || frozen.Reason != "" {
+		if !embyFrozenFileMatchesCurrent(frozen, file) || frozen.Reason != "" {
 			return fmt.Errorf("%w: 当前记录、账号或同步目录已变化", ErrEmbyDeleteUnverified)
 		}
 	}
@@ -806,11 +806,11 @@ func validateEmbyDeletionTarget(ctx context.Context, plan EmbyDeletionPlan, targ
 	}
 	// 从物理文件查所有当前使用者，覆盖重叠同步目录、其他版本/季和共享目标。
 	var users []EmbyMediaItem
-	if err := conn.Table("emby_media_items AS i").Select("DISTINCT i.*").
-		Joins("JOIN emby_media_sync_files AS r ON r.emby_item_id = i.item_id AND r.media_server_type = i.media_server_type").
+	if err := conn.Table("media_server_items AS i").Select("DISTINCT i.*").
+		Joins("JOIN media_server_item_sync_files AS r ON r.item_id = i.item_id AND r.media_server_type = i.media_server_type").
 		Where("i.media_server_type = ?", plan.Input.MediaServerType).
 		Joins("JOIN sync_files AS f ON f.id = r.sync_file_id").
-		Where("f.source_type = ? AND f.account_id = ? AND (f.file_id = ? OR (f.path = ? AND f.file_name = ?))", file.SourceType, file.AccountID, file.FileID, file.Path, file.FileName).
+		Where("f.source_type = ? AND f.account_id = ? AND (f.file_id = ? OR (f.remote_dir_path = ? AND f.file_name = ?))", file.SourceType, file.AccountID, file.FileID, file.Path, file.FileName).
 		Find(&users).Error; err != nil {
 		return err
 	}
@@ -820,6 +820,21 @@ func validateEmbyDeletionTarget(ctx context.Context, plan EmbyDeletionPlan, targ
 		}
 	}
 	return nil
+}
+
+func embyFrozenFileMatchesCurrent(current, frozen EmbyFrozenFile) bool {
+	if current == frozen {
+		return true
+	}
+	// 兼容升级前已冻结的 OpenList 证据：旧版在 PickCode 中存过脱敏后的 /d/ 下载 URL，
+	// v75 SyncFile 不再在 v115_pick_code 中存 OpenList URL，其余全部物理身份字段必须严格一致。
+	if current.SourceType == SourceTypeOpenList && frozen.SourceType == SourceTypeOpenList &&
+		current.PickCode == "" && strings.Contains(frozen.PickCode, "/d/") {
+		adjusted := current
+		adjusted.PickCode = frozen.PickCode
+		return adjusted == frozen
+	}
+	return false
 }
 
 // FinalizeEmbyDeletionPlan 只清理已全部完成的原快照关联，保留其他使用者与不可变历史。
@@ -876,12 +891,12 @@ func FinalizeEmbyDeletionPlan(ctx context.Context, plan EmbyDeletionPlan, result
 				return ErrEmbyIdentityAmbiguous
 			}
 			for _, link := range owner.Links {
-				if err := tx.Where("media_server_type = ? AND id = ? AND emby_item_id = ? AND snapshot_id = ? AND sync_file_id = ?", plan.Input.MediaServerType, link.ID, owner.Item.ItemId, ref.SnapshotID, link.SyncFileId).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
+				if err := tx.Where("media_server_type = ? AND id = ? AND item_id = ? AND snapshot_id = ? AND sync_file_id = ?", plan.Input.MediaServerType, link.ID, owner.Item.ItemId, ref.SnapshotID, link.SyncFileId).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
 					return err
 				}
 			}
 			var remaining int64
-			if err := tx.Model(&EmbyMediaSyncFile{}).Where("media_server_type = ? AND emby_item_id = ?", plan.Input.MediaServerType, owner.Item.ItemId).Count(&remaining).Error; err != nil {
+			if err := tx.Model(&EmbyMediaSyncFile{}).Where("media_server_type = ? AND item_id = ?", plan.Input.MediaServerType, owner.Item.ItemId).Count(&remaining).Error; err != nil {
 				return err
 			}
 			if remaining != 0 {

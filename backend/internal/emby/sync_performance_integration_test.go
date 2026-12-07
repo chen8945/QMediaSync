@@ -26,12 +26,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
@@ -174,10 +174,10 @@ func runEmbySyncPerformance(t *testing.T, setup func(*testing.T) (*gorm.DB, *emb
 	for _, tc := range []struct {
 		name          string
 		incremental   bool
-		deleteEnabled int
+		deleteEnabled bool
 	}{
 		{name: "full_delete_off"},
-		{name: "incremental_delete_on", incremental: true, deleteEnabled: 1},
+		{name: "incremental_delete_on", incremental: true, deleteEnabled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, sqlCounter := setup(t)
@@ -196,7 +196,7 @@ func runEmbySyncPerformance(t *testing.T, setup func(*testing.T) (*gorm.DB, *emb
 				t.Fatal(err)
 			}
 			account.Get115Client().SetTransport(embyPerformanceTransport{target: cloudURL, base: transport})
-			config := models.EmbyConfig{MediaServerType: models.MediaServerEmby, EmbyUrl: server.URL, EmbyApiKey: "fixture", SyncEnabled: 1, Enabled: true, SyncAllLibraries: 1, EnableDeleteNetdisk: tc.deleteEnabled}
+			config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: server.URL, APIKey: "fixture", SyncEnabled: true, Enabled: true, SyncAllLibraries: true, DeleteNetdiskEnabled: tc.deleteEnabled}
 			if err := conn.Create(&config).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -219,7 +219,7 @@ func runEmbySyncPerformance(t *testing.T, setup func(*testing.T) (*gorm.DB, *emb
 				sqlCount, sqlFailures := sqlCounter.statements.Load(), sqlCounter.failures.Load()
 				embyDelta, cloudDelta := counts.embyTotal.Load()-embyBefore, counts.cloud.Load()-cloudBefore
 				pageDelta, ancestorDelta := counts.pages.Load()-pagesBefore, counts.ancestors.Load()-ancestorsBefore
-				t.Logf("measurement case=%s round=%d items=%d directories=%d delete_enabled=%d page_size=%d emby_http=%d emby_pages=%d emby_ancestors=%d cloud_http=%d sql_statements=%d sql_errors=%d elapsed_ns=%d elapsed=%s", tc.name, round, processed, embyPerformanceDirectories, tc.deleteEnabled, counts.pageSize.Load(), embyDelta, pageDelta, ancestorDelta, cloudDelta, sqlCount, sqlFailures, elapsed.Nanoseconds(), elapsed)
+				t.Logf("measurement case=%s round=%d items=%d directories=%d delete_enabled=%t page_size=%d emby_http=%d emby_pages=%d emby_ancestors=%d cloud_http=%d sql_statements=%d sql_errors=%d elapsed_ns=%d elapsed=%s", tc.name, round, processed, embyPerformanceDirectories, tc.deleteEnabled, counts.pageSize.Load(), embyDelta, pageDelta, ancestorDelta, cloudDelta, sqlCount, sqlFailures, elapsed.Nanoseconds(), elapsed)
 				t.Logf("phases case=%s round=%d transactions=%d begin_to_commit_cumulative_ns=%d sql_cumulative_ns=%d cloud_details=%d cloud_lists=0 cloud_writes=0 cloud_retries=0", tc.name, round, sqlCounter.txCount.Load(), sqlCounter.txElapsed.Load(), sqlCounter.elapsed.Load(), cloudDelta)
 				if err != nil || processed != embyPerformanceItems || sqlFailures != 0 {
 					t.Fatalf("round %d: processed=%d SQL errors=%d err=%v", round, processed, sqlFailures, err)
@@ -246,7 +246,7 @@ func runEmbySyncPerformance(t *testing.T, setup func(*testing.T) (*gorm.DB, *emb
 					t.Fatalf("round %d: unexpected Emby detail or other HTTP requests: %d", round, embyDelta)
 				}
 				assertEmbyPerformanceEvidence(t, conn)
-				var after models.EmbyConfig
+				var after models.MediaServerConfig
 				if err := conn.First(&after, config.ID).Error; err != nil || after.LastSavedCursorAt == 0 || after.LastSavedCursorAt < config.LastSavedCursorAt || after.LastError != "" {
 					t.Fatalf("sync did not persist its successful cursor: %+v err=%v", after, err)
 				}
@@ -388,12 +388,12 @@ func seedEmbyPerformanceData(t *testing.T, conn *gorm.DB) ([]embyclientrestgo.Ba
 				t.Fatal(err)
 			}
 			directories[parentID] = directory
-			files = append(files, models.SyncFile{SourceType: root.SourceType, AccountId: account.ID, SyncPathId: root.ID, FileId: parentID, ParentId: "1", FileName: directory, Path: "/movies", FileType: v115open.TypeDir, LocalFilePath: filepath.Dir(localPath)})
+			files = append(files, models.SyncFile{SourceType: root.SourceType, AccountId: account.ID, SyncPathId: root.ID, FileId: parentID, ParentId: "1", FileName: directory, RemoteDirPath: "/movies", FileType: v115open.TypeDir, LocalFilePath: filepath.Dir(localPath)})
 		}
 		if err := os.WriteFile(localPath, []byte(playback), 0600); err != nil {
 			t.Fatal(err)
 		}
-		files = append(files, models.SyncFile{SourceType: root.SourceType, AccountId: account.ID, SyncPathId: root.ID, FileId: strconv.Itoa(1_000_000 + i), ParentId: parentID, FileName: numericID + ".mkv", Path: "/movies/" + directory, LocalFilePath: localPath, PickCode: "pc-" + numericID, Sha1: "hash-" + numericID, FileSize: 100, MTime: 123, IsVideo: true})
+		files = append(files, models.SyncFile{SourceType: root.SourceType, AccountId: account.ID, SyncPathId: root.ID, FileId: strconv.Itoa(1_000_000 + i), ParentId: parentID, FileName: numericID + ".mkv", RemoteDirPath: "/movies/" + directory, LocalFilePath: localPath, V115PickCode: "pc-" + numericID, ContentSHA1: "hash-" + numericID, FileSize: 100, ModifiedAt: 123, IsVideo: true})
 		items = append(items, embyclientrestgo.BaseItemDtoV2{Id: id, Type: "Movie", Name: "movie " + numericID, Path: localPath, ParentId: parentID, PartCount: 1, MediaSources: []embyclientrestgo.MediaSource{{ID: "source-" + numericID, ItemID: id, Path: playback}}})
 	}
 	if err := conn.CreateInBatches(&files, 500).Error; err != nil {
@@ -499,14 +499,14 @@ func assertEmbyPerformanceEvidence(t *testing.T, conn *gorm.DB) {
 	if err := conn.Model(&models.SyncFile{}).Count(&fileCount).Error; err != nil || fileCount != int64(embyPerformanceItems+embyPerformanceDirectories) {
 		t.Fatalf("sync files changed: rows=%d err=%v", fileCount, err)
 	}
-	for _, table := range []string{"emby_media_items", "emby_item_states", "emby_media_sync_files", "emby_item_evidences", "emby_item_memberships"} {
+	for _, table := range []string{"media_server_items", "media_server_item_states", "media_server_item_sync_files", "media_server_item_evidences", "media_server_item_memberships"} {
 		var count int64
 		if err := conn.Table(table).Count(&count).Error; err != nil || count != int64(embyPerformanceItems) {
 			t.Fatalf("%s: rows=%d err=%v", table, count, err)
 		}
 	}
 	var evidence []models.EmbyItemEvidence
-	if err := conn.Table("emby_item_evidences AS e").Select("e.*").Joins("JOIN emby_item_states AS s ON s.snapshot_id = e.id").Find(&evidence).Error; err != nil {
+	if err := conn.Table("media_server_item_evidences AS e").Select("e.*").Joins("JOIN media_server_item_states AS s ON s.evidence_id = e.id").Find(&evidence).Error; err != nil {
 		t.Fatal(err)
 	}
 	if len(evidence) != embyPerformanceItems {
@@ -588,7 +588,7 @@ func runEmbyIndexPerformance(t *testing.T, setup func(*testing.T) (*gorm.DB, *em
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	t.Cleanup(func() { helpers.AppLogger = previousLog })
 	conn, counter := setup(t)
-	config := models.EmbyConfig{MediaServerType: models.MediaServerEmby, EmbyUrl: "http://cleanup-fixture", EmbyApiKey: "fixture", SyncEnabled: 1, Enabled: true, SyncAllLibraries: 1}
+	config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: "http://cleanup-fixture", APIKey: "fixture", SyncEnabled: true, Enabled: true, SyncAllLibraries: true}
 	if err := conn.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -612,7 +612,7 @@ func runEmbyIndexPerformance(t *testing.T, setup func(*testing.T) (*gorm.DB, *em
 		}
 		items = append(items, models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, BaseModel: models.BaseModel{ID: rowID}, ItemId: itemID, ItemIdInt: legacyID, ServerId: "cleanup-server", LibraryId: library, LastSeenSyncRun: run, SnapshotID: rowID})
 		links = append(links, models.EmbyMediaSyncFile{BaseModel: models.BaseModel{ID: rowID}, EmbyItemId: itemID, SyncFileId: rowID, SyncPathId: 1, SnapshotID: rowID, SourceID: "source-" + strconv.Itoa(number)})
-		files = append(files, models.SyncFile{BaseModel: models.BaseModel{ID: rowID}, SyncPathId: 1, FileId: strconv.Itoa(1_000_000 + i), FileName: strconv.Itoa(number) + ".mkv", Path: "/movies", IsVideo: true})
+		files = append(files, models.SyncFile{BaseModel: models.BaseModel{ID: rowID}, SyncPathId: 1, FileId: strconv.Itoa(1_000_000 + i), FileName: strconv.Itoa(number) + ".mkv", RemoteDirPath: "/movies", IsVideo: true})
 		evidence = append(evidence, models.EmbyItemEvidence{BaseModel: models.BaseModel{ID: rowID}, ServerID: "cleanup-server", ItemID: itemID, Generation: 1, ItemJSON: fmt.Sprintf(`{"item_id":%q}`, itemID), SourcesJSON: "[]", FilesJSON: "[]", SidecarsJSON: `{"sentinel":true}`})
 		states = append(states, models.EmbyItemState{BaseModel: models.BaseModel{ID: rowID}, ServerID: "cleanup-server", ItemID: itemID, Generation: 1, SnapshotID: rowID})
 		members = append(members, models.EmbyItemMembership{BaseModel: models.BaseModel{ID: rowID}, ServerID: "cleanup-server", ItemID: itemID, SnapshotID: rowID})
@@ -647,9 +647,9 @@ func runEmbyIndexPerformance(t *testing.T, setup func(*testing.T) (*gorm.DB, *em
 			for range query.loops {
 				// 与生产关联预加载相同的过滤和顺序；每次重新分配结果切片。
 				found = nil
-				read := conn.Where("emby_item_id IN ?", keys)
+				read := conn.Where("item_id IN ?", keys)
 				if len(keys) == 1 {
-					read = conn.Where("emby_item_id = ?", keys[0])
+					read = conn.Where("item_id = ?", keys[0])
 				}
 				if err := read.Order("id").Find(&found).Error; err != nil {
 					t.Fatal(err)
@@ -664,9 +664,9 @@ func runEmbyIndexPerformance(t *testing.T, setup func(*testing.T) (*gorm.DB, *em
 			if !slices.Equal(actual, expected) || counter.failures.Load() != 0 {
 				t.Fatalf("wrong %s association result: %v, expected %v", query.name, actual, expected)
 			}
-			read := conn.Session(&gorm.Session{DryRun: true}).Where("emby_item_id IN ?", keys)
+			read := conn.Session(&gorm.Session{DryRun: true}).Where("item_id IN ?", keys)
 			if len(keys) == 1 {
-				read = conn.Session(&gorm.Session{DryRun: true}).Where("emby_item_id = ?", keys[0])
+				read = conn.Session(&gorm.Session{DryRun: true}).Where("item_id = ?", keys[0])
 			}
 			statement := read.Order("id").Find(&[]models.EmbyMediaSyncFile{}).Statement
 			logEmbyPerformanceReadPlan(t, conn, query.name, statement)
@@ -754,7 +754,7 @@ func logEmbyPerformanceDatabase(t *testing.T, conn *gorm.DB, round int) {
 		TableName                         string
 		HeapBytes, IndexBytes, TotalBytes int64
 	}
-	if err := conn.Raw(`SELECT c.relname AS table_name, pg_relation_size(c.oid) AS heap_bytes, pg_indexes_size(c.oid) AS index_bytes, pg_total_relation_size(c.oid) AS total_bytes FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname IN ('emby_media_items','emby_media_sync_files') ORDER BY c.relname`).Scan(&sizes).Error; err != nil {
+	if err := conn.Raw(`SELECT c.relname AS table_name, pg_relation_size(c.oid) AS heap_bytes, pg_indexes_size(c.oid) AS index_bytes, pg_total_relation_size(c.oid) AS total_bytes FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname IN ('media_server_items','media_server_item_sync_files') ORDER BY c.relname`).Scan(&sizes).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, size := range sizes {

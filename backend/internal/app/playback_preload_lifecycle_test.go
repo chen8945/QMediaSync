@@ -70,7 +70,7 @@ func TestPlaybackPreloadConfiguredPrefixes(t *testing.T) {
 		"https://invalid-encoded.invalid/%71ms", "https://invalid-traversal.invalid/qms/../other",
 		"https://private@invalid-userinfo.invalid/qms",
 	} {
-		if err := db.Db.Create(&models.SyncPath{BaseCid: base, SettingStrm: models.SettingStrm{StrmBaseUrl: base}}).Error; err != nil {
+		if err := db.Db.Create(&models.SyncPath{BaseCid: base, SyncPathStrm: models.SyncPathStrm{StrmBaseUrl: base}}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -256,7 +256,7 @@ func TestPlaybackPreloadLifecycle(t *testing.T) {
 	if err := db.Db.Create(settings).Error; err != nil {
 		t.Fatal(err)
 	}
-	path := &models.SyncPath{BaseCid: "preload-test", SettingStrm: models.SettingStrm{StrmBaseUrl: "http://directory.invalid:12333/qms"}}
+	path := &models.SyncPath{BaseCid: "preload-test", SyncPathStrm: models.SyncPathStrm{StrmBaseUrl: "http://directory.invalid:12333/qms"}}
 	if err := db.Db.Create(path).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +456,7 @@ func TestPlaybackPreloadSourceChangesRevokeAllAdapters(t *testing.T) {
 				if err := db.Db.Create(&models.Settings{StrmPreloadEnabled: 1}).Error; err != nil {
 					t.Fatal(err)
 				}
-				path := &models.SyncPath{BaseCid: "source-change", SettingStrm: models.SettingStrm{StrmBaseUrl: "http://old.invalid"}}
+				path := &models.SyncPath{BaseCid: "source-change", SyncPathStrm: models.SyncPathStrm{StrmBaseUrl: "http://old.invalid"}}
 				if err := db.Db.Create(path).Error; err != nil {
 					t.Fatal(err)
 				}

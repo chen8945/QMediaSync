@@ -60,7 +60,7 @@ func testRestorePreservesLocalBackupHistory(t *testing.T, conn *gorm.DB, format 
 		t.Fatal(err)
 	}
 	if err := conn.Model(&models.BackupConfig{}).Where("id = ?", 1).
-		Updates(map[string]any{"backup_retention": 99, "backup_max_count": 42}).Error; err != nil {
+		Updates(map[string]any{"retention_days": 99, "max_count": 42}).Error; err != nil {
 		t.Fatal(err)
 	}
 	for attempt := range 2 {
@@ -96,7 +96,7 @@ func testRestoreValidatesArchivedLocalHistory(t *testing.T, conn *gorm.DB, forma
 		}
 		for i := range manifest.Tables {
 			table := &manifest.Tables[i]
-			if table.Name != "backup_record" {
+			if table.Name != "backup_records" {
 				continue
 			}
 			if damage == "checksum" {
@@ -161,13 +161,13 @@ func testRestoreFailurePreservesLocalBackupHistory(t *testing.T, conn *gorm.DB, 
 		t.Fatal(err)
 	}
 	if err := conn.Model(&models.BackupConfig{}).Where("id = ?", 1).
-		Updates(map[string]any{"backup_retention": 99, "backup_max_count": 42}).Error; err != nil {
+		Updates(map[string]any{"retention_days": 99, "max_count": 42}).Error; err != nil {
 		t.Fatal(err)
 	}
 	importedConfig, failedInsert := false, false
 	if err := conn.Callback().Create().Before("gorm:create").Register("history-restore-failure", func(tx *gorm.DB) {
 		switch tx.Statement.Table {
-		case "backup_config":
+		case "backup_configs":
 			importedConfig = true
 		case "backup_test_items":
 			failedInsert = true
@@ -200,7 +200,7 @@ func seedHistoryRestoreState(t *testing.T, conn *gorm.DB) models.BackupRecord {
 		t.Fatal(err)
 	}
 	if versions == 0 {
-		if err := conn.Create(&models.Migrator{VersionCode: models.MaxVersionCode}).Error; err != nil {
+		if err := conn.Create(&models.Migrator{SchemaVersion: models.MaxVersionCode}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -305,7 +305,7 @@ func reserveHistorySequence(t *testing.T, conn *gorm.DB) {
 	t.Helper()
 	reserved := models.BackupRecord{Status: models.BackupStatusCompleted}
 	if conn.Dialector.Name() == "postgres" {
-		if err := conn.Exec("ALTER SEQUENCE backup_record_id_seq RESTART WITH 1000").Error; err != nil {
+		if err := conn.Exec("ALTER SEQUENCE backup_records_id_seq RESTART WITH 1000").Error; err != nil {
 			t.Fatal(err)
 		}
 	} else {

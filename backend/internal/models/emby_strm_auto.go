@@ -262,7 +262,7 @@ func sameEmbySTRMFile(left, right os.FileInfo) bool {
 		os.SameFile(left, right) && left.Size() == right.Size() && left.ModTime().Equal(right.ModTime())
 }
 
-func validatePreparedEmbySTRMReference(tx *gorm.DB, config *EmbyConfig, source EmbySnapshotSource, prepared embyPreparedSTRMReference) error {
+func validatePreparedEmbySTRMReference(tx *gorm.DB, config *MediaServerConfig, source EmbySnapshotSource, prepared embyPreparedSTRMReference) error {
 	source.Reference = EmbySTRMReference{}
 	if source != prepared.source {
 		return ErrEmbySnapshotStale
@@ -410,7 +410,7 @@ func (c *EmbyDirectoryEvidenceCollector) RecoverJellyfinSTRMSources(ctx context.
 			content = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(content), "\ufeff"))
 			candidate := EmbySnapshotSource{ID: original.ID, ItemID: original.ItemID, Path: content}
 			sourceType, userID, code, known := embySourceAccountHint(candidate)
-			if !known || sourceType != file.SourceType || userID != account.UserId || code != file.PickCode {
+			if !known || sourceType != file.SourceType || userID != account.UserId || code != syncFileLookupKey(file) {
 				continue
 			}
 			candidate.PickCode = code

@@ -89,10 +89,14 @@ type EmbyWebhookRecord struct {
 	ObservedAt       int64  `json:"observed_at"`
 }
 
+func (*EmbyWebhookRecord) TableName() string {
+	return "media_server_webhook_records"
+}
+
 // EmbyWebhookTarget 先于任何远端执行写入；相同物理代际可复用已确认成功。
 type EmbyWebhookTarget struct {
 	BaseModel
-	RecordID        uint                `json:"record_id" gorm:"uniqueIndex:idx_emby_webhook_target,priority:1"`
+	RecordID        uint                `json:"record_id" gorm:"column:webhook_record_id;uniqueIndex:idx_emby_webhook_target,priority:1;index"`
 	TargetKey       string              `json:"target_key" gorm:"uniqueIndex:idx_emby_webhook_target,priority:2;index:idx_emby_webhook_success,priority:3"`
 	ServerID        string              `json:"server_id" gorm:"index:idx_emby_webhook_success,priority:1"`
 	ServerConfigKey string              `json:"server_config_key" gorm:"index:idx_emby_webhook_success,priority:2"`
@@ -100,6 +104,10 @@ type EmbyWebhookTarget struct {
 	Outcome         EmbyDeletionOutcome `json:"outcome"`
 	Reason          string              `json:"reason" gorm:"type:text"`
 	Attempts        int                 `json:"attempts"`
+}
+
+func (*EmbyWebhookTarget) TableName() string {
+	return "media_server_webhook_targets"
 }
 
 // SaveEmbyWebhook 在短事务内冻结授权、可采用的早期观察和删除屏障，失败不确认接收。
@@ -123,7 +131,7 @@ func SaveEmbyWebhook(ctx context.Context, envelope EmbyWebhookEnvelope) (record 
 		if err != nil {
 			return err
 		}
-		record = EmbyWebhookRecord{MediaServerType: envelope.MediaServerType, Event: envelope.Event, ServerID: envelope.ServerID, ServerConfigKey: EmbyServerConfigIdentity(config), ItemID: envelope.ItemID, ItemType: envelope.ItemType, Authorized: config.Enabled && config.SyncEnabled == 1 && config.EnableDeleteNetdisk == 1, PayloadJSON: embyJSON(envelope), Status: EmbyWebhookPending}
+		record = EmbyWebhookRecord{MediaServerType: envelope.MediaServerType, Event: envelope.Event, ServerID: envelope.ServerID, ServerConfigKey: EmbyServerConfigIdentity(config), ItemID: envelope.ItemID, ItemType: envelope.ItemType, Authorized: config.Enabled && config.SyncEnabled && config.DeleteNetdiskEnabled, PayloadJSON: embyJSON(envelope), Status: EmbyWebhookPending}
 		if envelope.Event == "library.deleted" || envelope.Event == "deep.delete" {
 			input := EmbyDeletionInput{MediaServerType: record.MediaServerType, ServerID: record.ServerID, ServerConfigKey: record.ServerConfigKey, ItemID: record.ItemID, ItemType: record.ItemType, Authorized: record.Authorized}
 			if envelope.Blocked || state.ServerID != record.ServerID || state.ServerConfigKey != record.ServerConfigKey || record.ServerID == "" {
@@ -382,7 +390,7 @@ func SaveEmbyWebhookPlan(ctx context.Context, record EmbyWebhookRecord, plan Emb
 
 func LoadEmbyWebhookTargets(ctx context.Context, recordID uint) ([]EmbyWebhookTarget, error) {
 	var targets []EmbyWebhookTarget
-	err := db.Db.WithContext(ctx).Where("record_id = ?", recordID).Order("id").Find(&targets).Error
+	err := db.Db.WithContext(ctx).Where("webhook_record_id = ?", recordID).Order("id").Find(&targets).Error
 	return targets, err
 }
 
@@ -392,7 +400,7 @@ func FindEmbyWebhookSuccess(ctx context.Context, record EmbyWebhookRecord, targe
 		return nil, nil
 	}
 	var prior EmbyWebhookTarget
-	err := db.Db.WithContext(ctx).Where("record_id IN (?)", db.Db.Model(&EmbyWebhookRecord{}).Select("id").Where("media_server_type = ?", record.MediaServerType)).Where("server_id = ? AND server_config_key = ? AND target_key = ? AND outcome IN ?", record.ServerID, record.ServerConfigKey, target.Key, []EmbyDeletionOutcome{EmbyDeletionDeleted, EmbyDeletionAlreadyAbsent}).Order("id").First(&prior).Error
+	err := db.Db.WithContext(ctx).Where("webhook_record_id IN (?)", db.Db.Model(&EmbyWebhookRecord{}).Select("id").Where("media_server_type = ?", record.MediaServerType)).Where("server_id = ? AND server_config_key = ? AND target_key = ? AND outcome IN ?", record.ServerID, record.ServerConfigKey, target.Key, []EmbyDeletionOutcome{EmbyDeletionDeleted, EmbyDeletionAlreadyAbsent}).Order("id").First(&prior).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -511,7 +519,7 @@ func FinalizeEmbyWebhookLocal(ctx context.Context, record EmbyWebhookRecord, ite
 				return ErrEmbyIdentityAmbiguous
 			}
 			for _, link := range owner.Links {
-				if err := tx.Where("media_server_type = ? AND id = ? AND emby_item_id = ? AND snapshot_id = ? AND sync_file_id = ?", current.MediaServerType, link.ID, owner.Item.ItemId, owner.Evidence.ID, link.SyncFileId).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
+				if err := tx.Where("media_server_type = ? AND id = ? AND item_id = ? AND snapshot_id = ? AND sync_file_id = ?", current.MediaServerType, link.ID, owner.Item.ItemId, owner.Evidence.ID, link.SyncFileId).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
 					return err
 				}
 			}

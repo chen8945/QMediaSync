@@ -211,7 +211,7 @@ func Test115RootEvidenceConflictingResponsesCannotPublish(t *testing.T) {
 
 func Test115RootEvidenceScopeRefreshesExpectedRootID(t *testing.T) {
 	s := newRootEvidenceTestSync(t)
-	if err := db.Db.Model(&models.SyncPath{}).Where("id = ?", s.SyncPathId).Update("base_cid", "previous-scan-root").Error; err != nil {
+	if err := db.Db.Model(&models.SyncPath{}).Where("id = ?", s.SyncPathId).Update("remote_root_id", "previous-scan-root").Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := s.acquireScope(); err != nil {

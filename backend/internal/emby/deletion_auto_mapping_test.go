@@ -133,7 +133,7 @@ func TestEmbyLegacyReferenceRejectsNewExplicitMapping(t *testing.T) {
 	local := filepath.Join(t.TempDir(), "old.strm")
 	owner := models.EmbyDeletionOwner{Item: models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, Path: local}}
 	file := models.EmbyFrozenFile{LocalFilePath: local}
-	config := &models.EmbyConfig{}
+	config := &models.MediaServerConfig{}
 	if err := verifyEmbyFileReference(t.Context(), config, owner, file); err != nil {
 		t.Fatal(err)
 	}

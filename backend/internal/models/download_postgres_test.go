@@ -15,7 +15,7 @@ func TestDownloadQueueRetriesAfterDatabaseErrorPostgres(t *testing.T) {
 
 func TestDownloadQueueClaimsEachEndpointOncePostgres(t *testing.T) {
 	setupEmbySnapshotPostgres(t)
-	if err := db.Db.AutoMigrate(&DbDownloadTask{}, &EmbyConfig{}, &JellyfinConfig{}); err != nil {
+	if err := db.Db.AutoMigrate(&DbDownloadTask{}, &MediaServerConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	testDownloadQueueClaimsEachEndpointOnce(t)

@@ -232,7 +232,7 @@ func TestDeleteAccount(t *testing.T) {
 				}
 			}
 			if tc.failDelete {
-				if err := db.Db.Exec(`CREATE TRIGGER fail_account_delete BEFORE DELETE ON account
+				if err := db.Db.Exec(`CREATE TRIGGER fail_account_delete BEFORE DELETE ON accounts
 					BEGIN SELECT RAISE(FAIL, '` + databaseError + `'); END`).Error; err != nil {
 					t.Fatal(err)
 				}

@@ -14,16 +14,16 @@ import (
 	"qmediasync/internal/testfs"
 )
 
-func setupEmbySnapshotModelTest(t *testing.T) (*EmbyConfig, EmbyIndexToken, SyncFile) {
+func setupEmbySnapshotModelTest(t *testing.T) (*MediaServerConfig, EmbyIndexToken, SyncFile) {
 	t.Helper()
 	setupEmbyMediaTestDB(t)
 	if err := MigrateEmbyDeletionSchema(db.Db); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.AutoMigrate(&EmbyConfig{}, &EmbyLibrarySyncPath{}, &SyncFile{}, &SyncPath{}, &Account{}, &SyncRootEvidence{}); err != nil {
+	if err := db.Db.AutoMigrate(&MediaServerConfig{}, &EmbyLibrarySyncPath{}, &SyncFile{}, &SyncPath{}, &Account{}, &SyncRootEvidence{}); err != nil {
 		t.Fatal(err)
 	}
-	config := &EmbyConfig{MediaServerType: MediaServerEmby, Enabled: true, EmbyUrl: "http://emby.invalid", EmbyApiKey: "test-key", SyncEnabled: 1}
+	config := &MediaServerConfig{MediaServerType: MediaServerEmby, Enabled: true, ServerURL: "http://emby.invalid", APIKey: "test-key", SyncEnabled: true}
 	if err := db.Db.Create(config).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func setupEmbySnapshotModelTest(t *testing.T) (*EmbyConfig, EmbyIndexToken, Sync
 	if err := db.Db.Create(&root).Error; err != nil {
 		t.Fatal(err)
 	}
-	file := SyncFile{SourceType: SourceType115, AccountId: account.ID, SyncPathId: root.ID, FileId: "f1", PickCode: "p1", Path: "/movies", LocalFilePath: filepath.Join(root.GetFullLocalPath(), "movie.strm"), FileName: "movie.mkv", FileSize: 100, Sha1: "sha1", MTime: 123, IsVideo: true}
+	file := SyncFile{SourceType: SourceType115, AccountId: account.ID, SyncPathId: root.ID, FileId: "f1", V115PickCode: "p1", RemoteDirPath: "/movies", LocalFilePath: filepath.Join(root.GetFullLocalPath(), "movie.strm"), FileName: "movie.mkv", FileSize: 100, ContentSHA1: "sha1", ModifiedAt: 123, IsVideo: true}
 	if err := db.Db.Create(&file).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -47,12 +47,16 @@ func setupEmbySnapshotModelTest(t *testing.T) (*EmbyConfig, EmbyIndexToken, Sync
 }
 
 func snapshotForFile(file SyncFile) EmbyItemSnapshot {
-	return EmbyItemSnapshot{Item: EmbyMediaItem{ItemId: "101", Type: "Movie", Path: file.LocalFilePath, LibraryId: "lib", PickCode: file.PickCode, MediaSourcePath: "http://qms/stream?pickcode=" + file.PickCode}, Sources: []EmbySnapshotSource{{ID: "source-101", ItemID: "101", Path: "http://qms/stream?pickcode=" + file.PickCode, PickCode: file.PickCode}}, LibraryName: "电影", MembersComplete: true}
+	code := file.V115PickCode
+	if code == "" {
+		code = file.RemoteObjectId
+	}
+	return EmbyItemSnapshot{Item: EmbyMediaItem{ItemId: "101", Type: "Movie", Path: file.LocalFilePath, LibraryId: "lib", PickCode: code, MediaSourcePath: "http://qms/stream?pickcode=" + code}, Sources: []EmbySnapshotSource{{ID: "source-101", ItemID: "101", Path: "http://qms/stream?pickcode=" + code, PickCode: code}}, LibraryName: "电影", MembersComplete: true}
 }
 
 func TestEmbyIndexPreparationFailureKeepsOnlyValidatedOwnership(t *testing.T) {
 	config, _, _ := setupEmbySnapshotModelTest(t)
-	if err := db.Db.Model(config).Updates(map[string]any{"sync_enabled": 0, "is_running": true}).Error; err != nil {
+	if err := db.Db.Model(config).Updates(map[string]any{"sync_enabled": false, "is_running": true}).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, serverID := range []string{"", "server-a"} {
@@ -68,7 +72,7 @@ func TestEmbyIndexPreparationFailureKeepsOnlyValidatedOwnership(t *testing.T) {
 			t.Fatalf("invalid ownership %q accepted", kind)
 		}
 	}
-	var after EmbyConfig
+	var after MediaServerConfig
 	if err := db.Db.First(&after).Error; err != nil || !after.IsRunning || after.LastError != "" {
 		t.Fatalf("invalid finish changed runtime: %+v err=%v", after, err)
 	}
@@ -129,7 +133,7 @@ func TestEmbySnapshotWriteFailureRollsBackWholeGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.Db.Callback().Create().Before("gorm:create").Register("test:fail_emby_link", func(tx *gorm.DB) {
-		if tx.Statement.Table == "emby_media_sync_files" {
+		if tx.Statement.Table == "media_server_item_sync_files" {
 			tx.AddError(errors.New("injected link failure"))
 		}
 	}); err != nil {
@@ -305,7 +309,7 @@ func TestEmbySnapshotFinishChecksTokenEvenWithoutItems(t *testing.T) {
 	if err := FinishEmbyIndexSyncRun(token, EmbySyncModeIncremental, 0, 200, 150, nil); !errors.Is(err, ErrEmbySnapshotStale) {
 		t.Fatal("zero-item stale run advanced", err)
 	}
-	var fresh EmbyConfig
+	var fresh MediaServerConfig
 	db.Db.First(&fresh)
 	if fresh.LastSavedCursorAt != 100 || fresh.LastFullSyncAt != 50 || fresh.LastError == "" {
 		t.Fatalf("bad finished state %+v", fresh)
@@ -335,21 +339,21 @@ func TestEmbySnapshotFinishAdvancesSuccessfulCursorMonotonically(t *testing.T) {
 			if err := db.Db.Model(config).UpdateColumn("last_saved_cursor_at", test.initialCursor).Error; err != nil {
 				t.Fatal(err)
 			}
-			var before EmbyConfig
+			var before MediaServerConfig
 			if err := db.Db.First(&before, config.ID).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := FinishEmbyIndexSyncRun(token, test.mode, 0, before.LastSyncTime+1, test.cursor, test.runErr); err != nil {
+			if err := FinishEmbyIndexSyncRun(token, test.mode, 0, before.LastSyncedAt+1, test.cursor, test.runErr); err != nil {
 				t.Fatal(err)
 			}
-			var after EmbyConfig
+			var after MediaServerConfig
 			if err := db.Db.First(&after, config.ID).Error; err != nil {
 				t.Fatal(err)
 			}
 			if after.LastSavedCursorAt != test.wantCursor || (after.LastError != "") != (test.runErr != nil) {
 				t.Fatalf("unexpected cursor/error: cursor=%d error=%q", after.LastSavedCursorAt, after.LastError)
 			}
-			if test.runErr != nil && (after.LastSyncTime != before.LastSyncTime || after.LastFullSyncAt != before.LastFullSyncAt || after.LastIncrementalSyncAt != before.LastIncrementalSyncAt) {
+			if test.runErr != nil && (after.LastSyncedAt != before.LastSyncedAt || after.LastFullSyncAt != before.LastFullSyncAt || after.LastIncrementalSyncAt != before.LastIncrementalSyncAt) {
 				t.Fatal("failed run advanced success watermarks")
 			}
 		})
@@ -376,7 +380,7 @@ func testEmbySnapshotGroupsRollbackAndBound(t *testing.T, token EmbyIndexToken, 
 	injected := errors.New("second group membership failed")
 	const callback = "test:batch_membership_failure"
 	if err := db.Db.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
-		if tx.Statement.Table == "emby_item_memberships" {
+		if tx.Statement.Table == "media_server_item_memberships" {
 			if row, ok := tx.Statement.Dest.(*EmbyItemMembership); ok && row.ItemID == second.Item.ItemId {
 				tx.AddError(injected)
 			}
@@ -431,7 +435,7 @@ func TestEmbySnapshotGroupsKeepSeparateMemberSets(t *testing.T) {
 		if item.PartOfItemID != test.parent || member.PartOfItemID != test.parent || state.SnapshotID != item.SnapshotID || member.SnapshotID != item.SnapshotID {
 			t.Fatalf("group membership diverged: item=%+v state=%+v membership=%+v", item, state, member)
 		}
-		if err := db.Db.Where("emby_item_id = ?", item.ItemIdInt).Find(&links).Error; err != nil {
+		if err := db.Db.Where("item_id = ?", item.ItemId).Find(&links).Error; err != nil {
 			t.Fatal(err)
 		}
 		if len(links) != 1 || links[0].SnapshotID != item.SnapshotID {
@@ -483,7 +487,7 @@ func testEmbySnapshotDetachKeepsOldFileGeneration(t *testing.T, relation string)
 	if err := db.Db.First(&beforeEvidence, beforeState.SnapshotID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Model(&file).Updates(map[string]any{"file_id": "new-file", "sha1": "new-sha"}).Error; err != nil {
+	if err := db.Db.Model(&file).Updates(map[string]any{"file_id": "new-file", "content_sha1": "new-sha"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	parent.Item.PartCount = 1
@@ -582,8 +586,8 @@ func TestEmbySnapshotFinishRedactsTransportCredentials(t *testing.T) {
 	if err := FinishEmbyIndexSyncRun(token, EmbySyncModeFull, 0, 200, 0, failure); err != nil {
 		t.Fatal(err)
 	}
-	config := EmbyConfig{MediaServerType: MediaServerEmby}
-	db.Db.First(&config)
+	config := MediaServerConfig{MediaServerType: MediaServerEmby}
+	db.Db.Where("media_server_type = ?", MediaServerEmby).First(&config)
 	for _, secret := range []string{"password", "secret-key", "secret-token"} {
 		if strings.Contains(config.LastError, secret) {
 			t.Fatal("persisted replay credential")
@@ -596,7 +600,7 @@ func TestEmbySnapshotLibrarySelectionDoesNotChangeServerEvidenceIdentity(t *test
 	if err := ApplyEmbySnapshots(before, []EmbyItemSnapshot{snapshotForFile(file)}); err != nil {
 		t.Fatal(err)
 	}
-	config.SyncAllLibraries = 0
+	config.SyncAllLibraries = false
 	config.SelectedLibraries = `["other-library"]`
 	if err := db.Db.Model(config).Select("sync_all_libraries", "selected_libraries").Updates(config).Error; err != nil {
 		t.Fatal(err)
@@ -663,7 +667,7 @@ func testEmbySnapshotGUIDBindingsAndCleanup(t *testing.T, token EmbyIndexToken, 
 		t.Fatalf("GUID resync did not reuse evidence: %d %v", len(before), err)
 	}
 	var links []EmbyMediaSyncFile
-	if err := db.Db.Where("emby_item_id IN ?", ids).Order("emby_item_id").Find(&links).Error; err != nil || len(links) != len(ids) {
+	if err := db.Db.Where("item_id IN ?", ids).Order("item_id").Find(&links).Error; err != nil || len(links) != len(ids) {
 		t.Fatalf("GUID identities shared or duplicated links: %+v %v", links, err)
 	}
 	for i, link := range links {
@@ -686,9 +690,6 @@ func testEmbySnapshotGUIDBindingsAndCleanup(t *testing.T, token EmbyIndexToken, 
 	}
 	for _, model := range []any{&EmbyMediaItem{}, &EmbyMediaSyncFile{}} {
 		column := "item_id"
-		if _, ok := model.(*EmbyMediaSyncFile); ok {
-			column = "emby_item_id"
-		}
 		var remaining []string
 		if err := db.Db.Model(model).Where(column+" IN ?", ids).Order(column).Pluck(column, &remaining).Error; err != nil || !reflect.DeepEqual(remaining, ids[2:]) {
 			t.Fatalf("%T cleanup changed current run/other library: %v %v", model, remaining, err)

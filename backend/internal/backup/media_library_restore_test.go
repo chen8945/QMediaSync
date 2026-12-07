@@ -2,15 +2,9 @@ package backup
 
 import (
 	"archive/zip"
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -30,14 +24,16 @@ func testMediaLibraryRestore(t *testing.T, setup func(*testing.T) *gorm.DB) {
 		for _, rollback := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/rollback_%t", format, rollback), func(t *testing.T) {
 				conn := setup(t)
-				models.AllTables = []any{&models.EmbyConfig{}, &models.JellyfinConfig{}, &models.Migrator{}}
+				models.AllTables = []any{&models.MediaServerConfig{}, &models.Migrator{}}
 				if err := conn.AutoMigrate(models.AllTables...); err != nil {
 					t.Fatal(err)
 				}
-				for _, table := range []string{"emby_config", "jellyfin_config"} {
-					urlColumn := strings.TrimSuffix(table, "_config") + "_url"
-					if err := conn.Table(table).Create(map[string]any{"id": 1, "enabled": false, "enable_media_notification": 0,
-						"sync_enabled": 0, urlColumn: "http://source.invalid"}).Error; err != nil {
+				for i, kind := range []models.MediaServerType{models.MediaServerEmby, models.MediaServerJellyfin} {
+					if err := conn.Table("media_server_configs").Create(map[string]any{
+						"id": i + 1, "media_server_type": string(kind), "enabled": true,
+						"media_notification_enabled": true, "sync_enabled": false,
+						"server_url": "http://target.invalid", "selected_libraries": "[]", "path_mappings_json": "[]",
+					}).Error; err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -62,17 +58,10 @@ func testMediaLibraryRestore(t *testing.T, setup func(*testing.T) *gorm.DB) {
 					files["EmbyConfig.json"] = fields + "}\n"
 					archive = writeBackupArchive(t, files, zip.Deflate)
 				}
-				for _, table := range []string{"emby_config", "jellyfin_config"} {
-					urlColumn := strings.TrimSuffix(table, "_config") + "_url"
-					if err := conn.Table(table).Where("id = 1").Updates(map[string]any{"enabled": true, "enable_media_notification": 1,
-						urlColumn: "http://target.invalid"}).Error; err != nil {
-						t.Fatal(err)
-					}
-				}
 				failure := errors.New("media-library restore failure")
 				if rollback {
 					if err := conn.Callback().Create().Before("gorm:create").Register("test:media_library_restore", func(tx *gorm.DB) {
-						if tx.Statement.Table == "jellyfin_config" {
+						if tx.Statement.Table == "media_server_configs" {
 							tx.AddError(failure)
 						}
 					}); err != nil {
@@ -80,30 +69,27 @@ func testMediaLibraryRestore(t *testing.T, setup func(*testing.T) *gorm.DB) {
 					}
 				}
 				err := Restore(archive)
-				var emby models.EmbyConfig
-				var jellyfin models.JellyfinConfig
-				if readErr := conn.First(&emby).Error; readErr != nil {
+				var embyCfg, jellyfinCfg models.MediaServerConfig
+				if readErr := conn.Where("media_server_type = ?", models.MediaServerEmby).First(&embyCfg).Error; readErr != nil {
 					t.Fatal(readErr)
 				}
-				if readErr := conn.First(&jellyfin).Error; readErr != nil {
+				if readErr := conn.Where("media_server_type = ?", models.MediaServerJellyfin).First(&jellyfinCfg).Error; readErr != nil {
 					t.Fatal(readErr)
 				}
 				if rollback {
 					if !errors.Is(err, failure) || GetRunningResult().RestoreOutcome != "rolled_back" ||
-						!emby.Enabled || !jellyfin.Enabled || emby.EmbyUrl != "http://target.invalid" || jellyfin.EmbyUrl != "http://target.invalid" {
-						t.Fatalf("restore did not roll back both configurations: %+v %+v %v", emby, jellyfin, err)
+						!embyCfg.Enabled || !jellyfinCfg.Enabled || embyCfg.ServerURL != "http://target.invalid" || jellyfinCfg.ServerURL != "http://target.invalid" {
+						t.Fatalf("restore did not roll back both configurations: %+v %+v %v", embyCfg, jellyfinCfg, err)
 					}
 				} else {
-					wantEnabled, wantNotification := version < 71, 0
-					if wantEnabled {
-						wantNotification = 1
+					wantEnabled := version < 71
+					wantNotification := version < 71
+					if err != nil || embyCfg.Enabled != wantEnabled || embyCfg.MediaNotificationEnabled != wantNotification ||
+						embyCfg.SyncEnabled || embyCfg.ServerURL != "http://source.invalid" || jellyfinCfg.Enabled || jellyfinCfg.MediaNotificationEnabled || jellyfinCfg.SyncEnabled {
+						t.Fatalf("restore changed switch semantics: %+v %+v %v", embyCfg, jellyfinCfg, err)
 					}
-					if err != nil || emby.Enabled != wantEnabled || emby.EnableMediaNotification != wantNotification ||
-						emby.SyncEnabled != 0 || emby.EmbyUrl != "http://source.invalid" || jellyfin.Enabled || jellyfin.EnableMediaNotification != 0 || jellyfin.SyncEnabled != 0 {
-						t.Fatalf("restore changed switch semantics: %+v %+v %v", emby, jellyfin, err)
-					}
-					if version < 71 && jellyfin.EmbyUrl != "" || version == 71 && jellyfin.EmbyUrl != "http://source.invalid" {
-						t.Fatalf("Jellyfin inherited target or legacy connection: %+v", jellyfin)
+					if version < 71 && jellyfinCfg.ServerURL != "" || version == 71 && jellyfinCfg.ServerURL != "http://source.invalid" {
+						t.Fatalf("Jellyfin inherited target or legacy connection: %+v", jellyfinCfg)
 					}
 				}
 			})
@@ -112,11 +98,14 @@ func testMediaLibraryRestore(t *testing.T, setup func(*testing.T) *gorm.DB) {
 	for _, mediaOnly := range []bool{false, true} {
 		t.Run(fmt.Sprintf("unselected configurations/media_%t", mediaOnly), func(t *testing.T) {
 			conn := setup(t)
-			models.AllTables = []any{&models.EmbyConfig{}, &models.JellyfinConfig{}, &models.Migrator{}, &models.EmbyMediaItem{}}
+			models.AllTables = []any{&models.MediaServerConfig{}, &models.Migrator{}, &models.EmbyMediaItem{}}
 			if err := conn.AutoMigrate(models.AllTables...); err != nil {
 				t.Fatal(err)
 			}
-			if err := conn.Model(&models.JellyfinConfig{}).Create(map[string]any{"id": 1, "enabled": true, "jellyfin_url": "http://target.invalid"}).Error; err != nil {
+			if err := conn.Model(&models.MediaServerConfig{}).Create(map[string]any{
+				"id": 1, "media_server_type": string(models.MediaServerJellyfin), "enabled": true,
+				"server_url": "http://target.invalid", "selected_libraries": "[]", "path_mappings_json": "[]",
+			}).Error; err != nil {
 				t.Fatal(err)
 			}
 			files := map[string]string{"Migrator.json": "{\"id\":1,\"version_code\":70}\n"}
@@ -127,8 +116,8 @@ func testMediaLibraryRestore(t *testing.T, setup func(*testing.T) *gorm.DB) {
 			if err := Restore(archive); err != nil {
 				t.Fatal(err)
 			}
-			var jellyfin models.JellyfinConfig
-			if err := conn.First(&jellyfin).Error; err != nil || !jellyfin.Enabled || jellyfin.EmbyUrl != "http://target.invalid" {
+			var jellyfin models.MediaServerConfig
+			if err := conn.Where("media_server_type = ?", models.MediaServerJellyfin).First(&jellyfin).Error; err != nil || !jellyfin.Enabled || jellyfin.ServerURL != "http://target.invalid" {
 				t.Fatalf("partial restore changed unselected configuration: %+v %v", jellyfin, err)
 			}
 			if mediaOnly {
@@ -141,56 +130,27 @@ func testMediaLibraryRestore(t *testing.T, setup func(*testing.T) *gorm.DB) {
 	}
 }
 
-// 从真实当前归档独立删去已知旧字段，不调用生产版本适配器。
+// mediaLibraryRestoreDirectory 构造历史版本媒体库配置归档，覆盖 v67..v71。
 func mediaLibraryRestoreDirectory(t *testing.T, conn *gorm.DB, version int) string {
 	t.Helper()
-	dir := t.TempDir()
-	if err := writeLogicalBackup(conn, dir, nil); err != nil {
-		t.Fatal(err)
+	rows := map[string][]map[string]any{
+		"emby_config": {{
+			"id": int64(1), "enabled": false, "emby_url": "http://source.invalid",
+			"sync_enabled": int64(0), "enable_media_notification": int64(0),
+			"sync_cron": "0 * * * *", "sync_mode": models.EmbySyncModeIdle,
+			"selected_libraries": "[]", "path_mappings_json": "[]",
+			"sync_all_libraries": int64(1), "enable_auth": int64(1), "enable_daily_first_full_sync": int64(1),
+		}},
 	}
-	manifest, err := prepareLogicalBackup(dir, conn)
-	if err != nil {
-		t.Fatal(err)
+	if version >= 71 {
+		rows["jellyfin_config"] = []map[string]any{{
+			"id": int64(1), "enabled": false, "jellyfin_url": "http://source.invalid",
+			"sync_enabled": int64(0), "enable_media_notification": int64(0),
+			"sync_cron": "0 * * * *", "sync_mode": models.EmbySyncModeIdle,
+			"selected_libraries": "[]", "path_mappings_json": "[]",
+			"sync_all_libraries": int64(1), "enable_auth": int64(1), "enable_daily_first_full_sync": int64(1),
+		}}
 	}
-	manifest.SchemaVersion = version
-	tables := make([]logicalTable, 0, len(manifest.Tables))
-	for _, table := range manifest.Tables {
-		if table.Name == "jellyfin_config" && version < 71 {
-			if err := os.Remove(filepath.Join(dir, table.File)); err != nil {
-				t.Fatal(err)
-			}
-			continue
-		}
-		var content bytes.Buffer
-		if err := readLogicalRows(dir, table, func(row map[string]any) error {
-			if table.Name == "migrator" {
-				row["version_code"] = int64(version)
-			}
-			if table.Name == "emby_config" {
-				if version < 71 {
-					delete(row, "enabled")
-				}
-				if version < 68 {
-					delete(row, "path_mappings_json")
-				}
-			}
-			return json.NewEncoder(&content).Encode(row)
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if table.Name == "emby_config" {
-			table.Columns = slices.DeleteFunc(table.Columns, func(column logicalColumn) bool {
-				return column.Name == "enabled" && version < 71 || column.Name == "path_mappings_json" && version < 68
-			})
-		}
-		if err := os.WriteFile(filepath.Join(dir, table.File), content.Bytes(), 0600); err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(content.Bytes())
-		table.SHA256 = hex.EncodeToString(sum[:])
-		tables = append(tables, table)
-	}
-	manifest.Tables = tables
-	writeCompatibilityManifest(t, dir, manifest)
+	dir, _ := writeHistoricalV74LogicalDir(t, conn, version, rows)
 	return dir
 }

@@ -46,7 +46,7 @@ func setupCleanupDeferredTest(t *testing.T, count int) *cleanupDeferredFixture {
 	}
 	clear(f.cloud.files)
 	addRemote := func(file models.SyncFile) {
-		f.cloud.files[file.FileId] = models.EmbyRemoteFile{FileID: file.FileId, ParentID: file.ParentId, FileName: file.FileName, Path: file.Path, PickCode: file.PickCode, SHA1: file.Sha1, FileSize: file.FileSize, MTime: file.MTime}
+		f.cloud.files[file.FileId] = models.EmbyRemoteFile{FileID: file.FileId, ParentID: file.ParentId, FileName: file.FileName, Path: file.RemoteDirPath, PickCode: file.V115PickCode, SHA1: file.ContentSHA1, FileSize: file.FileSize, MTime: file.ModifiedAt}
 	}
 	var snapshots []models.EmbyItemSnapshot
 	for i := range 2 * count {
@@ -63,7 +63,7 @@ func setupCleanupDeferredTest(t *testing.T, count int) *cleanupDeferredFixture {
 			f.file = file
 		} else {
 			file.BaseModel = models.BaseModel{}
-			file.FileName, file.PickCode, file.Sha1 = fmt.Sprintf("episode-%d.mkv", i), fmt.Sprintf("p%d", i+1), fmt.Sprintf("sha-%d", i)
+			file.FileName, file.V115PickCode, file.ContentSHA1 = fmt.Sprintf("episode-%d.mkv", i), fmt.Sprintf("p%d", i+1), fmt.Sprintf("sha-%d", i)
 			file.LocalFilePath = filepath.Join(filepath.Dir(f.file.LocalFilePath), fmt.Sprintf("episode-%d.strm", i))
 			if err := db.Db.Create(&file).Error; err != nil {
 				t.Fatal(err)
@@ -76,8 +76,8 @@ func setupCleanupDeferredTest(t *testing.T, count int) *cleanupDeferredFixture {
 			f.dependent = append(f.dependent, file)
 			metadata := file
 			metadata.BaseModel = models.BaseModel{}
-			metadata.FileId, metadata.FileName, metadata.PickCode = strings.Repeat(fmt.Sprint(i+4), 5), fmt.Sprintf("episode-%d.nfo", i), ""
-			metadata.Sha1, metadata.FileSize, metadata.IsVideo, metadata.IsMeta = "nfo-"+file.Sha1, 10, false, true
+			metadata.FileId, metadata.FileName, metadata.V115PickCode = strings.Repeat(fmt.Sprint(i+4), 5), fmt.Sprintf("episode-%d.nfo", i), ""
+			metadata.ContentSHA1, metadata.FileSize, metadata.IsVideo, metadata.IsMeta = "nfo-"+file.ContentSHA1, 10, false, true
 			metadata.LocalFilePath = filepath.Join(filepath.Dir(file.LocalFilePath), metadata.FileName)
 			if err := db.Db.Create(&metadata).Error; err != nil {
 				t.Fatal(err)
@@ -87,8 +87,8 @@ func setupCleanupDeferredTest(t *testing.T, count int) *cleanupDeferredFixture {
 		}
 		id := fmt.Sprint(101 + i)
 		snapshots = append(snapshots, models.EmbyItemSnapshot{
-			Item:            models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ItemId: id, Type: "Episode", Path: file.LocalFilePath, PickCode: file.PickCode, SeriesId: "300", SeasonId: "301"},
-			Sources:         []models.EmbySnapshotSource{{ID: "source-" + id, ItemID: id, Path: "http://qms/stream?pickcode=" + file.PickCode, PickCode: file.PickCode}},
+			Item:            models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ItemId: id, Type: "Episode", Path: file.LocalFilePath, PickCode: file.V115PickCode, SeriesId: "300", SeasonId: "301"},
+			Sources:         []models.EmbySnapshotSource{{ID: "source-" + id, ItemID: id, Path: "http://qms/stream?pickcode=" + file.V115PickCode, PickCode: file.V115PickCode}},
 			MembersComplete: true,
 		})
 	}
@@ -265,7 +265,7 @@ func TestWebhookCleanupDeferredPreservesBlockedDependency(t *testing.T) {
 			case "live_shared":
 				f.live = []embyclientrestgo.BaseItemDtoV2{{
 					Id: "202", Type: "Episode", Path: video.LocalFilePath, SeriesId: "300", SeasonId: "301",
-					MediaSources: []embyclientrestgo.MediaSource{{ID: "shared-source", ItemID: "202", Path: "http://qms/stream?pickcode=" + video.PickCode}},
+					MediaSources: []embyclientrestgo.MediaSource{{ID: "shared-source", ItemID: "202", Path: "http://qms/stream?pickcode=" + video.V115PickCode}},
 				}}
 			case "temporary_verification":
 				f.worker.verify = func(ctx context.Context, input models.EmbyDeletionInput, target models.EmbyDeletionTarget) error {
@@ -321,14 +321,14 @@ func TestWebhookCleanupDeferredPreservesBlockedDependency(t *testing.T) {
 				t.Fatalf("保护分支的持久状态错误: status=%s reason=%s", got.Status, got.Reason)
 			}
 			var links int64
-			if err := db.Db.Model(&models.EmbyMediaSyncFile{}).Where("emby_item_id = ?", "101").Count(&links).Error; err != nil || links != 0 {
+			if err := db.Db.Model(&models.EmbyMediaSyncFile{}).Where("item_id = ?", "101").Count(&links).Error; err != nil || links != 0 {
 				t.Fatalf("成功的独立 owner 未完成收尾: links=%d err=%v", links, err)
 			}
 			wantLinks := int64(1)
 			if tt.name == "live_shared" {
 				wantLinks = 0 // 旧 Emby ID 已消失，仅清关联，仍保留共享云端文件。
 			}
-			if err := db.Db.Model(&models.EmbyMediaSyncFile{}).Where("emby_item_id = ?", "102").Count(&links).Error; err != nil || links != wantLinks {
+			if err := db.Db.Model(&models.EmbyMediaSyncFile{}).Where("item_id = ?", "102").Count(&links).Error; err != nil || links != wantLinks {
 				t.Fatalf("未完成的依赖 owner 收尾错误: links=%d want=%d err=%v", links, wantLinks, err)
 			}
 			if wantStatus != models.EmbyWebhookRetry {

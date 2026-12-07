@@ -9,13 +9,13 @@ import (
 	"testing/synctest"
 	"time"
 
-	"qmediasync/internal/db"
-	"qmediasync/internal/helpers"
-	"qmediasync/internal/models"
-
-	"github.com/glebarez/sqlite"
 	"github.com/robfig/cron/v3"
 	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
+	"qmediasync/internal/helpers"
+	"qmediasync/internal/models"
 )
 
 func scrapePlan(t *testing.T) *cron.Cron {

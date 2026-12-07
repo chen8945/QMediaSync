@@ -16,7 +16,7 @@ import (
 )
 
 // prepareEmbyIndex 在远端条目读取前冻结持久版本；服务信息失败不沿用旧服务器身份。
-func prepareEmbyIndex(ctx context.Context, client *embyclientrestgo.Client, config *models.EmbyConfig) (models.EmbyIndexToken, error) {
+func prepareEmbyIndex(ctx context.Context, client *embyclientrestgo.Client, config *models.MediaServerConfig) (models.EmbyIndexToken, error) {
 	serverID, err := client.GetServerID(ctx)
 	if err != nil {
 		return models.EmbyIndexToken{MediaServerType: config.MediaServerType}, err
@@ -26,7 +26,7 @@ func prepareEmbyIndex(ctx context.Context, client *embyclientrestgo.Client, conf
 
 // prepareEmbyIndexForSync 在全量或增量同步开始前恢复真实存活项的暂定删除屏障。
 // 所有恢复读取共用旧 token；整组释放后丢弃响应，从新 token 重新开始正常读取。
-func prepareEmbyIndexForSync(ctx context.Context, client *embyclientrestgo.Client, config *models.EmbyConfig) (models.EmbyIndexToken, bool, error) {
+func prepareEmbyIndexForSync(ctx context.Context, client *embyclientrestgo.Client, config *models.MediaServerConfig) (models.EmbyIndexToken, bool, error) {
 	token, err := prepareEmbyIndex(ctx, client, config)
 	if err != nil {
 		return token, false, err
@@ -104,7 +104,7 @@ func collectEmbySnapshots(ctx context.Context, client *embyclientrestgo.Client, 
 
 // prepareEmbyItemSnapshots 只恢复单条通知实际读到的物理组，不枚举无关删除历史。
 // 未解除屏障时复用本轮快照；解除后最多重读一次，后续竞争由提交检查交回现有重试。
-func prepareEmbyItemSnapshots(ctx context.Context, client *embyclientrestgo.Client, config *models.EmbyConfig, itemID string) (models.EmbyIndexToken, string, []models.EmbyItemSnapshot, error) {
+func prepareEmbyItemSnapshots(ctx context.Context, client *embyclientrestgo.Client, config *models.MediaServerConfig, itemID string) (models.EmbyIndexToken, string, []models.EmbyItemSnapshot, error) {
 	token, err := prepareEmbyIndex(ctx, client, config)
 	if err != nil {
 		return token, "", nil, err

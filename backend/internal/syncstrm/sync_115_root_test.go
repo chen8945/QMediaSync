@@ -188,7 +188,7 @@ func Test115SpecialRootSingleFileUsesSavedScopeWithoutRemoteLookup(t *testing.T)
 	if _, err := os.Stat(want); err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Clean(result.SyncFile.LocalFilePath) != filepath.Clean(want) || result.SyncFile.Path != task.Path {
+	if filepath.Clean(result.SyncFile.LocalFilePath) != filepath.Clean(want) || result.SyncFile.RemoteDirPath != task.Path {
 		t.Fatalf("生成或远端原名改变：%+v", result.SyncFile)
 	}
 }

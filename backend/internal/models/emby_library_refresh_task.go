@@ -97,10 +97,10 @@ type EmbyLibraryRefreshTask struct {
 	// TaskKey 用于刷新任务的唯一去重，不承载媒体库 ID 语义。
 	TaskKey             string `json:"task_key" gorm:"uniqueIndex:idx_emby_library_refresh_tasks_task_key,priority:3;type:varchar(160)"`
 	LibraryId           string `json:"library_id" gorm:"index:idx_emby_library_refresh_tasks_library_id;type:varchar(128)"`
-	LibraryName         string `json:"library_name" gorm:"type:text"`
-	SyncPathIdsStr      string `json:"-" gorm:"type:text;default:'[]'"`
+	LibraryName         string `json:"library_name" gorm:"column:target_name;type:text"`
+	SyncPathIdsStr      string `json:"sync_path_ids_str" gorm:"column:sync_path_ids_json;type:text;default:'[]'"`
 	TargetType          string `json:"target_type" gorm:"type:varchar(32);index;default:library"`
-	ItemIdsStr          string `json:"-" gorm:"type:text;default:'[]'"`
+	ItemIdsStr          string `json:"item_ids_str" gorm:"column:item_ids_json;type:text;default:'[]'"`
 	ItemRecursive       bool   `json:"item_recursive" gorm:"default:false"`
 	FallbackLibraryId   string `json:"fallback_library_id" gorm:"type:varchar(128);index"`
 	FallbackLibraryName string `json:"fallback_library_name" gorm:"type:text"`
@@ -114,7 +114,7 @@ type EmbyLibraryRefreshTask struct {
 }
 
 func (*EmbyLibraryRefreshTask) TableName() string {
-	return "emby_library_refresh_tasks"
+	return "media_server_refresh_tasks"
 }
 
 func (t *EmbyLibraryRefreshTask) GetSyncPathIds() []uint {
@@ -231,7 +231,7 @@ func isMediaLibraryRefreshEnabled(kind MediaServerType) bool {
 		return false
 	}
 	config, err := ReadMediaLibraryConfigSnapshot(kind)
-	return err == nil && config.Enabled && config.EmbyUrl != "" && config.EmbyApiKey != "" && config.EnableRefreshLibrary != 0
+	return err == nil && config.Enabled && config.ServerURL != "" && config.APIKey != "" && config.RefreshLibraryEnabled
 }
 
 func enabledMediaLibraryRefreshTypes() []MediaServerType {
@@ -348,7 +348,7 @@ func requestMediaLibraryRefreshTargets(kind MediaServerType, syncPathID uint, ta
 	if err != nil {
 		return err
 	}
-	if !config.Enabled || config.EmbyUrl == "" || config.EmbyApiKey == "" || config.EnableRefreshLibrary == 0 {
+	if !config.Enabled || config.ServerURL == "" || config.APIKey == "" || !config.RefreshLibraryEnabled {
 		return nil
 	}
 	serverID := ""
@@ -1209,14 +1209,14 @@ func CountActiveDownloadTasksBySyncPathIds(syncPathIds []uint) (int64, error) {
 	}
 	var count int64
 	err := db.Db.Model(&DbDownloadTask{}).
-		Joins("LEFT JOIN sync_files ON sync_files.id = db_download_tasks.sync_file_id").
+		Joins("LEFT JOIN sync_files ON sync_files.id = download_tasks.sync_file_id").
 		Where(
-			"(db_download_tasks.sync_path_id IN ? OR ((db_download_tasks.sync_path_id = 0 OR db_download_tasks.sync_path_id IS NULL) AND sync_files.sync_path_id IN ?))",
+			"(download_tasks.sync_path_id IN ? OR ((download_tasks.sync_path_id = 0 OR download_tasks.sync_path_id IS NULL) AND sync_files.sync_path_id IN ?))",
 			syncPathIds,
 			syncPathIds,
 		).
 		Where(
-			"(db_download_tasks.status IN ? OR (db_download_tasks.status = ? AND db_download_tasks.retry_count < ?))",
+			"(download_tasks.status IN ? OR (download_tasks.status = ? AND download_tasks.retry_count < ?))",
 			[]DownloadStatus{DownloadStatusPending, DownloadStatusDownloading},
 			DownloadStatusFailed,
 			DefaultQueueRetryMax,
@@ -1883,7 +1883,7 @@ func refreshEmbyLibraryTaskContext(ctx context.Context, task *EmbyLibraryRefresh
 	return markEmbyRefreshTaskCompleted(task)
 }
 
-func claimEmbyRefreshTaskForExecution(task *EmbyLibraryRefreshTask, expectedConfigs ...*EmbyConfig) (bool, error) {
+func claimEmbyRefreshTaskForExecution(task *EmbyLibraryRefreshTask, expectedConfigs ...*MediaServerConfig) (bool, error) {
 	if task == nil || task.ID == 0 {
 		return false, nil
 	}
@@ -1902,21 +1902,22 @@ func claimEmbyRefreshTaskForExecution(task *EmbyLibraryRefreshTask, expectedConf
 				return err
 			}
 			var config struct {
-				Enabled              bool
-				EnableRefreshLibrary int
-				URL                  string
-				APIKey               string
+				Enabled               bool   `gorm:"column:enabled"`
+				RefreshLibraryEnabled bool   `gorm:"column:refresh_library_enabled"`
+				ServerURL             string `gorm:"column:server_url"`
+				APIKey                string `gorm:"column:api_key"`
 			}
-			kind := string(current.MediaServerType)
-			configErr := tx.Table(mediaLibraryConfigTable(current.MediaServerType)).
-				Select("enabled, enable_refresh_library, " + kind + "_url AS url, " + kind + "_api_key AS api_key").Order("id ASC").Take(&config).Error
+			configErr := tx.Model(&MediaServerConfig{}).
+				Select("enabled, refresh_library_enabled, server_url, api_key").
+				Where("media_server_type = ?", current.MediaServerType).
+				Take(&config).Error
 			if configErr != nil {
 				return configErr
 			}
-			if len(expectedConfigs) > 0 && (config.URL != expectedConfigs[0].EmbyUrl || config.APIKey != expectedConfigs[0].EmbyApiKey) {
+			if len(expectedConfigs) > 0 && (config.ServerURL != expectedConfigs[0].ServerURL || config.APIKey != expectedConfigs[0].APIKey) {
 				return nil
 			}
-			if !config.Enabled || config.EnableRefreshLibrary == 0 || db.IsMaintenance(tx) {
+			if !config.Enabled || !config.RefreshLibraryEnabled || db.IsMaintenance(tx) {
 				return nil
 			}
 			if current.Status != EmbyLibraryRefreshStatusPending ||
@@ -1946,11 +1947,11 @@ func claimEmbyRefreshTaskForExecution(task *EmbyLibraryRefreshTask, expectedConf
 	return claimed, err
 }
 
-func executeEmbyRefreshTask(client *embyclientrestgo.Client, task *EmbyLibraryRefreshTask, configs ...*EmbyConfig) error {
+func executeEmbyRefreshTask(client *embyclientrestgo.Client, task *EmbyLibraryRefreshTask, configs ...*MediaServerConfig) error {
 	return executeEmbyRefreshTaskContext(context.Background(), client, task, configs...)
 }
 
-func executeEmbyRefreshTaskContext(ctx context.Context, client *embyclientrestgo.Client, task *EmbyLibraryRefreshTask, configs ...*EmbyConfig) error {
+func executeEmbyRefreshTaskContext(ctx context.Context, client *embyclientrestgo.Client, task *EmbyLibraryRefreshTask, configs ...*MediaServerConfig) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1972,18 +1973,19 @@ func executeEmbyRefreshTaskContext(ctx context.Context, client *embyclientrestgo
 			return errMediaLibraryRefreshConfigChanged
 		}
 		var current struct {
-			Enabled              bool
-			EnableRefreshLibrary int
-			URL                  string
-			APIKey               string
+			Enabled               bool   `gorm:"column:enabled"`
+			RefreshLibraryEnabled bool   `gorm:"column:refresh_library_enabled"`
+			ServerURL             string `gorm:"column:server_url"`
+			APIKey                string `gorm:"column:api_key"`
 		}
-		kind := string(task.MediaServerType)
-		err := db.Db.Table(mediaLibraryConfigTable(task.MediaServerType)).
-			Select("enabled, enable_refresh_library, " + kind + "_url AS url, " + kind + "_api_key AS api_key").Order("id ASC").Take(&current).Error
+		err := db.Db.Model(&MediaServerConfig{}).
+			Select("enabled, refresh_library_enabled, server_url, api_key").
+			Where("media_server_type = ?", task.MediaServerType).
+			Take(&current).Error
 		if err != nil {
 			return err
 		}
-		if !current.Enabled || current.EnableRefreshLibrary == 0 || current.URL != configs[0].EmbyUrl || current.APIKey != configs[0].EmbyApiKey {
+		if !current.Enabled || !current.RefreshLibraryEnabled || current.ServerURL != configs[0].ServerURL || current.APIKey != configs[0].APIKey {
 			return errMediaLibraryRefreshConfigChanged
 		}
 		return nil

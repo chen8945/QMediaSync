@@ -37,9 +37,9 @@ type EmbyMediaItem struct {
 	ProductionYear    int             `json:"production_year"`
 	PremiereDate      string          `json:"premiere_date"`
 	DateCreated       string          `json:"date_created"`
-	DateCreatedTime   int64           `json:"date_created_time" gorm:"index:idx_emby_date_created_time"`
+	DateCreatedTime   int64           `json:"date_created_time" gorm:"column:item_created_at;index:idx_emby_date_created_time"`
 	DateModified      string          `json:"date_modified"`
-	DateModifiedTime  int64           `json:"date_modified_time"`
+	DateModifiedTime  int64           `json:"date_modified_time" gorm:"column:item_modified_at"`
 	IsFolder          bool            `json:"is_folder"`
 	LastSeenSyncRun   string          `json:"last_seen_sync_run" gorm:"index;type:varchar(64)"`
 	LastSeenAt        int64           `json:"last_seen_at" gorm:"index"`
@@ -51,7 +51,7 @@ type EmbyMediaItem struct {
 }
 
 func (*EmbyMediaItem) TableName() string {
-	return "emby_media_items"
+	return "media_server_items"
 }
 
 // EmbyMediaSyncFile 关联表（多对多）
@@ -59,7 +59,7 @@ type EmbyMediaSyncFile struct {
 	BaseModel
 	MediaServerType MediaServerType `json:"-" gorm:"not null;default:emby;index"`
 	SyncPathId      uint            `json:"sync_path_id" gorm:"index:idx_emby_sync_path_id"`
-	EmbyItemId      string          `json:"emby_item_id" gorm:"index:idx_emby_media_item_id"`
+	EmbyItemId      string          `json:"emby_item_id" gorm:"column:item_id;index:idx_emby_media_item_id"`
 	SyncFileId      uint            `json:"sync_file_id" gorm:"index:idx_emby_sync_file_id"`
 	PickCode        string          `json:"pick_code" gorm:"index:idx_emby_sf_pick_code"`
 	SnapshotID      uint            `json:"snapshot_id" gorm:"index"`
@@ -67,7 +67,7 @@ type EmbyMediaSyncFile struct {
 }
 
 func (*EmbyMediaSyncFile) TableName() string {
-	return "emby_media_sync_files"
+	return "media_server_item_sync_files"
 }
 
 // UnmarshalJSON 兼容持久删除任务中冻结的旧整数 ID，保留精度且不改写原始 JSON。
@@ -104,7 +104,7 @@ type EmbyLibrarySyncPath struct {
 }
 
 func (*EmbyLibrarySyncPath) TableName() string {
-	return "emby_library_sync_paths"
+	return "media_server_library_sync_paths"
 }
 
 // EmbyLibrary 媒体库基础表（LibraryId 改为 string 以兼容 Emby 返回的字符串 ID）
@@ -114,10 +114,43 @@ type EmbyLibrary struct {
 	Name            string          `json:"name"`
 	LibraryId       string          `json:"library_id"`
 	SyncPathId      uint            `json:"sync_path_id"` // 媒体库对应的同步目录 ID，如果为 0 则表示没有关联同步目录
+	LocationsJSON   string          `json:"locations_json" gorm:"column:locations_json;type:text;default:'[]'"`
 }
 
 func (*EmbyLibrary) TableName() string {
-	return "emby_libraries"
+	return "media_server_libraries"
+}
+
+// GetLocations 解析媒体库根路径列表。
+func (l *EmbyLibrary) GetLocations() []string {
+	if l == nil || l.LocationsJSON == "" {
+		return []string{}
+	}
+	var locations []string
+	if err := json.Unmarshal([]byte(l.LocationsJSON), &locations); err != nil {
+		return []string{}
+	}
+	if locations == nil {
+		return []string{}
+	}
+	return locations
+}
+
+// SetLocations 序列化媒体库根路径列表为 JSON 字符串。
+func (l *EmbyLibrary) SetLocations(locations []string) {
+	if l == nil {
+		return
+	}
+	if len(locations) == 0 {
+		l.LocationsJSON = "[]"
+		return
+	}
+	data, err := json.Marshal(locations)
+	if err != nil {
+		l.LocationsJSON = "[]"
+		return
+	}
+	l.LocationsJSON = string(data)
 }
 
 // UpsertEmbyLibraries 更新或创建媒体库记录
@@ -152,7 +185,7 @@ func UpsertEmbyLibrariesContext(ctx context.Context, kind MediaServerType, libs 
 				}
 			}
 		case err == gorm.ErrRecordNotFound:
-			rec := &EmbyLibrary{MediaServerType: kind, Name: lib.Name, LibraryId: lib.ID}
+			rec := &EmbyLibrary{MediaServerType: kind, Name: lib.Name, LibraryId: lib.ID, LocationsJSON: "[]"}
 			if cerr := dbConn.Save(rec).Error; cerr != nil {
 				return cerr
 			}
@@ -288,7 +321,7 @@ func CleanupStaleEmbyMediaItemsByLibrarySyncRun(kind MediaServerType, libraryID 
 		return nil
 	}
 
-	if err := tx.Where("media_server_type = ?", kind).Where("emby_item_id IN ?", staleItemIDs).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
+	if err := tx.Where("media_server_type = ?", kind).Where("item_id IN ?", staleItemIDs).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -315,7 +348,7 @@ func DeleteLocalEmbyItemByID(kind MediaServerType, itemID string) error {
 			tx.Rollback()
 		}
 	}()
-	if err := tx.Where("media_server_type = ?", kind).Where("emby_item_id = ?", itemID).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
+	if err := tx.Where("media_server_type = ?", kind).Where("item_id = ?", itemID).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -362,7 +395,7 @@ func deleteLocalEmbyItemsByField(kind MediaServerType, field string, value strin
 		return err
 	}
 	if len(itemIDs) > 0 {
-		if err := tx.Where("media_server_type = ?", kind).Where("emby_item_id IN ?", itemIDs).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
+		if err := tx.Where("media_server_type = ?", kind).Where("item_id IN ?", itemIDs).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
 			tx.Rollback()
 			return err
 		}
@@ -381,7 +414,7 @@ func CreateEmbyMediaSyncFile(kind MediaServerType, embyItemId string, syncFileId
 	}
 	var count int64
 	if err := db.Db.Where("media_server_type = ?", kind).Model(&EmbyMediaSyncFile{}).
-		Where("emby_item_id = ? AND sync_file_id = ?", embyItemId, syncFileId).
+		Where("item_id = ? AND sync_file_id = ?", embyItemId, syncFileId).
 		Count(&count).Error; err != nil {
 		return err
 	}
@@ -439,7 +472,7 @@ func DeleteEmbyMediaSyncFilesByPickCode(kind MediaServerType, pickCode string) e
 
 // UpdateLastSyncTime 更新最后同步时间戳
 func UpdateLastSyncTime(kind MediaServerType) error {
-	return UpdateMediaLibraryConfig(kind, map[string]any{"last_sync_time": helpers.NowUnix()})
+	return UpdateMediaLibraryConfig(kind, map[string]any{"last_synced_at": helpers.NowUnix()})
 }
 
 // 使用 SyncPath 查询关联的 Emby LibraryId -> LibraryName 列表
@@ -539,26 +572,26 @@ func CleanupAllEmbyLibraryData(kind MediaServerType) error {
 		}
 	}()
 
-	// 清理 emby_library_sync_paths
-	if err := tx.Exec("DELETE FROM emby_library_sync_paths WHERE media_server_type = ?", kind).Error; err != nil {
+	// 清理 media_server_library_sync_paths
+	if err := tx.Exec("DELETE FROM media_server_library_sync_paths WHERE media_server_type = ?", kind).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
 
-	// 清理 emby_media_sync_files
-	if err := tx.Exec("DELETE FROM emby_media_sync_files WHERE media_server_type = ? AND emby_item_id IN (SELECT item_id FROM emby_media_items WHERE media_server_type = ?)", kind, kind).Error; err != nil {
+	// 清理 media_server_item_sync_files
+	if err := tx.Exec("DELETE FROM media_server_item_sync_files WHERE media_server_type = ? AND item_id IN (SELECT item_id FROM media_server_items WHERE media_server_type = ?)", kind, kind).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
 
-	// 清理 emby_media_items
-	if err := tx.Exec("DELETE FROM emby_media_items WHERE media_server_type = ?", kind).Error; err != nil {
+	// 清理 media_server_items
+	if err := tx.Exec("DELETE FROM media_server_items WHERE media_server_type = ?", kind).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
 
-	// 清理 emby_libraries
-	if err := tx.Exec("DELETE FROM emby_libraries WHERE media_server_type = ?", kind).Error; err != nil {
+	// 清理 media_server_libraries
+	if err := tx.Exec("DELETE FROM media_server_libraries WHERE media_server_type = ?", kind).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -590,25 +623,25 @@ func CleanupUnselectedEmbyLibraryData(kind MediaServerType, selectedLibIds []str
 		return nil
 	}
 
-	// 清理 emby_library_sync_paths
+	// 清理 media_server_library_sync_paths
 	if err := tx.Where("media_server_type = ?", kind).Where("library_id IN ?", unselectedLibIds).Delete(&EmbyLibrarySyncPath{}).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
 
-	// 清理 emby_media_sync_files
-	if err := tx.Exec("DELETE FROM emby_media_sync_files WHERE media_server_type = ? AND emby_item_id IN (SELECT item_id FROM emby_media_items WHERE media_server_type = ? AND library_id IN ?)", kind, kind, unselectedLibIds).Error; err != nil {
+	// 清理 media_server_item_sync_files
+	if err := tx.Exec("DELETE FROM media_server_item_sync_files WHERE media_server_type = ? AND item_id IN (SELECT item_id FROM media_server_items WHERE media_server_type = ? AND library_id IN ?)", kind, kind, unselectedLibIds).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
 
-	// 清理 emby_media_items
+	// 清理 media_server_items
 	if err := tx.Where("media_server_type = ?", kind).Where("library_id IN ?", unselectedLibIds).Delete(&EmbyMediaItem{}).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
 
-	// 清理 emby_libraries
+	// 清理 media_server_libraries
 	if err := tx.Where("media_server_type = ?", kind).Where("library_id IN ?", unselectedLibIds).Delete(&EmbyLibrary{}).Error; err != nil {
 		tx.Rollback()
 		return err

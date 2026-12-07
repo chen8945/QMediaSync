@@ -16,11 +16,11 @@ import (
 // 新增和修改分类时给所有电影类型的刮削目录创建分类文件夹（如果不存在）
 type MovieCategory struct {
 	BaseModel
-	Name          string   `json:"name"`                    // 分类名称
-	GenreIds      string   `json:"-"`                       // 分类 ID，JSON 数字数组
-	Language      string   `json:"-"`                       // 语言，JSON 字符串数组，如果为空则排除所有已设置的语言
-	GenreIdArray  []int    `json:"genre_id_array" gorm:"-"` // 分类 ID 数组
-	LanguageArray []string `json:"language_array" gorm:"-"` // 语言数组
+	Name          string   `json:"name"`                           // 分类名称
+	GenreIds      string   `json:"-" gorm:"column:genre_ids_json"` // 分类 ID，JSON 数字数组
+	Language      string   `json:"-" gorm:"column:languages_json"` // 语言，JSON 字符串数组，如果为空则排除所有已设置的语言
+	GenreIdArray  []int    `json:"genre_id_array" gorm:"-"`        // 分类 ID 数组
+	LanguageArray []string `json:"language_array" gorm:"-"`        // 语言数组
 }
 
 // 剧集分类
@@ -31,20 +31,20 @@ type MovieCategory struct {
 // 新增和修改分类时给所有剧集类型的刮削目录创建分类文件夹（如果不存在）
 type TvShowCategory struct {
 	BaseModel
-	Name         string   `json:"name"`                    // 分类名称
-	GenreIds     string   `json:"-"`                       // 分类 ID，JSON 数字数组
-	Countries    string   `json:"-"`                       // 国家，JSON 字符串数组，如果为空则排除所有已设置的国家
-	GenreIdArray []int    `json:"genre_id_array" gorm:"-"` // 分类 ID 数组
-	CountryArray []string `json:"country_array" gorm:"-"`  // 国家数组
+	Name         string   `json:"name"`                           // 分类名称
+	GenreIds     string   `json:"-" gorm:"column:genre_ids_json"` // 分类 ID，JSON 数字数组
+	Countries    string   `json:"-" gorm:"column:countries_json"` // 国家，JSON 字符串数组，如果为空则排除所有已设置的国家
+	GenreIdArray []int    `json:"genre_id_array" gorm:"-"`        // 分类 ID 数组
+	CountryArray []string `json:"country_array" gorm:"-"`         // 国家数组
 }
 
 // 刮削目录分类
 // 一个刮削目录可以对应多个分类，每个分类有一个文件 ID，用于指定分类下的文件存储路径
 type ScrapePathCategory struct {
 	BaseModel
-	ScrapePathId uint   `json:"scrape_path_id"` // 刮削目录 ID
-	CategoryId   uint   `json:"category_id"`    // 分类 ID
-	FileId       string `json:"file_id"`        // 文件 ID，local 和 OpenList 使用相对路径
+	ScrapePathId uint   `json:"scrape_path_id"`                    // 刮削目录 ID
+	CategoryId   uint   `json:"category_id"`                       // 分类 ID
+	FileId       string `json:"file_id" gorm:"column:dest_dir_id"` // 目标分类目录 ID，local 和 OpenList 使用相对路径
 }
 
 // 查询电影分类列表，不分页

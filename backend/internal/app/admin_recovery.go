@@ -64,6 +64,8 @@ func parseAdminRecoveryOptions(args []string) (*adminRecoveryOptions, error) {
 	return options, nil
 }
 
+// performAdminRecovery 仅依赖精简引导 config.yaml 中的 db.* 与 log.app 离线直连数据库，
+// 并由 models.RecoverAdmin 严格校验数据库已升级至 v75 后再执行重置或删除操作。
 func performAdminRecovery(ctx context.Context, configDir string, deleteAdmin bool) (result *models.AdminRecoveryResult, err error) {
 	info, err := os.Stat(configDir)
 	if err != nil {
@@ -90,6 +92,7 @@ func performAdminRecovery(ctx context.Context, configDir string, deleteAdmin boo
 	}
 	logger := helpers.NewLogger(logConfig.App, false, true)
 	defer logger.Close()
+	applyBootLogLevelOverrideWithWarn(logger, logConfig.Level)
 	defer func() {
 		if err != nil {
 			logger.Errorf("管理员恢复失败：%v", err)

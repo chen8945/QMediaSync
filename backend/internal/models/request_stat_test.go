@@ -3,10 +3,10 @@ package models
 import (
 	"testing"
 
-	"qmediasync/internal/db"
-
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 )
 
 func setupRequestStatTestDB(t *testing.T) {

@@ -15,10 +15,10 @@ import (
 	"qmediasync/internal/db"
 )
 
-func setupEmbyWebhookModelTest(t *testing.T) (*EmbyConfig, EmbyIndexToken, SyncFile) {
+func setupEmbyWebhookModelTest(t *testing.T) (*MediaServerConfig, EmbyIndexToken, SyncFile) {
 	t.Helper()
 	config, token, file := setupEmbySnapshotModelTest(t)
-	if err := db.Db.Model(config).Update("enable_delete_netdisk", 1).Error; err != nil {
+	if err := db.Db.Model(config).Update("delete_netdisk_enabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	return config, token, file
@@ -76,7 +76,7 @@ func TestEmbyWebhookReceiptRollbackAndIndependentEvents(t *testing.T) {
 	}
 	injected := errors.New("receipt fail")
 	if err := db.Db.Callback().Create().Before("gorm:create").Register("test:webhook_fail", func(tx *gorm.DB) {
-		if tx.Statement.Table == "emby_webhook_records" {
+		if tx.Statement.Table == "media_server_webhook_records" {
 			tx.AddError(injected)
 		}
 	}); err != nil {
@@ -309,12 +309,12 @@ func TestEmbyWebhookAuthorizationSnapshotAndSurvival(t *testing.T) {
 	if err := ApplyEmbySnapshots(token, []EmbyItemSnapshot{snapshotForFile(file)}); err != nil {
 		t.Fatal(err)
 	}
-	db.Db.Model(config).Update("enable_delete_netdisk", 0)
+	db.Db.Model(config).Update("delete_netdisk_enabled", false)
 	if _, err := SaveEmbyWebhook(t.Context(), webhookModelEnvelope("library.deleted", file)); err != nil {
 		t.Fatal(err)
 	}
 	record := webhookModelClaim(t)
-	db.Db.Model(config).Update("enable_delete_netdisk", 1)
+	db.Db.Model(config).Update("delete_netdisk_enabled", true)
 	if record.Authorized || webhookModelInput(t, record).Authorized {
 		t.Fatal("receipt authorization elevated")
 	}
@@ -373,7 +373,7 @@ func TestEmbyWebhookSidecarsUseOnlyPredatingEvidence(t *testing.T) {
 			meta.LocalFilePath = strings.TrimSuffix(file.LocalFilePath, ".strm") + ".nfo"
 			meta.IsVideo = false
 			meta.IsMeta = true
-			meta.PickCode = "meta"
+			meta.V115PickCode = "meta"
 			if err := db.Db.Create(&meta).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -381,7 +381,7 @@ func TestEmbyWebhookSidecarsUseOnlyPredatingEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			if replace {
-				if err := db.Db.Model(&meta).Updates(map[string]any{"file_id": "meta-new", "sha1": "new-sha"}).Error; err != nil {
+				if err := db.Db.Model(&meta).Updates(map[string]any{"file_id": "meta-new", "content_sha1": "new-sha"}).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -481,7 +481,7 @@ func TestEmbyWebhookPlanFailureAndBackupLimitRollback(t *testing.T) {
 	plan := webhookModelPlan(t, record)
 	injected := errors.New("target fail")
 	db.Db.Callback().Create().Before("gorm:create").Register("test:target_fail", func(tx *gorm.DB) {
-		if tx.Statement.Table == "emby_webhook_targets" {
+		if tx.Statement.Table == "media_server_webhook_targets" {
 			tx.AddError(injected)
 		}
 	})
@@ -870,7 +870,7 @@ func TestEmbyWebhookObservationAdoptionRollsBackWithReceipt(t *testing.T) {
 	}
 	injected := errors.New("receipt failure after adoption")
 	if err := db.Db.Callback().Create().Before("gorm:create").Register("test:adoption_receipt_fail", func(tx *gorm.DB) {
-		if tx.Statement.Table == "emby_webhook_records" {
+		if tx.Statement.Table == "media_server_webhook_records" {
 			tx.AddError(injected)
 		}
 	}); err != nil {
@@ -906,7 +906,7 @@ func TestEmbyWebhookSavedSuccessCannotFinalizeReadmittedOrRestoredIdentity(t *te
 			}
 		}},
 		{name: "connection changed before next sync", wantError: true, mutate: func(t *testing.T, _ EmbyWebhookRecord) {
-			if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", "https://another-emby.invalid").Error; err != nil {
+			if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", "https://another-emby.invalid").Error; err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -958,7 +958,7 @@ func TestEmbyWebhookObservationRejectsSnapshotCommittedDuringRead(t *testing.T) 
 	// 同一 STRM 路径换成新物理文件，另一同步在旧 GET 返回前已经提交。
 	replacement := file
 	replacement.BaseModel = BaseModel{}
-	replacement.FileId, replacement.PickCode = "new-object", "new-pickcode"
+	replacement.FileId, replacement.V115PickCode = "new-object", "new-pickcode"
 	if err := db.Db.Create(&replacement).Error; err != nil {
 		t.Fatal(err)
 	}

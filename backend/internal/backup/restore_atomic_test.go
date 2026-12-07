@@ -114,7 +114,7 @@ func testRestoreAuthenticationAndSessionPolicy(t *testing.T, conn *gorm.DB) {
 	if err := conn.Create(&key).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Model(&key).UpdateColumn("is_active", false).Error; err != nil {
+	if err := conn.Model(&key).UpdateColumn("enabled", false).Error; err != nil {
 		t.Fatal(err)
 	}
 	session := models.UserSession{UserID: user.ID, Username: user.Username, SessionID: "browser", TokenID: "browser-token", CSRFTokenHash: "browser-csrf", ExpiresAt: time.Now().Add(time.Hour).Unix()}
@@ -284,7 +284,7 @@ func TestRestoreLegacyVersionMismatchRejectedBeforeChanges(t *testing.T) {
 	if err := conn.Create(&backupTestItem{ID: 9, Name: "before"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	version, err := json.Marshal(models.Migrator{VersionCode: 65})
+	version, err := json.Marshal(models.Migrator{SchemaVersion: 65})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +356,7 @@ func TestRestoreLegacyAuthenticationLossIsRejected(t *testing.T) {
 
 func TestRestoreLegacySchema66TextAdapter(t *testing.T) {
 	conn := setupBackupTest(t)
-	if models.MaxVersionCode < 67 || models.MaxVersionCode > 74 {
+	if models.MaxVersionCode < 67 || models.MaxVersionCode > 75 {
 		t.Fatal("schema 66 adapter needs an explicit review for this target version")
 	}
 	models.AllTables = []any{&backupTestItem{}, &models.Migrator{}}
@@ -368,7 +368,7 @@ func TestRestoreLegacySchema66TextAdapter(t *testing.T) {
 		t.Fatal(err)
 	}
 	var version models.Migrator
-	if err := conn.First(&version).Error; err != nil || version.VersionCode != models.MaxVersionCode {
+	if err := conn.First(&version).Error; err != nil || version.SchemaVersion != models.MaxVersionCode {
 		t.Fatalf("explicit adapter did not advance restored schema version: %+v %v", version, err)
 	}
 	if conn.Migrator().HasTable(&models.SyncRootEvidence{}) {
@@ -411,7 +411,7 @@ func testRestoreLegacySchema66DownloadHiddenFields(t *testing.T, conn *gorm.DB) 
 		{"published_sha256", got.PublishedSHA256, "newhash"},
 		{"remote_download_url", got.RemoteDownloadUrl, "https://example.invalid/file?token=legacy"},
 		{"local_source_path", got.LocalSourcePath, "/source/旧媒体.nfo"},
-		{"emby_item_id", got.EmbyItemId, "legacy-emby-item"},
+		{"media_server_item_id", got.MediaServerItemId, "legacy-emby-item"},
 		{"dedup_scope_hash", got.DedupScopeHash, "legacy-scope"},
 		{"dedup_locator_hash", got.DedupLocatorHash, "legacy-locator"},
 	} {
@@ -466,8 +466,8 @@ func TestRestoreActiveTransferIndexesDoNotCancelDuplicates(t *testing.T) {
 				model any
 				name  string
 			}{
-				{&models.DbDownloadTask{}, "idx_db_download_tasks_active_target"},
-				{&models.DbUploadTask{}, "idx_db_upload_tasks_active_target"},
+				{&models.DbDownloadTask{}, "idx_download_tasks_active_target"},
+				{&models.DbUploadTask{}, "idx_upload_tasks_active_target"},
 			} {
 				if !conn.Migrator().HasIndex(index.model, index.name) {
 					t.Fatalf("required active transfer index is missing: %s", index.name)

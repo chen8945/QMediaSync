@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
@@ -33,7 +33,7 @@ func setupSnapshotTestTables(t *testing.T) {
 	if err := models.MigrateEmbyDeletionSchema(db.Db); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.AutoMigrate(&models.EmbyConfig{}, &models.JellyfinConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}, &models.SyncPath{}, &models.Account{}, &models.Media{}, &models.ScrapePath{}, &models.SyncRootEvidence{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}, &models.SyncPath{}, &models.Account{}, &models.Media{}, &models.ScrapePath{}, &models.SyncRootEvidence{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -65,7 +65,7 @@ func TestEmbySnapshotDependencyFailuresDoNotAdvanceOrClean(t *testing.T) {
 				if err := conn.Create(&old).Error; err != nil {
 					t.Fatal(err)
 				}
-				if err := conn.Create(&models.SyncFile{PickCode: "pc", SyncPathId: 1}).Error; err != nil {
+				if err := conn.Create(&models.SyncFile{SourceType: models.SourceType115, V115PickCode: "pc", SyncPathId: 1}).Error; err != nil {
 					t.Fatal(err)
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -104,13 +104,13 @@ func TestEmbySnapshotDependencyFailuresDoNotAdvanceOrClean(t *testing.T) {
 					}
 				}))
 				defer server.Close()
-				config := models.EmbyConfig{MediaServerType: models.MediaServerEmby, EmbyUrl: server.URL, EmbyApiKey: "test", SyncEnabled: 1, Enabled: true, SyncAllLibraries: 1, LastSavedCursorAt: 100, LastFullSyncAt: 50}
+				config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: server.URL, APIKey: "test", SyncEnabled: true, Enabled: true, SyncAllLibraries: true, LastSavedCursorAt: 100, LastFullSyncAt: 50}
 				if err := conn.Create(&config).Error; err != nil {
 					t.Fatal(err)
 				}
 				if failure == "link" {
 					if err := conn.Callback().Create().Before("gorm:create").Register("test:fail_link", func(tx *gorm.DB) {
-						if tx.Statement.Table == "emby_media_sync_files" {
+						if tx.Statement.Table == "media_server_item_sync_files" {
 							tx.AddError(errors.New("fixture link failure"))
 						}
 					}); err != nil {
@@ -126,7 +126,7 @@ func TestEmbySnapshotDependencyFailuresDoNotAdvanceOrClean(t *testing.T) {
 				if err == nil {
 					t.Fatal("incomplete run reported success")
 				}
-				var fresh models.EmbyConfig
+				var fresh models.MediaServerConfig
 				if err := conn.First(&fresh).Error; err != nil {
 					t.Fatal(err)
 				}

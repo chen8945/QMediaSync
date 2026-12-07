@@ -124,14 +124,14 @@ type Subtitle struct {
 }
 
 type MediaFiles struct {
-	NfoPath          string            `json:"nfo_path"`                // NFO 信息文件路径，相对于 SyncPath.LocalPath + SyncPath.RemotePath 的相对路径
-	NfoFileName      string            `json:"nfo_file_name"`           // NFO 信息文件名
-	NfoFileId        string            `json:"nfo_file_id"`             // NFO 信息文件 ID
-	NfoPickCode      string            `json:"nfo_pick_code"`           // NFO 信息文件选择码
-	ImageFiles       []*MediaMetaFiles `json:"image_files" gorm:"-"`    // 图片文件列表，JSON 数组
-	ImageFilesJson   string            `json:"-"`                       // 图片文件列表 JSON 字符串
-	SubtitleFiles    []*MediaMetaFiles `json:"subtitle_files" gorm:"-"` // 字幕文件列表
-	SubtitleFileJson string            `json:"-"`                       // SubtitleFiles 的 JSON 字符串
+	NfoPath          string            `json:"nfo_path"`                            // NFO 信息文件路径，相对于 SyncPath.LocalPath + SyncPath.RemotePath 的相对路径
+	NfoFileName      string            `json:"nfo_file_name"`                       // NFO 信息文件名
+	NfoFileId        string            `json:"nfo_file_id"`                         // NFO 信息文件 ID
+	NfoPickCode      string            `json:"nfo_pick_code"`                       // NFO 信息文件选择码
+	ImageFiles       []*MediaMetaFiles `json:"image_files" gorm:"-"`                // 图片文件列表，JSON 数组
+	ImageFilesJson   string            `json:"-"`                                   // 图片文件列表 JSON 字符串
+	SubtitleFiles    []*MediaMetaFiles `json:"subtitle_files" gorm:"-"`             // 字幕文件列表
+	SubtitleFileJson string            `json:"-" gorm:"column:subtitle_files_json"` // SubtitleFiles 的 JSON 字符串
 }
 
 type TmdbInfo struct {
@@ -163,66 +163,66 @@ type MoveNewFileToSourceFile struct {
 type ScrapeMediaFile struct {
 	BaseModel
 	MediaFiles
-	ScrapePathId         uint              `gorm:"index" json:"scrape_path_id"`                     // 同步路径 ID
-	MediaType            MediaType         `gorm:"index" json:"media_type"`                         // 媒体类型
-	SourceType           SourceType        `gorm:"index" json:"source_type"`                        // 来源类型
-	ScrapeType           ScrapeType        `gorm:"index" json:"scrape_type"`                        // 刮削类型
-	RenameType           RenameType        `gorm:"index" json:"rename_type"`                        // 重命名类型
-	EnableCategory       bool              `gorm:"index" json:"enable_category"`                    // 是否启用二级分类
-	SourcePath           string            `gorm:"index" json:"source_path"`                        // 来源路径
-	SourcePathId         string            `gorm:"index" json:"source_path_id"`                     // 来源路径 ID
-	DestPath             string            `gorm:"index" json:"dest_path"`                          // 目标路径
-	DestPathId           string            `gorm:"index" json:"dest_path_id"`                       // 目标路径 ID
-	MediaId              uint              `gorm:"index" json:"media_id"`                           // 媒体 ID
-	MediaSeasonId        uint              `gorm:"index" json:"media_season_id"`                    // 季 ID
-	MediaEpisodeId       uint              `gorm:"index" json:"media_episode_id"`                   // 集 ID
-	Name                 string            `json:"name"`                                            // TMDB 名称，如果没有 Media 数据则使用该字段
-	Year                 int               `json:"year"`                                            // TMDB 年份，如果没有 Media 数据则使用该字段
-	TmdbId               int64             `json:"tmdb_id"`                                         // TMDB ID，如果没有 Media 数据则使用该字段
-	SeasonNumber         int               `json:"season_number"`                                   // 季编号，例如：S01E01 中的 S01
-	EpisodeNumber        int               `json:"episode_number"`                                  // 集编号，例如：S01E01 中的 E01
-	Path                 string            `json:"path"`                                            // 媒体文件夹路径，相对 ScrapePath.SourcePath 的路径
-	PathId               string            `json:"path_id"`                                         // 媒体文件夹路径 ID，本地类型是绝对路径，网盘类型是文件 ID
-	TvshowPath           string            `json:"tvshow_path"`                                     // 电视剧路径，相对 ScrapePath.SourcePath 的路径
-	TvshowPathId         string            `json:"tvshow_path_id" gorm:"index:idx_batch_no_tvshow"` // 电视剧路径 ID，本地类型是绝对路径，网盘类型是文件 ID
-	VideoFilename        string            `json:"video_filename"`                                  // 视频文件名，相对于 SyncPath.LocalPath + SyncPath.RemotePath 的相对路径
-	VideoFileId          string            `json:"video_file_id"`                                   // 视频文件 ID，本地类型是绝对路径，网盘类型是文件 ID
-	VideoPickCode        string            `json:"video_pick_code"`                                 // 视频文件 PickCode
-	TvshowFiles          []*MediaMetaFiles `json:"tvshow_files" gorm:"-"`                           // 剧集文件列表
-	TvshowFilesJson      string            `json:"-"`                                               // 剧集文件列表 JSON 字符串
-	SeasonFiles          []*MediaMetaFiles `json:"season_files" gorm:"-"`                           // 季文件列表
-	SeasonFilesJson      string            `json:"-"`                                               // 季文件列表 JSON 字符串
-	Resolution           string            `json:"resolution"`                                      // 分辨率
-	ResolutionLevel      string            `json:"resolution_level"`                                // 分辨率等级
-	IsHDR                bool              `json:"is_hdr"`                                          // 是否 HDR
-	VideoCodec           *VideoCodec       `json:"video_codec" gorm:"-"`                            // 视频编码，使用 ffprobe 提取
-	AudioCodec           []*AudioCodec     `json:"audio_codec" gorm:"-"`                            // 音频编码，使用 ffprobe 提取
-	SubtitleCodec        []*Subtitle       `json:"subtitle_codec" gorm:"-"`                         // 内封字幕流，使用 ffprobe 提取
-	VideoCodecJson       string            `json:"-"`                                               // 视频编码 JSON 字符串
-	AudioCodecJson       string            `json:"-"`                                               // 音频编码 JSON 字符串
-	SubtitleCodecJson    string            `json:"-"`                                               // 内封字幕流 JSON 字符串
-	Status               ScrapeMediaStatus `json:"status"`                                          // 媒体状态
-	FailedReason         string            `json:"failed_reason"`                                   // 刮削失败原因
-	ScanTime             int64             `json:"scan_time"`                                       // 识别时间
-	ScrapeTime           int64             `json:"scrape_time"`                                     // 刮削时间
-	RenameTime           int64             `json:"rename_time"`                                     // 重命名时间
-	CategoryName         string            `json:"category_name"`                                   // 分类名称
-	ScrapePathCategoryId uint              `json:"scrape_path_category_id"`                         // 分类目录 ID
-	NewPathName          string            `json:"new_path_name"`                                   // 新路径名称，不含二级分类
-	NewSeasonPathName    string            `json:"new_season_path_name"`                            // 新季路径名称
-	NewPathId            string            `json:"new_path_id"`                                     // 新路径 ID
-	NewSeasonPathId      string            `json:"new_season_path_id"`                              // 新季路径 ID
-	NewVideoBaseName     string            `json:"new_video_base_name"`                             // 新视频文件名（不含扩展名）
-	VideoExt             string            `json:"video_ext"`                                       // 视频文件扩展名
-	ReScrapeTime         int64             `json:"re_scrape_time"`                                  // 重新刮削时间
-	IsReScrape           bool              `json:"is_re_scrape"`                                    // 是否重新刮削
-	BatchNo              string            `json:"batch_no" gorm:"index:idx_batch_no_tvshow"`       // 批次号（同一次扫描共用同一个批次）
-	TvIsRename           bool              `json:"tv_is_rename"`                                    // 是否重命名剧集
-	SeasonIsRename       bool              `json:"season_is_rename"`                                // 是否重命名季
-	Media                *Media            `json:"-" gorm:"-"`                                      // 影视剧信息
-	MediaSeason          *MediaSeason      `json:"-" gorm:"-"`                                      // 季信息
-	MediaEpisode         *MediaEpisode     `json:"-" gorm:"-"`                                      // 集信息
-	ScrapeRootPath       string            `json:"scrape_root_path" gorm:"-"`                       // 刮削根目录
+	ScrapePathId         uint              `gorm:"index" json:"scrape_path_id"`                          // 同步路径 ID
+	MediaType            MediaType         `gorm:"index" json:"media_type"`                              // 媒体类型
+	SourceType           SourceType        `gorm:"index" json:"source_type"`                             // 来源类型
+	ScrapeType           ScrapeType        `gorm:"index" json:"scrape_type"`                             // 刮削类型
+	RenameType           RenameType        `gorm:"index" json:"rename_type"`                             // 重命名类型
+	EnableCategory       bool              `gorm:"column:category_enabled;index" json:"enable_category"` // 是否启用二级分类
+	SourcePath           string            `gorm:"index" json:"source_path"`                             // 来源路径
+	SourcePathId         string            `gorm:"index" json:"source_path_id"`                          // 来源路径 ID
+	DestPath             string            `gorm:"index" json:"dest_path"`                               // 目标路径
+	DestPathId           string            `gorm:"index" json:"dest_path_id"`                            // 目标路径 ID
+	MediaId              uint              `gorm:"index" json:"media_id"`                                // 媒体 ID
+	MediaSeasonId        uint              `gorm:"index" json:"media_season_id"`                         // 季 ID
+	MediaEpisodeId       uint              `gorm:"index" json:"media_episode_id"`                        // 集 ID
+	Name                 string            `json:"name"`                                                 // TMDB 名称，如果没有 Media 数据则使用该字段
+	Year                 int               `json:"year"`                                                 // TMDB 年份，如果没有 Media 数据则使用该字段
+	TmdbId               int64             `json:"tmdb_id"`                                              // TMDB ID，如果没有 Media 数据则使用该字段
+	SeasonNumber         int               `json:"season_number"`                                        // 季编号，例如：S01E01 中的 S01
+	EpisodeNumber        int               `json:"episode_number"`                                       // 集编号，例如：S01E01 中的 E01
+	Path                 string            `json:"path"`                                                 // 媒体文件夹路径，相对 ScrapePath.SourcePath 的路径
+	PathId               string            `json:"path_id"`                                              // 媒体文件夹路径 ID，本地类型是绝对路径，网盘类型是文件 ID
+	TvshowPath           string            `json:"tvshow_path"`                                          // 电视剧路径，相对 ScrapePath.SourcePath 的路径
+	TvshowPathId         string            `json:"tvshow_path_id" gorm:"index:idx_batch_no_tvshow"`      // 电视剧路径 ID，本地类型是绝对路径，网盘类型是文件 ID
+	VideoFilename        string            `gorm:"column:video_file_name" json:"video_filename"`         // 视频文件名，相对于 SyncPath.LocalPath + SyncPath.RemotePath 的相对路径
+	VideoFileId          string            `json:"video_file_id"`                                        // 视频文件 ID，本地类型是绝对路径，网盘类型是文件 ID
+	VideoPickCode        string            `json:"video_pick_code"`                                      // 视频文件 PickCode
+	TvshowFiles          []*MediaMetaFiles `json:"tvshow_files" gorm:"-"`                                // 剧集文件列表
+	TvshowFilesJson      string            `json:"-"`                                                    // 剧集文件列表 JSON 字符串
+	SeasonFiles          []*MediaMetaFiles `json:"season_files" gorm:"-"`                                // 季文件列表
+	SeasonFilesJson      string            `json:"-"`                                                    // 季文件列表 JSON 字符串
+	Resolution           string            `json:"resolution"`                                           // 分辨率
+	ResolutionLevel      string            `json:"resolution_level"`                                     // 分辨率等级
+	IsHDR                bool              `json:"is_hdr"`                                               // 是否 HDR
+	VideoCodec           *VideoCodec       `json:"video_codec" gorm:"-"`                                 // 视频编码，使用 ffprobe 提取
+	AudioCodec           []*AudioCodec     `json:"audio_codec" gorm:"-"`                                 // 音频编码，使用 ffprobe 提取
+	SubtitleCodec        []*Subtitle       `json:"subtitle_codec" gorm:"-"`                              // 内封字幕流，使用 ffprobe 提取
+	VideoCodecJson       string            `json:"-"`                                                    // 视频编码 JSON 字符串
+	AudioCodecJson       string            `json:"-"`                                                    // 音频编码 JSON 字符串
+	SubtitleCodecJson    string            `json:"-"`                                                    // 内封字幕流 JSON 字符串
+	Status               ScrapeMediaStatus `json:"status"`                                               // 媒体状态
+	FailedReason         string            `gorm:"column:failure_reason" json:"failed_reason"`           // 刮削失败原因
+	ScanTime             int64             `gorm:"column:scanned_at" json:"scan_time"`                   // 识别时间
+	ScrapeTime           int64             `gorm:"column:scraped_at" json:"scrape_time"`                 // 刮削时间
+	RenameTime           int64             `gorm:"column:renamed_at" json:"rename_time"`                 // 重命名时间
+	CategoryName         string            `json:"category_name"`                                        // 分类名称
+	ScrapePathCategoryId uint              `json:"scrape_path_category_id"`                              // 分类目录 ID
+	NewPathName          string            `json:"new_path_name"`                                        // 新路径名称，不含二级分类
+	NewSeasonPathName    string            `json:"new_season_path_name"`                                 // 新季路径名称
+	NewPathId            string            `json:"new_path_id"`                                          // 新路径 ID
+	NewSeasonPathId      string            `json:"new_season_path_id"`                                   // 新季路径 ID
+	NewVideoBaseName     string            `json:"new_video_base_name"`                                  // 新视频文件名（不含扩展名）
+	VideoExt             string            `json:"video_ext"`                                            // 视频文件扩展名
+	ReScrapeTime         int64             `gorm:"column:re_scraped_at" json:"re_scrape_time"`           // 重新刮削时间
+	IsReScrape           bool              `gorm:"column:re_scrape_needed" json:"is_re_scrape"`          // 是否重新刮削
+	BatchNo              string            `json:"batch_no" gorm:"index:idx_batch_no_tvshow"`            // 批次号（同一次扫描共用同一个批次）
+	TvIsRename           bool              `gorm:"column:tv_renamed" json:"tv_is_rename"`                // 是否重命名剧集
+	SeasonIsRename       bool              `gorm:"column:season_renamed" json:"season_is_rename"`        // 是否重命名季
+	Media                *Media            `json:"-" gorm:"-"`                                           // 影视剧信息
+	MediaSeason          *MediaSeason      `json:"-" gorm:"-"`                                           // 季信息
+	MediaEpisode         *MediaEpisode     `json:"-" gorm:"-"`                                           // 集信息
+	ScrapeRootPath       string            `json:"scrape_root_path" gorm:"-"`                            // 刮削根目录
 }
 
 func (sm *ScrapeMediaFile) Save() error {
@@ -373,8 +373,8 @@ func (sm *ScrapeMediaFile) Failed(reason string) {
 	// 保存到数据库
 	updateData := make(map[string]any)
 	updateData["status"] = sm.Status
-	updateData["failed_reason"] = sm.FailedReason
-	updateData["scrape_time"] = sm.ScrapeTime
+	updateData["failure_reason"] = sm.FailedReason
+	updateData["scraped_at"] = sm.ScrapeTime
 	// 提交写入请求（同步）
 	if err := db.Db.Model(&ScrapeMediaFile{}).Where("id = ?", sm.ID).Updates(updateData).Error; err != nil {
 		helpers.AppLogger.Errorf("更新刮削媒体失败：id=%d %v", sm.ID, err)
@@ -397,8 +397,8 @@ func (sm *ScrapeMediaFile) Scanned() {
 	sm.ScanTime = time.Now().Unix()
 	updateData := make(map[string]any)
 	updateData["status"] = sm.Status
-	updateData["failed_reason"] = ""
-	updateData["scan_time"] = sm.ScanTime
+	updateData["failure_reason"] = ""
+	updateData["scanned_at"] = sm.ScanTime
 	// 提交写入请求（同步）
 	if err := db.Db.Model(&ScrapeMediaFile{}).Where("id = ?", sm.ID).Updates(updateData).Error; err != nil {
 		helpers.AppLogger.Errorf("更新刮削媒体失败：id=%d %v", sm.ID, err)
@@ -426,13 +426,13 @@ func (sm *ScrapeMediaFile) ScrapeFinish() {
 	// 保存到数据库
 	updateData := make(map[string]any)
 	updateData["status"] = sm.Status
-	updateData["scrape_time"] = sm.ScrapeTime
-	updateData["failed_reason"] = sm.FailedReason
+	updateData["scraped_at"] = sm.ScrapeTime
+	updateData["failure_reason"] = sm.FailedReason
 	updateData["new_path_name"] = sm.NewPathName
 	updateData["new_video_base_name"] = sm.NewVideoBaseName
 	updateData["video_ext"] = sm.VideoExt
 	updateData["new_season_path_name"] = sm.NewSeasonPathName
-	updateData["is_re_scrape"] = sm.IsReScrape
+	updateData["re_scrape_needed"] = sm.IsReScrape
 	if err := db.Db.Model(&ScrapeMediaFile{}).Where("id = ?", sm.ID).Updates(updateData).Error; err != nil {
 		helpers.AppLogger.Errorf("更新刮削媒体失败：id=%d %v", sm.ID, err)
 	}
@@ -468,7 +468,7 @@ func (sm *ScrapeMediaFile) StatusFinish() {
 	// 保存到数据库
 	updateData := make(map[string]any)
 	updateData["status"] = sm.Status
-	updateData["rename_time"] = sm.RenameTime
+	updateData["renamed_at"] = sm.RenameTime
 	if err := db.Db.Model(&ScrapeMediaFile{}).Where("id = ?", sm.ID).Updates(updateData).Error; err != nil {
 		helpers.AppLogger.Errorf("更新刮削媒体失败：id=%d %v", sm.ID, err)
 	}
@@ -481,8 +481,8 @@ func (sm *ScrapeMediaFile) RenameFailed(reason string) {
 	// 保存到数据库
 	updateData := make(map[string]any)
 	updateData["status"] = sm.Status
-	updateData["failed_reason"] = sm.FailedReason
-	updateData["rename_time"] = sm.RenameTime
+	updateData["failure_reason"] = sm.FailedReason
+	updateData["renamed_at"] = sm.RenameTime
 	if err := db.Db.Model(&ScrapeMediaFile{}).Where("id = ?", sm.ID).Updates(updateData).Error; err != nil {
 		helpers.AppLogger.Errorf("更新刮削媒体失败：id=%d %v", sm.ID, err)
 	}
@@ -929,15 +929,15 @@ func (sm *ScrapeMediaFile) ReScrape(ctx context.Context, name string, year int, 
 		if sm.MediaType == MediaTypeTvShow {
 			// 将所有关联的 ScrapeMediaFile 设置为未刮削
 			updateData := make(map[string]any)
-			updateData["is_re_scrape"] = true
-			updateData["re_scrape_time"] = time.Now().Unix()
+			updateData["re_scrape_needed"] = true
+			updateData["re_scraped_at"] = time.Now().Unix()
 			updateData["name"] = sm.Name
 			updateData["year"] = sm.Year
 			updateData["tmdb_id"] = sm.TmdbId
 			updateData["status"] = ScrapeMediaStatusScanned
 			updateData["media_season_id"] = 0
 			updateData["media_episode_id"] = 0
-			updateData["failed_reason"] = ""
+			updateData["failure_reason"] = ""
 			updateData["media_id"] = 0
 			if err := db.Db.Where("id = ?", mediaId).Delete(&Media{}).Error; err != nil {
 				return err
@@ -1038,7 +1038,7 @@ func (sm *ScrapeMediaFile) ReScrape(ctx context.Context, name string, year int, 
 			updateData["year"] = sm.Year
 			updateData["tmdb_id"] = sm.TmdbId
 			updateData["status"] = ScrapeMediaStatusRollbacking
-			updateData["failed_reason"] = ""
+			updateData["failure_reason"] = ""
 			if sm.TvshowPathId != "" {
 				if err := db.Db.Model(&ScrapeMediaFile{}).Where("tvshow_path_id = ? and batch_no = ?", sm.TvshowPathId, sm.BatchNo).Updates(updateData).Error; err != nil {
 					return err
@@ -1293,8 +1293,8 @@ func GetScrapeMediaFiles(ctx context.Context, page int, pageSize int, mediaType 
 		txc.Where(condition)
 	}
 	if name != "" {
-		tx.Where("(path LIKE ? OR video_filename LIKE ? OR name LIKE ?)", fmt.Sprintf("%%%s%%", name), fmt.Sprintf("%%%s%%", name), fmt.Sprintf("%%%s%%", name))
-		txc.Where("(path LIKE ? OR video_filename LIKE ? OR name LIKE ?)", fmt.Sprintf("%%%s%%", name), fmt.Sprintf("%%%s%%", name), fmt.Sprintf("%%%s%%", name))
+		tx.Where("(path LIKE ? OR video_file_name LIKE ? OR name LIKE ?)", fmt.Sprintf("%%%s%%", name), fmt.Sprintf("%%%s%%", name), fmt.Sprintf("%%%s%%", name))
+		txc.Where("(path LIKE ? OR video_file_name LIKE ? OR name LIKE ?)", fmt.Sprintf("%%%s%%", name), fmt.Sprintf("%%%s%%", name), fmt.Sprintf("%%%s%%", name))
 	}
 	err := tx.Find(&scrapeMediaFiles).Error
 	if err != nil {
@@ -1561,53 +1561,177 @@ func UpdateScrapeMediaStatus(old, new ScrapeMediaStatus, scrapePathId uint) {
 	}
 }
 
-// 清除所有刮削失败的记录，包括字幕文件
+func collectPositiveUint(target *[]uint, seen map[uint]struct{}, value uint) {
+	if value == 0 {
+		return
+	}
+	if _, ok := seen[value]; ok {
+		return
+	}
+	seen[value] = struct{}{}
+	*target = append(*target, value)
+}
+
+// DeleteUnreferencedScrapeMetadataTx 仅删除已无任何 ScrapeMediaFile 引用的候选 MediaEpisode、MediaSeason 和 Media。
+func DeleteUnreferencedScrapeMetadataTx(tx *gorm.DB, mediaIDs, seasonIDs, episodeIDs []uint) (mediaDeleted, seasonDeleted, episodeDeleted int64, err error) {
+	if tx == nil {
+		return 0, 0, 0, errors.New("数据库连接为空")
+	}
+	hasFiles := tx.Migrator().HasTable(&ScrapeMediaFile{})
+	hasEpisodes := tx.Migrator().HasTable(&MediaEpisode{})
+	hasSeasons := tx.Migrator().HasTable(&MediaSeason{})
+	hasMedia := tx.Migrator().HasTable(&Media{})
+
+	const chunkSize = 500
+
+	if hasEpisodes {
+		if len(episodeIDs) > 0 {
+			for batch := range slices.Chunk(episodeIDs, chunkSize) {
+				query := tx.Where("id IN ?", batch)
+				if hasFiles {
+					query = query.Where("NOT EXISTS (SELECT 1 FROM scrape_media_files f WHERE f.media_episode_id = media_episodes.id)")
+				}
+				res := query.Delete(&MediaEpisode{})
+				if res.Error != nil {
+					return mediaDeleted, seasonDeleted, episodeDeleted, res.Error
+				}
+				episodeDeleted += res.RowsAffected
+			}
+		}
+		if len(mediaIDs) > 0 {
+			for batch := range slices.Chunk(mediaIDs, chunkSize) {
+				query := tx.Where("media_id IN ?", batch)
+				if hasFiles {
+					query = query.Where("NOT EXISTS (SELECT 1 FROM scrape_media_files f WHERE f.media_episode_id = media_episodes.id)").
+						Where("NOT EXISTS (SELECT 1 FROM scrape_media_files f WHERE f.media_id = media_episodes.media_id)")
+				}
+				res := query.Delete(&MediaEpisode{})
+				if res.Error != nil {
+					return mediaDeleted, seasonDeleted, episodeDeleted, res.Error
+				}
+				episodeDeleted += res.RowsAffected
+			}
+		}
+	}
+
+	if hasSeasons {
+		if len(seasonIDs) > 0 {
+			for batch := range slices.Chunk(seasonIDs, chunkSize) {
+				query := tx.Where("id IN ?", batch)
+				if hasFiles {
+					query = query.Where("NOT EXISTS (SELECT 1 FROM scrape_media_files f WHERE f.media_season_id = media_seasons.id)")
+				}
+				if hasEpisodes {
+					query = query.Where("NOT EXISTS (SELECT 1 FROM media_episodes e WHERE e.media_season_id = media_seasons.id)")
+				}
+				res := query.Delete(&MediaSeason{})
+				if res.Error != nil {
+					return mediaDeleted, seasonDeleted, episodeDeleted, res.Error
+				}
+				seasonDeleted += res.RowsAffected
+			}
+		}
+		if len(mediaIDs) > 0 {
+			for batch := range slices.Chunk(mediaIDs, chunkSize) {
+				query := tx.Where("media_id IN ?", batch)
+				if hasFiles {
+					query = query.Where("NOT EXISTS (SELECT 1 FROM scrape_media_files f WHERE f.media_season_id = media_seasons.id)").
+						Where("NOT EXISTS (SELECT 1 FROM scrape_media_files f WHERE f.media_id = media_seasons.media_id)")
+				}
+				if hasEpisodes {
+					query = query.Where("NOT EXISTS (SELECT 1 FROM media_episodes e WHERE e.media_season_id = media_seasons.id)")
+				}
+				res := query.Delete(&MediaSeason{})
+				if res.Error != nil {
+					return mediaDeleted, seasonDeleted, episodeDeleted, res.Error
+				}
+				seasonDeleted += res.RowsAffected
+			}
+		}
+	}
+
+	if hasMedia && len(mediaIDs) > 0 {
+		for batch := range slices.Chunk(mediaIDs, chunkSize) {
+			query := tx.Where("id IN ?", batch)
+			if hasFiles {
+				query = query.Where("NOT EXISTS (SELECT 1 FROM scrape_media_files f WHERE f.media_id = media.id)")
+			}
+			if hasSeasons {
+				query = query.Where("NOT EXISTS (SELECT 1 FROM media_seasons s WHERE s.media_id = media.id)")
+			}
+			if hasEpisodes {
+				query = query.Where("NOT EXISTS (SELECT 1 FROM media_episodes e WHERE e.media_id = media.id)")
+			}
+			res := query.Delete(&Media{})
+			if res.Error != nil {
+				return mediaDeleted, seasonDeleted, episodeDeleted, res.Error
+			}
+			mediaDeleted += res.RowsAffected
+		}
+	}
+
+	return mediaDeleted, seasonDeleted, episodeDeleted, nil
+}
+
+// 清除所有刮削失败的记录，并按引用计数安全回收不再被引用的 Media、MediaSeason 和 MediaEpisode。
 func ClearFailedScrapeRecords(ids []uint) error {
-	// 查询所有失败的记录
-	var failedScrapeMediaFiles []*ScrapeMediaFile
-	if len(ids) == 0 {
-		if err := db.Db.Where("status = ?", ScrapeMediaStatusScrapeFailed).Find(&failedScrapeMediaFiles).Error; err != nil {
+	if db.Db == nil {
+		return errors.New("数据库连接为空")
+	}
+	err := db.Db.Transaction(func(tx *gorm.DB) error {
+		var failedScrapeMediaFiles []ScrapeMediaFile
+		query := tx.Select("id", "media_id", "media_season_id", "media_episode_id")
+		if len(ids) == 0 {
+			query = query.Where("status = ?", ScrapeMediaStatusScrapeFailed)
+		} else {
+			query = query.Where("id IN ?", ids)
+		}
+		if err := query.Find(&failedScrapeMediaFiles).Error; err != nil {
 			return err
 		}
-	} else {
-		if err := db.Db.Where("id IN ?", ids).Find(&failedScrapeMediaFiles).Error; err != nil {
-			return err
+		if len(failedScrapeMediaFiles) == 0 {
+			return nil
 		}
-	}
-	idArray := make([]uint, 0)
-	mediaIdArray := make([]uint, 0)
-	// 找出所有已保存的 file_id
-	for _, sm := range failedScrapeMediaFiles {
-		idArray = append(idArray, sm.ID)
-		if !slices.Contains(mediaIdArray, sm.MediaId) {
-			mediaIdArray = append(mediaIdArray, sm.MediaId)
+
+		idArray := make([]uint, 0, len(failedScrapeMediaFiles))
+		mediaIDs := make([]uint, 0, len(failedScrapeMediaFiles))
+		seasonIDs := make([]uint, 0, len(failedScrapeMediaFiles))
+		episodeIDs := make([]uint, 0, len(failedScrapeMediaFiles))
+		seenMedia := make(map[uint]struct{}, len(failedScrapeMediaFiles))
+		seenSeason := make(map[uint]struct{}, len(failedScrapeMediaFiles))
+		seenEpisode := make(map[uint]struct{}, len(failedScrapeMediaFiles))
+		for _, sm := range failedScrapeMediaFiles {
+			idArray = append(idArray, sm.ID)
+			collectPositiveUint(&mediaIDs, seenMedia, sm.MediaId)
+			collectPositiveUint(&seasonIDs, seenSeason, sm.MediaSeasonId)
+			collectPositiveUint(&episodeIDs, seenEpisode, sm.MediaEpisodeId)
 		}
-	}
-	err := db.Db.Where("id IN ?", idArray).Delete(&ScrapeMediaFile{}).Error
+		if len(idArray) == 0 {
+			return nil
+		}
+
+		for batch := range slices.Chunk(idArray, 500) {
+			if err := tx.Where("id IN ?", batch).Delete(&ScrapeMediaFile{}).Error; err != nil {
+				return err
+			}
+		}
+
+		_, _, _, err := DeleteUnreferencedScrapeMetadataTx(tx, mediaIDs, seasonIDs, episodeIDs)
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	// 删除所有 Media
-	if len(mediaIdArray) > 0 {
-		if err := db.Db.Where("id IN ?", mediaIdArray).Delete(&Media{}).Error; err != nil {
-			return err
-		}
-		// 删除所有 MediaSeason 和 MediaEpisode
-		if err := db.Db.Where("media_id IN ?", mediaIdArray).Delete(&MediaSeason{}).Error; err != nil {
-			return err
-		}
-		if err := db.Db.Where("media_id IN ?", mediaIdArray).Delete(&MediaEpisode{}).Error; err != nil {
-			return err
-		}
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("删除刮削记录成功")
 	}
-	helpers.AppLogger.Infof("删除刮削记录成功")
 	return nil
 }
 
 func RenameFailedScrapeRecords(ids []uint) error {
 	updateData := make(map[string]any, 0)
 	updateData["status"] = ScrapeMediaStatusScanned
-	updateData["failed_reason"] = ""
+	updateData["failure_reason"] = ""
 	err := db.Db.Model(&ScrapeMediaFile{}).Where("id IN ?", ids).Updates(updateData).Error
 	if err != nil {
 		return err

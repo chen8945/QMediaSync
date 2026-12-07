@@ -2,13 +2,7 @@ package backup
 
 import (
 	"archive/zip"
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"gorm.io/gorm"
@@ -33,7 +27,7 @@ func testSyncDurationBackupCompatibility(t *testing.T, setup func(*testing.T) *g
 			if err := conn.Where("1 = 1").Delete(&models.Migrator{}).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := conn.Create(&models.Migrator{VersionCode: models.MaxVersionCode}).Error; err != nil {
+			if err := conn.Create(&models.Migrator{SchemaVersion: models.MaxVersionCode}).Error; err != nil {
 				t.Fatal(err)
 			}
 			net, local, generation, total := int64(123), int64(0), int64(234), int64(345)
@@ -48,12 +42,20 @@ func testSyncDurationBackupCompatibility(t *testing.T, setup func(*testing.T) *g
 					"Sync.json":     "{\"id\":1,\"created_at\":100,\"finish_at\":101,\"status\":2}\n",
 				}, zip.Deflate)
 			} else {
-				dir := t.TempDir()
-				if err := writeLogicalBackup(conn, dir, nil); err != nil {
-					t.Fatal(err)
-				}
+				var dir string
 				if format == "logical71" {
-					removeSyncDurationBackupFields(t, dir, conn)
+					dir, _ = writeHistoricalV74LogicalDir(t, conn, 71, map[string][]map[string]any{
+						"syncs": {{
+							"id": int64(1), "created_at": int64(100), "finish_at": int64(101),
+							"status":        int64(models.SyncStatusCompleted),
+							"ledger_status": nil, "ledger_finished_at": nil, "scan_result": nil,
+						}},
+					})
+				} else {
+					dir = t.TempDir()
+					if err := writeLogicalBackup(conn, dir, nil); err != nil {
+						t.Fatal(err)
+					}
 				}
 				archive = filepath.Join(t.TempDir(), "sync.zip")
 				if err := helpers.ZipDir(dir, archive); err != nil {
@@ -78,46 +80,9 @@ func testSyncDurationBackupCompatibility(t *testing.T, setup func(*testing.T) *g
 				t.Fatalf("旧备份补造了毫秒精度：%+v", got)
 			}
 			var version models.Migrator
-			if err := conn.First(&version).Error; err != nil || version.VersionCode != models.MaxVersionCode {
+			if err := conn.First(&version).Error; err != nil || version.SchemaVersion != models.MaxVersionCode {
 				t.Fatalf("恢复版本未更新：%+v %v", version, err)
 			}
 		})
 	}
-}
-
-// 从当前导出独立移除 71 没有的列和数据，不使用生产兼容适配器构造夹具。
-func removeSyncDurationBackupFields(t *testing.T, dir string, conn *gorm.DB) {
-	t.Helper()
-	manifest, err := prepareLogicalBackup(dir, conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest.SchemaVersion = 71
-	fields := []string{"net_file_duration_ms", "local_file_duration_ms", "generation_duration_ms", "total_duration_ms"}
-	for i := range manifest.Tables {
-		table := &manifest.Tables[i]
-		var content bytes.Buffer
-		if err := readLogicalRows(dir, *table, func(row map[string]any) error {
-			if table.Name == "migrator" {
-				row["version_code"] = int64(71)
-			}
-			if table.Name == "syncs" {
-				for _, field := range fields {
-					delete(row, field)
-				}
-			}
-			return json.NewEncoder(&content).Encode(row)
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if table.Name == "syncs" {
-			table.Columns = slices.DeleteFunc(table.Columns, func(column logicalColumn) bool { return slices.Contains(fields, column.Name) })
-		}
-		if err := os.WriteFile(filepath.Join(dir, table.File), content.Bytes(), 0600); err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(content.Bytes())
-		table.SHA256 = hex.EncodeToString(sum[:])
-	}
-	writeCompatibilityManifest(t, dir, manifest)
 }

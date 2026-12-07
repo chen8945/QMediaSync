@@ -2,6 +2,7 @@ package models
 
 import (
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -17,14 +18,14 @@ func TestDownloadQueueRetriesAfterConfigReadError(t *testing.T) {
 			for _, product := range []MediaServerType{MediaServerEmby, MediaServerJellyfin} {
 				saveMediaDownloadConfig(t, product, "http://media.invalid", "key")
 			}
-			task := DbDownloadTask{Source: DownloadSource(kind + "_media"), SourceType: SourceType(kind + "_media"), MediaServerID: "original", EmbyItemId: mediaDownloadTestItem, Status: DownloadStatusFailed, Error: "earlier error"}
+			task := DbDownloadTask{Source: DownloadSource(kind + "_media"), SourceType: SourceType(kind + "_media"), MediaServerID: "original", MediaServerItemId: mediaDownloadTestItem, Status: DownloadStatusFailed, Error: "earlier error"}
 			if err := createDownloadTaskWithDB(db.Db, &task); err != nil {
 				t.Fatal(err)
 			}
 			var configReads atomic.Int32
 			const callback = "test:retry_config_read_error"
-			if err := db.Db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-				if tx.Statement.Table == mediaLibraryConfigTable(kind) && configReads.Add(1) == 2 {
+			if err := db.Db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+				if tx.Statement.Table == "media_server_configs" && slices.Contains(tx.Statement.Vars, any(kind)) && configReads.Add(1) == 2 {
 					tx.AddError(errors.New("temporary configuration query failure"))
 				}
 			}); err != nil {
@@ -62,8 +63,8 @@ func TestDownloadRetryPropagatesConfigReadError(t *testing.T) {
 	setupMediaDownloadTestDB(t)
 	wantErr := errors.New("temporary configuration query failure")
 	const callback = "test:retry_config_error_result"
-	if err := db.Db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-		if tx.Statement.Table == "jellyfin_config" {
+	if err := db.Db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "media_server_configs" && slices.Contains(tx.Statement.Vars, any(MediaServerJellyfin)) {
 			tx.AddError(wantErr)
 		}
 	}); err != nil {
@@ -84,15 +85,15 @@ func TestDownloadRetryKeepsUnconfiguredAndDisabledSourcesPaused(t *testing.T) {
 					config := saveMediaDownloadConfig(t, kind, "http://media.invalid", "key")
 					updates := map[string]any{"enabled": false}
 					if state == "incomplete" {
-						updates = map[string]any{string(kind) + "_api_key": ""}
+						updates = map[string]any{"api_key": ""}
 					}
-					if err := db.Db.Table(mediaLibraryConfigTable(kind)).Where("id = ?", config.ID).Updates(updates).Error; err != nil {
+					if err := db.Db.Table("media_server_configs").Where("id = ?", config.ID).Updates(updates).Error; err != nil {
 						t.Fatal(err)
 					}
 				}
 			}
 			for _, kind := range []MediaServerType{MediaServerEmby, MediaServerJellyfin} {
-				task := DbDownloadTask{Source: DownloadSource(kind + "_media"), SourceType: SourceType(kind + "_media"), MediaServerID: "original", EmbyItemId: mediaDownloadTestItem, Status: DownloadStatusFailed}
+				task := DbDownloadTask{Source: DownloadSource(kind + "_media"), SourceType: SourceType(kind + "_media"), MediaServerID: "original", MediaServerItemId: mediaDownloadTestItem, Status: DownloadStatusFailed}
 				if err := createDownloadTaskWithDB(db.Db, &task); err != nil {
 					t.Fatal(err)
 				}

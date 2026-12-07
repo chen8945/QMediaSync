@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"qmediasync/internal/baidupan"
+	"qmediasync/internal/database"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
@@ -136,8 +137,8 @@ func StartSyncCron() {
 	}
 	for _, syncPath := range syncPaths {
 		// 没开启定时任务，或已配置自定义 Cron 表达式的同步目录跳过
-		if syncPath.SettingStrm.Cron != "" {
-			helpers.AppLogger.Infof("同步目录 %d 已启用自定义定时任务，Cron 表达式：%s", syncPath.ID, syncPath.SettingStrm.Cron)
+		if syncPath.Cron != "" {
+			helpers.AppLogger.Infof("同步目录 %d 已启用自定义定时任务，Cron 表达式：%s", syncPath.ID, syncPath.Cron)
 			continue
 		}
 		// 将同步目录 ID 添加到处理队列，而不是直接执行
@@ -404,11 +405,44 @@ func syncCachedToken(account *models.Account, pending pendingToken) {
 	}
 }
 
-func startClearDownloadUploadTasks() {
-	helpers.AppLogger.Info("开始清除 7 天前的上传任务")
-	models.ClearExpireUploadTasks()
-	helpers.AppLogger.Info("开始清除 7 天前的下载任务")
-	models.ClearExpireDownloadTasks()
+var runScheduledDatabaseCleanup = func(ctx context.Context) (database.CleanupResult, error) {
+	return database.DefaultCleanupService.RunScheduled(ctx)
+}
+
+func runDailyDatabaseMaintenance(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if db.Db == nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("数据库未初始化，跳过本次每日数据库维护")
+		}
+		return
+	}
+	// 每天 4 点补齐数据库表结构，并检查 PostgreSQL 主键序列
+	if err := models.RepairDatabase(db.Db.WithContext(ctx)); err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("修复数据库失败：%v", err)
+		}
+		return
+	}
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("已补齐数据库结构并检查主键序列；传输去重修复可能取消重复的活跃任务")
+	}
+	if _, err := runScheduledDatabaseCleanup(ctx); err != nil {
+		if errors.Is(err, database.ErrCleanupInProgress) {
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Infof("[数据库清理] 已有清理或维护任务正在执行，跳过本次定时清理")
+			}
+			return
+		}
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("[数据库清理] 定时清理执行失败：%v", err)
+		}
+	}
 }
 
 var (
@@ -533,8 +567,8 @@ func markScrapeRollbackFailed(id uint, reason string) bool {
 	res := db.Db.Model(&models.ScrapeMediaFile{}).
 		Where("id = ? AND status = ?", id, models.ScrapeMediaStatusRollbacking).
 		Updates(map[string]any{
-			"status":        models.ScrapeMediaStatusRenameFailed,
-			"failed_reason": reason,
+			"status":         models.ScrapeMediaStatusRenameFailed,
+			"failure_reason": reason,
 		})
 	if res.Error != nil {
 		helpers.AppLogger.Errorf("更新刮削回滚失败状态失败（ID=%d）：%v", id, res.Error)
@@ -705,14 +739,11 @@ func InitCron() {
 	if db.IsMaintenance(db.Db) {
 		return
 	}
-	ensureGlobalCronContextLocked()
+	cronCtx := ensureGlobalCronContextLocked()
 	if GlobalCron != nil {
 		appendRetiredCronStopLocked(GlobalCron.Stop())
 	}
 	GlobalCron = cron.New()
-	GlobalCron.AddFunc("0 1 * * *", func() {
-		startClearDownloadUploadTasks()
-	})
 	strmCronPlan, strmCronEntry, strmCronExpression = GlobalCron, 0, ""
 	if err := updateStrmCronLocked(currentGlobalStrmCron()); err != nil && helpers.AppLogger != nil {
 		helpers.AppLogger.Warnf("初始化 STRM 全局定时同步失败：%v", err)
@@ -748,13 +779,7 @@ func InitCron() {
 		cleanup115PlaybackDirectories(context.Background())
 	})
 	GlobalCron.AddFunc("0 4 * * *", func() {
-		// 每天 4 点补齐数据库表结构，并检查 PostgreSQL 主键序列
-		err := models.RepairDatabase(db.Db)
-		if err != nil {
-			helpers.AppLogger.Errorf("修复数据库失败：%v", err)
-			return
-		}
-		helpers.AppLogger.Infof("已补齐数据库结构并检查主键序列；传输去重修复可能取消重复的活跃任务")
+		runDailyDatabaseMaintenance(cronCtx)
 	})
 
 	addBackupCron()

@@ -48,7 +48,7 @@ func TestWebhookCleanupExternalAccountConflictIsolated(t *testing.T) {
 					t.Fatal(err)
 				}
 				reason = "source_account_missing"
-			} else if err := db.Db.Model(&account).Update("user_id", "replacement-owner").Error; err != nil {
+			} else if err := db.Db.Model(&account).Update("provider_user_id", "replacement-owner").Error; err != nil {
 				t.Fatal(err)
 			}
 			logs := captureEmbySupplementLogs(t)
@@ -244,7 +244,7 @@ func TestWebhookCleanupExternalRetryIsolatesConfirmedAccountConflict(t *testing.
 			wantReason := "source_account_changed"
 			switch name {
 			case "account_changed":
-				if err := db.Db.Model(&account).Update("user_id", "replacement-owner").Error; err != nil {
+				if err := db.Db.Model(&account).Update("provider_user_id", "replacement-owner").Error; err != nil {
 					t.Fatal(err)
 				}
 			case "account_missing":

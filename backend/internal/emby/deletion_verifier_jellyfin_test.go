@@ -20,7 +20,7 @@ func TestJellyfinDeletionIgnoresOnlyFrozenOrphanParts(t *testing.T) {
 	for _, mode := range []string{"movie", "series", "cached", "primary alive", "claimed part", "shared source", "independent video", "version", "unfrozen main", "current movie", "changed path", "STRM alive", "missing root", "inventory failure", "primary query failure", "unmanaged"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newDeletionVerificationFixture(t)
-			if err := f.conn.AutoMigrate(&models.JellyfinConfig{}); err != nil {
+			if err := f.conn.AutoMigrate(&models.MediaServerConfig{}); err != nil {
 				t.Fatal(err)
 			}
 			part := embyclientrestgo.BaseItemDtoV2{Id: jellyfinPart, Type: "Video", Path: f.input.Owners[0].Item.Path, MediaSources: []embyclientrestgo.MediaSource{{ID: jellyfinPart, Type: "Default", Protocol: "Http", Path: "http://qms/stream?pickcode=original"}}}
@@ -86,12 +86,10 @@ func TestJellyfinDeletionIgnoresOnlyFrozenOrphanParts(t *testing.T) {
 				}
 			}))
 			t.Cleanup(server.Close)
-			config := models.EmbyConfig{MediaServerType: models.MediaServerJellyfin, Enabled: true, SyncEnabled: 1, EnableDeleteNetdisk: 1, EmbyUrl: server.URL, EmbyApiKey: "fixture"}
-			stored := models.JellyfinConfig(config)
-			if err := f.conn.Create(&stored).Error; err != nil {
+			config := models.MediaServerConfig{MediaServerType: models.MediaServerJellyfin, Enabled: true, SyncEnabled: true, DeleteNetdiskEnabled: true, ServerURL: server.URL, APIKey: "fixture"}
+			if err := f.conn.Create(&config).Error; err != nil {
 				t.Fatal(err)
 			}
-			config = models.EmbyConfig(stored)
 			f.input.MediaServerType = models.MediaServerJellyfin
 			f.input.ServerConfigKey = models.EmbyServerConfigIdentity(&config)
 			f.input.ItemID, f.input.ItemType = jellyfinVersionA, "Movie"

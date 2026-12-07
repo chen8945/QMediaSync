@@ -2,15 +2,9 @@ package backup
 
 import (
 	"archive/zip"
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -33,7 +27,7 @@ func seedPreloadCompatibilityDatabase(t *testing.T, conn *gorm.DB) {
 	if err := conn.Where("1 = 1").Delete(&models.Migrator{}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&models.Migrator{BaseModel: models.BaseModel{ID: 1}, VersionCode: models.MaxVersionCode}).Error; err != nil {
+	if err := conn.Create(&models.Migrator{BaseModel: models.BaseModel{ID: 1}, SchemaVersion: models.MaxVersionCode}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Create(&models.Settings{BaseModel: models.BaseModel{ID: 1}, StrmPreloadEnabled: 1, LocalProxy: 1, MultiPlaybackEnabled: 1, StrmBaseUrl: "http://source.invalid"}).Error; err != nil {
@@ -74,7 +68,7 @@ func testRestorePreloadSchemaCompatibility(t *testing.T, setup func(*testing.T) 
 					}, zip.Deflate)
 				}
 				target := 1 - want
-				if err := conn.Model(&models.Settings{}).Where("id = ?", 1).Updates(map[string]any{"strm_preload_enabled": target, "local_proxy": 0, "strm_base_url": "http://target.invalid"}).Error; err != nil {
+				if err := conn.Model(&models.Settings{}).Where("id = ?", 1).Updates(map[string]any{"strm_preload_enabled": target, "local_proxy_enabled": 0, "strm_base_url": "http://target.invalid"}).Error; err != nil {
 					t.Fatal(err)
 				}
 				failure := errors.New("test preload restore failure")
@@ -100,7 +94,7 @@ func testRestorePreloadSchemaCompatibility(t *testing.T, setup func(*testing.T) 
 					t.Fatalf("旧备份默认值 / 新备份往返不符：settings=%+v err=%v", stored, err)
 				}
 				var gotVersion models.Migrator
-				if err := conn.First(&gotVersion).Error; err != nil || gotVersion.VersionCode != models.MaxVersionCode {
+				if err := conn.First(&gotVersion).Error; err != nil || gotVersion.SchemaVersion != models.MaxVersionCode {
 					t.Fatalf("恢复版本不符：%+v %v", gotVersion, err)
 				}
 			})
@@ -108,42 +102,19 @@ func testRestorePreloadSchemaCompatibility(t *testing.T, setup func(*testing.T) 
 	}
 }
 
-// preloadCompatibilityBackupDirectory 独立生成旧 settings 清单及行，不调用生产兼容适配器。
+// preloadCompatibilityBackupDirectory 独立生成旧 settings 清单及行，覆盖 v67..v70 兼容路径。
 func preloadCompatibilityBackupDirectory(t *testing.T, conn *gorm.DB, version int) (string, *logicalManifest) {
 	t.Helper()
-	dir := t.TempDir()
-	if err := writeLogicalBackup(conn, dir, nil); err != nil {
-		t.Fatal(err)
-	}
-	manifest, err := prepareLogicalBackup(dir, conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest.SchemaVersion = version
-	for i := range manifest.Tables {
-		table := &manifest.Tables[i]
-		var content bytes.Buffer
-		if err := readLogicalRows(dir, *table, func(row map[string]any) error {
-			if table.Name == "migrator" {
-				row["version_code"] = int64(version)
-			} else if table.Name == "settings" && version < 70 {
-				delete(row, "strm_preload_enabled")
-			}
-			return json.NewEncoder(&content).Encode(row)
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if table.Name == "settings" && version < 70 {
-			table.Columns = slices.DeleteFunc(table.Columns, func(column logicalColumn) bool { return column.Name == "strm_preload_enabled" })
-		}
-		if err := os.WriteFile(filepath.Join(dir, table.File), content.Bytes(), 0600); err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(content.Bytes())
-		table.SHA256 = hex.EncodeToString(sum[:])
-	}
-	writeCompatibilityManifest(t, dir, manifest)
-	return dir, manifest
+	return writeHistoricalV74LogicalDir(t, conn, version, map[string][]map[string]any{
+		"settings": {{
+			"id":                     int64(1),
+			"strm_preload_enabled":   int64(1),
+			"local_proxy":            int64(1),
+			"multi_playback_enabled": int64(1),
+			"strm_base_url":          "http://source.invalid",
+			"exclude_name_regex":     "[]",
+		}},
+	})
 }
 
 func TestPreloadCompatibilityRejectsUnknownShapes(t *testing.T) {

@@ -26,7 +26,7 @@ func TestBuildTriggerPlanSkipsTerminalProcessedRecord(t *testing.T) {
 	oldSeenAt := clock.Now().Add(-time.Hour).Unix()
 	if err := db.Db.Create(&models.DirectoryUploadProcessedFile{
 		RuleId:            rule.ID,
-		SyncPathId:        rule.SyncPathId,
+		SyncPathId:        rule.SyncPathIDValue(),
 		AccountId:         rule.AccountId,
 		ScopeHash:         state.scopeHash,
 		SourceKey:         state.sourceKey,
@@ -84,7 +84,7 @@ func TestBuildTriggerPlanForceBypassesTerminalProcessedRecord(t *testing.T) {
 	state := buildProcessedSourceState(rule, "movie.mkv", info)
 	if err := db.Db.Create(&models.DirectoryUploadProcessedFile{
 		RuleId:            rule.ID,
-		SyncPathId:        rule.SyncPathId,
+		SyncPathId:        rule.SyncPathIDValue(),
 		AccountId:         rule.AccountId,
 		ScopeHash:         state.scopeHash,
 		SourceKey:         state.sourceKey,
@@ -127,7 +127,7 @@ func TestBuildTriggerPlanForceKeepsActiveUploadTaskDedup(t *testing.T) {
 	if err := db.Db.Create(&models.DbUploadTask{
 		Source:         models.UploadSourceDirectoryMonitor,
 		AccountId:      rule.AccountId,
-		SyncPathId:     rule.SyncPathId,
+		SyncPathId:     rule.SyncPathIDValue(),
 		SourceType:     models.SourceType115,
 		LocalFullPath:  filePath,
 		RemoteFullPath: "/remote/movie.mkv",
@@ -171,7 +171,7 @@ func TestHandleStableFileStopsWhenUploadTaskQueryFails(t *testing.T) {
 			queryAttempts := 0
 			const callback = "test:directory_upload_local_path_failure"
 			if err := db.Db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-				if tx.Statement.Table != "db_upload_tasks" {
+				if tx.Statement.Table != "upload_tasks" {
 					return
 				}
 				queryAttempts++

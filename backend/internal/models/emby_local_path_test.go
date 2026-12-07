@@ -16,7 +16,7 @@ func TestEmbySeasonPosterPathRepresentationsReachPlan(t *testing.T) {
 	for _, spelling := range []string{"native", "slash"} {
 		t.Run(spelling, func(t *testing.T) {
 			config, _, file := setupEmbySnapshotModelTest(t)
-			config.EnableDeleteNetdisk = 1
+			config.DeleteNetdiskEnabled = true
 			if err := db.Db.Save(config).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -30,7 +30,7 @@ func TestEmbySeasonPosterPathRepresentationsReachPlan(t *testing.T) {
 			}
 			seriesLocal := filepath.Join(root.GetFullLocalPath(), "Show")
 			seasonLocal := filepath.Join(seriesLocal, "Season 1")
-			file.Path, file.ParentId, file.FileName = "/movies/Show/Season 1", "season-root", "episode.mkv"
+			file.RemoteDirPath, file.ParentId, file.FileName = "/movies/Show/Season 1", "season-root", "episode.mkv"
 			file.LocalFilePath = filepath.Join(seasonLocal, "episode.strm")
 			if err := db.Db.Save(&file).Error; err != nil {
 				t.Fatal(err)
@@ -39,8 +39,8 @@ func TestEmbySeasonPosterPathRepresentationsReachPlan(t *testing.T) {
 			poster := file
 			poster.BaseModel = BaseModel{}
 			poster.FileId, poster.FileName, poster.ParentId = "poster", "season01-poster.jpg", "show-root"
-			poster.Path, poster.LocalFilePath = "/movies/Show", filepath.Join(seriesLocal, poster.FileName)
-			poster.PickCode, poster.IsVideo, poster.IsMeta = "poster-code", false, true
+			poster.RemoteDirPath, poster.LocalFilePath = "/movies/Show", filepath.Join(seriesLocal, poster.FileName)
+			poster.V115PickCode, poster.IsVideo, poster.IsMeta = "poster-code", false, true
 			if spelling == "slash" {
 				poster.LocalFilePath = filepath.ToSlash(poster.LocalFilePath)
 			}
@@ -126,13 +126,13 @@ func TestJellyfinManagedSTRMPathRepresentations(t *testing.T) {
 				if spelling == "slash" {
 					local = filepath.ToSlash(local)
 				}
-				file := SyncFile{SyncPathId: f.root.ID, SourceType: f.account.SourceType, AccountId: f.account.ID, FileId: "video-id", ParentId: "season-root", PickCode: "external", IsVideo: true, MTime: 1, Path: "movies/Show/Season 1", FileName: "episode.mkv", LocalFilePath: local}
+				file := SyncFile{SyncPathId: f.root.ID, SourceType: f.account.SourceType, AccountId: f.account.ID, FileId: "video-id", ParentId: "season-root", V115PickCode: "external", IsVideo: true, ModifiedAt: 1, RemoteDirPath: "movies/Show/Season 1", FileName: "episode.mkv", LocalFilePath: local}
 				if err := db.Db.Create(&file).Error; err != nil {
 					t.Fatal(err)
 				}
 				snapshot := f.snapshot
 				snapshot.Item.MediaServerType = MediaServerJellyfin
-				collector := EmbyDirectoryEvidenceCollector{pathConfig: &EmbyConfig{MediaServerType: MediaServerJellyfin}}
+				collector := EmbyDirectoryEvidenceCollector{pathConfig: &MediaServerConfig{MediaServerType: MediaServerJellyfin}}
 				switch route {
 				case "direct":
 					snapshot.Item.Path = f.local
@@ -159,7 +159,7 @@ func TestJellyfinManagedSTRMPathRepresentations(t *testing.T) {
 				snapshot.Item.PickCode, snapshot.Item.MediaSourcePath = "", snapshot.Item.Path
 				snapshot.Sources[0].Path, snapshot.Sources[0].PickCode = snapshot.Item.Path, ""
 				unresolved, err := collector.RecoverJellyfinSTRMSources(t.Context(), &snapshot)
-				if err != nil || unresolved || snapshot.Sources[0].Path != f.snapshot.Sources[0].Path || snapshot.Sources[0].PickCode != file.PickCode || snapshot.Item.MediaSourcePath != f.snapshot.Sources[0].Path {
+				if err != nil || unresolved || snapshot.Sources[0].Path != f.snapshot.Sources[0].Path || snapshot.Sources[0].PickCode != file.V115PickCode || snapshot.Item.MediaSourcePath != f.snapshot.Sources[0].Path {
 					t.Fatalf("STRM 来源恢复错误：%+v unresolved=%v err=%v", snapshot, unresolved, err)
 				}
 				snapshot.pathConfig = collector.pathConfig
@@ -182,7 +182,7 @@ func TestEmbySnapshotLocalPathDisambiguation(t *testing.T) {
 			if err := db.Db.Create(&otherRoot).Error; err != nil {
 				t.Fatal(err)
 			}
-			file := SyncFile{SyncPathId: f.root.ID, SourceType: f.account.SourceType, AccountId: f.account.ID, FileId: "video-id", ParentId: "season-root", PickCode: "external", IsVideo: true, MTime: 1, Path: "movies/Show/Season 1", FileName: "episode.mkv", LocalFilePath: filepath.ToSlash(f.local)}
+			file := SyncFile{SyncPathId: f.root.ID, SourceType: f.account.SourceType, AccountId: f.account.ID, FileId: "video-id", ParentId: "season-root", V115PickCode: "external", IsVideo: true, ModifiedAt: 1, RemoteDirPath: "movies/Show/Season 1", FileName: "episode.mkv", LocalFilePath: filepath.ToSlash(f.local)}
 			other := file
 			other.SyncPathId, other.LocalFilePath = otherRoot.ID, filepath.Join(otherRoot.GetFullLocalPath(), "Show", "Season 1", "episode.strm")
 			if mode == "ambiguous" {
@@ -193,7 +193,7 @@ func TestEmbySnapshotLocalPathDisambiguation(t *testing.T) {
 			}
 			snapshot := f.snapshot
 			snapshot.Item.Path = f.local
-			snapshot.pathConfig = &EmbyConfig{}
+			snapshot.pathConfig = &MediaServerConfig{}
 			switch mode {
 			case "mapping":
 				snapshot.Item.Path = "/emby/Show/Season 1/episode.strm"
@@ -226,7 +226,7 @@ func TestEmbySnapshotWindowsMixedSeparatorDisambiguation(t *testing.T) {
 	}
 	// 混合输入通过实际多根定位验证；存储仍只承诺原生和正斜杠两种表示。
 	f := setupEmbyAutoSTRMTest(t)
-	file := SyncFile{SyncPathId: f.root.ID, SourceType: f.account.SourceType, AccountId: f.account.ID, FileId: "video-id", PickCode: "external", IsVideo: true, MTime: 1, Path: "movies/Show/Season 1", FileName: "episode.mkv", LocalFilePath: filepath.ToSlash(f.local)}
+	file := SyncFile{SyncPathId: f.root.ID, SourceType: f.account.SourceType, AccountId: f.account.ID, FileId: "video-id", V115PickCode: "external", IsVideo: true, ModifiedAt: 1, RemoteDirPath: "movies/Show/Season 1", FileName: "episode.mkv", LocalFilePath: filepath.ToSlash(f.local)}
 	other := file
 	other.LocalFilePath = filepath.Join(f.root.GetFullLocalPath(), "other.strm")
 	if err := db.Db.Create(&[]*SyncFile{&file, &other}).Error; err != nil {

@@ -16,7 +16,7 @@ type User struct {
 	BaseModel
 	SingletonKey           uint8  `gorm:"uniqueIndex;not null;default:1" json:"-"`
 	Username               string `gorm:"unique;not null" json:"username"`
-	Password               string `gorm:"not null" json:"-"`
+	Password               string `gorm:"column:password_hash;not null" json:"-"`
 	TwoFactorEnabled       bool   `gorm:"default:false" json:"two_factor_enabled"` // 是否启用两步验证
 	TwoFactorSecret        string `gorm:"type:text" json:"-"`                      // 加密后的 TOTP 密钥
 	TwoFactorPendingSecret string `gorm:"type:text" json:"-"`                      // 启用确认前的加密 TOTP 密钥
@@ -142,7 +142,7 @@ func (user *User) ChangeUsernameAndPasswordAndRevokeSessions(username, newPasswo
 			helpers.AppLogger.Warnf("生成用户新密码失败：%v", err)
 			return false, err
 		}
-		updates["password"] = hash
+		updates["password_hash"] = hash
 	}
 	if err := db.Db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&User{}).Where("id = ?", user.ID).Updates(updates)
@@ -160,7 +160,7 @@ func (user *User) ChangeUsernameAndPasswordAndRevokeSessions(username, newPasswo
 		return false, err
 	}
 	user.Username = username
-	if password, ok := updates["password"].(string); ok {
+	if password, ok := updates["password_hash"].(string); ok {
 		user.Password = password
 	}
 	return true, nil
@@ -242,8 +242,8 @@ func (user *User) ensurePasswordHashCost(password string) {
 		return
 	}
 	result := db.Db.Model(&User{}).
-		Where("id = ? AND password = ?", user.ID, user.Password).
-		Update("password", nextHash)
+		Where("id = ? AND password_hash = ?", user.ID, user.Password).
+		Update("password_hash", nextHash)
 	if result.Error != nil {
 		if helpers.AppLogger != nil {
 			helpers.AppLogger.Warnf("保存升级后的用户密码哈希失败：%v", result.Error)

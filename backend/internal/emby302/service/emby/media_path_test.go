@@ -209,9 +209,8 @@ func TestMediaResponsePathsPreserveLiveItems(t *testing.T) {
 }
 
 func TestItemDetailPreservesSourceThroughPlaybackInfoAndPreload(t *testing.T) {
-	oldCache := db.Cache
-	db.Cache = db.CacheGlobal{CacheInstance: freecache.NewCache(1 << 20)}
-	t.Cleanup(func() { db.Cache = oldCache })
+	prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1<<20), 1<<20)
+	t.Cleanup(func() { db.Cache.SwapInstance(prevCache, prevSize) })
 	const sourcePath = "/api/v1/plugin/P115StrmHelper/redirect_url?pickcode=opaque&file_name=%E7%94%B5%E5%BD%B1%2001%26%2B.mkv&x=2&x=1"
 	const ua = "Player/1.0"
 	var sourceCalls, cdnCalls, playbackInfoCalls atomic.Int32

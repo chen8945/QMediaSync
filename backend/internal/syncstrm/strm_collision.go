@@ -332,7 +332,7 @@ func query115StrmTargetConflicts(ctx context.Context, syncer *SyncStrm, file *Sy
 	if fileID := file.GetFileId(); fileID != "" {
 		query = query.Where("file_id <> ?", fileID)
 	} else if file.PickCode != "" {
-		query = query.Where("pick_code <> ?", file.PickCode)
+		query = query.Where("v115_pick_code <> ?", file.PickCode)
 	}
 	var previous []models.SyncFile
 	if err := query.Select("file_id", "parent_id", "file_name").Order("file_id ASC").Find(&previous).Error; err != nil {

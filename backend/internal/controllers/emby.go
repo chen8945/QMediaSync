@@ -32,7 +32,7 @@ func mediaLibraryWebhook(ctx *gin.Context, kind models.MediaServerType) {
 		ctx.JSON(http.StatusServiceUnavailable, gin.H{"message": "Webhook 配置读取失败"})
 		return
 	}
-	if config.EnableAuth == 1 {
+	if config.WebhookAuthEnabled {
 		apiKey := apiKeyFromRequest(ctx)
 		if apiKey == "" {
 			ctx.JSON(http.StatusUnauthorized, gin.H{"message": "缺少 API Key"})
@@ -74,7 +74,7 @@ func mediaLibraryWebhook(ctx *gin.Context, kind models.MediaServerType) {
 		ctx.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 		return
 	}
-	if config.EmbyUrl == "" || config.EmbyApiKey == "" {
+	if config.ServerURL == "" || config.APIKey == "" {
 		if managed {
 			ctx.JSON(http.StatusServiceUnavailable, gin.H{"message": "Webhook 配置不完整"})
 		} else {
@@ -96,7 +96,7 @@ func mediaLibraryWebhook(ctx *gin.Context, kind models.MediaServerType) {
 		event = notificationEventWithHistory(event, record)
 		// 同步 Emby 条目到本地与两端联动删除均由持久 worker 核验执行。
 	}
-	if event.Event != "" && (config.EnableMediaNotification == 1 || event.Event == "library.new" && config.EnableExtractMediaInfo == 1) {
+	if event.Event != "" && (config.MediaNotificationEnabled || event.Event == "library.new" && config.ExtractMediaInfoEnabled) {
 		queueMediaWebhook(func(parent context.Context) {
 			processMediaWebhook(parent, config, event, envelope, playback, receivedAt)
 		})
@@ -104,7 +104,7 @@ func mediaLibraryWebhook(ctx *gin.Context, kind models.MediaServerType) {
 	ctx.JSON(http.StatusOK, gin.H{"message": "webhook"})
 }
 
-func processMediaWebhook(parent context.Context, config *models.EmbyConfig, event EmbyEvent, envelope models.EmbyWebhookEnvelope, playback models.EmbyPlaybackWebhook, receivedAt time.Time) {
+func processMediaWebhook(parent context.Context, config *models.MediaServerConfig, event EmbyEvent, envelope models.EmbyWebhookEnvelope, playback models.EmbyPlaybackWebhook, receivedAt time.Time) {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	n := newMediaNotifier(config)
@@ -128,12 +128,12 @@ func processMediaWebhook(parent context.Context, config *models.EmbyConfig, even
 	fallback := parseEmbyNotificationTime(event.Date, receivedAt)
 	switch event.Event {
 	case "library.new":
-		if ctx.Err() == nil && current.EnableExtractMediaInfo == 1 && serverID != "" && (event.Item.Type == "Movie" || event.Item.Type == "Episode") {
+		if ctx.Err() == nil && current.ExtractMediaInfoEnabled && serverID != "" && (event.Item.Type == "Movie" || event.Item.Type == "Episode") {
 			if err := models.AddDownloadTaskFromMediaLibrary(config, serverID, event.Item.ID, event.Item.Name); err != nil && !errors.Is(err, models.ErrActiveDownloadTaskExists) {
 				helpers.AppLogger.Errorf("触发媒体信息提取失败：%v", err)
 			}
 		}
-		if config.EnableMediaNotification == 1 {
+		if config.MediaNotificationEnabled {
 			if event.Item.Type == "Episode" {
 				if event.Item.SeriesId == "" {
 					if detail := n.detail(ctx, event.Item.ID); detail != nil {
@@ -149,7 +149,7 @@ func processMediaWebhook(parent context.Context, config *models.EmbyConfig, even
 		}
 
 	case "library.deleted":
-		if config.EnableMediaNotification != 1 {
+		if !config.MediaNotificationEnabled {
 			return
 		}
 		if event.Item.Type == "Episode" && event.Item.SeriesId != "" {

@@ -13,11 +13,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
@@ -77,9 +77,9 @@ func TestWebhookEpisodePart1DeletionAndRemainingPartReindex(t *testing.T) {
 		}
 		file := models.SyncFile{
 			SourceType: models.SourceType115, AccountId: account.ID, SyncPathId: root.ID,
-			FileId: spec.id, ParentId: root.BaseCid, PickCode: spec.code, FileName: spec.name,
-			Path: root.RemotePath, LocalFilePath: filepath.Join(root.GetFullLocalPath(), localName),
-			FileSize: 123, Sha1: "fixture-sha-" + spec.id, MTime: 456,
+			FileId: spec.id, ParentId: root.BaseCid, V115PickCode: spec.code, FileName: spec.name,
+			RemoteDirPath: root.RemotePath, LocalFilePath: filepath.Join(root.GetFullLocalPath(), localName),
+			FileSize: 123, ContentSHA1: "fixture-sha-" + spec.id, ModifiedAt: 456,
 			IsVideo: spec.code != "", IsMeta: spec.code == "",
 		}
 		if err := conn.Create(&file).Error; err != nil {
@@ -90,8 +90,8 @@ func TestWebhookEpisodePart1DeletionAndRemainingPartReindex(t *testing.T) {
 		}
 		files[spec.id] = file
 		provider.files[spec.id] = models.EmbyRemoteFile{
-			FileID: file.FileId, ParentID: file.ParentId, FileName: file.FileName, Path: file.Path,
-			PickCode: file.PickCode, SHA1: file.Sha1, FileSize: file.FileSize, MTime: file.MTime,
+			FileID: file.FileId, ParentID: file.ParentId, FileName: file.FileName, Path: file.RemoteDirPath,
+			PickCode: file.V115PickCode, SHA1: file.ContentSHA1, FileSize: file.FileSize, MTime: file.ModifiedAt,
 		}
 	}
 	item := func(id, kind, code string) embyclientrestgo.BaseItemDtoV2 {
@@ -138,7 +138,7 @@ func TestWebhookEpisodePart1DeletionAndRemainingPartReindex(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	config := models.EmbyConfig{MediaServerType: models.MediaServerEmby, EmbyUrl: server.URL, EmbyApiKey: "fixture", SyncEnabled: 1, Enabled: true, SyncAllLibraries: 1, EnableDeleteNetdisk: 1}
+	config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: server.URL, APIKey: "fixture", SyncEnabled: true, Enabled: true, SyncAllLibraries: true, DeleteNetdiskEnabled: true}
 	if err := conn.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}

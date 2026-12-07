@@ -3,6 +3,7 @@ package models
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -20,13 +21,14 @@ func SyncFileLocalPathFoldSQL(dbConn *gorm.DB) string {
 }
 
 const (
-	syncFileSiblingPathIndexName       = "idx_sync_files_sibling_path"
-	syncFileIdentityIndexName          = "idx_sync_files_identity"
-	syncFileNameIndexName              = "idx_sync_files_file_name"
-	syncFileSidecarLookupIndexName     = "idx_sync_files_sidecar_lookup"
-	syncFileDirectoryNameIndexName     = "idx_sync_files_directory_name"
-	syncFileDirectoryPickCodeIndexName = "idx_sync_files_directory_pick_code"
-	syncFileLocalPathFoldIndexName     = "idx_sync_files_local_path_fold"
+	syncFileSiblingPathIndexName           = "idx_sync_files_sibling_path"
+	syncFileIdentityIndexName              = "idx_sync_files_identity"
+	syncFileNameIndexName                  = "idx_sync_files_file_name"
+	syncFileSidecarLookupIndexName         = "idx_sync_files_sidecar_lookup"
+	syncFileDirectoryNameIndexName         = "idx_sync_files_directory_name"
+	syncFileDirectoryPickCodeIndexName     = "idx_sync_files_directory_pick_code"
+	syncFileDirectoryRemoteObjectIndexName = "idx_sync_files_directory_remote_object_id"
+	syncFileLocalPathFoldIndexName         = "idx_sync_files_local_path_fold"
 )
 
 // EnsureSyncFileLookupIndexes 为同步文件、同目录和完整名称查询补齐索引，不修改已有记录。
@@ -34,10 +36,14 @@ func EnsureSyncFileLookupIndexes(dbConn *gorm.DB) error {
 	if !dbConn.Migrator().HasTable(&SyncFile{}) {
 		return nil
 	}
-	query := "CREATE INDEX IF NOT EXISTS " + syncFileSiblingPathIndexName + " ON sync_files (sync_path_id, path)"
+	query := "CREATE INDEX IF NOT EXISTS " + syncFileSiblingPathIndexName + " ON sync_files (sync_path_id, remote_dir_path)"
 	if dbConn.Dialector.Name() == "postgres" {
 		// HASH 支持路径相等查询，不受 B-tree 单项长度限制。
-		query = "CREATE INDEX IF NOT EXISTS " + syncFileSiblingPathIndexName + " ON sync_files USING HASH (path)"
+		query = "CREATE INDEX IF NOT EXISTS " + syncFileSiblingPathIndexName + " ON sync_files USING HASH (remote_dir_path)"
+	} else if dbConn.Dialector.Name() == "sqlite" {
+		if err := ensureSQLiteIndexColumns(dbConn, syncFileSiblingPathIndexName, []string{"sync_path_id", "remote_dir_path"}); err != nil {
+			return err
+		}
 	}
 	if err := dbConn.Exec(query).Error; err != nil {
 		return err
@@ -124,17 +130,52 @@ func ensureSyncFileWindowsPathIndexPostgres(dbConn *gorm.DB) error {
 	})
 }
 
+func ensureSQLiteIndexColumns(dbConn *gorm.DB, indexName string, wantColumns []string) error {
+	var currentColumns []string
+	if err := dbConn.Raw("SELECT name FROM pragma_index_info(?) ORDER BY seqno", indexName).Scan(&currentColumns).Error; err != nil {
+		return err
+	}
+	if len(currentColumns) > 0 && !slices.Equal(currentColumns, wantColumns) {
+		return dbConn.Migrator().DropIndex(&SyncFile{}, indexName)
+	}
+	return nil
+}
+
 // EnsureEmbySyncFileLookupIndexes 补齐 SQLite 的 Emby 旁车及目录定位索引。
 func EnsureEmbySyncFileLookupIndexes(dbConn *gorm.DB) error {
 	if dbConn.Dialector.Name() != "sqlite" || !dbConn.Migrator().HasTable(&SyncFile{}) {
 		return nil
 	}
-	for _, statement := range []string{
-		"CREATE INDEX IF NOT EXISTS " + syncFileSidecarLookupIndexName + " ON sync_files (source_type, account_id, path, is_meta, is_video)",
-		"CREATE INDEX IF NOT EXISTS " + syncFileDirectoryNameIndexName + " ON sync_files (sync_path_id, path, file_name)",
-		"CREATE INDEX IF NOT EXISTS " + syncFileDirectoryPickCodeIndexName + " ON sync_files (sync_path_id, pick_code)",
+	for _, spec := range []struct {
+		name      string
+		columns   []string
+		statement string
+	}{
+		{
+			name:      syncFileSidecarLookupIndexName,
+			columns:   []string{"source_type", "account_id", "remote_dir_path", "is_meta", "is_video"},
+			statement: "CREATE INDEX IF NOT EXISTS " + syncFileSidecarLookupIndexName + " ON sync_files (source_type, account_id, remote_dir_path, is_meta, is_video)",
+		},
+		{
+			name:      syncFileDirectoryNameIndexName,
+			columns:   []string{"sync_path_id", "file_name"},
+			statement: "CREATE INDEX IF NOT EXISTS " + syncFileDirectoryNameIndexName + " ON sync_files (sync_path_id, file_name)",
+		},
+		{
+			name:      syncFileDirectoryPickCodeIndexName,
+			columns:   []string{"sync_path_id", "v115_pick_code"},
+			statement: "CREATE INDEX IF NOT EXISTS " + syncFileDirectoryPickCodeIndexName + " ON sync_files (sync_path_id, v115_pick_code)",
+		},
+		{
+			name:      syncFileDirectoryRemoteObjectIndexName,
+			columns:   []string{"sync_path_id", "remote_object_id"},
+			statement: "CREATE INDEX IF NOT EXISTS " + syncFileDirectoryRemoteObjectIndexName + " ON sync_files (sync_path_id, remote_object_id)",
+		},
 	} {
-		if err := dbConn.Exec(statement).Error; err != nil {
+		if err := ensureSQLiteIndexColumns(dbConn, spec.name, spec.columns); err != nil {
+			return err
+		}
+		if err := dbConn.Exec(spec.statement).Error; err != nil {
 			return err
 		}
 	}

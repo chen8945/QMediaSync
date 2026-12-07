@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
 	"qmediasync/internal/testfs"
@@ -28,7 +28,7 @@ type deletionVerificationFixture struct {
 	conn           *gorm.DB
 	input          models.EmbyDeletionInput
 	target         models.EmbyDeletionTarget
-	config         models.EmbyConfig
+	config         models.MediaServerConfig
 	clock          atomic.Int64
 	pages          atomic.Int64
 	parts          atomic.Int64
@@ -47,7 +47,7 @@ func TestJellyfinLiveInventoryRecoversManagedSTRMAndProtectsDirectory(t *testing
 		t.Run(mode, func(t *testing.T) {
 			nativeFixed := mode == "http"
 			f := newDeletionVerificationFixture(t)
-			if err := f.conn.AutoMigrate(&models.JellyfinConfig{}, &models.Account{}, &models.SyncPath{}, &models.Settings{}); err != nil {
+			if err := f.conn.AutoMigrate(&models.MediaServerConfig{}, &models.Account{}, &models.SyncPath{}, &models.Settings{}); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.conn.Create(&models.Settings{SettingStrm: models.SettingStrm{StrmBaseUrl: "https://qms.test"}}).Error; err != nil {
@@ -71,7 +71,7 @@ func TestJellyfinLiveInventoryRecoversManagedSTRMAndProtectsDirectory(t *testing
 					t.Fatal(err)
 				}
 			}
-			file := models.SyncFile{SyncPathId: root.ID, AccountId: account.ID, SourceType: account.SourceType, FileId: "original-file", ParentId: "movie-dir", Path: "/cloud/Movie", FileName: "original.mkv", PickCode: "original", LocalFilePath: otherSTRM, IsVideo: true}
+			file := models.SyncFile{SyncPathId: root.ID, AccountId: account.ID, SourceType: account.SourceType, FileId: "original-file", ParentId: "movie-dir", RemoteDirPath: "/cloud/Movie", FileName: "original.mkv", V115PickCode: "original", LocalFilePath: otherSTRM, IsVideo: true}
 			if err := f.conn.Create(&file).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -126,18 +126,16 @@ func TestJellyfinLiveInventoryRecoversManagedSTRMAndProtectsDirectory(t *testing
 				t.Fatalf("detail fallbacks=%d", details.Load())
 			}
 			scope := models.EmbyDirectoryScope{LocalPath: testfs.LocalPath("/media/Movie"), Root: models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: account.ID, Path: "/cloud", FileName: "Movie"}}
-			provider := &webhookTestProvider{files: map[string]models.EmbyRemoteFile{file.FileId: {FileID: file.FileId, Path: file.Path, FileName: file.FileName, PickCode: file.PickCode}}}
+			provider := &webhookTestProvider{files: map[string]models.EmbyRemoteFile{file.FileId: {FileID: file.FileId, Path: file.RemoteDirPath, FileName: file.FileName, PickCode: file.V115PickCode}}}
 			ctx := models.WithEmbyDirectoryProvider(t.Context(), provider)
 			wantReason := "存活来源仍使用待删除目录中的文件"
 			if err := verifyEmbyDirectoryLiveItems(ctx, scope, snapshots); err == nil || !strings.Contains(err.Error(), wantReason) {
 				t.Fatalf("new hidden GUID at another STRM path did not protect shared cloud file: %v", err)
 			}
-			config := models.EmbyConfig{MediaServerType: models.MediaServerJellyfin, EmbyUrl: server.URL, EmbyApiKey: "fixture", Enabled: true, SyncEnabled: 1, EnableDeleteNetdisk: 1}
-			stored := models.JellyfinConfig(config)
-			if err := f.conn.Create(&stored).Error; err != nil {
+			config := models.MediaServerConfig{MediaServerType: models.MediaServerJellyfin, ServerURL: server.URL, APIKey: "fixture", Enabled: true, SyncEnabled: true, DeleteNetdiskEnabled: true}
+			if err := f.conn.Create(&config).Error; err != nil {
 				t.Fatal(err)
 			}
-			config = models.EmbyConfig(stored)
 			f.input.MediaServerType = models.MediaServerJellyfin
 			f.input.ServerConfigKey = models.EmbyServerConfigIdentity(&config)
 			f.input.ItemID = jellyfinVersionB
@@ -169,7 +167,7 @@ func newDeletionVerificationFixture(t *testing.T) *deletionVerificationFixture {
 	sqlDB.SetMaxOpenConns(1)
 	db.Db = conn
 	t.Cleanup(func() { db.Db = previous; _ = sqlDB.Close() })
-	if err := conn.AutoMigrate(&models.EmbyConfig{}, &models.EmbyIndexState{}, &models.EmbyItemEvidence{}, &models.SyncFile{}); err != nil {
+	if err := conn.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyIndexState{}, &models.EmbyItemEvidence{}, &models.SyncFile{}); err != nil {
 		t.Fatal(err)
 	}
 	f := &deletionVerificationFixture{conn: conn}
@@ -227,7 +225,7 @@ func newDeletionVerificationFixture(t *testing.T) *deletionVerificationFixture {
 		}
 	}))
 	t.Cleanup(server.Close)
-	f.config = models.EmbyConfig{MediaServerType: models.MediaServerEmby, EmbyUrl: server.URL, EmbyApiKey: "fixture", SyncEnabled: 1, Enabled: true, EnableDeleteNetdisk: 1}
+	f.config = models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: server.URL, APIKey: "fixture", SyncEnabled: true, Enabled: true, DeleteNetdiskEnabled: true}
 	if err := conn.Create(&f.config).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -376,11 +374,11 @@ func TestEmbyDeletionVerificationKeepsLocalFinalGuards(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "configuration":
-				if err := f.conn.Model(&models.EmbyConfig{}).Where("id = ?", f.config.ID).Update("emby_api_key", "changed").Error; err != nil {
+				if err := f.conn.Model(&models.MediaServerConfig{}).Where("id = ?", f.config.ID).Update("api_key", "changed").Error; err != nil {
 					t.Fatal(err)
 				}
 			case "disabled":
-				if err := f.conn.Model(&models.EmbyConfig{}).Where("id = ?", f.config.ID).Update("enable_delete_netdisk", 0).Error; err != nil {
+				if err := f.conn.Model(&models.MediaServerConfig{}).Where("id = ?", f.config.ID).Update("delete_netdisk_enabled", false).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -415,7 +413,7 @@ func TestEmbyDirectoryLiveRetentionChecksPhysicalAndSourceScope(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			f := newDeletionVerificationFixture(t)
 			if test.remote != "" {
-				if err := f.conn.Create(&models.SyncFile{SourceType: models.SourceType115, AccountId: test.account, Path: test.remote, FileName: "live.mkv", PickCode: "live"}).Error; err != nil {
+				if err := f.conn.Create(&models.SyncFile{SourceType: models.SourceType115, AccountId: test.account, RemoteDirPath: test.remote, FileName: "live.mkv", V115PickCode: "live"}).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -470,7 +468,7 @@ func TestEmbyDeletionVerificationObservedRevivalInvalidatesFullScan(t *testing.T
 func TestEmbyDirectoryLiveRetentionUsesCompletePartsAndReusesSourceMap(t *testing.T) {
 	f := newDeletionVerificationFixture(t)
 	for _, code := range []string{"other", "other-part"} {
-		if err := f.conn.Create(&models.SyncFile{SourceType: models.SourceType115, AccountId: 1, Path: "/cloud/Other", FileName: code + ".mkv", PickCode: code}).Error; err != nil {
+		if err := f.conn.Create(&models.SyncFile{SourceType: models.SourceType115, AccountId: 1, RemoteDirPath: "/cloud/Other", FileName: code + ".mkv", V115PickCode: code}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -496,7 +494,7 @@ func TestEmbyDirectoryLiveRetentionUsesCompletePartsAndReusesSourceMap(t *testin
 		t.Fatalf("same-attempt source map was reread: %d", ledgerQueries.Load())
 	}
 	// 持锁期间不改账本；新一次执行必须重新读取，以保护移到目录内的分段来源。
-	if err := f.conn.Model(&models.SyncFile{}).Where("pick_code = ?", "other-part").Update("path", "/cloud/Movie").Error; err != nil {
+	if err := f.conn.Model(&models.SyncFile{}).Where("v115_pick_code = ?", "other-part").Update("remote_dir_path", "/cloud/Movie").Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := verifyEmbyDeletion(f.attempt(t.Context()), f.input, f.target); err == nil {
@@ -616,7 +614,7 @@ func TestEmbyDirectoryLiveRetentionRejectsUnresolvedSourcesDespiteBindings(t *te
 				}
 			}
 			if test.contradiction {
-				if err := f.conn.Create(&models.SyncFile{SourceType: models.SourceType115, AccountId: 1, Path: "/cloud/Show", FileName: "live.mkv", PickCode: test.code}).Error; err != nil {
+				if err := f.conn.Create(&models.SyncFile{SourceType: models.SourceType115, AccountId: 1, RemoteDirPath: "/cloud/Show", FileName: "live.mkv", V115PickCode: test.code}).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -636,7 +634,7 @@ func TestEmbyDirectoryLiveRetentionRejectsUnresolvedSourcesDespiteBindings(t *te
 func TestEmbyDirectoryLiveRetentionReusesAndExpiresSourceLedger(t *testing.T) {
 	f := newDeletionVerificationFixture(t)
 	for _, code := range []string{"other", "other-part"} {
-		if err := f.conn.Create(&models.SyncFile{SourceType: models.SourceType115, AccountId: 1, Path: "/cloud/Other", FileName: code + ".mkv", PickCode: code}).Error; err != nil {
+		if err := f.conn.Create(&models.SyncFile{SourceType: models.SourceType115, AccountId: 1, RemoteDirPath: "/cloud/Other", FileName: code + ".mkv", V115PickCode: code}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -658,7 +656,7 @@ func TestEmbyDirectoryLiveRetentionReusesAndExpiresSourceLedger(t *testing.T) {
 	if queries.Load() != 1 || f.pages.Load() != 2 || f.parts.Load() != 1 {
 		t.Fatalf("ledger=%d pages=%d parts=%d", queries.Load(), f.pages.Load(), f.parts.Load())
 	}
-	if err := f.conn.Where("pick_code = ?", "other-part").Delete(&models.SyncFile{}).Error; err != nil {
+	if err := f.conn.Where("v115_pick_code = ?", "other-part").Delete(&models.SyncFile{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	f.clock.Add(int64(embyDeletionVerificationWindow))

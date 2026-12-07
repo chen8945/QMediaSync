@@ -160,7 +160,7 @@ func testGenerationSkippedRefreshRecovery(t *testing.T, account *models.Account,
 	if task.Status != models.StrmGenerationStatusFinalizing || task.SkipReason == "" || task.RetryCount != 1 {
 		t.Fatalf("retry %+v", task)
 	}
-	if err := db.Db.Model(task).Update("last_retry_time", 0).Error; err != nil {
+	if err := db.Db.Model(task).Update("last_retried_at", 0).Error; err != nil {
 		t.Fatal(err)
 	}
 	service = newTestGenerationService(t, sp, account)
@@ -195,7 +195,7 @@ func TestGenerationSkippedDirectoryRechecksNextBatch(t *testing.T) {
 		return s, err
 	}
 	// 新候选先被排除，旧候选仍应入队；被排除的新候选也保留跳过结果。
-	if err := db.Db.Model(sp).Update("exclude_name", `["episode.mp4"]`).Error; err != nil {
+	if err := db.Db.Model(sp).Update("exclude_names_json", `["episode.mp4"]`).Error; err != nil {
 		t.Fatal(err)
 	}
 	parent := &models.StrmGenerationTask{Source: models.StrmGenerationSourceWebhook, TaskType: models.StrmGenerationTaskTypeDirectoryScan, SyncPathId: sp.ID, AccountId: account.ID, Status: models.StrmGenerationStatusPending, DirectoryId: "root", DirectoryPath: "/remote"}
@@ -212,7 +212,7 @@ func TestGenerationSkippedDirectoryRechecksNextBatch(t *testing.T) {
 		t.Fatalf("total %+v", parent)
 	}
 	// 展开后改变规则，下一批必须按新规则跳过两项。
-	if err := db.Db.Model(sp).Update("min_video_size", 1).Error; err != nil {
+	if err := db.Db.Model(sp).Update("min_video_size_mb", 1).Error; err != nil {
 		t.Fatal(err)
 	}
 	if n, err := ProcessPendingStrmGenerationTasks(context.Background(), service, 5); n != 2 || err != nil {

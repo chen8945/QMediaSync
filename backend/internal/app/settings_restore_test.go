@@ -17,19 +17,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+	"golang.org/x/net/websocket"
+	"gorm.io/gorm"
+
 	"qmediasync/internal/backup"
 	"qmediasync/internal/controllers"
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/emby302"
 	"qmediasync/internal/emby302/config"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
-
-	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
-	"golang.org/x/net/websocket"
-	"gorm.io/gorm"
 )
 
 func TestRestoreDoesNotWaitForEmbyWebSocket(t *testing.T) {
@@ -252,7 +252,7 @@ func TestRestoreWaitsForCommittedSettingsAfterBrowserCancellation(t *testing.T) 
 	}
 	models.SetThreadSettingsApplyHook(func(models.SettingThreadAndRapidWait) error { return apply(context.Background()) })
 	defer models.SetThreadSettingsApplyHook(nil)
-	controller := controllers.NewMediaLibraryConfigController(func(ctx context.Context, _ *models.EmbyConfig) error { return apply(ctx) })
+	controller := controllers.NewMediaLibraryConfigController(func(ctx context.Context, _ *models.MediaServerConfig) error { return apply(ctx) })
 	router := gin.New()
 	router.Use(controllers.RestoreMaintenanceMiddleware())
 	router.POST("/settings/threads", controllers.UpdateThreads)

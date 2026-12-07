@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 )
 
 func TestNewRequestStatWriterUsesConfiguredQueueCapacity(t *testing.T) {
@@ -107,7 +107,7 @@ func TestRequestStatWriterPersistsStats(t *testing.T) {
 	writer.Close()
 
 	var stats []RequestStat
-	if err := db.Db.Order("request_time ASC").Find(&stats).Error; err != nil {
+	if err := db.Db.Order("requested_at ASC").Find(&stats).Error; err != nil {
 		t.Fatalf("读取批量写入的请求统计失败: %v", err)
 	}
 	if len(stats) != 2 {

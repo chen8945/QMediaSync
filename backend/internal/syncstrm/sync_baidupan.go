@@ -149,7 +149,7 @@ func (s *SyncStrm) LoadSyncFileToCache(observed map[string]struct{}, observedDir
 			if err := s.Context.Err(); err != nil {
 				return err
 			}
-			if newPath, seen := observedDirs[item.PickCode]; seen && item.FileType == v115open.TypeDir &&
+			if newPath, seen := observedDirs[item.RemoteObjectId]; seen && item.FileType == v115open.TypeDir &&
 				normalizedScanPath(item.FileId) != normalizedScanPath(newPath) {
 				// 目录的新路径不能证明未返回后代的新路径；保留旧后代，等待原定全量。
 				err := fmt.Errorf("百度网盘目录已移动：%s => %s，增量列表不能确认全部后代", item.FileId, newPath)
@@ -157,17 +157,17 @@ func (s *SyncStrm) LoadSyncFileToCache(observed map[string]struct{}, observedDir
 				s.recordScanFailure(newPath, err)
 			}
 			_, seenPath := observed["path:"+item.FileId]
-			_, seenID := observed["id:"+item.PickCode]
-			if seenPath || (item.PickCode != "" && item.PickCode != "0" && seenID) {
+			_, seenID := observed["id:"+item.RemoteObjectId]
+			if seenPath || (item.RemoteObjectId != "" && item.RemoteObjectId != "0" && seenID) {
 				continue
 			}
 			if _, err := s.memSyncCache.GetByFileId(item.FileId); err == nil {
 				continue
 			}
 			syncFile := &SyncFileCache{
-				ParentId: item.ParentId, FileId: item.FileId, PickCode: item.PickCode,
-				Path: item.Path, FileName: item.FileName, FileType: item.FileType,
-				FileSize: item.FileSize, MTime: item.MTime, Sha1: item.Sha1,
+				ParentId: item.ParentId, FileId: item.FileId, PickCode: item.RemoteObjectId,
+				Path: item.RemoteDirPath, FileName: item.FileName, FileType: item.FileType,
+				FileSize: item.FileSize, MTime: item.ModifiedAt, Sha1: item.ContentMD5,
 				SourceType: item.SourceType,
 			}
 			// 普通文件由 ValidFile 检查；旧记录的名称带路径时仍检查完整路径。

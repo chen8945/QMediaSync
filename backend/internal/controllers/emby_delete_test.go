@@ -20,20 +20,20 @@ import (
 
 func setupEmbyReceiptController(t *testing.T, enabled bool) (*gorm.DB, *gin.Engine) {
 	t.Helper()
-	conn := setupControllerTestDB(t, &models.EmbyConfig{}, &models.EmbyIndexState{}, &models.EmbyItemState{},
+	conn := setupControllerTestDB(t, &models.MediaServerConfig{}, &models.EmbyIndexState{}, &models.EmbyItemState{},
 		&models.EmbyItemEvidence{}, &models.EmbyItemMembership{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}, &models.EmbyWebhookRecord{},
 		&models.EmbyWebhookTarget{}, &models.SyncFile{}, &models.SyncPath{}, &models.Account{})
 	previousLogger := helpers.AppLogger
 	t.Cleanup(func() { helpers.AppLogger = previousLogger })
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	config := &models.EmbyConfig{Enabled: true, MediaServerType: models.MediaServerEmby, EmbyUrl: "http://emby.invalid", EmbyApiKey: "offline-only", SyncEnabled: 1}
+	config := &models.MediaServerConfig{Enabled: true, MediaServerType: models.MediaServerEmby, ServerURL: "http://emby.invalid", APIKey: "offline-only", SyncEnabled: true}
 	if enabled {
-		config.EnableDeleteNetdisk = 1
+		config.DeleteNetdiskEnabled = true
 	}
 	if err := conn.Create(config).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Model(config).Update("enable_auth", 0).Error; err != nil {
+	if err := conn.Model(config).Update("webhook_auth_enabled", false).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Create(&models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ItemId: "20", ItemIdInt: 20, Type: "Video"}).Error; err != nil {
@@ -95,7 +95,7 @@ func TestEmbyWebhookSaveFailureNotAcknowledged(t *testing.T) {
 
 func TestEmbyWebhookUnconfiguredNotAcknowledged(t *testing.T) {
 	conn, router := setupEmbyReceiptController(t, false)
-	if err := conn.Model(&models.EmbyConfig{}).Where("id > 0").Update("emby_url", "").Error; err != nil {
+	if err := conn.Model(&models.MediaServerConfig{}).Where("id > 0").Update("server_url", "").Error; err != nil {
 		t.Fatal(err)
 	}
 	response := httptest.NewRecorder()

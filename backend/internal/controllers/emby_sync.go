@@ -30,7 +30,7 @@ func startMediaLibrarySync(c *gin.Context, kind models.MediaServerType) {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "读取媒体库配置失败", Cause: err})
 		return
 	}
-	if !config.Enabled || config.SyncEnabled != 1 || config.EmbyUrl == "" || config.EmbyApiKey == "" {
+	if !config.Enabled || !config.SyncEnabled || config.ServerURL == "" || config.APIKey == "" {
 		httpapi.Failure(c, http.StatusConflict, httpapi.Error{Code: "MEDIA_LIBRARY_SYNC_UNAVAILABLE", Message: "请先配置并启用媒体库同步"})
 		return
 	}
@@ -70,14 +70,14 @@ func getMediaLibrarySyncStatus(c *gin.Context, kind models.MediaServerType) {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "读取媒体库配置失败", Cause: err})
 		return
 	}
-	helpers.AppLogger.Debugf("获取 %s 同步状态，最后同步时间：%s", kind.DisplayName(), helpers.FormatUnixLogTime(config.LastSyncTime))
+	helpers.AppLogger.Debugf("获取 %s 同步状态，最后同步时间：%s", kind.DisplayName(), helpers.FormatUnixLogTime(config.LastSyncedAt))
 	total, err := models.GetEmbyMediaItemsCount(kind)
 	if err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "读取媒体库条目数量失败", Cause: err})
 		return
 	}
 	httpapi.Success(c, http.StatusOK, gin.H{
-		"last_sync_time":           config.LastSyncTime,
+		"last_sync_time":           config.LastSyncedAt,
 		"last_full_sync_at":        config.LastFullSyncAt,
 		"last_incremental_sync_at": config.LastIncrementalSyncAt,
 		"last_saved_cursor_at":     config.LastSavedCursorAt,
@@ -88,7 +88,7 @@ func getMediaLibrarySyncStatus(c *gin.Context, kind models.MediaServerType) {
 		"started_at":               config.StartedAt,
 		"sync_cron":                config.SyncCron,
 		"total_items":              total,
-		"sync_enabled":             config.SyncEnabled,
+		"sync_enabled":             boolToIntFlag(config.SyncEnabled),
 		"is_running":               config.IsRunning || emby.IsMediaLibrarySyncRunning(kind),
 	}, "获取同步状态成功")
 }
@@ -108,7 +108,7 @@ func getMediaLibraryLibraries(c *gin.Context, kind models.MediaServerType) {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "读取媒体库配置失败", Cause: err})
 		return
 	}
-	if config.EmbyUrl == "" || config.EmbyApiKey == "" {
+	if config.ServerURL == "" || config.APIKey == "" {
 		httpapi.Failure(c, http.StatusConflict, httpapi.Error{Code: "MEDIA_LIBRARY_CONNECTION_UNAVAILABLE", Message: "请先保存媒体库连接"})
 		return
 	}
@@ -118,7 +118,7 @@ func getMediaLibraryLibraries(c *gin.Context, kind models.MediaServerType) {
 	libs, err := client.GetAllMediaLibrariesContext(c.Request.Context())
 	if err != nil {
 		status, failure := mediaLibraryQueryError(err)
-		failure.Secrets = []string{config.EmbyApiKey}
+		failure.Secrets = []string{config.APIKey}
 		httpapi.Failure(c, status, failure)
 		return
 	}

@@ -2,10 +2,15 @@ package helpers
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -132,6 +137,25 @@ func TestSaveConfigWritesConfigYaml(t *testing.T) {
 	})
 }
 
+func TestSaveConfigFailsWhenConfigDirMissing(t *testing.T) {
+	oldConfigDir := ConfigDir
+	t.Cleanup(func() { ConfigDir = oldConfigDir })
+
+	missingDir := filepath.Join(t.TempDir(), "missing-config-dir")
+	ConfigDir = missingDir
+
+	err := SaveConfig(MakeDefaultConfig())
+	if err == nil {
+		t.Fatal("SaveConfig() succeeded with missing ConfigDir, want error")
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("SaveConfig() error = %v, want os.ErrNotExist", err)
+	}
+	if _, statErr := os.Stat(missingDir); !os.IsNotExist(statErr) {
+		t.Fatalf("SaveConfig() created missing ConfigDir %s (stat err = %v)", missingDir, statErr)
+	}
+}
+
 func TestMakeDefaultConfigDisablesEmby302InsecureSkipVerify(t *testing.T) {
 	cfg := MakeDefaultConfig()
 	if cfg.Emby302.InsecureSkipVerify {
@@ -215,15 +239,30 @@ func TestEmby302ImagesOriginalConfig(t *testing.T) {
 				if GlobalConfig.Emby302.ImagesOriginal != tt.want {
 					t.Fatalf("ImagesOriginal = %v, want %v", GlobalConfig.Emby302.ImagesOriginal, tt.want)
 				}
+				legacy := GetLegacyClassAConfig()
+				if tt.name == "missing" {
+					if legacy.HasEmby302ImagesOriginal {
+						t.Fatalf("missing images_original should not set HasEmby302ImagesOriginal")
+					}
+				} else if !legacy.HasEmby302ImagesOriginal || legacy.Emby302ImagesOriginal != tt.want {
+					t.Fatalf("legacy ImagesOriginal = (%v, %v), want (true, %v)", legacy.HasEmby302ImagesOriginal, legacy.Emby302ImagesOriginal, tt.want)
+				}
 				if err := SaveConfig(&GlobalConfig); err != nil {
 					t.Fatal(err)
+				}
+				saved, err := os.ReadFile(filepath.Join(configDir, "config.yaml"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(saved), "emby302:") {
+					t.Fatalf("SaveConfig() 不应将已入库的 emby302 写回引导 config.yaml:\n%s", string(saved))
 				}
 				GlobalConfig = Config{}
 				if err := InitConfig(); err != nil {
 					t.Fatal(err)
 				}
-				if GlobalConfig.Emby302.ImagesOriginal != tt.want {
-					t.Fatalf("saved ImagesOriginal = %v, want %v", GlobalConfig.Emby302.ImagesOriginal, tt.want)
+				if GlobalConfig.Emby302.ImagesOriginal {
+					t.Fatalf("reloaded minimal bootstrap config should default ImagesOriginal to false, got true")
 				}
 			})
 		})
@@ -326,13 +365,13 @@ func TestSaveLogSetting保存配置并更新运行时设置(t *testing.T) {
 			t.Fatalf("读取保存后的配置失败: %v", err)
 		}
 		text := string(saved)
-		for _, want := range []string{"level: warn", "maxSizeMB: 20", "maxBackups: 5", "maxAgeDays: 14", "app: logs/app.log"} {
-			if !strings.Contains(text, want) {
-				t.Fatalf("配置文件缺少 %q: %s", want, text)
-			}
+		if !strings.Contains(text, "app: logs/app.log") {
+			t.Fatalf("配置文件缺少引导日志路径 app: logs/app.log:\n%s", text)
 		}
-		if strings.Contains(text, "\n    file:") {
-			t.Fatalf("保存后的推荐配置不应继续写入 log.file: %s", text)
+		for _, stripped := range []string{"level:", "maxSizeMB:", "maxBackups:", "maxAgeDays:", "\n    file:"} {
+			if strings.Contains(text, stripped) {
+				t.Fatalf("极简引导 config.yaml 不应继续写入 %q:\n%s", stripped, text)
+			}
 		}
 	})
 }
@@ -388,8 +427,13 @@ func TestSaveLogSettingConcurrentIO(t *testing.T) {
 		if err := yaml.Unmarshal(data, &saved); err != nil {
 			t.Fatal(err)
 		}
-		if saved.Log != current {
-			t.Fatalf("persisted=%+v current=%+v", saved.Log, current)
+		if saved.Log.App != current.App || saved.Log.V115 != current.V115 ||
+			saved.Log.OpenList != current.OpenList || saved.Log.TMDB != current.TMDB ||
+			saved.Log.BaiduPan != current.BaiduPan || saved.Log.SyncLogDir != current.SyncLogDir {
+			t.Fatalf("persisted bootstrap log paths=%+v current=%+v", saved.Log, current)
+		}
+		if saved.Log.Level != "" || saved.Log.MaxSizeMB != 0 || saved.Log.MaxBackups != 0 || saved.Log.MaxAgeDays != 0 {
+			t.Fatalf("极简引导 config.yaml 不应持久化 DB 日志策略: %+v", saved.Log)
 		}
 		records, err := os.ReadFile(filepath.Join(dir, "concurrent.log"))
 		if err != nil || strings.Count(string(records), "\n") != 401 {
@@ -443,10 +487,14 @@ func withTempConfigDir(t *testing.T, run func(configDir string)) {
 		ConfigDir = oldConfigDir
 		GlobalConfig = oldGlobalConfig
 		SetGlobalLogLevel(oldLogLevel)
+		ResetLegacyClassAConfig()
+		clearPendingJWTSecret()
 	})
 
 	ConfigDir = t.TempDir()
 	GlobalConfig = Config{}
+	ResetLegacyClassAConfig()
+	clearPendingJWTSecret()
 	run(ConfigDir)
 }
 
@@ -510,6 +558,17 @@ func TestDatabaseConfigCompatibility(t *testing.T) {
 				if GlobalConfig.Db.Engine != tc.engine {
 					t.Fatalf("loaded engine = %q, want %q", GlobalConfig.Db.Engine, tc.engine)
 				}
+				// InitConfig 仅在内存中补齐 JWT 密钥，不得在数据库迁移提交前覆写原配置文件。
+				beforePersist, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(before, beforePersist) {
+					t.Fatal("InitConfig rewrote config.yaml before EnsureJWTSecret")
+				}
+				if err := EnsureJWTSecret(); err != nil {
+					t.Fatalf("EnsureJWTSecret() error = %v", err)
+				}
 				after, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
@@ -547,14 +606,17 @@ func TestDefaultDatabaseConfigUsesPostgres(t *testing.T) {
 
 func TestConfigYAMLSemanticsRoundTrip(t *testing.T) {
 	withTempConfigDir(t, func(configDir string) {
-		// 主配置升级后仍保留旧布尔、八进制、锚点合并和字符串语义。
+		// 主配置升级后仍保留旧布尔、八进制、锚点合并和字符串语义，同时忽略并剥离已废弃的 strm 与 log.web。
 		data := []byte(`defaults: &defaults
   httpHost: 127.0.0.1:12333
-  cacheSize: 010
+  cacheSize: 040000000
 <<: *defaults
 db:
   engine: sqlite
   sqliteFile: "媒体库.db"
+log:
+  level: warn
+  web: logs/web.log
 jwtSecret: 'secret: # literal'
 trustedOrigins: [https://qms.example.com]
 emby302:
@@ -562,6 +624,7 @@ emby302:
   images_original: yes
 strm:
   videoExt: [.mkv, .mp4]
+  cron: "0 * * * *"
 `)
 		path := filepath.Join(configDir, ConfigFileName)
 		if err := os.WriteFile(path, data, 0o600); err != nil {
@@ -570,23 +633,46 @@ strm:
 		if err := InitConfig(); err != nil {
 			t.Fatal(err)
 		}
-		if GlobalConfig.HttpHost != "127.0.0.1:12333" || GlobalConfig.CacheSize != 8 ||
+		if GlobalConfig.HttpHost != "127.0.0.1:12333" || GlobalConfig.CacheSize != MinCacheSizeBytes ||
 			GlobalConfig.Db.SqliteFile != "媒体库.db" || GlobalConfig.JwtSecret != "secret: # literal" ||
 			GlobalConfig.Emby302.InsecureSkipVerify || !GlobalConfig.Emby302.ImagesOriginal ||
 			!reflect.DeepEqual(GlobalConfig.TrustedOrigins, []string{"https://qms.example.com"}) ||
-			!reflect.DeepEqual(GlobalConfig.Strm.VideoExt, []string{".mkv", ".mp4"}) {
+			GlobalConfig.Log.Level != "warn" || GlobalConfig.Log.Web != "" ||
+			!slices.Equal(GlobalConfig.Strm.VideoExt, DefaultStrmVideoExts) {
 			t.Fatal("YAML configuration semantics changed")
 		}
-		want := GlobalConfig
+		legacy := GetLegacyClassAConfig()
+		if !legacy.HasCacheSizeBytes || legacy.CacheSizeBytes != MinCacheSizeBytes ||
+			!legacy.HasLogLevel || legacy.LogLevel != "warn" ||
+			!legacy.HasTrustedOrigins || !reflect.DeepEqual(legacy.TrustedOrigins, []string{"https://qms.example.com"}) ||
+			!legacy.HasEmby302InsecureSkip || legacy.Emby302InsecureSkipVerify ||
+			!legacy.HasEmby302ImagesOriginal || !legacy.Emby302ImagesOriginal {
+			t.Fatalf("LegacyClassAConfig capture mismatch: %+v", legacy)
+		}
+		wantHttpHost := GlobalConfig.HttpHost
+		wantDb := GlobalConfig.Db
+		wantJwt := GlobalConfig.JwtSecret
 		if err := SaveConfig(&GlobalConfig); err != nil {
 			t.Fatal(err)
+		}
+		rawSaved, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stripped := range []string{"strm:", "web:", "cacheSize:", "trustedOrigins:", "emby302:", "level:"} {
+			if strings.Contains(string(rawSaved), stripped) {
+				t.Fatalf("SaveConfig() 应剥离废弃与已入库字段 %q，实际内容：\n%s", stripped, string(rawSaved))
+			}
 		}
 		GlobalConfig = Config{}
 		if err := InitConfig(); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(GlobalConfig, want) {
-			t.Fatal("configuration values changed after saving and reloading")
+		if GlobalConfig.HttpHost != wantHttpHost || GlobalConfig.Db != wantDb || GlobalConfig.JwtSecret != wantJwt {
+			t.Fatalf("bootstrap fields changed after saving and reloading: got=(%q, %+v, %q)", GlobalConfig.HttpHost, GlobalConfig.Db, GlobalConfig.JwtSecret)
+		}
+		if GetLegacyClassAConfig().HasAny() {
+			t.Fatalf("minimal bootstrap config should have no legacy Class A fields: %+v", GetLegacyClassAConfig())
 		}
 	})
 }
@@ -690,4 +776,519 @@ func TestConfigFNPathesConcurrentAccess(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestSaveConfigAtomic0600WritesMinimalBootstrapOnly(t *testing.T) {
+	withTempConfigDir(t, func(configDir string) {
+		cfg := MakeDefaultConfig()
+		cfg.Db = ConfigDb{Engine: DbEngineSqlite, SqliteFile: "atomic.db"}
+		cfg.JwtSecret = "atomic-secret"
+		cfg.Log.Level = "warn"
+		cfg.Log.MaxSizeMB = 32
+		cfg.Log.MaxBackups = 9
+		cfg.Log.MaxAgeDays = 14
+		cfg.Log.Web = "logs/web.log"
+		cfg.TrustedOrigins = []string{"https://panel.example.com"}
+		cfg.Emby302 = ConfigEmby302{InsecureSkipVerify: true, ImagesOriginal: true}
+		cfg.CacheSize = 64 * 1024 * 1024
+		cfg.AuthServer = "https://auth.custom.example"
+		cfg.NewAuthServer = "https://oauth.custom.example"
+		cfg.BaiDuPanAppId = "CustomBaiduApp"
+		cfg.Strm = ConfigStrm{
+			VideoExt:     []string{".mkv"},
+			MetaExt:      []string{".nfo"},
+			MinVideoSize: 250,
+			Cron:         "0 * * * *",
+		}
+
+		// 先写入只读旧文件，验证原子替换不会遗留临时文件且可覆盖旧配置。
+		targetPath := filepath.Join(configDir, ConfigFileName)
+		if err := os.WriteFile(targetPath, []byte("legacy"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := SaveConfig(cfg); err != nil {
+			t.Fatalf("SaveConfig() error = %v", err)
+		}
+
+		// 不得修改调用方入参。
+		if cfg.Log.Web != "logs/web.log" || len(cfg.Strm.VideoExt) != 1 || cfg.Log.Level != "warn" {
+			t.Fatalf("SaveConfig mutated caller struct: %+v", cfg)
+		}
+
+		entries, err := os.ReadDir(configDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".config-") && strings.HasSuffix(entry.Name(), ".tmp") {
+				t.Fatalf("SaveConfig left temp file behind: %s", entry.Name())
+			}
+		}
+
+		info, err := os.Stat(targetPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Fatalf("config.yaml mode = %o, want 0600", info.Mode().Perm())
+		}
+
+		raw, err := os.ReadFile(targetPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		for _, excluded := range []string{
+			"strm:", "videoExt:", "metaExt:", "minVideoSize:", "web:",
+			"level:", "maxSizeMB:", "maxBackups:", "maxAgeDays:",
+			"trustedOrigins:", "emby302:", "insecure_skip_verify:", "images_original:",
+			"cacheSize:", "authServer:", "newAuthServer:", "baiDuPanAppId:", "postgresType:",
+		} {
+			if strings.Contains(text, excluded) {
+				t.Fatalf("SaveConfig wrote excluded field %q:\n%s", excluded, text)
+			}
+		}
+		for _, want := range []string{
+			"httpHost:",
+			"httpsHost:",
+			"engine: sqlite",
+			"sqliteFile: atomic.db",
+			"jwtSecret: atomic-secret",
+			"app: logs/app.log",
+			"v115: logs/115.log",
+			"openList: logs/openList.log",
+			"tmdb: logs/tmdb.log",
+			"baiduPan: logs/baidupan.log",
+			"syncLogDir: logs/sync",
+		} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("SaveConfig dropped bootstrap field %q:\n%s", want, text)
+			}
+		}
+	})
+}
+
+func TestLoadExistingConfigCacheSizeClampAndDefaults(t *testing.T) {
+	oldLogger := AppLogger
+	t.Cleanup(func() { AppLogger = oldLogger })
+
+	cases := []struct {
+		name      string
+		yamlExtra string
+		withLog   bool
+		wantCache int
+		wantWarn  bool
+		wantBaidu string
+	}{
+		{
+			name:      "缺失 cacheSize 与 baiDuPanAppId 使用默认值",
+			yamlExtra: "",
+			withLog:   true,
+			wantCache: DefaultCacheSizeBytes,
+			wantWarn:  false,
+			wantBaidu: DefaultBaiduPanAppID,
+		},
+		{
+			name:      "负数 cacheSize 回退 20 MiB 且无 AppLogger 不 panic",
+			yamlExtra: "cacheSize: -1\n",
+			withLog:   false,
+			wantCache: DefaultCacheSizeBytes,
+			wantBaidu: DefaultBaiduPanAppID,
+		},
+		{
+			name:      "过小 cacheSize 钳制到 8 MiB 并记录警告",
+			yamlExtra: "cacheSize: 1024\n",
+			withLog:   true,
+			wantCache: MinCacheSizeBytes,
+			wantWarn:  true,
+			wantBaidu: DefaultBaiduPanAppID,
+		},
+		{
+			name:      "过大 cacheSize 钳制到 512 MiB 并记录警告",
+			yamlExtra: "cacheSize: 1073741824\n",
+			withLog:   true,
+			wantCache: MaxCacheSizeBytes,
+			wantWarn:  true,
+			wantBaidu: DefaultBaiduPanAppID,
+		},
+		{
+			name:      "合法范围 cacheSize 与自定义 baiDuPanAppId 保持不变",
+			yamlExtra: "cacheSize: 33554432\nbaiDuPanAppId: CustomApp\n",
+			withLog:   true,
+			wantCache: 32 * 1024 * 1024,
+			wantWarn:  false,
+			wantBaidu: "CustomApp",
+		},
+		{
+			name:      "旧配置中的 strm 与 log.web 静默忽略",
+			yamlExtra: "log:\n  level: info\n  web: logs/legacy-web.log\nstrm:\n  videoExt: [.avi]\n  minVideoSize: 999\n  cron: \"0 0 * * *\"\n",
+			withLog:   true,
+			wantCache: DefaultCacheSizeBytes,
+			wantWarn:  false,
+			wantBaidu: DefaultBaiduPanAppID,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withTempConfigDir(t, func(configDir string) {
+				var logBuf bytes.Buffer
+				if tc.withLog {
+					AppLogger = &QLogger{Logger: log.New(&logBuf, "", 0)}
+				} else {
+					AppLogger = nil
+				}
+				content := testSQLiteConfig + "jwtSecret: test-secret\n" + tc.yamlExtra
+				if err := os.WriteFile(filepath.Join(configDir, ConfigFileName), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := LoadExistingConfig(); err != nil {
+					t.Fatalf("LoadExistingConfig() error = %v", err)
+				}
+				if GlobalConfig.CacheSize != tc.wantCache {
+					t.Fatalf("GlobalConfig.CacheSize = %d, want %d", GlobalConfig.CacheSize, tc.wantCache)
+				}
+				if GlobalConfig.BaiDuPanAppId != tc.wantBaidu {
+					t.Fatalf("GlobalConfig.BaiDuPanAppId = %q, want %q", GlobalConfig.BaiDuPanAppId, tc.wantBaidu)
+				}
+				if GlobalConfig.Log.Web != "" {
+					t.Fatalf("GlobalConfig.Log.Web = %q, want empty", GlobalConfig.Log.Web)
+				}
+				if GlobalConfig.Strm.Cron != DefaultStrmCron || GlobalConfig.Strm.MinVideoSize != DefaultStrmMinVideoSizeMB ||
+					!slices.Equal(GlobalConfig.Strm.VideoExt, DefaultStrmVideoExts) || !slices.Equal(GlobalConfig.Strm.MetaExt, DefaultStrmMetaExts) {
+					t.Fatalf("GlobalConfig.Strm did not use canonical defaults: %+v", GlobalConfig.Strm)
+				}
+				hasWarn := strings.Contains(logBuf.String(), "[WARN]")
+				if tc.withLog && hasWarn != tc.wantWarn {
+					t.Fatalf("warn log mismatch: got=%v (%q), want=%v", hasWarn, logBuf.String(), tc.wantWarn)
+				}
+			})
+		})
+	}
+}
+
+func TestResolveConfigFilePathAndTLSCertPair(t *testing.T) {
+	oldConfigDir, oldRootDir := ConfigDir, RootDir
+	t.Cleanup(func() {
+		ConfigDir, RootDir = oldConfigDir, oldRootDir
+	})
+
+	t.Run("ResolveConfigFilePath ConfigDir 优先并支持 RootDir/config 回退", func(t *testing.T) {
+		root := t.TempDir()
+		shareCfg := filepath.Join(root, "share-config")
+		rootCfg := filepath.Join(root, "app-root", "config")
+		if err := os.MkdirAll(shareCfg, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(rootCfg, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		RootDir = filepath.Join(root, "app-root")
+		ConfigDir = shareCfg
+
+		// 两者都不存在时返回 ConfigDir 目标路径。
+		if got, want := ResolveConfigFilePath(".env"), filepath.Join(shareCfg, ".env"); got != want {
+			t.Fatalf("neither exists: got %q, want %q", got, want)
+		}
+
+		// 仅 RootDir/config/.env 存在时回退。
+		rootEnv := filepath.Join(rootCfg, ".env")
+		if err := os.WriteFile(rootEnv, []byte("A=1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := ResolveConfigFilePath(".env"); got != rootEnv {
+			t.Fatalf("fallback to RootDir/config: got %q, want %q", got, rootEnv)
+		}
+
+		// ConfigDir 中同名目录不视为有效文件。
+		shareEnv := filepath.Join(shareCfg, ".env")
+		if err := os.MkdirAll(shareEnv, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := ResolveConfigFilePath(".env"); got != rootEnv {
+			t.Fatalf("directory should not shadow fallback file: got %q, want %q", got, rootEnv)
+		}
+		if err := os.Remove(shareEnv); err != nil {
+			t.Fatal(err)
+		}
+
+		// ConfigDir/.env 存在时优先返回 ConfigDir。
+		if err := os.WriteFile(shareEnv, []byte("A=2\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := ResolveConfigFilePath(".env"); got != shareEnv {
+			t.Fatalf("ConfigDir priority: got %q, want %q", got, shareEnv)
+		}
+
+		// ConfigDir 为空时回退到 RootDir/config。
+		ConfigDir = ""
+		if got := ResolveConfigFilePath(".env"); got != rootEnv {
+			t.Fatalf("empty ConfigDir: got %q, want %q", got, rootEnv)
+		}
+	})
+
+	t.Run("ResolveTLSCertPair 优先同目录成对匹配且绝不跨目录混配", func(t *testing.T) {
+		root := t.TempDir()
+		shareCfg := filepath.Join(root, "share-config")
+		rootDir := filepath.Join(root, "app-root")
+		rootCfg := filepath.Join(rootDir, "config")
+		for _, dir := range []string{shareCfg, rootCfg} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ConfigDir = shareCfg
+		RootDir = rootDir
+
+		// 仅有 ConfigDir/server.crt 和 RootDir/config/server.key 时绝不混配。
+		if err := os.WriteFile(filepath.Join(shareCfg, "server.crt"), []byte("share-crt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(rootCfg, "server.key"), []byte("root-key"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if crt, key, ok := ResolveTLSCertPair(); ok || crt != "" || key != "" {
+			t.Fatalf("cross-dir mixed pair must fail: (%q, %q, %v)", crt, key, ok)
+		}
+
+		// 补齐 RootDir/config/server.crt 后，因 ConfigDir 不成对而回退到 RootDir/config 成对证书。
+		if err := os.WriteFile(filepath.Join(rootCfg, "server.crt"), []byte("root-crt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		crt, key, ok := ResolveTLSCertPair()
+		if !ok || crt != filepath.Join(rootCfg, "server.crt") || key != filepath.Join(rootCfg, "server.key") {
+			t.Fatalf("fallback pair mismatch: (%q, %q, %v)", crt, key, ok)
+		}
+
+		// 补齐 ConfigDir/server.key 后，优先使用 ConfigDir 成对证书。
+		if err := os.WriteFile(filepath.Join(shareCfg, "server.key"), []byte("share-key"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		crt, key, ok = ResolveTLSCertPair()
+		if !ok || crt != filepath.Join(shareCfg, "server.crt") || key != filepath.Join(shareCfg, "server.key") {
+			t.Fatalf("ConfigDir priority pair mismatch: (%q, %q, %v)", crt, key, ok)
+		}
+	})
+}
+
+func TestBootLogLevelOverride(t *testing.T) {
+	oldLogger := AppLogger
+	AppLogger = &QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { AppLogger = oldLogger })
+
+	t.Run("有效 QMS_BOOT_LOG_LEVEL 覆盖启动内存日志等级但不写回 config.yaml", func(t *testing.T) {
+		withTempConfigDir(t, func(configDir string) {
+			t.Setenv(BootLogLevelEnv, "DEBUG")
+			// jwtSecret 留空，先验证 InitConfig 仅内存补齐且不写盘，再通过 EnsureJWTSecret 写盘确认不会回写 boot 覆盖等级。
+			input := testSQLiteConfig + "log:\n  level: warn\n"
+			configPath := filepath.Join(configDir, ConfigFileName)
+			if err := os.WriteFile(configPath, []byte(input), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := InitConfig(); err != nil {
+				t.Fatalf("InitConfig() error = %v", err)
+			}
+			if ConfiguredLogLevel() != LogLevelDebug {
+				t.Fatalf("ConfiguredLogLevel() = %s, want debug", ConfiguredLogLevel().String())
+			}
+			if GlobalConfig.Log.Level != "warn" {
+				t.Fatalf("GlobalConfig.Log.Level = %q, want warn", GlobalConfig.Log.Level)
+			}
+			beforePersist, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(beforePersist) != input {
+				t.Fatalf("InitConfig() 不应在数据库迁移前覆写原 config.yaml:\n%s", string(beforePersist))
+			}
+			if err := EnsureJWTSecret(); err != nil {
+				t.Fatalf("EnsureJWTSecret() error = %v", err)
+			}
+			saved, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(saved), "level:") {
+				t.Fatalf("极简引导 config.yaml 不应持久化日志等级:\n%s", string(saved))
+			}
+
+			// 数据库加载阶段尊重 QMS_BOOT_LOG_LEVEL，且不改写 config.yaml。
+			before := append([]byte(nil), saved...)
+			ApplyDBLogSettings("error", 25, 8, 12)
+			if ConfiguredLogLevel() != LogLevelDebug {
+				t.Fatalf("ApplyDBLogSettings should respect QMS_BOOT_LOG_LEVEL=DEBUG, got %s", ConfiguredLogLevel().String())
+			}
+			if got := LogConfigSnapshot(); got.Level != "error" || got.MaxSizeMB != 25 || got.MaxBackups != 8 || got.MaxAgeDays != 12 {
+				t.Fatalf("ApplyDBLogSettings did not update LogConfigSnapshot: %+v", got)
+			}
+			after, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Fatalf("ApplyDBLogSettings rewrote config.yaml")
+			}
+
+			// 运行时显式保存仍可切换日志等级。
+			ApplyRuntimeLogSettings("error", 25, 8, 12)
+			if ConfiguredLogLevel() != LogLevelError {
+				t.Fatalf("after ApplyRuntimeLogSettings ConfiguredLogLevel() = %s, want error", ConfiguredLogLevel().String())
+			}
+			if err := SaveLogLevel(LogLevelWarn); err != nil {
+				t.Fatal(err)
+			}
+			if ConfiguredLogLevel() != LogLevelWarn {
+				t.Fatalf("after SaveLogLevel ConfiguredLogLevel() = %s, want warn", ConfiguredLogLevel().String())
+			}
+		})
+	})
+
+	t.Run("无效 QMS_BOOT_LOG_LEVEL 被忽略并保留配置等级", func(t *testing.T) {
+		withTempConfigDir(t, func(configDir string) {
+			t.Setenv(BootLogLevelEnv, "verbose")
+			input := testSQLiteConfig + "jwtSecret: custom-secret\nlog:\n  level: warn\n"
+			if err := os.WriteFile(filepath.Join(configDir, ConfigFileName), []byte(input), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := InitConfig(); err != nil {
+				t.Fatalf("InitConfig() error = %v", err)
+			}
+			if ConfiguredLogLevel() != LogLevelWarn {
+				t.Fatalf("ConfiguredLogLevel() = %s, want warn", ConfiguredLogLevel().String())
+			}
+		})
+	})
+}
+
+func TestLegacyClassAConfigCapture(t *testing.T) {
+	withTempConfigDir(t, func(configDir string) {
+		yamlData := []byte(testSQLiteConfig + `jwtSecret: custom-secret
+log:
+  level: warn
+  maxSizeMB: 32
+  maxBackups: 9
+  maxAgeDays: 14
+trustedOrigins:
+  - https://panel.example.com
+emby302:
+  insecure_skip_verify: true
+  images_original: false
+cacheSize: 67108864
+authServer: https://auth.custom.example
+newAuthServer: https://oauth.custom.example
+baiDuPanAppId: CustomBaiduApp
+`)
+		path := filepath.Join(configDir, ConfigFileName)
+		if err := os.WriteFile(path, yamlData, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := LoadExistingConfig(); err != nil {
+			t.Fatalf("LoadExistingConfig() error = %v", err)
+		}
+		got := GetLegacyClassAConfig()
+		if !got.HasAny() || !got.HasEmby302CustomValues() {
+			t.Fatalf("expected HasAny && HasEmby302CustomValues, got %+v", got)
+		}
+		if !got.HasLogLevel || got.LogLevel != "warn" ||
+			!got.HasMaxSizeMB || got.LogMaxSizeMB != 32 ||
+			!got.HasMaxBackups || got.LogMaxBackups != 9 ||
+			!got.HasMaxAgeDays || got.LogMaxAgeDays != 14 ||
+			!got.HasTrustedOrigins || !slices.Equal(got.TrustedOrigins, []string{"https://panel.example.com"}) ||
+			!got.HasEmby302InsecureSkip || !got.Emby302InsecureSkipVerify ||
+			!got.HasEmby302ImagesOriginal || got.Emby302ImagesOriginal ||
+			!got.HasCacheSizeBytes || got.CacheSizeBytes != 64*1024*1024 ||
+			!got.HasAuthServer || got.AuthServer != "https://auth.custom.example" ||
+			!got.HasNewAuthServer || got.NewAuthServer != "https://oauth.custom.example" ||
+			!got.HasBaiduPanAppID || got.BaiduPanAppID != "CustomBaiduApp" {
+			t.Fatalf("unexpected captured legacy Class A config: %+v", got)
+		}
+
+		// ParseLegacyClassAConfigFromFile 对同一文件返回等价结果。
+		parsed, err := ParseLegacyClassAConfigFromFile(path)
+		if err != nil {
+			t.Fatalf("ParseLegacyClassAConfigFromFile() error = %v", err)
+		}
+		if !reflect.DeepEqual(parsed, got) {
+			t.Fatalf("ParseLegacyClassAConfigFromFile() = %+v, want %+v", parsed, got)
+		}
+
+		// 失败的 LoadExistingConfig 不应覆盖已捕获的快照。
+		if err := os.WriteFile(path, []byte("db:\n  engine: mysql\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := LoadExistingConfig(); err == nil {
+			t.Fatal("expected invalid engine error")
+		}
+		if !reflect.DeepEqual(GetLegacyClassAConfig(), got) {
+			t.Fatalf("failed LoadExistingConfig clobbered LegacyClassAConfig")
+		}
+	})
+}
+
+func TestInitConfigDefersJWTSecretDiskWriteUntilEnsureJWTSecret(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		fileName string
+		secret   string
+	}{
+		{name: "config.yaml_empty_secret", fileName: ConfigFileName, secret: ""},
+		{name: "config.yaml_default_secret", fileName: ConfigFileName, secret: DefaultJWTSecret},
+		{name: "config.yml_empty_secret", fileName: legacyConfigFileName, secret: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withTempConfigDir(t, func(configDir string) {
+				raw := testSQLiteConfig + "cacheSize: 67108864\n"
+				if tc.secret != "" {
+					raw += "jwtSecret: " + tc.secret + "\n"
+				}
+				srcPath := filepath.Join(configDir, tc.fileName)
+				if err := os.WriteFile(srcPath, []byte(raw), 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := InitConfig(); err != nil {
+					t.Fatalf("InitConfig() error = %v", err)
+				}
+				if isWeakJWTSecret(GlobalConfig.JwtSecret) || len(GlobalConfig.JwtSecret) < 43 {
+					t.Fatalf("InitConfig() did not hydrate strong in-memory JwtSecret: %q", GlobalConfig.JwtSecret)
+				}
+				hydrated := GlobalConfig.JwtSecret
+
+				// InitConfig 不得改写原文件，也不得在 config.yml 场景下提前生成 config.yaml。
+				afterInit, err := os.ReadFile(srcPath)
+				if err != nil || string(afterInit) != raw {
+					t.Fatalf("InitConfig() mutated %s on disk before EnsureJWTSecret", tc.fileName)
+				}
+				if tc.fileName == legacyConfigFileName && PathExists(ConfigFilePath()) {
+					t.Fatal("InitConfig() unexpectedly created config.yaml for legacy config.yml before EnsureJWTSecret")
+				}
+
+				if err := EnsureJWTSecret(); err != nil {
+					t.Fatalf("EnsureJWTSecret() error = %v", err)
+				}
+				if GlobalConfig.JwtSecret != hydrated {
+					t.Fatalf("EnsureJWTSecret() regenerated secret: got %q, want %q", GlobalConfig.JwtSecret, hydrated)
+				}
+				persisted, err := os.ReadFile(ConfigFilePath())
+				if err != nil {
+					t.Fatalf("reading persisted config.yaml: %v", err)
+				}
+				if !strings.Contains(string(persisted), "jwtSecret: "+hydrated) {
+					t.Fatalf("persisted config.yaml missing hydrated jwtSecret:\n%s", string(persisted))
+				}
+				if strings.Contains(string(persisted), "cacheSize:") {
+					t.Fatalf("persisted bootstrap config.yaml kept Class A field:\n%s", string(persisted))
+				}
+				if runtime.GOOS != "windows" {
+					info, err := os.Stat(ConfigFilePath())
+					if err != nil || info.Mode().Perm() != 0o600 {
+						t.Fatalf("persisted config.yaml perm = %v (err=%v), want 0600", info.Mode().Perm(), err)
+					}
+				}
+			})
+		})
+	}
 }

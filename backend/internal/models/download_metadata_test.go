@@ -68,14 +68,17 @@ func TestMetadataDownloadSourceHashes(t *testing.T) {
 			}
 			file := &SyncFile{
 				BaseModel: BaseModel{ID: 1}, SourceType: tt.sourceType,
-				AccountId: 1, SyncPathId: 1, FileId: "remote-id", PickCode: "remote-locator",
-				Path: "/movies", FileName: "movie.nfo", LocalFilePath: target,
-				FileSize: int64(len(body)), MTime: 1596078161,
-				Sha1: tt.sha1, OpenlistSHA1: tt.sha1, OpenlistMD5: tt.md5,
+				AccountId: 1, SyncPathId: 1, FileId: "remote-id",
+				RemoteDirPath: "/movies", FileName: "movie.nfo", LocalFilePath: target,
+				FileSize: int64(len(body)), ModifiedAt: 1596078161,
+				ContentSHA1: tt.sha1, ContentMD5: tt.md5,
 			}
-			if tt.sourceType == SourceTypeBaiduPan {
-				// 百度列表的云端 md5 通过历史 Sha1 槽位传给下载队列。
-				file.Sha1 = tt.md5
+			switch tt.sourceType {
+			case SourceType115:
+				file.V115PickCode = "remote-locator"
+				file.RemoteObjectId = file.FileId
+			case SourceTypeBaiduPan, SourceTypeOpenList:
+				file.RemoteObjectId = "remote-locator"
 			}
 			if tt.wrongSize {
 				file.FileSize++
@@ -84,7 +87,7 @@ func TestMetadataDownloadSourceHashes(t *testing.T) {
 				// 已有队列绕过新建任务逻辑，恢复后也不能把云端哈希当作内容摘要。
 				task := DbDownloadTask{
 					Source: DownloadSourceStrm, SourceType: tt.sourceType,
-					LocalFullPath: target, Size: file.FileSize, MTime: file.MTime,
+					LocalFullPath: target, Size: file.FileSize, MTime: file.ModifiedAt,
 					RemoteMd5: tt.md5, ReplaceBaseline: baseline,
 				}
 				if err := db.Db.Create(&task).Error; err != nil {
@@ -118,7 +121,7 @@ func TestMetadataDownloadSourceHashes(t *testing.T) {
 					t.Fatalf("published=%q error=%v", got, err)
 				}
 				info, err := os.Stat(target)
-				if err != nil || info.ModTime().Unix() != file.MTime {
+				if err != nil || info.ModTime().Unix() != file.ModifiedAt {
 					t.Fatalf("published metadata mtime mismatch: info=%v error=%v", info, err)
 				}
 			}
@@ -157,7 +160,7 @@ func TestMetadataDownloadRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			file := &SyncFile{ID: 1, SourceType: SourceTypeLocal, PickCode: source, LocalFilePath: target, FileSize: 3, MTime: 100}
+			file := &SyncFile{BaseModel: BaseModel{ID: 1}, SourceType: SourceTypeLocal, FileId: source, LocalFilePath: target, FileSize: 3, ModifiedAt: 100}
 			if mode == "missing_only" {
 				baseline = ""
 			}
@@ -226,21 +229,11 @@ func testMetadataDownloadMigration(t *testing.T, conn *gorm.DB) {
 	previousDB := db.Db
 	db.Db = conn
 	t.Cleanup(func() { db.Db = previousDB })
-	// 缩减旧库也保留后续 69→70 迁移必需的全局设置表。
-	if err := conn.AutoMigrate(&DbDownloadTask{}, &Migrator{}, &Settings{}); err != nil {
+	if err := Migrate(); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"ReplaceBaseline", "PublishedSHA256"} {
-		if err := conn.Migrator().DropColumn(&DbDownloadTask{}, field); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := conn.Create(&Migrator{VersionCode: 64}).Error; err != nil {
-		t.Fatal(err)
-	}
-	Migrate()
 	var version Migrator
-	if err := conn.First(&version).Error; err != nil || version.VersionCode != MaxVersionCode {
+	if err := conn.First(&version).Error; err != nil || version.SchemaVersion != MaxVersionCode {
 		t.Fatalf("version=%+v err=%v", version, err)
 	}
 	source := filepath.Join(t.TempDir(), "source")
@@ -284,7 +277,7 @@ func testMetadataDownloadMigration(t *testing.T, conn *gorm.DB) {
 }
 
 func TestMetadataDownloadMigrationSQLite(t *testing.T) {
-	setupMetadataDownloadTestDB(t)
+	setupFreshInitializationSQLite(t)
 	testMetadataDownloadMigration(t, db.Db)
 }
 

@@ -132,7 +132,7 @@ func (service *Service) executeDirectoryToggle(ctx context.Context, operation *m
 		if requested.Enabled != nil {
 			enabled = *requested.Enabled
 		}
-		if err := tx.Model(model).Update("enable_cron", enabled).Error; err != nil {
+		if err := tx.Model(model).Update("cron_enabled", enabled).Error; err != nil {
 			return err
 		}
 		if operation.Kind == "sync_toggle" {

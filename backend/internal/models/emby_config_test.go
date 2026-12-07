@@ -8,11 +8,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"qmediasync/internal/db"
-	"qmediasync/internal/helpers"
-
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
+	"qmediasync/internal/helpers"
 )
 
 func TestInitEmbyConfig默认开启Webhook鉴权(t *testing.T) {
@@ -23,18 +23,18 @@ func TestInitEmbyConfig默认开启Webhook鉴权(t *testing.T) {
 	}
 	db.Db = testDb
 
-	if err := db.Db.AutoMigrate(&EmbyConfig{}, &JellyfinConfig{}); err != nil {
-		t.Fatalf("迁移 EmbyConfig 失败: %v", err)
+	if err := db.Db.AutoMigrate(&MediaServerConfig{}); err != nil {
+		t.Fatalf("迁移 MediaServerConfig 失败: %v", err)
 	}
 
 	InitEmbyConfig()
 
-	var config EmbyConfig
-	if err := db.Db.First(&config).Error; err != nil {
-		t.Fatalf("查询 EmbyConfig 失败: %v", err)
+	config, err := GetEmbyConfigFromDB()
+	if err != nil {
+		t.Fatalf("查询 Emby 配置失败: %v", err)
 	}
-	if config.EnableAuth != 1 {
-		t.Fatalf("EnableAuth = %d, want 1", config.EnableAuth)
+	if !config.WebhookAuthEnabled {
+		t.Fatalf("WebhookAuthEnabled = %v, want true", config.WebhookAuthEnabled)
 	}
 }
 
@@ -46,34 +46,32 @@ func TestEmbyConfig状态字段迁移默认值(t *testing.T) {
 	}
 	db.Db = testDb
 
-	if err := db.Db.Exec(`
-		CREATE TABLE emby_config (
-			id integer primary key autoincrement,
-			created_at integer,
-			updated_at integer,
-			emby_url text,
-			emby_api_key text,
-			sync_enabled integer,
-			sync_cron text,
-			last_sync_time integer
-		)
-	`).Error; err != nil {
-		t.Fatalf("创建旧 emby_config 表失败: %v", err)
+	type minimalMediaServerConfig struct {
+		BaseModel
+		MediaServerType MediaServerType `gorm:"column:media_server_type;size:16;uniqueIndex:idx_media_server_configs_type;not null"`
+		ServerURL       string          `gorm:"column:server_url;type:text"`
+		APIKey          string          `gorm:"column:api_key;type:text"`
+		SyncEnabled     bool            `gorm:"column:sync_enabled;default:false"`
+		SyncCron        string          `gorm:"column:sync_cron;type:text;default:'0 * * * *'"`
+		LastSyncedAt    int64           `gorm:"column:last_synced_at;default:0"`
+	}
+	if err := db.Db.Table("media_server_configs").AutoMigrate(&minimalMediaServerConfig{}); err != nil {
+		t.Fatalf("创建最小 media_server_configs 表失败: %v", err)
 	}
 	if err := db.Db.Exec(`
-		INSERT INTO emby_config (created_at, updated_at, emby_url, emby_api_key, sync_enabled, sync_cron, last_sync_time)
-		VALUES (1, 1, 'http://emby.local', 'key', 1, '0 * * * *', 123)
+		INSERT INTO media_server_configs (created_at, updated_at, media_server_type, server_url, api_key, sync_enabled, sync_cron, last_synced_at)
+		VALUES (1, 1, 'emby', 'http://emby.local', 'key', 1, '0 * * * *', 123)
 	`).Error; err != nil {
-		t.Fatalf("插入旧 EmbyConfig 失败: %v", err)
+		t.Fatalf("插入测试 MediaServerConfig 失败: %v", err)
 	}
 
-	if err := db.Db.AutoMigrate(&EmbyConfig{}, &JellyfinConfig{}); err != nil {
-		t.Fatalf("迁移 EmbyConfig 失败: %v", err)
+	if err := db.Db.AutoMigrate(&MediaServerConfig{}); err != nil {
+		t.Fatalf("迁移 MediaServerConfig 失败: %v", err)
 	}
 
-	var config EmbyConfig
-	if err := db.Db.First(&config).Error; err != nil {
-		t.Fatalf("查询 EmbyConfig 失败: %v", err)
+	config, err := GetEmbyConfigFromDB()
+	if err != nil {
+		t.Fatalf("查询 MediaServerConfig 失败: %v", err)
 	}
 	if config.IsRunning {
 		t.Fatal("IsRunning = true, want false")
@@ -97,12 +95,12 @@ func TestEmbySyncRunStateLifecycle(t *testing.T) {
 	}
 	db.Db = testDb
 
-	if err := db.Db.AutoMigrate(&EmbyConfig{}, &JellyfinConfig{}); err != nil {
-		t.Fatalf("迁移 EmbyConfig 失败: %v", err)
+	if err := db.Db.AutoMigrate(&MediaServerConfig{}); err != nil {
+		t.Fatalf("迁移 MediaServerConfig 失败: %v", err)
 	}
-	config := &EmbyConfig{Enabled: true, SyncEnabled: 1, SyncCron: "0 * * * *"}
+	config := &MediaServerConfig{MediaServerType: MediaServerEmby, Enabled: true, SyncEnabled: true, SyncCron: "0 * * * *"}
 	if err := db.Db.Create(config).Error; err != nil {
-		t.Fatalf("创建 EmbyConfig 失败: %v", err)
+		t.Fatalf("创建 Emby 配置失败: %v", err)
 	}
 
 	started, err := StartEmbySyncRun(EmbySyncModeFull, 100)
@@ -139,7 +137,7 @@ func TestEmbySyncRunStateLifecycle(t *testing.T) {
 	if fresh.IsRunning || fresh.SyncMode != EmbySyncModeIdle || fresh.StartedAt != 0 {
 		t.Fatalf("完成后运行状态异常: %+v", fresh)
 	}
-	if fresh.LastSyncTime != 200 || fresh.LastFullSyncAt != 200 || fresh.LastProcessedCount != 42 || fresh.LastError != "" || fresh.LastSuccessSyncMode != EmbySyncModeFull {
+	if fresh.LastSyncedAt != 200 || fresh.LastFullSyncAt != 200 || fresh.LastProcessedCount != 42 || fresh.LastError != "" || fresh.LastSuccessSyncMode != EmbySyncModeFull {
 		t.Fatalf("完成后结果状态异常: %+v", fresh)
 	}
 }
@@ -152,11 +150,11 @@ func TestEmbySyncRunFailureState(t *testing.T) {
 	}
 	db.Db = testDb
 
-	if err := db.Db.AutoMigrate(&EmbyConfig{}, &JellyfinConfig{}); err != nil {
-		t.Fatalf("迁移 EmbyConfig 失败: %v", err)
+	if err := db.Db.AutoMigrate(&MediaServerConfig{}); err != nil {
+		t.Fatalf("迁移 MediaServerConfig 失败: %v", err)
 	}
-	if err := db.Db.Create(&EmbyConfig{Enabled: true, SyncEnabled: 1, SyncCron: "0 * * * *"}).Error; err != nil {
-		t.Fatalf("创建 EmbyConfig 失败: %v", err)
+	if err := db.Db.Create(&MediaServerConfig{MediaServerType: MediaServerEmby, Enabled: true, SyncEnabled: true, SyncCron: "0 * * * *"}).Error; err != nil {
+		t.Fatalf("创建 Emby 配置失败: %v", err)
 	}
 	if started, err := StartEmbySyncRun(EmbySyncModeIncremental, 300); err != nil || !started {
 		t.Fatalf("StartEmbySyncRun() = %v, %v, want true, nil", started, err)
@@ -173,7 +171,7 @@ func TestEmbySyncRunFailureState(t *testing.T) {
 	if fresh.IsRunning || fresh.SyncMode != EmbySyncModeIdle || fresh.StartedAt != 0 {
 		t.Fatalf("失败后运行状态异常: %+v", fresh)
 	}
-	if fresh.LastSyncTime != 0 || fresh.LastIncrementalSyncAt != 0 {
+	if fresh.LastSyncedAt != 0 || fresh.LastIncrementalSyncAt != 0 {
 		t.Fatalf("失败后不应推进同步时间: %+v", fresh)
 	}
 	if fresh.LastError != "同步失败" || fresh.LastProcessedCount != 7 {
@@ -189,13 +187,14 @@ func TestResetStaleEmbySyncRunOnStartup清理遗留运行标记且不推进游�
 	}
 	db.Db = testDb
 
-	if err := db.Db.AutoMigrate(&EmbyConfig{}, &JellyfinConfig{}); err != nil {
-		t.Fatalf("迁移 EmbyConfig 失败: %v", err)
+	if err := db.Db.AutoMigrate(&MediaServerConfig{}); err != nil {
+		t.Fatalf("迁移 MediaServerConfig 失败: %v", err)
 	}
-	if err := db.Db.Create(&EmbyConfig{
-		SyncEnabled:           1,
+	if err := db.Db.Create(&MediaServerConfig{
+		MediaServerType:       MediaServerEmby,
+		SyncEnabled:           true,
 		SyncCron:              "0 * * * *",
-		LastSyncTime:          1000,
+		LastSyncedAt:          1000,
 		LastFullSyncAt:        900,
 		LastIncrementalSyncAt: 800,
 		LastSavedCursorAt:     700,
@@ -204,7 +203,7 @@ func TestResetStaleEmbySyncRunOnStartup清理遗留运行标记且不推进游�
 		SyncMode:              EmbySyncModeIncremental,
 		StartedAt:             600,
 	}).Error; err != nil {
-		t.Fatalf("创建 EmbyConfig 失败: %v", err)
+		t.Fatalf("创建 Emby 配置失败: %v", err)
 	}
 
 	if err := ResetStaleEmbySyncRunOnStartup(); err != nil {
@@ -218,7 +217,7 @@ func TestResetStaleEmbySyncRunOnStartup清理遗留运行标记且不推进游�
 	if fresh.IsRunning || fresh.SyncMode != EmbySyncModeIdle || fresh.StartedAt != 0 {
 		t.Fatalf("启动清理后运行状态异常: %+v", fresh)
 	}
-	if fresh.LastSyncTime != 1000 || fresh.LastFullSyncAt != 900 || fresh.LastIncrementalSyncAt != 800 || fresh.LastSavedCursorAt != 700 {
+	if fresh.LastSyncedAt != 1000 || fresh.LastFullSyncAt != 900 || fresh.LastIncrementalSyncAt != 800 || fresh.LastSavedCursorAt != 700 {
 		t.Fatalf("启动清理不应推进或清空同步时间和游标: %+v", fresh)
 	}
 	if fresh.LastProcessedCount != 6 {
@@ -237,11 +236,11 @@ func TestFinishEmbyIncrementalSyncRun推进游标(t *testing.T) {
 	}
 	db.Db = testDb
 
-	if err := db.Db.AutoMigrate(&EmbyConfig{}, &JellyfinConfig{}); err != nil {
-		t.Fatalf("迁移 EmbyConfig 失败: %v", err)
+	if err := db.Db.AutoMigrate(&MediaServerConfig{}); err != nil {
+		t.Fatalf("迁移 MediaServerConfig 失败: %v", err)
 	}
-	if err := db.Db.Create(&EmbyConfig{Enabled: true, SyncEnabled: 1, SyncCron: "0 * * * *"}).Error; err != nil {
-		t.Fatalf("创建 EmbyConfig 失败: %v", err)
+	if err := db.Db.Create(&MediaServerConfig{MediaServerType: MediaServerEmby, Enabled: true, SyncEnabled: true, SyncCron: "0 * * * *"}).Error; err != nil {
+		t.Fatalf("创建 Emby 配置失败: %v", err)
 	}
 	if started, err := StartEmbySyncRun(EmbySyncModeIncremental, 500); err != nil || !started {
 		t.Fatalf("StartEmbySyncRun() = %v, %v, want true, nil", started, err)
@@ -255,7 +254,7 @@ func TestFinishEmbyIncrementalSyncRun推进游标(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetEmbyConfigFromDB() error = %v", err)
 	}
-	if fresh.LastSyncTime != 600 || fresh.LastIncrementalSyncAt != 600 || fresh.LastSuccessSyncMode != EmbySyncModeIncremental {
+	if fresh.LastSyncedAt != 600 || fresh.LastIncrementalSyncAt != 600 || fresh.LastSuccessSyncMode != EmbySyncModeIncremental {
 		t.Fatalf("增量同步时间异常: %+v", fresh)
 	}
 	if fresh.LastSavedCursorAt != 550 {
@@ -271,11 +270,11 @@ func TestFinishEmbyIncrementalSyncRun失败不推进游标(t *testing.T) {
 	}
 	db.Db = testDb
 
-	if err := db.Db.AutoMigrate(&EmbyConfig{}, &JellyfinConfig{}); err != nil {
-		t.Fatalf("迁移 EmbyConfig 失败: %v", err)
+	if err := db.Db.AutoMigrate(&MediaServerConfig{}); err != nil {
+		t.Fatalf("迁移 MediaServerConfig 失败: %v", err)
 	}
-	if err := db.Db.Create(&EmbyConfig{Enabled: true, SyncEnabled: 1, SyncCron: "0 * * * *", LastSavedCursorAt: 123}).Error; err != nil {
-		t.Fatalf("创建 EmbyConfig 失败: %v", err)
+	if err := db.Db.Create(&MediaServerConfig{MediaServerType: MediaServerEmby, Enabled: true, SyncEnabled: true, SyncCron: "0 * * * *", LastSavedCursorAt: 123}).Error; err != nil {
+		t.Fatalf("创建 Emby 配置失败: %v", err)
 	}
 	if started, err := StartEmbySyncRun(EmbySyncModeIncremental, 500); err != nil || !started {
 		t.Fatalf("StartEmbySyncRun() = %v, %v, want true, nil", started, err)
@@ -292,7 +291,7 @@ func TestFinishEmbyIncrementalSyncRun失败不推进游标(t *testing.T) {
 	if fresh.LastSavedCursorAt != 123 {
 		t.Fatalf("LastSavedCursorAt = %d, want 123", fresh.LastSavedCursorAt)
 	}
-	if fresh.LastIncrementalSyncAt != 0 || fresh.LastSyncTime != 0 {
+	if fresh.LastIncrementalSyncAt != 0 || fresh.LastSyncedAt != 0 {
 		t.Fatalf("失败后不应推进同步时间: %+v", fresh)
 	}
 }
@@ -311,7 +310,7 @@ func TestMediaLibraryConfigClientRejectsInvalidOwner(t *testing.T) {
 	}))
 	defer server.Close()
 	for _, kind := range []MediaServerType{"", "other"} {
-		config := &EmbyConfig{MediaServerType: kind, EmbyUrl: server.URL, EmbyApiKey: "key"}
+		config := &MediaServerConfig{MediaServerType: kind, ServerURL: server.URL, APIKey: "key"}
 		if _, err := config.Client().CheckConnection(t.Context()); err == nil {
 			t.Fatalf("invalid owner %q silently used Emby", kind)
 		}
@@ -332,13 +331,13 @@ func TestMediaLibrarySyncRunIsolatedAndGated(t *testing.T) {
 	previous := db.Db
 	db.Db = connection
 	t.Cleanup(func() { db.Db = previous })
-	if err := connection.AutoMigrate(&EmbyConfig{}, &JellyfinConfig{}); err != nil {
+	if err := connection.AutoMigrate(&MediaServerConfig{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := connection.Create(&EmbyConfig{Enabled: true}).Error; err != nil {
+	if err := connection.Create(&MediaServerConfig{MediaServerType: MediaServerEmby, Enabled: true, SyncEnabled: true}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := connection.Create(&JellyfinConfig{}).Error; err != nil {
+	if err := connection.Create(&MediaServerConfig{MediaServerType: MediaServerJellyfin}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if started, err := StartMediaLibrarySyncRun(MediaServerJellyfin, EmbySyncModeFull, 100); err != nil || started {
@@ -347,13 +346,13 @@ func TestMediaLibrarySyncRunIsolatedAndGated(t *testing.T) {
 	if started, err := StartMediaLibrarySyncRun(MediaServerEmby, EmbySyncModeFull, 101); err != nil || !started {
 		t.Fatalf("enabled Emby did not start: %v %v", started, err)
 	}
-	if err := connection.Model(&JellyfinConfig{}).Where("id > 0").Updates(map[string]any{"enabled": true, "sync_enabled": 0}).Error; err != nil {
+	if err := connection.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerJellyfin).Updates(map[string]any{"enabled": true, "sync_enabled": false}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if started, err := StartMediaLibrarySyncRun(MediaServerJellyfin, EmbySyncModeFull, 102); err != nil || started {
 		t.Fatalf("disabled sync started: %v %v", started, err)
 	}
-	if err := connection.Model(&JellyfinConfig{}).Where("id > 0").Update("sync_enabled", 1).Error; err != nil {
+	if err := connection.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerJellyfin).Update("sync_enabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	if started, err := StartMediaLibrarySyncRun(MediaServerJellyfin, EmbySyncModeIncremental, 103); err != nil || !started {

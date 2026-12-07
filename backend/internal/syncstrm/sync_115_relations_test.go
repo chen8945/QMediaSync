@@ -63,7 +63,7 @@ func Test115FullSyncOldDirectoryLocationMustBeConfirmed(t *testing.T) {
 			if err := db.Db.Where("sync_path_id = ?", path.ID).Delete(&models.SyncFile{}).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := db.Db.Create(&models.SyncFile{SyncPathId: path.ID, AccountId: account.ID, FileId: "parent", FileName: names[0], Path: "Media", FileType: v115open.TypeDir}).Error; err != nil {
+			if err := db.Db.Create(&models.SyncFile{SyncPathId: path.ID, AccountId: account.ID, FileId: "parent", FileName: names[0], RemoteDirPath: "Media", FileType: v115open.TypeDir}).Error; err != nil {
 				t.Fatal(err)
 			}
 			s := newSyncStrm(account, path.ID, "Media", "root", t.TempDir(), SyncStrmConfig{ExcludeNames: []string{"extras"}, VideoExt: []string{".mkv"}}, true, 0, false, false)
@@ -317,8 +317,8 @@ func Test115PreloadRootRelativePaths(t *testing.T) {
 func Test115HistoricalDirectoriesReuseAcrossRounds(t *testing.T) {
 	account, sp := setupStrmExclusionTestDB(t)
 	rows := []models.SyncFile{
-		{SyncPathId: sp.ID, AccountId: account.ID, SourceType: models.SourceType115, FileId: "parent", ParentId: "root", FileName: "Extras", Path: "Media", FileType: v115open.TypeDir},
-		{SyncPathId: sp.ID, AccountId: account.ID, SourceType: models.SourceType115, FileId: "child", ParentId: "parent", FileName: "Season", Path: "Media/Extras", FileType: v115open.TypeDir},
+		{SyncPathId: sp.ID, AccountId: account.ID, SourceType: models.SourceType115, FileId: "parent", ParentId: "root", FileName: "Extras", RemoteDirPath: "Media", FileType: v115open.TypeDir},
+		{SyncPathId: sp.ID, AccountId: account.ID, SourceType: models.SourceType115, FileId: "child", ParentId: "parent", FileName: "Season", RemoteDirPath: "Media/Extras", FileType: v115open.TypeDir},
 	}
 	if err := db.Db.Create(&rows).Error; err != nil {
 		t.Fatal(err)
@@ -388,13 +388,13 @@ func Test115HistoricalAncestorsSurviveLedgerRound(t *testing.T) {
 	parent.FileId = "ancestor"
 	parent.FileName = "Parent"
 	parent.ParentId = "root"
-	parent.Path = "Media"
+	parent.RemoteDirPath = "Media"
 	child := old
 	child.ID = 0
 	child.FileId = "child"
 	child.FileName = "Child"
 	child.ParentId = parent.FileId
-	child.Path = "Media/Parent"
+	child.RemoteDirPath = "Media/Parent"
 	if err := db.Db.Create(&[]models.SyncFile{parent, child}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -431,9 +431,9 @@ func Test115HistoricalAncestorsSurviveLedgerRound(t *testing.T) {
 func Test115InvalidHistoricalParentInvalidatesDescendants(t *testing.T) {
 	s, old := new115UploadParentSync(t)
 	rows := []models.SyncFile{
-		{SyncPathId: s.SyncPathId, AccountId: s.Account.ID, SourceType: models.SourceType115, FileId: "bad", FileName: "..", Path: "Media", FileType: v115open.TypeDir},
-		{SyncPathId: s.SyncPathId, AccountId: s.Account.ID, SourceType: models.SourceType115, FileId: "child", ParentId: "bad", FileName: "Child", Path: "Media/Bad", FileType: v115open.TypeDir},
-		{SyncPathId: s.SyncPathId, AccountId: s.Account.ID, SourceType: models.SourceType115, FileId: "leaf", ParentId: "child", FileName: "Leaf", Path: "Media/Bad/Child", FileType: v115open.TypeDir},
+		{SyncPathId: s.SyncPathId, AccountId: s.Account.ID, SourceType: models.SourceType115, FileId: "bad", FileName: "..", RemoteDirPath: "Media", FileType: v115open.TypeDir},
+		{SyncPathId: s.SyncPathId, AccountId: s.Account.ID, SourceType: models.SourceType115, FileId: "child", ParentId: "bad", FileName: "Child", RemoteDirPath: "Media/Bad", FileType: v115open.TypeDir},
+		{SyncPathId: s.SyncPathId, AccountId: s.Account.ID, SourceType: models.SourceType115, FileId: "leaf", ParentId: "child", FileName: "Leaf", RemoteDirPath: "Media/Bad/Child", FileType: v115open.TypeDir},
 	}
 	if err := db.Db.Create(&rows).Error; err != nil {
 		t.Fatal(err)

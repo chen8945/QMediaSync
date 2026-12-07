@@ -156,7 +156,7 @@ func TestLocalCleanupUploadQueryFailureStopsBeforeDeletion(t *testing.T) {
 			}
 			queryErr := errors.New("upload tasks unavailable")
 			if err := db.Db.Callback().Query().Before("gorm:query").Register("fail_upload_check", func(tx *gorm.DB) {
-				if tx.Statement.Table == "db_upload_tasks" {
+				if tx.Statement.Table == "upload_tasks" {
 					tx.AddError(queryErr)
 				}
 			}); err != nil {
@@ -266,7 +266,7 @@ func Test115KnownAbsentParentChecksEachUploadTaskOnce(t *testing.T) {
 	}
 	checks := 0
 	if err := db.Db.Callback().Query().Before("gorm:query").Register("count_upload_checks", func(tx *gorm.DB) {
-		if tx.Statement.Table == "db_upload_tasks" {
+		if tx.Statement.Table == "upload_tasks" {
 			checks++
 		}
 	}); err != nil {

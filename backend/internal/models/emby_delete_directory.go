@@ -189,7 +189,7 @@ func validateEmbyDirectoryTarget(ctx context.Context, plan EmbyDeletionPlan, tar
 	if err := configErr; err != nil {
 		return err
 	}
-	if !config.Enabled || config.SyncEnabled != 1 || config.EnableDeleteNetdisk != 1 {
+	if !config.Enabled || !config.SyncEnabled || !config.DeleteNetdiskEnabled {
 		return ErrEmbyDeleteDisabled
 	}
 	if scope.Root.Reference.EmbyPath != "" {
@@ -286,7 +286,7 @@ func embyDirectorySubtreeQuery(conn *gorm.DB, scope EmbyDirectoryScope) *gorm.DB
 	relative := strings.TrimPrefix(full, "/")
 	escape := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
 	return conn.Where("f.source_type = ? AND f.account_id = ?", scope.Root.SourceType, scope.Root.AccountID).
-		Where("(f.path = ? OR f.path LIKE ? ESCAPE '!' OR f.path = ? OR f.path LIKE ? ESCAPE '!')", full, escape.Replace(full)+"/%", relative, escape.Replace(relative)+"/%")
+		Where("(f.remote_dir_path = ? OR f.remote_dir_path LIKE ? ESCAPE '!' OR f.remote_dir_path = ? OR f.remote_dir_path LIKE ? ESCAPE '!')", full, escape.Replace(full)+"/%", relative, escape.Replace(relative)+"/%")
 }
 
 // ListEmbyDirectoryLedgerFiles 一次读取实际子树账本，不请求陌生文件的归属。
@@ -317,12 +317,12 @@ type embyDirectoryUser struct {
 func embyCheckDirectoryRetainers(ctx context.Context, input EmbyDeletionInput, target EmbyDeletionTarget) error {
 	var users []embyDirectoryUser
 	query := db.Db.WithContext(ctx).Table("sync_files AS f").
-		Select("f.*, e.item_id AS user_item_id, e.server_id AS user_server_id, e.server_config_key AS user_config_key, r.snapshot_id AS user_snapshot_id, e.generation AS user_generation, s.snapshot_id AS current_snapshot_id, s.generation AS current_generation, s.deleted AS owner_deleted, i.snapshot_id AS live_snapshot_id, i.generation AS live_generation, i.server_id AS live_server_id").
-		Joins("JOIN emby_media_sync_files AS r ON r.sync_file_id = f.id").
+		Select("f.*, e.item_id AS user_item_id, e.server_id AS user_server_id, e.server_config_key AS user_config_key, r.snapshot_id AS user_snapshot_id, e.generation AS user_generation, s.evidence_id AS current_snapshot_id, s.generation AS current_generation, s.deleted AS owner_deleted, i.snapshot_id AS live_snapshot_id, i.generation AS live_generation, i.server_id AS live_server_id").
+		Joins("JOIN media_server_item_sync_files AS r ON r.sync_file_id = f.id").
 		Where("r.media_server_type = ?", input.MediaServerType).
-		Joins("LEFT JOIN emby_media_items AS i ON i.item_id = r.emby_item_id AND i.media_server_type = r.media_server_type").
-		Joins("LEFT JOIN emby_item_evidences AS e ON e.id = r.snapshot_id AND e.media_server_type = r.media_server_type").
-		Joins("LEFT JOIN emby_item_states AS s ON s.server_id = e.server_id AND s.item_id = e.item_id AND s.media_server_type = e.media_server_type")
+		Joins("LEFT JOIN media_server_items AS i ON i.item_id = r.item_id AND i.media_server_type = r.media_server_type").
+		Joins("LEFT JOIN media_server_item_evidences AS e ON e.id = r.snapshot_id AND e.media_server_type = r.media_server_type").
+		Joins("LEFT JOIN media_server_item_states AS s ON s.server_id = e.server_id AND s.item_id = e.item_id AND s.media_server_type = e.media_server_type")
 	if err := embyDirectorySubtreeQuery(query, *target.Directory).Scan(&users).Error; err != nil {
 		return err
 	}
@@ -338,7 +338,7 @@ func embyCheckDirectoryRetainers(ctx context.Context, input EmbyDeletionInput, t
 		if !current || !user.OwnerDeleted {
 			return errors.New("媒体目录仍被其他媒体条目使用")
 		}
-		file := EmbyFrozenFile{SourceType: user.SourceType, AccountID: user.AccountId, AccountIdentity: target.File.AccountIdentity, FileID: user.FileId, PickCode: sanitizeEmbyEvidencePath(user.PickCode), Path: user.Path, FileName: user.FileName, SHA1: user.Sha1, OpenlistObjectID: user.OpenlistObjectId, OpenlistSHA1: user.OpenlistSHA1, OpenlistMD5: user.OpenlistMD5, FileSize: user.FileSize, MTime: user.MTime}
+		file := embyFrozenFileFromSyncFile(user.SyncFile, target.File.AccountIdentity, "")
 		key := EmbyDeletionFileKey(file)
 		if !slices.Contains(pendingKeys, key) {
 			pendingKeys = append(pendingKeys, key)
@@ -352,7 +352,7 @@ func embyCheckDirectoryRetainers(ctx context.Context, input EmbyDeletionInput, t
 		var batch []string
 		end := min(start+500, len(pendingKeys))
 		if err := db.Db.WithContext(ctx).Model(&EmbyWebhookTarget{}).
-			Where("record_id IN (?)", db.Db.Model(&EmbyWebhookRecord{}).Select("id").Where("media_server_type = ?", input.MediaServerType)).
+			Where("webhook_record_id IN (?)", db.Db.Model(&EmbyWebhookRecord{}).Select("id").Where("media_server_type = ?", input.MediaServerType)).
 			Where("server_id = ? AND server_config_key = ? AND target_key IN ? AND outcome IN ?", input.ServerID, input.ServerConfigKey, pendingKeys[start:end], []EmbyDeletionOutcome{EmbyDeletionDeleted, EmbyDeletionAlreadyAbsent}).
 			Distinct("target_key").Pluck("target_key", &batch).Error; err != nil {
 			return err
@@ -496,7 +496,7 @@ func embyVerifyCompletedDirectoryMembers(ctx context.Context, input EmbyDeletion
 	byKey := make(map[string]EmbyFrozenFile, len(files))
 	keys := make([]string, 0, len(files))
 	for _, file := range files {
-		frozen := EmbyFrozenFile{SourceType: file.SourceType, AccountID: file.AccountId, AccountIdentity: target.File.AccountIdentity, FileID: file.FileId, ParentID: file.ParentId, PickCode: sanitizeEmbyEvidencePath(file.PickCode), Path: file.Path, FileName: file.FileName, SHA1: file.Sha1, OpenlistObjectID: file.OpenlistObjectId, OpenlistSHA1: file.OpenlistSHA1, OpenlistMD5: file.OpenlistMD5, FileSize: file.FileSize, MTime: file.MTime}
+		frozen := embyFrozenFileFromSyncFile(file, target.File.AccountIdentity, "")
 		key := EmbyDeletionFileKey(frozen)
 		if _, exists := byKey[key]; !exists {
 			byKey[key] = frozen
@@ -507,7 +507,7 @@ func embyVerifyCompletedDirectoryMembers(ctx context.Context, input EmbyDeletion
 		end := min(start+500, len(keys))
 		var successes []string
 		if err := db.Db.WithContext(ctx).Model(&EmbyWebhookTarget{}).
-			Where("record_id IN (?)", db.Db.Model(&EmbyWebhookRecord{}).Select("id").Where("media_server_type = ?", input.MediaServerType)).
+			Where("webhook_record_id IN (?)", db.Db.Model(&EmbyWebhookRecord{}).Select("id").Where("media_server_type = ?", input.MediaServerType)).
 			Where("server_id = ? AND server_config_key = ? AND target_key IN ? AND outcome IN ?", input.ServerID, input.ServerConfigKey, keys[start:end], []EmbyDeletionOutcome{EmbyDeletionDeleted, EmbyDeletionAlreadyAbsent}).
 			Distinct("target_key").Pluck("target_key", &successes).Error; err != nil {
 			return err

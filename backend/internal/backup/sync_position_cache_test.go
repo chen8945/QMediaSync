@@ -27,7 +27,7 @@ func TestRestoreSuccessInvalidatesSyncPositions(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
-	file := models.SyncFile{BaseModel: models.BaseModel{ID: 1}, SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId, Path: "/restored", LocalFilePath: filepath.Join(t.TempDir(), "restored.strm")}
+	file := models.SyncFile{BaseModel: models.BaseModel{ID: 1}, SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId, RemoteDirPath: "/restored", LocalFilePath: filepath.Join(t.TempDir(), "restored.strm")}
 	data, err := json.Marshal(file)
 	if err != nil {
 		t.Fatal(err)

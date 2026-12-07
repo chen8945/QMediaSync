@@ -239,7 +239,7 @@ func TestEmbyDeletion115PathRootAndSharedProtection(t *testing.T) {
 				case "root ID":
 					root.RemotePath, root.BaseCid = "/unrelated", file.FileID
 				case "other account":
-					if err := db.Db.Model(&Account{}).Where("id = ?", file.AccountID).Update("user_id", "replacement").Error; err != nil {
+					if err := db.Db.Model(&Account{}).Where("id = ?", file.AccountID).Update("provider_user_id", "replacement").Error; err != nil {
 						t.Fatal(err)
 					}
 				case "shared file":
@@ -330,9 +330,9 @@ func TestEmbyDeletionOtherProviderRootRepresentations(t *testing.T) {
 				if err := db.Db.Save(&root).Error; err != nil {
 					t.Fatal(err)
 				}
-				file := SyncFile{SourceType: source, AccountId: 1, SyncPathId: root.ID, FileId: "10", ParentId: "7", Path: "/media", FileName: "Movie.mkv", LocalFilePath: root.GetFullLocalPath() + "/Movie.strm", IsVideo: true, FileSize: 100, Sha1: "hash", MTime: 123}
+				file := SyncFile{SourceType: source, AccountId: 1, SyncPathId: root.ID, FileId: "10", ParentId: "7", RemoteDirPath: "/media", FileName: "Movie.mkv", LocalFilePath: root.GetFullLocalPath() + "/Movie.strm", IsVideo: true, FileSize: 100, ContentMD5: "hash", ModifiedAt: 123}
 				if source == SourceTypeOpenList {
-					file.FileId, file.ParentId, file.OpenlistObjectId, file.Sha1 = "/media/Movie.mkv", "/media", "object-A", ""
+					file.FileId, file.ParentId, file.RemoteObjectId, file.ContentMD5 = "/media/Movie.mkv", "/media", "object-A", ""
 				}
 				if err := db.Db.Create(&file).Error; err != nil {
 					t.Fatal(err)
@@ -344,7 +344,7 @@ func TestEmbyDeletionOtherProviderRootRepresentations(t *testing.T) {
 				client := &embyDeletionOtherPathClient{file: frozen}
 				provider := &embyDeleteProvider{source: source, accountID: frozen.AccountID, accountIdentity: frozen.AccountIdentity, baidu: client, openlist: client}
 				wantDelete := remoteRoot != "media-other" && remoteRoot != "media/../media"
-				if (frozen.Reason == "") != wantDelete || frozen.RemoteRoot != remoteRoot || frozen.Path != file.Path || frozen.FileID != file.FileId {
+				if (frozen.Reason == "") != wantDelete || frozen.RemoteRoot != remoteRoot || frozen.Path != file.RemoteDirPath || frozen.FileID != file.FileId {
 					t.Fatalf("unexpected frozen scope or rewritten identity: %+v", frozen)
 				}
 				ok, err := provider.Delete(t.Context(), frozen, func() error { return nil })

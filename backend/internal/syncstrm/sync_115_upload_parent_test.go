@@ -71,8 +71,8 @@ func new115UploadParentSync(t *testing.T) (*SyncStrm, models.SyncFile) {
 	}, false, 100, false, false)
 	t.Cleanup(s.Cancel)
 	dir := models.SyncFile{SyncPathId: sp.ID, AccountId: account.ID, SourceType: models.SourceType115,
-		FileId: "empty-dir", FileName: "Empty", ParentId: "root", Path: "Media", FileType: v115open.TypeDir,
-		LocalFilePath: filepath.ToSlash(filepath.Join(s.TargetPath, "Media", "Empty")), MTime: 1}
+		FileId: "empty-dir", RemoteObjectId: "empty-dir", FileName: "Empty", ParentId: "root", RemoteDirPath: "Media", FileType: v115open.TypeDir,
+		LocalFilePath: filepath.ToSlash(filepath.Join(s.TargetPath, "Media", "Empty")), ModifiedAt: 1}
 	if err := db.Db.Create(&dir).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -97,8 +97,8 @@ func Test115EmptyParentListingMustMatchRequestedLocation(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			s, parent := new115UploadParentSync(t)
 			child := parent
-			child.ID, child.FileId, child.FileName, child.ParentId = 0, "child-dir", "Child", parent.FileId
-			child.Path = "Media/Empty"
+			child.ID, child.FileId, child.RemoteObjectId, child.FileName, child.ParentId = 0, "child-dir", "child-dir", "Child", parent.FileId
+			child.RemoteDirPath = "Media/Empty"
 			child.LocalFilePath = filepath.ToSlash(filepath.Join(parent.LocalFilePath, "Child"))
 			if err := db.Db.Create(&child).Error; err != nil {
 				t.Fatal(err)
@@ -1039,7 +1039,7 @@ func Test115UploadShortCircuitsNeedNoDirectoryRequests(t *testing.T) {
 			case "excluded_attachment_file":
 				s.Config.ExcludeNames = []string{"movie.nfo"}
 			case "pending_upload":
-				file := &models.SyncFile{AccountId: s.Account.ID, SyncPathId: s.SyncPathId, SourceType: models.SourceType115, FileType: v115open.TypeFile, ParentId: old.FileId, Path: "Media/Empty", FileName: "movie.nfo", LocalFilePath: filepath.ToSlash(local)}
+				file := &models.SyncFile{AccountId: s.Account.ID, SyncPathId: s.SyncPathId, SourceType: models.SourceType115, FileType: v115open.TypeFile, ParentId: old.FileId, RemoteDirPath: "Media/Empty", FileName: "movie.nfo", LocalFilePath: filepath.ToSlash(local)}
 				if err := models.AddUploadTaskFromSyncFile(file); err != nil {
 					t.Fatal(err)
 				}

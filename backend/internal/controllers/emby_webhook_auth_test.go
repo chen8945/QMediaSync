@@ -22,7 +22,7 @@ func setupWebhookAPIKeyTest(t *testing.T) (*gin.Engine, string) {
 	previousLogger := helpers.AppLogger
 	t.Cleanup(func() { helpers.AppLogger = previousLogger })
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	setupControllerTestDB(t, &models.User{}, &models.ApiKey{}, &models.EmbyConfig{})
+	setupControllerTestDB(t, &models.User{}, &models.ApiKey{}, &models.MediaServerConfig{})
 	user := &models.User{Username: "admin", Password: "hashed"}
 	if err := db.Db.Create(user).Error; err != nil {
 		t.Fatalf("创建用户失败: %v", err)
@@ -31,10 +31,11 @@ func setupWebhookAPIKeyTest(t *testing.T) (*gin.Engine, string) {
 	if err != nil {
 		t.Fatalf("创建 API Key 失败: %v", err)
 	}
-	config := &models.EmbyConfig{
-		EmbyUrl:    "http://emby.example",
-		EmbyApiKey: "emby-api-key",
-		EnableAuth: 1,
+	config := &models.MediaServerConfig{
+		MediaServerType:    models.MediaServerEmby,
+		ServerURL:          "http://emby.example",
+		APIKey:             "emby-api-key",
+		WebhookAuthEnabled: true,
 	}
 
 	if err := db.Db.Create(config).Error; err != nil {
@@ -90,7 +91,7 @@ func TestWebhookAPIKeyRejectsBeforeReadingBody(t *testing.T) {
 			router, rawKey := setupWebhookAPIKeyTest(t)
 			request := httptest.NewRequest(http.MethodPost, "/emby/webhook", bytes.NewBufferString("invalid JSON"))
 			if name == "unconfigured" {
-				if err := db.Db.Model(&models.EmbyConfig{}).Where("id > 0").Update("emby_url", "").Error; err != nil {
+				if err := db.Db.Model(&models.MediaServerConfig{}).Where("id > 0").Update("server_url", "").Error; err != nil {
 					t.Fatal(err)
 				}
 			} else if name != "missing" {

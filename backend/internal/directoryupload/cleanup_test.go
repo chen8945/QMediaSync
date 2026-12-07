@@ -170,7 +170,7 @@ func TestCleanupSourceAfterStrmSuccessUsesQueuedRuleWhenDisabledChildOverlaps(t 
 		t.Fatalf("保存父级目录上传规则失败: %v", err)
 	}
 	childRule := &models.DirectoryUploadRule{
-		SyncPathId:                    syncPath.ID,
+		SyncPathId:                    models.UintPtr(syncPath.ID),
 		AccountId:                     parentRule.AccountId,
 		Enabled:                       false,
 		MonitorPath:                   child,
@@ -322,7 +322,7 @@ func TestFindCompletedStrmDependencyUploadTasksExcludesUnrelatedPendingCleanup(t
 	}
 	if err := db.Db.Create(&models.DirectoryUploadProcessedFile{
 		RuleId:            rule.ID,
-		SyncPathId:        rule.SyncPathId,
+		SyncPathId:        rule.SyncPathIDValue(),
 		AccountId:         rule.AccountId,
 		SourceKey:         "completed-strm-candidate",
 		LocalFullPath:     completedFilePath,
@@ -604,7 +604,7 @@ func createCleanupUploadTask(t *testing.T, rule *models.DirectoryUploadRule, fil
 	task := &models.DbUploadTask{
 		Source:              models.UploadSourceDirectoryMonitor,
 		AccountId:           rule.AccountId,
-		SyncPathId:          rule.SyncPathId,
+		SyncPathId:          rule.SyncPathIDValue(),
 		SourceType:          models.SourceType115,
 		LocalFullPath:       filePath,
 		RelativePath:        mustRel(t, rule.MonitorPath, filePath),

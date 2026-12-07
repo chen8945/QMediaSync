@@ -451,7 +451,7 @@ func TestRestoreAcceptsWrappedLegacyWithoutManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	archive := makeTestArchive(t, []archiveTestEntry{
-		{name: "legacy/Migrator.json", content: fmt.Sprintf("{\"id\":1,\"version_code\":%d}\n", models.MaxVersionCode)},
+		{name: "legacy/Migrator.json", content: fmt.Sprintf("{\"id\":1,\"schema_version\":%d}\n", models.MaxVersionCode)},
 		{name: "legacy/backupTestItem.json", content: "{\"ID\":1,\"Name\":\"restored\"}\n"},
 	})
 	if err := Restore(archive); err != nil {

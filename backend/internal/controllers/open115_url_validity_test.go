@@ -153,17 +153,13 @@ func TestGet115UrlByPickCodeSkipsHEADWhenURLValidityCheckDisabled(t *testing.T) 
 	gin.SetMode(gin.TestMode)
 	setupControllerTestDB(t, &models.Account{}, &models.Settings{})
 
-	originalCache := db.Cache
-	db.Cache = db.CacheGlobal{
-		CacheInstance: freecache.NewCache(1024 * 1024),
-		CacheSize:     1024 * 1024,
-	}
+	prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1024*1024), 1024*1024)
 	setup115PlaybackSettings(t, &models.Settings{
 		URLValidityCheckEnabled:        0,
 		URLValidityCheckTimeoutSeconds: 1,
 	})
 	t.Cleanup(func() {
-		db.Cache = originalCache
+		db.Cache.SwapInstance(prevCache, prevSize)
 	})
 
 	account := &models.Account{
@@ -211,19 +207,15 @@ func TestGet115UrlByPickCode获取缓存锁超时时返回错误响应(t *testin
 	gin.SetMode(gin.TestMode)
 	setupControllerTestDB(t, &models.Account{}, &models.Settings{})
 
-	originalCache := db.Cache
+	prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1024*1024), 1024*1024)
 	originalLockWait := v115URLCacheLockWait
-	db.Cache = db.CacheGlobal{
-		CacheInstance: freecache.NewCache(1024 * 1024),
-		CacheSize:     1024 * 1024,
-	}
 	setup115PlaybackSettings(t, &models.Settings{
 		URLValidityCheckEnabled:        1,
 		URLValidityCheckTimeoutSeconds: 3,
 	})
 	v115URLCacheLockWait = 20 * time.Millisecond
 	t.Cleanup(func() {
-		db.Cache = originalCache
+		db.Cache.SwapInstance(prevCache, prevSize)
 		v115URLCacheLockWait = originalLockWait
 	})
 
@@ -268,18 +260,14 @@ func TestGet115UrlByPickCode关闭校验时按播放模式隔离缓存(t *testin
 	gin.SetMode(gin.TestMode)
 	setupControllerTestDB(t, &models.Account{}, &models.Settings{})
 
-	originalCache := db.Cache
-	db.Cache = db.CacheGlobal{
-		CacheInstance: freecache.NewCache(1024 * 1024),
-		CacheSize:     1024 * 1024,
-	}
+	prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1024*1024), 1024*1024)
 	setup115PlaybackSettings(t, &models.Settings{
 		LocalProxy:                     1,
 		URLValidityCheckEnabled:        0,
 		URLValidityCheckTimeoutSeconds: 1,
 	})
 	t.Cleanup(func() {
-		db.Cache = originalCache
+		db.Cache.SwapInstance(prevCache, prevSize)
 	})
 
 	account := &models.Account{
@@ -591,7 +579,7 @@ func TestGet115URLMissPreservesSDKFailure(t *testing.T) {
 			helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logs, "", 0)}
 			const token, refresh = "old-private-115-token", "private-115-refresh"
 			if tt.credentials {
-				if err := db.Db.Model(&models.Account{}).Where("id = ?", 115999).Updates(map[string]any{"token": token, "refresh_token": refresh}).Error; err != nil {
+				if err := db.Db.Model(&models.Account{}).Where("id = ?", 115999).Updates(map[string]any{"access_token": token, "refresh_token": refresh}).Error; err != nil {
 					t.Fatal(err)
 				}
 				client = v115open.GetClient(115999, "", token, refresh)
@@ -679,12 +667,8 @@ func TestGet115UrlByPickCodeHEADGraceWindowAndSingleCacheHitInfoLog(t *testing.T
 	gin.SetMode(gin.TestMode)
 	setupControllerTestDB(t, &models.Account{}, &models.Settings{})
 
-	originalCache := db.Cache
+	prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1024*1024), 1024*1024)
 	originalLogger, originalLevel := helpers.AppLogger, helpers.ConfiguredLogLevel()
-	db.Cache = db.CacheGlobal{
-		CacheInstance: freecache.NewCache(1024 * 1024),
-		CacheSize:     1024 * 1024,
-	}
 	var output bytes.Buffer
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&output, "", 0)}
 	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
@@ -693,7 +677,7 @@ func TestGet115UrlByPickCodeHEADGraceWindowAndSingleCacheHitInfoLog(t *testing.T
 		URLValidityCheckTimeoutSeconds: 1,
 	})
 	t.Cleanup(func() {
-		db.Cache = originalCache
+		db.Cache.SwapInstance(prevCache, prevSize)
 		helpers.AppLogger = originalLogger
 		helpers.SetGlobalLogLevel(originalLevel)
 		v115URLValidityGrace.mu.Lock()

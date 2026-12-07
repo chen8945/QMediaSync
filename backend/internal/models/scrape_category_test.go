@@ -3,10 +3,10 @@ package models
 import (
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 )
 
 // 分类表不存在时写入必然失败，Save 必须把数据库错误返回给调用方。

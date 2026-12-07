@@ -29,7 +29,7 @@ func assertEmbyWebhookInitialAbsencePersistence(t *testing.T, record EmbyWebhook
 	injected := errors.New("initial absence plan write failed")
 	if err := conn.Callback().Update().Before("gorm:update").Register("test:initial-absence-plan", func(tx *gorm.DB) {
 		updates, ok := tx.Statement.Dest.(map[string]any)
-		if ok && tx.Statement.Table == "emby_webhook_records" && updates["plan_json"] != nil {
+		if ok && tx.Statement.Table == "media_server_webhook_records" && updates["plan_json"] != nil {
 			tx.AddError(injected)
 		}
 	}); err != nil {

@@ -522,14 +522,14 @@ func TestEnqueueHistoricalPathBasedStrmUploadUsesSyncFilePath(t *testing.T) {
 			}
 
 			syncFile := &SyncFile{
-				SyncPathId: 1,
-				AccountId:  1,
-				SourceType: sourceType,
-				FileId:     "stable-file-id",
-				ParentId:   "stable-parent-id",
-				Path:       "/remote/show",
-				FileName:   "movie.mkv",
-				FileSize:   2048,
+				SyncPathId:    1,
+				AccountId:     1,
+				SourceType:    sourceType,
+				FileId:        "stable-file-id",
+				ParentId:      "stable-parent-id",
+				RemoteDirPath: "/remote/show",
+				FileName:      "movie.mkv",
+				FileSize:      2048,
 			}
 			if err := db.Db.Create(syncFile).Error; err != nil {
 				t.Fatalf("创建关联 SyncFile 失败: %v", err)
@@ -1263,7 +1263,7 @@ func TestUploadSkipsDirectoryMonitorSymlinkChangedOutsideBeforeUpload(t *testing
 	}
 	fingerprint := BuildDirectoryUploadSourceFingerprint(info.Size(), info.ModTime().UnixNano())
 	rule := &DirectoryUploadRule{
-		SyncPathId:   1,
+		SyncPathId:   UintPtr(1),
 		AccountId:    1,
 		MonitorPath:  monitorPath,
 		RemoteRootId: "root",

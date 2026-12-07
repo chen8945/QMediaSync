@@ -20,31 +20,30 @@ const (
 
 type SyncFile struct {
 	BaseModel
-	SourceType       SourceType        `json:"source_type"`
-	AccountId        uint              `json:"account_id"`
-	SyncPathId       uint              `json:"sync_path_id" gorm:"index:sync_path_id"`
-	FileId           string            `json:"file_id" gorm:"index:file_id"`
-	ParentId         string            `json:"parent_id"`
-	FileName         string            `json:"file_name"`
-	FileSize         int64             `json:"file_size"`
-	FileType         v115open.FileType `json:"file_type"`
-	PickCode         string            `json:"pick_code" gorm:"index:pick_code"`
-	Sha1             string            `json:"sha1"`
-	MTime            int64             `json:"mtime"`                                        // 最后修改时间
-	LocalFilePath    string            `json:"local_file_path" gorm:"index:local_file_path"` // 本地文件路径；Windows 普通路径保存时统一使用 /
-	Path             string            `json:"path"`                                         // 绝对路径，不包含 FileName
-	SyncPath         *SyncPath         `json:"-" gorm:"-"`                                   // 关联的同步路径
-	Sync             *Sync             `json:"-" gorm:"-"`                                   // 关联的同步项
-	Account          *Account          `json:"-" gorm:"-"`                                   // 关联的账号
-	IsVideo          bool              `json:"is_video"`
-	IsMeta           bool              `json:"is_meta"`
-	OpenlistSign     string            `json:"openlist_sign"` // OpenList 会返回 sign，用于生成 OpenList 文件链接
-	OpenlistObjectId string            `json:"-"`             // OpenList 可选对象 ID，不改变 FileId 的路径语义
-	OpenlistSHA1     string            `json:"-"`             // OpenList hash_info 明确返回的 SHA1
-	OpenlistMD5      string            `json:"-"`             // OpenList hash_info 明确返回的 MD5
-	Uploaded         bool              `json:"uploaded"`      // 是否上传完成，未上传完成的记录不触发删除
-	ThumbUrl         string            `json:"thumb_url"`     // 缩略图 URL
-	Processed        bool              `json:"processed"`     // 是否已处理
+	SourceType     SourceType        `json:"source_type"`
+	AccountId      uint              `json:"account_id"`
+	SyncPathId     uint              `json:"sync_path_id" gorm:"index:sync_path_id"`
+	FileId         string            `json:"file_id" gorm:"index:file_id"`
+	ParentId       string            `json:"parent_id"`
+	FileName       string            `json:"file_name"`
+	FileSize       int64             `json:"file_size"`
+	FileType       v115open.FileType `json:"file_type"`
+	V115PickCode   string            `json:"pick_code" gorm:"column:v115_pick_code;index:idx_sync_files_v115_pick_code"`
+	RemoteObjectId string            `json:"remote_object_id" gorm:"column:remote_object_id;index:idx_sync_files_remote_object_id"`
+	ContentSHA1    string            `json:"sha1" gorm:"column:content_sha1"`
+	ContentMD5     string            `json:"content_md5" gorm:"column:content_md5"`
+	ModifiedAt     int64             `json:"mtime" gorm:"column:modified_at"`                                         // 最后修改时间
+	LocalFilePath  string            `json:"local_file_path" gorm:"index:local_file_path"`                            // 本地文件路径；Windows 普通路径保存时统一使用 /
+	RemoteDirPath  string            `json:"path" gorm:"column:remote_dir_path;index:idx_sync_files_remote_dir_path"` // 远端父目录绝对路径，不包含 FileName
+	SyncPath       *SyncPath         `json:"-" gorm:"-"`                                                              // 关联的同步路径
+	Sync           *Sync             `json:"-" gorm:"-"`                                                              // 关联的同步项
+	Account        *Account          `json:"-" gorm:"-"`                                                              // 关联的账号
+	IsVideo        bool              `json:"is_video"`
+	IsMeta         bool              `json:"is_meta"`
+	OpenlistSign   string            `json:"openlist_sign"` // OpenList 会返回 sign，用于生成 OpenList 文件链接
+	Uploaded       bool              `json:"uploaded"`      // 是否上传完成，未上传完成的记录不触发删除
+	ThumbUrl       string            `json:"thumb_url"`     // 缩略图 URL
+	Processed      bool              `json:"processed"`     // 是否已处理
 }
 
 // SyncFileLocalPathForWrite 仅统一正常保存账本时的 Windows 分隔符。
@@ -87,6 +86,9 @@ func (sf *SyncFile) GetAccount() *Account {
 		if accountId == 0 && sf.SyncPath != nil {
 			accountId = sf.SyncPath.AccountId
 		}
+		if accountId == 0 {
+			return nil
+		}
 		sf.Account, _ = GetAccountById(accountId)
 	}
 	return sf.Account
@@ -104,16 +106,30 @@ func GetSyncFileById(id uint) *SyncFile {
 	return db115File
 }
 
-func GetFileByPickCode(pickCode string) (*SyncFile, error) {
+// Get115FileByPickCode 按 115 专有 pick_code 查询同步文件记录。
+func Get115FileByPickCode(pickCode string) (*SyncFile, error) {
 	if pickCode == "" {
 		return nil, gorm.ErrRecordNotFound
 	}
-	var db115File *SyncFile
-	err := db.Db.Model(&SyncFile{}).Where("pick_code = ?", pickCode).First(&db115File).Error
+	var file SyncFile
+	err := db.Db.Model(&SyncFile{}).Where("source_type = ? AND v115_pick_code = ?", SourceType115, pickCode).First(&file).Error
 	if err != nil {
 		return nil, err
 	}
-	return db115File, nil
+	return &file, nil
+}
+
+// GetBaiduPanFileByFsID 按百度网盘 fs_id（remote_object_id）查询同步文件记录。
+func GetBaiduPanFileByFsID(fsID string) (*SyncFile, error) {
+	if fsID == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var file SyncFile
+	err := db.Db.Model(&SyncFile{}).Where("source_type = ? AND remote_object_id = ?", SourceTypeBaiduPan, fsID).First(&file).Error
+	if err != nil {
+		return nil, err
+	}
+	return &file, nil
 }
 
 func GetFilesBySyncPathId(syncPathId uint, offset, limit int) ([]*SyncFile, error) {

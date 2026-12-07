@@ -305,6 +305,12 @@ func (service *Service) save(ctx context.Context, command SaveSyncPathCommand, i
 		var oldPath *models.SyncPath
 		if syncPath != nil {
 			copy := *syncPath
+			for _, oldRule := range oldRules {
+				if oldRule != nil && oldRule.Enabled {
+					copy.DirectoryUploadEnabled = true
+					break
+				}
+			}
 			oldPath = &copy
 		}
 		if command.ID == 0 {
@@ -334,7 +340,7 @@ func (service *Service) save(ctx context.Context, command SaveSyncPathCommand, i
 		if oldPath == nil || oldPath.DirectoryUploadEnabled != syncPath.DirectoryUploadEnabled || oldPath.VideoExt != syncPath.VideoExt || oldPath.MetaExt != syncPath.MetaExt || !sameRules(oldRules, savedRules) {
 			result.ApplyServices = append(result.ApplyServices, models.ApplyDirectoryUpload)
 		}
-		if oldPath != nil && oldPath.EnableCron == syncPath.EnableCron && sameSettings(oldPath.SettingStrm, syncPath.SettingStrm) && oldPath.DirectoryUploadEnabled == syncPath.DirectoryUploadEnabled && sameRules(oldRules, savedRules) && samePosition(oldPath, syncPath) {
+		if oldPath != nil && oldPath.EnableCron == syncPath.EnableCron && sameSettings(oldPath.StrmSetting(), syncPath.StrmSetting()) && oldPath.DirectoryUploadEnabled == syncPath.DirectoryUploadEnabled && sameRules(oldRules, savedRules) && samePosition(oldPath, syncPath) {
 			result.ApplyServices = []string{models.ApplySyncCron}
 			if syncPath.DirectoryUploadEnabled {
 				result.ApplyServices = append(result.ApplyServices, models.ApplyDirectoryUpload)
@@ -474,7 +480,7 @@ func buildRulesWithDB(tx *gorm.DB, syncPath *models.SyncPath, inputs []Directory
 			}
 			*rule = *existing
 		}
-		rule.SyncPathId = syncPath.ID
+		rule.SyncPathId = models.UintPtr(syncPath.ID)
 		rule.AccountId = syncPath.AccountId
 		rule.Enabled = input.Enabled
 		rule.MonitorPath = strings.TrimSpace(input.MonitorPath)
@@ -588,6 +594,12 @@ func loadAggregateWithDB(tx *gorm.DB, syncPathID uint) (*SaveSyncPathResult, err
 	rules, err := models.GetDirectoryUploadRulesWithDB(tx, syncPathID)
 	if err != nil {
 		return nil, err
+	}
+	for _, rule := range rules {
+		if rule != nil && rule.Enabled {
+			syncPath.DirectoryUploadEnabled = true
+			break
+		}
 	}
 	return &SaveSyncPathResult{
 		SyncPath:        &syncPath,

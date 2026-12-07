@@ -15,13 +15,48 @@ type AdminRecoveryResult struct {
 	Deleted  bool
 }
 
+const adminRecoveryRequiredSchemaVersion = 75
+
+func verifyAdminRecoverySchemaVersion(conn *gorm.DB) error {
+	if !conn.Migrator().HasTable("migrator") {
+		return fmt.Errorf("数据库尚未完成 v%d 结构迁移（缺少 migrator 表），请先正常启动一次 QMediaSync 完成数据库升级后再执行恢复命令", adminRecoveryRequiredSchemaVersion)
+	}
+	if !conn.Migrator().HasColumn("migrator", "schema_version") {
+		return fmt.Errorf("当前数据库仍处于旧版结构（尚未升级至 v%d），请先正常启动一次 QMediaSync 完成数据库升级后再执行恢复命令", adminRecoveryRequiredSchemaVersion)
+	}
+	var versions []int64
+	if err := conn.Table("migrator").Limit(2).Pluck("schema_version", &versions).Error; err != nil {
+		return fmt.Errorf("读取数据库结构版本失败：%w", err)
+	}
+	if len(versions) == 0 {
+		return fmt.Errorf("数据库结构版本记录缺失，请先正常启动一次 QMediaSync 完成数据库初始化后再执行恢复命令")
+	}
+	if len(versions) != 1 {
+		return fmt.Errorf("数据库版本表 migrator 必须包含且仅包含一条版本记录")
+	}
+	version := versions[0]
+	if version < adminRecoveryRequiredSchemaVersion {
+		return fmt.Errorf("当前数据库版本为 v%d（需要 v%d），请先正常启动一次 QMediaSync 完成数据库升级后再执行恢复命令", version, adminRecoveryRequiredSchemaVersion)
+	}
+	if version > adminRecoveryRequiredSchemaVersion {
+		return fmt.Errorf("当前数据库版本为 v%d，高于当前程序支持的 v%d，拒绝执行管理员恢复", version, adminRecoveryRequiredSchemaVersion)
+	}
+	return nil
+}
+
 // RecoverAdmin 在停服后的独占连接中原子重置或删除唯一管理员。
 func RecoverAdmin(ctx context.Context, conn *gorm.DB, deleteAdmin bool) (*AdminRecoveryResult, error) {
 	conn = conn.WithContext(ctx)
+	if err := verifyAdminRecoverySchemaVersion(conn); err != nil {
+		return nil, err
+	}
 	for _, table := range []string{(User{}).TableName(), (UserSession{}).TableName(), (ApiKey{}).TableName()} {
 		if !conn.Migrator().HasTable(table) {
 			return nil, fmt.Errorf("认证表 %s 缺失或不可访问，请先完成正常升级和数据库初始化", table)
 		}
+	}
+	if !conn.Migrator().HasColumn(&User{}, "password_hash") {
+		return nil, fmt.Errorf("用户表缺少 v%d password_hash 列，请先正常启动一次 QMediaSync 完成数据库升级后再执行恢复命令", adminRecoveryRequiredSchemaVersion)
 	}
 	var result AdminRecoveryResult
 	err := conn.Transaction(func(tx *gorm.DB) error {
@@ -73,7 +108,7 @@ func RecoverAdmin(ctx context.Context, conn *gorm.DB, deleteAdmin bool) (*AdminR
 			return fmt.Errorf("生成新密码哈希失败：%w", err)
 		}
 		updated := tx.Model(&User{}).Where("id = ?", user.ID).Updates(map[string]any{
-			"password": hash, "two_factor_enabled": false,
+			"password_hash": hash, "two_factor_enabled": false,
 			"two_factor_secret": "", "two_factor_pending_secret": "",
 		})
 		if updated.Error != nil {

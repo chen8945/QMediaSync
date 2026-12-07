@@ -165,7 +165,7 @@ func TestLocalMetadataCleanupPreservesProtectedOwners(t *testing.T) {
 				s.Config.NetNotFoundFileAction = models.SyncTreeItemMetaActionKeep
 			case "active_upload":
 				if err := models.AddUploadTaskFromSyncFile(&models.SyncFile{AccountId: s.Account.ID, SyncPathId: s.SyncPathId,
-					SourceType: models.SourceType115, FileName: "Episode.nfo", LocalFilePath: filepath.ToSlash(meta), Path: "Media/Empty", ParentId: parent.FileId}); err != nil {
+					SourceType: models.SourceType115, FileName: "Episode.nfo", LocalFilePath: filepath.ToSlash(meta), RemoteDirPath: "Media/Empty", ParentId: parent.FileId}); err != nil {
 					t.Fatal(err)
 				}
 			case "scope_failure":
@@ -193,7 +193,7 @@ func TestLocalMetadataCleanupDoesNotReadLedgerOrAddQueries(t *testing.T) {
 	}
 	queries := 0
 	if err := db.Db.Callback().Query().Before("gorm:query").Register("metadata_cleanup_queries", func(tx *gorm.DB) {
-		if tx.Statement.Table != "db_upload_tasks" {
+		if tx.Statement.Table != "upload_tasks" {
 			t.Errorf("元数据关联不应查询其他表：%s", tx.Statement.Table)
 		}
 		queries++

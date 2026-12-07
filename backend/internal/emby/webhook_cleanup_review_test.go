@@ -110,7 +110,7 @@ func TestWebhookCleanupVerificationRetryKeepsJointBatch(t *testing.T) {
 		t.Fatal("重试改写了冻结计划")
 	}
 	var remaining int64
-	if err := db.Db.Model(&models.EmbyMediaSyncFile{}).Where("emby_item_id = ?", "101").Count(&remaining).Error; err != nil || remaining != 0 {
+	if err := db.Db.Model(&models.EmbyMediaSyncFile{}).Where("item_id = ?", "101").Count(&remaining).Error; err != nil || remaining != 0 {
 		t.Fatalf("全部完成后原 owner 未收尾: remaining=%d err=%v", remaining, err)
 	}
 }
@@ -119,13 +119,13 @@ func TestWebhookCleanupRetryChecksOtherVideoTargetForSameOwner(t *testing.T) {
 	f := setupCleanupWorkerTest(t, "Movie", false)
 	other := f.file
 	other.BaseModel = models.BaseModel{}
-	other.FileId, other.ParentId, other.FileName, other.PickCode = "f2", "other-parent", "other.mkv", "p2"
-	other.Path = path.Join(other.Path, "Other")
+	other.FileId, other.ParentId, other.FileName, other.V115PickCode = "f2", "other-parent", "other.mkv", "p2"
+	other.RemoteDirPath = path.Join(other.RemoteDirPath, "Other")
 	// 同一物理条目的多个来源共享 Item.Path，但云端目标位于不同目录。
 	if err := db.Db.Create(&other).Error; err != nil {
 		t.Fatal(err)
 	}
-	f.cloud.files[other.FileId] = models.EmbyRemoteFile{FileID: other.FileId, ParentID: other.ParentId, FileName: other.FileName, Path: other.Path, PickCode: other.PickCode, SHA1: other.Sha1, FileSize: other.FileSize, MTime: other.MTime}
+	f.cloud.files[other.FileId] = models.EmbyRemoteFile{FileID: other.FileId, ParentID: other.ParentId, FileName: other.FileName, Path: other.RemoteDirPath, PickCode: other.V115PickCode, SHA1: other.ContentSHA1, FileSize: other.FileSize, MTime: other.ModifiedAt}
 	snapshot := workerSnapshot(f.file)
 	snapshot.Sources = append(snapshot.Sources, models.EmbySnapshotSource{ID: "source-other", ItemID: "101", Path: "http://qms/stream?pickcode=p2", PickCode: "p2"})
 	if err := models.ApplyEmbySnapshots(f.token, []models.EmbyItemSnapshot{snapshot}); err != nil {
@@ -248,9 +248,9 @@ func TestWebhookCleanupSendGuardRejectsChangedAuthority(t *testing.T) {
 				var result *gorm.DB
 				switch name {
 				case "disabled":
-					result = db.Db.Model(&models.EmbyConfig{}).Where("id = ?", f.config.ID).Update("enable_delete_netdisk", 0)
+					result = db.Db.Model(&models.MediaServerConfig{}).Where("id = ?", f.config.ID).Update("delete_netdisk_enabled", false)
 				case "account_changed":
-					result = db.Db.Model(&models.Account{}).Where("id = ?", f.file.AccountId).Update("user_id", "different-account-owner")
+					result = db.Db.Model(&models.Account{}).Where("id = ?", f.file.AccountId).Update("provider_user_id", "different-account-owner")
 				case "new_generation":
 					result = db.Db.Model(&models.EmbyItemState{}).Where("server_id = ? AND item_id = ?", "server-a", "101").Update("generation", gorm.Expr("generation + 1"))
 				case "claim_lost":
@@ -283,26 +283,26 @@ func TestWebhookCleanupMixedOwnersKeepConflictAndDeleteIndependentBatch(t *testi
 			}
 			other := f.file
 			other.BaseModel = models.BaseModel{}
-			other.FileId, other.FileName, other.PickCode, other.Sha1 = "f2", "other.mkv", "p2", "other-sha"
+			other.FileId, other.FileName, other.V115PickCode, other.ContentSHA1 = "f2", "other.mkv", "p2", "other-sha"
 			other.LocalFilePath = filepath.Join(filepath.Dir(f.file.LocalFilePath), "other.strm")
 			if err := db.Db.Create(&other).Error; err != nil {
 				t.Fatal(err)
 			}
-			f.cloud.files[other.FileId] = models.EmbyRemoteFile{FileID: other.FileId, ParentID: other.ParentId, FileName: other.FileName, Path: other.Path, PickCode: other.PickCode, SHA1: other.Sha1, FileSize: other.FileSize, MTime: other.MTime}
+			f.cloud.files[other.FileId] = models.EmbyRemoteFile{FileID: other.FileId, ParentID: other.ParentId, FileName: other.FileName, Path: other.RemoteDirPath, PickCode: other.V115PickCode, SHA1: other.ContentSHA1, FileSize: other.FileSize, MTime: other.ModifiedAt}
 			metadata := other
 			metadata.BaseModel = models.BaseModel{}
-			metadata.FileId, metadata.FileName, metadata.PickCode = "other-nfo", "other.nfo", ""
+			metadata.FileId, metadata.FileName, metadata.V115PickCode = "other-nfo", "other.nfo", ""
 			metadata.IsVideo, metadata.IsMeta = false, true
 			metadata.LocalFilePath = filepath.Join(filepath.Dir(other.LocalFilePath), metadata.FileName)
 			if err := db.Db.Create(&metadata).Error; err != nil {
 				t.Fatal(err)
 			}
-			f.cloud.files[metadata.FileId] = models.EmbyRemoteFile{FileID: metadata.FileId, ParentID: metadata.ParentId, FileName: metadata.FileName, Path: metadata.Path, SHA1: metadata.Sha1, FileSize: metadata.FileSize, MTime: metadata.MTime}
+			f.cloud.files[metadata.FileId] = models.EmbyRemoteFile{FileID: metadata.FileId, ParentID: metadata.ParentId, FileName: metadata.FileName, Path: metadata.RemoteDirPath, SHA1: metadata.ContentSHA1, FileSize: metadata.FileSize, MTime: metadata.ModifiedAt}
 			token, err := models.BeginEmbyIndexRead("server-a", &f.config)
 			if err != nil {
 				t.Fatal(err)
 			}
-			snapshot := models.EmbyItemSnapshot{Item: models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ItemId: "102", Type: "Episode", Path: other.LocalFilePath, PickCode: other.PickCode, SeriesId: "300", SeasonId: "301"}, Sources: []models.EmbySnapshotSource{{ID: "source-102", ItemID: "102", Path: "http://qms/stream?pickcode=p2", PickCode: "p2"}}, MembersComplete: true}
+			snapshot := models.EmbyItemSnapshot{Item: models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ItemId: "102", Type: "Episode", Path: other.LocalFilePath, PickCode: other.V115PickCode, SeriesId: "300", SeasonId: "301"}, Sources: []models.EmbySnapshotSource{{ID: "source-102", ItemID: "102", Path: "http://qms/stream?pickcode=p2", PickCode: "p2"}}, MembersComplete: true}
 			if err := models.ApplyEmbySnapshots(token, []models.EmbyItemSnapshot{snapshot}); err != nil {
 				t.Fatal(err)
 			}
@@ -322,7 +322,7 @@ func TestWebhookCleanupMixedOwnersKeepConflictAndDeleteIndependentBatch(t *testi
 					t.Fatal(err)
 				}
 			} else if name == "local_reassigned" || name == "local_reassigned_split" {
-				if err := db.Db.Model(&models.SyncFile{}).Where("id = ?", f.file.ID).Update("sha1", "replacement-generation").Error; err != nil {
+				if err := db.Db.Model(&models.SyncFile{}).Where("id = ?", f.file.ID).Update("content_sha1", "replacement-generation").Error; err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -398,7 +398,7 @@ func TestWebhookCleanupInitialMissingParentConfirmsKnownOriginalIDs(t *testing.T
 		t.Fatalf("确认缺失路径发送删除或跳过 Emby 核验: batch=%v scalar=%v dirs=%d scans=%d", f.cloud.batchCalls, f.cloud.scalarCalls, f.cloud.directoryCalls, f.fullScans.Load())
 	}
 	var remaining int64
-	if err := db.Db.Model(&models.EmbyMediaSyncFile{}).Where("emby_item_id = ?", "101").Count(&remaining).Error; err != nil || remaining != 0 {
+	if err := db.Db.Model(&models.EmbyMediaSyncFile{}).Where("item_id = ?", "101").Count(&remaining).Error; err != nil || remaining != 0 {
 		t.Fatalf("原 owner 未完成本地收尾: remaining=%d err=%v", remaining, err)
 	}
 }
@@ -480,7 +480,7 @@ func TestWebhookCleanupInitialMissingParentDoesNotFollowMovedOriginal(t *testing
 			original.Path, original.ParentID = "/moved", "other-parent"
 			f.cloud.files[id] = original
 			replacement := original
-			replacement.FileID, replacement.Path, replacement.ParentID = "replacement", f.file.Path, f.file.ParentId
+			replacement.FileID, replacement.Path, replacement.ParentID = "replacement", f.file.RemoteDirPath, f.file.ParentId
 			f.cloud.files[replacement.FileID] = replacement
 			record := f.receive(t)
 			for range webhookMaxAttempts {
@@ -514,7 +514,7 @@ func TestWebhookCleanupInitialMissingParentRequiresOriginalOwnerChecks(t *testin
 					fmt.Fprint(w, `{"Id":"different-server"}`)
 				}))
 				t.Cleanup(server.Close)
-				f.config.EmbyUrl = server.URL
+				f.config.ServerURL = server.URL
 				if err := db.Db.Save(&f.config).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -554,20 +554,20 @@ func TestWebhookCleanupInitialMissingParentRequiresOriginalOwnerChecks(t *testin
 func assertCleanupOriginalOwnerRetained(t *testing.T) {
 	t.Helper()
 	var remaining int64
-	if err := db.Db.Model(&models.EmbyMediaSyncFile{}).Where("emby_item_id = ?", "101").Count(&remaining).Error; err != nil || remaining != 1 {
+	if err := db.Db.Model(&models.EmbyMediaSyncFile{}).Where("item_id = ?", "101").Count(&remaining).Error; err != nil || remaining != 1 {
 		t.Fatalf("未完成的原 owner 关联被清理: remaining=%d err=%v", remaining, err)
 	}
 }
 
 func TestWebhookCleanupInitialMissingParentAllowsIndependentDirectory(t *testing.T) {
 	f := setupCleanupWorkerTest(t, "Season", false)
-	provider := &cleanupInitialInventoryProvider{cleanupWorkerProvider: f.cloud, unavailable: true, directory: f.file.Path}
+	provider := &cleanupInitialInventoryProvider{cleanupWorkerProvider: f.cloud, unavailable: true, directory: f.file.RemoteDirPath}
 	f.worker.provider = func(models.EmbyFrozenFile) (models.EmbyDeleteProvider, error) { return provider, nil }
 	clear(f.cloud.files)
 	other := f.file
 	other.BaseModel = models.BaseModel{}
-	other.FileId, other.ParentId, other.FileName, other.PickCode, other.Sha1 = "f2", "other-parent", "other.mkv", "p2", "other-sha"
-	other.Path = path.Join(other.Path, "Other")
+	other.FileId, other.ParentId, other.FileName, other.V115PickCode, other.ContentSHA1 = "f2", "other-parent", "other.mkv", "p2", "other-sha"
+	other.RemoteDirPath = path.Join(other.RemoteDirPath, "Other")
 	other.LocalFilePath = filepath.Join(filepath.Dir(other.LocalFilePath), "Other", "other.strm")
 	if err := os.MkdirAll(filepath.Dir(other.LocalFilePath), 0700); err != nil {
 		t.Fatal(err)
@@ -575,21 +575,21 @@ func TestWebhookCleanupInitialMissingParentAllowsIndependentDirectory(t *testing
 	if err := db.Db.Create(&other).Error; err != nil {
 		t.Fatal(err)
 	}
-	f.cloud.files[other.FileId] = models.EmbyRemoteFile{FileID: other.FileId, ParentID: other.ParentId, FileName: other.FileName, Path: other.Path, PickCode: other.PickCode, SHA1: other.Sha1, FileSize: other.FileSize, MTime: other.MTime}
+	f.cloud.files[other.FileId] = models.EmbyRemoteFile{FileID: other.FileId, ParentID: other.ParentId, FileName: other.FileName, Path: other.RemoteDirPath, PickCode: other.V115PickCode, SHA1: other.ContentSHA1, FileSize: other.FileSize, MTime: other.ModifiedAt}
 	metadata := other
 	metadata.BaseModel = models.BaseModel{}
-	metadata.FileId, metadata.FileName, metadata.PickCode = "other-nfo", "other.nfo", ""
+	metadata.FileId, metadata.FileName, metadata.V115PickCode = "other-nfo", "other.nfo", ""
 	metadata.IsVideo, metadata.IsMeta = false, true
 	metadata.LocalFilePath = filepath.Join(filepath.Dir(other.LocalFilePath), metadata.FileName)
 	if err := db.Db.Create(&metadata).Error; err != nil {
 		t.Fatal(err)
 	}
-	f.cloud.files[metadata.FileId] = models.EmbyRemoteFile{FileID: metadata.FileId, ParentID: metadata.ParentId, FileName: metadata.FileName, Path: metadata.Path, SHA1: metadata.Sha1, FileSize: metadata.FileSize, MTime: metadata.MTime}
+	f.cloud.files[metadata.FileId] = models.EmbyRemoteFile{FileID: metadata.FileId, ParentID: metadata.ParentId, FileName: metadata.FileName, Path: metadata.RemoteDirPath, SHA1: metadata.ContentSHA1, FileSize: metadata.FileSize, MTime: metadata.ModifiedAt}
 	token, err := models.BeginEmbyIndexRead("server-a", &f.config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot := models.EmbyItemSnapshot{Item: models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ItemId: "102", Type: "Episode", Path: other.LocalFilePath, PickCode: other.PickCode, SeriesId: "300", SeasonId: "301"}, Sources: []models.EmbySnapshotSource{{ID: "source-102", ItemID: "102", Path: "http://qms/stream?pickcode=p2", PickCode: "p2"}}, MembersComplete: true}
+	snapshot := models.EmbyItemSnapshot{Item: models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ItemId: "102", Type: "Episode", Path: other.LocalFilePath, PickCode: other.V115PickCode, SeriesId: "300", SeasonId: "301"}, Sources: []models.EmbySnapshotSource{{ID: "source-102", ItemID: "102", Path: "http://qms/stream?pickcode=p2", PickCode: "p2"}}, MembersComplete: true}
 	if err := models.ApplyEmbySnapshots(token, []models.EmbyItemSnapshot{snapshot}); err != nil {
 		t.Fatal(err)
 	}

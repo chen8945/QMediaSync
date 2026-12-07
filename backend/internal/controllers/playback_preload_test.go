@@ -127,7 +127,13 @@ func TestPlaybackPreloadRequiresSuccessfulCacheWrite(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p, prepared := setupPreloadProvider(t)
-				cache := db.Cache
+				var restoreCache func()
+				disableCache := func() {
+					prevInst, prevSize := db.Cache.SwapInstance(nil, 0)
+					restoreCache = func() {
+						db.Cache.SwapInstance(prevInst, prevSize)
+					}
+				}
 				time.Sleep(500 * time.Millisecond)
 				value := fmt.Sprintf("https://a.115cdn.net/video?t=%d&padding=%s", time.Now().Add(15*time.Minute).Unix(), strings.Repeat("x", 2048))
 				wantReason := "cache_write_failed"
@@ -144,7 +150,7 @@ func TestPlaybackPreloadRequiresSuccessfulCacheWrite(t *testing.T) {
 					wantReason = "cache_unavailable"
 					value = fmt.Sprintf("https://a.115cdn.net/video?t=%d", time.Now().Add(15*time.Minute).Unix())
 					if strings.HasSuffix(state, "before") {
-						db.Cache.CacheInstance = nil
+						disableCache()
 						wantOutcome, wantCalls = playback.PreloadSkipped, 0
 					}
 				}
@@ -152,7 +158,7 @@ func TestPlaybackPreloadRequiresSuccessfulCacheWrite(t *testing.T) {
 				sign := func() string {
 					calls++
 					if strings.HasSuffix(state, "unavailable_after") {
-						db.Cache.CacheInstance = nil
+						disableCache()
 					}
 					return value
 				}
@@ -178,7 +184,10 @@ func TestPlaybackPreloadRequiresSuccessfulCacheWrite(t *testing.T) {
 				if result.Outcome != wantOutcome || result.Reason != wantReason || calls != wantCalls {
 					t.Fatalf("缓存未写入却报告成功或原因不符：result=%+v calls=%d", result, calls)
 				}
-				if len(cache.Get(prepared.cacheKey)) != 0 || v115Playback.HasOther(prepared.source, playback.Slot{UA: "other"}, time.Now()) {
+				if restoreCache != nil {
+					restoreCache()
+				}
+				if len(db.Cache.Get(prepared.cacheKey)) != 0 || v115Playback.HasOther(prepared.source, playback.Slot{UA: "other"}, time.Now()) {
 					t.Fatal("失败写入保留了缓存或成功槽位")
 				}
 			})
@@ -370,7 +379,7 @@ func TestPlaybackPreloadFactoryCredentialChangeDuringLookupCancels(t *testing.T)
 				t.Fatal(err)
 			}
 			if legacy {
-				if err := db.Db.Create(&models.SyncFile{SourceType: models.SourceType115, AccountId: account.ID, PickCode: "lookup-pick"}).Error; err != nil {
+				if err := db.Db.Create(&models.SyncFile{SourceType: models.SourceType115, AccountId: account.ID, V115PickCode: "lookup-pick"}).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -381,7 +390,7 @@ func TestPlaybackPreloadFactoryCredentialChangeDuringLookupCancels(t *testing.T)
 				defer p.Stop()
 				var lookups atomic.Int32
 				if err := db.Db.Callback().Query().After("gorm:query").Register("preload-credential-race", func(query *gorm.DB) {
-					if query.Statement.Table == "account" {
+					if query.Statement.Table == "accounts" {
 						lookups.Add(1)
 						p.CancelAccount(playback.PreloadAccount{Provider: "115", AccountID: account.ID, UserID: account.UserId})
 					}

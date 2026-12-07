@@ -11,8 +11,8 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 
-	sqliteDriver "github.com/glebarez/go-sqlite"
 	"gorm.io/gorm"
+	sqliteDriver "modernc.org/sqlite"
 )
 
 func init() {
@@ -123,6 +123,29 @@ func testSyncFileWindowsPathFoldIndex(t *testing.T, conn *gorm.DB) {
 					t.Fatalf("目标查询应可使用 PostgreSQL 表达式索引：%+v", plan)
 				}
 			}
+		}
+	}
+}
+
+func TestEnsureEmbySyncFileLookupIndexesUpgradesDirectoryNameIndex(t *testing.T) {
+	setupSyncLedgerTestDB(t)
+	if err := db.Db.AutoMigrate(&SyncFile{}); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟历史 3 列索引 (sync_path_id, remote_dir_path, file_name)，确认升级后重建为 2 列 (sync_path_id, file_name)。
+	if err := db.Db.Exec("CREATE INDEX " + syncFileDirectoryNameIndexName + " ON sync_files (sync_path_id, remote_dir_path, file_name)").Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := EnsureEmbySyncFileLookupIndexes(db.Db); err != nil {
+			t.Fatal(err)
+		}
+		var cols []string
+		if err := db.Db.Raw("SELECT name FROM pragma_index_info(?) ORDER BY seqno", syncFileDirectoryNameIndexName).Scan(&cols).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(cols, []string{"sync_path_id", "file_name"}) {
+			t.Fatalf("idx_sync_files_directory_name 列不匹配：got=%v want=[sync_path_id file_name]", cols)
 		}
 	}
 }

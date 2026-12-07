@@ -46,13 +46,13 @@ func Test115LiteralDirectoryExclusionsAcrossRounds(t *testing.T) {
 				_, relative := local115ParentPath(parts[:i+1])
 				if err := db.Db.Create(&models.SyncFile{SyncPathId: sp.ID, AccountId: account.ID, SourceType: models.SourceType115,
 					FileId: parts[i].FileId, ParentId: parts[i-1].FileId, FileType: v115open.TypeDir, FileName: parts[i].Name,
-					Path: parent, LocalFilePath: filepath.ToSlash(filepath.Join(sp.LocalPath, relative))}).Error; err != nil {
+					RemoteDirPath: parent, LocalFilePath: filepath.ToSlash(filepath.Join(sp.LocalPath, relative))}).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
 			if err := db.Db.Create(&models.SyncFile{SyncPathId: sp.ID, AccountId: account.ID, SourceType: models.SourceType115,
 				FileId: "video", ParentId: "parent", FileName: "movie.mkv", FileType: v115open.TypeFile, IsVideo: true,
-				Path: remote, LocalFilePath: filepath.ToSlash(target), PickCode: "old"}).Error; err != nil {
+				RemoteDirPath: remote, LocalFilePath: filepath.ToSlash(target), V115PickCode: "old"}).Error; err != nil {
 				t.Fatal(err)
 			}
 			for round := 0; round < 2; round++ {
@@ -125,8 +125,8 @@ func Test115LiteralDirectoryExclusionsAcrossRounds(t *testing.T) {
 				if tc.excluded {
 					want = "old"
 				}
-				if saved.PickCode != want {
-					t.Fatalf("后台账本错误保留或修改：got=%q want=%q", saved.PickCode, want)
+				if saved.V115PickCode != want {
+					t.Fatalf("后台账本错误保留或修改：got=%q want=%q", saved.V115PickCode, want)
 				}
 			}
 		})

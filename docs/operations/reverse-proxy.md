@@ -8,7 +8,7 @@
 >
 > 相关代码：`backend/internal/controllers/event_stream.go`、`backend/internal/controllers/log_stream.go`、`frontend/vite.config.ts`。
 
-生产环境由 QMediaSync 在同一 origin 托管前端；开发环境由 Vite 将相对 `/api` 代理到后端。当前前端 axios 和 `EventSource` 都使用相对 `/api/...`，不配置跨 origin Cookie SSE。`trustedOrigins` 只用于明确受控的额外浏览器来源，不应替代同源部署。
+生产环境由 QMediaSync 在同一 origin 托管前端；开发环境由 Vite 将相对 `/api` 代理到后端。当前前端 axios 和 `EventSource` 都使用相对 `/api/...`，不配置跨 origin Cookie SSE。`trustedOrigins`（自 schema `75` 起持久化在数据库 `settings.trusted_origins_json`，参见 [配置说明](configuration.md#配置文件与默认端口)）只用于明确受控的额外浏览器来源，不应替代同源部署。
 
 `/api/events/stream`、`/api/logs/stream` 和 `/api/sync/tasks/:id/stream` 是持续 SSE 响应。代理必须关闭缓冲并提供足够长的读取超时。NGINX 对应 location 至少设置 `proxy_http_version 1.1`、`proxy_buffering off`、`proxy_cache off`、`gzip off` 和较长 `proxy_read_timeout`；Caddy 使用 `flush_interval -1`。
 

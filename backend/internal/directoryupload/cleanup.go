@@ -237,7 +237,7 @@ func validateCurrentSourceFileForCleanup(task *models.DbUploadTask) error {
 const completedStrmDependencyCondition = `
 	EXISTS (
 		SELECT 1 FROM strm_generation_tasks AS strm
-		WHERE strm.upload_task_id = db_upload_tasks.id
+		WHERE strm.upload_task_id = upload_tasks.id
 			AND strm.task_type = ? AND strm.status = ?
 			AND NOT EXISTS (
 				SELECT 1 FROM strm_generation_tasks AS newer
@@ -246,7 +246,7 @@ const completedStrmDependencyCondition = `
 	)
 	AND NOT EXISTS (
 		SELECT 1 FROM strm_generation_tasks AS active
-		WHERE active.upload_task_id = db_upload_tasks.id
+		WHERE active.upload_task_id = upload_tasks.id
 			AND active.status IN ('pending', 'running', 'finalizing', 'waiting_children')
 	)`
 

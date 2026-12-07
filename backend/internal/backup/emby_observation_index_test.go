@@ -84,7 +84,7 @@ func testRestoreEmbyObservationIndexRebuildsFromOriginals(t *testing.T, setup fu
 			var archivePath string
 			if scenario == "roundtrip" {
 				// 归档故意保存过期成员投影，恢复不能采用它。
-				if err := conn.Model(&models.EmbyItemMembership{}).Where("item_id = ?", "101").Updates(map[string]any{"snapshot_id": evidence[0].ID, "season_id": "200"}).Error; err != nil {
+				if err := conn.Model(&models.EmbyItemMembership{}).Where("item_id = ?", "101").Updates(map[string]any{"evidence_id": evidence[0].ID, "season_id": "200"}).Error; err != nil {
 					t.Fatal(err)
 				}
 				if err := Backup(models.BackupTypeManual, "observation index"); err != nil {
@@ -184,9 +184,9 @@ func testRestoreEmbyObservationIndexFailureRollsBack(t *testing.T, setup func(*t
 				}
 				files["EmbyItemState.json"] = cleanupBackupJSON(t, state) + "\n"
 			default:
-				failedTable := "emby_observed_evidence_indices"
+				failedTable := "media_server_observed_evidence_indices"
 				if scenario == "membership write failure" {
-					failedTable = "emby_item_memberships"
+					failedTable = "media_server_item_memberships"
 				}
 				if err := conn.Callback().Create().Before("gorm:create").Register("test:observation_index_restore", func(tx *gorm.DB) {
 					if tx.Statement.Table == failedTable {
@@ -275,8 +275,8 @@ func snapshotEmbyRestoreState(t *testing.T, conn *gorm.DB) map[string]string {
 	t.Helper()
 	result := make(map[string]string)
 	for _, name := range []string{
-		"emby_observed_evidence_indices", "emby_item_memberships", "emby_webhook_records",
-		"emby_item_states", "emby_item_evidences", "emby_index_states", "backup_test_items",
+		"media_server_observed_evidence_indices", "media_server_item_memberships", "media_server_webhook_records",
+		"media_server_item_states", "media_server_item_evidences", "media_server_index_states", "backup_test_items",
 	} {
 		var rows []map[string]any
 		if err := conn.Table(name).Order("id").Find(&rows).Error; err != nil {

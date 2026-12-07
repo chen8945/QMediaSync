@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"qmediasync/internal/db"
-	"qmediasync/internal/helpers"
-
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
+	"qmediasync/internal/helpers"
 )
 
 func setupDirectoryUploadProcessedFileTestDB(t *testing.T) {
@@ -488,5 +488,178 @@ func TestFindDirectoryUploadProcessedBySourceKeyRejectsEmptyKey(t *testing.T) {
 				t.Fatalf("source_key 为空白错误 = %v，期望参数校验错误而不是查库未命中", err)
 			}
 		})
+	}
+}
+
+func TestCleanupDirectoryUploadProcessedFilesPendingReplace(t *testing.T) {
+	now := time.Unix(100_000, 0)
+	staleAt := now.Add(-48 * time.Hour).Unix()
+	freshAt := now.Add(-2 * time.Hour).Unix()
+
+	tests := []struct {
+		name        string
+		lastSeenAt  int64
+		localPath   string
+		task        *DbUploadTask
+		uploadID    uint
+		wantDeleted int64
+	}{
+		{
+			name:        "陈旧待替换且无关联上传任务",
+			lastSeenAt:  staleAt,
+			localPath:   "/watch/orphan.mkv",
+			wantDeleted: 1,
+		},
+		{
+			name:        "陈旧待替换但关联上传任务已缺失",
+			lastSeenAt:  staleAt,
+			localPath:   "/watch/missing-task.mkv",
+			uploadID:    999,
+			wantDeleted: 1,
+		},
+		{
+			name:        "陈旧待替换但关联上传任务已终态完成",
+			lastSeenAt:  staleAt,
+			localPath:   "/watch/completed.mkv",
+			task:        &DbUploadTask{Source: UploadSourceDirectoryMonitor, LocalFullPath: "/watch/completed.mkv", Status: UploadStatusCompleted},
+			wantDeleted: 1,
+		},
+		{
+			name:        "陈旧待替换但关联上传任务已终态取消",
+			lastSeenAt:  staleAt,
+			localPath:   "/watch/cancelled.mkv",
+			task:        &DbUploadTask{Source: UploadSourceDirectoryMonitor, LocalFullPath: "/watch/cancelled.mkv", Status: UploadStatusCancelled},
+			wantDeleted: 1,
+		},
+		{
+			name:        "陈旧待替换但关联上传任务仍活跃",
+			lastSeenAt:  staleAt,
+			localPath:   "/watch/active-by-id.mkv",
+			task:        &DbUploadTask{Source: UploadSourceDirectoryMonitor, LocalFullPath: "/watch/active-by-id.mkv", Status: UploadStatusUploading},
+			wantDeleted: 0,
+		},
+		{
+			name:        "陈旧待替换虽无 upload_task_id 但同路径存在活跃上传任务",
+			lastSeenAt:  staleAt,
+			localPath:   "/watch/active-by-path.mkv",
+			task:        &DbUploadTask{Source: UploadSourceDirectoryMonitor, LocalFullPath: "/watch/active-by-path.mkv", Status: UploadStatusPending},
+			uploadID:    0,
+			wantDeleted: 0,
+		},
+		{
+			name:        "未过期的待替换记录保留",
+			lastSeenAt:  freshAt,
+			localPath:   "/watch/fresh.mkv",
+			wantDeleted: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupDirectoryUploadProcessedFileTestDB(t)
+			uploadTaskID := tt.uploadID
+			if tt.task != nil {
+				if err := db.Db.Create(tt.task).Error; err != nil {
+					t.Fatalf("创建上传任务失败: %v", err)
+				}
+				if tt.name != "陈旧待替换虽无 upload_task_id 但同路径存在活跃上传任务" {
+					uploadTaskID = tt.task.ID
+				}
+			}
+			record := &DirectoryUploadProcessedFile{
+				SourceKey:         "source-key-pending-replace",
+				LocalFullPath:     tt.localPath,
+				SourceFingerprint: "v1:10:100",
+				Result:            DirectoryUploadProcessedResultPendingReplace,
+				UploadTaskId:      uploadTaskID,
+				ProcessedAt:       tt.lastSeenAt,
+				LastSeenAt:        tt.lastSeenAt,
+			}
+			if err := db.Db.Create(record).Error; err != nil {
+				t.Fatalf("创建 pending_replace 记录失败: %v", err)
+			}
+
+			deleted, err := CleanupDirectoryUploadProcessedFiles(now, 24*time.Hour)
+			if err != nil {
+				t.Fatalf("CleanupDirectoryUploadProcessedFiles 失败: %v", err)
+			}
+			if deleted != tt.wantDeleted {
+				t.Fatalf("删除数量 = %d，期望 %d", deleted, tt.wantDeleted)
+			}
+		})
+	}
+}
+
+func TestDeleteDirectoryUploadProcessedPendingReplaceIDsGuardsConcurrentUpsert(t *testing.T) {
+	setupDirectoryUploadProcessedFileTestDB(t)
+
+	now := time.Unix(100_000, 0)
+	cutoff := now.Add(-24 * time.Hour).Unix()
+	staleAt := now.Add(-48 * time.Hour).Unix()
+	freshAt := now.Add(-1 * time.Hour).Unix()
+
+	stillStale := &DirectoryUploadProcessedFile{
+		SourceKey:     "pending-replace-still-stale",
+		LocalFullPath: "/watch/still-stale.mkv",
+		Result:        DirectoryUploadProcessedResultPendingReplace,
+		ProcessedAt:   staleAt,
+		LastSeenAt:    staleAt,
+	}
+	transitionedToQueued := &DirectoryUploadProcessedFile{
+		SourceKey:     "pending-replace-to-queued",
+		LocalFullPath: "/watch/to-queued.mkv",
+		Result:        DirectoryUploadProcessedResultPendingReplace,
+		ProcessedAt:   staleAt,
+		LastSeenAt:    staleAt,
+	}
+	refreshedLastSeen := &DirectoryUploadProcessedFile{
+		SourceKey:     "pending-replace-refreshed",
+		LocalFullPath: "/watch/refreshed.mkv",
+		Result:        DirectoryUploadProcessedResultPendingReplace,
+		ProcessedAt:   staleAt,
+		LastSeenAt:    staleAt,
+	}
+	for _, rec := range []*DirectoryUploadProcessedFile{stillStale, transitionedToQueued, refreshedLastSeen} {
+		if err := db.Db.Create(rec).Error; err != nil {
+			t.Fatalf("创建测试记录失败: %v", err)
+		}
+	}
+
+	// 模拟 Find 与 Delete 之间发生的并发 OnConflict(source_key) 原地更新。
+	queuedUpsert := *transitionedToQueued
+	queuedUpsert.ID = 0
+	queuedUpsert.Result = DirectoryUploadProcessedResultQueued
+	queuedUpsert.UploadTaskId = 42
+	if err := UpsertDirectoryUploadProcessedFileWithDB(db.Db, &queuedUpsert); err != nil {
+		t.Fatalf("原地更新为 queued 失败: %v", err)
+	}
+
+	refreshedUpsert := *refreshedLastSeen
+	refreshedUpsert.ID = 0
+	refreshedUpsert.LastSeenAt = freshAt
+	if err := UpsertDirectoryUploadProcessedFileWithDB(db.Db, &refreshedUpsert); err != nil {
+		t.Fatalf("原地刷新 last_seen_at 失败: %v", err)
+	}
+
+	deleted, err := deleteDirectoryUploadProcessedPendingReplaceIDs(
+		db.Db,
+		[]uint{stillStale.ID, transitionedToQueued.ID, refreshedLastSeen.ID},
+		cutoff,
+	)
+	if err != nil {
+		t.Fatalf("deleteDirectoryUploadProcessedPendingReplaceIDs 失败: %v", err)
+	}
+	if deleted != 1 {
+		t.Fatalf("删除数量 = %d，期望仅删除仍为陈旧 pending_replace 的 1 条", deleted)
+	}
+
+	var remaining []DirectoryUploadProcessedFile
+	if err := db.Db.Order("id ASC").Find(&remaining).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 2 ||
+		remaining[0].SourceKey != transitionedToQueued.SourceKey ||
+		remaining[1].SourceKey != refreshedLastSeen.SourceKey {
+		t.Fatalf("并发更新后的记录应全部保留，实际剩余=%+v", remaining)
 	}
 }

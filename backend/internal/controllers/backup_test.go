@@ -230,6 +230,7 @@ func TestDownloadBackupChecksFileAvailabilityAndPreservesRanges(t *testing.T) {
 }
 
 func TestBackupStatusExposesSafeRestoreFailure(t *testing.T) {
+	setupBackupControllerFiles(t)
 	missingPath := filepath.Join(t.TempDir(), "private-backup.zip")
 	if err := backup.Restore(missingPath); err == nil {
 		t.Fatal("缺失备份文件必须失败")

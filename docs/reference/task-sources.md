@@ -28,10 +28,10 @@
 
 | 字段 | 存储值 | 展示文案 | 用途 |
 | --- | --- | --- | --- |
-| `db_download_tasks.source` | `strm_sync` | `STRM 同步` | STRM 同步产生的下载任务 |
-| `db_download_tasks.source` | `local_file` | `本地文件` | 本地文件复制任务 |
-| `db_download_tasks.source` | `emby_media` | `Emby 媒体信息提取` | Emby 媒体信息提取触发任务 |
-| `db_download_tasks.source` | `jellyfin_media` | `Jellyfin 媒体信息提取` | Jellyfin 媒体信息提取触发任务 |
+| `download_tasks.source` | `strm_sync` | `STRM 同步` | STRM 同步产生的下载任务 |
+| `download_tasks.source` | `local_file` | `本地文件` | 本地文件复制任务 |
+| `download_tasks.source` | `emby_media` | `Emby 媒体信息提取` | Emby 媒体信息提取触发任务 |
+| `download_tasks.source` | `jellyfin_media` | `Jellyfin 媒体信息提取` | Jellyfin 媒体信息提取触发任务 |
 
 提取复用原下载队列，不增加队列或改写历史 `emby_media`。归属来自任务来源，不从当前设置标签推断；同端同原 ServerID 的条目才参与去重和凭据轮换。
 
@@ -39,9 +39,9 @@
 
 | 字段 | 存储值 | 展示文案 | 用途 |
 | --- | --- | --- | --- |
-| `db_upload_tasks.source` | `strm_sync` | `STRM 同步` | STRM 同步产生的上传任务 |
-| `db_upload_tasks.source` | `scrape_organize` | `刮削整理` | 刮削整理产生的上传任务 |
-| `db_upload_tasks.source` | `directory_monitor` | `目录监控上传` | 目录监控发现本地文件后产生的上传任务 |
+| `upload_tasks.source` | `strm_sync` | `STRM 同步` | STRM 同步产生的上传任务 |
+| `upload_tasks.source` | `scrape_organize` | `刮削整理` | 刮削整理产生的上传任务 |
+| `upload_tasks.source` | `directory_monitor` | `目录监控上传` | 目录监控发现本地文件后产生的上传任务 |
 
 ## 同步队列任务类型
 

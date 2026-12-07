@@ -10,11 +10,11 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 )
 
@@ -33,8 +33,8 @@ func TestSettingStrmRegexRoundTrip(t *testing.T) {
 	}
 	stored := encoded.ToMap(true, true)
 	decoded := (SettingStrm{
-		ExcludeName:      stored["exclude_name"].(string),
-		ExcludeNameRegex: stored["exclude_name_regex"].(string),
+		ExcludeName:      stored["exclude_names_json"].(string),
+		ExcludeNameRegex: stored["exclude_name_regexes_json"].(string),
 	}).DecodeArr(true)
 	if decoded == nil {
 		t.Fatal("解码 STRM 设置失败")
@@ -69,8 +69,12 @@ func TestSyncPathRegexInheritance(t *testing.T) {
 	originalSettings := SettingsGlobal
 	t.Cleanup(func() { SettingsGlobal = originalSettings })
 	SettingsGlobal = &Settings{
-		ExcludeNameRegexArr: []string{"(?i)global"}}
-	path := &SyncPath{CustomConfig: true, SettingStrm: GetStrmSettingDefault()}
+		SettingStrm: SettingStrm{
+			ExcludeNameRegexArr: []string{"(?i)global"},
+		},
+	}
+	PublishSettingsSnapshot(*SettingsGlobal)
+	path := &SyncPath{CustomConfig: true, SyncPathStrm: SyncPathStrm(GetStrmSettingDefault())}
 	if got := path.GetExcludeNameRegexArr(); !reflect.DeepEqual(got, []string{"(?i)global"}) {
 		t.Fatalf("空自定义列表应继承全局，实际为 %q", got)
 	}

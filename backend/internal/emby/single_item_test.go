@@ -8,12 +8,12 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestSyncEmbyItemByID使用ItemsIds单条Upsert且关联幂等(t *testing.T) {
@@ -26,10 +26,10 @@ func TestSyncEmbyItemByID使用ItemsIds单条Upsert且关联幂等(t *testing.T)
 	SetEmbySyncRunning(false)
 	setupSnapshotTestTables(t)
 
-	if err := db.Db.AutoMigrate(&models.EmbyConfig{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
-	if err := db.Db.Create(&models.SyncFile{PickCode: "pc-1", SyncPathId: 12}).Error; err != nil {
+	if err := db.Db.Create(&models.SyncFile{SourceType: models.SourceType115, V115PickCode: "pc-1", SyncPathId: 12}).Error; err != nil {
 		t.Fatalf("创建 SyncFile 失败: %v", err)
 	}
 
@@ -51,7 +51,7 @@ func TestSyncEmbyItemByID使用ItemsIds单条Upsert且关联幂等(t *testing.T)
 	}))
 	defer server.Close()
 
-	if err := db.Db.Create(&models.EmbyConfig{MediaServerType: models.MediaServerEmby, EmbyUrl: server.URL, EmbyApiKey: "test-key", SyncEnabled: 1, Enabled: true, SyncCron: "0 * * * *"}).Error; err != nil {
+	if err := db.Db.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: server.URL, APIKey: "test-key", SyncEnabled: true, SyncAllLibraries: true, Enabled: true, SyncCron: "0 * * * *"}).Error; err != nil {
 		t.Fatalf("创建 EmbyConfig 失败: %v", err)
 	}
 
@@ -76,7 +76,7 @@ func TestSyncEmbyItemByID使用ItemsIds单条Upsert且关联幂等(t *testing.T)
 		t.Fatalf("item = %+v, want name/library/pickcode updated", item)
 	}
 	var relationCount int64
-	if err := db.Db.Model(&models.EmbyMediaSyncFile{}).Where("emby_item_id = ?", "122145").Count(&relationCount).Error; err != nil {
+	if err := db.Db.Model(&models.EmbyMediaSyncFile{}).Where("item_id = ?", "122145").Count(&relationCount).Error; err != nil {
 		t.Fatalf("统计 EmbyMediaSyncFile 失败: %v", err)
 	}
 	if relationCount != 1 {
@@ -94,10 +94,10 @@ func TestSyncEmbyItemByID使用Ancestors解析Episode真实媒体库ID(t *testin
 	SetEmbySyncRunning(false)
 	setupSnapshotTestTables(t)
 
-	if err := db.Db.AutoMigrate(&models.EmbyConfig{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
-	if err := db.Db.Create(&models.SyncFile{PickCode: "pc-episode", SyncPathId: 21}).Error; err != nil {
+	if err := db.Db.Create(&models.SyncFile{SourceType: models.SourceType115, V115PickCode: "pc-episode", SyncPathId: 21}).Error; err != nil {
 		t.Fatalf("创建 SyncFile 失败: %v", err)
 	}
 
@@ -117,7 +117,7 @@ func TestSyncEmbyItemByID使用Ancestors解析Episode真实媒体库ID(t *testin
 	}))
 	defer server.Close()
 
-	if err := db.Db.Create(&models.EmbyConfig{MediaServerType: models.MediaServerEmby, EmbyUrl: server.URL, EmbyApiKey: "test-key", SyncEnabled: 1, Enabled: true, SyncCron: "0 * * * *"}).Error; err != nil {
+	if err := db.Db.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: server.URL, APIKey: "test-key", SyncEnabled: true, SyncAllLibraries: true, Enabled: true, SyncCron: "0 * * * *"}).Error; err != nil {
 		t.Fatalf("创建 EmbyConfig 失败: %v", err)
 	}
 
@@ -167,10 +167,10 @@ func TestSyncEmbyItemByID多媒体库候选不取第一个写入LibraryID(t *tes
 	SetEmbySyncRunning(false)
 	setupSnapshotTestTables(t)
 
-	if err := db.Db.AutoMigrate(&models.EmbyConfig{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
-	if err := db.Db.Create(&models.SyncFile{PickCode: "pc-ambiguous", SyncPathId: 23}).Error; err != nil {
+	if err := db.Db.Create(&models.SyncFile{SourceType: models.SourceType115, V115PickCode: "pc-ambiguous", SyncPathId: 23}).Error; err != nil {
 		t.Fatalf("创建 SyncFile 失败: %v", err)
 	}
 
@@ -190,7 +190,7 @@ func TestSyncEmbyItemByID多媒体库候选不取第一个写入LibraryID(t *tes
 	}))
 	defer server.Close()
 
-	if err := db.Db.Create(&models.EmbyConfig{MediaServerType: models.MediaServerEmby, EmbyUrl: server.URL, EmbyApiKey: "test-key", SyncEnabled: 1, Enabled: true, SyncCron: "0 * * * *"}).Error; err != nil {
+	if err := db.Db.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: server.URL, APIKey: "test-key", SyncEnabled: true, SyncAllLibraries: true, Enabled: true, SyncCron: "0 * * * *"}).Error; err != nil {
 		t.Fatalf("创建 EmbyConfig 失败: %v", err)
 	}
 
@@ -228,10 +228,10 @@ func TestSyncEmbyItemByID跳过未选择媒体库(t *testing.T) {
 	SetEmbySyncRunning(false)
 	setupSnapshotTestTables(t)
 
-	if err := db.Db.AutoMigrate(&models.EmbyConfig{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
-	if err := db.Db.Create(&models.SyncFile{PickCode: "pc-skip", SyncPathId: 22}).Error; err != nil {
+	if err := db.Db.Create(&models.SyncFile{SourceType: models.SourceType115, V115PickCode: "pc-skip", SyncPathId: 22}).Error; err != nil {
 		t.Fatalf("创建 SyncFile 失败: %v", err)
 	}
 
@@ -251,16 +251,19 @@ func TestSyncEmbyItemByID跳过未选择媒体库(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := db.Db.Create(&models.EmbyConfig{MediaServerType: models.MediaServerEmby,
-		EmbyUrl:     server.URL,
-		EmbyApiKey:  "test-key",
-		SyncEnabled: 1, Enabled: true,
+	if err := db.Db.Create(&models.MediaServerConfig{
+		MediaServerType:   models.MediaServerEmby,
+		ServerURL:         server.URL,
+		APIKey:            "test-key",
+		SyncEnabled:       true,
+		Enabled:           true,
 		SyncCron:          "0 * * * *",
+		SyncAllLibraries:  false,
 		SelectedLibraries: `["lib-selected"]`,
 	}).Error; err != nil {
 		t.Fatalf("创建 EmbyConfig 失败: %v", err)
 	}
-	if err := db.Db.Model(&models.EmbyConfig{}).Where("id > 0").Update("sync_all_libraries", 0).Error; err != nil {
+	if err := db.Db.Model(&models.MediaServerConfig{}).Where("id > 0").Update("sync_all_libraries", false).Error; err != nil {
 		t.Fatalf("更新 SyncAllLibraries 失败: %v", err)
 	}
 
@@ -291,7 +294,7 @@ func TestSyncEmbyItemByID空结果不触发全量同步(t *testing.T) {
 	SetEmbySyncRunning(false)
 	setupSnapshotTestTables(t)
 
-	if err := db.Db.AutoMigrate(&models.EmbyConfig{}, &models.EmbyMediaItem{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyMediaItem{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -302,7 +305,7 @@ func TestSyncEmbyItemByID空结果不触发全量同步(t *testing.T) {
 		fmt.Fprint(w, `{"TotalRecordCount":0,"Items":[]}`)
 	}))
 	defer server.Close()
-	if err := db.Db.Create(&models.EmbyConfig{MediaServerType: models.MediaServerEmby, EmbyUrl: server.URL, EmbyApiKey: "test-key", SyncEnabled: 1, Enabled: true, SyncCron: "0 * * * *"}).Error; err != nil {
+	if err := db.Db.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: server.URL, APIKey: "test-key", SyncEnabled: true, SyncAllLibraries: true, Enabled: true, SyncCron: "0 * * * *"}).Error; err != nil {
 		t.Fatalf("创建 EmbyConfig 失败: %v", err)
 	}
 

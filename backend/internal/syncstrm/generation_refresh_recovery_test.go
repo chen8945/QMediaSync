@@ -27,7 +27,7 @@ func TestLegacyStrmParentRefreshFinalizes(t *testing.T) {
 
 func TestLegacyStrmParentRefreshEnabledKeepsEmbyOwnership(t *testing.T) {
 	account, sp := setupStrmGenerationServiceTestDB(t)
-	if err := db.Db.AutoMigrate(&models.JellyfinConfig{}, &models.EmbyIndexState{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyIndexState{}); err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,8 +46,8 @@ func TestLegacyStrmParentRefreshEnabledKeepsEmbyOwnership(t *testing.T) {
 	}))
 	defer jellyfin.Close()
 	for _, row := range []any{
-		&models.EmbyConfig{Enabled: true, EmbyUrl: server.URL, EmbyApiKey: "test-key", EnableRefreshLibrary: 1},
-		&models.JellyfinConfig{Enabled: true, EmbyUrl: jellyfin.URL, EmbyApiKey: "test-key", EnableRefreshLibrary: 1},
+		&models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, ServerURL: server.URL, APIKey: "test-key", RefreshLibraryEnabled: true},
+		&models.MediaServerConfig{MediaServerType: models.MediaServerJellyfin, Enabled: true, ServerURL: jellyfin.URL, APIKey: "test-key", RefreshLibraryEnabled: true},
 		&models.EmbyLibrarySyncPath{MediaServerType: models.MediaServerEmby, SyncPathId: sp.ID, LibraryId: "library-1"},
 	} {
 		if err := db.Db.Create(row).Error; err != nil {
@@ -185,7 +185,7 @@ func TestStrmRefreshFailurePreservesPersistenceErrorsAndNewerState(t *testing.T)
 			}
 			if fault == "save failure" {
 				if err := db.Db.Callback().Update().Before("gorm:update").Register("refresh:save-failure", func(tx *gorm.DB) {
-					if updates, ok := tx.Statement.Dest.(map[string]any); ok && updates["refresh_targets_str"] != nil {
+					if updates, ok := tx.Statement.Dest.(map[string]any); ok && updates["refresh_targets_json"] != nil {
 						tx.AddError(saveErr)
 					}
 				}); err != nil {
@@ -279,15 +279,12 @@ func testStrmRefreshConfigReadFailureRetainsTargets(t *testing.T, account *model
 		pool.SetMaxOpenConns(1)
 		t.Cleanup(func() { pool.Close() })
 	}
-	if err := db.Db.AutoMigrate(&models.JellyfinConfig{}, &models.EmbyIndexState{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyIndexState{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}); err != nil {
 		t.Fatal(err)
 	}
 	var targets []models.EmbyRefreshTarget
 	for _, kind := range []models.MediaServerType{models.MediaServerEmby, models.MediaServerJellyfin} {
-		var config any = &models.EmbyConfig{Enabled: true, EmbyUrl: "http://unused.invalid", EmbyApiKey: "fixture", EnableRefreshLibrary: 1}
-		if kind == models.MediaServerJellyfin {
-			config = &models.JellyfinConfig{Enabled: true, EmbyUrl: "http://unused.invalid", EmbyApiKey: "fixture", EnableRefreshLibrary: 1}
-		}
+		config := &models.MediaServerConfig{MediaServerType: kind, Enabled: true, ServerURL: "http://unused.invalid", APIKey: "fixture", RefreshLibraryEnabled: true}
 		if err := db.Db.Create(config).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -319,7 +316,7 @@ func testStrmRefreshConfigReadFailureRetainsTargets(t *testing.T, account *model
 	conn := db.Db
 	const callback = "test:refresh_submission_config_read"
 	if err := conn.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-		if submittingFailed.Load() && tx.Statement.Table == string(failed)+"_config" && injected.CompareAndSwap(false, true) {
+		if submittingFailed.Load() && tx.Statement.Table == "media_server_configs" && injected.CompareAndSwap(false, true) {
 			tx.AddError(queryErr)
 		}
 	}); err != nil {
@@ -353,7 +350,7 @@ func testStrmRefreshConfigReadFailureRetainsTargets(t *testing.T, account *model
 	if err := conn.Model(&queued[0]).Update("refresh_after_at", due).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Model(task).Update("last_retry_time", time.Now().Unix()-5).Error; err != nil {
+	if err := conn.Model(task).Update("last_retried_at", time.Now().Unix()-5).Error; err != nil {
 		t.Fatal(err)
 	}
 	if n, err := ProcessPendingStrmGenerationTasks(t.Context(), service, 1); n != 1 || err != nil {
@@ -431,7 +428,7 @@ func TestOrdinaryStrmRefreshRecoveryPreservesUploadSource(t *testing.T) {
 			if _, err := os.Stat(source); err != nil {
 				t.Fatalf("source cleaned after failed submission: %v", err)
 			}
-			if err := db.Db.Model(task).Update("last_retry_time", time.Now().Unix()-5).Error; err != nil {
+			if err := db.Db.Model(task).Update("last_retried_at", time.Now().Unix()-5).Error; err != nil {
 				t.Fatal(err)
 			}
 			if n, err := ProcessPendingStrmGenerationTasks(t.Context(), service, 1); n != 1 || err != nil {
@@ -454,7 +451,7 @@ func TestOrdinaryStrmNoopOrDisabledRefreshWorksOffline(t *testing.T) {
 	for _, state := range []string{"unchanged", "non-owner", "refresh-disabled"} {
 		t.Run(state, func(t *testing.T) {
 			account, sp := setupStrmGenerationServiceTestDB(t)
-			if err := db.Db.AutoMigrate(&models.JellyfinConfig{}, &models.EmbyIndexState{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}); err != nil {
+			if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyIndexState{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}); err != nil {
 				t.Fatal(err)
 			}
 			var requests atomic.Int32
@@ -463,9 +460,9 @@ func TestOrdinaryStrmNoopOrDisabledRefreshWorksOffline(t *testing.T) {
 				http.Error(w, "offline", http.StatusServiceUnavailable)
 			}))
 			t.Cleanup(server.Close)
-			config := &models.EmbyConfig{Enabled: true, EmbyUrl: server.URL, EmbyApiKey: "key", EnableRefreshLibrary: 1}
+			config := &models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, ServerURL: server.URL, APIKey: "key", RefreshLibraryEnabled: true}
 			if state == "refresh-disabled" {
-				config.EnableRefreshLibrary = 0
+				config.RefreshLibraryEnabled = false
 			}
 			if err := db.Db.Create(config).Error; err != nil {
 				t.Fatal(err)
@@ -501,7 +498,7 @@ func TestOrdinaryStrmNoopOrDisabledRefreshWorksOffline(t *testing.T) {
 
 func testStrmRefreshFailureForSource(t *testing.T, account *models.Account, sp *models.SyncPath, stage string, source models.StrmGenerationSource, kind models.MediaServerType) {
 	t.Helper()
-	if err := db.Db.AutoMigrate(&models.EmbyConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.EmbyLibraryRefreshTask{}, &models.JellyfinConfig{}, &models.EmbyIndexState{}, &models.EmbyItemEvidence{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.EmbyLibraryRefreshTask{}, &models.EmbyIndexState{}, &models.EmbyItemEvidence{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}); err != nil {
 		t.Fatal(err)
 	}
 	var offline atomic.Bool
@@ -521,10 +518,7 @@ func testStrmRefreshFailureForSource(t *testing.T, account *models.Account, sp *
 		}
 	}))
 	defer server.Close()
-	var configRow any = &models.EmbyConfig{Enabled: true, SyncEnabled: 1, EmbyUrl: server.URL, EmbyApiKey: "test-key", EnableRefreshLibrary: 1}
-	if kind == models.MediaServerJellyfin {
-		configRow = &models.JellyfinConfig{Enabled: true, SyncEnabled: 1, EmbyUrl: server.URL, EmbyApiKey: "test-key", EnableRefreshLibrary: 1}
-	}
+	configRow := &models.MediaServerConfig{MediaServerType: kind, Enabled: true, SyncEnabled: true, ServerURL: server.URL, APIKey: "test-key", RefreshLibraryEnabled: true}
 	if err := db.Db.Create(configRow).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -600,7 +594,7 @@ func testStrmRefreshFailureForSource(t *testing.T, account *models.Account, sp *
 	} else {
 		offline.Store(false)
 		if task.Status == models.StrmGenerationStatusFinalizing {
-			if err := db.Db.Model(task).Update("last_retry_time", time.Now().Unix()-5).Error; err != nil {
+			if err := db.Db.Model(task).Update("last_retried_at", time.Now().Unix()-5).Error; err != nil {
 				t.Fatal(err)
 			}
 		} else {

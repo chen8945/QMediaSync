@@ -15,12 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 )
 
 type fakeRemoteClient struct {
@@ -86,10 +86,13 @@ func setupDirectoryUploadServiceTestDB(t *testing.T) {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
 	models.SettingsGlobal = &models.Settings{
-		VideoExtArr:  []string{".mkv", ".mp4"},
-		MetaExtArr:   []string{".nfo"},
-		MinVideoSize: 0,
+		SettingStrm: models.SettingStrm{
+			VideoExtArr:  []string{".mkv", ".mp4"},
+			MetaExtArr:   []string{".nfo"},
+			MinVideoSize: 0,
+		},
 	}
+	models.PublishSettingsSnapshot(*models.SettingsGlobal)
 }
 
 func setDirectoryUploadTestLogger(t *testing.T) *bytes.Buffer {
@@ -160,13 +163,16 @@ func createDirectoryUploadRuleForTest(t *testing.T, monitorPath string) (*models
 		LocalPath:              filepath.Join(t.TempDir(), "strm"),
 		RemotePath:             "/remote",
 		DirectoryUploadEnabled: true,
-		VideoExtArr:            []string{".mkv", ".mp4"}, MinVideoSize: 0,
+		SyncPathStrm: models.SyncPathStrm{
+			VideoExtArr:  []string{".mkv", ".mp4"},
+			MinVideoSize: 0,
+		},
 	}
 	if err := db.Db.Create(syncPath).Error; err != nil {
 		t.Fatalf("创建同步目录失败: %v", err)
 	}
 	rule := &models.DirectoryUploadRule{
-		SyncPathId:                    syncPath.ID,
+		SyncPathId:                    models.UintPtr(syncPath.ID),
 		AccountId:                     1,
 		Enabled:                       true,
 		MonitorPath:                   monitorPath,
@@ -193,7 +199,7 @@ func setSyncPathMetaExtForTest(t *testing.T, syncPathID uint, metaExt []string) 
 	}
 	if err := db.Db.Model(&models.SyncPath{}).
 		Where("id = ?", syncPathID).
-		Update("meta_ext", encoded.MetaExt).Error; err != nil {
+		Update("meta_exts_json", encoded.MetaExt).Error; err != nil {
 		t.Fatalf("更新同步目录元数据扩展名失败: %v", err)
 	}
 }
@@ -1269,7 +1275,7 @@ func TestHandleStableFileRetriesStrmEnqueueWithoutNewUpload(t *testing.T) {
 	task := &models.DbUploadTask{
 		Source:            models.UploadSourceDirectoryMonitor,
 		AccountId:         rule.AccountId,
-		SyncPathId:        rule.SyncPathId,
+		SyncPathId:        rule.SyncPathIDValue(),
 		SourceType:        models.SourceType115,
 		LocalFullPath:     filePath,
 		RelativePath:      "movie.mkv",
@@ -1291,7 +1297,7 @@ func TestHandleStableFileRetriesStrmEnqueueWithoutNewUpload(t *testing.T) {
 	sourceKey := models.BuildDirectoryUploadSourceKey(scopeHash, "movie.mkv")
 	if err := db.Db.Create(&models.DirectoryUploadProcessedFile{
 		RuleId:            rule.ID,
-		SyncPathId:        rule.SyncPathId,
+		SyncPathId:        rule.SyncPathIDValue(),
 		AccountId:         rule.AccountId,
 		ScopeHash:         scopeHash,
 		SourceKey:         sourceKey,
@@ -1358,7 +1364,7 @@ func TestHandleStableFileReprocessesAwaitingStrmWhenUploadTaskMissing(t *testing
 	sourceKey := models.BuildDirectoryUploadSourceKey(scopeHash, "movie.mkv")
 	if err := db.Db.Create(&models.DirectoryUploadProcessedFile{
 		RuleId:            rule.ID,
-		SyncPathId:        rule.SyncPathId,
+		SyncPathId:        rule.SyncPathIDValue(),
 		AccountId:         rule.AccountId,
 		ScopeHash:         scopeHash,
 		SourceKey:         sourceKey,
@@ -1446,7 +1452,7 @@ func TestHandleStableFileScopeChangeUsesRelativeMemoryCacheUntilForce(t *testing
 	fingerprint := models.BuildDirectoryUploadSourceFingerprint(info.Size(), info.ModTime().UnixNano())
 	if err := db.Db.Create(&models.DirectoryUploadProcessedFile{
 		RuleId:            rule.ID,
-		SyncPathId:        rule.SyncPathId,
+		SyncPathId:        rule.SyncPathIDValue(),
 		AccountId:         rule.AccountId,
 		ScopeHash:         oldScopeHash,
 		SourceKey:         oldSourceKey,
@@ -1666,7 +1672,7 @@ func TestServiceSkipsStableFileWhenActiveUploadTaskExists(t *testing.T) {
 			existing := &models.DbUploadTask{
 				Source:         models.UploadSourceDirectoryMonitor,
 				AccountId:      rule.AccountId,
-				SyncPathId:     rule.SyncPathId,
+				SyncPathId:     rule.SyncPathIDValue(),
 				SourceType:     models.SourceType115,
 				LocalFullPath:  filePath,
 				RemoteFullPath: "/remote/movie.mkv",
@@ -1787,7 +1793,7 @@ func TestHandleStableFileForceKeepsActiveTaskDedup(t *testing.T) {
 			existing := &models.DbUploadTask{
 				Source:         models.UploadSourceDirectoryMonitor,
 				AccountId:      rule.AccountId,
-				SyncPathId:     rule.SyncPathId,
+				SyncPathId:     rule.SyncPathIDValue(),
 				SourceType:     models.SourceType115,
 				LocalFullPath:  filePath,
 				RemoteFullPath: "/remote/movie.mkv",

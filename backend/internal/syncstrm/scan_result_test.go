@@ -94,7 +94,7 @@ func TestScanResultFailedMoveProtectsIdentityAndTargetOwner(t *testing.T) {
 	for _, path := range []string{oldPath, newPath, good} {
 		writeScopeFile(t, path)
 	}
-	rows := []models.SyncFile{{SyncPathId: 7, FileId: "/media/old/movie.mkv", PickCode: "stable-fs-id", LocalFilePath: oldPath}, {SyncPathId: 7, FileId: "owner", LocalFilePath: newPath}, {SyncPathId: 7, FileId: "stale", LocalFilePath: good}}
+	rows := []models.SyncFile{{SyncPathId: 7, SourceType: models.SourceTypeBaiduPan, FileId: "/media/old/movie.mkv", RemoteObjectId: "stable-fs-id", LocalFilePath: oldPath}, {SyncPathId: 7, SourceType: models.SourceTypeBaiduPan, FileId: "owner", LocalFilePath: newPath}, {SyncPathId: 7, SourceType: models.SourceTypeBaiduPan, FileId: "stale", LocalFilePath: good}}
 	if err := db.Db.Create(&rows).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -559,14 +559,14 @@ func TestBaiduIncrementalFailureClearsStatusAndSkipsSupersedeInLedger(t *testing
 
 		oldPath := filepath.Join(s.TargetPath, "media", "old", "movie.strm")
 		oldRow := models.SyncFile{
-			SyncPathId:    7,
-			SourceType:    models.SourceTypeBaiduPan,
-			FileId:        "/media/old/movie.mkv",
-			PickCode:      "stable-fs-id",
-			Path:          "/media/old",
-			FileName:      "movie.mkv",
-			IsVideo:       true,
-			LocalFilePath: filepath.ToSlash(oldPath),
+			SyncPathId:     7,
+			SourceType:     models.SourceTypeBaiduPan,
+			FileId:         "/media/old/movie.mkv",
+			RemoteObjectId: "stable-fs-id",
+			RemoteDirPath:  "/media/old",
+			FileName:       "movie.mkv",
+			IsVideo:        true,
+			LocalFilePath:  filepath.ToSlash(oldPath),
 		}
 		if err := db.Db.Create(&oldRow).Error; err != nil {
 			t.Fatal(err)
@@ -629,14 +629,14 @@ func TestBaiduIncrementalFailureClearsStatusAndSkipsSupersedeInLedger(t *testing
 		s.skipMissingCleanup("百度增量仅扫变更目录")
 
 		oldRow := models.SyncFile{
-			SyncPathId:    7,
-			SourceType:    models.SourceTypeBaiduPan,
-			FileId:        "/media/old/movie.mkv",
-			PickCode:      "stable-fs-id",
-			Path:          "/media/old",
-			FileName:      "movie.mkv",
-			IsVideo:       true,
-			LocalFilePath: filepath.ToSlash(filepath.Join(s.TargetPath, "media", "old", "movie.strm")),
+			SyncPathId:     7,
+			SourceType:     models.SourceTypeBaiduPan,
+			FileId:         "/media/old/movie.mkv",
+			RemoteObjectId: "stable-fs-id",
+			RemoteDirPath:  "/media/old",
+			FileName:       "movie.mkv",
+			IsVideo:        true,
+			LocalFilePath:  filepath.ToSlash(filepath.Join(s.TargetPath, "media", "old", "movie.strm")),
 		}
 		if err := db.Db.Create(&oldRow).Error; err != nil {
 			t.Fatal(err)

@@ -92,7 +92,7 @@ func TestFnosProxyConfigController(t *testing.T) {
 	if response.Status != http.StatusOK || response.Data.Config.Enabled || applied.Enabled || applyCalls != 2 {
 		t.Fatalf("zero values not saved: %+v", response)
 	}
-	if err := conn.Exec("DROP TABLE fnos_proxy_config").Error; err != nil {
+	if err := conn.Exec("DROP TABLE fnos_proxy_configs").Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
@@ -135,7 +135,7 @@ func TestFnosProxyConfigApplyFailureStillReturnsSavedConfiguration(t *testing.T)
 			t.Error("应用没有等待期限")
 		}
 		// 已提交的保存不能因为随后恢复维护等原因无法再读而被报告为保存失败。
-		if err := conn.Exec("DROP TABLE fnos_proxy_config").Error; err != nil {
+		if err := conn.Exec("DROP TABLE fnos_proxy_configs").Error; err != nil {
 			t.Error(err)
 		}
 		return errors.New(runtimeError)

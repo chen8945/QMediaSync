@@ -31,21 +31,15 @@ func setupMediaDownloadTestDB(t *testing.T) {
 	}
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { sqlDB.Close(); db.Db = oldDB })
-	if err := db.Db.AutoMigrate(&EmbyConfig{}, &JellyfinConfig{}); err != nil {
+	if err := db.Db.AutoMigrate(&MediaServerConfig{}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func saveMediaDownloadConfig(t *testing.T, kind MediaServerType, address, key string) *EmbyConfig {
+func saveMediaDownloadConfig(t *testing.T, kind MediaServerType, address, key string) *MediaServerConfig {
 	t.Helper()
-	config := &EmbyConfig{Enabled: true, EmbyUrl: address, EmbyApiKey: key, MediaServerType: kind}
-	if kind == MediaServerJellyfin {
-		stored := JellyfinConfig(*config)
-		if err := db.Db.Create(&stored).Error; err != nil {
-			t.Fatal(err)
-		}
-		config.ID = stored.ID
-	} else if err := db.Db.Create(config).Error; err != nil {
+	config := &MediaServerConfig{MediaServerType: kind, Enabled: true, ServerURL: address, APIKey: key}
+	if err := db.Db.Create(config).Error; err != nil {
 		t.Fatal(err)
 	}
 	return config
@@ -108,7 +102,7 @@ func TestMediaDownloadDeduplicationKeepsProductAndServerIdentity(t *testing.T) {
 	setupMediaDownloadTestDB(t)
 	emby := saveMediaDownloadConfig(t, MediaServerEmby, "http://emby.invalid", "key")
 	jellyfin := saveMediaDownloadConfig(t, MediaServerJellyfin, "http://jellyfin.invalid", "key")
-	for _, config := range []*EmbyConfig{emby, jellyfin} {
+	for _, config := range []*MediaServerConfig{emby, jellyfin} {
 		if err := AddDownloadTaskFromMediaLibrary(config, "server-1", mediaDownloadTestItem, "movie"); err != nil {
 			t.Fatal(err)
 		}
@@ -121,11 +115,11 @@ func TestMediaDownloadDeduplicationKeepsProductAndServerIdentity(t *testing.T) {
 	}
 	var tasks []DbDownloadTask
 	db.Db.Find(&tasks)
-	if len(tasks) != 3 || emby.ID != jellyfin.ID {
-		t.Fatalf("same ID must not share queue target: configs=%d/%d tasks=%+v", emby.ID, jellyfin.ID, tasks)
+	if len(tasks) != 3 {
+		t.Fatalf("different media server types must not share queue target: configs=%d/%d tasks=%+v", emby.ID, jellyfin.ID, tasks)
 	}
 	for _, task := range tasks {
-		if task.RemoteDownloadUrl != "" || task.MediaServerID == "" || task.EmbyItemId != mediaDownloadTestItem {
+		if task.RemoteDownloadUrl != "" || task.MediaServerID == "" || task.MediaServerItemId != mediaDownloadTestItem {
 			t.Fatalf("new task must store identity without a credential URL: %+v", task)
 		}
 	}
@@ -143,7 +137,7 @@ func TestMediaDownloadUsesCurrentConnectionOnlyForOriginalServer(t *testing.T) {
 			var calls atomic.Int32
 			server := mediaDownloadTestServer(t, MediaServerJellyfin, serverID, "new-key", 200,
 				`{"MediaSources":[{"MediaStreams":[{"Type":"Video","Codec":"h264"}]}]}`, true, &calls)
-			if err := UpdateMediaLibraryConfig(MediaServerJellyfin, map[string]any{"jellyfin_url": server.URL, "jellyfin_api_key": "new-key"}); err != nil {
+			if err := UpdateMediaLibraryConfig(MediaServerJellyfin, map[string]any{"server_url": server.URL, "api_key": "new-key"}); err != nil {
 				t.Fatal(err)
 			}
 			if serverID == "original" {
@@ -199,7 +193,7 @@ func TestMediaDownloadDisabledEndpointKeepsPendingAndRetryCount(t *testing.T) {
 		`{"MediaSources":[{"MediaStreams":[{"Type":"Video","Codec":"h264"}]}]}`, true, &calls)
 	emby := saveMediaDownloadConfig(t, MediaServerEmby, server.URL, "key")
 	jellyfin := saveMediaDownloadConfig(t, MediaServerJellyfin, "http://jellyfin.invalid", "key")
-	for _, config := range []*EmbyConfig{emby, jellyfin} {
+	for _, config := range []*MediaServerConfig{emby, jellyfin} {
 		if err := AddDownloadTaskFromMediaLibrary(config, "original", mediaDownloadTestItem, "movie"); err != nil {
 			t.Fatal(err)
 		}
@@ -263,8 +257,8 @@ func TestDownloadQueueRetriesWithoutRemoteAuthorization(t *testing.T) {
 		saveMediaDownloadConfig(t, kind, server.URL, "key")
 	}
 	tasks := []*DbDownloadTask{
-		{Source: DownloadSourceEmbyMedia, SourceType: SourceTypeEmbyMedia, MediaServerID: "original", EmbyItemId: mediaDownloadTestItem},
-		{Source: DownloadSourceJellyfinMedia, SourceType: SourceTypeJellyfinMedia, MediaServerID: "original", EmbyItemId: mediaDownloadTestItem},
+		{Source: DownloadSourceEmbyMedia, SourceType: SourceTypeEmbyMedia, MediaServerID: "original", MediaServerItemId: mediaDownloadTestItem},
+		{Source: DownloadSourceJellyfinMedia, SourceType: SourceTypeJellyfinMedia, MediaServerID: "original", MediaServerItemId: mediaDownloadTestItem},
 		{Source: DownloadSourceLocalFile, SourceType: SourceTypeLocal, LocalSourcePath: "/synthetic/source", LocalFullPath: "/synthetic/target"},
 	}
 	expected := make(map[uint]*DbDownloadTask)
@@ -300,12 +294,12 @@ func TestDownloadQueueRetriesWithoutRemoteAuthorization(t *testing.T) {
 func TestLegacyMediaDownloadCannotBorrowChangedCredentials(t *testing.T) {
 	setupMediaDownloadTestDB(t)
 	config := saveMediaDownloadConfig(t, MediaServerEmby, "http://emby.invalid/base", "new-key")
-	task := &DbDownloadTask{Source: DownloadSourceEmbyMedia, SourceType: SourceTypeEmbyMedia, EmbyItemId: mediaDownloadTestItem,
-		RemoteDownloadUrl: config.EmbyUrl + "/emby/Items/" + mediaDownloadTestItem + "/PlaybackInfo?api_key=old-key"}
+	task := &DbDownloadTask{Source: DownloadSourceEmbyMedia, SourceType: SourceTypeEmbyMedia, MediaServerItemId: mediaDownloadTestItem,
+		RemoteDownloadUrl: config.ServerURL + "/emby/Items/" + mediaDownloadTestItem + "/PlaybackInfo?api_key=old-key"}
 	if err := validateLegacyMediaDownload(task, config); err == nil {
 		t.Fatal("legacy task cannot borrow new credentials")
 	}
-	config.EmbyApiKey = "old-key"
+	config.APIKey = "old-key"
 	if err := validateLegacyMediaDownload(task, config); err != nil {
 		t.Fatalf("unchanged legacy connection: %v", err)
 	}
@@ -365,7 +359,7 @@ func testDownloadQueueClaimsEachEndpointOnce(t *testing.T) {
 	releaseQuery := sync.OnceFunc(func() { close(release) })
 	var wg sync.WaitGroup
 	if err := db.Db.Callback().Query().After("gorm:query").Register("review:both_pending_snapshots", func(tx *gorm.DB) {
-		if tx.Statement.Table != "db_download_tasks" {
+		if tx.Statement.Table != "download_tasks" {
 			return
 		}
 		if _, ok := tx.Statement.Dest.(*[]*DbDownloadTask); !ok {

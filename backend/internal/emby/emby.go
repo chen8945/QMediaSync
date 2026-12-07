@@ -226,10 +226,10 @@ func PerformMediaLibrarySyncContext(ctx context.Context, kind models.MediaServer
 	if cerr != nil {
 		return 0, cerr
 	}
-	if config.EmbyUrl == "" || config.EmbyApiKey == "" {
+	if config.ServerURL == "" || config.APIKey == "" {
 		return 0, fmt.Errorf("%s URL 或 API Key 为空", kind.DisplayName())
 	}
-	if !config.Enabled || config.SyncEnabled != 1 {
+	if !config.Enabled || !config.SyncEnabled {
 		return 0, fmt.Errorf("%s 条目同步未启用", kind.DisplayName())
 	}
 	if !mediaSyncRunning(kind).CompareAndSwap(0, 1) {
@@ -291,7 +291,7 @@ func PerformMediaLibrarySyncContext(ctx context.Context, kind models.MediaServer
 	}
 
 	// 根据配置过滤媒体库
-	if config.SyncAllLibraries == 0 {
+	if !config.SyncAllLibraries {
 		var selectedLibIds []string
 		if err := json.Unmarshal([]byte(config.SelectedLibraries), &selectedLibIds); err == nil {
 			// 创建 ID 到库的映射
@@ -408,10 +408,10 @@ func PerformMediaLibraryIncrementalSyncContext(ctx context.Context, kind models.
 	if cerr != nil {
 		return 0, cerr
 	}
-	if config.EmbyUrl == "" || config.EmbyApiKey == "" {
+	if config.ServerURL == "" || config.APIKey == "" {
 		return 0, fmt.Errorf("%s URL 或 API Key 为空", kind.DisplayName())
 	}
-	if !config.Enabled || config.SyncEnabled != 1 {
+	if !config.Enabled || !config.SyncEnabled {
 		return 0, fmt.Errorf("%s 条目同步未启用", kind.DisplayName())
 	}
 	if !mediaSyncRunning(kind).CompareAndSwap(0, 1) {
@@ -455,7 +455,7 @@ func PerformMediaLibraryIncrementalSyncContext(ctx context.Context, kind models.
 	if err := models.UpsertEmbyLibrariesContext(ctx, kind, libs); err != nil {
 		return 0, err
 	}
-	if config.SyncAllLibraries == 0 {
+	if !config.SyncAllLibraries {
 		var selectedLibIds []string
 		if err := json.Unmarshal([]byte(config.SelectedLibraries), &selectedLibIds); err == nil {
 			libMap := make(map[string]embyclientrestgo.EmbyLibrary)
@@ -537,7 +537,7 @@ func SyncMediaItemByIDContext(ctx context.Context, kind models.MediaServerType, 
 	return syncMediaItemByIDWithConfig(ctx, config, itemID, "")
 }
 
-func syncMediaItemByIDWithConfig(ctx context.Context, config *models.EmbyConfig, itemID, expectedServerID string) (changed bool, err error) {
+func syncMediaItemByIDWithConfig(ctx context.Context, config *models.MediaServerConfig, itemID, expectedServerID string) (changed bool, err error) {
 	if config == nil {
 		return false, errors.New("媒体库配置不存在")
 	}
@@ -554,10 +554,10 @@ func syncMediaItemByIDWithConfig(ctx context.Context, config *models.EmbyConfig,
 	if IsMediaLibrarySyncRunning(kind) {
 		return false, ErrEmbySyncBusy
 	}
-	if config.EmbyUrl == "" || config.EmbyApiKey == "" {
+	if config.ServerURL == "" || config.APIKey == "" {
 		return false, fmt.Errorf("%s URL 或 API Key 为空", kind.DisplayName())
 	}
-	if !config.Enabled || config.SyncEnabled != 1 {
+	if !config.Enabled || !config.SyncEnabled {
 		return false, fmt.Errorf("%s 条目同步未启用", kind.DisplayName())
 	}
 	if !mediaSyncRunning(kind).CompareAndSwap(0, 1) {
@@ -668,8 +668,8 @@ func resolveEmbyItemLibraryContext(ctx context.Context, client *embyclientrestgo
 	return "", "", fmt.Errorf("未找到媒体条目 %s 所属的媒体库", itemID)
 }
 
-func isEmbyLibrarySelected(config *models.EmbyConfig, libraryID string) bool {
-	if config == nil || config.SyncAllLibraries != 0 {
+func isEmbyLibrarySelected(config *models.MediaServerConfig, libraryID string) bool {
+	if config == nil || config.SyncAllLibraries {
 		return true
 	}
 	if libraryID == "" {

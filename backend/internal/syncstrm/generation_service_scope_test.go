@@ -92,7 +92,7 @@ func TestStrmGenerationScopeValidatesRemotePaths(t *testing.T) {
 				t.Fatalf("合法目录未生成 STRM：content=%q err=%v", data, err)
 			}
 			var saved models.SyncFile
-			if err := db.Db.First(&saved).Error; err != nil || saved.Path != tt.filePath || saved.LocalFilePath != models.SyncFileLocalPathForWrite(localPath) {
+			if err := db.Db.First(&saved).Error; err != nil || saved.RemoteDirPath != tt.filePath || saved.LocalFilePath != models.SyncFileLocalPathForWrite(localPath) {
 				t.Fatalf("账本应保留实际路径：%+v err=%v", saved, err)
 			}
 		})
@@ -155,7 +155,7 @@ func TestStrmGenerationScopeWaitsForOverlappingPaths(t *testing.T) {
 					oldRoot := t.TempDir()
 					old := &models.SyncFile{
 						SyncPathId: syncPath.ID, AccountId: account.ID, SourceType: account.SourceType,
-						FileId: "scope-file", PickCode: "scope-pick", FileName: "movie.mkv", Path: "/old",
+						FileId: "scope-file", V115PickCode: "scope-pick", FileName: "movie.mkv", RemoteDirPath: "/old",
 						LocalFilePath: filepath.Join(oldRoot, "movie.strm"), IsVideo: true,
 					}
 					if err := db.Db.Create(old).Error; err != nil {
@@ -364,7 +364,7 @@ func TestStrmGenerationScopeUsesResolvedIdentityOldPath(t *testing.T) {
 		oldRoot := t.TempDir()
 		old := &models.SyncFile{
 			SyncPathId: syncPath.ID, AccountId: account.ID, SourceType: account.SourceType,
-			FileId: "resolved-file", PickCode: "resolved-pick", FileName: "movie.mkv", Path: "/old",
+			FileId: "resolved-file", V115PickCode: "resolved-pick", FileName: "movie.mkv", RemoteDirPath: "/old",
 			LocalFilePath: filepath.Join(oldRoot, "movie.strm"), IsVideo: true,
 		}
 		if err := db.Db.Create(old).Error; err != nil {
@@ -407,7 +407,7 @@ func TestStrmGenerationScopeUsesResolvedIdentityOldPath(t *testing.T) {
 			t.Fatalf("重新申请后应刷新远端详情：detail=%d owner=%d", detailCalls, ownerCalls)
 		}
 		var saved models.SyncFile
-		if err := db.Db.First(&saved, old.ID).Error; err != nil || saved.Path != syncPath.RemotePath || saved.FileName != remoteName || saved.MTime != remoteMtime {
+		if err := db.Db.First(&saved, old.ID).Error; err != nil || saved.RemoteDirPath != syncPath.RemotePath || saved.FileName != remoteName || saved.ModifiedAt != remoteMtime {
 			t.Fatalf("旧记录未被正确更新：%+v err=%v", saved, err)
 		}
 	})

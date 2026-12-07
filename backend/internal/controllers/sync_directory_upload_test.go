@@ -172,7 +172,9 @@ func TestUpdateSyncPathAggregateReloadsDirectoryUploadServiceWhenMasterSwitchCha
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	setupDirectoryOperations(t)
 	models.SettingsGlobal = &models.Settings{
-		VideoExtArr: []string{".mkv"}, MinVideoSize: 0,
+		SettingStrm: models.SettingStrm{
+			VideoExtArr: []string{".mkv"}, MinVideoSize: 0,
+		},
 	}
 	t.Cleanup(directoryupload.StopDirectoryUploadService)
 
@@ -187,13 +189,13 @@ func TestUpdateSyncPathAggregateReloadsDirectoryUploadServiceWhenMasterSwitchCha
 		LocalPath:              filepath.Join(t.TempDir(), "strm"),
 		RemotePath:             "/remote",
 		DirectoryUploadEnabled: true,
-		VideoExtArr:            []string{".mkv"}, MinVideoSize: 0,
+		SyncPathStrm:           models.SyncPathStrm{VideoExtArr: []string{".mkv"}, MinVideoSize: 0},
 	}
 	if err := db.Db.Create(syncPath).Error; err != nil {
 		t.Fatalf("创建同步目录失败: %v", err)
 	}
 	rule := &models.DirectoryUploadRule{
-		SyncPathId:               syncPath.ID,
+		SyncPathId:               models.UintPtr(syncPath.ID),
 		AccountId:                account.ID,
 		Enabled:                  true,
 		MonitorPath:              t.TempDir(),
@@ -372,7 +374,8 @@ func TestToggleSyncCronSavesBeforeFailedApplyAndRecovers(t *testing.T) {
 	}
 	var failed atomic.Bool
 	if err := handle.Callback().Query().Before("gorm:query").Register("sync-toggle:reload-failure", func(tx *gorm.DB) {
-		if tx.Statement.Table == "sync_paths" && tx.Statement.Selects != nil && len(tx.Statement.Selects) > 0 && tx.Statement.Selects[0] == "id, account_id, source_type, cron" {
+		if tx.Statement.Table == "sync_paths" && tx.Statement.Selects != nil && len(tx.Statement.Selects) > 0 &&
+			(tx.Statement.Selects[0] == "id, account_id, source_type, cron" || tx.Statement.Selects[0] == "id, account_id, source_type, cron_expression") {
 			failed.Store(true)
 			tx.AddError(errors.New("fixture: scheduler read failed"))
 		}

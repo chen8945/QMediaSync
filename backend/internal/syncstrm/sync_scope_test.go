@@ -159,7 +159,7 @@ func TestSyncScopeChecksPathAndRefreshesSettingsAfterWait(t *testing.T) {
 				done := make(chan error, 1)
 				go func() { done <- s.acquireScope() }()
 				synctest.Wait()
-				updates := map[string]any{"last_sync_at": 1234, "is_full_sync": true, "min_video_size": 5678}
+				updates := map[string]any{"last_sync_at": 1234, "is_full_sync": true, "min_video_size_mb": 5678}
 				if change == "path" {
 					updates["remote_path"] = "/changed"
 				} else if change == "account" {

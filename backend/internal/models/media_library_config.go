@@ -1,6 +1,9 @@
 package models
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 
 	"gorm.io/gorm"
@@ -36,25 +39,12 @@ func (kind MediaServerType) Validate() error {
 	return nil
 }
 
-func mediaLibraryConfigTable(kind MediaServerType) string {
-	if kind == MediaServerJellyfin {
-		return "jellyfin_config"
-	}
-	return "emby_config"
-}
-
-func readMediaLibraryConfigTx(tx *gorm.DB, kind MediaServerType) (*EmbyConfig, error) {
+func readMediaLibraryConfigTx(tx *gorm.DB, kind MediaServerType) (*MediaServerConfig, error) {
 	if err := kind.Validate(); err != nil {
 		return nil, err
 	}
-	var config EmbyConfig
-	if kind == MediaServerJellyfin {
-		var stored JellyfinConfig
-		if err := tx.First(&stored).Error; err != nil {
-			return nil, err
-		}
-		config = EmbyConfig(stored)
-	} else if err := tx.First(&config).Error; err != nil {
+	var config MediaServerConfig
+	if err := tx.Where("media_server_type = ?", kind).First(&config).Error; err != nil {
 		return nil, err
 	}
 	config.MediaServerType = kind
@@ -63,15 +53,75 @@ func readMediaLibraryConfigTx(tx *gorm.DB, kind MediaServerType) (*EmbyConfig, e
 }
 
 // ReadMediaLibraryConfigSnapshot 读取本端独立配置，包括独立解码的嵌套映射。
-func ReadMediaLibraryConfigSnapshot(kind MediaServerType) (*EmbyConfig, error) {
+func ReadMediaLibraryConfigSnapshot(kind MediaServerType) (*MediaServerConfig, error) {
 	return readMediaLibraryConfigTx(db.Db, kind)
+}
+
+// GetMediaLibraryConfig 按媒体服务器类型读取统一配置快照。
+func GetMediaLibraryConfig(kind MediaServerType) (*MediaServerConfig, error) {
+	return ReadMediaLibraryConfigSnapshot(kind)
+}
+
+// SaveMediaLibraryConfig 通过共享设置写锁按媒体服务器类型创建或更新统一配置记录。
+func SaveMediaLibraryConfig(ctx context.Context, config *MediaServerConfig) error {
+	if config == nil {
+		return errors.New("媒体库配置不能为空")
+	}
+	if err := config.MediaServerType.Validate(); err != nil {
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return withSettingsWriteLock(func() error {
+		conn := db.Db.WithContext(ctx)
+		if config.PathMappings != nil {
+			encoded, err := json.Marshal(config.PathMappings)
+			if err != nil {
+				return fmt.Errorf("编码媒体库路径映射失败：%w", err)
+			}
+			config.PathMappingsJSON = string(encoded)
+		} else if config.PathMappingsJSON == "" {
+			config.PathMappingsJSON = "[]"
+		}
+		if config.SelectedLibraries == "" {
+			config.SelectedLibraries = "[]"
+		}
+		if config.SyncCron == "" {
+			config.SyncCron = "0 * * * *"
+		}
+		normalizeEmbySyncMode(config)
+
+		var existing MediaServerConfig
+		err := conn.Select("id", "created_at").Where("media_server_type = ?", config.MediaServerType).First(&existing).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if err := conn.Create(config).Error; err != nil {
+				return err
+			}
+			PublishConfigRuntimeSnapshot(conn)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		config.ID = existing.ID
+		config.CreatedAt = existing.CreatedAt
+		if err := conn.Save(config).Error; err != nil {
+			return err
+		}
+		PublishConfigRuntimeSnapshot(conn)
+		return nil
+	})
 }
 
 func UpdateMediaLibraryConfig(kind MediaServerType, updates map[string]any) error {
 	if err := kind.Validate(); err != nil {
 		return err
 	}
-	return db.Db.Table(mediaLibraryConfigTable(kind)).Where("id > 0").Updates(updates).Error
+	return db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", kind).Updates(updates).Error
 }
 
 func StartMediaLibrarySyncRun(kind MediaServerType, mode string, startedAt int64) (bool, error) {
@@ -84,7 +134,8 @@ func StartMediaLibrarySyncRun(kind MediaServerType, mode string, startedAt int64
 	if mode == "" {
 		mode = EmbySyncModeFull
 	}
-	result := db.Db.Table(mediaLibraryConfigTable(kind)).Where("id > 0 AND is_running = ? AND enabled = ? AND sync_enabled = ?", false, true, 1).
+	result := db.Db.Model(&MediaServerConfig{}).
+		Where("media_server_type = ? AND is_running = ? AND enabled = ? AND sync_enabled = ?", kind, false, true, true).
 		Updates(map[string]any{"is_running": true, "sync_mode": mode, "started_at": startedAt, "last_error": ""})
 	return result.RowsAffected > 0, result.Error
 }
@@ -100,7 +151,7 @@ func FinishMediaLibrarySyncRun(kind MediaServerType, mode string, processedCount
 	if runErr != nil {
 		updates["last_error"] = runErr.Error()
 	} else {
-		updates["last_sync_time"], updates["last_success_sync_mode"] = finishedAt, mode
+		updates["last_synced_at"], updates["last_success_sync_mode"] = finishedAt, mode
 		switch mode {
 		case EmbySyncModeFull:
 			updates["last_full_sync_at"] = finishedAt
@@ -133,11 +184,6 @@ func ResetStaleMediaLibrarySyncRunOnStartup() error {
 	if db.Db == nil {
 		return nil
 	}
-	for _, kind := range []MediaServerType{MediaServerEmby, MediaServerJellyfin} {
-		if err := db.Db.Table(mediaLibraryConfigTable(kind)).Where("is_running = ?", true).
-			Updates(map[string]any{"is_running": false, "sync_mode": EmbySyncModeIdle, "started_at": 0, "last_error": "程序启动时清理上次未完成的媒体库同步运行状态"}).Error; err != nil {
-			return err
-		}
-	}
-	return nil
+	return db.Db.Model(&MediaServerConfig{}).Where("is_running = ?", true).
+		Updates(map[string]any{"is_running": false, "sync_mode": EmbySyncModeIdle, "started_at": 0, "last_error": "程序启动时清理上次未完成的媒体库同步运行状态"}).Error
 }

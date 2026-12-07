@@ -546,11 +546,11 @@ func TestRedirect2TranscodeMalformedHost(t *testing.T) {
 }
 
 func TestSTRMPlaybackLogsSharedAndResponseCacheHits(t *testing.T) {
-	oldCache, oldLevel := db.Cache, helpers.ConfiguredLogLevel()
-	db.Cache = db.CacheGlobal{CacheInstance: freecache.NewCache(1 << 20)}
+	prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1<<20), 1<<20)
+	oldLevel := helpers.ConfiguredLogLevel()
 	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
 	t.Cleanup(func() {
-		db.Cache = oldCache
+		db.Cache.SwapInstance(prevCache, prevSize)
 		helpers.SetGlobalLogLevel(oldLevel)
 	})
 	var calls atomic.Int32
@@ -599,11 +599,11 @@ func TestSTRMPlaybackLogsSharedAndResponseCacheHits(t *testing.T) {
 }
 
 func TestSTRMCacheHitLogsOnlyMediaStreams(t *testing.T) {
-	oldCache, oldLevel := db.Cache, helpers.ConfiguredLogLevel()
-	db.Cache = db.CacheGlobal{CacheInstance: freecache.NewCache(1 << 20)}
+	prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1<<20), 1<<20)
+	oldLevel := helpers.ConfiguredLogLevel()
 	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
 	t.Cleanup(func() {
-		db.Cache = oldCache
+		db.Cache.SwapInstance(prevCache, prevSize)
 		helpers.SetGlobalLogLevel(oldLevel)
 	})
 	var calls atomic.Int32

@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
@@ -40,12 +40,12 @@ func TestEmbySnapshotPipelineFullAndIncrementalUseOnlyLocalCloudEvidence(t *test
 	for _, tc := range []struct {
 		name          string
 		distinct      bool
-		deleteEnabled int
+		deleteEnabled bool
 		incremental   bool
 	}{
-		{"full_shared_folder_delete_off", false, 0, false},
-		{"full_distinct_folders_delete_on", true, 1, false},
-		{"incremental_distinct_folders_delete_off", true, 0, true},
+		{"full_shared_folder_delete_off", false, false, false},
+		{"full_distinct_folders_delete_on", true, true, false},
+		{"incremental_distinct_folders_delete_off", true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			oldDB := db.Db
@@ -108,7 +108,7 @@ func TestEmbySnapshotPipelineFullAndIncrementalUseOnlyLocalCloudEvidence(t *test
 				if err := os.WriteFile(localPath, []byte(playback), 0600); err != nil {
 					t.Fatal(err)
 				}
-				file := models.SyncFile{SourceType: models.SourceType115, AccountId: account.ID, SyncPathId: syncRoot.ID, FileId: "file-" + id, ParentId: parentID, FileName: id + ".mkv", Path: "/movies/" + directory, LocalFilePath: localPath, PickCode: "pc-" + id, Sha1: "hash-" + id, FileSize: 100, MTime: 123, IsVideo: true}
+				file := models.SyncFile{SourceType: models.SourceType115, AccountId: account.ID, SyncPathId: syncRoot.ID, FileId: "file-" + id, ParentId: parentID, FileName: id + ".mkv", RemoteDirPath: "/movies/" + directory, LocalFilePath: localPath, V115PickCode: "pc-" + id, ContentSHA1: "hash-" + id, FileSize: 100, ModifiedAt: 123, IsVideo: true}
 				if err := conn.Create(&file).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -117,7 +117,7 @@ func TestEmbySnapshotPipelineFullAndIncrementalUseOnlyLocalCloudEvidence(t *test
 				byID[id] = item
 				if _, ok := directoryNames[parentID]; !ok {
 					directoryRow := models.SyncFile{SourceType: syncRoot.SourceType, AccountId: account.ID, SyncPathId: syncRoot.ID,
-						FileId: parentID, ParentId: "1", FileName: directory, Path: "/movies", FileType: v115open.TypeDir,
+						FileId: parentID, ParentId: "1", FileName: directory, RemoteDirPath: "/movies", FileType: v115open.TypeDir,
 						LocalFilePath: filepath.Dir(localPath)}
 					if err := conn.Create(&directoryRow).Error; err != nil {
 						t.Fatal(err)
@@ -154,7 +154,7 @@ func TestEmbySnapshotPipelineFullAndIncrementalUseOnlyLocalCloudEvidence(t *test
 				}
 			}))
 			defer server.Close()
-			config := models.EmbyConfig{MediaServerType: models.MediaServerEmby, EmbyUrl: server.URL, EmbyApiKey: "fixture", SyncEnabled: 1, Enabled: true, SyncAllLibraries: 1, EnableDeleteNetdisk: tc.deleteEnabled}
+			config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: server.URL, APIKey: "fixture", SyncEnabled: true, Enabled: true, SyncAllLibraries: true, DeleteNetdiskEnabled: tc.deleteEnabled}
 			if err := conn.Create(&config).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -187,14 +187,14 @@ func TestEmbySnapshotPipelineFullAndIncrementalUseOnlyLocalCloudEvidence(t *test
 					t.Fatalf("round %d: Emby HTTP=%d, want %d", round, embyDelta, baseRequests+ancestorDelta)
 				}
 				var evidence models.EmbyItemEvidence
-				if err := conn.Table("emby_item_evidences AS e").Select("e.*").Joins("JOIN emby_item_states AS s ON s.snapshot_id = e.id").Where("s.item_id = ?", "101").First(&evidence).Error; err != nil {
+				if err := conn.Table("media_server_item_evidences AS e").Select("e.*").Joins("JOIN media_server_item_states AS s ON s.evidence_id = e.id").Where("s.item_id = ?", "101").First(&evidence).Error; err != nil {
 					t.Fatal(err)
 				}
 				metadata, err := models.DecodeEmbyMetadata(evidence.SidecarsJSON)
 				if err != nil || len(metadata.DirectoryScopes) != 1 {
 					t.Fatalf("failed to persist valid scope: scopes=%d err=%v", len(metadata.DirectoryScopes), err)
 				}
-				t.Logf("round=%d items=%d delete_enabled=%d cloud_http=%d emby_http=%d emby_ancestors=%d sql_statements=%d elapsed=%s", round, processed, tc.deleteEnabled, cloudDelta, embyDelta, ancestorDelta, sqlCount, elapsed)
+				t.Logf("round=%d items=%d delete_enabled=%t cloud_http=%d emby_http=%d emby_ancestors=%d sql_statements=%d elapsed=%s", round, processed, tc.deleteEnabled, cloudDelta, embyDelta, ancestorDelta, sqlCount, elapsed)
 			}
 		})
 	}

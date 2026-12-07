@@ -25,15 +25,15 @@ func TestDownloadQueueRetriesAfterDatabaseError(t *testing.T) {
 
 func testDownloadQueueRetriesAfterDatabaseError(t *testing.T) {
 	t.Helper()
-	if err := db.Db.AutoMigrate(&DbDownloadTask{}, &EmbyConfig{}, &JellyfinConfig{}); err != nil {
+	if err := db.Db.AutoMigrate(&DbDownloadTask{}, &MediaServerConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, kind := range []MediaServerType{MediaServerEmby, MediaServerJellyfin} {
 		saveMediaDownloadConfig(t, kind, "http://media.invalid", "key")
 	}
 	tasks := []*DbDownloadTask{
-		{Source: DownloadSourceEmbyMedia, SourceType: SourceTypeEmbyMedia, MediaServerID: "original", EmbyItemId: mediaDownloadTestItem},
-		{Source: DownloadSourceJellyfinMedia, SourceType: SourceTypeJellyfinMedia, MediaServerID: "original", EmbyItemId: mediaDownloadTestItem},
+		{Source: DownloadSourceEmbyMedia, SourceType: SourceTypeEmbyMedia, MediaServerID: "original", MediaServerItemId: mediaDownloadTestItem},
+		{Source: DownloadSourceJellyfinMedia, SourceType: SourceTypeJellyfinMedia, MediaServerID: "original", MediaServerItemId: mediaDownloadTestItem},
 		{Source: DownloadSourceLocalFile, SourceType: SourceTypeLocal, LocalSourcePath: "/synthetic/source", LocalFullPath: "/synthetic/target"},
 		{Source: DownloadSourceLocalFile, SourceType: SourceTypeLocal, LocalSourcePath: "/synthetic/exhausted", LocalFullPath: "/synthetic/exhausted-target", RetryCount: DefaultQueueRetryMax},
 	}
@@ -46,7 +46,7 @@ func testDownloadQueueRetriesAfterDatabaseError(t *testing.T) {
 	var retryQueries atomic.Int32
 	const callback = "test:download_retry_database_error"
 	if err := db.Db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-		if tx.Statement.Table != "db_download_tasks" {
+		if tx.Statement.Table != "download_tasks" {
 			return
 		}
 		if _, ok := tx.Statement.Dest.(*[]DbDownloadTask); ok && retryQueries.Add(1) == 1 {
@@ -312,14 +312,14 @@ func TestDownloadQueueAddTaskWakesImmediately(t *testing.T) {
 
 	start := time.Now()
 	if err := AddDownloadTaskFromSyncFile(&SyncFile{
-		BaseModel:  BaseModel{ID: 1},
-		AccountId:  1,
-		SourceType: SourceType115,
-		SyncPathId: 2,
-		FileName:   "wake.nfo",
-		Path:       "/movies",
-		FileId:     "f-wake",
-		PickCode:   "pc-wake",
+		BaseModel:     BaseModel{ID: 1},
+		AccountId:     1,
+		SourceType:    SourceType115,
+		SyncPathId:    2,
+		FileName:      "wake.nfo",
+		RemoteDirPath: "/movies",
+		FileId:        "f-wake",
+		V115PickCode:  "pc-wake",
 	}); err != nil {
 		t.Fatal(err)
 	}

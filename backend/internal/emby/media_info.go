@@ -53,7 +53,7 @@ func StartParseMediaLibraryInfo(kind models.MediaServerType) error {
 	if err != nil {
 		return fmt.Errorf("读取 %s 媒体库配置失败：%w", kind, err)
 	}
-	if !config.Enabled || config.EmbyUrl == "" || config.EmbyApiKey == "" {
+	if !config.Enabled || config.ServerURL == "" || config.APIKey == "" {
 		return ErrMediaLibraryUnavailable
 	}
 	running := &embyMediaInfoRunning
@@ -98,7 +98,7 @@ func StartParseMediaLibraryInfo(kind models.MediaServerType) error {
 	return nil
 }
 
-func collectMediaLibraryInfo(ctx context.Context, config *models.EmbyConfig) (int, error) {
+func collectMediaLibraryInfo(ctx context.Context, config *models.MediaServerConfig) (int, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}

@@ -14,8 +14,8 @@ import (
 	"qmediasync/internal/models"
 )
 
-func selectScheduledEmbySyncMode(config *models.EmbyConfig, now time.Time) string {
-	if config == nil || config.EnableDailyFirstFullSync != 1 {
+func selectScheduledEmbySyncMode(config *models.MediaServerConfig, now time.Time) string {
+	if config == nil || !config.DailyFirstFullSyncEnabled {
 		return models.EmbySyncModeIncremental
 	}
 	if config.LastFullSyncAt <= 0 {
@@ -67,7 +67,7 @@ func updateMediaLibraryCronLocked(kind models.MediaServerType) error {
 	if err != nil {
 		return err
 	}
-	enabled := config.Enabled && config.SyncEnabled == 1 && config.EmbyUrl != "" && config.EmbyApiKey != ""
+	enabled := config.Enabled && config.SyncEnabled && config.ServerURL != "" && config.APIKey != ""
 	if enabled {
 		if _, err := cron.ParseStandard(config.SyncCron); err != nil {
 			return err
@@ -89,7 +89,7 @@ func updateMediaLibraryCronLocked(kind models.MediaServerType) error {
 			return
 		}
 		config, err := models.ReadMediaLibraryConfigSnapshot(kind)
-		if err != nil || db.IsMaintenance(db.Db) || !config.Enabled || config.SyncEnabled != 1 || config.EmbyUrl == "" || config.EmbyApiKey == "" {
+		if err != nil || db.IsMaintenance(db.Db) || !config.Enabled || !config.SyncEnabled || config.ServerURL == "" || config.APIKey == "" {
 			return
 		}
 		if jobCtx.Err() != nil {

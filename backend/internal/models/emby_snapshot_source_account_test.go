@@ -134,7 +134,7 @@ func TestEmbySnapshotOpenListProviderNamedMount(t *testing.T) {
 	if err := db.Db.Model(&SyncPath{}).Where("id = ?", file.SyncPathId).Update("source_type", SourceTypeOpenList).Error; err != nil {
 		t.Fatal(err)
 	}
-	file.SourceType, file.FileId, file.OpenlistObjectId, file.PickCode = SourceTypeOpenList, "/115/movies/movie.mkv", "object-1", "https://openlist.test/d/115/movies/movie.mkv?sign=old"
+	file.SourceType, file.FileId, file.RemoteObjectId, file.V115PickCode = SourceTypeOpenList, "/115/movies/movie.mkv", "object-1", ""
 	if err := db.Db.Save(&file).Error; err != nil {
 		t.Fatal(err)
 	}

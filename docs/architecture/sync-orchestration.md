@@ -153,7 +153,7 @@ HTTP / Cron / Telegram
 
 单记录保存与后台账本共用 [`local_file_path` 保存规则](../reference/database-schema.md#sync_files)。Windows 普通路径在正常新增和更新时统一分隔符并合并内部重复序列；纯格式更新也保存新值，位置缓存按有限分隔符等价规则继续复用。实际位置或归属变化仍按原规则失效；不回写扫描缓存、历史冻结证据或媒体服务器路径。
 
-仅已终结（已完成、失败、部分完成、扫描不完整或已取消）的普通记录允许通过用户删除接口删除；定期清理由全局 Cron 在每天 `00:00` 执行，保留期为 7 天，并同时删除关联日志。清理任务可以删除过期的未终态历史记录，因此它不是用户主动删除的替代路径。
+仅已终结（已完成、失败、部分完成、扫描不完整或已取消）的普通记录允许通过用户删除接口删除；自动留存清理由全局 Cron 在每天 `00:00`（`ClearExpiredSyncRecords(7)`）及每日 `04:00` 数据库维护清理（`database.CleanupService.RunScheduled` / `POST /api/database/cleanup` 的 `clean_sync_and_transfer` 分类）统一按 **7 天**保留期（`created_at < cutoff`）执行，且**仅删除已终结且后台台账非在途（`ledger_status IS NULL OR ledger_status NOT IN ('pending','running')`）的记录**，绝不删除待处理、进行中或仍在后台更新文件台账的记录；清理同时删除关联日志，其中 `00:00` 定时清理还会继续执行孤儿 `sync_*.log` 文件扫描兜底清理。
 
 ## 生成结果与后台账本
 

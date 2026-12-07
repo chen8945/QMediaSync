@@ -68,9 +68,9 @@ func testGenerationOrphanedSyncPath(t *testing.T, account *models.Account, sp *m
 		if i == 0 && kind != "pending" {
 			updates["status"] = models.StrmGenerationStatusFinalizing
 			updates["retry_count"] = 1
-			updates["last_retry_time"] = time.Now().Unix() + 3600
+			updates["last_retried_at"] = time.Now().Unix() + 3600
 			if kind == "finalizing_due" {
-				updates["last_retry_time"] = time.Now().Unix() - 10
+				updates["last_retried_at"] = time.Now().Unix() - 10
 			}
 			if skipped > 0 {
 				updates["skip_reason"], updates["skipped_items"] = "excluded", 1
@@ -151,7 +151,7 @@ func testGenerationMissingUpload(t *testing.T, account *models.Account, sp *mode
 	t.Helper()
 	blocker := retryFile(t, sp, "blocker")
 	retryParent(t, blocker)
-	if err := db.Db.Model(blocker).Updates(map[string]any{"retry_count": 1, "last_retry_time": time.Now().Unix() + 3600}).Error; err != nil {
+	if err := db.Db.Model(blocker).Updates(map[string]any{"retry_count": 1, "last_retried_at": time.Now().Unix() + 3600}).Error; err != nil {
 		t.Fatal(err)
 	}
 	task := retryFile(t, sp, "missing-upload")
@@ -161,7 +161,7 @@ func testGenerationMissingUpload(t *testing.T, account *models.Account, sp *mode
 		if kind == "finalizing_backoff" {
 			when = time.Now().Unix() + 3600
 		}
-		if err := db.Db.Model(task).Updates(map[string]any{"retry_count": 1, "last_retry_time": when}).Error; err != nil {
+		if err := db.Db.Model(task).Updates(map[string]any{"retry_count": 1, "last_retried_at": when}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -327,7 +327,7 @@ func TestGenerationOrphanDatabaseErrors(t *testing.T) {
 			account, sp := setupStrmGenerationServiceTestDB(t)
 			blocker := retryFile(t, sp, "blocker")
 			retryParent(t, blocker)
-			if err := db.Db.Model(blocker).Updates(map[string]any{"retry_count": 1, "last_retry_time": time.Now().Unix() + 3600}).Error; err != nil {
+			if err := db.Db.Model(blocker).Updates(map[string]any{"retry_count": 1, "last_retried_at": time.Now().Unix() + 3600}).Error; err != nil {
 				t.Fatal(err)
 			}
 			task := retryFile(t, sp, "healthy")
@@ -415,7 +415,7 @@ func TestGenerationOrphanDeletionDuringExecution(t *testing.T) {
 				triggerStatus := models.StrmGenerationStatusRunning
 				if kind == "dependency_recheck" {
 					triggerTask = healthy.ID
-					if err := db.Db.Model(task).Update("last_retry_time", time.Now().Unix()+3600).Error; err != nil {
+					if err := db.Db.Model(task).Update("last_retried_at", time.Now().Unix()+3600).Error; err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -498,7 +498,7 @@ func TestGenerationOrphanDeletionBetweenGenerationAndFinalization(t *testing.T) 
 		if err := db.Db.Create(upload).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Db.Model(task).Updates(map[string]any{"parent_task_id": parent.ID, "upload_task_id": upload.ID, "refresh_emby": true}).Error; err != nil {
+		if err := db.Db.Model(task).Updates(map[string]any{"parent_task_id": parent.ID, "upload_task_id": upload.ID, "refresh_media_servers": true}).Error; err != nil {
 			t.Fatal(err)
 		}
 		generatedPath := filepath.Join(sp.LocalPath, sp.RemotePath, "generated.strm")

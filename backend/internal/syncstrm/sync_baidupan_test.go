@@ -187,21 +187,21 @@ func TestBaiduIncrementalShortPageContinuesAndNewFactsWin(t *testing.T) {
 	})
 	s.Config.ExcludeNames = []string{"skip", "excluded.mkv"}
 	old := []models.SyncFile{
-		{FileId: "/media/old.mkv", PickCode: "1", FileName: "old.mkv"},
-		{FileId: "/media/was-included.mkv", PickCode: "2", FileName: "was-included.mkv"},
-		{FileId: "/media/was-video.mkv", PickCode: "3", FileName: "was-video.mkv"},
-		{FileId: "/media/excluded.mkv", PickCode: "4", FileName: "excluded.mkv"},
-		{FileId: "/media/unchanged.mkv", PickCode: "5", FileName: "unchanged.mkv"},
+		{FileId: "/media/old.mkv", RemoteObjectId: "1", FileName: "old.mkv"},
+		{FileId: "/media/was-included.mkv", RemoteObjectId: "2", FileName: "was-included.mkv"},
+		{FileId: "/media/was-video.mkv", RemoteObjectId: "3", FileName: "was-video.mkv"},
+		{FileId: "/media/excluded.mkv", RemoteObjectId: "4", FileName: "excluded.mkv"},
+		{FileId: "/media/unchanged.mkv", RemoteObjectId: "5", FileName: "unchanged.mkv"},
 		// 同路径但远端身份已更新，也不能覆盖本轮数据。
-		{FileId: "/media/new/renamed.mkv", PickCode: "6", FileName: "renamed.mkv", Path: "/media/new"},
+		{FileId: "/media/new/renamed.mkv", RemoteObjectId: "6", FileName: "renamed.mkv", RemoteDirPath: "/media/new"},
 	}
 	for i := range old {
 		old[i].SourceType, old[i].SyncPathId = models.SourceTypeBaiduPan, s.SyncPathId
 		old[i].FileType, old[i].FileSize = v115open.TypeFile, 1024
-		if old[i].Path == "" {
-			old[i].Path = "/media"
+		if old[i].RemoteDirPath == "" {
+			old[i].RemoteDirPath = "/media"
 		}
-		old[i].ParentId = old[i].Path
+		old[i].ParentId = old[i].RemoteDirPath
 		old[i].LocalFilePath = "stale-local-path"
 	}
 	if err := db.Db.Create(&old).Error; err != nil {
@@ -391,8 +391,8 @@ func TestBaiduIncrementalMovedDirectoryKeepsDescendantsIncomplete(t *testing.T) 
 		}}
 	})
 	old := []models.SyncFile{
-		{SyncPathId: s.SyncPathId, SourceType: models.SourceTypeBaiduPan, FileId: "/media/old", PickCode: "10", Path: "/media", ParentId: "/media", FileName: "old", FileType: v115open.TypeDir},
-		{SyncPathId: s.SyncPathId, SourceType: models.SourceTypeBaiduPan, FileId: "/media/old/child.mkv", PickCode: "11", Path: "/media/old", ParentId: "/media/old", FileName: "child.mkv", FileType: v115open.TypeFile, FileSize: 1024},
+		{SyncPathId: s.SyncPathId, SourceType: models.SourceTypeBaiduPan, FileId: "/media/old", RemoteObjectId: "10", RemoteDirPath: "/media", ParentId: "/media", FileName: "old", FileType: v115open.TypeDir},
+		{SyncPathId: s.SyncPathId, SourceType: models.SourceTypeBaiduPan, FileId: "/media/old/child.mkv", RemoteObjectId: "11", RemoteDirPath: "/media/old", ParentId: "/media/old", FileName: "child.mkv", FileType: v115open.TypeFile, FileSize: 1024},
 	}
 	if err := db.Db.Create(&old).Error; err != nil {
 		t.Fatal(err)
@@ -444,15 +444,15 @@ func TestBaiduIncrementalAndOldCacheKeepExclusionRules(t *testing.T) {
 						kind = v115open.TypeDir
 					}
 					row := &models.SyncFile{SyncPathId: s.SyncPathId, FileId: item.Path,
-						PickCode: strconv.FormatUint(item.FsId, 10), FileName: filepath.Base(item.Path),
-						Path: filepath.Dir(item.Path), FileType: kind, FileSize: int64(item.Size), SourceType: models.SourceTypeBaiduPan}
+						RemoteObjectId: strconv.FormatUint(item.FsId, 10), FileName: filepath.Base(item.Path),
+						RemoteDirPath: filepath.Dir(item.Path), FileType: kind, FileSize: int64(item.Size), SourceType: models.SourceTypeBaiduPan}
 					if err := db.Db.Create(row).Error; err != nil {
 						t.Fatal(err)
 					}
 				}
 				// 旧名称中含路径时，仍检查其中的目录片段。
 				row := &models.SyncFile{SyncPathId: s.SyncPathId, FileId: "/media/Extras/legacy.mkv",
-					FileName: "Extras/legacy.mkv", Path: "/media", FileType: v115open.TypeFile,
+					FileName: "Extras/legacy.mkv", RemoteDirPath: "/media", FileType: v115open.TypeFile,
 					FileSize: 2048, SourceType: models.SourceTypeBaiduPan}
 				if err := db.Db.Create(row).Error; err != nil {
 					t.Fatal(err)

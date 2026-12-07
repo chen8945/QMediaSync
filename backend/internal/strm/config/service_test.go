@@ -14,15 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	syncscope "qmediasync/internal/strm/scope"
 	"qmediasync/internal/testfs"
 	v115open "qmediasync/internal/v115/openapi"
-
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestSaveSyncPathPreservesLiteralRootAcrossReloadAndSettingsChanges(t *testing.T) {
@@ -414,7 +414,7 @@ func TestSaveSyncPathCreatesAggregateAndLocalDirectoryAfterCommit(t *testing.T) 
 		CreateLocalDirectory: func(path string) error {
 			created = path
 			var saved models.SyncPath
-			return testDB.Where("base_cid = ?", "root").First(&saved).Error
+			return testDB.Where("remote_root_id = ?", "root").First(&saved).Error
 		},
 	})
 
@@ -445,8 +445,8 @@ func TestSaveSyncPathCreatesAggregateAndLocalDirectoryAfterCommit(t *testing.T) 
 	if result.SyncPath.ID == 0 || len(result.DirectoryUpload.Rules) != 1 {
 		t.Fatalf("保存结果 = %+v，期望包含 SyncPath 和 1 条规则", result)
 	}
-	if result.DirectoryUpload.Rules[0].SyncPathId != result.SyncPath.ID {
-		t.Fatalf("规则 sync_path_id = %d，期望 %d", result.DirectoryUpload.Rules[0].SyncPathId, result.SyncPath.ID)
+	if result.DirectoryUpload.Rules[0].SyncPathIDValue() != result.SyncPath.ID {
+		t.Fatalf("规则 sync_path_id = %d，期望 %d", result.DirectoryUpload.Rules[0].SyncPathIDValue(), result.SyncPath.ID)
 	}
 	if created != result.SyncPath.GetFullLocalPath() || len(result.Warnings) != 0 {
 		t.Fatalf("未在提交后创建本地目录：created=%q warnings=%v", created, result.Warnings)
@@ -671,7 +671,7 @@ func TestSaveSyncPathWithUnresolvableOldLocation(t *testing.T) {
 				t.Fatal(err)
 			}
 			file := &models.SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId,
-				Path: sp.RemotePath, LocalFilePath: localFile}
+				RemoteDirPath: sp.RemotePath, LocalFilePath: localFile}
 			if !brokenRoot {
 				file.LocalFilePath = filepath.Join(link, "old.strm")
 			}
@@ -824,7 +824,7 @@ func TestSyncSaveClassifiesRuleBoundaries(t *testing.T) {
 	if err := database.Create(path).Error; err != nil {
 		t.Fatal(err)
 	}
-	rule := &models.DirectoryUploadRule{SyncPathId: path.ID, AccountId: account.ID, MonitorPath: t.TempDir(), RemoteRootPath: "media/uploads", RemoteRootId: "upload", Recursive: true}
+	rule := &models.DirectoryUploadRule{SyncPathId: models.UintPtr(path.ID), AccountId: account.ID, MonitorPath: t.TempDir(), RemoteRootPath: "media/uploads", RemoteRootId: "upload", Recursive: true}
 	if err := database.Create(rule).Error; err != nil {
 		t.Fatal(err)
 	}

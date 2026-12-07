@@ -176,20 +176,21 @@ func fetchCachedJSON[T any](c *Client, ctx context.Context, path string) (*T, er
 		return nil, err
 	}
 
+	logger := helpers.AppLogger
 	cacheKey := c.httpClient.BaseURL() + "|" + path
 	if cached, ok := c.cache.get(cacheKey, time.Now()); ok {
 		var out T
 		if err := json.Unmarshal(cached, &out); err == nil {
-			if helpers.AppLogger != nil {
-				helpers.AppLogger.Debugf("Fanart 缓存命中：%s %s", http.MethodGet, path)
+			if logger != nil {
+				logger.Debugf("Fanart 缓存命中：%s %s", http.MethodGet, path)
 			}
 			return &out, nil
 		}
 	}
 
 	ch := c.sf.DoChan(cacheKey, func() (any, error) {
-		if helpers.AppLogger != nil {
-			helpers.AppLogger.Debugf("Fanart 请求开始：%s %s", http.MethodGet, path)
+		if logger != nil {
+			logger.Debugf("Fanart 请求开始：%s %s", http.MethodGet, path)
 		}
 
 		flightTimeout := c.httpClient.Timeout()
@@ -211,9 +212,9 @@ func fetchCachedJSON[T any](c *Client, ctx context.Context, path string) (*T, er
 		resp, err := c.httpClient.Do(flightCtx, spec, opts)
 		if err != nil {
 			safeErr := helpers.WithLogSecrets(err, c.apiKey)
-			if helpers.AppLogger != nil {
-				helpers.AppLogger.Debugf("Fanart 请求失败：%s %s，原因：%s", http.MethodGet, path, helpers.SafeLogError(safeErr))
-				helpers.AppLogger.Errorf("Fanart 请求失败：%s %s，原因：%s", http.MethodGet, path, helpers.SafeLogError(safeErr))
+			if logger != nil {
+				logger.Debugf("Fanart 请求失败：%s %s，原因：%s", http.MethodGet, path, helpers.SafeLogError(safeErr))
+				logger.Errorf("Fanart 请求失败：%s %s，原因：%s", http.MethodGet, path, helpers.SafeLogError(safeErr))
 			}
 			return nil, safeErr
 		}
@@ -226,13 +227,13 @@ func fetchCachedJSON[T any](c *Client, ctx context.Context, path string) (*T, er
 				RetryAfter: cloudkit.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
 			}
 			safeErr := helpers.WithLogSecrets(statusErr, c.apiKey)
-			if helpers.AppLogger != nil {
-				helpers.AppLogger.Debugf("Fanart 请求失败：%s %s，HTTP %d", http.MethodGet, path, resp.StatusCode)
-				helpers.AppLogger.SensitiveDebugText("Fanart 异常响应", string(resp.Body), c.apiKey)
+			if logger != nil {
+				logger.Debugf("Fanart 请求失败：%s %s，HTTP %d", http.MethodGet, path, resp.StatusCode)
+				logger.SensitiveDebugText("Fanart 异常响应", string(resp.Body), c.apiKey)
 				if resp.StatusCode >= http.StatusInternalServerError || resp.StatusCode == http.StatusTooManyRequests {
-					helpers.AppLogger.Errorf("Fanart 请求终止：%s %s，HTTP %d", http.MethodGet, path, resp.StatusCode)
+					logger.Errorf("Fanart 请求终止：%s %s，HTTP %d", http.MethodGet, path, resp.StatusCode)
 				} else {
-					helpers.AppLogger.Warnf("Fanart 请求未成功：%s %s，HTTP %d", http.MethodGet, path, resp.StatusCode)
+					logger.Warnf("Fanart 请求未成功：%s %s，HTTP %d", http.MethodGet, path, resp.StatusCode)
 				}
 			}
 			return nil, safeErr
@@ -241,9 +242,9 @@ func fetchCachedJSON[T any](c *Client, ctx context.Context, path string) (*T, er
 		var out T
 		if err := json.Unmarshal(resp.Body, &out); err != nil {
 			safeErr := helpers.WithLogSecrets(fmt.Errorf("解析 Fanart 响应失败：%w", err), c.apiKey)
-			if helpers.AppLogger != nil {
-				helpers.AppLogger.Debugf("Fanart 响应解析失败：%s %s，原因：%s", http.MethodGet, path, helpers.SafeLogError(safeErr))
-				helpers.AppLogger.Errorf("Fanart 响应解析失败：%s %s，原因：%s", http.MethodGet, path, helpers.SafeLogError(safeErr))
+			if logger != nil {
+				logger.Debugf("Fanart 响应解析失败：%s %s，原因：%s", http.MethodGet, path, helpers.SafeLogError(safeErr))
+				logger.Errorf("Fanart 响应解析失败：%s %s，原因：%s", http.MethodGet, path, helpers.SafeLogError(safeErr))
 			}
 			return nil, safeErr
 		}

@@ -329,7 +329,7 @@ func TestEmbySourceLookupRechecksAccountAndConfiguration(t *testing.T) {
 			}
 			switch change {
 			case "account":
-				if err := f.conn.Model(&account).UpdateColumn("user_id", "replacement").Error; err != nil {
+				if err := f.conn.Model(&account).UpdateColumn("provider_user_id", "replacement").Error; err != nil {
 					t.Fatal(err)
 				}
 			case "base URL":

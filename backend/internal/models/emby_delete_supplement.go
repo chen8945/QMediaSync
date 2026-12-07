@@ -23,7 +23,7 @@ type EmbyDeletionSupplement struct {
 	ReadAt time.Time            `json:"read_at"`
 }
 
-func validateEmbyDeletionContext(conn *gorm.DB, input EmbyDeletionInput) (*EmbyConfig, error) {
+func validateEmbyDeletionContext(conn *gorm.DB, input EmbyDeletionInput) (*MediaServerConfig, error) {
 	if !input.Authorized {
 		return nil, ErrEmbyDeleteDisabled
 	}
@@ -31,7 +31,7 @@ func validateEmbyDeletionContext(conn *gorm.DB, input EmbyDeletionInput) (*EmbyC
 	if err := configErr; err != nil {
 		return nil, err
 	}
-	if !config.Enabled || config.SyncEnabled != 1 || config.EnableDeleteNetdisk != 1 {
+	if !config.Enabled || !config.SyncEnabled || !config.DeleteNetdiskEnabled {
 		return nil, ErrEmbyDeleteDisabled
 	}
 	var index EmbyIndexState
@@ -80,7 +80,7 @@ func ValidateEmbyDeletionSource(ctx context.Context, input EmbyDeletionInput, ow
 	return validateEmbyFrozenDeletionSource(conn, config, owner, source)
 }
 
-func validateEmbyFrozenDeletionSource(conn *gorm.DB, config *EmbyConfig, owner EmbyDeletionOwner, source EmbySnapshotSource) error {
+func validateEmbyFrozenDeletionSource(conn *gorm.DB, config *MediaServerConfig, owner EmbyDeletionOwner, source EmbySnapshotSource) error {
 	if source.SyncFileID != 0 || source.ItemID != "" && source.ItemID != owner.Item.ItemId || source.AccountID == 0 || source.AccountIdentity == "" || source.ObjectID == "" {
 		return ErrEmbyIdentityAmbiguous
 	}
@@ -208,7 +208,7 @@ func addEmbyDeletionSupplements(ctx context.Context, plan *EmbyDeletionPlan) err
 	return nil
 }
 
-func validateEmbyTargetSourceBindings(conn *gorm.DB, config *EmbyConfig, plan EmbyDeletionPlan, target EmbyDeletionTarget) error {
+func validateEmbyTargetSourceBindings(conn *gorm.DB, config *MediaServerConfig, plan EmbyDeletionPlan, target EmbyDeletionTarget) error {
 	if target.File.ExternalSource && (target.Kind != "video" || len(target.SourceBindings) == 0) {
 		return ErrEmbyIdentityAmbiguous
 	}
@@ -235,7 +235,7 @@ func validateEmbyTargetSourceBindings(conn *gorm.DB, config *EmbyConfig, plan Em
 	return nil
 }
 
-func validateEmbyDeletionSupplement(conn *gorm.DB, config *EmbyConfig, owner EmbyDeletionOwner, binding EmbyDeletionSupplement) error {
+func validateEmbyDeletionSupplement(conn *gorm.DB, config *MediaServerConfig, owner EmbyDeletionOwner, binding EmbyDeletionSupplement) error {
 	file, source := binding.File, binding.Source
 	if binding.Owner != embyOwnerRef(owner) || binding.ReadAt.IsZero() || binding.ReadAt.After(time.Now()) ||
 		!file.ExternalSource || file.SyncFileID != 0 || file.SyncPathID != 0 || file.LocalRoot != "" || file.LocalFilePath != "" || file.RemoteRoot != "" || file.RootFileID != "" || file.FileCreatedAt != 0 || file.Reason != "" ||

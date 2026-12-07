@@ -460,25 +460,40 @@ func (s *ScrapeBase) strmOutputScopes(candidate *models.SyncPath, video *syncstr
 	}
 	if video.FileId != "" || video.PickCode != "" {
 		query := db.Db.WithContext(s.ctx).Where("sync_path_id = ?", candidate.ID)
-		switch {
-		case video.FileId != "" && video.PickCode != "":
-			query = query.Where("file_id = ? OR pick_code = ?", video.FileId, video.PickCode)
-		case video.FileId != "":
-			query = query.Where("file_id = ?", video.FileId)
-		default:
-			query = query.Where("pick_code = ?", video.PickCode)
+		var conds []string
+		var args []any
+		if video.FileId != "" {
+			conds = append(conds, "file_id = ?")
+			args = append(args, video.FileId)
 		}
+		if video.PickCode != "" {
+			switch candidate.SourceType {
+			case models.SourceType115:
+				conds = append(conds, "v115_pick_code = ?")
+				args = append(args, video.PickCode)
+			case models.SourceTypeBaiduPan:
+				conds = append(conds, "remote_object_id = ?")
+				args = append(args, video.PickCode)
+			case models.SourceTypeOpenList:
+				conds = append(conds, "file_id = ?", "remote_object_id = ?")
+				args = append(args, video.PickCode, video.PickCode)
+			default:
+				conds = append(conds, "file_id = ?")
+				args = append(args, video.PickCode)
+			}
+		}
+		query = query.Where(strings.Join(conds, " OR "), args...)
 		var old []models.SyncFile
 		if err := query.Order("id").Find(&old).Error; err != nil {
 			return nil, err
 		}
 		for _, file := range old {
-			if file.LocalFilePath == "" || file.Path == "" || file.SourceType == "" {
+			if file.LocalFilePath == "" || file.RemoteDirPath == "" || file.SourceType == "" {
 				scopes = append(scopes, syncscope.Scope{Global: true})
 				continue
 			}
 			scopes = append(scopes, syncscope.Scope{SourceType: string(file.SourceType), AccountID: file.AccountId,
-				RemotePath: filepath.Join(file.Path, file.FileName), LocalPath: file.LocalFilePath})
+				RemotePath: filepath.Join(file.RemoteDirPath, file.FileName), LocalPath: file.LocalFilePath})
 		}
 	}
 	for i := range scopes {

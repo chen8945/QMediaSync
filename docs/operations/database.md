@@ -6,43 +6,40 @@
 >
 > 修改时机：修改数据库引擎选择、初始化流程、修复 / 清库接口、备份恢复实现或操作限制时必须更新本文档。
 >
-> 相关代码：`backend/internal/db/`、`backend/internal/models/migrator.go`、`backend/internal/models/backup.go`、`backend/internal/backup/`、`backend/internal/controllers/backup.go`。
+> 相关代码：`backend/internal/db/`、`backend/internal/db/sqlite/`、`backend/internal/database/`、`backend/internal/models/migrator.go`、`backend/internal/models/migrator_v75.go`、`backend/internal/models/backup.go`、`backend/internal/backup/`、`backend/internal/controllers/backup.go`、`backend/internal/controllers/database_cleanup.go`、`backend/internal/synccron/synccron.go`。
 
 ## 引擎与初始化
 
-QMediaSync 支持 SQLite 和 PostgreSQL，默认使用 PostgreSQL。程序和 Docker 镜像均不提供 PostgreSQL 服务进程。数据库配置通过 `config/config.yaml` 保存；首次配置、端口和 PostgreSQL 要求见 [配置、密钥与日志](configuration.md)。
+QMediaSync 支持 SQLite 和 PostgreSQL，默认使用 PostgreSQL。程序和 Docker 镜像均不提供 PostgreSQL 服务进程。数据库引导配置通过 `config/config.yaml` 保存；首次配置、端口和 PostgreSQL 要求见 [配置、密钥与日志](configuration.md)。
 
-SQLite 连接使用 WAL 日志模式、`synchronous = NORMAL` 和 10 秒 `busy_timeout`，并且连接池固定为一个连接（`MaxOpenConns` 和 `MaxIdleConns` 均为 1，连接不设置存活和空闲上限）。SQLite 同一时间只允许一个写事务：多连接时，事务读取快照之后如果其他连接提交了写入，本事务的写升级会立即失败并返回 `SQLITE_BUSY`（快照冲突），`busy_timeout` 不会重试这种错误。单连接把所有语句串行化到进程内的连接锁上排队，写入不再返回 `database is locked`。`MaxOpenConns` 不适用于 SQLite 引擎，只作用于 PostgreSQL。
+SQLite 统一使用纯 Go 驱动 `modernc.org/sqlite` 与内置 GORM 方言层 `backend/internal/db/sqlite`（不再依赖 `glebarez/go-sqlite`）：
 
-因此 SQLite 下的写事务体内不得再通过全局 `db.Db` 发起新语句，必须使用事务自身的 `tx`：单连接会让这种嵌套语句等待自己持有的连接而死锁。PostgreSQL 连接池仍按 `config/config.yaml` 的 `maxOpenConns` 和 `maxIdleConns` 配置，默认均为 `25`；连接按需打开，上限不代表同步时固定占用 25 条连接。
+- `sqlite.NormalizeDSN` 原样保留 `file:` URI 路径编码并剥离 `#fragment`，在缺失 `_time_format` 时自动补充 `_time_format=sqlite`，在缺失 `_busy_timeout` / `_timeout` / `_pragma=busy_timeout...` 时默认补充 `_pragma=busy_timeout(5000)`；业务主连接在此基础上通过 `InitSqlite3` 配置 `WAL` 日志模式、`synchronous = NORMAL` 和 `10000` 毫秒 `busy_timeout`。
+- 全新创建普通文件型 SQLite 数据库时，`ensureNewSQLiteFileMode` 会预设 `0600` 文件权限（内存库和 URI DSN 跳过）。
+- 业务连接池固定为单连接（`MaxOpenConns` 和 `MaxIdleConns` 均为 `1`，不设存活和空闲上限）。SQLite 同一时间只允许一个写事务；多连接读快照升级写会立即返回 `SQLITE_BUSY`，单连接将写语句串行化到进程内连接锁上排队。`MaxOpenConns` 不适用于 SQLite 引擎，只作用于 PostgreSQL。
+- SQLite 与 PostgreSQL 初始化均开启 GORM `SkipDefaultTransaction: true`；SQLite 初始化时执行 `PRAGMA optimize=0x10002` 分析缺少统计信息的表，每日定时维护继续执行 `PRAGMA optimize`。
 
-PostgreSQL 统一使用 pgx 的 `database/sql` 驱动，包括正常启动、首次建库、安装探测和本地管理员恢复；GORM 使用相同的 `pgx` 驱动名，以保持迁移查询与参数处理一致。原连接配置和数据库结构不变，驱动切换不重写已有数据。pgx 写入 `time.Time` 参数时截断到 PostgreSQL 的微秒精度；通知表可能与旧驱动的亚微秒舍入相差 1 微秒，Unix 秒字段不受影响。备份仍以实际存储的时间为准，跨引擎 UTC 微秒规整遵循[原有数据契约](../reference/database-schema.md#逻辑备份的数据契约)。
+因此 SQLite 下的写事务体内不得再通过全局 `db.Db` 发起新语句，必须使用事务自身的 `tx`：单连接会让这种嵌套语句等待自己持有的连接而死锁。PostgreSQL 连接池仍按 `config/config.yaml` 的 `maxOpenConns` 和 `maxIdleConns` 配置，默认均为 `25`；连接按需打开，上限不代表同步时固定占用 25 条连接。此外，PostgreSQL 的 `sync_files` 台账批量更新使用 `FROM unnest(...)` 语句，按每批最多 `256` 行提交（SQLite 使用每批 `32` 行的 `CASE WHEN` 更新）。
+
+PostgreSQL 统一使用 pgx 的 `database/sql` 驱动，包括正常启动、首次建库、安装探测和本地管理员恢复；GORM 使用相同的 `pgx` 驱动名，以保持迁移查询与参数处理一致。原连接配置保持兼容。schema `75` 起全部通知表与业务表统一使用 `int64` Unix 秒时间戳，pgx 写入 `time.Time` 微秒精度差异仅在导入 `v67–v74` 历史逻辑备份时由统一 UTC 微秒规整兼容路径处理，见[逻辑备份的数据契约](../reference/database-schema.md#逻辑备份的数据契约)。
 
 SQLite 和 PostgreSQL 共用 GORM 日志配置：忽略 `ErrRecordNotFound` 日志，保留真实 SQL 错误和超过 200 毫秒的慢查询。忽略日志不改变查询返回值；空库初始化和后台队列无待办时仍由业务代码处理“记录不存在”，不会因此持续刷出错误日志。
 
-首次启动时，只有注册的业务表和 `migrator` 表都不存在，程序才在一个事务中创建所有表和必要索引、初始化默认设置／刮削设置及分类／Emby 和 Jellyfin 独立配置，最后写入当前版本。任一步失败都会回滚本次初始化并停止启动；根据错误日志排除故障后，重新启动即可重试。首次空库直接初始化到当前结构版本，不逐个回放历史迁移；首个管理员通过启动日志中的初始化码创建。已有业务表却缺少版本表，或版本记录缺失、重复、超出支持范围时，拒绝启动和修复，不能猜测当前版本。
+首次启动时，只有 `AllTables` 注册的全部 53 张表（含 `migrator` 及全部业务表）以及遗留 `v74` 旧表名均不存在，`InitDB()` 才在一个事务中创建全部表和必要索引、初始化默认设置／刮削设置及分类／统一 `media_server_configs` 默认配置，最后写入 `migrator.schema_version = 75`（`backup_configs` 不在 `InitDB()` 预写，由 `models.GetOrCreateBackupConfig()` 按需懒初始化）。任一步失败都会回滚本次初始化并停止启动；根据错误日志排除故障后，重新启动即可重试。首次空库直接初始化到当前结构版本 `75`，不逐个回放历史迁移，其最终结构与 `74 → 75` 升级等价；首个管理员通过启动日志中的初始化码创建。已有业务表却缺少版本表，或版本记录缺失、重复、超出支持范围时，拒绝启动和修复，不能猜测当前版本。
 
-67→68 升级同时建立 STRM 根目录资料、Emby 路径映射字段和同步文件名称查询索引；SQLite 还建立 Emby 旁车、目录和分段／版本成员的五个查询索引。这些变更与版本推进一并提交。索引创建失败也会使本次升级回滚，原文件记录和删除证据保留；完整结构见[数据库 schema](../reference/database-schema.md)。
+已有数据库启动时，`Migrate()` 读取 `migrator.schema_version`：
 
-68→69 仅新增飞牛影视反代独立配置表，建表和版本推进一并提交，失败后保留版本 68 以便重试；默认不启用、不插入配置行，也不改写现有播放和同步配置。网页保存方式见 [飞牛影视反代运维](fnos-proxy.md)。
+- 版本高于 `75`：拒绝启动，提示升级程序版本。
+- 版本低于 `MinSupportedOnlineUpgradeVersion`（`74`）：**拒绝直接在线升级**，提示先升级至最后一个 `v74` 版本完成过渡，或使用 `v67–v74` 逻辑备份在全新 `v75` 数据库中恢复。
+- 版本等于 `74`：执行单事务原子升级（`74 → 75`），在同一数据库事务内完成 18 张表重命名、`emby_config` 与 `jellyfin_config` 合并至 `media_server_configs`、历史停用列物理删除、字段重命名与 `sync_files` 四端字段去复用、7 张通知表时间戳转 `int64` Unix 秒、Class A `config.yaml` 业务项及 `custom-js/` / `custom-css/`（优先 `ConfigDir`，回退 `RootDir/config`）入库导入以及索引重建；事务提交成功后自动将 `config.yaml` 重写收敛为 `0600` 极简引导配置（失败仅记 WARN）并执行最佳努力 `PRAGMA optimize`。任一步失败整体回滚到 `v74`，不改动原数据。
 
-69→70 为全局设置新增默认关闭的 STRM 预加载字段；加列、NULL 补零和版本推进在同一事务提交，失败保留版本 69，重试保留已存在的非 NULL 值。不新增预加载表或逐播放进度记录；字段及备份适配见 [数据库 schema](../reference/database-schema.md)。
+> Pre-v75 历史版本演进（`67→74`）：涵盖 `67→68`（STRM 根资料、Emby 路径映射与查询索引）、`68→69`（飞牛反代配置）、`69→70`（STRM 预加载开关）、`70→71`（多媒体服务器字符串 ID 与独立配置）、`71→72`（同步毫秒耗时字段）、`72→73`（原始路径组件、`Windows` 大小写索引与活跃上传目标去重）、`73→74`（`directory_operations` 持久化待办）。自 schema `75` 起上述步骤不再在线回放，旧库须经最后一个 `v74` 版本过渡升级，或经由 `v67–v74` 逻辑备份恢复到 `v75`。新增或修改表、字段和迁移时必须同时更新 [数据库 schema 与迁移](../reference/database-schema.md)。
 
-70→71 在同一事务将媒体关联 ID 转为字符串、补独立 Jellyfin 配置和两端总开关、为必要共表补媒体类型归属及复合索引。旧业务行归属 Emby，已有 Emby 配置总开关和媒体通知开启，其他原值保留；Jellyfin 默认关闭，不继承或自动分类旧连接。新库直接初始化为当前版本，两端总开关默认关闭。升级前保留可用于旧程序的数据库备份；不支持把新结构交给旧程序原地降级。升级发生身份映射冲突时停止并回滚，根据日志核查来源记录后重试，不删掉关联以绕过错误。转换保留孤儿、NULL、行主键、索引和序列高水位，不重写冻结证据，不连接媒体服务器；本次不升级数据库驱动依赖。
-
-这一回滚保证适用于当前程序执行的首次初始化。旧程序已经留下版本表但缺少其他结构或数据的数据库，不会自动被当作空库重新初始化；应先保留备份、核查日志和实际缺失，再按修复与恢复流程处理。
-
-已有数据库启动时，`Migrate()` 按 `migrator.version_code` 顺序执行补丁并逐步推进版本。新增或修改表、字段和迁移时必须同时更新 [数据库 schema 与迁移](../reference/database-schema.md)。
+这一回滚保证适用于当前程序执行的首次初始化与 `74 → 75` 升级。旧程序已经留下版本表但缺少其他结构或数据的数据库，不会自动被当作空库重新初始化；应先保留备份、核查日志和实际缺失，再按修复与恢复流程处理。
 
 数据库及后台队列初始化后，启动流程恢复两端 Webhook 工作，再启动共享管理器的两个固定处理分支，成功后才进入 HTTP 服务和 Windows 托盘。恢复或任一处理分支启动失败时记录原因，停止已启动的队列并释放应用资源，由主流程以非零状态退出；排除故障后重新启动，避免留下只有托盘、没有服务的进程。
 
-本地管理员恢复使用独立的已有数据库连接：SQLite 以 `mode=rw` 打开已有普通文件，PostgreSQL 只连接指定数据库；两者均不建库、不迁移、不启动后台保活，连接池限制为一个连接。认证变更以单个事务提交，失败回滚。它与备份恢复、数据库修复是不同操作，具体契约见 [本地管理员恢复](../architecture/authentication-sessions.md#本地管理员恢复)，使用方法见 [部署说明](deployment.md#管理员恢复)。
-
-71→72 为同步记录新增四个可空毫秒耗时字段，加列与版本推进在同一事务提交；失败保留版本 71，排除原因后可重试。历史记录保留原时间和值，不回填毫秒耗时；旧备份恢复同样保持未知精度，新备份原样保留毫秒值和零值。
-
-72→73 为 STRM 任务和同步根补原始目录组件字段，默认空，并把活跃上传索引改为按真实目标去重；Windows 同时补本地目标的文件名大小写等价查询索引。加列、索引重建和版本推进在同一事务提交，失败回滚并保留版本 72，修复原因后可重启重试。现有任务和根不批量补查或回填，索引重建只使用已有记录；旧备份恢复保留空值，新备份原样保留组件。当前版本启动与修复会检查 Windows 两库的目标索引：SQLite 的旧 ASCII 或 Unicode 小写表达式会重建为共用 Windows 原生映射的 `v2` 函数索引，后续启动复用；PostgreSQL 的旧 locale 相关表达式或 Go Unicode 小写函数会更新为同一 Windows 映射，函数更新与索引重建一并提交，失败回滚，不重写文件记录。Windows 程序连接 Linux PostgreSQL 也采用同一规则，无需更改数据库 locale；具体结构见 [数据库 schema](../reference/database-schema.md#sync_files)。
-
-73→74 新增目录操作待办表，保存页面已提交但尚未完成的目录修改、删除和扫描；同表也保存与配置一起提交的内部运行应用待办。普通重启会恢复未完成操作；数据库备份不包含这类实例待办，恢复数据库时清空，避免旧操作继续修改恢复的数据。
+本地管理员恢复（`--reset-admin-password` / `--delete-admin`）使用独立的已有数据库连接：SQLite 以 `mode=rw` 打开已有普通文件，PostgreSQL 只连接指定数据库；两者均不建库、不迁移、不启动后台保活，连接池限制为一个连接。恢复前会校验 `migrator.schema_version == 75` 且 `users` 表已具备 `password_hash` 列；未升级到 `v75` 或版本高于 `v75` 的数据库会明确拒绝恢复，需先正常启动完成升级。认证变更以单个事务提交，失败回滚。它与备份恢复、数据库修复是不同操作，具体契约见 [本地管理员恢复](../architecture/authentication-sessions.md#本地管理员恢复)，使用方法见 [部署说明](deployment.md#管理员恢复)。
 
 ## 旧内嵌数据库
 
@@ -62,7 +59,7 @@ SQLite 和 PostgreSQL 共用 GORM 日志配置：忽略 `ErrRecordNotFound` 日�
 
 ## 修复与清库
 
-`POST /api/database/repair` 和每日修复先验证数据库版本记录；旧版本必须先完成正式迁移，不能用修复跳过关联身份转换。当前版本再对 `AllTables` 执行结构补齐，建立同步文件及 Emby 成员查询、STRM 队列排序和活跃上传／下载去重索引，从原收件、状态和证据重建 Emby 派生索引，并修复 PostgreSQL 主键序列。序列调整在持有表锁的事务中进行，保留已分配序列值的高水位，避免并发插入使序列倒退。
+`POST /api/database/repair` 和每日 `04:00` 维护先验证数据库版本记录（`schema_version == 75`）；旧版本必须先完成正式迁移，不能用修复跳过升级转换。当前版本再对 `AllTables` 执行结构补齐，建立同步文件、`media_server_items` / `media_server_item_sync_files` 查询、STRM 队列排序和活跃上传／下载去重索引，从原收件、状态和证据（`media_server_webhook_records` / `media_server_item_states` / `media_server_item_evidences`）重建 `media_server_observed_evidence_indices` 与 `media_server_item_memberships` 派生索引，并修复 PostgreSQL 主键序列。序列调整在持有表锁的事务中进行，保留已分配序列值的高水位，避免并发插入使序列倒退。
 
 修复用于补齐结构、派生索引和序列，不恢复丢失记录，也不修复数据库文件的物理损坏。现有去重修复会补齐定位摘要，并取消冲突的重复活跃传输任务；它不删除业务记录，但会改变这些任务的状态。缺失或不可信的版本信息需要根据备份和实际结构核查，修复不会伪造版本或重新播种默认数据。
 
@@ -70,15 +67,43 @@ SQLite 和 PostgreSQL 共用 GORM 日志配置：忽略 `ErrRecordNotFound` 日�
 
 `POST /api/database/delete-all-table` 调用 `BatchDropTable()` 删除 `AllTables` 中的全部表，属于高风险清库操作。执行前必须确认备份可用，并在维护窗口内操作。
 
+### 历史数据自动留存与手动清理
+
+系统通过统一的 `backend/internal/database.CleanupService`（经 `db.AcquireOperation` 与恢复维护门禁协同）管理过期历史记录，兼顾业务安全与存储空间回收；相关业务删除路径（如删除刮削目录 `DeleteScrapePath`、删除同步目录 `DeleteSyncPath`、上传任务结束／取消／清空队列）也会同事务级联清理关联记录（`upload_sessions`、无引用 `media` / `media_seasons` / `media_episodes`、`sync_root_evidences`、`sync_path_scrape_paths`、`scrape_strm_paths`、`sync_path_idempotency_records` 等）。
+
+1. **每日自动留存清理（`04:00`）**：每日 `04:00`（`0 4 * * *`）Cron 在 `RepairDatabase` 完成后触发 `CleanupService.RunScheduled`（全选下列 5 类清理开关，不自动执行高开销 `VACUUM`；对 SQLite 会额外执行轻量 `PRAGMA wal_checkpoint(TRUNCATE)` 与 `PRAGMA optimize`）：
+
+| 分类开关 | 覆盖数据表 | 保留窗口 | 安全边界（绝不删除项） |
+| --- | --- | --- | --- |
+| `clean_sync_and_transfer` | `syncs`、对应同步日志 | **7 天** | 与每日 `00:00` 同步清理统一按 `created_at` 保留 7 天，仅删终态（`completed`/`failed`/`partial`/`incomplete`/`cancelled`）且台账状态非 `pending`/`running`（`ledger_status IS NULL OR ledger_status NOT IN ('pending','running')`）；`00:00` 定时任务另附带孤儿 `sync_*.log` 扫描清理 |
+| `clean_sync_and_transfer` | `download_tasks` | **7 天** | 按 `ended_at`（缺失时回退 `created_at`）保留 7 天，仅删终态（`completed`/`failed`/`cancelled`），保留所有 `pending`/`downloading` |
+| `clean_sync_and_transfer` | `upload_tasks`、`upload_sessions` | **7 天** | 按 `ended_at`（缺失时回退 `created_at`）保留 7 天，仅删终态（`completed`/`failed`/`cancelled`）并级联删关联及孤儿 `upload_sessions`；保留待上传／上传中／待收尾任务、`source_cleanup_status = 'pending'` 任务及仍被待入队或活跃 STRM 任务引用的记录 |
+| `clean_sync_and_transfer` | `strm_generation_tasks` | **14 天** | 仅删终态（`completed`/`failed`/`cancelled`/`skipped`）且无活跃父子任务、无未决目录监控依赖及 `source_cleanup_status != pending` |
+| `clean_sync_and_transfer` | `directory_upload_processed_files` | **30 天** | 清理超期失败记录、`last_seen_at <= cutoff` 且无活跃上传任务引用的 `pending_replace`、源文件已消失成功终态及孤儿队列项 |
+| `clean_media_server_history` | `media_server_webhook_records`、`media_server_webhook_targets`、`media_server_observed_evidence_indices` | **30 天** | 仅删终态（`done`/`unresolved`）收件及级联目标／观测索引，同时清理孤儿目标与观测索引 |
+| `clean_media_server_history` | `media_server_refresh_tasks` | **7 天** | 仅删 `item:*` 条目终态任务；保留全部 `library:*` 媒体库刷新任务及活跃任务 |
+| `clean_media_server_history` | `media_server_item_states`、`media_server_item_memberships` | **30 天** | 仅删已超过 30 天的 `deleted=true` 墓碑，且不被现存条目、观测索引或保留 Webhook 引用，级联清理成员投影及孤儿行 |
+| `clean_media_server_history` | `media_server_item_evidences` | **7 天** | 仅删超过 7 天且不被任何状态、成员投影、当前索引、观测索引或保留 Webhook 引用的旧证据快照 |
+| `clean_sessions_and_temp` | `user_sessions` | **7 天** | 清理已撤销或已过期超过 7 天的会话 |
+| `clean_sessions_and_temp` | `sync_path_idempotency_records` | **7 天** | 清理超过 7 天的同步目录创建幂等记录 |
+| `clean_sessions_and_temp` | `directory_operations` | **7 天** | 仅删终态（`completed`/`failed`）记录，绝不删除 `pending`/`running` |
+| `clean_scrape_records` | `scrape_media_files`、`media`、`media_seasons`、`media_episodes` | **30 天** | 仅删 `renamed`/`ignore` 状态记录（保留 `scrape_failed` / `rollbacking` / 活跃记录），再仅在候选关联范围内按严格零引用条件且满足 30 天保留门禁清理孤儿 `media_episodes`/`media_seasons`/`media` |
+| `clean_failed_backups` | `backup_records` | **30 天** | 仅删 `failed`/`cancelled`/`unconfirmed` 状态记录；绝不删除 `completed` 记录，也不触碰磁盘 ZIP 文件 |
+
+2. **手动清理与空间整理（`POST /api/database/cleanup`）**：
+   - 请求体接受上述 5 个分类布尔开关及第 6 个空间整理开关 `compact_database`，至少需勾选其中 1 项，否则返回 `400 / INVALID_REQUEST`。
+   - 受单飞互斥锁与 `db.AcquireOperation` 保护：若数据库恢复维护窗口已激活，进入 HTTP 路由的请求会先被 `RestoreMaintenanceMiddleware` 拦截并返回 `503 / DATABASE_MAINTENANCE`；若已有自动／手动清理正在执行，或已准入的清理请求在执行期间遇到 `db.AcquireOperation` 返回恢复维护门禁，则返回 `409 / CLEANUP_IN_PROGRESS`。
+   - 勾选 `compact_database: true` 时：SQLite 在任何事务之外顺序执行 `PRAGMA wal_checkpoint(TRUNCATE)`、`PRAGMA optimize` 和 `VACUUM` 回收磁盘空洞；PostgreSQL 执行 `ANALYZE` 刷新规划统计信息。响应 `data` 返回 `total_deleted`、5 项分类删除条数、`compacted` 与 `summary`。
+
 ## 备份
 
-备份配置存储在数据库的 `backup_config`，不在 `config/config.yaml`。默认自动备份关闭；默认 Cron 是 `0 3 * * *`，默认保留 7 天、最多保留 10 份。服务启动时会按“已启用且 Cron 非空”创建定时任务；配置保存成功后统一重建 Cron，禁用会立即移除旧计划，无需重启。已开始执行的备份不会因关闭开关而中断。手动备份和定时备份不会并行执行。
+备份配置存储在数据库的 `backup_configs`（原 `backup_config`），不在 `config/config.yaml`。默认自动备份关闭；默认 Cron 是 `0 3 * * *`，默认保留 7 天、最多保留 10 份。服务启动时会按“已启用且 Cron 非空”创建定时任务；配置保存成功后统一重建 Cron，禁用会立即移除旧计划，无需重启。已开始执行的备份不会因关闭开关而中断。手动备份和定时备份不会并行执行。
 
-手动和自动备份文件始终写入配置目录下的 `backups/`，命名为 `backup_<类型>_<时间>.zip`。新建手动与定时备份的类型分别使用 `manual`、`auto`；历史 `定时` 类型记录和文件不改写，前端仍按自动备份展示。手动和自动备份使用同一实现：格式版本 2 将 `manifest.json` 放在 ZIP 根目录，表数据放在 `tables/<模型名>.json`，后缀为 `.json`，内容为每行一条记录的 JSON Lines。普通文件使用 ZIP Deflate 压缩。当前 `backup_path` 和 `backup_compress` 虽可保存到配置记录，但输出路径仍是 `backups/`，格式始终为 ZIP。
+手动和自动备份文件始终写入配置目录下的 `backups/`，命名为 `backup_<类型>_<时间>.zip`。新建手动与定时备份的类型分别使用 `manual`、`auto`；历史 `定时` 类型记录和文件不改写，前端仍按自动备份展示。手动和自动备份使用同一实现：格式版本 2 将 `manifest.json` 放在 ZIP 根目录，表数据放在 `tables/<模型名>.json`，后缀为 `.json`，内容为每行一条记录的 JSON Lines。普通文件使用 ZIP Deflate 压缩。schema `75` 已物理移除历史冗余列 `backup_path`、`backup_compress`、`maintenance_mode` 和 `maintenance_mode_time`，模型层仅为请求展示保留不入库的兼容字段（输出路径始终为 `ConfigDir/backups/`，格式固定为 Deflate 压缩 ZIP）。
 
-逻辑备份按 `AllTables` 的 GORM 持久化列导出，包含 API 隐藏的 `json:"-"` 字段，排除不入库的 `gorm:"-"` 字段。API Key 哈希、两步验证加密密钥、账号凭据、业务 JSON 和上传续传记录均参与备份。浏览器 `user_sessions` 明确排除；Emby 观察范围和历史成员索引属于可重建派生数据，也在清单中明确排除。新增表加入 `AllTables`、新增字段完成 schema 迁移后自动纳入，无需维护第二份备份字段清单；不支持的持久化类型会报错。备份进度从启动时就按排除后的实际导出表数统计。
+逻辑备份按 `AllTables` 的 GORM 持久化列导出，包含 API 隐藏的 `json:"-"` 字段，排除不入库的 `gorm:"-"` 字段。API Key 哈希、两步验证加密密钥、账号凭据、业务 JSON 和上传续传记录均参与备份。浏览器 `user_sessions` 明确排除；两端媒体观察范围（`media_server_observed_evidence_indices`）和历史成员索引（`media_server_item_memberships`）属于可重建派生数据，`directory_operations` 属于本机运行待办，均在清单中明确排除。新增表加入 `AllTables`、新增字段完成 schema 迁移后自动纳入，无需维护第二份备份字段清单；不支持的持久化类型会报错。备份进度从启动时就按排除后的实际导出表数统计。
 
-历史升级可能留下已停用的列，清单明确声明以下排除规则：`emby_media_items.emby_data`、`backup_config.maintenance_mode`／`maintenance_mode_time`、`settings.bai_du_pan_qps`／`bai_du_pan_qpm`／`bai_du_pan_qph`／`bai_du_pan_qpt`、`sync_paths.baidu_sync_method`。备份不会修改或删除源库这些旧列；其他未注册的额外列仍报错，要求核查归属，不能自动当作无用数据丢弃。
+schema `75` 已物理清理全部历史退休列，`logical_format.go` 中的 `retiredLogicalColumns` 恒返回 `nil`；预检兼容 `v67–v74` 旧版本逻辑归档时，由 `schema_v74_compat.go`（`retiredV74LogicalColumns`）统一校验当时归档允许的历史退休列：`emby_media_items.emby_data`、`backup_config.maintenance_mode`／`maintenance_mode_time`、`settings.bai_du_pan_qps`／`bai_du_pan_qpm`／`bai_du_pan_qph`／`bai_du_pan_qpt`、`sync_paths.baidu_sync_method`、`fnos_proxy_config.listen_port`／`https_enabled`／`https_port`。其他未注册的额外列仍报错，要求核查归属，不能自动当作无用数据丢弃。
 
 每次新备份创建运行记录后、读取数据库快照前，程序先清理状态为 `completed` 的本地历史记录。保留天数和最大数量独立生效，任一条件命中都会按下述路径规则清理文件与记录；相同创建时间按记录 ID 从新到旧保留。最大数量为 `N > 0` 时，最多保留 `N−1` 份历史完成备份，为新备份预留一份；为 `0` 时不限制数量。清理逐条执行；列出候选后，若某条记录已被并发删除，视为该条清理完成并继续处理后续候选，不因此中止新备份。其他清理查询、受管文件删除或记录删除错误仍会终止本轮备份，不继续导出；之后备份失败也不会恢复已删除的旧包。
 
@@ -90,7 +115,7 @@ SQLite 和 PostgreSQL 共用 GORM 日志配置：忽略 `ErrRecordNotFound` 日�
 
 备份在一个一致读事务中读取全部表，不暂停后台队列和 Cron。PostgreSQL 使用可重复读快照；SQLite 文件数据库使用独立、短生命周期的只读连接，在 WAL 下读取快照，业务连接池仍保持单连接，导出不占用业务池的唯一连接。备份连接参与同一维护门禁，结束后关闭；长读快照可能延迟 WAL 回收，仍应为大库备份预留磁盘空间。清单记录格式／schema 版本、来源应用版本、表和列、明确排除项、行数和校验和。应用版本仅用于追溯；旧清单缺少该字段或来源应用版本不同，不影响按格式和 schema 规则恢复，字段契约见[逻辑备份的数据契约](../reference/database-schema.md#逻辑备份的数据契约)。该快照只覆盖数据库，不包含网盘、媒体文件或配置文件的同一时刻状态。
 
-迁移时必须另行保留整个 `config/`，尤其是原 `encryption.key`，并在启动目标实例前放到位。数据库 ZIP 不打包配置，也不进行密钥迁移或重新加密。恢复预检会用当前进程已加载的密钥验证生效和待确认的非空 TOTP 密文；新包和无清单旧包均适用。无法解密时在修改数据库前拒绝，不记录明文或密文，不生成密钥，也不自动重新加密；没有相关密文的包不要求源实例密钥。保留原加密密钥后，原验证器可以继续使用；进程已经启动时只替换密钥文件不会刷新内存中的密钥，必须重启。
+迁移时必须另行保留整个 `config/`，尤其是原 `encryption.key`，并在启动目标实例前放到位。数据库 ZIP 不打包配置，也不进行密钥迁移或重新加密。恢复预检会用当前进程已加载的密钥验证生效和待确认的非空 TOTP 密文；新包和无清单旧包均适用。无法解密时在修改数据库前拒绝（`RESTORE_KEY_MISMATCH`），不记录明文或密文，不生成密钥，也不自动重新加密；没有相关密文的包不要求源实例密钥。保留原加密密钥后，原验证器可以继续使用；进程已经启动时只替换密钥文件不会刷新内存中的密钥，必须重启。
 
 前端备份请求失败时保留配置和输入，不进入成功后的进度流程；写入已成功但列表刷新失败时单独提示加载问题。下载接口的请求错误使用公共 JSON 包络，不能作为备份文件保存。错误反馈约定见 [前端开发约定](../engineering/frontend-development.md#api-响应与请求错误)。
 
@@ -148,7 +173,7 @@ SQLite 和 PostgreSQL 共用 GORM 日志配置：忽略 `ErrRecordNotFound` 日�
 
 上传先保存到私有临时文件，完整预检通过后，以唯一名称、不覆盖已有文件的方式发布到正式备份目录，再进入数据库恢复。发布前的失败清理暂存文件；发布成功后，即使维护或数据库恢复失败也保留正式 ZIP。再次恢复可从服务器备份列表选择，无需重新上传。首轮上传复用当前私有文件已完成的预检计划；每次重新发起恢复都完整校验本次所选归档，不能把列表读取或上次校验结果当作有效性保证。不会在启动或后台批量校验所有历史 ZIP。
 
-解压后先验证完整清单、版本、表／列、每行类型、行数和校验和，再进入维护。新格式接受当前 schema 74，以及明确支持的 schema 67、68、69、70、71、72、73 升级；旧版本仍按其完整表／列集合校验，不能借升级放宽缺失字段检查。支持 SQLite ↔ PostgreSQL 双向恢复；数据库不是任意第三方结构的通用转换工具。精确版本边界见 [逻辑备份的数据契约](../reference/database-schema.md#逻辑备份的数据契约)。
+解压后先验证完整清单、版本、表／列、每行类型、行数和校验和，再进入维护。新格式接受当前 schema `75`，以及明确支持的 schema `67`、`68`、`69`、`70`、`71`、`72`、`73`、`74` 升级（旧格式数据在恢复计划中通过 `schema_v74_compat.go` 转换映射到 `v75` 模型并写入 `migrator.schema_version = 75`）；旧版本仍按其完整表／列集合校验，不能借升级放宽缺失字段检查。支持 SQLite ↔ PostgreSQL 双向恢复；数据库不是任意第三方结构的通用转换工具。精确版本边界见 [逻辑备份的数据契约](../reference/database-schema.md#逻辑备份的数据契约)。
 
 恢复先永久关闭新的 HTTP 业务准入，撤销预加载与实时事件，再关闭 Telegram 控制准入并排空已进入的命令，随后停止接收设置命令，等待已接受的刮削／代理／线程及两端媒体配置命令完成提交和本地应用。这一步在普通 SQL 准入仍开放时完成，避免已提交配置的应用被维护门禁截断。提交前取消仍可退出；已提交命令保留 HTTP 许可直到发布和应用结束。
 
@@ -158,22 +183,22 @@ HTTP 准入门禁在正常请求结束时只减少在途计数；进入恢复维
 
 Emby WebSocket 在完成本地鉴权并成功升级后释放数据库请求许可，连接仍保留原会话至关闭，因此正常长连接不阻塞数据库恢复。普通 HTTP 流及可能访问数据库的辅助工作仍按实际执行寿命排空；最终停止仍关闭 WebSocket 并等待会话退出。
 
-删除待恢复旧表、重建其结构、按依赖导入显式列值、清空浏览器会话、建立外键及必要索引、重建派生索引和重置序列都在同一个事务中完成，任一步失败回滚。`backup_record` 保留目标实例现有表和历史，不参与删除、重建、导入或序列重置；归档中的该表仍完整校验，不能通过忽略应用来跳过损坏内容。来源备份历史不会迁入，已清理的来源记录与快照中的运行记录也不会重新出现。`backup_config` 与其他业务数据正常恢复，重启后采用归档中的备份策略。
+删除待恢复旧表（及目标库残留的 `v74` 旧表名）、重建其结构、按依赖导入显式列值、清空浏览器会话、建立外键及必要索引、重建派生索引和重置序列都在同一个事务中完成，任一步失败回滚。`backup_records`（以及未升级清理前的兼容保护规则下的 `backup_record`）保留目标实例现有表和历史，不参与删除、重建、导入或序列重置；归档中的该表仍完整校验，不能通过忽略应用来跳过损坏内容。来源备份历史不会迁入，已清理的来源记录与快照中的运行记录也不会重新出现。`backup_configs` 与其他业务数据正常恢复，重启后采用归档中的备份策略。批量导入通过 `CreateInBatches` 按目标库参数上限动态分批（上限 500 行，SQLite 按 999 绑定参数 ÷ 列数、PostgreSQL 按 60,000 绑定参数 ÷ 列数），经由 `normalizeRestoreRow` 对齐完整列集合并以 `SkipHooks: true`、`SkipDefaultTransaction: true` 写入。
 
 恢复不通过模型创建钩子或默认值替换 `false`、`0`、空字符串或 `NULL`，也不调用会取消重复传输任务的去重修复。冲突数据会使整轮失败。清空 `user_sessions` 与恢复数据一起提交，旧包中的会话文件始终忽略；上传续传表不在此排除范围内。
 
-两端媒体派生索引按原收件、状态和不可变证据的媒体类型重建，不导入归档中的派生行。导入或重建失败时，旧数据库和旧索引一起回滚保留；不会把新旧数据混合后发布。字段和核验规则见[观察存储约定](../reference/database-schema.md#emby_webhook_recordsemby_webhook_targets)。恢复和清库仍使进程内同步位置缓存失效。
+两端媒体派生索引按原收件、状态和不可变证据的媒体类型重建，不导入归档中的派生行。导入或重建失败时，旧数据库和旧索引一起回滚保留；不会把新旧数据混合后发布。字段和核验规则见[观察存储约定](../reference/database-schema.md#media_server_webhook_recordsmedia_server_webhook_targets)。恢复和清库仍使进程内同步位置缓存失效。
 
-无清单的旧包采用单独兼容路径：要求可识别的数据库版本，支持当前版本及版本 66、67、68、69、70 的显式升级；更旧版本需先在适用程序中升级并重新备份。66 → 67 只放宽文本列，67 → 68 初始化空根资料，并为本次恢复的 Emby 配置行初始化空路径映射；归档未包含 Emby 配置时保留目标配置。66、67 的升级适配不补造历史来源、读取时间或目录权限，也不沿用目标库的新根资料。66–68 补空飞牛配置，清除目标原有的飞牛启用状态；69 及以上恢复归档中的飞牛配置。69 及以前的旧包包含设置表时补预加载为关闭，未包含设置表的部分恢复保留目标设置；70 及以上保留开关原值。旧身份关联按同一归档的媒体记录转换，不能借目标库解释；旧部分恢复包含关联表时须同时提供媒体表。
+无清单的旧包（`v1` 兼容路径）要求可识别的数据库版本，支持版本 `66`–`74` 的显式适配升级至 `v75`；更旧版本需先在适用程序中升级并重新备份。66 → 67 只放宽文本列，67 → 68 初始化空根资料，并为本次恢复的 Emby 配置行初始化空路径映射；归档未包含 Emby 配置时保留目标配置。66、67 的升级适配不补造历史来源、读取时间或目录权限，也不沿用目标库的新根资料。66–68 补空飞牛配置，清除目标原有的飞牛启用状态；69 及以上恢复归档中的飞牛配置。69 及以前的旧包包含设置表时补预加载为关闭，未包含设置表的部分恢复保留目标设置；70 及以上保留开关原值。旧身份关联按同一归档的媒体记录转换，不能借目标库解释；旧部分恢复包含关联表时须同时提供媒体表。
 
-低于 schema 71 的受支持旧归档实际包含 Emby 配置表时，本次恢复的 Emby 行总开关与媒体通知开启，其他字段保留；同时恢复一份默认关闭、空连接的 Jellyfin 配置。旧部分包未包含 Emby 配置表时，不附加 Jellyfin 恢复范围，也不改变目标 Jellyfin；只恢复媒体表不重新解释旧连接。schema 71 及以上保存的两端显式零值仍按原值恢复，不因模型默认值改为开启；精确字段与版本边界见 [备份数据契约](../reference/database-schema.md#逻辑备份的数据契约)。
+低于 schema 71 的受支持旧归档实际包含 Emby 配置表时，本次恢复的 Emby 行总开关与媒体通知开启，其他字段保留；同时恢复一份默认关闭、空连接的 Jellyfin 配置。旧部分包未包含 Emby 配置表时，不附加 Jellyfin 恢复范围，也不改变目标 Jellyfin；只恢复媒体表不重新解释旧连接。schema 71 及以上保存的两端显式零值仍按原值恢复，不因模型默认值改为开启，并从 `v74` 映射迁入 `media_server_configs`；精确字段与版本边界见 [备份数据契约](../reference/database-schema.md#逻辑备份的数据契约)。
 
-当前格式的数据库归档只保存飞牛反代开关、上游地址和映射，不含固定 HTTP／HTTPS 端口、进程来源缓存、证书或 STRM 文件。早期未发布测试表可能残留 `listen_port`、`https_enabled`、`https_port`，由 `retiredLogicalColumns` 容忍，但模型不使用、也不导出为新备份业务数据；不 DROP 列，这些历史列不另增迁移，schema 67／68 历史清单也不应含这些飞牛列排除项。恢复完成仍需重启，再核对目录挂载、权限、固定端口与主站证书；目标缺任一证书文件时只提供 HTTP，HTTPS 错误不停止 HTTP。普通设置保存虽可立即应用，仍遵守恢复维护门禁，不能代替恢复后重启，也不在恢复完成后继续使用旧缓存提供接管。
+当前格式的数据库归档只保存飞牛反代开关、上游地址和映射，不含固定 HTTP／HTTPS 端口、进程来源缓存、证书或 STRM 文件。`fnos_proxy_configs`（原 `fnos_proxy_config`）在早期 `v67–v74` 归档中可能残留历史 `listen_port`、`https_enabled`、`https_port`（由 `retiredV74LogicalColumns` 兼容），当前 `v75` 结构已物理清理，新备份不再包含。恢复完成仍需重启，再核对目录挂载、权限、固定端口与主站证书；目标缺任一证书文件时只提供 HTTP，HTTPS 错误不停止 HTTP。普通设置保存虽可立即应用，仍遵守恢复维护门禁，不能代替恢复后重启，也不在恢复完成后继续使用旧缓存提供接管。
 
 旧包缺少的无依赖表可保持现状，缺少将被替换父表的关联表则拒绝，避免混用新旧身份。当前 schema 的无清单部分归档若替换账号、同步目录或文件账本，而目标已存在根资料表，则必须包含根资料，不能借用目标库的旧链。这项依赖目标结构的检查在维护后的恢复事务内再次执行，防止预检后新增关联表使判断失效。无关的部分恢复仍保留目标根资料。旧程序未导出的字段无法凭空补回；API Key 缺少哈希、已启用两步验证却缺少密钥的包会在预检时拒绝。旧包的兼容导入不等同于新格式的完整性保证。
 
 旧包中的同步扫描结果 `scan_result` 按 JSON 对象读取，恢复为数据库中的一层 JSON 文本；空对象仍是有效结果，`null` 或省略该字段时保留为 SQL `NULL`。
 
-文本不会静默截断或替换非法字节。仍有业务长度约束的列会在导入前校验，超长或不能跨引擎表示的文本会报告表、行、列；不记录敏感字段内容。整数直接按整数编解码，不经过浮点数。Unix 秒保持原值；历史通知表的 `time.Time` 统一按 UTC、微秒四舍五入，SQLite 纳秒尾数不在跨引擎精度保证内。
+文本不会静默截断或替换非法字节。仍有业务长度约束的列会在导入前校验，超长或不能跨引擎表示的文本会报告表、行、列；不记录敏感字段内容。整数直接按整数编解码，不经过浮点数。Unix 秒保持原值；`v75` 起全部 7 张通知表已统一使用 `int64` Unix 秒，导入包含 `time.Time` 的 `v67–v74` 历史通知归档时统一按 UTC、微秒四舍五入后转入（SQLite 纳秒尾数不在跨引擎精度保证内）。
 
 一旦进入维护，无论事务成功还是失败，当前进程都保持维护状态直到重启，防止旧协程在恢复后回写。登录和会话查询同样返回 HTTP `503` 与 `DATABASE_MAINTENANCE`，前端提示等待恢复完成并重启服务，普通页面刷新不能解除维护。完整预检失败则不进入维护。正常导入失败会整体回滚；如果数据库连接在提交或回滚时异常，应根据日志核验最终结果。页面只有明确的 `completed` 才显示恢复完成，并保留成功或失败结果，由用户选择何时重启。重启会重新加载配置、缓存和持久任务。它是数据库全量逻辑恢复，不提供增量备份、时间点恢复或外部文件回滚。

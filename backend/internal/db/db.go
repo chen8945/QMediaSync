@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"qmediasync/internal/db/database"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 
-	"github.com/glebarez/sqlite"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -51,12 +51,48 @@ func newDatabaseLogger() logger.Interface {
 	)
 }
 
+// ensureNewSQLiteFileMode 在创建全新 SQLite 文件时预设 0600 权限，跳过内存库与 URI DSN。
+func ensureNewSQLiteFileMode(dbFile string) {
+	if dbFile == "" || dbFile == ":memory:" || strings.HasPrefix(dbFile, "file:") || strings.Contains(dbFile, "?") {
+		return
+	}
+	if _, err := os.Stat(dbFile); !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	f, err := os.OpenFile(dbFile, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		return
+	}
+	_ = f.Close()
+}
+
+func buildInitSQLiteDSN(dbFile string) string {
+	target := dbFile
+	if strings.HasPrefix(target, "file:") {
+		if idx := strings.IndexByte(target, '#'); idx >= 0 {
+			target = target[:idx]
+		}
+	}
+	const pragmas = "_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"
+	var dsn string
+	switch {
+	case !strings.Contains(target, "?"):
+		dsn = target + "?" + pragmas
+	case strings.HasSuffix(target, "?") || strings.HasSuffix(target, "&"):
+		dsn = target + pragmas
+	default:
+		dsn = target + "&" + pragmas
+	}
+	return sqlite.NormalizeDSN(dsn)
+}
+
 // 获取一个数据库连接
 func InitSqlite3(dbFile string) *gorm.DB {
 	// if !helpers.PathExists(dbFile) {
 	// 	return nil
 	// }
-	pool, err := OpenMaintenanceSQL(sqlite.DriverName, dbFile+"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)")
+	ensureNewSQLiteFileMode(dbFile)
+	pool, err := OpenMaintenanceSQL(sqlite.DriverName, buildInitSQLiteDSN(dbFile))
 	if err != nil {
 		panic(fmt.Errorf("创建 SQLite 连接失败：%w", err))
 	}
@@ -104,7 +140,23 @@ func InitSqlite3(dbFile string) *gorm.DB {
 	} else {
 		helpers.AppLogger.Infof("设置 synchronous 成功：%s", "NORMAL")
 	}
+
+	// 4. 启动时执行一次性统计优化（0x10002 = 分析缺少统计信息的全部表）
+	if tx := sqliteDb.Exec("PRAGMA optimize=0x10002"); tx.Error != nil {
+		helpers.AppLogger.Warnf("执行 SQLite 初始优化失败：%v", tx.Error)
+	} else {
+		helpers.AppLogger.Debugf("执行 SQLite 初始优化成功：PRAGMA optimize=0x10002")
+	}
 	return sqliteDb
+}
+
+// OptimizeSQLite 在 SQLite 连接上执行 PRAGMA optimize，维护查询规划器统计信息。
+// 非 SQLite 连接或空连接时安全返回 nil。
+func OptimizeSQLite(conn *gorm.DB) error {
+	if conn == nil || conn.Config == nil || conn.Dialector == nil || conn.Dialector.Name() != "sqlite" {
+		return nil
+	}
+	return conn.Exec("PRAGMA optimize").Error
 }
 
 // 连接 PostgreSQL 数据库

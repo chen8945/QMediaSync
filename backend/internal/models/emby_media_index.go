@@ -18,8 +18,8 @@ func EnsureEmbyMediaLookupIndexes(dbConn *gorm.DB) error {
 		columns = "media_server_type, " + columns
 	}
 	for _, statement := range []string{
-		"CREATE INDEX IF NOT EXISTS " + embyMediaPartLookupIndexName + " ON emby_media_items (" + columns + "part_of_item_id)",
-		"CREATE INDEX IF NOT EXISTS " + embyMediaVersionLookupIndexName + " ON emby_media_items (" + columns + "version_of_item_id)",
+		"CREATE INDEX IF NOT EXISTS " + embyMediaPartLookupIndexName + " ON media_server_items (" + columns + "part_of_item_id)",
+		"CREATE INDEX IF NOT EXISTS " + embyMediaVersionLookupIndexName + " ON media_server_items (" + columns + "version_of_item_id)",
 	} {
 		if err := dbConn.Exec(statement).Error; err != nil {
 			return err

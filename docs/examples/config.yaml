@@ -1,32 +1,14 @@
-# QMediaSync 主配置示例。
-# 运行时配置文件通常位于 config/config.yaml；从 backend 目录本地运行时通常位于 backend/config/config.yaml。
+# QMediaSync 最小化引导配置示例（config.yaml）。
+# 首次保存或 74→75 升级完成后，程序会以原子 0600 权限重写本文件，
+# 仅保留启动阶段必需的宿主机监听地址、数据库连接、JWT 密钥与引导日志路径。
+# 业务与可运行时调节的设置（如日志等级与轮转策略、cacheSize、trustedOrigins、
+# emby302.*、authServer、newAuthServer、baiDuPanAppId）由数据库 settings / media_server_configs 维护；
+# 旧版本遗留的 strm.* 与 log.web 字段会被忽略并在重写时剥离。
 # 本文件仅作为示例，请不要把真实密码、Token 或生产密钥提交到仓库。
 
-log:
-  # 日志等级，可选值：debug、info、warn、error；首次管理员初始化码等运行必需启动警告仍会写入。
-  level: info
-  # 单个轮转日志文件最大大小，单位 MB。
-  maxSizeMB: 10
-  # 每个日志文件最多保留的轮转备份数。
-  maxBackups: 15
-  # 轮转备份最长保留天数。
-  maxAgeDays: 7
-  # 主程序日志，包含 Web、控制器、模型、Emby 302 等通用日志。
-  # Emby/Jellyfin 刷新请求被接受后记录目标；异步事件不逐次记录发布及订阅者数量。
-  # 115 新取链成功时记录一次原始和最终地址；缓存命中、HEAD 检查和 Emby 跳转使用简短日志。
-  app: logs/app.log
-  # 115 请求和队列日志；最终失败含脱敏原因，debug 可查看适用参数与已取得响应。
-  v115: logs/115.log
-  # OpenList 接口、状态和重试日志；debug 可查看脱敏请求／响应与普通文件签名链接。
-  openList: logs/openList.log
-  # TMDB 刮削相关日志。
-  tmdb: logs/tmdb.log
-  # 百度网盘相关日志。
-  baiduPan: logs/baidupan.log
-  # 预留 Web 日志配置。
-  web: logs/web.log
-  # 同步任务独立日志目录，每个同步任务会生成一个日志文件。
-  syncLogDir: logs/sync
+# Web HTTP / HTTPS 监听地址，格式为 [host]:port。
+httpHost: :12333
+httpsHost: :12332
 
 db:
   # 数据库引擎，可选值：sqlite、postgres；默认 postgres。
@@ -52,69 +34,20 @@ db:
     # 数据库连接池最大空闲连接数。
     maxIdleConns: 25
 
-# 内存缓存大小，单位：字节。默认 20 MiB。
-cacheSize: 20971520
-
 # JWT Cookie 会话签名密钥。
-# 为空、公开默认值或历史默认值时，程序启动会自动生成强随机密钥并写回配置文件。
+# 为空、公开默认值或历史默认值时，程序在数据库就绪后会生成强随机密钥并原子写回配置文件。
 jwtSecret: ""
 
-# Web HTTP / HTTPS 监听地址，格式为 [host]:port。
-httpHost: :12333
-httpsHost: :12332
-
-# 允许携带浏览器登录 Cookie 的跨源前端来源。
-# 同源请求不需要配置；自定义前后端跨源部署时填写精确来源。
-trustedOrigins: []
-# 配置示例：
-# trustedOrigins:
-#   - https://qms.example.com
-#   - http://localhost:5173
-
-strm:
-  # 全局 STRM 视频扩展名列表为空时使用这里的默认值；此处留空时使用程序默认列表。
-  videoExt:
-    - .mp4
-    - .mkv
-    - .avi
-    - .mov
-    - .wmv
-    - .flv
-    - .webm
-    - .m4v
-    - .3gp
-    - .ts
-  # 历史字段：加载时固定重置为 100，不能用此处调整实际最小体积。
-  # 请在网页“STRM 同步 → STRM 设置”或同步目录的自定义设置中修改。
-  minVideoSize: 100
-  # 全局 STRM 元数据扩展名列表为空时使用这里的默认值；此处留空时使用程序默认列表。
-  metaExt:
-    - .jpg
-    - .jpeg
-    - .png
-    - .webp
-    - .nfo
-    - .srt
-    - .ass
-    - .svg
-    - .sup
-    - .lrc
-  # 历史字段：加载时固定重置为每小时第 30 分钟，不能用此处调整定时任务。
-  # 请在网页“STRM 同步 → STRM 设置”修改全局 Cron，或为同步目录单独设置。
-  cron: "30 * * * *"
-
-emby302:
-  # 是否跳过 Emby 302 出站 HTTPS 证书校验。
-  # 默认 false，会校验证书并复用 HTTP 连接。
-  # 只有受控内网自签名证书或临时排障场景才建议显式改为 true。
-  insecure_skip_verify: false
-  # 是否请求 Emby 海报、背景等图片的原图，修改后重启生效。
-  # 开启后移除缩放、格式和服务端播放标记等处理参数，并显式关闭裁剪和增强，图片流量可能增加。
-  images_original: false
-
-# 旧版授权服务地址；通常无需修改。
-authServer: https://api.mqfamily.top
-# 新版 OAuth 中转服务地址；通常无需修改。
-newAuthServer: https://oauth.qmediasync.cn
-# 百度网盘应用标识。
-baiDuPanAppId: QMediaSync
+log:
+  # 主程序日志，包含 Web、控制器、模型、Emby 302 等通用日志。
+  app: logs/app.log
+  # 115 请求和队列日志；最终失败含脱敏原因，debug 可查看适用参数与已取得响应。
+  v115: logs/115.log
+  # OpenList 接口、状态和重试日志；debug 可查看脱敏请求／响应与普通文件签名链接。
+  openList: logs/openList.log
+  # TMDB 刮削相关日志。
+  tmdb: logs/tmdb.log
+  # 百度网盘相关日志。
+  baiduPan: logs/baidupan.log
+  # 同步任务独立日志目录，每个同步任务会生成一个日志文件。
+  syncLogDir: logs/sync

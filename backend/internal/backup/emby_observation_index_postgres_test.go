@@ -65,7 +65,7 @@ func setupEmbyObservationBackupPostgres(t *testing.T) (*gorm.DB, models.EmbyWebh
 	if err := conn.AutoMigrate(&models.BackupConfig{}, &models.BackupRecord{}, &models.Migrator{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&models.Migrator{VersionCode: models.MaxVersionCode}).Error; err != nil {
+	if err := conn.Create(&models.Migrator{SchemaVersion: models.MaxVersionCode}).Error; err != nil {
 		t.Fatal(err)
 	}
 	return seedEmbyObservationBackup(t, conn)

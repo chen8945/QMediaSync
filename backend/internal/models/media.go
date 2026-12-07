@@ -22,74 +22,74 @@ const (
 // 每一个刮削过的视频都对应一条 Media 记录
 type Media struct {
 	BaseModel
-	ScrapePathId        uint               `json:"scrape_path_id" gorm:"index:scrapepathid"` // 刮削路径 ID
-	TmdbId              int64              `json:"tmdb_id" gorm:"index:tmdbid"`              // TMDB ID
-	ImdbId              string             `json:"imdb_id"`                                  // IMDb ID
-	Name                string             `json:"name" gorm:"index:nameyear"`               // TMDB 名称
-	Year                int                `json:"year" gorm:"index:nameyear"`               // 年份
-	OriginalName        string             `json:"original_title"`                           // 原始标题
-	MediaType           MediaType          `json:"media_type"`                               // 媒体类型：movie-电影 tvshow-电视剧
-	ReleaseDate         string             `json:"release_date"`                             // 上映时间，剧集为首播时间
-	Actors              []helpers.Actor    `json:"actors" gorm:"-"`                          // 演员列表
-	ActorsJson          string             `json:"-" gorm:"type:text"`                       // 演员列表 JSON 字符串
-	Director            []helpers.Director `json:"director" gorm:"-"`                        // 导演列表
-	DirectorJson        string             `json:"-" gorm:"type:text"`                       // 导演列表 JSON 字符串
-	Overview            string             `json:"overview"`                                 // 媒体描述
-	Tagline             string             `json:"tagline"`                                  // 媒体标语
-	PosterPath          string             `json:"poster_path"`                              // 海报路径，poster.jpg 竖版，推荐 1000x1500 像素，比例：2:3
-	BackdropPath        string             `json:"backdrop_path"`                            // 背景路径，生成 fanart.jpg、backdrop.jpg、background.jpg 三个横版文件，推荐 1920x1080 像素，比例：16:9
-	LogoPath            string             `json:"logo_path"`                                // logo 路径，clearlogo.jpg
-	ThumbPath           string             `json:"thumb_path"`                               // 缩略图路径，thumb.jpg 推荐 400x300 像素，比例：4:3 // 暂时不用
-	LandscapePath       string             `json:"landscape_path"`                           // 横屏海报路径，landscape.jpg 尺寸：约 1000x562 比例：16:9 // 暂时不用
-	BannerPath          string             `json:"banner_path"`                              // 超宽横幅路径，banner.jpg 尺寸：约 1000x185 像素 5.4:1 (超宽) 暂时不用
-	VoteAverage         float64            `json:"vote_average"`                             // 投票平均分
-	VoteCount           int64              `json:"vote_count"`                               // 投票数
-	OriginalLanguage    string             `json:"original_language"`                        // 原始语言
-	OriginCountry       []string           `json:"origin_country" gorm:"-"`                  // 原始国家
-	OriginalCountryJson string             `json:"-"`                                        // 原始国家 JSON 字符串
-	Genres              []tmdb.Genre       `json:"genres" gorm:"-"`                          // 流派
-	GenresJson          string             `json:"-"`                                        // 流派 JSON 字符串
-	Runtime             int64              `json:"runtime"`                                  // 运行时间，单位：分钟
-	LastAirDate         string             `json:"last_air_date"`                            // 最后一集播出时间
-	NumberOfEpisodes    int                `json:"number_of_episodes"`                       // 剧集总数
-	NumberOfSeasons     int                `json:"number_of_seasons"`                        // 季数
-	Num                 string             `json:"num"`                                      // 番号
-	MpaaRating          string             `json:"mpaa_rating"`                              // MPAA 分级
-	Path                string             `json:"path"`                                     // 刮削整理后的电影或者电视剧的路径
-	PathId              string             `json:"path_id"`                                  // 刮削整理后的电影或者电视剧的路径 ID
-	VideoFileName       string             `json:"video_file_name"`                          // 刮削整理后的电影或者电视剧的视频文件名
-	VideoFileId         string             `json:"video_file_id"`                            // 刮削整理后的电影或者电视剧的视频文件 ID，完整路径或者网盘文件 ID
-	VideoPickCode       string             `json:"video_pick_code"`                          // 115 PickCode 或百度网盘 fs_id
-	VideoOpenListSign   string             `json:"video_open_list_sign"`                     // OpenList 签名
-	Status              MediaStatus        `gorm:"index" json:"status"`                      // 状态
-	SubtitleFiles       []*MediaMetaFiles  `json:"subtitle_files" gorm:"-"`                  // 整理后的字幕文件列表
-	SubtitleFileJson    string             `json:"-"`                                        // SubtitleFiles 的 JSON 字符串
+	ScrapePathId        uint               `json:"scrape_path_id" gorm:"index:scrapepathid"`               // 刮削路径 ID
+	TmdbId              int64              `json:"tmdb_id" gorm:"index:tmdbid"`                            // TMDB ID
+	ImdbId              string             `json:"imdb_id"`                                                // IMDb ID
+	Name                string             `json:"name" gorm:"index:nameyear"`                             // TMDB 名称
+	Year                int                `json:"year" gorm:"index:nameyear"`                             // 年份
+	OriginalName        string             `json:"original_title"`                                         // 原始标题
+	MediaType           MediaType          `json:"media_type"`                                             // 媒体类型：movie-电影 tvshow-电视剧
+	ReleaseDate         string             `json:"release_date"`                                           // 上映时间，剧集为首播时间
+	Actors              []helpers.Actor    `json:"actors" gorm:"-"`                                        // 演员列表
+	ActorsJson          string             `json:"-" gorm:"type:text"`                                     // 演员列表 JSON 字符串
+	Director            []helpers.Director `json:"director" gorm:"-"`                                      // 导演列表
+	DirectorJson        string             `json:"-" gorm:"type:text"`                                     // 导演列表 JSON 字符串
+	Overview            string             `json:"overview"`                                               // 媒体描述
+	Tagline             string             `json:"tagline"`                                                // 媒体标语
+	PosterPath          string             `json:"poster_path"`                                            // 海报路径，poster.jpg 竖版，推荐 1000x1500 像素，比例：2:3
+	BackdropPath        string             `json:"backdrop_path"`                                          // 背景路径，生成 fanart.jpg、backdrop.jpg、background.jpg 三个横版文件，推荐 1920x1080 像素，比例：16:9
+	LogoPath            string             `json:"logo_path"`                                              // logo 路径，clearlogo.jpg
+	ThumbPath           string             `json:"thumb_path"`                                             // 缩略图路径，thumb.jpg 推荐 400x300 像素，比例：4:3 // 暂时不用
+	LandscapePath       string             `json:"landscape_path"`                                         // 横屏海报路径，landscape.jpg 尺寸：约 1000x562 比例：16:9 // 暂时不用
+	BannerPath          string             `json:"banner_path"`                                            // 超宽横幅路径，banner.jpg 尺寸：约 1000x185 像素 5.4:1 (超宽) 暂时不用
+	VoteAverage         float64            `json:"vote_average"`                                           // 投票平均分
+	VoteCount           int64              `json:"vote_count"`                                             // 投票数
+	OriginalLanguage    string             `json:"original_language"`                                      // 原始语言
+	OriginCountry       []string           `json:"origin_country" gorm:"-"`                                // 原始国家
+	OriginalCountryJson string             `json:"-" gorm:"column:origin_countries_json"`                  // 原始国家 JSON 字符串
+	Genres              []tmdb.Genre       `json:"genres" gorm:"-"`                                        // 流派
+	GenresJson          string             `json:"-"`                                                      // 流派 JSON 字符串
+	Runtime             int64              `json:"runtime"`                                                // 运行时间，单位：分钟
+	LastAirDate         string             `json:"last_air_date"`                                          // 最后一集播出时间
+	NumberOfEpisodes    int                `json:"number_of_episodes"`                                     // 剧集总数
+	NumberOfSeasons     int                `json:"number_of_seasons"`                                      // 季数
+	Num                 string             `json:"num" gorm:"column:catalog_code"`                         // 番号
+	MpaaRating          string             `json:"mpaa_rating"`                                            // MPAA 分级
+	Path                string             `json:"path"`                                                   // 刮削整理后的电影或者电视剧的路径
+	PathId              string             `json:"path_id"`                                                // 刮削整理后的电影或者电视剧的路径 ID
+	VideoFileName       string             `json:"video_file_name"`                                        // 刮削整理后的电影或者电视剧的视频文件名
+	VideoFileId         string             `json:"video_file_id"`                                          // 刮削整理后的电影或者电视剧的视频文件 ID，完整路径或者网盘文件 ID
+	VideoPickCode       string             `json:"video_pick_code"`                                        // 115 PickCode 或百度网盘 fs_id
+	VideoOpenListSign   string             `json:"video_open_list_sign" gorm:"column:video_openlist_sign"` // OpenList 签名
+	Status              MediaStatus        `gorm:"index" json:"status"`                                    // 状态
+	SubtitleFiles       []*MediaMetaFiles  `json:"subtitle_files" gorm:"-"`                                // 整理后的字幕文件列表
+	SubtitleFileJson    string             `json:"-" gorm:"column:subtitle_files_json"`                    // SubtitleFiles 的 JSON 字符串
 }
 
 // 刮削好数据的集
 type MediaEpisode struct {
 	BaseModel
-	ScrapePathId      uint              `json:"scrape_path_id"`               // 刮削路径 ID
-	MediaId           uint              `gorm:"index" json:"media_id"`        // 媒体 ID
-	MediaSeasonId     uint              `gorm:"index" json:"media_season_id"` // 季 ID
-	EpisodeName       string            `json:"episode_name"`                 // 集名称
-	Overview          string            `json:"overview"`                     // 集描述
-	PosterPath        string            `json:"poster_path"`                  // 海报路径 // TMDB 链接
-	SeasonNumber      int               `gorm:"index" json:"season_number"`   // 季编号，例如：S01 中的 1
-	EpisodeNumber     int               `gorm:"index" json:"episode_number"`  // 集编号，例如：S01E01 中的 1
-	ReleaseDate       string            `json:"release_date"`                 // 发布日期
-	VoteAverage       float64           `json:"vote_average"`                 // 投票平均分
-	VoteCount         int64             `json:"vote_count"`                   // 投票数
-	Actors            []helpers.Actor   `json:"actors" gorm:"-"`              // 演员列表
-	ActorsJson        string            `json:"-"`                            // 演员列表 JSON 字符串
-	Year              int               `json:"year"`                         // 年份
-	VideoFileName     string            `json:"video_file_name"`              // 刮削整理后的电影或者电视剧的视频文件名
-	VideoFileId       string            `json:"video_file_id"`                // 刮削整理后的电影或者电视剧的视频文件 ID，完整路径或者网盘文件 ID
-	VideoPickCode     string            `json:"video_pick_code"`              // 115 PickCode 或百度网盘 fs_id
-	VideoOpenListSign string            `json:"video_open_list_sign"`         // OpenList 签名
-	Status            MediaStatus       `gorm:"index" json:"status"`          // 状态
-	SubtitleFiles     []*MediaMetaFiles `json:"subtitle_files" gorm:"-"`      // 整理后的字幕文件列表
-	SubtitleFileJson  string            `json:"-"`                            // SubtitleFiles 的 JSON 字符串
+	ScrapePathId      uint              `json:"scrape_path_id"`                                         // 刮削路径 ID
+	MediaId           uint              `gorm:"index" json:"media_id"`                                  // 媒体 ID
+	MediaSeasonId     uint              `gorm:"index" json:"media_season_id"`                           // 季 ID
+	EpisodeName       string            `json:"episode_name"`                                           // 集名称
+	Overview          string            `json:"overview"`                                               // 集描述
+	PosterPath        string            `json:"poster_path"`                                            // 海报路径 // TMDB 链接
+	SeasonNumber      int               `gorm:"index" json:"season_number"`                             // 季编号，例如：S01 中的 1
+	EpisodeNumber     int               `gorm:"index" json:"episode_number"`                            // 集编号，例如：S01E01 中的 1
+	ReleaseDate       string            `json:"release_date"`                                           // 发布日期
+	VoteAverage       float64           `json:"vote_average"`                                           // 投票平均分
+	VoteCount         int64             `json:"vote_count"`                                             // 投票数
+	Actors            []helpers.Actor   `json:"actors" gorm:"-"`                                        // 演员列表
+	ActorsJson        string            `json:"-"`                                                      // 演员列表 JSON 字符串
+	Year              int               `json:"year"`                                                   // 年份
+	VideoFileName     string            `json:"video_file_name"`                                        // 刮削整理后的电影或者电视剧的视频文件名
+	VideoFileId       string            `json:"video_file_id"`                                          // 刮削整理后的电影或者电视剧的视频文件 ID，完整路径或者网盘文件 ID
+	VideoPickCode     string            `json:"video_pick_code"`                                        // 115 PickCode 或百度网盘 fs_id
+	VideoOpenListSign string            `json:"video_open_list_sign" gorm:"column:video_openlist_sign"` // OpenList 签名
+	Status            MediaStatus       `gorm:"index" json:"status"`                                    // 状态
+	SubtitleFiles     []*MediaMetaFiles `json:"subtitle_files" gorm:"-"`                                // 整理后的字幕文件列表
+	SubtitleFileJson  string            `json:"-" gorm:"column:subtitle_files_json"`                    // SubtitleFiles 的 JSON 字符串
 }
 
 // 刮削好数据的季

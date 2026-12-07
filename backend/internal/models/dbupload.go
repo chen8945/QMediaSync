@@ -70,51 +70,56 @@ const (
 
 type DbUploadTask struct {
 	BaseModel
-	Source               UploadSource              `json:"source"` // 上传来源存储值，展示文案由前端映射
-	AccountId            uint                      `json:"account_id"`
-	SyncFileId           uint                      `json:"sync_file_id"`                                       // 同步文件 ID
-	ScrapeMediaFileId    uint                      `json:"scrape_media_file_id"`                               // 刮削文件 ID
-	SyncPathId           uint                      `json:"sync_path_id" gorm:"index"`                          // 同步目录 ID
-	SourceType           SourceType                `json:"source_type"`                                        // 任务来源类型
-	LocalFullPath        string                    `json:"local_full_path" gorm:"index:idx_local_full_path"`   // 本地完整文件路径，包含文件名
-	RelativePath         string                    `json:"relative_path" gorm:"type:text;size:1024"`           // 目录监控源文件相对路径
-	SourceFingerprint    string                    `json:"source_fingerprint" gorm:"size:128;index"`           // 目录监控源文件签名
-	RemoteFileId         string                    `json:"remote_file_id" gorm:"index:idx_remote_file_id"`     // 上传完成后远端返回的稳定文件 ID
-	RemoteFullPath       string                    `json:"remote_full_path" gorm:"index:idx_remote_full_path"` // 创建任务时确定的远端完整目标路径
-	RemotePathId         string                    `json:"remote_path_id"`                                     // 远端父目录 ID，仅来源实际提供时填写
-	RemotePickCode       string                    `json:"remote_pick_code" gorm:"size:128"`                   // 115 上传完成后返回的 PickCode
-	RemoteSha1           string                    `json:"remote_sha1"`                                        // 远端明确返回的 SHA1
-	RemoteMd5            string                    `json:"remote_md5"`                                         // 远端明确返回的 MD5
-	ReplacedRemoteFileId string                    `json:"replaced_remote_file_id" gorm:"size:128"`            // 覆盖上传成功删除的旧远端文件 ID
-	FileName             string                    `json:"file_name"`                                          // 要上传的文件名
-	Status               UploadStatus              `json:"status" gorm:"index:idx_status_new"`                 // 任务状态
-	FileSize             int64                     `json:"file_size"`                                          // 文件大小
-	LocalMtime           int64                     `json:"local_mtime" gorm:"default:0"`                       // 本地源文件修改时间，用于源文件清理前校验
-	LocalMtimeNs         int64                     `json:"local_mtime_ns" gorm:"default:0"`                    // 本地源文件纳秒级修改时间
-	UploadedBytes        int64                     `json:"uploaded_bytes" gorm:"default:0"`                    // 已上传字节数
-	UploadResult         UploadResult              `json:"upload_result" gorm:"size:32;default:unknown"`       // 上传结果
-	ResumeState          UploadResumeState         `json:"resume_state" gorm:"size:32;default:none"`           // 断点续传状态
-	RapidWaitAttempts    int                       `json:"rapid_wait_attempts" gorm:"default:0"`               // 秒传等待已尝试次数
-	RapidWaitUntil       int64                     `json:"rapid_wait_until" gorm:"default:0"`                  // 秒传等待截止时间
-	Error                string                    `json:"error"`                                              // 错误信息
-	StartTime            int64                     `json:"start_time"`                                         // 开始时间
-	EndTime              int64                     `json:"end_time"`                                           // 结束时间
-	RetryCount           int                       `json:"retry_count" gorm:"default:0"`                       // 已重试次数
-	LastRetryTime        int64                     `json:"last_retry_time" gorm:"default:0"`                   // 最近重试时间
-	SourceCleanupStatus  UploadSourceCleanupStatus `json:"source_cleanup_status" gorm:"size:32;default:none"`  // 源文件清理状态
-	SourceCleanupError   string                    `json:"source_cleanup_error" gorm:"type:text"`              // 源文件清理错误
-	SourceDeletedAt      int64                     `json:"source_deleted_at" gorm:"default:0"`                 // 源文件删除时间
-	IsSeasonOrTvshowFile bool                      `json:"is_season_or_tvshow_file"`                           // 是否是剧集或电视剧文件
-	SyncFile             *SyncFile                 `json:"-" gorm:"-"`                                         // 同步文件
-	ScrapeMediaFile      *ScrapeMediaFile          `json:"-" gorm:"-"`                                         // 刮削文件
-	Account              *Account                  `json:"-" gorm:"-"`                                         // 账户
-	UploadPhase          string                    `json:"upload_phase" gorm:"-"`                              // 上传阶段，仅用于队列展示
-	UploadSpeedBytes     int64                     `json:"upload_speed_bytes" gorm:"-"`                        // 上传速度，仅用于队列展示
-	ProgressPercent      float64                   `json:"progress_percent" gorm:"-"`                          // 上传进度，仅用于队列展示
-	TotalParts           int                       `json:"total_parts" gorm:"-"`                               // 总分片数，仅用于队列展示
-	UploadedParts        int                       `json:"uploaded_parts" gorm:"-"`                            // 已上传分片数，仅用于队列展示
-	uploadSettings       *SettingThreadAndRapidWait
-	baiduUploadMtime     int64 // 本轮百度创建文件响应确认的远端修改时间，仅供即时 STRM 收尾
+	Source                UploadSource              `json:"source"` // 上传来源存储值，展示文案由前端映射
+	AccountId             uint                      `json:"account_id"`
+	SyncFileId            uint                      `json:"sync_file_id"`                                                                    // 同步文件 ID
+	ScrapeMediaFileId     uint                      `json:"scrape_media_file_id"`                                                            // 刮削文件 ID
+	SyncPathId            uint                      `json:"sync_path_id" gorm:"index"`                                                       // 同步目录 ID
+	DirectoryUploadRuleId *uint                     `json:"directory_upload_rule_id,omitempty" gorm:"column:directory_upload_rule_id;index"` // 所属目录监控规则 ID（独立/绑定均记录）
+	SourceType            SourceType                `json:"source_type"`                                                                     // 任务来源类型
+	LocalFullPath         string                    `json:"local_full_path" gorm:"index:idx_local_full_path"`                                // 本地完整文件路径，包含文件名
+	RelativePath          string                    `json:"relative_path" gorm:"type:text;size:1024"`                                        // 目录监控源文件相对路径
+	SourceFingerprint     string                    `json:"source_fingerprint" gorm:"size:128;index"`                                        // 目录监控源文件签名
+	RemoteFileId          string                    `json:"remote_file_id" gorm:"index:idx_remote_file_id"`                                  // 上传完成后远端返回的稳定文件 ID
+	RemoteFullPath        string                    `json:"remote_full_path" gorm:"index:idx_remote_full_path"`                              // 创建任务时确定的远端完整目标路径
+	RemotePathId          string                    `json:"remote_path_id" gorm:"column:remote_parent_id"`                                   // 远端父目录 ID，仅来源实际提供时填写
+	RemotePickCode        string                    `json:"remote_pick_code" gorm:"size:128"`                                                // 115 上传完成后返回的 PickCode
+	RemoteSha1            string                    `json:"remote_sha1"`                                                                     // 远端明确返回的 SHA1
+	RemoteMd5             string                    `json:"remote_md5"`                                                                      // 远端明确返回的 MD5
+	ReplacedRemoteFileId  string                    `json:"replaced_remote_file_id" gorm:"size:128"`                                         // 覆盖上传成功删除的旧远端文件 ID
+	FileName              string                    `json:"file_name"`                                                                       // 要上传的文件名
+	Status                UploadStatus              `json:"status" gorm:"index:idx_status_new"`                                              // 任务状态
+	FileSize              int64                     `json:"file_size"`                                                                       // 文件大小
+	LocalMtime            int64                     `json:"local_mtime" gorm:"default:0"`                                                    // 本地源文件修改时间，用于源文件清理前校验
+	LocalMtimeNs          int64                     `json:"local_mtime_ns" gorm:"default:0"`                                                 // 本地源文件纳秒级修改时间
+	UploadedBytes         int64                     `json:"uploaded_bytes" gorm:"default:0"`                                                 // 已上传字节数
+	UploadResult          UploadResult              `json:"upload_result" gorm:"size:32;default:unknown"`                                    // 上传结果
+	ResumeState           UploadResumeState         `json:"resume_state" gorm:"size:32;default:none"`                                        // 断点续传状态
+	RapidWaitAttempts     int                       `json:"rapid_wait_attempts" gorm:"default:0"`                                            // 秒传等待已尝试次数
+	RapidWaitUntil        int64                     `json:"rapid_wait_until" gorm:"default:0"`                                               // 秒传等待截止时间
+	Error                 string                    `json:"error" gorm:"column:error_message"`                                               // 错误信息
+	StartTime             int64                     `json:"start_time" gorm:"column:started_at"`                                             // 开始时间
+	EndTime               int64                     `json:"end_time" gorm:"column:ended_at"`                                                 // 结束时间
+	RetryCount            int                       `json:"retry_count" gorm:"default:0"`                                                    // 已重试次数
+	LastRetryTime         int64                     `json:"last_retry_time" gorm:"column:last_retried_at;default:0"`                         // 最近重试时间
+	SourceCleanupStatus   UploadSourceCleanupStatus `json:"source_cleanup_status" gorm:"size:32;default:none"`                               // 源文件清理状态
+	SourceCleanupError    string                    `json:"source_cleanup_error" gorm:"type:text"`                                           // 源文件清理错误
+	SourceDeletedAt       int64                     `json:"source_deleted_at" gorm:"default:0"`                                              // 源文件删除时间
+	IsSeasonOrTvshowFile  bool                      `json:"is_season_or_tvshow_file"`                                                        // 是否是剧集或电视剧文件
+	SyncFile              *SyncFile                 `json:"-" gorm:"-"`                                                                      // 同步文件
+	ScrapeMediaFile       *ScrapeMediaFile          `json:"-" gorm:"-"`                                                                      // 刮削文件
+	Account               *Account                  `json:"-" gorm:"-"`                                                                      // 账户
+	UploadPhase           string                    `json:"upload_phase" gorm:"-"`                                                           // 上传阶段，仅用于队列展示
+	UploadSpeedBytes      int64                     `json:"upload_speed_bytes" gorm:"-"`                                                     // 上传速度，仅用于队列展示
+	ProgressPercent       float64                   `json:"progress_percent" gorm:"-"`                                                       // 上传进度，仅用于队列展示
+	TotalParts            int                       `json:"total_parts" gorm:"-"`                                                            // 总分片数，仅用于队列展示
+	UploadedParts         int                       `json:"uploaded_parts" gorm:"-"`                                                         // 已上传分片数，仅用于队列展示
+	uploadSettings        *SettingThreadAndRapidWait
+	baiduUploadMtime      int64 // 本轮百度创建文件响应确认的远端修改时间，仅供即时 STRM 收尾
+}
+
+func (DbUploadTask) TableName() string {
+	return "upload_tasks"
 }
 
 // String 返回状态的字符串表示
@@ -148,6 +153,23 @@ func activeUploadTaskStatuses() []UploadStatus {
 	}
 }
 
+func terminalUploadTaskStatuses() []UploadStatus {
+	return []UploadStatus{
+		UploadStatusCompleted,
+		UploadStatusFailed,
+		UploadStatusCancelled,
+	}
+}
+
+func cleanupUploadSessionForTask(conn *gorm.DB, uploadTaskID uint) {
+	if conn == nil || uploadTaskID == 0 || !conn.Migrator().HasTable(&UploadSession{}) {
+		return
+	}
+	if err := conn.Where("upload_task_id = ?", uploadTaskID).Delete(&UploadSession{}).Error; err != nil && helpers.AppLogger != nil {
+		helpers.AppLogger.Warnf("[上传] 清理上传会话失败：task_id=%d err=%v", uploadTaskID, err)
+	}
+}
+
 var errActiveUploadTaskExists = errors.New("存在相同目标的活跃上传任务")
 
 func activeUploadTaskExistsError(task *DbUploadTask) error {
@@ -176,7 +198,9 @@ func isActiveUploadTaskUniqueConstraintError(err error) bool {
 		return false
 	}
 	message := strings.ToLower(err.Error())
-	return strings.Contains(message, activeUploadTaskUniqueIndexName) ||
+	return strings.Contains(message, "idx_upload_tasks_active_target") ||
+		strings.Contains(message, activeUploadTaskUniqueIndexName) ||
+		strings.Contains(message, "unique constraint failed: upload_tasks.source, upload_tasks.source_type, upload_tasks.account_id, upload_tasks.remote_full_path") ||
 		strings.Contains(message, "unique constraint failed: db_upload_tasks.source, db_upload_tasks.source_type, db_upload_tasks.account_id, db_upload_tasks.remote_full_path")
 }
 
@@ -298,6 +322,7 @@ func (task *DbUploadTask) complete() error {
 	if err != nil {
 		return err
 	}
+	cleanupUploadSessionForTask(db.Db, task.ID)
 	clearUploadProgressThrottle(task.ID)
 	publishUploadQueueChanged(task, "status_changed")
 	return nil
@@ -324,8 +349,8 @@ func (task *DbUploadTask) claimRemoteCompletedFinalize(ctx context.Context) (boo
 	result := db.Db.WithContext(ctx).Model(&DbUploadTask{}).
 		Where("id = ? AND status = ?", task.ID, UploadStatusRemoteCompletedPendingFinalize).
 		Updates(map[string]any{
-			"status": UploadStatusRemoteCompletedFinalizing,
-			"error":  "",
+			"status":        UploadStatusRemoteCompletedFinalizing,
+			"error_message": "",
 		})
 	if result.Error != nil {
 		return false, result.Error
@@ -347,7 +372,7 @@ func (task *DbUploadTask) revertRemoteCompletedFinalizing(err error) error {
 		"status": UploadStatusRemoteCompletedPendingFinalize,
 	}
 	if err != nil {
-		updateData["error"] = err.Error()
+		updateData["error_message"] = err.Error()
 	}
 	result := db.Db.Model(&DbUploadTask{}).
 		Where("id = ? AND status = ?", task.ID, UploadStatusRemoteCompletedFinalizing).
@@ -400,6 +425,7 @@ func (task *DbUploadTask) Cancel() {
 		helpers.AppLogger.Warnf("[上传] 标记为已取消失败：%s", err.Error())
 		return
 	}
+	cleanupUploadSessionForTask(db.Db, task.ID)
 	clearUploadProgressThrottle(task.ID)
 	publishUploadQueueChanged(task, "status_changed")
 }
@@ -416,6 +442,7 @@ func (task *DbUploadTask) cancelWithError(err error) {
 		helpers.AppLogger.Warnf("[上传] 标记为已取消失败：%s", saveErr.Error())
 		return
 	}
+	cleanupUploadSessionForTask(db.Db, task.ID)
 	clearUploadProgressThrottle(task.ID)
 	publishUploadQueueChanged(task, "status_changed")
 }
@@ -426,7 +453,7 @@ func (task *DbUploadTask) claimPendingUpload(ctx context.Context) (bool, error) 
 		Where("id = ? AND status = ?", task.ID, UploadStatusPending).
 		Updates(map[string]any{
 			"status":     UploadStatusUploading,
-			"start_time": startTime,
+			"started_at": startTime,
 		})
 	if result.Error != nil {
 		return false, result.Error
@@ -493,8 +520,8 @@ func (task *DbUploadTask) UploadContext(ctx context.Context) {
 			return
 		}
 		result := db.Db.Model(&DbUploadTask{}).
-			Where("id = ? AND status IN ? AND start_time = ?", task.ID, []UploadStatus{UploadStatusUploading, UploadStatusFailed}, task.StartTime).
-			Updates(map[string]any{"status": UploadStatusPending, "start_time": 0, "end_time": 0, "error": ""})
+			Where("id = ? AND status IN ? AND started_at = ?", task.ID, []UploadStatus{UploadStatusUploading, UploadStatusFailed}, task.StartTime).
+			Updates(map[string]any{"status": UploadStatusPending, "started_at": 0, "ended_at": 0, "error_message": ""})
 		if result.Error != nil {
 			helpers.AppLogger.Errorf("保留取消上传的待办失败：%v", result.Error)
 			return
@@ -628,6 +655,16 @@ func (task *DbUploadTask) validateDirectoryMonitorRealPathBoundary() error {
 }
 
 func (task *DbUploadTask) findDirectoryMonitorRuleForValidation() (*DirectoryUploadRule, error) {
+	if task.DirectoryUploadRuleId != nil && *task.DirectoryUploadRuleId > 0 {
+		rule, err := GetDirectoryUploadRuleById(*task.DirectoryUploadRuleId)
+		if err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, fmt.Errorf("读取目录监控规则失败：%w", err)
+			}
+		} else {
+			return rule, nil
+		}
+	}
 	var record DirectoryUploadProcessedFile
 	if err := db.Db.Where("upload_task_id = ?", task.ID).First(&record).Error; err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -845,8 +882,8 @@ func CheckCanUploadByLocalPath(ctx context.Context, source UploadSource, localPa
 	return result.RowsAffected == 0, nil
 }
 
-const uploadTaskTargetSQL = `CASE WHEN source_type = '115' AND remote_path_id IS NOT NULL AND remote_path_id <> '' AND file_name IS NOT NULL AND file_name <> ''
-	THEN 'id:' || remote_path_id || '/' || file_name ELSE 'path:' || remote_full_path END`
+const uploadTaskTargetSQL = `CASE WHEN source_type = '115' AND remote_parent_id IS NOT NULL AND remote_parent_id <> '' AND file_name IS NOT NULL AND file_name <> ''
+	THEN 'id:' || remote_parent_id || '/' || file_name ELSE 'path:' || remote_full_path END`
 
 const activeUploadTaskPredicateSQL = `remote_full_path IS NOT NULL AND remote_full_path <> '' AND status IN (0, 1, 5, 6)`
 
@@ -892,11 +929,14 @@ func replacedRemoteFileIDFromSyncFile(file *SyncFile) string {
 	}
 	switch file.SourceType {
 	case SourceType115:
-		return file.FileId
+		if file.FileId != "" {
+			return file.FileId
+		}
+		return file.RemoteObjectId
 	case SourceTypeBaiduPan:
-		return file.PickCode
+		return file.RemoteObjectId
 	case SourceTypeOpenList:
-		return file.OpenlistObjectId
+		return file.RemoteObjectId
 	default:
 		return ""
 	}
@@ -960,9 +1000,9 @@ func PublishUploadTaskChanged(task *DbUploadTask, reason string) {
 
 // 添加 STRM 同步产生的上传任务
 func AddUploadTaskFromSyncFile(file *SyncFile) error {
-	remoteFullPath := remoteFullPath(file.Path, file.FileName)
-	if file.SourceType == SourceType115 && file.Path != "" && file.FileName != "" {
-		remoteFullPath = helpers.Join115RemotePath(file.Path, file.FileName)
+	remoteFullPath := remoteFullPath(file.RemoteDirPath, file.FileName)
+	if file.SourceType == SourceType115 && file.RemoteDirPath != "" && file.FileName != "" {
+		remoteFullPath = helpers.Join115RemotePath(file.RemoteDirPath, file.FileName)
 	}
 	// if file.SyncPath == nil {
 	// 	file.SyncPath = GetSyncPathById(file.SyncPathId)
@@ -1081,45 +1121,144 @@ func GetUploadTaskList(ctx context.Context, status UploadStatus, page, pageSize 
 }
 
 func ClearPendingUploadTasks() error {
-	err := db.Db.Model(&DbUploadTask{}).
-		Where("status = ?", UploadStatusPending).
-		Delete(&DbUploadTask{}).Error
+	err := db.Db.Transaction(func(tx *gorm.DB) error {
+		if tx.Migrator().HasTable(&UploadSession{}) {
+			if err := tx.Where("upload_task_id IN (?)", tx.Model(&DbUploadTask{}).Select("id").Where("status = ?", UploadStatusPending)).
+				Delete(&UploadSession{}).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Model(&DbUploadTask{}).
+			Where("status = ?", UploadStatusPending).
+			Delete(&DbUploadTask{}).Error
+	})
 	if err != nil {
-		helpers.AppLogger.Errorf("清除待上传任务失败：%v", err)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("清除待上传任务失败：%v", err)
+		}
 		return err
 	}
 	clearAllUploadProgressThrottle()
 	publishUploadQueueChanged(nil, "clear_pending")
-	return err
+	return nil
+}
+
+// ClearExpiredUploadTasksWithDB 删除指定截止时间之前的终态上传任务（跳过待清理源文件、待补发 STRM 与存在活跃 STRM 任务保护的记录），级联删除其上传会话并清理孤儿上传会话。
+func ClearExpiredUploadTasksWithDB(conn *gorm.DB, cutoff int64) (tasksDeleted int64, sessionsDeleted int64, err error) {
+	if conn == nil {
+		return 0, 0, errors.New("数据库连接为空")
+	}
+	statuses := terminalUploadTaskStatuses()
+	awaitingStrmResults := []DirectoryUploadProcessedResult{
+		DirectoryUploadProcessedResultUploadedPendingStrm,
+		DirectoryUploadProcessedResultRemoteExistsPendingStrm,
+		DirectoryUploadProcessedResultStrmEnqueueFailed,
+	}
+	terminalStrmStatuses := []StrmGenerationStatus{
+		StrmGenerationStatusCompleted,
+		StrmGenerationStatusSkipped,
+		StrmGenerationStatusFailed,
+		StrmGenerationStatusCancelled,
+	}
+	err = conn.Transaction(func(tx *gorm.DB) error {
+		hasSessions := tx.Migrator().HasTable(&UploadSession{})
+		hasProcessed := tx.Migrator().HasTable(&DirectoryUploadProcessedFile{})
+		hasStrmTasks := tx.Migrator().HasTable(&StrmGenerationTask{})
+
+		applyEligibility := func(q *gorm.DB) *gorm.DB {
+			q = q.Where("status IN ?", statuses).
+				Where("(CASE WHEN ended_at > 0 THEN ended_at ELSE created_at END) < ?", cutoff).
+				Where("COALESCE(source_cleanup_status, '') <> ?", UploadSourceCleanupStatusPending)
+			if hasProcessed {
+				q = q.Where(
+					"NOT EXISTS (SELECT 1 FROM directory_upload_processed_files p WHERE p.upload_task_id = upload_tasks.id AND p.result IN ?)",
+					awaitingStrmResults,
+				)
+			}
+			if hasStrmTasks {
+				q = q.Where(
+					"NOT EXISTS (SELECT 1 FROM strm_generation_tasks s WHERE s.upload_task_id = upload_tasks.id AND s.status NOT IN ?)",
+					terminalStrmStatuses,
+				)
+			}
+			return q
+		}
+
+		var txSessionsDeleted int64
+		if hasSessions {
+			res := tx.Where(
+				"upload_task_id IN (?)",
+				applyEligibility(tx.Model(&DbUploadTask{}).Select("id")),
+			).Delete(&UploadSession{})
+			if res.Error != nil {
+				return res.Error
+			}
+			txSessionsDeleted += res.RowsAffected
+		}
+
+		taskRes := applyEligibility(tx.Model(&DbUploadTask{})).Delete(&DbUploadTask{})
+		if taskRes.Error != nil {
+			return taskRes.Error
+		}
+
+		if hasSessions {
+			orphanRes := tx.Where("NOT EXISTS (SELECT 1 FROM upload_tasks t WHERE t.id = upload_sessions.upload_task_id)").
+				Delete(&UploadSession{})
+			if orphanRes.Error != nil {
+				return orphanRes.Error
+			}
+			txSessionsDeleted += orphanRes.RowsAffected
+		}
+		tasksDeleted = taskRes.RowsAffected
+		sessionsDeleted = txSessionsDeleted
+		return nil
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	return tasksDeleted, sessionsDeleted, nil
 }
 
 func ClearExpireUploadTasks() error {
-	err := db.Db.Model(&DbUploadTask{}).
-		Where("created_at < ?", time.Now().AddDate(0, 0, -7).Unix()).
-		Delete(&DbUploadTask{}).Error
+	_, _, err := ClearExpiredUploadTasksWithDB(db.Db, time.Now().AddDate(0, 0, -7).Unix())
 	if err != nil {
-		helpers.AppLogger.Errorf("清除 7 天前的上传任务失败：%v", err)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("清除 7 天前的终态上传任务失败：%v", err)
+		}
 		return err
-	} else {
-		helpers.AppLogger.Infof("已清除 7 天前的上传任务")
+	}
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Debugf("已清除 7 天前的终态上传任务及相关上传会话")
 	}
 	clearAllUploadProgressThrottle()
-	return err
+	return nil
 }
 
 func ClearUploadSuccessAndFailed() error {
-	err := db.Db.Model(&DbUploadTask{}).
-		Where("status IN (?, ?)", UploadStatusCompleted, UploadStatusFailed).
-		Delete(&DbUploadTask{}).Error
+	statuses := []UploadStatus{UploadStatusCompleted, UploadStatusFailed}
+	err := db.Db.Transaction(func(tx *gorm.DB) error {
+		if tx.Migrator().HasTable(&UploadSession{}) {
+			if err := tx.Where("upload_task_id IN (?)", tx.Model(&DbUploadTask{}).Select("id").Where("status IN ?", statuses)).
+				Delete(&UploadSession{}).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Model(&DbUploadTask{}).
+			Where("status IN ?", statuses).
+			Delete(&DbUploadTask{}).Error
+	})
 	if err != nil {
-		helpers.AppLogger.Errorf("清除上传成功和失败任务失败：%v", err)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("清除上传成功和失败任务失败：%v", err)
+		}
 		return err
-	} else {
+	}
+	if helpers.AppLogger != nil {
 		helpers.AppLogger.Infof("清除上传成功和失败任务成功")
 	}
 	clearAllUploadProgressThrottle()
 	publishUploadQueueChanged(nil, "clear_success_failed")
-	return err
+	return nil
 }
 
 func UpdateUploadingToPending() error {
@@ -1146,7 +1285,7 @@ func RetryFailedUploadTasks(maxRetry int) error {
 func retryFailedUploadTasks(ctx context.Context, maxRetry int) error {
 	var failedTasks []DbUploadTask
 	if err := db.Db.WithContext(ctx).Model(&DbUploadTask{}).
-		Select("id, source, source_type, account_id, remote_full_path, remote_path_id, file_name").
+		Select("id, source, source_type, account_id, remote_full_path, remote_parent_id, file_name").
 		Where("status = ? AND retry_count < ?", UploadStatusFailed, maxRetry).
 		Find(&failedTasks).Error; err != nil {
 		helpers.AppLogger.Errorf("查询待重试上传任务失败：%v", err)
@@ -1155,9 +1294,9 @@ func retryFailedUploadTasks(ctx context.Context, maxRetry int) error {
 
 	updateData := map[string]any{
 		"status":          UploadStatusPending,
-		"error":           "",
+		"error_message":   "",
 		"retry_count":     gorm.Expr("retry_count + 1"),
-		"last_retry_time": time.Now().Unix(),
+		"last_retried_at": time.Now().Unix(),
 	}
 	retried, skipped := 0, 0
 	for _, task := range failedTasks {
@@ -1165,7 +1304,7 @@ func retryFailedUploadTasks(ctx context.Context, maxRetry int) error {
 			Where("id = ? AND status = ? AND retry_count < ?", task.ID, UploadStatusFailed, maxRetry)
 		if task.RemoteFullPath != "" {
 			query = query.Where(`NOT EXISTS (
-				SELECT 1 FROM db_upload_tasks
+				SELECT 1 FROM upload_tasks
 				WHERE source = ? AND source_type = ? AND account_id = ? AND `+uploadTaskTargetSQL+` = ? AND `+activeUploadTaskPredicateSQL+`
 			)`, task.Source, task.SourceType, task.AccountId, task.targetKey())
 		}

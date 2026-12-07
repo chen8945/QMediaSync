@@ -36,10 +36,10 @@ func TestSyncScopePagedQueryKeepsOneCursor(t *testing.T) {
 	files := make([]SyncFile, 513)
 	for i := range files {
 		files[i] = SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId,
-			Path: sp.RemotePath, LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "current.strm")}
+			RemoteDirPath: sp.RemotePath, LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "current.strm")}
 	}
 	oldDir := t.TempDir()
-	files[512].Path = "/old"
+	files[512].RemoteDirPath = "/old"
 	files[512].LocalFilePath = filepath.Join(oldDir, "old.strm")
 	if err := db.Db.CreateInBatches(&files, 32).Error; err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestSyncScopePagedReadFailureReleasesScope(t *testing.T) {
 			files := make([]SyncFile, 257)
 			for i := range files {
 				files[i] = SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId,
-					Path: sp.RemotePath, LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "current.strm")}
+					RemoteDirPath: sp.RemotePath, LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "current.strm")}
 			}
 			if err := db.Db.CreateInBatches(&files, 32).Error; err != nil {
 				t.Fatal(err)
@@ -150,12 +150,12 @@ func TestSyncScopeIncludesOldFileTargetAndFileLookupIsLimited(t *testing.T) {
 	sp := setupSyncScopeTest(t)
 	for range 256 {
 		if err := db.Db.Create(&SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId,
-			Path: sp.RemotePath, LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "current.strm")}).Error; err != nil {
+			RemoteDirPath: sp.RemotePath, LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "current.strm")}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
 	oldLocal := filepath.Join(t.TempDir(), "old.strm")
-	file := &SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId, FileId: "old", PickCode: "old-pick", Path: "/old", LocalFilePath: oldLocal}
+	file := &SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId, FileId: "old", V115PickCode: "old-pick", RemoteDirPath: "/old", LocalFilePath: oldLocal}
 	if err := db.Db.Create(file).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestSyncScopeIncludesOldFileTargetAndFileLookupIsLimited(t *testing.T) {
 		release()
 	}
 	for _, identity := range []struct{ fileID, pickCode string }{
-		{file.FileId, ""}, {"", file.PickCode}, {file.FileId, "unrelated"}, {"unrelated", file.PickCode},
+		{file.FileId, ""}, {"", file.V115PickCode}, {file.FileId, "unrelated"}, {"unrelated", file.V115PickCode},
 	} {
 		ctx2, cancel2 := context.WithTimeout(t.Context(), 30*time.Millisecond)
 		_, release, err := AcquireSyncFileScope(ctx2, sp.ID, identity.fileID, identity.pickCode)
@@ -212,7 +212,7 @@ func TestSyncScopeIncludesOldTargetThroughNestedSymlink(t *testing.T) {
 			}
 			testfs.Symlink(t, target, link)
 			file := &SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId,
-				FileId: "old", Path: sp.RemotePath, LocalFilePath: oldPath}
+				FileId: "old", RemoteDirPath: sp.RemotePath, LocalFilePath: oldPath}
 			if err := db.Db.Create(file).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -329,7 +329,7 @@ func TestDeleteSyncPathWithUnresolvableOldLocation(t *testing.T) {
 			link := filepath.Join(t.TempDir(), "broken")
 			testfs.Symlink(t, filepath.Join(t.TempDir(), "missing"), link)
 			file := &SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId,
-				Path: sp.RemotePath, LocalFilePath: localFile}
+				RemoteDirPath: sp.RemotePath, LocalFilePath: localFile}
 			if brokenRoot {
 				if err := db.Db.Model(sp).Update("local_path", link).Error; err != nil {
 					t.Fatal(err)
@@ -424,7 +424,7 @@ func TestUploadStrmPreparationWaitsBeforeUsingOldFile(t *testing.T) {
 			if err := db.Db.AutoMigrate(&StrmGenerationTask{}); err != nil {
 				t.Fatal(err)
 			}
-			file := &SyncFile{SyncPathId: sp.ID, SourceType: SourceTypeBaiduPan, AccountId: 1, Path: "/movies", FileName: "movie.mkv", LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "movie.strm")}
+			file := &SyncFile{SyncPathId: sp.ID, SourceType: SourceTypeBaiduPan, AccountId: 1, RemoteDirPath: "/movies", FileName: "movie.mkv", LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "movie.strm")}
 			if err := db.Db.Create(file).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -467,7 +467,7 @@ func TestEmbySeasonDeleteDoesNotAcquireAgainForEpisodes(t *testing.T) {
 	if err := db.Db.Create(account).Error; err != nil {
 		t.Fatal(err)
 	}
-	file := &SyncFile{SyncPathId: sp.ID, AccountId: account.ID, SourceType: SourceTypeLocal, Path: "/show", FileName: "episode.mkv"}
+	file := &SyncFile{SyncPathId: sp.ID, AccountId: account.ID, SourceType: SourceTypeLocal, RemoteDirPath: "/show", FileName: "episode.mkv"}
 	if err := db.Db.Create(file).Error; err != nil {
 		t.Fatal(err)
 	}

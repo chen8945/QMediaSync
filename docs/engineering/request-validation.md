@@ -159,6 +159,7 @@ Emby 条目同步默认 Cron 为 `0 * * * *`，含义是每小时整点执行一
 | `requests/connections.go` | HTTP 代理、OAuth、二维码、远程直链、反代、请求队列限制和统计 | 代理 URL、`preserve_proxy_credentials` 的显式凭据保留意图、账号 ID、OAuth 回调 URL、`authorization_id` 长度、`data`/`payload` 条件必填、二维码 UID、PickCode、反代下载域名白名单、QPS/QPM/QPH、统计窗口和清理天数。 |
 | `requests/emby.go` | Emby 配置 | Emby URL、同步 Cron、布尔开关枚举、媒体库 JSON 字符串及 STRM 根路径映射。 |
 | `requests/backup.go` | 备份创建、列表、记录 ID、恢复和配置 | 手动备份原因默认值、分页默认值、备份记录 ID、启用开关、Cron、保留天数、最大备份数、压缩开关。 |
+| `requests/database_cleanup.go` | 手动数据库历史清理与空间整理（`POST /api/database/cleanup`） | 六个清理与整理开关（`clean_sync_and_transfer`、`clean_media_server_history`、`clean_sessions_and_temp`、`clean_scrape_records`、`clean_failed_backups`、`compact_database`）至少勾选一项，全为 `false` 时返回校验错误。 |
 | `requests/notification.go` | Telegram、MeoW、Bark、ServerChan、自定义 Webhook 渠道 | 渠道名称、必填凭据、URL、Webhook 方法、格式、认证方式和模板格式。 |
 | `requests/users.go` | 登录、启用/关闭两步验证、当前用户用户名/密码修改 | 登录校验用户名和密码非空，用户名 20 个字符上限；创建和修改使用严格用户名 / 密码规则，用户名去除首尾空白后长度为 3 到 20 个字符且只能包含英文和数字，密码长度至少 6 个字符且不能是纯数字或纯字母；两步验证码必填。 |
 | `requests/operations.go` | 分页、ID、路径浏览、网盘文件、目录操作、网盘文件批量删除 / 移动 / 复制 / 重命名、队列、同步/刮削关联、日志、临时图片、版本更新 | 分页默认值和范围、HTTP path 正 ID、ID 列表、CSV ID、来源类型、文件夹名、文件条目名、路径穿越防护、日志文件名限制、版本号格式、日期范围；批量文件操作要求 `file_ids` 非空、去重、不含无效 ID 且单次最多 500 项，移动 / 复制另要求 `target_parent_id` 必填，重命名要求 `file_id` 非空且新名称为合法文件条目名。 |
@@ -202,7 +203,7 @@ AI 连接测试仍先校验当前草稿的地址、模型及超时，缺少连�
 
 刮削目录扫描入队返回 HTTP `202` 和 `data={task_id, status:"submitted"}`，任务标识沿用现有目录任务。已整理记录重新识别并触发后台回滚时返回 `202` 和 `data={id, status:"rollbacking"}`；其他重新识别字段同步保存返回 `200`，不表示新一轮刮削已完成。导出的 JSON 附件和图片继续使用原生文件内容，不套公共包络。
 
-刮削记录列表保留删除目录后仍存在的已整理历史记录，`total` 与分页记录语义不变，`list` 每项必须为完整记录对象，不能因目录关联缺失留下 `null` 或过滤记录。记录自身的 ID、状态、名称及路径信息继续返回；已删除目录的来源/整理类型等专属字段为空，运行标记为 `false`。真正的目录读取数据库故障仍返回 `500 / INTERNAL_ERROR`，不能当作已删除目录处理。
+删除刮削目录（`DeleteScrapePath`）会同事务级联删除该目录下全部状态的 `scrape_media_files` 刮削记录、关联关系（`scrape_path_categories`、`scrape_strm_paths`、`sync_path_scrape_paths`）以及不再被引用的 `media` / `media_seasons` / `media_episodes` 元数据。对于历史上因目录关联缺失而遗留的孤儿刮削记录，`GET /api/scrape/records` 仍做防御性降级展示：`total` 与分页记录语义不变，`list` 每项必须为完整非空对象（不留下 `null` 或静默过滤记录），记录自身的 ID、状态、名称及路径信息继续返回，缺失目录的来源/整理类型等专属字段（`source_type`、`rename_type`、`scrape_type`）为空、运行标记（`path_is_scraping`、`path_is_renaming`）为 `false`；真正的 `scrape_paths` 目录读取数据库故障仍返回 `500 / INTERNAL_ERROR`，不能当作目录关联缺失处理。
 
 ### 备份文件与恢复请求
 

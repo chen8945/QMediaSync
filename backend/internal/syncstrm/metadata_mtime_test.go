@@ -207,7 +207,7 @@ func TestMetadataScanEnqueueFailureKeepsOldFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.Db.Callback().Create().Before("gorm:create").Register("fail_metadata_enqueue", func(tx *gorm.DB) {
-		if tx.Statement.Table == "db_download_tasks" {
+		if tx.Statement.Table == "download_tasks" {
 			tx.AddError(errors.New("queue unavailable"))
 		}
 	}); err != nil {

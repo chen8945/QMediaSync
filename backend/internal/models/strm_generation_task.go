@@ -53,21 +53,23 @@ const (
 // StrmGenerationTask 保存上传完成或 Webhook 触发的 STRM 生成任务。
 type StrmGenerationTask struct {
 	BaseModel
-	Source       StrmGenerationSource   `json:"source" gorm:"size:32;index"`
-	TaskType     StrmGenerationTaskType `json:"task_type" gorm:"size:32;index"`
-	ParentTaskId uint                   `json:"parent_task_id" gorm:"index"`
-	UploadTaskId uint                   `json:"upload_task_id" gorm:"index"`
-	SyncPathId   uint                   `json:"sync_path_id" gorm:"index"`
-	AccountId    uint                   `json:"account_id" gorm:"index"`
+	Source                StrmGenerationSource   `json:"source" gorm:"size:32;index"`
+	TaskType              StrmGenerationTaskType `json:"task_type" gorm:"size:32;index"`
+	ParentTaskId          uint                   `json:"parent_task_id" gorm:"index"`
+	UploadTaskId          uint                   `json:"upload_task_id" gorm:"index"`
+	SyncPathId            uint                   `json:"sync_path_id" gorm:"index"`
+	DirectoryUploadRuleId *uint                  `json:"directory_upload_rule_id,omitempty" gorm:"column:directory_upload_rule_id;index"`
+	RequestId             string                 `json:"request_id,omitempty" gorm:"column:request_id;size:128;index"`
+	AccountId             uint                   `json:"account_id" gorm:"index"`
 
 	DownloadMeta bool `json:"download_meta" gorm:"default:false"`
-	RefreshEmby  bool `json:"refresh_emby" gorm:"default:false"`
+	RefreshEmby  bool `json:"refresh_emby" gorm:"column:refresh_media_servers;default:false"`
 
 	FileId         string `json:"file_id" gorm:"size:128;index"`
 	ParentId       string `json:"parent_id" gorm:"size:128"`
 	PickCode       string `json:"pick_code" gorm:"size:128;index"`
 	Path           string `json:"path" gorm:"type:text;size:1024"`
-	RemotePathsStr string `json:"-" gorm:"type:text;default:''"` // 115 特殊目录的原始父链，避免路径组件边界丢失。
+	RemotePathsStr string `json:"-" gorm:"column:remote_paths_json;type:text;default:''"` // 115 特殊目录的原始父链，避免路径组件边界丢失。
 	FileName       string `json:"file_name" gorm:"size:512"`
 	FileSize       int64  `json:"file_size"`
 	Sha1           string `json:"sha1" gorm:"size:64"`
@@ -83,13 +85,13 @@ type StrmGenerationTask struct {
 	ChangedItems  int    `json:"changed_items"`
 	NewMetaItems  int    `json:"new_meta_items"`
 
-	RefreshTargetsStr string `json:"-" gorm:"type:text;default:'[]'"`
+	RefreshTargetsStr string `json:"-" gorm:"column:refresh_targets_json;type:text;default:'[]'"`
 	RefreshSubmitted  bool   `json:"refresh_submitted" gorm:"default:false"`
 
 	Status        StrmGenerationStatus `json:"status" gorm:"size:32;index"`
-	RequestHash   string               `json:"request_hash" gorm:"size:255;uniqueIndex:idx_strm_generation_request_hash,where:request_hash <> ''"`
+	RequestHash   string               `json:"request_hash" gorm:"size:255;uniqueIndex:idx_strm_generation_tasks_request_hash,where:request_hash <> ''"`
 	RetryCount    int                  `json:"retry_count" gorm:"default:0"`
-	LastRetryTime int64                `json:"last_retry_time"`
+	LastRetryTime int64                `json:"last_retry_time" gorm:"column:last_retried_at"`
 	LastError     string               `json:"last_error" gorm:"type:text"`
 }
 
@@ -445,7 +447,7 @@ func (task *StrmGenerationTask) MarkRunningFinalizationFailed(ctx context.Contex
 		Updates(map[string]any{
 			"status":          StrmGenerationStatusFailed,
 			"retry_count":     gorm.Expr("COALESCE(retry_count, 0) + 1"),
-			"last_retry_time": now,
+			"last_retried_at": now,
 			"last_error":      message,
 		})
 	if result.Error != nil {
@@ -526,7 +528,7 @@ func MarkStrmGenerationChildFailed(childTaskID uint, parentTaskID uint, message 
 			Updates(map[string]any{
 				"status":          StrmGenerationStatusFailed,
 				"retry_count":     gorm.Expr("retry_count + ?", 1),
-				"last_retry_time": now,
+				"last_retried_at": now,
 				"last_error":      message,
 			})
 		if result.Error != nil {
@@ -619,7 +621,7 @@ func (task *StrmGenerationTask) MarkDirectoryScanExpanded(totalItems int) error 
 	return db.Db.Save(task).Error
 }
 
-const strmGenerationQueueOrder = "CASE WHEN status = 'finalizing' AND last_retry_time > 0 THEN last_retry_time ELSE created_at END"
+const strmGenerationQueueOrder = "CASE WHEN status = 'finalizing' AND last_retried_at > 0 THEN last_retried_at ELSE created_at END"
 const strmGenerationQueueActive = "status IN ('pending', 'finalizing')"
 
 // StrmGenerationTaskCursor 保存队列排序位置，避免前页状态变化导致跳过后续项。
@@ -648,7 +650,7 @@ func pendingStrmGenerationTaskQuery(conn *gorm.DB, limit int, after *StrmGenerat
 	}
 	// 固定状态谓词与部分索引一致，PostgreSQL 的预备语句也能确定索引适用。
 	query := conn.Model(&StrmGenerationTask{}).Where(strmGenerationQueueActive).
-		Where("status = 'pending' OR last_retry_time IS NULL OR last_retry_time = 0 OR last_retry_time <= ?", now-5)
+		Where("status = 'pending' OR last_retried_at IS NULL OR last_retried_at = 0 OR last_retried_at <= ?", now-5)
 	if after != nil {
 		// SQLite 对表达式元组比较只做过滤；显式下界让它从游标时间开始索引查找。
 		query = query.Where(strmGenerationQueueOrder+" >= ?", after.Time).
@@ -678,11 +680,11 @@ func (task *StrmGenerationTask) MarkRefreshFinalizing(ctx context.Context, targe
 	result := db.Db.WithContext(ctx).Model(&StrmGenerationTask{}).
 		Where("id = ? AND status = ?", task.ID, StrmGenerationStatusRunning).
 		Updates(map[string]any{
-			"status":              StrmGenerationStatusFinalizing,
-			"refresh_targets_str": task.RefreshTargetsStr,
-			"retry_count":         gorm.Expr("COALESCE(retry_count, 0) + 1"),
-			"last_retry_time":     now,
-			"last_error":          message,
+			"status":               StrmGenerationStatusFinalizing,
+			"refresh_targets_json": task.RefreshTargetsStr,
+			"retry_count":          gorm.Expr("COALESCE(retry_count, 0) + 1"),
+			"last_retried_at":      now,
+			"last_error":           message,
 		})
 	if result.Error != nil {
 		return result.Error
@@ -701,7 +703,7 @@ func (task *StrmGenerationTask) MarkRefreshFinalizing(ctx context.Context, targe
 func (task *StrmGenerationTask) MarkFinalizingRetry(message string) error {
 	now := time.Now().Unix()
 	result := db.Db.Model(&StrmGenerationTask{}).Where("id = ? AND status = ?", task.ID, StrmGenerationStatusFinalizing).
-		Updates(map[string]any{"retry_count": gorm.Expr("COALESCE(retry_count, 0) + 1"), "last_retry_time": now, "last_error": message})
+		Updates(map[string]any{"retry_count": gorm.Expr("COALESCE(retry_count, 0) + 1"), "last_retried_at": now, "last_error": message})
 	if result.Error != nil {
 		return result.Error
 	}
@@ -830,7 +832,7 @@ func updateStrmGenerationParentProgressWithDB(tx *gorm.DB, parentTaskId uint, pr
 	}
 	if len(progress.RefreshTargets) > 0 {
 		parent.MergeRefreshTargets(progress.RefreshTargets)
-		updates["refresh_targets_str"] = parent.RefreshTargetsStr
+		updates["refresh_targets_json"] = parent.RefreshTargetsStr
 	}
 	if len(updates) > 0 {
 		if err := tx.Model(&StrmGenerationTask{}).
@@ -865,8 +867,8 @@ func (task *StrmGenerationTask) SaveRefreshSubmissionProgress(ctx context.Contex
 	updated := *task
 	updated.SetRefreshTargets(remaining)
 	result := db.Db.WithContext(ctx).Model(&StrmGenerationTask{}).
-		Where("id = ? AND status = ? AND refresh_submitted = ? AND COALESCE(refresh_targets_str, '') = ?", task.ID, task.Status, false, task.RefreshTargetsStr).
-		Updates(map[string]any{"refresh_targets_str": updated.RefreshTargetsStr, "refresh_submitted": len(remaining) == 0})
+		Where("id = ? AND status = ? AND refresh_submitted = ? AND COALESCE(refresh_targets_json, '') = ?", task.ID, task.Status, false, task.RefreshTargetsStr).
+		Updates(map[string]any{"refresh_targets_json": updated.RefreshTargetsStr, "refresh_submitted": len(remaining) == 0})
 	if result.Error != nil {
 		return result.Error
 	}

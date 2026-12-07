@@ -679,12 +679,13 @@ func TestPlaybackFnos098RequiresActualItemAndCanonicalSource(t *testing.T) {
 func playbackCacheLog(t *testing.T, raw, ua, final string) *bytes.Buffer {
 	t.Helper()
 	var output bytes.Buffer
-	oldCache, oldLogger, oldLevel := db.Cache, helpers.AppLogger, helpers.ConfiguredLogLevel()
-	db.Cache = db.CacheGlobal{CacheInstance: freecache.NewCache(1 << 20)}
+	prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1<<20), 1<<20)
+	oldLogger, oldLevel := helpers.AppLogger, helpers.ConfiguredLogLevel()
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&output, "", 0)}
 	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
 	t.Cleanup(func() {
-		db.Cache, helpers.AppLogger = oldCache, oldLogger
+		db.Cache.SwapInstance(prevCache, prevSize)
+		helpers.AppLogger = oldLogger
 		helpers.SetGlobalLogLevel(oldLevel)
 	})
 	if final != "" {

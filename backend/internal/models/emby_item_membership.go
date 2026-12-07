@@ -19,11 +19,15 @@ type EmbyItemMembership struct {
 	ServerID        string          `json:"server_id" gorm:"uniqueIndex:idx_emby_membership_item,priority:1;index:idx_emby_membership_part,priority:1;index:idx_emby_membership_season,priority:1;index:idx_emby_membership_series,priority:1"`
 	ItemID          string          `json:"item_id" gorm:"uniqueIndex:idx_emby_membership_item,priority:2"`
 	ServerConfigKey string          `json:"server_config_key" gorm:"index:idx_emby_membership_part,priority:2;index:idx_emby_membership_season,priority:2;index:idx_emby_membership_series,priority:2"`
-	SnapshotID      uint            `json:"snapshot_id"`
+	SnapshotID      uint            `json:"snapshot_id" gorm:"column:evidence_id;index"`
 	ItemType        string          `json:"item_type"`
 	PartOfItemID    string          `json:"part_of_item_id" gorm:"index:idx_emby_membership_part,priority:3"`
 	SeasonID        string          `json:"season_id" gorm:"index:idx_emby_membership_season,priority:3"`
 	SeriesID        string          `json:"series_id" gorm:"index:idx_emby_membership_series,priority:3"`
+}
+
+func (*EmbyItemMembership) TableName() string {
+	return "media_server_item_memberships"
 }
 
 func makeEmbyItemMembership(state EmbyItemState, evidence EmbyItemEvidence) (EmbyItemMembership, error) {
@@ -67,7 +71,7 @@ func saveEmbyItemMembershipTx(tx *gorm.DB, state EmbyItemState, evidence EmbyIte
 	return tx.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "media_server_type"}, {Name: "server_id"}, {Name: "item_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"server_config_key", "snapshot_id", "item_type", "part_of_item_id", "season_id", "series_id", "updated_at",
+			"server_config_key", "evidence_id", "item_type", "part_of_item_id", "season_id", "series_id", "updated_at",
 		}),
 	}).Create(&row).Error
 }
@@ -88,7 +92,7 @@ func RebuildEmbyItemMembership(conn *gorm.DB) error {
 		var afterID uint
 		for {
 			var states []EmbyItemState
-			if err := tx.Where("id > ? AND snapshot_id <> 0", afterID).Order("id").Limit(embyObservationBatchSize).Find(&states).Error; err != nil {
+			if err := tx.Where("id > ? AND evidence_id <> 0", afterID).Order("id").Limit(embyObservationBatchSize).Find(&states).Error; err != nil {
 				return err
 			}
 			if len(states) == 0 {
@@ -123,8 +127,8 @@ func RebuildEmbyItemMembership(conn *gorm.DB) error {
 }
 
 func embyItemMembershipQuery(tx *gorm.DB, kind MediaServerType, serverID, serverConfigKey string) *gorm.DB {
-	return tx.Model(&EmbyItemMembership{}).Table("emby_item_memberships AS m").
-		Joins("JOIN emby_item_states AS s ON s.media_server_type = m.media_server_type AND s.server_id = m.server_id AND s.item_id = m.item_id AND s.snapshot_id = m.snapshot_id").
+	return tx.Model(&EmbyItemMembership{}).Table("media_server_item_memberships AS m").
+		Joins("JOIN media_server_item_states AS s ON s.media_server_type = m.media_server_type AND s.server_id = m.server_id AND s.item_id = m.item_id AND s.evidence_id = m.evidence_id").
 		Where("m.media_server_type = ? AND m.server_id = ? AND m.server_config_key = ?", kind, serverID, serverConfigKey)
 }
 
@@ -178,8 +182,8 @@ func loadEmbyScopeEvidenceTx(tx *gorm.DB, kind MediaServerType, serverID, server
 	var evidence []EmbyItemEvidence
 	for batch := range slices.Chunk(ids, embyObservationBatchSize) {
 		var rows []EmbyItemEvidence
-		if err := tx.Table("emby_item_evidences AS e").Select("e.*").
-			Joins("JOIN emby_item_states AS s ON s.media_server_type = e.media_server_type AND s.snapshot_id = e.id AND s.server_id = e.server_id AND s.item_id = e.item_id").
+		if err := tx.Table("media_server_item_evidences AS e").Select("e.*").
+			Joins("JOIN media_server_item_states AS s ON s.media_server_type = e.media_server_type AND s.evidence_id = e.id AND s.server_id = e.server_id AND s.item_id = e.item_id").
 			Where("s.media_server_type = ? AND s.server_id = ? AND s.item_id IN ? AND e.server_config_key = ?", kind, serverID, batch, serverConfigKey).
 			Order("e.id").Find(&rows).Error; err != nil {
 			return nil, err

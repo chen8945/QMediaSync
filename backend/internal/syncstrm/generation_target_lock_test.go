@@ -94,7 +94,7 @@ func TestProcessStrmFileReleasesTargetBeforeEmby(t *testing.T) {
 				var calls atomic.Int32
 				errEmby := errors.New("Emby unavailable")
 				if err := db.Db.Callback().Query().Before("gorm:query").Register("test:slow_emby", func(tx *gorm.DB) {
-					if tx.Statement.Table != "emby_media_sync_files" {
+					if tx.Statement.Table != "media_server_item_sync_files" {
 						return
 					}
 					if calls.Add(1) == 1 {
@@ -332,7 +332,7 @@ func TestGenerateRunsResolveStrmOwnerOutsideTargetLock(t *testing.T) {
 			RemotePath:   "/remote-other",
 			LocalPath:    t.TempDir(),
 			CustomConfig: true,
-			SettingStrm:  sp.SettingStrm,
+			SyncPathStrm: sp.SyncPathStrm,
 		}
 		if err := db.Db.Create(sp2).Error; err != nil {
 			t.Fatal(err)
@@ -430,8 +430,8 @@ func TestGenerateRechecksOwnerWhen115ConflictDisappearsBeforeLock(t *testing.T) 
 		SourceType:    models.SourceType115,
 		FileId:        "older-conflict",
 		ParentId:      "parent",
-		PickCode:      "older-pick",
-		Path:          "/remote",
+		V115PickCode:  "older-pick",
+		RemoteDirPath: "/remote",
 		FileName:      "movie.mkv",
 		LocalFilePath: targetPath,
 		IsVideo:       true,

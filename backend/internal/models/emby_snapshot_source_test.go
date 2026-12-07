@@ -151,7 +151,7 @@ func TestEmbySnapshotSourceAccountScopesCandidates(t *testing.T) {
 }
 
 func TestEmbyConfigMappingIdentityAndLegacySourceCompatibility(t *testing.T) {
-	config := &EmbyConfig{MediaServerType: MediaServerEmby, Enabled: true, EmbyUrl: "https://emby.test", EmbyApiKey: "key", SyncEnabled: 1, SyncAllLibraries: 1}
+	config := &MediaServerConfig{MediaServerType: MediaServerEmby, Enabled: true, ServerURL: "https://emby.test", APIKey: "key", SyncEnabled: true, SyncAllLibraries: true}
 	legacy := embyDigest([]any{EmbyServerConfigIdentity(config), 1, 1, ""})
 	if EmbyConfigIdentity(config) != legacy {
 		t.Fatal("empty mapping changed legacy identity")
@@ -200,7 +200,7 @@ func TestEmbySourceLookupIdentityRejectsAmbiguousRoutes(t *testing.T) {
 func TestEmbySnapshotPreservesAllSourceBindingsAndUnknownSources(t *testing.T) {
 	_, token, file := setupEmbySnapshotModelTest(t)
 	second := file
-	second.ID, second.FileId, second.PickCode, second.FileName = 0, "f2", "p2", "movie2.mkv"
+	second.ID, second.FileId, second.V115PickCode, second.FileName = 0, "f2", "p2", "movie2.mkv"
 	if err := db.Db.Create(&second).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestEmbySnapshotOpenListSignatureChangesReuseLocalBinding(t *testing.T) {
 	if err := db.Db.Model(&SyncPath{}).Where("id = ?", file.SyncPathId).Update("source_type", SourceTypeOpenList).Error; err != nil {
 		t.Fatal(err)
 	}
-	file.SourceType, file.FileId, file.OpenlistObjectId, file.PickCode = SourceTypeOpenList, "/movies/movie.mkv", "object-1", "https://openlist.test/d/movies/movie.mkv?sign=old"
+	file.SourceType, file.FileId, file.RemoteObjectId, file.V115PickCode = SourceTypeOpenList, "/movies/movie.mkv", "object-1", ""
 	if err := db.Db.Save(&file).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestEmbySnapshotDifferentPrefixAutomaticallyUsesKnownFile(t *testing.T) {
 		files[0].Reference.AutoSyncPathID != file.SyncPathId {
 		t.Fatalf("known STRM did not establish its path correspondence: %+v", files)
 	}
-	if err := ValidateEmbySTRMReference(context.Background(), &EmbyConfig{}, files[0].Reference); err != nil {
+	if err := ValidateEmbySTRMReference(context.Background(), &MediaServerConfig{}, files[0].Reference); err != nil {
 		t.Fatalf("automatic reference rejected: %v", err)
 	}
 }

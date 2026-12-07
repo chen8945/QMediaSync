@@ -633,8 +633,8 @@ func (t *tvShowScrapeImpl) UpdateNewPathIdToAllEpisode(mediaFile *models.ScrapeM
 func (t *tvShowScrapeImpl) ScrapeFailedAllEdpisode(mediaFile *models.ScrapeMediaFile, failedReason string) error {
 	// 将所有集标记为失败
 	err := db.Db.Table("scrape_media_files").Where("scrape_path_id = ? AND tvshow_path = ? AND batch_no = ?", mediaFile.ScrapePathId, mediaFile.TvshowPath, mediaFile.BatchNo).Updates(map[string]any{
-		"status":        models.ScrapeMediaStatusScrapeFailed,
-		"failed_reason": failedReason,
+		"status":         models.ScrapeMediaStatusScrapeFailed,
+		"failure_reason": failedReason,
 	}).Error
 	if err != nil {
 		helpers.AppLogger.Errorf("批量更新电视剧 %s 的所有集为刮削失败状态失败，失败原因：%v", mediaFile.Name, err)
@@ -647,8 +647,8 @@ func (t *tvShowScrapeImpl) ScrapeFailedAllEdpisode(mediaFile *models.ScrapeMedia
 func (t *tvShowScrapeImpl) RenamedFailedAllEdpisode(mediaFile *models.ScrapeMediaFile, failedReason string) error {
 	// 将所有集标记为失败
 	err := db.Db.Table("scrape_media_files").Where("scrape_path_id = ? AND tvshow_path = ? AND batch_no = ?", mediaFile.ScrapePathId, mediaFile.TvshowPath, mediaFile.BatchNo).Updates(map[string]any{
-		"status":        models.ScrapeMediaStatusRenameFailed,
-		"failed_reason": failedReason,
+		"status":         models.ScrapeMediaStatusRenameFailed,
+		"failure_reason": failedReason,
 	}).Error
 	if err != nil {
 		helpers.AppLogger.Errorf("批量更新电视剧 %s 的所有集为整理失败状态失败，失败原因：%v", mediaFile.Name, err)

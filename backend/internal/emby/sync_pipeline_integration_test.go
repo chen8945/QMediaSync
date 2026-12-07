@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -93,7 +93,7 @@ func testEmbySnapshotPipelineDeletionDuringParallelPreparation(t *testing.T, set
 			}))
 			t.Cleanup(server.Close)
 			t.Cleanup(unblock)
-			config := models.EmbyConfig{MediaServerType: models.MediaServerEmby, EmbyUrl: server.URL, EmbyApiKey: "fixture", SyncEnabled: 1, Enabled: true, SyncAllLibraries: 1, LastSavedCursorAt: 100, LastFullSyncAt: 50}
+			config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: server.URL, APIKey: "fixture", SyncEnabled: true, Enabled: true, SyncAllLibraries: true, LastSavedCursorAt: 100, LastFullSyncAt: 50}
 			if err := conn.Create(&config).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -132,7 +132,7 @@ func testEmbySnapshotPipelineDeletionDuringParallelPreparation(t *testing.T, set
 			if maximum.Load() != 2 || active.Load() != 0 || IsEmbySyncRunning() {
 				t.Fatalf("并发准备或运行状态未结束：maximum=%d active=%d", maximum.Load(), active.Load())
 			}
-			var fresh models.EmbyConfig
+			var fresh models.MediaServerConfig
 			if err := conn.First(&fresh).Error; err != nil {
 				t.Fatal(err)
 			}

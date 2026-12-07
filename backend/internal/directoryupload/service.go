@@ -190,9 +190,10 @@ func (service *Service) trackCandidatePath(ctx context.Context, rule *models.Dir
 	if rule == nil {
 		return false, errors.New("目录监控规则为空")
 	}
-	syncPath := models.GetSyncPathById(rule.SyncPathId)
+	syncPathID := rule.SyncPathIDValue()
+	syncPath := models.GetSyncPathById(syncPathID)
 	if syncPath == nil {
-		return false, fmt.Errorf("同步目录不存在：%d", rule.SyncPathId)
+		return false, fmt.Errorf("同步目录不存在：%d", syncPathID)
 	}
 	info, err := statFileWithinMonitor(rule.MonitorPath, path)
 	if err != nil {
@@ -576,9 +577,10 @@ func (service *Service) validateScanRoot(ctx context.Context, rule *models.Direc
 	if rule == nil {
 		return nil, "", "", errors.New("目录监控规则为空")
 	}
-	syncPath := models.GetSyncPathById(rule.SyncPathId)
+	syncPathID := rule.SyncPathIDValue()
+	syncPath := models.GetSyncPathById(syncPathID)
 	if syncPath == nil {
-		return nil, "", "", fmt.Errorf("同步目录不存在：%d", rule.SyncPathId)
+		return nil, "", "", fmt.Errorf("同步目录不存在：%d", syncPathID)
 	}
 	if strings.TrimSpace(rule.MonitorPath) == "" {
 		return nil, "", "", errors.New("监控目录不能为空")
@@ -630,9 +632,10 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 	if info.IsDir() {
 		return nil
 	}
-	syncPath := models.GetSyncPathById(rule.SyncPathId)
+	syncPathID := rule.SyncPathIDValue()
+	syncPath := models.GetSyncPathById(syncPathID)
 	if syncPath == nil {
-		return fmt.Errorf("%w：同步目录不存在：%d", errStableFileNoRetry, rule.SyncPathId)
+		return fmt.Errorf("%w：同步目录不存在：%d", errStableFileNoRetry, syncPathID)
 	}
 	if !shouldUploadByRule(rule, syncPath, info.Name()) {
 		return nil
@@ -664,23 +667,28 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 	}
 	fileName := info.Name()
 	remoteFilePath := cleanRemoteFilePath(rule.RemoteRootPath, rel)
+	var ruleIDPtr *uint
+	if rule.ID > 0 {
+		ruleIDPtr = models.UintPtr(rule.ID)
+	}
 	task := &models.DbUploadTask{
-		Source:              models.UploadSourceDirectoryMonitor,
-		AccountId:           rule.AccountId,
-		SyncPathId:          rule.SyncPathId,
-		SourceType:          models.SourceType115,
-		LocalFullPath:       filePath,
-		RelativePath:        filepath.ToSlash(rel),
-		SourceFingerprint:   sourceState.sourceFingerprint,
-		RemoteFullPath:      remoteFilePath,
-		RemotePathId:        remoteDir.ID,
-		FileName:            fileName,
-		Status:              models.UploadStatusPending,
-		FileSize:            sourceState.fileSize,
-		LocalMtime:          info.ModTime().Unix(),
-		LocalMtimeNs:        sourceState.mtimeNs,
-		UploadResult:        models.UploadResultUnknown,
-		SourceCleanupStatus: cleanupInitialStatus(rule),
+		Source:                models.UploadSourceDirectoryMonitor,
+		AccountId:             rule.AccountId,
+		SyncPathId:            syncPathID,
+		DirectoryUploadRuleId: ruleIDPtr,
+		SourceType:            models.SourceType115,
+		LocalFullPath:         filePath,
+		RelativePath:          filepath.ToSlash(rel),
+		SourceFingerprint:     sourceState.sourceFingerprint,
+		RemoteFullPath:        remoteFilePath,
+		RemotePathId:          remoteDir.ID,
+		FileName:              fileName,
+		Status:                models.UploadStatusPending,
+		FileSize:              sourceState.fileSize,
+		LocalMtime:            info.ModTime().Unix(),
+		LocalMtimeNs:          sourceState.mtimeNs,
+		UploadResult:          models.UploadResultUnknown,
+		SourceCleanupStatus:   cleanupInitialStatus(rule),
 	}
 
 	remoteFile, err := remoteClient.FindFile(ctx, remoteDir.ID, fileName)
@@ -975,10 +983,10 @@ func (service *Service) cancelSupersededFailedUploadTaskWithDB(tx *gorm.DB, oldU
 	result := tx.Model(&models.DbUploadTask{}).
 		Where("id = ? AND source = ? AND status = ?", oldUploadTaskID, models.UploadSourceDirectoryMonitor, models.UploadStatusFailed).
 		Updates(map[string]any{
-			"status":     models.UploadStatusCancelled,
-			"error":      fmt.Sprintf("已被新的目录监控上传任务 %d 替代", newUploadTaskID),
-			"end_time":   now,
-			"updated_at": now,
+			"status":        models.UploadStatusCancelled,
+			"error_message": fmt.Sprintf("已被新的目录监控上传任务 %d 替代", newUploadTaskID),
+			"ended_at":      now,
+			"updated_at":    now,
 		})
 	return result.Error
 }
@@ -1032,7 +1040,7 @@ func (service *Service) newDirectoryUploadProcessedRecord(rule *models.Directory
 	now := service.now().Unix()
 	return &models.DirectoryUploadProcessedFile{
 		RuleId:            rule.ID,
-		SyncPathId:        rule.SyncPathId,
+		SyncPathId:        rule.SyncPathIDValue(),
 		AccountId:         rule.AccountId,
 		ScopeHash:         state.scopeHash,
 		SourceKey:         state.sourceKey,

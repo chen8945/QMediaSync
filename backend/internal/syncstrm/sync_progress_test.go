@@ -12,10 +12,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/realtime"
@@ -93,7 +93,7 @@ func TestPublishProgressHasOnePublisher(t *testing.T) {
 func TestPublishProgressPersistsZeroCounts(t *testing.T) {
 	s := newProgressTestSync(t)
 	if err := db.Db.Model(&models.Sync{}).Where("id = ?", s.Sync.ID).Updates(map[string]any{
-		"total": 8, "new_strm": 3, "new_meta": 2, "new_upload": 1,
+		"total_files": 8, "new_strm_count": 3, "new_meta_count": 2, "new_upload_count": 1,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +383,7 @@ func TestCompleteSyncRejectsRequiredWriteFailure(t *testing.T) {
 			} else if err := db.Db.Callback().Update().Before("gorm:begin_transaction").Register("fail_required_write", func(tx *gorm.DB) {
 				row, ok := tx.Statement.Dest.(*models.Sync)
 				if ok && ((failing == "status" && row.Status == models.SyncStatusCompleted) ||
-					(failing == "progress" && len(tx.Statement.Selects) > 0 && tx.Statement.Selects[0] == "total")) {
+					(failing == "progress" && len(tx.Statement.Selects) > 0 && tx.Statement.Selects[0] == "total_files")) {
 					tx.AddError(wantErr)
 				}
 			}); err != nil {
@@ -497,7 +497,7 @@ func TestStartReturnsRequiredProgressAndStatusErrors(t *testing.T) {
 					}
 					if (failing == "start" && row.Status == models.SyncStatusInProgress) ||
 						(failing == "complete" && row.Status == models.SyncStatusCompleted) ||
-						(failing == "progress" && len(tx.Statement.Selects) > 0 && tx.Statement.Selects[0] == "total") {
+						(failing == "progress" && len(tx.Statement.Selects) > 0 && tx.Statement.Selects[0] == "total_files") {
 						tx.AddError(wantErr)
 					}
 				}); err != nil {

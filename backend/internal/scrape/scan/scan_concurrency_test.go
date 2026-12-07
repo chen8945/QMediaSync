@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/baidupan"
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/openlist"
@@ -115,7 +115,7 @@ func TestLocalScanUnreadableSubdirDoesNotHangWaitGroup(t *testing.T) {
 
 func TestLocalScanCancelWithNonEmptyPathBufferDoesNotDeadlock(t *testing.T) {
 	setupScanTestEnv(t)
-	if err := db.Db.Model(&models.Settings{}).Where("1 = 1").Update("file_detail_threads", 1).Error; err != nil {
+	if err := db.Db.Model(&models.Settings{}).Where("1 = 1").Update("v115_api_qps", 1).Error; err != nil {
 		t.Fatal(err)
 	}
 	models.LoadSettings()

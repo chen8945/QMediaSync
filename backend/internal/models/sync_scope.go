@@ -143,11 +143,11 @@ func readSyncPathScopes(ctx context.Context, handle *gorm.DB, id uint, allFiles 
 	sp.ScopeLocalRoot = localRoot
 	for _, file := range files {
 		old := syncscope.Scope{SourceType: string(file.SourceType), AccountID: file.AccountId}
-		if file.SourceType == "" || file.Path == "" || file.LocalFilePath == "" {
+		if file.SourceType == "" || file.RemoteDirPath == "" || file.LocalFilePath == "" {
 			return &sp, []syncscope.Scope{rootScope, {Global: true}}, nil
 		}
-		if file.SourceType != sp.SourceType || file.AccountId != sp.AccountId || !remotePathWithin(sp.RemotePath, file.Path) {
-			old.RemotePath = file.Path
+		if file.SourceType != sp.SourceType || file.AccountId != sp.AccountId || !remotePathWithin(sp.RemotePath, file.RemoteDirPath) {
+			old.RemotePath = file.RemoteDirPath
 		}
 		localFile, err := syncscope.ResolveLocalPath(file.LocalFilePath)
 		if err != nil {

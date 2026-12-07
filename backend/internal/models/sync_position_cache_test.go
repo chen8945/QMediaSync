@@ -25,7 +25,7 @@ func TestSyncPositionCacheColdHotAndContentUpdate(t *testing.T) {
 }
 
 func TestSameSyncFilePosition(t *testing.T) {
-	base := SyncFile{SyncPathId: 1, SourceType: SourceType115, AccountId: 2, Path: "/remote", LocalFilePath: "F:/STRM/Show/E01.strm"}
+	base := SyncFile{SyncPathId: 1, SourceType: SourceType115, AccountId: 2, RemoteDirPath: "/remote", LocalFilePath: "F:/STRM/Show/E01.strm"}
 	for _, tt := range []struct {
 		name        string
 		change      func(*SyncFile)
@@ -33,7 +33,7 @@ func TestSameSyncFilePosition(t *testing.T) {
 		sameWindows bool
 	}{
 		{"same", func(*SyncFile) {}, true, true},
-		{"content", func(f *SyncFile) { f.MTime++; f.FileSize++; f.Sha1 = "new" }, true, true},
+		{"content", func(f *SyncFile) { f.ModifiedAt++; f.FileSize++; f.ContentSHA1 = "new" }, true, true},
 		{"native", func(f *SyncFile) { f.LocalFilePath = `F:\STRM\Show\E01.strm` }, false, true},
 		{"repeated", func(f *SyncFile) { f.LocalFilePath = `F:\\STRM/\Show//E01.strm` }, false, true},
 		{"move", func(f *SyncFile) { f.LocalFilePath = "F:/STRM/Other/E01.strm" }, false, false},
@@ -45,7 +45,7 @@ func TestSameSyncFilePosition(t *testing.T) {
 		{"root", func(f *SyncFile) { f.SyncPathId++ }, false, false},
 		{"source", func(f *SyncFile) { f.SourceType = SourceTypeBaiduPan }, false, false},
 		{"account", func(f *SyncFile) { f.AccountId++ }, false, false},
-		{"remote", func(f *SyncFile) { f.Path = "/elsewhere" }, false, false},
+		{"remote", func(f *SyncFile) { f.RemoteDirPath = "/elsewhere" }, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			next := base
@@ -71,7 +71,7 @@ func TestSyncPositionCacheReusesSeparatorOnlySave(t *testing.T) {
 	sp := setupSyncScopeTest(t)
 	outside := t.TempDir()
 	file := SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId,
-		Path: sp.RemotePath, LocalFilePath: filepath.Join(outside, "episode.strm")}
+		RemoteDirPath: sp.RemotePath, LocalFilePath: filepath.Join(outside, "episode.strm")}
 	if err := db.Db.Create(&file).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestSyncPositionCacheReusesSeparatorOnlySave(t *testing.T) {
 }
 
 func testSyncPositionCacheColdHot(t *testing.T, sp *SyncPath) {
-	file := &SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId, Path: sp.RemotePath, LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "movie.strm")}
+	file := &SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId, RemoteDirPath: sp.RemotePath, LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "movie.strm")}
 	if err := SaveSyncFilePosition(db.Db, file); err != nil {
 		t.Fatal(err)
 	}
@@ -136,9 +136,9 @@ func testSyncPositionCacheColdHot(t *testing.T, sp *SyncPath) {
 	if queries != 1 {
 		t.Fatalf("hot queries=%d", queries)
 	}
-	file.MTime++
+	file.ModifiedAt++
 	file.FileSize++
-	file.Sha1 = "changed"
+	file.ContentSHA1 = "changed"
 	if err := SaveSyncFilePosition(db.Db, file); err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestSyncPositionCacheRevalidatesSymlinkAcrossRounds(t *testing.T) {
 	if err := os.Mkdir(link, 0755); err != nil {
 		t.Fatal(err)
 	}
-	file := &SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId, Path: sp.RemotePath, LocalFilePath: filepath.Join(link, "file.strm")}
+	file := &SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId, RemoteDirPath: sp.RemotePath, LocalFilePath: filepath.Join(link, "file.strm")}
 	if err := SaveSyncFilePosition(db.Db, file); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestSyncPositionCachePostgres(t *testing.T) {
 
 func TestSyncPositionCacheResetPartialFailure(t *testing.T) {
 	sp := setupSyncScopeTest(t)
-	file := &SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId, Path: "/old", LocalFilePath: filepath.Join(t.TempDir(), "old.strm")}
+	file := &SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId, RemoteDirPath: "/old", LocalFilePath: filepath.Join(t.TempDir(), "old.strm")}
 	if err := SaveSyncFilePosition(db.Db, file); err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func TestSaveSyncFilePositionLocalPathFormat(t *testing.T) {
 		t.Run("insert/"+tt.name, func(t *testing.T) {
 			sp := setupSyncScopeTest(t)
 			file := &SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId,
-				FileId: "video", FileName: "E01.mkv", Path: sp.RemotePath, LocalFilePath: tt.path, Uploaded: true}
+				FileId: "video", FileName: "E01.mkv", RemoteDirPath: sp.RemotePath, LocalFilePath: tt.path, Uploaded: true}
 			if err := SaveSyncFilePosition(db.Db, file); err != nil {
 				t.Fatal(err)
 			}
@@ -390,13 +390,13 @@ func TestSaveSyncFilePositionLocalPathFormat(t *testing.T) {
 		t.Run("update/"+tt.name, func(t *testing.T) {
 			sp := setupSyncScopeTest(t)
 			old := SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId,
-				FileId: "video", FileName: "E01.mkv", Path: sp.RemotePath, LocalFilePath: tt.previous, Uploaded: true}
+				FileId: "video", FileName: "E01.mkv", RemoteDirPath: sp.RemotePath, LocalFilePath: tt.previous, Uploaded: true}
 			if err := db.Db.Create(&old).Error; err != nil {
 				t.Fatal(err)
 			}
 			frozen := EmbyFrozenFile{SyncFileID: old.ID, FileCreatedAt: old.CreatedAt, SyncPathID: old.SyncPathId,
 				SourceType: old.SourceType, AccountID: old.AccountId, FileID: old.FileId, FileName: old.FileName,
-				Path: old.Path, LocalFilePath: old.LocalFilePath}
+				Path: old.RemoteDirPath, LocalFilePath: old.LocalFilePath}
 			if _, err := readSyncLogicalPositions(t.Context(), db.Db, sp.ID, true, "", ""); err != nil {
 				t.Fatal(err)
 			}
@@ -456,7 +456,7 @@ func TestSyncPositionCachePathMutationIsolatesOtherPaths(t *testing.T) {
 			SyncPathId:    sp.ID,
 			SourceType:    sp.SourceType,
 			AccountId:     sp.AccountId,
-			Path:          sp.RemotePath,
+			RemoteDirPath: sp.RemotePath,
 			LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "movie.strm"),
 		}
 		if err := SaveSyncFilePosition(db.Db, file); err != nil {

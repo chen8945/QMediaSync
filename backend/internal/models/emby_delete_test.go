@@ -63,7 +63,7 @@ func setupEmbyDeleteTest(t *testing.T) (EmbyDeletionPlan, *embyDeleteTestProvide
 	previous := db.Db
 	t.Cleanup(func() { db.Db = previous })
 	config, token, file := setupEmbySnapshotModelTest(t)
-	if err := db.Db.Model(config).Update("enable_delete_netdisk", 1).Error; err != nil {
+	if err := db.Db.Model(config).Update("delete_netdisk_enabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := ApplyEmbySnapshots(token, []EmbyItemSnapshot{snapshotForFile(file)}); err != nil {
@@ -95,7 +95,7 @@ func TestEmbyLegacyDeletionReferenceRejectsNewExplicitMapping(t *testing.T) {
 	plan, provider := setupEmbyDeleteTest(t)
 	root := plan.Targets[0].File.LocalRoot
 	mappings := []EmbyPathMapping{{EmbyRoot: root, LocalRoot: t.TempDir()}}
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("path_mappings_json", embyJSON(mappings)).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("path_mappings_json", embyJSON(mappings)).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := validateEmbyDeletionTarget(t.Context(), plan, plan.Targets[0]); !errors.Is(err, ErrEmbySnapshotStale) {
@@ -127,7 +127,9 @@ func TestEmbyDeletionAuthorizationAndResultBoundaries(t *testing.T) {
 			return p
 		}, want: EmbyDeletionUnresolved},
 		{name: "disabled during provider read", verify: allowEmbyDeleteTest, change: func(p EmbyDeletionPlan, r *embyDeleteTestProvider) EmbyDeletionPlan {
-			r.beforeDelete = func() { db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("enable_delete_netdisk", 0) }
+			r.beforeDelete = func() {
+				db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("delete_netdisk_enabled", false)
+			}
 			return p
 		}, want: EmbyDeletionFailed},
 		{name: "provider false", verify: allowEmbyDeleteTest, change: func(p EmbyDeletionPlan, r *embyDeleteTestProvider) EmbyDeletionPlan { r.deleteFalse = true; return p }, want: EmbyDeletionFailed, calls: 1},
@@ -177,19 +179,19 @@ func TestEmbyDeletionRejectsReassignedOrReplacedIdentity(t *testing.T) {
 		change func(*testing.T, EmbyDeletionPlan)
 	}{
 		{name: "file ID reused", change: func(t *testing.T, p EmbyDeletionPlan) {
-			db.Db.Model(&SyncFile{}).Where("id = ?", p.Targets[0].File.SyncFileID).Update("sha1", "new-sha")
+			db.Db.Model(&SyncFile{}).Where("id = ?", p.Targets[0].File.SyncFileID).Update("content_sha1", "new-sha")
 		}},
 		{name: "ledger row generation", change: func(t *testing.T, p EmbyDeletionPlan) {
 			db.Db.Model(&SyncFile{}).Where("id = ?", p.Targets[0].File.SyncFileID).Update("created_at", gorm.Expr("created_at + 1"))
 		}},
 		{name: "account reassigned", change: func(t *testing.T, p EmbyDeletionPlan) {
-			db.Db.Model(&Account{}).Where("id = ?", p.Targets[0].File.AccountID).Update("user_id", "new-owner")
+			db.Db.Model(&Account{}).Where("id = ?", p.Targets[0].File.AccountID).Update("provider_user_id", "new-owner")
 		}},
 		{name: "remote root reassigned", change: func(t *testing.T, p EmbyDeletionPlan) {
 			db.Db.Model(&SyncPath{}).Where("id = ?", p.Targets[0].File.SyncPathID).Update("remote_path", "/new-root")
 		}},
 		{name: "connection changed", change: func(t *testing.T, p EmbyDeletionPlan) {
-			db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", "http://other.invalid")
+			db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", "http://other.invalid")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -207,7 +209,7 @@ func TestEmbyDeletionCannotReplaceFrozenFilesInsideOriginalEvidence(t *testing.T
 	plan, provider := setupEmbyDeleteTest(t)
 	file := plan.Targets[0].File
 	file.SHA1 = "new-object"
-	if err := db.Db.Model(&SyncFile{}).Where("id = ?", file.SyncFileID).Update("sha1", file.SHA1).Error; err != nil {
+	if err := db.Db.Model(&SyncFile{}).Where("id = ?", file.SyncFileID).Update("content_sha1", file.SHA1).Error; err != nil {
 		t.Fatal(err)
 	}
 	provider.files[file.FileID] = embyRemoteFromFrozen(file)
@@ -225,7 +227,7 @@ func TestEmbyDeletionRecoversEvidenceAfterCurrentIndexCleanup(t *testing.T) {
 	if err := db.Db.Where("item_id = ?", "101").Delete(&EmbyMediaItem{}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Where("emby_item_id = ?", 101).Delete(&EmbyMediaSyncFile{}).Error; err != nil {
+	if err := db.Db.Where("item_id = ?", "101").Delete(&EmbyMediaSyncFile{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	var captured EmbyDeletionInput
@@ -256,7 +258,7 @@ func TestEmbyDeletionFinalizeRollsBackAndPreservesNewSnapshot(t *testing.T) {
 		t.Fatalf("delete: %+v", result)
 	}
 	if err := db.Db.Callback().Delete().Before("gorm:delete").Register("test:emby_finalize_failure", func(tx *gorm.DB) {
-		if tx.Statement.Table == "emby_media_items" {
+		if tx.Statement.Table == "media_server_items" {
 			tx.AddError(errors.New("injected failure"))
 		}
 	}); err != nil {
@@ -271,7 +273,7 @@ func TestEmbyDeletionFinalizeRollsBackAndPreservesNewSnapshot(t *testing.T) {
 	if count != 1 {
 		t.Fatal("transaction failure erased retry association")
 	}
-	if err := db.Db.Model(&EmbyItemState{}).Where("item_id = ?", "101").Update("snapshot_id", plan.Input.Owners[0].Evidence.ID+100).Error; err != nil {
+	if err := db.Db.Model(&EmbyItemState{}).Where("item_id = ?", "101").Update("evidence_id", plan.Input.Owners[0].Evidence.ID+100).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := FinalizeEmbyDeletionPlan(t.Context(), plan, []EmbyDeletionResult{result}); err != nil {

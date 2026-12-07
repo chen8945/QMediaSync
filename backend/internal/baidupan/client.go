@@ -22,6 +22,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"qmediasync/internal/cloudkit"
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/validation"
 )
@@ -195,6 +196,17 @@ var (
 
 var refreshTokenHTTPClient = &http.Client{Timeout: 60 * time.Second}
 
+func currentAuthServer() string {
+	snap := configruntime.Current()
+	if snap.Generation > 0 && strings.TrimSpace(snap.Advanced.AuthServer) != "" {
+		return snap.Advanced.AuthServer
+	}
+	if strings.TrimSpace(helpers.GlobalConfig.AuthServer) != "" {
+		return helpers.GlobalConfig.AuthServer
+	}
+	return snap.Advanced.AuthServer
+}
+
 // RefreshToken 通过授权中转刷新百度网盘访问凭证。
 func RefreshToken(accountId uint, refreshToken string) (*RefreshResponse, error) {
 	return RefreshTokenContext(context.Background(), accountId, refreshToken)
@@ -252,7 +264,7 @@ func RefreshTokenContext(ctx context.Context, accountId uint, refreshToken strin
 		return nil, err
 	}
 	// 构建授权 URL
-	authServerUrl := fmt.Sprintf("%s/baidupan/oauth-url", helpers.GlobalConfig.AuthServer)
+	authServerUrl := fmt.Sprintf("%s/baidupan/oauth-url", strings.TrimRight(strings.TrimSpace(currentAuthServer()), "/"))
 	// 注意：redirect_uri 需要与百度开放平台配置一致
 	oauthUrl := fmt.Sprintf("%s?action=refresh&state=%s", authServerUrl, stateEncoded)
 

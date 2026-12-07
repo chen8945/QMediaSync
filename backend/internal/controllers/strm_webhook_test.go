@@ -1353,7 +1353,7 @@ func TestStrmWebhookClassifiesRequestFailures(t *testing.T) {
 			router, rawKey, syncPath := setupStrmWebhookControllerTest(t)
 			const token, refreshToken, password = "bare-account-credential", "bare-refresh-credential", "bare-account-password"
 			if err := db.Db.Model(&models.Account{}).Where("id = ?", syncPath.AccountId).Updates(map[string]any{
-				"token": token, "refresh_token": refreshToken, "password": password,
+				"access_token": token, "refresh_token": refreshToken, "password": password,
 			}).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -1441,7 +1441,7 @@ func TestStrmWebhookBatchAllRejectedPreservesResults(t *testing.T) {
 			router, rawKey, syncPath := setupStrmWebhookControllerTest(t)
 			const token, refreshToken, password = "bare-batch-account-credential", "bare-batch-refresh-credential", "bare-batch-account-password"
 			if err := db.Db.Model(&models.Account{}).Where("id = ?", syncPath.AccountId).Updates(map[string]any{
-				"token": token, "refresh_token": refreshToken, "password": password,
+				"access_token": token, "refresh_token": refreshToken, "password": password,
 			}).Error; err != nil {
 				t.Fatal(err)
 			}

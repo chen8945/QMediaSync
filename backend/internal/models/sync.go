@@ -72,22 +72,22 @@ type Sync struct {
 	Status            SyncStatus                 `json:"status"`
 	SubStatus         SyncSubStatus              `json:"sub_status"`  // 子状态，记录当前同步的子任务状态
 	FileOffset        int                        `json:"file_offset"` // 文件偏移量，用于继续任务时的定位
-	Total             int                        `json:"total"`
-	FinishAt          int64                      `json:"finish_at"`
-	NewStrm           int                        `json:"new_strm"`
-	NewMeta           int                        `json:"new_meta"`
-	NewUpload         int                        `json:"new_upload" gorm:"default:0"` // 新增上传的文件数量
-	NetFileStartAt    int64                      `json:"net_file_start_at"`           // 开始处理网盘文件时间
-	NetFileFinishAt   int64                      `json:"net_file_finish_at"`          // 处理网盘文件完成时间
-	LocalFileStartAt  int64                      `json:"local_file_start_at"`         // 开始处理本地文件列表时间
-	LocalFileFinishAt int64                      `json:"local_file_finish_at"`        // 处理本地文件列表完成时间
-	LocalPath         string                     `json:"local_path"`                  // 本地同步路径
-	RemotePath        string                     `json:"remote_path"`                 // 远程同步路径
-	BaseCid           string                     `json:"base_cid"`                    // 基础 CID，用于标识同步的根目录
-	FailReason        string                     `json:"fail_reason"`                 // 失败原因
-	IsFullSync        bool                       `json:"is_full_sync"`                // 是否全量同步
-	SyncPath          *SyncPath                  `gorm:"-" json:"-"`                  // 同步路径实例
-	Logger            *helpers.QLogger           `gorm:"-" json:"-"`                  // 日志句柄，不参与数据读写
+	Total             int                        `json:"total" gorm:"column:total_files"`
+	FinishAt          int64                      `json:"finish_at" gorm:"column:finished_at"`
+	NewStrm           int                        `json:"new_strm" gorm:"column:new_strm_count"`
+	NewMeta           int                        `json:"new_meta" gorm:"column:new_meta_count"`
+	NewUpload         int                        `json:"new_upload" gorm:"column:new_upload_count;default:0"`       // 新增上传的文件数量
+	NetFileStartAt    int64                      `json:"net_file_start_at" gorm:"column:remote_scan_started_at"`    // 开始处理网盘文件时间
+	NetFileFinishAt   int64                      `json:"net_file_finish_at" gorm:"column:remote_scan_finished_at"`  // 处理网盘文件完成时间
+	LocalFileStartAt  int64                      `json:"local_file_start_at" gorm:"column:local_diff_started_at"`   // 开始处理本地文件列表时间
+	LocalFileFinishAt int64                      `json:"local_file_finish_at" gorm:"column:local_diff_finished_at"` // 处理本地文件列表完成时间
+	LocalPath         string                     `json:"local_path"`                                                // 本地同步路径
+	RemotePath        string                     `json:"remote_path"`                                               // 远程同步路径
+	BaseCid           string                     `json:"base_cid" gorm:"column:remote_root_id"`                     // 基础根目录 ID，用于标识同步的根目录
+	FailReason        string                     `json:"fail_reason" gorm:"column:failure_reason"`                  // 失败原因
+	IsFullSync        bool                       `json:"is_full_sync"`                                              // 是否全量同步
+	SyncPath          *SyncPath                  `gorm:"-" json:"-"`                                                // 同步路径实例
+	Logger            *helpers.QLogger           `gorm:"-" json:"-"`                                                // 日志句柄，不参与数据读写
 
 	NetFileDurationMs    *int64 `json:"net_file_duration_ms"`
 	LocalFileDurationMs  *int64 `json:"local_file_duration_ms"`
@@ -238,7 +238,7 @@ func (s *Sync) SaveGeneration(ctx context.Context, status SyncStatus, reason str
 	}
 	err = db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&completed).Where("id = ? AND status IN (?, ?)", s.ID, SyncStatusPending, SyncStatusInProgress).
-			Select("status", "fail_reason", "finish_at", "net_file_finish_at", "local_file_finish_at", "net_file_duration_ms", "local_file_duration_ms", "generation_duration_ms", "total_duration_ms", "total", "new_strm", "new_meta", "new_upload", "is_full_sync", "scan_result", "ledger_status", "ledger_finished_at", "ledger_error", "updated_at").Updates(&completed)
+			Select("status", "failure_reason", "finished_at", "remote_scan_finished_at", "local_diff_finished_at", "net_file_duration_ms", "local_file_duration_ms", "generation_duration_ms", "total_duration_ms", "total_files", "new_strm_count", "new_meta_count", "new_upload_count", "is_full_sync", "scan_result", "ledger_status", "ledger_finished_at", "ledger_error", "updated_at").Updates(&completed)
 		if err := syncUpdateError(result); err != nil {
 			return err
 		}
@@ -402,7 +402,7 @@ func (s *Sync) UpdateProgress(ctx context.Context, total, newStrm, newMeta, newU
 		NewUpload: newUpload,
 	}
 	result := db.Db.WithContext(ctx).Model(&progress).Where("id = ?", s.ID).
-		Select("total", "new_strm", "new_meta", "new_upload", "updated_at").Updates(&progress)
+		Select("total_files", "new_strm_count", "new_meta_count", "new_upload_count", "updated_at").Updates(&progress)
 	if err := syncUpdateError(result); err != nil {
 		s.Logger.Errorf("更新同步进度失败：%v", err)
 		return err
@@ -433,7 +433,7 @@ func (s *Sync) UpdateStatus(ctx context.Context, status SyncStatus) error {
 		NewUpload:         s.NewUpload,
 	}
 	result := db.Db.WithContext(ctx).Model(&updated).Where("id = ?", s.ID).
-		Select("status", "fail_reason", "finish_at", "local_file_finish_at", "total", "new_strm", "new_meta", "new_upload", "updated_at").Updates(&updated)
+		Select("status", "failure_reason", "finished_at", "local_diff_finished_at", "total_files", "new_strm_count", "new_meta_count", "new_upload_count", "updated_at").Updates(&updated)
 	if err := syncUpdateError(result); err != nil {
 		s.Logger.Errorf("更新同步状态失败：%v", err)
 		return err
@@ -578,13 +578,20 @@ func DeleteTemporarySyncRecordById(id uint) error {
 }
 
 func deleteSyncRecordById(id uint, requireFinished bool) error {
-	release, err := syncRecordEvents.acquire(context.Background(), id)
+	return deleteSyncRecordByIdWithDB(context.Background(), db.Db, id, requireFinished)
+}
+
+func deleteSyncRecordByIdWithDB(ctx context.Context, conn *gorm.DB, id uint, requireFinished bool) error {
+	if conn == nil {
+		return errors.New("数据库连接为空")
+	}
+	release, err := syncRecordEvents.acquire(ctx, id)
 	if err != nil {
 		return err
 	}
 	defer release()
 	existing := &Sync{}
-	if err := db.Db.First(existing, id).Error; err != nil {
+	if err := conn.WithContext(ctx).First(existing, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("%w：%d", ErrSyncRecordNotFound, id)
 		}
@@ -593,7 +600,7 @@ func deleteSyncRecordById(id uint, requireFinished bool) error {
 	if requireFinished && !canDeleteSyncRecord(existing.Status) {
 		return fmt.Errorf("%w：%s", ErrSyncRecordNotDeletable, syncStatusText(existing.Status))
 	}
-	if err := db.Db.Delete(&Sync{}, id).Error; err != nil {
+	if err := conn.WithContext(ctx).Delete(&Sync{}, id).Error; err != nil {
 		return fmt.Errorf("删除同步记录失败：%w", err)
 	}
 
@@ -604,13 +611,24 @@ func deleteSyncRecordById(id uint, requireFinished bool) error {
 	// 删除相关的日志和同步结果文件
 	removeSyncLogFile(SyncLogFullPath(id))
 	removeSyncLogFile(LegacySyncLogFullPath(id))
-	helpers.AppLogger.Infof("删除同步记录成功：%d", id)
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Debugf("删除同步记录成功：%d", id)
+	}
 	return nil
-
 }
 
 func canDeleteSyncRecord(status SyncStatus) bool {
 	return status.IsTerminal()
+}
+
+func terminalSyncStatuses() []SyncStatus {
+	return []SyncStatus{
+		SyncStatusCompleted,
+		SyncStatusFailed,
+		SyncStatusPartial,
+		SyncStatusIncomplete,
+		SyncStatusCancelled,
+	}
 }
 
 func syncStatusText(status SyncStatus) string {
@@ -622,30 +640,74 @@ func syncStatusText(status SyncStatus) string {
 
 func removeSyncLogFile(path string) {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		helpers.AppLogger.Warnf("删除同步日志文件失败：%s，%v", path, err)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("删除同步日志文件失败：%s，%v", path, err)
+		}
 	}
 }
 
-// 清除过期的同步记录和相关文件，默认保留最近 7 天的记录
-func ClearExpiredSyncRecords(days int) {
-	cutoff := time.Now().AddDate(0, 0, -days).Unix()
-	var expiredSyncs []Sync
-	if err := db.Db.Where("created_at < ?", cutoff).Find(&expiredSyncs).Error; err != nil {
-		helpers.AppLogger.Errorf("查询过期的同步记录失败：%v", err)
-		return
+// ClearExpiredSyncRecordsWithDB 仅清理指定截止时间之前的终态同步记录及对应同步日志，绝不删除待处理或进行中的同步记录。
+func ClearExpiredSyncRecordsWithDB(ctx context.Context, conn *gorm.DB, cutoff int64) (int64, error) {
+	if conn == nil {
+		return 0, errors.New("数据库连接为空")
 	}
-	if len(expiredSyncs) == 0 {
-		helpers.AppLogger.Infof("没有找到过期的同步记录")
+	var deleted int64
+	var lastID uint
+	activeLedgerStatuses := []realtime.SyncLedgerStatus{
+		realtime.SyncLedgerPending,
+		realtime.SyncLedgerRunning,
 	}
-	for _, sync := range expiredSyncs {
-		if err := deleteSyncRecordById(sync.ID, false); err != nil {
-			helpers.AppLogger.Errorf("删除过期的同步记录失败：%v", err)
-		} else {
-			helpers.AppLogger.Infof("删除过期的同步记录成功：%d", sync.ID)
+	for {
+		if err := ctx.Err(); err != nil {
+			return deleted, err
+		}
+		var expiredIDs []uint
+		if err := conn.WithContext(ctx).Model(&Sync{}).
+			Where("id > ? AND created_at < ? AND status IN ? AND (ledger_status IS NULL OR ledger_status NOT IN ?)",
+				lastID, cutoff, terminalSyncStatuses(), activeLedgerStatuses).
+			Order("id ASC").
+			Limit(500).
+			Pluck("id", &expiredIDs).Error; err != nil {
+			return deleted, err
+		}
+		if len(expiredIDs) == 0 {
+			break
+		}
+		for _, id := range expiredIDs {
+			lastID = id
+			if err := ctx.Err(); err != nil {
+				return deleted, err
+			}
+			if err := deleteSyncRecordByIdWithDB(ctx, conn, id, true); err != nil {
+				if errors.Is(err, ErrSyncRecordNotFound) || errors.Is(err, ErrSyncRecordNotDeletable) {
+					continue
+				}
+				return deleted, err
+			}
+			deleted++
+		}
+		if len(expiredIDs) < 500 {
+			break
 		}
 	}
+	return deleted, nil
+}
+
+// 清除过期的终态同步记录和相关文件，默认保留最近 7 天的记录
+func ClearExpiredSyncRecords(days int) {
+	cutoff := time.Now().AddDate(0, 0, -days).Unix()
+	deleted, err := ClearExpiredSyncRecordsWithDB(context.Background(), db.Db, cutoff)
+	if err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("清理过期的同步记录失败：%v", err)
+		}
+	} else if helpers.AppLogger != nil {
+		helpers.AppLogger.Debugf("清理过期终态同步记录完成：deleted=%d", deleted)
+	}
 	if err := clearOrphanSyncLogs(context.Background()); err != nil {
-		helpers.AppLogger.Warnf("清理孤立同步日志失败：%s", helpers.SafeLogError(err))
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("清理孤立同步日志失败：%s", helpers.SafeLogError(err))
+		}
 	}
 }
 
@@ -694,7 +756,7 @@ func CreateSync(syncPathId uint, sourcePath, sourcePathId, targetPath string) *S
 func GetTodaySuccessfulFullSyncByPathID(ctx context.Context, syncPathID, currentSyncID uint, now time.Time) (*Sync, error) {
 	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	var record Sync
-	err := db.Db.WithContext(ctx).Where("sync_path_id = ? AND id <> ? AND status = ? AND is_full_sync = ? AND finish_at >= ? AND finish_at < ?", syncPathID, currentSyncID, SyncStatusCompleted, true, start.Unix(), start.AddDate(0, 0, 1).Unix()).First(&record).Error
+	err := db.Db.WithContext(ctx).Where("sync_path_id = ? AND id <> ? AND status = ? AND is_full_sync = ? AND finished_at >= ? AND finished_at < ?", syncPathID, currentSyncID, SyncStatusCompleted, true, start.Unix(), start.AddDate(0, 0, 1).Unix()).First(&record).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}

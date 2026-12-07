@@ -222,7 +222,7 @@ func UpdateServerChan(
 	}
 	fields := make(map[string]any)
 	if input.SCKEY != "" {
-		fields["sckey"] = input.SCKEY
+		fields["sc_key"] = input.SCKEY
 	}
 	if input.Endpoint != "" {
 		fields["endpoint"] = input.Endpoint

@@ -8,12 +8,12 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestBuildMinDateLastSaved回退Overlap且不产生负时间(t *testing.T) {
@@ -47,7 +47,7 @@ func TestPerformEmbyIncrementalSync使用MinDateLastSaved并推进游标(t *test
 	SetEmbySyncRunning(false)
 	setupSnapshotTestTables(t)
 
-	if err := db.Db.AutoMigrate(&models.EmbyConfig{}, &models.EmbyLibrary{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyLibrary{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
 
@@ -71,12 +71,14 @@ func TestPerformEmbyIncrementalSync使用MinDateLastSaved并推进游标(t *test
 	}))
 	defer server.Close()
 
-	if err := db.Db.Create(&models.EmbyConfig{MediaServerType: models.MediaServerEmby,
-		EmbyUrl:     server.URL,
-		EmbyApiKey:  "test-key",
-		SyncEnabled: 1, Enabled: true,
+	if err := db.Db.Create(&models.MediaServerConfig{
+		MediaServerType:   models.MediaServerEmby,
+		ServerURL:         server.URL,
+		APIKey:            "test-key",
+		SyncEnabled:       true,
+		Enabled:           true,
 		SyncCron:          "0 * * * *",
-		SyncAllLibraries:  1,
+		SyncAllLibraries:  true,
 		LastSavedCursorAt: 1782698400,
 	}).Error; err != nil {
 		t.Fatalf("创建 EmbyConfig 失败: %v", err)
@@ -103,7 +105,7 @@ func TestPerformEmbyIncrementalSync使用MinDateLastSaved并推进游标(t *test
 	if fresh.LastSavedCursorAt <= 1782698400 {
 		t.Fatalf("LastSavedCursorAt = %d, want greater than 1782698400", fresh.LastSavedCursorAt)
 	}
-	if fresh.LastIncrementalSyncAt == 0 || fresh.LastSyncTime == 0 {
+	if fresh.LastIncrementalSyncAt == 0 || fresh.LastSyncedAt == 0 {
 		t.Fatalf("增量同步完成时间未更新: %+v", fresh)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/helpers"
 )
 
@@ -59,6 +60,123 @@ func TestOAuthProviderRelayBuildAuth(t *testing.T) {
 	}
 	if result.Polling {
 		t.Fatal("内置中转不应标记为轮询授权")
+	}
+}
+
+func TestOAuthProviderRelayPrefersPublishedConfigRuntime(t *testing.T) {
+	oldKey := helpers.OAuthRelayEncryptionKey
+	oldAuthServer := helpers.GlobalConfig.AuthServer
+	oldNewAuthServer := helpers.GlobalConfig.NewAuthServer
+	configruntime.Reset()
+	t.Cleanup(func() {
+		helpers.OAuthRelayEncryptionKey = oldKey
+		helpers.GlobalConfig.AuthServer = oldAuthServer
+		helpers.GlobalConfig.NewAuthServer = oldNewAuthServer
+		configruntime.Reset()
+	})
+
+	helpers.OAuthRelayEncryptionKey = "shared-secret"
+	helpers.GlobalConfig.AuthServer = "https://global-legacy.invalid"
+	helpers.GlobalConfig.NewAuthServer = "https://global-new.invalid"
+
+	snap := configruntime.DefaultAppSettingsSnapshot()
+	snap.Advanced.AuthServer = "https://runtime-legacy.example/"
+	snap.Advanced.NewAuthServer = "https://runtime-new.example/"
+	configruntime.Publish(snap)
+
+	mqProvider, ok := GetOAuthProvider(ProviderMQFamily)
+	if !ok {
+		t.Fatal("未找到 mqfamily provider")
+	}
+	qmsProvider, ok := GetOAuthProvider(ProviderQMediaSync)
+	if !ok {
+		t.Fatal("未找到 qmediasync provider")
+	}
+
+	mqRes, err := mqProvider.BuildAuth(context.Background(), OAuthURLRequest{
+		AccountID:   1,
+		AppID:       BuiltInRelayQ115STRM,
+		RedirectURL: "http://127.0.0.1:1233",
+		Provider:    ProviderMQFamily,
+	})
+	if err != nil {
+		t.Fatalf("生成旧中转授权地址失败: %v", err)
+	}
+	if !strings.HasPrefix(mqRes.AuthURL, "https://runtime-legacy.example/115.php?action=code&state=") {
+		t.Fatalf("已发布快照应覆盖 GlobalConfig.AuthServer，实际 = %s", mqRes.AuthURL)
+	}
+
+	qmsRes, err := qmsProvider.BuildAuth(context.Background(), OAuthURLRequest{
+		AccountID:   2,
+		AppID:       BuiltInRelayQMediaSync,
+		RedirectURL: "http://127.0.0.1:1233",
+		Provider:    ProviderQMediaSync,
+	})
+	if err != nil {
+		t.Fatalf("生成新中转授权地址失败: %v", err)
+	}
+	if !strings.HasPrefix(qmsRes.AuthURL, "https://runtime-new.example/115.php?action=code&state=") {
+		t.Fatalf("已发布快照应覆盖 GlobalConfig.NewAuthServer，实际 = %s", qmsRes.AuthURL)
+	}
+
+	// 已发布快照中地址为空时应回退到 GlobalConfig。
+	blankSnap := configruntime.DefaultAppSettingsSnapshot()
+	blankSnap.Advanced.AuthServer = "   "
+	blankSnap.Advanced.NewAuthServer = ""
+	configruntime.Publish(blankSnap)
+
+	mqFallback, err := mqProvider.BuildAuth(context.Background(), OAuthURLRequest{
+		AccountID:   1,
+		AppID:       BuiltInRelayQ115STRM,
+		RedirectURL: "http://127.0.0.1:1233",
+		Provider:    ProviderMQFamily,
+	})
+	if err != nil {
+		t.Fatalf("空白快照回退旧中转授权地址失败: %v", err)
+	}
+	if !strings.HasPrefix(mqFallback.AuthURL, "https://global-legacy.invalid/115.php?action=code&state=") {
+		t.Fatalf("空白快照应回退到 GlobalConfig.AuthServer，实际 = %s", mqFallback.AuthURL)
+	}
+
+	qmsFallback, err := qmsProvider.BuildAuth(context.Background(), OAuthURLRequest{
+		AccountID:   2,
+		AppID:       BuiltInRelayQMediaSync,
+		RedirectURL: "http://127.0.0.1:1233",
+		Provider:    ProviderQMediaSync,
+	})
+	if err != nil {
+		t.Fatalf("空白快照回退新中转授权地址失败: %v", err)
+	}
+	if !strings.HasPrefix(qmsFallback.AuthURL, "https://global-new.invalid/115.php?action=code&state=") {
+		t.Fatalf("空白快照应回退到 GlobalConfig.NewAuthServer，实际 = %s", qmsFallback.AuthURL)
+	}
+
+	// Generation 归零时应继续沿用 GlobalConfig（兼容未发布快照的单测场景）。
+	configruntime.Reset()
+	mqReset, err := mqProvider.BuildAuth(context.Background(), OAuthURLRequest{
+		AccountID:   1,
+		AppID:       BuiltInRelayQ115STRM,
+		RedirectURL: "http://127.0.0.1:1233",
+		Provider:    ProviderMQFamily,
+	})
+	if err != nil {
+		t.Fatalf("重置快照后生成旧中转授权地址失败: %v", err)
+	}
+	if !strings.HasPrefix(mqReset.AuthURL, "https://global-legacy.invalid/115.php?action=code&state=") {
+		t.Fatalf("Generation==0 时应回退到 GlobalConfig.AuthServer，实际 = %s", mqReset.AuthURL)
+	}
+
+	qmsReset, err := qmsProvider.BuildAuth(context.Background(), OAuthURLRequest{
+		AccountID:   2,
+		AppID:       BuiltInRelayQMediaSync,
+		RedirectURL: "http://127.0.0.1:1233",
+		Provider:    ProviderQMediaSync,
+	})
+	if err != nil {
+		t.Fatalf("重置快照后生成新中转授权地址失败: %v", err)
+	}
+	if !strings.HasPrefix(qmsReset.AuthURL, "https://global-new.invalid/115.php?action=code&state=") {
+		t.Fatalf("Generation==0 时应回退到 GlobalConfig.NewAuthServer，实际 = %s", qmsReset.AuthURL)
 	}
 }
 

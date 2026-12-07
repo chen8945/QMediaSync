@@ -29,7 +29,7 @@ func (s *SyncStrm) prepareSyncExclusions() error {
 				if local == "" {
 					local = s.MakeFullLocalPath(&row)
 				}
-				file := &SyncFileCache{FileName: row.FileName, Path: row.Path, ParentId: row.ParentId, SourceType: row.SourceType}
+				file := &SyncFileCache{FileName: row.FileName, Path: row.RemoteDirPath, ParentId: row.ParentId, SourceType: row.SourceType}
 				if s.isExcludedFile(file) ||
 					local != "" && (s.IsExcludeName(filepath.Base(local)) || s.localSourceExcluded(local)) {
 					s.protectExcludedSyncFile(&row)

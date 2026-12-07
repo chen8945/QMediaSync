@@ -17,12 +17,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -210,21 +210,21 @@ func seedCrossEngineRecords(t *testing.T, conn *gorm.DB) []crossEngineRecord {
 	}
 	when := time.Date(2026, 10, 7, 12, 34, 56, 123456789, time.FixedZone("UTC+8", 8*60*60))
 	records := []crossEngineRecord{
-		{&models.User{}, 41, map[string]any{"singleton_key": uint8(1), "username": "cross-engine-admin", "password": "test-password-hash", "two_factor_enabled": true, "two_factor_secret": string(ciphertext), "two_factor_pending_secret": string(ciphertext)}},
-		{&models.ApiKey{}, 42, map[string]any{"user_id": uint(41), "name": "disabled key", "key_hash": models.HashAPIKey("qms_test_disabled"), "key_prefix": "qms_test", "is_active": false}},
-		{&models.ApiKey{}, 43, map[string]any{"user_id": uint(41), "name": "active key", "key_hash": models.HashAPIKey("qms_test_active"), "key_prefix": "qms_test", "is_active": true}},
+		{&models.User{}, 41, map[string]any{"singleton_key": uint8(1), "username": "cross-engine-admin", "password_hash": "test-password-hash", "two_factor_enabled": true, "two_factor_secret": string(ciphertext), "two_factor_pending_secret": string(ciphertext)}},
+		{&models.ApiKey{}, 42, map[string]any{"user_id": uint(41), "name": "disabled key", "key_hash": models.HashAPIKey("qms_test_disabled"), "key_prefix": "qms_test", "enabled": false}},
+		{&models.ApiKey{}, 43, map[string]any{"user_id": uint(41), "name": "active key", "key_hash": models.HashAPIKey("qms_test_active"), "key_prefix": "qms_test", "enabled": true}},
 		{&models.Sync{}, 51, map[string]any{"status": int(models.SyncStatusCompleted), "ledger_error": nil, "ledger_status": nil, "ledger_finished_at": nil, "scan_result": nil, "updated_at": int64(0)}},
-		{&models.SyncFile{}, uint(9007199254740993), map[string]any{"file_size": int64(math.MaxInt64), "file_id": "90071992547409931234", "openlist_object_id": "remote-object", "openlist_sha1": strings.Repeat("a", 40), "openlist_md5": strings.Repeat("b", 32), "local_file_path": "/媒体/电影.strm"}},
+		{&models.SyncFile{}, uint(9007199254740993), map[string]any{"source_type": string(models.SourceTypeOpenList), "file_size": int64(math.MaxInt64), "file_id": "90071992547409931234", "remote_object_id": "remote-object", "content_sha1": strings.Repeat("a", 40), "content_md5": strings.Repeat("b", 32), "local_file_path": "/媒体/电影.strm"}},
 		{&models.EmbyMediaItem{}, 9010, map[string]any{"item_id": restoredGUID, "item_id_int": int64(0), "path": "/媒体/电影.strm"}},
-		{&models.EmbyMediaSyncFile{}, 9011, map[string]any{"emby_item_id": restoredGUID, "sync_file_id": uint(9007199254740993)}},
-		{&models.EmbyMediaSyncFile{}, 9012, map[string]any{"emby_item_id": nil, "sync_file_id": uint(9007199254740993)}},
-		{&models.DbDownloadTask{}, 61, map[string]any{"status": int(models.DownloadStatusCompleted), "remote_download_url": "https://example.invalid/private", "emby_item_id": "item-1", "local_source_path": "/媒体/source.nfo", "dedup_scope_hash": "scope", "dedup_locator_hash": "locator", "replace_baseline": "baseline", "published_sha256": strings.Repeat("c", 64)}},
+		{&models.EmbyMediaSyncFile{}, 9011, map[string]any{"item_id": restoredGUID, "sync_file_id": uint(9007199254740993)}},
+		{&models.EmbyMediaSyncFile{}, 9012, map[string]any{"item_id": nil, "sync_file_id": uint(9007199254740993)}},
+		{&models.DbDownloadTask{}, 61, map[string]any{"status": int(models.DownloadStatusCompleted), "remote_download_url": "https://example.invalid/private", "media_server_item_id": "item-1", "local_source_path": "/媒体/source.nfo", "dedup_scope_hash": "scope", "dedup_locator_hash": "locator", "replace_baseline": "baseline", "published_sha256": strings.Repeat("c", 64)}},
 		{&models.DbUploadTask{}, 62, map[string]any{"status": int(models.UploadStatusCompleted), "remote_file_id": "uploaded-object", "remote_full_path": "/media/uploaded.mkv", "source_cleanup_error": strings.Repeat("原始错误", 100)}},
 		{&models.UploadSession{}, 63, map[string]any{"upload_task_id": uint(62), "upload_id": "oss-checkpoint", "uploaded_parts": 3}},
-		{&models.Media{}, 81, map[string]any{"actors_json": `[{"name":"演员"}]`, "genres_json": `["剧情"]`, "subtitle_file_json": `[{"path":"/字幕/中文.srt"}]`}},
+		{&models.Media{}, 81, map[string]any{"actors_json": `[{"name":"演员"}]`, "genres_json": `["剧情"]`, "subtitle_files_json": `[{"path":"/字幕/中文.srt"}]`}},
 		{&models.MediaSeason{}, 82, map[string]any{"vote_average": 7.875456789012345}},
-		{&models.NotificationChannel{}, 83, map[string]any{"channel_type": "webhook", "channel_name": "disabled notification", "is_enabled": false, "created_at": when, "updated_at": when}},
-		{&models.Account{}, 91, map[string]any{"name": "long credential account", "token": strings.Repeat("t", 2048), "refresh_token": strings.Repeat("r", 2048), "username": strings.Repeat("用", 100), "token_failed_reason": strings.Repeat("远端错误", 200)}},
+		{&models.NotificationChannel{}, 83, map[string]any{"channel_type": "webhook", "channel_name": "disabled notification", "is_enabled": false, "created_at": when.Unix(), "updated_at": when.Unix()}},
+		{&models.Account{}, 91, map[string]any{"name": "long credential account", "access_token": strings.Repeat("t", 2048), "refresh_token": strings.Repeat("r", 2048), "username": strings.Repeat("用", 100), "token_error": strings.Repeat("远端错误", 200)}},
 	}
 	for _, record := range records {
 		values := make(map[string]any, len(record.values)+1)
@@ -253,7 +253,7 @@ func seedCrossEngineRecords(t *testing.T, conn *gorm.DB) []crossEngineRecord {
 			}
 		}
 	}
-	settings := crossEngineRecord{&models.Settings{}, 1, map[string]any{"video_ext": `["mkv","mp4"]`, "meta_ext": `["nfo"]`, "exclude_name": `["sample"]`, "exclude_name_regex": `["(?i)trailer"]`, "delete_dir": 0, "url_validity_check_enabled": 0}}
+	settings := crossEngineRecord{&models.Settings{}, 1, map[string]any{"video_exts_json": `["mkv","mp4"]`, "meta_exts_json": `["nfo"]`, "exclude_names_json": `["sample"]`, "exclude_name_regexes_json": `["(?i)trailer"]`, "prune_empty_dirs_enabled": 0, "url_validity_check_enabled": 0}}
 	if err := conn.Model(settings.model).Where("id = ?", settings.id).Updates(settings.values).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -358,8 +358,8 @@ func assertCrossEngineSchemaAndCounts(t *testing.T, source, target *gorm.DB, man
 		model any
 		name  string
 	}{
-		{&models.DbDownloadTask{}, "idx_db_download_tasks_active_target"},
-		{&models.DbUploadTask{}, "idx_db_upload_tasks_active_target"},
+		{&models.DbDownloadTask{}, "idx_download_tasks_active_target"},
+		{&models.DbUploadTask{}, "idx_upload_tasks_active_target"},
 		{&models.StrmGenerationTask{}, "idx_strm_generation_tasks_queue"},
 	} {
 		if !target.Migrator().HasIndex(index.model, index.name) {

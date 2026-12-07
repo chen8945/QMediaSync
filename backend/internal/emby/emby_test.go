@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -57,7 +57,7 @@ func TestPerformEmbyFullSyncAdvancesIncrementalCursorWithOverlap(t *testing.T) {
 		case "/emby/Items":
 			cursor := r.URL.Query().Get("MinDateLastSaved")
 			if cursor == "" {
-				var running models.EmbyConfig
+				var running models.MediaServerConfig
 				if err := conn.First(&running).Error; err != nil {
 					t.Error(err)
 					w.WriteHeader(http.StatusInternalServerError)
@@ -72,8 +72,9 @@ func TestPerformEmbyFullSyncAdvancesIncrementalCursorWithOverlap(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	config := models.EmbyConfig{MediaServerType: models.MediaServerEmby,
-		EmbyUrl: server.URL, EmbyApiKey: "fixture", SyncEnabled: 1, Enabled: true,
+	config := models.MediaServerConfig{
+		MediaServerType: models.MediaServerEmby,
+		ServerURL:       server.URL, APIKey: "fixture", SyncEnabled: true, Enabled: true, SyncAllLibraries: true,
 		LastSavedCursorAt: 100, LastIncrementalSyncAt: 50,
 	}
 	if err := conn.Create(&config).Error; err != nil {
@@ -96,7 +97,7 @@ func TestPerformEmbyFullSyncAdvancesIncrementalCursorWithOverlap(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var fresh models.EmbyConfig
+	var fresh models.MediaServerConfig
 	for _, test := range []struct {
 		name      string
 		selection string
@@ -108,7 +109,7 @@ func TestPerformEmbyFullSyncAdvancesIncrementalCursorWithOverlap(t *testing.T) {
 	} {
 		if !t.Run(test.name, func(t *testing.T) {
 			if err := conn.Model(&config).Updates(map[string]any{
-				"sync_all_libraries": 0,
+				"sync_all_libraries": false,
 				"selected_libraries": test.selection,
 			}).Error; err != nil {
 				t.Fatal(err)
@@ -130,7 +131,7 @@ func TestPerformEmbyFullSyncAdvancesIncrementalCursorWithOverlap(t *testing.T) {
 			return
 		}
 	}
-	if err := conn.Model(&config).Update("sync_all_libraries", 1).Error; err != nil {
+	if err := conn.Model(&config).Update("sync_all_libraries", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	seedCursor(t)
@@ -199,11 +200,12 @@ func TestPerformMediaLibrarySyncContextCancelsInFlightHTTP(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 
-			config := models.EmbyConfig{
+			config := models.MediaServerConfig{
 				MediaServerType:   models.MediaServerEmby,
-				EmbyUrl:           server.URL,
-				EmbyApiKey:        "fixture",
-				SyncEnabled:       1,
+				ServerURL:         server.URL,
+				APIKey:            "fixture",
+				SyncEnabled:       true,
+				SyncAllLibraries:  true,
 				Enabled:           true,
 				LastSavedCursorAt: 100,
 				LastFullSyncAt:    50,
@@ -246,7 +248,7 @@ func TestPerformMediaLibrarySyncContextCancelsInFlightHTTP(t *testing.T) {
 				t.Fatal("in-flight HTTP request did not observe cancellation")
 			}
 
-			var fresh models.EmbyConfig
+			var fresh models.MediaServerConfig
 			if err := conn.First(&fresh, config.ID).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -296,7 +298,7 @@ func TestManualMediaLibrarySyncLifecycle(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	config := models.EmbyConfig{MediaServerType: models.MediaServerEmby, EmbyUrl: server.URL, EmbyApiKey: "fixture", SyncEnabled: 1, Enabled: true}
+	config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: server.URL, APIKey: "fixture", SyncEnabled: true, SyncAllLibraries: true, Enabled: true}
 	if err := conn.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}

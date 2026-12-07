@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/baidupan"
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	v115open "qmediasync/internal/v115/openapi"
@@ -435,9 +435,9 @@ func TestRefreshOAuthAccessTokenDropsPendingTokenWhenCredentialsReplaced(t *test
 
 	// 模拟落库失败期间用户重新授权
 	if err := db.Db.Model(&models.Account{}).Where("id = ?", created.ID).Updates(map[string]any{
-		"token":               "reauth-access-token",
-		"refresh_token":       "reauth-refresh-token",
-		"token_expiries_time": time.Now().Unix() + 7200,
+		"access_token":     "reauth-access-token",
+		"refresh_token":    "reauth-refresh-token",
+		"token_expires_at": time.Now().Unix() + 7200,
 	}).Error; err != nil {
 		t.Fatalf("模拟重新授权失败: %v", err)
 	}
@@ -521,9 +521,9 @@ func TestRefreshOAuthAccessTokenDoesNotRetryPersistOnCredentialChange(t *testing
 		// 模拟刷新期间账号被并发重新授权，守卫不再匹配
 		if persistAttempts == 1 {
 			if err := db.Db.Model(&models.Account{}).Where("id = ?", account.ID).Updates(map[string]any{
-				"token":               "reauth-access-token",
-				"refresh_token":       "reauth-refresh-token",
-				"token_expiries_time": time.Now().Unix() + 7200,
+				"access_token":     "reauth-access-token",
+				"refresh_token":    "reauth-refresh-token",
+				"token_expires_at": time.Now().Unix() + 7200,
 			}).Error; err != nil {
 				t.Fatalf("模拟并发重新授权失败: %v", err)
 			}

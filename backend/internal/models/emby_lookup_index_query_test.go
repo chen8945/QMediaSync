@@ -25,30 +25,32 @@ func TestSQLiteEmbyLookupQueryPlans(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := []SyncFile{
-		{BaseModel: BaseModel{ID: 1}, SourceType: SourceType115, AccountId: 7, SyncPathId: 11, Path: "/movies", IsMeta: true},
-		{BaseModel: BaseModel{ID: 2}, SourceType: SourceType115, AccountId: 7, SyncPathId: 12, Path: "/movies", IsMeta: true},
-		{BaseModel: BaseModel{ID: 3}, SourceType: SourceType115, AccountId: 8, SyncPathId: 11, Path: "/movies", IsMeta: true},
-		{BaseModel: BaseModel{ID: 4}, SourceType: SourceTypeBaiduPan, AccountId: 7, SyncPathId: 11, Path: "/movies", IsMeta: true},
-		{BaseModel: BaseModel{ID: 5}, SourceType: SourceType115, AccountId: 7, SyncPathId: 11, Path: "/movies"},
-		{BaseModel: BaseModel{ID: 6}, SourceType: SourceType115, AccountId: 7, SyncPathId: 11, Path: "/movies", IsMeta: true, IsVideo: true},
+		{BaseModel: BaseModel{ID: 1}, SourceType: SourceType115, AccountId: 7, SyncPathId: 11, RemoteDirPath: "/movies", IsMeta: true},
+		{BaseModel: BaseModel{ID: 2}, SourceType: SourceType115, AccountId: 7, SyncPathId: 12, RemoteDirPath: "/movies", IsMeta: true},
+		{BaseModel: BaseModel{ID: 3}, SourceType: SourceType115, AccountId: 8, SyncPathId: 11, RemoteDirPath: "/movies", IsMeta: true},
+		{BaseModel: BaseModel{ID: 4}, SourceType: SourceTypeBaiduPan, AccountId: 7, SyncPathId: 11, RemoteDirPath: "/movies", IsMeta: true},
+		{BaseModel: BaseModel{ID: 5}, SourceType: SourceType115, AccountId: 7, SyncPathId: 11, RemoteDirPath: "/movies"},
+		{BaseModel: BaseModel{ID: 6}, SourceType: SourceType115, AccountId: 7, SyncPathId: 11, RemoteDirPath: "/movies", IsMeta: true, IsVideo: true},
 	}
 	name := strings.Repeat("完整目录名称", 1024)
 	for id := uint(11); id <= 18; id++ {
 		file := SyncFile{BaseModel: BaseModel{ID: id}, SourceType: SourceType115, AccountId: 7, SyncPathId: 11,
-			Path: "/movies", FileName: name, PickCode: "directory-code", FileType: v115open.TypeDir}
+			RemoteDirPath: "/movies", FileName: name, V115PickCode: "directory-code", FileType: v115open.TypeDir}
 		switch id {
 		case 13:
 			file.SyncPathId = 12
 		case 14:
 			file.SourceType = SourceTypeBaiduPan
+			file.V115PickCode = ""
+			file.RemoteObjectId = "directory-code"
 		case 15:
 			file.AccountId = 8
 		case 16:
-			file.Path = "/elsewhere"
+			file.RemoteDirPath = "/elsewhere"
 		case 17:
 			file.FileName += "-suffix"
 		case 18:
-			file.Path = "movies"
+			file.RemoteDirPath = "movies"
 		}
 		files = append(files, file)
 	}
@@ -60,7 +62,7 @@ func TestSQLiteEmbyLookupQueryPlans(t *testing.T) {
 	}
 	for i := range 512 {
 		files = append(files, SyncFile{BaseModel: BaseModel{ID: uint(i + 100)}, SyncPathId: 11,
-			SourceType: SourceType115, AccountId: 7, Path: fmt.Sprintf("/other/%d", i), IsMeta: true})
+			SourceType: SourceType115, AccountId: 7, RemoteDirPath: fmt.Sprintf("/other/%d", i), IsMeta: true})
 		items = append(items, EmbyMediaItem{BaseModel: BaseModel{ID: uint(i + 100)},
 			ItemId: fmt.Sprintf("filler-%d", i), ServerId: "server", PartOfItemID: "unrelated", VersionOfItemID: "unrelated"})
 	}
@@ -78,19 +80,19 @@ func TestSQLiteEmbyLookupQueryPlans(t *testing.T) {
 		key     string
 		ids     []uint
 	}{
-		{"sidecars_across_roots", "SELECT * FROM sync_files WHERE source_type = ? AND account_id = ? AND path IN (?, ?) AND is_meta = ? AND is_video = ? ORDER BY id",
+		{"sidecars_across_roots", "SELECT * FROM sync_files WHERE source_type = ? AND account_id = ? AND remote_dir_path IN (?, ?) AND is_meta = ? AND is_video = ? ORDER BY id",
 			[]any{SourceType115, 7, "/movies", "movies", true, false}, []string{syncFileSidecarLookupIndexName}, "is_video=?", []uint{1, 2}},
-		{"complete_directory_name", "SELECT * FROM sync_files WHERE source_type = ? AND account_id = ? AND sync_path_id = ? AND file_type = ? AND path IN (?, ?) AND file_name = ? ORDER BY id",
+		{"complete_directory_name", "SELECT * FROM sync_files WHERE source_type = ? AND account_id = ? AND sync_path_id = ? AND file_type = ? AND remote_dir_path IN (?, ?) AND file_name = ? ORDER BY id",
 			[]any{SourceType115, 7, 11, v115open.TypeDir, "/movies", "movies", name}, []string{syncFileDirectoryNameIndexName, syncFileNameIndexName}, "file_name=?", []uint{11, 12, 18}},
-		{"baidu_directory_identity", "SELECT * FROM sync_files WHERE source_type = ? AND account_id = ? AND sync_path_id = ? AND file_type = ? AND pick_code = ? ORDER BY id",
-			[]any{SourceTypeBaiduPan, 7, 11, v115open.TypeDir, "directory-code"}, []string{syncFileDirectoryPickCodeIndexName}, "pick_code=?", []uint{14}},
-		{"part_members", "SELECT * FROM emby_media_items WHERE media_server_type = ? AND server_id = ? AND part_of_item_id IN (?) ORDER BY id",
+		{"baidu_directory_identity", "SELECT * FROM sync_files WHERE source_type = ? AND account_id = ? AND sync_path_id = ? AND file_type = ? AND remote_object_id = ? ORDER BY id",
+			[]any{SourceTypeBaiduPan, 7, 11, v115open.TypeDir, "directory-code"}, []string{syncFileDirectoryRemoteObjectIndexName}, "remote_object_id=?", []uint{14}},
+		{"part_members", "SELECT * FROM media_server_items WHERE media_server_type = ? AND server_id = ? AND part_of_item_id IN (?) ORDER BY id",
 			[]any{MediaServerEmby, "server", "parent"}, []string{embyMediaPartLookupIndexName}, "part_of_item_id=?", []uint{1, 2}},
-		{"version_members", "SELECT * FROM emby_media_items WHERE media_server_type = ? AND server_id = ? AND version_of_item_id IN (?) ORDER BY id",
+		{"version_members", "SELECT * FROM media_server_items WHERE media_server_type = ? AND server_id = ? AND version_of_item_id IN (?) ORDER BY id",
 			[]any{MediaServerEmby, "server", "version"}, []string{embyMediaVersionLookupIndexName}, "version_of_item_id=?", []uint{1, 2}},
-		{"multiple_part_members", "SELECT * FROM emby_media_items WHERE media_server_type = ? AND server_id = ? AND part_of_item_id IN (?, ?) ORDER BY id",
+		{"multiple_part_members", "SELECT * FROM media_server_items WHERE media_server_type = ? AND server_id = ? AND part_of_item_id IN (?, ?) ORDER BY id",
 			[]any{MediaServerEmby, "server", "parent", "missing"}, []string{embyMediaPartLookupIndexName, "idx_emby_server_id"}, "server_id=?", []uint{1, 2}},
-		{"multiple_version_members", "SELECT * FROM emby_media_items WHERE media_server_type = ? AND server_id = ? AND version_of_item_id IN (?, ?) ORDER BY id",
+		{"multiple_version_members", "SELECT * FROM media_server_items WHERE media_server_type = ? AND server_id = ? AND version_of_item_id IN (?, ?) ORDER BY id",
 			[]any{MediaServerEmby, "server", "version", "missing"}, []string{embyMediaVersionLookupIndexName, "idx_emby_server_id"}, "server_id=?", []uint{1, 2}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

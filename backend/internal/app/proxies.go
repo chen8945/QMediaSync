@@ -5,10 +5,10 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"path/filepath"
 	"strconv"
 
 	"qmediasync/internal/backup"
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/controllers"
 	"qmediasync/internal/db"
 	"qmediasync/internal/emby302/web/webport"
@@ -59,11 +59,12 @@ func (app *App) startFnosProxy(mainHandler *gin.Engine) {
 			reservedPorts = append(reservedPorts, value)
 		}
 	}
+	certFile, keyFile, _ := helpers.ResolveTLSCertPair()
 	app.fnosProxy = fnosproxy.NewService(fnosproxy.Options{
 		MainHandler: fnosPlaybackHandler(mainHandler), ReservedPorts: reservedPorts,
 		HTTPHost: helpers.GlobalConfig.HttpHost, HTTPSHost: httpsHost,
-		CertificateFile: filepath.Join(helpers.RootDir, "config", "server.crt"),
-		KeyFile:         filepath.Join(helpers.RootDir, "config", "server.key"),
+		CertificateFile: certFile,
+		KeyFile:         keyFile,
 		OutputRoots:     fnosOutputRoots, KnownOrigins: fnosKnownOrigins,
 		OpenListOrigins: fnosOpenListOrigins, IdentityCandidates: fnosIdentityCandidates,
 		Preloader: playback.DefaultPreloader, NewPreload: newPlaybackPreload,
@@ -84,7 +85,7 @@ func (app *App) startFnosProxy(mainHandler *gin.Engine) {
 
 func fnosOutputRoots(ctx context.Context) ([]string, error) {
 	var paths []models.SyncPath
-	if err := db.Db.WithContext(ctx).Select("local_path", "remote_path", "source_type", "base_cid", "root_paths_str").Find(&paths).Error; err != nil {
+	if err := db.Db.WithContext(ctx).Select("local_path", "remote_path", "source_type", "remote_root_id", "root_paths_json").Find(&paths).Error; err != nil {
 		return nil, err
 	}
 	roots := make([]string, 0, len(paths))
@@ -111,7 +112,11 @@ func fnosKnownOrigins(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	var origins []string
-	if models.SettingsGlobal != nil {
+	if snap := configruntime.Current(); snap.Generation > 0 {
+		if snap.StrmDefaults.StrmBaseURL != "" {
+			origins = append(origins, snap.StrmDefaults.StrmBaseURL)
+		}
+	} else if models.SettingsGlobal != nil {
 		settings, _ := models.SettingsGlobal.StrmSnapshot()
 		origins = append(origins, settings.StrmBaseUrl)
 	}
@@ -141,11 +146,14 @@ func fnosIdentityCandidates(ctx context.Context, source fnosproxy.Source) ([]fno
 		return nil, err
 	}
 	query := db.Db.WithContext(ctx).Where("source_type = ? AND account_id = ? AND is_video = ?", identity.SourceType, identity.AccountID, true)
-	if identity.SourceType == models.SourceTypeOpenList {
+	switch identity.SourceType {
+	case models.SourceTypeOpenList:
 		query = query.Where("file_id = ?", identity.ObjectID)
-	} else if identity.SourceType == models.SourceType115 || identity.SourceType == models.SourceTypeBaiduPan {
-		query = query.Where("pick_code = ?", identity.ObjectID)
-	} else {
+	case models.SourceType115:
+		query = query.Where("v115_pick_code = ?", identity.ObjectID)
+	case models.SourceTypeBaiduPan:
+		query = query.Where("remote_object_id = ?", identity.ObjectID)
+	default:
 		return nil, nil
 	}
 	var files []models.SyncFile

@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -35,7 +35,7 @@ func setupMediaInfoTestDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	sqlDB.SetMaxOpenConns(1)
-	if err := conn.AutoMigrate(&models.EmbyConfig{}, &models.JellyfinConfig{}, &models.DbDownloadTask{}); err != nil {
+	if err := conn.AutoMigrate(&models.MediaServerConfig{}, &models.DbDownloadTask{}); err != nil {
 		t.Fatal(err)
 	}
 	db.Db = conn
@@ -51,11 +51,11 @@ func TestStartParseEmbyMediaInfoRunsOneAtATime(t *testing.T) {
 		<-release
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
-	config := models.EmbyConfig{Enabled: true, EmbyUrl: server.URL, EmbyApiKey: "key"}
+	config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, ServerURL: server.URL, APIKey: "key"}
 	if err := db.Db.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}
-	jellyfin := models.JellyfinConfig(models.EmbyConfig{Enabled: true, EmbyUrl: server.URL, EmbyApiKey: "key"})
+	jellyfin := models.MediaServerConfig{MediaServerType: models.MediaServerJellyfin, Enabled: true, ServerURL: server.URL, APIKey: "key"}
 	if err := db.Db.Create(&jellyfin).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestCollectMediaLibraryInfoUsesMainStreamAndPreservesManualScope(t *testing
 		}
 	}))
 	defer server.Close()
-	config := &models.EmbyConfig{MediaServerType: models.MediaServerEmby, Enabled: true, EmbyUrl: server.URL, EmbyApiKey: "key", SyncAllLibraries: 0, SelectedLibraries: `["first"]`}
+	config := &models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, ServerURL: server.URL, APIKey: "key", SyncAllLibraries: false, SelectedLibraries: `["first"]`}
 	if err := db.Db.Create(config).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -133,10 +133,10 @@ func TestCollectMediaLibraryInfoUsesMainStreamAndPreservesManualScope(t *testing
 	}
 	foundSecond := false
 	for _, task := range tasks {
-		if task.EmbyItemId == "102" {
+		if task.MediaServerItemId == "102" {
 			t.Fatal("silent video with main stream must not be extracted again")
 		}
-		if task.EmbyItemId == "201" {
+		if task.MediaServerItemId == "201" {
 			foundSecond = true
 		}
 		if task.MediaServerID != "original" || task.RemoteDownloadUrl != "" {
@@ -184,7 +184,7 @@ func TestStartParseMediaLibraryInfoStopAndShutdown(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	config := models.EmbyConfig{Enabled: true, EmbyUrl: server.URL, EmbyApiKey: "key"}
+	config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, ServerURL: server.URL, APIKey: "key"}
 	if err := db.Db.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}

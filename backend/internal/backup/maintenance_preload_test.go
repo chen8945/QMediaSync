@@ -125,7 +125,7 @@ func (t blockingPlaybackTransport) RoundTrip(r *http.Request) (*http.Response, e
 
 func TestStopAllTasksShutsDownPlaybackBeforeGlobalCron(t *testing.T) {
 	database, _ := setupRestoreMaintenanceTest(t)
-	if err := database.AutoMigrate(&models.EmbyConfig{}, &models.JellyfinConfig{}); err != nil {
+	if err := database.AutoMigrate(&models.MediaServerConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	previousManager := playback.DefaultManager
@@ -194,7 +194,7 @@ func TestStopAllTasksCancelsMediaLibrarySyncAndMediaInfo(t *testing.T) {
 	if err := models.MigrateEmbyDeletionSchema(database); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.AutoMigrate(&models.EmbyConfig{}, &models.JellyfinConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}, &models.SyncPath{}, &models.Account{}, &models.Media{}, &models.ScrapePath{}, &models.SyncRootEvidence{}, &models.DbDownloadTask{}, &models.BackupConfig{}); err != nil {
+	if err := database.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}, &models.SyncPath{}, &models.Account{}, &models.Media{}, &models.ScrapePath{}, &models.SyncRootEvidence{}, &models.DbDownloadTask{}, &models.BackupConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Create(&models.BackupConfig{}).Error; err != nil {
@@ -259,10 +259,10 @@ func TestStopAllTasksCancelsMediaLibrarySyncAndMediaInfo(t *testing.T) {
 	}))
 	t.Cleanup(jellyfinServer.Close)
 
-	if err := database.Create(&models.EmbyConfig{MediaServerType: models.MediaServerEmby, Enabled: true, SyncEnabled: 1, EmbyUrl: embyServer.URL, EmbyApiKey: "k1", SyncCron: "37 4 * * *"}).Error; err != nil {
+	if err := database.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, SyncEnabled: true, SyncAllLibraries: true, ServerURL: embyServer.URL, APIKey: "k1", SyncCron: "37 4 * * *"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := database.Create(&models.JellyfinConfig{MediaServerType: models.MediaServerJellyfin, Enabled: true, SyncEnabled: 0, EmbyUrl: jellyfinServer.URL, EmbyApiKey: "k2", SyncCron: "38 4 * * *"}).Error; err != nil {
+	if err := database.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerJellyfin, Enabled: true, SyncEnabled: false, ServerURL: jellyfinServer.URL, APIKey: "k2", SyncCron: "38 4 * * *"}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -283,7 +283,7 @@ func TestStopAllTasksCancelsMediaLibrarySyncAndMediaInfo(t *testing.T) {
 		triggerOnce.Do(func() { embyEntry.Job.Run() })
 	}))
 
-	if err := database.Model(&models.JellyfinConfig{}).Where("id > 0").Update("sync_enabled", 1).Error; err != nil {
+	if err := database.Model(&models.MediaServerConfig{}).Where("media_server_type = ?", models.MediaServerJellyfin).Update("sync_enabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := emby.StartManualMediaLibrarySync(models.MediaServerJellyfin); err != nil {
@@ -335,13 +335,13 @@ func TestStopAllTasksReturnsErrorWhenManualSyncIgnoresCancel(t *testing.T) {
 	if err := models.MigrateEmbyDeletionSchema(database); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.AutoMigrate(&models.EmbyConfig{}, &models.JellyfinConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}, &models.SyncPath{}, &models.Account{}, &models.Media{}, &models.ScrapePath{}, &models.SyncRootEvidence{}); err != nil {
+	if err := database.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}, &models.SyncPath{}, &models.Account{}, &models.Media{}, &models.ScrapePath{}, &models.SyncRootEvidence{}); err != nil {
 		t.Fatal(err)
 	}
 	entered, release := make(chan struct{}), make(chan struct{})
 	var enteredOnce, releaseOnce sync.Once
 	if err := database.Callback().Update().Before("gorm:update").Register("test:stall_manual_sync", func(tx *gorm.DB) {
-		if tx.Statement.Table == "emby_config" {
+		if tx.Statement.Table == "media_server_configs" {
 			enteredOnce.Do(func() {
 				close(entered)
 				<-release
@@ -359,7 +359,7 @@ func TestStopAllTasksReturnsErrorWhenManualSyncIgnoresCancel(t *testing.T) {
 		_ = emby.SetMediaLibrarySyncRunning(models.MediaServerEmby, false)
 		_ = emby.SetMediaLibrarySyncRunning(models.MediaServerJellyfin, false)
 	})
-	if err := database.Create(&models.EmbyConfig{MediaServerType: models.MediaServerEmby, Enabled: true, SyncEnabled: 1, EmbyUrl: "http://127.0.0.1:1", EmbyApiKey: "k1"}).Error; err != nil {
+	if err := database.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, SyncEnabled: true, ServerURL: "http://127.0.0.1:1", APIKey: "k1"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := emby.StartManualMediaLibrarySync(models.MediaServerEmby); err != nil {

@@ -10,17 +10,53 @@ import (
 	"qmediasync/internal/models"
 )
 
-const syncLedgerPageSize = 256
+const (
+	syncLedgerPageSize          = 256
+	syncLedgerSQLiteBatchSize   = 32
+	syncLedgerPostgresBatchSize = 256
+)
 
 var syncLedgerColumns = [...]string{
-	"file_name", "pick_code", "file_size", "m_time", "path", "local_file_path",
-	"thumb_url", "openlist_sign", "openlist_object_id", "openlist_sha1", "openlist_md5", "sha1", "parent_id",
+	"file_name", "v115_pick_code", "remote_object_id", "file_size", "modified_at", "remote_dir_path",
+	"local_file_path", "thumb_url", "openlist_sign", "content_sha1", "content_md5", "parent_id",
 }
 
-func syncLedgerValues(file *models.SyncFile) [13]any {
-	return [13]any{
-		file.FileName, file.PickCode, file.FileSize, file.MTime, file.Path, file.LocalFilePath,
-		file.ThumbUrl, file.OpenlistSign, file.OpenlistObjectId, file.OpenlistSHA1, file.OpenlistMD5, file.Sha1, file.ParentId,
+type syncLedgerRowValues struct {
+	fileName       string
+	v115PickCode   string
+	remoteObjectID string
+	fileSize       int64
+	modifiedAt     int64
+	remoteDirPath  string
+	localFilePath  string
+	thumbURL       string
+	openlistSign   string
+	contentSHA1    string
+	contentMD5     string
+	parentID       string
+}
+
+func (v syncLedgerRowValues) columnValues() [12]any {
+	return [12]any{
+		v.fileName, v.v115PickCode, v.remoteObjectID, v.fileSize, v.modifiedAt, v.remoteDirPath,
+		v.localFilePath, v.thumbURL, v.openlistSign, v.contentSHA1, v.contentMD5, v.parentID,
+	}
+}
+
+func syncLedgerValues(file *models.SyncFile) syncLedgerRowValues {
+	return syncLedgerRowValues{
+		fileName:       file.FileName,
+		v115PickCode:   file.V115PickCode,
+		remoteObjectID: file.RemoteObjectId,
+		fileSize:       file.FileSize,
+		modifiedAt:     file.ModifiedAt,
+		remoteDirPath:  file.RemoteDirPath,
+		localFilePath:  file.LocalFilePath,
+		thumbURL:       file.ThumbUrl,
+		openlistSign:   file.OpenlistSign,
+		contentSHA1:    file.ContentSHA1,
+		contentMD5:     file.ContentMD5,
+		parentID:       file.ParentId,
 	}
 }
 
@@ -31,7 +67,7 @@ type syncLedgerRow struct {
 
 type syncLedgerUpdate struct {
 	id     uint
-	values [13]any
+	values syncLedgerRowValues
 }
 
 // handleTempTableDiff 只由持有目录范围的后台调用，扫描、下载入队和本地清理已结束。
@@ -104,7 +140,7 @@ func (s *SyncStrm) handleTempTableDiff() error {
 			}
 			if cached == nil {
 				if s.missingCleanupReason != "" {
-					if newPath := successfulBaiduPaths[file.PickCode]; newPath != "" && newPath != file.FileId {
+					if newPath := successfulBaiduPaths[file.RemoteObjectId]; newPath != "" && newPath != file.FileId {
 						supersededIDs = append(supersededIDs, file.ID)
 					}
 				} else {
@@ -161,7 +197,11 @@ func (s *SyncStrm) handleTempTableDiff() error {
 			return nil
 		}
 		if err := syncPathPositionTransaction(ledgerDB, s.SyncPathId, true, func(tx *gorm.DB) error {
-			return tx.Session(&gorm.Session{SkipDefaultTransaction: true}).CreateInBatches(&rows, 32).Error
+			insertBatchSize := syncLedgerSQLiteBatchSize
+			if tx.Dialector.Name() == "postgres" {
+				insertBatchSize = syncLedgerPostgresBatchSize
+			}
+			return tx.Session(&gorm.Session{SkipDefaultTransaction: true}).CreateInBatches(&rows, insertBatchSize).Error
 		}); err != nil {
 			return fmt.Errorf("插入同步文件记录失败：%w", err)
 		}
@@ -207,31 +247,135 @@ func (s *SyncStrm) handleTempTableDiff() error {
 	return s.Context.Err()
 }
 
+const syncLedgerPostgresUpdateSQL = `UPDATE sync_files AS s SET
+	updated_at = $2,
+	file_name = u.file_name,
+	v115_pick_code = u.v115_pick_code,
+	remote_object_id = u.remote_object_id,
+	file_size = u.file_size,
+	modified_at = u.modified_at,
+	remote_dir_path = u.remote_dir_path,
+	local_file_path = u.local_file_path,
+	thumb_url = u.thumb_url,
+	openlist_sign = u.openlist_sign,
+	content_sha1 = u.content_sha1,
+	content_md5 = u.content_md5,
+	parent_id = u.parent_id
+FROM unnest(
+	$3::bigint[],
+	$4::text[],
+	$5::text[],
+	$6::text[],
+	$7::bigint[],
+	$8::bigint[],
+	$9::text[],
+	$10::text[],
+	$11::text[],
+	$12::text[],
+	$13::text[],
+	$14::text[],
+	$15::text[]
+) AS u(
+	id,
+	file_name,
+	v115_pick_code,
+	remote_object_id,
+	file_size,
+	modified_at,
+	remote_dir_path,
+	local_file_path,
+	thumb_url,
+	openlist_sign,
+	content_sha1,
+	content_md5,
+	parent_id
+)
+WHERE s.id = u.id AND s.sync_path_id = $1`
+
 func updateSyncLedgerRows(tx *gorm.DB, syncPathID uint, rows []syncLedgerUpdate, updatedAt int64) error {
-	batchSize := syncLedgerPageSize
-	if tx.Dialector.Name() == "sqlite" {
-		batchSize = 32
+	if len(rows) == 0 {
+		return nil
 	}
-	for start := 0; start < len(rows); start += batchSize {
-		batch := rows[start:min(start+batchSize, len(rows))]
+	if tx.Dialector.Name() == "postgres" {
+		return updateSyncLedgerRowsPostgres(tx, syncPathID, rows, updatedAt)
+	}
+	for start := 0; start < len(rows); start += syncLedgerSQLiteBatchSize {
+		batch := rows[start:min(start+syncLedgerSQLiteBatchSize, len(rows))]
 		ids := make([]uint, len(batch))
+		rowValues := make([][12]any, len(batch))
 		for i, row := range batch {
 			ids[i] = row.id
+			rowValues[i] = row.values.columnValues()
 		}
 		updates := map[string]any{"updated_at": updatedAt}
 		for i, column := range syncLedgerColumns {
 			var sql strings.Builder
 			sql.WriteString("CASE id")
 			args := make([]any, 0, len(batch)*2)
-			for _, row := range batch {
+			for j, row := range batch {
 				sql.WriteString(" WHEN ? THEN ?")
-				args = append(args, row.id, row.values[i])
+				args = append(args, row.id, rowValues[j][i])
 			}
-			// ELSE 同时保留列类型，PostgreSQL 可据此识别空字符串及数字参数。
 			sql.WriteString(" ELSE " + column + " END")
 			updates[column] = gorm.Expr(sql.String(), args...)
 		}
 		if err := tx.Model(&models.SyncFile{}).Where("sync_path_id = ? AND id IN ?", syncPathID, ids).Updates(updates).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func updateSyncLedgerRowsPostgres(tx *gorm.DB, syncPathID uint, rows []syncLedgerUpdate, updatedAt int64) error {
+	for start := 0; start < len(rows); start += syncLedgerPostgresBatchSize {
+		batch := rows[start:min(start+syncLedgerPostgresBatchSize, len(rows))]
+		n := len(batch)
+		ids := make([]int64, n)
+		fileNames := make([]string, n)
+		v115PickCodes := make([]string, n)
+		remoteObjectIDs := make([]string, n)
+		fileSizes := make([]int64, n)
+		modifiedAts := make([]int64, n)
+		remoteDirPaths := make([]string, n)
+		localFilePaths := make([]string, n)
+		thumbURLs := make([]string, n)
+		openlistSigns := make([]string, n)
+		contentSHA1s := make([]string, n)
+		contentMD5s := make([]string, n)
+		parentIDs := make([]string, n)
+		for i, row := range batch {
+			ids[i] = int64(row.id)
+			fileNames[i] = row.values.fileName
+			v115PickCodes[i] = row.values.v115PickCode
+			remoteObjectIDs[i] = row.values.remoteObjectID
+			fileSizes[i] = row.values.fileSize
+			modifiedAts[i] = row.values.modifiedAt
+			remoteDirPaths[i] = row.values.remoteDirPath
+			localFilePaths[i] = row.values.localFilePath
+			thumbURLs[i] = row.values.thumbURL
+			openlistSigns[i] = row.values.openlistSign
+			contentSHA1s[i] = row.values.contentSHA1
+			contentMD5s[i] = row.values.contentMD5
+			parentIDs[i] = row.values.parentID
+		}
+		if err := tx.Table("sync_files").Exec(
+			syncLedgerPostgresUpdateSQL,
+			int64(syncPathID),
+			updatedAt,
+			ids,
+			fileNames,
+			v115PickCodes,
+			remoteObjectIDs,
+			fileSizes,
+			modifiedAts,
+			remoteDirPaths,
+			localFilePaths,
+			thumbURLs,
+			openlistSigns,
+			contentSHA1s,
+			contentMD5s,
+			parentIDs,
+		).Error; err != nil {
 			return err
 		}
 	}

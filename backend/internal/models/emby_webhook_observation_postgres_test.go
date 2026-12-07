@@ -76,11 +76,11 @@ func TestEmbyWebhookPostgresObservationUsesSuccessfulReadOrder(t *testing.T) {
 	if err := conn.First(&file).Error; err != nil {
 		t.Fatal(err)
 	}
-	file.FileId, file.PickCode, file.Sha1 = "video-2", "pick-2", "generation-2"
+	file.FileId, file.V115PickCode, file.ContentSHA1 = "video-2", "pick-2", "generation-2"
 	if err := conn.Save(&file).Error; err != nil {
 		t.Fatal(err)
 	}
-	snapshot.Sources[0].PickCode = file.PickCode
+	snapshot.Sources[0].PickCode = file.V115PickCode
 	recovered := claimEmbyWebhookPostgres(t, now+3601)
 	if recovered.ID != older.ID {
 		t.Fatalf("recovered receipt=%d want=%d", recovered.ID, older.ID)
@@ -113,7 +113,7 @@ func TestEmbyWebhookPostgresObservationUsesSuccessfulReadOrder(t *testing.T) {
 	if err := conn.First(&current).Error; err != nil || current.SnapshotID != input.Owners[0].Evidence.ID || current.Generation != input.Owners[0].Evidence.Generation {
 		t.Fatalf("observation adoption left old index identity: snapshot=%d generation=%d err=%v", current.SnapshotID, current.Generation, err)
 	}
-	if links := input.Owners[0].Links; len(links) != 1 || links[0].SnapshotID != current.SnapshotID || links[0].SyncFileId != file.ID || links[0].PickCode != file.PickCode {
+	if links := input.Owners[0].Links; len(links) != 1 || links[0].SnapshotID != current.SnapshotID || links[0].SyncFileId != file.ID || links[0].PickCode != file.V115PickCode {
 		t.Fatalf("observation adoption left old file association: %+v", links)
 	}
 }

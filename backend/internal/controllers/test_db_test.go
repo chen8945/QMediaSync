@@ -5,11 +5,12 @@ import (
 	"sync"
 	"testing"
 
-	"qmediasync/internal/db"
-	"qmediasync/internal/directoryupload"
-
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"qmediasync/internal/configruntime"
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
+	"qmediasync/internal/directoryupload"
 )
 
 var controllerTestDBMu sync.Mutex
@@ -47,6 +48,7 @@ func setupControllerTestDBAt(t *testing.T, filename string, models ...any) *gorm
 		}
 		db.Db = originalDB
 		runAuthBackgroundTask = originalRunner
+		configruntime.Reset()
 		controllerTestDBMu.Unlock()
 	})
 
@@ -86,6 +88,7 @@ func setupConcurrentControllerTestDB(t *testing.T, models ...any) *gorm.DB {
 		_ = sqlDB.Close()
 		db.Db = originalDB
 		runAuthBackgroundTask = originalRunner
+		configruntime.Reset()
 		controllerTestDBMu.Unlock()
 	})
 

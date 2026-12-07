@@ -129,7 +129,8 @@ func GetBaiDuPanOAuthUrl(c *gin.Context) {
 	}
 
 	// 构建授权 URL
-	authServerUrl := fmt.Sprintf("%s/baidu.php", helpers.GlobalConfig.NewAuthServer)
+	authServer := currentNewAuthServer()
+	authServerUrl := fmt.Sprintf("%s/baidu.php", authServer)
 	// 注意：redirect_uri 需要与百度开放平台配置保持一致
 	oauthUrl := fmt.Sprintf("%s?action=code&state=%s", authServerUrl, stateEncoded)
 	httpapi.Success(c, http.StatusOK, oauthUrl, "获取百度网盘 OAuth 登录地址成功")
@@ -229,7 +230,7 @@ func GetBaiduPanUrlByPickCode(c *gin.Context) {
 	var account *models.Account
 	if userId == "" {
 		// 查询 SyncFile
-		syncFile, err := models.GetFileByPickCode(pickCode)
+		syncFile, err := models.GetBaiduPanFileByFsID(pickCode)
 		if err != nil {
 			writeCloudFileLookupError(c, err)
 			return

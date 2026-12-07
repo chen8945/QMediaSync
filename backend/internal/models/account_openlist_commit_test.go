@@ -40,7 +40,7 @@ func TestUpdateOpenListKeepsCommitAndCacheOrder(t *testing.T) {
 	// 第一条 SQL 已提交并释放 SQLite 连接，但 UpdateOpenList 尚未安装缓存。
 	if err := db.Db.Callback().Update().After("gorm:commit_or_rollback_transaction").
 		Register("test:pause_openlist_after_commit", func(tx *gorm.DB) {
-			if fields, ok := tx.Statement.Dest.(map[string]any); ok && fields["token"] == "first-token" {
+			if fields, ok := tx.Statement.Dest.(map[string]any); ok && fields["access_token"] == "first-token" {
 				close(firstCommitted)
 				<-releaseFirst
 			}
@@ -121,7 +121,7 @@ func TestUpdateOpenListDifferentAccountsDoNotBlockEachOther(t *testing.T) {
 	release := sync.OnceFunc(func() { close(releaseFirst) })
 	if err := db.Db.Callback().Update().After("gorm:commit_or_rollback_transaction").
 		Register("test:pause_openlist_first_account", func(tx *gorm.DB) {
-			if fields, ok := tx.Statement.Dest.(map[string]any); ok && fields["token"] == "first-token" {
+			if fields, ok := tx.Statement.Dest.(map[string]any); ok && fields["access_token"] == "first-token" {
 				close(firstPaused)
 				<-releaseFirst
 			}

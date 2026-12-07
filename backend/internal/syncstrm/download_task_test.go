@@ -7,10 +7,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -174,7 +174,7 @@ func TestAddMetaDownloadTaskCountsNewMeta(t *testing.T) {
 	file := &models.SyncFile{
 		SyncPathId:    10,
 		SourceType:    models.SourceType115,
-		PickCode:      "pick-meta",
+		V115PickCode:  "pick-meta",
 		FileId:        "file-meta",
 		FileName:      "movie.nfo",
 		LocalFilePath: "/media/movie/movie.nfo",

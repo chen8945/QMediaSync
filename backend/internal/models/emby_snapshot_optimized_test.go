@@ -23,7 +23,7 @@ func TestEmbySnapshotOptimizedPreserveRawProjectionAndRepairDerivedRows(t *testi
 	}
 
 	snapshot.Item.LastSeenSyncRun, snapshot.Item.LastSeenAt = "full-after", 200
-	snapshot.Item.MediaSourcePath = "http://qms/stream?pickcode=" + file.PickCode + "&token=after"
+	snapshot.Item.MediaSourcePath = "http://qms/stream?pickcode=" + file.V115PickCode + "&token=after"
 	snapshot.Sources[0].Path = snapshot.Item.MediaSourcePath
 	// NULL 派生值也必须被修复，不能被 SQL 三值逻辑当作相同。
 	if err := db.Db.Model(&EmbyItemMembership{}).Where("item_id = ?", snapshot.Item.ItemId).Update("season_id", nil).Error; err != nil {
@@ -87,7 +87,7 @@ func TestEmbySnapshotOptimizedSkipUnchangedProjectionWrites(t *testing.T) {
 	const callback = "test:optimized_changed_projection"
 	inspect := func(tx *gorm.DB) {
 		switch tx.Statement.Table {
-		case "emby_media_items", "emby_media_sync_files", "emby_item_states", "emby_item_memberships", "emby_item_evidences", "emby_library_sync_paths":
+		case "media_server_items", "media_server_item_sync_files", "media_server_item_states", "media_server_item_memberships", "media_server_item_evidences", "media_server_library_sync_paths":
 			changed += tx.RowsAffected
 		}
 	}
@@ -180,7 +180,7 @@ func testEmbySnapshotMembershipNulls(t *testing.T, token EmbyIndexToken, snapsho
 	if err := db.Db.Where("server_id = ? AND item_id = ?", token.ServerID, snapshot.Item.ItemId).First(&before).Error; err != nil {
 		t.Fatal(err)
 	}
-	for _, column := range []string{"server_config_key", "snapshot_id", "item_type", "part_of_item_id", "season_id", "series_id"} {
+	for _, column := range []string{"server_config_key", "evidence_id", "item_type", "part_of_item_id", "season_id", "series_id"} {
 		t.Run(column, func(t *testing.T) {
 			if err := db.Db.Model(&EmbyItemMembership{}).Where("id = ?", before.ID).UpdateColumn(column, nil).Error; err != nil {
 				t.Fatal(err)

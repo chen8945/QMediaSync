@@ -405,7 +405,7 @@ func TestLedgerRecoveryChangedPageCancellation(t *testing.T) {
 		t.Fatalf("初次扫描记录不完整：%d", len(original))
 	}
 	for _, row := range original {
-		mtime := time.Unix(row.MTime+3600, 0)
+		mtime := time.Unix(row.ModifiedAt+3600, 0)
 		if err := os.Chtimes(filepath.Join(syncPath.RemotePath, row.FileName), mtime, mtime); err != nil {
 			t.Fatal(err)
 		}
@@ -419,13 +419,23 @@ func TestLedgerRecoveryChangedPageCancellation(t *testing.T) {
 	if db.Db.Dialector.Name() == "postgres" {
 		cancelAt = 2 // PostgreSQL 每页变化行使用一条 SQL。
 	}
+	cancelUpdate := func(tx *gorm.DB) {
+		updates++
+		if updates == cancelAt {
+			s.backgroundService.cancel()
+			tx.AddError(context.Canceled)
+		}
+	}
 	if err := db.Db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
 		if tx.Statement.Table == "sync_files" {
-			updates++
-			if updates == cancelAt {
-				s.backgroundService.cancel()
-				tx.AddError(context.Canceled)
-			}
+			cancelUpdate(tx)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Callback().Raw().Before("gorm:raw").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "sync_files" && strings.HasPrefix(strings.TrimSpace(tx.Statement.SQL.String()), "UPDATE sync_files") {
+			cancelUpdate(tx)
 		}
 	}); err != nil {
 		t.Fatal(err)
@@ -444,11 +454,11 @@ func TestLedgerRecoveryChangedPageCancellation(t *testing.T) {
 		t.Fatalf("更新取消改变了记录数量：%d", len(rows))
 	}
 	for i, row := range rows {
-		wantMtime := original[i].MTime
+		wantMtime := original[i].ModifiedAt
 		if i < 256 {
 			wantMtime += 3600
 		}
-		if row.ID != original[i].ID || row.MTime != wantMtime {
+		if row.ID != original[i].ID || row.ModifiedAt != wantMtime {
 			t.Fatalf("变化行取消未保留已提交页或未回滚失败页：index=%d row=%+v want_mtime=%d", i, row, wantMtime)
 		}
 	}
@@ -462,7 +472,7 @@ func TestLedgerRecoveryChangedPageCancellation(t *testing.T) {
 		t.Fatalf("变化行取消后的新扫描未恢复完整账本：rows=%d", len(rows))
 	}
 	for i, row := range rows {
-		if row.ID != original[i].ID || row.MTime != original[i].MTime+3600 {
+		if row.ID != original[i].ID || row.ModifiedAt != original[i].ModifiedAt+3600 {
 			t.Fatalf("取消后的新扫描未恢复最新事实：%+v", row)
 		}
 	}
@@ -536,13 +546,13 @@ func TestLedgerRecoveryBaiduIncrementalWaitsForScheduledFull(t *testing.T) {
 	if len(committed) != 256 || *saved.LedgerStatus != realtime.SyncLedgerFailed || saved.NewStrm != 600 {
 		t.Fatalf("测试未建立部分提交账本：rows=%d result=%+v", len(committed), saved)
 	}
-	movedID, err := strconv.ParseUint(committed[0].PickCode, 10, 64)
+	movedID, err := strconv.ParseUint(committed[0].RemoteObjectId, 10, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
 	known := make(map[string]bool)
 	for _, row := range committed {
-		known[row.PickCode] = true
+		known[row.RemoteObjectId] = true
 	}
 	missingID := uint64(1)
 	for known[strconv.FormatUint(missingID, 10)] {
@@ -574,8 +584,8 @@ func TestLedgerRecoveryBaiduIncrementalWaitsForScheduledFull(t *testing.T) {
 		}
 		found := false
 		for _, row := range rows {
-			if row.PickCode == strconv.FormatUint(movedID, 10) {
-				if row.FileId != "/media/renamed.mkv" || row.MTime != 200 || row.FileSize != 4096 {
+			if row.RemoteObjectId == strconv.FormatUint(movedID, 10) {
+				if row.FileId != "/media/renamed.mkv" || row.ModifiedAt != 200 || row.FileSize != 4096 {
 					t.Fatalf("新事实被旧账本覆盖：%+v", row)
 				}
 				found = true
@@ -591,7 +601,7 @@ func TestLedgerRecoveryBaiduIncrementalWaitsForScheduledFull(t *testing.T) {
 	}
 	// 将上次全量的日期设为昨日，走原有“每天首次全量”的选择条件。
 	if err := db.Db.Model(&models.Sync{}).Where("id = ?", first.Sync.ID).
-		UpdateColumn("finish_at", time.Now().AddDate(0, 0, -1).Unix()).Error; err != nil {
+		UpdateColumn("finished_at", time.Now().AddDate(0, 0, -1).Unix()).Error; err != nil {
 		t.Fatal(err)
 	}
 	full := newSync()
@@ -610,7 +620,7 @@ func TestLedgerRecoveryBaiduIncrementalWaitsForScheduledFull(t *testing.T) {
 		}
 	}
 	for _, row := range rows {
-		id, err := strconv.ParseUint(row.PickCode, 10, 64)
+		id, err := strconv.ParseUint(row.RemoteObjectId, 10, 64)
 		if err != nil || row.FileId != "/media/"+remote[id] {
 			t.Fatalf("全量账本仍有旧路径：%+v %v", row, err)
 		}

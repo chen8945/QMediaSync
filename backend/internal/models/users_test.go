@@ -4,11 +4,11 @@ import (
 	"errors"
 	"testing"
 
-	"qmediasync/internal/db"
-
-	"github.com/glebarez/sqlite"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 )
 
 func TestCheckLoginRehashesLowCostPassword(t *testing.T) {

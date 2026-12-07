@@ -246,7 +246,7 @@ func TestTransferQueuesShutdownCancelsIdleRetrySQL(t *testing.T) {
 					blocked = kind == "upload"
 				case *[]DbDownloadTask:
 					blocked = kind == "download"
-				case *EmbyConfig:
+				case *MediaServerConfig:
 					blocked = kind == "download-config"
 				case *Account:
 					blocked = kind == "download-account" || kind == "upload-account"

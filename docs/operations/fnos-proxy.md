@@ -2,7 +2,7 @@
 
 > 职责：说明飞牛影视反代的启用、路径、证书、网络和故障处理。
 >
-> 权威范围：本文档维护部署与操作边界；API、运行字段和接管安全契约见 [飞牛影视反代 API](../reference/fnos-proxy-api.md)，数据结构见 [数据库 schema](../reference/database-schema.md#fnos_proxy_config)。
+> 权威范围：本文档维护部署与操作边界；API、运行字段和接管安全契约见 [飞牛影视反代 API](../reference/fnos-proxy-api.md)，数据结构见 [数据库 schema](../reference/database-schema.md#fnos_proxy_configs)。
 >
 > 修改时机：修改页面入口、启用方式、证书路径、监听、保存生效时机或排障流程时必须同步更新。
 >

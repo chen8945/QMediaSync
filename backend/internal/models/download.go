@@ -119,7 +119,7 @@ func (dq *DQ) pendingTasks(ctx context.Context, limit int, excluded []uint) ([]*
 func (dq *DQ) claim(ctx context.Context, task *DbDownloadTask) bool {
 	startedAt := time.Now().Unix()
 	result := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).Where("id = ? AND status = ?", task.ID, DownloadStatusPending).
-		Updates(map[string]any{"status": DownloadStatusDownloading, "start_time": startedAt})
+		Updates(map[string]any{"status": DownloadStatusDownloading, "started_at": startedAt})
 	if result.Error != nil {
 		helpers.AppLogger.Errorf("下载任务领取失败：%v", result.Error)
 		return false

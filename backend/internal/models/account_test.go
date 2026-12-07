@@ -9,10 +9,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	v115auth "qmediasync/internal/v115/auth"
 )
@@ -43,7 +43,7 @@ func setupOpenListAccountTest(t *testing.T) {
 func TestAccountIdentityIndexesAllowTemporaryEmptyValuesAndRejectDuplicates(t *testing.T) {
 	setupOpenListAccountTest(t)
 
-	if !db.Db.Migrator().HasIndex(&Account{}, "idx_account_name") || !db.Db.Migrator().HasIndex(&Account{}, "idx_account_user_id") {
+	if !db.Db.Migrator().HasIndex(&Account{}, accountNameUniqueIndexName) || !db.Db.Migrator().HasIndex(&Account{}, accountUserIDUniqueIndexName) {
 		t.Fatal("Account 应创建 Name 和 UserId 非空唯一索引")
 	}
 	if err := db.Db.Create([]*Account{
@@ -342,7 +342,7 @@ func TestCreateAccountFullReusesUniqueUserID(t *testing.T) {
 		t.Fatalf("相同 user_id 应复用同一记录: first=%d second=%d", first.ID, second.ID)
 	}
 	var count int64
-	if err := db.Db.Model(&Account{}).Where("user_id = ?", "same-user").Count(&count).Error; err != nil {
+	if err := db.Db.Model(&Account{}).Where("provider_user_id = ?", "same-user").Count(&count).Error; err != nil {
 		t.Fatalf("统计 user_id 失败: %v", err)
 	}
 	if count != 1 {

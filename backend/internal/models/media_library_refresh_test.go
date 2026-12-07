@@ -25,23 +25,23 @@ func TestMediaLibraryRefreshSubmissionSkipsUnavailableConfig(t *testing.T) {
 			t.Run(string(kind)+"/"+state, func(t *testing.T) {
 				setupEmbyRefreshTestDB(t)
 				if kind == MediaServerJellyfin {
-					if err := db.Db.Create(&JellyfinConfig{Enabled: true, EmbyUrl: "http://unused.invalid", EmbyApiKey: "fixture", EnableRefreshLibrary: 1}).Error; err != nil {
+					if err := db.Db.Create(&MediaServerConfig{MediaServerType: MediaServerJellyfin, Enabled: true, ServerURL: "http://unused.invalid", APIKey: "fixture", RefreshLibraryEnabled: true}).Error; err != nil {
 						t.Fatal(err)
 					}
 				}
-				query := db.Db.Table(mediaLibraryConfigTable(kind)).Where("id > 0")
+				query := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", kind)
 				var err error
 				switch state {
 				case "unconfigured":
-					err = query.Delete(&EmbyConfig{}).Error
+					err = query.Delete(&MediaServerConfig{}).Error
 				case "disabled":
 					err = query.Update("enabled", false).Error
 				case "refresh-disabled":
-					err = query.Update("enable_refresh_library", 0).Error
+					err = query.Update("refresh_library_enabled", false).Error
 				case "missing-url":
-					err = query.Update(string(kind)+"_url", "").Error
+					err = query.Update("server_url", "").Error
 				case "missing-key":
-					err = query.Update(string(kind)+"_api_key", "").Error
+					err = query.Update("api_key", "").Error
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -62,22 +62,20 @@ func TestMediaLibraryRefreshOfflineIdentityRequiresMatchingConnection(t *testing
 	for _, kind := range []MediaServerType{MediaServerEmby, MediaServerJellyfin} {
 		t.Run(string(kind), func(t *testing.T) {
 			setupEmbyRefreshTestDB(t)
-			if err := db.Db.AutoMigrate(&JellyfinConfig{}, &EmbyIndexState{}); err != nil {
+			if err := db.Db.AutoMigrate(&MediaServerConfig{}, &EmbyIndexState{}); err != nil {
 				t.Fatal(err)
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "offline", http.StatusServiceUnavailable) }))
 			t.Cleanup(server.Close)
-			if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("enabled", false).Error; err != nil {
+			if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("enabled", false).Error; err != nil {
 				t.Fatal(err)
 			}
-			var row any = &EmbyConfig{Enabled: true, EmbyUrl: server.URL, EmbyApiKey: "key", EnableRefreshLibrary: 1}
-			if kind == MediaServerJellyfin {
-				row = &JellyfinConfig{Enabled: true, EmbyUrl: server.URL, EmbyApiKey: "key", EnableRefreshLibrary: 1}
-			} else {
-				if err := db.Db.Where("id > 0").Delete(&EmbyConfig{}).Error; err != nil {
+			if kind == MediaServerEmby {
+				if err := db.Db.Where("media_server_type = ?", MediaServerEmby).Delete(&MediaServerConfig{}).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
+			row := &MediaServerConfig{MediaServerType: kind, Enabled: true, ServerURL: server.URL, APIKey: "key", RefreshLibraryEnabled: true}
 			if err := db.Db.Create(row).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -106,7 +104,7 @@ func TestMediaLibraryRefreshOfflineIdentityRequiresMatchingConnection(t *testing
 
 func testMediaLibraryRefreshScopes(t *testing.T, conn *gorm.DB) {
 	t.Helper()
-	if err := conn.AutoMigrate(&EmbyConfig{}, &JellyfinConfig{}, &EmbyIndexState{}, &EmbyMediaItem{}, &EmbyMediaSyncFile{}, &EmbyLibrarySyncPath{}, &EmbyLibraryRefreshTask{}); err != nil {
+	if err := conn.AutoMigrate(&MediaServerConfig{}, &EmbyIndexState{}, &EmbyMediaItem{}, &EmbyMediaSyncFile{}, &EmbyLibrarySyncPath{}, &EmbyLibraryRefreshTask{}); err != nil {
 		t.Fatal(err)
 	}
 	now := nowUnix()
@@ -189,10 +187,10 @@ func TestMediaLibraryRefreshExecutesOtherEndpointWhileOneIsSlow(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(jellyfinServer.Close)
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", embyServer.URL).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", embyServer.URL).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Create(&JellyfinConfig{Enabled: true, EmbyUrl: jellyfinServer.URL, EmbyApiKey: "test-key", EnableRefreshLibrary: 1}).Error; err != nil {
+	if err := db.Db.Create(&MediaServerConfig{MediaServerType: MediaServerJellyfin, Enabled: true, ServerURL: jellyfinServer.URL, APIKey: "test-key", RefreshLibraryEnabled: true}).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, kind := range []MediaServerType{MediaServerEmby, MediaServerJellyfin} {
@@ -240,7 +238,7 @@ func TestMediaLibraryRefreshRetainsDisabledAndRejectsChangedIdentity(t *testing.
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("enabled", false).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("enabled", false).Error; err != nil {
 		t.Fatal(err)
 	}
 	CheckPendingEmbyLibraryRefreshTasks()
@@ -251,7 +249,7 @@ func TestMediaLibraryRefreshRetainsDisabledAndRejectsChangedIdentity(t *testing.
 	if task.Status != EmbyLibraryRefreshStatusPending || task.LastCheckedAt != 0 {
 		t.Fatal("disabled endpoint consumed pending work")
 	}
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("enabled", true).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("enabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	CheckPendingEmbyLibraryRefreshTasks()
@@ -294,7 +292,7 @@ func TestMediaLibraryRefreshRetriesWithCurrentConnectionForSameServer(t *testing
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Updates(map[string]any{"emby_url": server.URL, "emby_api_key": "rotated-key"}).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Updates(map[string]any{"server_url": server.URL, "api_key": "rotated-key"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	CheckPendingEmbyLibraryRefreshTasks()
@@ -326,7 +324,7 @@ func TestMediaLibraryRefreshDisableDuringBatchRetainsRemainingWork(t *testing.T)
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(server.Close)
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", server.URL).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
 	task := newPendingEmbyItemRefreshTask(EmbyRefreshTarget{MediaServerType: MediaServerEmby, ServerID: "refresh-test", ItemID: "101"}, 10, nowUnix()-20)
@@ -342,7 +340,7 @@ func TestMediaLibraryRefreshDisableDuringBatchRetainsRemainingWork(t *testing.T)
 		close(release)
 		t.Fatal("batch did not start")
 	}
-	if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Updates(map[string]any{"enabled": false, "path_mappings_json": "{broken"}).Error; err != nil {
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Updates(map[string]any{"enabled": false, "path_mappings_json": "{broken"}).Error; err != nil {
 		close(release)
 		t.Fatal(err)
 	}
@@ -370,7 +368,7 @@ func TestMediaLibraryRefreshRejectsStaleIndexedTargets(t *testing.T) {
 				fmt.Fprint(w, `{"Id":"server-b","ProductName":"Emby Server"}`)
 			}))
 			t.Cleanup(server.Close)
-			if err := db.Db.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", server.URL).Error; err != nil {
+			if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", server.URL).Error; err != nil {
 				t.Fatal(err)
 			}
 			sf := createEmbyRefreshSyncFile(t, 10, "/remote/movie", "movie.mkv", "new-item")
@@ -383,7 +381,7 @@ func TestMediaLibraryRefreshRejectsStaleIndexedTargets(t *testing.T) {
 			if targetKind != "library" {
 				relationFile := sf
 				if targetKind == "sibling" {
-					relationFile = createEmbyRefreshSyncFile(t, 10, sf.Path, "old.mkv", "old-sibling")
+					relationFile = createEmbyRefreshSyncFile(t, 10, sf.RemoteDirPath, "old.mkv", "old-sibling")
 				}
 				item := EmbyMediaItem{MediaServerType: MediaServerEmby, ServerId: "server-a", ItemId: "old-item", Type: "Episode", SeasonId: "old-season", LibraryId: "old-library"}
 				if err := db.Db.Create(&item).Error; err != nil {

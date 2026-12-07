@@ -26,7 +26,7 @@ func TestSaveSyncPathNotifiesPreloadOriginsAfterCommit(t *testing.T) {
 	models.SetStrmOriginsChangeHook(func() {
 		calls++
 		var saved models.SyncPath
-		if err := database.Where("base_cid = ?", command.SyncPath.BaseCid).First(&saved).Error; err != nil || saved.StrmBaseUrl != command.SyncPath.Setting.StrmBaseUrl {
+		if err := database.Where("remote_root_id = ?", command.SyncPath.BaseCid).First(&saved).Error; err != nil || saved.StrmBaseUrl != command.SyncPath.Setting.StrmBaseUrl {
 			t.Errorf("来源通知早于事务提交：%+v %v", saved, err)
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)

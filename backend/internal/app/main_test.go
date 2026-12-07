@@ -11,15 +11,15 @@ import (
 	"strings"
 	"testing"
 
-	"qmediasync/internal/controllers"
-	"qmediasync/internal/db"
-	"qmediasync/internal/helpers"
-	"qmediasync/internal/models"
-
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"go.yaml.in/yaml/v3"
 	"gorm.io/gorm"
+
+	"qmediasync/internal/controllers"
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
+	"qmediasync/internal/helpers"
+	"qmediasync/internal/models"
 )
 
 func setupInitialAdminLogTest(t *testing.T) *bytes.Buffer {

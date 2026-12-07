@@ -97,3 +97,52 @@ func TestEmbyConfigPathMappingRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbyConfigRequestAcceptsBoolAndNumericFlags(t *testing.T) {
+	body := `{
+		"enabled": true,
+		"emby_url": "http://127.0.0.1:8096",
+		"emby_api_key": "k",
+		"jellyfin_url": "http://127.0.0.1:8097",
+		"jellyfin_api_key": "jk",
+		"sync_enabled": true,
+		"enable_media_notification": true,
+		"enable_refresh_library": false,
+		"enable_extract_media_info": 1,
+		"enable_delete_netdisk": true,
+		"enable_auth": false,
+		"sync_all_libraries": true,
+		"enable_daily_first_full_sync": false,
+		"enable_playback_overview": true,
+		"enable_playback_progress": 0
+	}`
+	var req UpdateEmbyConfigRequest
+	if err := json.Unmarshal([]byte(body), &req); err != nil {
+		t.Fatalf("UnmarshalJSON failed: %v", err)
+	}
+	if err := req.Validate(); err != nil {
+		t.Fatalf("Validate() failed: %v", err)
+	}
+	if req.Enabled == nil || !*req.Enabled ||
+		req.JellyfinURL != "http://127.0.0.1:8097" || req.JellyfinAPIKey != "jk" ||
+		req.SyncEnabled != 1 || req.EnableRefreshLibrary != 0 || req.EnableExtractMediaInfo != 1 ||
+		req.EnableDeleteNetdisk != 1 || req.EnableAuth != 0 || req.SyncAllLibraries != 1 ||
+		req.EnablePlaybackOverview != 1 || req.EnablePlaybackProgress != 0 ||
+		req.EnableMediaNotification == nil || *req.EnableMediaNotification != 1 ||
+		req.EnableDailyFirstFullSync == nil || *req.EnableDailyFirstFullSync != 0 {
+		t.Fatalf("unexpected decoded flags: %+v", req)
+	}
+
+	var numericEnabled UpdateEmbyConfigRequest
+	if err := json.Unmarshal([]byte(`{"enabled": 1, "enable_media_notification": null}`), &numericEnabled); err != nil {
+		t.Fatalf("numeric enabled failed: %v", err)
+	}
+	if numericEnabled.Enabled == nil || !*numericEnabled.Enabled || numericEnabled.EnableMediaNotification != nil {
+		t.Fatalf("numeric enabled/null optional mismatch: %+v", numericEnabled)
+	}
+
+	var badEnabled UpdateEmbyConfigRequest
+	if err := json.Unmarshal([]byte(`{"enabled": 2}`), &badEnabled); err == nil {
+		t.Fatal("expected enabled=2 to fail")
+	}
+}

@@ -24,10 +24,10 @@ import (
 func setupEmbyProxyConfig(t *testing.T, serverURL string) {
 	t.Helper()
 	setupFnosStartupTest(t)
-	if err := db.Db.AutoMigrate(&models.EmbyConfig{}, &models.JellyfinConfig{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Create(&models.EmbyConfig{Enabled: true, EmbyUrl: serverURL, EmbyApiKey: "test-key"}).Error; err != nil {
+	if err := db.Db.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, ServerURL: serverURL, APIKey: "test-key"}).Error; err != nil {
 		t.Fatal(err)
 	}
 }
@@ -183,7 +183,7 @@ func TestEmbyProxyLateUpstreamStartup(t *testing.T) {
 	if probes.Load() != 2 || business.Load() != 3 {
 		t.Fatalf("晚启动未复用原监听/成功缓存：probe=%d business=%d", probes.Load(), business.Load())
 	}
-	if err := db.Db.Model(&models.EmbyConfig{}).Where("id > 0").Update("enabled", false).Error; err != nil {
+	if err := db.Db.Model(&models.MediaServerConfig{}).Where("media_server_type = ?", models.MediaServerEmby).Update("enabled", false).Error; err != nil {
 		t.Fatal(err)
 	}
 	stored, err := models.ReadMediaLibraryConfigSnapshot(models.MediaServerEmby)

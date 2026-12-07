@@ -435,7 +435,7 @@ func TestGetBaiduPanURLTruncatesCacheAndTicketTTLBeforeTokenExpiry(t *testing.T)
 			}
 
 			cacheKey := baiduURLCacheKey("123", tc.ua)
-			cacheTTL, err := db.Cache.CacheInstance.TTL([]byte(helpers.MD5Hash(cacheKey)))
+			cacheTTL, err := db.Cache.TTL(cacheKey)
 			if err != nil {
 				t.Fatalf("读取 db.Cache TTL 失败：%v", err)
 			}

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -322,9 +321,8 @@ func logServerListenError(protocol string, err error) {
 }
 
 func (app *App) StartHttpsServer(r *gin.Engine) {
-	certFile := filepath.Join(helpers.RootDir, "config", "server.crt")
-	keyFile := filepath.Join(helpers.RootDir, "config", "server.key")
-	if !helpers.PathExists(certFile) || !helpers.PathExists(keyFile) {
+	certFile, keyFile, ok := helpers.ResolveTLSCertPair()
+	if !ok {
 		return
 	}
 	// 在 12332 端口上启动 HTTPS 服务

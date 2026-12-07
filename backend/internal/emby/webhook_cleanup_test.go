@@ -222,7 +222,7 @@ func setupCleanupWorkerTest(t *testing.T, kind string, directory bool) *cleanupW
 		}
 	}))
 	t.Cleanup(server.Close)
-	f.config.EmbyUrl = server.URL
+	f.config.ServerURL = server.URL
 	if err := db.Db.Save(&f.config).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func setupCleanupWorkerTest(t *testing.T, kind string, directory bool) *cleanupW
 	}
 	if directory {
 		f.file.ParentId = "media-root"
-		f.file.Path = path.Join(f.file.Path, "Feature")
+		f.file.RemoteDirPath = path.Join(f.file.RemoteDirPath, "Feature")
 		f.file.LocalFilePath = filepath.Join(filepath.Dir(f.file.LocalFilePath), "Feature", "movie.strm")
 		if err := os.MkdirAll(filepath.Dir(f.file.LocalFilePath), 0700); err != nil {
 			t.Fatal(err)
@@ -242,19 +242,19 @@ func setupCleanupWorkerTest(t *testing.T, kind string, directory bool) *cleanupW
 			t.Fatal(err)
 		}
 		remote := f.cloud.files["f1"]
-		remote.ParentID, remote.Path = f.file.ParentId, f.file.Path
+		remote.ParentID, remote.Path = f.file.ParentId, f.file.RemoteDirPath
 		f.cloud.files["f1"] = remote
 	}
 	for _, spec := range []struct{ id, name string }{{"nfo", "movie.nfo"}, {"image", "movie-poster.jpg"}} {
 		file := f.file
 		file.BaseModel = models.BaseModel{}
-		file.FileId, file.FileName, file.PickCode = spec.id, spec.name, ""
+		file.FileId, file.FileName, file.V115PickCode = spec.id, spec.name, ""
 		file.LocalFilePath = filepath.Join(filepath.Dir(f.file.LocalFilePath), spec.name)
-		file.Sha1, file.FileSize, file.IsVideo, file.IsMeta = "sha-"+spec.id, 10, false, true
+		file.ContentSHA1, file.FileSize, file.IsVideo, file.IsMeta = "sha-"+spec.id, 10, false, true
 		if err := db.Db.Create(&file).Error; err != nil {
 			t.Fatal(err)
 		}
-		f.cloud.files[file.FileId] = models.EmbyRemoteFile{FileID: file.FileId, ParentID: file.ParentId, FileName: file.FileName, Path: file.Path, SHA1: file.Sha1, FileSize: file.FileSize, MTime: file.MTime}
+		f.cloud.files[file.FileId] = models.EmbyRemoteFile{FileID: file.FileId, ParentID: file.ParentId, FileName: file.FileName, Path: file.RemoteDirPath, SHA1: file.ContentSHA1, FileSize: file.FileSize, MTime: file.ModifiedAt}
 	}
 	snapshot := workerSnapshot(f.file)
 	f.envelope = f.webhookFixture.envelope("library.deleted")
@@ -438,7 +438,7 @@ func TestWebhookCleanupInterruptedResultsRecoverWithoutBatchReplay(t *testing.T)
 			} else {
 				if err := db.Db.Callback().Update().Before("gorm:update").Register("test:cleanup-result-failure", func(tx *gorm.DB) {
 					fields, ok := tx.Statement.Dest.(map[string]any)
-					if ok && tx.Statement.Table == "emby_webhook_targets" && fields["outcome"] != nil {
+					if ok && tx.Statement.Table == "media_server_webhook_targets" && fields["outcome"] != nil {
 						tx.AddError(errors.New("result persistence failed"))
 						cancel()
 					}
@@ -485,7 +485,7 @@ func TestWebhookCleanupAttemptSaveFailurePreventsProviderWrite(t *testing.T) {
 	failed := false
 	if err := db.Db.Callback().Update().Before("gorm:update").Register("test:cleanup-attempt-failure", func(tx *gorm.DB) {
 		fields, ok := tx.Statement.Dest.(map[string]any)
-		if ok && tx.Statement.Table == "emby_webhook_targets" && fields["attempts"] != nil {
+		if ok && tx.Statement.Table == "media_server_webhook_targets" && fields["attempts"] != nil {
 			failed = true
 			tx.AddError(errors.New("attempt persistence failed"))
 		}
@@ -649,7 +649,7 @@ func TestWebhookCleanupUnauthorizedInvalidMetadataPreservesIndex(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setupCleanupWorkerTest(t, "Movie", false)
-			if err := db.Db.Model(&models.EmbyConfig{}).Where("id = ?", f.config.ID).Update("enable_delete_netdisk", 0).Error; err != nil {
+			if err := db.Db.Model(&models.MediaServerConfig{}).Where("id = ?", f.config.ID).Update("delete_netdisk_enabled", false).Error; err != nil {
 				t.Fatal(err)
 			}
 			f.receive(t)
@@ -694,8 +694,8 @@ func TestWebhookCleanupDirectoryCoversKnownFilesWithoutChildStats(t *testing.T) 
 	for _, kind := range []string{"Movie", "Season", "Series"} {
 		t.Run(kind, func(t *testing.T) {
 			f := setupCleanupWorkerTest(t, kind, true)
-			f.cloud.files["unknown-txt"] = models.EmbyRemoteFile{FileID: "unknown-txt", ParentID: "media-root", FileName: "notes.txt", Path: f.file.Path}
-			f.cloud.files["unknown-video"] = models.EmbyRemoteFile{FileID: "unknown-video", ParentID: "unknown-folder", FileName: "accidental.mkv", Path: path.Join(f.file.Path, "attachments")}
+			f.cloud.files["unknown-txt"] = models.EmbyRemoteFile{FileID: "unknown-txt", ParentID: "media-root", FileName: "notes.txt", Path: f.file.RemoteDirPath}
+			f.cloud.files["unknown-video"] = models.EmbyRemoteFile{FileID: "unknown-video", ParentID: "unknown-folder", FileName: "accidental.mkv", Path: path.Join(f.file.RemoteDirPath, "attachments")}
 			record := f.receive(t)
 			f.worker.process(t.Context(), claimWebhookTest(t))
 			assertCleanupWorkerDone(t, record.ID)
@@ -815,19 +815,19 @@ func TestWebhookCleanupKnownRetainerFallsBackToJointFiles(t *testing.T) {
 	f := setupCleanupWorkerTest(t, "Movie", true)
 	other := f.file
 	other.BaseModel = models.BaseModel{}
-	other.FileId, other.PickCode, other.FileName = "retained", "retained-pick", "other.mkv"
+	other.FileId, other.V115PickCode, other.FileName = "retained", "retained-pick", "other.mkv"
 	other.LocalFilePath = filepath.Join(filepath.Dir(f.file.LocalFilePath), "other.strm")
 	if err := db.Db.Create(&other).Error; err != nil {
 		t.Fatal(err)
 	}
 	snapshot := workerSnapshot(other)
 	snapshot.Item.ItemId = "202"
-	snapshot.Sources = []models.EmbySnapshotSource{{ID: "source-202", ItemID: "202", Path: "http://qms/stream?pickcode=retained-pick", PickCode: other.PickCode}}
+	snapshot.Sources = []models.EmbySnapshotSource{{ID: "source-202", ItemID: "202", Path: "http://qms/stream?pickcode=retained-pick", PickCode: other.V115PickCode}}
 	if err := models.ApplyEmbySnapshots(f.token, []models.EmbyItemSnapshot{snapshot}); err != nil {
 		t.Fatal(err)
 	}
-	f.cloud.files["retained"] = models.EmbyRemoteFile{FileID: other.FileId, ParentID: other.ParentId, FileName: other.FileName, Path: other.Path, PickCode: other.PickCode, SHA1: other.Sha1, FileSize: other.FileSize, MTime: other.MTime}
-	f.cloud.files["unknown"] = models.EmbyRemoteFile{FileID: "unknown", ParentID: other.ParentId, FileName: "notes.txt", Path: other.Path}
+	f.cloud.files["retained"] = models.EmbyRemoteFile{FileID: other.FileId, ParentID: other.ParentId, FileName: other.FileName, Path: other.RemoteDirPath, PickCode: other.V115PickCode, SHA1: other.ContentSHA1, FileSize: other.FileSize, MTime: other.ModifiedAt}
+	f.cloud.files["unknown"] = models.EmbyRemoteFile{FileID: "unknown", ParentID: other.ParentId, FileName: "notes.txt", Path: other.RemoteDirPath}
 	record := f.receive(t)
 	f.worker.process(t.Context(), claimWebhookTest(t))
 	assertCleanupWorkerDone(t, record.ID)
@@ -846,7 +846,7 @@ func TestWebhookCleanupUnindexedLiveRetainerFinishesFileFallback(t *testing.T) {
 	f := setupCleanupWorkerTest(t, "Movie", true)
 	otherPath := filepath.Join(filepath.Dir(f.file.LocalFilePath), "other.mkv")
 	f.live = []embyclientrestgo.BaseItemDtoV2{{Id: "202", Type: "Movie", Path: otherPath, MediaSources: []embyclientrestgo.MediaSource{{ID: "source-202", ItemID: "202", Path: otherPath}}}}
-	f.cloud.files["retained"] = models.EmbyRemoteFile{FileID: "retained", ParentID: f.file.ParentId, FileName: "other.mkv", Path: f.file.Path, SHA1: "retained", FileSize: 20, MTime: 123}
+	f.cloud.files["retained"] = models.EmbyRemoteFile{FileID: "retained", ParentID: f.file.ParentId, FileName: "other.mkv", Path: f.file.RemoteDirPath, SHA1: "retained", FileSize: 20, MTime: 123}
 	record := f.receive(t)
 	f.worker.process(t.Context(), claimWebhookTest(t))
 	assertCleanupWorkerDone(t, record.ID)
@@ -937,7 +937,7 @@ func TestWebhookCleanupEpisodeStillDeletesOnlyPart1InOneBatch(t *testing.T) {
 	f := setupCleanupWorkerTest(t, "Episode", false)
 	part := f.file
 	part.BaseModel = models.BaseModel{}
-	part.FileId, part.PickCode, part.FileName = "part2", "p2", "movie-part2.mkv"
+	part.FileId, part.V115PickCode, part.FileName = "part2", "p2", "movie-part2.mkv"
 	part.LocalFilePath = filepath.Join(filepath.Dir(f.file.LocalFilePath), "movie-part2.strm")
 	if err := db.Db.Create(&part).Error; err != nil {
 		t.Fatal(err)
@@ -946,7 +946,7 @@ func TestWebhookCleanupEpisodeStillDeletesOnlyPart1InOneBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	remote := f.cloud.files["f1"]
-	remote.FileID, remote.FileName, remote.PickCode = part.FileId, part.FileName, part.PickCode
+	remote.FileID, remote.FileName, remote.PickCode = part.FileId, part.FileName, part.V115PickCode
 	f.cloud.files[part.FileId] = remote
 	main, hidden := workerSnapshot(f.file), workerSnapshot(part)
 	main.Item.Type, main.Item.SeasonId, main.Item.SeriesId, main.Item.PartCount = "Episode", "301", "300", 2

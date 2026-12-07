@@ -97,7 +97,7 @@ HTTP `401` 由实际认证拥有者设置 `WWW-Authenticate`：Cookie 会话使�
 
 - API Key 接受 `X-API-Key` 或 `?api_key=`，不需要 CSRF。`/emby/webhook` 默认鉴权，优先 header，保留查询参数兼容只能配置 URL 的 Emby Webhook。
 - 创建时生成 `qms_` 前缀加 24 位随机字符的完整密钥，只在创建响应中返回一次。数据库只保存 SHA256 `key_hash`、前 8 位 `key_prefix`、状态和时间字段，不保存明文。
-- CORS 和 CSRF 共享可信来源判断。仅在非发布构建（`!helpers.IsRelease`）默认允许 Vite 开发源 `http://localhost:5173`、`http://127.0.0.1:5173` 和 `http://[::1]:5173`；发布构建默认只允许同源，跨源部署必须通过 `trustedOrigins` 显式配置精确的 `scheme://host[:port]`。
+- CORS 和 CSRF 共享可信来源判断。仅在非发布构建（`!helpers.IsRelease`）默认允许 Vite 开发源 `http://localhost:5173`、`http://127.0.0.1:5173` 和 `http://[::1]:5173`；发布构建默认只允许同源，跨源部署必须通过 `trustedOrigins` 显式配置精确的 `scheme://host[:port]`（自 schema `75` 起持久化在数据库 `settings.trusted_origins_json` 并发布至 `configruntime`，见 [配置说明](../operations/configuration.md#配置文件与默认端口)）。
 - 反向代理必须保留原始 `Host`，由可信代理传递 `X-Forwarded-Proto: https`；后端 HTTP 监听不得直接暴露，以防客户端伪造该 header。具体代理配置见 [反向代理](../operations/reverse-proxy.md)。
 - 主站路由中间件统一设置轻量安全响应头：`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN` 与 `Referrer-Policy: same-origin`。
 - 用户与账号模型中的敏感凭据字段（`User.Password` 及 `Account.Token`、`Account.RefreshToken`、`Account.Password`）均标记 `json:"-"`，不在普通 JSON 响应中序列化；`CreateTmpAccount` 返回不含上述敏感字段的独立 DTO。旧版 v1 数据库备份恢复仍按数据库列名、JSON 名和结构体字段名回退解码这些字段，以兼容历史备份归档。

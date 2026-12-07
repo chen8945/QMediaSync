@@ -47,7 +47,7 @@ func retryParent(t *testing.T, child *models.StrmGenerationTask) {
 
 func retryDue(t *testing.T, task *models.StrmGenerationTask) {
 	t.Helper()
-	if err := db.Db.Model(task).Update("last_retry_time", time.Now().Unix()-5).Error; err != nil {
+	if err := db.Db.Model(task).Update("last_retried_at", time.Now().Unix()-5).Error; err != nil {
 		t.Fatal(err)
 	}
 }
@@ -195,7 +195,7 @@ func TestGenerationRetryDependencyPaging(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := db.Db.Model(first).Updates(map[string]any{"retry_count": 1, "last_retry_time": time.Now().Unix()}).Error; err != nil {
+			if err := db.Db.Model(first).Updates(map[string]any{"retry_count": 1, "last_retried_at": time.Now().Unix()}).Error; err != nil {
 				t.Fatal(err)
 			}
 			other := *sp
@@ -233,7 +233,7 @@ func TestGenerationRetryDependencyPaging(t *testing.T) {
 				case "old local target":
 					cache := &SyncFileCache{Path: first.Path, FileName: first.FileName, IsVideo: true, SourceType: sp.SourceType}
 					old := &models.SyncFile{SyncPathId: other.ID, AccountId: sp.AccountId, SourceType: sp.SourceType,
-						FileId: blocked.FileId, PickCode: blocked.PickCode, Path: "/previous", FileName: "old.mkv", LocalFilePath: cache.GetLocalFilePath(sp.LocalPath, sp.RemotePath)}
+						FileId: blocked.FileId, V115PickCode: blocked.PickCode, RemoteDirPath: "/previous", FileName: "old.mkv", LocalFilePath: cache.GetLocalFilePath(sp.LocalPath, sp.RemotePath)}
 					if err := db.Db.Create(old).Error; err != nil {
 						t.Fatal(err)
 					}
@@ -302,7 +302,7 @@ func TestGenerationRetryStorageFailureAndCancellation(t *testing.T) {
 				if kind == "completion" && task.ID == first.ID && task.Status == models.StrmGenerationStatusCompleted {
 					tx.AddError(errors.New("completion save failed"))
 				}
-				if values, ok := tx.Statement.Dest.(map[string]any); ok && kind == "retry save" && values["last_retry_time"] != nil {
+				if values, ok := tx.Statement.Dest.(map[string]any); ok && kind == "retry save" && values["last_retried_at"] != nil {
 					tx.AddError(errors.New("retry save failed"))
 				}
 			}); err != nil {
@@ -329,7 +329,7 @@ func TestGenerationRetryRechecksTargetAfterClaim(t *testing.T) {
 	account, sp := setupStrmGenerationServiceTestDB(t)
 	first := retryFile(t, sp, "first")
 	retryParent(t, first)
-	if err := db.Db.Model(first).Updates(map[string]any{"retry_count": 1, "last_retry_time": time.Now().Unix()}).Error; err != nil {
+	if err := db.Db.Model(first).Updates(map[string]any{"retry_count": 1, "last_retried_at": time.Now().Unix()}).Error; err != nil {
 		t.Fatal(err)
 	}
 	otherAccount := *account
@@ -396,7 +396,7 @@ func TestGenerationRetryConfirmedDetailWaits(t *testing.T) {
 			_, sp := setupStrmGenerationServiceTestDB(t)
 			first := retryFile(t, sp, "first")
 			retryParent(t, first)
-			if err := db.Db.Model(first).Updates(map[string]any{"retry_count": 1, "last_retry_time": time.Now().Unix()}).Error; err != nil {
+			if err := db.Db.Model(first).Updates(map[string]any{"retry_count": 1, "last_retried_at": time.Now().Unix()}).Error; err != nil {
 				t.Fatal(err)
 			}
 			moved := retryFile(t, sp, "moved")

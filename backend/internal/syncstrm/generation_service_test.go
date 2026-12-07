@@ -15,14 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"qmediasync/internal/baidupan"
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	v115open "qmediasync/internal/v115/openapi"
-
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 )
 
 func setupStrmGenerationServiceTestDB(t *testing.T) (*models.Account, *models.SyncPath) {
@@ -43,7 +43,7 @@ func setupStrmGenerationServiceTestDB(t *testing.T) (*models.Account, *models.Sy
 		&models.DbUploadTask{},
 		&models.StrmGenerationTask{},
 		&models.Settings{},
-		&models.EmbyConfig{},
+		&models.MediaServerConfig{},
 		&models.EmbyLibrary{},
 		&models.EmbyLibrarySyncPath{},
 		&models.EmbyLibraryRefreshTask{},
@@ -75,12 +75,14 @@ func setupStrmGenerationServiceTestDB(t *testing.T) (*models.Account, *models.Sy
 		RemotePath:   "/remote",
 		BaseCid:      "root",
 		CustomConfig: true,
-		StrmBaseUrl:  "http://qms.local",
-		VideoExtArr:  []string{".mkv", ".mp4"},
-		MetaExtArr:   []string{".nfo"},
-		AddPath:      3,
+		SyncPathStrm: models.SyncPathStrm{
+			StrmBaseUrl: "http://qms.local",
+			VideoExtArr: []string{".mkv", ".mp4"},
+			MetaExtArr:  []string{".nfo"},
+			AddPath:     3,
+		},
 	}
-	syncPath.SettingStrm = *syncPath.SettingStrm.EncodeArr()
+	syncPath.SyncPathStrm = *syncPath.SyncPathStrm.EncodeArr()
 	if err := db.Db.Create(syncPath).Error; err != nil {
 		t.Fatalf("创建同步目录失败: %v", err)
 	}
@@ -160,7 +162,7 @@ func TestStrmGenerationServiceGenerateUpsertsSyncFileAndProcessesStrm(t *testing
 	if err := db.Db.Where("sync_path_id = ? AND file_id = ?", syncPath.ID, "file-1").First(&syncFile).Error; err != nil {
 		t.Fatalf("读取 SyncFile 失败: %v", err)
 	}
-	if syncFile.PickCode != "pick-1" || syncFile.LocalFilePath == "" {
+	if syncFile.V115PickCode != "pick-1" || syncFile.RemoteObjectId != "file-1" || syncFile.LocalFilePath == "" {
 		t.Fatalf("SyncFile = %+v，期望写入远端定位和本地 STRM 路径", syncFile)
 	}
 }
@@ -290,13 +292,14 @@ func TestStrmGenerationServiceGenerateUsesFullPathLocatorForPathBasedSources(t *
 			if syncFile.FileId != tt.wantSyncFileID {
 				t.Fatalf("SyncFile.file_id = %q，期望 %q", syncFile.FileId, tt.wantSyncFileID)
 			}
-			if tt.sourceType == models.SourceTypeBaiduPan && syncFile.PickCode != "baidu-fs-id" {
-				t.Fatalf("百度 SyncFile.pick_code = %q，期望 fs_id baidu-fs-id", syncFile.PickCode)
+			if tt.sourceType == models.SourceTypeBaiduPan && (syncFile.RemoteObjectId != "baidu-fs-id" || syncFile.V115PickCode != "") {
+				t.Fatalf("百度 SyncFile.remote_object_id = %q v115_pick_code = %q，期望 fs_id baidu-fs-id 且 v115_pick_code 为空", syncFile.RemoteObjectId, syncFile.V115PickCode)
 			}
 			if tt.sourceType == models.SourceTypeOpenList &&
-				(syncFile.OpenlistObjectId != tt.wantOpenListObject ||
-					syncFile.OpenlistSHA1 != "openlist-sha1" ||
-					syncFile.OpenlistMD5 != "openlist-md5") {
+				(syncFile.RemoteObjectId != tt.wantOpenListObject ||
+					syncFile.ContentSHA1 != "openlist-sha1" ||
+					syncFile.ContentMD5 != "openlist-md5" ||
+					syncFile.V115PickCode != "") {
 				t.Fatalf("OpenList SyncFile 身份补全丢失: %+v", syncFile)
 			}
 		})
@@ -345,8 +348,8 @@ func TestStrmGenerationServiceGenerateSkipsDetailForCompleteBaiduUpload(t *testi
 	if err := db.Db.Where("sync_path_id = ? AND file_name = ?", syncPath.ID, "movie.mkv").First(&syncFile).Error; err != nil {
 		t.Fatalf("读取百度 SyncFile 失败: %v", err)
 	}
-	if syncFile.FileId != "/remote/show/movie.mkv" || syncFile.PickCode != "baidu-new-fs-id" {
-		t.Fatalf("百度完整上传保存的 SyncFile = %+v，期望路径型 file_id 和 fs_id pick_code", syncFile)
+	if syncFile.FileId != "/remote/show/movie.mkv" || syncFile.RemoteObjectId != "baidu-new-fs-id" || syncFile.V115PickCode != "" {
+		t.Fatalf("百度完整上传保存的 SyncFile = %+v，期望路径型 file_id 和 fs_id remote_object_id", syncFile)
 	}
 }
 
@@ -523,8 +526,8 @@ func TestStrmGenerationServiceGenerateCompletesRemoteDetailWhenMtimeMissing(t *t
 	if err := db.Db.Where("sync_path_id = ? AND file_id = ?", syncPath.ID, "file-mtime").First(&syncFile).Error; err != nil {
 		t.Fatalf("读取 SyncFile 失败: %v", err)
 	}
-	if syncFile.MTime != 345678 {
-		t.Fatalf("SyncFile.MTime=%d，期望补齐远端时间 345678", syncFile.MTime)
+	if syncFile.ModifiedAt != 345678 {
+		t.Fatalf("SyncFile.ModifiedAt=%d，期望补齐远端时间 345678", syncFile.ModifiedAt)
 	}
 }
 
@@ -974,8 +977,8 @@ func TestStrmGenerationServiceCleansOldStrmAfterRemotePathChanges(t *testing.T) 
 				FileId:        "file-move",
 				ParentId:      "old-parent",
 				FileName:      "movie.mkv",
-				Path:          "/old",
-				PickCode:      "pick-move",
+				RemoteDirPath: "/old",
+				V115PickCode:  "pick-move",
 				LocalFilePath: filepath.ToSlash(oldStrmPath),
 				IsVideo:       true,
 			}).Error; err != nil {
@@ -1036,7 +1039,7 @@ func TestStrmGenerationServiceCleansOldStrmAfterRemotePathChanges(t *testing.T) 
 				t.Fatalf("新 STRM 应保留生成内容，content=%q err=%v", content, err)
 			}
 			var got models.SyncFile
-			if err := db.Db.Where("file_id = ? AND pick_code = ?", "file-move", "pick-move").First(&got).Error; err != nil {
+			if err := db.Db.Where("file_id = ? AND v115_pick_code = ?", "file-move", "pick-move").First(&got).Error; err != nil {
 				t.Fatalf("读取更新后的 SyncFile 失败: %v", err)
 			}
 			if got.LocalFilePath != filepath.ToSlash(newStrmPath) || result.SyncFile.ID != got.ID {
@@ -1062,8 +1065,8 @@ func TestStrmGenerationServiceKeepsNewStrmWhenOldPathCleanupFails(t *testing.T) 
 		FileId:        "file-4",
 		ParentId:      "old-parent",
 		FileName:      "old.mkv",
-		Path:          "/old",
-		PickCode:      "pick-4",
+		RemoteDirPath: "/old",
+		V115PickCode:  "pick-4",
 		LocalFilePath: oldDir,
 		IsVideo:       true,
 	}).Error; err != nil {
@@ -1106,7 +1109,7 @@ func TestStrmGenerationServiceKeepsNewStrmWhenOldPathCleanupFails(t *testing.T) 
 		t.Fatalf("旧路径清理失败后旧路径应保持原状: %v", statErr)
 	}
 	var got models.SyncFile
-	if err := db.Db.Where("file_id = ? AND pick_code = ?", "file-4", "pick-4").First(&got).Error; err != nil {
+	if err := db.Db.Where("file_id = ? AND v115_pick_code = ?", "file-4", "pick-4").First(&got).Error; err != nil {
 		t.Fatalf("读取更新后的 SyncFile 失败: %v", err)
 	}
 	if filepath.Clean(got.LocalFilePath) != filepath.Clean(newStrmPath) {
@@ -1503,7 +1506,7 @@ func TestProcessPendingStrmGenerationTasksKeepsChildRetryableWhenParentRefreshFa
 		t.Fatalf("父刷新失败后父任务 = %+v，期望 completed 且进度只累计一次、未标记已刷新", gotParent)
 	}
 
-	if err := db.Db.Model(&gotChild).Update("last_retry_time", time.Now().Unix()-5).Error; err != nil {
+	if err := db.Db.Model(&gotChild).Update("last_retried_at", time.Now().Unix()-5).Error; err != nil {
 		t.Fatal(err)
 	}
 	processed, err = ProcessPendingStrmGenerationTasks(context.Background(), service, 1)

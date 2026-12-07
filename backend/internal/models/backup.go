@@ -48,6 +48,7 @@ var (
 
 type BackupService struct {
 	db             *gorm.DB
+	configMu       sync.RWMutex
 	config         *BackupConfig
 	backupDir      string
 	isRunning      bool
@@ -60,38 +61,46 @@ type BackupService struct {
 // BackupConfig 备份配置
 type BackupConfig struct {
 	BaseModel
-	BackupEnabled   int    `json:"backup_enabled" gorm:"default:0"`    // 是否启用自动备份，0 表示禁用，1 表示启用
-	BackupCron      string `json:"backup_cron"`                        // 备份 Cron 表达式
-	BackupPath      string `json:"backup_path"`                        // 备份存储路径
-	BackupRetention int    `json:"backup_retention" gorm:"default:7"`  // 备份保留天数
-	BackupMaxCount  int    `json:"backup_max_count" gorm:"default:10"` // 最多保留的备份数量
-	BackupCompress  int    `json:"backup_compress" gorm:"default:1"`   // 是否压缩备份，0 表示不压缩，1 表示压缩
+	BackupEnabled   int    `json:"backup_enabled" gorm:"column:enabled;default:0"`          // 是否启用自动备份，0 表示禁用，1 表示启用
+	BackupCron      string `json:"backup_cron" gorm:"column:cron_expression"`               // 备份 Cron 表达式
+	BackupPath      string `json:"backup_path" gorm:"-"`                                    // 历史兼容字段，不入库（固定使用 ConfigDir/backups）
+	BackupRetention int    `json:"backup_retention" gorm:"column:retention_days;default:7"` // 备份保留天数
+	BackupMaxCount  int    `json:"backup_max_count" gorm:"column:max_count;default:10"`     // 最多保留的备份数量
+	BackupCompress  int    `json:"backup_compress" gorm:"-"`                                // 历史兼容字段，不入库（固定使用 Deflate 压缩）
 }
 
-func (*BackupConfig) TableName() string {
-	return "backup_config"
+func (BackupConfig) TableName() string {
+	return "backup_configs"
+}
+
+// AfterFind 将不入库的历史压缩开关字段归一化为固定启用的 Deflate 压缩语义。
+func (c *BackupConfig) AfterFind(_ *gorm.DB) error {
+	if c != nil {
+		c.BackupCompress = 1
+	}
+	return nil
 }
 
 // BackupRecord 备份记录（历史记录）
 type BackupRecord struct {
 	BaseModel
-	TaskID           uint    `json:"task_id"`           // 关联的任务 ID
-	Status           string  `json:"status"`            // 任务状态；unconfirmed 表示上一进程未记录结果
-	FilePath         string  `json:"file_path"`         // 备份文件路径
-	FileSize         int64   `json:"file_size"`         // 备份文件大小（字节）
-	DatabaseSize     int64   `json:"database_size"`     // 数据库大小（字节）
-	TableCount       int     `json:"table_count"`       // 表数量
-	BackupDuration   int64   `json:"backup_duration"`   // 备份耗时（秒）
-	BackupType       string  `json:"backup_type"`       // 备份类型：manual/auto
-	CreatedReason    string  `json:"created_reason"`    // 创建原因
-	FailureReason    string  `json:"failure_reason"`    // 失败原因
-	CompressionRatio float64 `json:"compression_ratio"` // 压缩比例
-	IsCompressed     int     `json:"is_compressed"`     // 是否已压缩，0 表示否，1 表示是
-	CompletedAt      int64   `json:"completed_at"`      // 完成时间戳
+	TaskID           uint    `json:"task_id"`                                              // 关联的任务 ID
+	Status           string  `json:"status"`                                               // 任务状态；unconfirmed 表示上一进程未记录结果
+	FilePath         string  `json:"file_path"`                                            // 备份文件路径
+	FileSize         int64   `json:"file_size"`                                            // 备份文件大小（字节）
+	DatabaseSize     int64   `json:"database_size"`                                        // 数据库大小（字节）
+	TableCount       int     `json:"table_count"`                                          // 表数量
+	BackupDuration   int64   `json:"backup_duration" gorm:"column:duration_seconds"`       // 备份耗时（秒）
+	BackupType       string  `json:"backup_type"`                                          // 备份类型：manual/auto
+	CreatedReason    string  `json:"created_reason"`                                       // 创建原因
+	FailureReason    string  `json:"failure_reason"`                                       // 失败原因
+	CompressionRatio float64 `json:"compression_ratio"`                                    // 压缩比例
+	IsCompressed     bool    `json:"is_compressed" gorm:"column:compressed;default:false"` // 是否已压缩
+	CompletedAt      int64   `json:"completed_at"`                                         // 完成时间戳
 }
 
-func (*BackupRecord) TableName() string {
-	return "backup_record"
+func (BackupRecord) TableName() string {
+	return "backup_records"
 }
 
 // ReconcileInterruptedBackups 仅在启动后台任务前收敛上一进程遗留状态，不猜测完成时间或执行结果。
@@ -158,6 +167,7 @@ func GetOrCreateBackupConfig() *BackupConfig {
 			}
 		}
 	}
+	config.BackupCompress = 1
 	return &config
 }
 
@@ -173,7 +183,10 @@ func (s *BackupService) CleanupOldBackupsBeforeBackup() error {
 }
 
 func (s *BackupService) cleanupOldBackups(reserveNewBackup bool) error {
-	config := s.config
+	config := s.GetBackupConfig()
+	if config == nil {
+		return nil
+	}
 
 	var records []BackupRecord
 	if err := s.db.Where("status = ?", BackupStatusCompleted).
@@ -314,15 +327,35 @@ func (s *BackupService) GetBackupRecords(page, pageSize int, backupType string) 
 }
 
 func (s *BackupService) GetBackupConfig() *BackupConfig {
-	return s.config
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	if s.config == nil {
+		return nil
+	}
+	copied := *s.config
+	return &copied
 }
 
 func (s *BackupService) UpdateBackupConfig(config *BackupConfig) error {
-	if err := db.Db.Save(config).Error; err != nil {
-		return err
+	if config == nil {
+		return fmt.Errorf("备份配置不能为空")
 	}
-	s.config = config
-	return nil
+	return withSettingsWriteLock(func() error {
+		conn := s.db
+		if conn == nil {
+			conn = db.Db
+		}
+		saved := *config
+		if err := conn.Save(&saved).Error; err != nil {
+			return err
+		}
+		*config = saved
+		s.configMu.Lock()
+		s.config = &saved
+		s.configMu.Unlock()
+		publishCurrentConfigRuntimeSnapshotLocked()
+		return nil
+	})
 }
 
 // func (s *BackupService) UploadAndRestore(ctx context.Context, fileData []byte, fileName string) error {

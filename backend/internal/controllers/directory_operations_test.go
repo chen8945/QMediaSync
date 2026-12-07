@@ -308,11 +308,11 @@ func TestDirectoryApplicationsRetryFailedMonitorStartup(t *testing.T) {
 	}
 	defer directoryupload.StopDirectoryUploadService()
 	monitor := filepath.Join(t.TempDir(), "unavailable")
-	path := &models.SyncPath{SourceType: models.SourceType115, AccountId: 1, BaseCid: "monitor-retry", LocalPath: t.TempDir(), RemotePath: "media", DirectoryUploadEnabled: true, SettingStrm: models.GetStrmSettingDefault()}
+	path := &models.SyncPath{SourceType: models.SourceType115, AccountId: 1, BaseCid: "monitor-retry", LocalPath: t.TempDir(), RemotePath: "media", DirectoryUploadEnabled: true, SyncPathStrm: models.SyncPathStrm(models.GetStrmSettingDefault())}
 	if err := handle.Create(path).Error; err != nil {
 		t.Fatal(err)
 	}
-	rule := &models.DirectoryUploadRule{SyncPathId: path.ID, AccountId: 1, Enabled: true, MonitorPath: monitor, RemoteRootPath: "media/uploads", RemoteRootId: "uploads", Recursive: true, WatchMode: models.DirectoryUploadWatchModePolling, StartupScanEnabled: true}
+	rule := &models.DirectoryUploadRule{SyncPathId: models.UintPtr(path.ID), AccountId: 1, Enabled: true, MonitorPath: monitor, RemoteRootPath: "media/uploads", RemoteRootId: "uploads", Recursive: true, WatchMode: models.DirectoryUploadWatchModePolling, StartupScanEnabled: true}
 	if err := handle.Create(rule).Error; err != nil {
 		t.Fatal(err)
 	}

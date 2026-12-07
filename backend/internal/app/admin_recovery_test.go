@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestParseAdminRecoveryOptions(t *testing.T) {
@@ -61,7 +61,10 @@ func prepareAdminRecoveryTest(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.AutoMigrate(&models.User{}, &models.UserSession{}, &models.ApiKey{}); err != nil {
+	if err := conn.AutoMigrate(&models.Migrator{}, &models.User{}, &models.UserSession{}, &models.ApiKey{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(&models.Migrator{SchemaVersion: models.MaxVersionCode}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Create(&models.User{ID: 42, Username: "admin", Password: "damaged", TwoFactorEnabled: true, TwoFactorSecret: "damaged"}).Error; err != nil {
@@ -106,12 +109,78 @@ func TestPerformAdminRecovery(t *testing.T) {
 	if !bytes.Contains(logs, []byte("管理员恢复完成")) || bytes.Contains(logs, []byte(result.Password)) {
 		t.Fatal("应用日志缺少恢复审计或泄露了密码")
 	}
+	verifyConn, err := gorm.Open(sqlite.Open(filepath.Join(dir, "existing.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var passwordHash string
+	if err := verifyConn.Raw("SELECT password_hash FROM users WHERE id = ?", 42).Scan(&passwordHash).Error; err != nil || passwordHash == "" || passwordHash == "damaged" {
+		t.Fatalf("v75 password_hash 未更新：hash=%q err=%v", passwordHash, err)
+	}
+	if verifySQLDB, err := verifyConn.DB(); err == nil {
+		_ = verifySQLDB.Close()
+	}
 	deleted, err := performAdminRecovery(t.Context(), dir, true)
 	if err != nil || deleted == nil || !deleted.Deleted || deleted.Password != "" {
 		t.Fatalf("删除管理员失败：%v", err)
 	}
 	if !strings.Contains(adminRecoveryMessage(deleted), "启动日志获取初始化码") {
 		t.Fatal("删除结果缺少正常启动后的初始化说明")
+	}
+}
+
+func TestPerformAdminRecoveryRejectsV74Database(t *testing.T) {
+	oldConfig, oldConfigDir, oldRootDir, oldLevel := helpers.GlobalConfig, helpers.ConfigDir, helpers.RootDir, helpers.ConfiguredLogLevel()
+	t.Cleanup(func() {
+		helpers.GlobalConfig, helpers.ConfigDir, helpers.RootDir = oldConfig, oldConfigDir, oldRootDir
+		helpers.SetGlobalLogLevel(oldLevel)
+	})
+	dir := t.TempDir()
+	helpers.RootDir = filepath.Dir(dir)
+	config := []byte("db:\n  engine: sqlite\n  sqliteFile: legacy74.db\njwtSecret: QMediaSync-JWT-TOKEN-250706\nlog:\n  level: error\n")
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "legacy74.db")
+	conn, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE migrator (id INTEGER PRIMARY KEY AUTOINCREMENT, version_code INTEGER NOT NULL)`,
+		`INSERT INTO migrator (version_code) VALUES (74)`,
+		`CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, password TEXT, two_factor_enabled INTEGER, two_factor_secret TEXT)`,
+		`INSERT INTO users (id, username, password, two_factor_enabled, two_factor_secret) VALUES (42, 'admin', 'legacy-hash', 1, 'legacy-secret')`,
+		`CREATE TABLE user_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER)`,
+		`CREATE TABLE api_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER)`,
+	} {
+		if err := conn.Exec(stmt).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	sqlDB, err := conn.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, deleteAdmin := range []bool{false, true} {
+		result, err := performAdminRecovery(t.Context(), dir, deleteAdmin)
+		if err == nil || result != nil {
+			t.Fatalf("v74 数据库必须拒绝管理员恢复 (delete=%v): result=%+v err=%v", deleteAdmin, result, err)
+		}
+		if !strings.Contains(err.Error(), "v75") {
+			t.Fatalf("v74 拒绝错误缺少 v75 升级提示：%v", err)
+		}
+	}
+	after, err := os.ReadFile(dbPath)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("拒绝 v74 数据库恢复时修改了数据库文件")
 	}
 }
 

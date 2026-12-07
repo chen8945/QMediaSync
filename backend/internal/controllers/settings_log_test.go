@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -13,8 +14,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"qmediasync/internal/configruntime"
+	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
+	"qmediasync/internal/models"
 )
 
 func setupLogSettingControllerTest(t *testing.T) (*gin.Engine, *bytes.Buffer) {
@@ -24,6 +28,7 @@ func setupLogSettingControllerTest(t *testing.T) (*gin.Engine, *bytes.Buffer) {
 
 	oldConfigDir := helpers.ConfigDir
 	oldGlobalConfig := helpers.GlobalConfig
+	oldSettings := models.SettingsGlobal
 	oldLogLevel := helpers.ConfiguredLogLevel()
 	oldAppLogger := helpers.AppLogger
 	oldV115Log := helpers.V115Log
@@ -33,6 +38,8 @@ func setupLogSettingControllerTest(t *testing.T) (*gin.Engine, *bytes.Buffer) {
 	t.Cleanup(func() {
 		helpers.ConfigDir = oldConfigDir
 		helpers.GlobalConfig = oldGlobalConfig
+		models.SettingsGlobal = oldSettings
+		configruntime.Reset()
 		helpers.SetGlobalLogLevel(oldLogLevel)
 		helpers.AppLogger = oldAppLogger
 		helpers.V115Log = oldV115Log
@@ -55,6 +62,13 @@ func setupLogSettingControllerTest(t *testing.T) (*gin.Engine, *bytes.Buffer) {
 	helpers.BaiduPanLog = &helpers.QLogger{Logger: log.New(&bytes.Buffer{}, "", 0)}
 	helpers.TMDBLog = &helpers.QLogger{Logger: log.New(&bytes.Buffer{}, "", 0)}
 
+	setupControllerTestDB(t, &models.Settings{})
+	defaultSettings := models.DefaultV75Settings()
+	if err := db.Db.Create(&defaultSettings).Error; err != nil {
+		t.Fatalf("初始化测试 settings 失败: %v", err)
+	}
+	models.LoadSettings()
+
 	r := gin.New()
 	r.GET("/setting/log", GetLogSetting)
 	r.POST("/setting/log", UpdateLogSetting)
@@ -63,7 +77,7 @@ func setupLogSettingControllerTest(t *testing.T) (*gin.Engine, *bytes.Buffer) {
 
 func TestGetLogSetting返回当前日志等级(t *testing.T) {
 	r, _ := setupLogSettingControllerTest(t)
-	if err := helpers.SaveLogLevel(helpers.LogLevelWarn); err != nil {
+	if _, err := models.UpdateLogSettingPatchInDB(context.Background(), helpers.LogSettingPatch{Level: helpers.LogLevelWarn}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -95,6 +109,10 @@ func TestGetLogSetting返回当前日志等级(t *testing.T) {
 
 func TestUpdateLogSetting保存后立即生效(t *testing.T) {
 	r, logBuf := setupLogSettingControllerTest(t)
+	beforeConfigYAML, err := os.ReadFile(filepath.Join(helpers.ConfigDir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("读取初始 config.yaml 失败: %v", err)
+	}
 
 	req := httptest.NewRequest(http.MethodPost, "/setting/log", strings.NewReader(`{"level":"debug","maxSizeMB":20,"maxBackups":5,"maxAgeDays":14}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -119,17 +137,24 @@ func TestUpdateLogSetting保存后立即生效(t *testing.T) {
 		t.Fatalf("GlobalConfig.Log 轮转参数 = %+v, want 20/5/14", helpers.GlobalConfig.Log)
 	}
 
-	saved, err := os.ReadFile(filepath.Join(helpers.ConfigDir, "config.yaml"))
+	var stored models.Settings
+	if err := db.Db.First(&stored).Error; err != nil {
+		t.Fatalf("读取数据库 settings 失败: %v", err)
+	}
+	if stored.LogLevel != "debug" || stored.LogMaxSizeMB != 20 || stored.LogMaxBackups != 5 || stored.LogMaxAgeDays != 14 {
+		t.Fatalf("数据库日志设置未持久化: level=%q size=%d backups=%d age=%d", stored.LogLevel, stored.LogMaxSizeMB, stored.LogMaxBackups, stored.LogMaxAgeDays)
+	}
+	snap := configruntime.Current()
+	if snap.LogPolicy.Level != "debug" || snap.LogPolicy.MaxSizeMB != 20 || snap.LogPolicy.MaxBackups != 5 || snap.LogPolicy.MaxAgeDays != 14 {
+		t.Fatalf("configruntime 日志快照未发布: %+v", snap.LogPolicy)
+	}
+
+	afterConfigYAML, err := os.ReadFile(filepath.Join(helpers.ConfigDir, "config.yaml"))
 	if err != nil {
-		t.Fatalf("读取保存后的配置失败: %v", err)
+		t.Fatalf("读取更新后 config.yaml 失败: %v", err)
 	}
-	if !strings.Contains(string(saved), "level: debug") {
-		t.Fatalf("配置文件未保存日志等级: %s", string(saved))
-	}
-	for _, want := range []string{"maxSizeMB: 20", "maxBackups: 5", "maxAgeDays: 14"} {
-		if !strings.Contains(string(saved), want) {
-			t.Fatalf("配置文件缺少 %q: %s", want, string(saved))
-		}
+	if string(afterConfigYAML) != string(beforeConfigYAML) {
+		t.Fatalf("日志设置应持久化到 DB 而不应改写 config.yaml: before=%s after=%s", string(beforeConfigYAML), string(afterConfigYAML))
 	}
 
 	helpers.AppLogger.Debug("debug message")
@@ -140,11 +165,8 @@ func TestUpdateLogSetting保存后立即生效(t *testing.T) {
 
 func TestUpdateLogSetting兼容仅提交日志等级(t *testing.T) {
 	r, _ := setupLogSettingControllerTest(t)
-	helpers.GlobalConfig.Log.MaxSizeMB = 20
-	helpers.GlobalConfig.Log.MaxBackups = 5
-	helpers.GlobalConfig.Log.MaxAgeDays = 14
-	if err := helpers.SaveConfig(&helpers.GlobalConfig); err != nil {
-		t.Fatalf("保存测试配置失败: %v", err)
+	if _, err := models.UpdateLogSettingInDB(context.Background(), "info", 20, 5, 14); err != nil {
+		t.Fatalf("初始化 DB 日志轮转参数失败: %v", err)
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/setting/log", strings.NewReader(`{"level":"debug"}`))
@@ -168,6 +190,52 @@ func TestUpdateLogSetting兼容仅提交日志等级(t *testing.T) {
 	}
 	if helpers.GlobalConfig.Log.MaxSizeMB != 20 || helpers.GlobalConfig.Log.MaxBackups != 5 || helpers.GlobalConfig.Log.MaxAgeDays != 14 {
 		t.Fatalf("缺省轮转参数应沿用当前配置: %+v", helpers.GlobalConfig.Log)
+	}
+	var stored models.Settings
+	if err := db.Db.First(&stored).Error; err != nil {
+		t.Fatalf("读取数据库 settings 失败: %v", err)
+	}
+	if stored.LogLevel != "debug" || stored.LogMaxSizeMB != 20 || stored.LogMaxBackups != 5 || stored.LogMaxAgeDays != 14 {
+		t.Fatalf("缺省轮转参数在 DB 中应保留: level=%q size=%d backups=%d age=%d", stored.LogLevel, stored.LogMaxSizeMB, stored.LogMaxBackups, stored.LogMaxAgeDays)
+	}
+}
+
+func TestLogSettingPreservesBootEnvOverrideUntilRuntimeUpdate(t *testing.T) {
+	r, logBuf := setupLogSettingControllerTest(t)
+	t.Setenv(helpers.BootLogLevelEnv, "error")
+
+	// 重新从数据库加载设置时，QMS_BOOT_LOG_LEVEL 仅覆盖运行态日志等级，不覆盖数据库存储值。
+	models.LoadSettings()
+	if helpers.ConfiguredLogLevel() != helpers.LogLevelError {
+		t.Fatalf("启动环境变量覆盖未生效: configured=%s, want error", helpers.ConfiguredLogLevel())
+	}
+	var stored models.Settings
+	if err := db.Db.First(&stored).Error; err != nil {
+		t.Fatalf("读取数据库 settings 失败: %v", err)
+	}
+	if stored.LogLevel != "info" {
+		t.Fatalf("启动覆盖不应改写 DB log_level: got %q, want info", stored.LogLevel)
+	}
+
+	helpers.AppLogger.Info("suppressed info message")
+	if strings.Contains(logBuf.String(), "suppressed info message") {
+		t.Fatalf("QMS_BOOT_LOG_LEVEL=error 时不应输出 info 日志: %s", logBuf.String())
+	}
+
+	// 运行时显式通过接口更新日志等级后，应立即覆盖运行态并落库。
+	req := httptest.NewRequest(http.MethodPost, "/setting/log", strings.NewReader(`{"level":"debug"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("HTTP = %d, body=%s", w.Code, w.Body.String())
+	}
+	if helpers.ConfiguredLogLevel() != helpers.LogLevelDebug {
+		t.Fatalf("显式更新后运行态日志等级未切换: got %s, want debug", helpers.ConfiguredLogLevel())
+	}
+	helpers.AppLogger.Debug("runtime debug enabled")
+	if !strings.Contains(logBuf.String(), "runtime debug enabled") {
+		t.Fatalf("显式更新后 debug 日志未输出: %s", logBuf.String())
 	}
 }
 

@@ -20,7 +20,7 @@ import (
 
 func TestRepairDatabaseHidesInternalErrors(t *testing.T) {
 	database := setupControllerTestDB(t, &models.Migrator{})
-	if err := database.Create(&models.Migrator{VersionCode: models.MaxVersionCode}).Error; err != nil {
+	if err := database.Create(&models.Migrator{SchemaVersion: models.MaxVersionCode}).Error; err != nil {
 		t.Fatal(err)
 	}
 	internalError := "injected database failure at private_schema.migrator"

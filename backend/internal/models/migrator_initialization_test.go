@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 )
 
@@ -37,7 +37,7 @@ func freshInitializationFailures() []freshInitializationFailure {
 		{name: "scrape_save", operation: "create", model: &ScrapeSettings{}},
 		{name: "movie_category", operation: "create", model: &MovieCategory{}, skip: 1},
 		{name: "tv_category", operation: "create", model: &TvShowCategory{}, skip: 7},
-		{name: "emby_config", operation: "create", model: &EmbyConfig{}},
+		{name: "media_server_config", operation: "create", model: &MediaServerConfig{}},
 		{name: "version_save", operation: "version", model: &Migrator{}},
 	}
 }
@@ -261,7 +261,7 @@ func assertFreshInitializationDefaults(t *testing.T, conn *gorm.DB) {
 		count int64
 	}{
 		{&Migrator{}, 1}, {&Settings{}, 1}, {&ScrapeSettings{}, 1}, {&MovieCategory{}, 3},
-		{&TvShowCategory{}, 8}, {&EmbyConfig{}, 1}, {&User{}, 0},
+		{&TvShowCategory{}, 8}, {&MediaServerConfig{}, 2}, {&User{}, 0},
 	} {
 		var count int64
 		if err := conn.Model(entry.model).Count(&count).Error; err != nil || count != entry.count {
@@ -315,13 +315,13 @@ func assertFreshInitializationDefaults(t *testing.T, conn *gorm.DB) {
 
 func assertFreshInitializationPreservesSettings(t *testing.T, conn *gorm.DB) {
 	t.Helper()
-	if err := conn.Model(&Settings{}).Where("id > 0").Update("cron", "saved-user-cron").Error; err != nil {
+	if err := conn.Model(&Settings{}).Where("id > 0").Update("cron_expression", "saved-user-cron").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Model(&EmbyConfig{}).Where("id > 0").Update("emby_url", "http://saved.invalid").Error; err != nil {
+	if err := conn.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("server_url", "http://saved.invalid").Error; err != nil {
 		t.Fatal(err)
 	}
-	models := []any{&Settings{}, &ScrapeSettings{}, &MovieCategory{}, &TvShowCategory{}, &EmbyConfig{}, &Migrator{}}
+	models := []any{&Settings{}, &ScrapeSettings{}, &MovieCategory{}, &TvShowCategory{}, &MediaServerConfig{}, &Migrator{}}
 	before := make([]any, len(models))
 	for i, model := range models {
 		before[i] = reflect.New(reflect.SliceOf(reflect.Indirect(reflect.ValueOf(model)).Type())).Interface()

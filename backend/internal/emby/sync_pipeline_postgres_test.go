@@ -57,8 +57,9 @@ func TestEmbySnapshotPipelineThreeCommitWorkersPostgresDML(t *testing.T) {
 		fmt.Fprint(w, `],"TotalRecordCount":12}`)
 	}))
 	t.Cleanup(server.Close)
-	config := &models.EmbyConfig{MediaServerType: models.MediaServerEmby,
-		EmbyUrl: server.URL, EmbyApiKey: "fixture", SyncEnabled: 1, Enabled: true, SyncAllLibraries: 1,
+	config := &models.MediaServerConfig{
+		MediaServerType: models.MediaServerEmby,
+		ServerURL:       server.URL, APIKey: "fixture", SyncEnabled: true, Enabled: true, SyncAllLibraries: true,
 	}
 	if err := conn.Create(config).Error; err != nil {
 		t.Fatal(err)
@@ -75,7 +76,7 @@ func TestEmbySnapshotPipelineThreeCommitWorkersPostgresDML(t *testing.T) {
 	var writes, active atomic.Int32
 	const callback = "pipeline:hold_completed_evidence"
 	if err := conn.Callback().Create().After("gorm:create").Register(callback, func(tx *gorm.DB) {
-		if tx.Error != nil || tx.RowsAffected == 0 || tx.Statement.Table != "emby_item_evidences" {
+		if tx.Error != nil || tx.RowsAffected == 0 || tx.Statement.Table != "media_server_item_evidences" {
 			return
 		}
 		// 首次三个 INSERT 必须来自不同的活跃事务；放行后只统计后续写入。

@@ -6,7 +6,7 @@ import (
 
 	"qmediasync/internal/helpers"
 
-	sqliteDriver "github.com/glebarez/go-sqlite"
+	sqliteDriver "modernc.org/sqlite"
 )
 
 func init() {

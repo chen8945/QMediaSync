@@ -22,9 +22,9 @@ func TestAddDownloadTaskFromSyncFileSeparatesRemoteIdentity(t *testing.T) {
 				BaseModel:     BaseModel{ID: 1},
 				SourceType:    SourceType115,
 				FileId:        "115-file-id",
-				PickCode:      "115-pick-code",
-				Sha1:          "115-sha1",
-				Path:          "/remote/115",
+				V115PickCode:  "115-pick-code",
+				ContentSHA1:   "115-sha1",
+				RemoteDirPath: "/remote/115",
 				FileName:      "movie.mkv",
 				SyncPath:      &SyncPath{},
 				LocalFilePath: "/library/movie.mkv",
@@ -39,15 +39,15 @@ func TestAddDownloadTaskFromSyncFileSeparatesRemoteIdentity(t *testing.T) {
 		{
 			name: "百度使用 fs_id 与 MD5",
 			file: SyncFile{
-				BaseModel:     BaseModel{ID: 2},
-				SourceType:    SourceTypeBaiduPan,
-				FileId:        "/remote/baidu/movie.mkv",
-				PickCode:      "baidu-fs-id",
-				Sha1:          "baidu-md5",
-				Path:          "/remote/baidu",
-				FileName:      "movie.mkv",
-				SyncPath:      &SyncPath{},
-				LocalFilePath: "/library/movie.mkv",
+				BaseModel:      BaseModel{ID: 2},
+				SourceType:     SourceTypeBaiduPan,
+				FileId:         "/remote/baidu/movie.mkv",
+				RemoteObjectId: "baidu-fs-id",
+				ContentMD5:     "baidu-md5",
+				RemoteDirPath:  "/remote/baidu",
+				FileName:       "movie.mkv",
+				SyncPath:       &SyncPath{},
+				LocalFilePath:  "/library/movie.mkv",
 			},
 			check: func(t *testing.T, task DbDownloadTask) {
 				t.Helper()
@@ -59,17 +59,17 @@ func TestAddDownloadTaskFromSyncFileSeparatesRemoteIdentity(t *testing.T) {
 		{
 			name: "OpenList 将直链隐藏并使用可选对象 ID 与哈希",
 			file: SyncFile{
-				BaseModel:        BaseModel{ID: 3},
-				SourceType:       SourceTypeOpenList,
-				FileId:           "/remote/openlist/movie.mkv",
-				PickCode:         "https://openlist.example/d/remote/openlist/movie.mkv?sign=secret",
-				OpenlistObjectId: "openlist-object-id",
-				OpenlistSHA1:     "openlist-sha1",
-				OpenlistMD5:      "openlist-md5",
-				Path:             "/remote/openlist",
-				FileName:         "movie.mkv",
-				SyncPath:         &SyncPath{},
-				LocalFilePath:    "/library/movie.mkv",
+				BaseModel:      BaseModel{ID: 3},
+				SourceType:     SourceTypeOpenList,
+				FileId:         "/remote/openlist/movie.mkv",
+				V115PickCode:   "https://openlist.example/d/remote/openlist/movie.mkv?sign=secret",
+				RemoteObjectId: "openlist-object-id",
+				ContentSHA1:    "openlist-sha1",
+				ContentMD5:     "openlist-md5",
+				RemoteDirPath:  "/remote/openlist",
+				FileName:       "movie.mkv",
+				SyncPath:       &SyncPath{},
+				LocalFilePath:  "/library/movie.mkv",
 			},
 			check: func(t *testing.T, task DbDownloadTask) {
 				t.Helper()
@@ -80,7 +80,7 @@ func TestAddDownloadTaskFromSyncFileSeparatesRemoteIdentity(t *testing.T) {
 				if err != nil {
 					t.Fatalf("序列化 OpenList 下载任务失败: %v", err)
 				}
-				for _, hiddenField := range []string{"remote_download_url", "emby_item_id", "local_source_path"} {
+				for _, hiddenField := range []string{"remote_download_url", "media_server_item_id", "local_source_path"} {
 					if strings.Contains(string(serialized), hiddenField) {
 						t.Fatalf("下载任务 JSON 不应包含 %s: %s", hiddenField, serialized)
 					}
@@ -93,8 +93,7 @@ func TestAddDownloadTaskFromSyncFileSeparatesRemoteIdentity(t *testing.T) {
 				BaseModel:     BaseModel{ID: 4},
 				SourceType:    SourceTypeLocal,
 				FileId:        "/source/movie.mkv",
-				PickCode:      "/source/movie.mkv",
-				Path:          "/source",
+				RemoteDirPath: "/source",
 				FileName:      "movie.mkv",
 				SyncPath:      &SyncPath{},
 				LocalFilePath: "/library/movie.mkv",
@@ -112,9 +111,9 @@ func TestAddDownloadTaskFromSyncFileSeparatesRemoteIdentity(t *testing.T) {
 				BaseModel:     BaseModel{ID: 5},
 				SourceType:    SourceType("unknown"),
 				FileId:        "unknown-file-id",
-				PickCode:      "not-a-115-pick-code",
-				Sha1:          "unverified-hash",
-				Path:          "/remote/unknown",
+				V115PickCode:  "not-a-115-pick-code",
+				ContentSHA1:   "unverified-hash",
+				RemoteDirPath: "/remote/unknown",
 				FileName:      "movie.mkv",
 				SyncPath:      &SyncPath{},
 				LocalFilePath: "/library/movie.mkv",
@@ -147,11 +146,11 @@ func TestAddDownloadTaskFromSyncFileSeparatesRemoteIdentity(t *testing.T) {
 func TestDownloadTasksWithoutStableIDDeduplicateByHiddenLocator(t *testing.T) {
 	setupQueueStatusTestDB(t)
 	openListFile := &SyncFile{
-		ID:            1,
+		BaseModel:     BaseModel{ID: 1},
 		SourceType:    SourceTypeOpenList,
 		FileId:        "/remote/movie.mkv",
-		PickCode:      "https://openlist.example/d/remote/movie.mkv?sign=secret",
-		Path:          "/remote",
+		V115PickCode:  "https://openlist.example/d/remote/movie.mkv?sign=secret",
+		RemoteDirPath: "/remote",
 		FileName:      "movie.mkv",
 		SyncPath:      &SyncPath{},
 		LocalFilePath: "/library/movie.mkv",
@@ -170,19 +169,19 @@ func TestAddDownloadTaskFromSyncFileDeduplicatesWithinRemoteScope(t *testing.T) 
 
 	newFile := func(id uint, sourceType SourceType, accountID, syncPathID uint, localPath string) *SyncFile {
 		file := &SyncFile{
-			ID:            id,
+			BaseModel:     BaseModel{ID: id},
 			SourceType:    sourceType,
 			AccountId:     accountID,
 			SyncPathId:    syncPathID,
 			FileId:        "shared-file-id",
-			Path:          "/remote",
+			RemoteDirPath: "/remote",
 			FileName:      "movie.nfo",
 			LocalFilePath: localPath,
 			SyncPath:      &SyncPath{},
 		}
 		if sourceType == SourceTypeBaiduPan {
 			file.FileId = "/remote/movie.nfo"
-			file.PickCode = "shared-file-id"
+			file.RemoteObjectId = "shared-file-id"
 		}
 		return file
 	}
@@ -475,12 +474,20 @@ func TestClearExpireDownloadTasksDeletesTasksOlderThanSevenDays(t *testing.T) {
 	setupQueueStatusTestDB(t)
 
 	now := time.Now().Unix()
-	seed := []*DbDownloadTask{
-		{CreatedAt: now - 8*24*3600, Status: DownloadStatusPending},
-		{CreatedAt: now - 6*24*3600, Status: DownloadStatusPending},
-		{CreatedAt: now - 8*24*3600, Status: DownloadStatusCompleted},
-	}
-	for _, task := range seed {
+	oldPending := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 8*24*3600}, Status: DownloadStatusPending}
+	oldDownloading := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 8*24*3600}, Status: DownloadStatusDownloading}
+	recentCompleted := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 6*24*3600}, Status: DownloadStatusCompleted}
+	oldCompleted := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 8*24*3600}, Status: DownloadStatusCompleted}
+	oldFailed := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 8*24*3600}, Status: DownloadStatusFailed}
+	oldCancelled := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 8*24*3600}, Status: DownloadStatusCancelled}
+	for _, task := range []*DbDownloadTask{
+		oldPending,
+		oldDownloading,
+		recentCompleted,
+		oldCompleted,
+		oldFailed,
+		oldCancelled,
+	} {
 		if err := db.Db.Create(task).Error; err != nil {
 			t.Fatalf("创建测试下载任务失败: %v", err)
 		}
@@ -494,7 +501,76 @@ func TestClearExpireDownloadTasksDeletesTasksOlderThanSevenDays(t *testing.T) {
 	if err := db.Db.Order("id").Find(&remaining).Error; err != nil {
 		t.Fatalf("查询剩余下载任务失败: %v", err)
 	}
-	if len(remaining) != 1 || remaining[0].Status != DownloadStatusPending {
-		t.Fatalf("清理后剩余下载任务 = %+v，期望仅保留 7 天内的任务", remaining)
+	remainingIDs := make(map[uint]bool, len(remaining))
+	for _, task := range remaining {
+		remainingIDs[task.ID] = true
+	}
+	for _, kept := range []*DbDownloadTask{oldPending, oldDownloading, recentCompleted} {
+		if !remainingIDs[kept.ID] {
+			t.Fatalf("期望保留下载任务 ID=%d (status=%d)，实际被误删", kept.ID, kept.Status)
+		}
+	}
+	for _, deleted := range []*DbDownloadTask{oldCompleted, oldFailed, oldCancelled} {
+		if remainingIDs[deleted.ID] {
+			t.Fatalf("期望清理过期终态下载任务 ID=%d (status=%d)，实际仍存在", deleted.ID, deleted.Status)
+		}
+	}
+	if len(remaining) != 3 {
+		t.Fatalf("清理后剩余下载任务 = %+v，期望保留 3 条非终态或未过期任务", remaining)
+	}
+}
+
+func TestClearExpiredDownloadTasksWithDBPrefersEndedAtOverCreatedAt(t *testing.T) {
+	setupQueueStatusTestDB(t)
+
+	now := time.Unix(1_800_000_000, 0)
+	cutoff := now.AddDate(0, 0, -7).Unix()
+	old10d := now.AddDate(0, 0, -10).Unix()
+	old8d := now.AddDate(0, 0, -8).Unix()
+	recent2d := now.AddDate(0, 0, -2).Unix()
+
+	// 创建于 10 天前但 2 天前才完成，应按 ended_at 保留。
+	createdOldFinishedRecently := &DbDownloadTask{
+		BaseModel: BaseModel{CreatedAt: old10d, UpdatedAt: recent2d},
+		EndTime:   recent2d,
+		Status:    DownloadStatusCompleted,
+	}
+	// 创建于 10 天前且 8 天前已结束，应删除。
+	endedBeforeCutoff := &DbDownloadTask{
+		BaseModel: BaseModel{CreatedAt: old10d, UpdatedAt: old8d},
+		EndTime:   old8d,
+		Status:    DownloadStatusFailed,
+	}
+	// ended_at 为 0 时回退使用 created_at，10 天前已过期应删除。
+	fallbackCreatedOld := &DbDownloadTask{
+		BaseModel: BaseModel{CreatedAt: old10d, UpdatedAt: old10d},
+		EndTime:   0,
+		Status:    DownloadStatusCancelled,
+	}
+	// 活跃任务绝不删除。
+	oldActive := &DbDownloadTask{
+		BaseModel: BaseModel{CreatedAt: old10d, UpdatedAt: old10d},
+		Status:    DownloadStatusDownloading,
+	}
+	for _, task := range []*DbDownloadTask{createdOldFinishedRecently, endedBeforeCutoff, fallbackCreatedOld, oldActive} {
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatalf("创建下载任务失败: %v", err)
+		}
+	}
+
+	deleted, err := ClearExpiredDownloadTasksWithDB(db.Db, cutoff)
+	if err != nil {
+		t.Fatalf("ClearExpiredDownloadTasksWithDB 失败: %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("删除数量 = %d，期望 2", deleted)
+	}
+
+	var remaining []DbDownloadTask
+	if err := db.Db.Order("id ASC").Find(&remaining).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 2 || remaining[0].ID != createdOldFinishedRecently.ID || remaining[1].ID != oldActive.ID {
+		t.Fatalf("剩余下载任务 = %+v，期望仅保留最近结束与活跃任务", remaining)
 	}
 }

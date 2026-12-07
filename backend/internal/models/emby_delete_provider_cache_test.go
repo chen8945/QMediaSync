@@ -91,7 +91,7 @@ func TestEmbyDeleteProviderListingAttemptScope(t *testing.T) {
 func TestEmbyDeleteProviderCacheTracksSavedPositions(t *testing.T) {
 	sp := setupSyncScopeTest(t)
 	row := SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId,
-		Path: sp.RemotePath, LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "episode.strm")}
+		RemoteDirPath: sp.RemotePath, LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "episode.strm")}
 	if err := db.Db.Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -131,16 +131,16 @@ func TestEmbyDeleteProviderBaiduLedgerBatchComposition(t *testing.T) {
 	previousDB := db.Db
 	t.Cleanup(func() { db.Db = previousDB })
 	config, token, video := setupEmbySnapshotModelTest(t)
-	if err := db.Db.Model(config).Update("enable_delete_netdisk", 1).Error; err != nil {
+	if err := db.Db.Model(config).Update("delete_netdisk_enabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Db.Model(&Account{}).Where("id = ?", video.AccountId).Update("source_type", SourceTypeBaiduPan).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Model(&SyncPath{}).Where("id = ?", video.SyncPathId).Updates(map[string]any{"source_type": SourceTypeBaiduPan, "base_cid": "/movies"}).Error; err != nil {
+	if err := db.Db.Model(&SyncPath{}).Where("id = ?", video.SyncPathId).Updates(map[string]any{"source_type": SourceTypeBaiduPan, "remote_root_id": "/movies"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	video.SourceType, video.FileId, video.ParentId, video.PickCode = SourceTypeBaiduPan, "/movies/movie.mkv", "/movies", "10"
+	video.SourceType, video.FileId, video.ParentId, video.V115PickCode, video.RemoteObjectId, video.ContentMD5, video.ContentSHA1 = SourceTypeBaiduPan, "/movies/movie.mkv", "/movies", "", "10", video.ContentSHA1, ""
 	if err := db.Db.Save(&video).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestEmbyDeleteProviderBaiduLedgerBatchComposition(t *testing.T) {
 	for i, name := range []string{"movie.nfo", "movie-poster.jpg"} {
 		file := video
 		file.BaseModel = BaseModel{}
-		file.FileId, file.FileName, file.PickCode = path.Join(file.Path, name), name, strconv.Itoa(11+i)
+		file.FileId, file.FileName, file.RemoteObjectId = path.Join(file.RemoteDirPath, name), name, strconv.Itoa(11+i)
 		file.IsVideo, file.IsMeta = false, true
 		file.LocalFilePath = filepath.Join(filepath.Dir(video.LocalFilePath), name)
 		if err := db.Db.Create(&file).Error; err != nil {
@@ -185,8 +185,8 @@ func TestEmbyDeleteProviderBaiduLedgerBatchComposition(t *testing.T) {
 			entries := []*baidupan.FileInfo{}
 			if writes == 0 {
 				for _, f := range files {
-					id, _ := strconv.ParseUint(f.PickCode, 10, 64)
-					entries = append(entries, &baidupan.FileInfo{FsId: id, Path: f.FileId, ServerFilename: f.FileName, Size: uint64(f.FileSize), ServerMtime: uint64(f.MTime), Md5: f.Sha1})
+					id, _ := strconv.ParseUint(f.RemoteObjectId, 10, 64)
+					entries = append(entries, &baidupan.FileInfo{FsId: id, Path: f.FileId, ServerFilename: f.FileName, Size: uint64(f.FileSize), ServerMtime: uint64(f.ModifiedAt), Md5: f.ContentMD5})
 				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"errno": 0, "list": entries})

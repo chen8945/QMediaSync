@@ -132,7 +132,7 @@ func BeginEmbyWebhookAttempt(ctx context.Context, record EmbyWebhookRecord, targ
 		slices.Sort(keys)
 		keys = slices.Compact(keys)
 		var rows []EmbyWebhookTarget
-		if err := tx.Where("record_id = ? AND target_key IN ?", record.ID, keys).Order("id").Find(&rows).Error; err != nil {
+		if err := tx.Where("webhook_record_id = ? AND target_key IN ?", record.ID, keys).Order("id").Find(&rows).Error; err != nil {
 			return err
 		}
 		if len(rows) != len(keys) {
@@ -225,7 +225,7 @@ func SaveEmbyWebhookBatchResults(ctx context.Context, record EmbyWebhookRecord, 
 		}
 		if attemptID != "" {
 			var attempted []EmbyWebhookTarget
-			if err := tx.Where("record_id = ?", record.ID).Find(&attempted).Error; err != nil {
+			if err := tx.Where("webhook_record_id = ?", record.ID).Find(&attempted).Error; err != nil {
 				return err
 			}
 			found := false
@@ -277,7 +277,7 @@ func SaveEmbyWebhookBatchResults(ctx context.Context, record EmbyWebhookRecord, 
 				return ErrEmbyIdentityAmbiguous
 			}
 			var row EmbyWebhookTarget
-			if err := tx.Where("record_id = ? AND target_key = ?", record.ID, result.Key).First(&row).Error; err != nil {
+			if err := tx.Where("webhook_record_id = ? AND target_key = ?", record.ID, result.Key).First(&row).Error; err != nil {
 				return err
 			}
 			if row.Outcome == EmbyDeletionDeleted || row.Outcome == EmbyDeletionAlreadyAbsent {

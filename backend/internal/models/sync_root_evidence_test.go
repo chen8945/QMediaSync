@@ -100,7 +100,7 @@ func testSyncRootEvidence(t *testing.T, setup cleanupPersistenceDatabase) {
 	t.Run("网盘根自身也可作为完整链", func(t *testing.T) {
 		conn, _ := setup(t)
 		root, evidence := seedSyncRootEvidence(t, conn)
-		if err := conn.Model(&root).Updates(map[string]any{"remote_path": ".", "base_cid": "0"}).Error; err != nil {
+		if err := conn.Model(&root).Updates(map[string]any{"remote_path": ".", "remote_root_id": "0"}).Error; err != nil {
 			t.Fatal(err)
 		}
 		evidence.RootFileID, evidence.RootPath = "0", "/"
@@ -171,10 +171,10 @@ func testSyncRootEvidence(t *testing.T, setup cleanupPersistenceDatabase) {
 				return conn.Model(&root).Update("account_id", root.AccountId+100).Error
 			}},
 			{"当前根ID已改变", func(conn *gorm.DB, root SyncPath) error {
-				return conn.Model(&root).Update("base_cid", "concurrent-root").Error
+				return conn.Model(&root).Update("remote_root_id", "concurrent-root").Error
 			}},
 			{"账号主体改变", func(conn *gorm.DB, root SyncPath) error {
-				return conn.Model(&Account{}).Where("id = ?", root.AccountId).Update("user_id", "replacement-owner").Error
+				return conn.Model(&Account{}).Where("id = ?", root.AccountId).Update("provider_user_id", "replacement-owner").Error
 			}},
 			{"账号来源改变", func(conn *gorm.DB, root SyncPath) error {
 				return conn.Model(&Account{}).Where("id = ?", root.AccountId).Update("source_type", SourceTypeBaiduPan).Error

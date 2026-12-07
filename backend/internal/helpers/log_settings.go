@@ -1,10 +1,15 @@
 package helpers
 
 import (
+	"os"
+	"strings"
 	"sync"
 
 	"qmediasync/internal/logging"
 )
+
+// BootLogLevelEnv 指定仅在启动阶段生效、不回写配置文件的日志等级环境变量。
+const BootLogLevelEnv = "QMS_BOOT_LOG_LEVEL"
 
 var logConfigMu sync.RWMutex
 var logSaveMu sync.Mutex
@@ -48,9 +53,7 @@ func normalizeLogConfig(logConfig *ConfigLog) {
 	if logConfig.BaiduPan == "" {
 		logConfig.BaiduPan = defaultLog.BaiduPan
 	}
-	if logConfig.Web == "" {
-		logConfig.Web = defaultLog.Web
-	}
+	logConfig.Web = ""
 	if logConfig.SyncLogDir == "" {
 		logConfig.SyncLogDir = defaultLog.SyncLogDir
 	}
@@ -68,6 +71,7 @@ func UpdateLogSetting(patch LogSettingPatch) (ConfigLog, error) {
 	next := GlobalConfig
 	logConfigMu.RUnlock()
 	next.Log.File = ""
+	next.Log.Web = ""
 	next.Log.Level = patch.Level.String()
 	if patch.MaxSizeMB != nil {
 		next.Log.MaxSizeMB = *patch.MaxSizeMB
@@ -99,4 +103,60 @@ func SaveLogSetting(s LogSetting) error {
 func SaveLogLevel(level LogLevel) error {
 	_, err := UpdateLogSetting(LogSettingPatch{Level: level})
 	return err
+}
+
+// BootLogLevelOverride 解析启动环境变量 QMS_BOOT_LOG_LEVEL 中的有效日志等级覆盖。
+func BootLogLevelOverride() (LogLevel, bool) {
+	raw := strings.TrimSpace(os.Getenv(BootLogLevelEnv))
+	if raw == "" {
+		return LogLevelInfo, false
+	}
+	return ParseLogLevel(raw)
+}
+
+// ApplyBootLogLevelOverride 在启动阶段按 QMS_BOOT_LOG_LEVEL 临时覆盖内存日志等级，不回写配置文件。
+func ApplyBootLogLevelOverride() bool {
+	level, ok := BootLogLevelOverride()
+	if !ok {
+		return false
+	}
+	SetGlobalLogLevel(level)
+	return true
+}
+
+func applyLogSettings(level string, maxSizeMB, maxBackups, maxAgeDays int, respectBootOverride bool) ConfigLog {
+	logConfigMu.Lock()
+	defer logConfigMu.Unlock()
+	next := GlobalConfig.Log
+	next.Level = NormalizeLogLevel(level)
+	policy := logging.Normalize(logging.Settings{
+		MaxSizeMB:  maxSizeMB,
+		MaxBackups: maxBackups,
+		MaxAgeDays: maxAgeDays,
+	})
+	next.MaxSizeMB = policy.MaxSizeMB
+	next.MaxBackups = policy.MaxBackups
+	next.MaxAgeDays = policy.MaxAgeDays
+	normalizeLogConfig(&next)
+	GlobalConfig.Log = next
+
+	published := next
+	if respectBootOverride {
+		if bootLevel, ok := BootLogLevelOverride(); ok {
+			published.Level = bootLevel.String()
+		}
+	}
+	publishLogConfig(published)
+	return next
+}
+
+// ApplyDBLogSettings 从数据库设置热发布内存日志等级与轮转策略，不写回 config.yaml，
+// 同时保持 QMS_BOOT_LOG_LEVEL 启动环境变量的覆盖优先级。
+func ApplyDBLogSettings(level string, maxSizeMB, maxBackups, maxAgeDays int) ConfigLog {
+	return applyLogSettings(level, maxSizeMB, maxBackups, maxAgeDays, true)
+}
+
+// ApplyRuntimeLogSettings 将运行时显式保存的日志设置立即发布到内存日志引擎，不写回 config.yaml。
+func ApplyRuntimeLogSettings(level string, maxSizeMB, maxBackups, maxAgeDays int) ConfigLog {
+	return applyLogSettings(level, maxSizeMB, maxBackups, maxAgeDays, false)
 }

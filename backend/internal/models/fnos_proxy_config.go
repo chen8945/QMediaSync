@@ -29,7 +29,7 @@ type FnosProxyConfig struct {
 }
 
 // TableName 返回单实例配置表名。
-func (FnosProxyConfig) TableName() string { return "fnos_proxy_config" }
+func (FnosProxyConfig) TableName() string { return "fnos_proxy_configs" }
 
 // FnosProxyRuntimeStatus 描述正在运行的实例，与已保存配置分别返回。
 type FnosProxyRuntimeStatus struct {

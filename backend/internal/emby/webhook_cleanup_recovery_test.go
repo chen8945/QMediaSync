@@ -359,7 +359,7 @@ func TestWebhookCleanupExhaustedConfirmationKeepsClaimAndAccountGuards(t *testin
 					if err := db.Db.Model(&models.EmbyWebhookRecord{}).Where("id = ?", claim.ID).Update("claim_token", "replacement-claim").Error; err != nil {
 						t.Fatal(err)
 					}
-				} else if err := db.Db.Model(&models.Account{}).Where("id = ?", f.file.AccountId).Update("user_id", "replacement-account").Error; err != nil {
+				} else if err := db.Db.Model(&models.Account{}).Where("id = ?", f.file.AccountId).Update("provider_user_id", "replacement-account").Error; err != nil {
 					t.Fatal(err)
 				}
 			}

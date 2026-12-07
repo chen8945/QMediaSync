@@ -14,11 +14,11 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/emby"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
@@ -49,7 +49,7 @@ func TestStartMediaLibrarySyncLifecycle(t *testing.T) {
 	if err := models.MigrateEmbyDeletionSchema(conn); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.AutoMigrate(&models.EmbyConfig{}, &models.JellyfinConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}, &models.SyncPath{}, &models.Account{}, &models.Media{}, &models.ScrapePath{}, &models.SyncRootEvidence{}); err != nil {
+	if err := conn.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}, &models.SyncPath{}, &models.Account{}, &models.Media{}, &models.ScrapePath{}, &models.SyncRootEvidence{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -66,7 +66,7 @@ func TestStartMediaLibrarySyncLifecycle(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	config := models.EmbyConfig{MediaServerType: models.MediaServerEmby, Enabled: true, SyncEnabled: 1, EmbyUrl: server.URL, EmbyApiKey: "test-key"}
+	config := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, SyncEnabled: true, ServerURL: server.URL, APIKey: "test-key"}
 	if err := conn.Create(&config).Error; err != nil {
 		t.Fatal(err)
 	}

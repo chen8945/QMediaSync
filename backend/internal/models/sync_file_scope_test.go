@@ -11,9 +11,9 @@ func TestSyncFileScopeCoveredRefinedIdentity(t *testing.T) {
 	sp := setupSyncScopeTest(t)
 	files := []SyncFile{
 		{SyncPathId: sp.ID, AccountId: sp.AccountId, SourceType: sp.SourceType,
-			FileId: "inside", Path: sp.RemotePath, LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "inside.strm")},
+			FileId: "inside", RemoteDirPath: sp.RemotePath, LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "inside.strm")},
 		{SyncPathId: sp.ID, AccountId: sp.AccountId, SourceType: sp.SourceType,
-			FileId: "outside", Path: "/old", LocalFilePath: filepath.Join(t.TempDir(), "outside.strm")},
+			FileId: "outside", RemoteDirPath: "/old", LocalFilePath: filepath.Join(t.TempDir(), "outside.strm")},
 	}
 	if err := db.Db.Create(&files).Error; err != nil {
 		t.Fatal(err)

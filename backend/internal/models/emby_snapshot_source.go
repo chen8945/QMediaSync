@@ -30,7 +30,7 @@ type EmbySTRMReference struct {
 }
 
 // ResolveEmbySTRMReference 只使用明确的配置映射，不将文件父目录或 / 当成可访问根。
-func ResolveEmbySTRMReference(config *EmbyConfig, embyPath string) EmbySTRMReference {
+func ResolveEmbySTRMReference(config *MediaServerConfig, embyPath string) EmbySTRMReference {
 	reference := EmbySTRMReference{EmbyPath: sanitizeEmbyEvidencePath(embyPath)}
 	if config == nil {
 		return reference
@@ -56,7 +56,7 @@ func ResolveEmbySTRMReference(config *EmbyConfig, embyPath string) EmbySTRMRefer
 }
 
 // ValidateEmbySTRMReference 拒绝映射变更后继续使用旧的实际引用范围。
-func ValidateEmbySTRMReference(ctx context.Context, config *EmbyConfig, reference EmbySTRMReference) error {
+func ValidateEmbySTRMReference(ctx context.Context, config *MediaServerConfig, reference EmbySTRMReference) error {
 	conn := db.Db
 	if conn != nil {
 		conn = conn.WithContext(ctx)
@@ -64,7 +64,7 @@ func ValidateEmbySTRMReference(ctx context.Context, config *EmbyConfig, referenc
 	return validateEmbySTRMReferenceTx(conn, config, reference)
 }
 
-func validateEmbySTRMReferenceTx(tx *gorm.DB, config *EmbyConfig, reference EmbySTRMReference) error {
+func validateEmbySTRMReferenceTx(tx *gorm.DB, config *MediaServerConfig, reference EmbySTRMReference) error {
 	if reference.EmbyPath == "" || reference.Reason != "" || reference.LocalRoot == "" || reference.LocalPath == "" {
 		return ErrEmbyDeleteUnverified
 	}
@@ -106,7 +106,7 @@ func embyAutoSTRMReference(embyPath, localPath string, root SyncPath, accountIde
 	return reference
 }
 
-func validateEmbyAutoSTRMReference(config *EmbyConfig, reference EmbySTRMReference, root SyncPath, accountIdentity string) error {
+func validateEmbyAutoSTRMReference(config *MediaServerConfig, reference EmbySTRMReference, root SyncPath, accountIdentity string) error {
 	explicit := ResolveEmbySTRMReference(config, reference.EmbyPath)
 	if explicit.LocalRoot != "" || explicit.Reason != "" ||
 		reference.SyncPathID != 0 && reference.SyncPathID != root.ID {
@@ -345,10 +345,22 @@ func freezeEmbySnapshotSources(tx *gorm.DB, snapshot EmbyItemSnapshot, files []E
 			}
 		}
 		if bound == nil {
+			var openlistResolved *EmbySnapshotSource
+			if _, _, _, hasHint := embySourceAccountHint(*source); !hasHint && strings.Contains(source.Path, "/d/") {
+				resolved, err := resolveEmbySourceIdentity(tx, *source)
+				if err != nil {
+					return nil, err
+				}
+				if resolved.SourceType == SourceTypeOpenList && resolved.ObjectID != "" {
+					openlistResolved = &resolved
+				}
+			}
 			matches := []*EmbyFrozenFile{}
 			for j := range files {
 				file := &files[j]
-				if source.PickCode != "" && sanitizeEmbyEvidencePath(source.PickCode) == file.PickCode || source.Path == file.FileID && file.SourceType == SourceTypeLocal {
+				if source.PickCode != "" && file.PickCode != "" && sanitizeEmbyEvidencePath(source.PickCode) == file.PickCode ||
+					source.Path == file.FileID && file.SourceType == SourceTypeLocal ||
+					openlistResolved != nil && file.SourceType == SourceTypeOpenList && file.FileID == openlistResolved.ObjectID && (openlistResolved.AccountID == 0 || file.AccountID == openlistResolved.AccountID) {
 					matches = append(matches, file)
 				}
 			}
@@ -397,10 +409,18 @@ func freezeEmbySnapshotSources(tx *gorm.DB, snapshot EmbyItemSnapshot, files []E
 		}
 		*source = resolved
 		if config == nil {
-			config = &EmbyConfig{}
-			if err := tx.First(config).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			kind := snapshot.Item.MediaServerType
+			if kind == "" {
+				kind = MediaServerEmby
+			}
+			loaded, err := readMediaLibraryConfigTx(tx, kind)
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, err
 			}
+			if loaded == nil {
+				loaded = &MediaServerConfig{MediaServerType: kind}
+			}
+			config = loaded
 		}
 		source.Reference = ResolveEmbySTRMReference(config, snapshot.Item.Path)
 		if prepared, ok := snapshot.preparedSTRMReferences[i]; ok {

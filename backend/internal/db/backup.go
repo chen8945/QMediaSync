@@ -8,7 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/glebarez/sqlite"
+	"qmediasync/internal/db/sqlite"
+
 	"gorm.io/gorm"
 )
 
@@ -43,7 +44,7 @@ func OpenBackupReader(database *gorm.DB) (*gorm.DB, func() error, error) {
 	}
 	dsn := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(path), "/")}
 	dsn.RawQuery = url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(10000)", "query_only(1)"}}.Encode()
-	readerPool := sql.OpenDB(&maintenanceConnector{base: pool.Driver(), dsn: dsn.String(), gate: gate})
+	readerPool := sql.OpenDB(&maintenanceConnector{base: pool.Driver(), dsn: sqlite.NormalizeDSN(dsn.String()), gate: gate})
 	readerPool.SetMaxOpenConns(1)
 	readerPool.SetMaxIdleConns(1)
 	reader, err := gorm.Open(sqlite.Dialector{Conn: readerPool}, &gorm.Config{

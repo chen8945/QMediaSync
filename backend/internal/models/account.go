@@ -24,20 +24,20 @@ import (
 
 type Account struct {
 	BaseModel
-	Name              string                  `json:"name" gorm:"uniqueIndex:idx_account_name,where:name <> ''"` // 账号备注，仅供用户自己识别账号使用，非空唯一
+	Name              string                  `json:"name" gorm:"uniqueIndex:idx_accounts_name,where:name <> ''"` // 账号备注，仅供用户自己识别账号使用，非空唯一
 	SourceType        SourceType              `json:"source_type"`
 	AppId             string                  `json:"app_id"`
-	AppIdName         string                  `json:"app_id_name"` // 自定义开放平台应用显示名，内置应用不使用该字段
+	AppIdName         string                  `json:"app_id_name" gorm:"column:custom_app_name"` // 自定义开放平台应用显示名，内置应用不使用该字段
 	AuthSourceType    v115auth.AuthSourceType `json:"auth_source_type" gorm:"type:string;size:64"`
 	AuthProvider      v115auth.AuthProvider   `json:"auth_provider" gorm:"type:string;size:64"`
-	Token             string                  `json:"-" gorm:"type:text"`
-	RefreshToken      string                  `json:"-" gorm:"type:text"`
-	TokenExpiriesTime int64                   `json:"token_expiries_time"`
-	UserId            string                  `json:"user_id" gorm:"uniqueIndex:idx_account_user_id,where:user_id <> ''"` // 账号对应的用户 ID，非空唯一
-	Username          string                  `json:"username" gorm:"type:text"`                                          // 网盘对应的用户名或者 OpenList 登录用户名
-	Password          string                  `json:"-" gorm:"type:text"`                                                 // OpenList 的用户密码
-	BaseUrl           string                  `json:"base_url" gorm:"type:text"`                                          // OpenList 的访问地址 HTTP[s]://ip:port
-	TokenFailedReason string                  `json:"token_failed_reason" gorm:"type:text"`                               // 刷新 Token 失败的原因
+	Token             string                  `json:"-" gorm:"column:access_token;type:text"`
+	RefreshToken      string                  `json:"-" gorm:"column:refresh_token;type:text"`
+	TokenExpiriesTime int64                   `json:"token_expiries_time" gorm:"column:token_expires_at"`
+	UserId            string                  `json:"user_id" gorm:"column:provider_user_id;uniqueIndex:idx_accounts_provider_user_id,where:provider_user_id <> ''"` // 账号对应的用户 ID，非空唯一
+	Username          string                  `json:"username" gorm:"type:text"`                                                                                     // 网盘对应的用户名或者 OpenList 登录用户名
+	Password          string                  `json:"-" gorm:"type:text"`                                                                                            // OpenList 的用户密码
+	BaseUrl           string                  `json:"base_url" gorm:"type:text"`                                                                                     // OpenList 的访问地址 HTTP[s]://ip:port
+	TokenFailedReason string                  `json:"token_failed_reason" gorm:"column:token_error;type:text"`                                                       // 刷新 Token 失败的原因
 }
 
 var (
@@ -83,8 +83,8 @@ func openListAuthorizationMutex(accountID uint) *sync.Mutex {
 	return mu
 }
 
-func (account *Account) TableName() string {
-	return "account"
+func (Account) TableName() string {
+	return "accounts"
 }
 
 func ensureAccountIdentityAvailable(tx *gorm.DB, accountID uint, name string, userID string) error {
@@ -102,7 +102,7 @@ func ensureAccountIdentityAvailable(tx *gorm.DB, accountID uint, name string, us
 		}
 	}
 	if strings.TrimSpace(userID) != "" {
-		query := tx.Model(&Account{}).Where("user_id = ?", userID)
+		query := tx.Model(&Account{}).Where("provider_user_id = ?", userID)
 		if accountID != 0 {
 			query = query.Where("id <> ?", accountID)
 		}
@@ -131,14 +131,23 @@ func mapAccountIdentityError(err error, updateData map[string]any) error {
 		return err
 	}
 
-	if strings.Contains(errorText, accountUserIDUniqueIndexName) || strings.Contains(errorText, "user_id") {
+	if strings.Contains(errorText, "idx_accounts_provider_user_id") ||
+		strings.Contains(errorText, accountUserIDUniqueIndexName) ||
+		strings.Contains(errorText, "provider_user_id") ||
+		strings.Contains(errorText, "user_id") {
 		return ErrAccountUserIDTaken
 	}
-	if strings.Contains(errorText, accountNameUniqueIndexName) || strings.Contains(errorText, "account.name") {
+	if strings.Contains(errorText, "idx_accounts_name") ||
+		strings.Contains(errorText, accountNameUniqueIndexName) ||
+		strings.Contains(errorText, "accounts.name") ||
+		strings.Contains(errorText, "account.name") {
 		return ErrAccountNameTaken
 	}
 
-	_, userIDChanged := updateData["user_id"]
+	_, userIDChanged := updateData["provider_user_id"]
+	if !userIDChanged {
+		_, userIDChanged = updateData["user_id"]
+	}
 	_, nameChanged := updateData["name"]
 	if userIDChanged && !nameChanged {
 		return ErrAccountUserIDTaken
@@ -178,7 +187,7 @@ type accountTokenSnapshot struct {
 func persistAccountTokenFields(account *Account, updateData map[string]any, expected *accountTokenSnapshot) error {
 	query := db.Db.Model(&Account{}).Where("id = ?", account.ID)
 	if expected != nil {
-		query = query.Where("token = ? AND refresh_token = ?", expected.token, expected.refreshToken)
+		query = query.Where("access_token = ? AND refresh_token = ?", expected.token, expected.refreshToken)
 	}
 	result := query.Updates(updateData)
 	if result.Error != nil {
@@ -203,10 +212,10 @@ func (account *Account) applyTokenFields(token string, refreshToken string, expi
 func (account *Account) updateToken(token string, refreshToken string, expiresTime int64, expected *accountTokenSnapshot) error {
 	expiresAt := time.Now().Unix() + expiresTime
 	if err := persistAccountTokenFields(account, map[string]any{
-		"token":               token,
-		"refresh_token":       refreshToken,
-		"token_expiries_time": expiresAt,
-		"token_failed_reason": "",
+		"access_token":     token,
+		"refresh_token":    refreshToken,
+		"token_expires_at": expiresAt,
+		"token_error":      "",
 	}, expected); err != nil {
 		if expected != nil && errors.Is(err, gorm.ErrRecordNotFound) {
 			helpers.AppLogger.Infof("账号 %d 凭据已更新，跳过过期 Token 写入", account.ID)
@@ -246,8 +255,8 @@ func IsTokenCredentialsChanged(err error) bool {
 // 更新开放平台账号对应的用户信息
 func (account *Account) UpdateUser(userId string, username string) bool {
 	err := updateAccountWithIdentity(account, map[string]any{
-		"user_id":  userId,
-		"username": username,
+		"provider_user_id": userId,
+		"username":         username,
 	})
 	if err != nil {
 		helpers.AppLogger.Errorf("更新开放平台账号用户信息失败：%v", err)
@@ -290,16 +299,16 @@ func (account *Account) replaceV115Authorization(source v115auth.Source, token s
 
 	updatedAt := time.Now().Unix() + expiresTime
 	updateData := map[string]any{
-		"app_id":              source.StorageAppID(),
-		"app_id_name":         source.StorageAppName(),
-		"auth_source_type":    source.SourceType,
-		"auth_provider":       source.Provider,
-		"token":               token,
-		"refresh_token":       refreshToken,
-		"token_expiries_time": updatedAt,
-		"user_id":             userId,
-		"username":            username,
-		"token_failed_reason": "",
+		"app_id":           source.StorageAppID(),
+		"custom_app_name":  source.StorageAppName(),
+		"auth_source_type": source.SourceType,
+		"auth_provider":    source.Provider,
+		"access_token":     token,
+		"refresh_token":    refreshToken,
+		"token_expires_at": updatedAt,
+		"provider_user_id": userId,
+		"username":         username,
+		"token_error":      "",
 	}
 
 	if err := updateAccountWithIdentity(account, updateData); err != nil {
@@ -337,12 +346,12 @@ func (account *Account) ReplaceBaiDuPanAuthorization(token string, refreshToken 
 
 	updatedAt := time.Now().Unix() + expiresTime
 	updateData := map[string]any{
-		"token":               token,
-		"refresh_token":       refreshToken,
-		"token_expiries_time": updatedAt,
-		"user_id":             userId,
-		"username":            username,
-		"token_failed_reason": "",
+		"access_token":     token,
+		"refresh_token":    refreshToken,
+		"token_expires_at": updatedAt,
+		"provider_user_id": userId,
+		"username":         username,
+		"token_error":      "",
 	}
 	if err := updateAccountWithIdentity(account, updateData); err != nil {
 		helpers.AppLogger.Errorf("原子更新百度网盘授权失败：%v", err)
@@ -421,10 +430,10 @@ func (account *Account) Delete() error {
 
 func (account *Account) clearToken(reason string, expected *accountTokenSnapshot) bool {
 	if err := persistAccountTokenFields(account, map[string]any{
-		"token":               "",
-		"refresh_token":       "",
-		"token_expiries_time": 0,
-		"token_failed_reason": reason,
+		"access_token":     "",
+		"refresh_token":    "",
+		"token_expires_at": 0,
+		"token_error":      reason,
 	}, expected); err != nil {
 		if expected != nil && errors.Is(err, gorm.ErrRecordNotFound) {
 			helpers.AppLogger.Infof("账号 %d 凭据已更新，跳过过期 Token 清理", account.ID)
@@ -456,7 +465,7 @@ func (account *Account) ClearTokenIfCredentialsMatch(expectedToken string, expec
 func openListAccountIfCurrent(accountID uint, baseURL, username, password, token string) *gorm.DB {
 	// WHERE 包含原密码与 Token，禁止 GORM 将它们展开到错误或慢 SQL 日志。
 	return db.Db.Session(&gorm.Session{Logger: logger.Discard}).Model(&Account{}).
-		Where("id = ? AND source_type = ? AND base_url = ? AND username = ? AND password = ? AND token = ?",
+		Where("id = ? AND source_type = ? AND base_url = ? AND username = ? AND password = ? AND access_token = ?",
 			accountID, SourceTypeOpenList, baseURL, username, password, token)
 }
 
@@ -552,11 +561,11 @@ func (account *Account) UpdateOpenList(baseUrl string, username string, password
 		return err
 	}
 	updateData := map[string]any{
-		"base_url": candidate.BaseUrl,
-		"username": candidate.Username,
-		"password": candidate.Password,
-		"token":    candidate.Token,
-		"user_id":  candidate.UserId,
+		"base_url":         candidate.BaseUrl,
+		"username":         candidate.Username,
+		"password":         candidate.Password,
+		"access_token":     candidate.Token,
+		"provider_user_id": candidate.UserId,
 	}
 	// 网络验证已结束；数据库提交与缓存安装保持同序，避免慢编辑覆盖后来的配置。
 	committed := false
@@ -622,7 +631,7 @@ func (account *Account) UpdateInfo(name string, appIdName string) error {
 	}
 	source := account.V115AuthSource()
 	if account.SourceType == SourceType115 && source.SourceType == v115auth.SourceTypeCustomAppID {
-		updateData["app_id_name"] = appIdName
+		updateData["custom_app_name"] = appIdName
 	}
 	err := db.Db.Transaction(func(tx *gorm.DB) error {
 		if err := ensureAccountIdentityAvailable(tx, account.ID, name, ""); err != nil {
@@ -644,7 +653,7 @@ func (account *Account) UpdateInfo(name string, appIdName string) error {
 		return err
 	}
 	account.Name = name
-	if _, ok := updateData["app_id_name"]; ok {
+	if _, ok := updateData["custom_app_name"]; ok {
 		account.AppIdName = appIdName
 	}
 	return nil
@@ -744,7 +753,7 @@ func GetAccountByUserId(userId string) (*Account, error) {
 		return nil, gorm.ErrRecordNotFound
 	}
 	account := &Account{}
-	err := db.Db.Where("user_id = ?", userId).First(account).Error
+	err := db.Db.Where("provider_user_id = ?", userId).First(account).Error
 	if err != nil {
 		helpers.AppLogger.Errorf("查询开放平台账号失败：%v", err)
 		return nil, err
@@ -876,10 +885,10 @@ func HandleOpenListTokenSaveSync(event helpers.Event) helpers.EventResult {
 	defer mu.Unlock()
 	result := openListAccountIfCurrent(eventData.AccountID, eventData.BaseURL, eventData.Username, eventData.Password, eventData.PreviousToken).
 		Updates(map[string]any{
-			"token":               eventData.Token,
-			"refresh_token":       "",
-			"token_expiries_time": time.Now().Unix() + 48*60*60,
-			"token_failed_reason": "",
+			"access_token":     eventData.Token,
+			"refresh_token":    "",
+			"token_expires_at": time.Now().Unix() + 48*60*60,
+			"token_error":      "",
 		})
 	if result.Error != nil {
 		helpers.AppLogger.Errorf("OpenList 账号 %d 访问凭证保存失败：%v", eventData.AccountID, result.Error)

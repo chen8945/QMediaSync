@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,39 +19,84 @@ var V115Login bool
 const (
 	DefaultUploadThreads                  = 1
 	MaxUploadThreads                      = 10
+	DefaultBaiduPanApiQPS                 = 3
 	DefaultURLValidityCheckEnabled        = 1
 	DefaultURLValidityCheckTimeoutSeconds = 3
 	MaxURLValidityCheckTimeoutSeconds     = 9
 )
 
 type SettingThreads struct {
-	DownloadThreads    int `form:"download_threads" json:"download_threads" binding:"required" gorm:"default:1"`          // 下载 QPS
-	UploadThreads      int `form:"upload_threads" json:"upload_threads" gorm:"default:1"`                                 // 同时上传任务数
-	FileDetailThreads  int `form:"file_detail_threads" json:"file_detail_threads" binding:"required" gorm:"default:1"`    // 115 接口 QPS
-	OpenlistQPS        int `form:"openlist_qps" json:"openlist_qps" binding:"required" gorm:"default:3"`                  // OpenList QPS
-	OpenlistRetry      int `form:"openlist_retry" json:"openlist_retry" binding:"required" gorm:"default:1"`              // OpenList 重试次数
-	OpenlistRetryDelay int `form:"openlist_retry_delay" json:"openlist_retry_delay" binding:"required" gorm:"default:60"` // OpenList 重试间隔，单位：秒
-	FileListPageSize   int `form:"file_list_page_size" json:"file_list_page_size" gorm:"default:1150"`                    // 115 文件列表每页查询数量，范围 100-1150
+	DownloadThreads    int `form:"download_threads" json:"download_threads" binding:"required" gorm:"column:download_qps;default:1"`       // 下载 QPS
+	UploadThreads      int `form:"upload_threads" json:"upload_threads" gorm:"default:1"`                                                  // 同时上传任务数
+	FileDetailThreads  int `form:"file_detail_threads" json:"file_detail_threads" binding:"required" gorm:"column:v115_api_qps;default:3"` // 115 接口 QPS
+	OpenlistQPS        int `form:"openlist_qps" json:"openlist_qps" binding:"required" gorm:"default:3"`                                   // OpenList QPS
+	OpenlistRetry      int `form:"openlist_retry" json:"openlist_retry" binding:"required" gorm:"default:1"`                               // OpenList 重试次数
+	OpenlistRetryDelay int `form:"openlist_retry_delay" json:"openlist_retry_delay" binding:"required" gorm:"default:60"`                  // OpenList 重试间隔，单位：秒
+	FileListPageSize   int `form:"file_list_page_size" json:"file_list_page_size" gorm:"default:1150"`                                     // 115 文件列表每页查询数量，范围 100-1150
 }
 
 type SettingStrm struct {
-	LocalProxy          int      `form:"local_proxy" json:"local_proxy" gorm:"default:0"`               // 是否使用本地代理，-1 表示使用 STRM 设置，0 表示不使用，1 表示使用
-	StrmBaseUrl         string   `form:"strm_base_url" json:"strm_base_url"`                            // STRM 的基础 URL，用于生成网盘的流媒体播放地址
-	Cron                string   `form:"cron" json:"cron"`                                              // 定时任务表达式
-	MinVideoSize        int64    `form:"min_video_size" json:"min_video_size"`                          // 最小视频大小，单位字节，-1 表示使用 STRM 设置
-	VideoExt            string   `json:"-"`                                                             // 视频文件扩展名，JSON 格式
-	VideoExtArr         []string `json:"video_ext_arr" gorm:"-"`                                        // 视频文件扩展名数组，不参与数据库操作，仅供前端使用
-	MetaExt             string   `json:"-"`                                                             // 元数据文件扩展名，JSON 格式
-	MetaExtArr          []string `form:"meta_ext_arr" json:"meta_ext_arr" gorm:"-"`                     // 元数据文件扩展名数组，不参与数据库操作，仅供前端使用
-	ExcludeName         string   `json:"-"`                                                             // 排除的文件名，JSON 格式
-	ExcludeNameArr      []string `form:"exclude_name_arr" json:"exclude_name_arr" gorm:"-"`             // 排除的文件名数组，不参与数据库操作，仅供前端使用
-	ExcludeNameRegex    string   `json:"-" gorm:"default:'[]'"`                                         // 排除名称的正则表达式，JSON 格式
-	ExcludeNameRegexArr []string `form:"exclude_name_regex_arr" json:"exclude_name_regex_arr" gorm:"-"` // 排除名称的正则表达式数组，保留原文
-	UploadMeta          int      `form:"upload_meta" json:"upload_meta" gorm:"default:0"`               // 是否上传元数据，-1 表示使用 STRM 设置，0 表示保留，1 表示上传，2 表示删除
-	DownloadMeta        int      `form:"download_meta" json:"download_meta" gorm:"default:0"`           // 是否下载元数据，-1 表示使用 STRM 设置，0 表示不下载，1 表示下载
-	DeleteDir           int      `form:"delete_dir" json:"delete_dir" gorm:"default: 1"`                // 是否删除目录，-1 表示使用 STRM 设置，0 表示不删除，1 表示删除
-	AddPath             int      `form:"add_path" json:"add_path" gorm:"default: 3"`                    // STRM 链接路径模式，-1 表示使用 STRM 设置，1 表示添加完整路径，2 表示只添加文件名，3 表示不添加路径
-	CheckMetaMtime      int      `form:"check_meta_mtime" json:"check_meta_mtime" gorm:"default:0"`     // 是否检查元数据文件修改时间，默认 -1（使用 Settings 的值），0 表示不检查，1 表示检查
+	LocalProxy          int      `form:"local_proxy" json:"local_proxy" gorm:"column:local_proxy_enabled;default:0"`       // 是否使用本地代理，0 表示不使用，1 表示使用
+	StrmBaseUrl         string   `form:"strm_base_url" json:"strm_base_url"`                                               // STRM 的基础 URL，用于生成网盘的流媒体播放地址
+	Cron                string   `form:"cron" json:"cron" gorm:"column:cron_expression"`                                   // 定时任务表达式
+	MinVideoSize        int64    `form:"min_video_size" json:"min_video_size" gorm:"column:min_video_size_mb"`             // 最小视频大小，单位 MB
+	VideoExt            string   `json:"-" gorm:"column:video_exts_json"`                                                  // 视频文件扩展名，JSON 格式
+	VideoExtArr         []string `json:"video_ext_arr" gorm:"-"`                                                           // 视频文件扩展名数组，不参与数据库操作，仅供前端使用
+	MetaExt             string   `json:"-" gorm:"column:meta_exts_json"`                                                   // 元数据文件扩展名，JSON 格式
+	MetaExtArr          []string `form:"meta_ext_arr" json:"meta_ext_arr" gorm:"-"`                                        // 元数据文件扩展名数组，不参与数据库操作，仅供前端使用
+	ExcludeName         string   `json:"-" gorm:"column:exclude_names_json"`                                               // 排除的文件名，JSON 格式
+	ExcludeNameArr      []string `form:"exclude_name_arr" json:"exclude_name_arr" gorm:"-"`                                // 排除的文件名数组，不参与数据库操作，仅供前端使用
+	ExcludeNameRegex    string   `json:"-" gorm:"column:exclude_name_regexes_json;default:'[]'"`                           // 排除名称的正则表达式，JSON 格式
+	ExcludeNameRegexArr []string `form:"exclude_name_regex_arr" json:"exclude_name_regex_arr" gorm:"-"`                    // 排除名称的正则表达式数组，保留原文
+	UploadMeta          int      `form:"upload_meta" json:"upload_meta" gorm:"column:missing_meta_upload_mode;default:0"`  // 是否上传元数据，0 表示保留，1 表示上传，2 表示删除
+	DownloadMeta        int      `form:"download_meta" json:"download_meta" gorm:"column:download_meta_enabled;default:0"` // 是否下载元数据，0 表示不下载，1 表示下载
+	DeleteDir           int      `form:"delete_dir" json:"delete_dir" gorm:"column:prune_empty_dirs_enabled;default:1"`    // 是否删除空目录，0 表示不删除，1 表示删除
+	AddPath             int      `form:"add_path" json:"add_path" gorm:"column:strm_url_path_mode;default:3"`              // STRM 链接路径模式，1 表示添加完整路径，2 表示只添加文件名，3 表示不添加路径
+	CheckMetaMtime      int      `form:"check_meta_mtime" json:"check_meta_mtime" gorm:"default:0"`                        // 是否检查元数据文件修改时间，0 表示不检查，1 表示检查
+}
+
+// SyncPathStrm 与 SettingStrm 拥有完全一致的字段布局与 JSON Tag，
+// 仅在 sync_paths 表将三项支持 -1 继承的列命名为 *_mode。
+type SyncPathStrm struct {
+	LocalProxy          int      `form:"local_proxy" json:"local_proxy" gorm:"column:local_proxy_mode;default:-1"`         // 是否使用本地代理，-1 表示使用 STRM 设置，0 表示不使用，1 表示使用
+	StrmBaseUrl         string   `form:"strm_base_url" json:"strm_base_url"`                                               // STRM 的基础 URL，用于生成网盘的流媒体播放地址
+	Cron                string   `form:"cron" json:"cron" gorm:"column:cron_expression"`                                   // 定时任务表达式
+	MinVideoSize        int64    `form:"min_video_size" json:"min_video_size" gorm:"column:min_video_size_mb;default:-1"`  // 最小视频大小，单位 MB，-1 表示使用 STRM 设置
+	VideoExt            string   `json:"-" gorm:"column:video_exts_json"`                                                  // 视频文件扩展名，JSON 格式
+	VideoExtArr         []string `json:"video_ext_arr" gorm:"-"`                                                           // 视频文件扩展名数组，不参与数据库操作，仅供前端使用
+	MetaExt             string   `json:"-" gorm:"column:meta_exts_json"`                                                   // 元数据文件扩展名，JSON 格式
+	MetaExtArr          []string `form:"meta_ext_arr" json:"meta_ext_arr" gorm:"-"`                                        // 元数据文件扩展名数组，不参与数据库操作，仅供前端使用
+	ExcludeName         string   `json:"-" gorm:"column:exclude_names_json"`                                               // 排除的文件名，JSON 格式
+	ExcludeNameArr      []string `form:"exclude_name_arr" json:"exclude_name_arr" gorm:"-"`                                // 排除的文件名数组，不参与数据库操作，仅供前端使用
+	ExcludeNameRegex    string   `json:"-" gorm:"column:exclude_name_regexes_json;default:'[]'"`                           // 排除名称的正则表达式，JSON 格式
+	ExcludeNameRegexArr []string `form:"exclude_name_regex_arr" json:"exclude_name_regex_arr" gorm:"-"`                    // 排除名称的正则表达式数组，保留原文
+	UploadMeta          int      `form:"upload_meta" json:"upload_meta" gorm:"column:missing_meta_upload_mode;default:-1"` // 是否上传元数据，-1 表示使用 STRM 设置，0 表示保留，1 表示上传，2 表示删除
+	DownloadMeta        int      `form:"download_meta" json:"download_meta" gorm:"column:download_meta_mode;default:-1"`   // 是否下载元数据，-1 表示使用 STRM 设置，0 表示不下载，1 表示下载
+	DeleteDir           int      `form:"delete_dir" json:"delete_dir" gorm:"column:prune_empty_dirs_mode;default:-1"`      // 是否删除空目录，-1 表示使用 STRM 设置，0 表示不删除，1 表示删除
+	AddPath             int      `form:"add_path" json:"add_path" gorm:"column:strm_url_path_mode;default:-1"`             // STRM 链接路径模式，-1 表示使用 STRM 设置，1 表示添加完整路径，2 表示只添加文件名，3 表示不添加路径
+	CheckMetaMtime      int      `form:"check_meta_mtime" json:"check_meta_mtime" gorm:"default:-1"`                       // 是否检查元数据文件修改时间，-1 表示使用 STRM 设置，0 表示不检查，1 表示检查
+}
+
+func (s SyncPathStrm) ToMap(isDb bool, isSetting bool) map[string]any {
+	return SettingStrm(s).ToMap(isDb, isSetting)
+}
+
+func (s SyncPathStrm) EncodeArr() *SyncPathStrm {
+	encoded := SettingStrm(s).EncodeArr()
+	if encoded == nil {
+		return nil
+	}
+	converted := SyncPathStrm(*encoded)
+	return &converted
+}
+
+func (s SyncPathStrm) DecodeArr(isSetting bool) *SyncPathStrm {
+	decoded := SettingStrm(s).DecodeArr(isSetting)
+	if decoded == nil {
+		return nil
+	}
+	converted := SyncPathStrm(*decoded)
+	return &converted
 }
 
 type SettingUploadRapidWait struct {
@@ -81,23 +125,28 @@ type Settings struct {
 	SettingStrm
 	SettingUploadRapidWait
 	SettingURLValidityCheck
-	MultiPlaybackEnabled int    `json:"multi_playback_enabled" gorm:"default:0"` // 是否启用 115 多端直链播放，仅作用于全局设置
-	StrmPreloadEnabled   int    `json:"strm_preload_enabled" gorm:"default:0"`   // 是否提前准备 STRM 播放链接，仅作用于全局设置
-	UseTelegram          int8   `json:"use_telegram"`                            // @deprecated 已迁移到 TelegramChannelConfig 是否使用 Telegram Bot 通知
-	TelegramBotToken     string `json:"telegram_bot_token"`                      // @deprecated 已迁移到 TelegramChannelConfig Telegram Bot Token
-	TelegramChatId       string `json:"telegram_chat_id"`                        // @deprecated 已迁移到 TelegramChannelConfig Telegram Chat ID
-	MeoWName             string `json:"meow_name"`                               // @deprecated 已迁移到 MeoWChannelConfig MeoW 昵称，用于发送 MeoW 消息
-	EmbyUrl              string `json:"emby_url"`                                // @deprecated 已迁移到 EmbyConfig Emby 的主机地址
-	EmbyApiKey           string `json:"emby_api_key"`                            // @deprecated 已迁移到 EmbyConfig Emby 的 API Key
-	HttpProxy            string `json:"http_proxy"`                              // 出站代理地址，支持 http、https、socks5 和 socks5h
-	// LocalProxy       int    `json:"local_proxy" gorm:"default:0"` // 是否启用本地代理，0 表示不启用，1 表示启用
+	MultiPlaybackEnabled int    `json:"multi_playback_enabled" gorm:"default:0"`                           // 是否启用 115 多端直链播放，仅作用于全局设置
+	StrmPreloadEnabled   int    `json:"strm_preload_enabled" gorm:"default:0"`                             // 是否提前准备 STRM 播放链接，仅作用于全局设置
+	HttpProxy            string `json:"http_proxy" gorm:"column:outbound_proxy_url;type:text"`             // 出站代理地址，支持 http、https、socks5 和 socks5h
+	BaiduPanApiQPS       int    `json:"baidupan_api_qps" gorm:"column:baidupan_api_qps;default:3"`         // 百度网盘接口 QPS
+	GithubMirrorURL      string `json:"github_mirror_url" gorm:"column:github_mirror_url;type:text"`       // 用户自定义 GitHub 更新加速镜像地址
+	LogLevel             string `json:"log_level" gorm:"column:log_level;default:'info'"`                  // 运行期日志等级
+	LogMaxSizeMB         int    `json:"log_max_size_mb" gorm:"column:log_max_size_mb;default:10"`          // 单个日志文件上限（MB）
+	LogMaxBackups        int    `json:"log_max_backups" gorm:"column:log_max_backups;default:15"`          // 日志保留历史份数
+	LogMaxAgeDays        int    `json:"log_max_age_days" gorm:"column:log_max_age_days;default:7"`         // 日志保留天数
+	TrustedOriginsJSON   string `json:"trusted_origins_json" gorm:"column:trusted_origins_json;type:text"` // 受信任来源列表 JSON
+	TrustedProxiesJSON   string `json:"trusted_proxies_json" gorm:"column:trusted_proxies_json;type:text"` // 受信任代理网段列表 JSON
+	AuthServer           string `json:"auth_server" gorm:"column:auth_server;type:text"`                   // 旧 OAuth 授权中转地址
+	NewAuthServer        string `json:"new_auth_server" gorm:"column:new_auth_server;type:text"`           // 新 OAuth 授权中转地址
+	BaiduPanAppID        string `json:"baidupan_app_id" gorm:"column:baidupan_app_id;type:text"`           // 百度网盘应用 ID
+	CacheSizeBytes       int    `json:"cache_size_bytes" gorm:"column:cache_size_bytes;default:20971520"`  // 内存缓存大小（字节，默认 20 MiB）
 }
 
 func (t SettingThreads) ToMap() map[string]any {
 	return map[string]any{
-		"download_threads":     t.DownloadThreads,
+		"download_qps":         t.DownloadThreads,
 		"upload_threads":       t.UploadThreads,
-		"file_detail_threads":  t.FileDetailThreads,
+		"v115_api_qps":         t.FileDetailThreads,
 		"openlist_qps":         t.OpenlistQPS,
 		"openlist_retry":       t.OpenlistRetry,
 		"openlist_retry_delay": t.OpenlistRetryDelay,
@@ -106,57 +155,66 @@ func (t SettingThreads) ToMap() map[string]any {
 }
 
 func (s SettingStrm) ToMap(isDb bool, isSetting bool) map[string]any {
-	// helpers.AppLogger.Debugf("SettingStrm: %+v", s)
+	cronVal := s.Cron
+	if cronVal == "" && isSetting {
+		cronVal = helpers.DefaultStrmCron
+	}
+	strmBaseURL := strings.TrimSuffix(s.StrmBaseUrl, "/")
+	if isDb {
+		dataMap := map[string]any{
+			"cron_expression":           cronVal,
+			"min_video_size_mb":         s.MinVideoSize,
+			"missing_meta_upload_mode":  s.UploadMeta,
+			"strm_base_url":             strmBaseURL,
+			"strm_url_path_mode":        s.AddPath,
+			"check_meta_mtime":          s.CheckMetaMtime,
+			"exclude_names_json":        s.ExcludeName,
+			"exclude_name_regexes_json": s.ExcludeNameRegex,
+			"meta_exts_json":            s.MetaExt,
+			"video_exts_json":           s.VideoExt,
+		}
+		if isSetting {
+			dataMap["local_proxy_enabled"] = s.LocalProxy
+			dataMap["download_meta_enabled"] = s.DownloadMeta
+			dataMap["prune_empty_dirs_enabled"] = s.DeleteDir
+		} else {
+			dataMap["local_proxy_mode"] = s.LocalProxy
+			dataMap["download_meta_mode"] = s.DownloadMeta
+			dataMap["prune_empty_dirs_mode"] = s.DeleteDir
+		}
+		return dataMap
+	}
+
 	dataMap := map[string]any{
-		"cron":             s.Cron,
+		"cron":             cronVal,
 		"min_video_size":   s.MinVideoSize,
 		"delete_dir":       s.DeleteDir,
 		"upload_meta":      s.UploadMeta,
 		"download_meta":    s.DownloadMeta,
-		"strm_base_url":    s.StrmBaseUrl,
+		"strm_base_url":    strmBaseURL,
 		"add_path":         s.AddPath,
 		"check_meta_mtime": s.CheckMetaMtime,
 		"local_proxy":      s.LocalProxy,
 	}
-	if s.Cron == "" && isSetting {
-		dataMap["cron"] = helpers.GlobalConfig.Strm.Cron // 使用默认配置
-	} else {
-		dataMap["cron"] = s.Cron
+	if s.MetaExt != "" {
+		dataMap["meta_ext_arr"] = s.MetaExtArr
+	} else if isSetting {
+		dataMap["meta_ext_arr"] = slices.Clone(helpers.DefaultStrmMetaExts)
 	}
-	if before, ok := strings.CutSuffix(dataMap["strm_base_url"].(string), "/"); ok {
-		dataMap["strm_base_url"] = before
+	if s.VideoExt != "" {
+		dataMap["video_ext_arr"] = s.VideoExtArr
+	} else if isSetting {
+		dataMap["video_ext_arr"] = slices.Clone(helpers.DefaultStrmVideoExts)
 	}
-	if !isDb {
-		// 不是数据库则返回数组
-		if s.MetaExt != "" {
-			dataMap["meta_ext_arr"] = s.MetaExtArr
-		} else if isSetting {
-			// 从配置文件中读取默认的 metaExt
-			dataMap["meta_ext_arr"] = helpers.GlobalConfig.Strm.MetaExt
-		}
-		if s.VideoExt != "" {
-			dataMap["video_ext_arr"] = s.VideoExtArr
-		} else if isSetting {
-			// 从配置文件中读取默认的视频扩展名
-			dataMap["video_ext_arr"] = helpers.GlobalConfig.Strm.VideoExt
-		}
-		if s.ExcludeName != "" {
-			dataMap["exclude_name_arr"] = s.ExcludeNameArr
-		} else {
-			// 从配置文件中读取默认的排除的文件名
-			dataMap["exclude_name_arr"] = []string{}
-		}
-		if len(s.ExcludeNameRegexArr) > 0 {
-			dataMap["exclude_name_regex_arr"] = s.ExcludeNameRegexArr
-		} else {
-			dataMap["exclude_name_regex_arr"] = []string{}
-		}
+	if s.ExcludeName != "" {
+		dataMap["exclude_name_arr"] = s.ExcludeNameArr
 	} else {
-		// 数据库
-		dataMap["exclude_name"] = s.ExcludeName
-		dataMap["exclude_name_regex"] = s.ExcludeNameRegex
-		dataMap["meta_ext"] = s.MetaExt
-		dataMap["video_ext"] = s.VideoExt
+		dataMap["exclude_name_arr"] = []string{}
+	}
+	if len(s.ExcludeNameRegexArr) > 0 {
+		dataMap["exclude_name_regex_arr"] = s.ExcludeNameRegexArr
+	} else {
+		dataMap["exclude_name_regex_arr"] = []string{}
 	}
 	return dataMap
 }
@@ -238,7 +296,7 @@ func (s SettingStrm) DecodeArr(isSetting bool) *SettingStrm {
 		}
 	}
 	if len(s.MetaExtArr) == 0 && isSetting {
-		s.MetaExtArr = helpers.GlobalConfig.Strm.MetaExt
+		s.MetaExtArr = slices.Clone(helpers.DefaultStrmMetaExts)
 	}
 	if s.VideoExt != "" {
 		if err := json.Unmarshal([]byte(s.VideoExt), &s.VideoExtArr); err != nil {
@@ -247,7 +305,7 @@ func (s SettingStrm) DecodeArr(isSetting bool) *SettingStrm {
 		}
 	}
 	if len(s.VideoExtArr) == 0 && isSetting {
-		s.VideoExtArr = helpers.GlobalConfig.Strm.VideoExt
+		s.VideoExtArr = slices.Clone(helpers.DefaultStrmVideoExts)
 	}
 	if s.ExcludeName != "" {
 		if err := json.Unmarshal([]byte(s.ExcludeName), &s.ExcludeNameArr); err != nil {
@@ -268,15 +326,12 @@ func (s SettingStrm) DecodeArr(isSetting bool) *SettingStrm {
 		s.ExcludeNameRegexArr = []string{}
 	}
 	if s.Cron == "" && isSetting {
-		s.Cron = helpers.GlobalConfig.Strm.Cron
+		s.Cron = helpers.DefaultStrmCron
 	}
 	return &s
 }
 
 var SettingsGlobal = &Settings{}
-
-// settingsMu 串行设置加载和持久化；播放热路径读取不可变快照。
-var settingsMu sync.RWMutex
 
 // PlaybackSettingsSnapshot 保存同一次发布的播放模式和预加载代际。
 type PlaybackSettingsSnapshot struct {
@@ -352,8 +407,8 @@ func (settings *Settings) StrmSnapshot() (SettingStrm, int) {
 
 // StrmConfigSnapshot 返回独立的 STRM 配置及两个全局开关。
 func (settings *Settings) StrmConfigSnapshot() (SettingStrm, int, int) {
-	settingsMu.RLock()
-	defer settingsMu.RUnlock()
+	settingsWriteMu.RLock()
+	defer settingsWriteMu.RUnlock()
 	strm := settings.SettingStrm
 	strm.VideoExtArr = slices.Clone(strm.VideoExtArr)
 	strm.MetaExtArr = slices.Clone(strm.MetaExtArr)
@@ -387,34 +442,40 @@ func (settings *Settings) UpdateStrm(req SettingStrm, multiPlaybackEnabled int, 
 		helpers.AppLogger.Errorf("解码 STRM 设置失败")
 		return false
 	}
-	settingsMu.Lock()
-	// 使用副本，避免 GORM 在写库失败时改写运行时设置。
-	updated := *settings
-	updated.SettingStrm = *strm
-	updated.MultiPlaybackEnabled = multiPlaybackEnabled
-	if len(preloadEnabled) > 0 && preloadEnabled[0] != nil {
-		updated.StrmPreloadEnabled = *preloadEnabled[0]
-	}
+	var snapshot *PlaybackSettingsSnapshot
+	var previousPreload, nextPreload int
+	err := withSettingsWriteLock(func() error {
+		// 使用副本，避免 GORM 在写库失败时改写运行时设置。
+		updated := *settings
+		updated.SettingStrm = *strm
+		updated.MultiPlaybackEnabled = multiPlaybackEnabled
+		if len(preloadEnabled) > 0 && preloadEnabled[0] != nil {
+			updated.StrmPreloadEnabled = *preloadEnabled[0]
+		}
 
-	updateData := strm.ToMap(true, true)
-	updateData["multi_playback_enabled"] = multiPlaybackEnabled
-	updateData["strm_preload_enabled"] = updated.StrmPreloadEnabled
-	err := db.Db.Model(&updated).Where("id = ?", settings.ID).Updates(updateData).Error
+		updateData := strm.ToMap(true, true)
+		updateData["multi_playback_enabled"] = multiPlaybackEnabled
+		updateData["strm_preload_enabled"] = updated.StrmPreloadEnabled
+		if err := db.Db.Model(&updated).Where("id = ?", settings.ID).Updates(updateData).Error; err != nil {
+			return err
+		}
+		settings.SettingStrm = updated.SettingStrm
+		settings.MultiPlaybackEnabled = updated.MultiPlaybackEnabled
+		previousPreload = settings.StrmPreloadEnabled
+		settings.StrmPreloadEnabled = updated.StrmPreloadEnabled
+		nextPreload = updated.StrmPreloadEnabled
+		settings.UpdatedAt = updated.UpdatedAt
+		snapshot = publishPlaybackSettingsLocked(settings)
+		PublishSettingsSnapshot(*settings)
+		return nil
+	})
 	if err != nil {
-		settingsMu.Unlock()
 		helpers.AppLogger.Errorf("更新 STRM 设置失败：%v", err)
 		return false
 	}
-	settings.SettingStrm = updated.SettingStrm
-	settings.MultiPlaybackEnabled = updated.MultiPlaybackEnabled
-	previousPreload := settings.StrmPreloadEnabled
-	settings.StrmPreloadEnabled = updated.StrmPreloadEnabled
-	settings.UpdatedAt = updated.UpdatedAt
-	snapshot := publishPlaybackSettingsLocked(settings)
-	settingsMu.Unlock()
 	notifyPlaybackSettingsChanged(snapshot)
-	if previousPreload != updated.StrmPreloadEnabled {
-		if updated.StrmPreloadEnabled == 1 {
+	if previousPreload != nextPreload {
+		if nextPreload == 1 {
 			helpers.AppLogger.Infof("STRM 预加载已开启")
 		} else {
 			helpers.AppLogger.Infof("STRM 预加载已关闭")
@@ -434,34 +495,39 @@ func LoadSettings() {
 }
 
 func loadSettings() {
-	settingsMu.Lock()
-	var loaded Settings
-	if err := db.Db.Take(&loaded).Error; err != nil {
-		settingsMu.Unlock()
-		helpers.AppLogger.Errorf("load settings failed: %v", err)
-		return
-	}
-	strm := loaded.SettingStrm.DecodeArr(true)
-	if strm == nil {
-		settingsMu.Unlock()
-		return
-	}
-	loaded.SettingStrm = *strm
-	if loaded.MinVideoSize == 104857600 {
-		loaded.MinVideoSize = 100
-		if err := db.Db.Save(&loaded).Error; err != nil {
-			settingsMu.Unlock()
-			helpers.AppLogger.Errorf("更新旧版 STRM 大小设置失败：%v", err)
-			return
+	var snapshot *PlaybackSettingsSnapshot
+	_ = withSettingsWriteLock(func() error {
+		var loaded Settings
+		if err := db.Db.Take(&loaded).Error; err != nil {
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Errorf("load settings failed: %v", err)
+			}
+			return err
 		}
-	}
-	if SettingsGlobal == nil {
-		SettingsGlobal = &Settings{}
-	}
-	*SettingsGlobal = loaded
-	publishLoadedSettings(loaded)
-	snapshot := publishPlaybackSettingsLocked(SettingsGlobal)
-	settingsMu.Unlock()
+		strm := loaded.SettingStrm.DecodeArr(true)
+		if strm == nil {
+			return nil
+		}
+		loaded.SettingStrm = *strm
+		if loaded.MinVideoSize == 104857600 {
+			loaded.MinVideoSize = 100
+			if err := db.Db.Save(&loaded).Error; err != nil {
+				if helpers.AppLogger != nil {
+					helpers.AppLogger.Errorf("更新旧版 STRM 大小设置失败：%v", err)
+				}
+				return err
+			}
+		}
+		if SettingsGlobal == nil {
+			SettingsGlobal = &Settings{}
+		}
+		*SettingsGlobal = loaded
+		publishLoadedSettings(loaded)
+		snapshot = publishPlaybackSettingsLocked(SettingsGlobal)
+		PublishSettingsSnapshot(loaded)
+		helpers.ApplyDBLogSettings(loaded.LogLevel, loaded.LogMaxSizeMB, loaded.LogMaxBackups, loaded.LogMaxAgeDays)
+		return nil
+	})
 	notifyPlaybackSettingsChanged(snapshot)
 }
 

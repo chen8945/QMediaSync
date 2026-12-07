@@ -96,7 +96,7 @@ func TestBackupRetentionRunsBeforeExport(t *testing.T) {
 			}
 			if scenario == "query_failure" {
 				if err := conn.Callback().Query().Before("gorm:query").Register("test:cleanup_query", func(tx *gorm.DB) {
-					if tx.Statement.Table == "backup_record" {
+					if tx.Statement.Table == "backup_records" {
 						tx.AddError(errors.New("query unavailable"))
 					}
 				}); err != nil {
@@ -170,7 +170,7 @@ func TestBackupRetentionKeepsNewestRecordWhenCreatedInSameSecond(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := conn.Callback().Create().Before("gorm:create").Register("test:same_second", func(tx *gorm.DB) {
-		if tx.Statement.Schema.Table == "backup_record" {
+		if tx.Statement.Schema.Table == "backup_records" {
 			tx.Statement.SetColumn("CreatedAt", old.CreatedAt)
 		}
 	}); err != nil {

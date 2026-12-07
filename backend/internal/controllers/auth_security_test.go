@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
@@ -80,6 +81,12 @@ func TestCorsRestrictsCredentialedOrigins(t *testing.T) {
 
 func TestCorsAllowsConfiguredTrustedOrigin(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	configruntime.Reset()
+	oldConfig := helpers.GlobalConfig
+	t.Cleanup(func() {
+		helpers.GlobalConfig = oldConfig
+		configruntime.Reset()
+	})
 	helpers.GlobalConfig = helpers.Config{}
 	if err := yaml.Unmarshal([]byte("trustedOrigins:\n  - https://qms.example.com\n"), &helpers.GlobalConfig); err != nil {
 		t.Fatalf("解析 trustedOrigins 失败: %v", err)
@@ -130,6 +137,12 @@ func TestCorsAllowsConfiguredTrustedOriginWithDefaultPort(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			gin.SetMode(gin.TestMode)
+			configruntime.Reset()
+			oldConfig := helpers.GlobalConfig
+			t.Cleanup(func() {
+				helpers.GlobalConfig = oldConfig
+				configruntime.Reset()
+			})
 			helpers.GlobalConfig = helpers.Config{}
 			if err := yaml.Unmarshal([]byte("trustedOrigins:\n  - "+tc.trustedOrigin+"\n"), &helpers.GlobalConfig); err != nil {
 				t.Fatalf("解析 trustedOrigins 失败: %v", err)
@@ -212,6 +225,7 @@ func TestCookieSessionAllowsDefaultViteOrigin(t *testing.T) {
 
 func TestCookieSessionAllowsConfiguredTrustedOrigin(t *testing.T) {
 	r, _, session, csrfToken := setupAuthSecurityTest(t)
+	configruntime.Reset()
 	if err := yaml.Unmarshal([]byte("trustedOrigins:\n  - https://qms.example.com\n"), &helpers.GlobalConfig); err != nil {
 		t.Fatalf("解析 trustedOrigins 失败: %v", err)
 	}
