@@ -2,9 +2,12 @@ package syncstrm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
 )
@@ -21,7 +24,7 @@ type generationConfigs map[generationConfigKey]SyncStrmConfig
 func prepareGenerationConfigs(ctx context.Context, tasks []*models.StrmGenerationTask) (generationConfigs, error) {
 	ids := make([]uint, 0, len(tasks))
 	for _, task := range tasks {
-		if task.Status != models.StrmGenerationStatusFinalizing && !slices.Contains(ids, task.SyncPathId) {
+		if task.SyncPathId > 0 && task.Status != models.StrmGenerationStatusFinalizing && !slices.Contains(ids, task.SyncPathId) {
 			ids = append(ids, task.SyncPathId)
 		}
 	}
@@ -71,4 +74,102 @@ func cloneGenerationConfig(config SyncStrmConfig) SyncStrmConfig {
 	config.ExcludeNames = slices.Clone(config.ExcludeNames)
 	config.ExcludeNameRegexes = slices.Clone(config.ExcludeNameRegexes)
 	return config
+}
+
+// loadStrmDefaultsSnapshot 读取当前全局 STRM 默认设置快照。
+func loadStrmDefaultsSnapshot() models.SettingStrm {
+	snap := configruntime.Current()
+	if snap.Generation > 0 {
+		defaults := snap.StrmDefaults
+		return models.SettingStrm{
+			StrmBaseUrl:         defaults.StrmBaseURL,
+			MinVideoSize:        defaults.MinVideoSizeMB,
+			DownloadMeta:        defaults.DownloadMeta,
+			UploadMeta:          defaults.UploadMeta,
+			AddPath:             defaults.AddPath,
+			DeleteDir:           defaults.DeleteDir,
+			CheckMetaMtime:      defaults.CheckMetaMtime,
+			VideoExtArr:         slices.Clone(defaults.VideoExts),
+			MetaExtArr:          slices.Clone(defaults.MetaExts),
+			ExcludeNameArr:      slices.Clone(defaults.ExcludeNames),
+			ExcludeNameRegexArr: slices.Clone(defaults.ExcludeNameRegex),
+		}
+	}
+	models.LoadSettings()
+	defaults, _ := models.SettingsGlobal.StrmSnapshot()
+	return defaults
+}
+
+func configFromGlobalDefaults(defaults models.SettingStrm) SyncStrmConfig {
+	return SyncStrmConfig{
+		EnableDownloadMeta:    int64(defaults.DownloadMeta),
+		MinVideoSize:          defaults.MinVideoSize,
+		VideoExt:              slices.Clone(defaults.VideoExtArr),
+		MetaExt:               slices.Clone(defaults.MetaExtArr),
+		ExcludeNames:          slices.Clone(defaults.ExcludeNameArr),
+		ExcludeNameRegexes:    slices.Clone(defaults.ExcludeNameRegexArr),
+		NetNotFoundFileAction: models.SyncTreeItemMetaAction(defaults.UploadMeta),
+		StrmUrlNeedPath:       defaults.AddPath,
+		DelEmptyLocalDir:      defaults.DeleteDir == 1,
+		CheckMetaMtime:        defaults.CheckMetaMtime,
+		StrmBaseUrl:           defaults.StrmBaseUrl,
+	}
+}
+
+func parseJSONStringSlice(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "[]" {
+		return nil
+	}
+	var values []string
+	if err := json.Unmarshal([]byte(raw), &values); err != nil {
+		return nil
+	}
+	return values
+}
+
+// configFromDirectoryUploadRule 为独立（未绑定）目录监控规则解析生效的 STRM 配置。
+func configFromDirectoryUploadRule(rule *models.DirectoryUploadRule, defaults models.SettingStrm) SyncStrmConfig {
+	cfg := configFromGlobalDefaults(defaults)
+	if rule == nil {
+		return cfg
+	}
+	if rule.CustomStrmConfig {
+		if rule.StrmBaseURL != "" {
+			cfg.StrmBaseUrl = rule.StrmBaseURL
+		}
+		if rule.StrmUrlPathMode > 0 {
+			cfg.StrmUrlNeedPath = rule.StrmUrlPathMode
+		}
+		if rule.MinVideoSizeMB != nil && *rule.MinVideoSizeMB >= 0 {
+			cfg.MinVideoSize = int64(*rule.MinVideoSizeMB)
+		}
+		if exts := parseJSONStringSlice(rule.VideoExtsJSON); len(exts) > 0 {
+			cfg.VideoExt = exts
+		}
+		if exts := parseJSONStringSlice(rule.MetaExtsJSON); len(exts) > 0 {
+			cfg.MetaExt = exts
+		}
+		if names := parseJSONStringSlice(rule.ExcludeNamesJSON); len(names) > 0 {
+			cfg.ExcludeNames = names
+		}
+		if regexes := parseJSONStringSlice(rule.ExcludeNameRegexesJSON); len(regexes) > 0 {
+			cfg.ExcludeNameRegexes = regexes
+		}
+	} else {
+		// 非自定义模式仍允许规则级显式覆盖扩展名或直连地址。
+		if rule.StrmBaseURL != "" {
+			cfg.StrmBaseUrl = rule.StrmBaseURL
+		}
+		if exts := parseJSONStringSlice(rule.VideoExtsJSON); len(exts) > 0 {
+			cfg.VideoExt = exts
+		}
+		if exts := parseJSONStringSlice(rule.MetaExtsJSON); len(exts) > 0 {
+			cfg.MetaExt = exts
+		}
+	}
+	if rule.SourceType == models.SourceTypeOpenList && rule.StrmBaseURL != "" {
+		cfg.StrmBaseUrl = rule.StrmBaseURL
+	}
+	return cfg
 }

@@ -35,10 +35,66 @@ func setup115PlaybackCache(t *testing.T) {
 	prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1024*1024), 1024*1024)
 	previousLogger := helpers.AppLogger
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	playback.DefaultDirectLinkService.Clear()
 	t.Cleanup(func() {
+		playback.DefaultDirectLinkService.Clear()
 		db.Cache.SwapInstance(prevCache, prevSize)
 		helpers.AppLogger = previousLogger
 	})
+}
+
+func resolve115URLMiss(
+	ctx context.Context, manager *playback.Manager, source playback.SourceKey, slot playback.Slot,
+	_ string, originLink string, enabled bool, original func(context.Context) (string, error), copyURL func(context.Context) (string, error),
+) (string, error) {
+	localProxy := 0
+	forceDirect := true
+	if slot.Mode == playback.ModeProxy {
+		localProxy = 1
+		forceDirect = false
+	}
+	svc := playback.NewDirectLinkService(playback.DirectLinkOptions{
+		Manager: manager,
+		Settings: func() playback.DirectLinkSettings {
+			return playback.DirectLinkSettings{
+				LocalProxy:              localProxy,
+				MultiPlaybackEnabled:    enabled,
+				URLValidityCheckEnabled: false,
+			}
+		},
+		AccountLoader: func(context.Context, playback.DirectLinkRequest) (*models.Account, error) {
+			return &models.Account{
+				BaseModel:  models.BaseModel{ID: source.AccountID},
+				SourceType: models.SourceType115,
+				UserId:     source.UserID,
+			}, nil
+		},
+		Resolve115: func(ctx context.Context, _ *models.Account, _, _ string) (string, error) {
+			if original == nil {
+				return "", errors.New("unexpected original call")
+			}
+			return original(ctx)
+		},
+		Copy115: func(ctx context.Context, _ *models.Account, _, _ string) (string, error) {
+			if copyURL == nil {
+				return "", errors.New("unexpected copy call")
+			}
+			return copyURL(ctx)
+		},
+	})
+	link, err := svc.Resolve(ctx, playback.DirectLinkRequest{
+		SourceType:  models.SourceType115,
+		AccountID:   source.AccountID,
+		UserID:      source.UserID,
+		FileKey:     source.PickCode,
+		UserAgent:   slot.UA,
+		ForceDirect: forceDirect,
+		OriginURL:   originLink,
+	})
+	if err != nil {
+		return "", err
+	}
+	return link.URL, nil
 }
 
 func setup115PlaybackSettings(t *testing.T, settings *models.Settings) {
@@ -189,6 +245,7 @@ func Test115PlaybackLogsLinksOnlyWhenNewURLIsPublished(t *testing.T) {
 			if resolve() != first || fetches != 1 || strings.Count(output.String(), origin) != 1 || strings.Count(output.String(), first) != 1 {
 				t.Fatalf("缓存命中不应重取或重复长链接：fetches=%d，日志=%s", fetches, output.String())
 			}
+			playback.DefaultDirectLinkService.Clear()
 			db.Cache.Delete(key)
 			second := resolve()
 			if second == first || fetches != 2 || strings.Count(output.String(), origin) != 2 || strings.Count(output.String(), second) != 1 {
@@ -209,6 +266,33 @@ func Test115PlaybackConcurrentColdRequests(t *testing.T) {
 				start := make(chan struct{})
 				originalStarted := make(chan struct{})
 				releaseOriginal := make(chan struct{})
+				svc := playback.NewDirectLinkService(playback.DirectLinkOptions{
+					Manager: manager,
+					Settings: func() playback.DirectLinkSettings {
+						return playback.DirectLinkSettings{
+							LocalProxy:              0,
+							MultiPlaybackEnabled:    true,
+							URLValidityCheckEnabled: false,
+						}
+					},
+					AccountLoader: func(context.Context, playback.DirectLinkRequest) (*models.Account, error) {
+						return &models.Account{
+							BaseModel:  models.BaseModel{ID: source.AccountID},
+							SourceType: models.SourceType115,
+							UserId:     source.UserID,
+						}, nil
+					},
+					Resolve115: func(context.Context, *models.Account, string, string) (string, error) {
+						if originalCalls.Add(1) == 1 {
+							close(originalStarted)
+						}
+						<-releaseOriginal
+						return "original-url", nil
+					},
+					Copy115: func(context.Context, *models.Account, string, string) (string, error) {
+						return fmt.Sprintf("copy-url-%d", copyCalls.Add(1)), nil
+					},
+				})
 				results := make(chan string, 8)
 				var wg sync.WaitGroup
 				for i := range 8 {
@@ -218,30 +302,19 @@ func Test115PlaybackConcurrentColdRequests(t *testing.T) {
 						if sameUA {
 							ua = "player"
 						}
-						slot := playback.Slot{Mode: playback.ModeDirect, UA: ua}
-						key := v115URLCacheKey(source.PickCode, 1, 0, ua)
-						// 与 HTTP 入口一致，相同缓存键合并；不同 UA 不等待原文件网络请求。
-						if !keyLock.lockContext(t.Context(), key, v115URLCacheLockWait) {
-							results <- ""
-							return
-						}
-						defer keyLock.Unlock(key)
-						value, err := resolve115URLMiss(context.Background(), manager, source, slot, key, "", true,
-							func(context.Context) (string, error) {
-								if originalCalls.Add(1) == 1 {
-									close(originalStarted)
-								}
-								<-releaseOriginal
-								return "original-url", nil
-							},
-							func(context.Context) (string, error) {
-								return fmt.Sprintf("copy-url-%d", copyCalls.Add(1)), nil
-							},
-						)
+						// 与 HTTP 入口一致，相同缓存键经 singleflight 合并；不同 UA 不等待原文件网络请求。
+						link, err := svc.Resolve(context.Background(), playback.DirectLinkRequest{
+							SourceType:  models.SourceType115,
+							AccountID:   source.AccountID,
+							UserID:      source.UserID,
+							FileKey:     source.PickCode,
+							UserAgent:   ua,
+							ForceDirect: true,
+						})
 						if err != nil {
 							t.Error(err)
 						}
-						results <- value
+						results <- link.URL
 					})
 				}
 				close(start)
@@ -420,7 +493,7 @@ func Test115PlaybackCacheAndSlotUseSignedExpiry(t *testing.T) {
 		slot := playback.Slot{Mode: playback.ModeDirect, UA: "player"}
 		observer := playback.Slot{Mode: playback.ModeDirect, UA: "observer"}
 		value := fmt.Sprintf("https://download.invalid/video?t=%d", time.Now().Add(10*time.Minute).Unix())
-		key := "signed-expiry-cache"
+		key := v115URLCacheKey(source.PickCode, 1, 0, slot.UA)
 		got, err := resolve115URLMiss(t.Context(), manager, source, slot, key, "", false,
 			func(context.Context) (string, error) { return value, nil }, nil,
 		)
@@ -474,8 +547,11 @@ func Test115PlaybackExpiredURLDoesNotPublishOrLeavePending(t *testing.T) {
 
 func TestCopy115URLRequiresAccountScoped115FileIdentity(t *testing.T) {
 	setup115PlaybackCache(t)
-	setupControllerTestDB(t, &models.SyncFile{})
-	account := &models.Account{ID: 1, UserId: "uid-1"}
+	setupControllerTestDB(t, &models.Account{}, &models.SyncFile{}, &models.Settings{})
+	account := &models.Account{BaseModel: models.BaseModel{ID: 1}, SourceType: models.SourceType115, UserId: "uid-1"}
+	if err := db.Db.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
 	for _, file := range []models.SyncFile{
 		{AccountId: 2, SourceType: models.SourceType115, V115PickCode: "same-pick", FileId: "other-account"},
 		{AccountId: 1, SourceType: models.SourceTypeBaiduPan, V115PickCode: "same-pick", RemoteObjectId: "same-pick", FileId: "other-provider"},
@@ -484,14 +560,30 @@ func TestCopy115URLRequiresAccountScoped115FileIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := copy115URL(context.Background(), account, "same-pick", "player"); err == nil {
+	manager := playback.NewManager()
+	source := playback.SourceKey{AccountID: account.ID, UserID: account.UserId, PickCode: "same-pick"}
+	manager.Record(source, playback.Slot{Mode: playback.ModeDirect, UA: "other-player"}, time.Now().Add(time.Hour))
+	svc := playback.NewDirectLinkService(playback.DirectLinkOptions{
+		Manager: manager,
+		Settings: func() playback.DirectLinkSettings {
+			return playback.DirectLinkSettings{MultiPlaybackEnabled: true}
+		},
+	})
+	req := playback.DirectLinkRequest{
+		SourceType:  models.SourceType115,
+		AccountID:   account.ID,
+		FileKey:     "same-pick",
+		UserAgent:   "player",
+		ForceDirect: true,
+	}
+	if _, err := svc.Resolve(context.Background(), req); err == nil {
 		t.Fatal("不能借用其他账号或其他来源的文件 ID")
 	}
 	file := models.SyncFile{AccountId: 1, SourceType: models.SourceType115, V115PickCode: "same-pick"}
 	if err := db.Db.Create(&file).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := copy115URL(context.Background(), account, "same-pick", "player"); err == nil {
+	if _, err := svc.Resolve(context.Background(), req); err == nil {
 		t.Fatal("没有 FileId 时不能发起复制")
 	}
 }
@@ -517,10 +609,10 @@ func TestGet115UrlByPickCodeIsolationFailureDoesNotRedirect(t *testing.T) {
 			setup115PlaybackCache(t)
 			conn := setupControllerTestDB(t, &models.Account{}, &models.SyncFile{}, &models.Settings{})
 			setup115PlaybackSettings(t, &models.Settings{MultiPlaybackEnabled: 1})
-			previousManager, previousLogger := v115Playback, helpers.V115Log
-			v115Playback = playback.NewManager()
+			previousManager, previousLogger := playback.DefaultManager, helpers.V115Log
+			playback.DefaultManager = playback.NewManager()
 			helpers.V115Log = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-			t.Cleanup(func() { v115Playback = previousManager; helpers.V115Log = previousLogger })
+			t.Cleanup(func() { playback.DefaultManager = previousManager; helpers.V115Log = previousLogger })
 			executor := v115open.GetGlobalExecutor()
 			executor.Start()
 			t.Cleanup(executor.Stop)
@@ -569,7 +661,7 @@ func TestGet115UrlByPickCodeIsolationFailureDoesNotRedirect(t *testing.T) {
 			t.Cleanup(func() { copyClient.SetTransport(http.DefaultTransport) })
 			other := playback.Slot{Mode: playback.ModeDirect, UA: "existing-player"}
 			current := playback.Slot{Mode: playback.ModeDirect, UA: "new-player"}
-			v115Playback.Record(source, other, time.Now().Add(playback.URLCacheTTL))
+			playback.DefaultManager.Record(source, other, time.Now().Add(playback.URLCacheTTL))
 			oldKey := v115URLCacheKey(source.PickCode, 1, 0, other.UA)
 			newKey := v115URLCacheKey(source.PickCode, 1, 0, current.UA)
 			const previousURL = "https://cdn.test/already-playing.mkv?k=keep"
@@ -599,7 +691,7 @@ func TestGet115UrlByPickCodeIsolationFailureDoesNotRedirect(t *testing.T) {
 				if tt.readError != nil && !strings.Contains(logs.String(), tt.readError.Error()) {
 					t.Fatalf("local cause lost: %s", &logs)
 				}
-				if v115Playback.HasOther(source, other, time.Now()) || !v115Playback.HasOther(source, current, time.Now()) {
+				if playback.DefaultManager.HasOther(source, other, time.Now()) || !playback.DefaultManager.HasOther(source, current, time.Now()) {
 					t.Fatal("controller lost existing slot or retained new reservation")
 				}
 			}

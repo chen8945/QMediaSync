@@ -1,13 +1,19 @@
 package helpers
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type FFprobeStream struct {
@@ -53,21 +59,262 @@ type FFprobeJson struct {
 	Format  FFprobeFormat   `json:"format"`
 }
 
-// 用 ffprobe 提取视频文件的视频、音频、字幕流信息
+const (
+	// DefaultFFprobeTimeout 在调用方未设置超时时限制单次 ffprobe 的最长执行耗时。
+	DefaultFFprobeTimeout = 30 * time.Second
+	ffprobeMaxStdoutBytes = 16 << 20
+	ffprobeMaxStderrBytes = 64 << 10
+)
+
+// FFprobeOptions 控制 ffprobe 执行时的 HTTP 请求头、User-Agent 与超时预算。
+type FFprobeOptions struct {
+	UserAgent string
+	Headers   map[string]string
+	Timeout   time.Duration
+}
+
+var ffprobeCommandContext = exec.CommandContext
+
+type ffprobeLimitedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *ffprobeLimitedBuffer) Write(p []byte) (int, error) {
+	if b.limit <= 0 {
+		return len(p), nil
+	}
+	remaining := b.limit - b.buf.Len()
+	if remaining <= 0 {
+		b.truncated = true
+		return len(p), nil
+	}
+	if len(p) > remaining {
+		b.truncated = true
+		_, _ = b.buf.Write(p[:remaining])
+		return len(p), nil
+	}
+	_, _ = b.buf.Write(p)
+	return len(p), nil
+}
+
+// GetFFprobeJson 使用默认上下文与超时提取视频文件的视频、音频、字幕流信息。
 func GetFFprobeJson(videoUrl string) (*FFprobeJson, error) {
-	AppLogger.Infof("ffprobe 查询 URL %s 的信息", videoUrl)
-	cmd := exec.Command("ffprobe", "-v", "quiet", "-print_format", "json", "-show_streams", "-show_format", videoUrl)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		AppLogger.Errorf("执行 ffprobe 命令失败：%v", err)
+	return GetFFprobeJSONContext(context.Background(), videoUrl, FFprobeOptions{})
+}
+
+// GetFFprobeJSONWithUserAgent 以显式上下文和 User-Agent 直接调用 ffprobe 解析远端直链或本地文件。
+func GetFFprobeJSONWithUserAgent(ctx context.Context, targetURL, userAgent string) (*FFprobeJson, error) {
+	return GetFFprobeJSONContext(ctx, targetURL, FFprobeOptions{UserAgent: userAgent})
+}
+
+// GetFFprobeJSONContext 以显式上下文、请求选项和超时控制执行 ffprobe 并解析 JSON 输出。
+func GetFFprobeJSONContext(ctx context.Context, target string, opts FFprobeOptions) (*FFprobeJson, error) {
+	if strings.TrimSpace(target) == "" {
+		return nil, errors.New("ffprobe 目标地址不能为空")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx := ctx
+	var cancel context.CancelFunc
+	if opts.Timeout > 0 {
+		runCtx, cancel = context.WithTimeout(ctx, opts.Timeout)
+	} else if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		runCtx, cancel = context.WithTimeout(ctx, DefaultFFprobeTimeout)
+	}
+	if cancel != nil {
+		defer cancel()
+	}
+
+	args, secrets := buildFFprobeArgs(target, opts)
+	safeTarget := redactFFprobeTarget(target)
+	if AppLogger != nil {
+		AppLogger.Infof("ffprobe 查询媒体信息：%s", safeTarget)
+	}
+
+	cmd := ffprobeCommandContext(runCtx, "ffprobe", args...)
+	stdout := &ffprobeLimitedBuffer{limit: ffprobeMaxStdoutBytes}
+	stderr := &ffprobeLimitedBuffer{limit: ffprobeMaxStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+
+	if err := cmd.Run(); err != nil {
+		if ctxErr := runCtx.Err(); ctxErr != nil {
+			redactedErr := fmt.Errorf("执行 ffprobe 命令失败（target=%s）：%w", safeTarget, ctxErr)
+			if AppLogger != nil {
+				AppLogger.Errorf("%s", redactedErr.Error())
+			}
+			return nil, redactedErr
+		}
+		detail := redactFFprobeText(strings.TrimSpace(stderr.buf.String()), secrets)
+		safeErr := redactFFprobeText(SafeLogError(err, secrets...), secrets)
+		var wrapped error
+		if detail != "" {
+			wrapped = fmt.Errorf("执行 ffprobe 命令失败（target=%s）：%s（stderr=%s）", safeTarget, safeErr, detail)
+		} else {
+			wrapped = fmt.Errorf("执行 ffprobe 命令失败（target=%s）：%s", safeTarget, safeErr)
+		}
+		if AppLogger != nil {
+			AppLogger.Errorf("%s", wrapped.Error())
+		}
+		return nil, wrapped
+	}
+
+	if stdout.truncated {
+		err := fmt.Errorf("ffprobe 输出超过上限（target=%s）", safeTarget)
+		if AppLogger != nil {
+			AppLogger.Errorf("%s", err.Error())
+		}
 		return nil, err
 	}
+
 	var ffprobeJson FFprobeJson
-	if err := json.Unmarshal(output, &ffprobeJson); err != nil {
-		AppLogger.Errorf("解析 ffprobe 输出失败：%v", err)
-		return nil, err
+	if err := json.Unmarshal(stdout.buf.Bytes(), &ffprobeJson); err != nil {
+		safeErr := redactFFprobeText(SafeLogError(err, secrets...), secrets)
+		wrapped := fmt.Errorf("解析 ffprobe 输出失败（target=%s）：%s", safeTarget, safeErr)
+		if AppLogger != nil {
+			AppLogger.Errorf("%s", wrapped.Error())
+		}
+		return nil, wrapped
 	}
 	return &ffprobeJson, nil
+}
+
+func isFFprobeHTTPTarget(target string) bool {
+	u, err := url.Parse(strings.TrimSpace(target))
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return (scheme == "http" || scheme == "https") && u.Hostname() != ""
+}
+
+func sanitizeFFprobeHeaderToken(raw string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == '\x00' {
+			return -1
+		}
+		return r
+	}, raw)
+}
+
+func validFFprobeHeaderName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		if r <= 0x20 || r >= 0x7f || r == ':' {
+			return false
+		}
+	}
+	return true
+}
+
+func buildFFprobeArgs(target string, opts FFprobeOptions) ([]string, []string) {
+	args := []string{"-v", "error", "-print_format", "json", "-show_streams", "-show_format"}
+	secrets := collectFFprobeSecrets(target, opts)
+
+	if isFFprobeHTTPTarget(target) {
+		ua := strings.TrimSpace(sanitizeFFprobeHeaderToken(opts.UserAgent))
+		var headerKeys []string
+		for k := range opts.Headers {
+			headerKeys = append(headerKeys, k)
+		}
+		slices.Sort(headerKeys)
+
+		var headerBuilder strings.Builder
+		for _, rawKey := range headerKeys {
+			key := strings.TrimSpace(sanitizeFFprobeHeaderToken(rawKey))
+			if !validFFprobeHeaderName(key) {
+				continue
+			}
+			val := strings.TrimSpace(sanitizeFFprobeHeaderToken(opts.Headers[rawKey]))
+			if strings.EqualFold(key, "User-Agent") {
+				if ua == "" && val != "" {
+					ua = val
+				}
+				continue
+			}
+			if val == "" {
+				continue
+			}
+			headerBuilder.WriteString(key)
+			headerBuilder.WriteString(": ")
+			headerBuilder.WriteString(val)
+			headerBuilder.WriteString("\r\n")
+		}
+		if ua != "" {
+			args = append(args, "-user_agent", ua)
+		}
+		if headerBuilder.Len() > 0 {
+			args = append(args, "-headers", headerBuilder.String())
+		}
+	}
+
+	args = append(args, "-i", target)
+	return args, secrets
+}
+
+func collectFFprobeSecrets(target string, opts FFprobeOptions) []string {
+	var secrets []string
+	addSecret := func(v string) {
+		v = strings.TrimSpace(v)
+		if len(v) >= 4 {
+			secrets = append(secrets, v)
+		}
+	}
+	if u, err := url.Parse(strings.TrimSpace(target)); err == nil {
+		if u.User != nil {
+			if pass, ok := u.User.Password(); ok {
+				addSecret(pass)
+			}
+		}
+		if u.RawQuery != "" {
+			addSecret(u.RawQuery)
+			for _, values := range u.Query() {
+				for _, v := range values {
+					addSecret(v)
+				}
+			}
+		}
+	}
+	if ua := strings.TrimSpace(sanitizeFFprobeHeaderToken(opts.UserAgent)); ua != "" {
+		if strings.Contains(strings.ToLower(ua), "token") || strings.Contains(strings.ToLower(ua), "secret") || strings.Contains(strings.ToLower(ua), "bearer") {
+			addSecret(ua)
+		}
+	}
+	for k, v := range opts.Headers {
+		lower := strings.ToLower(k)
+		if strings.Contains(lower, "auth") || strings.Contains(lower, "token") || strings.Contains(lower, "cookie") || strings.Contains(lower, "secret") || strings.Contains(lower, "key") {
+			addSecret(v)
+		}
+	}
+	return secrets
+}
+
+func redactFFprobeTarget(target string) string {
+	trimmed := strings.TrimSpace(target)
+	if u, err := url.Parse(trimmed); err == nil && (strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) && u.Hostname() != "" {
+		sanitized := url.URL{
+			Scheme: u.Scheme,
+			Host:   u.Host,
+			Path:   u.Path,
+		}
+		return RedactSensitiveLog(sanitized.String())
+	}
+	return RedactSensitiveLog(trimmed)
+}
+
+func redactFFprobeText(text string, secrets []string) string {
+	result := RedactSensitiveLog(text)
+	for _, secret := range secrets {
+		if secret != "" {
+			result = strings.ReplaceAll(result, secret, "[REDACTED]")
+		}
+	}
+	return result
 }
 
 // isHDRFormat 检测是否为 HDR 格式

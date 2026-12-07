@@ -19,7 +19,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"qmediasync/internal/baidupan"
 	"qmediasync/internal/configruntime"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
@@ -27,22 +26,6 @@ import (
 	"qmediasync/internal/realtime"
 	v115open "qmediasync/internal/v115/openapi"
 )
-
-type driverImpl interface {
-	GetNetFileFiles(ctx context.Context, parentPath, parentPathId string) ([]*SyncFileCache, error)
-	GetPathIdByPath(ctx context.Context, path string) (string, error)
-	SetSyncStrm(s *SyncStrm)
-	MakeStrmContent(sf *SyncFileCache) string
-	CreateDirRecursively(ctx context.Context, parentDir string) (parentPathId, remotePath string, err error)
-	GetTotalFileCount(ctx context.Context) (int64, string, error)
-	GetDirsByPathId(ctx context.Context, pathId string) ([]pathQueueItem, error)
-	GetFilesByPathId(ctx context.Context, rootPathId string, offset, limit int) ([]v115open.File, error)
-	GetFilesByPathMtime(ctx context.Context, rootPathId string, offset, limit int, mtime int64) (*baidupan.FileListAllResponse, error)
-	// 所有文件详情，含路径
-	DetailByFileId(ctx context.Context, fileId string) (*SyncFileCache, error)
-	// 删除目录下的某些文件
-	DeleteFile(ctx context.Context, parentId string, fileIds []string) error
-}
 
 type metadataMtimeAction int
 
@@ -57,7 +40,7 @@ const (
 var calculateMetadataFileSHA1 = helpers.FileSHA1
 
 type SyncStrm struct {
-	SyncDriver    driverImpl
+	SyncDriver    StorageDriver
 	Account       *models.Account // 网盘账号，如果是本地类型则为 nil
 	Sync          *models.Sync    // 同步记录，Start 方法会生成
 	SourcePath    string          // 来源路径
@@ -135,7 +118,54 @@ type SyncStrm struct {
 	refreshScopesOnce    sync.Once
 	refreshScopes        []models.EmbyRefreshTarget
 	embyRefreshTargetsMu sync.Mutex
-	embyRefreshTargets   []models.EmbyRefreshTarget
+	refreshCollector     *RefreshCollector
+}
+
+// BulkSyncPipeline 是 SyncStrm 批量全量/增量同步管道的领域别名。
+type BulkSyncPipeline = SyncStrm
+
+func (s *SyncStrm) pathResolver() StrmPathResolver {
+	sourceType := models.SourceTypeLocal
+	if s.Account != nil && s.Account.SourceType != "" {
+		sourceType = s.Account.SourceType
+	}
+	return StrmPathResolver{
+		SourceType:   sourceType,
+		SourcePath:   s.SourcePath,
+		TargetPath:   s.TargetPath,
+		Root115Parts: s.root115Parts,
+		Local115Root: s.local115Root,
+	}
+}
+
+func (s *SyncStrm) filterEvaluator() *FilterEvaluator {
+	sourceType := models.SourceTypeLocal
+	if s.Account != nil && s.Account.SourceType != "" {
+		sourceType = s.Account.SourceType
+	}
+	return newFilterEvaluatorCompiled(s.Config, sourceType, s.SourcePath, s.root115Parts)
+}
+
+func (s *SyncStrm) contentBuilder(sourceType models.SourceType) StrmContentBuilder {
+	if sourceType == "" && s.Account != nil {
+		sourceType = s.Account.SourceType
+	}
+	account := s.Account
+	if sourceType == models.SourceTypeOpenList && s.Config.StrmBaseUrl == "" && account != nil && account.BaseUrl == "" && account.ID > 0 {
+		if loaded, err := models.GetAccountById(account.ID); err == nil && loaded != nil {
+			account = loaded
+		}
+	}
+	return NewStrmContentBuilder(sourceType, s.Config.StrmBaseUrl, s.Config.StrmUrlNeedPath, account)
+}
+
+func (s *SyncStrm) ensureRefreshCollector() *RefreshCollector {
+	s.embyRefreshTargetsMu.Lock()
+	defer s.embyRefreshTargetsMu.Unlock()
+	if s.refreshCollector == nil {
+		s.refreshCollector = NewRefreshCollector()
+	}
+	return s.refreshCollector
 }
 
 type pathQueueItem struct {
@@ -161,7 +191,7 @@ func newSyncStrm(account *models.Account, syncPathId uint, sourcePath, sourcePat
 	if account == nil {
 		account = &models.Account{SourceType: models.SourceTypeLocal}
 	}
-	var syncDriver driverImpl
+	var syncDriver StorageDriver
 	switch account.SourceType {
 	case models.SourceType115:
 		syncDriver = NewOpen115Driver(account.Get115Client())
@@ -805,7 +835,7 @@ func (s *SyncStrm) recordEmbyRefreshTarget(syncFile *models.SyncFile) {
 			continue
 		}
 		target.MediaServerType, target.ServerID = scope.MediaServerType, scope.ServerID
-		s.appendEmbyRefreshTarget(target)
+		s.ensureRefreshCollector().AddTarget(syncFile.SyncPathId, syncFile.LocalFilePath, target)
 	}
 }
 
@@ -813,9 +843,7 @@ func (s *SyncStrm) appendEmbyRefreshTarget(target models.EmbyRefreshTarget) {
 	if s == nil {
 		return
 	}
-	s.embyRefreshTargetsMu.Lock()
-	defer s.embyRefreshTargetsMu.Unlock()
-	s.embyRefreshTargets = append(s.embyRefreshTargets, target)
+	s.ensureRefreshCollector().AddTarget(s.SyncPathId, target.LocalPath, target)
 }
 
 func (s *SyncStrm) drainEmbyRefreshTargets() []models.EmbyRefreshTarget {
@@ -823,9 +851,16 @@ func (s *SyncStrm) drainEmbyRefreshTargets() []models.EmbyRefreshTarget {
 		return nil
 	}
 	s.embyRefreshTargetsMu.Lock()
-	defer s.embyRefreshTargetsMu.Unlock()
-	targets := append([]models.EmbyRefreshTarget(nil), s.embyRefreshTargets...)
-	s.embyRefreshTargets = nil
+	collector := s.refreshCollector
+	s.embyRefreshTargetsMu.Unlock()
+	if collector == nil {
+		return nil
+	}
+	groups := collector.Drain()
+	var targets []models.EmbyRefreshTarget
+	for _, group := range groups {
+		targets = append(targets, group.Targets...)
+	}
 	return targets
 }
 

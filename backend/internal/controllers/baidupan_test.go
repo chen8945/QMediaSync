@@ -22,6 +22,7 @@ import (
 	"qmediasync/internal/fnosproxy"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/playback"
 
 	"github.com/gin-gonic/gin"
 )
@@ -130,45 +131,64 @@ func TestGetBaiduPanURLPropagatesCancellation(t *testing.T) {
 
 func TestGetBaiduPanURLCancelsCacheLockWait(t *testing.T) {
 	router, target := setupBaiduPlaybackTest(t)
-	const cacheKey = "baidupanurl:123, ua=Waiting Player"
-	if !keyLock.lockContext(t.Context(), cacheKey, time.Second) {
-		t.Fatal("无法占用测试缓存锁")
-	}
 	var calls atomic.Int64
+	leaderStarted := make(chan struct{})
+	releaseLeader := make(chan struct{})
 	previousTransport := http.DefaultTransport
 	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		calls.Add(1)
-		return nil, context.Canceled
+		if calls.Add(1) == 1 {
+			close(leaderStarted)
+		}
+		select {
+		case <-releaseLeader:
+			return proxy115TestResponse(r, http.StatusOK, `{"errno":0,"list":[{"dlink":"https://d.pcs.baidu.com/file?id=123"}]}`, nil), nil
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
 	})
 	t.Cleanup(func() { http.DefaultTransport = previousTransport })
+
+	leaderDone := make(chan struct{})
+	go func() {
+		defer close(leaderDone)
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Header.Set("User-Agent", "Waiting Player")
+		router.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	select {
+	case <-leaderStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("首个百度取链请求未启动")
+	}
+
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	request := httptest.NewRequest(http.MethodGet, target, nil).WithContext(ctx)
 	request.Header.Set("User-Agent", "Waiting Player")
 	response := httptest.NewRecorder()
-	started, finished := make(chan struct{}), make(chan struct{})
+	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		close(started)
 		router.ServeHTTP(response, request)
 	}()
 	defer func() {
-		keyLock.Unlock(cacheKey)
+		close(releaseLeader)
+		<-leaderDone
 		select {
 		case <-finished:
 		case <-time.After(3 * time.Second):
-			t.Error("缓存锁释放后取链处理器未结束")
+			t.Error("等待方取链处理器未结束")
 		}
 	}()
-	<-started
+	time.Sleep(20 * time.Millisecond)
 	cancel()
 	select {
 	case <-finished:
 	case <-time.After(time.Second):
-		t.Fatal("取消后仍等待被占用的百度缓存锁")
+		t.Fatal("取消后仍等待进行中的百度取链合并请求")
 	}
-	if calls.Load() != 0 || response.Code == http.StatusFound || response.Header().Get("Location") != "" {
-		t.Fatal("缓存锁等待取消后仍发起取链或返回直链")
+	if calls.Load() != 1 || response.Code == http.StatusFound || response.Header().Get("Location") != "" {
+		t.Fatalf("等待取消后仍重复发起取链或返回直链：calls=%d code=%d", calls.Load(), response.Code)
 	}
 }
 
@@ -205,7 +225,7 @@ func TestGetBaiduPanURLKeepsCacheAndLocalProxy(t *testing.T) {
 			location.Query().Get("url") != "" || strings.Contains(rawLoc, "fixture-token") {
 			t.Fatalf("百度播放代理契约错误或泄露 token: code=%d location=%q err=%v", response.Code, rawLoc, err)
 		}
-		if len(db.Cache.Get(fmt.Sprintf("baidupanurl:123, ua=%s", ua))) == 0 {
+		if ua == "First Player" && len(db.Cache.Get(fmt.Sprintf("baidupanurl:123, ua=%s", ua))) == 0 {
 			t.Fatal("正常取链没有缓存成功结果")
 		}
 		// 同一个 ticket 应可复用于分段请求
@@ -218,8 +238,9 @@ func TestGetBaiduPanURLKeepsCacheAndLocalProxy(t *testing.T) {
 			}
 		}
 	}
-	if calls != 2 || proxyHits != 6 {
-		t.Fatalf("请求次数异常：calls=%d (want 2), proxyHits=%d (want 6)", calls, proxyHits)
+	// 百度网盘均通过 /proxy-115 固定 UA 代理播放，不同播放器复用同一份进程内直链缓存，仅发 1 次上游取链。
+	if calls != 1 || proxyHits != 6 {
+		t.Fatalf("请求次数异常：calls=%d (want 1), proxyHits=%d (want 6)", calls, proxyHits)
 	}
 }
 
@@ -434,7 +455,7 @@ func TestGetBaiduPanURLTruncatesCacheAndTicketTTLBeforeTokenExpiry(t *testing.T)
 				t.Fatalf("缺少代理 ticket：%q", rec.Header().Get("Location"))
 			}
 
-			cacheKey := baiduURLCacheKey("123", tc.ua)
+			cacheKey := fmt.Sprintf("baidupanurl:123, ua=%s", tc.ua)
 			cacheTTL, err := db.Cache.TTL(cacheKey)
 			if err != nil {
 				t.Fatalf("读取 db.Cache TTL 失败：%v", err)
@@ -443,13 +464,11 @@ func TestGetBaiduPanURLTruncatesCacheAndTicketTTLBeforeTokenExpiry(t *testing.T)
 				t.Fatalf("db.Cache TTL = %ds，期望在 [%d, %d] 秒内", cacheTTL, tc.minTTLSeconds, tc.maxTTLSeconds)
 			}
 
-			proxyTicketMu.Lock()
-			entry, ok := proxyTickets[ticket]
-			proxyTicketMu.Unlock()
+			entry, ok := playback.DefaultProxyTickets.Resolve(ticket)
 			if !ok {
 				t.Fatal("未找到已签发的代理票据")
 			}
-			ticketRemaining := time.Until(entry.expiresAt)
+			ticketRemaining := time.Until(entry.ExpiresAt)
 			if ticketRemaining < tc.minTicketRange || ticketRemaining > tc.maxTicketRange {
 				t.Fatalf("ticket TTL = %v，期望在 [%v, %v] 内", ticketRemaining, tc.minTicketRange, tc.maxTicketRange)
 			}

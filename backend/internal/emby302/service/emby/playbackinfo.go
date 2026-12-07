@@ -18,6 +18,9 @@ import (
 	"qmediasync/internal/emby302/util/logs"
 	"qmediasync/internal/emby302/util/urls"
 	"qmediasync/internal/emby302/web/cache"
+	"qmediasync/internal/helpers"
+	"qmediasync/internal/models"
+	"qmediasync/internal/playback"
 
 	"github.com/gin-gonic/gin"
 )
@@ -143,20 +146,23 @@ func (upstream *Session) rewritePlaybackInfo(ctx context.Context, itemInfo ItemI
 			itemInfo.Id, sourceID, itemInfo.ApiKeyName, itemInfo.ApiKey,
 		)
 		if strings.Contains(path, "baidupan/url") {
-			logs.Success("发现百度网盘链接, 正在获取直链: %s", path)
-			location, lerr := https.GetLocation(ctx, upstream.Client, path)
-			if lerr != nil {
-				logs.Error("请求 302 跳转链接失败: %v", lerr)
-				return lerr
-			}
-			logs.Success("百度网盘直链地址: %s", location)
-			if !strings.Contains(location, "proxy-115") {
-				// 设置中要求使用本地代理播放, 返回默认值
-				newUrl = location
+			if upstream.isInternalQMSBaiduPanURL(path) {
+				logs.Warn("检测到本机 QMediaSync 百度网盘链接，需通过本地代理播放，跳过 HTTP 回环并保持回源流地址")
 			} else {
-				logs.Warn("直链地址包含 proxy-115, 无法返回直链, 将回源处理")
+				logs.Success("发现百度网盘链接, 正在获取直链: %s", redactBaiduLocationForLog(path))
+				location, lerr := https.GetLocation(ctx, upstream.Client, path)
+				if lerr != nil {
+					logs.Error("请求 302 跳转链接失败: %v", helpers.URLRequestErrorForLog(lerr))
+					return lerr
+				}
+				logs.Success("百度网盘直链地址: %s", redactBaiduLocationForLog(location))
+				if !strings.Contains(location, "proxy-115") {
+					// 设置中要求使用本地代理播放, 返回默认值
+					newUrl = location
+				} else {
+					logs.Warn("直链地址包含 proxy-115, 无法返回直链, 将回源处理")
+				}
 			}
-
 		}
 		source.Put("DirectStreamUrl", jsons.FromValue(newUrl))
 		source.Put("SupportsTranscoding", jsons.FromValue(false))
@@ -197,6 +203,34 @@ func (upstream *Session) rewritePlaybackInfo(ctx context.Context, itemInfo ItemI
 	}
 
 	return proxyOrigin
+}
+
+func (upstream *Session) isInternalQMSBaiduPanURL(rawURL string) bool {
+	origin, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || origin.Host == "" || (origin.Scheme != "http" && origin.Scheme != "https") {
+		return false
+	}
+	prefixes, isLocal := upstream.matchInternalQMSOrigin(origin)
+	if !isLocal {
+		return false
+	}
+	req, ok := playback.ParseInternalDirectLinkURLWithPrefixes(rawURL, prefixes)
+	return ok && req.SourceType == models.SourceTypeBaiduPan
+}
+
+func redactBaiduLocationForLog(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return helpers.SafeLogText(trimmed)
+	}
+	parsed.User = nil
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return helpers.RedactSensitiveLog(parsed.String())
 }
 
 // handleSpecialPlayback 判断 PlaybackInfo 是否属于特殊类型, 是则直接代理回源服务

@@ -1,14 +1,10 @@
 package syncstrm
 
 func strmPathQueryValue(mode int, file *SyncFileCache) string {
-	switch mode {
-	case 1:
-		return file.GetFullRemotePath()
-	case 2:
-		return file.FileName
-	default:
+	if file == nil {
 		return ""
 	}
+	return StrmQueryPathValue(mode, file.GetFullRemotePath(), file.FileName)
 }
 
 func expectedStrmPathForSyncFile(mode int, file *SyncFileCache) string {

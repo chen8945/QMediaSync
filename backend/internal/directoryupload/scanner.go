@@ -13,6 +13,8 @@ import (
 
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+
+	"gorm.io/gorm"
 )
 
 // RuleRuntimeMode 是目录监控规则运行模式。
@@ -52,8 +54,12 @@ type RuleRuntime struct {
 	lastScanError      string
 	lastRuntimeError   string
 
+	rule            *models.DirectoryUploadRule
+	ctx             context.Context
 	cancel          context.CancelFunc
 	watcher         RuleWatcher
+	scheduler       *StabilityScheduler
+	pollingSlot     uint64
 	done            chan struct{}
 	once            sync.Once
 	pollingMu       sync.Mutex
@@ -71,6 +77,9 @@ func (runtime *RuleRuntime) Stop() {
 		}
 		if runtime.watcher != nil {
 			_ = runtime.watcher.Close()
+		}
+		if runtime.scheduler != nil {
+			runtime.scheduler.Unregister(runtime.RuleID)
 		}
 		if runtime.done != nil {
 			<-runtime.done
@@ -114,23 +123,107 @@ func (service *Service) Start(ctx context.Context) error {
 	return service.startRules(ctx, rules)
 }
 
+func (service *Service) isStopped() bool {
+	if service == nil {
+		return true
+	}
+	service.mutex.Lock()
+	defer service.mutex.Unlock()
+	return service.stopped
+}
+
+func (service *Service) beginStop() {
+	if service == nil {
+		return
+	}
+	service.mutex.Lock()
+	service.stopped = true
+	stopCancel := service.stopCancel
+	service.stopCancel = nil
+	cleanupCancel := service.cleanupCancel
+	service.cleanupCancel = nil
+	service.mutex.Unlock()
+	if stopCancel != nil {
+		stopCancel()
+	}
+	if cleanupCancel != nil {
+		cleanupCancel()
+	}
+}
+
+func (service *Service) activeRunContext() (context.Context, bool) {
+	service.mutex.Lock()
+	defer service.mutex.Unlock()
+	if service.stopped {
+		return nil, false
+	}
+	if service.runContext == nil {
+		runCtx, stopCancel := context.WithCancel(context.Background())
+		service.runContext = runCtx
+		service.stopCancel = stopCancel
+	}
+	return service.runContext, true
+}
+
 func (service *Service) startRules(ctx context.Context, rules []directoryUploadRuleConfig) error {
-	service.runContext = ctx
-	service.startProcessedCleanup(ctx)
-	return service.addRules(ctx, rules)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	service.reloadMu.Lock()
+	defer service.reloadMu.Unlock()
+
+	service.mutex.Lock()
+	if service.stopped {
+		service.mutex.Unlock()
+		return context.Canceled
+	}
+	oldCancel := service.stopCancel
+	runCtx, stopCancel := context.WithCancel(ctx)
+	service.runContext = runCtx
+	service.stopCancel = stopCancel
+	service.mutex.Unlock()
+	if oldCancel != nil {
+		oldCancel()
+	}
+
+	service.startProcessedCleanup(runCtx)
+	return service.addRules(runCtx, rules)
 }
 
 func (service *Service) addRules(ctx context.Context, rules []directoryUploadRuleConfig) error {
 	var startErr error
 	for _, config := range rules {
-		rule := &config.rule
-		runtime, err := service.StartRule(ctx, rule)
+		if service.isStopped() {
+			return context.Canceled
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		ruleCopy := config.rule
+		runtime, err := service.StartRule(ctx, &ruleCopy)
 		if err != nil {
-			helpers.AppLogger.Warnf("[目录上传] 启动规则 %d 失败：%v", rule.ID, err)
-			startErr = errors.Join(startErr, fmt.Errorf("启动目录监控规则 %d 失败：%w", rule.ID, err))
+			helpers.AppLogger.Warnf("[目录上传] 启动规则 %d 失败：%v", ruleCopy.ID, err)
+			startErr = errors.Join(startErr, fmt.Errorf("启动目录监控规则 %d 失败：%w", ruleCopy.ID, err))
 			continue
 		}
+		if service.isStopped() || (ctx != nil && ctx.Err() != nil) {
+			runtime.Stop()
+			service.deleteRuleMatcher(ruleCopy.ID)
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return context.Canceled
+		}
 		service.mutex.Lock()
+		if service.stopped || (ctx != nil && ctx.Err() != nil) {
+			service.mutex.Unlock()
+			runtime.Stop()
+			service.deleteRuleMatcher(ruleCopy.ID)
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return context.Canceled
+		}
 		service.runtimes = append(service.runtimes, runtime)
 		service.loadedRules = append(service.loadedRules, config.snapshot())
 		service.mutex.Unlock()
@@ -138,28 +231,412 @@ func (service *Service) addRules(ctx context.Context, rules []directoryUploadRul
 	return startErr
 }
 
+// Reload 按规则粒度增量重载当前服务中的全部目录监控规则，不中断未变更且健康的规则。
+func (service *Service) Reload() error {
+	if service == nil {
+		return errors.New("目录上传服务为空")
+	}
+	if service.isStopped() {
+		return context.Canceled
+	}
+	rules, err := loadDirectoryUploadRules()
+	if err != nil {
+		return err
+	}
+	return service.diffReload(rules)
+}
+
+// ReloadRule 仅按规则 ID 增量重载单条目录监控规则，不影响其他运行中的规则。
+func (service *Service) ReloadRule(ruleID uint) error {
+	if service == nil {
+		return errors.New("目录上传服务为空")
+	}
+	if ruleID == 0 {
+		return errors.New("目录监控规则 ID 无效")
+	}
+	service.reloadMu.Lock()
+	defer service.reloadMu.Unlock()
+
+	runCtx, ok := service.activeRunContext()
+	if !ok {
+		return context.Canceled
+	}
+	if err := runCtx.Err(); err != nil {
+		return err
+	}
+
+	runtimeRule, err := models.GetDirectoryUploadRuntimeRuleByID(ruleID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			service.removeRuleRuntimeLocked(ruleID, true)
+			return nil
+		}
+		return err
+	}
+	if service.isStopped() {
+		return context.Canceled
+	}
+	if !runtimeRule.Enabled {
+		service.removeRuleRuntimeLocked(ruleID, true)
+		return nil
+	}
+
+	desired, err := buildDirectoryUploadRuleConfig(runtimeRule, loadGlobalStrmDefaults())
+	if err != nil {
+		return err
+	}
+	desiredSnapshot := desired.snapshot()
+
+	existingRuntime, existingConfig, exists := service.findRuleEntry(ruleID)
+	if exists && existingRuntime != nil &&
+		reflect.DeepEqual(desiredSnapshot, existingConfig) &&
+		existingRuntime.status().LastError == "" {
+		return nil
+	}
+
+	clearPending := !exists || existingConfig.rule.MonitorPath != desiredSnapshot.rule.MonitorPath
+	if exists || existingRuntime != nil {
+		service.removeRuleRuntimeLocked(ruleID, clearPending)
+	}
+	if service.isStopped() {
+		return context.Canceled
+	}
+	if err := runCtx.Err(); err != nil {
+		return err
+	}
+
+	ruleCopy := desired.rule
+	runtime, startErr := service.StartRule(runCtx, &ruleCopy)
+	if startErr != nil {
+		helpers.AppLogger.Warnf("[目录上传] 重载启动规则 %d 失败：%v", ruleCopy.ID, startErr)
+		return fmt.Errorf("启动目录监控规则 %d 失败：%w", ruleCopy.ID, startErr)
+	}
+	service.mutex.Lock()
+	if service.stopped || runCtx.Err() != nil {
+		service.mutex.Unlock()
+		runtime.Stop()
+		service.deleteRuleMatcher(ruleCopy.ID)
+		if err := runCtx.Err(); err != nil {
+			return err
+		}
+		return context.Canceled
+	}
+	service.runtimes = append(service.runtimes, runtime)
+	service.loadedRules = append(service.loadedRules, desiredSnapshot)
+	service.mutex.Unlock()
+	return nil
+}
+
+func (service *Service) diffReload(rules []directoryUploadRuleConfig) error {
+	if service == nil {
+		return errors.New("目录上传服务为空")
+	}
+	service.reloadMu.Lock()
+	defer service.reloadMu.Unlock()
+
+	runCtx, ok := service.activeRunContext()
+	if !ok {
+		return context.Canceled
+	}
+	if err := runCtx.Err(); err != nil {
+		return err
+	}
+
+	service.mutex.Lock()
+	currentRuntimes := append([]*RuleRuntime(nil), service.runtimes...)
+	currentLoaded := append([]directoryUploadRuleConfig(nil), service.loadedRules...)
+	service.mutex.Unlock()
+
+	loadedByID := make(map[uint]directoryUploadRuleConfig, len(currentLoaded))
+	for _, loaded := range currentLoaded {
+		loadedByID[loaded.rule.ID] = loaded
+	}
+	runtimeByID := make(map[uint]*RuleRuntime, len(currentRuntimes))
+	for _, rt := range currentRuntimes {
+		if rt != nil {
+			runtimeByID[rt.RuleID] = rt
+		}
+	}
+
+	desiredByID := make(map[uint]directoryUploadRuleConfig, len(rules))
+	for _, cfg := range rules {
+		desiredByID[cfg.rule.ID] = cfg.snapshot()
+	}
+
+	// 1. 移除已删除或已禁用的规则（不触碰其他规则）。
+	for ruleID := range runtimeByID {
+		if _, ok := desiredByID[ruleID]; !ok {
+			service.removeRuleRuntimeLocked(ruleID, true)
+		}
+	}
+	for ruleID := range loadedByID {
+		if _, ok := desiredByID[ruleID]; !ok {
+			service.removeRuleRuntimeLocked(ruleID, true)
+		}
+	}
+
+	// 2. 逐条比对：未变更且健康的保留原运行时；变更或异常的重启动该条；新增的直接启动。
+	var reloadErr error
+	for _, cfg := range rules {
+		if service.isStopped() {
+			return context.Canceled
+		}
+		if err := runCtx.Err(); err != nil {
+			return err
+		}
+		ruleID := cfg.rule.ID
+		desiredSnap := desiredByID[ruleID]
+		existingRT := runtimeByID[ruleID]
+		existingCfg, hasLoaded := loadedByID[ruleID]
+
+		if hasLoaded && existingRT != nil &&
+			reflect.DeepEqual(desiredSnap, existingCfg) &&
+			existingRT.status().LastError == "" {
+			continue
+		}
+
+		if existingRT != nil || hasLoaded {
+			clearPending := !hasLoaded || existingCfg.rule.MonitorPath != desiredSnap.rule.MonitorPath
+			service.removeRuleRuntimeLocked(ruleID, clearPending)
+		}
+		if service.isStopped() {
+			return context.Canceled
+		}
+		if err := runCtx.Err(); err != nil {
+			return err
+		}
+
+		ruleCopy := cfg.rule
+		runtime, err := service.StartRule(runCtx, &ruleCopy)
+		if err != nil {
+			helpers.AppLogger.Warnf("[目录上传] 启动规则 %d 失败：%v", ruleCopy.ID, err)
+			reloadErr = errors.Join(reloadErr, fmt.Errorf("启动目录监控规则 %d 失败：%w", ruleCopy.ID, err))
+			continue
+		}
+		service.mutex.Lock()
+		if service.stopped || runCtx.Err() != nil {
+			service.mutex.Unlock()
+			runtime.Stop()
+			service.deleteRuleMatcher(ruleCopy.ID)
+			if err := runCtx.Err(); err != nil {
+				return err
+			}
+			return context.Canceled
+		}
+		service.runtimes = append(service.runtimes, runtime)
+		service.loadedRules = append(service.loadedRules, desiredSnap)
+		service.mutex.Unlock()
+	}
+	return reloadErr
+}
+
+// OnGlobalExtensionsChanged 在全局 STRM 扩展名变更后即时刷新所有继承全局扩展名的活动规则，无需重启服务或监听器。
+func (service *Service) OnGlobalExtensionsChanged() error {
+	if service == nil {
+		return nil
+	}
+	service.reloadMu.Lock()
+	defer service.reloadMu.Unlock()
+
+	type activeTarget struct {
+		ruleID       uint
+		rule         models.DirectoryUploadRule
+		runtime      *RuleRuntime
+		previousExts []string
+	}
+
+	service.mutex.Lock()
+	if service.stopped || (service.runContext != nil && service.runContext.Err() != nil) {
+		service.mutex.Unlock()
+		return nil
+	}
+	loadedByID := make(map[uint]directoryUploadRuleConfig, len(service.loadedRules))
+	for _, cfg := range service.loadedRules {
+		loadedByID[cfg.rule.ID] = cfg
+	}
+	targets := make([]activeTarget, 0, len(service.runtimes))
+	for _, rt := range service.runtimes {
+		if rt == nil {
+			continue
+		}
+		var ruleCopy models.DirectoryUploadRule
+		var prevExts []string
+		if cfg, ok := loadedByID[rt.RuleID]; ok {
+			ruleCopy = cfg.rule
+			prevExts = slices.Clone(cfg.extensions)
+		} else if rt.rule != nil {
+			ruleCopy = *rt.rule
+			if existingMatcher := service.ruleMatchers[rt.RuleID]; existingMatcher != nil {
+				prevExts = slices.Clone(existingMatcher.sortedExts)
+			}
+		} else {
+			continue
+		}
+		targets = append(targets, activeTarget{
+			ruleID:       rt.RuleID,
+			rule:         ruleCopy,
+			runtime:      rt,
+			previousExts: prevExts,
+		})
+	}
+	service.mutex.Unlock()
+
+	for _, target := range targets {
+		if service.isStopped() {
+			return nil
+		}
+		syncPath, _, err := resolveRuleSyncPath(&target.rule)
+		if err != nil {
+			helpers.AppLogger.Warnf("[目录上传] 全局扩展名刷新跳过规则 %d：%v", target.ruleID, err)
+			continue
+		}
+		if service.isStopped() {
+			return nil
+		}
+		matcher := service.setRuleMatcher(&target.rule, syncPath)
+		service.mutex.Lock()
+		stopped := service.stopped
+		if !stopped {
+			for i := range service.loadedRules {
+				if service.loadedRules[i].rule.ID == target.ruleID {
+					service.loadedRules[i].extensions = slices.Clone(matcher.sortedExts)
+					break
+				}
+			}
+		}
+		service.mutex.Unlock()
+		if stopped {
+			return nil
+		}
+
+		if slices.Equal(target.previousExts, matcher.sortedExts) {
+			continue
+		}
+		helpers.AppLogger.Infof(
+			"[目录上传] 规则 %d 全局扩展名热刷新生效：extensions=%v",
+			target.ruleID,
+			matcher.sortedExts,
+		)
+		if target.runtime != nil && target.runtime.ctx != nil && target.runtime.ctx.Err() == nil && !service.isStopped() {
+			ruleCopy := target.rule
+			if target.runtime.Mode == RuleRuntimeModePolling {
+				service.enqueuePollingSnapshotScan(target.runtime.ctx, target.runtime, &ruleCopy, ruleCopy.MonitorPath, pollingSnapshotDiff)
+			} else {
+				service.enqueueRuntimeScan(target.runtime.ctx, target.runtime, &ruleCopy, ruleCopy.MonitorPath)
+			}
+		}
+	}
+	return nil
+}
+
+// TriggerRuleScan 按规则 ID 触发一次目录扫描（支持绑定与未绑定规则）。
+func (service *Service) TriggerRuleScan(ctx context.Context, ruleID uint) (int, error) {
+	if service == nil {
+		service = NewService(ServiceOptions{})
+	}
+	if ruleID == 0 {
+		return 0, errors.New("目录监控规则 ID 无效")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rule, err := models.GetDirectoryUploadRuleByID(ruleID)
+	if err != nil {
+		return 0, err
+	}
+	return service.ScanRule(ctx, rule)
+}
+
+func (service *Service) findRuleEntry(ruleID uint) (*RuleRuntime, directoryUploadRuleConfig, bool) {
+	service.mutex.Lock()
+	defer service.mutex.Unlock()
+	var runtime *RuleRuntime
+	for _, rt := range service.runtimes {
+		if rt != nil && rt.RuleID == ruleID {
+			runtime = rt
+			break
+		}
+	}
+	for _, loaded := range service.loadedRules {
+		if loaded.rule.ID == ruleID {
+			return runtime, loaded, true
+		}
+	}
+	return runtime, directoryUploadRuleConfig{}, false
+}
+
+func (service *Service) removeRuleRuntimeLocked(ruleID uint, clearPending bool) {
+	var removed []*RuleRuntime
+	service.mutex.Lock()
+	keptRuntimes := service.runtimes[:0]
+	for _, rt := range service.runtimes {
+		if rt != nil && rt.RuleID == ruleID {
+			removed = append(removed, rt)
+			continue
+		}
+		keptRuntimes = append(keptRuntimes, rt)
+	}
+	service.runtimes = keptRuntimes
+
+	keptLoaded := service.loadedRules[:0]
+	for _, loaded := range service.loadedRules {
+		if loaded.rule.ID == ruleID {
+			continue
+		}
+		keptLoaded = append(keptLoaded, loaded)
+	}
+	service.loadedRules = keptLoaded
+	delete(service.ruleMatchers, ruleID)
+	service.mutex.Unlock()
+
+	for _, rt := range removed {
+		rt.Stop()
+	}
+	if clearPending && service.queue != nil {
+		service.queue.ClearRule(ruleID)
+	}
+}
+
 // Stop 停止目录上传服务运行的所有规则。
 func (service *Service) Stop() {
 	if service == nil {
 		return
 	}
+	// 先立即取消内部运行上下文并置停止标志，打断正在推进的 StartRule/ReloadRule/OnGlobalExtensionsChanged，
+	// 再获取 reloadMu 串行等待在途重载彻底退出后统一回收全部运行时与共享资源。
+	service.beginStop()
+
+	service.reloadMu.Lock()
 	service.mutex.Lock()
+	service.stopped = true
 	runtimes := append([]*RuleRuntime(nil), service.runtimes...)
 	service.runtimes = nil
-	cleanupCancel := service.cleanupCancel
+	service.loadedRules = nil
+	clear(service.ruleMatchers)
+	extraCleanupCancel := service.cleanupCancel
 	cleanupDone := service.cleanupDone
 	scanExecutor := service.scanExecutor
+	scheduler := service.scheduler
+	mux := service.mux
 	service.cleanupCancel = nil
 	service.cleanupDone = nil
 	service.mutex.Unlock()
-	if cleanupCancel != nil {
-		cleanupCancel()
+	service.reloadMu.Unlock()
+
+	if extraCleanupCancel != nil {
+		extraCleanupCancel()
 	}
 	if cleanupDone != nil {
 		<-cleanupDone
 	}
 	for _, runtime := range runtimes {
 		runtime.Stop()
+	}
+	if scheduler != nil {
+		scheduler.Stop()
+	}
+	if mux != nil {
+		_ = mux.Close()
 	}
 	if scanExecutor != nil {
 		scanExecutor.Wait()
@@ -174,60 +651,91 @@ func (service *Service) StartRule(ctx context.Context, rule *models.DirectoryUpl
 	if rule == nil {
 		return nil, errors.New("目录监控规则为空")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if service.isStopped() {
+		return nil, context.Canceled
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ruleCopy := *rule
 	ruleCtx, cancel := context.WithCancel(ctx)
 	runtime := &RuleRuntime{
-		RuleID: rule.ID,
+		RuleID: ruleCopy.ID,
+		rule:   &ruleCopy,
+		ctx:    ruleCtx,
 		cancel: cancel,
 		done:   make(chan struct{}),
 	}
 
-	if rule.StartupScanEnabled {
-		if _, _, _, err := service.validateScanRoot(ruleCtx, rule, rule.MonitorPath); err != nil {
+	if syncPath, _, err := resolveRuleSyncPath(&ruleCopy); err == nil {
+		service.setRuleMatcher(&ruleCopy, syncPath)
+	}
+
+	if ruleCopy.StartupScanEnabled {
+		if _, _, _, err := service.validateScanRoot(ruleCtx, &ruleCopy, ruleCopy.MonitorPath); err != nil {
 			cancel()
+			service.deleteRuleMatcher(ruleCopy.ID)
 			return nil, fmt.Errorf("启动补偿扫描失败：%w", err)
 		}
 	}
 
-	watcher, mode, fallbackReason, err := service.startRuleWatcher(ruleCtx, rule, runtime)
+	watcher, mode, fallbackReason, err := service.startRuleWatcher(ruleCtx, &ruleCopy, runtime)
 	if err != nil {
 		cancel()
+		service.deleteRuleMatcher(ruleCopy.ID)
 		return nil, err
 	}
 	runtime.watcher = watcher
-	runtime.setRuntimeMode(configuredWatchMode(rule), mode, fallbackReason)
+	runtime.setRuntimeMode(configuredWatchMode(&ruleCopy), mode, fallbackReason)
 	if runtime.Mode == RuleRuntimeModePolling {
-		if rule.StartupScanEnabled {
-			service.enqueuePollingSnapshotScan(ruleCtx, runtime, rule, rule.MonitorPath, pollingSnapshotTrackAll)
+		runtime.pollingSlot = service.pollingSlotSeq.Add(1) - 1
+		if ruleCopy.StartupScanEnabled {
+			service.enqueuePollingSnapshotScan(ruleCtx, runtime, &ruleCopy, ruleCopy.MonitorPath, pollingSnapshotTrackAll)
 		} else {
 			startedAt := service.now()
-			result, err := service.scanRootWithSnapshot(ruleCtx, rule, rule.MonitorPath)
+			result, err := service.scanRootWithSnapshot(ruleCtx, &ruleCopy, ruleCopy.MonitorPath)
 			runtime.recordScan(service.now(), startedAt, result.Accepted, result.Accepted, err)
 			if err != nil && (ruleCtx.Err() != nil || errors.Is(err, context.Canceled)) {
 				cancel()
+				service.deleteRuleMatcher(ruleCopy.ID)
 				return nil, fmt.Errorf("建立 polling baseline 失败：%w", err)
 			}
 			runtime.replaceSnapshot(result.Snapshot)
 			if err != nil {
-				helpers.AppLogger.Warnf("[目录上传] 规则 %d polling baseline 建立失败，后续 polling 将重试：%v", rule.ID, err)
+				helpers.AppLogger.Warnf("[目录上传] 规则 %d polling baseline 建立失败，后续 polling 将重试：%v", ruleCopy.ID, err)
 			}
 		}
-	} else if rule.StartupScanEnabled {
-		service.enqueueRuntimeScan(ruleCtx, runtime, rule, rule.MonitorPath)
+	} else if ruleCopy.StartupScanEnabled {
+		service.enqueueRuntimeScan(ruleCtx, runtime, &ruleCopy, ruleCopy.MonitorPath)
 	}
 
-	var wg sync.WaitGroup
-	if runtime.Mode == RuleRuntimeModePolling {
-		wg.Go(func() {
-			service.runPollingLoop(ruleCtx, runtime, rule)
-		})
+	if service.isStopped() || ruleCtx.Err() != nil {
+		cancel()
+		if watcher != nil {
+			_ = watcher.Close()
+		}
+		service.deleteRuleMatcher(ruleCopy.ID)
+		if err := ruleCtx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, context.Canceled
 	}
-	wg.Go(func() {
-		service.runStabilityLoop(ruleCtx, rule)
-	})
-	go func() {
-		wg.Wait()
+
+	scheduler := service.ensureStabilityScheduler()
+	runtime.scheduler = scheduler
+	scheduler.Register(ruleCtx, &ruleCopy, service.stabilityInterval(&ruleCopy))
+
+	if runtime.Mode == RuleRuntimeModePolling {
+		go func() {
+			defer close(runtime.done)
+			service.runPollingLoop(ruleCtx, runtime, &ruleCopy)
+		}()
+	} else {
 		close(runtime.done)
-	}()
+	}
 	return runtime, nil
 }
 
@@ -316,8 +824,41 @@ func (service *Service) startFSNotifyRuleWatcher(
 	return watcher, nil
 }
 
+func pollingStaggerDelay(slot uint64, interval time.Duration) time.Duration {
+	if slot == 0 || interval <= 0 {
+		return 0
+	}
+	// 使用二进制 van der Corput 低差异序列将多条规则的轮询相位均匀打散在 [0, interval) 内。
+	var reversed float64
+	factor := 0.5
+	for n := slot; n > 0; n >>= 1 {
+		if n&1 == 1 {
+			reversed += factor
+		}
+		factor *= 0.5
+	}
+	delay := time.Duration(float64(interval) * reversed)
+	if delay >= interval {
+		delay = interval - time.Nanosecond
+	}
+	if delay < 0 {
+		return 0
+	}
+	return delay
+}
+
 func (service *Service) runPollingLoop(ctx context.Context, runtime *RuleRuntime, rule *models.DirectoryUploadRule) {
 	interval := service.pollingInterval(rule)
+	if delay := pollingStaggerDelay(runtime.pollingSlot, interval); delay > 0 {
+		staggerTimer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			staggerTimer.Stop()
+			return
+		case <-staggerTimer.C:
+			service.enqueuePollingSnapshotScan(ctx, runtime, rule, rule.MonitorPath, pollingSnapshotDiff)
+		}
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -326,20 +867,6 @@ func (service *Service) runPollingLoop(ctx context.Context, runtime *RuleRuntime
 			return
 		case <-ticker.C:
 			service.enqueuePollingSnapshotScan(ctx, runtime, rule, rule.MonitorPath, pollingSnapshotDiff)
-		}
-	}
-}
-
-func (service *Service) runStabilityLoop(ctx context.Context, rule *models.DirectoryUploadRule) {
-	interval := service.stabilityInterval(rule)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			service.processStableFiles(ctx, rule)
 		}
 	}
 }
@@ -368,12 +895,15 @@ func shouldRequeueStableFile(err error) bool {
 }
 
 func (service *Service) startProcessedCleanup(ctx context.Context) {
+	if service.isStopped() || (ctx != nil && ctx.Err() != nil) {
+		return
+	}
 	service.cleanupProcessedOnce()
 
 	cleanupCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	service.mutex.Lock()
-	if service.cleanupCancel != nil {
+	if service.stopped || service.cleanupCancel != nil {
 		service.mutex.Unlock()
 		cancel()
 		return
@@ -479,7 +1009,10 @@ func StopDirectoryUploadService() {
 	if cancel != nil {
 		cancel()
 	}
-	// 补启可能还在登记运行实例，先等它响应取消，再统一收尾。
+	if service != nil {
+		service.beginStop()
+	}
+	// 补启或增量重载可能还在推进，先等它响应取消，再统一收尾。
 	if done != nil {
 		<-done
 	}
@@ -498,6 +1031,47 @@ func ReloadDirectoryUploadService() {
 // ReloadDirectoryUploadServiceWithError 重载目录监控上传服务并返回启动错误。
 func ReloadDirectoryUploadServiceWithError() error {
 	return reloadDirectoryUploadService(false)
+}
+
+// ReloadRule 按规则 ID 增量重载全局目录监控服务中的单条规则。
+func ReloadRule(ruleID uint) error {
+	if ruleID == 0 {
+		return errors.New("目录监控规则 ID 无效")
+	}
+	globalService.Lock()
+	service := globalService.service
+	globalService.Unlock()
+	if service == nil {
+		return nil
+	}
+	return service.ReloadRule(ruleID)
+}
+
+// ReloadDirectoryUploadRule 是 ReloadRule 的兼容别名。
+func ReloadDirectoryUploadRule(ruleID uint) error {
+	return ReloadRule(ruleID)
+}
+
+// NotifyGlobalExtensionsChanged 在全局 STRM 扩展名更新后即时刷新所有继承全局设置的运行中规则。
+func NotifyGlobalExtensionsChanged() error {
+	globalService.Lock()
+	service := globalService.service
+	globalService.Unlock()
+	if service == nil {
+		return nil
+	}
+	return service.OnGlobalExtensionsChanged()
+}
+
+// TriggerRuleScan 使用运行中的目录上传服务按规则 ID 执行一次扫描。
+func TriggerRuleScan(ctx context.Context, ruleID uint) (int, error) {
+	globalService.Lock()
+	service := globalService.service
+	globalService.Unlock()
+	if service == nil {
+		service = NewService(ServiceOptions{})
+	}
+	return service.TriggerRuleScan(ctx, ruleID)
 }
 
 func reloadDirectoryUploadService(initialize bool) error {
@@ -535,34 +1109,27 @@ func reloadDirectoryUploadService(initialize bool) error {
 			return err
 		}
 		if old != nil {
-			if missing, reusable := old.missingRules(rules); reusable {
-				if len(missing) == 0 {
-					return nil
-				}
-				startErr := old.addRules(old.runContext, missing)
-				globalService.Lock()
-				current := revision == globalService.revision && globalService.service == old
-				globalService.Unlock()
-				if !current {
-					return fmt.Errorf("目录监控重载已停止")
-				}
-				return startErr
+			globalService.Lock()
+			stillCurrent := revision == globalService.revision && globalService.service == old
+			globalService.Unlock()
+			if !stillCurrent {
+				return fmt.Errorf("目录监控重载已停止")
 			}
+			startErr := old.diffReload(rules)
+			globalService.Lock()
+			current := revision == globalService.revision && globalService.service == old
+			globalService.Unlock()
+			if !current {
+				return fmt.Errorf("目录监控重载已停止")
+			}
+			return startErr
 		}
 		globalService.Lock()
-		if revision != globalService.revision || globalService.service != old {
+		if revision != globalService.revision || globalService.service != nil {
 			globalService.Unlock()
 			return fmt.Errorf("目录监控重载已停止")
 		}
-		cancel := globalService.cancel
-		globalService.service, globalService.cancel = nil, nil
 		globalService.Unlock()
-		if cancel != nil {
-			cancel()
-		}
-		if old != nil {
-			old.Stop()
-		}
 		service, cancel, startErr := startDirectoryUploadService(rules)
 		globalService.Lock()
 		current := revision == globalService.revision && globalService.service == nil
@@ -597,61 +1164,58 @@ func loadDirectoryUploadRules() ([]directoryUploadRuleConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	defaults, _ := models.SettingsGlobal.StrmSnapshot()
+	defaults := loadGlobalStrmDefaults()
 	configs := make([]directoryUploadRuleConfig, 0, len(rules))
 	for _, rule := range rules {
-		setting := (models.SettingStrm{VideoExt: rule.VideoExt, MetaExt: rule.MetaExt}).DecodeArr(false)
-		if setting == nil {
-			return nil, fmt.Errorf("读取目录监控规则 %d 的扩展名设置失败", rule.ID)
+		cfg, err := buildDirectoryUploadRuleConfig(rule, defaults)
+		if err != nil {
+			return nil, err
 		}
-		videoExt, metaExt := setting.VideoExtArr, setting.MetaExtArr
-		if len(videoExt) == 0 {
-			videoExt = defaults.VideoExtArr
-		}
-		if len(metaExt) == 0 {
-			metaExt = defaults.MetaExtArr
-		}
-		extensions := slices.Clone(videoExt)
-		if rule.UploadMetadata {
-			extensions = append(extensions, metaExt...)
-		}
-		slices.Sort(extensions)
-		configs = append(configs, directoryUploadRuleConfig{rule: rule.DirectoryUploadRule, extensions: slices.Compact(extensions)})
+		configs = append(configs, cfg)
 	}
 	return configs, nil
+}
+
+func buildDirectoryUploadRuleConfig(rule *models.DirectoryUploadRuntimeRule, defaults models.SettingStrm) (directoryUploadRuleConfig, error) {
+	if rule == nil {
+		return directoryUploadRuleConfig{}, errors.New("目录监控规则为空")
+	}
+	setting := (models.SettingStrm{VideoExt: rule.VideoExt, MetaExt: rule.MetaExt}).DecodeArr(false)
+	if setting == nil {
+		return directoryUploadRuleConfig{}, fmt.Errorf("读取目录监控规则 %d 的扩展名设置失败", rule.ID)
+	}
+	videoExt := normalizeExtensionList(setting.VideoExtArr)
+	metaExt := normalizeExtensionList(setting.MetaExtArr)
+	if len(videoExt) == 0 {
+		videoExt = normalizeExtensionList(defaults.VideoExtArr)
+	}
+	if len(metaExt) == 0 {
+		metaExt = normalizeExtensionList(defaults.MetaExtArr)
+	}
+	extensions := slices.Clone(videoExt)
+	if rule.UploadMetadata {
+		extensions = append(extensions, metaExt...)
+	}
+	slices.Sort(extensions)
+	return directoryUploadRuleConfig{
+		rule:       rule.DirectoryUploadRule,
+		extensions: slices.Compact(extensions),
+	}, nil
 }
 
 func (config directoryUploadRuleConfig) snapshot() directoryUploadRuleConfig {
 	config.rule.BaseModel = models.BaseModel{ID: config.rule.ID}
 	config.rule.IgnorePatterns = nil // 使用已保存的 IgnorePatternsStr 比较，不比较解析后的切片。
+	if config.rule.SyncPathId != nil {
+		v := *config.rule.SyncPathId
+		config.rule.SyncPathId = &v
+	}
+	if config.rule.MinVideoSizeMB != nil {
+		v := *config.rule.MinVideoSizeMB
+		config.rule.MinVideoSizeMB = &v
+	}
+	config.extensions = slices.Clone(config.extensions)
 	return config
-}
-
-// 仅已有规则均健康且配置未变时补启缺失项；其他变化仍走完整重载。
-func (service *Service) missingRules(rules []directoryUploadRuleConfig) ([]directoryUploadRuleConfig, bool) {
-	service.mutex.Lock()
-	defer service.mutex.Unlock()
-	if len(service.loadedRules) != len(service.runtimes) {
-		return nil, false
-	}
-	byID := make(map[uint]directoryUploadRuleConfig, len(rules))
-	for _, rule := range rules {
-		byID[rule.rule.ID] = rule
-	}
-	for i, loaded := range service.loadedRules {
-		rule, exists := byID[loaded.rule.ID]
-		if !exists || !reflect.DeepEqual(rule.snapshot(), loaded) || service.runtimes[i].status().LastError != "" {
-			return nil, false
-		}
-		delete(byID, loaded.rule.ID)
-	}
-	var missing []directoryUploadRuleConfig
-	for _, rule := range rules {
-		if _, exists := byID[rule.rule.ID]; exists {
-			missing = append(missing, rule)
-		}
-	}
-	return missing, true
 }
 
 // ScanRuleNow 使用运行中的目录上传服务执行一次补偿扫描。

@@ -5,12 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 
 	"gorm.io/gorm"
 
 	"qmediasync/internal/models"
 	syncconfig "qmediasync/internal/strm/config"
 )
+
+// DeleteSyncPathPayload 是 sync_delete 目录操作的可选载荷。
+// DirectoryUploadAction 支持 "detach"（默认，解绑转独立）与 "delete"（一并删除）。
+type DeleteSyncPathPayload struct {
+	ID                    uint   `json:"id,omitempty"`
+	DirectoryUploadAction string `json:"directory_upload_action,omitempty"`
+}
 
 func (service *Service) executeSyncSave(ctx context.Context, operation *models.DirectoryOperation) (Result, error) {
 	return service.executeSyncSaveWithMode(ctx, operation, false)
@@ -61,8 +69,19 @@ func (service *Service) executeSyncDelete(ctx context.Context, operation *models
 		}
 		return result, err
 	}
+	var payload DeleteSyncPathPayload
+	if raw := strings.TrimSpace(operation.Payload); raw != "" && raw != "null" {
+		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+			return Result{Message: "删除同步目录参数无效", ErrorCode: "INVALID_REQUEST"}, err
+		}
+	}
+	action, err := models.ParseDirectoryUploadDeleteAction(payload.DirectoryUploadAction)
+	if err != nil {
+		return Result{Message: err.Error(), ErrorCode: "INVALID_REQUEST"}, err
+	}
+
 	result := Result{Message: "同步目录已删除"}
-	if err := models.DeleteSyncPathWithCommit(ctx, operation.TargetID, func(tx *gorm.DB) error {
+	if err := models.DeleteSyncPathWithDirectoryUploadActionWithDB(ctx, service.database, operation.TargetID, action, func(tx *gorm.DB) error {
 		if err := operation.Checkpoint(tx, result); err != nil {
 			return err
 		}

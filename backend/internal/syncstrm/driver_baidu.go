@@ -3,7 +3,6 @@ package syncstrm
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
@@ -110,33 +109,7 @@ func (d *BaiduPanDriver) GetPathIdByPath(ctx context.Context, path string) (stri
 }
 
 func (d *BaiduPanDriver) MakeStrmContent(sf *SyncFileCache) string {
-	// 生成 URL
-	u, err := url.Parse(d.s.Config.StrmBaseUrl)
-	if err != nil {
-		return ""
-	}
-	ext := filepath.Ext(sf.FileName)
-	u.Path = fmt.Sprintf("/baidupan/url/video%s", ext)
-	params := url.Values{}
-	params.Add("pickcode", sf.PickCode)
-	params.Add("userid", d.s.Account.UserId)
-	if pathValue := strmPathQueryValue(d.s.Config.StrmUrlNeedPath, sf); pathValue != "" {
-		params.Add("path", pathValue)
-	}
-	u.RawQuery = encodeStrmQueryPathLast(params)
-	return u.String()
-}
-
-func (d *BaiduPanDriver) GetTotalFileCount(ctx context.Context) (int64, string, error) {
-	return 0, "", nil
-}
-
-func (d *BaiduPanDriver) GetDirsByPathId(ctx context.Context, pathId string) ([]pathQueueItem, error) {
-	return nil, nil
-}
-
-func (d *BaiduPanDriver) GetFilesByPathId(ctx context.Context, rootPathId string, offset, limit int) ([]v115open.File, error) {
-	return nil, nil
+	return NewStrmContentBuilder(models.SourceTypeBaiduPan, d.s.Config.StrmBaseUrl, d.s.Config.StrmUrlNeedPath, d.s.Account).BuildString(sf)
 }
 
 // 所有文件详情，含路径。百度 FileExists 按完整路径列举父目录并匹配文件名。

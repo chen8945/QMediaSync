@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"qmediasync/internal/baidupan"
@@ -13,7 +14,6 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/notificationmanager"
 	"qmediasync/internal/openlist"
-	"qmediasync/internal/playback"
 	v115auth "qmediasync/internal/v115/auth"
 	v115open "qmediasync/internal/v115/openapi"
 	"qmediasync/internal/validation"
@@ -158,10 +158,48 @@ func mapAccountIdentityError(err error, updateData map[string]any) error {
 	return err
 }
 
+type accountChangedHookHolder struct {
+	fn func(accountID uint)
+}
+
+type accountSourceChangedHookHolder struct {
+	fn func(sourceType SourceType, accountID uint)
+}
+
+var (
+	onAccountChangedHook       atomic.Pointer[accountChangedHookHolder]
+	onAccountSourceChangedHook atomic.Pointer[accountSourceChangedHookHolder]
+)
+
+// SetOnAccountChangedHook 注册账号凭据、身份变更或删除提交后的回调。
+// 用于解耦 models 对 playback 的反向依赖；传入 nil 可清除已注册回调。
+func SetOnAccountChangedHook(fn func(accountID uint)) {
+	if fn == nil {
+		onAccountChangedHook.Store(nil)
+		return
+	}
+	onAccountChangedHook.Store(&accountChangedHookHolder{fn: fn})
+}
+
+// SetOnAccountSourceChangedHook 注册携带账号来源类型的变更回调。
+// 传入 nil 可清除已注册回调。
+func SetOnAccountSourceChangedHook(fn func(sourceType SourceType, accountID uint)) {
+	if fn == nil {
+		onAccountSourceChangedHook.Store(nil)
+		return
+	}
+	onAccountSourceChangedHook.Store(&accountSourceChangedHookHolder{fn: fn})
+}
+
 func cancelAccountPreload(sourceType SourceType, accountID uint) {
-	if accountID != 0 {
-		// 本地账号可能已切换 UID，取消该账号全部旧身份且无需额外查询。
-		playback.DefaultPreloader.CancelAccount(playback.PreloadAccount{Provider: string(sourceType), AccountID: accountID})
+	if accountID == 0 {
+		return
+	}
+	if holder := onAccountChangedHook.Load(); holder != nil && holder.fn != nil {
+		holder.fn(accountID)
+	}
+	if holder := onAccountSourceChangedHook.Load(); holder != nil && holder.fn != nil {
+		holder.fn(sourceType, accountID)
 	}
 }
 

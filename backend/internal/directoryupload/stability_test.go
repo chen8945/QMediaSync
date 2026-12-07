@@ -1,9 +1,12 @@
 package directoryupload
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -201,4 +204,173 @@ func writeFileWithMtime(t *testing.T, path string, data []byte, mtime time.Time)
 	if err := os.Chtimes(path, mtime, mtime); err != nil {
 		t.Fatalf("设置测试文件 mtime 失败: %v", err)
 	}
+}
+
+func TestStabilitySchedulerUnregisterAndStopDoNotDeadlockOnPendingJobs(t *testing.T) {
+	for _, stopMode := range []string{"unregister_last_rule", "stop_scheduler"} {
+		t.Run(stopMode, func(t *testing.T) {
+			workerEntered := make(chan struct{})
+			releaseWorker := make(chan struct{})
+			var blockOnce atomic.Bool
+
+			scheduler := NewStabilityScheduler(StabilitySchedulerOptions{
+				WorkerCount: 1,
+				Process: func(ctx context.Context, rule *models.DirectoryUploadRule) {
+					if rule != nil && rule.ID == 2 && blockOnce.CompareAndSwap(false, true) {
+						close(workerEntered)
+						select {
+						case <-releaseWorker:
+						case <-ctx.Done():
+						}
+					}
+				},
+			})
+			t.Cleanup(func() {
+				select {
+				case <-releaseWorker:
+				default:
+					close(releaseWorker)
+				}
+				scheduler.Stop()
+			})
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			// 规则 2 先触发并占满唯一工作协程。
+			scheduler.Register(ctx, &models.DirectoryUploadRule{BaseModel: models.BaseModel{ID: 2}}, 2*time.Millisecond)
+			select {
+			case <-workerEntered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("等待规则 2 占用唯一 worker 超时")
+			}
+
+			// 规则 1 随后到期，进入 s.pending 排队等待空闲 worker。
+			scheduler.Register(ctx, &models.DirectoryUploadRule{BaseModel: models.BaseModel{ID: 1}}, 2*time.Millisecond)
+			var rule1DoneCh chan struct{}
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				scheduler.mu.Lock()
+				if len(scheduler.pending) > 0 {
+					for _, job := range scheduler.pending {
+						if job.entry != nil && job.entry.ruleID == 1 {
+							rule1DoneCh = job.doneCh
+							break
+						}
+					}
+				}
+				scheduler.mu.Unlock()
+				if rule1DoneCh != nil {
+					break
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+			if rule1DoneCh == nil {
+				t.Fatal("规则 1 未进入 pending 队列")
+			}
+
+			// 并发竞态：Goroutine A 调用 Unregister(1)，Goroutine B 调用 Unregister(2) 或 Stop()。
+			doneA := make(chan struct{})
+			doneB := make(chan struct{})
+			var startBarrier sync.WaitGroup
+			startBarrier.Add(2)
+			go func() {
+				startBarrier.Done()
+				startBarrier.Wait()
+				scheduler.Unregister(1)
+				close(doneA)
+			}()
+			go func() {
+				startBarrier.Done()
+				startBarrier.Wait()
+				if stopMode == "unregister_last_rule" {
+					scheduler.Unregister(2)
+				} else {
+					scheduler.Stop()
+				}
+				close(doneB)
+			}()
+
+			// 给两个 goroutine 进入临界区的时间，随后释放阻塞在规则 2 的 worker。
+			time.Sleep(15 * time.Millisecond)
+			close(releaseWorker)
+
+			for name, ch := range map[string]chan struct{}{
+				"Goroutine A Unregister(1)": doneA,
+				"Goroutine B " + stopMode:   doneB,
+				"rule1 pending doneCh":      rule1DoneCh,
+			} {
+				select {
+				case <-ch:
+				case <-time.After(3 * time.Second):
+					t.Fatalf("%s 永久阻塞（死锁）", name)
+				}
+			}
+		})
+	}
+
+	t.Run("Stop直接关闭全部dropped pending job的doneCh", func(t *testing.T) {
+		workerEntered := make(chan struct{})
+		releaseWorker := make(chan struct{})
+		var blockOnce atomic.Bool
+
+		scheduler := NewStabilityScheduler(StabilitySchedulerOptions{
+			WorkerCount: 1,
+			Process: func(ctx context.Context, rule *models.DirectoryUploadRule) {
+				if rule != nil && rule.ID == 10 && blockOnce.CompareAndSwap(false, true) {
+					close(workerEntered)
+					<-releaseWorker
+				}
+			},
+		})
+		ctx := context.Background()
+		scheduler.Register(ctx, &models.DirectoryUploadRule{BaseModel: models.BaseModel{ID: 10}}, 2*time.Millisecond)
+		select {
+		case <-workerEntered:
+		case <-time.After(3 * time.Second):
+			close(releaseWorker)
+			t.Fatal("等待规则 10 进入 worker 超时")
+		}
+		scheduler.Register(ctx, &models.DirectoryUploadRule{BaseModel: models.BaseModel{ID: 11}}, 2*time.Millisecond)
+		var pendingDone chan struct{}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			scheduler.mu.Lock()
+			for _, job := range scheduler.pending {
+				if job.entry != nil && job.entry.ruleID == 11 {
+					pendingDone = job.doneCh
+					break
+				}
+			}
+			scheduler.mu.Unlock()
+			if pendingDone != nil {
+				break
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		if pendingDone == nil {
+			close(releaseWorker)
+			t.Fatal("规则 11 未进入 pending 队列")
+		}
+
+		stopDone := make(chan struct{})
+		go func() {
+			scheduler.Stop()
+			close(stopDone)
+		}()
+
+		// Stop 在释放 worker 之前就已经关闭 dropped pending job 的 doneCh！
+		select {
+		case <-pendingDone:
+		case <-time.After(2 * time.Second):
+			close(releaseWorker)
+			t.Fatal("Stop 未关闭被丢弃 pending job 的 doneCh")
+		}
+		close(releaseWorker)
+		select {
+		case <-stopDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Stop 在释放 worker 后未返回")
+		}
+	})
 }

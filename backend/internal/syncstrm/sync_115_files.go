@@ -117,9 +117,13 @@ func (s *SyncStrm) process115FilePage(ctx context.Context, page, limit int) erro
 	offset := page * int(limit)
 	s.Sync.Logger.Infof("文件处理器开始处理文件列表，offset=%d，limit=%d", offset, limit)
 	// 查询 115 网盘文件
+	scanner, ok := s.SyncDriver.(Flat115Scanner)
+	if !ok {
+		return fatalSyncError(fmt.Errorf("当前存储驱动不支持 115 扁平文件列表能力"))
+	}
 	var files []v115open.File
 	var err error
-	files, err = s.SyncDriver.GetFilesByPathId(ctx, s.SourcePathId, offset, limit)
+	files, err = scanner.GetFilesByPathId(ctx, s.SourcePathId, offset, limit)
 	if err != nil {
 		s.Sync.Logger.Errorf("获取 115 网盘文件列表失败：目录 ID %s，offset=%d，limit=%d，错误类型=%T", s.SourcePathId, offset, limit, err)
 		return err

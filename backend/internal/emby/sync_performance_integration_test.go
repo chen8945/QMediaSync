@@ -238,9 +238,9 @@ func runEmbySyncPerformance(t *testing.T, setup func(*testing.T) (*gorm.DB, *emb
 				if pageSize <= 0 || pageDelta != (int64(embyPerformanceItems)+pageSize-1)/pageSize {
 					t.Fatalf("round %d: pages=%d page size=%d", round, pageDelta, pageSize)
 				}
-				baseRequests := int64(3)
+				baseRequests := int64(4)
 				if incrementalRound {
-					baseRequests = 2
+					baseRequests = 3
 				}
 				if embyDelta != baseRequests+pageDelta+ancestorDelta {
 					t.Fatalf("round %d: unexpected Emby detail or other HTTP requests: %d", round, embyDelta)
@@ -426,6 +426,8 @@ func newEmbyPerformanceServer(t *testing.T, items []embyclientrestgo.BaseItemDto
 			fmt.Fprint(w, `[{"Id":"user","Policy":{"EnableAllFolders":true}}]`)
 		case r.URL.Path == "/emby/Library/MediaFolders":
 			fmt.Fprint(w, `{"Items":[{"Id":"lib","Name":"Movies"}]}`)
+		case r.URL.Path == "/emby/Library/VirtualFolders":
+			fmt.Fprint(w, `[{"ItemId":"lib","Name":"Movies","Locations":["/media/movies"]}]`)
 		case r.URL.Path == "/emby/Items":
 			start, startErr := strconv.Atoi(r.URL.Query().Get("StartIndex"))
 			limit, limitErr := strconv.Atoi(r.URL.Query().Get("Limit"))

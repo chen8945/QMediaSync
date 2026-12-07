@@ -3,16 +3,12 @@ package controllers
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
-	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
@@ -23,7 +19,6 @@ import (
 	"qmediasync/internal/validation"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
 type v115StatusResp struct {
@@ -33,110 +28,6 @@ type v115StatusResp struct {
 	TotalSpace  int64       `json:"total_space"`
 	MemberLevel string      `json:"member_level"`
 	ExpireTime  string      `json:"expire_time"`
-}
-
-type keyLockEntry struct {
-	sem  chan struct{}
-	refs int
-}
-
-// KeyLockWithTimeout 提供按缓存键隔离、引用计数自动回收的互斥锁。
-type KeyLockWithTimeout struct {
-	mu      sync.Mutex
-	entries map[string]*keyLockEntry
-}
-
-func (kl *KeyLockWithTimeout) acquireEntry(key string) *keyLockEntry {
-	kl.mu.Lock()
-	if kl.entries == nil {
-		kl.entries = make(map[string]*keyLockEntry)
-	}
-	entry := kl.entries[key]
-	if entry == nil {
-		entry = &keyLockEntry{sem: make(chan struct{}, 1)}
-		kl.entries[key] = entry
-	}
-	entry.refs++
-	kl.mu.Unlock()
-	return entry
-}
-
-func (kl *KeyLockWithTimeout) releaseEntry(key string, entry *keyLockEntry) {
-	kl.mu.Lock()
-	entry.refs--
-	if entry.refs <= 0 && kl.entries[key] == entry {
-		delete(kl.entries, key)
-	}
-	kl.mu.Unlock()
-}
-
-// TryAcquire 供可跳过的后台工作非阻塞争用同一缓存键锁。
-func (kl *KeyLockWithTimeout) TryAcquire(key string) bool {
-	entry := kl.acquireEntry(key)
-	select {
-	case entry.sem <- struct{}{}:
-		return true
-	default:
-		kl.releaseEntry(key, entry)
-		return false
-	}
-}
-
-// LockWithTimeout 尝试获取锁，如果超时则返回 false
-func (kl *KeyLockWithTimeout) LockWithTimeout(key string, timeout time.Duration) bool {
-	return kl.lockContext(context.Background(), key, timeout)
-}
-
-func (kl *KeyLockWithTimeout) lockContext(ctx context.Context, key string, timeout time.Duration) bool {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if ctx.Err() != nil {
-		return false
-	}
-	entry := kl.acquireEntry(key)
-	select {
-	case entry.sem <- struct{}{}:
-		return true
-	default:
-	}
-	if timeout <= 0 {
-		kl.releaseEntry(key, entry)
-		return false
-	}
-
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case entry.sem <- struct{}{}:
-		return true
-	case <-ctx.Done():
-		kl.releaseEntry(key, entry)
-		return false
-	case <-timer.C:
-		kl.releaseEntry(key, entry)
-		return false
-	}
-}
-
-func (kl *KeyLockWithTimeout) Unlock(key string) {
-	kl.mu.Lock()
-	entry := kl.entries[key]
-	if entry == nil {
-		kl.mu.Unlock()
-		return
-	}
-	select {
-	case <-entry.sem:
-	default:
-		kl.mu.Unlock()
-		return
-	}
-	entry.refs--
-	if entry.refs <= 0 {
-		delete(kl.entries, key)
-	}
-	kl.mu.Unlock()
 }
 
 // Get115Status 查询 115 账号状态。
@@ -200,16 +91,12 @@ func GetFileDetail(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, fullPath, "获取文件详情成功")
 }
 
-var keyLock KeyLockWithTimeout
-
 const (
 	v115URLCacheModeDirect = playback.ModeDirect
 	v115URLCacheModeProxy  = playback.ModeProxy
 
 	v115URLValidityCheckMaxWait = time.Duration(models.MaxURLValidityCheckTimeoutSeconds) * time.Second
 )
-
-var v115URLCacheLockWait = 10 * time.Second
 
 func v115URLPlaybackMode(force int, localProxy int) string {
 	if force == 0 && localProxy == 1 {
@@ -243,7 +130,7 @@ func v115URLValidityCheckTimeout(timeout time.Duration) time.Duration {
 	return timeout
 }
 
-// Get115URLByPickCode 查询 115 直链并重定向。
+// Get115UrlByPickCode 查询 115 直链并重定向，底层统一经 playback.DirectLinkService 执行防惊群解析与缓存。
 func Get115UrlByPickCode(c *gin.Context) {
 	var req requests.RemoteFileURLRequest
 	if err := c.ShouldBind(&req); err != nil {
@@ -254,131 +141,43 @@ func Get115UrlByPickCode(c *gin.Context) {
 		writeAccountValidationError(c, err)
 		return
 	}
-	pickCode := req.PickCode
-	userId := req.UserID
-	var account *models.Account
-	if userId == "" {
-		// 查询 SyncFile
-		syncFile, err := models.Get115FileByPickCode(pickCode)
-		if err != nil {
-			writeCloudFileLookupError(c, err)
-			return
-		}
-		account, err = models.ReadAccount(c.Request.Context(), syncFile.AccountId)
-		if err != nil {
-			writeAccountLookupError(c, err)
-			return
-		}
-		helpers.AppLogger.Debugf("通过 PickCode 查询到 115 账号：%s", account.Username)
-	} else {
-		var err error
-		// 通过 userId 查询账号
-		account, err = models.GetAccountByUserId(userId)
-		if err != nil {
-			writeAccountLookupError(c, err)
-			return
-		}
-		helpers.AppLogger.Debugf("通过用户 ID 查询到 115 账号：%s", account.Username)
-	}
-	requestUA := c.Request.UserAgent()
-	localProxy, multiPlaybackEnabled := models.GetPlaybackSettings()
-	ua := v115EffectiveUA(req.Force, localProxy, requestUA)
-	client := account.Get115Client()
-	helpers.AppLogger.Debugf("检查是否具有直链播放标记， force=%d", req.Force)
-	cacheKey := v115URLCacheKey(pickCode, req.Force, localProxy, requestUA)
-	helpers.AppLogger.Debugf("准备获取 115 文件下载链接：PickCode=%s，ua=%s，8095 播放=%d，加锁 10 秒", pickCode, ua, req.Force)
-	ctx := c.Request.Context()
-	playback.DefaultPreloader.Takeover(playbackPreloadIdentity(string(models.SourceType115), cacheKey))
-	if !keyLock.lockContext(ctx, cacheKey, v115URLCacheLockWait) {
-		helpers.AppLogger.Warnf("获取 115 下载链接缓存锁超时：PickCode=%s，ua=%s", pickCode, ua)
-		httpapi.Failure(c, http.StatusServiceUnavailable, httpapi.Error{Code: "RESOURCE_BUSY", Message: "获取 115 下载链接超时，请稍后重试", Cause: ctx.Err()})
-		return
-	}
-	defer keyLock.Unlock(cacheKey)
 
-	helpers.AppLogger.Debugf("是否启用本地代理：%d", localProxy)
-	if v115URLPlaybackMode(req.Force, localProxy) == v115URLCacheModeProxy {
-		helpers.AppLogger.Debugf("因为直链标识=%d，本地播放代理开关=%d，所以使用默认 UA：%s", req.Force, localProxy, ua)
+	originURL := *c.Request.URL
+	originURL.Scheme, originURL.Host = "http", c.Request.Host
+	if c.Request.TLS != nil {
+		originURL.Scheme = "https"
 	}
-	cachedUrl := string(db.Cache.Get(cacheKey))
-	cacheHit := false
-	if cachedUrl != "" {
-		fileName := helpers.URLFileName(cachedUrl)
-		helpers.AppLogger.Debugf("命中 115 下载链接缓存：文件=%q，PickCode=%s，UA=%q", fileName, pickCode, ua)
-		if !models.IsURLValidityCheckEnabled() {
-			helpers.AppLogger.Debugf("115 缓存直链 HEAD 检查已关闭：文件=%q，PickCode=%s，UA=%q", fileName, pickCode, ua)
-			cacheHit = true
-		} else if isRecentlyValidatedV115URL(cacheKey, cachedUrl, time.Now()) {
-			helpers.AppLogger.Debugf("115 缓存直链近期已校验通过，跳过重复 HEAD：文件=%q，PickCode=%s，UA=%q", fileName, pickCode, ua)
-			cacheHit = true
-		} else if valid := checkURLValidity(ctx, cachedUrl, ua, v115URLValidityCheckTimeout(models.URLValidityCheckTimeout())); ctx.Err() != nil {
-			writeCloudUpstreamError(c, ctx.Err(), "获取 115 下载链接失败")
-			return
-		} else if !valid {
-			helpers.AppLogger.Infof("115 缓存直链检查未通过，删除缓存并重新获取：文件=%q，PickCode=%s，UA=%q", fileName, pickCode, ua)
-			clearV115URLValidity(cacheKey)
-			db.Cache.Delete(cacheKey)
-			cachedUrl = ""
-		} else {
-			markV115URLValid(cacheKey, cachedUrl, time.Now())
-			cacheHit = true
-		}
+	directReq := playback.DirectLinkRequest{
+		SourceType:  models.SourceType115,
+		UserID:      req.UserID,
+		FileKey:     req.PickCode,
+		UserAgent:   c.Request.UserAgent(),
+		ForceDirect: req.Force == 1,
+		OriginURL:   originURL.String(),
 	}
-	if cachedUrl == "" {
-		source := playback.SourceKey{AccountID: account.ID, UserID: account.UserId, PickCode: pickCode}
-		slot := playback.Slot{Mode: v115URLPlaybackMode(req.Force, localProxy), UA: ua}
-		originURL := *c.Request.URL
-		originURL.Scheme, originURL.Host = "http", c.Request.Host
-		if c.Request.TLS != nil {
-			originURL.Scheme = "https"
-		}
-		var downloadErr error
-		cachedUrl, downloadErr = resolve115URLMiss(ctx, v115Playback, source, slot, cacheKey, originURL.String(), multiPlaybackEnabled,
-			func(ctx context.Context) (string, error) {
-				result, err := client.GetDownloadURLWithError(ctx, pickCode, ua, true)
-				if err != nil {
-					return "", err
-				}
-				return result.URL, nil
-			},
-			func(ctx context.Context) (string, error) { return copy115URL(ctx, account, pickCode, ua) },
-		)
-		if downloadErr != nil {
-			if errors.Is(downloadErr, err115LocalFileLookup) {
-				if !errors.Is(downloadErr, context.Canceled) && !errors.Is(downloadErr, context.DeadlineExceeded) {
-					status, code, message := http.StatusInternalServerError, "INTERNAL_ERROR", "查询 115 原文件失败"
-					if errors.Is(downloadErr, gorm.ErrRecordNotFound) {
-						status, code, message = http.StatusNotFound, "RESOURCE_NOT_FOUND", "原文件不存在"
-					}
-					httpapi.Failure(c, status, httpapi.Error{Code: code, Message: message, Cause: downloadErr, Secrets: []string{account.Token, account.RefreshToken}})
-					return
-				}
-			}
-			writeCloudUpstreamError(c, downloadErr, "获取 115 下载链接失败", account.Token, account.RefreshToken)
-			return
-		}
-	}
-	if ctx.Err() != nil {
-		writeCloudUpstreamError(c, ctx.Err(), "获取 115 下载链接失败")
+	link, err := activeDirectLinkService().Resolve(c.Request.Context(), directReq)
+	if err != nil {
+		writeDirectLinkResolveError(c, directReq, err, "获取 115 下载链接失败")
 		return
 	}
-	fileName := helpers.URLFileName(cachedUrl)
-	if req.Force == 0 && localProxy == 1 {
-		if cacheHit {
-			helpers.AppLogger.Infof("命中 115 缓存并通过本地代理访问：文件=%q，PickCode=%s，UA=%q", fileName, pickCode, ua)
+
+	fileName := helpers.URLFileName(link.URL)
+	if link.NeedsProxy {
+		if link.FromCache {
+			helpers.AppLogger.Infof("命中 115 缓存并通过本地代理访问：文件=%q，PickCode=%s，UA=%q", fileName, req.PickCode, link.UserAgent)
 		} else {
-			helpers.AppLogger.Debugf("通过本地代理访问 115 下载链接：文件=%q，PickCode=%s，UA=%q", fileName, pickCode, ua)
+			helpers.AppLogger.Debugf("通过本地代理访问 115 下载链接：文件=%q，PickCode=%s，UA=%q", fileName, req.PickCode, link.UserAgent)
 		}
-		proxyUrl := fmt.Sprintf("/proxy-115?url=%s", url.QueryEscape(cachedUrl))
+		proxyUrl := fmt.Sprintf("/proxy-115?url=%s", url.QueryEscape(link.URL))
 		c.Redirect(http.StatusFound, proxyUrl)
 		return
 	}
-	if cacheHit {
-		helpers.AppLogger.Infof("命中 115 缓存并直链跳转：文件=%q，PickCode=%s，UA=%q，状态码=%d", fileName, pickCode, ua, http.StatusFound)
+	if link.FromCache {
+		helpers.AppLogger.Infof("命中 115 缓存并直链跳转：文件=%q，PickCode=%s，UA=%q，状态码=%d", fileName, req.PickCode, link.UserAgent, http.StatusFound)
 	} else {
-		helpers.AppLogger.Debugf("115 直链跳转：文件=%q，PickCode=%s，UA=%q，状态码=%d", fileName, pickCode, ua, http.StatusFound)
+		helpers.AppLogger.Debugf("115 直链跳转：文件=%q，PickCode=%s，UA=%q，状态码=%d", fileName, req.PickCode, link.UserAgent, http.StatusFound)
 	}
-	c.Redirect(http.StatusFound, cachedUrl)
+	c.Redirect(http.StatusFound, link.URL)
 }
 
 // GetLoginQrCodeOpen 获取 115 开放平台登录二维码。
@@ -967,157 +766,7 @@ func CleanOldRequestStats(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, nil, fmt.Sprintf("已清理 %d 天前的请求统计数据", req.Days))
 }
 
-const (
-	v115URLValidityGraceWindow = 5 * time.Second
-	v115URLValidityGraceMax    = 1024
-)
-
-type v115URLValidityGraceEntry struct {
-	url       string
-	validAt   time.Time
-	expiresAt time.Time
-}
-
-var v115URLValidityGrace = struct {
-	mu      sync.Mutex
-	entries map[string]v115URLValidityGraceEntry
-}{
-	entries: make(map[string]v115URLValidityGraceEntry),
-}
-
-var v115URLValidityTransport = &http.Transport{
-	Proxy:                 http.ProxyFromEnvironment,
-	MaxIdleConns:          32,
-	MaxIdleConnsPerHost:   8,
-	IdleConnTimeout:       30 * time.Second,
-	TLSHandshakeTimeout:   5 * time.Second,
-	ExpectContinueTimeout: 1 * time.Second,
-}
-
-func isRecentlyValidatedV115URL(cacheKey, cachedURL string, now time.Time) bool {
-	if cacheKey == "" || cachedURL == "" {
-		return false
-	}
-	v115URLValidityGrace.mu.Lock()
-	defer v115URLValidityGrace.mu.Unlock()
-	entry, ok := v115URLValidityGrace.entries[cacheKey]
-	if !ok {
-		return false
-	}
-	if entry.url != cachedURL || !now.Before(entry.expiresAt) {
-		delete(v115URLValidityGrace.entries, cacheKey)
-		return false
-	}
-	return true
-}
-
-func markV115URLValid(cacheKey, cachedURL string, now time.Time) {
-	if cacheKey == "" || cachedURL == "" {
-		return
-	}
-	v115URLValidityGrace.mu.Lock()
-	defer v115URLValidityGrace.mu.Unlock()
-	if len(v115URLValidityGrace.entries) >= v115URLValidityGraceMax {
-		for k, entry := range v115URLValidityGrace.entries {
-			if !now.Before(entry.expiresAt) {
-				delete(v115URLValidityGrace.entries, k)
-			}
-		}
-	}
-	for len(v115URLValidityGrace.entries) >= v115URLValidityGraceMax {
-		var oldestKey string
-		var oldestAt time.Time
-		first := true
-		for k, entry := range v115URLValidityGrace.entries {
-			if first || entry.validAt.Before(oldestAt) {
-				oldestKey = k
-				oldestAt = entry.validAt
-				first = false
-			}
-		}
-		if first {
-			break
-		}
-		delete(v115URLValidityGrace.entries, oldestKey)
-	}
-	v115URLValidityGrace.entries[cacheKey] = v115URLValidityGraceEntry{
-		url:       cachedURL,
-		validAt:   now,
-		expiresAt: now.Add(v115URLValidityGraceWindow),
-	}
-}
-
-func clearV115URLValidity(cacheKey string) {
-	if cacheKey == "" {
-		return
-	}
-	v115URLValidityGrace.mu.Lock()
-	delete(v115URLValidityGrace.entries, cacheKey)
-	v115URLValidityGrace.mu.Unlock()
-}
-
-// checkURLValidity 使用 HEAD 请求检查 URL 是否有效。
-// 返回 true 表示 URL 有效（2xx 状态码），false 表示未通过校验。
-// ua 参数必须复用生成直链时的 User-Agent；115 直链 f=1 不接受不同 UA，f=3 还需要 Cookie。
-// 此函数只复用 UA，不负责获取或补充 f=3 所需的 Cookie。
+// checkURLValidity 统一委托给 playback.DirectLinkService.CheckURLValidity。
 func checkURLValidity(ctx context.Context, urlStr string, ua string, timeout time.Duration) bool {
-	if timeout <= 0 {
-		timeout = time.Duration(models.DefaultURLValidityCheckTimeoutSeconds) * time.Second
-	}
-	fileName := helpers.URLFileName(urlStr)
-	parsedURL, parseErr := url.Parse(strings.TrimSpace(urlStr))
-	if parseErr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" || validation.PortInRange("url", parsedURL) != nil {
-		if helpers.AppLogger != nil {
-			helpers.AppLogger.Errorf("115 缓存直链 HEAD URL 无效：文件=%q，UA=%q", fileName, ua)
-		}
-		return false
-	}
-
-	if helpers.AppLogger != nil {
-		helpers.AppLogger.Debugf("115 缓存直链 HEAD 检查开始：文件=%q，UA=%q，超时=%s", fileName, ua, timeout)
-	}
-	client := &http.Client{
-		Timeout:   timeout,
-		Transport: v115URLValidityTransport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			// 不跟随重定向，只检查第一次响应
-			return http.ErrUseLastResponse
-		},
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, urlStr, nil)
-	if err != nil {
-		if helpers.AppLogger != nil {
-			helpers.AppLogger.Errorf("115 缓存直链 HEAD 请求创建失败：文件=%q，UA=%q，错误=%v", fileName, ua, helpers.URLRequestErrorForLog(err))
-		}
-		return false
-	}
-
-	// 设置 User-Agent，这是关键；115 链接必须使用请求时的 UA。
-	if ua != "" {
-		req.Header.Set("User-Agent", ua)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		if helpers.AppLogger != nil {
-			helpers.AppLogger.Errorf("115 缓存直链 HEAD 请求失败：文件=%q，UA=%q，错误=%v", fileName, ua, helpers.URLRequestErrorForLog(err))
-		}
-		return false
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	_ = resp.Body.Close()
-
-	// 2xx 状态码表示有效
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if helpers.AppLogger != nil {
-			helpers.AppLogger.Debugf("115 缓存直链 HEAD 检查通过：文件=%q，UA=%q，状态码=%d", fileName, ua, resp.StatusCode)
-		}
-		return true
-	}
-
-	if helpers.AppLogger != nil {
-		helpers.AppLogger.Debugf("115 缓存直链 HEAD 检查未通过：文件=%q，UA=%q，状态码=%d", fileName, ua, resp.StatusCode)
-	}
-	return false
+	return activeDirectLinkService().CheckURLValidity(ctx, urlStr, ua, timeout)
 }

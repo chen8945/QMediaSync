@@ -3,10 +3,7 @@ package emby
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -36,11 +33,13 @@ const (
 type PreloadOptions struct {
 	Instance string
 	// TrustedOrigin 仅识别自有接口的失败跳转，不限制第三方候选来源。
-	TrustedOrigin func(*url.URL) bool
-	Resolve       func(string, string, bool) (string, func(context.Context, *playback.PreloadTask) playback.PreloadResult, bool)
-	Account       func(string) playback.PreloadAccount
-	Coordinator   *playback.Preloader
-	Enabled       func() (bool, uint64)
+	TrustedOrigin         func(*url.URL) bool
+	TrustedInternalOrigin func(*url.URL) ([]string, bool)
+	Resolve               func(string, string, bool) (string, func(context.Context, *playback.PreloadTask) playback.PreloadResult, bool)
+	Account               func(string) playback.PreloadAccount
+	Coordinator           *playback.MediaPreloadEngine
+	DirectLink            *playback.DirectLinkService
+	Enabled               func() (bool, uint64)
 }
 
 type embyPreloader struct {
@@ -218,6 +217,47 @@ func newPreloader(options PreloadOptions, origin string, client *http.Client) *e
 		options.Enabled = func() (bool, uint64) {
 			v := models.GetPlaybackSettingsSnapshot()
 			return v.PreloadEnabled, v.Generation
+		}
+	}
+	matchInternal := func(u *url.URL) ([]string, bool) {
+		if u == nil {
+			return nil, false
+		}
+		if options.TrustedInternalOrigin != nil {
+			return options.TrustedInternalOrigin(u)
+		}
+		if options.TrustedOrigin != nil && options.TrustedOrigin(u) {
+			prefixes, _ := playback.ConfiguredQMSOriginPrefixes(u)
+			return prefixes, true
+		}
+		return playback.ConfiguredQMSOriginPrefixes(u)
+	}
+	if options.Resolve == nil && options.DirectLink != nil {
+		directSvc := options.DirectLink
+		var transport http.RoundTripper
+		if client != nil {
+			transport = client.Transport
+		}
+		options.Resolve = func(rawURL, ua string, forceDirect bool) (string, func(context.Context, *playback.PreloadTask) playback.PreloadResult, bool) {
+			u, err := url.Parse(rawURL)
+			if err == nil {
+				if prefixes, ok := matchInternal(u); ok {
+					return directSvc.NewPreloadWithPrefixes(rawURL, prefixes, ua, forceDirect)
+				}
+			}
+			return playback.NewExternalPreload(rawURL, ua, transport)
+		}
+	}
+	if options.Account == nil && options.DirectLink != nil {
+		directSvc := options.DirectLink
+		options.Account = func(rawURL string) playback.PreloadAccount {
+			u, err := url.Parse(rawURL)
+			if err == nil {
+				if prefixes, ok := matchInternal(u); ok {
+					return directSvc.PreloadAccountWithPrefixes(rawURL, prefixes)
+				}
+			}
+			return playback.ExternalPreloadAccount(rawURL)
 		}
 	}
 	p := &embyPreloader{options: options, origin: origin, client: client, devices: make(map[string]*preloadDevice)}
@@ -547,11 +587,7 @@ func newPreloadRequest(request *http.Request, origin, instance, pathUser, prefix
 }
 
 func preloadHash(values ...string) string {
-	hash := sha256.New()
-	for _, value := range values {
-		_, _ = io.WriteString(hash, strconv.Itoa(len(value))+":"+value)
-	}
-	return hex.EncodeToString(hash.Sum(nil))
+	return playback.PreloadHash(values...)
 }
 
 func (p *embyPreloader) deviceLocked(request preloadRequest) *preloadDevice {
@@ -559,11 +595,9 @@ func (p *embyPreloader) deviceLocked(request preloadRequest) *preloadDevice {
 		return nil
 	}
 	now := time.Now()
-	for key, value := range p.devices {
-		if now.Sub(value.seen) > preloadEvidenceTTL || value.generation != request.generation {
-			delete(p.devices, key)
-		}
-	}
+	playback.SweepPreloadDeviceMap(p.devices, now, preloadEvidenceTTL, func(value *preloadDevice, now time.Time, ttl time.Duration) bool {
+		return now.Sub(value.seen) > ttl || value.generation != request.generation
+	})
 	device := p.devices[request.scope]
 	if device == nil {
 		if len(p.devices) >= preloadDeviceLimit {
@@ -1165,10 +1199,7 @@ func (p *embyPreloader) cancelNext(request preloadRequest, epoch uint64) {
 }
 
 func preloadTicks(ticks int64) time.Duration {
-	if ticks <= 0 || ticks > (1<<63-1)/100 {
-		return 0
-	}
-	return time.Duration(ticks) * 100
+	return playback.PreloadTicksToDuration(ticks, 0)
 }
 
 func mergePreloadDisplay(value, old preloadItem) preloadItem {
@@ -1390,15 +1421,8 @@ func (w *preloadResponseWriter) WriteString(value string) (int, error) { return 
 
 func preloadItemTitle(item preloadItem) string {
 	title, _ := item.Name.(string)
+	series, _ := item.SeriesName.(string)
 	season, hasSeason := preloadIndex(item.ParentIndexNumber)
 	episode, hasEpisode := preloadIndex(item.IndexNumber)
-	if item.Type == "Episode" && hasSeason && hasEpisode && season <= 9999 && episode <= 9999 {
-		if series, _ := item.SeriesName.(string); series != "" {
-			title = series
-		}
-		if title != "" {
-			return fmt.Sprintf("%s S%02dE%02d", title, season, episode)
-		}
-	}
-	return title
+	return playback.FormatPreloadTitle(title, series, season, episode, item.Type == "Episode" && hasSeason && hasEpisode)
 }

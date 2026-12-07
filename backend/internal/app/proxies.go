@@ -69,6 +69,7 @@ func (app *App) startFnosProxy(mainHandler *gin.Engine) {
 		OutputRoots:     fnosOutputRoots, KnownOrigins: fnosKnownOrigins,
 		OpenListOrigins: fnosOpenListOrigins, IdentityCandidates: fnosIdentityCandidates,
 		Preloader: playback.DefaultPreloader, NewPreload: newPlaybackPreload,
+		DirectLink: playback.DefaultDirectLinkService,
 	})
 	controller := controllers.NewFnosProxyController(app.fnosProxy.Status, app.fnosProxy.Apply, reservedPorts...)
 	api := mainHandler.Group("/api", controllers.JWTAuthMiddleware())

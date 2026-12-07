@@ -1,10 +1,13 @@
 package models
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"gorm.io/gorm"
 )
 
 // EmbyPathMapping 将 Emby 看到的 STRM 根映射到 QMS 可访问的挂载根。
@@ -48,23 +51,154 @@ func (mapping EmbyPathMapping) RelativePath(embyPath string) (string, bool) {
 		return "", false
 	}
 	candidate, windowsPath, err := normalizeEmbyMappingPath(embyPath)
-	if err != nil || windowsRoot != windowsPath {
+	if err != nil {
 		return "", false
+	}
+	relative, _, ok := matchNormalizedPathPrefix(root, windowsRoot, candidate, windowsPath)
+	return relative, ok
+}
+
+// RelativeLocalPath 按完整路径组件匹配本地根目录，返回使用 / 分隔的相对路径。
+func (mapping EmbyPathMapping) RelativeLocalPath(localPath string) (string, bool) {
+	root, windowsRoot, err := normalizeEmbyMappingPath(mapping.LocalRoot)
+	if err != nil {
+		return "", false
+	}
+	candidate, windowsPath, err := normalizeEmbyMappingPath(localPath)
+	if err != nil {
+		return "", false
+	}
+	relative, _, ok := matchNormalizedPathPrefix(root, windowsRoot, candidate, windowsPath)
+	return relative, ok
+}
+
+// ResolveRemotePath 按当前映射将 QMS 本地路径反向转换为媒体服务器视角路径。
+func (mapping EmbyPathMapping) ResolveRemotePath(localPath string) (string, bool) {
+	relative, ok := mapping.RelativeLocalPath(localPath)
+	if !ok {
+		return "", false
+	}
+	embyRoot, _, err := normalizeEmbyMappingPath(mapping.EmbyRoot)
+	if err != nil {
+		return "", false
+	}
+	return joinNormalizedMappingPath(embyRoot, relative), true
+}
+
+// MapLocalPathToRemote 在路径映射列表中按最长匹配 LocalRoot 前缀将本地路径转换为媒体服务器路径。
+// 严格按路径段边界匹配，避免 /media/tv 误匹配 /media/tv2/foo.strm。
+func MapLocalPathToRemote(localPath string, mappings []EmbyPathMapping) (remotePath string, mapping *EmbyPathMapping, ok bool) {
+	candidate, windowsPath, err := normalizeEmbyMappingPath(localPath)
+	if err != nil {
+		return "", nil, false
+	}
+	var (
+		found        bool
+		bestRemote   string
+		bestMapping  EmbyPathMapping
+		bestSegments int
+		bestRootLen  int
+	)
+	for _, item := range mappings {
+		localRoot, windowsRoot, err := normalizeEmbyMappingPath(item.LocalRoot)
+		if err != nil {
+			continue
+		}
+		embyRoot, _, err := normalizeEmbyMappingPath(item.EmbyRoot)
+		if err != nil {
+			continue
+		}
+		relative, segments, matched := matchNormalizedPathPrefix(localRoot, windowsRoot, candidate, windowsPath)
+		if !matched {
+			continue
+		}
+		if !found || segments > bestSegments || (segments == bestSegments && len(localRoot) > bestRootLen) {
+			found = true
+			bestSegments = segments
+			bestRootLen = len(localRoot)
+			bestRemote = joinNormalizedMappingPath(embyRoot, relative)
+			bestMapping = item
+		}
+	}
+	if !found {
+		return "", nil, false
+	}
+	return bestRemote, &bestMapping, true
+}
+
+// MapLocalPathToRemoteByServer 读取指定媒体服务器配置的路径映射，按最长前缀反向转换本地路径。
+func MapLocalPathToRemoteByServer(kind MediaServerType, localPath string) (remotePath string, mapping *EmbyPathMapping, ok bool, err error) {
+	if err := kind.Validate(); err != nil {
+		return "", nil, false, err
+	}
+	config, err := ReadMediaLibraryConfigSnapshot(kind)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil, false, nil
+	}
+	if err != nil {
+		return "", nil, false, err
+	}
+	remote, matched, ok := MapLocalPathToRemote(localPath, config.PathMappings)
+	return remote, matched, ok, nil
+}
+
+func matchNormalizedPathPrefix(root string, rootWindows bool, candidate string, candidateWindows bool) (string, int, bool) {
+	if rootWindows != candidateWindows {
+		return "", 0, false
+	}
+	if rootWindows && strings.HasPrefix(root, "//") != strings.HasPrefix(candidate, "//") {
+		return "", 0, false
 	}
 	rootParts := strings.Split(strings.TrimRight(root, "/"), "/")
 	candidateParts := strings.Split(strings.TrimRight(candidate, "/"), "/")
 	if len(candidateParts) < len(rootParts) {
-		return "", false
+		return "", 0, false
 	}
 	for i, part := range rootParts {
-		if part != candidateParts[i] && (!windowsRoot || !strings.EqualFold(part, candidateParts[i])) {
-			return "", false
+		if part != candidateParts[i] && (!rootWindows || !strings.EqualFold(part, candidateParts[i])) {
+			return "", 0, false
 		}
 	}
 	if len(rootParts) == len(candidateParts) {
-		return ".", true
+		return ".", len(rootParts), true
 	}
-	return strings.Join(candidateParts[len(rootParts):], "/"), true
+	return strings.Join(candidateParts[len(rootParts):], "/"), len(rootParts), true
+}
+
+func joinNormalizedMappingPath(root string, relative string) string {
+	if relative == "" || relative == "." {
+		return root
+	}
+	if strings.HasSuffix(root, "/") {
+		return root + relative
+	}
+	return root + "/" + relative
+}
+
+func normalizedMappingParentDir(value string) (string, bool) {
+	norm, windows, err := normalizeEmbyMappingPath(value)
+	if err != nil {
+		return "", false
+	}
+	if windows && strings.HasPrefix(norm, "//") {
+		parts := strings.FieldsFunc(norm, func(r rune) bool { return r == '/' })
+		if len(parts) <= 3 {
+			return "", false
+		}
+		return "//" + strings.Join(parts[:len(parts)-1], "/"), true
+	}
+	if windows {
+		parts := strings.FieldsFunc(norm[3:], func(r rune) bool { return r == '/' })
+		if len(parts) <= 1 {
+			return "", false
+		}
+		return norm[:3] + strings.Join(parts[:len(parts)-1], "/"), true
+	}
+	parts := strings.FieldsFunc(norm, func(r rune) bool { return r == '/' })
+	if len(parts) <= 1 {
+		return "", false
+	}
+	return "/" + strings.Join(parts[:len(parts)-1], "/"), true
 }
 
 // ResolveLocalPath 只进行挂载路径转换，不赋予远端目录删除权限。

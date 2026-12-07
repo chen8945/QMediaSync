@@ -232,15 +232,19 @@ func TestReloadDirectoryUploadPreservesUnchangedRuntimeAndRetriesFailure(t *test
 	if err := ReloadDirectoryUploadServiceWithError(); err != nil {
 		t.Fatal(err)
 	}
-	if globalService.service == service || globalService.service.runtimeByRuleID(rule.ID) == nil {
-		t.Fatal("相同配置应允许恢复异常监控")
+	recovered := globalService.service.runtimeByRuleID(rule.ID)
+	if globalService.service != service || recovered == nil || recovered == original || recovered.status().LastError != "" {
+		t.Fatal("相同配置下应按规则粒度恢复异常监控而不销毁整个服务")
 	}
-	service = globalService.service
 	if err := db.Db.Model(rule).Update("recursive", false).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := ReloadDirectoryUploadServiceWithError(); err != nil || globalService.service == service {
+	if err := ReloadDirectoryUploadServiceWithError(); err != nil {
 		t.Fatalf("监控配置变化后应重新应用：%v", err)
+	}
+	updated := globalService.service.runtimeByRuleID(rule.ID)
+	if globalService.service != service || updated == nil || updated == recovered {
+		t.Fatal("监控配置变化后应按规则粒度重建该规则运行时而不销毁整个服务")
 	}
 }
 
@@ -1446,5 +1450,137 @@ func TestStopDuringMonitorReloadKeepsStateAccessibleAndPreventsRestart(t *testin
 	globalService.Unlock()
 	if current != nil {
 		t.Fatal("退出后监控被旧重载复活")
+	}
+}
+
+func TestServiceStopConcurrentWithReloadRuleAndGlobalExtensionsChanged(t *testing.T) {
+	setupDirectoryUploadServiceTestDB(t)
+	StopDirectoryUploadService()
+	t.Cleanup(StopDirectoryUploadService)
+
+	monitorA := t.TempDir()
+	monitorB := t.TempDir()
+	_, ruleA := createDirectoryUploadRuleForTest(t, monitorA)
+	ruleB := &models.DirectoryUploadRule{
+		AccountId:           ruleA.AccountId,
+		SourceType:          models.SourceType115,
+		Name:                "shutdown-race-b",
+		Enabled:             true,
+		MonitorPath:         monitorB,
+		RemoteRootPath:      "/remote/b",
+		RemoteRootId:        "cid-b",
+		Recursive:           true,
+		WatchMode:           models.DirectoryUploadWatchModeFSNotify,
+		StartupScanEnabled:  false,
+		StrmEnabled:         false,
+		RefreshMediaServers: false,
+	}
+	if err := models.CreateDirectoryUploadRule(ruleB); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Model(ruleA).Updates(map[string]any{
+		"watch_mode":           models.DirectoryUploadWatchModePolling,
+		"startup_scan_enabled": false,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 直接针对 Service.Stop() 与 ReloadRule / Reload / OnGlobalExtensionsChanged 并发竞态压测。
+	for i := range 12 {
+		service := NewService(ServiceOptions{
+			PollInterval:           time.Hour,
+			StabilityCheckInterval: time.Hour,
+		})
+		if err := service.Start(context.Background()); err != nil {
+			service.Stop()
+			t.Fatalf("第 %d 轮启动服务失败: %v", i, err)
+		}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(4)
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = service.ReloadRule(ruleA.ID)
+			_ = service.ReloadRule(ruleB.ID)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = service.Reload()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			models.SettingsGlobal.VideoExtArr = []string{".mkv", fmt.Sprintf(".v%d", i)}
+			models.PublishSettingsSnapshot(*models.SettingsGlobal)
+			_ = service.OnGlobalExtensionsChanged()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			service.Stop()
+		}()
+		close(start)
+		wg.Wait()
+
+		// Stop 结束后绝不能残留运行时、watcher 订阅或调度器规则。
+		if statuses := service.runtimeStatuses(); len(statuses) != 0 {
+			t.Fatalf("第 %d 轮 Stop 后仍残留运行时: %+v", i, statuses)
+		}
+		if service.mux != nil && service.mux.ActiveSubscriptionCount() != 0 {
+			t.Fatalf("第 %d 轮 Stop 后仍残留 watcher 订阅: %d", i, service.mux.ActiveSubscriptionCount())
+		}
+		if service.scheduler != nil && service.scheduler.ActiveRuleCount() != 0 {
+			t.Fatalf("第 %d 轮 Stop 后仍残留调度器规则: %d", i, service.scheduler.ActiveRuleCount())
+		}
+
+		// Stop 之后再次调用 ReloadRule / OnGlobalExtensionsChanged 绝不能复活任何运行时或后台任务。
+		if err := service.ReloadRule(ruleA.ID); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Stop 后 ReloadRule 应返回 context.Canceled，实际: %v", err)
+		}
+		if err := service.OnGlobalExtensionsChanged(); err != nil {
+			t.Fatalf("Stop 后 OnGlobalExtensionsChanged 不应报错: %v", err)
+		}
+		if statuses := service.runtimeStatuses(); len(statuses) != 0 {
+			t.Fatalf("Stop 后再次重载不应复活运行时: %+v", statuses)
+		}
+	}
+
+	// 2. 包级 StopDirectoryUploadService() 与 ReloadRule() / NotifyGlobalExtensionsChanged() 并发竞态。
+	for i := range 8 {
+		if err := InitDirectoryUploadServiceWithError(); err != nil {
+			t.Fatalf("第 %d 轮全局初始化失败: %v", i, err)
+		}
+		service := globalService.service
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = ReloadRule(ruleA.ID)
+			_ = ReloadRule(ruleB.ID)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = NotifyGlobalExtensionsChanged()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			StopDirectoryUploadService()
+		}()
+		close(start)
+		wg.Wait()
+
+		if len(GetDirectoryUploadRuntimeStatuses()) != 0 {
+			t.Fatalf("全局 Stop 后不应残留运行状态")
+		}
+		if service != nil && len(service.runtimeStatuses()) != 0 {
+			t.Fatalf("全局 Stop 后旧服务实例不应残留运行时")
+		}
 	}
 }

@@ -158,9 +158,7 @@ func (s *SyncStrm) confirm115UploadDirectory(remotePath string) (result error) {
 		// 旧 ID 移动或删除不排除同名新目录，直接列原父目录，无需再查询旧路径。
 		return s.resolve115UploadDirectoryByList(remotePath, err)
 	}
-	if driver, ok := s.SyncDriver.(interface {
-		DetailByPath(context.Context, string) (*SyncFileCache, error)
-	}); ok {
+	if driver, ok := s.SyncDriver.(PathDetailResolver); ok {
 		var detail *SyncFileCache
 		detail, err = driver.DetailByPath(s.Context, remotePath)
 		if err == nil && detail != nil {

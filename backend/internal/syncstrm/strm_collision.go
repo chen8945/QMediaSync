@@ -7,7 +7,6 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"sync"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
@@ -16,10 +15,6 @@ import (
 
 	"golang.org/x/sync/errgroup"
 )
-
-const strmTargetLockCount = 64
-
-var strmTargetLocks [strmTargetLockCount]sync.Mutex
 
 func strmTargetKey(target string) string {
 	// 目标路径已在生成和保护入口规整，避免 Windows 分隔符往返产生重复分配。
@@ -30,51 +25,12 @@ func strmTargetKey(target string) string {
 }
 
 func lockStrmTarget(targetPath string) func() {
-	if runtime.GOOS == "windows" {
-		targetPath = strmTargetKey(targetPath)
-	}
-	const (
-		fnvOffset32 = uint32(2166136261)
-		fnvPrime32  = uint32(16777619)
-	)
-	hash := fnvOffset32
-	for i := 0; i < len(targetPath); i++ {
-		hash ^= uint32(targetPath[i])
-		hash *= fnvPrime32
-	}
-	lock := &strmTargetLocks[hash%strmTargetLockCount]
-	lock.Lock()
-	return lock.Unlock
+	return defaultStrmTargetLockTable.Lock(targetPath)
 }
 
 // selectLatest115StrmOwners 为每个目标选择最新视频；不同原名转换后撞名的目标保留 nil。
 func selectLatest115StrmOwners(files []*SyncFileCache) map[string]*SyncFileCache {
-	owners := make(map[string]*SyncFileCache)
-	for _, file := range files {
-		if file == nil || file.SourceType != models.SourceType115 || !file.IsVideo || file.LocalFilePath == "" {
-			continue
-		}
-		targetPath := strmTargetKey(file.LocalFilePath)
-		current, found := owners[targetPath]
-		if found && current == nil {
-			continue
-		}
-		if current != nil && (file.mapped115 || current.mapped115) && !same115VideoName(file, current) {
-			owners[targetPath] = nil
-			continue
-		}
-		if current == nil || isNewer115StrmCandidate(file, current) {
-			owners[targetPath] = file
-		}
-	}
-	return owners
-}
-
-func isNewer115StrmCandidate(candidate, current *SyncFileCache) bool {
-	if candidate.MTime != current.MTime {
-		return candidate.MTime > current.MTime
-	}
-	return candidate.GetFileId() > current.GetFileId()
+	return Resolve115StrmOwners(files)
 }
 
 // process115CollectedFiles 在 115 文件和路径收集完成后统一处理文件。

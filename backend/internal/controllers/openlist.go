@@ -3,14 +3,15 @@ package controllers
 import (
 	"net/http"
 
+	"github.com/gin-gonic/gin"
+
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
+	"qmediasync/internal/playback"
 	"qmediasync/internal/requests"
-
-	"github.com/gin-gonic/gin"
 )
 
-// GetOpenListFileURL 获取 OpenList 文件直链
+// GetOpenListFileUrl 获取 OpenList 文件直链并 302 重定向，底层统一经 playback.DirectLinkService 解析与缓存。
 func GetOpenListFileUrl(c *gin.Context) {
 	var req requests.OpenListFileURLRequest
 	if err := c.ShouldBind(&req); err != nil {
@@ -21,21 +22,16 @@ func GetOpenListFileUrl(c *gin.Context) {
 		writeAccountValidationError(c, err)
 		return
 	}
-	account, err := models.ReadAccount(c.Request.Context(), req.AccountID)
+	directReq := playback.DirectLinkRequest{
+		SourceType: models.SourceTypeOpenList,
+		AccountID:  req.AccountID,
+		FileKey:    req.Path,
+		UserAgent:  c.Request.UserAgent(),
+	}
+	link, err := activeDirectLinkService().Resolve(c.Request.Context(), directReq)
 	if err != nil {
-		writeAccountLookupError(c, err)
+		writeDirectLinkResolveError(c, directReq, err, "获取文件详情失败")
 		return
 	}
-	client := account.GetOpenListClient()
-	fileDetail, err := client.FileDetailContext(c.Request.Context(), req.Path)
-	if err != nil {
-		writeCloudUpstreamError(c, err, "获取文件详情失败", account.Token, account.Password)
-		return
-	}
-	if fileDetail.RawURL == "" {
-		httpapi.Failure(c, http.StatusBadGateway, httpapi.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "文件详情中未找到直链"})
-		return
-	}
-	// 302 重定向到直链
-	c.Redirect(http.StatusFound, fileDetail.RawURL)
+	c.Redirect(http.StatusFound, link.URL)
 }

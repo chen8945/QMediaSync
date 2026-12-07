@@ -8,6 +8,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"qmediasync/internal/controllers"
@@ -22,6 +23,8 @@ type trustedPreloadOrigins struct {
 	generation uint64
 	origins    map[string][]string
 }
+
+var internalOriginsPublishMu sync.Mutex
 
 func newPlaybackPreload(rawURL, ua string, forceDirect bool) (string, func(context.Context, *playback.PreloadTask) playback.PreloadResult, bool) {
 	return controllers.NewPlaybackPreload(controllers.PlaybackPreloadSource{URL: rawURL, UA: ua, ForceDirect: forceDirect})
@@ -176,7 +179,10 @@ func (app *App) startPlaybackPreloading(ctx context.Context) {
 func (app *App) stopPlaybackPreloading() {
 	models.SetPlaybackSettingsChangeHook(nil)
 	models.SetStrmOriginsChangeHook(nil)
+	internalOriginsPublishMu.Lock()
 	app.preloadOrigins.Store(nil)
+	app.internalOrigins.Store(nil)
+	internalOriginsPublishMu.Unlock()
 	if app.preloadCancel != nil {
 		app.preloadCancel()
 	}
@@ -201,14 +207,14 @@ func (app *App) refreshPreloadOrigins(ctx context.Context) {
 		}
 	}
 	playback.DefaultPreloader.CancelAll()
-	if !settings.PreloadEnabled || db.Db == nil {
+	if db.Db == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var paths []models.SyncPath
 	if err := db.Db.WithContext(ctx).Select("strm_base_url").Find(&paths).Error; err != nil {
-		if ctx.Err() == nil && helpers.AppLogger != nil {
+		if settings.PreloadEnabled && ctx.Err() == nil && helpers.AppLogger != nil {
 			helpers.AppLogger.Warnf("暂时无法读取 STRM 来源配置，已跳过 Emby 预加载，播放仍按正常流程处理")
 		}
 		return
@@ -234,7 +240,15 @@ func (app *App) refreshPreloadOrigins(ctx context.Context) {
 		add(path.StrmBaseUrl)
 	}
 	if ctx.Err() == nil {
-		app.preloadOrigins.CompareAndSwap(invalid, &trustedPreloadOrigins{baseURL: settings.StrmBaseURL, generation: settings.Generation, origins: origins})
+		next := &trustedPreloadOrigins{baseURL: settings.StrmBaseURL, generation: settings.Generation}
+		if settings.PreloadEnabled {
+			next.origins = origins
+		}
+		internalOriginsPublishMu.Lock()
+		if app.preloadOrigins.CompareAndSwap(invalid, next) {
+			app.internalOrigins.Store(&origins)
+		}
+		internalOriginsPublishMu.Unlock()
 	}
 }
 
@@ -244,6 +258,71 @@ func (app *App) isTrustedPreloadOrigin(target *url.URL) bool {
 		return false
 	}
 	return qmsPreloadSource(target.String(), current)
+}
+
+// trustedInternalOrigin 判断 Emby 302 收到的 STRM URL 是否指向本机 QMediaSync 自有直链来源，
+// 独立于预加载开关生效且不在热路径查询数据库，并合并全局 StrmBaseURL 与同步目录自定义子路径前缀。
+func (app *App) trustedInternalOrigin(target *url.URL) ([]string, bool) {
+	if target == nil {
+		return nil, false
+	}
+	var prefixes []string
+	matched := false
+	if globalPrefixes, ok := playback.ConfiguredQMSOriginPrefixes(target); ok {
+		matched = true
+		for _, prefix := range globalPrefixes {
+			if prefix != "" && !slices.Contains(prefixes, prefix) {
+				prefixes = append(prefixes, prefix)
+			}
+		}
+	}
+	key := preloadOriginKey(target)
+	if key != "" && app != nil {
+		if origins := app.internalOrigins.Load(); origins != nil {
+			if configured, ok := (*origins)[key]; ok {
+				matched = true
+				for _, prefix := range configured {
+					if prefix != "" && !slices.Contains(prefixes, prefix) {
+						prefixes = append(prefixes, prefix)
+					}
+				}
+			}
+		}
+	}
+	if matched {
+		return prefixes, true
+	}
+	if isConfiguredLoopbackQMSOrigin(target) {
+		return nil, true
+	}
+	return nil, false
+}
+
+func isConfiguredLoopbackQMSOrigin(target *url.URL) bool {
+	if target == nil || target.User != nil || (target.Scheme != "http" && target.Scheme != "https") {
+		return false
+	}
+	host := strings.ToLower(target.Hostname())
+	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return false
+	}
+	targetPort := target.Port()
+	if targetPort == "" {
+		if target.Scheme == "https" {
+			targetPort = "443"
+		} else {
+			targetPort = "80"
+		}
+	}
+	checkHost := helpers.GlobalConfig.HttpHost
+	if target.Scheme == "https" {
+		checkHost = helpers.GlobalConfig.HttpsHost
+	}
+	if strings.TrimSpace(checkHost) == "" {
+		return false
+	}
+	_, configuredPort, err := net.SplitHostPort(checkHost)
+	return err == nil && configuredPort != "" && targetPort == configuredPort
 }
 
 func preloadOriginKey(target *url.URL) string {

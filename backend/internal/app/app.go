@@ -47,6 +47,7 @@ type App struct {
 	publishDate     string
 	preloadCancel   context.CancelFunc
 	preloadOrigins  atomic.Pointer[trustedPreloadOrigins]
+	internalOrigins atomic.Pointer[map[string][]string]
 	stopEmbyPreload func()
 }
 

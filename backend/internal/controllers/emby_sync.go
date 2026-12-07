@@ -113,16 +113,16 @@ func getMediaLibraryLibraries(c *gin.Context, kind models.MediaServerType) {
 		return
 	}
 
-	// 查询本端媒体库，并更新带归属的本地记录。
+	// 查询本端媒体库并补齐 VirtualFolders 根路径 locations_json，更新带归属的本地记录。
 	client := config.Client()
-	libs, err := client.GetAllMediaLibrariesContext(c.Request.Context())
+	libs, err := emby.FetchMediaLibrariesWithLocationsContext(c.Request.Context(), client)
 	if err != nil {
 		status, failure := mediaLibraryQueryError(err)
 		failure.Secrets = []string{config.APIKey}
 		httpapi.Failure(c, status, failure)
 		return
 	}
-	if err := models.UpsertEmbyLibraries(kind, libs); err != nil {
+	if err := models.UpsertEmbyLibrariesContext(c.Request.Context(), kind, libs); err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "保存媒体库列表失败", Cause: err})
 		return
 	}

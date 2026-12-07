@@ -9,8 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"qmediasync/internal/baidupan"
-	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/openlist"
 	v115open "qmediasync/internal/v115/openapi"
@@ -164,27 +162,7 @@ func (d *openListDriver) GetPathIdByPath(ctx context.Context, path string) (stri
 }
 
 func (d *openListDriver) MakeStrmContent(sf *SyncFileCache) string {
-	baseUrl := d.s.Config.StrmBaseUrl
-	if baseUrl == "" {
-		baseUrl = d.s.Account.BaseUrl
-	}
-	// 如果 baseURL 以 / 结尾，则删掉结尾的 /。
-	if before, ok := strings.CutSuffix(baseUrl, "/"); ok {
-		baseUrl = before
-	}
-	return helpers.MakeOpenListUrl(baseUrl, sf.OpenlistSign, sf.GetFileId())
-}
-
-func (d *openListDriver) GetTotalFileCount(ctx context.Context) (int64, string, error) {
-	return 0, "", nil
-}
-
-func (d *openListDriver) GetDirsByPathId(ctx context.Context, pathId string) ([]pathQueueItem, error) {
-	return nil, nil
-}
-
-func (d *openListDriver) GetFilesByPathId(ctx context.Context, rootPathId string, offset, limit int) ([]v115open.File, error) {
-	return nil, nil
+	return NewStrmContentBuilder(models.SourceTypeOpenList, d.s.Config.StrmBaseUrl, d.s.Config.StrmUrlNeedPath, d.s.Account).BuildString(sf)
 }
 
 // 所有文件详情，含路径
@@ -247,8 +225,4 @@ func (d *openListDriver) DeleteFile(ctx context.Context, parentId string, fileId
 		return err
 	}
 	return nil
-}
-
-func (d *openListDriver) GetFilesByPathMtime(ctx context.Context, rootPathId string, offset, limit int, mtime int64) (*baidupan.FileListAllResponse, error) {
-	return nil, nil
 }

@@ -505,11 +505,17 @@ func TestMediaLibraryLibrariesCanConfigureDisabledService(t *testing.T) {
 					}
 					return
 				}
-				path := "/emby/Library/MediaFolders"
+				mediaFoldersPath := "/emby/Library/MediaFolders"
+				virtualFoldersPath := "/emby/Library/VirtualFolders"
 				if kind == models.MediaServerJellyfin {
-					path = "/Library/MediaFolders"
+					mediaFoldersPath = "/Library/MediaFolders"
+					virtualFoldersPath = "/Library/VirtualFolders"
 				}
-				if r.URL.Path != path {
+				if r.URL.Path == virtualFoldersPath {
+					fmt.Fprintf(w, `[{"ItemId":%q,"Name":"Movies","Locations":["/media/movies","/media/4k"]}]`, id)
+					return
+				}
+				if r.URL.Path != mediaFoldersPath {
 					t.Errorf("unexpected configuration lookup: %s", r.URL.Path)
 					http.NotFound(w, r)
 					return
@@ -592,6 +598,12 @@ func TestMediaLibraryLibrariesCanConfigureDisabledService(t *testing.T) {
 						}
 						if wantLibraries == 1 && (result.Data[0].LibraryId != id || result.Data[0].Name != "Movies") {
 							t.Fatalf("active library was not preserved and refreshed: %s", response.Body)
+						}
+						if stage == "nonempty" {
+							gotLocs := result.Data[0].GetLocations()
+							if len(gotLocs) != 2 || gotLocs[0] != "/media/movies" || gotLocs[1] != "/media/4k" {
+								t.Fatalf("locations_json 未从 VirtualFolders 持久化：got=%v raw=%q", gotLocs, result.Data[0].LocationsJSON)
+							}
 						}
 					}
 					for _, source := range []models.MediaServerType{kind, otherKind} {

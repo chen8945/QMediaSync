@@ -1,8 +1,10 @@
 package models
 
 import (
+	"context"
 	"io"
 	"log"
+	"reflect"
 	"testing"
 
 	"gorm.io/gorm"
@@ -295,5 +297,123 @@ func TestEmbyMediaQueriesRejectInvalidService(t *testing.T) {
 		if err := CleanupAllEmbyLibraryData(kind); err == nil {
 			t.Fatalf("cleanup accepted invalid type %q", kind)
 		}
+	}
+}
+
+func TestEmbyLibraryLocationsJSONHelpersAndUpsert(t *testing.T) {
+	var nilLib *EmbyLibrary
+	if got := nilLib.GetLocations(); len(got) != 0 {
+		t.Fatalf("nil GetLocations() = %v, want empty", got)
+	}
+	for _, raw := range []string{"", "[]", "null", "{corrupt"} {
+		lib := &EmbyLibrary{LocationsJSON: raw}
+		if got := lib.GetLocations(); got == nil || len(got) != 0 {
+			t.Fatalf("GetLocations(%q) = %#v, want empty non-nil slice", raw, got)
+		}
+	}
+
+	lib := &EmbyLibrary{}
+	lib.SetLocations([]string{"/media/movies/", " /media/movies ", "", "/media/movies2/"})
+	if lib.LocationsJSON != `["/media/movies","/media/movies2"]` {
+		t.Fatalf("LocationsJSON = %s, want normalized deduplicated JSON", lib.LocationsJSON)
+	}
+	if got := lib.GetLocations(); !reflect.DeepEqual(got, []string{"/media/movies", "/media/movies2"}) {
+		t.Fatalf("GetLocations() = %v", got)
+	}
+
+	winLib := &EmbyLibrary{}
+	winLib.SetLocations([]string{`D:\Media\Movies\`, `d:/media/movies`, `E:\Movies\`})
+	if got := winLib.GetLocations(); !reflect.DeepEqual(got, []string{"D:/Media/Movies", "E:/Movies"}) {
+		t.Fatalf("Windows GetLocations() = %v, want [D:/Media/Movies E:/Movies]", got)
+	}
+
+	setupEmbyMediaTestDB(t)
+	if err := db.Db.AutoMigrate(&EmbyLibrary{}); err != nil {
+		t.Fatal(err)
+	}
+	// 带 Locations 插入并更新。
+	if err := UpsertEmbyLibrariesContext(context.Background(), MediaServerEmby, []embyclientrestgo.EmbyLibrary{
+		{ID: "lib-1", Name: "Movies", Locations: []string{"/media/movies/", "/media/movies2"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Locations == nil 时保留已有 locations_json 不被清空。
+	if err := UpsertEmbyLibrariesContext(context.Background(), MediaServerEmby, []embyclientrestgo.EmbyLibrary{
+		{ID: "lib-1", Name: "Movies Renamed"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var stored EmbyLibrary
+	if err := db.Db.Where("media_server_type = ? AND library_id = ?", MediaServerEmby, "lib-1").First(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.Name != "Movies Renamed" || !reflect.DeepEqual(stored.GetLocations(), []string{"/media/movies", "/media/movies2"}) {
+		t.Fatalf("stored library = %+v, want preserved locations", stored)
+	}
+	// 显式空切片应清空 locations_json 为 []。
+	if err := UpsertEmbyLibrariesContext(context.Background(), MediaServerEmby, []embyclientrestgo.EmbyLibrary{
+		{ID: "lib-1", Name: "Movies Renamed", Locations: []string{}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Where("media_server_type = ? AND library_id = ?", MediaServerEmby, "lib-1").First(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.LocationsJSON != "[]" {
+		t.Fatalf("explicit empty locations = %q, want []", stored.LocationsJSON)
+	}
+	// UpdateEmbyLibraryLocationsContext 使用 VirtualFolderDto 更新。
+	if err := UpdateEmbyLibraryLocationsContext(context.Background(), MediaServerEmby, []embyclientrestgo.VirtualFolderDto{
+		{ItemId: "lib-1", Name: "Movies", Locations: []string{"/media/updated/"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Where("media_server_type = ? AND library_id = ?", MediaServerEmby, "lib-1").First(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(stored.GetLocations(), []string{"/media/updated"}) {
+		t.Fatalf("updated locations = %v, want [/media/updated]", stored.GetLocations())
+	}
+}
+
+func TestMatchEmbyLibrariesByPathLongestPrefixAndBoundary(t *testing.T) {
+	makeLib := func(id, name string, locs ...string) EmbyLibrary {
+		lib := EmbyLibrary{LibraryId: id, Name: name}
+		lib.SetLocations(locs)
+		return lib
+	}
+	libraries := []EmbyLibrary{
+		makeLib("lib-all", "All", "/media"),
+		makeLib("lib-tv", "TV", "/media/tv"),
+		makeLib("lib-tv-anime", "Anime", "/media/tv/anime"),
+		makeLib("lib-win", "WinMovies", `D:\Media\Movies`),
+		makeLib("lib-win-4k", "WinMovies4K", `D:\Media\Movies\4K`),
+	}
+	if got, ok := MatchEmbyLibraryByPath("/media/tv/anime/Show/E01.strm", libraries); !ok || got.LibraryId != "lib-tv-anime" {
+		t.Fatalf("nested longest match = (%+v, %v), want lib-tv-anime", got, ok)
+	}
+	if got, ok := MatchEmbyLibraryByPath("/media/tv2/Show/E01.strm", libraries); !ok || got.LibraryId != "lib-all" {
+		t.Fatalf("boundary fallback = (%+v, %v), want lib-all (not lib-tv)", got, ok)
+	}
+	if got := MatchEmbyLibrariesByPath("/media/tv2/Show/E01.strm", []EmbyLibrary{makeLib("lib-tv", "TV", "/media/tv")}); len(got) != 0 {
+		t.Fatalf("boundary non-match = %+v, want empty", got)
+	}
+	if got, ok := MatchEmbyLibraryByPath(`d:/media/movies/4k/Dune/Dune.strm`, libraries); !ok || got.LibraryId != "lib-win-4k" {
+		t.Fatalf("Windows longest match = (%+v, %v), want lib-win-4k", got, ok)
+	}
+	if got := MatchEmbyLibrariesByPath("/unmapped/video.strm", libraries); len(got) != 0 {
+		t.Fatalf("unmapped match = %+v, want empty", got)
+	}
+	// 并列最长前缀返回全部并列库且单库辅助返回 false。
+	tied := []EmbyLibrary{
+		makeLib("lib-b", "B", "/media/shared"),
+		makeLib("lib-a", "A", "/media/shared"),
+	}
+	gotTied := MatchEmbyLibrariesByPath("/media/shared/movie.strm", tied)
+	if len(gotTied) != 2 || gotTied[0].LibraryId != "lib-a" || gotTied[1].LibraryId != "lib-b" {
+		t.Fatalf("tied libraries = %+v, want [lib-a lib-b]", gotTied)
+	}
+	if _, ok := MatchEmbyLibraryByPath("/media/shared/movie.strm", tied); ok {
+		t.Fatal("MatchEmbyLibraryByPath must return false on ambiguous tie")
 	}
 }

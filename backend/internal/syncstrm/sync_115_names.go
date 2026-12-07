@@ -40,21 +40,7 @@ func (s *SyncStrm) isExcludedFile(file *SyncFileCache) bool {
 }
 
 func (s *SyncStrm) excluded115Parts(remote string, parts []v115open.FileDetailPath) bool {
-	if len(parts) == 0 {
-		return s.IsExcludePath(remote)
-	}
-	if helpers.IsV115PlaybackPath(remote) {
-		return true
-	}
-	if len(s.Config.ExcludeNames) == 0 && len(s.Config.excludeNameRegexes) == 0 {
-		return false
-	}
-	for _, part := range parts {
-		if part.FileId != "0" && s.IsExcludeName(part.Name) {
-			return true
-		}
-	}
-	return false
+	return s.filterEvaluator().IsExcluded115Parts(remote, parts)
 }
 
 // 原始节点及父 ID 已在目录响应中取得，不从拼平路径反推组件。

@@ -388,17 +388,11 @@ func TestProxy115TicketValidationAndExpiry(t *testing.T) {
 	router := gin.New()
 	router.GET("/proxy-115", Proxy115)
 
-	expiredTicket, err := issueProxy115Ticket("https://d.pcs.baidu.com/file?id=1", true, -time.Second)
-	if err == nil {
-		// issueProxy115Ticket clamps ttl <= 0 to 30s; insert an expired entry directly to verify expiry check.
-		proxyTicketMu.Lock()
-		proxyTickets[expiredTicket] = proxy115TicketEntry{
-			target:    "https://d.pcs.baidu.com/file?id=1",
-			baidupan:  true,
-			expiresAt: time.Now().Add(-time.Second),
-		}
-		proxyTicketMu.Unlock()
+	expiredTicket, err := issueProxy115Ticket("https://d.pcs.baidu.com/file?id=1", true, 5*time.Millisecond)
+	if err != nil {
+		t.Fatalf("签发测试票据失败：%v", err)
 	}
+	time.Sleep(15 * time.Millisecond)
 
 	for _, tc := range []struct {
 		name   string

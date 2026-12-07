@@ -11,6 +11,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/directoryupload"
+	"qmediasync/internal/playback"
 )
 
 var controllerTestDBMu sync.Mutex
@@ -38,11 +39,15 @@ func setupControllerTestDBAt(t *testing.T, filename string, models ...any) *gorm
 	originalDB := db.Db
 	originalRunner := runAuthBackgroundTask
 	db.Db = testDB
+	playback.DefaultDirectLinkService.Clear()
+	playback.DefaultProxyTickets.Clear()
 	runAuthBackgroundTask = func(fn func()) {
 		fn()
 	}
 	t.Cleanup(func() {
 		directoryupload.StopDirectoryUploadService()
+		playback.DefaultDirectLinkService.Clear()
+		playback.DefaultProxyTickets.Clear()
 		if filename != ":memory:" {
 			_ = sqlDB.Close()
 		}
@@ -80,11 +85,15 @@ func setupConcurrentControllerTestDB(t *testing.T, models ...any) *gorm.DB {
 	originalDB := db.Db
 	originalRunner := runAuthBackgroundTask
 	db.Db = testDB
+	playback.DefaultDirectLinkService.Clear()
+	playback.DefaultProxyTickets.Clear()
 	runAuthBackgroundTask = func(fn func()) {
 		fn()
 	}
 	t.Cleanup(func() {
 		directoryupload.StopDirectoryUploadService()
+		playback.DefaultDirectLinkService.Clear()
+		playback.DefaultProxyTickets.Clear()
 		_ = sqlDB.Close()
 		db.Db = originalDB
 		runAuthBackgroundTask = originalRunner

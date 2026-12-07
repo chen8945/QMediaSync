@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"qmediasync/internal/emby302/web"
 	"qmediasync/internal/emby302/web/cache"
 	"qmediasync/internal/models"
+	"qmediasync/internal/playback"
 	"qmediasync/internal/proxyhttp"
 
 	"github.com/gin-gonic/gin"
@@ -76,6 +78,8 @@ type Options struct {
 	Guard                     func(string, string, http.RoundTripper) gin.HandlerFunc
 	RuntimeAcquire            func() (func(), bool)
 	Preload                   emby.PreloadOptions
+	DirectLink                *playback.DirectLinkService
+	TrustedInternalOrigin     func(*url.URL) ([]string, bool)
 }
 
 type clientHolder struct {
@@ -227,13 +231,15 @@ func (s *Service) Apply(ctx context.Context, wanted Configuration) error {
 		preload.Instance = "emby302:" + rand.Text()
 		proxyOptions := wanted.ProxyOptions
 		next.session = emby.NewSession(emby.SessionOptions{
-			Origin:       wanted.URL,
-			Client:       useHolder.client,
-			Assets:       emby.NewCustomAssetsStore(s.ctx, wanted.CustomAssets),
-			Cache:        s.responses.NewScope(),
-			ProxyOptions: &proxyOptions,
-			Preload:      preload,
-			RunAuxiliary: func(work func(context.Context)) bool { return s.runAuxiliary(next, work) },
+			Origin:                wanted.URL,
+			Client:                useHolder.client,
+			Assets:                emby.NewCustomAssetsStore(s.ctx, wanted.CustomAssets),
+			Cache:                 s.responses.NewScope(),
+			ProxyOptions:          &proxyOptions,
+			Preload:               preload,
+			DirectLink:            s.options.DirectLink,
+			TrustedInternalOrigin: s.options.TrustedInternalOrigin,
+			RunAuxiliary:          func(work func(context.Context)) bool { return s.runAuxiliary(next, work) },
 		})
 		var guard gin.HandlerFunc
 		if s.options.Guard != nil {

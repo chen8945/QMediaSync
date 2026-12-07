@@ -141,6 +141,8 @@ func TestEmbySnapshotPipelineFullAndIncrementalUseOnlyLocalCloudEvidence(t *test
 					fmt.Fprint(w, `[{"Id":"user","Policy":{"EnableAllFolders":true}}]`)
 				case r.URL.Path == "/emby/Library/MediaFolders":
 					fmt.Fprint(w, `{"Items":[{"Id":"lib","Name":"Movies"}]}`)
+				case r.URL.Path == "/emby/Library/VirtualFolders":
+					_ = json.NewEncoder(w).Encode([]map[string]any{{"ItemId": "lib", "Name": "Movies", "Locations": []string{syncRoot.GetFullLocalPath()}}})
 				case r.URL.Path == "/emby/Items":
 					json.NewEncoder(w).Encode(map[string]any{"Items": items, "TotalRecordCount": len(items)})
 				case strings.HasSuffix(r.URL.Path, "/Ancestors"):
@@ -179,9 +181,9 @@ func TestEmbySnapshotPipelineFullAndIncrementalUseOnlyLocalCloudEvidence(t *test
 				if tc.distinct && ancestorDelta != int64(len(items)) || !tc.distinct && ancestorDelta != 1 {
 					t.Fatalf("round %d: ancestors=%d, workers must share each directory observation", round, ancestorDelta)
 				}
-				baseRequests := int64(4)
+				baseRequests := int64(5)
 				if tc.incremental {
-					baseRequests = 3
+					baseRequests = 4
 				}
 				if embyDelta != baseRequests+ancestorDelta {
 					t.Fatalf("round %d: Emby HTTP=%d, want %d", round, embyDelta, baseRequests+ancestorDelta)

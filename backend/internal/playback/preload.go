@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/models"
 )
 
 const (
@@ -21,6 +22,62 @@ const (
 	preloadRetryWait  = 30 * time.Second
 	preloadRiskWait   = 10 * time.Minute
 )
+
+// MediaPreloadEngineConfig 控制统一预加载引擎的并发数、队列上限、防抖延迟与冷却周期。
+// 零值字段自动回退到经过生产验证的默认安全阈值。
+type MediaPreloadEngineConfig struct {
+	Workers     int
+	QueueLimit  int
+	StateLimit  int
+	DetailDelay time.Duration
+	WaitLimit   time.Duration
+	RunLimit    time.Duration
+	AccountGap  time.Duration
+	RetryWait   time.Duration
+	RiskWait    time.Duration
+}
+
+func (c MediaPreloadEngineConfig) normalized() MediaPreloadEngineConfig {
+	if c.Workers <= 0 {
+		c.Workers = preloadWorkers
+	}
+	if c.QueueLimit <= 0 {
+		c.QueueLimit = preloadQueueLimit
+	}
+	if c.StateLimit <= 0 {
+		c.StateLimit = preloadStateLimit
+	}
+	if c.DetailDelay <= 0 {
+		c.DetailDelay = preloadDetailWait
+	}
+	if c.WaitLimit <= 0 {
+		c.WaitLimit = preloadWaitLimit
+	}
+	if c.RunLimit <= 0 {
+		c.RunLimit = preloadRunLimit
+	}
+	if c.AccountGap <= 0 {
+		c.AccountGap = preloadAccountGap
+	}
+	if c.RetryWait <= 0 {
+		c.RetryWait = preloadRetryWait
+	}
+	if c.RiskWait <= 0 {
+		c.RiskWait = preloadRiskWait
+	}
+	return c
+}
+
+// PreloadEngineStats 返回预加载引擎当前的只读运行快照。
+type PreloadEngineStats struct {
+	Enabled    bool
+	Generation uint64
+	Queued     int
+	Active     int
+	States     int
+	Accounts   int
+	Takeovers  int
+}
 
 var (
 	ErrPreloadMetadataBudget = errors.New("预加载元数据请求额度已用尽")
@@ -140,10 +197,12 @@ type PreloadTask struct {
 	cancelReason   string
 }
 
-// Preloader 使用两个固定 worker 和一条有界队列，不持久化或创建逐事件 goroutine。
-type Preloader struct {
+// MediaPreloadEngine 统一承接 Emby 302 与飞牛反代共享的有界预加载调度、去重、防抖、
+// 账号限流、播放抢占接手与优雅停机生命周期，不持久化或按事件无限创建协程。
+type MediaPreloadEngine struct {
 	settings atomic.Pointer[preloadSettings]
 	mu       sync.Mutex
+	cfg      MediaPreloadEngineConfig
 	states   map[string]*preloadState
 	accounts map[PreloadAccount]preloadAccountState
 	// 普通播放短暂阻止同源后台重入，也覆盖尚未绑定源的准备阶段。
@@ -161,12 +220,19 @@ type Preloader struct {
 	stopped   bool
 }
 
+// Preloader 是 MediaPreloadEngine 的兼容别名，保持既有调用方平滑过渡。
+type Preloader = MediaPreloadEngine
+
 // DefaultPreloader 由程序生命周期启动，默认关闭。
 var DefaultPreloader = NewPreloader()
 
-// NewPreloader 创建尚未启动且默认关闭的协调器。
-func NewPreloader() *Preloader {
-	p := &Preloader{
+// DefaultPreloadEngine 指向进程级共享预加载引擎（与 DefaultPreloader 为同一实例）。
+var DefaultPreloadEngine = DefaultPreloader
+
+// NewMediaPreloadEngine 按给定配置创建尚未启动且默认关闭的预加载引擎。
+func NewMediaPreloadEngine(cfg MediaPreloadEngineConfig) *MediaPreloadEngine {
+	p := &MediaPreloadEngine{
+		cfg:       cfg.normalized(),
 		states:    make(map[string]*preloadState),
 		accounts:  make(map[PreloadAccount]preloadAccountState),
 		takeovers: make(map[string]time.Time),
@@ -174,6 +240,77 @@ func NewPreloader() *Preloader {
 	}
 	p.settings.Store(&preloadSettings{})
 	return p
+}
+
+// NewPreloader 创建默认配置的预加载引擎。
+func NewPreloader() *Preloader {
+	return NewMediaPreloadEngine(MediaPreloadEngineConfig{})
+}
+
+func (p *MediaPreloadEngine) configLocked() MediaPreloadEngineConfig {
+	return p.cfg.normalized()
+}
+
+// Configure 并发安全地更新队列上限、防抖延迟与冷却参数；Workers 仅在 Start 之前生效。
+func (p *MediaPreloadEngine) Configure(cfg MediaPreloadEngineConfig) {
+	if p == nil {
+		return
+	}
+	next := cfg.normalized()
+	p.mu.Lock()
+	if p.started {
+		next.Workers = p.configLocked().Workers
+	}
+	p.cfg = next
+	p.mu.Unlock()
+	p.signal()
+}
+
+// Stats 返回预加载引擎当前的有界队列与状态计数快照。
+func (p *MediaPreloadEngine) Stats() PreloadEngineStats {
+	if p == nil {
+		return PreloadEngineStats{}
+	}
+	settings := p.settings.Load()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return PreloadEngineStats{
+		Enabled:    settings.enabled,
+		Generation: settings.generation,
+		Queued:     len(p.queue),
+		Active:     len(p.active),
+		States:     len(p.states),
+		Accounts:   len(p.accounts),
+		Takeovers:  len(p.takeovers),
+	}
+}
+
+// InvalidateAccountCache 在账号凭据、身份变更或删除后，统一失效直链缓存并撤销该账号预加载作业。
+// 可直接注册到 models.SetOnAccountChangedHook(playback.InvalidateAccountCache)。
+func InvalidateAccountCache(accountID uint) {
+	if accountID == 0 {
+		return
+	}
+	if DefaultDirectLinkService != nil {
+		DefaultDirectLinkService.InvalidateAccount(accountID)
+	}
+	if DefaultPreloader != nil {
+		DefaultPreloader.CancelAccount(PreloadAccount{AccountID: accountID})
+	}
+}
+
+// InvalidateAccountSourceCache 按来源类型与账号 ID 统一失效直链缓存并撤销预加载作业。
+// 可直接注册到 models.SetOnAccountSourceChangedHook(playback.InvalidateAccountSourceCache)。
+func InvalidateAccountSourceCache(sourceType models.SourceType, accountID uint) {
+	if accountID == 0 {
+		return
+	}
+	if DefaultDirectLinkService != nil {
+		DefaultDirectLinkService.InvalidateAccount(accountID)
+	}
+	if DefaultPreloader != nil {
+		DefaultPreloader.CancelAccount(PreloadAccount{Provider: string(sourceType), AccountID: accountID})
+	}
 }
 
 // Enabled 供协议适配器在构造候选前无锁跳过关闭路径。
@@ -275,8 +412,9 @@ func (p *Preloader) Submit(candidate PreloadCandidate) bool {
 		if state != nil && account == (PreloadAccount{}) {
 			account = state.account
 		}
+		cfg := p.configLocked()
 		cooldown := p.accounts[preloadAccountKey(account)].cooldown
-		if !cooldown.After(now) && !p.takeovers[candidate.Source].After(now) && len(p.queue) < preloadQueueLimit {
+		if !cooldown.After(now) && !p.takeovers[candidate.Source].After(now) && len(p.queue) < cfg.QueueLimit {
 			if state == nil && p.reserveStateLocked(now) {
 				state = &preloadState{expiresAt: now.Add(URLCacheTTL), metadataLimit: candidate.MetadataLimit}
 				p.states[candidate.Key] = state
@@ -288,9 +426,9 @@ func (p *Preloader) Submit(candidate PreloadCandidate) bool {
 				state.terminal = false
 				state.candidate = candidate
 				p.sequence++
-				job := &preloadJob{candidate: candidate, run: state.run, state: state, generation: settings.generation, sequence: p.sequence, readyAt: now, expiresAt: now.Add(preloadWaitLimit)}
+				job := &preloadJob{candidate: candidate, run: state.run, state: state, generation: settings.generation, sequence: p.sequence, readyAt: now, expiresAt: now.Add(cfg.WaitLimit)}
 				if candidate.Kind == PreloadDetail {
-					job.readyAt = now.Add(preloadDetailWait)
+					job.readyAt = now.Add(cfg.DetailDelay)
 				}
 				state.job = job
 				p.queue = append(p.queue, job)
@@ -348,14 +486,21 @@ func (p *Preloader) CancelAll() {
 	p.cancelMatching(func(*preloadJob) bool { return true }, false)
 }
 
-// CancelAccount 在凭据提交成功后撤销旧作业；空 UserID 匹配该本地账号的所有旧 UID。
+// CancelAccount 在凭据提交成功后撤销旧作业；空 Provider 仅按非零 AccountID 精确匹配，非空 Provider 可同时撤销尚未绑定本地账号 ID 的同提供方作业，空 UserID 匹配该本地账号的所有旧 UID。
 func (p *Preloader) CancelAccount(account PreloadAccount) {
+	if account.Provider == "" && account.AccountID == 0 {
+		return
+	}
 	p.cancelMatching(func(job *preloadJob) bool {
 		actual := job.state.account
 		if actual == (PreloadAccount{}) {
 			actual = job.candidate.Account
 		}
-		return actual.Provider == account.Provider && (actual.AccountID == account.AccountID || actual.AccountID == 0) && (account.UserID == "" || actual.UserID == "" || actual.UserID == account.UserID)
+		if account.Provider != "" && actual.Provider != account.Provider {
+			return false
+		}
+		return (actual.AccountID == account.AccountID || (account.Provider != "" && account.AccountID != 0 && actual.AccountID == 0)) &&
+			(account.UserID == "" || actual.UserID == "" || actual.UserID == account.UserID)
 	}, false)
 }
 
@@ -380,8 +525,9 @@ func (p *Preloader) Takeover(source string) {
 	}
 	p.mu.Lock()
 	now := time.Now()
+	cfg := p.configLocked()
 	if _, exists := p.takeovers[source]; exists || p.reserveStateLocked(now) {
-		p.takeovers[source] = now.Add(preloadWaitLimit)
+		p.takeovers[source] = now.Add(cfg.WaitLimit)
 	}
 	tasks := p.cancelLocked(func(job *preloadJob) bool { return job.candidate.Source == source || job.state.source == source }, true)
 	p.mu.Unlock()
@@ -610,7 +756,8 @@ func (t *PreloadTask) beginSource(account PreloadAccount, source string) bool {
 	if !exists && !p.reserveStateLocked(now) {
 		return false
 	}
-	state.nextStart = now.Add(preloadAccountGap)
+	cfg := p.configLocked()
+	state.nextStart = now.Add(cfg.AccountGap)
 	p.accounts[key] = state
 	t.job.state.attempts++
 	t.signing = true
@@ -658,10 +805,11 @@ func (p *Preloader) signal() {
 }
 
 func (p *Preloader) reserveStateLocked(now time.Time) bool {
-	if len(p.states)+len(p.accounts)+len(p.takeovers) >= preloadStateLimit {
+	limit := p.configLocked().StateLimit
+	if len(p.states)+len(p.accounts)+len(p.takeovers) >= limit {
 		p.sweepLocked(now, true)
 	}
-	return len(p.states)+len(p.accounts)+len(p.takeovers) < preloadStateLimit
+	return len(p.states)+len(p.accounts)+len(p.takeovers) < limit
 }
 
 func (p *Preloader) sweepLocked(now time.Time, force bool) {
@@ -736,7 +884,8 @@ func (p *Preloader) nextLocked(now time.Time) (*preloadJob, time.Time) {
 		if next.IsZero() || job.expiresAt.Before(next) {
 			next = job.expiresAt
 		}
-		if len(p.active) >= preloadWorkers || !p.accountAvailableLocked(job) {
+		cfg := p.configLocked()
+		if len(p.active) >= cfg.Workers || !p.accountAvailableLocked(job) {
 			i++
 			continue
 		}
@@ -759,7 +908,7 @@ func (p *Preloader) nextLocked(now time.Time) (*preloadJob, time.Time) {
 				break
 			}
 		}
-		ctx, stop := context.WithTimeout(p.root, preloadRunLimit)
+		ctx, stop := context.WithTimeout(p.root, p.configLocked().RunLimit)
 		selected.task = &PreloadTask{owner: p, job: selected, ctx: ctx, stop: stop, log: selected.candidate.Log}
 		p.active = append(p.active, selected)
 	}
@@ -786,8 +935,13 @@ func (p *Preloader) work() {
 		p.mu.Unlock()
 		finishPreloadCancellation(tasks)
 	}()
+	p.mu.Lock()
+	workerCount := p.configLocked().Workers
+	p.mu.Unlock()
 	var workers sync.WaitGroup
-	workers.Go(p.workLoop)
+	for range workerCount - 1 {
+		workers.Go(p.workLoop)
+	}
 	p.workLoop()
 	workers.Wait()
 }
@@ -880,7 +1034,8 @@ func (p *Preloader) finish(job *preloadJob, result PreloadResult, started time.T
 		event.reason = "candidate_changed"
 		return event
 	}
-	if task.Valid() && len(p.queue) < preloadQueueLimit && job.expiresAt.After(now) &&
+	cfg := p.configLocked()
+	if task.Valid() && len(p.queue) < cfg.QueueLimit && job.expiresAt.After(now) &&
 		(task.waitingAccount || (!task.deferred.IsZero() && task.deferred.Before(job.expiresAt))) {
 		job.task = nil
 		if !task.deferred.IsZero() {
@@ -909,8 +1064,8 @@ func (p *Preloader) finish(job *preloadJob, result PreloadResult, started time.T
 			} else if !exists {
 				p.reserveStateLocked(now)
 			}
-			if exists || len(p.states)+len(p.accounts)+len(p.takeovers) < preloadStateLimit {
-				account.cooldown = maxTime(account.cooldown, now.Add(max(preloadRiskWait, result.RetryAfter)))
+			if exists || len(p.states)+len(p.accounts)+len(p.takeovers) < cfg.StateLimit {
+				account.cooldown = maxTime(account.cooldown, now.Add(max(cfg.RiskWait, result.RetryAfter)))
 				p.accounts[key] = account
 				event.cooldown = account.cooldown.Sub(now)
 			}
@@ -939,7 +1094,7 @@ func (p *Preloader) finish(job *preloadJob, result PreloadResult, started time.T
 		event.reason = "cached"
 	case result.Outcome == PreloadTransient && !state.revoked && state.attempts < 2:
 		state.terminal = false
-		state.retryAt = now.Add(preloadRetryWait)
+		state.retryAt = now.Add(cfg.RetryWait)
 		event.reason = "transient_retry"
 	case task.signing && (result.Outcome == PreloadFailed || result.Outcome == PreloadTransient):
 		event.level = helpers.LogLevelWarn

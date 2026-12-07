@@ -2,8 +2,6 @@ package controllers
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -11,31 +9,21 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
+	"qmediasync/internal/playback"
 	"qmediasync/internal/requests"
 	v115open "qmediasync/internal/v115/openapi"
 	"qmediasync/internal/validation"
 )
 
-const maxProxy115Tickets = 4096
-
-type proxy115TicketEntry struct {
-	target    string
-	baidupan  bool
-	expiresAt time.Time
-}
-
 var (
 	originalDefaultTransport = http.DefaultTransport
 	proxy115SharedTransport  = newProxy115SharedTransport()
-	proxyTicketMu            sync.Mutex
-	proxyTickets             = make(map[string]proxy115TicketEntry)
 )
 
 func newProxy115SharedTransport() *http.Transport {
@@ -58,61 +46,11 @@ func proxy115Transport() http.RoundTripper {
 }
 
 func issueProxy115Ticket(target string, baidupan bool, ttl time.Duration) (string, error) {
-	if ttl <= 0 {
-		ttl = 30 * time.Second
-	}
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return "", err
-	}
-	ticket := hex.EncodeToString(raw)
-	now := time.Now()
-	expiresAt := now.Add(ttl)
-
-	proxyTicketMu.Lock()
-	defer proxyTicketMu.Unlock()
-	if len(proxyTickets) >= maxProxy115Tickets {
-		for k, v := range proxyTickets {
-			if now.After(v.expiresAt) {
-				delete(proxyTickets, k)
-			}
-		}
-		for len(proxyTickets) >= maxProxy115Tickets {
-			var oldestKey string
-			var oldestExp time.Time
-			for k, v := range proxyTickets {
-				if oldestKey == "" || v.expiresAt.Before(oldestExp) {
-					oldestKey = k
-					oldestExp = v.expiresAt
-				}
-			}
-			if oldestKey == "" {
-				break
-			}
-			delete(proxyTickets, oldestKey)
-		}
-	}
-	proxyTickets[ticket] = proxy115TicketEntry{
-		target:    target,
-		baidupan:  baidupan,
-		expiresAt: expiresAt,
-	}
-	return ticket, nil
+	return playback.DefaultProxyTickets.Issue(target, baidupan, ttl)
 }
 
-func resolveProxy115Ticket(ticket string) (proxy115TicketEntry, bool) {
-	now := time.Now()
-	proxyTicketMu.Lock()
-	defer proxyTicketMu.Unlock()
-	entry, ok := proxyTickets[ticket]
-	if !ok {
-		return proxy115TicketEntry{}, false
-	}
-	if now.After(entry.expiresAt) {
-		delete(proxyTickets, ticket)
-		return proxy115TicketEntry{}, false
-	}
-	return entry, true
+func resolveProxy115Ticket(ticket string) (playback.ProxyTicketEntry, bool) {
+	return playback.DefaultProxyTickets.Resolve(ticket)
 }
 
 func isProxy115SkippedHeader(name string) bool {
@@ -155,12 +93,12 @@ func Proxy115(c *gin.Context) {
 			httpapi.Failure(c, http.StatusForbidden, httpapi.Error{Code: ErrorCodeForbidden, Message: "代理票据无效或已过期"})
 			return
 		}
-		if err := validation.DownloadProxyURL("url", entry.target); err != nil {
+		if err := validation.DownloadProxyURL("url", entry.Target); err != nil {
 			httpapi.Failure(c, http.StatusForbidden, httpapi.Error{Code: ErrorCodeForbidden, Message: "只允许反代 115 或百度网盘下载链接", Cause: err})
 			return
 		}
-		target = entry.target
-		if entry.baidupan && proxyReq.BaiduPan == "" {
+		target = entry.Target
+		if entry.BaiduPan && proxyReq.BaiduPan == "" {
 			proxyReq.BaiduPan = "1"
 		}
 	}

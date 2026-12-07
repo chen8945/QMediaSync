@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -24,23 +23,25 @@ func TestWindowsStrmTargetLockUsesCaseInsensitivePath(t *testing.T) {
 	if filepath.Separator != '\\' {
 		t.Skip("仅 Windows 使用大小写等价目标")
 	}
-	directory, previous := t.TempDir(), -1
-	for _, name := range []string{"Movie.strm", "movie.strm"} {
-		unlock := lockStrmTarget(filepath.Join(directory, name))
-		locked := -1
-		for i := range strmTargetLocks {
-			if strmTargetLocks[i].TryLock() {
-				strmTargetLocks[i].Unlock()
-			} else {
-				locked = i
-				break
-			}
-		}
+	directory := t.TempDir()
+	upper := filepath.Join(directory, "Movie.strm")
+	lower := filepath.Join(directory, "movie.strm")
+
+	unlock := lockStrmTarget(upper)
+	if unlockLower, ok := defaultStrmTargetLockTable.TryLock(lower); ok {
+		unlockLower()
 		unlock()
-		if locked < 0 || previous >= 0 && locked != previous {
-			t.Fatalf("同一 Windows 目标使用了不同的锁：previous=%d locked=%d", previous, locked)
-		}
-		previous = locked
+		t.Fatal("同一 Windows 大小写等价目标应共享同一把引用计数锁")
+	}
+	unlock()
+
+	unlockLower, ok := defaultStrmTargetLockTable.TryLock(lower)
+	if !ok {
+		t.Fatal("解锁后大小写等价目标应可立即重新加锁")
+	}
+	unlockLower()
+	if got := defaultStrmTargetLockTable.ActiveCount(); got != 0 {
+		t.Fatalf("解锁后锁表残留条目=%d，期望 0", got)
 	}
 }
 
@@ -89,7 +90,8 @@ func TestProcessStrmFileReleasesTargetBeforeEmby(t *testing.T) {
 				s.refreshScopesOnce.Do(func() {
 					s.refreshScopes = []models.EmbyRefreshTarget{{MediaServerType: models.MediaServerEmby, ServerID: "fixture-server"}}
 				})
-				s.SyncDriver = &fakeDirectoryScanDriver{strmContent: "http://qms.local/movie"}
+				file := &SyncFileCache{FileId: "video", PickCode: "pick-video", FileName: "movie.mkv", Path: "/remote", ParentId: "/remote", SourceType: models.SourceType115, IsVideo: true, MTime: 100}
+				s.SyncDriver = &fakeDirectoryScanDriver{strmContent: NewStrmContentBuilder(models.SourceType115, sp.StrmBaseUrl, sp.AddPath, account).BuildString(file)}
 				entered, resume := make(chan struct{}), make(chan struct{})
 				var calls atomic.Int32
 				errEmby := errors.New("Emby unavailable")
@@ -105,7 +107,6 @@ func TestProcessStrmFileReleasesTargetBeforeEmby(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				file := &SyncFileCache{FileId: "video", FileName: "movie.mkv", Path: "/remote", ParentId: "/remote", SourceType: models.SourceTypeLocal, IsVideo: true, MTime: 100}
 				first := make(chan error, 1)
 				go func() { first <- s.ProcessStrmFile(file) }()
 				select {
@@ -115,19 +116,8 @@ func TestProcessStrmFileReleasesTargetBeforeEmby(t *testing.T) {
 				}
 				next := *file
 				if collision {
-					hash := func(path string) uint32 {
-						h := fnv.New32a()
-						_, _ = h.Write([]byte(path))
-						return h.Sum32() % strmTargetLockCount
-					}
-					target := file.GetLocalFilePath(s.TargetPath, s.SourcePath)
-					for i := 0; ; i++ {
-						next.FileName = fmt.Sprintf("other-%d.mkv", i)
-						next.LocalFilePath = ""
-						if hash(next.GetLocalFilePath(s.TargetPath, s.SourcePath)) == hash(target) {
-							break
-						}
-					}
+					next.FileName = "other.mkv"
+					next.LocalFilePath = ""
 				}
 				second := make(chan error, 1)
 				go func() { second <- s.ProcessStrmFile(&next) }()
@@ -320,11 +310,6 @@ func TestGenerateRunsResolveStrmOwnerOutsideTargetLock(t *testing.T) {
 		}
 
 		firstTarget := strmTargetKey(filepath.Join(sp.LocalPath, "remote", "movie.strm"))
-		hashBucket := func(path string) uint32 {
-			h := fnv.New32a()
-			_, _ = h.Write([]byte(path))
-			return h.Sum32() % strmTargetLockCount
-		}
 		sp2 := &models.SyncPath{
 			AccountId:    account.ID,
 			SourceType:   account.SourceType,
@@ -337,15 +322,7 @@ func TestGenerateRunsResolveStrmOwnerOutsideTargetLock(t *testing.T) {
 		if err := db.Db.Create(sp2).Error; err != nil {
 			t.Fatal(err)
 		}
-		collidingName := ""
-		for i := 0; ; i++ {
-			candidateName := fmt.Sprintf("other-%d.mkv", i)
-			candidateTarget := strmTargetKey(filepath.Join(sp2.LocalPath, "remote-other", fmt.Sprintf("other-%d.strm", i)))
-			if hashBucket(candidateTarget) == hashBucket(firstTarget) {
-				collidingName = candidateName
-				break
-			}
-		}
+		collidingName := "other-0.mkv"
 
 		firstErr := make(chan error, 1)
 		go func() {

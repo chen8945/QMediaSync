@@ -124,11 +124,9 @@ func (state *preloadState) update(scope string, generation uint64, update func(*
 		state.generation = generation
 	}
 	now := time.Now()
-	for key, previous := range state.devices {
-		if now.Sub(previous.used) >= preloadObservationTTL {
-			delete(state.devices, key)
-		}
-	}
+	playback.SweepPreloadDeviceMap(state.devices, now, preloadObservationTTL, func(previous preloadDevice, now time.Time, ttl time.Duration) bool {
+		return now.Sub(previous.used) >= ttl
+	})
 	device, exists := state.devices[scope]
 	if !exists && len(state.devices) >= sourceCacheCapacity {
 		return preloadDevice{}, false
@@ -347,7 +345,8 @@ func (inst *instance) reconcilePreloadPlayer(r *http.Request, source Source, usa
 
 func (inst *instance) preloadEnabled() bool {
 	return inst.ctx.Err() == nil && inst.service.options.Preloader != nil &&
-		inst.service.options.NewPreload != nil && inst.service.options.Preloader.Enabled()
+		(inst.service.options.NewPreload != nil || inst.service.options.DirectLink != nil) &&
+		inst.service.options.Preloader.Enabled()
 }
 
 func preloadNativePath(value string) bool {
@@ -929,7 +928,7 @@ func (w *preloadPlaybackWriter) successful() bool {
 }
 
 func validPreloadUA(value string) bool {
-	return value != "" && len(value) <= 8192 && !strings.ContainsAny(value, "\r\n\x00")
+	return playback.ValidPreloadUA(value, 8192)
 }
 
 func (inst *instance) observeCompatibleSource(r *http.Request, itemID string, sources []Source, payload map[string]any) {
@@ -1351,7 +1350,13 @@ func (inst *instance) submitPreload(r *http.Request, scope string, item preloadI
 					if target == nil {
 						return playback.PreloadResult{Outcome: playback.PreloadSkipped, Reason: "source_unavailable"}
 					}
-					_, run, ok = inst.service.options.NewPreload(target.String(), playerUA, false)
+					if inst.service.options.NewPreload != nil {
+						_, run, ok = inst.service.options.NewPreload(target.String(), playerUA, false)
+					} else if inst.service.options.DirectLink != nil {
+						_, run, ok = inst.service.options.DirectLink.NewPreload(target.String(), playerUA, false)
+					} else {
+						ok = false
+					}
 				} else {
 					_, run, ok = playback.NewExternalPreload(resolved.url, playerUA, inst.transport)
 				}
@@ -1390,9 +1395,8 @@ func (inst *instance) preloadMetadata(ctx context.Context, task *playback.Preloa
 
 func (inst *instance) preloadMetadataGET(ctx context.Context, task *playback.PreloadTask, headers http.Header, token, endpoint string, query url.Values, final bool) (map[string]any, int, error) {
 	var payload map[string]any
-	status := 0
-	call := func(ctx context.Context) (bool, error) {
-		status = 0
+	client := &http.Client{Transport: inst.transport}
+	status, err := playback.FetchPreloadMetadataJSON(ctx, task, client, func(callCtx context.Context) (*http.Request, error) {
 		target := *inst.upstream
 		target.Path, target.RawPath = endpoint, ""
 		values := url.Values{"api_key": {token}, "Fields": {"Path,MediaSources,SeriesId,SeasonId"}}
@@ -1400,69 +1404,38 @@ func (inst *instance) preloadMetadataGET(ctx context.Context, task *playback.Pre
 			values[name] = value
 		}
 		target.RawQuery = values.Encode()
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+		request, err := http.NewRequestWithContext(callCtx, http.MethodGet, target.String(), nil)
 		if err != nil {
-			return false, errors.New("元数据请求无效")
+			return nil, errors.New("元数据请求无效")
 		}
 		request.Header = headers.Clone()
-		client := &http.Client{Transport: inst.transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		response, err := client.Do(request)
-		if err != nil {
-			return ctx.Err() == nil, errors.New("元数据连接失败")
-		}
-		defer response.Body.Close()
-		status = response.StatusCode
-		if response.StatusCode != http.StatusOK {
-			return response.StatusCode == 502 || response.StatusCode == 503 || response.StatusCode == 504, errors.New("元数据状态不符")
-		}
-		encoded, err := io.ReadAll(io.LimitReader(response.Body, metadataLimit+1))
-		if err != nil || len(encoded) > metadataLimit {
-			return false, errors.New("元数据响应无法读取")
-		}
-		decoded, ok := decodeMetadata(encoded, response.Header.Get("Content-Encoding"))
-		if !ok || json.Unmarshal(decoded, &payload) != nil || payload == nil {
-			return false, errors.New("元数据格式不符")
-		}
-		return false, nil
-	}
-	var err error
-	if final {
-		err = task.FinalMetadataGET(ctx, call)
-	} else {
-		// 分集列表只补查一页一次，不用失败重试重复拉取。
-		err = task.Metadata(ctx, query == nil, call)
+		return request, nil
+	}, &payload, playback.PreloadMetadataFetchOptions{
+		SafeGET:         query == nil,
+		FinalGET:        final,
+		BodyLimit:       metadataLimit,
+		RequireJSONType: false,
+	})
+	if err == nil && payload == nil {
+		return nil, status, errors.New("元数据格式不符")
 	}
 	return payload, status, err
 }
 
 func preloadMetadataFailure(err error, status int) playback.PreloadResult {
-	result := playback.PreloadResult{Outcome: playback.PreloadSkipped, Reason: "metadata_request_failed", StatusSource: "飞牛", HTTPStatus: status}
-	switch {
-	case errors.Is(err, playback.ErrPreloadMetadataBudget):
-		result.Reason, result.HTTPStatus = "metadata_budget", 0
-	case errors.Is(err, playback.ErrPreloadCanceled), errors.Is(err, context.Canceled):
-		result.Reason = "canceled"
-	case errors.Is(err, context.DeadlineExceeded):
-		result.Reason = "timeout"
+	result := playback.PreloadMetadataFailure("飞牛", "metadata_request_failed", err, status, true)
+	result.StatusSource = "飞牛"
+	if !errors.Is(err, playback.ErrPreloadMetadataBudget) {
+		result.HTTPStatus = status
 	}
 	return result
 }
 
 func preloadTrigger(kind string, next bool) string {
 	if next {
-		return "播放接近结束"
+		return playback.PreloadTriggerLabel("Episode", playback.PreloadNext)
 	}
-	switch kind {
-	case "Movie":
-		return "电影详情"
-	case "Episode":
-		return "单集详情"
-	case "Series", "TV":
-		return "剧集页待播集"
-	case "Season":
-		return "季页待播集"
-	}
-	return ""
+	return playback.PreloadTriggerLabel(kind, playback.PreloadDetail)
 }
 
 type preloadDisplay struct {
@@ -1492,16 +1465,7 @@ func preloadDisplayFrom(payload map[string]any, native bool) preloadDisplay {
 }
 
 func (value preloadDisplay) title() string {
-	title := value.name
-	if value.numbered {
-		if value.series != "" {
-			title = value.series
-		}
-		if title != "" {
-			return fmt.Sprintf("%s S%02dE%02d", title, int(value.season), int(value.episode))
-		}
-	}
-	return title
+	return playback.FormatPreloadTitle(value.name, value.series, int(value.season), int(value.episode), value.numbered)
 }
 
 type preloadProgressReport struct {

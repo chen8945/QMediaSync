@@ -16,11 +16,18 @@ import (
 
 // selectGenerationTasks 先排除仍有依赖的任务，再凑足一批，避免队头挡住独立文件。
 func selectGenerationTasks(ctx context.Context, limit int, blockers []*models.StrmGenerationTask) ([]*models.StrmGenerationTask, error) {
+	return selectGenerationTasksExcluding(ctx, limit, blockers, nil)
+}
+
+func selectGenerationTasksExcluding(ctx context.Context, limit int, blockers []*models.StrmGenerationTask, excludeIDs map[uint]struct{}) ([]*models.StrmGenerationTask, error) {
 	if limit <= 0 {
 		limit = 10
 	}
 	paths := make(map[uint]*models.SyncPath)
 	readPath := func(id uint) (*models.SyncPath, error) {
+		if id == 0 {
+			return nil, nil
+		}
 		if path, ok := paths[id]; ok {
 			return path, nil
 		}
@@ -63,6 +70,9 @@ func selectGenerationTasks(ctx context.Context, limit int, blockers []*models.St
 			return nil, err
 		}
 		for _, task := range page {
+			if _, active := excludeIDs[task.ID]; active {
+				continue
+			}
 			if _, err := readPath(task.SyncPathId); err != nil {
 				return nil, err
 			}
@@ -168,6 +178,9 @@ func checkGenerationDependencies(ctx context.Context, task *models.StrmGeneratio
 }
 
 func generationTaskScopes(ctx context.Context, task *models.StrmGenerationTask) ([]syncscope.Scope, error) {
+	if task.SyncPathId == 0 {
+		return generationTaskScopesWithPath(ctx, task, nil)
+	}
 	sp, err := generationTaskSyncPath(ctx, task.SyncPathId)
 	if err != nil {
 		return nil, err
@@ -187,6 +200,10 @@ func generationTaskSyncPath(ctx context.Context, syncPathID uint) (*models.SyncP
 }
 
 func generationTaskScopesWithPath(ctx context.Context, task *models.StrmGenerationTask, sp *models.SyncPath) ([]syncscope.Scope, error) {
+	if sp == nil {
+		// 未绑定同步目录任务（sync_path_id == 0）绝不查询 sync_files，按规则与远端/本地路径构造范围。
+		return unboundGenerationTaskScopes(ctx, task)
+	}
 	file := &SyncFileCache{FileId: task.FileId, PickCode: task.PickCode, ParentId: task.ParentId,
 		Path: task.Path, FileName: task.FileName, FileSize: task.FileSize, MTime: task.Mtime,
 		Sha1: task.Sha1, SourceType: sp.SourceType}
@@ -248,4 +265,56 @@ func generationTaskScopesWithPath(ctx context.Context, task *models.StrmGenerati
 		}
 		afterID = old[len(old)-1].ID
 	}
+}
+
+func unboundGenerationTaskScopes(ctx context.Context, task *models.StrmGenerationTask) ([]syncscope.Scope, error) {
+	if task == nil {
+		return nil, nil
+	}
+	var scopes []syncscope.Scope
+	if task.DirectoryUploadRuleId != nil && *task.DirectoryUploadRuleId > 0 {
+		var rule models.DirectoryUploadRule
+		if err := db.Db.WithContext(ctx).First(&rule, *task.DirectoryUploadRuleId).Error; err == nil {
+			sourceType := rule.SourceType
+			accountID := task.AccountId
+			if accountID == 0 {
+				accountID = rule.AccountId
+			}
+			remotePath := JoinRemotePath(sourceType, task.Path, task.FileName)
+			if remotePath == "" {
+				remotePath = rule.RemoteRootPath
+			}
+			localPath := rule.LocalStrmPath
+			if task.Path != "" && task.FileName != "" && rule.LocalStrmPath != "" {
+				resolver := NewStrmPathResolver(sourceType, rule.RemoteRootPath, rule.LocalStrmPath, nil)
+				if lp, _ := resolver.ResolveLocalPath(task.Path, task.FileName, true, nil, ""); lp != "" {
+					localPath = lp
+				}
+			}
+			scopes = append(scopes, syncscope.Scope{
+				SourceType: string(sourceType),
+				AccountID:  accountID,
+				RemotePath: remotePath,
+				LocalPath:  localPath,
+			})
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+	if len(scopes) == 0 && (task.Path != "" || task.FileName != "") {
+		scopes = append(scopes, syncscope.Scope{
+			AccountID:  task.AccountId,
+			RemotePath: JoinRemotePath(models.SourceType115, task.Path, task.FileName),
+		})
+	}
+	if task.UploadTaskId != 0 {
+		var upload models.DbUploadTask
+		if err := db.Db.WithContext(ctx).First(&upload, task.UploadTaskId).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		if upload.Source == models.UploadSourceDirectoryMonitor && upload.LocalFullPath != "" {
+			scopes = append(scopes, syncscope.Scope{LocalPath: upload.LocalFullPath})
+		}
+	}
+	return scopes, nil
 }

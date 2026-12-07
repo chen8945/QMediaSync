@@ -3,7 +3,6 @@ package syncstrm
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
 	"sync"
 
 	"qmediasync/internal/helpers"
@@ -120,41 +119,12 @@ func (b *SyncFileCache) GetLocalFilePath(targetPath, sourcePath string) string {
 	if b.LocalFilePath != "" {
 		return b.LocalFilePath
 	}
-	// 视频文件要转成 STRM 扩展名
-	fileName := b.FileName
-	if b.IsVideo {
-		ext := filepath.Ext(fileName)
-		baseName := strings.TrimSuffix(fileName, ext)
-		fileName = baseName + ".strm"
+	resolver := StrmPathResolver{
+		SourceType: b.SourceType,
+		SourcePath: sourcePath,
+		TargetPath: targetPath,
 	}
-	parent := b.GetPath()
-	if b.SourceType == models.SourceType115 {
-		localName := helpers.Local115Name(fileName)
-		b.mapped115 = localName != fileName
-		fileName = localName
-		if b.local115Parent != "" {
-			parent = b.local115Parent
-		} else if len(b.Paths) > 0 {
-			_, parent = local115ParentPath(b.Paths)
-			b.local115Parent = parent
-		} else {
-			parent = helpers.Local115Path(parent)
-		}
-		b.mapped115 = b.mapped115 || parent != b.GetPath() && parent != strings.TrimPrefix(b.GetPath(), "/")
-	}
-	fullPath := filepath.Join(targetPath, parent, fileName)
-	if b.SourceType == models.SourceTypeLocal {
-		// 本地不能拼接完整的 file.Path
-		relPath, err := filepath.Rel(sourcePath, b.GetPath())
-		if err != nil {
-			return ""
-		}
-		fullPath = filepath.Join(targetPath, relPath, fileName)
-	}
-	// 将 Windows 路径转换为 Unix 路径
-	fullPath = filepath.ToSlash(fullPath)
-	b.LocalFilePath = fullPath
-	return b.LocalFilePath
+	return resolver.ResolveFileLocalPath(b)
 }
 
 // 将 SyncFileCache 转换为 models.SyncFile

@@ -1,70 +1,44 @@
 package models
 
 import (
-	"context"
 	"errors"
+	"sync"
 	"testing"
-	"time"
 
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
-	"qmediasync/internal/playback"
 	v115auth "qmediasync/internal/v115/auth"
 )
 
-// 保持一个即将发布的旧身份作业，检查提交通知与发布门禁的真实配合。
-func activeAccountPreload(t *testing.T, account *Account) (*playback.PreloadTask, func() bool) {
-	t.Helper()
-	previous := playback.DefaultPreloader
-	preloader := playback.NewPreloader()
-	playback.DefaultPreloader = preloader
-	preloader.Apply(true, 1)
-	preloader.Start(t.Context())
-	started := make(chan *playback.PreloadTask, 1)
-	finish := make(chan struct{})
-	published := make(chan bool, 1)
-	if !preloader.Submit(playback.PreloadCandidate{
-		Key: "old-account-source", Scope: "authenticated-device", Kind: playback.PreloadNext,
-		Account: playback.PreloadAccount{Provider: string(account.SourceType), AccountID: account.ID, UserID: account.UserId},
-		Run: func(ctx context.Context, task *playback.PreloadTask) playback.PreloadResult {
-			if !task.BeginSignature(playback.PreloadAccount{Provider: string(account.SourceType), AccountID: account.ID, UserID: account.UserId}, "old-account-source") {
-				return playback.PreloadResult{Outcome: playback.PreloadSkipped}
-			}
-			started <- task
-			select {
-			case <-finish:
-			case <-ctx.Done():
-			}
-			published <- task.Publish(func() bool { return true })
-			return playback.PreloadResult{Outcome: playback.PreloadSkipped}
-		},
-	}) {
-		t.Fatal("旧身份作业未接纳")
-	}
-	t.Cleanup(func() {
-		preloader.Stop()
-		playback.DefaultPreloader = previous
-	})
-	var task *playback.PreloadTask
-	select {
-	case task = <-started:
-	case <-time.After(time.Second):
-		t.Fatal("旧身份作业未启动")
-	}
-	return task, func() bool {
-		close(finish)
-		select {
-		case ok := <-published:
-			return ok
-		case <-time.After(time.Second):
-			t.Fatal("旧身份作业未结束")
-			return false
-		}
-	}
+type recordedAccountChange struct {
+	sourceType SourceType
+	accountID  uint
 }
 
-func TestAccountCommitCancelsOldPreload(t *testing.T) {
+func captureAccountChangeHooks(t *testing.T) (*[]uint, *[]recordedAccountChange) {
+	t.Helper()
+	var mu sync.Mutex
+	var idCalls []uint
+	var sourceCalls []recordedAccountChange
+	SetOnAccountChangedHook(func(accountID uint) {
+		mu.Lock()
+		idCalls = append(idCalls, accountID)
+		mu.Unlock()
+	})
+	SetOnAccountSourceChangedHook(func(sourceType SourceType, accountID uint) {
+		mu.Lock()
+		sourceCalls = append(sourceCalls, recordedAccountChange{sourceType: sourceType, accountID: accountID})
+		mu.Unlock()
+	})
+	t.Cleanup(func() {
+		SetOnAccountChangedHook(nil)
+		SetOnAccountSourceChangedHook(nil)
+	})
+	return &idCalls, &sourceCalls
+}
+
+func TestAccountCommitNotifiesAccountChangedHooks(t *testing.T) {
 	source := v115auth.Source{SourceType: v115auth.SourceTypeBuiltInAppID, Provider: v115auth.ProviderOfficialPKCE, AppID: "100197849"}
 	for _, test := range []struct {
 		name string
@@ -121,16 +95,19 @@ func TestAccountCommitCancelsOldPreload(t *testing.T) {
 			if err := db.Db.Create(account).Error; err != nil {
 				t.Fatal(err)
 			}
-			task, finish := activeAccountPreload(t, account)
+			idCalls, sourceCalls := captureAccountChangeHooks(t)
 			test.run(t, account)
-			if task.Valid() || finish() {
-				t.Fatal("账号成功提交后旧作业仍能发布")
+			if len(*idCalls) != 1 || (*idCalls)[0] != account.ID {
+				t.Fatalf("账号变更回调调用 = %v，期望 [%d]", *idCalls, account.ID)
+			}
+			if len(*sourceCalls) != 1 || (*sourceCalls)[0] != (recordedAccountChange{sourceType: SourceType115, accountID: account.ID}) {
+				t.Fatalf("带来源账号变更回调调用 = %v，期望 [{115 %d}]", *sourceCalls, account.ID)
 			}
 		})
 	}
 }
 
-func TestAccountFailedWriteKeepsPreload(t *testing.T) {
+func TestAccountFailedWriteDoesNotNotifyChangedHooks(t *testing.T) {
 	for _, test := range []string{"database_failure", "delete_lookup_failure", "stale_refresh", "stale_clear", "duplicate_identity", "missing_account"} {
 		t.Run(test, func(t *testing.T) {
 			setupOpenListAccountTest(t)
@@ -138,7 +115,7 @@ func TestAccountFailedWriteKeepsPreload(t *testing.T) {
 			if err := db.Db.Create(account).Error; err != nil {
 				t.Fatal(err)
 			}
-			task, finish := activeAccountPreload(t, account)
+			idCalls, sourceCalls := captureAccountChangeHooks(t)
 			switch test {
 			case "database_failure":
 				if err := db.Db.Callback().Update().Before("gorm:update").Register("test:preload_commit_failure", func(tx *gorm.DB) { tx.AddError(errors.New("write failed")) }); err != nil {
@@ -189,24 +166,50 @@ func TestAccountFailedWriteKeepsPreload(t *testing.T) {
 					t.Fatal("不存在账号的身份更新被接受")
 				}
 			}
-			if !task.Valid() || !finish() {
-				t.Fatal("未提交的账号更新撤销了有效作业")
+			if len(*idCalls) != 0 || len(*sourceCalls) != 0 {
+				t.Fatalf("未提交的账号更新错误触发了回调：id=%v source=%v", *idCalls, *sourceCalls)
 			}
 		})
 	}
 }
 
-func TestBaiduAuthorizationCancelsOldPreload(t *testing.T) {
+func TestBaiduAuthorizationNotifiesAccountChangedHooks(t *testing.T) {
 	setupOpenListAccountTest(t)
 	account := &Account{SourceType: SourceTypeBaiduPan, UserId: "old-user", Token: "old-token", RefreshToken: "old-refresh"}
 	if err := db.Db.Create(account).Error; err != nil {
 		t.Fatal(err)
 	}
-	task, finish := activeAccountPreload(t, account)
+	idCalls, sourceCalls := captureAccountChangeHooks(t)
 	if err := account.ReplaceBaiDuPanAuthorization("new-token", "new-refresh", 3600, "new-user", "name"); err != nil {
 		t.Fatal(err)
 	}
-	if task.Valid() || finish() {
-		t.Fatal("百度授权更新后旧作业仍能发布")
+	if len(*idCalls) != 1 || (*idCalls)[0] != account.ID {
+		t.Fatalf("百度授权更新未触发账号变更回调：%v", *idCalls)
 	}
+	if len(*sourceCalls) != 1 || (*sourceCalls)[0] != (recordedAccountChange{sourceType: SourceTypeBaiduPan, accountID: account.ID}) {
+		t.Fatalf("百度授权更新未触发带来源变更回调：%v", *sourceCalls)
+	}
+}
+
+func TestAccountChangedHookConcurrentSwapAndNotify(t *testing.T) {
+	t.Cleanup(func() {
+		SetOnAccountChangedHook(nil)
+		SetOnAccountSourceChangedHook(nil)
+	})
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			for j := range 50 {
+				if (i+j)%2 == 0 {
+					SetOnAccountChangedHook(func(uint) {})
+					SetOnAccountSourceChangedHook(func(SourceType, uint) {})
+				} else {
+					SetOnAccountChangedHook(nil)
+					SetOnAccountSourceChangedHook(nil)
+				}
+				cancelAccountPreload(SourceType115, uint(i+1))
+			}
+		})
+	}
+	wg.Wait()
 }

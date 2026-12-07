@@ -372,16 +372,47 @@ func (t *tvShowScrapeImpl) GetEpisodeUploadFiles(mediaFile *models.ScrapeMediaFi
 	return fileList, nil
 }
 
-// SyncFilesToSTRMPath 将剧集 STRM 和元数据写入关联的同步目录。
+// SyncFilesToSTRMPath 将剧集 STRM 和元数据经由唯一共享 syncstrm 核心写入关联同步目录。
 func (t *tvShowScrapeImpl) SyncFilesToSTRMPath(mediaFile *models.ScrapeMediaFile, files []uploadFile) error {
-	path := mediaFile.GetDestFullSeasonPath()
-	return t.syncFilesToSTRMPath(mediaFile.Media.Path, mediaFile.NewVideoBaseName, &syncstrm.SyncFileCache{
-		Path:         path,
-		ParentId:     path,
+	if mediaFile == nil || mediaFile.MediaEpisode == nil {
+		return nil
+	}
+	seasonPath := mediaFile.GetDestFullSeasonPath()
+	remoteLookupPath := seasonPath
+	if mediaFile.Media != nil && mediaFile.Media.Path != "" {
+		remoteLookupPath = mediaFile.Media.Path
+	}
+	videoFileName := mediaFile.MediaEpisode.VideoFileName
+	if videoFileName == "" {
+		if mediaFile.NewVideoBaseName != "" && mediaFile.VideoExt != "" {
+			videoFileName = mediaFile.NewVideoBaseName + mediaFile.VideoExt
+		} else {
+			videoFileName = mediaFile.VideoFilename
+		}
+	}
+	videoFileID := mediaFile.MediaEpisode.VideoFileId
+	if videoFileID == "" {
+		videoFileID = mediaFile.VideoFileId
+	}
+	videoPickCode := mediaFile.MediaEpisode.VideoPickCode
+	if videoPickCode == "" {
+		videoPickCode = mediaFile.VideoPickCode
+	}
+	parentID := mediaFile.NewSeasonPathId
+	if parentID == "" {
+		parentID = mediaFile.NewPathId
+	}
+	if parentID == "" {
+		parentID = seasonPath
+	}
+	return t.syncFilesToSTRMPath(remoteLookupPath, &syncstrm.SyncFileCache{
+		SourceType:   mediaFile.SourceType,
+		Path:         seasonPath,
+		ParentId:     parentID,
 		FileType:     v115open.TypeFile,
-		FileName:     mediaFile.MediaEpisode.VideoFileName,
-		FileId:       mediaFile.MediaEpisode.VideoFileId,
-		PickCode:     mediaFile.MediaEpisode.VideoPickCode,
+		FileName:     videoFileName,
+		FileId:       videoFileID,
+		PickCode:     videoPickCode,
 		OpenlistSign: mediaFile.MediaEpisode.VideoOpenListSign,
 		FileSize:     0,
 		MTime:        0,

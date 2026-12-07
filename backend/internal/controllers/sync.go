@@ -7,6 +7,7 @@ import (
 	pathpkg "path"
 	"strings"
 
+	"qmediasync/internal/directoryops"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 	"qmediasync/internal/requests"
@@ -132,9 +133,9 @@ func GetSyncPathList(c *gin.Context) {
 	}, "获取同步路径列表成功")
 }
 
-// DeleteSyncPath 删除同步路径
+// DeleteSyncPath 删除同步路径（兼容旧版 POST /api/sync/path-delete，支持可选 directory_upload_action，默认 detach）。
 func DeleteSyncPath(c *gin.Context) {
-	var req requests.PositiveIDRequest
+	var req requests.DeleteSyncPathRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
@@ -143,7 +144,33 @@ func DeleteSyncPath(c *gin.Context) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	submitDirectoryOperation(c, "sync_delete", req.ID, req)
+	submitDirectoryOperation(c, "sync_delete", req.ID, directoryops.DeleteSyncPathPayload{
+		ID:                    req.ID,
+		DirectoryUploadAction: string(req.NormalizedAction()),
+	})
+}
+
+// DeleteSyncPathByID 删除同步路径（DELETE /api/sync/path/:id?directory_upload_action=detach|delete）。
+func DeleteSyncPathByID(c *gin.Context) {
+	idReq, err := requests.ParsePositiveIDRequest(c.Param("id"))
+	if err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	action, err := models.ParseDirectoryUploadDeleteAction(c.Query("directory_upload_action"))
+	if err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{
+			Code:        "INVALID_REQUEST",
+			Message:     err.Error(),
+			Cause:       err,
+			FieldErrors: []httpapi.FieldError{{Field: "directory_upload_action", Message: "仅支持 detach 或 delete"}},
+		})
+		return
+	}
+	submitDirectoryOperation(c, "sync_delete", idReq.ID, directoryops.DeleteSyncPathPayload{
+		ID:                    idReq.ID,
+		DirectoryUploadAction: string(action),
+	})
 }
 
 // GetSyncPathById 根据 ID 获取同步路径详情。

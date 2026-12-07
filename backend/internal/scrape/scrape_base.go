@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"path/filepath"
 	"strings"
 
@@ -14,6 +13,8 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/openlist"
+	"qmediasync/internal/playback"
+	"qmediasync/internal/syncstrm"
 	"qmediasync/internal/tmdb"
 	v115open "qmediasync/internal/v115/openapi"
 )
@@ -27,19 +28,58 @@ type uploadFile struct {
 }
 
 type ScrapeBase struct {
-	scrapePath     *models.ScrapePath
-	ctx            context.Context
-	fileTasks      chan *models.ScrapeMediaFile
-	identifyImpl   IdentifyImpl
-	categoryImpl   categoryImpl
-	renameImpl     renameImpl
-	settings       models.ScrapeSettings
-	aiClient       *ai.Client
-	fanartClient   *fanart.Client
-	tmdbClient     *tmdb.Client
-	v115Client     *v115open.OpenClient
-	openlistClient *openlist.Client
-	baiduPanClient *baidupan.Client
+	scrapePath        *models.ScrapePath
+	ctx               context.Context
+	fileTasks         chan *models.ScrapeMediaFile
+	identifyImpl      IdentifyImpl
+	categoryImpl      categoryImpl
+	renameImpl        renameImpl
+	settings          models.ScrapeSettings
+	aiClient          *ai.Client
+	fanartClient      *fanart.Client
+	tmdbClient        *tmdb.Client
+	v115Client        *v115open.OpenClient
+	openlistClient    *openlist.Client
+	baiduPanClient    *baidupan.Client
+	directLinkService *playback.DirectLinkService
+	ffprobeFunc       func(ctx context.Context, target string, opts helpers.FFprobeOptions) (*helpers.FFprobeJson, error)
+	generateStrmFunc  func(ctx context.Context, req syncstrm.DirectStrmGenerationRequest) (*syncstrm.DirectStrmGenerationResult, error)
+	refreshCollector  func() *syncstrm.RefreshCollector
+}
+
+func (s *ScrapeBase) context() context.Context {
+	if s != nil && s.ctx != nil {
+		return s.ctx
+	}
+	return context.Background()
+}
+
+func (s *ScrapeBase) directLink() *playback.DirectLinkService {
+	if s != nil && s.directLinkService != nil {
+		return s.directLinkService
+	}
+	return playback.DefaultDirectLinkService
+}
+
+func (s *ScrapeBase) runFFprobe(ctx context.Context, target string, opts helpers.FFprobeOptions) (*helpers.FFprobeJson, error) {
+	if s != nil && s.ffprobeFunc != nil {
+		return s.ffprobeFunc(ctx, target, opts)
+	}
+	return helpers.GetFFprobeJSONContext(ctx, target, opts)
+}
+
+func (s *ScrapeBase) generateStrmDirect(ctx context.Context, req syncstrm.DirectStrmGenerationRequest) (*syncstrm.DirectStrmGenerationResult, error) {
+	if s != nil && s.generateStrmFunc != nil {
+		return s.generateStrmFunc(ctx, req)
+	}
+	return syncstrm.GenerateStrmDirect(ctx, req)
+}
+
+func (s *ScrapeBase) newRefreshCollector() *syncstrm.RefreshCollector {
+	if s != nil && s.refreshCollector != nil {
+		return s.refreshCollector()
+	}
+	return syncstrm.NewRefreshCollector()
 }
 
 func newScrapeBase(scrapePath *models.ScrapePath, ctx context.Context, v115Client *v115open.OpenClient, openlistClient *openlist.Client, baiduPanClient *baidupan.Client) (ScrapeBase, error) {
@@ -119,43 +159,108 @@ func (s *ScrapeBase) GetMovieRealName(sm *models.ScrapeMediaFile, name string, f
 }
 
 func (s *ScrapeBase) FFprobe(mediaFile *models.ScrapeMediaFile) error {
+	if mediaFile == nil {
+		return errors.New("刮削视频文件为空")
+	}
 	// 如果是 STRM 则不提取
-	if filepath.Ext(mediaFile.VideoFilename) == ".strm" {
-		helpers.AppLogger.Infof("STRM 文件或网盘文件，跳过 ffprobe 阶段，文件名：%s", mediaFile.VideoFilename)
+	if strings.EqualFold(filepath.Ext(mediaFile.VideoFilename), ".strm") {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("STRM 文件，跳过 ffprobe 阶段，文件名：%s", mediaFile.VideoFilename)
+		}
 		return nil
 	}
-	// 解析视频文件包含的视频、音频、字幕流
-	videoPathOrUrl := s.GetDownloadUrl(mediaFile)
-	if videoPathOrUrl == "" {
-		helpers.AppLogger.Errorf("获取视频下载链接失败，PickCode：%s", mediaFile.VideoPickCode)
-		return fmt.Errorf("获取视频下载链接失败，PickCode：%s", mediaFile.VideoPickCode)
+	if mediaFile.VideoCodecJson != "" && mediaFile.AudioCodecJson != "" && mediaFile.Resolution != "" {
+		return nil
 	}
-	if mediaFile.SourceType == models.SourceType115 {
-		// 代理访问
-		videoPathOrUrl = fmt.Sprintf("http://127.0.0.1:12333/proxy-115?url=%s", url.QueryEscape(videoPathOrUrl))
+	ctx := s.context()
+	target, opts, err := s.resolveFFprobeTarget(ctx, mediaFile)
+	if err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("解析 ffprobe 视频直链失败，文件=%s，原因=%q", mediaFile.VideoFilename, helpers.SafeLogError(err))
+		}
+		return err
 	}
-	// 如果有下载连接，则提取视频信息
-	s.GetFFprobeInfoFromFileOrUrl(mediaFile, videoPathOrUrl)
-	return nil
+	return s.extractFFprobeInfo(ctx, mediaFile, target, opts)
+}
+
+func (s *ScrapeBase) resolveFFprobeTarget(ctx context.Context, mediaFile *models.ScrapeMediaFile) (string, helpers.FFprobeOptions, error) {
+	if mediaFile == nil {
+		return "", helpers.FFprobeOptions{}, errors.New("刮削视频文件为空")
+	}
+	sourceType := mediaFile.SourceType
+	if sourceType == "" && s.scrapePath != nil {
+		sourceType = s.scrapePath.SourceType
+	}
+	if sourceType == models.SourceTypeLocal {
+		localPath := mediaFile.VideoPickCode
+		if strings.TrimSpace(localPath) == "" {
+			localPath = mediaFile.VideoFileId
+		}
+		if strings.TrimSpace(localPath) == "" {
+			return "", helpers.FFprobeOptions{}, errors.New("本地视频文件路径为空")
+		}
+		return localPath, helpers.FFprobeOptions{}, nil
+	}
+
+	fileKey := mediaFile.VideoPickCode
+	if strings.TrimSpace(fileKey) == "" {
+		fileKey = mediaFile.VideoFileId
+	}
+	if sourceType == models.SourceTypeOpenList {
+		fileKey = strings.ReplaceAll(fileKey, "\\", "/")
+	}
+	if strings.TrimSpace(fileKey) == "" {
+		return "", helpers.FFprobeOptions{}, fmt.Errorf("缺少视频文件标识（来源：%s）", sourceType)
+	}
+	var accountID uint
+	if s.scrapePath != nil {
+		accountID = s.scrapePath.AccountId
+	}
+	link, err := s.directLink().Resolve(ctx, playback.DirectLinkRequest{
+		SourceType:       sourceType,
+		AccountID:        accountID,
+		FileKey:          fileKey,
+		UserAgent:        v115open.DEFAULTUA,
+		ForceDirect:      true,
+		RespectRateLimit: true,
+	})
+	if err != nil {
+		return "", helpers.FFprobeOptions{}, err
+	}
+	if strings.TrimSpace(link.URL) == "" {
+		return "", helpers.FFprobeOptions{}, fmt.Errorf("解析视频直链结果为空（来源：%s）", sourceType)
+	}
+	return link.URL, helpers.FFprobeOptions{
+		UserAgent: link.UserAgent,
+		Headers:   link.Headers,
+	}, nil
 }
 
 func (sm *ScrapeBase) GetFFprobeInfoFromFileOrUrl(mediaFile *models.ScrapeMediaFile, videoPathOrUrl string) {
-	var ffprobeJson *helpers.FFprobeJson
+	_ = sm.extractFFprobeInfo(sm.context(), mediaFile, videoPathOrUrl, helpers.FFprobeOptions{})
+}
+
+func (sm *ScrapeBase) extractFFprobeInfo(ctx context.Context, mediaFile *models.ScrapeMediaFile, videoPathOrUrl string, opts helpers.FFprobeOptions) error {
+	if mediaFile == nil {
+		return errors.New("刮削视频文件为空")
+	}
 	if mediaFile.VideoCodecJson != "" && mediaFile.AudioCodecJson != "" && mediaFile.Resolution != "" {
-		return
+		return nil
 	}
-	var err error
-	ffprobeJson, err = helpers.GetFFprobeJson(videoPathOrUrl)
+	ffprobeJson, err := sm.runFFprobe(ctx, videoPathOrUrl, opts)
 	if err != nil {
-		helpers.AppLogger.Errorf("获取 ffprobe 数据文件失败：%v", err)
-		return
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("获取 ffprobe 数据失败：%s", helpers.SafeLogError(err))
+		}
+		return err
 	}
-	// }
 	mediaFile.AudioCodec = make([]*models.AudioCodec, 0)
 	mediaFile.SubtitleCodec = make([]*models.Subtitle, 0)
 	if ffprobeJson == nil {
-		helpers.AppLogger.Error("获取 ffprobe 数据失败，数据为空")
-		return
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Error("获取 ffprobe 数据失败，数据为空")
+		}
+		return errors.New("获取 ffprobe 数据失败，数据为空")
 	}
 	for index, stream := range ffprobeJson.Streams {
 		// 解析视频编码
@@ -224,20 +329,15 @@ func (sm *ScrapeBase) GetFFprobeInfoFromFileOrUrl(mediaFile *models.ScrapeMediaF
 		// 计算是否 HDR 视频
 		mediaFile.IsHDR = helpers.IsHDRFormat(mediaFile.VideoCodec.PixelFormat)
 	}
+	return nil
 }
 
 func (s *ScrapeBase) GetDownloadUrl(mediaFile *models.ScrapeMediaFile) string {
-	if mediaFile.SourceType == models.SourceTypeLocal {
-		return mediaFile.VideoPickCode
+	target, _, err := s.resolveFFprobeTarget(s.context(), mediaFile)
+	if err != nil {
+		return ""
 	}
-	videoPathOrUrl := mediaFile.VideoPickCode
-	switch mediaFile.SourceType {
-	case models.SourceType115:
-		videoPathOrUrl = s.v115Client.GetDownloadUrl(context.Background(), mediaFile.VideoPickCode, v115open.DEFAULTUA, false)
-	case models.SourceTypeOpenList:
-		videoPathOrUrl = s.openlistClient.GetRawUrl(mediaFile.VideoPickCode)
-	}
-	return videoPathOrUrl
+	return target
 }
 
 // 将本地临时文件移动到本地目标路径

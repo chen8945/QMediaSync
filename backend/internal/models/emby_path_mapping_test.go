@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+
+	"qmediasync/internal/db"
 )
 
 func TestEmbyPathMappingResolveUsesDirectoryBoundary(t *testing.T) {
@@ -162,5 +164,213 @@ func TestInferEmbyPathMappingNormalizesLocalSeparators(t *testing.T) {
 				t.Fatalf("mapping=%+v matched=%v, want matched=%v with original root=%q", mapping, ok, tc.matched, tc.root)
 			}
 		})
+	}
+}
+
+func TestMapLocalPathToRemoteLongestPrefixAndBoundary(t *testing.T) {
+	posixMappings := []EmbyPathMapping{
+		{LocalRoot: "/media", EmbyRoot: "/emby/all"},
+		{LocalRoot: "/media/tv/", EmbyRoot: "/emby/tv"},
+		{LocalRoot: "/media/tv/anime", EmbyRoot: "/emby/anime/"},
+		{LocalRoot: "/", EmbyRoot: "/emby-root"},
+	}
+	for _, tc := range []struct {
+		name         string
+		mappings     []EmbyPathMapping
+		localPath    string
+		wantRemote   string
+		wantEmbyRoot string
+		wantMatched  bool
+	}{
+		{
+			name:         "longest nested root wins",
+			mappings:     posixMappings,
+			localPath:    "/media/tv/anime/OnePiece/S01E01.strm",
+			wantRemote:   "/emby/anime/OnePiece/S01E01.strm",
+			wantEmbyRoot: "/emby/anime/",
+			wantMatched:  true,
+		},
+		{
+			name:         "middle nested root with trailing slash",
+			mappings:     posixMappings,
+			localPath:    "/media/tv/Show/S01E01.strm",
+			wantRemote:   "/emby/tv/Show/S01E01.strm",
+			wantEmbyRoot: "/emby/tv",
+			wantMatched:  true,
+		},
+		{
+			name:        "boundary isolation prevents /media/tv matching /media/tv2",
+			mappings:    []EmbyPathMapping{{LocalRoot: "/media/tv", EmbyRoot: "/emby/tv"}},
+			localPath:   "/media/tv2/Show/S01E01.strm",
+			wantMatched: false,
+		},
+		{
+			name:         "boundary isolation falls back to parent /media not sibling /media/tv",
+			mappings:     posixMappings,
+			localPath:    "/media/tv2/Show/S01E01.strm",
+			wantRemote:   "/emby/all/tv2/Show/S01E01.strm",
+			wantEmbyRoot: "/emby/all",
+			wantMatched:  true,
+		},
+		{
+			name:         "exact root match",
+			mappings:     []EmbyPathMapping{{LocalRoot: "/media/tv/", EmbyRoot: "/emby/tv/"}},
+			localPath:    "/media/tv",
+			wantRemote:   "/emby/tv",
+			wantEmbyRoot: "/emby/tv/",
+			wantMatched:  true,
+		},
+		{
+			name:         "filesystem root exact match",
+			mappings:     []EmbyPathMapping{{LocalRoot: "/", EmbyRoot: "/"}},
+			localPath:    "/",
+			wantRemote:   "/",
+			wantEmbyRoot: "/",
+			wantMatched:  true,
+		},
+		{
+			name:         "filesystem root child join has single leading slash",
+			mappings:     []EmbyPathMapping{{LocalRoot: "/", EmbyRoot: "/"}},
+			localPath:    "/movie.strm",
+			wantRemote:   "/movie.strm",
+			wantEmbyRoot: "/",
+			wantMatched:  true,
+		},
+		{
+			name: "windows backslash and case-insensitive longest prefix",
+			mappings: []EmbyPathMapping{
+				{LocalRoot: `D:\Media`, EmbyRoot: "/emby/all"},
+				{LocalRoot: `D:\Media\TV\`, EmbyRoot: "/emby/tv"},
+			},
+			localPath:    `d:/media/tv/Show/S01E01.strm`,
+			wantRemote:   "/emby/tv/Show/S01E01.strm",
+			wantEmbyRoot: "/emby/tv",
+			wantMatched:  true,
+		},
+		{
+			name: "windows boundary non-match",
+			mappings: []EmbyPathMapping{
+				{LocalRoot: `D:\Media\TV`, EmbyRoot: "/emby/tv"},
+			},
+			localPath:   `D:\Media\TV2\Show\S01E01.strm`,
+			wantMatched: false,
+		},
+		{
+			name: "windows exact drive root",
+			mappings: []EmbyPathMapping{
+				{LocalRoot: `D:\`, EmbyRoot: `E:\Emby\`},
+			},
+			localPath:    `d:\Film\Avatar.strm`,
+			wantRemote:   "E:/Emby/Film/Avatar.strm",
+			wantEmbyRoot: `E:\Emby\`,
+			wantMatched:  true,
+		},
+		{
+			name: "windows UNC longest prefix and case-insensitive",
+			mappings: []EmbyPathMapping{
+				{LocalRoot: `\\NAS\Share`, EmbyRoot: "/emby/nas"},
+				{LocalRoot: `\\NAS\Share\STRM`, EmbyRoot: "/emby/strm"},
+			},
+			localPath:    `\\nas\share\strm\Movie\A.strm`,
+			wantRemote:   "/emby/strm/Movie/A.strm",
+			wantEmbyRoot: "/emby/strm",
+			wantMatched:  true,
+		},
+		{
+			name: "windows UNC boundary non-match",
+			mappings: []EmbyPathMapping{
+				{LocalRoot: `\\NAS\Share\STRM`, EmbyRoot: "/emby/strm"},
+			},
+			localPath:   `\\NAS\Share\STRM2\Movie\A.strm`,
+			wantMatched: false,
+		},
+		{
+			name:        "rejects traversal",
+			mappings:    posixMappings,
+			localPath:   "/media/tv/../secret.strm",
+			wantMatched: false,
+		},
+		{
+			name:        "rejects relative path",
+			mappings:    posixMappings,
+			localPath:   "media/tv/a.strm",
+			wantMatched: false,
+		},
+		{
+			name:        "rejects posix path with backslash",
+			mappings:    posixMappings,
+			localPath:   `/media/tv\a.strm`,
+			wantMatched: false,
+		},
+		{
+			name:        "rejects control characters",
+			mappings:    posixMappings,
+			localPath:   "/media/tv\x00/a.strm",
+			wantMatched: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotRemote, gotMapping, ok := MapLocalPathToRemote(tc.localPath, tc.mappings)
+			if ok != tc.wantMatched {
+				t.Fatalf("MapLocalPathToRemote(%q) matched=%v (remote=%q), want matched=%v", tc.localPath, ok, gotRemote, tc.wantMatched)
+			}
+			if !ok {
+				if gotMapping != nil || gotRemote != "" {
+					t.Fatalf("unmatched returned non-empty remote=%q mapping=%+v", gotRemote, gotMapping)
+				}
+				return
+			}
+			if gotRemote != tc.wantRemote || gotMapping == nil || gotMapping.EmbyRoot != tc.wantEmbyRoot {
+				t.Fatalf("MapLocalPathToRemote(%q) = (%q, %+v), want (%q, EmbyRoot=%q)", tc.localPath, gotRemote, gotMapping, tc.wantRemote, tc.wantEmbyRoot)
+			}
+		})
+	}
+}
+
+func TestEmbyPathMappingResolveRemotePath(t *testing.T) {
+	mapping := EmbyPathMapping{LocalRoot: "/local/strm/", EmbyRoot: "/emby/strm/"}
+	if got, ok := mapping.ResolveRemotePath("/local/strm/Movie/A.strm"); !ok || got != "/emby/strm/Movie/A.strm" {
+		t.Fatalf("ResolveRemotePath child = (%q, %v), want (/emby/strm/Movie/A.strm, true)", got, ok)
+	}
+	if got, ok := mapping.ResolveRemotePath("/local/strm"); !ok || got != "/emby/strm" {
+		t.Fatalf("ResolveRemotePath exact = (%q, %v), want (/emby/strm, true)", got, ok)
+	}
+	if _, ok := mapping.ResolveRemotePath("/local/strm2/A.strm"); ok {
+		t.Fatal("ResolveRemotePath must not cross segment boundary")
+	}
+}
+
+func TestMapLocalPathToRemoteByServerIsolatesEndpoints(t *testing.T) {
+	setupEmbyRefreshTestDB(t)
+	embyMappings, _ := json.Marshal([]EmbyPathMapping{
+		{LocalRoot: "/qms/media", EmbyRoot: "/emby/all"},
+		{LocalRoot: "/qms/media/tv", EmbyRoot: "/emby/tv"},
+	})
+	jfMappings, _ := json.Marshal([]EmbyPathMapping{
+		{LocalRoot: "/qms/media/tv", EmbyRoot: "/jellyfin/tv"},
+	})
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", MediaServerEmby).Update("path_mappings_json", string(embyMappings)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Create(&MediaServerConfig{
+		MediaServerType:  MediaServerJellyfin,
+		Enabled:          true,
+		ServerURL:        "http://jf.invalid",
+		APIKey:           "key",
+		PathMappingsJSON: string(jfMappings),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	gotEmby, _, ok, err := MapLocalPathToRemoteByServer(MediaServerEmby, "/qms/media/tv/Show/E01.strm")
+	if err != nil || !ok || gotEmby != "/emby/tv/Show/E01.strm" {
+		t.Fatalf("Emby reverse mapping = (%q, %v, %v), want (/emby/tv/Show/E01.strm, true, nil)", gotEmby, ok, err)
+	}
+	gotJF, _, ok, err := MapLocalPathToRemoteByServer(MediaServerJellyfin, "/qms/media/tv/Show/E01.strm")
+	if err != nil || !ok || gotJF != "/jellyfin/tv/Show/E01.strm" {
+		t.Fatalf("Jellyfin reverse mapping = (%q, %v, %v), want (/jellyfin/tv/Show/E01.strm, true, nil)", gotJF, ok, err)
+	}
+	if _, _, ok, err := MapLocalPathToRemoteByServer(MediaServerJellyfin, "/qms/media/movies/A.strm"); err != nil || ok {
+		t.Fatalf("Jellyfin unmapped path = (%v, %v), want (false, nil)", ok, err)
 	}
 }

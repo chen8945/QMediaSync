@@ -2,13 +2,9 @@ package syncstrm
 
 import (
 	"fmt"
-	"path/filepath"
 	"regexp"
-	"slices"
-	"strings"
 	"sync"
 
-	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -108,119 +104,64 @@ func (config *SyncStrmConfig) compileExcludeNameRegexes() error {
 }
 
 func (s *SyncStrm) ValidFile(file *SyncFileCache) bool {
+	eval := s.filterEvaluator()
 	if s.isExcludedFile(file) {
-		s.Sync.Logger.Warnf("文件 %s 的名称或父目录被排除，跳过", file.GetFullRemotePath())
+		if s.Sync != nil && s.Sync.Logger != nil {
+			s.Sync.Logger.Warnf("文件 %s 的名称或父目录被排除，跳过", file.GetFullRemotePath())
+		}
 		return false
 	}
 	// 如果是文件，则进行预处理，然后插入临时表
-	file.IsVideo = s.IsValidVideoExt(file.FileName)
-	file.IsMeta = s.IsValidMetaExt(file.FileName)
+	file.IsVideo = eval.IsVideoExt(file.FileName)
+	file.IsMeta = eval.IsMetaExt(file.FileName)
 	if !file.IsVideo && !file.IsMeta {
-		s.Sync.Logger.Infof("文件 %s 不是视频或元数据，跳过", file.FileName)
+		if s.Sync != nil && s.Sync.Logger != nil {
+			s.Sync.Logger.Infof("文件 %s 不是视频或元数据，跳过", file.FileName)
+		}
 		return false
 	}
-	maxSize := s.GetMinVideoSize()
-	if file.IsVideo && file.FileSize < maxSize {
-		s.Sync.Logger.Infof("视频文件 %s 大小 %d 小于最低要求 %d，不需要处理", file.FileName, file.FileSize, maxSize)
+	minSize := eval.MinVideoSizeBytes()
+	if file.IsVideo && file.FileSize < minSize {
+		if s.Sync != nil && s.Sync.Logger != nil {
+			s.Sync.Logger.Infof("视频文件 %s 大小 %d 小于最低要求 %d，不需要处理", file.FileName, file.FileSize, minSize)
+		}
 		return false
 	}
-	if file.IsMeta && !s.EnableDownloadMeta() {
-		// 如果是元数据文件且设置为不下载，则跳过检查（代表着不上传）
-		// s.Sync.Logger.Infof("网盘元数据文件 %s 由于关闭了元数据下载所以不需要处理", file.FileName)
+	if file.IsMeta && !eval.EnableDownloadMeta {
 		return false
 	}
 	return true
 }
+
 func (s *SyncStrm) GetMinVideoSize() int64 {
-	if s.Config.MinVideoSize > 0 {
-		return s.Config.MinVideoSize * 1024 * 1024
-	}
-	return 0
+	return s.filterEvaluator().MinVideoSizeBytes()
 }
 
 func (s *SyncStrm) EnableDownloadMeta() bool {
-	if s.Config.EnableDownloadMeta > 0 {
-		return true
-	}
-	return false
+	return s.filterEvaluator().EnableDownloadMeta
 }
 
 func (s *SyncStrm) IsValidVideoExt(filename string) bool {
-	ext := filepath.Ext(filename)
-	ext = strings.ToLower(ext)
-	if slices.Contains(s.Config.VideoExt, ext) {
-		return true
-	}
-	return false
+	return s.filterEvaluator().IsVideoExt(filename)
 }
 
 func (s *SyncStrm) IsValidMetaExt(filename string) bool {
-	ext := filepath.Ext(filename)
-	ext = strings.ToLower(ext)
-	if slices.Contains(s.Config.MetaExt, ext) {
-		return true
-	}
-	return false
+	return s.filterEvaluator().IsMetaExt(filename)
 }
 
 func (s *SyncStrm) IsExcludeName(filename string) bool {
-	if len(s.Config.ExcludeNames) > 0 && slices.Contains(s.Config.ExcludeNames, strings.ToLower(filename)) {
-		return true
-	}
-	for _, expression := range s.Config.excludeNameRegexes {
-		if expression.MatchString(filename) {
-			return true
-		}
-	}
-	return false
+	return s.filterEvaluator().IsExcludedName(filename)
 }
 
 func (s *SyncStrm) IsExcludePath(path string) bool {
-	if s.Account != nil && s.Account.SourceType == models.SourceType115 && helpers.IsV115PlaybackPath(path) {
-		return true
-	}
-	if len(s.Config.ExcludeNames) == 0 && len(s.Config.excludeNameRegexes) == 0 {
-		return false
-	}
-	if len(s.root115Parts) > 0 {
-		root, candidate := strings.TrimPrefix(s.SourcePath, "/"), strings.TrimPrefix(path, "/")
-		tail, within := strings.CutPrefix(candidate, root+"/")
-		if candidate == root || within {
-			for _, part := range s.root115Parts {
-				if part.FileId != "0" && s.IsExcludeName(part.Name) {
-					return true
-				}
-			}
-			if candidate == root {
-				return false
-			}
-			path = tail
-		}
-	}
-	return s.isExcludedPathNames(path)
+	return s.filterEvaluator().IsExcludedPath(path)
 }
 
 func (s *SyncStrm) isExcludedPathNames(path string) bool {
-	pathParts := strings.SplitSeq(filepath.ToSlash(path), "/")
-	for part := range pathParts {
-		// 根路径的空段和路径导航符不是实际目录名称。
-		if part == "" || part == "." || part == ".." {
-			continue
-		}
-		if s.IsExcludeName(part) {
-			return true
-		}
-	}
-	return false
+	return s.filterEvaluator().IsExcludedPathNames(path)
 }
 
 // generationSkipReason 复用名称和大小规则；元数据仍由各入口决定是否处理。
 func (s *SyncStrm) generationSkipReason(file *SyncFileCache) string {
-	if s.isExcludedFile(file) {
-		return "文件名称或父目录被排除"
-	}
-	if file.IsVideo && file.FileSize < s.GetMinVideoSize() {
-		return "视频文件小于最小大小要求"
-	}
-	return ""
+	return s.filterEvaluator().GenerationSkipReason(file, s.isExcludedFile(file))
 }

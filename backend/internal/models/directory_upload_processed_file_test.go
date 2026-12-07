@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -661,5 +662,379 @@ func TestDeleteDirectoryUploadProcessedPendingReplaceIDsGuardsConcurrentUpsert(t
 		remaining[0].SourceKey != transitionedToQueued.SourceKey ||
 		remaining[1].SourceKey != refreshedLastSeen.SourceKey {
 		t.Fatalf("并发更新后的记录应全部保留，实际剩余=%+v", remaining)
+	}
+}
+
+func TestBuildDirectoryUploadScopeHashV2OmitsSyncPathID(t *testing.T) {
+	boundA := &DirectoryUploadRule{
+		BaseModel:      BaseModel{ID: 7},
+		SyncPathId:     UintPtr(10),
+		AccountId:      3,
+		MonitorPath:    "/watch/media",
+		RemoteRootPath: "/cloud/media",
+		RemoteRootId:   "cid-root",
+	}
+	unbound := *boundA
+	unbound.SyncPathId = nil
+	reboundB := *boundA
+	reboundB.SyncPathId = UintPtr(99)
+
+	hashA := BuildDirectoryUploadScopeHash(boundA)
+	hashUnbound := BuildDirectoryUploadScopeHash(&unbound)
+	hashB := BuildDirectoryUploadScopeHash(&reboundB)
+	if hashA == "" || hashA != hashUnbound || hashA != hashB {
+		t.Fatalf("v2 scope_hash 应忽略 sync_path_id：boundA=%q unbound=%q reboundB=%q", hashA, hashUnbound, hashB)
+	}
+
+	hashV1A := BuildDirectoryUploadScopeHashV1(boundA, 10)
+	hashV1B := BuildDirectoryUploadScopeHashV1(&reboundB, 99)
+	if hashV1A == hashA || hashV1A == hashV1B {
+		t.Fatalf("v1 scope_hash 应包含 sync_path_id 且区别于 v2：v2=%q v1A=%q v1B=%q", hashA, hashV1A, hashV1B)
+	}
+
+	differentRemote := *boundA
+	differentRemote.RemoteRootPath = "/cloud/other"
+	if BuildDirectoryUploadScopeHash(&differentRemote) == hashA {
+		t.Fatal("修改 remote_root_path 后 v2 scope_hash 应变化")
+	}
+	differentMonitor := *boundA
+	differentMonitor.MonitorPath = "/watch/other"
+	if BuildDirectoryUploadScopeHash(&differentMonitor) == hashA {
+		t.Fatal("修改 monitor_path 后 v2 scope_hash 应变化")
+	}
+	differentRule := *boundA
+	differentRule.ID = 8
+	if BuildDirectoryUploadScopeHash(&differentRule) == hashA {
+		t.Fatal("修改 rule_id 后 v2 scope_hash 应变化")
+	}
+}
+
+func TestFindDirectoryUploadProcessedForRuleV1BackwardLookupAndBackfill(t *testing.T) {
+	tests := []struct {
+		name           string
+		lookupSyncPath *uint
+	}{
+		{name: "保持原绑定查找并回填v2", lookupSyncPath: UintPtr(10)},
+		{name: "解绑为nil后仍命中v1并回填v2", lookupSyncPath: nil},
+		{name: "换绑新同步目录后仍命中v1并回填v2", lookupSyncPath: UintPtr(25)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupDirectoryUploadProcessedFileTestDB(t)
+			origRule := &DirectoryUploadRule{
+				BaseModel:      BaseModel{ID: 12},
+				SyncPathId:     UintPtr(10),
+				AccountId:      5,
+				MonitorPath:    "/watch/tv",
+				RemoteRootPath: "/remote/tv",
+				RemoteRootId:   "cid-tv",
+			}
+			rel := "Season 01/Episode 01.mkv"
+			v1Scope := BuildDirectoryUploadScopeHashV1(origRule, 10)
+			v1Key := BuildDirectoryUploadSourceKey(v1Scope, rel)
+			legacy := &DirectoryUploadProcessedFile{
+				RuleId:            origRule.ID,
+				SyncPathId:        10,
+				AccountId:         origRule.AccountId,
+				ScopeHash:         v1Scope,
+				SourceKey:         v1Key,
+				RelativePath:      rel,
+				LocalFullPath:     "/watch/tv/" + rel,
+				SourceFingerprint: "v1:4096:1700000000",
+				Result:            DirectoryUploadProcessedResultUploaded,
+				UploadTaskId:      88,
+			}
+			if err := db.Db.Create(legacy).Error; err != nil {
+				t.Fatalf("写入历史 v1 记录失败: %v", err)
+			}
+
+			lookupRule := *origRule
+			lookupRule.SyncPathId = tt.lookupSyncPath
+			found, err := FindDirectoryUploadProcessedForRule(&lookupRule, rel)
+			if err != nil {
+				t.Fatalf("FindDirectoryUploadProcessedForRule 失败: %v", err)
+			}
+			// Find* 必须保持纯只读，不能隐式改写数据库记录。
+			if found.ID != legacy.ID || found.ScopeHash != v1Scope || found.SourceKey != v1Key {
+				t.Fatalf("只读查找不应隐式修改 v1 键：got=(id=%d scope=%q key=%q) want=(id=%d scope=%q key=%q)",
+					found.ID, found.ScopeHash, found.SourceKey, legacy.ID, v1Scope, v1Key)
+			}
+			var beforeBackfill DirectoryUploadProcessedFile
+			if err := db.Db.First(&beforeBackfill, legacy.ID).Error; err != nil {
+				t.Fatalf("读取只读查找后的记录失败: %v", err)
+			}
+			if beforeBackfill.ScopeHash != v1Scope || beforeBackfill.SourceKey != v1Key {
+				t.Fatalf("FindDirectoryUploadProcessedForRule 不应隐式执行 UPDATE：got=(%q,%q) want=(%q,%q)",
+					beforeBackfill.ScopeHash, beforeBackfill.SourceKey, v1Scope, v1Key)
+			}
+
+			// 显式调用 BackfillDirectoryUploadProcessedToV2 完成安全回填。
+			v2Scope := BuildDirectoryUploadScopeHash(&lookupRule)
+			v2Key := BuildDirectoryUploadSourceKey(v2Scope, rel)
+			migrated, err := BackfillDirectoryUploadProcessedToV2(db.Db, found, v2Scope, v2Key)
+			if err != nil {
+				t.Fatalf("BackfillDirectoryUploadProcessedToV2 失败: %v", err)
+			}
+			if migrated.ID != legacy.ID || migrated.ScopeHash != v2Scope || migrated.SourceKey != v2Key {
+				t.Fatalf("显式回填结果异常：got=(id=%d scope=%q key=%q) want=(id=%d scope=%q key=%q)",
+					migrated.ID, migrated.ScopeHash, migrated.SourceKey, legacy.ID, v2Scope, v2Key)
+			}
+
+			var persisted DirectoryUploadProcessedFile
+			if err := db.Db.First(&persisted, legacy.ID).Error; err != nil {
+				t.Fatalf("读取回填记录失败: %v", err)
+			}
+			if persisted.ScopeHash != v2Scope || persisted.SourceKey != v2Key {
+				t.Fatalf("数据库中记录未回填为 v2：got=(%q,%q) want=(%q,%q)",
+					persisted.ScopeHash, persisted.SourceKey, v2Scope, v2Key)
+			}
+		})
+	}
+}
+
+func TestBackfillDirectoryUploadProcessedToV2InsideTransactionHandlesConflictWithoutPoisoningTx(t *testing.T) {
+	setupDirectoryUploadProcessedFileTestDB(t)
+
+	rule := &DirectoryUploadRule{
+		BaseModel:      BaseModel{ID: 21},
+		SyncPathId:     UintPtr(10),
+		AccountId:      5,
+		MonitorPath:    "/watch/tx",
+		RemoteRootPath: "/remote/tx",
+		RemoteRootId:   "cid-tx",
+	}
+	rel := "movie.mkv"
+	v1Scope := BuildDirectoryUploadScopeHashV1(rule, 10)
+	v1Key := BuildDirectoryUploadSourceKey(v1Scope, rel)
+	v2Scope := BuildDirectoryUploadScopeHash(rule)
+	v2Key := BuildDirectoryUploadSourceKey(v2Scope, rel)
+
+	legacy := &DirectoryUploadProcessedFile{
+		RuleId:            rule.ID,
+		SyncPathId:        10,
+		AccountId:         rule.AccountId,
+		ScopeHash:         v1Scope,
+		SourceKey:         v1Key,
+		RelativePath:      rel,
+		SourceFingerprint: "v1:100:200",
+		Result:            DirectoryUploadProcessedResultUploaded,
+		UploadTaskId:      101,
+	}
+	existingV2 := &DirectoryUploadProcessedFile{
+		RuleId:            rule.ID,
+		SyncPathId:        10,
+		AccountId:         rule.AccountId,
+		ScopeHash:         v2Scope,
+		SourceKey:         v2Key,
+		RelativePath:      rel,
+		SourceFingerprint: "v1:100:200",
+		Result:            DirectoryUploadProcessedResultUploaded,
+		UploadTaskId:      202,
+	}
+	if err := db.Db.Create(legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Create(existingV2).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 在活跃事务内触发唯一索引冲突：通过 SavePoint/RollbackTo 隔离失败语句，确保后续查询/写入仍可执行（无 PG 25P02 事务毒化）。
+	if err := db.Db.Transaction(func(tx *gorm.DB) error {
+		got, err := BackfillDirectoryUploadProcessedToV2(tx, legacy, v2Scope, v2Key)
+		if err != nil {
+			return err
+		}
+		if got.ID != existingV2.ID || got.SourceKey != v2Key {
+			t.Fatalf("唯一冲突后应返回权威 v2 记录：got=(id=%d key=%q) want=(id=%d key=%q)",
+				got.ID, got.SourceKey, existingV2.ID, v2Key)
+		}
+		// 事务必须保持健康状态，后续读写均可正常提交。
+		probe := &DirectoryUploadProcessedFile{
+			RuleId:            rule.ID,
+			AccountId:         rule.AccountId,
+			ScopeHash:         v2Scope,
+			SourceKey:         "post-conflict-tx-healthy-probe",
+			RelativePath:      "probe.mkv",
+			SourceFingerprint: "v1:1:1",
+			Result:            DirectoryUploadProcessedResultUploaded,
+		}
+		return tx.Create(probe).Error
+	}); err != nil {
+		t.Fatalf("事务内冲突回填失败或毒化了外层事务: %v", err)
+	}
+
+	if _, err := FindDirectoryUploadProcessedBySourceKey("post-conflict-tx-healthy-probe"); err != nil {
+		t.Fatalf("冲突恢复后同一事务的后续写入应已提交: %v", err)
+	}
+}
+
+func TestBackfillDirectoryUploadProcessedToV2PropagatesNonConflictError(t *testing.T) {
+	setupDirectoryUploadProcessedFileTestDB(t)
+
+	legacy := &DirectoryUploadProcessedFile{
+		RuleId:       30,
+		AccountId:    5,
+		ScopeHash:    "v1-scope",
+		SourceKey:    "v1-key-non-conflict",
+		RelativePath: "ep01.mkv",
+		Result:       DirectoryUploadProcessedResultUploaded,
+	}
+	if err := db.Db.Create(legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	injectedErr := errors.New("simulated disk io error")
+	const cbName = "qms:test_backfill_non_conflict_err"
+	if err := db.Db.Callback().Update().Before("gorm:update").Register(cbName, func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == "directory_upload_processed_files" {
+			tx.AddError(injectedErr)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = db.Db.Callback().Update().Remove(cbName)
+	})
+
+	_, err := BackfillDirectoryUploadProcessedToV2(db.Db, legacy, "v2-scope", "v2-key-non-conflict")
+	if !errors.Is(err, injectedErr) {
+		t.Fatalf("非冲突数据库错误不应被吞掉：got=%v want=%v", err, injectedErr)
+	}
+}
+
+func TestBackfillDirectoryUploadProcessedToV2ConcurrentSQLiteRace(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		lookupSyncPath *uint
+	}{
+		{name: "同绑定并发回填", lookupSyncPath: UintPtr(12)},
+		{name: "解绑后并发回填", lookupSyncPath: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldDB := db.Db
+			testDB := db.InitSqlite3(filepath.Join(t.TempDir(), "backfill-race.db"))
+			sqlDB, err := testDB.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			db.Db = testDB
+			t.Cleanup(func() {
+				_ = sqlDB.Close()
+				db.Db = oldDB
+			})
+			if err := db.Db.AutoMigrate(&DirectoryUploadProcessedFile{}); err != nil {
+				t.Fatal(err)
+			}
+
+			origRule := &DirectoryUploadRule{
+				BaseModel:      BaseModel{ID: 44},
+				SyncPathId:     UintPtr(12),
+				AccountId:      8,
+				MonitorPath:    "/watch/concurrent",
+				RemoteRootPath: "/remote/concurrent",
+				RemoteRootId:   "cid-concurrent",
+			}
+			rel := "Season 01/ep01.mkv"
+			v1Scope := BuildDirectoryUploadScopeHashV1(origRule, 12)
+			v1Key := BuildDirectoryUploadSourceKey(v1Scope, rel)
+			lookupRule := *origRule
+			lookupRule.SyncPathId = tc.lookupSyncPath
+			v2Scope := BuildDirectoryUploadScopeHash(&lookupRule)
+			v2Key := BuildDirectoryUploadSourceKey(v2Scope, rel)
+
+			legacy := &DirectoryUploadProcessedFile{
+				RuleId:            origRule.ID,
+				SyncPathId:        12,
+				AccountId:         origRule.AccountId,
+				ScopeHash:         v1Scope,
+				SourceKey:         v1Key,
+				RelativePath:      rel,
+				SourceFingerprint: "v1:512:999",
+				Result:            DirectoryUploadProcessedResultUploaded,
+				UploadTaskId:      77,
+			}
+			if err := db.Db.Create(legacy).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			const workers = 12
+			start := make(chan struct{})
+			errCh := make(chan error, workers)
+			var wg sync.WaitGroup
+			for range workers {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					rec, err := FindDirectoryUploadProcessedForRule(&lookupRule, rel)
+					if err != nil {
+						errCh <- err
+						return
+					}
+					migrated, err := BackfillDirectoryUploadProcessedToV2(db.Db, rec, v2Scope, v2Key)
+					if err != nil {
+						errCh <- err
+						return
+					}
+					if migrated.SourceKey != v2Key || migrated.ScopeHash != v2Scope {
+						errCh <- errors.New("并发回填返回了非 v2 记录")
+						return
+					}
+					errCh <- nil
+				}()
+			}
+			close(start)
+			wg.Wait()
+			close(errCh)
+
+			for err := range errCh {
+				if err != nil {
+					t.Fatalf("SQLite 并发 v1->v2 查找回填失败: %v", err)
+				}
+			}
+			var count int64
+			if err := db.Db.Model(&DirectoryUploadProcessedFile{}).Where("source_key = ?", v2Key).Count(&count).Error; err != nil {
+				t.Fatal(err)
+			}
+			if count != 1 {
+				t.Fatalf("v2 记录数量 = %d，期望 1", count)
+			}
+		})
+	}
+}
+
+func TestFindDirectoryUploadProcessedForRuleDoesNotMatchChangedScopeV1(t *testing.T) {
+	setupDirectoryUploadProcessedFileTestDB(t)
+	origRule := &DirectoryUploadRule{
+		BaseModel:      BaseModel{ID: 15},
+		SyncPathId:     UintPtr(10),
+		AccountId:      5,
+		MonitorPath:    "/watch/tv",
+		RemoteRootPath: "/remote/tv-old",
+		RemoteRootId:   "cid-old",
+	}
+	rel := "movie.mkv"
+	v1Scope := BuildDirectoryUploadScopeHashV1(origRule, 10)
+	v1Key := BuildDirectoryUploadSourceKey(v1Scope, rel)
+	if err := db.Db.Create(&DirectoryUploadProcessedFile{
+		RuleId:            origRule.ID,
+		SyncPathId:        10,
+		AccountId:         origRule.AccountId,
+		ScopeHash:         v1Scope,
+		SourceKey:         v1Key,
+		RelativePath:      rel,
+		SourceFingerprint: "v1:100:200",
+		Result:            DirectoryUploadProcessedResultUploaded,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	changedRule := *origRule
+	changedRule.SyncPathId = nil
+	changedRule.RemoteRootPath = "/remote/tv-new"
+	_, err := FindDirectoryUploadProcessedForRule(&changedRule, rel)
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("修改远端目录后不应误命中旧 v1 记录：err=%v", err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 
 	"qmediasync/internal/configruntime"
 	"qmediasync/internal/db"
+	"qmediasync/internal/directoryupload"
 	"qmediasync/internal/emby"
 	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
@@ -205,6 +206,12 @@ func UpdateStrmConfig(c *gin.Context) {
 		helpers.AppLogger.Warnf("STRM 配置已保存，但全局定时同步更新失败：%v", err)
 		warnings = append(warnings, "STRM 配置已保存，但全局定时同步未更新，请重新保存重试")
 	}
+	if err := directoryupload.NotifyGlobalExtensionsChanged(); err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("STRM 配置已保存，但刷新目录监控扩展名失败：%v", err)
+		}
+		warnings = append(warnings, "STRM 配置已保存，但目录监控扩展名刷新失败，请稍后重试")
+	}
 	httpapi.Success(c, http.StatusOK, nil, "STRM 配置已更新", warnings...)
 }
 
@@ -302,6 +309,12 @@ func UpdateStrmDefaults(c *gin.Context) {
 	if err := synccron.UpdateStrmCron(); err != nil {
 		helpers.AppLogger.Warnf("STRM 默认规则已保存，但全局定时同步更新失败：%v", err)
 		warnings = append(warnings, "STRM 默认规则已保存，但全局定时同步未更新，请重新保存重试")
+	}
+	if err := directoryupload.NotifyGlobalExtensionsChanged(); err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("STRM 默认规则已保存，但刷新目录监控扩展名失败：%v", err)
+		}
+		warnings = append(warnings, "STRM 默认规则已保存，但目录监控扩展名刷新失败，请稍后重试")
 	}
 	httpapi.Success(c, http.StatusOK, saved.ToMap(false, true), "STRM 默认规则已更新", warnings...)
 }

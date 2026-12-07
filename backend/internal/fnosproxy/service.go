@@ -48,6 +48,7 @@ type Options struct {
 	KnownOrigins       func(context.Context) ([]string, error)
 	OpenListOrigins    func(context.Context) ([]string, error)
 	IdentityCandidates func(context.Context, Source) ([]Candidate, error)
+	DirectLink         *playback.DirectLinkService
 	Preloader          *playback.Preloader
 	NewPreload         func(rawURL, userAgent string, forceDirect bool) (string, func(context.Context, *playback.PreloadTask) playback.PreloadResult, bool)
 }

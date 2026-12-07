@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +40,29 @@ const (
 	DirectoryUploadDefaultStabilityRequiredCount        = 3
 	DirectoryUploadDefaultRescanIntervalSeconds         = 30
 )
+
+// ErrDirectoryUploadValidation 表示目录监控上传规则业务校验失败（对应 HTTP 400）。
+var ErrDirectoryUploadValidation = errors.New("目录上传规则校验失败")
+
+type directoryUploadValidationError struct {
+	message string
+}
+
+func (e directoryUploadValidationError) Error() string {
+	return e.message
+}
+
+func (e directoryUploadValidationError) Unwrap() error {
+	return ErrDirectoryUploadValidation
+}
+
+func newDirectoryUploadValidationError(message string) error {
+	return directoryUploadValidationError{message: message}
+}
+
+func newDirectoryUploadValidationErrorf(format string, args ...any) error {
+	return directoryUploadValidationError{message: fmt.Sprintf(format, args...)}
+}
 
 // DirectoryUploadRule 保存目录监控上传规则。
 type DirectoryUploadRule struct {
@@ -90,10 +114,39 @@ func (rule *DirectoryUploadRule) SyncPathIDValue() uint {
 	return *rule.SyncPathId
 }
 
+// DirectoryUploadDeleteAction 描述删除同步目录时对已绑定目录监控规则的处置动作。
+type DirectoryUploadDeleteAction string
+
+const (
+	DirectoryUploadDeleteActionDetach DirectoryUploadDeleteAction = "detach"
+	DirectoryUploadDeleteActionDelete DirectoryUploadDeleteAction = "delete"
+)
+
+// ParseDirectoryUploadDeleteAction 解析并校验删除同步目录时的目录监控处置动作（空值默认 detach）。
+func ParseDirectoryUploadDeleteAction(raw string) (DirectoryUploadDeleteAction, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", string(DirectoryUploadDeleteActionDetach):
+		return DirectoryUploadDeleteActionDetach, nil
+	case string(DirectoryUploadDeleteActionDelete):
+		return DirectoryUploadDeleteActionDelete, nil
+	default:
+		return "", newDirectoryUploadValidationErrorf("不支持的目录监控处置方式：%s", raw)
+	}
+}
+
+// DirectoryUploadRuleFilter 描述目录监控上传规则列表的过滤条件。
+type DirectoryUploadRuleFilter struct {
+	SyncPathID *uint
+	Unbound    *bool
+	Enabled    *bool
+	AccountID  *uint
+	SourceType SourceType
+}
+
 // SaveDirectoryUploadRule 保存目录监控上传规则。
 func SaveDirectoryUploadRule(rule *DirectoryUploadRule) error {
 	if rule == nil {
-		return errors.New("目录监控上传规则为空")
+		return newDirectoryUploadValidationError("目录监控上传规则为空")
 	}
 	if rule.IgnorePatterns != nil {
 		if err := rule.SetIgnorePatterns(rule.IgnorePatterns); err != nil {
@@ -101,31 +154,10 @@ func SaveDirectoryUploadRule(rule *DirectoryUploadRule) error {
 		}
 	}
 	rule.applyDefaults()
-
-	if syncPathID := rule.SyncPathIDValue(); syncPathID > 0 {
-		syncPath := GetSyncPathById(syncPathID)
-		if syncPath == nil {
-			return fmt.Errorf("同步目录 %d 不存在", syncPathID)
-		}
-		if rule.SourceType == "" {
-			rule.SourceType = syncPath.SourceType
-		}
-		if err := rule.ValidateWithSyncPath(syncPath); err != nil {
-			return err
-		}
-	} else {
-		rule.SyncPathId = nil
-		if cleanLocalPath(rule.MonitorPath) == "" {
-			return errors.New("监控目录不能为空")
-		}
-		if cleanRemotePath(rule.RemoteRootPath) == "" {
-			return errors.New("远端上传根目录不能为空")
-		}
-		if strings.TrimSpace(rule.RemoteRootId) == "" {
-			return errors.New("远端上传根目录 ID 不能为空")
-		}
+	if err := validateDirectoryUploadRuleWithDB(db.Db, rule); err != nil {
+		return err
 	}
-	if err := ValidateDirectoryUploadRuleScope(rule); err != nil {
+	if err := ValidateDirectoryUploadRuleScopeWithDB(db.Db, rule); err != nil {
 		return err
 	}
 	if err := db.Db.Save(rule).Error; err != nil {
@@ -135,6 +167,429 @@ func SaveDirectoryUploadRule(rule *DirectoryUploadRule) error {
 	return nil
 }
 
+// CreateDirectoryUploadRule 创建目录监控上传规则（支持绑定同步目录或独立未绑定规则）。
+func CreateDirectoryUploadRule(rule *DirectoryUploadRule) error {
+	return db.Db.Transaction(func(tx *gorm.DB) error {
+		return CreateDirectoryUploadRuleWithDB(tx, rule)
+	})
+}
+
+// CreateDirectoryUploadRuleWithDB 在指定事务中创建目录监控上传规则（保留调用方显式布尔配置）。
+func CreateDirectoryUploadRuleWithDB(tx *gorm.DB, rule *DirectoryUploadRule) error {
+	if tx == nil {
+		return errors.New("数据库连接为空")
+	}
+	if rule == nil {
+		return newDirectoryUploadValidationError("目录监控上传规则为空")
+	}
+	rule.ID = 0
+	if rule.IgnorePatterns != nil {
+		if err := rule.SetIgnorePatterns(rule.IgnorePatterns); err != nil {
+			return err
+		}
+	}
+	rule.applyExplicitDefaults()
+	if err := validateDirectoryUploadRuleWithDB(tx, rule); err != nil {
+		return err
+	}
+	if err := ValidateDirectoryUploadRuleScopeWithDB(tx, rule); err != nil {
+		return err
+	}
+	if err := createDirectoryUploadRuleWithDB(tx, rule); err != nil {
+		return err
+	}
+	rule.LoadIgnorePatterns()
+	return nil
+}
+
+// UpdateDirectoryUploadRule 更新目录监控上传规则（支持绑定与独立规则更新，边界变化时取消待清理源文件）。
+func UpdateDirectoryUploadRule(rule *DirectoryUploadRule) error {
+	return db.Db.Transaction(func(tx *gorm.DB) error {
+		return UpdateDirectoryUploadRuleWithDB(tx, rule)
+	})
+}
+
+// UpdateDirectoryUploadRuleWithDB 在指定事务中更新目录监控上传规则。
+func UpdateDirectoryUploadRuleWithDB(tx *gorm.DB, rule *DirectoryUploadRule) error {
+	if tx == nil {
+		return errors.New("数据库连接为空")
+	}
+	if rule == nil || rule.ID == 0 {
+		return newDirectoryUploadValidationError("目录监控上传规则 ID 不能为空")
+	}
+	var existing DirectoryUploadRule
+	if err := tx.First(&existing, rule.ID).Error; err != nil {
+		return err
+	}
+	if rule.CreatedAt == 0 {
+		rule.CreatedAt = existing.CreatedAt
+	}
+	if rule.IgnorePatterns != nil {
+		if err := rule.SetIgnorePatterns(rule.IgnorePatterns); err != nil {
+			return err
+		}
+	} else if rule.IgnorePatternsStr == "" && existing.IgnorePatternsStr != "" {
+		rule.IgnorePatternsStr = existing.IgnorePatternsStr
+	}
+	rule.applyExplicitDefaults()
+	if err := validateDirectoryUploadRuleWithDB(tx, rule); err != nil {
+		return err
+	}
+	if err := ValidateDirectoryUploadRuleScopeWithDB(tx, rule); err != nil {
+		return err
+	}
+	if cleanupBoundaryChanged(&existing, rule) {
+		if err := cancelPendingDirectoryUploadCleanupWithDB(tx, []uint{rule.ID}); err != nil {
+			return err
+		}
+	}
+	if err := tx.Save(rule).Error; err != nil {
+		return err
+	}
+	rule.LoadIgnorePatterns()
+	return nil
+}
+
+// DeleteDirectoryUploadRule 删除目录监控上传规则并级联清理其处理账本和待清理意图。
+func DeleteDirectoryUploadRule(ruleID uint) error {
+	return db.Db.Transaction(func(tx *gorm.DB) error {
+		return DeleteDirectoryUploadRuleWithDB(tx, ruleID)
+	})
+}
+
+// DeleteDirectoryUploadRuleWithDB 在指定事务中删除目录监控上传规则。
+func DeleteDirectoryUploadRuleWithDB(tx *gorm.DB, ruleID uint) error {
+	if tx == nil {
+		return errors.New("数据库连接为空")
+	}
+	if ruleID == 0 {
+		return newDirectoryUploadValidationError("目录监控上传规则 ID 不能为空")
+	}
+	var existing DirectoryUploadRule
+	if err := tx.First(&existing, ruleID).Error; err != nil {
+		return err
+	}
+	if err := cancelPendingDirectoryUploadCleanupWithDB(tx, []uint{ruleID}); err != nil {
+		return err
+	}
+	if tx.Migrator().HasTable(&DirectoryUploadProcessedFile{}) {
+		if err := tx.Where("rule_id = ?", ruleID).Delete(&DirectoryUploadProcessedFile{}).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Delete(&DirectoryUploadRule{}, ruleID).Error
+}
+
+// BindDirectoryUploadRuleSyncPath 将目录监控规则绑定（或改绑）到指定同步目录，不修改已有 processed 账本。
+func BindDirectoryUploadRuleSyncPath(ruleID uint, syncPathID uint) (*DirectoryUploadRule, error) {
+	var updated *DirectoryUploadRule
+	err := db.Db.Transaction(func(tx *gorm.DB) error {
+		var txErr error
+		updated, txErr = BindDirectoryUploadRuleSyncPathWithDB(tx, ruleID, syncPathID)
+		return txErr
+	})
+	return updated, err
+}
+
+// BindDirectoryUploadRuleSyncPathWithDB 在指定事务中绑定目录监控规则到同步目录。
+func BindDirectoryUploadRuleSyncPathWithDB(tx *gorm.DB, ruleID uint, syncPathID uint) (*DirectoryUploadRule, error) {
+	if tx == nil {
+		return nil, errors.New("数据库连接为空")
+	}
+	if ruleID == 0 {
+		return nil, newDirectoryUploadValidationError("目录监控上传规则 ID 不能为空")
+	}
+	if syncPathID == 0 {
+		return nil, newDirectoryUploadValidationError("同步目录 ID 不能为空")
+	}
+	var rule DirectoryUploadRule
+	if err := tx.First(&rule, ruleID).Error; err != nil {
+		return nil, err
+	}
+	var syncPath SyncPath
+	if err := tx.First(&syncPath, syncPathID).Error; err != nil {
+		return nil, err
+	}
+	if rule.AccountId != 0 && syncPath.AccountId != 0 && rule.AccountId != syncPath.AccountId {
+		return nil, newDirectoryUploadValidationErrorf("目录监控规则账号（%d）与目标同步目录账号（%d）不一致，无法绑定", rule.AccountId, syncPath.AccountId)
+	}
+	if rule.SourceType != "" && syncPath.SourceType != "" && rule.SourceType != syncPath.SourceType {
+		return nil, newDirectoryUploadValidationErrorf("目录监控规则来源类型（%s）与目标同步目录来源类型（%s）不一致，无法绑定", rule.SourceType, syncPath.SourceType)
+	}
+	rule.SyncPathId = UintPtr(syncPath.ID)
+	if rule.SourceType == "" {
+		rule.SourceType = syncPath.SourceType
+	}
+	if rule.AccountId == 0 {
+		rule.AccountId = syncPath.AccountId
+	}
+	rule.LocalStrmPath = syncPath.LocalPath
+	if err := rule.ValidateWithSyncPath(&syncPath); err != nil {
+		return nil, err
+	}
+	if err := ValidateDirectoryUploadRuleScopeWithDB(tx, &rule); err != nil {
+		return nil, err
+	}
+	if err := tx.Save(&rule).Error; err != nil {
+		return nil, err
+	}
+	rule.LoadIgnorePatterns()
+	return &rule, nil
+}
+
+// UnbindDirectoryUploadRuleSyncPath 解绑目录监控规则的同步目录（拷贝当前同步目录参数快照并置 sync_path_id = NULL，不触碰 processed 账本）。
+func UnbindDirectoryUploadRuleSyncPath(ruleID uint) (*DirectoryUploadRule, error) {
+	var updated *DirectoryUploadRule
+	err := db.Db.Transaction(func(tx *gorm.DB) error {
+		var txErr error
+		updated, txErr = UnbindDirectoryUploadRuleSyncPathWithDB(tx, ruleID)
+		return txErr
+	})
+	return updated, err
+}
+
+// UnbindDirectoryUploadRuleSyncPathWithDB 在指定事务中解绑目录监控规则的同步目录。
+func UnbindDirectoryUploadRuleSyncPathWithDB(tx *gorm.DB, ruleID uint) (*DirectoryUploadRule, error) {
+	if tx == nil {
+		return nil, errors.New("数据库连接为空")
+	}
+	if ruleID == 0 {
+		return nil, newDirectoryUploadValidationError("目录监控上传规则 ID 不能为空")
+	}
+	var rule DirectoryUploadRule
+	if err := tx.First(&rule, ruleID).Error; err != nil {
+		return nil, err
+	}
+	if syncPathID := rule.SyncPathIDValue(); syncPathID > 0 {
+		var syncPath SyncPath
+		if err := tx.First(&syncPath, syncPathID).Error; err == nil {
+			snapshotSyncPathToDirectoryUploadRule(&rule, &syncPath)
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+	rule.SyncPathId = nil
+	if err := tx.Save(&rule).Error; err != nil {
+		return nil, err
+	}
+	rule.LoadIgnorePatterns()
+	return &rule, nil
+}
+
+// DetachDirectoryUploadRulesBySyncPathIDWithDB 将指定同步目录名下的目录监控规则解绑转为独立规则（保留规则与 processed 账本）。
+func DetachDirectoryUploadRulesBySyncPathIDWithDB(tx *gorm.DB, syncPathID uint) (int64, error) {
+	if tx == nil {
+		return 0, errors.New("数据库连接为空")
+	}
+	if syncPathID == 0 || !tx.Migrator().HasTable(&DirectoryUploadRule{}) {
+		return 0, nil
+	}
+	var rules []DirectoryUploadRule
+	if err := tx.Where("sync_path_id = ?", syncPathID).Order("id ASC").Find(&rules).Error; err != nil {
+		return 0, err
+	}
+	if len(rules) == 0 {
+		return 0, nil
+	}
+	var syncPath SyncPath
+	hasSyncPath := tx.First(&syncPath, syncPathID).Error == nil
+	for i := range rules {
+		rule := &rules[i]
+		if hasSyncPath {
+			snapshotSyncPathToDirectoryUploadRule(rule, &syncPath)
+		}
+		rule.SyncPathId = nil
+		if err := tx.Save(rule).Error; err != nil {
+			return 0, err
+		}
+	}
+	return int64(len(rules)), nil
+}
+
+// DeleteDirectoryUploadRulesBySyncPathIDWithDB 删除指定同步目录名下的目录监控规则并级联清理其 processed 账本与待清理源文件意图。
+func DeleteDirectoryUploadRulesBySyncPathIDWithDB(tx *gorm.DB, syncPathID uint) (int64, error) {
+	if tx == nil {
+		return 0, errors.New("数据库连接为空")
+	}
+	if syncPathID == 0 || !tx.Migrator().HasTable(&DirectoryUploadRule{}) {
+		return 0, nil
+	}
+	var ruleIDs []uint
+	if err := tx.Model(&DirectoryUploadRule{}).Where("sync_path_id = ?", syncPathID).Pluck("id", &ruleIDs).Error; err != nil {
+		return 0, err
+	}
+	if err := cancelPendingDirectoryUploadCleanupWithDB(tx, ruleIDs); err != nil {
+		return 0, err
+	}
+	if tx.Migrator().HasTable(&DirectoryUploadProcessedFile{}) {
+		if len(ruleIDs) > 0 {
+			if err := tx.Where("rule_id IN ? OR sync_path_id = ?", ruleIDs, syncPathID).Delete(&DirectoryUploadProcessedFile{}).Error; err != nil {
+				return 0, err
+			}
+		} else {
+			if err := tx.Where("sync_path_id = ?", syncPathID).Delete(&DirectoryUploadProcessedFile{}).Error; err != nil {
+				return 0, err
+			}
+		}
+	}
+	res := tx.Where("sync_path_id = ?", syncPathID).Delete(&DirectoryUploadRule{})
+	return res.RowsAffected, res.Error
+}
+
+// DeleteSyncPathWithDirectoryUploadAction 删除同步目录并按指定策略解绑或删除关联目录监控规则。
+func DeleteSyncPathWithDirectoryUploadAction(
+	ctx context.Context,
+	id uint,
+	action DirectoryUploadDeleteAction,
+	committed func(*gorm.DB) error,
+) error {
+	return DeleteSyncPathWithDirectoryUploadActionWithDB(ctx, db.Db, id, action, committed)
+}
+
+// DeleteSyncPathWithDirectoryUploadActionWithDB 在指定数据库连接上删除同步目录并按策略处理关联目录监控规则。
+func DeleteSyncPathWithDirectoryUploadActionWithDB(
+	ctx context.Context,
+	conn *gorm.DB,
+	id uint,
+	action DirectoryUploadDeleteAction,
+	committed func(*gorm.DB) error,
+) error {
+	if conn == nil {
+		conn = db.Db
+	}
+	if conn == nil {
+		return errors.New("数据库连接为空")
+	}
+	parsedAction, err := ParseDirectoryUploadDeleteAction(string(action))
+	if err != nil {
+		return err
+	}
+	_, release, err := AcquireSyncPathConfigScope(ctx, conn, id, nil)
+	if err != nil {
+		return err
+	}
+	defer release()
+	finish := BeginSyncPositionMutation()
+	defer finish()
+
+	err = conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := LockEmbySourceMutationTx(tx); err != nil {
+			return err
+		}
+		var syncPath SyncPath
+		if err := tx.First(&syncPath, id).Error; err != nil {
+			return err
+		}
+		switch parsedAction {
+		case DirectoryUploadDeleteActionDetach:
+			if _, err := DetachDirectoryUploadRulesBySyncPathIDWithDB(tx, id); err != nil {
+				return err
+			}
+		case DirectoryUploadDeleteActionDelete:
+			if _, err := DeleteDirectoryUploadRulesBySyncPathIDWithDB(tx, id); err != nil {
+				return err
+			}
+		}
+		result := tx.Delete(&SyncPath{}, id)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		for _, model := range []any{
+			&SyncFile{},
+			&EmbyLibrarySyncPath{},
+			&EmbyMediaSyncFile{},
+			&SyncRootEvidence{},
+			&SyncPathScrapePath{},
+			&ScrapeStrmPath{},
+			&SyncPathIdempotencyRecord{},
+		} {
+			if !tx.Migrator().HasTable(model) {
+				continue
+			}
+			if err := tx.Where("sync_path_id = ?", id).Delete(model).Error; err != nil {
+				return err
+			}
+		}
+		if committed != nil {
+			return committed(tx)
+		}
+		return nil
+	})
+	finish()
+	release()
+	if err == nil {
+		NotifyStrmOriginsChanged()
+	}
+	return err
+}
+
+func snapshotSyncPathToDirectoryUploadRule(rule *DirectoryUploadRule, syncPath *SyncPath) {
+	if rule == nil || syncPath == nil {
+		return
+	}
+	if syncPath.SourceType != "" {
+		rule.SourceType = syncPath.SourceType
+	}
+	if syncPath.AccountId > 0 {
+		rule.AccountId = syncPath.AccountId
+	}
+	if strings.TrimSpace(syncPath.LocalPath) != "" {
+		rule.LocalStrmPath = syncPath.LocalPath
+	}
+	copiedCustom := false
+	if strings.TrimSpace(rule.StrmBaseURL) == "" && strings.TrimSpace(syncPath.StrmBaseUrl) != "" {
+		rule.StrmBaseURL = syncPath.StrmBaseUrl
+		copiedCustom = true
+	}
+	if rule.StrmUrlPathMode <= 0 && syncPath.AddPath > 0 {
+		rule.StrmUrlPathMode = syncPath.AddPath
+		copiedCustom = true
+	}
+	if isEmptyDirectoryUploadJSONSlice(rule.VideoExtsJSON) && !isEmptyDirectoryUploadJSONSlice(syncPath.VideoExt) {
+		rule.VideoExtsJSON = syncPath.VideoExt
+		copiedCustom = true
+	}
+	if isEmptyDirectoryUploadJSONSlice(rule.MetaExtsJSON) && !isEmptyDirectoryUploadJSONSlice(syncPath.MetaExt) {
+		rule.MetaExtsJSON = syncPath.MetaExt
+		copiedCustom = true
+	}
+	if isEmptyDirectoryUploadJSONSlice(rule.ExcludeNamesJSON) && !isEmptyDirectoryUploadJSONSlice(syncPath.ExcludeName) {
+		rule.ExcludeNamesJSON = syncPath.ExcludeName
+		copiedCustom = true
+	}
+	if isEmptyDirectoryUploadJSONSlice(rule.ExcludeNameRegexesJSON) && !isEmptyDirectoryUploadJSONSlice(syncPath.ExcludeNameRegex) {
+		rule.ExcludeNameRegexesJSON = syncPath.ExcludeNameRegex
+		copiedCustom = true
+	}
+	if rule.MinVideoSizeMB == nil && syncPath.MinVideoSize >= 0 && syncPath.CustomConfig {
+		sizeMB := int(syncPath.MinVideoSize)
+		rule.MinVideoSizeMB = &sizeMB
+		copiedCustom = true
+	}
+	if copiedCustom && syncPath.CustomConfig {
+		rule.CustomStrmConfig = true
+	}
+}
+
+func isEmptyDirectoryUploadJSONSlice(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return trimmed == "" || trimmed == "[]" || trimmed == "null"
+}
+
+func cleanupBoundaryChanged(existing *DirectoryUploadRule, next *DirectoryUploadRule) bool {
+	if existing == nil || next == nil || !existing.DeleteSourceAfterSuccess {
+		return false
+	}
+	return !next.DeleteSourceAfterSuccess ||
+		cleanLocalPath(existing.MonitorPath) != cleanLocalPath(next.MonitorPath) ||
+		existing.Recursive != next.Recursive ||
+		cleanRemotePath(existing.RemoteRootPath) != cleanRemotePath(next.RemoteRootPath) ||
+		strings.TrimSpace(existing.RemoteRootId) != strings.TrimSpace(next.RemoteRootId)
+}
+
 // DirectoryUploadRuntimeRule 是规则与同步目录扩展名的只读查询结果，不参与建表。
 type DirectoryUploadRuntimeRule struct {
 	DirectoryUploadRule
@@ -142,12 +597,16 @@ type DirectoryUploadRuntimeRule struct {
 	MetaExt  string `gorm:"column:meta_ext"`
 }
 
+const directoryUploadRuntimeSelectSQL = "directory_upload_rules.*, " +
+	"COALESCE(NULLIF(NULLIF(directory_upload_rules.video_exts_json, ''), '[]'), NULLIF(NULLIF(sync_paths.video_exts_json, ''), '[]'), '') AS video_ext, " +
+	"COALESCE(NULLIF(NULLIF(directory_upload_rules.meta_exts_json, ''), '[]'), NULLIF(NULLIF(sync_paths.meta_exts_json, ''), '[]'), '') AS meta_ext"
+
 // GetEnabledDirectoryUploadRules 查询启用规则及其生效扩展名（规则自配优先，否则继承绑定同步目录）。
 func GetEnabledDirectoryUploadRules() ([]*DirectoryUploadRuntimeRule, error) {
 	var rules []*DirectoryUploadRuntimeRule
 	if err := db.Db.
 		Model(&DirectoryUploadRule{}).
-		Select("directory_upload_rules.*, COALESCE(NULLIF(directory_upload_rules.video_exts_json, ''), sync_paths.video_exts_json, '') AS video_ext, COALESCE(NULLIF(directory_upload_rules.meta_exts_json, ''), sync_paths.meta_exts_json, '') AS meta_ext").
+		Select(directoryUploadRuntimeSelectSQL).
 		Joins("LEFT JOIN sync_paths ON sync_paths.id = directory_upload_rules.sync_path_id").
 		Where("directory_upload_rules.enabled = ?", true).
 		Order("directory_upload_rules.id ASC").
@@ -158,6 +617,21 @@ func GetEnabledDirectoryUploadRules() ([]*DirectoryUploadRuntimeRule, error) {
 		rule.LoadIgnorePatterns()
 	}
 	return rules, nil
+}
+
+// GetDirectoryUploadRuntimeRuleByID 按 ID 查询单条规则及其生效扩展名。
+func GetDirectoryUploadRuntimeRuleByID(id uint) (*DirectoryUploadRuntimeRule, error) {
+	var rule DirectoryUploadRuntimeRule
+	if err := db.Db.
+		Model(&DirectoryUploadRule{}).
+		Select(directoryUploadRuntimeSelectSQL).
+		Joins("LEFT JOIN sync_paths ON sync_paths.id = directory_upload_rules.sync_path_id").
+		Where("directory_upload_rules.id = ?", id).
+		First(&rule).Error; err != nil {
+		return nil, err
+	}
+	rule.LoadIgnorePatterns()
+	return &rule, nil
 }
 
 // GetEnabledDirectoryUploadRulesBySyncPathId 查询指定同步目录下启用的目录监控上传规则。
@@ -174,6 +648,11 @@ func GetEnabledDirectoryUploadRulesBySyncPathId(syncPathID uint) ([]*DirectoryUp
 	return rules, nil
 }
 
+// GetDirectoryUploadRuleByID 按 ID 查询目录监控上传规则。
+func GetDirectoryUploadRuleByID(id uint) (*DirectoryUploadRule, error) {
+	return GetDirectoryUploadRuleById(id)
+}
+
 // GetDirectoryUploadRuleById 按 ID 查询目录监控上传规则。
 func GetDirectoryUploadRuleById(id uint) (*DirectoryUploadRule, error) {
 	var rule DirectoryUploadRule
@@ -184,12 +663,29 @@ func GetDirectoryUploadRuleById(id uint) (*DirectoryUploadRule, error) {
 	return &rule, nil
 }
 
-// GetDirectoryUploadRules 查询目录监控上传规则列表。
-func GetDirectoryUploadRules(syncPathID uint) ([]*DirectoryUploadRule, error) {
+// ListDirectoryUploadRules 按过滤条件查询目录监控上传规则列表（filter 为 nil 时返回全部规则）。
+func ListDirectoryUploadRules(filter *DirectoryUploadRuleFilter) ([]*DirectoryUploadRule, error) {
 	var rules []*DirectoryUploadRule
-	query := db.Db.Order("id ASC")
-	if syncPathID > 0 {
-		query = query.Where("sync_path_id = ?", syncPathID)
+	query := db.Db.Model(&DirectoryUploadRule{}).Order("id ASC")
+	if filter != nil {
+		if filter.SyncPathID != nil && *filter.SyncPathID > 0 {
+			query = query.Where("sync_path_id = ?", *filter.SyncPathID)
+		} else if filter.Unbound != nil {
+			if *filter.Unbound {
+				query = query.Where("sync_path_id IS NULL")
+			} else {
+				query = query.Where("sync_path_id IS NOT NULL")
+			}
+		}
+		if filter.Enabled != nil {
+			query = query.Where("enabled = ?", *filter.Enabled)
+		}
+		if filter.AccountID != nil && *filter.AccountID > 0 {
+			query = query.Where("account_id = ?", *filter.AccountID)
+		}
+		if filter.SourceType != "" {
+			query = query.Where("source_type = ?", filter.SourceType)
+		}
 	}
 	if err := query.Find(&rules).Error; err != nil {
 		return nil, err
@@ -198,11 +694,20 @@ func GetDirectoryUploadRules(syncPathID uint) ([]*DirectoryUploadRule, error) {
 	return rules, nil
 }
 
+// GetDirectoryUploadRules 查询目录监控上传规则列表。
+func GetDirectoryUploadRules(syncPathID uint) ([]*DirectoryUploadRule, error) {
+	var filter *DirectoryUploadRuleFilter
+	if syncPathID > 0 {
+		filter = &DirectoryUploadRuleFilter{SyncPathID: UintPtr(syncPathID)}
+	}
+	return ListDirectoryUploadRules(filter)
+}
+
 // SaveDirectoryUploadRulesForSyncPath 批量保存同步目录下目录监控上传规则。
 func SaveDirectoryUploadRulesForSyncPath(syncPathID uint, enabled bool, rules []*DirectoryUploadRule) ([]*DirectoryUploadRule, error) {
 	syncPath := GetSyncPathById(syncPathID)
 	if syncPath == nil {
-		return nil, fmt.Errorf("同步目录不存在")
+		return nil, fmt.Errorf("同步目录 %d 不存在: %w", syncPathID, gorm.ErrRecordNotFound)
 	}
 
 	var saved []*DirectoryUploadRule
@@ -223,7 +728,7 @@ func SaveDirectoryUploadRulesForSyncPathWithDB(tx *gorm.DB, syncPath *SyncPath, 
 		return nil, errors.New("数据库连接为空")
 	}
 	if syncPath == nil || syncPath.ID == 0 {
-		return nil, errors.New("同步目录不存在")
+		return nil, fmt.Errorf("同步目录不存在: %w", gorm.ErrRecordNotFound)
 	}
 	syncPathID := syncPath.ID
 	syncPath.DirectoryUploadEnabled = enabled
@@ -241,18 +746,18 @@ func SaveDirectoryUploadRulesForSyncPathWithDB(tx *gorm.DB, syncPath *SyncPath, 
 	seenRuleIDs := make(map[uint]struct{}, len(rules))
 	for _, rule := range rules {
 		if rule == nil {
-			return nil, errors.New("目录监控上传规则为空")
+			return nil, newDirectoryUploadValidationError("目录监控上传规则为空")
 		}
 		if rule.SyncPathIDValue() != syncPathID {
-			return nil, fmt.Errorf("目录监控上传规则 %d 不属于当前同步目录", rule.ID)
+			return nil, newDirectoryUploadValidationErrorf("目录监控上传规则 %d 不属于当前同步目录", rule.ID)
 		}
 		if rule.ID > 0 {
 			if _, seen := seenRuleIDs[rule.ID]; seen {
-				return nil, fmt.Errorf("目录监控上传规则 %d 重复提交", rule.ID)
+				return nil, newDirectoryUploadValidationErrorf("目录监控上传规则 %d 重复提交", rule.ID)
 			}
 			seenRuleIDs[rule.ID] = struct{}{}
 			if _, ok := existingByID[rule.ID]; !ok {
-				return nil, fmt.Errorf("目录监控上传规则 %d 不属于当前同步目录", rule.ID)
+				return nil, newDirectoryUploadValidationErrorf("目录监控上传规则 %d 不属于当前同步目录", rule.ID)
 			}
 		} else {
 			if rule.SourceType == "" {
@@ -275,7 +780,7 @@ func SaveDirectoryUploadRulesForSyncPathWithDB(tx *gorm.DB, syncPath *SyncPath, 
 		finalRules = append(finalRules, rule)
 	}
 	if enabled && !hasEnabledDirectoryUploadRule(finalRules) {
-		return nil, errors.New("目录监控上传已启用，请至少启用一条规则")
+		return nil, newDirectoryUploadValidationError("目录监控上传已启用，请至少启用一条规则")
 	}
 	syncPath.DirectoryUploadEnabled = enabled && hasEnabledDirectoryUploadRule(finalRules)
 	if err := validateEnabledDirectoryUploadRuleSet(finalRules); err != nil {
@@ -337,25 +842,28 @@ func SaveDirectoryUploadRulesForSyncPathWithDB(tx *gorm.DB, syncPath *SyncPath, 
 
 func cancelPendingDirectoryUploadCleanupWithDB(tx *gorm.DB, ruleIDs []uint) error {
 	ruleIDs = uniqueUintIds(ruleIDs)
-	if len(ruleIDs) == 0 {
+	if len(ruleIDs) == 0 || !tx.Migrator().HasTable(&DbUploadTask{}) {
 		return nil
 	}
 	var uploadTaskIDs []uint
-	if err := tx.Model(&DirectoryUploadProcessedFile{}).
-		Where("rule_id IN ? AND upload_task_id > 0", ruleIDs).
-		Distinct("upload_task_id").
-		Pluck("upload_task_id", &uploadTaskIDs).Error; err != nil {
-		return err
+	if tx.Migrator().HasTable(&DirectoryUploadProcessedFile{}) {
+		if err := tx.Model(&DirectoryUploadProcessedFile{}).
+			Where("rule_id IN ? AND upload_task_id > 0", ruleIDs).
+			Distinct("upload_task_id").
+			Pluck("upload_task_id", &uploadTaskIDs).Error; err != nil {
+			return err
+		}
 	}
-	if len(uploadTaskIDs) == 0 {
-		return nil
+	query := tx.Model(&DbUploadTask{}).Where("source_cleanup_status = ?", UploadSourceCleanupStatusPending)
+	if len(uploadTaskIDs) > 0 {
+		query = query.Where("id IN ? OR directory_upload_rule_id IN ?", uploadTaskIDs, ruleIDs)
+	} else {
+		query = query.Where("directory_upload_rule_id IN ?", ruleIDs)
 	}
-	return tx.Model(&DbUploadTask{}).
-		Where("id IN ? AND source_cleanup_status = ?", uploadTaskIDs, UploadSourceCleanupStatusPending).
-		Updates(map[string]any{
-			"source_cleanup_status": UploadSourceCleanupStatusNone,
-			"source_cleanup_error":  "目录上传规则或清理边界已变更，取消源文件清理",
-		}).Error
+	return query.Updates(map[string]any{
+		"source_cleanup_status": UploadSourceCleanupStatusNone,
+		"source_cleanup_error":  "目录上传规则或清理边界已变更，取消源文件清理",
+	}).Error
 }
 
 func getDirectoryUploadRulesWithDB(handle *gorm.DB, syncPathID uint) ([]*DirectoryUploadRule, error) {
@@ -382,6 +890,7 @@ func createDirectoryUploadRuleWithDB(handle *gorm.DB, rule *DirectoryUploadRule)
 	startupScanEnabled := rule.StartupScanEnabled
 	deleteSourceAfterSuccess := rule.DeleteSourceAfterSuccess
 	strmEnabled := rule.StrmEnabled
+	customStrmConfig := rule.CustomStrmConfig
 	refreshMediaServers := rule.RefreshMediaServers
 	if err := handle.Select("*").Create(rule).Error; err != nil {
 		return err
@@ -392,6 +901,7 @@ func createDirectoryUploadRuleWithDB(handle *gorm.DB, rule *DirectoryUploadRule)
 	rule.StartupScanEnabled = startupScanEnabled
 	rule.DeleteSourceAfterSuccess = deleteSourceAfterSuccess
 	rule.StrmEnabled = strmEnabled
+	rule.CustomStrmConfig = customStrmConfig
 	rule.RefreshMediaServers = refreshMediaServers
 	return handle.Model(rule).Updates(map[string]any{
 		"enabled":                     enabled,
@@ -400,57 +910,134 @@ func createDirectoryUploadRuleWithDB(handle *gorm.DB, rule *DirectoryUploadRule)
 		"startup_scan_enabled":        startupScanEnabled,
 		"delete_source_after_success": deleteSourceAfterSuccess,
 		"strm_enabled":                strmEnabled,
+		"custom_strm_config":          customStrmConfig,
 		"refresh_media_servers":       refreshMediaServers,
 	}).Error
+}
+
+func validateDirectoryUploadRuleWithDB(tx *gorm.DB, rule *DirectoryUploadRule) error {
+	if rule == nil {
+		return newDirectoryUploadValidationError("目录监控上传规则为空")
+	}
+	if syncPathID := rule.SyncPathIDValue(); syncPathID > 0 {
+		var syncPath SyncPath
+		if err := tx.First(&syncPath, syncPathID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return fmt.Errorf("同步目录 %d 不存在: %w", syncPathID, gorm.ErrRecordNotFound)
+			}
+			return fmt.Errorf("查询同步目录 %d 失败：%w", syncPathID, err)
+		}
+		rule.SourceType = syncPath.SourceType
+		if syncPath.AccountId > 0 {
+			rule.AccountId = syncPath.AccountId
+		}
+		rule.LocalStrmPath = syncPath.LocalPath
+		return rule.ValidateWithSyncPath(&syncPath)
+	}
+	rule.SyncPathId = nil
+	return rule.ValidateStandalone()
+}
+
+// ValidateStandalone 校验独立（未绑定同步目录）目录监控上传规则。
+func (rule *DirectoryUploadRule) ValidateStandalone() error {
+	if rule == nil {
+		return newDirectoryUploadValidationError("目录监控上传规则为空")
+	}
+	if rule.SourceType == "" {
+		rule.SourceType = SourceType115
+	}
+	switch rule.SourceType {
+	case SourceType115, SourceTypeBaiduPan, SourceTypeOpenList, SourceTypeLocal:
+	default:
+		return newDirectoryUploadValidationErrorf("不支持的网盘来源类型：%s", rule.SourceType)
+	}
+	if rule.SourceType != SourceTypeLocal && rule.AccountId == 0 {
+		return newDirectoryUploadValidationError("网盘账号不能为空")
+	}
+	monitorPath := cleanLocalPath(rule.MonitorPath)
+	if monitorPath == "" {
+		return newDirectoryUploadValidationError("监控目录不能为空")
+	}
+	if cleanRemotePath(rule.RemoteRootPath) == "" {
+		return newDirectoryUploadValidationError("远端上传根目录不能为空")
+	}
+	if rule.SourceType == SourceType115 && strings.TrimSpace(rule.RemoteRootId) == "" {
+		return newDirectoryUploadValidationError("远端上传根目录 ID 不能为空")
+	}
+	if rule.StrmEnabled {
+		localStrmPath := cleanLocalPath(rule.LocalStrmPath)
+		if localStrmPath == "" {
+			return newDirectoryUploadValidationError("独立监控启用 STRM 生成时本地 STRM 输出目录不能为空")
+		}
+		cmpMonitor := cleanLocalPathForDirectoryUploadCompare(monitorPath)
+		cmpStrm := cleanLocalPathForDirectoryUploadCompare(localStrmPath)
+		if cmpMonitor == cmpStrm {
+			return newDirectoryUploadValidationError("监控目录不能等于 STRM 本地目录")
+		}
+		if rule.Recursive && isLocalPathWithinDirectoryUploadMonitor(cmpStrm, cmpMonitor) {
+			return newDirectoryUploadValidationError("STRM 本地输出目录不能位于递归监控目录内")
+		}
+	}
+	return nil
 }
 
 // ValidateWithSyncPath 校验目录监控上传规则和同步目录的路径边界。
 func (rule *DirectoryUploadRule) ValidateWithSyncPath(syncPath *SyncPath) error {
 	if rule == nil {
-		return errors.New("目录监控上传规则为空")
+		return newDirectoryUploadValidationError("目录监控上传规则为空")
 	}
 	if syncPath == nil {
-		return errors.New("同步目录为空")
+		return newDirectoryUploadValidationError("同步目录为空")
 	}
 
 	monitorPath := cleanLocalPath(rule.MonitorPath)
 	localPath := cleanLocalPath(syncPath.LocalPath)
 	if monitorPath == "" {
-		return errors.New("监控目录不能为空")
+		return newDirectoryUploadValidationError("监控目录不能为空")
 	}
-	if localPath != "" && monitorPath == localPath {
-		return errors.New("监控目录不能等于 STRM 本地目录")
+	if localPath != "" {
+		cmpMonitor := cleanLocalPathForDirectoryUploadCompare(monitorPath)
+		cmpLocal := cleanLocalPathForDirectoryUploadCompare(localPath)
+		if cmpMonitor == cmpLocal {
+			return newDirectoryUploadValidationError("监控目录不能等于 STRM 本地目录")
+		}
+		if rule.StrmEnabled && rule.Recursive && isLocalPathWithinDirectoryUploadMonitor(cmpLocal, cmpMonitor) {
+			return newDirectoryUploadValidationError("STRM 本地输出目录不能位于递归监控目录内")
+		}
 	}
 
 	remoteRootPath := cleanRemotePath(rule.RemoteRootPath)
 	syncRemotePath := cleanRemotePath(syncPath.RemotePath)
 	if remoteRootPath == "" {
-		return errors.New("远端上传根目录不能为空")
+		return newDirectoryUploadValidationError("远端上传根目录不能为空")
 	}
-	if strings.TrimSpace(rule.RemoteRootId) == "" {
-		return errors.New("远端上传根目录 ID 不能为空")
+	if (rule.SourceType == "" || rule.SourceType == SourceType115) && strings.TrimSpace(rule.RemoteRootId) == "" {
+		return newDirectoryUploadValidationError("远端上传根目录 ID 不能为空")
 	}
 	if syncRemotePath == "" {
-		return errors.New("同步远端目录不能为空")
+		return newDirectoryUploadValidationError("同步远端目录不能为空")
 	}
 	if !isRemotePathWithin(remoteRootPath, syncRemotePath) {
-		return fmt.Errorf("远端上传根目录 %s 不在同步远端目录 %s 下", remoteRootPath, syncRemotePath)
+		return newDirectoryUploadValidationErrorf("远端上传根目录 %s 不在同步远端目录 %s 下", remoteRootPath, syncRemotePath)
 	}
 	return nil
 }
 
-// ValidateDirectoryUploadRuleScope 校验同归属下目录监控规则是否重复或重叠。
+// ValidateDirectoryUploadRuleScope 校验全站目录监控规则是否重复或重叠。
 func ValidateDirectoryUploadRuleScope(rule *DirectoryUploadRule) error {
+	return ValidateDirectoryUploadRuleScopeWithDB(db.Db, rule)
+}
+
+// ValidateDirectoryUploadRuleScopeWithDB 在指定事务中校验目录监控规则是否重复、监控嵌套或输出重叠。
+func ValidateDirectoryUploadRuleScopeWithDB(tx *gorm.DB, rule *DirectoryUploadRule) error {
+	if tx == nil {
+		return errors.New("数据库连接为空")
+	}
 	if rule == nil {
-		return errors.New("目录监控上传规则为空")
+		return newDirectoryUploadValidationError("目录监控上传规则为空")
 	}
 	var rules []*DirectoryUploadRule
-	query := db.Db.Model(&DirectoryUploadRule{})
-	if syncPathID := rule.SyncPathIDValue(); syncPathID > 0 {
-		query = query.Where("sync_path_id = ?", syncPathID)
-	} else {
-		query = query.Where("sync_path_id IS NULL")
-	}
+	query := tx.Model(&DirectoryUploadRule{})
 	if rule.ID > 0 {
 		query = query.Where("id <> ?", rule.ID)
 	}
@@ -468,7 +1055,7 @@ func ValidateDirectoryUploadRuleScope(rule *DirectoryUploadRule) error {
 // SetIgnorePatterns 设置并编码目录监控上传忽略规则。
 func (rule *DirectoryUploadRule) SetIgnorePatterns(patterns []string) error {
 	if rule == nil {
-		return errors.New("目录监控上传规则为空")
+		return newDirectoryUploadValidationError("目录监控上传规则为空")
 	}
 	normalized := normalizeDirectoryUploadIgnorePatterns(patterns)
 	raw, err := json.Marshal(normalized)
@@ -489,6 +1076,14 @@ func (rule *DirectoryUploadRule) LoadIgnorePatterns() {
 }
 
 func (rule *DirectoryUploadRule) applyDefaults() {
+	rule.applyExplicitDefaults()
+	if rule.ID == 0 {
+		rule.Recursive = true
+		rule.StartupScanEnabled = true
+	}
+}
+
+func (rule *DirectoryUploadRule) applyExplicitDefaults() {
 	if rule.WatchMode == "" {
 		rule.WatchMode = DirectoryUploadWatchModeAuto
 	}
@@ -502,9 +1097,11 @@ func (rule *DirectoryUploadRule) applyDefaults() {
 	if rule.OverwriteMode == "" {
 		rule.OverwriteMode = DirectoryUploadOverwriteSkipSame
 	}
-	if rule.ID == 0 {
-		rule.Recursive = true
-		rule.StartupScanEnabled = true
+	if rule.StrmUrlPathMode == 0 {
+		rule.StrmUrlPathMode = -1
+	}
+	if strings.TrimSpace(rule.ExcludeNameRegexesJSON) == "" {
+		rule.ExcludeNameRegexesJSON = "[]"
 	}
 }
 
@@ -580,20 +1177,33 @@ func validateDirectoryUploadRulePair(rule *DirectoryUploadRule, existing *Direct
 
 	if monitorPath == existingMonitorPath &&
 		remoteRootPath == existingRemoteRootPath &&
-		remoteRootID == existingRemoteRootID {
-		return fmt.Errorf("目录监控上传规则重复：监控目录 %s 已绑定到目标目录 %s", rule.MonitorPath, rule.RemoteRootPath)
+		remoteRootID == existingRemoteRootID &&
+		rule.AccountId == existing.AccountId {
+		return newDirectoryUploadValidationErrorf("目录监控上传规则重复：监控目录 %s 已绑定到目标目录 %s", rule.MonitorPath, rule.RemoteRootPath)
 	}
 	if !rule.Enabled || !existing.Enabled {
 		return nil
 	}
 	if monitorPath == existingMonitorPath {
-		return fmt.Errorf("目录监控上传规则重叠：监控目录 %s 已被规则 %d 使用", rule.MonitorPath, existing.ID)
+		return newDirectoryUploadValidationErrorf("目录监控上传规则重叠：监控目录 %s 已被规则 %d 使用", rule.MonitorPath, existing.ID)
 	}
 	if existing.Recursive && isLocalPathWithinDirectoryUploadMonitor(monitorPath, existingMonitorPath) {
-		return fmt.Errorf("目录监控上传规则重叠：监控目录 %s 位于递归监控目录 %s 下", rule.MonitorPath, existing.MonitorPath)
+		return newDirectoryUploadValidationErrorf("目录监控上传规则重叠：监控目录 %s 位于递归监控目录 %s 下", rule.MonitorPath, existing.MonitorPath)
 	}
 	if rule.Recursive && isLocalPathWithinDirectoryUploadMonitor(existingMonitorPath, monitorPath) {
-		return fmt.Errorf("目录监控上传规则重叠：已有监控目录 %s 位于递归监控目录 %s 下", existing.MonitorPath, rule.MonitorPath)
+		return newDirectoryUploadValidationErrorf("目录监控上传规则重叠：已有监控目录 %s 位于递归监控目录 %s 下", existing.MonitorPath, rule.MonitorPath)
+	}
+	if rule.StrmEnabled && existingMonitorPath != "" {
+		if strmOut := cleanLocalPathForDirectoryUploadCompare(rule.LocalStrmPath); strmOut != "" &&
+			(strmOut == existingMonitorPath || (existing.Recursive && isLocalPathWithinDirectoryUploadMonitor(strmOut, existingMonitorPath))) {
+			return newDirectoryUploadValidationErrorf("目录监控输出重叠：STRM 本地输出目录 %s 与规则 %d 的监控目录 %s 重叠", rule.LocalStrmPath, existing.ID, existing.MonitorPath)
+		}
+	}
+	if existing.StrmEnabled && monitorPath != "" {
+		if existingOut := cleanLocalPathForDirectoryUploadCompare(existing.LocalStrmPath); existingOut != "" &&
+			(existingOut == monitorPath || (rule.Recursive && isLocalPathWithinDirectoryUploadMonitor(existingOut, monitorPath))) {
+			return newDirectoryUploadValidationErrorf("目录监控输出重叠：监控目录 %s 与规则 %d 的 STRM 本地输出目录 %s 重叠", rule.MonitorPath, existing.ID, existing.LocalStrmPath)
+		}
 	}
 	return nil
 }

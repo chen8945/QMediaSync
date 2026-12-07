@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1333,4 +1334,288 @@ type recordingUpload115Runner struct {
 func (runner *recordingUpload115Runner) Upload(_ context.Context, _ *DbUploadTask, _ *v115open.OpenClient) (upload115TaskResult, error) {
 	runner.called = true
 	return runner.result, runner.err
+}
+
+func TestUpload115PureUploadDeletesSourceWithoutStrmTask(t *testing.T) {
+	setupUpload115ProcessedTestDB(t)
+	if err := db.Db.AutoMigrate(&Account{}, &DirectoryUploadRule{}, &StrmGenerationTask{}); err != nil {
+		t.Fatalf("迁移测试表失败: %v", err)
+	}
+	account := &Account{Name: "115-pure", SourceType: SourceType115}
+	if err := db.Db.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	watchRoot := t.TempDir()
+	nestedDir := filepath.Join(watchRoot, "Show", "Season 01")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sourceFile := filepath.Join(nestedDir, "ep01.mkv")
+	if err := os.WriteFile(sourceFile, []byte("pure-upload-video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(sourceFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rule := &DirectoryUploadRule{
+		AccountId:                account.ID,
+		SourceType:               SourceType115,
+		Enabled:                  true,
+		MonitorPath:              watchRoot,
+		RemoteRootPath:           "/remote/pure",
+		RemoteRootId:             "cid-pure",
+		Recursive:                true,
+		StrmEnabled:              false,
+		DeleteSourceAfterSuccess: true,
+		RefreshMediaServers:      false,
+	}
+	if err := CreateDirectoryUploadRule(rule); err != nil {
+		t.Fatalf("创建纯上传规则失败: %v", err)
+	}
+
+	rel := "Show/Season 01/ep01.mkv"
+	scopeHash := BuildDirectoryUploadScopeHash(rule)
+	fingerprint := BuildDirectoryUploadSourceFingerprint(info.Size(), info.ModTime().UnixNano())
+	task := &DbUploadTask{
+		Source:                UploadSourceDirectoryMonitor,
+		AccountId:             account.ID,
+		SyncPathId:            0,
+		DirectoryUploadRuleId: UintPtr(rule.ID),
+		SourceType:            SourceType115,
+		LocalFullPath:         sourceFile,
+		RelativePath:          rel,
+		SourceFingerprint:     fingerprint,
+		RemoteFullPath:        "/remote/pure/" + rel,
+		RemotePathId:          "cid-s01",
+		FileName:              "ep01.mkv",
+		FileSize:              info.Size(),
+		LocalMtime:            info.ModTime().Unix(),
+		LocalMtimeNs:          info.ModTime().UnixNano(),
+		Status:                UploadStatusPending,
+		SourceCleanupStatus:   UploadSourceCleanupStatusPending,
+	}
+	if err := db.Db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	processed := &DirectoryUploadProcessedFile{
+		RuleId:            rule.ID,
+		SyncPathId:        0,
+		AccountId:         account.ID,
+		ScopeHash:         scopeHash,
+		SourceKey:         BuildDirectoryUploadSourceKey(scopeHash, rel),
+		RelativePath:      rel,
+		LocalFullPath:     sourceFile,
+		SourceFingerprint: fingerprint,
+		FileSize:          info.Size(),
+		LocalMtimeNs:      info.ModTime().UnixNano(),
+		Result:            DirectoryUploadProcessedResultQueued,
+		UploadTaskId:      task.ID,
+	}
+	if err := db.Db.Create(processed).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &recordingUpload115Runner{result: upload115TaskResult{
+		UploadResult:          UploadResultMultipartUploaded,
+		CompletedRemoteFileId: "file-pure-1",
+		CompletedPickCode:     "pick-pure-1",
+		CompletedSha1:         "sha1-pure-1",
+		CompletedSize:         info.Size(),
+		CompletedMtime:        info.ModTime().Unix(),
+		UploadedBytes:         info.Size(),
+	}}
+	setUpload115RunnerForTesting(t, runner)
+
+	task.Upload()
+
+	if !runner.called {
+		t.Fatal("预期执行远端上传 runner")
+	}
+	// 1. 纯上传模式：0 StrmGenerationTask 入队。
+	var strmCount int64
+	if err := db.Db.Model(&StrmGenerationTask{}).Count(&strmCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if strmCount != 0 {
+		t.Fatalf("纯上传模式不应入队 StrmGenerationTask，实际数量=%d", strmCount)
+	}
+
+	// 2. processed 记录直接置为终态 uploaded（非 uploaded_pending_strm）。
+	var gotProcessed DirectoryUploadProcessedFile
+	if err := db.Db.First(&gotProcessed, processed.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if gotProcessed.Result != DirectoryUploadProcessedResultUploaded {
+		t.Fatalf("纯上传完成后 processed.result=%s，期望 %s", gotProcessed.Result, DirectoryUploadProcessedResultUploaded)
+	}
+
+	// 3. 本地源文件与空父目录已删除，监控根目录完好保留，且 task.complete() 后 cleanup_status 保持 completed。
+	if _, err := os.Stat(sourceFile); !os.IsNotExist(err) {
+		t.Fatalf("纯上传完成后源文件应已删除，stat err=%v", err)
+	}
+	if _, err := os.Stat(nestedDir); !os.IsNotExist(err) {
+		t.Fatalf("空父目录应已清理，stat err=%v", err)
+	}
+	if _, err := os.Stat(watchRoot); err != nil {
+		t.Fatalf("监控根目录必须保留，stat err=%v", err)
+	}
+	var gotTask DbUploadTask
+	if err := db.Db.First(&gotTask, task.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if gotTask.Status != UploadStatusCompleted || gotTask.SourceCleanupStatus != UploadSourceCleanupStatusCompleted {
+		t.Fatalf("上传任务状态异常：status=%s cleanup=%s err=%q", gotTask.Status.String(), gotTask.SourceCleanupStatus, gotTask.SourceCleanupError)
+	}
+}
+
+func TestUpload115UnboundStrmEnqueuesTaskWithZeroSyncPathID(t *testing.T) {
+	setupUpload115ProcessedTestDB(t)
+	if err := db.Db.AutoMigrate(&Account{}, &DirectoryUploadRule{}, &StrmGenerationTask{}); err != nil {
+		t.Fatalf("迁移测试表失败: %v", err)
+	}
+	account := &Account{Name: "115-unbound", SourceType: SourceType115}
+	if err := db.Db.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	watchRoot := t.TempDir()
+	localStrm := t.TempDir()
+	sourceFile := filepath.Join(watchRoot, "movie.mkv")
+	if err := os.WriteFile(sourceFile, []byte("unbound-strm-video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(sourceFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rule := &DirectoryUploadRule{
+		AccountId:           account.ID,
+		SourceType:          SourceType115,
+		Enabled:             true,
+		MonitorPath:         watchRoot,
+		RemoteRootPath:      "/remote/unbound",
+		RemoteRootId:        "cid-unbound",
+		Recursive:           true,
+		StrmEnabled:         true,
+		LocalStrmPath:       localStrm,
+		StrmBaseURL:         "http://127.0.0.1:12333",
+		RefreshMediaServers: true,
+	}
+	if err := CreateDirectoryUploadRule(rule); err != nil {
+		t.Fatalf("创建未绑定 STRM 规则失败: %v", err)
+	}
+
+	scopeHash := BuildDirectoryUploadScopeHash(rule)
+	fingerprint := BuildDirectoryUploadSourceFingerprint(info.Size(), info.ModTime().UnixNano())
+	task := &DbUploadTask{
+		Source:                UploadSourceDirectoryMonitor,
+		AccountId:             account.ID,
+		SyncPathId:            0,
+		DirectoryUploadRuleId: UintPtr(rule.ID),
+		SourceType:            SourceType115,
+		LocalFullPath:         sourceFile,
+		RelativePath:          "movie.mkv",
+		SourceFingerprint:     fingerprint,
+		RemoteFullPath:        "/remote/unbound/movie.mkv",
+		RemotePathId:          "cid-unbound",
+		FileName:              "movie.mkv",
+		FileSize:              info.Size(),
+		LocalMtime:            info.ModTime().Unix(),
+		LocalMtimeNs:          info.ModTime().UnixNano(),
+		Status:                UploadStatusPending,
+		SourceCleanupStatus:   UploadSourceCleanupStatusNone,
+	}
+	if err := db.Db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	processed := &DirectoryUploadProcessedFile{
+		RuleId:            rule.ID,
+		SyncPathId:        0,
+		AccountId:         account.ID,
+		ScopeHash:         scopeHash,
+		SourceKey:         BuildDirectoryUploadSourceKey(scopeHash, "movie.mkv"),
+		RelativePath:      "movie.mkv",
+		LocalFullPath:     sourceFile,
+		SourceFingerprint: fingerprint,
+		FileSize:          info.Size(),
+		LocalMtimeNs:      info.ModTime().UnixNano(),
+		Result:            DirectoryUploadProcessedResultQueued,
+		UploadTaskId:      task.ID,
+	}
+	if err := db.Db.Create(processed).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &recordingUpload115Runner{result: upload115TaskResult{
+		UploadResult:          UploadResultMultipartUploaded,
+		CompletedRemoteFileId: "file-ub-1",
+		CompletedPickCode:     "pick-ub-1",
+		CompletedSha1:         "sha1-ub-1",
+		CompletedSize:         info.Size(),
+		CompletedMtime:        info.ModTime().Unix(),
+		UploadedBytes:         info.Size(),
+	}}
+	setUpload115RunnerForTesting(t, runner)
+
+	var notified bool
+	SetStrmGenerationEnqueueHook(func() { notified = true })
+	t.Cleanup(func() { SetStrmGenerationEnqueueHook(nil) })
+
+	task.Upload()
+
+	var strmTasks []StrmGenerationTask
+	if err := db.Db.Where("upload_task_id = ?", task.ID).Find(&strmTasks).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(strmTasks) != 1 {
+		t.Fatalf("未绑定 STRM 规则应入队 1 条 StrmGenerationTask，实际=%d", len(strmTasks))
+	}
+	st := strmTasks[0]
+	if st.SyncPathId != 0 || st.DirectoryUploadRuleId == nil || *st.DirectoryUploadRuleId != rule.ID {
+		t.Fatalf("STRM 任务归属异常：sync_path_id=%d rule_id=%v want_rule=%d", st.SyncPathId, st.DirectoryUploadRuleId, rule.ID)
+	}
+	if !st.RefreshEmby || !notified {
+		t.Fatalf("STRM 任务刷新/唤醒状态异常：refresh_emby=%v notified=%v", st.RefreshEmby, notified)
+	}
+	var gotProcessed DirectoryUploadProcessedFile
+	if err := db.Db.First(&gotProcessed, processed.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if gotProcessed.Result != DirectoryUploadProcessedResultUploaded {
+		t.Fatalf("STRM 入队后 processed.result=%s，期望 %s", gotProcessed.Result, DirectoryUploadProcessedResultUploaded)
+	}
+}
+
+func TestRemoveEmptyParentDirsWithinRootHandlesCaseInsensitiveRoot(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "Show", "Season01")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rootForCheck := root
+	if runtime.GOOS == "windows" {
+		if strings.ToLower(root) == root {
+			rootForCheck = strings.ToUpper(root)
+		} else {
+			rootForCheck = strings.ToLower(root)
+		}
+	}
+
+	if err := removeEmptyParentDirsWithinRoot(nested, rootForCheck); err != nil {
+		t.Fatalf("removeEmptyParentDirsWithinRoot 失败: %v", err)
+	}
+	if _, err := os.Stat(nested); !os.IsNotExist(err) {
+		t.Fatalf("空子目录应已删除，stat err=%v", err)
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Fatalf("根目录必须保留，stat err=%v", err)
+	}
+	if err := removeEmptyParentDirsWithinRoot(root, rootForCheck); err != nil {
+		t.Fatalf("从根目录调用 removeEmptyParentDirsWithinRoot 应直接返回 nil，实际: %v", err)
+	}
 }

@@ -1,22 +1,16 @@
 package emby
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"maps"
-	"mime"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
-	"qmediasync/internal/emby302/util/https"
 	"qmediasync/internal/playback"
 )
 
@@ -265,38 +259,11 @@ func (j *embyPreloadJob) mergePendingMetadata(task *playback.PreloadTask, parent
 }
 
 func preloadTrigger(item preloadItem, kind playback.PreloadKind) string {
-	if kind == playback.PreloadNext {
-		if item.Type == "" || item.Type == "Episode" {
-			return "播放接近结束"
-		}
-		return "准备下一分段"
-	}
-	switch item.Type {
-	case "Movie":
-		return "电影详情"
-	case "Episode":
-		return "单集详情"
-	case "Series":
-		return "剧集页待播集"
-	case "Season":
-		return "季页待播集"
-	}
-	return ""
+	return playback.PreloadTriggerLabel(item.Type, kind)
 }
 
 func (j *embyPreloadJob) skipped(err error, reason string) playback.PreloadResult {
-	result := playback.PreloadResult{Outcome: playback.PreloadSkipped, Reason: reason}
-	switch {
-	case errors.Is(err, playback.ErrPreloadMetadataBudget):
-		result.Reason = "metadata_budget"
-	case errors.Is(err, playback.ErrPreloadCanceled), errors.Is(err, context.Canceled):
-		result.Reason = "canceled"
-	case errors.Is(err, context.DeadlineExceeded):
-		result.Reason = "timeout"
-	case err != nil && j.metadataFailed:
-		result.Reason, result.StatusSource, result.HTTPStatus = "metadata_request_failed", "Emby", j.metadataHTTP
-	}
-	return result
+	return playback.PreloadMetadataFailure("Emby", reason, err, j.metadataHTTP, j.metadataFailed)
 }
 
 // Natural enrichment may reopen preparation, but never repeats a conditional PlaybackInfo.
@@ -467,78 +434,30 @@ func (j *embyPreloadJob) fetch(ctx context.Context, task *playback.PreloadTask, 
 	}
 	endpoint.RawQuery = query.Encode()
 	header := http.Header{"X-Emby-Token": {j.request.token}, "User-Agent": {j.request.ua}, "Accept": {"application/json"}, "Accept-Encoding": {"gzip"}}
-	call := func(ctx context.Context) (bool, error) {
-		j.metadataHTTP = 0
-		if !j.owner.valid(j.request) {
-			return false, playback.ErrPreloadCanceled
+	status, err := playback.FetchPreloadMetadataJSON(ctx, task, j.owner.client, func(callCtx context.Context) (*http.Request, error) {
+		req, reqErr := http.NewRequestWithContext(callCtx, http.MethodGet, endpoint.String(), nil)
+		if reqErr != nil {
+			return nil, reqErr
 		}
-		response, err := https.Get(endpoint.String()).Client(j.owner.client).Header(header.Clone()).Context(ctx).DoSingle()
-		if err != nil {
-			if ctx.Err() != nil {
-				return false, ctx.Err()
-			}
-			_, network := errors.AsType[net.Error](err)
-			return network, errors.New("metadata_network")
-		}
-		defer response.Body.Close()
-		j.metadataHTTP = response.StatusCode
-		if response.StatusCode != http.StatusOK {
-			return response.StatusCode == 502 || response.StatusCode == 503 || response.StatusCode == 504, errors.New("metadata_status")
-		}
-		if response.ContentLength > preloadBodyLimit {
-			return false, errors.New("metadata_too_large")
-		}
-		raw, err := io.ReadAll(io.LimitReader(response.Body, preloadBodyLimit+1))
-		if err != nil || len(raw) > preloadBodyLimit {
-			return false, errors.New("metadata_read")
-		}
-		data, err := decodePreloadJSON(raw, response.Header)
-		if err != nil {
-			return false, err
-		}
-		if err := json.Unmarshal(data, target); err != nil {
-			return false, errors.New("metadata_schema")
-		}
+		req.Header = header.Clone()
+		return req, nil
+	}, target, playback.PreloadMetadataFetchOptions{
+		SafeGET:         safeGET,
+		FinalGET:        len(final) == 1 && final[0],
+		BodyLimit:       preloadBodyLimit,
+		RequireJSONType: true,
+		RetryNetworkErr: true,
+		BeforeCall:      func() bool { return j.owner.valid(j.request) },
+	})
+	j.metadataHTTP = status
+	if err == nil {
 		j.metadataFailed = false
-		return false, nil
-	}
-	if safeGET && len(final) == 1 && final[0] {
-		err = task.FinalMetadataGET(ctx, call)
-	} else {
-		err = task.Metadata(ctx, safeGET, call)
-	}
-	if err == nil && !task.Valid() {
-		return playback.ErrPreloadCanceled
 	}
 	return err
 }
 
 func decodePreloadJSON(raw []byte, header http.Header) ([]byte, error) {
-	if len(raw) > preloadBodyLimit {
-		return nil, errors.New("metadata_too_large")
-	}
-	contentType, _, err := mime.ParseMediaType(header.Get("Content-Type"))
-	if err != nil || (contentType != "application/json" && !strings.HasSuffix(contentType, "+json")) {
-		return nil, errors.New("metadata_not_json")
-	}
-	if encoding := strings.TrimSpace(header.Get("Content-Encoding")); encoding != "" && !strings.EqualFold(encoding, "identity") {
-		if !strings.EqualFold(encoding, "gzip") {
-			return nil, errors.New("metadata_encoding")
-		}
-		reader, err := gzip.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return nil, errors.New("metadata_gzip")
-		}
-		defer reader.Close()
-		raw, err = io.ReadAll(io.LimitReader(reader, preloadBodyLimit+1))
-		if err != nil || len(raw) > preloadBodyLimit {
-			return nil, errors.New("metadata_gzip_limit")
-		}
-	}
-	if len(raw) == 0 || !json.Valid(raw) {
-		return nil, errors.New("metadata_json")
-	}
-	return raw, nil
+	return playback.DecodePreloadMetadata(raw, header.Get("Content-Type"), header.Get("Content-Encoding"), preloadBodyLimit, true)
 }
 
 func (p *embyPreloader) observeSeasonMembers(request preloadRequest, query url.Values, data []byte) {

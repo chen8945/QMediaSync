@@ -174,6 +174,7 @@ func createDirectoryUploadRuleForTest(t *testing.T, monitorPath string) (*models
 	rule := &models.DirectoryUploadRule{
 		SyncPathId:                    models.UintPtr(syncPath.ID),
 		AccountId:                     1,
+		SourceType:                    models.SourceType115,
 		Enabled:                       true,
 		MonitorPath:                   monitorPath,
 		RemoteRootPath:                "/remote",
@@ -184,6 +185,8 @@ func createDirectoryUploadRuleForTest(t *testing.T, monitorPath string) (*models
 		StabilityCheckIntervalSeconds: 1,
 		StabilityRequiredCount:        1,
 		ProcessedCacheTTLSeconds:      600,
+		StrmEnabled:                   true,
+		RefreshMediaServers:           true,
 	}
 	if err := db.Db.Create(rule).Error; err != nil {
 		t.Fatalf("创建目录监控规则失败: %v", err)
@@ -2057,5 +2060,48 @@ func TestHandleStableFileRejectsSymlinkEscapingMonitor(t *testing.T) {
 	}
 	if total != 0 {
 		t.Fatalf("上传任务数量 = %d，期望 0", total)
+	}
+}
+
+func TestRemoteDirCachePrunesExpiredInMemoryCleanupAndEnforcesMaxEntries(t *testing.T) {
+	clock := &fakeClock{now: time.Unix(1_000, 0)}
+	service := NewService(ServiceOptions{Now: clock.Now})
+	service.dirCache = newRemoteDirCacheWithLimit(clock.Now, time.Minute, 3)
+
+	service.dirCache.Set(1, "/a", "id-a")
+	clock.Add(10 * time.Second)
+	service.dirCache.Set(1, "/b", "id-b")
+	clock.Add(10 * time.Second)
+	service.dirCache.Set(1, "/c", "id-c")
+
+	// 达到容量上限 3，再写入第 4 项时应淘汰最早过期的 /a。
+	clock.Add(10 * time.Second)
+	service.dirCache.Set(1, "/d", "id-d")
+
+	service.dirCache.mu.Lock()
+	countAfterCap := len(service.dirCache.entries)
+	service.dirCache.mu.Unlock()
+	if countAfterCap != 3 {
+		t.Fatalf("超过上限后缓存条目数=%d，期望 3", countAfterCap)
+	}
+	if _, ok := service.dirCache.Get(1, "/a"); ok {
+		t.Fatal("最早过期项 /a 应已被淘汰")
+	}
+	if id, ok := service.dirCache.Get(1, "/d"); !ok || id != "id-d" {
+		t.Fatalf("新写入项 /d 应命中缓存：id=%q ok=%v", id, ok)
+	}
+
+	// 时间推进，使 /b 与 /c 过期但 /d 未过期；cleanupExpiredMemoryCaches 必须主动清理过期项。
+	clock.Add(55 * time.Second) // now = 1085; /b exp=1070, /c exp=1080, /d exp=1090
+	service.cleanupExpiredMemoryCaches(clock.Now())
+
+	service.dirCache.mu.Lock()
+	remaining := len(service.dirCache.entries)
+	service.dirCache.mu.Unlock()
+	if remaining != 1 {
+		t.Fatalf("cleanupExpiredMemoryCaches 后 dirCache 剩余条目=%d，期望 1", remaining)
+	}
+	if id, ok := service.dirCache.Get(1, "/d"); !ok || id != "id-d" {
+		t.Fatalf("未过期项 /d 不应被清理：id=%q ok=%v", id, ok)
 	}
 }

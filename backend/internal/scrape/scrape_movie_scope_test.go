@@ -13,6 +13,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
 	syncscope "qmediasync/internal/strm/scope"
+	"qmediasync/internal/syncstrm"
 	"qmediasync/internal/testfs"
 
 	"gorm.io/gorm"
@@ -31,7 +32,7 @@ func setupScrapeSTRMScope(t *testing.T, episode bool) (*models.SyncPath, *models
 	previousSettings := models.SettingsGlobal
 	models.SettingsGlobal = &models.Settings{}
 	t.Cleanup(func() { models.SettingsGlobal = previousSettings })
-	if err := db.Db.AutoMigrate(&models.SyncFile{}, &models.SyncPath{}, &models.ScrapeStrmPath{}, &models.Settings{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.SyncFile{}, &models.SyncPath{}, &models.ScrapeStrmPath{}, &models.Settings{}, &models.MediaServerConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Db.Create(&models.Settings{}).Error; err != nil {
@@ -62,10 +63,30 @@ func setupScrapeSTRMScope(t *testing.T, episode bool) (*models.SyncPath, *models
 
 func scrapeSTRMVideoPath(sp *models.SyncPath, mediaFile *models.ScrapeMediaFile, episode bool) string {
 	path := mediaFile.Media.Path
+	fileName := mediaFile.Media.VideoFileName
 	if episode {
 		path = mediaFile.GetDestFullSeasonPath()
+		fileName = mediaFile.MediaEpisode.VideoFileName
 	}
-	return filepath.Join(sp.LocalPath, path, mediaFile.NewVideoBaseName+".strm")
+	resolver := syncstrm.NewStrmPathResolver(sp.SourceType, sp.RemotePath, sp.LocalPath, sp.RootPathParts)
+	localPath, _ := resolver.ResolveLocalPath(path, fileName, true, nil, "")
+	return filepath.FromSlash(localPath)
+}
+
+func scrapeSTRMMetaPath(sp *models.SyncPath, destPath, fileName string) string {
+	resolver := syncstrm.NewStrmPathResolver(sp.SourceType, sp.RemotePath, sp.LocalPath, sp.RootPathParts)
+	localPath, _ := resolver.ResolveSubtitleOrMetaPath(destPath, fileName, nil, "")
+	return filepath.FromSlash(localPath)
+}
+
+func scrapeSTRMExpectedLocalContent(mediaFile *models.ScrapeMediaFile, episode bool) string {
+	dir := mediaFile.Media.Path
+	fileName := mediaFile.Media.VideoFileName
+	if episode {
+		dir = mediaFile.GetDestFullSeasonPath()
+		fileName = mediaFile.MediaEpisode.VideoFileName
+	}
+	return filepath.FromSlash(filepath.ToSlash(filepath.Join(dir, fileName)))
 }
 
 func TestScrapeSTRMScopeWaitAndCancel(t *testing.T) {
@@ -89,18 +110,21 @@ func TestScrapeSTRMScopeWaitAndCancel(t *testing.T) {
 						}
 						videoPath := scrapeSTRMVideoPath(sp, mediaFile, episode)
 						if blocker == "子目录符号链接视频" {
-							realRoot = t.TempDir()
+							realRoot = filepath.Join(sp.LocalPath, "linked-target")
+							if err := os.MkdirAll(realRoot, 0755); err != nil {
+								t.Fatal(err)
+							}
 							videoDir := filepath.Dir(videoPath)
 							if err := os.MkdirAll(filepath.Dir(videoDir), 0755); err != nil {
 								t.Fatal(err)
 							}
 							testfs.Symlink(t, realRoot, videoDir)
 						}
-						meta := uploadFile{SourcePath: filepath.Join(t.TempDir(), "source.nfo"), DestPath: "/metadata", FileName: "video.nfo"}
+						meta := uploadFile{SourcePath: filepath.Join(t.TempDir(), "source.nfo"), DestPath: "/media/metadata", FileName: "video.nfo"}
 						if err := os.WriteFile(meta.SourcePath, []byte("metadata"), 0600); err != nil {
 							t.Fatal(err)
 						}
-						metaPath := filepath.Join(sp.LocalPath, meta.DestPath, meta.FileName)
+						metaPath := scrapeSTRMMetaPath(sp, meta.DestPath, meta.FileName)
 						scope := sp.Scope()
 						if blocker == "目录ID" {
 							scope = syncscope.Scope{SyncPathID: sp.ID}
@@ -147,11 +171,18 @@ func TestScrapeSTRMScopeWaitAndCancel(t *testing.T) {
 						if err := run(t.Context(), mediaFile, []uploadFile{meta}); err != nil {
 							t.Fatal(err)
 						}
-						for path, want := range map[string]string{videoPath: filepath.FromSlash("/source/video.mkv"), metaPath: "metadata"} {
+						for path, want := range map[string]string{videoPath: scrapeSTRMExpectedLocalContent(mediaFile, episode), metaPath: "metadata"} {
 							got, err := os.ReadFile(path)
 							if err != nil || string(got) != want {
 								t.Fatalf("写入文件 %s = %q，期望 %q，错误：%v", path, got, want, err)
 							}
+						}
+						if err := db.Db.Model(&models.Sync{}).Count(&count).Error; err != nil || count != 0 {
+							t.Fatalf("完成后不应创建临时 syncs 记录：count=%d err=%v", count, err)
+						}
+						var zeroSyncFileCount int64
+						if err := db.Db.Model(&models.SyncFile{}).Where("sync_path_id = 0").Count(&zeroSyncFileCount).Error; err != nil || zeroSyncFileCount != 0 {
+							t.Fatalf("不应写入 sync_path_id=0 的 sync_files 记录：count=%d err=%v", zeroSyncFileCount, err)
 						}
 					})
 				})
@@ -204,7 +235,8 @@ func TestScrapeSTRMScopeReloadsChangedDirectory(t *testing.T) {
 func TestScrapeSTRMScopeIndependentFileAndFailureRelease(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		sp, mediaFile, run := setupScrapeSTRMScope(t, false)
-		release, err := syncscope.Acquire(t.Context(), syncscope.Scope{LocalPath: filepath.Join(sp.LocalPath, "/media/title/other.strm")})
+		otherPath := filepath.Join(filepath.Dir(scrapeSTRMVideoPath(sp, mediaFile, false)), "other.strm")
+		release, err := syncscope.Acquire(t.Context(), syncscope.Scope{LocalPath: otherPath})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -292,7 +324,7 @@ func TestScrapeSTRMIndependentTasksRunTogether(t *testing.T) {
 		var blocked atomic.Bool
 		entered, resume := make(chan struct{}), make(chan struct{})
 		if err := db.Db.Callback().Create().Before("gorm:begin_transaction").Register("test:pause_first_scrape", func(tx *gorm.DB) {
-			if tx.Statement.Table == "syncs" && blocked.CompareAndSwap(false, true) {
+			if tx.Statement.Table == "sync_files" && blocked.CompareAndSwap(false, true) {
 				close(entered)
 				<-resume
 			}
@@ -322,6 +354,10 @@ func TestScrapeSTRMIndependentTasksRunTogether(t *testing.T) {
 			if _, err := os.Stat(scrapeSTRMVideoPath(sp, item, false)); err != nil {
 				t.Fatal(err)
 			}
+		}
+		var syncCount int64
+		if err := db.Db.Model(&models.Sync{}).Count(&syncCount).Error; err != nil || syncCount != 0 {
+			t.Fatalf("并行刮削生成 STRM 不应创建临时 syncs 记录：count=%d err=%v", syncCount, err)
 		}
 	})
 }

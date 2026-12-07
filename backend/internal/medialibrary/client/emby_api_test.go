@@ -367,3 +367,128 @@ func TestMediaLibrariesFilterBoxSetsBySemanticType(t *testing.T) {
 		})
 	}
 }
+
+func TestGetLibraryVirtualFoldersContextEmbyAndJellyfin(t *testing.T) {
+	for _, product := range []Product{ProductEmby, ProductJellyfin} {
+		t.Run(string(product), func(t *testing.T) {
+			rawID := "lib-movies"
+			wantID := "lib-movies"
+			if product == ProductJellyfin {
+				rawID = "32345678-1234-1234-1234-1234567890AB"
+				wantID = jellyfinTestLibrary
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/System/Ping":
+					if product == ProductJellyfin {
+						fmt.Fprint(w, `"Jellyfin Server"`)
+					} else {
+						fmt.Fprint(w, "Emby Server")
+					}
+				case "/Library/VirtualFolders", "/emby/Library/VirtualFolders":
+					fmt.Fprintf(w, `[{"ItemId":%q,"Name":"Movies","CollectionType":"movies","Locations":["/media/movies","/media/movies2"]}]`, rawID)
+				default:
+					t.Errorf("unexpected request: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			client := NewClientForProduct(server.URL, "fixture", product)
+			folders, err := client.GetLibraryVirtualFoldersContext(t.Context())
+			if err != nil {
+				t.Fatalf("GetLibraryVirtualFoldersContext() error = %v", err)
+			}
+			if len(folders) != 1 || folders[0].ItemId != wantID || folders[0].Name != "Movies" || folders[0].CollectionType != "movies" {
+				t.Fatalf("folders = %+v, want ItemId=%q Name=Movies CollectionType=movies", folders, wantID)
+			}
+			if got := fmt.Sprint(folders[0].Locations); got != "[/media/movies /media/movies2]" {
+				t.Fatalf("locations = %s, want [/media/movies /media/movies2]", got)
+			}
+
+			cancelledCtx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, err := client.GetLibraryVirtualFoldersContext(cancelledCtx); !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancelled GetLibraryVirtualFoldersContext() error = %v, want context.Canceled", err)
+			}
+		})
+	}
+}
+
+func TestGetAllMediaLibrariesWithLocationsContext(t *testing.T) {
+	for _, product := range []Product{ProductEmby, ProductJellyfin} {
+		t.Run(string(product)+"/merges_locations", func(t *testing.T) {
+			idA, idB := "lib-movies", "lib-tv"
+			wantA, wantB := idA, idB
+			if product == ProductJellyfin {
+				idA = "32345678-1234-1234-1234-1234567890AB"
+				idB = "22345678-1234-1234-1234-1234567890AB"
+				wantA, wantB = jellyfinTestLibrary, jellyfinTestVersion
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/System/Ping":
+					if product == ProductJellyfin {
+						fmt.Fprint(w, `"Jellyfin Server"`)
+					} else {
+						fmt.Fprint(w, "Emby Server")
+					}
+				case "/Library/MediaFolders", "/emby/Library/MediaFolders":
+					fmt.Fprintf(w, `{"Items":[{"Id":%q,"Name":"Movies","CollectionType":"movies"},{"Id":%q,"Name":"TV","CollectionType":"tvshows"},{"Id":"ignored","Name":"Collections","CollectionType":"boxsets"}]}`, idA, idB)
+				case "/Library/VirtualFolders", "/emby/Library/VirtualFolders":
+					fmt.Fprintf(w, `[{"ItemId":%q,"Name":"Movies","CollectionType":"movies","Locations":["/media/movies","/media/movies2"]},{"Id":%q,"Name":"TV","CollectionType":"tvshows","Locations":[]}]`, idA, idB)
+				default:
+					t.Errorf("unexpected request: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			libs, err := NewClientForProduct(server.URL, "fixture", product).GetAllMediaLibrariesWithLocationsContext(t.Context())
+			if err != nil {
+				t.Fatalf("GetAllMediaLibrariesWithLocationsContext() error = %v", err)
+			}
+			if len(libs) != 2 {
+				t.Fatalf("len(libs) = %d, want 2: %+v", len(libs), libs)
+			}
+			if libs[0].ID != wantA || fmt.Sprint(libs[0].Locations) != "[/media/movies /media/movies2]" {
+				t.Fatalf("libs[0] = %+v, want ID=%q Locations=[/media/movies /media/movies2]", libs[0], wantA)
+			}
+			if libs[1].ID != wantB || libs[1].Locations == nil || len(libs[1].Locations) != 0 {
+				t.Fatalf("libs[1] = %+v, want ID=%q non-nil empty Locations", libs[1], wantB)
+			}
+		})
+
+		t.Run(string(product)+"/virtual_folders_unavailable_degrades_safely", func(t *testing.T) {
+			idA := "lib-movies"
+			if product == ProductJellyfin {
+				idA = jellyfinTestLibrary
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/System/Ping":
+					if product == ProductJellyfin {
+						fmt.Fprint(w, `"Jellyfin Server"`)
+					} else {
+						fmt.Fprint(w, "Emby Server")
+					}
+				case "/Library/MediaFolders", "/emby/Library/MediaFolders":
+					fmt.Fprintf(w, `{"Items":[{"Id":%q,"Name":"Movies","CollectionType":"movies"}]}`, idA)
+				case "/Library/VirtualFolders", "/emby/Library/VirtualFolders":
+					http.NotFound(w, r)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			libs, err := NewClientForProduct(server.URL, "fixture", product).GetAllMediaLibrariesWithLocationsContext(t.Context())
+			if err != nil {
+				t.Fatalf("VirtualFolders 404 不应阻断媒体库查询: %v", err)
+			}
+			if len(libs) != 1 || libs[0].Locations != nil {
+				t.Fatalf("libs = %+v, want 1 library with nil Locations when VirtualFolders unavailable", libs)
+			}
+		})
+	}
+}

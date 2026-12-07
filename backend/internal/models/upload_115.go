@@ -8,8 +8,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"qmediasync/internal/db"
@@ -824,6 +826,55 @@ func (task *DbUploadTask) applyUpload115TaskResult(result upload115TaskResult) {
 	task.applyUploadQueueDisplayFields(nil)
 }
 
+type directoryUploadPureUploadCleanupHookBox struct {
+	fn func(task *DbUploadTask, rule *DirectoryUploadRule) error
+}
+
+var directoryUploadPureUploadCleanupHook atomic.Pointer[directoryUploadPureUploadCleanupHookBox]
+
+// SetDirectoryUploadPureUploadCleanupHook 注册纯上传模式（strm_enabled=false）完成后的源文件清理钩子。
+func SetDirectoryUploadPureUploadCleanupHook(fn func(task *DbUploadTask, rule *DirectoryUploadRule) error) {
+	if fn == nil {
+		directoryUploadPureUploadCleanupHook.Store(nil)
+		return
+	}
+	directoryUploadPureUploadCleanupHook.Store(&directoryUploadPureUploadCleanupHookBox{fn: fn})
+}
+
+func (task *DbUploadTask) resolveDirectoryUploadRule(ctx context.Context) (*DirectoryUploadRule, error) {
+	if task == nil || task.Source != UploadSourceDirectoryMonitor || db.Db == nil {
+		return nil, nil
+	}
+	conn := db.Db.WithContext(ctx)
+	if !conn.Migrator().HasTable(&DirectoryUploadRule{}) {
+		return nil, nil
+	}
+	if task.DirectoryUploadRuleId != nil && *task.DirectoryUploadRuleId > 0 {
+		var rule DirectoryUploadRule
+		if err := conn.First(&rule, *task.DirectoryUploadRuleId).Error; err == nil {
+			rule.LoadIgnorePatterns()
+			return &rule, nil
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+	if task.ID > 0 && conn.Migrator().HasTable(&DirectoryUploadProcessedFile{}) {
+		var record DirectoryUploadProcessedFile
+		if err := conn.Select("rule_id").Where("upload_task_id = ?", task.ID).First(&record).Error; err == nil && record.RuleId > 0 {
+			var rule DirectoryUploadRule
+			if err := conn.First(&rule, record.RuleId).Error; err == nil {
+				rule.LoadIgnorePatterns()
+				return &rule, nil
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, err
+			}
+		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
 func (task *DbUploadTask) markDirectoryUploadProcessedAfterStrm() error {
 	return task.markDirectoryUploadProcessedAfterStrmWithDB(db.Db)
 }
@@ -834,6 +885,17 @@ func (task *DbUploadTask) markDirectoryUploadProcessedAfterUploadComplete() erro
 	}
 	if strings.TrimSpace(task.SourceFingerprint) == "" {
 		return nil
+	}
+	rule, err := task.resolveDirectoryUploadRule(context.Background())
+	if err != nil {
+		return err
+	}
+	if rule != nil && !rule.StrmEnabled {
+		result, ok := directoryUploadProcessedResultForUploadResult(task.UploadResult)
+		if !ok {
+			return nil
+		}
+		return MarkDirectoryUploadProcessedUploaded(task.ID, result)
 	}
 	result, ok := directoryUploadProcessedPendingStrmResultForUploadResult(task.UploadResult)
 	if !ok {
@@ -1053,14 +1115,37 @@ func (task *DbUploadTask) enqueueStrmGenerationAfterUpload(ctx context.Context) 
 }
 
 func (task *DbUploadTask) enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx context.Context) error {
+	if task != nil && task.Source == UploadSourceDirectoryMonitor && task.UploadResult != UploadResultSkippedAfterRapidWait {
+		rule, ruleErr := task.resolveDirectoryUploadRule(ctx)
+		if ruleErr != nil {
+			if markErr := task.markDirectoryUploadProcessedStrmEnqueueFailed(); markErr != nil {
+				return errors.Join(ruleErr, markErr)
+			}
+			return ruleErr
+		}
+		if rule != nil && !rule.StrmEnabled {
+			if err := task.markDirectoryUploadProcessedAfterStrmWithDB(db.Db.WithContext(ctx)); err != nil {
+				return err
+			}
+			if rule.DeleteSourceAfterSuccess && task.SourceCleanupStatus == UploadSourceCleanupStatusPending {
+				if err := runDirectoryUploadPureUploadCleanup(task, rule); err != nil && helpers.AppLogger != nil {
+					helpers.AppLogger.Warnf("[目录上传] 纯上传完成后清理源文件未完成：task_id=%d rule_id=%d err=%v", task.ID, rule.ID, err)
+				}
+			}
+			return nil
+		}
+	}
+
 	strmTask, release, err := task.prepareStrmGenerationAfterUploadWithScope(ctx)
 	if release != nil {
 		defer release()
 	}
+	reused := false
 	if err == nil && strmTask != nil {
 		err = db.Db.Transaction(func(tx *gorm.DB) error {
-			if _, err := EnqueueStrmGenerationTaskWithDB(tx, strmTask); err != nil {
-				return err
+			var enqueueErr error
+			if _, reused, enqueueErr = EnqueueStrmGenerationTaskWithStatus(tx, strmTask); enqueueErr != nil {
+				return enqueueErr
 			}
 			return task.markDirectoryUploadProcessedAfterStrmWithDB(tx)
 		})
@@ -1071,7 +1156,166 @@ func (task *DbUploadTask) enqueueStrmGenerationAfterUploadAndMarkDirectoryProces
 		}
 		return err
 	}
+	if strmTask != nil && !reused {
+		NotifyStrmGenerationEnqueued()
+	}
 	return nil
+}
+
+func runDirectoryUploadPureUploadCleanup(task *DbUploadTask, rule *DirectoryUploadRule) error {
+	if box := directoryUploadPureUploadCleanupHook.Load(); box != nil && box.fn != nil {
+		return box.fn(task, rule)
+	}
+	return cleanupPureUploadSourceFallback(task, rule)
+}
+
+func cleanupPureUploadSourceFallback(task *DbUploadTask, rule *DirectoryUploadRule) error {
+	if task == nil || rule == nil || !rule.DeleteSourceAfterSuccess {
+		return nil
+	}
+	if task.Source != UploadSourceDirectoryMonitor || task.SourceCleanupStatus != UploadSourceCleanupStatusPending {
+		return nil
+	}
+	switch task.UploadResult {
+	case UploadResultRapidUpload, UploadResultMultipartUploaded, UploadResultRemoteExists:
+		if task.RemoteFileId == "" && task.RemotePickCode == "" {
+			return nil
+		}
+	default:
+		return nil
+	}
+	persistCleanup := func(status UploadSourceCleanupStatus, cleanupErr string, deletedAt int64) error {
+		task.SourceCleanupStatus = status
+		task.SourceCleanupError = cleanupErr
+		task.SourceDeletedAt = deletedAt
+		if db.Db != nil && task.ID > 0 {
+			if err := db.Db.Model(&DbUploadTask{}).Where("id = ?", task.ID).Updates(map[string]any{
+				"source_cleanup_status": status,
+				"source_cleanup_error":  cleanupErr,
+				"source_deleted_at":     deletedAt,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		PublishUploadTaskChanged(task, "source_cleanup_changed")
+		return nil
+	}
+	if err := ensureCleanupLocalPathWithinRoot(rule.MonitorPath, task.LocalFullPath); err != nil {
+		_ = persistCleanup(UploadSourceCleanupStatusFailed, err.Error(), 0)
+		return err
+	}
+	info, err := os.Stat(task.LocalFullPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			_ = persistCleanup(UploadSourceCleanupStatusFailed, err.Error(), 0)
+			return err
+		}
+	} else {
+		expected := strings.TrimSpace(task.SourceFingerprint)
+		if expected == "" {
+			fpErr := errors.New("上传任务缺少源文件 fingerprint，跳过删除")
+			_ = persistCleanup(UploadSourceCleanupStatusFailed, fpErr.Error(), 0)
+			return fpErr
+		}
+		current := BuildDirectoryUploadSourceFingerprint(info.Size(), info.ModTime().UnixNano())
+		if current != expected {
+			fpErr := fmt.Errorf("源文件已变化，跳过删除：fingerprint 不匹配 task=%s current=%s", expected, current)
+			_ = persistCleanup(UploadSourceCleanupStatusFailed, fpErr.Error(), 0)
+			return fpErr
+		}
+		if err := os.Remove(task.LocalFullPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			_ = persistCleanup(UploadSourceCleanupStatusPending, fmt.Errorf("删除源文件失败：%w", err).Error(), 0)
+			return err
+		}
+	}
+	if err := removeEmptyParentDirsWithinRoot(filepath.Dir(task.LocalFullPath), rule.MonitorPath); err != nil {
+		_ = persistCleanup(UploadSourceCleanupStatusPending, err.Error(), 0)
+		return err
+	}
+	return persistCleanup(UploadSourceCleanupStatusCompleted, "", time.Now().Unix())
+}
+
+func isSameCleanupRootPath(a string, b string) bool {
+	a = filepath.Clean(a)
+	b = filepath.Clean(b)
+	if a == b {
+		return true
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return false
+}
+
+func relativeCleanupLocalPath(rootPath string, targetPath string) (string, error) {
+	rootClean := filepath.Clean(rootPath)
+	targetClean := filepath.Clean(targetPath)
+	if runtime.GOOS == "windows" {
+		return filepath.Rel(strings.ToLower(rootClean), strings.ToLower(targetClean))
+	}
+	return filepath.Rel(rootClean, targetClean)
+}
+
+func ensureCleanupLocalPathWithinRoot(rootPath string, targetPath string) error {
+	rel, err := relativeCleanupLocalPath(rootPath, targetPath)
+	if err != nil {
+		return fmt.Errorf("计算目录监控路径边界失败：%w", err)
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("目录监控源文件路径越界：%s", filepath.Clean(targetPath))
+	}
+	return nil
+}
+
+func removeEmptyParentDirsWithinRoot(startDir string, rootPath string) error {
+	rootPath = filepath.Clean(rootPath)
+	dir := filepath.Clean(startDir)
+	for {
+		if isSameCleanupRootPath(dir, rootPath) {
+			return nil
+		}
+		rel, err := relativeCleanupLocalPath(rootPath, dir)
+		if err != nil {
+			return fmt.Errorf("计算目录监控路径边界失败：%w", err)
+		}
+		if rel == "." {
+			return nil
+		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return fmt.Errorf("目录监控源文件路径越界：%s", dir)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				parent := filepath.Dir(dir)
+				if isSameCleanupRootPath(parent, dir) {
+					return nil
+				}
+				dir = parent
+				continue
+			}
+			return fmt.Errorf("读取待清理目录失败：%w", err)
+		}
+		if len(entries) > 0 {
+			return nil
+		}
+		if err := os.Remove(dir); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				parent := filepath.Dir(dir)
+				if isSameCleanupRootPath(parent, dir) {
+					return nil
+				}
+				dir = parent
+				continue
+			}
+			return fmt.Errorf("删除空目录失败：%w", err)
+		}
+		parent := filepath.Dir(dir)
+		if isSameCleanupRootPath(parent, dir) {
+			return nil
+		}
+		dir = parent
+	}
 }
 
 func (task *DbUploadTask) markDirectoryUploadProcessedStrmEnqueueFailed() error {
@@ -1172,8 +1416,32 @@ func (task *DbUploadTask) prepareStrmGenerationAfterUpload(ctx context.Context) 
 		return nil, nil
 	}
 
+	var rule *DirectoryUploadRule
+	if task.Source == UploadSourceDirectoryMonitor {
+		var ruleErr error
+		rule, ruleErr = task.resolveDirectoryUploadRule(ctx)
+		if ruleErr != nil {
+			return nil, ruleErr
+		}
+		if rule != nil && !rule.StrmEnabled {
+			return nil, nil
+		}
+	}
+
 	syncPathID := task.SyncPathId
+	ruleIDPtr := task.DirectoryUploadRuleId
+	if rule != nil {
+		if (ruleIDPtr == nil || *ruleIDPtr == 0) && rule.ID > 0 {
+			ruleIDPtr = UintPtr(rule.ID)
+		}
+		if syncPathID == 0 && rule.SyncPathIDValue() > 0 {
+			syncPathID = rule.SyncPathIDValue()
+		}
+	}
 	accountID := task.AccountId
+	if accountID == 0 && rule != nil && rule.AccountId > 0 {
+		accountID = rule.AccountId
+	}
 	parentID := task.RemotePathId
 	fileName := task.FileName
 	remotePath := remoteParentPathForStrmTask(task.RemoteFullPath, fileName)
@@ -1242,9 +1510,12 @@ func (task *DbUploadTask) prepareStrmGenerationAfterUpload(ctx context.Context) 
 	}
 	if syncPathID == 0 {
 		if task.Source == UploadSourceDirectoryMonitor {
-			return nil, errors.New("目录监控上传任务缺少同步目录 ID")
+			if ruleIDPtr == nil || *ruleIDPtr == 0 {
+				return nil, errors.New("目录监控上传任务缺少同步目录或监控规则 ID")
+			}
+		} else {
+			return nil, nil
 		}
-		return nil, nil
 	}
 
 	source := StrmGenerationSourceUploadCompleted
@@ -1256,20 +1527,29 @@ func (task *DbUploadTask) prepareStrmGenerationAfterUpload(ctx context.Context) 
 		// 旧上传记录只有拼平路径，不能据此反推字面分隔符的目录边界。
 		remotePath = ""
 	}
+	scopeField := fmt.Sprint(syncPathID)
+	if syncPathID == 0 && ruleIDPtr != nil && *ruleIDPtr > 0 {
+		scopeField = fmt.Sprintf("rule:%d", *ruleIDPtr)
+	}
 	requestHash := BuildStrmRequestHash(
 		string(source),
-		fmt.Sprint(syncPathID),
+		scopeField,
 		fmt.Sprint(task.ID),
 		task.RemoteFileId,
 		strmPickCode,
 	)
+	refreshMediaServers := false
+	if rule != nil {
+		refreshMediaServers = rule.RefreshMediaServers
+	}
 	return &StrmGenerationTask{
 		Source:                source,
 		TaskType:              StrmGenerationTaskTypeFile,
 		UploadTaskId:          task.ID,
 		SyncPathId:            syncPathID,
-		DirectoryUploadRuleId: task.DirectoryUploadRuleId,
+		DirectoryUploadRuleId: ruleIDPtr,
 		AccountId:             accountID,
+		RefreshEmby:           refreshMediaServers,
 		FileId:                task.RemoteFileId,
 		ParentId:              parentID,
 		PickCode:              strmPickCode,

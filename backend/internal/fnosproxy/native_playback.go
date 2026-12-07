@@ -99,6 +99,7 @@ func (inst *instance) rewriteNativeStream(response *http.Response) error {
 	}
 	changed := false
 	cachedPlaybackURL := ""
+	cachedLabel := ""
 	for _, quality := range qualities {
 		var rawURL string
 		var isM3U8 *bool
@@ -120,7 +121,7 @@ func (inst *instance) rewriteNativeStream(response *http.Response) error {
 		if !resolvedOK || !sameSourceURL(sourceURL, resolved.url) {
 			continue
 		}
-		playbackURL, cached, ok := inst.nativePlaybackURL(request, resolved)
+		playbackURL, cached, label, ok := inst.nativePlaybackURLWithLabel(request, resolved)
 		if !ok {
 			continue
 		}
@@ -135,6 +136,7 @@ func (inst *instance) rewriteNativeStream(response *http.Response) error {
 		changed = true
 		if cached && cachedPlaybackURL == "" {
 			cachedPlaybackURL = playbackURL
+			cachedLabel = label
 		}
 	}
 	if !changed || ctx.Err() != nil || inst.ctx.Err() != nil {
@@ -161,23 +163,47 @@ func (inst *instance) rewriteNativeStream(response *http.Response) error {
 		response.Header.Del(header)
 	}
 	if cachedPlaybackURL != "" {
-		helpers.LogPlaybackCacheHit("飞牛", "第三方直链", cachedPlaybackURL, request.UserAgent())
+		if cachedLabel == "" {
+			cachedLabel = "第三方直链"
+		}
+		helpers.LogPlaybackCacheHit("飞牛", cachedLabel, cachedPlaybackURL, request.UserAgent())
 	}
 	return nil
 }
 
 func (inst *instance) nativePlaybackURL(r *http.Request, resolved sourceRecord) (link string, cached, ok bool) {
+	link, cached, _, ok = inst.nativePlaybackURLWithLabel(r, resolved)
+	return link, cached, ok
+}
+
+func (inst *instance) nativePlaybackURLWithLabel(r *http.Request, resolved sourceRecord) (link string, cached bool, cacheLabel string, ok bool) {
 	target, internal := inst.classifyInternalURL(r.Context(), resolved.url)
 	if !internal {
 		inst.takeoverExternal(resolved.url, r.UserAgent())
 		cached, ok := playback.WaitExternalLink(r.Context(), resolved.url, r.UserAgent())
 		if ok {
-			return cached.URL, true, r.Context().Err() == nil && inst.ctx.Err() == nil
+			return cached.URL, true, "第三方直链", r.Context().Err() == nil && inst.ctx.Err() == nil
 		}
-		return resolved.url, false, r.Context().Err() == nil && inst.ctx.Err() == nil
+		return resolved.url, false, "", r.Context().Err() == nil && inst.ctx.Err() == nil
+	}
+	if target != nil && inst.service.options.DirectLink != nil {
+		resolvedLink, handled, err := inst.resolveInternalDirectLink(r.Context(), r, target)
+		if handled {
+			if err != nil || r.Context().Err() != nil || inst.ctx.Err() != nil {
+				return "", false, "", false
+			}
+			location, err := inst.directLinkRedirectLocation(resolvedLink)
+			if err != nil {
+				return "", false, "", false
+			}
+			if !validNativeLocation(location) {
+				return "", false, "", false
+			}
+			return location, resolvedLink.FromCache, playback.DirectLinkCacheLabel(resolvedLink.SourceType), true
+		}
 	}
 	if target == nil || inst.service.options.MainHandler == nil {
-		return "", false, false
+		return "", false, "", false
 	}
 	// 原生入口是 POST 元数据请求，既有取链入口仍须按 GET 调用；不跟随最终 CDN。
 	request := r.Clone(r.Context())
@@ -185,26 +211,33 @@ func (inst *instance) nativePlaybackURL(r *http.Request, resolved sourceRecord) 
 	capture := &redirectCapture{header: make(http.Header)}
 	inst.serveResolved(capture, request, resolved)
 	if r.Context().Err() != nil || inst.ctx.Err() != nil {
-		return "", false, false
+		return "", false, "", false
 	}
 	switch capture.status {
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
 	default:
-		return "", false, false
+		return "", false, "", false
 	}
 	location := capture.header.Get("Location")
+	if !validNativeLocation(location) {
+		return "", false, "", false
+	}
+	return location, false, "", true
+}
+
+func validNativeLocation(location string) bool {
 	target, err := url.Parse(location)
 	if err != nil || target.User != nil || target.Opaque != "" || target.Fragment != "" || strings.ContainsAny(location, "\r\n\x00") {
-		return "", false, false
+		return false
 	}
 	if target.Host != "" && (target.Scheme == "http" || target.Scheme == "https") {
-		return location, false, true
+		return true
 	}
 	if target.IsAbs() || target.Host != "" || target.Path != "/proxy-115" || target.RawPath != "" {
-		return "", false, false
+		return false
 	}
 	_, err = requests.ParseProxy115Query(target.RawQuery)
-	return location, false, err == nil
+	return err == nil
 }
 
 type redirectCapture struct {

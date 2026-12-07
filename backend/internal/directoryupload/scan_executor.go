@@ -13,6 +13,8 @@ import (
 
 const defaultScanConcurrency = 2
 
+type scanSlotHeldKey struct{}
+
 type scanRequest struct {
 	rule *models.DirectoryUploadRule
 	root string
@@ -144,12 +146,36 @@ func (executor *scanExecutor) start(entry *scanEntry) {
 		if scan == nil {
 			scan = executor.scan
 		}
-		if _, err := scan(entry.ctx, entry.request.rule, entry.request.root); err != nil &&
+		slotCtx := context.WithValue(entry.ctx, scanSlotHeldKey{}, executor)
+		if _, err := scan(slotCtx, entry.request.rule, entry.request.root); err != nil &&
 			entry.ctx.Err() == nil &&
 			!errors.Is(err, context.Canceled) {
 			helpers.AppLogger.Warnf("[目录上传] 规则 %d 扫描目录 %s 失败：%v", entry.request.rule.ID, entry.request.root, err)
 		}
 	})
+}
+
+// runWithSlot 在同一并发上限（默认最多 2 个并发扫描）内同步执行扫描，若已在执行器工作协程中则直接复用当前槽位。
+func (executor *scanExecutor) runWithSlot(ctx context.Context, fn func(context.Context) (int, error)) (int, error) {
+	if fn == nil {
+		return 0, nil
+	}
+	if executor == nil || (ctx != nil && ctx.Value(scanSlotHeldKey{}) == executor) {
+		return fn(ctx)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case executor.sem <- struct{}{}:
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	defer executor.releaseSemaphore()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	return fn(context.WithValue(ctx, scanSlotHeldKey{}, executor))
 }
 
 func (executor *scanExecutor) Wait() {

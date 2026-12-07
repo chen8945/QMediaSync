@@ -24,6 +24,7 @@ import (
 	"qmediasync/internal/notification"
 	"qmediasync/internal/notificationmanager"
 	"qmediasync/internal/openlist"
+	"qmediasync/internal/playback"
 	"qmediasync/internal/realtime"
 	"qmediasync/internal/synccron"
 	"qmediasync/internal/syncstrm"
@@ -103,7 +104,15 @@ func initTimeZone() {
 	time.Local = cstZone
 }
 
+// registerCrossLayerHooks 在启动早期统一注册跨层领域回调，保持 models 包零反向依赖。
+func registerCrossLayerHooks() {
+	models.SetOnAccountSourceChangedHook(playback.InvalidateAccountSourceCache)
+	models.SetDirectoryUploadPureUploadCleanupHook(directoryupload.CleanupPureUploadSourceTask)
+	models.SetStrmGenerationEnqueueHook(syncstrm.NotifyStrmGenerationQueue)
+}
+
 func initOthers() error {
+	registerCrossLayerHooks()
 	helpers.InitEventBus() // 初始化事件总线
 	models.LoadSettings()  // 从数据库加载设置并发布 configruntime 快照
 	snap := configruntime.Current()

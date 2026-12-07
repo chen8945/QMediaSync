@@ -8,16 +8,20 @@ import (
 	"os"
 	pathpkg "path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	v115open "qmediasync/internal/v115/openapi"
 
+	"github.com/fsnotify/fsnotify"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -74,6 +78,8 @@ type ServiceOptions struct {
 	Now                       func() time.Time
 	RemoteClient              RemoteClient
 	WatcherFactory            WatcherFactory
+	NewFSNotifyWatcher        func() (*fsnotify.Watcher, error)
+	StabilityWorkers          int
 	watchModeDetector         watchModeDetector
 	PollInterval              time.Duration
 	StabilityCheckInterval    time.Duration
@@ -107,25 +113,196 @@ const (
 	pollingSnapshotTrackAll
 )
 
+const (
+	defaultRemoteDirCacheTTL        = 2 * time.Minute
+	defaultRemoteDirCacheMaxEntries = 4096
+)
+
+type remoteDirCacheEntry struct {
+	dirID     string
+	expiresAt time.Time
+}
+
+type remoteDirCache struct {
+	mu         sync.Mutex
+	now        func() time.Time
+	ttl        time.Duration
+	maxEntries int
+	entries    map[string]remoteDirCacheEntry
+}
+
+func newRemoteDirCache(now func() time.Time, ttl time.Duration) *remoteDirCache {
+	return newRemoteDirCacheWithLimit(now, ttl, defaultRemoteDirCacheMaxEntries)
+}
+
+func newRemoteDirCacheWithLimit(now func() time.Time, ttl time.Duration, maxEntries int) *remoteDirCache {
+	if now == nil {
+		now = time.Now
+	}
+	if ttl <= 0 {
+		ttl = defaultRemoteDirCacheTTL
+	}
+	if maxEntries <= 0 {
+		maxEntries = defaultRemoteDirCacheMaxEntries
+	}
+	return &remoteDirCache{
+		now:        now,
+		ttl:        ttl,
+		maxEntries: maxEntries,
+		entries:    make(map[string]remoteDirCacheEntry),
+	}
+}
+
+func (cache *remoteDirCache) Get(accountID uint, remotePath string) (string, bool) {
+	if cache == nil || accountID == 0 || remotePath == "" {
+		return "", false
+	}
+	key := fmt.Sprintf("%d:%s", accountID, remotePath)
+	now := cache.now()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	entry, ok := cache.entries[key]
+	if !ok {
+		return "", false
+	}
+	if !entry.expiresAt.IsZero() && now.After(entry.expiresAt) {
+		delete(cache.entries, key)
+		return "", false
+	}
+	return entry.dirID, entry.dirID != ""
+}
+
+func (cache *remoteDirCache) Set(accountID uint, remotePath string, dirID string) {
+	if cache == nil || accountID == 0 || remotePath == "" || dirID == "" {
+		return
+	}
+	key := fmt.Sprintf("%d:%s", accountID, remotePath)
+	now := cache.now()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if _, exists := cache.entries[key]; !exists && cache.maxEntries > 0 && len(cache.entries) >= cache.maxEntries {
+		cache.pruneExpiredLocked(now)
+		for len(cache.entries) >= cache.maxEntries {
+			var oldestKey string
+			var oldestExp time.Time
+			first := true
+			for k, e := range cache.entries {
+				if first || e.expiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = e.expiresAt
+					first = false
+				}
+			}
+			if first {
+				break
+			}
+			delete(cache.entries, oldestKey)
+		}
+	}
+	cache.entries[key] = remoteDirCacheEntry{
+		dirID:     dirID,
+		expiresAt: now.Add(cache.ttl),
+	}
+}
+
+func (cache *remoteDirCache) PruneExpired(now time.Time) {
+	if cache == nil {
+		return
+	}
+	if now.IsZero() {
+		now = cache.now()
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	cache.pruneExpiredLocked(now)
+}
+
+func (cache *remoteDirCache) pruneExpiredLocked(now time.Time) {
+	for key, entry := range cache.entries {
+		if !entry.expiresAt.IsZero() && now.After(entry.expiresAt) {
+			delete(cache.entries, key)
+		}
+	}
+}
+
+type ruleExtensionMatcher struct {
+	ruleUploadMetadata bool
+	ruleVideoExtsJSON  string
+	ruleMetaExtsJSON   string
+	syncPathID         uint
+	inheritsVideo      bool
+	inheritsMeta       bool
+	videoExts          map[string]struct{}
+	metaExts           map[string]struct{}
+	sortedExts         []string
+}
+
+func (matcher *ruleExtensionMatcher) matches(name string) bool {
+	if matcher == nil {
+		return false
+	}
+	ext := strings.ToLower(filepath.Ext(name))
+	if ext == "" {
+		return false
+	}
+	if _, ok := matcher.videoExts[ext]; ok {
+		return true
+	}
+	if matcher.ruleUploadMetadata {
+		if _, ok := matcher.metaExts[ext]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (matcher *ruleExtensionMatcher) inheritsGlobal() bool {
+	if matcher == nil {
+		return false
+	}
+	return matcher.inheritsVideo || (matcher.ruleUploadMetadata && matcher.inheritsMeta)
+}
+
+func (matcher *ruleExtensionMatcher) matchesRuleMeta(rule *models.DirectoryUploadRule) bool {
+	if matcher == nil || rule == nil {
+		return false
+	}
+	return matcher.ruleUploadMetadata == rule.UploadMetadata &&
+		matcher.ruleVideoExtsJSON == rule.VideoExtsJSON &&
+		matcher.ruleMetaExtsJSON == rule.MetaExtsJSON &&
+		matcher.syncPathID == rule.SyncPathIDValue()
+}
+
 // Service 负责把稳定后的本地文件转换为上传队列任务。
 type Service struct {
 	now                    func() time.Time
 	queue                  *StabilityQueue
 	remoteClient           RemoteClient
 	watcherFactory         WatcherFactory
+	newFSNotifyWatcher     func() (*fsnotify.Watcher, error)
+	stabilityWorkers       int
 	watchModeDetector      watchModeDetector
 	pollInterval           time.Duration
 	stabilityCheckInterval time.Duration
 	cleanupInterval        time.Duration
 	missingSourceTTL       time.Duration
 
+	reloadMu       sync.Mutex
+	pollingSlotSeq atomic.Uint64
+	dirCache       *remoteDirCache
+
 	mutex          sync.Mutex
+	stopped        bool
+	stopCancel     context.CancelFunc
 	processed      map[string]processedFile
 	recentlyQueued map[string]processedFile
+	ruleMatchers   map[uint]*ruleExtensionMatcher
 	runtimes       []*RuleRuntime
 	loadedRules    []directoryUploadRuleConfig
 	runContext     context.Context
 	scanExecutor   *scanExecutor
+	scheduler      *StabilityScheduler
+	mux            *watchMultiplexer
 	cleanupCancel  context.CancelFunc
 	cleanupDone    chan struct{}
 }
@@ -140,21 +317,50 @@ func NewService(options ServiceOptions) *Service {
 	if watchModeDetector == nil {
 		watchModeDetector = newOSWatchModeDetector()
 	}
+	runCtx, stopCancel := context.WithCancel(context.Background())
 	service := &Service{
 		now:                    now,
 		queue:                  NewStabilityQueue(StabilityQueueOptions{Now: now}),
 		remoteClient:           options.RemoteClient,
 		watcherFactory:         options.WatcherFactory,
+		newFSNotifyWatcher:     options.NewFSNotifyWatcher,
+		stabilityWorkers:       options.StabilityWorkers,
 		watchModeDetector:      watchModeDetector,
 		pollInterval:           options.PollInterval,
 		stabilityCheckInterval: options.StabilityCheckInterval,
 		cleanupInterval:        options.ProcessedCleanupInterval,
 		missingSourceTTL:       options.ProcessedMissingSourceTTL,
+		dirCache:               newRemoteDirCache(now, defaultRemoteDirCacheTTL),
+		runContext:             runCtx,
+		stopCancel:             stopCancel,
 		processed:              make(map[string]processedFile),
 		recentlyQueued:         make(map[string]processedFile),
+		ruleMatchers:           make(map[uint]*ruleExtensionMatcher),
 	}
 	service.scanExecutor = newScanExecutor(service.ScanSubtree)
 	return service
+}
+
+func (service *Service) ensureWatchMultiplexer() *watchMultiplexer {
+	service.mutex.Lock()
+	defer service.mutex.Unlock()
+	if service.mux == nil {
+		service.mux = newWatchMultiplexer(service, service.newFSNotifyWatcher)
+	}
+	return service.mux
+}
+
+func (service *Service) ensureStabilityScheduler() *StabilityScheduler {
+	service.mutex.Lock()
+	defer service.mutex.Unlock()
+	if service.scheduler == nil {
+		service.scheduler = NewStabilityScheduler(StabilitySchedulerOptions{
+			WorkerCount: service.stabilityWorkers,
+			Now:         service.now,
+			Process:     service.processStableFiles,
+		})
+	}
+	return service.scheduler
 }
 
 // SetRemoteClient 设置远端客户端，主要供测试替换。
@@ -190,10 +396,9 @@ func (service *Service) trackCandidatePath(ctx context.Context, rule *models.Dir
 	if rule == nil {
 		return false, errors.New("目录监控规则为空")
 	}
-	syncPathID := rule.SyncPathIDValue()
-	syncPath := models.GetSyncPathById(syncPathID)
-	if syncPath == nil {
-		return false, fmt.Errorf("同步目录不存在：%d", syncPathID)
+	syncPath, _, err := resolveRuleSyncPath(rule)
+	if err != nil {
+		return false, err
 	}
 	info, err := statFileWithinMonitor(rule.MonitorPath, path)
 	if err != nil {
@@ -218,7 +423,7 @@ func (service *Service) trackCandidatePath(ctx context.Context, rule *models.Dir
 	if shouldIgnorePath(rel, info.Name(), false, parseIgnorePatterns(rule.IgnorePatternsStr)) {
 		return false, nil
 	}
-	if !shouldUploadByRule(rule, syncPath, info.Name()) {
+	if !service.shouldUploadFile(rule, syncPath, info.Name()) {
 		return false, nil
 	}
 	sourceFingerprint := models.BuildDirectoryUploadSourceFingerprint(info.Size(), info.ModTime().UnixNano())
@@ -248,7 +453,9 @@ func (service *Service) ScanRule(ctx context.Context, rule *models.DirectoryUplo
 	if rule != nil {
 		root = rule.MonitorPath
 	}
-	accepted, err := service.scanRoot(ctx, rule, root)
+	accepted, err := service.ensureScanExecutor().runWithSlot(ctx, func(slotCtx context.Context) (int, error) {
+		return service.scanRoot(slotCtx, rule, root)
+	})
 	if rule != nil {
 		service.recordRuleRuntimeScan(rule.ID, startedAt, accepted, 0, err)
 	}
@@ -275,7 +482,9 @@ func (service *Service) ScanSubtree(ctx context.Context, rule *models.DirectoryU
 	if err := ensurePathInMonitor(rule.MonitorPath, root); err != nil {
 		return 0, err
 	}
-	accepted, err = service.scanRoot(ctx, rule, root)
+	accepted, err = service.ensureScanExecutor().runWithSlot(ctx, func(slotCtx context.Context) (int, error) {
+		return service.scanRoot(slotCtx, rule, root)
+	})
 	if err != nil && errors.Is(err, os.ErrNotExist) {
 		return accepted, nil
 	}
@@ -412,7 +621,7 @@ func (service *Service) applyPollingSnapshotResult(
 	}
 	previous := runtime.snapshot()
 	snapshot := make(map[string]string, len(result.Snapshot))
-	localPaths := make(map[string]string, len(result.Snapshot))
+	tracked := 0
 	for rel, fingerprint := range result.Snapshot {
 		cleanRel, localPath, ok := localPathFromSnapshotRel(rule.MonitorPath, rel)
 		if !ok {
@@ -420,22 +629,17 @@ func (service *Service) applyPollingSnapshotResult(
 			continue
 		}
 		snapshot[cleanRel] = fingerprint
-		localPaths[cleanRel] = localPath
-	}
-	if replaceSnapshot {
-		runtime.replaceSnapshot(snapshot)
-	}
-
-	tracked := 0
-	for rel, fingerprint := range snapshot {
 		if mode == pollingSnapshotDiff {
-			if previousFingerprint, ok := previous[rel]; ok && previousFingerprint == fingerprint {
+			if previousFingerprint, exists := previous[cleanRel]; exists && previousFingerprint == fingerprint {
 				continue
 			}
 		}
-		service.queue.Track(rule.ID, localPaths[rel])
-		logDirectoryUploadCandidate(rule, "polling", localPaths[rel], rel, fingerprint, directoryUploadFingerprintSize(fingerprint))
+		service.queue.Track(rule.ID, localPath)
+		logDirectoryUploadCandidate(rule, "polling", localPath, cleanRel, fingerprint, directoryUploadFingerprintSize(fingerprint))
 		tracked++
+	}
+	if replaceSnapshot {
+		runtime.replaceSnapshot(snapshot)
 	}
 	return tracked
 }
@@ -536,7 +740,7 @@ func (service *Service) scanRootWithSnapshotAndTrack(
 		if !rule.Recursive && isNestedRelativePath(rel) {
 			return nil
 		}
-		if shouldIgnorePath(rel, entry.Name(), false, ignorePatterns) || !shouldUploadByRule(rule, syncPath, entry.Name()) {
+		if shouldIgnorePath(rel, entry.Name(), false, ignorePatterns) || !service.shouldUploadFile(rule, syncPath, entry.Name()) {
 			return nil
 		}
 		// 使用 os.Stat 跟随 symlink，保持 snapshot fingerprint 与稳定性处理语义一致。
@@ -577,10 +781,9 @@ func (service *Service) validateScanRoot(ctx context.Context, rule *models.Direc
 	if rule == nil {
 		return nil, "", "", errors.New("目录监控规则为空")
 	}
-	syncPathID := rule.SyncPathIDValue()
-	syncPath := models.GetSyncPathById(syncPathID)
-	if syncPath == nil {
-		return nil, "", "", fmt.Errorf("同步目录不存在：%d", syncPathID)
+	syncPath, _, err := resolveRuleSyncPath(rule)
+	if err != nil {
+		return nil, "", "", err
 	}
 	if strings.TrimSpace(rule.MonitorPath) == "" {
 		return nil, "", "", errors.New("监控目录不能为空")
@@ -632,12 +835,11 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 	if info.IsDir() {
 		return nil
 	}
-	syncPathID := rule.SyncPathIDValue()
-	syncPath := models.GetSyncPathById(syncPathID)
-	if syncPath == nil {
-		return fmt.Errorf("%w：同步目录不存在：%d", errStableFileNoRetry, syncPathID)
+	syncPath, syncPathID, err := resolveRuleSyncPath(rule)
+	if err != nil {
+		return fmt.Errorf("%w：%w", errStableFileNoRetry, err)
 	}
-	if !shouldUploadByRule(rule, syncPath, info.Name()) {
+	if !service.shouldUploadFile(rule, syncPath, info.Name()) {
 		return nil
 	}
 	rel, err := safeRelativePath(rule.MonitorPath, filePath)
@@ -671,12 +873,19 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 	if rule.ID > 0 {
 		ruleIDPtr = models.UintPtr(rule.ID)
 	}
+	sourceType := rule.SourceType
+	if sourceType == "" && syncPath != nil && syncPath.SourceType != "" {
+		sourceType = syncPath.SourceType
+	}
+	if sourceType == "" {
+		sourceType = models.SourceType115
+	}
 	task := &models.DbUploadTask{
 		Source:                models.UploadSourceDirectoryMonitor,
 		AccountId:             rule.AccountId,
 		SyncPathId:            syncPathID,
 		DirectoryUploadRuleId: ruleIDPtr,
-		SourceType:            models.SourceType115,
+		SourceType:            sourceType,
 		LocalFullPath:         filePath,
 		RelativePath:          filepath.ToSlash(rel),
 		SourceFingerprint:     sourceState.sourceFingerprint,
@@ -715,9 +924,24 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 				return nil
 			}
 			if err := task.EnqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(); err != nil {
+				if !rule.StrmEnabled {
+					return fmt.Errorf("完成纯上传远端已存在文件后处理失败：%w", err)
+				}
 				return fmt.Errorf("创建 STRM 生成任务失败：%w", err)
 			}
-			logDirectoryUploadRemoteExistsStrmTask(rule, task, latestStrmGenerationTaskIDForUpload(task.ID))
+			if rule.StrmEnabled {
+				logDirectoryUploadRemoteExistsStrmTask(rule, task, latestStrmGenerationTaskIDForUpload(task.ID))
+			} else if helpers.AppLogger != nil {
+				helpers.AppLogger.Infof(
+					"[目录上传] 远端已存在同内容文件，纯上传模式跳过 STRM 生成：rule_id=%d upload_task_id=%d path=%s remote_path=%s remote_file_id=%s cleanup_status=%s",
+					rule.ID,
+					task.ID,
+					task.LocalFullPath,
+					task.RemoteFullPath,
+					task.RemoteFileId,
+					task.SourceCleanupStatus,
+				)
+			}
 			service.markProcessed(rule, rel, sourceState.sourceFingerprint)
 			return nil
 		}
@@ -847,6 +1071,18 @@ func (service *Service) createDirectoryUploadTaskWithProcessedClaim(task *models
 	var option handleStableFileOptions
 	if len(options) > 0 {
 		option = options[0]
+	}
+	// 在开启事务前显式把历史 v1 记录迁移为 v2 source_key，保证事务首条语句始终为写操作（避免 SQLite 读锁升级死锁 SQLITE_BUSY）。
+	if option.Force {
+		legacy, err := models.FindDirectoryUploadProcessedForRule(rule, rel)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, fmt.Errorf("查询历史目录监控处理记录失败：%w", err)
+		}
+		if legacy != nil && legacy.SourceKey != state.sourceKey {
+			if _, err := models.BackfillDirectoryUploadProcessedToV2(db.Db, legacy, state.scopeHash, state.sourceKey); err != nil {
+				return false, fmt.Errorf("迁移历史目录监控处理记录失败：%w", err)
+			}
+		}
 	}
 	var created bool
 	err := db.Db.Transaction(func(tx *gorm.DB) error {
@@ -1004,6 +1240,7 @@ func (service *Service) updateDirectoryUploadProcessedClaimWithDB(tx *gorm.DB, e
 			"sync_path_id":       claim.SyncPathId,
 			"account_id":         claim.AccountId,
 			"scope_hash":         claim.ScopeHash,
+			"source_key":         claim.SourceKey,
 			"relative_path":      claim.RelativePath,
 			"local_full_path":    claim.LocalFullPath,
 			"source_fingerprint": claim.SourceFingerprint,
@@ -1059,21 +1296,184 @@ func (service *Service) newDirectoryUploadProcessedRecord(rule *models.Directory
 func (service *Service) remote(ctx context.Context, rule *models.DirectoryUploadRule) (RemoteClient, error) {
 	service.mutex.Lock()
 	client := service.remoteClient
+	cache := service.dirCache
 	service.mutex.Unlock()
 	if client != nil {
 		return client, nil
 	}
-	return newOpen115RemoteClient(ctx, rule)
+	return newOpen115RemoteClient(ctx, rule, cache)
+}
+
+func resolveRuleSyncPath(rule *models.DirectoryUploadRule) (*models.SyncPath, uint, error) {
+	if rule == nil {
+		return nil, 0, errors.New("目录监控规则为空")
+	}
+	syncPathID := rule.SyncPathIDValue()
+	if syncPathID == 0 {
+		return nil, 0, nil
+	}
+	syncPath := models.GetSyncPathById(syncPathID)
+	if syncPath == nil {
+		return nil, syncPathID, fmt.Errorf("同步目录不存在：%d", syncPathID)
+	}
+	return syncPath, syncPathID, nil
+}
+
+func loadGlobalStrmDefaults() models.SettingStrm {
+	snap := configruntime.Current()
+	if snap.Generation > 0 {
+		return models.SettingStrm{
+			VideoExtArr: slices.Clone(snap.StrmDefaults.VideoExts),
+			MetaExtArr:  slices.Clone(snap.StrmDefaults.MetaExts),
+		}
+	}
+	defaults, _ := models.SettingsGlobal.StrmSnapshot()
+	return defaults
+}
+
+func parseRuleExtensionJSON(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "[]" {
+		return nil
+	}
+	var items []string
+	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+		return nil
+	}
+	return normalizeExtensionList(items)
+}
+
+func normalizeExtensionList(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	normalized := make([]string, 0, len(items))
+	for _, item := range items {
+		ext := strings.ToLower(strings.TrimSpace(item))
+		if ext == "" {
+			continue
+		}
+		if !strings.HasPrefix(ext, ".") {
+			ext = "." + ext
+		}
+		normalized = append(normalized, ext)
+	}
+	if len(normalized) == 0 {
+		return nil
+	}
+	slices.Sort(normalized)
+	return slices.Compact(normalized)
+}
+
+func buildRuleExtensionMatcher(rule *models.DirectoryUploadRule, syncPath *models.SyncPath) *ruleExtensionMatcher {
+	defaults := loadGlobalStrmDefaults()
+	var videoList []string
+	inheritsVideo := false
+	if rule != nil {
+		videoList = parseRuleExtensionJSON(rule.VideoExtsJSON)
+	}
+	if len(videoList) == 0 && syncPath != nil && len(syncPath.VideoExtArr) > 0 {
+		videoList = normalizeExtensionList(syncPath.VideoExtArr)
+	}
+	if len(videoList) == 0 {
+		videoList = normalizeExtensionList(defaults.VideoExtArr)
+		inheritsVideo = true
+	}
+
+	var metaList []string
+	inheritsMeta := false
+	if rule != nil {
+		metaList = parseRuleExtensionJSON(rule.MetaExtsJSON)
+	}
+	if len(metaList) == 0 && syncPath != nil && len(syncPath.MetaExtArr) > 0 {
+		metaList = normalizeExtensionList(syncPath.MetaExtArr)
+	}
+	if len(metaList) == 0 {
+		metaList = normalizeExtensionList(defaults.MetaExtArr)
+		inheritsMeta = true
+	}
+
+	videoSet := make(map[string]struct{}, len(videoList))
+	for _, ext := range videoList {
+		videoSet[ext] = struct{}{}
+	}
+	metaSet := make(map[string]struct{}, len(metaList))
+	for _, ext := range metaList {
+		metaSet[ext] = struct{}{}
+	}
+	uploadMetadata := rule != nil && rule.UploadMetadata
+	sorted := slices.Clone(videoList)
+	if uploadMetadata {
+		sorted = append(sorted, metaList...)
+		slices.Sort(sorted)
+		sorted = slices.Compact(sorted)
+	}
+	var (
+		ruleVideoJSON string
+		ruleMetaJSON  string
+		syncPathID    uint
+	)
+	if rule != nil {
+		ruleVideoJSON = rule.VideoExtsJSON
+		ruleMetaJSON = rule.MetaExtsJSON
+		syncPathID = rule.SyncPathIDValue()
+	}
+	return &ruleExtensionMatcher{
+		ruleUploadMetadata: uploadMetadata,
+		ruleVideoExtsJSON:  ruleVideoJSON,
+		ruleMetaExtsJSON:   ruleMetaJSON,
+		syncPathID:         syncPathID,
+		inheritsVideo:      inheritsVideo,
+		inheritsMeta:       inheritsMeta,
+		videoExts:          videoSet,
+		metaExts:           metaSet,
+		sortedExts:         sorted,
+	}
+}
+
+func (service *Service) setRuleMatcher(rule *models.DirectoryUploadRule, syncPath *models.SyncPath) *ruleExtensionMatcher {
+	matcher := buildRuleExtensionMatcher(rule, syncPath)
+	if service == nil || rule == nil || rule.ID == 0 {
+		return matcher
+	}
+	service.mutex.Lock()
+	if service.ruleMatchers == nil {
+		service.ruleMatchers = make(map[uint]*ruleExtensionMatcher)
+	}
+	service.ruleMatchers[rule.ID] = matcher
+	service.mutex.Unlock()
+	return matcher
+}
+
+func (service *Service) deleteRuleMatcher(ruleID uint) {
+	if service == nil || ruleID == 0 {
+		return
+	}
+	service.mutex.Lock()
+	delete(service.ruleMatchers, ruleID)
+	service.mutex.Unlock()
+}
+
+func (service *Service) shouldUploadFile(rule *models.DirectoryUploadRule, syncPath *models.SyncPath, name string) bool {
+	if rule == nil {
+		return false
+	}
+	if service != nil && rule.ID > 0 {
+		service.mutex.Lock()
+		matcher := service.ruleMatchers[rule.ID]
+		service.mutex.Unlock()
+		if matcher != nil && matcher.matchesRuleMeta(rule) {
+			return matcher.matches(name)
+		}
+	}
+	return shouldUploadByRule(rule, syncPath, name)
 }
 
 func shouldUploadByRule(rule *models.DirectoryUploadRule, syncPath *models.SyncPath, name string) bool {
-	if syncPath == nil {
+	if rule == nil {
 		return false
 	}
-	if syncPath.IsValidVideoExt(name) {
-		return true
-	}
-	return rule != nil && rule.UploadMetadata && syncPath.IsValidMetaExt(name)
+	return buildRuleExtensionMatcher(rule, syncPath).matches(name)
 }
 
 func (service *Service) isProcessed(rule *models.DirectoryUploadRule, rel string, signature string) bool {
@@ -1137,9 +1537,13 @@ func (service *Service) cleanupExpiredMemoryCaches(now time.Time) {
 		return
 	}
 	service.mutex.Lock()
-	defer service.mutex.Unlock()
 	cleanupExpiredProcessedFileMap(service.processed, now)
 	cleanupExpiredProcessedFileMap(service.recentlyQueued, now)
+	dirCache := service.dirCache
+	service.mutex.Unlock()
+	if dirCache != nil {
+		dirCache.PruneExpired(now)
+	}
 }
 
 func cleanupExpiredProcessedFileMap(items map[string]processedFile, now time.Time) {
@@ -1348,9 +1752,10 @@ func isSameRemoteFile(remoteFile *RemoteFile, localPath string, size int64) bool
 
 type open115RemoteClient struct {
 	client *v115open.OpenClient
+	cache  *remoteDirCache
 }
 
-func newOpen115RemoteClient(_ context.Context, rule *models.DirectoryUploadRule) (RemoteClient, error) {
+func newOpen115RemoteClient(_ context.Context, rule *models.DirectoryUploadRule, cache *remoteDirCache) (RemoteClient, error) {
 	if rule == nil {
 		return nil, errors.New("目录监控规则为空")
 	}
@@ -1365,7 +1770,7 @@ func newOpen115RemoteClient(_ context.Context, rule *models.DirectoryUploadRule)
 	if client == nil {
 		return nil, fmt.Errorf("账号 %d 未初始化 115 客户端", rule.AccountId)
 	}
-	return &open115RemoteClient{client: client}, nil
+	return &open115RemoteClient{client: client, cache: cache}, nil
 }
 
 func (client *open115RemoteClient) EnsureDir(ctx context.Context, rule *models.DirectoryUploadRule, relativeDir string) (RemoteDirectory, error) {
@@ -1398,8 +1803,14 @@ func (client *open115RemoteClient) EnsureDir(ctx context.Context, rule *models.D
 			continue
 		}
 		nextPath := cleanRemoteFilePath(currentPath, segment)
+		if cachedID, ok := client.cache.Get(rule.AccountId, nextPath); ok {
+			parentID = cachedID
+			currentPath = nextPath
+			continue
+		}
 		detail, err := client.client.GetFsDetailByPath(ctx, nextPath)
 		if err == nil && detail != nil && detail.FileId != "" {
+			client.cache.Set(rule.AccountId, nextPath, detail.FileId)
 			parentID = detail.FileId
 			currentPath = nextPath
 			continue
@@ -1408,6 +1819,7 @@ func (client *open115RemoteClient) EnsureDir(ctx context.Context, rule *models.D
 		if err != nil {
 			return RemoteDirectory{}, fmt.Errorf("创建远端目录 %s 失败：%w", nextPath, err)
 		}
+		client.cache.Set(rule.AccountId, nextPath, createdID)
 		parentID = createdID
 		currentPath = nextPath
 	}

@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"qmediasync/internal/baidupan"
-	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
@@ -200,21 +198,8 @@ func ConfirmBaiDuPanOAuthCode(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, nil, "OAuth 登录已确认")
 }
 
-func baiduPlaybackCacheTTL(tokenExpiriesTime int64) time.Duration {
-	ttl := 27000 * time.Second
-	if tokenExpiriesTime > 0 {
-		remaining := time.Until(time.Unix(tokenExpiriesTime, 0)) - 5*time.Minute
-		if remaining < 30*time.Second {
-			remaining = 30 * time.Second
-		}
-		if remaining < ttl {
-			ttl = remaining
-		}
-	}
-	return ttl
-}
-
-// 通过百度网盘文件的 fs_id 获取下载链接，参数名沿用 pickcode 以兼容 115。
+// GetBaiduPanUrlByPickCode 通过百度网盘文件的 fs_id 获取下载链接，参数名沿用 pickcode 以兼容 115，
+// 底层统一经 playback.DirectLinkService 解析缓存并签发不透明代理票据。
 func GetBaiduPanUrlByPickCode(c *gin.Context) {
 	var req requests.RemoteFileURLRequest
 	if err := c.ShouldBind(&req); err != nil {
@@ -225,76 +210,32 @@ func GetBaiduPanUrlByPickCode(c *gin.Context) {
 		writeAccountValidationError(c, err)
 		return
 	}
-	pickCode := req.PickCode
-	userId := req.UserID
-	var account *models.Account
-	if userId == "" {
-		// 查询 SyncFile
-		syncFile, err := models.GetBaiduPanFileByFsID(pickCode)
-		if err != nil {
-			writeCloudFileLookupError(c, err)
-			return
-		}
-		account, err = models.ReadAccount(c.Request.Context(), syncFile.AccountId)
-		if err != nil {
-			writeAccountLookupError(c, err)
-			return
-		}
-	} else {
-		var err error
-		// 通过 userId 查询账号
-		account, err = models.GetAccountByUserId(userId)
-		if err != nil {
-			writeAccountLookupError(c, err)
-			return
-		}
+
+	directReq := playback.DirectLinkRequest{
+		SourceType: models.SourceTypeBaiduPan,
+		UserID:     req.UserID,
+		FileKey:    req.PickCode,
+		UserAgent:  c.Request.UserAgent(),
 	}
-	ua := c.Request.UserAgent()
-	client := account.GetBaiDuPanClient()
-	cacheKey := baiduURLCacheKey(pickCode, ua)
-	ctx := c.Request.Context()
-	playback.DefaultPreloader.Takeover(playbackPreloadIdentity(string(models.SourceTypeBaiduPan), cacheKey))
-	if keyLock.lockContext(ctx, cacheKey, 10*time.Second) {
-		defer keyLock.Unlock(cacheKey)
-		cacheTTL := baiduPlaybackCacheTTL(account.TokenExpiriesTime)
-		cachedUrl := string(db.Cache.Get(cacheKey))
-		if cachedUrl == "" {
-			fsDetail, err := client.GetFileDetail(ctx, pickCode, 1)
-			if err != nil || ctx.Err() != nil {
-				if ctx.Err() != nil {
-					err = ctx.Err()
-				}
-				writeCloudUpstreamError(c, err, "获取百度网盘文件详情失败", account.Token)
-				return
-			}
-			if fsDetail == nil || fsDetail.Dlink == "" {
-				httpapi.Failure(c, http.StatusBadGateway, httpapi.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "百度网盘返回的下载链接为空"})
-				return
-			}
-			sep := "?"
-			if strings.Contains(fsDetail.Dlink, "?") {
-				sep = "&"
-			}
-			cachedUrl = fsDetail.Dlink + sep + "access_token=" + url.QueryEscape(account.Token)
-			helpers.AppLogger.Infof("从接口中查询到百度网盘下载链接：%s", pickCode)
-			// 缓存有效期受账号 Token 剩余有效期与 27000 秒共同约束
-			db.Cache.Set(cacheKey, []byte(cachedUrl), int(cacheTTL.Seconds()))
-		} else {
-			helpers.AppLogger.Infof("从缓存中查询到百度网盘下载链接：%s", pickCode)
-		}
-		if ctx.Err() != nil {
-			writeCloudUpstreamError(c, ctx.Err(), "获取百度网盘下载链接失败", account.Token)
-			return
-		}
-		ticket, err := issueProxy115Ticket(cachedUrl, true, cacheTTL)
-		if err != nil {
-			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "签发代理票据失败", Cause: err})
-			return
-		}
-		proxyUrl := fmt.Sprintf("/proxy-115?baidupan=1&ticket=%s", url.QueryEscape(ticket))
-		helpers.AppLogger.Infof("通过本地代理访问百度网盘下载链接播放：%s", pickCode)
-		c.Redirect(http.StatusFound, proxyUrl)
+	link, err := activeDirectLinkService().Resolve(c.Request.Context(), directReq)
+	if err != nil {
+		writeDirectLinkResolveError(c, directReq, err, "获取百度网盘下载链接失败")
 		return
 	}
-	httpapi.Failure(c, http.StatusServiceUnavailable, httpapi.Error{Code: "RESOURCE_BUSY", Message: "获取百度网盘下载链接超时，请稍后重试", Cause: ctx.Err()})
+
+	if link.FromCache {
+		helpers.AppLogger.Infof("从缓存中查询到百度网盘下载链接：%s", req.PickCode)
+	}
+	ticketTTL := time.Until(link.ExpiresAt)
+	if ticketTTL <= 0 {
+		ticketTTL = 30 * time.Second
+	}
+	ticket, err := issueProxy115Ticket(link.URL, true, ticketTTL)
+	if err != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "签发代理票据失败", Cause: err})
+		return
+	}
+	proxyUrl := fmt.Sprintf("/proxy-115?baidupan=1&ticket=%s", url.QueryEscape(ticket))
+	helpers.AppLogger.Infof("通过本地代理访问百度网盘下载链接播放：%s", req.PickCode)
+	c.Redirect(http.StatusFound, proxyUrl)
 }

@@ -215,12 +215,13 @@ func (s *SyncStrm) GetDepth(pathes []v115open.FileDetailPath) uint {
 }
 
 func (s *SyncStrm) list115Directories(ctx context.Context, parentPath, parentID string) ([]pathQueueItem, error) {
-	if driver, ok := s.SyncDriver.(interface {
-		GetDirsByPath(context.Context, string, string) ([]pathQueueItem, error)
-	}); ok {
+	if driver, ok := s.SyncDriver.(DirByPathLister); ok {
 		return driver.GetDirsByPath(ctx, normalizeStrmRemotePath(parentPath), parentID)
 	}
-	return s.SyncDriver.GetDirsByPathId(ctx, parentID)
+	if scanner, ok := s.SyncDriver.(Flat115Scanner); ok {
+		return scanner.GetDirsByPathId(ctx, parentID)
+	}
+	return nil, fatalSyncError(fmt.Errorf("当前存储驱动不支持 115 目录列举能力"))
 }
 
 // publish115DirectoryList 保存过滤前的直接子目录；缺页和无效身份不能提供缺席证据。

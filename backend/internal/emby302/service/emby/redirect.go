@@ -22,6 +22,7 @@ import (
 	"qmediasync/internal/emby302/util/urls"
 	"qmediasync/internal/emby302/web/cache"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/models"
 	"qmediasync/internal/playback"
 
 	"github.com/gin-gonic/gin"
@@ -261,10 +262,64 @@ func sanitizeSTRMResolverHeader(src http.Header) http.Header {
 	return dst
 }
 
+// resolveInternalDirectLink 在识别为本实例 QMediaSync 自有 STRM 地址时，
+// 直接通过 playback.DirectLinkService 进程内取链，消除对 127.0.0.1:12333 的 HTTP 自回环。
+func (upstream *Session) resolveInternalDirectLink(ctx context.Context, originLink string, header http.Header, requestPath string) (string, int, time.Time, bool, bool) {
+	origin, err := url.Parse(originLink)
+	if err != nil || origin.Host == "" || (origin.Scheme != "http" && origin.Scheme != "https") {
+		return "", 0, time.Time{}, false, false
+	}
+	prefixes, isLocal := upstream.matchInternalQMSOrigin(origin)
+	if !isLocal {
+		return "", 0, time.Time{}, false, false
+	}
+	req, ok := playback.ParseInternalDirectLinkURLWithPrefixes(originLink, prefixes)
+	if !ok {
+		return "", 0, time.Time{}, false, false
+	}
+	ua := ""
+	if header != nil {
+		ua = header.Get("User-Agent")
+	}
+	req.UserAgent = ua
+	req.OriginURL = originLink
+	if req.SourceType == models.SourceType115 {
+		req.ForceDirect = true
+	}
+
+	link, err := upstream.directLinkService().Resolve(ctx, req)
+	if err != nil {
+		fallback := originLink
+		if req.SourceType == models.SourceType115 {
+			fallback = urls.AppendArgs(originLink, "force", "1")
+		}
+		logs.Warn("QMediaSync 进程内取链失败，回退原始链接：来源=%s，PickCode=%s，UA=%q，错误=%v",
+			req.SourceType, req.FileKey, ua, helpers.SafeLogError(err))
+		return fallback, 0, time.Time{}, false, true
+	}
+	if link.FromCache && ctx.Err() == nil && strmStreamRoute.MatchString(requestPath) {
+		helpers.LogPlaybackCacheHit("Emby", playback.DirectLinkCacheLabel(link.SourceType), link.URL, link.UserAgent)
+	}
+	if link.NeedsProxy {
+		return "/proxy-115", http.StatusFound, time.Time{}, true, true
+	}
+	var expiresAt time.Time
+	if req.SourceType == models.SourceType115 {
+		expiresAt = redirectCacheExpiresAt(link.URL, true, time.Now())
+	} else {
+		expiresAt = link.ExpiresAt
+	}
+	return link.URL, http.StatusFound, expiresAt, true, true
+}
+
 // getFinalRedirectLink 请求 STRM 取链接口，返回跳转地址、取链响应状态、缓存截止时间和解析是否成功。
 //
-// 自有 115 接口只读取 Location；其他服务沿用多跳解析。失败回退不缓存，未取得响应时状态为 0。
+// 本实例 QMediaSync 地址直接走进程内 DirectLinkService；远端 115 接口只读取 Location；其他服务沿用多跳解析。
+// 失败回退不缓存，未取得响应时状态为 0。
 func (upstream *Session) getFinalRedirectLink(ctx context.Context, originLink string, header http.Header, requestPath string) (string, int, time.Time, bool) {
+	if finalLink, status, expiresAt, resolved, handled := upstream.resolveInternalDirectLink(ctx, originLink, header, requestPath); handled {
+		return finalLink, status, expiresAt, resolved
+	}
 	if cached, ok := playback.CachedExternalLink(originLink, header.Get("User-Agent")); ok {
 		playback.DefaultPreloader.Takeover(playback.ExternalLinkIdentity(originLink, header.Get("User-Agent")))
 		if ctx.Err() == nil && strmStreamRoute.MatchString(requestPath) {

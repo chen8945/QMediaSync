@@ -479,3 +479,292 @@ func TestDirectoryUploadScanDoesNotMisclassifyDatabaseFailure(t *testing.T) {
 		t.Fatalf("database failure was treated as missing path: HTTP=%d body=%s", w.Code, w.Body.String())
 	}
 }
+
+func TestIndependentDirectoryUploadCRUDBindUnbindAndScan(t *testing.T) {
+	_, syncPath := setupDirectoryUploadControllerTest(t)
+	router := gin.New()
+	router.GET("/api/directory-uploads", ListDirectoryUploads)
+	router.GET("/api/directory-uploads/:id", GetDirectoryUpload)
+	router.POST("/api/directory-uploads", CreateDirectoryUpload)
+	router.PUT("/api/directory-uploads/:id", UpdateDirectoryUpload)
+	router.DELETE("/api/directory-uploads/:id", DeleteDirectoryUpload)
+	router.POST("/api/directory-uploads/:id/bind", BindDirectoryUpload)
+	router.POST("/api/directory-uploads/:id/unbind", UnbindDirectoryUpload)
+	router.POST("/api/directory-uploads/:id/scan", ScanDirectoryUploadRule)
+
+	monitorDir := t.TempDir()
+	strmDir := filepath.Join(t.TempDir(), "out")
+	if err := os.WriteFile(filepath.Join(monitorDir, "clip.mkv"), []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 创建独立未绑定规则。
+	createBody := fmt.Sprintf(`{"name":"独立规则","source_type":"115","account_id":%d,"monitor_path":%q,"remote_root_path":"/remote/independent","remote_root_id":"cid-ind","local_strm_path":%q,"watch_mode":"polling"}`, syncPath.AccountId, monitorDir, strmDir)
+	createRec := httptest.NewRecorder()
+	createReq := httptest.NewRequest(http.MethodPost, "/api/directory-uploads", strings.NewReader(createBody))
+	createReq.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("创建独立规则失败：code=%d body=%s", createRec.Code, createRec.Body.String())
+	}
+	var created httpapi.APIResponse[models.DirectoryUploadRule]
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Data.ID == 0 || created.Data.SyncPathId != nil {
+		t.Fatalf("期望创建未绑定规则：%+v", created.Data)
+	}
+
+	// 过滤查询 unbound=true 与单条详情。
+	listRec := httptest.NewRecorder()
+	router.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, "/api/directory-uploads?unbound=true&source_type=115", nil))
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), `"total":1`) {
+		t.Fatalf("过滤未绑定规则失败：code=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+	detailRec := httptest.NewRecorder()
+	router.ServeHTTP(detailRec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/directory-uploads/%d", created.Data.ID), nil))
+	if detailRec.Code != http.StatusOK {
+		t.Fatalf("查询单条规则详情失败：code=%d body=%s", detailRec.Code, detailRec.Body.String())
+	}
+
+	// 绑定同步目录并触发单规则扫描。
+	bindRec := httptest.NewRecorder()
+	bindReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/directory-uploads/%d/bind", created.Data.ID), strings.NewReader(fmt.Sprintf(`{"sync_path_id":%d}`, syncPath.ID)))
+	bindReq.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(bindRec, bindReq)
+	if bindRec.Code != http.StatusOK {
+		t.Fatalf("绑定失败：code=%d body=%s", bindRec.Code, bindRec.Body.String())
+	}
+	scanRec := httptest.NewRecorder()
+	router.ServeHTTP(scanRec, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/directory-uploads/%d/scan", created.Data.ID), nil))
+	if scanRec.Code != http.StatusOK || !strings.Contains(scanRec.Body.String(), `"accepted":1`) {
+		t.Fatalf("单规则扫描失败：code=%d body=%s", scanRec.Code, scanRec.Body.String())
+	}
+
+	// 解绑并删除规则。
+	unbindRec := httptest.NewRecorder()
+	router.ServeHTTP(unbindRec, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/directory-uploads/%d/unbind", created.Data.ID), nil))
+	if unbindRec.Code != http.StatusOK {
+		t.Fatalf("解绑失败：code=%d body=%s", unbindRec.Code, unbindRec.Body.String())
+	}
+	delRec := httptest.NewRecorder()
+	router.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/directory-uploads/%d", created.Data.ID), nil))
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("删除规则失败：code=%d body=%s", delRec.Code, delRec.Body.String())
+	}
+	missingRec := httptest.NewRecorder()
+	router.ServeHTTP(missingRec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/directory-uploads/%d", created.Data.ID), nil))
+	if missingRec.Code != http.StatusNotFound {
+		t.Fatalf("删除后查询应返回 404，实际 %d", missingRec.Code)
+	}
+}
+
+func TestDirectoryUploadValidationAndExplicitFalseBooleans(t *testing.T) {
+	_, syncPath := setupDirectoryUploadControllerTest(t)
+	router := gin.New()
+	router.POST("/api/directory-uploads", CreateDirectoryUpload)
+	router.PUT("/api/directory-uploads/:id", UpdateDirectoryUpload)
+	router.POST("/api/directory-uploads/:id/bind", BindDirectoryUpload)
+
+	sendJSON := func(method string, target string, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 显式 false 布尔值（strm_enabled、enabled、recursive、refresh_media_servers）创建与更新均完整保留。
+	monitorFalse := t.TempDir()
+	createFalseBody := fmt.Sprintf(`{
+		"name":"显式false规则",
+		"source_type":"115",
+		"account_id":%d,
+		"enabled":false,
+		"monitor_path":%q,
+		"remote_root_path":"/remote/false-rule",
+		"remote_root_id":"cid-false",
+		"recursive":false,
+		"strm_enabled":false,
+		"refresh_media_servers":false,
+		"watch_mode":"polling"
+	}`, syncPath.AccountId, monitorFalse)
+	createRec := sendJSON(http.MethodPost, "/api/directory-uploads", createFalseBody)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("创建显式 false 规则失败：code=%d body=%s", createRec.Code, createRec.Body.String())
+	}
+	var createdResp httpapi.APIResponse[models.DirectoryUploadRule]
+	if err := json.Unmarshal(createRec.Body.Bytes(), &createdResp); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := models.GetDirectoryUploadRuleByID(createdResp.Data.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Enabled || reloaded.Recursive || reloaded.StrmEnabled || reloaded.RefreshMediaServers {
+		t.Fatalf("显式 false 布尔值未正确落库：enabled=%v recursive=%v strm_enabled=%v refresh_media_servers=%v",
+			reloaded.Enabled, reloaded.Recursive, reloaded.StrmEnabled, reloaded.RefreshMediaServers)
+	}
+
+	// 更新为 true 再显式改回 false，并验证 created_at 不被置零。
+	if err := db.Db.Model(reloaded).UpdateColumn("created_at", int64(1700005678)).Error; err != nil {
+		t.Fatal(err)
+	}
+	updateFalseBody := fmt.Sprintf(`{
+		"name":"显式false规则-更新",
+		"source_type":"115",
+		"account_id":%d,
+		"enabled":false,
+		"monitor_path":%q,
+		"remote_root_path":"/remote/false-rule",
+		"remote_root_id":"cid-false",
+		"recursive":false,
+		"strm_enabled":false,
+		"refresh_media_servers":false,
+		"watch_mode":"polling"
+	}`, syncPath.AccountId, monitorFalse)
+	updateRec := sendJSON(http.MethodPut, fmt.Sprintf("/api/directory-uploads/%d", reloaded.ID), updateFalseBody)
+	if updateRec.Code != http.StatusOK {
+		t.Fatalf("更新显式 false 规则失败：code=%d body=%s", updateRec.Code, updateRec.Body.String())
+	}
+	reloadedAfterUpdate, err := models.GetDirectoryUploadRuleByID(reloaded.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloadedAfterUpdate.Enabled || reloadedAfterUpdate.Recursive || reloadedAfterUpdate.StrmEnabled || reloadedAfterUpdate.RefreshMediaServers {
+		t.Fatalf("更新后显式 false 布尔值被覆盖：%+v", reloadedAfterUpdate)
+	}
+	if reloadedAfterUpdate.CreatedAt != 1700005678 {
+		t.Fatalf("更新后 created_at=%d，期望保留 1700005678", reloadedAfterUpdate.CreatedAt)
+	}
+
+	// 2. 缺失 sync_path_id 必须返回 404（而非 500）。
+	missingSyncPathBody := fmt.Sprintf(`{
+		"sync_path_id":999999,
+		"source_type":"115",
+		"account_id":%d,
+		"monitor_path":%q,
+		"remote_root_path":"/remote/missing-sp",
+		"remote_root_id":"cid-missing-sp"
+	}`, syncPath.AccountId, t.TempDir())
+	missingRec := sendJSON(http.MethodPost, "/api/directory-uploads", missingSyncPathBody)
+	if missingRec.Code != http.StatusNotFound {
+		t.Fatalf("缺失 sync_path_id 应返回 404，实际 code=%d body=%s", missingRec.Code, missingRec.Body.String())
+	}
+
+	// 3. 递归监控目录内包含 local_strm_path（独立规则与绑定规则）必须返回 400 + 清晰中文文案（而非 500）。
+	recursiveWatch := t.TempDir()
+	nestedStrm := filepath.Join(recursiveWatch, "strm-nested")
+	standaloneNestedBody := fmt.Sprintf(`{
+		"source_type":"115",
+		"account_id":%d,
+		"enabled":true,
+		"monitor_path":%q,
+		"remote_root_path":"/remote/nested",
+		"remote_root_id":"cid-nested",
+		"recursive":true,
+		"strm_enabled":true,
+		"local_strm_path":%q
+	}`, syncPath.AccountId, recursiveWatch, nestedStrm)
+	nestedRec := sendJSON(http.MethodPost, "/api/directory-uploads", standaloneNestedBody)
+	var nestedResp httpapi.APIResponse[any]
+	if err := json.Unmarshal(nestedRec.Body.Bytes(), &nestedResp); err != nil {
+		t.Fatal(err)
+	}
+	if nestedRec.Code != http.StatusBadRequest || nestedResp.ErrorCode != "INVALID_REQUEST" || nestedResp.Message != "STRM 本地输出目录不能位于递归监控目录内" {
+		t.Fatalf("独立规则递归自触发应返回 400 且文案清晰：code=%d body=%s", nestedRec.Code, nestedRec.Body.String())
+	}
+
+	boundNestedWatch := t.TempDir()
+	boundNestedSyncPath := &models.SyncPath{
+		SourceType: models.SourceType115,
+		AccountId:  syncPath.AccountId,
+		BaseCid:    "cid-bound-nested",
+		LocalPath:  filepath.Join(boundNestedWatch, "strm-out"),
+		RemotePath: "/remote",
+	}
+	if err := db.Db.Create(boundNestedSyncPath).Error; err != nil {
+		t.Fatal(err)
+	}
+	boundNestedBody := fmt.Sprintf(`{
+		"sync_path_id":%d,
+		"enabled":true,
+		"monitor_path":%q,
+		"remote_root_path":"/remote/bound-nested",
+		"remote_root_id":"cid-bound-nested-up",
+		"recursive":true,
+		"strm_enabled":true
+	}`, boundNestedSyncPath.ID, boundNestedWatch)
+	boundNestedRec := sendJSON(http.MethodPost, "/api/directory-uploads", boundNestedBody)
+	var boundNestedResp httpapi.APIResponse[any]
+	if err := json.Unmarshal(boundNestedRec.Body.Bytes(), &boundNestedResp); err != nil {
+		t.Fatal(err)
+	}
+	if boundNestedRec.Code != http.StatusBadRequest || boundNestedResp.ErrorCode != "INVALID_REQUEST" || boundNestedResp.Message != "STRM 本地输出目录不能位于递归监控目录内" {
+		t.Fatalf("绑定规则递归自触发应返回 400 且文案清晰：code=%d body=%s", boundNestedRec.Code, boundNestedRec.Body.String())
+	}
+
+	// 4. 跨账号绑定必须返回 400（INVALID_REQUEST）。
+	otherAccount := &models.Account{SourceType: models.SourceType115, Name: "115-other"}
+	if err := db.Db.Create(otherAccount).Error; err != nil {
+		t.Fatal(err)
+	}
+	otherSyncPath := &models.SyncPath{
+		SourceType: models.SourceType115,
+		AccountId:  otherAccount.ID,
+		BaseCid:    "cid-other-acc",
+		LocalPath:  filepath.Join(t.TempDir(), "other-strm"),
+		RemotePath: "/remote",
+	}
+	if err := db.Db.Create(otherSyncPath).Error; err != nil {
+		t.Fatal(err)
+	}
+	crossAccountBindRec := sendJSON(
+		http.MethodPost,
+		fmt.Sprintf("/api/directory-uploads/%d/bind", reloaded.ID),
+		fmt.Sprintf(`{"sync_path_id":%d}`, otherSyncPath.ID),
+	)
+	var crossBindResp httpapi.APIResponse[any]
+	if err := json.Unmarshal(crossAccountBindRec.Body.Bytes(), &crossBindResp); err != nil {
+		t.Fatal(err)
+	}
+	if crossAccountBindRec.Code != http.StatusBadRequest || crossBindResp.ErrorCode != "INVALID_REQUEST" {
+		t.Fatalf("跨账号绑定应返回 400 INVALID_REQUEST：code=%d body=%s", crossAccountBindRec.Code, crossAccountBindRec.Body.String())
+	}
+
+	// 5. 跨规则监控目录重叠必须返回 400（INVALID_REQUEST）。
+	activeWatch := t.TempDir()
+	activeRuleBody := fmt.Sprintf(`{
+		"source_type":"115",
+		"account_id":%d,
+		"enabled":true,
+		"monitor_path":%q,
+		"remote_root_path":"/remote/active-parent",
+		"remote_root_id":"cid-active-parent",
+		"recursive":true,
+		"strm_enabled":false,
+		"watch_mode":"polling"
+	}`, syncPath.AccountId, activeWatch)
+	if rec := sendJSON(http.MethodPost, "/api/directory-uploads", activeRuleBody); rec.Code != http.StatusCreated {
+		t.Fatalf("创建父级监控规则失败：code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	overlapBody := fmt.Sprintf(`{
+		"source_type":"115",
+		"account_id":%d,
+		"enabled":true,
+		"monitor_path":%q,
+		"remote_root_path":"/remote/active-child",
+		"remote_root_id":"cid-active-child",
+		"recursive":true,
+		"strm_enabled":false,
+		"watch_mode":"polling"
+	}`, syncPath.AccountId, filepath.Join(activeWatch, "nested-child"))
+	overlapRec := sendJSON(http.MethodPost, "/api/directory-uploads", overlapBody)
+	var overlapResp httpapi.APIResponse[any]
+	if err := json.Unmarshal(overlapRec.Body.Bytes(), &overlapResp); err != nil {
+		t.Fatal(err)
+	}
+	if overlapRec.Code != http.StatusBadRequest || overlapResp.ErrorCode != "INVALID_REQUEST" {
+		t.Fatalf("跨规则重叠监控目录应返回 400 INVALID_REQUEST：code=%d body=%s", overlapRec.Code, overlapRec.Body.String())
+	}
+}

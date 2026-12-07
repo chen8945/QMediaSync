@@ -2,18 +2,19 @@ package controllers
 
 import (
 	"net/http"
-
-	"qmediasync/internal/httpapi"
+	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
-	"qmediasync/internal/db"
+	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 	"qmediasync/internal/requests"
+	"qmediasync/internal/syncstrm"
 )
 
-// ListStrmResults 返回持久化的 STRM 后处理结果；默认只列出顶层任务。
-func ListStrmResults(c *gin.Context) {
+// ListStrmTasks 分页查询 STRM 任务列表（GET /api/strm/tasks），默认只列顶层任务。
+func ListStrmTasks(c *gin.Context) {
 	var req requests.StrmResultsRequest
 	if err := c.ShouldBindQuery(&req); err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
@@ -23,50 +24,81 @@ func ListStrmResults(c *gin.Context) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	query := db.Db.WithContext(c.Request.Context()).Model(&models.StrmGenerationTask{})
-	if req.ID > 0 {
-		query = query.Where("id = ?", req.ID)
-	}
-	if req.ParentTaskID > 0 {
-		query = query.Where("parent_task_id = ?", req.ParentTaskID)
-	} else if req.ID == 0 && req.UploadTaskID == 0 {
-		query = query.Where("parent_task_id = 0 OR parent_task_id IS NULL")
-	}
-	if req.UploadTaskID > 0 {
-		query = query.Where("upload_task_id = ?", req.UploadTaskID)
-	}
-	if req.SyncPathID > 0 {
-		query = query.Where("sync_path_id = ?", req.SyncPathID)
-	}
-	var total int64
-	if err := query.Count(&total).Error; err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "读取 STRM 结果失败", Cause: err, Data: nil})
-		return
-	}
-	// 只返回展示所需字段，避免暴露远端定位凭据和内部幂等信息。
-	items := make([]strmResult, 0)
-	if err := query.Select("id, parent_task_id, upload_task_id, sync_path_id, source, task_type, file_name, directory_path, status, skip_reason, total_items, accepted_items, failed_items, skipped_items, updated_at").Order("id DESC").Offset((req.Page - 1) * req.PageSize).Limit(req.PageSize).Scan(&items).Error; err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "读取 STRM 结果失败", Cause: err, Data: nil})
-		return
-	}
 
-	httpapi.Success(c, http.StatusOK, gin.H{"items": items, "total": total}, "")
+	result, err := syncstrm.ListStrmTasks(c.Request.Context(), syncstrm.StrmTaskListQuery{
+		Page:                  req.Page,
+		PageSize:              req.PageSize,
+		ID:                    req.ID,
+		ParentTaskID:          req.ParentTaskID,
+		UploadTaskID:          req.UploadTaskID,
+		SyncPathID:            req.SyncPathID,
+		DirectoryUploadRuleID: req.DirectoryUploadRuleID,
+		RequestID:             req.RequestID,
+		Status:                models.StrmGenerationStatus(req.Status),
+		Source:                models.StrmGenerationSource(req.Source),
+		TaskType:              models.StrmGenerationTaskType(req.TaskType),
+		SourceType:            models.SourceType(req.SourceType),
+	})
+	if err != nil {
+		writeStrmWebhookError(c, err, "读取 STRM 任务列表失败")
+		return
+	}
+	httpapi.Success(c, http.StatusOK, result, "")
 }
 
-type strmResult struct {
-	ID            uint   `json:"id"`
-	ParentTaskID  uint   `json:"parent_task_id"`
-	UploadTaskID  uint   `json:"upload_task_id"`
-	SyncPathID    uint   `json:"sync_path_id"`
-	Source        string `json:"source"`
-	TaskType      string `json:"task_type"`
-	FileName      string `json:"file_name"`
-	DirectoryPath string `json:"directory_path"`
-	Status        string `json:"status"`
-	SkipReason    string `json:"skip_reason"`
-	TotalItems    *int   `json:"total_items"`
-	AcceptedItems *int   `json:"accepted_items"`
-	FailedItems   *int   `json:"failed_items"`
-	SkippedItems  *int   `json:"skipped_items"`
-	UpdatedAt     int64  `json:"updated_at"`
+// GetStrmTaskDetail 查询单条 STRM 任务详情（GET /api/strm/tasks/:id），支持 ?include_children=true 与 ?request_id=...。
+func GetStrmTaskDetail(c *gin.Context) {
+	var req requests.StrmTaskDetailRequest
+	if err := c.ShouldBindQuery(&req); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	if err := req.Validate(); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+
+	rawID := strings.TrimSpace(c.Param("id"))
+	parsedID, err := strconv.ParseUint(rawID, 10, 64)
+	if err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{
+			Code:        "INVALID_REQUEST",
+			Message:     "请求参数错误",
+			Cause:       err,
+			FieldErrors: []httpapi.FieldError{{Field: "id", Message: "必须是非负整数"}},
+		})
+		return
+	}
+	if parsedID == 0 && req.RequestID == "" {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{
+			Code:        "INVALID_REQUEST",
+			Message:     "请求参数错误",
+			FieldErrors: []httpapi.FieldError{{Field: "id", Message: "任务 ID 或 request_id 至少需要提供一个"}},
+		})
+		return
+	}
+
+	detail, err := syncstrm.GetStrmTaskDetail(c.Request.Context(), uint(parsedID), syncstrm.StrmTaskDetailOptions{
+		IncludeChildren: req.IncludeChildren,
+		RequestID:       req.RequestID,
+	})
+	if err != nil {
+		writeStrmWebhookError(c, err, "读取 STRM 任务详情失败")
+		return
+	}
+	httpapi.Success(c, http.StatusOK, detail, "")
+}
+
+// CancelStrmTask 取消待执行或运行中的 STRM 任务（POST /api/strm/tasks/:id/cancel）。
+func CancelStrmTask(c *gin.Context) {
+	taskID, ok := parseUintParam(c, "id")
+	if !ok {
+		return
+	}
+	result, err := syncstrm.CancelStrmTask(c.Request.Context(), taskID)
+	if err != nil {
+		writeStrmWebhookError(c, err, "取消 STRM 任务失败")
+		return
+	}
+	httpapi.Success(c, http.StatusOK, result, "STRM 任务已取消")
 }

@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"sort"
 	"strconv"
+	"strings"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
@@ -123,34 +126,183 @@ func (*EmbyLibrary) TableName() string {
 
 // GetLocations 解析媒体库根路径列表。
 func (l *EmbyLibrary) GetLocations() []string {
-	if l == nil || l.LocationsJSON == "" {
+	if l == nil || strings.TrimSpace(l.LocationsJSON) == "" {
 		return []string{}
 	}
-	var locations []string
-	if err := json.Unmarshal([]byte(l.LocationsJSON), &locations); err != nil {
+	var raw []string
+	if err := json.Unmarshal([]byte(l.LocationsJSON), &raw); err != nil || len(raw) == 0 {
 		return []string{}
 	}
-	if locations == nil {
-		return []string{}
+	locations := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed != "" {
+			locations = append(locations, trimmed)
+		}
 	}
 	return locations
 }
 
-// SetLocations 序列化媒体库根路径列表为 JSON 字符串。
+// SetLocations 规范化、去重并序列化媒体库根路径列表为 JSON 字符串。
 func (l *EmbyLibrary) SetLocations(locations []string) {
 	if l == nil {
 		return
 	}
-	if len(locations) == 0 {
+	normalized := normalizeEmbyLibraryLocations(locations)
+	if len(normalized) == 0 {
 		l.LocationsJSON = "[]"
 		return
 	}
-	data, err := json.Marshal(locations)
+	data, err := json.Marshal(normalized)
 	if err != nil {
 		l.LocationsJSON = "[]"
 		return
 	}
 	l.LocationsJSON = string(data)
+}
+
+func normalizeEmbyLibraryLocation(raw string) (string, bool, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false, false
+	}
+	if normalized, windows, err := normalizeEmbyMappingPath(trimmed); err == nil {
+		return normalized, windows, true
+	}
+	if trimmed == "/" {
+		return "/", false, true
+	}
+	cleaned := strings.TrimRight(trimmed, "/")
+	if cleaned == "" {
+		return "/", false, true
+	}
+	return cleaned, false, true
+}
+
+func normalizeEmbyLibraryLocations(locations []string) []string {
+	if len(locations) == 0 {
+		return []string{}
+	}
+	result := make([]string, 0, len(locations))
+	seen := make(map[string]struct{}, len(locations))
+	for _, raw := range locations {
+		normalized, windows, ok := normalizeEmbyLibraryLocation(raw)
+		if !ok {
+			continue
+		}
+		key := normalized
+		if windows {
+			key = strings.ToLower(normalized)
+		}
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		result = append(result, normalized)
+	}
+	return result
+}
+
+// MatchEmbyLibrariesByPath 按最长匹配前缀（严格路径段边界）从媒体库列表中查找归属媒体库。
+// 若多个媒体库共享完全相同的最长前缀，全部返回（按 LibraryId 升序）以避免任意挑选；无匹配返回 nil。
+func MatchEmbyLibrariesByPath(candidatePath string, libraries []EmbyLibrary) []EmbyLibrary {
+	candidate, windowsCandidate, err := normalizeEmbyMappingPath(strings.TrimSpace(candidatePath))
+	if err != nil {
+		return nil
+	}
+	var (
+		matched      []EmbyLibrary
+		bestSegments int
+		bestLocLen   int
+	)
+	for _, lib := range libraries {
+		if strings.TrimSpace(lib.LibraryId) == "" {
+			continue
+		}
+		for _, loc := range lib.GetLocations() {
+			normLoc, windowsLoc, err := normalizeEmbyMappingPath(loc)
+			if err != nil {
+				continue
+			}
+			_, segments, ok := matchNormalizedPathPrefix(normLoc, windowsLoc, candidate, windowsCandidate)
+			if !ok {
+				continue
+			}
+			if len(matched) == 0 || segments > bestSegments || (segments == bestSegments && len(normLoc) > bestLocLen) {
+				matched = []EmbyLibrary{lib}
+				bestSegments = segments
+				bestLocLen = len(normLoc)
+			} else if segments == bestSegments && len(normLoc) == bestLocLen {
+				if !slices.ContainsFunc(matched, func(existing EmbyLibrary) bool {
+					return existing.LibraryId == lib.LibraryId
+				}) {
+					matched = append(matched, lib)
+				}
+			}
+		}
+	}
+	if len(matched) == 0 {
+		return nil
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		return matched[i].LibraryId < matched[j].LibraryId
+	})
+	return matched
+}
+
+// MatchEmbyLibraryByPath 按最长匹配前缀从媒体库列表中查找唯一归属媒体库；无匹配或存在并列多库时返回 nil, false。
+func MatchEmbyLibraryByPath(candidatePath string, libraries []EmbyLibrary) (*EmbyLibrary, bool) {
+	matched := MatchEmbyLibrariesByPath(candidatePath, libraries)
+	if len(matched) != 1 {
+		return nil, false
+	}
+	lib := matched[0]
+	return &lib, true
+}
+
+// MatchEmbyLibrariesByPathFromDB 从数据库读取指定媒体服务器的全部媒体库并执行最长前缀路径匹配。
+func MatchEmbyLibrariesByPathFromDB(kind MediaServerType, candidatePath string) ([]EmbyLibrary, error) {
+	return matchEmbyLibrariesByPathWithDB(db.Db, kind, candidatePath)
+}
+
+func matchEmbyLibrariesByPathWithDB(tx *gorm.DB, kind MediaServerType, candidatePath string) ([]EmbyLibrary, error) {
+	if err := kind.Validate(); err != nil {
+		return nil, err
+	}
+	if tx == nil || strings.TrimSpace(candidatePath) == "" {
+		return nil, nil
+	}
+	var libraries []EmbyLibrary
+	if err := tx.Where("media_server_type = ?", kind).Find(&libraries).Error; err != nil {
+		return nil, err
+	}
+	return MatchEmbyLibrariesByPath(candidatePath, libraries), nil
+}
+
+func isEmbyLibraryRootLocationWithDB(tx *gorm.DB, kind MediaServerType, candidatePath string) bool {
+	if tx == nil || kind.Validate() != nil {
+		return false
+	}
+	candidate, windowsCandidate, err := normalizeEmbyMappingPath(strings.TrimSpace(candidatePath))
+	if err != nil {
+		return false
+	}
+	var libraries []EmbyLibrary
+	if err := tx.Where("media_server_type = ?", kind).Find(&libraries).Error; err != nil {
+		return false
+	}
+	for _, lib := range libraries {
+		for _, loc := range lib.GetLocations() {
+			normLoc, windowsLoc, err := normalizeEmbyMappingPath(loc)
+			if err != nil || windowsLoc != windowsCandidate {
+				continue
+			}
+			if normLoc == candidate || (windowsCandidate && strings.EqualFold(normLoc, candidate)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // UpsertEmbyLibraries 更新或创建媒体库记录
@@ -159,6 +311,7 @@ func UpsertEmbyLibraries(kind MediaServerType, libs []embyclientrestgo.EmbyLibra
 }
 
 // UpsertEmbyLibrariesContext 支持取消上下文地更新或创建媒体库记录。
+// 当 lib.Locations 非 nil 时同步写入规范化的 locations_json；为 nil 时保留已有记录的 locations_json。
 func UpsertEmbyLibrariesContext(ctx context.Context, kind MediaServerType, libs []embyclientrestgo.EmbyLibrary) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -178,19 +331,90 @@ func UpsertEmbyLibrariesContext(ctx context.Context, kind MediaServerType, libs 
 		err := dbConn.Where("media_server_type = ?", kind).Where("library_id = ?", lib.ID).First(existing).Error
 		switch {
 		case err == nil:
+			changed := false
 			if existing.Name != lib.Name {
 				existing.Name = lib.Name
+				changed = true
+			}
+			if lib.Locations != nil {
+				var target EmbyLibrary
+				target.SetLocations(lib.Locations)
+				if existing.LocationsJSON != target.LocationsJSON {
+					existing.LocationsJSON = target.LocationsJSON
+					changed = true
+				}
+			}
+			if changed {
 				if uerr := dbConn.Save(existing).Error; uerr != nil {
 					return uerr
 				}
 			}
 		case err == gorm.ErrRecordNotFound:
 			rec := &EmbyLibrary{MediaServerType: kind, Name: lib.Name, LibraryId: lib.ID, LocationsJSON: "[]"}
+			if lib.Locations != nil {
+				rec.SetLocations(lib.Locations)
+			}
 			if cerr := dbConn.Save(rec).Error; cerr != nil {
 				return cerr
 			}
 		default:
 			return err
+		}
+	}
+	return nil
+}
+
+// UpdateEmbyLibraryLocationsContext 使用 VirtualFolders 结果更新已有媒体库记录的 locations_json。
+func UpdateEmbyLibraryLocationsContext(ctx context.Context, kind MediaServerType, folders []embyclientrestgo.VirtualFolderDto) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := kind.Validate(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(folders) == 0 {
+		return nil
+	}
+	dbConn := db.Db.WithContext(ctx)
+	var libraries []EmbyLibrary
+	if err := dbConn.Where("media_server_type = ?", kind).Find(&libraries).Error; err != nil {
+		return err
+	}
+	if len(libraries) == 0 {
+		return nil
+	}
+	byItemID := make(map[string]embyclientrestgo.VirtualFolderDto, len(folders))
+	byID := make(map[string]embyclientrestgo.VirtualFolderDto, len(folders))
+	for _, folder := range folders {
+		if id := strings.TrimSpace(folder.ItemId); id != "" {
+			byItemID[id] = folder
+		}
+		if id := strings.TrimSpace(folder.ID); id != "" {
+			byID[id] = folder
+		}
+	}
+	for i := range libraries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		id := strings.TrimSpace(libraries[i].LibraryId)
+		folder, ok := byItemID[id]
+		if !ok {
+			folder, ok = byID[id]
+		}
+		if !ok {
+			continue
+		}
+		var target EmbyLibrary
+		target.SetLocations(folder.Locations)
+		if libraries[i].LocationsJSON != target.LocationsJSON {
+			libraries[i].LocationsJSON = target.LocationsJSON
+			if err := dbConn.Save(&libraries[i]).Error; err != nil {
+				return err
+			}
 		}
 	}
 	return nil

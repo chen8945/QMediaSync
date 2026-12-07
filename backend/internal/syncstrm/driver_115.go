@@ -3,14 +3,12 @@ package syncstrm
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"qmediasync/internal/baidupan"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	v115open "qmediasync/internal/v115/openapi"
@@ -343,22 +341,15 @@ func (d *open115Driver) DetailByPath(ctx context.Context, path string) (*SyncFil
 }
 
 func (d *open115Driver) MakeStrmContent(sf *SyncFileCache) string {
-	// 生成 URL
-	u, err := url.Parse(d.s.Config.StrmBaseUrl)
+	builder := NewStrmContentBuilder(models.SourceType115, d.s.Config.StrmBaseUrl, d.s.Config.StrmUrlNeedPath, d.s.Account)
+	content, err := builder.Build(sf)
 	if err != nil {
-		d.s.Sync.Logger.Errorf("解析 STRM 直连地址失败：%s，错误：%v", d.s.Config.StrmBaseUrl, err)
+		if d.s != nil && d.s.Sync != nil && d.s.Sync.Logger != nil {
+			d.s.Sync.Logger.Errorf("解析 STRM 直连地址失败：%s，错误：%v", d.s.Config.StrmBaseUrl, err)
+		}
 		return ""
 	}
-	ext := filepath.Ext(sf.FileName)
-	u.Path = fmt.Sprintf("/115/url/video%s", ext)
-	params := url.Values{}
-	params.Add("pickcode", sf.PickCode)
-	params.Add("userid", d.s.Account.UserId)
-	if pathValue := strmPathQueryValue(d.s.Config.StrmUrlNeedPath, sf); pathValue != "" {
-		params.Add("path", pathValue)
-	}
-	u.RawQuery = encodeStrmQueryPathLast(params)
-	return u.String()
+	return content
 }
 
 func (d *open115Driver) GetTotalFileCount(ctx context.Context) (int64, string, error) {
@@ -590,8 +581,4 @@ func (d *open115Driver) DeleteFile(ctx context.Context, parentId string, fileIds
 		return fmt.Errorf("115 删除文件未成功：file_ids=%v，parent_id=%q", fileIds, parentId)
 	}
 	return nil
-}
-
-func (d *open115Driver) GetFilesByPathMtime(ctx context.Context, rootPathId string, offset, limit int, mtime int64) (*baidupan.FileListAllResponse, error) {
-	return nil, nil
 }

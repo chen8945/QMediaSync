@@ -12,16 +12,32 @@ import (
 
 func TestStrmResultsQuery(t *testing.T) {
 	router, key, syncPath := setupStrmWebhookControllerTest(t)
-	router.GET("/api/strm/tasks", JWTAuthMiddleware(), ListStrmResults)
-	parent := models.StrmGenerationTask{SyncPathId: syncPath.ID, TaskType: "directory_scan", Status: "completed", TotalItems: 2, AcceptedItems: 1, SkippedItems: 1}
+	parent := models.StrmGenerationTask{
+		SyncPathId:    syncPath.ID,
+		Source:        models.StrmGenerationSourceWebhook,
+		TaskType:      models.StrmGenerationTaskTypeDirectoryScan,
+		RequestId:     "req-parent-1",
+		Status:        models.StrmGenerationStatusCompleted,
+		TotalItems:    2,
+		AcceptedItems: 1,
+		SkippedItems:  1,
+	}
 	if err := db.Db.Create(&parent).Error; err != nil {
 		t.Fatal(err)
 	}
-	child := models.StrmGenerationTask{ParentTaskId: parent.ID, SyncPathId: syncPath.ID, UploadTaskId: 123, TaskType: "file", Status: "skipped", SkipReason: "名称被排除", PickCode: "secret", RequestHash: "private"}
-	if err := db.Db.Create(&child).Error; err != nil {
-		t.Fatal(err)
+	child := models.StrmGenerationTask{
+		ParentTaskId: parent.ID,
+		SyncPathId:   syncPath.ID,
+		UploadTaskId: 123,
+		Source:       models.StrmGenerationSourceWebhook,
+		TaskType:     models.StrmGenerationTaskTypeFile,
+		RequestId:    "req-child-1",
+		Status:       models.StrmGenerationStatusSkipped,
+		SkipReason:   "名称被排除",
+		PickCode:     "secret",
+		RequestHash:  "private",
 	}
-	if err := db.Db.Model(&parent).Update("total_items", nil).Error; err != nil {
+	if err := db.Db.Create(&child).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct {
@@ -30,9 +46,22 @@ func TestStrmResultsQuery(t *testing.T) {
 		code  int
 		count int
 	}{
-		{"", false, 401, 0}, {"?page_size=101", true, 400, 0}, {"?page=-1", true, 400, 0}, {"?id=abc", true, 400, 0},
-		{"", true, 200, 1}, {"?parent_task_id=1", true, 200, 1}, {"?upload_task_id=123", true, 200, 1}, {"?id=2&sync_path_id=999", true, 200, 0}, {"?page=2&page_size=1", true, 200, 0},
-		{"?id=2&parent_task_id=999", true, 200, 0}, {"?id=2&parent_task_id=1", true, 200, 1}, {"?sync_path_id=999", true, 200, 0},
+		{"", false, 401, 0},
+		{"?page_size=101", true, 400, 0},
+		{"?page=-1", true, 400, 0},
+		{"?id=abc", true, 400, 0},
+		{"?status=unknown", true, 400, 0},
+		{"?source_type=unknown", true, 400, 0},
+		{"", true, 200, 1},
+		{"?parent_task_id=1", true, 200, 1},
+		{"?upload_task_id=123", true, 200, 1},
+		{"?request_id=req-child-1", true, 200, 1},
+		{"?source_type=115&status=completed", true, 200, 1},
+		{"?id=2&sync_path_id=999", true, 200, 0},
+		{"?page=2&page_size=1", true, 200, 0},
+		{"?id=2&parent_task_id=999", true, 200, 0},
+		{"?id=2&parent_task_id=1", true, 200, 1},
+		{"?sync_path_id=999", true, 200, 0},
 	} {
 		t.Run(tt.query, func(t *testing.T) {
 			req := httptest.NewRequest("GET", "/api/strm/tasks"+tt.query, nil)
@@ -60,9 +89,6 @@ func TestStrmResultsQuery(t *testing.T) {
 				t.Fatalf("body=%s", w.Body.String())
 			}
 			for _, item := range response.Data.Items {
-				if item["id"] == float64(parent.ID) && item["total_items"] != nil {
-					t.Fatal("historical NULL count became zero")
-				}
 				if _, ok := item["pick_code"]; ok {
 					t.Fatal("exposed pick code")
 				}
@@ -79,10 +105,10 @@ func TestStrmResultsQuery(t *testing.T) {
 
 func TestStrmResultsCookie(t *testing.T) {
 	router, _, session, _ := setupAuthSecurityTest(t)
-	if err := db.Db.AutoMigrate(&models.StrmGenerationTask{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.Account{}, &models.SyncPath{}, &models.DirectoryUploadRule{}, &models.StrmGenerationTask{}); err != nil {
 		t.Fatal(err)
 	}
-	router.GET("/api/strm/tasks", ListStrmResults)
+	router.GET("/api/strm/tasks", ListStrmTasks)
 	req := httptest.NewRequest(http.MethodGet, "/api/strm/tasks", nil)
 	req.AddCookie(&http.Cookie{Name: authCookieName, Value: buildSessionCookieTokenForTest(t, session)})
 	w := httptest.NewRecorder()

@@ -32,6 +32,14 @@ func (s *SyncStrm) StartBaiduPanSync() {
 		s.StartOther()
 		return
 	}
+	incScanner, ok := s.SyncDriver.(IncrementalScanner)
+	if !ok {
+		s.FullSync = true
+		s.Sync.Logger.Infof("当前存储驱动不支持增量游标枚举，回退为全量同步")
+		s.StartOther()
+		return
+	}
+	_ = incScanner
 	s.Sync.Logger.Infof("从修改时间 %s 开始增量同步", helpers.FormatUnixLogTime(s.LastSyncAt))
 	if err := s.StartBaiduPanSyncByMtime(s.LastSyncAt); err != nil {
 		// 只有入口发送一次最终错误；普通扫描缺页按根范围记录，不取消已完成的独立文件。
@@ -62,7 +70,11 @@ func (s *SyncStrm) StartBaiduPanSyncByMtime(lastSyncAt int64) error {
 		if err := s.Context.Err(); err != nil {
 			return err
 		}
-		response, err := s.SyncDriver.GetFilesByPathMtime(s.Context, s.SourcePath, offset, 1000, lastSyncAt)
+		incScanner, ok := s.SyncDriver.(IncrementalScanner)
+		if !ok {
+			return fatalSyncError(fmt.Errorf("当前存储驱动不支持增量游标扫描能力"))
+		}
+		response, err := incScanner.GetFilesByPathMtime(s.Context, s.SourcePath, offset, 1000, lastSyncAt)
 		reqCount++
 		if err != nil {
 			return fmt.Errorf("同步修改时间 %s 之后的文件失败，offset=%d：%w", helpers.FormatUnixLogTime(lastSyncAt), offset, err)

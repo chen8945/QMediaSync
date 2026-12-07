@@ -13,6 +13,7 @@ import (
 
 	"qmediasync/internal/db"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -62,8 +63,28 @@ func directoryUploadHash(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// BuildDirectoryUploadScopeHash 生成目录监控规则处理范围哈希。
+// BuildDirectoryUploadScopeHash 生成目录监控规则处理范围哈希（v2）。
+// v2 刻意不包含 sync_path_id，保证绑定、改绑或解绑同步目录不会触发已上传文件的重复上传。
 func BuildDirectoryUploadScopeHash(rule *DirectoryUploadRule) string {
+	if rule == nil {
+		return ""
+	}
+	monitorPath := filepath.ToSlash(filepath.Clean(rule.MonitorPath))
+	remoteRootPath := pathpkg.Clean(strings.ReplaceAll(rule.RemoteRootPath, "\\", "/"))
+	remoteRootID := strings.TrimSpace(rule.RemoteRootId)
+	raw := fmt.Sprintf(
+		"v2\nrule=%d\naccount=%d\nmonitor=%s\nremote_root=%s\nremote_root_id=%s",
+		rule.ID,
+		rule.AccountId,
+		monitorPath,
+		remoteRootPath,
+		remoteRootID,
+	)
+	return directoryUploadHash(raw)
+}
+
+// BuildDirectoryUploadScopeHashV1 生成历史 v1 范围哈希（含 sync_path_id），仅用于旧账本回退查询。
+func BuildDirectoryUploadScopeHashV1(rule *DirectoryUploadRule, syncPathID uint) string {
 	if rule == nil {
 		return ""
 	}
@@ -73,7 +94,7 @@ func BuildDirectoryUploadScopeHash(rule *DirectoryUploadRule) string {
 	raw := fmt.Sprintf(
 		"v1\nrule=%d\nsync_path=%d\naccount=%d\nmonitor=%s\nremote_root=%s\nremote_root_id=%s",
 		rule.ID,
-		rule.SyncPathIDValue(),
+		syncPathID,
 		rule.AccountId,
 		monitorPath,
 		remoteRootPath,
@@ -82,10 +103,14 @@ func BuildDirectoryUploadScopeHash(rule *DirectoryUploadRule) string {
 	return directoryUploadHash(raw)
 }
 
+func normalizeDirectoryUploadRelativePath(relativePath string) string {
+	rel := strings.ReplaceAll(relativePath, "\\", "/")
+	return filepath.ToSlash(filepath.Clean(rel))
+}
+
 // BuildDirectoryUploadSourceKey 生成目录监控源文件在规则范围内的稳定键。
 func BuildDirectoryUploadSourceKey(scopeHash string, relativePath string) string {
-	rel := strings.ReplaceAll(relativePath, "\\", "/")
-	rel = filepath.ToSlash(filepath.Clean(rel))
+	rel := normalizeDirectoryUploadRelativePath(relativePath)
 	return directoryUploadHash(scopeHash + "\n" + rel)
 }
 
@@ -123,6 +148,218 @@ func FindDirectoryUploadProcessedBySourceKey(sourceKey string) (*DirectoryUpload
 		return nil, err
 	}
 	return &record, nil
+}
+
+// FindDirectoryUploadProcessedForRule 按规则与相对路径只读查询处理记录（优先匹配 v2 scope_hash，未命中时回退匹配历史 v1，不执行写操作）。
+func FindDirectoryUploadProcessedForRule(rule *DirectoryUploadRule, relativePath string) (*DirectoryUploadProcessedFile, error) {
+	return FindDirectoryUploadProcessedForRuleWithDB(db.Db, rule, relativePath)
+}
+
+// FindDirectoryUploadProcessedForRuleWithDB 在指定数据库连接/事务中只读查询处理记录（支持 v2 优先与 v1 回退，绝不隐式执行 UPDATE）。
+func FindDirectoryUploadProcessedForRuleWithDB(tx *gorm.DB, rule *DirectoryUploadRule, relativePath string) (*DirectoryUploadProcessedFile, error) {
+	if tx == nil {
+		return nil, errors.New("数据库连接为空")
+	}
+	if rule == nil {
+		return nil, errors.New("目录监控上传规则为空")
+	}
+	if strings.TrimSpace(relativePath) == "" {
+		return nil, errors.New("目录监控源文件相对路径为空")
+	}
+	v2ScopeHash := BuildDirectoryUploadScopeHash(rule)
+	v2SourceKey := BuildDirectoryUploadSourceKey(v2ScopeHash, relativePath)
+
+	// 优先通过单条原子查询同时匹配 v2 与当前绑定 sync_path_id 对应的历史 v1 键，
+	// 避免并发 v1->v2 原地回填在两次独立 SELECT 间隙导致误报 ErrRecordNotFound。
+	if currentSyncPathID := rule.SyncPathIDValue(); currentSyncPathID > 0 {
+		v1ScopeHash := BuildDirectoryUploadScopeHashV1(rule, currentSyncPathID)
+		v1SourceKey := BuildDirectoryUploadSourceKey(v1ScopeHash, relativePath)
+		var matched []DirectoryUploadProcessedFile
+		if err := tx.Where("source_key IN ?", []string{v2SourceKey, v1SourceKey}).
+			Order("id DESC").
+			Find(&matched).Error; err != nil {
+			return nil, err
+		}
+		var v1Record *DirectoryUploadProcessedFile
+		for i := range matched {
+			if matched[i].SourceKey == v2SourceKey {
+				return &matched[i], nil
+			}
+			if matched[i].SourceKey == v1SourceKey && v1Record == nil {
+				v1Record = &matched[i]
+			}
+		}
+		if v1Record != nil {
+			return v1Record, nil
+		}
+	} else {
+		var record DirectoryUploadProcessedFile
+		err := tx.Where("source_key = ?", v2SourceKey).First(&record).Error
+		if err == nil {
+			return &record, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+
+	// 回退 2：规则已解绑或改绑到其他同步目录时，按 rule_id + account_id + relative_path 校验 v2 或旧 v1 范围哈希。
+	// 若查询期间记录已被并发回填为 v2，也能直接命中返回而不误报 ErrRecordNotFound。
+	if rule.ID == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	normalizedRel := normalizeDirectoryUploadRelativePath(relativePath)
+	relCandidates := []string{normalizedRel}
+	if relativePath != normalizedRel {
+		relCandidates = append(relCandidates, relativePath)
+	}
+	var candidates []DirectoryUploadProcessedFile
+	if err := tx.Where("rule_id = ? AND account_id = ? AND relative_path IN ?", rule.ID, rule.AccountId, relCandidates).
+		Order("id DESC").
+		Find(&candidates).Error; err != nil {
+		return nil, err
+	}
+	var v1Candidate *DirectoryUploadProcessedFile
+	for i := range candidates {
+		candidate := &candidates[i]
+		if candidate.SourceKey == v2SourceKey {
+			return candidate, nil
+		}
+		if v1Candidate == nil {
+			expectedV1Scope := BuildDirectoryUploadScopeHashV1(rule, candidate.SyncPathId)
+			expectedV1Key := BuildDirectoryUploadSourceKey(expectedV1Scope, relativePath)
+			if candidate.ScopeHash == expectedV1Scope && candidate.SourceKey == expectedV1Key {
+				v1Candidate = candidate
+			}
+		}
+	}
+	if v1Candidate != nil {
+		return v1Candidate, nil
+	}
+	return nil, gorm.ErrRecordNotFound
+}
+
+// BackfillDirectoryUploadProcessedToV2 显式且冲突安全地将历史 v1 处理记录回填为 v2 scope_hash/source_key。
+// 若 conn 已处于事务中，会使用 SavePoint/RollbackTo 隔离唯一键冲突（避免 PostgreSQL 进入 25P02 中止态）；
+// 非冲突数据库错误会直接向上传播，绝不吞错。
+func BackfillDirectoryUploadProcessedToV2(
+	conn *gorm.DB,
+	record *DirectoryUploadProcessedFile,
+	v2ScopeHash string,
+	v2SourceKey string,
+) (*DirectoryUploadProcessedFile, error) {
+	if conn == nil {
+		return nil, errors.New("数据库连接为空")
+	}
+	if record == nil {
+		return nil, errors.New("目录监控源文件处理记录为空")
+	}
+	if strings.TrimSpace(v2ScopeHash) == "" || strings.TrimSpace(v2SourceKey) == "" {
+		return nil, errors.New("目录监控 v2 scope_hash 或 source_key 不能为空")
+	}
+	if record.ID == 0 || record.SourceKey == v2SourceKey {
+		return record, nil
+	}
+
+	inTx := isGormDBInTransaction(conn)
+	var (
+		updateErr    error
+		rowsAffected int64
+	)
+	if inTx {
+		const savePointName = "sp_dir_upload_backfill_v2"
+		if err := conn.SavePoint(savePointName).Error; err != nil {
+			return nil, err
+		}
+		res := conn.Model(&DirectoryUploadProcessedFile{}).
+			Where("id = ? AND source_key = ?", record.ID, record.SourceKey).
+			Updates(map[string]any{
+				"scope_hash": v2ScopeHash,
+				"source_key": v2SourceKey,
+			})
+		updateErr = res.Error
+		rowsAffected = res.RowsAffected
+		if updateErr != nil {
+			if rbErr := conn.RollbackTo(savePointName).Error; rbErr != nil {
+				return nil, errors.Join(updateErr, rbErr)
+			}
+		} else if relErr := conn.Exec("RELEASE SAVEPOINT " + savePointName).Error; relErr != nil {
+			return nil, relErr
+		}
+	} else {
+		res := conn.Model(&DirectoryUploadProcessedFile{}).
+			Where("id = ? AND source_key = ?", record.ID, record.SourceKey).
+			Updates(map[string]any{
+				"scope_hash": v2ScopeHash,
+				"source_key": v2SourceKey,
+			})
+		updateErr = res.Error
+		rowsAffected = res.RowsAffected
+	}
+
+	if updateErr != nil {
+		if !isDirectoryUploadProcessedSourceKeyConflict(updateErr) {
+			return nil, updateErr
+		}
+		var migrated DirectoryUploadProcessedFile
+		if err := conn.Where("source_key = ?", v2SourceKey).First(&migrated).Error; err != nil {
+			return nil, err
+		}
+		return &migrated, nil
+	}
+	if rowsAffected > 0 {
+		updated := *record
+		updated.ScopeHash = v2ScopeHash
+		updated.SourceKey = v2SourceKey
+		return &updated, nil
+	}
+
+	var migrated DirectoryUploadProcessedFile
+	if err := conn.Where("source_key = ?", v2SourceKey).First(&migrated).Error; err == nil {
+		return &migrated, nil
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	return record, nil
+}
+
+func isGormDBInTransaction(conn *gorm.DB) bool {
+	if conn == nil {
+		return false
+	}
+	if conn.Statement != nil && conn.Statement.ConnPool != nil {
+		if _, ok := conn.Statement.ConnPool.(gorm.TxCommitter); ok {
+			return true
+		}
+	}
+	if conn.Config != nil && conn.Config.ConnPool != nil {
+		if _, ok := conn.Config.ConnPool.(gorm.TxCommitter); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func isDirectoryUploadProcessedSourceKeyConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr != nil {
+		return pgErr.Code == "23505"
+	}
+	if sqlStateErr, ok := errors.AsType[interface {
+		error
+		SQLState() string
+	}](err); ok && sqlStateErr != nil {
+		return sqlStateErr.SQLState() == "23505"
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "unique constraint failed") ||
+		strings.Contains(lower, "duplicate key value violates unique constraint") ||
+		strings.Contains(lower, "sqlstate 23505")
 }
 
 // UpsertDirectoryUploadProcessedFile 创建或更新目录监控源文件处理记录。

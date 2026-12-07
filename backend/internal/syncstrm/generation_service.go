@@ -22,6 +22,7 @@ import (
 	v115open "qmediasync/internal/v115/openapi"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var errOldStrmCleanupFailed = errors.New("旧 STRM 清理失败")
@@ -39,7 +40,11 @@ var strmGenerationWorkerState = struct {
 	running  bool
 	stopping bool
 	wg       sync.WaitGroup
+	pipeline *StrmGenerationPipeline
+	notifyCh chan struct{}
 }{}
+
+var strmGenerationParentRefreshLocks = NewNormalizedPathLockTable()
 
 // StrmGenerationInput 是单文件 STRM 生成输入。
 type StrmGenerationInput struct {
@@ -48,14 +53,15 @@ type StrmGenerationInput struct {
 
 // StrmGenerationResult 描述单文件 STRM 生成结果。
 type StrmGenerationResult struct {
-	SkipReason     string
-	SyncFile       *models.SyncFile
-	Changed        bool
-	NewMeta        int
-	RefreshTargets []models.EmbyRefreshTarget
+	SkipReason       string
+	SyncFile         *models.SyncFile
+	Changed          bool
+	NewMeta          int
+	RefreshTargets   []models.EmbyRefreshTarget
+	RefreshSubmitted bool
 }
 
-// StrmGenerationService 复用现有 SyncStrm 能力完成单文件 STRM 后处理。
+// StrmGenerationService 复用唯一 STRM 纯核心与存储驱动完成单文件/目录/删除/未绑定 STRM 后处理。
 type StrmGenerationService struct {
 	buildSyncer               func(*models.SyncPath, *models.Account, *SyncStrmConfig) (*SyncStrm, error)
 	compareStrm               func(*SyncStrm, *SyncFileCache) int
@@ -64,6 +70,7 @@ type StrmGenerationService struct {
 	requestEmbyRefreshTargets func(uint, []models.EmbyRefreshTarget) error
 	acquireRefreshSubmission  func(context.Context) (func(), error)
 	detailByFileID            func(context.Context, *SyncStrm, string) (*SyncFileCache, error)
+	detailByPath              func(context.Context, *SyncStrm, string) (*SyncFileCache, error)
 	resolveStrmOwner          func(context.Context, *SyncStrm, *SyncFileCache, *generationDirectory) (bool, error)
 }
 
@@ -97,11 +104,20 @@ func NewStrmGenerationService() *StrmGenerationService {
 		}
 		return syncer.SyncDriver.DetailByFileId(ctx, fileID)
 	}
+	service.detailByPath = func(ctx context.Context, syncer *SyncStrm, fullRemotePath string) (*SyncFileCache, error) {
+		if syncer == nil || syncer.SyncDriver == nil {
+			return nil, errors.New("STRM 同步器未初始化远端驱动")
+		}
+		if resolver, ok := syncer.SyncDriver.(PathDetailResolver); ok {
+			return resolver.DetailByPath(ctx, fullRemotePath)
+		}
+		return syncer.SyncDriver.DetailByFileId(ctx, fullRemotePath)
+	}
 	service.resolveStrmOwner = resolveLatest115StrmOwnerWithDirectory
 	return service
 }
 
-// Generate 为单个远端文件生成或确认 STRM。
+// Generate 为单个远端文件生成、更新或删除 STRM。
 func (service *StrmGenerationService) Generate(ctx context.Context, input StrmGenerationInput) (*StrmGenerationResult, error) {
 	return service.generate(ctx, input, nil, nil, nil)
 }
@@ -114,11 +130,17 @@ func (service *StrmGenerationService) generate(ctx context.Context, input StrmGe
 	if task == nil {
 		return nil, errors.New("STRM 生成任务为空")
 	}
-	if task.SyncPathId == 0 {
-		return nil, errors.New("STRM 生成任务缺少同步目录")
+	if task.TaskType == models.StrmGenerationTaskTypeFileDelete {
+		return service.deleteGeneratedFile(ctx, task, configs, blockers)
 	}
 	if task.TaskType != "" && task.TaskType != models.StrmGenerationTaskTypeFile {
 		return nil, fmt.Errorf("暂不支持的 STRM 生成任务类型：%s", task.TaskType)
+	}
+	if task.SyncPathId == 0 {
+		if task.DirectoryUploadRuleId != nil && *task.DirectoryUploadRuleId > 0 {
+			return service.generateUnbound(ctx, task)
+		}
+		return nil, errors.New("STRM 生成任务缺少同步目录")
 	}
 
 	if configs == nil {
@@ -150,9 +172,11 @@ func (service *StrmGenerationService) generate(ctx context.Context, input StrmGe
 		return &StrmGenerationResult{SkipReason: reason}, nil
 	}
 	isWebhookFile := task.Source == models.StrmGenerationSourceWebhook && task.TaskType == models.StrmGenerationTaskTypeFile
+	hasRule := task.DirectoryUploadRuleId != nil && *task.DirectoryUploadRuleId > 0
+	requireExplicitRefresh := isWebhookFile || hasRule
 	var refreshTargets []models.EmbyRefreshTarget
 	var refreshResolutionErr error
-	if (!isWebhookFile || task.RefreshEmby) && file.IsVideo {
+	if (!requireExplicitRefresh || task.RefreshEmby) && file.IsVideo {
 		// 在目标锁及文件副作用之前冻结身份；无变化时不提交刷新。
 		refreshFile := file.GetSyncFile(syncer, syncer.Account.BaseUrl)
 		if existing, err := findExistingGeneratedSyncFile(ctx, task.SyncPathId, file.GetFileId(), file.PickCode); err != nil {
@@ -253,7 +277,9 @@ func (service *StrmGenerationService) generate(ctx context.Context, input StrmGe
 		}
 	}
 	result := &StrmGenerationResult{SyncFile: syncFile, Changed: changed, NewMeta: newMeta}
-	shouldSubmitRefresh := (!isWebhookFile && changed) || (isWebhookFile && task.RefreshEmby && (changed || newMeta > 0))
+	shouldSubmitRefresh := (!requireExplicitRefresh && changed) ||
+		(hasRule && !isWebhookFile && task.RefreshEmby && changed) ||
+		(isWebhookFile && task.RefreshEmby && (changed || newMeta > 0))
 	if shouldSubmitRefresh {
 		result.RefreshTargets = refreshTargets
 		if !isWebhookFile || task.ParentTaskId == 0 {
@@ -261,6 +287,7 @@ func (service *StrmGenerationService) generate(ctx context.Context, input StrmGe
 			if err != nil {
 				result.RefreshTargets = remaining
 				if task.ID > 0 {
+					applyStrmGenerationResultToTask(task, result, true)
 					// 文件已写入，调用取消也必须留下可恢复的刷新目标。
 					if saveErr := task.MarkRefreshFinalizing(context.WithoutCancel(ctx), result.RefreshTargets, err.Error()); saveErr != nil {
 						return result, errors.Join(err, saveErr)
@@ -268,6 +295,7 @@ func (service *StrmGenerationService) generate(ctx context.Context, input StrmGe
 				}
 				return result, fmt.Errorf("提交媒体库刷新任务失败：%w", err)
 			}
+			result.RefreshSubmitted = true
 		}
 	}
 	return result, nil
@@ -401,17 +429,7 @@ func (service *StrmGenerationService) downloadMatchedMetadata(ctx context.Contex
 }
 
 func matchedMetadataNames(videoName string, metaExt []string) map[string]bool {
-	base := strings.TrimSuffix(videoName, filepath.Ext(videoName))
-	names := make(map[string]bool, len(metaExt)*2)
-	for _, ext := range metaExt {
-		ext = strings.TrimSpace(ext)
-		if ext == "" {
-			continue
-		}
-		names[base+ext] = true
-		names[base+"-thumb"+ext] = true
-	}
-	return names
+	return MatchedMetadataNames(videoName, metaExt)
 }
 
 func copyDirectoryUploadMetadata(syncer *SyncStrm, task *models.StrmGenerationTask, file *SyncFileCache) error {
@@ -556,17 +574,29 @@ func (service *StrmGenerationService) buildFileCache(ctx context.Context, syncer
 		}
 	}
 	if fileNeedsRemoteDetail(file) {
-		locator, err := remoteDetailLocator(file)
-		if err != nil {
-			return nil, err
-		}
-		if locator != "" {
-			detail, err := service.detailByFileID(ctx, syncer, locator)
+		if file.SourceType == models.SourceType115 && strings.TrimSpace(file.FileId) == "" && file.Path != "" && file.FileName != "" {
+			fullRemote := JoinRemotePath(models.SourceType115, file.Path, file.FileName)
+			detail, err := service.detailByPath(ctx, syncer, fullRemote)
 			if err != nil {
 				return nil, fmt.Errorf("补齐远端文件详情失败：%w", err)
 			}
 			mergeFileCache(file, detail)
+		} else {
+			locator, err := remoteDetailLocator(file)
+			if err != nil {
+				return nil, err
+			}
+			if locator != "" {
+				detail, err := service.detailByFileID(ctx, syncer, locator)
+				if err != nil {
+					return nil, fmt.Errorf("补齐远端文件详情失败：%w", err)
+				}
+				mergeFileCache(file, detail)
+			}
 		}
+	}
+	if file.FileType == v115open.TypeDir {
+		return nil, fmt.Errorf("远端目标 %s 是目录而非文件", file.GetFullRemotePath())
 	}
 	if file.Path == "" {
 		file.Path = syncPath.RemotePath
@@ -582,6 +612,22 @@ func (service *StrmGenerationService) buildFileCache(ctx context.Context, syncer
 	if file.SourceType == models.SourceTypeBaiduPan && file.Path != "" {
 		// 和百度普通扫描保持一致：SyncFile.file_id 存完整路径，remote_object_id 存 fs_id。
 		file.FileId = pathpkg.Join(file.Path, file.FileName)
+	}
+	if file.SourceType == models.SourceTypeLocal && file.Path != "" {
+		if file.ParentId == "" {
+			file.ParentId = file.Path
+		}
+		if file.FileId == "" {
+			file.FileId = JoinRemotePath(models.SourceTypeLocal, file.Path, file.FileName)
+		}
+	}
+	if file.SourceType == models.SourceTypeOpenList && file.Path != "" {
+		if file.ParentId == "" {
+			file.ParentId = file.Path
+		}
+		if file.FileId == "" {
+			file.FileId = JoinRemotePath(models.SourceTypeOpenList, file.Path, file.FileName)
+		}
 	}
 	if file.SourceType == models.SourceType115 && len(file.Paths) == 0 {
 		file.local115Parent = syncer.local115ParentForRemote(file.Path)
@@ -667,16 +713,14 @@ func (service *StrmGenerationService) expandDirectoryScan(ctx context.Context, t
 		return 0, err
 	}
 	task.TotalItems = totalItems
-	task.AcceptedItems = 0
-	task.FailedItems = 0
 	return totalItems, nil
 }
 
 func resolveDirectoryScanRoot(ctx context.Context, syncer *SyncStrm, syncPath *models.SyncPath, task *models.StrmGenerationTask) (string, string, error) {
 	directoryID := strings.TrimSpace(task.DirectoryId)
-	directoryPath := normalizeStrmRemotePath(task.DirectoryPath)
+	directoryPath := NormalizeRemotePathForSource(syncPath.SourceType, task.DirectoryPath)
 	if directoryPath == "" && directoryID != "" && directoryID == syncPath.BaseCid {
-		directoryPath = normalizeStrmRemotePath(syncPath.RemotePath)
+		directoryPath = NormalizeRemotePathForSource(syncPath.SourceType, syncPath.RemotePath)
 	}
 	if directoryPath == "" && directoryID != "" {
 		detail, err := syncer.SyncDriver.DetailByFileId(ctx, directoryID)
@@ -698,7 +742,7 @@ func resolveDirectoryScanRoot(ctx context.Context, syncer *SyncStrm, syncPath *m
 		if detail.FileId != "" {
 			directoryID = detail.FileId
 		}
-		directoryPath = normalizeStrmRemotePath(detail.GetFullRemotePath())
+		directoryPath = NormalizeRemotePathForSource(syncPath.SourceType, detail.GetFullRemotePath())
 		if detail.SourceType == models.SourceType115 && len(detail.Paths) > 0 {
 			encoded, _ := json.Marshal(detail115RootParts(detail))
 			task.RemotePathsStr = string(encoded)
@@ -707,8 +751,8 @@ func resolveDirectoryScanRoot(ctx context.Context, syncer *SyncStrm, syncPath *m
 	if directoryPath == "" {
 		return "", "", errors.New("目录扫描任务缺少远端目录路径")
 	}
-	if !strmRemotePathWithin(directoryPath, syncPath.RemotePath) {
-		return "", "", fmt.Errorf("远端目录 %s 不在同步远端目录 %s 下", directoryPath, normalizeStrmRemotePath(syncPath.RemotePath))
+	if !RemotePathWithinForSource(syncPath.SourceType, directoryPath, syncPath.RemotePath) {
+		return "", "", fmt.Errorf("远端目录 %s 不在同步远端目录 %s 下", directoryPath, NormalizeRemotePathForSource(syncPath.SourceType, syncPath.RemotePath))
 	}
 	if directoryID == "" {
 		var err error
@@ -797,10 +841,16 @@ func (service *StrmGenerationService) expandDirectoryScanChildren(ctx context.Co
 		}
 	}
 	for _, dir := range directories {
+		if err := ctx.Err(); err != nil {
+			return totalItems, err
+		}
+		if err := ensureDirectoryScanParentNotCancelled(ctx, task.ID); err != nil {
+			return totalItems, err
+		}
 		if hasMappedDirectories && directoryOwners[strmTargetKey(dir.LocalFilePath)] == nil {
 			continue
 		}
-		childPath := normalizeStrmRemotePath(dir.GetFullRemotePath())
+		childPath := NormalizeRemotePathForSource(syncPath.SourceType, dir.GetFullRemotePath())
 		childID := dir.GetFileId()
 		if childID == "" {
 			return totalItems, fmt.Errorf("远端子目录缺少目录 ID：%s", childPath)
@@ -831,6 +881,9 @@ func (service *StrmGenerationService) expandDirectoryScanChildren(ctx context.Co
 		}
 	}
 	for _, file := range videoFiles {
+		if err := ctx.Err(); err != nil {
+			return totalItems, err
+		}
 		if file.SourceType == models.SourceType115 {
 			targetPath := strmTargetKey(file.LocalFilePath)
 			if syncer.generationSkipReason(file) == "" && owners[targetPath] != file {
@@ -838,15 +891,56 @@ func (service *StrmGenerationService) expandDirectoryScanChildren(ctx context.Co
 			}
 		}
 		childTask := buildDirectoryScanChildTask(task, syncPath, file)
-		if _, err := models.EnqueueStrmGenerationTaskWithLegacyHashes(
-			childTask,
-			legacyDirectoryScanChildRequestHash(task, syncPath, file),
-		); err != nil {
+		legacyHash := legacyDirectoryScanChildRequestHash(task, syncPath, file)
+		if err := enqueueDirectoryScanChildIfParentActive(ctx, task.ID, childTask, legacyHash); err != nil {
+			if errors.Is(err, models.ErrStrmGenerationTaskCancelled) {
+				return totalItems, err
+			}
 			return totalItems, fmt.Errorf("创建目录扫描子任务失败：%w", err)
 		}
 		totalItems++
 	}
 	return totalItems, nameConflicts
+}
+
+func enqueueDirectoryScanChildIfParentActive(ctx context.Context, parentID uint, childTask *models.StrmGenerationTask, legacyHash string) error {
+	return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := ensureDirectoryScanParentNotCancelledWithDB(tx, parentID); err != nil {
+			return err
+		}
+		_, err := models.EnqueueStrmGenerationTaskWithDBAndLegacyHashes(tx, childTask, legacyHash)
+		return err
+	})
+}
+
+func ensureDirectoryScanParentNotCancelled(ctx context.Context, parentID uint) error {
+	return ensureDirectoryScanParentNotCancelledWithDB(db.Db.WithContext(ctx), parentID)
+}
+
+func ensureDirectoryScanParentNotCancelledWithDB(tx *gorm.DB, parentID uint) error {
+	if parentID == 0 {
+		return nil
+	}
+	var row struct {
+		Status models.StrmGenerationStatus
+	}
+	q := tx.Model(&models.StrmGenerationTask{}).
+		Select("status").
+		Where("id = ?", parentID)
+	if tx.Dialector != nil && tx.Dialector.Name() == "postgres" {
+		q = q.Clauses(clause.Locking{Strength: "SHARE"})
+	}
+	err := q.First(&row).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	if row.Status == models.StrmGenerationStatusCancelled {
+		return models.ErrStrmGenerationTaskCancelled
+	}
+	return nil
 }
 
 func buildDirectoryScanChildTask(parent *models.StrmGenerationTask, syncPath *models.SyncPath, file *SyncFileCache) *models.StrmGenerationTask {
@@ -909,34 +1003,21 @@ func legacyDirectoryScanChildRequestHash(parent *models.StrmGenerationTask, sync
 }
 
 func normalizeStrmRemotePath(value string) string {
-	// 首尾空格可能属于真实目录名，不能在范围校验或目录身份比较时移除。
-	value = strings.ReplaceAll(value, "\\", "/")
-	if value == "" {
-		return ""
-	}
-	if !strings.HasPrefix(value, "/") {
-		value = "/" + value
-	}
-	return pathpkg.Clean(value)
+	return NormalizeRemotePath(value)
 }
 
 func strmRemotePathWithin(remotePath string, basePath string) bool {
-	remotePath = normalizeStrmRemotePath(remotePath)
-	basePath = normalizeStrmRemotePath(basePath)
-	if remotePath == "" || basePath == "" {
-		return false
-	}
-	if basePath == "/" {
-		return strings.HasPrefix(remotePath, "/")
-	}
-	return remotePath == basePath || strings.HasPrefix(remotePath, basePath+"/")
+	return RemotePathWithin(remotePath, basePath)
 }
 
 func fileNeedsRemoteDetail(file *SyncFileCache) bool {
 	if file == nil {
 		return false
 	}
-	if file.FileName == "" || file.Path == "" || file.ParentId == "" || file.PickCode == "" {
+	if file.FileName == "" || file.Path == "" || file.ParentId == "" {
+		return true
+	}
+	if file.SourceType != models.SourceTypeLocal && file.PickCode == "" {
 		return true
 	}
 	if file.MTime <= 0 || file.FileSize <= 0 {
@@ -946,21 +1027,30 @@ func fileNeedsRemoteDetail(file *SyncFileCache) bool {
 }
 
 // remoteDetailLocator 返回驱动查询详情时所需的定位值。
-// 百度网盘和 OpenList 的当前详情实现按完整路径查询；115 保持按文件 ID 查询。
+// 百度网盘、OpenList 与本地来源按完整路径查询；115 保持按文件 ID 查询。
 func remoteDetailLocator(file *SyncFileCache) (string, error) {
 	if file == nil {
 		return "", errors.New("STRM 生成任务缺少远端文件信息")
+	}
+	if file.SourceType == models.SourceTypeLocal {
+		if file.FileId != "" {
+			return file.FileId, nil
+		}
+		if file.Path != "" && file.FileName != "" {
+			return JoinRemotePath(models.SourceTypeLocal, file.Path, file.FileName), nil
+		}
+		return "", errors.New("本地来源的 STRM 生成任务缺少完整路径")
 	}
 	if !usesPathRemoteDetailLocator(file.SourceType) {
 		return strings.TrimSpace(file.FileId), nil
 	}
 
-	parentPath := strings.TrimSpace(file.Path)
-	fileName := strings.TrimSpace(file.FileName)
+	parentPath := file.Path
+	fileName := file.FileName
 	if parentPath == "" || fileName == "" {
 		return "", errors.New("路径型来源的 STRM 生成任务缺少远端完整路径")
 	}
-	return pathpkg.Join(parentPath, fileName), nil
+	return JoinRemotePath(file.SourceType, parentPath, fileName), nil
 }
 
 func usesPathRemoteDetailLocator(sourceType models.SourceType) bool {
@@ -1038,7 +1128,7 @@ func validateGeneratedFileScope(syncer *SyncStrm, syncPath *models.SyncPath, fil
 			remote = "/"
 		}
 	}
-	if !strmRemotePathWithin(remote, basePath) {
+	if !RemotePathWithinForSource(syncPath.SourceType, remote, basePath) {
 		return fmt.Errorf("远端文件 %s 不在同步远端目录 %s 下", file.GetFullRemotePath(), basePath)
 	}
 	if syncPath.ScopeLocalRoot != "" {
@@ -1135,35 +1225,14 @@ func cleanupOldGeneratedStrm(targetRoot string, oldLocalPath string, newLocalPat
 }
 
 func ensureGeneratedStrmPathWithinRoot(rootPath string, targetPath string) error {
-	if rootPath == "" || targetPath == "" {
-		return errors.New("STRM 目标根路径或文件路径为空")
-	}
-	rootPath, err := syncscope.ResolveLocalPath(rootPath)
-	if err != nil {
-		return fmt.Errorf("无法确定 STRM 根目录：%w", err)
-	}
-	return ensureGeneratedStrmPathWithinResolvedRoot(rootPath, targetPath)
+	return EnsureLocalPathWithinRoot(rootPath, targetPath)
 }
 
 func ensureGeneratedStrmPathWithinResolvedRoot(rootPath, targetPath string) error {
-	if rootPath == "" || targetPath == "" {
-		return errors.New("STRM 目标根路径或文件路径为空")
-	}
-	targetPath, err := syncscope.ResolveLocalPath(targetPath)
-	if err != nil {
-		return fmt.Errorf("无法确定 STRM 文件路径：%w", err)
-	}
-	rel, err := filepath.Rel(rootPath, targetPath)
-	if err != nil {
-		return fmt.Errorf("检查 STRM 文件路径失败：%w", err)
-	}
-	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return fmt.Errorf("文件路径超出 STRM 目录：%s", targetPath)
-	}
-	return nil
+	return EnsureLocalPathWithinResolvedRoot(rootPath, targetPath)
 }
 
-// InitStrmGenerationWorker 初始化 STRM 生成队列 worker。
+// InitStrmGenerationWorker 初始化事件驱动的多 worker STRM 生成管道。
 func InitStrmGenerationWorker() {
 	if err := models.ResetRunningStrmGenerationTasks(); err != nil {
 		helpers.AppLogger.Errorf("恢复 STRM 生成任务失败：%v", err)
@@ -1171,40 +1240,63 @@ func InitStrmGenerationWorker() {
 	startStrmGenerationWorker(context.Background(), NewStrmGenerationService())
 }
 
+// NotifyStrmGenerationQueue 立即唤醒事件驱动的 STRM 生成管道（非阻塞）。
+func NotifyStrmGenerationQueue() {
+	strmGenerationWorkerState.mu.RLock()
+	p := strmGenerationWorkerState.pipeline
+	notifyCh := strmGenerationWorkerState.notifyCh
+	strmGenerationWorkerState.mu.RUnlock()
+	if p != nil {
+		p.Notify()
+	}
+	if notifyCh != nil {
+		select {
+		case notifyCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func startStrmGenerationWorker(ctx context.Context, service *StrmGenerationService) {
-	workerCtx, cancel := context.WithCancel(ctx)
 	strmGenerationWorkerState.mu.Lock()
 	if strmGenerationWorkerState.running {
 		strmGenerationWorkerState.mu.Unlock()
-		cancel()
 		return
 	}
-	strmGenerationWorkerState.cancel = cancel
+	pipeline := NewStrmGenerationPipeline(StrmGenerationPipelineOptions{
+		Service:          service,
+		WorkerCount:      DefaultStrmGenerationWorkers,
+		FallbackInterval: strmGenerationWorkerInterval,
+		BatchLimit:       strmGenerationWorkerBatch,
+	})
+	notifyCh := make(chan struct{}, 1)
+	strmGenerationWorkerState.pipeline = pipeline
+	strmGenerationWorkerState.notifyCh = notifyCh
 	strmGenerationWorkerState.running = true
 	strmGenerationWorkerState.stopping = false
-	strmGenerationWorkerState.wg.Add(1)
 	strmGenerationWorkerState.mu.Unlock()
 
-	go func() {
-		defer strmGenerationWorkerState.wg.Done()
-		defer func() {
-			strmGenerationWorkerState.mu.Lock()
-			strmGenerationWorkerState.cancel = nil
-			strmGenerationWorkerState.running = false
-			strmGenerationWorkerState.mu.Unlock()
-		}()
-		runStrmGenerationWorker(workerCtx, service)
-	}()
+	models.SetStrmGenerationEnqueueHook(NotifyStrmGenerationQueue)
+	pipeline.Start(ctx)
 }
 
-// StopStrmGenerationWorker 停止 STRM 生成队列 worker 并等待退出。
+// StopStrmGenerationWorker 停止 STRM 生成管道并等待全部 worker 排空退出。
 func StopStrmGenerationWorker() {
+	models.SetStrmGenerationEnqueueHook(nil)
 	strmGenerationWorkerState.mu.Lock()
 	strmGenerationWorkerState.stopping = true
+	pipeline := strmGenerationWorkerState.pipeline
 	cancel := strmGenerationWorkerState.cancel
+	strmGenerationWorkerState.pipeline = nil
+	strmGenerationWorkerState.notifyCh = nil
+	strmGenerationWorkerState.running = false
+	strmGenerationWorkerState.cancel = nil
 	strmGenerationWorkerState.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if pipeline != nil {
+		pipeline.Stop()
 	}
 	strmGenerationWorkerState.wg.Wait()
 }
@@ -1228,6 +1320,19 @@ func acquireStrmGenerationRefreshSubmission(ctx context.Context) (func(), error)
 }
 
 func runStrmGenerationWorker(ctx context.Context, service *StrmGenerationService) {
+	wakeCh := make(chan struct{}, 1)
+	strmGenerationWorkerState.mu.Lock()
+	previousNotify := strmGenerationWorkerState.notifyCh
+	strmGenerationWorkerState.notifyCh = wakeCh
+	strmGenerationWorkerState.mu.Unlock()
+	defer func() {
+		strmGenerationWorkerState.mu.Lock()
+		if strmGenerationWorkerState.notifyCh == wakeCh {
+			strmGenerationWorkerState.notifyCh = previousNotify
+		}
+		strmGenerationWorkerState.mu.Unlock()
+	}()
+
 	ticker := time.NewTicker(strmGenerationWorkerInterval)
 	defer ticker.Stop()
 	for {
@@ -1245,6 +1350,7 @@ func runStrmGenerationWorker(ctx context.Context, service *StrmGenerationService
 		select {
 		case <-ctx.Done():
 			return
+		case <-wakeCh:
 		case <-ticker.C:
 		}
 	}
@@ -1340,6 +1446,9 @@ func ProcessPendingStrmGenerationTasks(ctx context.Context, service *StrmGenerat
 			if errors.Is(err, context.Canceled) {
 				return processed, err
 			}
+			if errors.Is(err, models.ErrStrmGenerationTaskCancelled) {
+				continue
+			}
 			if task.ParentTaskId > 0 {
 				parent, progressErr := models.MarkStrmGenerationChildFailed(task.ID, task.ParentTaskId, err.Error())
 				if progressErr != nil {
@@ -1348,7 +1457,7 @@ func ProcessPendingStrmGenerationTasks(ctx context.Context, service *StrmGenerat
 				if submitErr := submitStrmGenerationParentRefreshIfReady(ctx, service, parent); submitErr != nil {
 					return processed, submitErr
 				}
-			} else if markErr := task.MarkFailed(err.Error()); markErr != nil {
+			} else if markErr := task.MarkFailed(err.Error()); markErr != nil && !errors.Is(markErr, models.ErrStrmGenerationTaskCancelled) {
 				return processed, markErr
 			}
 			continue
@@ -1364,7 +1473,15 @@ func ProcessPendingStrmGenerationTasks(ctx context.Context, service *StrmGenerat
 		}
 		if task.TaskType == models.StrmGenerationTaskTypeDirectoryScan {
 			if err := task.MarkDirectoryScanExpanded(task.TotalItems); err != nil {
+				if errors.Is(err, models.ErrStrmGenerationTaskCancelled) {
+					continue
+				}
 				return processed, err
+			}
+			if task.IsReadyToSubmitRefresh() {
+				if submitErr := submitReadyParentRefreshOrFinalize(ctx, service, task, NotifyStrmGenerationQueue); submitErr != nil {
+					return processed, submitErr
+				}
 			}
 			continue
 		}
@@ -1373,6 +1490,8 @@ func ProcessPendingStrmGenerationTasks(ctx context.Context, service *StrmGenerat
 			if progressErr != nil {
 				return processed, progressErr
 			}
+		} else {
+			applyStrmGenerationResultToTask(task, result, true)
 		}
 		if stop, err := finish(task); stop {
 			return processed, err
@@ -1403,13 +1522,68 @@ func markStrmGenerationChildFinalizing(task *models.StrmGenerationTask, result *
 	if task == nil || task.ParentTaskId == 0 {
 		return nil, nil
 	}
-	parent, err := models.MarkStrmGenerationChildFinalizing(task.ID, task.ParentTaskId, strmGenerationParentProgress(result, false))
+	progress := strmGenerationParentProgress(result, false)
+	parent, err := models.MarkStrmGenerationChildFinalizing(task.ID, task.ParentTaskId, progress)
 	if err != nil {
 		return nil, err
 	}
 	task.Status = models.StrmGenerationStatusFinalizing
+	task.TotalItems = 1
+	task.AcceptedItems = progress.Accepted
+	task.ChangedItems = progress.Changed
+	task.NewMetaItems = progress.NewMeta
 	task.LastError = ""
 	return parent, nil
+}
+
+func applyStrmGenerationResultToTask(task *models.StrmGenerationTask, result *StrmGenerationResult, completed bool) {
+	if task == nil || result == nil {
+		return
+	}
+	if task.TotalItems < 1 {
+		task.TotalItems = 1
+	}
+	if completed {
+		task.AcceptedItems = 1
+	}
+	task.ChangedItems = boolToInt(result.Changed)
+	task.NewMetaItems = result.NewMeta
+	if result.RefreshSubmitted {
+		task.RefreshSubmitted = true
+	}
+}
+
+func triggerParentRefreshAfterChildCancel(ctx context.Context, service *StrmGenerationService, parentTaskID uint, notify func()) {
+	if parentTaskID == 0 {
+		return
+	}
+	parent, err := models.GetStrmGenerationTaskByID(parentTaskID)
+	if err != nil || parent == nil || !parent.IsReadyToSubmitRefresh() {
+		return
+	}
+	_ = submitReadyParentRefreshOrFinalize(ctx, service, parent, notify)
+}
+
+func submitReadyParentRefreshOrFinalize(ctx context.Context, service *StrmGenerationService, parent *models.StrmGenerationTask, notify func()) error {
+	if parent == nil || parent.ID == 0 || !parent.IsReadyToSubmitRefresh() {
+		return nil
+	}
+	if service == nil {
+		service = NewStrmGenerationService()
+	}
+	err := submitStrmGenerationParentRefreshIfReady(ctx, service, parent)
+	if err == nil {
+		return nil
+	}
+	helpers.AppLogger.Warnf("父任务收敛后提交媒体库刷新失败，转入收尾重试：parent_task_id=%d err=%v", parent.ID, err)
+	if saveErr := parent.MarkParentRefreshFinalizing(context.WithoutCancel(ctx), err.Error()); saveErr != nil {
+		helpers.AppLogger.Warnf("保存父任务刷新收尾重试状态失败：parent_task_id=%d err=%v", parent.ID, saveErr)
+		return errors.Join(err, saveErr)
+	}
+	if notify != nil {
+		notify()
+	}
+	return err
 }
 
 func strmGenerationParentProgress(result *StrmGenerationResult, failed bool) models.StrmGenerationParentProgress {
@@ -1430,9 +1604,9 @@ func completeStrmGenerationTaskAfterSideEffects(ctx context.Context, service *St
 	// 按进入收尾时的状态处理错误；MarkCompleted 保存失败前也会先修改内存状态。
 	finalizing := task.Status == models.StrmGenerationStatusFinalizing
 	runningFile := task.Status == models.StrmGenerationStatusRunning && task.ParentTaskId == 0 &&
-		(task.TaskType == models.StrmGenerationTaskTypeFile || task.TaskType == "")
+		(task.TaskType == models.StrmGenerationTaskTypeFile || task.TaskType == models.StrmGenerationTaskTypeFileDelete || task.TaskType == "")
 	defer func() {
-		if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, models.ErrStrmGenerationTaskCancelled) {
 			return
 		}
 		if _, missing := errors.AsType[*generationSyncPathMissingError](err); missing {
@@ -1444,16 +1618,30 @@ func completeStrmGenerationTaskAfterSideEffects(ctx context.Context, service *St
 		} else if runningFile {
 			saveErr = task.MarkRunningFinalizationFailed(ctx, err.Error())
 		}
-		if saveErr != nil {
+		if saveErr != nil && !errors.Is(saveErr, models.ErrStrmGenerationTaskCancelled) {
 			err = errors.Join(err, saveErr)
 		}
 	}()
 	// 生成释放范围后目录可能被删除。收尾再次持有范围，直到刷新、完成状态与源清理结束。
-	_, release, scopeErr := models.AcquireSyncFileScope(ctx, task.SyncPathId, task.FileId, task.PickCode)
-	if scopeErr != nil {
-		return generationScopeError(ctx, task.SyncPathId, scopeErr)
+	if task.SyncPathId > 0 {
+		_, release, scopeErr := models.AcquireSyncFileScope(ctx, task.SyncPathId, task.FileId, task.PickCode)
+		if scopeErr != nil {
+			return generationScopeError(ctx, task.SyncPathId, scopeErr)
+		}
+		defer release()
+	} else {
+		scopes, scopeErr := unboundGenerationTaskScopes(ctx, task)
+		if scopeErr != nil {
+			return scopeErr
+		}
+		if len(scopes) > 0 {
+			release, scopeErr := syncscope.Acquire(ctx, scopes...)
+			if scopeErr != nil {
+				return scopeErr
+			}
+			defer release()
+		}
 	}
-	defer release()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1478,6 +1666,9 @@ func completeStrmGenerationTaskAfterSideEffects(ctx context.Context, service *St
 		return err
 	}
 	if err := task.MarkCompleted(); err != nil {
+		if errors.Is(err, models.ErrStrmGenerationTaskCancelled) {
+			return nil
+		}
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -1502,10 +1693,19 @@ func cleanupDirectoryUploadSourcesAfterStrmSuccess(task *models.StrmGenerationTa
 }
 
 func submitStrmGenerationParentRefreshIfReady(ctx context.Context, service *StrmGenerationService, parent *models.StrmGenerationTask) error {
-	if parent == nil || !parent.IsReadyToSubmitRefresh() {
+	if parent == nil || parent.ID == 0 || !parent.IsReadyToSubmitRefresh() {
 		return nil
 	}
-	return service.submitPendingRefresh(ctx, parent)
+	unlock := strmGenerationParentRefreshLocks.Lock(fmt.Sprintf("parent:%d", parent.ID))
+	defer unlock()
+	fresh, err := models.GetStrmGenerationTaskByID(parent.ID)
+	if err != nil {
+		return err
+	}
+	if fresh == nil || !fresh.IsReadyToSubmitRefresh() {
+		return nil
+	}
+	return service.submitPendingRefresh(ctx, fresh)
 }
 
 func (service *StrmGenerationService) submitPendingRefresh(ctx context.Context, task *models.StrmGenerationTask) error {

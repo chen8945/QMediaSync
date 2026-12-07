@@ -70,7 +70,6 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 	r.POST("/emby/webhook", controllers.Webhook)                           // 接收 Emby 事件回调
 	r.POST("/jellyfin/webhook", controllers.JellyfinWebhook)               // 接收 Jellyfin 官方插件事件
 	r.POST("/api/login", controllers.LoginAction)                          // 用户登录
-	r.POST("/api/strm/webhook", controllers.StrmWebhook)                   // 接收外部 STRM 生成任务
 	r.GET("/api/setup/status", controllers.SetupStatusAction)              // 查询首个管理员初始化状态
 	r.POST("/api/setup/admin", controllers.CreateInitialAdminAction)       // 创建首个管理员
 	r.GET("/api/session", controllers.SessionAction)                       // 获取当前登录会话
@@ -88,7 +87,13 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 	api.Use(controllers.JWTAuthMiddleware())
 	// 高危账号、安全配置、运维、更新与备份路由仅允许浏览器登录会话访问（拒绝 API Key）
 	sessionAPI := api.Group("", controllers.RequireSessionAuthMiddleware())
-	api.GET("/strm/tasks", controllers.ListStrmResults) // 获取 STRM 后处理结果列表，默认只列顶层任务
+	// 新版 STRM Webhook 与任务管理（同时允许浏览器会话与 API Key）
+	api.POST("/strm/webhook/files", controllers.StrmWebhookFile)
+	api.POST("/strm/webhook/files/batch", controllers.StrmWebhookFileBatch)
+	api.POST("/strm/webhook/directories", controllers.StrmWebhookDirectory)
+	api.GET("/strm/tasks", controllers.ListStrmTasks)
+	api.GET("/strm/tasks/:id", controllers.GetStrmTaskDetail)
+	api.POST("/strm/tasks/:id/cancel", controllers.CancelStrmTask)
 	{
 		api.GET("/scrape/tmp-image", controllers.ScrapeTmpImage)           // 获取临时图片
 		api.GET("/scrape/records/export", controllers.ExportScrapeRecords) // 导出刮削记录
@@ -231,7 +236,8 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.GET("/sync/path-list", controllers.GetSyncPathList)                 // 获取同步路径列表
 		api.POST("/sync/paths", controllers.CreateSyncPathAggregate)            // 原子创建同步路径
 		api.PUT("/sync/paths/:id", controllers.UpdateSyncPathAggregate)         // 原子更新同步路径
-		api.POST("/sync/path-delete", controllers.DeleteSyncPath)               // 删除同步路径
+		api.DELETE("/sync/path/:id", controllers.DeleteSyncPathByID)            // 删除同步路径（支持 directory_upload_action=detach|delete）
+		api.POST("/sync/path-delete", controllers.DeleteSyncPath)               // 删除同步路径（旧版兼容）
 		api.POST("/sync/path/stop", controllers.StopSyncByPath)                 // 停止同步路径的同步任务
 		api.POST("/sync/path/start", controllers.StartSyncByPath)               // 启动同步路径的同步任务
 		api.POST("/sync/path/full-start", controllers.FullStart115Sync)         // 启动 115 的全量同步任务
@@ -242,6 +248,17 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.POST("/sync/path/scrape-paths", controllers.SaveRelScrapePath)      // 更新同步路径关联的刮削路径
 		api.POST("/sync/manual", controllers.ManualSync)                        // 手动同步
 
+		// 独立目录监控规则管理接口
+		api.GET("/directory-uploads", controllers.ListDirectoryUploads)
+		api.GET("/directory-uploads/:id", controllers.GetDirectoryUpload)
+		api.POST("/directory-uploads", controllers.CreateDirectoryUpload)
+		api.PUT("/directory-uploads/:id", controllers.UpdateDirectoryUpload)
+		api.DELETE("/directory-uploads/:id", controllers.DeleteDirectoryUpload)
+		api.POST("/directory-uploads/:id/bind", controllers.BindDirectoryUpload)
+		api.POST("/directory-uploads/:id/unbind", controllers.UnbindDirectoryUpload)
+		api.POST("/directory-uploads/:id/scan", controllers.ScanDirectoryUploadRule)
+
+		// 旧版目录监控查询与扫描兼容路由（待前端 Stage 3D 切换后清理）
 		api.GET("/directory-upload/rules", controllers.ListDirectoryUploadRules)                                  // 获取目录监控上传规则
 		api.POST("/directory-upload/sync-paths/:sync_path_id/scan", controllers.ScanDirectoryUploadSyncPathRules) // 手动触发目录监控补偿扫描
 		api.GET("/directory-upload/runtime-status", controllers.GetDirectoryUploadRuntimeStatuses)                // 获取目录监控运行状态

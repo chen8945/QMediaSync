@@ -102,10 +102,12 @@ func (app *App) emby302OptionsWith(stored *models.MediaServerConfig) (emby302.Op
 		CertificateFile: certFile, KeyFile: keyFile,
 		ClientOptions: emby302https.ClientOptions{InsecureSkipVerify: proxyOpts.InsecureSkipVerify},
 		Guard:         newEmby302Guard, RuntimeAcquire: backup.AcquireRuntimeRequest,
+		DirectLink:            playback.DefaultDirectLinkService,
+		TrustedInternalOrigin: app.trustedInternalOrigin,
 		Preload: embypreload.PreloadOptions{
 			Instance: "emby302", TrustedOrigin: app.isTrustedPreloadOrigin,
 			Resolve: app.newEmbyPlaybackPreload, Coordinator: playback.DefaultPreloader,
-			Account: app.playbackPreloadAccount,
+			Account: app.playbackPreloadAccount, DirectLink: playback.DefaultDirectLinkService,
 		},
 	}
 	if !config.C.Ssl.Enable || !config.C.Ssl.SinglePort {

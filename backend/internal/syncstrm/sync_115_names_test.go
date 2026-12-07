@@ -341,7 +341,7 @@ func Test115SpecialNamesAcrossScanLedgerAndGeneration(t *testing.T) {
 			{FileId: "normal", Pid: "parent", FileName: "normal.mkv", FileCategory: v115open.TypeFile, PickCode: "normal-pick"},
 		}}}, nil
 	}
-	s.SyncDriver = &fileRepair115Driver{driverImpl: s.SyncDriver, detail: func(_ context.Context, id string) (*SyncFileCache, error) {
+	s.SyncDriver = &fileRepair115Driver{StorageDriver: s.SyncDriver, detail: func(_ context.Context, id string) (*SyncFileCache, error) {
 		detailCalls++
 		return &SyncFileCache{FileId: id, FileName: parts[1].Name, FileType: v115open.TypeDir, Paths: parts[:1]}, nil
 	}}

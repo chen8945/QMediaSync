@@ -1267,6 +1267,75 @@ func TestPreloadTwoWorkersCancelAndTakeover(t *testing.T) {
 	}
 }
 
+func TestPreloadCancelAccountDoesNotCancelExternalHTTPOrUnrelatedUnboundJobs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := NewMediaPreloadEngine(MediaPreloadEngineConfig{Workers: 4})
+		p.Start(context.Background())
+		p.Apply(true, 1)
+		defer p.Stop()
+
+		type jobSpec struct {
+			key      string
+			account  PreloadAccount
+			wantKeep bool
+		}
+		specs := []jobSpec{
+			{key: "http-external", account: PreloadAccount{Provider: "http", AccountID: 0, UserID: "external.example:443"}, wantKeep: true},
+			{key: "baidu-unbound", account: PreloadAccount{Provider: "baidupan", AccountID: 0, UserID: "bd-u1"}, wantKeep: true},
+			{key: "115-unbound", account: PreloadAccount{Provider: "115", AccountID: 0, UserID: "u115-unbound"}, wantKeep: false},
+			{key: "115-bound", account: PreloadAccount{Provider: "115", AccountID: 7, UserID: "u115-bound"}, wantKeep: false},
+		}
+
+		entered := make(chan string, len(specs))
+		release := make(chan struct{})
+		tasks := make(map[string]*PreloadTask, len(specs))
+		var mu sync.Mutex
+
+		for _, spec := range specs {
+			spec := spec
+			c := preloadCandidate(spec.key, PreloadNext, func(ctx context.Context, task *PreloadTask) PreloadResult {
+				mu.Lock()
+				tasks[spec.key] = task
+				mu.Unlock()
+				entered <- spec.key
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+				return PreloadResult{Outcome: PreloadSkipped}
+			})
+			c.Scope = "scope-" + spec.key
+			c.Account = spec.account
+			if !p.Submit(c) {
+				t.Fatalf("提交预加载作业 %s 失败", spec.key)
+			}
+		}
+		for range len(specs) {
+			<-entered
+		}
+
+		// 1. 携带 Provider="115", AccountID=7 的账号刷新：仅撤销 115 同账号及 115 未绑定作业，不得波及 http 或 baidupan。
+		p.CancelAccount(PreloadAccount{Provider: "115", AccountID: 7})
+		// 2. 空 Provider 仅按非零 AccountID 精确匹配，同样不得误杀 AccountID==0 的 http 或 baidupan 作业。
+		p.CancelAccount(PreloadAccount{Provider: "", AccountID: 99})
+		synctest.Wait()
+
+		mu.Lock()
+		for _, spec := range specs {
+			task := tasks[spec.key]
+			if task == nil {
+				t.Errorf("作业 %s 未启动", spec.key)
+				continue
+			}
+			if got := task.Valid(); got != spec.wantKeep {
+				t.Errorf("作业 %s Valid()=%v，期望 %v", spec.key, got, spec.wantKeep)
+			}
+		}
+		mu.Unlock()
+		close(release)
+	})
+}
+
 func TestPreloadStopWaitsForBothWorkersAndPreventsLatePublication(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newTestPreloader(t)

@@ -94,7 +94,7 @@ func TestSyncExclusionsAtStartPersistSkippedFiles(t *testing.T) {
 	}
 }
 
-type excludedEntryDriver struct{ driverImpl }
+type excludedEntryDriver struct{ StorageDriver }
 
 func (*excludedEntryDriver) prepareRoot(context.Context, string, string, []v115open.FileDetailPath) (*SyncFileCache, error) {
 	return nil, errors.New("排除项不应查询同步根")

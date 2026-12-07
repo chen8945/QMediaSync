@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"qmediasync/internal/db"
-	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	v115open "qmediasync/internal/v115/openapi"
 
@@ -211,13 +210,5 @@ func (s *SyncStrm) prepare115SyncRoot() error {
 }
 
 func (s *SyncStrm) local115ParentForRemote(remote string) string {
-	if len(s.root115Parts) > 0 {
-		root := strings.TrimPrefix(s.SourcePath, "/")
-		remote = strings.TrimPrefix(remote, "/")
-		if remote == root || strings.HasPrefix(remote, root+"/") {
-			_, local := local115ParentPath(s.root115Parts)
-			return filepath.ToSlash(filepath.Join(local, helpers.Local115Path(strings.TrimPrefix(strings.TrimPrefix(remote, root), "/"))))
-		}
-	}
-	return helpers.Local115Path(remote)
+	return s.pathResolver().Local115ParentForRemote(remote)
 }

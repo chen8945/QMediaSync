@@ -16,3 +16,10 @@ func TestStrmResultsPagination(t *testing.T) {
 		}
 	}
 }
+
+func TestStrmResultsAcceptsWaitingChildrenStatus(t *testing.T) {
+	req := StrmResultsRequest{Status: "waiting_children"}
+	if err := req.Validate(); err != nil {
+		t.Fatalf("status=waiting_children 应通过校验，got=%v", err)
+	}
+}

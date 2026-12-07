@@ -13,10 +13,11 @@ import (
 
 // EmbyLibrary 表示 Emby 中的单个媒体库。
 type EmbyLibrary struct {
-	Name           string `json:"Name"`
-	ID             string `json:"Id"`
-	Type           string `json:"Type,omitempty"`
-	CollectionType string `json:"CollectionType,omitempty"`
+	Name           string   `json:"Name"`
+	ID             string   `json:"Id"`
+	Type           string   `json:"Type,omitempty"`
+	CollectionType string   `json:"CollectionType,omitempty"`
+	Locations      []string `json:"Locations,omitempty"`
 }
 
 // EmbyLibrariesResponse 是 /Library/MediaFolders 端点响应的结构。
@@ -171,6 +172,79 @@ func (c *Client) GetAllMediaLibrariesContext(ctx context.Context) ([]EmbyLibrary
 		}
 	}
 	return libraries, nil
+}
+
+// GetAllMediaLibrariesWithLocationsContext 查询媒体库并尽最大努力从 VirtualFolders 补齐每个媒体库的根路径 Locations。
+// 当 VirtualFolders 不可用或返回非取消错误时，保留 MediaFolders 结果（Locations 为 nil），不阻断主流程。
+func (c *Client) GetAllMediaLibrariesWithLocationsContext(ctx context.Context) ([]EmbyLibrary, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	libraries, err := c.GetAllMediaLibrariesContext(ctx)
+	if err != nil || len(libraries) == 0 {
+		return libraries, err
+	}
+	folders, err := c.GetLibraryVirtualFoldersContext(ctx)
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		return libraries, nil
+	}
+	mergeVirtualFolderLocations(libraries, folders)
+	return libraries, nil
+}
+
+func mergeVirtualFolderLocations(libraries []EmbyLibrary, folders []VirtualFolderDto) {
+	if len(libraries) == 0 || len(folders) == 0 {
+		return
+	}
+	byItemID := make(map[string]VirtualFolderDto, len(folders))
+	byID := make(map[string]VirtualFolderDto, len(folders))
+	byNameCount := make(map[string]int, len(folders))
+	byName := make(map[string]VirtualFolderDto, len(folders))
+	for _, folder := range folders {
+		if id := strings.TrimSpace(folder.ItemId); id != "" {
+			byItemID[id] = folder
+		}
+		if id := strings.TrimSpace(folder.ID); id != "" {
+			byID[id] = folder
+		}
+		if strings.TrimSpace(folder.ItemId) == "" && strings.TrimSpace(folder.ID) == "" {
+			if name := strings.TrimSpace(folder.Name); name != "" {
+				byNameCount[name]++
+				byName[name] = folder
+			}
+		}
+	}
+	libNameCount := make(map[string]int, len(libraries))
+	for _, lib := range libraries {
+		if name := strings.TrimSpace(lib.Name); name != "" {
+			libNameCount[name]++
+		}
+	}
+	for i := range libraries {
+		id := strings.TrimSpace(libraries[i].ID)
+		var folder VirtualFolderDto
+		var ok bool
+		if id != "" {
+			if folder, ok = byItemID[id]; !ok {
+				folder, ok = byID[id]
+			}
+		}
+		if !ok {
+			name := strings.TrimSpace(libraries[i].Name)
+			if name != "" && byNameCount[name] == 1 && libNameCount[name] == 1 {
+				folder, ok = byName[name]
+			}
+		}
+		if !ok {
+			continue
+		}
+		locations := make([]string, len(folder.Locations))
+		copy(locations, folder.Locations)
+		libraries[i].Locations = locations
+	}
 }
 
 func (c *Client) getMediaLibraries(ctx context.Context) ([]EmbyLibrary, error) {
@@ -614,13 +688,21 @@ func (c *Client) GetItemAncestors(itemId string) ([]AncestorDto, error) {
 	return c.GetItemAncestorsContext(context.Background(), itemId)
 }
 
-// 获取所有媒体库的详情包括文件夹
+// GetLibraryVirtualFolders 获取所有媒体库的虚拟目录信息（含根路径 Locations）。
 func (c *Client) GetLibraryVirtualFolders() ([]VirtualFolderDto, error) {
-	if _, err := c.CheckConnection(context.Background()); err != nil {
+	return c.GetLibraryVirtualFoldersContext(context.Background())
+}
+
+// GetLibraryVirtualFoldersContext 支持取消上下文地获取所有媒体库的虚拟目录信息（含根路径 Locations）。
+func (c *Client) GetLibraryVirtualFoldersContext(ctx context.Context) ([]VirtualFolderDto, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, err := c.CheckConnection(ctx); err != nil {
 		return nil, err
 	}
 	var virtualFolders []VirtualFolderDto
-	if err := c.getSnapshotJSON(context.Background(), "/Library/VirtualFolders", nil, &virtualFolders); err != nil {
+	if err := c.getSnapshotJSON(ctx, "/Library/VirtualFolders", nil, &virtualFolders); err != nil {
 		return nil, err
 	}
 	if c.isJellyfin() {

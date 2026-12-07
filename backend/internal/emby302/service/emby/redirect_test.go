@@ -18,11 +18,14 @@ import (
 	"testing"
 	"time"
 
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/db"
 	"qmediasync/internal/emby302/config"
 	"qmediasync/internal/emby302/util/https"
 	"qmediasync/internal/emby302/web/cache"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/models"
+	"qmediasync/internal/playback"
 
 	"github.com/coocood/freecache"
 	"github.com/gin-gonic/gin"
@@ -778,5 +781,240 @@ func TestRedirect2OpenlistLinkSanitizesOutboundSTRMHeaders(t *testing.T) {
 				t.Fatalf("resolver 调用次数 = %d，期望 2", resolverCalls.Load())
 			}
 		})
+	}
+}
+
+func TestRedirect2OpenlistLinkResolvesLocalQMSInProcessWithoutLoopback(t *testing.T) {
+	now := time.Now()
+	t.Cleanup(configruntime.Reset)
+	snap := configruntime.DefaultAppSettingsSnapshot()
+	snap.StrmDefaults.StrmBaseURL = "http://127.0.0.1:12333"
+	configruntime.Publish(snap)
+
+	var resolve115Calls, resolveOLCalls, resolveBDCalls atomic.Int32
+	directSvc := playback.NewDirectLinkService(playback.DirectLinkOptions{
+		DisableSharedCache: true,
+		Settings:           func() playback.DirectLinkSettings { return playback.DirectLinkSettings{} },
+		AccountLoader: func(_ context.Context, req playback.DirectLinkRequest) (*models.Account, error) {
+			switch req.SourceType {
+			case models.SourceType115:
+				return &models.Account{BaseModel: models.BaseModel{ID: 1}, SourceType: models.SourceType115, UserId: "u115"}, nil
+			case models.SourceTypeOpenList:
+				return &models.Account{BaseModel: models.BaseModel{ID: 2}, SourceType: models.SourceTypeOpenList, UserId: "uol"}, nil
+			case models.SourceTypeBaiduPan:
+				return &models.Account{BaseModel: models.BaseModel{ID: 3}, SourceType: models.SourceTypeBaiduPan, UserId: "ubd", Token: "bd-secret"}, nil
+			default:
+				return nil, playback.ErrDirectLinkAccountNotFound
+			}
+		},
+		Resolve115: func(_ context.Context, _ *models.Account, pickCode, ua string) (string, error) {
+			resolve115Calls.Add(1)
+			return fmt.Sprintf("https://cdn.115cdn.net/%s.mkv?t=%d&ua=%s", pickCode, now.Add(time.Hour).Unix(), url.QueryEscape(ua)), nil
+		},
+		ResolveOpenList: func(_ context.Context, _ *models.Account, remotePath string) (string, error) {
+			resolveOLCalls.Add(1)
+			return "https://openlist.example/d" + remotePath, nil
+		},
+		ResolveBaiduPan: func(_ context.Context, _ *models.Account, fsID string) (string, error) {
+			resolveBDCalls.Add(1)
+			return "https://d.pcs.baidu.com/file/" + fsID, nil
+		},
+	})
+
+	oldConfig, oldMode := config.C, gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() {
+		config.C = oldConfig
+		gin.SetMode(oldMode)
+	})
+
+	runCase := func(t *testing.T, strmSource string) *httptest.ResponseRecorder {
+		t.Helper()
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"MediaSources": []any{map[string]any{
+				"Id": "ms", "Path": strmSource,
+			}}})
+		}))
+		t.Cleanup(origin.Close)
+		cacheConfig := &config.Cache{Enable: false, Expired: "1h"}
+		_ = cacheConfig.Init()
+		config.C = &config.Config{Emby: &config.Emby{Host: origin.URL}, Cache: cacheConfig}
+
+		client := https.NewClient(https.ClientOptions{})
+		t.Cleanup(client.CloseIdleConnections)
+		store := cache.NewStore(time.Hour)
+		session := NewSession(SessionOptions{
+			Origin:     origin.URL,
+			Client:     client,
+			Cache:      store.NewScope(),
+			DirectLink: directSvc,
+		})
+		t.Cleanup(func() {
+			session.Close()
+			_ = store.Stop(context.Background())
+		})
+
+		router := gin.New()
+		router.GET("/Videos/movie/stream", session.Redirect2OpenlistLink)
+		req := httptest.NewRequest(http.MethodGet, "/Videos/movie/stream?MediaSourceId=ms&api_key=test", nil)
+		req.Header.Set("User-Agent", "EmbyInProcess/1.0")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 115 走进程内 DirectLinkService（无需监听 127.0.0.1:12333）
+	rec115 := runCase(t, "http://127.0.0.1:12333/115/url/demo.mkv?pickcode=pc1&userid=u115&force=0")
+	if rec115.Code != http.StatusTemporaryRedirect || !strings.HasPrefix(rec115.Header().Get("Location"), "https://cdn.115cdn.net/pc1.mkv?") ||
+		!strings.Contains(rec115.Header().Get("Location"), "EmbyInProcess") {
+		t.Fatalf("Emby 302 115 进程内取链异常：status=%d loc=%q", rec115.Code, rec115.Header().Get("Location"))
+	}
+
+	// 2. OpenList 走进程内 DirectLinkService
+	recOL := runCase(t, "http://127.0.0.1:12333/openlist/url?account_id=2&path=%2Ffilm%2Fdemo.mkv")
+	if recOL.Code != http.StatusTemporaryRedirect || recOL.Header().Get("Location") != "https://openlist.example/d/film/demo.mkv" {
+		t.Fatalf("Emby 302 OpenList 进程内取链异常：status=%d loc=%q", recOL.Code, recOL.Header().Get("Location"))
+	}
+
+	// 3. 百度网盘标记需要本地代理，平滑回落 /original（零 HTTP 回环）
+	recBD := runCase(t, "http://127.0.0.1:12333/baidupan/url/demo.mkv?pickcode=654321&userid=ubd")
+	if recBD.Code != http.StatusTemporaryRedirect || !strings.HasPrefix(recBD.Header().Get("Location"), "/Videos/movie/original?") {
+		t.Fatalf("Emby 302 百度网盘代理回源异常：status=%d loc=%q", recBD.Code, recBD.Header().Get("Location"))
+	}
+
+	if resolve115Calls.Load() != 1 || resolveOLCalls.Load() != 1 || resolveBDCalls.Load() != 1 {
+		t.Fatalf("进程内解析计数异常：115=%d ol=%d bd=%d", resolve115Calls.Load(), resolveOLCalls.Load(), resolveBDCalls.Load())
+	}
+}
+
+func TestRedirect2OpenlistLinkSyncPathCustomSubpathResolvesInProcessWithoutLoopback(t *testing.T) {
+	now := time.Now()
+	t.Cleanup(configruntime.Reset)
+	// 全局 StrmBaseURL 与同步目录自定义子路径 StrmBaseUrl 域名和路径完全不同。
+	snap := configruntime.DefaultAppSettingsSnapshot()
+	snap.StrmDefaults.StrmBaseURL = "http://192.168.1.10:12333"
+	configruntime.Publish(snap)
+
+	var resolve115Calls, resolveOLCalls, resolveBDCalls atomic.Int32
+	directSvc := playback.NewDirectLinkService(playback.DirectLinkOptions{
+		DisableSharedCache: true,
+		Settings:           func() playback.DirectLinkSettings { return playback.DirectLinkSettings{} },
+		AccountLoader: func(_ context.Context, req playback.DirectLinkRequest) (*models.Account, error) {
+			switch req.SourceType {
+			case models.SourceType115:
+				return &models.Account{BaseModel: models.BaseModel{ID: 11}, SourceType: models.SourceType115, UserId: "u115"}, nil
+			case models.SourceTypeOpenList:
+				return &models.Account{BaseModel: models.BaseModel{ID: 12}, SourceType: models.SourceTypeOpenList, UserId: "uol"}, nil
+			case models.SourceTypeBaiduPan:
+				return &models.Account{BaseModel: models.BaseModel{ID: 13}, SourceType: models.SourceTypeBaiduPan, UserId: "ubd", Token: "bd-secret"}, nil
+			default:
+				return nil, playback.ErrDirectLinkAccountNotFound
+			}
+		},
+		Resolve115: func(_ context.Context, _ *models.Account, pickCode, ua string) (string, error) {
+			resolve115Calls.Add(1)
+			return fmt.Sprintf("https://cdn.115cdn.net/%s.mkv?t=%d&ua=%s", pickCode, now.Add(time.Hour).Unix(), url.QueryEscape(ua)), nil
+		},
+		ResolveOpenList: func(_ context.Context, _ *models.Account, remotePath string) (string, error) {
+			resolveOLCalls.Add(1)
+			return "https://openlist.example/d" + remotePath, nil
+		},
+		ResolveBaiduPan: func(_ context.Context, _ *models.Account, fsID string) (string, error) {
+			resolveBDCalls.Add(1)
+			return "https://d.pcs.baidu.com/file/" + fsID, nil
+		},
+	})
+
+	oldConfig, oldMode := config.C, gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() {
+		config.C = oldConfig
+		gin.SetMode(oldMode)
+	})
+
+	var loopbackHits atomic.Int32
+	trustedFn := func(u *url.URL) ([]string, bool) {
+		if u != nil && strings.EqualFold(u.Hostname(), "nas.example.com") && u.Scheme == "https" {
+			return []string{"/qms"}, true
+		}
+		return playback.ConfiguredQMSOriginPrefixes(u)
+	}
+
+	runCase := func(t *testing.T, strmSource string) *httptest.ResponseRecorder {
+		t.Helper()
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"MediaSources": []any{map[string]any{
+				"Id": "ms", "Path": strmSource,
+			}}})
+		}))
+		t.Cleanup(origin.Close)
+
+		cacheConfig := &config.Cache{Enable: false, Expired: "1h"}
+		_ = cacheConfig.Init()
+		config.C = &config.Config{Emby: &config.Emby{Host: origin.URL}, Cache: cacheConfig}
+
+		baseTransport := http.DefaultTransport
+		client := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if strings.EqualFold(req.URL.Hostname(), "nas.example.com") {
+					loopbackHits.Add(1)
+					return nil, fmt.Errorf("unexpected HTTP loopback to %s", req.URL.String())
+				}
+				return baseTransport.RoundTrip(req)
+			}),
+		}
+		store := cache.NewStore(time.Hour)
+		session := NewSession(SessionOptions{
+			Origin:                origin.URL,
+			Client:                client,
+			Cache:                 store.NewScope(),
+			DirectLink:            directSvc,
+			TrustedInternalOrigin: trustedFn,
+		})
+		t.Cleanup(func() {
+			session.Close()
+			_ = store.Stop(context.Background())
+		})
+
+		// 同时验证默认预加载装配能识别自定义子路径前缀。
+		preloadURL := "https://nas.example.com/qms/115/url/demo.mkv?pickcode=pc-sub&userid=u115&force=0"
+		if acc := session.preload.options.Account(preloadURL); acc.Provider != string(models.SourceType115) || acc.UserID != "u115" {
+			t.Fatalf("预加载账号提示未保留子路径前缀：%+v", acc)
+		}
+		if id, run, ok := session.preload.options.Resolve(preloadURL, "EmbySubpath/1.0", true); !ok || id == "" || run == nil {
+			t.Fatalf("预加载解析器未保留子路径前缀：ok=%v id=%q", ok, id)
+		}
+
+		router := gin.New()
+		router.GET("/Videos/movie/stream", session.Redirect2OpenlistLink)
+		req := httptest.NewRequest(http.MethodGet, "/Videos/movie/stream?MediaSourceId=ms&api_key=test", nil)
+		req.Header.Set("User-Agent", "EmbySubpath/1.0")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec115 := runCase(t, "https://nas.example.com/qms/115/url/demo.mkv?pickcode=pc-sub&userid=u115&force=0")
+	if rec115.Code != http.StatusTemporaryRedirect || !strings.HasPrefix(rec115.Header().Get("Location"), "https://cdn.115cdn.net/pc-sub.mkv?") {
+		t.Fatalf("自定义子路径 115 进程内取链失败：status=%d loc=%q", rec115.Code, rec115.Header().Get("Location"))
+	}
+
+	recOL := runCase(t, "https://nas.example.com/qms/openlist/url?account_id=12&path=%2Ffilm%2Fsub.mkv")
+	if recOL.Code != http.StatusTemporaryRedirect || recOL.Header().Get("Location") != "https://openlist.example/d/film/sub.mkv" {
+		t.Fatalf("自定义子路径 OpenList 进程内取链失败：status=%d loc=%q", recOL.Code, recOL.Header().Get("Location"))
+	}
+
+	recBD := runCase(t, "https://nas.example.com/qms/baidupan/url/demo.mkv?pickcode=778899&userid=ubd")
+	if recBD.Code != http.StatusTemporaryRedirect || !strings.HasPrefix(recBD.Header().Get("Location"), "/Videos/movie/original?") {
+		t.Fatalf("自定义子路径百度网盘代理回源失败：status=%d loc=%q", recBD.Code, recBD.Header().Get("Location"))
+	}
+
+	if loopbackHits.Load() != 0 {
+		t.Fatalf("自定义子路径 SyncPath StrmBaseUrl 仍触发了 %d 次 HTTP 自回环", loopbackHits.Load())
+	}
+	if resolve115Calls.Load() != 1 || resolveOLCalls.Load() != 1 || resolveBDCalls.Load() != 1 {
+		t.Fatalf("进程内解析计数异常：115=%d ol=%d bd=%d", resolve115Calls.Load(), resolveOLCalls.Load(), resolveBDCalls.Load())
 	}
 }

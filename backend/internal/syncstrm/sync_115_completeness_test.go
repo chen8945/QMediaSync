@@ -167,12 +167,24 @@ func Test115ScanPreservesPageAndPathFailures(t *testing.T) {
 }
 
 type fileRepair115Driver struct {
-	driverImpl
+	StorageDriver
 	detail func(context.Context, string) (*SyncFileCache, error)
 }
 
 func (d *fileRepair115Driver) DetailByFileId(ctx context.Context, id string) (*SyncFileCache, error) {
 	return d.detail(ctx, id)
+}
+
+func (d *fileRepair115Driver) GetTotalFileCount(ctx context.Context) (int64, string, error) {
+	return d.StorageDriver.(Flat115Scanner).GetTotalFileCount(ctx)
+}
+
+func (d *fileRepair115Driver) GetDirsByPathId(ctx context.Context, pathID string) ([]pathQueueItem, error) {
+	return d.StorageDriver.(Flat115Scanner).GetDirsByPathId(ctx, pathID)
+}
+
+func (d *fileRepair115Driver) GetFilesByPathId(ctx context.Context, rootPathID string, offset, limit int) ([]v115open.File, error) {
+	return d.StorageDriver.(Flat115Scanner).GetFilesByPathId(ctx, rootPathID, offset, limit)
 }
 
 func Test115FileAnomaliesKeepIndependentVideos(t *testing.T) {
@@ -235,7 +247,7 @@ func Test115FileAnomaliesKeepIndependentVideos(t *testing.T) {
 				pages.Add(1)
 				return &v115open.FileListResp{RespBaseBool: v115open.RespBaseBool[[]v115open.File]{Data: files[offset:min(offset+limit, len(files))]}, Count: len(files)}, nil
 			}
-			s.SyncDriver = &fileRepair115Driver{driverImpl: s.SyncDriver, detail: func(_ context.Context, id string) (*SyncFileCache, error) {
+			s.SyncDriver = &fileRepair115Driver{StorageDriver: s.SyncDriver, detail: func(_ context.Context, id string) (*SyncFileCache, error) {
 				details.Add(1)
 				if id != "bad" {
 					t.Errorf("不必要的详情请求：%s", id)
@@ -260,7 +272,7 @@ func Test115FileAnomaliesKeepIndependentVideos(t *testing.T) {
 				}
 				return &SyncFileCache{FileId: id, FileName: "broken.mkv", FileType: v115open.TypeFile, SourceType: models.SourceType115, Paths: parts}, nil
 			}}
-			total, first, err := s.SyncDriver.GetTotalFileCount(s.Context)
+			total, first, err := s.SyncDriver.(Flat115Scanner).GetTotalFileCount(s.Context)
 			if err != nil || total != 3 {
 				t.Fatalf("条目异常不应影响计数：total=%d, err=%v", total, err)
 			}
@@ -349,7 +361,7 @@ func Test115DriverCountAndDirectoryResponsesMustBeComplete(t *testing.T) {
 				}
 				return resp, nil
 			}
-			total, _, err := s.SyncDriver.GetTotalFileCount(s.Context)
+			total, _, err := s.SyncDriver.(Flat115Scanner).GetTotalFileCount(s.Context)
 			if (err == nil) != (mode == "zero") || total != 0 {
 				t.Fatalf("total=%d error=%v", total, err)
 			}
@@ -373,7 +385,7 @@ func Test115DriverCountAndDirectoryResponsesMustBeComplete(t *testing.T) {
 					t.Fatalf("files=%d error=%v", len(files), err)
 				}
 			} else {
-				dirs, err := s.SyncDriver.GetDirsByPathId(s.Context, "root")
+				dirs, err := s.SyncDriver.(Flat115Scanner).GetDirsByPathId(s.Context, "root")
 				if err == nil || len(dirs) != 0 {
 					t.Fatalf("dirs=%d error=%v", len(dirs), err)
 				}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"qmediasync/internal/baidupan"
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
@@ -334,15 +335,35 @@ func (m *movieScrapeImpl) GenerateNewName(mediaFile *models.ScrapeMediaFile) {
 	mediaFile.Media.Save()
 }
 
-// SyncFilesToSTRMPath 将电影 STRM 和元数据写入关联的同步目录。
+// SyncFilesToSTRMPath 将电影 STRM 和元数据经由唯一共享 syncstrm 核心写入关联同步目录。
 func (m *movieScrapeImpl) SyncFilesToSTRMPath(mediaFile *models.ScrapeMediaFile, files []uploadFile) error {
-	return m.syncFilesToSTRMPath(mediaFile.Media.Path, mediaFile.NewVideoBaseName, &syncstrm.SyncFileCache{
+	if mediaFile == nil || mediaFile.Media == nil {
+		return nil
+	}
+	videoFileName := mediaFile.Media.VideoFileName
+	if videoFileName == "" {
+		if mediaFile.NewVideoBaseName != "" && mediaFile.VideoExt != "" {
+			videoFileName = mediaFile.NewVideoBaseName + mediaFile.VideoExt
+		} else {
+			videoFileName = mediaFile.VideoFilename
+		}
+	}
+	videoFileID := mediaFile.Media.VideoFileId
+	if videoFileID == "" {
+		videoFileID = mediaFile.VideoFileId
+	}
+	videoPickCode := mediaFile.Media.VideoPickCode
+	if videoPickCode == "" {
+		videoPickCode = mediaFile.VideoPickCode
+	}
+	return m.syncFilesToSTRMPath(mediaFile.Media.Path, &syncstrm.SyncFileCache{
+		SourceType:   mediaFile.SourceType,
 		Path:         mediaFile.Media.Path,
 		ParentId:     mediaFile.Media.PathId,
 		FileType:     v115open.TypeFile,
-		FileName:     mediaFile.Media.VideoFileName,
-		FileId:       mediaFile.Media.VideoFileId,
-		PickCode:     mediaFile.Media.VideoPickCode,
+		FileName:     videoFileName,
+		FileId:       videoFileID,
+		PickCode:     videoPickCode,
 		OpenlistSign: mediaFile.Media.VideoOpenListSign,
 		FileSize:     0,
 		MTime:        0,
@@ -351,29 +372,41 @@ func (m *movieScrapeImpl) SyncFilesToSTRMPath(mediaFile *models.ScrapeMediaFile,
 	}, files)
 }
 
-func (s *ScrapeBase) syncFilesToSTRMPath(remotePath, videoBaseName string, video *syncstrm.SyncFileCache, files []uploadFile) error {
+func (s *ScrapeBase) syncFilesToSTRMPath(remotePath string, video *syncstrm.SyncFileCache, files []uploadFile) error {
+	if s == nil || s.scrapePath == nil || video == nil {
+		return nil
+	}
+	ctx := s.context()
 	var syncPath *models.SyncPath
+	var preparedVideo syncstrm.SyncFileCache
+	var videoLocalPath string
+	var metaLocalPaths []string
 	var protectedTargets []syncscope.Scope
 	for {
-		candidate, err := s.scrapePath.GetSyncPathByPathContext(s.ctx, remotePath)
+		candidate, err := s.scrapePath.GetSyncPathByPathContext(ctx, remotePath)
 		if err != nil {
 			return err
 		}
 		if candidate == nil {
-			helpers.AppLogger.Infof("没有关联的 STRM 同步目录，跳过文件同步：%s", remotePath)
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Infof("没有关联的 STRM 同步目录，跳过文件同步：%s", remotePath)
+			}
 			return nil
 		}
-		video.LocalFilePath = filepath.Join(candidate.LocalPath, video.Path, videoBaseName+".strm")
-		scopes, err := s.strmOutputScopes(candidate, video, files)
+		resolvedVideo, vLocalPath, mLocalPaths, err := resolveScrapeStrmTargets(candidate, video, files)
+		if err != nil {
+			return err
+		}
+		scopes, err := s.strmOutputScopes(ctx, candidate, &resolvedVideo, vLocalPath, files, mLocalPaths)
 		if err != nil {
 			return err
 		}
 		// 一次等待所有写入位置，不能拿着目标文件锁再等待其他同步。
-		release, err := syncscope.Acquire(s.ctx, scopes...)
+		release, err := syncscope.Acquire(ctx, scopes...)
 		if err != nil {
 			return err
 		}
-		syncPath, err = s.scrapePath.GetSyncPathByPathContext(s.ctx, remotePath)
+		syncPath, err = s.scrapePath.GetSyncPathByPathContext(ctx, remotePath)
 		if err != nil {
 			release()
 			return err
@@ -383,7 +416,12 @@ func (s *ScrapeBase) syncFilesToSTRMPath(remotePath, videoBaseName string, video
 			release()
 			continue
 		}
-		currentScopes, err := s.strmOutputScopes(syncPath, video, files)
+		currentVideo, currentVideoLocal, currentMetaLocals, err := resolveScrapeStrmTargets(syncPath, video, files)
+		if err != nil {
+			release()
+			return err
+		}
+		currentScopes, err := s.strmOutputScopes(ctx, syncPath, &currentVideo, currentVideoLocal, files, currentMetaLocals)
 		if err != nil {
 			release()
 			return err
@@ -393,45 +431,232 @@ func (s *ScrapeBase) syncFilesToSTRMPath(remotePath, videoBaseName string, video
 			continue
 		}
 
+		preparedVideo = currentVideo
+		videoLocalPath = currentVideoLocal
+		metaLocalPaths = currentMetaLocals
 		protectedTargets = scopes
 		defer release()
 		break
 	}
-	syncStrm := syncstrm.NewSyncStrmFromSyncPath(syncPath)
-	if syncStrm == nil {
-		return fmt.Errorf("初始化 STRM 同步目录失败：%s", remotePath)
-	}
-	defer cleanupTemporarySyncRecord(syncStrm)
-	defer syncStrm.Sync.Logger.Close()
-	defer syncStrm.Cancel()
-	syncStrm.Context = s.ctx
-	if err := s.ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := checkScrapeOutputPath(video.LocalFilePath, protectedTargets[1].LocalPath); err != nil {
+	if err := checkScrapeOutputPath(videoLocalPath, protectedTargets[1].LocalPath); err != nil {
 		return err
 	}
-	if err := syncStrm.ProcessStrmFile(video); err != nil {
-		return fmt.Errorf("生成 STRM 文件失败：%w", err)
+
+	collector := s.newRefreshCollector()
+	req := syncstrm.DirectStrmGenerationRequest{
+		SyncPathID:          syncPath.ID,
+		SourceType:          syncPath.SourceType,
+		AccountID:           syncPath.AccountId,
+		RemoteRootPath:      syncPath.RemotePath,
+		LocalRootPath:       syncPath.LocalPath,
+		Root115Parts:        syncPath.RootPathParts,
+		File:                &preparedVideo,
+		Config:              scrapeStrmConfigForSyncPath(syncPath, preparedVideo.FileSize),
+		RefreshMediaServers: true,
+		Collector:           collector,
 	}
+	res, err := s.generateStrmDirect(ctx, req)
+	if err != nil {
+		if res == nil {
+			return fmt.Errorf("生成 STRM 文件失败：%w", err)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("解析媒体库刷新目标失败：%v", err)
+		}
+	}
+	if res != nil && res.Skipped {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("按 STRM 规则跳过生成：%s（原因：%s）", res.LocalStrmPath, res.SkipReason)
+		}
+		return ctx.Err()
+	}
+
+	metaCopied := false
 	for i, file := range files {
-		if err := checkScrapeOutputPath(filepath.Join(syncPath.LocalPath, file.DestPath, file.FileName), protectedTargets[i+2].LocalPath); err != nil {
+		destFile := metaLocalPaths[i]
+		if err := checkScrapeOutputPath(destFile, protectedTargets[i+2].LocalPath); err != nil {
 			return err
 		}
-		if err := s.ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		destPath := filepath.Join(syncPath.LocalPath, file.DestPath)
-		if err := os.MkdirAll(destPath, 0755); err != nil {
+		destPath := filepath.Dir(destFile)
+		if err := helpers.CreateDirWithPerm(destPath, syncstrm.DefaultStrmDirPerm); err != nil {
 			return fmt.Errorf("创建目录 %s 失败：%w", destPath, err)
 		}
-		destFile := filepath.Join(destPath, file.FileName)
 		if err := helpers.CopyFile(file.SourcePath, destFile); err != nil {
 			return fmt.Errorf("复制文件 %s 到 %s 失败：%w", file.SourcePath, destFile, err)
 		}
-		helpers.AppLogger.Infof("复制文件 %s 到 %s 成功", file.SourcePath, destFile)
+		metaCopied = true
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("复制文件 %s 到 %s 成功", file.SourcePath, destFile)
+		}
 	}
-	return s.ctx.Err()
+
+	if res != nil && !res.Skipped && (res.Changed || metaCopied) {
+		if !res.Changed && metaCopied && res.SyncFile != nil {
+			if _, rerr := collector.RecordSyncFile(res.SyncFile); rerr != nil && helpers.AppLogger != nil {
+				helpers.AppLogger.Warnf("解析媒体库刷新目标失败：%v", rerr)
+			}
+		}
+		if ferr := collector.Flush(ctx); ferr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Warnf("提交媒体库刷新任务失败：%v", ferr)
+			}
+		}
+	}
+	return ctx.Err()
+}
+
+func resolveScrapeStrmTargets(syncPath *models.SyncPath, video *syncstrm.SyncFileCache, files []uploadFile) (syncstrm.SyncFileCache, string, []string, error) {
+	file := *video
+	file.SourceType = syncPath.SourceType
+	file.LocalFilePath = ""
+	if syncPath.SourceType != models.SourceTypeLocal {
+		file.Path = filepath.ToSlash(file.Path)
+	}
+	if syncPath.SourceType == models.SourceTypeLocal || syncPath.SourceType == models.SourceTypeOpenList {
+		file.ParentId = file.Path
+	} else if file.ParentId == "" {
+		file.ParentId = file.Path
+	}
+
+	if syncPath.RemotePath != "" {
+		if file.GetPath() != "" && !syncstrm.RemotePathWithinForSource(syncPath.SourceType, file.GetPath(), syncPath.RemotePath) {
+			return syncstrm.SyncFileCache{}, "", nil, fmt.Errorf("远端视频目录 %s 不在同步远端根目录 %s 下", file.GetPath(), syncPath.RemotePath)
+		}
+		remoteVideoPath := file.GetFullRemotePath()
+		if !syncstrm.RemotePathWithinForSource(syncPath.SourceType, remoteVideoPath, syncPath.RemotePath) {
+			return syncstrm.SyncFileCache{}, "", nil, fmt.Errorf("远端视频文件 %s 不在同步远端根目录 %s 下", remoteVideoPath, syncPath.RemotePath)
+		}
+	}
+
+	resolver := syncstrm.NewStrmPathResolver(syncPath.SourceType, syncPath.RemotePath, syncPath.LocalPath, syncPath.RootPathParts)
+	localBaseDir := resolver.LocalBaseDir()
+	videoLocalPath := resolver.ResolveFileLocalPath(&file)
+	if videoLocalPath == "" {
+		return syncstrm.SyncFileCache{}, "", nil, fmt.Errorf("无法计算 STRM 本地输出路径：%s", file.GetFullRemotePath())
+	}
+	if err := syncstrm.EnsureLocalPathWithinRoot(localBaseDir, videoLocalPath); err != nil {
+		return syncstrm.SyncFileCache{}, "", nil, err
+	}
+
+	metaLocalPaths := make([]string, len(files))
+	for i, meta := range files {
+		destDir := meta.DestPath
+		if syncPath.SourceType != models.SourceTypeLocal {
+			destDir = filepath.ToSlash(destDir)
+		}
+		if syncPath.RemotePath != "" {
+			if destDir != "" && !syncstrm.RemotePathWithinForSource(syncPath.SourceType, destDir, syncPath.RemotePath) {
+				return syncstrm.SyncFileCache{}, "", nil, fmt.Errorf("远端元数据目录 %s 不在同步远端根目录 %s 下", destDir, syncPath.RemotePath)
+			}
+			joinedMeta := syncstrm.JoinRemotePath(syncPath.SourceType, destDir, meta.FileName)
+			if !syncstrm.RemotePathWithinForSource(syncPath.SourceType, joinedMeta, syncPath.RemotePath) {
+				return syncstrm.SyncFileCache{}, "", nil, fmt.Errorf("远端元数据文件 %s 不在同步远端根目录 %s 下", joinedMeta, syncPath.RemotePath)
+			}
+		}
+		destFile, _ := resolver.ResolveSubtitleOrMetaPath(destDir, meta.FileName, nil, "")
+		if destFile == "" {
+			return syncstrm.SyncFileCache{}, "", nil, fmt.Errorf("无法计算元数据本地输出路径：%s", filepath.Join(meta.DestPath, meta.FileName))
+		}
+		if err := syncstrm.EnsureLocalPathWithinRoot(localBaseDir, destFile); err != nil {
+			return syncstrm.SyncFileCache{}, "", nil, err
+		}
+		metaLocalPaths[i] = destFile
+	}
+	return file, videoLocalPath, metaLocalPaths, nil
+}
+
+func loadScrapeStrmDefaults() models.SettingStrm {
+	if snap := configruntime.Current(); snap.Generation > 0 {
+		defaults := snap.StrmDefaults
+		return models.SettingStrm{
+			StrmBaseUrl:         defaults.StrmBaseURL,
+			MinVideoSize:        defaults.MinVideoSizeMB,
+			DownloadMeta:        defaults.DownloadMeta,
+			UploadMeta:          defaults.UploadMeta,
+			AddPath:             defaults.AddPath,
+			DeleteDir:           defaults.DeleteDir,
+			CheckMetaMtime:      defaults.CheckMetaMtime,
+			VideoExtArr:         slices.Clone(defaults.VideoExts),
+			MetaExtArr:          slices.Clone(defaults.MetaExts),
+			ExcludeNameArr:      slices.Clone(defaults.ExcludeNames),
+			ExcludeNameRegexArr: slices.Clone(defaults.ExcludeNameRegex),
+		}
+	}
+	models.LoadSettings()
+	defaults, _ := models.SettingsGlobal.StrmSnapshot()
+	return defaults
+}
+
+func scrapeStrmConfigForSyncPath(syncPath *models.SyncPath, fileSize int64) *syncstrm.SyncStrmConfig {
+	defaults := loadScrapeStrmDefaults()
+	setting := syncPath.StrmSetting()
+	if setting.DownloadMeta == -1 {
+		setting.DownloadMeta = defaults.DownloadMeta
+	}
+	if setting.MinVideoSize == -1 {
+		setting.MinVideoSize = defaults.MinVideoSize
+	}
+	if setting.UploadMeta == -1 {
+		setting.UploadMeta = defaults.UploadMeta
+	}
+	if setting.AddPath == -1 {
+		setting.AddPath = defaults.AddPath
+	}
+	if setting.DeleteDir == -1 {
+		setting.DeleteDir = defaults.DeleteDir
+	}
+	if setting.CheckMetaMtime == -1 {
+		setting.CheckMetaMtime = defaults.CheckMetaMtime
+	}
+	if len(setting.VideoExtArr) == 0 {
+		setting.VideoExtArr = defaults.VideoExtArr
+	}
+	if len(setting.MetaExtArr) == 0 {
+		setting.MetaExtArr = defaults.MetaExtArr
+	}
+	if len(setting.ExcludeNameArr) == 0 {
+		setting.ExcludeNameArr = defaults.ExcludeNameArr
+	}
+	if len(setting.ExcludeNameRegexArr) == 0 {
+		setting.ExcludeNameRegexArr = defaults.ExcludeNameRegexArr
+	}
+	if setting.StrmBaseUrl == "" {
+		setting.StrmBaseUrl = defaults.StrmBaseUrl
+	}
+	cfg := syncstrm.SyncStrmConfig{
+		EnableDownloadMeta:    int64(setting.DownloadMeta),
+		MinVideoSize:          setting.MinVideoSize,
+		VideoExt:              slices.Clone(setting.VideoExtArr),
+		MetaExt:               slices.Clone(setting.MetaExtArr),
+		ExcludeNames:          slices.Clone(setting.ExcludeNameArr),
+		ExcludeNameRegexes:    slices.Clone(setting.ExcludeNameRegexArr),
+		NetNotFoundFileAction: models.SyncTreeItemMetaAction(setting.UploadMeta),
+		StrmUrlNeedPath:       setting.AddPath,
+		DelEmptyLocalDir:      setting.DeleteDir == 1,
+		CheckMetaMtime:        setting.CheckMetaMtime,
+		StrmBaseUrl:           setting.StrmBaseUrl,
+	}
+	if syncPath.SourceType == models.SourceTypeOpenList {
+		cfg.StrmBaseUrl = syncPath.StrmBaseUrl
+	}
+	// 刮削记录不持久化视频字节大小（扫描阶段已按 ScrapePath 最小体积过滤）；
+	// FileSize 未知（<=0）时不做最小体积拦截，避免误跳过已完成整理的刮削视频。
+	if fileSize <= 0 {
+		cfg.MinVideoSize = 0
+	}
+	return &cfg
 }
 
 func checkScrapeOutputPath(target, protected string) error {
@@ -446,25 +671,39 @@ func checkScrapeOutputPath(target, protected string) error {
 }
 
 // strmOutputScopes 共享关联配置，分别保护视频新旧位置及元数据输出。
-func (s *ScrapeBase) strmOutputScopes(candidate *models.SyncPath, video *syncstrm.SyncFileCache, files []uploadFile) ([]syncscope.Scope, error) {
+func (s *ScrapeBase) strmOutputScopes(ctx context.Context, candidate *models.SyncPath, video *syncstrm.SyncFileCache, videoLocalPath string, files []uploadFile, metaLocalPaths []string) ([]syncscope.Scope, error) {
 	scopes := []syncscope.Scope{{SyncPathID: candidate.ID, SharedConfig: true}, {
 		SourceType: string(candidate.SourceType), AccountID: candidate.AccountId,
-		RemotePath: filepath.Join(video.Path, video.FileName), LocalPath: video.LocalFilePath,
+		RemotePath: syncstrm.JoinRemotePath(candidate.SourceType, video.GetPath(), video.FileName), LocalPath: videoLocalPath,
 	}}
-	for _, file := range files {
+	for i, file := range files {
+		destDir := file.DestPath
+		if candidate.SourceType != models.SourceTypeLocal {
+			destDir = filepath.ToSlash(destDir)
+		}
 		scopes = append(scopes, syncscope.Scope{
 			SourceType: string(candidate.SourceType), AccountID: candidate.AccountId,
-			RemotePath: filepath.Join(file.DestPath, file.FileName),
-			LocalPath:  filepath.Join(candidate.LocalPath, file.DestPath, file.FileName),
+			RemotePath: syncstrm.JoinRemotePath(candidate.SourceType, destDir, file.FileName),
+			LocalPath:  metaLocalPaths[i],
 		})
 	}
-	if video.FileId != "" || video.PickCode != "" {
-		query := db.Db.WithContext(s.ctx).Where("sync_path_id = ?", candidate.ID)
+	fileIDs := make([]string, 0, 2)
+	if video.FileId != "" {
+		fileIDs = append(fileIDs, video.FileId)
+	}
+	if resolvedID := video.GetFileId(); resolvedID != "" && !slices.Contains(fileIDs, resolvedID) {
+		fileIDs = append(fileIDs, resolvedID)
+	}
+	if len(fileIDs) > 0 || video.PickCode != "" {
+		query := db.Db.WithContext(ctx).Where("sync_path_id = ?", candidate.ID)
 		var conds []string
 		var args []any
-		if video.FileId != "" {
+		if len(fileIDs) == 1 {
 			conds = append(conds, "file_id = ?")
-			args = append(args, video.FileId)
+			args = append(args, fileIDs[0])
+		} else if len(fileIDs) > 1 {
+			conds = append(conds, "file_id IN ?")
+			args = append(args, fileIDs)
 		}
 		if video.PickCode != "" {
 			switch candidate.SourceType {
@@ -493,7 +732,7 @@ func (s *ScrapeBase) strmOutputScopes(candidate *models.SyncPath, video *syncstr
 				continue
 			}
 			scopes = append(scopes, syncscope.Scope{SourceType: string(file.SourceType), AccountID: file.AccountId,
-				RemotePath: filepath.Join(file.RemoteDirPath, file.FileName), LocalPath: file.LocalFilePath})
+				RemotePath: syncstrm.JoinRemotePath(file.SourceType, file.RemoteDirPath, file.FileName), LocalPath: file.LocalFilePath})
 		}
 	}
 	for i := range scopes {

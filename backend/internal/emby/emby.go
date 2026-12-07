@@ -197,6 +197,29 @@ func ResumeManualMediaLibrarySync() {
 	manualMediaSyncLifecycle.resume()
 }
 
+// FetchMediaLibrariesWithLocationsContext 查询媒体库列表并尽最大努力从 VirtualFolders 补齐根路径。
+func FetchMediaLibrariesWithLocationsContext(ctx context.Context, client *embyclientrestgo.Client) ([]embyclientrestgo.EmbyLibrary, error) {
+	if client == nil {
+		return nil, errors.New("媒体服务器客户端不能为空")
+	}
+	return client.GetAllMediaLibrariesWithLocationsContext(ctx)
+}
+
+// SyncMediaLibrariesCatalogContext 查询并同步指定媒体服务器的媒体库列表及其根路径 locations_json 到本地数据库。
+func SyncMediaLibrariesCatalogContext(ctx context.Context, kind models.MediaServerType, client *embyclientrestgo.Client) ([]embyclientrestgo.EmbyLibrary, error) {
+	if err := kind.Validate(); err != nil {
+		return nil, err
+	}
+	libs, err := FetchMediaLibrariesWithLocationsContext(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	if err := models.UpsertEmbyLibrariesContext(ctx, kind, libs); err != nil {
+		return nil, err
+	}
+	return libs, nil
+}
+
 // PerformEmbySync 全量同步 Emby 条目到本地数据库。
 func PerformEmbySync() (int, error) { return PerformMediaLibrarySync(models.MediaServerEmby) }
 
@@ -279,7 +302,7 @@ func PerformMediaLibrarySyncContext(ctx context.Context, kind models.MediaServer
 		return 0, errors.New("没有找到可访问全部媒体库的媒体服务器用户")
 	}
 
-	libs, err := client.GetAllMediaLibrariesContext(ctx)
+	libs, err := FetchMediaLibrariesWithLocationsContext(ctx, client)
 	if err != nil {
 		return 0, err
 	}
@@ -448,7 +471,7 @@ func PerformMediaLibraryIncrementalSyncContext(ctx context.Context, kind models.
 	if _, err = client.GetServerID(ctx); err != nil {
 		return 0, err
 	}
-	libs, err := client.GetAllMediaLibrariesContext(ctx)
+	libs, err := FetchMediaLibrariesWithLocationsContext(ctx, client)
 	if err != nil {
 		return 0, err
 	}

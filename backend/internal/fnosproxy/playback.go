@@ -2,10 +2,12 @@ package fnosproxy
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -16,8 +18,11 @@ import (
 
 	"qmediasync/internal/backup"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/models"
 	"qmediasync/internal/playback"
 	"qmediasync/internal/requests"
+	v115open "qmediasync/internal/v115/openapi"
+	"qmediasync/internal/validation"
 )
 
 const metadataLimit = 2 << 20
@@ -305,19 +310,8 @@ func stringField(value map[string]any, key string) string {
 }
 
 func decodeMetadata(encoded []byte, encoding string) ([]byte, bool) {
-	if encoding == "" || strings.EqualFold(encoding, "identity") {
-		return encoded, true
-	}
-	if !strings.EqualFold(encoding, "gzip") {
-		return nil, false
-	}
-	reader, err := gzip.NewReader(bytes.NewReader(encoded))
-	if err != nil {
-		return nil, false
-	}
-	defer reader.Close()
-	decoded, err := io.ReadAll(io.LimitReader(reader, metadataLimit+1))
-	return decoded, err == nil && len(decoded) <= metadataLimit
+	decoded, err := playback.DecodePreloadMetadata(encoded, "", encoding, metadataLimit, false)
+	return decoded, err == nil
 }
 
 func allowsDirectRequest(query url.Values) bool {
@@ -595,8 +589,68 @@ func validInternalEndpoint(endpoint, rawQuery string) bool {
 	return request.Validate() == nil
 }
 
+func (inst *instance) resolveInternalDirectLink(ctx context.Context, r *http.Request, target *url.URL) (playback.ResolvedLink, bool, error) {
+	if inst.service.options.DirectLink == nil || target == nil {
+		return playback.ResolvedLink{}, false, nil
+	}
+	req, ok := playback.ParseInternalDirectLinkURL(target.String())
+	if !ok {
+		return playback.ResolvedLink{}, false, nil
+	}
+	req.UserAgent = r.UserAgent()
+	req.OriginURL = target.String()
+	link, err := inst.service.options.DirectLink.Resolve(ctx, req)
+	return link, true, err
+}
+
+func (inst *instance) directLinkRedirectLocation(link playback.ResolvedLink) (string, error) {
+	if !link.NeedsProxy {
+		return link.URL, nil
+	}
+	if link.SourceType == models.SourceTypeBaiduPan {
+		ttl := time.Until(link.ExpiresAt)
+		if ttl <= 0 {
+			ttl = 30 * time.Second
+		}
+		ticket, err := playback.DefaultProxyTickets.Issue(link.URL, true, ttl)
+		if err != nil {
+			return "", err
+		}
+		return "/proxy-115?baidupan=1&ticket=" + url.QueryEscape(ticket), nil
+	}
+	return "/proxy-115?url=" + url.QueryEscape(link.URL), nil
+}
+
 func (inst *instance) serveResolved(w http.ResponseWriter, r *http.Request, resolved sourceRecord) {
 	target, internal := inst.classifyInternalURL(r.Context(), resolved.url)
+	if target != nil && inst.service.options.DirectLink != nil {
+		if link, handled, err := inst.resolveInternalDirectLink(r.Context(), r, target); handled {
+			if err != nil {
+				status := http.StatusBadGateway
+				switch {
+				case errors.Is(err, playback.ErrDirectLinkAccountNotFound), errors.Is(err, playback.ErrDirectLinkFileNotFound):
+					status = http.StatusNotFound
+				case errors.Is(err, context.DeadlineExceeded):
+					status = http.StatusGatewayTimeout
+				case errors.Is(err, context.Canceled):
+					status = http.StatusServiceUnavailable
+				}
+				http.Error(w, "获取播放直链失败", status)
+				return
+			}
+			location, err := inst.directLinkRedirectLocation(link)
+			if err != nil {
+				http.Error(w, "签发代理票据失败", http.StatusInternalServerError)
+				return
+			}
+			if link.FromCache && r.Context().Err() == nil && inst.ctx.Err() == nil {
+				helpers.LogPlaybackCacheHit("飞牛", playback.DirectLinkCacheLabel(link.SourceType), link.URL, link.UserAgent)
+			}
+			w.Header().Set("Location", location)
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+	}
 	if target != nil && inst.service.options.MainHandler != nil {
 		cloned := r.Clone(r.Context())
 		cloned.URL = target
@@ -642,18 +696,129 @@ func playbackHeaders(source http.Header) http.Header {
 	return result
 }
 
-func (inst *instance) forwardProxy(w http.ResponseWriter, r *http.Request) {
-	if inst.service.options.MainHandler == nil {
-		http.NotFound(w, r)
-		return
+var fnosFallbackProxyTransport = newFnosFallbackProxyTransport()
+
+func newFnosFallbackProxyTransport() *http.Transport {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		cloned := base.Clone()
+		cloned.ResponseHeaderTimeout = 60 * time.Second
+		return cloned
 	}
-	if _, err := requests.ParseProxy115Query(r.URL.RawQuery); err != nil {
+	return &http.Transport{
+		ResponseHeaderTimeout: 60 * time.Second,
+	}
+}
+
+func (inst *instance) forwardProxy(w http.ResponseWriter, r *http.Request) {
+	proxyReq, err := requests.ParseProxy115Query(r.URL.RawQuery)
+	if err != nil {
 		http.Error(w, "播放代理地址无效", http.StatusBadRequest)
 		return
 	}
-	cloned := r.Clone(r.Context())
-	cloned.Header = playbackHeaders(r.Header)
-	inst.service.options.MainHandler.ServeHTTP(w, cloned)
+	if inst.service.options.MainHandler != nil {
+		cloned := r.Clone(r.Context())
+		cloned.Header = playbackHeaders(r.Header)
+		inst.service.options.MainHandler.ServeHTTP(w, cloned)
+		return
+	}
+	if proxyReq.Ticket != "" {
+		entry, ok := playback.DefaultProxyTickets.Resolve(proxyReq.Ticket)
+		if !ok {
+			http.Error(w, "代理票据无效或已过期", http.StatusForbidden)
+			return
+		}
+		inst.streamProxyTarget(w, r, entry.Target, entry.BaiduPan)
+		return
+	}
+	if proxyReq.URL != "" {
+		inst.streamProxyTarget(w, r, proxyReq.URL, proxyReq.BaiduPan != "")
+		return
+	}
+	http.NotFound(w, r)
+}
+
+func (inst *instance) streamProxyTarget(w http.ResponseWriter, r *http.Request, target string, isBaiduPan bool) {
+	if err := validation.DownloadProxyURL("url", target); err != nil {
+		http.Error(w, "只允许反代 115 或百度网盘下载链接", http.StatusForbidden)
+		return
+	}
+	method := http.MethodGet
+	if r.Method == http.MethodHead {
+		method = http.MethodHead
+	}
+	req, err := http.NewRequestWithContext(r.Context(), method, target, nil)
+	if err != nil {
+		http.Error(w, "代理请求无效", http.StatusBadRequest)
+		return
+	}
+	for _, name := range []string{"Range", "Referer"} {
+		for _, value := range r.Header.Values(name) {
+			req.Header.Add(name, value)
+		}
+	}
+	if isBaiduPan {
+		req.Header.Set("User-Agent", "pan.baidu.com")
+	} else {
+		req.Header.Set("User-Agent", v115open.DEFAULTUA)
+	}
+	var transport http.RoundTripper = inst.transport
+	if inst.transport == nil {
+		transport = fnosFallbackProxyTransport
+	}
+	client := &http.Client{
+		Transport: transport,
+		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("重定向次数过多")
+			}
+			if err := validation.DownloadProxyURL("url", nextReq.URL.String()); err != nil {
+				return fmt.Errorf("拒绝重定向到非 115/百度网盘下载链接：%w", err)
+			}
+			return nil
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		status := http.StatusBadGateway
+		if !errors.Is(err, context.Canceled) {
+			if timeout, ok := errors.AsType[net.Error](errors.Unwrap(err)); errors.Is(err, context.DeadlineExceeded) || (ok && timeout.Timeout()) {
+				status = http.StatusGatewayTimeout
+			}
+		}
+		http.Error(w, "反代请求失败", status)
+		return
+	}
+	defer resp.Body.Close()
+	for k, values := range resp.Header {
+		switch strings.ToLower(k) {
+		case "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+			"te", "trailer", "transfer-encoding", "upgrade", "set-cookie", "set-cookie2":
+			continue
+		}
+		for _, v := range values {
+			w.Header().Add(k, v)
+		}
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.WriteHeader(resp.StatusCode)
+	if method == http.MethodHead {
+		return
+	}
+	if _, copyErr := io.Copy(w, resp.Body); copyErr != nil && helpers.AppLogger != nil {
+		host := ""
+		if parsedTarget, parseErr := url.Parse(target); parseErr == nil {
+			host = parsedTarget.Hostname()
+		}
+		if errors.Is(copyErr, context.Canceled) || r.Context().Err() != nil {
+			helpers.AppLogger.Debugf("[飞牛影视反代] 反代网盘下载流传输已取消：host=%s，原因=%s", host, helpers.SafeLogError(copyErr))
+		} else {
+			helpers.AppLogger.Warnf("[飞牛影视反代] 反代网盘下载流传输失败：host=%s，原因=%s", host, helpers.SafeLogError(copyErr))
+		}
+	}
 }
 
 type headWriter struct{ http.ResponseWriter }

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
@@ -16,48 +15,22 @@ func (s *SyncStrm) checkPathExists(path string) bool {
 
 // 获取本地根目录
 func (s *SyncStrm) GetLocalBaseDir() string {
-	if s.Account.SourceType == models.SourceType115 && s.local115Root != "" {
-		return s.local115Root
-	}
-	fullPath := filepath.Join(s.TargetPath, s.SourcePath)
-	if s.Account.SourceType == models.SourceType115 {
-		fullPath = filepath.Join(s.TargetPath, helpers.Local115Path(s.SourcePath))
-	}
-	fullPath = filepath.ToSlash(fullPath)
-	if s.Account.SourceType == models.SourceTypeLocal {
-		fullPath = s.TargetPath
-	}
-	return fullPath
+	return s.pathResolver().LocalBaseDir()
 }
 
 func (s *SyncStrm) MakeFullLocalPath(file *models.SyncFile) string {
+	if file == nil {
+		return ""
+	}
 	if file.LocalFilePath != "" {
 		return file.LocalFilePath
 	}
-	// 视频文件要转成 STRM 扩展名
-	fileName := file.FileName
-	if file.IsVideo {
-		ext := filepath.Ext(fileName)
-		baseName := strings.TrimSuffix(fileName, ext)
-		fileName = baseName + ".strm"
+	resolver := s.pathResolver()
+	if file.SourceType != "" {
+		resolver.SourceType = file.SourceType
 	}
-	parent := file.RemoteDirPath
-	if file.SourceType == models.SourceType115 {
-		fileName = helpers.Local115Name(fileName)
-		parent = helpers.Local115Path(parent)
-	}
-	fullPath := filepath.Join(s.TargetPath, parent, fileName)
-	if s.Account.SourceType == models.SourceTypeLocal {
-		// 本地不能拼接完整的 file.RemoteDirPath
-		relPath, err := filepath.Rel(s.SourcePath, file.RemoteDirPath)
-		if err != nil {
-			return ""
-		}
-		fullPath = filepath.Join(s.TargetPath, relPath, fileName)
-	}
-	// 将 Windows 路径转换为 Unix 路径
-	fullPath = filepath.ToSlash(fullPath)
-	return fullPath
+	localPath, _ := resolver.ResolveLocalPath(file.RemoteDirPath, file.FileName, file.IsVideo, nil, "")
+	return localPath
 }
 
 func (s *SyncStrm) removeLocalFile(filePath string, removedFileParents map[string]bool) error {

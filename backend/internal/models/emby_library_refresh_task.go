@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -312,9 +313,20 @@ func RequestEmbyRefreshTargets(syncPathId uint, targets []EmbyRefreshTarget) err
 }
 
 // RequestMediaLibraryRefreshTargets 提交各端目标；失败只影响该端。
+// 当 syncPathID == 0（独立目录监控、未绑定 Webhook/刮削等）时，只要目标携带具体条目、具体媒体库或本地路径即可进入双轨解析并安全派发；
+// 空目标或未匹配任何媒体库映射的路径会被安全跳过，绝不回退全站盲刷。
 func RequestMediaLibraryRefreshTargets(syncPathID uint, targets []EmbyRefreshTarget) error {
 	if syncPathID == 0 {
-		return nil
+		hasActionable := false
+		for _, target := range targets {
+			if target.SyncPathID > 0 || target.HasActionableTarget() {
+				hasActionable = true
+				break
+			}
+		}
+		if !hasActionable {
+			return nil
+		}
 	}
 	var errs []error
 	for _, kind := range []MediaServerType{MediaServerEmby, MediaServerJellyfin} {
@@ -337,6 +349,15 @@ func RequestMediaLibraryRefreshTargets(syncPathID uint, targets []EmbyRefreshTar
 	return errors.Join(errs...)
 }
 
+// RequestMediaLibraryRefreshByLocalPaths 按未绑定本地 STRM/目录路径向所有已启用媒体服务器提交双轨刷新任务。
+func RequestMediaLibraryRefreshByLocalPaths(localPaths []string) error {
+	targets, resolveErr := ResolveMediaLibraryRefreshTargetsByLocalPaths(localPaths)
+	if len(targets) == 0 {
+		return resolveErr
+	}
+	return errors.Join(resolveErr, RequestMediaLibraryRefreshTargets(0, targets))
+}
+
 func requestMediaLibraryRefreshTargets(kind MediaServerType, syncPathID uint, targets []EmbyRefreshTarget) error {
 	if db.Db == nil || db.IsMaintenance(db.Db) {
 		return nil
@@ -351,32 +372,49 @@ func requestMediaLibraryRefreshTargets(kind MediaServerType, syncPathID uint, ta
 	if !config.Enabled || config.ServerURL == "" || config.APIKey == "" || !config.RefreshLibraryEnabled {
 		return nil
 	}
+	prepared, err := resolvePendingUnboundRefreshTargets(kind, config, syncPathID, targets)
+	if err != nil {
+		return err
+	}
+	if len(prepared) == 0 {
+		return nil
+	}
 	serverID := ""
-	for i := range targets {
-		if targets[i].ServerID == "" {
+	for i := range prepared {
+		if prepared[i].ServerID == "" {
 			if serverID == "" {
 				serverID, err = config.Client().GetServerID(context.Background())
 				if err != nil {
 					return err
 				}
 			}
-			targets[i].ServerID = serverID
+			prepared[i].ServerID = serverID
 		}
-		if err := validateEmbyRefreshIndexServer(db.Db, targets[i]); err != nil {
+		if err := validateEmbyRefreshIndexServer(db.Db, prepared[i]); err != nil {
 			return err
 		}
 	}
-	targets = normalizeEmbyRefreshTargets(expandEmbyRefreshLibraryTargets(syncPathID, targets, kind))
+	targets = normalizeEmbyRefreshTargets(expandEmbyRefreshLibraryTargetsWithConfig(syncPathID, prepared, kind, config))
 	now := nowUnix()
+	upserted := false
 	for _, target := range targets {
+		effectiveSyncPathID := syncPathID
+		if effectiveSyncPathID == 0 && target.SyncPathID > 0 {
+			effectiveSyncPathID = target.SyncPathID
+		}
 		if target.TargetType == EmbyRefreshTargetTypeItem && target.ItemID != "" {
-			err = upsertEmbyItemRefreshTask(target, syncPathID, now)
+			err = upsertEmbyItemRefreshTask(target, effectiveSyncPathID, now)
+			upserted = true
 		} else if target.FallbackLibraryId != "" {
-			err = upsertEmbyLibraryRefreshTask(target.FallbackLibraryId, target.FallbackLibraryName, syncPathID, now, target)
+			err = upsertEmbyLibraryRefreshTask(target.FallbackLibraryId, target.FallbackLibraryName, effectiveSyncPathID, now, target)
+			upserted = true
 		}
 		if err != nil {
 			return err
 		}
+	}
+	if !upserted {
+		return nil
 	}
 	if err := reconcilePendingEmbyRefreshTasks(now); err != nil {
 		return err
@@ -386,13 +424,140 @@ func requestMediaLibraryRefreshTargets(kind MediaServerType, syncPathID uint, ta
 	return nil
 }
 
+func resolvePendingUnboundRefreshTargets(kind MediaServerType, config *MediaServerConfig, syncPathID uint, targets []EmbyRefreshTarget) ([]EmbyRefreshTarget, error) {
+	if syncPathID > 0 {
+		return targets, nil
+	}
+	prepared := make([]EmbyRefreshTarget, 0, len(targets))
+	for _, target := range targets {
+		if target.SyncPathID > 0 {
+			prepared = append(prepared, target)
+			continue
+		}
+		if target.TargetType == EmbyRefreshTargetTypeItem && strings.TrimSpace(target.ItemID) != "" {
+			prepared = append(prepared, target)
+			continue
+		}
+		if strings.TrimSpace(target.FallbackLibraryId) != "" {
+			if target.TargetType == "" {
+				target.TargetType = EmbyRefreshTargetTypeLibrary
+			}
+			prepared = append(prepared, target)
+			continue
+		}
+		localPaths := target.CollectedLocalPaths()
+		if len(localPaths) == 0 {
+			continue
+		}
+		for _, localPath := range localPaths {
+			resolved, err := resolveUnboundRefreshTargetsForPath(kind, config, localPath)
+			if err != nil {
+				return nil, err
+			}
+			for _, item := range resolved {
+				if target.ServerID != "" {
+					if item.ServerID != "" && item.ServerID != target.ServerID {
+						return nil, errors.New("刷新目标所属服务器已变更")
+					}
+					item.ServerID = target.ServerID
+				}
+				prepared = append(prepared, item)
+			}
+		}
+	}
+	return prepared, nil
+}
+
 func expandEmbyRefreshLibraryTargets(syncPathId uint, targets []EmbyRefreshTarget, kinds ...MediaServerType) []EmbyRefreshTarget {
-	libraries, err := GetEmbyLibraryIdsBySyncPathId(refreshServerType(kinds...), syncPathId)
+	kind := refreshServerType(kinds...)
+	var config *MediaServerConfig
+	if loaded, err := ReadMediaLibraryConfigSnapshot(kind); err == nil {
+		config = loaded
+	}
+	return expandEmbyRefreshLibraryTargetsWithConfig(syncPathId, targets, kind, config)
+}
+
+func expandEmbyRefreshLibraryTargetsWithConfig(syncPathId uint, targets []EmbyRefreshTarget, kind MediaServerType, config *MediaServerConfig) []EmbyRefreshTarget {
+	if syncPathId == 0 {
+		expanded := make([]EmbyRefreshTarget, 0, len(targets))
+		for _, target := range targets {
+			if target.TargetType == "" {
+				target.TargetType = EmbyRefreshTargetTypeLibrary
+			}
+			if target.TargetType == EmbyRefreshTargetTypeItem {
+				if strings.TrimSpace(target.ItemID) != "" {
+					expanded = append(expanded, target)
+				}
+				continue
+			}
+			if strings.TrimSpace(target.FallbackLibraryId) != "" {
+				expanded = append(expanded, target)
+				continue
+			}
+			for _, localPath := range target.CollectedLocalPaths() {
+				lookupPath, _, _ := resolveLookupPathForServer(config, localPath)
+				matchedLibs, err := matchEmbyLibrariesByPathWithDB(db.Db, kind, lookupPath)
+				if err != nil {
+					continue
+				}
+				for _, lib := range matchedLibs {
+					expanded = append(expanded, EmbyRefreshTarget{
+						MediaServerType:     refreshTargetServerType(target),
+						ServerID:            target.ServerID,
+						TargetType:          EmbyRefreshTargetTypeLibrary,
+						FallbackLibraryId:   lib.LibraryId,
+						FallbackLibraryName: lib.Name,
+						LocalPath:           localPath,
+					})
+				}
+			}
+		}
+		return expanded
+	}
+	libraries, err := GetEmbyLibraryIdsBySyncPathId(kind, syncPathId)
 	if err != nil {
 		return targets
 	}
 	if len(libraries) == 0 {
-		return targets
+		expanded := make([]EmbyRefreshTarget, 0, len(targets))
+		for _, target := range targets {
+			if target.TargetType == "" {
+				target.TargetType = EmbyRefreshTargetTypeLibrary
+			}
+			if target.TargetType != EmbyRefreshTargetTypeLibrary || strings.TrimSpace(target.FallbackLibraryId) != "" {
+				expanded = append(expanded, target)
+				continue
+			}
+			localPaths := target.CollectedLocalPaths()
+			if len(localPaths) == 0 {
+				expanded = append(expanded, target)
+				continue
+			}
+			matchedAny := false
+			for _, localPath := range localPaths {
+				lookupPath, _, _ := resolveLookupPathForServer(config, localPath)
+				matchedLibs, matchErr := matchEmbyLibrariesByPathWithDB(db.Db, kind, lookupPath)
+				if matchErr != nil {
+					continue
+				}
+				for _, lib := range matchedLibs {
+					matchedAny = true
+					expanded = append(expanded, EmbyRefreshTarget{
+						MediaServerType:     refreshTargetServerType(target),
+						ServerID:            target.ServerID,
+						TargetType:          EmbyRefreshTargetTypeLibrary,
+						FallbackLibraryId:   lib.LibraryId,
+						FallbackLibraryName: lib.Name,
+						SyncPathID:          syncPathId,
+						LocalPath:           localPath,
+					})
+				}
+			}
+			if !matchedAny {
+				expanded = append(expanded, target)
+			}
+		}
+		return expanded
 	}
 	libraryIDs := make([]string, 0, len(libraries))
 	for libraryID := range libraries {
@@ -1029,13 +1194,19 @@ func shouldResetEmbyRefreshDeadline(status string, deadlineAt, now int64) bool {
 
 func ensureEmbyItemRefreshTargetFallbackLibrary(tx *gorm.DB, target EmbyRefreshTarget, syncPathId uint) EmbyRefreshTarget {
 	resolution, err := resolveEmbyTargetLibraryWithDB(tx, target, []uint{syncPathId})
-	if err != nil || !resolution.Resolved {
-		target.FallbackLibraryId = ""
-		target.FallbackLibraryName = ""
+	if err == nil && resolution.Resolved {
+		target.FallbackLibraryId = resolution.LibraryID
+		target.FallbackLibraryName = resolution.LibraryName
 		return target
 	}
-	target.FallbackLibraryId = resolution.LibraryID
-	target.FallbackLibraryName = resolution.LibraryName
+	if syncPathId == 0 && len(resolution.Candidates) == 0 && strings.TrimSpace(target.FallbackLibraryId) != "" {
+		if target.FallbackLibraryName == "" {
+			target.FallbackLibraryName = embyLibraryNameWithDB(tx, target.FallbackLibraryId, "", target.MediaServerType)
+		}
+		return target
+	}
+	target.FallbackLibraryId = ""
+	target.FallbackLibraryName = ""
 	return target
 }
 
@@ -1267,6 +1438,9 @@ func getEmbyRefreshTaskLibraryIdsWithDB(tx *gorm.DB, task *EmbyLibraryRefreshTas
 			libraryIDs = append(libraryIDs, resolution.LibraryID)
 		}
 	}
+	if len(libraryIDs) == 0 && len(task.GetSyncPathIds()) == 0 && strings.TrimSpace(task.FallbackLibraryId) != "" {
+		return []string{task.FallbackLibraryId}, nil
+	}
 	return mergeStringIds(libraryIDs, nil), nil
 }
 
@@ -1412,6 +1586,16 @@ func hasStringIntersection(left []string, right []string) bool {
 	return false
 }
 
+func hasConcreteEmbyRefreshTarget(task *EmbyLibraryRefreshTask) bool {
+	if task == nil {
+		return false
+	}
+	if task.TargetType == EmbyLibraryRefreshTargetTypeItem {
+		return len(task.GetItemIds()) > 0
+	}
+	return strings.TrimSpace(task.LibraryId) != ""
+}
+
 func IsEmbyLibraryRefreshTaskReady(task *EmbyLibraryRefreshTask, now int64) (bool, string, error) {
 	if task == nil {
 		return false, "empty_task", nil
@@ -1427,7 +1611,7 @@ func IsEmbyLibraryRefreshTaskReady(task *EmbyLibraryRefreshTask, now int64) (boo
 	}
 
 	syncPathIds := task.GetSyncPathIds()
-	if len(syncPathIds) == 0 {
+	if len(syncPathIds) == 0 && !hasConcreteEmbyRefreshTarget(task) {
 		return false, "empty_sync_paths", nil
 	}
 	libraryIds, err := getEmbyRefreshTaskLibraryIdsWithDB(db.Db, task)
@@ -2021,6 +2205,9 @@ func executeEmbyRefreshTaskContext(ctx context.Context, client *embyclientrestgo
 				if !resolution.Resolved {
 					resolution = resolveEmbyTargetLibraryRemoteContext(ctx, EmbyRefreshTarget{MediaServerType: task.MediaServerType, ServerID: task.ServerID, TargetType: EmbyRefreshTargetTypeItem, ItemID: itemId}, configs...)
 				}
+				if !resolution.Resolved && len(task.GetSyncPathIds()) == 0 && len(resolution.Candidates) == 0 && strings.TrimSpace(task.FallbackLibraryId) != "" {
+					resolution = resolvedEmbyLibrary(task.FallbackLibraryId, embyLibraryNameWithDB(db.Db, task.FallbackLibraryId, task.FallbackLibraryName, task.MediaServerType), EmbyLibraryResolutionSourceFallbackHint, nil)
+				}
 				if !resolution.Resolved {
 					return err
 				}
@@ -2040,6 +2227,9 @@ func executeEmbyRefreshTaskContext(ctx context.Context, client *embyclientrestgo
 			helpers.AppLogger.Infof("已触发 %s 条目刷新，ItemId %s => %s，recursive=%v", task.MediaServerType.DisplayName(), itemId, task.LibraryName, task.ItemRecursive)
 		}
 		return nil
+	}
+	if strings.TrimSpace(task.LibraryId) == "" {
+		return errors.New("媒体库刷新任务缺少 library ID")
 	}
 	return refreshLibrary(task.LibraryId, task.LibraryName)
 }

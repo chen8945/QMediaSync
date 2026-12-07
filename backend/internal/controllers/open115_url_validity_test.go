@@ -23,6 +23,7 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
+	"qmediasync/internal/playback"
 	v115open "qmediasync/internal/v115/openapi"
 
 	"github.com/coocood/freecache"
@@ -203,56 +204,61 @@ func TestGet115UrlByPickCodeSkipsHEADWhenURLValidityCheckDisabled(t *testing.T) 
 	}
 }
 
-func TestGet115UrlByPickCode获取缓存锁超时时返回错误响应(t *testing.T) {
+func TestGet115UrlByPickCode请求超时时返回错误响应(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	setupControllerTestDB(t, &models.Account{}, &models.Settings{})
 
 	prevCache, prevSize := db.Cache.SwapInstance(freecache.NewCache(1024*1024), 1024*1024)
-	originalLockWait := v115URLCacheLockWait
 	setup115PlaybackSettings(t, &models.Settings{
-		URLValidityCheckEnabled:        1,
+		URLValidityCheckEnabled:        0,
 		URLValidityCheckTimeoutSeconds: 3,
 	})
-	v115URLCacheLockWait = 20 * time.Millisecond
 	t.Cleanup(func() {
 		db.Cache.SwapInstance(prevCache, prevSize)
-		v115URLCacheLockWait = originalLockWait
 	})
 
 	account := &models.Account{
-		Name:       "115 锁超时测试账号",
+		ID:         9911502,
+		Name:       "115 超时测试账号",
 		SourceType: models.SourceType115,
 		UserId:     "user-115-lock-timeout",
+		Token:      "tok-timeout",
 	}
 	if err := db.Db.Create(account).Error; err != nil {
 		t.Fatalf("创建测试账号失败：%v", err)
 	}
+	executor := v115open.GetGlobalExecutor()
+	executor.Start()
+	t.Cleanup(executor.Stop)
+	client := account.Get115Client()
+	client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}))
+	t.Cleanup(func() { client.SetTransport(http.DefaultTransport) })
 
 	pickCode := "pick-lock-timeout"
 	userAgent := "qms-lock-timeout-agent"
-	cacheKey := v115URLCacheKey(pickCode, 1, models.SettingsGlobal.LocalProxy, userAgent)
-	if !keyLock.LockWithTimeout(cacheKey, time.Millisecond) {
-		t.Fatal("预先获取缓存锁失败")
-	}
-	defer keyLock.Unlock(cacheKey)
 
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	req := httptest.NewRequest(http.MethodGet, "/115/newurl?pickcode="+pickCode+"&userid="+account.UserId+"&force=1", nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/115/newurl?pickcode="+pickCode+"&userid="+account.UserId+"&force=1", nil).WithContext(ctx)
 	req.Header.Set("User-Agent", userAgent)
 	c.Request = req
 
 	Get115UrlByPickCode(c)
 
-	if w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("HTTP 状态码 = %d，期望 %d", w.Code, http.StatusServiceUnavailable)
+	if w.Code != http.StatusGatewayTimeout {
+		t.Fatalf("HTTP 状态码 = %d，期望 %d，body=%s", w.Code, http.StatusGatewayTimeout, w.Body.String())
 	}
 	var response httpapi.APIResponse[any]
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.Status != w.Code || response.ErrorCode != "RESOURCE_BUSY" || response.Message == "" || w.Header().Get("Location") != "" {
-		t.Fatalf("未返回缓存锁占用错误: %+v", response)
+	if response.Status != w.Code || response.ErrorCode != "UPSTREAM_TIMEOUT" || response.Message == "" || w.Header().Get("Location") != "" {
+		t.Fatalf("未返回预期超时错误: %+v", response)
 	}
 }
 
@@ -618,43 +624,6 @@ func TestGet115URLMissPreservesSDKFailure(t *testing.T) {
 	}
 }
 
-func TestKeyLockWithTimeoutRefCountsAndEvictsEntries(t *testing.T) {
-	var kl KeyLockWithTimeout
-
-	if !kl.TryAcquire("k1") {
-		t.Fatal("首次 TryAcquire 应成功")
-	}
-	if kl.TryAcquire("k1") {
-		t.Fatal("持有期间重复 TryAcquire 应返回 false")
-	}
-	if kl.LockWithTimeout("k1", 5*time.Millisecond) {
-		t.Fatal("持有期间超时加锁应返回 false")
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if kl.lockContext(ctx, "k1", time.Second) {
-		t.Fatal("已取消上下文不应获取到锁")
-	}
-
-	acquired := make(chan bool, 1)
-	go func() {
-		acquired <- kl.LockWithTimeout("k1", time.Second)
-	}()
-	time.Sleep(10 * time.Millisecond)
-	kl.Unlock("k1")
-	if !<-acquired {
-		t.Fatal("释放锁后等待方应立即获锁")
-	}
-	kl.Unlock("k1")
-
-	kl.mu.Lock()
-	remaining := len(kl.entries)
-	kl.mu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("引用归零后条目应从 map 删除，实际剩余 %d", remaining)
-	}
-}
-
 func TestCheckURLValidityRejectsNonHTTPSchemes(t *testing.T) {
 	for _, raw := range []string{"", "file:///etc/passwd", "ftp://example.com/file.mkv", "://invalid"} {
 		if checkURLValidity(t.Context(), raw, "qms-test", time.Second) {
@@ -680,9 +649,7 @@ func TestGet115UrlByPickCodeHEADGraceWindowAndSingleCacheHitInfoLog(t *testing.T
 		db.Cache.SwapInstance(prevCache, prevSize)
 		helpers.AppLogger = originalLogger
 		helpers.SetGlobalLogLevel(originalLevel)
-		v115URLValidityGrace.mu.Lock()
-		clear(v115URLValidityGrace.entries)
-		v115URLValidityGrace.mu.Unlock()
+		playback.DefaultDirectLinkService.Clear()
 	})
 
 	account := &models.Account{
@@ -728,6 +695,7 @@ func TestGet115UrlByPickCodeHEADGraceWindowAndSingleCacheHitInfoLog(t *testing.T
 
 	// 更换缓存 URL 后应重新触发 HEAD 校验。
 	newCachedURL := targetServer.URL + "/movie-v2.mkv"
+	playback.DefaultDirectLinkService.Clear()
 	db.Cache.Set(cacheKey, []byte(newCachedURL), 3000)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)

@@ -73,6 +73,36 @@ type EmbyRefreshTarget struct {
 	SyncPathID          uint
 	FallbackLibraryId   string
 	FallbackLibraryName string
+	LocalPath           string   `json:"local_path,omitempty"`
+	LocalPaths          []string `json:"local_paths,omitempty"`
+}
+
+// CollectedLocalPaths 返回刷新目标中去重后的非空本地 STRM/目录路径列表。
+func (t EmbyRefreshTarget) CollectedLocalPaths() []string {
+	var paths []string
+	appendUnique := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || slices.Contains(paths, trimmed) {
+			return
+		}
+		paths = append(paths, trimmed)
+	}
+	appendUnique(t.LocalPath)
+	for _, p := range t.LocalPaths {
+		appendUnique(p)
+	}
+	return paths
+}
+
+// HasActionableTarget 判断刷新目标是否携带明确的条目、媒体库或可解析本地路径。
+func (t EmbyRefreshTarget) HasActionableTarget() bool {
+	if t.TargetType == EmbyRefreshTargetTypeItem && strings.TrimSpace(t.ItemID) != "" {
+		return true
+	}
+	if strings.TrimSpace(t.FallbackLibraryId) != "" {
+		return true
+	}
+	return len(t.CollectedLocalPaths()) > 0
 }
 
 // ResolveEmbyRefreshTarget 解析 SyncFile 对应的 Emby 刷新目标。
@@ -81,6 +111,8 @@ func ResolveEmbyRefreshTarget(syncFile *SyncFile) (EmbyRefreshTarget, error) {
 }
 
 // ResolveMediaLibraryRefreshTarget 只解析所属端的当前条目和关联。
+// 已绑定 SyncPathId > 0 沿用 Track 1（本地索引 -> 同季/同剧 -> 路径映射反查 -> 关联媒体库）；
+// 未绑定 SyncPathId == 0 走 Track 2（路径映射反查 -> FindItemByPath -> locations_json 最长前缀 -> 安全跳过）。
 func ResolveMediaLibraryRefreshTarget(kind MediaServerType, syncFile *SyncFile) (result EmbyRefreshTarget, resultErr error) {
 	if err := kind.Validate(); err != nil {
 		return EmbyRefreshTarget{MediaServerType: kind}, err
@@ -89,9 +121,44 @@ func ResolveMediaLibraryRefreshTarget(kind MediaServerType, syncFile *SyncFile) 
 	if syncFile == nil {
 		return EmbyRefreshTarget{MediaServerType: kind, TargetType: EmbyRefreshTargetTypeLibrary}, nil
 	}
+	if syncFile.SyncPathId == 0 {
+		localPath := strings.TrimSpace(syncFile.LocalFilePath)
+		if localPath == "" {
+			return EmbyRefreshTarget{MediaServerType: kind, TargetType: EmbyRefreshTargetTypeLibrary}, nil
+		}
+		config, err := ReadMediaLibraryConfigSnapshot(kind)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return EmbyRefreshTarget{MediaServerType: kind, TargetType: EmbyRefreshTargetTypeLibrary}, nil
+		}
+		if err != nil {
+			return EmbyRefreshTarget{MediaServerType: kind}, err
+		}
+		if !config.Enabled || config.ServerURL == "" || config.APIKey == "" {
+			return EmbyRefreshTarget{MediaServerType: kind, TargetType: EmbyRefreshTargetTypeLibrary}, nil
+		}
+		resolved, err := resolveUnboundRefreshTargetsForPath(kind, config, localPath)
+		if err != nil {
+			return EmbyRefreshTarget{MediaServerType: kind}, err
+		}
+		if len(resolved) == 0 {
+			return EmbyRefreshTarget{MediaServerType: kind, TargetType: EmbyRefreshTargetTypeLibrary}, nil
+		}
+		if len(resolved) == 1 {
+			return resolved[0], nil
+		}
+		return EmbyRefreshTarget{
+			MediaServerType: kind,
+			TargetType:      EmbyRefreshTargetTypeLibrary,
+			LocalPath:       localPath,
+		}, nil
+	}
+
 	withFallback := func(target EmbyRefreshTarget) EmbyRefreshTarget {
 		target.MediaServerType = kind
 		target.SyncPathID = syncFile.SyncPathId
+		if target.LocalPath == "" && strings.TrimSpace(syncFile.LocalFilePath) != "" {
+			target.LocalPath = strings.TrimSpace(syncFile.LocalFilePath)
+		}
 		resolution, err := resolveEmbyTargetLibraryWithDB(db.Db, target, []uint{syncFile.SyncPathId})
 		if err == nil && resolution.Resolved {
 			target.FallbackLibraryId = resolution.LibraryID
@@ -112,31 +179,65 @@ func ResolveMediaLibraryRefreshTarget(kind MediaServerType, syncFile *SyncFile) 
 		return resolveEmbyRefreshTargetWithSiblingFallback(target, syncFile.SyncPathId), nil
 	}
 
-	if item, err := findEmbyItemByPath(syncFile, kind); err != nil {
-		helpers.AppLogger.Warnf("按路径兜底查询 媒体条目失败，将回退媒体库刷新：%v", err)
-	} else if item != nil {
-		target := targetFromEmbyPathItem(item)
-		target.MediaServerType = kind
-		localResolution, localErr := resolveEmbyTargetLibraryWithDB(db.Db, target, []uint{syncFile.SyncPathId})
-		if localErr == nil && localResolution.Resolved &&
-			(localResolution.Source == EmbyLibraryResolutionSourceItem || localResolution.Source == EmbyLibraryResolutionSourceSiblingEpisode) {
-			target.FallbackLibraryId = localResolution.LibraryID
-			target.FallbackLibraryName = localResolution.LibraryName
-			return target, nil
+	localPath := strings.TrimSpace(syncFile.LocalFilePath)
+	var lookupPath string
+	if localPath != "" {
+		config, cfgErr := ReadMediaLibraryConfigSnapshot(kind)
+		if cfgErr != nil && !errors.Is(cfgErr, gorm.ErrRecordNotFound) {
+			helpers.AppLogger.Warnf("读取 %s 配置失败，将回退媒体库刷新：%v", kind.DisplayName(), cfgErr)
+		} else if cfgErr == nil && config.Enabled && config.ServerURL != "" && config.APIKey != "" {
+			var mapped *EmbyPathMapping
+			lookupPath, mapped, _ = resolveLookupPathForServer(config, localPath)
+			if indexedItem, idxErr := findEmbyMediaItemByPathWithDB(db.Db, kind, lookupPath); idxErr == nil && indexedItem != nil {
+				return withFallback(targetFromEmbyMediaItem(indexedItem)), nil
+			}
+			if item, err := findEmbyItemByMappedPath(config, lookupPath, mapped); err != nil {
+				helpers.AppLogger.Warnf("按路径兜底查询 媒体条目失败，将回退媒体库刷新：%v", err)
+			} else if item != nil {
+				target := targetFromEmbyPathItem(item)
+				target.MediaServerType = kind
+				target.SyncPathID = syncFile.SyncPathId
+				target.LocalPath = localPath
+				localResolution, localErr := resolveEmbyTargetLibraryWithDB(db.Db, target, []uint{syncFile.SyncPathId})
+				if localErr == nil && localResolution.Resolved &&
+					(localResolution.Source == EmbyLibraryResolutionSourceItem || localResolution.Source == EmbyLibraryResolutionSourceSiblingEpisode) {
+					target.FallbackLibraryId = localResolution.LibraryID
+					target.FallbackLibraryName = localResolution.LibraryName
+					return target, nil
+				}
+				if resolution := resolveEmbyTargetLibraryRemote(target, config); resolution.Resolved {
+					target.FallbackLibraryId = resolution.LibraryID
+					target.FallbackLibraryName = resolution.LibraryName
+					return target, nil
+				}
+				if matchedLibs, matchErr := matchEmbyLibrariesByPathWithDB(db.Db, kind, lookupPath); matchErr == nil && len(matchedLibs) == 1 {
+					target.FallbackLibraryId = matchedLibs[0].LibraryId
+					target.FallbackLibraryName = matchedLibs[0].Name
+					return target, nil
+				}
+				if localErr == nil && localResolution.Resolved {
+					target.FallbackLibraryId = localResolution.LibraryID
+					target.FallbackLibraryName = localResolution.LibraryName
+				}
+				return target, nil
+			}
 		}
-		if resolution := resolveEmbyTargetLibraryRemote(target); resolution.Resolved {
-			target.FallbackLibraryId = resolution.LibraryID
-			target.FallbackLibraryName = resolution.LibraryName
-			return target, nil
-		}
-		if localErr == nil && localResolution.Resolved {
-			target.FallbackLibraryId = localResolution.LibraryID
-			target.FallbackLibraryName = localResolution.LibraryName
-		}
-		return target, nil
 	}
 
-	return withFallback(EmbyRefreshTarget{MediaServerType: kind, TargetType: EmbyRefreshTargetTypeLibrary}), nil
+	fallback := withFallback(EmbyRefreshTarget{
+		MediaServerType: kind,
+		TargetType:      EmbyRefreshTargetTypeLibrary,
+		LocalPath:       localPath,
+	})
+	if fallback.FallbackLibraryId == "" && lookupPath != "" {
+		if boundLibs, err := GetEmbyLibraryIdsBySyncPathId(kind, syncFile.SyncPathId); err == nil && len(boundLibs) == 0 {
+			if matchedLibs, matchErr := matchEmbyLibrariesByPathWithDB(db.Db, kind, lookupPath); matchErr == nil && len(matchedLibs) == 1 {
+				fallback.FallbackLibraryId = matchedLibs[0].LibraryId
+				fallback.FallbackLibraryName = matchedLibs[0].Name
+			}
+		}
+	}
+	return fallback, nil
 }
 
 func findEmbyItemBySyncFile(syncFile *SyncFile, kinds ...MediaServerType) (*EmbyMediaItem, error) {
@@ -144,9 +245,18 @@ func findEmbyItemBySyncFile(syncFile *SyncFile, kinds ...MediaServerType) (*Emby
 	if syncFile == nil {
 		return nil, nil
 	}
-	query := db.Db.Where("sync_file_id = ?", syncFile.ID)
-	if lookupKey := syncFileLookupKey(*syncFile); lookupKey != "" {
+	lookupKey := syncFileLookupKey(*syncFile)
+	if syncFile.ID == 0 && lookupKey == "" {
+		return nil, nil
+	}
+	var query *gorm.DB
+	switch {
+	case syncFile.ID > 0 && lookupKey != "":
 		query = db.Db.Where("sync_file_id = ? OR pick_code = ?", syncFile.ID, lookupKey)
+	case syncFile.ID > 0:
+		query = db.Db.Where("sync_file_id = ?", syncFile.ID)
+	default:
+		query = db.Db.Where("pick_code = ?", lookupKey)
 	}
 	var relation EmbyMediaSyncFile
 	err := query.Where("media_server_type = ?", kind).Order("id ASC").First(&relation).Error
@@ -257,17 +367,193 @@ func resolveSiblingSeasonOrSeries(syncFile *SyncFile, kinds ...MediaServerType) 
 	return EmbyRefreshTarget{MediaServerType: kind}, false, nil
 }
 
+func resolveLookupPathForServer(config *MediaServerConfig, localPath string) (string, *EmbyPathMapping, bool) {
+	trimmed := strings.TrimSpace(localPath)
+	if trimmed == "" {
+		return "", nil, false
+	}
+	if config != nil && len(config.PathMappings) > 0 {
+		if remotePath, mapping, ok := MapLocalPathToRemote(trimmed, config.PathMappings); ok {
+			return remotePath, mapping, true
+		}
+	}
+	return trimmed, nil, false
+}
+
+func mediaPathQueryCandidates(lookupPath string) []string {
+	trimmed := strings.TrimSpace(lookupPath)
+	if trimmed == "" {
+		return nil
+	}
+	candidates := []string{trimmed}
+	if norm, windows, err := normalizeEmbyMappingPath(trimmed); err == nil {
+		if norm != trimmed {
+			candidates = append(candidates, norm)
+		}
+		if windows {
+			backslash := strings.ReplaceAll(norm, "/", `\`)
+			if !slices.Contains(candidates, backslash) {
+				candidates = append(candidates, backslash)
+			}
+		}
+	}
+	return candidates
+}
+
+func findEmbyMediaItemByPathWithDB(tx *gorm.DB, kind MediaServerType, lookupPath string) (*EmbyMediaItem, error) {
+	if tx == nil || kind.Validate() != nil {
+		return nil, nil
+	}
+	candidates := mediaPathQueryCandidates(lookupPath)
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	var item EmbyMediaItem
+	err := tx.Where("media_server_type = ? AND path IN ?", kind, candidates).Order("id ASC").First(&item).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &item, nil
+}
+
 func findEmbyItemByPath(syncFile *SyncFile, kinds ...MediaServerType) (*embyclientrestgo.BaseItemDtoV2, error) {
 	kind := refreshServerType(kinds...)
-	if syncFile == nil || syncFile.LocalFilePath == "" {
+	if syncFile == nil || strings.TrimSpace(syncFile.LocalFilePath) == "" {
 		return nil, nil
 	}
 	config, err := ReadMediaLibraryConfigSnapshot(kind)
 	if err != nil || !config.Enabled || config.ServerURL == "" || config.APIKey == "" {
 		return nil, err
 	}
+	lookupPath, mapping, _ := resolveLookupPathForServer(config, syncFile.LocalFilePath)
+	return findEmbyItemByMappedPath(config, lookupPath, mapping)
+}
+
+func findEmbyItemByMappedPath(config *MediaServerConfig, lookupPath string, mapping *EmbyPathMapping) (*embyclientrestgo.BaseItemDtoV2, error) {
+	if config == nil || !config.Enabled || config.ServerURL == "" || config.APIKey == "" || strings.TrimSpace(lookupPath) == "" {
+		return nil, nil
+	}
+	// Jellyfin 不支持 Emby 的 /Items?Path=... 查询，跳过远端路径查询，避免多余请求。
+	if config.MediaServerType == MediaServerJellyfin {
+		return nil, nil
+	}
 	client := config.Client()
-	return client.FindItemByPath(syncFile.LocalFilePath)
+	queryPath := func(path string) (*embyclientrestgo.BaseItemDtoV2, error) {
+		item, err := client.FindItemByPath(path)
+		if err != nil || item != nil {
+			return item, err
+		}
+		if norm, windows, normErr := normalizeEmbyMappingPath(path); normErr == nil && windows {
+			backslash := strings.ReplaceAll(norm, "/", `\`)
+			if backslash != path {
+				return client.FindItemByPath(backslash)
+			}
+		}
+		return nil, nil
+	}
+	item, err := queryPath(lookupPath)
+	if err != nil || item != nil {
+		return item, err
+	}
+	parentDir, ok := normalizedMappingParentDir(lookupPath)
+	if !ok {
+		return nil, nil
+	}
+	if mapping != nil {
+		rel, inside := mapping.RelativePath(parentDir)
+		if !inside || rel == "." {
+			return nil, nil
+		}
+	}
+	if isEmbyLibraryRootLocationWithDB(db.Db, config.MediaServerType, parentDir) {
+		return nil, nil
+	}
+	parentItem, parentErr := queryPath(parentDir)
+	if parentErr != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Debugf("按父目录查询 %s 媒体条目未命中，将回退媒体库路径前缀匹配：path=%s err=%v", config.MediaServerType.DisplayName(), parentDir, parentErr)
+		}
+		return nil, nil
+	}
+	return parentItem, nil
+}
+
+// resolveUnboundRefreshTargetsForPath 执行 Track 2 / Tier 3 解析流程：
+// 1. 最长前缀反向路径映射 LocalRoot -> EmbyRoot；
+// 2. 本地 media_server_items 路径查询 -> Emby 远端 FindItemByPath（文件及父目录）；
+// 3. 未命中时按 media_server_libraries.locations_json 最长前缀匹配归属媒体库；
+// 4. 全部未命中时安全跳过并记录清晰日志，绝不回退为全站盲刷。
+func resolveUnboundRefreshTargetsForPath(kind MediaServerType, config *MediaServerConfig, localPath string) ([]EmbyRefreshTarget, error) {
+	trimmed := strings.TrimSpace(localPath)
+	if trimmed == "" || config == nil {
+		return nil, nil
+	}
+	lookupPath, mapping, _ := resolveLookupPathForServer(config, trimmed)
+
+	if indexedItem, err := findEmbyMediaItemByPathWithDB(db.Db, kind, lookupPath); err != nil {
+		return nil, err
+	} else if indexedItem != nil {
+		target := targetFromEmbyMediaItem(indexedItem)
+		target.MediaServerType = kind
+		target.LocalPath = trimmed
+		if target.FallbackLibraryId != "" && target.FallbackLibraryName == "" {
+			target.FallbackLibraryName = embyLibraryNameWithDB(db.Db, target.FallbackLibraryId, "", kind)
+		}
+		return []EmbyRefreshTarget{target}, nil
+	}
+
+	if item, err := findEmbyItemByMappedPath(config, lookupPath, mapping); err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("按路径查询 %s 媒体条目失败，将尝试按媒体库路径前缀匹配：%v", kind.DisplayName(), err)
+		}
+	} else if item != nil {
+		target := targetFromEmbyPathItem(item)
+		target.MediaServerType = kind
+		target.LocalPath = trimmed
+		localResolution, localErr := resolveEmbyTargetLibraryWithDB(db.Db, target, nil)
+		if localErr == nil && localResolution.Resolved &&
+			(localResolution.Source == EmbyLibraryResolutionSourceItem || localResolution.Source == EmbyLibraryResolutionSourceSiblingEpisode) {
+			target.FallbackLibraryId = localResolution.LibraryID
+			target.FallbackLibraryName = localResolution.LibraryName
+			return []EmbyRefreshTarget{target}, nil
+		}
+		if resolution := resolveEmbyTargetLibraryRemote(target, config); resolution.Resolved {
+			target.FallbackLibraryId = resolution.LibraryID
+			target.FallbackLibraryName = resolution.LibraryName
+			return []EmbyRefreshTarget{target}, nil
+		}
+		if matchedLibs, matchErr := matchEmbyLibrariesByPathWithDB(db.Db, kind, lookupPath); matchErr == nil && len(matchedLibs) == 1 {
+			target.FallbackLibraryId = matchedLibs[0].LibraryId
+			target.FallbackLibraryName = matchedLibs[0].Name
+		}
+		return []EmbyRefreshTarget{target}, nil
+	}
+
+	matchedLibs, err := matchEmbyLibrariesByPathWithDB(db.Db, kind, lookupPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(matchedLibs) > 0 {
+		targets := make([]EmbyRefreshTarget, 0, len(matchedLibs))
+		for _, lib := range matchedLibs {
+			targets = append(targets, EmbyRefreshTarget{
+				MediaServerType:     kind,
+				TargetType:          EmbyRefreshTargetTypeLibrary,
+				FallbackLibraryId:   lib.LibraryId,
+				FallbackLibraryName: lib.Name,
+				LocalPath:           trimmed,
+			})
+		}
+		return targets, nil
+	}
+
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("%s 刷新已安全跳过：路径 %s 未匹配任何媒体库路径映射", kind.DisplayName(), trimmed)
+	}
+	return nil, nil
 }
 
 func targetFromEmbyMediaItem(item *EmbyMediaItem) EmbyRefreshTarget {
@@ -649,6 +935,13 @@ func validateEmbyRefreshIndexServer(tx *gorm.DB, target EmbyRefreshTarget) error
 
 // ResolveMediaLibraryRefreshTargets 为每个已启用端记录真实目标身份，单端错误不跳过另一端。
 func ResolveMediaLibraryRefreshTargets(syncFile *SyncFile) ([]EmbyRefreshTarget, error) {
+	if syncFile != nil && syncFile.SyncPathId == 0 {
+		localPath := strings.TrimSpace(syncFile.LocalFilePath)
+		if localPath == "" {
+			return nil, nil
+		}
+		return ResolveMediaLibraryRefreshTargetsByLocalPaths([]string{localPath})
+	}
 	var targets []EmbyRefreshTarget
 	var errs []error
 	for _, kind := range []MediaServerType{MediaServerEmby, MediaServerJellyfin} {
@@ -668,30 +961,141 @@ func ResolveMediaLibraryRefreshTargets(syncFile *SyncFile) ([]EmbyRefreshTarget,
 			errs = append(errs, err)
 			continue
 		}
-		// 同一连接可离线冻结原身份；入队校验本地归属，执行前核验远端。
-		var state EmbyIndexState
-		if err := db.Db.Where("media_server_type = ? AND server_config_key = ?", kind, EmbyServerConfigIdentity(config)).Limit(1).Find(&state).Error; err != nil {
+		frozen, err := freezeMediaLibraryRefreshTargetServerID(kind, config, target)
+		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		serverID := state.ServerID
-		if serverID == "" {
-			serverID, err = config.Client().GetServerID(context.Background())
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-		}
-		if target.ServerID != "" && target.ServerID != serverID {
-			errs = append(errs, errors.New("刷新目标所属服务器已变更"))
-			continue
-		}
-		target.ServerID = serverID
-		if err := validateEmbyRefreshIndexServer(db.Db, target); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		targets = append(targets, target)
+		targets = append(targets, frozen)
 	}
 	return targets, errors.Join(errs...)
+}
+
+// ResolveMediaLibraryRefreshTargetsByLocalPath 按本地 STRM/目录路径为指定媒体服务器解析未绑定刷新目标。
+func ResolveMediaLibraryRefreshTargetsByLocalPath(kind MediaServerType, localPath string) ([]EmbyRefreshTarget, error) {
+	if err := kind.Validate(); err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(localPath)
+	if trimmed == "" {
+		return nil, nil
+	}
+	config, err := ReadMediaLibraryConfigSnapshot(kind)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !config.Enabled || !config.RefreshLibraryEnabled || config.ServerURL == "" || config.APIKey == "" {
+		return nil, nil
+	}
+	resolved, err := resolveUnboundRefreshTargetsForPath(kind, config, trimmed)
+	if err != nil || len(resolved) == 0 {
+		return nil, err
+	}
+	serverID, err := resolveCurrentMediaLibraryServerID(kind, config)
+	if err != nil {
+		return nil, err
+	}
+	var frozenTargets []EmbyRefreshTarget
+	var errs []error
+	for _, target := range resolved {
+		frozen, err := applyFrozenServerIDToRefreshTarget(kind, serverID, target)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		frozenTargets = append(frozenTargets, frozen)
+	}
+	return frozenTargets, errors.Join(errs...)
+}
+
+// ResolveMediaLibraryRefreshTargetsByLocalPaths 按本地 STRM/目录路径列表为所有已启用端解析未绑定刷新目标。
+// 未匹配任何媒体库路径映射的路径会安全跳过，绝不回退全站盲刷。
+func ResolveMediaLibraryRefreshTargetsByLocalPaths(localPaths []string) ([]EmbyRefreshTarget, error) {
+	uniquePaths := make([]string, 0, len(localPaths))
+	for _, raw := range localPaths {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || slices.Contains(uniquePaths, trimmed) {
+			continue
+		}
+		uniquePaths = append(uniquePaths, trimmed)
+	}
+	if len(uniquePaths) == 0 {
+		return nil, nil
+	}
+	var targets []EmbyRefreshTarget
+	var errs []error
+	for _, kind := range []MediaServerType{MediaServerEmby, MediaServerJellyfin} {
+		config, err := ReadMediaLibraryConfigSnapshot(kind)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !config.Enabled || !config.RefreshLibraryEnabled || config.ServerURL == "" || config.APIKey == "" {
+			continue
+		}
+		var resolved []EmbyRefreshTarget
+		for _, path := range uniquePaths {
+			pathTargets, resolveErr := resolveUnboundRefreshTargetsForPath(kind, config, path)
+			if resolveErr != nil {
+				errs = append(errs, resolveErr)
+				continue
+			}
+			resolved = append(resolved, pathTargets...)
+		}
+		if len(resolved) == 0 {
+			continue
+		}
+		serverID, idErr := resolveCurrentMediaLibraryServerID(kind, config)
+		if idErr != nil {
+			errs = append(errs, idErr)
+			continue
+		}
+		for _, target := range resolved {
+			frozen, freezeErr := applyFrozenServerIDToRefreshTarget(kind, serverID, target)
+			if freezeErr != nil {
+				errs = append(errs, freezeErr)
+				continue
+			}
+			targets = append(targets, frozen)
+		}
+	}
+	return targets, errors.Join(errs...)
+}
+
+func resolveCurrentMediaLibraryServerID(kind MediaServerType, config *MediaServerConfig) (string, error) {
+	// 同一连接可离线冻结原身份；入队校验本地归属，执行前核验远端。
+	var state EmbyIndexState
+	if err := db.Db.Where("media_server_type = ? AND server_config_key = ?", kind, EmbyServerConfigIdentity(config)).Limit(1).Find(&state).Error; err != nil {
+		return "", err
+	}
+	if state.ServerID != "" {
+		return state.ServerID, nil
+	}
+	return config.Client().GetServerID(context.Background())
+}
+
+func applyFrozenServerIDToRefreshTarget(kind MediaServerType, serverID string, target EmbyRefreshTarget) (EmbyRefreshTarget, error) {
+	if target.ServerID != "" && target.ServerID != serverID {
+		return EmbyRefreshTarget{}, errors.New("刷新目标所属服务器已变更")
+	}
+	target.MediaServerType = kind
+	target.ServerID = serverID
+	if err := validateEmbyRefreshIndexServer(db.Db, target); err != nil {
+		return EmbyRefreshTarget{}, err
+	}
+	return target, nil
+}
+
+func freezeMediaLibraryRefreshTargetServerID(kind MediaServerType, config *MediaServerConfig, target EmbyRefreshTarget) (EmbyRefreshTarget, error) {
+	serverID, err := resolveCurrentMediaLibraryServerID(kind, config)
+	if err != nil {
+		return EmbyRefreshTarget{}, err
+	}
+	return applyFrozenServerIDToRefreshTarget(kind, serverID, target)
 }

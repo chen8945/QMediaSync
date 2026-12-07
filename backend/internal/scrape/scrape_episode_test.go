@@ -204,8 +204,8 @@ func TestEpisodeScrapeFileErrorsKeepSource(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.copyError {
-				// 远端来源的镜像目录由 LocalPath 与远端季路径派生。
-				destFile := filepath.Join(sp.LocalPath, mediaFile.GetDestFullSeasonPath(), mediaFile.GetEpisodePosterName())
+				// 经由唯一共享 StrmPathResolver 定位本集海报输出位置，并放置损坏软链触发复制错误。
+				destFile := scrapeSTRMMetaPath(sp, mediaFile.GetDestFullSeasonPath(), mediaFile.GetEpisodePosterName())
 				if err := os.MkdirAll(filepath.Dir(destFile), 0755); err != nil {
 					t.Fatal(err)
 				}

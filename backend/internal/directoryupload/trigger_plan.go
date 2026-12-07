@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 
 	"gorm.io/gorm"
@@ -97,6 +99,7 @@ func (service *Service) buildTriggerPlan(
 		return plan, err
 	}
 	if plan.skip {
+		logTriggerPlanDecision(rule, rel, plan)
 		return plan, nil
 	}
 
@@ -107,10 +110,26 @@ func (service *Service) buildTriggerPlan(
 	if !canUpload {
 		plan.skip = true
 		plan.addReason(triggerReasonActiveUploadTask)
+		logTriggerPlanDecision(rule, rel, plan)
 		return plan, nil
 	}
 	plan.addReason(triggerReasonCreateUploadTask)
+	logTriggerPlanDecision(rule, rel, plan)
 	return plan, nil
+}
+
+func logTriggerPlanDecision(rule *models.DirectoryUploadRule, rel string, plan triggerPlan) {
+	if helpers.AppLogger == nil || rule == nil {
+		return
+	}
+	helpers.AppLogger.Debugf(
+		"[目录上传] 触发计划判定：rule_id=%d relative_path=%s skip=%t force=%t reasons=%s",
+		rule.ID,
+		rel,
+		plan.skip,
+		plan.force,
+		plan.reasonString(),
+	)
 }
 
 func (service *Service) applyProcessedLedgerToTriggerPlan(plan *triggerPlan, rule *models.DirectoryUploadRule, rel string, filePath string) error {
@@ -120,13 +139,25 @@ func (service *Service) applyProcessedLedgerToTriggerPlan(plan *triggerPlan, rul
 		return nil
 	}
 
-	record, err := models.FindDirectoryUploadProcessedBySourceKey(plan.sourceState.sourceKey)
+	record, err := models.FindDirectoryUploadProcessedForRule(rule, rel)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			plan.addReason(triggerReasonNoProcessedRecord)
 			return nil
 		}
 		return fmt.Errorf("查询目录监控源文件处理记录失败：%w", err)
+	}
+	if record.SourceKey != plan.sourceState.sourceKey {
+		migrated, backfillErr := models.BackfillDirectoryUploadProcessedToV2(
+			db.Db,
+			record,
+			plan.sourceState.scopeHash,
+			plan.sourceState.sourceKey,
+		)
+		if backfillErr != nil {
+			return fmt.Errorf("迁移历史目录监控处理记录失败：%w", backfillErr)
+		}
+		record = migrated
 	}
 	if record.SourceFingerprint != plan.sourceState.sourceFingerprint {
 		plan.addReason(triggerReasonSourceFingerprintChanged)

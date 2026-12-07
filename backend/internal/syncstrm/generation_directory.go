@@ -5,6 +5,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"qmediasync/internal/models"
@@ -34,9 +35,8 @@ func (directory *generationDirectory) list(ctx context.Context, syncer *SyncStrm
 		return cloneGenerationDirectory(directory.files), nil
 	}
 	if reusable && directory.batch != nil {
-		if files, ok := directory.batch.get(syncer, file); ok {
+		if files, entry, ok := directory.batch.getWithMeta(syncer, file); ok {
 			directory.syncer, directory.path, directory.parentID, directory.files = syncer, file.Path, file.ParentId, files
-			entry := directory.batch.entries[generationDirectoryCacheKey(syncer, file)]
 			directory.started, directory.version, directory.idle = entry.started, entry.version, true
 			return cloneGenerationDirectory(files), nil
 		}
@@ -101,8 +101,9 @@ func cloneGenerationDirectory(files []*SyncFileCache) []*SyncFileCache {
 	return clones
 }
 
-// 只由当前小批的串行消费者使用，不持有同步器或请求 context。
+// generationDirectories 在当前小批的多 worker 间并发安全地复用完整父目录列表，不持有同步器或请求 context。
 type generationDirectories struct {
+	mu      sync.Mutex
 	now     func() time.Time
 	entries map[generationDirectoryKey]generationDirectoryEntry
 }
@@ -123,7 +124,14 @@ func generationDirectoryCacheKey(s *SyncStrm, f *SyncFileCache) generationDirect
 	}
 	return generationDirectoryKey{generationConfigKey{f.SourceType, accountID, s.SyncPathId}, f.ParentId, path.Clean("/" + f.Path), s.SourcePath, s.TargetPath}
 }
+
 func (b *generationDirectories) remove(s *SyncStrm, f *SyncFileCache) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.removeLocked(s, f)
+}
+
+func (b *generationDirectories) removeLocked(s *SyncStrm, f *SyncFileCache) {
 	key := generationDirectoryCacheKey(s, f)
 	// 同一父目录换位置，或同一位置换身份，都不能找回旧列表。
 	for old := range b.entries {
@@ -135,6 +143,8 @@ func (b *generationDirectories) remove(s *SyncStrm, f *SyncFileCache) {
 
 // observe 也检查随后被过滤的任务，已知新位置不能留到下一项继续用。
 func (b *generationDirectories) observe(s *SyncStrm, f *SyncFileCache) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	key := generationDirectoryCacheKey(s, f)
 	for old, entry := range b.entries {
 		if old.source != key.source || old.accountID != key.accountID {
@@ -154,15 +164,29 @@ func (b *generationDirectories) observe(s *SyncStrm, f *SyncFileCache) {
 }
 
 func (b *generationDirectories) get(s *SyncStrm, f *SyncFileCache) ([]*SyncFileCache, bool) {
-	entry, ok := b.entries[generationDirectoryCacheKey(s, f)]
-	version, idle := v115open.DirectoryReadVersion(generationDirectoryCacheKey(s, f).accountID, f.ParentId)
-	if !ok || !idle || version != entry.version || b.now().Sub(entry.started) >= 5*time.Second || !generationDirectoryContains(entry.files, f) {
-		b.remove(s, f)
-		return nil, false
-	}
-	return cloneGenerationDirectory(entry.files), true
+	files, _, ok := b.getWithMeta(s, f)
+	return files, ok
 }
+
+func (b *generationDirectories) getWithMeta(s *SyncStrm, f *SyncFileCache) ([]*SyncFileCache, generationDirectoryEntry, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := generationDirectoryCacheKey(s, f)
+	entry, ok := b.entries[key]
+	if !ok {
+		return nil, generationDirectoryEntry{}, false
+	}
+	version, idle := v115open.DirectoryReadVersion(key.accountID, f.ParentId)
+	if !idle || version != entry.version || b.now().Sub(entry.started) >= 5*time.Second || !generationDirectoryContains(entry.files, f) {
+		b.removeLocked(s, f)
+		return nil, generationDirectoryEntry{}, false
+	}
+	return cloneGenerationDirectory(entry.files), entry, true
+}
+
 func (b *generationDirectories) put(s *SyncStrm, f *SyncFileCache, files []*SyncFileCache, started time.Time, version uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.entries == nil {
 		b.entries = make(map[generationDirectoryKey]generationDirectoryEntry)
 	}

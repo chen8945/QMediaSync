@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 
-	"qmediasync/internal/baidupan"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	v115open "qmediasync/internal/v115/openapi"
@@ -113,29 +111,40 @@ func (d *localDriver) GetPathIdByPath(ctx context.Context, path string) (string,
 }
 
 func (d *localDriver) MakeStrmContent(sf *SyncFileCache) string {
-	fullPath := sf.GetFileId()
-	if runtime.GOOS == "windows" {
-		// Windows 需要将分隔符换成 \。
-		fullPath = strings.ReplaceAll(fullPath, "/", "\\")
-	}
-	return fullPath
+	return NewStrmContentBuilder(models.SourceTypeLocal, "", 0, nil).BuildString(sf)
 }
 
-func (d *localDriver) GetTotalFileCount(ctx context.Context) (int64, string, error) {
-	return 0, "", nil
-}
-
-func (d *localDriver) GetDirsByPathId(ctx context.Context, pathId string) ([]pathQueueItem, error) {
-	return nil, nil
-}
-
-func (d *localDriver) GetFilesByPathId(ctx context.Context, rootPathId string, offset, limit int) ([]v115open.File, error) {
-	return nil, nil
-}
-
-// 所有文件详情，含路径
+// DetailByFileId 按本地路径读取文件或目录详情。
 func (d *localDriver) DetailByFileId(ctx context.Context, fileId string) (*SyncFileCache, error) {
-	return nil, nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if fileId == "" {
+		return nil, fmt.Errorf("本地文件路径为空")
+	}
+	stat, err := os.Stat(fileId)
+	if err != nil {
+		return nil, fmt.Errorf("读取本地文件详情失败：%w", err)
+	}
+	normalized := NormalizeRemotePathForSource(models.SourceTypeLocal, fileId)
+	parentDir, fileName := SplitRemotePath(models.SourceTypeLocal, normalized)
+	fileItem := &SyncFileCache{
+		FileId:     normalized,
+		ParentId:   parentDir,
+		Path:       parentDir,
+		FileName:   fileName,
+		FileType:   v115open.TypeFile,
+		FileSize:   stat.Size(),
+		MTime:      stat.ModTime().Unix(),
+		SourceType: models.SourceTypeLocal,
+	}
+	if stat.IsDir() {
+		fileItem.FileType = v115open.TypeDir
+	} else if d.s != nil {
+		fileItem.IsVideo = d.s.IsValidVideoExt(fileItem.FileName)
+		fileItem.IsMeta = d.s.IsValidMetaExt(fileItem.FileName)
+	}
+	return fileItem, nil
 }
 
 // 删除目录下的某些文件
@@ -147,8 +156,4 @@ func (d *localDriver) DeleteFile(ctx context.Context, parentId string, fileIds [
 		}
 	}
 	return nil
-}
-
-func (d *localDriver) GetFilesByPathMtime(ctx context.Context, rootPathId string, offset, limit int, mtime int64) (*baidupan.FileListAllResponse, error) {
-	return nil, nil
 }

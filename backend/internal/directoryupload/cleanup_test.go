@@ -3,6 +3,7 @@ package directoryupload
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -654,5 +655,33 @@ func createCleanupStrmTask(t *testing.T, uploadTaskID uint, status models.StrmGe
 		Status:       status,
 	}).Error; err != nil {
 		t.Fatalf("创建 STRM 任务失败: %v", err)
+	}
+}
+
+func TestRemoveEmptyParentsHandlesCaseInsensitiveRoot(t *testing.T) {
+	monitorPath := t.TempDir()
+	nested := filepath.Join(monitorPath, "Drama", "Season 01")
+	if err := ensureDir(nested); err != nil {
+		t.Fatalf("创建测试目录失败: %v", err)
+	}
+
+	rootForCheck := monitorPath
+	if runtime.GOOS == "windows" {
+		if strings.ToLower(monitorPath) == monitorPath {
+			rootForCheck = strings.ToUpper(monitorPath)
+		} else {
+			rootForCheck = strings.ToLower(monitorPath)
+		}
+	}
+
+	if err := removeEmptyParents(nested, rootForCheck, 1, 1); err != nil {
+		t.Fatalf("removeEmptyParents 失败: %v", err)
+	}
+	assertPathMissing(t, nested)
+	assertPathMissing(t, filepath.Join(monitorPath, "Drama"))
+	assertPathExists(t, monitorPath)
+
+	if err := removeEmptyParents(monitorPath, rootForCheck, 1, 1); err != nil {
+		t.Fatalf("直接从根目录调用 removeEmptyParents 应返回 nil，实际: %v", err)
 	}
 }

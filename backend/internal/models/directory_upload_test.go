@@ -1,6 +1,8 @@
 package models
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log"
 	"path/filepath"
@@ -572,5 +574,518 @@ func TestDirectoryUploadRuleValidateWithSyncPath(t *testing.T) {
 				t.Fatalf("期望校验通过，实际错误: %v", err)
 			}
 		})
+	}
+}
+
+func TestIndependentDirectoryUploadRuleCRUDAndValidation(t *testing.T) {
+	setupDirectoryUploadRuleTestDB(t)
+	if err := db.Db.AutoMigrate(&Account{}, &Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	account := &Account{Name: "115-main", SourceType: SourceType115}
+	if err := db.Db.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	watchPure := filepath.Join(t.TempDir(), "pure-upload")
+	pureRule := &DirectoryUploadRule{
+		AccountId:                account.ID,
+		SourceType:               SourceType115,
+		Name:                     "纯上传任务",
+		Enabled:                  true,
+		MonitorPath:              watchPure,
+		RemoteRootPath:           "/remote/pure",
+		RemoteRootId:             "cid-pure",
+		Recursive:                true,
+		StrmEnabled:              false,
+		DeleteSourceAfterSuccess: true,
+		RefreshMediaServers:      false,
+	}
+	if err := CreateDirectoryUploadRule(pureRule); err != nil {
+		t.Fatalf("创建未绑定纯上传规则失败: %v", err)
+	}
+	loadedPure, err := GetDirectoryUploadRuleByID(pureRule.ID)
+	if err != nil {
+		t.Fatalf("读取纯上传规则失败: %v", err)
+	}
+	if loadedPure.SyncPathId != nil || loadedPure.StrmEnabled || !loadedPure.DeleteSourceAfterSuccess || loadedPure.RefreshMediaServers {
+		t.Fatalf("纯上传规则布尔值未正确落库：%+v", loadedPure)
+	}
+
+	// 未绑定规则启用 STRM 但未填写 local_strm_path 应被校验拒绝。
+	missingStrmRoot := &DirectoryUploadRule{
+		AccountId:      account.ID,
+		SourceType:     SourceType115,
+		Enabled:        true,
+		MonitorPath:    filepath.Join(t.TempDir(), "unbound-strm-missing"),
+		RemoteRootPath: "/remote/unbound",
+		RemoteRootId:   "cid-unbound",
+		StrmEnabled:    true,
+	}
+	if err := CreateDirectoryUploadRule(missingStrmRoot); err == nil {
+		t.Fatal("未绑定规则开启 strm_enabled 且缺少 local_strm_path 时应校验失败")
+	}
+
+	// 填写 local_strm_path 后创建未绑定 STRM 规则应成功。
+	watchStrm := filepath.Join(t.TempDir(), "unbound-strm-watch")
+	localStrm := filepath.Join(t.TempDir(), "unbound-strm-out")
+	strmRule := &DirectoryUploadRule{
+		AccountId:           account.ID,
+		SourceType:          SourceType115,
+		Name:                "独立 STRM 规则",
+		Enabled:             true,
+		MonitorPath:         watchStrm,
+		RemoteRootPath:      "/remote/unbound-strm",
+		RemoteRootId:        "cid-unbound-strm",
+		Recursive:           true,
+		StrmEnabled:         true,
+		LocalStrmPath:       localStrm,
+		StrmBaseURL:         "http://127.0.0.1:12333",
+		RefreshMediaServers: true,
+	}
+	if err := CreateDirectoryUploadRule(strmRule); err != nil {
+		t.Fatalf("创建未绑定 STRM 规则失败: %v", err)
+	}
+
+	// 监控目录重叠校验应拒绝跨规则重叠。
+	overlapRule := &DirectoryUploadRule{
+		AccountId:      account.ID,
+		SourceType:     SourceType115,
+		Enabled:        true,
+		MonitorPath:    filepath.Join(watchPure, "nested"),
+		RemoteRootPath: "/remote/overlap",
+		RemoteRootId:   "cid-overlap",
+		StrmEnabled:    false,
+	}
+	if err := CreateDirectoryUploadRule(overlapRule); err == nil {
+		t.Fatal("跨规则重叠监控目录应被拒绝")
+	}
+
+	// ListDirectoryUploadRules 过滤条件验证。
+	unboundTrue := true
+	unboundRules, err := ListDirectoryUploadRules(&DirectoryUploadRuleFilter{Unbound: &unboundTrue})
+	if err != nil || len(unboundRules) != 2 {
+		t.Fatalf("查询未绑定规则失败：len=%d err=%v", len(unboundRules), err)
+	}
+
+	// UpdateDirectoryUploadRule 验证禁用规则可持久保存。
+	loadedPure.Enabled = false
+	loadedPure.Name = "纯上传任务-已更新"
+	if err := UpdateDirectoryUploadRule(loadedPure); err != nil {
+		t.Fatalf("更新规则失败: %v", err)
+	}
+	enabledTrue := true
+	enabledRules, err := ListDirectoryUploadRules(&DirectoryUploadRuleFilter{Enabled: &enabledTrue})
+	if err != nil || len(enabledRules) != 1 || enabledRules[0].ID != strmRule.ID {
+		t.Fatalf("启用过滤结果异常：len=%d err=%v", len(enabledRules), err)
+	}
+
+	// DeleteDirectoryUploadRule 验证级联清理 processed 记录。
+	if err := db.Db.Create(&DirectoryUploadProcessedFile{
+		RuleId:    pureRule.ID,
+		AccountId: account.ID,
+		SourceKey: "delete-rule-processed-key",
+		Result:    DirectoryUploadProcessedResultUploaded,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteDirectoryUploadRule(pureRule.ID); err != nil {
+		t.Fatalf("删除规则失败: %v", err)
+	}
+	var processedCount int64
+	if err := db.Db.Model(&DirectoryUploadProcessedFile{}).Where("rule_id = ?", pureRule.ID).Count(&processedCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if processedCount != 0 {
+		t.Fatalf("删除规则后应级联清理 processed 记录，剩余=%d", processedCount)
+	}
+}
+
+func TestBindAndUnbindDirectoryUploadRulePreservesProcessedAndSnapshotsSyncPath(t *testing.T) {
+	setupDirectoryUploadRuleTestDB(t)
+	syncPath := &SyncPath{
+		AccountId:  7,
+		SourceType: SourceType115,
+		LocalPath:  filepath.Join(t.TempDir(), "strm-root"),
+		RemotePath: "/remote",
+		BaseCid:    "cid-root",
+		SyncPathStrm: SyncPathStrm{
+			StrmBaseUrl: "http://media.local:12333",
+			AddPath:     1,
+			VideoExt:    `[".mkv",".mp4"]`,
+			MetaExt:     `[".nfo"]`,
+		},
+	}
+	if err := db.Db.Create(syncPath).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	rule := &DirectoryUploadRule{
+		SyncPathId:          UintPtr(syncPath.ID),
+		AccountId:           syncPath.AccountId,
+		SourceType:          SourceType115,
+		Enabled:             true,
+		MonitorPath:         filepath.Join(t.TempDir(), "watch"),
+		RemoteRootPath:      "/remote/uploads",
+		RemoteRootId:        "cid-uploads",
+		Recursive:           true,
+		StrmEnabled:         true,
+		RefreshMediaServers: true,
+	}
+	if err := CreateDirectoryUploadRule(rule); err != nil {
+		t.Fatalf("创建绑定规则失败: %v", err)
+	}
+	scopeHash := BuildDirectoryUploadScopeHash(rule)
+	processed := &DirectoryUploadProcessedFile{
+		RuleId:            rule.ID,
+		SyncPathId:        syncPath.ID,
+		AccountId:         rule.AccountId,
+		ScopeHash:         scopeHash,
+		SourceKey:         BuildDirectoryUploadSourceKey(scopeHash, "movie.mkv"),
+		RelativePath:      "movie.mkv",
+		SourceFingerprint: "v1:100:200",
+		Result:            DirectoryUploadProcessedResultUploaded,
+	}
+	if err := db.Db.Create(processed).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Unbind：设置 sync_path_id = NULL，拷贝 SyncPath 参数快照，且绝不删除 processed 记录。
+	unbound, err := UnbindDirectoryUploadRuleSyncPath(rule.ID)
+	if err != nil {
+		t.Fatalf("解绑规则失败: %v", err)
+	}
+	if unbound.SyncPathId != nil {
+		t.Fatalf("解绑后 sync_path_id=%v，期望 nil", unbound.SyncPathId)
+	}
+	if unbound.LocalStrmPath != syncPath.LocalPath || unbound.StrmBaseURL != syncPath.StrmBaseUrl || unbound.VideoExtsJSON != syncPath.VideoExt {
+		t.Fatalf("解绑未拷贝同步目录参数快照：got=(local=%q base=%q video=%q)", unbound.LocalStrmPath, unbound.StrmBaseURL, unbound.VideoExtsJSON)
+	}
+	var count int64
+	if err := db.Db.Model(&DirectoryUploadProcessedFile{}).Where("rule_id = ?", rule.ID).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("解绑不应删除 processed 记录，got=%d", count)
+	}
+
+	// Rebind 回同账号同步目录：保持 processed 记录完好。
+	rebound, err := BindDirectoryUploadRuleSyncPath(rule.ID, syncPath.ID)
+	if err != nil {
+		t.Fatalf("重新绑定规则失败: %v", err)
+	}
+	if rebound.SyncPathIDValue() != syncPath.ID {
+		t.Fatalf("重绑后 sync_path_id=%d，期望 %d", rebound.SyncPathIDValue(), syncPath.ID)
+	}
+	if err := db.Db.Model(&DirectoryUploadProcessedFile{}).Where("rule_id = ?", rule.ID).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("重绑不应删除 processed 记录，got=%d", count)
+	}
+
+	// 账号不一致的同步目录应拒绝绑定。
+	otherSyncPath := &SyncPath{
+		AccountId:  999,
+		SourceType: SourceType115,
+		LocalPath:  filepath.Join(t.TempDir(), "other-strm"),
+		RemotePath: "/remote",
+		BaseCid:    "cid-other",
+	}
+	if err := db.Db.Create(otherSyncPath).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BindDirectoryUploadRuleSyncPath(rule.ID, otherSyncPath.ID); err == nil {
+		t.Fatal("跨账号绑定同步目录应失败")
+	}
+}
+
+func TestDeleteSyncPathWithDirectoryUploadActionDetachAndDelete(t *testing.T) {
+	t.Run("detach保留规则并拷贝快照且不删processed", func(t *testing.T) {
+		setupDirectoryUploadRuleTestDB(t)
+		syncPath := &SyncPath{
+			AccountId:  2,
+			SourceType: SourceType115,
+			LocalPath:  filepath.Join(t.TempDir(), "strm-detach"),
+			RemotePath: "/remote",
+			BaseCid:    "cid-root",
+			SyncPathStrm: SyncPathStrm{
+				StrmBaseUrl: "http://127.0.0.1:12333",
+				VideoExt:    `[".mkv"]`,
+			},
+		}
+		if err := db.Db.Create(syncPath).Error; err != nil {
+			t.Fatal(err)
+		}
+		rule := &DirectoryUploadRule{
+			SyncPathId:     UintPtr(syncPath.ID),
+			AccountId:      syncPath.AccountId,
+			SourceType:     SourceType115,
+			Enabled:        true,
+			MonitorPath:    filepath.Join(t.TempDir(), "watch-detach"),
+			RemoteRootPath: "/remote/uploads",
+			RemoteRootId:   "cid-uploads",
+			Recursive:      true,
+			StrmEnabled:    true,
+		}
+		if err := CreateDirectoryUploadRule(rule); err != nil {
+			t.Fatal(err)
+		}
+		scope := BuildDirectoryUploadScopeHash(rule)
+		if err := db.Db.Create(&DirectoryUploadProcessedFile{
+			RuleId:       rule.ID,
+			SyncPathId:   syncPath.ID,
+			AccountId:    rule.AccountId,
+			ScopeHash:    scope,
+			SourceKey:    BuildDirectoryUploadSourceKey(scope, "a.mkv"),
+			RelativePath: "a.mkv",
+			Result:       DirectoryUploadProcessedResultUploaded,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		if err := DeleteSyncPathWithDirectoryUploadAction(context.Background(), syncPath.ID, DirectoryUploadDeleteActionDetach, nil); err != nil {
+			t.Fatalf("detach 删除同步目录失败: %v", err)
+		}
+		var sp SyncPath
+		if err := db.Db.First(&sp, syncPath.ID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+			t.Fatalf("同步目录应已删除，err=%v", err)
+		}
+		detached, err := GetDirectoryUploadRuleByID(rule.ID)
+		if err != nil {
+			t.Fatalf("detach 后规则应仍存在: %v", err)
+		}
+		if detached.SyncPathId != nil || detached.LocalStrmPath != syncPath.LocalPath {
+			t.Fatalf("detach 后规则状态异常：sync_path_id=%v local_strm_path=%q", detached.SyncPathId, detached.LocalStrmPath)
+		}
+		var processedCount int64
+		if err := db.Db.Model(&DirectoryUploadProcessedFile{}).Where("rule_id = ?", rule.ID).Count(&processedCount).Error; err != nil {
+			t.Fatal(err)
+		}
+		if processedCount != 1 {
+			t.Fatalf("detach 后 processed 记录应保留，got=%d", processedCount)
+		}
+	})
+
+	t.Run("delete级联删除规则与processed", func(t *testing.T) {
+		setupDirectoryUploadRuleTestDB(t)
+		syncPath := &SyncPath{
+			AccountId:  2,
+			SourceType: SourceType115,
+			LocalPath:  filepath.Join(t.TempDir(), "strm-delete"),
+			RemotePath: "/remote",
+			BaseCid:    "cid-root",
+		}
+		if err := db.Db.Create(syncPath).Error; err != nil {
+			t.Fatal(err)
+		}
+		rule := &DirectoryUploadRule{
+			SyncPathId:     UintPtr(syncPath.ID),
+			AccountId:      syncPath.AccountId,
+			SourceType:     SourceType115,
+			Enabled:        true,
+			MonitorPath:    filepath.Join(t.TempDir(), "watch-delete"),
+			RemoteRootPath: "/remote/uploads",
+			RemoteRootId:   "cid-uploads",
+			Recursive:      true,
+			StrmEnabled:    true,
+		}
+		if err := CreateDirectoryUploadRule(rule); err != nil {
+			t.Fatal(err)
+		}
+		scope := BuildDirectoryUploadScopeHash(rule)
+		if err := db.Db.Create(&DirectoryUploadProcessedFile{
+			RuleId:       rule.ID,
+			SyncPathId:   syncPath.ID,
+			AccountId:    rule.AccountId,
+			ScopeHash:    scope,
+			SourceKey:    BuildDirectoryUploadSourceKey(scope, "b.mkv"),
+			RelativePath: "b.mkv",
+			Result:       DirectoryUploadProcessedResultUploaded,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		if err := DeleteSyncPathWithDirectoryUploadAction(context.Background(), syncPath.ID, DirectoryUploadDeleteActionDelete, nil); err != nil {
+			t.Fatalf("delete 删除同步目录失败: %v", err)
+		}
+		if _, err := GetDirectoryUploadRuleByID(rule.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+			t.Fatalf("delete 模式应删除关联规则，err=%v", err)
+		}
+		var processedCount int64
+		if err := db.Db.Model(&DirectoryUploadProcessedFile{}).Where("rule_id = ?", rule.ID).Count(&processedCount).Error; err != nil {
+			t.Fatal(err)
+		}
+		if processedCount != 0 {
+			t.Fatalf("delete 模式应级联清理 processed 记录，剩余=%d", processedCount)
+		}
+	})
+
+	t.Run("非法动作被拒绝", func(t *testing.T) {
+		if _, err := ParseDirectoryUploadDeleteAction("invalid-action"); err == nil {
+			t.Fatal("非法 directory_upload_action 应返回错误")
+		}
+		if action, err := ParseDirectoryUploadDeleteAction(""); err != nil || action != DirectoryUploadDeleteActionDetach {
+			t.Fatalf("空动作应默认 detach：action=%q err=%v", action, err)
+		}
+	})
+}
+
+func TestDirectoryUploadRuleValidateWithSyncPathRejectsRecursiveStrmContainment(t *testing.T) {
+	monitor := filepath.Join(t.TempDir(), "watch")
+	nestedStrm := filepath.Join(monitor, "strm-out")
+
+	boundRecursive := &DirectoryUploadRule{
+		MonitorPath:    monitor,
+		RemoteRootPath: "/remote/uploads",
+		RemoteRootId:   "cid-uploads",
+		Recursive:      true,
+		StrmEnabled:    true,
+	}
+	err := boundRecursive.ValidateWithSyncPath(&SyncPath{
+		LocalPath:  nestedStrm,
+		RemotePath: "/remote",
+	})
+	if !errors.Is(err, ErrDirectoryUploadValidation) {
+		t.Fatalf("绑定规则开启递归监控且 STRM 本地输出位于监控目录内应返回校验错误，实际: %v", err)
+	}
+	if err.Error() != "STRM 本地输出目录不能位于递归监控目录内" {
+		t.Fatalf("错误文案应保持清晰：%q", err.Error())
+	}
+
+	// 关闭递归或关闭 STRM 生成时允许（只要不完全相等）。
+	nonRecursive := *boundRecursive
+	nonRecursive.Recursive = false
+	if err := nonRecursive.ValidateWithSyncPath(&SyncPath{LocalPath: nestedStrm, RemotePath: "/remote"}); err != nil {
+		t.Fatalf("关闭递归时允许子目录作为 STRM 输出目录，实际错误: %v", err)
+	}
+	pureUpload := *boundRecursive
+	pureUpload.StrmEnabled = false
+	if err := pureUpload.ValidateWithSyncPath(&SyncPath{LocalPath: nestedStrm, RemotePath: "/remote"}); err != nil {
+		t.Fatalf("纯上传模式（strm_enabled=false）允许同步目录位于监控子目录内，实际错误: %v", err)
+	}
+}
+
+func TestSnapshotSyncPathUpdatesLocalStrmPathOnUnbindAndDetach(t *testing.T) {
+	for _, mode := range []string{"unbind", "detach"} {
+		t.Run(mode, func(t *testing.T) {
+			setupDirectoryUploadRuleTestDB(t)
+			v1Local := filepath.Join(t.TempDir(), "strm-v1")
+			v2Local := filepath.Join(t.TempDir(), "strm-v2")
+			syncPath := &SyncPath{
+				AccountId:  9,
+				SourceType: SourceType115,
+				LocalPath:  v1Local,
+				RemotePath: "/remote",
+				BaseCid:    "cid-root",
+			}
+			if err := db.Db.Create(syncPath).Error; err != nil {
+				t.Fatal(err)
+			}
+			rule := &DirectoryUploadRule{
+				SyncPathId:     UintPtr(syncPath.ID),
+				AccountId:      syncPath.AccountId,
+				SourceType:     SourceType115,
+				Enabled:        true,
+				MonitorPath:    filepath.Join(t.TempDir(), "watch"),
+				RemoteRootPath: "/remote/uploads",
+				RemoteRootId:   "cid-uploads",
+				Recursive:      true,
+				StrmEnabled:    true,
+			}
+			if err := CreateDirectoryUploadRule(rule); err != nil {
+				t.Fatal(err)
+			}
+			if rule.LocalStrmPath != v1Local {
+				t.Fatalf("初始绑定规则 LocalStrmPath=%q，期望 %q", rule.LocalStrmPath, v1Local)
+			}
+
+			// 修改 SyncPath.LocalPath 为 v2，再解绑或 detach：必须复制最新 v2 路径而非陈旧 v1 路径。
+			if err := db.Db.Model(syncPath).Update("local_path", v2Local).Error; err != nil {
+				t.Fatal(err)
+			}
+			if mode == "unbind" {
+				updated, err := UnbindDirectoryUploadRuleSyncPath(rule.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if updated.LocalStrmPath != v2Local {
+					t.Fatalf("Unbind 后 LocalStrmPath=%q，期望最新 %q", updated.LocalStrmPath, v2Local)
+				}
+			} else {
+				if err := DeleteSyncPathWithDirectoryUploadAction(context.Background(), syncPath.ID, DirectoryUploadDeleteActionDetach, nil); err != nil {
+					t.Fatal(err)
+				}
+				detached, err := GetDirectoryUploadRuleByID(rule.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if detached.LocalStrmPath != v2Local {
+					t.Fatalf("Detach 后 LocalStrmPath=%q，期望最新 %q", detached.LocalStrmPath, v2Local)
+				}
+			}
+		})
+	}
+}
+
+func TestUpdateDirectoryUploadRulePreservesCreatedAtAndMissingSyncPathWrapsNotFound(t *testing.T) {
+	setupDirectoryUploadRuleTestDB(t)
+
+	rule := &DirectoryUploadRule{
+		AccountId:           7,
+		SourceType:          SourceType115,
+		Name:                "created-at-check",
+		Enabled:             true,
+		MonitorPath:         filepath.Join(t.TempDir(), "watch"),
+		RemoteRootPath:      "/remote/watch",
+		RemoteRootId:        "cid-watch",
+		Recursive:           true,
+		StrmEnabled:         false,
+		RefreshMediaServers: false,
+	}
+	if err := CreateDirectoryUploadRule(rule); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Model(rule).UpdateColumn("created_at", int64(1700001234)).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 调用方构造新结构体且 CreatedAt == 0 时，更新必须保留原 CreatedAt。
+	updatePayload := &DirectoryUploadRule{
+		BaseModel:           BaseModel{ID: rule.ID, CreatedAt: 0},
+		AccountId:           rule.AccountId,
+		SourceType:          rule.SourceType,
+		Name:                "created-at-check-updated",
+		Enabled:             false,
+		MonitorPath:         rule.MonitorPath,
+		RemoteRootPath:      rule.RemoteRootPath,
+		RemoteRootId:        rule.RemoteRootId,
+		Recursive:           false,
+		StrmEnabled:         false,
+		RefreshMediaServers: false,
+	}
+	if err := UpdateDirectoryUploadRule(updatePayload); err != nil {
+		t.Fatalf("UpdateDirectoryUploadRule 失败: %v", err)
+	}
+	reloaded, err := GetDirectoryUploadRuleByID(rule.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.CreatedAt != 1700001234 {
+		t.Fatalf("更新后 CreatedAt=%d，期望保留 1700001234", reloaded.CreatedAt)
+	}
+
+	// 缺失 sync_path_id 时必须包装 gorm.ErrRecordNotFound，供控制器稳定返回 404。
+	missingSyncPathRule := &DirectoryUploadRule{
+		SyncPathId:     UintPtr(999999),
+		AccountId:      7,
+		SourceType:     SourceType115,
+		MonitorPath:    filepath.Join(t.TempDir(), "missing-sp"),
+		RemoteRootPath: "/remote/missing",
+		RemoteRootId:   "cid-missing",
+	}
+	err = CreateDirectoryUploadRule(missingSyncPathRule)
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("缺失同步目录应包装 gorm.ErrRecordNotFound，实际: %v", err)
 	}
 }

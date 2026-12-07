@@ -3,33 +3,39 @@ package emby
 import (
 	"context"
 	"net/http"
+	"net/url"
 
 	"qmediasync/internal/emby302/config"
 	"qmediasync/internal/emby302/web/cache"
 	"qmediasync/internal/models"
+	"qmediasync/internal/playback"
 )
 
 // SessionOptions 只保存一条已提交连接需要的依赖。
 type SessionOptions struct {
-	Origin       string
-	Client       *http.Client
-	Cache        *cache.Scope
-	Assets       *CustomAssetsStore
-	ProxyOptions *models.EmbyProxyOptions
-	Preload      PreloadOptions
-	RunAuxiliary func(func(context.Context)) bool
+	Origin                string
+	Client                *http.Client
+	Cache                 *cache.Scope
+	Assets                *CustomAssetsStore
+	ProxyOptions          *models.EmbyProxyOptions
+	Preload               PreloadOptions
+	DirectLink            *playback.DirectLinkService
+	TrustedInternalOrigin func(*url.URL) ([]string, bool)
+	RunAuxiliary          func(func(context.Context)) bool
 }
 
 // Session 在一次请求及其辅助工作期间固定连接、运行参数、授权和响应缓存。
 type Session struct {
-	Origin       string
-	Client       *http.Client
-	Cache        *cache.Scope
-	RunAuxiliary func(func(context.Context)) bool
-	assets       *CustomAssetsStore
-	proxyOptions *models.EmbyProxyOptions
-	preload      *embyPreloader
-	validApiKeys apiKeyCache
+	Origin                string
+	Client                *http.Client
+	Cache                 *cache.Scope
+	RunAuxiliary          func(func(context.Context)) bool
+	assets                *CustomAssetsStore
+	proxyOptions          *models.EmbyProxyOptions
+	preload               *embyPreloader
+	directLink            *playback.DirectLinkService
+	trustedInternalOrigin func(*url.URL) ([]string, bool)
+	validApiKeys          apiKeyCache
 }
 
 // NewSession 构造独立上游身份，不探测远端。
@@ -39,15 +45,45 @@ func NewSession(options SessionOptions) *Session {
 		normalized := models.NormalizeEmbyProxyOptions(*options.ProxyOptions)
 		proxyOptions = &normalized
 	}
-	return &Session{
-		Origin:       options.Origin,
-		Client:       options.Client,
-		Cache:        options.Cache,
-		RunAuxiliary: options.RunAuxiliary,
-		assets:       options.Assets,
-		proxyOptions: proxyOptions,
-		preload:      newPreloader(options.Preload, options.Origin, options.Client),
+	preloadOpts := options.Preload
+	if preloadOpts.DirectLink == nil {
+		preloadOpts.DirectLink = options.DirectLink
 	}
+	if preloadOpts.TrustedInternalOrigin == nil {
+		preloadOpts.TrustedInternalOrigin = options.TrustedInternalOrigin
+	}
+	return &Session{
+		Origin:                options.Origin,
+		Client:                options.Client,
+		Cache:                 options.Cache,
+		RunAuxiliary:          options.RunAuxiliary,
+		assets:                options.Assets,
+		proxyOptions:          proxyOptions,
+		preload:               newPreloader(preloadOpts, options.Origin, options.Client),
+		directLink:            options.DirectLink,
+		trustedInternalOrigin: options.TrustedInternalOrigin,
+	}
+}
+
+func (s *Session) directLinkService() *playback.DirectLinkService {
+	if s != nil && s.directLink != nil {
+		return s.directLink
+	}
+	return playback.DefaultDirectLinkService
+}
+
+func (s *Session) matchInternalQMSOrigin(target *url.URL) ([]string, bool) {
+	if target == nil {
+		return nil, false
+	}
+	if s != nil && s.trustedInternalOrigin != nil {
+		return s.trustedInternalOrigin(target)
+	}
+	if s != nil && s.preload != nil && s.preload.options.TrustedOrigin != nil && s.preload.options.TrustedOrigin(target) {
+		prefixes, _ := playback.ConfiguredQMSOriginPrefixes(target)
+		return prefixes, true
+	}
+	return playback.ConfiguredQMSOriginPrefixes(target)
 }
 
 // Deactivate 在发布锁内撤销后台准入，实际取消和清理在锁外执行。

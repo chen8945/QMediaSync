@@ -59,7 +59,14 @@ func (s *SyncStrm) Start115Sync() {
 		s.Sync.Logger.Infof("已存在路径总数：%d", existsPathesCount)
 	}
 	// 查询文件总数
-	total, firstFileId, totalErr := s.SyncDriver.GetTotalFileCount(s.Context)
+	scanner, ok := s.SyncDriver.(Flat115Scanner)
+	if !ok {
+		err := fatalSyncError(fmt.Errorf("当前存储驱动不支持 115 扁平扫描能力"))
+		s.recordScanFailure(s.SourcePath, err)
+		s.PathErrChan <- err
+		return
+	}
+	total, firstFileId, totalErr := scanner.GetTotalFileCount(s.Context)
 	if totalErr != nil {
 		s.recordScanFailure(s.SourcePath, totalErr)
 		if isFatalSyncError(totalErr) {
