@@ -19,7 +19,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/crypto/bcrypt"
 )
+
+const testAuthSecurityPassword = "test-password"
 
 func setupAuthSecurityTest(t *testing.T) (*gin.Engine, *models.User, *models.UserSession, string) {
 	t.Helper()
@@ -27,8 +30,15 @@ func setupAuthSecurityTest(t *testing.T) (*gin.Engine, *models.User, *models.Use
 	gin.SetMode(gin.TestMode)
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	helpers.GlobalConfig = helpers.Config{JwtSecret: "test-secret"}
+	oldLimiter := defaultLoginRateLimiter
+	defaultLoginRateLimiter = NewLoginRateLimiter(loginFailureLimit, loginFailureWindow, loginLockDuration)
+	t.Cleanup(func() { defaultLoginRateLimiter = oldLimiter })
 	setupControllerTestDB(t, &models.User{}, &models.UserSession{}, &models.ApiKey{})
-	user := &models.User{Username: "admin", Password: "hashed"}
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(testAuthSecurityPassword), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("生成测试密码哈希失败: %v", err)
+	}
+	user := &models.User{Username: "admin", Password: string(passwordHash)}
 	if err := db.Db.Create(user).Error; err != nil {
 		t.Fatalf("创建用户失败: %v", err)
 	}
@@ -355,6 +365,7 @@ func TestAuthRequestErrorCodes(t *testing.T) {
 		origin     string
 		host       string
 		proto      string
+		remoteAddr string
 		mutation   string
 		wantStatus int
 		wantCode   string
@@ -369,10 +380,11 @@ func TestAuthRequestErrorCodes(t *testing.T) {
 		{name: "会话查询故障属于内部错误", mutation: "database", wantStatus: 500, wantCode: "INTERNAL_ERROR"},
 		{name: "来源缺失", wantStatus: 403, wantCode: ErrorCodeRequestOriginInvalid},
 		{name: "来源格式无效", origin: "null", wantStatus: 403, wantCode: ErrorCodeRequestOriginInvalid},
-		{name: "代理改写域名", origin: "https://qms.example.com", host: "127.0.0.1", proto: "https", wantStatus: 403, wantCode: ErrorCodeRequestOriginInvalid},
-		{name: "代理丢失协议", origin: "https://qms.example.com", host: "qms.example.com", wantStatus: 403, wantCode: ErrorCodeRequestOriginInvalid},
-		{name: "代理丢失端口", origin: "https://qms.example.com:8443", host: "qms.example.com", proto: "https", wantStatus: 403, wantCode: ErrorCodeRequestOriginInvalid},
-		{name: "代理保留完整地址", origin: "https://qms.example.com:8443", host: "qms.example.com:8443", proto: "https", wantStatus: 200},
+		{name: "代理改写域名", origin: "https://qms.example.com", host: "127.0.0.1", proto: "https", remoteAddr: "127.0.0.1:1234", wantStatus: 403, wantCode: ErrorCodeRequestOriginInvalid},
+		{name: "代理丢失协议", origin: "https://qms.example.com", host: "qms.example.com", remoteAddr: "127.0.0.1:1234", wantStatus: 403, wantCode: ErrorCodeRequestOriginInvalid},
+		{name: "代理丢失端口", origin: "https://qms.example.com:8443", host: "qms.example.com", proto: "https", remoteAddr: "127.0.0.1:1234", wantStatus: 403, wantCode: ErrorCodeRequestOriginInvalid},
+		{name: "代理保留完整地址", origin: "https://qms.example.com:8443", host: "qms.example.com:8443", proto: "https", remoteAddr: "127.0.0.1:1234", wantStatus: 200},
+		{name: "非受信任公网伪造代理协议", origin: "https://qms.example.com:8443", host: "qms.example.com:8443", proto: "https", remoteAddr: "198.51.100.10:1234", wantStatus: 403, wantCode: ErrorCodeRequestOriginInvalid},
 		{name: "缺少CSRF头", origin: "http://localhost:12333", mutation: "missing_csrf", wantStatus: 403, wantCode: ErrorCodeCSRFTokenInvalid},
 		{name: "缺少CSRF Cookie", origin: "http://localhost:12333", mutation: "missing_csrf_cookie", wantStatus: 403, wantCode: ErrorCodeCSRFTokenInvalid},
 		{name: "CSRF头与Cookie不一致", origin: "http://localhost:12333", mutation: "mismatched_csrf", wantStatus: 403, wantCode: ErrorCodeCSRFTokenInvalid},
@@ -446,11 +458,14 @@ func TestAuthRequestErrorCodes(t *testing.T) {
 			case "stale_csrf":
 				csrfToken = "old-token"
 			}
-			req := httptest.NewRequest(http.MethodPost, "/api/user/change", strings.NewReader(`{"username":"updatedadmin"}`))
+			req := httptest.NewRequest(http.MethodPost, "/api/user/change", strings.NewReader(`{"username":"updatedadmin","current_password":"`+testAuthSecurityPassword+`"}`))
 			req.Header.Set("Content-Type", "application/json")
 			req.Host = "localhost:12333"
 			if tc.host != "" {
 				req.Host = tc.host
+			}
+			if tc.remoteAddr != "" {
+				req.RemoteAddr = tc.remoteAddr
 			}
 			req.Header.Set("Origin", tc.origin)
 			req.Header.Set("X-Forwarded-Proto", tc.proto)
@@ -563,27 +578,102 @@ func TestCookieSessionRejectsDefaultViteOriginInRelease(t *testing.T) {
 
 func TestIsSecureCookieParsesForwardedProtoList(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	configruntime.Reset()
+	t.Cleanup(configruntime.Reset)
+
 	cases := []struct {
-		name  string
-		proto string
-		want  bool
+		name       string
+		remoteAddr string
+		proto      string
+		want       bool
 	}{
-		{name: "空头部", proto: "", want: false},
-		{name: "大写HTTPS", proto: "HTTPS", want: true},
-		{name: "多值首项为混合大小写HTTPS", proto: " Https , http ", want: true},
-		{name: "多值首项为HTTP", proto: "http, https", want: false},
+		{name: "受信任代理空头部", remoteAddr: "127.0.0.1:1234", proto: "", want: false},
+		{name: "受信任代理大写HTTPS", remoteAddr: "127.0.0.1:1234", proto: "HTTPS", want: true},
+		{name: "受信任代理多值首项为混合大小写HTTPS", remoteAddr: "127.0.0.1:1234", proto: " Https , http ", want: true},
+		{name: "受信任代理多值首项为HTTP", remoteAddr: "127.0.0.1:1234", proto: "http, https", want: false},
+		{name: "非受信任公网客户端伪造HTTPS被拒绝", remoteAddr: "198.51.100.10:1234", proto: "https", want: false},
+		{name: "默认测试公网地址伪造HTTPS被拒绝", remoteAddr: "192.0.2.1:1234", proto: "HTTPS", want: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)
 			c.Request = httptest.NewRequest(http.MethodGet, "/api/session", nil)
+			c.Request.RemoteAddr = tc.remoteAddr
 			if tc.proto != "" {
 				c.Request.Header.Set("X-Forwarded-Proto", tc.proto)
 			}
 			if got := isSecureCookie(c); got != tc.want {
-				t.Fatalf("isSecureCookie(%q) = %v, want %v", tc.proto, got, tc.want)
+				t.Fatalf("isSecureCookie(remote=%q, proto=%q) = %v, want %v", tc.remoteAddr, tc.proto, got, tc.want)
 			}
 		})
 	}
+}
+
+func TestRequireSessionAuthMiddleware(t *testing.T) {
+	r, user, session, csrfToken := setupAuthSecurityTest(t)
+	_, rawAPIKey, err := models.CreateAPIKey(user.ID, "session-only-test")
+	if err != nil {
+		t.Fatalf("创建 API Key 失败: %v", err)
+	}
+
+	called := 0
+	r.POST("/session-only", RequireSessionAuthMiddleware(), func(c *gin.Context) {
+		called++
+		httpapi.Success(c, http.StatusOK, gin.H{"ok": true}, "ok")
+	})
+
+	t.Run("网页登录会话放行", func(t *testing.T) {
+		called = 0
+		req := httptest.NewRequest(http.MethodPost, "/session-only", nil)
+		req.Host = "localhost:12333"
+		req.Header.Set("Origin", "http://localhost:12333")
+		req.Header.Set(csrfHeaderName, csrfToken)
+		req.AddCookie(&http.Cookie{Name: authCookieName, Value: buildSessionCookieTokenForTest(t, session)})
+		req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: csrfToken})
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || called != 1 {
+			t.Fatalf("网页会话应放行：HTTP=%d called=%d body=%s", w.Code, called, w.Body.String())
+		}
+	})
+
+	t.Run("API Key 请求返回 403 FORBIDDEN", func(t *testing.T) {
+		called = 0
+		req := httptest.NewRequest(http.MethodPost, "/session-only", nil)
+		req.Header.Set(apiKeyHeaderName, rawAPIKey)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var resp httpapi.APIResponse[any]
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusForbidden || resp.Status != http.StatusForbidden || resp.ErrorCode != ErrorCodeForbidden || called != 0 {
+			t.Fatalf("API Key 应被拒绝：HTTP=%d called=%d body=%s", w.Code, called, w.Body.String())
+		}
+		if w.Header().Get("Cache-Control") != "no-store, private" {
+			t.Fatalf("403 响应不应可缓存：%v", w.Header())
+		}
+		if w.Header().Get("WWW-Authenticate") != "" {
+			t.Fatalf("403 响应不应设置 WWW-Authenticate：%v", w.Header())
+		}
+	})
+
+	t.Run("未确立认证方式时直接返回 403 FORBIDDEN", func(t *testing.T) {
+		standalone := gin.New()
+		directCalled := 0
+		standalone.POST("/direct", RequireSessionAuthMiddleware(), func(c *gin.Context) {
+			directCalled++
+			c.Status(http.StatusOK)
+		})
+		w := httptest.NewRecorder()
+		standalone.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/direct", nil))
+		var resp httpapi.APIResponse[any]
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusForbidden || resp.ErrorCode != ErrorCodeForbidden || directCalled != 0 {
+			t.Fatalf("缺少认证方式应被拒绝：HTTP=%d called=%d body=%s", w.Code, directCalled, w.Body.String())
+		}
+	})
 }

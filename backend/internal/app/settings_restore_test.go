@@ -79,7 +79,7 @@ func TestRestoreDoesNotWaitForEmbyWebSocket(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	config.C = &config.Config{Emby: &config.Emby{DownloadStrategy: config.DlStrategyOrigin, Strm: &config.Strm{}},
+	config.C = &config.Config{Emby: &config.Emby{DownloadStrategy: config.DlStrategyOrigin},
 		Cache: &config.Cache{}, VideoPreview: &config.VideoPreview{}, Openlist: &config.Openlist{}}
 	if err := config.C.Cache.Init(); err != nil {
 		t.Fatal(err)

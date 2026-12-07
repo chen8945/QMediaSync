@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 
 	"gorm.io/gorm"
+
+	"qmediasync/internal/validation"
 )
 
 const (
@@ -20,6 +23,17 @@ const (
 	CustomAssetTypeJS = "js"
 	// CustomAssetTypeCSS 表示 CSS 样式资源。
 	CustomAssetTypeCSS = "css"
+
+	// MaxCustomAssetCount 表示允许保存的自定义资源最大条目数。
+	MaxCustomAssetCount = 64
+	// MaxCustomAssetNameLength 表示单个自定义资源名称最大长度（字符数）。
+	MaxCustomAssetNameLength = 128
+	// MaxCustomAssetItemBytes 表示单个自定义资源内容最大字节数（512 KiB）。
+	MaxCustomAssetItemBytes = 512 * 1024
+	// MaxCustomAssetTotalBytes 表示全部自定义资源内容总大小上限（2 MiB）。
+	MaxCustomAssetTotalBytes = 2 * 1024 * 1024
+	// MaxProxyCacheDays 表示 Emby 302 缓存过期时间允许的最大天数（365 天）。
+	MaxProxyCacheDays = 365
 )
 
 // EmbyProxyOptions 表示持久化在 media_server_configs.proxy_options_json 中的 Emby 302 运行参数。
@@ -33,6 +47,87 @@ type EmbyProxyOptions struct {
 	CacheEnable        bool   `json:"cache_enable"`
 	CacheExpired       string `json:"cache_expired"`
 	LocalMediaRoot     string `json:"local_media_root"`
+}
+
+// EmbyProxyOptionsPatch 表示 Emby 302 运行参数的部分更新补丁；nil 字段表示保留现有持久化值。
+type EmbyProxyOptionsPatch struct {
+	InsecureSkipVerify *bool   `json:"insecure_skip_verify"`
+	ImagesOriginal     *bool   `json:"images_original"`
+	ImagesQuality      *int    `json:"images_quality"`
+	DownloadStrategy   *string `json:"download_strategy"`
+	ProxyErrorStrategy *string `json:"proxy_error_strategy"`
+	ResortRandomItems  *bool   `json:"resort_random_items"`
+	CacheEnable        *bool   `json:"cache_enable"`
+	CacheExpired       *string `json:"cache_expired"`
+	LocalMediaRoot     *string `json:"local_media_root"`
+}
+
+// Validate 校验补丁中显式提供的 Emby 302 运行参数字段。
+func (p *EmbyProxyOptionsPatch) Validate() error {
+	if p == nil {
+		return nil
+	}
+	if p.ImagesQuality != nil {
+		if *p.ImagesQuality < 1 || *p.ImagesQuality > 100 {
+			return fmt.Errorf("图片质量必须在 1 到 100 之间：%d", *p.ImagesQuality)
+		}
+	}
+	if p.DownloadStrategy != nil {
+		switch strings.TrimSpace(*p.DownloadStrategy) {
+		case "direct", "origin", "403":
+		default:
+			return fmt.Errorf("不支持的下载策略：%q", *p.DownloadStrategy)
+		}
+	}
+	if p.ProxyErrorStrategy != nil {
+		switch strings.TrimSpace(*p.ProxyErrorStrategy) {
+		case "origin", "reject":
+		default:
+			return fmt.Errorf("不支持的代理异常处理策略：%q", *p.ProxyErrorStrategy)
+		}
+	}
+	if p.CacheExpired != nil {
+		if !isValidProxyCacheDuration(strings.TrimSpace(*p.CacheExpired)) {
+			return fmt.Errorf("无效的缓存过期时间：%q，仅支持正整数加 s/m/h/d 单位", *p.CacheExpired)
+		}
+	}
+	return nil
+}
+
+// ApplyTo 将非空补丁字段合并到基础运行参数之上，保留省略字段并规范化结果。
+func (p *EmbyProxyOptionsPatch) ApplyTo(base EmbyProxyOptions) EmbyProxyOptions {
+	merged := NormalizeEmbyProxyOptions(base)
+	if p == nil {
+		return merged
+	}
+	if p.InsecureSkipVerify != nil {
+		merged.InsecureSkipVerify = *p.InsecureSkipVerify
+	}
+	if p.ImagesOriginal != nil {
+		merged.ImagesOriginal = *p.ImagesOriginal
+	}
+	if p.ImagesQuality != nil {
+		merged.ImagesQuality = *p.ImagesQuality
+	}
+	if p.DownloadStrategy != nil {
+		merged.DownloadStrategy = *p.DownloadStrategy
+	}
+	if p.ProxyErrorStrategy != nil {
+		merged.ProxyErrorStrategy = *p.ProxyErrorStrategy
+	}
+	if p.ResortRandomItems != nil {
+		merged.ResortRandomItems = *p.ResortRandomItems
+	}
+	if p.CacheEnable != nil {
+		merged.CacheEnable = *p.CacheEnable
+	}
+	if p.CacheExpired != nil {
+		merged.CacheExpired = *p.CacheExpired
+	}
+	if p.LocalMediaRoot != nil {
+		merged.LocalMediaRoot = *p.LocalMediaRoot
+	}
+	return NormalizeEmbyProxyOptions(merged)
 }
 
 // CustomAssetItem 表示持久化在 media_server_configs.custom_assets_json 中的 Emby 302 自定义脚本或样式项。
@@ -110,13 +205,21 @@ func isValidProxyCacheDuration(raw string) bool {
 		return false
 	}
 	unit := raw[len(raw)-1]
+	var maxValue int
 	switch unit {
-	case 's', 'm', 'h', 'd':
+	case 's':
+		maxValue = MaxProxyCacheDays * 86400
+	case 'm':
+		maxValue = MaxProxyCacheDays * 1440
+	case 'h':
+		maxValue = MaxProxyCacheDays * 24
+	case 'd':
+		maxValue = MaxProxyCacheDays
 	default:
 		return false
 	}
 	value, err := strconv.Atoi(raw[:len(raw)-1])
-	return err == nil && value > 0
+	return err == nil && value > 0 && value <= maxValue
 }
 
 // ParseEmbyProxyOptions 解析 proxy_options_json；空字符串返回默认值，部分字段省略时沿用默认值。
@@ -151,23 +254,78 @@ func MarshalEmbyProxyOptions(opts EmbyProxyOptions) (string, error) {
 
 // ValidateCustomAssetItem 校验单个自定义脚本或样式资产项。
 func ValidateCustomAssetItem(item CustomAssetItem) error {
-	if strings.TrimSpace(item.Name) == "" {
+	name := strings.TrimSpace(item.Name)
+	if name == "" {
 		return errors.New("自定义资源名称不能为空")
 	}
-	switch item.Kind {
+	if len([]rune(name)) > MaxCustomAssetNameLength {
+		return fmt.Errorf("自定义资源名称长度不能超过 %d 个字符", MaxCustomAssetNameLength)
+	}
+	kind := strings.TrimSpace(item.Kind)
+	switch kind {
 	case CustomAssetKindInline, CustomAssetKindURL:
 	default:
 		return fmt.Errorf("不支持的自定义资源类型：%q", item.Kind)
 	}
-	switch item.AssetType {
+	assetType := strings.TrimSpace(item.AssetType)
+	switch assetType {
 	case CustomAssetTypeJS, CustomAssetTypeCSS:
 	default:
 		return fmt.Errorf("不支持的自定义资源格式：%q", item.AssetType)
 	}
-	if strings.TrimSpace(item.Content) == "" {
+	trimmedContent := strings.TrimSpace(item.Content)
+	if trimmedContent == "" {
 		return errors.New("自定义资源内容不能为空")
 	}
+	if len(item.Content) > MaxCustomAssetItemBytes {
+		return fmt.Errorf("单个自定义资源内容不能超过 %d KiB", MaxCustomAssetItemBytes/1024)
+	}
+	if kind == CustomAssetKindURL {
+		parsed, err := url.Parse(trimmedContent)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return errors.New("外部链接类型的自定义资源必须是有效的 http:// 或 https:// URL")
+		}
+		if err := validation.PortInRange("content", parsed); err != nil {
+			return errors.New("外部链接端口必须在 1-65535 之间")
+		}
+	}
 	return nil
+}
+
+// ValidateCustomAssets 校验自定义脚本与样式列表的数量、总大小及逐项合法性。
+func ValidateCustomAssets(items []CustomAssetItem) error {
+	if len(items) > MaxCustomAssetCount {
+		return fmt.Errorf("自定义资源数量不能超过 %d 项", MaxCustomAssetCount)
+	}
+	totalBytes := 0
+	for i, item := range items {
+		if err := ValidateCustomAssetItem(item); err != nil {
+			return fmt.Errorf("第 %d 项自定义资源无效：%w", i+1, err)
+		}
+		totalBytes += len(item.Content)
+		if totalBytes > MaxCustomAssetTotalBytes {
+			return fmt.Errorf("自定义资源总大小不能超过 %d MiB", MaxCustomAssetTotalBytes/(1024*1024))
+		}
+	}
+	return nil
+}
+
+// NormalizeCustomAssets 规范化自定义资源列表中的类型、名称与链接首尾空白。
+func NormalizeCustomAssets(items []CustomAssetItem) []CustomAssetItem {
+	if len(items) == 0 {
+		return []CustomAssetItem{}
+	}
+	normalized := make([]CustomAssetItem, len(items))
+	for i, item := range items {
+		item.Name = strings.TrimSpace(item.Name)
+		item.Kind = strings.TrimSpace(item.Kind)
+		item.AssetType = strings.TrimSpace(item.AssetType)
+		if item.Kind == CustomAssetKindURL {
+			item.Content = strings.TrimSpace(item.Content)
+		}
+		normalized[i] = item
+	}
+	return normalized
 }
 
 // ParseCustomAssets 解析 custom_assets_json；空字符串返回空切片。
@@ -183,10 +341,8 @@ func ParseCustomAssets(raw string) ([]CustomAssetItem, error) {
 	if items == nil {
 		return []CustomAssetItem{}, nil
 	}
-	for i, item := range items {
-		if err := ValidateCustomAssetItem(item); err != nil {
-			return nil, fmt.Errorf("第 %d 项自定义资源无效：%w", i+1, err)
-		}
+	if err := ValidateCustomAssets(items); err != nil {
+		return nil, err
 	}
 	return items, nil
 }
@@ -196,12 +352,11 @@ func MarshalCustomAssets(items []CustomAssetItem) (string, error) {
 	if len(items) == 0 {
 		return "[]", nil
 	}
-	for i, item := range items {
-		if err := ValidateCustomAssetItem(item); err != nil {
-			return "", fmt.Errorf("第 %d 项自定义资源无效：%w", i+1, err)
-		}
+	normalized := NormalizeCustomAssets(items)
+	if err := ValidateCustomAssets(normalized); err != nil {
+		return "", err
 	}
-	data, err := json.Marshal(items)
+	data, err := json.Marshal(normalized)
 	if err != nil {
 		return "", fmt.Errorf("编码 Emby 302 自定义资源失败：%w", err)
 	}

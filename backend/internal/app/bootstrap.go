@@ -106,16 +106,26 @@ func initTimeZone() {
 func initOthers() error {
 	helpers.InitEventBus() // 初始化事件总线
 	models.LoadSettings()  // 从数据库加载设置并发布 configruntime 快照
-	db.InitCacheWithSize(configruntime.Current().Advanced.CacheSizeBytes)
-	httpProxy := models.GetHTTPProxy()
+	snap := configruntime.Current()
+	db.InitCacheWithSize(snap.Advanced.CacheSizeBytes)
+	httpProxy := snap.Advanced.OutboundProxyURL
+	if httpProxy == "" {
+		httpProxy = models.GetHTTPProxy()
+	}
+	github.SetWarnPrintf(func(format string, args ...any) {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf(format, args...)
+		}
+	})
 	// 初始化 GitHub 访问管理器与云盘客户端代理
-	github.InitManager(httpProxy)
+	github.InitManagerWithMirror(httpProxy, snap.Advanced.GitHubMirrorURL)
 	if err := baidupan.SetHTTPProxy(httpProxy); err != nil {
 		helpers.AppLogger.Warnf("初始化百度网盘出站代理失败：%v", err)
 	}
 	if err := openlist.SetHTTPProxy(httpProxy); err != nil {
 		helpers.AppLogger.Warnf("初始化 OpenList 出站代理失败：%v", err)
 	}
+	baidupan.SetAPIRateLimit(snap.Transfer.BaiduPanAPIQPS)
 	threadSettings := models.GetThreadSettingsSnapshot()
 	helpers.AppLogger.Infof("已加载配置，准备初始化 115 请求队列，线程数：%d", threadSettings.FileDetailThreads)
 	qps := threadSettings.FileDetailThreads

@@ -17,7 +17,6 @@ import (
 	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
-	"qmediasync/internal/models"
 	"qmediasync/internal/requests"
 	"qmediasync/internal/updater"
 	v115open "qmediasync/internal/v115/openapi"
@@ -222,6 +221,11 @@ func GetLastRelease(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, releases, "获取最新版本成功")
 }
 
+// GetUpdateChannel 获取当前生效的 GitHub 更新下载通道状态。
+func GetUpdateChannel(c *gin.Context) {
+	httpapi.Success(c, http.StatusOK, github.GetManager().ActiveChannelStatus(), "获取更新通道状态成功")
+}
+
 // UpdateToVersion 更新到指定版本
 func UpdateToVersion(c *gin.Context) {
 	// 不支持的运行方式下载后无法安装，会误报更新完成。
@@ -287,36 +291,20 @@ func UpdateToVersion(c *gin.Context) {
 		}
 	}
 
-	var httpProxy string
-	connType, rewrittenURL := helpers.TestGithub(downloadURL, models.GetHTTPProxy())
-	if connType == github.ConnectionTypeFailed {
-		httpapi.Failure(c, http.StatusServiceUnavailable, httpapi.Error{Code: "UPDATE_SOURCE_UNAVAILABLE", Message: "无法连接 GitHub，请检查网络或代理设置后重试"})
+	githubManager := github.GetManager()
+	downloadAccess, err := githubManager.GetDownloadAccess(c.Request.Context())
+	if err != nil {
+		msg := "无法连接 GitHub，请检查网络或代理设置后重试"
+		if githubManager.CustomMirrorURL() != "" {
+			msg = "无法连接自定义 GitHub 镜像，请检查自定义 GitHub 镜像地址设置后重试"
+		} else if githubManager.HTTPProxy() != "" {
+			msg = "无法通过出站代理连接 GitHub，请检查代理设置后重试"
+		}
+		httpapi.Failure(c, http.StatusServiceUnavailable, httpapi.Error{Code: "UPDATE_SOURCE_UNAVAILABLE", Message: msg, Cause: err})
 		return
 	}
-	if connType == github.ConnectionTypeGitHubProxy {
-		mirrorURL := github.GithubProxyURL
-		if access, accessErr := github.GetManager().GetBestConnection(); accessErr == nil && access.ProxyURL != "" {
-			mirrorURL = access.ProxyURL
-		}
-		downloadURL = rewrittenURL
-		if checksumURL != "" {
-			checksumURL, err = github.RewriteMirrorURL(mirrorURL, checksumURL)
-			if err != nil {
-				httpapi.Failure(c, http.StatusServiceUnavailable, httpapi.Error{Code: "UPDATE_SOURCE_UNAVAILABLE", Message: "无法通过镜像访问校验文件，请检查网络设置后重试", Cause: err})
-				return
-			}
-		}
-		if checksumSigURL != "" {
-			checksumSigURL, err = github.RewriteMirrorURL(mirrorURL, checksumSigURL)
-			if err != nil {
-				httpapi.Failure(c, http.StatusServiceUnavailable, httpapi.Error{Code: "UPDATE_SOURCE_UNAVAILABLE", Message: "无法通过镜像访问签名文件，请检查网络设置后重试", Cause: err})
-				return
-			}
-		}
-	}
-	if connType == github.ConnectionTypeProxy {
-		httpProxy = models.GetHTTPProxy()
-	}
+	connType := downloadAccess.Type
+	downloadClient := downloadAccess.Client
 
 	requireSignature := strings.TrimSpace(updater.ReleaseSigningPublicKeyHex) != ""
 	requireChecksum := requireSignature || isSystemdOnlineUpdate() || connType == github.ConnectionTypeGitHubProxy
@@ -373,8 +361,8 @@ func UpdateToVersion(c *gin.Context) {
 			failUpdate(fmt.Errorf("清理旧更新包失败：%w", err))
 			return
 		}
-		// 下载文件
-		err := helpers.DownloadFileWithProgress(ctx, httpProxy, downloadURL, updateFilename, v115open.DEFAULTUA, func(progress int64, total int64) {
+		// 下载文件（复用 GetDownloadAccess 解析的 4 级优先级通道客户端，自动处理镜像/代理/重定向校验）
+		err := updater.DownloadReleaseAssetWithClient(ctx, downloadClient, downloadURL, updateFilename, v115open.DEFAULTUA, func(progress int64, total int64) {
 			updateCurrentUpdateInfo(func(info *updateInfo) {
 				if total > 0 {
 					info.Progress = int(float64(progress) / float64(total) * 100)
@@ -387,7 +375,7 @@ func UpdateToVersion(c *gin.Context) {
 			failUpdate(err)
 			return
 		}
-		if err := updater.VerifyUpdatePackage(ctx, httpProxy, checksumURL, checksumSigURL, updateFilename, v115open.DEFAULTUA, requireChecksum); err != nil {
+		if err := updater.VerifyUpdatePackageWithClient(ctx, downloadClient, checksumURL, checksumSigURL, updateFilename, v115open.DEFAULTUA, requireChecksum); err != nil {
 			failUpdate(err)
 			return
 		}

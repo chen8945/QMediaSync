@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"qmediasync/internal/ai"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	"qmediasync/internal/openai"
 )
 
 // 识别电影
@@ -17,8 +17,30 @@ type IdMovieImpl struct {
 	IdBase
 }
 
-func NewIdMovieImpl(scrapePath *models.ScrapePath, ctx context.Context, tmdbImpl TmdbImpl, aiClient *openai.Client, aiPrompt string) *IdMovieImpl {
-	return &IdMovieImpl{IdBase: IdBase{tmdbImpl: tmdbImpl, scrapePath: scrapePath, ctx: ctx, aiClient: aiClient, aiPrompt: aiPrompt}}
+// resolveDefaultAIModeFromTmdb 优先复用 newScrapeBase 捕获的单次设置快照，避免二次读取全局快照产生配置漂移。
+func resolveDefaultAIModeFromTmdb(tmdbImpl TmdbImpl) models.AiAction {
+	switch impl := tmdbImpl.(type) {
+	case *TmdbMovieImpl:
+		if impl != nil {
+			return impl.settings.EnableAi
+		}
+	case *TmdbTvShowImpl:
+		if impl != nil {
+			return impl.settings.EnableAi
+		}
+	}
+	return models.GetScrapeSettingsSnapshot().EnableAi
+}
+
+func NewIdMovieImpl(scrapePath *models.ScrapePath, ctx context.Context, tmdbImpl TmdbImpl, aiClient *ai.Client, aiPrompt string) *IdMovieImpl {
+	return &IdMovieImpl{IdBase: IdBase{
+		tmdbImpl:      tmdbImpl,
+		scrapePath:    scrapePath,
+		ctx:           ctx,
+		aiClient:      aiClient,
+		aiPrompt:      aiPrompt,
+		defaultAIMode: resolveDefaultAIModeFromTmdb(tmdbImpl),
+	}}
 }
 
 // 识别电影
@@ -51,30 +73,33 @@ func (i *IdMovieImpl) Identify(mediaFile *models.ScrapeMediaFile) error {
 }
 
 func (i *IdMovieImpl) extractInfo(mediaFile *models.ScrapeMediaFile) (*helpers.MediaInfo, error) {
-	disableAI := false
-	if i.scrapePath.EnableAi == models.AiActionEnforce {
-		// 强制使用 AI，如果 AI 失败则退回正则识别
-		disableAI = true
+	effectiveMode := i.effectiveAIMode()
+	if effectiveMode == models.AiActionEnforce {
+		// 强制模式严格仅使用 AI 识别，失败直接返回错误，绝不回退正则识别。
 		aiInfo, err := i.extractInfoByAI(mediaFile)
 		if err != nil {
-			helpers.AppLogger.Errorf("使用 AI 提取电影信息失败，退回正则识别：%v", err)
-		} else if aiInfo != nil {
-			helpers.AppLogger.Infof("强制使用 AI 提取电影信息成功，文件名：%s，文件夹：%s，提取结果：%+v", mediaFile.VideoFilename, filepath.Base(mediaFile.Path), aiInfo)
-			return &helpers.MediaInfo{
-				Name:   aiInfo.Name,
-				Year:   aiInfo.Year,
-				TmdbId: aiInfo.TmdbId,
-			}, nil
+			helpers.AppLogger.Errorf("强制使用 AI 提取电影信息失败：%s", helpers.SafeLogError(err))
+			return nil, err
 		}
+		if aiInfo == nil {
+			return nil, errors.New("强制使用 AI 提取电影信息失败，未找到匹配记录")
+		}
+		helpers.AppLogger.Infof("强制使用 AI 提取电影信息成功，文件名：%s，文件夹：%s，提取结果：%+v", mediaFile.VideoFilename, filepath.Base(mediaFile.Path), aiInfo)
+		return &helpers.MediaInfo{
+			Name:   aiInfo.Name,
+			Year:   aiInfo.Year,
+			TmdbId: aiInfo.TmdbId,
+		}, nil
 	}
+
 	info, err := i.extractInfoByRE(mediaFile)
 	if err != nil {
 		helpers.AppLogger.Errorf("使用正则提取电影信息失败：%v", err)
-		if disableAI || i.scrapePath.EnableAi == models.AiActionOff {
+		if effectiveMode != models.AiActionAssist {
 			helpers.AppLogger.Errorf("由于禁用 AI 识别，所以直接返回错误：%v", err)
 			return nil, err
 		}
-	} else if info.TmdbId != 0 {
+	} else if info != nil && info.TmdbId != 0 {
 		helpers.AppLogger.Infof("使用正则提取电影信息成功，文件名：%s，文件夹：%s，提取结果：%+v", mediaFile.VideoFilename, filepath.Base(mediaFile.Path), info)
 		return &helpers.MediaInfo{
 			Name:   info.Name,
@@ -82,13 +107,22 @@ func (i *IdMovieImpl) extractInfo(mediaFile *models.ScrapeMediaFile) (*helpers.M
 			TmdbId: info.TmdbId,
 		}, nil
 	}
+	if effectiveMode != models.AiActionAssist {
+		return nil, errors.New("使用正则提取电影信息失败，未找到匹配记录")
+	}
+
 	// 使用 AI 辅助查询
+	if i.aiClient == nil {
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("AI 辅助识别客户端未初始化，请检查 AI 配置")
+	}
 	assistAiInfo, assistErr := i.extractInfoByAI(mediaFile)
 	if assistErr != nil {
-		helpers.AppLogger.Errorf("使用 AI 辅助提取电影信息失败，退回正则识别：%v", assistErr)
+		helpers.AppLogger.Errorf("使用 AI 辅助提取电影信息失败：%s", helpers.SafeLogError(assistErr))
 		return nil, assistErr
 	} else if assistAiInfo != nil {
-		// helpers.AppLogger.Infof("使用 AI 辅助提取电影信息成功，文件名：%s，文件夹：%s，提取结果：%+v", mediaFile.VideoFilename, filepath.Base(mediaFile.Path), assistAiInfo)
 		return &helpers.MediaInfo{
 			Name:   assistAiInfo.Name,
 			Year:   assistAiInfo.Year,
@@ -100,11 +134,17 @@ func (i *IdMovieImpl) extractInfo(mediaFile *models.ScrapeMediaFile) (*helpers.M
 
 // AI 提取
 func (i *IdMovieImpl) extractInfoByAI(mediaFile *models.ScrapeMediaFile) (*helpers.MediaInfo, error) {
+	if i.aiClient == nil {
+		return nil, errors.New("AI 识别客户端未初始化，请检查 AI 配置")
+	}
 	client := i.aiClient
-	info, err := client.TakeMoiveName(i.ctx, mediaFile.VideoFilename, i.aiPrompt)
+	info, err := client.ExtractMediaInfo(i.ctx, mediaFile.VideoFilename, i.aiPrompt)
 	if err != nil {
-		helpers.AppLogger.Errorf("强制使用 AI 从文件名中提取媒体信息失败：%v", err)
+		helpers.AppLogger.Errorf("使用 AI 从文件名中提取媒体信息失败：%s", helpers.SafeLogError(err))
 		return nil, err
+	}
+	if info == nil {
+		return nil, errors.New("AI 未返回有效的电影信息")
 	}
 	if info.Name != "" && info.Year != 0 {
 		// 查询
@@ -125,17 +165,19 @@ func (i *IdMovieImpl) extractInfoByAI(mediaFile *models.ScrapeMediaFile) (*helpe
 	folderName := filepath.Base(mediaFile.Path)
 	// 从文件夹中提取信息
 	helpers.AppLogger.Warnf("AI 从文件名中提取的媒体信息不完整，继续从文件夹中补齐，文件名：%s，提取结果：%+v", mediaFile.VideoFilename, info)
-	folderInfo, err := client.TakeMoiveName(i.ctx, folderName, i.aiPrompt)
+	folderInfo, err := client.ExtractMediaInfo(i.ctx, folderName, i.aiPrompt)
 	if err != nil {
-		helpers.AppLogger.Errorf("AI 从文件夹中提取媒体信息失败，文件夹：%s，错误信息：%v", folderName, err)
+		helpers.AppLogger.Errorf("AI 从文件夹中提取媒体信息失败，文件夹：%s，错误信息：%s", folderName, helpers.SafeLogError(err))
 		return nil, err
 	}
 	helpers.AppLogger.Infof("AI 从文件夹中提取媒体信息，文件夹：%s，提取结果：%+v", folderName, folderInfo)
-	if folderInfo.Year != 0 {
-		info.Year = folderInfo.Year
-	}
-	if folderInfo.Name != "" && info.Name == "" {
-		info.Name = folderInfo.Name
+	if folderInfo != nil {
+		if folderInfo.Year != 0 {
+			info.Year = folderInfo.Year
+		}
+		if folderInfo.Name != "" && info.Name == "" {
+			info.Name = folderInfo.Name
+		}
 	}
 	// 使用提取结果查询
 	name, checkId, cyear, err := i.tmdbImpl.CheckByNameAndYear(info.Name, info.Year, true)

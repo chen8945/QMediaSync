@@ -2,10 +2,18 @@ package emby302
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +21,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,14 +29,17 @@ import (
 	"golang.org/x/net/websocket"
 
 	"qmediasync/internal/emby302/config"
+	"qmediasync/internal/emby302/constant"
 	"qmediasync/internal/emby302/util/https"
+	"qmediasync/internal/models"
+	"qmediasync/internal/proxyhttp"
 )
 
 func serviceConfig(t *testing.T) {
 	t.Helper()
 	previous, base := config.C, config.BasePath
 	config.BasePath = t.TempDir()
-	config.C = &config.Config{Emby: &config.Emby{DownloadStrategy: config.DlStrategyOrigin, Strm: &config.Strm{}},
+	config.C = &config.Config{Emby: &config.Emby{DownloadStrategy: config.DlStrategyOrigin},
 		Cache: &config.Cache{Enable: true}, VideoPreview: &config.VideoPreview{}, Openlist: &config.Openlist{}}
 	if err := config.C.Cache.Init(); err != nil {
 		t.Fatal(err)
@@ -226,7 +238,12 @@ func TestApplySameURLNewKeyIsolatesAuthAndResponseCache(t *testing.T) {
 	}))
 	t.Cleanup(origin.Close)
 	s, base := listeningService(t, Options{})
-	wanted := Configuration{Enabled: true, URL: origin.URL, APIKey: "old-key"}
+	wanted := Configuration{
+		Enabled:      true,
+		URL:          origin.URL,
+		APIKey:       "old-key",
+		ProxyOptions: models.EmbyProxyOptions{CacheEnable: true},
+	}
 	if err := s.Apply(t.Context(), wanted); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +298,12 @@ func TestLateOldResponseCannotReplaceNewSessionCache(t *testing.T) {
 	}))
 	t.Cleanup(b.Close)
 	s, base := listeningService(t, Options{})
-	if err := s.Apply(t.Context(), Configuration{Enabled: true, URL: a.URL, APIKey: "key"}); err != nil {
+	if err := s.Apply(t.Context(), Configuration{
+		Enabled:      true,
+		URL:          a.URL,
+		APIKey:       "key",
+		ProxyOptions: models.EmbyProxyOptions{CacheEnable: true},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	path := base + "/Videos/20/Subtitles/0/0/Stream.srt?api_key=player-token"
@@ -303,7 +325,12 @@ func TestLateOldResponseCannotReplaceNewSessionCache(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("old cacheable request did not enter")
 	}
-	if err := s.Apply(t.Context(), Configuration{Enabled: true, URL: b.URL, APIKey: "key"}); err != nil {
+	if err := s.Apply(t.Context(), Configuration{
+		Enabled:      true,
+		URL:          b.URL,
+		APIKey:       "key",
+		ProxyOptions: models.EmbyProxyOptions{CacheEnable: true},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	serviceGet(t, path, http.StatusOK, "B subtitle")
@@ -395,15 +422,22 @@ func TestCustomAssetsHonorModuleTLSAndStopCancellation(t *testing.T) {
 				_, _ = io.WriteString(w, "window.loaded = true;")
 			}))
 			defer func() { close(abort); origin.Close() }()
-			dir := filepath.Join(config.BasePath, "custom-js")
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, "remote.js"), []byte(origin.URL+"/script.js"), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			s, base := listeningService(t, Options{ClientOptions: https.ClientOptions{InsecureSkipVerify: true}})
-			if err := s.Apply(t.Context(), Configuration{Enabled: true, URL: origin.URL, APIKey: "key"}); err != nil {
+			if err := s.Apply(t.Context(), Configuration{
+				Enabled:      true,
+				URL:          origin.URL,
+				APIKey:       "key",
+				ProxyOptions: models.EmbyProxyOptions{InsecureSkipVerify: true},
+				CustomAssets: []models.CustomAssetItem{
+					{
+						Name:      "remote.js",
+						Kind:      models.CustomAssetKindURL,
+						Content:   origin.URL + "/script.js",
+						Enabled:   true,
+						AssetType: models.CustomAssetTypeJS,
+					},
+				},
+			}); err != nil {
 				t.Fatal(err)
 			}
 			if !block {
@@ -509,5 +543,500 @@ func TestPlayingAuxiliaryRetainsSessionAndRuntimePermit(t *testing.T) {
 	}
 	if permits.Load() != 0 || foreignCalls.Load() != 0 {
 		t.Fatalf("auxiliary lifetime/config mixed: permits=%d foreign=%d", permits.Load(), foreignCalls.Load())
+	}
+}
+
+func TestHotApplyProxyOptionsUpdatesSessionTransportCacheAndPlaylists(t *testing.T) {
+	serviceConfig(t)
+	var imageCalls, subtitleCalls atomic.Int32
+	enteredFlow, releaseFlow := make(chan struct{}), make(chan struct{})
+	defer close(releaseFlow)
+
+	tlsOrigin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/emby/Auth/Keys":
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasPrefix(r.URL.Path, "/Items/1/Images/Primary"):
+			imageCalls.Add(1)
+			_, _ = io.WriteString(w, r.URL.RawQuery)
+		case strings.HasPrefix(r.URL.Path, "/Videos/20/Subtitles/"):
+			n := subtitleCalls.Add(1)
+			_, _ = fmt.Fprintf(w, "subtitle-%d", n)
+		case r.URL.Path == "/slow-flow":
+			close(enteredFlow)
+			select {
+			case <-releaseFlow:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = io.WriteString(w, "slow-ok")
+		default:
+			_, _ = io.WriteString(w, "ok")
+		}
+	}))
+	defer tlsOrigin.Close()
+
+	s, base := listeningService(t, Options{})
+	baseCfg := Configuration{
+		Enabled: true,
+		URL:     tlsOrigin.URL,
+		APIKey:  "key",
+		ProxyOptions: models.EmbyProxyOptions{
+			InsecureSkipVerify: false,
+			ImagesOriginal:     false,
+			ImagesQuality:      75,
+			DownloadStrategy:   "direct",
+			ProxyErrorStrategy: "reject",
+			ResortRandomItems:  true,
+			CacheEnable:        false,
+			CacheExpired:       "1h",
+			LocalMediaRoot:     "/",
+		},
+	}
+	if err := s.Apply(t.Context(), baseCfg); err != nil {
+		t.Fatal(err)
+	}
+	initialTransport := s.Transport()
+	s.mu.Lock()
+	initialPlaylists := s.activeHolder.playlists
+	s.mu.Unlock()
+
+	// 1. InsecureSkipVerify=false 时访问自签名 TLS 上游会被拒绝。
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Get(base + "/Items/1/Images/Primary?Quality=10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if imageCalls.Load() != 0 {
+		t.Fatalf("InsecureSkipVerify=false 不应连通自签名上游，实际命中=%d", imageCalls.Load())
+	}
+
+	// 2. 启动并发 Transport() 读取，热切换 InsecureSkipVerify=true 并保持其他字段测试。
+	var readers sync.WaitGroup
+	stopReaders := make(chan struct{})
+	for range 4 {
+		readers.Go(func() {
+			for {
+				select {
+				case <-stopReaders:
+					return
+				default:
+					if s.Transport() == nil {
+						t.Error("Transport() 返回 nil")
+					}
+				}
+			}
+		})
+	}
+
+	cfg2 := baseCfg
+	cfg2.ProxyOptions.InsecureSkipVerify = true
+	if err := s.Apply(t.Context(), cfg2); err != nil {
+		close(stopReaders)
+		readers.Wait()
+		t.Fatal(err)
+	}
+	swappedTransport := s.Transport()
+	s.mu.Lock()
+	swappedPlaylists := s.activeHolder.playlists
+	s.mu.Unlock()
+	if swappedTransport == initialTransport || swappedPlaylists == initialPlaylists {
+		close(stopReaders)
+		readers.Wait()
+		t.Fatal("切换 InsecureSkipVerify 未重建 Transport 与 m3u8.Store")
+	}
+
+	// 验证 ImagesQuality=75 立即生效。
+	resp, err = (&http.Client{Timeout: 3 * time.Second}).Get(base + "/Items/1/Images/Primary?Quality=10&maxWidth=300")
+	if err != nil {
+		close(stopReaders)
+		readers.Wait()
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Quality=75") {
+		close(stopReaders)
+		readers.Wait()
+		t.Fatalf("热切换后图片质量未生效: status=%d body=%q", resp.StatusCode, body)
+	}
+
+	// 3. 热开启 ImagesOriginal + CacheEnable + CacheExpired="2h"（不重建 Transport）。
+	cfg3 := cfg2
+	cfg3.ProxyOptions.ImagesOriginal = true
+	cfg3.ProxyOptions.CacheEnable = true
+	cfg3.ProxyOptions.CacheExpired = "2h"
+	if err := s.Apply(t.Context(), cfg3); err != nil {
+		close(stopReaders)
+		readers.Wait()
+		t.Fatal(err)
+	}
+	if s.Transport() != swappedTransport {
+		close(stopReaders)
+		readers.Wait()
+		t.Fatal("未改变 InsecureSkipVerify 时不应无故重建 Transport")
+	}
+	resp, err = (&http.Client{Timeout: 3 * time.Second}).Get(base + "/Items/1/Images/Primary?Quality=10&maxWidth=300")
+	if err != nil {
+		close(stopReaders)
+		readers.Wait()
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !strings.Contains(string(body), "CropWhitespace=false") || strings.Contains(string(body), "maxWidth=") {
+		close(stopReaders)
+		readers.Wait()
+		t.Fatalf("热开启 ImagesOriginal 未生效: %q", body)
+	}
+
+	// CacheEnable=true 时两次请求字幕命中缓存（上游只调用一次）。
+	subURL := base + "/Videos/20/Subtitles/0/0/Stream.srt?api_key=tok"
+	serviceGet(t, subURL, http.StatusOK, "subtitle-1")
+	serviceGet(t, subURL, http.StatusOK, "subtitle-1")
+	if subtitleCalls.Load() != 1 {
+		close(stopReaders)
+		readers.Wait()
+		t.Fatalf("CacheEnable=true 未生效: upstream calls=%d", subtitleCalls.Load())
+	}
+
+	// 4. 在途请求期间把 InsecureSkipVerify 切回 false：旧流正常完成，旧 holder 延迟清理，新请求按新 TLS 策略执行。
+	flowErr := make(chan error, 1)
+	go func() {
+		r, err := (&http.Client{Timeout: 5 * time.Second}).Get(base + "/slow-flow")
+		if err != nil {
+			flowErr <- err
+			return
+		}
+		defer r.Body.Close()
+		b, err := io.ReadAll(r.Body)
+		if err == nil && string(b) != "slow-ok" {
+			err = fmt.Errorf("unexpected slow body %q", b)
+		}
+		flowErr <- err
+	}()
+	select {
+	case <-enteredFlow:
+	case <-time.After(3 * time.Second):
+		close(stopReaders)
+		readers.Wait()
+		t.Fatal("在途请求未进入上游")
+	}
+
+	cfg4 := cfg3
+	cfg4.ProxyOptions.InsecureSkipVerify = false
+	cfg4.ProxyOptions.CacheEnable = false
+	if err := s.Apply(t.Context(), cfg4); err != nil {
+		close(stopReaders)
+		readers.Wait()
+		t.Fatal(err)
+	}
+	if s.Transport() == swappedTransport {
+		close(stopReaders)
+		readers.Wait()
+		t.Fatal("切回 InsecureSkipVerify=false 未替换 Transport")
+	}
+
+	releaseFlow <- struct{}{}
+	if err := <-flowErr; err != nil {
+		close(stopReaders)
+		readers.Wait()
+		t.Fatalf("在途旧请求被客户端切换破坏: %v", err)
+	}
+
+	close(stopReaders)
+	readers.Wait()
+}
+
+func TestHotApplyCustomAssetsImmediateOnIndexHTMLAndAssets(t *testing.T) {
+	serviceConfig(t)
+	remoteAsset := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/remote.js":
+			_, _ = io.WriteString(w, "window.remoteJS = 1;")
+		case "/remote.css":
+			_, _ = io.WriteString(w, "body { background: #111; }")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer remoteAsset.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, "<html><body><div id='app'></div></body></html>")
+	}))
+	defer origin.Close()
+
+	s, base := listeningService(t, Options{})
+	getBody := func(path string) string {
+		t.Helper()
+		resp, err := (&http.Client{Timeout: 3 * time.Second}).Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d %q err=%v", path, resp.StatusCode, b, err)
+		}
+		return string(b)
+	}
+
+	// 1. 初始无自定义资源：index.html 不应注入 custom.js / custom.css。
+	cfg := Configuration{Enabled: true, URL: origin.URL, APIKey: "key"}
+	if err := s.Apply(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	html := getBody("/web/index.html")
+	if strings.Contains(html, constant.Route_CustomJs) || strings.Contains(html, constant.Route_CustomCss) {
+		t.Fatalf("空自定义资源不应注入标签: %s", html)
+	}
+
+	// 2. 热启用一条 inline JS 和一条禁用的 inline CSS。
+	cfg.CustomAssets = []models.CustomAssetItem{
+		{Name: "inline.js", Kind: models.CustomAssetKindInline, Content: "window.inlineJS = 1;", Enabled: true, AssetType: models.CustomAssetTypeJS},
+		{Name: "off.css", Kind: models.CustomAssetKindInline, Content: "body { display: none; }", Enabled: false, AssetType: models.CustomAssetTypeCSS},
+	}
+	if err := s.Apply(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	html = getBody("/web/index.html")
+	if !strings.Contains(html, constant.Route_CustomJs) || strings.Contains(html, constant.Route_CustomCss) {
+		t.Fatalf("仅启用 JS 时 index.html 注入不符合预期: %s", html)
+	}
+	if js := getBody(constant.Route_CustomJs); !strings.Contains(js, "window.inlineJS = 1;") {
+		t.Fatalf("custom.js 缺少 inline 内容: %s", js)
+	}
+	if css := getBody(constant.Route_CustomCss); strings.TrimSpace(css) != "" {
+		t.Fatalf("禁用 CSS 不应输出内容: %q", css)
+	}
+
+	// 3. 热切换：关闭 inline JS，新增 URL JS 与 URL CSS。
+	cfg.CustomAssets = []models.CustomAssetItem{
+		{Name: "inline.js", Kind: models.CustomAssetKindInline, Content: "window.inlineJS = 1;", Enabled: false, AssetType: models.CustomAssetTypeJS},
+		{Name: "remote.js", Kind: models.CustomAssetKindURL, Content: remoteAsset.URL + "/remote.js", Enabled: true, AssetType: models.CustomAssetTypeJS},
+		{Name: "remote.css", Kind: models.CustomAssetKindURL, Content: remoteAsset.URL + "/remote.css", Enabled: true, AssetType: models.CustomAssetTypeCSS},
+	}
+	if err := s.Apply(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	html = getBody("/web/index.html")
+	if !strings.Contains(html, constant.Route_CustomJs) || !strings.Contains(html, constant.Route_CustomCss) {
+		t.Fatalf("同时启用 JS/CSS 时 index.html 缺少标签: %s", html)
+	}
+	js := getBody(constant.Route_CustomJs)
+	if strings.Contains(js, "window.inlineJS = 1;") || !strings.Contains(js, "window.remoteJS = 1;") {
+		t.Fatalf("custom.js 未热切换至新快照: %s", js)
+	}
+	if css := getBody(constant.Route_CustomCss); !strings.Contains(css, "background: #111;") {
+		t.Fatalf("custom.css 未热加载远程样式: %s", css)
+	}
+
+	// 4. 移除全部 JS，仅保留 inline CSS：下一次 index.html 立即移除 script 标签。
+	cfg.CustomAssets = []models.CustomAssetItem{
+		{Name: "only.css", Kind: models.CustomAssetKindInline, Content: "body { color: #eee; }", Enabled: true, AssetType: models.CustomAssetTypeCSS},
+	}
+	if err := s.Apply(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	html = getBody("/web/index.html")
+	if strings.Contains(html, constant.Route_CustomJs) || !strings.Contains(html, constant.Route_CustomCss) {
+		t.Fatalf("移除 JS 后 index.html 未立即更新: %s", html)
+	}
+
+	// 5. 全程不得在磁盘创建 custom-js / custom-css 目录。
+	for _, subdir := range []string{"custom-js", "custom-css"} {
+		if _, err := os.Stat(filepath.Join(config.BasePath, subdir)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("不应再创建磁盘目录 %s: err=%v", subdir, err)
+		}
+	}
+}
+
+func TestServiceHTTPSReloadsRenewedCertificateWithoutSNI(t *testing.T) {
+	serviceConfig(t)
+	makeCert := func(cn string, serial int64) ([]byte, []byte, *x509.Certificate) {
+		t.Helper()
+		priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(serial),
+			Subject:      pkix.Name{CommonName: cn},
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(24 * time.Hour),
+			KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keyDER, err := x509.MarshalECPrivateKey(priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+			pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
+			parsed
+	}
+
+	dir := t.TempDir()
+	certFile := filepath.Join(dir, "server.crt")
+	keyFile := filepath.Join(dir, "server.key")
+
+	// 初始证书缺失时必须保持既有精确错误文案。
+	badSvc := NewService(Options{
+		HTTPSAddress:    "127.0.0.1:0",
+		CertificateFile: certFile,
+		KeyFile:         keyFile,
+	})
+	t.Cleanup(func() { _ = badSvc.Stop(context.Background()) })
+	if err := badSvc.Apply(t.Context(), Configuration{Enabled: true, URL: "http://127.0.0.1:8096", APIKey: "k"}); err == nil ||
+		err.Error() != "Emby 302 证书或私钥无法读取，请检查后再次保存" {
+		t.Fatalf("缺失证书错误文案改变: %v", err)
+	}
+
+	cert1, key1, parsed1 := makeCert("emby302-v1", 101)
+	cert2, key2, parsed2 := makeCert("emby302-v2-renewed", 202)
+	baseTime := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
+	if err := os.WriteFile(certFile, cert1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, key1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(certFile, baseTime, baseTime)
+	_ = os.Chtimes(keyFile, baseTime, baseTime)
+
+	socket, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = socket.Close() })
+	httpsAddr := socket.Addr().String()
+	s := NewService(Options{
+		HTTPSAddress:    httpsAddr,
+		CertificateFile: certFile,
+		KeyFile:         keyFile,
+		Listen:          func(_, _ string) (net.Listener, error) { return socket, nil },
+	})
+	s.certReloaderOptions = []proxyhttp.CertReloaderOption{proxyhttp.WithCheckInterval(0)}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := s.Stop(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := s.Apply(t.Context(), Configuration{Enabled: true, URL: "http://127.0.0.1:8096", APIKey: "key"}); err != nil {
+		t.Fatal(err)
+	}
+
+	dialCert := func() *x509.Certificate {
+		t.Helper()
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 3 * time.Second}, "tcp", httpsAddr, &tls.Config{
+			InsecureSkipVerify: true,
+			ServerName:         "",
+		})
+		if err != nil {
+			t.Fatalf("无 SNI 连接失败: %v", err)
+		}
+		defer conn.Close()
+		return conn.ConnectionState().PeerCertificates[0]
+	}
+
+	if got := dialCert(); !got.Equal(parsed1) {
+		t.Fatalf("初始证书不匹配: got CN=%q", got.Subject.CommonName)
+	}
+
+	// 磁盘续签替换为 v2 证书后，无需重启即可在无 SNI 连接上生效。
+	if err := os.WriteFile(certFile, cert2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, key2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nextTime := baseTime.Add(time.Minute)
+	if err := os.Chtimes(certFile, nextTime, nextTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(keyFile, nextTime, nextTime); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := dialCert(); !got.Equal(parsed2) {
+		t.Fatalf("Emby 302 HTTPS 未热重载续签后的证书: got CN=%q", got.Subject.CommonName)
+	}
+}
+
+func TestPerSessionCustomAssetsIsolatesTLSPolicyAcrossHotApply(t *testing.T) {
+	serviceConfig(t)
+	var hits atomic.Int32
+	tlsAsset := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "window.selfSignedAsset = true;")
+	}))
+	defer tlsAsset.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer origin.Close()
+
+	s, base := listeningService(t, Options{})
+	cfg := Configuration{
+		Enabled:      true,
+		URL:          origin.URL,
+		APIKey:       "key",
+		ProxyOptions: models.EmbyProxyOptions{InsecureSkipVerify: true},
+		CustomAssets: []models.CustomAssetItem{
+			{
+				Name:      "tls.js",
+				Kind:      models.CustomAssetKindURL,
+				Content:   tlsAsset.URL + "/tls.js",
+				Enabled:   true,
+				AssetType: models.CustomAssetTypeJS,
+			},
+		},
+	}
+	if err := s.Apply(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	getCustomJS := func() string {
+		t.Helper()
+		resp, err := (&http.Client{Timeout: 3 * time.Second}).Get(base + constant.Route_CustomJs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET custom.js = %d %q err=%v", resp.StatusCode, body, err)
+		}
+		return string(body)
+	}
+
+	if body := getCustomJS(); !strings.Contains(body, "window.selfSignedAsset = true;") {
+		t.Fatalf("InsecureSkipVerify=true 时应加载自签名远程 JS: %q", body)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("首次加载应命中远端 1 次，实际=%d", hits.Load())
+	}
+
+	// 热切换回严格 TLS 校验后，新会话必须拥有独立 CustomAssetsStore，不得复用旧会话缓存的自签名远程脚本。
+	cfg.ProxyOptions.InsecureSkipVerify = false
+	if err := s.Apply(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if body := getCustomJS(); strings.Contains(body, "window.selfSignedAsset = true;") {
+		t.Fatalf("切换至 InsecureSkipVerify=false 后不应复用旧会话缓存的自签名脚本: %q", body)
 	}
 }

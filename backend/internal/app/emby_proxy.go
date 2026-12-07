@@ -64,8 +64,28 @@ func (app *App) emby302OptionsWith(stored *models.MediaServerConfig) (emby302.Op
 		return emby302.Options{}, err
 	}
 	imagesOriginal, insecureSkipVerify := currentEmby302ProxyOptions(stored)
-	config.C.Emby.ImagesOriginal = imagesOriginal
+	proxyOpts := models.DefaultEmbyProxyOptions()
+	proxyOpts.ImagesOriginal = imagesOriginal
+	proxyOpts.InsecureSkipVerify = insecureSkipVerify
+	if stored != nil && strings.TrimSpace(stored.ProxyOptionsJSON) != "" {
+		parsedOpts, parseErr := stored.GetProxyOptions()
+		if parseErr != nil {
+			return emby302.Options{}, fmt.Errorf("解析 Emby 302 运行参数失败：%w", parseErr)
+		}
+		proxyOpts = parsedOpts
+	}
+	config.C.Emby.ImagesOriginal = proxyOpts.ImagesOriginal
+	config.C.Emby.ImagesQuality = proxyOpts.ImagesQuality
+	config.C.Emby.DownloadStrategy = config.DlStrategy(proxyOpts.DownloadStrategy)
+	config.C.Emby.ProxyErrorStrategy = config.PeStrategy(proxyOpts.ProxyErrorStrategy)
+	config.C.Emby.ResortRandomItems = proxyOpts.ResortRandomItems
+	config.C.Emby.LocalMediaRoot = proxyOpts.LocalMediaRoot
 	config.C.Emby.EpisodesUnplayPrior = false
+	config.C.Cache.Enable = proxyOpts.CacheEnable
+	config.C.Cache.Expired = proxyOpts.CacheExpired
+	if err := config.C.Cache.Init(); err != nil {
+		return emby302.Options{}, err
+	}
 	config.C.VideoPreview.Enable = false
 	config.C.VideoPreview.Containers = nil
 	if err := config.C.VideoPreview.Init(); err != nil {
@@ -80,7 +100,7 @@ func (app *App) emby302OptionsWith(stored *models.MediaServerConfig) (emby302.Op
 	}
 	options := emby302.Options{
 		CertificateFile: certFile, KeyFile: keyFile,
-		ClientOptions: emby302https.ClientOptions{InsecureSkipVerify: insecureSkipVerify},
+		ClientOptions: emby302https.ClientOptions{InsecureSkipVerify: proxyOpts.InsecureSkipVerify},
 		Guard:         newEmby302Guard, RuntimeAcquire: backup.AcquireRuntimeRequest,
 		Preload: embypreload.PreloadOptions{
 			Instance: "emby302", TrustedOrigin: app.isTrustedPreloadOrigin,
@@ -94,17 +114,51 @@ func (app *App) emby302OptionsWith(stored *models.MediaServerConfig) (emby302.Op
 	if config.C.Ssl.Enable {
 		options.HTTPSAddress = "0.0.0.0:" + webport.HTTPS
 	}
-	if insecureSkipVerify {
-		helpers.AppLogger.RequiredWarnf("Emby 302 已开启 insecure_skip_verify，出站 HTTPS 请求将跳过证书校验，存在中间人攻击风险，仅建议在受控内网自签名证书场景临时使用")
-	}
 	return options, nil
+}
+
+func buildEmby302Configuration(stored *models.MediaServerConfig) (emby302.Configuration, error) {
+	if stored == nil {
+		imagesOriginal, insecureSkipVerify := currentEmby302ProxyOptions(nil)
+		opts := models.DefaultEmbyProxyOptions()
+		opts.ImagesOriginal = imagesOriginal
+		opts.InsecureSkipVerify = insecureSkipVerify
+		return emby302.Configuration{
+			ProxyOptions: opts,
+		}, nil
+	}
+	proxyOpts, err := stored.GetProxyOptions()
+	if err != nil {
+		return emby302.Configuration{}, fmt.Errorf("解析 Emby 302 运行参数失败：%w", err)
+	}
+	if strings.TrimSpace(stored.ProxyOptionsJSON) == "" {
+		proxyOpts.ImagesOriginal, proxyOpts.InsecureSkipVerify = currentEmby302ProxyOptions(stored)
+	}
+	customAssets, err := stored.GetCustomAssets()
+	if err != nil {
+		return emby302.Configuration{}, fmt.Errorf("解析 Emby 302 自定义资源失败：%w", err)
+	}
+	return emby302.Configuration{
+		Enabled:      stored.Enabled,
+		URL:          stored.ServerURL,
+		APIKey:       stored.APIKey,
+		ProxyOptions: proxyOpts,
+		CustomAssets: customAssets,
+	}, nil
 }
 
 func (app *App) applyEmby302(ctx context.Context, stored *models.MediaServerConfig) error {
 	if app.embyProxy == nil {
 		return fmt.Errorf("Emby 302 模块未初始化")
 	}
-	return app.embyProxy.Apply(ctx, emby302.Configuration{Enabled: stored.Enabled, URL: stored.ServerURL, APIKey: stored.APIKey})
+	cfg, err := buildEmby302Configuration(stored)
+	if err != nil {
+		return err
+	}
+	if cfg.ProxyOptions.InsecureSkipVerify && helpers.AppLogger != nil {
+		helpers.AppLogger.RequiredWarnf("Emby 302 已开启 insecure_skip_verify，出站 HTTPS 请求将跳过证书校验，存在中间人攻击风险，仅建议在受控内网自签名证书场景临时使用")
+	}
+	return app.embyProxy.Apply(ctx, cfg)
 }
 
 func newEmby302Guard(serverURL, apiKey string, transport http.RoundTripper) gin.HandlerFunc {

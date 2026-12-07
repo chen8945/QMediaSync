@@ -124,6 +124,7 @@ func newConfigRouter(resources fs.FS, prepareRestart func() (bool, error), exit 
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.Default()
+	_ = r.SetTrustedProxies(nil)
 	r.Use(controllers.Cors())
 	configureHTTPResponses(r)
 	r.Use(securityHeadersMiddleware())

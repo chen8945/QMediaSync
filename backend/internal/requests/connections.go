@@ -212,24 +212,6 @@ func ParseProxy115Query(rawQuery string) (Proxy115Request, error) {
 	return req, nil
 }
 
-// QueueRateLimitRequest 请求队列限流配置。
-type QueueRateLimitRequest struct {
-	QPS int `json:"qps"`
-	QPM int `json:"qpm"`
-	QPH int `json:"qph"`
-}
-
-// Validate 校验请求队列限流配置。
-func (r QueueRateLimitRequest) Validate() error {
-	if err := validation.RangeInt("qps", r.QPS, 1, 1000); err != nil {
-		return err
-	}
-	if err := validation.RangeInt("qpm", r.QPM, 1, 100000); err != nil {
-		return err
-	}
-	return validation.RangeInt("qph", r.QPH, 1, 1000000)
-}
-
 // CleanRequestStatsRequest 清理请求统计请求。
 type CleanRequestStatsRequest struct {
 	Days int `json:"days"`

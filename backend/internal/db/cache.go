@@ -230,6 +230,21 @@ func (c *CacheGlobal) Delete(key string) bool {
 	return state.instance.Del(cacheDigest(key))
 }
 
+// Clear 清空内存缓存中的全部条目；缓存未初始化或接收者为 nil 时安全忽略。
+// 与 Resize 共用 resizeMu，防止并发热迁移把已清空的旧条目写回新缓存实例。
+func (c *CacheGlobal) Clear() {
+	if c == nil {
+		return
+	}
+	c.resizeMu.Lock()
+	defer c.resizeMu.Unlock()
+	state := c.state.Load()
+	if state == nil || state.instance == nil {
+		return
+	}
+	state.instance.Clear()
+}
+
 // TTL 返回指定缓存键剩余有效期（秒）；缓存不可用时返回 ErrCacheUnavailable。
 func (c *CacheGlobal) TTL(key string) (uint32, error) {
 	state := c.loadState()

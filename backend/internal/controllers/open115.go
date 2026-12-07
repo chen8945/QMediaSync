@@ -830,31 +830,6 @@ func GetQueueStats(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, responseData, "获取队列统计数据成功")
 }
 
-// SetQueueRateLimit 设置 115 开放平台请求队列的速率限制参数。
-func SetQueueRateLimit(c *gin.Context) {
-	var req requests.QueueRateLimitRequest
-
-	if err := c.ShouldBindJSON(&req); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "请求参数错误", Cause: err})
-		return
-	}
-	if err := req.Validate(); err != nil {
-		writeAccountValidationError(c, err)
-		return
-	}
-
-	// 设置全局执行器的速率限制配置
-	v115open.SetGlobalExecutorConfig(req.QPS, req.QPM, req.QPH)
-
-	helpers.AppLogger.Infof("115 开放平台队列速率限制已更新：QPS=%d，QPM=%d，QPH=%d", req.QPS, req.QPM, req.QPH)
-
-	httpapi.Success(c, http.StatusOK, gin.H{
-		"qps": req.QPS,
-		"qpm": req.QPM,
-		"qph": req.QPH,
-	}, "速率限制配置已更新")
-}
-
 // GetRequestStatsByDay 获取指定日期范围内的请求统计（按天分组）
 func GetRequestStatsByDay(c *gin.Context) {
 	var req requests.QueueStatsRequest

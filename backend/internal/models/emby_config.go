@@ -12,6 +12,7 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/validation"
 )
 
 // MediaLibrarySettingsChange 只包含网页拥有的配置和需要保留的省略字段。
@@ -21,7 +22,7 @@ type MediaLibrarySettingsChange struct {
 	MediaNotificationEnabled  *bool
 	DailyFirstFullSyncEnabled *bool
 	PathMappings              *[]EmbyPathMapping
-	ProxyOptionsJSON          *string
+	ProxyOptionsPatch         *EmbyProxyOptionsPatch
 	CustomAssetsJSON          *string
 }
 
@@ -170,8 +171,20 @@ func commitMediaLibrarySettings(kind MediaServerType, command mediaLibrarySettin
 			values.PathMappings, values.PathMappingsJSON = *change.PathMappings, string(encoded)
 		}
 		values.ProxyOptionsJSON = config.ProxyOptionsJSON
-		if change.ProxyOptionsJSON != nil {
-			values.ProxyOptionsJSON = *change.ProxyOptionsJSON
+		if change.ProxyOptionsPatch != nil {
+			if patchErr := change.ProxyOptionsPatch.Validate(); patchErr != nil {
+				return validation.New("proxy_options", patchErr.Error())
+			}
+			base, getErr := config.GetProxyOptions()
+			if getErr != nil {
+				return fmt.Errorf("解析现有 Emby 302 运行参数失败：%w", getErr)
+			}
+			merged := change.ProxyOptionsPatch.ApplyTo(base)
+			encoded, marshalErr := MarshalEmbyProxyOptions(merged)
+			if marshalErr != nil {
+				return validation.New("proxy_options", marshalErr.Error())
+			}
+			values.ProxyOptionsJSON = encoded
 		}
 		values.CustomAssetsJSON = config.CustomAssetsJSON
 		if change.CustomAssetsJSON != nil {
@@ -200,7 +213,7 @@ func commitMediaLibrarySettings(kind MediaServerType, command mediaLibrarySettin
 		if change.PathMappings != nil {
 			fields["path_mappings_json"] = values.PathMappingsJSON
 		}
-		if change.ProxyOptionsJSON != nil {
+		if change.ProxyOptionsPatch != nil {
 			fields["proxy_options_json"] = values.ProxyOptionsJSON
 		}
 		if change.CustomAssetsJSON != nil {

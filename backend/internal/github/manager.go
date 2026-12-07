@@ -1,8 +1,10 @@
 package github
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -21,26 +23,70 @@ type ConnectionType string
 const (
 	ConnectionTypeDirect      ConnectionType = "direct"       // 直连
 	ConnectionTypeProxy       ConnectionType = "proxy"        // 用户代理
-	ConnectionTypeGitHubProxy ConnectionType = "github_proxy" // GitHub 代理 URL
+	ConnectionTypeGitHubProxy ConnectionType = "github_proxy" // GitHub 代理 URL（含自定义镜像与内置加速节点）
 	ConnectionTypeFailed      ConnectionType = "failed"       // 连接失败
 )
 
-// GitHubAccess GitHub 访问配置
-type GitHubAccess struct {
-	Type       ConnectionType // 当前使用的连接类型
-	Client     *http.Client   // HTTP 客户端
-	ProxyURL   string         // 代理 URL，已遮蔽用户名和密码，仅供展示与排查；实际拨号用 Client 内的 Transport
-	LastTested time.Time      // 上次测试时间
-	Cached     bool           // 是否为缓存结果
+// ChannelMode 表示当前生效的 GitHub 下载/更新通道模式。
+type ChannelMode string
+
+const (
+	ChannelModeCustomMirror  ChannelMode = "custom_mirror"  // Tier 1：用户自定义 GitHub 镜像
+	ChannelModeProxy         ChannelMode = "proxy"          // Tier 2：用户出站代理
+	ChannelModeDirect        ChannelMode = "direct"         // Tier 3：直连 GitHub
+	ChannelModeBuiltinMirror ChannelMode = "builtin_mirror" // Tier 4：内置加速节点
+)
+
+// ChannelStatus 描述当前生效的 GitHub 访问通道状态，用于前端展示与诊断。
+type ChannelStatus struct {
+	Mode            ChannelMode `json:"mode"`
+	Label           string      `json:"label"`
+	MirrorURL       string      `json:"mirror_url"`
+	ProxyConfigured bool        `json:"proxy_configured"`
 }
 
-// logPrintf 本包的日志出口。
-// 默认走 stdlib log，因为 helpers/net.go 已经导入本包，直接引用 helpers.AppLogger 会形成 import 循环。
-// 调用方（helpers 初始化 QLogger 后）可通过 SetLogPrintf 注入 AppLogger.Infof，使本包日志并入 QLogger。
-var logPrintf = log.Printf
+// GitHubAccess GitHub 访问配置
+type GitHubAccess struct {
+	Type           ConnectionType // 当前使用的连接类型
+	Client         *http.Client   // HTTP 客户端
+	ProxyURL       string         // 代理或镜像展示地址，已脱敏（不含凭据和查询参数）；实际拨号用 Client 内的 Transport
+	IsCustomMirror bool           // Type 为 ConnectionTypeGitHubProxy 时标记是否为用户自定义镜像
+	LastTested     time.Time      // 上次测试时间
+	Cached         bool           // 是否为缓存结果
+	mirrorURL      string         // 规范化后的实际镜像地址（供内部重写使用）
+}
 
-// SetLogPrintf 注入日志输出函数，用于把本包日志接入 QLogger。传 nil 时恢复 stdlib log。
+// RewriteURL 在当前连接为镜像通道时使用生效镜像重写官方 GitHub URL；直连或代理模式原样返回。
+func (a *GitHubAccess) RewriteURL(targetURL string) (string, error) {
+	if a == nil {
+		return "", errors.New("GitHub 连接信息为空")
+	}
+	if a.Type != ConnectionTypeGitHubProxy {
+		return targetURL, nil
+	}
+	mirror := a.mirrorURL
+	if mirror == "" {
+		mirror = a.ProxyURL
+	}
+	if mirror == "" {
+		mirror = defaultGithubMirrorURL
+	}
+	return RewriteMirrorURL(mirror, targetURL)
+}
+
+// logPrintf / warnPrintf 本包的日志出口。
+// 默认走 stdlib log，因为 helpers/net.go 已经导入本包，直接引用 helpers.AppLogger 会形成 import 循环。
+// 调用方（helpers 初始化 QLogger 后）可通过 SetLogPrintf / SetWarnPrintf 注入 QLogger。
+var (
+	logMu      sync.RWMutex
+	logPrintf  = log.Printf
+	warnPrintf func(format string, args ...any)
+)
+
+// SetLogPrintf 注入信息日志输出函数，用于把本包日志接入 QLogger。传 nil 时恢复 stdlib log。
 func SetLogPrintf(printf func(format string, args ...any)) {
+	logMu.Lock()
+	defer logMu.Unlock()
 	if printf == nil {
 		logPrintf = log.Printf
 		return
@@ -48,15 +94,47 @@ func SetLogPrintf(printf func(format string, args ...any)) {
 	logPrintf = printf
 }
 
+// SetWarnPrintf 注入告警日志输出函数，用于把本包 WARN 日志接入 QLogger。传 nil 时回退到 logPrintf。
+func SetWarnPrintf(printf func(format string, args ...any)) {
+	logMu.Lock()
+	defer logMu.Unlock()
+	warnPrintf = printf
+}
+
+func emitInfo(format string, args ...any) {
+	logMu.RLock()
+	fn := logPrintf
+	logMu.RUnlock()
+	if fn != nil {
+		fn(format, args...)
+	}
+}
+
+func emitWarn(format string, args ...any) {
+	logMu.RLock()
+	wfn := warnPrintf
+	ifn := logPrintf
+	logMu.RUnlock()
+	if wfn != nil {
+		wfn(format, args...)
+		return
+	}
+	if ifn != nil {
+		ifn("[WARN] "+format, args...)
+	}
+}
+
 // Manager GitHub 访问管理器
 type Manager struct {
 	sync.RWMutex
-	current     *GitHubAccess
-	testTimeout time.Duration // 测试超时时间
-	cacheValid  time.Duration // 缓存有效期
-	httpProxy   string        // HTTP 代理
-	configGen   uint64        // 配置与清理代次，防止慢探测覆盖更新后的配置
-	probeGroup  singleflight.Group
+	current         *GitHubAccess // Release API / 默认通道缓存
+	downloadCurrent *GitHubAccess // 资产下载通道缓存（严格执行 4 级优先级）
+	testTimeout     time.Duration // 单次探测超时时间
+	cacheValid      time.Duration // 缓存有效期
+	httpProxy       string        // 出站代理地址
+	customMirrorURL string        // 用户自定义 GitHub 镜像地址
+	configGen       uint64        // 配置与清理代次，防止慢探测覆盖更新后的配置
+	probeGroup      singleflight.Group
 }
 
 const (
@@ -64,11 +142,16 @@ const (
 	GithubProxyURL = "https://gh.llkk.cc"
 
 	mirrorURLPlaceholder = "{url}"
+	defaultTestTimeout   = 3 * time.Second
+	defaultCacheValid    = 10 * time.Minute
+	probeUserAgent       = "QMediaSync-updater"
 )
 
 var (
 	githubReleaseProbeURL       = "https://api.github.com/repos/chen8945/QMediaSync/releases"
+	githubDownloadProbeURL      = "https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt"
 	defaultGithubMirrorURL      = GithubProxyURL
+	mirrorTestTimeout           = 5 * time.Second
 	errConfigChangedDuringProbe = errors.New("github config changed during probe")
 )
 
@@ -81,38 +164,73 @@ var allowedOfficialGitHubHosts = map[string]struct{}{
 
 var defaultManager *Manager
 
-// InitManager 初始化 GitHub 访问管理器
-// httpProxy - HTTP 代理地址
-func InitManager(httpProxy string) {
-	defaultManager = &Manager{
-		testTimeout: 3 * time.Second,  // 3 秒测试超时
-		cacheValid:  10 * time.Minute, // 缓存 10 分钟
-		httpProxy:   httpProxy,
+func normalizeCustomMirrorConfig(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if normalized, err := NormalizeMirrorURL(trimmed); err == nil {
+		return normalized
+	}
+	// 保留非空非法配置，确保 Tier 1 探测显式报错而不会静默退化到直连或内置镜像。
+	return trimmed
+}
+
+func newManager(httpProxy, customMirrorURL string) *Manager {
+	return &Manager{
+		testTimeout:     defaultTestTimeout,
+		cacheValid:      defaultCacheValid,
+		httpProxy:       strings.TrimSpace(httpProxy),
+		customMirrorURL: normalizeCustomMirrorConfig(customMirrorURL),
 	}
 }
 
-// UpdateConfig 更新管理器的代理配置
+// InitManager 初始化 GitHub 访问管理器（不配置自定义镜像，保持旧调用兼容）。
+func InitManager(httpProxy string) {
+	InitManagerWithMirror(httpProxy, "")
+}
+
+// InitManagerWithMirror 使用出站代理与自定义 GitHub 镜像地址初始化 GitHub 访问管理器。
+func InitManagerWithMirror(httpProxy, customMirrorURL string) {
+	defaultManager = newManager(httpProxy, customMirrorURL)
+}
+
+// UpdateConfig 更新管理器的出站代理配置（自定义镜像置空，保持旧调用兼容）。
 func UpdateConfig(httpProxy string) {
+	UpdateNetworkConfig(httpProxy, "")
+}
+
+// UpdateNetworkConfig 同时更新管理器的出站代理与自定义 GitHub 镜像配置，并清空连接缓存。
+func UpdateNetworkConfig(httpProxy, customMirrorURL string) {
 	if defaultManager == nil {
-		InitManager(httpProxy)
+		InitManagerWithMirror(httpProxy, customMirrorURL)
 		return
 	}
-	defaultManager.Lock()
-	defer defaultManager.Unlock()
+	defaultManager.UpdateNetworkConfig(httpProxy, customMirrorURL)
+}
 
-	defaultManager.httpProxy = httpProxy
-	defaultManager.configGen++
+// UpdateNetworkConfig 更新当前管理器实例的出站代理与自定义 GitHub 镜像配置，并清空全部通道缓存。
+func (m *Manager) UpdateNetworkConfig(httpProxy, customMirrorURL string) {
+	if m == nil {
+		return
+	}
+	m.Lock()
+	defer m.Unlock()
 
-	// 清除缓存，以便使用新配置
-	defaultManager.closeIdleConnectionsLocked()
-	defaultManager.current = nil
-	logPrintf("GitHub 管理器配置已更新，缓存已清除")
+	m.httpProxy = strings.TrimSpace(httpProxy)
+	m.customMirrorURL = normalizeCustomMirrorConfig(customMirrorURL)
+	m.configGen++
+
+	m.closeIdleConnectionsLocked()
+	m.current = nil
+	m.downloadCurrent = nil
+	emitInfo("GitHub 管理器网络配置已更新，连接缓存已清除")
 }
 
 // GetManager 获取管理器实例
 func GetManager() *Manager {
 	if defaultManager == nil {
-		// 使用空字符串初始化，后续可以通过 UpdateConfig 更新
+		// 使用空字符串初始化，后续可以通过 UpdateConfig / UpdateNetworkConfig 更新
 		InitManager("")
 	}
 	return defaultManager
@@ -134,6 +252,86 @@ func CurrentHTTPProxy() string {
 		return ""
 	}
 	return defaultManager.HTTPProxy()
+}
+
+// CustomMirrorURL 返回当前配置给管理器的自定义 GitHub 镜像地址。
+func (m *Manager) CustomMirrorURL() string {
+	if m == nil {
+		return ""
+	}
+	m.RLock()
+	defer m.RUnlock()
+	return m.customMirrorURL
+}
+
+// CurrentCustomMirrorURL 返回当前全局管理器持有的自定义 GitHub 镜像地址；未初始化时返回空字符串。
+func CurrentCustomMirrorURL() string {
+	if defaultManager == nil {
+		return ""
+	}
+	return defaultManager.CustomMirrorURL()
+}
+
+// ActiveChannelStatus 返回当前生效的 GitHub 下载/更新通道状态（不触发网络探测，不暴露敏感凭据）。
+func (m *Manager) ActiveChannelStatus() ChannelStatus {
+	if m == nil {
+		return ChannelStatus{
+			Mode:  ChannelModeDirect,
+			Label: "直连 GitHub",
+		}
+	}
+
+	m.RLock()
+	httpProxy := strings.TrimSpace(m.httpProxy)
+	customMirror := strings.TrimSpace(m.customMirrorURL)
+	var (
+		activeType     ConnectionType
+		activeProxyURL string
+	)
+	if m.downloadCurrent != nil {
+		activeType = m.downloadCurrent.Type
+		activeProxyURL = m.downloadCurrent.ProxyURL
+	} else if m.current != nil {
+		activeType = m.current.Type
+		activeProxyURL = m.current.ProxyURL
+	}
+	m.RUnlock()
+
+	proxyConfigured := httpProxy != ""
+	if customMirror != "" {
+		return ChannelStatus{
+			Mode:            ChannelModeCustomMirror,
+			Label:           "使用自定义镜像",
+			MirrorURL:       sanitizeMirrorURLForDisplay(customMirror),
+			ProxyConfigured: proxyConfigured,
+		}
+	}
+	if proxyConfigured {
+		return ChannelStatus{
+			Mode:            ChannelModeProxy,
+			Label:           "使用系统代理",
+			MirrorURL:       "",
+			ProxyConfigured: true,
+		}
+	}
+	if activeType == ConnectionTypeGitHubProxy {
+		mirrorURL := sanitizeMirrorURLForDisplay(activeProxyURL)
+		if mirrorURL == "" {
+			mirrorURL = sanitizeMirrorURLForDisplay(defaultGithubMirrorURL)
+		}
+		return ChannelStatus{
+			Mode:            ChannelModeBuiltinMirror,
+			Label:           "内置加速节点",
+			MirrorURL:       mirrorURL,
+			ProxyConfigured: false,
+		}
+	}
+	return ChannelStatus{
+		Mode:            ChannelModeDirect,
+		Label:           "直连 GitHub",
+		MirrorURL:       "",
+		ProxyConfigured: false,
+	}
 }
 
 func hasPathTraversal(rawPath string) bool {
@@ -231,6 +429,54 @@ func NormalizeMirrorURL(raw string) (string, error) {
 	}
 	cleanPath := strings.TrimRight(parsed.EscapedPath(), "/")
 	return schemeHost + cleanPath, nil
+}
+
+// SanitizeMirrorURLForDisplay 返回去除了凭据、查询参数与片段的展示用镜像地址。
+func SanitizeMirrorURLForDisplay(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if normalized, err := NormalizeMirrorURL(trimmed); err == nil {
+		if parsed, parseErr := url.Parse(normalized); parseErr == nil && parsed.RawQuery != "" {
+			return strings.ToLower(parsed.Scheme) + "://" + strings.ToLower(parsed.Host) + parsed.EscapedPath()
+		}
+		return normalized
+	}
+	if parsed, err := url.Parse(trimmed); err == nil && parsed.Opaque == "" && parsed.Host != "" {
+		return strings.ToLower(parsed.Scheme) + "://" + strings.ToLower(parsed.Host) + parsed.EscapedPath()
+	}
+	stripped := trimmed
+	if idx := strings.IndexAny(stripped, "?#"); idx >= 0 {
+		stripped = stripped[:idx]
+	}
+	return validation.RedactProxyURL(stripped)
+}
+
+func sanitizeMirrorURLForDisplay(raw string) string {
+	return SanitizeMirrorURLForDisplay(raw)
+}
+
+func sanitizeTransportError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		return fmt.Errorf("%s 请求失败：%w", urlErr.Op, urlErr.Err)
+	}
+	return err
+}
+
+func parseValidatedProxy(rawProxy string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(rawProxy)
+	if err := validation.ProxyURL("http_proxy", trimmed, false); err != nil {
+		return nil, err
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, validation.ProxyParseError(err)
+	}
+	return parsed, nil
 }
 
 // ValidateOfficialGitHubURL 严格校验 target 是否为官方 GitHub HTTPS URL。
@@ -344,24 +590,148 @@ func (rt *mirrorRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	return nil, err
 }
 
-// TestConnection 测试指定方式的连接是否可用
-func (m *Manager) TestConnection(connType ConnectionType, proxyURL string) bool {
+func (m *Manager) effectiveTestTimeout() time.Duration {
+	if m != nil && m.testTimeout > 0 {
+		return m.testTimeout
+	}
+	return defaultTestTimeout
+}
+
+func probeAPIWithClient(ctx context.Context, client *http.Client, probeURL string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+	if err != nil {
+		return sanitizeTransportError(err)
+	}
+	req.Header.Set("Accept", "application/vnd.github.v3+json")
+	req.Header.Set("User-Agent", probeUserAgent)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return sanitizeTransportError(err)
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP 状态码：%d", resp.StatusCode)
+	}
+	return nil
+}
+
+func probeDownloadWithClient(ctx context.Context, client *http.Client, probeURL string) error {
+	headReq, err := http.NewRequestWithContext(ctx, http.MethodHead, probeURL, nil)
+	if err != nil {
+		return sanitizeTransportError(err)
+	}
+	headReq.Header.Set("User-Agent", probeUserAgent)
+
+	headResp, err := client.Do(headReq)
+	if err != nil {
+		return sanitizeTransportError(err)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(headResp.Body, 1024))
+	_ = headResp.Body.Close()
+
+	if headResp.StatusCode >= http.StatusOK && headResp.StatusCode < http.StatusMultipleChoices {
+		return nil
+	}
+	if headResp.StatusCode != http.StatusMethodNotAllowed && headResp.StatusCode != http.StatusNotImplemented {
+		return fmt.Errorf("HTTP 状态码：%d", headResp.StatusCode)
+	}
+
+	// 部分 gh-proxy 节点拒绝 HEAD 请求，改用 Range GET 探测首字节。
+	getReq, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+	if err != nil {
+		return sanitizeTransportError(err)
+	}
+	getReq.Header.Set("User-Agent", probeUserAgent)
+	getReq.Header.Set("Range", "bytes=0-0")
+
+	getResp, err := client.Do(getReq)
+	if err != nil {
+		return sanitizeTransportError(err)
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(getResp.Body, 1024))
+		_ = getResp.Body.Close()
+	}()
+	if getResp.StatusCode == http.StatusOK || getResp.StatusCode == http.StatusPartialContent {
+		return nil
+	}
+	return fmt.Errorf("HTTP 状态码：%d", getResp.StatusCode)
+}
+
+// TestMirrorConnection 校验并探测指定 GitHub 镜像地址的下载连通性与延迟，不修改当前管理器运行状态。
+func TestMirrorConnection(ctx context.Context, rawMirrorURL, httpProxy string) (time.Duration, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
+	mirror, err := NormalizeMirrorURL(rawMirrorURL)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := RewriteMirrorURL(mirror, githubDownloadProbeURL); err != nil {
+		return 0, err
+	}
+
+	var baseRoundTripper http.RoundTripper
+	if trimmedProxy := strings.TrimSpace(httpProxy); trimmedProxy != "" {
+		parsedProxy, proxyErr := parseValidatedProxy(trimmedProxy)
+		if proxyErr != nil {
+			return 0, fmt.Errorf("出站代理地址无效（%s）：%w", validation.RedactProxyURL(trimmedProxy), proxyErr)
+		}
+		baseTransport := &http.Transport{
+			Proxy: http.ProxyURL(parsedProxy),
+		}
+		defer baseTransport.CloseIdleConnections()
+		baseRoundTripper = baseTransport
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, mirrorTestTimeout)
+	defer cancel()
+
 	client := &http.Client{
-		Timeout: m.testTimeout,
+		Transport: newMirrorRoundTripper(mirror, baseRoundTripper),
+	}
+
+	start := time.Now()
+	if err := probeDownloadWithClient(probeCtx, client, githubDownloadProbeURL); err != nil {
+		return 0, fmt.Errorf("GitHub 镜像连接测试失败（%s）：%w", sanitizeMirrorURLForDisplay(mirror), err)
+	}
+	return time.Since(start), nil
+}
+
+// TestConnection 测试指定方式访问 GitHub Release API 是否可用。
+func (m *Manager) TestConnection(connType ConnectionType, proxyURL string) bool {
+	return m.probeTarget(connType, proxyURL, githubReleaseProbeURL, false) == nil
+}
+
+func (m *Manager) probeTarget(connType ConnectionType, proxyURL, probeURL string, isDownload bool) error {
+	timeout := m.effectiveTestTimeout()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	client := &http.Client{
+		Timeout: timeout,
 	}
 
 	switch connType {
 	case ConnectionTypeDirect:
 		// 直连探测直接使用默认传输，不配置代理或镜像前缀。
 	case ConnectionTypeProxy:
-		if proxyURL == "" {
-			return false
+		if strings.TrimSpace(proxyURL) == "" {
+			return errors.New("代理地址为空")
 		}
-		proxy, err := url.Parse(proxyURL)
+		proxy, err := parseValidatedProxy(proxyURL)
 		if err != nil {
-			// 不能直接打印 err：url.Error 会回显整个原始地址，代理地址常带用户名密码
-			logPrintf("代理 URL 解析失败：%v", validation.ProxyParseError(err))
-			return false
+			// 不能直接打印原地址：代理地址常带用户名密码。
+			emitInfo("代理 URL 解析失败：%v", err)
+			return err
 		}
 		transport := &http.Transport{
 			Proxy: http.ProxyURL(proxy),
@@ -369,65 +739,92 @@ func (m *Manager) TestConnection(connType ConnectionType, proxyURL string) bool 
 		client.Transport = transport
 		defer transport.CloseIdleConnections()
 	case ConnectionTypeGitHubProxy:
-		if proxyURL == "" {
-			return false
+		if strings.TrimSpace(proxyURL) == "" {
+			return errors.New("GitHub 镜像地址为空")
 		}
 		mirror, err := NormalizeMirrorURL(proxyURL)
 		if err != nil {
-			logPrintf("GitHub 镜像 URL 无效：%v", err)
-			return false
+			emitInfo("GitHub 镜像 URL 无效：%v", err)
+			return err
 		}
-		if _, err := RewriteMirrorURL(mirror, githubReleaseProbeURL); err != nil {
-			logPrintf("GitHub 镜像探测 URL 重写失败：%v", err)
-			return false
+		if _, err := RewriteMirrorURL(mirror, probeURL); err != nil {
+			emitInfo("GitHub 镜像探测 URL 重写失败：%v", err)
+			return err
 		}
 		client.Transport = newMirrorRoundTripper(mirror, nil)
 	default:
-		return false
+		return fmt.Errorf("不支持的连接类型：%s", connType)
 	}
 
-	resp, err := client.Get(githubReleaseProbeURL)
-	if err != nil {
-		return false
+	if isDownload {
+		return probeDownloadWithClient(ctx, client, probeURL)
 	}
-	defer resp.Body.Close()
-
-	return resp.StatusCode == http.StatusOK
+	return probeAPIWithClient(ctx, client, probeURL)
 }
 
-// GetBestConnection 获取最佳连接方式（带缓存）
-func (m *Manager) GetBestConnection() (*GitHubAccess, error) {
+func (m *Manager) getOrProbeChannel(ctx context.Context, isDownload bool) (*GitHubAccess, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	channelName := "api"
+	if isDownload {
+		channelName = "download"
+	}
+
 	const maxConfigRetries = 3
 	for attempt := range maxConfigRetries {
 		m.RLock()
-		// 在读锁内复制值并标记 Cached，避免解锁后读写 m.current 与 UpdateConfig 产生数据竞争。
-		if m.current != nil && time.Since(m.current.LastTested) < m.cacheValid {
-			cached := *m.current
+		slot := m.current
+		if isDownload {
+			slot = m.downloadCurrent
+		}
+		// 在读锁内复制值并标记 Cached，避免解锁后读写缓存指针与 UpdateNetworkConfig 产生数据竞争。
+		if slot != nil && m.cacheValid > 0 && time.Since(slot.LastTested) < m.cacheValid {
+			cached := *slot
 			m.RUnlock()
 			cached.Cached = true
-			logPrintf("使用缓存的 GitHub 连接：%s", cached.Type)
+			emitInfo("使用缓存的 GitHub %s 连接：%s", channelName, cached.Type)
 			return &cached, nil
 		}
 		httpProxy := m.httpProxy
+		customMirror := m.customMirrorURL
 		gen := m.configGen
 		m.RUnlock()
 
-		result, err, _ := m.probeGroup.Do(fmt.Sprintf("%d:%s", gen, httpProxy), func() (any, error) {
+		sfKey := fmt.Sprintf("%s:%d:%s:%s", channelName, gen, httpProxy, customMirror)
+		ch := m.probeGroup.DoChan(sfKey, func() (any, error) {
 			m.Lock()
-			if m.current != nil && time.Since(m.current.LastTested) < m.cacheValid {
-				cached := *m.current
+			slot := m.current
+			if isDownload {
+				slot = m.downloadCurrent
+			}
+			if slot != nil && m.cacheValid > 0 && time.Since(slot.LastTested) < m.cacheValid {
+				cached := *slot
 				m.Unlock()
 				cached.Cached = true
 				return cached, nil
 			}
 			currentProxy := m.httpProxy
+			currentMirror := m.customMirrorURL
 			currentGen := m.configGen
 			// 回收过期私有池的空闲连接；探测失败时仍保留缓存对象供调用方回退。
-			m.closeIdleConnectionsLocked()
+			closeAccessIdleConnections(slot)
 			m.Unlock()
 
-			// 网络探测在锁外执行，避免 3 秒级串行探测长时间阻塞 UpdateConfig 或其他调用方。
-			access, probeErr := m.probeBestConnection(currentProxy)
+			// 网络探测在锁外执行，避免 3 秒级串行探测长时间阻塞配置更新或其他调用方。
+			var (
+				access   *GitHubAccess
+				probeErr error
+			)
+			if isDownload {
+				access, probeErr = m.probeDownloadConnection(currentProxy, currentMirror)
+			} else {
+				access, probeErr = m.probeAPIConnection(currentProxy, currentMirror)
+			}
 			if probeErr != nil {
 				return nil, probeErr
 			}
@@ -441,29 +838,75 @@ func (m *Manager) GetBestConnection() (*GitHubAccess, error) {
 				}
 				return *access, nil
 			}
-			m.current = access
+			if isDownload {
+				m.downloadCurrent = access
+			} else {
+				m.current = access
+			}
 			res := *access
 			m.Unlock()
 			return res, nil
 		})
-		if errors.Is(err, errConfigChangedDuringProbe) {
-			continue
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case res := <-ch:
+			if errors.Is(res.Err, errConfigChangedDuringProbe) {
+				continue
+			}
+			if res.Err != nil {
+				return nil, res.Err
+			}
+			access := res.Val.(GitHubAccess)
+			return &access, nil
 		}
-		if err != nil {
-			return nil, err
-		}
-		access := result.(GitHubAccess)
-		return &access, nil
 	}
 	return nil, fmt.Errorf("无法连接到 GitHub，请检查网络或代理设置")
 }
 
-func (m *Manager) probeBestConnection(httpProxy string) (*GitHubAccess, error) {
-	// 1. 测试用户代理（优先使用用户代理，因为直连可能无法下载安装包）
+// GetAPIAccess 获取访问 GitHub Release 元数据 API（api.github.com）的最佳连接（带缓存）。
+func (m *Manager) GetAPIAccess(ctx context.Context) (*GitHubAccess, error) {
+	return m.getOrProbeChannel(ctx, false)
+}
+
+// GetAPIClient 获取访问 GitHub Release 元数据 API（api.github.com）的 HTTP 客户端。
+func (m *Manager) GetAPIClient(ctx context.Context) (*http.Client, error) {
+	access, err := m.GetAPIAccess(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return access.Client, nil
+}
+
+// GetDownloadAccess 获取下载 GitHub Release 资产的最佳连接（严格按 4 级优先级探测并带缓存）。
+func (m *Manager) GetDownloadAccess(ctx context.Context) (*GitHubAccess, error) {
+	return m.getOrProbeChannel(ctx, true)
+}
+
+// GetDownloadClient 获取下载 GitHub Release 资产（发布包、checksums.txt、checksums.txt.sig）的 HTTP 客户端。
+func (m *Manager) GetDownloadClient(ctx context.Context) (*http.Client, error) {
+	access, err := m.GetDownloadAccess(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return access.Client, nil
+}
+
+// GetBestConnection 获取最佳连接方式（带缓存，兼容旧调用方）。
+func (m *Manager) GetBestConnection() (*GitHubAccess, error) {
+	return m.GetAPIAccess(context.Background())
+}
+
+// probeAPIConnection 探测 Release 元数据（api.github.com）通道：
+// 若配置了出站代理，严格使用代理（不可用时报错，绝不绕过代理）；
+// 否则优先直连 api.github.com（避免仅支持资产下载的 gh-proxy 镜像阻塞版本检查），
+// 直连失败后若自定义镜像支持 API 重写则尝试自定义镜像，最后回退到内置加速节点。
+func (m *Manager) probeAPIConnection(httpProxy, customMirrorURL string) (*GitHubAccess, error) {
 	if httpProxy != "" {
-		if m.TestConnection(ConnectionTypeProxy, httpProxy) {
-			proxy, err := url.Parse(httpProxy)
-			if err == nil {
+		if err := m.probeTarget(ConnectionTypeProxy, httpProxy, githubReleaseProbeURL, false); err == nil {
+			proxy, parseErr := parseValidatedProxy(httpProxy)
+			if parseErr == nil {
 				access := &GitHubAccess{
 					Type: ConnectionTypeProxy,
 					Client: &http.Client{
@@ -475,50 +918,167 @@ func (m *Manager) probeBestConnection(httpProxy string) (*GitHubAccess, error) {
 					LastTested: time.Now(),
 					Cached:     false,
 				}
-				logPrintf("GitHub 连接方式：用户代理")
+				emitInfo("GitHub API 连接方式：用户代理")
 				return access, nil
 			}
 		}
-		// 如果用户配置了代理但代理不可用，直接返回错误
-		// 参考原始 TestGitHub 逻辑：如果 proxy != ""，返回 failed
-		// 该错误会被上层写进日志（helpers.TestGithub），必须使用脱敏地址
+		// 如果用户配置了代理但代理不可用，直接返回错误且使用脱敏地址。
 		return nil, fmt.Errorf("用户配置的代理不可用：%s", validation.RedactProxyURL(httpProxy))
 	}
 
-	// 2. 测试直连
-	if m.TestConnection(ConnectionTypeDirect, "") {
+	// 未配置代理时优先直连 api.github.com。
+	if err := m.probeTarget(ConnectionTypeDirect, "", githubReleaseProbeURL, false); err == nil {
 		access := &GitHubAccess{
 			Type:       ConnectionTypeDirect,
-			Client:     &http.Client{Timeout: 30 * time.Second}, // 使用较长超时
+			Client:     &http.Client{Timeout: 30 * time.Second},
 			LastTested: time.Now(),
 			Cached:     false,
 		}
-		logPrintf("GitHub 连接方式：直连")
+		emitInfo("GitHub API 连接方式：直连")
 		return access, nil
 	}
 
-	// 3. 测试 GitHub 代理 URL（仅在用户未配置代理时）
-	// 使用内置 URL 前缀镜像节点直连请求重写后的地址，不能当成 HTTP CONNECT 代理。
-	if mirror, err := NormalizeMirrorURL(defaultGithubMirrorURL); err == nil && m.TestConnection(ConnectionTypeGitHubProxy, mirror) {
+	// 直连 api.github.com 失败时，若用户配置了支持 API 重写的自定义镜像则优先尝试。
+	if customMirrorURL != "" {
+		if mirror, err := NormalizeMirrorURL(customMirrorURL); err == nil {
+			if probeErr := m.probeTarget(ConnectionTypeGitHubProxy, mirror, githubReleaseProbeURL, false); probeErr == nil {
+				access := &GitHubAccess{
+					Type:           ConnectionTypeGitHubProxy,
+					IsCustomMirror: true,
+					Client: &http.Client{
+						Timeout:   30 * time.Second,
+						Transport: newMirrorRoundTripper(mirror, nil),
+					},
+					ProxyURL:   sanitizeMirrorURLForDisplay(mirror),
+					mirrorURL:  mirror,
+					LastTested: time.Now(),
+					Cached:     false,
+				}
+				emitInfo("GitHub API 连接方式：自定义镜像（%s）", access.ProxyURL)
+				return access, nil
+			}
+			emitInfo("自定义 GitHub 镜像不支持 Release API 重写（%s），将尝试内置加速节点获取版本列表", sanitizeMirrorURLForDisplay(mirror))
+		}
+	}
+
+	// 最后回退到内置加速节点（仅在未配置用户代理且直连失败时）。
+	if mirror, err := NormalizeMirrorURL(defaultGithubMirrorURL); err == nil {
+		if probeErr := m.probeTarget(ConnectionTypeGitHubProxy, mirror, githubReleaseProbeURL, false); probeErr == nil {
+			access := &GitHubAccess{
+				Type:           ConnectionTypeGitHubProxy,
+				IsCustomMirror: false,
+				Client: &http.Client{
+					Timeout:   30 * time.Second,
+					Transport: newMirrorRoundTripper(mirror, nil),
+				},
+				ProxyURL:   sanitizeMirrorURLForDisplay(mirror),
+				mirrorURL:  mirror,
+				LastTested: time.Now(),
+				Cached:     false,
+			}
+			emitInfo("GitHub API 连接方式：GitHub 代理 URL（%s）", access.ProxyURL)
+			return access, nil
+		}
+	}
+
+	return nil, fmt.Errorf("无法连接到 GitHub，请检查网络或代理设置")
+}
+
+// probeDownloadConnection 严格按 4 级优先级探测 GitHub 资产下载通道：
+// Tier 1：用户自定义 GitHub 镜像（不可用时 WARN 并显式报错，绝不静默回退）；
+// Tier 2：用户出站代理（不可用时显式报错，绝不绕过代理）；
+// Tier 3：直连 GitHub；
+// Tier 4：内置加速节点（仅在自定义镜像与出站代理均为空且直连失败时作为最后兜底）。
+func (m *Manager) probeDownloadConnection(httpProxy, customMirrorURL string) (*GitHubAccess, error) {
+	// Tier 1：用户显式配置了自定义 GitHub 镜像。
+	if customMirrorURL != "" {
+		mirror, err := NormalizeMirrorURL(customMirrorURL)
+		if err != nil {
+			display := sanitizeMirrorURLForDisplay(customMirrorURL)
+			emitWarn("自定义 GitHub 镜像地址无效（%s）：%v，已阻止回退直连或内置加速节点", display, err)
+			return nil, fmt.Errorf("自定义 GitHub 镜像地址无效（%s），请检查自定义 GitHub 镜像设置：%w", display, err)
+		}
+		if probeErr := m.probeTarget(ConnectionTypeGitHubProxy, mirror, githubDownloadProbeURL, true); probeErr != nil {
+			display := sanitizeMirrorURLForDisplay(mirror)
+			emitWarn("自定义 GitHub 镜像不可用（%s）：%v，已阻止静默回退，请检查自定义 GitHub 镜像地址设置", display, probeErr)
+			return nil, fmt.Errorf("自定义 GitHub 镜像不可用（%s），请检查自定义 GitHub 镜像地址设置：%w", display, probeErr)
+		}
 		access := &GitHubAccess{
-			Type: ConnectionTypeGitHubProxy,
+			Type:           ConnectionTypeGitHubProxy,
+			IsCustomMirror: true,
 			Client: &http.Client{
 				Timeout:   30 * time.Second,
 				Transport: newMirrorRoundTripper(mirror, nil),
 			},
-			ProxyURL:   mirror,
+			ProxyURL:   sanitizeMirrorURLForDisplay(mirror),
+			mirrorURL:  mirror,
 			LastTested: time.Now(),
 			Cached:     false,
 		}
-		logPrintf("GitHub 连接方式：GitHub 代理 URL（%s）", mirror)
+		emitInfo("GitHub 下载连接方式：自定义镜像（%s）", access.ProxyURL)
 		return access, nil
 	}
 
-	// 4. 全部失败
+	// Tier 2：未配置自定义镜像但配置了用户出站代理。
+	if httpProxy != "" {
+		if err := m.probeTarget(ConnectionTypeProxy, httpProxy, githubDownloadProbeURL, true); err == nil {
+			proxy, parseErr := parseValidatedProxy(httpProxy)
+			if parseErr == nil {
+				access := &GitHubAccess{
+					Type: ConnectionTypeProxy,
+					Client: &http.Client{
+						Timeout:   30 * time.Second,
+						Transport: &http.Transport{Proxy: http.ProxyURL(proxy)},
+					},
+					ProxyURL:   validation.RedactParsedProxyURL(proxy),
+					LastTested: time.Now(),
+					Cached:     false,
+				}
+				emitInfo("GitHub 下载连接方式：用户代理")
+				return access, nil
+			}
+		}
+		redacted := validation.RedactProxyURL(httpProxy)
+		emitWarn("用户配置的出站代理无法访问 GitHub 下载节点（%s），已阻止绕过代理直连", redacted)
+		return nil, fmt.Errorf("用户配置的代理不可用：%s", redacted)
+	}
+
+	// Tier 3：直连 GitHub。
+	if err := m.probeTarget(ConnectionTypeDirect, "", githubDownloadProbeURL, true); err == nil {
+		access := &GitHubAccess{
+			Type:       ConnectionTypeDirect,
+			Client:     &http.Client{Timeout: 30 * time.Second},
+			LastTested: time.Now(),
+			Cached:     false,
+		}
+		emitInfo("GitHub 下载连接方式：直连")
+		return access, nil
+	}
+
+	// Tier 4：内置加速节点（仅在自定义镜像与代理均未配置且直连失败时兜底）。
+	if mirror, err := NormalizeMirrorURL(defaultGithubMirrorURL); err == nil {
+		if probeErr := m.probeTarget(ConnectionTypeGitHubProxy, mirror, githubDownloadProbeURL, true); probeErr == nil {
+			access := &GitHubAccess{
+				Type:           ConnectionTypeGitHubProxy,
+				IsCustomMirror: false,
+				Client: &http.Client{
+					Timeout:   30 * time.Second,
+					Transport: newMirrorRoundTripper(mirror, nil),
+				},
+				ProxyURL:   sanitizeMirrorURLForDisplay(mirror),
+				mirrorURL:  mirror,
+				LastTested: time.Now(),
+				Cached:     false,
+			}
+			emitInfo("GitHub 下载连接方式：内置加速节点（%s）", access.ProxyURL)
+			return access, nil
+		}
+	}
+
 	return nil, fmt.Errorf("无法连接到 GitHub，请检查网络或代理设置")
 }
 
-// GetClient 获取配置好的 HTTP 客户端
+// GetClient 获取配置好的 HTTP 客户端（兼容旧调用方）。
 func (m *Manager) GetClient() (*http.Client, error) {
 	access, err := m.GetBestConnection()
 	if err != nil {
@@ -539,19 +1099,21 @@ func (m *Manager) GetClientWithCache() (*http.Client, error) {
 	return m.current.Client, nil
 }
 
-// ClearCache 清除缓存，下次调用会重新测试
+// ClearCache 清除全部通道缓存，下次调用会重新测试
 func (m *Manager) ClearCache() {
 	m.Lock()
 	defer m.Unlock()
 	m.configGen++
 	m.closeIdleConnectionsLocked()
 	m.current = nil
-	logPrintf("GitHub 连接缓存已清除")
+	m.downloadCurrent = nil
+	emitInfo("GitHub 连接缓存已清除")
 }
 
 // closeIdleConnectionsLocked 在持有写锁时回收私有连接池，不关闭共享默认池或活动请求。
 func (m *Manager) closeIdleConnectionsLocked() {
 	closeAccessIdleConnections(m.current)
+	closeAccessIdleConnections(m.downloadCurrent)
 }
 
 func closeAccessIdleConnections(access *GitHubAccess) {

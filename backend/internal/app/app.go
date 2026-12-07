@@ -25,6 +25,7 @@ import (
 	"qmediasync/internal/models"
 	"qmediasync/internal/notificationmanager"
 	"qmediasync/internal/playback"
+	"qmediasync/internal/proxyhttp"
 	"qmediasync/internal/realtime"
 	"qmediasync/internal/synccron"
 	"qmediasync/internal/syncstrm"
@@ -62,6 +63,7 @@ func (app *App) Start() {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()
+	_ = r.SetTrustedProxies(nil)
 	r.Use(controllers.Cors())
 	setRouter(r, controllers.NewMediaLibraryConfigController(app.applyEmby302))
 	app.startFnosProxy(r)
@@ -320,6 +322,23 @@ func logServerListenError(protocol string, err error) {
 	log.Printf("%s 服务监听异常退出：%v", protocol, err)
 }
 
+func newMainHTTPSServer(addr string, handler http.Handler, certFile, keyFile string, opts ...proxyhttp.CertReloaderOption) (*http.Server, error) {
+	reloaderOpts := make([]proxyhttp.CertReloaderOption, 0, len(opts)+1)
+	reloaderOpts = append(reloaderOpts, proxyhttp.WithWarnHandler(func(err error) {
+		if helpers.AppLogger != nil && helpers.AppLogger.Logger != nil {
+			helpers.AppLogger.Warnf("主站 HTTPS 证书热重载失败：%v", err)
+			return
+		}
+		log.Printf("主站 HTTPS 证书热重载失败：%v", err)
+	}))
+	reloaderOpts = append(reloaderOpts, opts...)
+	reloader, err := proxyhttp.NewCertReloader(certFile, keyFile, reloaderOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return newMainHTTPServer(addr, handler, reloader.TLSConfig()), nil
+}
+
 func (app *App) StartHttpsServer(r *gin.Engine) {
 	certFile, keyFile, ok := helpers.ResolveTLSCertPair()
 	if !ok {
@@ -330,16 +349,19 @@ func (app *App) StartHttpsServer(r *gin.Engine) {
 	if !helpers.IsRelease {
 		sslHost = "localhost:12332"
 	}
-	server := newMainHTTPServer(sslHost, r, &tls.Config{
-		MinVersion: tls.VersionTLS12,
-	})
+	server, err := newMainHTTPSServer(sslHost, r, certFile, keyFile)
+	if err != nil {
+		logServerListenError("HTTPS", err)
+		return
+	}
 	app.serverMu.Lock()
 	app.httpsServer = server
 	app.serverMu.Unlock()
 
 	go func(srv *http.Server) {
-		// 没有证书则回退到普通 HTTP
-		weberr := srv.ListenAndServeTLS(certFile, keyFile)
+		// TLSConfig 已提供动态 GetCertificate 且 Certificates 为 nil，必须传空路径，
+		// 避免标准库填充 Certificates 导致无 SNI（纯 IP）客户端绕过热重载。
+		weberr := srv.ListenAndServeTLS("", "")
 		if weberr != nil && !errors.Is(weberr, http.ErrServerClosed) {
 			logServerListenError("HTTPS", weberr)
 		}

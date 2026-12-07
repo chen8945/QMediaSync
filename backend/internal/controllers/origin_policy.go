@@ -5,10 +5,11 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/gin-gonic/gin"
+
 	"qmediasync/internal/configruntime"
 	"qmediasync/internal/helpers"
-
-	"github.com/gin-gonic/gin"
+	"qmediasync/internal/httpapi"
 )
 
 var defaultTrustedOrigins = []string{
@@ -53,16 +54,7 @@ func normalizeOriginParts(rawScheme string, rawHost string) (string, bool) {
 }
 
 func requestScheme(c *gin.Context) string {
-	if forwardedProto := c.Request.Header.Get("X-Forwarded-Proto"); forwardedProto != "" {
-		proto := strings.ToLower(strings.TrimSpace(strings.Split(forwardedProto, ",")[0]))
-		if proto == "http" || proto == "https" {
-			return proto
-		}
-	}
-	if c.Request.TLS != nil {
-		return "https"
-	}
-	return "http"
+	return httpapi.RequestScheme(c)
 }
 
 func currentRequestOrigin(c *gin.Context) string {

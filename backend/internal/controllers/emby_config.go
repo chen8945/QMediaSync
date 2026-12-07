@@ -53,7 +53,12 @@ func getMediaLibraryConfig(c *gin.Context, kind models.MediaServerType) {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "获取媒体库配置失败", Cause: err})
 		return
 	}
-	httpapi.Success(c, http.StatusOK, gin.H{"exists": true, "config": mediaLibraryConfigResponse(kind, config)}, "获取媒体库配置成功")
+	dto, err := mediaLibraryConfigResponse(kind, config)
+	if err != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "解析媒体库配置失败", Cause: err})
+		return
+	}
+	httpapi.Success(c, http.StatusOK, gin.H{"exists": true, "config": dto}, "获取媒体库配置成功")
 }
 
 // UpdateEmbyConfig 更新 Emby 配置。
@@ -92,8 +97,10 @@ type mediaLibraryConfigCommonDTO struct {
 
 type embyConfigResponseDTO struct {
 	mediaLibraryConfigCommonDTO
-	EmbyURL    string `json:"emby_url"`
-	EmbyAPIKey string `json:"emby_api_key"`
+	EmbyURL      string                   `json:"emby_url"`
+	EmbyAPIKey   string                   `json:"emby_api_key"`
+	ProxyOptions models.EmbyProxyOptions  `json:"proxy_options"`
+	CustomAssets []models.CustomAssetItem `json:"custom_assets"`
 }
 
 type jellyfinConfigResponseDTO struct {
@@ -117,7 +124,7 @@ func optionalIntFlagToBoolPtr(v *int) *bool {
 	return &b
 }
 
-func mediaLibraryConfigResponse(kind models.MediaServerType, config *models.MediaServerConfig) any {
+func mediaLibraryConfigResponse(kind models.MediaServerType, config *models.MediaServerConfig) (any, error) {
 	mappings := config.PathMappings
 	if mappings == nil {
 		mappings = []models.EmbyPathMapping{}
@@ -154,13 +161,26 @@ func mediaLibraryConfigResponse(kind models.MediaServerType, config *models.Medi
 			mediaLibraryConfigCommonDTO: common,
 			JellyfinURL:                 config.ServerURL,
 			JellyfinAPIKey:              config.APIKey,
-		}
+		}, nil
+	}
+	proxyOptions, err := config.GetProxyOptions()
+	if err != nil {
+		return nil, err
+	}
+	customAssets, err := config.GetCustomAssets()
+	if err != nil {
+		return nil, err
+	}
+	if customAssets == nil {
+		customAssets = []models.CustomAssetItem{}
 	}
 	return &embyConfigResponseDTO{
 		mediaLibraryConfigCommonDTO: common,
 		EmbyURL:                     config.ServerURL,
 		EmbyAPIKey:                  config.APIKey,
-	}
+		ProxyOptions:                proxyOptions,
+		CustomAssets:                customAssets,
+	}, nil
 }
 
 func (controller *MediaLibraryConfigController) update(c *gin.Context, kind models.MediaServerType) {
@@ -209,6 +229,19 @@ func (controller *MediaLibraryConfigController) update(c *gin.Context, kind mode
 		Enabled:                   req.Enabled,
 		MediaNotificationEnabled:  optionalIntFlagToBoolPtr(req.EnableMediaNotification),
 		DailyFirstFullSyncEnabled: optionalIntFlagToBoolPtr(req.EnableDailyFirstFullSync),
+	}
+	if kind == models.MediaServerEmby {
+		if req.ProxyOptions != nil {
+			change.ProxyOptionsPatch = req.ProxyOptions
+		}
+		if req.CustomAssets != nil {
+			encoded, err := req.MarshaledCustomAssets()
+			if err != nil {
+				httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(validation.New("custom_assets", err.Error())))
+				return
+			}
+			change.CustomAssetsJSON = encoded
+		}
 	}
 	var validate func() error
 	if req.PathMappings != nil {

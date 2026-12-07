@@ -116,33 +116,21 @@ func CreateInitialAdmin(username string, password string) (*User, error) {
 	return &created, nil
 }
 
-// ChangeUsernameAndPasswordAndRevokeSessions 修改用户凭据并撤销全部浏览器会话。
-func (user *User) ChangeUsernameAndPasswordAndRevokeSessions(username, newPassword string) (bool, error) {
-	username = strings.TrimSpace(username)
-	if username == user.Username && newPassword == "" {
+// ChangeUsernameAndPasswordHashAndRevokeSessions 使用已预计算的密码哈希在数据库事务内更新用户凭据并撤销全部浏览器会话。
+// 本方法不执行任何 bcrypt 运算，供调用方在锁外完成密码哈希后调用。
+func (user *User) ChangeUsernameAndPasswordHashAndRevokeSessions(newUsername, newPasswordHash string) (bool, error) {
+	newUsername = strings.TrimSpace(newUsername)
+	if newUsername == user.Username && newPasswordHash == "" {
 		return false, ErrUserCredentialsUnchanged
 	}
-	if err := ValidateUserUsername(username); err != nil {
+	if err := ValidateUserUsername(newUsername); err != nil {
 		return false, err
 	}
 	updates := map[string]any{
-		"username": username,
+		"username": newUsername,
 	}
-	if newPassword != "" {
-		if err := ValidateUserPassword(newPassword); err != nil {
-			return false, err
-		}
-		if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(newPassword)); err == nil {
-			return false, ErrNewPasswordMatchesCurrent
-		} else if !errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
-			return false, fmt.Errorf("比较新旧密码: %w", err)
-		}
-		hash, err := HashUserPassword(newPassword)
-		if err != nil {
-			helpers.AppLogger.Warnf("生成用户新密码失败：%v", err)
-			return false, err
-		}
-		updates["password_hash"] = hash
+	if newPasswordHash != "" {
+		updates["password_hash"] = newPasswordHash
 	}
 	if err := db.Db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&User{}).Where("id = ?", user.ID).Updates(updates)
@@ -159,11 +147,40 @@ func (user *User) ChangeUsernameAndPasswordAndRevokeSessions(username, newPasswo
 	}); err != nil {
 		return false, err
 	}
-	user.Username = username
-	if password, ok := updates["password_hash"].(string); ok {
-		user.Password = password
+	user.Username = newUsername
+	if newPasswordHash != "" {
+		user.Password = newPasswordHash
 	}
 	return true, nil
+}
+
+// ChangeUsernameAndPasswordAndRevokeSessions 修改用户凭据并撤销全部浏览器会话。
+func (user *User) ChangeUsernameAndPasswordAndRevokeSessions(username, newPassword string) (bool, error) {
+	username = strings.TrimSpace(username)
+	if username == user.Username && newPassword == "" {
+		return false, ErrUserCredentialsUnchanged
+	}
+	if err := ValidateUserUsername(username); err != nil {
+		return false, err
+	}
+	var newPasswordHash string
+	if newPassword != "" {
+		if err := ValidateUserPassword(newPassword); err != nil {
+			return false, err
+		}
+		if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(newPassword)); err == nil {
+			return false, ErrNewPasswordMatchesCurrent
+		} else if !errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+			return false, fmt.Errorf("比较新旧密码: %w", err)
+		}
+		hash, err := HashUserPassword(newPassword)
+		if err != nil {
+			helpers.AppLogger.Warnf("生成用户新密码失败：%v", err)
+			return false, err
+		}
+		newPasswordHash = hash
+	}
+	return user.ChangeUsernameAndPasswordHashAndRevokeSessions(username, newPasswordHash)
 }
 
 var dummyUserPasswordHash = []byte("$2a$12$eyXtxzcmLswyVNzJEfNzkexUN6v3Zub6t1KtlbxNsdmuKhKBOczV2")

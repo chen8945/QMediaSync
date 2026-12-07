@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -37,7 +36,7 @@ func TestGuardPrecedesProxyMiddlewares(t *testing.T) {
 		_ = playlists.Stop(context.Background())
 		client.CloseIdleConnections()
 	})
-	router := NewRouter(session, func(c *gin.Context) { c.AbortWithStatus(http.StatusServiceUnavailable) }, playlists)
+	router := NewRouter(session, func(c *gin.Context) { c.AbortWithStatus(http.StatusServiceUnavailable) }, playlists, false)
 	// PlaybackInfo 原本会先校验上游凭据；门禁拒绝后不得访问未配置的上游。
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/Items/1/PlaybackInfo", nil))
@@ -108,7 +107,7 @@ func TestNewRouterDownloadRouting(t *testing.T) {
 		_ = playlists.Stop(context.Background())
 		client.CloseIdleConnections()
 	})
-	router := NewRouter(session, nil, playlists)
+	router := NewRouter(session, nil, playlists, true)
 	for _, request := range []struct{ method, path, rangeHeader, body string }{
 		{http.MethodHead, "/Items/123/Download?api_key=test", "bytes=0-2", ""},
 		{http.MethodGet, "/Items/123/Download?api_key=test&foo=subtitles", "bytes=0-2", "abc"},
@@ -158,51 +157,5 @@ func TestNewRouterDownloadRouting(t *testing.T) {
 	}
 	if downloads.Load() != 5 || syncFiles.Load() != 0 {
 		t.Fatalf("下载被缓存或错误回源：ordinary=%d sync=%d", downloads.Load(), syncFiles.Load())
-	}
-}
-
-func TestCustomLoggerUsesAppLoggerAndRedactsQueryCredentials(t *testing.T) {
-	oldLogger := helpers.AppLogger
-	oldMode := gin.Mode()
-	t.Cleanup(func() {
-		helpers.AppLogger = oldLogger
-		gin.SetMode(oldMode)
-	})
-	gin.SetMode(gin.TestMode)
-
-	// Nil AppLogger must not panic.
-	helpers.AppLogger = nil
-	rNil := gin.New()
-	rNil.Use(CustomLogger("8095"))
-	rNil.GET("/emby/Items", func(c *gin.Context) {
-		c.Status(http.StatusOK)
-	})
-	recNil := httptest.NewRecorder()
-	rNil.ServeHTTP(recNil, httptest.NewRequest(http.MethodGet, "/emby/Items?api_key=secret-token", nil))
-	if recNil.Code != http.StatusOK {
-		t.Fatalf("nil logger status = %d, want 200", recNil.Code)
-	}
-
-	var buf strings.Builder
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&buf, "", 0)}
-	r := gin.New()
-	r.Use(CustomLogger("8095"))
-	r.GET("/emby/Items", func(c *gin.Context) {
-		c.Set(MatchRouteKey, "Items")
-		c.Status(http.StatusNoContent)
-	})
-	req := httptest.NewRequest(http.MethodGet, "/emby/Items?api_key=super-secret-api-key&X-Emby-Token=tok", nil)
-	req.RequestURI = "/emby/Items?api_key=super-secret-api-key&X-Emby-Token=tok"
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204", rec.Code)
-	}
-	logged := buf.String()
-	if !strings.Contains(logged, "/emby/Items") {
-		t.Fatalf("log missing path: %q", logged)
-	}
-	if strings.Contains(logged, "super-secret-api-key") || strings.Contains(logged, "api_key") || strings.Contains(logged, "X-Emby-Token") {
-		t.Fatalf("log leaked query credentials: %q", logged)
 	}
 }

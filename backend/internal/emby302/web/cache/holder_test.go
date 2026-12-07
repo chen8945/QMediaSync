@@ -196,3 +196,34 @@ func TestStoreSharesCapacityAcrossScopes(t *testing.T) {
 		t.Fatal("oversized update evicted other responses")
 	}
 }
+
+func TestStoreSetDefaultExpiryConcurrentRace(t *testing.T) {
+	scope := newCacheScope(t)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := range 50 {
+			scope.store.SetDefaultExpiry(time.Duration(i+1) * time.Minute)
+		}
+	})
+	for g := range 4 {
+		wg.Go(func() {
+			for i := range 50 {
+				scope.putCache("k-"+strconv.Itoa(g)+"-"+strconv.Itoa(i), http.StatusOK, []byte("ok"), respHeader{})
+			}
+		})
+	}
+	wg.Wait()
+
+	scope.store.SetDefaultExpiry(5 * time.Minute)
+	before := time.Now().UnixMilli()
+	scope.putCache("verify", http.StatusOK, []byte("ok"), respHeader{})
+	after := time.Now().UnixMilli()
+	rc, ok := scope.getCache("verify")
+	if !ok {
+		t.Fatal("verify cache entry missing")
+	}
+	if rc.expired < before+(5*time.Minute).Milliseconds() || rc.expired > after+(5*time.Minute).Milliseconds() {
+		t.Fatalf("updated default expiry not applied: expired=%d want in [%d,%d]",
+			rc.expired, before+(5*time.Minute).Milliseconds(), after+(5*time.Minute).Milliseconds())
+	}
+}

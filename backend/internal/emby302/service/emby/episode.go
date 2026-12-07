@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 
-	"qmediasync/internal/emby302/config"
 	"qmediasync/internal/emby302/util/https"
 	"qmediasync/internal/emby302/util/logs"
 	"qmediasync/internal/emby302/web/cache"
@@ -22,7 +21,7 @@ import (
 // 则将未播剧集排在前面
 func (upstream *Session) ResortEpisodes(c *gin.Context) {
 	// 1 检查配置是否开启
-	if !config.C.Emby.EpisodesUnplayPrior {
+	if !upstream.episodesUnplayPrior() {
 		err := https.ProxyPass(c.Request, c.Writer, upstream.Origin, upstream.Client)
 		if err != nil && c.Writer.Written() {
 			// 已开始的响应不能再回源，否则会拼接两份内容。

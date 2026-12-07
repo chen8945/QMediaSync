@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"qmediasync/internal/ai"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	"qmediasync/internal/openai"
 )
 
 // 识别电视剧
@@ -17,8 +17,15 @@ type IdTvShowImpl struct {
 	IdBase
 }
 
-func NewIdTvShowImpl(scrapePath *models.ScrapePath, ctx context.Context, tmdbImpl TmdbImpl, aiClient *openai.Client, aiPrompt string) *IdTvShowImpl {
-	return &IdTvShowImpl{IdBase: IdBase{tmdbImpl: tmdbImpl, scrapePath: scrapePath, ctx: ctx, aiClient: aiClient, aiPrompt: aiPrompt}}
+func NewIdTvShowImpl(scrapePath *models.ScrapePath, ctx context.Context, tmdbImpl TmdbImpl, aiClient *ai.Client, aiPrompt string) *IdTvShowImpl {
+	return &IdTvShowImpl{IdBase: IdBase{
+		tmdbImpl:      tmdbImpl,
+		scrapePath:    scrapePath,
+		ctx:           ctx,
+		aiClient:      aiClient,
+		aiPrompt:      aiPrompt,
+		defaultAIMode: resolveDefaultAIModeFromTmdb(tmdbImpl),
+	}}
 }
 
 // 识别电视剧
@@ -52,33 +59,35 @@ func (i *IdTvShowImpl) Identify(mediaFile *models.ScrapeMediaFile) error {
 }
 
 func (i *IdTvShowImpl) extractInfo(mediaFile *models.ScrapeMediaFile) (*helpers.MediaInfo, error) {
-	// 先从文件名中提取季和集
-	disableAI := false
-	if i.scrapePath.EnableAi == models.AiActionEnforce {
-		// 强制使用 AI，如果 AI 失败则退回正则识别
-		disableAI = true
+	effectiveMode := i.effectiveAIMode()
+	if effectiveMode == models.AiActionEnforce {
+		// 强制模式严格仅使用 AI 识别，失败直接返回错误，绝不回退正则识别。
 		aiInfo, err := i.extractInfoByAI(mediaFile)
 		if err != nil {
-			helpers.AppLogger.Errorf("使用 AI 提取电视剧信息失败，退回正则识别：%v", err)
-		} else if aiInfo != nil {
-			helpers.AppLogger.Infof("强制使用 AI 提取电视剧信息成功，文件名：%s，文件夹：%s，提取结果：%+v", mediaFile.VideoFilename, filepath.Base(mediaFile.TvshowPath), aiInfo)
-			return &helpers.MediaInfo{
-				Name:    aiInfo.Name,
-				Year:    aiInfo.Year,
-				TmdbId:  aiInfo.TmdbId,
-				Season:  aiInfo.Season,
-				Episode: aiInfo.Episode,
-			}, nil
+			helpers.AppLogger.Errorf("强制使用 AI 提取电视剧信息失败：%s", helpers.SafeLogError(err))
+			return nil, err
 		}
+		if aiInfo == nil {
+			return nil, errors.New("强制使用 AI 提取电视剧信息失败，未找到匹配记录")
+		}
+		helpers.AppLogger.Infof("强制使用 AI 提取电视剧信息成功，文件名：%s，文件夹：%s，提取结果：%+v", mediaFile.VideoFilename, filepath.Base(mediaFile.TvshowPath), aiInfo)
+		return &helpers.MediaInfo{
+			Name:    aiInfo.Name,
+			Year:    aiInfo.Year,
+			TmdbId:  aiInfo.TmdbId,
+			Season:  aiInfo.Season,
+			Episode: aiInfo.Episode,
+		}, nil
 	}
+
 	info, err := i.extractInfoByRE(mediaFile)
 	if err != nil {
 		helpers.AppLogger.Errorf("使用正则提取电视剧信息失败：%v", err)
-		if disableAI || i.scrapePath.EnableAi == models.AiActionOff {
+		if effectiveMode != models.AiActionAssist {
 			helpers.AppLogger.Errorf("由于禁用 AI 识别，所以直接返回错误：%v", err)
 			return nil, err
 		}
-	} else if info.TmdbId != 0 {
+	} else if info != nil && info.TmdbId != 0 {
 		helpers.AppLogger.Infof("使用正则提取电视剧信息成功，文件名：%s，文件夹：%s，提取结果：%+v", mediaFile.VideoFilename, filepath.Base(mediaFile.TvshowPath), info)
 		return &helpers.MediaInfo{
 			Name:   info.Name,
@@ -86,10 +95,20 @@ func (i *IdTvShowImpl) extractInfo(mediaFile *models.ScrapeMediaFile) (*helpers.
 			TmdbId: info.TmdbId,
 		}, nil
 	}
+	if effectiveMode != models.AiActionAssist {
+		return nil, errors.New("使用正则提取电视剧信息失败，未找到匹配记录")
+	}
+
 	// 使用 AI 辅助查询
+	if i.aiClient == nil {
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("AI 辅助识别客户端未初始化，请检查 AI 配置")
+	}
 	assistAiInfo, assistErr := i.extractInfoByAI(mediaFile)
 	if assistErr != nil {
-		helpers.AppLogger.Errorf("使用 AI 辅助提取电视剧信息失败，退回正则识别：%v", assistErr)
+		helpers.AppLogger.Errorf("使用 AI 辅助提取电视剧信息失败：%s", helpers.SafeLogError(assistErr))
 		return nil, assistErr
 	} else if assistAiInfo != nil {
 		return &helpers.MediaInfo{
@@ -103,11 +122,17 @@ func (i *IdTvShowImpl) extractInfo(mediaFile *models.ScrapeMediaFile) (*helpers.
 
 // AI 提取
 func (i *IdTvShowImpl) extractInfoByAI(mediaFile *models.ScrapeMediaFile) (*helpers.MediaInfo, error) {
+	if i.aiClient == nil {
+		return nil, errors.New("AI 识别客户端未初始化，请检查 AI 配置")
+	}
 	client := i.aiClient
-	info, err := client.TakeMoiveName(i.ctx, mediaFile.VideoFilename, i.aiPrompt)
+	info, err := client.ExtractMediaInfo(i.ctx, mediaFile.VideoFilename, i.aiPrompt)
 	if err != nil {
-		helpers.AppLogger.Errorf("强制使用 AI 从文件名中提取媒体信息失败：%v", err)
+		helpers.AppLogger.Errorf("使用 AI 从文件名中提取媒体信息失败：%s", helpers.SafeLogError(err))
 		return nil, err
+	}
+	if info == nil {
+		return nil, errors.New("AI 未返回有效的电视剧信息")
 	}
 	if info.Name != "" && info.Year != 0 {
 		// 查询
@@ -119,26 +144,30 @@ func (i *IdTvShowImpl) extractInfoByAI(mediaFile *models.ScrapeMediaFile) (*help
 			helpers.AppLogger.Infof("AI 从文件名中查询名称和年份成功，文件名：%s，提取结果：%+v，名称：%s，TMDB ID：%d", mediaFile.VideoFilename, info, name, checkId)
 			// 查到了，直接用
 			return &helpers.MediaInfo{
-				Name:   name,
-				Year:   cyear,
-				TmdbId: checkId,
+				Name:    name,
+				Year:    cyear,
+				TmdbId:  checkId,
+				Season:  info.Season,
+				Episode: info.Episode,
 			}, nil
 		}
 	}
 	folderName := filepath.Base(mediaFile.TvshowPath)
 	// 从文件夹中提取信息
 	helpers.AppLogger.Warnf("AI 从文件名中提取的媒体信息不完整，继续从文件夹中补齐，文件名：%s，提取结果：%+v", mediaFile.VideoFilename, info)
-	folderInfo, err := client.TakeMoiveName(i.ctx, folderName, i.aiPrompt)
+	folderInfo, err := client.ExtractMediaInfo(i.ctx, folderName, i.aiPrompt)
 	if err != nil {
-		helpers.AppLogger.Errorf("AI 从文件夹中提取媒体信息失败，文件夹：%s，错误信息：%v", folderName, err)
+		helpers.AppLogger.Errorf("AI 从文件夹中提取媒体信息失败，文件夹：%s，错误信息：%s", folderName, helpers.SafeLogError(err))
 		return nil, err
 	}
 	helpers.AppLogger.Infof("AI 从文件夹中提取媒体信息，文件夹：%s，提取结果：%+v", folderName, folderInfo)
-	if folderInfo.Year != 0 {
-		info.Year = folderInfo.Year
-	}
-	if folderInfo.Name != "" && info.Name == "" {
-		info.Name = folderInfo.Name
+	if folderInfo != nil {
+		if folderInfo.Year != 0 {
+			info.Year = folderInfo.Year
+		}
+		if folderInfo.Name != "" && info.Name == "" {
+			info.Name = folderInfo.Name
+		}
 	}
 	// 使用提取结果查询
 	name, checkId, cyear, err := i.tmdbImpl.CheckByNameAndYear(info.Name, info.Year, true)
@@ -150,9 +179,11 @@ func (i *IdTvShowImpl) extractInfoByAI(mediaFile *models.ScrapeMediaFile) (*help
 		helpers.AppLogger.Infof("AI 从文件夹中提取媒体信息后查询名称和年份成功，文件夹：%s，提取结果：%+v，名称：%s，TMDB ID：%d", folderName, folderInfo, name, checkId)
 		// 查到了，直接用
 		return &helpers.MediaInfo{
-			Name:   name,
-			Year:   cyear,
-			TmdbId: checkId,
+			Name:    name,
+			Year:    cyear,
+			TmdbId:  checkId,
+			Season:  info.Season,
+			Episode: info.Episode,
 		}, nil
 	}
 	return nil, errors.New("AI 从文件夹中提取媒体信息后查询名称和年份失败，未找到匹配记录")

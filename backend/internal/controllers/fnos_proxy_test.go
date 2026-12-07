@@ -226,3 +226,76 @@ func TestFnosProxyConfigConcurrentSavesRemainOrdered(t *testing.T) {
 		t.Fatalf("最终保存和运行配置顺序不一致：saved=%+v applied=%v err=%v", saved, applied, err)
 	}
 }
+
+func TestFnosProxyConfigGetDoesNotBlockWhileApplyInProgress(t *testing.T) {
+	setupConcurrentControllerTestDB(t, &models.FnosProxyConfig{})
+	applyStarted, releaseApply := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseApply) }) }
+	t.Cleanup(release)
+
+	controller := NewFnosProxyController(func(config models.FnosProxyConfig) models.FnosProxyRuntimeStatus {
+		return models.FnosProxyRuntimeStatus{Running: false, RestartRequired: config.Enabled}
+	}, func(ctx context.Context, config models.FnosProxyConfig) error {
+		close(applyStarted)
+		select {
+		case <-releaseApply:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	router := gin.New()
+	router.GET("/config", controller.GetConfig)
+	router.POST("/config", controller.SaveConfig)
+
+	saveDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/config", strings.NewReader(`{"enabled":true,"fnos_url":"http://fnos.invalid:8005"}`))
+		request.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(recorder, request)
+		saveDone <- recorder
+	}()
+
+	select {
+	case <-applyStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("保存配置未进入应用阶段")
+	}
+
+	getDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/config", nil))
+		getDone <- recorder
+	}()
+
+	select {
+	case getResp := <-getDone:
+		if getResp.Code != http.StatusOK {
+			t.Fatalf("并发读取配置失败：HTTP=%d body=%s", getResp.Code, getResp.Body.String())
+		}
+		var payload httpapi.APIResponse[struct {
+			Config models.FnosProxyConfig `json:"config"`
+		}]
+		if err := json.Unmarshal(getResp.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if !payload.Data.Config.Enabled || payload.Data.Config.FnosURL != "http://fnos.invalid:8005" {
+			t.Fatalf("读取到的配置与已落库配置不一致：%+v", payload.Data.Config)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("GetConfig 在慢速 Apply 持有 saveMu 期间被阻塞")
+	}
+
+	release()
+	select {
+	case saveResp := <-saveDone:
+		if saveResp.Code != http.StatusOK {
+			t.Fatalf("保存配置失败：HTTP=%d body=%s", saveResp.Code, saveResp.Body.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("保存配置未完成")
+	}
+}

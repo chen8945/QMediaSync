@@ -331,3 +331,128 @@ func TestUpdateStrmConfigRequestPreservesRegex(t *testing.T) {
 		t.Fatalf("ToModel() 正则 = %q，期望原文 %q", model.ExcludeNameRegexArr, pattern)
 	}
 }
+
+func TestUpdateThreadsRequestBaiduPanQPSValidation(t *testing.T) {
+	base := UpdateThreadsRequest{
+		DownloadThreads:    1,
+		FileDetailThreads:  3,
+		OpenlistQPS:        3,
+		OpenlistRetry:      1,
+		OpenlistRetryDelay: 60,
+		FileListPageSize:   1150,
+	}
+	for _, tc := range []struct {
+		name    string
+		qps     *int
+		wantErr bool
+	}{
+		{"omitted", nil, false},
+		{"min", new(1), false},
+		{"default", new(3), false},
+		{"max", new(10), false},
+		{"zero", new(0), true},
+		{"negative", new(-1), true},
+		{"too-large", new(11), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := base
+			req.BaiduPanApiQPS = tc.qps
+			if err := req.Validate(); (err != nil) != tc.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestDomainSettingsRequestsValidation(t *testing.T) {
+	t.Run("AccessSecurity accepts empty trusted_proxies and rejects invalid entries", func(t *testing.T) {
+		empty := []string{}
+		origins := []string{"https://QMS.example.com:443/", "http://localhost:5173"}
+		req := UpdateAccessSecurityRequest{
+			TrustedOrigins: &origins,
+			TrustedProxies: &empty,
+		}
+		if err := req.Validate(); err != nil {
+			t.Fatalf("valid access-security failed: %v", err)
+		}
+		upd := req.ToUpdate()
+		if upd.TrustedProxies == nil || len(*upd.TrustedProxies) != 0 {
+			t.Fatalf("explicit empty trusted_proxies must stay non-nil empty slice: %+v", upd.TrustedProxies)
+		}
+		if upd.TrustedOrigins == nil || len(*upd.TrustedOrigins) != 2 || (*upd.TrustedOrigins)[0] != "https://qms.example.com" {
+			t.Fatalf("normalized trusted_origins mismatch: %+v", upd.TrustedOrigins)
+		}
+
+		badProxies := []string{"127.0.0.1/8", "not-an-ip"}
+		if err := (UpdateAccessSecurityRequest{TrustedProxies: &badProxies}).Validate(); err == nil {
+			t.Fatal("invalid trusted proxy CIDR should fail")
+		}
+		badOrigins := []string{"https://example.com/path"}
+		if err := (UpdateAccessSecurityRequest{TrustedOrigins: &badOrigins}).Validate(); err == nil {
+			t.Fatal("origin with path should fail")
+		}
+	})
+
+	t.Run("NetworkSettings validates proxy and GitHub mirror URLs", func(t *testing.T) {
+		proxy := "socks5://127.0.0.1:1080"
+		mirror := "https://mirror.example.com/"
+		req := UpdateNetworkSettingsRequest{OutboundProxyURL: &proxy, GitHubMirrorURL: &mirror}
+		if err := req.Validate(); err != nil {
+			t.Fatalf("valid network request failed: %v", err)
+		}
+		upd := req.ToUpdate()
+		if upd.GitHubMirrorURL == nil || *upd.GitHubMirrorURL != "https://mirror.example.com" {
+			t.Fatalf("normalized mirror = %v", upd.GitHubMirrorURL)
+		}
+		badMirror := "https://user:pass@mirror.example.com"
+		if err := (UpdateNetworkSettingsRequest{GitHubMirrorURL: &badMirror}).Validate(); err == nil {
+			t.Fatal("mirror URL with userinfo should fail")
+		}
+		if err := (TestNetworkSettingsRequest{}).Validate(); err == nil {
+			t.Fatal("empty network test request should fail")
+		}
+		if err := (TestNetworkSettingsRequest{GitHubMirrorURL: "https://mirror.example.com"}).Validate(); err != nil {
+			t.Fatalf("mirror-only test request failed: %v", err)
+		}
+	})
+
+	t.Run("AdvancedSettings validates cache size bounds and consistency", func(t *testing.T) {
+		mb := 32
+		req := UpdateAdvancedSettingsRequest{CacheSizeMB: &mb}
+		if err := req.Validate(); err != nil {
+			t.Fatalf("valid cache_size_mb failed: %v", err)
+		}
+		if got := req.EffectiveCacheSizeBytes(); got == nil || *got != 32*1024*1024 {
+			t.Fatalf("EffectiveCacheSizeBytes = %v", got)
+		}
+		tooSmall := 4
+		if err := (UpdateAdvancedSettingsRequest{CacheSizeMB: &tooSmall}).Validate(); err == nil {
+			t.Fatal("cache_size_mb=4 should fail")
+		}
+		tooLarge := 513
+		if err := (UpdateAdvancedSettingsRequest{CacheSizeMB: &tooLarge}).Validate(); err == nil {
+			t.Fatal("cache_size_mb=513 should fail")
+		}
+		bytesVal := 16 * 1024 * 1024
+		if err := (UpdateAdvancedSettingsRequest{CacheSizeBytes: &bytesVal, CacheSizeMB: &mb}).Validate(); err == nil {
+			t.Fatal("mismatched cache_size_bytes and cache_size_mb should fail")
+		}
+	})
+
+	t.Run("PlaybackSettings validates flags and URL check timeout", func(t *testing.T) {
+		valid := UpdatePlaybackSettingsRequest{
+			LocalProxy:                     new(1),
+			MultiPlaybackEnabled:           new(1),
+			StrmPreloadEnabled:             new(0),
+			URLValidityCheckEnabled:        new(1),
+			URLValidityCheckTimeoutSeconds: new(5),
+		}
+		if err := valid.Validate(); err != nil {
+			t.Fatalf("valid playback settings failed: %v", err)
+		}
+		badTimeout := UpdatePlaybackSettingsRequest{URLValidityCheckTimeoutSeconds: new(10)}
+		if err := badTimeout.Validate(); err == nil {
+			t.Fatal("timeout > 9 should fail")
+		}
+	})
+}

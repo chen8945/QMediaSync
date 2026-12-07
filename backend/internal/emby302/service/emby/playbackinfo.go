@@ -124,7 +124,7 @@ func (upstream *Session) rewritePlaybackInfo(ctx context.Context, itemInfo ItemI
 
 		// 如果是本地媒体, 不处理
 		embyPath, _ := source.Attr("Path").String()
-		if config.C != nil && config.C.Emby != nil && config.C.Emby.IsLocalMediaPath(embyPath) {
+		if upstream.isLocalMediaPath(embyPath) {
 			return nil
 		}
 		var path string
@@ -171,12 +171,15 @@ func (upstream *Session) rewritePlaybackInfo(ctx context.Context, itemInfo ItemI
 		}
 
 		// 添加转码 MediaSource 获取
+		if !msInfo.Empty || !upstream.videoPreviewEnabled() {
+			return nil
+		}
 		var cfg *config.VideoPreview
 		if config.C != nil {
 			cfg = config.C.VideoPreview
 		}
 		container, _ := source.Attr("Container").String()
-		if !msInfo.Empty || cfg == nil || !cfg.Enable || !cfg.ContainerValid(container) {
+		if cfg == nil || !cfg.ContainerValid(container) {
 			return nil
 		}
 		resChan := make(chan []*jsons.Item, 1)
@@ -225,7 +228,7 @@ func (upstream *Session) handleSpecialPlayback(c *gin.Context, itemInfo ItemInfo
 
 		// 本地媒体
 		path, _ := value.Attr("Path").String()
-		if config.C.Emby.IsLocalMediaPath(path) {
+		if upstream.isLocalMediaPath(path) {
 			logs.Info("本地媒体: %s, 回源处理", path)
 			flag = true
 		}
@@ -259,7 +262,7 @@ func (upstream *Session) useCacheSpacePlaybackInfo(c *gin.Context, itemInfo Item
 	}
 	reqId := itemInfo.MsInfo.RawId
 
-	if config.C == nil || config.C.Cache == nil || !config.C.Cache.Enable {
+	if !upstream.cacheEnabled() {
 		// 未开启缓存功能
 		return false
 	}
@@ -492,7 +495,7 @@ func (upstream *Session) fetchFullPlaybackInfo(ctx context.Context, itemInfo Ite
 	if itemInfo.ApiKeyType == Header {
 		request.Header.Set(itemInfo.ApiKeyName, itemInfo.ApiKey)
 	}
-	if config.C != nil && config.C.Cache != nil && config.C.Cache.Enable {
+	if upstream.cacheEnabled() {
 		if response, ok := upstream.Cache.GetRequestCache(request); ok {
 			return response.JsonBody()
 		}
@@ -514,7 +517,7 @@ func (upstream *Session) fetchFullPlaybackInfo(ctx context.Context, itemInfo Ite
 		}
 		return res.Data, nil
 	}
-	if config.C != nil && config.C.Cache != nil && config.C.Cache.Enable {
+	if upstream.cacheEnabled() {
 		request.Body, _ = request.GetBody()
 		body := res.Data.Bytes()
 		header.Set("Content-Length", strconv.Itoa(len(body)))

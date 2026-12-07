@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"qmediasync/internal/emby302/config"
 	"qmediasync/internal/emby302/util/bytess"
 	"qmediasync/internal/emby302/util/encrypts"
 	"qmediasync/internal/emby302/util/https"
@@ -39,7 +38,7 @@ const (
 // ResortRandomItems 对随机 Items 列表进行重排序
 func (upstream *Session) ResortRandomItems(c *gin.Context) {
 	// 如果没有开启配置, 代理原请求并返回
-	if !config.C.Emby.ResortRandomItems {
+	if !upstream.resortRandomItems() {
 		upstream.ProxyOrigin(c)
 		return
 	}
@@ -225,7 +224,7 @@ func (upstream *Session) ProxyAddItemsPreviewInfo(c *gin.Context) {
 			}
 
 			// 检查用户是否启用了转码版本获取
-			if !config.C.VideoPreview.Enable {
+			if !upstream.videoPreviewEnabled() {
 				return nil
 			}
 

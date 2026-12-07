@@ -22,6 +22,7 @@ import (
 
 func fnosPlaybackHandler(mainHandler http.Handler) http.Handler {
 	videoProxy := gin.New()
+	_ = videoProxy.SetTrustedProxies(nil)
 	videoProxy.Match([]string{http.MethodGet, http.MethodHead}, "/proxy-115", func(c *gin.Context) {
 		release, admitted := backup.AcquireRuntimeRequest()
 		if !admitted {
@@ -72,7 +73,7 @@ func (app *App) startFnosProxy(mainHandler *gin.Engine) {
 	controller := controllers.NewFnosProxyController(app.fnosProxy.Status, app.fnosProxy.Apply, reservedPorts...)
 	api := mainHandler.Group("/api", controllers.JWTAuthMiddleware())
 	api.GET("/setting/fnos-proxy", controller.GetConfig)
-	api.POST("/setting/fnos-proxy", controller.SaveConfig)
+	api.POST("/setting/fnos-proxy", controllers.RequireSessionAuthMiddleware(), controller.SaveConfig)
 	config, err := models.ReadFnosProxyConfig(context.Background())
 	if err != nil {
 		helpers.AppLogger.Errorf("读取飞牛影视反代启动配置失败：%v", err)

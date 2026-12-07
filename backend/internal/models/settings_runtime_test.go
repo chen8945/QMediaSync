@@ -15,16 +15,27 @@ import (
 
 	"gorm.io/gorm"
 
+	"qmediasync/internal/ai"
+	"qmediasync/internal/baidupan"
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/db"
-	"qmediasync/internal/openai"
+	"qmediasync/internal/github"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/tmdb"
 )
 
 func TestSettingsSavesApplyToNewHTTPScopesAndPreserveCapturedClients(t *testing.T) {
 	setupHttpProxyTest(t)
+	type chatRequestBody struct {
+		Model    string `json:"model"`
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
 	type received struct {
 		url, key, language, auth string
-		body                     openai.ChatCompletionRequest
+		body                     chatRequestBody
 	}
 	requests := make(chan received, 1)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +68,7 @@ func TestSettingsSavesApplyToNewHTTPScopesAndPreserveCapturedClients(t *testing.
 	type scope struct {
 		settings ScrapeSettings
 		tmdb     *tmdb.Client
-		ai       *openai.Client
+		ai       *ai.Client
 	}
 	oldSettings := GetScrapeSettingsSnapshot()
 	oldClient, err := oldSettings.GetTmdbClient()
@@ -65,7 +76,10 @@ func TestSettingsSavesApplyToNewHTTPScopesAndPreserveCapturedClients(t *testing.
 		t.Fatal(err)
 	}
 	defer oldClient.Close()
-	oldAI := oldSettings.GetAiClient()
+	oldAI, err := oldSettings.GetAiClient()
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer oldAI.Close()
 	scopes := []scope{{oldSettings, oldClient, oldAI}}
 	settings.TmdbUrl, settings.TmdbApiKey, settings.TmdbLanguage = second.URL, "new-tmdb", "en-US"
@@ -86,9 +100,12 @@ func TestSettingsSavesApplyToNewHTTPScopesAndPreserveCapturedClients(t *testing.
 			t.Fatal(err)
 		}
 		defer client.Close()
-		ai := config.GetAiClient()
-		defer ai.Close()
-		scopes = append(scopes, scope{config, client, ai})
+		aiClient, err := config.GetAiClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer aiClient.Close()
+		scopes = append(scopes, scope{config, client, aiClient})
 	}
 	const filename, prompt = "movie.2024.mkv", "keep the original directory title"
 	// 草稿请求之后再次使用已保存的作用域，确保测试连接不会改写业务客户端。
@@ -101,11 +118,11 @@ func TestSettingsSavesApplyToNewHTTPScopesAndPreserveCapturedClients(t *testing.
 		if got.url != operation.settings.GetTmdbApiUrl()+"/3/movie/1" || got.key != operation.settings.GetTmdbApiKey() || got.language != operation.settings.GetTmdbLanguage() {
 			t.Fatalf("TMDB 请求未使用捕获的已保存配置：%+v", got)
 		}
-		if _, err := operation.ai.TakeMoiveName(ctx, filename, prompt); err != nil {
+		if _, err := operation.ai.ExtractMediaInfo(ctx, filename, prompt); err != nil {
 			t.Fatal(err)
 		}
 		got = <-requests
-		if got.url != operation.settings.GetAiBaseUrl()+"/v1/chat/completions" || got.auth != "Bearer "+operation.settings.GetAiApiKey() || got.body.Model != operation.settings.GetAiModelName() || len(got.body.Messages) != 1 || !strings.Contains(got.body.Messages[0].Content, prompt) || !strings.Contains(got.body.Messages[0].Content, filename) {
+		if got.url != operation.settings.GetAiBaseUrl()+"/v1/chat/completions" || got.auth != "Bearer "+operation.settings.GetAiApiKey() || got.body.Model != operation.settings.GetAiModelName() || len(got.body.Messages) != 2 || got.body.Messages[0].Role != "system" || !strings.Contains(got.body.Messages[0].Content, prompt) || got.body.Messages[1].Role != "user" || !strings.Contains(got.body.Messages[1].Content, filename) {
 			t.Fatalf("AI 请求未使用捕获的已保存配置及目录提示词：%+v", got)
 		}
 	}
@@ -293,5 +310,304 @@ func TestSettingsStopRejectsNewWritesAndDrainsAcceptedCommit(t *testing.T) {
 	}
 	if GetScrapeSettingsSnapshot().TmdbApiKey != updated.TmdbApiKey {
 		t.Fatal("退出遗漏已接收的发布")
+	}
+}
+
+func TestSaveAISettingsPersistsEnableProxyAndAllowsClearingPrompt(t *testing.T) {
+	setupHttpProxyTest(t)
+	ctx := context.Background()
+
+	initial := ScrapeSettings{
+		EnableAi:      AiActionEnforce,
+		AIProtocol:    ai.ProtocolGemini,
+		AIEnableProxy: true,
+		AiApiKey:      "k-1",
+		AiBaseUrl:     "https://generativelanguage.googleapis.com",
+		AiModelName:   "gemini-2.0-flash",
+		AiPrompt:      "custom prompt",
+		AiTimeout:     90,
+	}
+	if err := SaveAISettings(ctx, initial); err != nil {
+		t.Fatalf("首次保存 AI 设置失败：%v", err)
+	}
+	snap := GetScrapeSettingsSnapshot()
+	if !snap.AIEnableProxy || snap.AIProtocol != ai.ProtocolGemini || snap.AiPrompt != "custom prompt" || snap.AiTimeout != 90 {
+		t.Fatalf("首次保存 AI 快照不符：%+v", snap)
+	}
+
+	var stored ScrapeSettings
+	if err := db.Db.First(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !stored.AIEnableProxy || stored.AIProtocol != ai.ProtocolGemini || stored.AiPrompt != "custom prompt" {
+		t.Fatalf("数据库未持久化 AIEnableProxy / AIProtocol / AiPrompt：%+v", stored)
+	}
+
+	// 显式清空 ai_prompt 并关闭 ai_enable_proxy，同时传入 ai_timeout=0 验证默认回退为 60s。
+	cleared := initial
+	cleared.AIEnableProxy = false
+	cleared.AiPrompt = ""
+	cleared.AiTimeout = 0
+	if err := SaveAISettings(ctx, cleared); err != nil {
+		t.Fatalf("清空提示词与关闭代理保存失败：%v", err)
+	}
+	snap = GetScrapeSettingsSnapshot()
+	if snap.AIEnableProxy || snap.AiPrompt != "" || snap.AiTimeout != ai.DefaultTimeoutSeconds {
+		t.Fatalf("清空 ai_prompt 或关闭 ai_enable_proxy 未生效：%+v", snap)
+	}
+	if err := db.Db.First(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.AIEnableProxy || stored.AiPrompt != "" || stored.AiTimeout != ai.DefaultTimeoutSeconds {
+		t.Fatalf("数据库未清空 ai_prompt 或关闭 ai_enable_proxy：%+v", stored)
+	}
+
+	// 非法协议与越界超时应被拒绝且不污染已提交快照。
+	badProto := cleared
+	badProto.AIProtocol = "unsupported"
+	if err := SaveAISettings(ctx, badProto); err == nil {
+		t.Fatal("非法 AI 协议应返回错误")
+	}
+	badTimeout := cleared
+	badTimeout.AiTimeout = 3
+	if err := SaveAISettings(ctx, badTimeout); err == nil {
+		t.Fatal("小于 5 秒的 AI 超时应返回错误")
+	}
+	if GetScrapeSettingsSnapshot() != snap {
+		t.Fatal("被拒绝的 AI 保存修改了已提交快照")
+	}
+}
+
+func TestSaveThreadSettingsAppliesBaiduPanQPSAndNetworkPreservesMirror(t *testing.T) {
+	setupHttpProxyTest(t)
+	prevBaiduQPS := baidupan.CurrentAPIRateLimit()
+	t.Cleanup(func() {
+		baidupan.SetAPIRateLimit(prevBaiduQPS)
+		github.UpdateNetworkConfig("", "")
+		configruntime.Reset()
+	})
+
+	ctx := context.Background()
+	nextQPS := 6
+	before := GetThreadSettingsSnapshot()
+	if _, err := SaveThreadSettings(ctx, ThreadSettingsUpdate{
+		SettingThreads: before.SettingThreads,
+		BaiduPanApiQPS: &nextQPS,
+	}); err != nil {
+		t.Fatalf("保存百度网盘 QPS 失败：%v", err)
+	}
+	if got := baidupan.CurrentAPIRateLimit(); got != 6 {
+		t.Fatalf("baidupan.CurrentAPIRateLimit() = %d，期望 6", got)
+	}
+	if got := configruntime.Current().Transfer.BaiduPanAPIQPS; got != 6 {
+		t.Fatalf("configruntime Transfer.BaiduPanAPIQPS = %d，期望 6", got)
+	}
+
+	mirror := "https://mirror.example.com/"
+	proxy := "http://127.0.0.1:7890"
+	if _, err := SaveNetworkSettings(ctx, NetworkSettingsUpdate{
+		OutboundProxyURL: &proxy,
+		GitHubMirrorURL:  &mirror,
+	}); err != nil {
+		t.Fatalf("保存网络设置失败：%v", err)
+	}
+	if got := github.CurrentCustomMirrorURL(); got != "https://mirror.example.com" {
+		t.Fatalf("github.CurrentCustomMirrorURL() = %q，期望规范化后的镜像地址", got)
+	}
+	if got := configruntime.Current().Advanced.GitHubMirrorURL; got != "https://mirror.example.com" {
+		t.Fatalf("configruntime Advanced.GitHubMirrorURL = %q", got)
+	}
+
+	// 旧接口仅保存 http-proxy 时不得抹掉已配置的 github_mirror_url。
+	if _, err := SaveHTTPProxy(ctx, "http://127.0.0.1:7891", nil); err != nil {
+		t.Fatalf("SaveHTTPProxy 失败：%v", err)
+	}
+	if got := github.CurrentCustomMirrorURL(); got != "https://mirror.example.com" {
+		t.Fatalf("SaveHTTPProxy 意外清空了 GitHub 镜像：%q", got)
+	}
+	if got := GetGitHubMirrorURL(); got != "https://mirror.example.com" {
+		t.Fatalf("GetGitHubMirrorURL() = %q", got)
+	}
+}
+
+func TestScrapeSettingsAICredentialIsolation(t *testing.T) {
+	oldBuiltinKey := helpers.DEFAULT_SC_API_KEY
+	t.Cleanup(func() { helpers.DEFAULT_SC_API_KEY = oldBuiltinKey })
+	helpers.DEFAULT_SC_API_KEY = "sk-builtin-siliconflow-secret"
+
+	t.Run("assist+自定义BaseURL+空ApiKey不得注入内置密钥", func(t *testing.T) {
+		s := &ScrapeSettings{
+			EnableAi:    AiActionAssist,
+			AIProtocol:  ai.ProtocolOpenAIChat,
+			AiBaseUrl:   "https://custom-provider.example.com",
+			AiApiKey:    "",
+			AiModelName: "custom-model",
+		}
+		if got := s.GetAiApiKey(); got != "" {
+			t.Fatalf("自定义 BaseURL 下 GetAiApiKey() 泄露内置密钥：%q", got)
+		}
+		if got := s.GetAiBaseUrl(); got != "https://custom-provider.example.com" {
+			t.Fatalf("GetAiBaseUrl() = %q", got)
+		}
+		if got := s.GetAiModelName(); got != "custom-model" {
+			t.Fatalf("GetAiModelName() = %q", got)
+		}
+		if client, err := s.GetAiClient(); err == nil || client != nil {
+			if client != nil {
+				_ = client.Close()
+			}
+			t.Fatalf("缺少 api_key 时 GetAiClient() 必须返回错误，got client=%v err=%v", client, err)
+		}
+	})
+
+	t.Run("assist+用户私有ApiKey+空BaseURL不得指向SiliconFlow或OpenAI默认地址", func(t *testing.T) {
+		s := &ScrapeSettings{
+			EnableAi:    AiActionAssist,
+			AIProtocol:  ai.ProtocolOpenAIChat,
+			AiApiKey:    "sk-user-private-key",
+			AiBaseUrl:   "",
+			AiModelName: "user-model",
+		}
+		if got := s.GetAiBaseUrl(); got != "" {
+			t.Fatalf("用户私有 ApiKey 下 GetAiBaseUrl() 意外回退：%q", got)
+		}
+		if client, err := s.GetAiClient(); err == nil || client != nil {
+			if client != nil {
+				_ = client.Close()
+			}
+			t.Fatalf("缺少 base_url 时 GetAiClient() 必须拒绝构造而非回退 SiliconFlow/api.openai.com，got client=%v err=%v", client, err)
+		}
+	})
+
+	t.Run("assist+openai_chat+三项均空时使用内置SiliconFlow默认配置", func(t *testing.T) {
+		s := &ScrapeSettings{
+			EnableAi:   AiActionAssist,
+			AIProtocol: "",
+		}
+		if got := s.GetAiApiKey(); got != "sk-builtin-siliconflow-secret" {
+			t.Fatalf("GetAiApiKey() = %q，期望内置密钥", got)
+		}
+		if got := s.GetAiBaseUrl(); got != ai.DefaultAPIBaseURL {
+			t.Fatalf("GetAiBaseUrl() = %q，期望 %q", got, ai.DefaultAPIBaseURL)
+		}
+		if got := s.GetAiModelName(); got != ai.DefaultModel {
+			t.Fatalf("GetAiModelName() = %q，期望 %q", got, ai.DefaultModel)
+		}
+		client, err := s.GetAiClient()
+		if err != nil || client == nil {
+			t.Fatalf("内置默认配置构造 GetAiClient() 失败：client=%v err=%v", client, err)
+		}
+		defer client.Close()
+		if client.BaseURL() != ai.DefaultAPIBaseURL || client.Model() != ai.DefaultModel || client.Protocol() != ai.ProtocolOpenAIChat {
+			t.Fatalf("内置默认客户端配置异常：proto=%s base=%s model=%s", client.Protocol(), client.BaseURL(), client.Model())
+		}
+	})
+
+	t.Run("非openai_chat协议或enforce模式均不得回退内置默认配置", func(t *testing.T) {
+		for _, tc := range []ScrapeSettings{
+			{EnableAi: AiActionAssist, AIProtocol: ai.ProtocolAnthropicMessages},
+			{EnableAi: AiActionEnforce, AIProtocol: ai.ProtocolOpenAIChat},
+			{EnableAi: AiActionOff, AIProtocol: ai.ProtocolOpenAIChat},
+		} {
+			s := tc
+			if s.GetAiApiKey() != "" || s.GetAiBaseUrl() != "" || s.GetAiModelName() != "" {
+				t.Fatalf("配置 %+v 不应返回内置默认值：key=%q base=%q model=%q", s, s.GetAiApiKey(), s.GetAiBaseUrl(), s.GetAiModelName())
+			}
+			if client, err := s.GetAiClient(); err == nil || client != nil {
+				if client != nil {
+					_ = client.Close()
+				}
+				t.Fatalf("配置 %+v 不应构造客户端", s)
+			}
+		}
+	})
+}
+
+func TestSettingsRuntimeAdmissionCoversLogCacheAndLegacyUpdateStrm(t *testing.T) {
+	setupHttpProxyTest(t)
+
+	// 阻断首次 settings 更新，使 StopSettingsRuntime 处于停止排空中状态以验证准入拒绝。
+	entered, release := make(chan struct{}), make(chan struct{})
+	var enterOnce, releaseOnce sync.Once
+	releaseCommit := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseCommit()
+	if err := db.Db.Callback().Update().Before("gorm:update").Register("hold_admission_check", func(tx *gorm.DB) {
+		if tx.Statement.Table == "settings" {
+			enterOnce.Do(func() {
+				close(entered)
+				<-release
+			})
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Db.Callback().Update().Remove("hold_admission_check")
+
+	inFlightDone := make(chan error, 1)
+	go func() {
+		_, err := UpdateLogSettingPatchInDB(context.Background(), helpers.LogSettingPatch{Level: helpers.LogLevelDebug})
+		inFlightDone <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("UpdateLogSettingPatchInDB 未进入数据库更新")
+	}
+
+	stopCtx, cancelStop := context.WithCancel(context.Background())
+	cancelStop()
+	if err := StopSettingsRuntime(stopCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("存在在途 UpdateLogSettingPatchInDB 时 StopSettingsRuntime 必须等待而非提前退出：%v", err)
+	}
+
+	// 停止接纳后，日志补丁、缓存容量和旧版 UpdateStrm 均须被准入控制拒绝。
+	if _, err := UpdateLogSettingPatchInDB(context.Background(), helpers.LogSettingPatch{Level: helpers.LogLevelWarn}); err == nil {
+		t.Fatal("停机期间 UpdateLogSettingPatchInDB 应被拒绝")
+	}
+	if err := UpdateCacheSizeBytes(context.Background(), db.MinCacheSizeBytes); err == nil {
+		t.Fatal("停机期间 UpdateCacheSizeBytes 应被拒绝")
+	}
+	if SettingsGlobal.UpdateStrm(SettingStrm{Cron: "0 * * * *", StrmBaseUrl: "http://rejected.local"}, 0) {
+		t.Fatal("停机期间 Settings.UpdateStrm 应被拒绝")
+	}
+
+	releaseCommit()
+	if err := <-inFlightDone; err != nil {
+		t.Fatalf("已受理的 UpdateLogSettingPatchInDB 应完成提交：%v", err)
+	}
+	if err := StopSettingsRuntime(context.Background()); err != nil {
+		t.Fatalf("排空后 StopSettingsRuntime 失败：%v", err)
+	}
+}
+
+func TestResetRuntimeSettingsStateClearsAllSnapshotsInPlace(t *testing.T) {
+	setupHttpProxyTest(t)
+	origPtr := SettingsGlobal
+	proxy := "http://127.0.0.1:7890"
+	mirror := "https://mirror.example.com"
+	if _, err := SaveNetworkSettings(context.Background(), NetworkSettingsUpdate{
+		OutboundProxyURL: &proxy,
+		GitHubMirrorURL:  &mirror,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	V115Login = true
+
+	ResetRuntimeSettingsState()
+
+	if SettingsGlobal != origPtr {
+		t.Fatal("ResetRuntimeSettingsState 必须原地重置 SettingsGlobal，不得替换指针")
+	}
+	if SettingsGlobal.ID != 0 || SettingsGlobal.HttpProxy != "" || SettingsGlobal.GithubMirrorURL != "" {
+		t.Fatalf("SettingsGlobal 字段未清空：%+v", SettingsGlobal)
+	}
+	if GetHTTPProxy() != "" || GetGitHubMirrorURL() != "" {
+		t.Fatalf("committedSettings 未清空：proxy=%q mirror=%q", GetHTTPProxy(), GetGitHubMirrorURL())
+	}
+	if pb := GetPlaybackSettingsSnapshot(); pb != (PlaybackSettingsSnapshot{}) {
+		t.Fatalf("playbackSettings 未清空：%+v", pb)
+	}
+	if V115Login {
+		t.Fatal("V115Login 未重置为 false")
 	}
 }

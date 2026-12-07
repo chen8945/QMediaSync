@@ -64,27 +64,29 @@ func (f *boolOrIntBool) UnmarshalJSON(data []byte) error {
 
 // UpdateEmbyConfigRequest 更新媒体库配置请求（Phase 2 兼容 0/1 数值与 bool 开关）。
 type UpdateEmbyConfigRequest struct {
-	Enabled                  *bool                     `json:"enabled"`
-	EnableMediaNotification  *int                      `json:"enable_media_notification"`
-	EmbyURL                  string                    `json:"emby_url"`
-	EmbyAPIKey               string                    `json:"emby_api_key"`
-	JellyfinURL              string                    `json:"jellyfin_url"`
-	JellyfinAPIKey           string                    `json:"jellyfin_api_key"`
-	EnableDeleteNetdisk      int                       `json:"enable_delete_netdisk"`
-	EnableRefreshLibrary     int                       `json:"enable_refresh_library"`
-	EnableExtractMediaInfo   int                       `json:"enable_extract_media_info"`
-	EnableAuth               int                       `json:"enable_auth"`
-	SyncEnabled              int                       `json:"sync_enabled"`
-	SyncCron                 string                    `json:"sync_cron"`
-	SelectedLibraries        string                    `json:"selected_libraries"`
-	SyncAllLibraries         int                       `json:"sync_all_libraries"`
-	EnableDailyFirstFullSync *int                      `json:"enable_daily_first_full_sync"`
-	EnablePlaybackOverview   int                       `json:"enable_playback_overview"`
-	EnablePlaybackProgress   int                       `json:"enable_playback_progress"`
-	PathMappings             *[]models.EmbyPathMapping `json:"path_mappings"`
+	Enabled                  *bool                         `json:"enabled"`
+	EnableMediaNotification  *int                          `json:"enable_media_notification"`
+	EmbyURL                  string                        `json:"emby_url"`
+	EmbyAPIKey               string                        `json:"emby_api_key"`
+	JellyfinURL              string                        `json:"jellyfin_url"`
+	JellyfinAPIKey           string                        `json:"jellyfin_api_key"`
+	EnableDeleteNetdisk      int                           `json:"enable_delete_netdisk"`
+	EnableRefreshLibrary     int                           `json:"enable_refresh_library"`
+	EnableExtractMediaInfo   int                           `json:"enable_extract_media_info"`
+	EnableAuth               int                           `json:"enable_auth"`
+	SyncEnabled              int                           `json:"sync_enabled"`
+	SyncCron                 string                        `json:"sync_cron"`
+	SelectedLibraries        string                        `json:"selected_libraries"`
+	SyncAllLibraries         int                           `json:"sync_all_libraries"`
+	EnableDailyFirstFullSync *int                          `json:"enable_daily_first_full_sync"`
+	EnablePlaybackOverview   int                           `json:"enable_playback_overview"`
+	EnablePlaybackProgress   int                           `json:"enable_playback_progress"`
+	PathMappings             *[]models.EmbyPathMapping     `json:"path_mappings"`
+	ProxyOptions             *models.EmbyProxyOptionsPatch `json:"proxy_options"`
+	CustomAssets             *[]models.CustomAssetItem     `json:"custom_assets"`
 }
 
-// UnmarshalJSON 兼容 0/1 整数和 bool 类型的开关字段。
+// UnmarshalJSON 兼容 0/1 整数和 bool 类型的开关字段，并保留可选聚合字段的省略语义。
 func (r *UpdateEmbyConfigRequest) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		Enabled                  *boolOrIntBool            `json:"enabled"`
@@ -105,6 +107,8 @@ func (r *UpdateEmbyConfigRequest) UnmarshalJSON(data []byte) error {
 		EnablePlaybackOverview   boolOrIntFlag             `json:"enable_playback_overview"`
 		EnablePlaybackProgress   boolOrIntFlag             `json:"enable_playback_progress"`
 		PathMappings             *[]models.EmbyPathMapping `json:"path_mappings"`
+		ProxyOptions             json.RawMessage           `json:"proxy_options"`
+		CustomAssets             *[]models.CustomAssetItem `json:"custom_assets"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -125,6 +129,7 @@ func (r *UpdateEmbyConfigRequest) UnmarshalJSON(data []byte) error {
 		EnablePlaybackOverview: int(raw.EnablePlaybackOverview),
 		EnablePlaybackProgress: int(raw.EnablePlaybackProgress),
 		PathMappings:           raw.PathMappings,
+		CustomAssets:           raw.CustomAssets,
 	}
 	if raw.Enabled != nil {
 		v := bool(*raw.Enabled)
@@ -137,6 +142,13 @@ func (r *UpdateEmbyConfigRequest) UnmarshalJSON(data []byte) error {
 	if raw.EnableDailyFirstFullSync != nil {
 		v := int(*raw.EnableDailyFirstFullSync)
 		r.EnableDailyFirstFullSync = &v
+	}
+	if trimmed := bytes.TrimSpace(raw.ProxyOptions); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		var patch models.EmbyProxyOptionsPatch
+		if err := json.Unmarshal(trimmed, &patch); err != nil {
+			return err
+		}
+		r.ProxyOptions = &patch
 	}
 	return nil
 }
@@ -181,6 +193,16 @@ func (r UpdateEmbyConfigRequest) Validate() error {
 			return validation.New("path_mappings", err.Error())
 		}
 	}
+	if r.ProxyOptions != nil {
+		if err := r.ProxyOptions.Validate(); err != nil {
+			return validation.New("proxy_options", err.Error())
+		}
+	}
+	if r.CustomAssets != nil {
+		if err := models.ValidateCustomAssets(*r.CustomAssets); err != nil {
+			return validation.New("custom_assets", err.Error())
+		}
+	}
 	return nil
 }
 
@@ -190,4 +212,16 @@ func (r UpdateEmbyConfigRequest) NormalizedPathMappings() ([]models.EmbyPathMapp
 		return nil, nil
 	}
 	return models.NormalizeEmbyPathMappings(*r.PathMappings)
+}
+
+// MarshaledCustomAssets 返回用于持久化的 custom_assets JSON；省略字段返回 nil，显式 [] 返回 "[]"。
+func (r UpdateEmbyConfigRequest) MarshaledCustomAssets() (*string, error) {
+	if r.CustomAssets == nil {
+		return nil, nil
+	}
+	encoded, err := models.MarshalCustomAssets(*r.CustomAssets)
+	if err != nil {
+		return nil, err
+	}
+	return &encoded, nil
 }

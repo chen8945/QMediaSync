@@ -123,7 +123,7 @@ func (upstream *Session) Redirect2OpenlistLink(c *gin.Context) {
 	if strmUrl == "" {
 		strmUrl = embyPath
 	}
-	isLocalMedia := config.C.Emby.IsLocalMediaPath(strmUrl)
+	isLocalMedia := upstream.isLocalMediaPath(strmUrl)
 	isProxyUrl := ""
 	// 4 如果是远程地址 (STRM) 且不包含 QMediaSync 的本地代理播放链接, 则重定向处理。
 	if !isLocalMedia && (urls.IsRemote(strmUrl) || strings.HasPrefix(strmUrl, "http") || strings.HasPrefix(strmUrl, "nfs:")) {
@@ -235,7 +235,7 @@ func (upstream *Session) checkErr(c *gin.Context, err error) bool {
 	c.Header(cache.HeaderKeyExpired, "-1")
 
 	// 采用拒绝策略, 直接返回错误
-	if config.C.Emby.ProxyErrorStrategy == config.PeStrategyReject {
+	if upstream.proxyErrorStrategy() == config.PeStrategyReject {
 		logs.Error("代理接口失败: %v", err)
 		c.String(http.StatusInternalServerError, "代理接口失败, 请检查日志")
 		return true

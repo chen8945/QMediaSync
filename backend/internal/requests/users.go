@@ -17,11 +17,15 @@ func (r LoginRequest) Validate() error {
 
 // EnableTwoFactorRequest 启用两步验证请求。
 type EnableTwoFactorRequest struct {
-	TOTPCode string `json:"totp_code" form:"totp_code"`
+	CurrentPassword string `json:"current_password" form:"current_password"`
+	TOTPCode        string `json:"totp_code" form:"totp_code"`
 }
 
 // Validate 校验启用两步验证请求。
 func (r EnableTwoFactorRequest) Validate() error {
+	if err := validation.NonBlank("current_password", r.CurrentPassword); err != nil {
+		return err
+	}
 	return validation.NonBlank("totp_code", r.TOTPCode)
 }
 
@@ -41,13 +45,18 @@ func (r DisableTwoFactorRequest) Validate() error {
 
 // ChangeUserCredentialRequest 修改用户凭据请求。
 type ChangeUserCredentialRequest struct {
-	Username    string `json:"username" form:"username"`
-	NewPassword string `json:"new_password" form:"new_password"`
+	Username        string `json:"username" form:"username"`
+	CurrentPassword string `json:"current_password" form:"current_password"`
+	NewPassword     string `json:"new_password" form:"new_password"`
+	TOTPCode        string `json:"totp_code" form:"totp_code"`
 }
 
 // Validate 校验用户凭据修改请求。
 func (r ChangeUserCredentialRequest) Validate() error {
 	if err := validation.UserUsername("username", r.Username); err != nil {
+		return err
+	}
+	if err := validation.NonBlank("current_password", r.CurrentPassword); err != nil {
 		return err
 	}
 	if r.NewPassword != "" {

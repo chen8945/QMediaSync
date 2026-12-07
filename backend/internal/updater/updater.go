@@ -2,19 +2,23 @@
 package updater
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/hashicorp/go-version"
+
 	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
-
-	"github.com/hashicorp/go-version"
 )
 
 // ErrReleaseUnavailable 表示已取得发布列表，但指定版本或当前系统的下载文件不存在。
@@ -141,17 +145,25 @@ func (g *GitHubUpdater) CheckForUpdate() (*UpdateInfo, error) {
 
 // getReleases 获取所有 Release
 func (g *GitHubUpdater) getReleases() ([]GitHubRelease, error) {
+	return g.getReleasesContext(context.Background())
+}
+
+// getReleasesContext 使用 GitHub API 专用客户端获取所有 Release 元数据。
+func (g *GitHubUpdater) getReleasesContext(ctx context.Context) ([]GitHubRelease, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	apiUrl := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases", g.Owner, g.Repo)
 
-	// 使用 GitHub 管理器获取最佳客户端
+	// 元数据查询走 API 客户端（api.github.com），与资产下载镜像通道分离探测。
 	githubManager := github.GetManager()
-	client, err := githubManager.GetClient()
+	client, err := githubManager.GetAPIClient(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("获取 GitHub 客户端失败：%w", err)
+		return nil, fmt.Errorf("获取 GitHub API 客户端失败：%w", err)
 	}
 
 	// 使用管理器返回的客户端发起请求
-	req, err := http.NewRequest("GET", apiUrl, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiUrl, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -345,4 +357,201 @@ func (g *GitHubUpdater) GetReleaseDownloadURL(versionTag string) (string, string
 	}
 
 	return downloadURL, checksumURL, releaseInfo, nil
+}
+
+// DownloadReleaseAsset 使用 GitHub 下载通道客户端下载官方发布资产到指定路径。
+func DownloadReleaseAsset(ctx context.Context, downloadURL, fileName, userAgent string, callback func(bytesRead int64, totalBytes int64)) error {
+	if err := ValidateOfficialReleaseURL(downloadURL); err != nil {
+		return fmt.Errorf("发布包下载地址不安全：%w", err)
+	}
+	client, err := github.GetManager().GetDownloadClient(ctx)
+	if err != nil {
+		return fmt.Errorf("获取 GitHub 下载客户端失败：%w", err)
+	}
+	return DownloadReleaseAssetWithClient(ctx, client, downloadURL, fileName, userAgent, callback)
+}
+
+// DownloadReleaseAssetWithClient 使用给定下载客户端（为 nil 时通过 github.Manager 获取）下载官方发布资产。
+func DownloadReleaseAssetWithClient(ctx context.Context, client *http.Client, downloadURL, fileName, userAgent string, callback func(bytesRead int64, totalBytes int64)) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ValidateOfficialReleaseURL(downloadURL); err != nil {
+		return fmt.Errorf("发布包下载地址不安全：%w", err)
+	}
+	if client == nil {
+		var err error
+		client, err = github.GetManager().GetDownloadClient(ctx)
+		if err != nil {
+			return fmt.Errorf("获取 GitHub 下载客户端失败：%w", err)
+		}
+	}
+	if userAgent == "" {
+		userAgent = defaultUpdaterUserAgent
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return fmt.Errorf("创建下载请求失败：%w", err)
+	}
+	req.Header.Set("User-Agent", userAgent)
+
+	// 浅拷贝客户端并取消固定总超时，避免大体积发布包在慢链路下被 30 秒截断；生命周期由 ctx 控制。
+	streamClient := *client
+	streamClient.Timeout = 0
+
+	resp, err := streamClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("下载发布资产失败：%w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("下载发布资产失败，HTTP 状态码：%d", resp.StatusCode)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(fileName), 0o700); err != nil {
+		return fmt.Errorf("创建更新临时目录失败：%w", err)
+	}
+	file, err := os.OpenFile(fileName, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("创建更新包文件失败：%w", err)
+	}
+	defer file.Close()
+
+	totalBytes := resp.ContentLength
+	var bytesRead int64
+	buffer := make([]byte, 32*1024)
+	lastProgressUpdate := time.Now()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		n, rerr := resp.Body.Read(buffer)
+		if n > 0 {
+			if _, werr := file.Write(buffer[:n]); werr != nil {
+				return fmt.Errorf("写入更新包失败：%w", werr)
+			}
+			bytesRead += int64(n)
+			now := time.Now()
+			if callback != nil && (now.Sub(lastProgressUpdate) > 500*time.Millisecond || (totalBytes > 0 && bytesRead == totalBytes)) {
+				callback(bytesRead, totalBytes)
+				lastProgressUpdate = now
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return fmt.Errorf("读取更新包数据失败：%w", rerr)
+		}
+	}
+	if callback != nil {
+		callback(bytesRead, totalBytes)
+	}
+	if err := file.Chmod(0o600); err != nil {
+		helpers.AppLogger.Warnf("设置更新包文件权限失败：%v", err)
+	}
+	return nil
+}
+
+func fetchBoundedVerificationAssetWithClient(ctx context.Context, client *http.Client, assetURL, userAgent string, maxBytes int64) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ValidateOfficialReleaseURL(assetURL); err != nil {
+		return nil, fmt.Errorf("校验资源下载地址不安全：%w", err)
+	}
+	if client == nil {
+		var err error
+		client, err = github.GetManager().GetDownloadClient(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("获取 GitHub 下载客户端失败：%w", err)
+		}
+	}
+	if userAgent == "" {
+		userAgent = defaultUpdaterUserAgent
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("创建请求失败：%w", err)
+	}
+	req.Header.Set("User-Agent", userAgent)
+
+	fetchClient := *client
+	fetchClient.Timeout = verificationAssetFetchTimeout
+
+	resp, err := fetchClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP 状态码：%d", resp.StatusCode)
+	}
+	if resp.ContentLength > maxBytes {
+		return nil, fmt.Errorf("校验文件大小超出限制（%d > %d）", resp.ContentLength, maxBytes)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("校验文件大小超出限制（超过 %d 字节）", maxBytes)
+	}
+	return data, nil
+}
+
+// VerifyUpdatePackageWithDownloadClient 通过 github.Manager.GetDownloadClient 获取校验与签名文件并完成 Ed25519 验签与 SHA-256 校验。
+func VerifyUpdatePackageWithDownloadClient(ctx context.Context, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error {
+	return VerifyUpdatePackageWithClient(ctx, nil, checksumURL, checksumSigURL, packagePath, userAgent, requireChecksum)
+}
+
+// VerifyUpdatePackageWithClient 使用给定下载客户端（为 nil 时通过 github.Manager.GetDownloadClient 获取）校验更新包签名与 SHA-256。
+func VerifyUpdatePackageWithClient(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error {
+	if userAgent == "" {
+		userAgent = defaultUpdaterUserAgent
+	}
+	pubKeyHex := strings.TrimSpace(ReleaseSigningPublicKeyHex)
+	if pubKeyHex != "" {
+		if checksumURL == "" {
+			return fmt.Errorf("该版本未发布 %s，无法校验更新包", ChecksumsAssetName)
+		}
+		if checksumSigURL == "" {
+			return fmt.Errorf("该版本未发布 %s，无法校验发布签名", ChecksumsSignatureAssetName)
+		}
+		checksumsData, err := fetchBoundedVerificationAssetWithClient(ctx, client, checksumURL, userAgent, maxChecksumsFileBytes)
+		if err != nil {
+			return fmt.Errorf("下载校验文件失败：%w", err)
+		}
+		sigData, err := fetchBoundedVerificationAssetWithClient(ctx, client, checksumSigURL, userAgent, maxChecksumsSignatureBytes)
+		if err != nil {
+			return fmt.Errorf("下载签名文件失败：%w", err)
+		}
+		if err := VerifyChecksumSignature(checksumsData, sigData, pubKeyHex); err != nil {
+			return err
+		}
+		return VerifyPackageSHA256(checksumsData, packagePath)
+	}
+
+	helpers.AppLogger.Warnf("当前构建未嵌入发布签名公钥，跳过 %s 签名验证（仅校验 SHA-256）", ChecksumsSignatureAssetName)
+	if checksumURL == "" {
+		if requireChecksum {
+			return fmt.Errorf("该版本未发布 %s，无法校验更新包", ChecksumsAssetName)
+		}
+		helpers.AppLogger.Warnf("该版本未发布 %s，跳过更新包校验", ChecksumsAssetName)
+		return nil
+	}
+	checksumsData, err := fetchBoundedVerificationAssetWithClient(ctx, client, checksumURL, userAgent, maxChecksumsFileBytes)
+	if err != nil {
+		return fmt.Errorf("下载校验文件失败：%w", err)
+	}
+	return VerifyPackageSHA256(checksumsData, packagePath)
 }

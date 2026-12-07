@@ -177,6 +177,11 @@ func BuildConfigRuntimeSnapshot(settings Settings) configruntime.AppSettingsSnap
 		urlTimeout = MaxURLValidityCheckTimeoutSeconds
 	}
 
+	baiduPanQPS := settings.BaiduPanApiQPS
+	if baiduPanQPS <= 0 {
+		baiduPanQPS = DefaultBaiduPanApiQPS
+	}
+
 	return configruntime.AppSettingsSnapshot{
 		AccessSecurity: accessSecurity,
 		LogPolicy: configruntime.LogPolicySnapshot{
@@ -201,6 +206,7 @@ func BuildConfigRuntimeSnapshot(settings Settings) configruntime.AppSettingsSnap
 			OpenlistQPS:                    settings.OpenlistQPS,
 			OpenlistRetry:                  settings.OpenlistRetry,
 			OpenlistRetryDelaySeconds:      settings.OpenlistRetryDelay,
+			BaiduPanAPIQPS:                 baiduPanQPS,
 			FileListPageSize:               settings.GetFileListPageSize(),
 			UploadRapidWaitEnabled:         settings.UploadRapidWaitEnabled == 1,
 			UploadRapidWaitTimeoutSeconds:  settings.UploadRapidWaitTimeoutSeconds,
@@ -309,34 +315,37 @@ func UpdateLogSettingInDB(ctx context.Context, level string, maxSizeMB, maxBacku
 		MaxAgeDays: maxAgeDays,
 	})
 	var applied helpers.ConfigLog
-	err := withSettingsWriteLock(func() error {
-		id, err := resolveSettingsRowIDLocked()
-		if err != nil {
-			return err
-		}
-		result := db.Db.WithContext(ctx).Model(&Settings{}).Where("id = ?", id).Updates(map[string]any{
-			"log_level":        normalizedLevel,
-			"log_max_size_mb":  policy.MaxSizeMB,
-			"log_max_backups":  policy.MaxBackups,
-			"log_max_age_days": policy.MaxAgeDays,
+	_, err := runWithSettingsAdmission(ctx, func(admitCtx context.Context) ([]string, error) {
+		writeErr := withSettingsWriteLock(func() error {
+			id, err := resolveSettingsRowIDLocked()
+			if err != nil {
+				return err
+			}
+			result := db.Db.WithContext(admitCtx).Model(&Settings{}).Where("id = ?", id).Updates(map[string]any{
+				"log_level":        normalizedLevel,
+				"log_max_size_mb":  policy.MaxSizeMB,
+				"log_max_backups":  policy.MaxBackups,
+				"log_max_age_days": policy.MaxAgeDays,
+			})
+			if result.Error != nil {
+				return errors.Join(result.Error, admitCtx.Err())
+			}
+			if result.RowsAffected == 0 {
+				return errors.New("没有找到要更新的设置记录")
+			}
+			if SettingsGlobal == nil {
+				SettingsGlobal = &Settings{}
+			}
+			SettingsGlobal.ID = id
+			SettingsGlobal.LogLevel = normalizedLevel
+			SettingsGlobal.LogMaxSizeMB = policy.MaxSizeMB
+			SettingsGlobal.LogMaxBackups = policy.MaxBackups
+			SettingsGlobal.LogMaxAgeDays = policy.MaxAgeDays
+			applied = helpers.ApplyRuntimeLogSettings(normalizedLevel, policy.MaxSizeMB, policy.MaxBackups, policy.MaxAgeDays)
+			publishCurrentConfigRuntimeSnapshotLocked()
+			return nil
 		})
-		if result.Error != nil {
-			return errors.Join(result.Error, ctx.Err())
-		}
-		if result.RowsAffected == 0 {
-			return errors.New("没有找到要更新的设置记录")
-		}
-		if SettingsGlobal == nil {
-			SettingsGlobal = &Settings{}
-		}
-		SettingsGlobal.ID = id
-		SettingsGlobal.LogLevel = normalizedLevel
-		SettingsGlobal.LogMaxSizeMB = policy.MaxSizeMB
-		SettingsGlobal.LogMaxBackups = policy.MaxBackups
-		SettingsGlobal.LogMaxAgeDays = policy.MaxAgeDays
-		applied = helpers.ApplyRuntimeLogSettings(normalizedLevel, policy.MaxSizeMB, policy.MaxBackups, policy.MaxAgeDays)
-		publishCurrentConfigRuntimeSnapshotLocked()
-		return nil
+		return nil, writeErr
 	})
 	if err != nil {
 		return helpers.ConfigLog{}, err
@@ -350,64 +359,67 @@ func UpdateLogSettingPatchInDB(ctx context.Context, patch helpers.LogSettingPatc
 		ctx = context.Background()
 	}
 	var applied helpers.ConfigLog
-	err := withSettingsWriteLock(func() error {
-		current := helpers.LogConfigSnapshot()
-		if SettingsGlobal != nil && SettingsGlobal.ID != 0 {
-			if SettingsGlobal.LogMaxSizeMB > 0 {
-				current.MaxSizeMB = SettingsGlobal.LogMaxSizeMB
+	_, err := runWithSettingsAdmission(ctx, func(admitCtx context.Context) ([]string, error) {
+		writeErr := withSettingsWriteLock(func() error {
+			current := helpers.LogConfigSnapshot()
+			if SettingsGlobal != nil && SettingsGlobal.ID != 0 {
+				if SettingsGlobal.LogMaxSizeMB > 0 {
+					current.MaxSizeMB = SettingsGlobal.LogMaxSizeMB
+				}
+				if SettingsGlobal.LogMaxBackups > 0 {
+					current.MaxBackups = SettingsGlobal.LogMaxBackups
+				}
+				if SettingsGlobal.LogMaxAgeDays > 0 {
+					current.MaxAgeDays = SettingsGlobal.LogMaxAgeDays
+				}
 			}
-			if SettingsGlobal.LogMaxBackups > 0 {
-				current.MaxBackups = SettingsGlobal.LogMaxBackups
+			maxSizeMB := current.MaxSizeMB
+			maxBackups := current.MaxBackups
+			maxAgeDays := current.MaxAgeDays
+			if patch.MaxSizeMB != nil {
+				maxSizeMB = *patch.MaxSizeMB
 			}
-			if SettingsGlobal.LogMaxAgeDays > 0 {
-				current.MaxAgeDays = SettingsGlobal.LogMaxAgeDays
+			if patch.MaxBackups != nil {
+				maxBackups = *patch.MaxBackups
 			}
-		}
-		maxSizeMB := current.MaxSizeMB
-		maxBackups := current.MaxBackups
-		maxAgeDays := current.MaxAgeDays
-		if patch.MaxSizeMB != nil {
-			maxSizeMB = *patch.MaxSizeMB
-		}
-		if patch.MaxBackups != nil {
-			maxBackups = *patch.MaxBackups
-		}
-		if patch.MaxAgeDays != nil {
-			maxAgeDays = *patch.MaxAgeDays
-		}
-		normalizedLevel := helpers.NormalizeLogLevel(patch.Level.String())
-		policy := logging.Normalize(logging.Settings{
-			MaxSizeMB:  maxSizeMB,
-			MaxBackups: maxBackups,
-			MaxAgeDays: maxAgeDays,
+			if patch.MaxAgeDays != nil {
+				maxAgeDays = *patch.MaxAgeDays
+			}
+			normalizedLevel := helpers.NormalizeLogLevel(patch.Level.String())
+			policy := logging.Normalize(logging.Settings{
+				MaxSizeMB:  maxSizeMB,
+				MaxBackups: maxBackups,
+				MaxAgeDays: maxAgeDays,
+			})
+			id, err := resolveSettingsRowIDLocked()
+			if err != nil {
+				return err
+			}
+			result := db.Db.WithContext(admitCtx).Model(&Settings{}).Where("id = ?", id).Updates(map[string]any{
+				"log_level":        normalizedLevel,
+				"log_max_size_mb":  policy.MaxSizeMB,
+				"log_max_backups":  policy.MaxBackups,
+				"log_max_age_days": policy.MaxAgeDays,
+			})
+			if result.Error != nil {
+				return errors.Join(result.Error, admitCtx.Err())
+			}
+			if result.RowsAffected == 0 {
+				return errors.New("没有找到要更新的设置记录")
+			}
+			if SettingsGlobal == nil {
+				SettingsGlobal = &Settings{}
+			}
+			SettingsGlobal.ID = id
+			SettingsGlobal.LogLevel = normalizedLevel
+			SettingsGlobal.LogMaxSizeMB = policy.MaxSizeMB
+			SettingsGlobal.LogMaxBackups = policy.MaxBackups
+			SettingsGlobal.LogMaxAgeDays = policy.MaxAgeDays
+			applied = helpers.ApplyRuntimeLogSettings(normalizedLevel, policy.MaxSizeMB, policy.MaxBackups, policy.MaxAgeDays)
+			publishCurrentConfigRuntimeSnapshotLocked()
+			return nil
 		})
-		id, err := resolveSettingsRowIDLocked()
-		if err != nil {
-			return err
-		}
-		result := db.Db.WithContext(ctx).Model(&Settings{}).Where("id = ?", id).Updates(map[string]any{
-			"log_level":        normalizedLevel,
-			"log_max_size_mb":  policy.MaxSizeMB,
-			"log_max_backups":  policy.MaxBackups,
-			"log_max_age_days": policy.MaxAgeDays,
-		})
-		if result.Error != nil {
-			return errors.Join(result.Error, ctx.Err())
-		}
-		if result.RowsAffected == 0 {
-			return errors.New("没有找到要更新的设置记录")
-		}
-		if SettingsGlobal == nil {
-			SettingsGlobal = &Settings{}
-		}
-		SettingsGlobal.ID = id
-		SettingsGlobal.LogLevel = normalizedLevel
-		SettingsGlobal.LogMaxSizeMB = policy.MaxSizeMB
-		SettingsGlobal.LogMaxBackups = policy.MaxBackups
-		SettingsGlobal.LogMaxAgeDays = policy.MaxAgeDays
-		applied = helpers.ApplyRuntimeLogSettings(normalizedLevel, policy.MaxSizeMB, policy.MaxBackups, policy.MaxAgeDays)
-		publishCurrentConfigRuntimeSnapshotLocked()
-		return nil
+		return nil, writeErr
 	})
 	if err != nil {
 		return helpers.ConfigLog{}, err
@@ -423,31 +435,35 @@ func UpdateCacheSizeBytes(ctx context.Context, sizeBytes int) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return withSettingsWriteLock(func() error {
-		id, err := resolveSettingsRowIDLocked()
-		if err != nil {
-			return err
-		}
-		result := db.Db.WithContext(ctx).Model(&Settings{}).Where("id = ?", id).Update("cache_size_bytes", sizeBytes)
-		if result.Error != nil {
-			return errors.Join(result.Error, ctx.Err())
-		}
-		if result.RowsAffected == 0 {
-			return errors.New("没有找到要更新的设置记录")
-		}
-		if SettingsGlobal == nil {
-			SettingsGlobal = &Settings{}
-		}
-		SettingsGlobal.ID = id
-		SettingsGlobal.CacheSizeBytes = sizeBytes
-		publishCurrentConfigRuntimeSnapshotLocked()
-		if db.Cache != nil && db.Cache.Available() {
-			if resizeErr := db.Cache.Resize(sizeBytes); resizeErr != nil && helpers.AppLogger != nil && helpers.AppLogger.Logger != nil {
-				helpers.AppLogger.Warnf("调整内存缓存容量失败（配置已保存，重启后生效）：%v", resizeErr)
+	_, err := runWithSettingsAdmission(ctx, func(admitCtx context.Context) ([]string, error) {
+		writeErr := withSettingsWriteLock(func() error {
+			id, err := resolveSettingsRowIDLocked()
+			if err != nil {
+				return err
 			}
-		}
-		return nil
+			result := db.Db.WithContext(admitCtx).Model(&Settings{}).Where("id = ?", id).Update("cache_size_bytes", sizeBytes)
+			if result.Error != nil {
+				return errors.Join(result.Error, admitCtx.Err())
+			}
+			if result.RowsAffected == 0 {
+				return errors.New("没有找到要更新的设置记录")
+			}
+			if SettingsGlobal == nil {
+				SettingsGlobal = &Settings{}
+			}
+			SettingsGlobal.ID = id
+			SettingsGlobal.CacheSizeBytes = sizeBytes
+			publishCurrentConfigRuntimeSnapshotLocked()
+			if db.Cache != nil && db.Cache.Available() {
+				if resizeErr := db.Cache.Resize(sizeBytes); resizeErr != nil && helpers.AppLogger != nil && helpers.AppLogger.Logger != nil {
+					helpers.AppLogger.Warnf("调整内存缓存容量失败（配置已保存，重启后生效）：%v", resizeErr)
+				}
+			}
+			return nil
+		})
+		return nil, writeErr
 	})
+	return err
 }
 
 func currentStrmDefaultsForSyncPath() configruntime.StrmDefaultsSnapshot {
@@ -461,4 +477,468 @@ func currentStrmDefaultsForSyncPath() configruntime.StrmDefaultsSnapshot {
 		return buildStrmDefaultsSnapshot(SettingsGlobal.SettingStrm)
 	}
 	return snap.StrmDefaults
+}
+
+// PlaybackSettingsUpdate 表示播放与加速设置的可选补丁。
+type PlaybackSettingsUpdate struct {
+	LocalProxy                     *int
+	MultiPlaybackEnabled           *int
+	StrmPreloadEnabled             *int
+	URLValidityCheckEnabled        *int
+	URLValidityCheckTimeoutSeconds *int
+}
+
+// PlaybackSettingsState 表示当前生效的播放与加速设置视图。
+type PlaybackSettingsState struct {
+	LocalProxy                     int `json:"local_proxy"`
+	MultiPlaybackEnabled           int `json:"multi_playback_enabled"`
+	StrmPreloadEnabled             int `json:"strm_preload_enabled"`
+	URLValidityCheckEnabled        int `json:"url_validity_check_enabled"`
+	URLValidityCheckTimeoutSeconds int `json:"url_validity_check_timeout_seconds"`
+}
+
+// GetPlaybackSettingsState 读取当前一致的全局播放与加速设置。
+func GetPlaybackSettingsState() PlaybackSettingsState {
+	if snap := configruntime.Current(); snap.Generation > 0 {
+		return PlaybackSettingsState{
+			LocalProxy:                     snap.StrmDefaults.LocalProxy,
+			MultiPlaybackEnabled:           boolToInt(snap.Playback.MultiPlaybackEnabled),
+			StrmPreloadEnabled:             boolToInt(snap.Playback.StrmPreloadEnabled),
+			URLValidityCheckEnabled:        boolToInt(snap.Playback.URLValidityCheckEnabled),
+			URLValidityCheckTimeoutSeconds: snap.Playback.URLValidityCheckTimeoutSeconds,
+		}
+	}
+	settingsWriteMu.RLock()
+	defer settingsWriteMu.RUnlock()
+	threads := GetThreadSettingsSnapshot()
+	timeout := threads.URLValidityCheckTimeoutSeconds
+	if timeout < 1 {
+		timeout = DefaultURLValidityCheckTimeoutSeconds
+	} else if timeout > MaxURLValidityCheckTimeoutSeconds {
+		timeout = MaxURLValidityCheckTimeoutSeconds
+	}
+	state := PlaybackSettingsState{
+		URLValidityCheckEnabled:        threads.URLValidityCheckEnabled,
+		URLValidityCheckTimeoutSeconds: timeout,
+	}
+	if SettingsGlobal != nil {
+		state.LocalProxy = SettingsGlobal.LocalProxy
+		state.MultiPlaybackEnabled = SettingsGlobal.MultiPlaybackEnabled
+		state.StrmPreloadEnabled = SettingsGlobal.StrmPreloadEnabled
+	}
+	return state
+}
+
+// SaveStrmDefaults 保存 STRM 生成默认规则；当 localProxy 为 nil 时保留现有本地代理开关。
+func SaveStrmDefaults(ctx context.Context, req SettingStrm, localProxy *int) (SettingStrm, error) {
+	if req.VideoExtArr == nil {
+		req.VideoExtArr = []string{}
+	}
+	if req.MetaExtArr == nil {
+		req.MetaExtArr = []string{}
+	}
+	if req.ExcludeNameArr == nil {
+		req.ExcludeNameArr = []string{}
+	}
+	if req.ExcludeNameRegexArr == nil {
+		req.ExcludeNameRegexArr = []string{}
+	}
+	strm := req.EncodeArr()
+	if strm == nil {
+		return SettingStrm{}, errors.New("编码 STRM 设置失败")
+	}
+	strm = strm.DecodeArr(true)
+	if strm == nil {
+		return SettingStrm{}, errors.New("解码 STRM 设置失败")
+	}
+
+	var saved SettingStrm
+	var snapshot *PlaybackSettingsSnapshot
+	_, err := runWithSettingsAdmission(ctx, func(admitCtx context.Context) ([]string, error) {
+		writeErr := withSettingsWriteLock(func() error {
+			id, err := resolveSettingsRowIDLocked()
+			if err != nil {
+				return err
+			}
+			nextStrm := *strm
+			if localProxy != nil {
+				nextStrm.LocalProxy = *localProxy
+			} else if SettingsGlobal != nil {
+				nextStrm.LocalProxy = SettingsGlobal.LocalProxy
+			}
+			updateData := nextStrm.ToMap(true, true)
+			if localProxy == nil {
+				delete(updateData, "local_proxy_enabled")
+			}
+			result := db.Db.WithContext(admitCtx).Model(&Settings{}).Where("id = ?", id).Updates(updateData)
+			if result.Error != nil {
+				return errors.Join(result.Error, admitCtx.Err())
+			}
+			if result.RowsAffected == 0 {
+				return errors.New("没有找到要更新的设置记录")
+			}
+			if SettingsGlobal == nil {
+				SettingsGlobal = &Settings{}
+			}
+			SettingsGlobal.ID = id
+			SettingsGlobal.SettingStrm = nextStrm
+			snapshot = publishPlaybackSettingsLocked(SettingsGlobal)
+			publishCurrentConfigRuntimeSnapshotLocked()
+			saved = nextStrm
+			saved.VideoExtArr = slices.Clone(saved.VideoExtArr)
+			saved.MetaExtArr = slices.Clone(saved.MetaExtArr)
+			saved.ExcludeNameArr = slices.Clone(saved.ExcludeNameArr)
+			saved.ExcludeNameRegexArr = slices.Clone(saved.ExcludeNameRegexArr)
+			return nil
+		})
+		return nil, writeErr
+	})
+	if err != nil {
+		return SettingStrm{}, err
+	}
+	notifyPlaybackSettingsChanged(snapshot)
+	return saved, nil
+}
+
+// SavePlaybackSettings 持久化并即时热发布全局播放与加速设置（含 115 播放链接检查）。
+func SavePlaybackSettings(ctx context.Context, update PlaybackSettingsUpdate) (PlaybackSettingsState, error) {
+	var saved PlaybackSettingsState
+	var snapshot *PlaybackSettingsSnapshot
+	var previousPreload, nextPreload int
+
+	_, err := runWithSettingsAdmission(ctx, func(admitCtx context.Context) ([]string, error) {
+		writeErr := withSettingsWriteLock(func() error {
+			id, err := resolveSettingsRowIDLocked()
+			if err != nil {
+				return err
+			}
+			if SettingsGlobal == nil {
+				SettingsGlobal = &Settings{}
+			}
+			nextLocalProxy := SettingsGlobal.LocalProxy
+			nextMultiPlayback := SettingsGlobal.MultiPlaybackEnabled
+			previousPreload = SettingsGlobal.StrmPreloadEnabled
+			nextPreload = previousPreload
+			nextURLCheckEnabled := SettingsGlobal.URLValidityCheckEnabled
+			nextURLCheckTimeout := SettingsGlobal.URLValidityCheckTimeoutSeconds
+			if snap := committedSettings.Load(); snap != nil {
+				nextURLCheckEnabled = snap.Threads.URLValidityCheckEnabled
+				nextURLCheckTimeout = snap.Threads.URLValidityCheckTimeoutSeconds
+			}
+			if nextURLCheckTimeout < 1 {
+				nextURLCheckTimeout = DefaultURLValidityCheckTimeoutSeconds
+			} else if nextURLCheckTimeout > MaxURLValidityCheckTimeoutSeconds {
+				nextURLCheckTimeout = MaxURLValidityCheckTimeoutSeconds
+			}
+
+			fields := make(map[string]any, 5)
+			if update.LocalProxy != nil {
+				nextLocalProxy = *update.LocalProxy
+				fields["local_proxy_enabled"] = nextLocalProxy
+			}
+			if update.MultiPlaybackEnabled != nil {
+				nextMultiPlayback = *update.MultiPlaybackEnabled
+				fields["multi_playback_enabled"] = nextMultiPlayback
+			}
+			if update.StrmPreloadEnabled != nil {
+				nextPreload = *update.StrmPreloadEnabled
+				fields["strm_preload_enabled"] = nextPreload
+			}
+			if update.URLValidityCheckEnabled != nil {
+				nextURLCheckEnabled = *update.URLValidityCheckEnabled
+				fields["url_validity_check_enabled"] = nextURLCheckEnabled
+			}
+			if update.URLValidityCheckTimeoutSeconds != nil {
+				nextURLCheckTimeout = *update.URLValidityCheckTimeoutSeconds
+				fields["url_validity_check_timeout_seconds"] = nextURLCheckTimeout
+			}
+
+			if len(fields) > 0 {
+				result := db.Db.WithContext(admitCtx).Model(&Settings{}).Where("id = ?", id).Updates(fields)
+				if result.Error != nil {
+					return errors.Join(result.Error, admitCtx.Err())
+				}
+				if result.RowsAffected == 0 {
+					return errors.New("没有找到要更新的设置记录")
+				}
+			}
+
+			SettingsGlobal.ID = id
+			SettingsGlobal.LocalProxy = nextLocalProxy
+			SettingsGlobal.MultiPlaybackEnabled = nextMultiPlayback
+			SettingsGlobal.StrmPreloadEnabled = nextPreload
+			SettingsGlobal.URLValidityCheckEnabled = nextURLCheckEnabled
+			SettingsGlobal.URLValidityCheckTimeoutSeconds = nextURLCheckTimeout
+
+			nextCommitted := currentSettingsSnapshot()
+			nextCommitted.SettingsID = id
+			nextCommitted.Threads.URLValidityCheckEnabled = nextURLCheckEnabled
+			nextCommitted.Threads.URLValidityCheckTimeoutSeconds = nextURLCheckTimeout
+			committedSettings.Store(&nextCommitted)
+
+			snapshot = publishPlaybackSettingsLocked(SettingsGlobal)
+			publishCurrentConfigRuntimeSnapshotLocked()
+
+			saved = PlaybackSettingsState{
+				LocalProxy:                     nextLocalProxy,
+				MultiPlaybackEnabled:           nextMultiPlayback,
+				StrmPreloadEnabled:             nextPreload,
+				URLValidityCheckEnabled:        nextURLCheckEnabled,
+				URLValidityCheckTimeoutSeconds: nextURLCheckTimeout,
+			}
+			return nil
+		})
+		return nil, writeErr
+	})
+	if err != nil {
+		return PlaybackSettingsState{}, err
+	}
+	notifyPlaybackSettingsChanged(snapshot)
+	if previousPreload != nextPreload && helpers.AppLogger != nil {
+		if nextPreload == 1 {
+			helpers.AppLogger.Infof("STRM 预加载已开启")
+		} else {
+			helpers.AppLogger.Infof("STRM 预加载已关闭")
+		}
+	}
+	return saved, nil
+}
+
+// AccessSecuritySettingsUpdate 表示访问与代理安全设置的可选补丁。
+type AccessSecuritySettingsUpdate struct {
+	TrustedOrigins *[]string
+	TrustedProxies *[]string
+}
+
+// AccessSecuritySettingsState 表示当前生效的受信任来源与代理网段配置。
+type AccessSecuritySettingsState struct {
+	TrustedOrigins []string `json:"trusted_origins"`
+	TrustedProxies []string `json:"trusted_proxies"`
+}
+
+// GetAccessSecuritySettingsState 读取当前生效的访问与代理安全配置。
+func GetAccessSecuritySettingsState() AccessSecuritySettingsState {
+	sec := configruntime.CurrentAccessSecurity()
+	origins := slices.Clone(sec.TrustedOrigins)
+	if origins == nil {
+		origins = []string{}
+	}
+	proxies := slices.Clone(sec.TrustedProxyCIDRs)
+	if proxies == nil {
+		proxies = []string{}
+	}
+	return AccessSecuritySettingsState{
+		TrustedOrigins: origins,
+		TrustedProxies: proxies,
+	}
+}
+
+// SaveAccessSecuritySettings 校验、持久化并热发布受信任来源与受信任反向代理配置。
+// 显式传入空切片 []string{} 表示不信任任何代理，绝不回落为默认网段。
+func SaveAccessSecuritySettings(ctx context.Context, update AccessSecuritySettingsUpdate) (AccessSecuritySettingsState, error) {
+	var encodedOrigins *string
+	if update.TrustedOrigins != nil {
+		items := *update.TrustedOrigins
+		if items == nil {
+			items = []string{}
+		}
+		raw, err := json.Marshal(items)
+		if err != nil {
+			return AccessSecuritySettingsState{}, err
+		}
+		s := string(raw)
+		encodedOrigins = &s
+	}
+
+	var encodedProxies *string
+	if update.TrustedProxies != nil {
+		items := *update.TrustedProxies
+		if items == nil {
+			items = []string{}
+		}
+		if _, err := configruntime.ParseTrustedProxyCIDRs(items); err != nil {
+			return AccessSecuritySettingsState{}, err
+		}
+		raw, err := json.Marshal(items)
+		if err != nil {
+			return AccessSecuritySettingsState{}, err
+		}
+		s := string(raw)
+		encodedProxies = &s
+	}
+
+	_, err := runWithSettingsAdmission(ctx, func(admitCtx context.Context) ([]string, error) {
+		writeErr := withSettingsWriteLock(func() error {
+			fields := make(map[string]any, 2)
+			if encodedOrigins != nil {
+				fields["trusted_origins_json"] = *encodedOrigins
+			}
+			if encodedProxies != nil {
+				fields["trusted_proxies_json"] = *encodedProxies
+			}
+			if len(fields) == 0 {
+				return nil
+			}
+			id, err := resolveSettingsRowIDLocked()
+			if err != nil {
+				return err
+			}
+			result := db.Db.WithContext(admitCtx).Model(&Settings{}).Where("id = ?", id).Updates(fields)
+			if result.Error != nil {
+				return errors.Join(result.Error, admitCtx.Err())
+			}
+			if result.RowsAffected == 0 {
+				return errors.New("没有找到要更新的设置记录")
+			}
+			if SettingsGlobal == nil {
+				SettingsGlobal = &Settings{}
+			}
+			SettingsGlobal.ID = id
+			if encodedOrigins != nil {
+				SettingsGlobal.TrustedOriginsJSON = *encodedOrigins
+			}
+			if encodedProxies != nil {
+				SettingsGlobal.TrustedProxiesJSON = *encodedProxies
+			}
+			publishCurrentConfigRuntimeSnapshotLocked()
+			return nil
+		})
+		return nil, writeErr
+	})
+	if err != nil {
+		return AccessSecuritySettingsState{}, err
+	}
+	return GetAccessSecuritySettingsState(), nil
+}
+
+// AdvancedSettingsUpdate 表示高级系统参数的可选补丁。
+type AdvancedSettingsUpdate struct {
+	CacheSizeBytes *int
+	AuthServer     *string
+	NewAuthServer  *string
+	BaiduPanAppID  *string
+	LogLevel       *string
+}
+
+// AdvancedSettingsState 表示当前生效的高级系统参数视图。
+type AdvancedSettingsState struct {
+	CacheSizeBytes int    `json:"cache_size_bytes"`
+	AuthServer     string `json:"auth_server"`
+	NewAuthServer  string `json:"new_auth_server"`
+	BaiduPanAppID  string `json:"baidupan_app_id"`
+	LogLevel       string `json:"log_level"`
+}
+
+// GetAdvancedSettingsState 读取当前生效的高级系统参数。
+func GetAdvancedSettingsState() AdvancedSettingsState {
+	snap := configruntime.Current()
+	return AdvancedSettingsState{
+		CacheSizeBytes: snap.Advanced.CacheSizeBytes,
+		AuthServer:     snap.Advanced.AuthServer,
+		NewAuthServer:  snap.Advanced.NewAuthServer,
+		BaiduPanAppID:  snap.Advanced.BaiduPanAppID,
+		LogLevel:       snap.LogPolicy.Level,
+	}
+}
+
+// SaveAdvancedSettings 校验、持久化并热应用高级系统参数（含缓存容量热调容与日志等级）。
+func SaveAdvancedSettings(ctx context.Context, update AdvancedSettingsUpdate) (AdvancedSettingsState, []string, error) {
+	if update.CacheSizeBytes != nil {
+		if err := db.ValidateCacheSizeBytes(*update.CacheSizeBytes); err != nil {
+			return AdvancedSettingsState{}, nil, err
+		}
+	}
+	if update.LogLevel != nil {
+		if _, ok := helpers.ParseLogLevel(*update.LogLevel); !ok {
+			return AdvancedSettingsState{}, nil, errors.New("日志等级必须是 debug、info、warn 或 error")
+		}
+	}
+
+	warnings, err := runWithSettingsAdmission(ctx, func(admitCtx context.Context) ([]string, error) {
+		var localWarnings []string
+		writeErr := withSettingsWriteLock(func() error {
+			fields := make(map[string]any, 5)
+			if update.CacheSizeBytes != nil {
+				fields["cache_size_bytes"] = *update.CacheSizeBytes
+			}
+			var nextAuthServer, nextNewAuthServer, nextBaiduPanAppID, nextLogLevel string
+			if update.AuthServer != nil {
+				nextAuthServer = strings.TrimSpace(*update.AuthServer)
+				if nextAuthServer == "" {
+					nextAuthServer = helpers.DefaultAuthServer
+				}
+				fields["auth_server"] = nextAuthServer
+			}
+			if update.NewAuthServer != nil {
+				nextNewAuthServer = strings.TrimSpace(*update.NewAuthServer)
+				if nextNewAuthServer == "" {
+					nextNewAuthServer = helpers.DefaultNewAuthServer
+				}
+				fields["new_auth_server"] = nextNewAuthServer
+			}
+			if update.BaiduPanAppID != nil {
+				nextBaiduPanAppID = strings.TrimSpace(*update.BaiduPanAppID)
+				if nextBaiduPanAppID == "" {
+					nextBaiduPanAppID = helpers.DefaultBaiduPanAppID
+				}
+				fields["baidupan_app_id"] = nextBaiduPanAppID
+			}
+			if update.LogLevel != nil {
+				nextLogLevel = helpers.NormalizeLogLevel(*update.LogLevel)
+				fields["log_level"] = nextLogLevel
+			}
+			if len(fields) == 0 {
+				return nil
+			}
+			id, err := resolveSettingsRowIDLocked()
+			if err != nil {
+				return err
+			}
+			result := db.Db.WithContext(admitCtx).Model(&Settings{}).Where("id = ?", id).Updates(fields)
+			if result.Error != nil {
+				return errors.Join(result.Error, admitCtx.Err())
+			}
+			if result.RowsAffected == 0 {
+				return errors.New("没有找到要更新的设置记录")
+			}
+			if SettingsGlobal == nil {
+				SettingsGlobal = &Settings{}
+			}
+			SettingsGlobal.ID = id
+			if update.CacheSizeBytes != nil {
+				SettingsGlobal.CacheSizeBytes = *update.CacheSizeBytes
+			}
+			if update.AuthServer != nil {
+				SettingsGlobal.AuthServer = nextAuthServer
+			}
+			if update.NewAuthServer != nil {
+				SettingsGlobal.NewAuthServer = nextNewAuthServer
+			}
+			if update.BaiduPanAppID != nil {
+				SettingsGlobal.BaiduPanAppID = nextBaiduPanAppID
+			}
+			if update.LogLevel != nil {
+				SettingsGlobal.LogLevel = nextLogLevel
+			}
+			publishCurrentConfigRuntimeSnapshotLocked()
+
+			if update.CacheSizeBytes != nil && db.Cache != nil && db.Cache.Available() {
+				if resizeErr := db.Cache.Resize(*update.CacheSizeBytes); resizeErr != nil {
+					if helpers.AppLogger != nil && helpers.AppLogger.Logger != nil {
+						helpers.AppLogger.Warnf("调整内存缓存容量失败（配置已保存，重启后生效）：%v", resizeErr)
+					}
+					localWarnings = append(localWarnings, "设置已保存，内存缓存热调整失败，重启后生效")
+				}
+			}
+			if update.LogLevel != nil {
+				helpers.ApplyRuntimeLogSettings(SettingsGlobal.LogLevel, SettingsGlobal.LogMaxSizeMB, SettingsGlobal.LogMaxBackups, SettingsGlobal.LogMaxAgeDays)
+			}
+			return nil
+		})
+		return localWarnings, writeErr
+	})
+	if err != nil {
+		return AdvancedSettingsState{}, nil, err
+	}
+	return GetAdvancedSettingsState(), warnings, nil
 }

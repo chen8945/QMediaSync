@@ -135,13 +135,13 @@ func (upstream *Session) findVideoPreviewInfos(ctx context.Context, source *json
 	}
 
 	// 未启用配置
-	if config.C == nil || config.C.VideoPreview == nil {
+	if !upstream.videoPreviewEnabled() || config.C == nil || config.C.VideoPreview == nil {
 		resChan <- nil
 		return
 	}
 	cfg := config.C.VideoPreview
 	srcContainer, _ := source.Attr("Container").String()
-	if !cfg.Enable || !cfg.ContainerValid(srcContainer) {
+	if !cfg.ContainerValid(srcContainer) {
 		resChan <- nil
 		return
 	}

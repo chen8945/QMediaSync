@@ -44,12 +44,11 @@ log:
 		C.Emby.ProxyErrorStrategy != PeStrategyOrigin || C.Emby.DownloadStrategy != DlStrategyDirect {
 		t.Fatal("Emby configuration values or defaults changed")
 	}
-	if C.Openlist == nil || C.Openlist.LocalTreeGen == nil || C.Path == nil || C.Ssl == nil || C.Ssl.Enable {
+	if C.Openlist == nil || C.Path == nil || C.Ssl == nil || C.Ssl.Enable {
 		t.Fatal("missing configuration sections were not initialized")
 	}
 	if !C.Cache.Enable || C.Cache.ExpiredDuration() != 2*time.Hour ||
-		!C.VideoPreview.ContainerValid("mkv") || !C.VideoPreview.IsTemplateIgnore("1080") ||
-		C.Emby.Strm.MapPath("/original/movie.mkv") != "/mapped/movie.mkv" {
+		!C.VideoPreview.ContainerValid("mkv") || !C.VideoPreview.IsTemplateIgnore("1080") {
 		t.Fatal("configuration initialization changed")
 	}
 }

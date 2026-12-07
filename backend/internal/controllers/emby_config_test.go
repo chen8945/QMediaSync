@@ -909,3 +909,204 @@ func TestMediaLibraryConfigCancellationFollowsCommitBoundary(t *testing.T) {
 		})
 	}
 }
+
+func TestEmbyConfigProxyOptionsAndCustomAssetsRoundTripPreserveAndClear(t *testing.T) {
+	var appliedConfigs []*models.MediaServerConfig
+	r := setupEmbyConfigControllerTestWithApply(t, func(_ context.Context, cfg *models.MediaServerConfig) error {
+		cloned := *cfg
+		appliedConfigs = append(appliedConfigs, &cloned)
+		return nil
+	})
+	r.GET("/emby/config", GetEmbyConfig)
+
+	// 1) 保存带 proxy_options 与 custom_assets 的 Emby 配置。
+	saveBody := `{
+		"enabled": true,
+		"emby_url": "http://emby.local:8096",
+		"emby_api_key": "emby-key",
+		"proxy_options": {
+			"insecure_skip_verify": true,
+			"images_original": true,
+			"images_quality": 85,
+			"download_strategy": "origin",
+			"proxy_error_strategy": "reject",
+			"resort_random_items": false,
+			"cache_enable": true,
+			"cache_expired": "12h",
+			"local_media_root": "/media"
+		},
+		"custom_assets": [
+			{"name": "theme", "kind": "inline", "asset_type": "css", "content": "body{background:#000}", "enabled": true},
+			{"name": "plugin", "kind": "url", "asset_type": "js", "content": "https://cdn.example.com/plugin.js", "enabled": false}
+		]
+	}`
+	resp := requestMediaLibraryConfig(t, r, models.MediaServerEmby, saveBody)
+	if resp.Status != http.StatusOK {
+		t.Fatalf("save with proxy_options/custom_assets failed: %+v", resp)
+	}
+	if len(appliedConfigs) != 1 {
+		t.Fatalf("expected apply called once, got %d", len(appliedConfigs))
+	}
+	appliedOpts, err := appliedConfigs[0].GetProxyOptions()
+	if err != nil || !appliedOpts.InsecureSkipVerify || !appliedOpts.ImagesOriginal || appliedOpts.ImagesQuality != 85 || appliedOpts.CacheExpired != "12h" || appliedOpts.ResortRandomItems {
+		t.Fatalf("applied proxy_options mismatch: %+v err=%v", appliedOpts, err)
+	}
+	appliedAssets, err := appliedConfigs[0].GetCustomAssets()
+	if err != nil || len(appliedAssets) != 2 || appliedAssets[0].Name != "theme" || appliedAssets[1].Content != "https://cdn.example.com/plugin.js" {
+		t.Fatalf("applied custom_assets mismatch: %+v err=%v", appliedAssets, err)
+	}
+
+	// 2) GET /emby/config 应完整返回 proxy_options 和 custom_assets。
+	getW := httptest.NewRecorder()
+	r.ServeHTTP(getW, httptest.NewRequest(http.MethodGet, "/emby/config", nil))
+	var getResp httpapi.APIResponse[struct {
+		Exists bool                  `json:"exists"`
+		Config embyConfigResponseDTO `json:"config"`
+	}]
+	if err := json.Unmarshal(getW.Body.Bytes(), &getResp); err != nil {
+		t.Fatal(err)
+	}
+	if !getResp.Data.Exists || !getResp.Data.Config.ProxyOptions.InsecureSkipVerify || getResp.Data.Config.ProxyOptions.ImagesQuality != 85 || len(getResp.Data.Config.CustomAssets) != 2 {
+		t.Fatalf("GET /emby/config mismatch: %s", getW.Body.String())
+	}
+
+	// 3) 旧调用方省略 proxy_options 和 custom_assets 时，绝不清空已保存值。
+	resp = requestMediaLibraryConfig(t, r, models.MediaServerEmby, `{"enabled":true,"emby_url":"http://emby.local:8096","emby_api_key":"emby-key"}`)
+	if resp.Status != http.StatusOK {
+		t.Fatalf("legacy omit save failed: %+v", resp)
+	}
+	stored, err := models.ReadMediaLibraryConfigSnapshot(models.MediaServerEmby)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts, err := stored.GetProxyOptions(); err != nil || !opts.InsecureSkipVerify || opts.ImagesQuality != 85 {
+		t.Fatalf("omitted proxy_options wiped saved options: %+v err=%v", opts, err)
+	}
+	if assets, err := stored.GetCustomAssets(); err != nil || len(assets) != 2 {
+		t.Fatalf("omitted custom_assets wiped saved assets: %+v err=%v", assets, err)
+	}
+
+	// 4) 显式传入 custom_assets: [] 应清空自定义资源列表，同时保留 proxy_options。
+	resp = requestMediaLibraryConfig(t, r, models.MediaServerEmby, `{"enabled":true,"emby_url":"http://emby.local:8096","emby_api_key":"emby-key","custom_assets":[]}`)
+	if resp.Status != http.StatusOK {
+		t.Fatalf("explicit clear custom_assets failed: %+v", resp)
+	}
+	stored, err = models.ReadMediaLibraryConfigSnapshot(models.MediaServerEmby)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assets, err := stored.GetCustomAssets(); err != nil || len(assets) != 0 {
+		t.Fatalf("explicit empty custom_assets did not clear: %+v err=%v", assets, err)
+	}
+	if opts, err := stored.GetProxyOptions(); err != nil || !opts.InsecureSkipVerify {
+		t.Fatalf("clearing custom_assets modified proxy_options: %+v err=%v", opts, err)
+	}
+
+	// 5) 非法 custom_assets URL 应返回 400 且保留现有数据。
+	badResp := requestMediaLibraryConfig(t, r, models.MediaServerEmby, `{"enabled":true,"emby_url":"http://emby.local:8096","emby_api_key":"emby-key","custom_assets":[{"name":"xss","kind":"url","asset_type":"js","content":"javascript:alert(1)","enabled":true}]}`)
+	if badResp.Status != http.StatusBadRequest {
+		t.Fatalf("invalid custom_assets should return 400: %+v", badResp)
+	}
+}
+
+func TestEmbyConfigPartialProxyOptionsPatchPreservesSavedNonDefaultFields(t *testing.T) {
+	var lastApplied *models.MediaServerConfig
+	r := setupEmbyConfigControllerTestWithApply(t, func(_ context.Context, cfg *models.MediaServerConfig) error {
+		cloned := *cfg
+		lastApplied = &cloned
+		return nil
+	})
+	r.GET("/emby/config", GetEmbyConfig)
+
+	// 1) 保存一组非默认 proxy_options（cache_enable 初始为 false）。
+	initialBody := `{
+		"enabled": true,
+		"emby_url": "http://emby.local:8096",
+		"emby_api_key": "emby-key",
+		"proxy_options": {
+			"insecure_skip_verify": true,
+			"images_original": true,
+			"images_quality": 85,
+			"download_strategy": "origin",
+			"proxy_error_strategy": "reject",
+			"resort_random_items": false,
+			"cache_enable": false,
+			"cache_expired": "12h",
+			"local_media_root": "/media"
+		}
+	}`
+	resp := requestMediaLibraryConfig(t, r, models.MediaServerEmby, initialBody)
+	if resp.Status != http.StatusOK {
+		t.Fatalf("initial save failed: %+v", resp)
+	}
+
+	// 2) 发送仅包含 {"cache_enable": true} 的部分 proxy_options 更新。
+	patchBody := `{
+		"enabled": true,
+		"emby_url": "http://emby.local:8096",
+		"emby_api_key": "emby-key",
+		"proxy_options": {
+			"cache_enable": true
+		}
+	}`
+	resp = requestMediaLibraryConfig(t, r, models.MediaServerEmby, patchBody)
+	if resp.Status != http.StatusOK {
+		t.Fatalf("partial patch save failed: %+v", resp)
+	}
+
+	want := models.EmbyProxyOptions{
+		InsecureSkipVerify: true,
+		ImagesOriginal:     true,
+		ImagesQuality:      85,
+		DownloadStrategy:   "origin",
+		ProxyErrorStrategy: "reject",
+		ResortRandomItems:  false,
+		CacheEnable:        true,
+		CacheExpired:       "12h",
+		LocalMediaRoot:     "/media",
+	}
+
+	// 3) 校验持久化快照、apply 回调以及 GET /emby/config 均完整保留全部非默认字段。
+	stored, err := models.ReadMediaLibraryConfigSnapshot(models.MediaServerEmby)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storedOpts, err := stored.GetProxyOptions()
+	if err != nil || storedOpts != want {
+		t.Fatalf("stored proxy_options = %+v (err=%v), want %+v", storedOpts, err, want)
+	}
+	if lastApplied == nil {
+		t.Fatal("apply callback was not invoked")
+	}
+	appliedOpts, err := lastApplied.GetProxyOptions()
+	if err != nil || appliedOpts != want {
+		t.Fatalf("applied proxy_options = %+v (err=%v), want %+v", appliedOpts, err, want)
+	}
+
+	getW := httptest.NewRecorder()
+	r.ServeHTTP(getW, httptest.NewRequest(http.MethodGet, "/emby/config", nil))
+	var getResp httpapi.APIResponse[struct {
+		Exists bool                  `json:"exists"`
+		Config embyConfigResponseDTO `json:"config"`
+	}]
+	if err := json.Unmarshal(getW.Body.Bytes(), &getResp); err != nil {
+		t.Fatal(err)
+	}
+	if !getResp.Data.Exists || getResp.Data.Config.ProxyOptions != want {
+		t.Fatalf("GET /emby/config proxy_options = %+v, want %+v", getResp.Data.Config.ProxyOptions, want)
+	}
+
+	// 4) 显式非法部分补丁返回 400，且不破坏已保存配置。
+	badPatch := requestMediaLibraryConfig(t, r, models.MediaServerEmby, `{"enabled":true,"emby_url":"http://emby.local:8096","emby_api_key":"emby-key","proxy_options":{"images_quality":0}}`)
+	if badPatch.Status != http.StatusBadRequest {
+		t.Fatalf("invalid partial patch should return 400: %+v", badPatch)
+	}
+	storedAfterBad, err := models.ReadMediaLibraryConfigSnapshot(models.MediaServerEmby)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterBadOpts, err := storedAfterBad.GetProxyOptions()
+	if err != nil || afterBadOpts != want {
+		t.Fatalf("invalid partial patch modified stored options: %+v (err=%v), want %+v", afterBadOpts, err, want)
+	}
+}

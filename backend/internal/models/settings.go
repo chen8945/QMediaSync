@@ -19,6 +19,8 @@ var V115Login bool
 const (
 	DefaultUploadThreads                  = 1
 	MaxUploadThreads                      = 10
+	MinBaiduPanApiQPS                     = 1
+	MaxBaiduPanApiQPS                     = 10
 	DefaultBaiduPanApiQPS                 = 3
 	DefaultURLValidityCheckEnabled        = 1
 	DefaultURLValidityCheckTimeoutSeconds = 3
@@ -117,6 +119,7 @@ type SettingThreadAndRapidWait struct {
 	SettingThreads
 	SettingUploadRapidWait
 	SettingURLValidityCheck
+	BaiduPanApiQPS int `form:"baidupan_api_qps" json:"baidupan_api_qps"` // 百度网盘接口 QPS
 }
 
 type Settings struct {
@@ -241,21 +244,33 @@ func (s SettingThreadAndRapidWait) ToMap() map[string]any {
 	dataMap := s.SettingThreads.ToMap()
 	maps.Copy(dataMap, s.SettingUploadRapidWait.ToMap())
 	maps.Copy(dataMap, s.SettingURLValidityCheck.ToMap())
+	baiduQPS := s.BaiduPanApiQPS
+	if baiduQPS <= 0 {
+		baiduQPS = DefaultBaiduPanApiQPS
+	}
+	dataMap["baidupan_api_qps"] = baiduQPS
 	return dataMap
 }
 
 func (s SettingStrm) EncodeArr() *SettingStrm {
-	// 全部转小写
-	for i, v := range s.MetaExtArr {
-		s.MetaExtArr[i] = strings.ToLower(v)
+	// 克隆切片后再原地转小写，避免多个并发调用方或快照共享底层数组引发数据竞争。
+	if s.MetaExtArr != nil {
+		s.MetaExtArr = slices.Clone(s.MetaExtArr)
+		for i, v := range s.MetaExtArr {
+			s.MetaExtArr[i] = strings.ToLower(v)
+		}
 	}
-	// 全部转小写
-	for i, v := range s.VideoExtArr {
-		s.VideoExtArr[i] = strings.ToLower(v)
+	if s.VideoExtArr != nil {
+		s.VideoExtArr = slices.Clone(s.VideoExtArr)
+		for i, v := range s.VideoExtArr {
+			s.VideoExtArr[i] = strings.ToLower(v)
+		}
 	}
-	// 全部转小写
-	for i, v := range s.ExcludeNameArr {
-		s.ExcludeNameArr[i] = strings.ToLower(v)
+	if s.ExcludeNameArr != nil {
+		s.ExcludeNameArr = slices.Clone(s.ExcludeNameArr)
+		for i, v := range s.ExcludeNameArr {
+			s.ExcludeNameArr[i] = strings.ToLower(v)
+		}
 	}
 	metaExtStr, err := json.Marshal(s.MetaExtArr)
 	if err != nil {
@@ -275,6 +290,8 @@ func (s SettingStrm) EncodeArr() *SettingStrm {
 	}
 	if s.ExcludeNameRegexArr == nil {
 		s.ExcludeNameRegexArr = []string{}
+	} else {
+		s.ExcludeNameRegexArr = slices.Clone(s.ExcludeNameRegexArr)
 	}
 	excludeNameRegexStr, err := json.Marshal(s.ExcludeNameRegexArr)
 	if err != nil {
@@ -290,37 +307,53 @@ func (s SettingStrm) EncodeArr() *SettingStrm {
 
 func (s SettingStrm) DecodeArr(isSetting bool) *SettingStrm {
 	if s.MetaExt != "" {
-		if err := json.Unmarshal([]byte(s.MetaExt), &s.MetaExtArr); err != nil {
+		var metaExtArr []string
+		if err := json.Unmarshal([]byte(s.MetaExt), &metaExtArr); err != nil {
 			helpers.AppLogger.Errorf("将元数据扩展名转换为数组失败：%v", err)
 			return nil
 		}
+		s.MetaExtArr = metaExtArr
+	} else if s.MetaExtArr != nil {
+		s.MetaExtArr = slices.Clone(s.MetaExtArr)
 	}
 	if len(s.MetaExtArr) == 0 && isSetting {
 		s.MetaExtArr = slices.Clone(helpers.DefaultStrmMetaExts)
 	}
 	if s.VideoExt != "" {
-		if err := json.Unmarshal([]byte(s.VideoExt), &s.VideoExtArr); err != nil {
+		var videoExtArr []string
+		if err := json.Unmarshal([]byte(s.VideoExt), &videoExtArr); err != nil {
 			helpers.AppLogger.Errorf("将视频扩展名转换为数组失败：%v", err)
 			return nil
 		}
+		s.VideoExtArr = videoExtArr
+	} else if s.VideoExtArr != nil {
+		s.VideoExtArr = slices.Clone(s.VideoExtArr)
 	}
 	if len(s.VideoExtArr) == 0 && isSetting {
 		s.VideoExtArr = slices.Clone(helpers.DefaultStrmVideoExts)
 	}
 	if s.ExcludeName != "" {
-		if err := json.Unmarshal([]byte(s.ExcludeName), &s.ExcludeNameArr); err != nil {
+		var excludeNameArr []string
+		if err := json.Unmarshal([]byte(s.ExcludeName), &excludeNameArr); err != nil {
 			helpers.AppLogger.Errorf("将排除的名字转换为数组失败：%v", err)
 			return nil
 		}
+		s.ExcludeNameArr = excludeNameArr
+	} else if s.ExcludeNameArr != nil {
+		s.ExcludeNameArr = slices.Clone(s.ExcludeNameArr)
 	}
 	if len(s.ExcludeNameArr) == 0 {
 		s.ExcludeNameArr = []string{}
 	}
 	if s.ExcludeNameRegex != "" {
-		if err := json.Unmarshal([]byte(s.ExcludeNameRegex), &s.ExcludeNameRegexArr); err != nil {
+		var excludeNameRegexArr []string
+		if err := json.Unmarshal([]byte(s.ExcludeNameRegex), &excludeNameRegexArr); err != nil {
 			helpers.AppLogger.Errorf("将排除名称正则转换为数组失败：%v", err)
 			return nil
 		}
+		s.ExcludeNameRegexArr = excludeNameRegexArr
+	} else if s.ExcludeNameRegexArr != nil {
+		s.ExcludeNameRegexArr = slices.Clone(s.ExcludeNameRegexArr)
 	}
 	if len(s.ExcludeNameRegexArr) == 0 {
 		s.ExcludeNameRegexArr = []string{}
@@ -393,6 +426,19 @@ func notifyPlaybackSettingsChanged(snapshot *PlaybackSettingsSnapshot) {
 	}
 }
 
+// ResetRuntimeSettingsState 在写锁保护下清空运行期设置缓存，原地重置 SettingsGlobal 避免指针替换引发数据竞争。
+func ResetRuntimeSettingsState() {
+	_ = withSettingsWriteLock(func() error {
+		if SettingsGlobal != nil {
+			*SettingsGlobal = Settings{}
+		}
+		committedSettings.Store(nil)
+		playbackSettings.Store(nil)
+		V115Login = false
+		return nil
+	})
+}
+
 // GetPlaybackSettings 返回同一次发布的本地代理和多端播放配置。
 func GetPlaybackSettings() (localProxy int, multiPlaybackEnabled bool) {
 	current := GetPlaybackSettingsSnapshot()
@@ -418,10 +464,15 @@ func (settings *Settings) StrmConfigSnapshot() (SettingStrm, int, int) {
 }
 
 func (settings *Settings) ThreadAndRapidWait() SettingThreadAndRapidWait {
+	baiduQPS := settings.BaiduPanApiQPS
+	if baiduQPS <= 0 {
+		baiduQPS = DefaultBaiduPanApiQPS
+	}
 	return SettingThreadAndRapidWait{
 		SettingThreads:          settings.SettingThreads,
 		SettingUploadRapidWait:  settings.SettingUploadRapidWait,
 		SettingURLValidityCheck: settings.SettingURLValidityCheck,
+		BaiduPanApiQPS:          baiduQPS,
 	}
 }
 
@@ -444,30 +495,33 @@ func (settings *Settings) UpdateStrm(req SettingStrm, multiPlaybackEnabled int, 
 	}
 	var snapshot *PlaybackSettingsSnapshot
 	var previousPreload, nextPreload int
-	err := withSettingsWriteLock(func() error {
-		// 使用副本，避免 GORM 在写库失败时改写运行时设置。
-		updated := *settings
-		updated.SettingStrm = *strm
-		updated.MultiPlaybackEnabled = multiPlaybackEnabled
-		if len(preloadEnabled) > 0 && preloadEnabled[0] != nil {
-			updated.StrmPreloadEnabled = *preloadEnabled[0]
-		}
+	_, err := runWithSettingsAdmission(context.Background(), func(admitCtx context.Context) ([]string, error) {
+		writeErr := withSettingsWriteLock(func() error {
+			// 使用副本，避免 GORM 在写库失败时改写运行时设置。
+			updated := *settings
+			updated.SettingStrm = *strm
+			updated.MultiPlaybackEnabled = multiPlaybackEnabled
+			if len(preloadEnabled) > 0 && preloadEnabled[0] != nil {
+				updated.StrmPreloadEnabled = *preloadEnabled[0]
+			}
 
-		updateData := strm.ToMap(true, true)
-		updateData["multi_playback_enabled"] = multiPlaybackEnabled
-		updateData["strm_preload_enabled"] = updated.StrmPreloadEnabled
-		if err := db.Db.Model(&updated).Where("id = ?", settings.ID).Updates(updateData).Error; err != nil {
-			return err
-		}
-		settings.SettingStrm = updated.SettingStrm
-		settings.MultiPlaybackEnabled = updated.MultiPlaybackEnabled
-		previousPreload = settings.StrmPreloadEnabled
-		settings.StrmPreloadEnabled = updated.StrmPreloadEnabled
-		nextPreload = updated.StrmPreloadEnabled
-		settings.UpdatedAt = updated.UpdatedAt
-		snapshot = publishPlaybackSettingsLocked(settings)
-		PublishSettingsSnapshot(*settings)
-		return nil
+			updateData := strm.ToMap(true, true)
+			updateData["multi_playback_enabled"] = multiPlaybackEnabled
+			updateData["strm_preload_enabled"] = updated.StrmPreloadEnabled
+			if err := db.Db.WithContext(admitCtx).Model(&updated).Where("id = ?", settings.ID).Updates(updateData).Error; err != nil {
+				return err
+			}
+			settings.SettingStrm = updated.SettingStrm
+			settings.MultiPlaybackEnabled = updated.MultiPlaybackEnabled
+			previousPreload = settings.StrmPreloadEnabled
+			settings.StrmPreloadEnabled = updated.StrmPreloadEnabled
+			nextPreload = updated.StrmPreloadEnabled
+			settings.UpdatedAt = updated.UpdatedAt
+			snapshot = publishPlaybackSettingsLocked(settings)
+			PublishSettingsSnapshot(*settings)
+			return nil
+		})
+		return nil, writeErr
 	})
 	if err != nil {
 		helpers.AppLogger.Errorf("更新 STRM 设置失败：%v", err)

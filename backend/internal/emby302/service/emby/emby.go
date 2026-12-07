@@ -14,12 +14,12 @@ import (
 	"strconv"
 	"strings"
 
-	"qmediasync/internal/emby302/config"
 	"qmediasync/internal/emby302/util/bytess"
 	"qmediasync/internal/emby302/util/https"
 	"qmediasync/internal/emby302/util/jsons"
 	"qmediasync/internal/emby302/util/logs"
 	"qmediasync/internal/emby302/web/cache"
+	"qmediasync/internal/httpapi"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/net/http/httpguts"
@@ -104,7 +104,7 @@ func (upstream *Session) ProxySocket() func(*gin.Context) {
 // 根据 ItemId 查询 SyncFile, 如果有 115 缩略图地址就跳转过去
 func (upstream *Session) HandleImages(c *gin.Context) {
 	q := c.Request.URL.Query()
-	if config.C.Emby.ImagesOriginal {
+	if upstream.imagesOriginal() {
 		// 参数名与 Emby 一样不区分大小写，保留选图、版本和认证参数。
 		for key := range q {
 			switch strings.ToLower(key) {
@@ -120,7 +120,7 @@ func (upstream *Session) HandleImages(c *gin.Context) {
 	} else {
 		q.Del("quality")
 		q.Del("Quality")
-		q.Set("Quality", strconv.Itoa(config.C.Emby.ImagesQuality))
+		q.Set("Quality", strconv.Itoa(upstream.imagesQuality()))
 	}
 	c.Request.RequestURI = c.Request.URL.Path + "?" + q.Encode()
 	upstream.ProxyOrigin(c)
@@ -136,8 +136,9 @@ func (upstream *Session) ProxyOrigin(c *gin.Context) {
 	// 在出站请求副本上传递客户端 IP 并清理 QMS 保留头/Cookie，不修改入站请求头
 	req := c.Request.Clone(c.Request.Context())
 	req.Header = https.SanitizeOutboundHeader(c.Request.Header)
-	req.Header.Set("X-Forwarded-For", c.ClientIP())
-	req.Header.Set("X-Real-IP", c.ClientIP())
+	clientIP := httpapi.ClientIP(c)
+	req.Header.Set("X-Forwarded-For", clientIP)
+	req.Header.Set("X-Real-IP", clientIP)
 
 	if err := https.ProxyPass(req, c.Writer, origin, upstream.Client); err != nil {
 		c.Header(cache.HeaderKeyExpired, "-1")

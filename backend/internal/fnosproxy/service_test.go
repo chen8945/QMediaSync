@@ -2,10 +2,15 @@ package fnosproxy
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +26,7 @@ import (
 	"golang.org/x/net/websocket"
 
 	"qmediasync/internal/models"
+	"qmediasync/internal/proxyhttp"
 )
 
 var testListeners = struct {
@@ -441,5 +447,112 @@ func TestServiceUsesDirectTransportAndVerifiesUpstreamTLS(t *testing.T) {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusBadGateway {
 		t.Fatal("上游不可信证书被接受")
+	}
+}
+
+func TestServiceHTTPSReloadsRenewedCertificateWithoutSNI(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "reloaded tls works")
+	}))
+	defer upstream.Close()
+
+	makeSelfSigned := func(cn string, serial int64) ([]byte, []byte, *x509.Certificate) {
+		t.Helper()
+		priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(serial),
+			Subject:      pkix.Name{CommonName: cn},
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(24 * time.Hour),
+			KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keyDER, err := x509.MarshalECPrivateKey(priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+			pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
+			parsed
+	}
+
+	cert1Bytes, key1Bytes, parsed1 := makeSelfSigned("fnos-cert-v1", 11)
+	cert2Bytes, key2Bytes, parsed2 := makeSelfSigned("fnos-cert-v2-renewed", 22)
+	dir := t.TempDir()
+	certFile := filepath.Join(dir, "server.crt")
+	keyFile := filepath.Join(dir, "server.key")
+	if err := os.WriteFile(certFile, cert1Bytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, key1Bytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	baseTime := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
+	_ = os.Chtimes(certFile, baseTime, baseTime)
+	_ = os.Chtimes(keyFile, baseTime, baseTime)
+
+	service := newTestService(t, Options{
+		HTTPHost:        "127.0.0.1:12333",
+		HTTPSHost:       "127.0.0.1:12332",
+		CertificateFile: certFile,
+		KeyFile:         keyFile,
+		HTTPPort:        freePort(t),
+		HTTPSPort:       freePort(t),
+	})
+	service.certReloaderOptions = []proxyhttp.CertReloaderOption{proxyhttp.WithCheckInterval(0)}
+	config := models.FnosProxyConfig{Enabled: true, FnosURL: upstream.URL, PathMappings: []models.FnosPathMapping{}}
+	if err := service.Start(config); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Stop(context.Background()) })
+
+	addr := "127.0.0.1:" + strconv.Itoa(service.options.HTTPSPort)
+	fetchCert := func() *x509.Certificate {
+		t.Helper()
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 3 * time.Second}, "tcp", addr, &tls.Config{
+			InsecureSkipVerify: true,
+			ServerName:         "",
+		})
+		if err != nil {
+			t.Fatalf("无 SNI 连接失败: %v", err)
+		}
+		defer conn.Close()
+		return conn.ConnectionState().PeerCertificates[0]
+	}
+
+	if got := fetchCert(); !got.Equal(parsed1) {
+		t.Fatalf("初始 TLS 证书不匹配: got CN=%q", got.Subject.CommonName)
+	}
+
+	// 续签替换磁盘证书后，不重启服务即可在无 SNI 连接上拿到新证书。
+	if err := os.WriteFile(certFile, cert2Bytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, key2Bytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nextTime := baseTime.Add(time.Minute)
+	if err := os.Chtimes(certFile, nextTime, nextTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(keyFile, nextTime, nextTime); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := fetchCert(); !got.Equal(parsed2) {
+		t.Fatalf("飞牛反代 HTTPS 未热重载续签后的证书: got CN=%q", got.Subject.CommonName)
 	}
 }

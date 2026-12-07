@@ -68,6 +68,16 @@ func (s *Store) NewScope() *Scope {
 	return &Scope{store: s, requests: make(map[string]*respCache), spaces: make(map[string]map[string]*respCache)}
 }
 
+// SetDefaultExpiry 更新默认缓存过期时长；非正值忽略。
+func (s *Store) SetDefaultExpiry(d time.Duration) {
+	if s == nil || d <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.defaultExpiry = d
+	s.mu.Unlock()
+}
+
 // Stop 拒绝新缓存并等待维护后台退出。
 func (s *Store) Stop(ctx context.Context) error {
 	s.mu.Lock()
@@ -139,25 +149,27 @@ func (scope *Scope) putCache(key string, code int, body []byte, header respHeade
 	if key == "" || body == nil || int64(len(body)) > MaxCacheSize {
 		return
 	}
-	now := time.Now().UnixMilli()
-	expired := now + scope.store.defaultExpiry.Milliseconds()
-	if header.expired != "" {
+	var explicitExpired int64
+	hasExplicit := header.expired != ""
+	if hasExplicit {
 		var err error
-		expired, err = strconv.ParseInt(header.expired, 10, 64)
+		explicitExpired, err = strconv.ParseInt(header.expired, 10, 64)
 		if err != nil {
 			return
 		}
 	}
-	if expired <= now {
-		return
-	}
-	rc := &respCache{code: code, body: body, cacheKey: key, expired: expired, header: header, scope: scope, size: int64(len(body))}
 	s := scope.store
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if scope.closed || s.closed || expired <= time.Now().UnixMilli() {
+	now := time.Now().UnixMilli()
+	expired := explicitExpired
+	if !hasExplicit {
+		expired = now + s.defaultExpiry.Milliseconds()
+	}
+	if scope.closed || s.closed || expired <= now {
 		return
 	}
+	rc := &respCache{code: code, body: body, cacheKey: key, expired: expired, header: header, scope: scope, size: int64(len(body))}
 	if previous := scope.requests[key]; previous != nil {
 		s.removeLocked(previous)
 	}

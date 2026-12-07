@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 
+	"qmediasync/internal/ai"
 	"qmediasync/internal/baidupan"
 	"qmediasync/internal/fanart"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	"qmediasync/internal/openai"
 	"qmediasync/internal/openlist"
 	"qmediasync/internal/tmdb"
 	v115open "qmediasync/internal/v115/openapi"
@@ -33,7 +34,7 @@ type ScrapeBase struct {
 	categoryImpl   categoryImpl
 	renameImpl     renameImpl
 	settings       models.ScrapeSettings
-	aiClient       *openai.Client
+	aiClient       *ai.Client
 	fanartClient   *fanart.Client
 	tmdbClient     *tmdb.Client
 	v115Client     *v115open.OpenClient
@@ -52,10 +53,25 @@ func newScrapeBase(scrapePath *models.ScrapePath, ctx context.Context, v115Clien
 		_ = tmdbClient.Close()
 		return ScrapeBase{}, err
 	}
+	effectiveAIMode := resolveEffectiveAIMode(scrapePath, settings)
+	var aiClient *ai.Client
+	if scrapePath == nil || scrapePath.MediaType != models.MediaTypeOther {
+		aiClient, err = buildScrapeAIClient(settings, effectiveAIMode)
+		if err != nil {
+			if effectiveAIMode == models.AiActionEnforce {
+				_ = tmdbClient.Close()
+				_ = fanartClient.Close()
+				return ScrapeBase{}, err
+			}
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Warnf("初始化 AI 辅助识别客户端失败，将仅使用正则识别：%s", helpers.SafeLogError(err, settings.AiApiKey))
+			}
+		}
+	}
 	return ScrapeBase{
 		scrapePath: scrapePath, ctx: ctx,
 		settings: settings, tmdbClient: tmdbClient,
-		aiClient: settings.GetAiClient(), fanartClient: fanartClient,
+		aiClient: aiClient, fanartClient: fanartClient,
 		v115Client: v115Client, openlistClient: openlistClient, baiduPanClient: baiduPanClient,
 	}, nil
 }
@@ -66,10 +82,13 @@ func (s *ScrapeBase) Close() error {
 }
 
 func (s *ScrapeBase) aiPrompt() string {
-	if s.scrapePath.AiPrompt != "" {
+	if s.scrapePath != nil && strings.TrimSpace(s.scrapePath.AiPrompt) != "" {
 		return s.scrapePath.AiPrompt
 	}
-	return s.settings.GetAiPrompt()
+	if strings.TrimSpace(s.settings.AiPrompt) != "" {
+		return s.settings.AiPrompt
+	}
+	return ai.DefaultPrompt
 }
 
 // 下载图片到指定文件

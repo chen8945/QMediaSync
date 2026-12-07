@@ -99,9 +99,6 @@ func FetchFsListContext(ctx context.Context, client *http.Client, path string, h
 		return model.HttpRes[FsList]{Code: http.StatusBadRequest, Msg: "参数 path 不能为空"}
 	}
 
-	addMainApiRunner()
-	defer removeMainApiRunner()
-
 	var res FsList
 	err := FetchContext(ctx, client, "/api/fs/list", http.MethodPost, header, map[string]any{
 		"refresh":  false,
@@ -126,9 +123,6 @@ func FetchFsGetContext(ctx context.Context, client *http.Client, path string, he
 		return model.HttpRes[FsGet]{Code: http.StatusBadRequest, Msg: "参数 path 不能为空"}
 	}
 
-	addMainApiRunner()
-	defer removeMainApiRunner()
-
 	var res FsGet
 	err := FetchContext(ctx, client, "/api/fs/get", http.MethodPost, header, map[string]any{
 		"refresh":  false,
@@ -152,9 +146,6 @@ func FetchFsOtherContext(ctx context.Context, client *http.Client, path string, 
 	if strs.AnyEmpty(path) {
 		return model.HttpRes[FsOther]{Code: http.StatusBadRequest, Msg: "参数 path 不能为空"}
 	}
-
-	addMainApiRunner()
-	defer removeMainApiRunner()
 
 	var res FsOther
 	err := FetchContext(ctx, client, "/api/fs/other", http.MethodPost, header, map[string]any{
@@ -234,23 +225,4 @@ func FetchContext(ctx context.Context, client *http.Client, uri, method string, 
 		return fmt.Errorf("Fetch 请求响应数据解析失败: %v, 响应内容: %s", err, string(res.Data))
 	}
 	return nil
-}
-
-// addMainApiRunner 添加主 API 请求标记
-func addMainApiRunner() {
-	walkWaiterMu.Lock()
-	mainApiRunnerCount++
-	walkWaiterMu.Unlock()
-}
-
-// removeMainApiRunner 移除主 API 请求标记
-func removeMainApiRunner() {
-	walkWaiterMu.Lock()
-	if mainApiRunnerCount > 0 {
-		mainApiRunnerCount--
-	}
-	if mainApiRunnerCount == 0 {
-		walkWaiter.Broadcast()
-	}
-	walkWaiterMu.Unlock()
 }

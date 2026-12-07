@@ -51,6 +51,22 @@ func JWTAuthMiddleware() func(c *gin.Context) {
 	}
 }
 
+// RequireSessionAuthMiddleware 限制高危管理接口仅允许网页登录会话执行，拒绝 API Key 或非会话请求。
+func RequireSessionAuthMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if CurrentAuthMethod(c) != authMethodSession {
+			c.Header("Cache-Control", "no-store, private")
+			httpapi.Failure(c, http.StatusForbidden, httpapi.Error{
+				Code:    ErrorCodeForbidden,
+				Message: "此操作仅允许网页登录会话执行，不支持使用 API Key",
+			})
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
 // 凭据拒绝与存储故障使用不同的 HTTP 状态和会话语义。
 func writeAuthenticationFailure(c *gin.Context, err error, code, message string) {
 	c.Header("Cache-Control", "no-store, private")

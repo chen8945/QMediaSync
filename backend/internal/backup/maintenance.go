@@ -28,6 +28,23 @@ var zipDir = helpers.ZipDir
 var stopWebhookWorker = emby.StopWebhookWorker
 var startWebhookWorker = emby.StartWebhookWorker
 
+// StopBackgroundTasks 停止全部后台调度、队列、通知控制入口、播放预加载与媒体库任务。
+// 该方法不会等待 restoreRequests HTTP 请求门禁排空，避免在持有 RestoreMaintenanceMiddleware 租约的 HTTP 处理器内死锁，且可幂等重复调用。
+func StopBackgroundTasks(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if playback.DefaultPreloader != nil {
+		playback.DefaultPreloader.Stop()
+	}
+	var controlErr error
+	if manager := notificationmanager.GlobalEnhancedNotificationManager; manager != nil {
+		controlErr = manager.StopControlContext(ctx)
+	}
+	tasksErr := stopAllTasks(ctx)
+	return errors.Join(controlErr, tasksErr)
+}
+
 // 恢复维护期间停止任务入口，门禁始终拒绝旧后台任务的后续 SQL。
 func stopAllTasks(ctx context.Context) error {
 	// Webhook 收件和后台执行独立于同步 busy 标记，先等待其退出。
@@ -71,8 +88,10 @@ func stopAllTasks(ctx context.Context) error {
 	}
 	models.StopEmbyLibraryRefreshCoordinator()
 	// 先取消并等待 115 多端播放清理，避免每小时清理阻塞 GlobalCron.Stop() 耗尽恢复排空预算。
-	if err := playback.DefaultManager.Shutdown(ctx); err != nil {
-		return fmt.Errorf("等待 115 多端播放清理退出失败：%w", err)
+	if playback.DefaultManager != nil {
+		if err := playback.DefaultManager.Shutdown(ctx); err != nil {
+			return fmt.Errorf("等待 115 多端播放清理退出失败：%w", err)
+		}
 	}
 	if queue := synccron.GlobalNewSyncQueueManager; queue != nil {
 		if err := queue.StopAllContext(ctx); err != nil {

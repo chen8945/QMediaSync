@@ -3,13 +3,13 @@ package controllers
 import (
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
-
-	"qmediasync/internal/helpers"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
+
+	"qmediasync/internal/helpers"
+	"qmediasync/internal/httpapi"
 )
 
 const (
@@ -69,17 +69,7 @@ func ValidateJWT(tokenString string) (*LoginUser, error) {
 }
 
 func isSecureCookie(c *gin.Context) bool {
-	if c == nil || c.Request == nil {
-		return false
-	}
-	if c.Request.TLS != nil {
-		return true
-	}
-	if forwardedProto := c.Request.Header.Get("X-Forwarded-Proto"); forwardedProto != "" {
-		proto := strings.ToLower(strings.TrimSpace(strings.Split(forwardedProto, ",")[0]))
-		return proto == "https"
-	}
-	return false
+	return httpapi.IsHTTPS(c)
 }
 
 func setSessionCookies(c *gin.Context, tokenString string, csrfToken string, maxAge int) {

@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 
+	"qmediasync/internal/emby302/config"
 	"qmediasync/internal/emby302/web/cache"
+	"qmediasync/internal/models"
 )
 
 // SessionOptions 只保存一条已提交连接需要的依赖。
@@ -12,26 +14,40 @@ type SessionOptions struct {
 	Origin       string
 	Client       *http.Client
 	Cache        *cache.Scope
-	Assets       *CustomAssets
+	Assets       *CustomAssetsStore
+	ProxyOptions *models.EmbyProxyOptions
 	Preload      PreloadOptions
 	RunAuxiliary func(func(context.Context)) bool
 }
 
-// Session 在一次请求及其辅助工作期间固定连接、授权和响应缓存。
+// Session 在一次请求及其辅助工作期间固定连接、运行参数、授权和响应缓存。
 type Session struct {
 	Origin       string
 	Client       *http.Client
 	Cache        *cache.Scope
 	RunAuxiliary func(func(context.Context)) bool
-	assets       *CustomAssets
+	assets       *CustomAssetsStore
+	proxyOptions *models.EmbyProxyOptions
 	preload      *embyPreloader
 	validApiKeys apiKeyCache
 }
 
 // NewSession 构造独立上游身份，不探测远端。
 func NewSession(options SessionOptions) *Session {
-	return &Session{Origin: options.Origin, Client: options.Client, Cache: options.Cache,
-		RunAuxiliary: options.RunAuxiliary, assets: options.Assets, preload: newPreloader(options.Preload, options.Origin, options.Client)}
+	var proxyOptions *models.EmbyProxyOptions
+	if options.ProxyOptions != nil {
+		normalized := models.NormalizeEmbyProxyOptions(*options.ProxyOptions)
+		proxyOptions = &normalized
+	}
+	return &Session{
+		Origin:       options.Origin,
+		Client:       options.Client,
+		Cache:        options.Cache,
+		RunAuxiliary: options.RunAuxiliary,
+		assets:       options.Assets,
+		proxyOptions: proxyOptions,
+		preload:      newPreloader(options.Preload, options.Origin, options.Client),
+	}
 }
 
 // Deactivate 在发布锁内撤销后台准入，实际取消和清理在锁外执行。
@@ -42,3 +58,78 @@ func (s *Session) Retire() { s.preload.stop() }
 
 // Close 由模块在请求引用归零后清理本会话响应。
 func (s *Session) Close() { s.Retire(); s.Cache.Close() }
+
+func (s *Session) imagesOriginal() bool {
+	if s != nil && s.proxyOptions != nil {
+		return s.proxyOptions.ImagesOriginal
+	}
+	return config.C != nil && config.C.Emby != nil && config.C.Emby.ImagesOriginal
+}
+
+func (s *Session) imagesQuality() int {
+	if s != nil && s.proxyOptions != nil {
+		return s.proxyOptions.ImagesQuality
+	}
+	if config.C != nil && config.C.Emby != nil {
+		return config.C.Emby.ImagesQuality
+	}
+	return models.DefaultEmbyProxyOptions().ImagesQuality
+}
+
+func (s *Session) downloadStrategy() config.DlStrategy {
+	if s != nil && s.proxyOptions != nil {
+		return config.DlStrategy(s.proxyOptions.DownloadStrategy)
+	}
+	if config.C != nil && config.C.Emby != nil {
+		return config.C.Emby.DownloadStrategy
+	}
+	return config.DlStrategyDirect
+}
+
+func (s *Session) proxyErrorStrategy() config.PeStrategy {
+	if s != nil && s.proxyOptions != nil {
+		return config.PeStrategy(s.proxyOptions.ProxyErrorStrategy)
+	}
+	if config.C != nil && config.C.Emby != nil {
+		return config.C.Emby.ProxyErrorStrategy
+	}
+	return config.PeStrategyOrigin
+}
+
+func (s *Session) resortRandomItems() bool {
+	if s != nil && s.proxyOptions != nil {
+		return s.proxyOptions.ResortRandomItems
+	}
+	return config.C != nil && config.C.Emby != nil && config.C.Emby.ResortRandomItems
+}
+
+func (s *Session) cacheEnabled() bool {
+	if s != nil && s.proxyOptions != nil {
+		return s.proxyOptions.CacheEnable
+	}
+	return config.C != nil && config.C.Cache != nil && config.C.Cache.Enable
+}
+
+func (s *Session) isLocalMediaPath(p string) bool {
+	if s != nil && s.proxyOptions != nil {
+		return config.IsLocalMediaPath(p, s.proxyOptions.LocalMediaRoot)
+	}
+	if config.C != nil && config.C.Emby != nil {
+		return config.C.Emby.IsLocalMediaPath(p)
+	}
+	return config.IsLocalMediaPath(p, "")
+}
+
+func (s *Session) episodesUnplayPrior() bool {
+	if s != nil && s.proxyOptions != nil {
+		return false
+	}
+	return config.C != nil && config.C.Emby != nil && config.C.Emby.EpisodesUnplayPrior
+}
+
+func (s *Session) videoPreviewEnabled() bool {
+	if s != nil && s.proxyOptions != nil {
+		return false
+	}
+	return config.C != nil && config.C.VideoPreview != nil && config.C.VideoPreview.Enable
+}

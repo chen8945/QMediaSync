@@ -8,15 +8,16 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"gorm.io/gorm"
 
+	"qmediasync/internal/ai"
 	"qmediasync/internal/baidupan"
 	"qmediasync/internal/db"
 	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/notificationmanager"
-	"qmediasync/internal/openai"
 	"qmediasync/internal/openlist"
 	"qmediasync/internal/tmdb"
 	"qmediasync/internal/validation"
@@ -117,52 +118,100 @@ func (s *ScrapeSettings) GetTmdbClient() (*tmdb.Client, error) {
 	return tmdb.NewClient(s.GetTmdbApiKey(), s.GetTmdbAccessToken(), s.GetTmdbApiUrl(), s.GetTmdbLanguage(), s.GetProxyUrl())
 }
 
-// 获取 AI 识别提示词
+// GetAiPrompt 获取 AI 识别提示词；留空时回退默认提示词。
 func (s *ScrapeSettings) GetAiPrompt() string {
-	var prompt string = s.AiPrompt
-	if prompt == "" {
-		prompt = openai.DEFAULT_MOVIE_PROMPT
+	if strings.TrimSpace(s.AiPrompt) == "" {
+		return ai.DefaultPrompt
 	}
-	return prompt
+	return s.AiPrompt
+}
+
+// GetAiProtocol 获取规范化后的 AI 协议类型。
+func (s *ScrapeSettings) GetAiProtocol() string {
+	return ai.NormalizeProtocol(s.AIProtocol)
+}
+
+// GetAiProxyUrl 返回 AI 请求生效的出站代理地址；代理开关关闭时返回空（直连）。
+func (s *ScrapeSettings) GetAiProxyUrl() string {
+	if s.AIEnableProxy {
+		return s.HttpProxy
+	}
+	return ""
+}
+
+// usesBuiltinAIDefault 仅在辅助模式、OpenAI Chat 协议且三项自定义凭据均留空时启用内置 SiliconFlow 默认配置，
+// 避免在用户填写自定义端点或私钥时发生跨供应商凭据泄露或地址错配。
+func (s *ScrapeSettings) usesBuiltinAIDefault() bool {
+	if s == nil {
+		return false
+	}
+	return s.EnableAi == AiActionAssist &&
+		s.GetAiProtocol() == ai.ProtocolOpenAIChat &&
+		strings.TrimSpace(s.AiApiKey) == "" &&
+		strings.TrimSpace(s.AiBaseUrl) == "" &&
+		strings.TrimSpace(s.AiModelName) == ""
 }
 
 func (s *ScrapeSettings) GetAiApiKey() string {
-	if s.EnableAi == AiActionAssist && s.AiApiKey == "" {
+	if s.usesBuiltinAIDefault() {
 		return helpers.DEFAULT_SC_API_KEY
 	}
 	return s.AiApiKey
 }
 
 func (s *ScrapeSettings) GetAiBaseUrl() string {
-	if s.EnableAi == AiActionAssist && s.AiBaseUrl == "" {
-		return openai.DEFAULT_API_BASE_URL
+	if s.usesBuiltinAIDefault() {
+		return ai.DefaultAPIBaseURL
 	}
 	return s.AiBaseUrl
 }
 
 func (s *ScrapeSettings) GetAiTimeout() int {
-	if s.AiTimeout == 0 {
-		return openai.DEFAULT_TIMEOUT
+	if s.AiTimeout <= 0 {
+		return ai.DefaultTimeoutSeconds
 	}
 	return s.AiTimeout
 }
 
 func (s *ScrapeSettings) GetAiModelName() string {
-	if s.EnableAi == AiActionAssist && s.AiModelName == "" {
-		return openai.DEFAULT_MODEL_NAME
+	if s.usesBuiltinAIDefault() {
+		return ai.DefaultModel
 	}
 	return s.AiModelName
 }
 
-func (s *ScrapeSettings) GetAiClient() *openai.Client {
-	return openai.NewClient(s.GetAiApiKey(), s.GetAiBaseUrl(), s.GetAiModelName(), s.GetAiTimeout())
+func (s *ScrapeSettings) GetAiClient() (*ai.Client, error) {
+	if s == nil {
+		return nil, errors.New("AI 识别设置为空")
+	}
+	baseURL := strings.TrimSpace(s.GetAiBaseUrl())
+	apiKey := strings.TrimSpace(s.GetAiApiKey())
+	modelName := strings.TrimSpace(s.GetAiModelName())
+	if s.usesBuiltinAIDefault() {
+		if apiKey == "" {
+			return nil, errors.New("未配置内置 AI 密钥，请填写自定义 AI 接口配置")
+		}
+	} else if baseURL == "" || apiKey == "" || modelName == "" {
+		return nil, errors.New("AI 识别配置不完整，请同时填写 API Key、接口地址和模型名称")
+	}
+	return ai.NewClient(ai.Config{
+		Protocol:          s.GetAiProtocol(),
+		BaseURL:           baseURL,
+		APIKey:            apiKey,
+		Model:             modelName,
+		Prompt:            s.GetAiPrompt(),
+		Timeout:           time.Duration(s.GetAiTimeout()) * time.Second,
+		ProxyURL:          s.GetAiProxyUrl(),
+		NoFallbackBaseURL: true,
+	})
 }
 
 // settingsSnapshot 只发布已提交字段，刮削及关联代理使用同一次快照。
 type settingsSnapshot struct {
-	Scrape     ScrapeSettings
-	Threads    SettingThreadAndRapidWait
-	SettingsID uint
+	Scrape          ScrapeSettings
+	Threads         SettingThreadAndRapidWait
+	GitHubMirrorURL string
+	SettingsID      uint
 }
 
 var committedSettings atomic.Pointer[settingsSnapshot]
@@ -181,15 +230,28 @@ func GetThreadSettingsSnapshot() SettingThreadAndRapidWait {
 		return snapshot.Threads
 	}
 	return SettingThreadAndRapidWait{
-		UploadThreads:                  DefaultUploadThreads,
-		URLValidityCheckEnabled:        DefaultURLValidityCheckEnabled,
-		URLValidityCheckTimeoutSeconds: DefaultURLValidityCheckTimeoutSeconds,
+		SettingThreads: SettingThreads{
+			UploadThreads: DefaultUploadThreads,
+		},
+		SettingURLValidityCheck: SettingURLValidityCheck{
+			URLValidityCheckEnabled:        DefaultURLValidityCheckEnabled,
+			URLValidityCheckTimeoutSeconds: DefaultURLValidityCheckTimeoutSeconds,
+		},
+		BaiduPanApiQPS: DefaultBaiduPanApiQPS,
 	}
 }
 
 // GetHTTPProxy 返回已提交的通用出站代理，不应用刮削代理开关。
 func GetHTTPProxy() string {
 	return GetScrapeSettingsSnapshot().HttpProxy
+}
+
+// GetGitHubMirrorURL 返回已提交的用户自定义 GitHub 更新加速镜像地址。
+func GetGitHubMirrorURL() string {
+	if snapshot := committedSettings.Load(); snapshot != nil {
+		return snapshot.GitHubMirrorURL
+	}
+	return ""
 }
 
 func currentSettingsSnapshot() settingsSnapshot {
@@ -205,6 +267,7 @@ func publishLoadedSettings(settings Settings) {
 	next.SettingsID = settings.ID
 	next.Threads = settings.ThreadAndRapidWait()
 	next.Scrape.HttpProxy = settings.HttpProxy
+	next.GitHubMirrorURL = settings.GithubMirrorURL
 	committedSettings.Store(&next)
 }
 
@@ -255,6 +318,7 @@ func LoadScrapeSettings() *ScrapeSettings {
 type ThreadSettingsUpdate struct {
 	SettingThreads
 	UploadConcurrency              *int
+	BaiduPanApiQPS                 *int
 	UploadRapidWaitEnabled         *int
 	UploadRapidWaitTimeoutSeconds  *int
 	UploadRapidWaitIntervalSeconds *int
@@ -276,6 +340,11 @@ func (update ThreadSettingsUpdate) Merge(current SettingThreadAndRapidWait) Sett
 		if current.UploadThreads < 1 || current.UploadThreads > MaxUploadThreads {
 			current.UploadThreads = DefaultUploadThreads
 		}
+	}
+	if update.BaiduPanApiQPS != nil {
+		current.BaiduPanApiQPS = *update.BaiduPanApiQPS
+	} else if current.BaiduPanApiQPS <= 0 {
+		current.BaiduPanApiQPS = DefaultBaiduPanApiQPS
 	}
 	if update.UploadRapidWaitEnabled != nil {
 		current.UploadRapidWaitEnabled = *update.UploadRapidWaitEnabled
@@ -304,23 +373,29 @@ func (update ThreadSettingsUpdate) Merge(current SettingThreadAndRapidWait) Sett
 	return current
 }
 
+// NetworkSettingsUpdate 表示网络代理与 GitHub 更新镜像的可选补丁。
+type NetworkSettingsUpdate struct {
+	OutboundProxyURL    *string
+	PreserveCredentials *bool
+	GitHubMirrorURL     *string
+}
+
 type settingsCommandKind uint8
 
 const (
 	settingsSaveTMDB settingsCommandKind = iota
 	settingsSaveAI
-	settingsSaveProxy
+	settingsSaveNetwork
 	settingsSaveThreads
 	settingsReload
 	settingsReloadScrape
 )
 
 type settingsCommand struct {
-	kind                settingsCommandKind
-	scrape              ScrapeSettings
-	threads             ThreadSettingsUpdate
-	proxy               string
-	preserveCredentials *bool
+	kind    settingsCommandKind
+	scrape  ScrapeSettings
+	threads ThreadSettingsUpdate
+	network NetworkSettingsUpdate
 }
 
 type settingsCommandResult struct {
@@ -437,6 +512,41 @@ func submitSettingsCommand(ctx context.Context, command settingsCommand) ([]stri
 	return result.warnings, result.err
 }
 
+// runWithSettingsAdmission 在 settingsRuntime 已启动时复用相同的准入控制与停机排空计数；
+// 未启动时（如独立单测）直接执行，确保全部分域设置写入在生产环境停机时均能优雅排空。
+func runWithSettingsAdmission(ctx context.Context, fn func(context.Context) ([]string, error)) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	settingsRuntimeMu.Lock()
+	runtime := activeSettingsRuntime
+	if runtime == nil {
+		settingsRuntimeMu.Unlock()
+		return fn(ctx)
+	}
+	if !runtime.accepting {
+		settingsRuntimeMu.Unlock()
+		return nil, errors.New("设置写入当前不可用")
+	}
+	runtime.inFlight++
+	settingsRuntimeMu.Unlock()
+
+	defer func() {
+		settingsRuntimeMu.Lock()
+		runtime.inFlight--
+		if !runtime.accepting && runtime.inFlight == 0 && !runtime.closed {
+			runtime.closed = true
+			close(runtime.drained)
+		}
+		settingsRuntimeMu.Unlock()
+	}()
+
+	return fn(ctx)
+}
+
 // SaveTmdbSettings 将 TMDB 与 Fanart 同页字段一次提交并发布。
 func SaveTmdbSettings(ctx context.Context, settings ScrapeSettings) error {
 	_, err := submitSettingsCommand(ctx, settingsCommand{kind: settingsSaveTMDB, scrape: settings})
@@ -449,12 +559,20 @@ func SaveAISettings(ctx context.Context, settings ScrapeSettings) error {
 	return err
 }
 
-// SaveHTTPProxy 按最新提交值解析凭据保留意图，并完成本地应用。
-func SaveHTTPProxy(ctx context.Context, submitted string, preserveCredentials *bool) ([]string, error) {
-	return submitSettingsCommand(ctx, settingsCommand{kind: settingsSaveProxy, proxy: submitted, preserveCredentials: preserveCredentials})
+// SaveNetworkSettings 持久化并热应用出站代理与 GitHub 更新镜像配置；省略字段保留原值。
+func SaveNetworkSettings(ctx context.Context, update NetworkSettingsUpdate) ([]string, error) {
+	return submitSettingsCommand(ctx, settingsCommand{kind: settingsSaveNetwork, network: update})
 }
 
-// SaveThreadSettings 提交线程组并有序应用队列及 115 请求额度。
+// SaveHTTPProxy 按最新提交值解析凭据保留意图，并完成本地应用（保留现有 GitHub 镜像配置）。
+func SaveHTTPProxy(ctx context.Context, submitted string, preserveCredentials *bool) ([]string, error) {
+	return SaveNetworkSettings(ctx, NetworkSettingsUpdate{
+		OutboundProxyURL:    &submitted,
+		PreserveCredentials: preserveCredentials,
+	})
+}
+
+// SaveThreadSettings 提交线程组并有序应用队列及网盘请求额度。
 func SaveThreadSettings(ctx context.Context, update ThreadSettingsUpdate) ([]string, error) {
 	return submitSettingsCommand(ctx, settingsCommand{kind: settingsSaveThreads, threads: update})
 }
@@ -526,29 +644,72 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 			model = &next.Scrape
 		case settingsSaveAI:
 			s := command.scrape
-			next.Scrape.AiApiKey, next.Scrape.AiBaseUrl, next.Scrape.AiModelName, next.Scrape.AiTimeout = s.AiApiKey, s.AiBaseUrl, s.AiModelName, s.AiTimeout
+			protocol := ai.NormalizeProtocol(s.AIProtocol)
+			if !ai.IsValidProtocol(protocol) {
+				result = settingsCommandResult{err: fmt.Errorf("%w：%s", ai.ErrUnsupportedProtocol, strings.TrimSpace(s.AIProtocol))}
+				return result.err
+			}
+			timeout := s.AiTimeout
+			if timeout == 0 {
+				timeout = ai.DefaultTimeoutSeconds
+			}
+			if timeout < ai.MinTimeoutSeconds || timeout > ai.MaxTimeoutSeconds {
+				result = settingsCommandResult{err: fmt.Errorf("AI 超时时间必须在 %d 到 %d 秒之间", ai.MinTimeoutSeconds, ai.MaxTimeoutSeconds)}
+				return result.err
+			}
+			if s.EnableAi != "" {
+				switch s.EnableAi {
+				case AiActionOff, AiActionAssist, AiActionEnforce:
+				default:
+					result = settingsCommandResult{err: fmt.Errorf("不支持的 AI 识别模式：%s", s.EnableAi)}
+					return result.err
+				}
+			}
+			next.Scrape.AIProtocol = protocol
+			next.Scrape.AIEnableProxy = s.AIEnableProxy
+			next.Scrape.AiApiKey = s.AiApiKey
+			next.Scrape.AiBaseUrl = s.AiBaseUrl
+			next.Scrape.AiModelName = s.AiModelName
+			next.Scrape.AiPrompt = s.AiPrompt
+			next.Scrape.AiTimeout = timeout
 			update = map[string]any{
+				"ai_protocol":        protocol,
+				"ai_enable_proxy":    s.AIEnableProxy,
 				"ai_api_key":         s.AiApiKey,
 				"ai_base_url":        s.AiBaseUrl,
 				"ai_model_name":      s.AiModelName,
-				"ai_timeout_seconds": s.AiTimeout,
-			}
-			if s.AIProtocol != "" {
-				next.Scrape.AIProtocol = s.AIProtocol
-				update["ai_protocol"] = s.AIProtocol
+				"ai_prompt":          s.AiPrompt,
+				"ai_timeout_seconds": timeout,
 			}
 			if s.EnableAi != "" {
 				next.Scrape.EnableAi = s.EnableAi
 				update["ai_mode"] = s.EnableAi
 			}
-			if s.AiPrompt != "" {
-				next.Scrape.AiPrompt = s.AiPrompt
-				update["ai_prompt"] = s.AiPrompt
-			}
 			model = &next.Scrape
-		case settingsSaveProxy:
-			next.Scrape.HttpProxy = ResolveHTTPProxy(command.proxy, next.Scrape.HttpProxy, command.preserveCredentials)
-			update = map[string]any{"outbound_proxy_url": next.Scrape.HttpProxy}
+		case settingsSaveNetwork:
+			update = make(map[string]any, 2)
+			if command.network.OutboundProxyURL != nil {
+				next.Scrape.HttpProxy = ResolveHTTPProxy(*command.network.OutboundProxyURL, next.Scrape.HttpProxy, command.network.PreserveCredentials)
+				update["outbound_proxy_url"] = next.Scrape.HttpProxy
+			}
+			if command.network.GitHubMirrorURL != nil {
+				rawMirror := strings.TrimSpace(*command.network.GitHubMirrorURL)
+				if rawMirror == "" {
+					next.GitHubMirrorURL = ""
+				} else {
+					normalizedMirror, mirrorErr := github.NormalizeMirrorURL(rawMirror)
+					if mirrorErr != nil {
+						result = settingsCommandResult{err: mirrorErr}
+						return result.err
+					}
+					next.GitHubMirrorURL = normalizedMirror
+				}
+				update["github_mirror_url"] = next.GitHubMirrorURL
+			}
+			if len(update) == 0 {
+				result = settingsCommandResult{warnings: []string{}}
+				return nil
+			}
 			model = &Settings{BaseModel: BaseModel{ID: next.SettingsID}}
 		case settingsSaveThreads:
 			next.Threads = command.threads.Merge(next.Threads)
@@ -568,27 +729,31 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 		committedSettings.Store(&next)
 		if SettingsGlobal != nil {
 			switch command.kind {
-			case settingsSaveProxy:
+			case settingsSaveNetwork:
 				SettingsGlobal.HttpProxy = next.Scrape.HttpProxy
+				SettingsGlobal.GithubMirrorURL = next.GitHubMirrorURL
 				publishCurrentConfigRuntimeSnapshotLocked()
 			case settingsSaveThreads:
 				SettingsGlobal.SettingThreads = next.Threads.SettingThreads
 				SettingsGlobal.SettingUploadRapidWait = next.Threads.SettingUploadRapidWait
 				SettingsGlobal.SettingURLValidityCheck = next.Threads.SettingURLValidityCheck
+				SettingsGlobal.BaiduPanApiQPS = next.Threads.BaiduPanApiQPS
 				publishCurrentConfigRuntimeSnapshotLocked()
 			}
 		}
 		warnings := make([]string, 0)
 		switch command.kind {
-		case settingsSaveProxy:
-			github.UpdateConfig(next.Scrape.HttpProxy)
-			if err := baidupan.SetHTTPProxy(next.Scrape.HttpProxy); err != nil {
-				helpers.AppLogger.Warnf("代理已保存，百度网盘客户端应用失败：%v", err)
-				warnings = append(warnings, "设置已保存，百度网盘客户端代理应用失败，请重新保存重试")
-			}
-			if err := openlist.SetHTTPProxy(next.Scrape.HttpProxy); err != nil {
-				helpers.AppLogger.Warnf("代理已保存，OpenList 客户端应用失败：%v", err)
-				warnings = append(warnings, "设置已保存，OpenList 客户端代理应用失败，请重新保存重试")
+		case settingsSaveNetwork:
+			github.UpdateNetworkConfig(next.Scrape.HttpProxy, next.GitHubMirrorURL)
+			if command.network.OutboundProxyURL != nil {
+				if err := baidupan.SetHTTPProxy(next.Scrape.HttpProxy); err != nil {
+					helpers.AppLogger.Warnf("代理已保存，百度网盘客户端应用失败：%v", err)
+					warnings = append(warnings, "设置已保存，百度网盘客户端代理应用失败，请重新保存重试")
+				}
+				if err := openlist.SetHTTPProxy(next.Scrape.HttpProxy); err != nil {
+					helpers.AppLogger.Warnf("代理已保存，OpenList 客户端应用失败：%v", err)
+					warnings = append(warnings, "设置已保存，OpenList 客户端代理应用失败，请重新保存重试")
+				}
 			}
 		case settingsSaveThreads:
 			if GlobalDownloadQueue != nil {
@@ -598,6 +763,7 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 				GlobalUploadQueue.UpdateConcurrency(next.Threads.UploadThreads)
 			}
 			openlist.SetRateLimitConfig(next.Threads.OpenlistQPS, next.Threads.OpenlistRetry, next.Threads.OpenlistRetryDelay)
+			baidupan.SetAPIRateLimit(next.Threads.BaiduPanApiQPS)
 			if hook := threadSettingsApply.Load(); hook != nil {
 				if err := hook.apply(next.Threads); err != nil {
 					helpers.AppLogger.Warnf("线程设置已保存，请求额度应用失败：%v", err)
@@ -608,7 +774,7 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 		result = settingsCommandResult{warnings: warnings}
 		return nil
 	})
-	if result.err == nil && command.kind == settingsSaveProxy {
+	if result.err == nil && command.kind == settingsSaveNetwork && command.network.OutboundProxyURL != nil {
 		if manager := notificationmanager.GlobalEnhancedNotificationManager; manager != nil {
 			if err := manager.LoadChannels(); err != nil {
 				helpers.AppLogger.Warnf("代理已保存，通知渠道应用失败：%v", err)
@@ -631,25 +797,23 @@ func (s *ScrapeSettings) TestTmdb(ctx context.Context) bool {
 
 // TestAi 使用独立草稿客户端及实际请求预算，测试连接不重试以快速暴露上游错误。
 func (s *ScrapeSettings) TestAi(ctx context.Context) error {
-	client := s.GetAiClient()
-	defer client.Close()
-	client.SetMaxRetries(0)
-	filename := "[银色子弹字幕组][名侦探柯南][第74集 死神阵内杀人事件][WEBRIP][简日双语MP4/繁日双语MP4/简繁日多语MKV][1080P]"
-	media, err := client.TakeMoiveName(ctx, filename, s.GetAiPrompt())
+	client, err := s.GetAiClient()
 	if err != nil {
 		return err
 	}
-	if media.Name != "名侦探柯南" {
-		return fmt.Errorf("测试 AI 识别失败，识别出的电影名称不是名侦探柯南")
-	}
-	return nil
+	defer client.Close()
+	client.SetMaxRetries(0)
+	return client.TestConnection(ctx, s.GetAiPrompt())
 }
 
 // ExtractByAi 捕获调用者配置，操作结束释放其私有客户端。
-func (s *ScrapeSettings) ExtractByAi(ctx context.Context, filename string) (*openai.MediaInfoAI, error) {
-	client := s.GetAiClient()
+func (s *ScrapeSettings) ExtractByAi(ctx context.Context, filename string) (*ai.MediaInfoResult, error) {
+	client, err := s.GetAiClient()
+	if err != nil {
+		return nil, err
+	}
 	defer client.Close()
-	return client.TakeMoiveName(ctx, filename, s.GetAiPrompt())
+	return client.ExtractMediaInfo(ctx, filename, s.GetAiPrompt())
 }
 
 // ImageURL 将本轮元数据的图片路径转换为当前配置地址。

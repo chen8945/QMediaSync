@@ -6,7 +6,6 @@ import (
 	"maps"
 	"strings"
 
-	"qmediasync/internal/emby302/util/logs"
 	"qmediasync/internal/emby302/util/randoms"
 	"qmediasync/internal/emby302/util/strs"
 )
@@ -54,8 +53,6 @@ type Emby struct {
 	ImagesQuality int `yaml:"images-quality"`
 	// ImagesOriginal 是否移除图片处理参数以请求原图
 	ImagesOriginal bool `yaml:"images-original"`
-	// Strm STRM 配置
-	Strm *Strm `yaml:"strm"`
 	// DownloadStrategy 下载接口响应策略
 	DownloadStrategy DlStrategy `yaml:"download-strategy"`
 	// LocalMediaRoot 本地媒体根路径
@@ -88,13 +85,6 @@ func (e *Emby) Init() error {
 		return fmt.Errorf("emby.images-quality 配置错误: %d, 允许配置范围: [1, 100]", e.ImagesQuality)
 	}
 
-	if e.Strm == nil {
-		e.Strm = new(Strm)
-	}
-	if err := e.Strm.Init(); err != nil {
-		return fmt.Errorf("emby.strm 配置错误: %v", err)
-	}
-
 	e.DownloadStrategy = DlStrategy(strings.TrimSpace(string(e.DownloadStrategy)))
 	if _, ok := validDlStrategy[e.DownloadStrategy]; !ok {
 		return fmt.Errorf("emby.download-strategy 配置错误, 有效值: %v", maps.Keys(validDlStrategy))
@@ -109,7 +99,7 @@ func (e *Emby) Init() error {
 }
 
 // IsLocalMediaPath 判断路径是否需要由 Emby 读取本地文件或网络共享。
-func (e *Emby) IsLocalMediaPath(path string) bool {
+func IsLocalMediaPath(path, localMediaRoot string) bool {
 	if strings.HasPrefix(path, "/") || strings.HasPrefix(path, `\`) ||
 		strings.HasPrefix(strings.ToLower(path), "smb://") {
 		return true
@@ -118,40 +108,13 @@ func (e *Emby) IsLocalMediaPath(path string) bool {
 		((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) {
 		return true
 	}
-	return e.LocalMediaRoot != "" && strings.HasPrefix(path, e.LocalMediaRoot)
+	return localMediaRoot != "" && strings.HasPrefix(path, localMediaRoot)
 }
 
-// Strm STRM 配置
-type Strm struct {
-	// PathMap 远程路径映射
-	PathMap []string `yaml:"path-map"`
-	// pathMap 配置初始化后转换为二维数组切片结构
-	pathMap [][2]string
-}
-
-// Init 配置初始化
-func (s *Strm) Init() error {
-	s.pathMap = make([][2]string, 0, len(s.PathMap))
-	for _, path := range s.PathMap {
-		splits := strings.Split(path, "=>")
-		if len(splits) != 2 {
-			return fmt.Errorf("映射配置不规范: %s, 请使用 => 进行分割", path)
-		}
-		from, to := strings.TrimSpace(splits[0]), strings.TrimSpace(splits[1])
-		s.pathMap = append(s.pathMap, [2]string{from, to})
+// IsLocalMediaPath 判断路径是否需要由 Emby 读取本地文件或网络共享。
+func (e *Emby) IsLocalMediaPath(path string) bool {
+	if e == nil {
+		return IsLocalMediaPath(path, "")
 	}
-	return nil
-}
-
-// MapPath 按照预配置的映射关系自上而下映射传入路径,
-// 至多成功映射一次
-func (s *Strm) MapPath(path string) string {
-	for _, m := range s.pathMap {
-		from, to := m[0], m[1]
-		if strings.Contains(path, from) {
-			logs.Tip("映射路径: [%s] => [%s]", from, to)
-			return strings.Replace(path, from, to, 1)
-		}
-	}
-	return path
+	return IsLocalMediaPath(path, e.LocalMediaRoot)
 }

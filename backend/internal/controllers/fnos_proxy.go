@@ -32,8 +32,6 @@ func NewFnosProxyController(status func(models.FnosProxyConfig) models.FnosProxy
 
 // GetConfig 获取飞牛影视反代设置及实际运行状态。
 func (controller *FnosProxyController) GetConfig(c *gin.Context) {
-	controller.saveMu.Lock()
-	defer controller.saveMu.Unlock()
 	controller.respond(c, "获取飞牛影视反代配置成功")
 }
 

@@ -1108,3 +1108,72 @@ func TestSetHTTPProxyClosesIdleConnectionsOnOldTransport(t *testing.T) {
 		t.Fatal("SetHTTPProxy 清空代理后未关闭旧代理空闲连接")
 	}
 }
+
+func TestGlobalAPIRateLimitDefaultClampingAndConcurrency(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+	resetBaiduClientCache(t)
+	prevQPS := CurrentAPIRateLimit()
+	t.Cleanup(func() {
+		SetAPIRateLimit(prevQPS)
+	})
+
+	if defaultAPIRateLimitQPS != 3 {
+		t.Fatalf("defaultAPIRateLimitQPS = %d, want 3", defaultAPIRateLimitQPS)
+	}
+	if got := CurrentAPIRateLimit(); got != 3 {
+		t.Fatalf("CurrentAPIRateLimit() = %d, want 3", got)
+	}
+
+	c := NewBaiDuPanClient(301, "tok")
+	c.mu.RLock()
+	initialLimiter := c.limiter
+	c.mu.RUnlock()
+	if initialLimiter == nil || initialLimiter.Limit() != 3 {
+		t.Fatalf("新建客户端默认限流 = %v, want 3 QPS", initialLimiter)
+	}
+
+	SetAPIRateLimit(7)
+	if got := CurrentAPIRateLimit(); got != 7 {
+		t.Fatalf("SetAPIRateLimit(7) 后 CurrentAPIRateLimit() = %d, want 7", got)
+	}
+	c.mu.RLock()
+	updatedLimiter := c.limiter
+	c.mu.RUnlock()
+	if updatedLimiter == nil || updatedLimiter.Limit() != 7 {
+		t.Fatalf("已缓存客户端未热更新至 7 QPS：%v", updatedLimiter)
+	}
+
+	for _, invalid := range []int{0, -1, -100} {
+		SetAPIRateLimit(invalid)
+		if got := CurrentAPIRateLimit(); got != 3 {
+			t.Fatalf("SetAPIRateLimit(%d) 应钳位至默认值 3，实际 %d", invalid, got)
+		}
+		c.mu.RLock()
+		clampedLimiter := c.limiter
+		c.mu.RUnlock()
+		if clampedLimiter == nil || clampedLimiter.Limit() != 3 {
+			t.Fatalf("SetAPIRateLimit(%d) 后缓存客户端限流应为 3 QPS，实际 %v", invalid, clampedLimiter)
+		}
+	}
+
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Go(func() {
+			for j := range 25 {
+				SetAPIRateLimit((i+j)%5 - 1)
+			}
+		})
+	}
+	for i := range 4 {
+		wg.Go(func() {
+			client := GetCachedClient(uint(400+i), "tok")
+			for range 25 {
+				_ = CurrentAPIRateLimit()
+				client.mu.RLock()
+				_ = client.limiter
+				client.mu.RUnlock()
+			}
+		})
+	}
+	wg.Wait()
+}

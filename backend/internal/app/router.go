@@ -52,6 +52,7 @@ func securityHeadersMiddleware() gin.HandlerFunc {
 // 登录、初始化、会话与 Webhook 必须留在 JWT 分组外；中间件顺序固定为错误出口 → 恢复维护拦截 → /api 认证。
 // Cors 与引擎由调用方备好；mediaSettings 携带配置应用回调，Emby / Jellyfin 写入必须走它。
 func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigController) {
+	_ = r.SetTrustedProxies(nil)
 	configureHTTPResponses(r)
 	r.Use(securityHeadersMiddleware())
 	r.Use(controllers.RestoreMaintenanceMiddleware())
@@ -82,9 +83,11 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 	r.GET("/proxy-115", controllers.Proxy115)                      // 115 CDN 反代路由
 	r.POST("/api/update-fn-access-path", controllers.UpdateFNPath) // 更新飞牛访问路径
 
-	// 需要 JWT 验证的 API 路由
+	// 需要 JWT 或 API Key 验证的 API 路由
 	api := r.Group("/api")
 	api.Use(controllers.JWTAuthMiddleware())
+	// 高危账号、安全配置、运维、更新与备份路由仅允许浏览器登录会话访问（拒绝 API Key）
+	sessionAPI := api.Group("", controllers.RequireSessionAuthMiddleware())
 	api.GET("/strm/tasks", controllers.ListStrmResults) // 获取 STRM 后处理结果列表，默认只列顶层任务
 	{
 		api.GET("/scrape/tmp-image", controllers.ScrapeTmpImage)           // 获取临时图片
@@ -108,57 +111,65 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 				"isRelease":  helpers.IsRelease,
 			}, "")
 		})
-		api.POST("/database/delete-all-table", controllers.DeleteAllTabble) // 删除所有表
-		api.GET("/announce", controllers.GetAnnounce)                       // 获取公告
-		api.POST("/database/repair", controllers.RepairDB)                  // 修复数据库表结构和主键序列
-		api.POST("/database/cleanup", controllers.CleanupDatabase)          // 清理过期历史数据并整理数据库空间
-		api.POST("/auth/115-qrcode-open", controllers.GetLoginQrCodeOpen)   // 获取 115 开放平台登录二维码
-		api.POST("/auth/115-qrcode-status", controllers.GetQrCodeStatus)    // 查询 115 二维码扫码状态
-		api.GET("/115/status", controllers.Get115Status)                    // 查询 115 状态
-		api.GET("/115/appids", controllers.GetV115AppIDSources)             // 查询 115 开放平台 APP ID 目录
-		api.GET("/115/oauth-url", controllers.GetOAuthUrl)                  // 获取 115 OAuth 登录地址
-		api.POST("115/oauth-confirm", controllers.ConfirmOAuthCode)         // 确认 115 OAuth 登录
-		api.GET("/115/oauth-status", controllers.GetOAuthStatus)            // 查询 115 OAuth 授权状态
-		api.GET("/115/queue/stats", controllers.GetQueueStats)              // 获取 115 开放平台请求队列统计数据
-		api.POST("/115/queue/rate-limit", controllers.SetQueueRateLimit)    // 设置 115 开放平台请求队列速率限制
-		api.GET("/115/stats/daily", controllers.GetRequestStatsByDay)       // 获取 115 请求统计（按天）
-		api.GET("/115/stats/hourly", controllers.GetRequestStatsByHour)     // 获取 115 请求统计（按小时）
-		api.POST("/115/stats/clean", controllers.CleanOldRequestStats)      // 清理旧的请求统计数据
+		sessionAPI.POST("/database/delete-all-table", controllers.DeleteAllTabble) // 删除所有表
+		api.GET("/announce", controllers.GetAnnounce)                              // 获取公告
+		sessionAPI.POST("/database/repair", controllers.RepairDB)                  // 修复数据库表结构和主键序列
+		sessionAPI.POST("/database/cleanup", controllers.CleanupDatabase)          // 清理过期历史数据并整理数据库空间
+		api.POST("/auth/115-qrcode-open", controllers.GetLoginQrCodeOpen)          // 获取 115 开放平台登录二维码
+		api.POST("/auth/115-qrcode-status", controllers.GetQrCodeStatus)           // 查询 115 二维码扫码状态
+		api.GET("/115/status", controllers.Get115Status)                           // 查询 115 状态
+		api.GET("/115/appids", controllers.GetV115AppIDSources)                    // 查询 115 开放平台 APP ID 目录
+		api.GET("/115/oauth-url", controllers.GetOAuthUrl)                         // 获取 115 OAuth 登录地址
+		api.POST("115/oauth-confirm", controllers.ConfirmOAuthCode)                // 确认 115 OAuth 登录
+		api.GET("/115/oauth-status", controllers.GetOAuthStatus)                   // 查询 115 OAuth 授权状态
+		api.GET("/115/queue/stats", controllers.GetQueueStats)                     // 获取 115 开放平台请求队列统计数据
+		api.GET("/115/stats/daily", controllers.GetRequestStatsByDay)              // 获取 115 请求统计（按天）
+		api.GET("/115/stats/hourly", controllers.GetRequestStatsByHour)            // 获取 115 请求统计（按小时）
+		api.POST("/115/stats/clean", controllers.CleanOldRequestStats)             // 清理旧的请求统计数据
 		// 百度网盘相关路由
 		api.GET("/baidupan/oauth-url", controllers.GetBaiDuPanOAuthUrl)           // 获取百度网盘 OAuth 登录地址
 		api.POST("/baidupan/oauth-confirm", controllers.ConfirmBaiDuPanOAuthCode) // 确认百度网盘 OAuth 登录
 		api.GET("/baidupan/status", controllers.GetBaiDuPanStatus)                // 查询百度网盘状态
 
-		api.GET("/update/last", controllers.GetLastRelease)         // 获取最新版本
-		api.POST("/update/to-version", controllers.UpdateToVersion) // 获取更新版本
-		api.GET("/update/progress", controllers.UpdateProgress)     // 获取更新进度
-		api.POST("/update/cancel", controllers.CancelUpdate)        // 取消更新
+		sessionAPI.GET("/update/last", controllers.GetLastRelease)         // 获取最新版本
+		sessionAPI.GET("/update/channel", controllers.GetUpdateChannel)    // 获取当前生效的 GitHub 更新通道状态
+		sessionAPI.POST("/update/to-version", controllers.UpdateToVersion) // 获取更新版本
+		sessionAPI.GET("/update/progress", controllers.UpdateProgress)     // 获取更新进度
+		sessionAPI.POST("/update/cancel", controllers.CancelUpdate)        // 取消更新
 
-		api.GET("/user/info", controllers.GetUserInfo)                                      // 获取当前用户信息
-		api.POST("/logout", controllers.LogoutAction)                                       // 退出当前登录会话
-		api.GET("/user/sessions", controllers.ListUserSessions)                             // 获取当前用户登录设备
-		api.DELETE("/user/sessions/:session_id", controllers.RevokeUserSessionAction)       // 撤销指定登录设备
-		api.POST("/user/sessions/revoke-others", controllers.RevokeOtherUserSessionsAction) // 撤销其他登录设备
-		api.GET("/user/two-factor/status", controllers.GetTwoFactorStatus)                  // 获取两步验证状态
-		api.POST("/user/two-factor/setup", controllers.SetupTwoFactor)                      // 创建两步验证配置草稿
-		api.POST("/user/two-factor/enable", controllers.EnableTwoFactor)                    // 启用两步验证
-		api.POST("/user/two-factor/disable", controllers.DisableTwoFactor)                  // 关闭两步验证
-		api.GET("/path/sort-options", controllers.GetBrowseSortOptions)                     // 浏览排序能力
-		api.GET("/path/list", controllers.GetPathList)                                      // 目录列表
-		api.POST("/path/create", controllers.CreateDir)                                     // 创建目录接口
-		api.DELETE("/path", controllers.DeleteDir)                                          // 删除目录接口
-		api.POST("/path/delete-batch", controllers.DeleteFiles)                             // 批量删除网盘文件接口
-		api.POST("/path/move", controllers.MoveFiles)                                       // 批量移动网盘文件接口
-		api.POST("/path/copy", controllers.CopyFiles)                                       // 批量复制网盘文件接口
-		api.POST("/path/rename", controllers.RenameFile)                                    // 重命名网盘文件接口
-		api.GET("/path/files", controllers.GetNetFileList)                                  // 查询网盘文件列表
-		api.POST("/user/change", controllers.ChangePassword)                                // 修改当前用户密码
+		api.GET("/user/info", controllers.GetUserInfo)                                             // 获取当前用户信息
+		sessionAPI.POST("/logout", controllers.LogoutAction)                                       // 退出当前登录会话
+		sessionAPI.GET("/user/sessions", controllers.ListUserSessions)                             // 获取当前用户登录设备
+		sessionAPI.DELETE("/user/sessions/:session_id", controllers.RevokeUserSessionAction)       // 撤销指定登录设备
+		sessionAPI.POST("/user/sessions/revoke-others", controllers.RevokeOtherUserSessionsAction) // 撤销其他登录设备
+		sessionAPI.GET("/user/two-factor/status", controllers.GetTwoFactorStatus)                  // 获取两步验证状态
+		sessionAPI.POST("/user/two-factor/setup", controllers.SetupTwoFactor)                      // 创建两步验证配置草稿
+		sessionAPI.POST("/user/two-factor/enable", controllers.EnableTwoFactor)                    // 启用两步验证
+		sessionAPI.POST("/user/two-factor/disable", controllers.DisableTwoFactor)                  // 关闭两步验证
+		api.GET("/path/sort-options", controllers.GetBrowseSortOptions)                            // 浏览排序能力
+		api.GET("/path/list", controllers.GetPathList)                                             // 目录列表
+		api.POST("/path/create", controllers.CreateDir)                                            // 创建目录接口
+		api.DELETE("/path", controllers.DeleteDir)                                                 // 删除目录接口
+		api.POST("/path/delete-batch", controllers.DeleteFiles)                                    // 批量删除网盘文件接口
+		api.POST("/path/move", controllers.MoveFiles)                                              // 批量移动网盘文件接口
+		api.POST("/path/copy", controllers.CopyFiles)                                              // 批量复制网盘文件接口
+		api.POST("/path/rename", controllers.RenameFile)                                           // 重命名网盘文件接口
+		api.GET("/path/files", controllers.GetNetFileList)                                         // 查询网盘文件列表
+		sessionAPI.POST("/user/change", controllers.ChangePassword)                                // 修改当前用户密码
 
-		api.POST("/setting/http-proxy", controllers.UpdateHttpProxy)    // 更改 HTTP 代理
-		api.GET("/setting/http-proxy", controllers.GetHttpProxy)        // 获取 HTTP 代理
-		api.POST("/setting/test-http-proxy", controllers.TestHttpProxy) // 测试 HTTP 代理
-		api.GET("/setting/log", controllers.GetLogSetting)              // 获取日志设置
-		api.POST("/setting/log", controllers.UpdateLogSetting)          // 更新日志设置
+		// 系统设置分域接口 + 旧版兼容别名
+		api.GET("/setting/network", controllers.GetNetworkSettings)                           // 获取网络代理与 GitHub 更新镜像设置
+		sessionAPI.POST("/setting/network", controllers.UpdateNetworkSettings)                // 更新网络代理与 GitHub 更新镜像设置
+		sessionAPI.POST("/setting/network/test", controllers.TestNetworkSettings)             // 测试网络代理与 GitHub 更新镜像连通性
+		api.GET("/setting/http-proxy", controllers.GetHttpProxy)                              // 获取 HTTP 代理（旧版兼容别名）
+		sessionAPI.POST("/setting/http-proxy", controllers.UpdateHttpProxy)                   // 更改 HTTP 代理（旧版兼容别名）
+		sessionAPI.POST("/setting/test-http-proxy", controllers.TestHttpProxy)                // 测试 HTTP 代理（旧版兼容别名）
+		sessionAPI.GET("/setting/access-security", controllers.GetAccessSecuritySettings)     // 获取受信任来源与反代安全设置
+		sessionAPI.POST("/setting/access-security", controllers.UpdateAccessSecuritySettings) // 更新受信任来源与反代安全设置
+		sessionAPI.GET("/setting/advanced", controllers.GetAdvancedSettings)                  // 获取高级系统参数设置
+		sessionAPI.POST("/setting/advanced", controllers.UpdateAdvancedSettings)              // 更新高级系统参数设置
+		api.GET("/setting/log", controllers.GetLogSetting)                                    // 获取日志设置
+		api.POST("/setting/log", controllers.UpdateLogSetting)                                // 更新日志设置
 		// api.GET("/setting/telegram", controllers.GetTelegram)                                      // 获取 Telegram 消息通知配置
 		// api.POST("/setting/telegram", controllers.UpdateTelegram)                                  // 更改 Telegram 消息通知配置
 		// api.POST("/telegram/test", controllers.TestTelegram)                                       // 测试 Telegram 连通性
@@ -183,18 +194,24 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.GET("/setting/notification/rules", controllers.GetNotificationRules)                   // 获取通知规则
 		api.PUT("/setting/notification/rules", controllers.UpdateNotificationRule)                 // 更新通知规则
 		api.POST("/setting/notification/channels/test", controllers.TestChannelConnection)         // 测试通知渠道连接
-		api.GET("/setting/strm-config", controllers.GetStrmConfig)                                 // 获取 STRM 配置
-		api.POST("/setting/strm-config", controllers.UpdateStrmConfig)                             // 更新 STRM 配置
+		api.GET("/setting/strm-defaults", controllers.GetStrmDefaults)                             // 获取 STRM 生成默认规则
+		api.POST("/setting/strm-defaults", controllers.UpdateStrmDefaults)                         // 更新 STRM 生成默认规则
+		api.GET("/setting/playback", controllers.GetPlaybackSettings)                              // 获取全局播放与加速设置
+		api.POST("/setting/playback", controllers.UpdatePlaybackSettings)                          // 更新全局播放与加速设置
+		api.GET("/setting/strm-config", controllers.GetStrmConfig)                                 // 获取 STRM 配置（旧版兼容别名）
+		api.POST("/setting/strm-config", controllers.UpdateStrmConfig)                             // 更新 STRM 配置（旧版兼容别名）
 		api.GET("/setting/cron", controllers.GetCronNextTime)                                      // 获取 Cron 表达式的下 5 次执行时间
 		api.POST("/cron/validate", controllers.ValidateCron)                                       // 验证 Cron 表达式并返回描述
 		api.POST("/setting/emby/parse", controllers.ParseEmby)                                     // 解析 Emby 媒体信息
-		api.GET("/setting/emby-config", controllers.GetEmbyConfig)                                 // 获取新的 Emby 配置
-		api.POST("/setting/emby-config", mediaSettings.UpdateEmby)                                 // 更新新的 Emby 配置
+		api.GET("/setting/emby-config", controllers.GetEmbyConfig)                                 // 获取 Emby 配置
+		sessionAPI.POST("/setting/emby-config", mediaSettings.UpdateEmby)                          // 更新 Emby 配置（含 proxy_options 与 custom_assets）
 		api.POST("/setting/jellyfin/parse", controllers.ParseJellyfin)                             // 解析 Jellyfin 媒体信息
 		api.GET("/setting/jellyfin-config", controllers.GetJellyfinConfig)                         // 获取 Jellyfin 配置
-		api.POST("/setting/jellyfin-config", mediaSettings.UpdateJellyfin)                         // 更新 Jellyfin 配置
-		api.POST("/setting/threads", controllers.UpdateThreads)                                    // 更新线程数
-		api.GET("/setting/threads", controllers.GetThreads)                                        // 获取线程数
+		sessionAPI.POST("/setting/jellyfin-config", mediaSettings.UpdateJellyfin)                  // 更新 Jellyfin 配置
+		api.GET("/setting/transfer-providers", controllers.GetTransferProviders)                   // 获取网盘与传输策略配置
+		api.POST("/setting/transfer-providers", controllers.UpdateTransferProviders)               // 更新网盘与传输策略配置
+		api.POST("/setting/threads", controllers.UpdateThreads)                                    // 更新线程数（旧版兼容别名）
+		api.GET("/setting/threads", controllers.GetThreads)                                        // 获取线程数（旧版兼容别名）
 
 		api.POST("/emby/sync/start", controllers.StartEmbySync)             // 手动启动 Emby 同步
 		api.GET("/emby/sync/status", controllers.GetEmbySyncStatus)         // 获取 Emby 同步状态
@@ -237,11 +254,11 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.POST("/account/delete", controllers.DeleteAccount)                              // 删除开放平台账号
 		api.POST("/account/openlist", controllers.CreateOpenListAccount)                    // 创建 OpenList 账号
 
-		// API Key 管理接口
-		api.POST("/api-keys", controllers.CreateAPIKey)                 // 创建 API Key
-		api.GET("/api-keys", controllers.ListAPIKeys)                   // 获取 API Key 列表
-		api.PUT("/api-keys/:id/status", controllers.UpdateAPIKeyStatus) // 更新 API Key 状态
-		api.DELETE("/api-keys/:id", controllers.DeleteAPIKey)           // 删除 API Key
+		// API Key 管理接口（仅浏览器会话）
+		sessionAPI.POST("/api-keys", controllers.CreateAPIKey)                 // 创建 API Key
+		sessionAPI.GET("/api-keys", controllers.ListAPIKeys)                   // 获取 API Key 列表
+		sessionAPI.PUT("/api-keys/:id/status", controllers.UpdateAPIKeyStatus) // 更新 API Key 状态
+		sessionAPI.DELETE("/api-keys/:id", controllers.DeleteAPIKey)           // 删除 API Key
 
 		api.GET("/scrape/movie-genre", controllers.GetMovieGenre)                     // 获取电影类别
 		api.GET("/scrape/tvshow-genre", controllers.GetTvshowGenre)                   // 获取电视剧类别
@@ -293,18 +310,18 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.POST("/download/queue/clear-success-failed", controllers.ClearDownloadSuccessAndFailedTasks) // 清除下载队列中已完成和失败的任务
 		api.POST("/download/queue/retry-failed", controllers.RetryFailedDownloadTasks)                   // 重试所有失败的下载任务
 
-		// 备份与恢复相关路由
-		api.GET("/backup/list", controllers.GetBackupList)               // 获取备份列表
-		api.GET("/backup/files", controllers.GetBackupFiles)             // 获取本地备份文件列表
-		api.GET("/backup/records/:id", controllers.GetBackupRecord)      // 获取备份记录详情
-		api.POST("/backup/create", controllers.CreateBackup)             // 创建手动备份
-		api.DELETE("/backup/records/:id", controllers.DeleteBackup)      // 删除备份记录
-		api.POST("/backup/restore", controllers.RestoreFromBackup)       // 从备份恢复
-		api.POST("/backup/upload-restore", controllers.UploadAndRestore) // 上传文件并恢复
-		api.GET("/backup/download/:id", controllers.DownloadBackup)      // 下载备份文件
-		api.GET("/backup/config", controllers.GetBackupConfig)           // 获取备份配置
-		api.PUT("/backup/config", controllers.UpdateBackupConfig)        // 更新备份配置
-		api.GET("/backup/status", controllers.GetBackupStatus)           // 获取备份状态
+		// 备份与恢复相关路由（仅浏览器会话）
+		sessionAPI.GET("/backup/list", controllers.GetBackupList)               // 获取备份列表
+		sessionAPI.GET("/backup/files", controllers.GetBackupFiles)             // 获取本地备份文件列表
+		sessionAPI.GET("/backup/records/:id", controllers.GetBackupRecord)      // 获取备份记录详情
+		sessionAPI.POST("/backup/create", controllers.CreateBackup)             // 创建手动备份
+		sessionAPI.DELETE("/backup/records/:id", controllers.DeleteBackup)      // 删除备份记录
+		sessionAPI.POST("/backup/restore", controllers.RestoreFromBackup)       // 从备份恢复
+		sessionAPI.POST("/backup/upload-restore", controllers.UploadAndRestore) // 上传文件并恢复
+		sessionAPI.GET("/backup/download/:id", controllers.DownloadBackup)      // 下载备份文件
+		sessionAPI.GET("/backup/config", controllers.GetBackupConfig)           // 获取备份配置
+		sessionAPI.PUT("/backup/config", controllers.UpdateBackupConfig)        // 更新备份配置
+		sessionAPI.GET("/backup/status", controllers.GetBackupStatus)           // 获取备份状态
 
 	}
 }

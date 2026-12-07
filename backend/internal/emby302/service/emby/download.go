@@ -189,7 +189,7 @@ func (upstream *Session) DownloadStrategyChecker() gin.HandlerFunc {
 		}
 		// Emby 接受重复和尾斜杠；解析同一规范路径，保留原始 RequestURI 供回源使用。
 		c.Request.URL.Path = cleanPath
-		strategy := config.C.Emby.DownloadStrategy
+		strategy := upstream.downloadStrategy()
 		if strategy == config.DlStrategyDirect {
 			c.Set(downloadRequestKey, true)
 			if isDownload {

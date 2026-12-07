@@ -547,3 +547,122 @@ func TestInstallReleaseFilesAtomicReplaceAndRollback(t *testing.T) {
 		})
 	}
 }
+
+func TestSplitAPIMetadataAndDownloadMirrorWithEd25519Verification(t *testing.T) {
+	oldTransport := http.DefaultTransport
+	oldLogger := helpers.AppLogger
+	oldKey := ReleaseSigningPublicKeyHex
+	t.Cleanup(func() {
+		http.DefaultTransport = oldTransport
+		helpers.AppLogger = oldLogger
+		ReleaseSigningPublicKeyHex = oldKey
+		github.UpdateNetworkConfig("", "")
+	})
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+
+	goarch := runtime.GOARCH
+	if goarch == "amd64" {
+		goarch = "x86_64"
+	}
+	ext := ".tar.gz"
+	if runtime.GOOS == "windows" {
+		ext = ".zip"
+	}
+	assetName := fmt.Sprintf("QMediaSync_%s_%s%s", runtime.GOOS, goarch, ext)
+	archiveBytes := []byte("signed-release-archive-payload")
+	sum := sha256.Sum256(archiveBytes)
+	checksumsBody := []byte(fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), assetName))
+	_, priv, pubHex := generateTestEd25519Keypair(t)
+	sigBody := ed25519.Sign(priv, checksumsBody)
+	ReleaseSigningPublicKeyHex = pubHex
+
+	var mirrorAPIRejects, mirrorDownloadHits int
+	customMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "api.github.com") {
+			mirrorAPIRejects++
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		mirrorDownloadHits++
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt"):
+			w.WriteHeader(http.StatusOK)
+		case strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/download/v2.0.0/"+assetName):
+			_, _ = w.Write(archiveBytes)
+		case strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/download/v2.0.0/checksums.txt"):
+			_, _ = w.Write(checksumsBody)
+		case strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/download/v2.0.0/checksums.txt.sig"):
+			_, _ = w.Write(sigBody)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer customMirror.Close()
+
+	releaseJSON := fmt.Sprintf(`[{
+		"tag_name": "v2.0.0",
+		"name": "v2.0.0",
+		"body": "notes",
+		"published_at": "2026-06-01T00:00:00Z",
+		"html_url": "https://github.com/chen8945/QMediaSync/releases/tag/v2.0.0",
+		"assets": [
+			{"name": %q, "browser_download_url": "https://github.com/chen8945/QMediaSync/releases/download/v2.0.0/%s"},
+			{"name": "checksums.txt", "browser_download_url": "https://github.com/chen8945/QMediaSync/releases/download/v2.0.0/checksums.txt"},
+			{"name": "checksums.txt.sig", "browser_download_url": "https://github.com/chen8945/QMediaSync/releases/download/v2.0.0/checksums.txt.sig"}
+		]
+	}]`, assetName, assetName)
+
+	http.DefaultTransport = updaterRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Host {
+		case "api.github.com":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(releaseJSON)),
+				Request:    req,
+			}, nil
+		case "github.com":
+			return nil, errors.New("direct github download blocked")
+		default:
+			return oldTransport.RoundTrip(req)
+		}
+	})
+
+	github.GetManager()
+	github.UpdateNetworkConfig("", customMirror.URL)
+
+	u := NewGitHubUpdater("chen8945", "QMediaSync", "v1.0.0")
+	downloadURL, checksumURL, info, err := u.GetReleaseDownloadURL("v2.0.0")
+	if err != nil {
+		t.Fatalf("GetReleaseDownloadURL 失败：%v", err)
+	}
+	if mirrorAPIRejects != 0 {
+		t.Fatalf("直连 api.github.com 可用时不应命中自定义镜像 API，实际 %d 次", mirrorAPIRejects)
+	}
+
+	dst := filepath.Join(t.TempDir(), assetName)
+	var reportedBytes int64
+	if err := DownloadReleaseAsset(t.Context(), downloadURL, dst, "", func(bytesRead, totalBytes int64) {
+		reportedBytes = bytesRead
+	}); err != nil {
+		t.Fatalf("DownloadReleaseAsset 失败：%v", err)
+	}
+	if reportedBytes != int64(len(archiveBytes)) {
+		t.Fatalf("进度回调已读字节 = %d，期望 %d", reportedBytes, len(archiveBytes))
+	}
+
+	if err := VerifyUpdatePackageWithDownloadClient(t.Context(), checksumURL, info.ChecksumSigURL, dst, "", true); err != nil {
+		t.Fatalf("VerifyUpdatePackageWithDownloadClient 验签与校验失败：%v", err)
+	}
+	if mirrorDownloadHits < 4 {
+		t.Fatalf("探测+安装包+校验文件+签名文件均应经自定义镜像，实际命中 %d 次", mirrorDownloadHits)
+	}
+
+	// 非官方地址必须被拒绝。
+	if err := DownloadReleaseAsset(t.Context(), "https://evil.example.com/pkg.tar.gz", dst, "", nil); err == nil {
+		t.Fatal("非官方下载地址必须被拒绝")
+	}
+	if err := VerifyUpdatePackageWithDownloadClient(t.Context(), "https://evil.example.com/checksums.txt", info.ChecksumSigURL, dst, "", true); err == nil {
+		t.Fatal("非官方校验文件地址必须被拒绝")
+	}
+}

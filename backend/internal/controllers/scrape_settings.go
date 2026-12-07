@@ -5,9 +5,14 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"qmediasync/internal/ai"
+	"qmediasync/internal/configruntime"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 	"qmediasync/internal/requests"
@@ -38,12 +43,14 @@ type TmdbSettings struct {
 }
 
 type AiSettings struct {
-	EnableAi    models.AiAction `json:"enable_ai" form:"enable_ai"`
-	AiApiKey    string          `json:"ai_api_key" form:"ai_api_key"`
-	AiBaseUrl   string          `json:"ai_base_url" form:"ai_base_url"`
-	AiModelName string          `json:"ai_model_name" form:"ai_model_name"`
-	AiPrompt    string          `json:"ai_prompt" form:"ai_prompt"`
-	AiTimeout   int             `json:"ai_timeout" form:"ai_timeout"`
+	EnableAi      models.AiAction `json:"enable_ai" form:"enable_ai"`
+	AIProtocol    string          `json:"ai_protocol" form:"ai_protocol"`
+	AIEnableProxy bool            `json:"ai_enable_proxy" form:"ai_enable_proxy"`
+	AiApiKey      string          `json:"ai_api_key" form:"ai_api_key"`
+	AiBaseUrl     string          `json:"ai_base_url" form:"ai_base_url"`
+	AiModelName   string          `json:"ai_model_name" form:"ai_model_name"`
+	AiPrompt      string          `json:"ai_prompt" form:"ai_prompt"`
+	AiTimeout     int             `json:"ai_timeout" form:"ai_timeout"`
 }
 
 // GetTmdbSettings 获取 TMDB 设置。
@@ -120,8 +127,8 @@ func SaveAiSettings(c *gin.Context) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	if err := models.SaveAISettings(c.Request.Context(), models.ScrapeSettings{AiApiKey: reqData.AIAPIKey, AiBaseUrl: reqData.AIBaseURL, AiModelName: reqData.AIModelName, AiTimeout: reqData.AITimeout}); err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "保存 AI 识别设置失败", Cause: err, Secrets: []string{reqData.AIAPIKey}})
+	if err := models.SaveAISettings(c.Request.Context(), reqData.ToModel()); err != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "保存 AI 识别设置失败", Cause: err, Secrets: []string{reqData.NormalizedAIAPIKey()}})
 		return
 	}
 	httpapi.Success(c, http.StatusOK, nil, "AI 识别设置已保存")
@@ -129,40 +136,70 @@ func SaveAiSettings(c *gin.Context) {
 
 // TestAiSettings 测试 AI 识别设置。
 func TestAiSettings(c *gin.Context) {
-	reqData := requests.AISettingsRequest{}
+	reqData := requests.TestAISettingsRequest{}
 	if err := c.ShouldBindJSON(&reqData); err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	if err := reqData.Validate(); err != nil {
+	if err := reqData.AISettingsRequest.Validate(); err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	if reqData.AIAPIKey == "" || reqData.AIBaseURL == "" || reqData.AIModelName == "" {
-		var fields []httpapi.FieldError
-		for _, field := range []struct {
-			name, value string
-		}{{"ai_api_key", reqData.AIAPIKey}, {"ai_base_url", reqData.AIBaseURL}, {"ai_model_name", reqData.AIModelName}} {
-			if field.value == "" {
-				fields = append(fields, httpapi.FieldError{Field: field.name, Message: "必须填写"})
-			}
+	if missing := reqData.MissingCredentialFields(); len(missing) > 0 {
+		fields := make([]httpapi.FieldError, 0, len(missing))
+		for _, item := range missing {
+			fields = append(fields, httpapi.FieldError{Field: item.Field, Message: item.Message})
 		}
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "请填写 API Key、接口地址和模型名称", FieldErrors: fields})
 		return
 	}
-	tmpScrapeSetting := &models.ScrapeSettings{
-		AiApiKey:    reqData.AIAPIKey,
-		AiBaseUrl:   reqData.AIBaseURL,
-		AiModelName: reqData.AIModelName,
-		AiTimeout:   reqData.AITimeout, AiPrompt: reqData.AIPrompt,
+
+	protocol := reqData.NormalizedAIProtocol()
+	apiKey := reqData.NormalizedAIAPIKey()
+	baseURL := reqData.NormalizedAIBaseURL()
+	modelName := reqData.NormalizedAIModelName()
+	if reqData.UsesBuiltinDefault() {
+		apiKey = strings.TrimSpace(helpers.DEFAULT_SC_API_KEY)
+		if apiKey == "" {
+			httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "AI_TEST_FAILED", Message: "未配置内置 AI 密钥，请填写自定义 AI 接口配置"})
+			return
+		}
+		baseURL = ai.DefaultAPIBaseURL
+		modelName = ai.DefaultModel
 	}
-	testResult := tmpScrapeSetting.TestAi(c.Request.Context())
+
+	proxyURL := ""
+	if reqData.AIEnableProxy {
+		proxyURL = strings.TrimSpace(configruntime.Current().Advanced.OutboundProxyURL)
+		if proxyURL == "" {
+			proxyURL = strings.TrimSpace(models.GetHTTPProxy())
+		}
+	}
+
+	client, err := ai.NewClient(ai.Config{
+		Protocol:          protocol,
+		BaseURL:           baseURL,
+		APIKey:            apiKey,
+		Model:             modelName,
+		Prompt:            reqData.AIPrompt,
+		Timeout:           time.Duration(reqData.NormalizedAITimeout()) * time.Second,
+		ProxyURL:          proxyURL,
+		MaxRetries:        ai.Retries(0),
+		NoFallbackBaseURL: true,
+	})
+	if err != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "AI_TEST_FAILED", Message: "初始化 AI 识别客户端失败", Cause: err, Secrets: []string{apiKey}})
+		return
+	}
+	defer client.Close()
+
+	testResult := client.TestConnection(c.Request.Context(), reqData.AIPrompt)
 	if testResult != nil {
 		status, code, message := http.StatusInternalServerError, "AI_TEST_FAILED", "AI 识别连接测试失败"
 		if timeout, ok := errors.AsType[net.Error](testResult); errors.Is(testResult, context.DeadlineExceeded) || ok && timeout.Timeout() {
 			status, code, message = http.StatusGatewayTimeout, "UPSTREAM_TIMEOUT", "AI 识别连接测试超时"
 		}
-		httpapi.Failure(c, status, httpapi.Error{Code: code, Message: message, Cause: testResult, Secrets: []string{reqData.AIAPIKey}})
+		httpapi.Failure(c, status, httpapi.Error{Code: code, Message: message, Cause: testResult, Secrets: []string{apiKey}})
 		return
 	}
 	httpapi.Success(c, http.StatusOK, nil, "AI 识别连接测试成功")
@@ -172,11 +209,19 @@ func TestAiSettings(c *gin.Context) {
 func GetAiSettings(c *gin.Context) {
 	c.Header("Cache-Control", "no-store, private")
 	snapshot := models.GetScrapeSettingsSnapshot()
+	timeout := snapshot.AiTimeout
+	if timeout <= 0 {
+		timeout = ai.DefaultTimeoutSeconds
+	}
 	aiSettings := AiSettings{
-		AiApiKey:    snapshot.AiApiKey,
-		AiBaseUrl:   snapshot.AiBaseUrl,
-		AiModelName: snapshot.AiModelName,
-		AiTimeout:   snapshot.AiTimeout,
+		EnableAi:      snapshot.EnableAi,
+		AIProtocol:    ai.NormalizeProtocol(snapshot.AIProtocol),
+		AIEnableProxy: snapshot.AIEnableProxy,
+		AiApiKey:      snapshot.AiApiKey,
+		AiBaseUrl:     snapshot.AiBaseUrl,
+		AiModelName:   snapshot.AiModelName,
+		AiPrompt:      snapshot.AiPrompt,
+		AiTimeout:     timeout,
 	}
 	httpapi.Success(c, http.StatusOK, aiSettings, "")
 }

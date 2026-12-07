@@ -13,13 +13,17 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/robfig/cron/v3"
 	"gorm.io/gorm"
 
+	"qmediasync/internal/baidupan"
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/db"
+	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
@@ -51,7 +55,6 @@ func TestRequiredRequestFieldsUseDomainValidation(t *testing.T) {
 		{"cron-next", http.MethodGet, "/setting/cron", GetCronNextTime, map[string]any{"cron": "0 * * * *"}, []string{"cron"}, false},
 		{"cron-validate", http.MethodPost, "/cron/validate", ValidateCron, map[string]any{"cron_expression": "0 * * * *"}, []string{"cron_expression"}, false},
 		{"strm", http.MethodPost, "/setting/strm-config", UpdateStrmConfig, map[string]any{"strm_base_url": "http://qms.test", "cron": "0 * * * *", "add_path": 3}, []string{"strm_base_url", "cron"}, false},
-		{"queue-limit", http.MethodPost, "/115/queue/rate-limit", SetQueueRateLimit, map[string]any{"qps": 4, "qpm": 120, "qph": 1000}, []string{"qps", "qpm", "qph"}, false},
 		{"stats-clean", http.MethodPost, "/115/stats/clean", CleanOldRequestStats, map[string]any{"days": 7}, []string{"days"}, false},
 		{"api-key-create", http.MethodPost, "/api-keys", CreateAPIKey, map[string]any{"name": "new"}, []string{"name"}, false},
 		{"api-key-status", http.MethodPut, "/api-keys/:id/status", UpdateAPIKeyStatus, map[string]any{"is_active": true}, []string{"is_active"}, false},
@@ -135,7 +138,7 @@ func TestRequiredRequestFieldsUseDomainValidation(t *testing.T) {
 	})
 	for _, test := range []struct{ name, method, path, body string }{
 		{"wrong-string-type", http.MethodPost, "/setting/log", `{"level":123}`},
-		{"wrong-number-type", http.MethodPost, "/115/queue/rate-limit", `{"qps":"private-value","qpm":120,"qph":1000}`},
+		{"wrong-number-type", http.MethodPost, "/115/stats/clean", `{"days":"private-value"}`},
 		{"wrong-bool-type", http.MethodPut, fmt.Sprintf("/api-keys/%d/status", apiKey.ID), `{"is_active":"private-value"}`},
 		{"malformed-json", http.MethodPost, "/api-keys", `{"name":`},
 	} {
@@ -836,4 +839,247 @@ func TestUpdateStrmConfigUpdatesOnlyStrmCronEntry(t *testing.T) {
 	if findEntryByMinuteHour(23, 5) != updatedEntry {
 		t.Fatal("unchanged STRM Cron rebuilt existing entry")
 	}
+}
+
+func TestCanonicalDomainSettingsAPIsHotApply(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldSettings, oldLogger := models.SettingsGlobal, helpers.AppLogger
+	oldBaiduQPS := baidupan.CurrentAPIRateLimit()
+	prevCacheInst, prevCacheSize := db.Cache.SwapInstance(nil, 0)
+	t.Cleanup(func() {
+		baidupan.SetAPIRateLimit(oldBaiduQPS)
+		github.UpdateNetworkConfig("", "")
+		_ = baidupan.SetHTTPProxy("")
+		_ = openlist.SetHTTPProxy("")
+		openlist.SetRateLimitConfig(0, openlist.DEFAULT_MAX_RETRIES, openlist.DEFAULT_RETRY_DELAY)
+		db.Cache.SwapInstance(prevCacheInst, prevCacheSize)
+		models.SettingsGlobal = oldSettings
+		helpers.AppLogger = oldLogger
+		configruntime.Reset()
+	})
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	setupControllerTestDB(t, &models.Settings{}, &models.ScrapeSettings{})
+	def := models.DefaultV75Settings()
+	if err := db.Db.Create(&def).Error; err != nil {
+		t.Fatal(err)
+	}
+	models.LoadSettings()
+	db.Cache.InitWithSize(db.DefaultCacheSizeBytes)
+	if err := models.StartSettingsRuntime(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = models.StopSettingsRuntime(context.Background()) })
+
+	r := gin.New()
+	_ = r.SetTrustedProxies(nil)
+	r.GET("/setting/strm-defaults", GetStrmDefaults)
+	r.POST("/setting/strm-defaults", UpdateStrmDefaults)
+	r.GET("/setting/playback", GetPlaybackSettings)
+	r.POST("/setting/playback", UpdatePlaybackSettings)
+	r.GET("/setting/transfer-providers", GetTransferProviders)
+	r.POST("/setting/transfer-providers", UpdateTransferProviders)
+	r.GET("/setting/access-security", GetAccessSecuritySettings)
+	r.POST("/setting/access-security", UpdateAccessSecuritySettings)
+	r.GET("/setting/network", GetNetworkSettings)
+	r.POST("/setting/network", UpdateNetworkSettings)
+	r.POST("/setting/network/test", TestNetworkSettings)
+	r.GET("/setting/advanced", GetAdvancedSettings)
+	r.POST("/setting/advanced", UpdateAdvancedSettings)
+	r.GET("/client-ip-probe", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ip": httpapi.ClientIP(c), "https": httpapi.IsHTTPS(c)})
+	})
+
+	doJSON := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	t.Run("strm-defaults and playback stay decoupled", func(t *testing.T) {
+		rec := doJSON(http.MethodPost, "/setting/playback", `{"local_proxy":1,"multi_playback_enabled":1,"strm_preload_enabled":1,"url_validity_check_enabled":0,"url_validity_check_timeout_seconds":7}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /setting/playback failed: %d %s", rec.Code, rec.Body)
+		}
+		// 更新 strm-defaults 且省略 local_proxy，不得覆盖播放开关。
+		rec = doJSON(http.MethodPost, "/setting/strm-defaults", `{"strm_base_url":"http://strm.local:12333","cron":"15 * * * *","min_video_size":50,"video_ext_arr":[".mkv"],"meta_ext_arr":[".nfo"],"exclude_name_arr":[],"exclude_name_regex_arr":[],"upload_meta":0,"download_meta":1,"delete_dir":1,"add_path":2,"check_meta_mtime":1}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /setting/strm-defaults failed: %d %s", rec.Code, rec.Body)
+		}
+		pbRec := doJSON(http.MethodGet, "/setting/playback", "")
+		var pbResp httpapi.APIResponse[models.PlaybackSettingsState]
+		if err := json.Unmarshal(pbRec.Body.Bytes(), &pbResp); err != nil {
+			t.Fatal(err)
+		}
+		if pbResp.Data.LocalProxy != 1 || pbResp.Data.MultiPlaybackEnabled != 1 || pbResp.Data.StrmPreloadEnabled != 1 ||
+			pbResp.Data.URLValidityCheckEnabled != 0 || pbResp.Data.URLValidityCheckTimeoutSeconds != 7 {
+			t.Fatalf("playback settings unexpected after strm-defaults save: %+v", pbResp.Data)
+		}
+		if models.IsURLValidityCheckEnabled() {
+			t.Fatal("IsURLValidityCheckEnabled() should immediately reflect false")
+		}
+	})
+
+	t.Run("transfer-providers updates baidupan_api_qps live", func(t *testing.T) {
+		rec := doJSON(http.MethodPost, "/setting/transfer-providers", `{"download_threads":2,"upload_threads":3,"file_detail_threads":4,"openlist_qps":5,"openlist_retry":2,"openlist_retry_delay":45,"baidupan_api_qps":7,"file_list_page_size":500}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /setting/transfer-providers failed: %d %s", rec.Code, rec.Body)
+		}
+		if got := baidupan.CurrentAPIRateLimit(); got != 7 {
+			t.Fatalf("baidupan.CurrentAPIRateLimit() = %d, want 7", got)
+		}
+		if got := configruntime.Current().Transfer.BaiduPanAPIQPS; got != 7 {
+			t.Fatalf("configruntime Transfer.BaiduPanAPIQPS = %d, want 7", got)
+		}
+		getRec := doJSON(http.MethodGet, "/setting/transfer-providers", "")
+		var resp httpapi.APIResponse[TransferProvidersResponse]
+		if err := json.Unmarshal(getRec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Data.BaiduPanApiQPS != 7 || resp.Data.UploadThreads != 3 {
+			t.Fatalf("GET /setting/transfer-providers mismatch: %+v", resp.Data)
+		}
+	})
+
+	t.Run("access-security hot-publishes trusted_proxies and supports explicit empty slice", func(t *testing.T) {
+		probe := func(remoteAddr, xff, proto string) (string, bool) {
+			req := httptest.NewRequest(http.MethodGet, "/client-ip-probe", nil)
+			req.RemoteAddr = remoteAddr
+			req.Header.Set("X-Forwarded-For", xff)
+			req.Header.Set("X-Forwarded-Proto", proto)
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			var out struct {
+				IP    string `json:"ip"`
+				HTTPS bool   `json:"https"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+			return out.IP, out.HTTPS
+		}
+
+		// 默认信任 127.0.0.1/8，应采信转发头。
+		ip, isHTTPS := probe("127.0.0.1:4444", "203.0.113.10", "https")
+		if ip != "203.0.113.10" || !isHTTPS {
+			t.Fatalf("default trusted proxy failed: ip=%s https=%v", ip, isHTTPS)
+		}
+
+		// 显式置空 [] 表示不信任任何代理，立即热生效。
+		rec := doJSON(http.MethodPost, "/setting/access-security", `{"trusted_origins":["https://ui.example.com"],"trusted_proxies":[]}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /setting/access-security empty failed: %d %s", rec.Code, rec.Body)
+		}
+		ip, isHTTPS = probe("127.0.0.1:4444", "203.0.113.10", "https")
+		if ip != "127.0.0.1" || isHTTPS {
+			t.Fatalf("empty trusted_proxies should reject forwarded headers immediately: ip=%s https=%v", ip, isHTTPS)
+		}
+
+		// 非法 CIDR 返回 400 且不破坏已有配置。
+		badRec := doJSON(http.MethodPost, "/setting/access-security", `{"trusted_proxies":["invalid-cidr"]}`)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid CIDR should return 400: %d %s", badRec.Code, badRec.Body)
+		}
+		// 单独添加公网反代 IP 后立即生效。
+		rec = doJSON(http.MethodPost, "/setting/access-security", `{"trusted_proxies":["198.51.100.2/32"]}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /setting/access-security custom CIDR failed: %d %s", rec.Code, rec.Body)
+		}
+		ip, isHTTPS = probe("198.51.100.2:4444", "203.0.113.20", "https")
+		if ip != "203.0.113.20" || !isHTTPS {
+			t.Fatalf("custom trusted proxy did not take effect: ip=%s https=%v", ip, isHTTPS)
+		}
+	})
+
+	t.Run("network save and test mirror without mutating saved config", func(t *testing.T) {
+		mirrorServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "github.com/chen8945/QMediaSync/releases") ||
+				(r.URL.Path == "/fetch" && strings.Contains(r.URL.Query().Get("url"), "github.com/chen8945/QMediaSync/releases")) {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer mirrorServer.Close()
+
+		var deadProxyHits atomic.Int32
+		deadProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			deadProxyHits.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		defer deadProxy.Close()
+
+		// 测试接口不修改已保存配置；自定义镜像带查询令牌时必须脱敏回显，且直连镜像不经出站代理（与运行期 Tier 1 一致）。
+		tokenMirror := mirrorServer.URL + "/fetch?token=mirrorsecret123&url={url}"
+		testRec := doJSON(http.MethodPost, "/setting/network/test", fmt.Sprintf(`{"target":"github_mirror","github_mirror_url":%q,"outbound_proxy_url":%q}`, tokenMirror, deadProxy.URL))
+		if testRec.Code != http.StatusOK {
+			t.Fatalf("POST /setting/network/test failed: %d %s", testRec.Code, testRec.Body)
+		}
+		if deadProxyHits.Load() != 0 {
+			t.Fatalf("测试自定义 GitHub 镜像应直连而非走代理：proxyHits=%d", deadProxyHits.Load())
+		}
+		if strings.Contains(testRec.Body.String(), "mirrorsecret123") {
+			t.Fatalf("POST /setting/network/test 泄露了镜像查询令牌：%s", testRec.Body)
+		}
+		var testResp httpapi.APIResponse[NetworkTestResult]
+		if err := json.Unmarshal(testRec.Body.Bytes(), &testResp); err != nil {
+			t.Fatalf("解析测试响应失败：%v", err)
+		}
+		if testResp.Data.GitHubMirror == nil || testResp.Data.GitHubMirror.MirrorURL != mirrorServer.URL+"/fetch" {
+			t.Fatalf("mirror_url 未按展示规则脱敏：%+v", testResp.Data.GitHubMirror)
+		}
+		if got := github.CurrentCustomMirrorURL(); got != "" {
+			t.Fatalf("network/test mutated github manager mirror: %q", got)
+		}
+
+		// 镜像探测失败场景同样不得回显查询令牌。
+		failMirror := mirrorServer.URL + "/missing?token=failsecret456&url={url}"
+		failRec := doJSON(http.MethodPost, "/setting/network/test", fmt.Sprintf(`{"target":"github_mirror","github_mirror_url":%q}`, failMirror))
+		if failRec.Code != http.StatusInternalServerError {
+			t.Fatalf("不可达镜像测试预期 500，实际 %d %s", failRec.Code, failRec.Body)
+		}
+		if strings.Contains(failRec.Body.String(), "failsecret456") {
+			t.Fatalf("失败响应泄露了镜像查询令牌：%s", failRec.Body)
+		}
+
+		// 保存网络配置热更新 github.Manager 与 configruntime，并脱敏回显代理凭据。
+		saveRec := doJSON(http.MethodPost, "/setting/network", fmt.Sprintf(`{"outbound_proxy_url":"http://alice:topsecret@127.0.0.1:7890","github_mirror_url":%q}`, mirrorServer.URL+"/"))
+		if saveRec.Code != http.StatusOK {
+			t.Fatalf("POST /setting/network failed: %d %s", saveRec.Code, saveRec.Body)
+		}
+		if strings.Contains(saveRec.Body.String(), "topsecret") || strings.Contains(saveRec.Body.String(), "alice") {
+			t.Fatalf("POST /setting/network leaked credentials: %s", saveRec.Body)
+		}
+		if got := github.CurrentCustomMirrorURL(); got != mirrorServer.URL {
+			t.Fatalf("github.CurrentCustomMirrorURL() = %q, want %q", got, mirrorServer.URL)
+		}
+		if got := configruntime.Current().Advanced.GitHubMirrorURL; got != mirrorServer.URL {
+			t.Fatalf("configruntime Advanced.GitHubMirrorURL = %q, want %q", got, mirrorServer.URL)
+		}
+	})
+
+	t.Run("advanced updates cache size live via db.Cache.Resize", func(t *testing.T) {
+		if err := db.Cache.Set("warm-key", []byte("warm-value"), 300); err != nil {
+			t.Fatal(err)
+		}
+		rec := doJSON(http.MethodPost, "/setting/advanced", `{"cache_size_mb":16,"auth_server":"https://auth.example.com","new_auth_server":"https://oauth.example.com","baidupan_app_id":"CustomApp","log_level":"debug"}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /setting/advanced failed: %d %s", rec.Code, rec.Body)
+		}
+		if got := db.Cache.SizeBytes(); got != 16*1024*1024 {
+			t.Fatalf("db.Cache.SizeBytes() = %d, want %d", got, 16*1024*1024)
+		}
+		if got := string(db.Cache.Get("warm-key")); got != "warm-value" {
+			t.Fatalf("db.Cache warm migration lost entry: got %q", got)
+		}
+		snap := configruntime.Current()
+		if snap.Advanced.CacheSizeBytes != 16*1024*1024 || snap.Advanced.AuthServer != "https://auth.example.com" ||
+			snap.Advanced.NewAuthServer != "https://oauth.example.com" || snap.Advanced.BaiduPanAppID != "CustomApp" ||
+			snap.LogPolicy.Level != "debug" {
+			t.Fatalf("configruntime Advanced/LogPolicy mismatch: %+v", snap)
+		}
+	})
 }

@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 
+	"qmediasync/internal/ai"
 	"qmediasync/internal/models"
 	"qmediasync/internal/validation"
 )
@@ -41,12 +42,14 @@ func (r TMDBSettingsRequest) Validate() error {
 
 // AISettingsRequest AI 设置请求。
 type AISettingsRequest struct {
-	EnableAI    models.AiAction `json:"enable_ai" form:"enable_ai"`
-	AIAPIKey    string          `json:"ai_api_key" form:"ai_api_key"`
-	AIBaseURL   string          `json:"ai_base_url" form:"ai_base_url"`
-	AIModelName string          `json:"ai_model_name" form:"ai_model_name"`
-	AIPrompt    string          `json:"ai_prompt" form:"ai_prompt"`
-	AITimeout   int             `json:"ai_timeout" form:"ai_timeout"`
+	EnableAI      models.AiAction `json:"enable_ai" form:"enable_ai"`
+	AIProtocol    string          `json:"ai_protocol" form:"ai_protocol"`
+	AIEnableProxy bool            `json:"ai_enable_proxy" form:"ai_enable_proxy"`
+	AIAPIKey      string          `json:"ai_api_key" form:"ai_api_key"`
+	AIBaseURL     string          `json:"ai_base_url" form:"ai_base_url"`
+	AIModelName   string          `json:"ai_model_name" form:"ai_model_name"`
+	AIPrompt      string          `json:"ai_prompt" form:"ai_prompt"`
+	AITimeout     int             `json:"ai_timeout" form:"ai_timeout"`
 }
 
 // Validate 校验 AI 设置请求。
@@ -60,6 +63,11 @@ func (r AISettingsRequest) Validate() error {
 			return err
 		}
 	}
+	if strings.TrimSpace(r.AIProtocol) != "" {
+		if err := validation.OneOfString("ai_protocol", strings.TrimSpace(r.AIProtocol), ai.SupportedProtocols()); err != nil {
+			return err
+		}
+	}
 	if err := validation.HTTPURL("ai_base_url", r.AIBaseURL, true); err != nil {
 		return err
 	}
@@ -69,7 +77,96 @@ func (r AISettingsRequest) Validate() error {
 		}
 	}
 	if r.AITimeout != 0 {
-		return validation.RangeInt("ai_timeout", r.AITimeout, 5, 600)
+		return validation.RangeInt("ai_timeout", r.AITimeout, ai.MinTimeoutSeconds, ai.MaxTimeoutSeconds)
+	}
+	return nil
+}
+
+// NormalizedAIProtocol 返回规范化后的 AI 协议，空值回退为 openai_chat。
+func (r AISettingsRequest) NormalizedAIProtocol() string {
+	return ai.NormalizeProtocol(r.AIProtocol)
+}
+
+// NormalizedAIAPIKey 返回裁剪首尾空白后的 API Key。
+func (r AISettingsRequest) NormalizedAIAPIKey() string {
+	return strings.TrimSpace(r.AIAPIKey)
+}
+
+// NormalizedAIBaseURL 返回裁剪首尾空白后的接口地址。
+func (r AISettingsRequest) NormalizedAIBaseURL() string {
+	return strings.TrimSpace(r.AIBaseURL)
+}
+
+// NormalizedAIModelName 返回裁剪首尾空白后的模型名称。
+func (r AISettingsRequest) NormalizedAIModelName() string {
+	return strings.TrimSpace(r.AIModelName)
+}
+
+// NormalizedAITimeout 返回生效的超时时间（秒），0 默认回退为 60 秒。
+func (r AISettingsRequest) NormalizedAITimeout() int {
+	if r.AITimeout == 0 {
+		return ai.DefaultTimeoutSeconds
+	}
+	return r.AITimeout
+}
+
+// ToModel 将 AI 设置请求转换为模型持久化输入。
+func (r AISettingsRequest) ToModel() models.ScrapeSettings {
+	return models.ScrapeSettings{
+		EnableAi:      r.EnableAI,
+		AIProtocol:    r.NormalizedAIProtocol(),
+		AIEnableProxy: r.AIEnableProxy,
+		AiApiKey:      r.NormalizedAIAPIKey(),
+		AiBaseUrl:     r.NormalizedAIBaseURL(),
+		AiModelName:   r.NormalizedAIModelName(),
+		AiPrompt:      r.AIPrompt,
+		AiTimeout:     r.NormalizedAITimeout(),
+	}
+}
+
+// TestAISettingsRequest AI 识别连接测试请求。
+type TestAISettingsRequest struct {
+	AISettingsRequest
+}
+
+// UsesBuiltinDefault 判断本次测试是否允许使用内置 SiliconFlow 默认配置：
+// 仅当非 enforce 模式、协议为 openai_chat 且三项自定义凭据均留空时返回 true。
+func (r TestAISettingsRequest) UsesBuiltinDefault() bool {
+	return r.EnableAI != models.AiActionEnforce &&
+		r.NormalizedAIProtocol() == ai.ProtocolOpenAIChat &&
+		r.NormalizedAIAPIKey() == "" &&
+		r.NormalizedAIBaseURL() == "" &&
+		r.NormalizedAIModelName() == ""
+}
+
+// MissingCredentialFields 返回当前测试配置下缺失的必填凭据字段列表。
+func (r TestAISettingsRequest) MissingCredentialFields() []validation.Error {
+	if r.UsesBuiltinDefault() {
+		return nil
+	}
+	var missing []validation.Error
+	for _, field := range []struct {
+		name  string
+		value string
+	}{
+		{"ai_api_key", r.NormalizedAIAPIKey()},
+		{"ai_base_url", r.NormalizedAIBaseURL()},
+		{"ai_model_name", r.NormalizedAIModelName()},
+	} {
+		if field.value == "" {
+			missing = append(missing, validation.Error{Field: field.name, Message: "必须填写"})
+		}
+	}
+	return missing
+}
+
+// Validate 校验 AI 识别连接测试请求。
+func (r TestAISettingsRequest) Validate() error {
+	if err := r.AISettingsRequest.Validate(); err != nil {
+		return err
+	}
+	if missing := r.MissingCredentialFields(); len(missing) > 0 {
+		return missing[0]
 	}
 	return nil
 }

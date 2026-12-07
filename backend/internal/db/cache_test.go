@@ -90,8 +90,33 @@ func TestCacheNilAndUnavailableSafety(t *testing.T) {
 		t.Fatalf("nil 缓存 Resize() err = %v，期望 ErrCacheUnavailable", err)
 	}
 	nilCache.InitWithSize(MinCacheSizeBytes)
+	nilCache.Clear()
+	zeroCache.Clear()
 	if prevInst, prevSize := nilCache.SwapInstance(nil, 0); prevInst != nil || prevSize != 0 {
 		t.Fatalf("nil 缓存 SwapInstance() = (%v, %d)，期望 (nil, 0)", prevInst, prevSize)
+	}
+}
+
+func TestCacheClearRemovesAllEntries(t *testing.T) {
+	cache := NewCache(MinCacheSizeBytes)
+	if err := cache.Set("k1", []byte("v1"), 60); err != nil {
+		t.Fatalf("写入 k1 失败：%v", err)
+	}
+	if err := cache.Set("k2", []byte("v2"), 0); err != nil {
+		t.Fatalf("写入 k2 失败：%v", err)
+	}
+	cache.Clear()
+	if !cache.Available() || cache.SizeBytes() != MinCacheSizeBytes {
+		t.Fatalf("Clear 后缓存应保持可用与原容量：available=%v size=%d", cache.Available(), cache.SizeBytes())
+	}
+	if got := cache.Get("k1"); got != nil {
+		t.Fatalf("Clear 后 k1 仍存在：%q", got)
+	}
+	if got := cache.Get("k2"); got != nil {
+		t.Fatalf("Clear 后 k2 仍存在：%q", got)
+	}
+	if err := cache.Set("k3", []byte("v3"), 60); err != nil || string(cache.Get("k3")) != "v3" {
+		t.Fatalf("Clear 后缓存写入异常：err=%v got=%q", err, cache.Get("k3"))
 	}
 }
 
@@ -387,5 +412,49 @@ func TestCacheConcurrentOperationsAndResize(t *testing.T) {
 	wg.Wait()
 	if !cache.Available() {
 		t.Fatal("并发操作结束后缓存应保持可用")
+	}
+}
+
+func TestCacheConcurrentResizeAndClearNeverResurrectsEntries(t *testing.T) {
+	sizes := []int{12 * 1024 * 1024, MinCacheSizeBytes, 10 * 1024 * 1024, 14 * 1024 * 1024}
+	const entryCount = 400
+
+	for round := range 6 {
+		cache := NewCache(MinCacheSizeBytes)
+		for i := range entryCount {
+			if err := cache.Set(fmt.Sprintf("round-%d-key-%d", round, i), []byte("stale-value"), 300); err != nil {
+				t.Fatalf("预置缓存条目失败：%v", err)
+			}
+		}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			<-start
+			if err := cache.Resize(sizes[round%len(sizes)]); err != nil {
+				t.Errorf("并发 Resize 失败：%v", err)
+			}
+		})
+		wg.Go(func() {
+			<-start
+			cache.Clear()
+		})
+		// 并发只读探测，确保在 -race 下无读写竞争。
+		wg.Go(func() {
+			<-start
+			for i := range 50 {
+				_ = cache.Get(fmt.Sprintf("round-%d-key-%d", round, i))
+				_ = cache.SizeBytes()
+			}
+		})
+		close(start)
+		wg.Wait()
+
+		for i := range entryCount {
+			key := fmt.Sprintf("round-%d-key-%d", round, i)
+			if got := cache.Get(key); got != nil {
+				t.Fatalf("第 %d 轮并发 Resize+Clear 后条目 %s 被复活：%q", round, key, got)
+			}
+		}
 	}
 }

@@ -3,11 +3,14 @@ package controllers
 import (
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/gin-gonic/gin"
 
 	"qmediasync/internal/configruntime"
+	"qmediasync/internal/db"
 	"qmediasync/internal/emby"
+	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
@@ -271,4 +274,408 @@ func UpdateThreads(c *gin.Context) {
 		return
 	}
 	httpapi.Success(c, http.StatusOK, nil, "更新线程数成功", warnings...)
+}
+
+// GetStrmDefaults 获取 STRM 生成默认规则（可被单个同步目录覆盖）。
+func GetStrmDefaults(c *gin.Context) {
+	strm, _, _ := models.SettingsGlobal.StrmConfigSnapshot()
+	httpapi.Success(c, http.StatusOK, strm.ToMap(false, true), "获取 STRM 默认规则成功")
+}
+
+// UpdateStrmDefaults 更新 STRM 生成默认规则，不影响全局播放与加速开关。
+func UpdateStrmDefaults(c *gin.Context) {
+	var req requests.UpdateStrmDefaultsRequest
+	if err := c.ShouldBind(&req); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	if err := req.Validate(); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	saved, err := models.SaveStrmDefaults(c.Request.Context(), req.ToModel(), req.LocalProxy)
+	if err != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "更新 STRM 默认规则失败", Cause: err})
+		return
+	}
+	var warnings []string
+	if err := synccron.UpdateStrmCron(); err != nil {
+		helpers.AppLogger.Warnf("STRM 默认规则已保存，但全局定时同步更新失败：%v", err)
+		warnings = append(warnings, "STRM 默认规则已保存，但全局定时同步未更新，请重新保存重试")
+	}
+	httpapi.Success(c, http.StatusOK, saved.ToMap(false, true), "STRM 默认规则已更新", warnings...)
+}
+
+// GetPlaybackSettings 获取全局 STRM 播放与加速设置（含 115 播放链接有效性检查）。
+func GetPlaybackSettings(c *gin.Context) {
+	httpapi.Success(c, http.StatusOK, models.GetPlaybackSettingsState(), "获取播放设置成功")
+}
+
+// UpdatePlaybackSettings 更新全局 STRM 播放与加速设置，保存后即时热生效。
+func UpdatePlaybackSettings(c *gin.Context) {
+	var req requests.UpdatePlaybackSettingsRequest
+	if err := c.ShouldBind(&req); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	if err := req.Validate(); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	saved, err := models.SavePlaybackSettings(c.Request.Context(), req.ToUpdate())
+	if err != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "更新播放设置失败", Cause: err})
+		return
+	}
+	httpapi.Success(c, http.StatusOK, saved, "播放设置已更新")
+}
+
+// TransferProvidersResponse 网盘与传输策略响应。
+type TransferProvidersResponse struct {
+	DownloadThreads                int   `json:"download_threads"`
+	UploadThreads                  int   `json:"upload_threads"`
+	FileDetailThreads              int   `json:"file_detail_threads"`
+	OpenlistQPS                    int   `json:"openlist_qps"`
+	OpenlistRetry                  int   `json:"openlist_retry"`
+	OpenlistRetryDelay             int   `json:"openlist_retry_delay"`
+	BaiduPanApiQPS                 int   `json:"baidupan_api_qps"`
+	FileListPageSize               int   `json:"file_list_page_size"`
+	UploadRapidWaitEnabled         int   `json:"upload_rapid_wait_enabled"`
+	UploadRapidWaitTimeoutSeconds  int   `json:"upload_rapid_wait_timeout_seconds"`
+	UploadRapidWaitIntervalSeconds int   `json:"upload_rapid_wait_interval_seconds"`
+	UploadRapidWaitMinSize         int64 `json:"upload_rapid_wait_min_size"`
+	UploadRapidWaitForceSize       int64 `json:"upload_rapid_wait_force_size"`
+	UploadRapidWaitSkipUpload      int   `json:"upload_rapid_wait_skip_upload"`
+}
+
+func transferProvidersResponse(snap models.SettingThreadAndRapidWait) TransferProvidersResponse {
+	baiduQPS := snap.BaiduPanApiQPS
+	if baiduQPS <= 0 {
+		baiduQPS = models.DefaultBaiduPanApiQPS
+	}
+	return TransferProvidersResponse{
+		DownloadThreads:                snap.DownloadThreads,
+		UploadThreads:                  snap.UploadThreads,
+		FileDetailThreads:              snap.FileDetailThreads,
+		OpenlistQPS:                    snap.OpenlistQPS,
+		OpenlistRetry:                  snap.OpenlistRetry,
+		OpenlistRetryDelay:             snap.OpenlistRetryDelay,
+		BaiduPanApiQPS:                 baiduQPS,
+		FileListPageSize:               snap.GetFileListPageSize(),
+		UploadRapidWaitEnabled:         snap.UploadRapidWaitEnabled,
+		UploadRapidWaitTimeoutSeconds:  snap.UploadRapidWaitTimeoutSeconds,
+		UploadRapidWaitIntervalSeconds: snap.UploadRapidWaitIntervalSeconds,
+		UploadRapidWaitMinSize:         snap.UploadRapidWaitMinSize,
+		UploadRapidWaitForceSize:       snap.UploadRapidWaitForceSize,
+		UploadRapidWaitSkipUpload:      snap.UploadRapidWaitSkipUpload,
+	}
+}
+
+// GetTransferProviders 获取网盘与传输策略配置。
+func GetTransferProviders(c *gin.Context) {
+	httpapi.Success(c, http.StatusOK, transferProvidersResponse(models.GetThreadSettingsSnapshot()), "获取网盘与传输策略成功")
+}
+
+// UpdateTransferProviders 更新网盘与传输策略配置（包含 115、OpenList 与百度网盘独立 QPS）。
+func UpdateTransferProviders(c *gin.Context) {
+	var req requests.UpdateThreadsRequest
+	if err := c.ShouldBind(&req); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	if err := req.Validate(); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	warnings, err := models.SaveThreadSettings(c.Request.Context(), req.ToUpdate())
+	if err != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "更新网盘与传输策略失败", Cause: err})
+		return
+	}
+	httpapi.Success(c, http.StatusOK, transferProvidersResponse(models.GetThreadSettingsSnapshot()), "网盘与传输策略已更新", warnings...)
+}
+
+// AccessSecuritySettingsResponse 访问与代理安全设置响应。
+type AccessSecuritySettingsResponse struct {
+	TrustedOrigins        []string `json:"trusted_origins"`
+	TrustedProxies        []string `json:"trusted_proxies"`
+	DefaultTrustedProxies []string `json:"default_trusted_proxies"`
+}
+
+func accessSecuritySettingsResponse(state models.AccessSecuritySettingsState) AccessSecuritySettingsResponse {
+	return AccessSecuritySettingsResponse{
+		TrustedOrigins:        state.TrustedOrigins,
+		TrustedProxies:        state.TrustedProxies,
+		DefaultTrustedProxies: slices.Clone(configruntime.DefaultTrustedProxyCIDRs),
+	}
+}
+
+// GetAccessSecuritySettings 获取受信任来源与受信任反向代理配置。
+func GetAccessSecuritySettings(c *gin.Context) {
+	c.Header("Cache-Control", "no-store, private")
+	httpapi.Success(c, http.StatusOK, accessSecuritySettingsResponse(models.GetAccessSecuritySettingsState()), "获取访问安全设置成功")
+}
+
+// UpdateAccessSecuritySettings 更新受信任来源与受信任反向代理配置，保存即通过原子快照热生效。
+func UpdateAccessSecuritySettings(c *gin.Context) {
+	c.Header("Cache-Control", "no-store, private")
+	var req requests.UpdateAccessSecurityRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	if err := req.Validate(); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	saved, err := models.SaveAccessSecuritySettings(c.Request.Context(), req.ToUpdate())
+	if err != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "保存访问安全设置失败", Cause: err})
+		return
+	}
+	httpapi.Success(c, http.StatusOK, accessSecuritySettingsResponse(saved), "访问安全设置已更新")
+}
+
+// NetworkSettingsResponse 系统网络代理与 GitHub 更新镜像设置响应。
+type NetworkSettingsResponse struct {
+	OutboundProxyURL       string               `json:"outbound_proxy_url"`
+	HTTPProxy              string               `json:"http_proxy"`
+	CredentialsMasked      bool                 `json:"credentials_masked"`
+	GitHubMirrorURL        string               `json:"github_mirror_url"`
+	BuiltinGitHubMirrorURL string               `json:"builtin_github_mirror_url"`
+	ActiveGitHubChannel    github.ChannelStatus `json:"active_github_channel"`
+}
+
+func currentNetworkSettingsResponse() NetworkSettingsResponse {
+	storedProxy := models.GetHTTPProxy()
+	storedMirror := models.GetGitHubMirrorURL()
+	if snap := configruntime.Current(); snap.Generation > 0 {
+		if storedProxy == "" {
+			storedProxy = snap.Advanced.OutboundProxyURL
+		}
+		if storedMirror == "" {
+			storedMirror = snap.Advanced.GitHubMirrorURL
+		}
+	}
+	redacted := validation.RedactProxyURL(storedProxy)
+	return NetworkSettingsResponse{
+		OutboundProxyURL:       redacted,
+		HTTPProxy:              redacted,
+		CredentialsMasked:      redacted != storedProxy,
+		GitHubMirrorURL:        storedMirror,
+		BuiltinGitHubMirrorURL: github.GithubProxyURL,
+		ActiveGitHubChannel:    github.GetManager().ActiveChannelStatus(),
+	}
+}
+
+// GetNetworkSettings 获取系统出站代理与 GitHub 更新镜像配置。
+func GetNetworkSettings(c *gin.Context) {
+	c.Header("Cache-Control", "no-store, private")
+	httpapi.Success(c, http.StatusOK, currentNetworkSettingsResponse(), "获取网络设置成功")
+}
+
+// UpdateNetworkSettings 更新系统出站代理与 GitHub 更新镜像配置，保存后立即热应用。
+func UpdateNetworkSettings(c *gin.Context) {
+	c.Header("Cache-Control", "no-store, private")
+	var req requests.UpdateNetworkSettingsRequest
+	if err := c.ShouldBind(&req); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	if err := req.Validate(); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	update := req.ToUpdate()
+	var secrets []string
+	if update.OutboundProxyURL != nil && *update.OutboundProxyURL != "" {
+		secrets = append(secrets, *update.OutboundProxyURL)
+	}
+	warnings, err := models.SaveNetworkSettings(c.Request.Context(), update)
+	if err != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "更新网络设置失败", Cause: err, Secrets: secrets})
+		return
+	}
+	httpapi.Success(c, http.StatusOK, currentNetworkSettingsResponse(), "网络设置已更新", warnings...)
+}
+
+// NetworkProxyTestResult 出站代理连通性测试摘要。
+type NetworkProxyTestResult struct {
+	Success      bool                     `json:"success"`
+	ProxyURL     string                   `json:"proxy_url"`
+	ErrorMessage string                   `json:"error_message,omitempty"`
+	Detailed     *helpers.ProxyTestResult `json:"detailed,omitempty"`
+}
+
+// NetworkMirrorTestResult GitHub 自定义镜像连通性测试摘要。
+type NetworkMirrorTestResult struct {
+	Success      bool   `json:"success"`
+	MirrorURL    string `json:"mirror_url"`
+	LatencyMS    int64  `json:"latency_ms"`
+	ErrorMessage string `json:"error_message,omitempty"`
+}
+
+// NetworkTestResult 综合网络连通性测试结果。
+type NetworkTestResult struct {
+	Proxy        *NetworkProxyTestResult  `json:"proxy,omitempty"`
+	GitHubMirror *NetworkMirrorTestResult `json:"github_mirror,omitempty"`
+}
+
+// TestNetworkSettings 测试系统出站代理和/或 GitHub 自定义镜像连通性，不修改已保存配置或连接缓存。
+func TestNetworkSettings(c *gin.Context) {
+	c.Header("Cache-Control", "no-store, private")
+	var req requests.TestNetworkSettingsRequest
+	if err := c.ShouldBind(&req); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	if err := req.Validate(); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+
+	target := req.EffectiveTarget()
+	submittedProxy := req.EffectiveOutboundProxyURL()
+	resolvedProxy := ""
+	if submittedProxy != "" {
+		resolvedProxy = models.ResolveHTTPProxy(submittedProxy, models.GetHTTPProxy(), req.PreserveProxyCredentials)
+	}
+	mirrorURL := req.EffectiveGitHubMirrorURL()
+	if mirrorURL != "" {
+		if normalized, err := github.NormalizeMirrorURL(mirrorURL); err == nil {
+			mirrorURL = normalized
+		}
+	}
+
+	result := NetworkTestResult{}
+	var testErr error
+	var secrets []string
+	if resolvedProxy != "" {
+		secrets = append(secrets, resolvedProxy)
+	}
+
+	testProxy := target == "proxy" || (target == "all" && resolvedProxy != "")
+	testMirror := target == "github_mirror" || (target == "all" && mirrorURL != "")
+
+	if testProxy {
+		proxyResult := &NetworkProxyTestResult{
+			ProxyURL: validation.RedactProxyURL(resolvedProxy),
+		}
+		if req.Detailed == 1 {
+			detailed, err := helpers.TestHttpProxyAdvancedWithContext(c.Request.Context(), resolvedProxy)
+			if detailed != nil {
+				proxyResult.Detailed = detailed
+				proxyResult.Success = detailed.Success
+				if !detailed.Success {
+					proxyResult.ErrorMessage = detailed.ErrorMessage
+				}
+			}
+			if err != nil {
+				proxyResult.Success = false
+				if proxyResult.ErrorMessage == "" {
+					proxyResult.ErrorMessage = "出站代理连接测试失败"
+				}
+				testErr = errors.Join(testErr, err)
+			} else if !proxyResult.Success {
+				testErr = errors.Join(testErr, errors.New(proxyResult.ErrorMessage))
+			}
+		} else {
+			ok, err := helpers.TestHttpProxyWithContext(c.Request.Context(), resolvedProxy)
+			proxyResult.Success = ok && err == nil
+			if err != nil {
+				proxyResult.ErrorMessage = "出站代理连接测试失败"
+				testErr = errors.Join(testErr, err)
+			} else if !ok {
+				proxyResult.ErrorMessage = "出站代理连接测试失败"
+				testErr = errors.Join(testErr, errors.New("出站代理连接测试失败"))
+			}
+		}
+		result.Proxy = proxyResult
+	}
+
+	if testMirror {
+		// 与运行期 Tier 1 资产下载通道保持一致，自定义 GitHub 镜像始终直连探测，不叠加出站代理。
+		latency, err := github.TestMirrorConnection(c.Request.Context(), mirrorURL, "")
+		mirrorResult := &NetworkMirrorTestResult{
+			Success:   err == nil,
+			MirrorURL: github.SanitizeMirrorURLForDisplay(mirrorURL),
+			LatencyMS: latency.Milliseconds(),
+		}
+		if err != nil {
+			mirrorResult.ErrorMessage = "GitHub 更新镜像连接测试失败"
+			testErr = errors.Join(testErr, err)
+		}
+		result.GitHubMirror = mirrorResult
+	}
+
+	if testErr != nil {
+		code, message := "NETWORK_TEST_FAILED", "网络连接测试失败"
+		if testProxy && !testMirror {
+			code, message = "PROXY_TEST_FAILED", "出站代理连接测试失败"
+		} else if testMirror && !testProxy {
+			code, message = "MIRROR_TEST_FAILED", "GitHub 更新镜像连接测试失败"
+		}
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{
+			Code:    code,
+			Message: message,
+			Cause:   testErr,
+			Secrets: secrets,
+			Data:    result,
+		})
+		return
+	}
+	httpapi.Success(c, http.StatusOK, result, "网络连接测试成功")
+}
+
+// AdvancedSettingsResponse 高级系统参数响应。
+type AdvancedSettingsResponse struct {
+	CacheSizeBytes        int    `json:"cache_size_bytes"`
+	CacheSizeMB           int    `json:"cache_size_mb"`
+	MinCacheSizeBytes     int    `json:"min_cache_size_bytes"`
+	MaxCacheSizeBytes     int    `json:"max_cache_size_bytes"`
+	DefaultCacheSizeBytes int    `json:"default_cache_size_bytes"`
+	AuthServer            string `json:"auth_server"`
+	NewAuthServer         string `json:"new_auth_server"`
+	BaiduPanAppID         string `json:"baidupan_app_id"`
+	LogLevel              string `json:"log_level"`
+}
+
+func advancedSettingsResponse(state models.AdvancedSettingsState) AdvancedSettingsResponse {
+	return AdvancedSettingsResponse{
+		CacheSizeBytes:        state.CacheSizeBytes,
+		CacheSizeMB:           state.CacheSizeBytes / (1024 * 1024),
+		MinCacheSizeBytes:     db.MinCacheSizeBytes,
+		MaxCacheSizeBytes:     db.MaxCacheSizeBytes,
+		DefaultCacheSizeBytes: db.DefaultCacheSizeBytes,
+		AuthServer:            state.AuthServer,
+		NewAuthServer:         state.NewAuthServer,
+		BaiduPanAppID:         state.BaiduPanAppID,
+		LogLevel:              state.LogLevel,
+	}
+}
+
+// GetAdvancedSettings 获取高级系统参数配置。
+func GetAdvancedSettings(c *gin.Context) {
+	c.Header("Cache-Control", "no-store, private")
+	httpapi.Success(c, http.StatusOK, advancedSettingsResponse(models.GetAdvancedSettingsState()), "获取高级设置成功")
+}
+
+// UpdateAdvancedSettings 更新高级系统参数（内存缓存容量、OAuth 中转、百度 AppID 与日志等级），保存即热生效。
+func UpdateAdvancedSettings(c *gin.Context) {
+	c.Header("Cache-Control", "no-store, private")
+	var req requests.UpdateAdvancedSettingsRequest
+	if err := c.ShouldBind(&req); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	if err := req.Validate(); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	saved, warnings, err := models.SaveAdvancedSettings(c.Request.Context(), req.ToUpdate())
+	if err != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "保存高级设置失败", Cause: err})
+		return
+	}
+	httpapi.Success(c, http.StatusOK, advancedSettingsResponse(saved), "高级设置已更新", warnings...)
 }

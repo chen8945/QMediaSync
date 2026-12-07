@@ -193,13 +193,6 @@ func TestProxy115RequestValidate(t *testing.T) {
 }
 
 func TestConnectionAuxRequestValidate(t *testing.T) {
-	t.Run("队列限流通过", func(t *testing.T) {
-		req := QueueRateLimitRequest{QPS: 1, QPM: 60, QPH: 3600}
-		if err := req.Validate(); err != nil {
-			t.Fatalf("Validate() error = %v", err)
-		}
-	})
-
 	t.Run("清理统计天数超限失败", func(t *testing.T) {
 		req := CleanRequestStatsRequest{Days: 366}
 		if err := req.Validate(); err == nil {

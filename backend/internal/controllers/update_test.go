@@ -751,7 +751,7 @@ func TestGetLastReleaseAndUpdateToVersionRejectNonGitHubChannels(t *testing.T) {
 		})
 	}
 
-	t.Run("GetLastRelease 默认空渠道按 github 处理", func(t *testing.T) {
+	t.Run("GetLastRelease 默认空渠道按 github 处理并保持 JSON 数组响应格式", func(t *testing.T) {
 		github.GetManager()
 		github.UpdateConfig("")
 		http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -763,6 +763,16 @@ func TestGetLastReleaseAndUpdateToVersionRejectNonGitHubChannels(t *testing.T) {
 		GetLastRelease(c)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("默认渠道应返回 200，实际 %d %s", rec.Code, rec.Body)
+		}
+		var raw struct {
+			Status int             `json:"status"`
+			Data   json.RawMessage `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("解析响应失败：%v", err)
+		}
+		if trimmed := strings.TrimSpace(string(raw.Data)); !strings.HasPrefix(trimmed, "[") {
+			t.Fatalf("GET /api/update/last 的 data 必须保持 JSON 数组，实际：%s", trimmed)
 		}
 	})
 }
@@ -834,11 +844,14 @@ func TestUpdateToVersionMirrorPreflightAndSignatureRequirement(t *testing.T) {
 
 			releaseJSON := fmt.Sprintf(`[{"tag_name":"v9.9.9","assets":%s}]`, tc.assets)
 			http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				if req.URL.Host == "api.github.com" {
+				if req.URL.Host == "api.github.com" || req.URL.Host == "github.com" {
 					return nil, errors.New("direct github blocked")
 				}
 				if req.URL.Host == "gh.llkk.cc" && strings.HasSuffix(req.URL.Path, "/https://api.github.com/repos/chen8945/QMediaSync/releases") {
 					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(releaseJSON)), Request: req}, nil
+				}
+				if req.URL.Host == "gh.llkk.cc" && strings.HasSuffix(req.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt") {
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
 				}
 				t.Errorf("预检拒绝前不应发起资源下载：%s", req.URL)
 				return nil, errors.New("unexpected download")
@@ -880,4 +893,198 @@ func TestTriggerUpdateReportsStartFailure(t *testing.T) {
 	if err := triggerUpdate(); err == nil {
 		t.Fatal("更新进程启动失败必须传回调用方")
 	}
+}
+
+func TestGetUpdateChannelStatusAllModes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTransport := http.DefaultTransport
+	t.Cleanup(func() {
+		http.DefaultTransport = oldTransport
+		github.UpdateNetworkConfig(models.GetHTTPProxy(), "")
+	})
+
+	callHandler := func(t *testing.T) (httpapi.APIResponse[github.ChannelStatus], string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/update/channel", nil)
+		GetUpdateChannel(c)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GetUpdateChannel HTTP = %d, body = %s", rec.Code, rec.Body)
+		}
+		var body httpapi.APIResponse[github.ChannelStatus]
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("解析 GetUpdateChannel 响应失败：%v", err)
+		}
+		if body.Status != http.StatusOK {
+			t.Fatalf("body.Status = %d, want 200", body.Status)
+		}
+		return body, rec.Body.String()
+	}
+
+	t.Run("直连模式", func(t *testing.T) {
+		github.UpdateNetworkConfig("", "")
+		body, _ := callHandler(t)
+		if body.Data.Mode != github.ChannelModeDirect || body.Data.Label != "直连 GitHub" || body.Data.MirrorURL != "" || body.Data.ProxyConfigured {
+			t.Fatalf("direct status = %+v", body.Data)
+		}
+	})
+
+	t.Run("自定义镜像模式并去除查询参数敏感信息", func(t *testing.T) {
+		github.UpdateNetworkConfig("", "https://mirror.example.com/proxy?token=supersecret&url={url}")
+		body, raw := callHandler(t)
+		if body.Data.Mode != github.ChannelModeCustomMirror || body.Data.Label != "使用自定义镜像" || body.Data.MirrorURL != "https://mirror.example.com/proxy" || body.Data.ProxyConfigured {
+			t.Fatalf("custom_mirror status = %+v", body.Data)
+		}
+		if strings.Contains(raw, "supersecret") {
+			t.Fatalf("响应体泄露查询敏感参数：%s", raw)
+		}
+	})
+
+	t.Run("出站代理模式且不泄露凭据", func(t *testing.T) {
+		github.UpdateNetworkConfig("http://alice:proxysecret@127.0.0.1:7890", "")
+		body, raw := callHandler(t)
+		if body.Data.Mode != github.ChannelModeProxy || body.Data.Label != "使用系统代理" || body.Data.MirrorURL != "" || !body.Data.ProxyConfigured {
+			t.Fatalf("proxy status = %+v", body.Data)
+		}
+		if strings.Contains(raw, "proxysecret") || strings.Contains(raw, "alice") {
+			t.Fatalf("响应体泄露代理凭据：%s", raw)
+		}
+	})
+
+	t.Run("直连失败回退内置加速节点", func(t *testing.T) {
+		github.UpdateNetworkConfig("", "")
+		http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "github.com" {
+				return nil, errors.New("direct blocked")
+			}
+			if req.URL.Host == "gh.llkk.cc" && strings.HasSuffix(req.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt") {
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+			}
+			return nil, errors.New("unexpected host: " + req.URL.Host)
+		})
+		if _, err := github.GetManager().GetDownloadClient(t.Context()); err != nil {
+			t.Fatalf("GetDownloadClient 应回退内置节点：%v", err)
+		}
+		body, _ := callHandler(t)
+		if body.Data.Mode != github.ChannelModeBuiltinMirror || body.Data.Label != "内置加速节点" || body.Data.MirrorURL != github.GithubProxyURL || body.Data.ProxyConfigured {
+			t.Fatalf("builtin_mirror status = %+v", body.Data)
+		}
+	})
+}
+
+func TestUpdateToVersionCustomMirrorHardFailAndDownloadOnlySplit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldInfo, oldCancel := currentUpdateInfo, currentUpdateCancel
+	oldFnOS, oldRoot, oldConfig := helpers.IsFnOS, helpers.RootDir, helpers.ConfigDir
+	oldLogger, oldKey := helpers.AppLogger, updater.ReleaseSigningPublicKeyHex
+	oldTransport := http.DefaultTransport
+	t.Cleanup(func() {
+		currentUpdateInfo, currentUpdateCancel = oldInfo, oldCancel
+		helpers.IsFnOS, helpers.RootDir, helpers.ConfigDir = oldFnOS, oldRoot, oldConfig
+		helpers.AppLogger, updater.ReleaseSigningPublicKeyHex = oldLogger, oldKey
+		http.DefaultTransport = oldTransport
+		github.UpdateNetworkConfig(models.GetHTTPProxy(), "")
+	})
+
+	helpers.IsFnOS = false
+	helpers.RootDir = t.TempDir()
+	helpers.ConfigDir = t.TempDir()
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	updater.ReleaseSigningPublicKeyHex = ""
+	t.Setenv("DOCKER", "1")
+	t.Setenv("QMS_SYSTEMD_UPDATE", "")
+	t.Setenv("INVOCATION_ID", "")
+
+	goarch := runtime.GOARCH
+	if goarch == "amd64" {
+		goarch = "x86_64"
+	}
+	ext := ".tar.gz"
+	if runtime.GOOS == "windows" {
+		ext = ".zip"
+	}
+	assetName := fmt.Sprintf("QMediaSync_%s_%s%s", runtime.GOOS, goarch, ext)
+	releaseWithoutChecksums := fmt.Sprintf(`[{"tag_name":"v9.9.9","assets":[{"name":%q,"browser_download_url":"https://github.com/chen8945/QMediaSync/releases/download/v9.9.9/%s"}]}]`, assetName, assetName)
+
+	t.Run("自定义镜像不可达时直接返回503且绝不静默回退", func(t *testing.T) {
+		setCurrentUpdateInfoForTest(nil)
+		brokenMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		defer brokenMirror.Close()
+
+		github.UpdateNetworkConfig("", brokenMirror.URL)
+		http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Host {
+			case "api.github.com":
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(releaseWithoutChecksums)), Request: req}, nil
+			case "github.com", "gh.llkk.cc":
+				t.Errorf("自定义镜像不可达时不应回退直连或内置镜像：%s", req.URL)
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+			default:
+				return oldTransport.RoundTrip(req)
+			}
+		})
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/update/to-version", strings.NewReader(`{"version":"v9.9.9","channel":"github"}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		UpdateToVersion(c)
+
+		var body httpapi.APIResponse[any]
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusServiceUnavailable || body.ErrorCode != "UPDATE_SOURCE_UNAVAILABLE" {
+			t.Fatalf("响应 = %d %s, err=%v", rec.Code, rec.Body, err)
+		}
+		if !strings.Contains(body.Message, "自定义 GitHub 镜像") {
+			t.Fatalf("期望提示检查自定义镜像设置，实际：%q", body.Message)
+		}
+		if getCurrentUpdateInfoSnapshot() != nil {
+			t.Fatal("下载通道不可用时不应创建更新任务")
+		}
+	})
+
+	t.Run("仅支持下载的自定义镜像与直连API分离探测并在缺校验文件时拒绝", func(t *testing.T) {
+		setCurrentUpdateInfoForTest(nil)
+		downloadOnlyMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "api.github.com") {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt") {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			t.Errorf("预检拒绝前不应下载发布包：%s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer downloadOnlyMirror.Close()
+
+		github.UpdateNetworkConfig("", downloadOnlyMirror.URL)
+		http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "api.github.com" {
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(releaseWithoutChecksums)), Request: req}, nil
+			}
+			if req.URL.Host == "github.com" || req.URL.Host == "gh.llkk.cc" {
+				t.Errorf("自定义镜像生效时不应直接访问 %s", req.URL)
+				return nil, errors.New("unexpected fallback")
+			}
+			return oldTransport.RoundTrip(req)
+		})
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/update/to-version", strings.NewReader(`{"version":"v9.9.9","channel":"github"}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		UpdateToVersion(c)
+
+		var body httpapi.APIResponse[any]
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusBadRequest || body.ErrorCode != "UPDATE_CHECKSUM_MISSING" {
+			t.Fatalf("响应 = %d %s, err=%v", rec.Code, rec.Body, err)
+		}
+		if getCurrentUpdateInfoSnapshot() != nil {
+			t.Fatal("镜像预检缺少 checksums.txt 时不应启动更新任务")
+		}
+	})
 }

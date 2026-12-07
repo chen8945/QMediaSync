@@ -54,16 +54,17 @@ type Options struct {
 
 // Service 独立持有飞牛监听器、出站连接与来源缓存。
 type Service struct {
-	options      Options
-	opMu         sync.Mutex
-	mu           sync.Mutex
-	config       models.FnosProxyConfig
-	started      bool
-	running      bool
-	lastErr      string
-	current      *instance
-	closed       bool
-	httpsRunning bool
+	options             Options
+	certReloaderOptions []proxyhttp.CertReloaderOption
+	opMu                sync.Mutex
+	mu                  sync.Mutex
+	config              models.FnosProxyConfig
+	started             bool
+	running             bool
+	lastErr             string
+	current             *instance
+	closed              bool
+	httpsRunning        bool
 }
 
 type instance struct {
@@ -257,17 +258,24 @@ func (inst *instance) bind() (string, error) {
 		options.CertificateFile == "" || options.KeyFile == "" {
 		return "", nil
 	}
-	certificate, err := tls.LoadX509KeyPair(options.CertificateFile, options.KeyFile)
+	reloaderOpts := append([]proxyhttp.CertReloaderOption{
+		proxyhttp.WithWarnHandler(func(err error) {
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Warnf("[飞牛影视反代] TLS 证书热重载失败：%s", helpers.RedactSensitiveLog(err.Error()))
+			}
+		}),
+	}, inst.service.certReloaderOptions...)
+	reloader, err := proxyhttp.NewCertReloader(options.CertificateFile, options.KeyFile, reloaderOpts...)
 	if err != nil {
 		return "飞牛影视 HTTP 已运行，HTTPS 无法启动，请检查主站证书、私钥及读取权限后再次保存", nil
 	}
-	if err := inst.bindListener(options.HTTPSHost, options.HTTPSPort, &certificate); err != nil {
+	if err := inst.bindListener(options.HTTPSHost, options.HTTPSPort, reloader.TLSConfig()); err != nil {
 		return "飞牛影视 HTTP 已运行，HTTPS 端口无法监听，请检查端口占用与系统权限后再次保存", nil
 	}
 	return "", nil
 }
 
-func (inst *instance) bindListener(host string, port int, certificate *tls.Certificate) error {
+func (inst *instance) bindListener(host string, port int, tlsConfig *tls.Config) error {
 	address, err := listenAddress(host, port)
 	if err != nil {
 		return err
@@ -283,8 +291,8 @@ func (inst *instance) bindListener(host string, port int, certificate *tls.Certi
 	inst.listeners = append(inst.listeners, inst.conns.Wrap(listener))
 	server := &http.Server{Handler: inst, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second,
 		MaxHeaderBytes: 1 << 20, ErrorLog: log.New(io.Discard, "", 0)}
-	if certificate != nil {
-		server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{*certificate}, MinVersion: tls.VersionTLS12}
+	if tlsConfig != nil {
+		server.TLSConfig = tlsConfig
 	}
 	inst.servers = append(inst.servers, server)
 	return nil

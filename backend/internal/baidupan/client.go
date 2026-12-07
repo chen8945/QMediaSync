@@ -33,7 +33,7 @@ const (
 	defaultUserAgent         = "pan.baidu.com"
 	defaultAPITimeout        = 60 * time.Second
 	defaultUploadPartTimeout = 5 * time.Minute
-	defaultAPIRateLimitQPS   = 5
+	defaultAPIRateLimitQPS   = 3
 )
 
 var (
@@ -412,8 +412,12 @@ func SetHTTPProxy(proxyURL string) error {
 	return firstErr
 }
 
-// SetAPIRateLimit 更新全局默认 API 速率限制（QPS）并热更新所有已缓存客户端；qps <= 0 表示不限流。
+// SetAPIRateLimit 更新全局默认 API 速率限制（QPS）并热更新所有已缓存客户端。
+// 传入 <= 0 时自动回退到默认值（3 QPS），避免配置异常意外关闭全局限流。
 func SetAPIRateLimit(qps int) {
+	if qps <= 0 {
+		qps = defaultAPIRateLimitQPS
+	}
 	defaultConfigMu.Lock()
 	defaultRateLimit = qps
 	defaultConfigMu.Unlock()
@@ -421,6 +425,17 @@ func SetAPIRateLimit(qps int) {
 	cachedClients.ForEach(func(_ uint, client *Client) {
 		client.SetAPIRateLimit(qps)
 	})
+}
+
+// CurrentAPIRateLimit 返回当前全局生效的默认 API 速率限制（QPS）。
+func CurrentAPIRateLimit() int {
+	defaultConfigMu.RLock()
+	qps := defaultRateLimit
+	defaultConfigMu.RUnlock()
+	if qps <= 0 {
+		return defaultAPIRateLimitQPS
+	}
+	return qps
 }
 
 func UpdateToken(accountId uint, accessToken string) {

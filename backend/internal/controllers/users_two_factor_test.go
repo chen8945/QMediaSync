@@ -189,6 +189,9 @@ func setupTwoFactorControllerTest(t *testing.T) *twoFactorTestFixture {
 	oldConfigDir := helpers.ConfigDir
 	helpers.ConfigDir = t.TempDir()
 	t.Cleanup(func() { helpers.ConfigDir = oldConfigDir })
+	oldLimiter := defaultLoginRateLimiter
+	defaultLoginRateLimiter = NewLoginRateLimiter(loginFailureLimit, loginFailureWindow, loginLockDuration)
+	t.Cleanup(func() { defaultLoginRateLimiter = oldLimiter })
 	helpers.GlobalConfig = helpers.Config{JwtSecret: "test-secret"}
 	setupConcurrentControllerTestDB(t, &models.User{}, &models.UserSession{}, &models.ApiKey{})
 
@@ -294,7 +297,8 @@ func TestTwoFactorAlreadyEnabledReturns409AndPreservesSecret(t *testing.T) {
 	}
 	enableW := httptest.NewRecorder()
 	fixture.router.ServeHTTP(enableW, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/enable", fixture.current, fixture.currentCSRF, map[string]string{
-		"totp_code": code,
+		"current_password": "password123",
+		"totp_code":        code,
 	}))
 	var enableResp httpapi.APIResponse[any]
 	if err := json.Unmarshal(enableW.Body.Bytes(), &enableResp); err != nil {
@@ -321,7 +325,7 @@ func TestTwoFactorRejectsRevokedSessionWhileWaitingForLock(t *testing.T) {
 		body    any
 	}{
 		{name: "setup", path: "/user/two-factor/setup", handler: SetupTwoFactor},
-		{name: "enable", path: "/user/two-factor/enable", handler: EnableTwoFactor, body: map[string]string{"totp_code": "123456"}},
+		{name: "enable", path: "/user/two-factor/enable", handler: EnableTwoFactor, body: map[string]string{"current_password": "password123", "totp_code": "123456"}},
 		{name: "disable", path: "/user/two-factor/disable", handler: DisableTwoFactor, body: map[string]string{"password": "password123", "totp_code": "123456"}},
 	} {
 		t.Run(action.name, func(t *testing.T) {
@@ -358,7 +362,7 @@ func TestTwoFactorRejectsRevokedSessionWhileWaitingForLock(t *testing.T) {
 			changeDone := make(chan struct{})
 			go func() {
 				defer close(changeDone)
-				router.ServeHTTP(changeW, newCredentialChangeRequest(t, fixture.current, fixture.currentCSRF, "admin", "new-password123"))
+				router.ServeHTTP(changeW, newCredentialChangeRequestWithAuth(t, fixture.current, fixture.currentCSRF, "admin", "password123", "new-password123", ""))
 			}()
 			waitForCredentialTestSignal(t, "修改密码进入事务", changeEntered)
 
@@ -398,7 +402,7 @@ func TestTwoFactorRejectsRevokedSessionWhileWaitingForLock(t *testing.T) {
 		body    any
 	}{
 		{name: "SetupTwoFactor", handler: SetupTwoFactor},
-		{name: "EnableTwoFactor", handler: EnableTwoFactor, body: map[string]string{"totp_code": "123456"}},
+		{name: "EnableTwoFactor", handler: EnableTwoFactor, body: map[string]string{"current_password": "password123", "totp_code": "123456"}},
 		{name: "DisableTwoFactor", handler: DisableTwoFactor, body: map[string]string{"password": "password123", "totp_code": "123456"}},
 	} {
 		t.Run("direct/"+tc.name, func(t *testing.T) {
@@ -445,14 +449,40 @@ func TestTwoFactorSetupEnableAndDisableFlow(t *testing.T) {
 		t.Fatalf("SetupTwoFactor 返回密钥无效：%+v", setupResp.Data)
 	}
 
-	// 2. 启用 2FA
+	// 2. 启用 2FA：缺失或错误当前密码均被拒绝
 	code, err := helpers.GenerateTOTPCodeForTest(setupResp.Data.Secret, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
+	missingPassW := httptest.NewRecorder()
+	fixture.router.ServeHTTP(missingPassW, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/enable", fixture.current, fixture.currentCSRF, map[string]string{
+		"totp_code": code,
+	}))
+	var missingPassResp httpapi.APIResponse[any]
+	if err := json.Unmarshal(missingPassW.Body.Bytes(), &missingPassResp); err != nil {
+		t.Fatal(err)
+	}
+	if missingPassW.Code != http.StatusBadRequest || missingPassResp.ErrorCode != "INVALID_REQUEST" || len(missingPassResp.FieldErrors) != 1 || missingPassResp.FieldErrors[0].Field != "current_password" {
+		t.Fatalf("缺失当前密码启用 2FA 响应异常：HTTP=%d body=%s", missingPassW.Code, missingPassW.Body.String())
+	}
+
+	wrongPassEnableW := httptest.NewRecorder()
+	fixture.router.ServeHTTP(wrongPassEnableW, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/enable", fixture.current, fixture.currentCSRF, map[string]string{
+		"current_password": "wrong-password",
+		"totp_code":        code,
+	}))
+	var wrongPassEnableResp httpapi.APIResponse[any]
+	if err := json.Unmarshal(wrongPassEnableW.Body.Bytes(), &wrongPassEnableResp); err != nil {
+		t.Fatal(err)
+	}
+	if wrongPassEnableW.Code != http.StatusBadRequest || wrongPassEnableResp.ErrorCode != "CURRENT_PASSWORD_INVALID" {
+		t.Fatalf("错误当前密码启用 2FA 响应异常：HTTP=%d body=%s", wrongPassEnableW.Code, wrongPassEnableW.Body.String())
+	}
+
 	enableW := httptest.NewRecorder()
 	fixture.router.ServeHTTP(enableW, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/enable", fixture.current, fixture.currentCSRF, map[string]string{
-		"totp_code": code,
+		"current_password": "password123",
+		"totp_code":        code,
 	}))
 	if enableW.Code != http.StatusOK {
 		t.Fatalf("EnableTwoFactor 失败：HTTP=%d body=%s", enableW.Code, enableW.Body.String())
@@ -561,7 +591,8 @@ func TestTwoFactorHandlesSessionRevocationError(t *testing.T) {
 			w := httptest.NewRecorder()
 			if tc.enable {
 				fixture.router.ServeHTTP(w, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/enable", fixture.current, fixture.currentCSRF, map[string]string{
-					"totp_code": code,
+					"current_password": "password123",
+					"totp_code":        code,
 				}))
 			} else {
 				fixture.router.ServeHTTP(w, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/disable", fixture.current, fixture.currentCSRF, map[string]string{
@@ -579,4 +610,261 @@ func TestTwoFactorHandlesSessionRevocationError(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDisableTwoFactorRateLimitsAndConcurrentWithLoginRaceSafe(t *testing.T) {
+	t.Run("连续错误密码触发限流", func(t *testing.T) {
+		fixture := setupTwoFactorControllerTest(t)
+		defaultLoginRateLimiter = NewLoginRateLimiter(2, 15*time.Minute, 15*time.Minute)
+		secret := "JBSWY3DPEHPK3PXP"
+		encrypted, err := helpers.EncryptLocalSecret(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Model(fixture.user).Updates(map[string]any{
+			"two_factor_enabled": true,
+			"two_factor_secret":  encrypted,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		code, err := helpers.GenerateTOTPCodeForTest(secret, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for range 2 {
+			w := httptest.NewRecorder()
+			fixture.router.ServeHTTP(w, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/disable", fixture.current, fixture.currentCSRF, map[string]string{
+				"password":  "wrong-password",
+				"totp_code": code,
+			}))
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("错误密码关闭 2FA 应返回 400，实际 HTTP=%d body=%s", w.Code, w.Body.String())
+			}
+		}
+
+		lockedW := httptest.NewRecorder()
+		fixture.router.ServeHTTP(lockedW, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/disable", fixture.current, fixture.currentCSRF, map[string]string{
+			"password":  "password123",
+			"totp_code": code,
+		}))
+		var resp httpapi.APIResponse[any]
+		if err := json.Unmarshal(lockedW.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if lockedW.Code != http.StatusTooManyRequests || resp.ErrorCode != "RATE_LIMITED" {
+			t.Fatalf("达到失败阈值后关闭 2FA 应返回 429 RATE_LIMITED，实际 HTTP=%d body=%s", lockedW.Code, lockedW.Body.String())
+		}
+	})
+
+	t.Run("并发登录与关闭两步验证无数据竞争且锁外 bcrypt 不阻塞", func(t *testing.T) {
+		fixture := setupTwoFactorControllerTest(t)
+		defaultLoginRateLimiter = NewLoginRateLimiter(100, 15*time.Minute, 15*time.Minute)
+		secret := "JBSWY3DPEHPK3PXP"
+		encrypted, err := helpers.EncryptLocalSecret(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Model(fixture.user).Updates(map[string]any{
+			"two_factor_enabled": true,
+			"two_factor_secret":  encrypted,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		fixture.router.POST("/login", LoginAction)
+
+		code, err := helpers.GenerateTOTPCodeForTest(secret, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				body, _ := json.Marshal(map[string]string{"username": "admin", "password": "password123", "totp_code": code})
+				req := httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				fixture.router.ServeHTTP(w, req)
+				if w.Code != http.StatusOK && w.Code != http.StatusUnauthorized {
+					t.Errorf("并发登录返回意外状态：HTTP=%d body=%s", w.Code, w.Body.String())
+				}
+			})
+		}
+		disableW := httptest.NewRecorder()
+		wg.Go(func() {
+			fixture.router.ServeHTTP(disableW, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/disable", fixture.current, fixture.currentCSRF, map[string]string{
+				"password":  "password123",
+				"totp_code": code,
+			}))
+		})
+		wg.Wait()
+
+		if disableW.Code != http.StatusOK {
+			t.Fatalf("并发关闭两步验证失败：HTTP=%d body=%s", disableW.Code, disableW.Body.String())
+		}
+		var stored models.User
+		if err := db.Db.First(&stored, fixture.user.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if stored.IsTwoFactorEnabled() {
+			t.Fatalf("关闭两步验证后状态应为禁用：%+v", stored)
+		}
+	})
+}
+
+func findInvalidTOTPCodeForTest(t *testing.T, secret string) string {
+	t.Helper()
+	validCodes := map[string]bool{}
+	for offset := -60; offset <= 60; offset += 30 {
+		code, err := helpers.GenerateTOTPCodeForTest(secret, time.Now().Add(time.Duration(offset)*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		validCodes[code] = true
+	}
+	for i := range 100 {
+		candidate := fmt.Sprintf("%06d", i)
+		if !validCodes[candidate] {
+			return candidate
+		}
+	}
+	t.Fatal("未能构造无效 TOTP 验证码")
+	return ""
+}
+
+func TestTwoFactorRateLimitsTOTPFailuresAndEnablePasswordBruteForce(t *testing.T) {
+	const secret = "JBSWY3DPEHPK3PXP"
+
+	t.Run("EnableTwoFactor连续错误密码触发限流", func(t *testing.T) {
+		fixture := setupTwoFactorControllerTest(t)
+		defaultLoginRateLimiter = NewLoginRateLimiter(2, 15*time.Minute, 15*time.Minute)
+		encrypted, err := helpers.EncryptLocalSecret(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Model(fixture.user).Update("two_factor_pending_secret", encrypted).Error; err != nil {
+			t.Fatal(err)
+		}
+		validCode, err := helpers.GenerateTOTPCodeForTest(secret, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for range 2 {
+			w := httptest.NewRecorder()
+			fixture.router.ServeHTTP(w, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/enable", fixture.current, fixture.currentCSRF, map[string]string{
+				"current_password": "wrong-password",
+				"totp_code":        validCode,
+			}))
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("错误当前密码启用 2FA 应返回 400，实际 HTTP=%d body=%s", w.Code, w.Body.String())
+			}
+		}
+
+		lockedW := httptest.NewRecorder()
+		fixture.router.ServeHTTP(lockedW, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/enable", fixture.current, fixture.currentCSRF, map[string]string{
+			"current_password": "password123",
+			"totp_code":        validCode,
+		}))
+		var resp httpapi.APIResponse[any]
+		if err := json.Unmarshal(lockedW.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if lockedW.Code != http.StatusTooManyRequests || resp.ErrorCode != "RATE_LIMITED" || lockedW.Header().Get("Retry-After") == "" {
+			t.Fatalf("EnableTwoFactor 达到密码失败阈值后应返回 429 RATE_LIMITED，实际 HTTP=%d body=%s", lockedW.Code, lockedW.Body.String())
+		}
+	})
+
+	t.Run("EnableTwoFactor连续错误TOTP计入限流", func(t *testing.T) {
+		fixture := setupTwoFactorControllerTest(t)
+		defaultLoginRateLimiter = NewLoginRateLimiter(2, 15*time.Minute, 15*time.Minute)
+		encrypted, err := helpers.EncryptLocalSecret(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Model(fixture.user).Update("two_factor_pending_secret", encrypted).Error; err != nil {
+			t.Fatal(err)
+		}
+		invalidCode := findInvalidTOTPCodeForTest(t, secret)
+		validCode, err := helpers.GenerateTOTPCodeForTest(secret, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for range 2 {
+			w := httptest.NewRecorder()
+			fixture.router.ServeHTTP(w, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/enable", fixture.current, fixture.currentCSRF, map[string]string{
+				"current_password": "password123",
+				"totp_code":        invalidCode,
+			}))
+			var errResp httpapi.APIResponse[any]
+			if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusBadRequest || errResp.ErrorCode != "TWO_FACTOR_CODE_INVALID" {
+				t.Fatalf("错误 TOTP 启用 2FA 应返回 400 TWO_FACTOR_CODE_INVALID，实际 HTTP=%d body=%s", w.Code, w.Body.String())
+			}
+		}
+
+		lockedW := httptest.NewRecorder()
+		fixture.router.ServeHTTP(lockedW, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/enable", fixture.current, fixture.currentCSRF, map[string]string{
+			"current_password": "password123",
+			"totp_code":        validCode,
+		}))
+		var resp httpapi.APIResponse[any]
+		if err := json.Unmarshal(lockedW.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if lockedW.Code != http.StatusTooManyRequests || resp.ErrorCode != "RATE_LIMITED" {
+			t.Fatalf("EnableTwoFactor 连续错误 TOTP 后应触发 429 RATE_LIMITED，实际 HTTP=%d body=%s", lockedW.Code, lockedW.Body.String())
+		}
+	})
+
+	t.Run("DisableTwoFactor连续错误TOTP计入限流", func(t *testing.T) {
+		fixture := setupTwoFactorControllerTest(t)
+		defaultLoginRateLimiter = NewLoginRateLimiter(2, 15*time.Minute, 15*time.Minute)
+		encrypted, err := helpers.EncryptLocalSecret(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Model(fixture.user).Updates(map[string]any{
+			"two_factor_enabled": true,
+			"two_factor_secret":  encrypted,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		invalidCode := findInvalidTOTPCodeForTest(t, secret)
+		validCode, err := helpers.GenerateTOTPCodeForTest(secret, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for range 2 {
+			w := httptest.NewRecorder()
+			fixture.router.ServeHTTP(w, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/disable", fixture.current, fixture.currentCSRF, map[string]string{
+				"password":  "password123",
+				"totp_code": invalidCode,
+			}))
+			var errResp httpapi.APIResponse[any]
+			if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusBadRequest || errResp.ErrorCode != "TWO_FACTOR_CONFIRMATION_INVALID" {
+				t.Fatalf("错误 TOTP 关闭 2FA 应返回 400 TWO_FACTOR_CONFIRMATION_INVALID，实际 HTTP=%d body=%s", w.Code, w.Body.String())
+			}
+		}
+
+		lockedW := httptest.NewRecorder()
+		fixture.router.ServeHTTP(lockedW, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/disable", fixture.current, fixture.currentCSRF, map[string]string{
+			"password":  "password123",
+			"totp_code": validCode,
+		}))
+		var resp httpapi.APIResponse[any]
+		if err := json.Unmarshal(lockedW.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if lockedW.Code != http.StatusTooManyRequests || resp.ErrorCode != "RATE_LIMITED" {
+			t.Fatalf("DisableTwoFactor 连续错误 TOTP 后应触发 429 RATE_LIMITED，实际 HTTP=%d body=%s", lockedW.Code, lockedW.Body.String())
+		}
+	})
 }

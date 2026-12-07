@@ -445,4 +445,26 @@ func TestDefaultAppSettingsSnapshotTransferDefaults(t *testing.T) {
 	if snap.Transfer.FileDetailThreads != 3 {
 		t.Fatalf("DefaultAppSettingsSnapshot().Transfer.FileDetailThreads = %d, want 3", snap.Transfer.FileDetailThreads)
 	}
+	if snap.Transfer.BaiduPanAPIQPS != 3 {
+		t.Fatalf("DefaultAppSettingsSnapshot().Transfer.BaiduPanAPIQPS = %d, want 3", snap.Transfer.BaiduPanAPIQPS)
+	}
+
+	store := NewStore()
+	next := store.Current()
+	next.Transfer.BaiduPanAPIQPS = 8
+	published := store.Publish(next)
+	next.Transfer.BaiduPanAPIQPS = 1
+	published.Transfer.BaiduPanAPIQPS = 2
+
+	if got := store.Current().Transfer.BaiduPanAPIQPS; got != 8 {
+		t.Fatalf("Current().Transfer.BaiduPanAPIQPS = %d, want 8", got)
+	}
+	batch := store.CaptureBatch()
+	if batch.Transfer.BaiduPanAPIQPS != 8 {
+		t.Fatalf("CaptureBatch().Transfer.BaiduPanAPIQPS = %d, want 8", batch.Transfer.BaiduPanAPIQPS)
+	}
+	batch.Transfer.BaiduPanAPIQPS = 99
+	if got := store.Current().Transfer.BaiduPanAPIQPS; got != 8 {
+		t.Fatalf("mutating Batch Transfer.BaiduPanAPIQPS affected store: got %d, want 8", got)
+	}
 }

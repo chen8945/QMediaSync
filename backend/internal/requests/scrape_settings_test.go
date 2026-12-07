@@ -1,9 +1,12 @@
 package requests
 
 import (
+	"errors"
 	"testing"
 
+	"qmediasync/internal/ai"
 	"qmediasync/internal/models"
+	"qmediasync/internal/validation"
 )
 
 func TestScrapeSettingsRequestValidate(t *testing.T) {
@@ -34,21 +37,132 @@ func TestScrapeSettingsRequestValidate(t *testing.T) {
 	})
 
 	t.Run("AI 设置通过", func(t *testing.T) {
-		req := AISettingsRequest{
-			EnableAI:    models.AiActionAssist,
-			AIBaseURL:   "https://api.example.com",
-			AIModelName: "qwen",
-			AITimeout:   120,
+		for _, proto := range []string{"", ai.ProtocolOpenAIChat, ai.ProtocolOpenAIResponses, ai.ProtocolAnthropicMessages, ai.ProtocolGemini} {
+			req := AISettingsRequest{
+				EnableAI:      models.AiActionAssist,
+				AIProtocol:    proto,
+				AIEnableProxy: true,
+				AIBaseURL:     "https://api.example.com",
+				AIModelName:   "qwen",
+				AIPrompt:      "custom prompt",
+				AITimeout:     300,
+			}
+			if err := req.Validate(); err != nil {
+				t.Fatalf("Validate(%q) error = %v", proto, err)
+			}
+		}
+		emptyProto := AISettingsRequest{}
+		if emptyProto.NormalizedAIProtocol() != ai.ProtocolOpenAIChat || emptyProto.NormalizedAITimeout() != ai.DefaultTimeoutSeconds {
+			t.Fatalf("unexpected defaults: proto=%q timeout=%d", emptyProto.NormalizedAIProtocol(), emptyProto.NormalizedAITimeout())
+		}
+	})
+
+	t.Run("AI 协议非法失败", func(t *testing.T) {
+		req := AISettingsRequest{AIProtocol: "invalid_proto"}
+		err := req.Validate()
+		fieldErr, ok := errors.AsType[validation.Error](err)
+		if !ok || fieldErr.Field != "ai_protocol" {
+			t.Fatalf("Validate() error = %v, want ai_protocol validation.Error", err)
+		}
+	})
+
+	t.Run("AI 超时边界校验 5-300", func(t *testing.T) {
+		for _, timeout := range []int{-1, 4, 301, 600} {
+			req := AISettingsRequest{EnableAI: models.AiActionOff, AITimeout: timeout}
+			err := req.Validate()
+			fieldErr, ok := errors.AsType[validation.Error](err)
+			if !ok || fieldErr.Field != "ai_timeout" {
+				t.Fatalf("timeout=%d: Validate() error = %v, want ai_timeout validation.Error", timeout, err)
+			}
+		}
+		for _, timeout := range []int{0, 5, 60, 300} {
+			req := AISettingsRequest{EnableAI: models.AiActionAssist, AITimeout: timeout}
+			if err := req.Validate(); err != nil {
+				t.Fatalf("timeout=%d: Validate() error = %v", timeout, err)
+			}
+		}
+	})
+}
+
+func TestTestAISettingsRequestValidate(t *testing.T) {
+	t.Run("assist+openai_chat 全空允许测试内置默认配置", func(t *testing.T) {
+		req := TestAISettingsRequest{
+			AISettingsRequest: AISettingsRequest{
+				EnableAI:   models.AiActionAssist,
+				AIProtocol: "",
+			},
+		}
+		if !req.UsesBuiltinDefault() {
+			t.Fatal("expected UsesBuiltinDefault() == true")
 		}
 		if err := req.Validate(); err != nil {
 			t.Fatalf("Validate() error = %v", err)
 		}
 	})
 
-	t.Run("AI 超时小于 5 失败", func(t *testing.T) {
-		req := AISettingsRequest{EnableAI: models.AiActionOff, AITimeout: 4}
+	t.Run("enforce 模式全空凭据拒绝", func(t *testing.T) {
+		req := TestAISettingsRequest{
+			AISettingsRequest: AISettingsRequest{
+				EnableAI:   models.AiActionEnforce,
+				AIProtocol: ai.ProtocolOpenAIChat,
+			},
+		}
+		if req.UsesBuiltinDefault() {
+			t.Fatal("enforce must never use builtin default")
+		}
+		if len(req.MissingCredentialFields()) != 3 {
+			t.Fatalf("expected 3 missing fields, got %+v", req.MissingCredentialFields())
+		}
 		if err := req.Validate(); err == nil {
-			t.Fatal("Validate() error = nil, want error")
+			t.Fatal("expected Validate() error for enforce with empty creds")
+		}
+	})
+
+	t.Run("非 openai_chat 协议全空凭据拒绝", func(t *testing.T) {
+		for _, proto := range []string{ai.ProtocolOpenAIResponses, ai.ProtocolAnthropicMessages, ai.ProtocolGemini} {
+			req := TestAISettingsRequest{
+				AISettingsRequest: AISettingsRequest{
+					EnableAI:   models.AiActionAssist,
+					AIProtocol: proto,
+				},
+			}
+			if req.UsesBuiltinDefault() || req.Validate() == nil {
+				t.Fatalf("protocol=%s with empty creds must be rejected", proto)
+			}
+		}
+	})
+
+	t.Run("部分填写凭据拒绝", func(t *testing.T) {
+		req := TestAISettingsRequest{
+			AISettingsRequest: AISettingsRequest{
+				EnableAI:   models.AiActionAssist,
+				AIProtocol: ai.ProtocolOpenAIChat,
+				AIBaseURL:  "https://api.example.com",
+			},
+		}
+		missing := req.MissingCredentialFields()
+		if len(missing) != 2 {
+			t.Fatalf("expected 2 missing fields, got %+v", missing)
+		}
+		if err := req.Validate(); err == nil {
+			t.Fatal("expected Validate() error for partial creds")
+		}
+	})
+
+	t.Run("完整自定义凭据通过", func(t *testing.T) {
+		req := TestAISettingsRequest{
+			AISettingsRequest: AISettingsRequest{
+				EnableAI:      models.AiActionEnforce,
+				AIProtocol:    ai.ProtocolGemini,
+				AIEnableProxy: true,
+				AIAPIKey:      "AIza-test-key",
+				AIBaseURL:     "https://generativelanguage.googleapis.com",
+				AIModelName:   "gemini-2.0-flash",
+				AITimeout:     30,
+			},
+		}
+		if err := req.Validate(); err != nil {
+			t.Fatalf("Validate() error = %v", err)
 		}
 	})
 }

@@ -16,10 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"qmediasync/internal/ai"
+	"qmediasync/internal/configruntime"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
-	"qmediasync/internal/openai"
 	"qmediasync/internal/synccron"
 
 	"github.com/gin-gonic/gin"
@@ -76,13 +77,20 @@ func TestAISettingsFailureKeepsDraftPrivateAndClassifiesTimeout(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			logs.Reset()
 			started := make(chan struct{})
+			type chatRequestBody struct {
+				Model    string `json:"model"`
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
 			type received struct {
 				auth string
-				body openai.ChatCompletionRequest
+				body chatRequestBody
 			}
 			requests := make(chan received, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var body openai.ChatCompletionRequest
+				var body chatRequestBody
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
 					return
@@ -141,7 +149,7 @@ func TestAISettingsFailureKeepsDraftPrivateAndClassifiesTimeout(t *testing.T) {
 			}
 			select {
 			case got := <-requests:
-				if got.auth != "Bearer "+secret || got.body.Model != "draft-model" || len(got.body.Messages) != 1 || !strings.Contains(got.body.Messages[0].Content, "draft prompt") {
+				if got.auth != "Bearer "+secret || got.body.Model != "draft-model" || len(got.body.Messages) != 2 || got.body.Messages[0].Role != "system" || !strings.Contains(got.body.Messages[0].Content, "draft prompt") || got.body.Messages[1].Role != "user" {
 					t.Fatalf("test did not use its draft settings: %+v", got)
 				}
 			default:
@@ -156,6 +164,233 @@ func TestAISettingsFailureKeepsDraftPrivateAndClassifiesTimeout(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAISettingsGetSaveAndMultiProtocolTest(t *testing.T) {
+	conn := setupControllerTestDB(t, &models.ScrapeSettings{})
+	previousSettings, previousLogger := models.GetScrapeSettingsSnapshot(), helpers.AppLogger
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.AppLogger = previousLogger })
+
+	initial := models.ScrapeSettings{
+		EnableAi:      models.AiActionEnforce,
+		AIProtocol:    ai.ProtocolGemini,
+		AIEnableProxy: true,
+		AiApiKey:      "initial-secret-key",
+		AiBaseUrl:     "https://generativelanguage.googleapis.com",
+		AiModelName:   "gemini-2.0-flash",
+		AiPrompt:      "custom ai prompt",
+		AiTimeout:     90,
+	}
+	if err := conn.Create(&initial).Error; err != nil {
+		t.Fatal(err)
+	}
+	if models.LoadScrapeSettings() == nil {
+		t.Fatal("load initial scrape settings")
+	}
+	if err := models.StartSettingsRuntime(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := models.StopSettingsRuntime(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(func() {
+		if err := models.SaveAISettings(context.Background(), previousSettings); err != nil {
+			t.Error(err)
+		}
+	})
+
+	router := gin.New()
+	router.GET("/scrape/ai-settings", GetAiSettings)
+	router.POST("/scrape/ai-settings", SaveAiSettings)
+	router.POST("/scrape/ai-test", TestAiSettings)
+
+	t.Run("GetAiSettings returns all fields", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/scrape/ai-settings", nil))
+		var resp httpapi.APIResponse[AiSettings]
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusOK || resp.Data.EnableAi != models.AiActionEnforce ||
+			resp.Data.AIProtocol != ai.ProtocolGemini || !resp.Data.AIEnableProxy ||
+			resp.Data.AiApiKey != "initial-secret-key" || resp.Data.AiBaseUrl != "https://generativelanguage.googleapis.com" ||
+			resp.Data.AiModelName != "gemini-2.0-flash" || resp.Data.AiPrompt != "custom ai prompt" || resp.Data.AiTimeout != 90 {
+			t.Fatalf("GetAiSettings dropped fields: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("SaveAiSettings validates protocol and timeout range 5-300", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			payload   string
+			wantField string
+		}{
+			{"invalid-protocol", `{"ai_protocol":"unknown"}`, "ai_protocol"},
+			{"timeout-too-small", `{"ai_timeout":4}`, "ai_timeout"},
+			{"timeout-too-large", `{"ai_timeout":301}`, "ai_timeout"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodPost, "/scrape/ai-settings", strings.NewReader(tc.payload))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				assertScrapeFailure(t, rec, http.StatusBadRequest, "INVALID_REQUEST")
+				var resp httpapi.APIResponse[any]
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+					t.Fatal(err)
+				}
+				if len(resp.FieldErrors) != 1 || resp.FieldErrors[0].Field != tc.wantField {
+					t.Fatalf("field_errors = %+v, want %s", resp.FieldErrors, tc.wantField)
+				}
+			})
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/scrape/ai-settings", strings.NewReader(`{
+			"enable_ai":"assist",
+			"ai_protocol":"anthropic_messages",
+			"ai_enable_proxy":true,
+			"ai_api_key":"sk-ant-saved-key",
+			"ai_base_url":"https://api.anthropic.com",
+			"ai_model_name":"claude-sonnet-4-5",
+			"ai_prompt":"saved prompt",
+			"ai_timeout":0
+		}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("SaveAiSettings failed: %d %s", rec.Code, rec.Body.String())
+		}
+		snap := models.GetScrapeSettingsSnapshot()
+		if snap.EnableAi != models.AiActionAssist || snap.AIProtocol != ai.ProtocolAnthropicMessages ||
+			!snap.AIEnableProxy || snap.AiApiKey != "sk-ant-saved-key" || snap.AiPrompt != "saved prompt" || snap.AiTimeout != ai.DefaultTimeoutSeconds {
+			t.Fatalf("SaveAiSettings snapshot mismatch: %+v", snap)
+		}
+
+		// 验证显式清空 ai_prompt 与关闭 ai_enable_proxy。
+		clearReq := httptest.NewRequest(http.MethodPost, "/scrape/ai-settings", strings.NewReader(`{
+			"enable_ai":"assist",
+			"ai_protocol":"anthropic_messages",
+			"ai_enable_proxy":false,
+			"ai_api_key":"sk-ant-saved-key",
+			"ai_base_url":"https://api.anthropic.com",
+			"ai_model_name":"claude-sonnet-4-5",
+			"ai_prompt":"",
+			"ai_timeout":60
+		}`))
+		clearReq.Header.Set("Content-Type", "application/json")
+		clearRec := httptest.NewRecorder()
+		router.ServeHTTP(clearRec, clearReq)
+		if clearRec.Code != http.StatusOK {
+			t.Fatalf("SaveAiSettings clear prompt failed: %d %s", clearRec.Code, clearRec.Body.String())
+		}
+		clearedSnap := models.GetScrapeSettingsSnapshot()
+		if clearedSnap.AIEnableProxy || clearedSnap.AiPrompt != "" {
+			t.Fatalf("SaveAiSettings did not clear ai_prompt or disable ai_enable_proxy: %+v", clearedSnap)
+		}
+	})
+
+	t.Run("TestAiSettings enforces credentials and supports multi-protocol and proxy", func(t *testing.T) {
+		// 1) enforce 空凭据拒绝并返回 3 个 field_errors。
+		for _, tc := range []struct {
+			name        string
+			payload     string
+			wantMissing int
+		}{
+			{"enforce-empty", `{"enable_ai":"enforce","ai_protocol":"openai_chat"}`, 3},
+			{"gemini-empty", `{"enable_ai":"assist","ai_protocol":"gemini"}`, 3},
+			{"partial-creds", `{"enable_ai":"assist","ai_protocol":"openai_chat","ai_base_url":"https://api.example.com"}`, 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodPost, "/scrape/ai-test", strings.NewReader(tc.payload))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				assertScrapeFailure(t, rec, http.StatusBadRequest, "INVALID_REQUEST")
+				var resp httpapi.APIResponse[any]
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+					t.Fatal(err)
+				}
+				if len(resp.FieldErrors) != tc.wantMissing {
+					t.Fatalf("field_errors = %+v, want len %d", resp.FieldErrors, tc.wantMissing)
+				}
+			})
+		}
+
+		// 2) assist + openai_chat 空凭据在无内置密钥时清晰报错，不发起无鉴权外网请求。
+		oldBuiltin := helpers.DEFAULT_SC_API_KEY
+		helpers.DEFAULT_SC_API_KEY = ""
+		t.Cleanup(func() { helpers.DEFAULT_SC_API_KEY = oldBuiltin })
+		reqBuiltin := httptest.NewRequest(http.MethodPost, "/scrape/ai-test", strings.NewReader(`{"enable_ai":"assist","ai_protocol":"openai_chat"}`))
+		reqBuiltin.Header.Set("Content-Type", "application/json")
+		recBuiltin := httptest.NewRecorder()
+		router.ServeHTTP(recBuiltin, reqBuiltin)
+		assertScrapeFailure(t, recBuiltin, http.StatusBadRequest, "AI_TEST_FAILED")
+
+		// 3) anthropic_messages 协议端到端连通测试。
+		anthropicServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/messages" || r.Header.Get("x-api-key") != "sk-ant-test-key" || r.Header.Get("anthropic-version") != "2023-06-01" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"{\"name\":\"名侦探柯南\",\"year\":1996}"}]}`))
+		}))
+		defer anthropicServer.Close()
+
+		payload, _ := json.Marshal(map[string]any{
+			"enable_ai":     "enforce",
+			"ai_protocol":   ai.ProtocolAnthropicMessages,
+			"ai_api_key":    "sk-ant-test-key",
+			"ai_base_url":   anthropicServer.URL,
+			"ai_model_name": "claude-sonnet-4-5",
+			"ai_timeout":    10,
+		})
+		reqAnt := httptest.NewRequest(http.MethodPost, "/scrape/ai-test", bytes.NewReader(payload))
+		reqAnt.Header.Set("Content-Type", "application/json")
+		recAnt := httptest.NewRecorder()
+		router.ServeHTTP(recAnt, reqAnt)
+		if recAnt.Code != http.StatusOK {
+			t.Fatalf("anthropic TestAiSettings failed: %d %s", recAnt.Code, recAnt.Body.String())
+		}
+
+		// 4) ai_enable_proxy=true 经由 configruntime 出站代理访问。
+		prevRuntime := configruntime.Current()
+		t.Cleanup(func() { configruntime.Publish(prevRuntime) })
+		proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1beta/models/gemini-2.0-flash:generateContent" || r.Header.Get("x-goog-api-key") != "AIza-proxy-key" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"name\":\"名侦探柯南\",\"year\":1996}"}]}}]}`))
+		}))
+		defer proxyServer.Close()
+
+		nextRuntime := prevRuntime
+		nextRuntime.Advanced.OutboundProxyURL = proxyServer.URL
+		configruntime.Publish(nextRuntime)
+
+		geminiPayload, _ := json.Marshal(map[string]any{
+			"enable_ai":       "enforce",
+			"ai_protocol":     ai.ProtocolGemini,
+			"ai_enable_proxy": true,
+			"ai_api_key":      "AIza-proxy-key",
+			"ai_base_url":     "http://gemini-proxied.invalid",
+			"ai_model_name":   "gemini-2.0-flash",
+			"ai_timeout":      10,
+		})
+		reqGem := httptest.NewRequest(http.MethodPost, "/scrape/ai-test", bytes.NewReader(geminiPayload))
+		reqGem.Header.Set("Content-Type", "application/json")
+		recGem := httptest.NewRecorder()
+		router.ServeHTTP(recGem, reqGem)
+		if recGem.Code != http.StatusOK {
+			t.Fatalf("gemini proxied TestAiSettings failed: %d %s", recGem.Code, recGem.Body.String())
+		}
+	})
 }
 
 func TestScrapeRecordsDistinguishEmptyResultsFromDatabaseFailure(t *testing.T) {

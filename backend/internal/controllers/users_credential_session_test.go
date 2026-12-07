@@ -40,6 +40,9 @@ func setupCredentialChangeRouter(t *testing.T) *credentialChangeFixture {
 
 	gin.SetMode(gin.TestMode)
 	helpers.GlobalConfig = helpers.Config{JwtSecret: "test-secret"}
+	oldLimiter := defaultLoginRateLimiter
+	defaultLoginRateLimiter = NewLoginRateLimiter(loginFailureLimit, loginFailureWindow, loginLockDuration)
+	t.Cleanup(func() { defaultLoginRateLimiter = oldLimiter })
 	setupConcurrentControllerTestDB(t, &models.User{}, &models.UserSession{}, &models.ApiKey{})
 
 	passwordHash, err := models.HashUserPassword("old-password")
@@ -99,8 +102,21 @@ func setupCredentialChangeRouter(t *testing.T) *credentialChangeFixture {
 
 func newCredentialChangeRequest(t *testing.T, current *models.UserSession, csrfToken, username, newPassword string) *http.Request {
 	t.Helper()
+	return newCredentialChangeRequestWithAuth(t, current, csrfToken, username, "old-password", newPassword, "")
+}
 
-	body, err := json.Marshal(map[string]string{"username": username, "new_password": newPassword})
+func newCredentialChangeRequestWithAuth(t *testing.T, current *models.UserSession, csrfToken, username, currentPassword, newPassword, totpCode string) *http.Request {
+	t.Helper()
+
+	payload := map[string]string{
+		"username":         username,
+		"current_password": currentPassword,
+		"new_password":     newPassword,
+	}
+	if totpCode != "" {
+		payload["totp_code"] = totpCode
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatalf("编码修改凭据请求失败: %v", err)
 	}
@@ -578,6 +594,269 @@ func TestChangeCredentialsKeepsAPIKeyUsable(t *testing.T) {
 	if sessions.Status != http.StatusOK || len(sessions.Data) != 0 {
 		t.Fatalf("API Key 会话列表 = %+v，期望不显示已撤销浏览器会话", sessions)
 	}
+}
+
+func TestChangeCredentialsRequiresCurrentPasswordAndValidTOTPWhen2FAEnabled(t *testing.T) {
+	oldConfigDir := helpers.ConfigDir
+	helpers.ConfigDir = t.TempDir()
+	t.Cleanup(func() { helpers.ConfigDir = oldConfigDir })
+
+	t.Run("缺失或错误当前密码均拒绝且保留会话", func(t *testing.T) {
+		fixture := setupCredentialChangeRouter(t)
+
+		missingResp := httptest.NewRecorder()
+		fixture.router.ServeHTTP(missingResp, newCredentialChangeRequestWithAuth(t, fixture.current, fixture.currentCSRF, "admin", "", "new-password1", ""))
+		var missingBody httpapi.APIResponse[any]
+		if err := json.Unmarshal(missingResp.Body.Bytes(), &missingBody); err != nil {
+			t.Fatal(err)
+		}
+		if missingResp.Code != http.StatusBadRequest || missingBody.ErrorCode != "INVALID_REQUEST" || len(missingBody.FieldErrors) != 1 || missingBody.FieldErrors[0].Field != "current_password" {
+			t.Fatalf("缺失当前密码响应异常：HTTP=%d body=%s", missingResp.Code, missingResp.Body.String())
+		}
+
+		wrongResp := httptest.NewRecorder()
+		fixture.router.ServeHTTP(wrongResp, newCredentialChangeRequestWithAuth(t, fixture.current, fixture.currentCSRF, "admin", "wrong-password", "new-password1", ""))
+		var wrongBody httpapi.APIResponse[any]
+		if err := json.Unmarshal(wrongResp.Body.Bytes(), &wrongBody); err != nil {
+			t.Fatal(err)
+		}
+		if wrongResp.Code != http.StatusBadRequest || wrongBody.ErrorCode != "CURRENT_PASSWORD_INVALID" {
+			t.Fatalf("错误当前密码响应异常：HTTP=%d body=%s", wrongResp.Code, wrongResp.Body.String())
+		}
+		if _, err := models.CheckLogin("admin", "old-password"); err != nil {
+			t.Fatalf("错误当前密码后原密码应仍可登录: %v", err)
+		}
+		if _, err := models.GetActiveUserSession(fixture.current.SessionID, time.Now().Unix()); err != nil {
+			t.Fatalf("错误当前密码后会话应保持有效: %v", err)
+		}
+	})
+
+	t.Run("开启两步验证后修改凭据必须提供有效验证码", func(t *testing.T) {
+		fixture := setupCredentialChangeRouter(t)
+		secret := "JBSWY3DPEHPK3PXP"
+		encrypted, err := helpers.EncryptLocalSecret(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Model(fixture.user).Updates(map[string]any{
+			"two_factor_enabled": true,
+			"two_factor_secret":  encrypted,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// 缺少 TOTP 码
+		missingTOTP := httptest.NewRecorder()
+		fixture.router.ServeHTTP(missingTOTP, newCredentialChangeRequestWithAuth(t, fixture.current, fixture.currentCSRF, "admin", "old-password", "new-password1", ""))
+		var missingResp httpapi.APIResponse[any]
+		if err := json.Unmarshal(missingTOTP.Body.Bytes(), &missingResp); err != nil {
+			t.Fatal(err)
+		}
+		if missingTOTP.Code != http.StatusBadRequest || missingResp.ErrorCode != "TWO_FACTOR_CODE_REQUIRED" || len(missingResp.FieldErrors) != 1 || missingResp.FieldErrors[0].Field != "totp_code" {
+			t.Fatalf("缺失两步验证码响应异常：HTTP=%d body=%s", missingTOTP.Code, missingTOTP.Body.String())
+		}
+
+		// 错误 TOTP 码
+		validCodes := map[string]bool{}
+		for offset := -60; offset <= 60; offset += 30 {
+			code, err := helpers.GenerateTOTPCodeForTest(secret, time.Now().Add(time.Duration(offset)*time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			validCodes[code] = true
+		}
+		invalidCode := "000000"
+		for i := range 20 {
+			candidate := "00000" + string(rune('0'+(i%10)))
+			if !validCodes[candidate] {
+				invalidCode = candidate
+				break
+			}
+		}
+		badTOTP := httptest.NewRecorder()
+		fixture.router.ServeHTTP(badTOTP, newCredentialChangeRequestWithAuth(t, fixture.current, fixture.currentCSRF, "admin", "old-password", "new-password1", invalidCode))
+		var badResp httpapi.APIResponse[any]
+		if err := json.Unmarshal(badTOTP.Body.Bytes(), &badResp); err != nil {
+			t.Fatal(err)
+		}
+		if badTOTP.Code != http.StatusBadRequest || badResp.ErrorCode != "TWO_FACTOR_CODE_INVALID" {
+			t.Fatalf("错误两步验证码响应异常：HTTP=%d body=%s", badTOTP.Code, badTOTP.Body.String())
+		}
+
+		// 有效当前密码 + 有效 TOTP 码成功修改并撤销会话
+		validCode, err := helpers.GenerateTOTPCodeForTest(secret, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		okW := httptest.NewRecorder()
+		fixture.router.ServeHTTP(okW, newCredentialChangeRequestWithAuth(t, fixture.current, fixture.currentCSRF, "admin", "old-password", "new-password1", validCode))
+		if okW.Code != http.StatusOK {
+			t.Fatalf("有效当前密码与验证码修改失败：HTTP=%d body=%s", okW.Code, okW.Body.String())
+		}
+		if _, err := models.CheckLogin("admin", "new-password1"); err != nil {
+			t.Fatalf("修改后的新密码应可登录: %v", err)
+		}
+	})
+}
+
+func TestChangeCredentialsRateLimitsBruteForceAttempts(t *testing.T) {
+	fixture := setupCredentialChangeRouter(t)
+	defaultLoginRateLimiter = NewLoginRateLimiter(3, 15*time.Minute, 15*time.Minute)
+
+	// 即使客户端在非受信任公网地址下伪造变化的 X-Forwarded-For，仍应按真实对端 IP 触发限流。
+	for i := range 3 {
+		req := newCredentialChangeRequestWithAuth(t, fixture.current, fixture.currentCSRF, "admin", "wrong-password", "new-password1", "")
+		req.RemoteAddr = "198.51.100.77:54321"
+		req.Header.Set("X-Forwarded-For", "203.0.113."+string(rune('1'+i)))
+		w := httptest.NewRecorder()
+		fixture.router.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("第 %d 次错误当前密码应返回 400，实际 HTTP=%d body=%s", i+1, w.Code, w.Body.String())
+		}
+	}
+
+	lockedReq := newCredentialChangeRequestWithAuth(t, fixture.current, fixture.currentCSRF, "admin", "old-password", "new-password1", "")
+	lockedReq.RemoteAddr = "198.51.100.77:54321"
+	lockedReq.Header.Set("X-Forwarded-For", "203.0.113.99")
+	lockedW := httptest.NewRecorder()
+	fixture.router.ServeHTTP(lockedW, lockedReq)
+	var resp httpapi.APIResponse[any]
+	if err := json.Unmarshal(lockedW.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if lockedW.Code != http.StatusTooManyRequests || resp.ErrorCode != "RATE_LIMITED" || lockedW.Header().Get("Retry-After") == "" {
+		t.Fatalf("达到失败阈值后应返回 429 RATE_LIMITED，实际 HTTP=%d body=%s", lockedW.Code, lockedW.Body.String())
+	}
+}
+
+func TestChangeCredentialsConcurrentWithLoginRaceSafe(t *testing.T) {
+	fixture := setupCredentialChangeRouter(t)
+	defaultLoginRateLimiter = NewLoginRateLimiter(100, 15*time.Minute, 15*time.Minute)
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			w := httptest.NewRecorder()
+			fixture.router.ServeHTTP(w, newLoginRequest(t, "admin", "old-password"))
+			if w.Code != http.StatusOK && w.Code != http.StatusUnauthorized {
+				t.Errorf("并发登录返回意外状态：HTTP=%d body=%s", w.Code, w.Body.String())
+			}
+		})
+	}
+	changeW := httptest.NewRecorder()
+	wg.Go(func() {
+		fixture.router.ServeHTTP(changeW, newCredentialChangeRequestWithAuth(t, fixture.current, fixture.currentCSRF, "admin", "old-password", "new-password1", ""))
+	})
+	wg.Wait()
+
+	if changeW.Code != http.StatusOK {
+		t.Fatalf("并发登录期间修改密码失败：HTTP=%d body=%s", changeW.Code, changeW.Body.String())
+	}
+	if _, err := models.CheckLogin("admin", "new-password1"); err != nil {
+		t.Fatalf("最终新密码应可登录: %v", err)
+	}
+}
+
+func TestChangeCredentialsTOTPRateLimitAndUnchangedPasswordCheckOrder(t *testing.T) {
+	oldConfigDir := helpers.ConfigDir
+	helpers.ConfigDir = t.TempDir()
+	t.Cleanup(func() { helpers.ConfigDir = oldConfigDir })
+
+	const secret = "JBSWY3DPEHPK3PXP"
+
+	t.Run("开启2FA且新旧密码相同时先校验TOTP再返回409 CREDENTIALS_UNCHANGED", func(t *testing.T) {
+		fixture := setupCredentialChangeRouter(t)
+		defaultLoginRateLimiter = NewLoginRateLimiter(10, 15*time.Minute, 15*time.Minute)
+		encrypted, err := helpers.EncryptLocalSecret(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Model(fixture.user).Updates(map[string]any{
+			"two_factor_enabled": true,
+			"two_factor_secret":  encrypted,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// 缺失 TOTP 时应先返回 400 TWO_FACTOR_CODE_REQUIRED，而不是直接返回 409 CREDENTIALS_UNCHANGED。
+		missingW := httptest.NewRecorder()
+		fixture.router.ServeHTTP(missingW, newCredentialChangeRequestWithAuth(t, fixture.current, fixture.currentCSRF, "admin", "old-password", "old-password", ""))
+		var missingResp httpapi.APIResponse[any]
+		if err := json.Unmarshal(missingW.Body.Bytes(), &missingResp); err != nil {
+			t.Fatal(err)
+		}
+		if missingW.Code != http.StatusBadRequest || missingResp.ErrorCode != "TWO_FACTOR_CODE_REQUIRED" {
+			t.Fatalf("开启 2FA 缺失验证码且新旧密码相同时应先报 400 TWO_FACTOR_CODE_REQUIRED，实际 HTTP=%d body=%s", missingW.Code, missingW.Body.String())
+		}
+
+		// 错误 TOTP 时应先返回 400 TWO_FACTOR_CODE_INVALID。
+		invalidCode := findInvalidTOTPCodeForTest(t, secret)
+		badTOTP := httptest.NewRecorder()
+		fixture.router.ServeHTTP(badTOTP, newCredentialChangeRequestWithAuth(t, fixture.current, fixture.currentCSRF, "admin", "old-password", "old-password", invalidCode))
+		var badResp httpapi.APIResponse[any]
+		if err := json.Unmarshal(badTOTP.Body.Bytes(), &badResp); err != nil {
+			t.Fatal(err)
+		}
+		if badTOTP.Code != http.StatusBadRequest || badResp.ErrorCode != "TWO_FACTOR_CODE_INVALID" {
+			t.Fatalf("开启 2FA 错误验证码且新旧密码相同时应先报 400 TWO_FACTOR_CODE_INVALID，实际 HTTP=%d body=%s", badTOTP.Code, badTOTP.Body.String())
+		}
+
+		// 有效 TOTP 且 new_password == current_password 时应返回 409 CREDENTIALS_UNCHANGED（锁内零 bcrypt）。
+		validCode, err := helpers.GenerateTOTPCodeForTest(secret, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameW := httptest.NewRecorder()
+		fixture.router.ServeHTTP(sameW, newCredentialChangeRequestWithAuth(t, fixture.current, fixture.currentCSRF, "admin", "old-password", "old-password", validCode))
+		var sameResp httpapi.APIResponse[any]
+		if err := json.Unmarshal(sameW.Body.Bytes(), &sameResp); err != nil {
+			t.Fatal(err)
+		}
+		if sameW.Code != http.StatusConflict || sameResp.ErrorCode != "CREDENTIALS_UNCHANGED" {
+			t.Fatalf("有效 TOTP 且新旧密码相同时应返回 409 CREDENTIALS_UNCHANGED，实际 HTTP=%d body=%s", sameW.Code, sameW.Body.String())
+		}
+		if _, err := models.GetActiveUserSession(fixture.current.SessionID, time.Now().Unix()); err != nil {
+			t.Fatalf("409 拒绝后当前会话应保持有效: %v", err)
+		}
+	})
+
+	t.Run("ChangePassword连续错误TOTP计入限流", func(t *testing.T) {
+		fixture := setupCredentialChangeRouter(t)
+		defaultLoginRateLimiter = NewLoginRateLimiter(2, 15*time.Minute, 15*time.Minute)
+		encrypted, err := helpers.EncryptLocalSecret(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Model(fixture.user).Updates(map[string]any{
+			"two_factor_enabled": true,
+			"two_factor_secret":  encrypted,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		invalidCode := findInvalidTOTPCodeForTest(t, secret)
+		validCode, err := helpers.GenerateTOTPCodeForTest(secret, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for range 2 {
+			w := httptest.NewRecorder()
+			fixture.router.ServeHTTP(w, newCredentialChangeRequestWithAuth(t, fixture.current, fixture.currentCSRF, "admin", "old-password", "new-password1", invalidCode))
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("错误 TOTP 修改凭据应返回 400，实际 HTTP=%d body=%s", w.Code, w.Body.String())
+			}
+		}
+
+		lockedW := httptest.NewRecorder()
+		fixture.router.ServeHTTP(lockedW, newCredentialChangeRequestWithAuth(t, fixture.current, fixture.currentCSRF, "admin", "old-password", "new-password1", validCode))
+		var resp httpapi.APIResponse[any]
+		if err := json.Unmarshal(lockedW.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if lockedW.Code != http.StatusTooManyRequests || resp.ErrorCode != "RATE_LIMITED" || lockedW.Header().Get("Retry-After") == "" {
+			t.Fatalf("ChangePassword 连续错误 TOTP 后应触发 429 RATE_LIMITED，实际 HTTP=%d body=%s", lockedW.Code, lockedW.Body.String())
+		}
+	})
 }
 
 func newLoginRequest(t *testing.T, username, password string) *http.Request {

@@ -1,26 +1,35 @@
 package requests
 
-import "testing"
+import (
+	"errors"
+	"testing"
+
+	"qmediasync/internal/validation"
+)
 
 func TestUserSettingsRequestValidate(t *testing.T) {
 	tests := []struct {
-		name    string
-		req     ChangeUserCredentialRequest
-		wantErr bool
+		name      string
+		req       ChangeUserCredentialRequest
+		wantErr   bool
+		wantField string
 	}{
-		{name: "只修改用户名通过", req: ChangeUserCredentialRequest{Username: "admin"}},
-		{name: "修改用户名和密码通过", req: ChangeUserCredentialRequest{Username: "admin", NewPassword: "secret1"}},
-		{name: "用户名为空失败", req: ChangeUserCredentialRequest{Username: " "}, wantErr: true},
-		{name: "用户名过短失败", req: ChangeUserCredentialRequest{Username: "ab"}, wantErr: true},
-		{name: "用户名过长失败", req: ChangeUserCredentialRequest{Username: "abcdefghijklmnopqrstu"}, wantErr: true},
-		{name: "中文用户名失败", req: ChangeUserCredentialRequest{Username: "管理员"}, wantErr: true},
-		{name: "符号用户名失败", req: ChangeUserCredentialRequest{Username: "admin_user"}, wantErr: true},
-		{name: "密码过短失败", req: ChangeUserCredentialRequest{Username: "admin", NewPassword: "12345"}, wantErr: true},
-		{name: "纯数字密码失败", req: ChangeUserCredentialRequest{Username: "admin", NewPassword: "123456"}, wantErr: true},
-		{name: "纯字母密码失败", req: ChangeUserCredentialRequest{Username: "admin", NewPassword: "secret"}, wantErr: true},
-		{name: "新增 Unicode 字母仍拒绝纯字母密码", req: ChangeUserCredentialRequest{Username: "admin", NewPassword: "\u1c89\u1c89\u1c89\u1c89\u1c89\u1c89"}, wantErr: true},
-		{name: "新增 Unicode 数字仍拒绝纯数字密码", req: ChangeUserCredentialRequest{Username: "admin", NewPassword: "\U00011bf0\U00011bf1\U00011bf2\U00011bf3\U00011bf4\U00011bf5"}, wantErr: true},
-		{name: "Unicode 字母数字混合密码通过", req: ChangeUserCredentialRequest{Username: "admin", NewPassword: "\u1c89\u1c89\u1c89\U00011bf0\U00011bf1\U00011bf2"}},
+		{name: "只修改用户名通过", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "old-password"}},
+		{name: "修改用户名和密码通过", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "old-password", NewPassword: "secret1"}},
+		{name: "携带可选 TOTP 通过", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "old-password", NewPassword: "secret1", TOTPCode: "123456"}},
+		{name: "当前密码缺失失败", req: ChangeUserCredentialRequest{Username: "admin", NewPassword: "secret1"}, wantErr: true, wantField: "current_password"},
+		{name: "当前密码仅空白失败", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "   ", NewPassword: "secret1"}, wantErr: true, wantField: "current_password"},
+		{name: "用户名为空失败", req: ChangeUserCredentialRequest{Username: " ", CurrentPassword: "old-password"}, wantErr: true, wantField: "username"},
+		{name: "用户名过短失败", req: ChangeUserCredentialRequest{Username: "ab", CurrentPassword: "old-password"}, wantErr: true, wantField: "username"},
+		{name: "用户名过长失败", req: ChangeUserCredentialRequest{Username: "abcdefghijklmnopqrstu", CurrentPassword: "old-password"}, wantErr: true, wantField: "username"},
+		{name: "中文用户名失败", req: ChangeUserCredentialRequest{Username: "管理员", CurrentPassword: "old-password"}, wantErr: true, wantField: "username"},
+		{name: "符号用户名失败", req: ChangeUserCredentialRequest{Username: "admin_user", CurrentPassword: "old-password"}, wantErr: true, wantField: "username"},
+		{name: "密码过短失败", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "old-password", NewPassword: "12345"}, wantErr: true, wantField: "new_password"},
+		{name: "纯数字密码失败", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "old-password", NewPassword: "123456"}, wantErr: true, wantField: "new_password"},
+		{name: "纯字母密码失败", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "old-password", NewPassword: "secret"}, wantErr: true, wantField: "new_password"},
+		{name: "新增 Unicode 字母仍拒绝纯字母密码", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "old-password", NewPassword: "\u1c89\u1c89\u1c89\u1c89\u1c89\u1c89"}, wantErr: true, wantField: "new_password"},
+		{name: "新增 Unicode 数字仍拒绝纯数字密码", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "old-password", NewPassword: "\U00011bf0\U00011bf1\U00011bf2\U00011bf3\U00011bf4\U00011bf5"}, wantErr: true, wantField: "new_password"},
+		{name: "Unicode 字母数字混合密码通过", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "old-password", NewPassword: "\u1c89\u1c89\u1c89\U00011bf0\U00011bf1\U00011bf2"}},
 	}
 
 	for _, tt := range tests {
@@ -28,6 +37,12 @@ func TestUserSettingsRequestValidate(t *testing.T) {
 			err := tt.req.Validate()
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantField != "" {
+				fieldErr, ok := errors.AsType[validation.Error](err)
+				if !ok || fieldErr.Field != tt.wantField {
+					t.Fatalf("Validate() field error = %#v, want field %q", err, tt.wantField)
+				}
 			}
 		})
 	}
@@ -63,12 +78,15 @@ func TestLoginRequestValidate(t *testing.T) {
 
 func TestEnableTwoFactorRequestValidate(t *testing.T) {
 	tests := []struct {
-		name    string
-		req     EnableTwoFactorRequest
-		wantErr bool
+		name      string
+		req       EnableTwoFactorRequest
+		wantErr   bool
+		wantField string
 	}{
-		{name: "验证码通过", req: EnableTwoFactorRequest{TOTPCode: "123456"}},
-		{name: "验证码为空失败", req: EnableTwoFactorRequest{TOTPCode: " "}, wantErr: true},
+		{name: "当前密码和验证码通过", req: EnableTwoFactorRequest{CurrentPassword: "secret", TOTPCode: "123456"}},
+		{name: "当前密码缺失失败", req: EnableTwoFactorRequest{TOTPCode: "123456"}, wantErr: true, wantField: "current_password"},
+		{name: "当前密码仅空白失败", req: EnableTwoFactorRequest{CurrentPassword: " ", TOTPCode: "123456"}, wantErr: true, wantField: "current_password"},
+		{name: "验证码为空失败", req: EnableTwoFactorRequest{CurrentPassword: "secret", TOTPCode: " "}, wantErr: true, wantField: "totp_code"},
 	}
 
 	for _, tt := range tests {
@@ -76,6 +94,12 @@ func TestEnableTwoFactorRequestValidate(t *testing.T) {
 			err := tt.req.Validate()
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantField != "" {
+				fieldErr, ok := errors.AsType[validation.Error](err)
+				if !ok || fieldErr.Field != tt.wantField {
+					t.Fatalf("Validate() field error = %#v, want field %q", err, tt.wantField)
+				}
 			}
 		})
 	}

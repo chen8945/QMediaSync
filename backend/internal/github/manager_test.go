@@ -2,6 +2,7 @@ package github
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -668,4 +669,657 @@ func TestCurrentHTTPProxy(t *testing.T) {
 	if got := CurrentHTTPProxy(); got != "socks5://127.0.0.1:1080" {
 		t.Fatalf("CurrentHTTPProxy() = %q", got)
 	}
+}
+
+func TestInitManagerWithMirrorAndUpdateNetworkConfig(t *testing.T) {
+	oldDefault := defaultManager
+	t.Cleanup(func() { defaultManager = oldDefault })
+
+	defaultManager = nil
+	if got := CurrentCustomMirrorURL(); got != "" {
+		t.Fatalf("未初始化时 CurrentCustomMirrorURL() = %q，期望空字符串", got)
+	}
+
+	InitManagerWithMirror(" http://127.0.0.1:7890 ", " https://Mirror.Example.com/gh/ ")
+	if got := CurrentHTTPProxy(); got != "http://127.0.0.1:7890" {
+		t.Fatalf("CurrentHTTPProxy() = %q", got)
+	}
+	if got := CurrentCustomMirrorURL(); got != "https://mirror.example.com/gh" {
+		t.Fatalf("CurrentCustomMirrorURL() = %q, want normalized", got)
+	}
+
+	apiTransport := &idleCloseTransport{}
+	dlTransport := &idleCloseTransport{}
+	defaultManager.current = &GitHubAccess{
+		Type:       ConnectionTypeDirect,
+		Client:     &http.Client{Transport: apiTransport},
+		LastTested: time.Now(),
+	}
+	defaultManager.downloadCurrent = &GitHubAccess{
+		Type:           ConnectionTypeGitHubProxy,
+		IsCustomMirror: true,
+		Client:         &http.Client{Transport: dlTransport},
+		LastTested:     time.Now(),
+	}
+
+	UpdateNetworkConfig("", "https://other.example.com/{url}")
+	if apiTransport.closed != 1 || dlTransport.closed != 1 {
+		t.Fatalf("UpdateNetworkConfig 应同时回收 API 与下载通道私有空闲连接：api=%d dl=%d", apiTransport.closed, dlTransport.closed)
+	}
+	if defaultManager.current != nil || defaultManager.downloadCurrent != nil {
+		t.Fatal("UpdateNetworkConfig 应清除 API 与下载缓存")
+	}
+	if got := CurrentCustomMirrorURL(); got != "https://other.example.com/{url}" {
+		t.Fatalf("CurrentCustomMirrorURL() = %q", got)
+	}
+
+	// 旧接口 UpdateConfig 保持兼容并将自定义镜像置空。
+	UpdateConfig("http://127.0.0.1:8080")
+	if got := CurrentHTTPProxy(); got != "http://127.0.0.1:8080" {
+		t.Fatalf("UpdateConfig 后 CurrentHTTPProxy() = %q", got)
+	}
+	if got := CurrentCustomMirrorURL(); got != "" {
+		t.Fatalf("UpdateConfig 后 CurrentCustomMirrorURL() = %q，期望为空", got)
+	}
+}
+
+func TestFourTierPriorityAndSplitAPIvsDownloadProbing(t *testing.T) {
+	t.Run("Tier1_仅支持资产下载的自定义镜像与直连API分离探测", func(t *testing.T) {
+		var customAPIHits, customDownloadHits, builtinHits, directDownloadHits atomic.Int32
+
+		customMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "api.github.com") {
+				customAPIHits.Add(1)
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			customDownloadHits.Add(1)
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt"):
+				w.WriteHeader(http.StatusOK)
+			case strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/download/v1.0.0/pkg.tar.gz"):
+				http.Redirect(w, r, "https://objects.githubusercontent.com/assets/pkg.tar.gz", http.StatusFound)
+			case strings.HasSuffix(r.URL.Path, "/https://objects.githubusercontent.com/assets/pkg.tar.gz"):
+				_, _ = io.WriteString(w, "mirror-binary")
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer customMirror.Close()
+
+		builtinMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			builtinHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer builtinMirror.Close()
+
+		oldMirror := defaultGithubMirrorURL
+		oldTransport := http.DefaultTransport
+		defaultGithubMirrorURL = builtinMirror.URL
+		t.Cleanup(func() {
+			defaultGithubMirrorURL = oldMirror
+			http.DefaultTransport = oldTransport
+		})
+
+		http.DefaultTransport = githubRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Host {
+			case "api.github.com":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`[{"tag_name":"v1.0.0"}]`)),
+					Request:    req,
+				}, nil
+			case "github.com":
+				directDownloadHits.Add(1)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("direct-should-not-win")),
+					Request:    req,
+				}, nil
+			default:
+				return oldTransport.RoundTrip(req)
+			}
+		})
+
+		m := newManager("", customMirror.URL+"/")
+		apiAccess, err := m.GetAPIAccess(t.Context())
+		if err != nil {
+			t.Fatalf("GetAPIAccess 失败：%v", err)
+		}
+		if apiAccess.Type != ConnectionTypeDirect {
+			t.Fatalf("GetAPIAccess.Type = %s，期望 %s", apiAccess.Type, ConnectionTypeDirect)
+		}
+
+		dlAccess, err := m.GetDownloadAccess(t.Context())
+		if err != nil {
+			t.Fatalf("GetDownloadAccess 失败：%v", err)
+		}
+		if dlAccess.Type != ConnectionTypeGitHubProxy || !dlAccess.IsCustomMirror {
+			t.Fatalf("GetDownloadAccess = %+v，期望自定义镜像", dlAccess)
+		}
+		if dlAccess.ProxyURL != customMirror.URL {
+			t.Fatalf("GetDownloadAccess.ProxyURL = %q，期望 %q", dlAccess.ProxyURL, customMirror.URL)
+		}
+		if directDownloadHits.Load() != 0 || builtinHits.Load() != 0 {
+			t.Fatalf("Tier 1 自定义镜像生效时不应回退直连或内置镜像：direct=%d builtin=%d", directDownloadHits.Load(), builtinHits.Load())
+		}
+
+		// 验证下载客户端经自定义镜像跟进官方 CDN 重定向。
+		resp, err := dlAccess.Client.Get("https://github.com/chen8945/QMediaSync/releases/download/v1.0.0/pkg.tar.gz")
+		if err != nil {
+			t.Fatalf("通过自定义镜像下载资产失败：%v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if string(body) != "mirror-binary" {
+			t.Fatalf("下载内容 = %q，期望 mirror-binary", body)
+		}
+		if customAPIHits.Load() != 0 {
+			t.Fatalf("直连 api.github.com 成功时不应请求自定义镜像 API，实际 %d 次", customAPIHits.Load())
+		}
+		if customDownloadHits.Load() < 3 {
+			t.Fatalf("自定义镜像下载命中次数过少：%d", customDownloadHits.Load())
+		}
+
+		status := m.ActiveChannelStatus()
+		if status.Mode != ChannelModeCustomMirror || status.Label != "使用自定义镜像" || status.MirrorURL != customMirror.URL || status.ProxyConfigured {
+			t.Fatalf("ActiveChannelStatus() = %+v", status)
+		}
+	})
+
+	t.Run("Tier1_自定义镜像不可用或无效时显式报错且绝不静默回退", func(t *testing.T) {
+		var directHits, builtinHits atomic.Int32
+
+		brokenMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		defer brokenMirror.Close()
+
+		builtinMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			builtinHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer builtinMirror.Close()
+
+		oldMirror := defaultGithubMirrorURL
+		oldTransport := http.DefaultTransport
+		defaultGithubMirrorURL = builtinMirror.URL
+		var warnBuf strings.Builder
+		var warnMu sync.Mutex
+		SetWarnPrintf(func(format string, args ...any) {
+			warnMu.Lock()
+			defer warnMu.Unlock()
+			fmt.Fprintf(&warnBuf, format+"\n", args...)
+		})
+		t.Cleanup(func() {
+			defaultGithubMirrorURL = oldMirror
+			http.DefaultTransport = oldTransport
+			SetWarnPrintf(nil)
+		})
+
+		http.DefaultTransport = githubRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "github.com" {
+				directHits.Add(1)
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil
+			}
+			return oldTransport.RoundTrip(req)
+		})
+
+		m := newManager("", brokenMirror.URL)
+		if _, err := m.GetDownloadClient(t.Context()); err == nil || !strings.Contains(err.Error(), "自定义 GitHub 镜像") {
+			t.Fatalf("不可用自定义镜像应返回明确错误，实际：%v", err)
+		}
+		if directHits.Load() != 0 || builtinHits.Load() != 0 {
+			t.Fatalf("自定义镜像失败不得静默回退直连或内置镜像：direct=%d builtin=%d", directHits.Load(), builtinHits.Load())
+		}
+		warnMu.Lock()
+		logged := warnBuf.String()
+		warnMu.Unlock()
+		if !strings.Contains(logged, "自定义 GitHub 镜像不可用") {
+			t.Fatalf("预期记录 WARN 日志，实际：%q", logged)
+		}
+
+		// 非法含凭据自定义镜像必须直接报错且不泄露密码、不回退。
+		mInvalid := newManager("", "https://alice:supersecret@mirror.example.com")
+		_, err := mInvalid.GetDownloadClient(t.Context())
+		if err == nil {
+			t.Fatal("非法自定义镜像应返回错误")
+		}
+		if strings.Contains(err.Error(), "supersecret") || strings.Contains(err.Error(), "alice") {
+			t.Fatalf("非法镜像错误泄露凭据：%q", err.Error())
+		}
+		if directHits.Load() != 0 || builtinHits.Load() != 0 {
+			t.Fatalf("非法自定义镜像不得静默回退：direct=%d builtin=%d", directHits.Load(), builtinHits.Load())
+		}
+	})
+
+	t.Run("Tier1_自定义镜像优先级高于Tier2出站代理", func(t *testing.T) {
+		customMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt") {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer customMirror.Close()
+
+		// 故意配置一个不可达代理验证下载通道按 Tier 1 走自定义镜像而非 Tier 2 代理。
+		m := newManager("http://127.0.0.1:1", customMirror.URL)
+		dlAccess, err := m.GetDownloadAccess(t.Context())
+		if err != nil {
+			t.Fatalf("同时配置自定义镜像与代理时，下载通道应按 Tier 1 走自定义镜像：%v", err)
+		}
+		if dlAccess.Type != ConnectionTypeGitHubProxy || !dlAccess.IsCustomMirror {
+			t.Fatalf("dlAccess = %+v，期望自定义镜像", dlAccess)
+		}
+		status := m.ActiveChannelStatus()
+		if status.Mode != ChannelModeCustomMirror || !status.ProxyConfigured {
+			t.Fatalf("ActiveChannelStatus() = %+v，期望 custom_mirror 且 proxy_configured=true", status)
+		}
+	})
+
+	t.Run("API直连失败时按自定义镜像支持情况降级至内置加速节点", func(t *testing.T) {
+		var builtinAPIHits atomic.Int32
+		downloadOnlyMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "api.github.com") {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer downloadOnlyMirror.Close()
+
+		apiCapableMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer apiCapableMirror.Close()
+
+		builtinMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			builtinAPIHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer builtinMirror.Close()
+
+		oldMirror := defaultGithubMirrorURL
+		oldTransport := http.DefaultTransport
+		defaultGithubMirrorURL = builtinMirror.URL
+		t.Cleanup(func() {
+			defaultGithubMirrorURL = oldMirror
+			http.DefaultTransport = oldTransport
+		})
+
+		http.DefaultTransport = githubRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "api.github.com" {
+				return nil, errors.New("api blocked")
+			}
+			return oldTransport.RoundTrip(req)
+		})
+
+		// 自定义镜像支持 API 时，API 通道直接使用自定义镜像而不访问内置节点。
+		m1 := newManager("", apiCapableMirror.URL)
+		a1, err := m1.GetAPIAccess(t.Context())
+		if err != nil || a1.Type != ConnectionTypeGitHubProxy || !a1.IsCustomMirror {
+			t.Fatalf("支持 API 的自定义镜像应命中 API 通道：access=%+v err=%v", a1, err)
+		}
+		if builtinAPIHits.Load() != 0 {
+			t.Fatalf("支持 API 的自定义镜像不应触发内置节点回退，命中 %d 次", builtinAPIHits.Load())
+		}
+
+		// 仅支持下载的自定义镜像拒绝 API 时，API 通道回退至内置节点，下载通道仍走自定义镜像。
+		m2 := newManager("", downloadOnlyMirror.URL)
+		a2, err := m2.GetAPIAccess(t.Context())
+		if err != nil || a2.Type != ConnectionTypeGitHubProxy || a2.IsCustomMirror {
+			t.Fatalf("仅支持下载的镜像在直连 API 失败时应允许元数据回退内置节点：access=%+v err=%v", a2, err)
+		}
+		dl2, err := m2.GetDownloadAccess(t.Context())
+		if err != nil || dl2.Type != ConnectionTypeGitHubProxy || !dl2.IsCustomMirror {
+			t.Fatalf("下载通道必须仍走自定义镜像：access=%+v err=%v", dl2, err)
+		}
+	})
+
+	t.Run("Tier2_出站代理生效及不可达时绝不绕过代理", func(t *testing.T) {
+		var proxyHits atomic.Int32
+		proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			proxyHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer proxyServer.Close()
+
+		oldAPIProbe := githubReleaseProbeURL
+		oldDLProbe := githubDownloadProbeURL
+		githubReleaseProbeURL = "http://api.github.test/releases"
+		githubDownloadProbeURL = "http://github.test/releases/latest/download/checksums.txt"
+		t.Cleanup(func() {
+			githubReleaseProbeURL = oldAPIProbe
+			githubDownloadProbeURL = oldDLProbe
+		})
+
+		m := newManager(proxyServer.URL, "")
+		apiAccess, err := m.GetAPIAccess(t.Context())
+		if err != nil || apiAccess.Type != ConnectionTypeProxy {
+			t.Fatalf("GetAPIAccess via proxy failed: access=%+v err=%v", apiAccess, err)
+		}
+		dlAccess, err := m.GetDownloadAccess(t.Context())
+		if err != nil || dlAccess.Type != ConnectionTypeProxy {
+			t.Fatalf("GetDownloadAccess via proxy failed: access=%+v err=%v", dlAccess, err)
+		}
+		if proxyHits.Load() < 2 {
+			t.Fatalf("预期 API 与下载探测均经过代理，实际命中 %d 次", proxyHits.Load())
+		}
+		status := m.ActiveChannelStatus()
+		if status.Mode != ChannelModeProxy || status.Label != "使用系统代理" || status.MirrorURL != "" || !status.ProxyConfigured {
+			t.Fatalf("ActiveChannelStatus() = %+v", status)
+		}
+
+		// 不可达代理必须直接报错（脱敏）且绝不回退直连或内置镜像。
+		var directHits, builtinHits atomic.Int32
+		builtinMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			builtinHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer builtinMirror.Close()
+		oldMirror := defaultGithubMirrorURL
+		oldTransport := http.DefaultTransport
+		defaultGithubMirrorURL = builtinMirror.URL
+		t.Cleanup(func() {
+			defaultGithubMirrorURL = oldMirror
+			http.DefaultTransport = oldTransport
+		})
+		http.DefaultTransport = githubRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			directHits.Add(1)
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil
+		})
+
+		mBad := &Manager{
+			testTimeout: 200 * time.Millisecond,
+			cacheValid:  time.Minute,
+			httpProxy:   "http://alice:topsecret@127.0.0.1:1",
+		}
+		if _, err := mBad.GetDownloadClient(t.Context()); err == nil || strings.Contains(err.Error(), "topsecret") || !strings.Contains(err.Error(), "xxxxx") {
+			t.Fatalf("代理不可达时应返回脱敏错误，实际：%v", err)
+		}
+		if _, err := mBad.GetAPIClient(t.Context()); err == nil || strings.Contains(err.Error(), "topsecret") || !strings.Contains(err.Error(), "xxxxx") {
+			t.Fatalf("API 代理不可达时应返回脱敏错误，实际：%v", err)
+		}
+		if directHits.Load() != 0 || builtinHits.Load() != 0 {
+			t.Fatalf("代理不可达不得回退直连或内置镜像：direct=%d builtin=%d", directHits.Load(), builtinHits.Load())
+		}
+	})
+
+	t.Run("Tier3_直连成功时不触发内置镜像", func(t *testing.T) {
+		var builtinHits atomic.Int32
+		builtinMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			builtinHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer builtinMirror.Close()
+
+		oldMirror := defaultGithubMirrorURL
+		oldTransport := http.DefaultTransport
+		defaultGithubMirrorURL = builtinMirror.URL
+		t.Cleanup(func() {
+			defaultGithubMirrorURL = oldMirror
+			http.DefaultTransport = oldTransport
+		})
+		http.DefaultTransport = githubRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "api.github.com" || req.URL.Host == "github.com" {
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("[]")), Request: req}, nil
+			}
+			return oldTransport.RoundTrip(req)
+		})
+
+		m := newManager("", "")
+		apiAccess, err := m.GetAPIAccess(t.Context())
+		if err != nil || apiAccess.Type != ConnectionTypeDirect {
+			t.Fatalf("GetAPIAccess = (%+v, %v), want direct", apiAccess, err)
+		}
+		dlAccess, err := m.GetDownloadAccess(t.Context())
+		if err != nil || dlAccess.Type != ConnectionTypeDirect {
+			t.Fatalf("GetDownloadAccess = (%+v, %v), want direct", dlAccess, err)
+		}
+		if builtinHits.Load() != 0 {
+			t.Fatalf("直连成功不应请求内置镜像，实际 %d 次", builtinHits.Load())
+		}
+		status := m.ActiveChannelStatus()
+		if status.Mode != ChannelModeDirect || status.Label != "直连 GitHub" || status.MirrorURL != "" || status.ProxyConfigured {
+			t.Fatalf("ActiveChannelStatus() = %+v", status)
+		}
+	})
+
+	t.Run("Tier4_仅当自定义镜像与代理均为空且直连失败时回退内置镜像", func(t *testing.T) {
+		builtinMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt") ||
+				strings.HasSuffix(r.URL.Path, "/https://api.github.com/repos/chen8945/QMediaSync/releases") {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer builtinMirror.Close()
+
+		oldMirror := defaultGithubMirrorURL
+		oldTransport := http.DefaultTransport
+		defaultGithubMirrorURL = builtinMirror.URL
+		t.Cleanup(func() {
+			defaultGithubMirrorURL = oldMirror
+			http.DefaultTransport = oldTransport
+		})
+		http.DefaultTransport = githubRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "api.github.com" || req.URL.Host == "github.com" {
+				return nil, errors.New("direct blocked")
+			}
+			return oldTransport.RoundTrip(req)
+		})
+
+		m := newManager("", "")
+		dlAccess, err := m.GetDownloadAccess(t.Context())
+		if err != nil {
+			t.Fatalf("GetDownloadAccess 应回退内置镜像：%v", err)
+		}
+		if dlAccess.Type != ConnectionTypeGitHubProxy || dlAccess.IsCustomMirror || dlAccess.ProxyURL != builtinMirror.URL {
+			t.Fatalf("dlAccess = %+v，期望内置镜像", dlAccess)
+		}
+		status := m.ActiveChannelStatus()
+		if status.Mode != ChannelModeBuiltinMirror || status.Label != "内置加速节点" || status.MirrorURL != builtinMirror.URL || status.ProxyConfigured {
+			t.Fatalf("ActiveChannelStatus() = %+v", status)
+		}
+	})
+}
+
+func TestTestMirrorConnection(t *testing.T) {
+	oldDefault := defaultManager
+	t.Cleanup(func() { defaultManager = oldDefault })
+
+	// 预先初始化全局管理器并写入缓存，验证 TestMirrorConnection 绝不修改全局状态。
+	InitManagerWithMirror("http://127.0.0.1:7890", "https://active.example.com")
+	sentinelAPI := &GitHubAccess{Type: ConnectionTypeProxy, ProxyURL: "http://127.0.0.1:7890", LastTested: time.Now()}
+	sentinelDL := &GitHubAccess{Type: ConnectionTypeGitHubProxy, IsCustomMirror: true, ProxyURL: "https://active.example.com", LastTested: time.Now()}
+	defaultManager.current = sentinelAPI
+	defaultManager.downloadCurrent = sentinelDL
+	initialGen := defaultManager.configGen
+	initialStatus := defaultManager.ActiveChannelStatus()
+
+	prefixMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer prefixMirror.Close()
+
+	rangeOnlyMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if r.Method == http.MethodGet && r.Header.Get("Range") == "bytes=0-0" {
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = io.WriteString(w, "a")
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer rangeOnlyMirror.Close()
+
+	templateMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fetch" && r.URL.Query().Get("url") == githubDownloadProbeURL {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer templateMirror.Close()
+
+	var proxiedCount atomic.Int32
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxiedCount.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxyServer.Close()
+
+	unreachableMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer unreachableMirror.Close()
+
+	if latency, err := TestMirrorConnection(t.Context(), prefixMirror.URL+"/", ""); err != nil || latency < 0 {
+		t.Fatalf("前缀镜像测试失败：latency=%v err=%v", latency, err)
+	}
+	if latency, err := TestMirrorConnection(t.Context(), rangeOnlyMirror.URL, ""); err != nil || latency < 0 {
+		t.Fatalf("拒绝 HEAD 后回退 Range GET 应成功：latency=%v err=%v", latency, err)
+	}
+	if latency, err := TestMirrorConnection(t.Context(), templateMirror.URL+"/fetch?url={url}", ""); err != nil || latency < 0 {
+		t.Fatalf("模板镜像测试失败：latency=%v err=%v", latency, err)
+	}
+	if latency, err := TestMirrorConnection(t.Context(), prefixMirror.URL, proxyServer.URL); err != nil || latency < 0 || proxiedCount.Load() == 0 {
+		t.Fatalf("经代理测试镜像失败：latency=%v err=%v proxied=%d", latency, err, proxiedCount.Load())
+	}
+
+	if _, err := TestMirrorConnection(t.Context(), unreachableMirror.URL, ""); err == nil {
+		t.Fatal("返回 403 的镜像测试应失败")
+	}
+	if _, err := TestMirrorConnection(t.Context(), "https://user:secret@mirror.example.com", ""); err == nil {
+		t.Fatal("包含凭据的镜像测试应失败")
+	}
+	if _, err := TestMirrorConnection(t.Context(), prefixMirror.URL, "socks4://user:topsecret@127.0.0.1:1080"); err == nil || strings.Contains(err.Error(), "topsecret") {
+		t.Fatalf("非法代理应返回脱敏错误，实际：%v", err)
+	}
+
+	// 验证 TestMirrorConnection 未改变 defaultManager 的配置与缓存。
+	if defaultManager.httpProxy != "http://127.0.0.1:7890" ||
+		defaultManager.customMirrorURL != "https://active.example.com" ||
+		defaultManager.configGen != initialGen ||
+		defaultManager.current != sentinelAPI ||
+		defaultManager.downloadCurrent != sentinelDL ||
+		defaultManager.ActiveChannelStatus() != initialStatus {
+		t.Fatal("TestMirrorConnection 不得修改全局管理器状态或缓存")
+	}
+}
+
+func TestActiveChannelStatusSanitizationAndConcurrentRaceFree(t *testing.T) {
+	mirrorServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mirrorServer.Close()
+
+	oldMirror := defaultGithubMirrorURL
+	oldTransport := http.DefaultTransport
+	defaultGithubMirrorURL = mirrorServer.URL
+	t.Cleanup(func() {
+		defaultGithubMirrorURL = oldMirror
+		http.DefaultTransport = oldTransport
+	})
+	http.DefaultTransport = githubRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "api.github.com" || req.URL.Host == "github.com" {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("[]")), Request: req}, nil
+		}
+		return oldTransport.RoundTrip(req)
+	})
+
+	// 带查询参数令牌的 {url} 镜像模板在 ActiveChannelStatus 中不得泄露 token。
+	m := newManager("http://alice:topsecret@127.0.0.1:7890", "https://mirror.example.com/proxy?token=supersecret&url={url}")
+	status := m.ActiveChannelStatus()
+	if status.Mode != ChannelModeCustomMirror || status.MirrorURL != "https://mirror.example.com/proxy" || !status.ProxyConfigured {
+		t.Fatalf("ActiveChannelStatus() = %+v", status)
+	}
+	if strings.Contains(status.MirrorURL, "supersecret") || strings.Contains(status.MirrorURL, "topsecret") {
+		t.Fatalf("ActiveChannelStatus() 泄露了敏感参数：%q", status.MirrorURL)
+	}
+
+	m.UpdateNetworkConfig("http://alice:topsecret@127.0.0.1:7890", "")
+	proxyStatus := m.ActiveChannelStatus()
+	if proxyStatus.Mode != ChannelModeProxy || proxyStatus.MirrorURL != "" || !proxyStatus.ProxyConfigured {
+		t.Fatalf("proxy ActiveChannelStatus() = %+v", proxyStatus)
+	}
+
+	// 非法镜像 URL（含未允许的查询参数、凭据或片段）在 ActiveChannelStatus 和 GetDownloadClient 报错中均不得泄露敏感信息。
+	for _, tc := range []struct {
+		name      string
+		rawMirror string
+		wantURL   string
+		forbidden []string
+	}{
+		{
+			name:      "无占位符带查询令牌",
+			rawMirror: "https://mirror.example.com/dl?token=secret123",
+			wantURL:   "https://mirror.example.com/dl",
+			forbidden: []string{"secret123", "token="},
+		},
+		{
+			name:      "同时带凭据查询令牌和片段",
+			rawMirror: "https://alice:pw@mirror.example.com/dl?token=secret123#frag",
+			wantURL:   "https://mirror.example.com/dl",
+			forbidden: []string{"secret123", "alice", "pw", "#frag", "frag"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			badMgr := newManager("", tc.rawMirror)
+			st := badMgr.ActiveChannelStatus()
+			if st.Mode != ChannelModeCustomMirror || st.MirrorURL != tc.wantURL {
+				t.Fatalf("ActiveChannelStatus() = %+v，期望 MirrorURL=%q", st, tc.wantURL)
+			}
+			_, dlErr := badMgr.GetDownloadClient(t.Context())
+			if dlErr == nil {
+				t.Fatalf("非法镜像 %q 的 GetDownloadClient() 应当失败", tc.rawMirror)
+			}
+			for _, secret := range tc.forbidden {
+				if strings.Contains(st.MirrorURL, secret) {
+					t.Fatalf("ActiveChannelStatus().MirrorURL 泄露 %q：%q", secret, st.MirrorURL)
+				}
+				if strings.Contains(dlErr.Error(), secret) {
+					t.Fatalf("GetDownloadClient() 错误泄露 %q：%q", secret, dlErr.Error())
+				}
+			}
+		})
+	}
+
+	// 并发读写配置、状态、API 客户端、下载客户端与镜像探测，确保 -race 下无数据竞争。
+	m.UpdateNetworkConfig("", mirrorServer.URL)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 15 {
+				_, _ = m.GetAPIClient(t.Context())
+				_, _ = m.GetDownloadClient(t.Context())
+				st := m.ActiveChannelStatus()
+				_ = st.Mode
+				_ = st.MirrorURL
+			}
+		})
+	}
+	wg.Go(func() {
+		for i := range 10 {
+			if i%2 == 0 {
+				m.UpdateNetworkConfig("", mirrorServer.URL)
+			} else {
+				m.UpdateNetworkConfig("", "")
+			}
+			m.ClearCache()
+			_, _ = TestMirrorConnection(t.Context(), mirrorServer.URL, "")
+		}
+	})
+	wg.Wait()
 }

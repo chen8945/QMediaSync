@@ -162,6 +162,7 @@ type TransferSnapshot struct {
 	OpenlistQPS                    int
 	OpenlistRetry                  int
 	OpenlistRetryDelaySeconds      int
+	BaiduPanAPIQPS                 int
 	FileListPageSize               int
 	UploadRapidWaitEnabled         bool
 	UploadRapidWaitTimeoutSeconds  int
@@ -241,6 +242,7 @@ func DefaultAppSettingsSnapshot() AppSettingsSnapshot {
 			OpenlistQPS:                    3,
 			OpenlistRetry:                  1,
 			OpenlistRetryDelaySeconds:      60,
+			BaiduPanAPIQPS:                 3,
 			FileListPageSize:               1150,
 			UploadRapidWaitIntervalSeconds: 60,
 		},

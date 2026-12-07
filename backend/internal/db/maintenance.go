@@ -16,6 +16,9 @@ import (
 // ErrMaintenance 表示连接已进入数据库恢复维护期。
 var ErrMaintenance = errors.New("数据库正在维护，请重启应用后再试")
 
+// ErrMaintenanceNotInstalled 表示数据库连接未安装维护门禁。
+var ErrMaintenanceNotInstalled = errors.New("未安装维护门禁")
+
 var maintenancePools sync.Map // *sql.DB -> *maintenanceGate
 
 type maintenanceGate struct {
@@ -59,7 +62,7 @@ func BeginMaintenance(ctx context.Context, database *gorm.DB) (*Maintenance, err
 	}
 	value, ok := maintenancePools.Load(pool)
 	if !ok {
-		return nil, errors.New("数据库连接未安装维护门禁")
+		return nil, ErrMaintenanceNotInstalled
 	}
 	gate := value.(*maintenanceGate)
 	gate.mu.Lock()

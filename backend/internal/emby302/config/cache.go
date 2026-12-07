@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -24,25 +25,32 @@ func (c *Cache) ExpiredDuration() time.Duration {
 	return c.expired
 }
 
-func (c *Cache) Init() error {
-	if len(c.Expired) == 0 {
-		// 缓存默认过期时间为一天
-		c.expired = time.Hour * 24
-	} else {
-		timeFlag := c.Expired[len(c.Expired)-1:]
-		duration, ok := durationMap[timeFlag]
-		if !ok {
-			return fmt.Errorf("cache.expired 配置错误: %s, 支持的时间单位: s, m, h, d", timeFlag)
-		}
-		base, err := strconv.Atoi(c.Expired[:len(c.Expired)-1])
-		if err != nil {
-			return fmt.Errorf("cache.expired 配置错误: %v", err)
-		}
-		if base < 1 {
-			return fmt.Errorf("cache.expired 配置错误: %d, 值需大于 0", base)
-		}
-		c.expired = time.Duration(base) * duration
+// ParseCacheDuration 解析缓存过期时间字符串（空值默认 24 小时，支持 s/m/h/d）。
+func ParseCacheDuration(raw string) (time.Duration, error) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return time.Hour * 24, nil
 	}
+	timeFlag := trimmed[len(trimmed)-1:]
+	duration, ok := durationMap[timeFlag]
+	if !ok {
+		return 0, fmt.Errorf("cache.expired 配置错误: %s, 支持的时间单位: s, m, h, d", timeFlag)
+	}
+	base, err := strconv.Atoi(trimmed[:len(trimmed)-1])
+	if err != nil {
+		return 0, fmt.Errorf("cache.expired 配置错误: %v", err)
+	}
+	if base < 1 {
+		return 0, fmt.Errorf("cache.expired 配置错误: %d, 值需大于 0", base)
+	}
+	return time.Duration(base) * duration, nil
+}
 
+func (c *Cache) Init() error {
+	expired, err := ParseCacheDuration(c.Expired)
+	if err != nil {
+		return err
+	}
+	c.expired = expired
 	return nil
 }
