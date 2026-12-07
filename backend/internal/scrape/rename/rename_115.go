@@ -3,6 +3,7 @@ package rename
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -433,10 +434,14 @@ func (r *Rename115) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp 
 		}
 		parentId = fsDetail.FileId
 		// 删除季文件夹
-		_, err = r.client.Del(r.ctx, []string{sourcePathId}, parentId)
+		ok, err := r.client.Del(r.ctx, []string{sourcePathId}, parentId)
 		if err != nil {
 			helpers.AppLogger.Errorf("删除 115 文件失败：路径：%s，文件夹 ID：%s，错误类型=%T", mediaFile.Path, mediaFile.PathId, err)
 			return err
+		}
+		if !ok {
+			helpers.AppLogger.Errorf("删除 115 文件失败：路径：%s，文件夹 ID：%s", mediaFile.Path, mediaFile.PathId)
+			return fmt.Errorf("删除 115 文件夹失败：%s", sourcePathId)
 		}
 		helpers.AppLogger.Infof("刮削完成，已尝试删除 115 中的文件夹，路径：%s，文件夹 ID：%s", sourcePath, sourcePathId)
 	}
@@ -472,10 +477,14 @@ func (r *Rename115) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp 
 				return err
 			}
 			tvshowParentId := tvshowDetail.Paths[len(fsDetail.Paths)-1].FileId
-			_, err = r.client.Del(r.ctx, []string{mediaFile.TvshowPathId}, tvshowParentId)
+			ok, err := r.client.Del(r.ctx, []string{mediaFile.TvshowPathId}, tvshowParentId)
 			if err != nil {
 				helpers.AppLogger.Errorf("删除 115 文件失败：路径：%s，文件夹 ID：%s，错误类型=%T", mediaFile.TvshowPath, mediaFile.TvshowPathId, err)
 				return err
+			}
+			if !ok {
+				helpers.AppLogger.Errorf("删除 115 文件失败：路径：%s，文件夹 ID：%s", mediaFile.TvshowPath, mediaFile.TvshowPathId)
+				return fmt.Errorf("删除 115 电视剧文件夹失败：%s", mediaFile.TvshowPathId)
 			}
 			helpers.AppLogger.Infof("刮削完成，已删除 115 中的电视剧文件夹，路径：%s，文件夹 ID：%s", mediaFile.TvshowPath, mediaFile.TvshowPathId)
 		}
@@ -514,9 +523,13 @@ func (r *Rename115) CheckAndDeleteFiles(mediaFile *models.ScrapeMediaFile, files
 			helpers.AppLogger.Errorf("获取 115 父目录 ID 失败：路径：%s，错误类型=%T", parentPath, err)
 			continue
 		}
-		_, err = r.client.Del(r.ctx, []string{fsDetail.FileId}, parentDetail.FileId)
+		ok, err := r.client.Del(r.ctx, []string{fsDetail.FileId}, parentDetail.FileId)
 		if err != nil {
 			helpers.AppLogger.Errorf("删除 115 文件失败：路径：%s，错误类型=%T", f.FullFilePath, err)
+			continue
+		}
+		if !ok {
+			helpers.AppLogger.Errorf("删除 115 文件失败：路径：%s", f.FullFilePath)
 			continue
 		}
 		helpers.AppLogger.Infof("删除 115 文件成功，路径：%s", f.FullFilePath)
@@ -549,10 +562,14 @@ func (r *Rename115) DeleteDir(path, pathId string) error {
 		return err
 	}
 	// 删除目录
-	_, err = r.client.Del(r.ctx, []string{pathId}, parentDetail.FileId)
+	ok, err := r.client.Del(r.ctx, []string{pathId}, parentDetail.FileId)
 	if err != nil {
 		helpers.AppLogger.Errorf("删除 115 目录失败：路径：%s，错误类型=%T", pathId, err)
 		return err
+	}
+	if !ok {
+		helpers.AppLogger.Errorf("删除 115 目录失败：路径：%s", pathId)
+		return fmt.Errorf("删除 115 目录失败：%s", pathId)
 	}
 	helpers.AppLogger.Infof("删除 115 目录成功，路径：%s", pathId)
 	return nil

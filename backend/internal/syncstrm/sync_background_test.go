@@ -190,7 +190,8 @@ func TestStartRestoresTransfersBeforeBackgroundLedgerExits(t *testing.T) {
 		}
 		s.SyncDriver = &fakeDirectoryScanDriver{}
 		s.memSyncCache = NewMemorySyncCache(s.SyncPathId)
-		s.scanFiles = nil
+		s.scanSucceededCount, s.scanSkippedCount, s.scanFailedCount = 0, 0, 0
+		s.scanSkippedIDs, s.scanBaiduSucceeded = nil, nil
 		if err := db.Db.AutoMigrate(&models.DbDownloadTask{}); err != nil {
 			t.Fatal(err)
 		}

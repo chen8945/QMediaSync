@@ -15,8 +15,6 @@ import (
 	"time"
 
 	"qmediasync/internal/helpers"
-
-	"resty.dev/v3"
 )
 
 func TestValidateToken_InvalidToken(t *testing.T) {
@@ -62,10 +60,8 @@ func TestGetUserInfoTokenAuthDoesNotRetryAfterUnauthorized(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := &Client{
-		AccessToken: "invalid-token",
-		client:      resty.New().SetBaseURL(server.URL),
-	}
+	client := NewTemporaryClient(server.URL, "", "", "invalid-token")
+	defer client.Close()
 	_, err := client.GetUserInfo("invalid-token")
 	if err == nil {
 		t.Fatal("无效 Token 应该返回错误")
@@ -152,7 +148,7 @@ func TestGetUserInfoPasswordAuthRecoversOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests, logins int
 			client := NewClient(1, "http://openlist.invalid", "user", "password", "old-token")
-			client.client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+			client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
 				case "/api/auth/login":
@@ -214,7 +210,7 @@ func TestGetTokenPreservesReplacedConfiguration(t *testing.T) {
 				var logins, saves atomic.Int64
 				gate := make(chan struct{})
 				client := NewClient(1, "http://openlist.invalid/old", "user", "password", "old-token")
-				client.client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+				client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					switch r.URL.Path {
 					case "/old/api/auth/login":
@@ -274,7 +270,7 @@ func TestClientLateUnauthorizedReusesNewToken(t *testing.T) {
 		var logins, userRequests atomic.Int64
 		gate := make(chan struct{})
 		client := NewClient(1, "http://openlist.invalid", "user", "password", "old-token")
-		client.client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+		client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
 			case "/api/auth/login":
@@ -320,7 +316,7 @@ func TestGetTokenDoesNotLogCredentials(t *testing.T) {
 	helpers.InitEventBus()
 	t.Cleanup(helpers.InitEventBus)
 	client := NewClient(1, "http://openlist.invalid", "user", "private-password", "private-old-token")
-	client.client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+	client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"token":"private-new-token"}}`)
 	}))

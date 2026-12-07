@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"resty.dev/v3"
+	"qmediasync/internal/cloudkit"
 )
 
 const (
@@ -16,6 +16,8 @@ const (
 	queuedRequestCanceled
 )
 
+const defaultRecentRequestLogSize = 128
+
 // QueuedRequest 队列中的请求
 type QueuedRequest struct {
 	DeletionDetail bool // 删除核验详情请求。
@@ -23,13 +25,15 @@ type QueuedRequest struct {
 	URL string
 	// HTTP 方法（GET/POST）
 	Method string
-	// Resty 请求对象
-	Request *resty.Request
+	// 执行 HTTP 请求所使用的 cloudkit 客户端
+	Client *cloudkit.Client
+	// 无状态请求模板（每次尝试独立构造 *http.Request）
+	Request *openAPIRequest
 	// 是否绕过速率限制（播放请求等）
 	BypassRateLimit bool
-	// 播放编排请求遇到全局限流立即返回，并省略响应体日志。
+	// 播放编排请求遇到限流立即返回，并省略响应体日志。
 	Playback bool
-	// 本地账号 ID，仅用于关联播放阶段日志，不包含凭据。
+	// 本地账号 ID，用于按账号隔离限流冷却与关联日志，不包含凭据。
 	AccountID uint
 	// 响应数据接收通道
 	ResponseChan chan *RequestResponse
@@ -57,7 +61,7 @@ func (r *QueuedRequest) cancelBeforeDispatch() bool {
 
 // RequestResponse 请求响应
 type RequestResponse struct {
-	Response  *resty.Response
+	Response  *cloudkit.Response
 	RespData  *RespBaseBool[json.RawMessage]
 	RespBytes []byte
 	Error     error
@@ -67,7 +71,14 @@ type RequestResponse struct {
 	IsThrottled bool
 }
 
-// RequestStats 请求统计数据
+type statsTimeBucket struct {
+	slot          int64
+	count         int64
+	throttled     int64
+	totalDuration int64
+}
+
+// RequestStats 请求统计数据，采用固定容量环形缓冲与轻量时间桶计数，避免长驻进程内存增长。
 type RequestStats struct {
 	sync.RWMutex
 	// 请求计数
@@ -78,11 +89,15 @@ type RequestStats struct {
 	ThrottledWaitTime   time.Duration // 本次限流等待时间
 	LastThrottleTime    time.Time     // 最后一次触发限流的时间
 	ThrottleRecoverTime time.Time     // 限流恢复时间
-	// 响应时间统计
-	ResponseTimes []int64 // 最近响应时间记录（毫秒）
-	MaxRecords    int     // 最多保留记录数
-	// 时间窗口统计
-	RequestLog []RequestLogEntry // 请求日志，用于统计 QPS/QPM/QPH
+	// 最近详细请求日志环形缓冲（默认 128 条）
+	MaxRecords  int
+	recent      []RequestLogEntry
+	recentHead  int
+	recentCount int
+	// 轻量时间桶环形计数器（100ms / 1s / 1m），固定内存精确统计 QPS/QPM/QPH 与窗口均值
+	decisecBuckets [10]statsTimeBucket
+	secBuckets     [60]statsTimeBucket
+	minBuckets     [60]statsTimeBucket
 }
 
 // RequestLogEntry 请求日志条目
@@ -94,44 +109,98 @@ type RequestLogEntry struct {
 	Method      string    // 请求方法
 }
 
-// NewRequestStats 创建新的请求统计
+// NewRequestStats 创建新的请求统计（默认保留最近 128 条详细记录）。
 func NewRequestStats(maxRecords int) *RequestStats {
 	if maxRecords <= 0 {
-		maxRecords = 10000
+		maxRecords = defaultRecentRequestLogSize
 	}
 	return &RequestStats{
-		ResponseTimes: make([]int64, 0, maxRecords),
-		MaxRecords:    maxRecords,
-		RequestLog:    make([]RequestLogEntry, 0, maxRecords),
+		MaxRecords: maxRecords,
+		recent:     make([]RequestLogEntry, maxRecords),
 	}
 }
 
-// RecordRequest 记录一个请求
+func recordStatsBucket(buckets []statsTimeBucket, slot int64, duration int64, isThrottled bool) {
+	idx := int(slot % int64(len(buckets)))
+	if idx < 0 {
+		idx += len(buckets)
+	}
+	b := &buckets[idx]
+	if b.slot > slot {
+		return
+	}
+	if b.slot != slot {
+		*b = statsTimeBucket{slot: slot}
+	}
+	b.count++
+	b.totalDuration += duration
+	if isThrottled {
+		b.throttled++
+	}
+}
+
+func sumStatsBuckets(buckets []statsTimeBucket, cutoffSlot, nowSlot int64) (count, throttled, totalDuration int64) {
+	for i := range buckets {
+		b := &buckets[i]
+		if b.slot > cutoffSlot && b.slot <= nowSlot {
+			count += b.count
+			throttled += b.throttled
+			totalDuration += b.totalDuration
+		}
+	}
+	return count, throttled, totalDuration
+}
+
+// RecordRequest 记录一个请求（固定内存写入，不触发切片扩容或底层数组泄漏）。
 func (s *RequestStats) RecordRequest(entry RequestLogEntry) {
 	s.Lock()
 	defer s.Unlock()
 
+	if entry.Timestamp.IsZero() {
+		entry.Timestamp = time.Now()
+	}
+
 	s.TotalRequests++
 
-	// 记录响应时间
-	if len(s.ResponseTimes) >= s.MaxRecords {
-		// 移除最老的响应时间
-		s.ResponseTimes = s.ResponseTimes[1:]
+	// 写入固定容量环形缓冲
+	if len(s.recent) > 0 {
+		s.recent[s.recentHead] = entry
+		s.recentHead = (s.recentHead + 1) % len(s.recent)
+		if s.recentCount < len(s.recent) {
+			s.recentCount++
+		}
 	}
-	s.ResponseTimes = append(s.ResponseTimes, entry.Duration)
 
-	// 记录请求日志
-	if len(s.RequestLog) >= s.MaxRecords {
-		// 移除最老的日志条目
-		s.RequestLog = s.RequestLog[1:]
-	}
-	s.RequestLog = append(s.RequestLog, entry)
+	// 写入轻量时间桶
+	ts := entry.Timestamp
+	recordStatsBucket(s.decisecBuckets[:], ts.UnixMilli()/100, entry.Duration, entry.IsThrottled)
+	recordStatsBucket(s.secBuckets[:], ts.Unix(), entry.Duration, entry.IsThrottled)
+	recordStatsBucket(s.minBuckets[:], ts.Unix()/60, entry.Duration, entry.IsThrottled)
 
 	// 记录限流统计
 	if entry.IsThrottled {
 		s.ThrottledCount++
 		s.LastThrottleTime = entry.Timestamp
 	}
+}
+
+// RecentEntries 返回按时间顺序排列的最近详细请求日志副本（最多 MaxRecords 条）。
+func (s *RequestStats) RecentEntries() []RequestLogEntry {
+	s.RLock()
+	defer s.RUnlock()
+
+	if s.recentCount == 0 || len(s.recent) == 0 {
+		return nil
+	}
+	out := make([]RequestLogEntry, s.recentCount)
+	start := 0
+	if s.recentCount == len(s.recent) {
+		start = s.recentHead
+	}
+	for i := range s.recentCount {
+		out[i] = s.recent[(start+i)%len(s.recent)]
+	}
+	return out
 }
 
 // RecordThrottle 记录限流事件
@@ -150,54 +219,44 @@ func (s *RequestStats) GetStats(duration time.Duration) *StatsSnapshot {
 	defer s.RUnlock()
 
 	now := time.Now()
-	cutoff := now.Add(-duration)
+	nowDecisec := now.UnixMilli() / 100
+	nowSec := now.Unix()
+	nowMin := nowSec / 60
+
+	qpsCount, _, _ := sumStatsBuckets(s.decisecBuckets[:], nowDecisec-int64(len(s.decisecBuckets)), nowDecisec)
+	qpmCount, _, _ := sumStatsBuckets(s.secBuckets[:], nowSec-int64(len(s.secBuckets)), nowSec)
+	qphCount, _, _ := sumStatsBuckets(s.minBuckets[:], nowMin-int64(len(s.minBuckets)), nowMin)
 
 	var (
-		qpsCount         int64 // 最近 1 秒的请求数
-		qpmCount         int64 // 最近 1 分钟的请求数
-		qphCount         int64 // 最近 1 小时的请求数
-		windowCount      int64 // 指定时间窗口内的请求数
-		throttledCount   int64 // 限流请求数
-		totalDuration    int64 // 总耗时
-		avgResponseTime  int64 // 平均响应时间
-		lastThrottleTime *time.Time
+		windowCount     int64
+		throttledCount  int64
+		totalDuration   int64
+		avgResponseTime int64
 	)
 
-	// 遍历请求日志，统计
-	for _, entry := range s.RequestLog {
-		// 统计指定时间窗口内的请求
-		if entry.Timestamp.After(cutoff) {
-			windowCount++
-			totalDuration += entry.Duration
-			if entry.IsThrottled {
-				throttledCount++
-			}
-		}
-
-		// 分别统计不同时间窗口
-		// 最近 1 秒
-		if entry.Timestamp.After(now.Add(-time.Second)) {
-			qpsCount++
-		}
-		// 最近 1 分钟
-		if entry.Timestamp.After(now.Add(-time.Minute)) {
-			qpmCount++
-		}
-		// 最近 1 小时
-		if entry.Timestamp.After(now.Add(-time.Hour)) {
-			qphCount++
-		}
+	switch {
+	case duration <= 0:
+	case duration <= time.Second:
+		slots := min(max(int64((duration+99*time.Millisecond)/(100*time.Millisecond)), 1), int64(len(s.decisecBuckets)))
+		windowCount, throttledCount, totalDuration = sumStatsBuckets(s.decisecBuckets[:], nowDecisec-slots, nowDecisec)
+	case duration <= time.Minute:
+		slots := min(max(int64((duration+time.Second-1)/time.Second), 1), int64(len(s.secBuckets)))
+		windowCount, throttledCount, totalDuration = sumStatsBuckets(s.secBuckets[:], nowSec-slots, nowSec)
+	default:
+		slots := min(max(int64((duration+time.Minute-1)/time.Minute), 1), int64(len(s.minBuckets)))
+		windowCount, throttledCount, totalDuration = sumStatsBuckets(s.minBuckets[:], nowMin-slots, nowMin)
 	}
 
-	// 计算平均响应时间
 	if windowCount > 0 {
 		avgResponseTime = totalDuration / windowCount
 	}
 
-	// 获取最后一次限流时间
+	var lastThrottleTime *time.Time
 	if !s.LastThrottleTime.IsZero() {
-		lastThrottleTime = &s.LastThrottleTime
+		ts := s.LastThrottleTime
+		lastThrottleTime = &ts
 	}
+	recoverTime := s.ThrottleRecoverTime
 
 	return &StatsSnapshot{
 		TotalRequests:       s.TotalRequests,
@@ -208,7 +267,7 @@ func (s *RequestStats) GetStats(duration time.Duration) *StatsSnapshot {
 		AvgResponseTime:     avgResponseTime,
 		LastThrottleTime:    lastThrottleTime,
 		ThrottledWaitTime:   s.ThrottledWaitTime,
-		ThrottleRecoverTime: &s.ThrottleRecoverTime,
+		ThrottleRecoverTime: &recoverTime,
 	}
 }
 

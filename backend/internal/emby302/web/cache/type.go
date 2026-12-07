@@ -15,13 +15,82 @@ import (
 type respCacheWriter struct {
 	gin.ResponseWriter               // Gin 原始响应器
 	body               *bytes.Buffer // Gin 回写响应时同步缓存
+	stripOnly          bool          // 仅剥离内部缓存控制头, 不缓冲响应体
+	meta               respHeader    // 首次写响应前捕获的内部缓存控制头
+	metaCaptured       bool
+}
+
+func stripInternalCacheHeaders(header http.Header) (expired, space, spaceKey string, hadAny bool) {
+	if header == nil {
+		return "", "", "", false
+	}
+	expired = header.Get(HeaderKeyExpired)
+	space = header.Get(HeaderKeySpace)
+	spaceKey = header.Get(HeaderKeySpaceKey)
+	if expired != "" || space != "" || spaceKey != "" {
+		hadAny = true
+		header.Del(HeaderKeyExpired)
+		header.Del(HeaderKeySpace)
+		header.Del(HeaderKeySpaceKey)
+	}
+	return expired, space, spaceKey, hadAny
+}
+
+func (rcw *respCacheWriter) captureAndStripInternalHeaders() {
+	expired, space, spaceKey, hadAny := stripInternalCacheHeaders(rcw.Header())
+	if rcw.stripOnly || !hadAny {
+		return
+	}
+	if !rcw.metaCaptured {
+		rcw.meta = respHeader{
+			expired:  expired,
+			space:    space,
+			spaceKey: spaceKey,
+		}
+		rcw.metaCaptured = true
+		return
+	}
+	// 流复制失败等场景可能在 WriteHeaderNow 后追加写入 HeaderKeyExpired="-1"
+	if expired != "" {
+		rcw.meta.expired = expired
+	}
+	if space != "" {
+		rcw.meta.space = space
+	}
+	if spaceKey != "" {
+		rcw.meta.spaceKey = spaceKey
+	}
+}
+
+func (rcw *respCacheWriter) WriteHeader(code int) {
+	rcw.captureAndStripInternalHeaders()
+	rcw.ResponseWriter.WriteHeader(code)
+}
+
+func (rcw *respCacheWriter) WriteHeaderNow() {
+	rcw.captureAndStripInternalHeaders()
+	rcw.ResponseWriter.WriteHeaderNow()
 }
 
 func (rcw *respCacheWriter) Write(b []byte) (int, error) {
-	if rcw.Header().Get(HeaderKeyExpired) != "-1" {
+	rcw.captureAndStripInternalHeaders()
+	if !rcw.stripOnly && rcw.body != nil && rcw.meta.expired != "-1" {
 		rcw.body.Write(b)
 	}
 	return rcw.ResponseWriter.Write(b)
+}
+
+func (rcw *respCacheWriter) WriteString(s string) (int, error) {
+	rcw.captureAndStripInternalHeaders()
+	if !rcw.stripOnly && rcw.body != nil && rcw.meta.expired != "-1" {
+		rcw.body.WriteString(s)
+	}
+	return rcw.ResponseWriter.WriteString(s)
+}
+
+func (rcw *respCacheWriter) Flush() {
+	rcw.captureAndStripInternalHeaders()
+	rcw.ResponseWriter.Flush()
 }
 
 // respCache 存放请求的响应信息

@@ -20,6 +20,7 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/emby302/config"
+	"qmediasync/internal/emby302/util/https"
 	"qmediasync/internal/emby302/web/cache"
 	"qmediasync/internal/helpers"
 
@@ -375,15 +376,25 @@ func TestRedirect2OpenlistLinkCacheSeparatesUA(t *testing.T) {
 		w.WriteHeader(http.StatusFound)
 	}))
 	defer resolver.Close()
-	router, _, _ := newSTRMRedirectTestRouter(t, resolver.URL+"/115/newurl?pickcode=test", true)
+	router, _, session := newSTRMRedirectTestRouter(t, resolver.URL+"/115/newurl?pickcode=test", true)
 	cacheID := t.TempDir()
 	for i, ua := range []string{"Player/1.2", "Player/2.1", "Player/1.2", "Player/2.1"} {
 		rec := serveCachedSTRMRedirect(t, router, cacheID, ua)
 		if rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != linkForUA(ua) {
 			t.Fatalf("UA %s 取得了错误的跳转：status=%d Location=%q", ua, rec.Code, rec.Header().Get("Location"))
 		}
+		if got := rec.Result().Header.Get(cache.HeaderKeyExpired); got != "" {
+			t.Fatalf("客户端响应不得泄露内部缓存头 %s=%q", cache.HeaderKeyExpired, got)
+		}
 		if i < 2 {
-			deadline, err := strconv.ParseInt(rec.Result().Header.Get(cache.HeaderKeyExpired), 10, 64)
+			cacheReq := httptest.NewRequest(http.MethodGet, "/Videos/movie/stream?MediaSourceId=ms&api_key=test&case="+url.QueryEscape(cacheID), nil)
+			cacheReq.Header.Set("User-Agent", ua)
+			cacheReq.Header.Set("Range", "bytes=0-1023")
+			rc, ok := session.Cache.GetRequestCache(cacheReq)
+			if !ok {
+				t.Fatalf("UA %s 未写入响应缓存", ua)
+			}
+			deadline, err := strconv.ParseInt(rc.Header(cache.HeaderKeyExpired), 10, 64)
 			if err != nil || deadline != time.Unix(expires, 0).Add(-5*time.Minute).UnixMilli() {
 				t.Fatalf("六分钟签名没有传递一分钟缓存截止时间：%d，错误=%v", deadline, err)
 			}
@@ -642,6 +653,129 @@ func TestSTRMCacheHitLogsOnlyMediaStreams(t *testing.T) {
 			}
 			if got := strings.Count(output.String(), "播放请求命中缓存"); got != test.want {
 				t.Fatalf("playback cache-hit INFO count = %d, want %d: %s", got, test.want, output.String())
+			}
+		})
+	}
+}
+
+type trackingBody struct {
+	io.Reader
+	closes atomic.Int32
+}
+
+func (b *trackingBody) Close() error {
+	b.closes.Add(1)
+	return nil
+}
+
+func TestGetRequestMediaSourceIdOversizedRestoresBody(t *testing.T) {
+	payload := strings.Repeat("a", https.MaxExtractReqBodyBytes+512)
+	body := &trackingBody{Reader: strings.NewReader(payload)}
+	req := httptest.NewRequest(http.MethodPost, "/emby/Items/1/PlaybackInfo", body)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = req
+
+	if got := getRequestMediaSourceId(c); got != "" {
+		t.Fatalf("oversized body MediaSourceId = %q, want empty", got)
+	}
+	if body.closes.Load() != 0 {
+		t.Fatalf("oversized body original Closer closed early: %d", body.closes.Load())
+	}
+	restored, err := io.ReadAll(c.Request.Body)
+	if err != nil || string(restored) != payload {
+		t.Fatalf("restored body mismatch: len=%d want=%d err=%v", len(restored), len(payload), err)
+	}
+	_ = c.Request.Body.Close()
+	if body.closes.Load() != 1 {
+		t.Fatalf("closing restored body did not close original: %d", body.closes.Load())
+	}
+
+	smallReq := httptest.NewRequest(http.MethodPost, "/emby/Items/1/PlaybackInfo", strings.NewReader(`{"MediaSourceId":"small-id"}`))
+	smallCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	smallCtx.Request = smallReq
+	if got := getRequestMediaSourceId(smallCtx); got != "small-id" {
+		t.Fatalf("small body MediaSourceId = %q, want small-id", got)
+	}
+	restoredSmall, err := io.ReadAll(smallCtx.Request.Body)
+	if err != nil || string(restoredSmall) != `{"MediaSourceId":"small-id"}` {
+		t.Fatalf("small body not preserved: %q err=%v", restoredSmall, err)
+	}
+}
+
+func TestRedirect2OpenlistLinkSanitizesOutboundSTRMHeaders(t *testing.T) {
+	const (
+		ua     = "SanitizePlayer/1.0"
+		rng    = "bytes=0-1023"
+		cookie = "auth_token=qms-auth-secret; csrf_token=qms-csrf-secret; emby_session=emby-cookie"
+	)
+	sensitiveHeaders := map[string]string{
+		"Cookie":               cookie,
+		"X-API-Key":            "qms-api-key-secret",
+		"X-CSRF-Token":         "qms-csrf-header",
+		"X-Restore-Receipt":    "qms-restore-receipt",
+		"Authorization":        "Bearer media-auth-secret",
+		"Proxy-Authorization":  "Basic proxy-secret",
+		"X-Emby-Token":         "emby-token-secret",
+		"X-Emby-Authorization": `MediaBrowser Token="emby-header-token"`,
+	}
+
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{name: "QMS filename route", path: "/115/url/video.mkv?pickcode=test"},
+		{name: "QMS legacy route", path: "/115/newurl?pickcode=test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var resolverCalls atomic.Int32
+			resolver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				resolverCalls.Add(1)
+				if r.UserAgent() != ua || r.Header.Get("Range") != rng {
+					t.Errorf("出站必需头丢失：UA=%q Range=%q", r.UserAgent(), r.Header.Get("Range"))
+				}
+				for name := range sensitiveHeaders {
+					if vals := r.Header.Values(name); len(vals) != 0 {
+						t.Errorf("出站 STRM 取链泄露敏感头 %s=%v", name, vals)
+					}
+				}
+				w.Header().Set("Location", "https://cdn.115cdn.net/movie.mkv?t=2000000000")
+				w.WriteHeader(http.StatusFound)
+			}))
+			defer resolver.Close()
+
+			router, _, session := newSTRMRedirectTestRouter(t, resolver.URL+tc.path, false)
+			req := httptest.NewRequest(http.MethodGet, "/Videos/movie/stream?MediaSourceId=ms&api_key=test", nil)
+			req.Header.Set("User-Agent", ua)
+			req.Header.Set("Range", rng)
+			for k, v := range sensitiveHeaders {
+				req.Header.Set(k, v)
+			}
+
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != "https://cdn.115cdn.net/movie.mkv?t=2000000000" {
+				t.Fatalf("STRM 重定向响应异常：status=%d Location=%q", rec.Code, rec.Header().Get("Location"))
+			}
+			// 验证入站请求头未被修改
+			for k, want := range sensitiveHeaders {
+				if got := req.Header.Get(k); got != want {
+					t.Errorf("入站请求头 %s 被意外修改：got=%q want=%q", k, got, want)
+				}
+			}
+
+			// 直接调用 getFinalRedirectLink 时同样必须脱敏且不修改入参 header
+			directHeader := req.Header.Clone()
+			finalLink, status, _, ok := session.getFinalRedirectLink(t.Context(), resolver.URL+tc.path, directHeader, "/Videos/movie/stream")
+			if !ok || status != http.StatusFound || finalLink != "https://cdn.115cdn.net/movie.mkv?t=2000000000" {
+				t.Fatalf("直接调用 getFinalRedirectLink 结果异常：ok=%v status=%d link=%q", ok, status, finalLink)
+			}
+			for k, want := range sensitiveHeaders {
+				if got := directHeader.Get(k); got != want {
+					t.Errorf("直接调用修改了传入 header %s：got=%q want=%q", k, got, want)
+				}
+			}
+			if resolverCalls.Load() != 2 {
+				t.Fatalf("resolver 调用次数 = %d，期望 2", resolverCalls.Load())
 			}
 		})
 	}

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"log"
 	"strings"
+	"sync"
 	"testing"
 
+	"qmediasync/internal/emby302/util/logs/colors"
 	"qmediasync/internal/helpers"
 )
 
@@ -45,4 +47,40 @@ func TestTip和Progress通过QLogger输出并脱敏请求头(t *testing.T) {
 			t.Fatalf("日志不应包含 %q: %q", unwanted, got)
 		}
 	}
+}
+
+func TestLogsNoOpWhenAppLoggerNil(t *testing.T) {
+	oldAppLogger := helpers.AppLogger
+	helpers.AppLogger = nil
+	t.Cleanup(func() { helpers.AppLogger = oldAppLogger })
+
+	Info("info %s", "a")
+	Success("success %s", "b")
+	Warn("warn %s", "c")
+	Debug("debug %s", "d")
+	SensitiveDebug("sensitive %s", "e")
+	Error("error %s", "f")
+	Tip("tip %s", "g")
+	Progress("progress %s", "h")
+}
+
+type testColorEnabler bool
+
+func (e testColorEnabler) EnableColor() bool { return bool(e) }
+
+func TestColorsConcurrentSetEnablerAndWrapColor(t *testing.T) {
+	t.Cleanup(func() { colors.SetEnabler(nil) })
+
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			for j := range 200 {
+				colors.SetEnabler(testColorEnabler((i+j)%2 == 0))
+				_ = colors.WrapColor(colors.Blue, "msg")
+				_ = colors.ToGreen("msg")
+				_ = colors.ToRed("msg")
+			}
+		})
+	}
+	wg.Wait()
 }

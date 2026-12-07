@@ -5,6 +5,8 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -24,6 +26,7 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
+	"qmediasync/internal/updater"
 
 	"github.com/gin-gonic/gin"
 )
@@ -487,9 +490,9 @@ func TestPrepareWindowsAndDockerUpdates(t *testing.T) {
 				}
 				var err error
 				if platform == "windows" {
-					err = installWindowsUpdate(archive)
+					err = updater.InstallWindowsUpdate(archive, helpers.ConfigDir)
 				} else {
-					err = installDockerUpdate(archive)
+					err = updater.InstallDockerUpdate(archive, helpers.RootDir)
 				}
 				if scenario != "success" {
 					if err == nil {
@@ -567,7 +570,7 @@ func TestInstallSystemdUpdateReplacesReleaseFiles(t *testing.T) {
 		"QMediaSync_linux_x86_64/scripts/docker-entrypoint.sh": "docker-only",
 	})
 
-	if err := installSystemdUpdate(archive, root); err != nil {
+	if err := updater.InstallSystemdUpdate(archive, root); err != nil {
 		t.Fatalf("安装更新失败：%v", err)
 	}
 
@@ -598,40 +601,18 @@ func TestInstallReleaseFilesKeepsOldVersionOnFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		withoutWeb bool
-		failTarget string
 		binaryName string
 	}{
-		{name: "更新包不完整", withoutWeb: true},
-		{name: "替换中途失败", failTarget: "web_statics"},
-		{name: "备份旧文件失败", failTarget: "old/web_statics"},
-		{name: "换入新程序失败", failTarget: "QMediaSync"},
-		{name: "Windows 替换中途失败", failTarget: "web_statics", binaryName: "QMediaSync.exe"},
-		{name: "Windows 换入新程序失败", failTarget: "QMediaSync.exe", binaryName: "QMediaSync.exe"},
+		{name: "Linux 更新包不完整", withoutWeb: true, binaryName: "QMediaSync"},
+		{name: "Windows 更新包不完整", withoutWeb: true, binaryName: "QMediaSync.exe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, src := t.TempDir(), t.TempDir()
-			if tc.binaryName == "" {
-				tc.binaryName = "QMediaSync"
-			}
 			writeTestFile(t, filepath.Join(root, tc.binaryName), "old-binary")
 			writeTestFile(t, filepath.Join(root, "web_statics", "index.html"), "old-web")
 			writeTestFile(t, filepath.Join(src, tc.binaryName), "new-binary")
-			if !tc.withoutWeb {
-				writeTestFile(t, filepath.Join(src, "web_statics", "index.html"), "new-web")
-			}
-			if tc.failTarget != "" {
-				oldRename := renameInstallPath
-				t.Cleanup(func() { renameInstallPath = oldRename })
-				// 在 failTarget 对应的改名处注入失败，验证回滚能恢复已处理的条目。
-				renameInstallPath = func(from, to string) error {
-					if to == filepath.Join(root, tc.failTarget) {
-						return errors.New("injected rename failure")
-					}
-					return os.Rename(from, to)
-				}
-			}
 
-			if err := InstallReleaseFiles(src, root, tc.binaryName); err == nil {
+			if err := updater.InstallReleaseFiles(src, root, tc.binaryName); err == nil {
 				t.Fatal("安装失败时必须返回错误")
 			}
 
@@ -690,6 +671,15 @@ func TestCleanupUpdatePackageOnDownloadErrorRemovesPartialFile(t *testing.T) {
 }
 
 func TestVerifyUpdatePackageChecksSha256(t *testing.T) {
+	oldKey := updater.ReleaseSigningPublicKeyHex
+	oldLogger := helpers.AppLogger
+	updater.ReleaseSigningPublicKeyHex = ""
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() {
+		updater.ReleaseSigningPublicKeyHex = oldKey
+		helpers.AppLogger = oldLogger
+	})
+
 	pkg := filepath.Join(t.TempDir(), "qmediasync_linux_x86_64.tar.gz")
 	if err := os.WriteFile(pkg, []byte("package"), 0644); err != nil {
 		t.Fatal(err)
@@ -701,18 +691,173 @@ func TestVerifyUpdatePackageChecksSha256(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if err := verifyUpdatePackage(context.Background(), "", srv.URL, pkg, true); err != nil {
+	if err := updater.VerifyUpdatePackage(context.Background(), "", srv.URL, "", pkg, "", true); err != nil {
 		t.Fatalf("expected checksum to match: %v", err)
 	}
 	checksums = strings.Repeat("0", 64) + "  qmediasync_linux_x86_64.tar.gz\n"
-	if err := verifyUpdatePackage(context.Background(), "", srv.URL, pkg, true); err == nil {
+	if err := updater.VerifyUpdatePackage(context.Background(), "", srv.URL, "", pkg, "", true); err == nil {
 		t.Fatal("expected mismatch error")
 	}
-	if err := verifyUpdatePackage(context.Background(), "", "", pkg, true); err == nil {
+	if err := updater.VerifyUpdatePackage(context.Background(), "", "", "", pkg, "", true); err == nil {
 		t.Fatal("expected missing checksum to fail when required")
 	}
-	if err := verifyUpdatePackage(context.Background(), "", "", pkg, false); err != nil {
+	if err := updater.VerifyUpdatePackage(context.Background(), "", "", "", pkg, "", false); err != nil {
 		t.Fatalf("expected missing checksum to be tolerated: %v", err)
+	}
+}
+
+func TestGetLastReleaseAndUpdateToVersionRejectNonGitHubChannels(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldInfo, oldCancel := currentUpdateInfo, currentUpdateCancel
+	oldFnOS, oldRoot := helpers.IsFnOS, helpers.RootDir
+	oldTransport := http.DefaultTransport
+	t.Cleanup(func() {
+		currentUpdateInfo, currentUpdateCancel = oldInfo, oldCancel
+		helpers.IsFnOS, helpers.RootDir = oldFnOS, oldRoot
+		http.DefaultTransport = oldTransport
+		github.UpdateConfig(models.GetHTTPProxy())
+	})
+	setCurrentUpdateInfoForTest(nil)
+	helpers.IsFnOS = false
+	helpers.RootDir = t.TempDir()
+	t.Setenv("DOCKER", "1")
+	t.Setenv("QMS_SYSTEMD_UPDATE", "")
+	t.Setenv("INVOCATION_ID", "")
+
+	for _, badChannel := range []string{"gitee", "custom", "gitlab"} {
+		t.Run("GetLastRelease/"+badChannel, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/update/last?force=1&channel="+badChannel, nil)
+			GetLastRelease(c)
+
+			var body httpapi.APIResponse[any]
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusBadRequest || body.ErrorCode != "INVALID_REQUEST" {
+				t.Fatalf("GetLastRelease(%q) = %d %s, err=%v", badChannel, rec.Code, rec.Body, err)
+			}
+		})
+
+		t.Run("UpdateToVersion/"+badChannel, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/update/to-version", strings.NewReader(fmt.Sprintf(`{"version":"v1.0.0","channel":%q}`, badChannel)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			UpdateToVersion(c)
+
+			var body httpapi.APIResponse[any]
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusBadRequest || body.ErrorCode != "INVALID_REQUEST" {
+				t.Fatalf("UpdateToVersion(%q) = %d %s, err=%v", badChannel, rec.Code, rec.Body, err)
+			}
+		})
+	}
+
+	t.Run("GetLastRelease 默认空渠道按 github 处理", func(t *testing.T) {
+		github.GetManager()
+		github.UpdateConfig("")
+		http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("[]")), Request: req}, nil
+		})
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/update/last?force=1", nil)
+		GetLastRelease(c)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("默认渠道应返回 200，实际 %d %s", rec.Code, rec.Body)
+		}
+	})
+}
+
+func TestUpdateToVersionMirrorPreflightAndSignatureRequirement(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldInfo, oldCancel := currentUpdateInfo, currentUpdateCancel
+	oldFnOS, oldRoot, oldConfig := helpers.IsFnOS, helpers.RootDir, helpers.ConfigDir
+	oldLogger, oldKey := helpers.AppLogger, updater.ReleaseSigningPublicKeyHex
+	oldTransport := http.DefaultTransport
+	t.Cleanup(func() {
+		currentUpdateInfo, currentUpdateCancel = oldInfo, oldCancel
+		helpers.IsFnOS, helpers.RootDir, helpers.ConfigDir = oldFnOS, oldRoot, oldConfig
+		helpers.AppLogger, updater.ReleaseSigningPublicKeyHex = oldLogger, oldKey
+		http.DefaultTransport = oldTransport
+		github.UpdateConfig(models.GetHTTPProxy())
+	})
+
+	helpers.IsFnOS = false
+	helpers.RootDir = t.TempDir()
+	helpers.ConfigDir = t.TempDir()
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Setenv("DOCKER", "1")
+	t.Setenv("QMS_SYSTEMD_UPDATE", "")
+	t.Setenv("INVOCATION_ID", "")
+
+	goarch := runtime.GOARCH
+	if goarch == "amd64" {
+		goarch = "x86_64"
+	}
+	ext := ".tar.gz"
+	if runtime.GOOS == "windows" {
+		ext = ".zip"
+	}
+	assetName := fmt.Sprintf("QMediaSync_%s_%s%s", runtime.GOOS, goarch, ext)
+
+	_, _, pubHex := func() (ed25519.PublicKey, ed25519.PrivateKey, string) {
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pub, priv, hex.EncodeToString(pub)
+	}()
+
+	for _, tc := range []struct {
+		name      string
+		pubKeyHex string
+		assets    string
+		wantCode  string
+	}{
+		{
+			name:      "镜像渠道缺少checksums.txt在下载前拒绝",
+			pubKeyHex: "",
+			assets:    fmt.Sprintf(`[{"name":%q,"browser_download_url":"https://github.com/chen8945/QMediaSync/releases/download/v9.9.9/%s"}]`, assetName, assetName),
+			wantCode:  "UPDATE_CHECKSUM_MISSING",
+		},
+		{
+			name:      "嵌入公钥时缺少checksums.txt.sig在下载前拒绝",
+			pubKeyHex: pubHex,
+			assets:    fmt.Sprintf(`[{"name":%q,"browser_download_url":"https://github.com/chen8945/QMediaSync/releases/download/v9.9.9/%s"},{"name":"checksums.txt","browser_download_url":"https://github.com/chen8945/QMediaSync/releases/download/v9.9.9/checksums.txt"}]`, assetName, assetName),
+			wantCode:  "UPDATE_SIGNATURE_MISSING",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setCurrentUpdateInfoForTest(nil)
+			updater.ReleaseSigningPublicKeyHex = tc.pubKeyHex
+			github.GetManager()
+			github.UpdateConfig("")
+
+			releaseJSON := fmt.Sprintf(`[{"tag_name":"v9.9.9","assets":%s}]`, tc.assets)
+			http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == "api.github.com" {
+					return nil, errors.New("direct github blocked")
+				}
+				if req.URL.Host == "gh.llkk.cc" && strings.HasSuffix(req.URL.Path, "/https://api.github.com/repos/chen8945/QMediaSync/releases") {
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(releaseJSON)), Request: req}, nil
+				}
+				t.Errorf("预检拒绝前不应发起资源下载：%s", req.URL)
+				return nil, errors.New("unexpected download")
+			})
+
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/update/to-version", strings.NewReader(`{"version":"v9.9.9","channel":"github"}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			UpdateToVersion(c)
+
+			var body httpapi.APIResponse[any]
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusBadRequest || body.ErrorCode != tc.wantCode {
+				t.Fatalf("响应 = %d %s, err=%v, wantErrorCode=%s", rec.Code, rec.Body, err, tc.wantCode)
+			}
+			if getCurrentUpdateInfoSnapshot() != nil {
+				t.Fatal("预检失败后不应启动更新任务")
+			}
+		})
 	}
 }
 

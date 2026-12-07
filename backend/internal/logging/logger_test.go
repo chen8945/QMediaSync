@@ -571,3 +571,67 @@ func TestQLoggerPanicf始终输出(t *testing.T) {
 		t.Fatalf("Panicf 应忽略日志等级并输出: %s", got)
 	}
 }
+
+func TestRedactSensitiveLogExtendedPatterns(t *testing.T) {
+	tests := []struct {
+		name      string
+		input     string
+		want      string
+		secrets   []string
+		preserved []string
+	}{
+		{
+			name:  "Cookie 和 Set-Cookie 整行多值脱敏",
+			input: "Cookie: session=abc-123; csrftoken=xyz-789\nSet-Cookie: sid=secret-sid; Path=/; HttpOnly\r\nUser-Agent: QMediaSync/1.0",
+			want:  "Cookie: ******\nSet-Cookie: ******\r\nUser-Agent: QMediaSync/1.0",
+		},
+		{
+			name:  "Cookie= 仍在分号处停止",
+			input: "Cookie=session-secret; X-CSRF-Token=csrf-secret; User-Agent=QMediaSync/1.0",
+			want:  "Cookie=******; X-CSRF-Token=******; User-Agent=QMediaSync/1.0",
+		},
+		{
+			name:    "auth_token csrf_token x-csrf-token 脱敏",
+			input:   `auth_token=auth-v1 csrf_token="csrf-v2" {"x-csrf-token":"csrf-v3"} X-CSRF-Token: header-csrf`,
+			secrets: []string{"auth-v1", "csrf-v2", "csrf-v3", "header-csrf"},
+			want:    `auth_token=****** csrf_token="******" {"x-csrf-token":"******"} X-CSRF-Token: ******`,
+		},
+		{
+			name:    "百分号编码敏感参数脱敏",
+			input:   "url=https%3A%2F%2Femby.local%2Fstream%3Fapi_key%3Dmy%2Bsecret%26Static%3Dtrue&next=x%3Btoken%3A%20tok-1%3Bfoo=1&hdr=Authorization%3ABearer%20auth-pct%0AUser-Agent%3AQMS&trail=csrf_token%3Dcsrf-pct%0Ddone&ws=password%3Dpw-pct%20after&amp=auth_token%3Dtok-amp&semi=x-csrf-token%3Dxcsrf-semi;end",
+			secrets: []string{"my%2Bsecret", "tok-1", "auth-pct", "csrf-pct", "pw-pct", "tok-amp", "xcsrf-semi"},
+			want:    "url=https%3A%2F%2Femby.local%2Fstream%3Fapi_key%3D******%26Static%3Dtrue&next=x%3Btoken%3A%20******%3Bfoo=1&hdr=Authorization%3ABearer%20******%0AUser-Agent%3AQMS&trail=csrf_token%3D******%0Ddone&ws=password%3D******%20after&amp=auth_token%3D******&semi=x-csrf-token%3D******;end",
+		},
+		{
+			name:    "百分号编码引号边界",
+			input:   `redirect="https://proxy.test/?url=https%3A%2F%2Femby.test%3Fx-emby-token%3Demby-pct"`,
+			secrets: []string{"emby-pct"},
+			want:    `redirect="https://proxy.test/?url=https%3A%2F%2Femby.test%3Fx-emby-token%3D******"`,
+		},
+		{
+			name:    "Telegram Bot Token 脱敏",
+			input:   `Post "https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/sendMessage": timeout bot987654321:ZZYyxWvUtSrQpOnMlKjIhGfEdCbA`,
+			secrets: []string{"123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", "987654321:ZZYyxWvUtSrQpOnMlKjIhGfEdCbA"},
+			want:    `Post "https://api.telegram.org/******/sendMessage": timeout ******`,
+		},
+		{
+			name:  "含 bot 普通路径不受影响",
+			input: "/media/robot/Season 01/bot_1080p.mkv",
+			want:  "/media/robot/Season 01/bot_1080p.mkv",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := RedactSensitiveLog(tt.input)
+			for _, s := range tt.secrets {
+				if strings.Contains(got, s) {
+					t.Fatalf("脱敏结果仍包含敏感值 %q: %s", s, got)
+				}
+			}
+			if got != tt.want {
+				t.Fatalf("RedactSensitiveLog() =\n  %s\nwant:\n  %s", got, tt.want)
+			}
+		})
+	}
+}

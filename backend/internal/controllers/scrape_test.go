@@ -251,6 +251,11 @@ func TestScrapeTmpImagePreservesBytesAndClassifiesReadFailures(t *testing.T) {
 	}
 	assertScrapeFailure(t, perform("missing.jpg"), http.StatusNotFound, "SCRAPE_IMAGE_NOT_FOUND")
 	assertScrapeFailure(t, perform("directory"), http.StatusInternalServerError, "INTERNAL_ERROR")
+
+	symlinkPath := filepath.Join(root, "link.jpg")
+	if err := os.Symlink(filepath.Join(root, "poster.jpg"), symlinkPath); err == nil {
+		assertScrapeFailure(t, perform("link.jpg"), http.StatusBadRequest, "INVALID_REQUEST")
+	}
 }
 
 func TestScrapeExportPreservesDownloadJSON(t *testing.T) {

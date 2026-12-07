@@ -58,41 +58,69 @@ func TestDeletionDetailMissingStopsRetryAndFailureLog(t *testing.T) {
 
 func TestDeletionDetailDoesNotChangeOrdinaryLookupRetries(t *testing.T) {
 	withUnlimitedOpenAPIRequests(t)
-	transport := newCaptureOpenAPITransport(`{"state":false,"code":430004,"message":"missing"}`)
-	client := newTestOpenClient(transport)
+	// 明确缺失业务码（430004）在普通查询与删除核验查询中均立即短路，不再浪费配额重试；
+	// 而瞬态错误（如 503）在普通查询中仍保留 3 次重试（共 4 次请求）。
+	missingTransport := newCaptureOpenAPITransport(`{"state":false,"code":430004,"message":"missing"}`)
+	client := newTestOpenClient(missingTransport)
 	if _, err := client.GetFsDetailByCidForDeletion(t.Context(), "9001"); !IsAlreadyDeleted(err) {
 		t.Fatal(err)
 	}
-	receiveCapturedRequest(t, transport)
+	receiveCapturedRequest(t, missingTransport)
 	if _, err := client.GetFsDetailByCid(t.Context(), "9001"); !IsAlreadyDeleted(err) {
 		t.Fatal(err)
 	}
-	if got := len(transport.requests); got != 4 {
-		t.Fatalf("普通详情请求次数=%d，期望保持 4 次", got)
+	if got := len(missingTransport.requests); got != 1 {
+		t.Fatalf("明确业务错误 430004 不应重试，实际请求次数=%d，期望 1", got)
+	}
+
+	transientCalls := 0
+	transientClient := NewClient(1, "app", "token", "refresh")
+	transientClient.SetTransport(playbackTransportFunc(func(req *http.Request) (*http.Response, error) {
+		transientCalls++
+		return playbackTestResponse(req, http.StatusServiceUnavailable, `{"state":false}`), nil
+	}))
+	if _, err := transientClient.GetFsDetailByCid(t.Context(), "9001"); err == nil {
+		t.Fatal("503 应返回错误")
+	}
+	if transientCalls != 4 {
+		t.Fatalf("普通详情瞬态 503 重试次数=%d，期望保持 4 次", transientCalls)
 	}
 }
 
 func TestDeletionDetailRetriesUnconfirmedFailures(t *testing.T) {
 	withUnlimitedOpenAPIRequests(t)
+	executor := GetGlobalExecutor()
+	executor.throttleManager.Lock()
+	originalDuration := executor.throttleManager.throttleDuration
+	executor.throttleManager.throttleDuration = 5 * time.Millisecond
+	executor.throttleManager.Unlock()
+	t.Cleanup(func() {
+		executor.throttleManager.ClearThrottled()
+		executor.throttleManager.Lock()
+		executor.throttleManager.throttleDuration = originalDuration
+		executor.throttleManager.Unlock()
+	})
 	for _, tt := range []struct {
-		name   string
-		status int
-		body   string
-		err    error
+		name      string
+		status    int
+		body      string
+		err       error
+		wantRetry bool
 	}{
-		{name: "transport", err: io.ErrUnexpectedEOF},
+		{name: "transport", err: io.ErrUnexpectedEOF, wantRetry: true},
 		{name: "unauthorized", status: 401, body: `{"state":false,"code":430004}`},
 		{name: "forbidden", status: 403, body: `{"state":false,"code":430004}`},
 		{name: "http not found", status: 404, body: `{"state":false,"code":430004}`},
-		{name: "rate limit", status: 429, body: `{"state":false,"code":430004}`},
-		{name: "server error", status: 503, body: `{"state":false,"code":430004}`},
+		{name: "rate limit", status: 429, body: `{"state":false,"code":430004}`, wantRetry: true},
+		{name: "server error", status: 503, body: `{"state":false,"code":430004}`, wantRetry: true},
 		{name: "unknown business error", status: 200, body: `{"state":false,"code":20018,"message":"文件不存在"}`},
-		{name: "malformed response", status: 200, body: `not json`},
+		{name: "malformed response", status: 200, body: `not json`, wantRetry: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			executor.throttleManager.ClearThrottled()
 			client := NewClient(1, "app", "token", "refresh")
 			calls := 0
-			client.client.SetTransport(playbackTransportFunc(func(req *http.Request) (*http.Response, error) {
+			client.SetTransport(playbackTransportFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
 				if calls == 1 {
 					if tt.err != nil {
@@ -103,8 +131,14 @@ func TestDeletionDetailRetriesUnconfirmedFailures(t *testing.T) {
 				return playbackTestResponse(req, 200, `{"state":true,"data":{"file_id":"9001","file_name":"movie.mkv","paths":[{"file_id":"7001","file_name":"movie"}]}}`), nil
 			}))
 			detail, err := client.GetFsDetailByCidForDeletion(t.Context(), "9001")
-			if err != nil || detail == nil || detail.FileId != "9001" || calls != 2 {
-				t.Fatalf("未确认失败应重试读取，detail=%+v error=%v calls=%d", detail, err, calls)
+			if tt.wantRetry {
+				if err != nil || detail == nil || detail.FileId != "9001" || calls != 2 {
+					t.Fatalf("瞬态/未确认失败应重试读取，detail=%+v error=%v calls=%d", detail, err, calls)
+				}
+				return
+			}
+			if detail != nil || err == nil || IsAlreadyDeleted(err) || calls != 1 {
+				t.Fatalf("明确 4xx/业务错误应短路且不得误判为已删除，detail=%+v error=%v calls=%d", detail, err, calls)
 			}
 		})
 	}
@@ -151,8 +185,8 @@ func TestDeletionDetailRetryPolicyPreservesResponseAndCancellation(t *testing.T)
 	}
 	requestCtx, cancelRequest := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancelRequest()
-	response, raw, err := client.doAuthRequest(requestCtx, OPEN_BASE_URL+"/open/folder/get_info", client.client.R().SetMethod("GET"), options, nil)
-	if response == nil || response.StatusCode() != 200 || string(raw) != body || !IsAlreadyDeleted(err) || len(transport.requests) != 1 {
+	response, raw, err := client.doAuthRequest(requestCtx, OPEN_BASE_URL+"/open/folder/get_info", newOpenAPIRequest(http.MethodGet), options, nil)
+	if response == nil || response.StatusCode != 200 || string(raw) != body || !IsAlreadyDeleted(err) || len(transport.requests) != 1 {
 		t.Fatalf("终态响应未保真：response=%v body=%s error=%v calls=%d", response, raw, err, len(transport.requests))
 	}
 	receiveCapturedRequest(t, transport)

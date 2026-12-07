@@ -6,11 +6,15 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 
+	"qmediasync/internal/db/database"
 	"qmediasync/internal/helpers"
 
 	"github.com/glebarez/sqlite"
+	"github.com/jackc/pgx/v5"
 	"gorm.io/gorm"
 )
 
@@ -121,5 +125,92 @@ func TestOpenExisting(t *testing.T) {
 		if _, err := OpenExisting(t.Context(), t.TempDir(), config); err == nil {
 			t.Fatal("无效配置或内嵌数据库不能用于恢复")
 		}
+	}
+}
+
+func TestBuildPostgresDSNAndSafePostgresSummary(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfg     database.Config
+		wantTLS bool
+		wantSSL string
+	}{
+		{
+			name: "密码包含全部特殊字符与空格",
+			cfg: database.Config{
+				Host:     "db.internal",
+				Port:     5432,
+				User:     "qms:user@1",
+				Password: "p@s:s/w?o%r#d +&=",
+				DBName:   "qmediasync",
+				SSLMode:  "disable",
+			},
+			wantTLS: false,
+			wantSSL: "disable",
+		},
+		{
+			name: "仅特殊字符密码与启用SSL",
+			cfg: database.Config{
+				Host:     "127.0.0.1",
+				Port:     15432,
+				User:     "admin",
+				Password: "@:/?%# ",
+				DBName:   "qms_prod",
+				SSLMode:  "require",
+			},
+			wantTLS: true,
+			wantSSL: "require",
+		},
+		{
+			name: "Unix socket 与空密码及默认 sslmode",
+			cfg: database.Config{
+				Host:     "/var/run/postgresql",
+				Port:     5432,
+				User:     "postgres",
+				Password: "",
+				DBName:   "postgres",
+				SSLMode:  "",
+			},
+			wantTLS: false,
+			wantSSL: "disable",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dsn := BuildPostgresDSN(tc.cfg)
+			parsed, err := pgx.ParseConfig(dsn)
+			if err != nil {
+				t.Fatalf("pgx.ParseConfig(%q) 失败：%v", dsn, err)
+			}
+			if parsed.Host != tc.cfg.Host || int(parsed.Port) != tc.cfg.Port ||
+				parsed.User != tc.cfg.User || parsed.Password != tc.cfg.Password ||
+				parsed.Database != tc.cfg.DBName {
+				t.Fatalf("解析结果不匹配：got host=%q port=%d user=%q pass=%q db=%q, want %+v",
+					parsed.Host, parsed.Port, parsed.User, parsed.Password, parsed.Database, tc.cfg)
+			}
+			if (parsed.TLSConfig != nil) != tc.wantTLS {
+				t.Fatalf("TLSConfig=%v, wantTLS=%v", parsed.TLSConfig != nil, tc.wantTLS)
+			}
+
+			summary := SafePostgresSummary(tc.cfg)
+			if tc.cfg.Password != "" && strings.Contains(summary, tc.cfg.Password) {
+				t.Fatalf("SafePostgresSummary 泄露了密码：%q", summary)
+			}
+			if strings.Contains(summary, "password=") {
+				t.Fatalf("SafePostgresSummary 不应包含 password 字段：%q", summary)
+			}
+			for _, want := range []string{
+				"host=" + tc.cfg.Host,
+				"port=" + strconv.Itoa(tc.cfg.Port),
+				"user=" + tc.cfg.User,
+				"dbname=" + tc.cfg.DBName,
+				"sslmode=" + tc.wantSSL,
+			} {
+				if !strings.Contains(summary, want) {
+					t.Fatalf("SafePostgresSummary %q 缺少 %q", summary, want)
+				}
+			}
+		})
 	}
 }

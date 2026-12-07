@@ -95,7 +95,7 @@ var playbackCleanupRunning atomic.Bool
 // cleanup115PlaybackAccount 使用该轮账号快照，维护与播放共享同一个操作目录登记器。
 var cleanup115PlaybackAccount = func(ctx context.Context, account models.Account) error {
 	client := v115open.NewPlaybackClient(account.ID, account.AppId, account.Token, account.RefreshToken)
-	return playback.DefaultManager.CleanupStale(ctx,
+	return playback.DefaultManager.CleanupStaleScheduled(ctx,
 		playback.SourceKey{AccountID: account.ID, UserID: account.UserId}, client,
 	)
 }
@@ -236,9 +236,7 @@ func RefreshOAuthAccessTokenContext(ctx context.Context) {
 					Priority:  models.HighPriority,
 				}
 				if notificationmanager.GlobalEnhancedNotificationManager != nil {
-					if err := notificationmanager.GlobalEnhancedNotificationManager.SendNotification(ctx, notif); err != nil {
-						helpers.AppLogger.Errorf("发送访问凭证失效通知失败：%v", err)
-					}
+					notificationmanager.GlobalEnhancedNotificationManager.EnqueueNotification(notif)
 				}
 				continue
 			}
@@ -296,9 +294,7 @@ func RefreshOAuthAccessTokenContext(ctx context.Context) {
 					Priority:  models.HighPriority,
 				}
 				if notificationmanager.GlobalEnhancedNotificationManager != nil {
-					if err := notificationmanager.GlobalEnhancedNotificationManager.SendNotification(ctx, notif); err != nil {
-						helpers.AppLogger.Errorf("发送访问凭证失效通知失败：%v", err)
-					}
+					notificationmanager.GlobalEnhancedNotificationManager.EnqueueNotification(notif)
 				}
 				continue
 			}

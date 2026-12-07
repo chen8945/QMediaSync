@@ -2,11 +2,13 @@ package controllers
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -159,5 +161,77 @@ func TestSave115AuthorizationRejectsNewCredentialsSafely(t *testing.T) {
 	}
 	if requests.Load() < 2 {
 		t.Fatal("retry did not reach user information with the new credentials")
+	}
+}
+
+func TestOpen115AuthStateBoundedAndCommitReleasesLock(t *testing.T) {
+	open115AuthStates.Lock()
+	open115AuthStates.items = map[string]*open115AuthState{}
+	open115AuthStates.Unlock()
+
+	for i := range maxOpen115AuthStateItems + 25 {
+		saveOpen115AuthState(1, &v115open.QrCodeDataReturn{Uid: fmt.Sprintf("u-%d", i)})
+	}
+	open115AuthStates.RLock()
+	total := len(open115AuthStates.items)
+	open115AuthStates.RUnlock()
+	if total > maxOpen115AuthStateItems {
+		t.Fatalf("二维码状态数量超限：%d > %d", total, maxOpen115AuthStateItems)
+	}
+
+	open115AuthStates.Lock()
+	open115AuthStates.items = map[string]*open115AuthState{}
+	open115AuthStates.Unlock()
+	saveOpen115AuthState(1, &v115open.QrCodeDataReturn{Uid: "concurrent-u"})
+	if !markOpen115AuthTokenSaving(1, "concurrent-u") {
+		t.Fatal("标记 TokenSaved 失败")
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	firstDone := make(chan bool, 1)
+	go func() {
+		firstDone <- commitOpen115AuthState(1, "concurrent-u", func() bool {
+			// 回调执行期间不得持有 open115AuthStates 写锁。
+			if !open115AuthStates.TryLock() {
+				t.Error("commitOpen115AuthState 回调期间不应持有状态锁")
+			} else {
+				open115AuthStates.Unlock()
+			}
+			close(started)
+			<-release
+			return false
+		})
+	}()
+	<-started
+
+	// 首次提交正在进行时，并发提交同一状态应被拒绝。
+	var concurrentCalled atomic.Bool
+	if commitOpen115AuthState(1, "concurrent-u", func() bool {
+		concurrentCalled.Store(true)
+		return true
+	}) || concurrentCalled.Load() {
+		t.Fatal("同一状态的并发 commitOpen115AuthState 不应被允许")
+	}
+
+	close(release)
+	if <-firstDone {
+		t.Fatal("回调返回 false 时首次 commit 应返回 false")
+	}
+
+	// 首次提交失败后应重置 committing，允许后续重试提交并删除。
+	var wg sync.WaitGroup
+	wg.Add(1)
+	retried := false
+	go func() {
+		defer wg.Done()
+		retried = commitOpen115AuthState(1, "concurrent-u", func() bool { return true })
+	}()
+	wg.Wait()
+	if !retried {
+		t.Fatal("提交失败重置 committing 后应允许再次提交成功")
+	}
+	if _, ok := getOpen115AuthState(1, "concurrent-u"); ok {
+		t.Fatal("提交成功后状态应被清理")
 	}
 }

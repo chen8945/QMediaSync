@@ -51,14 +51,12 @@ func TestPreloadDownloadURLBoundedSingleRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			client := NewBaiDuPanClientWithToken("token&private")
-			originalConfig := client.client.GetConfig()
-			originalConfig.Debug = true
-			originalConfig.HTTPClient = &http.Client{Transport: preloadTransportFunc(func(r *http.Request) (*http.Response, error) {
+			mockTransport := preloadTransportFunc(func(r *http.Request) (*http.Response, error) {
 				calls.Add(1)
 				if r.Method != http.MethodGet || r.URL.Path != "/rest/2.0/xpan/multimedia" ||
 					r.URL.Query().Get("method") != "filemetas" || r.URL.Query().Get("fsids") != "[123]" ||
 					r.URL.Query().Get("dlink") != "1" || r.URL.Query().Get("access_token") != "token&private" ||
-					r.UserAgent() != "OpenAPI-Generator/1.0.0/go" || r.Header.Get("Accept-Encoding") != "identity" || r.Header.Get("Cookie") != "" {
+					r.UserAgent() != defaultUserAgent || r.Header.Get("Accept-Encoding") != "identity" || r.Header.Get("Cookie") != "" {
 					t.Error("后台未沿用安全文件元数据请求")
 				}
 				status := tc.status
@@ -68,7 +66,9 @@ func TestPreloadDownloadURLBoundedSingleRequest(t *testing.T) {
 				return &http.Response{StatusCode: status, Header: http.Header{
 					"Content-Type": {"application/json"}, "Location": {tc.location}, "Content-Encoding": {tc.encoding}, "Retry-After": {"1800"},
 				}, Body: io.NopCloser(strings.NewReader(tc.body)), Request: r}, nil
-			})}
+			})
+			client.SetTransport(mockTransport)
+			beforeHTTP := client.ensureHTTPClient().HTTPClient()
 			result, err := client.GetPreloadDownloadURL(t.Context(), "123")
 			if tc.wantOK {
 				parsed, parseErr := url.Parse(result)
@@ -84,7 +84,8 @@ func TestPreloadDownloadURLBoundedSingleRequest(t *testing.T) {
 					t.Fatal("错误泄漏了外部文字")
 				}
 			}
-			if calls.Load() != 1 || !originalConfig.Debug || originalConfig.HTTPClient.CheckRedirect != nil || originalConfig.DefaultHeader["Accept-Encoding"] != "" {
+			afterHTTP := client.ensureHTTPClient().HTTPClient()
+			if calls.Load() != 1 || afterHTTP != beforeHTTP || afterHTTP.CheckRedirect != nil {
 				t.Fatal("出现隐式重试、跟随跳转或共享配置修改")
 			}
 		})
@@ -94,12 +95,12 @@ func TestPreloadDownloadURLBoundedSingleRequest(t *testing.T) {
 func TestPreloadDownloadURLNetworkAndCancellation(t *testing.T) {
 	for _, canceled := range []bool{false, true} {
 		client := NewBaiDuPanClientWithToken("private")
-		client.client.GetConfig().HTTPClient = &http.Client{Transport: preloadTransportFunc(func(r *http.Request) (*http.Response, error) {
+		client.SetTransport(preloadTransportFunc(func(r *http.Request) (*http.Response, error) {
 			if canceled {
 				return nil, context.Canceled
 			}
 			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("temporary-private")}
-		})}
+		}))
 		ctx, cancel := context.WithCancel(t.Context())
 		if canceled {
 			cancel()

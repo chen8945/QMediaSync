@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 )
 
 type UserInfoSpace struct {
@@ -32,7 +33,7 @@ type UserInfo struct {
 // return {"state": bool}
 func (c *OpenClient) UserInfo() (*UserInfo, error) {
 	url := fmt.Sprintf("%s/open/user/info", OPEN_BASE_URL)
-	req := c.client.R().SetMethod("GET")
+	req := newOpenAPIRequest(http.MethodGet)
 	respData := &UserInfo{}
 	_, _, err := c.doAuthRequest(context.Background(), url, req, MakeRequestConfig(1, 1, 15), respData)
 	if err != nil {

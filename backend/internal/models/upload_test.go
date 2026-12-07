@@ -577,3 +577,55 @@ func TestUploadQueueShutdownPreserves115ResumeCheckpoint(t *testing.T) {
 		t.Fatalf("取消上传应保留进度和重试预算回到 pending：%+v", stored)
 	}
 }
+
+func TestUploadQueueAddTaskWakesImmediately(t *testing.T) {
+	setupMediaDownloadTestDB(t)
+	if err := db.Db.AutoMigrate(&DbUploadTask{}); err != nil {
+		t.Fatal(err)
+	}
+	queue := NewUq(1)
+	queue.interval = time.Hour
+	woke := make(chan struct{}, 4)
+	origCandidates := queue.candidates
+	queue.candidates = func(ctx context.Context, limit int, excluded []uint) ([]*DbUploadTask, error) {
+		select {
+		case woke <- struct{}{}:
+		default:
+		}
+		return origCandidates(ctx, limit, excluded)
+	}
+	prev := GlobalUploadQueue
+	GlobalUploadQueue = queue
+	t.Cleanup(func() {
+		GlobalUploadQueue = prev
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := queue.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	queue.Start()
+
+	start := time.Now()
+	if err := AddUploadTaskFromSyncFile(&SyncFile{
+		BaseModel:     BaseModel{ID: 11},
+		AccountId:     1,
+		SourceType:    SourceType115,
+		SyncPathId:    3,
+		FileName:      "wake-upload.strm",
+		Path:          "/shows",
+		ParentId:      "pid-1",
+		LocalFilePath: filepath.Join(t.TempDir(), "wake-upload.strm"),
+		FileSize:      42,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-woke:
+		if elapsed := time.Since(start); elapsed >= 100*time.Millisecond {
+			t.Fatalf("上传入队唤醒耗时过长：%v", elapsed)
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("上传入队后未在 100ms 内唤醒上传队列")
+	}
+}

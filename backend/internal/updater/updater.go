@@ -34,13 +34,16 @@ type GitHubRelease struct {
 
 // ReleaseInfo 简化的版本信息，用于返回给调用方
 type ReleaseInfo struct {
-	Version      string    `json:"version"`
-	Name         string    `json:"name"`
-	ReleaseNotes string    `json:"release_notes"`
-	PublishedAt  time.Time `json:"published_at"`
-	IsPrerelease bool      `json:"is_prerelease"`
-	IsDraft      bool      `json:"is_draft"`
-	PageURL      string    `json:"page_url"`
+	Version        string    `json:"version"`
+	Name           string    `json:"name"`
+	ReleaseNotes   string    `json:"release_notes"`
+	PublishedAt    time.Time `json:"published_at"`
+	IsPrerelease   bool      `json:"is_prerelease"`
+	IsDraft        bool      `json:"is_draft"`
+	PageURL        string    `json:"page_url"`
+	DownloadURL    string    `json:"download_url,omitempty"`
+	ChecksumURL    string    `json:"checksum_url,omitempty"`
+	ChecksumSigURL string    `json:"checksum_sig_url,omitempty"`
 }
 
 // GitHubUpdater 扩展结构体
@@ -67,6 +70,7 @@ type UpdateInfo struct {
 	ReleaseNotes   string
 	DownloadURL    string
 	Checksum       string
+	ChecksumSigURL string
 	PublishedAt    time.Time
 	HasUpdate      bool
 }
@@ -115,10 +119,10 @@ func (g *GitHubUpdater) CheckForUpdate() (*UpdateInfo, error) {
 		return nil, err
 	}
 
-	var downloadURL, checksum string
+	var downloadURL, checksum, checksumSigURL string
 	for _, release := range fullReleases {
 		if release.TagName == latestRelease.Version {
-			downloadURL, checksum = g.findMatchingAsset(release.Assets)
+			downloadURL, checksum, checksumSigURL = g.findMatchingAsset(release.Assets)
 			break
 		}
 	}
@@ -129,6 +133,7 @@ func (g *GitHubUpdater) CheckForUpdate() (*UpdateInfo, error) {
 		ReleaseNotes:   latestRelease.ReleaseNotes,
 		DownloadURL:    downloadURL,
 		Checksum:       checksum,
+		ChecksumSigURL: checksumSigURL,
 		PublishedAt:    latestRelease.PublishedAt,
 		HasUpdate:      hasUpdate,
 	}, nil
@@ -172,38 +177,37 @@ func (g *GitHubUpdater) getReleases() ([]GitHubRelease, error) {
 }
 
 // findMatchingAsset 查找匹配的资源文件
-func (g *GitHubUpdater) findMatchingAsset(assets []Asset) (string, string) {
+func (g *GitHubUpdater) findMatchingAsset(assets []Asset) (string, string, string) {
 	goos := runtime.GOOS
 	goarch := runtime.GOARCH
 	if goarch == "amd64" {
 		goarch = "x86_64"
 	}
-	filename := fmt.Sprintf("qmediasync_%s_%s", goos, goarch)
+	ext := ".tar.gz"
 	if goos == "windows" {
-		filename += ".zip"
-	} else {
-		filename += ".tar.gz"
+		ext = ".zip"
 	}
+	filename := fmt.Sprintf("qmediasync_%s_%s%s", goos, goarch, ext)
 	helpers.AppLogger.Infof("查找资源文件：%s", filename)
-	var downloadURL, checksumURL string
+	var downloadURL, checksumURL, checksumSigURL string
 
 	for _, asset := range assets {
 		name := strings.ToLower(asset.Name)
-		// 查找匹配的二进制文件
+		// 查找匹配的二进制文件（要求完整扩展名后缀，避免误匹配 .sig/.sha256 等附属文件）
 		helpers.AppLogger.Infof("匹配资源：%s => %s", name, filename)
-		if downloadURL == "" && strings.Contains(name, filename) {
+		if downloadURL == "" && strings.Contains(name, filename) && strings.HasSuffix(name, ext) {
 			downloadURL = asset.BrowserDownloadURL
 		}
 		if name == ChecksumsAssetName {
 			checksumURL = asset.BrowserDownloadURL
 		}
+		if name == ChecksumsSignatureAssetName {
+			checksumSigURL = asset.BrowserDownloadURL
+		}
 	}
 
-	return downloadURL, checksumURL
+	return downloadURL, checksumURL, checksumSigURL
 }
-
-// ChecksumsAssetName 是 release 流水线发布的 sha256sum 格式校验文件名。
-const ChecksumsAssetName = "checksums.txt"
 
 // GetLatestReleases 获取最新的 release 版本
 func (g *GitHubUpdater) GetLatestReleases(limit int) ([]ReleaseInfo, error) {
@@ -219,15 +223,19 @@ func (g *GitHubUpdater) GetLatestReleases(limit int) ([]ReleaseInfo, error) {
 	result := make([]ReleaseInfo, 0, len(filteredReleases))
 	for _, release := range filteredReleases {
 		publishedAt, _ := time.Parse(time.RFC3339, release.PublishedAt)
+		downloadURL, checksumURL, checksumSigURL := g.findMatchingAsset(release.Assets)
 
 		result = append(result, ReleaseInfo{
-			Version:      release.TagName,
-			Name:         release.Name,
-			ReleaseNotes: release.Body, //truncateString(release.Body, 200), // 截断过长的发布说明
-			PublishedAt:  publishedAt,
-			IsPrerelease: release.Prerelease,
-			IsDraft:      release.Draft,
-			PageURL:      release.HTMLURL,
+			Version:        release.TagName,
+			Name:           release.Name,
+			ReleaseNotes:   release.Body,
+			PublishedAt:    publishedAt,
+			IsPrerelease:   release.Prerelease,
+			IsDraft:        release.Draft,
+			PageURL:        release.HTMLURL,
+			DownloadURL:    downloadURL,
+			ChecksumURL:    checksumURL,
+			ChecksumSigURL: checksumSigURL,
 		})
 	}
 
@@ -300,10 +308,23 @@ func (g *GitHubUpdater) GetReleaseDownloadURL(versionTag string) (string, string
 	}
 
 	// 查找匹配的资产文件
-	downloadURL, checksumURL := g.findMatchingAsset(targetRelease.Assets)
+	downloadURL, checksumURL, checksumSigURL := g.findMatchingAsset(targetRelease.Assets)
 
 	if downloadURL == "" {
 		return "", "", nil, fmt.Errorf("未找到适合当前系统的下载文件：%w", ErrReleaseUnavailable)
+	}
+	if err := ValidateOfficialReleaseURL(downloadURL); err != nil {
+		return "", "", nil, fmt.Errorf("发布包下载地址不安全：%w", err)
+	}
+	if checksumURL != "" {
+		if err := ValidateOfficialReleaseURL(checksumURL); err != nil {
+			return "", "", nil, fmt.Errorf("校验文件下载地址不安全：%w", err)
+		}
+	}
+	if checksumSigURL != "" {
+		if err := ValidateOfficialReleaseURL(checksumSigURL); err != nil {
+			return "", "", nil, fmt.Errorf("签名文件下载地址不安全：%w", err)
+		}
 	}
 
 	// 解析发布时间
@@ -311,13 +332,16 @@ func (g *GitHubUpdater) GetReleaseDownloadURL(versionTag string) (string, string
 
 	// 创建 ReleaseInfo
 	releaseInfo := &ReleaseInfo{
-		Version:      targetRelease.TagName,
-		Name:         targetRelease.Name,
-		ReleaseNotes: targetRelease.Body,
-		PublishedAt:  publishedAt,
-		IsPrerelease: targetRelease.Prerelease,
-		IsDraft:      targetRelease.Draft,
-		PageURL:      targetRelease.HTMLURL,
+		Version:        targetRelease.TagName,
+		Name:           targetRelease.Name,
+		ReleaseNotes:   targetRelease.Body,
+		PublishedAt:    publishedAt,
+		IsPrerelease:   targetRelease.Prerelease,
+		IsDraft:        targetRelease.Draft,
+		PageURL:        targetRelease.HTMLURL,
+		DownloadURL:    downloadURL,
+		ChecksumURL:    checksumURL,
+		ChecksumSigURL: checksumSigURL,
 	}
 
 	return downloadURL, checksumURL, releaseInfo, nil

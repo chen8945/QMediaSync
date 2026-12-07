@@ -177,6 +177,19 @@ func TestProxy115RequestValidate(t *testing.T) {
 			t.Fatal("Validate() error = nil, want error")
 		}
 	})
+
+	t.Run("合法 ticket 通过且互斥", func(t *testing.T) {
+		ticket := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		if _, err := ParseProxy115Query("baidupan=1&ticket=" + ticket); err != nil {
+			t.Fatalf("ParseProxy115Query(ticket) error = %v", err)
+		}
+		if _, err := ParseProxy115Query("url=https%3A%2F%2Fcdn.115cdn.net%2Fa.mp4&ticket=" + ticket); err == nil {
+			t.Fatal("同时传 url 和 ticket 应被拒绝")
+		}
+		if _, err := ParseProxy115Query("ticket=short"); err == nil {
+			t.Fatal("非法短 ticket 应被拒绝")
+		}
+	})
 }
 
 func TestConnectionAuxRequestValidate(t *testing.T) {

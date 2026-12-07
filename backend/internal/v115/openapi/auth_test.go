@@ -169,6 +169,7 @@ func TestRefreshTokenDeadCodeClearsCredentialsAndPublishesEvent(t *testing.T) {
 
 func TestRefreshTokenThrottledKeepsCredentialsWithoutRetry(t *testing.T) {
 	withFastRefreshRetry(t)
+	t.Cleanup(func() { GetGlobalExecutor().SetThrottledForTesting(false) })
 	rec := subscribeInvalidEventRecorder(t)
 	transport := &refreshStubTransport{response: `{"state":false,"code":40140117,"message":"刷新太频繁"}`}
 	client := newRefreshTestClient(transport)
@@ -176,6 +177,9 @@ func TestRefreshTokenThrottledKeepsCredentialsWithoutRetry(t *testing.T) {
 	_, err := client.RefreshToken("old-refresh-token")
 	if err == nil {
 		t.Fatal("频控应返回错误")
+	}
+	if !IsRateLimited(err) {
+		t.Fatalf("40140117 应识别为限流错误，实际为 %v", err)
 	}
 	if IsRefreshTokenDead(err) {
 		t.Fatal("频控不应判定为刷新令牌失效")

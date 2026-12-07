@@ -1,5 +1,7 @@
 package colors
 
+import "sync"
+
 type C string
 
 // 日志颜色输出常量
@@ -21,10 +23,17 @@ type Enabler interface {
 	EnableColor() bool
 }
 
-var enabler Enabler
+var (
+	enablerMu sync.RWMutex
+	enabler   Enabler
+)
 
 // SetEnabler 设置颜色输出控制器
-func SetEnabler(e Enabler) { enabler = e }
+func SetEnabler(e Enabler) {
+	enablerMu.Lock()
+	enabler = e
+	enablerMu.Unlock()
+}
 
 // ToBlue 将字符串转成蓝色
 func ToBlue(str string) string {
@@ -60,7 +69,10 @@ func ToGray(str string) string {
 //
 // 如果用户关闭了颜色输出, 则直接返回原字符串
 func WrapColor(color C, str string) string {
-	if enabler != nil && !enabler.EnableColor() {
+	enablerMu.RLock()
+	e := enabler
+	enablerMu.RUnlock()
+	if e != nil && !e.EnableColor() {
 		return str
 	}
 	return string(color) + str + reset

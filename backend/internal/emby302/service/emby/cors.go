@@ -13,19 +13,23 @@ import (
 
 // ChangeBaseVideoModuleCorsDefined 调整 Emby 播放器的 CORS 配置, 使其支持跨域播放
 func (upstream *Session) ChangeBaseVideoModuleCorsDefined(c *gin.Context) {
+	if c == nil || c.Request == nil {
+		return
+	}
 	// 1 代理请求
-	c.Request.Header.Del("If-Modified-Since")
-	c.Request.Header.Del("If-None-Match")
-	resp, err := https.ProxyRequest(c.Request, upstream.Origin, upstream.Client)
+	req := c.Request.Clone(c.Request.Context())
+	req.Header.Del("If-Modified-Since")
+	req.Header.Del("If-None-Match")
+	resp, err := https.ProxyRequest(req, upstream.Origin, upstream.Client)
 	if upstream.checkErr(c, err) {
 		return
 	}
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		upstream.checkErr(c, fmt.Errorf("Emby 返回非预期状态码: %d", resp.StatusCode))
 		return
 	}
 	resp.Header.Del("Content-Length")
-	defer resp.Body.Close()
 
 	// 2 注入 JS 代码补丁
 	modObj := `window.defined['modules/htmlvideoplayer/plugin.js']`

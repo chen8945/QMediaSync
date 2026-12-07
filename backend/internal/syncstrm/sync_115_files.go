@@ -18,7 +18,8 @@ func (s *SyncStrm) Start115FileDispathcer(total int64) error {
 		s.sync115 = &Sync115{}
 	}
 	s.sync115.expectedTotal = total
-	s.sync115.rawFileIDs = make(map[string]struct{})
+	rawCap := int(min(max(total, 0), 1_000_000))
+	s.sync115.rawFileIDs = make(map[string]struct{}, rawCap)
 	s.sync115.incompletePages = false
 	s.sync115.unresolvedFiles = nil
 	limit := s.threadSettings.GetFileListPageSize()

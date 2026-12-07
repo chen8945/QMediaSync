@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,17 +53,17 @@ func TestOpenListFailureLogsKeepReasonWithoutCredentials(t *testing.T) {
 		{name: "directory list", endpoint: "/api/fs/dirs", wantCalls: 4, call: func(c *Client) error { _, err := c.DirList(context.Background(), requestPath, false); return err }},
 		{name: "file list", endpoint: "/api/fs/list", wantCalls: 4, call: func(c *Client) error { _, err := c.FileList(context.Background(), requestPath, 1, 100); return err }},
 		{name: "file detail", endpoint: "/api/fs/get", wantCalls: 4, call: func(c *Client) error { _, err := c.FileDetail(requestPath); return err }},
-		{name: "upload", endpoint: "/api/fs/form", wantCalls: 1, call: func(c *Client) error { _, err := c.Upload(localFile, "/media"); return err }},
+		{name: "upload", endpoint: "/api/fs/put", wantCalls: 1, call: func(c *Client) error { _, err := c.Upload(localFile, "/media"); return err }},
 		{name: "mkdir", endpoint: "/api/fs/mkdir", wantCalls: 4, call: func(c *Client) error { return c.Mkdir(requestPath) }},
 		{name: "move", endpoint: "/api/fs/move", wantCalls: 1, call: func(c *Client) error { return c.Move(requestPath, "/target", []string{"file"}) }},
 		{name: "copy", endpoint: "/api/fs/copy", wantCalls: 1, call: func(c *Client) error { return c.Copy(requestPath, "/target", []string{"file"}) }},
 		{name: "move transport failure", endpoint: "/api/fs/move", wantCalls: 1, networkFailure: true, call: func(c *Client) error { return c.Move(requestPath, "/target", []string{"file"}) }},
 		{name: "copy transport failure", endpoint: "/api/fs/copy", wantCalls: 1, networkFailure: true, call: func(c *Client) error { return c.Copy(requestPath, "/target", []string{"file"}) }},
-		{name: "upload transport failure", endpoint: "/api/fs/form", wantCalls: 1, networkFailure: true, call: func(c *Client) error { _, err := c.Upload(localFile, "/media"); return err }},
+		{name: "upload transport failure", endpoint: "/api/fs/put", wantCalls: 1, networkFailure: true, call: func(c *Client) error { _, err := c.Upload(localFile, "/media"); return err }},
 		{name: "rename", endpoint: "/api/fs/batch_rename", wantCalls: 4, call: func(c *Client) error { return c.Rename(requestPath, "old", "new") }},
 		{name: "delete", endpoint: "/api/fs/remove", wantCalls: 4, call: func(c *Client) error { return c.Del(requestPath, []string{"file"}) }},
 		{name: "network", endpoint: "/api/fs/list", wantCalls: 2, networkFailure: true, call: func(c *Client) error {
-			_, err := c.doRequest("/api/fs/list", c.client.R().SetMethod(http.MethodPost), &RequestConfig{MaxRetries: 1, RetryDelay: time.Millisecond, Timeout: time.Second})
+			_, err := c.doRequest("/api/fs/list", &openlistRequest{method: http.MethodPost}, &RequestConfig{MaxRetries: 1, RetryDelay: time.Millisecond, Timeout: time.Second})
 			return err
 		}},
 	} {
@@ -72,7 +73,7 @@ func TestOpenListFailureLogsKeepReasonWithoutCredentials(t *testing.T) {
 				helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
 				client := NewClient(1, "http://opaque-url-user:opaque-url-password@openlist.invalid/opaque-base-path", "opaque-login-user", "opaque-login-password", "opaque-access-token")
 				calls := 0
-				client.client.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				client.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
 					calls++
 					if req.Header.Get("Authorization") != "opaque-access-token" {
 						t.Error("重试未沿用同一请求快照的 Token")
@@ -152,7 +153,7 @@ func TestOpenListFinalFailureLogsHTTPAndParseErrors(t *testing.T) {
 					w.WriteHeader(tc.status)
 					_, _ = io.WriteString(w, tc.body)
 				})
-				client.client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
 					response, err := transport.RoundTrip(r)
 					if tc.readFailure {
 						_ = response.Body.Close()
@@ -199,7 +200,7 @@ func TestOpenListDebugLogsKeepRefreshCredentialsLocal(t *testing.T) {
 				message := "target directory missing " + oldToken + " " + newToken + " " + password
 				client := NewClient(7, "http://openlist.invalid/prefix", "plain-user", password, oldToken)
 				var requests, logins int
-				client.client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+				client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					if r.URL.Path == "/prefix/api/auth/login" {
 						logins++
@@ -219,7 +220,7 @@ func TestOpenListDebugLogsKeepRefreshCredentialsLocal(t *testing.T) {
 					_, _ = fmt.Fprintf(w, `{"code":%d,"message":%q}`, code, responseMessage)
 				}))
 				var result Resp[UserInfoResp]
-				_, err := client.doRequest("/api/me", client.client.R().SetMethod(http.MethodGet).SetResult(&result), MakeRequestConfig(0, 0, 0))
+				_, err := client.doRequest("/api/me", &openlistRequest{method: http.MethodGet, result: &result}, MakeRequestConfig(0, 0, 0))
 				if err == nil || err.Error() != message || requests != 2 || logins != 1 {
 					t.Fatalf("认证恢复结果被改变: requests=%d logins=%d err=%v", requests, logins, err)
 				}
@@ -257,19 +258,27 @@ func TestOpenListDebugRequestRepresentationsDoNotChangeBody(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			output := captureOpenListTestLogs(t)
 			client := NewClient(7, "http://openlist.invalid/prefix", "", "", "request-access-sentinel")
-			req := client.client.R().SetMethod(http.MethodPost).SetQueryParam("access_token", "request-access-sentinel").SetQueryParam("page", "7")
-			var body any
+			req := &openlistRequest{
+				method: http.MethodPost,
+				query: url.Values{
+					"access_token": {"request-access-sentinel"},
+					"page":         {"7"},
+				},
+			}
+			var jsonBody any
+			var readerBody io.Reader
 			if tc.reader {
-				body = strings.NewReader(tc.body)
+				readerBody = strings.NewReader(tc.body)
+				req.bodyReader = readerBody
 			} else {
-				body = &struct {
+				jsonBody = &struct {
 					Path     string `json:"path"`
 					Password string `json:"password"`
 					Page     int    `json:"page"`
 				}{Path: "/电影", Page: 7}
+				req.jsonBody = jsonBody
 			}
-			req.SetBody(body)
-			client.client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+			client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 				data, err := io.ReadAll(r.Body)
 				if err != nil || strings.TrimSpace(string(data)) != tc.body || r.URL.Query().Get("access_token") != "request-access-sentinel" || r.URL.Query().Get("page") != "7" {
 					t.Errorf("请求正文/参数被日志处理改变: body=%q query=%s err=%v", data, r.URL.RawQuery, err)
@@ -277,7 +286,7 @@ func TestOpenListDebugRequestRepresentationsDoNotChangeBody(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"code":200,"data":null}`)
 			}))
-			if _, err := client.doRequest("/api/fs/list", req, MakeRequestConfig(0, 0, 0)); err != nil || req.Body != body {
+			if _, err := client.doRequest("/api/fs/list", req, MakeRequestConfig(0, 0, 0)); err != nil || req.jsonBody != jsonBody || req.bodyReader != readerBody {
 				t.Fatalf("请求失败或原 Body 被修改: %v", err)
 			}
 			logs := output.String()
@@ -294,13 +303,13 @@ func TestOpenListDebugRequestRepresentationsDoNotChangeBody(t *testing.T) {
 func TestOpenListCanceledRequestKeepsDebugDiagnostic(t *testing.T) {
 	output := captureOpenListTestLogs(t)
 	client := NewClient(1, "http://openlist.invalid", "", "", "token")
-	client.client.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	client.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		t.Fatal("已取消请求仍发送 HTTP")
 		return nil, nil
 	}))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := client.doRequest("/api/fs/dirs", client.client.R().SetContext(ctx).SetMethod(http.MethodPost), nil)
+	_, err := client.doRequest("/api/fs/dirs", &openlistRequest{ctx: ctx, method: http.MethodPost}, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("取消原因未保留: %v", err)
 	}
@@ -315,7 +324,7 @@ func TestOpenListRecoveredRetryDoesNotLogFinalFailure(t *testing.T) {
 		output := captureOpenListTestLogs(t)
 		client := NewClient(1, "http://openlist.invalid", "", "", "token")
 		calls := 0
-		client.client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+		client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 			calls++
 			w.Header().Set("Content-Type", "application/json")
 			if calls == 1 {
@@ -357,7 +366,7 @@ func TestOpenListSuccessLogsKeepDebugResponse(t *testing.T) {
 				output := captureOpenListTestLogs(t)
 				helpers.SetGlobalLogLevel(level)
 				client := NewClient(1, "http://openlist.invalid/proxy", "", "", "request-access-sentinel")
-				client.client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+				client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = io.WriteString(w, tc.response)
 				}))
@@ -399,7 +408,7 @@ func TestOpenListRawURLFailureKeepsSafeDiagnostic(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		output := captureOpenListTestLogs(t)
 		client := NewClient(1, "http://openlist.invalid", "", "", "token")
-		client.client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+		client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"code":500,"message":"opaque-upstream-material"}`)
 		}))
@@ -417,12 +426,13 @@ func TestOpenListHTTPUploadLogsKeepResponseWithoutCredentials(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, wantCode string
 		wantError            bool
+		missingCode          bool
 		malformed            bool
 	}{
 		{name: "success", body: `{"code":200,"message":"http-upload-access-sentinel http-upload-password-sentinel","data":{"task":{"id":"uploaded","name":"opaque-upload-material"}}}`},
 		{name: "business failure", body: `{"code":500,"message":"opaque-upload-material"}`, wantError: true, wantCode: "code=500"},
-		{name: "missing code", body: `{"message":"opaque-upload-material"}`, wantError: true, wantCode: "code=unknown"},
-		{name: "null code", body: `{"code":null,"message":"opaque-upload-material"}`, wantError: true, wantCode: "code=unknown"},
+		{name: "missing code", body: `{"message":"opaque-upload-material"}`, wantError: true, missingCode: true, wantCode: "code=unknown"},
+		{name: "null code", body: `{"code":null,"message":"opaque-upload-material"}`, wantError: true, missingCode: true, wantCode: "code=unknown"},
 		{name: "explicit zero code", body: `{"code":0,"message":"opaque-upload-material"}`, wantError: true, wantCode: "code=0"},
 		{name: "malformed", body: `invalid opaque-upload-material`, wantError: true, malformed: true, wantCode: "code=unknown"},
 	} {
@@ -431,9 +441,12 @@ func TestOpenListHTTPUploadLogsKeepResponseWithoutCredentials(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
+				if r.Method != http.MethodPut || r.URL.Path != "/api/fs/put" {
+					t.Errorf("上传端点不符：%s %s", r.Method, r.URL.Path)
+				}
 				data, err := io.ReadAll(r.Body)
-				if err != nil || !bytes.Contains(data, []byte(fileContents)) {
-					t.Errorf("日志改变了实际上传内容: %v", err)
+				if err != nil || string(data) != fileContents {
+					t.Errorf("日志改变了实际流式上传内容: got=%q err=%v", string(data), err)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, tc.body)
@@ -444,13 +457,17 @@ func TestOpenListHTTPUploadLogsKeepResponseWithoutCredentials(t *testing.T) {
 			if err := os.WriteFile(localFile, []byte(fileContents), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			result, err := client.UploadUseHttp(localFile, "/upload.txt")
+			result, err := client.UploadContext(t.Context(), localFile, "/upload.txt")
 			if calls.Load() != 1 || (err != nil) != tc.wantError {
 				t.Fatalf("上传结果=%+v 错误=%v 请求次数=%d", result, err, calls.Load())
 			}
 			if tc.malformed {
 				if _, ok := errors.AsType[*json.SyntaxError](err); !ok || strings.Contains(err.Error(), tc.body) {
 					t.Errorf("解析错误未保留原因或回显了正文: %v", err)
+				}
+			} else if tc.missingCode {
+				if !strings.Contains(err.Error(), "缺少业务状态") {
+					t.Errorf("缺少业务状态错误不符: %v", err)
 				}
 			} else if tc.wantError {
 				if !strings.Contains(err.Error(), "opaque-upload-material") {

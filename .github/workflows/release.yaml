@@ -153,15 +153,98 @@ jobs:
           TMDB_ACCESS_TOKEN: ${{ secrets.TMDB_ACCESS_TOKEN }}
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           SC_API_KEY: ${{ secrets.SC_API_KEY }}
+          RELEASE_SIGNING_PUBLIC_KEY: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY }}
+          RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
         run: |
           mkdir -p dist release-assets linux-binaries
+
+          release_pub_hex="$(printf '%s' "${RELEASE_SIGNING_PUBLIC_KEY:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$release_pub_hex" ] && [ -n "${RELEASE_SIGNING_PRIVATE_KEY:-}" ]; then
+            derive_helper="$(mktemp "${RUNNER_TEMP:-/tmp}/derive-pubkey-XXXXXX.go")"
+            trap 'rm -f "$derive_helper"' EXIT
+            cat <<'EOF' > "$derive_helper"
+          package main
+
+          import (
+            "crypto/ed25519"
+            "crypto/x509"
+            "encoding/base64"
+            "encoding/hex"
+            "encoding/pem"
+            "errors"
+            "fmt"
+            "os"
+            "strings"
+          )
+
+          func parsePrivateKey(raw string) (ed25519.PrivateKey, error) {
+            trimmed := strings.TrimSpace(raw)
+            if trimmed == "" {
+              return nil, errors.New("empty private key")
+            }
+            if strings.HasPrefix(trimmed, "-----BEGIN") {
+              block, _ := pem.Decode([]byte(trimmed))
+              if block == nil {
+                return nil, errors.New("invalid PEM block")
+              }
+              parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+              if err != nil {
+                return nil, err
+              }
+              priv, ok := parsed.(ed25519.PrivateKey)
+              if !ok {
+                return nil, errors.New("PEM key is not Ed25519")
+              }
+              return priv, nil
+            }
+            if b, err := hex.DecodeString(trimmed); err == nil {
+              switch len(b) {
+              case ed25519.SeedSize:
+                return ed25519.NewKeyFromSeed(b), nil
+              case ed25519.PrivateKeySize:
+                return ed25519.PrivateKey(b), nil
+              }
+            }
+            for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+              if b, err := enc.DecodeString(trimmed); err == nil {
+                switch len(b) {
+                case ed25519.SeedSize:
+                  return ed25519.NewKeyFromSeed(b), nil
+                case ed25519.PrivateKeySize:
+                  return ed25519.PrivateKey(b), nil
+                }
+              }
+            }
+            return nil, errors.New("unsupported Ed25519 private key format")
+          }
+
+          func main() {
+            priv, err := parsePrivateKey(os.Getenv("RELEASE_SIGNING_PRIVATE_KEY"))
+            if err != nil {
+              fmt.Fprintf(os.Stderr, "failed to derive release signing public key: %v\n", err)
+              os.Exit(1)
+            }
+            pub := priv.Public().(ed25519.PublicKey)
+            fmt.Print(hex.EncodeToString(pub))
+          }
+          EOF
+            release_pub_hex="$(env -u GOOS -u GOARCH CGO_ENABLED=0 go run "$derive_helper")"
+            rm -f "$derive_helper"
+            trap - EXIT
+          fi
+          if [ -n "$release_pub_hex" ]; then
+            if ! printf '%s' "$release_pub_hex" | grep -Eq '^[0-9a-f]{64}$'; then
+              echo "::error::Invalid Ed25519 release signing public key hex length or format"
+              exit 1
+            fi
+          fi
 
           extra_ldflags=""
           if [ "$GOOS" = "windows" ]; then
             extra_ldflags="-H=windowsgui "
           fi
 
-          ldflags="${extra_ldflags}-s -w -X main.Version=${TAG} -X 'main.PublishDate=${BUILD_DATE}' -X main.FANART_API_KEY=${FANART_API_KEY} -X main.OAuthRelayEncryptionKey=${OAUTH_RELAY_ENCRYPTION_KEY} -X main.TMDB_ACCESS_TOKEN=${TMDB_ACCESS_TOKEN} -X main.TMDB_API_KEY=${TMDB_API_KEY} -X main.SC_API_KEY=${SC_API_KEY}"
+          ldflags="${extra_ldflags}-s -w -X main.Version=${TAG} -X 'main.PublishDate=${BUILD_DATE}' -X main.FANART_API_KEY=${FANART_API_KEY} -X main.OAuthRelayEncryptionKey=${OAUTH_RELAY_ENCRYPTION_KEY} -X main.TMDB_ACCESS_TOKEN=${TMDB_ACCESS_TOKEN} -X main.TMDB_API_KEY=${TMDB_API_KEY} -X main.SC_API_KEY=${SC_API_KEY} -X qmediasync/internal/updater.ReleaseSigningPublicKeyHex=${release_pub_hex}"
           output="dist/QMediaSync_${GOOS}_${GOARCH}"
           if [ "$GOOS" = "windows" ]; then
             output="${output}.exe"
@@ -337,6 +420,10 @@ jobs:
           ref: ${{ needs.metadata.outputs.tag }}
           fetch-depth: 0
 
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+
       - uses: actions/download-artifact@v8
         with:
           pattern: release-asset-*
@@ -352,6 +439,110 @@ jobs:
         run: |
           cd release-assets
           sha256sum * > checksums.txt
+
+      - name: Sign checksums
+        env:
+          RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
+          RELEASE_SIGNING_PUBLIC_KEY: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY }}
+        run: |
+          if [ -z "${RELEASE_SIGNING_PRIVATE_KEY:-}" ]; then
+            if [ -n "${RELEASE_SIGNING_PUBLIC_KEY:-}" ]; then
+              echo "::error::RELEASE_SIGNING_PUBLIC_KEY is set without RELEASE_SIGNING_PRIVATE_KEY"
+              exit 1
+            fi
+            echo "RELEASE_SIGNING_PRIVATE_KEY is not configured; skipping checksums.txt.sig generation"
+            exit 0
+          fi
+          signer_file="$(mktemp "${RUNNER_TEMP:-/tmp}/sign-checksums-XXXXXX.go")"
+          trap 'rm -f "$signer_file"' EXIT
+          cat <<'EOF' > "$signer_file"
+          package main
+
+          import (
+            "bytes"
+            "crypto/ed25519"
+            "crypto/x509"
+            "encoding/base64"
+            "encoding/hex"
+            "encoding/pem"
+            "errors"
+            "fmt"
+            "os"
+            "strings"
+          )
+
+          func parsePrivateKey(raw string) (ed25519.PrivateKey, error) {
+            trimmed := strings.TrimSpace(raw)
+            if trimmed == "" {
+              return nil, errors.New("empty private key")
+            }
+            if strings.HasPrefix(trimmed, "-----BEGIN") {
+              block, _ := pem.Decode([]byte(trimmed))
+              if block == nil {
+                return nil, errors.New("invalid PEM block")
+              }
+              parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+              if err != nil {
+                return nil, err
+              }
+              priv, ok := parsed.(ed25519.PrivateKey)
+              if !ok {
+                return nil, errors.New("PEM key is not Ed25519")
+              }
+              return priv, nil
+            }
+            if b, err := hex.DecodeString(trimmed); err == nil {
+              switch len(b) {
+              case ed25519.SeedSize:
+                return ed25519.NewKeyFromSeed(b), nil
+              case ed25519.PrivateKeySize:
+                return ed25519.PrivateKey(b), nil
+              }
+            }
+            for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+              if b, err := enc.DecodeString(trimmed); err == nil {
+                switch len(b) {
+                case ed25519.SeedSize:
+                  return ed25519.NewKeyFromSeed(b), nil
+                case ed25519.PrivateKeySize:
+                  return ed25519.PrivateKey(b), nil
+                }
+              }
+            }
+            return nil, errors.New("unsupported Ed25519 private key format")
+          }
+
+          func main() {
+            if len(os.Args) != 3 {
+              fmt.Fprintln(os.Stderr, "usage: sign <checksums-path> <sig-path>")
+              os.Exit(1)
+            }
+            priv, err := parsePrivateKey(os.Getenv("RELEASE_SIGNING_PRIVATE_KEY"))
+            if err != nil {
+              fmt.Fprintf(os.Stderr, "invalid RELEASE_SIGNING_PRIVATE_KEY: %v\n", err)
+              os.Exit(1)
+            }
+            pub := priv.Public().(ed25519.PublicKey)
+            if configuredPub := strings.TrimSpace(os.Getenv("RELEASE_SIGNING_PUBLIC_KEY")); configuredPub != "" {
+              wantPub, err := hex.DecodeString(configuredPub)
+              if err != nil || len(wantPub) != ed25519.PublicKeySize || !bytes.Equal(pub, wantPub) {
+                fmt.Fprintln(os.Stderr, "RELEASE_SIGNING_PUBLIC_KEY does not match RELEASE_SIGNING_PRIVATE_KEY")
+                os.Exit(1)
+              }
+            }
+            data, err := os.ReadFile(os.Args[1])
+            if err != nil {
+              fmt.Fprintf(os.Stderr, "read checksums failed: %v\n", err)
+              os.Exit(1)
+            }
+            sig := ed25519.Sign(priv, data)
+            if err := os.WriteFile(os.Args[2], sig, 0o644); err != nil {
+              fmt.Fprintf(os.Stderr, "write signature failed: %v\n", err)
+              os.Exit(1)
+            }
+          }
+          EOF
+          CGO_ENABLED=0 go run "$signer_file" release-assets/checksums.txt release-assets/checksums.txt.sig
 
       - name: Prepare release notes
         env:

@@ -430,3 +430,242 @@ func TestScanResultDirectoryTimeoutKeepsIndependentSibling(t *testing.T) {
 		t.Fatalf("超时保护范围错误: %+v", failures)
 	}
 }
+
+func TestRecordLocalFileFailureAfterSuccessDoesNotDoubleCount(t *testing.T) {
+	t.Run("cached_local_and_115_with_local_path", func(t *testing.T) {
+		for _, sourceType := range []models.SourceType{models.SourceTypeLocal, models.SourceType115} {
+			t.Run(string(sourceType), func(t *testing.T) {
+				s := newScanResultTestSync(t)
+				s.Account.SourceType = sourceType
+				var cached *SyncFileCache
+				if sourceType == models.SourceType115 {
+					s.SourcePath = "/media"
+					cached = &SyncFileCache{
+						SourceType: models.SourceType115,
+						FileType:   v115open.TypeFile,
+						FileId:     "115-meta-id",
+						ParentId:   "dir-id",
+						Path:       "/media/show",
+						FileName:   "movie.nfo",
+						IsMeta:     true,
+					}
+				} else {
+					cached = &SyncFileCache{
+						SourceType: models.SourceTypeLocal,
+						FileType:   v115open.TypeFile,
+						ParentId:   "/source/show",
+						Path:       "/source/show",
+						FileName:   "movie.nfo",
+						IsMeta:     true,
+					}
+				}
+				local := cached.GetLocalFilePath(s.TargetPath, s.SourcePath)
+				if err := s.memSyncCache.Insert(cached); err != nil {
+					t.Fatal(err)
+				}
+				s.recordFileSuccess(cached)
+				s.recordLocalFileFailure(filepath.FromSlash(local), errors.New("write failed"))
+				result := s.scanResultSnapshot()
+				if result.SucceededFiles != 0 || result.FailedFiles != 1 || result.SkippedFiles != 0 {
+					t.Fatalf("成功后再本地失败不应重复计数：%+v", result)
+				}
+				if cached.scanStatus != syncFileScanFailed {
+					t.Fatalf("缓存 scanStatus 未更新为失败：%d", cached.scanStatus)
+				}
+			})
+		}
+	})
+
+	t.Run("fresh_struct_lookup_by_file_id", func(t *testing.T) {
+		s := newScanResultTestSync(t)
+		// 不填充 cached.LocalFilePath，确保 recordLocalFileFailure 构造全新 SyncFileCache 并走 recordFileFailure 的 GetByFileId 查找路径。
+		cached := &SyncFileCache{
+			SourceType: models.SourceTypeLocal,
+			FileType:   v115open.TypeFile,
+			ParentId:   "/source/show",
+			Path:       "/source/show",
+			FileName:   "movie.nfo",
+			IsMeta:     true,
+		}
+		if err := s.memSyncCache.Insert(cached); err != nil {
+			t.Fatal(err)
+		}
+		local := filepath.Join(s.TargetPath, "show", "movie.nfo")
+		s.recordFileSuccess(cached)
+		s.recordLocalFileFailure(local, errors.New("metadata changed"))
+		result := s.scanResultSnapshot()
+		if result.SucceededFiles != 0 || result.FailedFiles != 1 || result.SkippedFiles != 0 {
+			t.Fatalf("通过新结构记录本地失败不应重复计数：%+v", result)
+		}
+		if cached.scanStatus != syncFileScanFailed {
+			t.Fatalf("缓存对象 scanStatus 未同步为失败：%d", cached.scanStatus)
+		}
+	})
+
+	t.Run("skipped_then_local_failure_and_success_then_skipped", func(t *testing.T) {
+		s := newScanResultTestSync(t)
+		skippedFile := &SyncFileCache{
+			SourceType: models.SourceTypeLocal,
+			FileType:   v115open.TypeFile,
+			ParentId:   "/source/show",
+			Path:       "/source/show",
+			FileName:   "skip.nfo",
+			IsMeta:     true,
+		}
+		if err := s.memSyncCache.Insert(skippedFile); err != nil {
+			t.Fatal(err)
+		}
+		s.recordFileSkipped(skippedFile)
+		s.recordLocalFileFailure(filepath.Join(s.TargetPath, "show", "skip.nfo"), errors.New("delete failed"))
+		result := s.scanResultSnapshot()
+		if result.SkippedFiles != 0 || result.FailedFiles != 1 || skippedFile.scanStatus != syncFileScanFailed {
+			t.Fatalf("跳过后再失败计数或状态错误：result=%+v status=%d", result, skippedFile.scanStatus)
+		}
+
+		// 成功后再以新结构标记跳过也必须同步缓存并扣减成功数。
+		other := &SyncFileCache{
+			SourceType: models.SourceTypeLocal,
+			FileType:   v115open.TypeFile,
+			ParentId:   "/source/show",
+			Path:       "/source/show",
+			FileName:   "other.nfo",
+			IsMeta:     true,
+		}
+		if err := s.memSyncCache.Insert(other); err != nil {
+			t.Fatal(err)
+		}
+		s.recordFileSuccess(other)
+		s.recordFileSkipped(&SyncFileCache{
+			SourceType: models.SourceTypeLocal,
+			FileType:   v115open.TypeFile,
+			ParentId:   "/source/show",
+			Path:       "/source/show",
+			FileName:   "other.nfo",
+			IsMeta:     true,
+		})
+		result = s.scanResultSnapshot()
+		if result.SucceededFiles != 0 || result.SkippedFiles != 1 || other.scanStatus != syncFileScanSkipped {
+			t.Fatalf("成功后再跳过计数或状态错误：result=%+v status=%d", result, other.scanStatus)
+		}
+	})
+}
+
+func TestBaiduIncrementalFailureClearsStatusAndSkipsSupersedeInLedger(t *testing.T) {
+	t.Run("fresh_failure_clears_cached_and_baidu_succeeded", func(t *testing.T) {
+		s := newScanResultTestSync(t)
+		s.Account.SourceType = models.SourceTypeBaiduPan
+		s.SourcePath = "/media"
+		s.skipMissingCleanup("百度增量仅扫变更目录")
+
+		oldPath := filepath.Join(s.TargetPath, "media", "old", "movie.strm")
+		oldRow := models.SyncFile{
+			SyncPathId:    7,
+			SourceType:    models.SourceTypeBaiduPan,
+			FileId:        "/media/old/movie.mkv",
+			PickCode:      "stable-fs-id",
+			Path:          "/media/old",
+			FileName:      "movie.mkv",
+			IsVideo:       true,
+			LocalFilePath: filepath.ToSlash(oldPath),
+		}
+		if err := db.Db.Create(&oldRow).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		cached := &SyncFileCache{
+			SourceType: models.SourceTypeBaiduPan,
+			FileType:   v115open.TypeFile,
+			FileId:     "/media/new/movie.mkv",
+			PickCode:   "stable-fs-id",
+			Path:       "/media/new",
+			FileName:   "movie.mkv",
+			IsVideo:    true,
+		}
+		cached.GetLocalFilePath(s.TargetPath, s.SourcePath)
+		if err := s.memSyncCache.Insert(cached); err != nil {
+			t.Fatal(err)
+		}
+		s.recordFileSuccess(cached)
+		if _, ok := s.scanBaiduSucceeded[cached.GetFileId()]; !ok || cached.scanStatus != syncFileScanSucceeded {
+			t.Fatalf("前置成功状态未建立：status=%d baiduMap=%v", cached.scanStatus, s.scanBaiduSucceeded)
+		}
+
+		// 以不带 PickCode 的新结构上报失败，验证 recordFileFailure 同步清理 scanBaiduSucceeded 与 cached.scanStatus。
+		s.recordFileFailure(&SyncFileCache{
+			SourceType: models.SourceTypeBaiduPan,
+			FileType:   v115open.TypeFile,
+			FileId:     "/media/new/movie.mkv",
+			Path:       "/media/new",
+			FileName:   "movie.mkv",
+		}, errors.New("incremental write failed"))
+
+		result := s.scanResultSnapshot()
+		if result.SucceededFiles != 0 || result.FailedFiles != 1 {
+			t.Fatalf("百度增量失败后计数错误：%+v", result)
+		}
+		if cached.scanStatus != syncFileScanFailed {
+			t.Fatalf("百度增量失败未同步 cached.scanStatus：%d", cached.scanStatus)
+		}
+		if _, stillSucceeded := s.scanBaiduSucceeded[cached.GetFileId()]; stillSucceeded {
+			t.Fatalf("百度增量失败未清理 scanBaiduSucceeded：%v", s.scanBaiduSucceeded)
+		}
+
+		if err := s.handleTempTableDiff(); err != nil {
+			t.Fatal(err)
+		}
+		var rows []models.SyncFile
+		if err := db.Db.Order("id ASC").Find(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].FileId != oldRow.FileId {
+			t.Fatalf("失败移动不应替换旧账本记录：%+v", rows)
+		}
+	})
+
+	t.Run("ledger_guards_scan_failures_even_with_stale_status", func(t *testing.T) {
+		s := newScanResultTestSync(t)
+		s.Account.SourceType = models.SourceTypeBaiduPan
+		s.SourcePath = "/media"
+		s.skipMissingCleanup("百度增量仅扫变更目录")
+
+		oldRow := models.SyncFile{
+			SyncPathId:    7,
+			SourceType:    models.SourceTypeBaiduPan,
+			FileId:        "/media/old/movie.mkv",
+			PickCode:      "stable-fs-id",
+			Path:          "/media/old",
+			FileName:      "movie.mkv",
+			IsVideo:       true,
+			LocalFilePath: filepath.ToSlash(filepath.Join(s.TargetPath, "media", "old", "movie.strm")),
+		}
+		if err := db.Db.Create(&oldRow).Error; err != nil {
+			t.Fatal(err)
+		}
+		cached := &SyncFileCache{
+			SourceType: models.SourceTypeBaiduPan,
+			FileType:   v115open.TypeFile,
+			FileId:     "/media/new/movie.mkv",
+			PickCode:   "stable-fs-id",
+			Path:       "/media/new",
+			FileName:   "movie.mkv",
+			IsVideo:    true,
+			scanStatus: syncFileScanSucceeded,
+		}
+		cached.GetLocalFilePath(s.TargetPath, s.SourcePath)
+		if err := s.memSyncCache.Insert(cached); err != nil {
+			t.Fatal(err)
+		}
+		// 仅保留 scanFailures["file:..."]（不依赖 protectedFileIDs/protectedPickCodes），验证 handleTempTableDiff 的兜底守卫。
+		s.scanBaiduSucceeded = map[string]struct{}{cached.GetFileId(): {}}
+		s.scanFailures = map[string]realtime.SyncScanFailure{
+			"file:" + cached.GetFileId(): {Kind: "file", Path: cached.GetFullRemotePath(), FileID: cached.GetFileId(), Reason: "failed"},
+		}
+		if err := s.handleTempTableDiff(); err != nil {
+			t.Fatal(err)
+		}
+		var oldCheck models.SyncFile
+		if err := db.Db.Where("file_id = ?", oldRow.FileId).First(&oldCheck).Error; err != nil {
+			t.Fatalf("存在失败记录时 handleTempTableDiff 不应删除旧路径：%v", err)
+		}
+	})
+}

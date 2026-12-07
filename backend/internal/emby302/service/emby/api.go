@@ -18,8 +18,9 @@ import (
 //
 // 如果请求是失败的响应, 会直接返回客户端, 并在第二个参数中返回 false
 func (upstream *Session) proxyAndSetRespHeader(c *gin.Context) (model.HttpRes[*jsons.Item], bool) {
-	c.Request.Header.Del("Accept-Encoding")
-	res, respHeader := upstream.RawFetch(c.Request.Context(), c.Request.URL.String(), c.Request.Method, c.Request.Header, c.Request.Body)
+	header := https.SanitizeOutboundHeader(c.Request.Header)
+	header.Del("Accept-Encoding")
+	res, respHeader := upstream.RawFetch(c.Request.Context(), c.Request.URL.String(), c.Request.Method, header, c.Request.Body)
 	if res.Code != http.StatusOK {
 		upstream.checkErr(c, errors.New(res.Msg))
 		return res, false
@@ -38,9 +39,7 @@ func (upstream *Session) RawFetch(ctx context.Context, uri, method string, heade
 	u := upstream.Origin + uri
 
 	// 构造请求头并发出请求
-	if header == nil {
-		header = make(http.Header)
-	}
+	header = https.SanitizeOutboundHeader(header)
 	if header.Get("Content-Type") == "" {
 		header.Set("Content-Type", "application/json;charset=utf-8")
 	}

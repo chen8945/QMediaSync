@@ -92,7 +92,11 @@ type SyncStrm struct {
 	progressDone              chan struct{} // 唯一发布者或状态写入者结束后关闭
 	progressFinished          bool
 	scanMu                    sync.Mutex
-	scanFiles                 map[string]string
+	scanSucceededCount        int
+	scanSkippedCount          int
+	scanFailedCount           int
+	scanSkippedIDs            map[string]struct{}
+	scanBaiduSucceeded        map[string]struct{}
 	scanFailures              map[string]realtime.SyncScanFailure
 	protectedFileIDs          map[string]bool
 	protectedPickCodes        map[string]bool
@@ -623,6 +627,9 @@ func (s *SyncStrm) Start() (resultErr error) {
 				s.Sync.Logger.Close()
 			}
 		}
+		if !backgroundStarted {
+			s.releaseSync115ScanMaps()
+		}
 		s.releaseScope()
 		s.Cancel()
 	}()
@@ -744,6 +751,7 @@ func (s *SyncStrm) Start() (resultErr error) {
 		if err := s.compareLocalFilesWithTempTable(); err != nil {
 			return err
 		}
+		s.releaseSync115ScanMaps()
 	}
 	if err := s.completeSync(); err != nil {
 		return err
@@ -813,6 +821,11 @@ func (s *SyncStrm) processNetFile(file *SyncFileCache) error {
 		s.Sync.Logger.Infof("文件 %s 命中排除规则，跳过", file.GetFullRemotePath())
 		s.recordFileSkipped(file)
 		return nil
+	}
+	if file.SourceType == models.SourceType115 && file.FileType != v115open.TypeDir && file.local115Parent != "" {
+		file.trusted115Path = true
+		file.excluded115Path = false
+		file.Paths = nil
 	}
 	if s.scopeRelease != nil {
 		if err := ensureGeneratedStrmPathWithinResolvedRoot(s.scopeLocalRoot, localFilePath); err != nil {
@@ -886,9 +899,15 @@ func (s *SyncStrm) AddDownloadTaskFromMemCache() error {
 	if err != nil {
 		return fatalSyncError(err)
 	}
-	// 遍历内存同步缓存的下载索引
+	// 先在读锁下抓取待下载条目快照，随即释放锁再执行排重判断与数据库写入。
 	s.memSyncCache.mu.RLock()
+	files := make([]*SyncFileCache, 0, len(s.memSyncCache.downloadIndex))
 	for _, file := range s.memSyncCache.downloadIndex {
+		files = append(files, file)
+	}
+	s.memSyncCache.mu.RUnlock()
+
+	for _, file := range files {
 		if s.isExcludedFile(file) || s.localPathExcluded(file.GetLocalFilePath(s.TargetPath, s.SourcePath)) {
 			s.recordFileSkipped(file)
 			continue
@@ -898,15 +917,12 @@ func (s *SyncStrm) AddDownloadTaskFromMemCache() error {
 			continue
 		}
 		// 添加下载任务
-		err := s.addMetaDownloadTask(file.GetSyncFile(s, s.Account.BaseUrl))
-		if err != nil {
-			s.memSyncCache.mu.RUnlock()
+		if err := s.addMetaDownloadTask(file.GetSyncFile(s, s.Account.BaseUrl)); err != nil {
 			s.recordFileFailure(file, err)
 			return fatalSyncError(err)
 		}
 		s.Sync.Logger.Infof("添加下载任务成功：%s => %s", file.Path+"/"+file.FileName, file.GetLocalFilePath(s.TargetPath, s.SourcePath))
 	}
-	s.memSyncCache.mu.RUnlock()
 	return nil
 }
 

@@ -39,8 +39,8 @@ qmediasync/
 │   │   ├── strm/
 │   │   │   ├── config/              # 同步目录聚合保存
 │   │   │   └── scope/               # 共享范围协调
-│   │   ├── baidupan/
-│   │   │   └── internal/openxpanapi/ # 仅供百度适配器使用的生成 SDK
+│   │   ├── cloudkit/                # 云盘 SDK 共用的标准库 HTTP 传输、限幅与账号客户端缓存（已移除 resty.dev/v3）
+│   │   ├── baidupan/                # 百度网盘原生客户端（基于 cloudkit）
 │   │   ├── emby302/                 # 嵌入的 Emby 302 代理
 │   │   ├── fnosproxy/               # 飞牛影视反代、协议兼容和来源缓存
 │   │   ├── proxyhttp/               # 两代理共用的连接登记与最终关闭

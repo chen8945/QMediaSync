@@ -957,3 +957,45 @@ func TestOpenListVerificationErrorPreservesCause(t *testing.T) {
 		t.Fatalf("验证错误未保留原始原因和错误链：%v", wrapped)
 	}
 }
+
+func TestCreateTmpAccountReturnsSafeDTOWithoutSecrets(t *testing.T) {
+	setupAccountControllerTest(t)
+	body, err := json.Marshal(map[string]any{
+		"source_type":      "115",
+		"name":             "safe-dto-account",
+		"auth_source_type": "built_in_appid",
+		"auth_provider":    "official_pkce",
+		"app_id":           "100197849",
+		"app_id_name":      "QMediaSync",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/account/add", bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	CreateTmpAccount(c)
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("HTTP 状态码 = %d，期望 %d，body=%s", w.Code, http.StatusCreated, w.Body.String())
+	}
+	var resp httpapi.APIResponse[map[string]any]
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Data == nil || resp.Data["name"] != "safe-dto-account" || resp.Data["app_id"] != "100197849" || resp.Data["source_type"] != "115" {
+		t.Fatalf("响应缺少预期非敏感字段：%+v", resp.Data)
+	}
+	for _, requiredKey := range []string{"id", "created_at", "updated_at", "app_id_name", "auth_source_type", "auth_provider", "user_id", "username", "base_url", "token_expiries_time", "token_failed_reason"} {
+		if _, exists := resp.Data[requiredKey]; !exists {
+			t.Fatalf("响应缺少非敏感字段 %q：%+v", requiredKey, resp.Data)
+		}
+	}
+	for _, secretKey := range []string{"token", "refresh_token", "password", "Token", "RefreshToken", "Password"} {
+		if _, exists := resp.Data[secretKey]; exists {
+			t.Fatalf("CreateTmpAccount 响应不应包含敏感字段 %q：%+v", secretKey, resp.Data)
+		}
+	}
+}

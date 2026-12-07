@@ -88,3 +88,66 @@ func TestUpdateOpenListKeepsCommitAndCacheOrder(t *testing.T) {
 		t.Error("较早提交的配置覆盖了共享缓存，导致数据库与客户端不一致")
 	}
 }
+
+func TestUpdateOpenListDifferentAccountsDoNotBlockEachOther(t *testing.T) {
+	setupOpenListAuthorizationTest(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/first/api/me":
+			writeOpenListResponse(w, `{"code":200,"message":"success","data":{"id":2,"username":"first-user"}}`)
+		case "/second/api/me":
+			writeOpenListResponse(w, `{"code":200,"message":"success","data":{"id":3,"username":"second-user"}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	first := createOpenListAuthorizationTestAccount(t, server.URL+"/old-first")
+	second := &Account{
+		BaseModel:  BaseModel{ID: nextOpenListAuthorizationTestAccountID()},
+		Name:       "openlist-second",
+		SourceType: SourceTypeOpenList,
+		BaseUrl:    server.URL + "/old-second",
+		Username:   "user-second",
+		Token:      "old-second-token",
+		UserId:     "99",
+	}
+	if err := db.Db.Create(second).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	firstPaused, releaseFirst := make(chan struct{}), make(chan struct{})
+	secondDone := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseFirst) })
+	if err := db.Db.Callback().Update().After("gorm:commit_or_rollback_transaction").
+		Register("test:pause_openlist_first_account", func(tx *gorm.DB) {
+			if fields, ok := tx.Statement.Dest.(map[string]any); ok && fields["token"] == "first-token" {
+				close(firstPaused)
+				<-releaseFirst
+			}
+		}); err != nil {
+		t.Fatal(err)
+	}
+	var requests sync.WaitGroup
+	defer func() { release(); requests.Wait() }()
+	requests.Go(func() {
+		if err := first.UpdateOpenList(server.URL+"/first", "first-user", "", "first-token", "token"); err != nil {
+			t.Errorf("第一个账号更新失败：%v", err)
+		}
+	})
+	waitForOpenListAuthorizationSignal(t, firstPaused)
+
+	requests.Go(func() {
+		defer close(secondDone)
+		if err := second.UpdateOpenList(server.URL+"/second", "second-user", "", "second-token", "token"); err != nil {
+			t.Errorf("第二个账号更新失败：%v", err)
+		}
+	})
+	select {
+	case <-secondDone:
+	case <-time.After(time.Second):
+		t.Fatal("不同账号的 OpenList 提交互相阻塞")
+	}
+	release()
+	requests.Wait()
+}

@@ -42,6 +42,9 @@ func (d *open115Driver) GetNetFileFiles(ctx context.Context, parentPath, parentP
 	fileItems := make([]*SyncFileCache, 0)
 	expectedTotal := -1
 	seen := make(map[string]struct{})
+	var cachedParts []v115open.FileDetailPath
+	var cachedRemoteParent, cachedLocalParent string
+	hasCachedParts := false
 mainloop:
 	for {
 		select {
@@ -81,11 +84,33 @@ mainloop:
 			if resp.PathStr != "" {
 				parentPath = resp.PathStr
 			}
-			parentParts := make([]v115open.FileDetailPath, 0, len(resp.Path))
-			for _, part := range resp.Path {
-				parentParts = append(parentParts, v115open.FileDetailPath{FileId: part.FileId.String(), Name: part.Name})
+			var parentParts []v115open.FileDetailPath
+			var remoteParent, localParent string
+			if hasCachedParts && len(cachedParts) == len(resp.Path) {
+				matched := true
+				for i, part := range resp.Path {
+					if cachedParts[i].FileId != part.FileId.String() || cachedParts[i].Name != part.Name {
+						matched = false
+						break
+					}
+				}
+				if matched {
+					parentParts = cachedParts
+					remoteParent = cachedRemoteParent
+					localParent = cachedLocalParent
+				}
 			}
-			remoteParent, localParent := local115ParentPath(parentParts)
+			if !hasCachedParts || parentParts == nil {
+				parentParts = make([]v115open.FileDetailPath, 0, len(resp.Path))
+				for _, part := range resp.Path {
+					parentParts = append(parentParts, v115open.FileDetailPath{FileId: part.FileId.String(), Name: part.Name})
+				}
+				remoteParent, localParent = local115ParentPath(parentParts)
+				cachedParts = parentParts
+				cachedRemoteParent = remoteParent
+				cachedLocalParent = localParent
+				hasCachedParts = true
+			}
 			if len(parentParts) > 0 {
 				parentPath = remoteParent
 				if parentPath == "" {
@@ -557,9 +582,12 @@ func (d *open115Driver) fileDetailCache(resp *v115open.FileDetail) *SyncFileCach
 
 // 删除目录下的某些文件
 func (d *open115Driver) DeleteFile(ctx context.Context, parentId string, fileIds []string) error {
-	_, err := d.client.Del(ctx, fileIds, parentId)
+	ok, err := d.client.Del(ctx, fileIds, parentId)
 	if err != nil {
 		return err
+	}
+	if !ok {
+		return fmt.Errorf("115 删除文件未成功：file_ids=%v，parent_id=%q", fileIds, parentId)
 	}
 	return nil
 }

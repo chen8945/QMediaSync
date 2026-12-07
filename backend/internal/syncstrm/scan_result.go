@@ -116,6 +116,26 @@ func (s *SyncStrm) recordOtherDirectoryFailure(ctx context.Context, item pathQue
 	return nil
 }
 
+func effectiveScanStatus(file, cached *SyncFileCache) uint8 {
+	if file.scanStatus == syncFileScanFailed || (cached != nil && cached.scanStatus == syncFileScanFailed) {
+		return syncFileScanFailed
+	}
+	if file.scanStatus == syncFileScanSkipped || (cached != nil && cached.scanStatus == syncFileScanSkipped) {
+		return syncFileScanSkipped
+	}
+	if file.scanStatus == syncFileScanSucceeded || (cached != nil && cached.scanStatus == syncFileScanSucceeded) {
+		return syncFileScanSucceeded
+	}
+	return syncFileScanNone
+}
+
+func setScanStatus(file, cached *SyncFileCache, status uint8) {
+	file.scanStatus = status
+	if cached != nil {
+		cached.scanStatus = status
+	}
+}
+
 func (s *SyncStrm) recordFileFailure(file *SyncFileCache, err error) {
 	if err == nil {
 		return
@@ -124,10 +144,16 @@ func (s *SyncStrm) recordFileFailure(file *SyncFileCache, err error) {
 		s.recordScanFailure(s.SourcePath, err)
 		return
 	}
-	s.scanMu.Lock()
-	if s.scanFiles == nil {
-		s.scanFiles = make(map[string]string)
+	id := file.GetFileId()
+	if id == "" {
+		id = file.GetFullRemotePath()
 	}
+	// 严格在获取 scanMu 前查询 memSyncCache，避免锁嵌套。
+	var cached *SyncFileCache
+	if s.memSyncCache != nil && id != "" {
+		cached, _ = s.memSyncCache.GetByFileId(id)
+	}
+	s.scanMu.Lock()
 	if s.scanFailures == nil {
 		s.scanFailures = make(map[string]realtime.SyncScanFailure)
 	}
@@ -143,12 +169,43 @@ func (s *SyncStrm) recordFileFailure(file *SyncFileCache, err error) {
 	if file.PickCode != "" {
 		s.protectedPickCodes[file.PickCode] = true
 	}
-	id := file.GetFileId()
-	if id == "" {
-		id = file.GetFullRemotePath()
+	if cached != nil && cached.PickCode != "" {
+		s.protectedPickCodes[cached.PickCode] = true
 	}
-	s.scanFiles[id] = "failed"
-	s.scanFailures["file:"+id] = realtime.SyncScanFailure{Kind: "file", Path: file.GetFullRemotePath(), FileID: file.GetFileId(), Reason: helpers.SafeLogError(err)}
+	failureKey := "file:" + id
+	if _, alreadyFailed := s.scanFailures[failureKey]; !alreadyFailed {
+		switch effectiveScanStatus(file, cached) {
+		case syncFileScanSucceeded:
+			if s.scanSucceededCount > 0 {
+				s.scanSucceededCount--
+			}
+		case syncFileScanSkipped:
+			if s.scanSkippedCount > 0 {
+				s.scanSkippedCount--
+			}
+			delete(s.scanSkippedIDs, id)
+		default:
+			if _, wasSkipped := s.scanSkippedIDs[id]; wasSkipped {
+				if s.scanSkippedCount > 0 {
+					s.scanSkippedCount--
+				}
+				delete(s.scanSkippedIDs, id)
+			} else if _, wasBaidu := s.scanBaiduSucceeded[id]; wasBaidu && s.scanSucceededCount > 0 {
+				s.scanSucceededCount--
+			}
+		}
+		s.scanFailedCount++
+	}
+	setScanStatus(file, cached, syncFileScanFailed)
+	if s.scanBaiduSucceeded != nil {
+		if id != "" {
+			delete(s.scanBaiduSucceeded, id)
+		}
+		if fileID := file.GetFileId(); fileID != "" {
+			delete(s.scanBaiduSucceeded, fileID)
+		}
+	}
+	s.scanFailures[failureKey] = realtime.SyncScanFailure{Kind: "file", Path: file.GetFullRemotePath(), FileID: file.GetFileId(), Reason: helpers.SafeLogError(err)}
 	if file.GetFileId() != "" {
 		s.protectedFileIDs[file.GetFileId()] = true
 	}
@@ -168,9 +225,13 @@ func (s *SyncStrm) recordFileFailure(file *SyncFileCache, err error) {
 	}
 }
 
-func (s *SyncStrm) recordFileSuccess(file *SyncFileCache) { s.recordFileResult(file, "succeeded") }
-func (s *SyncStrm) recordFileSkipped(file *SyncFileCache) { s.recordFileResult(file, "skipped") }
-func (s *SyncStrm) recordFileResult(file *SyncFileCache, result string) {
+func (s *SyncStrm) recordFileSuccess(file *SyncFileCache) {
+	s.recordFileResult(file, syncFileScanSucceeded)
+}
+func (s *SyncStrm) recordFileSkipped(file *SyncFileCache) {
+	s.recordFileResult(file, syncFileScanSkipped)
+}
+func (s *SyncStrm) recordFileResult(file *SyncFileCache, status uint8) {
 	if file == nil || file.FileType == v115open.TypeDir {
 		return
 	}
@@ -178,13 +239,72 @@ func (s *SyncStrm) recordFileResult(file *SyncFileCache, result string) {
 	if id == "" {
 		id = file.GetFullRemotePath()
 	}
+	// 严格在获取 scanMu 前查询 memSyncCache，避免锁嵌套。
+	var cached *SyncFileCache
+	if s.memSyncCache != nil && id != "" {
+		cached, _ = s.memSyncCache.GetByFileId(id)
+	}
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
-	if s.scanFiles == nil {
-		s.scanFiles = make(map[string]string)
+	currentStatus := effectiveScanStatus(file, cached)
+	if currentStatus == syncFileScanFailed {
+		setScanStatus(file, cached, syncFileScanFailed)
+		return
 	}
-	if s.scanFiles[id] != "failed" && !(s.scanFiles[id] == "skipped" && result == "succeeded") {
-		s.scanFiles[id] = result
+	if _, failed := s.scanFailures["file:"+id]; failed {
+		setScanStatus(file, cached, syncFileScanFailed)
+		return
+	}
+	switch status {
+	case syncFileScanSucceeded:
+		if _, skipped := s.scanSkippedIDs[id]; skipped {
+			setScanStatus(file, cached, syncFileScanSkipped)
+			return
+		}
+		if currentStatus == syncFileScanSkipped || currentStatus == syncFileScanSucceeded {
+			setScanStatus(file, cached, currentStatus)
+			return
+		}
+		setScanStatus(file, cached, syncFileScanSucceeded)
+		s.scanSucceededCount++
+		if s.Account != nil && s.Account.SourceType == models.SourceTypeBaiduPan && s.missingCleanupReason != "" {
+			if fileID := file.GetFileId(); fileID != "" {
+				if s.scanBaiduSucceeded == nil {
+					s.scanBaiduSucceeded = make(map[string]struct{})
+				}
+				s.scanBaiduSucceeded[fileID] = struct{}{}
+			}
+		}
+	case syncFileScanSkipped:
+		if currentStatus == syncFileScanSkipped {
+			setScanStatus(file, cached, syncFileScanSkipped)
+			return
+		}
+		if _, skipped := s.scanSkippedIDs[id]; skipped {
+			setScanStatus(file, cached, syncFileScanSkipped)
+			return
+		}
+		if currentStatus == syncFileScanSucceeded {
+			if s.scanSucceededCount > 0 {
+				s.scanSucceededCount--
+			}
+		} else if _, wasBaidu := s.scanBaiduSucceeded[id]; wasBaidu && s.scanSucceededCount > 0 {
+			s.scanSucceededCount--
+		}
+		if s.scanBaiduSucceeded != nil {
+			if id != "" {
+				delete(s.scanBaiduSucceeded, id)
+			}
+			if fileID := file.GetFileId(); fileID != "" {
+				delete(s.scanBaiduSucceeded, fileID)
+			}
+		}
+		setScanStatus(file, cached, syncFileScanSkipped)
+		s.scanSkippedCount++
+		if s.scanSkippedIDs == nil {
+			s.scanSkippedIDs = make(map[string]struct{})
+		}
+		s.scanSkippedIDs[id] = struct{}{}
 	}
 }
 
@@ -196,16 +316,12 @@ func (s *SyncStrm) skipMissingCleanup(reason string) {
 func (s *SyncStrm) scanResultSnapshot() *realtime.SyncScanResult {
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
-	result := &realtime.SyncScanResult{Failures: []realtime.SyncScanFailure{}, CleanupStatus: "completed"}
-	for _, status := range s.scanFiles {
-		switch status {
-		case "succeeded":
-			result.SucceededFiles++
-		case "failed":
-			result.FailedFiles++
-		case "skipped":
-			result.SkippedFiles++
-		}
+	result := &realtime.SyncScanResult{
+		SucceededFiles: s.scanSucceededCount,
+		SkippedFiles:   s.scanSkippedCount,
+		FailedFiles:    s.scanFailedCount,
+		Failures:       []realtime.SyncScanFailure{},
+		CleanupStatus:  "completed",
 	}
 	directoryReasons := make(map[string][]string)
 	for _, failure := range s.scanFailures {
@@ -475,6 +591,17 @@ func (s *SyncStrm) remotePathForLocal(local string) string {
 	return normalizedScanPath(filepath.Join(s.SourcePath, rel))
 }
 func (s *SyncStrm) recordLocalFileFailure(local string, err error) {
+	if s.memSyncCache != nil {
+		slashLocal := filepath.ToSlash(local)
+		cached, _ := s.memSyncCache.GetByLocalPath(slashLocal)
+		if cached == nil && slashLocal != local {
+			cached, _ = s.memSyncCache.GetByLocalPath(local)
+		}
+		if cached != nil && cached.FileType != v115open.TypeDir {
+			s.recordFileFailure(cached, err)
+			return
+		}
+	}
 	remote := s.remotePathForLocal(local)
 	s.recordFileFailure(&SyncFileCache{SourceType: s.Account.SourceType, FileId: remote, ParentId: filepath.Dir(remote), Path: filepath.Dir(remote), FileName: filepath.Base(remote), LocalFilePath: local}, err)
 }

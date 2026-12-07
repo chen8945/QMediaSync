@@ -135,3 +135,77 @@ func TestSyncTaskHubKeepsGenerationReplayUntilLedgerEnds(t *testing.T) {
 		t.Fatal("后台终态未清理回放")
 	}
 }
+
+func TestSyncTaskHubEvictsStaleNonTerminalCachesAfterTTL(t *testing.T) {
+	hub := NewSyncTaskHub()
+	now := time.Unix(1_700_000_000, 0)
+	hub.now = func() time.Time { return now }
+	hub.cacheTTL = 2 * time.Hour
+
+	first := hub.PublishSyncTaskEvent(EventSyncTaskUpdated, SyncTaskEventPayload{SyncID: 101, Status: 1})
+	second := hub.PublishSyncTaskEvent(EventSyncTaskUpdated, SyncTaskEventPayload{SyncID: 101, Status: 1})
+	if first.Sequence != 1 || second.Sequence != 2 {
+		t.Fatalf("unexpected sequences: first=%d second=%d", first.Sequence, second.Sequence)
+	}
+
+	// Within TTL: another sync publish keeps syncID 101 cached and replayable.
+	now = now.Add(time.Hour)
+	hub.PublishSyncTaskEvent(EventSyncTaskUpdated, SyncTaskEventPayload{SyncID: 202, Status: 1})
+	_, replay, waterline, replayed, unsubActive := hub.SubscribeFrom(101, hub.EventID(first.Sequence), 4)
+	if !replayed || len(replay) != 1 || replay[0].Payload.Sequence != 2 || waterline != 0 {
+		unsubActive()
+		t.Fatalf("within TTL expected replay len=1 waterline=0, got replayed=%v len=%d waterline=%d", replayed, len(replay), waterline)
+	}
+	unsubActive()
+
+	// SubscribeFrom refreshed syncID 101's lastActiveAt to T+1h; advancing 1h59m leaves it active.
+	now = now.Add(time.Hour + 59*time.Minute)
+	hub.SweepExpired()
+	hub.mu.Lock()
+	_, okBeforeTTL := hub.caches[101]
+	hub.mu.Unlock()
+	if !okBeforeTTL {
+		t.Fatal("syncID 101 was evicted before TTL elapsed after subscribe refresh")
+	}
+
+	// Past TTL (without active subscribers): publishing for another sync evicts 101's cache & sequence.
+	now = now.Add(2 * time.Minute)
+	hub.PublishSyncTaskEvent(EventSyncTaskUpdated, SyncTaskEventPayload{SyncID: 202, Status: 1})
+
+	hub.mu.Lock()
+	_, hasCache := hub.caches[101]
+	_, hasSeq := hub.sequences[101]
+	_, hasActive := hub.lastActiveAt[101]
+	hub.mu.Unlock()
+	if hasCache || hasSeq || hasActive {
+		t.Fatalf("expected expired syncID 101 to be evicted, got cache=%v seq=%v active=%v", hasCache, hasSeq, hasActive)
+	}
+
+	_, replayAfter, waterlineAfter, replayedAfter, unsubAfter := hub.SubscribeFrom(101, hub.EventID(first.Sequence), 4)
+	defer unsubAfter()
+	if replayedAfter || len(replayAfter) != 0 || waterlineAfter != 0 {
+		t.Fatalf("expected post-eviction subscribe to fallback to snapshot 0, got replayed=%v len=%d waterline=%d", replayedAfter, len(replayAfter), waterlineAfter)
+	}
+
+	// Active subscriber protects non-terminal syncID from premature eviction until unsubscribed.
+	_ = hub.PublishSyncTaskEvent(EventSyncTaskUpdated, SyncTaskEventPayload{SyncID: 303, Status: 1})
+	_, _, _, _, unsub303 := hub.SubscribeFrom(303, "", 4)
+	now = now.Add(3 * time.Hour)
+	hub.SweepExpired()
+	hub.mu.Lock()
+	_, keptWhileSubscribed := hub.caches[303]
+	hub.mu.Unlock()
+	if !keptWhileSubscribed {
+		unsub303()
+		t.Fatal("syncID 303 should not be evicted while subscriber is still active")
+	}
+	unsub303()
+	now = now.Add(3 * time.Hour)
+	hub.SweepExpired()
+	hub.mu.Lock()
+	_, keptAfterUnsub := hub.caches[303]
+	hub.mu.Unlock()
+	if keptAfterUnsub {
+		t.Fatal("syncID 303 should be evicted once unsubscribed and past TTL")
+	}
+}

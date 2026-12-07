@@ -44,10 +44,27 @@ func newTransferDispatch[T any](limit int, interval time.Duration, id func(T) ui
 }
 
 func (dispatch *transferDispatch[T]) signal() {
+	if dispatch == nil {
+		return
+	}
 	select {
 	case dispatch.wake <- struct{}{}:
 	default:
 	}
+}
+
+func maxIdlePollInterval(base time.Duration) time.Duration {
+	if base <= 0 {
+		return 5 * time.Second
+	}
+	if base >= 10*time.Second {
+		return base
+	}
+	idle := min(max(base*10, 5*time.Second), 10*time.Second)
+	if idle < base {
+		return base
+	}
+	return idle
 }
 
 // reconcileLocked 只交换准入代次；取消和状态通知由调用方在锁外完成。
@@ -132,25 +149,45 @@ func (dispatch *transferDispatch[T]) IsRunning() bool {
 
 func (dispatch *transferDispatch[T]) schedule(ctx context.Context) {
 	defer dispatch.schedulers.Done()
-	ticker := time.NewTicker(dispatch.interval)
-	defer ticker.Stop()
+	baseInterval := dispatch.interval
+	if baseInterval <= 0 {
+		baseInterval = time.Millisecond
+	}
+	maxIdle := maxIdlePollInterval(baseInterval)
+	wait := baseInterval
+	idleTicks := 0
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	for {
+		woken := false
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		case <-dispatch.wake:
+			woken = true
 		}
-		dispatch.dispatch(ctx)
+		didWork := dispatch.dispatch(ctx)
+		if woken || didWork {
+			idleTicks = 0
+			wait = baseInterval
+		} else {
+			idleTicks++
+			if idleTicks >= 2 && wait < maxIdle {
+				wait = min(wait*2, maxIdle)
+			}
+		}
+		timer.Reset(wait)
 	}
 }
 
-func (dispatch *transferDispatch[T]) dispatch(ctx context.Context) {
+func (dispatch *transferDispatch[T]) dispatch(ctx context.Context) bool {
 	dispatch.mutex.RLock()
 	if !dispatch.running || dispatch.generation != ctx {
 		dispatch.mutex.RUnlock()
-		return
+		return false
 	}
+	activeOrReserved := len(dispatch.reserved) > 0 || dispatch.active > 0
 	limit := dispatch.numWorkers - len(dispatch.reserved)
 	excluded := make([]uint, 0, len(dispatch.reserved))
 	for id := range dispatch.reserved {
@@ -158,19 +195,20 @@ func (dispatch *transferDispatch[T]) dispatch(ctx context.Context) {
 	}
 	dispatch.mutex.RUnlock()
 	if limit <= 0 {
-		return
+		return true
 	}
 	tasks, err := dispatch.candidates(ctx, limit, excluded)
 	if err != nil {
-		return // 各领域查询记录错误；下一次轮询可重试。
+		return activeOrReserved // 各领域查询记录错误；下一次轮询可重试。
 	}
+	dispatched := false
 	for _, task := range tasks {
 		id := dispatch.id(task)
 		dispatch.mutex.Lock()
 		_, reserved := dispatch.reserved[id]
 		if !dispatch.running || dispatch.generation != ctx || len(dispatch.reserved) >= dispatch.numWorkers {
 			dispatch.mutex.Unlock()
-			return
+			return true
 		}
 		if reserved {
 			dispatch.mutex.Unlock()
@@ -179,8 +217,16 @@ func (dispatch *transferDispatch[T]) dispatch(ctx context.Context) {
 		dispatch.reserved[id] = struct{}{}
 		dispatch.workers.Add(1)
 		dispatch.mutex.Unlock()
+		dispatched = true
 		go dispatch.execute(ctx, task, id)
 	}
+	if dispatched || activeOrReserved {
+		return true
+	}
+	dispatch.mutex.RLock()
+	hasActive := len(dispatch.reserved) > 0 || dispatch.active > 0
+	dispatch.mutex.RUnlock()
+	return hasActive
 }
 
 func (dispatch *transferDispatch[T]) execute(ctx context.Context, task T, id uint) {

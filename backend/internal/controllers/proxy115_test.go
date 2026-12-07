@@ -351,6 +351,161 @@ func TestProxy115UpstreamDeadline(t *testing.T) {
 	}
 }
 
+func TestProxy115StripsSetCookieAndSetsSandboxHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousTransport, previousLogger := http.DefaultTransport, helpers.AppLogger
+	t.Cleanup(func() { http.DefaultTransport, helpers.AppLogger = previousTransport, previousLogger })
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return proxy115TestResponse(req, http.StatusOK, "body", http.Header{
+			"Content-Type":      []string{"video/mp4"},
+			"Set-Cookie":        []string{"evil=1; Path=/"},
+			"Connection":        []string{"keep-alive"},
+			"Transfer-Encoding": []string{"chunked"},
+		}), nil
+	})
+	router := gin.New()
+	router.GET("/proxy-115", Proxy115)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/proxy-115?url=https%3A%2F%2Fcdn.115cdn.net%2Ffile", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HTTP = %d, want 200", rec.Code)
+	}
+	if len(rec.Header().Values("Set-Cookie")) != 0 {
+		t.Fatalf("上游 Set-Cookie 未被剥离: %v", rec.Header().Values("Set-Cookie"))
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if got := rec.Header().Get("Content-Security-Policy"); got != "sandbox" {
+		t.Fatalf("Content-Security-Policy = %q, want sandbox", got)
+	}
+}
+
+func TestProxy115TicketValidationAndExpiry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.GET("/proxy-115", Proxy115)
+
+	expiredTicket, err := issueProxy115Ticket("https://d.pcs.baidu.com/file?id=1", true, -time.Second)
+	if err == nil {
+		// issueProxy115Ticket clamps ttl <= 0 to 30s; insert an expired entry directly to verify expiry check.
+		proxyTicketMu.Lock()
+		proxyTickets[expiredTicket] = proxy115TicketEntry{
+			target:    "https://d.pcs.baidu.com/file?id=1",
+			baidupan:  true,
+			expiresAt: time.Now().Add(-time.Second),
+		}
+		proxyTicketMu.Unlock()
+	}
+
+	for _, tc := range []struct {
+		name   string
+		query  string
+		status int
+	}{
+		{name: "同时传 url 与 ticket", query: "url=https%3A%2F%2Fcdn.115cdn.net%2Fa&ticket=" + strings.Repeat("a", 64), status: http.StatusBadRequest},
+		{name: "无效票据格式", query: "ticket=bad", status: http.StatusForbidden},
+		{name: "已过期票据", query: "ticket=" + expiredTicket, status: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/proxy-115?"+tc.query, nil))
+			if rec.Code != tc.status {
+				t.Fatalf("HTTP = %d, want %d, body=%s", rec.Code, tc.status, rec.Body.String())
+			}
+		})
+	}
+}
+
+type errorReadCloser struct {
+	err error
+}
+
+func (r errorReadCloser) Read([]byte) (int, error) {
+	return 0, r.err
+}
+
+func (r errorReadCloser) Close() error {
+	return nil
+}
+
+func TestProxy115CopyFailureLogLevels(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousTransport, previousLogger, previousLevel := http.DefaultTransport, helpers.AppLogger, helpers.ConfiguredLogLevel()
+	t.Cleanup(func() {
+		http.DefaultTransport = previousTransport
+		helpers.AppLogger = previousLogger
+		helpers.SetGlobalLogLevel(previousLevel)
+	})
+	helpers.SetGlobalLogLevel(helpers.LogLevelDebug)
+
+	for _, tc := range []struct {
+		name        string
+		cancelCtx   bool
+		readErr     error
+		wantPrefix  string
+		forbidLevel string
+	}{
+		{
+			name:        "客户端取消记录 Debug",
+			cancelCtx:   true,
+			readErr:     io.ErrUnexpectedEOF,
+			wantPrefix:  "[DEBUG]",
+			forbidLevel: "[WARN]",
+		},
+		{
+			name:        "直接返回 context.Canceled 记录 Debug",
+			cancelCtx:   false,
+			readErr:     context.Canceled,
+			wantPrefix:  "[DEBUG]",
+			forbidLevel: "[WARN]",
+		},
+		{
+			name:        "上游读取异常记录 Warn",
+			cancelCtx:   false,
+			readErr:     io.ErrUnexpectedEOF,
+			wantPrefix:  "[WARN]",
+			forbidLevel: "[DEBUG]",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if tc.cancelCtx {
+					cancel()
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Status:     http.StatusText(http.StatusOK),
+					Header:     http.Header{"Content-Type": []string{"video/mp4"}},
+					Body:       errorReadCloser{err: tc.readErr},
+					Request:    req,
+				}, nil
+			})
+
+			router := gin.New()
+			router.GET("/proxy-115", Proxy115)
+			req := httptest.NewRequest(http.MethodGet, "/proxy-115?url=https%3A%2F%2Fcdn.115cdn.net%2Ffile", nil).WithContext(ctx)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			logText := logBuf.String()
+			if !strings.Contains(logText, tc.wantPrefix) {
+				t.Fatalf("期望日志包含 %s，实际日志：%s", tc.wantPrefix, logText)
+			}
+			if strings.Contains(logText, tc.forbidLevel) {
+				t.Fatalf("日志不应包含 %s，实际日志：%s", tc.forbidLevel, logText)
+			}
+		})
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {

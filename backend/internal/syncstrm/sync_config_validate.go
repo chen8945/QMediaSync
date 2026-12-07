@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
@@ -63,13 +64,40 @@ func (config SyncStrmConfig) String() string {
 	)
 }
 
+const maxExcludeRegexCacheSize = 512
+
+var excludeRegexCache = struct {
+	mu       sync.RWMutex
+	patterns map[string]*regexp.Regexp
+}{patterns: make(map[string]*regexp.Regexp)}
+
+func cachedExcludeNameRegexp(pattern string) (*regexp.Regexp, error) {
+	excludeRegexCache.mu.RLock()
+	compiled, ok := excludeRegexCache.patterns[pattern]
+	excludeRegexCache.mu.RUnlock()
+	if ok {
+		return compiled, nil
+	}
+	compiled, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	excludeRegexCache.mu.Lock()
+	if len(excludeRegexCache.patterns) >= maxExcludeRegexCacheSize {
+		clear(excludeRegexCache.patterns)
+	}
+	excludeRegexCache.patterns[pattern] = compiled
+	excludeRegexCache.mu.Unlock()
+	return compiled, nil
+}
+
 func (config *SyncStrmConfig) compileExcludeNameRegexes() error {
 	compiled := make([]*regexp.Regexp, 0, len(config.ExcludeNameRegexes))
 	for i, pattern := range config.ExcludeNameRegexes {
 		if pattern == "" {
 			return fmt.Errorf("exclude_name_regex_arr[%d]：正则表达式不能为空", i)
 		}
-		expression, err := regexp.Compile(pattern)
+		expression, err := cachedExcludeNameRegexp(pattern)
 		if err != nil {
 			return fmt.Errorf("exclude_name_regex_arr[%d]：正则表达式无效：%w", i, err)
 		}

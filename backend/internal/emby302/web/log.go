@@ -1,12 +1,9 @@
 package web
 
 import (
-	"fmt"
-	"strconv"
 	"time"
 
-	"qmediasync/internal/emby302/util/https"
-	"qmediasync/internal/emby302/util/logs/colors"
+	"qmediasync/internal/helpers"
 
 	"github.com/gin-gonic/gin"
 )
@@ -18,29 +15,23 @@ func CustomLogger(port string) gin.HandlerFunc {
 		// 处理请求
 		c.Next()
 
-		// 记录日志
-		fmt.Printf("%s | %s | %s | %s | %s %s | %s %s\n",
-			// colors.ToYellow("[ge2o:"+constant.CurrentVersion+"]"),
-			start.Format("2006-01-02 15:04:05"),
-			colorStatusCode(c.Writer.Status()),
+		if helpers.AppLogger == nil || c.Request == nil {
+			return
+		}
+		path := ""
+		if c.Request.URL != nil {
+			path = c.Request.URL.Path
+		}
+
+		// 仅记录路由路径，避免把 query 中的 api_key 等凭据写入日志
+		helpers.AppLogger.Infof("%d | %v | %s | %s %s | %s %s",
+			c.Writer.Status(),
 			time.Since(start),
 			c.ClientIP(),
-			colors.ToBlue(port),
-			colors.ToBlue(c.GetString(MatchRouteKey)),
-			colors.ToBlue(c.Request.Method),
-			c.Request.RequestURI,
+			port,
+			c.GetString(MatchRouteKey),
+			c.Request.Method,
+			path,
 		)
 	}
-}
-
-// colorStatusCode 将响应码打上颜色标记
-func colorStatusCode(code int) string {
-	str := strconv.Itoa(code)
-	if https.IsSuccessCode(code) || https.IsRedirectCode(code) {
-		return colors.ToGreen(str)
-	}
-	if https.IsErrorCode(code) {
-		return colors.ToRed(str)
-	}
-	return colors.ToBlue(str)
 }

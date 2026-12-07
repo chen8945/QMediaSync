@@ -7,14 +7,12 @@ import (
 	"io"
 	"log"
 	"reflect"
-	"runtime"
 	"strings"
-	"sync"
 
-	"qmediasync/internal/emby302/util/maps"
-	"qmediasync/internal/emby302/util/parallels"
 	"qmediasync/internal/emby302/util/strs"
 )
+
+const maxJSONReadBytes = 32 << 20 // 32 MiB
 
 // NewEmptyObj 初始化一个对象类型的 JSON 数据
 func NewEmptyObj() *Item {
@@ -34,6 +32,9 @@ func FromObject(obj any) *Item {
 
 	v := reflect.ValueOf(obj)
 	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return FromValue(nil)
+		}
 		v = v.Elem()
 	}
 	if v.Kind() != reflect.Struct && v.Kind() != reflect.Map {
@@ -70,6 +71,9 @@ func FromArray(arr any) *Item {
 
 	v := reflect.ValueOf(arr)
 	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return FromValue(nil)
+		}
 		v = v.Elem()
 	}
 	if v.Kind() != reflect.Array && v.Kind() != reflect.Slice {
@@ -95,10 +99,18 @@ func FromValue(val any) *Item {
 	}
 
 	if newVal, ok := val.(*Item); ok {
+		if newVal == nil {
+			return item
+		}
 		return newVal
 	}
 
-	t := reflect.TypeOf(val)
+	rv := reflect.ValueOf(val)
+	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return item
+	}
+
+	t := rv.Type()
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -118,45 +130,22 @@ func FromValue(val any) *Item {
 }
 
 // New 从 JSON 字符串中初始化为 Item 对象
-func New(rawJson string) (i *Item, err error) {
-	defer func() {
-		if rec := recover(); rec != nil {
-			err = fmt.Errorf("内部转换异常: %v", rec)
-		}
-	}()
-
+func New(rawJson string) (*Item, error) {
 	if strs.AnyEmpty(rawJson) || rawJson == "null" {
 		return FromValue(nil), nil
 	}
 
-	if strings.HasPrefix(rawJson, "{") {
-		var data map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(rawJson), &data); err != nil {
-			return nil, err
-		}
-		return makeObject(data)
-	}
-
-	if strings.HasPrefix(rawJson, "[") {
-		var data []json.RawMessage
-		if err := json.Unmarshal([]byte(rawJson), &data); err != nil {
-			return nil, err
-		}
-		return makeArray(data)
-	}
-
-	// 尝试转换成基础类型
 	var v any
 	decoder := json.NewDecoder(strings.NewReader(rawJson))
 	decoder.UseNumber()
 	if err := decoder.Decode(&v); err != nil {
-		return nil, fmt.Errorf("不支持的字符串: %s", rawJson)
+		return nil, err
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return nil, fmt.Errorf("不支持的字符串: %s", rawJson)
 	}
-	return FromValue(v), nil
+	return itemFromDecoded(v), nil
 }
 
 // Read 从流中读取 JSON 数据并转换为对象
@@ -165,103 +154,33 @@ func Read(reader io.Reader) (*Item, error) {
 		return nil, errors.New("reader 为空")
 	}
 
-	bytes, err := io.ReadAll(reader)
+	data, err := io.ReadAll(io.LimitReader(reader, maxJSONReadBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取 reader 数据失败: %v", err)
 	}
-	return New(string(bytes))
+	if len(data) > maxJSONReadBytes {
+		return nil, fmt.Errorf("JSON 数据超过最大限制 (%d 字节)", maxJSONReadBytes)
+	}
+	return New(string(data))
 }
 
-// makeObject 根据原始对象数据构造对象 Item
-func makeObject(rawData map[string]json.RawMessage) (*Item, error) {
-	item := NewEmptyObj()
-	if len(rawData) == 0 {
-		return item, nil
-	}
-
-	// map 转切片后分块处理
-	keys := maps.Keys(rawData)
-	ranges := parallels.SliceChunk(len(keys))
-
-	// 并行构造子项
-	type result struct {
-		key  string
-		item *Item
-		err  error
-	}
-	results := make(chan result, runtime.NumCPU()*2)
-	wg := sync.WaitGroup{}
-
-	for _, r := range ranges {
-		wg.Add(1)
-		go func(r parallels.Range) {
-			defer wg.Done()
-			for i := range r.End - r.Start {
-				key := keys[i+r.Start]
-				subI, err := New(string(rawData[key]))
-				results <- result{key: key, item: subI, err: err}
-			}
-		}(r)
-	}
-
-	// 异步关闭结果收集通道
-	go func() {
-		wg.Wait()
-		close(results)
-	}()
-
-	// 收集结果
-	for r := range results {
-		if r.err != nil {
-			return nil, r.err
+func itemFromDecoded(val any) *Item {
+	switch v := val.(type) {
+	case nil:
+		return &Item{jType: JsonTypeVal}
+	case map[string]any:
+		obj := make(map[string]*Item, len(v))
+		for k, child := range v {
+			obj[k] = itemFromDecoded(child)
 		}
-		item.Put(r.key, r.item)
-	}
-	return item, nil
-}
-
-// makeArray 根据原始数组数据构造数组 Item
-func makeArray(rawData []json.RawMessage) (*Item, error) {
-	item := NewEmptyArr()
-	if len(rawData) == 0 {
-		return item, nil
-	}
-
-	// 分块处理
-	ranges := parallels.SliceChunk(len(rawData))
-
-	// 并行构造子项
-	type result struct {
-		idx  int
-		item *Item
-		err  error
-	}
-	results := make(chan result, runtime.NumCPU()*2)
-	wg := sync.WaitGroup{}
-
-	for _, r := range ranges {
-		wg.Add(1)
-		go func(r parallels.Range) {
-			defer wg.Done()
-			for i := range r.End - r.Start {
-				subI, err := New(string(rawData[i+r.Start]))
-				results <- result{idx: i + r.Start, item: subI, err: err}
-			}
-		}(r)
-	}
-
-	// 异步关闭结果收集通道
-	go func() {
-		wg.Wait()
-		close(results)
-	}()
-
-	// 收集结果
-	for r := range results {
-		if r.err != nil {
-			return nil, r.err
+		return &Item{obj: obj, jType: JsonTypeObj}
+	case []any:
+		arr := make([]*Item, len(v))
+		for idx, child := range v {
+			arr[idx] = itemFromDecoded(child)
 		}
-		item.PutIdx(r.idx, r.item)
+		return &Item{arr: arr, jType: JsonTypeArr}
+	default:
+		return &Item{val: v, jType: JsonTypeVal}
 	}
-	return item, nil
 }

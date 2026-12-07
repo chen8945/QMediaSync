@@ -168,3 +168,34 @@ func BenchmarkExclusionMatching(b *testing.B) {
 		})
 	}
 }
+
+func TestExcludeNameRegexCacheReuseAndBound(t *testing.T) {
+	excludeRegexCache.mu.Lock()
+	clear(excludeRegexCache.patterns)
+	excludeRegexCache.mu.Unlock()
+
+	cfgA := SyncStrmConfig{ExcludeNameRegexes: []string{`^sample$`}}
+	cfgB := SyncStrmConfig{ExcludeNameRegexes: []string{`^sample$`}}
+	if err := cfgA.compileExcludeNameRegexes(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfgB.compileExcludeNameRegexes(); err != nil {
+		t.Fatal(err)
+	}
+	if cfgA.excludeNameRegexes[0] != cfgB.excludeNameRegexes[0] {
+		t.Fatal("相同正则模式未复用已编译 *regexp.Regexp")
+	}
+
+	for i := 0; i < maxExcludeRegexCacheSize+20; i++ {
+		cfg := SyncStrmConfig{ExcludeNameRegexes: []string{fmt.Sprintf(`^pattern-%d$`, i)}}
+		if err := cfg.compileExcludeNameRegexes(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	excludeRegexCache.mu.RLock()
+	cacheLen := len(excludeRegexCache.patterns)
+	excludeRegexCache.mu.RUnlock()
+	if cacheLen > maxExcludeRegexCacheSize {
+		t.Fatalf("正则缓存超过上限 %d：got=%d", maxExcludeRegexCacheSize, cacheLen)
+	}
+}

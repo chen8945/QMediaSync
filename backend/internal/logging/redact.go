@@ -17,12 +17,16 @@ const (
 )
 
 var (
-	sensitiveLogQuotedRegexp           = regexp.MustCompile(`(?i)(["']?(?:api_key|apikey|x-emby-token|authorization|x-emby-authorization|x-api-key|password|token|access_token|refresh_token|accesskeysecret|accesskeysecrett|securitytoken|cookie|set-cookie)["']?\s*:\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`)
+	sensitiveLogQuotedRegexp           = regexp.MustCompile(`(?i)(["']?(?:api_key|apikey|x-emby-token|authorization|x-emby-authorization|x-api-key|password|token|access_token|refresh_token|auth_token|csrf_token|x-csrf-token|accesskeysecret|accesskeysecrett|securitytoken|cookie|set-cookie)["']?\s*:\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`)
 	sensitiveLogMediaBrowserAuthRegexp = regexp.MustCompile(`(?i)(\b(?:authorization|x-emby-authorization)\b\s*[:=]\s*MediaBrowser\s+Token=")([^"]*)(")`)
 	sensitiveLogAuthRegexp             = regexp.MustCompile(`(?i)(\b(?:authorization|x-emby-authorization)\b\s*[:=]\s*)((?:Bearer|Basic|Token)\s+)?(\[[^\]]*\]|"[^"]*"|'[^']*'|[^\s&,;\]\}]+)`)
-	sensitiveLogCookieRegexp           = regexp.MustCompile(`(?i)(\b(?:cookie|set-cookie)\b\s*[:=]\s*)(\[[^\]]*\]|"[^"]*"|'[^']*'|[^,;\]\}\n]+)`)
+	sensitiveLogCookieHeaderRegexp     = regexp.MustCompile(`(?i)(\b(?:cookie|set-cookie)\b\s*:\s*)(\[[^\]]*\]|"[^"]*"|'[^']*'|[^\]\}\r\n]+)`)
+	sensitiveLogCookieRegexp           = regexp.MustCompile(`(?i)(\b(?:cookie|set-cookie)\b\s*=\s*)(\[[^\]]*\]|"[^"]*"|'[^']*'|[^,;\]\}\r\n]+)`)
 	sensitiveLogSpaceKeyValueRegexp    = regexp.MustCompile(`(?i)(^|[\s,])(\b(?:password)\b\s*[:=]\s*)(\[[^\]]*\]|"[^"]*"|'[^']*'|[^\s,\]\}]+)`)
-	sensitiveLogKeyValueRegexp         = regexp.MustCompile(`(?i)(\b(?:api_key|apikey|x-emby-token|x-api-key|password|token|access_token|refresh_token|accesskeysecret|accesskeysecrett|securitytoken)\b\s*[:=]\s*)(\[[^\]]*\]|"[^"]*"|'[^']*'|[^&\s,\]\}]+)`)
+	sensitiveLogKeyValueRegexp         = regexp.MustCompile(`(?i)(\b(?:api_key|apikey|x-emby-token|x-api-key|password|token|access_token|refresh_token|auth_token|csrf_token|x-csrf-token|accesskeysecret|accesskeysecrett|securitytoken)\b\s*[:=]\s*)(\[[^\]]*\]|"[^"]*"|'[^']*'|[^&\s,;\]\}]+)`)
+	sensitiveLogPercentAuthRegexp      = regexp.MustCompile(`(?i)((?:^|[^a-z0-9_]|%[0-9a-f]{2})(?:authorization|x-emby-authorization)\b(?:%20|\s)*(?:%3d|%3a)(?:%20|\s)*)((?:Bearer|Basic|Token)(?:%20|\s)+)?("[^"]*"|'[^']*'|[^\s&;"'%]+(?:%(?:0[^ad\s&;"'%]|2[^06\s&;"'%]|3[^b\s&;"'%]|[^023\s&;"'%])[^\s&;"'%]*)*|(?:%(?:0[^ad\s&;"'%]|2[^06\s&;"'%]|3[^b\s&;"'%]|[^023\s&;"'%])[^\s&;"'%]*)+)`)
+	sensitiveLogPercentKeyValueRegexp  = regexp.MustCompile(`(?i)((?:^|[^a-z0-9_]|%[0-9a-f]{2})(?:api_key|apikey|x-emby-token|x-api-key|password|token|access_token|refresh_token|auth_token|csrf_token|x-csrf-token|accesskeysecret|accesskeysecrett|securitytoken|cookie|set-cookie)\b(?:%20|\s)*(?:%3d|%3a)(?:%20|\s)*)("[^"]*"|'[^']*'|[^\s&;"'%]+(?:%(?:0[^ad\s&;"'%]|2[^06\s&;"'%]|3[^b\s&;"'%]|[^023\s&;"'%])[^\s&;"'%]*)*|(?:%(?:0[^ad\s&;"'%]|2[^06\s&;"'%]|3[^b\s&;"'%]|[^023\s&;"'%])[^\s&;"'%]*)+)`)
+	sensitiveLogTelegramBotRegexp      = regexp.MustCompile(`(?i)(/|\b)(bot\d+:[A-Za-z0-9_-]{20,})`)
 	logURLPattern                      = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
 	sensitiveLogURLUserinfoRegexp      = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"'<>@]*@`)
 	logJSONKeyRegexp                   = regexp.MustCompile(`(?:^|[{,])\s*"(?:\\.|[^"\\])*"\s*:`)
@@ -58,16 +62,20 @@ func RedactSensitiveLog(input string, secrets ...string) string {
 	output := redactLogValue(sensitiveLogQuotedRegexp, input, 2)
 	output = redactLogValue(sensitiveLogMediaBrowserAuthRegexp, output, 2)
 	output = redactLogValue(sensitiveLogAuthRegexp, output, 3)
+	output = redactLogValue(sensitiveLogCookieHeaderRegexp, output, 2)
 	output = redactLogValue(sensitiveLogCookieRegexp, output, 2)
 	output = redactLogValue(sensitiveLogSpaceKeyValueRegexp, output, 3)
 	output = redactLogValue(sensitiveLogKeyValueRegexp, output, 2)
+	output = redactLogValue(sensitiveLogPercentAuthRegexp, output, 3)
+	output = redactLogValue(sensitiveLogPercentKeyValueRegexp, output, 2)
+	output = redactLogValue(sensitiveLogTelegramBotRegexp, output, 2)
 	return output
 }
 
 func hasSensitiveLogField(input string) bool {
 	lower := strings.ToLower(input)
 	// ſ 也能被正则 (?i) 匹配为 s，不能因预筛漏掉现有脱敏。
-	for _, keyword := range [...]string{"api_key", "apikey", "api-key", "authorization", "password", "token", "accesskeysecret", "cookie", "ſ"} {
+	for _, keyword := range [...]string{"api_key", "apikey", "api-key", "authorization", "password", "token", "accesskeysecret", "cookie", "ſ", "bot"} {
 		if strings.Contains(lower, keyword) {
 			return true
 		}

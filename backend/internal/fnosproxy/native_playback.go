@@ -203,9 +203,8 @@ func (inst *instance) nativePlaybackURL(r *http.Request, resolved sourceRecord) 
 	if target.IsAbs() || target.Host != "" || target.Path != "/proxy-115" || target.RawPath != "" {
 		return "", false, false
 	}
-	query, err := url.ParseQuery(target.RawQuery)
-	proxyRequest := requests.Proxy115Request{URL: query.Get("url"), BaiduPan: query.Get("baidupan")}
-	return location, false, err == nil && len(query["url"]) == 1 && len(query["baidupan"]) <= 1 && proxyRequest.Validate() == nil
+	_, err = requests.ParseProxy115Query(target.RawQuery)
+	return location, false, err == nil
 }
 
 type redirectCapture struct {

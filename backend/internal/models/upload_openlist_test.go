@@ -60,7 +60,12 @@ func TestUploadQueueOpenListConcurrency(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var remotePath string
 				switch r.URL.Path {
-				case "/api/fs/form":
+				case "/api/fs/put":
+					if r.Method != http.MethodPut {
+						t.Errorf("上传方法 = %s，期望 PUT", r.Method)
+						w.WriteHeader(http.StatusMethodNotAllowed)
+						return
+					}
 					decodedPath, err := url.PathUnescape(r.Header.Get("File-Path"))
 					if err != nil {
 						t.Error(err)
@@ -99,15 +104,7 @@ func TestUploadQueueOpenListConcurrency(t *testing.T) {
 					writeOpenListResponse(w, fmt.Sprintf(`{"code":200,"data":{"id":%q,"modified":"2026-09-01T12:00:00Z"}}`, "object-"+task.FileName))
 					return
 				}
-				file, _, err := r.FormFile("file")
-				if err != nil {
-					t.Error(err)
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				defer file.Close()
-				defer r.MultipartForm.RemoveAll()
-				body, err := io.ReadAll(file)
+				body, err := io.ReadAll(r.Body)
 				if err != nil || string(body) != task.FileName {
 					t.Errorf("路径 %s 的上传内容 = %q，错误 = %v", remotePath, body, err)
 					w.WriteHeader(http.StatusBadRequest)
@@ -252,7 +249,12 @@ func TestUploadQueueOpenListShutdownWaitsForJoinedAuthRefresh(t *testing.T) {
 					close(loginStarted)
 					<-loginGate
 					writeOpenListResponse(w, `{"code":200,"data":{"token":"refreshed-token"}}`)
-				case "/api/fs/form":
+				case "/api/fs/put":
+					if r.Method != http.MethodPut {
+						t.Errorf("上传方法 = %s，期望 PUT", r.Method)
+						w.WriteHeader(http.StatusMethodNotAllowed)
+						return
+					}
 					_, _ = io.Copy(io.Discard, r.Body)
 					if phase == "upload" {
 						writeOpenListResponse(w, `{"code":401,"message":"expired"}`)

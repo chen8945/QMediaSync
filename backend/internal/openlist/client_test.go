@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"qmediasync/internal/cloudkit"
 	"qmediasync/internal/helpers"
 )
 
@@ -28,17 +30,20 @@ func setupConcurrentClientTest(t *testing.T) {
 	oldAppLog, oldOpenListLog := helpers.AppLogger, helpers.OpenListLog
 	logger := &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	helpers.AppLogger, helpers.OpenListLog = logger, logger
-	cachedClientsMutex.Lock()
 	oldClients := cachedClients
-	cachedClients = make(map[string]*Client)
-	cachedClientsMutex.Unlock()
+	cachedClients = cloudkit.NewAccountCache[*Client]()
+	defaultConfigMu.RLock()
+	oldProxy, oldQPS, oldRetries, oldDelay := defaultProxyURL, defaultQPS, defaultMaxRetries, defaultRetryDelay
+	defaultConfigMu.RUnlock()
+	SetRateLimitConfig(0, DEFAULT_MAX_RETRIES, DEFAULT_RETRY_DELAY)
 	t.Cleanup(func() {
-		cachedClientsMutex.Lock()
-		for _, client := range cachedClients {
-			_ = client.client.Close()
-		}
+		cachedClients.ForEach(func(_ uint, client *Client) {
+			_ = client.Close()
+		})
 		cachedClients = oldClients
-		cachedClientsMutex.Unlock()
+		defaultConfigMu.Lock()
+		defaultProxyURL, defaultQPS, defaultMaxRetries, defaultRetryDelay = oldProxy, oldQPS, oldRetries, oldDelay
+		defaultConfigMu.Unlock()
 		helpers.AppLogger, helpers.OpenListLog = oldAppLog, oldOpenListLog
 	})
 }
@@ -123,7 +128,7 @@ func TestClientConcurrentConfigurationRequests(t *testing.T) {
 				if i%2 == 0 {
 					_, err = client.GetUserInfo("")
 				} else {
-					_, err = client.UploadUseHttp(file, "/upload.txt")
+					_, err = client.UploadContext(t.Context(), file, "/upload.txt")
 				}
 				if err != nil {
 					t.Errorf("并发配置更新时请求失败：%v", err)
@@ -324,7 +329,8 @@ func TestClientAuthenticationRetryBudget(t *testing.T) {
 	}{
 		{name: "网络错误耗尽普通预算", maxRetries: 2, codes: []int{0, 0, 0, 200}, wantRequests: 3, wantErr: networkErr},
 		{name: "超时耗尽普通预算", maxRetries: 1, codes: []int{0, 0, 200}, transportErr: context.DeadlineExceeded, wantRequests: 2, wantErr: context.DeadlineExceeded},
-		{name: "其他业务错误沿用普通预算", maxRetries: 1, codes: []int{400, 200}, wantRequests: 2},
+		{name: "服务端 500 业务错误沿用普通预算", maxRetries: 1, codes: []int{500, 200}, wantRequests: 2},
+		{name: "400 明确业务错误短路不重试", maxRetries: 2, codes: []int{400, 200}, wantRequests: 1, wantErr: errors.New("request failed")},
 		{name: "认证前网络错误占用普通预算", maxRetries: 1, codes: []int{0, 401, 200}, wantRequests: 3, wantLogins: 1},
 		{name: "认证后网络错误仍可普通重试", maxRetries: 1, codes: []int{401, 0, 200}, wantRequests: 3, wantLogins: 1},
 		{name: "认证前后共用普通预算", maxRetries: 1, codes: []int{0, 401, 0, 200}, wantRequests: 3, wantLogins: 1, wantErr: networkErr},
@@ -334,7 +340,7 @@ func TestClientAuthenticationRetryBudget(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests, logins int
 			client := NewClient(1, "http://openlist.invalid", "user", "password", "old-token")
-			client.client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				if r.URL.Path == "/api/me" {
 					requests++
 					if requests > len(tc.codes) {
@@ -363,10 +369,14 @@ func TestClientAuthenticationRetryBudget(t *testing.T) {
 				}).RoundTrip(r)
 			}))
 			var result RespWrapper
-			req := client.client.R().SetMethod(http.MethodGet).SetResult(&result)
+			req := &openlistRequest{method: http.MethodGet, result: &result}
 			_, err := client.doRequest("/api/me", req, &RequestConfig{MaxRetries: tc.maxRetries, Timeout: time.Second})
-			if !errors.Is(err, tc.wantErr) {
-				t.Errorf("请求错误 = %v，期望 %v", err, tc.wantErr)
+			if tc.wantErr != nil {
+				if err == nil || (!errors.Is(err, tc.wantErr) && err.Error() != tc.wantErr.Error()) {
+					t.Errorf("请求错误 = %v，期望 %v", err, tc.wantErr)
+				}
+			} else if err != nil {
+				t.Errorf("请求错误 = %v，期望 nil", err)
 			}
 			if requests != tc.wantRequests || logins != tc.wantLogins {
 				t.Errorf("用户信息请求 %d 次，登录 %d 次，期望 %d、%d", requests, logins, tc.wantRequests, tc.wantLogins)
@@ -406,7 +416,7 @@ func TestClientConcurrentTokenRefreshDeduplicatesLogins(t *testing.T) {
 			}
 		})
 		client := NewClient(1, "http://openlist.invalid", "user", "user", "expired-token")
-		client.client.SetTransport(transport)
+		client.SetTransport(transport)
 		var wg sync.WaitGroup
 		for range workerCount {
 			wg.Go(func() {
@@ -443,7 +453,7 @@ func TestClientCancellationDuringSharedRefresh(t *testing.T) {
 		}()
 		var logins atomic.Int64
 		client := NewClient(1, "http://openlist.invalid", "user", "user", "expired-token")
-		client.client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+		client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			if r.URL.Path == "/api/auth/login" {
 				logins.Add(1)
@@ -486,7 +496,7 @@ func TestClientCancellationDuringRetryDelay(t *testing.T) {
 		setupConcurrentClientTest(t)
 		var calls atomic.Int64
 		client := NewClient(1, "http://openlist.invalid", "", "", "fixture-token")
-		client.client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+		client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"code":500,"message":"unavailable"}`)
@@ -505,4 +515,333 @@ func TestClientCancellationDuringRetryDelay(t *testing.T) {
 			t.Fatalf("取消后不应重试，请求次数=%d", calls.Load())
 		}
 	})
+}
+
+func TestGetCachedClientDoesNotOverwriteCredentials(t *testing.T) {
+	setupConcurrentClientTest(t)
+
+	first := GetCachedClient(42, "http://openlist.example/v1", "admin", "secret-1", "token-1")
+	first.SetAuthToken("refreshed-token")
+
+	// 缓存命中时使用旧快照调用 GetCachedClient 不能覆盖已更新的凭据或地址。
+	reused := GetCachedClient(42, "http://stale.example/v0", "stale-user", "stale-pass", "stale-token")
+	if reused != first {
+		t.Fatal("GetCachedClient 命中缓存时未返回原实例")
+	}
+	snap := reused.snapshot()
+	if snap.baseURL != "http://openlist.example/v1" || snap.username != "admin" || snap.password != "secret-1" || snap.accessToken != "refreshed-token" {
+		t.Fatalf("GetCachedClient 意外覆盖了缓存凭据：%+v", snap)
+	}
+
+	// NewClient 仍保持显式更新语义，供账号更新配置使用。
+	updated := NewClient(42, "http://openlist.example/v2", "admin2", "secret-2", "token-2")
+	if updated != first {
+		t.Fatal("NewClient 命中缓存时未复用实例")
+	}
+	snap = updated.snapshot()
+	if snap.baseURL != "http://openlist.example/v2" || snap.username != "admin2" || snap.password != "secret-2" || snap.accessToken != "token-2" {
+		t.Fatalf("NewClient 未更新缓存凭据：%+v", snap)
+	}
+}
+
+func TestRateLimit429RetryAfterBackoffAndCancel(t *testing.T) {
+	t.Run("http_429_respects_retry_after", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			setupConcurrentClientTest(t)
+			var calls atomic.Int32
+			client := NewClient(1, "http://openlist.invalid", "", "", "token")
+			client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if calls.Add(1) == 1 {
+					return &http.Response{
+						StatusCode: http.StatusTooManyRequests,
+						Header:     http.Header{"Retry-After": {"2"}, "Content-Type": {"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"code":429,"message":"rate limited"}`)),
+						Request:    r,
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"code":200,"data":[]}`)),
+					Request:    r,
+				}, nil
+			}))
+
+			start := time.Now()
+			if _, err := client.DirList(t.Context(), "/", false); err != nil {
+				t.Fatalf("429 退避重试后应成功：%v", err)
+			}
+			elapsed := time.Since(start)
+			if calls.Load() != 2 {
+				t.Fatalf("请求次数 = %d，期望 2", calls.Load())
+			}
+			if elapsed < 2*time.Second {
+				t.Fatalf("未等待 Retry-After=2s：elapsed=%v", elapsed)
+			}
+		})
+	})
+
+	t.Run("http_429_cancel_during_retry_after", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			setupConcurrentClientTest(t)
+			client := NewClient(1, "http://openlist.invalid", "", "", "token")
+			client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     http.Header{"Retry-After": {"60"}},
+					Body:       io.NopCloser(strings.NewReader(`{}`)),
+					Request:    r,
+				}, nil
+			}))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			errCh := make(chan error, 1)
+			go func() {
+				_, err := client.DirList(ctx, "/", false)
+				errCh <- err
+			}()
+			synctest.Wait()
+			cancel()
+			synctest.Wait()
+			if err := <-errCh; !errors.Is(err, context.Canceled) {
+				t.Fatalf("429 退避等待取消应返回 context.Canceled，实际：%v", err)
+			}
+		})
+	})
+
+	t.Run("http_429_caps_retry_after_at_60s", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			setupConcurrentClientTest(t)
+			var calls atomic.Int32
+			client := NewClient(1, "http://openlist.invalid", "", "", "token")
+			client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if calls.Add(1) == 1 {
+					return &http.Response{
+						StatusCode: http.StatusTooManyRequests,
+						Header:     http.Header{"Retry-After": {"86400"}, "Content-Type": {"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"code":429,"message":"rate limited"}`)),
+						Request:    r,
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"code":200,"data":[]}`)),
+					Request:    r,
+				}, nil
+			}))
+
+			start := time.Now()
+			if _, err := client.DirList(t.Context(), "/", false); err != nil {
+				t.Fatalf("429 退避重试后应成功：%v", err)
+			}
+			elapsed := time.Since(start)
+			if calls.Load() != 2 {
+				t.Fatalf("请求次数 = %d，期望 2", calls.Load())
+			}
+			if elapsed != 60*time.Second {
+				t.Fatalf("Retry-After 等待 = %v，期望封顶 60s", elapsed)
+			}
+		})
+	})
+}
+
+func TestBusinessErrorShortCircuitNoRetry(t *testing.T) {
+	setupConcurrentClientTest(t)
+	for _, tc := range []struct {
+		name       string
+		httpStatus int
+		body       string
+	}{
+		{name: "JSON 400 业务错误", httpStatus: http.StatusOK, body: `{"code":400,"message":"bad request"}`},
+		{name: "JSON 403 权限拒绝", httpStatus: http.StatusOK, body: `{"code":403,"message":"forbidden"}`},
+		{name: "JSON 404 对象不存在", httpStatus: http.StatusOK, body: `{"code":404,"message":"object not found"}`},
+		{name: "HTTP 400", httpStatus: http.StatusBadRequest, body: `{"code":400,"message":"bad request"}`},
+		{name: "HTTP 403", httpStatus: http.StatusForbidden, body: `{"code":403,"message":"forbidden"}`},
+		{name: "HTTP 404", httpStatus: http.StatusNotFound, body: `{"code":404,"message":"not found"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			client := NewTemporaryClient("http://openlist.invalid", "", "", "token")
+			defer client.Close()
+			client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				return &http.Response{
+					StatusCode: tc.httpStatus,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(tc.body)),
+					Request:    r,
+				}, nil
+			}))
+			if _, err := client.DirList(t.Context(), "/", false); err == nil {
+				t.Fatal("明确业务/客户端错误应返回错误")
+			}
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("明确业务错误不应重试，实际请求 %d 次", got)
+			}
+		})
+	}
+}
+
+func TestOpenListQPSRateLimitingAndHotUpdate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		setupConcurrentClientTest(t)
+		client := NewClient(1, "http://openlist.invalid", "", "", "token")
+		client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"code":200,"data":[]}`)
+		}))
+
+		// 热更新全局配置，验证已缓存客户端收到 QPS=2（burst=2）限流。
+		SetRateLimitConfig(2, 1, 30)
+
+		start := time.Now()
+		for range 4 {
+			if _, err := client.DirList(t.Context(), "/", false); err != nil {
+				t.Fatalf("限流下请求失败：%v", err)
+			}
+		}
+		// 前 2 次消耗突发令牌，后 2 次以 2 QPS 间隔 500ms -> 至少耗时 1s。
+		if elapsed := time.Since(start); elapsed < 900*time.Millisecond {
+			t.Fatalf("openlist_qps 未生效：4 次请求仅耗时 %v", elapsed)
+		}
+
+		// 验证限流等待响应 context 取消。
+		SetRateLimitConfig(1, 1, 30)
+		if _, err := client.DirList(t.Context(), "/", false); err != nil {
+			t.Fatalf("首次请求失败：%v", err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := client.DirList(ctx, "/", false)
+			errCh <- err
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		if err := <-errCh; !errors.Is(err, context.Canceled) {
+			t.Fatalf("QPS 限流等待取消应返回 context.Canceled，实际：%v", err)
+		}
+	})
+}
+
+func TestSetHTTPProxyValidation(t *testing.T) {
+	setupConcurrentClientTest(t)
+	client := NewTemporaryClient("http://openlist.invalid", "", "", "token")
+	defer client.Close()
+
+	if err := client.SetHTTPProxy("ftp://invalid-proxy:21"); err == nil {
+		t.Fatal("无效代理协议应返回错误且不得回退直连")
+	}
+	if err := client.SetHTTPProxy("http://127.0.0.1:8080"); err != nil {
+		t.Fatalf("有效代理不应报错：%v", err)
+	}
+	if err := client.SetHTTPProxy(""); err != nil {
+		t.Fatalf("清空代理恢复直连不应报错：%v", err)
+	}
+}
+
+func TestSetHTTPProxyClosesIdleConnectionsOnOldTransport(t *testing.T) {
+	setupConcurrentClientTest(t)
+
+	directIdle := make(chan struct{}, 4)
+	directClosed := make(chan struct{}, 4)
+	directServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"code":200,"data":[]}`)
+	}))
+	directServer.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateIdle:
+			select {
+			case directIdle <- struct{}{}:
+			default:
+			}
+		case http.StateClosed:
+			select {
+			case directClosed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	directServer.Start()
+	defer directServer.Close()
+
+	proxyIdle := make(chan struct{}, 4)
+	proxyClosed := make(chan struct{}, 4)
+	proxyServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"code":200,"data":[]}`)
+	}))
+	proxyServer.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateIdle:
+			select {
+			case proxyIdle <- struct{}{}:
+			default:
+			}
+		case http.StateClosed:
+			select {
+			case proxyClosed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	proxyServer.Start()
+	defer proxyServer.Close()
+
+	client := NewTemporaryClient(directServer.URL, "", "", "token")
+	defer client.Close()
+
+	if _, err := client.DirList(t.Context(), "/", false); err != nil {
+		t.Fatalf("直连请求失败：%v", err)
+	}
+	select {
+	case <-directIdle:
+	case <-time.After(time.Second):
+		t.Fatal("直连连接未进入空闲池")
+	}
+
+	// 无效代理不得关闭或替换原有空闲连接。
+	if err := client.SetHTTPProxy("://invalid-proxy"); err == nil {
+		t.Fatal("无效代理应返回错误")
+	}
+	select {
+	case <-directClosed:
+		t.Fatal("无效代理错误不应关闭原空闲连接")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	// 切换至代理后，原直连空闲连接应立即关闭。
+	if err := client.SetHTTPProxy(proxyServer.URL); err != nil {
+		t.Fatalf("切换至有效代理失败：%v", err)
+	}
+	select {
+	case <-directClosed:
+	case <-time.After(time.Second):
+		t.Fatal("SetHTTPProxy 切换代理后未关闭旧直连空闲连接")
+	}
+
+	client.stateMu.Lock()
+	client.BaseUrl = "http://openlist.invalid"
+	client.stateMu.Unlock()
+	if _, err := client.DirList(t.Context(), "/", false); err != nil {
+		t.Fatalf("经代理请求失败：%v", err)
+	}
+	select {
+	case <-proxyIdle:
+	case <-time.After(time.Second):
+		t.Fatal("代理连接未进入空闲池")
+	}
+
+	// 清空代理恢复直连后，旧代理空闲连接应立即关闭。
+	if err := client.SetHTTPProxy(""); err != nil {
+		t.Fatalf("清空代理失败：%v", err)
+	}
+	select {
+	case <-proxyClosed:
+	case <-time.After(time.Second):
+		t.Fatal("SetHTTPProxy 清空代理后未关闭旧代理空闲连接")
+	}
 }

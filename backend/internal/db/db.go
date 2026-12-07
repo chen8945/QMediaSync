@@ -1,11 +1,14 @@
 package db
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"qmediasync/internal/db/database"
@@ -19,6 +22,21 @@ import (
 )
 
 var Db *gorm.DB
+
+const (
+	keepAliveInterval    = 30 * time.Second
+	keepAlivePingTimeout = 5 * time.Second
+)
+
+type keepAliveHandle struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+var (
+	keepAliveMu     sync.Mutex
+	activeKeepAlive *keepAliveHandle
+)
 
 // newDatabaseLogger 统一数据库日志，忽略正常缺失并保留慢查询和真实错误。
 func newDatabaseLogger() logger.Interface {
@@ -91,39 +109,51 @@ func InitSqlite3(dbFile string) *gorm.DB {
 
 // 连接 PostgreSQL 数据库
 func ConnectPostgres(dbConfig *database.Config) error {
-	var connStr string = ""
+	if dbConfig == nil {
+		return errors.New("PostgreSQL 配置为空")
+	}
+	StopKeepAlive()
+	connStr := BuildPostgresDSN(*dbConfig)
+	summary := SafePostgresSummary(*dbConfig)
 	var sqlDB *sql.DB
+	var openedDB *gorm.DB
 	var err error
 	maxRetries := 3
 	for i := range maxRetries {
-		connStr = fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-			dbConfig.Host, dbConfig.Port, dbConfig.User, dbConfig.Password, dbConfig.DBName, dbConfig.SSLMode)
-		helpers.AppLogger.Infof("连接数据库：%s", connStr)
+		helpers.AppLogger.Infof("连接数据库：%s", summary)
 		sqlDB, err = OpenMaintenanceSQL("pgx", connStr)
 		if err != nil {
 			return fmt.Errorf("创建 PostgreSQL 连接失败：%w", err)
 		}
 		pg := postgres.New(postgres.Config{DriverName: "pgx", Conn: sqlDB})
-		Db, err = gorm.Open(pg, &gorm.Config{Logger: newDatabaseLogger()})
+		openedDB, err = gorm.Open(pg, &gorm.Config{
+			SkipDefaultTransaction: true,
+			Logger:                 newDatabaseLogger(),
+		})
 		if err != nil {
-			helpers.AppLogger.Errorf("连接数据库失败：%v", err)
+			maintenancePools.Delete(sqlDB)
+			if closeErr := sqlDB.Close(); closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
+			sqlDB = nil
+			openedDB = nil
+			helpers.AppLogger.Errorf("连接数据库失败 (%s)：%s", summary, helpers.SafeLogError(err, dbConfig.Password))
 			if strings.Contains(err.Error(), "does not exist") {
-				err := CreatePostgresDatabase(dbConfig)
-				if err != nil {
-					helpers.AppLogger.Errorf("创建数据库失败：%v", err)
-					return err
-				}
-				continue
-			} else {
-				helpers.AppLogger.Errorf("连接数据库失败：%v", err)
-				if i == maxRetries-1 {
-					return err
+				if createErr := CreatePostgresDatabase(dbConfig); createErr != nil {
+					helpers.AppLogger.Errorf("创建数据库失败：%s", helpers.SafeLogError(createErr, dbConfig.Password))
+					return createErr
 				}
 				continue
 			}
-		} else {
-			break
+			if i == maxRetries-1 {
+				return err
+			}
+			continue
 		}
+		break
+	}
+	if sqlDB == nil || openedDB == nil {
+		return errors.New("连接 PostgreSQL 失败")
 	}
 	// 配置连接池
 	sqlDB.SetMaxOpenConns(dbConfig.MaxOpenConns) // 最多打开 25 个连接
@@ -131,68 +161,131 @@ func ConnectPostgres(dbConfig *database.Config) error {
 	sqlDB.SetConnMaxLifetime(60 * time.Minute)   // 连接最多使用 60 分钟
 	sqlDB.SetConnMaxIdleTime(1 * time.Minute)    // 空闲超过 1 分钟则关闭
 
-	go keepGormAlive()
+	Db = openedDB
+	startKeepAlive(Db, keepAliveInterval)
 	helpers.AppLogger.Info("成功初始化数据库组件")
 
 	return nil
 }
 
 func CreatePostgresDatabase(dbConfig *database.Config) error {
+	if dbConfig == nil {
+		return errors.New("PostgreSQL 配置为空")
+	}
 	quotedDBName, err := database.QuotePostgresIdentifier(dbConfig.DBName)
 	if err != nil {
 		return err
 	}
-	var connStr string = ""
-	var sqlDB *sql.DB
-	var cerr error
-	connStr = fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=postgres sslmode=%s",
-		dbConfig.Host, dbConfig.Port, dbConfig.User, dbConfig.Password, dbConfig.SSLMode)
-	helpers.AppLogger.Infof("连接数据库：%s", connStr)
-	sqlDB, cerr = sql.Open("pgx", connStr)
+	adminCfg := *dbConfig
+	adminCfg.DBName = "postgres"
+	connStr := BuildPostgresDSN(adminCfg)
+	summary := SafePostgresSummary(adminCfg)
+	helpers.AppLogger.Infof("连接数据库：%s", summary)
+	sqlDB, cerr := sql.Open("pgx", connStr)
 	if cerr != nil {
-		helpers.AppLogger.Errorf("连接数据库失败：%v", cerr)
+		helpers.AppLogger.Errorf("连接数据库失败 (%s)：%s", summary, helpers.SafeLogError(cerr, dbConfig.Password))
 		return cerr
 	}
+	defer sqlDB.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
 	// 检查数据库是否存在，没有则新建
-	// 检查数据库是否已存在
 	var exists bool
 	query := "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)"
-	eerr := sqlDB.QueryRow(query, dbConfig.DBName).Scan(&exists)
-	if eerr != nil {
+	if eerr := sqlDB.QueryRowContext(ctx, query, dbConfig.DBName).Scan(&exists); eerr != nil {
 		return eerr
 	}
 
 	// 如果不存在，则创建
 	if !exists {
-		_, cerr = sqlDB.Exec("CREATE DATABASE " + quotedDBName)
-		if cerr != nil {
-			return fmt.Errorf("创建数据库失败：%v", cerr)
+		if _, cerr = sqlDB.ExecContext(ctx, "CREATE DATABASE "+quotedDBName); cerr != nil {
+			return fmt.Errorf("创建数据库失败：%w", cerr)
 		}
-		log.Printf("数据库 %s 创建成功", dbConfig.DBName)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("数据库 %s 创建成功", dbConfig.DBName)
+		} else {
+			log.Printf("数据库 %s 创建成功", dbConfig.DBName)
+		}
 	} else {
-		log.Printf("数据库 %s 已存在", dbConfig.DBName)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("数据库 %s 已存在", dbConfig.DBName)
+		} else {
+			log.Printf("数据库 %s 已存在", dbConfig.DBName)
+		}
 	}
 	return nil
 }
 
-// keepGormAlive 使用 GORM 的原始数据库连接进行 ping
-func keepGormAlive() {
-	ticker := time.NewTicker(30 * time.Second)
+func startKeepAlive(targetDB *gorm.DB, interval time.Duration) {
+	if interval <= 0 {
+		interval = keepAliveInterval
+	}
+	keepAliveMu.Lock()
+	defer keepAliveMu.Unlock()
+	stopKeepAliveLocked()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	activeKeepAlive = &keepAliveHandle{cancel: cancel, done: done}
+	go keepGormAlive(ctx, targetDB, interval, done)
+}
+
+// StopKeepAlive 停止数据库保活协程并等待其退出；未启动时调用或重复调用均为安全空操作。
+func StopKeepAlive() {
+	keepAliveMu.Lock()
+	defer keepAliveMu.Unlock()
+	stopKeepAliveLocked()
+}
+
+func stopKeepAliveLocked() {
+	if activeKeepAlive == nil {
+		return
+	}
+	activeKeepAlive.cancel()
+	<-activeKeepAlive.done
+	activeKeepAlive = nil
+}
+
+// keepGormAlive 使用 GORM 的原始数据库连接进行周期性保活 ping，直到收到取消信号。
+func keepGormAlive(ctx context.Context, targetDB *gorm.DB, interval time.Duration, done chan struct{}) {
+	defer close(done)
+	if interval <= 0 {
+		interval = keepAliveInterval
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	for range ticker.C {
-		sqlDB, err := Db.DB()
-		if err != nil {
-			helpers.AppLogger.Errorf("获取数据库连接失败：%v", err)
-			continue
-		}
-
-		if err := sqlDB.Ping(); err != nil {
-			helpers.AppLogger.Errorf("数据库 ping 失败：%v", err)
+	for {
+		select {
+		case <-ctx.Done():
 			return
-		} else {
-			// helpers.AppLogger.Debug("数据库 ping 成功")
+		case <-ticker.C:
+			pingDatabase(ctx, targetDB)
 		}
+	}
+}
+
+func pingDatabase(ctx context.Context, targetDB *gorm.DB) {
+	if targetDB == nil || targetDB.Config == nil {
+		return
+	}
+	sqlDB, err := targetDB.DB()
+	if err != nil {
+		helpers.AppLogger.Errorf("获取数据库连接失败：%v", err)
+		return
+	}
+	if sqlDB == nil {
+		return
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, keepAlivePingTimeout)
+	defer cancel()
+	if err := sqlDB.PingContext(pingCtx); err != nil {
+		if ctx.Err() != nil || errors.Is(err, ErrMaintenance) {
+			return
+		}
+		helpers.AppLogger.Errorf("数据库 ping 失败：%v", err)
 	}
 }
 

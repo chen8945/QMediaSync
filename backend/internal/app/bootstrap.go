@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"qmediasync/internal/backup"
+	"qmediasync/internal/baidupan"
 	"qmediasync/internal/controllers"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/database"
@@ -21,6 +22,7 @@ import (
 	"qmediasync/internal/models"
 	"qmediasync/internal/notification"
 	"qmediasync/internal/notificationmanager"
+	"qmediasync/internal/openlist"
 	"qmediasync/internal/realtime"
 	"qmediasync/internal/synccron"
 	"qmediasync/internal/syncstrm"
@@ -103,14 +105,23 @@ func initTimeZone() {
 func initOthers() error {
 	helpers.InitEventBus() // 初始化事件总线
 	models.LoadSettings()  // 从数据库加载设置
-	// 初始化 GitHub 访问管理器
-	github.InitManager(models.GetHTTPProxy())
-	helpers.AppLogger.Infof("已加载配置，准备初始化 115 请求队列，线程数：%d", models.GetThreadSettingsSnapshot().FileDetailThreads)
-	qps := models.GetThreadSettingsSnapshot().FileDetailThreads
+	httpProxy := models.GetHTTPProxy()
+	// 初始化 GitHub 访问管理器与云盘客户端代理
+	github.InitManager(httpProxy)
+	if err := baidupan.SetHTTPProxy(httpProxy); err != nil {
+		helpers.AppLogger.Warnf("初始化百度网盘出站代理失败：%v", err)
+	}
+	if err := openlist.SetHTTPProxy(httpProxy); err != nil {
+		helpers.AppLogger.Warnf("初始化 OpenList 出站代理失败：%v", err)
+	}
+	threadSettings := models.GetThreadSettingsSnapshot()
+	helpers.AppLogger.Infof("已加载配置，准备初始化 115 请求队列，线程数：%d", threadSettings.FileDetailThreads)
+	qps := threadSettings.FileDetailThreads
 	if qps <= 0 {
 		qps = 2
 	}
 	v115open.SetGlobalExecutorConfig(qps, qps*60, qps*3600)
+	openlist.SetRateLimitConfig(threadSettings.OpenlistQPS, threadSettings.OpenlistRetry, threadSettings.OpenlistRetryDelay)
 	models.LoadScrapeSettings()
 	models.InitDQ()
 	models.InitUQ()

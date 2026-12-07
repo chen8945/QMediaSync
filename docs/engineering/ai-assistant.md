@@ -40,7 +40,7 @@ QMediaSync 是媒体同步和刮削系统，用于管理 115 网盘、百度网�
 - 数据库：SQLite 或 PostgreSQL，默认 PostgreSQL；不包含内嵌 PostgreSQL 和旧库自动迁移能力。
 - 前端：Vue 3、Vite、TypeScript，位于 `frontend/`；路由页面在 `src/views/`，复用组件在 `src/components/`，共享类型按领域放在 `src/types/`，归属边界见 [前端开发约定](frontend-development.md#目录与类型归属)。本地生产构建输出 `frontend/dist`，发布流程将其复制为 `backend/web_statics`，运行目录使用 `web_statics`。
 - Telegram 协议、共享接收器和发送归 `backend/internal/telegram/`，HTTP/Telegram 共用任务受理与批次结果归 `internal/taskcontrol/`；app 装配渠道工厂，notificationmanager 保持通用登记与生命周期。
-- 其他目录：`backend/internal/medialibrary/client/` 封装两端共用传输和原生协议，`backend/internal/emby/` 保留共用媒体库业务；`backend/internal/emby302/` 是嵌入的 Emby 302 代理，`backend/internal/baidupan/internal/openxpanapi/` 是自动生成的百度网盘 OpenAPI 客户端，`docker/` 存放容器脚本，`scripts/` 存放安装和发布辅助脚本。
+- 其他目录：`backend/internal/cloudkit/` 封装云盘 SDK 共用的标准库 HTTP 传输与账号客户端缓存，`backend/internal/medialibrary/client/` 封装两端共用传输和原生协议，`backend/internal/emby/` 保留共用媒体库业务；`backend/internal/emby302/` 是嵌入的 Emby 302 代理，`docker/` 存放容器脚本，`scripts/` 存放安装和发布辅助脚本。
 
 完整目录职责见 [仓库结构](repository-structure.md)。
 

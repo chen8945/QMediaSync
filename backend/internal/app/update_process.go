@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"time"
 
-	"qmediasync/internal/controllers"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/updater"
 )
 
 func runUpdateProcess() error {
@@ -26,7 +26,7 @@ func runUpdateProcess() error {
 	}
 
 	appPath := filepath.Join(helpers.RootDir, "QMediaSync.exe")
-	if err := controllers.InstallReleaseFiles(updateDir, helpers.RootDir, "QMediaSync.exe"); err != nil {
+	if err := updater.InstallReleaseFiles(updateDir, helpers.RootDir, "QMediaSync.exe"); err != nil {
 		// 文件替换已回滚，恢复旧版本运行；仍将安装失败返回给更新进程。
 		return errors.Join(err, exec.Command(appPath).Start())
 	}

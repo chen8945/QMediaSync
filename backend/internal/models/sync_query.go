@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 
+	"gorm.io/gorm"
+
 	"qmediasync/internal/db"
 	"qmediasync/internal/realtime"
 )
@@ -16,7 +18,24 @@ type SyncTaskView struct {
 
 type syncViewRow struct {
 	Sync
-	RawScanResult *string `gorm:"column:scan_result"`
+	RawScanResult *string `gorm:"column:raw_scan_result"`
+}
+
+func syncViewSelectColumns(query *gorm.DB) []string {
+	stmt := query.Session(&gorm.Session{})
+	_ = stmt.Statement.Parse(&Sync{})
+	if stmt.Statement.Schema == nil {
+		return []string{"*", "scan_result AS raw_scan_result"}
+	}
+	cols := make([]string, 0, len(stmt.Statement.Schema.DBNames)+1)
+	for _, col := range stmt.Statement.Schema.DBNames {
+		if col == "scan_result" {
+			continue
+		}
+		cols = append(cols, col)
+	}
+	cols = append(cols, "scan_result AS raw_scan_result")
+	return cols
 }
 
 // GetSyncTaskState 不加载结果 JSON，供详情首屏、状态流和降级轮询使用。
@@ -54,7 +73,7 @@ func GetSyncRecordViews(ctx context.Context, page, pageSize int) ([]SyncTaskView
 		return nil, 0, err
 	}
 	var rows []syncViewRow
-	if err := query.Offset((page - 1) * pageSize).Limit(pageSize).Order("id DESC").Find(&rows).Error; err != nil {
+	if err := query.Select(syncViewSelectColumns(query)).Offset((page - 1) * pageSize).Limit(pageSize).Order("id DESC").Find(&rows).Error; err != nil {
 		return nil, 0, err
 	}
 	views := make([]SyncTaskView, 0, len(rows))

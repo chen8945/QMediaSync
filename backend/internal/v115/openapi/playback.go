@@ -11,13 +11,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"qmediasync/internal/cloudkit"
 	"qmediasync/internal/helpers"
-
-	"resty.dev/v3"
 )
 
 var playbackClientOnce sync.Once
-var playbackHTTPClient atomic.Pointer[resty.Client]
+var playbackHTTPClient atomic.Pointer[cloudkit.Client]
 
 type playbackOperationKey struct{}
 type preloadOperationKey struct{}
@@ -55,8 +54,10 @@ func WithPlaybackOperation(ctx context.Context, operationID string) context.Cont
 func NewPlaybackClient(accountID uint, appID, token, refreshToken string) *OpenClient {
 	playbackClientOnce.Do(func() {
 		// Open API 使用请求级 Authorization，共享连接池不能同时共享账号 Cookie。
-		playbackHTTPClient.Store(resty.New().SetCookieJar(nil).SetRetryCount(0).
-			SetRedirectPolicy(resty.RedirectPolicyFunc(playbackRedirect)))
+		playbackHTTPClient.Store(newOpenCloudClient(func(cfg *cloudkit.ClientConfig) {
+			cfg.CheckRedirect = playbackRedirect
+			cfg.Jar = nil
+		}))
 	})
 	client := &OpenClient{AccountId: accountID, client: playbackHTTPClient.Load(), playback: true}
 	client.credentials.Store(&clientCredentials{appID: appID, accessToken: token, refreshToken: refreshToken})
@@ -69,19 +70,28 @@ func ClosePlaybackClient() error {
 	if client == nil {
 		return nil
 	}
-	client.Client().CloseIdleConnections()
+	client.CloseIdleConnections()
 	return client.Close()
 }
 
 func (c *OpenClient) doPlaybackRequest(
 	ctx context.Context,
-	url string,
-	req *resty.Request,
+	rawURL string,
+	req *openAPIRequest,
 	options *RequestConfig,
 	respData any,
-) (*resty.Response, []byte, error) {
+) (*cloudkit.Response, []byte, error) {
+	if options == nil {
+		options = MakeRequestConfig(0, 0, 0)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
+	}
+	if req == nil {
+		req = newOpenAPIRequest(http.MethodGet)
 	}
 	credentials := c.credentialSnapshot()
 	if credentials.accessToken == "" {
@@ -92,18 +102,22 @@ func (c *OpenClient) doPlaybackRequest(
 	// 单次调用时限同时覆盖队列等待和 HTTP 请求，不启动 SDK 内层重试。
 	ctx, cancel := context.WithTimeout(ctx, options.Timeout)
 	defer cancel()
-	req.SetContext(ctx).SetTimeout(options.Timeout).SetRetryCount(0).
-		SetAuthToken(credentials.accessToken).SetResponseDoNotParse(true)
-	if isPreloadOperation(ctx) {
-		req.SetResponseBodyLimit(65536)
+	logSecrets := []string{credentials.accessToken, credentials.refreshToken}
+	req.setContext(ctx).setTimeout(options.Timeout).setAuthToken(credentials.accessToken)
+	if len(req.logSecrets) == 0 {
+		req.logSecrets = logSecrets
 	}
-	if req.Header.Get("User-Agent") == "" {
-		req.SetHeader("User-Agent", DEFAULTUA)
+	if isPreloadOperation(ctx) {
+		req.setMaxResponseBytes(65536)
+	}
+	if req.headerGet("User-Agent") == "" {
+		req.setHeader("User-Agent", DEFAULTUA)
 	}
 	respChan := make(chan *RequestResponse, 1)
-	GetGlobalExecutor().EnqueueRequest(&QueuedRequest{
-		URL:             url,
-		Method:          req.Method,
+	queuedReq := &QueuedRequest{
+		URL:             rawURL,
+		Method:          req.spec.Method,
+		Client:          c.client,
 		Request:         req,
 		BypassRateLimit: options.BypassRateLimit,
 		Playback:        true,
@@ -112,9 +126,12 @@ func (c *OpenClient) doPlaybackRequest(
 		CreatedAt:       time.Now(),
 		Ctx:             ctx,
 		BeforeSend:      options.BeforeSend,
-	})
+		logSecrets:      logSecrets,
+	}
+	GetGlobalExecutor().EnqueueRequest(queuedReq)
 	select {
 	case <-ctx.Done():
+		queuedReq.cancelBeforeDispatch()
 		return nil, nil, ctx.Err()
 	case result := <-respChan:
 		if result == nil {
@@ -135,7 +152,7 @@ func (c *OpenClient) doPlaybackRequest(
 	}
 }
 
-func logPlaybackRequest(req *QueuedRequest, queueWait, httpDuration time.Duration, response *resty.Response, data *RespBaseBool[json.RawMessage], err error) {
+func logPlaybackRequest(req *QueuedRequest, queueWait, httpDuration time.Duration, response *cloudkit.Response, data *RespBaseBool[json.RawMessage], err error) {
 	// 后台持同键锁期间不写日志，由协调器在释放锁后输出脱敏终态。
 	if isPreloadOperation(req.Ctx) {
 		return
@@ -147,7 +164,7 @@ func logPlaybackRequest(req *QueuedRequest, queueWait, httpDuration time.Duratio
 	operation, _ := req.Ctx.Value(playbackOperationKey{}).(string)
 	status, code, errno := 0, 0, 0
 	if response != nil {
-		status = response.StatusCode()
+		status = response.StatusCode
 	}
 	if data != nil {
 		code, errno = data.Code, data.Errno

@@ -36,6 +36,7 @@ type SyncFileCache struct {
 	mapped115       bool
 	trusted115Path  bool
 	excluded115Path bool
+	scanStatus      uint8
 
 	// 115 特有字段
 
@@ -52,6 +53,13 @@ type SyncFileCache struct {
 	Paths          []v115open.FileDetailPath `json:"paths"` // 父目录
 	local115Parent string                    // 已按真实组件转换的本地父路径，在现有目录处理时计算。
 }
+
+const (
+	syncFileScanNone uint8 = iota
+	syncFileScanSucceeded
+	syncFileScanSkipped
+	syncFileScanFailed
+)
 
 func (sfc *SyncFileCache) GetPath() string {
 	switch sfc.SourceType {
@@ -426,6 +434,9 @@ func (c *MemorySyncCache) update115PathByParentID(parentId, newPath, localParent
 				file.local115Parent = localParent
 				file.trusted115Path = true
 				file.excluded115Path = excluded
+				if file.FileType != v115open.TypeDir {
+					file.Paths = nil
+				}
 			}
 			// 更新完整本地路径
 			file.GetLocalFilePath(targetPath, sourcePath)

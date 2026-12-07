@@ -8,141 +8,313 @@ import (
 	"qmediasync/internal/helpers"
 )
 
-// ThrottleManager 全局限流管理器，用于管理 API 访问频率限制
-type ThrottleManager struct {
-	sync.RWMutex
-	// 是否处于限流状态
-	isThrottled bool
-	// 限流开始时间
-	throttleStartTime time.Time
-	// 限流通知通道
-	throttleNotify chan struct{}
-	// 限流暂停时长（硬编码 1 分钟）
-	throttleDuration time.Duration
+const maxThrottleRetryAfter = 10 * time.Minute
+
+// throttleBackoffMultipliers 定义相对基础冷却时长（默认 1m）的指数退避档位：1m -> 2m -> 5m -> 10m。
+var throttleBackoffMultipliers = [...]time.Duration{1, 2, 5, 10}
+
+type accountThrottleState struct {
+	startTime    time.Time
+	duration     time.Duration
+	until        time.Time
+	backoffLevel int
+	active       bool
 }
 
-// NewThrottleManager 创建新的限流管理器
-func NewThrottleManager() *ThrottleManager {
-	return &ThrottleManager{
-		isThrottled:      false,
-		throttleNotify:   make(chan struct{}),
-		throttleDuration: 1 * time.Minute,
+func (s *accountThrottleState) remaining(now time.Time) time.Duration {
+	if s == nil || !s.active || !now.Before(s.until) {
+		return 0
+	}
+	return s.until.Sub(now)
+}
+
+func (s *accountThrottleState) status(now time.Time) ThrottleStatus {
+	rem := s.remaining(now)
+	if rem <= 0 {
+		return ThrottleStatus{}
+	}
+	return ThrottleStatus{
+		IsThrottled:   true,
+		WaitTime:      s.duration,
+		ElapsedTime:   max(now.Sub(s.startTime), 0),
+		RemainingTime: rem,
 	}
 }
 
-// IsThrottled 检查是否处于限流状态
+// ThrottleManager 限流冷却管理器，支持按账号隔离的指数退避冷却与上游 Retry-After 优先。
+type ThrottleManager struct {
+	sync.RWMutex
+	// 基础冷却时长（默认 1 分钟），测试可覆写以加速验证。
+	throttleDuration time.Duration
+	// 全局冷却状态（accountID == 0 或测试全局限流时使用，影响全部账号）。
+	globalState *accountThrottleState
+	// 按账号隔离的冷却状态与指数退避档位。
+	accounts map[uint]*accountThrottleState
+	// 清除限流状态时关闭并重建，用于即时唤醒阻塞等待中的请求。
+	clearCh chan struct{}
+}
+
+// NewThrottleManager 创建新的限流管理器。
+func NewThrottleManager() *ThrottleManager {
+	return &ThrottleManager{
+		throttleDuration: 1 * time.Minute,
+		accounts:         make(map[uint]*accountThrottleState),
+		clearCh:          make(chan struct{}),
+	}
+}
+
+func (tm *ThrottleManager) baseDurationLocked() time.Duration {
+	if tm.throttleDuration <= 0 {
+		return time.Minute
+	}
+	return tm.throttleDuration
+}
+
+func backoffCooldownDuration(base time.Duration, level int) time.Duration {
+	if level < 0 {
+		level = 0
+	}
+	if level >= len(throttleBackoffMultipliers) {
+		level = len(throttleBackoffMultipliers) - 1
+	}
+	return base * throttleBackoffMultipliers[level]
+}
+
+// IsThrottled 检查全局或任一账号是否处于限流冷却状态。
 func (tm *ThrottleManager) IsThrottled() bool {
 	tm.RLock()
 	defer tm.RUnlock()
 
-	if !tm.isThrottled {
-		return false
+	now := time.Now()
+	if tm.globalState.remaining(now) > 0 {
+		return true
 	}
-
-	// 检查是否已经恢复
-	if time.Since(tm.throttleStartTime) >= tm.throttleDuration {
-		// 时间已过，应该恢复
-		return false
+	for _, st := range tm.accounts {
+		if st.remaining(now) > 0 {
+			return true
+		}
 	}
-
-	return true
+	return false
 }
 
-// MarkThrottled 标记为限流状态，并启动恢复计时器
+// IsThrottledForAccount 检查指定账号（或全局）是否处于限流冷却状态。
+func (tm *ThrottleManager) IsThrottledForAccount(accountID uint) bool {
+	tm.RLock()
+	defer tm.RUnlock()
+
+	now := time.Now()
+	if tm.globalState.remaining(now) > 0 {
+		return true
+	}
+	if accountID == 0 {
+		return false
+	}
+	return tm.accounts[accountID].remaining(now) > 0
+}
+
+// MarkThrottled 标记全局限流状态（兼容现有测试与调用方）。
 func (tm *ThrottleManager) MarkThrottled(stats *RequestStats) {
-	tm.markThrottled(stats, false)
+	tm.markThrottledForAccount(0, 0, stats, false)
 }
 
 func (tm *ThrottleManager) markThrottled(stats *RequestStats, quiet bool) {
-	tm.Lock()
-	defer tm.Unlock()
+	tm.markThrottledForAccount(0, 0, stats, quiet)
+}
 
-	if tm.isThrottled {
-		// 已经在限流状态，不需要重复标记
+func (tm *ThrottleManager) markThrottledForAccount(accountID uint, retryAfter time.Duration, stats *RequestStats, quiet bool) {
+	tm.Lock()
+	now := time.Now()
+
+	var st *accountThrottleState
+	if accountID == 0 {
+		if tm.globalState == nil {
+			tm.globalState = &accountThrottleState{}
+		}
+		st = tm.globalState
+	} else {
+		if tm.accounts == nil {
+			tm.accounts = make(map[uint]*accountThrottleState)
+		}
+		st = tm.accounts[accountID]
+		if st == nil {
+			st = &accountThrottleState{}
+			tm.accounts[accountID] = st
+		}
+	}
+
+	if retryAfter > maxThrottleRetryAfter {
+		retryAfter = maxThrottleRetryAfter
+	}
+
+	// 已处于当前冷却窗口内时，不重复升级退避档位；但若上游给出更长的 Retry-After，则顺延冷却终点。
+	if st.remaining(now) > 0 {
+		if retryAfter > 0 {
+			newUntil := now.Add(retryAfter)
+			if newUntil.After(st.until) {
+				st.until = newUntil
+				st.duration = st.until.Sub(st.startTime)
+			}
+		}
+		tm.Unlock()
 		return
 	}
 
-	tm.isThrottled = true
-	tm.throttleStartTime = time.Now()
-
-	if !quiet {
-		helpers.V115Log.Warnf("检测到限流，将在 %.0f 秒后恢复", tm.throttleDuration.Seconds())
+	step := backoffCooldownDuration(tm.baseDurationLocked(), st.backoffLevel)
+	if retryAfter > step {
+		step = retryAfter
 	}
 
-	// 记录限流事件
+	st.active = true
+	st.startTime = now
+	st.duration = step
+	st.until = now.Add(step)
+	if st.backoffLevel < len(throttleBackoffMultipliers)-1 {
+		st.backoffLevel++
+	}
+	tm.Unlock()
+
+	if !quiet && helpers.V115Log != nil {
+		if accountID == 0 {
+			helpers.V115Log.Warnf("检测到限流，将在 %.0f 秒后恢复", step.Seconds())
+		} else {
+			helpers.V115Log.Warnf("检测到账号 %d 限流，将在 %.0f 秒后恢复", accountID, step.Seconds())
+		}
+	}
+
 	if stats != nil {
-		stats.RecordThrottle(tm.throttleStartTime, tm.throttleDuration)
+		stats.RecordThrottle(now, step)
 	}
-
-	// 启动恢复计时器
-	go tm.startRecoveryTimer(tm.throttleDuration, quiet)
 }
 
-// startRecoveryTimer 启动恢复计时器
-func (tm *ThrottleManager) startRecoveryTimer(duration time.Duration, quiet bool) {
-	time.Sleep(duration)
-
+// RecordSuccessForAccount 在指定账号请求成功后重置其指数退避档位。
+func (tm *ThrottleManager) RecordSuccessForAccount(accountID uint) {
 	tm.Lock()
 	defer tm.Unlock()
 
-	tm.isThrottled = false
-	if !quiet {
-		helpers.V115Log.Infof("限流已恢复，继续处理请求")
+	now := time.Now()
+	if accountID == 0 {
+		if tm.globalState != nil && tm.globalState.remaining(now) <= 0 {
+			tm.globalState.backoffLevel = 0
+			tm.globalState.active = false
+		}
+		return
 	}
-
-	// 发送恢复通知
-	select {
-	case tm.throttleNotify <- struct{}{}:
-	default:
-		// 通道已满，不需要发送
+	st := tm.accounts[accountID]
+	if st == nil {
+		return
+	}
+	st.backoffLevel = 0
+	if st.remaining(now) <= 0 {
+		delete(tm.accounts, accountID)
 	}
 }
 
-// WaitThrottleRecovery 等待限流恢复，如果当前不在限流状态则立即返回
+// WaitThrottleRecovery 等待所有处于限流冷却中的状态恢复，若当前无限流则立即返回。
 func (tm *ThrottleManager) WaitThrottleRecovery(ctx context.Context) {
-	if !tm.IsThrottled() {
-		return
+	if ctx == nil {
+		ctx = context.Background()
 	}
-
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-
 	for {
+		tm.RLock()
+		now := time.Now()
+		maxRem := tm.globalState.remaining(now)
+		for _, st := range tm.accounts {
+			if rem := st.remaining(now); rem > maxRem {
+				maxRem = rem
+			}
+		}
+		clearCh := tm.clearCh
+		tm.RUnlock()
+
+		if maxRem <= 0 {
+			return
+		}
+		timer := time.NewTimer(maxRem)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
-			if !tm.IsThrottled() {
-				return
-			}
+		case <-clearCh:
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
 }
 
-// GetThrottleStatus 获取限流状态详情
+// WaitThrottleRecoveryForAccount 等待指定账号（及全局）限流恢复，其他账号互不阻塞。
+func (tm *ThrottleManager) WaitThrottleRecoveryForAccount(ctx context.Context, accountID uint) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		tm.RLock()
+		now := time.Now()
+		maxRem := tm.globalState.remaining(now)
+		if accountID != 0 {
+			if rem := tm.accounts[accountID].remaining(now); rem > maxRem {
+				maxRem = rem
+			}
+		}
+		clearCh := tm.clearCh
+		tm.RUnlock()
+
+		if maxRem <= 0 {
+			return
+		}
+		timer := time.NewTimer(maxRem)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-clearCh:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+}
+
+// GetThrottleStatus 获取聚合限流状态详情（全局与全部账号中剩余冷却最长的状态）。
 func (tm *ThrottleManager) GetThrottleStatus() ThrottleStatus {
 	tm.RLock()
 	defer tm.RUnlock()
 
-	status := ThrottleStatus{
-		IsThrottled: tm.isThrottled,
+	now := time.Now()
+	best := tm.globalState.status(now)
+	for _, st := range tm.accounts {
+		candidate := st.status(now)
+		if candidate.IsThrottled && candidate.RemainingTime > best.RemainingTime {
+			best = candidate
+		}
 	}
-
-	if tm.isThrottled {
-		elapsed := time.Since(tm.throttleStartTime)
-		status.WaitTime = tm.throttleDuration
-		status.ElapsedTime = elapsed
-		status.RemainingTime = max(tm.throttleDuration-elapsed, 0)
-	}
-
-	return status
+	return best
 }
 
-// ClearThrottled 清除限流状态（仅用于测试）
+// GetThrottleStatusForAccount 获取指定账号（含全局）的限流状态详情。
+func (tm *ThrottleManager) GetThrottleStatusForAccount(accountID uint) ThrottleStatus {
+	tm.RLock()
+	defer tm.RUnlock()
+
+	now := time.Now()
+	best := tm.globalState.status(now)
+	if accountID != 0 {
+		candidate := tm.accounts[accountID].status(now)
+		if candidate.IsThrottled && candidate.RemainingTime > best.RemainingTime {
+			best = candidate
+		}
+	}
+	return best
+}
+
+// ClearThrottled 清除全部限流冷却与退避状态（主要用于测试）。
 func (tm *ThrottleManager) ClearThrottled() {
 	tm.Lock()
-	defer tm.Unlock()
-	tm.isThrottled = false
+	tm.globalState = nil
+	clear(tm.accounts)
+	if tm.clearCh != nil {
+		close(tm.clearCh)
+	}
+	tm.clearCh = make(chan struct{})
+	tm.Unlock()
 }
 
 // ThrottleStatus 限流状态详情

@@ -68,3 +68,21 @@ func TestReadFromFileRejectsInvalidMergeKey(t *testing.T) {
 		t.Fatalf("ReadFromFile() = %v, want YAML parse error", err)
 	}
 }
+
+func TestConfigNilReceiversSafe(t *testing.T) {
+	var nilLog *Log
+	if nilLog.EnableColor() {
+		t.Fatal("nil *Log EnableColor() should return false")
+	}
+	if err := nilLog.Init(); err != nil {
+		t.Fatalf("nil *Log Init() error: %v", err)
+	}
+
+	var nilVP *VideoPreview
+	if nilVP.ContainerValid("mp4") || nilVP.IsTemplateIgnore("LD") {
+		t.Fatal("nil *VideoPreview should return false")
+	}
+	if err := nilVP.Init(); err != nil {
+		t.Fatalf("nil *VideoPreview Init() error: %v", err)
+	}
+}

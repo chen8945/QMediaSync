@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"qmediasync/internal/logging"
 
@@ -127,6 +128,47 @@ var ConfigDir string
 
 var SharePathes string
 var AccessiblePathes string
+var fnPathMu sync.RWMutex
+
+// SetAccessiblePathes 线程安全地设置飞牛有权限访问的目录列表。
+func SetAccessiblePathes(paths string) {
+	fnPathMu.Lock()
+	defer fnPathMu.Unlock()
+	AccessiblePathes = paths
+}
+
+// AccessiblePathesSnapshot 线程安全地获取飞牛有权限访问的目录列表。
+func AccessiblePathesSnapshot() string {
+	fnPathMu.RLock()
+	defer fnPathMu.RUnlock()
+	return AccessiblePathes
+}
+
+// SetSharePathes 线程安全地设置飞牛共享目录列表。
+func SetSharePathes(paths string) {
+	fnPathMu.Lock()
+	defer fnPathMu.Unlock()
+	SharePathes = paths
+}
+
+// SharePathesSnapshot 线程安全地获取飞牛共享目录列表。
+func SharePathesSnapshot() string {
+	fnPathMu.RLock()
+	defer fnPathMu.RUnlock()
+	return SharePathes
+}
+
+// FNPathesSnapshot 在读写锁保护下按需初始化并返回飞牛可访问目录与共享目录快照。
+func FNPathesSnapshot(defaultAccessible, share string) (string, string) {
+	fnPathMu.Lock()
+	defer fnPathMu.Unlock()
+	if AccessiblePathes == "" && defaultAccessible != "" {
+		AccessiblePathes = defaultAccessible
+	}
+	SharePathes = share
+	return AccessiblePathes, SharePathes
+}
+
 var IsFnOS bool
 var IsRelease bool
 var DEFAULT_TMDB_ACCESS_TOKEN = ""

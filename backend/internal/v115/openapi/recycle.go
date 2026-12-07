@@ -1,14 +1,14 @@
 package v115open
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"strconv"
 	"strings"
-
-	"resty.dev/v3"
 )
 
 const (
@@ -42,7 +42,7 @@ func (c *OpenClient) ListRecycle(ctx context.Context, offset, limit int) (*Recyc
 	if offset < 0 || limit < 1 || limit > RecyclePageLimit {
 		return nil, fmt.Errorf("回收站 offset 不能为负数，limit 必须在 1..%d 范围内", RecyclePageLimit)
 	}
-	req := c.client.R().SetMethod(http.MethodGet).SetQueryParams(map[string]string{
+	req := newOpenAPIRequest(http.MethodGet).setQueryParams(map[string]string{
 		"offset": strconv.Itoa(offset),
 		"limit":  strconv.Itoa(limit),
 	})
@@ -140,13 +140,19 @@ func (c *OpenClient) writeRecycle(ctx context.Context, path string, ids []string
 			return nil, 0, fmt.Errorf("回收站 ID 必须为十进制正整数")
 		}
 	}
-	req := c.client.R().SetMethod(http.MethodPost).SetMultipartFormData(map[string]string{
-		"tid": strings.Join(ids, ","),
-	})
+	var bodyBuf bytes.Buffer
+	writer := multipart.NewWriter(&bodyBuf)
+	if err := writer.WriteField("tid", strings.Join(ids, ",")); err != nil {
+		return nil, 0, fmt.Errorf("构造回收站请求失败：%w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return nil, 0, fmt.Errorf("构造回收站请求失败：%w", err)
+	}
+	req := newOpenAPIRequest(http.MethodPost).setRawBody(bodyBuf.Bytes(), writer.FormDataContentType())
 	return c.doRecycleRequest(ctx, path, req)
 }
 
-func (c *OpenClient) doRecycleRequest(ctx context.Context, path string, req *resty.Request) (json.RawMessage, int, error) {
+func (c *OpenClient) doRecycleRequest(ctx context.Context, path string, req *openAPIRequest) (json.RawMessage, int, error) {
 	// 普通客户端也使用既有单次请求策略：复用连接池、绑定凭据快照，不回显远端消息。
 	credentials := c.credentialSnapshot()
 	client := &OpenClient{AccountId: c.AccountId, client: c.client, playback: true}
@@ -154,7 +160,7 @@ func (c *OpenClient) doRecycleRequest(ctx context.Context, path string, req *res
 	response, body, err := client.doAuthRequest(ctx, OPEN_BASE_URL+path, req, MakeRequestConfig(0, 0, 30), nil)
 	status := 0
 	if response != nil {
-		status = response.StatusCode()
+		status = response.StatusCode
 	}
 	if err != nil {
 		return nil, status, err

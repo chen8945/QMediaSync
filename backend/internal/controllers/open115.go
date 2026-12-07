@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -34,15 +35,51 @@ type v115StatusResp struct {
 	ExpireTime  string      `json:"expire_time"`
 }
 
+type keyLockEntry struct {
+	sem  chan struct{}
+	refs int
+}
+
+// KeyLockWithTimeout 提供按缓存键隔离、引用计数自动回收的互斥锁。
 type KeyLockWithTimeout struct {
-	mutexes sync.Map // key -> *sync.Mutex
-	global  sync.Mutex
+	mu      sync.Mutex
+	entries map[string]*keyLockEntry
+}
+
+func (kl *KeyLockWithTimeout) acquireEntry(key string) *keyLockEntry {
+	kl.mu.Lock()
+	if kl.entries == nil {
+		kl.entries = make(map[string]*keyLockEntry)
+	}
+	entry := kl.entries[key]
+	if entry == nil {
+		entry = &keyLockEntry{sem: make(chan struct{}, 1)}
+		kl.entries[key] = entry
+	}
+	entry.refs++
+	kl.mu.Unlock()
+	return entry
+}
+
+func (kl *KeyLockWithTimeout) releaseEntry(key string, entry *keyLockEntry) {
+	kl.mu.Lock()
+	entry.refs--
+	if entry.refs <= 0 && kl.entries[key] == entry {
+		delete(kl.entries, key)
+	}
+	kl.mu.Unlock()
 }
 
 // TryAcquire 供可跳过的后台工作非阻塞争用同一缓存键锁。
 func (kl *KeyLockWithTimeout) TryAcquire(key string) bool {
-	mutex, _ := kl.mutexes.LoadOrStore(key, &sync.Mutex{})
-	return mutex.(*sync.Mutex).TryLock()
+	entry := kl.acquireEntry(key)
+	select {
+	case entry.sem <- struct{}{}:
+		return true
+	default:
+		kl.releaseEntry(key, entry)
+		return false
+	}
 }
 
 // LockWithTimeout 尝试获取锁，如果超时则返回 false
@@ -51,37 +88,55 @@ func (kl *KeyLockWithTimeout) LockWithTimeout(key string, timeout time.Duration)
 }
 
 func (kl *KeyLockWithTimeout) lockContext(ctx context.Context, key string, timeout time.Duration) bool {
-	kl.global.Lock()
-	mutex, _ := kl.mutexes.LoadOrStore(key, &sync.Mutex{})
-	kl.global.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	entry := kl.acquireEntry(key)
+	select {
+	case entry.sem <- struct{}{}:
+		return true
+	default:
+	}
+	if timeout <= 0 {
+		kl.releaseEntry(key, entry)
+		return false
+	}
 
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if ctx.Err() != nil {
-			return false
-		}
-		if mutex.(*sync.Mutex).TryLock() {
-			return true
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-ticker.C:
-		}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case entry.sem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		kl.releaseEntry(key, entry)
+		return false
+	case <-timer.C:
+		kl.releaseEntry(key, entry)
+		return false
 	}
 }
 
 func (kl *KeyLockWithTimeout) Unlock(key string) {
-	kl.global.Lock()
-	mutex, ok := kl.mutexes.Load(key)
-	kl.global.Unlock()
-
-	if ok {
-		mutex.(*sync.Mutex).Unlock()
+	kl.mu.Lock()
+	entry := kl.entries[key]
+	if entry == nil {
+		kl.mu.Unlock()
+		return
 	}
+	select {
+	case <-entry.sem:
+	default:
+		kl.mu.Unlock()
+		return
+	}
+	entry.refs--
+	if entry.refs <= 0 {
+		delete(kl.entries, key)
+	}
+	kl.mu.Unlock()
 }
 
 // Get115Status 查询 115 账号状态。
@@ -241,23 +296,32 @@ func Get115UrlByPickCode(c *gin.Context) {
 	}
 	defer keyLock.Unlock(cacheKey)
 
-	helpers.AppLogger.Debugf("是否启用本地代理：%d", models.SettingsGlobal.LocalProxy)
+	helpers.AppLogger.Debugf("是否启用本地代理：%d", localProxy)
 	if v115URLPlaybackMode(req.Force, localProxy) == v115URLCacheModeProxy {
-		helpers.AppLogger.Infof("因为直链标识=%d，本地播放代理开关=%d，所以使用默认 UA：%s", req.Force, localProxy, ua)
+		helpers.AppLogger.Debugf("因为直链标识=%d，本地播放代理开关=%d，所以使用默认 UA：%s", req.Force, localProxy, ua)
 	}
 	cachedUrl := string(db.Cache.Get(cacheKey))
+	cacheHit := false
 	if cachedUrl != "" {
 		fileName := helpers.URLFileName(cachedUrl)
-		helpers.AppLogger.Infof("命中 115 下载链接缓存：文件=%q，PickCode=%s，UA=%q", fileName, pickCode, ua)
+		helpers.AppLogger.Debugf("命中 115 下载链接缓存：文件=%q，PickCode=%s，UA=%q", fileName, pickCode, ua)
 		if !models.IsURLValidityCheckEnabled() {
 			helpers.AppLogger.Debugf("115 缓存直链 HEAD 检查已关闭：文件=%q，PickCode=%s，UA=%q", fileName, pickCode, ua)
+			cacheHit = true
+		} else if isRecentlyValidatedV115URL(cacheKey, cachedUrl, time.Now()) {
+			helpers.AppLogger.Debugf("115 缓存直链近期已校验通过，跳过重复 HEAD：文件=%q，PickCode=%s，UA=%q", fileName, pickCode, ua)
+			cacheHit = true
 		} else if valid := checkURLValidity(ctx, cachedUrl, ua, v115URLValidityCheckTimeout(models.URLValidityCheckTimeout())); ctx.Err() != nil {
 			writeCloudUpstreamError(c, ctx.Err(), "获取 115 下载链接失败")
 			return
 		} else if !valid {
 			helpers.AppLogger.Infof("115 缓存直链检查未通过，删除缓存并重新获取：文件=%q，PickCode=%s，UA=%q", fileName, pickCode, ua)
+			clearV115URLValidity(cacheKey)
 			db.Cache.Delete(cacheKey)
 			cachedUrl = ""
+		} else {
+			markV115URLValid(cacheKey, cachedUrl, time.Now())
+			cacheHit = true
 		}
 	}
 	if cachedUrl == "" {
@@ -300,12 +364,20 @@ func Get115UrlByPickCode(c *gin.Context) {
 	}
 	fileName := helpers.URLFileName(cachedUrl)
 	if req.Force == 0 && localProxy == 1 {
-		helpers.AppLogger.Infof("通过本地代理访问 115 下载链接：文件=%q，PickCode=%s，UA=%q", fileName, pickCode, ua)
+		if cacheHit {
+			helpers.AppLogger.Infof("命中 115 缓存并通过本地代理访问：文件=%q，PickCode=%s，UA=%q", fileName, pickCode, ua)
+		} else {
+			helpers.AppLogger.Debugf("通过本地代理访问 115 下载链接：文件=%q，PickCode=%s，UA=%q", fileName, pickCode, ua)
+		}
 		proxyUrl := fmt.Sprintf("/proxy-115?url=%s", url.QueryEscape(cachedUrl))
 		c.Redirect(http.StatusFound, proxyUrl)
 		return
 	}
-	helpers.AppLogger.Infof("115 直链跳转：文件=%q，PickCode=%s，UA=%q，状态码=%d", fileName, pickCode, ua, http.StatusFound)
+	if cacheHit {
+		helpers.AppLogger.Infof("命中 115 缓存并直链跳转：文件=%q，PickCode=%s，UA=%q，状态码=%d", fileName, pickCode, ua, http.StatusFound)
+	} else {
+		helpers.AppLogger.Debugf("115 直链跳转：文件=%q，PickCode=%s，UA=%q，状态码=%d", fileName, pickCode, ua, http.StatusFound)
+	}
 	c.Redirect(http.StatusFound, cachedUrl)
 }
 
@@ -920,6 +992,95 @@ func CleanOldRequestStats(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, nil, fmt.Sprintf("已清理 %d 天前的请求统计数据", req.Days))
 }
 
+const (
+	v115URLValidityGraceWindow = 5 * time.Second
+	v115URLValidityGraceMax    = 1024
+)
+
+type v115URLValidityGraceEntry struct {
+	url       string
+	validAt   time.Time
+	expiresAt time.Time
+}
+
+var v115URLValidityGrace = struct {
+	mu      sync.Mutex
+	entries map[string]v115URLValidityGraceEntry
+}{
+	entries: make(map[string]v115URLValidityGraceEntry),
+}
+
+var v115URLValidityTransport = &http.Transport{
+	Proxy:                 http.ProxyFromEnvironment,
+	MaxIdleConns:          32,
+	MaxIdleConnsPerHost:   8,
+	IdleConnTimeout:       30 * time.Second,
+	TLSHandshakeTimeout:   5 * time.Second,
+	ExpectContinueTimeout: 1 * time.Second,
+}
+
+func isRecentlyValidatedV115URL(cacheKey, cachedURL string, now time.Time) bool {
+	if cacheKey == "" || cachedURL == "" {
+		return false
+	}
+	v115URLValidityGrace.mu.Lock()
+	defer v115URLValidityGrace.mu.Unlock()
+	entry, ok := v115URLValidityGrace.entries[cacheKey]
+	if !ok {
+		return false
+	}
+	if entry.url != cachedURL || !now.Before(entry.expiresAt) {
+		delete(v115URLValidityGrace.entries, cacheKey)
+		return false
+	}
+	return true
+}
+
+func markV115URLValid(cacheKey, cachedURL string, now time.Time) {
+	if cacheKey == "" || cachedURL == "" {
+		return
+	}
+	v115URLValidityGrace.mu.Lock()
+	defer v115URLValidityGrace.mu.Unlock()
+	if len(v115URLValidityGrace.entries) >= v115URLValidityGraceMax {
+		for k, entry := range v115URLValidityGrace.entries {
+			if !now.Before(entry.expiresAt) {
+				delete(v115URLValidityGrace.entries, k)
+			}
+		}
+	}
+	for len(v115URLValidityGrace.entries) >= v115URLValidityGraceMax {
+		var oldestKey string
+		var oldestAt time.Time
+		first := true
+		for k, entry := range v115URLValidityGrace.entries {
+			if first || entry.validAt.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = entry.validAt
+				first = false
+			}
+		}
+		if first {
+			break
+		}
+		delete(v115URLValidityGrace.entries, oldestKey)
+	}
+	v115URLValidityGrace.entries[cacheKey] = v115URLValidityGraceEntry{
+		url:       cachedURL,
+		validAt:   now,
+		expiresAt: now.Add(v115URLValidityGraceWindow),
+	}
+}
+
+func clearV115URLValidity(cacheKey string) {
+	if cacheKey == "" {
+		return
+	}
+	v115URLValidityGrace.mu.Lock()
+	delete(v115URLValidityGrace.entries, cacheKey)
+	v115URLValidityGrace.mu.Unlock()
+}
+
 // checkURLValidity 使用 HEAD 请求检查 URL 是否有效。
 // 返回 true 表示 URL 有效（2xx 状态码），false 表示未通过校验。
 // ua 参数必须复用生成直链时的 User-Agent；115 直链 f=1 不接受不同 UA，f=3 还需要 Cookie。
@@ -929,14 +1090,20 @@ func checkURLValidity(ctx context.Context, urlStr string, ua string, timeout tim
 		timeout = time.Duration(models.DefaultURLValidityCheckTimeoutSeconds) * time.Second
 	}
 	fileName := helpers.URLFileName(urlStr)
-	helpers.AppLogger.Debugf("115 缓存直链 HEAD 检查开始：文件=%q，UA=%q，超时=%s", fileName, ua, timeout)
+	parsedURL, parseErr := url.Parse(strings.TrimSpace(urlStr))
+	if parseErr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" || validation.PortInRange("url", parsedURL) != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("115 缓存直链 HEAD URL 无效：文件=%q，UA=%q", fileName, ua)
+		}
+		return false
+	}
+
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Debugf("115 缓存直链 HEAD 检查开始：文件=%q，UA=%q，超时=%s", fileName, ua, timeout)
+	}
 	client := &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			DisableKeepAlives:   true,    // 禁用长连接，请求完立即关闭
-			TLSHandshakeTimeout: timeout, // TLS 握手超时与总超时保持一致
-			MaxIdleConns:        0,       // 不保持空闲连接
-		},
+		Timeout:   timeout,
+		Transport: v115URLValidityTransport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			// 不跟随重定向，只检查第一次响应
 			return http.ErrUseLastResponse
@@ -945,7 +1112,9 @@ func checkURLValidity(ctx context.Context, urlStr string, ua string, timeout tim
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, urlStr, nil)
 	if err != nil {
-		helpers.AppLogger.Errorf("115 缓存直链 HEAD 请求创建失败：文件=%q，UA=%q，错误=%v", fileName, ua, helpers.URLRequestErrorForLog(err))
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("115 缓存直链 HEAD 请求创建失败：文件=%q，UA=%q，错误=%v", fileName, ua, helpers.URLRequestErrorForLog(err))
+		}
 		return false
 	}
 
@@ -956,17 +1125,24 @@ func checkURLValidity(ctx context.Context, urlStr string, ua string, timeout tim
 
 	resp, err := client.Do(req)
 	if err != nil {
-		helpers.AppLogger.Errorf("115 缓存直链 HEAD 请求失败：文件=%q，UA=%q，错误=%v", fileName, ua, helpers.URLRequestErrorForLog(err))
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("115 缓存直链 HEAD 请求失败：文件=%q，UA=%q，错误=%v", fileName, ua, helpers.URLRequestErrorForLog(err))
+		}
 		return false
 	}
-	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
 
 	// 2xx 状态码表示有效
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		helpers.AppLogger.Infof("115 缓存直链 HEAD 检查通过：文件=%q，UA=%q，状态码=%d", fileName, ua, resp.StatusCode)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Debugf("115 缓存直链 HEAD 检查通过：文件=%q，UA=%q，状态码=%d", fileName, ua, resp.StatusCode)
+		}
 		return true
 	}
 
-	helpers.AppLogger.Infof("115 缓存直链 HEAD 检查未通过：文件=%q，UA=%q，状态码=%d", fileName, ua, resp.StatusCode)
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Debugf("115 缓存直链 HEAD 检查未通过：文件=%q，UA=%q，状态码=%d", fileName, ua, resp.StatusCode)
+	}
 	return false
 }

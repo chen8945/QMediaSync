@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -84,23 +85,29 @@ func DecryptWithKey(encrypted string, keyText string) (string, error) {
 		return "", err
 	}
 
-	if len(ciphertext) < aes.BlockSize {
+	if len(ciphertext) < 2*aes.BlockSize {
 		return "", errors.New("ciphertext too short")
+	}
+	if len(ciphertext)%aes.BlockSize != 0 {
+		return "", errors.New("ciphertext is not a multiple of the block size")
 	}
 
 	iv := ciphertext[:aes.BlockSize]
 	ciphertext = ciphertext[aes.BlockSize:]
 
-	if len(ciphertext)%aes.BlockSize != 0 {
-		return "", errors.New("ciphertext is not a multiple of the block size")
-	}
-
 	mode := cipher.NewCBCDecrypter(block, iv)
 	mode.CryptBlocks(ciphertext, ciphertext)
 
-	// 去除 PKCS7 填充
-	paddingLen := int(ciphertext[len(ciphertext)-1])
-	if paddingLen > len(ciphertext) || paddingLen > aes.BlockSize {
+	// 恒定时间校验并去除 PKCS7 填充
+	lastBlock := ciphertext[len(ciphertext)-aes.BlockSize:]
+	paddingLen := int(lastBlock[aes.BlockSize-1])
+	validPadding := subtle.ConstantTimeLessOrEq(1, paddingLen) & subtle.ConstantTimeLessOrEq(paddingLen, aes.BlockSize)
+	for i := range aes.BlockSize {
+		inPad := subtle.ConstantTimeLessOrEq(aes.BlockSize-i, paddingLen)
+		byteMatch := subtle.ConstantTimeByteEq(lastBlock[i], byte(paddingLen))
+		validPadding &= (1 ^ inPad) | byteMatch
+	}
+	if validPadding != 1 {
 		return "", errors.New("invalid padding")
 	}
 

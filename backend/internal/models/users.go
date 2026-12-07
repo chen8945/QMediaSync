@@ -16,7 +16,7 @@ type User struct {
 	BaseModel
 	SingletonKey           uint8  `gorm:"uniqueIndex;not null;default:1" json:"-"`
 	Username               string `gorm:"unique;not null" json:"username"`
-	Password               string `gorm:"not null"`
+	Password               string `gorm:"not null" json:"-"`
 	TwoFactorEnabled       bool   `gorm:"default:false" json:"two_factor_enabled"` // 是否启用两步验证
 	TwoFactorSecret        string `gorm:"type:text" json:"-"`                      // 加密后的 TOTP 密钥
 	TwoFactorPendingSecret string `gorm:"type:text" json:"-"`                      // 启用确认前的加密 TOTP 密钥
@@ -166,12 +166,21 @@ func (user *User) ChangeUsernameAndPasswordAndRevokeSessions(username, newPasswo
 	return true, nil
 }
 
+var dummyUserPasswordHash = []byte("$2a$12$eyXtxzcmLswyVNzJEfNzkexUN6v3Zub6t1KtlbxNsdmuKhKBOczV2")
+
+// CompareDummyPassword 在用户名不存在时执行与真实用户同等成本的密码校验，消除计时差异。
+func CompareDummyPassword(password string) {
+	_ = bcrypt.CompareHashAndPassword(dummyUserPasswordHash, []byte(password))
+}
+
 // 根据用户 ID 查询用户
 func GetUserById(userId uint) (*User, error) {
 	user := &User{}
 	result := db.Db.First(user, userId)
 	if result.Error != nil {
-		helpers.AppLogger.Errorf("查询用户失败：%v", result.Error)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("查询用户失败：%v", result.Error)
+		}
 		// 返回查询错误，由调用方区分记录不存在和内部故障。
 		return user, result.Error
 	}
@@ -184,7 +193,9 @@ func GetUserByUsername(username string) (*User, error) {
 	user := &User{}
 	result := db.Db.First(user, "username = ?", username)
 	if result.Error != nil {
-		helpers.AppLogger.Errorf("根据用户名查询用户失败：%v", result.Error)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("根据用户名查询用户失败：%v", result.Error)
+		}
 		// 如果没有，则返回 nil
 		return user, result.Error
 	}
@@ -196,9 +207,13 @@ func GetUserByUsername(username string) (*User, error) {
 func CheckLogin(username, password string) (*User, error) {
 	user, err := GetUserByUsername(username)
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			CompareDummyPassword(password)
+		}
 		return nil, err
 	}
 	if user.ID == 0 {
+		CompareDummyPassword(password)
 		return nil, gorm.ErrRecordNotFound
 	}
 	// helpers.AppLogger.Infof("检查用户 %s 的密码：%s => %s", username, password, user.Password)
@@ -207,6 +222,11 @@ func CheckLogin(username, password string) (*User, error) {
 	}
 	user.ensurePasswordHashCost(password)
 	return user, nil
+}
+
+// EnsurePasswordHashCost 在密码哈希成本低于当前要求时升级存储。
+func (user *User) EnsurePasswordHashCost(password string) {
+	user.ensurePasswordHashCost(password)
 }
 
 func (user *User) ensurePasswordHashCost(password string) {

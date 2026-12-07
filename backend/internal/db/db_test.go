@@ -1,14 +1,27 @@
 package db
 
 import (
+	"bytes"
+	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"qmediasync/internal/db/database"
+	"qmediasync/internal/helpers"
+
+	"github.com/jackc/pgx/v5/pgproto3"
 	"gorm.io/gorm"
 )
 
@@ -177,5 +190,193 @@ func TestSQLiteQueryLogging(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "no such table: missing_logging_probe") {
 		t.Fatalf("真实 SQL 错误未记录：%s", data)
+	}
+}
+
+type keepAlivePingStubConnector struct {
+	pingFn func(context.Context) error
+}
+
+func (c *keepAlivePingStubConnector) Connect(context.Context) (driver.Conn, error) {
+	return &keepAlivePingStubConn{pingFn: c.pingFn}, nil
+}
+
+func (c *keepAlivePingStubConnector) Driver() driver.Driver { return nil }
+
+type keepAlivePingStubConn struct {
+	pingFn func(context.Context) error
+}
+
+func (c *keepAlivePingStubConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("unused")
+}
+func (c *keepAlivePingStubConn) Close() error                   { return nil }
+func (c *keepAlivePingStubConn) Begin() (driver.Tx, error)      { return nil, errors.New("unused") }
+func (c *keepAlivePingStubConn) Ping(ctx context.Context) error { return c.pingFn(ctx) }
+
+func TestStopKeepAliveIdempotencyAndKeepAliveResilience(t *testing.T) {
+	oldLogger := helpers.AppLogger
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() {
+		StopKeepAlive()
+		helpers.AppLogger = oldLogger
+	})
+
+	// 未启动时多次调用 StopKeepAlive 必须安全且幂等。
+	StopKeepAlive()
+	StopKeepAlive()
+
+	// nil Db 与空 gorm.DB 均不应导致 panic。
+	startKeepAlive(nil, 5*time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
+	StopKeepAlive()
+
+	startKeepAlive(&gorm.DB{}, 5*time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
+	StopKeepAlive()
+
+	var pings atomic.Int32
+	var missingDeadline atomic.Bool
+	reachedFour := make(chan struct{})
+	var signalOnce sync.Once
+
+	pool := sql.OpenDB(&keepAlivePingStubConnector{
+		pingFn: func(ctx context.Context) error {
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) > keepAlivePingTimeout+500*time.Millisecond {
+				missingDeadline.Store(true)
+			}
+			n := pings.Add(1)
+			switch n {
+			case 1:
+				return errors.New("transient network error")
+			case 2:
+				return fmt.Errorf("maintenance: %w", ErrMaintenance)
+			default:
+				if n >= 4 {
+					signalOnce.Do(func() { close(reachedFour) })
+				}
+				return nil
+			}
+		},
+	})
+	defer pool.Close()
+
+	stubDB := &gorm.DB{Config: &gorm.Config{ConnPool: pool}}
+
+	startKeepAlive(stubDB, 5*time.Millisecond)
+	select {
+	case <-reachedFour:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("keepGormAlive 在错误或维护状态后意外退出，实际 ping 次数=%d", pings.Load())
+	}
+	if missingDeadline.Load() {
+		t.Fatal("keepGormAlive 未为 PingContext 设置 5 秒超时")
+	}
+
+	// 并发与重复调用 StopKeepAlive 必须安全退出且无竞争。
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			StopKeepAlive()
+		})
+	}
+	wg.Wait()
+	StopKeepAlive()
+
+	afterStop := pings.Load()
+	time.Sleep(25 * time.Millisecond)
+	if got := pings.Load(); got != afterStop {
+		t.Fatalf("StopKeepAlive 返回后仍有保活 ping 执行：before=%d after=%d", afterStop, got)
+	}
+}
+
+func TestConnectPostgresClosesPoolAndRedactsPasswordOnFailure(t *testing.T) {
+	oldDB, oldLogger := Db, helpers.AppLogger
+	var logBuf bytes.Buffer
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
+	t.Cleanup(func() {
+		StopKeepAlive()
+		Db, helpers.AppLogger = oldDB, oldLogger
+	})
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attempts atomic.Int32
+	var conns sync.WaitGroup
+	accepted := make(chan struct{})
+	go func() {
+		defer close(accepted)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			attempts.Add(1)
+			conns.Go(func() {
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+				backend := pgproto3.NewBackend(conn, conn)
+				if _, err := backend.ReceiveStartupMessage(); err != nil {
+					return
+				}
+				backend.Send(&pgproto3.ErrorResponse{
+					Severity: "FATAL",
+					Code:     "28P01",
+					Message:  "password authentication failed for user",
+				})
+				_ = backend.Flush()
+			})
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-accepted
+		conns.Wait()
+	})
+
+	countMaintenancePools := func() int {
+		count := 0
+		maintenancePools.Range(func(_, _ any) bool {
+			count++
+			return true
+		})
+		return count
+	}
+	beforePools := countMaintenancePools()
+	sentinelDB := &gorm.DB{}
+	Db = sentinelDB
+
+	password := "secret @:/?%# password"
+	cfg := &database.Config{
+		Host:         "127.0.0.1",
+		Port:         listener.Addr().(*net.TCPAddr).Port,
+		User:         "qms_user",
+		Password:     password,
+		DBName:       "qms_test",
+		SSLMode:      "disable",
+		MaxOpenConns: 5,
+		MaxIdleConns: 2,
+	}
+	if err := ConnectPostgres(cfg); err == nil {
+		t.Fatal("认证失败的连接不应返回 nil")
+	}
+	if Db != sentinelDB {
+		t.Fatal("ConnectPostgres 失败后不应覆盖全局 db.Db 为已关闭连接池")
+	}
+	if attempts.Load() != 3 {
+		t.Fatalf("应重试 3 次，实际尝试 %d 次", attempts.Load())
+	}
+	if afterPools := countMaintenancePools(); afterPools != beforePools {
+		t.Fatalf("失败重连泄漏了维护连接池：before=%d after=%d", beforePools, afterPools)
+	}
+	logs := logBuf.String()
+	if strings.Contains(logs, password) || strings.Contains(logs, "password=") {
+		t.Fatalf("连接失败日志泄露了密码：%s", logs)
+	}
+	if !strings.Contains(logs, SafePostgresSummary(*cfg)) {
+		t.Fatalf("连接日志缺少安全摘要 %q：%s", SafePostgresSummary(*cfg), logs)
 	}
 }

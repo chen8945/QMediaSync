@@ -3,6 +3,7 @@ package models
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -158,5 +159,5 @@ func TouchUserSession(sessionID string, now int64) error {
 }
 
 func (session *UserSession) ValidateCSRFToken(rawToken string) bool {
-	return session != nil && rawToken != "" && session.CSRFTokenHash == HashSessionSecret(rawToken)
+	return session != nil && rawToken != "" && subtle.ConstantTimeCompare([]byte(session.CSRFTokenHash), []byte(HashSessionSecret(rawToken))) == 1
 }

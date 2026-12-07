@@ -1,11 +1,13 @@
 package baidupan
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,15 +19,116 @@ import (
 	"sync/atomic"
 	"time"
 
-	openapiclient "qmediasync/internal/baidupan/internal/openxpanapi"
+	"golang.org/x/time/rate"
+
+	"qmediasync/internal/cloudkit"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/validation"
 )
 
+const (
+	defaultPanBaseURL        = "https://pan.baidu.com"
+	defaultPCSBaseURL        = "https://d.pcs.baidu.com"
+	defaultUserAgent         = "pan.baidu.com"
+	defaultAPITimeout        = 60 * time.Second
+	defaultUploadPartTimeout = 5 * time.Minute
+	defaultAPIRateLimitQPS   = 5
+)
+
+var (
+	originalDefaultClient    = http.DefaultClient
+	originalDefaultTransport = http.DefaultTransport
+
+	rateLimitMaxRetries     = 3
+	rateLimitRetryBaseDelay = 1 * time.Second
+	rateLimitRetryMaxDelay  = 60 * time.Second
+
+	defaultConfigMu  sync.RWMutex
+	defaultProxyURL  string
+	defaultRateLimit = defaultAPIRateLimitQPS
+)
+
+// defaultFallbackRoundTripper 在未显式配置代理或自定义 Transport 时兼容通过替换
+// http.DefaultClient / http.DefaultTransport 注入 Mock 的外部单测，其余情况复用连接池。
+type defaultFallbackRoundTripper struct {
+	base http.RoundTripper
+}
+
+func (rt defaultFallbackRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return rt.resolve().RoundTrip(req)
+}
+
+func (rt defaultFallbackRoundTripper) resolve() http.RoundTripper {
+	if http.DefaultClient != originalDefaultClient && http.DefaultClient != nil && http.DefaultClient.Transport != nil {
+		return http.DefaultClient.Transport
+	}
+	if http.DefaultTransport != originalDefaultTransport && http.DefaultTransport != nil {
+		return http.DefaultTransport
+	}
+	if rt.base != nil {
+		return rt.base
+	}
+	return http.DefaultTransport
+}
+
+func (rt defaultFallbackRoundTripper) CloseIdleConnections() {
+	type idleCloser interface {
+		CloseIdleConnections()
+	}
+	if closer, ok := rt.base.(idleCloser); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+func newDirectPooledTransport() *http.Transport {
+	if dt, ok := originalDefaultTransport.(*http.Transport); ok && dt != nil {
+		cloned := dt.Clone()
+		cloned.ResponseHeaderTimeout = cloudkit.DefaultResponseHeaderTimeout
+		cloned.IdleConnTimeout = cloudkit.DefaultIdleConnTimeout
+		cloned.MaxIdleConnsPerHost = cloudkit.DefaultMaxIdleConnsPerHost
+		return cloned
+	}
+	return &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   cloudkit.DefaultMaxIdleConnsPerHost,
+		IdleConnTimeout:       cloudkit.DefaultIdleConnTimeout,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: cloudkit.DefaultResponseHeaderTimeout,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
+func newDefaultRoundTripper(proxyURL string) (http.RoundTripper, *http.Transport, error) {
+	if strings.TrimSpace(proxyURL) != "" {
+		proxyTransport, err := helpers.GetProxyTransport(proxyURL)
+		if err != nil {
+			return nil, nil, err
+		}
+		return proxyTransport, proxyTransport, nil
+	}
+	direct := newDirectPooledTransport()
+	return defaultFallbackRoundTripper{base: direct}, direct, nil
+}
+
+func newAPILimiter(qps int) *rate.Limiter {
+	if qps <= 0 {
+		return nil
+	}
+	burst := max(qps, 5)
+	return rate.NewLimiter(rate.Limit(qps), burst)
+}
+
 // Client 按请求读取 Token 快照；首次使用后不得复制。
 type Client struct {
-	client      *openapiclient.APIClient
-	accessToken atomic.Value // 仅存 string；每次请求读取快照，不持锁执行网络请求。
+	mu             sync.RWMutex
+	httpClient     *cloudkit.Client
+	ownedTransport *http.Transport
+	panBaseURL     string
+	pcsBaseURL     string
+	limiter        *rate.Limiter
+	accessToken    atomic.Value // 仅存 string；每次请求读取快照，不持锁执行网络请求。
 }
 
 // ErrFileAbsent 表示成功的文件详情响应明确返回空数组。
@@ -36,7 +139,7 @@ type FileListOptions struct {
 	Desc  *int32
 }
 
-// 解析响应
+// RefreshResponse 解析百度授权中转返回的刷新凭证响应。
 type RefreshResponse struct {
 	AccessToken      string `json:"access_token"`
 	ExpiresIn        int64  `json:"expires_in"`
@@ -98,38 +201,11 @@ func RefreshToken(accountId uint, refreshToken string) (*RefreshResponse, error)
 }
 
 // withRefreshDispatchGrace 为已派发的单次刷新请求提供有界取消宽限。
-// 调用方取消上下文后，按 grace 启动一次性倒计时，让已发往中转的请求有机会收完响应，
-// 同时避免远端挂死时无限拖延停机排空；返回值需由调用方 defer 执行。
 func withRefreshDispatchGrace(ctx context.Context, grace time.Duration) (context.Context, func()) {
 	if grace <= 0 || ctx == nil {
 		return ctx, func() {}
 	}
-	detachedCtx, cancelDetached := context.WithCancel(context.WithoutCancel(ctx))
-	var (
-		mu       sync.Mutex
-		finished bool
-		timer    *time.Timer
-	)
-	stopAfter := context.AfterFunc(ctx, func() {
-		mu.Lock()
-		defer mu.Unlock()
-		if finished {
-			return
-		}
-		timer = time.AfterFunc(grace, cancelDetached)
-	})
-	return detachedCtx, func() {
-		stopAfter()
-		mu.Lock()
-		finished = true
-		activeTimer := timer
-		timer = nil
-		mu.Unlock()
-		if activeTimer != nil {
-			activeTimer.Stop()
-		}
-		cancelDetached()
-	}
+	return cloudkit.WithDispatchGrace(ctx, grace)
 }
 
 func doRefreshTokenAttempt(ctx context.Context, oauthURL string) (body []byte, retryable bool, err error) {
@@ -242,21 +318,27 @@ func RefreshTokenContext(ctx context.Context, accountId uint, refreshToken strin
 	return nil, lastErr
 }
 
-// 全局 HTTP 客户端实例
-var cachedClients map[string]*Client = make(map[string]*Client, 0)
-var cachedClientsMutex sync.RWMutex
+// 全局账号客户端缓存
+var cachedClients = cloudkit.NewAccountCache[*Client]()
 
+// NewBaiDuPanClient 获取或创建共享客户端；命中缓存时使用新 accessToken 覆盖已有凭据。
 func NewBaiDuPanClient(accountId uint, accessToken string) *Client {
-	cachedClientsMutex.Lock()
-	defer cachedClientsMutex.Unlock()
-	clientKey := fmt.Sprintf("%d", accountId)
-	if client, exists := cachedClients[clientKey]; exists {
-		client.SetAuthToken(accessToken)
-		return client
-	}
-	client := newBaiDuPanClient(accessToken)
-	cachedClients[clientKey] = client
-	return client
+	return cachedClients.Upsert(
+		accountId,
+		func(client *Client) {
+			client.SetAuthToken(accessToken)
+		},
+		func() *Client {
+			return newBaiDuPanClient(accessToken)
+		},
+	)
+}
+
+// GetCachedClient 获取账号共享客户端；缓存命中时直接返回原实例，绝不用旧快照覆盖缓存凭据。
+func GetCachedClient(accountID uint, accessToken string) *Client {
+	return cachedClients.GetOrCreate(accountID, func() *Client {
+		return newBaiDuPanClient(accessToken)
+	})
 }
 
 // NewBaiDuPanClientWithToken 创建不进入共享缓存的客户端，用于在授权凭据写入账号前验证新授权。
@@ -265,33 +347,79 @@ func NewBaiDuPanClientWithToken(accessToken string) *Client {
 }
 
 func newBaiDuPanClient(accessToken string) *Client {
-	config := openapiclient.NewConfiguration()
-	// if !helpers.IsRelease {
-	// 	config.Debug = true
-	// }
-	apiClient := openapiclient.NewAPIClient(config)
+	defaultConfigMu.RLock()
+	proxyURL := defaultProxyURL
+	qps := defaultRateLimit
+	defaultConfigMu.RUnlock()
+
+	rt, ownedTransport, err := newDefaultRoundTripper(proxyURL)
+	if err != nil {
+		// 默认代理配置已在 SetHTTPProxy 校验，此处仅作防御兜底。
+		ownedTransport = newDirectPooledTransport()
+		rt = defaultFallbackRoundTripper{base: ownedTransport}
+	}
+	httpClient, _ := cloudkit.NewClient(cloudkit.ClientConfig{
+		UserAgent: defaultUserAgent,
+		Timeout:   defaultAPITimeout,
+		Transport: rt,
+		DefaultHeaders: map[string]string{
+			"Accept": "application/json; charset=UTF-8",
+		},
+	})
 	client := &Client{
-		client: apiClient,
+		httpClient:     httpClient,
+		ownedTransport: ownedTransport,
+		panBaseURL:     defaultPanBaseURL,
+		pcsBaseURL:     defaultPCSBaseURL,
+		limiter:        newAPILimiter(qps),
 	}
 	client.SetAuthToken(accessToken)
 	return client
 }
 
+// SetHTTPProxy 更新全局默认出站代理并热更新所有已缓存客户端；代理无效时返回错误且不回退直连。
+func SetHTTPProxy(proxyURL string) error {
+	trimmed := strings.TrimSpace(proxyURL)
+	if trimmed != "" {
+		probe, err := helpers.GetProxyTransport(trimmed)
+		if err != nil {
+			return err
+		}
+		probe.CloseIdleConnections()
+	}
+	defaultConfigMu.Lock()
+	defaultProxyURL = trimmed
+	defaultConfigMu.Unlock()
+
+	var firstErr error
+	cachedClients.ForEach(func(_ uint, client *Client) {
+		if err := client.SetHTTPProxy(trimmed); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	})
+	return firstErr
+}
+
+// SetAPIRateLimit 更新全局默认 API 速率限制（QPS）并热更新所有已缓存客户端；qps <= 0 表示不限流。
+func SetAPIRateLimit(qps int) {
+	defaultConfigMu.Lock()
+	defaultRateLimit = qps
+	defaultConfigMu.Unlock()
+
+	cachedClients.ForEach(func(_ uint, client *Client) {
+		client.SetAPIRateLimit(qps)
+	})
+}
+
 func UpdateToken(accountId uint, accessToken string) {
-	cachedClientsMutex.Lock()
-	defer cachedClientsMutex.Unlock()
-	clientKey := fmt.Sprintf("%d", accountId)
-	if client, exists := cachedClients[clientKey]; exists {
+	if client, exists := cachedClients.Get(accountId); exists {
 		client.SetAuthToken(accessToken)
 	}
 }
 
 // UpdateTokenIfCurrent 仅当缓存客户端仍持有预期令牌时更新 access token。
 func UpdateTokenIfCurrent(accountId uint, expectedAccessToken string, accessToken string) bool {
-	cachedClientsMutex.Lock()
-	defer cachedClientsMutex.Unlock()
-	clientKey := fmt.Sprintf("%d", accountId)
-	client, exists := cachedClients[clientKey]
+	client, exists := cachedClients.Get(accountId)
 	if !exists {
 		return false
 	}
@@ -304,42 +432,237 @@ func (c *Client) SetAuthToken(accessToken string) {
 }
 
 func (c *Client) getAccessToken() string {
+	if c == nil {
+		return ""
+	}
 	accessToken, _ := c.accessToken.Load().(string)
 	return accessToken
 }
 
-// 统一处理错误
-func (c *Client) handleError(err error, resp *http.Response, respData any) error {
+func (c *Client) swapTransport(rt http.RoundTripper, nextOwned *http.Transport) {
+	c.mu.Lock()
+	if c.httpClient == nil {
+		c.httpClient, _ = cloudkit.NewClient(cloudkit.ClientConfig{
+			UserAgent: defaultUserAgent,
+			Timeout:   defaultAPITimeout,
+			Transport: rt,
+			DefaultHeaders: map[string]string{
+				"Accept": "application/json; charset=UTF-8",
+			},
+		})
+		old := c.ownedTransport
+		c.ownedTransport = nextOwned
+		c.mu.Unlock()
+		if old != nil && old != nextOwned && http.RoundTripper(old) != rt {
+			old.CloseIdleConnections()
+		}
+		return
+	}
+	hc := c.httpClient
+	old := c.ownedTransport
+	c.ownedTransport = nextOwned
+	hc.SetTransport(rt)
+	c.mu.Unlock()
+
+	if old != nil && old != nextOwned && http.RoundTripper(old) != rt {
+		old.CloseIdleConnections()
+	}
+}
+
+// SetTransport 替换当前客户端底层传输实现；传入 nil 时恢复默认直连传输。
+func (c *Client) SetTransport(rt http.RoundTripper) {
+	if rt == nil {
+		direct := newDirectPooledTransport()
+		c.swapTransport(defaultFallbackRoundTripper{base: direct}, direct)
+		return
+	}
+	c.swapTransport(rt, nil)
+}
+
+// SetHTTPProxy 为当前客户端配置出站代理；无效代理地址返回错误且保持原传输不变。
+func (c *Client) SetHTTPProxy(proxyURL string) error {
+	rt, ownedTransport, err := newDefaultRoundTripper(proxyURL)
 	if err != nil {
 		return err
 	}
-	if resp == nil || resp.Body == nil {
-		return fmt.Errorf("百度网盘响应为空")
+	c.swapTransport(rt, ownedTransport)
+	return nil
+}
+
+// SetAPIRateLimit 配置当前客户端的 API 请求速率上限（QPS）；传入 <= 0 禁用限流。
+func (c *Client) SetAPIRateLimit(qps int) {
+	c.mu.Lock()
+	c.limiter = newAPILimiter(qps)
+	c.mu.Unlock()
+}
+
+// SetBaseURLs 覆盖网盘主站与 PCS 上传的基础地址，空值保持现有配置不变。
+func (c *Client) SetBaseURLs(panBaseURL, pcsBaseURL string) {
+	c.mu.Lock()
+	if trimmed := strings.TrimRight(strings.TrimSpace(panBaseURL), "/"); trimmed != "" {
+		c.panBaseURL = trimmed
 	}
-	// 读取 body 并解码 JSON
-	defer resp.Body.Close()
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("百度网盘 HTTP 状态异常：%d", resp.StatusCode)
+	if trimmed := strings.TrimRight(strings.TrimSpace(pcsBaseURL), "/"); trimmed != "" {
+		c.pcsBaseURL = trimmed
 	}
-	body, ioErr := io.ReadAll(resp.Body)
-	if ioErr != nil {
-		return ioErr
+	c.mu.Unlock()
+}
+
+// Close 释放客户端持有的空闲连接资源。
+func (c *Client) Close() error {
+	c.mu.RLock()
+	hc := c.httpClient
+	c.mu.RUnlock()
+	if hc != nil {
+		return hc.Close()
 	}
-	// 记录日志
-	helpers.BaiduPanLog.Infof("百度 SDK 请求响应：%s %s\n%s", resp.Request.Method, resp.Request.URL, string(body))
-	// 解码 JSON
-	type ErrorResponse struct {
-		Errmsg string          `json:"errmsg"`
-		Errno  int64           `json:"errno"`
-		Info   json.RawMessage `json:"info"`
+	return nil
+}
+
+func (c *Client) ensureHTTPClient() *cloudkit.Client {
+	c.mu.RLock()
+	hc := c.httpClient
+	c.mu.RUnlock()
+	if hc != nil {
+		return hc
 	}
-	var respBody ErrorResponse
-	err = json.Unmarshal(body, &respBody)
-	if err != nil {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.httpClient == nil {
+		direct := newDirectPooledTransport()
+		c.ownedTransport = direct
+		c.httpClient, _ = cloudkit.NewClient(cloudkit.ClientConfig{
+			UserAgent: defaultUserAgent,
+			Timeout:   defaultAPITimeout,
+			Transport: defaultFallbackRoundTripper{base: direct},
+			DefaultHeaders: map[string]string{
+				"Accept": "application/json; charset=UTF-8",
+			},
+		})
+	}
+	return c.httpClient
+}
+
+func (c *Client) getPanBaseURL() string {
+	c.mu.RLock()
+	base := c.panBaseURL
+	c.mu.RUnlock()
+	if base == "" {
+		return defaultPanBaseURL
+	}
+	return base
+}
+
+func (c *Client) getPCSBaseURL() string {
+	c.mu.RLock()
+	base := c.pcsBaseURL
+	c.mu.RUnlock()
+	if base == "" {
+		return defaultPCSBaseURL
+	}
+	return base
+}
+
+func (c *Client) waitRateLimit(ctx context.Context) error {
+	c.mu.RLock()
+	limiter := c.limiter
+	c.mu.RUnlock()
+	if limiter == nil {
+		return nil
+	}
+	return limiter.Wait(ctx)
+}
+
+func sanitizeBaiduRequestURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	sanitized := *u
+	sanitized.User = nil
+	sanitized.Fragment = ""
+	if method := u.Query().Get("method"); method != "" {
+		q := url.Values{}
+		q.Set("method", method)
+		sanitized.RawQuery = q.Encode()
+	} else {
+		sanitized.RawQuery = ""
+	}
+	return sanitized.String()
+}
+
+type baiduErrorEnvelope struct {
+	Errmsg    string          `json:"errmsg"`
+	Errno     int64           `json:"errno"`
+	ErrorCode int64           `json:"error_code"`
+	ErrorMsg  string          `json:"error_msg"`
+	Info      json.RawMessage `json:"info"`
+}
+
+func (e baiduErrorEnvelope) effectiveError() (int64, string) {
+	if e.Errno != 0 {
+		return e.Errno, e.Errmsg
+	}
+	if e.ErrorCode != 0 {
+		return e.ErrorCode, e.ErrorMsg
+	}
+	return 0, ""
+}
+
+func classifyBaiduErrno(statusCode int, errno int64, errmsg string, retryAfter time.Duration) error {
+	msg := errmsg
+	if msg == "" {
+		var ok bool
+		msg, ok = ErrorMap[errno]
+		if !ok {
+			msg = fmt.Sprintf("未知错误码 %d", errno)
+		}
+	}
+	if isTokenErrno(errno) {
+		// 凭证类错误不影响 refresh_token，等待定时任务刷新后自动恢复
+		return &TokenInvalidError{Errno: errno, Detail: msg}
+	}
+	return &APIError{
+		HTTPStatus: statusCode,
+		Errno:      errno,
+		Message:    msg,
+		RetryAfter: retryAfter,
+	}
+}
+
+func (c *Client) classifyResponse(
+	reqMethod string,
+	reqURL *url.URL,
+	statusCode int,
+	header http.Header,
+	body []byte,
+	isFileManager bool,
+	hasData bool,
+	token string,
+) error {
+	retryAfter := cloudkit.ParseRetryAfter(header.Get("Retry-After"), time.Now())
+	if statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices {
+		var env baiduErrorEnvelope
+		_ = json.Unmarshal(body, &env)
+		if errno, errmsg := env.effectiveError(); errno != 0 {
+			return classifyBaiduErrno(statusCode, errno, errmsg, retryAfter)
+		}
+		return &APIError{
+			HTTPStatus: statusCode,
+			RetryAfter: retryAfter,
+		}
+	}
+
+	sanitizedURL := sanitizeBaiduRequestURL(reqURL)
+	if helpers.BaiduPanLog != nil {
+		helpers.BaiduPanLog.SensitiveDebugText(fmt.Sprintf("百度 SDK 请求响应：%s %s", reqMethod, sanitizedURL), string(body), token)
+	}
+
+	var respBody baiduErrorEnvelope
+	if err := json.Unmarshal(body, &respBody); err != nil {
 		return err
 	}
+
 	// 文件管理的顶层成功不代表每个条目成功；其他接口的 info 保持原有语义。
-	isFileManager := resp.Request.URL.Query().Get("method") == "filemanager"
 	if isFileManager {
 		var envelope struct {
 			Errno *int64          `json:"errno"`
@@ -363,63 +686,207 @@ func (c *Client) handleError(err error, resp *http.Response, respData any) error
 		}
 	}
 	if isFileManager && respBody.Errno == 0 && len(respBody.Info) > 0 {
-		var items []ErrorResponse
+		var items []baiduErrorEnvelope
 		if err := json.Unmarshal(respBody.Info, &items); err != nil {
 			return err
 		}
 		for _, item := range items {
-			if item.Errno != 0 {
+			if itemErrno, _ := item.effectiveError(); itemErrno != 0 {
 				respBody = item
 				break
 			}
 		}
 	}
-	// 检查 errno 是否为 0
-	if respBody.Errno != 0 {
-		msg := respBody.Errmsg
-		if msg == "" {
-			var ok bool
-			msg, ok = ErrorMap[respBody.Errno]
-			if !ok {
-				msg = fmt.Sprintf("未知错误码 %d", respBody.Errno)
-			}
-		}
-		if isTokenErrno(respBody.Errno) {
-			// 凭证类错误不影响 refresh_token，等待定时任务刷新后自动恢复
-			return &TokenInvalidError{Errno: respBody.Errno, Detail: msg}
-		}
-		return fmt.Errorf("百度 SDK 请求失败：%s", msg)
+
+	errno, errmsg := respBody.effectiveError()
+	if errno != 0 {
+		return classifyBaiduErrno(statusCode, errno, errmsg, retryAfter)
 	}
-	// 检查 respData 是否为空
-	if respData == nil && !isFileManager {
-		helpers.BaiduPanLog.Errorf("百度 SDK 请求失败：响应数据为空")
-		return err
+
+	if !hasData && !isFileManager {
+		if helpers.BaiduPanLog != nil {
+			helpers.BaiduPanLog.Errorf("百度 SDK 请求失败：响应数据为空")
+		}
+		return fmt.Errorf("百度网盘响应数据为空")
 	}
 	return nil
 }
 
+// handleError 供直接解析 *http.Response 的内部测试和兼容路径使用。
+func (c *Client) handleError(err error, resp *http.Response, respData any) error {
+	if err != nil {
+		return err
+	}
+	if resp == nil || resp.Body == nil {
+		return fmt.Errorf("百度网盘响应为空")
+	}
+	defer resp.Body.Close()
+
+	body, ioErr := io.ReadAll(resp.Body)
+	if ioErr != nil {
+		return ioErr
+	}
+	var (
+		reqMethod     string
+		reqURL        *url.URL
+		isFileManager bool
+	)
+	if resp.Request != nil {
+		reqMethod = resp.Request.Method
+		reqURL = resp.Request.URL
+		if reqURL != nil {
+			isFileManager = reqURL.Query().Get("method") == "filemanager"
+		}
+	}
+	return c.classifyResponse(reqMethod, reqURL, resp.StatusCode, resp.Header, body, isFileManager, respData != nil, c.getAccessToken())
+}
+
+func (c *Client) doAPIRequest(
+	ctx context.Context,
+	baseURL string,
+	buildSpec func(accessToken string) cloudkit.RequestSpec,
+	timeout time.Duration,
+	allowRateLimitRetry bool,
+	isFileManager bool,
+) (*cloudkit.Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hc := c.ensureHTTPClient()
+	maxRetries := 0
+	if allowRateLimitRetry {
+		maxRetries = max(0, rateLimitMaxRetries)
+	}
+
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := c.waitRateLimit(ctx); err != nil {
+			return nil, err
+		}
+
+		token := c.getAccessToken()
+		spec := buildSpec(token)
+		if !strings.HasPrefix(strings.ToLower(spec.Path), "http://") && !strings.HasPrefix(strings.ToLower(spec.Path), "https://") {
+			spec.Path = strings.TrimRight(baseURL, "/") + "/" + strings.TrimLeft(spec.Path, "/")
+		}
+
+		opts := cloudkit.WithRetries(0).WithLogSecrets(token)
+		if timeout > 0 {
+			opts.WithTimeout(timeout)
+		}
+
+		resp, err := hc.Do(ctx, spec, opts)
+		if err != nil {
+			return nil, err
+		}
+
+		var (
+			reqMethod string
+			reqURL    *url.URL
+		)
+		if resp.Request != nil {
+			reqMethod = resp.Request.Method
+			reqURL = resp.Request.URL
+		}
+		checkErr := c.classifyResponse(reqMethod, reqURL, resp.StatusCode, resp.Header, resp.Body, isFileManager, len(resp.Body) > 0, token)
+		if checkErr == nil {
+			return resp, nil
+		}
+
+		if apiErr, ok := errors.AsType[*APIError](checkErr); ok && apiErr.IsRateLimited() && attempt < maxRetries {
+			wait := apiErr.RetryAfterDuration()
+			if wait <= 0 {
+				wait = rateLimitRetryBaseDelay << attempt
+			}
+			if rateLimitRetryMaxDelay > 0 && wait > rateLimitRetryMaxDelay {
+				wait = rateLimitRetryMaxDelay
+			}
+			if wait > 0 {
+				timer := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, ctx.Err()
+				case <-timer.C:
+				}
+			}
+			continue
+		}
+		return nil, helpers.WithLogSecrets(checkErr, token)
+	}
+	return nil, fmt.Errorf("百度网盘请求未返回有效结果")
+}
+
+func normalizeBaiduPath(path string) string {
+	if path == "" {
+		return "/"
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return filepath.ToSlash(path)
+}
+
+type uinfoResponse struct {
+	Uk        *int64  `json:"uk,omitempty"`
+	BaiduName *string `json:"baidu_name,omitempty"`
+	VipType   *int32  `json:"vip_type,omitempty"`
+}
+
 func (c *Client) GetUserInfo(ctx context.Context) (*UserInfo, error) {
-	resp, r, err := c.client.UserinfoApi.Xpannasuinfo(ctx).AccessToken(c.getAccessToken()).Execute()
-	// 统一处理错误
-	if c.handleError(err, r, resp) != nil {
+	resp, err := c.doAPIRequest(ctx, c.getPanBaseURL(), func(token string) cloudkit.RequestSpec {
+		return cloudkit.RequestSpec{
+			Method: http.MethodGet,
+			Path:   "/rest/2.0/xpan/nas",
+			Query: url.Values{
+				"method":       {"uinfo"},
+				"openapi":      {"xpansdk"},
+				"access_token": {token},
+			},
+		}
+	}, defaultAPITimeout, true, false)
+	if err != nil {
+		return nil, err
+	}
+	var data uinfoResponse
+	if err := resp.DecodeJSON(&data); err != nil {
 		return nil, err
 	}
 	return &UserInfo{
-		Uk:        resp.Uk,
-		BaiduName: resp.BaiduName,
-		VipType:   resp.VipType,
+		Uk:        data.Uk,
+		BaiduName: data.BaiduName,
+		VipType:   data.VipType,
 	}, nil
 }
 
+type quotaResponse struct {
+	Used  *int64 `json:"used,omitempty"`
+	Total *int64 `json:"total,omitempty"`
+}
+
 func (c *Client) GetQuota(ctx context.Context) (*Quota, error) {
-	resp, r, err := c.client.UserinfoApi.Apiquota(ctx).AccessToken(c.getAccessToken()).Execute()
-	// 统一处理错误
-	if c.handleError(err, r, resp) != nil {
+	resp, err := c.doAPIRequest(ctx, c.getPanBaseURL(), func(token string) cloudkit.RequestSpec {
+		return cloudkit.RequestSpec{
+			Method: http.MethodGet,
+			Path:   "/api/quota",
+			Query: url.Values{
+				"openapi":      {"xpansdk"},
+				"access_token": {token},
+			},
+		}
+	}, defaultAPITimeout, true, false)
+	if err != nil {
+		return nil, err
+	}
+	var data quotaResponse
+	if err := resp.DecodeJSON(&data); err != nil {
 		return nil, err
 	}
 	return &Quota{
-		Used:  resp.Used,
-		Total: resp.Total,
+		Used:  data.Used,
+		Total: data.Total,
 	}, nil
 }
 
@@ -428,48 +895,46 @@ func (c *Client) GetFileList(ctx context.Context, parentPath string, onlyDir int
 }
 
 func (c *Client) GetFileListWithOptions(ctx context.Context, parentPath string, onlyDir int, showEmby int32, start int32, limit int32, options FileListOptions) ([]*FileInfo, error) {
-	startStr := fmt.Sprintf("%d", start)
-	onlyDirStr := fmt.Sprintf("%d", onlyDir)
-	if parentPath == "" {
-		parentPath = "/"
+	parentPath = normalizeBaiduPath(parentPath)
+	resp, err := c.doAPIRequest(ctx, c.getPanBaseURL(), func(token string) cloudkit.RequestSpec {
+		q := url.Values{
+			"method":       {"list"},
+			"openapi":      {"xpansdk"},
+			"access_token": {token},
+			"web":          {"1"},
+			"dir":          {parentPath},
+			"folder":       {strconv.Itoa(onlyDir)},
+			"showempty":    {strconv.FormatInt(int64(showEmby), 10)},
+			"start":        {strconv.FormatInt(int64(start), 10)},
+			"limit":        {strconv.FormatInt(int64(limit), 10)},
+		}
+		if options.Order != "" {
+			q.Set("order", options.Order)
+		}
+		if options.Desc != nil {
+			q.Set("desc", strconv.FormatInt(int64(*options.Desc), 10))
+		}
+		return cloudkit.RequestSpec{
+			Method: http.MethodGet,
+			Path:   "/rest/2.0/xpan/file",
+			Query:  q,
+		}
+	}, defaultAPITimeout, true, false)
+	if err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("获取百度网盘目录列表失败，目录：%s，错误：%s", parentPath, helpers.SafeLogError(err))
+		}
+		return nil, err
 	}
-	// 如果 parentPath 不以 / 开头，则加上 /。
-	if !strings.HasPrefix(parentPath, "/") {
-		parentPath = "/" + parentPath
-	}
-	// 将所有\转为/
-	parentPath = filepath.ToSlash(parentPath)
-	req := c.client.FileinfoApi.Xpanfilelist(ctx).
-		AccessToken(c.getAccessToken()).
-		Web("1").
-		Dir(parentPath).
-		Folder(onlyDirStr).
-		Showempty(showEmby).
-		Start(startStr).
-		Limit(limit)
-	if options.Order != "" {
-		req = req.Order(options.Order)
-	}
-	if options.Desc != nil {
-		req = req.Desc(*options.Desc)
-	}
-	resp, r, err := req.Execute()
-	// 统一处理错误
-	if herr := c.handleError(err, r, resp); herr != nil {
-		helpers.AppLogger.Warnf("获取百度网盘目录列表失败，目录：%s，错误：%v", parentPath, herr)
-		return nil, herr
-	}
-	// 记录日志
-	// 解码 resp
+
 	var listStatus struct {
 		Errno *int32 `json:"errno"`
 	}
-	if err := json.Unmarshal([]byte(resp), &listStatus); err != nil || listStatus.Errno == nil || *listStatus.Errno != 0 {
+	if err := json.Unmarshal(resp.Body, &listStatus); err != nil || listStatus.Errno == nil || *listStatus.Errno != 0 {
 		return nil, fmt.Errorf("百度网盘目录响应缺少明确成功状态")
 	}
 	var fileList FileListResponse
-	err = json.Unmarshal([]byte(resp), &fileList)
-	if err != nil {
+	if err := json.Unmarshal(resp.Body, &fileList); err != nil {
 		return nil, err
 	}
 	if fileList.List == nil {
@@ -478,67 +943,79 @@ func (c *Client) GetFileListWithOptions(ctx context.Context, parentPath string, 
 	return fileList.List, nil
 }
 
-// 调用递归接口获取所有文件，必须传入文件修改时间（上一次同步时间）
+// GetAllFiles 调用递归接口获取所有文件，必须传入文件修改时间（上一次同步时间）。
 func (c *Client) GetAllFiles(ctx context.Context, parentPath string, start int, limit int, mtime int64) (*FileListAllResponse, error) {
-	helpers.AppLogger.Infof("递归获取百度网盘文件列表：父目录：%s，开始：%d，限制：%d，修改时间：%s", parentPath, start, limit, helpers.FormatUnixLogTime(mtime))
-	if parentPath == "" {
-		parentPath = "/"
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("递归获取百度网盘文件列表：父目录：%s，开始：%d，限制：%d，修改时间：%s", parentPath, start, limit, helpers.FormatUnixLogTime(mtime))
 	}
-	// 如果 parentPath 不以 / 开头，则加上 /。
-	if !strings.HasPrefix(parentPath, "/") {
-		parentPath = "/" + parentPath
-	}
-	// 将所有\转为/
-	parentPath = filepath.ToSlash(parentPath)
-	req := c.client.MultimediafileApi.Xpanfilelistall(ctx).AccessToken(c.getAccessToken()).Recursion(int32(1)).Path(parentPath).Start(int32(start)).Limit(int32(limit))
-	if mtime > 0 {
-		req = req.Mtime(fmt.Sprintf("%d", mtime))
-	}
-	resp, r, err := req.Execute()
-	// 统一处理错误
-	if handleErr := c.handleError(err, r, resp); handleErr != nil {
-		return nil, handleErr
-	}
-	// 记录日志
-	// 解码 resp
-	var fileList *FileListAllResponse
-	err = json.Unmarshal([]byte(resp), &fileList)
+	parentPath = normalizeBaiduPath(parentPath)
+	resp, err := c.doAPIRequest(ctx, c.getPanBaseURL(), func(token string) cloudkit.RequestSpec {
+		q := url.Values{
+			"method":       {"listall"},
+			"openapi":      {"xpansdk"},
+			"access_token": {token},
+			"recursion":    {"1"},
+			"path":         {parentPath},
+			"start":        {strconv.Itoa(start)},
+			"limit":        {strconv.Itoa(limit)},
+		}
+		if mtime > 0 {
+			q.Set("mtime", strconv.FormatInt(mtime, 10))
+		}
+		return cloudkit.RequestSpec{
+			Method: http.MethodGet,
+			Path:   "/rest/2.0/xpan/multimedia",
+			Query:  q,
+		}
+	}, defaultAPITimeout, true, false)
 	if err != nil {
+		return nil, err
+	}
+	var fileList *FileListAllResponse
+	if err := json.Unmarshal(resp.Body, &fileList); err != nil {
 		return nil, err
 	}
 	return fileList, nil
 }
 
-// 查询文件详情，也能返回下载链接
+// GetFileDetail 查询文件详情，也能返回下载链接。
 func (c *Client) GetFileDetail(ctx context.Context, fileId string, dlink int32) (*FileDetail, error) {
-	fsidsArr := []int64{}
-	fsidsArr = append(fsidsArr, helpers.StringToInt64(fileId))
-	// 转 JSON
+	fsidsArr := []int64{helpers.StringToInt64(fileId)}
 	fsidsJson, err := json.Marshal(fsidsArr)
 	if err != nil {
 		return nil, err
 	}
 	fsids := string(fsidsJson)
-	helpers.AppLogger.Infof("查询百度网盘文件详情：文件 ID：%s，获取下载链接：%d", fsidsJson, dlink)
-	req := c.client.MultimediafileApi.Xpanmultimediafilemetas(ctx).AccessToken(c.getAccessToken()).Fsids(fsids)
-	if dlink == 1 {
-		req = req.Dlink("1")
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("查询百度网盘文件详情：文件 ID：%s，获取下载链接：%d", fsidsJson, dlink)
 	}
-	resp, r, err := req.Execute()
-	// 统一处理错误
-	if err := c.handleError(err, r, resp); err != nil {
+	resp, err := c.doAPIRequest(ctx, c.getPanBaseURL(), func(token string) cloudkit.RequestSpec {
+		q := url.Values{
+			"method":       {"filemetas"},
+			"openapi":      {"xpansdk"},
+			"access_token": {token},
+			"fsids":        {fsids},
+		}
+		if dlink == 1 {
+			q.Set("dlink", "1")
+		}
+		return cloudkit.RequestSpec{
+			Method: http.MethodGet,
+			Path:   "/rest/2.0/xpan/multimedia",
+			Query:  q,
+		}
+	}, defaultAPITimeout, true, false)
+	if err != nil {
 		return nil, err
 	}
-	// 解码 resp
 	var status struct {
 		Errno *int64 `json:"errno"`
 	}
-	if err := json.Unmarshal([]byte(resp), &status); err != nil || status.Errno == nil || *status.Errno != 0 {
+	if err := json.Unmarshal(resp.Body, &status); err != nil || status.Errno == nil || *status.Errno != 0 {
 		return nil, fmt.Errorf("百度网盘详情响应缺少明确成功状态")
 	}
 	var fileDetail FileDetailResponse
-	err = json.Unmarshal([]byte(resp), &fileDetail)
-	if err != nil {
+	if err := json.Unmarshal(resp.Body, &fileDetail); err != nil {
 		return nil, err
 	}
 	if fileDetail.List == nil {
@@ -595,10 +1072,13 @@ func (b *preloadDownloadBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// GetPreloadDownloadURL 使用固定 Token 和现有 SDK，仅执行一次受限文件元数据请求。
-// 配置和 HTTP 客户端按本次调用复制，不能改变普通共享客户端或触发媒体重定向。
+// GetPreloadDownloadURL 使用固定 Token，仅执行一次受限文件元数据请求。
+// HTTP 客户端按本次调用独立构造，不能改变普通共享客户端或触发媒体重定向。
 func (c *Client) GetPreloadDownloadURL(ctx context.Context, fileID string) (string, error) {
 	failure := &PreloadDownloadError{}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -607,31 +1087,46 @@ func (c *Client) GetPreloadDownloadURL(ctx context.Context, fileID string) (stri
 	if err != nil || id == 0 || token == "" {
 		return "", failure
 	}
-	config := *c.client.GetConfig()
-	config.Debug = false
-	config.DefaultHeader = make(map[string]string, len(config.DefaultHeader)+1)
-	for key, value := range c.client.GetConfig().DefaultHeader {
-		config.DefaultHeader[key] = value
-	}
-	// 禁止自动解压，未知压缩响应直接拒绝，编码体和解码体都受同一上限约束。
-	config.DefaultHeader["Accept-Encoding"] = "identity"
-	baseHTTP := config.HTTPClient
-	if baseHTTP == nil {
-		baseHTTP = http.DefaultClient
-	}
-	httpClient := *baseHTTP
-	httpClient.Jar = nil
-	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	transport := httpClient.Transport
+
+	baseHTTP := c.ensureHTTPClient().HTTPClient()
+	transport := baseHTTP.Transport
 	if transport == nil {
-		transport = http.DefaultTransport
+		transport = defaultFallbackRoundTripper{base: newDirectPooledTransport()}
 	}
-	httpClient.Transport = preloadDownloadTransport{base: transport}
-	config.HTTPClient = &httpClient
-	client := openapiclient.NewAPIClient(&config)
-	body, response, requestErr := client.MultimediafileApi.Xpanmultimediafilemetas(ctx).
-		AccessToken(token).Fsids("[" + strconv.FormatUint(id, 10) + "]").Dlink("1").Execute()
+	httpClient := &http.Client{
+		Transport:     preloadDownloadTransport{base: transport},
+		Timeout:       baseHTTP.Timeout,
+		Jar:           nil,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	targetURL, err := url.Parse(strings.TrimRight(c.getPanBaseURL(), "/") + "/rest/2.0/xpan/multimedia")
+	if err != nil {
+		return "", failure
+	}
+	q := url.Values{
+		"method":       {"filemetas"},
+		"openapi":      {"xpansdk"},
+		"access_token": {token},
+		"fsids":        {"[" + strconv.FormatUint(id, 10) + "]"},
+		"dlink":        {"1"},
+	}
+	targetURL.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL.String(), nil)
+	if err != nil {
+		return "", failure
+	}
+	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("Accept", "application/json; UTF-8")
+	// 禁止自动解压，未知压缩响应直接拒绝，编码体和解码体都受同一上限约束。
+	req.Header.Set("Accept-Encoding", "identity")
+
+	response, requestErr := httpClient.Do(req)
 	if ctx.Err() != nil {
+		if response != nil && response.Body != nil {
+			_ = response.Body.Close()
+		}
 		return "", ctx.Err()
 	}
 	if response == nil {
@@ -647,25 +1142,19 @@ func (c *Client) GetPreloadDownloadURL(ctx context.Context, fileID string) (stri
 		return "", failure
 	}
 	defer response.Body.Close()
+
 	failure.HTTPStatus = response.StatusCode
-	if seconds, parseErr := strconv.ParseInt(response.Header.Get("Retry-After"), 10, 64); parseErr == nil {
-		if seconds > 0 && seconds <= int64((time.Duration(1<<63-1))/time.Second) {
-			failure.RetryAfter = time.Duration(seconds) * time.Second
-		}
-	} else if until, parseErr := http.ParseTime(response.Header.Get("Retry-After")); parseErr == nil && until.After(time.Now()) {
-		failure.RetryAfter = time.Until(until)
-	}
+	failure.RetryAfter = cloudkit.ParseRetryAfter(response.Header.Get("Retry-After"), time.Now())
+
+	bodyBytes, readErr := io.ReadAll(response.Body)
 	var envelope struct {
 		Errno *int          `json:"errno"`
 		List  []*FileDetail `json:"list"`
 	}
-	// SDK 在非 2xx 时不返回正文值；重新读取它已受限、可重读的响应副本即可分类。
-	if requestErr != nil && response.Body != nil {
-		if data, readErr := io.ReadAll(response.Body); readErr == nil && len(data) <= 65536 {
-			body = string(data)
-		}
+	var parseErr error
+	if readErr == nil {
+		parseErr = json.Unmarshal(bodyBytes, &envelope)
 	}
-	parseErr := json.Unmarshal([]byte(body), &envelope)
 	if envelope.Errno != nil {
 		failure.Code = *envelope.Errno
 	}
@@ -678,7 +1167,8 @@ func (c *Client) GetPreloadDownloadURL(ctx context.Context, fileID string) (stri
 		failure.Transient = failure.Code == 0 && (response.StatusCode == 502 || response.StatusCode == 503 || response.StatusCode == 504)
 		return "", failure
 	}
-	if requestErr != nil || parseErr != nil || (response.Header.Get("Content-Encoding") != "" && response.Header.Get("Content-Encoding") != "identity") ||
+	if requestErr != nil || readErr != nil || parseErr != nil ||
+		(response.Header.Get("Content-Encoding") != "" && response.Header.Get("Content-Encoding") != "identity") ||
 		envelope.Errno == nil || failure.Code != 0 || len(envelope.List) != 1 || envelope.List[0] == nil {
 		return "", failure
 	}
@@ -705,56 +1195,120 @@ func (c *Client) Mkdir(ctx context.Context, path string) error {
 	if path == "" {
 		return fmt.Errorf("路径不能为空")
 	}
-	// 如果 path 不以 / 开头，则加上 /。
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
-	// 将所有\转为/
-	path = filepath.ToSlash(path)
-	resp, r, err := c.client.FileuploadApi.Xpanfilecreate(ctx).AccessToken(c.getAccessToken()).Isdir(1).Path(path).Rtype(0).Execute()
-	// 统一处理错误
-	return c.handleError(err, r, resp)
+	path = normalizeBaiduPath(path)
+	_, err := c.doAPIRequest(ctx, c.getPanBaseURL(), func(token string) cloudkit.RequestSpec {
+		return cloudkit.RequestSpec{
+			Method: http.MethodPost,
+			Path:   "/rest/2.0/xpan/file",
+			Query: url.Values{
+				"method":       {"create"},
+				"openapi":      {"xpansdk"},
+				"access_token": {token},
+			},
+			FormBody: url.Values{
+				"path":  {path},
+				"isdir": {"1"},
+				"rtype": {"0"},
+			},
+		}
+	}, defaultAPITimeout, false, false)
+	return err
 }
 
 func (c *Client) Del(ctx context.Context, pathes []string) error {
-	// 将 pathes 转为 JSON
-	newPathes := make([]string, 0)
+	newPathes := make([]string, 0, len(pathes))
 	for _, path := range pathes {
-		if !strings.HasPrefix(path, "/") {
-			path = "/" + path
-		}
-		// 将所有\转为/
-		path = filepath.ToSlash(path)
-		newPathes = append(newPathes, path)
+		newPathes = append(newPathes, normalizeBaiduPath(path))
 	}
 	fileList, err := json.Marshal(newPathes)
 	if err != nil {
 		return err
 	}
-	fileListStr := string(fileList)
-	r, err := c.client.FilemanagerApi.Filemanagerdelete(ctx).AccessToken(c.getAccessToken()).Async(0).Filelist(fileListStr).Execute()
-	// 统一处理错误
-	return c.handleError(err, r, nil)
+	return c.fileManagerRequest(ctx, "delete", string(fileList), "")
 }
 
+// CalculateChunkSizeByFileSize 按百度网盘会员等级上限计算单分片大小（4 MiB / 16 MiB / 32 MiB）。
 func CalculateChunkSizeByFileSize(fileSize int64) int64 {
-	// <= 4 GB，4 MB 分片
+	// <= 4 GiB，4 MiB 分片
 	if fileSize <= 4*1024*1024*1024 {
 		return 4 * 1024 * 1024
 	}
-	// <= 10 GB，16 MB 分片
+	// <= 10 GiB，16 MiB 分片
 	if fileSize <= 10*1024*1024*1024 {
 		return 16 * 1024 * 1024
 	}
-	// <= 20 GB，32 MB 分片
+	// <= 20 GiB，32 MiB 分片
 	if fileSize <= 20*1024*1024*1024 {
 		return 32 * 1024 * 1024
 	}
 	return 0
 }
 
-// 预上传
-func (c *Client) preCreate(ctx context.Context, localPath string, remotePath string) (*openapiclient.Fileprecreateresponse, *helpers.FileChunkMD5Result, error) {
+type precreateInfo struct {
+	FsID  *int64  `json:"fs_id,omitempty"`
+	Path  *string `json:"path,omitempty"`
+	Size  *int64  `json:"size,omitempty"`
+	Md5   *string `json:"md5,omitempty"`
+	Mtime *int64  `json:"mtime,omitempty"`
+	Ctime *int64  `json:"ctime,omitempty"`
+	Isdir *int32  `json:"isdir,omitempty"`
+}
+
+type precreateResponse struct {
+	Errno      *int64         `json:"errno,omitempty"`
+	Path       *string        `json:"path,omitempty"`
+	UploadID   *string        `json:"uploadid,omitempty"`
+	ReturnType *int32         `json:"return_type,omitempty"`
+	BlockList  *[]int         `json:"block_list,omitempty"`
+	Info       *precreateInfo `json:"info,omitempty"`
+	RequestID  *int64         `json:"request_id,omitempty"`
+}
+
+type fileCreateResponse struct {
+	Errno          *int64  `json:"errno,omitempty"`
+	FsID           *int64  `json:"fs_id,omitempty"`
+	Md5            *string `json:"md5,omitempty"`
+	Mtime          *int32  `json:"mtime,omitempty"`
+	Ctime          *int32  `json:"ctime,omitempty"`
+	Path           *string `json:"path,omitempty"`
+	ServerFilename *string `json:"server_filename,omitempty"`
+	Size           *int64  `json:"size,omitempty"`
+	Category       *int32  `json:"category,omitempty"`
+	Isdir          *int32  `json:"isdir,omitempty"`
+}
+
+func (c *Client) preCreateRequest(ctx context.Context, remotePath string, size int64, blockListJSON string) (*precreateResponse, error) {
+	resp, err := c.doAPIRequest(ctx, c.getPanBaseURL(), func(token string) cloudkit.RequestSpec {
+		return cloudkit.RequestSpec{
+			Method: http.MethodPost,
+			Path:   "/rest/2.0/xpan/file",
+			Query: url.Values{
+				"method":       {"precreate"},
+				"openapi":      {"xpansdk"},
+				"access_token": {token},
+			},
+			FormBody: url.Values{
+				"path":       {remotePath},
+				"size":       {strconv.FormatInt(size, 10)},
+				"isdir":      {"0"},
+				"autoinit":   {"1"},
+				"block_list": {blockListJSON},
+				"rtype":      {"2"},
+			},
+		}
+	}, defaultAPITimeout, false, false)
+	if err != nil {
+		return nil, err
+	}
+	var preResp precreateResponse
+	if err := resp.DecodeJSON(&preResp); err != nil {
+		return nil, err
+	}
+	return &preResp, nil
+}
+
+// preCreate 预上传本地文件并计算分片 MD5。
+func (c *Client) preCreate(ctx context.Context, localPath string, remotePath string) (*precreateResponse, *helpers.FileChunkMD5Result, error) {
 	stat, err := os.Stat(localPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("本地文件不存在")
@@ -764,71 +1318,179 @@ func (c *Client) preCreate(ctx context.Context, localPath string, remotePath str
 	if chunkSize <= 0 {
 		return nil, nil, fmt.Errorf("文件大小超出最大支持范围")
 	}
-	// 计算文件的分片
 	chunkMD5, err := helpers.CalculateFileChunkMD5(localPath, chunkSize)
 	if err != nil {
 		return nil, nil, fmt.Errorf("计算文件分片 MD5 失败")
 	}
-	// 将 ChunkMD5.ChunkMD5s 转为 JSON
 	chunkMD5sJson, err := json.Marshal(chunkMD5.ChunkMD5s)
 	if err != nil {
 		return nil, nil, fmt.Errorf("将 ChunkMD5.ChunkMD5s 转为 JSON 失败")
 	}
 	chunkMD5s := string(chunkMD5sJson)
 	chunkMD5.ChunkMD5sJsonStr = chunkMD5s
-	req := c.client.FileuploadApi.Xpanfileprecreate(ctx).AccessToken(c.getAccessToken()).Path(remotePath).Size(int32(size)).Isdir(0).Autoinit(1).Rtype(2).BlockList(chunkMD5s)
-	resp, r, err := req.Execute()
-	// 统一处理错误
-	if c.handleError(err, r, resp) != nil {
+
+	preResp, err := c.preCreateRequest(ctx, remotePath, size, chunkMD5s)
+	if err != nil {
 		return nil, nil, err
 	}
-	return &resp, chunkMD5, nil
+	return preResp, chunkMD5, nil
 }
 
-// 上传文件
+func (c *Client) uploadPart(
+	ctx context.Context,
+	localFile *os.File,
+	fileName string,
+	remotePath string,
+	uploadID string,
+	seqNum int,
+	offset int64,
+	chunkLen int64,
+) error {
+	var headerBuf bytes.Buffer
+	mw := multipart.NewWriter(&headerBuf)
+	if _, err := mw.CreateFormFile("file", fileName); err != nil {
+		return fmt.Errorf("构建分片表单头失败：%w", err)
+	}
+	contentType := mw.FormDataContentType()
+	headerBytes := headerBuf.Bytes()
+	trailerBytes := []byte("\r\n--" + mw.Boundary() + "--\r\n")
+	contentLength := int64(len(headerBytes)) + chunkLen + int64(len(trailerBytes))
+
+	_, err := c.doAPIRequest(ctx, c.getPCSBaseURL(), func(token string) cloudkit.RequestSpec {
+		return cloudkit.RequestSpec{
+			Method: http.MethodPost,
+			Path:   "/rest/2.0/pcs/superfile2",
+			Query: url.Values{
+				"method":       {"upload"},
+				"openapi":      {"xpansdk"},
+				"access_token": {token},
+				"partseq":      {strconv.Itoa(seqNum)},
+				"path":         {remotePath},
+				"uploadid":     {uploadID},
+				"type":         {"tmpfile"},
+			},
+			Headers: http.Header{
+				"Accept": {"text/html;charset=utf8"},
+			},
+			ContentType:   contentType,
+			ContentLength: contentLength,
+			GetBody: func() (io.ReadCloser, error) {
+				section := io.NewSectionReader(localFile, offset, chunkLen)
+				return io.NopCloser(io.MultiReader(
+					bytes.NewReader(headerBytes),
+					section,
+					bytes.NewReader(trailerBytes),
+				)), nil
+			},
+		}
+	}, defaultUploadPartTimeout, true, false)
+	return err
+}
+
+func (c *Client) createFileRequest(ctx context.Context, remotePath string, size int64, uploadID string, blockListJSON string) (*fileCreateResponse, error) {
+	resp, err := c.doAPIRequest(ctx, c.getPanBaseURL(), func(token string) cloudkit.RequestSpec {
+		return cloudkit.RequestSpec{
+			Method: http.MethodPost,
+			Path:   "/rest/2.0/xpan/file",
+			Query: url.Values{
+				"method":       {"create"},
+				"openapi":      {"xpansdk"},
+				"access_token": {token},
+			},
+			FormBody: url.Values{
+				"path":       {remotePath},
+				"isdir":      {"0"},
+				"size":       {strconv.FormatInt(size, 10)},
+				"uploadid":   {uploadID},
+				"block_list": {blockListJSON},
+				"rtype":      {"2"},
+			},
+		}
+	}, defaultAPITimeout, false, false)
+	if err != nil {
+		return nil, err
+	}
+	var createResp fileCreateResponse
+	if err := resp.DecodeJSON(&createResp); err != nil {
+		return nil, err
+	}
+	return &createResp, nil
+}
+
+// Upload 流式分片上传本地文件到百度网盘，支持 return_type == 2 秒传短路与 >= 2 GiB int64 文件大小。
 func (c *Client) Upload(ctx context.Context, localPath string, remotePath string) (*UploadResult, error) {
-	// 预上传
 	preResp, chunkMD5, err := c.preCreate(ctx, localPath, remotePath)
 	if err != nil {
 		return nil, fmt.Errorf("预上传失败：%w", err)
 	}
-	for _, seqNum := range *preResp.BlockList {
-		// 提取文件分片
-		tempFilePath, err := helpers.ExtractFileChunkToTemp(localPath, chunkMD5.ChunkSize, seqNum)
-		if err != nil {
-			return nil, fmt.Errorf("提取文件分片 %d 失败：%w", seqNum, err)
-		}
-		file, err := os.Open(tempFilePath)
-		if err != nil {
-			os.Remove(tempFilePath)
-			return nil, fmt.Errorf("打开临时文件失败：%w", err)
-		}
-		// 上传分片
-		uresp, ur, uerr := c.client.FileuploadApi.Pcssuperfile2(ctx).AccessToken(c.getAccessToken()).Partseq(fmt.Sprintf("%d", seqNum)).Path(remotePath).Uploadid(*preResp.Uploadid).Type_("tmpfile").File(file).Execute()
-		if c.handleError(uerr, ur, uresp) != nil {
-			// 关闭且删除分片
-			file.Close()
-			os.Remove(tempFilePath)
-			return nil, fmt.Errorf("上传文件分片 %d 失败：%w", seqNum, uerr)
-		}
-		// 关闭且删除分片
-		file.Close()
-		os.Remove(tempFilePath)
+	if preResp == nil {
+		return nil, fmt.Errorf("预上传响应为空")
 	}
-	// 创建文件
-	resp, r, err := c.client.FileuploadApi.Xpanfilecreate(ctx).AccessToken(c.getAccessToken()).Path(remotePath).Isdir(0).Size(int32(chunkMD5.FileSize)).Uploadid(*preResp.Uploadid).BlockList(chunkMD5.ChunkMD5sJsonStr).Rtype(2).Execute()
-	// 统一处理错误
-	if c.handleError(err, r, resp) != nil {
+	// return_type == 2 表示云端已存在同内容文件（秒传命中），无需分片上传和 create。
+	if preResp.ReturnType != nil && *preResp.ReturnType == 2 {
+		result := &UploadResult{Path: preResp.Path}
+		if preResp.Info != nil {
+			result.FsId = preResp.Info.FsID
+			result.Md5 = preResp.Info.Md5
+			if preResp.Info.Path != nil {
+				result.Path = preResp.Info.Path
+			}
+			result.Size = preResp.Info.Size
+			if preResp.Info.Mtime != nil {
+				mtime := int32(*preResp.Info.Mtime)
+				result.Mtime = &mtime
+			}
+		}
+		return result, nil
+	}
+
+	if preResp.BlockList != nil && len(*preResp.BlockList) > 0 {
+		if preResp.UploadID == nil || *preResp.UploadID == "" {
+			return nil, fmt.Errorf("预上传响应缺少 uploadid")
+		}
+		localFile, err := os.Open(localPath)
+		if err != nil {
+			return nil, fmt.Errorf("打开本地文件失败：%w", err)
+		}
+		defer localFile.Close()
+
+		fileName := filepath.Base(localPath)
+		for _, seqNum := range *preResp.BlockList {
+			if seqNum < 0 {
+				return nil, fmt.Errorf("上传文件分片 %d 失败：无效的分片序号", seqNum)
+			}
+			offset := int64(seqNum) * chunkMD5.ChunkSize
+			if (chunkMD5.FileSize > 0 && offset >= chunkMD5.FileSize) || (chunkMD5.FileSize == 0 && seqNum > 0) {
+				return nil, fmt.Errorf("上传文件分片 %d 失败：分片偏移越界", seqNum)
+			}
+			chunkLen := min(chunkMD5.ChunkSize, chunkMD5.FileSize-offset)
+			if chunkLen < 0 {
+				chunkLen = 0
+			}
+			if err := c.uploadPart(ctx, localFile, fileName, remotePath, *preResp.UploadID, seqNum, offset, chunkLen); err != nil {
+				return nil, fmt.Errorf("上传文件分片 %d 失败：%w", seqNum, err)
+			}
+		}
+	}
+
+	uploadID := ""
+	if preResp.UploadID != nil {
+		uploadID = *preResp.UploadID
+	}
+	createResp, err := c.createFileRequest(ctx, remotePath, chunkMD5.FileSize, uploadID, chunkMD5.ChunkMD5sJsonStr)
+	if err != nil {
 		return nil, fmt.Errorf("创建文件失败：%w", err)
 	}
 	return &UploadResult{
-		FsId:  resp.FsId,
-		Md5:   resp.Md5,
-		Mtime: resp.Mtime,
+		FsId:  createResp.FsID,
+		Md5:   createResp.Md5,
+		Mtime: createResp.Mtime,
+		Path:  createResp.Path,
+		Size:  createResp.Size,
 	}, nil
 }
 
-// 路径是否存在
+// PathExists 判断远端路径是否存在。
 func (c *Client) PathExists(ctx context.Context, path string) (bool, error) {
 	if path == "" {
 		return false, fmt.Errorf("路径不能为空")
@@ -840,12 +1502,11 @@ func (c *Client) PathExists(ctx context.Context, path string) (bool, error) {
 	return true, nil
 }
 
-// 查询文件是否存在
+// FileExists 查询文件是否存在并返回对应条目。
 func (c *Client) FileExists(ctx context.Context, path string) (*FileInfo, error) {
 	if path == "" {
 		return nil, fmt.Errorf("路径不能为空")
 	}
-	// 查询文件所在文件夹的列表，看文件是否存在
 	parentPath := filepath.ToSlash(filepath.Dir(path))
 	fileName := filepath.Base(path)
 	start := 0
@@ -878,9 +1539,32 @@ type MoveOrCopyItem struct {
 	NewName string `json:"newname"`
 }
 
-// 重命名
-// path：包含文件名的完整路径
-// newName：新文件名
+func (c *Client) fileManagerRequest(ctx context.Context, opera string, fileListJSON string, ondup string) error {
+	_, err := c.doAPIRequest(ctx, c.getPanBaseURL(), func(token string) cloudkit.RequestSpec {
+		form := url.Values{
+			"async":    {"0"},
+			"filelist": {fileListJSON},
+		}
+		if ondup != "" {
+			form.Set("ondup", ondup)
+		}
+		return cloudkit.RequestSpec{
+			Method: http.MethodPost,
+			Path:   "/rest/2.0/xpan/file",
+			Query: url.Values{
+				"method":       {"filemanager"},
+				"opera":        {opera},
+				"openapi":      {"xpansdk"},
+				"access_token": {token},
+			},
+			FormBody: form,
+		}
+	}, defaultAPITimeout, false, true)
+	return err
+}
+
+// Rename 重命名单个文件或目录。
+// path：包含文件名的完整路径；newName：新文件名。
 func (c *Client) Rename(ctx context.Context, path string, newName string) error {
 	if path == "" {
 		return fmt.Errorf("路径不能为空")
@@ -888,12 +1572,10 @@ func (c *Client) Rename(ctx context.Context, path string, newName string) error 
 	if newName == "" {
 		return fmt.Errorf("旧文件名不能为空")
 	}
-	// 提取旧名字
 	oldName := filepath.Base(path)
 	if oldName == newName {
 		return nil
 	}
-	// 构建请求参数
 	fileList := []ReNameItem{
 		{
 			Path:    path,
@@ -904,13 +1586,10 @@ func (c *Client) Rename(ctx context.Context, path string, newName string) error 
 	if err != nil {
 		return fmt.Errorf("将 fileList 转为 JSON 失败：%w", err)
 	}
-
-	r, err := c.client.FilemanagerApi.Filemanagerrename(ctx).AccessToken(c.getAccessToken()).Async(0).Ondup("skip").Filelist(string(fileListStr)).Execute()
-	// 统一处理错误
-	return c.handleError(err, r, nil)
+	return c.fileManagerRequest(ctx, "rename", string(fileListStr), "skip")
 }
 
-// 批量重命名
+// RenameBatch 批量重命名文件或目录。
 func (c *Client) RenameBatch(ctx context.Context, fileList []ReNameItem) error {
 	if len(fileList) == 0 {
 		return fmt.Errorf("文件列表不能为空")
@@ -919,16 +1598,11 @@ func (c *Client) RenameBatch(ctx context.Context, fileList []ReNameItem) error {
 	if err != nil {
 		return fmt.Errorf("将 fileList 转为 JSON 失败：%w", err)
 	}
-
-	r, err := c.client.FilemanagerApi.Filemanagerrename(ctx).AccessToken(c.getAccessToken()).Async(0).Ondup("skip").Filelist(string(fileListStr)).Execute()
-	// 统一处理错误
-	return c.handleError(err, r, nil)
+	return c.fileManagerRequest(ctx, "rename", string(fileListStr), "skip")
 }
 
-// 移动
-// 如果 newName 不等于旧文件名，则会移动并改名
-// path：包含文件名的完整路径
-// newPath：新路径，不包含文件名
+// Move 移动单个文件或目录；若 newName 不等于旧文件名则同时改名。
+// path：包含文件名的完整路径；newPath：新路径，不包含文件名。
 func (c *Client) Move(ctx context.Context, path string, newPath string, newName string) error {
 	if path == "" {
 		return fmt.Errorf("路径不能为空")
@@ -936,12 +1610,10 @@ func (c *Client) Move(ctx context.Context, path string, newPath string, newName 
 	if newName == "" {
 		return fmt.Errorf("旧文件名不能为空")
 	}
-	// 提取旧名字
 	oldName := filepath.Base(path)
 	if oldName == newName {
 		return nil
 	}
-	// 构建请求参数
 	fileList := []MoveOrCopyItem{
 		{
 			Path:    path,
@@ -953,18 +1625,15 @@ func (c *Client) Move(ctx context.Context, path string, newPath string, newName 
 	if err != nil {
 		return fmt.Errorf("将 fileList 转为 JSON 失败：%w", err)
 	}
-
-	resp, rerr := c.client.FilemanagerApi.Filemanagermove(ctx).AccessToken(c.getAccessToken()).Async(0).Ondup("skip").Filelist(string(fileListStr)).Execute()
-	return c.handleError(rerr, resp, nil)
+	return c.fileManagerRequest(ctx, "move", string(fileListStr), "skip")
 }
 
-// 批量移动
+// MoveBatch 批量移动文件或目录。
 func (c *Client) MoveBatch(ctx context.Context, fileList []MoveOrCopyItem) error {
 	if len(fileList) == 0 {
 		return fmt.Errorf("文件列表不能为空")
 	}
-	newFileList := make([]MoveOrCopyItem, 0)
-	// 检查 fileList，如果 path 和 dest 不以 / 开头，则在开头添加 /。
+	newFileList := make([]MoveOrCopyItem, 0, len(fileList))
 	for _, item := range fileList {
 		if !strings.HasPrefix(item.Path, "/") {
 			item.Path = "/" + item.Path
@@ -978,15 +1647,14 @@ func (c *Client) MoveBatch(ctx context.Context, fileList []MoveOrCopyItem) error
 	if err != nil {
 		return fmt.Errorf("将 fileList 转为 JSON 失败：%w", err)
 	}
-	helpers.BaiduPanLog.Debugf("移动文件列表：%s", string(fileListStr))
-
-	resp, rerr := c.client.FilemanagerApi.Filemanagermove(ctx).AccessToken(c.getAccessToken()).Async(0).Ondup("skip").Filelist(string(fileListStr)).Execute()
-	return c.handleError(rerr, resp, nil)
+	if helpers.BaiduPanLog != nil {
+		helpers.BaiduPanLog.Debugf("移动文件列表：%s", string(fileListStr))
+	}
+	return c.fileManagerRequest(ctx, "move", string(fileListStr), "skip")
 }
 
-// 复制
-// path：包含文件名的完整路径
-// newPath：新路径，不包含文件名
+// Copy 复制单个文件或目录。
+// path：包含文件名的完整路径；newPath：新路径，不包含文件名。
 func (c *Client) Copy(ctx context.Context, path string, newPath string) error {
 	if path == "" {
 		return fmt.Errorf("路径不能为空")
@@ -994,9 +1662,7 @@ func (c *Client) Copy(ctx context.Context, path string, newPath string) error {
 	if newPath == "" {
 		return fmt.Errorf("新路径不能为空")
 	}
-	// 提取旧名字
 	oldName := filepath.Base(path)
-	// 构建请求参数
 	fileList := []MoveOrCopyItem{
 		{
 			Path:    path,
@@ -1008,12 +1674,10 @@ func (c *Client) Copy(ctx context.Context, path string, newPath string) error {
 	if err != nil {
 		return fmt.Errorf("将 fileList 转为 JSON 失败：%w", err)
 	}
-
-	resp, rerr := c.client.FilemanagerApi.Filemanagercopy(ctx).AccessToken(c.getAccessToken()).Async(0).Ondup("skip").Filelist(string(fileListStr)).Execute()
-	return c.handleError(rerr, resp, nil)
+	return c.fileManagerRequest(ctx, "copy", string(fileListStr), "skip")
 }
 
-// 批量复制
+// CopyBatch 批量复制文件或目录。
 func (c *Client) CopyBatch(ctx context.Context, fileList []MoveOrCopyItem) error {
 	if len(fileList) == 0 {
 		return fmt.Errorf("文件列表不能为空")
@@ -1022,7 +1686,5 @@ func (c *Client) CopyBatch(ctx context.Context, fileList []MoveOrCopyItem) error
 	if err != nil {
 		return fmt.Errorf("将 fileList 转为 JSON 失败：%w", err)
 	}
-
-	resp, rerr := c.client.FilemanagerApi.Filemanagercopy(ctx).AccessToken(c.getAccessToken()).Async(0).Ondup("skip").Filelist(string(fileListStr)).Execute()
-	return c.handleError(rerr, resp, nil)
+	return c.fileManagerRequest(ctx, "copy", string(fileListStr), "skip")
 }

@@ -264,3 +264,92 @@ func TestCleanupStaleRecycleCancellationBeforeDelete(t *testing.T) {
 		t.Fatalf("取消后不能继续永久删除：deletes=%d，err=%v", deletes, err)
 	}
 }
+
+func TestCleanupStaleScheduledSkipsRecycleUnlessDirtyOrFallbackDue(t *testing.T) {
+	f := newCopyFixture()
+	now := time.Unix(1_700_000_000, 0)
+	f.manager.setRecycleClock(func() time.Time { return now })
+
+	var recycleScans int
+	f.api.listRecycle = func(_ context.Context, offset, limit int) (*v115open.RecycleList, error) {
+		recycleScans++
+		return &v115open.RecycleList{Offset: offset, Limit: limit, Count: 0}, nil
+	}
+
+	// First scheduled run performs initial full recycle scan.
+	if err := f.manager.cleanupStaleScheduled(t.Context(), f.source, f.api); err != nil {
+		t.Fatalf("initial scheduled sweep err = %v", err)
+	}
+	if recycleScans != 1 {
+		t.Fatalf("initial recycle scans = %d, want 1", recycleScans)
+	}
+
+	// Clean run within 6h skips recycle scan.
+	now = now.Add(time.Hour)
+	if err := f.manager.cleanupStaleScheduled(t.Context(), f.source, f.api); err != nil {
+		t.Fatalf("clean scheduled sweep err = %v", err)
+	}
+	if recycleScans != 1 {
+		t.Fatalf("clean scheduled sweep should skip recycle, scans = %d, want 1", recycleScans)
+	}
+
+	// Deleting an operation marks account dirty -> next scheduled sweep scans immediately.
+	f.dirs["500"] = staleTestDirectory("500", 99)
+	f.api.del = func(_ context.Context, ids []string, _ string) (bool, error) {
+		for _, id := range ids {
+			delete(f.dirs, id)
+		}
+		return true, nil
+	}
+	if err := f.manager.removeOperation(t.Context(), f.source, operationDirectory{id: "500", parentID: "90", name: f.dirs["500"].FileName}, f.api, time.Time{}); err != nil {
+		t.Fatalf("removeOperation err = %v", err)
+	}
+	now = now.Add(time.Minute)
+	if err := f.manager.cleanupStaleScheduled(t.Context(), f.source, f.api); err != nil {
+		t.Fatalf("dirty scheduled sweep err = %v", err)
+	}
+	if recycleScans != 2 {
+		t.Fatalf("dirty scheduled sweep should scan recycle, scans = %d, want 2", recycleScans)
+	}
+
+	// Subsequent clean run within 6h skips again.
+	now = now.Add(5*time.Hour + 59*time.Minute)
+	if err := f.manager.cleanupStaleScheduled(t.Context(), f.source, f.api); err != nil {
+		t.Fatalf("pre-fallback scheduled sweep err = %v", err)
+	}
+	if recycleScans != 2 {
+		t.Fatalf("pre-fallback sweep should skip recycle, scans = %d, want 2", recycleScans)
+	}
+
+	// Fallback interval (6h) forces full recycle scan even without dirty mark.
+	now = now.Add(time.Minute)
+	if err := f.manager.cleanupStaleScheduled(t.Context(), f.source, f.api); err != nil {
+		t.Fatalf("fallback scheduled sweep err = %v", err)
+	}
+	if recycleScans != 3 {
+		t.Fatalf("fallback sweep should scan recycle, scans = %d, want 3", recycleScans)
+	}
+
+	// Concurrent dirty mark during cleanupRecycle keeps dirty=true for next run.
+	firstScan := true
+	f.api.listRecycle = func(_ context.Context, offset, limit int) (*v115open.RecycleList, error) {
+		recycleScans++
+		if firstScan {
+			firstScan = false
+			f.manager.markRecycleDirty(f.source)
+		}
+		return &v115open.RecycleList{Offset: offset, Limit: limit, Count: 0}, nil
+	}
+	f.manager.markRecycleDirty(f.source)
+	now = now.Add(time.Minute)
+	if err := f.manager.cleanupStaleScheduled(t.Context(), f.source, f.api); err != nil {
+		t.Fatalf("concurrent-dirty sweep err = %v", err)
+	}
+	now = now.Add(time.Minute)
+	if err := f.manager.cleanupStaleScheduled(t.Context(), f.source, f.api); err != nil {
+		t.Fatalf("post-concurrent-dirty sweep err = %v", err)
+	}
+	if recycleScans != 5 {
+		t.Fatalf("expected concurrent dirty mark to trigger follow-up scan, scans = %d, want 5", recycleScans)
+	}
+}

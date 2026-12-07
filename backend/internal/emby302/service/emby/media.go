@@ -1,7 +1,6 @@
 package emby
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -136,6 +135,10 @@ func (upstream *Session) findVideoPreviewInfos(ctx context.Context, source *json
 	}
 
 	// 未启用配置
+	if config.C == nil || config.C.VideoPreview == nil {
+		resChan <- nil
+		return
+	}
 	cfg := config.C.VideoPreview
 	srcContainer, _ := source.Attr("Container").String()
 	if !cfg.Enable || !cfg.ContainerValid(srcContainer) {
@@ -144,7 +147,12 @@ func (upstream *Session) findVideoPreviewInfos(ctx context.Context, source *json
 	}
 
 	// 转换 OpenList 绝对路径
-	openlistPathRes := path.Emby2OpenlistContext(ctx, upstream.Client, source.Attr("Path").Val().(string))
+	srcPath, ok := source.Attr("Path").String()
+	if !ok || srcPath == "" {
+		resChan <- nil
+		return
+	}
+	openlistPathRes := path.Emby2OpenlistContext(ctx, upstream.Client, srcPath)
 	var transcodingList []openlist.TranscodingVideoInfo
 	var subtitleList []openlist.TranscodingSubtitleInfo
 	firstFetchSuccess := false
@@ -203,9 +211,10 @@ func (upstream *Session) findVideoPreviewInfos(ctx context.Context, source *json
 			copySource.Attr("Name").Set(fmt.Sprintf("(%s_%s) %s", transcode.TemplateId, format, originName))
 
 			// 这里的 ID 必须不同于原始 ID, 同时要能反推出原始 ID。
+			srcID, _ := source.Attr("Id").String()
 			newId := fmt.Sprintf(
 				"%s%s%s%s%s%s%s",
-				source.Attr("Id").Val(), MediaSourceIdSegment,
+				srcID, MediaSourceIdSegment,
 				transcode.TemplateId, MediaSourceIdSegment,
 				format, MediaSourceIdSegment,
 				openlist.PathEncode(openlistPathRes.Path),
@@ -502,7 +511,7 @@ func resolveItemInfo(c *gin.Context, routeType RouteType) (ItemInfo, error) {
 //
 // 优先返回请求参数中的值, 如果两者都获取不到, 就返回空字符串
 func getRequestMediaSourceId(c *gin.Context) string {
-	if c == nil {
+	if c == nil || c.Request == nil {
 		return ""
 	}
 
@@ -513,11 +522,16 @@ func getRequestMediaSourceId(c *gin.Context) string {
 	}
 
 	// 2 从请求体中获取
-	bodyBytes, err := io.ReadAll(c.Request.Body)
-	if err != nil {
+	if c.Request.Body == nil {
 		return ""
 	}
-	c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
+	bodyBytes, newBody, err := https.ExtractReqBody(c.Request.Body)
+	if newBody != nil {
+		c.Request.Body = newBody
+	}
+	if err != nil || len(bodyBytes) == 0 {
+		return ""
+	}
 
 	var BodyHolder struct {
 		MediaSourceId string
@@ -570,7 +584,7 @@ func getAllPreviewTemplateIds() []string {
 
 	res := make([]string, 0, len(allIds))
 	for _, id := range allIds {
-		if config.C.VideoPreview.IsTemplateIgnore(id) {
+		if config.C != nil && config.C.VideoPreview.IsTemplateIgnore(id) {
 			continue
 		}
 		res = append(res, id)

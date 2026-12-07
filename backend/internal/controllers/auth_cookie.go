@@ -3,6 +3,7 @@ package controllers
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"qmediasync/internal/helpers"
@@ -68,10 +69,17 @@ func ValidateJWT(tokenString string) (*LoginUser, error) {
 }
 
 func isSecureCookie(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
 	if c.Request.TLS != nil {
 		return true
 	}
-	return c.Request.Header.Get("X-Forwarded-Proto") == "https"
+	if forwardedProto := c.Request.Header.Get("X-Forwarded-Proto"); forwardedProto != "" {
+		proto := strings.ToLower(strings.TrimSpace(strings.Split(forwardedProto, ",")[0]))
+		return proto == "https"
+	}
+	return false
 }
 
 func setSessionCookies(c *gin.Context, tokenString string, csrfToken string, maxAge int) {

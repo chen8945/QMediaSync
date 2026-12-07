@@ -44,10 +44,23 @@ func (m *Manager) cleanup(ctx context.Context, source SourceKey, dir operationDi
 // CleanupStale 重试已知目录、回收保留根目录下的过期目录，再永久删除归属已核验的回收站目录。
 // 各阶段先完整列出候选再删除，不创建缺失根目录；每账号共用一分钟预算、每次删除最多十秒。
 func (m *Manager) CleanupStale(ctx context.Context, source SourceKey, client *v115open.OpenClient) error {
-	return m.cleanupStale(ctx, source, playbackCalls(client))
+	return m.cleanupStaleWithPolicy(ctx, source, playbackCalls(client), true)
+}
+
+// CleanupStaleScheduled 用于定时维护：清理待删/过期临时目录，并在无删除脏标记且距上次全量回收站扫描不足 6 小时时跳过回收站扫描。
+func (m *Manager) CleanupStaleScheduled(ctx context.Context, source SourceKey, client *v115open.OpenClient) error {
+	return m.cleanupStaleScheduled(ctx, source, playbackCalls(client))
 }
 
 func (m *Manager) cleanupStale(ctx context.Context, source SourceKey, api copyCalls) error {
+	return m.cleanupStaleWithPolicy(ctx, source, api, true)
+}
+
+func (m *Manager) cleanupStaleScheduled(ctx context.Context, source SourceKey, api copyCalls) error {
+	return m.cleanupStaleWithPolicy(ctx, source, api, false)
+}
+
+func (m *Manager) cleanupStaleWithPolicy(ctx context.Context, source SourceKey, api copyCalls, forceRecycle bool) error {
 	if !m.startWork() {
 		return context.Canceled
 	}
@@ -119,8 +132,10 @@ func (m *Manager) cleanupStale(ctx context.Context, source SourceKey, api copyCa
 			}
 		}
 	}
-	if err := m.cleanupRecycle(ctx, source, rootID, api); err != nil {
-		return errors.Join(cleanupErr, fmt.Errorf("回收站清理失败：%w", err))
+	if forceRecycle || m.shouldScanRecycle(source) {
+		if err := m.cleanupRecycle(ctx, source, rootID, api); err != nil {
+			return errors.Join(cleanupErr, fmt.Errorf("回收站清理失败：%w", err))
+		}
 	}
 	return cleanupErr
 }
@@ -183,6 +198,7 @@ func (m *Manager) removeOperation(ctx context.Context, source SourceKey, dir ope
 	if v115open.IsAlreadyDeleted(err) {
 		return nil
 	}
+	m.markRecycleDirty(source)
 	if err == nil && !deleted {
 		return errors.New("删除接口未确认成功")
 	}

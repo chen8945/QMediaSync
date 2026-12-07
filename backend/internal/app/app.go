@@ -2,8 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"qmediasync/internal/controllers"
+	"qmediasync/internal/db"
 	"qmediasync/internal/directoryops"
 	"qmediasync/internal/directoryupload"
 	"qmediasync/internal/emby"
@@ -37,6 +38,7 @@ var QMSApp *App
 
 type App struct {
 	isRelease       bool
+	serverMu        sync.Mutex
 	httpServer      *http.Server
 	httpsServer     *http.Server
 	fnosProxy       *fnosproxy.Service
@@ -251,6 +253,7 @@ func (app *App) Stop() {
 		}
 	}
 	cancelCron()
+	db.StopKeepAlive()
 	if !drained {
 		helpers.AppLogger.Warnf("仍有后台工作未退出，保留它们使用的共享连接与日志")
 		return
@@ -262,13 +265,30 @@ func (app *App) Stop() {
 	if requestStatWriter != nil {
 		requestStatWriter.Close()
 	}
+	if db.Db != nil && db.Db.Config != nil {
+		sqlDB, err := db.Db.DB()
+		if err != nil {
+			helpers.AppLogger.Warnf("获取数据库连接失败：%v", err)
+		} else if sqlDB != nil {
+			if err := sqlDB.Close(); err != nil {
+				helpers.AppLogger.Warnf("关闭数据库连接失败：%v", err)
+			}
+		}
+	}
 	helpers.CloseLogger() // 关闭日志
 }
 
 // shutdownHTTPServers 停止接收新请求并等待现有 handler 退出。
 func (app *App) shutdownHTTPServers() error {
+	if app == nil {
+		return nil
+	}
+	app.serverMu.Lock()
+	servers := []*http.Server{app.httpServer, app.httpsServer}
+	app.serverMu.Unlock()
+
 	var shutdownErr error
-	for _, server := range []*http.Server{app.httpServer, app.httpsServer} {
+	for _, server := range servers {
 		if server == nil {
 			continue
 		}
@@ -282,46 +302,66 @@ func (app *App) shutdownHTTPServers() error {
 	return shutdownErr
 }
 
+func newMainHTTPServer(addr string, handler http.Handler, tlsConfig *tls.Config) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+		TLSConfig:         tlsConfig,
+	}
+}
+
+func logServerListenError(protocol string, err error) {
+	if helpers.AppLogger != nil && helpers.AppLogger.Logger != nil {
+		helpers.AppLogger.Errorf("%s 服务监听异常退出：%v", protocol, err)
+		return
+	}
+	log.Printf("%s 服务监听异常退出：%v", protocol, err)
+}
+
 func (app *App) StartHttpsServer(r *gin.Engine) {
 	certFile := filepath.Join(helpers.RootDir, "config", "server.crt")
 	keyFile := filepath.Join(helpers.RootDir, "config", "server.key")
 	if !helpers.PathExists(certFile) || !helpers.PathExists(keyFile) {
 		return
 	}
-	go func() {
-		// 在 12332 端口上启动 HTTPS 服务
-		sslHost := ""
-		// 启动 Web Server
-		if !helpers.IsRelease {
-			sslHost = "localhost:12332"
-		} else {
-			sslHost = helpers.GlobalConfig.HttpsHost
-		}
-		app.httpsServer = &http.Server{
-			Addr:    sslHost,
-			Handler: r,
-		}
+	// 在 12332 端口上启动 HTTPS 服务
+	sslHost := helpers.GlobalConfig.HttpsHost
+	if !helpers.IsRelease {
+		sslHost = "localhost:12332"
+	}
+	server := newMainHTTPServer(sslHost, r, &tls.Config{
+		MinVersion: tls.VersionTLS12,
+	})
+	app.serverMu.Lock()
+	app.httpsServer = server
+	app.serverMu.Unlock()
+
+	go func(srv *http.Server) {
 		// 没有证书则回退到普通 HTTP
-		weberr := app.httpsServer.ListenAndServeTLS(certFile, keyFile)
-		if weberr != nil {
-			fmt.Println("ListenAndServe error:", weberr)
+		weberr := srv.ListenAndServeTLS(certFile, keyFile)
+		if weberr != nil && !errors.Is(weberr, http.ErrServerClosed) {
+			logServerListenError("HTTPS", weberr)
 		}
-	}()
+	}(server)
 }
 
 func (app *App) StartHttpServer(r *gin.Engine) {
 	host := helpers.GlobalConfig.HttpHost
 	// 同时在 12333 端口上启动 HTTP 服务
-	app.httpServer = &http.Server{
-		Addr:    host,
-		Handler: r,
-	}
-	go func() {
-		weberr := app.httpServer.ListenAndServe()
-		if weberr != nil {
-			fmt.Println("ListenAndServe error:", weberr)
+	server := newMainHTTPServer(host, r, nil)
+	app.serverMu.Lock()
+	app.httpServer = server
+	app.serverMu.Unlock()
+
+	go func(srv *http.Server) {
+		weberr := srv.ListenAndServe()
+		if weberr != nil && !errors.Is(weberr, http.ErrServerClosed) {
+			logServerListenError("HTTP", weberr)
 		}
-	}()
+	}(server)
 }
 
 func newApp() {

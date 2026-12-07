@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"qmediasync/internal/db/database"
 	"qmediasync/internal/helpers"
 
 	"github.com/glebarez/sqlite"
@@ -48,16 +49,14 @@ func OpenExisting(ctx context.Context, configDir string, config helpers.ConfigDb
 		if pg.SSL {
 			sslMode = "require"
 		}
-		dsn := url.URL{
-			Scheme: "postgres", User: url.UserPassword(pg.User, pg.Password),
-			Path: "/" + pg.Database,
-			// host 放入查询参数，支持 Unix socket，并避免非法主机名的解析错误暴露整个 URI。
-			RawQuery: url.Values{
-				"host": {pg.Host}, "port": {strconv.Itoa(pg.Port)},
-				"sslmode": {sslMode}, "connect_timeout": {"10"},
-			}.Encode(),
-		}
-		sqlDB, err = sql.Open("pgx", dsn.String())
+		sqlDB, err = sql.Open("pgx", BuildPostgresDSN(database.Config{
+			Host:     pg.Host,
+			Port:     pg.Port,
+			User:     pg.User,
+			Password: pg.Password,
+			DBName:   pg.Database,
+			SSLMode:  sslMode,
+		}))
 		if err != nil {
 			return nil, fmt.Errorf("打开 PostgreSQL 连接失败：%w", err)
 		}
@@ -95,4 +94,35 @@ func existingSQLiteDSN(path string) string {
 	dsn := url.URL{Scheme: "file", Path: path}
 	dsn.RawQuery = url.Values{"mode": {"rw"}, "_pragma": {"busy_timeout(10000)"}}.Encode()
 	return dsn.String()
+}
+
+// BuildPostgresDSN 使用 URL 编码安全构造 PostgreSQL 连接串，避免凭据特殊字符破坏 DSN 结构。
+func BuildPostgresDSN(cfg database.Config) string {
+	sslMode := strings.TrimSpace(cfg.SSLMode)
+	if sslMode == "" {
+		sslMode = "disable"
+	}
+	dsn := url.URL{
+		Scheme: "postgres",
+		User:   url.UserPassword(cfg.User, cfg.Password),
+		Path:   "/" + cfg.DBName,
+		// host 放入查询参数，支持 Unix socket，并避免非法主机名的解析错误暴露整个 URI。
+		RawQuery: url.Values{
+			"host":            {cfg.Host},
+			"port":            {strconv.Itoa(cfg.Port)},
+			"sslmode":         {sslMode},
+			"connect_timeout": {"10"},
+		}.Encode(),
+	}
+	return dsn.String()
+}
+
+// SafePostgresSummary 返回不包含密码的 PostgreSQL 连接摘要，供日志和诊断上下文使用。
+func SafePostgresSummary(cfg database.Config) string {
+	sslMode := strings.TrimSpace(cfg.SSLMode)
+	if sslMode == "" {
+		sslMode = "disable"
+	}
+	return fmt.Sprintf("host=%s port=%d user=%s dbname=%s sslmode=%s",
+		cfg.Host, cfg.Port, cfg.User, cfg.DBName, sslMode)
 }

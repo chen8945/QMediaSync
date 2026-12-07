@@ -132,7 +132,7 @@ func TestDirectoryReadVersionRequestScopes(t *testing.T) {
 					}
 					return playbackTestResponse(req, http.StatusOK, `{"state":true,"data":{}}`), nil
 				}))
-				req := client.client.R().SetMethod("POST").SetFormData(tt.form)
+				req := newOpenAPIRequest(http.MethodPost).setFormData(tt.form)
 				_, _, err := client.doAuthRequest(t.Context(), OPEN_BASE_URL+tt.endpoint, req, MakeRequestConfig(0, 0, 5), nil)
 				if err != nil {
 					t.Fatal(err)

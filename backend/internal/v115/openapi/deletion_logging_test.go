@@ -33,6 +33,8 @@ func TestDeletionFailureDiagnostics(t *testing.T) {
 		{name: "success", status: 200, body: `{"state":true}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			GetGlobalExecutor().SetThrottledForTesting(false)
+			t.Cleanup(func() { GetGlobalExecutor().SetThrottledForTesting(false) })
 			var logs bytes.Buffer
 			previous := helpers.V115Log
 			helpers.V115Log = &helpers.QLogger{Logger: log.New(&logs, "", 0)}

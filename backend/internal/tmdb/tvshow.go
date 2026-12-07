@@ -3,9 +3,8 @@ package tmdb
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
-
-	"qmediasync/internal/helpers"
 )
 
 // https://api.themoviedb.org/3/search/tv
@@ -107,203 +106,127 @@ type SeasonDetail struct {
 }
 
 func (c *Client) SearchTv(ctx context.Context, tvName string, year int, language string, switchLanguage bool) (*SearchTvResponse, error) {
-	var respResult SearchTvResponse = SearchTvResponse{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
+	lang := c.resolveLanguage(language)
+	query := url.Values{}
+	query.Set("query", tvName)
 	if year > 0 {
-		req.SetQueryParam("first_air_date_year", fmt.Sprintf("%d", year))
+		query.Set("first_air_date_year", fmt.Sprintf("%d", year))
 	}
-	if language != "" {
-		req.SetQueryParam("language", language)
+	if lang != "" {
+		query.Set("language", lang)
 	}
-	resp, err := c.doRequest(fmt.Sprintf("/search/tv?query=%s", url.QueryEscape(tvName)), req, MakeRequestConfig(2, 5, 5))
+	respResult, err := doTMDBJSON[SearchTvResponse](c, ctx, "搜索电视剧失败", http.MethodGet, "/search/tv", query, MakeRequestConfig(2, 5, 5), true, true)
 	if err != nil {
-		helpers.TMDBLog.Errorf("搜索电视剧失败：%+v", err)
 		return nil, err
 	}
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("搜索电视剧失败：%s", resp.String())
-		return nil, fmt.Errorf("搜索电视剧失败：%s", resp.String())
-	}
 	if len(respResult.Results) == 0 && switchLanguage {
-		// 换一种语言搜索
-		if language == "en-US" {
-			language = "zh-CN"
-		} else {
-			language = "en-US"
-		}
-		return c.SearchTv(ctx, tvName, year, language, false)
+		return c.SearchTv(ctx, tvName, year, fallbackImageLanguage(lang), false)
 	}
-	return &respResult, nil
+	return respResult, nil
 }
 
 func (c *Client) GetTvDetail(ctx context.Context, tvID int64, language string) (*TvDetail, error) {
-	respResult := TvDetail{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
-	// req.SetQueryParam("api_key", c.apiKey)
-	resp, err := c.doRequest(fmt.Sprintf("/tv/%d?language=%s", tvID, language), req, MakeRequestConfig(2, 5, 5))
-	if err != nil {
-		helpers.TMDBLog.Errorf("获取电视剧详情失败：%+v", err)
-		return nil, err
+	lang := c.resolveLanguage(language)
+	query := url.Values{}
+	if lang != "" {
+		query.Set("language", lang)
 	}
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("获取电视剧详情失败：%s", resp.String())
-		return nil, fmt.Errorf("获取电视剧详情失败：%s", resp.String())
-	}
-	return &respResult, nil
+	return doTMDBJSON[TvDetail](c, ctx, "获取电视剧详情失败", http.MethodGet, fmt.Sprintf("/tv/%d", tvID), query, MakeRequestConfig(2, 5, 5), true, true)
 }
 
 // https://api.themoviedb.org/3/tv/{series_id}/images
 // 查询电视剧的图片
-func (c *Client) GetTvImages(ctx context.Context, tvId int64, langauge string) (*Images, error) {
-	respResult := Images{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
-	// req.SetQueryParam("api_key", c.apiKey)
-	resp, err := c.doRequest(fmt.Sprintf("/tv/%d/images?language=%s", tvId, langauge), req, MakeRequestConfig(2, 5, 5))
+func (c *Client) GetTvImages(ctx context.Context, tvId int64, language string) (*Images, error) {
+	lang := c.resolveLanguage(language)
+	path := fmt.Sprintf("/tv/%d/images", tvId)
+
+	query := url.Values{}
+	if lang != "" {
+		query.Set("language", lang)
+	}
+	respResult, err := doTMDBJSON[Images](c, ctx, "获取电视剧图片失败", http.MethodGet, path, query, MakeRequestConfig(2, 5, 5), true, true)
 	if err != nil {
-		helpers.TMDBLog.Errorf("获取电视剧图片失败：%+v", err)
 		return nil, err
 	}
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("获取电视剧图片失败：%s", resp.String())
-		return nil, fmt.Errorf("获取电视剧图片失败：%s", resp.String())
-	}
 	if len(respResult.Posters) == 0 && len(respResult.Backdrops) == 0 && len(respResult.Logos) == 0 {
-		if langauge == "en-US" {
-			langauge = "zh-CN"
-		}
-		// 重新查询
-		resp, err := c.doRequest(fmt.Sprintf("/tv/%d/images?language=%s", tvId, langauge), req, MakeRequestConfig(2, 5, 5))
-		if err != nil {
-			helpers.TMDBLog.Errorf("获取电视剧图片失败：%+v", err)
-			return nil, err
-		}
-		if !resp.IsStatusSuccess() {
-			helpers.TMDBLog.Errorf("获取电视剧图片失败：%s", resp.String())
-			return nil, fmt.Errorf("获取电视剧图片失败：%s", resp.String())
-		}
+		fallbackLang := fallbackImageLanguage(lang)
+		fallbackQuery := url.Values{}
+		fallbackQuery.Set("language", fallbackLang)
+		return doTMDBJSON[Images](c, ctx, "获取电视剧图片失败", http.MethodGet, path, fallbackQuery, MakeRequestConfig(2, 5, 5), true, true)
 	}
-	return &respResult, nil
+	return respResult, nil
 }
 
 // https://api.themoviedb.org/3/tv/{series_id}/credits
 // 查询电视剧的演职人员
-func (c *Client) GetTvCredits(ctx context.Context, tvId int64, langauge string) (*PepolesRes, error) {
-	respResult := PepolesRes{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
-	// req.SetQueryParam("api_key", c.apiKey)
-	resp, err := c.doRequest(fmt.Sprintf("/tv/%d/credits?language=%s", tvId, langauge), req, MakeRequestConfig(2, 5, 5))
-	if err != nil {
-		helpers.TMDBLog.Errorf("获取电视剧演职人员失败：%+v", err)
-		return nil, err
+func (c *Client) GetTvCredits(ctx context.Context, tvId int64, language string) (*PepolesRes, error) {
+	lang := c.resolveLanguage(language)
+	query := url.Values{}
+	if lang != "" {
+		query.Set("language", lang)
 	}
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("获取电视剧演职人员失败：%s", resp.String())
-		return nil, fmt.Errorf("获取电视剧演职人员失败：%s", resp.String())
-	}
-	return &respResult, nil
+	return doTMDBJSON[PepolesRes](c, ctx, "获取电视剧演职人员失败", http.MethodGet, fmt.Sprintf("/tv/%d/credits", tvId), query, MakeRequestConfig(2, 5, 5), false, false)
 }
 
 // https://api.themoviedb.org/3/tv/{series_id}/keywords
 // 查询电视剧的关键词（标签）
 func (c *Client) GetTvKeywords(ctx context.Context, tvId int64) (*TvKeywords, error) {
-	respResult := TvKeywords{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
-	// req.SetQueryParam("api_key", c.apiKey)
-	resp, err := c.doRequest(fmt.Sprintf("/tv/%d/keywords", tvId), req, MakeRequestConfig(2, 5, 5))
-	if err != nil {
-		helpers.TMDBLog.Errorf("获取电视剧关键词失败：%+v", err)
-		return nil, err
-	}
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("获取电视剧关键词失败：%s", resp.String())
-		return nil, fmt.Errorf("获取电视剧关键词失败：%s", resp.String())
-	}
-	return &respResult, nil
+	return doTMDBJSON[TvKeywords](c, ctx, "获取电视剧关键词失败", http.MethodGet, fmt.Sprintf("/tv/%d/keywords", tvId), nil, MakeRequestConfig(2, 5, 5), false, false)
 }
 
-func (c *Client) GetTvSeasonDetail(ctx context.Context, tvId int64, seasonNumber int, langauge string) (*SeasonDetail, error) {
-	respResult := SeasonDetail{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
-	// req.SetQueryParam("api_key", c.apiKey)
-	resp, err := c.doRequest(fmt.Sprintf("/tv/%d/season/%d?language=%s", tvId, seasonNumber, langauge), req, MakeRequestConfig(2, 5, 5))
-	if err != nil {
-		helpers.TMDBLog.Errorf("获取电视剧季详情失败：%+v", err)
-		return nil, err
+func (c *Client) GetTvSeasonDetail(ctx context.Context, tvId int64, seasonNumber int, language string) (*SeasonDetail, error) {
+	lang := c.resolveLanguage(language)
+	query := url.Values{}
+	if lang != "" {
+		query.Set("language", lang)
 	}
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("获取电视剧季详情失败：%s", resp.String())
-		return nil, fmt.Errorf("获取电视剧季详情失败：%s", resp.String())
-	}
-	return &respResult, nil
+	return doTMDBJSON[SeasonDetail](c, ctx, "获取电视剧季详情失败", http.MethodGet, fmt.Sprintf("/tv/%d/season/%d", tvId, seasonNumber), query, MakeRequestConfig(2, 5, 5), true, true)
 }
 
 // https://api.themoviedb.org/3/tv/{series_id}/season/{season_number}/credits
 // 查询季的演职人员
-func (c *Client) GetTvSeasonCredits(ctx context.Context, tvId int64, seasonNumber int, langauge string) (*PepolesRes, error) {
-	respResult := PepolesRes{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
-	// req.SetQueryParam("api_key", c.apiKey)
-	resp, err := c.doRequest(fmt.Sprintf("/tv/%d/season/%d/credits?language=%s", tvId, seasonNumber, langauge), req, MakeRequestConfig(2, 5, 5))
-	if err != nil {
-		helpers.TMDBLog.Errorf("获取电视剧季演职人员失败：%+v", err)
-		return nil, err
+func (c *Client) GetTvSeasonCredits(ctx context.Context, tvId int64, seasonNumber int, language string) (*PepolesRes, error) {
+	lang := c.resolveLanguage(language)
+	query := url.Values{}
+	if lang != "" {
+		query.Set("language", lang)
 	}
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("获取电视剧季演职人员失败：%s", resp.String())
-		return nil, fmt.Errorf("获取电视剧季演职人员失败：%s", resp.String())
-	}
-	return &respResult, nil
+	return doTMDBJSON[PepolesRes](c, ctx, "获取电视剧季演职人员失败", http.MethodGet, fmt.Sprintf("/tv/%d/season/%d/credits", tvId, seasonNumber), query, MakeRequestConfig(2, 5, 5), false, false)
 }
 
 // https://api.themoviedb.org/3/tv/{series_id}/season/{season_number}/images
 // 查询季的图片
-func (c *Client) GetTvSeasonImages(ctx context.Context, tvId int64, seasonNumber int, langauge string) (*Images, error) {
-	respResult := Images{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
-	// req.SetQueryParam("api_key", c.apiKey)
-	resp, err := c.doRequest(fmt.Sprintf("/tv/%d/season/%d/images?language=%s", tvId, seasonNumber, langauge), req, MakeRequestConfig(2, 5, 5))
-	if err != nil {
-		helpers.TMDBLog.Errorf("获取电视剧季图片失败：%+v", err)
-		return nil, err
+func (c *Client) GetTvSeasonImages(ctx context.Context, tvId int64, seasonNumber int, language string) (*Images, error) {
+	lang := c.resolveLanguage(language)
+	query := url.Values{}
+	if lang != "" {
+		query.Set("language", lang)
 	}
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("获取电视剧季图片失败：%s", resp.String())
-		return nil, fmt.Errorf("获取电视剧季图片失败：%s", resp.String())
-	}
-	return &respResult, nil
+	return doTMDBJSON[Images](c, ctx, "获取电视剧季图片失败", http.MethodGet, fmt.Sprintf("/tv/%d/season/%d/images", tvId, seasonNumber), query, MakeRequestConfig(2, 5, 5), false, false)
 }
 
-func (c *Client) GetTvEpisodeDetail(ctx context.Context, tvId int64, seasonNumber int, episodeNumber int, langauge string) (*Episode, error) {
-	respResult := Episode{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
-	resp, err := c.doRequest(fmt.Sprintf("/tv/%d/season/%d/episode/%d?language=%s", tvId, seasonNumber, episodeNumber, langauge), req, MakeRequestConfig(2, 5, 5))
-	if err != nil {
-		helpers.TMDBLog.Errorf("获取电视剧集详情失败：%+v", err)
-		return nil, err
+func (c *Client) GetTvEpisodeDetail(ctx context.Context, tvId int64, seasonNumber int, episodeNumber int, language string) (*Episode, error) {
+	lang := c.resolveLanguage(language)
+	query := url.Values{}
+	if lang != "" {
+		query.Set("language", lang)
 	}
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("获取电视剧集详情失败：%s", resp.String())
-		return nil, fmt.Errorf("获取电视剧集详情失败：%s", resp.String())
+	respResult, err := doTMDBJSON[Episode](c, ctx, "获取电视剧集详情失败", http.MethodGet, fmt.Sprintf("/tv/%d/season/%d/episode/%d", tvId, seasonNumber, episodeNumber), query, MakeRequestConfig(2, 5, 5), false, false)
+	if err != nil {
+		return nil, err
 	}
 	respResult.Cast = make([]Cast, 0)
 	respResult.Crew = make([]Crew, 0)
-	return &respResult, nil
+	return respResult, nil
 }
 
 // https://api.themoviedb.org/3/tv/{series_id}/season/{season_number}/episode/{episode_number}/credits
 // 查询集的演职人员
-func (c *Client) GetTvEpisodeCredits(ctx context.Context, tvId int64, seasonNumber int, episodeNumber int, langauge string) (*PepolesRes, error) {
-	respResult := PepolesRes{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
-	// req.SetQueryParam("api_key", c.apiKey)
-	resp, err := c.doRequest(fmt.Sprintf("/tv/%d/season/%d/episode/%d/credits?language=%s", tvId, seasonNumber, episodeNumber, langauge), req, MakeRequestConfig(2, 5, 5))
-	if err != nil {
-		helpers.TMDBLog.Errorf("获取电视剧集演职人员失败：%+v", err)
-		return nil, err
+func (c *Client) GetTvEpisodeCredits(ctx context.Context, tvId int64, seasonNumber int, episodeNumber int, language string) (*PepolesRes, error) {
+	lang := c.resolveLanguage(language)
+	query := url.Values{}
+	if lang != "" {
+		query.Set("language", lang)
 	}
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("获取电视剧集演职人员失败：%s", resp.String())
-		return nil, fmt.Errorf("获取电视剧集演职人员失败：%s", resp.String())
-	}
-	return &respResult, nil
+	return doTMDBJSON[PepolesRes](c, ctx, "获取电视剧集演职人员失败", http.MethodGet, fmt.Sprintf("/tv/%d/season/%d/episode/%d/credits", tvId, seasonNumber, episodeNumber), query, MakeRequestConfig(2, 5, 5), false, false)
 }

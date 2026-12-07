@@ -9,7 +9,10 @@ import (
 	"time"
 )
 
-const syncTaskReplayLimit = 64
+const (
+	syncTaskReplayLimit   = 64
+	defaultSyncTaskHubTTL = 2 * time.Hour
+)
 
 // SyncLedgerStatus 表示生成结束后的账本更新结果；NULL 保留历史未知语义。
 type SyncLedgerStatus string
@@ -113,11 +116,14 @@ type TaskStreamEvent struct {
 
 // SyncTaskHub 按同步任务分发状态事件并缓存运行中任务的最近 patch。
 type SyncTaskHub struct {
-	mu          sync.Mutex
-	epoch       string
-	subscribers map[uint]map[chan TaskStreamEvent]struct{}
-	caches      map[uint][]TaskStreamEvent
-	sequences   map[uint]uint64
+	mu           sync.Mutex
+	epoch        string
+	cacheTTL     time.Duration
+	now          func() time.Time
+	subscribers  map[uint]map[chan TaskStreamEvent]struct{}
+	caches       map[uint][]TaskStreamEvent
+	sequences    map[uint]uint64
+	lastActiveAt map[uint]time.Time
 }
 
 // GlobalSyncTaskHub 是同步任务详情 stream 使用的事件 hub。
@@ -126,10 +132,51 @@ var GlobalSyncTaskHub = NewSyncTaskHub()
 // NewSyncTaskHub 创建同步任务事件 hub。
 func NewSyncTaskHub() *SyncTaskHub {
 	return &SyncTaskHub{
-		epoch:       newStreamEpoch(),
-		subscribers: make(map[uint]map[chan TaskStreamEvent]struct{}),
-		caches:      make(map[uint][]TaskStreamEvent),
-		sequences:   make(map[uint]uint64),
+		epoch:        newStreamEpoch(),
+		cacheTTL:     defaultSyncTaskHubTTL,
+		now:          time.Now,
+		subscribers:  make(map[uint]map[chan TaskStreamEvent]struct{}),
+		caches:       make(map[uint][]TaskStreamEvent),
+		sequences:    make(map[uint]uint64),
+		lastActiveAt: make(map[uint]time.Time),
+	}
+}
+
+func (h *SyncTaskHub) currentTime() time.Time {
+	if h.now != nil {
+		return h.now()
+	}
+	return time.Now()
+}
+
+func (h *SyncTaskHub) effectiveTTL() time.Duration {
+	if h.cacheTTL > 0 {
+		return h.cacheTTL
+	}
+	return defaultSyncTaskHubTTL
+}
+
+// SweepExpired 清理超过 TTL 且无活跃订阅者的非终态任务缓存与序号状态。
+func (h *SyncTaskHub) SweepExpired() {
+	h.mu.Lock()
+	h.evictExpiredLocked(h.currentTime())
+	h.mu.Unlock()
+}
+
+func (h *SyncTaskHub) evictExpiredLocked(now time.Time) {
+	ttl := h.effectiveTTL()
+	if ttl <= 0 || len(h.lastActiveAt) == 0 {
+		return
+	}
+	for syncID, lastAt := range h.lastActiveAt {
+		if len(h.subscribers[syncID]) > 0 {
+			continue
+		}
+		if now.Sub(lastAt) >= ttl {
+			delete(h.caches, syncID)
+			delete(h.sequences, syncID)
+			delete(h.lastActiveAt, syncID)
+		}
 	}
 }
 
@@ -162,10 +209,18 @@ func (h *SyncTaskHub) SubscribeFrom(syncID uint, lastEventID string, buffer int)
 	ch := make(chan TaskStreamEvent, buffer)
 
 	h.mu.Lock()
+	now := h.currentTime()
+	h.evictExpiredLocked(now)
 	if h.subscribers[syncID] == nil {
 		h.subscribers[syncID] = make(map[chan TaskStreamEvent]struct{})
 	}
 	h.subscribers[syncID][ch] = struct{}{}
+	if h.lastActiveAt == nil {
+		h.lastActiveAt = make(map[uint]time.Time)
+	}
+	if _, exists := h.caches[syncID]; exists || h.sequences[syncID] > 0 {
+		h.lastActiveAt[syncID] = now
+	}
 
 	replay, replayed := h.replayLocked(syncID, lastEventID)
 	snapshotSequence := uint64(0)
@@ -247,12 +302,14 @@ func (h *SyncTaskHub) PublishSyncTaskEvent(eventType string, payload SyncTaskEve
 	}
 
 	h.mu.Lock()
+	now := h.currentTime()
+	h.evictExpiredLocked(now)
 	payload.Sequence = h.sequences[payload.SyncID] + 1
 	h.publishLocked(TaskStreamEvent{
 		EventType: eventType,
 		Payload:   payload,
 		Terminal:  payload.IsTerminal(),
-	})
+	}, now)
 	h.mu.Unlock()
 
 	return payload
@@ -265,11 +322,13 @@ func (h *SyncTaskHub) Publish(event TaskStreamEvent) {
 	}
 
 	h.mu.Lock()
-	h.publishLocked(event)
+	now := h.currentTime()
+	h.evictExpiredLocked(now)
+	h.publishLocked(event, now)
 	h.mu.Unlock()
 }
 
-func (h *SyncTaskHub) publishLocked(event TaskStreamEvent) {
+func (h *SyncTaskHub) publishLocked(event TaskStreamEvent, now time.Time) {
 	if event.Payload.Sequence > h.sequences[event.Payload.SyncID] {
 		h.sequences[event.Payload.SyncID] = event.Payload.Sequence
 	}
@@ -288,6 +347,7 @@ func (h *SyncTaskHub) publishLocked(event TaskStreamEvent) {
 	if event.Terminal {
 		delete(h.caches, event.Payload.SyncID)
 		delete(h.sequences, event.Payload.SyncID)
+		delete(h.lastActiveAt, event.Payload.SyncID)
 		return
 	}
 
@@ -296,6 +356,10 @@ func (h *SyncTaskHub) publishLocked(event TaskStreamEvent) {
 		cache = cache[len(cache)-syncTaskReplayLimit:]
 	}
 	h.caches[event.Payload.SyncID] = cache
+	if h.lastActiveAt == nil {
+		h.lastActiveAt = make(map[uint]time.Time)
+	}
+	h.lastActiveAt[event.Payload.SyncID] = now
 }
 
 // BroadcastSyncTaskEvent 发布同步任务结构化事件，同时兼容全局事件消费者。

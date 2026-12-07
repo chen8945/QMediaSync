@@ -30,12 +30,12 @@ type Account struct {
 	AppIdName         string                  `json:"app_id_name"` // 自定义开放平台应用显示名，内置应用不使用该字段
 	AuthSourceType    v115auth.AuthSourceType `json:"auth_source_type" gorm:"type:string;size:64"`
 	AuthProvider      v115auth.AuthProvider   `json:"auth_provider" gorm:"type:string;size:64"`
-	Token             string                  `json:"token" gorm:"type:text"`
-	RefreshToken      string                  `json:"refresh_token" gorm:"type:text"`
+	Token             string                  `json:"-" gorm:"type:text"`
+	RefreshToken      string                  `json:"-" gorm:"type:text"`
 	TokenExpiriesTime int64                   `json:"token_expiries_time"`
 	UserId            string                  `json:"user_id" gorm:"uniqueIndex:idx_account_user_id,where:user_id <> ''"` // 账号对应的用户 ID，非空唯一
 	Username          string                  `json:"username" gorm:"type:text"`                                          // 网盘对应的用户名或者 OpenList 登录用户名
-	Password          string                  `json:"password" gorm:"type:text"`                                          // OpenList 的用户密码
+	Password          string                  `json:"-" gorm:"type:text"`                                                 // OpenList 的用户密码
 	BaseUrl           string                  `json:"base_url" gorm:"type:text"`                                          // OpenList 的访问地址 HTTP[s]://ip:port
 	TokenFailedReason string                  `json:"token_failed_reason" gorm:"type:text"`                               // 刷新 Token 失败的原因
 }
@@ -66,8 +66,22 @@ const (
 	openListAuthTypeToken    = "token"
 )
 
-// 串行化 OpenList 最终写库及缓存安装；账号间写入出现争用后改为按账号锁。
-var openListAuthorizationMu sync.Mutex
+// 按账号串行化 OpenList 最终写库及缓存安装，避免不同账号授权提交互相阻塞。
+var openListAuthorizationLocks = struct {
+	mu    sync.Mutex
+	locks map[uint]*sync.Mutex
+}{locks: make(map[uint]*sync.Mutex)}
+
+func openListAuthorizationMutex(accountID uint) *sync.Mutex {
+	openListAuthorizationLocks.mu.Lock()
+	defer openListAuthorizationLocks.mu.Unlock()
+	mu := openListAuthorizationLocks.locks[accountID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		openListAuthorizationLocks.locks[accountID] = mu
+	}
+	return mu
+}
 
 func (account *Account) TableName() string {
 	return "account"
@@ -377,11 +391,11 @@ func (account *Account) V115AuthSource() v115auth.Source {
 }
 
 func (account *Account) GetOpenListClient() *openlist.Client {
-	return openlist.NewClient(account.ID, account.BaseUrl, account.Username, account.Password, account.Token)
+	return openlist.GetCachedClient(account.ID, account.BaseUrl, account.Username, account.Password, account.Token)
 }
 
 func (account *Account) GetBaiDuPanClient() *baidupan.Client {
-	return baidupan.NewBaiDuPanClient(account.ID, account.Token)
+	return baidupan.GetCachedClient(account.ID, account.Token)
 }
 
 func (account *Account) Delete() error {
@@ -551,8 +565,9 @@ func (account *Account) UpdateOpenList(baseUrl string, username string, password
 			cancelAccountPreload(account.SourceType, account.ID)
 		}
 	}()
-	openListAuthorizationMu.Lock()
-	defer openListAuthorizationMu.Unlock()
+	mu := openListAuthorizationMutex(account.ID)
+	mu.Lock()
+	defer mu.Unlock()
 	result := openListAccountIfCurrent(account.ID, oldBaseUrl, oldUsername, oldPassword, oldToken).Updates(updateData)
 	if result.Error != nil {
 		return mapAccountIdentityError(result.Error, updateData)
@@ -561,7 +576,7 @@ func (account *Account) UpdateOpenList(baseUrl string, username string, password
 		return ErrAccountAuthorizationChanged
 	}
 	*account = candidate
-	account.GetOpenListClient()
+	openlist.NewClient(account.ID, account.BaseUrl, account.Username, account.Password, account.Token)
 	committed = true
 	return nil
 }
@@ -673,13 +688,14 @@ func CreateOpenListAccount(baseUrl string, username string, password string, tok
 	}
 
 	// 验证完成后才同时保存配置和 Token，并安装共享客户端。
-	openListAuthorizationMu.Lock()
-	defer openListAuthorizationMu.Unlock()
+	mu := openListAuthorizationMutex(0)
+	mu.Lock()
+	defer mu.Unlock()
 	err = db.Db.Session(&gorm.Session{Logger: logger.Discard}).Create(account).Error
 	if err != nil {
 		return nil, err
 	}
-	account.GetOpenListClient()
+	openlist.NewClient(account.ID, account.BaseUrl, account.Username, account.Password, account.Token)
 	helpers.AppLogger.Infof("创建 OpenList 账号成功，用户 ID：%s，用户名：%s", account.UserId, account.Name)
 	return account, nil
 }
@@ -826,7 +842,6 @@ func HandleV115TokenInvalid(event helpers.Event) helpers.EventResult {
 		return helpers.EventResult{Success: true, Error: nil, Data: nil}
 	}
 	v115open.UpdateTokenIfCurrent(account.ID, expectedToken, expectedRefreshToken, "", "")
-	ctx := context.Background()
 	notif := &Notification{
 		Type:      SystemAlert,
 		Title:     "🔐 115 开放平台访问凭证已失效",
@@ -835,9 +850,7 @@ func HandleV115TokenInvalid(event helpers.Event) helpers.EventResult {
 		Priority:  HighPriority,
 	}
 	if notificationmanager.GlobalEnhancedNotificationManager != nil {
-		if err := notificationmanager.GlobalEnhancedNotificationManager.SendNotification(ctx, notif); err != nil {
-			helpers.AppLogger.Errorf("发送访问凭证失效通知失败：%v", err)
-		}
+		notificationmanager.GlobalEnhancedNotificationManager.EnqueueNotification(notif)
 	}
 	return helpers.EventResult{
 		Success: true,
@@ -858,8 +871,9 @@ func HandleOpenListTokenSaveSync(event helpers.Event) helpers.EventResult {
 			cancelAccountPreload(SourceTypeOpenList, eventData.AccountID)
 		}
 	}()
-	openListAuthorizationMu.Lock()
-	defer openListAuthorizationMu.Unlock()
+	mu := openListAuthorizationMutex(eventData.AccountID)
+	mu.Lock()
+	defer mu.Unlock()
 	result := openListAccountIfCurrent(eventData.AccountID, eventData.BaseURL, eventData.Username, eventData.Password, eventData.PreviousToken).
 		Updates(map[string]any{
 			"token":               eventData.Token,

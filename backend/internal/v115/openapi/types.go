@@ -47,7 +47,7 @@ func DefaultRequestConfig() *RequestConfig {
 
 func MakeRequestConfig(maxRetries int, retryDelay time.Duration, timeout time.Duration) *RequestConfig {
 	config := DefaultRequestConfig()
-	if maxRetries > 0 {
+	if maxRetries >= 0 {
 		config.MaxRetries = maxRetries
 	}
 	if retryDelay > 0 {

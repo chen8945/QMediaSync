@@ -2,9 +2,11 @@ package github
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -449,5 +451,221 @@ func TestManagerProbeOutsideLockDoesNotBlockUpdateConfigAndCacheCopyRaceFree(t *
 	wg.Wait()
 	if probeCalls.Load() == 0 {
 		t.Fatal("预期至少执行一次本地探测")
+	}
+}
+
+type githubRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f githubRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestNormalizeAndRewriteMirrorURL(t *testing.T) {
+	t.Run("规范化合法镜像地址", func(t *testing.T) {
+		tests := []struct {
+			raw  string
+			want string
+		}{
+			{raw: "  https://gh.llkk.cc  ", want: "https://gh.llkk.cc"},
+			{raw: "https://mirror.example.com/", want: "https://mirror.example.com"},
+			{raw: "HTTP://Mirror.Example.com/gh/", want: "http://mirror.example.com/gh"},
+			{raw: "https://mirror.example.com/{url}", want: "https://mirror.example.com/{url}"},
+			{raw: "https://mirror.example.com/proxy?url={url}", want: "https://mirror.example.com/proxy?url={url}"},
+		}
+		for _, tc := range tests {
+			got, err := NormalizeMirrorURL(tc.raw)
+			if err != nil {
+				t.Fatalf("NormalizeMirrorURL(%q) 意外失败：%v", tc.raw, err)
+			}
+			if got != tc.want {
+				t.Fatalf("NormalizeMirrorURL(%q) = %q, 期望 %q", tc.raw, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("拒绝非法镜像地址", func(t *testing.T) {
+		invalid := []string{
+			"",
+			"   ",
+			"ftp://mirror.example.com",
+			"socks5://mirror.example.com:1080",
+			"https://user:secret@mirror.example.com",
+			"https://mirror.example.com/../evil",
+			"https://mirror.example.com/a/%2e%2e/b",
+			`https://mirror.example.com\evil`,
+			"https://mirror.example.com/#frag",
+			"https://mirror.example.com/?url=no-placeholder",
+			"https://mirror.example.com/{url}/{url}",
+			"https://mirror.example.com/{other}",
+			"https://{url}/prefix",
+			"https://mirror.example.com:99999",
+		}
+		for _, raw := range invalid {
+			if _, err := NormalizeMirrorURL(raw); err == nil {
+				t.Fatalf("NormalizeMirrorURL(%q) 应当失败", raw)
+			}
+		}
+	})
+
+	t.Run("重写官方 GitHub URL 并拒绝非官方目标", func(t *testing.T) {
+		officialTargets := []string{
+			"https://github.com/chen8945/QMediaSync/releases/download/v1.0.0/QMediaSync_linux_x86_64.tar.gz",
+			"https://api.github.com/repos/chen8945/QMediaSync/releases",
+			"https://objects.githubusercontent.com/github-production-release-asset-123/file.tar.gz",
+			"https://release-assets.githubusercontent.com/github-production-release-asset-123/file.tar.gz",
+		}
+		for _, target := range officialTargets {
+			got, err := RewriteMirrorURL("https://mirror.example.com/", target)
+			if err != nil {
+				t.Fatalf("RewriteMirrorURL(%q) 失败：%v", target, err)
+			}
+			want := "https://mirror.example.com/" + target
+			if got != want {
+				t.Fatalf("RewriteMirrorURL(%q) = %q, 期望 %q", target, got, want)
+			}
+
+			gotTemplate, err := RewriteMirrorURL("https://mirror.example.com/fetch?url={url}", target)
+			if err != nil {
+				t.Fatalf("RewriteMirrorURL 模板(%q) 失败：%v", target, err)
+			}
+			parsed, err := url.Parse(gotTemplate)
+			if err != nil {
+				t.Fatalf("解析重写模板结果失败：%v", err)
+			}
+			if parsed.Query().Get("url") != target {
+				t.Fatalf("模板查询参数 url = %q, 期望 %q", parsed.Query().Get("url"), target)
+			}
+		}
+
+		rejectedTargets := []string{
+			"",
+			"http://github.com/chen8945/QMediaSync/releases",
+			"https://evil.com/chen8945/QMediaSync/releases",
+			"https://evil.github.com/chen8945/QMediaSync/releases",
+			"https://github.com:444/chen8945/QMediaSync/releases",
+			"https://user:pass@github.com/chen8945/QMediaSync/releases",
+			"https://github.com/chen8945/QMediaSync/releases/../secret",
+		}
+		for _, target := range rejectedTargets {
+			if _, err := RewriteMirrorURL("https://mirror.example.com", target); err == nil {
+				t.Fatalf("RewriteMirrorURL 应当拒绝非官方或危险目标 %q", target)
+			}
+		}
+	})
+}
+
+func TestManagerGitHubProxyUsesURLPrefixWithoutHTTPConnect(t *testing.T) {
+	var connectSeen atomic.Bool
+	var seenPaths []string
+	var mu sync.Mutex
+
+	mirrorServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			connectSeen.Store(true)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		mu.Lock()
+		seenPaths = append(seenPaths, r.Method+" "+r.URL.RequestURI())
+		mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/https://api.github.com/repos/chen8945/QMediaSync/releases"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `[{"tag_name":"v1.0.0"}]`)
+		case strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/download/v1.0.0/asset.tar.gz"):
+			// 镜像返回指向官方 CDN 的重定向，mirrorRoundTripper 应继续经镜像转发而非泄露直连或放行任意主机。
+			http.Redirect(w, r, "https://objects.githubusercontent.com/release/asset.tar.gz", http.StatusFound)
+		case strings.HasSuffix(r.URL.Path, "/https://objects.githubusercontent.com/release/asset.tar.gz"):
+			_, _ = io.WriteString(w, "ok-asset")
+		case strings.HasSuffix(r.URL.Path, "/https://github.com/evil-redirect"):
+			http.Redirect(w, r, "https://evil.example.com/malware", http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(mirrorServer.Close)
+
+	oldMirror := defaultGithubMirrorURL
+	oldDefaultTransport := http.DefaultTransport
+	defaultGithubMirrorURL = mirrorServer.URL
+	t.Cleanup(func() {
+		defaultGithubMirrorURL = oldMirror
+		http.DefaultTransport = oldDefaultTransport
+	})
+
+	// 模拟直连 api.github.com 失败，但直连镜像地址（如 127.0.0.1）可正常访问。
+	http.DefaultTransport = githubRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "api.github.com" {
+			return nil, errors.New("direct github blocked")
+		}
+		return oldDefaultTransport.RoundTrip(req)
+	})
+
+	manager := &Manager{
+		testTimeout: 2 * time.Second,
+		cacheValid:  time.Minute,
+	}
+
+	if !manager.TestConnection(ConnectionTypeGitHubProxy, mirrorServer.URL) {
+		t.Fatal("URL 前缀镜像探测应成功")
+	}
+
+	access, err := manager.GetBestConnection()
+	if err != nil {
+		t.Fatalf("GetBestConnection() 失败：%v", err)
+	}
+	if access.Type != ConnectionTypeGitHubProxy {
+		t.Fatalf("连接类型 = %s，期望 %s", access.Type, ConnectionTypeGitHubProxy)
+	}
+	if access.ProxyURL != mirrorServer.URL {
+		t.Fatalf("ProxyURL = %q，期望 %q", access.ProxyURL, mirrorServer.URL)
+	}
+	if connectSeen.Load() {
+		t.Fatal("URL 前缀镜像不得使用 HTTP CONNECT 正向代理")
+	}
+
+	// 验证接入的 Client 可以正常访问 GitHub API 和经重定向的官方资产，同时阻止非官方重定向。
+	resp, err := access.Client.Get("https://api.github.com/repos/chen8945/QMediaSync/releases")
+	if err != nil {
+		t.Fatalf("经镜像 Client 请求 releases 失败：%v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "v1.0.0") {
+		t.Fatalf("releases 响应异常：status=%d body=%q", resp.StatusCode, body)
+	}
+
+	assetResp, err := access.Client.Get("https://github.com/chen8945/QMediaSync/releases/download/v1.0.0/asset.tar.gz")
+	if err != nil {
+		t.Fatalf("经镜像 Client 请求资产失败：%v", err)
+	}
+	assetBody, _ := io.ReadAll(assetResp.Body)
+	assetResp.Body.Close()
+	if string(assetBody) != "ok-asset" {
+		t.Fatalf("资产响应 = %q，期望 ok-asset", assetBody)
+	}
+
+	if _, err := access.Client.Get("https://github.com/evil-redirect"); err == nil {
+		t.Fatal("镜像重定向到非官方域名应当被拒绝")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenPaths) == 0 {
+		t.Fatal("镜像服务器未收到任何前缀请求")
+	}
+}
+
+func TestCurrentHTTPProxy(t *testing.T) {
+	oldDefault := defaultManager
+	t.Cleanup(func() { defaultManager = oldDefault })
+
+	defaultManager = nil
+	if got := CurrentHTTPProxy(); got != "" {
+		t.Fatalf("未初始化时 CurrentHTTPProxy() = %q，期望空字符串", got)
+	}
+	InitManager("socks5://127.0.0.1:1080")
+	if got := CurrentHTTPProxy(); got != "socks5://127.0.0.1:1080" {
+		t.Fatalf("CurrentHTTPProxy() = %q", got)
 	}
 }

@@ -9,19 +9,17 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
+	"qmediasync/internal/cloudkit"
 	"qmediasync/internal/helpers"
-
-	"resty.dev/v3"
 )
 
 // OpenClient HTTP 客户端
 type OpenClient struct {
 	AccountId   uint // 账号 ID
-	client      *resty.Client
+	client      *cloudkit.Client
 	credentials atomic.Pointer[clientCredentials]
 	playback    bool // 播放编排使用单次请求策略，构造后不再修改。
 }
@@ -33,58 +31,158 @@ type clientCredentials struct {
 	refreshToken string
 }
 
-type requestLogSecretsContextKey struct{}
-
-// requestLogSecrets 为响应后的校验保留实际请求凭据，缓存更新不影响该副本。
-func requestLogSecrets(req *resty.Request) []string {
-	secrets, _ := req.Context().Value(requestLogSecretsContextKey{}).([]string)
-	return append(append([]string(nil), secrets...), req.AuthToken)
+// openAPIRequest 描述单次 115 开放平台 API 请求的无状态模板。
+// 每次执行尝试均由此模板构造全新的 *http.Request，不会在重试间复用或污染请求状态。
+type openAPIRequest struct {
+	ctx              context.Context
+	spec             cloudkit.RequestSpec
+	authToken        string
+	timeout          time.Duration
+	maxResponseBytes int64
+	logSecrets       []string
 }
 
-// 全局 HTTP 客户端实例
-var cachedClients map[string]*OpenClient = make(map[string]*OpenClient, 0)
-var cachedClientsMutex sync.RWMutex
+func newOpenAPIRequest(method string) *openAPIRequest {
+	return &openAPIRequest{
+		spec: cloudkit.RequestSpec{
+			Method: method,
+		},
+	}
+}
+
+func (r *openAPIRequest) setMethod(method string) *openAPIRequest {
+	r.spec.Method = method
+	return r
+}
+
+func (r *openAPIRequest) setContext(ctx context.Context) *openAPIRequest {
+	r.ctx = ctx
+	return r
+}
+
+func (r *openAPIRequest) setQueryParams(params map[string]string) *openAPIRequest {
+	if len(params) == 0 {
+		return r
+	}
+	if r.spec.Query == nil {
+		r.spec.Query = make(url.Values, len(params))
+	}
+	for k, v := range params {
+		r.spec.Query.Set(k, v)
+	}
+	return r
+}
+
+func (r *openAPIRequest) setFormData(params map[string]string) *openAPIRequest {
+	if r.spec.FormBody == nil {
+		r.spec.FormBody = make(url.Values, len(params))
+	}
+	for k, v := range params {
+		r.spec.FormBody.Set(k, v)
+	}
+	return r
+}
+
+func (r *openAPIRequest) setJSONBody(v any) *openAPIRequest {
+	r.spec.JSONBody = v
+	return r
+}
+
+func (r *openAPIRequest) setRawBody(body []byte, contentType string) *openAPIRequest {
+	r.spec.Body = body
+	r.spec.ContentType = contentType
+	return r
+}
+
+func (r *openAPIRequest) setHeader(key, value string) *openAPIRequest {
+	if r.spec.Headers == nil {
+		r.spec.Headers = make(http.Header)
+	}
+	r.spec.Headers.Set(key, value)
+	return r
+}
+
+func (r *openAPIRequest) setAuthToken(token string) *openAPIRequest {
+	r.authToken = token
+	return r
+}
+
+func (r *openAPIRequest) setTimeout(d time.Duration) *openAPIRequest {
+	r.timeout = d
+	return r
+}
+
+func (r *openAPIRequest) setMaxResponseBytes(n int64) *openAPIRequest {
+	r.maxResponseBytes = n
+	return r
+}
+
+func (r *openAPIRequest) headerGet(key string) string {
+	if r == nil || r.spec.Headers == nil {
+		return ""
+	}
+	return r.spec.Headers.Get(key)
+}
+
+// requestLogSecrets 为响应后的校验保留实际请求凭据，缓存更新不影响该副本。
+func requestLogSecrets(req *openAPIRequest) []string {
+	if req == nil {
+		return nil
+	}
+	secrets := append([]string(nil), req.logSecrets...)
+	if req.authToken != "" {
+		secrets = append(secrets, req.authToken)
+	}
+	return secrets
+}
+
+func newOpenCloudClient(configure func(*cloudkit.ClientConfig)) *cloudkit.Client {
+	cfg := cloudkit.ClientConfig{
+		Timeout:               DEFAULT_TIMEOUT * time.Second,
+		ResponseHeaderTimeout: DEFAULT_TIMEOUT * time.Second,
+		MaxResponseBytes:      cloudkit.DefaultMaxResponseBytes,
+	}
+	if configure != nil {
+		configure(&cfg)
+	}
+	client, err := cloudkit.NewClient(cfg)
+	if err != nil {
+		// 未配置代理时 NewClient 不会失败；保底回退默认配置。
+		client, _ = cloudkit.NewClient(cloudkit.DefaultClientConfig())
+	}
+	return client
+}
+
+// 全局账号 HTTP 客户端缓存（按账号 ID 隔离）
+var cachedClients = cloudkit.NewAccountCache[*OpenClient]()
 
 func UpdateToken(accountId uint, token string, refreshToken string) {
-	cachedClientsMutex.Lock()
-	defer cachedClientsMutex.Unlock()
-	for key, client := range cachedClients {
-		if client.AccountId == accountId {
-			client.SetAuthToken(token, refreshToken)
-			helpers.AppLogger.Infof("更新 115 客户端 %s 的 Token 成功", key)
-		}
+	client, ok := cachedClients.Get(accountId)
+	if !ok || client == nil {
+		return
 	}
+	client.SetAuthToken(token, refreshToken)
+	helpers.AppLogger.Infof("更新 115 客户端 %d 的 Token 成功", accountId)
 }
 
 // UpdateTokenIfCurrent 仅当缓存客户端仍持有预期凭据时更新令牌。
 // 远端刷新完成后，授权替换可能已经刷新了同一账号的共享客户端。
 func UpdateTokenIfCurrent(accountId uint, expectedToken string, expectedRefreshToken string, token string, refreshToken string) bool {
-	cachedClientsMutex.Lock()
-	defer cachedClientsMutex.Unlock()
-	updated := false
-	for key, client := range cachedClients {
-		if client.AccountId != accountId {
-			continue
-		}
-		if !client.setAuthTokenIfCurrent(
-			expectedToken,
-			expectedRefreshToken,
-			token,
-			refreshToken,
-		) {
-			continue
-		}
-		helpers.AppLogger.Debugf("条件更新 115 客户端 %s 的 Token 成功", key)
-		updated = true
+	client, ok := cachedClients.Get(accountId)
+	if !ok || client == nil {
+		return false
 	}
-	return updated
+	if !client.setAuthTokenIfCurrent(expectedToken, expectedRefreshToken, token, refreshToken) {
+		return false
+	}
+	helpers.AppLogger.Debugf("条件更新 115 客户端 %d 的 Token 成功", accountId)
+	return true
 }
 
 // NewClient 创建不进入共享缓存的 115 HTTP 客户端。
 func NewClient(accountId uint, appId string, token string, refreshToken string) *OpenClient {
-	client := resty.New()
 	openClient := &OpenClient{
-		client:    client,
+		client:    newOpenCloudClient(nil),
 		AccountId: accountId,
 	}
 	openClient.credentials.Store(&clientCredentials{
@@ -101,37 +199,28 @@ func (c *OpenClient) SetTransport(transport http.RoundTripper) {
 	c.client.SetTransport(transport)
 }
 
-// GetClient 获取按账号 ID 缓存的 HTTP 客户端。
+// GetClient 获取按账号 ID 缓存的 HTTP 客户端，若已存在则以新授权覆盖凭据。
 func GetClient(accountId uint, appId string, token string, refreshToken string) *OpenClient {
-	cachedClientsMutex.Lock()
-	defer cachedClientsMutex.Unlock()
-	clientKey := fmt.Sprintf("%d", accountId)
-	if client, exists := cachedClients[clientKey]; exists {
-		client.credentials.Store(&clientCredentials{
-			appID:        appId,
-			accessToken:  token,
-			refreshToken: refreshToken,
-		})
-		return client
-	}
-
-	openClient := NewClient(accountId, appId, token, refreshToken)
-	cachedClients[clientKey] = openClient
-	return openClient
+	return cachedClients.Upsert(
+		accountId,
+		func(existing *OpenClient) {
+			existing.credentials.Store(&clientCredentials{
+				appID:        appId,
+				accessToken:  token,
+				refreshToken: refreshToken,
+			})
+		},
+		func() *OpenClient {
+			return NewClient(accountId, appId, token, refreshToken)
+		},
+	)
 }
 
 // GetCachedClient 获取账号共享客户端，但不使用调用方的旧账号快照覆盖已有凭据。
 func GetCachedClient(accountId uint, appId string, token string, refreshToken string) *OpenClient {
-	cachedClientsMutex.Lock()
-	defer cachedClientsMutex.Unlock()
-	clientKey := fmt.Sprintf("%d", accountId)
-	if client, exists := cachedClients[clientKey]; exists {
-		return client
-	}
-
-	openClient := NewClient(accountId, appId, token, refreshToken)
-	cachedClients[clientKey] = openClient
-	return openClient
+	return cachedClients.GetOrCreate(accountId, func() *OpenClient {
+		return NewClient(accountId, appId, token, refreshToken)
+	})
 }
 
 func (c *OpenClient) credentialSnapshot() clientCredentials {
@@ -171,45 +260,72 @@ func (c *OpenClient) setAuthTokenIfCurrent(expectedToken, expectedRefreshToken, 
 	return c.credentials.CompareAndSwap(current, next)
 }
 
+func respBoolToRespBase(in *RespBaseBool[json.RawMessage]) *RespBase[json.RawMessage] {
+	if in == nil {
+		return nil
+	}
+	respBase := &RespBase[json.RawMessage]{
+		State:   0,
+		Code:    in.Code,
+		Errno:   in.Errno,
+		Message: in.Message,
+		Error:   in.Error,
+		Data:    in.Data,
+	}
+	if in.State {
+		respBase.State = 1
+	}
+	return respBase
+}
+
 // doRequest 带重试的请求方法（使用全局队列）
-func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestConfig, secrets ...string) (response *resty.Response, data *RespBase[json.RawMessage], err error) {
-	method := req.Method
+func (c *OpenClient) doRequest(rawURL string, req *openAPIRequest, options *RequestConfig, secrets ...string) (response *cloudkit.Response, data *RespBase[json.RawMessage], err error) {
+	if options == nil {
+		options = DefaultRequestConfig()
+	}
+	if req == nil {
+		req = newOpenAPIRequest(http.MethodGet)
+	}
+	method := req.spec.Method
 	credentials := c.credentialSnapshot()
 	logSecrets := append([]string{credentials.accessToken, credentials.refreshToken}, secrets...)
-	ctx := req.Context()
+	ctx := req.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx = context.WithValue(ctx, requestLogSecretsContextKey{}, append([]string(nil), logSecrets...))
-	req.SetContext(ctx)
+	req.ctx = ctx
+	req.logSecrets = append([]string(nil), logSecrets...)
+
 	var lastRequest *RequestResponse
 	defer func() {
-		c.logRequestFailure(method, url, lastRequest, requestLogFailureCause(lastRequest, err), logSecrets...)
+		c.logRequestFailure(method, rawURL, lastRequest, requestLogFailureCause(lastRequest, err), logSecrets...)
 		err = helpers.WithLogSecrets(err, logSecrets...)
 	}()
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	// 设置超时时间
-	req.SetTimeout(options.Timeout)
-	// 设置默认头
-	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", DEFAULTUA)
+	req.setTimeout(options.Timeout)
+	if req.headerGet("User-Agent") == "" {
+		req.setHeader("User-Agent", DEFAULTUA)
 	}
 
-	var lastErr error
+	var (
+		lastErr  error
+		lastResp *cloudkit.Response
+		lastData *RespBase[json.RawMessage]
+	)
 	for attempt := 0; attempt <= options.MaxRetries; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		// 使用全局队列执行器处理请求
 		executor := GetGlobalExecutor()
 		respChan := make(chan *RequestResponse, 1)
 
 		queuedReq := &QueuedRequest{
 			AccountID:            c.AccountId,
-			URL:                  url,
+			URL:                  rawURL,
 			Method:               method,
+			Client:               c.client,
 			Request:              req,
 			BypassRateLimit:      options.BypassRateLimit,
 			DispatchGraceTimeout: options.DispatchGraceTimeout,
@@ -219,10 +335,8 @@ func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestC
 			logSecrets:           logSecrets,
 		}
 
-		// 将请求加入队列
 		executor.EnqueueRequest(queuedReq)
 
-		// 等待响应
 		var queueResp *RequestResponse
 		select {
 		case <-ctx.Done():
@@ -241,86 +355,61 @@ func (c *OpenClient) doRequest(url string, req *resty.Request, options *RequestC
 		}
 
 		if queueResp.Error == nil && queueResp.RespData != nil && (queueResp.RespData.State || ctx.Err() == nil) {
-			// 请求成功，转换为 RespBase 格式
-			respBase := &RespBase[json.RawMessage]{
-				State:   0,
-				Code:    queueResp.RespData.Code,
-				Errno:   queueResp.RespData.Errno,
-				Message: queueResp.RespData.Message,
-				Error:   queueResp.RespData.Error,
-				Data:    queueResp.RespData.Data,
-			}
-			if queueResp.RespData.State {
-				respBase.State = 1
-			}
-			return queueResp.Response, respBase, nil
+			return queueResp.Response, respBoolToRespBase(queueResp.RespData), nil
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
 
 		lastErr = queueResp.Error
+		lastResp = queueResp.Response
+		lastData = respBoolToRespBase(queueResp.RespData)
 
-		// Token 相关错误不重试
-		if queueResp.RespData != nil {
-			switch queueResp.RespData.Code {
-			case REFRESH_TOKEN_FORMAT_INVALID, REFRESH_TOKEN_SIGN_INVALID, REFRESH_TOKEN_INVALID, REFRESH_TOKEN_EXPIRED, REFRESH_TOKEN_CHECK_FAILED, REFRESH_TOO_FREQUENT:
-				// 转换为 RespBase 格式返回
-				respBase := &RespBase[json.RawMessage]{
-					State:   0,
-					Code:    queueResp.RespData.Code,
-					Errno:   queueResp.RespData.Errno,
-					Message: queueResp.RespData.Message,
-					Error:   queueResp.RespData.Error,
-					Data:    queueResp.RespData.Data,
-				}
-				if queueResp.RespData.State {
-					respBase.State = 1
-				}
-				return queueResp.Response, respBase, lastErr
-			}
-		}
-
-		// 如果是限流错误，不重试
-		if queueResp.IsThrottled {
+		// 限流错误直接停止重试
+		if queueResp.IsThrottled || IsRateLimited(lastErr) {
 			helpers.V115Log.Warn("检测到限流，停止重试")
-			if queueResp.RespData != nil {
-				respBase := &RespBase[json.RawMessage]{
-					State:   0,
-					Code:    queueResp.RespData.Code,
-					Errno:   queueResp.RespData.Errno,
-					Message: queueResp.RespData.Message,
-					Error:   queueResp.RespData.Error,
-					Data:    queueResp.RespData.Data,
-				}
-				if queueResp.RespData.State {
-					respBase.State = 1
-				}
-				return queueResp.Response, respBase, lastErr
-			}
-			return queueResp.Response, nil, lastErr
+			return lastResp, lastData, lastErr
 		}
 
-		// 其他错误开始重试
+		if options.RetryIf != nil && lastErr != nil && !options.RetryIf(lastErr) {
+			return lastResp, lastData, lastErr
+		}
+
+		// 明确业务拒绝、失效凭据与非 502/503/504 的 HTTP 4xx 立即短路，不浪费配额重试
+		if !isRetryableOpenAPIError(lastErr) {
+			return lastResp, lastData, lastErr
+		}
+
+		// 瞬态网络/5xx/可重试错误继续重试
 		if attempt < options.MaxRetries && lastErr != nil {
-			helpers.V115Log.Warnf("%s %s 请求失败，错误类型=%T", method, url, lastErr)
-			helpers.V115Log.Warnf("%s %s 请求失败，%.0f 秒后重试（第 %d 次尝试）", method, url, options.RetryDelay.Seconds(), attempt+1)
+			helpers.V115Log.Warnf("%s %s 请求失败，错误类型=%T", method, rawURL, lastErr)
+			helpers.V115Log.Warnf("%s %s 请求失败，%.0f 秒后重试（第 %d 次尝试）", method, rawURL, options.RetryDelay.Seconds(), attempt+1)
 			if err := sleepWithTimer(ctx, options.RetryDelay); err != nil {
 				return nil, nil, err
 			}
 		}
 	}
-	return nil, nil, lastErr
+	return lastResp, lastData, lastErr
 }
 
 // doAuthRequest 带重试的认证请求方法（使用全局队列）
-func (c *OpenClient) doAuthRequest(ctx context.Context, url string, req *resty.Request, options *RequestConfig, respData any) (response *resty.Response, raw []byte, err error) {
-	defer beginRequestDirectoryWrite(c.AccountId, url, req)()
-	method := req.Method
+func (c *OpenClient) doAuthRequest(ctx context.Context, rawURL string, req *openAPIRequest, options *RequestConfig, respData any) (response *cloudkit.Response, raw []byte, err error) {
+	if options == nil {
+		options = DefaultRequestConfig()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if req == nil {
+		req = newOpenAPIRequest(http.MethodGet)
+	}
+	defer beginRequestDirectoryWrite(c.AccountId, rawURL, req)()
+	method := req.spec.Method
 	credentials := c.credentialSnapshot()
 	logSecrets := []string{credentials.accessToken, credentials.refreshToken}
-	ctx = context.WithValue(ctx, requestLogSecretsContextKey{}, append([]string(nil), logSecrets...))
-	req.SetContext(ctx)
+	req.ctx = ctx
+	req.logSecrets = append([]string(nil), logSecrets...)
+
 	var lastRequest *RequestResponse
 	defer func() {
 		cause := requestLogFailureCause(lastRequest, err)
@@ -328,7 +417,7 @@ func (c *OpenClient) doAuthRequest(ctx context.Context, url string, req *resty.R
 			cause = deletionDetailAbsenceError(lastRequest.RespBytes, cause)
 		}
 		if !c.playback && !isPreloadOperation(ctx) && !(options != nil && options.DeletionDetail && IsAlreadyDeleted(cause)) {
-			c.logRequestFailure(method, url, lastRequest, cause, logSecrets...)
+			c.logRequestFailure(method, rawURL, lastRequest, cause, logSecrets...)
 		}
 		err = helpers.WithLogSecrets(err, logSecrets...)
 	}()
@@ -336,33 +425,35 @@ func (c *OpenClient) doAuthRequest(ctx context.Context, url string, req *resty.R
 		return nil, nil, err
 	}
 	if c.playback {
-		return c.doPlaybackRequest(ctx, url, req, options, respData)
+		return c.doPlaybackRequest(ctx, rawURL, req, options, respData)
 	}
 	if credentials.accessToken == "" {
 		// 没有 Token，直接报错
 		return nil, nil, NewOpenAPIError(ACCESS_AUTH_INVALID, "115 账号授权失效，请在网盘账号管理中重新授权")
 	}
-	req.SetTimeout(options.Timeout)
-	// 设置默认头
-	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", DEFAULTUA)
+	req.setTimeout(options.Timeout)
+	if req.headerGet("User-Agent") == "" {
+		req.setHeader("User-Agent", DEFAULTUA)
 	}
-	req.SetAuthToken(credentials.accessToken).SetResponseDoNotParse(true)
+	req.setAuthToken(credentials.accessToken)
 
-	var lastErr error
-	var lastRespBytes []byte
+	var (
+		lastErr       error
+		lastResp      *cloudkit.Response
+		lastRespBytes []byte
+	)
 	for attempt := 0; attempt <= options.MaxRetries; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		// 使用全局队列执行器处理请求
 		executor := GetGlobalExecutor()
 		respChan := make(chan *RequestResponse, 1)
 
 		queuedReq := &QueuedRequest{
 			AccountID:       c.AccountId,
-			URL:             url,
+			URL:             rawURL,
 			Method:          method,
+			Client:          c.client,
 			Request:         req,
 			BypassRateLimit: options.BypassRateLimit,
 			ResponseChan:    respChan,
@@ -373,13 +464,12 @@ func (c *OpenClient) doAuthRequest(ctx context.Context, url string, req *resty.R
 			logSecrets:      logSecrets,
 		}
 
-		// 将请求加入队列
 		executor.EnqueueRequest(queuedReq)
 
-		// 等待响应
 		var queueResp *RequestResponse
 		select {
 		case <-ctx.Done():
+			queuedReq.cancelBeforeDispatch()
 			return nil, nil, ctx.Err()
 		case queueResp = <-respChan:
 		}
@@ -387,14 +477,16 @@ func (c *OpenClient) doAuthRequest(ctx context.Context, url string, req *resty.R
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
+		if queueResp == nil {
+			return nil, nil, fmt.Errorf("115 请求未返回结果")
+		}
 
 		if queueResp.Error == nil && queueResp.RespData != nil {
 			// 请求成功
 			if respData != nil && queueResp.RespData.State {
-				// 解包响应数据
 				if unmarshalErr := json.Unmarshal(queueResp.RespData.Data, respData); unmarshalErr != nil {
 					helpers.V115Log.Errorf("115 %s %s 解包响应数据失败，账号=%d，原因=%q，错误类型=%T",
-						method, requestLogEndpoint(url), c.AccountId, helpers.SafeLogError(unmarshalErr, logSecrets...), unmarshalErr)
+						method, requestLogEndpoint(rawURL), c.AccountId, helpers.SafeLogError(unmarshalErr, logSecrets...), unmarshalErr)
 					return queueResp.Response, queueResp.RespBytes, nil
 				}
 			}
@@ -402,6 +494,8 @@ func (c *OpenClient) doAuthRequest(ctx context.Context, url string, req *resty.R
 		}
 
 		lastErr = queueResp.Error
+		lastResp = queueResp.Response
+		lastRespBytes = queueResp.RespBytes
 
 		// Token 相关错误处理
 		if queueResp.RespData != nil {
@@ -411,39 +505,42 @@ func (c *OpenClient) doAuthRequest(ctx context.Context, url string, req *resty.R
 				lastErr = NewOpenAPIError(queueResp.RespData.Code, "访问凭证（Token）过期")
 			case REFRESH_TOKEN_INVALID:
 				lastErr = NewOpenAPIError(queueResp.RespData.Code, "访问凭证（Token）无效，请重新登录")
-				return queueResp.Response, queueResp.RespBytes, lastErr
+				return lastResp, lastRespBytes, lastErr
 			}
 		}
 
 		if options.RetryIf != nil && lastErr != nil && !options.RetryIf(lastErr) {
-			return queueResp.Response, queueResp.RespBytes, lastErr
+			return lastResp, lastRespBytes, lastErr
 		}
 
-		// 如果是限流错误，仅在仍有重试额度时等待 1 分钟后再重试
-		if queueResp.IsThrottled {
+		// 如果是限流错误，仅在仍有重试额度时等待该账号冷却结束后重试
+		if queueResp.IsThrottled || IsRateLimited(lastErr) {
 			if attempt < options.MaxRetries {
-				helpers.V115Log.Warn("检测到限流，等待 1 分钟后重试")
-				// 等待 1 分钟后重试
-				if err := sleepWithTimer(ctx, time.Minute); err != nil {
+				helpers.V115Log.Warnf("检测到账号 %d 限流，等待冷却恢复后重试", c.AccountId)
+				executor.throttleManager.WaitThrottleRecoveryForAccount(ctx, c.AccountId)
+				if err := ctx.Err(); err != nil {
 					return nil, nil, err
 				}
 				continue
 			}
-			lastRespBytes = queueResp.RespBytes
 			break
 		}
 
-		// 其他错误开始重试
+		// 明确业务拒绝或非 502/503/504 的 HTTP 4xx 立即短路，不浪费重试配额
+		if !isRetryableOpenAPIError(lastErr) {
+			return lastResp, lastRespBytes, lastErr
+		}
+
+		// 瞬态网络/5xx/响应解析错误继续重试
 		if attempt < options.MaxRetries && lastErr != nil {
-			helpers.V115Log.Warnf("%s %s 请求失败，错误类型=%T", method, url, lastErr)
-			helpers.V115Log.Warnf("%s %s 请求失败，%.0f 秒后重试（第 %d 次尝试）", method, url, options.RetryDelay.Seconds(), attempt+1)
+			helpers.V115Log.Warnf("%s %s 请求失败，错误类型=%T", method, rawURL, lastErr)
+			helpers.V115Log.Warnf("%s %s 请求失败，%.0f 秒后重试（第 %d 次尝试）", method, rawURL, options.RetryDelay.Seconds(), attempt+1)
 			if err := sleepWithTimer(ctx, options.RetryDelay); err != nil {
 				return nil, nil, err
 			}
 		}
-		lastRespBytes = queueResp.RespBytes
 	}
-	return nil, lastRespBytes, lastErr
+	return lastResp, lastRespBytes, lastErr
 }
 
 type responseLogFields struct {
@@ -481,7 +578,7 @@ func requestLogFailureCause(result *RequestResponse, err error) error {
 	return NewOpenAPIResponseError(result.RespData.Code, result.RespData.Errno, result.RespData.Message, result.RespData.Error, "115 开放平台请求未成功")
 }
 
-func (c *OpenClient) logRequestFailure(method, url string, result *RequestResponse, err error, secrets ...string) {
+func (c *OpenClient) logRequestFailure(method, rawURL string, result *RequestResponse, err error, secrets ...string) {
 	if err == nil {
 		return
 	}
@@ -489,7 +586,7 @@ func (c *OpenClient) logRequestFailure(method, url string, result *RequestRespon
 	var code, errno any = "unknown", "unknown"
 	if result != nil {
 		if result.Response != nil {
-			status = result.Response.StatusCode()
+			status = result.Response.StatusCode
 		}
 		fields := parseResponseLogFields(result.RespBytes)
 		code, errno = logResponseCode(fields.Code), logResponseCode(fields.Errno)
@@ -523,7 +620,7 @@ func (c *OpenClient) logRequestFailure(method, url string, result *RequestRespon
 		category = "业务拒绝"
 	}
 	logf("115 %s %s 最终失败，账号=%d，HTTP=%d，code=%v，errno=%v，类别=%s，原因=%q，错误类型=%T",
-		method, requestLogEndpoint(url), c.AccountId, status, code, errno, category, helpers.SafeLogError(err, secrets...), err)
+		method, requestLogEndpoint(rawURL), c.AccountId, status, code, errno, category, helpers.SafeLogError(err, secrets...), err)
 }
 
 // requestLogEndpoint 保留接口来源及路径，参数由单独的 DEBUG 记录提供。

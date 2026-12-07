@@ -15,6 +15,9 @@ type VideoPreview struct {
 }
 
 func (vp *VideoPreview) Init() error {
+	if vp == nil {
+		return nil
+	}
 	vp.containerMap = make(map[string]struct{})
 	for _, container := range vp.Containers {
 		vp.containerMap[container] = struct{}{}
@@ -28,12 +31,18 @@ func (vp *VideoPreview) Init() error {
 
 // ContainerValid 判断某个视频容器是否启用代理
 func (vp *VideoPreview) ContainerValid(container string) bool {
+	if vp == nil {
+		return false
+	}
 	_, ok := vp.containerMap[container]
 	return ok
 }
 
 // IsTemplateIgnore 返回一个转码清晰度是否需要被忽略
 func (vp *VideoPreview) IsTemplateIgnore(templateId string) bool {
+	if vp == nil {
+		return false
+	}
 	_, ok := vp.ignoreTemplateIdMap[templateId]
 	return ok
 }

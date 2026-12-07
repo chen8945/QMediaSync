@@ -313,21 +313,15 @@ func resolveLatest115StrmOwner(ctx context.Context, syncer *SyncStrm, file *Sync
 	return resolveLatest115StrmOwnerWithDirectory(ctx, syncer, file, &generationDirectory{})
 }
 
-func resolveLatest115StrmOwnerWithDirectory(ctx context.Context, syncer *SyncStrm, file *SyncFileCache, directory *generationDirectory) (bool, error) {
-	if syncer == nil || file == nil || file.SourceType != models.SourceType115 || !file.IsVideo {
-		return true, nil
-	}
-	if syncer.generationSkipReason(file) != "" {
-		return false, nil
-	}
+func query115StrmTargetConflicts(ctx context.Context, syncer *SyncStrm, file *SyncFileCache) (string, string, []models.SyncFile, error) {
 	targetPath := file.GetLocalFilePath(syncer.TargetPath, syncer.SourcePath)
 	if targetPath == "" {
-		return true, nil
+		return "", "", nil, nil
 	}
 	targetPath = filepath.ToSlash(filepath.Clean(targetPath))
 	targetKey := strmTargetKey(targetPath)
 
-	query := db.Db.Model(&models.SyncFile{}).
+	query := db.Db.WithContext(ctx).Model(&models.SyncFile{}).
 		Where("sync_path_id = ? AND is_video = ?", syncer.SyncPathId, true)
 	if filepath.Separator == '\\' {
 		foldedPath := models.SyncFileLocalPathFoldSQL(db.Db)
@@ -341,10 +335,45 @@ func resolveLatest115StrmOwnerWithDirectory(ctx context.Context, syncer *SyncStr
 		query = query.Where("pick_code <> ?", file.PickCode)
 	}
 	var previous []models.SyncFile
-	if err := query.Select("file_id", "parent_id", "file_name").Find(&previous).Error; err != nil {
-		return false, fmt.Errorf("查询同路径 STRM 候选失败：%w", err)
+	if err := query.Select("file_id", "parent_id", "file_name").Order("file_id ASC").Find(&previous).Error; err != nil {
+		return targetPath, targetKey, nil, fmt.Errorf("查询同路径 STRM 候选失败：%w", err)
+	}
+	return targetPath, targetKey, previous, nil
+}
+
+func list115StrmTargetConflictIDs(ctx context.Context, syncer *SyncStrm, file *SyncFileCache) ([]string, error) {
+	if syncer == nil || file == nil || file.SourceType != models.SourceType115 || !file.IsVideo {
+		return nil, nil
+	}
+	if syncer.generationSkipReason(file) != "" {
+		return nil, nil
+	}
+	_, _, previous, err := query115StrmTargetConflicts(ctx, syncer, file)
+	if err != nil {
+		return nil, err
 	}
 	if len(previous) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, len(previous))
+	for i, row := range previous {
+		ids[i] = row.FileId
+	}
+	return ids, nil
+}
+
+func resolveLatest115StrmOwnerWithDirectory(ctx context.Context, syncer *SyncStrm, file *SyncFileCache, directory *generationDirectory) (bool, error) {
+	if syncer == nil || file == nil || file.SourceType != models.SourceType115 || !file.IsVideo {
+		return true, nil
+	}
+	if syncer.generationSkipReason(file) != "" {
+		return false, nil
+	}
+	targetPath, targetKey, previous, err := query115StrmTargetConflicts(ctx, syncer, file)
+	if err != nil {
+		return false, err
+	}
+	if targetPath == "" || len(previous) == 0 {
 		return true, nil
 	}
 	if syncer.SyncDriver == nil {

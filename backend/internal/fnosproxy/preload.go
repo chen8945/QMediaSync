@@ -924,9 +924,8 @@ func (w *preloadPlaybackWriter) successful() bool {
 	if target.Host != "" {
 		return target.Scheme == "http" || target.Scheme == "https"
 	}
-	query, err := url.ParseQuery(target.RawQuery)
-	proxy := requests.Proxy115Request{URL: query.Get("url"), BaiduPan: query.Get("baidupan")}
-	return err == nil && target.Scheme == "" && target.Path == "/proxy-115" && target.RawPath == "" && len(query["url"]) == 1 && len(query["baidupan"]) <= 1 && proxy.Validate() == nil
+	_, err = requests.ParseProxy115Query(target.RawQuery)
+	return err == nil && target.Scheme == "" && target.Path == "/proxy-115" && target.RawPath == ""
 }
 
 func validPreloadUA(value string) bool {

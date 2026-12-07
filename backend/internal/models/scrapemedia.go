@@ -323,21 +323,6 @@ func (sm *ScrapeMediaFile) DecodeJson() {
 		}
 		sm.SubtitleFiles = subtitleFiles
 	}
-	if sm.TvshowFilesJson != "" {
-		tvshowFiles, err := helpers.StringJson[[]*MediaMetaFiles](sm.TvshowFilesJson)
-		if err != nil {
-			helpers.AppLogger.Errorf("解码剧集文件列表失败：%v", err)
-		}
-		sm.TvshowFiles = tvshowFiles
-	}
-	// 解码季文件列表 JSON 字符串
-	if sm.SeasonFilesJson != "" {
-		seasonFiles, err := helpers.StringJson[[]*MediaMetaFiles](sm.SeasonFilesJson)
-		if err != nil {
-			helpers.AppLogger.Errorf("解码季文件列表失败：%v", err)
-		}
-		sm.SeasonFiles = seasonFiles
-	}
 }
 
 // 查询关联的数据
@@ -394,7 +379,6 @@ func (sm *ScrapeMediaFile) Failed(reason string) {
 	if err := db.Db.Model(&ScrapeMediaFile{}).Where("id = ?", sm.ID).Updates(updateData).Error; err != nil {
 		helpers.AppLogger.Errorf("更新刮削媒体失败：id=%d %v", sm.ID, err)
 	}
-	ctx := context.Background()
 	notif := &Notification{
 		Type:      ScrapeError,
 		Title:     fmt.Sprintf("❌ %s 刮削失败", sm.Name),
@@ -403,15 +387,13 @@ func (sm *ScrapeMediaFile) Failed(reason string) {
 		Priority:  NormalPriority,
 	}
 	if notificationmanager.GlobalEnhancedNotificationManager != nil {
-		if err := notificationmanager.GlobalEnhancedNotificationManager.SendNotification(ctx, notif); err != nil {
-			helpers.AppLogger.Errorf("发送电影或电视剧刮削失败通知失败：%v", err)
-		}
+		notificationmanager.GlobalEnhancedNotificationManager.EnqueueNotification(notif)
 	}
 }
 
 // 状态改为已识别
 func (sm *ScrapeMediaFile) Scanned() {
-	sm.Status = ScrapeMediaStatusScraped
+	sm.Status = ScrapeMediaStatusScanned
 	sm.ScanTime = time.Now().Unix()
 	updateData := make(map[string]any)
 	updateData["status"] = sm.Status
@@ -504,7 +486,6 @@ func (sm *ScrapeMediaFile) RenameFailed(reason string) {
 	if err := db.Db.Model(&ScrapeMediaFile{}).Where("id = ?", sm.ID).Updates(updateData).Error; err != nil {
 		helpers.AppLogger.Errorf("更新刮削媒体失败：id=%d %v", sm.ID, err)
 	}
-	ctx := context.Background()
 	notif := &Notification{
 		Type:      ScrapeError,
 		Title:     fmt.Sprintf("❌ %s 整理失败", sm.Name),
@@ -513,9 +494,7 @@ func (sm *ScrapeMediaFile) RenameFailed(reason string) {
 		Priority:  NormalPriority,
 	}
 	if notificationmanager.GlobalEnhancedNotificationManager != nil {
-		if err := notificationmanager.GlobalEnhancedNotificationManager.SendNotification(ctx, notif); err != nil {
-			helpers.AppLogger.Errorf("发送电影或电视剧整理失败通知失败：%v", err)
-		}
+		notificationmanager.GlobalEnhancedNotificationManager.EnqueueNotification(notif)
 	}
 }
 
@@ -969,11 +948,17 @@ func (sm *ScrapeMediaFile) ReScrape(ctx context.Context, name string, year int, 
 			if err := db.Db.Where("media_id = ?", mediaId).Delete(&MediaEpisode{}).Error; err != nil {
 				return err
 			}
-			// if sm.PathId == "" {
-			edb := db.Db.Model(&ScrapeMediaFile{}).Where("tvshow_path_id = ? and batch_no = ?", sm.TvshowPathId, sm.BatchNo).Updates(updateData)
-			if err := edb.Error; err != nil {
-				return err
-			} else {
+			if sm.TvshowPathId != "" {
+				edb := db.Db.Model(&ScrapeMediaFile{}).Where("scrape_path_id = ? AND tvshow_path_id = ? AND batch_no = ?", sm.ScrapePathId, sm.TvshowPathId, sm.BatchNo).Updates(updateData)
+				if err := edb.Error; err != nil {
+					return err
+				}
+				helpers.AppLogger.Infof("重新刮削时更新电视剧内所有剧集成功, 影响 %d 行 %+v", edb.RowsAffected, updateData)
+			} else if sm.TvshowPath != "" {
+				edb := db.Db.Model(&ScrapeMediaFile{}).Where("scrape_path_id = ? AND tvshow_path = ? AND batch_no = ?", sm.ScrapePathId, sm.TvshowPath, sm.BatchNo).Updates(updateData)
+				if err := edb.Error; err != nil {
+					return err
+				}
 				helpers.AppLogger.Infof("重新刮削时更新电视剧内所有剧集成功, 影响 %d 行 %+v", edb.RowsAffected, updateData)
 			}
 			if err := db.Db.Model(ScrapeMediaFile{}).Where("id = ?", sm.ID).Updates(updateData).Error; err != nil {
@@ -1441,21 +1426,36 @@ func DecodeScrapeMediaFile(scrapeMediaFiles []*ScrapeMediaFile) []*ScrapeMediaFi
 }
 
 func decodeScrapeMediaFiles(ctx context.Context, scrapeMediaFiles []*ScrapeMediaFile) ([]*ScrapeMediaFile, error) {
+	if len(scrapeMediaFiles) == 0 {
+		return scrapeMediaFiles, nil
+	}
 	var relationErr error
-	mediaIdList := make([]uint, 0)
-	mediaSeasonIdList := make([]uint, 0)
-	mediaEpisodeIdList := make([]uint, 0)
-	// 解码 JSON 字符串
+	mediaIDSet := make(map[uint]struct{}, len(scrapeMediaFiles))
+	seasonIDSet := make(map[uint]struct{}, len(scrapeMediaFiles))
+	episodeIDSet := make(map[uint]struct{}, len(scrapeMediaFiles))
+	mediaIdList := make([]uint, 0, len(scrapeMediaFiles))
+	mediaSeasonIdList := make([]uint, 0, len(scrapeMediaFiles))
+	mediaEpisodeIdList := make([]uint, 0, len(scrapeMediaFiles))
+	// 解码 JSON 字符串并去重收集关联 ID
 	for _, sm := range scrapeMediaFiles {
 		sm.DecodeJson()
 		if sm.MediaId > 0 {
-			mediaIdList = append(mediaIdList, sm.MediaId)
+			if _, ok := mediaIDSet[sm.MediaId]; !ok {
+				mediaIDSet[sm.MediaId] = struct{}{}
+				mediaIdList = append(mediaIdList, sm.MediaId)
+			}
 		}
 		if sm.MediaSeasonId > 0 {
-			mediaSeasonIdList = append(mediaSeasonIdList, sm.MediaSeasonId)
+			if _, ok := seasonIDSet[sm.MediaSeasonId]; !ok {
+				seasonIDSet[sm.MediaSeasonId] = struct{}{}
+				mediaSeasonIdList = append(mediaSeasonIdList, sm.MediaSeasonId)
+			}
 		}
 		if sm.MediaEpisodeId > 0 {
-			mediaEpisodeIdList = append(mediaEpisodeIdList, sm.MediaEpisodeId)
+			if _, ok := episodeIDSet[sm.MediaEpisodeId]; !ok {
+				episodeIDSet[sm.MediaEpisodeId] = struct{}{}
+				mediaEpisodeIdList = append(mediaEpisodeIdList, sm.MediaEpisodeId)
+			}
 		}
 	}
 	// 根据 ID 列表查询数据，然后赋值给 mediaFiles
@@ -1477,31 +1477,30 @@ func decodeScrapeMediaFiles(ctx context.Context, scrapeMediaFiles []*ScrapeMedia
 			relationErr = errors.Join(relationErr, err)
 		}
 	}
+	mediaMap := make(map[uint]*Media, len(medias))
+	for _, m := range medias {
+		m.DecodeJson()
+		mediaMap[m.ID] = m
+	}
+	seasonMap := make(map[uint]*MediaSeason, len(mediaSeasons))
+	for _, ms := range mediaSeasons {
+		seasonMap[ms.ID] = ms
+	}
+	episodeMap := make(map[uint]*MediaEpisode, len(mediaEpisodes))
+	for _, me := range mediaEpisodes {
+		me.DecodeJson()
+		episodeMap[me.ID] = me
+	}
 	// 赋值给 mediaFiles
 	for _, sm := range scrapeMediaFiles {
-		for _, m := range medias {
-			if m.ID == sm.MediaId {
-				m.DecodeJson()
-				sm.Media = m
-				break
-			}
+		if sm.MediaId > 0 {
+			sm.Media = mediaMap[sm.MediaId]
 		}
 		if sm.MediaSeasonId > 0 {
-			for _, ms := range mediaSeasons {
-				if ms.ID == sm.MediaSeasonId {
-					sm.MediaSeason = ms
-					break
-				}
-			}
+			sm.MediaSeason = seasonMap[sm.MediaSeasonId]
 		}
 		if sm.MediaEpisodeId > 0 {
-			for _, me := range mediaEpisodes {
-				if me.ID == sm.MediaEpisodeId {
-					me.DecodeJson()
-					sm.MediaEpisode = me
-					break
-				}
-			}
+			sm.MediaEpisode = episodeMap[sm.MediaEpisodeId]
 		}
 	}
 	return scrapeMediaFiles, relationErr

@@ -1,10 +1,12 @@
 package controllers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -31,7 +33,7 @@ func setupBaiduPlaybackTest(t *testing.T) (*gin.Engine, string) {
 	previousLogger := helpers.BaiduPanLog
 	helpers.BaiduPanLog = helpers.AppLogger
 	t.Cleanup(func() { helpers.BaiduPanLog = previousLogger })
-	account := &models.Account{SourceType: models.SourceTypeBaiduPan, UserId: "baidu-playback-user", Token: "fixture-token"}
+	account := &models.Account{BaseModel: models.BaseModel{ID: nextControllerTestAccountID()}, SourceType: models.SourceTypeBaiduPan, UserId: "baidu-playback-user", Token: "fixture-token"}
 	if err := db.Db.Create(account).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -172,10 +174,19 @@ func TestGetBaiduPanURLCancelsCacheLockWait(t *testing.T) {
 
 func TestGetBaiduPanURLKeepsCacheAndLocalProxy(t *testing.T) {
 	router, target := setupBaiduPlaybackTest(t)
+	router.GET("/proxy-115", Proxy115)
 	previousTransport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = previousTransport })
 	calls := 0
+	proxyHits := 0
 	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "d.pcs.baidu.com" {
+			proxyHits++
+			if r.URL.Query().Get("access_token") != "fixture-token" {
+				t.Errorf("proxy 请求未携带服务端 access_token: %q", r.URL.RawQuery)
+			}
+			return proxy115TestResponse(r, http.StatusOK, "ok", nil), nil
+		}
 		calls++
 		if r.URL.Query().Get("method") != "filemetas" || r.URL.Query().Get("dlink") != "1" {
 			t.Error("未请求百度文件下载链接")
@@ -187,17 +198,28 @@ func TestGetBaiduPanURLKeepsCacheAndLocalProxy(t *testing.T) {
 		request.Header.Set("User-Agent", ua)
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, request)
-		location, err := url.Parse(response.Header().Get("Location"))
+		rawLoc := response.Header().Get("Location")
+		location, err := url.Parse(rawLoc)
 		if err != nil || response.Code != http.StatusFound || location.Path != "/proxy-115" ||
-			location.Query().Get("baidupan") != "1" || location.Query().Get("url") != "https://d.pcs.baidu.com/file?id=123&access_token=fixture-token" {
-			t.Fatal("百度播放不再转交既有本地代理")
+			location.Query().Get("baidupan") != "1" || location.Query().Get("ticket") == "" ||
+			location.Query().Get("url") != "" || strings.Contains(rawLoc, "fixture-token") {
+			t.Fatalf("百度播放代理契约错误或泄露 token: code=%d location=%q err=%v", response.Code, rawLoc, err)
 		}
 		if len(db.Cache.Get(fmt.Sprintf("baidupanurl:123, ua=%s", ua))) == 0 {
 			t.Fatal("正常取链没有缓存成功结果")
 		}
+		// 同一个 ticket 应可复用于分段请求
+		for range 2 {
+			proxyRec := httptest.NewRecorder()
+			proxyReq := httptest.NewRequest(http.MethodGet, rawLoc, nil)
+			router.ServeHTTP(proxyRec, proxyReq)
+			if proxyRec.Code != http.StatusOK {
+				t.Fatalf("通过 ticket 访问 /proxy-115 失败: code=%d body=%s", proxyRec.Code, proxyRec.Body.String())
+			}
+		}
 	}
-	if calls != 2 {
-		t.Fatalf("百度详情请求次数 = %d，期望同 UA 命中缓存、不同 UA 独立取链", calls)
+	if calls != 2 || proxyHits != 6 {
+		t.Fatalf("请求次数异常：calls=%d (want 2), proxyHits=%d (want 6)", calls, proxyHits)
 	}
 }
 
@@ -322,5 +344,123 @@ func TestGetBaiduPanURLRejectsMissingUpstreamLink(t *testing.T) {
 	}
 	if len(db.Cache.Get("baidupanurl:123, ua=Missing Link Player")) != 0 {
 		t.Fatal("无效上游结果写入了播放缓存")
+	}
+}
+
+func TestGetBaiduPanURLTruncatesCacheAndTicketTTLBeforeTokenExpiry(t *testing.T) {
+	setupControllerTestDB(t, &models.Account{})
+	setup115PlaybackCache(t)
+
+	var logBuf bytes.Buffer
+	oldLogger, oldBaiduLogger, oldLevel := helpers.AppLogger, helpers.BaiduPanLog, helpers.ConfiguredLogLevel()
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
+	helpers.BaiduPanLog = helpers.AppLogger
+	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
+	t.Cleanup(func() {
+		helpers.AppLogger = oldLogger
+		helpers.BaiduPanLog = oldBaiduLogger
+		helpers.SetGlobalLogLevel(oldLevel)
+	})
+
+	previousTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previousTransport })
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return proxy115TestResponse(r, http.StatusOK, `{"errno":0,"list":[{"dlink":"https://d.pcs.baidu.com/file?id=123"}]}`, nil), nil
+	})
+
+	router := gin.New()
+	router.GET("/baidupan/url/*filename", GetBaiduPanUrlByPickCode)
+
+	cases := []struct {
+		name           string
+		userID         string
+		ua             string
+		expiresOffset  time.Duration
+		minTTLSeconds  uint32
+		maxTTLSeconds  uint32
+		minTicketRange time.Duration
+		maxTicketRange time.Duration
+	}{
+		{
+			name:           "临近过期按五分钟安全窗口截断",
+			userID:         "baidu-near-expiry",
+			ua:             "NearExpiryPlayer",
+			expiresOffset:  8 * time.Minute,
+			minTTLSeconds:  165,
+			maxTTLSeconds:  185,
+			minTicketRange: 165 * time.Second,
+			maxTicketRange: 185 * time.Second,
+		},
+		{
+			name:           "低于安全窗口时按30秒下限截断",
+			userID:         "baidu-floor-expiry",
+			ua:             "FloorExpiryPlayer",
+			expiresOffset:  2 * time.Minute,
+			minTTLSeconds:  25,
+			maxTTLSeconds:  31,
+			minTicketRange: 25 * time.Second,
+			maxTicketRange: 31 * time.Second,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logBuf.Reset()
+			account := &models.Account{
+				BaseModel:         models.BaseModel{ID: nextControllerTestAccountID()},
+				SourceType:        models.SourceTypeBaiduPan,
+				UserId:            tc.userID,
+				Token:             "fixture-token",
+				TokenExpiriesTime: time.Now().Add(tc.expiresOffset).Unix(),
+			}
+			if err := db.Db.Create(account).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			req := httptest.NewRequest(http.MethodGet, "/baidupan/url/video.mp4?userid="+tc.userID+"&pickcode=123", nil)
+			req.Header.Set("User-Agent", tc.ua)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusFound {
+				t.Fatalf("HTTP = %d，期望 302，body=%s", rec.Code, rec.Body.String())
+			}
+			location, err := url.Parse(rec.Header().Get("Location"))
+			if err != nil {
+				t.Fatalf("解析重定向地址失败：%v", err)
+			}
+			ticket := location.Query().Get("ticket")
+			if ticket == "" {
+				t.Fatalf("缺少代理 ticket：%q", rec.Header().Get("Location"))
+			}
+
+			cacheKey := baiduURLCacheKey("123", tc.ua)
+			cacheTTL, err := db.Cache.CacheInstance.TTL([]byte(helpers.MD5Hash(cacheKey)))
+			if err != nil {
+				t.Fatalf("读取 db.Cache TTL 失败：%v", err)
+			}
+			if cacheTTL < tc.minTTLSeconds || cacheTTL > tc.maxTTLSeconds {
+				t.Fatalf("db.Cache TTL = %ds，期望在 [%d, %d] 秒内", cacheTTL, tc.minTTLSeconds, tc.maxTTLSeconds)
+			}
+
+			proxyTicketMu.Lock()
+			entry, ok := proxyTickets[ticket]
+			proxyTicketMu.Unlock()
+			if !ok {
+				t.Fatal("未找到已签发的代理票据")
+			}
+			ticketRemaining := time.Until(entry.expiresAt)
+			if ticketRemaining < tc.minTicketRange || ticketRemaining > tc.maxTicketRange {
+				t.Fatalf("ticket TTL = %v，期望在 [%v, %v] 内", ticketRemaining, tc.minTicketRange, tc.maxTicketRange)
+			}
+
+			logText := logBuf.String()
+			if !strings.Contains(logText, "通过本地代理访问百度网盘下载链接播放：123") {
+				t.Fatalf("缺少面向用户的本地代理播放日志：%s", logText)
+			}
+			if strings.Contains(logText, "ticket") {
+				t.Fatalf("用户可见 INFO 日志不应包含内部术语 ticket：%s", logText)
+			}
+		})
 	}
 }

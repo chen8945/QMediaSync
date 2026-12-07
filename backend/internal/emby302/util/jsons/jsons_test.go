@@ -1,10 +1,13 @@
 package jsons_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"log"
 	"reflect"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 
 	"qmediasync/internal/emby302/util/jsons"
@@ -126,5 +129,80 @@ func TestNativeMarshal(t *testing.T) {
 		return
 	} else {
 		log.Println(string(res))
+	}
+}
+
+func TestReadRejectsOverCap(t *testing.T) {
+	const capBytes = 32 << 20
+	oversized := strings.NewReader(`{"data":"` + strings.Repeat("a", capBytes) + `"}`)
+	if _, err := jsons.Read(oversized); err == nil {
+		t.Fatal("Read() 应拒绝超过 32 MiB 的响应体")
+	}
+
+	valid := strings.NewReader(`{"ok":true,"count":42}`)
+	item, err := jsons.Read(valid)
+	if err != nil {
+		t.Fatalf("Read() 合法输入失败: %v", err)
+	}
+	if ok, validBool := item.Attr("ok").Bool(); !validBool || !ok {
+		t.Fatalf("Read() 解析结果错误: %v", item)
+	}
+}
+
+func TestMarshalJSONConcurrentNoAliasingRace(t *testing.T) {
+	item, err := jsons.New(`{"Items":[{"Id":"1","Name":"movie","MediaStreams":[{"Index":0,"Codec":"hevc"}]},{"Id":"2","Name":"show"}],"Total":2}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			for range 50 {
+				raw, err := json.Marshal(item)
+				if err != nil {
+					t.Errorf("MarshalJSON error: %v", err)
+					return
+				}
+				if !json.Valid(raw) {
+					t.Errorf("invalid JSON output: %q", raw)
+					return
+				}
+				rawCopy := bytes.Clone(raw)
+				raw[0] = 'X'
+				raw2 := item.Bytes()
+				if !bytes.Equal(bytes.TrimSpace(raw2), rawCopy) {
+					t.Errorf("Bytes() 与 MarshalJSON() 不一致")
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestItemNilGuards(t *testing.T) {
+	var nilItem *jsons.Item
+	if nilItem.Type() != "" || nilItem.Len() != 0 || !nilItem.Empty() || nilItem.ValuesArr() != nil || nilItem.Struct() != nil {
+		t.Fatal("nil *Item 方法返回值异常")
+	}
+	nilItem.Put("k", jsons.FromValue("v"))
+	nilItem.DelKey("k")
+	nilItem.Append(jsons.FromValue("v"))
+	nilItem.PutIdx(0, jsons.FromValue("v"))
+	nilItem.DelIdx(0)
+	nilItem.Shuffle()
+	if encoded, err := nilItem.MarshalJSON(); err != nil || string(encoded) != "null" {
+		t.Fatalf("nil *Item MarshalJSON = %q, %v", encoded, err)
+	}
+	if nilItem.String() != "null" {
+		t.Fatalf("nil *Item String = %q", nilItem.String())
+	}
+	if _, ok := nilItem.Attr("a").Idx(0).Done(); ok {
+		t.Fatal("nil *Item Attr/Idx 不应返回有效值")
+	}
+	var nilPtr *struct{ Name string }
+	if v := jsons.FromValue(nilPtr); !v.Empty() {
+		t.Fatalf("nil 结构体指针应转换空值: %v", v)
 	}
 }

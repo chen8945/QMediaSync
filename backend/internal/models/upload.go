@@ -17,6 +17,12 @@ type UQ struct {
 
 var GlobalUploadQueue *UQ
 
+func signalGlobalUploadQueue() {
+	if uq := GlobalUploadQueue; uq != nil {
+		uq.signal()
+	}
+}
+
 // InitUQ 只创建稳定队列，恢复完成后由应用开放派发。
 func InitUQ() bool {
 	if GlobalUploadQueue != nil {

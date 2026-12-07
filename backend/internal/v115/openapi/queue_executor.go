@@ -1,6 +1,7 @@
 package v115open
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,16 +13,16 @@ import (
 	"sync"
 	"time"
 
+	"qmediasync/internal/cloudkit"
 	"qmediasync/internal/helpers"
 
 	"golang.org/x/time/rate"
-	"resty.dev/v3"
 )
 
 // RequestStatSaver 请求统计保存回调函数类型
 type RequestStatSaver func(requestTime int64, url, method string, duration int64, isThrottled bool)
 
-// QueueExecutor 请求队列执行器，负责管理所有 API 请求的队列和执行
+// QueueExecutor 请求队列执行器，负责管理所有 API 请求的队列、限速、按账号冷却和动态 worker 伸缩。
 type QueueExecutor struct {
 	sync.RWMutex
 	// 生命周期锁只串行化 Start/Stop，避免复用 WaitGroup 时与新一代 worker 交叉。
@@ -30,8 +31,16 @@ type QueueExecutor struct {
 	requestQueue chan *QueuedRequest
 	// 绕过速率限制的快速通道，避免播放等请求被普通限流或配额等待阻塞。
 	bypassQueue chan *QueuedRequest
-	// Worker 数量
+	// 目标普通 Worker 数量
 	workerCount int
+	// 当前活跃普通 Worker 数量（由 SetRateLimitConfig 动态增减，不阻塞在途请求）
+	activeWorkers int
+	// 当前活跃快速通道 Worker 数量
+	activeBypassWorkers int
+	// 自增 Worker 编号，仅用于调试日志
+	nextWorkerID int
+	// 缩容通知通道：下调 workerCount 时关闭并替换，唤醒空闲普通 worker 优雅退出
+	retireNotify chan struct{}
 	// 是否正在运行
 	running bool
 	// Worker 等待组
@@ -42,7 +51,7 @@ type QueueExecutor struct {
 	qpsLimiter *rate.Limiter // 每秒请求数限制
 	qpmLimiter *rate.Limiter // 每分钟请求数限制
 	qphLimiter *rate.Limiter // 每小时请求数限制
-	// 全局限流管理器
+	// 限流冷却管理器（支持按账号隔离指数退避）
 	throttleManager *ThrottleManager
 	// 统计数据
 	stats *RequestStats
@@ -58,10 +67,22 @@ type QueueExecutor struct {
 var globalExecutor *QueueExecutor
 var executorOnce sync.Once
 
+// fallbackCloudClient 在直接调用 executeRequest 且未显式指定 Client 时提供安全兜底。
+var (
+	fallbackClientOnce sync.Once
+	fallbackClient     *cloudkit.Client
+)
+
+func defaultFallbackCloudClient() *cloudkit.Client {
+	fallbackClientOnce.Do(func() {
+		fallbackClient = newOpenCloudClient(nil)
+	})
+	return fallbackClient
+}
+
 // GetGlobalExecutor 获取全局队列执行器实例（单例）
 func GetGlobalExecutor() *QueueExecutor {
 	executorOnce.Do(func() {
-		// 默认 QPS=10，QPM=500，QPH=10000
 		globalExecutor = NewQueueExecutor(3, 200, 12000)
 		globalExecutor.Start()
 	})
@@ -80,66 +101,103 @@ func SetGlobalExecutorStatSaver(saver RequestStatSaver) {
 	executor.SetStatSaver(saver)
 }
 
+func newRateLimiters(qps, qpm, qph int) (*rate.Limiter, *rate.Limiter, *rate.Limiter) {
+	qps = max(1, qps)
+	qpm = max(1, qpm)
+	qph = max(1, qph)
+
+	qpsBurst := max(1, qps)
+	qpmBurst := max(1, min(qpm, qps*5))
+	qphBurst := max(1, min(qph, qps*15))
+
+	qpsLimiter := rate.NewLimiter(rate.Limit(qps), qpsBurst)
+	qpmLimiter := rate.NewLimiter(rate.Limit(float64(qpm)/60.0), qpmBurst)
+	qphLimiter := rate.NewLimiter(rate.Limit(float64(qph)/3600.0), qphBurst)
+	return qpsLimiter, qpmLimiter, qphLimiter
+}
+
 // NewQueueExecutor 创建新的队列执行器
 func NewQueueExecutor(qps, qpm, qph int) *QueueExecutor {
-	// 计算 Worker 数量：max(qps, 5) + 3
-	workerCount := max(qps, 5)
-	workerCount += 3
+	qps = max(1, qps)
+	qpm = max(1, qpm)
+	qph = max(1, qph)
 
-	executor := &QueueExecutor{
-		requestQueue:    make(chan *QueuedRequest, 100), // 缓冲 100
+	// 计算 Worker 数量：max(qps, 5) + 3
+	workerCount := max(qps, 5) + 3
+	qpsLimiter, qpmLimiter, qphLimiter := newRateLimiters(qps, qpm, qph)
+
+	return &QueueExecutor{
+		requestQueue:    make(chan *QueuedRequest, 100),
 		bypassQueue:     make(chan *QueuedRequest, 100),
 		workerCount:     workerCount,
+		retireNotify:    make(chan struct{}),
 		throttleManager: NewThrottleManager(),
-		stats:           NewRequestStats(10000),
+		stats:           NewRequestStats(defaultRecentRequestLogSize),
 		qpsConfig:       qps,
 		qpmConfig:       qpm,
 		qphConfig:       qph,
+		qpsLimiter:      qpsLimiter,
+		qpmLimiter:      qpmLimiter,
+		qphLimiter:      qphLimiter,
 	}
-
-	// 创建速率限制器
-	// qps：每秒请求数
-	executor.qpsLimiter = rate.NewLimiter(rate.Limit(qps), qps)
-	// qpm：每分钟请求数
-	executor.qpmLimiter = rate.NewLimiter(rate.Every(time.Minute/time.Duration(qpm)), qpm)
-	// qph：每小时请求数
-	executor.qphLimiter = rate.NewLimiter(rate.Every(time.Hour/time.Duration(qph)), qph)
-
-	return executor
 }
 
-// SetRateLimitConfig 设置速率限制配置
+// SetRateLimitConfig 动态更新速率限制与目标 Worker 数量，绝不停止执行器或阻塞在途 HTTP 请求。
 func (qe *QueueExecutor) SetRateLimitConfig(qps, qpm, qph int) {
-	qe.Lock()
+	qps = max(1, qps)
+	qpm = max(1, qpm)
+	qph = max(1, qph)
 
+	qpsLimiter, qpmLimiter, qphLimiter := newRateLimiters(qps, qpm, qph)
+	newWorkerCount := max(qps, 5) + 3
+
+	qe.Lock()
+	oldWorkerCount := qe.workerCount
 	qe.qpsConfig = qps
 	qe.qpmConfig = qpm
 	qe.qphConfig = qph
+	qe.qpsLimiter = qpsLimiter
+	qe.qpmLimiter = qpmLimiter
+	qe.qphLimiter = qphLimiter
+	qe.workerCount = newWorkerCount
 
-	// 更新限制器
-	qe.qpsLimiter = rate.NewLimiter(rate.Limit(qps), qps)
-	qe.qpmLimiter = rate.NewLimiter(rate.Every(time.Minute/time.Duration(qpm)), qpm)
-	qe.qphLimiter = rate.NewLimiter(rate.Every(time.Hour/time.Duration(qph)), qph)
+	if qe.running && qe.requestQueue != nil {
+		if qe.activeWorkers < newWorkerCount {
+			toSpawn := newWorkerCount - qe.activeWorkers
+			queue := qe.requestQueue
+			for range toSpawn {
+				qe.nextWorkerID++
+				id := qe.nextWorkerID
+				qe.activeWorkers++
+				qe.workerWG.Add(1)
+				go qe.normalWorker(id, queue)
+			}
+		} else if qe.activeWorkers > newWorkerCount {
+			if qe.retireNotify != nil {
+				close(qe.retireNotify)
+			}
+			qe.retireNotify = make(chan struct{})
+		}
+		if qe.bypassQueue != nil {
+			targetBypass := min(max(newWorkerCount, 1), 4)
+			if qe.activeBypassWorkers < targetBypass {
+				toSpawn := targetBypass - qe.activeBypassWorkers
+				bypassQueue := qe.bypassQueue
+				for range toSpawn {
+					qe.nextWorkerID++
+					id := qe.nextWorkerID
+					qe.activeBypassWorkers++
+					qe.workerWG.Add(1)
+					go qe.bypassWorker(id, bypassQueue)
+				}
+			}
+		}
+	}
+	qe.Unlock()
 
-	// 重新计算 Worker 数量
-	newWorkerCount := max(qps, 5)
-	newWorkerCount += 3
-
-	needRestart := newWorkerCount != qe.workerCount && qe.running
-	oldWorkerCount := qe.workerCount
-
-	qe.Unlock() // 在可能调用 Stop/Start 之前释放锁，避免死锁
-
-	if needRestart {
-		// 如果 Worker 数量改变且正在运行，需要重启
-		helpers.V115Log.Warnf("速率限制配置已更改，将重启执行器以应用新的 Worker 数量：%d -> %d", oldWorkerCount, newWorkerCount)
-		qe.lifecycleMu.Lock()
-		qe.stopLocked()
-		qe.Lock()
-		qe.workerCount = newWorkerCount
-		qe.Unlock()
-		qe.startLocked()
-		qe.lifecycleMu.Unlock()
+	if oldWorkerCount != newWorkerCount && helpers.V115Log != nil {
+		helpers.V115Log.Infof("速率限制配置已动态更新，目标 Worker 数量：%d -> %d（QPS=%d，QPM=%d，QPH=%d）",
+			oldWorkerCount, newWorkerCount, qps, qpm, qph)
 	}
 }
 
@@ -164,33 +222,44 @@ func (qe *QueueExecutor) startLocked() {
 		return
 	}
 	qe.running = true
-	// 检查 requestQueue 和 bypassQueue 通道是否已关闭，若已关闭则重新创建
 	if qe.requestQueue == nil {
 		qe.requestQueue = make(chan *QueuedRequest, 100)
 	}
 	if qe.bypassQueue == nil {
 		qe.bypassQueue = make(chan *QueuedRequest, 100)
 	}
+	if qe.retireNotify == nil {
+		qe.retireNotify = make(chan struct{})
+	}
 	queue := qe.requestQueue
 	bypassQueue := qe.bypassQueue
-	workerCount := qe.workerCount
-	bypassWorkerCount := min(max(workerCount, 1), 4)
+	workerCount := max(qe.workerCount, 1)
+	bypassWorkerCount := min(workerCount, 4)
 	qpsConfig := qe.qpsConfig
 	qpmConfig := qe.qpmConfig
 	qphConfig := qe.qphConfig
 
-	helpers.V115Log.Infof("启动 115 开放平台队列执行器，Worker 数量：%d（快速通道：%d），QPS：%d，QPM：%d，QPH：%d",
-		workerCount, bypassWorkerCount, qpsConfig, qpmConfig, qphConfig)
+	if helpers.V115Log != nil {
+		helpers.V115Log.Infof("启动 115 开放平台队列执行器，Worker 数量：%d（快速通道：%d），QPS：%d，QPM：%d，QPH：%d",
+			workerCount, bypassWorkerCount, qpsConfig, qpmConfig, qphConfig)
+	}
 
-	// 启动 Worker
-	for i := range workerCount {
+	qe.activeWorkers = 0
+	qe.activeBypassWorkers = 0
+	for range workerCount {
+		qe.nextWorkerID++
+		id := qe.nextWorkerID
+		qe.activeWorkers++
 		qe.workerWG.Add(1)
-		go qe.worker(i, queue)
+		go qe.normalWorker(id, queue)
 	}
 	// 启动独立快速通道 Worker，防止播放等高优先级请求在普通队列中饿死。
-	for i := range bypassWorkerCount {
+	for range bypassWorkerCount {
+		qe.nextWorkerID++
+		id := qe.nextWorkerID
+		qe.activeBypassWorkers++
 		qe.workerWG.Add(1)
-		go qe.worker(workerCount+i, bypassQueue)
+		go qe.bypassWorker(id, bypassQueue)
 	}
 	qe.Unlock()
 }
@@ -214,7 +283,9 @@ func (qe *QueueExecutor) stopLocked() {
 	qe.requestQueue = nil
 	qe.bypassQueue = nil
 
-	helpers.V115Log.Infof("停止 115 开放平台队列执行器")
+	if helpers.V115Log != nil {
+		helpers.V115Log.Infof("停止 115 开放平台队列执行器")
+	}
 	qe.Unlock()
 
 	// 等待已取得队列快照的入队者完成发送后再关闭队列通道，worker 会排空已入队请求后退出。
@@ -228,16 +299,143 @@ func (qe *QueueExecutor) stopLocked() {
 		}
 	}
 	qe.workerWG.Wait()
+
+	qe.Lock()
+	qe.activeWorkers = 0
+	qe.activeBypassWorkers = 0
+	qe.Unlock()
 }
 
-// worker Worker 协程，处理队列中的请求
-func (qe *QueueExecutor) worker(id int, requestQueue <-chan *QueuedRequest) {
+func (qe *QueueExecutor) checkRetireOrNotify() (bool, <-chan struct{}) {
+	qe.Lock()
+	defer qe.Unlock()
+	// 仅在运行中且当前活跃 worker 多于目标值时收缩退出；停止排空期间保持现有 worker 完成排空。
+	if qe.running && qe.activeWorkers > qe.workerCount {
+		qe.activeWorkers--
+		return true, nil
+	}
+	return false, qe.retireNotify
+}
+
+// normalWorker 普通队列 Worker 协程，支持热缩容与优雅排空退出。
+func (qe *QueueExecutor) normalWorker(id int, requestQueue <-chan *QueuedRequest) {
 	defer qe.workerWG.Done()
-	for req := range requestQueue {
-		// 处理请求
+	for {
+		shouldRetire, retireNotify := qe.checkRetireOrNotify()
+		if shouldRetire {
+			if helpers.V115Log != nil {
+				helpers.V115Log.Debugf("Worker %d 按新配置收缩退出", id)
+			}
+			return
+		}
+
+		select {
+		case req, ok := <-requestQueue:
+			if !ok {
+				if helpers.V115Log != nil {
+					helpers.V115Log.Debugf("Worker %d 已停止", id)
+				}
+				return
+			}
+			qe.handleRequest(req)
+		case <-retireNotify:
+		}
+	}
+}
+
+// bypassWorker 快速通道 Worker 协程，排空 bypassQueue 后退出。
+func (qe *QueueExecutor) bypassWorker(id int, bypassQueue <-chan *QueuedRequest) {
+	defer qe.workerWG.Done()
+	for req := range bypassQueue {
 		qe.handleRequest(req)
 	}
-	helpers.V115Log.Debugf("Worker %d 已停止", id)
+	if helpers.V115Log != nil {
+		helpers.V115Log.Debugf("快速通道 Worker %d 已停止", id)
+	}
+}
+
+func cancelReservations(reservations []*rate.Reservation, now time.Time) {
+	for _, r := range reservations {
+		if r != nil {
+			r.CancelAt(now)
+		}
+	}
+}
+
+// waitRateLimiters 使用 ReserveN 原子检查三层限制器（QPS/QPM/QPH）。
+// 若任一限制器需要等待、超出上下文截止时间或上下文取消，立即取消本次已预留的全部令牌，
+// 避免顺序 Wait 浪费前序令牌桶额度。
+func (qe *QueueExecutor) waitRateLimiters(ctx context.Context) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		qe.RLock()
+		limiters := [3]struct {
+			name    string
+			limiter *rate.Limiter
+		}{
+			{name: "QPS", limiter: qe.qpsLimiter},
+			{name: "QPM", limiter: qe.qpmLimiter},
+			{name: "QPH", limiter: qe.qphLimiter},
+		}
+		qe.RUnlock()
+
+		now := time.Now()
+		deadline, hasDeadline := ctx.Deadline()
+
+		var (
+			reservations [3]*rate.Reservation
+			maxDelay     time.Duration
+			blockingName string
+		)
+
+		for i, item := range limiters {
+			if item.limiter == nil {
+				continue
+			}
+			r := item.limiter.ReserveN(now, 1)
+			if !r.OK() {
+				cancelReservations(reservations[:i], now)
+				return fmt.Errorf("%s 限制错误：无法预留令牌", item.name)
+			}
+			reservations[i] = r
+			delay := r.DelayFrom(now)
+			if hasDeadline && delay > deadline.Sub(now) {
+				cancelReservations(reservations[:i+1], now)
+				return fmt.Errorf("%s 限制错误：rate: Wait(n=1) would exceed context deadline", item.name)
+			}
+			if delay > maxDelay {
+				maxDelay = delay
+				blockingName = item.name
+			}
+		}
+
+		if maxDelay <= 0 {
+			return nil
+		}
+
+		// 至少一个限制器需等待：取消全部预留，避免在前序桶提前消耗令牌；等待结束后重新统一预留。
+		cancelReservations(reservations[:], now)
+
+		timer := time.NewTimer(maxDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("%s 限制错误：%w", blockingName, ctx.Err())
+		case <-timer.C:
+		}
+	}
+}
+
+func throttledPlaybackError(tm *ThrottleManager, accountID uint) *OpenAPIError {
+	err := NewOpenAPIError(REQUEST_MAX_LIMIT_CODE, "115 接口正在限流")
+	if tm != nil {
+		status := tm.GetThrottleStatusForAccount(accountID)
+		err.RetryAfter = status.RemainingTime
+	}
+	return err
 }
 
 // handleRequest 处理单个请求
@@ -248,45 +446,24 @@ func (qe *QueueExecutor) handleRequest(req *QueuedRequest) {
 		return
 	}
 
-	// 检查限流状态
-	if qe.throttleManager.IsThrottled() {
+	// 检查按账号隔离的限流状态（全局限流对全部账号生效）
+	if qe.throttleManager.IsThrottledForAccount(req.AccountID) {
 		if req.Playback {
-			replyRequestError(req, NewOpenAPIError(REQUEST_MAX_LIMIT_CODE, "115 接口正在限流"))
+			replyRequestError(req, throttledPlaybackError(qe.throttleManager, req.AccountID))
 			return
 		}
-		helpers.V115Log.Debugf("系统处于限流状态，等待恢复")
-		qe.throttleManager.WaitThrottleRecovery(req.Ctx)
+		helpers.V115Log.Debugf("账号 %d 处于限流冷却状态，等待恢复", req.AccountID)
+		qe.throttleManager.WaitThrottleRecoveryForAccount(req.Ctx, req.AccountID)
 	}
 	if err := req.Ctx.Err(); err != nil {
 		replyRequestError(req, err)
 		return
 	}
 
-	// 如果不绕过速率限制，则检查三层限制
+	// 如果不绕过速率限制，则原子等待三层限制器（QPS/QPM/QPH）
 	if !req.BypassRateLimit {
-		// SetRateLimitConfig 会替换限速器指针。先在读锁内取得快照，避免热更新时
-		// worker 与配置写入发生数据竞争；当前请求继续使用快照，后续请求读取新配置。
-		qe.RLock()
-		qpsLimiter := qe.qpsLimiter
-		qpmLimiter := qe.qpmLimiter
-		qphLimiter := qe.qphLimiter
-		qe.RUnlock()
-
-		// 等待 QPS 限制
-		if err := qpsLimiter.Wait(req.Ctx); err != nil {
-			replyRequestError(req, fmt.Errorf("QPS 限制错误：%w", err))
-			return
-		}
-
-		// 等待 QPM 限制
-		if err := qpmLimiter.Wait(req.Ctx); err != nil {
-			replyRequestError(req, fmt.Errorf("QPM 限制错误：%w", err))
-			return
-		}
-
-		// 等待 QPH 限制
-		if err := qphLimiter.Wait(req.Ctx); err != nil {
-			replyRequestError(req, fmt.Errorf("QPH 限制错误：%w", err))
+		if err := qe.waitRateLimiters(req.Ctx); err != nil {
+			replyRequestError(req, err)
 			return
 		}
 	}
@@ -306,9 +483,9 @@ func (qe *QueueExecutor) handleRequest(req *QueuedRequest) {
 		}
 	}
 
-	// 发送请求
-	if req.Playback && qe.throttleManager.IsThrottled() {
-		replyRequestError(req, NewOpenAPIError(REQUEST_MAX_LIMIT_CODE, "115 接口正在限流"))
+	// 发送请求前再次检查播放限流状态
+	if req.Playback && qe.throttleManager.IsThrottledForAccount(req.AccountID) {
+		replyRequestError(req, throttledPlaybackError(qe.throttleManager, req.AccountID))
 		return
 	}
 	if !req.claimDispatch() {
@@ -321,29 +498,25 @@ func (qe *QueueExecutor) handleRequest(req *QueuedRequest) {
 	}
 	httpStart := time.Now()
 	response, respData, respBytes, err := qe.executeRequest(req)
-	if req.Playback && response != nil {
-		if apiErr, ok := errors.AsType[*OpenAPIError](err); ok {
-			apiErr.RetryAfter = playbackRetryAfter(response.Header().Get("Retry-After"), time.Now())
-		}
-	}
 	if req.Playback {
 		logPlaybackRequest(req, httpStart.Sub(req.CreatedAt), time.Since(httpStart), response, respData, err)
 	}
 
 	duration := time.Since(startTime).Milliseconds()
 
-	// 检查是否是限流响应
-	isThrottled := false
-	if respData != nil && respData.Code == REQUEST_MAX_LIMIT_CODE {
-		isThrottled = true
-		qe.throttleManager.markThrottled(qe.stats, isPreloadOperation(req.Ctx))
-	}
-	if req.Playback && IsRateLimited(err) {
-		isThrottled = true
-		qe.throttleManager.markThrottled(qe.stats, isPreloadOperation(req.Ctx))
+	// 统一在播放与非播放路径检测全部限流信号（HTTP 429 与业务码 770004/406/40140117/590075）
+	isThrottled := IsRateLimited(err) || rateLimitCodeFromResp(respData) != 0
+	if isThrottled {
+		var retryAfter time.Duration
+		if apiErr, ok := errors.AsType[*OpenAPIError](err); ok {
+			retryAfter = apiErr.RetryAfter
+		}
+		qe.throttleManager.markThrottledForAccount(req.AccountID, retryAfter, qe.stats, isPreloadOperation(req.Ctx))
+	} else if err == nil && (respData == nil || (respData.Code == 0 && respData.Errno == 0)) {
+		qe.throttleManager.RecordSuccessForAccount(req.AccountID)
 	}
 
-	// 记录请求
+	// 记录请求统计
 	qe.stats.RecordRequest(RequestLogEntry{
 		Timestamp:   time.Now(),
 		Duration:    duration,
@@ -382,56 +555,185 @@ func (qe *QueueExecutor) handleRequest(req *QueuedRequest) {
 	close(respChan)
 }
 
-// executeRequest 执行 HTTP 请求
-func (qe *QueueExecutor) executeRequest(req *QueuedRequest) (*resty.Response, *RespBaseBool[json.RawMessage], []byte, error) {
+func buildOpenAPIHTTPRequest(ctx context.Context, method, rawURL string, req *openAPIRequest) (*http.Request, error) {
+	targetURL := rawURL
+	var (
+		bodyReader  io.Reader
+		contentType string
+	)
+	if req != nil {
+		if len(req.spec.Query) > 0 {
+			parsed, err := url.Parse(rawURL)
+			if err != nil {
+				return nil, fmt.Errorf("解析 115 请求 URL 失败：%w", err)
+			}
+			q := parsed.Query()
+			for k, vals := range req.spec.Query {
+				q.Del(k)
+				for _, v := range vals {
+					q.Add(k, v)
+				}
+			}
+			parsed.RawQuery = q.Encode()
+			targetURL = parsed.String()
+		}
+
+		switch {
+		case req.spec.FormBody != nil:
+			encoded := req.spec.FormBody.Encode()
+			bodyReader = strings.NewReader(encoded)
+			contentType = "application/x-www-form-urlencoded"
+		case req.spec.JSONBody != nil:
+			encoded, err := json.Marshal(req.spec.JSONBody)
+			if err != nil {
+				return nil, fmt.Errorf("编码 115 JSON 请求体失败：%w", err)
+			}
+			bodyReader = bytes.NewReader(encoded)
+			contentType = "application/json"
+		case req.spec.Body != nil:
+			bodyReader = bytes.NewReader(req.spec.Body)
+			contentType = req.spec.ContentType
+		case req.spec.GetBody != nil:
+			rc, err := req.spec.GetBody()
+			if err != nil {
+				return nil, fmt.Errorf("构造 115 请求体流失败：%w", err)
+			}
+			bodyReader = rc
+			contentType = req.spec.ContentType
+		case req.spec.BodyReader != nil:
+			bodyReader = req.spec.BodyReader
+			contentType = req.spec.ContentType
+		}
+		if req.spec.ContentType != "" {
+			contentType = req.spec.ContentType
+		}
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
+	if err != nil {
+		return nil, fmt.Errorf("创建 115 HTTP 请求失败：%w", err)
+	}
+	if contentType != "" {
+		httpReq.Header.Set("Content-Type", contentType)
+	}
+	if req != nil {
+		if req.spec.GetBody != nil {
+			httpReq.GetBody = req.spec.GetBody
+		}
+		if req.spec.ContentLength > 0 {
+			httpReq.ContentLength = req.spec.ContentLength
+		}
+		for k, vals := range req.spec.Headers {
+			httpReq.Header.Del(k)
+			for _, v := range vals {
+				httpReq.Header.Add(k, v)
+			}
+		}
+		if req.authToken != "" && httpReq.Header.Get("Authorization") == "" {
+			httpReq.Header.Set("Authorization", "Bearer "+req.authToken)
+		}
+	}
+	if httpReq.Header.Get("User-Agent") == "" {
+		httpReq.Header.Set("User-Agent", DEFAULTUA)
+	}
+	return httpReq, nil
+}
+
+// executeRequest 执行单次 HTTP 请求
+func (qe *QueueExecutor) executeRequest(req *QueuedRequest) (*cloudkit.Response, *RespBaseBool[json.RawMessage], []byte, error) {
 	// 调用方取消等待后，实际请求可能仍在执行；直到 HTTP 结束才恢复复用。
 	defer beginRequestDirectoryWrite(req.AccountID, req.URL, req.Request)()
-	defer applyDispatchGraceContext(req)()
-	req.Request.SetResponseForceContentType("application/json")
 	logQueuedRequestInput(req)
 
-	var response *resty.Response
-	var err error
-
 	method := req.Method
+	if method == "" && req.Request != nil {
+		method = req.Request.spec.Method
+	}
 	if method == "" {
-		method = req.Request.Method
+		method = http.MethodGet
 	}
 	switch method {
-	case "GET":
-		response, err = req.Request.Get(req.URL)
-	case "POST":
-		response, err = req.Request.Post(req.URL)
+	case http.MethodGet, http.MethodPost:
 	default:
 		return nil, nil, nil, fmt.Errorf("不支持的 HTTP 方法：%s", method)
 	}
 
-	if err != nil {
-		if response != nil && queuedRequestDetailsEnabled(req) {
-			if response.IsRead {
-				logQueuedRequestText(req, "响应（已取得部分）", string(response.Bytes()))
-			} else {
-				logQueuedResponseUnread(req, response.StatusCode())
-			}
-		}
-		return response, nil, nil, err
+	reqCtx := req.Ctx
+	if reqCtx == nil && req.Request != nil {
+		reqCtx = req.Request.ctx
+	}
+	if reqCtx == nil {
+		reqCtx = context.Background()
 	}
 
-	// 解析响应
-	defer response.Body.Close()
-	if isPreloadOperation(req.Ctx) && (response.StatusCode() < http.StatusOK || response.StatusCode() >= http.StatusMultipleChoices) {
+	attemptCtx := reqCtx
+	cancelGrace := func() {}
+	if req.DispatchGraceTimeout > 0 {
+		attemptCtx, cancelGrace = cloudkit.WithDispatchGrace(reqCtx, req.DispatchGraceTimeout)
+	}
+	defer cancelGrace()
+
+	var timeout time.Duration
+	if req.Request != nil {
+		timeout = req.Request.timeout
+	}
+	cancelTimeout := func() {}
+	if timeout > 0 {
+		attemptCtx, cancelTimeout = context.WithTimeout(attemptCtx, timeout)
+	}
+	defer cancelTimeout()
+
+	httpReq, err := buildOpenAPIHTTPRequest(attemptCtx, method, req.URL, req.Request)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	client := req.Client
+	if client == nil {
+		client = defaultFallbackCloudClient()
+	}
+	httpClient := *client.HTTPClient()
+	// 超时已统一注入 attemptCtx，覆盖头读取与 Body 读取全过程，避免被客户端默认 Timeout 截断更长的单次请求。
+	httpClient.Timeout = 0
+
+	httpResp, err := httpClient.Do(httpReq)
+	if err != nil {
+		if httpResp != nil && httpResp.Body != nil {
+			_ = httpResp.Body.Close()
+		}
+		return nil, nil, nil, err
+	}
+	defer httpResp.Body.Close()
+
+	ckResp := &cloudkit.Response{
+		StatusCode: httpResp.StatusCode,
+		Header:     httpResp.Header.Clone(),
+		Request:    httpReq,
+	}
+	retryAfter := cloudkit.ParseRetryAfter(httpResp.Header.Get("Retry-After"), time.Now())
+
+	maxBytes := cloudkit.DefaultMaxResponseBytes
+	if req.Request != nil && req.Request.maxResponseBytes > 0 {
+		maxBytes = req.Request.maxResponseBytes
+	}
+
+	if isPreloadOperation(reqCtx) && (httpResp.StatusCode < http.StatusOK || httpResp.StatusCode >= http.StatusMultipleChoices) {
 		// 保留业务拒绝码，禁止把 API 重定向响应当成一次签名成功。
-		resBytes, _ := io.ReadAll(response.Body)
+		resBytes, _ := io.ReadAll(io.LimitReader(httpResp.Body, maxBytes))
+		ckResp.Body = resBytes
 		data := &RespBaseBool[json.RawMessage]{}
 		_ = json.Unmarshal(resBytes, data)
-		return response, data, nil, playbackResponseError(response.StatusCode(), data)
+		apiErr := playbackResponseError(httpResp.StatusCode, data)
+		apiErr.RetryAfter = retryAfter
+		return ckResp, data, nil, apiErr
 	}
-	if !req.Playback && response.StatusCode() == http.StatusUnauthorized {
-		logQueuedResponseUnread(req, response.StatusCode())
-		return response, nil, nil, &OpenAPIError{HTTPStatus: http.StatusUnauthorized, Message: "115 账号授权失败"}
+	if !req.Playback && httpResp.StatusCode == http.StatusUnauthorized {
+		logQueuedResponseUnread(req, httpResp.StatusCode)
+		return ckResp, nil, nil, &OpenAPIError{HTTPStatus: http.StatusUnauthorized, Message: "115 账号授权失败"}
 	}
 
-	resBytes, ioErr := io.ReadAll(response.Body)
+	limit := maxBytes + 1
+	resBytes, ioErr := io.ReadAll(io.LimitReader(httpResp.Body, limit))
 	if queuedRequestDetailsEnabled(req) {
 		if ioErr != nil {
 			logQueuedRequestText(req, "响应（部分，读取失败）", string(resBytes))
@@ -441,12 +743,18 @@ func (qe *QueueExecutor) executeRequest(req *QueuedRequest) (*resty.Response, *R
 	}
 	if ioErr != nil {
 		// 响应体损坏不能抹掉已收到的明确 HTTP 拒绝状态。
-		if status := response.StatusCode(); req.Playback && status >= http.StatusBadRequest &&
+		if status := httpResp.StatusCode; req.Playback && status >= http.StatusBadRequest &&
 			status < http.StatusInternalServerError && status != http.StatusRequestTimeout {
-			return response, nil, nil, playbackResponseError(status, nil)
+			apiErr := playbackResponseError(status, nil)
+			apiErr.RetryAfter = retryAfter
+			return ckResp, nil, nil, apiErr
 		}
-		return response, nil, nil, ioErr
+		return ckResp, nil, nil, ioErr
 	}
+	if int64(len(resBytes)) > maxBytes {
+		return ckResp, nil, nil, fmt.Errorf("%w（限制 %d 字节）", cloudkit.ErrResponseTooLarge, maxBytes)
+	}
+	ckResp.Body = resBytes
 
 	resp := &RespBaseBool[json.RawMessage]{}
 	bodyErr := json.Unmarshal(resBytes, resp)
@@ -454,10 +762,23 @@ func (qe *QueueExecutor) executeRequest(req *QueuedRequest) (*resty.Response, *R
 		// 兼容 state 为数字的响应
 		respBase := &RespBase[json.RawMessage]{}
 		if err := json.Unmarshal(resBytes, respBase); err != nil {
-			if req.Playback && response.StatusCode() >= http.StatusBadRequest {
-				return response, nil, resBytes, playbackResponseError(response.StatusCode(), nil)
+			if req.Playback && httpResp.StatusCode >= http.StatusBadRequest {
+				apiErr := playbackResponseError(httpResp.StatusCode, nil)
+				apiErr.RetryAfter = retryAfter
+				return ckResp, nil, resBytes, apiErr
 			}
-			return response, resp, resBytes, bodyErr
+			if !req.Playback && (httpResp.StatusCode < http.StatusOK || httpResp.StatusCode >= http.StatusMultipleChoices) {
+				msg := "115 HTTP 请求未成功"
+				if httpResp.StatusCode == http.StatusTooManyRequests {
+					msg = "访问频率过高"
+				}
+				return ckResp, nil, resBytes, &OpenAPIError{
+					HTTPStatus: httpResp.StatusCode,
+					Message:    msg,
+					RetryAfter: retryAfter,
+				}
+			}
+			return ckResp, resp, resBytes, bodyErr
 		}
 		resp = &RespBaseBool[json.RawMessage]{
 			State:   respBase.State != 0,
@@ -468,23 +789,41 @@ func (qe *QueueExecutor) executeRequest(req *QueuedRequest) (*resty.Response, *R
 			Data:    respBase.Data,
 		}
 	}
-	if !req.Playback && (response.StatusCode() < http.StatusOK || response.StatusCode() >= http.StatusMultipleChoices) {
-		code := resp.Code
+	if !req.Playback && (httpResp.StatusCode < http.StatusOK || httpResp.StatusCode >= http.StatusMultipleChoices) {
+		code := rateLimitCodeFromResp(resp)
 		if code == 0 {
-			code = resp.Errno
+			code = resp.Code
+			if code == 0 {
+				code = resp.Errno
+			}
 		}
-		return response, resp, resBytes, &OpenAPIError{Code: code, HTTPStatus: response.StatusCode(), Message: "115 HTTP 请求未成功"}
+		msg := "115 HTTP 请求未成功"
+		if httpResp.StatusCode == http.StatusTooManyRequests {
+			msg = "访问频率过高"
+		}
+		return ckResp, resp, resBytes, &OpenAPIError{
+			Code:       code,
+			HTTPStatus: httpResp.StatusCode,
+			Message:    msg,
+			RetryAfter: retryAfter,
+		}
 	}
 	if req.Playback {
-		if response.StatusCode() >= http.StatusBadRequest || !resp.State || resp.Code != 0 || resp.Errno != 0 {
-			return response, resp, resBytes, playbackResponseError(response.StatusCode(), resp)
+		if httpResp.StatusCode >= http.StatusBadRequest || !resp.State || resp.Code != 0 || resp.Errno != 0 {
+			apiErr := playbackResponseError(httpResp.StatusCode, resp)
+			apiErr.RetryAfter = retryAfter
+			return ckResp, resp, resBytes, apiErr
 		}
-		return response, resp, resBytes, nil
+		return ckResp, resp, resBytes, nil
 	}
 
 	if req.DeletionDetail && IsAlreadyDeleted(deletionDetailAbsenceError(resBytes,
 		NewOpenAPIResponseError(resp.Code, resp.Errno, resp.Message, resp.Error, "115 文件详情未成功"))) {
-		helpers.V115Log.Infof("115 删除核验：确认目标已不存在，账号=%d，file_id=%.128q", req.AccountID, req.Request.QueryParams.Get("file_id"))
+		fileID := ""
+		if req.Request != nil {
+			fileID = req.Request.spec.Query.Get("file_id")
+		}
+		helpers.V115Log.Infof("115 删除核验：确认目标已不存在，账号=%d，file_id=%.128q", req.AccountID, fileID)
 	} else {
 		fields := parseResponseLogFields(resBytes)
 		state := strings.TrimSpace(string(fields.State))
@@ -492,76 +831,48 @@ func (qe *QueueExecutor) executeRequest(req *QueuedRequest) (*resty.Response, *R
 			state = "unknown"
 		}
 		helpers.V115Log.Infof("队列执行 %s %s，账号=%d，HTTP=%d，state=%s，code=%v，errno=%v",
-			req.Request.Method, requestLogEndpoint(req.URL), req.AccountID, response.StatusCode(), state, logResponseCode(fields.Code), logResponseCode(fields.Errno))
+			method, requestLogEndpoint(req.URL), req.AccountID, httpResp.StatusCode, state, logResponseCode(fields.Code), logResponseCode(fields.Errno))
+	}
+
+	// 统一识别全部限流业务码（无论位于 Code 还是 Errno），返回可分类的 *OpenAPIError 并携带 Retry-After
+	if rlCode := rateLimitCodeFromResp(resp); rlCode != 0 {
+		helpers.V115Log.Warnf("检测到限流响应，账号=%d，错误码=%d", req.AccountID, rlCode)
+		msg := resp.Message
+		if msg == "" {
+			msg = resp.Error
+		}
+		if msg == "" {
+			msg = "访问频率过高"
+		}
+		return ckResp, resp, resBytes, &OpenAPIError{
+			Code:       rlCode,
+			Message:    msg,
+			RetryAfter: retryAfter,
+		}
 	}
 
 	// 检查错误码
 	switch resp.Code {
 	case ACCESS_TOKEN_AUTH_FAIL, ACCESS_AUTH_INVALID, ACCESS_TOKEN_EXPIRY_CODE:
 		helpers.V115Log.Warn("访问凭证已过期")
-		return response, resp, resBytes, NewOpenAPIError(resp.Code, "访问凭证（Token）过期")
+		return ckResp, resp, resBytes, NewOpenAPIError(resp.Code, "访问凭证（Token）过期")
 	case REFRESH_TOKEN_INVALID:
 		helpers.V115Log.Error("访问凭证无效，请重新登录")
-		return response, resp, resBytes, NewOpenAPIError(resp.Code, "访问凭证（Token）过期")
-	case REQUEST_MAX_LIMIT_CODE:
-		helpers.V115Log.Warn("检测到限流响应")
-		return response, resp, resBytes, fmt.Errorf("访问频率过高")
+		return ckResp, resp, resBytes, NewOpenAPIError(resp.Code, "访问凭证（Token）过期")
 	}
 
 	if resp.Code != 0 {
-		return response, resp, resBytes, NewOpenAPIResponseError(resp.Code, resp.Errno, resp.Message, resp.Error, "115 开放平台请求失败")
+		return ckResp, resp, resBytes, NewOpenAPIResponseError(resp.Code, resp.Errno, resp.Message, resp.Error, "115 开放平台请求失败")
 	}
 
-	return response, resp, resBytes, nil
-}
-
-// applyDispatchGraceContext 为已进入 HTTP 执行阶段的请求提供有界取消宽限。
-// 调用方取消上下文后，按 DispatchGraceTimeout 启动一次性倒计时，让已发出的非幂等请求
-// 有机会收完响应，同时避免远端挂死时拖延停机排空；返回的函数必须由调用方 defer 执行。
-func applyDispatchGraceContext(req *QueuedRequest) func() {
-	if req == nil || req.DispatchGraceTimeout <= 0 || req.Request == nil || req.Ctx == nil {
-		return func() {}
-	}
-	origCtx := req.Request.Context()
-	restoreCtx := origCtx
-	if restoreCtx == nil {
-		restoreCtx = req.Ctx
-	}
-	detachedCtx, cancelDetached := context.WithCancel(context.WithoutCancel(restoreCtx))
-	var (
-		mu       sync.Mutex
-		finished bool
-		timer    *time.Timer
-	)
-	stopAfter := context.AfterFunc(req.Ctx, func() {
-		mu.Lock()
-		defer mu.Unlock()
-		if finished {
-			return
-		}
-		timer = time.AfterFunc(req.DispatchGraceTimeout, cancelDetached)
-	})
-	req.Request.SetContext(detachedCtx)
-	return func() {
-		stopAfter()
-		mu.Lock()
-		finished = true
-		activeTimer := timer
-		timer = nil
-		mu.Unlock()
-		if activeTimer != nil {
-			activeTimer.Stop()
-		}
-		cancelDetached()
-		req.Request.SetContext(restoreCtx)
-	}
+	return ckResp, resp, resBytes, nil
 }
 
 func logQueuedRequestInput(req *QueuedRequest) {
-	if !queuedRequestDetailsEnabled(req) {
+	if !queuedRequestDetailsEnabled(req) || req.Request == nil {
 		return
 	}
-	query := req.Request.QueryParams.Encode()
+	query := req.Request.spec.Query.Encode()
 	if endpoint, err := url.Parse(req.URL); err == nil && endpoint.RawQuery != "" {
 		if query != "" {
 			query = endpoint.RawQuery + "&" + query
@@ -572,39 +883,38 @@ func logQueuedRequestInput(req *QueuedRequest) {
 	if query != "" {
 		logQueuedRequestText(req, "查询参数", query)
 	}
-	if req.Request.Method == http.MethodGet && !req.Request.IsMethodGetAllowPayload {
+	method := req.Method
+	if method == "" {
+		method = req.Request.spec.Method
+	}
+	if method == http.MethodGet {
 		return
 	}
-	if len(req.Request.FormData) != 0 {
-		logQueuedRequestText(req, "请求表单（编码）", req.Request.FormData.Encode())
+	if len(req.Request.spec.FormBody) != 0 {
+		logQueuedRequestText(req, "请求表单（编码）", req.Request.spec.FormBody.Encode())
 		return
 	}
-	var body string
-	switch value := req.Request.Body.(type) {
-	case nil:
-		return
-	case string:
-		body = value
-	case []byte:
-		body = string(value)
-	case io.Reader:
-		helpers.V115Log.Debugf("115 %s %s，账号=%d，请求体未读取（流）", req.Method, requestLogEndpoint(req.URL), req.AccountID)
-		return
-	default:
-		data, err := json.Marshal(value)
+	if req.Request.spec.JSONBody != nil {
+		data, err := json.Marshal(req.Request.spec.JSONBody)
 		if err != nil {
 			helpers.V115Log.Debugf("115 %s %s，账号=%d，请求体 JSON 表示生成失败，原因=%q",
-				req.Method, requestLogEndpoint(req.URL), req.AccountID, helpers.SafeLogText(err.Error(), req.logSecrets...))
+				method, requestLogEndpoint(req.URL), req.AccountID, helpers.SafeLogText(err.Error(), req.logSecrets...))
 			return
 		}
 		logQueuedRequestText(req, "请求体（JSON 表示）", string(data))
 		return
 	}
-	logQueuedRequestText(req, "请求体", body)
+	if req.Request.spec.Body != nil {
+		logQueuedRequestText(req, "请求体", string(req.Request.spec.Body))
+		return
+	}
+	if req.Request.spec.BodyReader != nil || req.Request.spec.GetBody != nil {
+		helpers.V115Log.Debugf("115 %s %s，账号=%d，请求体未读取（流）", method, requestLogEndpoint(req.URL), req.AccountID)
+	}
 }
 
 func queuedRequestDetailsEnabled(req *QueuedRequest) bool {
-	return !req.Playback && !req.DeletionDetail && !isPreloadOperation(req.Ctx) && helpers.ConfiguredLogLevel() == helpers.LogLevelDebug
+	return req != nil && !req.Playback && !req.DeletionDetail && !isPreloadOperation(req.Ctx) && helpers.ConfiguredLogLevel() == helpers.LogLevelDebug
 }
 
 func logQueuedRequestText(req *QueuedRequest, kind, text string) {
@@ -656,9 +966,9 @@ func (qe *QueueExecutor) EnqueueRequest(req *QueuedRequest) {
 		}
 		return
 	}
-	if req.Playback && qe.throttleManager.IsThrottled() {
+	if req.Playback && qe.throttleManager.IsThrottledForAccount(req.AccountID) {
 		qe.Unlock()
-		replyRequestError(req, NewOpenAPIError(REQUEST_MAX_LIMIT_CODE, "115 接口正在限流"))
+		replyRequestError(req, throttledPlaybackError(qe.throttleManager, req.AccountID))
 		return
 	}
 
@@ -681,6 +991,11 @@ func (qe *QueueExecutor) GetStats(duration time.Duration) *StatsSnapshot {
 // GetThrottleStatus 获取限流状态
 func (qe *QueueExecutor) GetThrottleStatus() ThrottleStatus {
 	return qe.throttleManager.GetThrottleStatus()
+}
+
+// GetThrottleStatusForAccount 获取指定账号的限流状态
+func (qe *QueueExecutor) GetThrottleStatusForAccount(accountID uint) ThrottleStatus {
+	return qe.throttleManager.GetThrottleStatusForAccount(accountID)
 }
 
 // SetThrottledForTesting 手动设置限流状态（仅用于测试）

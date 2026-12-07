@@ -9,11 +9,17 @@ type Log struct {
 
 // Init 配置初始化
 func (lc *Log) Init() error {
+	if lc == nil {
+		return nil
+	}
 	colors.SetEnabler(lc)
 	return nil
 }
 
 // EnableColor 标记是否启用颜色输出
 func (lc *Log) EnableColor() bool {
+	if lc == nil {
+		return false
+	}
 	return !lc.DisableColor
 }

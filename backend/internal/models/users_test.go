@@ -182,3 +182,19 @@ func TestSaveUserTwoFactorDoesNotOverwriteChangedPasswordFromStaleUser(t *testin
 		t.Fatalf("新密码应保持可用: %v", err)
 	}
 }
+
+func TestCheckLoginMissingUserUsesValidCost12DummyHash(t *testing.T) {
+	setupInitialAdminTestDB(t)
+
+	cost, err := bcrypt.Cost(dummyUserPasswordHash)
+	if err != nil {
+		t.Fatalf("解析内置 dummy bcrypt 哈希失败: %v", err)
+	}
+	if cost != UserPasswordBcryptCost {
+		t.Fatalf("dummy bcrypt cost = %d, want %d", cost, UserPasswordBcryptCost)
+	}
+
+	if _, err := CheckLogin("nonexistent", "wrong-password"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("不存在用户应返回 gorm.ErrRecordNotFound，实际: %v", err)
+	}
+}

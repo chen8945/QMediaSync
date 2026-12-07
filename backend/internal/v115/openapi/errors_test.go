@@ -4,8 +4,32 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
+	"time"
+
+	"qmediasync/internal/cloudkit"
 )
+
+func TestOpenAPIErrorImplementsUpstreamError(t *testing.T) {
+	var err error = &OpenAPIError{
+		Code:       REQUEST_MAX_LIMIT_CODE,
+		Message:    "访问频率过高",
+		HTTPStatus: http.StatusTooManyRequests,
+		RetryAfter: 90 * time.Second,
+	}
+	upstream, ok := errors.AsType[cloudkit.UpstreamError](err)
+	if !ok {
+		t.Fatal("*OpenAPIError 未实现 cloudkit.UpstreamError")
+	}
+	if upstream.HTTPStatusCode() != http.StatusTooManyRequests ||
+		upstream.UpstreamCode() != REQUEST_MAX_LIMIT_CODE ||
+		!upstream.IsRateLimited() ||
+		upstream.RetryAfterDuration() != 90*time.Second {
+		t.Fatalf("UpstreamError 字段不符：status=%d code=%d limited=%v retryAfter=%v",
+			upstream.HTTPStatusCode(), upstream.UpstreamCode(), upstream.IsRateLimited(), upstream.RetryAfterDuration())
+	}
+}
 
 func TestOpenAPIErrorIncludesOriginalCodeAndMessage(t *testing.T) {
 	err := NewOpenAPIError(40140106, "App ID 无效")

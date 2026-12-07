@@ -11,13 +11,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"qmediasync/internal/helpers"
-
-	"resty.dev/v3"
 )
 
 func TestFileListRefreshDefaults(t *testing.T) {
@@ -63,7 +62,8 @@ func TestFileListRefreshDefaults(t *testing.T) {
 			}))
 			defer server.Close()
 
-			client := &Client{client: resty.New().SetBaseURL(server.URL)}
+			client := NewTemporaryClient(server.URL, "", "", "")
+			defer client.Close()
 			_, err := tt.call(client)
 			if err != nil {
 				t.Fatalf("FileList 调用失败：%v", err)
@@ -92,12 +92,17 @@ func TestUploadAuthenticationRecovery(t *testing.T) {
 	setupConcurrentClientTest(t)
 	helpers.InitEventBus()
 	t.Cleanup(helpers.InitEventBus)
-	// 超过 Resty 内容类型探测的 512 字节前缀，确保重发实际读到了完整文件。
+	// 超过 512 字节前缀，确保 401 刷新后通过 Seek(0) 完整流式重发文件内容。
 	content := strings.Repeat("openlist upload content\n", 256)
 	localFile := filepath.Join(t.TempDir(), "重试 upload.txt")
 	if err := os.WriteFile(localFile, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	stat, err := os.Stat(localFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLastModified := strconv.FormatInt(stat.ModTime().UnixMilli(), 10)
 	networkErr := errors.New("upload connection interrupted")
 	for _, tc := range []struct {
 		name           string
@@ -113,8 +118,8 @@ func TestUploadAuthenticationRecovery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var uploads, logins int
 			client := NewClient(1, "http://openlist.invalid/openlist/", "user", "password", "old-token")
-			client.client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				isUpload := r.URL.Path == "/openlist/api/fs/form"
+			client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				isUpload := r.URL.Path == "/openlist/api/fs/put"
 				resp, err := handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					if r.URL.Path == "/openlist/api/auth/login" {
@@ -135,25 +140,31 @@ func TestUploadAuthenticationRecovery(t *testing.T) {
 					if uploads > 1 {
 						token = "new-token"
 					}
-					for key, want := range map[string]string{"Authorization": token, "As-Task": "true", "Overwrite": "false", "User-Agent": DEFAULTUA} {
+					for key, want := range map[string]string{
+						"Authorization": token,
+						"As-Task":       "true",
+						"Overwrite":     "false",
+						"Content-Type":  "application/octet-stream",
+						"Last-Modified": wantLastModified,
+						"User-Agent":    DEFAULTUA,
+					} {
 						if got := r.Header.Get(key); got != want {
 							t.Errorf("第 %d 次上传 %s = %q，期望 %q", uploads, key, got, want)
 						}
 					}
-					if path, err := url.PathUnescape(r.Header.Get("File-Path")); err != nil || path != "/media/授权 upload.txt" {
+					if r.ContentLength != int64(len(content)) {
+						t.Errorf("第 %d 次上传 ContentLength = %d，期望 %d", uploads, r.ContentLength, len(content))
+					}
+					rawFilePath := r.Header.Get("File-Path")
+					if strings.Contains(rawFilePath, " ") || strings.Contains(rawFilePath, "授权") {
+						t.Errorf("File-Path 未对空格和中文编码：%q", rawFilePath)
+					}
+					if path, err := url.PathUnescape(rawFilePath); err != nil || path != "/media/授权 upload.txt" {
 						t.Errorf("上传目标路径 = %q，错误 = %v", path, err)
 					}
-					file, header, err := r.FormFile("file")
-					if err != nil {
-						t.Errorf("第 %d 次上传解析文件失败：%v", uploads, err)
-						w.WriteHeader(http.StatusBadRequest)
-						return
-					}
-					defer file.Close()
-					defer r.MultipartForm.RemoveAll()
-					body, err := io.ReadAll(file)
-					if err != nil || string(body) != content || header.Filename != filepath.Base(localFile) {
-						t.Errorf("第 %d 次上传文件内容或文件名不完整：name=%q bytes=%d err=%v", uploads, header.Filename, len(body), err)
+					body, err := io.ReadAll(r.Body)
+					if err != nil || string(body) != content {
+						t.Errorf("第 %d 次上传流式内容不完整：bytes=%d err=%v", uploads, len(body), err)
 					}
 					if tc.refresh && uploads == 1 {
 						_, _ = io.WriteString(w, `{"code":401,"message":"expired","data":null}`)
@@ -177,6 +188,71 @@ func TestUploadAuthenticationRecovery(t *testing.T) {
 				}
 			} else if err != nil || result == nil || result.ID != "uploaded" {
 				t.Errorf("上传结果 = %+v，错误 = %v", result, err)
+			}
+		})
+	}
+}
+
+func TestUploadStreamingPutHeadersAndEmptyFile(t *testing.T) {
+	setupConcurrentClientTest(t)
+	for _, tc := range []struct {
+		name       string
+		content    string
+		remotePath string
+	}{
+		{name: "中文和空格路径流式上传", content: "streaming-video-chunk-data", remotePath: "/电影 库/测试 影片 01.mkv"},
+		{name: "零字节空文件流式上传", content: "", remotePath: "/电影 库/empty file.nfo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			localFile := filepath.Join(t.TempDir(), "payload.bin")
+			if err := os.WriteFile(localFile, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stat, err := os.Stat(localFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantLastMod := strconv.FormatInt(stat.ModTime().UnixMilli(), 10)
+
+			var gotMethod, gotPath, gotFilePath, gotAsTask, gotOverwrite, gotContentType, gotLastMod, gotBody string
+			var gotContentLength int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotMethod = r.Method
+				gotPath = r.URL.Path
+				gotFilePath = r.Header.Get("File-Path")
+				gotAsTask = r.Header.Get("As-Task")
+				gotOverwrite = r.Header.Get("Overwrite")
+				gotContentType = r.Header.Get("Content-Type")
+				gotLastMod = r.Header.Get("Last-Modified")
+				gotContentLength = r.ContentLength
+				data, _ := io.ReadAll(r.Body)
+				gotBody = string(data)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"code":200,"data":{"task":{"id":"put-task-1"}}}`)
+			}))
+			defer server.Close()
+
+			c := NewTemporaryClient(server.URL, "", "", "put-token")
+			defer c.Close()
+
+			res, err := c.UploadContext(t.Context(), localFile, tc.remotePath)
+			if err != nil || res == nil || res.ID != "put-task-1" {
+				t.Fatalf("流式上传失败：res=%+v err=%v", res, err)
+			}
+			if gotMethod != http.MethodPut || gotPath != "/api/fs/put" {
+				t.Fatalf("上传端点 = %s %s，期望 PUT /api/fs/put", gotMethod, gotPath)
+			}
+			if gotAsTask != "true" || gotOverwrite != "false" || gotContentType != "application/octet-stream" || gotLastMod != wantLastMod {
+				t.Fatalf("上传请求头不符：As-Task=%q Overwrite=%q Content-Type=%q Last-Modified=%q (want %q)", gotAsTask, gotOverwrite, gotContentType, gotLastMod, wantLastMod)
+			}
+			if gotContentLength != int64(len(tc.content)) || gotBody != tc.content {
+				t.Fatalf("上传正文/长度不符：len=%d body=%q", gotContentLength, gotBody)
+			}
+			if gotFilePath != helpers.UrlEncode(tc.remotePath) {
+				t.Fatalf("File-Path 编码不符：got=%q want=%q", gotFilePath, helpers.UrlEncode(tc.remotePath))
+			}
+			if decoded, err := url.PathUnescape(gotFilePath); err != nil || decoded != tc.remotePath {
+				t.Fatalf("File-Path 解码不符：decoded=%q err=%v", decoded, err)
 			}
 		})
 	}
@@ -206,7 +282,7 @@ func TestFileTransferRetryPolicy(t *testing.T) {
 				var writes, logins int
 				client := NewTemporaryClient("http://openlist.invalid", "user", "password", "old-token")
 				defer client.Close()
-				client.client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
 					isWrite := r.URL.Path == "/api/fs/"+operation.name
 					resp, err := handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 						w.Header().Set("Content-Type", "application/json")
@@ -351,8 +427,8 @@ func TestDirListPropagatesCancellation(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := &Client{client: resty.New().SetBaseURL(server.URL)}
-	defer client.client.Close()
+	client := NewTemporaryClient(server.URL, "", "", "")
+	defer client.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)

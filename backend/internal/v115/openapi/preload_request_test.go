@@ -34,7 +34,7 @@ func TestPreloadRequestDoesNotFollowRedirectWhileOrdinaryPlaybackDoes(t *testing
 		if background {
 			ctx = WithPreloadOperation(ctx)
 		}
-		req := client.client.R().SetMethod(http.MethodGet)
+		req := newOpenAPIRequest(http.MethodGet)
 		_, _, err := client.doPlaybackRequest(ctx, server.URL+"/api", req, MakeRequestConfig(0, 0, 2), nil)
 		if background && err == nil || !background && err != nil {
 			t.Fatalf("background=%v error=%v", background, err)
@@ -64,7 +64,7 @@ func TestPreloadRequestBodyLimitAndRetryAfter(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := NewPlaybackClient(1, "app", "token", "")
 	call := func(ctx context.Context, path string) error {
-		req := client.client.R().SetMethod(http.MethodGet)
+		req := newOpenAPIRequest(http.MethodGet)
 		_, _, err := client.doPlaybackRequest(ctx, server.URL+path, req, MakeRequestConfig(0, 0, 2), nil)
 		return err
 	}

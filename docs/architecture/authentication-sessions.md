@@ -6,7 +6,7 @@
 >
 > 修改时机：修改管理员恢复、登录、注销、会话撤销、两步验证、Cookie、CSRF、可信来源、API Key 或下载代理鉴权时必须更新本文档。
 >
-> 相关代码：`backend/internal/app/admin_recovery.go`、`backend/internal/models/admin_recovery.go`、`backend/internal/controllers/users.go`、`backend/internal/controllers/auth_*.go`、`backend/internal/controllers/csrf.go`、`backend/internal/controllers/api_key.go`、`backend/internal/controllers/auth_middleware.go`、`backend/internal/emby302/service/emby/download.go`、`frontend/src/stores/auth.ts`。
+> 相关代码：`backend/internal/app/admin_recovery.go`、`backend/internal/app/router.go`、`backend/internal/models/admin_recovery.go`、`backend/internal/models/users.go`、`backend/internal/models/account.go`、`backend/internal/backup/restore.go`、`backend/internal/controllers/users.go`、`backend/internal/controllers/auth_*.go`、`backend/internal/controllers/csrf.go`、`backend/internal/controllers/api_key.go`、`backend/internal/controllers/auth_middleware.go`、`backend/internal/controllers/download_proxy.go`、`backend/internal/controllers/path.go`、`backend/internal/emby302/service/emby/auth.go`、`backend/internal/emby302/service/emby/download.go`、`backend/internal/emby302/util/https/web.go`、`backend/internal/emby302/web/cache/cache.go`、`frontend/src/stores/auth.ts`。
 
 ## 首次管理员
 
@@ -16,7 +16,7 @@
 
 新密码的字母、数字分类采用 Go 标准库的 Unicode 字符表，随工具链升级包含新增字符。登录只检查密码非空，不重新套用新密码复杂度规则，因此字符分类更新不会阻止既有密码登录。
 
-登录失败（包括用户名、密码和 TOTP 不匹配）对客户端统一返回“登录失败”，避免枚举凭据状态。登录限流按“客户端 IP + 去除首尾空白并转小写后的用户名”统计：15 分钟窗口内累计 5 次失败后锁定 15 分钟，成功登录会清除该计数；被锁定时返回 HTTP `429` 和剩余等待秒数。限流状态只保存在当前进程内，多实例部署或进程重启不会共享该状态。
+登录失败（包括用户名、密码和 TOTP 不匹配）对客户端统一返回“登录失败”，避免枚举凭据状态。用户名查询与 bcrypt 密码比对在 `credentialSessionMu` 锁外执行，避免慢哈希阻塞并发登录与凭据修改；当用户不存在时执行固定成本的哑哈希比对（`models.CompareDummyPassword`）以减轻时序侧信道差异，通过密码校验后再加锁复核用户快照（用户名、密码哈希、两步验证开关与密钥未变）并完成 TOTP 校验与会话创建。登录限流同时维护两层内存计数（单表上限 4096 条，超限时优先淘汰过期项再按最久未活跃淘汰）：主限流按“客户端 IP + 去除首尾空白并转小写后的用户名”统计，15 分钟窗口内累计 5 次失败后锁定 15 分钟；跨 IP 用户名兜底限流按规范化用户名统计，15 分钟窗口内累计达到 4 倍阈值（至少 20 次）后同样锁定 15 分钟，防止轮换 IP 暴力破解。成功登录会清除当前 `(IP, username)` 与该用户名的失败计数；被锁定时返回 HTTP `429` 和剩余等待秒数。限流状态只保存在当前进程内，多实例部署或进程重启不会共享该状态。
 
 ## 本地管理员恢复
 
@@ -41,10 +41,11 @@
 
 两步验证采用基于时间的一次性密码（TOTP）。`POST /api/login` 始终接收 `totp_code`；只有用户同时满足 `two_factor_enabled=true` 且存在有效加密密钥时，密码校验成功后才要求该验证码。
 
+- `POST /api/user/two-factor/setup`、`POST /api/user/two-factor/enable` 与 `POST /api/user/two-factor/disable` 在单进程内与登录会话创建、凭据修改共享 `credentialSessionMu` 串行执行，并在锁内重新核验当前浏览器会话仍然有效；若用户已启用两步验证，`setup` 与 `enable` 返回 HTTP `409` 和 `TWO_FACTOR_ALREADY_ENABLED`。
 - `POST /api/user/two-factor/setup` 为当前用户生成新的密钥和 `otpauth_url`，将密钥以本机 `config/encryption.key` 加密后保存为待确认值；明文只在这次响应中返回。
 - `POST /api/user/two-factor/enable` 必须用待确认密钥生成的有效验证码确认，随后将待确认密钥转为生效密钥并清空待确认值。
 - `POST /api/user/two-factor/disable` 必须同时提供当前密码和当前有效验证码，成功后清空生效与待确认密钥。
-- 启用或关闭两步验证会撤销其他浏览器会话，保留执行操作的当前会话；Web 端不提供恢复码或绕过两步验证的备用登录方式，无法登录时使用上述本地管理员恢复。
+- 启用或关闭两步验证会撤销其他浏览器会话，保留执行操作的当前会话；若撤销其他会话失败，接口返回 HTTP `500`（`INTERNAL_ERROR`）。Web 端不提供恢复码或绕过两步验证的备用登录方式，无法登录时使用上述本地管理员恢复。
 
 两步验证密钥是实例本地敏感数据，不能写入日志、API Key、环境变量或数据库明文列。丢失 `config/encryption.key` 会使已加密的密钥无法解密，不能通过文档或代码假定为可恢复。
 
@@ -53,9 +54,9 @@
 ## 浏览器会话与 CSRF
 
 - 登录使用 `auth_token` HttpOnly Cookie，不在 Web Storage 保存 JWT。Cookie 使用 `Path=/`、`SameSite=Lax` 和 Host-only 范围；HTTPS 使用 `Secure`。
-- `csrf_token` Cookie 可由前端读取；`POST`、`PUT`、`PATCH`、`DELETE` 通过 `X-CSRF-Token` 发送，服务端同时校验请求来源和 session 中的 CSRF 哈希。
+- `csrf_token` Cookie 可由前端读取；`POST`、`PUT`、`PATCH`、`DELETE` 通过 `X-CSRF-Token` 发送，服务端同时校验请求来源、使用 `subtle.ConstantTimeCompare` 常量时间比对请求头与 Cookie 令牌，并校验 session 中的 CSRF 哈希。
 - `user_sessions` 控制会话有效性。退出、用户名或密码修改、两步验证变更和登录设备撤销都会更新该表；修改用户名或密码时在同一事务撤销全部浏览器会话并清除当前 Cookie；两步验证变更只撤销其他设备，保留当前会话。
-- 单进程下登录会话创建与凭据修改串行处理，避免旧凭据在修改完成后创建会话。多实例共享数据库时需要跨实例锁或凭据版本机制。
+- 单进程下登录会话创建、凭据修改及两步验证变更（`setup`、`enable`、`disable`）串行处理，并在操作前核验当前会话有效，避免旧凭据或已撤销会话继续改变认证状态。多实例共享数据库时需要跨实例锁或凭据版本机制。
 - 已撤销会话保留审计，不显示在设备列表。当前设备排首位，其他设备按最后活跃时间倒序。
 - 主动退出调用 `POST /api/logout` 撤销服务端会话；业务请求收到 `401` 时前端只清理状态、关闭实时连接并跳转登录，不再次调用 logout。CSRF 失败返回 `403`。
 - 浏览器会话不进入新数据库备份；恢复在数据事务内清空目标 `user_sessions`，并忽略旧归档中的会话文件。恢复成功后所有浏览器重新登录，不能因缺少会话文件而保留目标旧会话。
@@ -81,7 +82,8 @@
 | `SESSION_INVALID` | 会话不存在、已撤销、已过期或与用户不一致，不进一步区分具体原因。 |
 | `REQUEST_ORIGIN_INVALID` | 来源缺失、格式无效或不在允许范围内，不能仅据此断言反向代理是唯一原因。 |
 | `CSRF_TOKEN_INVALID` | CSRF 请求头、Cookie 或会话哈希校验失败。 |
-| `FORBIDDEN` | 明确的禁止访问分支，如 `/proxy-115` 拒绝非 115／百度网盘链接。 |
+| `FORBIDDEN` | 明确的禁止访问分支，如 `/proxy-115` 拒绝非 115／百度网盘链接或无效票据，以及非飞牛／非本机环回调用飞牛目录更新接口。 |
+| `TWO_FACTOR_ALREADY_ENABLED` | 两步验证已启用时再次调用 `setup` 或 `enable`（HTTP `409`）。 |
 
 来源和 CSRF 拒绝返回 HTTP `403`。常规登录凭据失败统一返回 HTTP `401`、`AUTHENTICATION_INVALID`、`message="登录失败"` 和 `data=null`；不得通过任何字段区分账号不存在、密码错误或 TOTP 错误。请求格式或字段校验失败为 `400`，登录限流保留 `429` 和等待提示。登录 API 的 `skipAuthInvalidation` 继续保护已有会话。
 
@@ -95,12 +97,21 @@ HTTP `401` 由实际认证拥有者设置 `WWW-Authenticate`：Cookie 会话使�
 
 - API Key 接受 `X-API-Key` 或 `?api_key=`，不需要 CSRF。`/emby/webhook` 默认鉴权，优先 header，保留查询参数兼容只能配置 URL 的 Emby Webhook。
 - 创建时生成 `qms_` 前缀加 24 位随机字符的完整密钥，只在创建响应中返回一次。数据库只保存 SHA256 `key_hash`、前 8 位 `key_prefix`、状态和时间字段，不保存明文。
-- CORS 和 CSRF 共享可信来源判断。默认允许 Vite 的 `localhost:5173`、`127.0.0.1:5173` 和 `[::1]:5173`；跨源部署通过 `trustedOrigins` 配置精确的 `scheme://host[:port]`。
+- CORS 和 CSRF 共享可信来源判断。仅在非发布构建（`!helpers.IsRelease`）默认允许 Vite 开发源 `http://localhost:5173`、`http://127.0.0.1:5173` 和 `http://[::1]:5173`；发布构建默认只允许同源，跨源部署必须通过 `trustedOrigins` 显式配置精确的 `scheme://host[:port]`。
 - 反向代理必须保留原始 `Host`，由可信代理传递 `X-Forwarded-Proto: https`；后端 HTTP 监听不得直接暴露，以防客户端伪造该 header。具体代理配置见 [反向代理](../operations/reverse-proxy.md)。
-- `/proxy-115` 仅允许 115 CDN 和百度网盘下载域名；初始目标和每次重定向目标都执行同一白名单校验。
-- 共享下载代理只转发客户端的 `Range`、`Referer`，并设置对应网盘的 UA；首跳和后续重定向均不转发浏览器 `Cookie`，包括 `auth_token`、`csrf_token` 及其他会话凭据。
-- 共享 `Proxy115` 保持 GET 流式转发；内部以 HEAD 调用时向网盘仍发 HEAD，只返回状态和响应头，不读取或发送视频 Body。两种方法都传播请求 context，使客户端取消与服务停止能取消出站连接，不把 HEAD 转成整段 GET 后丢弃内容。主站 `/proxy-115` 的既有 GET 路由不变，飞牛 GET／HEAD 由应用入口局部分发，仍执行相同 URL 和逐跳重定向校验；维护准入与短许可边界见 [飞牛内部转交](../reference/fnos-proxy-api.md#播放接管与回退)。
+- 主站路由中间件统一设置轻量安全响应头：`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN` 与 `Referrer-Policy: same-origin`。
+- 用户与账号模型中的敏感凭据字段（`User.Password` 及 `Account.Token`、`Account.RefreshToken`、`Account.Password`）均标记 `json:"-"`，不在普通 JSON 响应中序列化；`CreateTmpAccount` 返回不含上述敏感字段的独立 DTO。旧版 v1 数据库备份恢复仍按数据库列名、JSON 名和结构体字段名回退解码这些字段，以兼容历史备份归档。
+- `/proxy-115` 仅允许 115 CDN 和百度网盘下载域名，支持互斥的 `url` 或短时效服务端不透明 `ticket`（同时提供或同时缺失返回 `400`，票据格式无效、缺失或过期返回 `403`）；百度 302 播放重定向改为签发 `ticket`，避免将 `access_token` 暴露在 `Location` 或请求 URL 中。初始目标和每次重定向目标都执行同一白名单校验。
+- 共享下载代理只转发客户端的 `Range`、`Referer`，并设置对应网盘的 UA；首跳和后续重定向均不转发浏览器 `Cookie`，包括 `auth_token`、`csrf_token` 及其他会话凭据。上游响应剥离 `Set-Cookie`、`Set-Cookie2` 与逐跳头（`Connection`、`Keep-Alive`、`Proxy-Authenticate`、`Proxy-Authorization`、`TE`、`Trailer`、`Transfer-Encoding`、`Upgrade`），并固定设置 `X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: sandbox`。
+- 共享 `Proxy115` 保持 GET 流式转发；内部以 HEAD 调用时向网盘仍发 HEAD，只返回状态和响应头，不读取或发送视频 Body。传输层设置 60 秒响应头超时（`ResponseHeaderTimeout`）而不对整段流式传输施加总超时，同时两种方法都传播请求 context，使客户端取消与服务停止能取消出站连接，不把 HEAD 转成整段 GET 后丢弃内容。主站 `/proxy-115` 的既有 GET 路由不变，飞牛 GET／HEAD 由应用入口局部分发，仍执行相同 URL 和逐跳重定向校验；维护准入与短许可边界见 [飞牛内部转交](../reference/fnos-proxy-api.md#播放接管与回退)。
 - 尚未取得上游响应时，下载代理按实际错误链区分等待超时和其他失败，见 [公共响应分类](../reference/api-response.md#http-状态与错误分类)；失败的 HEAD 同样只写状态和响应头并保留诊断关联。
+- `UpdateFNPath` 仅允许飞牛环境（`helpers.IsFnOS`）且 `RemoteAddr` 为环回地址（`net.SplitHostPort` 配合 `IsLoopback()`，不使用 `ClientIP()`）的本机调用，否则返回 `403`。输入路径执行 POSIX `path.Clean` 并进行严格目录前缀边界校验（拒绝空值、`.`、`/`、非绝对路径、含 `\` 或 NUL，以及 `/dev`、`/usr`、`/etc`、`/var`、`/bin`、`/lib`、`/proc`、`/run`、`/boot`、`/sbin`、`/sys`、`/srv`、`/lib64` 本身或其子路径），随后在 `RWMutex` 保护下更新 `AccessiblePathes`／`SharePathes`。
+
+## Emby 302 鉴权与凭据隔离
+
+- **Fail-closed 鉴权中间件（`ApiKeyChecker`）**：先匹配 URI 判断是否为公开路由，公开路由（`needCheck` 为 `false`）直接放行；受保护路由若缺少 `apiKey` 直接返回 `401`。已验证凭据使用有界内存缓存（10 分钟 TTL、上限 4096 条）；缓存未命中时向 Emby `/emby/Auth/Keys` 核验，读取上游响应体上限为 1 MiB。仅当上游返回 `2xx` 或 `403` 时放行并写入缓存；上游返回 `401` 时返回 `401`；上游请求失败、读取异常、响应体超限或返回其他状态码时一律 fail-closed 返回 `502`。
+- **缓存键、请求体上限与内部头剥离**：`emby302` 响应缓存计算键时，不区分大小写地忽略 `Cookie`、`X-API-Key`、`X-CSRF-Token` 与 `X-Restore-Receipt` 查询参数和请求头，防止 QMS 会话或管理凭据参与或污染缓存键；缓存键计算及 `https.ExtractReqBody` 最多读取 8 MiB（`MaxExtractReqBodyBytes`）请求体，超过上限时将已读前缀与原始流无损拼接恢复（`service/emby/media.go` 始终在 `newBody != nil` 时回写 `c.Request.Body`），并跳过缓存。`respCacheWriter` 在首次写响应头/正文及响应结束的传输边界统一捕获并剥离内部 `X-Cache-*` 控制头（`X-Cache-Expired`、`X-Cache-Space`、`X-Cache-Space-Key`），覆盖可缓存、禁用缓存与跳过缓存路径，避免内部缓存控制头泄露给客户端。
+- **出站与上游响应凭据隔离**：`emby302` 向 Emby 发起普通请求、回源及 WebSocket 转发时基于克隆请求头出站（不修改原入站请求头），剥离 QMS 会话 Cookie（`auth_token`、`csrf_token`，保留其他 Cookie）与保留头（`X-API-Key`、`X-CSRF-Token`、`X-Restore-Receipt`）；上游返回头（含 WebSocket `ModifyResponse`）剥离 QMS 保留的 `Set-Cookie`（`auth_token`、`csrf_token`）。
 
 ## Emby 代理下载权限
 
@@ -115,21 +126,24 @@ HTTP `401` 由实际认证拥有者设置 `WWW-Authenticate`：Cookie 会话使�
 ## 不变量
 
 - 浏览器认证只使用 HttpOnly Cookie，会话状态以服务端 `user_sessions` 为准；前端状态不能替代鉴权。
-- 登录失败不得向客户端区分用户名、密码或 TOTP 错误；进程内限流键必须同时包含客户端 IP 和规范化用户名。
+- 登录失败不得向客户端区分用户名、密码或 TOTP 错误；进程内限流除主限流 `(客户端 IP, 规范化用户名)` 外，还保留跨 IP 规范化用户名兜底限流。
 - 凭据变更必须撤销所有浏览器会话；普通改密和本地重置保留 API Key，删除管理员恢复必须清理全部 QMediaSync API Key。
 - 待确认的 TOTP 密钥不得用于登录；Web 端启用和关闭两步验证时都必须重新验证当前用户的敏感凭据，并且不得泄露 TOTP 密钥。本地恢复仅在停服并持有配置目录锁时清空两步验证。
 - 恢复的多项认证变更必须原子提交，新密码不得进入日志；恢复失败不得返回未提交的凭据。
 - 未认证的 `/api/session` 是正常匿名状态，必须返回 `200` 与 `authenticated=false`，不能返回伪造的认证错误。
 - API Key 明文只能在创建响应出现一次，日志和数据库不得保存完整值。
 - 跨源部署必须显式配置可信来源，SSE 不作为跨源 Cookie 通道。
-- 浏览器 Cookie 只用于 QMediaSync 会话鉴权，不能经下载代理发送给网盘或 CDN。
+- 浏览器 Cookie 只用于 QMediaSync 会话鉴权，不能经下载代理或 Emby 302 代理发送给网盘、CDN 或上游 Emby；Emby 302 上游响应也不得覆盖 QMS 会话 Cookie。
+- 受保护的 Emby 302 路由鉴权必须 fail-closed，上游异常或响应超限时拒绝放行；百度 302 播放重定向不得在 `Location` 或代理 URL 中暴露 `access_token`。
+- `UpdateFNPath` 仅接受飞牛环境下的本机环回 `RemoteAddr` 调用并严格拦截系统目录前缀；`User.Password` 与 `Account.{Token,RefreshToken,Password}` 不参与普通 API JSON 序列化。
 - Emby `direct` 下载不得通过响应缓存、同步到播放的跳转或权限检查失败后的回源绕过真实媒体的下载权限。
 
 ## 验证方式
 
 - Emby 普通／同步下载、权限撤销与流式回源运行[Emby 代理下载验证](../engineering/verification.md#emby-代理下载验证)。
-- 运行 `(cd backend && go test -race ./internal/controllers -run '^TestProxy115')`，覆盖 115、百度网盘首跳及同域、跨允许域重定向的 Cookie 隔离，同时验证 Range、Referer、网盘 UA、GET 响应内容、HEAD 方法与无 Body，以及请求 context 取消。
-- 运行 `(cd backend && go test ./internal/controllers/ -run 'Test.*(Login|Session|Auth|CSRF|APIKey|Credential|TwoFactor|RateLimiter)')`、`(cd backend && go test ./internal/helpers/ -run TestTOTP)` 覆盖认证、会话、CSRF、API Key、两步验证、限流和凭据变更场景；控制器测试同时保护登录失败完整响应一致、已知拒绝原因的错误码及数据库故障不误分类。
+- 运行 `(cd backend && go test -race ./internal/controllers -run '^TestProxy115')`，覆盖 115、百度网盘首跳及同域、跨允许域重定向的 Cookie 隔离与响应头剥离，同时验证 `url`/`ticket` 互斥校验、Range、Referer、网盘 UA、GET 响应内容、HEAD 方法与无 Body，以及请求 context 取消。
+- 运行 `(cd backend && go test ./internal/controllers/ -run 'Test.*(Login|Session|Auth|CSRF|APIKey|Credential|TwoFactor|RateLimiter|UpdateFNPath|CreateTmpAccount)')`、`(cd backend && go test ./internal/helpers/ -run TestTOTP)` 覆盖认证、会话、CSRF、API Key、两步验证并发与 `409`/撤销错误传播、限流、凭据变更、飞牛目录更新边界与敏感 DTO 脱敏场景；控制器测试同时保护登录失败完整响应一致、已知拒绝原因的错误码及数据库故障不误分类。
+- 运行 `(cd backend && go test ./internal/emby302/service/emby ./internal/emby302/web/cache ./internal/emby302/util/https ./internal/backup)`，覆盖 Emby 302 fail-closed 鉴权、缓存边界、出站与响应 Cookie 隔离以及旧版备份秘密字段兼容恢复。
 - 管理员恢复的 SQLite、PostgreSQL、命令入口及 Compose 脚本验证命令见 [验证说明](../engineering/verification.md#管理员恢复验证)，覆盖事务回滚、损坏旧凭据、非固定管理员 ID、认证清理和业务数据保留。
 - 运行 `(cd frontend && pnpm lint)`、`(cd frontend && pnpm run type-check)` 检查前端认证调用改动。
 - 代理或 Cookie 部署改动在 HTTPS 测试环境检查 `Set-Cookie`、`X-Forwarded-Proto` 和可信来源行为；真实域名与证书配置无法在单元测试中覆盖时，在变更说明中记录。

@@ -662,3 +662,32 @@ func TestSlowLogSaveDoesNotBlockReadersOrLosePatch(t *testing.T) {
 		}
 	})
 }
+
+func TestConfigFNPathesConcurrentAccess(t *testing.T) {
+	oldAccessible := AccessiblePathesSnapshot()
+	oldShare := SharePathesSnapshot()
+	t.Cleanup(func() {
+		SetAccessiblePathes(oldAccessible)
+		SetSharePathes(oldShare)
+	})
+
+	SetAccessiblePathes("/vol1")
+	SetSharePathes("/share1")
+
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			for j := range 100 {
+				if j%2 == 0 {
+					SetAccessiblePathes(fmt.Sprintf("/vol%d", i+1))
+					SetSharePathes(fmt.Sprintf("/share%d", i+1))
+				} else {
+					_ = AccessiblePathesSnapshot()
+					_ = SharePathesSnapshot()
+					_, _ = FNPathesSnapshot("/fallback", fmt.Sprintf("/share%d", i+1))
+				}
+			}
+		})
+	}
+	wg.Wait()
+}

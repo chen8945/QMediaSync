@@ -2,6 +2,7 @@ package helpers
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -10,8 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"qmediasync/internal/github"
 )
 
 func TestURLFileName(t *testing.T) {
@@ -127,4 +131,120 @@ func TestPrivateHTTPHelpersCloseConnections(t *testing.T) {
 			})
 		}
 	}
+}
+
+type netTestRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f netTestRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestGithubUsesRewriteMirrorURL(t *testing.T) {
+	oldLogger := AppLogger
+	oldTransport := http.DefaultTransport
+	AppLogger = &QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() {
+		AppLogger = oldLogger
+		http.DefaultTransport = oldTransport
+		github.InitManager("")
+	})
+
+	github.InitManager("")
+	http.DefaultTransport = netTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "api.github.com" {
+			return nil, errors.New("direct blocked")
+		}
+		if req.URL.Host == "gh.llkk.cc" && strings.HasPrefix(req.URL.Path, "/https://api.github.com/") {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("[]")), Request: req}, nil
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+	})
+
+	official := "https://github.com/chen8945/QMediaSync/releases/download/v1.0.0/QMediaSync_linux_x86_64.tar.gz"
+	connType, rewritten := TestGithub(official, "")
+	if connType != github.ConnectionTypeGitHubProxy {
+		t.Fatalf("connType = %s, want %s", connType, github.ConnectionTypeGitHubProxy)
+	}
+	want := "https://gh.llkk.cc/" + official
+	if rewritten != want {
+		t.Fatalf("rewritten = %q, want %q", rewritten, want)
+	}
+
+	// 非官方 URL 不得被镜像重写。
+	connType, badResult := TestGithub("https://evil.example.com/payload.tar.gz", "")
+	if connType != github.ConnectionTypeFailed || badResult != "failed" {
+		t.Fatalf("非官方 URL 应当失败：connType=%s result=%q", connType, badResult)
+	}
+}
+
+func TestDownloadFileUsesOutboundProxyAndBoundedStreaming(t *testing.T) {
+	oldLogger := AppLogger
+	oldLimit := maxDownloadFileBytes
+	AppLogger = &QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() {
+		AppLogger = oldLogger
+		maxDownloadFileBytes = oldLimit
+		github.InitManager("")
+	})
+
+	t.Run("使用全局出站代理下载", func(t *testing.T) {
+		var proxied atomic.Int32
+		proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			proxied.Add(1)
+			_, _ = io.WriteString(w, "poster-bytes")
+		}))
+		defer proxyServer.Close()
+
+		github.InitManager(proxyServer.URL)
+		dst := filepath.Join(t.TempDir(), "nested", "poster.jpg")
+		if err := DownloadFile("http://tmdb-image.invalid/poster.jpg", dst, "test-agent"); err != nil {
+			t.Fatalf("经代理下载失败：%v", err)
+		}
+		if proxied.Load() != 1 {
+			t.Fatalf("代理请求次数 = %d，期望 1", proxied.Load())
+		}
+		got, err := os.ReadFile(dst)
+		if err != nil || string(got) != "poster-bytes" {
+			t.Fatalf("下载内容 = %q, err=%v", got, err)
+		}
+	})
+
+	t.Run("无效出站代理不退化直连", func(t *testing.T) {
+		var directHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			directHits.Add(1)
+			_, _ = io.WriteString(w, "unexpected-direct")
+		}))
+		defer srv.Close()
+
+		github.InitManager("socks4://127.0.0.1:1080")
+		dst := filepath.Join(t.TempDir(), "poster.jpg")
+		if err := DownloadFile(srv.URL, dst, "test-agent"); err == nil {
+			t.Fatal("无效代理应当拒绝下载")
+		}
+		if directHits.Load() != 0 {
+			t.Fatal("无效代理不得退化直连")
+		}
+	})
+
+	t.Run("超出大小限制中止并清理临时文件", func(t *testing.T) {
+		github.InitManager("")
+		maxDownloadFileBytes = 8
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, "0123456789abcdef")
+		}))
+		defer srv.Close()
+
+		dir := t.TempDir()
+		dst := filepath.Join(dir, "too-large.jpg")
+		if err := DownloadFile(srv.URL, dst, "test-agent"); err == nil {
+			t.Fatal("超出大小限制应当失败")
+		}
+		if _, err := os.Stat(dst); !os.IsNotExist(err) {
+			t.Fatalf("失败时不应落地目标文件，stat err=%v", err)
+		}
+		if temps, _ := filepath.Glob(filepath.Join(dir, ".qms-download-*")); len(temps) != 0 {
+			t.Fatalf("临时文件未清理：%v", temps)
+		}
+	})
 }

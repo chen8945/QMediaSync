@@ -11,11 +11,13 @@ import (
 
 	"gorm.io/gorm"
 
+	"qmediasync/internal/baidupan"
 	"qmediasync/internal/db"
 	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/notificationmanager"
 	"qmediasync/internal/openai"
+	"qmediasync/internal/openlist"
 	"qmediasync/internal/tmdb"
 	"qmediasync/internal/validation"
 )
@@ -524,6 +526,14 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 	switch command.kind {
 	case settingsSaveProxy:
 		github.UpdateConfig(next.Scrape.HttpProxy)
+		if err := baidupan.SetHTTPProxy(next.Scrape.HttpProxy); err != nil {
+			helpers.AppLogger.Warnf("代理已保存，百度网盘客户端应用失败：%v", err)
+			warnings = append(warnings, "设置已保存，百度网盘客户端代理应用失败，请重新保存重试")
+		}
+		if err := openlist.SetHTTPProxy(next.Scrape.HttpProxy); err != nil {
+			helpers.AppLogger.Warnf("代理已保存，OpenList 客户端应用失败：%v", err)
+			warnings = append(warnings, "设置已保存，OpenList 客户端代理应用失败，请重新保存重试")
+		}
 		if manager := notificationmanager.GlobalEnhancedNotificationManager; manager != nil {
 			if err := manager.LoadChannels(); err != nil {
 				helpers.AppLogger.Warnf("代理已保存，通知渠道应用失败：%v", err)
@@ -537,6 +547,7 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 		if GlobalUploadQueue != nil {
 			GlobalUploadQueue.UpdateConcurrency(next.Threads.UploadThreads)
 		}
+		openlist.SetRateLimitConfig(next.Threads.OpenlistQPS, next.Threads.OpenlistRetry, next.Threads.OpenlistRetryDelay)
 		if hook := threadSettingsApply.Load(); hook != nil {
 			if err := hook.apply(next.Threads); err != nil {
 				helpers.AppLogger.Warnf("线程设置已保存，请求额度应用失败：%v", err)
@@ -557,10 +568,11 @@ func (s *ScrapeSettings) TestTmdb(ctx context.Context) bool {
 	return client.TestToken(ctx)
 }
 
-// TestAi 使用独立草稿客户端及实际请求预算。
+// TestAi 使用独立草稿客户端及实际请求预算，测试连接不重试以快速暴露上游错误。
 func (s *ScrapeSettings) TestAi(ctx context.Context) error {
 	client := s.GetAiClient()
 	defer client.Close()
+	client.SetMaxRetries(0)
 	filename := "[银色子弹字幕组][名侦探柯南][第74集 死神阵内杀人事件][WEBRIP][简日双语MP4/繁日双语MP4/简繁日多语MKV][1080P]"
 	media, err := client.TakeMoiveName(ctx, filename, s.GetAiPrompt())
 	if err != nil {

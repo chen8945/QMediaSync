@@ -84,8 +84,11 @@ func TestLogicalBackupRestoreCrossEngine(t *testing.T) {
 			if manifest.SourceEngine != sourceEngine || manifest.SchemaVersion != models.MaxVersionCode {
 				t.Fatalf("unexpected archive metadata: engine=%s, version=%d", manifest.SourceEngine, manifest.SchemaVersion)
 			}
-			// 目标库的已有浏览器会话同样必须清除。
+			// 目标库的已有浏览器会话和瞬态目录操作同样必须清除。
 			if err := target.Create(&models.UserSession{SessionID: "target-browser", TokenID: "target-token"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := target.Create(&models.DirectoryOperation{Kind: "test-kind", ResourceKey: "target-res", TargetID: 2, KeyHash: "target-op-key-hash", Status: "pending", Payload: `{}`}).Error; err != nil {
 				t.Fatal(err)
 			}
 			localHistory := models.BackupRecord{BaseModel: models.BaseModel{ID: 501}, Status: models.BackupStatusCompleted, FilePath: "target-instance-history.zip"}
@@ -258,6 +261,9 @@ func seedCrossEngineRecords(t *testing.T, conn *gorm.DB) []crossEngineRecord {
 	if err := conn.Create(&models.UserSession{UserID: 41, SessionID: "source-browser", TokenID: "source-token", CSRFTokenHash: "source-csrf"}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := conn.Create(&models.DirectoryOperation{Kind: "test-kind", ResourceKey: "source-res", TargetID: 1, KeyHash: "source-op-key-hash", Status: "pending", Payload: `{}`}).Error; err != nil {
+		t.Fatal(err)
+	}
 	return records
 }
 
@@ -271,6 +277,9 @@ func readCrossEngineManifest(t *testing.T, path string) logicalManifest {
 	for _, file := range archive.File {
 		if strings.Contains(file.Name, "UserSession") || strings.Contains(file.Name, "user_sessions") {
 			t.Fatal("browser session data appeared in backup archive")
+		}
+		if strings.Contains(file.Name, "DirectoryOperation") || strings.Contains(file.Name, "directory_operations") {
+			t.Fatal("directory operation data appeared in backup archive")
 		}
 	}
 	file, err := archive.Open("manifest.json")
@@ -320,10 +329,10 @@ func assertCrossEngineSchemaAndCounts(t *testing.T, source, target *gorm.DB, man
 				t.Errorf("registered persistent column %s.%s missing after restore", stmt.Schema.Table, column)
 			}
 		}
-		if stmt.Schema.Table == "user_sessions" {
+		if stmt.Schema.Table == "user_sessions" || stmt.Schema.Table == "directory_operations" {
 			var count int64
 			if err := target.Model(model).Count(&count).Error; err != nil || count != 0 {
-				t.Errorf("browser sessions survived restore: %d, %v", count, err)
+				t.Errorf("transient table %s survived restore: %d, %v", stmt.Schema.Table, count, err)
 			}
 			continue
 		}

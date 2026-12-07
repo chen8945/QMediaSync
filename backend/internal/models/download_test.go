@@ -7,8 +7,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"qmediasync/internal/db"
@@ -191,5 +193,142 @@ func TestDownloadQueuePauseKeepsIOAndShutdownCancelsIt(t *testing.T) {
 	}
 	if stored.Status != DownloadStatusPending || stored.StartTime != 0 || stored.EndTime != 0 || stored.Error != "" || stored.RetryCount != 0 {
 		t.Fatalf("取消的下载应保留完整待办状态：%+v", stored)
+	}
+}
+
+func TestTransferDispatchImmediateWakeAndIdleBackoff(t *testing.T) {
+	if got := maxIdlePollInterval(time.Hour); got != time.Hour {
+		t.Fatalf("大轮询间隔不应被缩短：got=%v", got)
+	}
+	if got := maxIdlePollInterval(100 * time.Millisecond); got != 5*time.Second {
+		t.Fatalf("100ms 基础间隔最大退避应为 5s：got=%v", got)
+	}
+	if got := maxIdlePollInterval(time.Second); got != 10*time.Second {
+		t.Fatalf("1s 基础间隔最大退避应为 10s：got=%v", got)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var deltas []time.Duration
+		last := time.Now()
+		dispatch := newTransferDispatch[uint](
+			1,
+			100*time.Millisecond,
+			func(id uint) uint { return id },
+			func(context.Context, int, []uint) ([]uint, error) {
+				mu.Lock()
+				now := time.Now()
+				deltas = append(deltas, now.Sub(last))
+				last = now
+				mu.Unlock()
+				return nil, nil
+			},
+			func(context.Context, uint) {},
+			nil,
+		)
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if err := dispatch.Shutdown(ctx); err != nil {
+				t.Error(err)
+			}
+		})
+		dispatch.Start()
+		// 连续空闲退避序列：100ms -> 100ms -> 200ms -> 400ms -> 800ms -> 1600ms -> 3200ms -> 5s
+		time.Sleep(100*time.Millisecond + 100*time.Millisecond + 200*time.Millisecond +
+			400*time.Millisecond + 800*time.Millisecond + 1600*time.Millisecond +
+			3200*time.Millisecond + 5*time.Second + time.Millisecond)
+		synctest.Wait()
+		mu.Lock()
+		gotDeltas := append([]time.Duration(nil), deltas...)
+		deltas = nil
+		last = time.Now()
+		mu.Unlock()
+		want := []time.Duration{
+			100 * time.Millisecond,
+			100 * time.Millisecond,
+			200 * time.Millisecond,
+			400 * time.Millisecond,
+			800 * time.Millisecond,
+			1600 * time.Millisecond,
+			3200 * time.Millisecond,
+			5 * time.Second,
+		}
+		if len(gotDeltas) != len(want) {
+			t.Fatalf("空闲退避查询次数不符：got=%v want=%v", gotDeltas, want)
+		}
+		for i := range want {
+			if gotDeltas[i] != want[i] {
+				t.Fatalf("第 %d 次退避间隔不符：got=%v want=%v (all=%v)", i+1, gotDeltas[i], want[i], gotDeltas)
+			}
+		}
+
+		// 主动唤醒应立即触发且将后续空闲间隔重置回 100ms。
+		dispatch.signal()
+		synctest.Wait()
+		mu.Lock()
+		gotAfterWake := append([]time.Duration(nil), deltas...)
+		mu.Unlock()
+		if len(gotAfterWake) != 1 || gotAfterWake[0] != 0 {
+			t.Fatalf("signal 后应立即唤醒一次调度：got=%v", gotAfterWake)
+		}
+		time.Sleep(100*time.Millisecond + time.Millisecond)
+		synctest.Wait()
+		mu.Lock()
+		gotAfterReset := append([]time.Duration(nil), deltas...)
+		mu.Unlock()
+		if len(gotAfterReset) != 2 || gotAfterReset[1] != 100*time.Millisecond {
+			t.Fatalf("signal 重置退避后下一次空闲应回到 100ms：got=%v", gotAfterReset)
+		}
+	})
+}
+
+func TestDownloadQueueAddTaskWakesImmediately(t *testing.T) {
+	setupMediaDownloadTestDB(t)
+	if err := db.Db.AutoMigrate(&DbDownloadTask{}); err != nil {
+		t.Fatal(err)
+	}
+	queue := NewDq(1)
+	queue.interval = time.Hour
+	woke := make(chan struct{}, 4)
+	origCandidates := queue.candidates
+	queue.candidates = func(ctx context.Context, limit int, excluded []uint) ([]*DbDownloadTask, error) {
+		select {
+		case woke <- struct{}{}:
+		default:
+		}
+		return origCandidates(ctx, limit, excluded)
+	}
+	prev := GlobalDownloadQueue
+	GlobalDownloadQueue = queue
+	t.Cleanup(func() {
+		GlobalDownloadQueue = prev
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := queue.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	queue.Start()
+
+	start := time.Now()
+	if err := AddDownloadTaskFromSyncFile(&SyncFile{
+		BaseModel:  BaseModel{ID: 1},
+		AccountId:  1,
+		SourceType: SourceType115,
+		SyncPathId: 2,
+		FileName:   "wake.nfo",
+		Path:       "/movies",
+		FileId:     "f-wake",
+		PickCode:   "pc-wake",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-woke:
+		if elapsed := time.Since(start); elapsed >= 100*time.Millisecond {
+			t.Fatalf("入队唤醒耗时过长：%v", elapsed)
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("入队后未在 100ms 内唤醒下载队列")
 	}
 }

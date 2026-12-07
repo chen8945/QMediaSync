@@ -604,19 +604,7 @@ func decodeLegacyRow(line []byte, table restoreTable) (map[string]any, error) {
 			// ValueOf 对 serializer 字段返回 driver.Valuer 包装器，旧 JSON 需要实际模型值。
 			value = field.ReflectValueOf(context.Background(), item).Interface()
 		}
-		encoded, exists := raw[field.DBName]
-		if !exists {
-			jsonName := strings.Split(field.StructField.Tag.Get("json"), ",")[0]
-			if jsonName == "" {
-				jsonName = field.Name
-			}
-			for name, candidate := range raw {
-				if jsonName != "-" && strings.EqualFold(name, jsonName) {
-					encoded, exists = candidate, true
-					break
-				}
-			}
-		}
+		encoded, exists := findLegacyFieldValue(raw, field)
 		if exists {
 			if bytes.Equal(bytes.TrimSpace(encoded), []byte("null")) {
 				value = nil
@@ -685,4 +673,37 @@ func decodeLegacyRow(line []byte, table restoreTable) (map[string]any, error) {
 		return nil, fmt.Errorf("旧备份缺少 API Key 认证字段，请在源实例升级后重新备份")
 	}
 	return row, nil
+}
+
+// findLegacyFieldValue 按数据库列名、JSON 字段名及字段原名查找旧格式记录列值，
+// 即使当前模型字段标记了 json:"-"，也能兼容恢复旧包已导出的字段。
+func findLegacyFieldValue(raw map[string]json.RawMessage, field *schema.Field) (json.RawMessage, bool) {
+	if encoded, exists := raw[field.DBName]; exists {
+		return encoded, true
+	}
+	jsonName := strings.Split(field.StructField.Tag.Get("json"), ",")[0]
+	if jsonName != "" && jsonName != "-" {
+		if encoded, exists := raw[jsonName]; exists {
+			return encoded, true
+		}
+		for name, candidate := range raw {
+			if strings.EqualFold(name, jsonName) {
+				return candidate, true
+			}
+		}
+	}
+	for name, candidate := range raw {
+		if strings.EqualFold(name, field.DBName) {
+			return candidate, true
+		}
+	}
+	if encoded, exists := raw[field.Name]; exists {
+		return encoded, true
+	}
+	for name, candidate := range raw {
+		if strings.EqualFold(name, field.Name) {
+			return candidate, true
+		}
+	}
+	return nil, false
 }

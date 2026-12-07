@@ -32,9 +32,17 @@ func setupOpenListAuthorizationTest(t *testing.T) {
 	t.Cleanup(helpers.InitEventBus)
 }
 
+// 跨子测试分配独立账号 ID，避免内存 SQLite 从 1 重排后命中进程级 OpenList 客户端缓存。
+var openListAuthorizationTestAccountID atomic.Uint32
+
+func nextOpenListAuthorizationTestAccountID() uint {
+	return uint(2_000_000 + openListAuthorizationTestAccountID.Add(1))
+}
+
 func createOpenListAuthorizationTestAccount(t *testing.T, baseURL string) *Account {
 	t.Helper()
 	account := &Account{
+		BaseModel:  BaseModel{ID: nextOpenListAuthorizationTestAccountID()},
 		SourceType: SourceTypeOpenList,
 		Name:       "原账号",
 		BaseUrl:    baseURL,

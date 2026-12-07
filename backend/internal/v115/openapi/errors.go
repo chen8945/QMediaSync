@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
+
+	"qmediasync/internal/cloudkit"
 )
 
-// OpenAPIError 保留 115 开放平台返回的原始错误信息。
+// OpenAPIError 保留 115 开放平台返回的原始错误信息，并实现 cloudkit.UpstreamError。
 type OpenAPIError struct {
 	Code       int
 	Message    string
@@ -20,16 +20,25 @@ type OpenAPIError struct {
 	RetryAfter time.Duration
 }
 
-func playbackRetryAfter(value string, now time.Time) time.Duration {
-	value = strings.TrimSpace(value)
-	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
-		if seconds > 0 && seconds <= int64((time.Duration(1<<63-1))/time.Second) {
-			return time.Duration(seconds) * time.Second
-		}
+var _ cloudkit.UpstreamError = (*OpenAPIError)(nil)
+
+func isRateLimitCode(code int) bool {
+	switch code {
+	case REQUEST_MAX_LIMIT_CODE, REQUEST_RATE_LIMIT_CODE, REFRESH_TOO_FREQUENT, 590075:
+		return true
+	}
+	return false
+}
+
+func rateLimitCodeFromResp(resp *RespBaseBool[json.RawMessage]) int {
+	if resp == nil {
 		return 0
 	}
-	if deadline, err := http.ParseTime(value); err == nil && deadline.After(now) {
-		return deadline.Sub(now)
+	if isRateLimitCode(resp.Code) {
+		return resp.Code
+	}
+	if isRateLimitCode(resp.Errno) {
+		return resp.Errno
 	}
 	return 0
 }
@@ -55,10 +64,75 @@ func NewOpenAPIResponseError(code int, errno int, message string, errorText stri
 }
 
 func (e *OpenAPIError) Error() string {
+	if e == nil {
+		return ""
+	}
 	if e.Code == 0 {
 		return fmt.Sprintf("115 接口错误：%s", e.Message)
 	}
 	return fmt.Sprintf("115 接口错误（%d）：%s", e.Code, e.Message)
+}
+
+// HTTPStatusCode 返回上游响应的 HTTP 状态码。
+func (e *OpenAPIError) HTTPStatusCode() int {
+	if e == nil {
+		return 0
+	}
+	return e.HTTPStatus
+}
+
+// UpstreamCode 返回 115 开放平台业务错误码。
+func (e *OpenAPIError) UpstreamCode() int {
+	if e == nil {
+		return 0
+	}
+	return e.Code
+}
+
+// IsRateLimited 判断该错误是否属于 115 限流响应。
+func (e *OpenAPIError) IsRateLimited() bool {
+	if e == nil {
+		return false
+	}
+	if e.HTTPStatus == http.StatusTooManyRequests {
+		return true
+	}
+	return isRateLimitCode(e.Code)
+}
+
+// RetryAfterDuration 返回上游 Retry-After 解析后的退避等待时间。
+func (e *OpenAPIError) RetryAfterDuration() time.Duration {
+	if e == nil {
+		return 0
+	}
+	return e.RetryAfter
+}
+
+// isRetryableOpenAPIError 判断普通 SDK 请求失败是否值得在重试额度内重试。
+// 明确业务拒绝、认证/权限错误、4xx 及响应体超限立即短路；
+// 网络/传输错误、解析失败、502/503/504（及无业务码的 5xx）和明确可重试的 40140121 允许重试。
+// 限流错误由调用方按限流分支单独决定是否冷却后重试。
+func isRetryableOpenAPIError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, cloudkit.ErrResponseTooLarge) {
+		return false
+	}
+	if apiErr, ok := errors.AsType[*OpenAPIError](err); ok {
+		if apiErr.IsRateLimited() {
+			return false
+		}
+		if apiErr.Code == TOKEN_REFRESH_FAIL {
+			return true
+		}
+		switch apiErr.HTTPStatus {
+		case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true
+		}
+		if apiErr.HTTPStatus >= http.StatusInternalServerError && apiErr.Code == 0 {
+			return true
+		}
+		return false
+	}
+	return true
 }
 
 // IsRefreshTokenDead 判断刷新访问凭证返回的错误是否表示 refresh_token 已无法继续使用。
@@ -121,14 +195,7 @@ func IsRateLimited(err error) bool {
 	if !ok {
 		return false
 	}
-	if apiErr.HTTPStatus == http.StatusTooManyRequests {
-		return true
-	}
-	switch apiErr.Code {
-	case REQUEST_MAX_LIMIT_CODE, REQUEST_RATE_LIMIT_CODE, REFRESH_TOO_FREQUENT, 590075:
-		return true
-	}
-	return false
+	return apiErr.IsRateLimited()
 }
 
 // IsAlreadyDeleted 判断目标是否已被 115 明确标记为不存在或已删除，供清理幂等收敛。

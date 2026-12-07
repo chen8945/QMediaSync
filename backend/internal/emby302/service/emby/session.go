@@ -3,7 +3,6 @@ package emby
 import (
 	"context"
 	"net/http"
-	"sync"
 
 	"qmediasync/internal/emby302/web/cache"
 )
@@ -26,7 +25,7 @@ type Session struct {
 	RunAuxiliary func(func(context.Context)) bool
 	assets       *CustomAssets
 	preload      *embyPreloader
-	validApiKeys sync.Map
+	validApiKeys apiKeyCache
 }
 
 // NewSession 构造独立上游身份，不探测远端。

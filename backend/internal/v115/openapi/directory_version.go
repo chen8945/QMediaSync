@@ -5,8 +5,6 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-
-	"resty.dev/v3"
 )
 
 type directoryWriteKey struct {
@@ -50,9 +48,9 @@ func beginDirectoryWrite(accountID uint, directoryID string) func() {
 }
 
 // 请求方法不能表示是否修改目录：下载地址和路径详情也是 POST。
-func beginRequestDirectoryWrite(accountID uint, rawURL string, req *resty.Request) func() {
+func beginRequestDirectoryWrite(accountID uint, rawURL string, req *openAPIRequest) func() {
 	noop := func() {}
-	if req.Method == http.MethodGet || req.Method == http.MethodHead {
+	if req == nil || req.spec.Method == http.MethodGet || req.spec.Method == http.MethodHead {
 		return noop
 	}
 	parsed, err := url.Parse(rawURL)
@@ -65,11 +63,11 @@ func beginRequestDirectoryWrite(accountID uint, rawURL string, req *resty.Reques
 		"/open/authDeviceCode", "/open/deviceCodeToToken", "/open/refreshToken":
 		return noop
 	case "/open/ufile/copy", "/open/folder/add":
-		directoryID = req.FormData.Get("pid")
+		directoryID = req.spec.FormBody.Get("pid")
 	case "/open/ufile/delete":
-		directoryID = req.FormData.Get("parent_id")
+		directoryID = req.spec.FormBody.Get("parent_id")
 	case "/open/upload/init", "/open/upload/resume":
-		if target, ok := strings.CutPrefix(req.FormData.Get("target"), "U_1_"); ok {
+		if target, ok := strings.CutPrefix(req.spec.FormBody.Get("target"), "U_1_"); ok {
 			directoryID = target
 		}
 		// 移动和改名未携带原父目录；未知接口也保守地只使当前账号失效。

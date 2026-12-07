@@ -8,11 +8,14 @@ import (
 
 // Struct 将 Item 转换为结构体对象
 func (i *Item) Struct() any {
+	if i == nil {
+		return nil
+	}
 	switch i.jType {
 	case JsonTypeVal:
 		return i.val
 	case JsonTypeObj:
-		m := make(map[string]any)
+		m := make(map[string]any, len(i.obj))
 		for key, value := range i.obj {
 			m[key] = value.Struct()
 		}
@@ -36,6 +39,9 @@ var bufPool = sync.Pool{
 }
 
 func (i *Item) MarshalJSON() ([]byte, error) {
+	if i == nil {
+		return []byte("null"), nil
+	}
 	buf := bufPool.Get().(*bytes.Buffer)
 	buf.Reset()
 	defer bufPool.Put(buf)
@@ -43,23 +49,29 @@ func (i *Item) MarshalJSON() ([]byte, error) {
 	enc := json.NewEncoder(buf)
 	enc.SetEscapeHTML(false)
 
+	var err error
 	switch i.jType {
 	case JsonTypeVal:
-		err := enc.Encode(i.val)
-		return bytes.TrimSpace(buf.Bytes()), err
+		err = enc.Encode(i.val)
 	case JsonTypeObj:
-		err := enc.Encode(i.obj)
-		return bytes.TrimSpace(buf.Bytes()), err
+		err = enc.Encode(i.obj)
 	case JsonTypeArr:
-		err := enc.Encode(i.arr)
-		return bytes.TrimSpace(buf.Bytes()), err
+		err = enc.Encode(i.arr)
 	default:
 		return []byte("null"), nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	// 返回独立副本，避免调用方或递归序列化与 bufPool 缓冲区产生别名竞争。
+	return append([]byte(nil), bytes.TrimSpace(buf.Bytes())...), nil
 }
 
 // Bytes 将 Item 转换为字节切片
 func (i *Item) Bytes() []byte {
+	if i == nil {
+		return []byte("null")
+	}
 	buf := bufPool.Get().(*bytes.Buffer)
 	buf.Reset()
 	defer bufPool.Put(buf)
@@ -67,11 +79,16 @@ func (i *Item) Bytes() []byte {
 	enc := json.NewEncoder(buf)
 	enc.SetEscapeHTML(false)
 
-	enc.Encode(i)
+	if err := enc.Encode(i); err != nil {
+		return nil
+	}
 	return append([]byte(nil), buf.Bytes()...)
 }
 
 // String 将 Item 转换为 JSON 字符串
 func (i *Item) String() string {
+	if i == nil {
+		return "null"
+	}
 	return string(i.Bytes())
 }

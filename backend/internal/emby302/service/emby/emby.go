@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"slices"
@@ -78,6 +79,11 @@ func (upstream *Session) ProxySocket() func(*gin.Context) {
 						r.Out.Header.Set("X-Forwarded-For", clientIP)
 					}
 				}
+				https.StripReservedOutboundHeaders(r.Out.Header)
+			},
+			ModifyResponse: func(resp *http.Response) error {
+				https.StripReservedSetCookies(resp.Header)
+				return nil
 			},
 		}
 	}
@@ -122,16 +128,18 @@ func (upstream *Session) HandleImages(c *gin.Context) {
 
 // ProxyOrigin 将请求代理到源服务器
 func (upstream *Session) ProxyOrigin(c *gin.Context) {
-	if c == nil {
+	if c == nil || c.Request == nil {
 		return
 	}
 	origin := upstream.Origin
 
-	// 传递客户端 IP 到 Emby
-	c.Request.Header.Set("X-Forwarded-For", c.ClientIP())
-	c.Request.Header.Set("X-Real-IP", c.ClientIP())
+	// 在出站请求副本上传递客户端 IP 并清理 QMS 保留头/Cookie，不修改入站请求头
+	req := c.Request.Clone(c.Request.Context())
+	req.Header = https.SanitizeOutboundHeader(c.Request.Header)
+	req.Header.Set("X-Forwarded-For", c.ClientIP())
+	req.Header.Set("X-Real-IP", c.ClientIP())
 
-	if err := https.ProxyPass(c.Request, c.Writer, origin, upstream.Client); err != nil {
+	if err := https.ProxyPass(req, c.Writer, origin, upstream.Client); err != nil {
 		c.Header(cache.HeaderKeyExpired, "-1")
 		if errors.Is(err, context.Canceled) && errors.Is(c.Request.Context().Err(), context.Canceled) {
 			logs.Debug("客户端已取消 Emby 请求：接口=%s", c.Request.URL.Path)
@@ -187,7 +195,7 @@ func (upstream *Session) TestProxyUri(c *gin.Context) bool {
 
 	origin := upstream.Origin
 	resp, err := https.Request(infos.Method, origin+infos.Uri).Client(upstream.Client).Context(c.Request.Context()).
-		Header(c.Request.Header).
+		Header(https.SanitizeOutboundHeader(c.Request.Header)).
 		Body(io.NopCloser(bytes.NewBuffer(bodyBytes))).
 		Do()
 	if err != nil {
@@ -198,10 +206,8 @@ func (upstream *Session) TestProxyUri(c *gin.Context) bool {
 
 	for key, values := range resp.Header {
 		infos.RespHeader[key] = strings.Join(values, "|")
-		for _, value := range values {
-			c.Writer.Header().Add(key, value)
-		}
 	}
+	https.CloneHeader(c.Writer, resp.Header)
 
 	bodyBytes, err = io.ReadAll(resp.Body)
 	if err != nil {
@@ -221,7 +227,7 @@ func (upstream *Session) TestProxyUri(c *gin.Context) bool {
 // ProxyRoot 代理 Web 首页
 func (upstream *Session) ProxyRoot(c *gin.Context) {
 	resp, err := https.Request(c.Request.Method, upstream.Origin+c.Request.URL.String()).Client(upstream.Client).Context(c.Request.Context()).
-		Header(c.Request.Header).
+		Header(https.SanitizeOutboundHeader(c.Request.Header)).
 		Body(c.Request.Body).
 		DoSingle()
 

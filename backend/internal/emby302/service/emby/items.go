@@ -7,7 +7,6 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -100,9 +99,10 @@ func (upstream *Session) ResortRandomItems(c *gin.Context) {
 func (upstream *Session) RandomItemsWithLimit(c *gin.Context) {
 	u := randomItemsUpstreamURL(c.Request.URL)
 	embyHost := upstream.Origin
-	c.Request.Header.Del("Accept-Encoding")
+	header := https.SanitizeOutboundHeader(c.Request.Header)
+	header.Del("Accept-Encoding")
 	resp, err := https.Request(c.Request.Method, embyHost+u.String()).Client(upstream.Client).Context(c.Request.Context()).
-		Header(c.Request.Header).
+		Header(header).
 		Body(c.Request.Body).
 		Do()
 	if upstream.checkErr(c, err) {
@@ -175,8 +175,9 @@ func calcRandomItemsCacheKey(c *gin.Context) string {
 // ProxyAddItemsPreviewInfo 代理 Items 接口, 并附带上转码版本信息
 func (upstream *Session) ProxyAddItemsPreviewInfo(c *gin.Context) {
 	// 代理请求
-	c.Request.Header.Del("Accept-Encoding")
-	resp, err := https.ProxyRequest(c.Request, upstream.Origin, upstream.Client)
+	req := c.Request.Clone(c.Request.Context())
+	req.Header.Del("Accept-Encoding")
+	resp, err := https.ProxyRequest(req, upstream.Origin, upstream.Client)
 	if upstream.checkErr(c, err) {
 		return
 	}
@@ -196,7 +197,6 @@ func (upstream *Session) ProxyAddItemsPreviewInfo(c *gin.Context) {
 	defer func() {
 		https.CloneHeader(c.Writer, resp.Header)
 		jsons.OkResp(c.Writer, resJson)
-		go runtime.GC()
 	}()
 
 	// 获取 Items 数组
@@ -265,8 +265,9 @@ func (upstream *Session) ProxyAddItemsPreviewInfo(c *gin.Context) {
 // ProxyLatestItems 代理 Latest 请求
 func (upstream *Session) ProxyLatestItems(c *gin.Context) {
 	// 代理请求
-	c.Request.Header.Del("Accept-Encoding")
-	resp, err := https.ProxyRequest(c.Request, upstream.Origin, upstream.Client)
+	req := c.Request.Clone(c.Request.Context())
+	req.Header.Del("Accept-Encoding")
+	resp, err := https.ProxyRequest(req, upstream.Origin, upstream.Client)
 	if upstream.checkErr(c, err) {
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"runtime"
@@ -21,15 +22,7 @@ import (
 )
 
 func TestGetClientUpdatesCachedAppID(t *testing.T) {
-	cachedClientsMutex.Lock()
-	original := cachedClients
-	cachedClients = map[string]*OpenClient{}
-	cachedClientsMutex.Unlock()
-	t.Cleanup(func() {
-		cachedClientsMutex.Lock()
-		cachedClients = original
-		cachedClientsMutex.Unlock()
-	})
+	withEmptyClientCache(t)
 
 	first := GetClient(12, "old-app", "old-token", "old-refresh")
 	second := GetClient(12, "new-app", "new-token", "new-refresh")
@@ -43,15 +36,7 @@ func TestGetClientUpdatesCachedAppID(t *testing.T) {
 }
 
 func TestGetCachedClientDoesNotOverwriteCachedAuth(t *testing.T) {
-	cachedClientsMutex.Lock()
-	original := cachedClients
-	cachedClients = map[string]*OpenClient{}
-	cachedClientsMutex.Unlock()
-	t.Cleanup(func() {
-		cachedClientsMutex.Lock()
-		cachedClients = original
-		cachedClientsMutex.Unlock()
-	})
+	withEmptyClientCache(t)
 
 	current := GetClient(12, "new-app", "new-token", "new-refresh")
 	stale := GetCachedClient(12, "old-app", "old-token", "old-refresh")
@@ -65,35 +50,17 @@ func TestGetCachedClientDoesNotOverwriteCachedAuth(t *testing.T) {
 }
 
 func TestNewClientDoesNotEnterCache(t *testing.T) {
-	cachedClientsMutex.Lock()
-	original := cachedClients
-	cachedClients = map[string]*OpenClient{}
-	cachedClientsMutex.Unlock()
-	t.Cleanup(func() {
-		cachedClientsMutex.Lock()
-		cachedClients = original
-		cachedClientsMutex.Unlock()
-	})
+	withEmptyClientCache(t)
 
 	temporary := NewClient(12, "temporary-app", "token", "refresh")
-	cachedClientsMutex.RLock()
-	_, ok := cachedClients["12"]
-	cachedClientsMutex.RUnlock()
+	_, ok := cachedClients.Get(12)
 	if ok || temporary.credentialSnapshot().appID != "temporary-app" {
 		t.Fatalf("临时客户端不应写入缓存: cached=%v client=%#v", ok, temporary)
 	}
 }
 
 func TestUpdateTokenIfCurrentSkipsReplacedCredentials(t *testing.T) {
-	cachedClientsMutex.Lock()
-	original := cachedClients
-	cachedClients = map[string]*OpenClient{}
-	cachedClientsMutex.Unlock()
-	t.Cleanup(func() {
-		cachedClientsMutex.Lock()
-		cachedClients = original
-		cachedClientsMutex.Unlock()
-	})
+	withEmptyClientCache(t)
 
 	client := GetClient(12, "app", "new-token", "new-refresh")
 	if UpdateTokenIfCurrent(12, "old-token", "old-refresh", "stale-token", "stale-refresh") {
@@ -158,14 +125,18 @@ func TestUpdateTokenIfCurrentSkipsReplacedCredentials(t *testing.T) {
 
 func withEmptyClientCache(t *testing.T) {
 	t.Helper()
-	cachedClientsMutex.Lock()
-	original := cachedClients
-	cachedClients = map[string]*OpenClient{}
-	cachedClientsMutex.Unlock()
+	snapshot := make(map[uint]*OpenClient)
+	cachedClients.ForEach(func(id uint, client *OpenClient) {
+		snapshot[id] = client
+		cachedClients.Evict(id)
+	})
 	t.Cleanup(func() {
-		cachedClientsMutex.Lock()
-		cachedClients = original
-		cachedClientsMutex.Unlock()
+		cachedClients.ForEach(func(id uint, _ *OpenClient) {
+			cachedClients.Evict(id)
+		})
+		for id, client := range snapshot {
+			cachedClients.Set(id, client)
+		}
 	})
 }
 
@@ -174,6 +145,7 @@ func withUnlimitedOpenAPIRequests(t *testing.T) {
 	t.Helper()
 	ensureOpenAPITestLoggers()
 	executor := GetGlobalExecutor()
+	executor.throttleManager.ClearThrottled()
 	executor.RLock()
 	limiters := []*rate.Limiter{executor.qpsLimiter, executor.qpmLimiter, executor.qphLimiter}
 	executor.RUnlock()
@@ -182,6 +154,7 @@ func withUnlimitedOpenAPIRequests(t *testing.T) {
 		limiter.SetLimit(rate.Inf)
 		t.Cleanup(func() { limiter.SetLimit(original) })
 	}
+	t.Cleanup(func() { executor.throttleManager.ClearThrottled() })
 }
 
 // 请求经真实全局队列执行，覆盖入队前读取凭据与各更新入口之间的竞争。
@@ -334,7 +307,7 @@ func TestOpenClientRequestsConcurrentWithCredentialUpdates(t *testing.T) {
 							t.Errorf("读到了不一致的凭据快照：%#v", credentials)
 							return
 						}
-						req := client.client.R().SetMethod("GET")
+						req := newOpenAPIRequest(http.MethodGet)
 						_, _, err := client.doAuthRequest(
 							t.Context(),
 							"https://proapi.115.com/open/user/info",
@@ -476,15 +449,15 @@ func TestDoAuthRequestCancellationStopsRetryWait(t *testing.T) {
 	previousLogger := helpers.V115Log
 	helpers.V115Log = &helpers.QLogger{Logger: log.New(cancelRetryLogWriter{cancel: cancel}, "", 0)}
 	t.Cleanup(func() { helpers.V115Log = previousLogger })
-	transport := &refreshStubTransport{response: `{"state":false,"code":12345,"message":"fixture failure"}`}
+	transport := &refreshStubTransport{networkErr: io.ErrUnexpectedEOF}
 	client := newRefreshTestClient(transport)
 	started := time.Now()
-	_, _, err := client.doAuthRequest(ctx, OPEN_BASE_URL+"/open/ufile/files", client.client.R().SetMethod("GET"),
+	_, _, err := client.doAuthRequest(ctx, OPEN_BASE_URL+"/open/ufile/files", newOpenAPIRequest(http.MethodGet),
 		&RequestConfig{BypassRateLimit: true, Timeout: time.Second, MaxRetries: 3, RetryDelay: time.Second}, nil)
 	if !errors.Is(err, context.Canceled) || transport.requests.Load() != 1 || time.Since(started) >= 500*time.Millisecond {
 		t.Fatalf("取消后不能等待或重试：错误=%v，请求数=%d，耗时=%s", err, transport.requests.Load(), time.Since(started))
 	}
-	_, _, err = client.doAuthRequest(ctx, OPEN_BASE_URL+"/open/ufile/files", client.client.R().SetMethod("GET"),
+	_, _, err = client.doAuthRequest(ctx, OPEN_BASE_URL+"/open/ufile/files", newOpenAPIRequest(http.MethodGet),
 		&RequestConfig{BypassRateLimit: true, Timeout: time.Second}, nil)
 	if !errors.Is(err, context.Canceled) || transport.requests.Load() != 1 {
 		t.Fatal("已取消请求不能再次进入队列")
@@ -498,17 +471,17 @@ func TestDoRequestCancellationStopsRetryWait(t *testing.T) {
 	previousLogger := helpers.V115Log
 	helpers.V115Log = &helpers.QLogger{Logger: log.New(cancelRetryLogWriter{cancel: cancel}, "", 0)}
 	t.Cleanup(func() { helpers.V115Log = previousLogger })
-	transport := &refreshStubTransport{response: `{"state":false,"code":12345,"message":"fixture failure"}`}
+	transport := &refreshStubTransport{networkErr: io.ErrUnexpectedEOF}
 	client := newRefreshTestClient(transport)
 	started := time.Now()
 	_, _, err := client.doRequest("https://passportapi.115.com/open/authDeviceCode",
-		client.client.R().SetContext(ctx).SetMethod("GET"),
+		newOpenAPIRequest(http.MethodGet).setContext(ctx),
 		&RequestConfig{BypassRateLimit: true, Timeout: time.Second, MaxRetries: 3, RetryDelay: 5 * time.Second})
 	if !errors.Is(err, context.Canceled) || transport.requests.Load() != 1 || time.Since(started) >= 500*time.Millisecond {
 		t.Fatalf("doRequest 取消后不能等待或重试：错误=%v，请求数=%d，耗时=%s", err, transport.requests.Load(), time.Since(started))
 	}
 	_, _, err = client.doRequest("https://passportapi.115.com/open/authDeviceCode",
-		client.client.R().SetContext(ctx).SetMethod("GET"),
+		newOpenAPIRequest(http.MethodGet).setContext(ctx),
 		&RequestConfig{BypassRateLimit: true, Timeout: time.Second})
 	if !errors.Is(err, context.Canceled) || transport.requests.Load() != 1 {
 		t.Fatal("doRequest 已取消请求不能再次进入队列")
@@ -629,7 +602,7 @@ func TestDoAuthRequestPreservesAuthenticationErrors(t *testing.T) {
 			if tt.emptyToken {
 				client.SetAuthToken("", "")
 			}
-			_, _, err := client.doAuthRequest(t.Context(), OPEN_BASE_URL+"/open/ufile/files", client.client.R().SetMethod("GET"),
+			_, _, err := client.doAuthRequest(t.Context(), OPEN_BASE_URL+"/open/ufile/files", newOpenAPIRequest(http.MethodGet),
 				&RequestConfig{BypassRateLimit: true, Timeout: time.Second}, nil)
 			apiErr, ok := errors.AsType[*OpenAPIError](err)
 			if !ok || apiErr.Code != tt.code || apiErr.HTTPStatus != tt.status {
@@ -668,7 +641,7 @@ func TestDoAuthRequestThrottledFinalAttemptDoesNotSleep(t *testing.T) {
 	_, raw, err := client.doAuthRequest(
 		t.Context(),
 		OPEN_BASE_URL+"/open/ufile/files",
-		client.client.R().SetMethod("GET"),
+		newOpenAPIRequest(http.MethodGet),
 		&RequestConfig{BypassRateLimit: true, Timeout: time.Second, MaxRetries: 0, RetryDelay: time.Millisecond},
 		nil,
 	)
@@ -680,4 +653,98 @@ func TestDoAuthRequestThrottledFinalAttemptDoesNotSleep(t *testing.T) {
 	}
 	// 等待 1ms 恢复定时器退出，避免在测试结束或并发读日志后触发。
 	executor.throttleManager.WaitThrottleRecovery(t.Context())
+}
+
+func TestMakeRequestConfigExplicitZeroRetries(t *testing.T) {
+	zero := MakeRequestConfig(0, 0, 0)
+	if zero.MaxRetries != 0 || zero.RetryDelay != DEFAULT_RETRY_DELAY*time.Second || zero.Timeout != DEFAULT_TIMEOUT*time.Second {
+		t.Fatalf("MakeRequestConfig(0, 0, 0) = %+v，期望 MaxRetries=0 且保留默认延迟与超时", zero)
+	}
+	neg := MakeRequestConfig(-1, 0, 0)
+	if neg.MaxRetries != DEFAULT_MAX_RETRIES {
+		t.Fatalf("MakeRequestConfig(-1, 0, 0).MaxRetries = %d，期望 %d", neg.MaxRetries, DEFAULT_MAX_RETRIES)
+	}
+	custom := MakeRequestConfig(2, 5, 45)
+	if custom.MaxRetries != 2 || custom.RetryDelay != 5*time.Second || custom.Timeout != 45*time.Second {
+		t.Fatalf("MakeRequestConfig(2, 5, 45) = %+v，期望 MaxRetries=2 RetryDelay=5s Timeout=45s", custom)
+	}
+}
+
+func TestWriteOperationsWithZeroRetriesSendExactlyOneAttempt(t *testing.T) {
+	withUnlimitedOpenAPIRequests(t)
+	ops := []struct {
+		name string
+		call func(*OpenClient)
+	}{
+		{name: "ReName", call: func(c *OpenClient) { _, _ = c.ReName(t.Context(), "1", "a") }},
+		{name: "Move", call: func(c *OpenClient) { _, _ = c.Move(t.Context(), []string{"1"}, "2") }},
+		{name: "Copy", call: func(c *OpenClient) { _, _ = c.Copy(t.Context(), []string{"1"}, "2", false) }},
+		{name: "Del", call: func(c *OpenClient) { _, _ = c.Del(t.Context(), []string{"1"}, "2") }},
+		{name: "MkDir", call: func(c *OpenClient) { _, _ = c.MkDir(t.Context(), "0", "dir") }},
+		{name: "GetQrCode", call: func(c *OpenClient) { _, _ = c.GetQrCode() }},
+		{name: "GetToken", call: func(c *OpenClient) {
+			_, _ = c.GetToken(&QrCodeDataReturn{QrCodeData: QrCodeData{Uid: "u"}, CodeVerifier: "v"})
+		}},
+		{name: "GetDownloadURLWithError", call: func(c *OpenClient) { _, _ = c.GetDownloadURLWithError(t.Context(), "pick", "ua", true) }},
+		{name: "GetVideoPlayUrl", call: func(c *OpenClient) { _ = c.GetVideoPlayUrl(t.Context(), "pick", "ua") }},
+		{name: "GetUploadToken", call: func(c *OpenClient) { _ = c.GetUploadToken(t.Context()) }},
+	}
+
+	for _, op := range ops {
+		t.Run(op.name, func(t *testing.T) {
+			var calls atomic.Int32
+			client := NewClient(21, "app", "token", "refresh")
+			t.Cleanup(func() { _ = client.client.Close() })
+			client.SetTransport(playbackTransportFunc(func(req *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				return playbackTestResponse(req, http.StatusServiceUnavailable, `{"state":false}`), nil
+			}))
+			op.call(client)
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("%s 应仅发送 1 次请求（0 次重试），实际发送 %d 次", op.name, got)
+			}
+		})
+	}
+}
+
+func TestReadOperationsShortCircuitBusinessErrorAndRetryTransientError(t *testing.T) {
+	withUnlimitedOpenAPIRequests(t)
+
+	t.Run("business_error_short_circuits", func(t *testing.T) {
+		var calls atomic.Int32
+		client := NewClient(22, "app", "token", "refresh")
+		t.Cleanup(func() { _ = client.client.Close() })
+		client.SetTransport(playbackTransportFunc(func(req *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return playbackTestResponse(req, http.StatusOK, `{"state":false,"code":20018,"message":"业务拒绝"}`), nil
+		}))
+		_, err := client.GetFsList(t.Context(), "0", true, false, true, 0, 10)
+		if err == nil {
+			t.Fatal("业务错误应返回非空错误")
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("明确业务错误应立即短路（1 次请求），实际 %d 次", got)
+		}
+	})
+
+	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		t.Run(fmt.Sprintf("http_%d_retries_and_recovers", status), func(t *testing.T) {
+			var calls atomic.Int32
+			client := NewClient(22, "app", "token", "refresh")
+			t.Cleanup(func() { _ = client.client.Close() })
+			client.SetTransport(playbackTransportFunc(func(req *http.Request) (*http.Response, error) {
+				if calls.Add(1) == 1 {
+					return playbackTestResponse(req, status, `{"state":false}`), nil
+				}
+				return playbackTestResponse(req, http.StatusOK, `{"state":true,"code":0,"data":{"user_id":7,"user_name":"ok"}}`), nil
+			}))
+			info, err := client.UserInfo()
+			if err != nil || info == nil || info.UserName != "ok" {
+				t.Fatalf("瞬态 HTTP %d 重试后应恢复成功：info=%+v err=%v", status, info, err)
+			}
+			if got := calls.Load(); got != 2 {
+				t.Fatalf("瞬态 HTTP %d 期望尝试 2 次，实际 %d 次", status, got)
+			}
+		})
+	}
 }

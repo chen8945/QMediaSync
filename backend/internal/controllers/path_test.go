@@ -10,11 +10,14 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -242,7 +245,7 @@ func TestOpenListFileTransferResponses(t *testing.T) {
 					_, _ = io.WriteString(w, response.body)
 				}))
 				t.Cleanup(server.Close)
-				account := models.Account{Name: t.Name(), SourceType: models.SourceTypeOpenList, BaseUrl: server.URL, Token: "fixture-token"}
+				account := models.Account{BaseModel: models.BaseModel{ID: nextControllerTestAccountID()}, Name: t.Name(), SourceType: models.SourceTypeOpenList, BaseUrl: server.URL, Token: "fixture-token"}
 				if err := testDB.Create(&account).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -282,6 +285,13 @@ func TestOpenListFileTransferResponses(t *testing.T) {
 	}
 }
 
+// 跨测试分配独立账号 ID，避免内存 SQLite 从 1 重排后命中进程级网盘客户端缓存。
+var controllerTestAccountID atomic.Uint32
+
+func nextControllerTestAccountID() uint {
+	return uint(3_000_000 + controllerTestAccountID.Add(1))
+}
+
 func setupOpenListFileOperationTest(t *testing.T, handler http.HandlerFunc) *models.Account {
 	t.Helper()
 	db := setupControllerTestDB(t, &models.Account{})
@@ -291,7 +301,7 @@ func setupOpenListFileOperationTest(t *testing.T, handler http.HandlerFunc) *mod
 	t.Cleanup(func() { helpers.OpenListLog, netFileCache = previousLogger, previousCache })
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	account := &models.Account{Name: t.Name(), SourceType: models.SourceTypeOpenList, BaseUrl: server.URL, Token: "fixture-token"}
+	account := &models.Account{BaseModel: models.BaseModel{ID: nextControllerTestAccountID()}, Name: t.Name(), SourceType: models.SourceTypeOpenList, BaseUrl: server.URL, Token: "fixture-token"}
 	if err := db.Create(account).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +457,8 @@ func TestFileOperationsRedactUpstreamErrors(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	testDB := setupControllerTestDB(t, &models.Account{})
 	account := models.Account{
-		Name: t.Name(), SourceType: models.SourceTypeBaiduPan,
+		BaseModel: models.BaseModel{ID: nextControllerTestAccountID()},
+		Name:      t.Name(), SourceType: models.SourceTypeBaiduPan,
 		Token: "fixture-access+token", RefreshToken: "fixture-refresh-token", Password: "fixture-password",
 	}
 	if err := testDB.Create(&account).Error; err != nil {
@@ -1045,6 +1056,265 @@ func TestGetNetFileListClassifiesSourceSortValidation(t *testing.T) {
 				if response.Code != http.StatusOK || calls != 1 || len(result.Data.List) != 1 || result.Data.List[0].Name != "file.mkv" {
 					t.Fatalf("valid sort lost listing: %s calls=%d", response.Body, calls)
 				}
+			}
+		})
+	}
+}
+
+func TestUpdateFNPathRejectsNonFnOSAndNonLoopback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldFnOS := helpers.IsFnOS
+	oldAccessible := helpers.AccessiblePathesSnapshot()
+	t.Cleanup(func() {
+		helpers.IsFnOS = oldFnOS
+		helpers.SetAccessiblePathes(oldAccessible)
+	})
+
+	for _, tc := range []struct {
+		name       string
+		isFnOS     bool
+		remoteAddr string
+		headers    map[string]string
+	}{
+		{name: "非飞牛环境拒绝回环请求", isFnOS: false, remoteAddr: "127.0.0.1:12345"},
+		{name: "飞牛环境拒绝非回环来源", isFnOS: true, remoteAddr: "192.0.2.1:12345"},
+		{
+			name:       "伪造转发头不能绕过RemoteAddr回环校验",
+			isFnOS:     true,
+			remoteAddr: "192.0.2.1:12345",
+			headers:    map[string]string{"X-Forwarded-For": "127.0.0.1", "X-Real-IP": "127.0.0.1"},
+		},
+		{name: "缺少端口的RemoteAddr拒绝", isFnOS: true, remoteAddr: "127.0.0.1"},
+		{name: "空RemoteAddr拒绝", isFnOS: true, remoteAddr: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			helpers.IsFnOS = tc.isFnOS
+			helpers.SetAccessiblePathes("/vol1/preserved")
+
+			form := url.Values{"path": {"/vol1/new"}}.Encode()
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			req := httptest.NewRequest(http.MethodPost, "/api/update-fn-access-path", strings.NewReader(form))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.RemoteAddr = tc.remoteAddr
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			c.Request = req
+
+			UpdateFNPath(c)
+
+			var resp httpapi.APIResponse[any]
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusForbidden || resp.Status != http.StatusForbidden || resp.ErrorCode != ErrorCodeForbidden {
+				t.Fatalf("应拒绝未授权来源：HTTP=%d body=%s", w.Code, w.Body.String())
+			}
+			if got := helpers.AccessiblePathesSnapshot(); got != "/vol1/preserved" {
+				t.Fatalf("被拒绝请求不应修改 AccessiblePathes，got %q", got)
+			}
+		})
+	}
+}
+
+func TestUpdateFNPathValidLoopbackAndPrefixBoundary(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldFnOS := helpers.IsFnOS
+	oldAccessible := helpers.AccessiblePathesSnapshot()
+	t.Cleanup(func() {
+		helpers.IsFnOS = oldFnOS
+		helpers.SetAccessiblePathes(oldAccessible)
+	})
+	helpers.IsFnOS = true
+
+	// 前缀边界检查：/vol10 不应被误判为 /vol1 的子路径
+	if isPathWithinPrefix("/vol10", "/vol1") {
+		t.Fatal("/vol10 不应匹配 /vol1 前缀边界")
+	}
+	if !isPathWithinPrefix("/vol1", "/vol1") || !isPathWithinPrefix("/vol1/movies", "/vol1") {
+		t.Fatal("/vol1 及其子路径应匹配边界")
+	}
+	if isPathWithinPrefix("/etc2", "/etc") || !isPathWithinPrefix("/etc/passwd", "/etc") {
+		t.Fatal("系统目录前缀边界校验异常")
+	}
+
+	for _, remoteAddr := range []string{"127.0.0.1:45678", "[::1]:45678"} {
+		t.Run("loopback="+remoteAddr, func(t *testing.T) {
+			helpers.SetAccessiblePathes("")
+			rawPaths := strings.Join([]string{
+				"",
+				" ",
+				".",
+				"/",
+				"/.",
+				"/..",
+				"/vol1/../..",
+				"relative/path",
+				"vol1",
+				"/etc",
+				"/etc/passwd",
+				"/sys",
+				"/sys/kernel",
+				"/vol1/../etc",
+				"/vol1/../etc/shadow",
+				"/vol1",
+				"/vol10",
+				"/etc2",
+				"/system/media",
+				"/vol1/../vol2/",
+				"/media/中文 A&B+%",
+			}, ":")
+			form := url.Values{"path": {rawPaths}}.Encode()
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			req := httptest.NewRequest(http.MethodPost, "/api/update-fn-access-path", strings.NewReader(form))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.RemoteAddr = remoteAddr
+			c.Request = req
+
+			UpdateFNPath(c)
+
+			var resp httpapi.APIResponse[any]
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusOK || resp.Status != http.StatusOK {
+				t.Fatalf("回环更新失败：HTTP=%d body=%s", w.Code, w.Body.String())
+			}
+			want := "/vol1:/vol10:/etc2:/system/media:/vol2:/media/中文 A&B+%"
+			if got := helpers.AccessiblePathesSnapshot(); got != want {
+				t.Fatalf("AccessiblePathes = %q, want %q", got, want)
+			}
+		})
+	}
+
+	// 若全部片段均为非法/系统路径，也不得保留任何系统或根路径
+	helpers.SetAccessiblePathes("/vol1")
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	req := httptest.NewRequest(http.MethodPost, "/api/update-fn-access-path", strings.NewReader(url.Values{"path": {"/:/etc:.:relative"}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.RemoteAddr = "127.0.0.1:45678"
+	c.Request = req
+	UpdateFNPath(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("HTTP = %d, want 200", w.Code)
+	}
+	if got := helpers.AccessiblePathesSnapshot(); got != "" {
+		t.Fatalf("非法路径不应写入 AccessiblePathes，got %q", got)
+	}
+}
+
+func TestFNPathConcurrentReadsAndWrites(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldFnOS := helpers.IsFnOS
+	oldAccessible := helpers.AccessiblePathesSnapshot()
+	oldShare := helpers.SharePathesSnapshot()
+	t.Cleanup(func() {
+		helpers.IsFnOS = oldFnOS
+		helpers.SetAccessiblePathes(oldAccessible)
+		helpers.SetSharePathes(oldShare)
+	})
+	helpers.IsFnOS = true
+	t.Setenv("TRIM_DATA_ACCESSIBLE_PATHS", "/vol1/fallback")
+	t.Setenv("TRIM_DATA_SHARE_PATHS", "/vol1/share")
+
+	var wg sync.WaitGroup
+	for worker := range 4 {
+		wg.Go(func() {
+			for i := range 50 {
+				pathValue := fmt.Sprintf("/vol%d/media:/vol10/media", (worker+i)%3+1)
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				req := httptest.NewRequest(http.MethodPost, "/api/update-fn-access-path", strings.NewReader(url.Values{"path": {pathValue}}.Encode()))
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				req.RemoteAddr = "127.0.0.1:45678"
+				c.Request = req
+				UpdateFNPath(c)
+				if w.Code != http.StatusOK {
+					t.Errorf("并发更新失败：HTTP=%d", w.Code)
+					return
+				}
+			}
+		})
+	}
+	for range 4 {
+		wg.Go(func() {
+			for range 50 {
+				dirs := getFnOSLocalPaths()
+				if len(dirs) == 0 {
+					t.Error("并发读取飞牛目录不应为空")
+					return
+				}
+				for _, dir := range dirs {
+					if dir.Path == "" || dir.Path == "/" || dir.Path == "." {
+						t.Errorf("并发读取返回非法目录：%#v", dir)
+						return
+					}
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestDeleteDir115ChecksOperationResult(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for i, tc := range []struct {
+		name       string
+		body       string
+		wantStatus int
+		wantCode   string
+	}{
+		{name: "115确认删除成功", body: `{"state":true,"code":0,"errno":0}`, wantStatus: http.StatusOK},
+		{name: "115未确认删除成功", body: `{"state":false,"code":0,"errno":0}`, wantStatus: http.StatusBadGateway, wantCode: "UPSTREAM_ERROR"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testDB := setupControllerTestDB(t, &models.Account{})
+			previousLogger := helpers.V115Log
+			helpers.V115Log = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+			t.Cleanup(func() { helpers.V115Log = previousLogger })
+			executor := v115open.GetGlobalExecutor()
+			executor.Start()
+			t.Cleanup(executor.Stop)
+
+			account := models.Account{
+				BaseModel:  models.BaseModel{ID: 99115 + uint(i)},
+				Name:       t.Name(),
+				SourceType: models.SourceType115,
+				Token:      "fixture-115-token",
+			}
+			if err := testDB.Create(&account).Error; err != nil {
+				t.Fatal(err)
+			}
+			client := account.Get115Client()
+			client.SetAuthToken(account.Token, account.RefreshToken)
+			previousTransport := http.DefaultTransport
+			client.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(tc.body)),
+					Request:    r,
+				}, nil
+			}))
+			t.Cleanup(func() { client.SetTransport(previousTransport) })
+
+			body := fmt.Sprintf(`{"account_id":%d,"parent_id":"0","file_id":"12345"}`, account.ID)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/path/delete", strings.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+
+			DeleteDir(c)
+
+			var resp httpapi.APIResponse[any]
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != tc.wantStatus || resp.Status != tc.wantStatus || resp.ErrorCode != tc.wantCode {
+				t.Fatalf("DeleteDir 响应 = HTTP %d %s，期望 status=%d code=%s", w.Code, w.Body.String(), tc.wantStatus, tc.wantCode)
 			}
 		})
 	}

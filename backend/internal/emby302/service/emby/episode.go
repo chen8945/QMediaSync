@@ -42,11 +42,12 @@ func (upstream *Session) ResortEpisodes(c *gin.Context) {
 	if len(q) > 0 {
 		querySuffix = "?" + q.Encode()
 	}
-	c.Request.RequestURI = c.Request.URL.Path + querySuffix
 
 	// 3 代理请求
-	c.Request.Header.Del("Accept-Encoding")
-	resp, err := https.ProxyRequest(c.Request, upstream.Origin, upstream.Client)
+	req := c.Request.Clone(c.Request.Context())
+	req.RequestURI = c.Request.URL.Path + querySuffix
+	req.Header.Del("Accept-Encoding")
+	resp, err := https.ProxyRequest(req, upstream.Origin, upstream.Client)
 	if upstream.checkErr(c, err) {
 		return
 	}

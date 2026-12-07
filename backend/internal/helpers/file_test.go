@@ -1,6 +1,9 @@
 package helpers
 
 import (
+	"bytes"
+	"crypto/md5"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"slices"
@@ -463,5 +466,127 @@ func TestEnsureWithinDir(t *testing.T) {
 				t.Errorf("期望校验通过，实际失败：base=%s path=%s，错误：%v", tt.baseDir, tt.fullPath, err)
 			}
 		})
+	}
+}
+
+func TestCopyFileAndCopyDirStreaming(t *testing.T) {
+	t.Run("CopyFile streams multi-buffer content, skips existing, and cleans up error", func(t *testing.T) {
+		tmp := t.TempDir()
+		src := filepath.Join(tmp, "media.bin")
+		// 大于 64 KiB 以覆盖多轮 io.CopyBuffer。
+		payload := bytes.Repeat([]byte("QMS-MEDIA-BLOCK-"), 9000)
+		if err := os.WriteFile(src, payload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		dst := filepath.Join(tmp, "nested", "dir", "media.bin")
+		if err := CopyFile(src, dst); err != nil {
+			t.Fatalf("CopyFile failed: %v", err)
+		}
+		got, err := os.ReadFile(dst)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("copied content mismatch: err=%v len=%d", err, len(got))
+		}
+
+		// 目标已存在时跳过而不覆盖。
+		if err := os.WriteFile(dst, []byte("keep-existing"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := CopyFile(src, dst); err != nil {
+			t.Fatalf("CopyFile skip failed: %v", err)
+		}
+		got, _ = os.ReadFile(dst)
+		if string(got) != "keep-existing" {
+			t.Fatalf("existing dst was overwritten: %q", got)
+		}
+
+		// 源文件不存在时报错且不创建空目标目录。
+		missingDst := filepath.Join(tmp, "should-not-create", "missing.bin")
+		if err := CopyFile(filepath.Join(tmp, "nonexistent.bin"), missingDst); err == nil {
+			t.Fatal("expected error for missing src")
+		}
+		if PathExists(filepath.Dir(missingDst)) {
+			t.Fatal("destination directory should not be created when src fails to open")
+		}
+	})
+
+	t.Run("CopyDir recursively copies nested files with streaming", func(t *testing.T) {
+		tmp := t.TempDir()
+		srcDir := filepath.Join(tmp, "src")
+		subDir := filepath.Join(srcDir, "season1")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		data1 := bytes.Repeat([]byte("A"), 150000)
+		data2 := []byte("episode nfo")
+		if err := os.WriteFile(filepath.Join(srcDir, "root.bin"), data1, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(subDir, "ep01.nfo"), data2, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		dstDir := filepath.Join(tmp, "dst")
+		if err := CopyDir(srcDir, dstDir); err != nil {
+			t.Fatalf("CopyDir failed: %v", err)
+		}
+		got1, err := os.ReadFile(filepath.Join(dstDir, "root.bin"))
+		if err != nil || !bytes.Equal(got1, data1) {
+			t.Fatalf("root.bin mismatch: err=%v len=%d", err, len(got1))
+		}
+		got2, err := os.ReadFile(filepath.Join(dstDir, "season1", "ep01.nfo"))
+		if err != nil || !bytes.Equal(got2, data2) {
+			t.Fatalf("ep01.nfo mismatch: err=%v got=%q", err, got2)
+		}
+	})
+}
+
+func TestCalculateFileChunkMD5StreamingDeterministic(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "chunks.bin")
+	// 200 KiB 测试数据，配合 70 KiB 分片跨越 64 KiB 流式缓冲区，验证边界与全量 MD5。
+	content := make([]byte, 200*1024+123)
+	for i := range content {
+		content[i] = byte((i*31 + 7) % 251)
+	}
+	if err := os.WriteFile(path, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const chunkSize int64 = 70 * 1024
+	res, err := CalculateFileChunkMD5(path, chunkSize)
+	if err != nil {
+		t.Fatalf("CalculateFileChunkMD5 failed: %v", err)
+	}
+
+	fullSum := md5.Sum(content)
+	wantFileMD5 := hex.EncodeToString(fullSum[:])
+	if res.FileMD5 != wantFileMD5 {
+		t.Fatalf("FileMD5=%s, want %s", res.FileMD5, wantFileMD5)
+	}
+	if res.FileSize != int64(len(content)) || res.ChunkSize != chunkSize || res.ChunkCount != 3 {
+		t.Fatalf("unexpected metadata: %+v", res)
+	}
+
+	for idx, gotChunk := range res.ChunkMD5s {
+		start := int64(idx) * chunkSize
+		end := min(start+chunkSize, int64(len(content)))
+		sum := md5.Sum(content[start:end])
+		wantChunk := hex.EncodeToString(sum[:])
+		if gotChunk != wantChunk {
+			t.Fatalf("chunk %d MD5=%s, want %s", idx, gotChunk, wantChunk)
+		}
+	}
+
+	// 验证超过 MaxChunkCount 时自动扩大分片大小且保持 FileMD5 正确。
+	resScaled, err := CalculateFileChunkMD5(path, 100)
+	if err != nil {
+		t.Fatalf("CalculateFileChunkMD5 scaled failed: %v", err)
+	}
+	if resScaled.FileMD5 != wantFileMD5 {
+		t.Fatalf("scaled FileMD5=%s, want %s", resScaled.FileMD5, wantFileMD5)
+	}
+	if resScaled.ChunkCount > MaxChunkCount {
+		t.Fatalf("ChunkCount=%d exceeded MaxChunkCount=%d", resScaled.ChunkCount, MaxChunkCount)
 	}
 }

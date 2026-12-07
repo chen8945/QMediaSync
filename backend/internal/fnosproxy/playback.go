@@ -647,9 +647,7 @@ func (inst *instance) forwardProxy(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	request := requests.Proxy115Request{URL: query.Get("url"), BaiduPan: query.Get("baidupan")}
-	if err != nil || len(query["url"]) != 1 || len(query["baidupan"]) > 1 || request.Validate() != nil {
+	if _, err := requests.ParseProxy115Query(r.URL.RawQuery); err != nil {
 		http.Error(w, "播放代理地址无效", http.StatusBadRequest)
 		return
 	}

@@ -3,13 +3,15 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
+	"sync"
 	"time"
 
+	"qmediasync/internal/cloudkit"
 	"qmediasync/internal/helpers"
-
-	"resty.dev/v3"
 )
 
 const (
@@ -26,15 +28,19 @@ const (
 	DEFAULT_MODEL_NAME   = "Qwen/Qwen2.5-7B-Instruct"
 
 	DEFAULT_MOVIE_PROMPT = "从文件名中提取电影名称和年份；名称中不能包含点、下划线、横杠、斜杠等特殊字符\n"
+
+	maxRetryAfterDelay = 60 * time.Second
 )
 
 // Client 表示 OpenAI API 客户端。
 type Client struct {
-	resty     *resty.Client
-	apiKey    string
-	baseURL   string
-	modelName string
-	timeout   time.Duration
+	mu            sync.RWMutex
+	httpClient    *cloudkit.Client
+	apiKey        string
+	modelName     string
+	timeout       time.Duration
+	maxRetries    int
+	hasMaxRetries bool
 }
 
 // ChatCompletionRequest 表示聊天补全请求。
@@ -99,33 +105,82 @@ func DefaultRequestConfig() *RequestConfig {
 
 // NewClient 创建新的 OpenAI API 客户端。
 func NewClient(apiKey, baseUrl, modelName string, timeout int) *Client {
-	if timeout == 0 {
-		timeout = DEFAULT_TIMEOUT
+	client, err := NewClientWithProxy(apiKey, baseUrl, modelName, timeout, "")
+	if err != nil && helpers.AppLogger != nil {
+		helpers.AppLogger.Errorf("初始化 OpenAI 客户端失败：%s", helpers.SafeLogError(err, apiKey))
 	}
-	// 创建 resty 客户端
-	rc := resty.New()
-	rc.SetTimeout(time.Duration(timeout) * time.Second)
-	rc.SetHeader("Content-Type", "application/json")
-	rc.SetHeader("Accept", "application/json")
-
-	// 设置基础 URL
-	if baseUrl == "" {
-		baseUrl = DefaultBaseURL
-	}
-
-	client := &Client{
-		resty:     rc,
-		apiKey:    apiKey,
-		baseURL:   baseUrl,
-		modelName: modelName,
-		timeout:   time.Duration(timeout) * time.Second,
-	}
-
 	return client
 }
 
+// NewClientWithProxy 创建带可选出站代理的 OpenAI API 客户端。
+func NewClientWithProxy(apiKey, baseUrl, modelName string, timeout int, proxyURL string) (*Client, error) {
+	if timeout <= 0 {
+		timeout = DEFAULT_TIMEOUT
+	}
+	if strings.TrimSpace(baseUrl) == "" {
+		baseUrl = DefaultBaseURL
+	}
+	reqTimeout := time.Duration(timeout) * time.Second
+
+	httpClient, err := cloudkit.NewClient(cloudkit.ClientConfig{
+		BaseURL:  baseUrl,
+		Timeout:  reqTimeout,
+		ProxyURL: proxyURL,
+		DefaultHeaders: map[string]string{
+			"Accept":       "application/json",
+			"Content-Type": "application/json",
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &Client{
+		httpClient: httpClient,
+		apiKey:     apiKey,
+		modelName:  modelName,
+		timeout:    reqTimeout,
+	}, nil
+}
+
+// SetTransport 替换底层 HTTP 传输实现，主要用于测试。
+func (c *Client) SetTransport(rt http.RoundTripper) {
+	if c == nil || c.httpClient == nil {
+		return
+	}
+	c.httpClient.SetTransport(rt)
+}
+
+// SetMaxRetries 设置客户端默认最大重试次数（小于 0 时夹断为 0）。
+func (c *Client) SetMaxRetries(n int) {
+	if c == nil {
+		return
+	}
+	n = max(0, n)
+	c.mu.Lock()
+	c.maxRetries = n
+	c.hasMaxRetries = true
+	c.mu.Unlock()
+}
+
+func (c *Client) defaultMaxRetries() int {
+	c.mu.RLock()
+	hasOverride := c.hasMaxRetries
+	maxRetries := c.maxRetries
+	c.mu.RUnlock()
+	if hasOverride {
+		return maxRetries
+	}
+	return DEFAULT_MAX_RETRIES
+}
+
 // Close 释放本客户端持有的私有连接资源。
-func (c *Client) Close() error { return helpers.CloseRestyClient(c.resty) }
+func (c *Client) Close() error {
+	if c == nil || c.httpClient == nil {
+		return nil
+	}
+	return c.httpClient.Close()
+}
 
 type MediaInfoAI struct {
 	Name string `json:"name"`
@@ -160,104 +215,166 @@ func (c *Client) TakeMoiveName(ctx context.Context, filename string, prompt stri
 
 // CreateChatCompletion 创建聊天补全。
 func (c *Client) CreateChatCompletion(ctx context.Context, message []Message, options *RequestConfig) (*ChatCompletionResponse, error) {
-	url := fmt.Sprintf("%s/v1/chat/completions", c.baseURL)
+	if c == nil || c.httpClient == nil {
+		return nil, errors.New("openai: client 不能为空")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
-	// 准备请求
-	r := c.resty.R().SetContext(ctx).SetHeader("Authorization", fmt.Sprintf("Bearer %s", c.apiKey)).SetMethod("POST")
-	req := ChatCompletionRequest{
+	reqBody := ChatCompletionRequest{
 		Model:    c.modelName,
 		Stream:   false,
 		Messages: message,
 	}
 
-	// 设置请求体
-	r.SetBody(req)
+	buildSpec := func() cloudkit.RequestSpec {
+		headers := make(http.Header)
+		headers.Set("Authorization", "Bearer "+c.apiKey)
+		return cloudkit.RequestSpec{
+			Method:   http.MethodPost,
+			Path:     "/v1/chat/completions",
+			Headers:  headers,
+			JSONBody: reqBody,
+		}
+	}
 
-	// 设置响应结构
-	var resp ChatCompletionResponse
-	r.SetResult(&resp)
-
-	// 执行请求
-	response, err := c.doRequest(url, r, options)
+	response, err := c.doRequest(ctx, buildSpec, options)
 	if err != nil {
 		return nil, err
 	}
 
-	// 检查响应是否成功
-	if !response.IsStatusSuccess() {
+	if !response.IsSuccess() {
 		var openAIError OpenAIError
-		if err := json.Unmarshal(response.Bytes(), &openAIError); err == nil {
-			message := openAIError.Error.Message
-			if strings.TrimSpace(message) == "" {
-				message = openAIError.Message
+		if err := json.Unmarshal(response.Body, &openAIError); err == nil {
+			msg := openAIError.Error.Message
+			if strings.TrimSpace(msg) == "" {
+				msg = openAIError.Message
 			}
-			if strings.TrimSpace(message) != "" {
-				return nil, fmt.Errorf("%s", message)
+			if strings.TrimSpace(msg) != "" {
+				return nil, helpers.WithLogSecrets(fmt.Errorf("%s", msg), c.apiKey)
 			}
 		}
-		return nil, fmt.Errorf("OpenAI API 请求失败（HTTP %d）", response.StatusCode())
+		return nil, helpers.WithLogSecrets(fmt.Errorf("OpenAI API 请求失败（HTTP %d）", response.StatusCode), c.apiKey)
 	}
-	// helpers.AppLogger.Infof("OpenAI API response: %+v", resp)
+
+	var resp ChatCompletionResponse
+	if err := response.DecodeJSON(&resp); err != nil {
+		return nil, helpers.WithLogSecrets(fmt.Errorf("解析 OpenAI 响应失败：%w", err), c.apiKey)
+	}
 	return &resp, nil
 }
 
-// doRequest 执行带重试逻辑的 HTTP 请求。
-func (c *Client) doRequest(url string, req *resty.Request, options *RequestConfig) (*resty.Response, error) {
-	if options == nil {
-		options = DefaultRequestConfig()
-		options.Timeout = c.timeout
+// doRequest 执行带重试逻辑的 HTTP 请求；仅对传输错误、429（遵循 Retry-After）和 5xx 重试，4xx 客户端错误立即短路。
+func (c *Client) doRequest(ctx context.Context, buildSpec func() cloudkit.RequestSpec, options *RequestConfig) (*cloudkit.Response, error) {
+	cfg := DefaultRequestConfig()
+	cfg.Timeout = c.timeout
+	cfg.MaxRetries = c.defaultMaxRetries()
+	if options != nil {
+		cfg.MaxRetries = max(0, options.MaxRetries)
+		cfg.RetryDelay = max(0, options.RetryDelay)
+		if options.Timeout > 0 {
+			cfg.Timeout = options.Timeout
+		}
 	}
 
-	// 设置超时
-	req.SetTimeout(options.Timeout)
+	attemptOpts := cloudkit.WithRetries(0).WithTimeout(cfg.Timeout).WithLogSecrets(c.apiKey)
 
-	var lastErr error
-	for attempt := 0; attempt <= options.MaxRetries; attempt++ {
-		resp, err := c.request(url, req)
-		if err == nil {
-			// 请求成功
+	for attempt := 0; attempt <= cfg.MaxRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		resp, err := c.httpClient.Do(ctx, buildSpec(), attemptOpts)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+
+		if err == nil && resp.IsSuccess() {
 			return resp, nil
 		}
 
-		lastErr = err
-		if req.Context().Err() != nil {
-			return nil, req.Context().Err()
+		shouldRetry, delay := classifyRetry(resp, err, cfg.RetryDelay)
+		if !shouldRetry || attempt >= cfg.MaxRetries {
+			if err != nil {
+				return nil, helpers.WithLogSecrets(err, c.apiKey)
+			}
+			return resp, nil
 		}
 
-		// 检查是否需要重试
-		if attempt < options.MaxRetries {
-			// 记录重试信息
-			fmt.Printf("%s %s 请求失败，将在 %.2f 秒后重试（第 %d 次），错误：%v\n",
-				req.Method, url, options.RetryDelay.Seconds(), attempt+1, lastErr)
-			timer := time.NewTimer(options.RetryDelay)
+		if helpers.AppLogger != nil {
+			if err != nil {
+				helpers.AppLogger.Warnf("OpenAI POST /v1/chat/completions 请求失败，将在 %.2f 秒后重试（第 %d 次），原因：%s",
+					delay.Seconds(), attempt+1, helpers.SafeLogError(err, c.apiKey))
+			} else {
+				helpers.AppLogger.Warnf("OpenAI POST /v1/chat/completions 返回 HTTP %d，将在 %.2f 秒后重试（第 %d 次）",
+					resp.StatusCode, delay.Seconds(), attempt+1)
+			}
+		}
+
+		if delay > 0 {
+			timer := time.NewTimer(delay)
 			select {
-			case <-req.Context().Done():
+			case <-ctx.Done():
 				timer.Stop()
-				return nil, req.Context().Err()
+				return nil, ctx.Err()
 			case <-timer.C:
 			}
 		}
 	}
 
-	return nil, lastErr
+	return nil, errors.New("openai: 请求未返回有效结果")
 }
 
-// request 执行 HTTP 请求。
-func (c *Client) request(url string, req *resty.Request) (*resty.Response, error) {
-	req.SetHeader("Accept", "application/json")
-	req.SetHeader("Content-Type", "application/json")
-
-	var response *resty.Response
-	var err error
-
-	switch req.Method {
-	case "GET":
-		response, err = req.Get(url)
-	case "POST":
-		response, err = req.Post(url)
-	default:
-		return nil, fmt.Errorf("不支持的 HTTP 方法：%s", req.Method)
+func classifyRetry(resp *cloudkit.Response, err error, defaultDelay time.Duration) (bool, time.Duration) {
+	if err != nil {
+		if errors.Is(err, cloudkit.ErrResponseTooLarge) || errors.Is(err, context.Canceled) {
+			return false, 0
+		}
+		return true, defaultDelay
 	}
+	if resp == nil {
+		return false, 0
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		if isInsufficientQuotaError(resp.Body) {
+			return false, 0
+		}
+		delay := cloudkit.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		if delay <= 0 {
+			delay = defaultDelay
+		} else {
+			delay = min(delay, maxRetryAfterDelay)
+		}
+		return true, delay
+	}
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return true, defaultDelay
+	}
+	return false, 0
+}
 
-	return response, err
+func isInsufficientQuotaError(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	var payload struct {
+		Error struct {
+			Code json.RawMessage `json:"code"`
+			Type json.RawMessage `json:"type"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return false
+	}
+	for _, raw := range []json.RawMessage{payload.Error.Code, payload.Error.Type} {
+		if len(raw) == 0 {
+			continue
+		}
+		var value string
+		if err := json.Unmarshal(raw, &value); err == nil && strings.EqualFold(strings.TrimSpace(value), "insufficient_quota") {
+			return true
+		}
+	}
+	return false
 }

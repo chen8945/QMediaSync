@@ -175,17 +175,63 @@ func ReadFromUrl(targetUrl string, userAgent string) (content []byte, err error)
 	return content, nil
 }
 
+var maxDownloadFileBytes int64 = 100 * 1024 * 1024 // 元数据与图片下载上限（100 MiB）
+
 func DownloadFile(targetUrl string, filePath string, userAgent string) error {
-	return downloadFileResponse(context.Background(), targetUrl, userAgent, func(reader io.Reader) error {
-		content, err := io.ReadAll(reader)
-		if err != nil {
-			AppLogger.Errorf("[下载] 读取 %s 的 HTTP 响应失败：%v", targetUrl, err)
-			return fmt.Errorf("读取 %s 的 HTTP 响应失败：%v", targetUrl, err)
+	return DownloadFileWithProxy(context.Background(), github.CurrentHTTPProxy(), targetUrl, filePath, userAgent)
+}
+
+// DownloadFileWithProxy 通过可选出站代理以流式缓冲写入文件，保留媒体目录/文件 0777 权限。
+func DownloadFileWithProxy(ctx context.Context, proxyURL, targetUrl, filePath, userAgent string) error {
+	return downloadFileResponseWithProxy(ctx, proxyURL, targetUrl, userAgent, func(reader io.Reader) error {
+		dir := filepath.Dir(filePath)
+		if dir != "." && dir != "" {
+			if err := CreateDirWithPerm(dir, 0777); err != nil {
+				AppLogger.Errorf("[下载] 创建目录 %s 失败：%v", dir, err)
+				return fmt.Errorf("创建目录失败：%v", err)
+			}
+		} else {
+			dir = "."
 		}
-		if err := WriteFileWithPerm(filePath, content, 0777); err != nil {
+		tmpFile, err := os.CreateTemp(dir, ".qms-download-*")
+		if err != nil {
+			AppLogger.Errorf("[下载] 创建临时文件失败：%v", err)
+			return fmt.Errorf("写入 %s 失败：%v", filePath, err)
+		}
+		tmpPath := tmpFile.Name()
+		cleanupTemp := true
+		defer func() {
+			if cleanupTemp {
+				_ = os.Remove(tmpPath)
+			}
+		}()
+
+		buf := make([]byte, 32*1024)
+		written, copyErr := io.CopyBuffer(tmpFile, io.LimitReader(reader, maxDownloadFileBytes+1), buf)
+		if copyErr != nil {
+			_ = tmpFile.Close()
+			AppLogger.Errorf("[下载] 读取 %s 的 HTTP 响应失败：%v", targetUrl, copyErr)
+			return fmt.Errorf("读取 %s 的 HTTP 响应失败：%v", targetUrl, copyErr)
+		}
+		if written > maxDownloadFileBytes {
+			_ = tmpFile.Close()
+			AppLogger.Errorf("[下载] %s 响应体超过大小上限（%d 字节）", targetUrl, maxDownloadFileBytes)
+			return fmt.Errorf("下载 %s 失败：文件大小超出限制", targetUrl)
+		}
+		if err := tmpFile.Chmod(0777); err != nil {
+			_ = tmpFile.Close()
+			AppLogger.Errorf("[下载] 设置临时文件权限失败：%v", err)
+			return fmt.Errorf("写入 %s 失败：%v", filePath, err)
+		}
+		if err := tmpFile.Close(); err != nil {
+			AppLogger.Errorf("[下载] 关闭临时文件失败：%v", err)
+			return fmt.Errorf("写入 %s 失败：%v", filePath, err)
+		}
+		if err := os.Rename(tmpPath, filePath); err != nil {
 			AppLogger.Errorf("[下载] 写入 %s 失败：%v", filePath, err)
 			return fmt.Errorf("写入 %s 失败：%v", filePath, err)
 		}
+		cleanupTemp = false
 		os.Chmod(filepath.Dir(filePath), 0777)
 		os.Chmod(filePath, 0777)
 		AppLogger.Infof("[下载] %s => %s 成功", targetUrl, filePath)
@@ -206,6 +252,10 @@ func DownloadMetadataFileContext(ctx context.Context, targetURL, filePath, userA
 }
 
 func downloadFileResponse(ctx context.Context, targetUrl, userAgent string, consume func(io.Reader) error) error {
+	return downloadFileResponseWithProxy(ctx, "", targetUrl, userAgent, consume)
+}
+
+func downloadFileResponseWithProxy(ctx context.Context, proxyURL, targetUrl, userAgent string, consume func(io.Reader) error) error {
 	// 创建请求并设置 User-Agent
 	req, err := http.NewRequestWithContext(ctx, "GET", targetUrl, nil)
 	if err != nil {
@@ -214,19 +264,12 @@ func downloadFileResponse(ctx context.Context, targetUrl, userAgent string, cons
 	}
 	req.Header.Set("User-Agent", userAgent)
 
-	// 创建传输对象并配置代理
-	transport := &http.Transport{}
+	// 创建传输对象并配置代理（若配置了代理且无效，GetProxyTransport 会拒绝退化为直连）
+	transport, err := GetProxyTransport(proxyURL)
+	if err != nil {
+		return fmt.Errorf("创建 %s 的代理传输失败：%w", targetUrl, err)
+	}
 	defer transport.CloseIdleConnections()
-
-	// // 设置代理
-	// proxyURL := "http://127.0.0.1:10808"
-	// proxy, perr := url.Parse(proxyURL)
-	// if perr != nil {
-	// 	AppLogger.Warnf("[下载] 解析代理 URL 失败：%v", perr)
-	// } else {
-	// 	transport.Proxy = http.ProxyURL(proxy)
-	// 	AppLogger.Infof("[下载] 使用代理：%s", proxyURL)
-	// }
 
 	// 发送请求 - 配置客户端支持重定向
 	client := &http.Client{
@@ -252,15 +295,12 @@ func downloadFileResponse(ctx context.Context, targetUrl, userAgent string, cons
 			AppLogger.Infof("[下载] 手动处理 302 重定向：%s -> %s", targetUrl, location)
 			resp.Body.Close()
 
-			// 为新请求创建传输对象
-			redirectTransport := &http.Transport{}
+			// 为新请求创建传输对象并沿用相同出站代理配置
+			redirectTransport, terr := GetProxyTransport(proxyURL)
+			if terr != nil {
+				return fmt.Errorf("创建重定向代理传输失败：%w", terr)
+			}
 			defer redirectTransport.CloseIdleConnections()
-			// proxy, perr := url.Parse(proxyURL)
-			// if perr != nil {
-			// 	AppLogger.Warnf("[下载] 解析代理 URL 失败：%v", perr)
-			// } else {
-			// 	redirectTransport.Proxy = http.ProxyURL(proxy)
-			// }
 
 			// 创建新请求
 			redirectReq, err := http.NewRequestWithContext(ctx, "GET", location, nil)
@@ -377,14 +417,14 @@ func DownloadFileWithProgress(ctx context.Context, proxyUrl, downloadUrl string,
 	defer resp.Body.Close()
 
 	// 确保目录存在
-	err = os.MkdirAll(filepath.Dir(fileName), 0777)
+	err = os.MkdirAll(filepath.Dir(fileName), 0700)
 	if err != nil {
 		AppLogger.Errorf("[下载] 创建目录失败：%v", err)
 		return fmt.Errorf("创建目录失败：%v", err)
 	}
 
 	// 创建文件
-	file, err := os.Create(fileName)
+	file, err := os.OpenFile(fileName, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
 		AppLogger.Errorf("[下载] 创建文件 %s 失败：%v", fileName, err)
 		return fmt.Errorf("创建文件 %s 失败：%v", fileName, err)
@@ -439,7 +479,7 @@ func DownloadFileWithProgress(ctx context.Context, proxyUrl, downloadUrl string,
 	}
 
 	// 确保文件权限
-	err = os.Chmod(fileName, 0777)
+	err = os.Chmod(fileName, 0600)
 	if err != nil {
 		AppLogger.Warnf("[下载] 设置文件权限失败：%v", err)
 		// 不返回错误，因为下载本身成功了
@@ -533,12 +573,12 @@ func DownloadFileWithProgressWithoutContext(proxyUrl, downloadUrl string, fileNa
 }
 
 // TestGithub 测试 GitHub 连接，使用智能管理器选择最佳连接方式
-// url - 要访问的 GitHub URL
+// targetURL - 要访问的 GitHub URL
 // proxy - 代理配置（已废弃，保留是为了向后兼容）
 // 返回值：
-//   - 如果连接成功，返回实际使用的 URL（可能是原始 URL 或代理 URL）
+//   - 如果连接成功，返回实际使用的 URL（可能是原始 URL 或镜像重写后的 URL）
 //   - 如果连接失败，返回"failed"
-func TestGithub(url string, proxy string) (github.ConnectionType, string) {
+func TestGithub(targetURL string, proxy string) (github.ConnectionType, string) {
 	manager := github.GetManager()
 
 	// 获取最佳连接方式
@@ -552,14 +592,21 @@ func TestGithub(url string, proxy string) (github.ConnectionType, string) {
 	switch access.Type {
 	case github.ConnectionTypeDirect:
 		// 直连，直接返回原 URL
-		return access.Type, url
+		return access.Type, targetURL
 	case github.ConnectionTypeProxy:
-		// 用户代理，返回代理 URL
-		return access.Type, url
+		// 用户代理，返回原 URL（实际下载走用户代理传输）
+		return access.Type, targetURL
 	case github.ConnectionTypeGitHubProxy:
-		// GitHub 代理 URL，使用硬编码的代理前缀
-		proxyUrl := fmt.Sprintf("%s%s", "https://gh.llkk.cc/", url)
-		return access.Type, proxyUrl
+		mirrorURL := access.ProxyURL
+		if mirrorURL == "" {
+			mirrorURL = github.GithubProxyURL
+		}
+		rewritten, err := github.RewriteMirrorURL(mirrorURL, targetURL)
+		if err != nil {
+			AppLogger.Warnf("[GitHub] 重写镜像 URL 失败：%v", err)
+			return github.ConnectionTypeFailed, "failed"
+		}
+		return access.Type, rewritten
 	default:
 		AppLogger.Warnf("[GitHub] 未知的连接类型：%s", access.Type)
 		return access.Type, "failed"

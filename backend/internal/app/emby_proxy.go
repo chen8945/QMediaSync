@@ -47,8 +47,11 @@ func (app *App) emby302Options() (emby302.Options, error) {
 	}
 	config.C.Emby.ImagesOriginal = helpers.GlobalConfig.Emby302.ImagesOriginal
 	config.C.Emby.EpisodesUnplayPrior = false
-	config.C.VideoPreview.Enable = true
-	config.C.VideoPreview.Containers = []string{"strm"}
+	config.C.VideoPreview.Enable = false
+	config.C.VideoPreview.Containers = nil
+	if err := config.C.VideoPreview.Init(); err != nil {
+		return emby302.Options{}, err
+	}
 	config.BasePath = helpers.ConfigDir
 	certFile, keyFile := filepath.Join(helpers.ConfigDir, "server.crt"), filepath.Join(helpers.ConfigDir, "server.key")
 	if helpers.PathExists(certFile) && helpers.PathExists(keyFile) {

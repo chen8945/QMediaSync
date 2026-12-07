@@ -372,3 +372,52 @@ func TestNetFileSharedFetchCannotOverwriteConcurrentRefresh(t *testing.T) {
 		}
 	})
 }
+
+func TestNetFileBatchCachePrunesMetadataWhilePreservingMonotonicGeneration(t *testing.T) {
+	// netFileBatch.ExpiresAt 以 Unix 秒存储，TTL 需不少于 1 秒以免同秒内截断为立即过期。
+	cache := newNetFileBatchCache(2, 5*time.Second)
+	cache.maxMetaEntries = 3
+
+	key := netFileBatchCacheKey{SourceType: "openlist", AccountID: 1, Path: "/target", SortBy: "name", SortOrder: "asc"}
+	gen0 := cache.Generation(key)
+	cache.InvalidatePath("openlist", 1, "/target")
+	gen1 := cache.Generation(key)
+	if gen1 <= gen0 {
+		t.Fatalf("首次失效后 generation 未推进：%d <= %d", gen1, gen0)
+	}
+
+	// 插入足够多其他路径的失效条目触发超限裁剪，target 条目可能被淘汰，但 generation 绝不能回退。
+	for i := range 10 {
+		cache.InvalidatePath("openlist", 1, fmt.Sprintf("/other-%d", i))
+		time.Sleep(time.Millisecond)
+	}
+	genAfterEvict := cache.Generation(key)
+	if genAfterEvict < gen1 {
+		t.Fatalf("元数据裁剪后 generation 回退：%d < %d", genAfterEvict, gen1)
+	}
+	if cache.SetIfGeneration(key, netFileBatch{Total: 99}, time.Now(), gen0) {
+		t.Fatal("元数据裁剪后旧 generation 不应被允许回填")
+	}
+	cache.mu.Lock()
+	pathsLen := len(cache.paths)
+	cache.mu.Unlock()
+	if pathsLen > 3 {
+		t.Fatalf("paths 缓存未受上限限制：%d", pathsLen)
+	}
+
+	// 验证 O(1) LRU 顺序淘汰：更新 k1 后插入 k3，应淘汰更早的 k2 而不是 k1。
+	now := time.Now()
+	k1 := netFileBatchCacheKey{SourceType: "115", AccountID: 1, Path: "1"}
+	k2 := netFileBatchCacheKey{SourceType: "115", AccountID: 1, Path: "2"}
+	k3 := netFileBatchCacheKey{SourceType: "115", AccountID: 1, Path: "3"}
+	cache.Set(k1, netFileBatch{Total: 1}, now)
+	cache.Set(k2, netFileBatch{Total: 2}, now)
+	cache.Set(k1, netFileBatch{Total: 10}, now)
+	cache.Set(k3, netFileBatch{Total: 3}, now)
+	if _, ok := cache.Get(k2, now); ok {
+		t.Fatal("更新 k1 后插入 k3 应淘汰 k2")
+	}
+	if b1, ok := cache.Get(k1, now); !ok || b1.Total != 10 {
+		t.Fatalf("k1 应被保留并更新，实际：%v %+v", ok, b1)
+	}
+}

@@ -611,3 +611,80 @@ func TestDelOnceTransportFailureDoesNotReplay(t *testing.T) {
 		t.Fatalf("transport calls=%d", calls)
 	}
 }
+
+func TestOpenClientFileMutationsReturnErrorOnFailurePayload(t *testing.T) {
+	withUnlimitedOpenAPIRequests(t)
+	cases := []struct {
+		name     string
+		response string
+		wantCode int
+	}{
+		{name: "state为false且无错误码", response: `{"state":false,"code":0}`},
+		{name: "state为false且携带errno", response: `{"state":false,"errno":20018,"message":"无权操作"}`, wantCode: 20018},
+		{name: "state为true但code非零", response: `{"state":true,"code":20018,"message":"操作失败"}`, wantCode: 20018},
+		{name: "state为true但errno非零", response: `{"state":true,"errno":430004,"error":"目标不存在"}`, wantCode: 430004},
+		{name: "非JSON响应", response: `not json`},
+	}
+
+	for _, tc := range cases {
+		t.Run("ReName/"+tc.name, func(t *testing.T) {
+			client := newTestOpenClient(newCaptureOpenAPITransport(tc.response))
+			ok, err := client.ReName(t.Context(), "file-1", "new-name")
+			if ok || err == nil {
+				t.Fatalf("ReName 应返回错误：ok=%v err=%v", ok, err)
+			}
+			if tc.wantCode != 0 {
+				apiErr, matched := errors.AsType[*OpenAPIError](err)
+				if !matched || apiErr.Code != tc.wantCode {
+					t.Fatalf("ReName 错误码不匹配：got=%v wantCode=%d", err, tc.wantCode)
+				}
+			}
+		})
+
+		t.Run("Move/"+tc.name, func(t *testing.T) {
+			client := newTestOpenClient(newCaptureOpenAPITransport(tc.response))
+			ok, err := client.Move(t.Context(), []string{"file-1"}, "target-1")
+			if ok || err == nil {
+				t.Fatalf("Move 应返回错误：ok=%v err=%v", ok, err)
+			}
+			if tc.wantCode != 0 {
+				apiErr, matched := errors.AsType[*OpenAPIError](err)
+				if !matched || apiErr.Code != tc.wantCode {
+					t.Fatalf("Move 错误码不匹配：got=%v wantCode=%d", err, tc.wantCode)
+				}
+			}
+		})
+	}
+
+	mkdirCases := []struct {
+		name     string
+		response string
+		wantCode int
+	}{
+		{name: "state为false且带有效file_id", response: `{"state":false,"code":0,"data":{"file_id":"new-dir"}}`},
+		{name: "state为false且携带errno", response: `{"state":false,"errno":20018,"message":"创建失败"}`, wantCode: 20018},
+		{name: "state为true但code非零", response: `{"state":true,"code":20018,"message":"失败","data":{"file_id":"new-dir"}}`, wantCode: 20018},
+		{name: "state为true但errno非零", response: `{"state":true,"errno":20019,"error":"目录已存在","data":{"file_id":"new-dir"}}`, wantCode: 20019},
+		{name: "file_id为空字符串", response: `{"state":true,"code":0,"data":{"file_id":""}}`},
+		{name: "file_id为空白字符串", response: `{"state":true,"code":0,"data":{"file_id":"   "}}`},
+		{name: "data缺少file_id", response: `{"state":true,"code":0,"data":{}}`},
+		{name: "data为数组导致file_id为空", response: `{"state":true,"code":0,"data":[]}`},
+		{name: "非JSON响应", response: `not json`},
+	}
+
+	for _, tc := range mkdirCases {
+		t.Run("MkDir/"+tc.name, func(t *testing.T) {
+			client := newTestOpenClient(newCaptureOpenAPITransport(tc.response))
+			dirID, err := client.MkDir(t.Context(), "parent-1", "new-dir")
+			if dirID != "" || err == nil {
+				t.Fatalf("MkDir 应返回错误：dirID=%q err=%v", dirID, err)
+			}
+			if tc.wantCode != 0 {
+				apiErr, matched := errors.AsType[*OpenAPIError](err)
+				if !matched || apiErr.Code != tc.wantCode {
+					t.Fatalf("MkDir 错误码不匹配：got=%v wantCode=%d", err, tc.wantCode)
+				}
+			}
+		})
+	}
+}

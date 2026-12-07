@@ -106,6 +106,7 @@ func AddDownloadTaskFromMediaLibraryContext(ctx context.Context, config *EmbyCon
 		return err
 	}
 	publishDownloadQueueChanged(task, "created")
+	signalGlobalDownloadQueue()
 	return nil
 }
 

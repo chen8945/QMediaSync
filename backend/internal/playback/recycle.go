@@ -4,14 +4,132 @@ import (
 	"context"
 	"errors"
 	"path"
+	"runtime"
 	"slices"
+	"sync"
 	"time"
+	"weak"
 
 	"qmediasync/internal/helpers"
 	v115open "qmediasync/internal/v115/openapi"
 )
 
+const fullRecycleScanInterval = 6 * time.Hour
+
+type accountRecycleState struct {
+	dirty               bool
+	dirtyGen            uint64
+	lastFullRecycleScan time.Time
+}
+
+type managerRecycleState struct {
+	accounts map[accountKey]*accountRecycleState
+	now      func() time.Time
+}
+
+type recycleTracker struct {
+	mu       sync.Mutex
+	managers map[weak.Pointer[Manager]]*managerRecycleState
+}
+
+var globalRecycleTracker = &recycleTracker{
+	managers: make(map[weak.Pointer[Manager]]*managerRecycleState),
+}
+
+func (t *recycleTracker) managerStateLocked(m *Manager) *managerRecycleState {
+	wp := weak.Make(m)
+	if st, ok := t.managers[wp]; ok {
+		return st
+	}
+	st := &managerRecycleState{
+		accounts: make(map[accountKey]*accountRecycleState),
+		now:      time.Now,
+	}
+	t.managers[wp] = st
+	runtime.AddCleanup(m, t.removeManager, wp)
+	return st
+}
+
+func (t *recycleTracker) removeManager(wp weak.Pointer[Manager]) {
+	t.mu.Lock()
+	delete(t.managers, wp)
+	t.mu.Unlock()
+}
+
+func (t *recycleTracker) accountStateLocked(m *Manager, source SourceKey) (*managerRecycleState, *accountRecycleState) {
+	mgr := t.managerStateLocked(m)
+	key := accountKey{source.AccountID, source.UserID}
+	acc, ok := mgr.accounts[key]
+	if !ok {
+		acc = &accountRecycleState{}
+		mgr.accounts[key] = acc
+	}
+	return mgr, acc
+}
+
+func (m *Manager) markRecycleDirty(source SourceKey) {
+	if m == nil {
+		return
+	}
+	globalRecycleTracker.mu.Lock()
+	_, acc := globalRecycleTracker.accountStateLocked(m, source)
+	acc.dirty = true
+	acc.dirtyGen++
+	globalRecycleTracker.mu.Unlock()
+}
+
+func (m *Manager) shouldScanRecycle(source SourceKey) bool {
+	if m == nil {
+		return true
+	}
+	globalRecycleTracker.mu.Lock()
+	mgr, acc := globalRecycleTracker.accountStateLocked(m, source)
+	now := mgr.now()
+	scan := acc.dirty || acc.lastFullRecycleScan.IsZero() || now.Sub(acc.lastFullRecycleScan) >= fullRecycleScanInterval
+	globalRecycleTracker.mu.Unlock()
+	return scan
+}
+
+func (m *Manager) recycleGeneration(source SourceKey) uint64 {
+	if m == nil {
+		return 0
+	}
+	globalRecycleTracker.mu.Lock()
+	_, acc := globalRecycleTracker.accountStateLocked(m, source)
+	gen := acc.dirtyGen
+	globalRecycleTracker.mu.Unlock()
+	return gen
+}
+
+func (m *Manager) markRecycleClean(source SourceKey, expectedGen uint64) {
+	if m == nil {
+		return
+	}
+	globalRecycleTracker.mu.Lock()
+	mgr, acc := globalRecycleTracker.accountStateLocked(m, source)
+	acc.lastFullRecycleScan = mgr.now()
+	if acc.dirtyGen == expectedGen {
+		acc.dirty = false
+	}
+	globalRecycleTracker.mu.Unlock()
+}
+
+func (m *Manager) setRecycleClock(now func() time.Time) {
+	if m == nil {
+		return
+	}
+	globalRecycleTracker.mu.Lock()
+	mgr := globalRecycleTracker.managerStateLocked(m)
+	if now != nil {
+		mgr.now = now
+	} else {
+		mgr.now = time.Now
+	}
+	globalRecycleTracker.mu.Unlock()
+}
+
 func (m *Manager) cleanupRecycle(ctx context.Context, source SourceKey, rootID string, api copyCalls) error {
+	startGen := m.recycleGeneration(source)
 	entries, err := collectRecycleEntries(ctx, api)
 	if err != nil {
 		return err
@@ -54,13 +172,18 @@ func (m *Manager) cleanupRecycle(ctx context.Context, source SourceKey, rootID s
 			return api.deleteRecycle(ctx, batch)
 		}()
 		if err != nil {
+			m.markRecycleDirty(source)
 			return err
 		}
 		if helpers.AppLogger != nil {
 			helpers.AppLogger.Infof("115 多端播放回收站清理完成：账号=%d，数量=%d", source.AccountID, len(batch))
 		}
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.markRecycleClean(source, startGen)
+	return nil
 }
 
 func collectRecycleEntries(ctx context.Context, api copyCalls) ([]v115open.RecycleEntry, error) {

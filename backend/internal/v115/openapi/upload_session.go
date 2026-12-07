@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -139,7 +140,7 @@ type RapidUploadSleepFunc func(context.Context, time.Duration) error
 func (c *OpenClient) UploadInit(ctx context.Context, input UploadInitRequest) (*UploadInitResult, error) {
 	params := buildUploadInitForm(input)
 	url := fmt.Sprintf("%s/open/upload/init", OPEN_BASE_URL)
-	req := c.client.R().SetFormData(params).SetMethod("POST")
+	req := newOpenAPIRequest(http.MethodPost).setFormData(params)
 	respData := &uploadScheduleAPIResult{}
 	if _, _, err := c.doAuthRequest(ctx, url, req, MakeRequestConfig(1, 1, 15), respData); err != nil {
 		return nil, err

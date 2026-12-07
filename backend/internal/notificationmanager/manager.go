@@ -2,6 +2,7 @@ package notificationmanager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -10,6 +11,12 @@ import (
 	"qmediasync/internal/notification"
 
 	"gorm.io/gorm"
+)
+
+const (
+	notificationQueueCapacity = 256
+	notificationWorkerCount   = 4
+	notificationDrainTimeout  = 5 * time.Second
 )
 
 // EnhancedNotificationManager 拥有稳定的通知登记与后台生命周期。
@@ -24,6 +31,13 @@ type EnhancedNotificationManager struct {
 	revisions        map[uint]uint64
 	rulesRevision    uint64
 	started, stopped bool
+
+	queue          chan *notification.Notification
+	queueClosed    bool
+	workersStarted bool
+	workerCtx      context.Context
+	workerCancel   context.CancelFunc
+	workerWG       sync.WaitGroup
 }
 
 // ChannelFactory 由应用装配 Telegram 实现，准备不做网络 I/O。
@@ -56,8 +70,62 @@ func NewEnhancedNotificationManager(db *gorm.DB, getProxyURL func() string, fact
 	}
 }
 
-// SendNotification 捕获本次目标；发送不占登记锁，已开始的发送保留原配置。
+func (m *EnhancedNotificationManager) ensureWorkersLocked() {
+	if m.workersStarted {
+		return
+	}
+	m.queue = make(chan *notification.Notification, notificationQueueCapacity)
+	m.workerCtx, m.workerCancel = context.WithCancel(context.Background())
+	m.workersStarted = true
+	for range notificationWorkerCount {
+		m.workerWG.Go(func() {
+			for {
+				if m.workerCtx.Err() != nil {
+					return
+				}
+				select {
+				case <-m.workerCtx.Done():
+					return
+				case n, ok := <-m.queue:
+					if !ok || m.workerCtx.Err() != nil {
+						return
+					}
+					_ = m.SendNotification(m.workerCtx, n)
+				}
+			}
+		})
+	}
+}
+
+// EnqueueNotification 将通知放入有界异步队列；队列满或管理器已停止时不阻塞并丢弃。
+func (m *EnhancedNotificationManager) EnqueueNotification(n *notification.Notification) bool {
+	if n == nil {
+		return false
+	}
+	m.mu.Lock()
+	if m.stopped || m.queueClosed {
+		m.mu.Unlock()
+		return false
+	}
+	m.ensureWorkersLocked()
+	select {
+	case m.queue <- n:
+		m.mu.Unlock()
+		return true
+	default:
+		m.mu.Unlock()
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("通知队列已满（容量=%d），丢弃通知：type=%s title=%q", notificationQueueCapacity, n.Type, n.Title)
+		}
+		return false
+	}
+}
+
+// SendNotification 捕获本次目标并并发向各匹配渠道发送；发送不占登记锁，已开始的发送保留原配置。
 func (m *EnhancedNotificationManager) SendNotification(ctx context.Context, n *notification.Notification) error {
+	if n == nil {
+		return nil
+	}
 	m.mu.RLock()
 	targets := make([]*channelInfo, 0, len(m.rules[string(n.Type)]))
 	for _, id := range m.rules[string(n.Type)] {
@@ -66,18 +134,35 @@ func (m *EnhancedNotificationManager) SendNotification(ctx context.Context, n *n
 		}
 	}
 	m.mu.RUnlock()
-	var errs []error
-	for _, info := range targets {
-		sendCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := info.handler.Send(sendCtx, n)
-		cancel()
-		if err != nil {
-			helpers.AppLogger.Errorf("渠道 [%s] 发送失败：%v", info.config.ChannelType, err)
-			errs = append(errs, err)
-		}
+	if len(targets) == 0 {
+		return nil
 	}
-	if len(errs) > 0 {
-		return fmt.Errorf("部分渠道发送失败：%v", errs)
+	if len(targets) == 1 {
+		return m.sendToTarget(ctx, targets[0], n)
+	}
+
+	errs := make([]error, len(targets))
+	var wg sync.WaitGroup
+	for i, info := range targets {
+		wg.Go(func() {
+			errs[i] = m.sendToTarget(ctx, info, n)
+		})
+	}
+	wg.Wait()
+	if joined := errors.Join(errs...); joined != nil {
+		return fmt.Errorf("部分渠道发送失败：%w", joined)
+	}
+	return nil
+}
+
+func (m *EnhancedNotificationManager) sendToTarget(ctx context.Context, info *channelInfo, n *notification.Notification) error {
+	sendCtx, cancel := context.WithTimeout(ctx, notificationHTTPTimeout)
+	defer cancel()
+	if err := info.handler.Send(sendCtx, n); err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("渠道 [%s] 发送失败：%v", info.config.ChannelType, err)
+		}
+		return err
 	}
 	return nil
 }

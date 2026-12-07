@@ -369,6 +369,54 @@ func TestHttpProxyAdvancedStopsAtFirstSuccess(t *testing.T) {
 	}
 }
 
+// TestHttpProxyUsesLightweightReliableEndpoints 锁定探测目标行为：
+// 1) TestHttpProxyWithContext 对首个 204 响应即可判定成功并短路；
+// 2) TestHttpProxyAdvancedWithContext 首个探测目标保持明文 http:// 且不含已下线/不稳定的 httpstat.us、httpbin.org。
+func TestHttpProxyUsesLightweightReliableEndpoints(t *testing.T) {
+	useTestLogLevel(t, LogLevelInfo)
+	captureAppLogger(t)
+
+	t.Run("TestHttpProxyWithContext accepts 204 and stops at first success", func(t *testing.T) {
+		var proxied atomic.Int32
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			proxied.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(proxy.Close)
+
+		ok, err := TestHttpProxyWithContext(context.Background(), proxy.URL)
+		if err != nil || !ok {
+			t.Fatalf("期望 204 探测成功，实际 ok=%v err=%v", ok, err)
+		}
+		if got := proxied.Load(); got != 1 {
+			t.Fatalf("期望首个 204 成功后立即停止，实际请求 %d 次", got)
+		}
+	})
+
+	t.Run("probe list uses plain http first and excludes retired endpoints", func(t *testing.T) {
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		t.Cleanup(proxy.Close)
+
+		result, err := TestHttpProxyAdvancedWithContext(context.Background(), proxy.URL)
+		if err != nil {
+			t.Fatalf("代理返回 503 时不应返回系统错误，实际 err=%v", err)
+		}
+		if result.Success || len(result.TestResults) == 0 {
+			t.Fatalf("期望全部探测失败并记录结果，实际 %+v", result)
+		}
+		if !strings.HasPrefix(result.TestResults[0].URL, "http://") {
+			t.Fatalf("首个探测 URL 必须为明文 http:// 以保证本地 HTTP 代理探测兼容，实际为 %q", result.TestResults[0].URL)
+		}
+		for _, item := range result.TestResults {
+			if strings.Contains(item.URL, "httpstat.us") || strings.Contains(item.URL, "httpbin.org") {
+				t.Fatalf("不应再探测不稳定或已下线地址：%q", item.URL)
+			}
+		}
+	})
+}
+
 // TestProxyTestsHonorContextCancellation 确认 context 透传生效：已取消的 ctx 必须立即返回，
 // 而不是逐个 URL 等满超时。
 func TestProxyTestsHonorContextCancellation(t *testing.T) {

@@ -946,6 +946,7 @@ func createUploadTaskWithDB(tx *gorm.DB, task *DbUploadTask) error {
 // PublishUploadTaskCreated 发布上传任务创建事件。
 func PublishUploadTaskCreated(task *DbUploadTask) {
 	publishUploadQueueChanged(task, "created")
+	signalGlobalUploadQueue()
 }
 
 // PublishUploadTaskChanged 发布上传任务局部变更事件。
@@ -954,6 +955,7 @@ func PublishUploadTaskChanged(task *DbUploadTask, reason string) {
 		reason = "updated"
 	}
 	publishUploadQueueChanged(task, reason)
+	signalGlobalUploadQueue()
 }
 
 // 添加 STRM 同步产生的上传任务
@@ -996,6 +998,7 @@ func AddUploadTaskFromSyncFile(file *SyncFile) error {
 	}
 	helpers.AppLogger.Infof("添加上传任务 %s => %s 成功", file.LocalFilePath, remoteFullPath)
 	publishUploadQueueChanged(task, "created")
+	signalGlobalUploadQueue()
 	return nil
 }
 
@@ -1030,6 +1033,7 @@ func AddUploadTaskFromMediaFile(mediaFile *ScrapeMediaFile, scrapePath *ScrapePa
 	}
 	if derr == nil {
 		publishUploadQueueChanged(task, "created")
+		signalGlobalUploadQueue()
 	}
 	return derr
 }
@@ -1182,6 +1186,9 @@ func retryFailedUploadTasks(ctx context.Context, maxRetry int) error {
 	}
 	helpers.AppLogger.Infof("重试失败的上传任务完成：成功 %d 个，因活跃同目标或状态变化跳过 %d 个", retried, skipped)
 	publishUploadQueueChanged(nil, "retry_failed")
+	if retried > 0 {
+		signalGlobalUploadQueue()
+	}
 	return nil
 }
 

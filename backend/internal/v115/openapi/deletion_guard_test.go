@@ -35,6 +35,8 @@ func TestDelOnceGuardedChecksBeforeHTTPAndNeverReplays(t *testing.T) {
 		{name: "expired token", body: `{"state":false,"code":40140125}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			GetGlobalExecutor().SetThrottledForTesting(false)
+			t.Cleanup(func() { GetGlobalExecutor().SetThrottledForTesting(false) })
 			client := NewClient(1, "app", "token", "refresh")
 			guardCalls, httpCalls := 0, 0
 			client.client.SetTransport(playbackTransportFunc(func(req *http.Request) (*http.Response, error) {
@@ -153,7 +155,8 @@ func TestDeletionQueueRechecksAfterWaiting(t *testing.T) {
 	}))
 	first := &QueuedRequest{
 		URL: OPEN_BASE_URL + "/open/ufile/delete", Method: http.MethodPost,
-		Request: client.client.R().SetMethod(http.MethodPost).SetResponseDoNotParse(true),
+		Client:  client.client,
+		Request: newOpenAPIRequest(http.MethodPost),
 		Ctx:     t.Context(), ResponseChan: make(chan *RequestResponse, 1), CreatedAt: time.Now(),
 	}
 	executor.EnqueueRequest(first)
@@ -168,7 +171,8 @@ func TestDeletionQueueRechecksAfterWaiting(t *testing.T) {
 	guardErr := errors.New("等待期间授权失效")
 	second := &QueuedRequest{
 		URL: OPEN_BASE_URL + "/open/ufile/delete", Method: http.MethodPost,
-		Request: client.client.R().SetMethod(http.MethodPost).SetResponseDoNotParse(true),
+		Client:  client.client,
+		Request: newOpenAPIRequest(http.MethodPost),
 		Ctx:     t.Context(), ResponseChan: make(chan *RequestResponse, 1), CreatedAt: time.Now(),
 		BeforeSend: func() error {
 			guardCalls.Add(1)

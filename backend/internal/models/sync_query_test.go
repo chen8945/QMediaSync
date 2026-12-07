@@ -26,7 +26,7 @@ func TestSyncDisplayQueriesKeepDetailsOutOfSummary(t *testing.T) {
 		t.Fatalf("state=%+v err=%v", state, err)
 	}
 	views, total, err := GetSyncRecordViews(t.Context(), 1, 50)
-	if err != nil || total != 1 || len(views) != 1 || views[0].ScanResult == nil || views[0].ScanResult.FailedFiles != 10000 {
+	if err != nil || total != 1 || len(views) != 1 || views[0].Sync.ScanResult != nil || views[0].ScanResult == nil || views[0].ScanResult.FailedFiles != 10000 {
 		t.Fatalf("views=%+v total=%d err=%v", views, total, err)
 	}
 	body, err := json.Marshal(views)
@@ -53,5 +53,8 @@ func TestSyncDisplayQueriesKeepDetailsOutOfSummary(t *testing.T) {
 	}
 	if _, err := GetSyncScanSummary(t.Context(), task.ID); err == nil {
 		t.Fatal("invalid result must report an error")
+	}
+	if _, _, err := GetSyncRecordViews(t.Context(), 1, 50); err == nil {
+		t.Fatal("invalid result must report an error in record views")
 	}
 }

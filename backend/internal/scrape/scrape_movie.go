@@ -114,7 +114,7 @@ func (m *movieScrapeImpl) scrapeWorker(taskIndex int, wg *sync.WaitGroup) {
 func (m *movieScrapeImpl) Process(mediaFile *models.ScrapeMediaFile) error {
 	// 创建临时目录
 	mediaFile.ScrapeRootPath = filepath.Join(helpers.ConfigDir, "tmp", "刮削临时文件", fmt.Sprintf("%d", mediaFile.ScrapePathId), "电影或其他")
-	if err := os.MkdirAll(mediaFile.ScrapeRootPath, 0777); err != nil {
+	if err := os.MkdirAll(mediaFile.ScrapeRootPath, 0700); err != nil {
 		helpers.AppLogger.Errorf("创建临时目录失败：%v", err)
 		return err
 	}
@@ -186,7 +186,7 @@ func (m *movieScrapeImpl) Scrape(mediaFile *models.ScrapeMediaFile) error {
 		// 下载图片，生成 NFO 文件
 		// 生成本地临时路径
 		localTempPath := mediaFile.GetTmpFullMoviePath()
-		if err := os.MkdirAll(localTempPath, 0777); err != nil {
+		if err := os.MkdirAll(localTempPath, 0700); err != nil {
 			helpers.AppLogger.Errorf("创建临时目录 %s 失败，下次重试，错误：%v", localTempPath, err)
 			mediaFile.Scanned()
 			return err
@@ -645,7 +645,6 @@ func (m *movieScrapeImpl) FinishMovie(mediaFile *models.ScrapeMediaFile) {
 	}
 	// 发送通知
 	if mediaFile.Media != nil {
-		ctx := context.Background()
 		notif := &models.Notification{
 			Type:         models.ScrapeFinished,
 			Title:        fmt.Sprintf("✅ %s 刮削整理完成", mediaFile.Name),
@@ -656,8 +655,8 @@ func (m *movieScrapeImpl) FinishMovie(mediaFile *models.ScrapeMediaFile) {
 			ScrapeResult: &notification.ScrapeResult{Name: mediaFile.Name, Year: mediaFile.Media.Year, MediaType: "movie", Category: mediaFile.CategoryName, Resolution: mediaFile.Resolution},
 		}
 		if notificationmanager.GlobalEnhancedNotificationManager != nil {
-			if err := notificationmanager.GlobalEnhancedNotificationManager.SendNotification(ctx, notif); err != nil {
-				helpers.AppLogger.Errorf("发送电影刮削完成通知失败：%v", err)
+			if !notificationmanager.GlobalEnhancedNotificationManager.EnqueueNotification(notif) && helpers.AppLogger != nil {
+				helpers.AppLogger.Warnf("电影刮削完成通知入队失败（队列已满或已停止），已丢弃：%s", mediaFile.Name)
 			}
 		}
 	}

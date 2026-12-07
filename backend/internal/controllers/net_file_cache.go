@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"container/list"
 	"context"
 	"fmt"
 	"strings"
@@ -52,16 +53,28 @@ type netFileBatch struct {
 	ExpiresAt   int64
 }
 
+type netFileBatchEntry struct {
+	batch netFileBatch
+	elem  *list.Element
+}
+
+type netFileGenerationEntry struct {
+	generation uint64
+	updatedAt  time.Time
+}
+
 type netFileBatchCache struct {
-	flight   singleflight.Group
-	mu       sync.Mutex
-	maxItems int
-	ttl      time.Duration
-	items    map[netFileBatchCacheKey]netFileBatch
-	views    map[netFileBatchCacheViewKey]uint64
-	paths    map[netFileBatchCachePathKey]uint64
-	trees    map[netFileBatchCachePathKey]uint64
-	order    []netFileBatchCacheKey
+	flight         singleflight.Group
+	mu             sync.Mutex
+	maxItems       int
+	maxMetaEntries int
+	ttl            time.Duration
+	minGeneration  uint64
+	items          map[netFileBatchCacheKey]netFileBatchEntry
+	views          map[netFileBatchCacheViewKey]netFileGenerationEntry
+	paths          map[netFileBatchCachePathKey]netFileGenerationEntry
+	trees          map[netFileBatchCachePathKey]netFileGenerationEntry
+	order          *list.List
 }
 
 var netFileCache = newNetFileBatchCache(200, 180*time.Second)
@@ -128,13 +141,14 @@ func newNetFileBatchCache(maxItems int, ttl time.Duration) *netFileBatchCache {
 		maxItems = 1
 	}
 	return &netFileBatchCache{
-		maxItems: maxItems,
-		ttl:      ttl,
-		items:    make(map[netFileBatchCacheKey]netFileBatch),
-		views:    make(map[netFileBatchCacheViewKey]uint64),
-		paths:    make(map[netFileBatchCachePathKey]uint64),
-		trees:    make(map[netFileBatchCachePathKey]uint64),
-		order:    make([]netFileBatchCacheKey, 0, maxItems),
+		maxItems:       maxItems,
+		maxMetaEntries: max(maxItems*4, 1024),
+		ttl:            ttl,
+		items:          make(map[netFileBatchCacheKey]netFileBatchEntry),
+		views:          make(map[netFileBatchCacheViewKey]netFileGenerationEntry),
+		paths:          make(map[netFileBatchCachePathKey]netFileGenerationEntry),
+		trees:          make(map[netFileBatchCachePathKey]netFileGenerationEntry),
+		order:          list.New(),
 	}
 }
 
@@ -142,15 +156,15 @@ func (c *netFileBatchCache) Get(key netFileBatchCacheKey, now time.Time) (netFil
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	batch, ok := c.items[key]
+	entry, ok := c.items[key]
 	if !ok {
 		return netFileBatch{}, false
 	}
-	if batch.ExpiresAt > 0 && now.Unix() >= batch.ExpiresAt {
+	if entry.batch.ExpiresAt > 0 && now.Unix() >= entry.batch.ExpiresAt {
 		c.deleteLocked(key)
 		return netFileBatch{}, false
 	}
-	return batch, true
+	return entry.batch, true
 }
 
 func (c *netFileBatchCache) Set(key netFileBatchCacheKey, batch netFileBatch, now time.Time) {
@@ -172,7 +186,7 @@ func (c *netFileBatchCache) setIfGeneration(key netFileBatchCacheKey, batch netF
 		return false
 	}
 	// 普通请求可能在刷新期间开始，完成较晚时不能覆盖已刷新的同一批次。
-	if current, exists := c.items[key]; !overwrite && exists && (current.ExpiresAt <= 0 || now.Unix() < current.ExpiresAt) {
+	if current, exists := c.items[key]; !overwrite && exists && (current.batch.ExpiresAt <= 0 || now.Unix() < current.batch.ExpiresAt) {
 		return false
 	}
 	c.setLocked(key, batch, now)
@@ -187,21 +201,78 @@ func (c *netFileBatchCache) Generation(key netFileBatchCacheKey) uint64 {
 }
 
 func (c *netFileBatchCache) setLocked(key netFileBatchCacheKey, batch netFileBatch, now time.Time) {
-	if _, exists := c.items[key]; !exists {
-		c.order = append(c.order, key)
+	if c.order == nil {
+		c.order = list.New()
 	}
 	batch.CachedAt = now.Unix()
 	batch.ExpiresAt = now.Add(c.ttl).Unix()
-	c.items[key] = batch
-	for len(c.items) > c.maxItems && len(c.order) > 0 {
-		c.deleteLocked(c.order[0])
+	if entry, exists := c.items[key]; exists {
+		entry.batch = batch
+		if entry.elem != nil {
+			c.order.MoveToBack(entry.elem)
+		} else {
+			entry.elem = c.order.PushBack(key)
+		}
+		c.items[key] = entry
+	} else {
+		elem := c.order.PushBack(key)
+		c.items[key] = netFileBatchEntry{batch: batch, elem: elem}
 	}
+	for len(c.items) > c.maxItems && c.order.Len() > 0 {
+		front := c.order.Front()
+		c.deleteLocked(front.Value.(netFileBatchCacheKey))
+	}
+}
+
+func bumpGenerationEntry[K comparable](m map[K]netFileGenerationEntry, key K, now time.Time) {
+	entry := m[key]
+	entry.generation++
+	entry.updatedAt = now
+	m[key] = entry
+}
+
+func pruneGenerationEntries[K comparable](m map[K]netFileGenerationEntry, now time.Time, ttl time.Duration, maxEntries int, minGen *uint64) {
+	if ttl > 0 {
+		for k, entry := range m {
+			if now.Sub(entry.updatedAt) > ttl {
+				*minGen += entry.generation
+				delete(m, k)
+			}
+		}
+	}
+	if maxEntries < 1 {
+		maxEntries = 1
+	}
+	for len(m) > maxEntries {
+		var oldestKey K
+		var oldestEntry netFileGenerationEntry
+		first := true
+		for k, entry := range m {
+			if first || entry.updatedAt.Before(oldestEntry.updatedAt) {
+				oldestKey = k
+				oldestEntry = entry
+				first = false
+			}
+		}
+		if first {
+			break
+		}
+		*minGen += oldestEntry.generation
+		delete(m, oldestKey)
+	}
+}
+
+func (c *netFileBatchCache) pruneGenerationsLocked(now time.Time) {
+	pruneGenerationEntries(c.views, now, c.ttl, c.maxMetaEntries, &c.minGeneration)
+	pruneGenerationEntries(c.paths, now, c.ttl, c.maxMetaEntries, &c.minGeneration)
+	pruneGenerationEntries(c.trees, now, c.ttl, c.maxMetaEntries, &c.minGeneration)
 }
 
 func (c *netFileBatchCache) InvalidateView(sourceType string, accountID uint, path string, sortBy string, sortOrder string, filter string, foldersFirst bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	now := time.Now()
 	viewKey := netFileBatchCacheViewKey{
 		SourceType:   sourceType,
 		AccountID:    accountID,
@@ -211,7 +282,8 @@ func (c *netFileBatchCache) InvalidateView(sourceType string, accountID uint, pa
 		FoldersFirst: foldersFirst,
 		Filter:       filter,
 	}
-	c.views[viewKey]++
+	bumpGenerationEntry(c.views, viewKey, now)
+	c.pruneGenerationsLocked(now)
 	for key := range c.items {
 		if key.SourceType == sourceType &&
 			key.AccountID == accountID &&
@@ -229,11 +301,13 @@ func (c *netFileBatchCache) InvalidatePath(sourceType string, accountID uint, pa
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.paths[netFileBatchCachePathKey{
+	now := time.Now()
+	bumpGenerationEntry(c.paths, netFileBatchCachePathKey{
 		SourceType: sourceType,
 		AccountID:  accountID,
 		Path:       path,
-	}]++
+	}, now)
+	c.pruneGenerationsLocked(now)
 	for key := range c.items {
 		if key.SourceType == sourceType && key.AccountID == accountID && key.Path == path {
 			c.deleteLocked(key)
@@ -245,19 +319,21 @@ func (c *netFileBatchCache) InvalidatePathTree(sourceType string, accountID uint
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.trees[netFileBatchCachePathKey{
+	now := time.Now()
+	bumpGenerationEntry(c.trees, netFileBatchCachePathKey{
 		SourceType: sourceType,
 		AccountID:  accountID,
 		Path:       path,
-	}]++
+	}, now)
 	if sourceType == "115" {
 		// 数字 ID 不携带祖先信息，阻止尚未返回祖先链的旧请求回填。
-		c.paths[netFileBatchCachePathKey{SourceType: sourceType, AccountID: accountID}]++
+		bumpGenerationEntry(c.paths, netFileBatchCachePathKey{SourceType: sourceType, AccountID: accountID}, now)
 	}
-	for key, batch := range c.items {
+	c.pruneGenerationsLocked(now)
+	for key, entry := range c.items {
 		if key.SourceType == sourceType &&
 			key.AccountID == accountID &&
-			(netFileCachePathInTree(key.Path, path) || batch.has115Ancestor(path)) {
+			(netFileCachePathInTree(key.Path, path) || entry.batch.has115Ancestor(path)) {
 			c.deleteLocked(key)
 		}
 	}
@@ -282,25 +358,26 @@ func (c *netFileBatchCache) Len() int {
 }
 
 func (c *netFileBatchCache) deleteLocked(key netFileBatchCacheKey) {
-	delete(c.items, key)
-	for i, item := range c.order {
-		if item == key {
-			c.order = append(c.order[:i], c.order[i+1:]...)
-			return
-		}
+	entry, ok := c.items[key]
+	if !ok {
+		return
 	}
+	if entry.elem != nil && c.order != nil {
+		c.order.Remove(entry.elem)
+	}
+	delete(c.items, key)
 }
 
 func (c *netFileBatchCache) generationLocked(key netFileBatchCacheKey) uint64 {
-	generation := c.views[key.viewKey()] + c.paths[key.pathKey()]
+	generation := c.minGeneration + c.views[key.viewKey()].generation + c.paths[key.pathKey()].generation
 	if key.SourceType == "115" {
-		generation += c.paths[netFileBatchCachePathKey{SourceType: key.SourceType, AccountID: key.AccountID}]
+		generation += c.paths[netFileBatchCachePathKey{SourceType: key.SourceType, AccountID: key.AccountID}].generation
 	}
-	for treeKey, treeGeneration := range c.trees {
+	for treeKey, treeEntry := range c.trees {
 		if treeKey.SourceType == key.SourceType &&
 			treeKey.AccountID == key.AccountID &&
 			netFileCachePathInTree(key.Path, treeKey.Path) {
-			generation += treeGeneration
+			generation += treeEntry.generation
 		}
 	}
 	return generation

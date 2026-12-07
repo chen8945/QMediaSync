@@ -93,7 +93,7 @@ func originAllowed(c *gin.Context, rawOrigin string) bool {
 	if origin == currentRequestOrigin(c) {
 		return true
 	}
-	if originMatchesList(origin, defaultTrustedOrigins) {
+	if !helpers.IsRelease && originMatchesList(origin, defaultTrustedOrigins) {
 		return true
 	}
 	return originMatchesList(origin, helpers.GlobalConfig.TrustedOrigins)

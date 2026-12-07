@@ -524,3 +524,52 @@ func TestSessionSuccessOmitsRequestErrorCode(t *testing.T) {
 		})
 	}
 }
+
+func TestCookieSessionRejectsDefaultViteOriginInRelease(t *testing.T) {
+	prevRelease := helpers.IsRelease
+	helpers.IsRelease = true
+	t.Cleanup(func() { helpers.IsRelease = prevRelease })
+
+	r, _, session, csrfToken := setupAuthSecurityTest(t)
+	tokenString := buildSessionCookieTokenForTest(t, session)
+
+	req := httptest.NewRequest(http.MethodPost, "/protected", nil)
+	req.Host = "localhost:12333"
+	req.Header.Set("Origin", "http://localhost:5173")
+	req.Header.Set(csrfHeaderName, csrfToken)
+	req.AddCookie(&http.Cookie{Name: authCookieName, Value: tokenString})
+	req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: csrfToken})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("Release 模式不应默认放行 Vite 开发来源，HTTP = %d, body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestIsSecureCookieParsesForwardedProtoList(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		name  string
+		proto string
+		want  bool
+	}{
+		{name: "空头部", proto: "", want: false},
+		{name: "大写HTTPS", proto: "HTTPS", want: true},
+		{name: "多值首项为混合大小写HTTPS", proto: " Https , http ", want: true},
+		{name: "多值首项为HTTP", proto: "http, https", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/session", nil)
+			if tc.proto != "" {
+				c.Request.Header.Set("X-Forwarded-Proto", tc.proto)
+			}
+			if got := isSecureCookie(c); got != tc.want {
+				t.Fatalf("isSecureCookie(%q) = %v, want %v", tc.proto, got, tc.want)
+			}
+		})
+	}
+}

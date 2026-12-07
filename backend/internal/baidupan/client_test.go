@@ -1,22 +1,38 @@
 package baidupan
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	openapiclient "qmediasync/internal/baidupan/internal/openxpanapi"
+	"qmediasync/internal/cloudkit"
+	"qmediasync/internal/helpers"
 )
+
+func newTestBaiduClient(serverURL, token string) *Client {
+	c := NewBaiDuPanClientWithToken(token)
+	c.SetBaseURLs(serverURL, serverURL)
+	c.SetAPIRateLimit(0)
+	return c
+}
 
 func TestFileManagerChecksItemErrors(t *testing.T) {
 	ensureBaiduPanTestLoggers()
@@ -60,12 +76,7 @@ func TestFileManagerChecksItemErrors(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer server.Close()
-			config := openapiclient.NewConfiguration()
-			for _, name := range []string{"copy", "delete", "move", "rename"} {
-				config.OperationServers["FilemanagerApiService.Filemanager"+name][0].URL = server.URL
-			}
-			client := &Client{client: openapiclient.NewAPIClient(config)}
-			client.SetAuthToken("test-token")
+			client := newTestBaiduClient(server.URL, "test-token")
 			for _, operation := range operations {
 				t.Run(operation.name, func(t *testing.T) {
 					err := operation.call(client)
@@ -85,18 +96,14 @@ func TestFileManagerChecksItemErrors(t *testing.T) {
 }
 
 func TestGetFileDetailRejectsEmptyList(t *testing.T) {
+	ensureBaiduPanTestLoggers()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"errno": 0, "list": []}`))
 	}))
 	defer server.Close()
 
-	config := openapiclient.NewConfiguration()
-	config.OperationServers["MultimediafileApiService.Xpanmultimediafilemetas"][0].URL = server.URL
-	client := &Client{
-		client: openapiclient.NewAPIClient(config),
-	}
-	client.SetAuthToken("test-token")
+	client := newTestBaiduClient(server.URL, "test-token")
 
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -112,14 +119,13 @@ func TestGetFileDetailRejectsEmptyList(t *testing.T) {
 
 func resetBaiduClientCache(t *testing.T) {
 	t.Helper()
-	cachedClientsMutex.Lock()
 	original := cachedClients
-	cachedClients = map[string]*Client{}
-	cachedClientsMutex.Unlock()
+	cachedClients = cloudkit.NewAccountCache[*Client]()
 	t.Cleanup(func() {
-		cachedClientsMutex.Lock()
+		cachedClients.ForEach(func(_ uint, c *Client) {
+			_ = c.Close()
+		})
 		cachedClients = original
-		cachedClientsMutex.Unlock()
 	})
 }
 
@@ -153,7 +159,8 @@ func TestClientConcurrentTokenUpdates(t *testing.T) {
 			}))
 			defer server.Close()
 			client := NewBaiDuPanClient(1, "initial-token")
-			client.client.GetConfig().OperationServers["UserinfoApiService.Apiquota"][0].URL = server.URL
+			client.SetBaseURLs(server.URL, server.URL)
+			client.SetAPIRateLimit(0)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			start := make(chan struct{})
@@ -190,6 +197,31 @@ func TestClientConcurrentTokenUpdates(t *testing.T) {
 	}
 }
 
+func TestGetCachedClientDoesNotOverwriteCachedCredentials(t *testing.T) {
+	resetBaiduClientCache(t)
+
+	initial := GetCachedClient(77, "fresh-token")
+	if initial == nil || initial.getAccessToken() != "fresh-token" {
+		t.Fatalf("首次创建缓存客户端异常：%v", initial)
+	}
+	UpdateToken(77, "rotated-token")
+
+	// 旧快照再次调用 GetCachedClient 不能覆盖已轮换的新凭据。
+	reused := GetCachedClient(77, "stale-snapshot-token")
+	if reused != initial {
+		t.Fatal("GetCachedClient 命中缓存时未复用同一实例")
+	}
+	if got := reused.getAccessToken(); got != "rotated-token" {
+		t.Fatalf("GetCachedClient 覆盖了缓存凭据：got=%q want=%q", got, "rotated-token")
+	}
+
+	// NewBaiDuPanClient 仍保留覆盖语义，供显式更换授权路径使用。
+	updated := NewBaiDuPanClient(77, "reauthorized-token")
+	if updated != initial || updated.getAccessToken() != "reauthorized-token" {
+		t.Fatalf("NewBaiDuPanClient 未更新已有缓存凭据：got=%q", updated.getAccessToken())
+	}
+}
+
 func TestUpdateTokenIfCurrentSkipsReplacedCredentials(t *testing.T) {
 	resetBaiduClientCache(t)
 
@@ -221,6 +253,7 @@ func TestUpdateTokenIfCurrentSkipsReplacedCredentials(t *testing.T) {
 func TestUploadReadsTokenForEachRequest(t *testing.T) {
 	ensureBaiduPanTestLoggers()
 	client := NewBaiDuPanClientWithToken("precreate-token")
+	client.SetAPIRateLimit(0)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method := r.URL.Query().Get("method")
@@ -245,10 +278,7 @@ func TestUploadReadsTokenForEachRequest(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	config := client.client.GetConfig()
-	for _, operation := range []string{"Xpanfileprecreate", "Pcssuperfile2", "Xpanfilecreate"} {
-		config.OperationServers["FileuploadApiService."+operation][0].URL = server.URL
-	}
+	client.SetBaseURLs(server.URL, server.URL)
 	localPath := filepath.Join(t.TempDir(), "upload.nfo")
 	if err := os.WriteFile(localPath, []byte("upload"), 0o600); err != nil {
 		t.Fatal(err)
@@ -265,6 +295,7 @@ func TestUploadReadsTokenForEachRequest(t *testing.T) {
 func TestUploadCancelsInFlightPart(t *testing.T) {
 	ensureBaiduPanTestLoggers()
 	client := NewBaiDuPanClientWithToken("upload-token")
+	client.SetAPIRateLimit(0)
 	requested, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var creates atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -289,10 +320,7 @@ func TestUploadCancelsInFlightPart(t *testing.T) {
 		}
 	}))
 	t.Cleanup(func() { close(release); server.Close() })
-	config := client.client.GetConfig()
-	for _, operation := range []string{"Xpanfileprecreate", "Pcssuperfile2", "Xpanfilecreate"} {
-		config.OperationServers["FileuploadApiService."+operation][0].URL = server.URL
-	}
+	client.SetBaseURLs(server.URL, server.URL)
 	localPath := filepath.Join(t.TempDir(), "upload.nfo")
 	if err := os.WriteFile(localPath, []byte("upload"), 0o600); err != nil {
 		t.Fatal(err)
@@ -345,10 +373,7 @@ func TestGetFileListRejectsMissingList(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer server.Close()
-			config := openapiclient.NewConfiguration()
-			config.OperationServers["FileinfoApiService.Xpanfilelist"][0].URL = server.URL
-			c := &Client{client: openapiclient.NewAPIClient(config)}
-			c.SetAuthToken("test")
+			c := newTestBaiduClient(server.URL, "test")
 			_, err := c.GetFileList(t.Context(), "/media", 0, 1, 0, 1000)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("error=%v", err)
@@ -376,14 +401,710 @@ func TestGetFileDetailDistinguishesAbsentFromInvalid(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer server.Close()
-			config := openapiclient.NewConfiguration()
-			config.OperationServers["MultimediafileApiService.Xpanmultimediafilemetas"][0].URL = server.URL
-			c := &Client{client: openapiclient.NewAPIClient(config)}
-			c.SetAuthToken("test")
+			c := newTestBaiduClient(server.URL, "test")
 			_, err := c.GetFileDetail(t.Context(), "10", 0)
 			if err == nil || errors.Is(err, ErrFileAbsent) != tc.absent {
 				t.Fatalf("err=%v", err)
 			}
 		})
+	}
+}
+
+func TestHandleErrorNilRequestAndRedactedDebugLogging(t *testing.T) {
+	oldLogger := helpers.BaiduPanLog
+	oldLevel := helpers.ConfiguredLogLevel()
+	t.Cleanup(func() {
+		helpers.BaiduPanLog = oldLogger
+		helpers.SetGlobalLogLevel(oldLevel)
+	})
+
+	var buf bytes.Buffer
+	helpers.BaiduPanLog = &helpers.QLogger{Logger: log.New(&buf, "", 0)}
+
+	client := NewBaiDuPanClientWithToken("secret-access-token-123")
+
+	// resp.Request == nil 时不能 panic，且 respData == nil (非 filemanager) 时应返回错误。
+	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
+	respNilReq := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(`{"errno":0}`)),
+		Request:    nil,
+	}
+	err := client.handleError(nil, respNilReq, nil)
+	if err == nil || !strings.Contains(err.Error(), "响应数据为空") {
+		t.Fatalf("respData==nil 时应返回错误，实际: %v", err)
+	}
+	if strings.Contains(buf.String(), "[DEBUG]") || strings.Contains(buf.String(), "百度 SDK 请求响应") {
+		t.Fatalf("INFO 级别不应输出 SDK 响应详情: %s", buf.String())
+	}
+
+	// DEBUG 级别下应记录响应但脱敏 URL query/token。
+	buf.Reset()
+	helpers.SetGlobalLogLevel(helpers.LogLevelDebug)
+	t.Setenv(helpers.UnsafeSensitiveLogEnv, "")
+	reqURL, _ := url.Parse("https://pan.baidu.com/rest/2.0/xpan/file?method=list&access_token=secret-access-token-123&sign=sensitive-sign")
+	respWithQuery := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(`{"errno":0,"token":"secret-access-token-123"}`)),
+		Request:    &http.Request{Method: http.MethodGet, URL: reqURL},
+	}
+	if err := client.handleError(nil, respWithQuery, struct{}{}); err != nil {
+		t.Fatalf("handleError 不应失败: %v", err)
+	}
+	gotLog := buf.String()
+	if !strings.Contains(gotLog, "[DEBUG]") || !strings.Contains(gotLog, "method=list") {
+		t.Fatalf("DEBUG 级别应记录请求方法与脱敏端点: %s", gotLog)
+	}
+	if strings.Contains(gotLog, "secret-access-token-123") || strings.Contains(gotLog, "sensitive-sign") {
+		t.Fatalf("日志不应泄露 access_token 或无关 query 参数: %s", gotLog)
+	}
+}
+
+func TestHTTP200JSONErrorPropagation(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+	oldBaseDelay := rateLimitRetryBaseDelay
+	rateLimitRetryBaseDelay = time.Millisecond
+	t.Cleanup(func() { rateLimitRetryBaseDelay = oldBaseDelay })
+
+	t.Run("GetUserInfo", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"errno":-6,"errmsg":"invalid token"}`)
+		}))
+		defer server.Close()
+		c := newTestBaiduClient(server.URL, "tok")
+
+		_, err := c.GetUserInfo(t.Context())
+		if _, ok := errors.AsType[*TokenInvalidError](err); !ok {
+			t.Fatalf("GetUserInfo 应返回 TokenInvalidError，实际: %v", err)
+		}
+	})
+
+	t.Run("GetQuota", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"errno":2,"errmsg":"param error"}`)
+		}))
+		defer server.Close()
+		c := newTestBaiduClient(server.URL, "tok")
+
+		_, err := c.GetQuota(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "param error") {
+			t.Fatalf("GetQuota 应传播 HTTP 200 JSON 错误，实际: %v", err)
+		}
+	})
+
+	for _, failStep := range []string{"precreate", "upload", "create"} {
+		t.Run("Upload_"+failStep, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				method := r.URL.Query().Get("method")
+				w.Header().Set("Content-Type", "application/json")
+				if method == failStep {
+					_, _ = io.WriteString(w, `{"errno":31034,"errmsg":"hit rate limit"}`)
+					return
+				}
+				switch method {
+				case "precreate":
+					_, _ = io.WriteString(w, `{"errno":0,"uploadid":"up-1","block_list":[0]}`)
+				case "upload":
+					_, _ = io.Copy(io.Discard, r.Body)
+					_, _ = io.WriteString(w, `{"errno":0,"md5":"chunk-md5"}`)
+				case "create":
+					_, _ = io.WriteString(w, `{"errno":0,"fs_id":1}`)
+				}
+			}))
+			defer server.Close()
+
+			c := newTestBaiduClient(server.URL, "tok")
+			localPath := filepath.Join(t.TempDir(), "test.mkv")
+			if err := os.WriteFile(localPath, []byte("hello"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("Upload 在 %s 返回 HTTP 200 JSON 错误时不应 panic: %v", failStep, r)
+				}
+			}()
+
+			_, err := c.Upload(t.Context(), localPath, "/test.mkv")
+			if err == nil || !strings.Contains(err.Error(), "hit rate limit") {
+				t.Fatalf("%s 返回 HTTP 200 JSON 错误时应传播错误，实际: %v", failStep, err)
+			}
+		})
+	}
+}
+
+func TestFileCreateResponseAndRequestSupportOver2GiBInt64(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+	const largeSize int64 = 5 * 1024 * 1024 * 1024 // 5 GiB > math.MaxInt32
+
+	var resp fileCreateResponse
+	if err := json.Unmarshal([]byte(`{"errno":0,"fs_id":99,"size":5368709120}`), &resp); err != nil {
+		t.Fatalf("解码 >2GiB fileCreateResponse 失败: %v", err)
+	}
+	if resp.Size == nil || *resp.Size != largeSize {
+		t.Fatalf("fileCreateResponse.Size = %v，期望 %d", resp.Size, largeSize)
+	}
+
+	var gotPrecreateSize, gotCreateSize string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("method") {
+		case "precreate":
+			gotPrecreateSize = r.FormValue("size")
+			_, _ = io.WriteString(w, `{"errno":0,"uploadid":"u1","block_list":[0]}`)
+		case "create":
+			gotCreateSize = r.FormValue("size")
+			_, _ = io.WriteString(w, `{"errno":0,"fs_id":99,"size":5368709120}`)
+		}
+	}))
+	defer server.Close()
+
+	c := newTestBaiduClient(server.URL, "tok")
+	if _, err := c.preCreateRequest(t.Context(), "/big.mkv", largeSize, `["abc"]`); err != nil {
+		t.Fatalf("preCreateRequest 请求失败: %v", err)
+	}
+	createResp, err := c.createFileRequest(t.Context(), "/big.mkv", largeSize, "u1", `["abc"]`)
+	if err != nil {
+		t.Fatalf("createFileRequest 请求失败: %v", err)
+	}
+	if gotPrecreateSize != "5368709120" || gotCreateSize != "5368709120" {
+		t.Fatalf("请求 size 编码溢出: precreate=%q create=%q", gotPrecreateSize, gotCreateSize)
+	}
+	if createResp.Size == nil || *createResp.Size != largeSize {
+		t.Fatalf("createResp.Size = %v，期望 %d", createResp.Size, largeSize)
+	}
+}
+
+func TestUploadRapidUploadShortCircuitReturnType2(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+	const largeSize int64 = 5 * 1024 * 1024 * 1024
+	var precreateCalls, uploadCalls, createCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("method") {
+		case "precreate":
+			precreateCalls.Add(1)
+			_, _ = fmt.Fprintf(w, `{"errno":0,"path":"/rapid/movie.mkv","return_type":2,"info":{"fs_id":987654321,"path":"/rapid/movie.mkv","size":%d,"md5":"rapid-md5","mtime":1712345678}}`, largeSize)
+		case "upload":
+			uploadCalls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		case "create":
+			createCalls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			t.Errorf("意外请求：%s", r.URL.RawQuery)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	c := newTestBaiduClient(server.URL, "rapid-token")
+	localPath := filepath.Join(t.TempDir(), "movie.mkv")
+	if err := os.WriteFile(localPath, []byte("rapid upload content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := c.Upload(t.Context(), localPath, "/rapid/movie.mkv")
+	if err != nil {
+		t.Fatalf("return_type=2 秒传不应失败：%v", err)
+	}
+	if precreateCalls.Load() != 1 || uploadCalls.Load() != 0 || createCalls.Load() != 0 {
+		t.Fatalf("秒传未短路：precreate=%d upload=%d create=%d", precreateCalls.Load(), uploadCalls.Load(), createCalls.Load())
+	}
+	if result == nil || result.FsId == nil || *result.FsId != 987654321 ||
+		result.Md5 == nil || *result.Md5 != "rapid-md5" ||
+		result.Mtime == nil || *result.Mtime != 1712345678 ||
+		result.Path == nil || *result.Path != "/rapid/movie.mkv" ||
+		result.Size == nil || *result.Size != largeSize {
+		t.Fatalf("秒传返回结果异常：%+v", result)
+	}
+}
+
+func TestUploadStreamingMultiChunkSectionReader(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+	// 5 MiB 文件按 <= 4 GiB 档位切分为 4 MiB + 1 MiB 两片，验证 SectionReader 流式切片和精确 Content-Length。
+	const (
+		chunk0Size = 4 * 1024 * 1024
+		chunk1Size = 1 * 1024 * 1024
+		totalSize  = chunk0Size + chunk1Size
+	)
+	payload := make([]byte, totalSize)
+	for i := range chunk0Size {
+		payload[i] = byte(i%251 + 1)
+	}
+	for i := chunk0Size; i < totalSize; i++ {
+		payload[i] = byte((i*7)%251 + 1)
+	}
+	localPath := filepath.Join(t.TempDir(), "stream.bin")
+	if err := os.WriteFile(localPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	received := map[int][]byte{}
+	receivedContentLengths := map[int]int64{}
+	var gotPrecreateSize, gotCreateSize string
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("method") {
+		case "precreate":
+			_ = r.ParseForm()
+			gotPrecreateSize = r.FormValue("size")
+			_, _ = io.WriteString(w, `{"errno":0,"uploadid":"stream-up-1","block_list":[0,1]}`)
+		case "upload":
+			partSeq, err := strconv.Atoi(r.URL.Query().Get("partseq"))
+			if err != nil {
+				t.Errorf("无效 partseq：%v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if r.ContentLength <= 0 {
+				t.Errorf("分片 %d 缺少精确 Content-Length：%d", partSeq, r.ContentLength)
+			}
+			file, header, err := r.FormFile("file")
+			if err != nil {
+				t.Errorf("解析分片 %d multipart 失败：%v", partSeq, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			defer file.Close()
+			defer r.MultipartForm.RemoveAll()
+			if header.Filename != "stream.bin" {
+				t.Errorf("分片 %d 文件名 = %q，期望 stream.bin", partSeq, header.Filename)
+			}
+			data, err := io.ReadAll(file)
+			if err != nil {
+				t.Errorf("读取分片 %d 失败：%v", partSeq, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			received[partSeq] = data
+			receivedContentLengths[partSeq] = r.ContentLength
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"errno":0,"md5":"ok"}`)
+		case "create":
+			_ = r.ParseForm()
+			gotCreateSize = r.FormValue("size")
+			_, _ = fmt.Fprintf(w, `{"errno":0,"fs_id":555,"size":%d,"path":"/stream.bin"}`, totalSize)
+		default:
+			t.Errorf("意外请求：%s", r.URL.RawQuery)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	c := newTestBaiduClient(server.URL, "stream-token")
+	res, err := c.Upload(t.Context(), localPath, "/stream.bin")
+	if err != nil {
+		t.Fatalf("流式分片上传失败：%v", err)
+	}
+	if res == nil || res.FsId == nil || *res.FsId != 555 || res.Size == nil || *res.Size != totalSize {
+		t.Fatalf("上传结果异常：%+v", res)
+	}
+	if gotPrecreateSize != strconv.Itoa(totalSize) || gotCreateSize != strconv.Itoa(totalSize) {
+		t.Fatalf("precreate/create size 异常：%s / %s", gotPrecreateSize, gotCreateSize)
+	}
+	if !bytes.Equal(received[0], payload[:chunk0Size]) {
+		t.Fatalf("分片 0 内容不匹配：got %d bytes", len(received[0]))
+	}
+	if !bytes.Equal(received[1], payload[chunk0Size:]) {
+		t.Fatalf("分片 1 内容不匹配：got %d bytes", len(received[1]))
+	}
+	if receivedContentLengths[0] <= chunk0Size || receivedContentLengths[1] <= chunk1Size {
+		t.Fatalf("分片 Content-Length 异常：%v", receivedContentLengths)
+	}
+}
+
+func TestRateLimitBackoffRetryOn429And31034And20012(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+
+	t.Run("read_429_retry_after_and_31034_20012", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			oldBaseDelay := rateLimitRetryBaseDelay
+			rateLimitRetryBaseDelay = 200 * time.Millisecond
+			t.Cleanup(func() { rateLimitRetryBaseDelay = oldBaseDelay })
+
+			var calls atomic.Int32
+			c := NewBaiDuPanClientWithToken("tok")
+			c.SetAPIRateLimit(0)
+			c.SetTransport(preloadTransportFunc(func(r *http.Request) (*http.Response, error) {
+				n := calls.Add(1)
+				header := http.Header{"Content-Type": {"application/json"}}
+				switch n {
+				case 1:
+					header.Set("Retry-After", "2")
+					return &http.Response{StatusCode: http.StatusTooManyRequests, Header: header, Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
+				case 2:
+					return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(`{"errno":31034,"errmsg":"hit rate limit"}`)), Request: r}, nil
+				case 3:
+					return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(`{"errno":20012,"errmsg":"quota limit"}`)), Request: r}, nil
+				default:
+					return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(`{"errno":0,"uk":42,"baidu_name":"ok"}`)), Request: r}, nil
+				}
+			}))
+
+			start := time.Now()
+			info, err := c.GetUserInfo(t.Context())
+			elapsed := time.Since(start)
+			if err != nil || info == nil || info.Uk == nil || *info.Uk != 42 {
+				t.Fatalf("频控退避重试后应成功：info=%+v err=%v", info, err)
+			}
+			if calls.Load() != 4 {
+				t.Fatalf("请求次数 = %d，期望 4", calls.Load())
+			}
+			// 第 1 次 429 Retry-After=2s，第 2 次 31034=400ms，第 3 次 20012=800ms -> 共 >= 3.2s
+			if elapsed < 3*time.Second {
+				t.Fatalf("未遵守 Retry-After / 指数退避等待：elapsed=%v", elapsed)
+			}
+		})
+	})
+
+	t.Run("upload_chunk_retries_on_31034_replaying_section", func(t *testing.T) {
+		oldBaseDelay := rateLimitRetryBaseDelay
+		rateLimitRetryBaseDelay = time.Millisecond
+		t.Cleanup(func() { rateLimitRetryBaseDelay = oldBaseDelay })
+
+		var uploadCalls atomic.Int32
+		const wantBody = "replayable-chunk-payload"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Query().Get("method") {
+			case "precreate":
+				_, _ = io.WriteString(w, `{"errno":0,"uploadid":"up-retry","block_list":[0]}`)
+			case "upload":
+				file, _, err := r.FormFile("file")
+				if err != nil {
+					t.Errorf("解析分片失败：%v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				data, _ := io.ReadAll(file)
+				_ = file.Close()
+				_ = r.MultipartForm.RemoveAll()
+				if string(data) != wantBody {
+					t.Errorf("重发分片内容不完整：%q", string(data))
+				}
+				if uploadCalls.Add(1) == 1 {
+					_, _ = io.WriteString(w, `{"error_code":31034,"error_msg":"hit rate limit"}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"errno":0,"md5":"ok"}`)
+			case "create":
+				_, _ = io.WriteString(w, `{"errno":0,"fs_id":777}`)
+			}
+		}))
+		defer server.Close()
+
+		c := newTestBaiduClient(server.URL, "tok")
+		localPath := filepath.Join(t.TempDir(), "chunk.txt")
+		if err := os.WriteFile(localPath, []byte(wantBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := c.Upload(t.Context(), localPath, "/chunk.txt")
+		if err != nil || res == nil || res.FsId == nil || *res.FsId != 777 {
+			t.Fatalf("分片 31034 重试后应成功：res=%+v err=%v", res, err)
+		}
+		if uploadCalls.Load() != 2 {
+			t.Fatalf("分片上传次数 = %d，期望 2", uploadCalls.Load())
+		}
+	})
+
+	t.Run("cancel_during_retry_after_wait", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := NewBaiDuPanClientWithToken("tok")
+			c.SetAPIRateLimit(0)
+			c.SetTransport(preloadTransportFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     http.Header{"Retry-After": {"30"}},
+					Body:       io.NopCloser(strings.NewReader(`{}`)),
+					Request:    r,
+				}, nil
+			}))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			errCh := make(chan error, 1)
+			go func() {
+				_, err := c.GetQuota(ctx)
+				errCh <- err
+			}()
+			synctest.Wait()
+			cancel()
+			synctest.Wait()
+			if err := <-errCh; !errors.Is(err, context.Canceled) {
+				t.Fatalf("退避等待期间取消应返回 context.Canceled，实际：%v", err)
+			}
+		})
+	})
+}
+
+func TestErrno111ReturnsTokenInvalidErrorWithoutRetry(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"errno":111,"errmsg":"Access token expired"}`)
+	}))
+	defer server.Close()
+
+	c := newTestBaiduClient(server.URL, "expired-tok")
+	_, err := c.GetFileList(t.Context(), "/media", 0, 1, 0, 100)
+	tokenErr, ok := errors.AsType[*TokenInvalidError](err)
+	if !ok || tokenErr.Errno != 111 {
+		t.Fatalf("errno 111 应返回 TokenInvalidError{Errno:111}，实际：%v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("errno 111 不应重试，实际请求 %d 次", calls.Load())
+	}
+}
+
+func TestSetHTTPProxyValidationAndAPIRateLimit(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+
+	c := NewBaiDuPanClientWithToken("tok")
+	if err := c.SetHTTPProxy("ftp://invalid-proxy:21"); err == nil {
+		t.Fatal("无效代理协议应返回错误且不得回退直连")
+	}
+	if err := c.SetHTTPProxy("http://127.0.0.1:8080"); err != nil {
+		t.Fatalf("有效 HTTP 代理不应报错：%v", err)
+	}
+	if err := c.SetHTTPProxy(""); err != nil {
+		t.Fatalf("清空代理恢复直连不应报错：%v", err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		limited := NewBaiDuPanClientWithToken("tok")
+		limited.SetAPIRateLimit(2) // QPS=2, burst=5
+		limited.SetTransport(preloadTransportFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"errno":0,"total":100}`)),
+				Request:    r,
+			}, nil
+		}))
+		start := time.Now()
+		for range 7 {
+			if _, err := limited.GetQuota(t.Context()); err != nil {
+				t.Fatalf("限流请求失败：%v", err)
+			}
+		}
+		// 前 5 次消耗突发令牌，后 2 次以 2 QPS 需等待 1s。
+		if elapsed := time.Since(start); elapsed < 900*time.Millisecond {
+			t.Fatalf("SetAPIRateLimit 未生效：7 次请求仅耗时 %v", elapsed)
+		}
+	})
+}
+
+func TestNon2xxEndToEndClassificationAndSafeLogging(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+
+	t.Run("HTTP_401_error_code_111_returns_TokenInvalidError_without_retry", func(t *testing.T) {
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error_code":111,"error_msg":"Access token expired"}`)
+		}))
+		defer server.Close()
+
+		c := newTestBaiduClient(server.URL, "expired-tok")
+		defer c.Close()
+
+		_, err := c.GetUserInfo(t.Context())
+		tokenErr, ok := errors.AsType[*TokenInvalidError](err)
+		if !ok || tokenErr.Errno != 111 {
+			t.Fatalf("期望 *TokenInvalidError{Errno:111}，实际：%T (%v)", err, err)
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("凭据失效不应重试，实际请求 %d 次", calls.Load())
+		}
+	})
+
+	t.Run("HTTP_403_error_code_31034_retries_and_recovers", func(t *testing.T) {
+		oldBaseDelay := rateLimitRetryBaseDelay
+		rateLimitRetryBaseDelay = time.Millisecond
+		t.Cleanup(func() { rateLimitRetryBaseDelay = oldBaseDelay })
+
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if calls.Add(1) == 1 {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"error_code":31034}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"errno":0,"uk":88,"baidu_name":"ok"}`)
+		}))
+		defer server.Close()
+
+		c := newTestBaiduClient(server.URL, "tok")
+		defer c.Close()
+
+		info, err := c.GetUserInfo(t.Context())
+		if err != nil || info == nil || info.Uk == nil || *info.Uk != 88 {
+			t.Fatalf("403+31034 重试后应成功：info=%+v err=%v", info, err)
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("期望重试后共 2 次请求，实际 %d 次", calls.Load())
+		}
+	})
+
+	t.Run("HTTP_502_returns_UpstreamError_and_GetFileList_logs_safely", func(t *testing.T) {
+		const secretToken = "baidupan-list-secret-token"
+		var buf bytes.Buffer
+		oldAppLogger := helpers.AppLogger
+		helpers.AppLogger = &helpers.QLogger{Logger: log.New(&buf, "", 0)}
+		t.Cleanup(func() { helpers.AppLogger = oldAppLogger })
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `<html>502 Bad Gateway</html>`)
+		}))
+		defer server.Close()
+
+		c := newTestBaiduClient(server.URL, secretToken)
+		defer c.Close()
+
+		_, err := c.GetFileList(t.Context(), "/media", 0, 1, 0, 100)
+		upErr, ok := errors.AsType[cloudkit.UpstreamError](err)
+		if !ok || upErr.HTTPStatusCode() != http.StatusBadGateway {
+			t.Fatalf("期望实现 cloudkit.UpstreamError(502)，实际：%T (%v)", err, err)
+		}
+		if strings.Contains(buf.String(), secretToken) {
+			t.Fatalf("目录失败日志泄露了访问凭据：%s", buf.String())
+		}
+	})
+
+	t.Run("GetFileList_SafeLogError_redacts_echoed_token", func(t *testing.T) {
+		const secretToken = "baidupan-echoed-secret-token"
+		var buf bytes.Buffer
+		oldAppLogger := helpers.AppLogger
+		helpers.AppLogger = &helpers.QLogger{Logger: log.New(&buf, "", 0)}
+		t.Cleanup(func() { helpers.AppLogger = oldAppLogger })
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error_code":2,"error_msg":"rejected token `+secretToken+`"}`)
+		}))
+		defer server.Close()
+
+		c := newTestBaiduClient(server.URL, secretToken)
+		defer c.Close()
+
+		_, err := c.GetFileList(t.Context(), "/media", 0, 1, 0, 100)
+		if err == nil {
+			t.Fatal("期望返回错误")
+		}
+		if strings.Contains(buf.String(), secretToken) {
+			t.Fatalf("GetFileList 日志泄露了访问凭据：%s", buf.String())
+		}
+	})
+}
+
+func TestSetHTTPProxyClosesIdleConnectionsOnOldTransport(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+
+	directIdle := make(chan struct{}, 4)
+	directClosed := make(chan struct{}, 4)
+	directServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"errno":0,"total":1024}`)
+	}))
+	directServer.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateIdle:
+			select {
+			case directIdle <- struct{}{}:
+			default:
+			}
+		case http.StateClosed:
+			select {
+			case directClosed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	directServer.Start()
+	defer directServer.Close()
+
+	proxyIdle := make(chan struct{}, 4)
+	proxyClosed := make(chan struct{}, 4)
+	proxyServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"errno":0,"total":2048}`)
+	}))
+	proxyServer.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateIdle:
+			select {
+			case proxyIdle <- struct{}{}:
+			default:
+			}
+		case http.StateClosed:
+			select {
+			case proxyClosed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	proxyServer.Start()
+	defer proxyServer.Close()
+
+	c := newTestBaiduClient(directServer.URL, "tok")
+	defer c.Close()
+
+	if _, err := c.GetQuota(t.Context()); err != nil {
+		t.Fatalf("直连请求失败：%v", err)
+	}
+	select {
+	case <-directIdle:
+	case <-time.After(time.Second):
+		t.Fatal("直连连接未进入空闲池")
+	}
+
+	if err := c.SetHTTPProxy("://invalid-proxy"); err == nil {
+		t.Fatal("无效代理应返回错误")
+	}
+	select {
+	case <-directClosed:
+		t.Fatal("无效代理错误不应关闭原空闲连接")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	if err := c.SetHTTPProxy(proxyServer.URL); err != nil {
+		t.Fatalf("切换至有效代理失败：%v", err)
+	}
+	select {
+	case <-directClosed:
+	case <-time.After(time.Second):
+		t.Fatal("SetHTTPProxy 切换代理后未关闭旧直连空闲连接")
+	}
+
+	c.SetBaseURLs("http://pan.invalid", "http://pcs.invalid")
+	if _, err := c.GetQuota(t.Context()); err != nil {
+		t.Fatalf("经代理请求失败：%v", err)
+	}
+	select {
+	case <-proxyIdle:
+	case <-time.After(time.Second):
+		t.Fatal("代理连接未进入空闲池")
+	}
+
+	if err := c.SetHTTPProxy(""); err != nil {
+		t.Fatalf("清空代理失败：%v", err)
+	}
+	select {
+	case <-proxyClosed:
+	case <-time.After(time.Second):
+		t.Fatal("SetHTTPProxy 清空代理后未关闭旧代理空闲连接")
 	}
 }

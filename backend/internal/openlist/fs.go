@@ -1,17 +1,14 @@
 package openlist
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"os"
-	"path/filepath"
+	"strconv"
 	"strings"
-	"time"
 
 	"qmediasync/internal/helpers"
 )
@@ -39,23 +36,6 @@ type FileListResp struct {
 	Header   string             `json:"header"`
 }
 
-//	{
-//	    "name": "Alist V3.md",
-//	    "size": 2618,
-//	    "is_dir": false,
-//	    "modified": "2024-05-17T16:05:36.4651534+08:00",
-//	    "created": "2024-05-17T16:05:29.2001008+08:00",
-//	    "sign": "",
-//	    "thumb": "",
-//	    "type": 4,
-//	    "hashinfo": "null",
-//	    "hash_info": null,
-//	    "raw_url": "http://127.0.0.1:5244/p/local/Alist%20V3.md",
-//	    "readme": "",
-//	    "header": "",
-//	    "provider": "Local",
-//	    "related": null
-//	  }
 type FileDetail struct {
 	Name        string            `json:"name"`
 	Size        int64             `json:"size"`
@@ -87,14 +67,6 @@ func KnownHashes(hashInfo map[string]string) (sha1 string, md5 string) {
 	return sha1, md5
 }
 
-//	"task": {
-//	      "id": "sdH2LbjyWRk",
-//	      "name": "upload animated_zoom.gif to [/data](/openlist)",
-//	      "state": 0,
-//	      "status": "uploading",
-//	      "progress": 0,
-//	      "error": ""
-//	    }
 type UploadResult struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -113,13 +85,17 @@ type DirRep struct {
 	Modified string `json:"modified"`
 }
 
-// 文件夹列表
-// /api/fs/dirs
-func (c *Client) DirList(ctx context.Context, path string, forceRoot bool) ([]DirRep, error) {
+func normalizeOpenListPath(path string) string {
 	path = strings.ReplaceAll(path, "\\", "/")
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
+	return path
+}
+
+// DirList 获取目录列表（POST /api/fs/dirs）。
+func (c *Client) DirList(ctx context.Context, path string, forceRoot bool) ([]DirRep, error) {
+	path = normalizeOpenListPath(path)
 	type fileListReq struct {
 		Path      string `json:"path"`
 		ForceRoot bool   `json:"force_root"`
@@ -129,7 +105,12 @@ func (c *Client) DirList(ctx context.Context, path string, forceRoot bool) ([]Di
 		ForceRoot: forceRoot,
 	}
 	result := &Resp[[]DirRep]{}
-	req := c.client.R().SetContext(ctx).SetBody(reqData).SetMethod(http.MethodPost).SetResult(result)
+	req := &openlistRequest{
+		ctx:      ctx,
+		method:   http.MethodPost,
+		jsonBody: reqData,
+		result:   result,
+	}
 	_, err := c.doRequest("/api/fs/dirs", req, nil)
 	if err != nil {
 		return nil, err
@@ -137,16 +118,14 @@ func (c *Client) DirList(ctx context.Context, path string, forceRoot bool) ([]Di
 	return result.Data, nil
 }
 
-// 文件列表
+// FileList 获取文件列表，默认刷新上游缓存。
 func (c *Client) FileList(ctx context.Context, path string, page int, perPage int) (*FileListResp, error) {
 	return c.FileListWithRefresh(ctx, path, page, perPage, true)
 }
 
+// FileListWithRefresh 获取文件列表并允许控制是否刷新上游缓存。
 func (c *Client) FileListWithRefresh(ctx context.Context, path string, page int, perPage int, refresh bool) (*FileListResp, error) {
-	path = strings.ReplaceAll(path, "\\", "/")
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
+	path = normalizeOpenListPath(path)
 	type fileListReq struct {
 		Path     string `json:"path"`
 		Page     int    `json:"page"`
@@ -162,8 +141,12 @@ func (c *Client) FileListWithRefresh(ctx context.Context, path string, page int,
 		Password: "",
 	}
 	result := &Resp[FileListResp]{}
-	req := c.client.R().SetBody(reqData).SetMethod(http.MethodPost).SetResult(result)
-	req.SetContext(ctx)
+	req := &openlistRequest{
+		ctx:      ctx,
+		method:   http.MethodPost,
+		jsonBody: reqData,
+		result:   result,
+	}
 	response, err := c.doRequest("/api/fs/list", req, nil)
 	if err != nil {
 		return nil, err
@@ -174,7 +157,7 @@ func (c *Client) FileListWithRefresh(ctx context.Context, path string, page int,
 			Content json.RawMessage `json:"content"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(response.Bytes(), &envelope); err != nil {
+	if err := json.Unmarshal(response.Body, &envelope); err != nil {
 		return nil, err
 	}
 	if envelope.Data.Total == nil || *envelope.Data.Total < 0 || len(envelope.Data.Content) == 0 || (result.Data.Content == nil && *envelope.Data.Total != 0) {
@@ -183,7 +166,7 @@ func (c *Client) FileListWithRefresh(ctx context.Context, path string, page int,
 	return &result.Data, nil
 }
 
-// 文件详情
+// FileDetail 获取文件详情；需要响应取消时请使用 FileDetailContext。
 func (c *Client) FileDetail(path string) (*FileDetail, error) {
 	return c.FileDetailContext(context.Background(), path)
 }
@@ -195,7 +178,7 @@ func (c *Client) FileDetailContext(ctx context.Context, path string) (*FileDetai
 
 // UploadFileDetailContext 查询上传结果，并在退出前等候已加入的认证保存。
 func (c *Client) UploadFileDetailContext(ctx context.Context, path string) (*FileDetail, error) {
-	options := DefaultRequestConfig()
+	options := c.defaultRequestConfig()
 	options.waitAuthRefresh = true
 	return c.fileDetailContext(ctx, path, options)
 }
@@ -204,10 +187,7 @@ func (c *Client) fileDetailContext(ctx context.Context, path string, options *Re
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	path = strings.ReplaceAll(path, "\\", "/")
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
+	path = normalizeOpenListPath(path)
 	type fileListReq struct {
 		Path string `json:"path"`
 	}
@@ -215,7 +195,12 @@ func (c *Client) fileDetailContext(ctx context.Context, path string, options *Re
 		Path: path,
 	}
 	result := &Resp[FileDetail]{}
-	req := c.client.R().SetContext(ctx).SetBody(reqData).SetMethod(http.MethodPost).SetResult(result)
+	req := &openlistRequest{
+		ctx:      ctx,
+		method:   http.MethodPost,
+		jsonBody: reqData,
+		result:   result,
+	}
 	_, err := c.doRequest("/api/fs/get", req, options)
 	if err != nil {
 		return nil, err
@@ -223,153 +208,75 @@ func (c *Client) fileDetailContext(ctx context.Context, path string, options *Re
 	return &result.Data, nil
 }
 
-// 上传
+// Upload 流式上传文件到 OpenList；需要响应取消时请使用 UploadContext。
 func (c *Client) Upload(localFile string, remotePath string) (*UploadResult, error) {
 	return c.UploadContext(context.Background(), localFile, remotePath)
 }
 
-// UploadContext 沿用上传协议并响应调用方取消。
+// UploadContext 使用官方原生流式 PUT /api/fs/put 接口上传文件并响应调用方取消。
+// 直接以 *os.File 配合 Content-Length 流式发送，零内存缓冲；发生 401 刷新认证时自动 Seek(0) 重传。
 func (c *Client) UploadContext(ctx context.Context, localFile string, remotePath string) (*UploadResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	remotePath = strings.ReplaceAll(remotePath, "\\", "/")
-	if !strings.HasPrefix(remotePath, "/") {
-		remotePath = "/" + remotePath
-	}
-	// info, _ := os.Stat(localFile)
-	helpers.AppLogger.Infof("OpenList 上传文件：%s，目标路径：%s", localFile, remotePath)
-	result := &Resp[UploadTask]{}
-	req := c.client.R().SetContext(ctx)
-	req.SetFile("file", localFile)
-	// 对远程路径进行 URL 编码
-	encodedPath := helpers.UrlEncode(remotePath)
-	req.Header.Add("File-Path", encodedPath)
-	req.Header.Add("As-Task", "true")
-	req.Header.Add("overwrite", "false")
-	req.Header.Add("Content-Type", "multipart/form-data")
-	req.SetMethod(http.MethodPut).SetResult(&result)
-	options := MakeRequestConfig(0, 1, 300)
-	options.waitAuthRefresh = true
-	_, err := c.doRequest("/api/fs/form", req, options)
-	if err != nil {
-		return nil, err
-	}
-	helpers.OpenListLog.Infof("OpenList 上传文件成功，上游任务 ID=%q", result.Data.Task.ID)
-	return &result.Data.Task, nil
-}
+	remotePath = normalizeOpenListPath(remotePath)
 
-func (c *Client) UploadUseHttp(filePath string, remotePath string) (uploadResult *UploadResult, err error) {
-	var status int
-	var code *int
-	state := c.snapshot()
-	secrets := requestLogSecrets(state, nil)
-	defer func() {
-		c.logRequestFailure(http.MethodPut, "/api/fs/form", status, code, err, state, secrets...)
-		err = helpers.WithLogSecrets(err, secrets...)
-	}()
-	remotePath = strings.ReplaceAll(remotePath, "\\", "/")
-	if !strings.HasPrefix(remotePath, "/") {
-		remotePath = "/" + remotePath
-	}
-	// info, _ := os.Stat(filePath)
-	// 打开本地文件
-	file, err := os.Open(filePath)
+	file, err := os.Open(localFile)
 	if err != nil {
 		return nil, fmt.Errorf("打开本地文件失败：%w", err)
 	}
 	defer file.Close()
 
-	fileName := filepath.Base(filePath)
-	// URL 编码远程路径（保留斜杠，避免转义）
+	stat, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("获取本地文件信息失败：%w", err)
+	}
+	if stat.IsDir() {
+		return nil, fmt.Errorf("本地路径不是文件：%s", localFile)
+	}
+
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("OpenList 上传文件：%s，目标路径：%s", localFile, remotePath)
+	}
+
 	encodedPath := helpers.UrlEncode(remotePath)
-	// 构造上传请求 URL
-	state = c.snapshot()
-	secrets = append(secrets, requestLogSecrets(state, nil)...)
-	reqURL := strings.TrimRight(state.baseURL, "/") + "/api/fs/form"
+	lastModified := strconv.FormatInt(stat.ModTime().UnixMilli(), 10)
+	fileSize := stat.Size()
 
-	// 创建 multipart/form-data 请求体
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
-	// 添加文件字段（字段名"file"需与服务端一致）
-	formFile, err := writer.CreateFormFile("file", fileName)
-	if err != nil {
-		return nil, fmt.Errorf("创建表单文件失败：%w", err)
-	}
-	// 复制文件内容到表单
-	if _, copyErr := io.Copy(formFile, file); copyErr != nil {
-		return nil, fmt.Errorf("复制文件到表单失败：%w", copyErr)
-	}
-	// 关闭 writer，确保边界符正确写入
-	if closeErr := writer.Close(); closeErr != nil {
-		return nil, fmt.Errorf("关闭表单写入器失败：%w", closeErr)
-	}
+	headers := http.Header{}
+	headers.Set("File-Path", encodedPath)
+	headers.Set("As-Task", "true")
+	headers.Set("Overwrite", "false")
+	headers.Set("Last-Modified", lastModified)
 
-	// 构造 HTTP 请求
-	req, err := http.NewRequest("PUT", reqURL, body)
-	if err != nil {
-		return nil, fmt.Errorf("创建上传请求失败：%w", err)
-	}
-	// 设置请求头（Authorization、Content-Type、file-path）
-	req.Header.Set("Authorization", state.accessToken)
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	req.Header.Set("File-Path", encodedPath)
-	if helpers.ConfiguredLogLevel() == helpers.LogLevelDebug {
-		label := fmt.Sprintf("OpenList PUT /api/fs/form，账号=%d", state.accountID)
-		helpers.OpenListLog.SensitiveDebugText(label+" 请求地址", reqURL, secrets...)
-		helpers.OpenListLog.SensitiveDebugText(label+" multipart 参数（不记录文件内容）", fmt.Sprintf("文件=%s，File-Path=%s，字节=%d", filePath, encodedPath, body.Len()), secrets...)
-	}
-	// 延长上传超时（大文件上传可能需要更长时间，此处设 5 分钟）
-	req.Close = true
-	client := &http.Client{
-		Timeout: 5 * time.Minute,
-	}
-	// 发送上传请求
-	resp, err := client.Do(req)
-	if resp != nil {
-		status = resp.StatusCode
-	}
-	if err != nil {
-		if resp != nil {
-			helpers.OpenListLog.Debugf("OpenList PUT /api/fs/form 响应正文未读取，HTTP=%d", resp.StatusCode)
-		}
-		return nil, fmt.Errorf("发送上传请求失败：%w", err)
-	}
-	defer resp.Body.Close()
-
-	// 读取响应体
-	respBody, err := io.ReadAll(resp.Body)
-	if helpers.ConfiguredLogLevel() == helpers.LogLevelDebug {
-		responseLabel := fmt.Sprintf("OpenList PUT /api/fs/form，账号=%d 响应", state.accountID)
-		if err != nil {
-			responseLabel += "（读取失败时已取得的内容）"
-		}
-		helpers.OpenListLog.SensitiveDebugText(responseLabel, string(respBody), secrets...)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("读取上传响应失败：%w", err)
-	}
-	source, apiPath := requestLogLocation(reqURL, secrets)
-	helpers.OpenListLog.Infof("OpenList 上传文件响应，账号=%d，来源=%q，接口路径=%q，HTTP=%d", state.accountID, source, apiPath, resp.StatusCode)
-	// 解析上传响应
 	result := &Resp[UploadTask]{}
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("解析上传响应失败：%w", err)
+	req := &openlistRequest{
+		ctx:           ctx,
+		method:        http.MethodPut,
+		headers:       headers,
+		contentType:   "application/octet-stream",
+		contentLength: fileSize,
+		getBody: func() (io.ReadCloser, error) {
+			if fileSize == 0 {
+				return http.NoBody, nil
+			}
+			if _, err := file.Seek(0, io.SeekStart); err != nil {
+				return nil, err
+			}
+			return io.NopCloser(file), nil
+		},
+		result:     result,
+		uploadMeta: fmt.Sprintf("File-Path=%s，As-Task=true，Overwrite=false，Content-Length=%d，Last-Modified=%s", encodedPath, fileSize, lastModified),
 	}
-	var envelope struct {
-		Code *int `json:"code"`
+	options := MakeRequestConfig(0, 1, 300)
+	options.waitAuthRefresh = true
+	_, err = c.doRequest("/api/fs/put", req, options)
+	if err != nil {
+		return nil, err
 	}
-	if json.Unmarshal(respBody, &envelope) == nil {
-		code = envelope.Code
+	if helpers.OpenListLog != nil {
+		helpers.OpenListLog.Infof("OpenList 上传文件成功，上游任务 ID=%q", result.Data.Task.ID)
 	}
-
-	// 检查上传结果
-	if resp.StatusCode != http.StatusOK || result.Code != 200 {
-		return nil, fmt.Errorf("上传失败，HTTP 状态码：%d，错误码：%d，消息：%s",
-			resp.StatusCode, result.Code, result.Message)
-	}
-
-	helpers.OpenListLog.Infof("OpenList 上传文件成功，上游任务 ID=%q", result.Data.Task.ID)
 	return &result.Data.Task, nil
 }
 
@@ -382,11 +289,15 @@ func (c *Client) GetRawUrl(filePath string) string {
 func (c *Client) GetRawUrlContext(ctx context.Context, filePath string) string {
 	fileDetail, err := c.FileDetailContext(ctx, filePath)
 	if err != nil {
-		helpers.OpenListLog.Errorf("获取 OpenList 文件直链失败，路径=%q，错误类型=%T", filePath, err)
+		if helpers.OpenListLog != nil {
+			helpers.OpenListLog.Errorf("获取 OpenList 文件直链失败，路径=%q，错误类型=%T", filePath, err)
+		}
 		return ""
 	}
 	if fileDetail.RawURL == "" {
-		helpers.OpenListLog.Errorf("文件详情中未找到直链")
+		if helpers.OpenListLog != nil {
+			helpers.OpenListLog.Errorf("文件详情中未找到直链")
+		}
 		return ""
 	}
 	return fileDetail.RawURL
@@ -402,22 +313,20 @@ func (c *Client) MkdirContext(ctx context.Context, path string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	path = strings.ReplaceAll(path, "\\", "/")
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
+	path = normalizeOpenListPath(path)
 	type fileListReq struct {
 		Path string `json:"path"`
 	}
 	reqData := &fileListReq{
 		Path: path,
 	}
-	req := c.client.R().SetContext(ctx).SetBody(reqData).SetMethod(http.MethodPost)
-	_, err := c.doRequest("/api/fs/mkdir", req, nil)
-	if err != nil {
-		return err
+	req := &openlistRequest{
+		ctx:      ctx,
+		method:   http.MethodPost,
+		jsonBody: reqData,
 	}
-	return nil
+	_, err := c.doRequest("/api/fs/mkdir", req, nil)
+	return err
 }
 
 // Move 移动文件；需要响应取消时请使用 MoveContext。
@@ -441,14 +350,8 @@ func (c *Client) MoveWithTasksContext(ctx context.Context, oldPath, newPath stri
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	oldPath = strings.ReplaceAll(oldPath, "\\", "/")
-	if !strings.HasPrefix(oldPath, "/") {
-		oldPath = "/" + oldPath
-	}
-	newPath = strings.ReplaceAll(newPath, "\\", "/")
-	if !strings.HasPrefix(newPath, "/") {
-		newPath = "/" + newPath
-	}
+	oldPath = normalizeOpenListPath(oldPath)
+	newPath = normalizeOpenListPath(newPath)
 	type fileListReq struct {
 		OldPath string   `json:"src_dir"`
 		NewPath string   `json:"dst_dir"`
@@ -464,13 +367,18 @@ func (c *Client) MoveWithTasksContext(ctx context.Context, oldPath, newPath stri
 			ID string `json:"id"`
 		} `json:"tasks"`
 	}]{}
-	req := c.client.R().SetContext(ctx).SetBody(reqData).SetMethod(http.MethodPost).SetResult(result)
+	req := &openlistRequest{
+		ctx:      ctx,
+		method:   http.MethodPost,
+		jsonBody: reqData,
+		result:   result,
+	}
 	// 响应丢失时操作可能已生效，不自动重发写入；认证恢复沿用客户端逻辑。
 	_, err := c.doRequest("/api/fs/move", req, MakeRequestConfig(0, 0, 0))
 	if err != nil {
 		return nil, err
 	}
-	if result.Code != 200 {
+	if result.Code != http.StatusOK {
 		return nil, fmt.Errorf("%s", result.Message)
 	}
 	taskIDs := make([]string, 0, len(result.Data.Tasks))
@@ -501,14 +409,8 @@ func (c *Client) CopyWithTasksContext(ctx context.Context, oldPath, newPath stri
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	oldPath = strings.ReplaceAll(oldPath, "\\", "/")
-	if !strings.HasPrefix(oldPath, "/") {
-		oldPath = "/" + oldPath
-	}
-	newPath = strings.ReplaceAll(newPath, "\\", "/")
-	if !strings.HasPrefix(newPath, "/") {
-		newPath = "/" + newPath
-	}
+	oldPath = normalizeOpenListPath(oldPath)
+	newPath = normalizeOpenListPath(newPath)
 	type fileListReq struct {
 		OldPath string   `json:"src_dir"`
 		NewPath string   `json:"dst_dir"`
@@ -524,13 +426,18 @@ func (c *Client) CopyWithTasksContext(ctx context.Context, oldPath, newPath stri
 			ID string `json:"id"`
 		} `json:"tasks"`
 	}]{}
-	req := c.client.R().SetContext(ctx).SetBody(reqData).SetMethod(http.MethodPost).SetResult(result)
+	req := &openlistRequest{
+		ctx:      ctx,
+		method:   http.MethodPost,
+		jsonBody: reqData,
+		result:   result,
+	}
 	// 响应丢失时操作可能已生效，不自动重发写入；认证恢复沿用客户端逻辑。
 	_, err := c.doRequest("/api/fs/copy", req, MakeRequestConfig(0, 0, 0))
 	if err != nil {
 		return nil, err
 	}
-	if result.Code != 200 {
+	if result.Code != http.StatusOK {
 		return nil, fmt.Errorf("%s", result.Message)
 	}
 	taskIDs := make([]string, 0, len(result.Data.Tasks))
@@ -541,7 +448,6 @@ func (c *Client) CopyWithTasksContext(ctx context.Context, oldPath, newPath stri
 }
 
 // RenameNoReplace 使用单文件接口拒绝已有同名目标，不改变刮削使用的 Rename 语义。
-// ponytail: 上游先检查再改名；跨客户端的原子不覆盖保证需由存储驱动实现。
 func (c *Client) RenameNoReplace(path, newName string) error {
 	return c.RenameNoReplaceContext(context.Background(), path, newName)
 }
@@ -551,17 +457,19 @@ func (c *Client) RenameNoReplaceContext(ctx context.Context, path, newName strin
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	path = strings.ReplaceAll(path, "\\", "/")
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
+	path = normalizeOpenListPath(path)
 	data := struct {
 		Path      string `json:"path"`
 		Name      string `json:"name"`
 		Overwrite bool   `json:"overwrite"`
 	}{Path: path, Name: newName}
 	result := &Resp[any]{}
-	req := c.client.R().SetContext(ctx).SetBody(data).SetMethod(http.MethodPost).SetResult(result)
+	req := &openlistRequest{
+		ctx:      ctx,
+		method:   http.MethodPost,
+		jsonBody: data,
+		result:   result,
+	}
 	if _, err := c.doRequest("/api/fs/rename", req, MakeRequestConfig(0, 0, 0)); err != nil {
 		return err
 	}
@@ -581,10 +489,7 @@ func (c *Client) RenameContext(ctx context.Context, path, oldName, newName strin
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	path = strings.ReplaceAll(path, "\\", "/")
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
+	path = normalizeOpenListPath(path)
 	type fileListReq struct {
 		SrcDir        string `json:"src_dir"`
 		RenameObjects []struct {
@@ -605,12 +510,17 @@ func (c *Client) RenameContext(ctx context.Context, path, oldName, newName strin
 		},
 	}
 	result := &Resp[any]{}
-	req := c.client.R().SetContext(ctx).SetBody(reqData).SetMethod(http.MethodPost).SetResult(result)
+	req := &openlistRequest{
+		ctx:      ctx,
+		method:   http.MethodPost,
+		jsonBody: reqData,
+		result:   result,
+	}
 	_, err := c.doRequest("/api/fs/batch_rename", req, nil)
 	if err != nil {
 		return err
 	}
-	if result.Code != 200 {
+	if result.Code != http.StatusOK {
 		return fmt.Errorf("%s", result.Message)
 	}
 	return nil
@@ -631,10 +541,7 @@ func (c *Client) deleteFiles(ctx context.Context, path string, names []string, o
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	path = strings.ReplaceAll(path, "\\", "/")
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
+	path = normalizeOpenListPath(path)
 	type fileListReq struct {
 		Dir   string   `json:"dir"`
 		Names []string `json:"names"`
@@ -644,12 +551,17 @@ func (c *Client) deleteFiles(ctx context.Context, path string, names []string, o
 		Names: names,
 	}
 	result := &Resp[any]{}
-	req := c.client.R().SetContext(ctx).SetBody(reqData).SetMethod(http.MethodPost).SetResult(result)
+	req := &openlistRequest{
+		ctx:      ctx,
+		method:   http.MethodPost,
+		jsonBody: reqData,
+		result:   result,
+	}
 	_, err := c.doRequest("/api/fs/remove", req, options)
 	if err != nil {
 		return err
 	}
-	if result.Code != 200 {
+	if result.Code != http.StatusOK {
 		return fmt.Errorf("%s", result.Message)
 	}
 	return nil

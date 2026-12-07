@@ -38,12 +38,22 @@ func parseBuildUnixTime(value string) int64 {
 	return 0
 }
 
+func securityHeadersMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("X-Frame-Options", "SAMEORIGIN")
+		c.Header("Referrer-Policy", "same-origin")
+		c.Next()
+	}
+}
+
 // 设置路由
 // setRouter 在启动阶段装配全部 HTTP 入口：静态资源与单页入口、免登录的回调、直链与 CDN 反代、挂 JWT 的 /api 分组。
 // 登录、初始化、会话与 Webhook 必须留在 JWT 分组外；中间件顺序固定为错误出口 → 恢复维护拦截 → /api 认证。
 // Cors 与引擎由调用方备好；mediaSettings 携带配置应用回调，Emby / Jellyfin 写入必须走它。
 func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigController) {
 	configureHTTPResponses(r)
+	r.Use(securityHeadersMiddleware())
 	r.Use(controllers.RestoreMaintenanceMiddleware())
 	webStatisPath := filepath.Join(helpers.RootDir, "web_statics")
 	// if helpers.IsFnOS {

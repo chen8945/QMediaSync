@@ -9,6 +9,7 @@ import (
 	pathpkg "path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -161,6 +162,23 @@ func (service *StrmGenerationService) generate(ctx context.Context, input StrmGe
 		}
 		refreshTargets, refreshResolutionErr = service.resolveRefreshTargets(refreshFile)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	directory := &generationDirectory{batch: directories}
+	var preConflictIDs []string
+	if file.IsVideo && file.SourceType == models.SourceType115 {
+		var err error
+		preConflictIDs, err = list115StrmTargetConflictIDs(ctx, syncer, file)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// 先在目标锁外完成可能触发远端 listFresh / DetailByFileId 的归属裁决，避免网络阻塞同桶其他目标。
+	isStrmOwner, err := service.resolveStrmOwner(ctx, syncer, file, directory)
+	if err != nil {
+		return nil, err
+	}
 	var unlockTarget func()
 	if file.IsVideo {
 		unlockTarget = lockStrmTarget(file.GetLocalFilePath(syncer.TargetPath, syncer.SourcePath))
@@ -169,14 +187,22 @@ func (service *StrmGenerationService) generate(ctx context.Context, input StrmGe
 				unlockTarget()
 			}
 		}()
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	directory := &generationDirectory{batch: directories}
-	isStrmOwner, err := service.resolveStrmOwner(ctx, syncer, file, directory)
-	if err != nil {
-		return nil, err
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// 若锁前裁决期间有并发写入引入或移除冲突候选，则按最新账本复核一次归属。
+		if file.SourceType == models.SourceType115 {
+			postConflictIDs, err := list115StrmTargetConflictIDs(ctx, syncer, file)
+			if err != nil {
+				return nil, err
+			}
+			if !slices.Equal(preConflictIDs, postConflictIDs) {
+				isStrmOwner, err = service.resolveStrmOwner(ctx, syncer, file, directory)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	existing, err := findExistingGeneratedSyncFile(ctx, task.SyncPathId, file.GetFileId(), file.PickCode)
 	if err != nil {

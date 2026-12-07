@@ -21,9 +21,7 @@ type TokenSaveEvent struct {
 	Token         string
 }
 
-// 获取开放平台 Token
-// 用于自动登录开放平台
-// POST /api/auth/login
+// GetToken 获取开放平台 Token，用于自动登录开放平台（POST /api/auth/login）。
 func (c *Client) GetToken() (*TokenData, error) {
 	return c.getToken(c.snapshot())
 }
@@ -38,13 +36,19 @@ func (c *Client) getToken(state clientState) (*TokenData, error) {
 		Password: state.password,
 	}
 	var result Resp[TokenData]
-	req := c.client.R().SetBody(reqData).SetMethod(http.MethodPost).SetResult(&result)
+	req := &openlistRequest{
+		method:   http.MethodPost,
+		jsonBody: reqData,
+		result:   &result,
+	}
 	_, err := c.doRequestWithState("/api/auth/login", req, MakeRequestConfig(0, 1, 5), state)
 	if err != nil {
 		return nil, err
 	}
 	tokenData := result.Data
-	helpers.OpenListLog.Infof("OpenList 获取访问凭证成功，账号=%d，用户名=%q", state.accountID, helpers.RedactSensitiveLog(state.username, state.password, state.accessToken, tokenData.Token))
+	if helpers.OpenListLog != nil {
+		helpers.OpenListLog.Infof("OpenList 获取访问凭证成功，账号=%d，用户名=%q", state.accountID, helpers.RedactSensitiveLog(state.username, state.password, state.accessToken, tokenData.Token))
+	}
 	if c.snapshot() == state && state.accountID != 0 {
 		// 同步保存不持有客户端锁；数据库必须继续比较登录前的原始配置。
 		helpers.PublishSync(helpers.SaveOpenListTokenEvent, TokenSaveEvent{
@@ -78,15 +82,19 @@ type RespWrapper struct {
 	Data    UserInfoResp `json:"data"`
 }
 
-// GetUserInfo 验证提供的 Token 是否有效
-// 通过调用用户信息接口来验证 Token，并返回用户名和用户 ID
+// GetUserInfo 验证提供的 Token 是否有效。
+// 通过调用用户信息接口来验证 Token，并返回用户名和用户 ID。
 func (c *Client) GetUserInfo(token string) (*UserInfoResp, error) {
-
 	var result RespWrapper
-	req := c.client.R().
-		SetHeader("Authorization", token).
-		SetMethod(http.MethodGet).
-		SetResult(&result)
+	headers := http.Header{}
+	if token != "" {
+		headers.Set("Authorization", token)
+	}
+	req := &openlistRequest{
+		method:  http.MethodGet,
+		headers: headers,
+		result:  &result,
+	}
 	_, err := c.doRequest("/api/me", req, MakeRequestConfig(1, 1, 5))
 	if err != nil {
 		return nil, err

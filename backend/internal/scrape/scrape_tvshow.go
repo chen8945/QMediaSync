@@ -178,7 +178,7 @@ func (t *tvShowScrapeImpl) ProcessTvShow(tt *tvshowTask) error {
 	mediaFile := tt.mediaFile
 	// 创建临时目录
 	mediaFile.ScrapeRootPath = filepath.Join(helpers.ConfigDir, "tmp", "刮削临时文件", fmt.Sprintf("%d", mediaFile.ScrapePathId), "电视剧")
-	if err := os.MkdirAll(mediaFile.ScrapeRootPath, 0777); err != nil {
+	if err := os.MkdirAll(mediaFile.ScrapeRootPath, 0700); err != nil {
 		helpers.AppLogger.Errorf("创建临时目录失败：%v", err)
 		return err
 	}
@@ -256,7 +256,7 @@ func (t *tvShowScrapeImpl) ScrapeTvshow(mediaFile *models.ScrapeMediaFile) error
 		// 下载图片，生成 NFO 文件
 		// 生成本地临时路径
 		localTempPath := mediaFile.GetTmpFullTvshowPath()
-		if err := os.MkdirAll(localTempPath, 0777); err != nil {
+		if err := os.MkdirAll(localTempPath, 0700); err != nil {
 			helpers.AppLogger.Errorf("创建临时目录 %s 失败，下次重试，错误：%v", localTempPath, err)
 			return err
 		} else {
@@ -619,7 +619,7 @@ func (t *tvShowScrapeImpl) UpdateTvshowDataToAllEpisode(mediaFile *models.Scrape
 // 更新电视剧下所有集的 NewPathId
 func (t *tvShowScrapeImpl) UpdateNewPathIdToAllEpisode(mediaFile *models.ScrapeMediaFile) error {
 	// 更新所有集的 NewPathId 为新创建的文件夹 ID
-	affectedRows := db.Db.Table("scrape_media_files").Where("scrape_path_id =? AND tvshow_path_id = ? AND batch_no = ?", mediaFile.ScrapePathId, mediaFile.TvshowPathId, mediaFile.BatchNo).Updates(map[string]any{
+	affectedRows := db.Db.Table("scrape_media_files").Where("scrape_path_id = ? AND tvshow_path = ? AND batch_no = ?", mediaFile.ScrapePathId, mediaFile.TvshowPath, mediaFile.BatchNo).Updates(map[string]any{
 		"new_path_id": mediaFile.NewPathId,
 	}).RowsAffected
 	if affectedRows == 0 {
@@ -632,7 +632,7 @@ func (t *tvShowScrapeImpl) UpdateNewPathIdToAllEpisode(mediaFile *models.ScrapeM
 
 func (t *tvShowScrapeImpl) ScrapeFailedAllEdpisode(mediaFile *models.ScrapeMediaFile, failedReason string) error {
 	// 将所有集标记为失败
-	err := db.Db.Table("scrape_media_files").Where("tvshow_path = ? AND batch_no = ?", mediaFile.TvshowPathId, mediaFile.BatchNo).Updates(map[string]any{
+	err := db.Db.Table("scrape_media_files").Where("scrape_path_id = ? AND tvshow_path = ? AND batch_no = ?", mediaFile.ScrapePathId, mediaFile.TvshowPath, mediaFile.BatchNo).Updates(map[string]any{
 		"status":        models.ScrapeMediaStatusScrapeFailed,
 		"failed_reason": failedReason,
 	}).Error
@@ -646,7 +646,7 @@ func (t *tvShowScrapeImpl) ScrapeFailedAllEdpisode(mediaFile *models.ScrapeMedia
 
 func (t *tvShowScrapeImpl) RenamedFailedAllEdpisode(mediaFile *models.ScrapeMediaFile, failedReason string) error {
 	// 将所有集标记为失败
-	err := db.Db.Table("scrape_media_files").Where("tvshow_path = ? AND batch_no = ?", mediaFile.TvshowPathId, mediaFile.BatchNo).Updates(map[string]any{
+	err := db.Db.Table("scrape_media_files").Where("scrape_path_id = ? AND tvshow_path = ? AND batch_no = ?", mediaFile.ScrapePathId, mediaFile.TvshowPath, mediaFile.BatchNo).Updates(map[string]any{
 		"status":        models.ScrapeMediaStatusRenameFailed,
 		"failed_reason": failedReason,
 	}).Error

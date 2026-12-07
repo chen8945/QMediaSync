@@ -118,7 +118,7 @@ func (s *Scrape) CreateTmpRotDir() {
 	if s.scrapePath.MediaType == models.MediaTypeTvShow {
 		s.scrapePath.ScrapeRootPath = filepath.Join(helpers.ConfigDir, "tmp", "刮削临时文件", fmt.Sprintf("%d", s.scrapePath.ID), "电视剧")
 	}
-	if err := os.MkdirAll(s.scrapePath.ScrapeRootPath, 0777); err != nil {
+	if err := os.MkdirAll(s.scrapePath.ScrapeRootPath, 0700); err != nil {
 		helpers.AppLogger.Errorf("创建临时目录失败：%v", err)
 		return
 	}

@@ -15,11 +15,13 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"qmediasync/internal/baidupan"
 	"qmediasync/internal/db"
 	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/notification"
 	"qmediasync/internal/notificationmanager"
+	"qmediasync/internal/openlist"
 )
 
 type settingsLogBuffer struct {
@@ -89,6 +91,10 @@ func setupHttpProxyTestDatabase(t *testing.T, dsn string) (*Settings, *settingsL
 		if current := notificationmanager.GlobalEnhancedNotificationManager; current != nil && current != oldManager {
 			current.StopAll()
 		}
+		_ = baidupan.SetHTTPProxy("")
+		_ = openlist.SetHTTPProxy("")
+		openlist.SetRateLimitConfig(0, openlist.DEFAULT_MAX_RETRIES, openlist.DEFAULT_RETRY_DELAY)
+		github.UpdateConfig("")
 		threadSettingsApply.Store(oldThreadHook)
 		GlobalDownloadQueue, GlobalUploadQueue = oldDownload, oldUpload
 		db.Db, SettingsGlobal = oldDB, oldSettings

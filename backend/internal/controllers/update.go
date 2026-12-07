@@ -2,18 +2,13 @@ package controllers
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +21,7 @@ import (
 	"qmediasync/internal/requests"
 	"qmediasync/internal/updater"
 	v115open "qmediasync/internal/v115/openapi"
+	"qmediasync/internal/validation"
 
 	"github.com/gin-gonic/gin"
 )
@@ -186,56 +182,10 @@ func isDirWritable(dir string) bool {
 	return true
 }
 
-// verifyUpdatePackage 用 release 附带的 checksums.txt 校验下载包的 sha256。
-// 旧版本 release 没有 checksums.txt：systemd 路径拒绝更新，Docker/Windows 仅告警以免无法升级到旧 release。
-func verifyUpdatePackage(ctx context.Context, httpProxy, checksumURL, packagePath string, requireChecksum bool) error {
-	if checksumURL == "" {
-		if requireChecksum {
-			return fmt.Errorf("该版本未发布 %s，无法校验更新包", updater.ChecksumsAssetName)
-		}
-		helpers.AppLogger.Warnf("该版本未发布 %s，跳过更新包校验", updater.ChecksumsAssetName)
-		return nil
-	}
-	checksumFile := packagePath + ".checksums"
-	defer os.Remove(checksumFile)
-	if err := helpers.DownloadFileWithProgress(ctx, httpProxy, checksumURL, checksumFile, v115open.DEFAULTUA, nil); err != nil {
-		return fmt.Errorf("下载校验文件失败：%w", err)
-	}
-	content, err := os.ReadFile(checksumFile)
-	if err != nil {
-		return err
-	}
-	name := filepath.Base(packagePath)
-	var expected string
-	for line := range strings.SplitSeq(string(content), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == name {
-			expected = strings.ToLower(fields[0])
-			break
-		}
-	}
-	if expected == "" {
-		return fmt.Errorf("校验文件中未找到 %s", name)
-	}
-	f, err := os.Open(packagePath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return err
-	}
-	if actual := hex.EncodeToString(h.Sum(nil)); actual != expected {
-		return fmt.Errorf("更新包 sha256 不匹配，期望 %s，实际 %s", expected, actual)
-	}
-	return nil
-}
-
 // runSystemdUpdate 安装已下载的更新包；成功后标记完成并退出进程，由 systemd 按 Restart=always 启动新版本。
 func runSystemdUpdate(archivePath string) {
-	err := installSystemdUpdate(archivePath, helpers.RootDir)
-	cleanupUpdatePath(archivePath)
+	err := updater.InstallSystemdUpdate(archivePath, helpers.RootDir)
+	updater.CleanupUpdatePath(archivePath)
 	if err != nil {
 		helpers.AppLogger.Errorf("安装更新失败：%v", err)
 		updateCurrentUpdateInfo(func(info *updateInfo) {
@@ -252,169 +202,18 @@ func runSystemdUpdate(archivePath string) {
 	helpers.StopAppForRestart()
 }
 
-func cleanupUpdatePath(path string) {
-	if err := os.RemoveAll(path); err != nil {
-		helpers.AppLogger.Warnf("清理更新临时文件失败：%v", err)
-	}
-}
-
-func validateReleaseFiles(srcDir, binaryName string) error {
-	if info, err := os.Stat(filepath.Join(srcDir, binaryName)); err != nil || !info.Mode().IsRegular() {
-		return fmt.Errorf("更新包缺少 %s", binaryName)
-	}
-	if info, err := os.Stat(filepath.Join(srcDir, "web_statics")); err != nil || !info.IsDir() {
-		return errors.New("更新包缺少 web_statics")
-	}
-	return nil
-}
-
-// installWindowsUpdate 准备供独立更新进程替换的文件；每次先清理旧内容，失败不保留残缺目录。
-func installWindowsUpdate(archivePath string) (err error) {
-	stagingDir := filepath.Join(helpers.ConfigDir, "update")
-	if err := os.RemoveAll(stagingDir); err != nil {
-		return fmt.Errorf("清理更新目录失败：%w", err)
-	}
-	defer func() {
-		if err != nil {
-			cleanupUpdatePath(stagingDir)
-		}
-	}()
-	if err := os.MkdirAll(stagingDir, 0755); err != nil {
-		return fmt.Errorf("创建更新目录失败：%w", err)
-	}
-	if err := helpers.ExtractZip(archivePath, stagingDir); err != nil {
-		return fmt.Errorf("解压更新包失败：%w", err)
-	}
-	if err := validateReleaseFiles(stagingDir, "QMediaSync.exe"); err != nil {
-		return err
-	}
-	cleanupUpdatePath(archivePath)
-	return nil
-}
-
-// installDockerUpdate 在安装目录同一文件系统内写完更新包，再原子改名通知更新监视器。
-func installDockerUpdate(archivePath string) error {
-	stagingDir, err := os.MkdirTemp(filepath.Dir(archivePath), "qms-extract-*")
-	if err != nil {
-		return fmt.Errorf("创建解压目录失败：%w", err)
-	}
-	defer cleanupUpdatePath(stagingDir)
-	if err := helpers.ExtractTarGz(archivePath, stagingDir); err != nil {
-		return fmt.Errorf("解压更新包失败：%w", err)
-	}
-	srcDir := stagingDir
-	if entries, err := os.ReadDir(stagingDir); err == nil && len(entries) == 1 && entries[0].IsDir() {
-		srcDir = filepath.Join(stagingDir, entries[0].Name())
-	}
-	if err := validateReleaseFiles(srcDir, "QMediaSync"); err != nil {
-		return err
-	}
-	for _, name := range []string{"QMediaSync", "scripts/docker-entrypoint.sh", "scripts/watch_update.sh"} {
-		if err := os.Chmod(filepath.Join(srcDir, name), 0755); err != nil {
-			return fmt.Errorf("设置 %s 执行权限失败：%w", name, err)
-		}
-	}
-	file, err := os.CreateTemp(helpers.RootDir, ".qms-update-*")
-	if err != nil {
-		return fmt.Errorf("创建更新包失败：%w", err)
-	}
-	defer cleanupUpdatePath(file.Name())
-	cmd := exec.Command("tar", "-czf", "-", "-C", srcDir, "QMediaSync", "web_statics", "scripts")
-	cmd.Stdout = file
-	if err := errors.Join(cmd.Run(), file.Close()); err != nil {
-		return fmt.Errorf("打包更新文件失败：%w", err)
-	}
-	if err := os.Rename(file.Name(), filepath.Join(helpers.RootDir, "qms.update.tar.gz")); err != nil {
-		return fmt.Errorf("交付更新包失败：%w", err)
-	}
-	cleanupUpdatePath(archivePath)
-	return nil
-}
-
-// installSystemdUpdate 把更新包解压到安装目录下的 update/ 再替换程序文件；解压目录与目标在同一文件系统，
-// 可以直接改名。无论成败都会删除解压目录。
-func installSystemdUpdate(archivePath, rootDir string) error {
-	stagingDir := filepath.Join(rootDir, "update")
-	if err := os.RemoveAll(stagingDir); err != nil {
-		return fmt.Errorf("清理更新目录失败：%w", err)
-	}
-	defer cleanupUpdatePath(stagingDir)
-	if err := helpers.ExtractTarGz(archivePath, stagingDir); err != nil {
-		return fmt.Errorf("解压更新包失败：%w", err)
-	}
-	// 发布包内有一层 QMediaSync_linux_<arch>/ 目录。
-	srcDir := stagingDir
-	if entries, err := os.ReadDir(stagingDir); err == nil && len(entries) == 1 && entries[0].IsDir() {
-		srcDir = filepath.Join(stagingDir, entries[0].Name())
-	}
-	return InstallReleaseFiles(srcDir, rootDir, "QMediaSync")
-}
-
-// renameInstallPath 供测试注入替换中途的失败。
-var renameInstallPath = os.Rename
-
-// InstallReleaseFiles 替换程序和 web_statics/，旧文件移到 rootDir/old/；任一步失败都恢复已处理的条目。
-// binaryName 由 Windows 或 systemd 更新入口指定；scripts/ 仅供 Docker 使用。
-func InstallReleaseFiles(srcDir, rootDir, binaryName string) (err error) {
-	if err := validateReleaseFiles(srcDir, binaryName); err != nil {
-		return err
-	}
-	binary := filepath.Join(srcDir, binaryName)
-	if err := os.Chmod(binary, 0755); err != nil {
-		return fmt.Errorf("设置 %s 执行权限失败：%w", binaryName, err)
-	}
-	backupDir := filepath.Join(rootDir, "old")
-	if err := os.RemoveAll(backupDir); err != nil {
-		return fmt.Errorf("清理旧版本备份失败：%w", err)
-	}
-	if err := os.MkdirAll(backupDir, 0755); err != nil {
-		return fmt.Errorf("创建旧版本备份目录失败：%w", err)
-	}
-	// moved 中的条目原文件已移入备份目录（或原本不存在），回滚时目标位置只可能是新文件或空。
-	var moved []string
-	defer func() {
-		if err == nil {
-			return
-		}
-		for _, m := range slices.Backward(moved) {
-			dst := filepath.Join(rootDir, m)
-			backup := filepath.Join(backupDir, m)
-			if removeErr := os.RemoveAll(dst); removeErr != nil {
-				err = errors.Join(err, fmt.Errorf("回滚时删除新版本 %s 失败：%w", m, removeErr))
-				continue
-			}
-			if _, statErr := os.Lstat(backup); statErr != nil {
-				continue
-			}
-			if restoreErr := os.Rename(backup, dst); restoreErr != nil {
-				err = errors.Join(err, fmt.Errorf("回滚时恢复 %s 失败：%w", m, restoreErr))
-			}
-		}
-	}()
-	for _, name := range []string{binaryName, "web_statics"} {
-		dst := filepath.Join(rootDir, name)
-		if err := renameInstallPath(dst, filepath.Join(backupDir, name)); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("备份 %s 失败：%w", name, err)
-		}
-		moved = append(moved, name)
-		if err := renameInstallPath(filepath.Join(srcDir, name), dst); err != nil {
-			return fmt.Errorf("替换 %s 失败：%w", name, err)
-		}
-	}
-	return nil
-}
-
 // GetLastRelease 获取最新版本列表
 func GetLastRelease(c *gin.Context) {
 	force := c.Query("force")
-	channel := c.Query("channel")
+	channel := strings.TrimSpace(c.Query("channel"))
 	if channel == "" {
 		channel = "github"
 	}
-	passCache := false
-	if force == "1" {
-		passCache = true
+	if err := validation.OneOfString("channel", channel, []string{"github"}); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
 	}
+	passCache := force == "1"
 	releases, err := listReleases(passCache, channel)
 	if err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "UPDATE_RELEASE_LOOKUP_FAILED", Message: "获取最新版本失败，请稍后重试", Cause: err})
@@ -455,52 +254,82 @@ func UpdateToVersion(c *gin.Context) {
 	}
 	version := req.Version
 
-	var downloadURL, checksumURL string
-	var err error
-	var connType github.ConnectionType
-	var httpProxy string
+	ghUpdater := updater.NewGitHubUpdater("chen8945", "QMediaSync", helpers.Version)
+	downloadURL, checksumURL, releaseInfo, err := ghUpdater.GetReleaseDownloadURL(version)
+	if err != nil {
+		if errors.Is(err, updater.ErrReleaseUnavailable) {
+			httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "UPDATE_TARGET_UNAVAILABLE", Message: "指定版本不存在或未发布适合当前系统的下载文件，请选择其他版本", Cause: err})
+			return
+		}
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "UPDATE_RELEASE_LOOKUP_FAILED", Message: "获取版本信息失败，请稍后重试", Cause: err})
+		return
+	}
 
-	// Gitee 渠道暂未启用：本仓库尚未在 Gitee 发布。保留实现，待建立 Gitee 镜像仓库后取消注释并恢复 if/else 即可。
-	// if channel == "gitee" {
-	// 	giteeUpdater := updater.NewGiteeUpdater("chen8945", "QMediaSync", helpers.Version)
-	// 	downloadURL, _, _, err = giteeUpdater.GetReleaseDownloadURL(version)
-	// 	if err != nil {
-	// 		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "版本不存在", Data: nil})
-	// 		return
-	// 	}
-	// } else {
-	{
-		ghUpdater := updater.NewGitHubUpdater("chen8945", "QMediaSync", helpers.Version)
-		downloadURL, checksumURL, _, err = ghUpdater.GetReleaseDownloadURL(version)
-		if err != nil {
-			if errors.Is(err, updater.ErrReleaseUnavailable) {
-				httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "UPDATE_TARGET_UNAVAILABLE", Message: "指定版本不存在或未发布适合当前系统的下载文件，请选择其他版本", Cause: err})
-				return
-			}
+	var checksumSigURL string
+	if releaseInfo != nil {
+		checksumSigURL = releaseInfo.ChecksumSigURL
+	}
+	archiveName, err := updater.OfficialAssetFileName(downloadURL)
+	if err != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "UPDATE_RELEASE_LOOKUP_FAILED", Message: "获取版本信息失败，请稍后重试", Cause: err})
+		return
+	}
+	if checksumURL != "" {
+		if err := updater.ValidateOfficialReleaseURL(checksumURL); err != nil {
 			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "UPDATE_RELEASE_LOOKUP_FAILED", Message: "获取版本信息失败，请稍后重试", Cause: err})
 			return
 		}
-		var proxyUrl string
-		connType, proxyUrl = helpers.TestGithub(downloadURL, models.GetHTTPProxy())
-		if connType == github.ConnectionTypeFailed {
-			httpapi.Failure(c, http.StatusServiceUnavailable, httpapi.Error{Code: "UPDATE_SOURCE_UNAVAILABLE", Message: "无法连接 GitHub，请检查网络或代理设置后重试"})
+	}
+	if checksumSigURL != "" {
+		if err := updater.ValidateOfficialReleaseURL(checksumSigURL); err != nil {
+			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "UPDATE_RELEASE_LOOKUP_FAILED", Message: "获取版本信息失败，请稍后重试", Cause: err})
 			return
 		}
-		if connType == github.ConnectionTypeGitHubProxy {
-			if checksumURL != "" {
-				checksumURL = strings.Replace(proxyUrl, downloadURL, checksumURL, 1)
-			}
-			downloadURL = proxyUrl
+	}
+
+	var httpProxy string
+	connType, rewrittenURL := helpers.TestGithub(downloadURL, models.GetHTTPProxy())
+	if connType == github.ConnectionTypeFailed {
+		httpapi.Failure(c, http.StatusServiceUnavailable, httpapi.Error{Code: "UPDATE_SOURCE_UNAVAILABLE", Message: "无法连接 GitHub，请检查网络或代理设置后重试"})
+		return
+	}
+	if connType == github.ConnectionTypeGitHubProxy {
+		mirrorURL := github.GithubProxyURL
+		if access, accessErr := github.GetManager().GetBestConnection(); accessErr == nil && access.ProxyURL != "" {
+			mirrorURL = access.ProxyURL
 		}
-		if connType == github.ConnectionTypeProxy {
-			httpProxy = models.GetHTTPProxy()
+		downloadURL = rewrittenURL
+		if checksumURL != "" {
+			checksumURL, err = github.RewriteMirrorURL(mirrorURL, checksumURL)
+			if err != nil {
+				httpapi.Failure(c, http.StatusServiceUnavailable, httpapi.Error{Code: "UPDATE_SOURCE_UNAVAILABLE", Message: "无法通过镜像访问校验文件，请检查网络设置后重试", Cause: err})
+				return
+			}
+		}
+		if checksumSigURL != "" {
+			checksumSigURL, err = github.RewriteMirrorURL(mirrorURL, checksumSigURL)
+			if err != nil {
+				httpapi.Failure(c, http.StatusServiceUnavailable, httpapi.Error{Code: "UPDATE_SOURCE_UNAVAILABLE", Message: "无法通过镜像访问签名文件，请检查网络设置后重试", Cause: err})
+				return
+			}
 		}
 	}
-	// systemd 替换文件前必须校验更新包；未发布校验文件的旧版本在下载前拒绝。
-	if isSystemdOnlineUpdate() && checksumURL == "" {
+	if connType == github.ConnectionTypeProxy {
+		httpProxy = models.GetHTTPProxy()
+	}
+
+	requireSignature := strings.TrimSpace(updater.ReleaseSigningPublicKeyHex) != ""
+	requireChecksum := requireSignature || isSystemdOnlineUpdate() || connType == github.ConnectionTypeGitHubProxy
+	// systemd、镜像渠道或嵌入了发布公钥时，下载前必须存在对应校验/签名资源。
+	if requireChecksum && checksumURL == "" {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "UPDATE_CHECKSUM_MISSING", Message: "该版本未发布校验文件，无法在线更新，请手动下载安装"})
 		return
 	}
+	if requireSignature && checksumSigURL == "" {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "UPDATE_SIGNATURE_MISSING", Message: "该版本未发布签名文件，无法校验发布签名，请手动下载安装"})
+		return
+	}
+
 	currentUpdateMu.Lock()
 	if isUpdateTaskRunning(currentUpdateInfo) {
 		currentUpdateMu.Unlock()
@@ -525,9 +354,7 @@ func UpdateToVersion(c *gin.Context) {
 	go func() {
 		defer close(info.done)
 		updateFilePath := filepath.Join(helpers.ConfigDir, "tmp")
-		// 获取 URL 中的文件名
-		filename := filepath.Base(downloadURL)
-		updateFilename := filepath.Join(updateFilePath, filename)
+		updateFilename := filepath.Join(updateFilePath, archiveName)
 		failUpdate := func(err error) {
 			helpers.AppLogger.Errorf("更新任务失败：%v", err)
 			cleanupUpdatePackageOnDownloadError(updateFilename)
@@ -538,7 +365,7 @@ func UpdateToVersion(c *gin.Context) {
 				}
 			})
 		}
-		if err := os.MkdirAll(updateFilePath, 0777); err != nil {
+		if err := os.MkdirAll(updateFilePath, 0700); err != nil {
 			failUpdate(err)
 			return
 		}
@@ -560,7 +387,7 @@ func UpdateToVersion(c *gin.Context) {
 			failUpdate(err)
 			return
 		}
-		if err := verifyUpdatePackage(ctx, httpProxy, checksumURL, updateFilename, isSystemdOnlineUpdate()); err != nil {
+		if err := updater.VerifyUpdatePackage(ctx, httpProxy, checksumURL, checksumSigURL, updateFilename, v115open.DEFAULTUA, requireChecksum); err != nil {
 			failUpdate(err)
 			return
 		}
@@ -575,12 +402,12 @@ func UpdateToVersion(c *gin.Context) {
 			return
 		}
 		if runtime.GOOS == "windows" {
-			err = installWindowsUpdate(updateFilename)
+			err = updater.InstallWindowsUpdate(updateFilename, helpers.ConfigDir)
 			if err == nil {
 				err = triggerUpdate()
 			}
 		} else {
-			err = installDockerUpdate(updateFilename)
+			err = updater.InstallDockerUpdate(updateFilename, helpers.RootDir)
 		}
 		if err != nil {
 			failUpdate(err)
@@ -629,10 +456,10 @@ func CancelUpdate(c *gin.Context) {
 
 // listReleases 列出最新版本
 func listReleases(passCache bool, channel string) ([]version, error) {
-	cacheKey := "latest_releases"
-	if channel == "gitee" {
-		cacheKey = "latest_releases_gitee"
+	if err := validation.OneOfString("channel", channel, []string{"github"}); err != nil {
+		return nil, err
 	}
+	cacheKey := "latest_releases"
 	// 直接读取缓存
 	if !passCache {
 		cached := db.Cache.Get(cacheKey)
@@ -652,26 +479,11 @@ func listReleases(passCache bool, channel string) ([]version, error) {
 		}
 	}
 
-	var releases []updater.ReleaseInfo
-	var err error
-
-	// Gitee 渠道暂未启用：本仓库尚未在 Gitee 发布。保留实现，待建立 Gitee 镜像仓库后取消注释并恢复 if/else 即可。
-	// if channel == "gitee" {
-	// 	giteeUpdater := updater.NewGiteeUpdater("chen8945", "QMediaSync", helpers.Version)
-	// 	giteeUpdater.IncludePreRelease = false
-	// 	releases, err = giteeUpdater.GetLatestStableReleases(5)
-	// 	if err != nil {
-	// 		helpers.AppLogger.Errorf("查找 Gitee 最新版本失败：%v", err)
-	// 		return nil
-	// 	}
-	// } else {
-	{
-		ghUpdater := updater.NewGitHubUpdater("chen8945", "QMediaSync", helpers.Version)
-		ghUpdater.IncludePreRelease = false
-		releases, err = ghUpdater.GetLatestStableReleases(5)
-		if err != nil {
-			return nil, err
-		}
+	ghUpdater := updater.NewGitHubUpdater("chen8945", "QMediaSync", helpers.Version)
+	ghUpdater.IncludePreRelease = false
+	releases, err := ghUpdater.GetLatestStableReleases(5)
+	if err != nil {
+		return nil, err
 	}
 
 	if len(releases) == 0 {

@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"qmediasync/internal/validation"
-
-	"resty.dev/v3"
 )
 
 // proxyTransportField 传输层复用 validation 规则时的字段名，直接面向用户，用中文而非请求字段名。
@@ -57,10 +55,10 @@ func TestHttpProxyWithContext(ctx context.Context, proxyURL string) (bool, error
 	redactedProxy := validation.RedactParsedProxyURL(parsedProxy)
 
 	testURLs := []string{
-		"https://api.github.com",  // GitHub API，稳定可靠
-		"https://www.google.com",  // Google 首页
-		"http://www.baidu.com",    // 百度首页，国内访问
-		"https://httpstat.us/200", // HTTP 状态测试服务
+		"http://connectivitycheck.gstatic.com/generate_204", // 轻量 204 连通性检测
+		"https://cp.cloudflare.com/generate_204",            // Cloudflare 轻量 204 检测
+		"https://api.github.com",                            // GitHub API，稳定可靠
+		"http://www.baidu.com",                              // 百度首页，国内访问
 	}
 
 	var lastError error
@@ -164,11 +162,11 @@ func TestHttpProxyAdvancedWithContext(ctx context.Context, proxyURL string) (*Pr
 	defer transport.CloseIdleConnections()
 
 	testURLs := []TestURL{
-		{URL: "http://httpbin.org/ip", Description: "IP 检测服务"},
+		{URL: "http://connectivitycheck.gstatic.com/generate_204", Description: "连通性检测 (204)"},
+		{URL: "https://cp.cloudflare.com/generate_204", Description: "Cloudflare 连通性检测"},
 		{URL: "https://api.github.com", Description: "GitHub API"},
 		{URL: "https://www.google.com", Description: "Google 首页"},
 		{URL: "http://www.baidu.com", Description: "百度首页"},
-		{URL: "https://httpstat.us/200", Description: "HTTP 状态测试"},
 	}
 
 	successCount := 0
@@ -345,10 +343,4 @@ type TestURLResult struct {
 	ErrorMessage string        `json:"error_message,omitempty"`
 	StartTime    time.Time     `json:"start_time"`
 	Duration     time.Duration `json:"duration"`
-}
-
-// CloseRestyClient 在请求结束后收回私有连接池；Resty.Close 本身不释放 HTTP 空闲连接。
-func CloseRestyClient(client *resty.Client) error {
-	client.Client().CloseIdleConnections()
-	return client.Close()
 }

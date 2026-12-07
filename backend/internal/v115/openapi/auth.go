@@ -3,6 +3,7 @@ package v115open
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"time"
 
 	"qmediasync/internal/helpers"
@@ -48,7 +49,7 @@ func (c *OpenClient) GetQrCode() (*QrCodeDataReturn, error) {
 	data["client_id"] = credentials.appID
 	data["code_challenge"] = GenCodeChallenge(codeVerifier)
 	data["code_challenge_method"] = "sha256"
-	req := c.client.R().SetFormData(data).SetMethod("POST")
+	req := newOpenAPIRequest(http.MethodPost).setFormData(data)
 	qrData := StructOrArray[QrCodeData]{}
 	_, respData, err := c.doRequest("https://passportapi.115.com/open/authDeviceCode", req, MakeRequestConfig(0, 0, 0))
 	if err != nil {
@@ -80,7 +81,7 @@ func (c *OpenClient) QrCodeScanStatus(codeData *QrCodeData) (QrCodeScanStatus, e
 	data["uid"] = codeData.Uid
 	data["time"] = fmt.Sprint(codeData.Time)
 	data["sign"] = codeData.Sign
-	req := c.client.R().SetQueryParams(data).SetMethod("GET")
+	req := newOpenAPIRequest(http.MethodGet).setQueryParams(data)
 	_, respData, err := c.doRequest("https://qrcodeapi.115.com/get/status/", req, MakeRequestConfig(1, 1, 60), codeData.Uid, codeData.Sign)
 	if err != nil {
 		return QrCodeScanStatusExpired, err
@@ -144,7 +145,7 @@ func (c *OpenClient) GetToken(codeData *QrCodeDataReturn) (*TokenData, error) {
 	data := make(map[string]string)
 	data["uid"] = codeData.Uid
 	data["code_verifier"] = codeData.CodeVerifier
-	req := c.client.R().SetFormData(data).SetMethod("POST")
+	req := newOpenAPIRequest(http.MethodPost).setFormData(data)
 	_, respData, err := c.doRequest("https://passportapi.115.com/open/deviceCodeToToken", req, MakeRequestConfig(0, 0, 0), codeData.Uid, codeData.CodeVerifier)
 	if err != nil {
 		return nil, err
@@ -189,7 +190,7 @@ func (c *OpenClient) RefreshTokenContext(ctx context.Context, refreshToken strin
 	expectedRefreshToken := refreshToken
 	data := make(map[string]string)
 	data["refresh_token"] = refreshToken
-	req := c.client.R().SetContext(ctx).SetFormData(data).SetMethod("POST")
+	req := newOpenAPIRequest(http.MethodPost).setContext(ctx).setFormData(data)
 	refreshConfig := &RequestConfig{
 		MaxRetries:           refreshTokenRetryCount,
 		RetryDelay:           refreshTokenRetryDelay,

@@ -3,8 +3,8 @@ package tmdb
 import (
 	"context"
 	"fmt"
-
-	"qmediasync/internal/helpers"
+	"net/http"
+	"net/url"
 )
 
 type SearchMovie struct {
@@ -96,6 +96,7 @@ type PepolesRes struct {
 	Cast []Cast `json:"cast"` // 演员列表
 	Crew []Crew `json:"crew"` // 制作人员列表
 }
+
 type Image struct {
 	AspectRatio float64 `json:"aspect_ratio"` // 宽高比
 	FilePath    string  `json:"file_path"`    // 图片路径
@@ -103,6 +104,7 @@ type Image struct {
 	Width       int     `json:"width"`        // 宽度
 	ISO_639_1   string  `json:"iso_639_1"`    // 语言代码
 }
+
 type Images struct {
 	ID        int64   `json:"id"`        // 影片 ID
 	Backdrops []Image `json:"backdrops"` // 背景图片列表
@@ -114,6 +116,7 @@ type Keyword struct {
 	ID   int64  `json:"id"`   // 关键词 ID
 	Name string `json:"name"` // 关键词名称
 }
+
 type MovieKeywords struct {
 	ID       int64     `json:"id"`       // 影片 ID
 	Keywords []Keyword `json:"keywords"` // 关键词列表
@@ -139,140 +142,81 @@ type ReleasesDateResp struct {
 
 // https://developers.themoviedb.org/3/search/search-movies
 func (c *Client) SearchMovie(ctx context.Context, movieName string, year int, language string, switchLanguage bool, switchYear bool) (*SearchMovieResponse, error) {
-	respResult := SearchMovieResponse{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
-	req.SetQueryParam("query", movieName)
+	lang := c.resolveLanguage(language)
+	query := url.Values{}
+	query.Set("query", movieName)
 	if year > 0 {
 		if switchYear {
-			req.SetQueryParam("year", fmt.Sprintf("%d", year))
+			query.Set("year", fmt.Sprintf("%d", year))
 		} else {
-			req.SetQueryParam("primary_release_year", fmt.Sprintf("%d", year))
+			query.Set("primary_release_year", fmt.Sprintf("%d", year))
 		}
 	}
-	if language != "" {
-		req.SetQueryParam("language", language)
+	if lang != "" {
+		query.Set("language", lang)
 	}
-	resp, err := c.doRequest("/search/movie", req, MakeRequestConfig(2, 5, 5))
+
+	respResult, err := doTMDBJSON[SearchMovieResponse](c, ctx, "搜索电影失败", http.MethodGet, "/search/movie", query, MakeRequestConfig(2, 5, 5), true, true)
 	if err != nil {
-		helpers.TMDBLog.Errorf("搜索电影失败：%+v", err)
 		return nil, err
 	}
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("搜索电影失败：%s", resp.String())
-		return nil, fmt.Errorf("搜索电影失败：%s", resp.String())
-	}
 	if len(respResult.Results) == 0 && switchLanguage {
-		// 换一种语言搜索
-		if language == "en-US" {
-			language = "zh-CN"
-		} else {
-			language = "en-US"
-		}
-		return c.SearchMovie(ctx, movieName, year, language, false, switchYear)
+		return c.SearchMovie(ctx, movieName, year, fallbackImageLanguage(lang), false, switchYear)
 	}
-	return &respResult, nil
+	return respResult, nil
 }
 
 // https://api.themoviedb.org/3/movie/{movie_id}
 // 查询影片详情
 func (c *Client) GetMovieDetail(ctx context.Context, movieID int64, language string) (*MovieDetail, error) {
-	respResult := MovieDetail{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
-	// req.SetQueryParam("api_key", c.apiKey)
-	resp, err := c.doRequest(fmt.Sprintf("/movie/%d?language=%s", movieID, language), req, MakeRequestConfig(2, 5, 5))
-	if err != nil {
-		helpers.TMDBLog.Errorf("获取电影详情失败：%+v", err)
-		return nil, err
+	lang := c.resolveLanguage(language)
+	query := url.Values{}
+	if lang != "" {
+		query.Set("language", lang)
 	}
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("获取电影详情失败：%s", resp.String())
-		return nil, fmt.Errorf("获取电影详情失败：%s", resp.String())
-	}
-	return &respResult, nil
+	return doTMDBJSON[MovieDetail](c, ctx, "获取电影详情失败", http.MethodGet, fmt.Sprintf("/movie/%d", movieID), query, MakeRequestConfig(2, 5, 5), true, false)
 }
 
 func (c *Client) GetMoviePepoles(ctx context.Context, movieID int64, language string) (*PepolesRes, error) {
-	respResult := PepolesRes{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
-	resp, err := c.doRequest(fmt.Sprintf("/movie/%d/credits?language=%s", movieID, language), req, MakeRequestConfig(2, 5, 5))
-	if err != nil {
-		helpers.TMDBLog.Errorf("获取电影演员失败：%+v", err)
-		return nil, err
+	lang := c.resolveLanguage(language)
+	query := url.Values{}
+	if lang != "" {
+		query.Set("language", lang)
 	}
-
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("获取电影演员失败：%s", resp.String())
-		return nil, fmt.Errorf("获取电影演员失败：%s", resp.String())
-	}
-	return &respResult, nil
+	return doTMDBJSON[PepolesRes](c, ctx, "获取电影演员失败", http.MethodGet, fmt.Sprintf("/movie/%d/credits", movieID), query, MakeRequestConfig(2, 5, 5), false, false)
 }
 
 // https://api.themoviedb.org/3/movie/{movie_id}/images
 // 查询电影的图片
 func (c *Client) GetMovieImages(ctx context.Context, movieID int64, language string) (*Images, error) {
-	respResult := Images{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
-	// req.SetQueryParam("api_key", c.apiKey)
-	resp, err := c.doRequest(fmt.Sprintf("/movie/%d/images?language=%s", movieID, language), req, MakeRequestConfig(2, 5, 5))
+	lang := c.resolveLanguage(language)
+	path := fmt.Sprintf("/movie/%d/images", movieID)
+
+	query := url.Values{}
+	if lang != "" {
+		query.Set("language", lang)
+	}
+	respResult, err := doTMDBJSON[Images](c, ctx, "获取电影图片失败", http.MethodGet, path, query, MakeRequestConfig(2, 5, 5), true, true)
 	if err != nil {
-		helpers.TMDBLog.Errorf("获取电影图片失败：%+v", err)
 		return nil, err
 	}
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("获取电影图片失败：%s", resp.String())
-		return nil, fmt.Errorf("获取电影图片失败：%s", resp.String())
-	}
 	if len(respResult.Posters) == 0 && len(respResult.Backdrops) == 0 && len(respResult.Logos) == 0 {
-		if language == "en-US" {
-			language = "zh-CN"
-		}
-		// 重新查询
-		resp, err := c.doRequest(fmt.Sprintf("/movie/%d/images?language=%s", movieID, language), req, MakeRequestConfig(2, 5, 5))
-		if err != nil {
-			helpers.TMDBLog.Errorf("获取电影图片失败：%+v", err)
-			return nil, err
-		}
-		if !resp.IsStatusSuccess() {
-			helpers.TMDBLog.Errorf("获取电影图片失败：%s", resp.String())
-			return nil, fmt.Errorf("获取电影图片失败：%s", resp.String())
-		}
+		fallbackLang := fallbackImageLanguage(lang)
+		fallbackQuery := url.Values{}
+		fallbackQuery.Set("language", fallbackLang)
+		return doTMDBJSON[Images](c, ctx, "获取电影图片失败", http.MethodGet, path, fallbackQuery, MakeRequestConfig(2, 5, 5), true, true)
 	}
-	return &respResult, nil
+	return respResult, nil
 }
 
 // https://api.themoviedb.org/3/movie/{movie_id}/keywords
 // 查询电影的关键词（标签）
 func (c *Client) GetMovieKeywords(ctx context.Context, movieID int64) (*MovieKeywords, error) {
-	respResult := MovieKeywords{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
-	// req.SetQueryParam("api_key", c.apiKey)
-	resp, err := c.doRequest(fmt.Sprintf("/movie/%d/keywords", movieID), req, MakeRequestConfig(2, 5, 5))
-	if err != nil {
-		helpers.TMDBLog.Errorf("获取电影关键词失败：%+v", err)
-		return nil, err
-	}
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("获取电影关键词失败：%s", resp.String())
-		return nil, fmt.Errorf("获取电影关键词失败：%s", resp.String())
-	}
-	return &respResult, nil
+	return doTMDBJSON[MovieKeywords](c, ctx, "获取电影关键词失败", http.MethodGet, fmt.Sprintf("/movie/%d/keywords", movieID), nil, MakeRequestConfig(2, 5, 5), false, false)
 }
 
 // https://api.themoviedb.org/3/movie/{movie_id}/release_dates
 // 查询电影的发布日期，可以提取美国的分级
 func (c *Client) GetReleasesDate(ctx context.Context, movieID int64) (*ReleasesDateResp, error) {
-	respResult := ReleasesDateResp{}
-	req := c.resty.R().SetContext(ctx).SetMethod("GET").SetResult(&respResult)
-	// req.SetQueryParam("api_key", c.apiKey)
-	resp, err := c.doRequest(fmt.Sprintf("/movie/%d/release_dates", movieID), req, MakeRequestConfig(2, 5, 5))
-	// helpers.TMDBLog.Infof("获取电影发布日期响应：%s", resp.String())
-	if err != nil {
-		helpers.TMDBLog.Errorf("获取电影发布日期失败：%+v", err)
-		return nil, err
-	}
-	if !resp.IsStatusSuccess() {
-		helpers.TMDBLog.Errorf("获取电影发布日期失败：%s", resp.String())
-		return nil, fmt.Errorf("获取电影发布日期失败：%s", resp.String())
-	}
-	return &respResult, nil
+	return doTMDBJSON[ReleasesDateResp](c, ctx, "获取电影发布日期失败", http.MethodGet, fmt.Sprintf("/movie/%d/release_dates", movieID), nil, MakeRequestConfig(2, 5, 5), false, false)
 }

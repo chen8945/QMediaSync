@@ -13,6 +13,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/openlist"
 	v115open "qmediasync/internal/v115/openapi"
 )
 
@@ -122,21 +123,18 @@ func TestOpenListMetadataUploadPreservesPaths(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/fs/form":
+		case "/api/fs/put":
+			if r.Method != http.MethodPut {
+				t.Errorf("上传方法 = %s，期望 PUT", r.Method)
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
 			var err error
 			uploadedPath, err = url.PathUnescape(r.Header.Get("File-Path"))
 			if err != nil {
 				t.Error(err)
 			}
-			file, _, err := r.FormFile("file")
-			if err != nil {
-				t.Error(err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			defer file.Close()
-			defer r.MultipartForm.RemoveAll()
-			body, err := io.ReadAll(file)
+			body, err := io.ReadAll(r.Body)
 			original, sourceErr := os.ReadFile(localFile)
 			if err != nil || sourceErr != nil || string(body) != string(original) {
 				t.Errorf("上传内容 = %q，错误 = %v，源文件错误 = %v", body, err, sourceErr)
@@ -161,6 +159,7 @@ func TestOpenListMetadataUploadPreservesPaths(t *testing.T) {
 	if err := db.Db.Save(s.Account).Error; err != nil {
 		t.Fatal(err)
 	}
+	openlist.NewClient(s.Account.ID, s.Account.BaseUrl, s.Account.Username, s.Account.Password, s.Account.Token)
 	if !tasks[0].UploadOpenListFile(t.Context()) {
 		t.Fatalf("上传失败：%s", tasks[0].Error)
 	}

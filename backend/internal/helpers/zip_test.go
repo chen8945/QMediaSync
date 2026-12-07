@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -217,5 +218,168 @@ func TestExtractTarGz_拒绝通过已有符号链接写出目标目录(t *testin
 	}
 	if _, statErr := os.Stat(filepath.Join(outside, "evil.txt")); !os.IsNotExist(statErr) {
 		t.Fatalf("不应通过符号链接写入目标目录外，stat error: %v", statErr)
+	}
+}
+
+func writeTestZip(t *testing.T, entries ...struct {
+	name string
+	mode os.FileMode
+	body string
+}) string {
+	t.Helper()
+	archivePath := filepath.Join(t.TempDir(), "archive.zip")
+	f, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatalf("创建测试 zip 失败: %v", err)
+	}
+	defer f.Close()
+
+	zw := zip.NewWriter(f)
+	for _, entry := range entries {
+		h := &zip.FileHeader{Name: entry.name, Method: zip.Deflate}
+		if entry.mode != 0 {
+			h.SetMode(entry.mode)
+		}
+		w, err := zw.CreateHeader(h)
+		if err != nil {
+			t.Fatalf("写入 zip header 失败: %v", err)
+		}
+		if entry.body != "" {
+			if _, err := w.Write([]byte(entry.body)); err != nil {
+				t.Fatalf("写入 zip 内容失败: %v", err)
+			}
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("关闭 zip writer 失败: %v", err)
+	}
+	return archivePath
+}
+
+func TestExtractTarGz_拒绝所有符号链接和硬链接(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		typeflag byte
+	}{
+		{name: "目录内符号链接", typeflag: tar.TypeSymlink},
+		{name: "硬链接", typeflag: tar.TypeLink},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dst := filepath.Join(t.TempDir(), "dst")
+			archivePath := writeTestTarGz(t,
+				testTarEntry{name: "target.txt", typeflag: tar.TypeReg, body: "ok"},
+				testTarEntry{name: "link", typeflag: tc.typeflag, linkname: "target.txt"},
+			)
+			err := ExtractTarGz(archivePath, dst)
+			if err == nil || !strings.Contains(err.Error(), "不允许") || !strings.Contains(err.Error(), "符号链接") {
+				t.Fatalf("期望拒绝 %s，实际错误: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestExtractZip_拒绝符号链接(t *testing.T) {
+	dst := filepath.Join(t.TempDir(), "dst")
+	archivePath := writeTestZip(t, struct {
+		name string
+		mode os.FileMode
+		body string
+	}{
+		name: "evil-link",
+		mode: os.ModeSymlink | 0o777,
+		body: "../../outside",
+	})
+	err := ExtractZip(archivePath, dst)
+	if err == nil || !strings.Contains(err.Error(), "不允许") || !strings.Contains(err.Error(), "符号链接") {
+		t.Fatalf("期望拒绝 zip 符号链接，实际错误: %v", err)
+	}
+}
+
+func TestExtractArchive_限制文件数量和总大小(t *testing.T) {
+	t.Run("TarGz大小限制", func(t *testing.T) {
+		oldLimit := maxArchiveExtractBytes
+		maxArchiveExtractBytes = 10
+		t.Cleanup(func() { maxArchiveExtractBytes = oldLimit })
+
+		dst := filepath.Join(t.TempDir(), "dst")
+		archivePath := writeTestTarGz(t, testTarEntry{
+			name:     "big.txt",
+			typeflag: tar.TypeReg,
+			body:     strings.Repeat("a", 11),
+		})
+		if err := ExtractTarGz(archivePath, dst); err == nil || !strings.Contains(err.Error(), "超出限制") {
+			t.Fatalf("期望拒绝超限 tar.gz，实际错误: %v", err)
+		}
+	})
+
+	t.Run("TarGz数量限制", func(t *testing.T) {
+		oldCount := maxArchiveExtractFiles
+		maxArchiveExtractFiles = 2
+		t.Cleanup(func() { maxArchiveExtractFiles = oldCount })
+
+		dst := filepath.Join(t.TempDir(), "dst")
+		archivePath := writeTestTarGz(t,
+			testTarEntry{name: "a.txt", typeflag: tar.TypeReg, body: "a"},
+			testTarEntry{name: "b.txt", typeflag: tar.TypeReg, body: "b"},
+			testTarEntry{name: "c.txt", typeflag: tar.TypeReg, body: "c"},
+		)
+		if err := ExtractTarGz(archivePath, dst); err == nil || !strings.Contains(err.Error(), "超出限制") {
+			t.Fatalf("期望拒绝超文件数 tar.gz，实际错误: %v", err)
+		}
+	})
+
+	t.Run("Zip大小限制", func(t *testing.T) {
+		oldLimit := maxArchiveExtractBytes
+		maxArchiveExtractBytes = 10
+		t.Cleanup(func() { maxArchiveExtractBytes = oldLimit })
+
+		dst := filepath.Join(t.TempDir(), "dst")
+		archivePath := writeTestZip(t, struct {
+			name string
+			mode os.FileMode
+			body string
+		}{name: "big.txt", mode: 0o644, body: strings.Repeat("b", 11)})
+		if err := ExtractZip(archivePath, dst); err == nil || !strings.Contains(err.Error(), "超出限制") {
+			t.Fatalf("期望拒绝超限 zip，实际错误: %v", err)
+		}
+	})
+
+	t.Run("Zip数量限制", func(t *testing.T) {
+		oldCount := maxArchiveExtractFiles
+		maxArchiveExtractFiles = 2
+		t.Cleanup(func() { maxArchiveExtractFiles = oldCount })
+
+		dst := filepath.Join(t.TempDir(), "dst")
+		var entries []struct {
+			name string
+			mode os.FileMode
+			body string
+		}
+		for i := range 3 {
+			entries = append(entries, struct {
+				name string
+				mode os.FileMode
+				body string
+			}{name: fmt.Sprintf("f%d.txt", i), mode: 0o644, body: "x"})
+		}
+		archivePath := writeTestZip(t, entries...)
+		if err := ExtractZip(archivePath, dst); err == nil || !strings.Contains(err.Error(), "超出限制") {
+			t.Fatalf("期望拒绝超文件数 zip，实际错误: %v", err)
+		}
+	})
+}
+
+func TestSafeArchiveModeStripsDangerousBits(t *testing.T) {
+	if got := safeArchiveMode(os.ModeSetuid|os.ModeSetgid|os.ModeSticky|0o777, false); got != 0o755 {
+		t.Fatalf("file safeArchiveMode = %o, want 0755", got)
+	}
+	if got := safeArchiveMode(os.ModeSetgid|0o777, true); got != 0o755 {
+		t.Fatalf("dir safeArchiveMode = %o, want 0755", got)
+	}
+	if got := safeArchiveMode(0, false); got != 0o644 {
+		t.Fatalf("zero file safeArchiveMode = %o, want 0644", got)
+	}
+	if got := safeArchiveMode(0, true); got != 0o755 {
+		t.Fatalf("zero dir safeArchiveMode = %o, want 0755", got)
 	}
 }

@@ -36,13 +36,19 @@ type Item struct {
 
 // Type 获取 JSON 项类型
 func (i *Item) Type() JsonType {
+	if i == nil {
+		return ""
+	}
 	return i.jType
 }
 
 // Put 为对象设置键值对
 func (i *Item) Put(key string, value *Item) {
-	if i.jType != JsonTypeObj || value == nil {
+	if i == nil || i.jType != JsonTypeObj || value == nil {
 		return
+	}
+	if i.obj == nil {
+		i.obj = make(map[string]*Item)
 	}
 	i.obj[key] = value
 }
@@ -55,7 +61,7 @@ func (i *Item) Attr(key string) *TempItem {
 
 // RangeObj 遍历对象
 func (i *Item) RangeObj(callback func(key string, value *Item) error) error {
-	if i.jType != JsonTypeObj {
+	if i == nil || i.jType != JsonTypeObj || callback == nil {
 		return nil
 	}
 	for k, v := range i.obj {
@@ -71,7 +77,7 @@ func (i *Item) RangeObj(callback func(key string, value *Item) error) error {
 
 // DelKey 删除对象中的指定键
 func (i *Item) DelKey(key string) {
-	if i.jType != JsonTypeObj {
+	if i == nil || i.jType != JsonTypeObj {
 		return
 	}
 	delete(i.obj, key)
@@ -79,7 +85,7 @@ func (i *Item) DelKey(key string) {
 
 // Append 向数组添加元素
 func (i *Item) Append(values ...*Item) {
-	if i.jType != JsonTypeArr || len(values) == 0 {
+	if i == nil || i.jType != JsonTypeArr || len(values) == 0 {
 		return
 	}
 	for _, value := range values {
@@ -92,6 +98,9 @@ func (i *Item) Append(values ...*Item) {
 
 // ValuesArr 获取数组中的所有值
 func (i *Item) ValuesArr() []*Item {
+	if i == nil {
+		return nil
+	}
 	return i.arr
 }
 
@@ -103,7 +112,7 @@ func (i *Item) Idx(index int) *TempItem {
 
 // PutIdx 设置数组指定索引的 Item
 func (i *Item) PutIdx(index int, newItem *Item) {
-	if i.jType != JsonTypeArr || newItem == nil || index < 0 {
+	if i == nil || i.jType != JsonTypeArr || newItem == nil || index < 0 {
 		return
 	}
 
@@ -119,7 +128,7 @@ func (i *Item) PutIdx(index int, newItem *Item) {
 
 // RangeArr 遍历数组
 func (i *Item) RangeArr(callback func(index int, value *Item) error) error {
-	if i.jType != JsonTypeArr {
+	if i == nil || i.jType != JsonTypeArr || callback == nil {
 		return nil
 	}
 	for idx, v := range i.arr {
@@ -138,7 +147,7 @@ func (i *Item) RangeArr(callback func(index int, value *Item) error) error {
 // 查找不到符合条件的属性时, 返回 -1
 func (i *Item) FindIdx(filterFunc func(val *Item) bool) int {
 	idx := -1
-	if i.jType != JsonTypeArr {
+	if i == nil || i.jType != JsonTypeArr || filterFunc == nil {
 		return idx
 	}
 	i.RangeArr(func(index int, value *Item) error {
@@ -156,7 +165,7 @@ func (i *Item) FindIdx(filterFunc func(val *Item) bool) int {
 // 如果 i 不为数组, 返回空数组 Item 对象
 func (i *Item) Filter(filterFunc func(val *Item) bool) *Item {
 	res := NewEmptyArr()
-	if i.jType != JsonTypeArr {
+	if i == nil || i.jType != JsonTypeArr || filterFunc == nil {
 		return res
 	}
 	i.RangeArr(func(_ int, value *Item) error {
@@ -170,7 +179,7 @@ func (i *Item) Filter(filterFunc func(val *Item) bool) *Item {
 
 // Map 将数组中的元素按照指定规则映射之后返回一个新数组
 func (i *Item) Map(mapFunc func(val *Item) any) []any {
-	if i.jType != JsonTypeArr {
+	if i == nil || i.jType != JsonTypeArr || mapFunc == nil {
 		return nil
 	}
 	res := make([]any, 0)
@@ -183,7 +192,7 @@ func (i *Item) Map(mapFunc func(val *Item) any) []any {
 
 // Shuffle 打乱数组, 只有当前 Item 是数组类型时才生效
 func (i *Item) Shuffle() {
-	if i.jType != JsonTypeArr {
+	if i == nil || i.jType != JsonTypeArr {
 		return
 	}
 	rand.Shuffle(i.Len(), func(j, k int) {
@@ -193,7 +202,7 @@ func (i *Item) Shuffle() {
 
 // DelIdx 删除数组元素
 func (i *Item) DelIdx(index int) {
-	if i.jType != JsonTypeArr {
+	if i == nil || i.jType != JsonTypeArr {
 		return
 	}
 	if index < 0 || index >= len(i.arr) {
@@ -207,6 +216,9 @@ func (i *Item) DelIdx(index int) {
 //	如果 Type 为 obj 或 arr, 返回子项个数
 //	如果 Type 为 val, 返回 0
 func (i *Item) Len() int {
+	if i == nil {
+		return 0
+	}
 	switch i.jType {
 	case JsonTypeObj:
 		return len(i.obj)
@@ -224,6 +236,9 @@ func (i *Item) Len() int {
 //	如果 Type 为 val, 值为 nil 或 "", 返回 true
 //	其余情况, 返回 false
 func (i *Item) Empty() bool {
+	if i == nil {
+		return true
+	}
 	switch i.jType {
 	case JsonTypeArr:
 		return len(i.arr) == 0

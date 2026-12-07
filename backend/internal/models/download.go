@@ -41,6 +41,12 @@ func (s DownloadStatus) String() string {
 // 全局下载队列实例。
 var GlobalDownloadQueue *DQ
 
+func signalGlobalDownloadQueue() {
+	if dq := GlobalDownloadQueue; dq != nil {
+		dq.signal()
+	}
+}
+
 // InitDQ 只创建队列；启动恢复完成后由应用开放派发。
 func InitDQ() bool {
 	if GlobalDownloadQueue != nil {

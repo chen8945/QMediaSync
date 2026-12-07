@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -32,28 +31,68 @@ func PathExists(path string) bool {
 	return err == nil || os.IsExist(err)
 }
 
-// 复制文件
+// streamCopyBufferSize 流式文件复制和分片校验共用的 64 KiB 缓冲区大小。
+const streamCopyBufferSize = 64 * 1024
+
+// CopyFile 以 64 KiB 流式缓冲复制文件，目标已存在时跳过并保留 0777 媒体文件权限。
 func CopyFile(src, dst string) error {
 	if PathExists(dst) {
-		fmt.Printf("文件已存在，跳过复制：%s\n", dst)
+		if AppLogger != nil {
+			AppLogger.Debugf("文件已存在，跳过复制：%s", dst)
+		}
 		return nil
 	}
-	input, err := os.ReadFile(src)
+
+	srcFile, err := os.Open(src)
 	if err != nil {
-		fmt.Printf("读取源文件失败：%s => %v", src, err)
-		return err
+		return fmt.Errorf("打开源文件失败：%w", err)
 	}
-	werr := WriteFileWithPerm(dst, input, 0777)
-	// dstPath := filepath.Dir(dst)
-	// err = CreateDirWithPerm(dstPath, 0777)
-	// if err != nil {
-	// 	fmt.Printf("创建目标目录失败：%v", err)
-	// 	return err
-	// }
-	// werr := os.WriteFile(dst, input, 0766)
-	if werr != nil {
-		fmt.Printf("写入目标文件失败：%s => %v", dst, werr)
-		return werr
+	defer srcFile.Close()
+
+	dir := filepath.Dir(dst)
+	if dir != "." && dir != "" {
+		if err := CreateDirWithPerm(dir, 0777); err != nil {
+			return fmt.Errorf("创建目标目录失败：%w", err)
+		}
+	}
+
+	return copyOpenedFileWithMode(srcFile, dst, 0777, nil)
+}
+
+func copyFileWithMode(src, dst string, perm os.FileMode, buf []byte) error {
+	srcFile, err := os.Open(src)
+	if err != nil {
+		return fmt.Errorf("打开源文件失败：%w", err)
+	}
+	defer srcFile.Close()
+
+	return copyOpenedFileWithMode(srcFile, dst, perm, buf)
+}
+
+func copyOpenedFileWithMode(srcFile *os.File, dst string, perm os.FileMode, buf []byte) (err error) {
+	dstFile, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return fmt.Errorf("写入目标文件失败：%w", err)
+	}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = dstFile.Close()
+		}
+		if err != nil {
+			_ = os.Remove(dst)
+		}
+	}()
+
+	if len(buf) == 0 {
+		buf = make([]byte, streamCopyBufferSize)
+	}
+	if _, err = io.CopyBuffer(dstFile, srcFile, buf); err != nil {
+		return fmt.Errorf("复制文件内容失败：%w", err)
+	}
+	closed = true
+	if err = dstFile.Close(); err != nil {
+		return fmt.Errorf("关闭目标文件失败：%w", err)
 	}
 	return nil
 }
@@ -141,32 +180,12 @@ func RemoveTempDir(dir string) {
 func ReadFileContent(filepath string) string {
 	content, err := os.ReadFile(filepath)
 	if err != nil {
-		fmt.Printf("读取文件内容失败：%s => %v", filepath, err)
+		if AppLogger != nil {
+			AppLogger.Warnf("读取文件内容失败：%s => %v", filepath, err)
+		}
 		return ""
 	}
 	return string(content)
-}
-
-func ChangePermissionsWithSudo(path string, mode string) error {
-	cmd := exec.Command("sudo", "chmod", mode, path)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("修改权限失败：%v，输出：%s", err, string(output))
-	}
-	return nil
-}
-
-func ChangeOwnerWithSudo(path, user, group string) error {
-	owner := user
-	if group != "" {
-		owner = user + ":" + group
-	}
-	cmd := exec.Command("sudo", "chown", owner, path)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("修改所有者失败：%v，输出：%s", err, string(output))
-	}
-	return nil
 }
 
 func IsRunningInDocker() bool {
@@ -424,13 +443,15 @@ func WriteFileWithPerm(filePath string, content []byte, perm os.FileMode) error 
 	return nil
 }
 
-// 将 srcDir 下的所有文件复制到 dstDir 下
+// CopyDir 将 srcDir 下的所有文件以 64 KiB 流式缓冲复制到 dstDir 下。
 func CopyDir(srcDir, dstDir string) error {
 	// 创建目标目录
 	err := os.MkdirAll(dstDir, 0755)
 	if err != nil {
 		return fmt.Errorf("创建目标目录失败：%v", err)
 	}
+
+	buf := make([]byte, streamCopyBufferSize)
 
 	// 遍历源目录
 	return filepath.Walk(srcDir, func(path string, info os.FileInfo, err error) error {
@@ -449,14 +470,8 @@ func CopyDir(srcDir, dstDir string) error {
 		if info.IsDir() {
 			// 创建子目录
 			return os.MkdirAll(destPath, info.Mode())
-		} else {
-			// 复制文件
-			data, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			return os.WriteFile(destPath, data, info.Mode())
 		}
+		return copyFileWithMode(path, destPath, info.Mode(), buf)
 	})
 }
 
@@ -491,9 +506,11 @@ func CalculateFileChunkMD5(filePath string, chunkSize int64) (*FileChunkMD5Resul
 		chunkSize = DefaultChunkSize
 	}
 
+	buf := make([]byte, streamCopyBufferSize)
+
 	if fileSize <= chunkSize {
 		hash := md5.New()
-		if _, err := io.Copy(hash, file); err != nil {
+		if _, err := io.CopyBuffer(hash, file, buf); err != nil {
 			return nil, fmt.Errorf("计算文件 MD5 失败：%v", err)
 		}
 		fileMD5 := hex.EncodeToString(hash.Sum(nil))
@@ -511,27 +528,23 @@ func CalculateFileChunkMD5(filePath string, chunkSize int64) (*FileChunkMD5Resul
 		chunkSize = (fileSize + int64(MaxChunkCount) - 1) / int64(MaxChunkCount)
 	}
 
-	var chunkMD5s []string
+	chunkMD5s := make([]string, 0, min(expectedChunks, MaxChunkCount))
 	fileHash := md5.New()
-	buf := make([]byte, chunkSize)
 	position := int64(0)
 
 	for position < fileSize {
-		remaining := fileSize - position
-		readSize := min(remaining, chunkSize)
-
-		n, err := file.ReadAt(buf[:readSize], position)
-		if err != nil && err != io.EOF {
+		readSize := min(fileSize-position, chunkSize)
+		chunkHash := md5.New()
+		n, err := io.CopyBuffer(io.MultiWriter(fileHash, chunkHash), io.LimitReader(file, readSize), buf)
+		if err != nil {
 			return nil, fmt.Errorf("读取文件分片失败：%v", err)
 		}
+		if n == 0 {
+			break
+		}
 
-		fileHash.Write(buf[:n])
-
-		chunkHash := md5.New()
-		chunkHash.Write(buf[:n])
 		chunkMD5s = append(chunkMD5s, hex.EncodeToString(chunkHash.Sum(nil)))
-
-		position += int64(n)
+		position += n
 	}
 
 	return &FileChunkMD5Result{

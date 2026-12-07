@@ -23,6 +23,7 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
+	"qmediasync/internal/openlist"
 	"qmediasync/internal/synccron"
 )
 
@@ -484,6 +485,7 @@ func TestUpdateThreadsApplies115RateConfigAfterSaving(t *testing.T) {
 		}
 		models.SettingsGlobal = oldSettings
 		models.SetThreadSettingsApplyHook(nil)
+		openlist.SetRateLimitConfig(0, openlist.DEFAULT_MAX_RETRIES, openlist.DEFAULT_RETRY_DELAY)
 		helpers.AppLogger = oldAppLogger
 	})
 
@@ -571,6 +573,7 @@ func TestUpdateThreadsUploadConcurrency(t *testing.T) {
 		models.SettingsGlobal, models.GlobalUploadQueue, models.GlobalDownloadQueue = oldSettings, oldUploadQueue, oldDownloadQueue
 		helpers.AppLogger = oldLogger
 		models.SetThreadSettingsApplyHook(nil)
+		openlist.SetRateLimitConfig(0, openlist.DEFAULT_MAX_RETRIES, openlist.DEFAULT_RETRY_DELAY)
 		if oldDownloadRunning {
 			oldDownloadQueue.Start()
 		}

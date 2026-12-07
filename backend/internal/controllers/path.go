@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	pathpkg "path"
@@ -110,36 +111,7 @@ func GetLocalPath(parentPath string) ([]DirResp, error) {
 			}
 		} else {
 			if helpers.IsFnOS {
-				// 飞牛环境下使用环境变量获取有权限的目录。
-				if helpers.AccessiblePathes == "" {
-					helpers.AccessiblePathes = os.Getenv("TRIM_DATA_ACCESSIBLE_PATHS")
-				}
-				// if helpers.SharePathes == "" {
-				helpers.SharePathes = os.Getenv("TRIM_DATA_SHARE_PATHS")
-				// }
-				helpers.AppLogger.Debugf("AccessiblePathes：%s", helpers.AccessiblePathes)
-				helpers.AppLogger.Debugf("SharePathes：%s", helpers.SharePathes)
-				if helpers.AccessiblePathes != "" || helpers.SharePathes != "" {
-					accessiblePaths := helpers.AccessiblePathes
-					sharePaths := helpers.SharePathes
-					if sharePaths != "" {
-						accessiblePaths += ":" + sharePaths
-					}
-					helpers.AppLogger.Debugf("合并后有权限访问的目录为：%s", accessiblePaths)
-					// 用冒号分割
-					paths := strings.SplitSeq(accessiblePaths, ":")
-					for path := range paths {
-						// 去掉首尾空格
-						path = strings.TrimSpace(path)
-						// 加入列表
-						pathes = append(pathes, DirResp{
-							Id:   path,
-							Name: path,
-							Path: path,
-						})
-					}
-				}
-				return pathes, nil
+				return getFnOSLocalPaths(), nil
 			} else {
 				// 获取根目录 / 的子目录列表
 				parentPath = "/"
@@ -168,6 +140,44 @@ func GetLocalPath(parentPath string) ([]DirResp, error) {
 	}
 
 	return pathes, nil
+}
+
+// getFnOSLocalPaths 返回飞牛环境下已授权的本地目录列表。
+func getFnOSLocalPaths() []DirResp {
+	pathes := make([]DirResp, 0)
+	accessiblePaths, sharePaths := helpers.FNPathesSnapshot(
+		os.Getenv("TRIM_DATA_ACCESSIBLE_PATHS"),
+		os.Getenv("TRIM_DATA_SHARE_PATHS"),
+	)
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Debugf("AccessiblePathes：%s", accessiblePaths)
+		helpers.AppLogger.Debugf("SharePathes：%s", sharePaths)
+	}
+	if accessiblePaths != "" || sharePaths != "" {
+		combined := accessiblePaths
+		if sharePaths != "" {
+			if combined != "" {
+				combined += ":" + sharePaths
+			} else {
+				combined = sharePaths
+			}
+		}
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Debugf("合并后有权限访问的目录为：%s", combined)
+		}
+		for path := range strings.SplitSeq(combined, ":") {
+			path = strings.TrimSpace(path)
+			if path == "" {
+				continue
+			}
+			pathes = append(pathes, DirResp{
+				Id:   path,
+				Name: path,
+				Path: path,
+			})
+		}
+	}
+	return pathes
 }
 
 // GetBrowseSortOptions 返回当前来源和浏览场景的排序能力。
@@ -948,9 +958,51 @@ func makeBaiduPanPathList(parentId string, folderName string, account *models.Ac
 	return newDir, nil
 }
 
+var fnOSSystemPaths = []string{"/dev", "/usr", "/etc", "/var", "/bin", "/lib", "/proc", "/run", "/boot", "/sbin", "/sys", "/srv", "/lib64"}
+
+func isLoopbackRemoteAddr(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(req.RemoteAddr))
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isPathWithinPrefix(p, prefix string) bool {
+	return p == prefix || strings.HasPrefix(p, prefix+"/")
+}
+
+func cleanFnOSAccessiblePath(rawPath string) (string, bool) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" || trimmed == "." || !strings.HasPrefix(trimmed, "/") {
+		return "", false
+	}
+	if strings.ContainsRune(trimmed, '\\') || strings.ContainsRune(trimmed, '\x00') {
+		return "", false
+	}
+	cleaned := pathpkg.Clean(trimmed)
+	if cleaned == "" || cleaned == "." || cleaned == "/" || !strings.HasPrefix(cleaned, "/") {
+		return "", false
+	}
+	for _, sysPath := range fnOSSystemPaths {
+		if isPathWithinPrefix(cleaned, sysPath) {
+			return "", false
+		}
+	}
+	return cleaned, true
+}
+
 // 更新飞牛有权限的目录
 // 飞牛执行目录授权操作后，会触发该接口调用
 func UpdateFNPath(c *gin.Context) {
+	if !helpers.IsFnOS || !isLoopbackRemoteAddr(c.Request) {
+		httpapi.Failure(c, http.StatusForbidden, httpapi.Error{Code: ErrorCodeForbidden, Message: "仅允许飞牛环境本机调用"})
+		return
+	}
 	var req requests.FNPathRequest
 	if err := c.ShouldBind(&req); err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
@@ -960,27 +1012,19 @@ func UpdateFNPath(c *gin.Context) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	// 用冒号分隔路径
+	// 用冒号分隔路径并清理校验
 	paths := strings.Split(req.Path, ":")
-	// 对每个路径进行清理
-	sysPathes := []string{"/dev", "/usr", "/etc", "/var", "/bin", "/lib", "/proc", "/run", "/boot", "/sbin", "/sys", "/srv", "/lib64"}
-	safePathes := make([]string, 0)
-mainloop:
-	for _, path := range paths {
-		p := filepath.Clean(path)
-		sp := ""
-		for _, sysPath := range sysPathes {
-			if strings.HasPrefix(p, sysPath) {
-				continue mainloop
-			}
-			sp = p
-		}
-		if sp != "" {
-			safePathes = append(safePathes, sp)
+	safePathes := make([]string, 0, len(paths))
+	for _, rawPath := range paths {
+		if safePath, ok := cleanFnOSAccessiblePath(rawPath); ok {
+			safePathes = append(safePathes, safePath)
 		}
 	}
-	helpers.AccessiblePathes = strings.Join(safePathes, ":")
-	helpers.AppLogger.Infof("更新飞牛有权限的目录为：%s", req.Path)
+	joined := strings.Join(safePathes, ":")
+	helpers.SetAccessiblePathes(joined)
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("更新飞牛有权限的目录为：%s", joined)
+	}
 	httpapi.Success(c, http.StatusOK, nil, "更新目录成功")
 }
 
@@ -1003,7 +1047,7 @@ func DeleteDir(c *gin.Context) {
 	switch account.SourceType {
 	case models.SourceType115:
 		client := account.Get115Client()
-		_, err = client.Del(context.Background(), []string{req.FileID}, req.ParentID)
+		err = check115FileOperationResult(client.Del(context.Background(), []string{req.FileID}, req.ParentID))
 	case models.SourceTypeBaiduPan:
 		client := account.GetBaiDuPanClient()
 		err = client.Del(context.Background(), []string{req.FileID})

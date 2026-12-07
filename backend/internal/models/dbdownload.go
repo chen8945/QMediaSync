@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -403,17 +404,29 @@ func (task *DbDownloadTask) DownloadBaiduPanFile(ctx context.Context) {
 	}
 	fileDetail, err := client.GetFileDetail(ctx, task.RemoteFileId, 1)
 	if err != nil {
-		helpers.AppLogger.Warnf("[下载] 获取文件详情失败：%s", err.Error())
+		safeMsg := helpers.SafeLogError(err, account.Token)
+		helpers.AppLogger.Warnf("[下载] 获取文件详情失败：%s", safeMsg)
+		task.Fail(errors.New(safeMsg))
+		return
+	}
+	if fileDetail == nil || fileDetail.Dlink == "" {
+		err := errors.New("百度网盘返回的下载链接为空")
+		helpers.AppLogger.Warnf("[下载] %s", err.Error())
 		task.Fail(err)
 		return
 	}
-	url := fmt.Sprintf("%s&access_token=%s", fileDetail.Dlink, account.Token)
-	helpers.AppLogger.Infof("[下载] 百度网盘文件下载链接：%s", url)
+	sep := "?"
+	if strings.Contains(fileDetail.Dlink, "?") {
+		sep = "&"
+	}
+	downloadURL := fileDetail.Dlink + sep + "access_token=" + url.QueryEscape(account.Token)
+	helpers.AppLogger.Infof("[下载] 开始下载百度网盘文件：%s", task.LocalFullPath)
 	// 下载文件到指定位置
-	downloadErr := task.downloadMetadataContext(ctx, url, "pan.baidu.com")
+	downloadErr := task.downloadMetadataContext(ctx, downloadURL, "pan.baidu.com")
 	if downloadErr != nil {
-		helpers.AppLogger.Warnf("[下载] 下载文件失败：%s", downloadErr.Error())
-		task.Fail(downloadErr)
+		safeMsg := helpers.SafeLogError(downloadErr, account.Token)
+		helpers.AppLogger.Warnf("[下载] 下载文件失败：%s", safeMsg)
+		task.Fail(errors.New(safeMsg))
 		return
 	}
 	// 下载完成
@@ -635,6 +648,7 @@ func AddDownloadTaskFromSyncFile(file *SyncFile, replaceBaseline ...string) erro
 	}
 	if err == nil {
 		publishDownloadQueueChanged(task, "created")
+		signalGlobalDownloadQueue()
 	}
 	return err
 }
@@ -726,6 +740,9 @@ func retryFailedDownloadTasks(ctx context.Context, maxRetry int) error {
 	}
 	helpers.AppLogger.Infof("重试失败的下载任务完成：成功 %d 个，因活跃同目标或状态变化跳过 %d 个", retried, skipped)
 	publishDownloadQueueChanged(nil, "retry_failed")
+	if retried > 0 {
+		signalGlobalDownloadQueue()
+	}
 	return nil
 }
 

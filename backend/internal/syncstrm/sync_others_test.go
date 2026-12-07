@@ -537,7 +537,8 @@ func TestStartOtherOpenListAuthenticationAndDirectoryPermissions(t *testing.T) {
 			s.StartOther()
 			if name == "directory-forbidden" {
 				result := s.scanResultSnapshot()
-				if len(s.PathErrChan) != 0 || good.Load() != 1 || bad.Load() != 4 || len(result.Failures) != 1 || result.Failures[0].Path != "/media/bad" {
+				// OpenList 客户端对明确 403 业务拒绝短路不重试，仅记录单目录失败并继续兄弟目录。
+				if len(s.PathErrChan) != 0 || good.Load() != 1 || bad.Load() != 1 || len(result.Failures) != 1 || result.Failures[0].Path != "/media/bad" {
 					t.Fatalf("fatal=%d good=%d bad=%d result=%+v", len(s.PathErrChan), good.Load(), bad.Load(), result)
 				}
 			} else {

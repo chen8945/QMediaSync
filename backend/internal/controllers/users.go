@@ -56,24 +56,57 @@ func LoginAction(c *gin.Context) {
 		return
 	}
 
-	credentialSessionMu.Lock()
-	defer credentialSessionMu.Unlock()
-
-	user, userErr := models.CheckLogin(username, password)
+	// 在锁外执行用户名查询与 bcrypt 密码核验，避免慢哈希阻塞并发登录与凭据修改。
+	snapshotUser, userErr := models.GetUserByUsername(username)
 	if userErr != nil {
-		if !errors.Is(userErr, gorm.ErrRecordNotFound) && !errors.Is(userErr, bcrypt.ErrMismatchedHashAndPassword) {
-			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "登录暂时不可用，请稍后重试", Cause: userErr})
+		if errors.Is(userErr, gorm.ErrRecordNotFound) {
+			models.CompareDummyPassword(password)
+			defaultLoginRateLimiter.RecordFailure(clientIP, username, "password_or_user_invalid")
+			writeLoginFailure(c)
+			return
+		}
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "登录暂时不可用，请稍后重试", Cause: userErr})
+		return
+	}
+	if snapshotUser == nil || snapshotUser.ID == 0 {
+		models.CompareDummyPassword(password)
+		defaultLoginRateLimiter.RecordFailure(clientIP, username, "password_or_user_invalid")
+		writeLoginFailure(c)
+		return
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(snapshotUser.Password), []byte(password)); err != nil {
+		if !errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "登录暂时不可用，请稍后重试", Cause: err})
 			return
 		}
 		defaultLoginRateLimiter.RecordFailure(clientIP, username, "password_or_user_invalid")
 		writeLoginFailure(c)
 		return
 	}
-	if user == nil || user.ID == 0 {
+
+	credentialSessionMu.Lock()
+	defer credentialSessionMu.Unlock()
+
+	user, userErr := models.GetUserById(snapshotUser.ID)
+	if userErr != nil {
+		if errors.Is(userErr, gorm.ErrRecordNotFound) {
+			defaultLoginRateLimiter.RecordFailure(clientIP, username, "password_or_user_invalid")
+			writeLoginFailure(c)
+			return
+		}
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "登录暂时不可用，请稍后重试", Cause: userErr})
+		return
+	}
+	if user == nil || user.ID == 0 ||
+		user.Username != snapshotUser.Username ||
+		user.Password != snapshotUser.Password ||
+		user.TwoFactorEnabled != snapshotUser.TwoFactorEnabled ||
+		user.TwoFactorSecret != snapshotUser.TwoFactorSecret {
 		defaultLoginRateLimiter.RecordFailure(clientIP, username, "password_or_user_invalid")
 		writeLoginFailure(c)
 		return
 	}
+	user.EnsurePasswordHashCost(password)
 
 	if user.IsTwoFactorEnabled() {
 		secret, err := helpers.DecryptLocalSecret(user.TwoFactorSecret)
@@ -350,6 +383,41 @@ func GetTwoFactorStatus(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, gin.H{"enabled": user.IsTwoFactorEnabled()}, "获取两步验证状态成功")
 }
 
+// verifyActiveSessionAndLoadUser 在持有 credentialSessionMu 时核验会话仍有效并加载最新用户。
+func verifyActiveSessionAndLoadUser(c *gin.Context, currentUser *models.User, internalMessage string) (*models.User, bool) {
+	if currentSession, ok := CurrentSession(c); ok {
+		session, err := models.GetActiveUserSession(currentSession.SessionID, time.Now().Unix())
+		if err != nil || session == nil || session.UserID != currentUser.ID {
+			if err == nil || errors.Is(err, gorm.ErrRecordNotFound) {
+				clearSessionCookies(c)
+				setAuthenticationChallenge(c)
+				httpapi.Failure(c, http.StatusUnauthorized, httpapi.Error{Code: ErrorCodeSessionInvalid, Message: "登录会话已失效"})
+				return nil, false
+			}
+			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: internalMessage, Cause: err})
+			return nil, false
+		}
+	}
+	user, err := models.GetUserById(currentUser.ID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if _, ok := CurrentSession(c); ok {
+				clearSessionCookies(c)
+			}
+		}
+		writeUserLookupFailure(c, err)
+		return nil, false
+	}
+	if user == nil || user.ID == 0 {
+		if _, ok := CurrentSession(c); ok {
+			clearSessionCookies(c)
+		}
+		writeUserLookupFailure(c, gorm.ErrRecordNotFound)
+		return nil, false
+	}
+	return user, true
+}
+
 // SetupTwoFactor 创建两步验证配置草稿。
 func SetupTwoFactor(c *gin.Context) {
 	c.Header("Cache-Control", "no-store, private")
@@ -358,9 +426,16 @@ func SetupTwoFactor(c *gin.Context) {
 		writeUserLookupFailure(c, gorm.ErrRecordNotFound)
 		return
 	}
-	user, err := models.GetUserById(currentUser.ID)
-	if err != nil {
-		writeUserLookupFailure(c, err)
+
+	credentialSessionMu.Lock()
+	defer credentialSessionMu.Unlock()
+
+	user, ok := verifyActiveSessionAndLoadUser(c, currentUser, "生成两步验证配置失败")
+	if !ok {
+		return
+	}
+	if user.IsTwoFactorEnabled() {
+		httpapi.Failure(c, http.StatusConflict, httpapi.Error{Code: "TWO_FACTOR_ALREADY_ENABLED", Message: "两步验证已启用"})
 		return
 	}
 	secret, otpURL, err := helpers.GenerateTOTPSecret("QMediaSync", user.Username)
@@ -398,9 +473,16 @@ func EnableTwoFactor(c *gin.Context) {
 		writeUserLookupFailure(c, gorm.ErrRecordNotFound)
 		return
 	}
-	user, err := models.GetUserById(currentUser.ID)
-	if err != nil {
-		writeUserLookupFailure(c, err)
+
+	credentialSessionMu.Lock()
+	defer credentialSessionMu.Unlock()
+
+	user, ok := verifyActiveSessionAndLoadUser(c, currentUser, "启用两步验证失败")
+	if !ok {
+		return
+	}
+	if user.IsTwoFactorEnabled() {
+		httpapi.Failure(c, http.StatusConflict, httpapi.Error{Code: "TWO_FACTOR_ALREADY_ENABLED", Message: "两步验证已启用"})
 		return
 	}
 	if user.TwoFactorPendingSecret == "" {
@@ -425,7 +507,10 @@ func EnableTwoFactor(c *gin.Context) {
 	if session, ok := CurrentSession(c); ok {
 		currentSessionID = session.SessionID
 	}
-	_ = models.RevokeOtherUserSessions(currentUser.ID, currentSessionID, "two_factor_changed")
+	if err := models.RevokeOtherUserSessions(currentUser.ID, currentSessionID, "two_factor_changed"); err != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "两步验证已启用，但撤销其他登录会话失败", Cause: err})
+		return
+	}
 	httpapi.Success(c, http.StatusOK, nil, "启用两步验证成功")
 }
 
@@ -446,9 +531,12 @@ func DisableTwoFactor(c *gin.Context) {
 		writeUserLookupFailure(c, gorm.ErrRecordNotFound)
 		return
 	}
-	user, err := models.GetUserById(currentUser.ID)
-	if err != nil {
-		writeUserLookupFailure(c, err)
+
+	credentialSessionMu.Lock()
+	defer credentialSessionMu.Unlock()
+
+	user, ok := verifyActiveSessionAndLoadUser(c, currentUser, "关闭两步验证失败")
+	if !ok {
 		return
 	}
 	if !user.IsTwoFactorEnabled() {
@@ -481,7 +569,10 @@ func DisableTwoFactor(c *gin.Context) {
 	if session, ok := CurrentSession(c); ok {
 		currentSessionID = session.SessionID
 	}
-	_ = models.RevokeOtherUserSessions(currentUser.ID, currentSessionID, "two_factor_changed")
+	if err := models.RevokeOtherUserSessions(currentUser.ID, currentSessionID, "two_factor_changed"); err != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "两步验证已关闭，但撤销其他登录会话失败", Cause: err})
+		return
+	}
 	httpapi.Success(c, http.StatusOK, nil, "关闭两步验证成功")
 }
 

@@ -629,3 +629,129 @@ func TestGet115URLMissPreservesSDKFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestKeyLockWithTimeoutRefCountsAndEvictsEntries(t *testing.T) {
+	var kl KeyLockWithTimeout
+
+	if !kl.TryAcquire("k1") {
+		t.Fatal("首次 TryAcquire 应成功")
+	}
+	if kl.TryAcquire("k1") {
+		t.Fatal("持有期间重复 TryAcquire 应返回 false")
+	}
+	if kl.LockWithTimeout("k1", 5*time.Millisecond) {
+		t.Fatal("持有期间超时加锁应返回 false")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if kl.lockContext(ctx, "k1", time.Second) {
+		t.Fatal("已取消上下文不应获取到锁")
+	}
+
+	acquired := make(chan bool, 1)
+	go func() {
+		acquired <- kl.LockWithTimeout("k1", time.Second)
+	}()
+	time.Sleep(10 * time.Millisecond)
+	kl.Unlock("k1")
+	if !<-acquired {
+		t.Fatal("释放锁后等待方应立即获锁")
+	}
+	kl.Unlock("k1")
+
+	kl.mu.Lock()
+	remaining := len(kl.entries)
+	kl.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("引用归零后条目应从 map 删除，实际剩余 %d", remaining)
+	}
+}
+
+func TestCheckURLValidityRejectsNonHTTPSchemes(t *testing.T) {
+	for _, raw := range []string{"", "file:///etc/passwd", "ftp://example.com/file.mkv", "://invalid"} {
+		if checkURLValidity(t.Context(), raw, "qms-test", time.Second) {
+			t.Fatalf("非 http/https 地址 %q 不应通过校验", raw)
+		}
+	}
+}
+
+func TestGet115UrlByPickCodeHEADGraceWindowAndSingleCacheHitInfoLog(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	setupControllerTestDB(t, &models.Account{}, &models.Settings{})
+
+	originalCache := db.Cache
+	originalLogger, originalLevel := helpers.AppLogger, helpers.ConfiguredLogLevel()
+	db.Cache = db.CacheGlobal{
+		CacheInstance: freecache.NewCache(1024 * 1024),
+		CacheSize:     1024 * 1024,
+	}
+	var output bytes.Buffer
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&output, "", 0)}
+	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
+	setup115PlaybackSettings(t, &models.Settings{
+		URLValidityCheckEnabled:        1,
+		URLValidityCheckTimeoutSeconds: 1,
+	})
+	t.Cleanup(func() {
+		db.Cache = originalCache
+		helpers.AppLogger = originalLogger
+		helpers.SetGlobalLogLevel(originalLevel)
+		v115URLValidityGrace.mu.Lock()
+		clear(v115URLValidityGrace.entries)
+		v115URLValidityGrace.mu.Unlock()
+	})
+
+	account := &models.Account{
+		Name:       "115 宽限窗口测试账号",
+		SourceType: models.SourceType115,
+		UserId:     "user-115-grace",
+	}
+	if err := db.Db.Create(account).Error; err != nil {
+		t.Fatalf("创建测试账号失败：%v", err)
+	}
+
+	var headRequests atomic.Int64
+	targetServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headRequests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer targetServer.Close()
+
+	pickCode := "pick-grace-" + fmt.Sprintf("%d", time.Now().UnixNano())
+	userAgent := "qms-grace-agent"
+	cachedURL := targetServer.URL + "/movie.mkv"
+	cacheKey := v115URLCacheKey(pickCode, 1, 0, userAgent)
+	db.Cache.Set(cacheKey, []byte(cachedURL), 3000)
+
+	for i := range 3 {
+		output.Reset()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		req := httptest.NewRequest(http.MethodGet, "/115/newurl?pickcode="+pickCode+"&userid="+account.UserId+"&force=1", nil)
+		req.Header.Set("User-Agent", userAgent)
+		c.Request = req
+		Get115UrlByPickCode(c)
+		if w.Code != http.StatusFound || w.Header().Get("Location") != cachedURL {
+			t.Fatalf("第 %d 次响应错误：code=%d loc=%q", i+1, w.Code, w.Header().Get("Location"))
+		}
+		if lines := strings.Count(output.String(), "[INFO]"); lines != 1 {
+			t.Fatalf("缓存命中应只输出 1 条 INFO 日志，实际 %d 条：%s", lines, output.String())
+		}
+	}
+	if got := headRequests.Load(); got != 1 {
+		t.Fatalf("5 秒宽限窗口内重复命中应仅发 1 次 HEAD 请求，实际 %d 次", got)
+	}
+
+	// 更换缓存 URL 后应重新触发 HEAD 校验。
+	newCachedURL := targetServer.URL + "/movie-v2.mkv"
+	db.Cache.Set(cacheKey, []byte(newCachedURL), 3000)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	req := httptest.NewRequest(http.MethodGet, "/115/newurl?pickcode="+pickCode+"&userid="+account.UserId+"&force=1", nil)
+	req.Header.Set("User-Agent", userAgent)
+	c.Request = req
+	Get115UrlByPickCode(c)
+	if w.Code != http.StatusFound || w.Header().Get("Location") != newCachedURL || headRequests.Load() != 2 {
+		t.Fatalf("缓存 URL 变更后未重新校验 HEAD：code=%d loc=%q heads=%d", w.Code, w.Header().Get("Location"), headRequests.Load())
+	}
+}

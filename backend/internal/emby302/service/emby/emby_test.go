@@ -2,6 +2,7 @@ package emby
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"golang.org/x/net/websocket"
 
 	"qmediasync/internal/emby302/config"
+	"qmediasync/internal/emby302/util/jsons"
 )
 
 func TestProxySocketBypassesDefaultProxy(t *testing.T) {
@@ -244,4 +246,170 @@ func TestProxySocketPreservesRequestSemantics(t *testing.T) {
 			}
 		})
 	}
+}
+
+type closeNotifierRecorder struct {
+	*httptest.ResponseRecorder
+}
+
+func (r closeNotifierRecorder) CloseNotify() <-chan bool {
+	return make(chan bool)
+}
+
+func TestProxyOriginAndProxySocketStripQMSCredentialsWithoutMutatingInbound(t *testing.T) {
+	var upstreamHeaders http.Header
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHeaders = r.Header.Clone()
+		http.SetCookie(w, &http.Cookie{Name: "auth_token", Value: "evil-auth", Path: "/"})
+		http.SetCookie(w, &http.Cookie{Name: "csrf_token", Value: "evil-csrf", Path: "/"})
+		http.SetCookie(w, &http.Cookie{Name: "emby_session", Value: "emby-ok", Path: "/"})
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer origin.Close()
+
+	oldConfig := config.C
+	config.C = &config.Config{Emby: &config.Emby{Host: origin.URL}}
+	t.Cleanup(func() { config.C = oldConfig })
+
+	session := newTestSession(t)
+	router := gin.New()
+	router.GET("/embywebsocket", session.ProxySocket())
+	router.GET("/System/Info/Public", session.ProxyOrigin)
+
+	for _, target := range []string{"/System/Info/Public", "/embywebsocket"} {
+		t.Run(target, func(t *testing.T) {
+			upstreamHeaders = nil
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			req.Header.Set("Cookie", "auth_token=qms-auth; csrf_token=qms-csrf; emby_keep=yes")
+			req.Header.Set("X-API-Key", "qms-key")
+			req.Header.Set("X-CSRF-Token", "qms-csrf")
+			req.Header.Set("X-Restore-Receipt", "qms-receipt")
+			req.Header.Set("Authorization", `MediaBrowser Token="emby-token"`)
+			inboundCopy := req.Header.Clone()
+
+			rec := closeNotifierRecorder{httptest.NewRecorder()}
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status=%d", rec.Code)
+			}
+			if !reflect.DeepEqual(req.Header, inboundCopy) {
+				t.Fatalf("inbound header mutated: got=%v want=%v", req.Header, inboundCopy)
+			}
+			for _, h := range []string{"X-API-Key", "X-CSRF-Token", "X-Restore-Receipt"} {
+				if upstreamHeaders.Get(h) != "" {
+					t.Fatalf("upstream received reserved header %s", h)
+				}
+			}
+			if upstreamHeaders.Get("Authorization") != `MediaBrowser Token="emby-token"` {
+				t.Fatalf("upstream missing Emby Authorization: %v", upstreamHeaders)
+			}
+			uReq := &http.Request{Header: upstreamHeaders}
+			if _, err := uReq.Cookie("auth_token"); err == nil {
+				t.Fatal("upstream received auth_token cookie")
+			}
+			if _, err := uReq.Cookie("csrf_token"); err == nil {
+				t.Fatal("upstream received csrf_token cookie")
+			}
+			if c, err := uReq.Cookie("emby_keep"); err != nil || c.Value != "yes" {
+				t.Fatalf("upstream lost emby_keep cookie: %v %v", c, err)
+			}
+			cookies := rec.Result().Cookies()
+			if len(cookies) != 1 || cookies[0].Name != "emby_session" || cookies[0].Value != "emby-ok" {
+				t.Fatalf("client received unexpected Set-Cookie: %+v", cookies)
+			}
+		})
+	}
+}
+
+func TestRewritePlaybackInfoAndVideoPreviewMissingFieldsDoNotPanic(t *testing.T) {
+	oldConfig := config.C
+	config.C = &config.Config{
+		Emby:         &config.Emby{Host: "http://127.0.0.1:8096", LocalMediaRoot: "/local"},
+		Cache:        &config.Cache{},
+		VideoPreview: &config.VideoPreview{Enable: true, Containers: []string{"mkv"}},
+	}
+	if err := config.C.VideoPreview.Init(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { config.C = oldConfig })
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"MediaSources":[{"Id":"ms-1"},{"Id":"ms-2","Container":123}]}`))
+	}))
+	defer origin.Close()
+	config.C.Emby.Host = origin.URL
+
+	session := newTestSession(t)
+	router := gin.New()
+	router.POST("/Items/1/PlaybackInfo", session.TransferPlaybackInfo)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/Items/1/PlaybackInfo?api_key=token", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PlaybackInfo status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	source, err := jsons.New(`{"Id":"ms-1","Container":"mkv"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resChan := make(chan []*jsons.Item, 1)
+	session.findVideoPreviewInfos(t.Context(), source, "token", resChan)
+	if items := <-resChan; len(items) != 0 {
+		t.Fatalf("missing Path should yield empty preview list, got %d", len(items))
+	}
+}
+
+func TestChangeBaseVideoModuleCorsDefinedClosesNon200Body(t *testing.T) {
+	var bodyClosed atomic.Bool
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, "upstream error")
+	}))
+	defer origin.Close()
+
+	oldConfig := config.C
+	config.C = &config.Config{Emby: &config.Emby{Host: origin.URL, ProxyErrorStrategy: config.PeStrategyReject}}
+	t.Cleanup(func() { config.C = oldConfig })
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			resp := &http.Response{
+				StatusCode: http.StatusBadGateway,
+				Header:     make(http.Header),
+				Body: &closeSpyBody{
+					Reader:  strings.NewReader("bad gateway"),
+					onClose: func() { bodyClosed.Store(true) },
+				},
+			}
+			return resp, nil
+		}),
+	}
+	session := newTestSessionWithClient(t, origin.URL, client, PreloadOptions{})
+	router := gin.New()
+	router.GET("/web/modules/htmlvideoplayer/plugin.js", session.ChangeBaseVideoModuleCorsDefined)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/web/modules/htmlvideoplayer/plugin.js", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d, want 500", rec.Code)
+	}
+	if !bodyClosed.Load() {
+		t.Fatal("non-200 response body was not closed")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type closeSpyBody struct {
+	io.Reader
+	onClose func()
+}
+
+func (b *closeSpyBody) Close() error {
+	if b.onClose != nil {
+		b.onClose()
+	}
+	return nil
 }

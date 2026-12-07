@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -217,7 +218,7 @@ func (c *OpenClient) GetFsListWithOptions(
 		data["custom_order"] = "1"
 	}
 	url := fmt.Sprintf("%s/open/ufile/files", OPEN_BASE_URL)
-	req := c.client.R().SetQueryParams(data).SetMethod("GET")
+	req := newOpenAPIRequest(http.MethodGet).setQueryParams(data)
 	_, respBytes, err := c.doAuthRequest(ctx, url, req, MakeRequestConfig(3, 1, 15), nil)
 	if err != nil {
 		helpers.V115Log.Errorf("调用 115 文件列表接口失败：错误类型=%T", err)
@@ -272,7 +273,7 @@ func (c *OpenClient) GetFsDetailByPath(ctx context.Context, path string) (*FileD
 	data["path"] = path
 	helpers.V115Log.Infof("调用文件详情接口，path：%s", path)
 	url := fmt.Sprintf("%s/open/folder/get_info", OPEN_BASE_URL)
-	req := c.client.R().SetFormData(data).SetMethod("POST")
+	req := newOpenAPIRequest(http.MethodPost).setFormData(data)
 	_, bodyBytes, err := c.doAuthRequest(ctx, url, req, MakeRequestConfig(3, 1, 60), nil)
 	if err != nil {
 		err = deletionDetailAbsenceError(bodyBytes, err)
@@ -348,7 +349,7 @@ func (c *OpenClient) getFsDetailByCid(ctx context.Context, fileId string, forDel
 	data := make(map[string]string)
 	data["file_id"] = fileId
 	url := fmt.Sprintf("%s/open/folder/get_info", OPEN_BASE_URL)
-	req := c.client.R().SetQueryParams(data).SetMethod("GET")
+	req := newOpenAPIRequest(http.MethodGet).setQueryParams(data)
 	var respData *FileDetail = &FileDetail{}
 	options := MakeRequestConfig(3, 1, 60)
 	if forDeletion {
@@ -425,7 +426,7 @@ func (c *OpenClient) ReName(ctx context.Context, fileId string, newName string) 
 	data["file_id"] = fileId
 	data["file_name"] = newName
 	url := fmt.Sprintf("%s/open/ufile/update", OPEN_BASE_URL)
-	req := c.client.R().SetFormData(data).SetMethod("POST")
+	req := newOpenAPIRequest(http.MethodPost).setFormData(data)
 	respData := RespBaseBool[any]{}
 	_, respBytes, err := c.doAuthRequest(ctx, url, req, MakeRequestConfig(0, 0, 0), nil)
 	if err != nil {
@@ -433,13 +434,13 @@ func (c *OpenClient) ReName(ctx context.Context, fileId string, newName string) 
 		return false, err
 	}
 	jsonErr := json.Unmarshal(respBytes, &respData)
-	if jsonErr != nil || !respData.State {
-		if jsonErr != nil {
-			helpers.V115Log.Errorf("重命名 %s => %s 失败，原因=%q", fileId, newName, helpers.SafeLogError(jsonErr, requestLogSecrets(req)...))
-		} else {
-			helpers.V115Log.Errorf("重命名 %s => %s 失败", fileId, newName)
-		}
+	if jsonErr != nil {
+		helpers.V115Log.Errorf("重命名 %s => %s 失败，原因=%q", fileId, newName, helpers.SafeLogError(jsonErr, requestLogSecrets(req)...))
 		return false, helpers.WithLogSecrets(jsonErr, requestLogSecrets(req)...)
+	}
+	if !respData.State || respData.Code != 0 || respData.Errno != 0 {
+		helpers.V115Log.Errorf("重命名 %s => %s 失败", fileId, newName)
+		return false, helpers.WithLogSecrets(NewOpenAPIResponseError(respData.Code, respData.Errno, respData.Message, respData.Error, "115 重命名文件失败"), requestLogSecrets(req)...)
 	}
 
 	return respData.State, nil
@@ -453,7 +454,7 @@ func (c *OpenClient) Move(ctx context.Context, fileIds []string, toFileId string
 	data["file_ids"] = strings.Join(fileIds, ",")
 	data["to_cid"] = toFileId
 	url := fmt.Sprintf("%s/open/ufile/move", OPEN_BASE_URL)
-	req := c.client.R().SetFormData(data).SetMethod("POST")
+	req := newOpenAPIRequest(http.MethodPost).setFormData(data)
 	respData := RespBaseBool[any]{}
 	_, respBytes, err := c.doAuthRequest(ctx, url, req, MakeRequestConfig(0, 0, 0), nil)
 	if err != nil {
@@ -461,13 +462,13 @@ func (c *OpenClient) Move(ctx context.Context, fileIds []string, toFileId string
 		return false, err
 	}
 	jsonErr := json.Unmarshal(respBytes, &respData)
-	if jsonErr != nil || !respData.State {
-		if jsonErr != nil {
-			helpers.V115Log.Errorf("移动文件失败：%+v => %s，原因=%q", fileIds, toFileId, helpers.SafeLogError(jsonErr, requestLogSecrets(req)...))
-		} else {
-			helpers.V115Log.Errorf("移动文件失败：%+v => %s", fileIds, toFileId)
-		}
+	if jsonErr != nil {
+		helpers.V115Log.Errorf("移动文件失败：%+v => %s，原因=%q", fileIds, toFileId, helpers.SafeLogError(jsonErr, requestLogSecrets(req)...))
 		return false, helpers.WithLogSecrets(jsonErr, requestLogSecrets(req)...)
+	}
+	if !respData.State || respData.Code != 0 || respData.Errno != 0 {
+		helpers.V115Log.Errorf("移动文件失败：%+v => %s", fileIds, toFileId)
+		return false, helpers.WithLogSecrets(NewOpenAPIResponseError(respData.Code, respData.Errno, respData.Message, respData.Error, "115 移动文件失败"), requestLogSecrets(req)...)
 	}
 	return respData.State, nil
 }
@@ -551,7 +552,7 @@ func (c *OpenClient) copyFiles(ctx context.Context, fileIDs []string, targetID s
 		data["nodupli"] = "1"
 	}
 	url := fmt.Sprintf("%s/open/ufile/copy", OPEN_BASE_URL)
-	req := c.client.R().SetFormData(data).SetMethod("POST")
+	req := newOpenAPIRequest(http.MethodPost).setFormData(data)
 	respData := RespBaseBool[json.RawMessage]{}
 	_, respBytes, err := c.doAuthRequest(ctx, url, req, MakeRequestConfig(0, 0, 0), nil)
 	secrets := requestLogSecrets(req)
@@ -598,7 +599,7 @@ func (c *OpenClient) deleteFiles(ctx context.Context, fileIds []string, parentFi
 		data["parent_id"] = parentFileId
 	}
 	url := fmt.Sprintf("%s/open/ufile/delete", OPEN_BASE_URL)
-	req := c.client.R().SetFormData(data).SetMethod("POST")
+	req := newOpenAPIRequest(http.MethodPost).setFormData(data)
 	respData := RespBaseBool[any]{}
 	response, respBytes, err := c.doAuthRequest(ctx, url, req, options, nil)
 	defer func() { err = helpers.WithLogSecrets(err, requestLogSecrets(req)...) }()
@@ -611,7 +612,7 @@ func (c *OpenClient) deleteFiles(ctx context.Context, fileIds []string, parentFi
 		parsed := len(respBytes) > 0 && json.Unmarshal(respBytes, &diagnostic) == nil
 		status := 0
 		if response != nil {
-			status = response.StatusCode()
+			status = response.StatusCode
 		}
 		apiErr, isAPI := errors.AsType[*OpenAPIError](err)
 		if isAPI {
@@ -648,7 +649,7 @@ func (c *OpenClient) deleteFiles(ctx context.Context, fileIds []string, parentFi
 	if err != nil {
 		return false, err
 	}
-	if response == nil || response.StatusCode() < 200 || response.StatusCode() >= 300 {
+	if response == nil || response.StatusCode < 200 || response.StatusCode >= 300 {
 		return false, fmt.Errorf("115 删除响应 HTTP 状态异常")
 	}
 	jsonErr := json.Unmarshal(respBytes, &respData)
@@ -668,7 +669,7 @@ func (c *OpenClient) MkDir(ctx context.Context, parentFileId string, fileName st
 	data["file_name"] = fileName
 	data["pid"] = parentFileId
 	url := fmt.Sprintf("%s/open/folder/add", OPEN_BASE_URL)
-	req := c.client.R().SetFormData(data).SetMethod("POST")
+	req := newOpenAPIRequest(http.MethodPost).setFormData(data)
 	respData := &MkDirData{}
 	_, respBytes, err := c.doAuthRequest(ctx, url, req, MakeRequestConfig(0, 0, 0), respData)
 	if err != nil {
@@ -677,13 +678,17 @@ func (c *OpenClient) MkDir(ctx context.Context, parentFileId string, fileName st
 	}
 	resp := RespBaseBool[json.RawMessage]{}
 	jsonErr := json.Unmarshal(respBytes, &resp)
-	if jsonErr != nil || !resp.State {
-		if jsonErr != nil {
-			helpers.V115Log.Errorf("解析新建文件夹响应失败，原因=%q", helpers.SafeLogError(jsonErr, requestLogSecrets(req)...))
-		} else {
-			helpers.V115Log.Errorf("新建文件夹失败")
-		}
+	if jsonErr != nil {
+		helpers.V115Log.Errorf("解析新建文件夹响应失败，原因=%q", helpers.SafeLogError(jsonErr, requestLogSecrets(req)...))
 		return "", helpers.WithLogSecrets(jsonErr, requestLogSecrets(req)...)
+	}
+	if !resp.State || resp.Code != 0 || resp.Errno != 0 {
+		helpers.V115Log.Errorf("新建文件夹失败")
+		return "", helpers.WithLogSecrets(NewOpenAPIResponseError(resp.Code, resp.Errno, resp.Message, resp.Error, "115 新建文件夹失败"), requestLogSecrets(req)...)
+	}
+	if strings.TrimSpace(respData.FileId) == "" {
+		helpers.V115Log.Errorf("新建文件夹失败：返回目录 ID 为空")
+		return "", helpers.WithLogSecrets(fmt.Errorf("115 新建文件夹未返回有效目录 ID"), requestLogSecrets(req)...)
 	}
 	return respData.FileId, nil
 }

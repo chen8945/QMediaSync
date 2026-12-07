@@ -55,11 +55,18 @@ func (s *SyncStrm) handleTempTableDiff() error {
 			if err := s.Context.Err(); err != nil {
 				return err
 			}
+			fileID := file.GetFileId()
+			failureID := fileID
+			if failureID == "" {
+				failureID = file.GetFullRemotePath()
+			}
 			s.scanMu.Lock()
-			succeeded := s.scanFiles[file.GetFileId()] == "succeeded"
+			_, failed := s.scanFailures["file:"+failureID]
+			_, baiduSucceeded := s.scanBaiduSucceeded[fileID]
+			succeeded := !failed && file.scanStatus != syncFileScanFailed && (baiduSucceeded || file.scanStatus == syncFileScanSucceeded)
 			s.scanMu.Unlock()
 			if succeeded && file.PickCode != "" && file.PickCode != "0" && !s.ledgerProtected(file.GetSyncFile(s, s.Account.BaseUrl)) {
-				successfulBaiduPaths[file.PickCode] = file.GetFileId()
+				successfulBaiduPaths[file.PickCode] = fileID
 			}
 		}
 	}
@@ -120,7 +127,7 @@ func (s *SyncStrm) handleTempTableDiff() error {
 				changed = append(changed, syncLedgerUpdate{id: file.ID, values: values})
 			}
 		}
-		if err := syncPositionTransaction(ledgerDB, positionChanged || len(deleted) > 0, func(tx *gorm.DB) error {
+		if err := syncPathPositionTransaction(ledgerDB, s.SyncPathId, positionChanged || len(deleted) > 0, func(tx *gorm.DB) error {
 			updatedAt := tx.NowFunc().Unix()
 			if len(unchanged) > 0 {
 				if err := tx.Model(&models.SyncFile{}).Where("sync_path_id = ? AND id IN ?", s.SyncPathId, unchanged).
@@ -153,7 +160,7 @@ func (s *SyncStrm) handleTempTableDiff() error {
 		if len(rows) == 0 {
 			return nil
 		}
-		if err := syncPositionTransaction(ledgerDB, true, func(tx *gorm.DB) error {
+		if err := syncPathPositionTransaction(ledgerDB, s.SyncPathId, true, func(tx *gorm.DB) error {
 			return tx.Session(&gorm.Session{SkipDefaultTransaction: true}).CreateInBatches(&rows, 32).Error
 		}); err != nil {
 			return fmt.Errorf("插入同步文件记录失败：%w", err)
@@ -187,7 +194,7 @@ func (s *SyncStrm) handleTempTableDiff() error {
 	// 新事实全部落库后再移除精确旧行；中途写入失败时保留旧事实。
 	for start := 0; start < len(supersededIDs); start += syncLedgerPageSize {
 		ids := supersededIDs[start:min(start+syncLedgerPageSize, len(supersededIDs))]
-		if err := syncPositionTransaction(ledgerDB, true, func(tx *gorm.DB) error {
+		if err := syncPathPositionTransaction(ledgerDB, s.SyncPathId, true, func(tx *gorm.DB) error {
 			return tx.Where("sync_path_id = ? AND id IN ?", s.SyncPathId, ids).Delete(&models.SyncFile{}).Error
 		}); err != nil {
 			return fmt.Errorf("删除已替换的百度旧路径记录失败：%w", err)
@@ -233,8 +240,18 @@ func updateSyncLedgerRows(tx *gorm.DB, syncPathID uint, rows []syncLedgerUpdate,
 
 // syncPositionTransaction 将失效区间包住提交，包括失败和提交结果不确定的退出。
 func syncPositionTransaction(handle *gorm.DB, changed bool, write func(*gorm.DB) error) error {
+	return syncPathPositionTransaction(handle, 0, changed, write)
+}
+
+// syncPathPositionTransaction 在已知 syncPathID 时仅失效并阻塞当前目录的逻辑位置快照。
+func syncPathPositionTransaction(handle *gorm.DB, syncPathID uint, changed bool, write func(*gorm.DB) error) error {
 	if changed {
-		finish := models.BeginSyncPositionMutation()
+		var finish func()
+		if syncPathID != 0 {
+			finish = models.BeginSyncPositionPathMutation(syncPathID)
+		} else {
+			finish = models.BeginSyncPositionMutation()
+		}
 		defer finish()
 	}
 	return handle.Transaction(func(tx *gorm.DB) error {

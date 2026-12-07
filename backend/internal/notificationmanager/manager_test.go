@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -670,5 +671,308 @@ func TestNotificationLateChannelCannotOverwriteReloadedRules(t *testing.T) {
 	}
 	if handler.sendCount.Load() != 0 || handler.stopCount != 0 {
 		t.Fatal("old channel preparation overwrote newer rules or retired the effective handler")
+	}
+}
+
+type blockingFanoutHandler struct {
+	started chan struct{}
+	release chan struct{}
+	err     error
+}
+
+func (h *blockingFanoutHandler) Send(ctx context.Context, _ *notification.Notification) error {
+	close(h.started)
+	select {
+	case <-h.release:
+		return h.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (*blockingFanoutHandler) GetChannelType() string { return "test" }
+func (*blockingFanoutHandler) IsHealthy() bool        { return true }
+
+func TestSendNotificationFansOutConcurrentlyAndJoinsErrors(t *testing.T) {
+	manager, _, _ := setupNotificationManagerTest(t)
+	h1 := &blockingFanoutHandler{started: make(chan struct{}), release: make(chan struct{}), err: errors.New("err-one")}
+	h2 := &blockingFanoutHandler{started: make(chan struct{}), release: make(chan struct{}), err: errors.New("err-two")}
+	manager.handlers[1] = &channelInfo{handler: h1, config: &notification.NotificationChannel{ID: 1, ChannelType: "meow"}}
+	manager.handlers[2] = &channelInfo{handler: h2, config: &notification.NotificationChannel{ID: 2, ChannelType: "bark"}}
+	manager.rules[string(notification.SystemAlert)] = []uint{1, 2}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- manager.SendNotification(t.Context(), &notification.Notification{Type: notification.SystemAlert, Title: "fanout"})
+	}()
+
+	// 两个渠道应同时启动，而非串行阻塞。
+	select {
+	case <-h1.started:
+	case <-time.After(time.Second):
+		t.Fatal("渠道 1 未启动")
+	}
+	select {
+	case <-h2.started:
+	case <-time.After(time.Second):
+		close(h1.release)
+		t.Fatal("渠道 2 未与渠道 1 并发执行")
+	}
+
+	close(h1.release)
+	close(h2.release)
+	err := <-done
+	if err == nil || !strings.Contains(err.Error(), "err-one") || !strings.Contains(err.Error(), "err-two") {
+		t.Fatalf("并发发送错误未通过 errors.Join 聚合：%v", err)
+	}
+}
+
+func TestEnqueueNotificationDropsWhenFullAndDrainsOnStopAllContext(t *testing.T) {
+	manager, _, buf := setupNotificationManagerTest(t)
+	gate := make(chan struct{})
+	var delivered atomic.Int32
+	gated := &testCallbackHandler{
+		fn: func(ctx context.Context, _ *notification.Notification) error {
+			select {
+			case <-gate:
+				delivered.Add(1)
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+	manager.handlers[1] = &channelInfo{handler: gated, config: &notification.NotificationChannel{ID: 1, ChannelType: "gated"}}
+	manager.rules[string(notification.SystemAlert)] = []uint{1}
+
+	// 占住 4 个 worker 并填满 256 个队列槽位。
+	accepted := 0
+	for i := range notificationQueueCapacity + notificationWorkerCount + 10 {
+		if manager.EnqueueNotification(&notification.Notification{Type: notification.SystemAlert, Title: fmt.Sprintf("msg-%d", i)}) {
+			accepted++
+		}
+		if i == notificationWorkerCount-1 {
+			// 等待 4 个 worker 取出前 4 条并阻塞在 gate，确保后续 256 条稳定填满缓冲通道。
+			deadline := time.Now().Add(time.Second)
+			for len(manager.queue) > 0 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}
+	if accepted != notificationQueueCapacity+notificationWorkerCount {
+		t.Fatalf("被接纳的通知数量=%d，期望 %d", accepted, notificationQueueCapacity+notificationWorkerCount)
+	}
+	if !strings.Contains(buf.String(), "通知队列已满") {
+		t.Fatalf("队列满丢弃时应输出 WARN 日志：%s", buf.String())
+	}
+
+	// 释放 gate 后调用 StopAllContext，必须在取消渠道前全部排空送达。
+	stopDone := make(chan error, 1)
+	go func() {
+		stopDone <- manager.StopAllContext(t.Context())
+	}()
+	// 确认在 drain 期间入队已被拒绝。
+	deadline := time.Now().Add(time.Second)
+	for manager.EnqueueNotification(&notification.Notification{Type: notification.SystemAlert, Title: "late"}) {
+		if time.Now().After(deadline) {
+			t.Fatal("StopAllContext 未拒绝新入队")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(gate)
+	if err := <-stopDone; err != nil {
+		t.Fatalf("StopAllContext 失败：%v", err)
+	}
+	if int(delivered.Load()) != accepted {
+		t.Fatalf("StopAllContext 未排空所有已入队通知：delivered=%d accepted=%d", delivered.Load(), accepted)
+	}
+}
+
+func TestReloadChannelPropagatesProxyToHTTPHandlers(t *testing.T) {
+	manager, conn, _ := setupNotificationManagerTest(t)
+	var proxied atomic.Int32
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxyServer.Close()
+
+	manager.getProxyURL = func() string { return proxyServer.URL }
+
+	channel := notification.NotificationChannel{ChannelType: "webhook", ChannelName: "proxied", IsEnabled: true}
+	if err := conn.Create(&channel).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(&notification.CustomWebhookChannelConfig{
+		ChannelID: channel.ID, Endpoint: "http://upstream.invalid/hook", Method: "POST", Format: "text", Template: "{{title}}",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(&notification.NotificationRule{
+		ChannelID: channel.ID, EventType: string(notification.SystemAlert), IsEnabled: true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.LoadChannels(); err != nil {
+		t.Fatalf("LoadChannels 失败：%v", err)
+	}
+	if err := manager.SendNotification(t.Context(), &notification.Notification{Type: notification.SystemAlert, Title: "via-proxy"}); err != nil {
+		t.Fatalf("经由重载代理发送失败：%v", err)
+	}
+	if proxied.Load() != 1 {
+		t.Fatalf("代理请求数=%d，期望 1", proxied.Load())
+	}
+
+	// 代理配置非法时 ReloadChannel 必须失败而不回退直连。
+	manager.getProxyURL = func() string { return "://bad-proxy" }
+	if err := manager.ReloadChannel(channel.ID); err == nil {
+		t.Fatal("非法代理配置下 ReloadChannel 应返回错误")
+	}
+}
+
+type testCallbackHandler struct {
+	fn func(context.Context, *notification.Notification) error
+}
+
+func (h *testCallbackHandler) Send(ctx context.Context, n *notification.Notification) error {
+	return h.fn(ctx, n)
+}
+func (*testCallbackHandler) GetChannelType() string { return "callback" }
+func (*testCallbackHandler) IsHealthy() bool        { return true }
+
+type trackingBackgroundHandler struct {
+	testBackgroundHandler
+	waited atomic.Bool
+}
+
+func (h *trackingBackgroundHandler) Wait(context.Context) error {
+	h.waited.Store(true)
+	return nil
+}
+
+func TestStopAllContextReturnsBoundedWhenHandlerIgnoresContext(t *testing.T) {
+	manager, _, _ := setupNotificationManagerTest(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(func() {
+		unblock()
+		manager.workerWG.Wait()
+	})
+
+	stuck := &testCallbackHandler{
+		fn: func(_ context.Context, _ *notification.Notification) error {
+			startOnce.Do(func() { close(started) })
+			// 故意忽略 ctx.Done()，验证 StopAllContext 不会被 <-done 无限阻塞。
+			<-release
+			return nil
+		},
+	}
+	bg := &trackingBackgroundHandler{}
+	var factoryStopped atomic.Bool
+	manager.factory.Stop = func(context.Context) error {
+		factoryStopped.Store(true)
+		return nil
+	}
+	manager.handlers[1] = &channelInfo{handler: stuck, config: &notification.NotificationChannel{ID: 1, ChannelType: "stuck"}}
+	manager.backgrounds[bg] = struct{}{}
+	manager.rules[string(notification.SystemAlert)] = []uint{1}
+
+	if !manager.EnqueueNotification(&notification.Notification{Type: notification.SystemAlert, Title: "hang"}) {
+		t.Fatal("测试通知入队失败")
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("worker 未进入阻塞处理器")
+	}
+
+	stopCtx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- manager.StopAllContext(stopCtx)
+	}()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("期望返回 DeadlineExceeded，实际：%v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("处理器忽略 ctx.Done() 时 StopAllContext 无限阻塞")
+	}
+	if !factoryStopped.Load() {
+		t.Fatal("排空超时后未继续调用 factory.Stop")
+	}
+	if !bg.waited.Load() {
+		t.Fatal("排空超时后未继续调用后台 handler.Wait")
+	}
+	manager.mu.RLock()
+	stopped := manager.stopped
+	manager.mu.RUnlock()
+	if !stopped {
+		t.Fatal("排空超时后未执行 StopAll")
+	}
+}
+
+func TestStopAllContextCancelDropsRemainingQueuedItemsImmediately(t *testing.T) {
+	manager, _, buf := setupNotificationManagerTest(t)
+	gate := make(chan struct{})
+	var sendCalls atomic.Int32
+	gated := &testCallbackHandler{
+		fn: func(ctx context.Context, _ *notification.Notification) error {
+			sendCalls.Add(1)
+			select {
+			case <-gate:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+	manager.handlers[1] = &channelInfo{handler: gated, config: &notification.NotificationChannel{ID: 1, ChannelType: "gated"}}
+	manager.rules[string(notification.SystemAlert)] = []uint{1}
+
+	for i := range notificationQueueCapacity + notificationWorkerCount {
+		if !manager.EnqueueNotification(&notification.Notification{Type: notification.SystemAlert, Title: fmt.Sprintf("msg-%d", i)}) {
+			t.Fatalf("第 %d 条通知意外入队失败", i)
+		}
+		if i == notificationWorkerCount-1 {
+			deadline := time.Now().Add(time.Second)
+			for sendCalls.Load() < notificationWorkerCount && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}
+	if sendCalls.Load() != notificationWorkerCount {
+		t.Fatalf("应有 %d 个 worker 阻塞在发送中，实际 %d", notificationWorkerCount, sendCalls.Load())
+	}
+
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := manager.StopAllContext(cancelCtx)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("取消停止返回意外错误：%v", err)
+	}
+
+	workersDone := make(chan struct{})
+	go func() {
+		manager.workerWG.Wait()
+		close(workersDone)
+	}()
+	select {
+	case <-workersDone:
+	case <-time.After(time.Second):
+		close(gate)
+		t.Fatal("worker 取消后未及时退出")
+	}
+
+	if got := sendCalls.Load(); got != notificationWorkerCount {
+		t.Fatalf("取消后仍处理了剩余排队通知：sendCalls=%d，期望 %d", got, notificationWorkerCount)
+	}
+	if failLogs := strings.Count(buf.String(), "发送失败"); failLogs > notificationWorkerCount {
+		t.Fatalf("关闭期间产生多余错误日志风暴：failLogs=%d（上限 %d）", failLogs, notificationWorkerCount)
 	}
 }

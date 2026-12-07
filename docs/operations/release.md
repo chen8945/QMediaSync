@@ -141,13 +141,13 @@ scripts/release/release.sh --simulate patch
 
 后端发布二进制使用 `-trimpath -tags=nomsgpack -ldflags="-s -w"` 构建，默认关闭 Gin 的 MsgPack 绑定和渲染支持，以减少发布包体积。
 
-发布 Actions 从 GitHub Secrets 读取 `FANART_API_KEY`、`OAUTH_RELAY_ENCRYPTION_KEY`、`SC_API_KEY`、`TMDB_ACCESS_TOKEN` 和 `TMDB_API_KEY`，分别注入发布二进制的 `ldflags` 或源码 Docker 构建参数。它们只是编译期默认值；运行时 `config/.env` / 环境变量仍按现有规则覆盖编译期值，数据库中的 UI 配置优先级也不变。
+发布 Actions 从 GitHub Secrets 读取 `FANART_API_KEY`、`OAUTH_RELAY_ENCRYPTION_KEY`、`SC_API_KEY`、`TMDB_ACCESS_TOKEN`、`TMDB_API_KEY` 与可选的 Ed25519 发布签名私钥 `RELEASE_SIGNING_PRIVATE_KEY`（以及可选仓库变量 `RELEASE_SIGNING_PUBLIC_KEY`，未显式配置时自动从私钥派生公钥），分别注入发布二进制的 `ldflags`（公钥注入 `qmediasync/internal/updater.ReleaseSigningPublicKeyHex`）或源码 Docker 构建参数。业务 API 密钥只是编译期默认值；运行时 `config/.env` / 环境变量仍按现有规则覆盖编译期值，数据库中的 UI 配置优先级也不变。
 
-创建 GitHub Release 前，workflow 对 `release-assets/` 下全部文件执行 `sha256sum` 生成 `checksums.txt` 并一同上传；在线更新依赖它校验下载包（见 [部署与持久化](deployment.md)），修改资产名称或删除该步骤时须同步 `updater.ChecksumsAssetName` 和 `controllers/update.go`。
+创建 GitHub Release 前，workflow 对 `release-assets/` 下全部文件执行 `sha256sum` 生成 `checksums.txt`；配置了 `RELEASE_SIGNING_PRIVATE_KEY` 时同时对其生成 Ed25519 签名 `checksums.txt.sig`（若同时配置 `RELEASE_SIGNING_PUBLIC_KEY` 则先核对公私钥匹配）并一同上传。在线更新通过 `updater.VerifyUpdatePackage` 校验下载包：当构建嵌入 `updater.ReleaseSigningPublicKeyHex` 时，强制要求 `checksums.txt` 与 `checksums.txt.sig` 均存在且 Ed25519 验签及 SHA-256 均通过；未嵌入公钥的本地开发或测试构建记录告警后降级为仅校验 SHA-256（见 [部署与持久化](deployment.md)）。修改资产名称或签名步骤时须同步 `updater.ChecksumsAssetName`、`updater.ChecksumsSignatureAssetName` 和 `controllers/update.go`。
 
 GitHub Release 的标题直接使用 `v<major>.<minor>.<patch>` tag，不额外添加 `Release` 前缀；正文取自上一步提交的 `.changes/v0.xx.xx.md`。release workflow 会拒绝重复 GitHub Release、缺失 `.changes/<tag>.md` 或任一源码 manifest 与 tag 版本不符的发布。
 
-发布二进制包按平台保留不同的运行文件：Linux `.tar.gz` 包包含 `scripts/docker-entrypoint.sh` 和 `scripts/watch_update.sh`，供 Docker 在线更新复用；systemd 在线更新只从该包取 `QMediaSync` 和 `web_statics/` 替换安装目录，修改包内这两项的名称或位置时须同步更新 `controllers/update.go`。Windows `.zip` 包只包含 `QMediaSync.exe`、`web_statics/` 和 `icon.ico`（存在时），不包含 Docker 脚本。Windows 在线更新由 `QMediaSync.exe -update <目录>` 完成，不执行这些 shell 脚本。
+发布二进制包按平台保留不同的运行文件：Linux `.tar.gz` 包包含 `scripts/docker-entrypoint.sh` 和 `scripts/watch_update.sh`，供 Docker 在线更新复用；systemd 在线更新只从该包取 `QMediaSync` 和 `web_statics/` 替换安装目录，修改包内这两项的名称或位置时须同步更新 `updater.InstallReleaseFiles` 与 `controllers/update.go`。Windows `.zip` 包只包含 `QMediaSync.exe`、`web_statics/` 和 `icon.ico`（存在时），不包含 Docker 脚本。Windows 在线更新由 `QMediaSync.exe -update <目录>` 复用 `updater.InstallReleaseFiles` 完成，不执行这些 shell 脚本。
 
 发布包不携带内嵌 PostgreSQL 二进制或旧库迁移页面；正常首次数据库配置向导仍嵌入应用。升级旧内嵌实例前的数据处理要求见 [数据库运维](database.md#旧内嵌数据库)。
 

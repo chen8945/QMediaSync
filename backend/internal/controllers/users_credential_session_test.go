@@ -509,6 +509,48 @@ func TestChangeCredentialsRevokesConcurrentOldPasswordLogin(t *testing.T) {
 	}
 }
 
+func TestLoginActionRejectsWhenCredentialsChangeBeforeLock(t *testing.T) {
+	fixture := setupCredentialChangeRouter(t)
+
+	// 在 GetUserByUsername（锁外快照）之后且 LoginAction 进入 GetUserById（锁内重查）前修改凭据，
+	// 验证 unlocked bcrypt 期间被修改密码的旧登录会被拒绝且不创建会话。
+	const queryHook = "test:change_credentials_during_login_bcrypt"
+	var hookOnce sync.Once
+	userQueries := 0
+	if err := db.Db.Callback().Query().After("gorm:query").Register(queryHook, func(tx *gorm.DB) {
+		if tx.Statement.Table == (models.User{}).TableName() {
+			userQueries++
+			if userQueries == 1 {
+				hookOnce.Do(func() {
+					changeResp := httptest.NewRecorder()
+					fixture.router.ServeHTTP(changeResp, newCredentialChangeRequest(t, fixture.current, fixture.currentCSRF, "admin", "changed-during-bcrypt"))
+					if changeResp.Code != http.StatusOK {
+						t.Errorf("并发修改凭据失败: HTTP=%d body=%s", changeResp.Code, changeResp.Body.String())
+					}
+				})
+			}
+		}
+	}); err != nil {
+		t.Fatalf("注册测试钩子失败: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = db.Db.Callback().Query().Remove(queryHook)
+	})
+
+	loginResponse := httptest.NewRecorder()
+	fixture.router.ServeHTTP(loginResponse, newLoginRequest(t, "admin", "old-password"))
+	if loginResponse.Code != http.StatusUnauthorized {
+		t.Fatalf("锁外 bcrypt 期间凭据已变更时应拒绝登录，实际 HTTP=%d body=%s", loginResponse.Code, loginResponse.Body.String())
+	}
+	active, err := models.ListActiveUserSessions(fixture.user.ID, "", time.Now().Unix())
+	if err != nil {
+		t.Fatalf("查询活动会话失败: %v", err)
+	}
+	if len(active) != 0 {
+		t.Fatalf("被拒绝的旧密码登录不应创建活动会话：%#v", active)
+	}
+}
+
 func TestChangeCredentialsKeepsAPIKeyUsable(t *testing.T) {
 	fixture := setupCredentialChangeRouter(t)
 	_, rawAPIKey, err := models.CreateAPIKey(fixture.user.ID, "automation")

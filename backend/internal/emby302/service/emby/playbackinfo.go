@@ -65,10 +65,11 @@ func (upstream *Session) TransferPlaybackInfo(c *gin.Context) {
 	}
 
 	// 2 请求 Emby 源服务器的 PlaybackInfo 信息
-	c.Request.Header.Del("Accept-Encoding")
+	header := https.SanitizeOutboundHeader(c.Request.Header)
+	header.Del("Accept-Encoding")
 	originRequestBody := c.Request.Body
 	c.Request.Body = io.NopCloser(bytes.NewBufferString(PlaybackCommonPayload))
-	res, respHeader := upstream.RawFetch(c.Request.Context(), itemInfo.PlaybackInfoUri, c.Request.Method, c.Request.Header, c.Request.Body)
+	res, respHeader := upstream.RawFetch(c.Request.Context(), itemInfo.PlaybackInfoUri, c.Request.Method, header, c.Request.Body)
 	if res.Code != http.StatusOK {
 		upstream.checkErr(c, errors.New(res.Msg))
 		return
@@ -123,7 +124,7 @@ func (upstream *Session) rewritePlaybackInfo(ctx context.Context, itemInfo ItemI
 
 		// 如果是本地媒体, 不处理
 		embyPath, _ := source.Attr("Path").String()
-		if config.C.Emby.IsLocalMediaPath(embyPath) {
+		if config.C != nil && config.C.Emby != nil && config.C.Emby.IsLocalMediaPath(embyPath) {
 			return nil
 		}
 		var path string
@@ -136,9 +137,10 @@ func (upstream *Session) rewritePlaybackInfo(ctx context.Context, itemInfo ItemI
 		// 转换直链链接
 		source.Put("SupportsDirectPlay", jsons.FromValue(true))
 		source.Put("SupportsDirectStream", jsons.FromValue(true))
+		sourceID, _ := source.Attr("Id").String()
 		newUrl := fmt.Sprintf(
 			"/videos/%s/stream?MediaSourceId=%s&%s=%s&Static=true",
-			itemInfo.Id, source.Attr("Id").Val(), itemInfo.ApiKeyName, itemInfo.ApiKey,
+			itemInfo.Id, sourceID, itemInfo.ApiKeyName, itemInfo.ApiKey,
 		)
 		if strings.Contains(path, "baidupan/url") {
 			logs.Success("发现百度网盘链接, 正在获取直链: %s", path)
@@ -169,8 +171,12 @@ func (upstream *Session) rewritePlaybackInfo(ctx context.Context, itemInfo ItemI
 		}
 
 		// 添加转码 MediaSource 获取
-		cfg := config.C.VideoPreview
-		if !msInfo.Empty || !cfg.Enable || !cfg.ContainerValid(source.Attr("Container").Val().(string)) {
+		var cfg *config.VideoPreview
+		if config.C != nil {
+			cfg = config.C.VideoPreview
+		}
+		container, _ := source.Attr("Container").String()
+		if !msInfo.Empty || cfg == nil || !cfg.Enable || !cfg.ContainerValid(container) {
 			return nil
 		}
 		resChan := make(chan []*jsons.Item, 1)
@@ -197,10 +203,11 @@ func (upstream *Session) handleSpecialPlayback(c *gin.Context, itemInfo ItemInfo
 		return false
 	}
 
-	c.Request.Header.Del("Accept-Encoding")
+	header := https.SanitizeOutboundHeader(c.Request.Header)
+	header.Del("Accept-Encoding")
 	originRequestBody := c.Request.Body
 	c.Request.Body = io.NopCloser(bytes.NewBufferString(PlaybackCommonPayload))
-	res, _ := upstream.RawFetch(c.Request.Context(), itemInfo.PlaybackInfoUri, c.Request.Method, c.Request.Header, c.Request.Body)
+	res, _ := upstream.RawFetch(c.Request.Context(), itemInfo.PlaybackInfoUri, c.Request.Method, header, c.Request.Body)
 	if res.Code != http.StatusOK {
 		return false
 	}
@@ -252,7 +259,7 @@ func (upstream *Session) useCacheSpacePlaybackInfo(c *gin.Context, itemInfo Item
 	}
 	reqId := itemInfo.MsInfo.RawId
 
-	if !config.C.Cache.Enable {
+	if config.C == nil || config.C.Cache == nil || !config.C.Cache.Enable {
 		// 未开启缓存功能
 		return false
 	}
@@ -416,11 +423,6 @@ func (upstream *Session) LoadCacheItems(c *gin.Context) {
 		jsons.OkResp(c.Writer, resJson)
 	}()
 
-	// 未开启转码资源获取功能
-	if !config.C.VideoPreview.Enable {
-		// return
-	}
-
 	// 只处理特定类型的 Items 响应
 	itemType, _ := resJson.Attr("Type").String()
 	if !ValidCacheItemsTypeRegex.MatchString(itemType) {
@@ -490,7 +492,7 @@ func (upstream *Session) fetchFullPlaybackInfo(ctx context.Context, itemInfo Ite
 	if itemInfo.ApiKeyType == Header {
 		request.Header.Set(itemInfo.ApiKeyName, itemInfo.ApiKey)
 	}
-	if config.C.Cache.Enable {
+	if config.C != nil && config.C.Cache != nil && config.C.Cache.Enable {
 		if response, ok := upstream.Cache.GetRequestCache(request); ok {
 			return response.JsonBody()
 		}
@@ -512,7 +514,7 @@ func (upstream *Session) fetchFullPlaybackInfo(ctx context.Context, itemInfo Ite
 		}
 		return res.Data, nil
 	}
-	if config.C.Cache.Enable {
+	if config.C != nil && config.C.Cache != nil && config.C.Cache.Enable {
 		request.Body, _ = request.GetBody()
 		body := res.Data.Bytes()
 		header.Set("Content-Length", strconv.Itoa(len(body)))

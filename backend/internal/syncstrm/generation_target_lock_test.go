@@ -278,3 +278,217 @@ func TestGenerateReleasesTargetButKeepsScopeDuringFollowup(t *testing.T) {
 		})
 	}
 }
+
+func TestGenerateRunsResolveStrmOwnerOutsideTargetLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		account, sp := setupStrmGenerationServiceTestDB(t)
+		sqlDB, _ := db.Db.DB()
+		defer sqlDB.Close()
+
+		service := newTestGenerationService(t, sp, account)
+		driver := &generationDirectoryTestDriver{fakeDirectoryScanDriver: fakeDirectoryScanDriver{strmContent: "http://qms.local/video"}}
+		build := service.buildSyncer
+		service.buildSyncer = func(p *models.SyncPath, a *models.Account, c *SyncStrmConfig) (*SyncStrm, error) {
+			s, err := build(p, a, c)
+			if err != nil {
+				return nil, err
+			}
+			s.SyncPathId = p.ID
+			s.SourcePath = p.RemotePath
+			s.SourcePathId = p.BaseCid
+			s.TargetPath = p.LocalPath
+			s.SyncDriver = driver
+			s.Sync = &models.Sync{Logger: helpers.AppLogger}
+			return s, nil
+		}
+
+		entered, release := make(chan struct{}), make(chan struct{})
+		released := false
+		closeRelease := func() {
+			if !released {
+				released = true
+				close(release)
+			}
+		}
+		defer closeRelease()
+		service.resolveStrmOwner = func(_ context.Context, _ *SyncStrm, file *SyncFileCache, _ *generationDirectory) (bool, error) {
+			if file.FileId == "slow-file" {
+				close(entered)
+				<-release
+			}
+			return true, nil
+		}
+
+		firstTarget := strmTargetKey(filepath.Join(sp.LocalPath, "remote", "movie.strm"))
+		hashBucket := func(path string) uint32 {
+			h := fnv.New32a()
+			_, _ = h.Write([]byte(path))
+			return h.Sum32() % strmTargetLockCount
+		}
+		sp2 := &models.SyncPath{
+			AccountId:    account.ID,
+			SourceType:   account.SourceType,
+			BaseCid:      "root-2",
+			RemotePath:   "/remote-other",
+			LocalPath:    t.TempDir(),
+			CustomConfig: true,
+			SettingStrm:  sp.SettingStrm,
+		}
+		if err := db.Db.Create(sp2).Error; err != nil {
+			t.Fatal(err)
+		}
+		collidingName := ""
+		for i := 0; ; i++ {
+			candidateName := fmt.Sprintf("other-%d.mkv", i)
+			candidateTarget := strmTargetKey(filepath.Join(sp2.LocalPath, "remote-other", fmt.Sprintf("other-%d.strm", i)))
+			if hashBucket(candidateTarget) == hashBucket(firstTarget) {
+				collidingName = candidateName
+				break
+			}
+		}
+
+		firstErr := make(chan error, 1)
+		go func() {
+			_, err := service.Generate(t.Context(), StrmGenerationInput{Task: &models.StrmGenerationTask{
+				Source:     models.StrmGenerationSourceWebhook,
+				TaskType:   models.StrmGenerationTaskTypeFile,
+				SyncPathId: sp.ID,
+				AccountId:  account.ID,
+				FileId:     "slow-file",
+				PickCode:   "slow-pick",
+				ParentId:   "parent",
+				Path:       "/remote",
+				FileName:   "movie.mkv",
+				FileSize:   100,
+				Mtime:      100,
+				Sha1:       "sha-slow",
+			}})
+			firstErr <- err
+		}()
+		<-entered
+
+		lockFree := make(chan struct{})
+		go func() {
+			unlock := lockStrmTarget(firstTarget)
+			unlock()
+			close(lockFree)
+		}()
+
+		secondErr := make(chan error, 1)
+		go func() {
+			_, err := service.Generate(t.Context(), StrmGenerationInput{Task: &models.StrmGenerationTask{
+				Source:     models.StrmGenerationSourceWebhook,
+				TaskType:   models.StrmGenerationTaskTypeFile,
+				SyncPathId: sp2.ID,
+				AccountId:  account.ID,
+				FileId:     "fast-file",
+				PickCode:   "fast-pick",
+				ParentId:   "parent-2",
+				Path:       "/remote-other",
+				FileName:   collidingName,
+				FileSize:   100,
+				Mtime:      100,
+				Sha1:       "sha-fast",
+			}})
+			secondErr <- err
+		}()
+		synctest.Wait()
+
+		select {
+		case <-lockFree:
+		default:
+			t.Fatal("resolveStrmOwner 期间持有目标分段锁")
+		}
+		select {
+		case err := <-secondErr:
+			if err != nil {
+				t.Fatalf("同桶另一目标失败：%v", err)
+			}
+		default:
+			t.Fatal("resolveStrmOwner 仍持有目标分段锁阻塞同桶其他目标")
+		}
+
+		closeRelease()
+		if err := <-firstErr; err != nil {
+			t.Fatalf("首个任务失败：%v", err)
+		}
+	})
+}
+
+func TestGenerateRechecksOwnerWhen115ConflictDisappearsBeforeLock(t *testing.T) {
+	account, sp := setupStrmGenerationServiceTestDB(t)
+	sqlDB, err := db.Db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	targetPath := filepath.ToSlash(filepath.Join(sp.LocalPath, "remote", "movie.strm"))
+	conflict := &models.SyncFile{
+		AccountId:     account.ID,
+		SyncPathId:    sp.ID,
+		SourceType:    models.SourceType115,
+		FileId:        "older-conflict",
+		ParentId:      "parent",
+		PickCode:      "older-pick",
+		Path:          "/remote",
+		FileName:      "movie.mkv",
+		LocalFilePath: targetPath,
+		IsVideo:       true,
+	}
+	if err := db.Db.Create(conflict).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestGenerationService(t, sp, account)
+	driver := &generationDirectoryTestDriver{fakeDirectoryScanDriver: fakeDirectoryScanDriver{strmContent: "http://qms.local/video"}}
+	build := service.buildSyncer
+	service.buildSyncer = func(p *models.SyncPath, a *models.Account, c *SyncStrmConfig) (*SyncStrm, error) {
+		s, err := build(p, a, c)
+		if err != nil {
+			return nil, err
+		}
+		s.SyncDriver = driver
+		s.Sync = &models.Sync{Logger: helpers.AppLogger}
+		return s, nil
+	}
+
+	var ownerCalls atomic.Int32
+	service.resolveStrmOwner = func(ctx context.Context, _ *SyncStrm, _ *SyncFileCache, _ *generationDirectory) (bool, error) {
+		if ownerCalls.Add(1) == 1 {
+			// 模拟锁前裁决返回非 owner 后，冲突项在获取目标锁前被并发删除。
+			if err := db.Db.WithContext(ctx).Delete(&models.SyncFile{}, conflict.ID).Error; err != nil {
+				return false, err
+			}
+			return false, nil
+		}
+		return true, nil
+	}
+
+	result, err := service.Generate(t.Context(), StrmGenerationInput{Task: &models.StrmGenerationTask{
+		Source:     models.StrmGenerationSourceWebhook,
+		TaskType:   models.StrmGenerationTaskTypeFile,
+		SyncPathId: sp.ID,
+		AccountId:  account.ID,
+		FileId:     "new-owner",
+		PickCode:   "new-pick",
+		ParentId:   "parent",
+		Path:       "/remote",
+		FileName:   "movie.mkv",
+		FileSize:   100,
+		Mtime:      200,
+		Sha1:       "sha-new",
+	}})
+	if err != nil {
+		t.Fatalf("Generate 失败：%v", err)
+	}
+	if ownerCalls.Load() != 2 {
+		t.Fatalf("冲突消失后应触发锁内复核，resolveStrmOwner 调用次数=%d，期望 2", ownerCalls.Load())
+	}
+	if !result.Changed {
+		t.Fatalf("冲突移除后复核成为 owner，应生成 STRM：%+v", result)
+	}
+	if _, err := os.Stat(targetPath); err != nil {
+		t.Fatalf("目标 STRM 未生成：%v", err)
+	}
+}

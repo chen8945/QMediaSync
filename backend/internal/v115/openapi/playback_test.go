@@ -16,10 +16,10 @@ import (
 	"testing/iotest"
 	"time"
 
+	"qmediasync/internal/cloudkit"
 	"qmediasync/internal/helpers"
 
 	"golang.org/x/time/rate"
-	"resty.dev/v3"
 )
 
 type playbackTransportFunc func(*http.Request) (*http.Response, error)
@@ -40,9 +40,16 @@ func playbackTestResponse(req *http.Request, status int, body string) *http.Resp
 // 测试替身只替换当前包装，不修改生产共享客户端的配置。
 func setPlaybackTestTransport(t *testing.T, client *OpenClient, transport http.RoundTripper) {
 	t.Helper()
-	client.client = resty.NewWithClient(&http.Client{Transport: transport})
+	ckClient, err := cloudkit.NewClient(cloudkit.ClientConfig{
+		Transport:     transport,
+		CheckRedirect: playbackRedirect,
+	})
+	if err != nil {
+		t.Fatalf("创建测试 cloudkit 客户端失败：%v", err)
+	}
+	client.client = ckClient
 	t.Cleanup(func() {
-		client.client.Client().CloseIdleConnections()
+		client.client.CloseIdleConnections()
 		if err := client.client.Close(); err != nil {
 			t.Error(err)
 		}
@@ -76,8 +83,8 @@ func TestPlaybackClientsReuseConnectionsAndIsolateCredentials(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	request := func(client *OpenClient) error {
-		req := client.client.R().SetMethod(http.MethodGet).
-			SetHeader("User-Agent", fmt.Sprintf("agent-%d", client.AccountId))
+		req := newOpenAPIRequest(http.MethodGet).
+			setHeader("User-Agent", fmt.Sprintf("agent-%d", client.AccountId))
 		_, _, err := client.doPlaybackRequest(ctx, fmt.Sprintf("%s/%d", server.URL, client.AccountId), req, MakeRequestConfig(0, 0, 5), nil)
 		return err
 	}

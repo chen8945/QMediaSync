@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 
@@ -173,7 +174,7 @@ func (c *OpenClient) GetDownloadURLWithError(ctx context.Context, pickCode, user
 		"pick_code": pickCode,
 	}
 	url := fmt.Sprintf("%s/open/ufile/downurl", OPEN_BASE_URL)
-	req := c.client.R().SetFormData(params).SetMethod("POST").SetHeader("User-Agent", userAgent)
+	req := newOpenAPIRequest(http.MethodPost).setFormData(params).setHeader("User-Agent", userAgent)
 	defer func() {
 		err = helpers.WithLogSecrets(err, requestLogSecrets(req)...)
 	}()
@@ -225,7 +226,7 @@ func (c *OpenClient) GetVideoPlayUrl(ctx context.Context, pickCode string, userA
 		"pick_code": pickCode,
 	}
 	url := fmt.Sprintf("%s/open/video/play", OPEN_BASE_URL)
-	req := c.client.R().SetQueryParams(params).SetMethod("GET").SetHeader("User-Agent", userAgent)
+	req := newOpenAPIRequest(http.MethodGet).setQueryParams(params).setHeader("User-Agent", userAgent)
 	respData := &VideoPlayUrlData{}
 	_, _, err := c.doAuthRequest(ctx, url, req, MakeRequestConfig(0, 0, 0), respData)
 	if err != nil {
@@ -341,7 +342,7 @@ func (c *OpenClient) Upload(ctx context.Context, filePath string, parentFileId s
 // GET /open/upload/get_token
 func (c *OpenClient) GetUploadToken(ctx context.Context) *UploadToken {
 	url := fmt.Sprintf("%s/open/upload/get_token", OPEN_BASE_URL)
-	req := c.client.R().SetMethod("GET")
+	req := newOpenAPIRequest(http.MethodGet)
 	respData := &UploadToken{}
 	_, _, uErr := c.doAuthRequest(ctx, url, req, MakeRequestConfig(0, 0, 0), respData)
 	if uErr != nil {
@@ -398,7 +399,7 @@ func (c *OpenClient) UploadResume(ctx context.Context, pickCode string, fileSize
 		"pick_code": pickCode,
 	}
 	url := fmt.Sprintf("%s/open/upload/resume", OPEN_BASE_URL)
-	req := c.client.R().SetFormData(params).SetMethod("POST")
+	req := newOpenAPIRequest(http.MethodPost).setFormData(params)
 	respData := &uploadScheduleAPIResult{}
 	if _, _, err := c.doAuthRequest(ctx, url, req, MakeRequestConfig(1, 1, 15), respData); err != nil {
 		return nil, err

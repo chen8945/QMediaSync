@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"crypto/subtle"
 	"net/http"
 
 	"qmediasync/internal/httpapi"
@@ -35,7 +36,7 @@ func validateCSRF(c *gin.Context) bool {
 	}
 	headerToken := c.Request.Header.Get(csrfHeaderName)
 	cookie, err := c.Request.Cookie(csrfCookieName)
-	if err != nil || cookie.Value == "" || headerToken == "" || headerToken != cookie.Value {
+	if err != nil || cookie.Value == "" || headerToken == "" || subtle.ConstantTimeCompare([]byte(headerToken), []byte(cookie.Value)) != 1 {
 		c.Header("Cache-Control", "no-store, private")
 		httpapi.Failure(c, http.StatusForbidden, httpapi.Error{Code: ErrorCodeCSRFTokenInvalid, Message: "CSRF 校验失败", Data: nil})
 		return false

@@ -2,6 +2,7 @@ package cache
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -20,6 +21,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const maxCacheKeyBodyBytes = 8 << 20 // 8 MiB
+
+var errCacheBodyTooLarge = errors.New("请求体超过缓存大小限制")
+
 // CacheKeyIgnoreParams 忽略的请求头或参数
 //
 // 如果请求地址包含列表中的请求头或参数, 则不参与 cache key 运算。
@@ -34,6 +39,10 @@ var CacheKeyIgnoreParams = map[string]struct{}{
 	"Range": {}, "Host": {}, "Referrer": {}, "Connection": {},
 	"Accept": {}, "Accept-Encoding": {}, "Accept-Language": {}, "Cache-Control": {},
 	"Upgrade-Insecure-Requests": {}, "Referer": {}, "Origin": {},
+	"Cookie": {},
+
+	// QMS Auth & Maintenance
+	"X-API-Key": {}, "X-CSRF-Token": {}, "X-Restore-Receipt": {},
 
 	// StreamMusic
 	"X-Streammusic-Audioid": {}, "X-Streammusic-Savepath": {},
@@ -43,6 +52,33 @@ var CacheKeyIgnoreParams = map[string]struct{}{
 	"True-Client-IP": {}, "CF-Connecting-IP": {}, "X-Cluster-Client-IP": {},
 	"Fastly-Client-IP": {}, "X-Client-IP": {}, "X-ProxyUser-IP": {},
 	"Via": {}, "Forwarded-For": {}, "X-From-Cdn": {},
+}
+
+func isIgnoredCacheKeyParam(key string) bool {
+	if _, ok := CacheKeyIgnoreParams[key]; ok {
+		return true
+	}
+	for ignored := range CacheKeyIgnoreParams {
+		if strings.EqualFold(key, ignored) {
+			return true
+		}
+	}
+	return false
+}
+
+type restoredBody struct {
+	io.Reader
+	io.Closer
+}
+
+func restoreRequestBody(orig io.ReadCloser, readPrefix []byte) io.ReadCloser {
+	if len(readPrefix) == 0 {
+		return orig
+	}
+	return restoredBody{
+		Reader: io.MultiReader(bytes.NewReader(readPrefix), orig),
+		Closer: orig,
+	}
 }
 
 // CacheableRouteMarker 缓存白名单
@@ -73,14 +109,25 @@ func (scope *Scope) RequestCacher() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 1 判断请求是否需要缓存
 		if c.Writer.Header().Get(HeaderKeyExpired) == "-1" {
+			stripWriter := &respCacheWriter{ResponseWriter: c.Writer, stripOnly: true}
+			c.Writer = stripWriter
+			c.Next()
+			stripWriter.captureAndStripInternalHeaders()
 			return
 		}
 
 		// 2 计算 cache key
 		cacheKey, err := calcCacheKey(c)
 		if err != nil {
-			logs.Warn("计算 cache key 失败: %v, 跳过缓存", err)
-			// 如果没有调用 Abort, Gin 会自动继续调用处理器链
+			if errors.Is(err, errCacheBodyTooLarge) {
+				logs.Debug("请求体超过缓存大小限制, 跳过缓存")
+			} else {
+				logs.Warn("计算 cache key 失败: %v, 跳过缓存", err)
+			}
+			stripWriter := &respCacheWriter{ResponseWriter: c.Writer, stripOnly: true}
+			c.Writer = stripWriter
+			c.Next()
+			stripWriter.captureAndStripInternalHeaders()
 			return
 		}
 
@@ -91,6 +138,8 @@ func (scope *Scope) RequestCacher() gin.HandlerFunc {
 			header, body := rc.header.header, rc.body
 			rc.mu.RUnlock()
 			header = header.Clone()
+			stripInternalCacheHeaders(header)
+			stripInternalCacheHeaders(c.Writer.Header())
 			body = append([]byte(nil), body...)
 			if https.IsRedirectCode(code) {
 				if c.Request.Context().Err() == nil && streamRoute.MatchString(c.Request.URL.Path) &&
@@ -114,27 +163,34 @@ func (scope *Scope) RequestCacher() gin.HandlerFunc {
 
 		// 5 执行请求处理器
 		c.Next()
+		customWriter.captureAndStripInternalHeaders()
 
 		// 6 不缓存错误、已取消或明确禁用缓存的响应
 		if c.Request.Context().Err() != nil || https.IsErrorStatus(c.Writer.Status()) ||
-			c.Writer.Header().Get(HeaderKeyExpired) == "-1" {
+			customWriter.meta.expired == "-1" {
 			return
 		}
 
 		// 7 刷新缓存
-		header := c.Writer.Header()
+		clonedHeader := c.Writer.Header().Clone()
+		if customWriter.meta.expired != "" {
+			clonedHeader.Set(HeaderKeyExpired, customWriter.meta.expired)
+		}
+		if customWriter.meta.space != "" {
+			clonedHeader.Set(HeaderKeySpace, customWriter.meta.space)
+		}
+		if customWriter.meta.spaceKey != "" {
+			clonedHeader.Set(HeaderKeySpaceKey, customWriter.meta.spaceKey)
+		}
 		respHeader := respHeader{
-			expired:  header.Get(HeaderKeyExpired),
-			space:    header.Get(HeaderKeySpace),
-			spaceKey: header.Get(HeaderKeySpaceKey),
-			header:   header.Clone(),
+			expired:  customWriter.meta.expired,
+			space:    customWriter.meta.space,
+			spaceKey: customWriter.meta.spaceKey,
+			header:   clonedHeader,
 		}
 		if respHeader.header.Get("Content-Length") != "" {
 			respHeader.header.Set("Content-Length", strconv.Itoa(customWriter.body.Len()))
 		}
-		defer header.Del(HeaderKeyExpired)
-		defer header.Del(HeaderKeySpace)
-		defer header.Del(HeaderKeySpaceKey)
 
 		// 响应快照同步入队，后台维护不再访问会被 Gin 复用的 Context。
 		scope.putCache(cacheKey, c.Writer.Status(), append([]byte(nil), customWriter.body.Bytes()...), respHeader)
@@ -152,22 +208,34 @@ func Duration(d time.Duration) string {
 // 请求方法、URL、请求体及请求头使用长度前缀编码后进行 MD5 哈希。
 // 仅排序参数名和请求头名称，保留字段值及多值顺序，不修改转发请求。
 func calcCacheKey(c *gin.Context) (string, error) {
+	if c == nil || c.Request == nil || c.Request.URL == nil {
+		return "", errors.New("请求对象为空")
+	}
 	u := *c.Request.URL
 	q, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
 		return "", fmt.Errorf("解析请求参数失败: %w", err)
 	}
-	for key := range CacheKeyIgnoreParams {
-		q.Del(key)
+	for key := range q {
+		if isIgnoredCacheKeyParam(key) {
+			q.Del(key)
+		}
 	}
 	u.RawQuery = q.Encode()
 
 	body := ""
 	if c.Request.Body != nil {
-		bodyBytes, err := io.ReadAll(c.Request.Body)
+		origBody := c.Request.Body
+		bodyBytes, err := io.ReadAll(io.LimitReader(origBody, maxCacheKeyBodyBytes+1))
 		if err != nil {
+			c.Request.Body = restoreRequestBody(origBody, bodyBytes)
 			return "", fmt.Errorf("读取请求体失败: %v", err)
 		}
+		if len(bodyBytes) > maxCacheKeyBodyBytes {
+			c.Request.Body = restoreRequestBody(origBody, bodyBytes)
+			return "", errCacheBodyTooLarge
+		}
+		_ = origBody.Close()
 		body = string(bodyBytes)
 		c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 	}
@@ -182,13 +250,12 @@ func calcCacheKey(c *gin.Context) (string, error) {
 
 	headerKeys := make([]string, 0, len(c.Request.Header))
 	for key := range c.Request.Header {
-		if _, ok := CacheKeyIgnoreParams[key]; !ok {
+		if !isIgnoredCacheKeyParam(key) {
 			headerKeys = append(headerKeys, key)
 		}
 	}
 	sort.Strings(headerKeys)
 	fmt.Fprintf(&identity, "%d:", len(headerKeys))
-	header := strings.Builder{}
 	for _, key := range headerKeys {
 		values := c.Request.Header[key]
 		writeField(key)
@@ -196,15 +263,6 @@ func calcCacheKey(c *gin.Context) (string, error) {
 		for _, value := range values {
 			writeField(value)
 		}
-		header.WriteString(key)
-		header.WriteString("=")
-		header.WriteString(strings.Join(values, "|"))
-		header.WriteString(";")
-	}
-
-	headerStr := header.String()
-	if headerStr != "" {
-		logs.Tip("参与 cache key 计算的请求头: %s", headerStr)
 	}
 
 	return encrypts.Md5Hash(identity.String()), nil

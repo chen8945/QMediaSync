@@ -1,11 +1,20 @@
 package models
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 )
 
@@ -968,5 +977,253 @@ func TestNewSyntaxBlockSuperNativeOutput(t *testing.T) {
 				t.Fatalf("block.Super filename = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func setupScrapeMediaModelTestDB(t *testing.T) {
+	t.Helper()
+	conn, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldDB, oldLogger := db.Db, helpers.AppLogger
+	db.Db = conn
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() {
+		db.Db = oldDB
+		helpers.AppLogger = oldLogger
+	})
+	if err := conn.AutoMigrate(&ScrapeMediaFile{}, &Media{}, &MediaSeason{}, &MediaEpisode{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScrapeMediaFileScannedSetsScannedStatus(t *testing.T) {
+	setupScrapeMediaModelTestDB(t)
+
+	sm := &ScrapeMediaFile{
+		ScrapePathId: 1,
+		Name:         "测试影片",
+		Status:       ScrapeMediaStatusScrapeFailed,
+		FailedReason: "temporary error",
+	}
+	if err := db.Db.Create(sm).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	sm.Scanned()
+	if sm.Status != ScrapeMediaStatusScanned {
+		t.Fatalf("sm.Status = %q, want %q", sm.Status, ScrapeMediaStatusScanned)
+	}
+
+	var saved ScrapeMediaFile
+	if err := db.Db.First(&saved, sm.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if saved.Status != ScrapeMediaStatusScanned || saved.FailedReason != "" {
+		t.Fatalf("saved = {Status:%q FailedReason:%q}, want Status=%q and empty FailedReason", saved.Status, saved.FailedReason, ScrapeMediaStatusScanned)
+	}
+}
+
+func TestScrapeMediaFileReScrapeScopesByScrapePathAndGuardsEmptyTvshowPathId(t *testing.T) {
+	setupScrapeMediaModelTestDB(t)
+
+	tmdbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":1396,"name":"绝命毒师","first_air_date":"2008-01-20"}`)
+	}))
+	defer tmdbServer.Close()
+
+	oldSnap := committedSettings.Load()
+	committedSettings.Store(&settingsSnapshot{
+		Scrape: ScrapeSettings{
+			TmdbUrl:    tmdbServer.URL,
+			TmdbApiKey: "test-api-key",
+		},
+	})
+	t.Cleanup(func() { committedSettings.Store(oldSnap) })
+
+	t.Run("带TvshowPathId时按scrape_path_id隔离", func(t *testing.T) {
+		targetEp := &ScrapeMediaFile{
+			ScrapePathId: 1,
+			MediaType:    MediaTypeTvShow,
+			BatchNo:      "batch-1",
+			TvshowPathId: "tv-100",
+			TvshowPath:   "/shows/ShowA",
+			Name:         "OldName",
+			Status:       ScrapeMediaStatusScrapeFailed,
+		}
+		siblingEp := &ScrapeMediaFile{
+			ScrapePathId: 1,
+			MediaType:    MediaTypeTvShow,
+			BatchNo:      "batch-1",
+			TvshowPathId: "tv-100",
+			TvshowPath:   "/shows/ShowA",
+			Name:         "OldName",
+			Status:       ScrapeMediaStatusScrapeFailed,
+		}
+		otherPathEp := &ScrapeMediaFile{
+			ScrapePathId: 2,
+			MediaType:    MediaTypeTvShow,
+			BatchNo:      "batch-1",
+			TvshowPathId: "tv-100",
+			TvshowPath:   "/shows/ShowA",
+			Name:         "OtherPathShow",
+			Status:       ScrapeMediaStatusScrapeFailed,
+		}
+		for _, rec := range []*ScrapeMediaFile{targetEp, siblingEp, otherPathEp} {
+			if err := db.Db.Create(rec).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := targetEp.ReScrape(context.Background(), "绝命毒师", 2008, 1396, 0, 0); err != nil {
+			t.Fatalf("ReScrape failed: %v", err)
+		}
+
+		var gotSibling, gotOther ScrapeMediaFile
+		if err := db.Db.First(&gotSibling, siblingEp.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.First(&gotOther, otherPathEp.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if gotSibling.Status != ScrapeMediaStatusScanned || gotSibling.TmdbId != 1396 {
+			t.Fatalf("同目录同剧集应被重置: %+v", gotSibling)
+		}
+		if gotOther.Status != ScrapeMediaStatusScrapeFailed || gotOther.Name != "OtherPathShow" {
+			t.Fatalf("不同 scrape_path_id 的剧集不应被更新: %+v", gotOther)
+		}
+	})
+
+	t.Run("TvshowPathId为空时不更新无关行", func(t *testing.T) {
+		targetEp := &ScrapeMediaFile{
+			ScrapePathId: 10,
+			MediaType:    MediaTypeTvShow,
+			BatchNo:      "batch-empty",
+			TvshowPathId: "",
+			TvshowPath:   "",
+			Name:         "TargetShow",
+			Status:       ScrapeMediaStatusScrapeFailed,
+		}
+		unrelatedEp := &ScrapeMediaFile{
+			ScrapePathId: 10,
+			MediaType:    MediaTypeTvShow,
+			BatchNo:      "batch-empty",
+			TvshowPathId: "",
+			TvshowPath:   "",
+			Name:         "UnrelatedShow",
+			Status:       ScrapeMediaStatusScrapeFailed,
+		}
+		otherTvPathEp := &ScrapeMediaFile{
+			ScrapePathId: 10,
+			MediaType:    MediaTypeTvShow,
+			BatchNo:      "batch-empty",
+			TvshowPathId: "",
+			TvshowPath:   "/shows/Other",
+			Name:         "OtherTvPathShow",
+			Status:       ScrapeMediaStatusScrapeFailed,
+		}
+		for _, rec := range []*ScrapeMediaFile{targetEp, unrelatedEp, otherTvPathEp} {
+			if err := db.Db.Create(rec).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := targetEp.ReScrape(context.Background(), "绝命毒师", 2008, 1396, 0, 0); err != nil {
+			t.Fatalf("ReScrape failed: %v", err)
+		}
+
+		var gotTarget, gotUnrelated, gotOtherPath ScrapeMediaFile
+		if err := db.Db.First(&gotTarget, targetEp.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.First(&gotUnrelated, unrelatedEp.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.First(&gotOtherPath, otherTvPathEp.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if gotTarget.Status != ScrapeMediaStatusScanned || gotTarget.TmdbId != 1396 {
+			t.Fatalf("目标行本身应被更新: %+v", gotTarget)
+		}
+		if gotUnrelated.Status != ScrapeMediaStatusScrapeFailed || gotUnrelated.Name != "UnrelatedShow" {
+			t.Fatalf("TvshowPathId 为空时不应更新无关行: %+v", gotUnrelated)
+		}
+		if gotOtherPath.Status != ScrapeMediaStatusScrapeFailed || gotOtherPath.Name != "OtherTvPathShow" {
+			t.Fatalf("不同 TvshowPath 的行不应被更新: %+v", gotOtherPath)
+		}
+	})
+}
+
+func TestDecodeScrapeMediaFilesDeduplicatesRelationQueries(t *testing.T) {
+	setupScrapeMediaModelTestDB(t)
+
+	media := &Media{Name: "测试剧集", GenresJson: `[{"id":18,"name":"剧情"}]`}
+	if err := db.Db.Create(media).Error; err != nil {
+		t.Fatal(err)
+	}
+	season := &MediaSeason{MediaId: media.ID, SeasonNumber: 1, SeasonName: "第 1 季"}
+	if err := db.Db.Create(season).Error; err != nil {
+		t.Fatal(err)
+	}
+	ep1 := &MediaEpisode{MediaId: media.ID, MediaSeasonId: season.ID, EpisodeNumber: 1, EpisodeName: "第 1 集", PosterPath: "/s1e1.jpg"}
+	ep2 := &MediaEpisode{MediaId: media.ID, MediaSeasonId: season.ID, EpisodeNumber: 2, EpisodeName: "第 2 集", PosterPath: "/s1e2.jpg"}
+	if err := db.Db.Create([]*MediaEpisode{ep1, ep2}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	sm1 := &ScrapeMediaFile{
+		ScrapePathId:    1,
+		MediaType:       MediaTypeTvShow,
+		MediaId:         media.ID,
+		MediaSeasonId:   season.ID,
+		MediaEpisodeId:  ep1.ID,
+		Name:            "E01",
+		TvshowFilesJson: `[{"file_name":"tvshow.nfo","path":"/shows/tvshow.nfo"}]`,
+		SeasonFilesJson: `[{"file_name":"season.nfo","path":"/shows/Season 01/season.nfo"}]`,
+	}
+	sm2 := &ScrapeMediaFile{
+		ScrapePathId:    1,
+		MediaType:       MediaTypeTvShow,
+		MediaId:         media.ID,
+		MediaSeasonId:   season.ID,
+		MediaEpisodeId:  ep2.ID,
+		Name:            "E02",
+		TvshowFilesJson: `[{"file_name":"tvshow.nfo","path":"/shows/tvshow.nfo"}]`,
+		SeasonFilesJson: `[{"file_name":"season.nfo","path":"/shows/Season 01/season.nfo"}]`,
+	}
+
+	var mediaInArgsLen int
+	if err := db.Db.Callback().Query().After("gorm:query").Register("inspect_scrape_relation_in", func(tx *gorm.DB) {
+		if tx.Statement.Table == "media" && len(tx.Statement.Vars) > 0 {
+			mediaInArgsLen = len(tx.Statement.Vars)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Db.Callback().Query().Remove("inspect_scrape_relation_in") })
+
+	got, err := decodeScrapeMediaFiles(t.Context(), []*ScrapeMediaFile{sm1, sm2})
+	if err != nil {
+		t.Fatalf("decodeScrapeMediaFiles failed: %v", err)
+	}
+	if mediaInArgsLen != 1 {
+		t.Fatalf("expected deduplicated MediaId IN list len=1, got %d", mediaInArgsLen)
+	}
+	if got[0].Media == nil || got[1].Media == nil || got[0].Media.ID != media.ID || got[1].Media.ID != media.ID {
+		t.Fatalf("expected both files to share decoded media: %+v %+v", got[0].Media, got[1].Media)
+	}
+	if len(got[0].Media.Genres) != 1 || got[0].Media.Genres[0].Name != "剧情" {
+		t.Fatalf("expected decoded Media.Genres, got %+v", got[0].Media.Genres)
+	}
+	if got[0].MediaSeason == nil || got[1].MediaSeason == nil || got[0].MediaSeason.ID != season.ID {
+		t.Fatalf("expected decoded MediaSeason on both rows")
+	}
+	if got[0].MediaEpisode == nil || got[0].MediaEpisode.EpisodeNumber != 1 || got[1].MediaEpisode == nil || got[1].MediaEpisode.EpisodeNumber != 2 {
+		t.Fatalf("expected distinct decoded MediaEpisode: ep1=%+v ep2=%+v", got[0].MediaEpisode, got[1].MediaEpisode)
+	}
+	if len(got[0].TvshowFiles) != 1 || len(got[0].SeasonFiles) != 1 {
+		t.Fatalf("expected TvshowFiles/SeasonFiles decoded: %+v %+v", got[0].TvshowFiles, got[0].SeasonFiles)
 	}
 }

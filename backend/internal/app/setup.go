@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"qmediasync/internal/controllers"
+	"qmediasync/internal/db"
 	"qmediasync/internal/db/database"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
@@ -92,6 +93,32 @@ func (req databaseConfigRequest) toConfig() (*helpers.Config, error) {
 	return config, nil
 }
 
+func postgresConfigFromParams(host string, port int, user, password, dbName string, ssl bool) database.Config {
+	sslMode := "disable"
+	if ssl {
+		sslMode = "require"
+	}
+	return database.Config{
+		Host:     host,
+		Port:     port,
+		User:     user,
+		Password: password,
+		DBName:   dbName,
+		SSLMode:  sslMode,
+	}
+}
+
+func newConfigHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       90 * time.Second,
+	}
+}
+
 func newConfigRouter(resources fs.FS, prepareRestart func() (bool, error), exit func()) *gin.Engine {
 	if helpers.IsRelease {
 		gin.SetMode(gin.ReleaseMode)
@@ -99,6 +126,7 @@ func newConfigRouter(resources fs.FS, prepareRestart func() (bool, error), exit 
 	r := gin.Default()
 	r.Use(controllers.Cors())
 	configureHTTPResponses(r)
+	r.Use(securityHeadersMiddleware())
 	// 使用入口提供的资源加载模板
 	data, err := fs.ReadFile(resources, "assets/db_config.html")
 	if err != nil {
@@ -133,15 +161,15 @@ func newConfigRouter(resources fs.FS, prepareRestart func() (bool, error), exit 
 			return
 		}
 
-		sslMode := "disable"
-		if req.SSL {
-			sslMode = "require"
-		}
-		connStr := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=postgres sslmode=%s",
-			req.Host, req.Port, req.User, req.Password, sslMode)
-		sqlDB, err := sql.Open("pgx", connStr)
+		adminCfg := postgresConfigFromParams(req.Host, req.Port, req.User, req.Password, "postgres", req.SSL)
+		sqlDB, err := sql.Open("pgx", db.BuildPostgresDSN(adminCfg))
 		if err != nil {
-			httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "DATABASE_CONNECTION_FAILED", Message: "连接数据库失败，请检查连接配置", Cause: err, Secrets: []string{req.Password}})
+			httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{
+				Code:    "DATABASE_CONNECTION_FAILED",
+				Message: "连接数据库失败，请检查连接配置",
+				Cause:   fmt.Errorf("连接 %s 失败：%w", db.SafePostgresSummary(adminCfg), err),
+				Secrets: []string{req.Password},
+			})
 			return
 		}
 		defer sqlDB.Close()
@@ -150,14 +178,24 @@ func newConfigRouter(resources fs.FS, prepareRestart func() (bool, error), exit 
 		defer cancel()
 
 		if err := sqlDB.PingContext(ctx); err != nil {
-			httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "DATABASE_CONNECTION_FAILED", Message: "连接数据库失败，请检查连接配置", Cause: err, Secrets: []string{req.Password}})
+			httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{
+				Code:    "DATABASE_CONNECTION_FAILED",
+				Message: "连接数据库失败，请检查连接配置",
+				Cause:   fmt.Errorf("连接 %s 失败：%w", db.SafePostgresSummary(adminCfg), err),
+				Secrets: []string{req.Password},
+			})
 			return
 		}
 
 		var dbExists bool
 		err = sqlDB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)", req.Database).Scan(&dbExists)
 		if err != nil {
-			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "DATABASE_PROBE_FAILED", Message: "检查数据库失败", Cause: err, Secrets: []string{req.Password}})
+			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{
+				Code:    "DATABASE_PROBE_FAILED",
+				Message: "检查数据库失败",
+				Cause:   fmt.Errorf("探测 %s 失败：%w", db.SafePostgresSummary(adminCfg), err),
+				Secrets: []string{req.Password},
+			})
 			return
 		}
 
@@ -166,10 +204,10 @@ func newConfigRouter(resources fs.FS, prepareRestart func() (bool, error), exit 
 			return
 		}
 
-		connStrDb := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-			req.Host, req.Port, req.User, req.Password, req.Database, sslMode)
-		sqlDBDb, err := sql.Open("pgx", connStrDb)
+		targetCfg := postgresConfigFromParams(req.Host, req.Port, req.User, req.Password, req.Database, req.SSL)
+		sqlDBDb, err := sql.Open("pgx", db.BuildPostgresDSN(targetCfg))
 		if err != nil {
+			log.Printf("打开目标 PostgreSQL 失败 (%s)：%s", db.SafePostgresSummary(targetCfg), helpers.SafeLogError(err, req.Password))
 			httpapi.Success(c, http.StatusOK, gin.H{"dbExists": true, "hasOtherTables": false}, "数据库连接成功")
 			return
 		}
@@ -178,6 +216,7 @@ func newConfigRouter(resources fs.FS, prepareRestart func() (bool, error), exit 
 		var tableCount int
 		err = sqlDBDb.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name NOT LIKE 'gorr_%'").Scan(&tableCount)
 		if err != nil {
+			log.Printf("检查目标 PostgreSQL 表状态失败 (%s)：%s", db.SafePostgresSummary(targetCfg), helpers.SafeLogError(err, req.Password))
 			httpapi.Success(c, http.StatusOK, gin.H{"dbExists": true, "hasOtherTables": false}, "数据库连接成功")
 			return
 		}
@@ -227,15 +266,15 @@ func newConfigRouter(resources fs.FS, prepareRestart func() (bool, error), exit 
 					return
 				}
 				if req.DropDatabase {
-					sslMode := "disable"
-					if req.SSL {
-						sslMode = "require"
-					}
-					connStr := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=postgres sslmode=%s",
-						req.Host, req.Port, req.User, req.Password, sslMode)
-					sqlDB, err := sql.Open("pgx", connStr)
+					adminCfg := postgresConfigFromParams(req.Host, req.Port, req.User, req.Password, "postgres", req.SSL)
+					sqlDB, err := sql.Open("pgx", db.BuildPostgresDSN(adminCfg))
 					if err != nil {
-						httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "DATABASE_CONNECTION_FAILED", Message: "连接数据库失败，请检查连接配置", Cause: err, Secrets: []string{req.Password}})
+						httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{
+							Code:    "DATABASE_CONNECTION_FAILED",
+							Message: "连接数据库失败，请检查连接配置",
+							Cause:   fmt.Errorf("连接 %s 失败：%w", db.SafePostgresSummary(adminCfg), err),
+							Secrets: []string{req.Password},
+						})
 						return
 					}
 					ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
@@ -250,7 +289,13 @@ func newConfigRouter(resources fs.FS, prepareRestart func() (bool, error), exit 
 						if clearedDatabaseConfig != nil {
 							data = gin.H{"databaseCleared": true}
 						}
-						httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "DATABASE_RESET_FAILED", Message: "清空数据库失败", Cause: err, Secrets: []string{req.Password}, Data: data})
+						httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{
+							Code:    "DATABASE_RESET_FAILED",
+							Message: "清空数据库失败",
+							Cause:   fmt.Errorf("重置 %s 失败：%w", db.SafePostgresSummary(adminCfg), err),
+							Secrets: []string{req.Password},
+							Data:    data,
+						})
 						return
 					}
 				}
@@ -301,7 +346,8 @@ func StartConfigWebServer() {
 		time.Sleep(2 * time.Second)
 		helpers.OpenBrowser("http://127.0.0.1:12333")
 	}()
-	if err := r.Run(":12333"); err != nil {
+	server := newConfigHTTPServer(":12333", r)
+	if err := server.ListenAndServe(); err != nil {
 		log.Fatalf("启动配置服务失败：%v", err)
 	}
 }

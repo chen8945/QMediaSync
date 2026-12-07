@@ -59,7 +59,7 @@ func TestUserInfoLogsDoNotExposeRequestCredentials(t *testing.T) {
 		wantCalls  int32
 		wantCode   int
 	}{
-		{name: "business failure", response: fmt.Sprintf(`{"state":false,"code":123456,"message":%q,"data":{"echo":%q}}`, message, message), wantCalls: 2, wantCode: 123456},
+		{name: "business failure", response: fmt.Sprintf(`{"state":false,"code":123456,"message":%q,"data":{"echo":%q}}`, message, message), wantCalls: 1, wantCode: 123456},
 		{name: "transport failure", networkErr: networkErr, wantCalls: 2},
 		{name: "success", response: fmt.Sprintf(`{"state":true,"code":0,"message":%q,"data":{"user_id":7,"user_name":%q}}`, message, message), wantCalls: 1},
 	} {
@@ -247,14 +247,14 @@ func TestOpenAPIRequestDetailsKeepDataAndRespectLogPurpose(t *testing.T) {
 			} else {
 				client.SetTransport(transport)
 			}
-			request := client.client.R().SetMethod(http.MethodPost)
+			request := newOpenAPIRequest(http.MethodPost)
 			switch tc.source {
 			case "JSON":
-				request.SetBody(&body)
+				request.setJSONBody(&body)
 			case "form":
-				request.SetFormData(map[string]string{"file_id": "42", "access_token": accessToken})
+				request.setFormData(map[string]string{"file_id": "42", "access_token": accessToken})
 			case "query":
-				request.SetMethod(http.MethodGet).SetQueryParams(map[string]string{"file_id": "42", "access_token": accessToken})
+				request.setMethod(http.MethodGet).setQueryParams(map[string]string{"file_id": "42", "access_token": accessToken})
 			}
 			ctx := t.Context()
 			if tc.preload {
@@ -354,7 +354,7 @@ func TestOpenAPIRequestFinalFailureLogs(t *testing.T) {
 			if tc.canceled {
 				cancel()
 			}
-			req := client.client.R().SetMethod(http.MethodGet)
+			req := newOpenAPIRequest(http.MethodGet)
 			options := &RequestConfig{MaxRetries: tc.retries, Timeout: time.Second}
 			var err error
 			if tc.auth {

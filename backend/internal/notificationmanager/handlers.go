@@ -4,16 +4,124 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/notification"
 )
+
+const (
+	maxNotificationResponseBodyBytes = 8 << 20 // 8 MiB
+	maxNotificationLogSnippetBytes   = 4096    // 4 KiB
+	notificationHTTPTimeout          = 15 * time.Second
+)
+
+func readBoundedNotificationResponse(body io.Reader) ([]byte, error) {
+	if body == nil {
+		return nil, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(body, maxNotificationResponseBodyBytes+1))
+	if err != nil {
+		return data, err
+	}
+	if len(data) > maxNotificationResponseBodyBytes {
+		return data[:maxNotificationResponseBodyBytes], fmt.Errorf("响应体超过 %d 字节限制", maxNotificationResponseBodyBytes)
+	}
+	return data, nil
+}
+
+func truncateNotificationSnippet(data []byte) string {
+	if len(data) <= maxNotificationLogSnippetBytes {
+		return string(data)
+	}
+	s := string(data[:maxNotificationLogSnippetBytes])
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s + "...(truncated)"
+}
+
+type notificationHTTPClientState struct {
+	mu        sync.Mutex
+	proxyURL  string
+	client    *http.Client
+	transport *http.Transport
+	initErr   error
+}
+
+func (s *notificationHTTPClientState) configure(proxyURL string, checkRedirect func(*http.Request, []*http.Request) error) error {
+	proxyURL = strings.TrimSpace(proxyURL)
+	var transport *http.Transport
+	var initErr error
+	if proxyURL != "" {
+		transport, initErr = helpers.GetProxyTransport(proxyURL)
+	}
+
+	s.mu.Lock()
+	oldTransport := s.transport
+	s.proxyURL = proxyURL
+	s.initErr = initErr
+	if initErr != nil {
+		s.client = nil
+		s.transport = nil
+	} else {
+		client := &http.Client{
+			Timeout:       notificationHTTPTimeout,
+			CheckRedirect: checkRedirect,
+		}
+		if transport != nil {
+			client.Transport = transport
+		}
+		s.client = client
+		s.transport = transport
+	}
+	s.mu.Unlock()
+
+	if oldTransport != nil && oldTransport != transport {
+		oldTransport.CloseIdleConnections()
+	}
+	return initErr
+}
+
+func (s *notificationHTTPClientState) getClient(checkRedirect func(*http.Request, []*http.Request) error) (*http.Client, error) {
+	s.mu.Lock()
+	if s.initErr != nil {
+		err := s.initErr
+		s.mu.Unlock()
+		return nil, err
+	}
+	if s.client != nil {
+		client := s.client
+		s.mu.Unlock()
+		return client, nil
+	}
+	proxyURL := s.proxyURL
+	s.mu.Unlock()
+
+	if err := s.configure(proxyURL, checkRedirect); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.client, s.initErr
+}
+
+func (s *notificationHTTPClientState) closeIdleConnections() {
+	s.mu.Lock()
+	transport := s.transport
+	s.mu.Unlock()
+	if transport != nil {
+		transport.CloseIdleConnections()
+	}
+}
 
 // ChannelHandler 通知渠道处理器接口
 type ChannelHandler interface {
@@ -32,7 +140,8 @@ type BackgroundHandler interface {
 
 // MeoWChannelHandler MeoW 渠道处理器
 type MeoWChannelHandler struct {
-	config *notification.MeoWChannelConfig
+	config     *notification.MeoWChannelConfig
+	httpClient notificationHTTPClientState
 }
 
 func NewMeoWChannelHandler(config *notification.MeoWChannelConfig) *MeoWChannelHandler {
@@ -40,10 +149,28 @@ func NewMeoWChannelHandler(config *notification.MeoWChannelConfig) *MeoWChannelH
 	if value.Endpoint == "" {
 		value.Endpoint = "http://api.chuckfang.com"
 	}
-	config = &value
-	return &MeoWChannelHandler{
-		config: config,
+	h := &MeoWChannelHandler{
+		config: &value,
 	}
+	_ = h.httpClient.configure("", nil)
+	return h
+}
+
+func newMeoWChannelHandlerWithProxy(config *notification.MeoWChannelConfig, proxyURL string) (*MeoWChannelHandler, error) {
+	h := NewMeoWChannelHandler(config)
+	if err := h.SetProxyURL(proxyURL); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// SetProxyURL 为 MeoW 渠道配置出站代理。
+func (h *MeoWChannelHandler) SetProxyURL(proxyURL string) error {
+	return h.httpClient.configure(proxyURL, nil)
+}
+
+func (h *MeoWChannelHandler) CloseIdleConnections() {
+	h.httpClient.closeIdleConnections()
 }
 
 func (h *MeoWChannelHandler) GetChannelType() string {
@@ -58,11 +185,8 @@ func (h *MeoWChannelHandler) IsHealthy() bool {
 }
 
 func (h *MeoWChannelHandler) Send(ctx context.Context, notification *notification.Notification) error {
+	endpoint := fmt.Sprintf("%s/%s", strings.TrimRight(h.config.Endpoint, "/"), url.PathEscape(h.config.Nickname))
 
-	// 构建请求 URL
-	endpoint := fmt.Sprintf("%s/%s", h.config.Endpoint, h.config.Nickname)
-
-	// 构建 POST 请求体（JSON 格式）
 	payload := map[string]any{
 		"title": notification.Title,
 		"msg":   notification.Content,
@@ -72,7 +196,6 @@ func (h *MeoWChannelHandler) Send(ctx context.Context, notification *notificatio
 		payload["url"] = notification.Image
 	}
 
-	// msgType 默认为 text
 	msgType := "text"
 	if _, hasHtml := notification.Metadata["html"]; hasHtml {
 		msgType = "html"
@@ -83,12 +206,12 @@ func (h *MeoWChannelHandler) Send(ctx context.Context, notification *notificatio
 		return fmt.Errorf("MeoW 消息编码失败：%v", err)
 	}
 
-	// 添加查询参数
 	queryParams := url.Values{}
 	queryParams.Set("msgType", msgType)
 
-	client := &http.Client{
-		Timeout: 15 * time.Second,
+	client, err := h.httpClient.getClient(nil)
+	if err != nil {
+		return fmt.Errorf("MeoW 代理配置错误：%v", err)
 	}
 
 	fullURL := endpoint
@@ -109,14 +232,17 @@ func (h *MeoWChannelHandler) Send(ctx context.Context, notification *notificatio
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, readErr := readBoundedNotificationResponse(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("MeoW 返回错误：status=%d，body=%s", resp.StatusCode, string(body))
+		return fmt.Errorf("MeoW 返回错误：status=%d，body=%s", resp.StatusCode, truncateNotificationSnippet(body))
+	}
+	if readErr != nil {
+		return fmt.Errorf("MeoW 读取响应失败：%v", readErr)
 	}
 
 	var result map[string]any
-	json.Unmarshal(body, &result)
+	_ = json.Unmarshal(body, &result)
 
 	if status, ok := result["status"].(float64); ok && int(status) != 200 {
 		return fmt.Errorf("MeoW 响应错误：%v", result)
@@ -127,7 +253,8 @@ func (h *MeoWChannelHandler) Send(ctx context.Context, notification *notificatio
 
 // BarkChannelHandler Bark 渠道处理器
 type BarkChannelHandler struct {
-	config *notification.BarkChannelConfig
+	config     *notification.BarkChannelConfig
+	httpClient notificationHTTPClientState
 }
 
 func NewBarkChannelHandler(config *notification.BarkChannelConfig) *BarkChannelHandler {
@@ -135,10 +262,28 @@ func NewBarkChannelHandler(config *notification.BarkChannelConfig) *BarkChannelH
 	if value.ServerURL == "" {
 		value.ServerURL = "https://api.day.app"
 	}
-	config = &value
-	return &BarkChannelHandler{
-		config: config,
+	h := &BarkChannelHandler{
+		config: &value,
 	}
+	_ = h.httpClient.configure("", nil)
+	return h
+}
+
+func newBarkChannelHandlerWithProxy(config *notification.BarkChannelConfig, proxyURL string) (*BarkChannelHandler, error) {
+	h := NewBarkChannelHandler(config)
+	if err := h.SetProxyURL(proxyURL); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// SetProxyURL 为 Bark 渠道配置出站代理。
+func (h *BarkChannelHandler) SetProxyURL(proxyURL string) error {
+	return h.httpClient.configure(proxyURL, nil)
+}
+
+func (h *BarkChannelHandler) CloseIdleConnections() {
+	h.httpClient.closeIdleConnections()
 }
 
 func (h *BarkChannelHandler) GetChannelType() string {
@@ -153,8 +298,7 @@ func (h *BarkChannelHandler) IsHealthy() bool {
 }
 
 func (h *BarkChannelHandler) Send(ctx context.Context, notification *notification.Notification) error {
-
-	endpoint := fmt.Sprintf("%s/push", h.config.ServerURL)
+	endpoint := fmt.Sprintf("%s/push", strings.TrimRight(h.config.ServerURL, "/"))
 
 	payload := map[string]any{
 		"device_key": h.config.DeviceKey,
@@ -177,8 +321,9 @@ func (h *BarkChannelHandler) Send(ctx context.Context, notification *notificatio
 		return fmt.Errorf("Bark 消息编码失败：%v", err)
 	}
 
-	client := &http.Client{
-		Timeout: 15 * time.Second,
+	client, err := h.httpClient.getClient(nil)
+	if err != nil {
+		return fmt.Errorf("Bark 代理配置错误：%v", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(jsonData))
@@ -194,10 +339,13 @@ func (h *BarkChannelHandler) Send(ctx context.Context, notification *notificatio
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, readErr := readBoundedNotificationResponse(resp.Body)
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return fmt.Errorf("Bark 返回错误：status=%d，body=%s", resp.StatusCode, string(body))
+		return fmt.Errorf("Bark 返回错误：status=%d，body=%s", resp.StatusCode, truncateNotificationSnippet(body))
+	}
+	if readErr != nil {
+		return fmt.Errorf("Bark 读取响应失败：%v", readErr)
 	}
 
 	return nil
@@ -205,7 +353,8 @@ func (h *BarkChannelHandler) Send(ctx context.Context, notification *notificatio
 
 // ServerChanChannelHandler Server酱渠道处理器
 type ServerChanChannelHandler struct {
-	config *notification.ServerChanChannelConfig
+	config     *notification.ServerChanChannelConfig
+	httpClient notificationHTTPClientState
 }
 
 func NewServerChanChannelHandler(config *notification.ServerChanChannelConfig) *ServerChanChannelHandler {
@@ -213,10 +362,28 @@ func NewServerChanChannelHandler(config *notification.ServerChanChannelConfig) *
 	if value.Endpoint == "" {
 		value.Endpoint = "https://sc.ftqq.com"
 	}
-	config = &value
-	return &ServerChanChannelHandler{
-		config: config,
+	h := &ServerChanChannelHandler{
+		config: &value,
 	}
+	_ = h.httpClient.configure("", nil)
+	return h
+}
+
+func newServerChanChannelHandlerWithProxy(config *notification.ServerChanChannelConfig, proxyURL string) (*ServerChanChannelHandler, error) {
+	h := NewServerChanChannelHandler(config)
+	if err := h.SetProxyURL(proxyURL); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// SetProxyURL 为 Server酱渠道配置出站代理。
+func (h *ServerChanChannelHandler) SetProxyURL(proxyURL string) error {
+	return h.httpClient.configure(proxyURL, nil)
+}
+
+func (h *ServerChanChannelHandler) CloseIdleConnections() {
+	h.httpClient.closeIdleConnections()
 }
 
 func (h *ServerChanChannelHandler) GetChannelType() string {
@@ -231,8 +398,7 @@ func (h *ServerChanChannelHandler) IsHealthy() bool {
 }
 
 func (h *ServerChanChannelHandler) Send(ctx context.Context, notification *notification.Notification) error {
-
-	endpoint := fmt.Sprintf("%s/%s.send", h.config.Endpoint, h.config.SCKEY)
+	endpoint := fmt.Sprintf("%s/%s.send", strings.TrimRight(h.config.Endpoint, "/"), url.PathEscape(h.config.SCKEY))
 
 	payload := map[string]string{
 		"text": notification.Title,
@@ -244,8 +410,9 @@ func (h *ServerChanChannelHandler) Send(ctx context.Context, notification *notif
 		return fmt.Errorf("Server酱消息编码失败：%v", err)
 	}
 
-	client := &http.Client{
-		Timeout: 15 * time.Second,
+	client, err := h.httpClient.getClient(nil)
+	if err != nil {
+		return fmt.Errorf("Server酱代理配置错误：%v", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(jsonData))
@@ -261,14 +428,17 @@ func (h *ServerChanChannelHandler) Send(ctx context.Context, notification *notif
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, readErr := readBoundedNotificationResponse(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Server酱返回错误：status=%d，body=%s", resp.StatusCode, string(body))
+		return fmt.Errorf("Server酱返回错误：status=%d，body=%s", resp.StatusCode, truncateNotificationSnippet(body))
+	}
+	if readErr != nil {
+		return fmt.Errorf("Server酱读取响应失败：%v", readErr)
 	}
 
 	var result map[string]any
-	json.Unmarshal(body, &result)
+	_ = json.Unmarshal(body, &result)
 
 	if code, ok := result["code"].(float64); ok && int(code) != 0 {
 		return fmt.Errorf("Server酱响应错误：%v", result)
@@ -279,11 +449,105 @@ func (h *ServerChanChannelHandler) Send(ctx context.Context, notification *notif
 
 // CustomWebhookChannelHandler 自定义 Webhook 渠道处理器
 type CustomWebhookChannelHandler struct {
-	config *notification.CustomWebhookChannelConfig
+	config     *notification.CustomWebhookChannelConfig
+	httpClient notificationHTTPClientState
 }
 
 func NewCustomWebhookChannelHandler(config *notification.CustomWebhookChannelConfig) *CustomWebhookChannelHandler {
-	return &CustomWebhookChannelHandler{config: config}
+	h := &CustomWebhookChannelHandler{config: config}
+	_ = h.httpClient.configure("", h.redirectChecker())
+	return h
+}
+
+func newCustomWebhookChannelHandlerWithProxy(config *notification.CustomWebhookChannelConfig, proxyURL string) (*CustomWebhookChannelHandler, error) {
+	h := NewCustomWebhookChannelHandler(config)
+	if err := h.SetProxyURL(proxyURL); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// SetProxyURL 为自定义 Webhook 渠道配置出站代理。
+func (h *CustomWebhookChannelHandler) SetProxyURL(proxyURL string) error {
+	return h.httpClient.configure(proxyURL, h.redirectChecker())
+}
+
+func (h *CustomWebhookChannelHandler) CloseIdleConnections() {
+	h.httpClient.closeIdleConnections()
+}
+
+func isSameRedirectHost(origin, target *url.URL) bool {
+	if origin == nil || target == nil {
+		return false
+	}
+	if !strings.EqualFold(origin.Scheme, target.Scheme) {
+		return false
+	}
+	if !strings.EqualFold(origin.Hostname(), target.Hostname()) {
+		return false
+	}
+	return effectiveRedirectPort(origin) == effectiveRedirectPort(target)
+}
+
+func effectiveRedirectPort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
+}
+
+func (h *CustomWebhookChannelHandler) sensitiveAuthHeaderNames() []string {
+	seen := make(map[string]struct{})
+	var names []string
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		lower := strings.ToLower(name)
+		if _, ok := seen[lower]; ok {
+			return
+		}
+		seen[lower] = struct{}{}
+		names = append(names, name)
+	}
+	add("Authorization")
+	add("Proxy-Authorization")
+	add("Cookie")
+	if h.config != nil {
+		add(h.config.AuthHeaderKey)
+		if strings.TrimSpace(h.config.Headers) != "" {
+			var m map[string]string
+			if err := json.Unmarshal([]byte(h.config.Headers), &m); err == nil {
+				for k := range m {
+					add(k)
+				}
+			}
+		}
+	}
+	return names
+}
+
+func (h *CustomWebhookChannelHandler) redirectChecker() func(*http.Request, []*http.Request) error {
+	authHeaders := h.sensitiveAuthHeaderNames()
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if len(via) > 0 && !isSameRedirectHost(via[0].URL, req.URL) {
+			for _, name := range authHeaders {
+				req.Header.Del(name)
+			}
+		}
+		return nil
+	}
 }
 
 func (h *CustomWebhookChannelHandler) GetChannelType() string {
@@ -331,8 +595,9 @@ func (h *CustomWebhookChannelHandler) sendPOST(ctx context.Context, n *notificat
 		return fmt.Errorf("模板渲染失败：%v", err)
 	}
 
-	// 添加调试日志
-	helpers.AppLogger.Debugf("[Webhook] 请求体：%s", bodyStr)
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Debugf("[Webhook] 请求体：%s", bodyStr)
+	}
 
 	// 处理 query 鉴权（在 URL 上追加）
 	endpoint := h.config.Endpoint
@@ -347,7 +612,10 @@ func (h *CustomWebhookChannelHandler) sendPOST(ctx context.Context, n *notificat
 		endpoint = u.String()
 	}
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client, err := h.httpClient.getClient(h.redirectChecker())
+	if err != nil {
+		return fmt.Errorf("Webhook 代理配置错误：%v", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewBufferString(bodyStr))
 	if err != nil {
 		return fmt.Errorf("创建 POST 请求失败：%v", err)
@@ -365,13 +633,18 @@ func (h *CustomWebhookChannelHandler) sendPOST(ctx context.Context, n *notificat
 	}
 	defer resp.Body.Close()
 
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, readErr := readBoundedNotificationResponse(resp.Body)
+	snippet := truncateNotificationSnippet(respBody)
 
-	// 添加响应日志
-	helpers.AppLogger.Debugf("[Webhook] 响应：status=%d，body=%s", resp.StatusCode, string(respBody))
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Debugf("[Webhook] 响应：status=%d，body=%s", resp.StatusCode, snippet)
+	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("POST 返回状态异常：status=%d，body=%s", resp.StatusCode, string(respBody))
+		return fmt.Errorf("POST 返回状态异常：status=%d，body=%s", resp.StatusCode, snippet)
+	}
+	if readErr != nil {
+		return fmt.Errorf("POST 读取响应失败：%v", readErr)
 	}
 	return nil
 }
@@ -382,8 +655,9 @@ func (h *CustomWebhookChannelHandler) sendGET(ctx context.Context, n *notificati
 		return fmt.Errorf("模板渲染失败：%v", err)
 	}
 
-	// 添加调试日志
-	helpers.AppLogger.Debugf("[Webhook] 请求体：%s", bodyStr)
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Debugf("[Webhook] 请求体：%s", bodyStr)
+	}
 
 	u, err := url.Parse(h.config.Endpoint)
 	if err != nil {
@@ -401,7 +675,10 @@ func (h *CustomWebhookChannelHandler) sendGET(ctx context.Context, n *notificati
 	}
 	u.RawQuery = q.Encode()
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client, err := h.httpClient.getClient(h.redirectChecker())
+	if err != nil {
+		return fmt.Errorf("Webhook 代理配置错误：%v", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return fmt.Errorf("创建 GET 请求失败：%v", err)
@@ -416,13 +693,18 @@ func (h *CustomWebhookChannelHandler) sendGET(ctx context.Context, n *notificati
 	}
 	defer resp.Body.Close()
 
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, readErr := readBoundedNotificationResponse(resp.Body)
+	snippet := truncateNotificationSnippet(respBody)
 
-	// 添加响应日志
-	helpers.AppLogger.Debugf("[Webhook] 响应：status=%d，body=%s", resp.StatusCode, string(respBody))
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Debugf("[Webhook] 响应：status=%d，body=%s", resp.StatusCode, snippet)
+	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("GET 返回状态异常：status=%d，body=%s", resp.StatusCode, string(respBody))
+		return fmt.Errorf("GET 返回状态异常：status=%d，body=%s", resp.StatusCode, snippet)
+	}
+	if readErr != nil {
+		return fmt.Errorf("GET 读取响应失败：%v", readErr)
 	}
 	return nil
 }
@@ -503,7 +785,9 @@ func renderJSONTemplate(template string, vars map[string]string) string {
 	// 3. 解析为 JSON 对象
 	var jsonObj any
 	if err := json.Unmarshal([]byte(result), &jsonObj); err != nil {
-		helpers.AppLogger.Debugf("[Webhook] JSON 模板解析失败：%v，使用原始替换", err)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Debugf("[Webhook] JSON 模板解析失败：%v，使用原始替换", err)
+		}
 		return result
 	}
 
@@ -513,12 +797,16 @@ func renderJSONTemplate(template string, vars map[string]string) string {
 	// 5. 重新序列化
 	cleanedBytes, err := json.Marshal(cleanedObj)
 	if err != nil {
-		helpers.AppLogger.Debugf("[Webhook] JSON 序列化失败：%v，使用原始替换", err)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Debugf("[Webhook] JSON 序列化失败：%v，使用原始替换", err)
+		}
 		return result
 	}
 
 	cleanedResult := string(cleanedBytes)
-	helpers.AppLogger.Debugf("[Webhook] JSON 清理完成：原长度=%d，清理后长度=%d", len(result), len(cleanedResult))
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Debugf("[Webhook] JSON 清理完成：原长度=%d，清理后长度=%d", len(result), len(cleanedResult))
+	}
 
 	return cleanedResult
 }

@@ -1,6 +1,10 @@
 package baidupan
 
-import "fmt"
+import (
+	"fmt"
+	"net/http"
+	"time"
+)
 
 // UserInfo 保留百度网盘用户信息中实际使用的可选字段。
 type UserInfo struct {
@@ -15,11 +19,13 @@ type Quota struct {
 	Total *int64
 }
 
-// UploadResult 保留百度上传返回的可选远端身份与修改时间。
+// UploadResult 保留百度上传返回的可选远端身份、修改时间、路径与 int64 大小。
 type UploadResult struct {
 	FsId  *int64
 	Md5   *string
 	Mtime *int32
+	Path  *string
+	Size  *int64
 }
 
 // 错误码	描述	排查方向
@@ -107,7 +113,8 @@ var ErrorMap map[int64]string = map[int64]string{
 	10:    "转存文件已经存在",
 	11:    "用户不存在（uid 不存在）",
 	12:    "批量转存出错",
-	111:   "有其他异步任务正在执行",
+	110:   "access_token 无效",
+	111:   "access_token 已过期",
 	133:   "播放广告",
 	255:   "转存数量太多",
 	2131:  "该分享不存在",
@@ -150,23 +157,90 @@ var ErrorMap map[int64]string = map[int64]string{
 	50002: "播单 ID 不存在",
 }
 
-// 百度网盘 union 族接口（pan.baidu.com）中与访问凭证相关的 errno。
-// OAuth 族接口（openapi.baidu.com）的 110/111 在本项目中仅经授权中转间接访问，
-// 不经过 ErrorMap；111 在 union 族中始终是文件管理的异步任务语义，不参与凭证判断。
+// 百度网盘接口中与访问凭证失效或过期相关的 errno / error_code。
 const (
-	errnoTokenAuthFail   int64 = -6    // 身份验证失败
-	errnoTokenExpired    int64 = 20016 // access_token 已过期
-	errnoTokenInvalid    int64 = 20017 // access_token 无效（用户解绑或撤销授权）
-	errnoTokenVerifyFail int64 = 31045 // access_token 验证未通过
+	errnoTokenAuthFail       int64 = -6    // 身份验证失败
+	errnoOpenAPITokenInvalid int64 = 110   // Access token 无效
+	errnoOpenAPITokenExpired int64 = 111   // Access token 已过期
+	errnoTokenExpired        int64 = 20016 // access_token 已过期
+	errnoTokenInvalid        int64 = 20017 // access_token 无效（用户解绑或撤销授权）
+	errnoTokenVerifyFail     int64 = 31045 // access_token 验证未通过
+
+	errnoQuotaRateLimit int64 = 20012 // 访问超限，触发限流
+	errnoRateLimit      int64 = 31034 // 命中接口频控
 )
 
-// isTokenErrno 判断 union 族接口的 errno 是否表示访问凭证问题。
+// isTokenErrno 判断百度网盘 errno / error_code 是否表示访问凭证失效或过期。
 func isTokenErrno(errno int64) bool {
 	switch errno {
-	case errnoTokenAuthFail, errnoTokenExpired, errnoTokenInvalid, errnoTokenVerifyFail:
+	case errnoTokenAuthFail,
+		errnoOpenAPITokenInvalid,
+		errnoOpenAPITokenExpired,
+		errnoTokenExpired,
+		errnoTokenInvalid,
+		errnoTokenVerifyFail:
 		return true
 	}
 	return false
+}
+
+// isRateLimitErrno 判断百度网盘 errno / error_code 是否表示接口频控或访问超限。
+func isRateLimitErrno(errno int64) bool {
+	return errno == errnoRateLimit || errno == errnoQuotaRateLimit
+}
+
+// APIError 表示百度网盘上游返回的业务或限流错误，实现 cloudkit.UpstreamError。
+type APIError struct {
+	HTTPStatus int
+	Errno      int64
+	Message    string
+	RetryAfter time.Duration
+}
+
+// Error 返回统一的百度 SDK 请求失败文案。
+func (e *APIError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Message != "" {
+		return fmt.Sprintf("百度 SDK 请求失败：%s", e.Message)
+	}
+	if e.HTTPStatus != 0 {
+		return fmt.Sprintf("百度网盘 HTTP 状态异常：%d", e.HTTPStatus)
+	}
+	return fmt.Sprintf("百度 SDK 请求失败：未知错误码 %d", e.Errno)
+}
+
+// HTTPStatusCode 返回上游 HTTP 状态码。
+func (e *APIError) HTTPStatusCode() int {
+	if e == nil {
+		return 0
+	}
+	return e.HTTPStatus
+}
+
+// UpstreamCode 返回百度网盘业务错误码。
+func (e *APIError) UpstreamCode() int {
+	if e == nil {
+		return 0
+	}
+	return int(e.Errno)
+}
+
+// IsRateLimited 判断是否为 HTTP 429 或百度频控业务码（31034 / 20012）。
+func (e *APIError) IsRateLimited() bool {
+	if e == nil {
+		return false
+	}
+	return e.HTTPStatus == http.StatusTooManyRequests || isRateLimitErrno(e.Errno)
+}
+
+// RetryAfterDuration 返回上游指定的重试退避时间。
+func (e *APIError) RetryAfterDuration() time.Duration {
+	if e == nil {
+		return 0
+	}
+	return e.RetryAfter
 }
 
 // TokenInvalidError 表示百度网盘接口判定访问凭证无效或过期。

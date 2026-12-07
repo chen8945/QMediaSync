@@ -90,9 +90,9 @@ systemctl status qmediasync
 
 脚本创建的服务从当前目录执行 `QMediaSync`，不依赖旧 `postgres.env`，也不向 shell 启动文件写入 `DB_*` 环境变量。脚本不会生成应用数据库配置；新实例应通过首次配置向导或 `config/config.yaml` 填写数据库连接信息，SSL 同样由 YAML 配置。
 
-在线更新支持 Windows 发布版、Docker 镜像和 `linux-init.sh` 创建的 systemd 服务；Docker 需由镜像默认入口脚本启动，它负责监视更新包并重启应用。下载完成后用 release 附带的 `checksums.txt` 校验更新包的 SHA-256，不一致时放弃安装；Windows 和 Docker 遇到未发布校验文件的旧版本只记录警告后继续。经 GitHub 代理下载时，校验文件复用更新包已经确定的代理前缀。
+在线更新支持 Windows 发布版、Docker 镜像和 `linux-init.sh` 创建的 systemd 服务；Docker 需由镜像默认入口脚本启动，它负责监视更新包并重启应用。下载完成后用 release 附带的 `checksums.txt` 校验更新包的 SHA-256；当程序嵌入发布签名公钥（`updater.ReleaseSigningPublicKeyHex`）时，还会强制要求并验证 `checksums.txt.sig` 的 Ed25519 签名，任一校验失败即放弃安装；未嵌入公钥的本地构建遇到未发布校验文件的旧版本只记录警告后继续。经 GitHub 镜像加速访问时，`github.Manager` 先校验目标地址属于官方 GitHub HTTPS 域名（`github.com`、`api.github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`），再按 URL 前缀或 `{url}` 模板重写请求地址，校验文件与签名文件复用更新包已确定的代理或镜像通道。
 
-Windows 在 `config/update/` 准备完整发布文件，启动独立更新进程后才退出原进程；更新进程替换程序和 `web_statics/`，将旧文件移到 `old/`，替换失败尝试回滚并重启旧版本，不替换 Docker 脚本。Docker 先在安装目录写完临时更新包，再改名为 `qms.update.tar.gz` 交给监视器；入口脚本检查解压和替换结果，中途失败尝试恢复旧文件。准备或启动更新器失败会报告失败，交付成功保持安装中，重启后由页面核对实际版本，不能仅凭进程重启提示更新完成。
+Windows 在 `config/update/` 准备完整发布文件，启动独立更新进程后才退出原进程；Windows 更新进程与 systemd 在线更新共用 `updater.InstallReleaseFiles` 替换程序和 `web_statics/`，将旧文件移到 `old/`，替换失败尝试回滚并重启旧版本，不替换 Docker 脚本。Docker 先在安装目录写完临时更新包，再改名为 `qms.update.tar.gz` 交给监视器；入口脚本检查解压和替换结果，中途失败尝试恢复旧文件。准备或启动更新器失败会报告失败，交付成功保持安装中，重启后由页面核对实际版本，不能仅凭进程重启提示更新完成。
 
 更新启动受理返回 HTTP `202`；进度查询成功返回 `200`，尚未启动时为 `data.status="idle"`，失败任务仍是成功读取的快照，`data.error_message` 使用安全说明。当前运行方式不支持更新返回 `503`、`UPDATE_UNSUPPORTED`；安装目录不可写返回 `500`、`UPDATE_INSTALL_DIRECTORY_UNWRITABLE`；下载源不可达返回 `503`、`UPDATE_SOURCE_UNAVAILABLE`。发布查询成功但目标版本不存在或没有当前平台安装包时，返回 `400 / UPDATE_TARGET_UNAVAILABLE`，在下载和任务创建前拒绝；应选择有当前平台安装包的版本。发布信息查询故障仍返回 `500 / UPDATE_RELEASE_LOOKUP_FAILED`，不把查询失败当作没有新版本。外层响应见 [API 响应与请求错误](../reference/api-response.md)。
 

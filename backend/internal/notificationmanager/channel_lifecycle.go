@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/notification"
@@ -223,6 +224,12 @@ func (m *EnhancedNotificationManager) StartAll() {
 func (m *EnhancedNotificationManager) StopAll() {
 	m.mu.Lock()
 	m.stopped = true
+	shouldCloseQueue := m.workersStarted && !m.queueClosed
+	m.queueClosed = true
+	if shouldCloseQueue && m.queue != nil {
+		close(m.queue)
+	}
+	workerCancel := m.workerCancel
 	infos := make([]*channelInfo, 0, len(m.handlers))
 	for _, info := range m.handlers {
 		if info.cancel != nil {
@@ -233,17 +240,65 @@ func (m *EnhancedNotificationManager) StopAll() {
 	m.handlers = make(map[uint]*channelInfo)
 	m.rules = make(map[string][]uint)
 	m.mu.Unlock()
+	if workerCancel != nil {
+		workerCancel()
+	}
 	for _, info := range infos {
 		retireChannel(info)
 	}
 }
 
-// StopAllContext 取消并等待真实 Bot/命令后台，旧退役后台也必须完成。
+func (m *EnhancedNotificationManager) drainQueuedNotifications(ctx context.Context) error {
+	m.mu.Lock()
+	if !m.workersStarted {
+		m.queueClosed = true
+		m.mu.Unlock()
+		return nil
+	}
+	if !m.queueClosed {
+		m.queueClosed = true
+		if m.queue != nil {
+			close(m.queue)
+		}
+	}
+	workerCancel := m.workerCancel
+	m.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		m.workerWG.Wait()
+		close(done)
+	}()
+
+	drainTimer := time.NewTimer(notificationDrainTimeout)
+	defer drainTimer.Stop()
+	select {
+	case <-done:
+		return nil
+	case <-drainTimer.C:
+	case <-ctx.Done():
+	}
+	if workerCancel != nil {
+		workerCancel()
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// StopAllContext 先排空异步通知队列（最多等待 5 秒），再取消渠道并等待真实 Bot/命令后台退出。
 func (m *EnhancedNotificationManager) StopAllContext(ctx context.Context) error {
+	var errs []error
+	if err := m.drainQueuedNotifications(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	m.StopAll()
 	if m.factory.Stop != nil {
 		if err := m.factory.Stop(ctx); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	m.mu.RLock()
@@ -254,11 +309,11 @@ func (m *EnhancedNotificationManager) StopAllContext(ctx context.Context) error 
 	m.mu.RUnlock()
 	for _, handler := range handlers {
 		if err := handler.Wait(ctx); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	m.pruneBackgrounds()
-	return nil
+	return errors.Join(errs...)
 }
 
 func startChannel(info *channelInfo) {
@@ -280,6 +335,16 @@ func retireChannel(info *channelInfo) {
 	if bg, ok := info.handler.(BackgroundHandler); ok {
 		bg.Stop()
 	}
+	if closer, ok := info.handler.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+func (m *EnhancedNotificationManager) currentProxyURL() string {
+	if m.getProxyURL != nil {
+		return m.getProxyURL()
+	}
+	return ""
 }
 
 func (m *EnhancedNotificationManager) prepareChannelHandler(tx *gorm.DB, channel *notification.NotificationChannel) (func() (ChannelHandler, error), error) {
@@ -289,12 +354,11 @@ func (m *EnhancedNotificationManager) prepareChannelHandler(tx *gorm.DB, channel
 		if err := tx.Where("channel_id = ?", channel.ID).First(&config).Error; err != nil {
 			return nil, fmt.Errorf("Telegram 配置不存在：%v", err)
 		}
-		var proxyURL string
 		return func() (ChannelHandler, error) {
-			if m.getProxyURL != nil {
-				proxyURL = m.getProxyURL()
+			proxyURL := m.currentProxyURL()
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Infof("为 Telegram 渠道使用代理：%s", validation.RedactProxyURL(proxyURL))
 			}
-			helpers.AppLogger.Infof("为 Telegram 渠道使用代理：%s", validation.RedactProxyURL(proxyURL))
 			if m.factory.Telegram == nil {
 				return nil, fmt.Errorf("Telegram 渠道工厂未装配")
 			}
@@ -306,28 +370,36 @@ func (m *EnhancedNotificationManager) prepareChannelHandler(tx *gorm.DB, channel
 		if err := tx.Where("channel_id = ?", channel.ID).First(&config).Error; err != nil {
 			return nil, fmt.Errorf("MeoW 配置不存在：%v", err)
 		}
-		return func() (ChannelHandler, error) { return NewMeoWChannelHandler(&config), nil }, nil
+		return func() (ChannelHandler, error) {
+			return newMeoWChannelHandlerWithProxy(&config, m.currentProxyURL())
+		}, nil
 
 	case "bark":
 		var config notification.BarkChannelConfig
 		if err := tx.Where("channel_id = ?", channel.ID).First(&config).Error; err != nil {
 			return nil, fmt.Errorf("Bark 配置不存在：%v", err)
 		}
-		return func() (ChannelHandler, error) { return NewBarkChannelHandler(&config), nil }, nil
+		return func() (ChannelHandler, error) {
+			return newBarkChannelHandlerWithProxy(&config, m.currentProxyURL())
+		}, nil
 
 	case "serverchan":
 		var config notification.ServerChanChannelConfig
 		if err := tx.Where("channel_id = ?", channel.ID).First(&config).Error; err != nil {
 			return nil, fmt.Errorf("Server酱配置不存在：%v", err)
 		}
-		return func() (ChannelHandler, error) { return NewServerChanChannelHandler(&config), nil }, nil
+		return func() (ChannelHandler, error) {
+			return newServerChanChannelHandlerWithProxy(&config, m.currentProxyURL())
+		}, nil
 
 	case "webhook":
 		var config notification.CustomWebhookChannelConfig
 		if err := tx.Where("channel_id = ?", channel.ID).First(&config).Error; err != nil {
 			return nil, fmt.Errorf("Webhook 配置不存在：%v", err)
 		}
-		return func() (ChannelHandler, error) { return NewCustomWebhookChannelHandler(&config), nil }, nil
+		return func() (ChannelHandler, error) {
+			return newCustomWebhookChannelHandlerWithProxy(&config, m.currentProxyURL())
+		}, nil
 
 	default:
 		return nil, fmt.Errorf("未知的渠道类型：%s", channel.ChannelType)

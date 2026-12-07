@@ -72,8 +72,7 @@ func EmbyDeleteBatchPayloadSize(files []EmbyFrozenFile) (int, error) {
 			Dir   string   `json:"dir"`
 			Names []string `json:"names"`
 		}{embyDeleteDirectory(first.Path), values})
-		// OpenList 的 Resty JSON encoder 以换行结尾。
-		return len(encoded) + 1, err
+		return len(encoded), err
 	}
 }
 

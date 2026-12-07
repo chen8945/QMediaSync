@@ -117,6 +117,28 @@ func (s *SyncStrm) Start115Sync() {
 	s.Sync.Logger.Infof("115 文件和路径同步完成")
 }
 
+// releaseSync115ScanMaps 在本地对比完成后释放 115 扫描阶段中间映射，保留轻量标记供后续状态汇总结算使用。
+func (s *SyncStrm) releaseSync115ScanMaps() {
+	if s == nil || s.sync115 == nil {
+		return
+	}
+	s.sync115.pathMu.Lock()
+	s.sync115.paths = nil
+	s.sync115.pathIDs = nil
+	s.sync115.completeDirs = nil
+	s.sync115.absentDirs = nil
+	s.sync115.historicalPaths = nil
+	s.sync115.mappedLocalPaths = nil
+	s.sync115.ambiguousPaths = nil
+	s.sync115.firstFile = nil
+	s.sync115.pathMu.Unlock()
+
+	s.sync115.pageMu.Lock()
+	s.sync115.rawFileIDs = nil
+	s.sync115.unresolvedFiles = nil
+	s.sync115.pageMu.Unlock()
+}
+
 // GetExistsPath 载入增量同步可复用的目录；排除规则在路径收集结束后按本轮配置应用。
 func (s *SyncStrm) GetExistsPath() (int64, error) {
 	if s.TmpSyncPath || s.FullSync {

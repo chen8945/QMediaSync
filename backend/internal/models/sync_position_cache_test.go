@@ -438,3 +438,104 @@ func TestSaveSyncFilePositionLocalPathFormat(t *testing.T) {
 		})
 	}
 }
+
+func TestSyncPositionCachePathMutationIsolatesOtherPaths(t *testing.T) {
+	sp1 := setupSyncScopeTest(t)
+	sp2 := &SyncPath{
+		AccountId:  sp1.AccountId,
+		SourceType: sp1.SourceType,
+		BaseCid:    "base-second",
+		RemotePath: "/remote-second",
+		LocalPath:  t.TempDir(),
+	}
+	if err := db.Db.Create(sp2).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, sp := range []*SyncPath{sp1, sp2} {
+		file := &SyncFile{
+			SyncPathId:    sp.ID,
+			SourceType:    sp.SourceType,
+			AccountId:     sp.AccountId,
+			Path:          sp.RemotePath,
+			LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "movie.strm"),
+		}
+		if err := SaveSyncFilePosition(db.Db, file); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var queries int
+	if err := db.Db.Callback().Query().After("gorm:query").Register("count_path_isolation_positions", func(tx *gorm.DB) {
+		if tx.Statement.Table == "sync_files" {
+			if _, ok := tx.Statement.Dest.(*[]SyncFile); ok {
+				queries++
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Db.Callback().Query().Remove("count_path_isolation_positions") })
+
+	if _, err := readSyncLogicalPositions(t.Context(), db.Db, sp1.ID, true, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSyncLogicalPositions(t.Context(), db.Db, sp2.ID, true, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if queries != 2 {
+		t.Fatalf("expected 2 initial cold queries, got %d", queries)
+	}
+
+	finish := BeginSyncPositionPathMutation(sp1.ID)
+	defer finish()
+
+	// sp2 缓存不受 sp1 路径写入影响，既不失效也不阻塞。
+	ctx2, cancel2 := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel2()
+	positions2, err := readSyncLogicalPositions(ctx2, db.Db, sp2.ID, true, "", "")
+	if err != nil || len(positions2) != 1 || queries != 2 {
+		t.Fatalf("sp2 should stay warm and unblocked: err=%v len=%d queries=%d", err, len(positions2), queries)
+	}
+
+	// sp1 写入期间读必须阻塞直到写入完成。
+	ctx1, cancel1 := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel1()
+	if _, err := readSyncLogicalPositions(ctx1, db.Db, sp1.ID, true, "", ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("sp1 read during active mutation should block, got %v", err)
+	}
+
+	finish()
+	if _, err := readSyncLogicalPositions(t.Context(), db.Db, sp1.ID, true, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if queries != 3 {
+		t.Fatalf("sp1 should refresh once while sp2 stayed cached, got queries=%d", queries)
+	}
+}
+
+func TestSyncPositionCacheLRUEviction(t *testing.T) {
+	cache := newSyncPositionConfigCache()
+	for id := uint(1); id <= maxSyncPositionCacheEntries; id++ {
+		cache.put(&syncPositionEntry{syncPathID: id, globalEpoch: 1, pathVersion: 1})
+	}
+	if cache.order.Len() != maxSyncPositionCacheEntries {
+		t.Fatalf("unexpected cache size: %d", cache.order.Len())
+	}
+	// 访问 id=1 使其成为最近使用，下一次淘汰应淘汰最久未使用的 id=2。
+	if _, ok := cache.get(1); !ok {
+		t.Fatal("expected id=1 to be present")
+	}
+	cache.put(&syncPositionEntry{syncPathID: maxSyncPositionCacheEntries + 1, globalEpoch: 1, pathVersion: 1})
+	if cache.order.Len() != maxSyncPositionCacheEntries {
+		t.Fatalf("cache size exceeded cap: %d", cache.order.Len())
+	}
+	if _, ok := cache.get(2); ok {
+		t.Fatal("expected least-recently-used id=2 to be evicted")
+	}
+	if _, ok := cache.get(1); !ok {
+		t.Fatal("expected promoted id=1 to remain cached")
+	}
+	if _, ok := cache.get(maxSyncPositionCacheEntries + 1); !ok {
+		t.Fatal("expected newly inserted entry to remain cached")
+	}
+}

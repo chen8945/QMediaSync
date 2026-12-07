@@ -1,7 +1,6 @@
 package scrape
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -89,7 +88,7 @@ func (t *tvShowScrapeImpl) Scrape(mediaFile *models.ScrapeMediaFile) error {
 	episodePath := mediaFile.GetTmpFullSeasonPath()
 	if !helpers.PathExists(episodePath) {
 		// 没有目录就创建
-		merr := os.MkdirAll(episodePath, 0777)
+		merr := os.MkdirAll(episodePath, 0700)
 		if merr != nil {
 			helpers.AppLogger.Errorf("创建季目录 %s 失败，失败原因：%v", episodePath, merr)
 			return merr
@@ -110,7 +109,7 @@ func (t *tvShowScrapeImpl) Scrape(mediaFile *models.ScrapeMediaFile) error {
 
 func (t *tvShowScrapeImpl) Process(mediaFile *models.ScrapeMediaFile) error {
 	mediaFile.ScrapeRootPath = filepath.Join(helpers.ConfigDir, "tmp", "刮削临时文件", fmt.Sprintf("%d", mediaFile.ScrapePathId), "电视剧")
-	if err := os.MkdirAll(mediaFile.ScrapeRootPath, 0777); err != nil {
+	if err := os.MkdirAll(mediaFile.ScrapeRootPath, 0700); err != nil {
 		helpers.AppLogger.Errorf("创建临时目录失败：%v", err)
 		return err
 	}
@@ -214,7 +213,6 @@ func (t *tvShowScrapeImpl) FinishEpisode(mediaFile *models.ScrapeMediaFile) {
 	// 发送通知
 	helpers.AppLogger.Infof("电视剧 %s 刮削整理完成，新路径：%s，季集：%s", mediaFile.Name, mediaFile.NewPathName, seasonStr)
 	if mediaFile.Media != nil {
-		ctx := context.Background()
 		notif := &models.Notification{
 			Type:         models.ScrapeFinished,
 			Title:        fmt.Sprintf("✅ %s 刮削整理完成", mediaFile.Name),
@@ -225,8 +223,8 @@ func (t *tvShowScrapeImpl) FinishEpisode(mediaFile *models.ScrapeMediaFile) {
 			ScrapeResult: &notification.ScrapeResult{Name: mediaFile.Name, Year: mediaFile.Media.Year, MediaType: "tvshow", Category: mediaFile.CategoryName, Resolution: mediaFile.Resolution, Episodes: seasonStr},
 		}
 		if notificationmanager.GlobalEnhancedNotificationManager != nil {
-			if err := notificationmanager.GlobalEnhancedNotificationManager.SendNotification(ctx, notif); err != nil {
-				helpers.AppLogger.Errorf("发送电视剧刮削完成通知失败：%v", err)
+			if !notificationmanager.GlobalEnhancedNotificationManager.EnqueueNotification(notif) && helpers.AppLogger != nil {
+				helpers.AppLogger.Warnf("电视剧刮削完成通知入队失败（队列已满或已停止），已丢弃：%s", mediaFile.Name)
 			}
 		}
 	}

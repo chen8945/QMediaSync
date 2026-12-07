@@ -310,7 +310,38 @@ func CreateTmpAccount(c *gin.Context) {
 		writeAccountPersistenceError(c, err, "创建开放平台账号失败")
 		return
 	}
-	httpapi.Success(c, http.StatusCreated, *account, "创建开放平台账号成功")
+	type createTmpAccountResp struct {
+		ID                uint                    `json:"id"`
+		CreatedAt         int64                   `json:"created_at"`
+		UpdatedAt         int64                   `json:"updated_at"`
+		Name              string                  `json:"name"`
+		SourceType        models.SourceType       `json:"source_type"`
+		AppId             string                  `json:"app_id"`
+		AppIdName         string                  `json:"app_id_name"`
+		AuthSourceType    v115auth.AuthSourceType `json:"auth_source_type"`
+		AuthProvider      v115auth.AuthProvider   `json:"auth_provider"`
+		TokenExpiriesTime int64                   `json:"token_expiries_time"`
+		UserId            string                  `json:"user_id"`
+		Username          string                  `json:"username"`
+		BaseUrl           string                  `json:"base_url"`
+		TokenFailedReason string                  `json:"token_failed_reason"`
+	}
+	httpapi.Success(c, http.StatusCreated, createTmpAccountResp{
+		ID:                account.ID,
+		CreatedAt:         account.CreatedAt,
+		UpdatedAt:         account.UpdatedAt,
+		Name:              account.Name,
+		SourceType:        account.SourceType,
+		AppId:             account.AppId,
+		AppIdName:         account.AppIdName,
+		AuthSourceType:    account.AuthSourceType,
+		AuthProvider:      account.AuthProvider,
+		TokenExpiriesTime: account.TokenExpiriesTime,
+		UserId:            account.UserId,
+		Username:          account.Username,
+		BaseUrl:           account.BaseUrl,
+		TokenFailedReason: account.TokenFailedReason,
+	}, "创建开放平台账号成功")
 }
 
 // PrepareAccountAuthorization 准备更换已有账号的授权。

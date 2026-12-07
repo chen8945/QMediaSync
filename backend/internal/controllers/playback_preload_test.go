@@ -340,8 +340,9 @@ func TestPlaybackPreloadFactoryBaiduCachesForOrdinaryPlayback(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, target, nil)
 		request.Header.Set("User-Agent", "Baidu Player")
 		router.ServeHTTP(response, request)
-		if response.Code != http.StatusFound || !strings.HasPrefix(response.Header().Get("Location"), "/proxy-115?baidupan=1&") || calls.Load() != 1 || queries.Load() != 2 {
-			t.Fatalf("普通播放未复用百度缓存或改变代理契约：HTTP=%d calls=%d queries=%d", response.Code, calls.Load(), queries.Load())
+		location := response.Header().Get("Location")
+		if response.Code != http.StatusFound || !strings.HasPrefix(location, "/proxy-115?baidupan=1&ticket=") || strings.Contains(location, "access_token") || calls.Load() != 1 || queries.Load() != 2 {
+			t.Fatalf("普通播放未复用百度缓存或改变代理契约：HTTP=%d location=%q calls=%d queries=%d", response.Code, location, calls.Load(), queries.Load())
 		}
 		identity, run, ok = NewPlaybackPreload(PlaybackPreloadSource{URL: strings.Replace(target, "pickcode=123", "pickcode=124", 1), UA: "Baidu Player"})
 		if !ok || !p.Submit(playback.PreloadCandidate{Key: t.Name() + "-second", Scope: t.Name(), Source: identity, Kind: playback.PreloadNext, Run: run}) {

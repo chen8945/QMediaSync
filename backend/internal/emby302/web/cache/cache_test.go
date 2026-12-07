@@ -3,12 +3,14 @@ package cache
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -253,4 +255,206 @@ func TestRequestCacherLogsOnlyPlaybackRedirectHits(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCalcCacheKeyIgnoresSensitiveQMSHeadersCaseInsensitively(t *testing.T) {
+	var output bytes.Buffer
+	oldLogger, oldLevel := helpers.AppLogger, helpers.ConfiguredLogLevel()
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&output, "", 0)}
+	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
+	t.Cleanup(func() {
+		helpers.AppLogger = oldLogger
+		helpers.SetGlobalLogLevel(oldLevel)
+	})
+
+	base := cacheKeyRequest("GET", "/Items/1/PlaybackInfo?api_key=emby-user-1", "", http.Header{
+		"Authorization": {"MediaBrowser Token=\"emby-user-1\""},
+		"User-Agent":    {"Player/1.0"},
+	})
+	withQMSHeaders := cacheKeyRequest("GET", "/Items/1/PlaybackInfo?api_key=emby-user-1&cookie=a&x-api-key=b&X-Csrf-Token=c&x-restore-receipt=d", "", http.Header{
+		"Authorization":     {"MediaBrowser Token=\"emby-user-1\""},
+		"User-Agent":        {"Player/1.0"},
+		"Cookie":            {"auth_token=qms-secret; csrf_token=qms-csrf"},
+		"cookie":            {"extra=ignored"},
+		"X-API-Key":         {"qms-api-key"},
+		"x-api-key":         {"qms-api-key-lower"},
+		"X-CSRF-Token":      {"qms-csrf-token"},
+		"x-csrf-token":      {"qms-csrf-token-lower"},
+		"X-Restore-Receipt": {"qms-receipt"},
+		"x-restore-receipt": {"qms-receipt-lower"},
+	})
+	differentEmbyAuth := cacheKeyRequest("GET", "/Items/1/PlaybackInfo?api_key=emby-user-2", "", http.Header{
+		"Authorization": {"MediaBrowser Token=\"emby-user-2\""},
+		"User-Agent":    {"Player/1.0"},
+	})
+
+	if keyForRequest(t, base) != keyForRequest(t, withQMSHeaders) {
+		t.Fatal("QMS Cookie 与保留头应忽略大小写且不参与 cache key")
+	}
+	if keyForRequest(t, base) == keyForRequest(t, differentEmbyAuth) {
+		t.Fatal("不同 Emby 用户凭据不得共享 cache key")
+	}
+	if logText := output.String(); strings.Contains(logText, "参与 cache key 计算的请求头") || strings.Contains(logText, "emby-user-1") {
+		t.Fatalf("cache key 计算不得向日志转储请求头: %q", logText)
+	}
+}
+
+type trackingReadCloser struct {
+	io.Reader
+	closed atomic.Int32
+}
+
+func (r *trackingReadCloser) Close() error {
+	r.closed.Add(1)
+	return nil
+}
+
+func TestRequestCacherLargeBodyRestoresBodyCloserAndSkipsCaching(t *testing.T) {
+	scope := newCacheScope(t)
+	var handlerCalls atomic.Int32
+	router := gin.New()
+	router.Use(scope.RequestCacher())
+	router.POST("/Items/1/PlaybackInfo", func(c *gin.Context) {
+		call := handlerCalls.Add(1)
+		got, err := io.ReadAll(c.Request.Body)
+		if err != nil {
+			t.Fatalf("handler failed reading restored body: %v", err)
+		}
+		if err := c.Request.Body.Close(); err != nil {
+			t.Fatalf("handler failed closing restored body: %v", err)
+		}
+		c.Header(HeaderKeyExpired, Duration(time.Minute))
+		c.String(http.StatusOK, "call=%d;len=%d", call, len(got))
+	})
+
+	payload := strings.Repeat("0123456789abcdef", (maxCacheKeyBodyBytes+1024)/16)
+	for i := range 2 {
+		spy := &trackingReadCloser{Reader: strings.NewReader(payload)}
+		req := httptest.NewRequest(http.MethodPost, "/Items/1/PlaybackInfo?api_key=token", spy)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		want := fmt.Sprintf("call=%d;len=%d", i+1, len(payload))
+		if rec.Code != http.StatusOK || rec.Body.String() != want {
+			t.Fatalf("attempt %d: status=%d body=%q, want %q", i+1, rec.Code, rec.Body.String(), want)
+		}
+		if spy.closed.Load() != 1 {
+			t.Fatalf("attempt %d: original body Closer calls=%d, want 1", i+1, spy.closed.Load())
+		}
+	}
+	if handlerCalls.Load() != 2 {
+		t.Fatalf("超过 8 MiB 请求体不应命中或写入缓存: handlerCalls=%d", handlerCalls.Load())
+	}
+
+	// 验证超过 8 MiB 后通过 calcCacheKey 也能无损还原可读 Body 且未提前 Close 原 Closer。
+	spy := &trackingReadCloser{Reader: strings.NewReader(payload)}
+	req := httptest.NewRequest(http.MethodPost, "/Items/1/PlaybackInfo?api_key=token", spy)
+	c := &gin.Context{Request: req}
+	if _, err := calcCacheKey(c); err == nil {
+		t.Fatal("calcCacheKey 应对超过 8 MiB 请求体返回错误")
+	}
+	if spy.closed.Load() != 0 {
+		t.Fatalf("calcCacheKey 不得提前关闭原始 Body Closer: closed=%d", spy.closed.Load())
+	}
+	restored, err := io.ReadAll(c.Request.Body)
+	if err != nil || string(restored) != payload {
+		t.Fatalf("还原后的请求体不完整: len=%d err=%v", len(restored), err)
+	}
+	_ = c.Request.Body.Close()
+	if spy.closed.Load() != 1 {
+		t.Fatalf("关闭还原后请求体必须关闭原始 Closer: closed=%d", spy.closed.Load())
+	}
+}
+
+func TestRequestCacherStripsInternalCacheHeadersFromClientResponses(t *testing.T) {
+	assertNoInternalHeaders := func(t *testing.T, label string, h http.Header) {
+		t.Helper()
+		for _, k := range []string{HeaderKeyExpired, HeaderKeySpace, HeaderKeySpaceKey} {
+			if v := h.Get(k); v != "" {
+				t.Fatalf("%s leaked internal cache header %s=%q", label, k, v)
+			}
+		}
+	}
+
+	t.Run("normal_and_cache_hit", func(t *testing.T) {
+		scope := newCacheScope(t)
+		router := gin.New()
+		router.Use(scope.RequestCacher())
+		router.GET("/items", func(c *gin.Context) {
+			c.Header(HeaderKeyExpired, Duration(time.Minute))
+			c.Header(HeaderKeySpace, "items")
+			c.Header(HeaderKeySpaceKey, "k1")
+			c.String(http.StatusOK, "hello")
+		})
+
+		req1 := httptest.NewRequest(http.MethodGet, "/items", nil)
+		rec1 := httptest.NewRecorder()
+		router.ServeHTTP(rec1, req1)
+		if rec1.Code != http.StatusOK || rec1.Body.String() != "hello" {
+			t.Fatalf("unexpected miss response: %d %q", rec1.Code, rec1.Body.String())
+		}
+		assertNoInternalHeaders(t, "miss", rec1.Result().Header)
+
+		// Verify cache metadata is preserved internally for GetRequestCache callers.
+		rc, ok := scope.GetRequestCache(req1)
+		if !ok || rc.Header(HeaderKeyExpired) == "" || rc.Space() != "items" || rc.SpaceKey() != "k1" {
+			t.Fatalf("internal cache metadata lost: ok=%v space=%q spaceKey=%q", ok, rc.Space(), rc.SpaceKey())
+		}
+
+		req2 := httptest.NewRequest(http.MethodGet, "/items", nil)
+		rec2 := httptest.NewRecorder()
+		router.ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusOK || rec2.Body.String() != "hello" {
+			t.Fatalf("unexpected hit response: %d %q", rec2.Code, rec2.Body.String())
+		}
+		assertNoInternalHeaders(t, "hit", rec2.Result().Header)
+	})
+
+	t.Run("write_header_now", func(t *testing.T) {
+		scope := newCacheScope(t)
+		router := gin.New()
+		router.Use(scope.RequestCacher())
+		router.GET("/stream-headers", func(c *gin.Context) {
+			c.Status(http.StatusOK)
+			c.Header("X-Custom", "visible")
+			c.Header(HeaderKeyExpired, Duration(time.Minute))
+			c.Header(HeaderKeySpace, "items")
+			c.Header(HeaderKeySpaceKey, "k2")
+			c.Writer.WriteHeaderNow()
+			_, _ = c.Writer.Write([]byte("chunk"))
+		})
+
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stream-headers", nil))
+		assertNoInternalHeaders(t, "WriteHeaderNow", rec.Result().Header)
+		if rec.Result().Header.Get("X-Custom") != "visible" {
+			t.Fatalf("lost normal header X-Custom: %v", rec.Result().Header)
+		}
+	})
+
+	t.Run("early_return_and_disabled", func(t *testing.T) {
+		scope := newCacheScope(t)
+		router := gin.New()
+		router.Use(func(c *gin.Context) {
+			if c.Query("pre") == "1" {
+				c.Header(HeaderKeyExpired, "-1")
+				c.Header(HeaderKeySpace, "pre")
+			}
+			c.Next()
+		}, scope.RequestCacher())
+		router.GET("/skip", func(c *gin.Context) {
+			c.Header(HeaderKeyExpired, "-1")
+			c.Header(HeaderKeySpace, "disabled")
+			c.Header(HeaderKeySpaceKey, "skip")
+			c.String(http.StatusOK, "bypassed")
+		})
+
+		for _, u := range []string{"/skip?pre=1", "/skip"} {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, u, nil))
+			if rec.Code != http.StatusOK || rec.Body.String() != "bypassed" {
+				t.Fatalf("%s unexpected response: %d %q", u, rec.Code, rec.Body.String())
+			}
+			assertNoInternalHeaders(t, u, rec.Result().Header)
+		}
+	})
 }
