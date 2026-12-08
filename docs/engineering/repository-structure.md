@@ -71,6 +71,8 @@ qmediasync/
 │   │   │   ├── auth/                # 115 授权来源和会话
 │   │   │   └── openapi/             # 115 API 客户端
 │   │   └── validation/              # 无状态跨模块纯输入校验规则
+│   ├── tools/
+│   │   └── release-sign/            # 发布签名辅助工具（Ed25519 公钥派生与 checksums.txt 签名，支持加密私钥，供 CI 与本地使用）
 │   └── web_statics/                  # 运行时 Web UI（生成且忽略）
 ├── packaging/
 │   └── fnos/                        # FPK 模板、两架构资产及共享生命周期脚本

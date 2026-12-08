@@ -6,7 +6,7 @@
 >
 > 修改时机：修改发布脚本、tag 规则、CI 工作流、镜像标签、changelog 或 FPK 打包时必须更新本文档。
 >
-> 相关代码：`scripts/release/`、`.github/workflows/beta.yaml`、`.github/workflows/release.yaml`、`cliff.toml`、`packaging/fnos/`。
+> 相关代码：`scripts/release/`、`backend/tools/release-sign/`、`.github/workflows/beta.yaml`、`.github/workflows/release.yaml`、`cliff.toml`、`packaging/fnos/`。
 
 更新日志由 [git-cliff](https://git-cliff.org/) 从 git 提交记录自动生成，因此提交信息需遵循 [Conventional Commits](https://www.conventionalcommits.org/)。
 
@@ -141,9 +141,50 @@ scripts/release/release.sh --simulate patch
 
 后端发布二进制在全部平台均使用纯 Go `CGO_ENABLED=0` 与 `-trimpath -tags=nomsgpack -ldflags="-s -w"` 构建（SQLite 直接使用 `modernc.org/sqlite v1.64.0` 与内部薄方言 `internal/db/sqlite`，Windows 托盘／驱动器／文件锁使用纯 Go `internal/platform`，HTTP 客户端与 SSE 全部基于标准库，已彻底移除历史依赖 `resty.dev/v3`、`glebarez/*`、`lxn/walk`、`lxn/win`、`gopsutil/v4` 及直接依赖 `gin-contrib/sse`），并关闭 Gin 的 MsgPack 绑定和渲染支持以减少发布包体积。
 
-发布 Actions 从 GitHub Secrets 读取 `FANART_API_KEY`、`OAUTH_RELAY_ENCRYPTION_KEY`、`SC_API_KEY`、`TMDB_ACCESS_TOKEN`、`TMDB_API_KEY` 与可选的 Ed25519 发布签名私钥 `RELEASE_SIGNING_PRIVATE_KEY`（以及可选仓库变量 `RELEASE_SIGNING_PUBLIC_KEY`，未显式配置时自动从私钥派生公钥），分别注入发布二进制的 `ldflags`（公钥注入 `qmediasync/internal/updater.ReleaseSigningPublicKeyHex`）或源码 Docker 构建参数。业务 API 密钥只是编译期默认值；运行时 `config/.env` / 环境变量仍按现有规则覆盖编译期值，数据库中的 UI 配置优先级也不变。
+发布 Actions 从 GitHub Secrets 读取 `FANART_API_KEY`、`OAUTH_RELAY_ENCRYPTION_KEY`、`SC_API_KEY`、`TMDB_ACCESS_TOKEN`、`TMDB_API_KEY` 与可选的 Ed25519 发布签名私钥 `RELEASE_SIGNING_PRIVATE_KEY`、可选加密口令 `RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE`（以及可选仓库变量 `RELEASE_SIGNING_PUBLIC_KEY`）。配置了 `RELEASE_SIGNING_PRIVATE_KEY` 时，构建阶段调用 `backend/tools/release-sign derive-pubkey` 派生（并在同时配置了 `RELEASE_SIGNING_PUBLIC_KEY` 时核对）公钥，注入发布二进制的 `ldflags`（`qmediasync/internal/updater.ReleaseSigningPublicKeyHex`）；其余业务密钥注入 `ldflags` 或源码 Docker 构建参数。业务 API 密钥只是编译期默认值；运行时 `config/.env` / 环境变量仍按现有规则覆盖编译期值，数据库中的 UI 配置优先级也不变。
 
-创建 GitHub Release 前，workflow 对 `release-assets/` 下全部文件执行 `sha256sum` 生成 `checksums.txt`；配置了 `RELEASE_SIGNING_PRIVATE_KEY` 时同时对其生成 Ed25519 签名 `checksums.txt.sig`（若同时配置 `RELEASE_SIGNING_PUBLIC_KEY` 则先核对公私钥匹配）并一同上传。在线更新通过 `updater.VerifyUpdatePackage` 校验下载包：当构建嵌入 `updater.ReleaseSigningPublicKeyHex` 时，强制要求 `checksums.txt` 与 `checksums.txt.sig` 均存在且 Ed25519 验签及 SHA-256 均通过；未嵌入公钥的本地开发或测试构建记录告警后降级为仅校验 SHA-256（见 [部署与持久化](deployment.md)）。修改资产名称或签名步骤时须同步 `updater.ChecksumsAssetName`、`updater.ChecksumsSignatureAssetName` 和 `controllers/update.go`。
+创建 GitHub Release 前，workflow 对 `release-assets/` 下全部文件执行 `sha256sum` 生成 `checksums.txt`；配置了 `RELEASE_SIGNING_PRIVATE_KEY` 时调用 `backend/tools/release-sign sign` 生成并自检 64 字节原始 Ed25519 签名 `checksums.txt.sig`（若同时配置 `RELEASE_SIGNING_PUBLIC_KEY` 则先核对公私钥匹配）并一同上传。在线更新通过 `updater.VerifyUpdatePackage` 校验下载包：当构建嵌入 `updater.ReleaseSigningPublicKeyHex` 时，强制要求 `checksums.txt` 与 `checksums.txt.sig` 均存在且 Ed25519 验签及 SHA-256 均通过；未嵌入公钥的本地开发或测试构建记录告警后降级为仅校验 SHA-256（见 [部署与持久化](deployment.md)）。修改资产名称或签名步骤时须同步 `updater.ChecksumsAssetName`、`updater.ChecksumsSignatureAssetName` 和 `controllers/update.go`。
+
+### 发布签名密钥配置
+
+`backend/tools/release-sign` 提供 `derive-pubkey` 和 `sign <checksums-path> <sig-path>` 两个子命令，统一处理构建期公钥派生与发布期签名校验：
+
+- `RELEASE_SIGNING_PRIVATE_KEY`（GitHub Secret，可选）：Ed25519 发布签名私钥，支持以下 5 种格式（向后兼容全部历史未加密格式）：
+  1. OpenSSH Ed25519 私钥（`-----BEGIN OPENSSH PRIVATE KEY-----`，支持无口令或带口令加密）。
+  2. 加密 PKCS#8 PEM（`-----BEGIN ENCRYPTED PRIVATE KEY-----`，通过 `openssl pkey` 从环境变量读取口令解密后解析）。
+  3. 未加密 PKCS#8 PEM（`-----BEGIN PRIVATE KEY-----`）。
+  4. 原始 Hex（32 字节 seed 或 64 字节 Ed25519 私钥）。
+  5. 原始 Base64（`StdEncoding` 或 `RawStdEncoding`，32 字节 seed 或 64 字节私钥）。
+- `RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE`（GitHub Secret，可选）：加密私钥的解密口令。私钥已加密但未设置口令或口令错误时，workflow 直接失败；私钥未加密但设置了口令时，工具会向 stderr 输出告警（`警告：已设置 RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE，但 RELEASE_SIGNING_PRIVATE_KEY 未加密`）并继续执行。
+- `RELEASE_SIGNING_PUBLIC_KEY`（GitHub Variable，可选）：64 位十六进制 Ed25519 公钥。设置后，工具会不区分大小写核对其与私钥派生公钥一致，不匹配即失败；不可在未配置 `RELEASE_SIGNING_PRIVATE_KEY` 的情况下单独配置（否则 `packages` 阶段会在推送镜像与创建 Release 前立即失败）。
+
+推荐使用带口令加密的 OpenSSH 或 PKCS#8 PEM 私钥：
+
+```bash
+# 方式一：生成带口令的 OpenSSH Ed25519 私钥
+ssh-keygen -t ed25519 -C "qmediasync-release" -f qmediasync_release_ed25519
+
+# 方式二：生成带口令的加密 PKCS#8 PEM Ed25519 私钥
+openssl genpkey -algorithm ED25519 -aes-256-cbc -out qmediasync_release_ed25519.pem
+```
+
+将生成的私钥文件完整内容保存到仓库 Secret `RELEASE_SIGNING_PRIVATE_KEY`，将对应口令保存到仓库 Secret `RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE`。如需显式校验或提前获取 64 位小写十六进制公钥，可在本地通过交互式读取口令执行（避免口令进入 shell 历史记录）：
+
+```bash
+IFS= read -rs -p "Passphrase: " RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE; echo
+(
+  cd backend
+  RELEASE_SIGNING_PRIVATE_KEY="$(cat ../qmediasync_release_ed25519)" \
+  RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE="$RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE" \
+  go run ./tools/release-sign derive-pubkey
+)
+unset RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE
+```
+
+口令与密钥卫生注意事项：
+
+- `RELEASE_SIGNING_PRIVATE_KEY` 与 `RELEASE_SIGNING_PUBLIC_KEY` 会自动规范化 `\r\n` 并去除首尾空白；`RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE` 会原样保留（不裁剪空格，以兼容包含空格的口令），填写 GitHub Secret 时请勿在口令末尾附加多余换行符。
+- 私钥内容与口令绝不通过命令行参数传递，也不会回显到 stdout、stderr 或错误日志中；解密加密 PKCS#8 PEM 时通过环境变量 `QMS_PKCS8_PASSPHRASE` 传给 `openssl`。
 
 GitHub Release 的标题直接使用 `v<major>.<minor>.<patch>` tag，不额外添加 `Release` 前缀；正文取自上一步提交的 `.changes/v0.xx.xx.md`。release workflow 会拒绝重复 GitHub Release、缺失 `.changes/<tag>.md` 或任一源码 manifest 与 tag 版本不符的发布。
 
