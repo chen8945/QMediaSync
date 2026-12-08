@@ -4,10 +4,52 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"qmediasync/internal/helpers"
 )
+
+// TokenInvalidEvent 表示 115 开放平台 refresh_token 失效事件，携带触发该次请求的凭据快照。
+type TokenInvalidEvent struct {
+	AccountID    uint
+	Reason       string
+	Token        string
+	RefreshToken string
+}
+
+// TokenInvalidHandler 同步处理 115 访问凭证失效事件。
+type TokenInvalidHandler func(event TokenInvalidEvent) error
+
+type tokenInvalidHandlerBox struct {
+	fn TokenInvalidHandler
+}
+
+var tokenInvalidHandler atomic.Pointer[tokenInvalidHandlerBox]
+
+// SetTokenInvalidCallback 注册 115 访问凭证失效后的同步回调；传 nil 清除回调。
+func SetTokenInvalidCallback(fn TokenInvalidHandler) {
+	if fn == nil {
+		tokenInvalidHandler.Store(nil)
+		return
+	}
+	tokenInvalidHandler.Store(&tokenInvalidHandlerBox{fn: fn})
+}
+
+func notifyTokenInvalid(event TokenInvalidEvent) {
+	box := tokenInvalidHandler.Load()
+	if box == nil || box.fn == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil && helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("115 访问凭证失效回调执行时发生 panic：%v", r)
+		}
+	}()
+	if err := box.fn(event); err != nil && helpers.AppLogger != nil {
+		helpers.AppLogger.Warnf("115 访问凭证失效回调返回错误：账号=%d，原因=%q", event.AccountID, helpers.SafeLogError(err, event.Token, event.RefreshToken))
+	}
+}
 
 type QrCodeScanStatus int // 二维码扫码状态
 const (
@@ -209,11 +251,11 @@ func (c *OpenClient) RefreshTokenContext(ctx context.Context, refreshToken strin
 			helpers.AppLogger.Errorf("115 开放平台刷新访问凭证失败，原因=%q，错误类型=%T",
 				helpers.SafeLogError(refreshErr), refreshErr)
 			// refresh_token 已无法使用，清空 Token，让用户重新授权
-			helpers.PublishSync(helpers.V115TokenInValidEvent, map[string]any{
-				"account_id":    c.AccountId,
-				"reason":        refreshErr.Error(),
-				"token":         expectedAccessToken,
-				"refresh_token": expectedRefreshToken,
+			notifyTokenInvalid(TokenInvalidEvent{
+				AccountID:    c.AccountId,
+				Reason:       refreshErr.Error(),
+				Token:        expectedAccessToken,
+				RefreshToken: expectedRefreshToken,
 			})
 			return nil, refreshErr
 		}

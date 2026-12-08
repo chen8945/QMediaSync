@@ -61,7 +61,9 @@
 | `StrmGenerationSourceUploadCompleted` | `upload_completed` | 上传完成后创建的文件级 STRM 生成任务 |
 | `StrmGenerationSourceWebhook` | `webhook` | [STRM Webhook](strm-webhook.md) 创建的任务 |
 | `StrmGenerationSourceRemoteExists` | `remote_exists` | 远端同名文件经大小和 SHA1 确认一致、跳过真实上传后创建的任务 |
-| `StrmGenerationTaskTypeFile` | `file` | 单文件任务 |
+| `StrmGenerationSourceScrape` | `scrape` | 刮削整理完成后直接提交到 `StrmGenerationPipeline` 的文件级 STRM 生成任务 |
+| `StrmGenerationTaskTypeFile` | `file` | 单文件生成／更新任务（`upsert`） |
+| `StrmGenerationTaskTypeFileDelete` | `file_delete` | 单文件 STRM 与绑定记录删除任务（`delete`） |
 | `StrmGenerationTaskTypeDirectoryScan` | `directory_scan` | 目录扫描父任务 |
 | `StrmGenerationTaskTypeBatchFiles` | `batch_files` | 批量请求父任务 |
 

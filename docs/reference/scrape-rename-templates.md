@@ -6,7 +6,7 @@
 >
 > 修改时机：修改命名模板配置与渲染、模板变量、文件夹与文件名生成、NFO 日期生成、NFO 解析或其他类型的信息来源时必须更新本文件。
 >
-> 相关代码：`frontend/src/views/scrape/AppScrapePathForm.vue`、`backend/internal/models/scrapemedia.go`、`backend/internal/scrape/scrape_movie.go`、`backend/internal/scrape/scrape_tvshow.go`、`backend/internal/scrape/scrape_season.go`、`backend/internal/scrape/scrape_episode.go`、`backend/internal/helpers/nfo_decode.go`、`backend/internal/helpers/nfo_movie.go`。
+> 相关代码：`frontend/src/views/scrape/AppScrapePathForm.vue`、`backend/internal/models/scrapemedia.go`、`backend/internal/scrape/scrape_movie.go`、`backend/internal/scrape/scrape_tvshow.go`、`backend/internal/scrape/scrape_season.go`、`backend/internal/scrape/scrape_episode.go`、`backend/internal/mediautil/nfo_decode.go`、`backend/internal/mediautil/nfo_movie.go`。
 
 ## 配置表单
 
@@ -89,7 +89,7 @@
 
 ```bash
 (cd backend && go test ./internal/models/ -run 'TestOldSyntax|TestNewSyntax|TestSanitizeTemplateName|TestGenerateNameByTemplateOrKeep')
-(cd backend && go test ./internal/helpers/ -run 'TestReadNfoAsMovie|TestMovieMedia|TestLooksLikeMediaNum')
+(cd backend && go test ./internal/mediautil/ -run 'TestReadNfoAsMovie|TestMovieMedia|TestLooksLikeMediaNum')
 (cd backend && go test ./internal/scrape/ -run 'TestGenerateNewName|TestCreateMediaFromNfo|TestGenrateCategory')
 (cd backend && go test ./internal/scrape/ -run 'TestMakeParentPath')
 (cd backend && go test ./internal/requests/)

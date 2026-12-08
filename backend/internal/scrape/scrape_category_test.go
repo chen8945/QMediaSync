@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -57,8 +58,11 @@ func TestGenrateCategory清理分类名中的路径穿越(t *testing.T) {
 				VideoFilename:  "影片.mkv",
 			}
 			impl := &movieScrapeImpl{
-				scrapePath:   scrapePath,
-				categoryImpl: stubCategoryImpl{name: tt.categoryName, category: &models.ScrapePathCategory{}}}
+				ScrapeBase: ScrapeBase{
+					scrapePath:   scrapePath,
+					categoryImpl: stubCategoryImpl{name: tt.categoryName, category: &models.ScrapePathCategory{}},
+				},
+			}
 
 			if err := impl.GenrateCategory(mediaFile); err != nil {
 				t.Fatalf("计算二级分类失败: %v", err)
@@ -137,4 +141,208 @@ func TestMakeParentPath拒绝跨出目标根目录(t *testing.T) {
 			}
 		})
 	}
+}
+
+type mkdirCaptureRenameImpl struct {
+	renameImpl
+	calls []struct {
+		destFullPath string
+		rootPath     string
+		rootPathID   string
+	}
+	returnID string
+}
+
+func (c *mkdirCaptureRenameImpl) CheckAndMkDir(destFullPath, rootPath, rootPathID string) (string, error) {
+	c.calls = append(c.calls, struct {
+		destFullPath string
+		rootPath     string
+		rootPathID   string
+	}{destFullPath: destFullPath, rootPath: rootPath, rootPathID: rootPathID})
+	return c.returnID, nil
+}
+
+// 回归验证 §4.5 Bug #1：MakeParentPath / MakeTvshowPath / MakeSeasonPath 必须透传二级分类或剧集父目录的 parentId 与对应 rootPath。
+func TestMakePathsPropagateCategoryAndTvshowParentID(t *testing.T) {
+	t.Run("MakeParentPath透传二级分类parentId与parentPath", func(t *testing.T) {
+		setupRenameTemplateTestDB(t)
+		destRoot := filepath.Join(t.TempDir(), "dest")
+		capture := &mkdirCaptureRenameImpl{returnID: "movie-dir-cid"}
+		media := &models.Media{Name: "星际穿越"}
+		mediaFile := &models.ScrapeMediaFile{
+			MediaType:            models.MediaTypeMovie,
+			SourceType:           models.SourceType115,
+			ScrapeType:           models.ScrapeTypeScrapeAndRename,
+			EnableCategory:       true,
+			CategoryName:         "华语电影",
+			ScrapePathCategoryId: 7,
+			DestPath:             destRoot,
+			DestPathId:           "dest-root-cid",
+			NewPathName:          "星际穿越 (2014)",
+			Media:                media,
+		}
+		impl := &movieScrapeImpl{ScrapeBase: ScrapeBase{renameImpl: capture}}
+		categoryMap := map[uint]string{7: "cat-cid-7"}
+
+		if err := impl.MakeParentPath(mediaFile, categoryMap); err != nil {
+			t.Fatalf("MakeParentPath failed: %v", err)
+		}
+		if len(capture.calls) != 1 {
+			t.Fatalf("CheckAndMkDir 调用次数 = %d，期望 1", len(capture.calls))
+		}
+		got := capture.calls[0]
+		wantDest := filepath.Join(destRoot, "华语电影", "星际穿越 (2014)")
+		wantParentPath := filepath.Join(destRoot, "华语电影")
+		if got.destFullPath != wantDest || got.rootPath != wantParentPath || got.rootPathID != "cat-cid-7" {
+			t.Fatalf("CheckAndMkDir 参数错误：got=%+v, want dest=%q rootPath=%q rootID=%q", got, wantDest, wantParentPath, "cat-cid-7")
+		}
+		if mediaFile.NewPathId != "movie-dir-cid" || media.PathId != "movie-dir-cid" {
+			t.Fatalf("NewPathId 未回写：file=%q media=%q", mediaFile.NewPathId, media.PathId)
+		}
+	})
+
+	t.Run("MakeTvshowPath与MakeSeasonPath透传parentId与parentPath", func(t *testing.T) {
+		setupRenameTemplateTestDB(t)
+		if err := db.Db.AutoMigrate(&models.MediaSeason{}); err != nil {
+			t.Fatal(err)
+		}
+		destRoot := filepath.Join(t.TempDir(), "dest")
+		capture := &mkdirCaptureRenameImpl{returnID: "tv-dir-cid"}
+		media := &models.Media{Name: "绝命毒师"}
+		season := &models.MediaSeason{SeasonNumber: 1}
+		mediaFile := &models.ScrapeMediaFile{
+			ScrapePathId:         1,
+			MediaType:            models.MediaTypeTvShow,
+			SourceType:           models.SourceType115,
+			ScrapeType:           models.ScrapeTypeScrapeAndRename,
+			EnableCategory:       true,
+			CategoryName:         "欧美剧",
+			ScrapePathCategoryId: 9,
+			DestPath:             destRoot,
+			DestPathId:           "dest-root-cid",
+			TvshowPath:           "/src/BreakingBad",
+			BatchNo:              "b1",
+			NewPathName:          "绝命毒师 (2008)",
+			SeasonNumber:         1,
+			Media:                media,
+			MediaSeason:          season,
+		}
+		if err := db.Db.Create(mediaFile).Error; err != nil {
+			t.Fatal(err)
+		}
+		categoryMap := map[uint]string{9: "cat-cid-9"}
+		impl := &tvShowScrapeImpl{ScrapeBase: ScrapeBase{
+			scrapePath: &models.ScrapePath{CategoryMap: categoryMap},
+			renameImpl: capture,
+		}}
+
+		if err := impl.MakeTvshowPath(mediaFile, categoryMap); err != nil {
+			t.Fatalf("MakeTvshowPath failed: %v", err)
+		}
+		if len(capture.calls) != 1 {
+			t.Fatalf("MakeTvshowPath 调用 CheckAndMkDir 次数 = %d，期望 1", len(capture.calls))
+		}
+		gotShow := capture.calls[0]
+		wantShowDest := filepath.Join(destRoot, "欧美剧", "绝命毒师 (2008)")
+		wantCatPath := filepath.Join(destRoot, "欧美剧")
+		if gotShow.destFullPath != wantShowDest || gotShow.rootPath != wantCatPath || gotShow.rootPathID != "cat-cid-9" {
+			t.Fatalf("MakeTvshowPath 传参错误：got=%+v, want dest=%q rootPath=%q rootID=%q", gotShow, wantShowDest, wantCatPath, "cat-cid-9")
+		}
+
+		capture.returnID = "season-dir-cid"
+		if err := impl.MakeSeasonPath(mediaFile); err != nil {
+			t.Fatalf("MakeSeasonPath failed: %v", err)
+		}
+		if len(capture.calls) != 2 {
+			t.Fatalf("MakeSeasonPath 调用 CheckAndMkDir 次数 = %d，期望 2", len(capture.calls))
+		}
+		gotSeason := capture.calls[1]
+		wantSeasonDest := filepath.Join(wantShowDest, "Season 1")
+		if gotSeason.destFullPath != wantSeasonDest || gotSeason.rootPath != wantShowDest || gotSeason.rootPathID != "tv-dir-cid" {
+			t.Fatalf("MakeSeasonPath 传参错误：got=%+v, want dest=%q rootPath=%q rootID=%q", gotSeason, wantSeasonDest, wantShowDest, "tv-dir-cid")
+		}
+		if mediaFile.NewSeasonPathId != "season-dir-cid" || season.PathId != "season-dir-cid" {
+			t.Fatalf("NewSeasonPathId 未回写：file=%q season=%q", mediaFile.NewSeasonPathId, season.PathId)
+		}
+	})
+}
+
+// 回归验证 §4.5 Bug #6：CategoryMovieImpl / CategoryTvShowImpl 在分类切片为空或含 nil 元素时不得 panic，并安全返回空结果。
+func TestCategoryDoCategoryHandlesEmptySlicesWithoutPanic(t *testing.T) {
+	setupRenameTemplateTestDB(t)
+	movieFile := &models.ScrapeMediaFile{
+		MediaType: models.MediaTypeMovie,
+		Media: &models.Media{
+			Name:             "测试电影",
+			OriginalLanguage: "zh",
+		},
+	}
+	tvFile := &models.ScrapeMediaFile{
+		MediaType: models.MediaTypeTvShow,
+		Media: &models.Media{
+			Name:          "测试剧集",
+			OriginCountry: []string{"CN"},
+		},
+	}
+
+	t.Run("Movie空分类列表与空PathCategory", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			sp   *models.ScrapePath
+		}{
+			{name: "nil ScrapePath", sp: nil},
+			{name: "空 MovieCategory", sp: &models.ScrapePath{}},
+			{name: "仅含 nil 元素", sp: &models.ScrapePath{Category: models.ScrapePathCategoryCollection{MovieCategory: []*models.MovieCategory{nil}}}},
+			{name: "有分类但空 PathCategory", sp: &models.ScrapePath{Category: models.ScrapePathCategoryCollection{
+				MovieCategory: []*models.MovieCategory{{BaseModel: models.BaseModel{ID: 1}, Name: "华语电影", LanguageArray: []string{"zh"}}},
+			}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cm := NewCategoryMovieImpl(tc.sp)
+				name, spc := cm.DoCategory(movieFile)
+				if name != "" || spc != nil {
+					t.Fatalf("期望返回空分类，实际 name=%q spc=%+v", name, spc)
+				}
+			})
+		}
+	})
+
+	t.Run("TvShow空分类列表与空PathCategory", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			sp   *models.ScrapePath
+		}{
+			{name: "nil ScrapePath", sp: nil},
+			{name: "空 TvShowCategory", sp: &models.ScrapePath{}},
+			{name: "仅含 nil 元素", sp: &models.ScrapePath{Category: models.ScrapePathCategoryCollection{TvShowCategory: []*models.TvShowCategory{nil}}}},
+			{name: "有分类但空 PathCategory", sp: &models.ScrapePath{Category: models.ScrapePathCategoryCollection{
+				TvShowCategory: []*models.TvShowCategory{{BaseModel: models.BaseModel{ID: 1}, Name: "国产剧", CountryArray: []string{"CN"}}},
+			}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ct := NewCategoryTvShowImpl(tc.sp)
+				name, spc := ct.DoCategory(tvFile)
+				if name != "" || spc != nil {
+					t.Fatalf("期望返回空分类，实际 name=%q spc=%+v", name, spc)
+				}
+			})
+		}
+	})
+
+	t.Run("GenrateCategory遇到空分类返回错误不panic", func(t *testing.T) {
+		movieImpl := &movieScrapeImpl{ScrapeBase: ScrapeBase{
+			categoryImpl: stubCategoryImpl{name: "有效名称但目录缺失", category: nil},
+		}}
+		mf := &models.ScrapeMediaFile{Name: "测试电影", EnableCategory: true, MediaType: models.MediaTypeMovie}
+		if err := movieImpl.GenrateCategory(mf); err == nil {
+			t.Fatal("缺少 ScrapePathCategory 时应返回错误")
+		}
+		tvImpl := &tvShowScrapeImpl{ScrapeBase: ScrapeBase{
+			categoryImpl: stubCategoryImpl{name: "有效名称但目录缺失", category: nil},
+		}}
+		tf := &models.ScrapeMediaFile{Name: "测试剧集", EnableCategory: true, MediaType: models.MediaTypeTvShow}
+		if err := tvImpl.GenrateCategory(tf); err == nil {
+			t.Fatal("缺少 ScrapePathCategory 时应返回错误")
+		}
+	})
 }

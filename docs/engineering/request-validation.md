@@ -8,7 +8,7 @@
 >
 > 相关代码：`backend/internal/requests/`、`backend/internal/validation/`、`backend/internal/notification/config/`、`backend/internal/controllers/`、`frontend/src/constants/validation.ts`。
 
-本文档记录 QMediaSync 后端请求校验体系的当前实现和后续约定。已迁移的 HTTP 接口使用 `backend/internal/requests` 下的 Request DTO 绑定请求，复用 `backend/internal/validation` 下的通用规则；未迁移或特殊流程接口以实际代码为准。
+本文档记录 QMediaSync 后端请求校验体系的当前实现和后续约定。全部业务控制器已迁入 `backend/internal/requests` Request DTO 体系（`backend/internal/controllers/*.go` 保持零 Gin `binding:` 标签），复用 `backend/internal/validation` 下的通用规则，统一在绑定后通过 `Validate()` 产出精确的 `field_errors`。
 
 ## 适用边界
 
@@ -84,7 +84,7 @@ Telegram、MeoW、Bark 和 ServerChan 创建请求的必填字符串，以及更
 
 渠道开关的 `channel_id`、规则保存的 `channel_id` 和 `event_type` 同样由应用入口的已有必填校验处理，缺失、`null` 或零值返回对应字段错误，校验失败不写库或应用。`is_enabled=false` 仍是合法值，规则事件类型沿用已有校验，不新增限制。
 
-STRM 的 `strm_base_url/cron`、日志 `level`、Cron 查询/验证、队列 `qps/qpm/qph` 与统计清理 `days`、API Key 的 `name/is_active`、同步路径必填字段及 TMDB 搜索 `type` 也由已有 DTO 校验处理，不重复添加 `binding:"required"`。缺失、`null`、空字符串或不合法的零值返回对应 `field_errors`；同步路径聚合保留现有字段定位，不额外修改 DTO 或领域错误的字段路径。API Key `is_active=false` 保持合法，字段省略仍由原 nil 校验拒绝；JSON/字段类型错误保持绑定层的安全拒绝，不放宽范围或可选值语义。
+STRM 的 `strm_base_url/cron`、日志 `level`、Cron 查询/验证、统计清理 `days`、API Key 的 `name/is_active`、同步路径必填字段及 TMDB 搜索 `type` 也由已有 DTO 校验处理，不重复添加 `binding:"required"`。缺失、`null`、空字符串或不合法的零值返回对应 `field_errors`；同步路径聚合保留现有字段定位，不额外修改 DTO 或领域错误的字段路径。API Key `is_active=false` 保持合法，字段省略仍由原 nil 校验拒绝；JSON/字段类型错误保持绑定层的安全拒绝，不放宽范围或可选值语义。
 
 通知规则只能保存到仍存在的渠道；不存在或已删除时不写库、不应用规则。查询后创建／更新在模型事务中完成，与渠道删除的并发边界见 [通知规则](../reference/database-schema.md#notification_rules)。缺失规则的首次写入也必须保存请求中的 `is_enabled=false`，不能由 GORM 的 `default:true` 覆盖；创建／更新时间沿用数据库连接的 `NowFunc`。
 
@@ -151,13 +151,15 @@ Emby 条目同步默认 Cron 为 `0 * * * *`，含义是每小时整点执行一
 
 | 文件 | 覆盖接口类型 | 主要校验 |
 | --- | --- | --- |
-| `requests/settings.go` | 线程配置、全局 STRM 配置 | 线程范围、页面大小范围、115 URL 有效性检查开关和 1 到 9 秒总超时、STRM Base URL、Cron、扩展名、STRM 开关枚举。 |
+| `requests/settings.go` | 7 组 `/api/setting/*` 分域设置（`strm-defaults`、`playback`、`transfer-providers`、`access-security`、`network`、`advanced`、`log` 及兼容别名） | 线程／并发范围、`baidupan_api_qps`（`1–10`）、115 URL 有效性检查开关和 1–9 秒总超时、STRM Base URL、Cron、扩展名、正则、`trusted_origins`/`trusted_proxies` CIDR、`outbound_proxy_url`/`github_mirror_url`、`cache_size_bytes`（`8–512 MiB`）、OAuth 地址与日志轮转参数。 |
+| `requests/directory_upload.go` | 8 个独立目录监控接口（`/api/directory-uploads*`）与同步目录删除（`DeleteSyncPathRequest`） | 来源类型（`115`/`baidupan`/`openlist`）、绑定/独立 `sync_path_id` 校验、`watch_mode`/`overwrite_mode`、`strm_base_url`/`strm_url_path_mode`/`min_video_size_mb`（不小于 `-1`）、扩展名与正则数组、`directory_upload_action`（`detach`/`delete`）。 |
+| `requests/strm_webhook.go`、`requests/strm_results.go` | 6 个规范 STRM Webhook 与任务管理接口（`/api/strm/webhook/*`、`/api/strm/tasks*`） | `Idempotency-Key`（最长 256 且禁控制字符）、4 类来源（`115`/`baidupan`/`openlist`/`local`）、`action`（`upsert`/`delete`）、禁止 `local_path`、批量硬上限 `200`、禁止 item 级覆盖 `download_meta`/`refresh_media_servers`、分页 `page_size`（`1–100`）与任务枚举筛选。 |
 | `requests/sync.go` | 同步路径创建和更新、自定义 STRM 配置 | 来源类型、非本地来源账号 ID、路径必填、自定义配置、继承值 `-1`、远程路径规范化。 |
-| `requests/scrape_path.go` | 刮削路径保存 | 创建和更新分场景校验；更新时使用旧记录补齐不可编辑的来源类型、账号和媒体类型；刮削类型、整理方式、源路径、按场景要求的目标路径、扩展名、最小文件大小、线程上限、Cron；文件夹和文件命名模板拒绝绝对路径、反斜杠和 `..` 片段。 |
-| `requests/scrape_settings.go` | TMDB、AI、分类和 TMDB 搜索 | URL、语言代码、国家代码、AI 动作枚举、模型名长度、超时范围、分类名称必须是单层目录名、Genre ID、年份范围。 |
+| `requests/scrape_path.go` | 刮削路径保存（`/api/scrape/paths*`） | 创建和更新分场景校验；更新时使用旧记录补齐不可编辑的来源类型、账号和媒体类型；刮削类型、整理方式、源路径、按场景要求的目标路径、扩展名、最小文件大小、线程上限、Cron；文件夹和文件命名模板拒绝绝对路径、反斜杠和 `..` 片段。 |
+| `requests/scrape_settings.go` | TMDB、4 协议 AI、分类、刮削记录（`page_size`）和 TMDB 搜索 | URL、语言代码、国家代码、`ai_protocol`（`openai_chat`/`openai_responses`/`anthropic_messages`/`gemini`）、`ai_enable_proxy`、AI 动作枚举、模型名长度、超时范围（`5–300s`，默认 `60s`）、分类名称必须是单层目录名、Genre ID、年份范围。 |
 | `requests/accounts.go` | 账号、账号授权更换/取消、OpenList 账号、API Key | 账号来源类型、名称长度、115 授权来源组合、更换授权的确认标志和来源字段、授权会话绑定、OpenList URL 规范化、用户名/密码或 Token、API Key 状态。 |
-| `requests/connections.go` | HTTP 代理、OAuth、二维码、远程直链、反代、请求队列限制和统计 | 代理 URL、`preserve_proxy_credentials` 的显式凭据保留意图、账号 ID、OAuth 回调 URL、`authorization_id` 长度、`data`/`payload` 条件必填、二维码 UID、PickCode、反代下载域名白名单、QPS/QPM/QPH、统计窗口和清理天数。 |
-| `requests/emby.go` | Emby 配置 | Emby URL、同步 Cron、布尔开关枚举、媒体库 JSON 字符串及 STRM 根路径映射。 |
+| `requests/connections.go` | 代理测试、OAuth、二维码、远程直链、反代和请求统计 | 代理 URL、`preserve_proxy_credentials` 的显式凭据保留意图、账号 ID、OAuth 回调 URL、`authorization_id` 长度、`data`/`payload` 条件必填、二维码 UID、PickCode、反代下载域名白名单、统计窗口和清理天数（历史 115 队列独立限流设置端点已下线）。 |
+| `requests/emby.go` | Emby / Jellyfin 配置 | 服务器 URL、同步 Cron、布尔开关枚举、媒体库 JSON 字符串、STRM 根路径映射，以及 Emby 专属 `proxy_options` 与 `custom_assets`。 |
 | `requests/backup.go` | 备份创建、列表、记录 ID、恢复和配置 | 手动备份原因默认值、分页默认值、备份记录 ID、启用开关、Cron、保留天数、最大备份数、压缩开关。 |
 | `requests/database_cleanup.go` | 手动数据库历史清理与空间整理（`POST /api/database/cleanup`） | 六个清理与整理开关（`clean_sync_and_transfer`、`clean_media_server_history`、`clean_sessions_and_temp`、`clean_scrape_records`、`clean_failed_backups`、`compact_database`）至少勾选一项，全为 `false` 时返回校验错误。 |
 | `requests/notification.go` | Telegram、MeoW、Bark、ServerChan、自定义 Webhook 渠道 | 渠道名称、必填凭据、URL、Webhook 方法、格式、认证方式和模板格式。 |
@@ -180,7 +182,7 @@ AI 连接测试仍先校验当前草稿的地址、模型及超时，缺少连�
 - `SaveScrapePathRequest` 新增请求要求提供来源类型、账号和媒体类型；更新请求沿用旧记录中的这些不可编辑字段，避免旧前端编辑请求被误拒。
 - 刮削路径 `only_scrape` 模式不要求目标路径，整理方式只能为 `same`；需要整理或重命名时才要求目标路径。
 - 刮削路径本地来源支持移动、复制、软链接和硬链接整理；115、百度网盘和 OpenList 支持移动和复制整理；其他远程来源只保守允许移动整理。
-- `SaveRelScrapePathRequest` 同时支持旧字段 `id`、`scrape_path_id` 和新字段 `sync_path_id`、`scrape_path_ids`。
+- `POST /api/sync/path/scrape-paths`（`SaveRelScrapePathRequest`）统一使用规范字段 `sync_path_id` 与 `scrape_path_ids`（显式空数组清空关联，非法元素返回 `400 / INVALID_REQUEST` + `field_errors`；旧字段 `id` / `scrape_path_id` 已下线）；`GET /api/scrape/records` 统一使用规范字段 `page_size`。
 - 同步路径和刮削路径的关联保存允许空 ID 列表，用于清空关联；通用 `IDListRequest` 不允许空列表。
 - `IDCSVRequest` 保留 `ids=1,2` 的 Query 格式，用于刮削记录批量操作和导出附件的记录选择。
 - `ParsePositiveIDRequest` 用于解析 HTTP path 中的正整数 `id`，普通 JSON 请求的错误由公共输出写出。
@@ -304,7 +306,7 @@ STRM Webhook 的外部字段、鉴权、路径边界、批量规则和响应由 
 
 ## 当前例外
 
-以下接口或参数仍是特殊实现，不应作为新增接口的默认写法：
+以下接口或参数保留为受控例外，且控制器层严格保持零 Gin `binding:` 标签：
 
 - 用户会话撤销使用 `session_id` 路径参数，当前直接从 `c.Param("session_id")` 读取。
 - 同步记录、同步任务详情 HTTP 查询、同步路径列表查询仍在 `controllers/sync.go` 使用控制器内局部 Request 结构；同步任务详情实时流在 `controllers/sync_task_stream.go` 使用 `ParsePositiveIDRequest` 解析路径 `id`，不新增 DTO。

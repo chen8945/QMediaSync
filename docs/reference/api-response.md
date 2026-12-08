@@ -74,6 +74,7 @@ HTTP 状态表达本次请求结果，正文 `status` 用同一个值写出。�
 | `405` | 自有 API 路径存在但方法不支持，同时返回 `Allow` |
 | `409` | 运行状态冲突或幂等请求仍在处理 |
 | `413` | 超过已有请求或上传大小限制 |
+| `422` | 请求格式合法但批量业务条目全部被领域规则拒绝（如 `STRM_BATCH_ALL_REJECTED`），`data` 保留逐项失败原因 |
 | `429` | 现有限流策略拒绝，保留其等待信息 |
 | `500` | 数据库或内部故障，未知内部错误使用安全通用消息 |
 | `502/504` | 确实充当网关或代理时，上游响应无效或等待超时 |
@@ -102,6 +103,28 @@ AI 识别连接测试通过错误链识别上游等待超时，返回 `504 / UPS
 通知规则保存引用不存在或已删除的渠道时，返回 `404 / NOTIFICATION_CHANNEL_NOT_FOUND`，不写入或应用规则；渠道查询故障返回安全的 `500 / INTERNAL_ERROR`。规则保存与渠道删除的并发边界见 [通知规则](database-schema.md#notification_rules)。
 
 手动触发数据库历史清理与空间整理（`POST /api/database/cleanup`）时，若恢复维护窗口已激活，进入请求的路由中间件 `RestoreMaintenanceMiddleware` 会先拦截并返回 `503 / DATABASE_MAINTENANCE`；若已有自动或手动清理正在运行，或已准入的清理任务在 `db.AcquireOperation` 阶段遇到恢复维护门禁，则返回 `409 / CLEANUP_IN_PROGRESS`；其余内部错误仍返回安全的 `500 / INTERNAL_ERROR`。清理策略与开关见 [历史数据自动留存与手动清理](../operations/database.md#历史数据自动留存与手动清理)。
+
+高风险浏览器会话独占路由（共 43 条，详见 [认证会话](../architecture/authentication-sessions.md#api-key-与浏览器会话路由分层)）拒绝 API Key 访问并返回 `403 / FORBIDDEN`。STRM 批量 Webhook 全部条目被校验拒绝时返回 `422 / STRM_BATCH_ALL_REJECTED`（`data` 保留逐项 `results`）；`Idempotency-Key` 命中不同参数或条目集合的活跃任务时返回 `409 / IDEMPOTENCY_KEY_CONFLICT`；取消已终态 STRM 任务时返回 `409 / STRM_TASK_NOT_CANCELLABLE`。
+
+## 规范接口域与契约收口
+
+后端接口在统一包络之外，按领域收口为以下规范路径与数据类型约定：
+
+1. **7 组 `/api/setting/*` 分域设置接口**（所有写入均实时落库热生效，详见 [配置与运维](../operations/configuration.md#数据库热生效配置汇总)）：
+   - `GET/POST /api/setting/strm-defaults`（兼容别名 `/api/setting/strm-config`）：STRM 默认生成规则。
+   - `GET/POST /api/setting/playback`：全局播放、本地代理、多端播放、预加载与直链校验策略。
+   - `GET/POST /api/setting/transfer-providers`（兼容别名 `/api/setting/threads`）：下载／上传并发、115／百度（`baidupan_api_qps`）／OpenList QPS 与 115 秒传等待策略；历史单独端点 `POST /api/115/queue/rate-limit` 已移除。
+   - `GET/POST /api/setting/access-security`（仅浏览器会话）：`trusted_origins` 与 `trusted_proxies`。
+   - `GET/POST /api/setting/network` 与 `POST /api/setting/network/test`（写入／测试仅浏览器会话；兼容别名 `/api/setting/http-proxy`、`/api/setting/test-http-proxy`）：出站代理 `outbound_proxy_url` 与自定义 `github_mirror_url`。
+   - `GET/POST /api/setting/emby-config`、`GET/POST /api/setting/jellyfin-config`、`GET/POST /api/setting/fnos-proxy`（写入仅浏览器会话）：媒体库与反代配置；其中 `emby-config` 支持内嵌 `proxy_options` 与 `custom_assets` 并即时热应用至 Emby 302。
+   - `GET/POST /api/setting/advanced`（仅浏览器会话）：`cache_size_bytes` / `cache_size_mb`（实时 `db.Cache.Resize()`）、`auth_server`、`new_auth_server`、`baidupan_app_id` 与 `log_level`；另有 `GET/POST /api/setting/log` 与 `/api/setting/notification/*` 管理日志轮转和通知渠道／规则。
+2. **目录监控与同步／刮削规范路由与字段**：
+   - 目录监控独立管理使用 8 个 `/api/directory-uploads*` 规范路由，同步目录删除使用 `DELETE /api/sync/path/:id?directory_upload_action=detach|delete`（见 [同步目录与目录监控 API](sync-path-api.md)）。
+   - 刮削路径接口统一规范为 `/api/scrape/paths`、`/api/scrape/paths/:id`、`/api/scrape/paths/{start,stop,toggle-cron}` 及 `GET/POST /api/scrape/sync-paths`（修正历史拼写错误）。
+   - 分页与数组字段统一为 snake_case 复数规范：`GET /api/scrape/records` 使用 `page_size`，`POST /api/sync/path/scrape-paths` 使用 `sync_path_id` + `scrape_path_ids`。
+3. **时间戳与更新通道契约**：
+   - `NotificationRule`（`GET/PUT /api/setting/notification/rules`）的 `created_at`、`updated_at` 统一使用 Unix 秒 `int64`（JSON `number`）。
+   - `GET /api/update/channel`（仅浏览器会话）返回当前生效的 GitHub 更新通道状态 `{mode, label, mirror_url, proxy_configured}`（`mode` 为 `custom_mirror`、`proxy`、`direct` 或 `builtin_mirror`）。
 
 ## 请求、任务与应用结果
 

@@ -1,5 +1,6 @@
 import type { AxiosInstance } from 'axios'
 import { SERVER_URL } from '@/const'
+import { HttpResponseError } from '@/http/errors'
 import { getSettingsSaveResult, unwrapResponse } from './response'
 import type { APIResponse, SettingsSaveResult } from './types'
 
@@ -13,9 +14,17 @@ export interface UpdateInfo {
   current?: boolean
 }
 
-export type UpdateChannel = 'github' | 'gitee'
+export type UpdateChannel = 'github'
+export type UpdateChannelMode = 'custom_mirror' | 'proxy' | 'direct' | 'builtin_mirror'
 export type UpdateStatus =
   'idle' | 'downloading' | 'install' | 'completed' | 'failed' | 'cancelled' | ''
+
+export interface UpdateChannelStatus {
+  mode: UpdateChannelMode
+  label: string
+  mirror_url: string
+  proxy_configured: boolean
+}
 
 export interface UpdateProgress {
   progress: number
@@ -35,7 +44,7 @@ export const updatePublicMessages: Readonly<Record<string, string>> = {
 
 export async function fetchUpdateList(
   http: AxiosInstance,
-  channel: UpdateChannel,
+  channel: UpdateChannel = 'github',
   force = false,
 ): Promise<UpdateInfo[]> {
   return unwrapResponse(
@@ -43,6 +52,22 @@ export async function fetchUpdateList(
       `${SERVER_URL}/update/last?channel=${channel}${force ? '&force=1' : ''}`,
     ),
   ).data
+}
+
+export async function fetchUpdateChannel(http: AxiosInstance): Promise<UpdateChannelStatus> {
+  const response = await http.get<APIResponse<UpdateChannelStatus>>(`${SERVER_URL}/update/channel`)
+  const data = unwrapResponse(response).data
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    typeof data.mode !== 'string' ||
+    typeof data.label !== 'string' ||
+    typeof data.mirror_url !== 'string' ||
+    typeof data.proxy_configured !== 'boolean'
+  ) {
+    throw new HttpResponseError(response)
+  }
+  return data
 }
 
 export async function fetchUpdateProgress(http: AxiosInstance): Promise<UpdateProgress | null> {
@@ -54,7 +79,7 @@ export async function fetchUpdateProgress(http: AxiosInstance): Promise<UpdatePr
 export async function startUpdate(
   http: AxiosInstance,
   version: string,
-  channel: UpdateChannel,
+  channel: UpdateChannel = 'github',
 ): Promise<void> {
   unwrapResponse(
     await http.post<APIResponse<UpdateProgress>>(`${SERVER_URL}/update/to-version`, {

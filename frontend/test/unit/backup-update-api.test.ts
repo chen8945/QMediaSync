@@ -334,4 +334,34 @@ describe('备份和更新 API', () => {
     expect(adapter).toHaveBeenCalledTimes(1)
     expect(parseHttpError(error).message).toContain('操作结果尚未确认')
   })
+
+  it('获取更新通道状态 (/api/update/channel) 校验字段并返回状态', async () => {
+    const channelStatus = {
+      mode: 'builtin_mirror' as const,
+      label: '内置加速镜像',
+      mirror_url: 'https://gh-proxy.org',
+      proxy_configured: false,
+    }
+    const adapter = vi.fn(async (config) => ({
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: { status: 200, data: channelStatus },
+    }))
+    const http = axios.create({ adapter })
+    await expect(update.fetchUpdateChannel(http)).resolves.toEqual(channelStatus)
+    expect(adapter.mock.calls[0]![0]).toMatchObject({ method: 'get', url: '/api/update/channel' })
+
+    const invalidHttp = axios.create({
+      adapter: async (config) => ({
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: { status: 200, data: { mode: 'direct' } },
+      }),
+    })
+    await expect(update.fetchUpdateChannel(invalidHttp)).rejects.toBeInstanceOf(HttpResponseError)
+  })
 })

@@ -18,7 +18,7 @@ POST /api/setting/fnos-proxy
 Content-Type: application/json
 ```
 
-认证、Cookie、API Key、来源和 CSRF 的通用规则见 [认证会话](../architecture/authentication-sessions.md)。独立飞牛反代端口不挂载 QMediaSync 的管理 API。
+`GET /api/setting/fnos-proxy` 允许浏览器会话（JWT Cookie）或 API Key 访问；`POST /api/setting/fnos-proxy` 叠加 `RequireSessionAuthMiddleware`，仅允许浏览器登录会话写入（使用 API Key 调用返回 HTTP `403` 与 `FORBIDDEN`）。认证、Cookie、API Key、来源和 CSRF 的通用规则见 [认证会话](../architecture/authentication-sessions.md)。独立飞牛反代端口不挂载 QMediaSync 的管理 API。
 
 GET 只读取配置和进程运行状态，不创建默认记录。POST 先原子保存单实例配置，再调用服务的 `Apply`，返回 `data.config` 与实际 `data.runtime`；普通保存无需重启 QMediaSync。读取和成功保存的响应带 `Cache-Control: no-store, private`。
 
@@ -85,7 +85,7 @@ GET 只读取配置和进程运行状态，不创建默认记录。POST 先原�
 
 绑定或字段校验错误返回 HTTP `400`；读取或保存数据库失败返回 HTTP `500` 的安全错误包络。数据库保存失败不改变运行服务；数据库已保存但 Apply 失败仍返回成功包络，携带已保存配置、实际运行状态和顶层安全 `warnings`，页面显示“已保存但未完全应用”警告。不能把此响应描述为未保存，运行状态仍以 `runtime` 判断。新实例校验和传输构造在停止旧实例前完成，此阶段失败时旧实例仍可能运行，但新配置未应用，应结合 `restart_required` 和 `last_error` 判断；进入切换后失败不自动回退旧配置。修正原因后再次保存重试。
 
-同一健康配置重复保存不重建实例，也不打断播放。启停、上游或映射变化需要重建飞牛模块，会中断本模块在途播放及 WebSocket 并清空来源缓存，主站和 Emby302 不重启。HTTPS 失败等非健康状态可通过再次保存重试；健康同配置保存不重载证书，因此新增或替换证书后仍需重启 QMediaSync。Apply 受恢复维护门禁约束，不能用普通保存绕过恢复完成后必须重启的流程。
+同一健康配置重复保存不重建实例，也不打断播放。启停、上游或映射变化需要重建飞牛模块，会中断本模块在途播放及 WebSocket 并清空来源缓存，主站和 Emby302 不重启。HTTPS 失败等非健康状态可通过再次保存重试；对于已开启 HTTPS `9006` 监听的运行实例，替换或续期磁盘上的 `server.crt`／`server.key` 会经共享 `proxyhttp.CertReloader` 自动热重载，无需重启 QMediaSync，仅在仅 HTTP 实例首次从无到有新增证书开启 HTTPS 监听时需要重启。Apply 受恢复维护门禁约束，不能用普通保存绕过恢复完成后必须重启的流程。
 
 ## 播放接管与回退
 
@@ -121,7 +121,7 @@ STRM 的单行 HTTP(S) 地址可带一层成对双引号、单引号或反引号
 
 已确认属于当前实例的 URL 内部交给既有 `/115/url/...`、`/115/newurl`、`/baidupan/url/...`、`/openlist/url` 处理器，保留 UA、取链缓存、播放模式和多端播放决策。复用的 OpenList、百度网盘取链处理器将请求 context 传给实际文件详情请求；OpenList 重试和百度缓存锁等待同样响应取消，原生元数据超时、客户端取消和实例停止可中断当前出站请求与等待。百度请求取消后不采纳迟到的成功结果，不回填该结果的直链缓存或返回播放跳转；OpenList 认证刷新仍遵循既有共享刷新生命周期。播放器无需访问 STRM 中的 QMediaSync 内网主机。清除飞牛认证头和 Cookie 后转交；不把整个主站开放到飞牛端口。既有相对 `/proxy-115` 结果仅对这个确切路由继续复用原代理安全检查。
 
-主站既有 `/proxy-115` 路由仍为 GET；应用入口为飞牛内部转交单独分发 GET／HEAD 并调用共享 `controllers.Proxy115`，不新增主站 HEAD 公共路由。这个不访问数据库的视频入口在转发前重新检查恢复维护准入，通过后立即释放许可，不再经过覆盖整个请求的主站维护中间件；维护开始后仍拒绝新转发，其他内部取链入口仍沿用主站门禁。共享处理器向网盘保留 HEAD、状态和响应头，不读取或发送视频 Body，原 GET 仍流式转发；两种方法都传播请求 context，客户端取消或实例停止会取消出站请求。Cookie 和重定向白名单规则不变，契约见 [下载代理](../architecture/authentication-sessions.md#api-key可信来源与下载代理)。
+主站既有 `/proxy-115` 路由仍为 GET；应用入口为飞牛内部转交单独分发 GET／HEAD 并调用共享 `controllers.Proxy115`，不新增主站 HEAD 公共路由。这个不访问数据库的视频入口在转发前重新检查恢复维护准入，通过后立即释放许可，不再经过覆盖整个请求的主站维护中间件；维护开始后仍拒绝新转发，其他内部取链入口仍沿用主站门禁。共享处理器向网盘保留 HEAD、状态和响应头，不读取或发送视频 Body，原 GET 仍流式转发；两种方法都传播请求 context，客户端取消或实例停止会取消出站请求。Cookie 和重定向白名单规则不变，契约见 [下载代理](../architecture/authentication-sessions.md#api-key路由权限分层可信代理与下载代理)。
 
 内部 115 取链的缓存有效性 HEAD 检查也继承请求 context，使客户端取消、元数据期限和实例切换能中断校验；取消不作为缓存链接失效，不因此删缓存、重新取链或继续播放跳转。共享校验边界见 [115 STRM 直链解析](../architecture/upload-and-strm-processing.md#115-strm-直链解析)。
 

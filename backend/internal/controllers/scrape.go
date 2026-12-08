@@ -14,6 +14,7 @@ import (
 
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
+	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
 	"qmediasync/internal/requests"
 	"qmediasync/internal/synccron"
@@ -36,13 +37,13 @@ func GetTvshowGenre(c *gin.Context) {
 
 // GetLanguage 获取语言列表
 func GetLanguage(c *gin.Context) {
-	language := helpers.Languages
+	language := mediautil.Languages
 	httpapi.Success(c, http.StatusOK, language, "")
 }
 
 // GetCountries 获取国家列表
 func GetCountries(c *gin.Context) {
-	countries := helpers.Countries
+	countries := mediautil.Countries
 	httpapi.Success(c, http.StatusOK, countries, "")
 }
 
@@ -141,19 +142,17 @@ func DeleteTvshowCategory(c *gin.Context) {
 
 // GetScrapeRecords 获取刮削记录
 func GetScrapeRecords(c *gin.Context) {
-	page := helpers.StringToInt(c.Query("page"))
-	if page == 0 {
-		page = 1
+	var req requests.ScrapeRecordsRequest
+	if err := c.ShouldBindQuery(&req); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
 	}
-	pageSize := helpers.StringToInt(c.Query("pageSize"))
-	if pageSize == 0 {
-		pageSize = 100
+	if err := req.Validate(); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
 	}
-	mediaType := c.Query("type")
-	status := c.Query("status")
-	name := c.Query("name")
 	scrapePathesCache := make(map[uint]*models.ScrapePath)
-	total, scrapeRecords, err := models.GetScrapeMediaFiles(c.Request.Context(), page, pageSize, mediaType, status, name)
+	total, scrapeRecords, err := models.GetScrapeMediaFiles(c.Request.Context(), req.Page, req.PageSize, req.Type, req.Status, req.Name)
 	if err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "读取刮削记录失败", Cause: err})
 		return
@@ -583,15 +582,16 @@ func SaveScrapeStrmPath(c *gin.Context) {
 }
 
 func GetScrapeStrmPaths(c *gin.Context) {
-	type GetScrapePathStrmPathsReq struct {
-		ID uint `json:"scrape_path_id" form:"scrape_path_id"`
-	}
-	var req GetScrapePathStrmPathsReq
+	var req requests.GetScrapeStrmPathsRequest
 	if err := c.ShouldBind(&req); err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	scrapePath, err := models.ReadScrapePath(c.Request.Context(), req.ID)
+	if err := req.Validate(); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	scrapePath, err := models.ReadScrapePath(c.Request.Context(), req.ScrapePathID)
 	if err != nil {
 		status, failure := scrapeLookupError(err, "SCRAPE_PATH_NOT_FOUND", "没有找到要操作的刮削目录")
 		httpapi.Failure(c, status, failure)

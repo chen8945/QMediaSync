@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
 )
 
@@ -50,17 +52,32 @@ func (s *scanBaseImpl) resetScanErrors() {
 	s.scanErrCount = 0
 }
 
-func (s *scanBaseImpl) recordScanError(pathID string, err error) {
-	if err == nil {
+func (s *scanBaseImpl) appendScanError(wrapped error) {
+	if wrapped == nil {
 		return
 	}
-	wrapped := fmt.Errorf("目录 %s 分页扫描失败（重试 %d 次后仍失败）：%w", pathID, scanPageMaxRetries, err)
 	s.scanErrMu.Lock()
 	defer s.scanErrMu.Unlock()
 	s.scanErrCount++
 	if len(s.scanErrs) < maxRecordedScanErrors {
 		s.scanErrs = append(s.scanErrs, wrapped)
 	}
+}
+
+func (s *scanBaseImpl) recordScanError(pathID string, err error) {
+	if err == nil {
+		return
+	}
+	wrapped := fmt.Errorf("目录 %s 分页扫描失败（重试 %d 次后仍失败）：%w", pathID, scanPageMaxRetries, err)
+	s.appendScanError(wrapped)
+}
+
+func (s *scanBaseImpl) recordDirScanError(pathID string, err error) {
+	if err == nil {
+		return
+	}
+	wrapped := fmt.Errorf("目录 %s 扫描失败：%w", pathID, err)
+	s.appendScanError(wrapped)
 }
 
 func (s *scanBaseImpl) scanError() error {
@@ -71,7 +88,7 @@ func (s *scanBaseImpl) scanError() error {
 	}
 	errs := slices.Clone(s.scanErrs)
 	if s.scanErrCount > len(errs) {
-		errs = append(errs, fmt.Errorf("另有 %d 个目录分页扫描失败", s.scanErrCount-len(errs)))
+		errs = append(errs, fmt.Errorf("另有 %d 个目录扫描失败", s.scanErrCount-len(errs)))
 	}
 	return errors.Join(errs...)
 }
@@ -92,7 +109,7 @@ func (s *scanBaseImpl) addPathToTasks(path string) {
 		s.wg.Done()
 		return
 	case s.pathTasks <- path:
-		helpers.AppLogger.Infof("任务 %s 已添加到 channel", path)
+		helpers.AppLogger.Debugf("任务 %s 已添加到 channel", path)
 	default:
 		// channel 已满时先回退本次计数，再由 addToBuffer 在运行态检查下重新登记。
 		s.wg.Done()
@@ -104,7 +121,7 @@ func (s *scanBaseImpl) addPathToTasks(path string) {
 // 返回 retry=true 表示已完成退避等待可重试；canceled=true 表示上下文已取消或任务已停止。
 func (s *scanBaseImpl) shouldRetryPage(workerID int, pathID string, retryCount int, err error) (retry bool, canceled bool) {
 	if s.ctx.Err() != nil || errors.Is(err, context.Canceled) {
-		helpers.AppLogger.Infof("worker %d 处理目录 %s 失败：上下文已取消", workerID, pathID)
+		helpers.AppLogger.Debugf("worker %d 处理目录 %s 失败：上下文已取消", workerID, pathID)
 		return false, true
 	}
 	if retryCount >= scanPageMaxRetries {
@@ -120,7 +137,7 @@ func (s *scanBaseImpl) shouldRetryPage(workerID int, pathID string, retryCount i
 	defer timer.Stop()
 	select {
 	case <-s.ctx.Done():
-		helpers.AppLogger.Infof("worker %d 处理目录 %s 重试等待已取消", workerID, pathID)
+		helpers.AppLogger.Debugf("worker %d 处理目录 %s 重试等待已取消", workerID, pathID)
 		return false, true
 	case <-timer.C:
 		return true, false
@@ -165,7 +182,7 @@ func (s *scanBaseImpl) tryDrainBuffer() {
 		case <-s.ctx.Done():
 			return
 		case s.pathTasks <- s.pathBuffer[0]:
-			helpers.AppLogger.Infof("从缓冲区移出任务 %s 到任务处理队列", s.pathBuffer[0])
+			helpers.AppLogger.Debugf("从缓冲区移出任务 %s 到任务处理队列", s.pathBuffer[0])
 			s.pathBuffer = s.pathBuffer[1:]
 		default:
 			// channel 已满，停止尝试
@@ -183,7 +200,7 @@ func (s *scanBaseImpl) addToBuffer(task string) {
 	}
 	s.wg.Add(1)
 	s.pathBuffer = append(s.pathBuffer, task)
-	helpers.AppLogger.Infof("任务 %s 已添加到缓冲区，当前缓冲区大小：%d", task, len(s.pathBuffer))
+	helpers.AppLogger.Debugf("任务 %s 已添加到缓冲区，当前缓冲区大小：%d", task, len(s.pathBuffer))
 }
 
 func (s *scanBaseImpl) processVideoFile(parentPath, pathId string, videoFiles, picFiles, nfoFiles, subFiles []*localFile) error {
@@ -268,14 +285,14 @@ videoloop:
 		// 查找是否有字幕文件
 		for _, subFile := range subFiles {
 			if strings.HasPrefix(subFile.Name, baseName) {
-				helpers.AppLogger.Infof("字幕文件 %s 匹配视频文件 %s", subFile.Name, videoFile.Name)
+				helpers.AppLogger.Debugf("字幕文件 %s 匹配视频文件 %s", subFile.Name, videoFile.Name)
 				subMetaFiles = append(subMetaFiles, &models.MediaMetaFiles{
 					FileName: subFile.Name,
 					FileId:   subFile.Id,
 					PickCode: subFile.PickCode,
 				})
 			} else {
-				helpers.AppLogger.Infof("字幕文件 %s 不匹配视频文件 %s", subFile.Name, videoFile.Name)
+				helpers.AppLogger.Debugf("字幕文件 %s 不匹配视频文件 %s", subFile.Name, videoFile.Name)
 			}
 		}
 		// 生成 ScrapeMediaFiles，并加入待保存列表
@@ -307,7 +324,7 @@ videoloop:
 			// 识别季和集序号
 			// 提取季和集
 			// 填充电视剧和季目录（如果有季的话）
-			if err := mediaFile.ExtractSeasonEpisode(s.scrapePath); err != nil {
+			if err := s.ExtractSeasonEpisode(mediaFile); err != nil {
 				helpers.AppLogger.Errorf("提取季和集序号失败，文件名：%s，季：%d，集：%d，失败原因：%v", mediaFile.VideoFilename, mediaFile.SeasonNumber, mediaFile.EpisodeNumber, err)
 				continue
 			}
@@ -339,26 +356,51 @@ videoloop:
 func (m *scanBaseImpl) ExtractSeasonEpisode(mediaFile *models.ScrapeMediaFile) error {
 	if mediaFile.EpisodeNumber == -1 {
 		// 先识别季集
-		info := helpers.ExtractMediaInfoRe(mediaFile.VideoFilename, false, true, m.scrapePath.VideoExtList, m.scrapePath.DeleteKeyword...)
+		info := mediautil.ExtractMediaInfoRe(mediaFile.VideoFilename, false, true, m.scrapePath.VideoExtList, m.scrapePath.DeleteKeyword...)
 		if info == nil {
 			helpers.AppLogger.Errorf("使用正则从文件名中提取媒体信息失败，文件名 %s", mediaFile.VideoFilename)
 			return errors.New("使用正则从文件名中提取媒体信息失败")
 		}
 		mediaFile.EpisodeNumber = info.Episode
 		mediaFile.SeasonNumber = info.Season
-		helpers.AppLogger.Infof("从文件名中提取到季集：%s，季：%d，集：%d", mediaFile.VideoFilename, mediaFile.SeasonNumber, mediaFile.EpisodeNumber)
+		helpers.AppLogger.Debugf("从文件名中提取到季集：%s %d, %d", mediaFile.VideoFilename, mediaFile.SeasonNumber, mediaFile.EpisodeNumber)
 	}
-	if mediaFile.SeasonNumber == -1 {
-		// 从父目录中提取季数
-		seasonNumber := helpers.ExtractSeasonFromTvshowPath(mediaFile.TvshowPath)
+	// 提取季相对目录（相对来源目录）
+	relSeasonPath, _ := filepath.Rel(mediaFile.SourcePath, mediaFile.TvshowPath)
+	// 分割路径
+	pathPartCount := strings.Count(relSeasonPath, string(os.PathSeparator))
+	seasonFolderNumber := mediautil.ExtractSeasonsFromSeasonPath(filepath.Base(mediaFile.TvshowPath))
+	helpers.AppLogger.Debugf("季相对目录：%s", relSeasonPath)
+	helpers.AppLogger.Debugf("识别到的季编号：%d, 路径切片数量：%d", seasonFolderNumber, pathPartCount)
+	if seasonFolderNumber >= 0 && pathPartCount >= 1 {
+		// 有季文件夹
+		mediaFile.Path = mediaFile.TvshowPath
+		mediaFile.PathId = mediaFile.TvshowPathId
+		mediaFile.TvshowPath = filepath.Dir(mediaFile.Path)
+		if mediaFile.SourceType != models.SourceType115 {
+			mediaFile.TvshowPathId = filepath.Dir(mediaFile.PathId)
+		} else {
+			mediaFile.TvshowPathId = ""
+		}
+		helpers.AppLogger.Debugf("识别到有季文件夹，电视剧路径：%s， 季路径：%s", mediaFile.TvshowPath, mediaFile.Path)
+		if mediaFile.SeasonNumber == -1 {
+			// 从季文件夹中提取
+			mediaFile.SeasonNumber = seasonFolderNumber
+			helpers.AppLogger.Debugf("从季文件夹中提取到季数：%d", mediaFile.SeasonNumber)
+		}
+	} else {
+		// 无季文件夹
+		helpers.AppLogger.Debugf("识别到无季文件夹，电视剧路径：%s", mediaFile.TvshowPath)
+		seasonNumber := mediautil.ExtractSeasonFromTvshowPath(mediaFile.TvshowPath)
 		if seasonNumber != -1 {
 			mediaFile.SeasonNumber = seasonNumber
-			helpers.AppLogger.Infof("从电视剧文件夹中提取到季数：%d", mediaFile.SeasonNumber)
+			helpers.AppLogger.Debugf("从电视剧文件夹中提取到季数：%d", mediaFile.SeasonNumber)
 		}
 	}
 	if mediaFile.SeasonNumber == -1 {
 		mediaFile.SeasonNumber = 1
-		helpers.AppLogger.Warnf("未能从文件名和电视剧文件夹中识别到季数，兜底使用第 1 季，文件名：%s，电视剧路径：%s", mediaFile.VideoFilename, mediaFile.TvshowPath)
+		helpers.AppLogger.Warnf("未能从文件名、季文件夹和电视剧文件夹中识别到季数，兜底使用第 1 季，文件名：%s，电视剧路径：%s，季路径：%s", mediaFile.VideoFilename, mediaFile.TvshowPath, mediaFile.Path)
 	}
+	mediaFile.Save()
 	return nil
 }

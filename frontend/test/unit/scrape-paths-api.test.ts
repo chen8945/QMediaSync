@@ -104,16 +104,16 @@ describe('刮削目录 API', () => {
     await validateScrapePathCron(http, '0 * * * *')
     const configs = adapter.mock.calls.map(([config]) => config)
     expect(configs.map(({ method, url }) => [method, url])).toEqual([
-      ['get', '/api/scrape/pathes'],
-      ['get', '/api/scrape/pathes/12'],
-      ['post', '/api/scrape/pathes'],
-      ['post', '/api/scrape/pathes'],
-      ['delete', '/api/scrape/pathes/12'],
-      ['post', '/api/scrape/pathes/start'],
-      ['post', '/api/scrape/pathes/stop'],
-      ['post', '/api/scrape/pathes/toggle-cron'],
-      ['get', '/api/scrape/sync-pathes'],
-      ['post', '/api/scrape/sync-pathes'],
+      ['get', '/api/scrape/paths'],
+      ['get', '/api/scrape/paths/12'],
+      ['post', '/api/scrape/paths'],
+      ['post', '/api/scrape/paths'],
+      ['delete', '/api/scrape/paths/12'],
+      ['post', '/api/scrape/paths/start'],
+      ['post', '/api/scrape/paths/stop'],
+      ['post', '/api/scrape/paths/toggle-cron'],
+      ['get', '/api/scrape/sync-paths'],
+      ['post', '/api/scrape/sync-paths'],
       ['post', '/api/cron/validate'],
     ])
     expect(JSON.parse(configs[2].data)).toEqual(payload)

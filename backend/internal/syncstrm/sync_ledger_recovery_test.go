@@ -26,6 +26,7 @@ import (
 	"qmediasync/internal/notificationmanager"
 	"qmediasync/internal/realtime"
 	syncscope "qmediasync/internal/strm/scope"
+	"qmediasync/internal/transfer"
 	v115open "qmediasync/internal/v115/openapi"
 )
 
@@ -62,14 +63,14 @@ func useLedgerRecoveryDB(t *testing.T, filename string) {
 
 func setupLedgerRecoveryQueues(t *testing.T) {
 	t.Helper()
-	oldDownload, oldUpload := models.GlobalDownloadQueue, models.GlobalUploadQueue
-	models.GlobalDownloadQueue, models.GlobalUploadQueue = models.NewDq(1), models.NewUq(1)
+	oldDownload, oldUpload := transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue
+	transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = transfer.NewDownloadQueue(1), transfer.NewUploadQueue(1)
 	t.Cleanup(func() {
-		models.GlobalDownloadQueue.Stop()
-		models.GlobalUploadQueue.Stop()
+		transfer.DefaultDownloadQueue.Stop()
+		transfer.DefaultUploadQueue.Stop()
 		// 下载调度器最多等一个 100 ms tick；它没有可等待的退出接口。
 		time.Sleep(110 * time.Millisecond)
-		models.GlobalDownloadQueue, models.GlobalUploadQueue = oldDownload, oldUpload
+		transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = oldDownload, oldUpload
 	})
 }
 
@@ -411,8 +412,8 @@ func TestLedgerRecoveryChangedPageCancellation(t *testing.T) {
 		}
 	}
 	// 注册测试回调前先等上传调度器退出；GORM 不支持边查询边改回调。
-	models.GlobalDownloadQueue.Stop()
-	models.GlobalUploadQueue.Stop()
+	transfer.DefaultDownloadQueue.Stop()
+	transfer.DefaultUploadQueue.Stop()
 	s := newLedgerRecoverySync(t, account, syncPath)
 	const callback = "ledger-recovery:cancel-changed-page"
 	updates, cancelAt := 0, 10

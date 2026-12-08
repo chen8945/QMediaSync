@@ -47,7 +47,7 @@ func (r *renameTvShowImpl) RenameAndMove(mediaFile *models.ScrapeMediaFile, dest
 	if newName == "" {
 		newName = fmt.Sprintf("%s%s", mediaFile.NewVideoBaseName, mediaFile.VideoExt)
 	}
-	helpers.AppLogger.Infof("开始根据整理规则重命名或移动文件：%s", newName)
+	helpers.AppLogger.Debugf("开始根据整理规则重命名或移动文件：%s", newName)
 	if err := r.renameImpl.RenameAndMove(mediaFile, mediaFile.GetDestFullSeasonPath(), mediaFile.NewSeasonPathId, newName); err != nil {
 		return err
 	}

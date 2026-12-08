@@ -3,8 +3,12 @@ package emby
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path"
+	"sync/atomic"
 	"testing"
+
+	"gorm.io/gorm"
 
 	"qmediasync/internal/models"
 	"qmediasync/internal/testfs"
@@ -140,6 +144,116 @@ func TestEmbyDirectoryLiveRetentionUsesMappedEmbyPaths(t *testing.T) {
 			err := verifyEmbyDirectoryLiveItems(ctx, scope, []models.EmbyItemSnapshot{snapshot})
 			if (err == nil) != tc.allowed {
 				t.Fatalf("mapped directory allowed=%t err=%v", tc.allowed, err)
+			}
+		})
+	}
+}
+
+func TestEmbyDirectorySourceLedgerPaginationMultiPageExactNoSkipsOrDuplicates(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		total       int
+		wantQueries int64
+	}{
+		{name: "non_multiple_3_pages", total: embyDirectorySourceLedgerPageSize*2 + 250, wantQueries: 3},
+		{name: "exact_boundary_2_pages_plus_eof", total: embyDirectorySourceLedgerPageSize * 2, wantQueries: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDeletionVerificationFixture(t)
+			batch := make([]models.SyncFile, 0, tc.total+20)
+			for i := 1; i <= tc.total; i++ {
+				batch = append(batch, models.SyncFile{
+					SourceType:    models.SourceType115,
+					AccountId:     1,
+					FileId:        fmt.Sprintf("fid-%d", i),
+					RemoteDirPath: "/cloud/Library",
+					FileName:      fmt.Sprintf("movie-%04d.mkv", i),
+					V115PickCode:  fmt.Sprintf("pc-%04d", i),
+				})
+			}
+			// 混入其他账号与空 pick_code 记录，验证不会泄露进入结果或干扰游标。
+			for i := 1; i <= 10; i++ {
+				batch = append(batch, models.SyncFile{
+					SourceType:    models.SourceType115,
+					AccountId:     2,
+					FileId:        fmt.Sprintf("other-acc-%d", i),
+					RemoteDirPath: "/cloud/Library",
+					FileName:      fmt.Sprintf("other-%d.mkv", i),
+					V115PickCode:  fmt.Sprintf("other-pc-%d", i),
+				})
+				batch = append(batch, models.SyncFile{
+					SourceType:    models.SourceType115,
+					AccountId:     1,
+					FileId:        fmt.Sprintf("empty-pc-%d", i),
+					RemoteDirPath: "/cloud/Library",
+					FileName:      fmt.Sprintf("empty-%d.mkv", i),
+					V115PickCode:  "",
+				})
+			}
+			if err := f.conn.CreateInBatches(&batch, 200).Error; err != nil {
+				t.Fatal(err)
+			}
+			// 制造主键 ID 断层，验证主键游标 id > lastID 在存在删除空洞时依然无遗漏无重复。
+			if err := f.conn.Where("v115_pick_code IN ?", []string{"pc-0005", "pc-0500", "pc-0501"}).Delete(&models.SyncFile{}).Error; err != nil {
+				t.Fatal(err)
+			}
+			deleted := map[string]bool{"pc-0005": true, "pc-0500": true, "pc-0501": true}
+			wantCount := tc.total - len(deleted)
+
+			var queries atomic.Int64
+			if err := f.conn.Callback().Query().Before("gorm:query").Register("count_paginated_ledger_reads", func(tx *gorm.DB) {
+				if tx.Statement.Table == "sync_files" {
+					queries.Add(1)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			root := models.EmbyFrozenFile{SourceType: models.SourceType115, AccountID: 1}
+			all, err := embyDirectorySourceLedger(t.Context(), root, nil)
+			if err != nil {
+				t.Fatalf("embyDirectorySourceLedger failed: %v", err)
+			}
+			if got := queries.Load(); got != tc.wantQueries && !(tc.total%embyDirectorySourceLedgerPageSize == 0 && got == tc.wantQueries-1) {
+				// 删除 3 条后 exact_boundary 从 1000 变为 997（2 页），non_multiple 1250-3=1247（3 页）。
+				t.Fatalf("unexpected page query count: got=%d total=%d", got, wantCount)
+			}
+			if queries.Load() < 2 {
+				t.Fatalf("expected multi-page queries, got only %d", queries.Load())
+			}
+			if len(all) != wantCount {
+				t.Fatalf("entry count=%d want=%d", len(all), wantCount)
+			}
+			for i := 1; i <= tc.total; i++ {
+				code := fmt.Sprintf("pc-%04d", i)
+				rows := all[code]
+				if deleted[code] {
+					if len(rows) != 0 {
+						t.Fatalf("deleted code %s unexpectedly present", code)
+					}
+					continue
+				}
+				if len(rows) != 1 || rows[0].FileId != fmt.Sprintf("fid-%d", i) {
+					t.Fatalf("code %s got=%+v want single fid-%d", code, rows, i)
+				}
+			}
+
+			// 验证按 wanted 集合过滤：只保留跨页命中的目标条目，其余条目不驻留内存。
+			lastCode := fmt.Sprintf("pc-%04d", tc.total)
+			wanted := map[string]struct{}{"pc-0001": {}, lastCode: {}, "pc-missing": {}}
+			filtered, err := embyDirectorySourceLedger(t.Context(), root, wanted)
+			if err != nil {
+				t.Fatalf("filtered embyDirectorySourceLedger failed: %v", err)
+			}
+			if len(filtered) != 2 || len(filtered["pc-0001"]) != 1 || len(filtered[lastCode]) != 1 {
+				t.Fatalf("filtered=%+v want only pc-0001 and %s", filtered, lastCode)
+			}
+
+			// 验证 ctx 取消立即中止分页。
+			canceledCtx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, err := embyDirectorySourceLedger(canceledCtx, root, nil); !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled err=%v want context.Canceled", err)
 			}
 		})
 	}

@@ -3,11 +3,15 @@ package models
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"qmediasync/internal/db"
+	syncscope "qmediasync/internal/strm/scope"
 )
 
 type embyJointTestProvider struct {
@@ -276,6 +280,179 @@ func TestEmbyJointBatchVerificationIncludesAllScopedMetadata(t *testing.T) {
 		}
 		if strings.Contains(embyJSON(merged), "ScopedMetadata") || strings.Contains(embyJSON(merged), "second-season-poster") {
 			t.Fatal("runtime verification members expanded a frozen target")
+		}
+	}
+}
+
+func TestEmbyDeletionNarrowScopeAllowsDisjointPathsAndSerializesConflicts(t *testing.T) {
+	root := t.TempDir()
+	const syncPathID uint = 77
+	movieAInput := EmbyDeletionInput{
+		Owners: []EmbyDeletionOwner{{
+			Files: []EmbyFrozenFile{{
+				SyncPathID:    syncPathID,
+				SourceType:    SourceType115,
+				AccountID:     1,
+				Path:          "/movies/MovieA",
+				FileName:      "MovieA.mkv",
+				LocalFilePath: filepath.Join(root, "movies", "MovieA", "MovieA.strm"),
+			}},
+		}},
+		DirectoryScopes: []EmbyDirectoryScope{{
+			LocalPath: filepath.Join(root, "movies", "MovieA"),
+			Root: EmbyFrozenFile{
+				SyncPathID: syncPathID,
+				SourceType: SourceType115,
+				AccountID:  1,
+				Path:       "/movies",
+				FileName:   "MovieA",
+			},
+		}},
+	}
+	movieBInput := EmbyDeletionInput{
+		Owners: []EmbyDeletionOwner{{
+			Files: []EmbyFrozenFile{{
+				SyncPathID:    syncPathID,
+				SourceType:    SourceType115,
+				AccountID:     1,
+				Path:          "/movies/MovieB",
+				FileName:      "MovieB.mkv",
+				LocalFilePath: filepath.Join(root, "movies", "MovieB", "MovieB.strm"),
+			}},
+		}},
+	}
+
+	scopesA := EmbyDeletionScopesForInput(movieAInput, nil)
+	scopesB := EmbyDeletionScopesForInput(movieBInput, nil)
+
+	// 1. 同一 SyncPath 内互不重叠的两部电影必须能够并发执行，互不阻塞。
+	_, releaseA, err := BeginEmbyDeletionExecution(t.Context(), scopesA...)
+	if err != nil {
+		t.Fatalf("acquire A: %v", err)
+	}
+	defer releaseA()
+
+	concurrentDone := make(chan error, 1)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		ctxB, cancelB := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancelB()
+		_, releaseB, err := BeginEmbyDeletionExecution(ctxB, scopesB...)
+		if err == nil {
+			releaseB()
+		}
+		concurrentDone <- err
+	})
+	if err := <-concurrentDone; err != nil {
+		t.Fatalf("disjoint deletion in same SyncPath was needlessly blocked: %v", err)
+	}
+	wg.Wait()
+
+	// 2. 与 MovieA 同路径或子树内文件的 STRM 写入必须串行等待。
+	childConflictCtx, cancelChild := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancelChild()
+	if rel, err := syncscope.Acquire(childConflictCtx,
+		syncscope.Scope{SyncPathID: syncPathID, SharedConfig: true},
+		syncscope.Scope{SourceType: string(SourceType115), AccountID: 1, RemotePath: "/movies/MovieA/sub.srt", LocalPath: filepath.Join(root, "movies", "MovieA", "sub.srt")},
+	); !errors.Is(err, context.DeadlineExceeded) {
+		if rel != nil {
+			rel()
+		}
+		t.Fatalf("conflicting child path inside deleted directory did not block: err=%v", err)
+	}
+
+	// 3. 同一 SyncPath 的整根同步/配置变更（SharedConfig=false）必须与正在进行的删除串行。
+	rootSyncCtx, cancelRoot := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancelRoot()
+	if rel, err := syncscope.Acquire(rootSyncCtx, syncscope.Scope{
+		SyncPathID: syncPathID,
+		SourceType: string(SourceType115),
+		AccountID:  1,
+		RemotePath: "/movies",
+		LocalPath:  filepath.Join(root, "movies"),
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		if rel != nil {
+			rel()
+		}
+		t.Fatalf("full sync on same SyncPath did not serialize with deletion: err=%v", err)
+	}
+
+	// 4. 释放 A 后，此前冲突的子路径和整根操作应立即获得锁。
+	releaseA()
+	afterCtx, cancelAfter := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancelAfter()
+	relAfter, err := syncscope.Acquire(afterCtx,
+		syncscope.Scope{SyncPathID: syncPathID, SharedConfig: true},
+		syncscope.Scope{SourceType: string(SourceType115), AccountID: 1, RemotePath: "/movies/MovieA/MovieA.mkv", LocalPath: filepath.Join(root, "movies", "MovieA", "MovieA.strm")},
+	)
+	if err != nil {
+		t.Fatalf("conflicting path remained blocked after release: %v", err)
+	}
+	relAfter()
+
+	// 5. 外部来源尚无远端路径时按账号隔离，不阻塞其他账号的并发任务。
+	externalInput := EmbyDeletionInput{
+		Owners: []EmbyDeletionOwner{{
+			Evidence: EmbyItemEvidence{
+				SourcesJSON: `[{"source_type":"115","account_id":10,"account_identity":"acc-10","object_kind":"pickcode","object_id":"pc10"}]`,
+			},
+		}},
+	}
+	extScopes := EmbyDeletionScopesForInput(externalInput, nil)
+	_, releaseExt, err := BeginEmbyDeletionExecution(t.Context(), extScopes...)
+	if err != nil {
+		t.Fatalf("acquire external scope: %v", err)
+	}
+	defer releaseExt()
+
+	otherAccountCtx, cancelOther := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancelOther()
+	relOther, err := syncscope.Acquire(otherAccountCtx, syncscope.Scope{
+		SourceType: string(SourceType115),
+		AccountID:  20,
+		RemotePath: "/other/movie.mkv",
+		LocalPath:  filepath.Join(root, "other", "movie.strm"),
+	})
+	if err != nil {
+		t.Fatalf("unsupplemented external source blocked unrelated account: %v", err)
+	}
+	relOther()
+}
+
+func TestEmbyDeletionNarrowScopeIncludesBothReferenceAndFileLocalPaths(t *testing.T) {
+	root := t.TempDir()
+	refLocal := filepath.Join(root, "ref", "MovieA.strm")
+	fileLocal := filepath.Join(root, "file", "MovieA.strm")
+
+	input := EmbyDeletionInput{
+		Owners: []EmbyDeletionOwner{{
+			Files: []EmbyFrozenFile{{
+				SyncPathID:    88,
+				SourceType:    SourceType115,
+				AccountID:     1,
+				Path:          "/movies/MovieA",
+				FileName:      "MovieA.mkv",
+				LocalFilePath: fileLocal,
+				Reference:     EmbySTRMReference{LocalPath: refLocal},
+			}},
+		}},
+	}
+	scopes := EmbyDeletionScopesForInput(input, nil)
+	_, release, err := BeginEmbyDeletionExecution(t.Context(), scopes...)
+	if err != nil {
+		t.Fatalf("acquire scopes: %v", err)
+	}
+	defer release()
+
+	for _, protectedPath := range []string{refLocal, fileLocal} {
+		conflictCtx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+		rel, err := syncscope.Acquire(conflictCtx, syncscope.Scope{LocalPath: protectedPath})
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			if rel != nil {
+				rel()
+			}
+			t.Fatalf("路径 %s 未被删除范围保护：err=%v", protectedPath, err)
 		}
 	}
 }

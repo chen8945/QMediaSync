@@ -19,6 +19,7 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/realtime"
+	"qmediasync/internal/transfer"
 	v115open "qmediasync/internal/v115/openapi"
 )
 
@@ -471,16 +472,16 @@ func TestStartReturnsRequiredProgressAndStatusErrors(t *testing.T) {
 				if err := db.Db.AutoMigrate(&models.DbDownloadTask{}); err != nil {
 					t.Fatal(err)
 				}
-				oldDownload, oldUpload := models.GlobalDownloadQueue, models.GlobalUploadQueue
-				models.GlobalDownloadQueue, models.GlobalUploadQueue = models.NewDq(1), models.NewUq(1)
-				models.GlobalDownloadQueue.Start()
-				models.GlobalUploadQueue.Start()
+				oldDownload, oldUpload := transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue
+				transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = transfer.NewDownloadQueue(1), transfer.NewUploadQueue(1)
+				transfer.DefaultDownloadQueue.Start()
+				transfer.DefaultUploadQueue.Start()
 				defer func() {
-					models.GlobalDownloadQueue.Stop()
-					models.GlobalUploadQueue.Stop()
+					transfer.DefaultDownloadQueue.Stop()
+					transfer.DefaultUploadQueue.Stop()
 					time.Sleep(100 * time.Millisecond)
 					synctest.Wait()
-					models.GlobalDownloadQueue, models.GlobalUploadQueue = oldDownload, oldUpload
+					transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = oldDownload, oldUpload
 				}()
 				s.IsFile, s.TmpSyncPath = true, true
 				s.SyncDriver = &fakeDirectoryScanDriver{detailsByID: map[string]*SyncFileCache{
@@ -517,7 +518,7 @@ func TestStartReturnsRequiredProgressAndStatusErrors(t *testing.T) {
 				if row.Status != wantStatus || row.FailReason == "" {
 					t.Fatalf("Start 未保存真实失败结果：%+v", row)
 				}
-				if !models.GlobalDownloadQueue.IsRunning() || !models.GlobalUploadQueue.IsRunning() {
+				if !transfer.DefaultDownloadQueue.IsRunning() || !transfer.DefaultUploadQueue.IsRunning() {
 					t.Fatal("失败收尾未恢复传输队列")
 				}
 			})

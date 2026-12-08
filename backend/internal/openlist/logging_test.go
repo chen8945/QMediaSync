@@ -194,8 +194,8 @@ func TestOpenListDebugLogsKeepRefreshCredentialsLocal(t *testing.T) {
 				if unsafe {
 					t.Setenv(helpers.UnsafeSensitiveLogEnv, "1")
 				}
-				helpers.InitEventBus()
-				t.Cleanup(helpers.InitEventBus)
+				SetTokenSaveCallback(nil)
+				t.Cleanup(func() { SetTokenSaveCallback(nil) })
 				const oldToken, newToken, password = "old-access-sentinel", "new-access-sentinel", "refresh-password-sentinel"
 				message := "target directory missing " + oldToken + " " + newToken + " " + password
 				client := NewClient(7, "http://openlist.invalid/prefix", "plain-user", password, oldToken)

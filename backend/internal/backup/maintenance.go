@@ -20,6 +20,7 @@ import (
 	"qmediasync/internal/realtime"
 	"qmediasync/internal/synccron"
 	"qmediasync/internal/syncstrm"
+	"qmediasync/internal/transfer"
 )
 
 var pauseTasks = stopAllTasks
@@ -125,13 +126,13 @@ func stopAllTasks(ctx context.Context) error {
 	case <-ctx.Done():
 		return fmt.Errorf("等待刮削回滚定时任务退出失败：%w", ctx.Err())
 	}
-	if models.GlobalDownloadQueue != nil {
-		if err := models.GlobalDownloadQueue.Shutdown(ctx); err != nil {
+	if transfer.DefaultDownloadQueue != nil {
+		if err := transfer.DefaultDownloadQueue.Shutdown(ctx); err != nil {
 			return fmt.Errorf("等待下载队列退出失败：%w", err)
 		}
 	}
-	if models.GlobalUploadQueue != nil {
-		if err := models.GlobalUploadQueue.Shutdown(ctx); err != nil {
+	if transfer.DefaultUploadQueue != nil {
+		if err := transfer.DefaultUploadQueue.Shutdown(ctx); err != nil {
 			return fmt.Errorf("等待上传队列退出失败：%w", err)
 		}
 	}
@@ -160,11 +161,11 @@ func startAllTasks() error {
 	synccron.InitCron()
 	synccron.InitSyncCron()
 	synccron.InitScrapeCron()
-	if models.GlobalDownloadQueue != nil {
-		models.GlobalDownloadQueue.Start()
+	if transfer.DefaultDownloadQueue != nil {
+		transfer.DefaultDownloadQueue.Start()
 	}
-	if models.GlobalUploadQueue != nil {
-		models.GlobalUploadQueue.Start()
+	if transfer.DefaultUploadQueue != nil {
+		transfer.DefaultUploadQueue.Start()
 	}
 	for _, kind := range []models.MediaServerType{models.MediaServerEmby, models.MediaServerJellyfin} {
 		if err := emby.SetMediaLibrarySyncRunning(kind, false); err != nil {

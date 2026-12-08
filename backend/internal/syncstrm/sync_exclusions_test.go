@@ -13,6 +13,7 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
+	"qmediasync/internal/transfer"
 	v115open "qmediasync/internal/v115/openapi"
 
 	"gorm.io/gorm"
@@ -56,14 +57,14 @@ func TestSyncExclusionsAtStartPersistSkippedFiles(t *testing.T) {
 						t.Error(err)
 					}
 				})
-				oldDownload, oldUpload := models.GlobalDownloadQueue, models.GlobalUploadQueue
-				models.GlobalDownloadQueue, models.GlobalUploadQueue = models.NewDq(1), models.NewUq(1)
+				oldDownload, oldUpload := transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue
+				transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = transfer.NewDownloadQueue(1), transfer.NewUploadQueue(1)
 				defer func() {
-					models.GlobalDownloadQueue.Stop()
-					models.GlobalUploadQueue.Stop()
+					transfer.DefaultDownloadQueue.Stop()
+					transfer.DefaultUploadQueue.Stop()
 					time.Sleep(100 * time.Millisecond)
 					synctest.Wait()
-					models.GlobalDownloadQueue, models.GlobalUploadQueue = oldDownload, oldUpload
+					transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = oldDownload, oldUpload
 				}()
 				if err := s.Start(); err != nil {
 					t.Fatal(err)
@@ -406,14 +407,14 @@ func TestSyncExclusionsProtectBeforeGeneration(t *testing.T) {
 			t.Fatal(err)
 		}
 		writeScopeFile(t, old.LocalFilePath)
-		oldDownload, oldUpload := models.GlobalDownloadQueue, models.GlobalUploadQueue
-		models.GlobalDownloadQueue, models.GlobalUploadQueue = models.NewDq(1), models.NewUq(1)
+		oldDownload, oldUpload := transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue
+		transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = transfer.NewDownloadQueue(1), transfer.NewUploadQueue(1)
 		defer func() {
-			models.GlobalDownloadQueue.Stop()
-			models.GlobalUploadQueue.Stop()
+			transfer.DefaultDownloadQueue.Stop()
+			transfer.DefaultUploadQueue.Stop()
 			time.Sleep(100 * time.Millisecond)
 			synctest.Wait()
-			models.GlobalDownloadQueue, models.GlobalUploadQueue = oldDownload, oldUpload
+			transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = oldDownload, oldUpload
 		}()
 		if err := s.Start(); err != nil {
 			t.Fatal(err)

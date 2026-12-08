@@ -144,8 +144,8 @@ func TestClientConcurrentConfigurationRequests(t *testing.T) {
 
 func TestClientConcurrentTokenRefresh(t *testing.T) {
 	setupConcurrentClientTest(t)
-	helpers.InitEventBus()
-	t.Cleanup(helpers.InitEventBus)
+	SetTokenSaveCallback(nil)
+	t.Cleanup(func() { SetTokenSaveCallback(nil) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/api/auth/login" {
@@ -171,8 +171,7 @@ func TestClientConcurrentTokenRefresh(t *testing.T) {
 	defer server.Close()
 	client := NewClient(1, server.URL, "user", "user", "expired-token")
 	var callbacks atomic.Int64
-	helpers.SubscribeSync(helpers.SaveOpenListTokenEvent, func(event helpers.Event) helpers.EventResult {
-		data := event.Data.(TokenSaveEvent)
+	SetTokenSaveCallback(func(data TokenSaveEvent) error {
 		if data.AccountID != uint(1) || data.Token != "shared-token" {
 			t.Error("刷新事件账号或 Token 不正确")
 		}
@@ -181,7 +180,7 @@ func TestClientConcurrentTokenRefresh(t *testing.T) {
 			t.Error("Token 回调未复用客户端")
 		}
 		callbacks.Add(1)
-		return helpers.EventResult{Success: true}
+		return nil
 	})
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -223,8 +222,8 @@ func TestClientConcurrentTokenRefresh(t *testing.T) {
 
 func TestClientTokenRefreshIsolatesBaseURLs(t *testing.T) {
 	setupConcurrentClientTest(t)
-	helpers.InitEventBus()
-	t.Cleanup(helpers.InitEventBus)
+	SetTokenSaveCallback(nil)
+	t.Cleanup(func() { SetTokenSaveCallback(nil) })
 	loginA, loginB, releaseA := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(releaseA) })
 	var loginsA, loginsB, requestsB atomic.Int64
@@ -315,8 +314,8 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestClientAuthenticationRetryBudget(t *testing.T) {
 	setupConcurrentClientTest(t)
-	helpers.InitEventBus()
-	t.Cleanup(helpers.InitEventBus)
+	SetTokenSaveCallback(nil)
+	t.Cleanup(func() { SetTokenSaveCallback(nil) })
 	networkErr := errors.New("connection interrupted")
 	for _, tc := range []struct {
 		name         string
@@ -391,8 +390,8 @@ func TestClientAuthenticationRetryBudget(t *testing.T) {
 func TestClientConcurrentTokenRefreshDeduplicatesLogins(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		setupConcurrentClientTest(t)
-		helpers.InitEventBus()
-		t.Cleanup(helpers.InitEventBus)
+		SetTokenSaveCallback(nil)
+		t.Cleanup(func() { SetTokenSaveCallback(nil) })
 		const workerCount = 4
 		var logins, unauthorized atomic.Int64
 		gate := make(chan struct{})
@@ -441,8 +440,8 @@ func TestClientConcurrentTokenRefreshDeduplicatesLogins(t *testing.T) {
 func TestClientCancellationDuringSharedRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		setupConcurrentClientTest(t)
-		helpers.InitEventBus()
-		t.Cleanup(helpers.InitEventBus)
+		SetTokenSaveCallback(nil)
+		t.Cleanup(func() { SetTokenSaveCallback(nil) })
 		gate := make(chan struct{})
 		defer func() {
 			select {

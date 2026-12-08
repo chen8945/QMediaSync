@@ -50,7 +50,7 @@ func Emby2OpenlistContext(ctx context.Context, client *http.Client, embyPath str
 		pathRoutes.WriteString("\n\n【命中 emby2openlist 映射】 => " + openlistFilePath)
 	}
 	pathRoutes.WriteString("\n]")
-	logs.Tip("Emby 路径转换过程: %s", pathRoutes.String())
+	logs.Debug("Emby 路径转换过程: %s", pathRoutes.String())
 
 	rangeFunc := func() ([]string, error) {
 		filePath, err := SplitFromSecondSlash(openlistFilePath)

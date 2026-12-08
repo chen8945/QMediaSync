@@ -112,29 +112,33 @@ func TestLocalComparisonLogsCleanupProtectionOnce(t *testing.T) {
 	}
 }
 
-func TestSyncInfoDiagnosticsRemainVisible(t *testing.T) {
-	s := newScanResultTestSync(t)
-	output := captureLocalComparisonLogs(t, s, helpers.LogLevelInfo)
-	s.TmpSyncPath = true
-	s.Config.VideoExt = []string{".mkv"}
-	s.Config.MetaExt = []string{".nfo"}
-	s.Config.MinVideoSize = 1
-	s.Config.ExcludeNames = []string{"excluded.mkv"}
-	if err := s.processNetFile(&SyncFileCache{SourceType: models.SourceType115, FileId: "file-123", PickCode: "pick-123", FileName: "movie.mkv", Path: "/source"}); err != nil {
-		t.Fatal(err)
-	}
-	if s.ValidFile(&SyncFileCache{FileName: "note.txt"}) || s.ValidFile(&SyncFileCache{FileName: "small.mkv", FileSize: 1}) {
-		t.Fatal("类型和大小筛选结果被改变")
-	}
-	if err := s.processNetFile(&SyncFileCache{FileName: "excluded.mkv", Path: "/source"}); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(output.String(), "file-123") || strings.Contains(output.String(), "pick-123") {
-		t.Fatal("INFO 不应输出逐文件路径或提取码")
-	}
-	for _, part := range []string{"不是视频或元数据", "小于最低要求", "命中排除规则"} {
-		if !strings.Contains(output.String(), part) {
-			t.Errorf("应保留 INFO 诊断 %q：%s", part, output.String())
-		}
+func TestSyncPerFileSkipDiagnosticsAreDebugOnly(t *testing.T) {
+	for _, level := range []helpers.LogLevel{helpers.LogLevelInfo, helpers.LogLevelDebug} {
+		t.Run(level.Label(), func(t *testing.T) {
+			s := newScanResultTestSync(t)
+			output := captureLocalComparisonLogs(t, s, level)
+			s.TmpSyncPath = true
+			s.Config.VideoExt = []string{".mkv"}
+			s.Config.MetaExt = []string{".nfo"}
+			s.Config.MinVideoSize = 1
+			s.Config.ExcludeNames = []string{"excluded.mkv"}
+			if err := s.processNetFile(&SyncFileCache{SourceType: models.SourceType115, FileId: "file-123", PickCode: "pick-123", FileName: "movie.mkv", Path: "/source"}); err != nil {
+				t.Fatal(err)
+			}
+			if s.ValidFile(&SyncFileCache{FileName: "note.txt"}) || s.ValidFile(&SyncFileCache{FileName: "small.mkv", FileSize: 1}) {
+				t.Fatal("类型和大小筛选结果被改变")
+			}
+			if err := s.processNetFile(&SyncFileCache{FileName: "excluded.mkv", Path: "/source"}); err != nil {
+				t.Fatal(err)
+			}
+			if level == helpers.LogLevelInfo && (strings.Contains(output.String(), "file-123") || strings.Contains(output.String(), "pick-123")) {
+				t.Fatal("INFO 不应输出逐文件路径或提取码")
+			}
+			for _, part := range []string{"不是视频或元数据", "小于最低要求", "命中排除规则"} {
+				if strings.Contains(output.String(), part) != (level == helpers.LogLevelDebug) {
+					t.Errorf("逐文件跳过诊断 %q 应仅在 DEBUG 输出（当前级别 %s）：%s", part, level.Label(), output.String())
+				}
+			}
+		})
 	}
 }

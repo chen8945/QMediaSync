@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	posixpath "path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -846,14 +847,15 @@ func (c *Client) doAPIRequest(
 	return nil, fmt.Errorf("百度网盘请求未返回有效结果")
 }
 
-func normalizeBaiduPath(path string) string {
-	if path == "" {
+func normalizeBaiduPath(raw string) string {
+	normalized := strings.ReplaceAll(raw, "\\", "/")
+	if normalized == "" {
 		return "/"
 	}
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
+	if !strings.HasPrefix(normalized, "/") {
+		normalized = "/" + normalized
 	}
-	return filepath.ToSlash(path)
+	return posixpath.Clean(normalized)
 }
 
 type uinfoResponse struct {
@@ -1534,8 +1536,9 @@ func (c *Client) FileExists(ctx context.Context, path string) (*FileInfo, error)
 	if path == "" {
 		return nil, fmt.Errorf("路径不能为空")
 	}
-	parentPath := filepath.ToSlash(filepath.Dir(path))
-	fileName := filepath.Base(path)
+	normPath := normalizeBaiduPath(path)
+	parentPath := posixpath.Dir(normPath)
+	fileName := posixpath.Base(normPath)
 	start := 0
 	for {
 		fsList, err := c.GetFileList(ctx, parentPath, 0, 1, int32(start), 1000)
@@ -1634,17 +1637,23 @@ func (c *Client) Move(ctx context.Context, path string, newPath string, newName 
 	if path == "" {
 		return fmt.Errorf("路径不能为空")
 	}
-	if newName == "" {
-		return fmt.Errorf("旧文件名不能为空")
+	if newPath == "" {
+		return fmt.Errorf("新路径不能为空")
 	}
-	oldName := filepath.Base(path)
-	if oldName == newName {
+	if newName == "" {
+		return fmt.Errorf("新文件名不能为空")
+	}
+	normPath := normalizeBaiduPath(path)
+	normDestDir := normalizeBaiduPath(newPath)
+	normSrcDir := posixpath.Dir(normPath)
+	oldName := posixpath.Base(normPath)
+	if normSrcDir == normDestDir && oldName == newName {
 		return nil
 	}
 	fileList := []MoveOrCopyItem{
 		{
-			Path:    path,
-			Dest:    newPath,
+			Path:    normPath,
+			Dest:    normDestDir,
 			NewName: newName,
 		},
 	}
@@ -1662,12 +1671,8 @@ func (c *Client) MoveBatch(ctx context.Context, fileList []MoveOrCopyItem) error
 	}
 	newFileList := make([]MoveOrCopyItem, 0, len(fileList))
 	for _, item := range fileList {
-		if !strings.HasPrefix(item.Path, "/") {
-			item.Path = "/" + item.Path
-		}
-		if !strings.HasPrefix(item.Dest, "/") {
-			item.Dest = "/" + item.Dest
-		}
+		item.Path = normalizeBaiduPath(item.Path)
+		item.Dest = normalizeBaiduPath(item.Dest)
 		newFileList = append(newFileList, item)
 	}
 	fileListStr, err := json.Marshal(newFileList)
@@ -1709,7 +1714,13 @@ func (c *Client) CopyBatch(ctx context.Context, fileList []MoveOrCopyItem) error
 	if len(fileList) == 0 {
 		return fmt.Errorf("文件列表不能为空")
 	}
-	fileListStr, err := json.Marshal(fileList)
+	newFileList := make([]MoveOrCopyItem, 0, len(fileList))
+	for _, item := range fileList {
+		item.Path = normalizeBaiduPath(item.Path)
+		item.Dest = normalizeBaiduPath(item.Dest)
+		newFileList = append(newFileList, item)
+	}
+	fileListStr, err := json.Marshal(newFileList)
 	if err != nil {
 		return fmt.Errorf("将 fileList 转为 JSON 失败：%w", err)
 	}

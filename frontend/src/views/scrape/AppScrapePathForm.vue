@@ -275,36 +275,46 @@
             <span class="field-unit">个</span>
           </div>
           <div class="form-help">
-            本地文件刮削的最大并发数，值越高速度越快；网盘刮削不受该设置影响。默认
-            5，只有配置了自己的 TMDB API Key 后才能修改本地目录并发数。
+            本地文件刮削的最大并发数，值越高速度越快；网盘刮削不受该设置影响。默认 5，在
+            <router-link to="/settings/scrape#tmdb">刮削设置 → TMDB / 刮削源</router-link>
+            中配置自己的 TMDB API Key 后才能修改本地目录并发数。
           </div>
         </el-form-item>
         <div class="form-section-title">AI 识别与定时任务</div>
         <el-form-item label="启用 AI 识别" prop="enable_ai">
           <el-radio-group v-model="form.enable_ai" placeholder="请选择 AI 识别模式">
+            <el-radio-button value="">跟随全局</el-radio-button>
             <el-radio-button value="off">禁用</el-radio-button>
             <el-radio-button value="assist">辅助识别</el-radio-button>
             <el-radio-button value="enforce">强制使用</el-radio-button>
           </el-radio-group>
           <div class="form-help">
-            辅助识别：仅在其他方式无法识别时使用 AI。默认额度每天限 1000 次，长期使用建议配置自己的
-            API Key。<br />
-            强制使用：始终使用 AI 识别，必须配置自己的 API Key。
+            跟随全局：沿用
+            <router-link to="/settings/scrape#ai">刮削设置 → AI 识别</router-link>
+            中的全局默认识别模式。<br />
+            辅助识别：优先使用常规规则解析，无法识别时再调用 AI；使用 OpenAI Chat
+            且未填写自定义凭据时可使用系统内置默认配置。<br />
+            强制使用：始终仅使用 AI 识别，失败时不再回退常规规则；必须在
+            <router-link to="/settings/scrape#ai">刮削设置 → AI 识别</router-link>
+            中配置自定义接口地址、API Key 和模型名称。<br />
+            禁用：本目录不使用 AI 识别，仅使用常规规则解析。
           </div>
         </el-form-item>
         <el-form-item label="提示词" prop="ai_prompt">
           <el-input
             v-model="form.ai_prompt"
             type="textarea"
-            placeholder="请输入 AI 提示词"
+            placeholder="留空沿用全局或内置默认提示词"
             :disabled="formDisabled || form.enable_ai === 'off'"
             :rows="4"
             maxlength="1000"
           />
           <div class="form-help">
-            用于指导 AI 进行媒体识别的提示词，不确定如何设置时可以留空。<br />
-            <span v-if="form.ai_prompt == ''">
-              默认提示词：{{ defaultAiPrompt }}{{ form.ai_prompt }}{{ defaultAiPrompSuffix }}
+            用于覆盖当前目录的 AI 识别提示词；留空时优先沿用
+            <router-link to="/settings/scrape#ai">刮削设置 → AI 识别</router-link>
+            中的全局提示词，未配置则使用系统内置默认提示词。<br />
+            <span v-if="form.ai_prompt === ''">
+              内置默认提示词：{{ defaultAiPrompt }}{{ defaultAiPromptSuffix }}
             </span>
           </div>
         </el-form-item>
@@ -428,11 +438,10 @@ const route = useRoute()
 const router = useRouter()
 
 const defaultAiPrompt = [
-  '请从文件名中提取电影名称和年份；名称中不要包含点、下划线、横杠、斜杠等特殊字符；如果文件名中包含 TMDB ID（格式 {tmdbid-123455}），请优先用它辅助识别。',
+  '从文件名中提取电影名称和年份；名称中不能包含点、下划线、横杠、斜杠等特殊字符',
   '',
 ].join('\n')
-const defaultAiPrompSuffix = [
-  '',
+const defaultAiPromptSuffix = [
   '输出格式：请严格按以下 JSON 格式返回，不要添加任何其他内容：{"name": "提取出的影视剧名称", "year": 年份或 0}',
   '现在请处理文件名：{{filename}}',
 ].join('\n')
@@ -481,7 +490,7 @@ const form = reactive<
     '.strm',
   ],
   exclude_no_image_actor: false,
-  enable_ai: 'off',
+  enable_ai: '',
   ai_prompt: '',
   force_delete_source_path: false,
   enable_cron: false,
@@ -539,12 +548,12 @@ const reportError = (error: unknown, fallbackMessage: string) => {
 }
 
 const goBack = () => {
-  void navigateBackOrReplace(router, { name: 'scrape-pathes' })
+  void navigateBackOrReplace(router, { name: 'scrape-paths' })
 }
 
 const returnToScrapePathList = () => {
   if (!directoryRequestGate.isActive()) return
-  void router.replace({ name: 'scrape-pathes' })
+  void router.replace({ name: 'scrape-paths' })
 }
 
 const handleAccountChange = () => {
@@ -628,7 +637,12 @@ const loadDirectoryData = async (id: number) => {
     form.min_video_file_size = directory.min_video_file_size || 0
     form.video_ext_list = directory.video_ext_list || []
     form.exclude_no_image_actor = directory.exclude_no_image_actor || false
-    form.enable_ai = directory.enable_ai || 'off'
+    form.enable_ai =
+      directory.enable_ai === 'off' ||
+      directory.enable_ai === 'assist' ||
+      directory.enable_ai === 'enforce'
+        ? directory.enable_ai
+        : ''
     form.ai_prompt = directory.ai_prompt || ''
     form.force_delete_source_path = directory.force_delete_source_path || false
     form.enable_cron = directory.enable_cron || false

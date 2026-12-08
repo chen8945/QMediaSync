@@ -8,9 +8,9 @@ import type { PageMeta } from './pageMeta'
 
 const AppHome = createAsyncRouteComponent('AppHome', () => import('@/views/dashboard/AppHome.vue'))
 const AppLogin = createAsyncRouteComponent('AppLogin', () => import('@/views/auth/AppLogin.vue'))
-const AppUserSettings = createAsyncRouteComponent(
-  'AppUserSettings',
-  () => import('@/views/settings/AppUserSettings.vue'),
+const AppAccountSecuritySettings = createAsyncRouteComponent(
+  'AppAccountSecuritySettings',
+  () => import('@/views/settings/AppAccountSecuritySettings.vue'),
 )
 const AppStrmSettings = createAsyncRouteComponent(
   'AppStrmSettings',
@@ -36,6 +36,14 @@ const AppSyncDirectoryForm = createAsyncRouteComponent(
   'AppSyncDirectoryForm',
   () => import('@/views/sync/AppSyncDirectoryForm.vue'),
 )
+const AppDirectoryUploads = createAsyncRouteComponent(
+  'AppDirectoryUploads',
+  () => import('@/views/sync/AppDirectoryUploads.vue'),
+)
+const AppDirectoryUploadForm = createAsyncRouteComponent(
+  'AppDirectoryUploadForm',
+  () => import('@/views/sync/AppDirectoryUploadForm.vue'),
+)
 const AppCloudAccounts = createAsyncRouteComponent(
   'AppCloudAccounts',
   () => import('@/views/accounts/AppCloudAccounts.vue'),
@@ -44,17 +52,13 @@ const AppThreadSettings = createAsyncRouteComponent(
   'AppThreadSettings',
   () => import('@/views/settings/AppThreadSettings.vue'),
 )
-const AppLogSettings = createAsyncRouteComponent(
-  'AppLogSettings',
-  () => import('@/views/settings/AppLogSettings.vue'),
+const AppSystemOperationsSettings = createAsyncRouteComponent(
+  'AppSystemOperationsSettings',
+  () => import('@/views/settings/AppSystemOperationsSettings.vue'),
 )
-const AppTmdbSettings = createAsyncRouteComponent(
-  'AppTmdbSettings',
-  () => import('@/views/scrape/AppTmdbSettings.vue'),
-)
-const AppAiSettings = createAsyncRouteComponent(
-  'AppAiSettings',
-  () => import('@/views/scrape/AppAiSettings.vue'),
+const AppScrapeSettings = createAsyncRouteComponent(
+  'AppScrapeSettings',
+  () => import('@/views/scrape/AppScrapeSettings.vue'),
 )
 const AppCategoryStrategy = createAsyncRouteComponent(
   'AppCategoryStrategy',
@@ -84,21 +88,9 @@ const AppNotificationChannels = createAsyncRouteComponent(
   'AppNotificationChannels',
   () => import('@/views/settings/AppNotificationChannels.vue'),
 )
-const AppApiKeys = createAsyncRouteComponent(
-  'AppApiKeys',
-  () => import('@/views/settings/AppApiKeys.vue'),
-)
-const AppLoginSessions = createAsyncRouteComponent(
-  'AppLoginSessions',
-  () => import('@/views/settings/LoginSessions.vue'),
-)
 const AppFileManager = createAsyncRouteComponent(
   'AppFileManager',
   () => import('@/views/files/AppFileManager.vue'),
-)
-const AppUpdate = createAsyncRouteComponent(
-  'AppUpdate',
-  () => import('@/views/system/AppUpdate.vue'),
 )
 const AppBackupSettings = createAsyncRouteComponent(
   'AppBackupSettings',
@@ -111,14 +103,6 @@ const AppBackupRecords = createAsyncRouteComponent(
 const AppBackupRestore = createAsyncRouteComponent(
   'AppBackupRestore',
   () => import('@/views/backup/AppBackupRestore.vue'),
-)
-const AppProxySettings = createAsyncRouteComponent(
-  'AppProxySettings',
-  () => import('@/views/settings/AppProxySettings.vue'),
-)
-const AppAppearanceSettings = createAsyncRouteComponent(
-  'AppAppearanceSettings',
-  () => import('@/views/settings/AppAppearanceSettings.vue'),
 )
 const AppDatabaseRepair = createAsyncRouteComponent(
   'AppDatabaseRepair',
@@ -242,6 +226,55 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/directory-uploads',
+    name: 'directory-uploads',
+    component: AppDirectoryUploads,
+    meta: {
+      title: '目录监控',
+      page: {
+        description: '监控本地目录新增文件并自动上传与生成 STRM',
+        icon: 'Upload',
+        variant: 'management',
+      },
+      requiresAuth: true,
+      parent: 'sync',
+      icon: 'Upload',
+      showInMenu: true,
+    },
+  },
+  {
+    path: '/directory-upload/add',
+    name: 'directory-upload-add',
+    component: AppDirectoryUploadForm,
+    meta: {
+      title: '添加目录监控',
+      page: {
+        description: '配置本地目录监控上传与 STRM 生成规则',
+        icon: 'Folder',
+        variant: 'detail',
+      },
+      requiresAuth: true,
+      parent: 'sync',
+      showInMenu: false,
+    },
+  },
+  {
+    path: '/directory-upload/edit/:id',
+    name: 'directory-upload-edit',
+    component: AppDirectoryUploadForm,
+    meta: {
+      title: '编辑目录监控',
+      page: {
+        description: '调整本地目录监控上传与 STRM 生成规则',
+        icon: 'Folder',
+        variant: 'detail',
+      },
+      requiresAuth: true,
+      parent: 'sync',
+      showInMenu: false,
+    },
+  },
+  {
     path: '/sync-records',
     name: 'sync-records',
     component: AppSyncRecords,
@@ -294,7 +327,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/scrape',
     name: 'scrape',
-    redirect: '/scrape-pathes',
+    redirect: '/scrape-paths',
     meta: {
       title: '刮削整理',
       requiresAuth: true,
@@ -303,8 +336,8 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
-    path: '/scrape-pathes',
-    name: 'scrape-pathes',
+    path: '/scrape-paths',
+    name: 'scrape-paths',
     component: AppScrapePathes,
     meta: {
       title: '刮削目录',
@@ -318,6 +351,14 @@ const routes: RouteRecordRaw[] = [
       icon: 'FolderOpened',
       showInMenu: true,
     },
+  },
+  {
+    path: '/scrape-pathes',
+    redirect: (to: RouteLocationGeneric) => ({
+      path: '/scrape-paths',
+      query: to.query,
+      hash: to.hash,
+    }),
   },
   {
     path: '/scrape-path/add',
@@ -369,13 +410,13 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
-    path: '/settings/tmdb',
-    name: 'settings-tmdb',
-    component: AppTmdbSettings,
+    path: '/settings/scrape',
+    name: 'settings-scrape',
+    component: AppScrapeSettings,
     meta: {
       title: '刮削设置',
       page: {
-        description: '配置 TMDB 和 fanart.tv 的媒体数据服务',
+        description: '配置 TMDB、fanart.tv 与 AI 识别服务参数',
         icon: 'Film',
         variant: 'settings',
       },
@@ -385,23 +426,16 @@ const routes: RouteRecordRaw[] = [
       showInMenu: true,
     },
   },
-  {
-    path: '/settings/ai',
-    name: 'settings-ai',
-    component: AppAiSettings,
-    meta: {
-      title: 'AI 识别设置',
-      page: {
-        description: '配置 AI 识别服务和模型参数',
-        icon: 'View',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'scrape',
-      icon: 'View',
-      showInMenu: true,
-    },
-  },
+  ...(['tmdb', 'ai'] as const).map((tab) => ({
+    path: `/settings/${tab}`,
+    name: `settings-${tab}`,
+    redirect: (to: RouteLocationGeneric) => ({
+      path: '/settings/scrape',
+      query: to.query,
+      hash: `#${tab}`,
+    }),
+    meta: { title: '刮削设置', requiresAuth: true, showInMenu: false },
+  })),
   {
     path: '/settings/category-strategy',
     name: 'settings-category-strategy',
@@ -563,7 +597,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/settings',
     name: 'settings',
-    redirect: '/settings/user',
+    redirect: '/settings/account-security',
     meta: {
       title: '系统设置',
       requiresAuth: true,
@@ -572,13 +606,13 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
-    path: '/settings/user',
-    name: 'settings-user',
-    component: AppUserSettings,
+    path: '/settings/account-security',
+    name: 'settings-account-security',
+    component: AppAccountSecuritySettings,
     meta: {
-      title: '用户与安全',
+      title: '账号与安全',
       page: {
-        description: '设置管理员账号、密码与两步验证',
+        description: '管理管理员凭据、登录设备、API Key 与访问代理安全',
         icon: 'UserFilled',
         variant: 'settings',
       },
@@ -588,57 +622,22 @@ const routes: RouteRecordRaw[] = [
       showInMenu: true,
     },
   },
-  {
-    path: '/settings/api-keys',
-    name: 'settings-api-keys',
-    component: AppApiKeys,
-    meta: {
-      title: 'API Key',
-      page: {
-        description: '管理用于外部调用的 API Key',
-        icon: 'Key',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'settings',
-      icon: 'Key',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings/sessions',
-    name: 'settings-sessions',
-    component: AppLoginSessions,
-    meta: {
-      title: '登录设备',
-      page: {
-        description: '查看和撤销已登录的设备',
-        icon: 'Monitor',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'settings',
-      icon: 'Monitor',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings/notification',
-    name: 'settings-notification',
-    component: AppNotificationChannels,
-    meta: {
-      title: '通知渠道',
-      page: {
-        description: '配置系统通知渠道和推送规则',
-        icon: 'Promotion',
-        variant: 'management',
-      },
-      requiresAuth: true,
-      parent: 'settings',
-      icon: 'Promotion',
-      showInMenu: true,
-    },
-  },
+  ...(
+    [
+      ['user', 'security'],
+      ['sessions', 'sessions'],
+      ['api-keys', 'api-keys'],
+    ] as const
+  ).map(([segment, hash]) => ({
+    path: `/settings/${segment}`,
+    name: `settings-${segment}`,
+    redirect: (to: RouteLocationGeneric) => ({
+      path: '/settings/account-security',
+      query: to.query,
+      hash: `#${hash}`,
+    }),
+    meta: { title: '账号与安全', requiresAuth: true, showInMenu: false },
+  })),
   {
     path: '/settings/media-library',
     name: 'settings-media-library',
@@ -667,13 +666,13 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '媒体库', requiresAuth: true, showInMenu: false },
   })),
   {
-    path: '/settings/threads',
-    name: 'settings-threads',
+    path: '/settings/transfer-providers',
+    name: 'settings-transfer-providers',
     component: AppThreadSettings,
     meta: {
-      title: '接口速率',
+      title: '网盘与传输策略',
       page: {
-        description: '调整下载、网盘接口和 OpenList 的请求速率',
+        description: '配置下载上传并发与各网盘接口请求策略',
         icon: 'Operation',
         variant: 'settings',
       },
@@ -684,81 +683,82 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
-    path: '/settings/log',
-    name: 'settings-log',
-    component: AppLogSettings,
+    path: '/settings/threads',
+    name: 'settings-threads',
+    redirect: (to: RouteLocationGeneric) => ({
+      path: '/settings/transfer-providers',
+      query: to.query,
+      hash: to.hash,
+    }),
+    meta: { title: '网盘与传输策略', requiresAuth: true, showInMenu: false },
+  },
+  {
+    path: '/settings/notification',
+    name: 'settings-notification',
+    component: AppNotificationChannels,
     meta: {
-      title: '日志设置',
+      title: '通知渠道',
       page: {
-        description: '配置日志等级和日志文件保留策略',
-        icon: 'List',
-        variant: 'settings',
+        description: '配置系统通知渠道和推送规则',
+        icon: 'Promotion',
+        variant: 'management',
       },
       requiresAuth: true,
       parent: 'settings',
-      icon: 'List',
+      icon: 'Promotion',
       showInMenu: true,
     },
   },
   {
-    path: '/settings/proxy',
-    name: 'settings-proxy',
-    component: AppProxySettings,
+    path: '/settings/operations',
+    name: 'settings-operations',
+    component: AppSystemOperationsSettings,
     meta: {
-      title: '网络代理',
+      title: '系统运维',
       page: {
-        description: '配置访问外部服务时使用的网络代理',
-        icon: 'Link',
+        description: '管理网络代理、日志策略、外观主题、版本更新与高级参数',
+        icon: 'Tools',
         variant: 'settings',
       },
       requiresAuth: true,
       parent: 'settings',
-      icon: 'Link',
+      icon: 'Tools',
       showInMenu: true,
     },
   },
-  {
-    path: '/settings/appearance',
-    name: 'settings-appearance',
-    component: AppAppearanceSettings,
-    meta: {
-      title: '外观与主题',
-      page: {
-        description: '切换界面配色，或按需微调样式',
-        icon: 'Picture',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'settings',
-      icon: 'Picture',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings/update',
-    name: 'settings-update',
-    component: AppUpdate,
-    meta: {
-      title: '版本更新',
-      page: {
-        description: '检查新版本并查看更新说明',
-        icon: 'Upload',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'settings',
-      icon: 'Upload',
-      showInMenu: true,
-    },
-  },
+  ...(
+    [
+      ['proxy', 'network'],
+      ['log', 'log'],
+      ['appearance', 'appearance'],
+      ['update', 'update'],
+    ] as const
+  ).map(([segment, hash]) => ({
+    path: `/settings/${segment}`,
+    name: `settings-${segment}`,
+    redirect: (to: RouteLocationGeneric) => ({
+      path: '/settings/operations',
+      query: to.query,
+      hash: `#${hash}`,
+    }),
+    meta: { title: '系统运维', requiresAuth: true, showInMenu: false },
+  })),
   // 旧路径重定向：保持外部书签、历史记录和旧文档链接可用
   {
     path: '/proxy',
-    redirect: '/settings/proxy',
+    redirect: (to: RouteLocationGeneric) => ({
+      path: '/settings/operations',
+      query: to.query,
+      hash: '#network',
+    }),
   },
   {
     path: '/settings/database-repair',
-    redirect: '/database/repair',
+    redirect: (to: RouteLocationGeneric) => ({
+      path: '/database/repair',
+      query: to.query,
+      hash: to.hash,
+    }),
   },
   // 未知路径统一回首页，由首页的 requiresAuth 继续走鉴权守卫
   {

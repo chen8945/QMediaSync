@@ -20,6 +20,7 @@ import (
 	"qmediasync/internal/realtime"
 	syncscope "qmediasync/internal/strm/scope"
 	"qmediasync/internal/testfs"
+	"qmediasync/internal/transfer"
 	v115open "qmediasync/internal/v115/openapi"
 )
 
@@ -58,7 +59,7 @@ func TestStartScopeWaitKeepsTransfersRunningAndCanCancel(t *testing.T) {
 						file := &SyncFileCache{SourceType: models.SourceType115, FileType: v115open.TypeFile, FileId: id, ParentId: "root", Path: "/Library/Media",
 							FileName: "movie.mkv", IsVideo: true, FileSize: 1024, Paths: []v115open.FileDetailPath{{FileId: "0"}, {FileId: "root", Name: "Library/Media"}}}
 						if queries > 1 {
-							if !models.GlobalDownloadQueue.IsRunning() || !models.GlobalUploadQueue.IsRunning() {
+							if !transfer.DefaultDownloadQueue.IsRunning() || !transfer.DefaultUploadQueue.IsRunning() {
 								t.Error("等待后的详情核对暂停了传输队列")
 							}
 							if waiting == "manual_file_moved_after_wait" {
@@ -92,21 +93,21 @@ func TestStartScopeWaitKeepsTransfersRunningAndCanCancel(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer hold()
-				oldDownload, oldUpload := models.GlobalDownloadQueue, models.GlobalUploadQueue
-				models.GlobalDownloadQueue, models.GlobalUploadQueue = models.NewDq(1), models.NewUq(1)
-				models.GlobalDownloadQueue.Start()
-				models.GlobalUploadQueue.Start()
+				oldDownload, oldUpload := transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue
+				transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = transfer.NewDownloadQueue(1), transfer.NewUploadQueue(1)
+				transfer.DefaultDownloadQueue.Start()
+				transfer.DefaultUploadQueue.Start()
 				defer func() {
-					models.GlobalDownloadQueue.Stop()
-					models.GlobalUploadQueue.Stop()
+					transfer.DefaultDownloadQueue.Stop()
+					transfer.DefaultUploadQueue.Stop()
 					time.Sleep(100 * time.Millisecond)
 					synctest.Wait()
-					models.GlobalDownloadQueue, models.GlobalUploadQueue = oldDownload, oldUpload
+					transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = oldDownload, oldUpload
 				}()
 				done := make(chan error, 1)
 				go func() { done <- s.Start() }()
 				synctest.Wait()
-				if !models.GlobalDownloadQueue.IsRunning() || !models.GlobalUploadQueue.IsRunning() {
+				if !transfer.DefaultDownloadQueue.IsRunning() || !transfer.DefaultUploadQueue.IsRunning() {
 					t.Error("waiting sync stopped transfer queues")
 				}
 				if waiting != "initial_scope" && queries != 1 {
@@ -331,9 +332,9 @@ func TestManualFileScopeUsesActualOutputDirectory(t *testing.T) {
 }
 
 func TestManual115FileUsesMappedScope(t *testing.T) {
-	oldDownload, oldUpload := models.GlobalDownloadQueue, models.GlobalUploadQueue
-	models.GlobalDownloadQueue, models.GlobalUploadQueue = models.NewDq(1), models.NewUq(1)
-	t.Cleanup(func() { models.GlobalDownloadQueue, models.GlobalUploadQueue = oldDownload, oldUpload })
+	oldDownload, oldUpload := transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue
+	transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = transfer.NewDownloadQueue(1), transfer.NewUploadQueue(1)
+	t.Cleanup(func() { transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = oldDownload, oldUpload })
 	for _, tt := range []struct {
 		name, parent, fileName, selectedName, localParent, localName string
 	}{

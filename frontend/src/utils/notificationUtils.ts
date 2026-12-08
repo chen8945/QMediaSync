@@ -93,8 +93,8 @@ export interface NotificationRule {
   channel_id: number
   event_type: EventType
   is_enabled: boolean
-  created_at: string
-  updated_at: string
+  created_at: number
+  updated_at: number
 }
 
 // 获取渠道类型名称

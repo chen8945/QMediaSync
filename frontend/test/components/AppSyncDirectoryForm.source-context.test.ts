@@ -1,6 +1,6 @@
 import axios from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { ElMessage, ElSelect, ElSwitch } from 'element-plus'
+import { ElMessage, ElSelect } from 'element-plus'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { defineComponent, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -25,7 +25,6 @@ const directory = {
   delete_dir: -1,
   add_path: -1,
   check_meta_mtime: -1,
-  baidu_sync_method: 1,
   cron: '',
   enable_cron: false,
   directory_upload_enabled: true,
@@ -88,8 +87,8 @@ const mountForm = async (edit = false) => {
       data = { status: 200, data: { version: 'v1', date: '', isWindows: false, isRelease: false } }
     } else if (config.url.endsWith('/sync/path/12')) {
       data = { status: 200, data: directory }
-    } else if (config.url.endsWith('/directory-upload/rules')) {
-      data = { status: 200, data: { list: [uploadRule] } }
+    } else if (config.url.endsWith('/directory-uploads')) {
+      data = { status: 200, data: { items: [uploadRule], total: 1 } }
     } else if (config.url.endsWith('/account/list')) {
       data = {
         status: 200,
@@ -230,54 +229,11 @@ describe.each([390, 1280])('同步目录来源联动（%d px）', (width) => {
     expect(writes()).toHaveLength(0)
   })
 
-  it('换账号清理上传远程目标，保留监控路径和选项并使用新目录上下文', async () => {
-    const { wrapper, payload, submit } = await mountForm()
-    await fillNewForm(wrapper)
-    const uploadSwitch = field(wrapper, '目录监控上传').findComponent(ElSwitch)
-    uploadSwitch.vm.$emit('update:modelValue', true)
-    uploadSwitch.vm.$emit('change', true)
-    await nextTick()
-    await chooseDirectory(wrapper, '监控目录 1', '/incoming', '/incoming')
-    await chooseDirectory(wrapper, '目标目录 1', 'old-upload-root', '/old-media/uploads')
-    await field(wrapper, '上传元数据').get('input').setValue()
-    await changeSelect(wrapper, '网盘账号', 2)
-    expect(inputValue(wrapper, '监控目录 1')).toBe('/incoming')
-    expect(inputValue(wrapper, '目标目录 1')).toBe('')
-    expect(field(wrapper, '上传元数据').get('input').element).toHaveProperty('checked', true)
-    await chooseDirectory(wrapper, '来源路径', 'new-root', '/new-media')
-    await field(wrapper, '目标目录 1').get('button').trigger('click')
-    const selector = wrapper.findComponent(SelectorStub)
-    expect(selector.props()).toMatchObject({
-      accountId: 2,
-      rootId: 'new-root',
-      rootPath: '/new-media',
-    })
-    selector.vm.$emit('update:modelValue', {
-      id: 'new-upload-root',
-      path: '/new-media/uploads',
-      name: 'uploads',
-    })
-    await nextTick()
-    selector.vm.$emit('select')
-    await flushPromises()
-    await submit()
-    expect(payload().directory_upload).toMatchObject({
-      enabled: true,
-      rules: [
-        {
-          monitor_path: '/incoming',
-          remote_root_id: 'new-upload-root',
-          remote_root_path: '/new-media/uploads',
-          upload_metadata: true,
-        },
-      ],
-    })
-  })
-
-  it('编辑回填后直接保存，保留原目录及已有监控配置', async () => {
+  it('编辑回填后直接保存，提交 directory_upload 为 null 并在已绑定卡片中展示监控规则', async () => {
     const { wrapper, payload, submit } = await mountForm(true)
     expect(inputValue(wrapper, '来源路径')).toBe('old-root')
-    expect(inputValue(wrapper, '目标目录 1')).toBe('/old-media/uploads')
+    expect(wrapper.get('.bound-uploads-card').text()).toContain('/incoming')
+    expect(wrapper.get('.bound-uploads-card').text()).toContain('/old-media/uploads')
     await submit()
     expect(payload().sync_path).toMatchObject({
       account_id: 1,
@@ -285,30 +241,24 @@ describe.each([390, 1280])('同步目录来源联动（%d px）', (width) => {
       remote_path: '/old-media',
       local_path: '/strm',
     })
-    expect(payload().directory_upload.rules[0]).toMatchObject(uploadRule)
+    expect(payload().directory_upload).toBeNull()
   })
 
-  it('115 上传目标从 base_cid 传入 DirectorySelector rootId 并按目标显示对话框标题', async () => {
+  it('来源与目标目录选择器按目标显示对应对话框标题', async () => {
     const { wrapper } = await mountForm(true)
 
     const cases: [string, string][] = [
       ['来源路径', '选择网盘来源目录'],
       ['目标路径', '选择 STRM 存放目录'],
-      ['监控目录 1', '选择监控目录'],
-      ['目标目录 1', '选择上传目标目录'],
     ]
 
     for (const [label, expectedTitle] of cases) {
       await field(wrapper, label).get('button').trigger('click')
       await nextTick()
-      expect(wrapper.findComponent(DialogStub).props('title')).toBe(expectedTitle)
-      if (label === '目标目录 1') {
-        expect(wrapper.findComponent(SelectorStub).props()).toMatchObject({
-          accountId: 1,
-          rootId: 'old-root',
-          rootPath: '/old-media',
-        })
-      }
+      const selectorDialog = wrapper
+        .findAllComponents(DialogStub)
+        .find((dialog) => dialog.props('modelValue'))!
+      expect(selectorDialog.props('title')).toBe(expectedTitle)
       wrapper.findComponent(SelectorStub).vm.$emit('cancel')
       await nextTick()
     }

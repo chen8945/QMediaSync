@@ -7,7 +7,7 @@
 | 密钥 | 在哪里创建 | 填在哪里 |
 | --- | --- | --- |
 | Emby API Key | Emby 控制台的“高级 → API 密钥” | QMediaSync“系统设置 → 媒体库 → Emby”的“Emby API Key” |
-| QMediaSync API Key | QMediaSync“系统设置 → API Key” | Emby Webhook 的请求头或通知地址参数，用于验证通知来源 |
+| QMediaSync API Key | QMediaSync“系统设置 → 账号与安全 → API Key” | Emby Webhook 的请求头或通知地址参数，用于验证通知来源 |
 
 这两个密钥不能互换。含有密钥的通知地址不要发到截图、公开日志或 Issue 中。
 
@@ -16,7 +16,7 @@
 1. 在 Emby 中创建 API 密钥。
 2. 打开 QMediaSync 的“系统设置 → 媒体库 → Emby”，开启“启用 Emby”，填写 Emby 地址和刚创建的 Emby API Key，然后点击“保存设置”。例如，Emby 地址为 `http://192.168.1.20:8096`。
 3. 按 [Emby 媒体库同步](Emby-媒体库同步.md) 启用同步，并完成一次全量 Emby 条目同步。使用联动删除前，还要先确保 STRM 文件记录已经更新。
-4. 保持“通知链接鉴权”开启，在“系统设置 → API Key”创建供 Emby 使用的 QMediaSync API Key。
+4. 保持“通知链接鉴权”开启，在“系统设置 → 账号与安全 → API Key”创建供 Emby 使用的 QMediaSync API Key。
 
 ## 2. 在 Emby 中添加 Webhook
 

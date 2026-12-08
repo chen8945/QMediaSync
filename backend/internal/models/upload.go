@@ -18,6 +18,9 @@ type UQ struct {
 var GlobalUploadQueue *UQ
 
 func signalGlobalUploadQueue() {
+	if hooks := getTransferHooks(); hooks != nil && hooks.SignalUploadQueue != nil {
+		hooks.SignalUploadQueue()
+	}
 	if uq := GlobalUploadQueue; uq != nil {
 		uq.signal()
 	}
@@ -102,3 +105,24 @@ func (uq *UQ) UpdateConcurrency(limit int) {
 
 // Restart 恢复派发，保留在途预留。
 func (uq *UQ) Restart() { uq.Start() }
+
+// UpdateGlobalUploadQueueConcurrency 更新上传上限。
+func UpdateGlobalUploadQueueConcurrency(limit int) {
+	if hooks := getTransferHooks(); hooks != nil && hooks.UpdateUploadConcurrency != nil {
+		hooks.UpdateUploadConcurrency(limit)
+	}
+	if GlobalUploadQueue != nil {
+		GlobalUploadQueue.UpdateConcurrency(limit)
+	}
+}
+
+// GetGlobalUploadQueueConcurrency 返回上传上限。
+func GetGlobalUploadQueueConcurrency() int {
+	if hooks := getTransferHooks(); hooks != nil && hooks.HasDefaultUploadQueue != nil && hooks.HasDefaultUploadQueue() && hooks.GetUploadConcurrency != nil {
+		return hooks.GetUploadConcurrency()
+	}
+	if GlobalUploadQueue != nil {
+		return GlobalUploadQueue.GetConcurrency()
+	}
+	return 0
+}

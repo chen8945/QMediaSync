@@ -24,6 +24,11 @@ func IsEmbyDeletionFinalGuard(ctx context.Context) bool {
 	return final
 }
 
+// WithEmbyDeletionFinalGuard 标记上下文已进入最终发送守卫阶段。
+func WithEmbyDeletionFinalGuard(ctx context.Context) context.Context {
+	return context.WithValue(ctx, embyDeletionFinalGuardKey{}, true)
+}
+
 // AddEmbyDirectoryTargets 只从已保存的媒体根选取目录，不向未证明的祖先上溯。
 // 先检查保留成员，调用方随后只为未被覆盖的文件读取旁车清单。
 func AddEmbyDirectoryTargets(ctx context.Context, plan *EmbyDeletionPlan, factory EmbyDeleteProviderFactory, verifiers ...EmbyDeletionVerifier) error {
@@ -289,18 +294,60 @@ func embyDirectorySubtreeQuery(conn *gorm.DB, scope EmbyDirectoryScope) *gorm.DB
 		Where("(f.remote_dir_path = ? OR f.remote_dir_path LIKE ? ESCAPE '!' OR f.remote_dir_path = ? OR f.remote_dir_path LIKE ? ESCAPE '!')", full, escape.Replace(full)+"/%", relative, escape.Replace(relative)+"/%")
 }
 
-// ListEmbyDirectoryLedgerFiles 一次读取实际子树账本，不请求陌生文件的归属。
-func ListEmbyDirectoryLedgerFiles(ctx context.Context, scope EmbyDirectoryScope) ([]SyncFile, error) {
+const EmbyDirectoryLedgerPageSize = 500
+
+// ForEachEmbyDirectoryLedgerFilesPage 按主键游标分页遍历实际子树账本，避免大目录一次性加载入内存。
+func ForEachEmbyDirectoryLedgerFilesPage(ctx context.Context, scope EmbyDirectoryScope, pageSize int, visit func([]SyncFile) error) error {
 	if !validEmbyDirectoryScope(scope) {
-		return nil, ErrEmbyIdentityAmbiguous
+		return ErrEmbyIdentityAmbiguous
 	}
+	if visit == nil {
+		return nil
+	}
+	if pageSize <= 0 {
+		pageSize = EmbyDirectoryLedgerPageSize
+	}
+	var lastID uint
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var page []SyncFile
+		err := embyDirectorySubtreeQuery(db.Db.WithContext(ctx).Table("sync_files AS f"), scope).
+			Where("f.id > ?", lastID).
+			Select("f.*").
+			Order("f.id ASC").
+			Limit(pageSize).
+			Find(&page).Error
+		if err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			return nil
+		}
+		if err := visit(page); err != nil {
+			return err
+		}
+		lastID = page[len(page)-1].ID
+		if len(page) < pageSize {
+			return nil
+		}
+	}
+}
+
+// ListEmbyDirectoryLedgerFiles 按主键游标分页读取实际子树账本，不请求陌生文件的归属。
+func ListEmbyDirectoryLedgerFiles(ctx context.Context, scope EmbyDirectoryScope) ([]SyncFile, error) {
 	var files []SyncFile
-	err := embyDirectorySubtreeQuery(db.Db.WithContext(ctx).Table("sync_files AS f"), scope).Select("f.*").Find(&files).Error
+	err := ForEachEmbyDirectoryLedgerFilesPage(ctx, scope, EmbyDirectoryLedgerPageSize, func(page []SyncFile) error {
+		files = append(files, page...)
+		return nil
+	})
 	return files, err
 }
 
 type embyDirectoryUser struct {
 	SyncFile          `gorm:"embedded"`
+	RelID             uint
 	UserItemID        string
 	UserServerID      string
 	UserConfigKey     string
@@ -315,42 +362,59 @@ type embyDirectoryUser struct {
 }
 
 func embyCheckDirectoryRetainers(ctx context.Context, input EmbyDeletionInput, target EmbyDeletionTarget) error {
-	var users []embyDirectoryUser
-	query := db.Db.WithContext(ctx).Table("sync_files AS f").
-		Select("f.*, e.item_id AS user_item_id, e.server_id AS user_server_id, e.server_config_key AS user_config_key, r.snapshot_id AS user_snapshot_id, e.generation AS user_generation, s.evidence_id AS current_snapshot_id, s.generation AS current_generation, s.deleted AS owner_deleted, i.snapshot_id AS live_snapshot_id, i.generation AS live_generation, i.server_id AS live_server_id").
-		Joins("JOIN media_server_item_sync_files AS r ON r.sync_file_id = f.id").
-		Where("r.media_server_type = ?", input.MediaServerType).
-		Joins("LEFT JOIN media_server_items AS i ON i.item_id = r.item_id AND i.media_server_type = r.media_server_type").
-		Joins("LEFT JOIN media_server_item_evidences AS e ON e.id = r.snapshot_id AND e.media_server_type = r.media_server_type").
-		Joins("LEFT JOIN media_server_item_states AS s ON s.server_id = e.server_id AND s.item_id = e.item_id AND s.media_server_type = e.media_server_type")
-	if err := embyDirectorySubtreeQuery(query, *target.Directory).Scan(&users).Error; err != nil {
-		return err
-	}
 	var pendingKeys []string
-	for _, user := range users {
-		ref := EmbyDeletionOwnerRef{ItemID: user.UserItemID, SnapshotID: user.UserSnapshotID, Generation: user.UserGeneration}
-		current := user.UserServerID == input.ServerID && user.UserConfigKey == input.ServerConfigKey && user.UserSnapshotID != 0 && user.CurrentSnapshotID == user.UserSnapshotID && user.CurrentGeneration == user.UserGeneration &&
-			(user.LiveSnapshotID == 0 || user.LiveSnapshotID == user.UserSnapshotID && user.LiveGeneration == user.UserGeneration && user.LiveServerID == input.ServerID)
-		if current && slices.Contains(target.Owners, ref) {
-			continue
+	seenPending := map[string]struct{}{}
+	var lastRelID uint
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		// 仅被标记删除的同代际旧关联可以借用持久结果；新的使用者始终保留。
-		if !current || !user.OwnerDeleted {
-			return errors.New("媒体目录仍被其他媒体条目使用")
+		var users []embyDirectoryUser
+		query := db.Db.WithContext(ctx).Table("sync_files AS f").
+			Select("f.*, r.id AS rel_id, e.item_id AS user_item_id, e.server_id AS user_server_id, e.server_config_key AS user_config_key, r.snapshot_id AS user_snapshot_id, e.generation AS user_generation, s.evidence_id AS current_snapshot_id, s.generation AS current_generation, s.deleted AS owner_deleted, i.snapshot_id AS live_snapshot_id, i.generation AS live_generation, i.server_id AS live_server_id").
+			Joins("JOIN media_server_item_sync_files AS r ON r.sync_file_id = f.id").
+			Where("r.media_server_type = ? AND r.id > ?", input.MediaServerType, lastRelID).
+			Joins("LEFT JOIN media_server_items AS i ON i.item_id = r.item_id AND i.media_server_type = r.media_server_type").
+			Joins("LEFT JOIN media_server_item_evidences AS e ON e.id = r.snapshot_id AND e.media_server_type = r.media_server_type").
+			Joins("LEFT JOIN media_server_item_states AS s ON s.server_id = e.server_id AND s.item_id = e.item_id AND s.media_server_type = e.media_server_type").
+			Order("r.id ASC").
+			Limit(EmbyDirectoryLedgerPageSize)
+		if err := embyDirectorySubtreeQuery(query, *target.Directory).Scan(&users).Error; err != nil {
+			return err
 		}
-		file := embyFrozenFileFromSyncFile(user.SyncFile, target.File.AccountIdentity, "")
-		key := EmbyDeletionFileKey(file)
-		if !slices.Contains(pendingKeys, key) {
-			pendingKeys = append(pendingKeys, key)
+		if len(users) == 0 {
+			break
+		}
+		for _, user := range users {
+			ref := EmbyDeletionOwnerRef{ItemID: user.UserItemID, SnapshotID: user.UserSnapshotID, Generation: user.UserGeneration}
+			current := user.UserServerID == input.ServerID && user.UserConfigKey == input.ServerConfigKey && user.UserSnapshotID != 0 && user.CurrentSnapshotID == user.UserSnapshotID && user.CurrentGeneration == user.UserGeneration &&
+				(user.LiveSnapshotID == 0 || user.LiveSnapshotID == user.UserSnapshotID && user.LiveGeneration == user.UserGeneration && user.LiveServerID == input.ServerID)
+			if current && slices.Contains(target.Owners, ref) {
+				continue
+			}
+			// 仅被标记删除的同代际旧关联可以借用持久结果；新的使用者始终保留。
+			if !current || !user.OwnerDeleted {
+				return errors.New("媒体目录仍被其他媒体条目使用")
+			}
+			file := embyFrozenFileFromSyncFile(user.SyncFile, target.File.AccountIdentity, "")
+			key := EmbyDeletionFileKey(file)
+			if _, exists := seenPending[key]; !exists {
+				seenPending[key] = struct{}{}
+				pendingKeys = append(pendingKeys, key)
+			}
+		}
+		lastRelID = users[len(users)-1].RelID
+		if len(users) < EmbyDirectoryLedgerPageSize {
+			break
 		}
 	}
 	if len(pendingKeys) == 0 {
 		return nil
 	}
 	var successes []string
-	for start := 0; start < len(pendingKeys); start += 500 {
+	for start := 0; start < len(pendingKeys); start += EmbyDirectoryLedgerPageSize {
 		var batch []string
-		end := min(start+500, len(pendingKeys))
+		end := min(start+EmbyDirectoryLedgerPageSize, len(pendingKeys))
 		if err := db.Db.WithContext(ctx).Model(&EmbyWebhookTarget{}).
 			Where("webhook_record_id IN (?)", db.Db.Model(&EmbyWebhookRecord{}).Select("id").Where("media_server_type = ?", input.MediaServerType)).
 			Where("server_id = ? AND server_config_key = ? AND target_key IN ? AND outcome IN ?", input.ServerID, input.ServerConfigKey, pendingKeys[start:end], []EmbyDeletionOutcome{EmbyDeletionDeleted, EmbyDeletionAlreadyAbsent}).
@@ -383,7 +447,7 @@ func ExecuteEmbyDeletionDirectory(ctx context.Context, plan EmbyDeletionPlan, ta
 	if !slices.ContainsFunc(plan.Targets, func(known EmbyDeletionTarget) bool { return embyJSON(known) == embyJSON(target) }) {
 		return fail(EmbyDeletionUnresolved, ErrEmbyIdentityAmbiguous)
 	}
-	release, err := acquireEmbyDeletionScope(ctx)
+	release, err := acquireEmbyDeletionScope(ctx, EmbyDeletionScopesForTargets([]EmbyDeletionTarget{target})...)
 	if err != nil {
 		return fail(EmbyDeletionFailed, err)
 	}
@@ -489,26 +553,27 @@ func ValidateEmbyDirectoryTarget(ctx context.Context, plan EmbyDeletionPlan, tar
 
 // 持久成功只排除旧关联；原对象再出现时仍须保留，不把成功当成永久缺失。
 func embyVerifyCompletedDirectoryMembers(ctx context.Context, input EmbyDeletionInput, target EmbyDeletionTarget, factory EmbyDeleteProviderFactory) error {
-	files, err := ListEmbyDirectoryLedgerFiles(ctx, *target.Directory)
-	if err != nil {
-		return err
-	}
-	byKey := make(map[string]EmbyFrozenFile, len(files))
-	keys := make([]string, 0, len(files))
-	for _, file := range files {
-		frozen := embyFrozenFileFromSyncFile(file, target.File.AccountIdentity, "")
-		key := EmbyDeletionFileKey(frozen)
-		if _, exists := byKey[key]; !exists {
+	checked := map[string]struct{}{}
+	return ForEachEmbyDirectoryLedgerFilesPage(ctx, *target.Directory, EmbyDirectoryLedgerPageSize, func(page []SyncFile) error {
+		byKey := make(map[string]EmbyFrozenFile, len(page))
+		keys := make([]string, 0, len(page))
+		for _, file := range page {
+			frozen := embyFrozenFileFromSyncFile(file, target.File.AccountIdentity, "")
+			key := EmbyDeletionFileKey(frozen)
+			if _, already := checked[key]; already {
+				continue
+			}
+			checked[key] = struct{}{}
 			byKey[key] = frozen
 			keys = append(keys, key)
 		}
-	}
-	for start := 0; start < len(keys); start += 500 {
-		end := min(start+500, len(keys))
+		if len(keys) == 0 {
+			return nil
+		}
 		var successes []string
 		if err := db.Db.WithContext(ctx).Model(&EmbyWebhookTarget{}).
 			Where("webhook_record_id IN (?)", db.Db.Model(&EmbyWebhookRecord{}).Select("id").Where("media_server_type = ?", input.MediaServerType)).
-			Where("server_id = ? AND server_config_key = ? AND target_key IN ? AND outcome IN ?", input.ServerID, input.ServerConfigKey, keys[start:end], []EmbyDeletionOutcome{EmbyDeletionDeleted, EmbyDeletionAlreadyAbsent}).
+			Where("server_id = ? AND server_config_key = ? AND target_key IN ? AND outcome IN ?", input.ServerID, input.ServerConfigKey, keys, []EmbyDeletionOutcome{EmbyDeletionDeleted, EmbyDeletionAlreadyAbsent}).
 			Distinct("target_key").Pluck("target_key", &successes).Error; err != nil {
 			return err
 		}
@@ -521,8 +586,8 @@ func embyVerifyCompletedDirectoryMembers(ctx context.Context, input EmbyDeletion
 				return errors.New("曾完成删除的原成员尚不能确认缺失，保留媒体目录")
 			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // AddEmbyScopedMetadataTargets 加入独立证明归属的季级元数据，不靠文件名扩权。
@@ -687,6 +752,12 @@ type embyDirectoryChecks struct {
 	done              chan struct{}
 	statInvalidatedAt time.Time
 	listingGeneration uint64
+}
+
+// BeginEmbyDirectoryChecks 创建单次执行期的目录核验与清单/详情共享缓存上下文。
+// 仅一次已持有 syncscope 的执行可复用；释放范围立即使所有云端边界读取失效。
+func BeginEmbyDirectoryChecks(ctx context.Context) (context.Context, func()) {
+	return beginEmbyDirectoryChecks(ctx)
 }
 
 // 仅一次已持有 syncscope 的执行可复用；释放范围立即使所有云端边界读取失效。

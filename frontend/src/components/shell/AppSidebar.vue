@@ -314,7 +314,7 @@ const handleMenuSelect = () => {
 }
 
 // 当前页所属一级菜单的 index（即父级路由 path）。以 route.meta.parent 为准，
-// 因为存在 /settings/strm 归属 sync、/settings/tmdb 归属 scrape 这类路径前缀与父菜单不一致的路由。
+// 因为存在 /settings/strm 归属 sync、/settings/scrape 归属 scrape 这类路径前缀与父菜单不一致的路由。
 // 只有真正渲染成 el-sub-menu 的一级菜单才可展开，因此要求父菜单存在子菜单。
 const activeParentMenuIndex = computed(() => {
   const parentName = route.meta.parent

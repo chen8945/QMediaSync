@@ -19,32 +19,58 @@ qmediasync/
 │   ├── go.mod
 │   ├── go.sum
 │   ├── internal/
-│   │   ├── app/                     # 启动、生命周期、路由和代理组装
-│   │   ├── logging/                 # 日志、脱敏、文件轮转和单后台维护
-│   │   ├── httpapi/                 # 自有 JSON 公共响应与请求失败诊断
-│   │   ├── controllers/             # HTTP 绑定、校验、业务调用与结果投影
+│   │   ├── ai/                      # 4 协议通用 AI 识别客户端（openai_chat / openai_responses / anthropic_messages / gemini，已替换旧 internal/openai）
+│   │   ├── app/                     # 启动、生命周期、跨层强类型回调注册（bootstrap.go）、路由和代理组装
+│   │   ├── backup/                  # 逻辑备份导出、预检、跨引擎恢复与临时文件治理
+│   │   ├── baidupan/                # 百度网盘原生客户端（基于 cloudkit）
+│   │   ├── cloudkit/                # 云盘 SDK 共用的标准库 HTTP 传输、限幅与账号客户端缓存
+│   │   ├── configruntime/           # 数据库热生效运行态配置的原子快照（trusted_origins/trusted_proxies/网络/高级参数）
+│   │   ├── controllers/             # HTTP 绑定、DTO 校验、业务调用与结果投影（零 Gin binding: 标签）
+│   │   ├── database/                # 统一数据库历史留存自动清理与手动空间整理（CleanupService）
+│   │   ├── db/                      # 数据库连接池、维护门禁与 freecache 运行态缓存
+│   │   │   ├── database/            # PostgreSQL pgx 连接与序列辅助
+│   │   │   └── sqlite/              # 基于 modernc.org/sqlite 的纯 Go GORM SQLite 驱动封装
 │   │   ├── directoryops/            # 目录写入准入、持久操作与合并应用
-│   │   ├── scrapeconfig/            # 刮削保存命令、纯校验与模型转换
-│   │   ├── telegram/                # Bot 协议、发送快照、共享接收器及控制授权
-│   │   ├── taskcontrol/             # HTTP/Telegram 共用受理、路径查询和真实批次结果
-│   │   ├── notificationmanager/     # 稳定渠道、规则及通用可等待后台
-│   │   ├── notification/            # 通知配置类型与共用纯校验
-│   │   │   └── config/              # 通知配置写入、事务与应用编排
-│   │   ├── v115/
-│   │   │   ├── auth/                # 115 授权来源和会话
-│   │   │   └── openapi/             # 115 API 客户端
-│   │   ├── emby/                    # 两端共用的媒体库同步与事件业务
+│   │   ├── directoryupload/         # 独立目录监控上传引擎（共享 fsnotify 多路复用、全局稳定性调度、错峰扫描）
+│   │   ├── emby/                    # Emby/Jellyfin 编排解耦、分离式快照管线、双轨刷新与联动删除
+│   │   ├── emby302/                 # 嵌入的 Emby 302 代理（全量配置与自定义样式/脚本热生效）
+│   │   ├── fanart/                  # fanart.tv 刮削图片客户端
+│   │   ├── fnosproxy/               # 飞牛影视反代、协议兼容和来源缓存
+│   │   ├── github/                  # GitHub 4 级更新通道管理、探测与私有连接池回收
+│   │   ├── helpers/                 # 引导配置、路径/加密/脱敏等公共辅助（已移除旧弱类型事件总线）
+│   │   ├── httpapi/                 # 自有 JSON 公共响应、纯标准库 SSE 写出、ClientIP/Scheme 与失败诊断
+│   │   ├── logging/                 # 日志、脱敏、文件轮转和单后台维护
+│   │   ├── logstream/               # 通用与任务日志 fsnotify tailer 及停机排空管理
 │   │   ├── medialibrary/
 │   │   │   └── client/              # 共用传输与 Emby/Jellyfin 原生协议
+│   │   ├── mediautil/               # NFO 解码、语言/国家映射与直连 ffprobe 媒体提取（零 HTTP 自环回）
+│   │   ├── models/                  # GORM 实体模型、v75 迁移、数据库修复与持久化查询（零反向依赖上层）
+│   │   ├── notification/            # 通知配置类型与共用纯校验
+│   │   │   └── config/              # 通知配置写入、事务与应用编排
+│   │   ├── notificationmanager/     # 稳定渠道、规则及通用可等待后台
+│   │   ├── openlist/                # OpenList 原生客户端（基于 cloudkit）
+│   │   ├── platform/                # 纯 Go 跨平台系统信息与运行时能力封装（替代 CGO/Win32 外部库）
+│   │   ├── playback/                # 进程内 DirectLinkService、预加载引擎、115 多端副本与百度不透明票据
+│   │   ├── proxyhttp/               # 代理连接登记、最终关闭与非 SNI 安全 TLS 证书热重载（CertReloader）
+│   │   ├── realtime/                # 全局 SSE 事件分发、同步任务状态流与生命周期关闭
+│   │   ├── requests/                # 全量 HTTP Request DTO 与输入校验
+│   │   ├── scrape/                  # 刮削扫描、AI/TMDB 识别、重命名整理与回调解耦运行时
+│   │   ├── scrapeconfig/            # 刮削保存命令、纯校验与模型转换
 │   │   ├── strm/
 │   │   │   ├── config/              # 同步目录聚合保存
 │   │   │   └── scope/               # 共享范围协调
-│   │   ├── cloudkit/                # 云盘 SDK 共用的标准库 HTTP 传输、限幅与账号客户端缓存（已移除 resty.dev/v3）
-│   │   ├── baidupan/                # 百度网盘原生客户端（基于 cloudkit）
-│   │   ├── emby302/                 # 嵌入的 Emby 302 代理
-│   │   ├── fnosproxy/               # 飞牛影视反代、协议兼容和来源缓存
-│   │   ├── proxyhttp/               # 两代理共用的连接登记与最终关闭
-│   │   └── …                        # 现有控制器、模型、同步、刮削等模块
+│   │   ├── synccron/                # 全局与目录定时调度、按来源同步队列
+│   │   ├── syncstrm/                # 唯一 STRM 纯核心、StorageDriver、批量同步与多 worker 生成管道及 Webhook 服务
+│   │   ├── taskcontrol/             # HTTP/Telegram 共用受理、路径查询和真实批次结果
+│   │   ├── telegram/                # Bot 协议、发送快照、共享接收器及控制授权
+│   │   ├── testfs/                  # 跨平台测试文件系统夹具辅助
+│   │   ├── tmdb/                    # TMDB 刮削客户端
+│   │   ├── transfer/                # 泛型有界传输队列 Queue[T] 及上传/下载执行器
+│   │   ├── updater/                 # 在线更新、Ed25519 签名验证与安全归档解包
+│   │   ├── v115/
+│   │   │   ├── auth/                # 115 授权来源和会话
+│   │   │   └── openapi/             # 115 API 客户端
+│   │   └── validation/              # 无状态跨模块纯输入校验规则
 │   └── web_statics/                  # 运行时 Web UI（生成且忽略）
 ├── packaging/
 │   └── fnos/                        # FPK 模板、两架构资产及共享生命周期脚本
@@ -74,7 +100,7 @@ qmediasync/
 │   │   │   ├── notification/        # 通知渠道表单字段与 Webhook 请求头编辑器
 │   │   │   ├── queue/               # 传输队列工具栏、统计卡片与任务详情展开组件
 │   │   │   ├── scrape/              # 刮削记录详情、重新识别与回滚确认弹窗
-│   │   │   ├── sync/                # 目录监控上传规则编辑、双向关联目录弹窗与 STRM 正则/结果弹窗
+│   │   │   ├── sync/                # 双向关联目录弹窗与 STRM 正则/结果弹窗
 │   │   │   └── …                    # auth、cloud-auth、dashboard、fnos-proxy、log、records、sync-task、user-settings
 │   │   ├── api/                     # 领域请求、响应和 API 专用类型
 │   │   ├── http/                    # 唯一客户端、认证和错误解析

@@ -512,7 +512,7 @@ func (service *Service) OnGlobalExtensionsChanged() error {
 		if slices.Equal(target.previousExts, matcher.sortedExts) {
 			continue
 		}
-		helpers.AppLogger.Infof(
+		helpers.AppLogger.Debugf(
 			"[目录上传] 规则 %d 全局扩展名热刷新生效：extensions=%v",
 			target.ruleID,
 			matcher.sortedExts,
@@ -944,7 +944,7 @@ func (service *Service) cleanupProcessedOnce() {
 		return
 	}
 	if deleted > 0 {
-		helpers.AppLogger.Infof("[目录上传] 清理已处理记录 %d 条", deleted)
+		helpers.AppLogger.Debugf("[目录上传] 清理已处理记录 %d 条", deleted)
 	}
 }
 

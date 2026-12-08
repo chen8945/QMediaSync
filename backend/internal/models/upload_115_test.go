@@ -3,15 +3,12 @@ package models
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
-	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +18,6 @@ import (
 	"qmediasync/internal/testfs"
 	v115open "qmediasync/internal/v115/openapi"
 
-	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss"
 	"gorm.io/gorm"
 )
 
@@ -105,200 +101,6 @@ func setupUpload115ProcessedTestDB(t *testing.T) {
 	}
 	if err := db.Db.AutoMigrate(&DbUploadTask{}, &UploadSession{}, &DirectoryUploadProcessedFile{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
-	}
-}
-
-func TestUpload115RemoteExistsRequiresTargetIdentity(t *testing.T) {
-	for _, tt := range []struct {
-		name, fileName, parentID, remoteName, remoteParent string
-		wantExists                                         bool
-	}{
-		{"ordinary", "movie.nfo", "1", "movie.nfo", "1", true},
-		{"literal_slash", "A/B.nfo", "1", "A/B.nfo", "1", true},
-		{"literal_backslash", `A\B.nfo`, "1", `A\B.nfo`, "1", true},
-		{"nested_file_at_same_path", "A/B.nfo", "1", "B.nfo", "2", false},
-		{"same_name_other_parent", "movie.nfo", "1", "movie.nfo", "2", false},
-		{"other_name_same_parent", "A/B.nfo", "1", "B.nfo", "1", false},
-		{"missing_parent_identity", "movie.nfo", "1", "movie.nfo", "", false},
-		{"root", "movie.nfo", "0", "movie.nfo", "0", true},
-		{"legacy_path_only", "movie.nfo", "", "movie.nfo", "", true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			setupUpload115ProcessedTestDB(t)
-			oldLogger := helpers.V115Log
-			helpers.V115Log = helpers.AppLogger
-			t.Cleanup(func() { helpers.V115Log = oldLogger })
-			local := filepath.Join(t.TempDir(), helpers.Local115Name(tt.fileName))
-			if err := os.WriteFile(local, []byte("same metadata"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			info, err := buildUpload115LocalFileInfo(local, tt.fileName)
-			if err != nil {
-				t.Fatal(err)
-			}
-			parentPath := "/Media"
-			if tt.parentID == "0" {
-				parentPath = "/"
-			}
-			task := &DbUploadTask{Source: UploadSourceStrm, SourceType: SourceType115, AccountId: 1,
-				FileName: tt.fileName, LocalFullPath: local, RemotePathId: tt.parentID,
-				RemoteFullPath: helpers.Join115RemotePath(parentPath, tt.fileName), Status: UploadStatusPending}
-			if err := db.Db.Create(task).Error; err != nil {
-				t.Fatal(err)
-			}
-			detail := v115open.FileDetail{FileId: "existing-file", FileName: tt.remoteName,
-				PickCode: "existing-pick", Sha1: info.FileSha1, FileSizeByte: info.FileSize, Utime: "123", FileCategory: v115open.TypeFile}
-			if tt.remoteParent != "" {
-				detail.Paths = []v115open.FileDetailPath{{FileId: "0"}}
-				if tt.remoteParent != "0" {
-					detail.Paths = append(detail.Paths, v115open.FileDetailPath{FileId: "1", Name: "Media"})
-					if tt.remoteParent == "2" {
-						detail.Paths = append(detail.Paths, v115open.FileDetailPath{FileId: "2", Name: "A"})
-					}
-				}
-			}
-			calls := 0
-			client := v115open.NewClient(1, "", "test-token", "")
-			client.SetTransport(upload115HTTPTransport(func(request *http.Request) (*http.Response, error) {
-				calls++
-				if err := request.ParseForm(); err != nil {
-					return nil, err
-				}
-				var response any
-				switch {
-				case request.URL.Path == "/open/folder/get_info" && request.Method == http.MethodPost:
-					if request.Form.Get("path") != strings.ReplaceAll(task.RemoteFullPath, "\\", "/") {
-						return nil, fmt.Errorf("路径查询不符合 SDK 的路径表示：%q", request.Form.Get("path"))
-					}
-					response = map[string]any{"state": true, "code": 0, "data": detail}
-				case request.URL.Path == "/open/folder/get_info" && request.Form.Get("file_id") == tt.parentID:
-					response = map[string]any{"state": true, "code": 0, "data": v115open.FileDetail{FileId: tt.parentID}}
-				case request.URL.Path == "/open/upload/init":
-					if request.Form.Get("file_name") != tt.fileName || request.Form.Get("target") != "U_1_"+tt.parentID {
-						return nil, fmt.Errorf("实际上传目标被改写：%v", request.Form)
-					}
-					response = map[string]any{"state": true, "code": 0, "data": map[string]any{
-						"status": v115open.UploadInitStatusRapidUploaded, "file_id": "uploaded-file", "pick_code": "uploaded-pick"}}
-				case request.URL.Path == "/open/folder/get_info" && request.Form.Get("file_id") == "uploaded-file":
-					completed := detail
-					completed.FileId, completed.FileName, completed.PickCode = "uploaded-file", tt.fileName, "uploaded-pick"
-					completed.Paths = []v115open.FileDetailPath{{FileId: "0"}, {FileId: tt.parentID, Name: "Media"}}
-					response = map[string]any{"state": true, "code": 0, "data": completed}
-				default:
-					return nil, fmt.Errorf("不应增加网盘请求：%s %s", request.Method, request.URL.Path)
-				}
-				body, err := json.Marshal(response)
-				if err != nil {
-					return nil, err
-				}
-				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
-					Body: io.NopCloser(bytes.NewReader(body)), Request: request}, nil
-			}))
-			result, err := (open115UploadRunner{}).Upload(t.Context(), task, client)
-			if err != nil {
-				t.Fatal(err)
-			}
-			wantResult, wantID, wantCalls := UploadResultRapidUpload, "uploaded-file", 4
-			if tt.wantExists {
-				wantResult, wantID, wantCalls = UploadResultRemoteExists, "existing-file", 1
-			}
-			if result.UploadResult != wantResult || result.CompletedRemoteFileId != wantID || result.CompletedParentId != tt.parentID || calls != wantCalls {
-				t.Fatalf("上传身份或请求数错误：result=%+v calls=%d，期望 %s/%s/%d", result, calls, wantResult, wantID, wantCalls)
-			}
-		})
-	}
-}
-
-func TestIsOSSCheckpointInvalidError(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{name: "无错误"},
-		{name: "错误文本不能代替错误码", err: errors.New("NoSuchUpload")},
-		{name: "空错误码", err: &oss.ServiceError{}},
-		{name: "上传不存在", err: &oss.ServiceError{Code: "NoSuchUpload"}, want: true},
-		{name: "上传 ID 无效", err: &oss.ServiceError{Code: "InvalidUploadId"}, want: true},
-		{name: "其他错误码", err: &oss.ServiceError{Code: "AccessDenied"}},
-		{name: "包装错误", err: fmt.Errorf("upload: %w", &oss.ServiceError{Code: "NoSuchUpload"}), want: true},
-		{name: "组合错误", err: errors.Join(errors.New("other"), &oss.ServiceError{Code: "InvalidUploadId"}), want: true},
-		{name: "首个匹配错误优先", err: errors.Join(&oss.ServiceError{Code: "AccessDenied"}, &oss.ServiceError{Code: "NoSuchUpload"})},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := isOSSCheckpointInvalidError(tt.err); got != tt.want {
-				t.Fatalf("isOSSCheckpointInvalidError(%v) = %v，期望 %v", tt.err, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestBuild115RapidUploadCompleteResultFillsRemoteMtime(t *testing.T) {
-	oldResolver := get115FileDetailByCid
-	get115FileDetailByCid = func(_ context.Context, _ *v115open.OpenClient, fileID string) (*v115open.FileDetail, error) {
-		if fileID != "file-rapid" {
-			t.Fatalf("查询文件 ID = %s，期望 file-rapid", fileID)
-		}
-		return &v115open.FileDetail{
-			FileId:       "file-rapid",
-			PickCode:     "pick-detail",
-			Sha1:         "sha1-detail",
-			FileSizeByte: 2048,
-			Ptime:        "123456",
-		}, nil
-	}
-	t.Cleanup(func() {
-		get115FileDetailByCid = oldResolver
-	})
-
-	got, err := build115RapidUploadCompleteResult(
-		context.Background(),
-		nil,
-		&DbUploadTask{RemotePathId: "parent-1"},
-		upload115LocalFileInfo{FileSha1: "sha1-local", FileSize: 1024},
-		&v115open.UploadInitResult{Status: v115open.UploadInitStatusRapidUploaded, FileId: "file-rapid", PickCode: "pick-init"},
-	)
-	if err != nil {
-		t.Fatalf("构造秒传完成结果失败: %v", err)
-	}
-	if got.FileId != "file-rapid" ||
-		got.PickCode != "pick-detail" ||
-		got.ParentId != "parent-1" ||
-		got.Sha1 != "sha1-detail" ||
-		got.RemoteSha1 != "sha1-detail" ||
-		got.Size != 2048 ||
-		got.Mtime != 123456 {
-		t.Fatalf("秒传完成结果 = %+v，期望补齐远端详情和 mtime", got)
-	}
-}
-
-func TestBuild115RapidUploadCompleteResultFallsBackForDirectoryMonitor(t *testing.T) {
-	oldResolver := get115FileDetailByCid
-	get115FileDetailByCid = func(context.Context, *v115open.OpenClient, string) (*v115open.FileDetail, error) {
-		return nil, errors.New("temporary detail error")
-	}
-	t.Cleanup(func() {
-		get115FileDetailByCid = oldResolver
-	})
-
-	got, err := build115RapidUploadCompleteResult(
-		context.Background(),
-		nil,
-		&DbUploadTask{Source: UploadSourceDirectoryMonitor, RemotePathId: "parent-1"},
-		upload115LocalFileInfo{FileSha1: "sha1-local", FileSize: 1024},
-		&v115open.UploadInitResult{Status: v115open.UploadInitStatusRapidUploaded, FileId: "file-rapid", PickCode: "pick-init"},
-	)
-	if err != nil {
-		t.Fatalf("目录监控秒传详情查询失败时应使用 init 返回兜底: %v", err)
-	}
-	if got.FileId != "file-rapid" ||
-		got.PickCode != "pick-init" ||
-		got.ParentId != "parent-1" ||
-		got.Sha1 != "sha1-local" ||
-		got.RemoteSha1 != "" ||
-		got.Size != 1024 ||
-		got.Mtime != 0 {
-		t.Fatalf("兜底秒传完成结果 = %+v", got)
 	}
 }
 
@@ -557,27 +359,6 @@ func TestEnqueueHistoricalPathBasedStrmUploadUsesSyncFilePath(t *testing.T) {
 				t.Fatalf("STRM 任务路径 = %+v，期望使用关联 SyncFile 路径", strmTask)
 			}
 		})
-	}
-}
-
-func TestBuild115RapidUploadCompleteResultRequiresDetailForStrmSync(t *testing.T) {
-	oldResolver := get115FileDetailByCid
-	get115FileDetailByCid = func(context.Context, *v115open.OpenClient, string) (*v115open.FileDetail, error) {
-		return nil, errors.New("temporary detail error")
-	}
-	t.Cleanup(func() {
-		get115FileDetailByCid = oldResolver
-	})
-
-	_, err := build115RapidUploadCompleteResult(
-		context.Background(),
-		nil,
-		&DbUploadTask{Source: UploadSourceStrm, RemotePathId: "parent-1"},
-		upload115LocalFileInfo{FileSha1: "sha1-local", FileSize: 1024},
-		&v115open.UploadInitResult{Status: v115open.UploadInitStatusRapidUploaded, FileId: "file-rapid", PickCode: "pick-init"},
-	)
-	if err == nil {
-		t.Fatal("STRM 同步秒传详情查询失败时应返回错误，避免本地 mtime 不同步")
 	}
 }
 
@@ -1587,35 +1368,5 @@ func TestUpload115UnboundStrmEnqueuesTaskWithZeroSyncPathID(t *testing.T) {
 	}
 	if gotProcessed.Result != DirectoryUploadProcessedResultUploaded {
 		t.Fatalf("STRM 入队后 processed.result=%s，期望 %s", gotProcessed.Result, DirectoryUploadProcessedResultUploaded)
-	}
-}
-
-func TestRemoveEmptyParentDirsWithinRootHandlesCaseInsensitiveRoot(t *testing.T) {
-	root := t.TempDir()
-	nested := filepath.Join(root, "Show", "Season01")
-	if err := os.MkdirAll(nested, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	rootForCheck := root
-	if runtime.GOOS == "windows" {
-		if strings.ToLower(root) == root {
-			rootForCheck = strings.ToUpper(root)
-		} else {
-			rootForCheck = strings.ToLower(root)
-		}
-	}
-
-	if err := removeEmptyParentDirsWithinRoot(nested, rootForCheck); err != nil {
-		t.Fatalf("removeEmptyParentDirsWithinRoot 失败: %v", err)
-	}
-	if _, err := os.Stat(nested); !os.IsNotExist(err) {
-		t.Fatalf("空子目录应已删除，stat err=%v", err)
-	}
-	if _, err := os.Stat(root); err != nil {
-		t.Fatalf("根目录必须保留，stat err=%v", err)
-	}
-	if err := removeEmptyParentDirsWithinRoot(root, rootForCheck); err != nil {
-		t.Fatalf("从根目录调用 removeEmptyParentDirsWithinRoot 应直接返回 nil，实际: %v", err)
 	}
 }

@@ -834,3 +834,175 @@ func TestScrapePathDeletionCascadesRecordsAndHandlesOrphansAndFaults(t *testing.
 		t.Fatalf("directory fault must remain private and correlated: %s logs=%s", response.Body, &logs)
 	}
 }
+
+func TestScrapeRecordsPageSizeCanonical(t *testing.T) {
+	conn := setupControllerTestDB(t, &models.ScrapePath{}, &models.ScrapeMediaFile{})
+	if err := conn.Create(&models.ScrapePath{BaseModel: models.BaseModel{ID: 1}, SourceType: models.SourceTypeLocal}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 5; i++ {
+		if err := conn.Create(&models.ScrapeMediaFile{
+			BaseModel:     models.BaseModel{ID: uint(i)},
+			ScrapePathId:  1,
+			MediaType:     models.MediaTypeMovie,
+			Status:        models.ScrapeMediaStatusScanned,
+			Name:          fmt.Sprintf("Movie %d", i),
+			VideoFilename: fmt.Sprintf("movie-%d.mkv", i),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	router := gin.New()
+	router.GET("/api/scrape/records", GetScrapeRecords)
+	router.GET("/api/scrape/sync-paths", GetScrapeStrmPaths)
+
+	queryList := func(query string) (int, int64, int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/scrape/records?"+query, nil))
+		var resp httpapi.APIResponse[struct {
+			Total int64             `json:"total"`
+			List  []json.RawMessage `json:"list"`
+		}]
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("query=%s decode error=%v body=%s", query, err, w.Body.String())
+		}
+		return w.Code, resp.Data.Total, len(resp.Data.List)
+	}
+
+	// 1. 规范参数 page_size 生效。
+	if code, total, count := queryList("page=1&page_size=2"); code != http.StatusOK || total != 5 || count != 2 {
+		t.Fatalf("canonical page_size=2 got code=%d total=%d count=%d", code, total, count)
+	}
+	// 2. 旧参数 pageSize 已下线不再绑定，未传 page_size 时使用默认值 100。
+	if code, total, count := queryList("page=1&pageSize=3"); code != http.StatusOK || total != 5 || count != 5 {
+		t.Fatalf("ignored legacy pageSize=3 got code=%d total=%d count=%d", code, total, count)
+	}
+
+	// 3. 非法分页参数返回 400 INVALID_REQUEST + field_errors。
+	for _, tc := range []struct {
+		query string
+		field string
+	}{
+		{"page=-1", "page"},
+		{"page_size=-1", "page_size"},
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/scrape/records?"+tc.query, nil))
+		var failure httpapi.APIResponse[any]
+		if err := json.Unmarshal(w.Body.Bytes(), &failure); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusBadRequest || failure.ErrorCode != "INVALID_REQUEST" || len(failure.FieldErrors) != 1 || failure.FieldErrors[0].Field != tc.field {
+			t.Fatalf("GetScrapeRecords(%s) = %d %s", tc.query, w.Code, w.Body.String())
+		}
+	}
+
+	// 4. GetScrapeStrmPaths 缺少或零值 scrape_path_id 返回 400 INVALID_REQUEST + field_errors。
+	badRel := httptest.NewRecorder()
+	router.ServeHTTP(badRel, httptest.NewRequest(http.MethodGet, "/api/scrape/sync-paths?scrape_path_id=0", nil))
+	var relFailure httpapi.APIResponse[any]
+	if err := json.Unmarshal(badRel.Body.Bytes(), &relFailure); err != nil {
+		t.Fatal(err)
+	}
+	if badRel.Code != http.StatusBadRequest || relFailure.ErrorCode != "INVALID_REQUEST" || len(relFailure.FieldErrors) != 1 || relFailure.FieldErrors[0].Field != "scrape_path_id" {
+		t.Fatalf("GetScrapeStrmPaths(0) = %d %s", badRel.Code, badRel.Body.String())
+	}
+}
+
+func TestScrapePathEnableAiFollowGlobalRoundTrip(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	setupDirectoryOperations(t)
+	previousLogger := helpers.AppLogger
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.AppLogger = previousLogger })
+	t.Cleanup(func() { <-synccron.StopScrapeCron().Done() })
+
+	router := gin.New()
+	router.POST("/api/scrape/paths", SaveScrapePath)
+	router.GET("/api/scrape/paths", GetScrapePathes)
+	router.GET("/api/scrape/paths/:id", GetScrapePath)
+
+	sourceDir := t.TempDir()
+	save := func(payload map[string]any) uint {
+		t.Helper()
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/scrape/paths", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("SaveScrapePath failed: code=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp httpapi.APIResponse[struct {
+			ID uint `json:"id"`
+		}]
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp.Data.ID
+	}
+
+	assertDetailAndListEnableAi := func(id uint, want models.AiAction) {
+		t.Helper()
+		detailRec := httptest.NewRecorder()
+		router.ServeHTTP(detailRec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/scrape/paths/%d", id), nil))
+		if detailRec.Code != http.StatusOK {
+			t.Fatalf("GetScrapePath failed: code=%d body=%s", detailRec.Code, detailRec.Body.String())
+		}
+		var detailResp httpapi.APIResponse[models.ScrapePath]
+		if err := json.Unmarshal(detailRec.Body.Bytes(), &detailResp); err != nil {
+			t.Fatal(err)
+		}
+		if detailResp.Data.EnableAi != want {
+			t.Fatalf("GET /api/scrape/paths/%d enable_ai = %q, want %q (body=%s)", id, detailResp.Data.EnableAi, want, detailRec.Body.String())
+		}
+
+		listRec := httptest.NewRecorder()
+		router.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, "/api/scrape/paths", nil))
+		if listRec.Code != http.StatusOK {
+			t.Fatalf("GetScrapePathes failed: code=%d body=%s", listRec.Code, listRec.Body.String())
+		}
+		var listResp httpapi.APIResponse[[]models.ScrapePath]
+		if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+			t.Fatal(err)
+		}
+		if len(listResp.Data) != 1 || listResp.Data[0].EnableAi != want {
+			t.Fatalf("GET /api/scrape/paths enable_ai = %+v, want %q", listResp.Data, want)
+		}
+	}
+
+	basePayload := func(id uint, enableAi models.AiAction) map[string]any {
+		return map[string]any{
+			"id":          id,
+			"source_type": models.SourceTypeLocal,
+			"media_type":  models.MediaTypeMovie,
+			"source_path": sourceDir,
+			"scrape_type": models.ScrapeTypeOnly,
+			"rename_type": models.RenameTypeSame,
+			"enable_ai":   enableAi,
+			"max_threads": 2,
+		}
+	}
+
+	// 1. 新建 enable_ai=""（跟随全局）后，详情和列表都必须返回 ""（绝不能被覆盖为 "off"）。
+	id := save(basePayload(0, ""))
+	if id == 0 {
+		t.Fatal("expected positive scrape path ID")
+	}
+	assertDetailAndListEnableAi(id, "")
+
+	// 2. 更新为显式 "assist"，再更新回 ""（跟随全局），再更新为显式 "off"。
+	save(basePayload(id, models.AiActionAssist))
+	assertDetailAndListEnableAi(id, models.AiActionAssist)
+
+	save(basePayload(id, ""))
+	assertDetailAndListEnableAi(id, "")
+
+	save(basePayload(id, models.AiActionOff))
+	assertDetailAndListEnableAi(id, models.AiActionOff)
+}

@@ -1,6 +1,32 @@
 package requests
 
-import "qmediasync/internal/notification"
+import (
+	"qmediasync/internal/notification"
+	"qmediasync/internal/validation"
+)
+
+// UpdateNotificationChannelStatusRequest 启用/禁用通知渠道请求。
+type UpdateNotificationChannelStatusRequest struct {
+	ChannelID uint `json:"channel_id"`
+	IsEnabled bool `json:"is_enabled"`
+}
+
+// UpdateNotificationRuleRequest 更新通知规则请求。
+type UpdateNotificationRuleRequest struct {
+	ChannelID uint   `json:"channel_id"`
+	EventType string `json:"event_type"`
+	IsEnabled bool   `json:"is_enabled"`
+}
+
+// TestNotificationChannelRequest 测试通知渠道连接请求。
+type TestNotificationChannelRequest struct {
+	ChannelID uint `json:"channel_id"`
+}
+
+// Validate 校验测试通知渠道请求。
+func (r TestNotificationChannelRequest) Validate() error {
+	return validation.PositiveID("channel_id", r.ChannelID)
+}
 
 type CreateTelegramChannelRequest struct {
 	ChannelName string `json:"channel_name"`

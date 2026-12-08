@@ -82,7 +82,7 @@ func (s *ScanBaiduPanImpl) GetNetFileFiles() error {
 	s.wg = sync.WaitGroup{}
 	s.addPathToTasks(s.scrapePath.SourcePathId)
 	// 启动一个协程处理目录
-	helpers.AppLogger.Infof("开始处理目录 %s，开启 %d 个线程", s.scrapePath.SourcePath, threadCount)
+	helpers.AppLogger.Debugf("开始处理目录 %s，开启 %d 个线程", s.scrapePath.SourcePath, threadCount)
 	for i := 0; i < threadCount; i++ {
 		// 在限速器控制下执行 startPathWork
 		go s.startPathWorkWithLimiter(i)
@@ -138,7 +138,7 @@ pageloop:
 		}
 		// 分页取文件夹内容
 		// 查询目录下所有文件和文件夹
-		helpers.AppLogger.Infof("worker %d 开始处理目录 %s，offset=%d，limit=%d", workerID, pathId, offset, limit)
+		helpers.AppLogger.Debugf("worker %d 开始处理目录 %s，offset=%d，limit=%d", workerID, pathId, offset, limit)
 		fsList, err := listBaiduPanScanFilesPage(s.ctx, s.client, pathId, 0, 1, int32(offset), int32(limit))
 		if err != nil {
 			retry, canceled := s.shouldRetryPage(workerID, pathId, retryCount, err)
@@ -155,7 +155,7 @@ pageloop:
 		parentPath = pathId
 		// 取完就跳出
 		if len(fsList) == 0 {
-			helpers.AppLogger.Infof("worker %d 处理目录 %s 完成，本次没有查询到文件，offset=%d", workerID, pathId, offset)
+			helpers.AppLogger.Debugf("worker %d 处理目录 %s 完成，本次没有查询到文件，offset=%d", workerID, pathId, offset)
 			break pageloop
 		}
 		offset += limit
@@ -180,7 +180,7 @@ pageloop:
 			// 检查文件是否已处理，如果已在数据库中，则直接跳过
 			exists := models.CheckExistsFileIdAndName(fullFilePathName, s.scrapePath.ID)
 			if exists {
-				helpers.AppLogger.Infof("文件 %s 已在数据库中，跳过", fullFilePathName)
+				helpers.AppLogger.Debugf("文件 %s 已在数据库中，跳过", fullFilePathName)
 				continue fileloop
 			}
 			ext := filepath.Ext(file.ServerFilename)

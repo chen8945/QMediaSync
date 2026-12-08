@@ -317,3 +317,68 @@ func TestLogPreviewKeepsOpenedFileDuringRotation(t *testing.T) {
 		t.Fatalf("preview changed file: HTTP=%d bytes=%d", writer.Code, writer.Body.Len())
 	}
 }
+
+func TestLogStreamCatchUpValidationReturnsFieldErrors(t *testing.T) {
+	oldConfigDir := helpers.ConfigDir
+	helpers.ConfigDir = t.TempDir()
+	t.Cleanup(func() { helpers.ConfigDir = oldConfigDir })
+
+	logsDir := filepath.Join(helpers.ConfigDir, "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logsDir, "app.log"), []byte("2026/07/18 10:00:00.000000 [INFO] line1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	router := gin.New()
+	router.GET("/logs/old", GetOldLogs)
+	router.GET("/logs/catch-up", CatchUpLogs)
+
+	for _, tc := range []struct {
+		name      string
+		query     string
+		wantField string
+	}{
+		{name: "非法路径", query: "path=../secret.log&cursor=0", wantField: "path"},
+		{name: "负游标", query: "path=app.log&cursor=-1", wantField: "cursor"},
+		{name: "显式零 limit", query: "path=app.log&cursor=0&limit=0", wantField: "limit"},
+		{name: "超过上限 limit", query: "path=app.log&cursor=0&limit=1001", wantField: "limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/logs/catch-up?"+tc.query, nil))
+			var body httpapi.APIResponse[any]
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusBadRequest || body.ErrorCode != "INVALID_REQUEST" || len(body.FieldErrors) != 1 || body.FieldErrors[0].Field != tc.wantField {
+				t.Fatalf("CatchUpLogs(%s) = %d %s", tc.query, w.Code, w.Body.String())
+			}
+		})
+	}
+
+	// 缺少 file_id 保持 409 LOG_CURSOR_INVALID。
+	missingID := httptest.NewRecorder()
+	router.ServeHTTP(missingID, httptest.NewRequest(http.MethodGet, "/logs/catch-up?path=app.log&cursor=0", nil))
+	var conflict httpapi.APIResponse[any]
+	if err := json.Unmarshal(missingID.Body.Bytes(), &conflict); err != nil {
+		t.Fatal(err)
+	}
+	if missingID.Code != http.StatusConflict || conflict.ErrorCode != "LOG_CURSOR_INVALID" {
+		t.Fatalf("missing file_id = %d %s", missingID.Code, missingID.Body.String())
+	}
+
+	// 省略 limit 时使用默认 500 正常补读。
+	snapRec := httptest.NewRecorder()
+	router.ServeHTTP(snapRec, httptest.NewRequest(http.MethodGet, "/logs/old?path=app.log&pos=-1", nil))
+	var snap httpapi.APIResponse[OldLogsResponse]
+	if err := json.Unmarshal(snapRec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	okRec := httptest.NewRecorder()
+	router.ServeHTTP(okRec, httptest.NewRequest(http.MethodGet, "/logs/catch-up?path=app.log&cursor=0&file_id="+url.QueryEscape(snap.Data.FileID), nil))
+	if okRec.Code != http.StatusOK || !strings.Contains(okRec.Body.String(), "line1") {
+		t.Fatalf("CatchUpLogs default limit = %d %s", okRec.Code, okRec.Body.String())
+	}
+}

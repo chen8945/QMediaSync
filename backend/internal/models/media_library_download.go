@@ -3,22 +3,27 @@ package models
 import (
 	"context"
 	"errors"
-	"net/url"
 	"strings"
-	"time"
 
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
-	embyclientrestgo "qmediasync/internal/medialibrary/client"
 )
 
-var errMediaLibraryDownloadDisabled = errors.New("媒体信息提取已关闭")
+// ErrMediaLibraryDownloadDisabled 表示媒体信息提取开关处于关闭状态。
+var ErrMediaLibraryDownloadDisabled = errors.New("媒体信息提取已关闭")
+
+var errMediaLibraryDownloadDisabled = ErrMediaLibraryDownloadDisabled
 
 func (task *DbDownloadTask) isMediaLibraryDownload() bool {
 	return task.Source == DownloadSourceEmbyMedia || task.Source == DownloadSourceJellyfinMedia ||
 		task.SourceType == SourceTypeEmbyMedia || task.SourceType == SourceTypeJellyfinMedia
+}
+
+// MediaLibraryDownloadKind 校验并解析媒体信息提取下载任务对应的媒体服务器类型。
+func MediaLibraryDownloadKind(task *DbDownloadTask) (MediaServerType, error) {
+	return mediaLibraryDownloadKind(task)
 }
 
 func mediaLibraryDownloadKind(task *DbDownloadTask) (MediaServerType, error) {
@@ -30,6 +35,11 @@ func mediaLibraryDownloadKind(task *DbDownloadTask) (MediaServerType, error) {
 	default:
 		return "", errors.New("媒体提取任务来源不一致")
 	}
+}
+
+// ReadMediaLibraryConfigTx 在指定数据库会话中读取媒体服务器配置。
+func ReadMediaLibraryConfigTx(tx *gorm.DB, kind MediaServerType) (*MediaServerConfig, error) {
+	return readMediaLibraryConfigTx(tx, kind)
 }
 
 func runnableDownloadTaskQuery(query *gorm.DB) *gorm.DB {
@@ -110,60 +120,11 @@ func AddDownloadTaskFromMediaLibraryContext(ctx context.Context, config *MediaSe
 	return nil
 }
 
-func authorizeMediaLibraryDownload(ctx context.Context, task *DbDownloadTask) (*MediaServerConfig, *embyclientrestgo.Client, string, error) {
-	kind, err := mediaLibraryDownloadKind(task)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	config, err := readMediaLibraryConfigTx(db.Db.WithContext(ctx), kind)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	if !config.Enabled {
-		return nil, nil, "", errMediaLibraryDownloadDisabled
-	}
-	if config.ServerURL == "" || config.APIKey == "" || task.MediaServerItemId == "" {
-		return nil, nil, "", errors.New("媒体提取任务或连接不完整")
-	}
-	client := config.Client()
-	if task.MediaServerID != "" {
-		serverID, err := client.GetServerID(ctx)
-		if err != nil {
-			return nil, nil, "", err
-		}
-		if serverID != task.MediaServerID {
-			return nil, nil, "", errors.New("媒体服务器已变更，不能执行旧提取任务")
-		}
-	} else if err := validateLegacyMediaDownload(task, config); err != nil {
-		return nil, nil, "", err
-	}
-	users, err := client.GetUsersWithAllLibrariesAccessContext(ctx)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	for _, user := range users {
-		if !user.Policy.EnableMediaPlayback {
-			continue
-		}
-		return config, client, user.ID, nil
-	}
-	return nil, nil, "", errors.New("没有可访问全部媒体库且允许播放的提取用户")
-}
-
 func validateLegacyMediaDownload(task *DbDownloadTask, config *MediaServerConfig) error {
-	if config.MediaServerType != MediaServerEmby {
-		return errors.New("旧提取任务没有可证明的原服务器身份")
+	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.ValidateLegacyMediaDownload != nil {
+		return hooks.ValidateLegacyMediaDownload(task, config)
 	}
-	address, err := url.Parse(task.RemoteDownloadUrl)
-	if err != nil {
-		return errors.New("旧媒体提取地址无效")
-	}
-	base, err := url.Parse(strings.TrimRight(config.ServerURL, "/"))
-	if err != nil || address.User != nil || address.Fragment != "" || address.Scheme != base.Scheme || address.Host != base.Host ||
-		address.Path != base.Path+"/emby/Items/"+task.MediaServerItemId+"/PlaybackInfo" || address.Query().Get("api_key") != config.APIKey {
-		return errors.New("旧提取任务无法核对原连接，不能替换地址或凭据")
-	}
-	return nil
+	return errors.New("旧提取任务没有可证明的原服务器身份")
 }
 
 // DownloadMediaLibraryInfo 只有响应包含适用的主要媒体流时才完成任务。
@@ -172,49 +133,16 @@ func (task *DbDownloadTask) DownloadMediaLibraryInfo() {
 }
 
 func (task *DbDownloadTask) downloadMediaLibraryInfo(parent context.Context) {
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
-	defer cancel()
-	config, client, userID, err := authorizeMediaLibraryDownload(ctx, task)
-	if errors.Is(err, errMediaLibraryDownloadDisabled) {
-		task.keepMediaLibraryDownloadPending()
+	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.DownloadMediaLibraryInfo != nil {
+		hooks.DownloadMediaLibraryInfo(parent, task)
 		return
 	}
-	if err == nil {
-		var item *embyclientrestgo.BaseItemDtoV2
-		item, err = client.GetItemDetailByUserContext(ctx, task.MediaServerItemId, userID)
-		if err == nil {
-			var current struct {
-				Enabled   bool   `gorm:"column:enabled"`
-				ServerURL string `gorm:"column:server_url"`
-				APIKey    string `gorm:"column:api_key"`
-			}
-			readErr := db.Db.WithContext(ctx).Model(&MediaServerConfig{}).
-				Select("enabled, server_url, api_key").
-				Where("media_server_type = ?", config.MediaServerType).
-				Take(&current).Error
-			if readErr != nil {
-				err = readErr
-			} else if !current.Enabled {
-				task.keepMediaLibraryDownloadPending()
-				return
-			} else if current.ServerURL != config.ServerURL || current.APIKey != config.APIKey {
-				err = errors.New("媒体库连接在提取期间发生变化")
-			} else {
-				task.Downloading()
-				err = client.CheckPlaybackInfoContext(ctx, *item, userID)
-			}
-		}
-	}
-	if err != nil {
-		task.Fail(err)
-		return
-	}
-	task.Complete()
-	product := "Emby"
-	if config.MediaServerType == MediaServerJellyfin {
-		product = "Jellyfin"
-	}
-	helpers.AppLogger.Infof("%s 媒体信息提取完成：%s", product, task.FileName)
+	task.Fail(errors.New("媒体信息提取执行器尚未初始化"))
+}
+
+// KeepMediaLibraryDownloadPending 在媒体库关闭期间将任务保持待办，避免消耗重试次数。
+func (task *DbDownloadTask) KeepMediaLibraryDownloadPending() {
+	task.keepMediaLibraryDownloadPending()
 }
 
 func (task *DbDownloadTask) keepMediaLibraryDownloadPending() {

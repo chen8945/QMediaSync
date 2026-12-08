@@ -2,29 +2,41 @@ package models
 
 import (
 	"context"
-	"errors"
-	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 
 	"gorm.io/gorm"
-
-	"qmediasync/internal/db"
 )
 
 const (
-	embyAutoSTRMMaxCandidates = 256
-	embyAutoSTRMMaxDepth      = 64
-	embyAutoSTRMMaxBytes      = 64 << 10
+	EmbyAutoSTRMMaxCandidates = 256
+	embyAutoSTRMMaxCandidates = EmbyAutoSTRMMaxCandidates
+	EmbyAutoSTRMMaxDepth      = 64
+	embyAutoSTRMMaxDepth      = EmbyAutoSTRMMaxDepth
+	EmbyAutoSTRMMaxBytes      = 64 << 10
+	embyAutoSTRMMaxBytes      = EmbyAutoSTRMMaxBytes
 )
 
-type embySTRMObservation struct {
-	digest   string
-	fileInfo os.FileInfo
-	rootInfo os.FileInfo
+// EmbySTRMObservation 记录单次受控本地 STRM 文件读取后的校验指纹与文件元信息。
+type EmbySTRMObservation struct {
+	Digest   string
+	FileInfo os.FileInfo
+	RootInfo os.FileInfo
+}
+
+// EmbyPreparedSTRMReference 只在本次准备和提交之间使用，不持久化原始 STRM 内容。
+type EmbyPreparedSTRMReference struct {
+	Source      EmbySnapshotSource
+	Reference   EmbySTRMReference
+	Observation EmbySTRMObservation
+}
+
+// EmbyLocalFilePath 校验并规范化本地绝对文件路径。
+func EmbyLocalFilePath(value string) (string, bool) {
+	return embyLocalFilePath(value)
 }
 
 func embyLocalFilePath(value string) (string, bool) {
@@ -37,6 +49,11 @@ func embyLocalFilePath(value string) (string, bool) {
 	return filepath.Clean(value), true
 }
 
+// EmbyLocalFilePathsMatch 判断两个本地文件路径在当前平台下是否指向同一路径。
+func EmbyLocalFilePathsMatch(left, right string) bool {
+	return embyLocalFilePathsMatch(left, right)
+}
+
 func embyLocalFilePathsMatch(left, right string) bool {
 	if left == right {
 		return true
@@ -47,6 +64,11 @@ func embyLocalFilePathsMatch(left, right string) bool {
 	leftPath, leftOK := embyLocalFilePath(left)
 	rightPath, rightOK := embyLocalFilePath(right)
 	return leftOK && rightOK && leftPath == rightPath
+}
+
+// EmbyLocalFilePathRepresentations 返回用于账本查询的本地路径多表示形式（Windows 兼容正反斜杠）。
+func EmbyLocalFilePathRepresentations(value string) []string {
+	return embyLocalFilePathRepresentations(value)
 }
 
 func embyLocalFilePathRepresentations(value string) []string {
@@ -63,371 +85,107 @@ func embyLocalFilePathRepresentations(value string) []string {
 	return values
 }
 
-// embyPreparedSTRMReference 只在本次准备和提交之间使用，不持久化原始 STRM 内容。
-type embyPreparedSTRMReference struct {
-	source      EmbySnapshotSource
-	reference   EmbySTRMReference
-	observation embySTRMObservation
+// LoadPathConfig 按媒体服务器类型加载并缓存路径映射配置。
+func (c *EmbyDirectoryEvidenceCollector) LoadPathConfig(ctx context.Context, kind MediaServerType) (*MediaServerConfig, error) {
+	if err := c.loadPathConfig(ctx, kind); err != nil {
+		return nil, err
+	}
+	return c.pathConfig, nil
 }
 
-func (c *EmbyDirectoryEvidenceCollector) prepareSTRMReferences(ctx context.Context, snapshot *EmbyItemSnapshot, files []EmbyFrozenFile) error {
-	snapshot.preparedSTRMReferences = nil
-	if len(files) == len(snapshot.Sources) {
-		return nil
+// CachedSTRMRoots 读取当前准备周期内缓存的候选同步根目录列表。
+func (c *EmbyDirectoryEvidenceCollector) CachedSTRMRoots(key string) ([]SyncPath, bool) {
+	if c.strmRoots == nil {
+		return nil, false
 	}
-	sources, err := freezeEmbySnapshotSources(db.Db.WithContext(ctx), *snapshot, files)
-	if err != nil {
-		return err
-	}
-	for i := range sources {
-		source := &sources[i]
-		if source.SyncFileID != 0 || source.Reference.LocalRoot != "" || source.Reference.Reason != "" ||
-			source.AccountID == 0 || source.AccountIdentity == "" || source.ObjectID == "" {
-			continue
-		}
-		prepared, err := c.locateSTRMReference(ctx, snapshot.Item.Path, *source)
-		if err != nil {
-			return err
-		}
-		if snapshot.preparedSTRMReferences == nil {
-			snapshot.preparedSTRMReferences = map[int]embyPreparedSTRMReference{}
-		}
-		snapshot.preparedSTRMReferences[i] = prepared
-		source.Reference = prepared.reference
-	}
-	snapshot.frozenSources = sources
-	return nil
+	roots, ok := c.strmRoots[key]
+	return roots, ok
 }
 
-func (c *EmbyDirectoryEvidenceCollector) locateSTRMReference(ctx context.Context, embyPath string, source EmbySnapshotSource) (embyPreparedSTRMReference, error) {
-	source.Reference = EmbySTRMReference{}
-	prepared := embyPreparedSTRMReference{source: source, reference: EmbySTRMReference{EmbyPath: sanitizeEmbyEvidencePath(embyPath)}}
-	normalized, windows, err := normalizeEmbyMappingPath(embyPath)
-	if err != nil || !strings.EqualFold(filepath.Ext(normalized), ".strm") {
-		return prepared, nil
-	}
-	parts := strings.Split(normalized, "/")
-	first := 1
-	if windows && strings.HasPrefix(normalized, "//") {
-		first = 4 // UNC 的服务器和共享目录属于前缀，不能成为根下候选。
-	}
-	if len(parts) <= first || len(parts)-first > embyAutoSTRMMaxDepth {
-		return prepared, nil
-	}
-	key := embyDigest([]any{source.SourceType, source.AccountID, source.AccountIdentity})
+// SetCachedSTRMRoots 写入当前准备周期内缓存的候选同步根目录列表。
+func (c *EmbyDirectoryEvidenceCollector) SetCachedSTRMRoots(key string, roots []SyncPath) {
 	if c.strmRoots == nil {
 		c.strmRoots = map[string][]SyncPath{}
 	}
-	roots, found := c.strmRoots[key]
-	if !found {
-		if err := db.Db.WithContext(ctx).Where("source_type = ? AND account_id = ?", source.SourceType, source.AccountID).
-			Order("id").Limit(embyAutoSTRMMaxCandidates + 1).Find(&roots).Error; err != nil {
-			return prepared, err
-		}
-		c.strmRoots[key] = roots
-	}
-	// shortcut: 仅探测已知根与路径后缀的有限组合；更复杂的外部目录需先明确根，不能退化为全盘扫描。
-	if len(roots) > embyAutoSTRMMaxCandidates/(len(parts)-first) {
-		prepared.reference.Reason = "strm_candidate_limit"
-		return prepared, nil
-	}
-	unreadable := false
-	for _, root := range roots {
-		for start := first; start < len(parts); start++ {
-			if err := ctx.Err(); err != nil {
-				return prepared, err
-			}
-			local := filepath.Join(root.GetFullLocalPath(), filepath.FromSlash(strings.Join(parts[start:], "/")))
-			reference := embyAutoSTRMReference(embyPath, local, root, source.AccountIdentity)
-			if reference.AutoSyncPathID == 0 {
-				continue
-			}
-			content, observation, err := readEmbyAutoSTRM(reference)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				unreadable = true
-				continue
-			}
-			if !embySTRMContentMatchesSource(content, source) {
-				continue
-			}
-			if prepared.reference.LocalPath != "" && prepared.reference.LocalPath != local {
-				prepared.reference = EmbySTRMReference{EmbyPath: prepared.reference.EmbyPath, Reason: "ambiguous_strm_path"}
-				return prepared, nil
-			}
-			if prepared.reference.LocalRoot == "" || len(reference.LocalRoot) > len(prepared.reference.LocalRoot) {
-				prepared.reference, prepared.observation = reference, observation
-			}
-		}
-	}
-	if unreadable {
-		prepared.reference = EmbySTRMReference{EmbyPath: prepared.reference.EmbyPath, Reason: "strm_candidate_unreadable"}
-	}
-	return prepared, nil
+	c.strmRoots[key] = roots
 }
 
-// embySTRMContentMatchesSource 复用原来源已确认的账号及路由，不以文件名、路径尾段或任意 URL 的同码建立身份。
-func embySTRMContentMatchesSource(content string, source EmbySnapshotSource) bool {
-	content = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(content), "\ufeff"))
-	original, _, ok := embySourceURL(source.Path)
-	if !ok {
-		return false
-	}
-	candidate, _, ok := embySourceURL(content)
-	if !ok || original.Scheme != candidate.Scheme || !strings.EqualFold(original.Host, candidate.Host) {
-		return false
-	}
-	if source.SourceType == SourceTypeOpenList {
-		return source.ObjectKind == "openlist_path" && original.Path == candidate.Path
-	}
-	origin := original.Scheme + "://" + original.Host
-	bases := []string{origin}
-	for _, marker := range []string{"/115/", "/baidupan/"} {
-		if index := strings.LastIndex(original.Path, marker); index > 0 {
-			bases = append(bases, origin+original.Path[:index])
-		}
-	}
-	wantType, wantUser, wantObject, known := EmbySourceLookupIdentity(source, bases)
-	gotType, gotUser, gotObject, matched := EmbySourceLookupIdentity(EmbySnapshotSource{Path: content}, bases)
-	return known && matched && wantType == source.SourceType && wantObject == source.ObjectID &&
-		wantType == gotType && wantUser == gotUser && wantObject == gotObject
+// FreezeEmbySnapshotSources 冻结快照中的全部媒体来源引用，供 STRM 自动探测与提交核验复用。
+func FreezeEmbySnapshotSources(tx *gorm.DB, snapshot EmbyItemSnapshot, files []EmbyFrozenFile) ([]EmbySnapshotSource, error) {
+	return freezeEmbySnapshotSources(tx, snapshot, files)
 }
 
-func readEmbyAutoSTRM(reference EmbySTRMReference) (string, embySTRMObservation, error) {
-	invalid := func() (string, embySTRMObservation, error) { return "", embySTRMObservation{}, ErrEmbyDeleteUnverified }
-	if _, ok := inferEmbyPathMapping(reference.EmbyPath, reference.LocalRoot, reference.LocalPath); !ok ||
-		!strings.EqualFold(filepath.Ext(reference.LocalPath), ".strm") {
-		return invalid()
-	}
-	rootBefore, err := os.Lstat(reference.LocalRoot)
-	if err != nil {
-		return invalid()
-	}
-	if !rootBefore.IsDir() {
-		return invalid()
-	}
-	root, err := os.OpenRoot(reference.LocalRoot)
-	if err != nil {
-		return invalid()
-	}
-	defer root.Close()
-	rootInfo, err := root.Stat(".")
-	if err != nil || !os.SameFile(rootBefore, rootInfo) {
-		return invalid()
-	}
-	relative, _ := filepath.Rel(reference.LocalRoot, reference.LocalPath)
-	current := "."
-	var before os.FileInfo
-	for _, part := range strings.Split(relative, string(filepath.Separator)) {
-		current = filepath.Join(current, part)
-		before, err = root.Lstat(current)
-		if err != nil {
-			return "", embySTRMObservation{}, err
-		}
-		if before.Mode()&os.ModeSymlink != 0 {
-			return invalid()
-		}
-	}
-	if before == nil || !before.Mode().IsRegular() || before.Size() > embyAutoSTRMMaxBytes {
-		return invalid()
-	}
-	file, err := root.Open(relative)
-	if err != nil {
-		return "", embySTRMObservation{}, err
-	}
-	defer file.Close()
-	opened, err := file.Stat()
-	if err != nil || !sameEmbySTRMFile(before, opened) {
-		return invalid()
-	}
-	content, err := io.ReadAll(io.LimitReader(file, embyAutoSTRMMaxBytes+1))
-	if err != nil {
-		return "", embySTRMObservation{}, err
-	}
-	after, err := root.Lstat(relative)
-	if err != nil || len(content) > embyAutoSTRMMaxBytes || !sameEmbySTRMFile(before, after) {
-		return invalid()
-	}
-	rootAfter, err := os.Lstat(reference.LocalRoot)
-	if err != nil || !os.SameFile(rootInfo, rootAfter) {
-		return invalid()
-	}
-	return string(content), embySTRMObservation{digest: embyDigest(string(content)), fileInfo: after, rootInfo: rootInfo}, nil
+// EmbyAutoSTRMReference 构造自动探测命中的受管 STRM 引用描述。
+func EmbyAutoSTRMReference(embyPath, localPath string, root SyncPath, accountIdentity string) EmbySTRMReference {
+	return embyAutoSTRMReference(embyPath, localPath, root, accountIdentity)
 }
 
-func sameEmbySTRMFile(left, right os.FileInfo) bool {
-	return left != nil && right != nil && left.Mode().IsRegular() && right.Mode().IsRegular() &&
-		os.SameFile(left, right) && left.Size() == right.Size() && left.ModTime().Equal(right.ModTime())
+// ValidateEmbyAutoSTRMReference 校验自动探测到的 STRM 引用与当前同步根配置是否仍然一致。
+func ValidateEmbyAutoSTRMReference(config *MediaServerConfig, reference EmbySTRMReference, root SyncPath, accountIdentity string) error {
+	return validateEmbyAutoSTRMReference(config, reference, root, accountIdentity)
 }
 
-func validatePreparedEmbySTRMReference(tx *gorm.DB, config *MediaServerConfig, source EmbySnapshotSource, prepared embyPreparedSTRMReference) error {
-	source.Reference = EmbySTRMReference{}
-	if source != prepared.source {
-		return ErrEmbySnapshotStale
+// LoadEmbyApplyRoot 读取同步根配置记录。
+func LoadEmbyApplyRoot(tx *gorm.DB, id uint) (SyncPath, error) {
+	return loadEmbyApplyRoot(tx, id)
+}
+
+// EmbySourceURL 解析媒体来源 URL 及其查询参数。
+func EmbySourceURL(raw string) (*url.URL, url.Values, bool) {
+	return embySourceURL(raw)
+}
+
+// EmbySourceAccountHint 从媒体来源路径提取来源类型、账号与对象查找键提示。
+func EmbySourceAccountHint(source EmbySnapshotSource) (SourceType, string, string, bool) {
+	return embySourceAccountHint(source)
+}
+
+// SyncFileLookupKey 返回同步文件在媒体服务器侧对应的唯一查找键。
+func SyncFileLookupKey(file SyncFile) string {
+	return syncFileLookupKey(file)
+}
+
+// EmbyDigest 计算规范化结构数据的稳定摘要，用于去重与防篡改校验。
+func EmbyDigest(value any) string {
+	return embyDigest(value)
+}
+
+// InferEmbyPathMapping 从媒体服务器路径与本地根/路径反推路径映射关系。
+func InferEmbyPathMapping(embyPath, localRoot, localPath string) (EmbyPathMapping, bool) {
+	return inferEmbyPathMapping(embyPath, localRoot, localPath)
+}
+
+// NormalizeEmbyMappingPath 规范化 Emby/Jellyfin 路径映射中的路径表示。
+func NormalizeEmbyMappingPath(value string) (string, bool, error) {
+	return normalizeEmbyMappingPath(value)
+}
+
+func (c *EmbyDirectoryEvidenceCollector) prepareSTRMReferences(ctx context.Context, snapshot *EmbyItemSnapshot, files []EmbyFrozenFile) error {
+	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.PrepareSTRMReferences != nil {
+		return hooks.PrepareSTRMReferences(ctx, c, snapshot, files)
 	}
-	reference := prepared.reference
-	explicit := ResolveEmbySTRMReference(config, reference.EmbyPath)
-	if explicit.LocalRoot != "" || explicit.Reason != "" {
-		return ErrEmbySnapshotStale
-	}
-	if reference.AutoSyncPathID == 0 {
-		return nil
-	}
-	root, rootErr := loadEmbyApplyRoot(tx, reference.AutoSyncPathID)
-	if err := rootErr; err != nil {
-		return err
-	}
-	if root.SourceType != source.SourceType || root.AccountId != source.AccountID {
-		return ErrEmbySnapshotStale
-	}
-	if err := validateEmbyAutoSTRMReference(config, reference, root, source.AccountIdentity); err != nil {
-		return err
-	}
-	_, observation, err := readEmbyAutoSTRM(reference)
-	if err != nil || observation.digest != prepared.observation.digest ||
-		!sameEmbySTRMFile(observation.fileInfo, prepared.observation.fileInfo) ||
-		!os.SameFile(observation.rootInfo, prepared.observation.rootInfo) {
-		return ErrEmbySnapshotStale
-	}
+	snapshot.preparedSTRMReferences = nil
 	return nil
+}
+
+func readEmbyAutoSTRM(reference EmbySTRMReference) (string, EmbySTRMObservation, error) {
+	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.ReadEmbyAutoSTRM != nil {
+		return hooks.ReadEmbyAutoSTRM(reference)
+	}
+	return "", EmbySTRMObservation{}, ErrEmbyDeleteUnverified
+}
+
+func validatePreparedEmbySTRMReference(tx *gorm.DB, config *MediaServerConfig, source EmbySnapshotSource, prepared EmbyPreparedSTRMReference) error {
+	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.ValidatePreparedSTRMReference != nil {
+		return hooks.ValidatePreparedSTRMReference(tx, config, source, prepared)
+	}
+	return ErrEmbySnapshotStale
 }
 
 // RecoverJellyfinSTRMSources 补回误报的受管 STRM；返回是否有已知受管来源未能核验。
 func (c *EmbyDirectoryEvidenceCollector) RecoverJellyfinSTRMSources(ctx context.Context, snapshot *EmbyItemSnapshot) (unresolvedManaged bool, err error) {
-	if snapshot.Item.MediaServerType != MediaServerJellyfin || !strings.EqualFold(filepath.Ext(snapshot.Item.Path), ".strm") {
-		return false, nil
+	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.RecoverJellyfinSTRMSources != nil {
+		return hooks.RecoverJellyfinSTRMSources(ctx, c, snapshot)
 	}
-	for i, original := range snapshot.Sources {
-		if original.ItemID != "" && original.ItemID != snapshot.Item.ItemId || !strings.EqualFold(filepath.Ext(original.Path), ".strm") || strings.Contains(original.Path, "://") {
-			continue
-		}
-		if err := c.loadPathConfig(ctx, MediaServerJellyfin); err != nil {
-			return false, err
-		}
-		explicit := ResolveEmbySTRMReference(c.pathConfig, snapshot.Item.Path)
-		if explicit.Reason != "" {
-			continue
-		}
-		directLocal := explicit.LocalPath
-		if directLocal == "" {
-			directLocal = snapshot.Item.Path
-		}
-		var candidates []SyncFile
-		directPaths := embyLocalFilePathRepresentations(directLocal)
-		query := db.Db.WithContext(ctx).Where("local_file_path = ? AND is_video = ?", directLocal, true)
-		if len(directPaths) > 1 {
-			query = db.Db.WithContext(ctx).Where("local_file_path IN ? AND is_video = ?", directPaths, true)
-		}
-		if err := query.Find(&candidates).Error; err != nil {
-			return false, err
-		}
-		directMatch := len(candidates) > 0 || explicit.LocalPath != ""
-		var roots []SyncPath
-		locals := []string{}
-		if directMatch {
-			locals = append(locals, directLocal)
-		} else {
-			if c.strmRoots == nil {
-				c.strmRoots = map[string][]SyncPath{}
-			}
-			var found bool
-			roots, found = c.strmRoots["managed-strm-fallback"]
-			if !found {
-				if err := db.Db.WithContext(ctx).Order("id").Limit(embyAutoSTRMMaxCandidates + 1).Find(&roots).Error; err != nil {
-					return false, err
-				}
-				c.strmRoots["managed-strm-fallback"] = roots
-			}
-			if len(roots) > embyAutoSTRMMaxCandidates {
-				continue
-			}
-			normalized, _, err := normalizeEmbyMappingPath(snapshot.Item.Path)
-			if err != nil {
-				continue
-			}
-			parts := strings.Split(normalized, "/")
-			if len(parts) > embyAutoSTRMMaxDepth {
-				continue
-			}
-			for _, root := range roots {
-				for start := 1; start < len(parts); start++ {
-					locals = append(locals, filepath.Join(root.GetFullLocalPath(), filepath.FromSlash(strings.Join(parts[start:], "/"))))
-				}
-			}
-		}
-		if len(locals) == 0 || len(locals) > embyAutoSTRMMaxCandidates {
-			continue
-		}
-		if !directMatch {
-			localPaths := locals
-			if runtime.GOOS == "windows" {
-				localPaths = []string{}
-				for _, local := range locals {
-					for _, candidate := range embyLocalFilePathRepresentations(local) {
-						if !slices.Contains(localPaths, candidate) {
-							localPaths = append(localPaths, candidate)
-						}
-					}
-				}
-			}
-			if err := db.Db.WithContext(ctx).Where("local_file_path IN ? AND is_video = ?", localPaths, true).Find(&candidates).Error; err != nil {
-				return false, err
-			}
-		}
-		if directMatch && len(candidates) > 0 {
-			rootIDs := make([]uint, 0, len(candidates))
-			for _, file := range candidates {
-				rootIDs = append(rootIDs, file.SyncPathId)
-			}
-			if err := db.Db.WithContext(ctx).Where("id IN ?", rootIDs).Find(&roots).Error; err != nil {
-				return false, err
-			}
-		}
-		var recovered *EmbySnapshotSource
-		knownManaged := false
-		for _, file := range candidates {
-			rootIndex := slices.IndexFunc(roots, func(root SyncPath) bool {
-				return root.ID == file.SyncPathId && root.AccountId == file.AccountId && root.SourceType == file.SourceType
-			})
-			if rootIndex < 0 || explicit.LocalPath != "" && !embyLocalFilePathsMatch(explicit.LocalPath, file.LocalFilePath) {
-				continue
-			}
-			var account Account
-			if err := db.Db.WithContext(ctx).First(&account, file.AccountId).Error; err != nil {
-				return false, err
-			}
-			if account.SourceType != file.SourceType {
-				continue
-			}
-			knownManaged = true
-			reference := embyAutoSTRMReference(snapshot.Item.Path, file.LocalFilePath, roots[rootIndex], EmbyAccountIdentity(account))
-			content, _, err := readEmbyAutoSTRM(reference)
-			if err != nil {
-				continue
-			}
-			content = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(content), "\ufeff"))
-			candidate := EmbySnapshotSource{ID: original.ID, ItemID: original.ItemID, Path: content}
-			sourceType, userID, code, known := embySourceAccountHint(candidate)
-			if !known || sourceType != file.SourceType || userID != account.UserId || code != syncFileLookupKey(file) {
-				continue
-			}
-			candidate.PickCode = code
-			if recovered != nil && (recovered.Path != candidate.Path || recovered.PickCode != candidate.PickCode) {
-				return false, ErrEmbyIdentityAmbiguous
-			}
-			recovered = &candidate
-		}
-		if recovered == nil && knownManaged {
-			unresolvedManaged = true
-		}
-		if recovered != nil {
-			snapshot.Sources[i] = *recovered
-			if snapshot.Item.MediaSourcePath == original.Path {
-				snapshot.Item.MediaSourcePath, snapshot.Item.PickCode = recovered.Path, recovered.PickCode
-			}
-		}
-	}
-	return unresolvedManaged, nil
+	return false, nil
 }

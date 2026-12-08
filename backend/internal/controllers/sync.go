@@ -28,27 +28,18 @@ func StartSync(c *gin.Context) {
 
 // GetSyncRecords 获取同步记录列表
 func GetSyncRecords(c *gin.Context) {
-	type syncRecordsRequest struct {
-		Page     int `form:"page" json:"page" binding:"omitempty,min=1"`           // 页码，默认 1
-		PageSize int `form:"page_size" json:"page_size" binding:"omitempty,min=1"` // 每页数量，默认 50
-	}
-
-	var req syncRecordsRequest
+	var req requests.SyncRecordsRequest
 	if err := c.ShouldBindQuery(&req); err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	page := req.Page
-	pageSize := req.PageSize
-	if page <= 0 {
-		page = 1
-	}
-	if pageSize <= 0 {
-		pageSize = 50
+	if err := req.Validate(); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
 	}
 
 	// 获取同步记录
-	records, total, err := models.GetSyncRecordViews(c.Request.Context(), page, pageSize)
+	records, total, err := models.GetSyncRecordViews(c.Request.Context(), req.Page, req.PageSize)
 	if err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "获取同步记录失败", Cause: err, Data: nil})
 		return
@@ -62,11 +53,12 @@ func GetSyncRecords(c *gin.Context) {
 
 // GetSyncTask 获取同步任务详情
 func GetSyncTask(c *gin.Context) {
-	type syncTaskRequest struct {
-		SyncID uint `form:"sync_id" json:"sync_id" binding:"required"` // 同步任务 ID
-	}
-	var req syncTaskRequest
+	var req requests.SyncTaskQueryRequest
 	if err := c.ShouldBindQuery(&req); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	if err := req.Validate(); err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
@@ -95,26 +87,17 @@ func GetSyncTask(c *gin.Context) {
 
 // GetSyncPathList 获取同步路径列表
 func GetSyncPathList(c *gin.Context) {
-	type syncPathListRequest struct {
-		Page       int               `form:"page" json:"page" binding:"omitempty,min=1"`           // 页码，默认 1
-		PageSize   int               `form:"page_size" json:"page_size" binding:"omitempty,min=1"` // 每页数量，默认 20
-		SourceType models.SourceType `form:"source_type" json:"source_type" binding:"omitempty"`   // 来源类型
-	}
-	var req syncPathListRequest
+	var req requests.SyncPathListRequest
 	if err := c.ShouldBindQuery(&req); err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	page := req.Page
-	pageSize := req.PageSize
-	if page <= 0 {
-		page = 1
-	}
-	if pageSize <= 0 {
-		pageSize = 20
+	if err := req.Validate(); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
 	}
 
-	syncPaths, total, err := models.GetSyncPathListWithContext(c.Request.Context(), page, pageSize, false, req.SourceType)
+	syncPaths, total, err := models.GetSyncPathListWithContext(c.Request.Context(), req.Page, req.PageSize, false, req.SourceType)
 	if err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "获取同步路径列表失败", Cause: err})
 		return
@@ -128,8 +111,8 @@ func GetSyncPathList(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, map[string]any{
 		"list":      syncPaths,
 		"total":     total,
-		"page":      page,
-		"page_size": pageSize,
+		"page":      req.Page,
+		"page_size": req.PageSize,
 	}, "获取同步路径列表成功")
 }
 
@@ -354,7 +337,7 @@ func SaveRelScrapePath(c *gin.Context) {
 		return
 	}
 	// 保存关联的刮削路径
-	if err := syncPath.SaveScrapePaths(req.ScrapePathIDs); err != nil {
+	if err := syncPath.SaveScrapePaths(req.NormalizedScrapePathIDs()); err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "保存关联的刮削路径失败", Cause: err, Data: nil})
 		return
 	}

@@ -6,7 +6,7 @@
 >
 > 修改时机：修改页面入口、启用方式、证书路径、监听、保存生效时机或排障流程时必须同步更新。
 >
-> 相关代码：`backend/internal/app/proxies.go`、`backend/internal/fnosproxy/`、`frontend/src/components/media-library/FnosProxySettings.vue`、`frontend/src/components/fnos-proxy/FnosPathMappings.vue`。
+> 相关代码：`backend/internal/app/proxies.go`、`backend/internal/fnosproxy/`、`backend/internal/proxyhttp/tls_reload.go`、`backend/internal/helpers/config.go`、`frontend/src/components/media-library/FnosProxySettings.vue`、`frontend/src/components/fnos-proxy/FnosPathMappings.vue`。
 
 ## 范围与默认行为
 
@@ -27,7 +27,7 @@
 
 启停、上游或映射变化会重建飞牛模块，中断该模块当前播放和 WebSocket，并清空来源缓存；不会重启主站或 Emby302。同一健康配置重复保存不重建。数据库写入失败保留原运行服务；已保存但应用失败时显示警告与实际状态，修正原因后再次保存重试。新实例的校验或传输构造失败发生在停止旧实例前，旧实例仍可能运行，但不能视为新设置已运行；进入切换后失败不自动回退旧配置。遗留状态字段 `restart_required` 在这里表示配置未应用，应结合 `last_error` 查看原因，不要求普通保存后重启。
 
-新增或替换证书仍需重启 QMediaSync；数据库恢复也继续按原维护流程重启，普通保存不能解除恢复维护。Docker Compose 使用实际服务名重启，systemd 使用对应服务，Windows 退出后重新启动，fnOS 在应用中心停止再启动。此页面不借用数据库恢复专用的重启回执接口。
+已开启内置 HTTPS `9006` 监听后，磁盘证书续期经共享 `proxyhttp.CertReloader` 自动热重载，无需重启；仅首次从无到有新增证书开启 HTTPS 监听时需要重启 QMediaSync。数据库恢复与清库也继续按原维护流程重启，普通保存不能解除恢复维护。Docker Compose 使用实际服务名重启，systemd 使用对应服务，Windows 退出后重新启动，fnOS 在应用中心停止再启动。此页面不借用数据库恢复专用的重启回执接口。
 
 设置页进入和保存后读取状态，不新增 SSE 或定时诊断面板；必要错误写入现有主程序日志，用户沿用日志页面和部署日志查看。
 
@@ -50,18 +50,20 @@ Docker 中 `local_root` 为容器内路径。fnOS 原生安装需要为 QMediaSy
 
 HTTP 固定监听 `9005`，主机部分继承主站 `httpHost`；HTTPS 固定使用 `9006`，主机部分继承 `httpsHost`。未启用飞牛则都不监听；启用后先建立 HTTP，下面的证书与私钥两文件均存在时自动尝试额外的 HTTPS，两者共用实例，不自动把 HTTP 跳转为 HTTPS。
 
-内置 HTTPS 复用主站的证书文件：
+内置 HTTPS 与主站（`12332`）、Emby 302（`8094`）统一通过 `helpers.ResolveTLSCertPair()` 查找成对证书文件：优先读取当前配置目录 `ConfigDir` 下的 `server.crt` 与 `server.key`，缺失时回退到程序根目录 `RootDir/config/`（绝不跨目录混配）：
 
 ```text
-<程序根目录>/config/server.crt
-<程序根目录>/config/server.key
+<ConfigDir>/server.crt      （优先，Docker 为 /app/config/，fnOS 为共享配置目录 config/）
+<ConfigDir>/server.key
+<RootDir>/config/server.crt （回退）
+<RootDir>/config/server.key
 ```
 
-证书和私钥须匹配、允许 QMediaSync 进程读取，证书需适用于播放器使用的域名。Docker 通常对应 `/app/config/`；fnOS 原生包中程序根目录与业务共享配置目录可能不同，证书跟随主站 `RootDir/config`，不是随意放入业务共享目录。Emby302 仍读取自己的 `ConfigDir`，此次不统一或迁移旧路径，也不能把整个根 `config/` 软链接到共享目录。
+证书和私钥须匹配、允许 QMediaSync 进程读取，证书需适用于播放器使用的域名。fnOS 原生包请优先放入应用共享配置目录 `ConfigDir`，不能把整个根 `config/` 软链接到共享目录。
 
 缺任一文件时只运行 HTTP。两文件存在但不可读、证书密钥不匹配，或 HTTPS `9006` 绑定失败时，只关闭 HTTPS 并报告错误，HTTP `9005` 继续提供服务；HTTP 本身绑定失败才使飞牛模块停止。启动读取已存配置与网页保存共用保留端口校验；若固定端口与主站或 Emby302 的配置端口冲突，飞牛模块在绑定前拒绝启动并报告原因，为主站和 Emby302 保留监听端口。主站和 Emby302 继续各自运行。运行状态正常只证明服务已监听，不证明客户端信任证书、域名匹配或证书未过期。
 
-不提供证书上传、自动申请、续签、私钥入库、监控或热加载。新增或更换证书后重启 QMediaSync；同一健康配置重复保存不会为了重读证书而打断播放。已有 HTTPS 错误的实例可在修正问题后再次保存重试。
+不提供证书上传、自动申请、续签或私钥入库。已开启 HTTPS `9006` 监听的实例已接入共享 `proxyhttp.CertReloader`（`tls.Config.GetCertificate` 动态回调、支持无 SNI 客户端、默认 5 秒最小检查节流间隔），由 `acme.sh`/`certbot` 或挂载卷续期替换证书后自动热重载，异常或半写入时保留旧有效证书并记 `WARN` 日志；仅首次从无到有新增证书时需重启开启监听。已有 HTTPS 错误的实例可在修正问题后再次保存重试。
 
 飞牛上游地址的 HTTP／HTTPS 与客户端入口独立。上游 HTTPS 默认校验证书，不能通过 Emby 的 `insecure_skip_verify` 放宽；需要自签证书时按受信证书部署处理。
 
@@ -101,7 +103,7 @@ STRM 地址支持一层成对双引号、单引号或反引号包裹，兼容播
 | --- | --- |
 | 已保存但提示未应用，或 HTTP 未运行 | 查看实际错误，排除固定端口 `9005` 占用等原因后再次保存；不要把警告当作数据库保存失败 |
 | 端口绑定失败 | 释放占用 `9005`／`9006` 的其他程序，或调整宿主机端口映射、防火墙；宿主机映射不会改变容器内固定端口 |
-| HTTP 运行但 HTTPS 未运行 | 缺任一证书文件时是仅 HTTP；若有错误，核对证书、读取权限及 `9006` 占用。修正已有错误后可再次保存；健康实例新增／换证书需重启 |
+| HTTP 运行但 HTTPS 未运行 | 缺任一证书文件时是仅 HTTP；若有错误，核对证书、读取权限及 `9006` 占用。修正已有错误后可再次保存；首次从无到有新增证书开启 HTTPS 需重启，已启用 HTTPS 后的证书续期自动热重载 |
 | HTTPS 浏览器或播放器报证书错误 | 核对访问域名、完整证书链、有效期及客户端信任，不关闭上游证书校验代替修复 |
 | 能登录但 STRM 没被接管 | 核对客户端／飞牛版本、账号播放设置、准确媒体源、同一文件的两端路径、挂载和权限；下载还核对禁止下载。原生接口返回业务失败、网页或未知格式时仍透传 |
 | 兼容接口有媒体总数但列表为空 | 查询媒体库时带上 `ParentId`、非空 `Fields` 和正数 `Limit`；季和单集使用对应的 Shows 接口，详见 [兼容列表查询](../reference/fnos-proxy-api.md#兼容列表查询) |

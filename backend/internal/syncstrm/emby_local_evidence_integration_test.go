@@ -28,6 +28,7 @@ import (
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
 	"qmediasync/internal/realtime"
+	"qmediasync/internal/transfer"
 	v115open "qmediasync/internal/v115/openapi"
 )
 
@@ -130,13 +131,13 @@ func runLocalEvidenceScan(t *testing.T, root *models.SyncPath, full bool) models
 		}
 	})
 	// 走完整 Start；下载队列不派发任务，避免元数据传输混入扫描请求计数。
-	oldDownload, oldUpload := models.GlobalDownloadQueue, models.GlobalUploadQueue
-	download, upload := models.NewDq(1), models.NewUq(1)
-	models.GlobalDownloadQueue, models.GlobalUploadQueue = download, upload
+	oldDownload, oldUpload := transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue
+	download, upload := transfer.NewDownloadQueue(1), transfer.NewUploadQueue(1)
+	transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = download, upload
 	defer func() {
 		download.Stop()
 		upload.Stop()
-		models.GlobalDownloadQueue, models.GlobalUploadQueue = oldDownload, oldUpload
+		transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = oldDownload, oldUpload
 	}()
 	if err := syncer.Start(); err != nil {
 		t.Fatal(err)

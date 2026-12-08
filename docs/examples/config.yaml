@@ -1,8 +1,9 @@
 # QMediaSync 最小化引导配置示例（config.yaml）。
 # 首次保存或 74→75 升级完成后，程序会以原子 0600 权限重写本文件，
 # 仅保留启动阶段必需的宿主机监听地址、数据库连接、JWT 密钥与引导日志路径。
-# 业务与可运行时调节的设置（如日志等级与轮转策略、cacheSize、trustedOrigins、
-# emby302.*、authServer、newAuthServer、baiDuPanAppId）由数据库 settings / media_server_configs 维护；
+# 业务与可运行时调节的设置（如日志等级与轮转策略、cacheSize、trustedOrigins、trustedProxies、
+# outboundProxyUrl、githubMirrorUrl、emby302 proxy_options / custom_assets、authServer、
+# newAuthServer、baiDuPanAppId）由数据库 settings / media_server_configs 维护并 100% 免重启热生效；
 # 旧版本遗留的 strm.* 与 log.web 字段会被忽略并在重写时剥离。
 # 本文件仅作为示例，请不要把真实密码、Token 或生产密钥提交到仓库。
 

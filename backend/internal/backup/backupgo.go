@@ -77,7 +77,7 @@ func backup(backupType, reason string) (err error) {
 	if err := writeLogicalBackup(db.Db, backupRecordDir, func(table logicalTable) {
 		count++
 		SetRunningResult("backup", fmt.Sprintf("已备份 %s %d 条", table.ModelName, table.RowCount), totalTable, count, "")
-		helpers.AppLogger.Infof("表 [%s] 备份完成，共 %d 条数据", table.Name, table.RowCount)
+		helpers.AppLogger.Debugf("表 [%s] 备份完成，共 %d 条数据", table.Name, table.RowCount)
 	}); err != nil {
 		return err
 	}

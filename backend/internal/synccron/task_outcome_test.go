@@ -17,6 +17,7 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/syncstrm"
+	"qmediasync/internal/transfer"
 )
 
 type pausedLogWriter struct{ entered, release chan struct{} }
@@ -200,7 +201,7 @@ func TestQueueLateCancellationPreservesTerminalOutcome(t *testing.T) {
 	}
 	helpers.ConfigDir = t.TempDir()
 	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
-	models.GlobalDownloadQueue, models.GlobalUploadQueue = models.NewDq(1), models.NewUq(1)
+	transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = transfer.NewDownloadQueue(1), transfer.NewUploadQueue(1)
 	wantStatus, wantOutcome := models.SyncStatusCompleted, TaskSucceeded
 	writer := terminalLogWriter{message: "STRM 同步任务执行成功", entered: make(chan struct{}), release: make(chan struct{})}
 	root := t.TempDir()

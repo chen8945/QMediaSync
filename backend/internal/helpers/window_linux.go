@@ -10,6 +10,8 @@ import (
 	"runtime"
 
 	"golang.org/x/sys/unix"
+
+	"qmediasync/internal/platform"
 )
 
 var ExitChan chan struct{} = make(chan struct{})
@@ -56,7 +58,7 @@ func OpenBrowser(url string) error {
 }
 
 func lockInstanceFile(file *os.File) error {
-	return unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	return platform.LockFileExclusive(file)
 }
 
 // ShowAdminRecoveryResult 直接向终端交付恢复结果，密码不经过日志器。

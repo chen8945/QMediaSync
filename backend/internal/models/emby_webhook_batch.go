@@ -47,7 +47,7 @@ func ConfirmEmbyWebhookTargetAbsence(ctx context.Context, plan EmbyDeletionPlan,
 	if !slices.Contains(knownTargets[target.Key], embyJSON(target)) {
 		return fail(EmbyDeletionUnresolved, ErrEmbyIdentityAmbiguous)
 	}
-	release, err := acquireEmbyDeletionScope(ctx)
+	release, err := acquireEmbyDeletionScope(ctx, EmbyDeletionScopesForTargets([]EmbyDeletionTarget{target})...)
 	if err != nil {
 		return fail(EmbyDeletionFailed, err)
 	}

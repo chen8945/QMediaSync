@@ -506,7 +506,7 @@ func InitDB() (existing bool, err error) {
 			return true, err
 		}
 		if helpers.AppLogger != nil {
-			helpers.AppLogger.Info("数据库版本表已存在，跳过初始化数据库过程")
+			helpers.AppLogger.Debug("数据库版本表已存在，跳过初始化数据库过程")
 		}
 		return true, nil
 	}
@@ -597,7 +597,7 @@ func initScrapeSetting(conn *gorm.DB, stopOnError bool) error {
 	}
 	if count > 0 {
 		if !stopOnError && helpers.AppLogger != nil {
-			helpers.AppLogger.Info("刮削设置已存在，跳过初始化")
+			helpers.AppLogger.Debug("刮削设置已存在，跳过初始化")
 		}
 		return nil
 	}

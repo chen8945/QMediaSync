@@ -11,7 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
 	"qmediasync/internal/notification"
 	"qmediasync/internal/notificationmanager"
@@ -35,13 +37,13 @@ func (t *tvShowScrapeImpl) scrapeEpisode(taskIndex int, wg *sync.WaitGroup) {
 			helpers.AppLogger.Errorf("根据 ID 查询待刮削文件记录失败，ID：%d", mediaFileId)
 			continue
 		}
-		helpers.AppLogger.Infof("集刮削整理任务队列 %d 开始处理电视剧 %s 季 %d 集 %d", taskIndex, mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber)
+		helpers.AppLogger.Debugf("集刮削整理任务队列 %d 开始处理电视剧 %s 季 %d 集 %d", taskIndex, mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber)
 		err := t.Process(mediaFile)
 		if err != nil {
 			helpers.AppLogger.Errorf("集刮削整理任务队列 %d 刮削电视剧 %s 季 %d 集 %d 失败：原因=%q，错误类型=%T", taskIndex, mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber,
 				helpers.SafeLogError(err, t.settings.GetTmdbApiKey(), t.settings.GetTmdbAccessToken(), t.settings.GetFanartApiKey(), t.settings.GetAiApiKey()), err)
 		} else {
-			helpers.AppLogger.Infof("集刮削整理任务队列 %d 处理电视剧 %s 季 %d 集 %d 成功", taskIndex, mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber)
+			helpers.AppLogger.Debugf("集刮削整理任务队列 %d 处理电视剧 %s 季 %d 集 %d 成功", taskIndex, mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber)
 		}
 		// 触发单个刮削项完成事件
 		realtime.BroadcastEvent(realtime.EventScraperItemComplete, map[string]any{
@@ -101,7 +103,7 @@ func (t *tvShowScrapeImpl) Scrape(mediaFile *models.ScrapeMediaFile) error {
 		episodeImageList := make(map[string]string)
 		episodeImageList[mediaFile.GetEpisodePosterName()] = mediaFile.MediaEpisode.PosterPath
 		t.DownloadImages(episodePath, v115open.DEFAULTUA, episodeImageList)
-		helpers.AppLogger.Infof("电视剧 %s 季 %d 集 %d 生成 NFO 和下载图片成功，路径：%s", mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber, episodePath)
+		helpers.AppLogger.Debugf("电视剧 %s 季 %d 集 %d 生成 NFO 和下载图片成功，路径：%s", mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber, episodePath)
 	}
 	mediaFile.ScrapeFinish()
 	return nil
@@ -161,57 +163,89 @@ func (t *tvShowScrapeImpl) RemoveEpisodeTmpFiles(mediaFile *models.ScrapeMediaFi
 	}
 	for _, f := range episodeUploadFiles {
 		os.Remove(f.SourcePath)
-		helpers.AppLogger.Infof("删除集 %s 的刮削临时文件 %s 成功", mediaFile.Name, f.SourcePath)
+		helpers.AppLogger.Debugf("删除集 %s 的刮削临时文件 %s 成功", mediaFile.Name, f.SourcePath)
 	}
 }
 
 func (t *tvShowScrapeImpl) FinishEpisode(mediaFile *models.ScrapeMediaFile) {
-	mediaFile.StatusFinish()
-	// 检查是否全部完成
-	if models.GetUnFinishEpisodeCount(mediaFile) != 0 {
+	if mediaFile == nil {
 		return
 	}
-	// 电视剧所有的集已经全部完成，发送通知，删除来源
-	// 检查同批次的所有集是否都完成
-	// 检查是否已整理完成
+	mediaFile.StatusFinish()
+	key := tvShowFinishKey{
+		scrapePathID: mediaFile.ScrapePathId,
+		mediaID:      mediaFile.MediaId,
+		tmdbID:       mediaFile.TmdbId,
+		batchNo:      mediaFile.BatchNo,
+	}
+	if key.mediaID == 0 && key.tmdbID == 0 {
+		key.tvshowPath = mediaFile.TvshowPath
+	}
+
+	// 短锁保护完成状态检查与防重入标记，避免多集并发时重复发送整剧通知与重复删除来源目录。
+	t.finishMu.Lock()
+	if t.finishedShows == nil {
+		t.finishedShows = make(map[tvShowFinishKey]bool)
+	}
+	if t.finishedShows[key] {
+		t.finishMu.Unlock()
+		return
+	}
+	if models.GetUnFinishEpisodeCount(mediaFile) != 0 {
+		t.finishMu.Unlock()
+		return
+	}
+	// 检查同批次的所有集是否都进入终态
 	sameBatchMediaFiles := models.GetAllEpisodeByTvshow(mediaFile.TmdbId, mediaFile.BatchNo)
-	s := true
-	eList := make(map[int][]int, 0)
+	allDone := true
+	eList := make(map[int][]int)
 	for _, f := range sameBatchMediaFiles {
-		if slices.Contains([]models.ScrapeMediaStatus{models.ScrapeMediaStatusScanned, models.ScrapeMediaStatusScraped, models.ScrapeMediaStatusScraping, models.ScrapeMediaStatusRenaming}, f.Status) {
-			// 有未完成的记录，不删除目录
-			s = false
+		if slices.Contains([]models.ScrapeMediaStatus{
+			models.ScrapeMediaStatusScanned,
+			models.ScrapeMediaStatusScraped,
+			models.ScrapeMediaStatusScraping,
+			models.ScrapeMediaStatusRenaming,
+		}, f.Status) {
+			allDone = false
 			continue
-		}
-		// 检查季是否存在于 eList
-		if _, ok := eList[f.SeasonNumber]; !ok {
-			eList[f.SeasonNumber] = make([]int, 0)
 		}
 		eList[f.SeasonNumber] = append(eList[f.SeasonNumber], f.EpisodeNumber)
 	}
-	// 是否可以删除来源目录
-	if !s {
-		helpers.AppLogger.Infof("电视剧 %s 季 %d 集 %d 已完成，但还有未完成记录，不能删除来源目录", mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber)
+	if !allDone {
+		t.finishMu.Unlock()
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Debugf("电视剧 %s 季 %d 集 %d 已完成，但还有未完成记录，不能删除来源目录", mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber)
+		}
 		return
 	}
-	seasonStrArray := make([]string, 0)
-	for sn, se := range eList {
+	t.finishedShows[key] = true
+	t.finishMu.Unlock()
+
+	seasonNumbers := make([]int, 0, len(eList))
+	for sn := range eList {
+		seasonNumbers = append(seasonNumbers, sn)
+	}
+	sort.Ints(seasonNumbers)
+	seasonStrArray := make([]string, 0, len(seasonNumbers))
+	for _, sn := range seasonNumbers {
+		se := eList[sn]
 		if len(se) == 0 {
 			continue
 		}
-		// 对 se 进行升序排序
 		sort.Ints(se)
-		min := se[0]
-		max := se[len(se)-1]
-		if min == max {
-			seasonStrArray = append(seasonStrArray, fmt.Sprintf("S%02dE%02d", sn, min))
+		minEp := se[0]
+		maxEp := se[len(se)-1]
+		if minEp == maxEp {
+			seasonStrArray = append(seasonStrArray, fmt.Sprintf("S%02dE%02d", sn, minEp))
 		} else {
-			seasonStrArray = append(seasonStrArray, fmt.Sprintf("S%02dE%02d-%02d", sn, min, max))
+			seasonStrArray = append(seasonStrArray, fmt.Sprintf("S%02dE%02d-%02d", sn, minEp, maxEp))
 		}
 	}
 	seasonStr := strings.Join(seasonStrArray, ", ")
 	// 发送通知
-	helpers.AppLogger.Infof("电视剧 %s 刮削整理完成，新路径：%s，季集：%s", mediaFile.Name, mediaFile.NewPathName, seasonStr)
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("电视剧 %s 刮削整理完成，新路径：%s，季集：%s", mediaFile.Name, mediaFile.NewPathName, seasonStr)
+	}
 	if mediaFile.Media != nil {
 		notif := &models.Notification{
 			Type:         models.ScrapeFinished,
@@ -228,21 +262,17 @@ func (t *tvShowScrapeImpl) FinishEpisode(mediaFile *models.ScrapeMediaFile) {
 			}
 		}
 	}
-	// // 删除临时目录
-	// if mediaFile.SourceType == models.SourceTypeLocal {
-	// 	t.RemoveEpisodeTmpFiles(mediaFile)
-	// }
 	if mediaFile.ScrapeType == models.ScrapeTypeOnly || mediaFile.RenameType != models.RenameTypeMove || mediaFile.IsReScrape {
-		// 如果仅刮削，跳过
-		// 如果不是移动模式，跳过
-		// 如果是重新刮削（回退后），跳过删除源路径
-		// 如果不强制删除来源目录，跳过
-		// 如果视频在来源根目录，跳过
-		helpers.AppLogger.Infof("视频 %s 不符合删除来源目录的条件，跳过删除来源目录：%s", mediaFile.Name, mediaFile.Path)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Debugf("视频 %s 不符合删除来源目录的条件，跳过删除来源目录：%s", mediaFile.Name, mediaFile.Path)
+		}
+		return
+	}
+	if t.renameImpl == nil {
 		return
 	}
 	err := t.renameImpl.RemoveMediaSourcePath(mediaFile, t.scrapePath)
-	if err != nil {
+	if err != nil && helpers.AppLogger != nil {
 		helpers.AppLogger.Errorf("删除来源路径 %s 失败：错误类型=%T", mediaFile.TvshowPath, err)
 	}
 }
@@ -277,14 +307,14 @@ func (t *tvShowScrapeImpl) GenerateNewEpisodeName(mediaFile *models.ScrapeMediaF
 	mediaFile.NewVideoBaseName = baseName
 	mediaFile.VideoExt = ext
 	if mediaFile.ScrapeType == models.ScrapeTypeOnly {
-		helpers.AppLogger.Infof("仅刮削模式下，不改变文件名，生成去掉扩展名的文件名：%s，扩展名：%s", baseName, ext)
+		helpers.AppLogger.Debugf("仅刮削模式下，不改变文件名，生成去掉扩展名的文件名：%s，扩展名：%s", baseName, ext)
 		return
 	}
 	if t.scrapePath.FileNameTemplate != "" {
-		baseName = mediaFile.GenerateNameByTemplateOrKeep(t.scrapePath.FileNameTemplate, baseName) // 不含扩展名
+		baseName = GenerateNameByTemplateOrKeep(mediaFile, t.scrapePath.FileNameTemplate, baseName) // 不含扩展名
 	}
 	mediaFile.NewVideoBaseName = baseName
-	helpers.AppLogger.Infof("生成去掉扩展名的文件名：%s，扩展名：%s", baseName, ext)
+	helpers.AppLogger.Debugf("生成去掉扩展名的文件名：%s，扩展名：%s", baseName, ext)
 }
 
 func (t *tvShowScrapeImpl) GenerateEpisodeNfo(mediaFile *models.ScrapeMediaFile) error {
@@ -295,7 +325,7 @@ func (t *tvShowScrapeImpl) GenerateEpisodeNfo(mediaFile *models.ScrapeMediaFile)
 		originalTitle = fmt.Sprintf("%s #(%s)", mediaFile.MediaEpisode.EpisodeName, result)
 		SortTitle = fmt.Sprintf("%s #(%s)", result, mediaFile.MediaEpisode.EpisodeName)
 	}
-	episode := &helpers.TVShowEpisode{
+	episode := &mediautil.TVShowEpisode{
 		Title:         mediaFile.MediaEpisode.EpisodeName,
 		OriginalTitle: originalTitle,
 		SortTitle:     SortTitle,
@@ -312,7 +342,7 @@ func (t *tvShowScrapeImpl) GenerateEpisodeNfo(mediaFile *models.ScrapeMediaFile)
 		Plot:          fmt.Sprintf("<![CDATA[%s]]>", mediaFile.MediaEpisode.Overview),
 	}
 	if t.scrapePath.ExcludeNoImageActor {
-		episode.Actor = make([]helpers.Actor, 0)
+		episode.Actor = make([]mediautil.Actor, 0)
 		for _, actor := range mediaFile.Media.Actors {
 			if actor.Thumb != "" {
 				episode.Actor = append(episode.Actor, actor)
@@ -323,12 +353,12 @@ func (t *tvShowScrapeImpl) GenerateEpisodeNfo(mediaFile *models.ScrapeMediaFile)
 	}
 	episodePath := mediaFile.GetTmpFullSeasonPath()
 	episodeNfoFile := filepath.Join(episodePath, mediaFile.GetEpisodeNfoName())
-	err := helpers.WriteEpisodeNfo(episode, episodeNfoFile)
+	err := mediautil.WriteEpisodeNfo(episode, episodeNfoFile)
 	if err != nil {
 		helpers.AppLogger.Errorf("生成集的 NFO 文件失败，电视剧 %s 季 %d 集 %d，文件路径：%s，错误：%v", mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber, episodeNfoFile, err)
 		return err
 	} else {
-		helpers.AppLogger.Infof("生成集的 NFO 文件成功，电视剧 %s 季 %d 集 %d 文件路径：%s", mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber, episodeNfoFile)
+		helpers.AppLogger.Debugf("生成集的 NFO 文件成功，电视剧 %s 季 %d 集 %d 文件路径：%s", mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber, episodeNfoFile)
 	}
 	return nil
 }
@@ -452,5 +482,202 @@ func (t *tvShowScrapeImpl) UploadEpisodeScrapeFile(mediaFile *models.ScrapeMedia
 }
 
 func (t *tvShowScrapeImpl) RollbackEpisode(mediaFile *models.ScrapeMediaFile) error {
+	if mediaFile == nil {
+		return errors.New("回滚的剧集单集记录为空")
+	}
+	videoExt := mediaFile.VideoExt
+	if videoExt == "" {
+		videoExt = filepath.Ext(mediaFile.VideoFilename)
+	}
+	newEpisodeBaseName := helpers.SanitizePathSegments(fmt.Sprintf("%s - S%02dE%02d", mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber))
+	if newEpisodeBaseName == "" {
+		newEpisodeBaseName = strings.TrimSuffix(filepath.Base(mediaFile.VideoFilename), videoExt)
+	}
+
+	if mediaFile.ScrapeType == models.ScrapeTypeOnly {
+		destPath := mediaFile.GetDestFullSeasonPath()
+		files := []models.WillDeleteFile{
+			{FullFilePath: filepath.Join(destPath, mediaFile.GetEpisodeNfoName())},
+			{FullFilePath: filepath.Join(destPath, mediaFile.GetEpisodePosterName())},
+		}
+		if err := t.renameImpl.CheckAndDeleteFiles(mediaFile, files); err != nil {
+			helpers.AppLogger.Errorf("删除已上传的单集元数据文件失败：错误类型=%T", err)
+			return err
+		}
+	}
+
+	if mediaFile.ScrapeType == models.ScrapeTypeScrapeAndRename || mediaFile.ScrapeType == models.ScrapeTypeOnlyRename {
+		targetDirPath := mediaFile.TvshowPath
+		targetDirId := mediaFile.TvshowPathId
+		if mediaFile.HasRemoteSeasonPath() {
+			targetDirPath = mediaFile.Path
+			targetDirId = mediaFile.PathId
+		}
+
+		// 回滚外挂字幕文件
+		if mediaFile.MediaEpisode != nil {
+			if len(mediaFile.MediaEpisode.SubtitleFiles) == 0 && mediaFile.MediaEpisode.SubtitleFileJson != "" {
+				if subs, subErr := helpers.StringJson[[]*models.MediaMetaFiles](mediaFile.MediaEpisode.SubtitleFileJson); subErr == nil {
+					mediaFile.MediaEpisode.SubtitleFiles = subs
+				}
+			}
+		}
+		if mediaFile.MediaEpisode != nil && len(mediaFile.MediaEpisode.SubtitleFiles) > 0 {
+			for idx, sub := range mediaFile.MediaEpisode.SubtitleFiles {
+				if sub == nil {
+					continue
+				}
+				subExt := filepath.Ext(sub.FileName)
+				targetSubName := newEpisodeBaseName + subExt
+				subExists := false
+				if mediaFile.RenameType != models.RenameTypeMove {
+					origSubID := ""
+					if idx < len(mediaFile.SubtitleFiles) && mediaFile.SubtitleFiles[idx] != nil {
+						origSub := mediaFile.SubtitleFiles[idx]
+						if mediaFile.SourceType == models.SourceType115 {
+							origSubID = origSub.FileId
+						} else if targetDirId != "" {
+							origSubID = filepath.Join(targetDirId, filepath.Base(origSub.FileName))
+						}
+					} else if mediaFile.SourceType != models.SourceType115 && targetDirId != "" {
+						origSubID = filepath.Join(targetDirId, filepath.Base(sub.FileName))
+					}
+					if origSubID != "" {
+						if newSubID, _ := t.renameImpl.ExistsAndRename(origSubID, targetSubName); newSubID != "" {
+							subExists = true
+						}
+					}
+				}
+				if subExists || sub.FileId == "" {
+					continue
+				}
+				subFileName := filepath.Base(sub.FileId)
+				if mediaFile.SourceType == models.SourceType115 && sub.FileName != "" {
+					subFileName = filepath.Base(sub.FileName)
+				}
+				moveFile := models.MoveNewFileToSourceFile{
+					FileId:       sub.FileId,
+					FileFullPath: filepath.Join(targetDirPath, subFileName),
+					PathId:       targetDirId,
+				}
+				if err := t.renameImpl.MoveFiles(moveFile); err != nil {
+					helpers.AppLogger.Errorf("回滚移动字幕文件 %s 失败：错误类型=%T", sub.FileName, err)
+					continue
+				}
+				movedSubID := moveFile.FileId
+				if mediaFile.SourceType != models.SourceType115 && targetDirId != "" {
+					movedSubID = filepath.Join(targetDirId, filepath.Base(moveFile.FileId))
+				}
+				if err := t.renameImpl.Rename(movedSubID, targetSubName); err != nil {
+					helpers.AppLogger.Errorf("回滚重命名字幕文件 %s 失败：错误类型=%T", movedSubID, err)
+				}
+			}
+		}
+
+		// 回滚视频文件
+		targetVideoName := newEpisodeBaseName + videoExt
+		videoExists := false
+		if mediaFile.RenameType != models.RenameTypeMove {
+			origVideoID := mediaFile.VideoFileId
+			if mediaFile.SourceType != models.SourceType115 && targetDirId != "" {
+				origVideoID = filepath.Join(targetDirId, filepath.Base(mediaFile.VideoFilename))
+			}
+			if origVideoID != "" {
+				if newVideoID, _ := t.renameImpl.ExistsAndRename(origVideoID, targetVideoName); newVideoID != "" {
+					videoExists = true
+				}
+			}
+		}
+		if !videoExists {
+			destVideoID := ""
+			if mediaFile.MediaEpisode != nil {
+				destVideoID = mediaFile.MediaEpisode.VideoFileId
+			}
+			if destVideoID == "" && mediaFile.SourceType != models.SourceType115 && mediaFile.NewVideoBaseName != "" {
+				destVideoID = filepath.Join(mediaFile.GetDestFullSeasonPath(), mediaFile.NewVideoBaseName+videoExt)
+			}
+			if destVideoID == "" {
+				return fmt.Errorf("缺少已整理的视频文件标识，无法回滚电视剧 %s 季 %d 集 %d", mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber)
+			}
+			videoFileName := filepath.Base(destVideoID)
+			if mediaFile.SourceType == models.SourceType115 {
+				switch {
+				case mediaFile.MediaEpisode != nil && mediaFile.MediaEpisode.VideoFileName != "":
+					videoFileName = filepath.Base(mediaFile.MediaEpisode.VideoFileName)
+				case mediaFile.NewVideoBaseName != "":
+					videoFileName = filepath.Base(mediaFile.NewVideoBaseName + videoExt)
+				}
+			}
+			moveFile := models.MoveNewFileToSourceFile{
+				FileId:       destVideoID,
+				FileFullPath: filepath.Join(targetDirPath, videoFileName),
+				PathId:       targetDirId,
+			}
+			if err := t.renameImpl.MoveFiles(moveFile); err != nil {
+				helpers.AppLogger.Errorf("回滚移动视频文件失败：错误类型=%T", err)
+				return err
+			}
+			movedVideoID := moveFile.FileId
+			if mediaFile.SourceType != models.SourceType115 && targetDirId != "" {
+				movedVideoID = filepath.Join(targetDirId, filepath.Base(moveFile.FileId))
+			}
+			if err := t.renameImpl.Rename(movedVideoID, targetVideoName); err != nil {
+				helpers.AppLogger.Errorf("回滚重命名视频文件失败：错误类型=%T", err)
+				return err
+			}
+		}
+	}
+
+	// 检查同季、同剧是否还有其他待回滚/未删除的集，避免多集回滚时提前删除仍被其他集使用的目标目录和元数据。
+	var remainingSeasonCount int64
+	if mediaFile.MediaSeasonId > 0 {
+		if err := db.Db.Model(&models.ScrapeMediaFile{}).Where("media_season_id = ? AND id <> ?", mediaFile.MediaSeasonId, mediaFile.ID).Count(&remainingSeasonCount).Error; err != nil {
+			return err
+		}
+	}
+	var remainingShowCount int64
+	if mediaFile.MediaId > 0 {
+		if err := db.Db.Model(&models.ScrapeMediaFile{}).Where("media_id = ? AND id <> ?", mediaFile.MediaId, mediaFile.ID).Count(&remainingShowCount).Error; err != nil {
+			return err
+		}
+	}
+
+	if mediaFile.ScrapeType != models.ScrapeTypeOnly {
+		if mediaFile.MediaSeasonId > 0 && remainingSeasonCount == 0 && mediaFile.MediaSeason != nil && mediaFile.MediaSeason.PathId != "" {
+			if mediaFile.Media == nil || mediaFile.MediaSeason.PathId != mediaFile.Media.PathId {
+				if err := t.renameImpl.DeleteDir(mediaFile.MediaSeason.Path, mediaFile.MediaSeason.PathId); err != nil && !errors.Is(err, os.ErrNotExist) {
+					helpers.AppLogger.Errorf("删除目标季目录失败：错误类型=%T", err)
+					return err
+				}
+			}
+		}
+		if mediaFile.MediaId > 0 && remainingShowCount == 0 && mediaFile.Media != nil && mediaFile.Media.PathId != "" {
+			if err := t.renameImpl.DeleteDir(mediaFile.Media.Path, mediaFile.Media.PathId); err != nil && !errors.Is(err, os.ErrNotExist) {
+				helpers.AppLogger.Errorf("删除目标电视剧目录失败：错误类型=%T", err)
+				return err
+			}
+		}
+	}
+
+	if mediaFile.MediaEpisodeId > 0 {
+		if err := db.Db.Delete(&models.MediaEpisode{}, mediaFile.MediaEpisodeId).Error; err != nil {
+			return err
+		}
+	}
+	if mediaFile.ID > 0 {
+		if err := db.Db.Delete(&models.ScrapeMediaFile{}, mediaFile.ID).Error; err != nil {
+			return err
+		}
+	}
+	if mediaFile.MediaSeasonId > 0 && remainingSeasonCount == 0 {
+		if err := db.Db.Delete(&models.MediaSeason{}, mediaFile.MediaSeasonId).Error; err != nil {
+			return err
+		}
+	}
+	if mediaFile.MediaId > 0 && remainingShowCount == 0 {
+		if err := db.Db.Delete(&models.Media{}, mediaFile.MediaId).Error; err != nil {
+			return err
+		}
+	}
 	return nil
 }

@@ -92,7 +92,7 @@
 
 115 共享客户端按账号 ID 复用。授权提交成功后通过 `GetClient` 一次发布 APP ID、access_token 和 refresh_token 的完整凭据；普通业务通过 `GetCachedClient` 复用已有客户端，不用旧账号快照覆盖新凭据。待授权校验使用不进入共享缓存的临时客户端。
 
-115 授权替换不再先查询 `user_id` 再更新目标行，而是依赖 `idx_account_user_id` 部分唯一索引作为并发冲突的最终判定；SQLite 下这条单语句更新没有读快照升级窗口。SQLite 连接池仍固定为一个连接，以串行化其他写事务；连接池边界见 [数据库运维](../operations/database.md)。数据库返回的账号身份唯一性错误会映射为稳定的模型错误，调用方可安全保留旧授权并提示重复账号。
+115 授权替换不再先查询 `user_id` 再更新目标行，而是依赖 `provider_user_id` 列上的 `idx_accounts_provider_user_id` 部分唯一索引作为并发冲突的最终判定；SQLite 下这条单语句更新没有读快照升级窗口。SQLite 连接池仍固定为一个连接，以串行化其他写事务；连接池边界见 [数据库运维](../operations/database.md)。数据库返回的账号身份唯一性错误会映射为稳定的模型错误，调用方可安全保留旧授权并提示重复账号。
 
 百度网盘 OAuth 也遵循相同的失败保护：先使用新 access token 的临时客户端获取用户信息，再用一条原子 `UPDATE` 同时写入新凭据和 `user_id`/`username`。如果用户 ID 唯一性冲突或更新失败，旧凭据和旧用户信息保持不变。
 
@@ -106,13 +106,13 @@
 
 | 失败类别 | 判定 | 行为 |
 | --- | --- | --- |
-| 凭证失效 | 业务码 40140116（已解除授权）、40140119（refresh_token 已过期）、40140114/40140115/40140120（格式/签名/校验失败） | 清空数据库与共享客户端凭据，写入 `token_failed_reason`，发布 `V115TokenInValidEvent` 并发送重新授权通知 |
+| 凭证失效 | 业务码 40140116（已解除授权）、40140119（refresh_token 已过期）、40140114/40140115/40140120（格式/签名/校验失败） | 清空数据库与共享客户端凭据，写入 `token_failed_reason`，触发由 `v115open.SetTokenInvalidCallback`（`backend/internal/v115/openapi/auth.go`，在 `backend/internal/app/bootstrap.go` 装配）注册的同步失效回调并发送重新授权通知 |
 | 可重试失败 | 网络错误（DNS、超时、连接失败）、40140117（刷新太频繁）、40140121（刷新失败） | 保留数据库与客户端凭据，仅记录日志，等待下一轮 cron 重试 |
 
 - 刷新请求对网络类错误做请求内重试：最多 5 次、间隔 10 秒，让瞬时网络抖动在一轮内消化。
 - 40140117 与凭证失效码不做请求内重试，避免对着频控或已死亡的 refresh_token 连续发请求。
-- `v115open.IsRefreshTokenDead` 是凭证失效判定的唯一入口，`synccron` 和 `RefreshToken` 共用该判定；只有它返回 true 时才允许清空凭据或发布凭证失效事件。
-- 数据库凭据清空仍走 `ClearTokenIfCurrent` / `ClearTokenIfCredentialsMatch` 条件更新，事件处理器与定时任务并发时凭据已更新的一方获胜。
+- `v115open.IsRefreshTokenDead` 是凭证失效判定的唯一入口，`synccron` 和 `RefreshToken` 共用该判定；只有它返回 true 时才允许清空凭据或触发凭证失效回调。
+- 数据库凭据清空仍走 `ClearTokenIfCurrent` / `ClearTokenIfCredentialsMatch` 条件更新，失效回调与定时任务并发时凭据已更新的一方获胜。
 
 ### 百度网盘刷新
 
@@ -180,7 +180,7 @@ OpenList 登录使用请求开始时的地址、用户名、密码和 Token 快�
 - 授权结果必须在新令牌和用户信息都验证成功后原子写入；失败不能产生部分授权更新。
 - OpenList 登录结果回写内存与数据库时均校验发起时的配置；保存回调不能用重新读取的最新配置替代原快照。
 - OpenList 单次认证恢复独立于普通重试预算；同一逻辑请求第二次被拒绝后不得继续刷新，网络重试次数也不得因此增加。
-- 网络错误、频控（40140117）和可重试失败（40140121）不得清空凭据、不得发布 `V115TokenInValidEvent`，也不得发送重新授权通知。
+- 网络错误、频控（40140117）和可重试失败（40140121）不得清空凭据、不得触发由 `v115open.SetTokenInvalidCallback` 注册的凭证失效回调，也不得发送重新授权通知。
 - 只有 115 明确判定 refresh_token 无法继续使用（40140114/40140115/40140116/40140119/40140120）时才允许清空凭据并通知重新授权。
 - 百度网盘仅 OAuth 错误 `invalid_grant` / `expired_token` 允许清空凭据并通知重新授权；中转不可达、响应格式异常和 `invalid_client` 等配置类错误保留凭据等待重试。
 - 百度网盘刷新响应缺少有效凭据字段时禁止零值写入数据库；中转未返回新 refresh_token 时沿用旧值。

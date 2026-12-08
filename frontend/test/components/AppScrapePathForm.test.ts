@@ -58,7 +58,7 @@ const mountForm = async (existing?: Partial<ScrapePath>, accountList = accounts)
       status: 200,
       data: {
         status: 200,
-        data: url.endsWith('/scrape/pathes/12') ? { ...directory, ...existing } : accountList,
+        data: url.endsWith('/scrape/paths/12') ? { ...directory, ...existing } : accountList,
       },
     })),
     post: vi.fn().mockResolvedValue({ status: 200, data: { status: 200, data: null } }),
@@ -66,12 +66,13 @@ const mountForm = async (existing?: Partial<ScrapePath>, accountList = accounts)
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: '/scrape/add', component: { template: '<div />' } },
-      { path: '/scrape/edit/:id', component: { template: '<div />' } },
-      { path: '/scrape/pathes', name: 'scrape-pathes', component: { template: '<div />' } },
+      { path: '/scrape-path/add', component: { template: '<div />' } },
+      { path: '/scrape-path/edit/:id', component: { template: '<div />' } },
+      { path: '/scrape-paths', name: 'scrape-paths', component: { template: '<div />' } },
+      { path: '/settings/scrape', name: 'settings-scrape', component: { template: '<div />' } },
     ],
   })
-  await router.push(existing ? '/scrape/edit/12' : '/scrape/add')
+  await router.push(existing ? '/scrape-path/edit/12' : '/scrape-path/add')
   const wrapper = mount(AppScrapePathForm, {
     attachTo: document.body,
     global: {
@@ -272,11 +273,12 @@ describe('刮削目录表单请求失败行为', () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/scrape/add', component: { template: '<div />' } },
-        { path: '/scrape/pathes', name: 'scrape-pathes', component: { template: '<div />' } },
+        { path: '/scrape-path/add', component: { template: '<div />' } },
+        { path: '/scrape-paths', name: 'scrape-paths', component: { template: '<div />' } },
+        { path: '/settings/scrape', name: 'settings-scrape', component: { template: '<div />' } },
       ],
     })
-    await router.push('/scrape/add')
+    await router.push('/scrape-path/add')
     const wrapper = mount(AppScrapePathForm, {
       attachTo: document.body,
       global: {
@@ -586,7 +588,7 @@ describe('刮削目录表单账号校验与加载失败锁定', () => {
     let shouldFail = true
     const http = {
       get: vi.fn(async (url: string) => {
-        if (url.endsWith('/scrape/pathes/12')) {
+        if (url.endsWith('/scrape/paths/12')) {
           if (shouldFail) {
             return {
               status: 500,
@@ -608,11 +610,12 @@ describe('刮削目录表单账号校验与加载失败锁定', () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/scrape/edit/:id', component: { template: '<div />' } },
-        { path: '/scrape/pathes', name: 'scrape-pathes', component: { template: '<div />' } },
+        { path: '/scrape-path/edit/:id', component: { template: '<div />' } },
+        { path: '/scrape-paths', name: 'scrape-paths', component: { template: '<div />' } },
+        { path: '/settings/scrape', name: 'settings-scrape', component: { template: '<div />' } },
       ],
     })
-    await router.push('/scrape/edit/12')
+    await router.push('/scrape-path/edit/12')
     const wrapper = mount(AppScrapePathForm, {
       attachTo: document.body,
       global: {
@@ -671,5 +674,44 @@ describe('刮削目录表单账号校验与加载失败锁定', () => {
         .find((btn) => btn.text().trim() === '保存修改')!
         .attributes('disabled'),
     ).toBeUndefined()
+  })
+
+  it('AI 识别模式支持跟随全局/禁用/辅助/强制四种选项，保留空值继承并指向规范刮削设置锚点', async () => {
+    const created = await mountForm(undefined, [])
+    const aiField = field(created.wrapper, '启用 AI 识别')
+    const radioValues = aiField.findAll('input[type="radio"]').map((el) => el.attributes('value'))
+    expect(radioValues).toEqual(['', 'off', 'assist', 'enforce'])
+    expect(aiField.get<HTMLInputElement>('input[type="radio"][value=""]').element.checked).toBe(
+      true,
+    )
+    expect(aiField.text()).toContain('跟随全局')
+    expect(aiField.text()).toContain('优先使用常规规则解析，无法识别时再调用 AI')
+    expect(aiField.text()).toContain('不再回退常规规则')
+    expect(aiField.text()).toContain('自定义接口地址、API Key 和模型名称')
+
+    const hrefs = created.wrapper.findAll('a').map((link) => link.attributes('href'))
+    expect(hrefs).toContain('/settings/scrape#ai')
+    expect(hrefs).toContain('/settings/scrape#tmdb')
+    expect(hrefs.some((href) => href?.includes('scrape-pathes'))).toBe(false)
+
+    // 跟随全局时提示词可编辑；切为禁用后提示词输入框禁用
+    expect(field(created.wrapper, '提示词').get('textarea').attributes('disabled')).toBeUndefined()
+    await choose(created.wrapper, 'off')
+    expect(field(created.wrapper, '提示词').get('textarea').attributes('disabled')).toBeDefined()
+
+    // 编辑已保存为跟随全局（enable_ai: ''）的目录时，不回退为 off，提交保留空值继承
+    const inherited = await mountForm({ enable_ai: '' })
+    expect(
+      field(inherited.wrapper, '启用 AI 识别').get<HTMLInputElement>(
+        'input[type="radio"][value=""]',
+      ).element.checked,
+    ).toBe(true)
+    await inherited.submit()
+    expect(inherited.http.post).toHaveBeenCalledWith(
+      '/api/scrape/paths',
+      expect.objectContaining({ id: 12, enable_ai: '' }),
+      expect.any(Object),
+    )
+    expect(inherited.router.currentRoute.value.path).toBe('/scrape-paths')
   })
 })

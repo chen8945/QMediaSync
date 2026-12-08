@@ -137,7 +137,17 @@ type EmbyItemSnapshot struct {
 	pathConfig             *MediaServerConfig
 	frozenSources          []EmbySnapshotSource
 	evidenceItem           *EmbyMediaItem
-	preparedSTRMReferences map[int]embyPreparedSTRMReference
+	preparedSTRMReferences map[int]EmbyPreparedSTRMReference
+}
+
+// SetPreparedSTRMReferences 设置本次快照准备阶段探测到的受管 STRM 引用结果。
+func (s *EmbyItemSnapshot) SetPreparedSTRMReferences(refs map[int]EmbyPreparedSTRMReference) {
+	s.preparedSTRMReferences = refs
+}
+
+// SetFrozenSources 设置本次快照准备阶段已冻结的媒体来源列表。
+func (s *EmbyItemSnapshot) SetFrozenSources(sources []EmbySnapshotSource) {
+	s.frozenSources = sources
 }
 
 type EmbyIndexToken struct {
@@ -924,6 +934,11 @@ func embyFrozenFileFromSyncFile(file SyncFile, accountIdentity, sourceID string)
 		FileCreatedAt:    file.CreatedAt,
 		SourceID:         sourceID,
 	}
+}
+
+// FreezeEmbyFile 结合同步根目录与账号主体冻结单个 SyncFile 的删除前证据。
+func FreezeEmbyFile(tx *gorm.DB, file SyncFile, sourceID, itemPath string, configs ...*MediaServerConfig) (EmbyFrozenFile, error) {
+	return freezeEmbyFile(tx, file, sourceID, itemPath, configs...)
 }
 
 func freezeEmbyFile(tx *gorm.DB, file SyncFile, sourceID, itemPath string, configs ...*MediaServerConfig) (EmbyFrozenFile, error) {

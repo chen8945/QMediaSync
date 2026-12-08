@@ -14,7 +14,6 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
-	"qmediasync/internal/helpers"
 	"qmediasync/internal/openlist"
 )
 
@@ -28,8 +27,8 @@ func setupOpenListAuthorizationTest(t *testing.T) {
 	sqlDB.SetMaxOpenConns(1)
 	sqlDB.SetMaxIdleConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	helpers.InitEventBus()
-	t.Cleanup(helpers.InitEventBus)
+	openlist.SetTokenSaveCallback(nil)
+	t.Cleanup(func() { openlist.SetTokenSaveCallback(nil) })
 }
 
 // 跨子测试分配独立账号 ID，避免内存 SQLite 从 1 重排后命中进程级 OpenList 客户端缓存。
@@ -107,7 +106,7 @@ func TestOpenListRefreshPreservesSavedConfiguration(t *testing.T) {
 			}))
 			account := createOpenListAuthorizationTestAccount(t, server.URL+"/old")
 			client := account.GetOpenListClient()
-			helpers.SubscribeSync(helpers.SaveOpenListTokenEvent, func(event helpers.Event) helpers.EventResult {
+			openlist.SetTokenSaveCallback(func(event openlist.TokenSaveEvent) error {
 				if stage == "save_event" {
 					block()
 				}
@@ -162,10 +161,10 @@ func TestOpenListTokenSaveChecksOriginalCredentialsAtWrite(t *testing.T) {
 			defer server.Close()
 			account := createOpenListAuthorizationTestAccount(t, server.URL)
 			client := account.GetOpenListClient()
-			events := make(chan helpers.Event, 1)
-			helpers.SubscribeSync(helpers.SaveOpenListTokenEvent, func(event helpers.Event) helpers.EventResult {
+			events := make(chan openlist.TokenSaveEvent, 1)
+			openlist.SetTokenSaveCallback(func(event openlist.TokenSaveEvent) error {
 				events <- event
-				return helpers.EventResult{Success: true}
+				return nil
 			})
 			if _, err := client.GetToken(); err != nil {
 				t.Fatal(err)
@@ -249,7 +248,7 @@ func TestUpdateOpenListFailedValidationOrSavePreservesAuthorization(t *testing.T
 			account := createOpenListAuthorizationTestAccount(t, server.URL)
 			original := *account
 			client := account.GetOpenListClient()
-			helpers.SubscribeSync(helpers.SaveOpenListTokenEvent, func(event helpers.Event) helpers.EventResult {
+			openlist.SetTokenSaveCallback(func(event openlist.TokenSaveEvent) error {
 				saves.Add(1)
 				return HandleOpenListTokenSaveSync(event)
 			})
@@ -389,7 +388,7 @@ func TestCreateOpenListAccountValidatesBeforePublishing(t *testing.T) {
 			defer server.Close()
 			// 账号 ID 尚未生成的两个候选配置也不能通过缓存 0 互相覆盖。
 			untouched := openlist.NewClient(0, server.URL+"/original", "original-user", "original-password", "original-token")
-			helpers.SubscribeSync(helpers.SaveOpenListTokenEvent, func(event helpers.Event) helpers.EventResult {
+			openlist.SetTokenSaveCallback(func(event openlist.TokenSaveEvent) error {
 				saves.Add(1)
 				return HandleOpenListTokenSaveSync(event)
 			})
@@ -436,9 +435,9 @@ func TestCreateOpenListAccountsKeepCandidateClientsIsolated(t *testing.T) {
 	ready, gate := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(gate) })
 	var saves atomic.Int64
-	helpers.SubscribeSync(helpers.SaveOpenListTokenEvent, func(helpers.Event) helpers.EventResult {
+	openlist.SetTokenSaveCallback(func(openlist.TokenSaveEvent) error {
 		saves.Add(1)
-		return helpers.EventResult{Success: true}
+		return nil
 	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

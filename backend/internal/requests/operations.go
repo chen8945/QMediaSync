@@ -437,24 +437,57 @@ func (r ManualSyncRequest) Validate() error {
 
 // SaveRelScrapePathRequest 保存同步路径和刮削路径关联请求。
 type SaveRelScrapePathRequest struct {
-	SyncPathID          uint   `json:"sync_path_id" form:"sync_path_id"`
-	LegacySyncPathID    uint   `json:"id" form:"id"`
-	ScrapePathIDs       []uint `json:"scrape_path_ids" form:"scrape_path_ids"`
-	LegacyScrapePathIDs []uint `json:"scrape_path_id" form:"scrape_path_id"`
+	SyncPathID    uint   `json:"sync_path_id" form:"sync_path_id"`
+	ScrapePathIDs []uint `json:"scrape_path_ids" form:"scrape_path_ids"`
 }
 
 // Validate 校验同步路径和刮削路径关联请求。
-func (r *SaveRelScrapePathRequest) Validate() error {
-	if r.SyncPathID == 0 {
-		r.SyncPathID = r.LegacySyncPathID
-	}
-	if r.ScrapePathIDs == nil {
-		r.ScrapePathIDs = r.LegacyScrapePathIDs
-	}
+func (r SaveRelScrapePathRequest) Validate() error {
 	if err := validation.PositiveID("sync_path_id", r.SyncPathID); err != nil {
 		return err
 	}
 	return validateIDItems("scrape_path_ids", r.ScrapePathIDs)
+}
+
+// NormalizedScrapePathIDs 返回去重后的刮削路径 ID 列表。
+func (r SaveRelScrapePathRequest) NormalizedScrapePathIDs() []uint {
+	if len(r.ScrapePathIDs) == 0 {
+		return []uint{}
+	}
+	return IDListRequest{IDs: r.ScrapePathIDs}.NormalizedIDs()
+}
+
+// GetScrapeStrmPathsRequest 查询刮削路径关联同步目录请求。
+type GetScrapeStrmPathsRequest struct {
+	ScrapePathID uint `json:"scrape_path_id" form:"scrape_path_id"`
+}
+
+// Validate 校验刮削路径关联同步目录查询请求。
+func (r GetScrapeStrmPathsRequest) Validate() error {
+	return validation.PositiveID("scrape_path_id", r.ScrapePathID)
+}
+
+// ScrapeRecordsRequest 刮削记录分页查询请求。
+type ScrapeRecordsRequest struct {
+	Page     int    `form:"page" json:"page"`
+	PageSize int    `form:"page_size" json:"page_size"`
+	Type     string `form:"type" json:"type"`
+	Status   string `form:"status" json:"status"`
+	Name     string `form:"name" json:"name"`
+}
+
+// Validate 校验并规范化刮削记录分页查询请求。
+func (r *ScrapeRecordsRequest) Validate() error {
+	if r.Page == 0 {
+		r.Page = 1
+	}
+	if err := validation.RangeInt("page", r.Page, 1, 1<<30); err != nil {
+		return err
+	}
+	if r.PageSize == 0 {
+		r.PageSize = 100
+	}
+	return validation.RangeInt("page_size", r.PageSize, 1, 1<<30)
 }
 
 // SaveScrapeStrmPathRequest 保存刮削路径关联的 STRM 路径请求。
@@ -526,6 +559,33 @@ type LogFileRequest struct {
 // Validate 校验日志文件请求。
 func (r LogFileRequest) Validate() error {
 	return validateLogPath(r.Path)
+}
+
+// CatchUpLogsRequest 按完整行分页补读日志请求。
+type CatchUpLogsRequest struct {
+	LogFileRequest
+	FileID string `form:"file_id" json:"file_id"`
+	Cursor int64  `form:"cursor" json:"cursor"`
+	Limit  *int   `form:"limit" json:"limit"`
+}
+
+// Validate 校验日志补读请求参数。
+func (r CatchUpLogsRequest) Validate() error {
+	if err := r.LogFileRequest.Validate(); err != nil {
+		return err
+	}
+	if r.Cursor < 0 {
+		return validation.New("cursor", "不能小于 0")
+	}
+	return validation.RangeInt("limit", r.NormalizedLimit(), 1, 1000)
+}
+
+// NormalizedLimit 返回生效的补读行数上限，未指定时默认 500。
+func (r CatchUpLogsRequest) NormalizedLimit() int {
+	if r.Limit == nil {
+		return 500
+	}
+	return *r.Limit
 }
 
 // TmpImageRequest 临时图片请求。

@@ -65,7 +65,12 @@ SQLite 和 PostgreSQL 共用 GORM 日志配置：忽略 `ErrRecordNotFound` 日�
 
 前端只有在 HTTP 与业务响应都成功时才提示修复成功；失败使用安全错误说明，不展示数据库内部异常。
 
-`POST /api/database/delete-all-table` 调用 `BatchDropTable()` 删除 `AllTables` 中的全部表，属于高风险清库操作。执行前必须确认备份可用，并在维护窗口内操作。
+`POST /api/database/delete-all-table`（仅允许浏览器登录会话调用，API Key 返回 `403 FORBIDDEN`）属于不可逆的高风险清库操作。执行前必须确认备份可用，并在维护窗口内操作。该接口不再裸调用删表，而是执行完整的排空与维护门禁流程：
+
+1. 先检查 `db.IsMaintenance` 与进程内防重入开关（并发或已进入维护状态时直接返回 `503 / DATABASE_MAINTENANCE` 与 `Retry-After: 30`、`data.restart_required: true`）。
+2. 基于 `context.WithoutCancel` 创建 `30s` 排空上下文，停止全部后台调度／队列／预加载（`backup.StopBackgroundTasks`）及设置写入通道（`StopSettingsRuntime` / `StopMediaLibrarySettingsRuntime`）。
+3. 通过 `db.BeginMaintenance` 获取独占维护门禁并按 `models.AllTables` 顺序删表；若停止后台或等待在途 DB 操作超时，则不继续删表但保持维护门禁激活。
+4. 无论删表是否中途出错，收尾阶段均立即停止保活并就地清理进程态缓存与运行时（`configruntime.Reset()`、`db.Cache.Clear()`、`models.ResetRuntimeSettingsState()`、`resetNetFileCache()`、`realtime.GlobalLifecycle.Shutdown()`），同时清理当前浏览器会话 Cookie；成功时返回 `200` 及 `data.restart_required: true`，要求重启应用并重新初始化。
 
 ### 历史数据自动留存与手动清理
 

@@ -1,25 +1,44 @@
 <script setup lang="ts">
 import { onDeactivated, ref, watch } from 'vue'
-import { fetchStrmResults, strmResultStatus, type StrmResult } from '@/api/strmResults'
+import {
+  cancelStrmTask,
+  fetchStrmResults,
+  strmRefreshStatus,
+  strmResultStatus,
+  type StrmResult,
+} from '@/api/strmResults'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useHttpClient } from '@/http/client'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
+import { showOperationResult } from '@/utils/operationFeedback'
+import { sourceTypeMap, sourceTypeTagMap } from '@/utils/sourceTypeUtils'
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 
 const requestGate = useActiveRequestGate()
 const visible = defineModel<boolean>({ required: true })
-const props = defineProps<{ uploadTaskId?: number; syncPathId?: number }>()
+const props = defineProps<{
+  uploadTaskId?: number
+  syncPathId?: number
+  directoryUploadRuleId?: number
+}>()
 const http = useHttpClient()
 const { isMobile } = useDeviceType()
 const items = ref<StrmResult[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
-const parent = ref<StrmResult>()
+const parent = ref<StrmResult | undefined>(undefined)
 const loading = ref(false)
+const cancellingIds = ref<Set<number>>(new Set())
 
 type StrmResultTagType = 'success' | 'primary' | 'warning' | 'danger' | 'info'
+
+const CANCELLABLE_STATUSES = new Set(['pending', 'running', 'finalizing', 'waiting_children'])
+
+const isBatchTask = (row: StrmResult) =>
+  row.task_type === 'batch_files' || row.task_type === 'directory_scan'
 
 function statusTagType(status: string): StrmResultTagType {
   switch (status) {
@@ -27,6 +46,26 @@ function statusTagType(status: string): StrmResultTagType {
       return 'success'
     case 'running':
     case 'finalizing':
+    case 'waiting_children':
+      return 'primary'
+    case 'skipped':
+    case 'pending':
+      return 'warning'
+    case 'failed':
+      return 'danger'
+    default:
+      return 'info'
+  }
+}
+
+function refreshStatusTagType(status?: string): StrmResultTagType {
+  switch (status) {
+    case 'submitted':
+    case 'completed':
+      return 'success'
+    case 'pending':
+    case 'queued':
+    case 'retrying':
       return 'primary'
     case 'skipped':
       return 'warning'
@@ -35,6 +74,39 @@ function statusTagType(status: string): StrmResultTagType {
     default:
       return 'info'
   }
+}
+
+function sourceLabel(sourceType?: string): string {
+  if (!sourceType) return ''
+  return sourceTypeMap[sourceType] ?? sourceType
+}
+
+function sourceTagType(sourceType?: string): StrmResultTagType {
+  if (!sourceType) return 'info'
+  return (sourceTypeTagMap[sourceType] as StrmResultTagType | undefined) ?? 'info'
+}
+
+function canCancelTask(row: StrmResult): boolean {
+  return CANCELLABLE_STATUSES.has(row.status)
+}
+
+function isCancelling(id: number): boolean {
+  return cancellingIds.value.has(id)
+}
+
+function hasChangeCounts(row: StrmResult): boolean {
+  return typeof row.changed_items === 'number' || typeof row.new_meta_items === 'number'
+}
+
+function formatChangeSummary(row: StrmResult): string {
+  const parts: string[] = []
+  if (typeof row.changed_items === 'number') {
+    parts.push(`变更 ${row.changed_items}`)
+  }
+  if (typeof row.new_meta_items === 'number') {
+    parts.push(`新增元数据 ${row.new_meta_items}`)
+  }
+  return parts.join('，')
 }
 
 async function load() {
@@ -46,6 +118,7 @@ async function load() {
       page_size: pageSize.value,
       upload_task_id: props.uploadTaskId,
       sync_path_id: props.syncPathId,
+      directory_upload_rule_id: props.directoryUploadRuleId,
       parent_task_id: parent.value?.id,
     })
     if (requestGate.isCurrent(requestId)) {
@@ -62,6 +135,23 @@ async function load() {
     if (requestGate.isCurrent(requestId)) {
       loading.value = false
     }
+  }
+}
+
+async function handleCancelTask(row: StrmResult) {
+  if (!requestGate.isActive() || cancellingIds.value.has(row.id) || !canCancelTask(row)) return
+  cancellingIds.value.add(row.id)
+  try {
+    const result = await cancelStrmTask(http, row.id)
+    if (!requestGate.isActive()) return
+    const fallback = result.data.already_cancelled ? '该 STRM 任务已取消' : 'STRM 任务已取消'
+    showOperationResult(result, fallback, { includeFallbackWithWarnings: false })
+    void load()
+  } catch (error) {
+    if (!requestGate.isActive()) return
+    notifyHttpError(error, '取消 STRM 任务失败')
+  } finally {
+    cancellingIds.value.delete(row.id)
   }
 }
 
@@ -82,7 +172,7 @@ onDeactivated(() => {
 })
 
 watch(
-  () => [visible.value, props.uploadTaskId, props.syncPathId],
+  () => [visible.value, props.uploadTaskId, props.syncPathId, props.directoryUploadRuleId],
   () => {
     requestGate.invalidate()
     if (!visible.value) {
@@ -99,7 +189,7 @@ watch(
 </script>
 
 <template>
-  <el-dialog v-model="visible" title="STRM 处理结果" width="min(960px, calc(100vw - 32px))">
+  <el-dialog v-model="visible" title="STRM 处理结果" width="min(1120px, calc(100vw - 32px))">
     <div class="strm-results-dialog">
       <p class="strm-results-dialog__tip">
         上传完成或 Webhook 接收成功只表示进入处理队列。已跳过的文件会保留上传源文件。
@@ -125,21 +215,36 @@ watch(
           empty-text="暂无 STRM 后处理记录"
         >
           <template v-if="!isMobile">
-            <el-table-column prop="id" label="任务 ID" width="96">
+            <el-table-column prop="id" label="任务 ID" width="90">
               <template #default="{ row, $index }">
                 <span v-if="$index >= 0" class="strm-results-dialog__id qms-mono qms-tabular"
                   >#{{ row.id }}</span
                 >
               </template>
             </el-table-column>
-            <el-table-column label="文件或目录" min-width="180"
-              ><template #default="{ row, $index }"
-                ><template v-if="$index >= 0">{{
-                  row.file_name || row.directory_path || '批量文件'
-                }}</template></template
-              ></el-table-column
-            >
-            <el-table-column label="状态" min-width="130">
+            <el-table-column label="来源" width="104">
+              <template #default="{ row, $index }">
+                <template v-if="$index >= 0">
+                  <el-tag
+                    v-if="row.source_type"
+                    :type="sourceTagType(row.source_type)"
+                    size="small"
+                    effect="light"
+                  >
+                    {{ sourceLabel(row.source_type) }}
+                  </el-tag>
+                  <span v-else class="strm-results-dialog__muted">—</span>
+                </template>
+              </template>
+            </el-table-column>
+            <el-table-column label="文件或目录" min-width="180">
+              <template #default="{ row, $index }">
+                <span v-if="$index >= 0" class="strm-results-dialog__target">
+                  {{ row.file_name || row.directory_path || row.path || '批量文件' }}
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="124">
               <template #default="{ row, $index }">
                 <el-tag
                   v-if="$index >= 0"
@@ -151,37 +256,102 @@ watch(
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="跳过原因" min-width="140">
+            <el-table-column label="媒体库刷新" width="120">
               <template #default="{ row, $index }">
                 <template v-if="$index >= 0">
-                  <span
-                    v-if="row.skip_reason || row.status === 'skipped'"
-                    class="strm-results-dialog__skip-reason"
+                  <el-tag
+                    v-if="row.refresh_status"
+                    :type="refreshStatusTagType(row.refresh_status)"
+                    size="small"
+                    effect="light"
                   >
-                    {{ row.skip_reason || '未记录' }}
-                  </span>
+                    {{ strmRefreshStatus(row.refresh_status) }}
+                  </el-tag>
                   <span v-else class="strm-results-dialog__muted">—</span>
                 </template>
               </template>
             </el-table-column>
-            <el-table-column label="目录 / 批量统计" min-width="220"
-              ><template #default="{ row, $index }"
-                ><template v-if="$index >= 0 && row.task_type !== 'file'"
-                  ><span class="qms-tabular"
-                    >总计 {{ row.total_items ?? '未记录' }}，完成
-                    {{ row.accepted_items ?? '未记录' }}，失败
-                    {{ row.failed_items ?? '未记录' }}，跳过
-                    {{ row.skipped_items ?? '未记录' }}</span
-                  ><el-button
-                    class="strm-results-dialog__children-btn"
-                    link
-                    type="primary"
-                    @click="showChildren(row)"
-                    >查看子项</el-button
-                  ></template
-                ><span v-else-if="$index >= 0" class="strm-results-dialog__muted">—</span></template
-              ></el-table-column
-            >
+            <el-table-column label="结果说明" min-width="160">
+              <template #default="{ row, $index }">
+                <template v-if="$index >= 0">
+                  <div v-if="row.error_message" class="strm-results-dialog__error-message">
+                    {{ row.error_message }}
+                  </div>
+                  <div
+                    v-if="row.skip_reason || row.status === 'skipped'"
+                    class="strm-results-dialog__skip-reason"
+                  >
+                    {{ row.skip_reason || '未记录' }}
+                  </div>
+                  <span
+                    v-if="!row.error_message && !row.skip_reason && row.status !== 'skipped'"
+                    class="strm-results-dialog__muted"
+                    >—</span
+                  >
+                </template>
+              </template>
+            </el-table-column>
+            <el-table-column label="处理统计与操作" min-width="230">
+              <template #default="{ row, $index }">
+                <template v-if="$index >= 0">
+                  <div class="strm-results-dialog__stats-cell">
+                    <span v-if="isBatchTask(row)" class="qms-tabular">
+                      总计 {{ row.total_items ?? '未记录' }}，完成
+                      {{ row.accepted_items ?? '未记录' }}，失败
+                      {{ row.failed_items ?? '未记录' }}，跳过 {{ row.skipped_items ?? '未记录' }}
+                    </span>
+                    <span
+                      v-if="hasChangeCounts(row)"
+                      class="strm-results-dialog__changes qms-tabular"
+                    >
+                      {{ formatChangeSummary(row) }}
+                    </span>
+                    <span
+                      v-if="!isBatchTask(row) && !hasChangeCounts(row) && !canCancelTask(row)"
+                      class="strm-results-dialog__muted"
+                      >—</span
+                    >
+                    <div
+                      v-if="isBatchTask(row) || canCancelTask(row)"
+                      class="strm-results-dialog__row-actions"
+                    >
+                      <el-button
+                        v-if="isBatchTask(row)"
+                        class="strm-results-dialog__children-btn"
+                        link
+                        type="primary"
+                        @click="showChildren(row)"
+                      >
+                        查看子项
+                      </el-button>
+                      <InlineConfirmPopover
+                        v-if="canCancelTask(row)"
+                        title="确定取消该 STRM 任务吗？"
+                        description="将中止尚未完成的任务及待处理子项。"
+                        confirm-text="确定取消"
+                        confirm-type="warning"
+                        placement="top-end"
+                        :loading="isCancelling(row.id)"
+                        :disabled="isCancelling(row.id)"
+                        @confirm="handleCancelTask(row)"
+                      >
+                        <template #reference>
+                          <el-button
+                            class="strm-results-dialog__cancel-btn"
+                            link
+                            type="warning"
+                            :loading="isCancelling(row.id)"
+                            :disabled="isCancelling(row.id)"
+                          >
+                            取消任务
+                          </el-button>
+                        </template>
+                      </InlineConfirmPopover>
+                    </div>
+                  </div>
+                </template>
+              </template>
+            </el-table-column>
           </template>
           <el-table-column v-else min-width="0">
             <template #default="{ row, $index }">
@@ -191,19 +361,67 @@ watch(
                   <el-tag :type="statusTagType(row.status)" size="small" effect="light">
                     {{ strmResultStatus(row.status) }}
                   </el-tag>
-                  <el-button
-                    v-if="row.task_type !== 'file'"
-                    class="strm-results-dialog__mobile-children-btn"
+                  <el-tag
+                    v-if="row.source_type"
+                    :type="sourceTagType(row.source_type)"
                     size="small"
-                    link
-                    type="primary"
-                    @click="showChildren(row)"
+                    effect="light"
                   >
-                    查看子项
-                  </el-button>
+                    {{ sourceLabel(row.source_type) }}
+                  </el-tag>
+                  <el-tag
+                    v-if="row.refresh_status"
+                    :type="refreshStatusTagType(row.refresh_status)"
+                    size="small"
+                    effect="light"
+                  >
+                    {{ strmRefreshStatus(row.refresh_status) }}
+                  </el-tag>
+                  <div class="strm-results-dialog__mobile-actions">
+                    <el-button
+                      v-if="isBatchTask(row)"
+                      class="strm-results-dialog__mobile-children-btn"
+                      size="small"
+                      link
+                      type="primary"
+                      @click="showChildren(row)"
+                    >
+                      查看子项
+                    </el-button>
+                    <InlineConfirmPopover
+                      v-if="canCancelTask(row)"
+                      title="确定取消该 STRM 任务吗？"
+                      description="将中止尚未完成的任务及待处理子项。"
+                      confirm-text="确定取消"
+                      confirm-type="warning"
+                      placement="top-end"
+                      :loading="isCancelling(row.id)"
+                      :disabled="isCancelling(row.id)"
+                      @confirm="handleCancelTask(row)"
+                    >
+                      <template #reference>
+                        <el-button
+                          class="strm-results-dialog__cancel-btn"
+                          size="small"
+                          link
+                          type="warning"
+                          :loading="isCancelling(row.id)"
+                          :disabled="isCancelling(row.id)"
+                        >
+                          取消任务
+                        </el-button>
+                      </template>
+                    </InlineConfirmPopover>
+                  </div>
                 </div>
                 <div class="strm-results-dialog__mobile-target">
-                  {{ row.file_name || row.directory_path || '批量文件' }}
+                  {{ row.file_name || row.directory_path || row.path || '批量文件' }}
+                </div>
+                <div
+                  v-if="row.error_message"
+                  class="strm-results-dialog__mobile-meta strm-results-dialog__error-message"
+                >
+                  失败原因：{{ row.error_message }}
                 </div>
                 <div
                   v-if="row.skip_reason || row.status === 'skipped'"
@@ -211,13 +429,16 @@ watch(
                 >
                   跳过原因：{{ row.skip_reason || '未记录' }}
                 </div>
-                <div
-                  v-if="row.task_type !== 'file'"
-                  class="strm-results-dialog__mobile-meta qms-tabular"
-                >
+                <div v-if="isBatchTask(row)" class="strm-results-dialog__mobile-meta qms-tabular">
                   总计 {{ row.total_items ?? '未记录' }} · 完成
                   {{ row.accepted_items ?? '未记录' }} · 失败 {{ row.failed_items ?? '未记录' }} ·
                   跳过 {{ row.skipped_items ?? '未记录' }}
+                </div>
+                <div
+                  v-if="hasChangeCounts(row)"
+                  class="strm-results-dialog__mobile-meta qms-tabular"
+                >
+                  {{ formatChangeSummary(row) }}
                 </div>
               </div>
             </template>
@@ -279,16 +500,52 @@ watch(
   color: var(--qms-text-secondary);
 }
 
+.strm-results-dialog__target {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.strm-results-dialog__error-message {
+  color: var(--qms-danger);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .strm-results-dialog__skip-reason {
   color: var(--qms-warning);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .strm-results-dialog__muted {
   color: var(--qms-text-muted);
 }
 
-.strm-results-dialog__children-btn {
-  margin-left: 8px;
+.strm-results-dialog__stats-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.strm-results-dialog__changes {
+  font-size: var(--qms-font-size-micro, 12px);
+  color: var(--qms-text-secondary);
+}
+
+.strm-results-dialog__row-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.strm-results-dialog__row-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.strm-results-dialog__children-btn,
+.strm-results-dialog__cancel-btn {
+  padding: 0;
 }
 
 .strm-results-dialog__mobile-row {
@@ -305,8 +562,14 @@ watch(
   gap: 6px;
 }
 
-.strm-results-dialog__mobile-children-btn {
+.strm-results-dialog__mobile-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-left: auto;
+}
+
+.strm-results-dialog__mobile-children-btn {
   padding: 0;
 }
 
@@ -325,6 +588,10 @@ watch(
   color: var(--qms-text-secondary);
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+.strm-results-dialog__mobile-meta.strm-results-dialog__error-message {
+  color: var(--qms-danger);
 }
 
 .strm-results-dialog__mobile-meta.strm-results-dialog__skip-reason {

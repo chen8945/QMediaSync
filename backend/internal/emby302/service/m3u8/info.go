@@ -220,7 +220,7 @@ func (i *Info) UpdateContent(ctx context.Context, client *http.Client) error {
 	if i.OpenlistPath == "" || i.TemplateId == "" {
 		return errors.New("参数未设置, 无法更新")
 	}
-	logs.Progress("正在更新播放列表, OpenListPath: %s, TemplateId: %s", i.OpenlistPath, i.TemplateId)
+	logs.Debug("正在更新播放列表, OpenListPath: %s, TemplateId: %s", i.OpenlistPath, i.TemplateId)
 
 	// 请求 OpenList 资源
 	res := openlist.FetchResourceContext(ctx, client, openlist.FetchInfo{

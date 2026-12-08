@@ -11,13 +11,27 @@ export interface TwoFactorSetup {
   otpauth_url: string
 }
 
+export interface ChangeUserCredentialsPayload {
+  username: string
+  current_password: string
+  new_password: string
+  totp_code?: string
+}
+
+export interface EnableTwoFactorPayload {
+  current_password: string
+  totp_code: string
+}
+
 // 仅改写需要本地化的业务字段和文案，其他原因使用服务端消息。
 export const userSettingsPublicMessages: Readonly<Record<string, string>> = {
   'username：不能为空': '用户名不能为空',
   'username：长度必须在 3 到 20 个字符之间': '用户名长度必须在 3 到 20 个字符之间',
   'username：只能包含英文和数字': '用户名只能包含英文和数字',
+  'current_password：不能为空': '请输入当前密码',
   'new_password：长度不能小于 6': '密码长度不能小于 6',
   'new_password：不能是纯数字或纯字母': '密码不能是纯数字或纯字母',
+  'totp_code：不能为空': '请输入动态验证码',
 }
 
 export async function fetchCurrentUser(http: AxiosInstance): Promise<User> {
@@ -26,7 +40,7 @@ export async function fetchCurrentUser(http: AxiosInstance): Promise<User> {
 
 export async function changeUserCredentials(
   http: AxiosInstance,
-  payload: { username: string; new_password: string },
+  payload: ChangeUserCredentialsPayload,
 ): Promise<SettingsSaveResult & { data: boolean }> {
   return unwrapResponse(
     await http.post<APIResponse<boolean>>(`${SERVER_URL}/user/change`, payload, {
@@ -49,10 +63,10 @@ export async function setupTwoFactor(http: AxiosInstance): Promise<TwoFactorSetu
 
 export async function enableTwoFactor(
   http: AxiosInstance,
-  code: string,
+  payload: EnableTwoFactorPayload,
 ): Promise<SettingsSaveResult> {
   return getSettingsSaveResult(
-    await http.post<APIResponse<null>>(`${SERVER_URL}/user/two-factor/enable`, { totp_code: code }),
+    await http.post<APIResponse<null>>(`${SERVER_URL}/user/two-factor/enable`, payload),
   )
 }
 

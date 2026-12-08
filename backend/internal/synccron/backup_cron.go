@@ -1,12 +1,48 @@
 package synccron
 
 import (
+	"sync/atomic"
+
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 
 	"github.com/robfig/cron/v3"
 )
+
+// BackupCronHandler 在自动备份定时计划触发时执行。
+type BackupCronHandler func()
+
+type backupCronHandlerBox struct {
+	fn BackupCronHandler
+}
+
+var backupCronHandler atomic.Pointer[backupCronHandlerBox]
+
+// SetBackupCronCallback 注册定时自动备份触发回调；传 nil 清除回调。
+func SetBackupCronCallback(fn BackupCronHandler) {
+	if fn == nil {
+		backupCronHandler.Store(nil)
+		return
+	}
+	backupCronHandler.Store(&backupCronHandlerBox{fn: fn})
+}
+
+func dispatchBackupCronCallback() {
+	box := backupCronHandler.Load()
+	if box == nil || box.fn == nil {
+		return
+	}
+	fn := box.fn
+	go func() {
+		defer func() {
+			if r := recover(); r != nil && helpers.AppLogger != nil {
+				helpers.AppLogger.Errorf("定时备份回调执行时发生 panic：%v", r)
+			}
+		}()
+		fn()
+	}()
+}
 
 var backupCronPlan *cron.Cron
 var backupCronEntry cron.EntryID
@@ -42,7 +78,7 @@ func updateBackupCronLocked(config *models.BackupConfig) error {
 		var err error
 		entry, err = GlobalCron.AddFunc(expression, func() {
 			helpers.AppLogger.Info("开始执行定时自动备份")
-			helpers.Publish(helpers.BackupCronEevent, nil)
+			dispatchBackupCronCallback()
 		})
 		if err != nil {
 			return err

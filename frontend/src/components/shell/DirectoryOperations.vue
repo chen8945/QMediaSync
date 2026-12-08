@@ -42,7 +42,7 @@ const DIRECTORY_ROUTE_NAMES = new Set([
   'sync-directories',
   'sync-directory-add',
   'sync-directory-edit',
-  'scrape-pathes',
+  'scrape-paths',
   'scrape-path-add',
   'scrape-path-edit',
 ])

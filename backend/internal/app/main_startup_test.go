@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,9 +17,13 @@ import (
 	"time"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/logstream"
 	"qmediasync/internal/models"
 	"qmediasync/internal/realtime"
+	"qmediasync/internal/transfer"
+	"qmediasync/internal/updater"
 )
 
 func TestAppWebhookStartup(t *testing.T) {
@@ -146,7 +151,7 @@ func TestAppWebhookStartup(t *testing.T) {
 		}
 		defer instanceLock.Close()
 		defer helpers.CloseLogger()
-		if models.GlobalDownloadQueue != nil || models.GlobalUploadQueue != nil {
+		if transfer.DefaultDownloadQueue != nil || transfer.DefaultUploadQueue != nil {
 			t.Fatal("backup reconciliation failure started background queues")
 		}
 		if QMSApp == nil || QMSApp.httpServer != nil || QMSApp.httpsServer != nil {
@@ -160,8 +165,8 @@ func TestAppWebhookStartup(t *testing.T) {
 				t.Error("failed startup entered HTTP serving")
 				return
 			}
-			if models.GlobalDownloadQueue == nil || models.GlobalDownloadQueue.IsRunning() ||
-				models.GlobalUploadQueue == nil || models.GlobalUploadQueue.IsRunning() {
+			if transfer.DefaultDownloadQueue == nil || transfer.DefaultDownloadQueue.IsRunning() ||
+				transfer.DefaultUploadQueue == nil || transfer.DefaultUploadQueue.IsRunning() {
 				t.Error("failed startup left initialized queues running")
 				return
 			}
@@ -191,7 +196,7 @@ func TestAppWebhookStartup(t *testing.T) {
 	}
 	defer QMSApp.Stop()
 	defer instanceLock.Close()
-	if !models.GlobalDownloadQueue.IsRunning() || !models.GlobalUploadQueue.IsRunning() || realtime.GlobalLifecycle.IsStopped() {
+	if !transfer.DefaultDownloadQueue.IsRunning() || !transfer.DefaultUploadQueue.IsRunning() || realtime.GlobalLifecycle.IsStopped() {
 		t.Fatal("successful startup stopped background resources")
 	}
 	var recovered models.EmbyWebhookRecord
@@ -503,5 +508,127 @@ func TestFnOSConfigMigrationFailureRetry(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dst, name)); !os.IsNotExist(err) {
 			t.Errorf("retry changed shared %s: %v", name, err)
 		}
+	}
+}
+
+func TestAppStopDrainsUpdaterAndLogStream(t *testing.T) {
+	const childEnv = "QMS_TEST_APP_STOP_DRAIN_UPDATER_LOGSTREAM"
+	if os.Getenv(childEnv) == "" {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAppStopDrainsUpdaterAndLogStream$", "-test.count=1")
+		cmd.Env = append(os.Environ(), childEnv+"=1")
+		output, err := cmd.CombinedOutput()
+		if ctx.Err() != nil {
+			t.Fatalf("子进程验证超时：%v\n%s", ctx.Err(), output)
+		}
+		if err != nil {
+			t.Fatalf("子进程验证失败：%v\n%s", err, output)
+		}
+		return
+	}
+
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	oldKey := updater.ReleaseSigningPublicKeyHex
+	updater.ReleaseSigningPublicKeyHex = ""
+	defer func() { updater.ReleaseSigningPublicKeyHex = oldKey }()
+
+	logDir := t.TempDir()
+	logPath := filepath.Join(logDir, "app.log")
+	initialLog := "2026/12/08 00:00:00.000000 [INFO] init\n"
+	if err := os.WriteFile(logPath, []byte(initialLog), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logCh, _, err := logstream.GlobalManager.Subscribe(context.Background(), logPath, int64(len(initialLog)), 8, "")
+	if err != nil {
+		t.Fatalf("订阅测试日志流失败：%v", err)
+	}
+	if got := logstream.GlobalManager.TailerCount(); got != 1 {
+		t.Fatalf("停机前活跃 tailer 数 = %d，期望 1", got)
+	}
+
+	configDir := t.TempDir()
+	downloadEntered := make(chan struct{})
+	cancelObserved := make(chan struct{})
+	releaseDownload := make(chan struct{})
+	const officialArchiveURL = "https://github.com/chen8945/QMediaSync/releases/download/v2.0.0/QMediaSync_linux_x86_64.tar.gz"
+	const officialChecksumURL = "https://github.com/chen8945/QMediaSync/releases/download/v2.0.0/checksums.txt"
+
+	updater.DefaultService = updater.NewService(updater.ServiceOptions{
+		ConfigDir:      func() string { return configDir },
+		DetectPlatform: func() updater.PlatformMode { return updater.PlatformDocker },
+		ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *updater.ReleaseInfo, error) {
+			return officialArchiveURL, officialChecksumURL, &updater.ReleaseInfo{Version: versionTag}, nil
+		},
+		GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
+			return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil
+		},
+		DownloadAsset: func(ctx context.Context, _ *http.Client, _, fileName, _ string, _ func(int64, int64)) error {
+			if err := os.WriteFile(fileName, []byte("partial"), 0o600); err != nil {
+				return err
+			}
+			close(downloadEntered)
+			<-ctx.Done()
+			close(cancelObserved)
+			<-releaseDownload
+			return ctx.Err()
+		},
+	})
+
+	app := &App{}
+	app.initUpdaterLifecycle()
+
+	if _, err := updater.DefaultService.StartUpdate(context.Background(), "v2.0.0", "github"); err != nil {
+		t.Fatalf("StartUpdate 失败：%v", err)
+	}
+	select {
+	case <-downloadEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("更新下载任务未启动")
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		defer close(stopDone)
+		app.Stop()
+	}()
+
+	select {
+	case <-cancelObserved:
+	case <-time.After(3 * time.Second):
+		close(releaseDownload)
+		t.Fatal("App.Stop 未取消 updater 基础上下文")
+	}
+
+	// logstream.GlobalManager.Close 应在等待 updater 之前已释放全部 tailer。
+	if got := logstream.GlobalManager.TailerCount(); got != 0 {
+		close(releaseDownload)
+		t.Fatalf("App.Stop 未关闭 logstream.GlobalManager，剩余 tailer=%d", got)
+	}
+	if _, open := <-logCh; open {
+		close(releaseDownload)
+		t.Fatal("App.Stop 后日志订阅通道未关闭")
+	}
+	if err := os.RemoveAll(logDir); err != nil {
+		close(releaseDownload)
+		t.Fatalf("App.Stop 后日志目录仍被句柄占用：%v", err)
+	}
+
+	// 在更新下载协程尚未退出前，App.Stop 必须阻塞等待 WaitContext。
+	select {
+	case <-stopDone:
+		t.Fatal("App.Stop 未等待 updater 后台协程退出即返回")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(releaseDownload)
+	select {
+	case <-stopDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("释放更新协程后 App.Stop 未及时完成")
+	}
+
+	if updater.DefaultService.IsRunning() {
+		t.Fatal("App.Stop 返回后 updater.DefaultService 不应仍处于运行态")
 	}
 }

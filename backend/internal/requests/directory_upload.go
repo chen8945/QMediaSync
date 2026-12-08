@@ -8,6 +8,8 @@ import (
 	"qmediasync/internal/validation"
 )
 
+const defaultDirectoryUploadProcessedCacheTTLSeconds = 600
+
 // ListDirectoryUploadsRequest 是 GET /api/directory-uploads 的筛选参数。
 type ListDirectoryUploadsRequest struct {
 	SyncPathID *uint  `form:"sync_path_id"`
@@ -203,6 +205,8 @@ func (r *SaveDirectoryUploadRequest) ToModel(existing *models.DirectoryUploadRul
 	}
 	if r.ProcessedCacheTTLSeconds > 0 {
 		rule.ProcessedCacheTTLSeconds = r.ProcessedCacheTTLSeconds
+	} else {
+		rule.ProcessedCacheTTLSeconds = defaultDirectoryUploadProcessedCacheTTLSeconds
 	}
 	if r.DeleteSourceAfterSuccess != nil {
 		rule.DeleteSourceAfterSuccess = *r.DeleteSourceAfterSuccess

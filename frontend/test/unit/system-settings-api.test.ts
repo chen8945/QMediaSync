@@ -1,17 +1,32 @@
 import axios, { AxiosError } from 'axios'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  fetchAccessSecuritySettings,
+  fetchAdvancedSettings,
   fetchCronTimes,
   fetchLogSettings,
+  fetchPlaybackSettings,
+  fetchStrmDefaults,
   fetchStrmSettings,
   fetchThreadSettings,
+  fetchTransferProviderSettings,
+  saveAccessSecuritySettings,
+  saveAdvancedSettings,
   saveLogSettings,
+  savePlaybackSettings,
+  saveStrmDefaults,
   saveStrmSettings,
   saveThreadSettings,
+  saveTransferProviderSettings,
   strmRegexValidationIssue,
+  type AccessSecuritySettings,
+  type AdvancedSettings,
   type LogSettings,
+  type PlaybackSettings,
+  type StrmDefaultsSettings,
   type StrmSettings,
   type ThreadSettings,
+  type TransferProviderSettings,
 } from '@/api/systemSettings'
 import { HttpResponseError, parseHttpError } from '@/http/errors'
 
@@ -206,5 +221,115 @@ describe('系统设置 API', () => {
       parse('other', '正则表达式无效'),
     ])
       expect(strmRegexValidationIssue(error)).toBeUndefined()
+  })
+
+  it('按域拆分的新设置接口（STRM 默认、播放、传输、访问安全、高级）保留路径和契约', async () => {
+    const strmDefaults: StrmDefaultsSettings = {
+      video_ext_arr: ['.mkv', '.mp4'],
+      min_video_size: 50,
+      meta_ext_arr: ['.nfo'],
+      cron: '0 2 * * *',
+      strm_base_url: 'http://qms.local',
+      upload_meta: 1,
+      download_meta: 1,
+      delete_dir: 0,
+      local_proxy: 1,
+      exclude_name_arr: ['sample'],
+      exclude_name_regex_arr: [],
+      add_path: 2,
+      check_meta_mtime: 1,
+    }
+    const playback: PlaybackSettings = {
+      local_proxy: 1,
+      multi_playback_enabled: 1,
+      strm_preload_enabled: 0,
+      url_validity_check_enabled: 1,
+      url_validity_check_timeout_seconds: 5,
+    }
+    const providers: TransferProviderSettings = {
+      download_threads: 3,
+      upload_threads: 4,
+      file_detail_threads: 5,
+      openlist_qps: 4,
+      openlist_retry: 2,
+      openlist_retry_delay: 60,
+      baidupan_api_qps: 3,
+      file_list_page_size: 1000,
+      upload_rapid_wait_enabled: 1,
+      upload_rapid_wait_timeout_seconds: 600,
+      upload_rapid_wait_interval_seconds: 30,
+      upload_rapid_wait_min_size: 104857600,
+      upload_rapid_wait_force_size: 524288000,
+      upload_rapid_wait_skip_upload: 0,
+    }
+    const accessSecurity: AccessSecuritySettings = {
+      trusted_origins: ['https://qms.example.com'],
+      trusted_proxies: ['127.0.0.1/32'],
+      default_trusted_proxies: ['127.0.0.1/32', '::1/128'],
+    }
+    const advanced: AdvancedSettings = {
+      cache_size_bytes: 20 * 1024 * 1024,
+      cache_size_mb: 20,
+      min_cache_size_bytes: 8 * 1024 * 1024,
+      max_cache_size_bytes: 512 * 1024 * 1024,
+      default_cache_size_bytes: 20 * 1024 * 1024,
+      auth_server: 'https://auth.example.com',
+      new_auth_server: 'https://new-auth.example.com',
+      baidupan_app_id: 'test-app-id',
+      log_level: 'info',
+    }
+
+    const responseByPath: Record<string, unknown> = {
+      '/api/setting/strm-defaults': strmDefaults,
+      '/api/setting/playback': playback,
+      '/api/setting/transfer-providers': providers,
+      '/api/setting/access-security': accessSecurity,
+      '/api/setting/advanced': advanced,
+    }
+
+    const adapter = vi.fn(async (config) => ({
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: {
+        status: 200,
+        message: '已保存',
+        warnings: [],
+        data: responseByPath[config.url],
+      },
+    }))
+    const http = axios.create({ adapter })
+
+    expect(await fetchStrmDefaults(http)).toEqual(strmDefaults)
+    expect(await saveStrmDefaults(http, strmDefaults)).toMatchObject({ data: strmDefaults })
+    expect(await fetchPlaybackSettings(http)).toEqual(playback)
+    expect(await savePlaybackSettings(http, playback)).toMatchObject({ data: playback })
+    expect(await fetchTransferProviderSettings(http)).toEqual(providers)
+    expect(await saveTransferProviderSettings(http, providers)).toMatchObject({ data: providers })
+    expect(await fetchAccessSecuritySettings(http)).toEqual(accessSecurity)
+    expect(
+      await saveAccessSecuritySettings(http, {
+        trusted_origins: accessSecurity.trusted_origins,
+        trusted_proxies: accessSecurity.trusted_proxies,
+      }),
+    ).toMatchObject({ data: accessSecurity })
+    expect(await fetchAdvancedSettings(http)).toEqual(advanced)
+    expect(
+      await saveAdvancedSettings(http, { cache_size_mb: 20, baidupan_app_id: 'test-app-id' }),
+    ).toMatchObject({ data: advanced })
+
+    expect(adapter.mock.calls.map(([config]) => [config.method, config.url])).toEqual([
+      ['get', '/api/setting/strm-defaults'],
+      ['post', '/api/setting/strm-defaults'],
+      ['get', '/api/setting/playback'],
+      ['post', '/api/setting/playback'],
+      ['get', '/api/setting/transfer-providers'],
+      ['post', '/api/setting/transfer-providers'],
+      ['get', '/api/setting/access-security'],
+      ['post', '/api/setting/access-security'],
+      ['get', '/api/setting/advanced'],
+      ['post', '/api/setting/advanced'],
+    ])
   })
 })

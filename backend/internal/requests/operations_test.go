@@ -27,6 +27,11 @@ func TestPaginationRequestValidate(t *testing.T) {
 	if err := req.NormalizeFileList(); err == nil {
 		t.Fatal("NormalizeFileList() error = nil, want error")
 	}
+
+	req = PaginationRequest{Page: 2, PageSize: 40}
+	if err := req.Normalize(20); err != nil || req.Page != 2 || req.PageSize != 40 {
+		t.Fatalf("Normalize(canonical) = %+v, err = %v", req, err)
+	}
 }
 
 func TestNetFileListRequestValidate(t *testing.T) {
@@ -118,6 +123,24 @@ func TestAssociationRequestValidate(t *testing.T) {
 		if err := req.Validate(); err != nil {
 			t.Fatalf("Validate() error = %v", err)
 		}
+		if got := req.NormalizedScrapePathIDs(); len(got) != 0 {
+			t.Fatalf("NormalizedScrapePathIDs() = %+v, want empty", got)
+		}
+	})
+
+	t.Run("同步路径关联去重并校验 sync_path_id", func(t *testing.T) {
+		req := SaveRelScrapePathRequest{SyncPathID: 2, ScrapePathIDs: []uint{5, 6, 5}}
+		if err := req.Validate(); err != nil {
+			t.Fatalf("Validate() error = %v", err)
+		}
+		if got := req.NormalizedScrapePathIDs(); len(got) != 2 || got[0] != 5 || got[1] != 6 {
+			t.Fatalf("NormalizedScrapePathIDs() = %+v, want [5 6]", got)
+		}
+
+		missingSyncPath := SaveRelScrapePathRequest{ScrapePathIDs: []uint{5}}
+		if err := missingSyncPath.Validate(); err == nil {
+			t.Fatal("Validate(missing sync_path_id) error = nil, want error")
+		}
 	})
 
 	t.Run("刮削路径关联允许清空同步路径", func(t *testing.T) {
@@ -127,12 +150,83 @@ func TestAssociationRequestValidate(t *testing.T) {
 		}
 	})
 
+	t.Run("查询刮削路径关联同步目录校验正 ID", func(t *testing.T) {
+		if err := (GetScrapeStrmPathsRequest{ScrapePathID: 1}).Validate(); err != nil {
+			t.Fatalf("Validate() error = %v", err)
+		}
+		if err := (GetScrapeStrmPathsRequest{ScrapePathID: 0}).Validate(); err == nil {
+			t.Fatal("Validate(0) error = nil, want error")
+		}
+	})
+
 	t.Run("关联列表包含 0 失败", func(t *testing.T) {
 		req := SaveRelScrapePathRequest{SyncPathID: 1, ScrapePathIDs: []uint{1, 0}}
 		if err := req.Validate(); err == nil {
 			t.Fatal("Validate() error = nil, want error")
 		}
 	})
+}
+
+func TestScrapeRecordsRequestValidate(t *testing.T) {
+	t.Run("默认分页", func(t *testing.T) {
+		req := ScrapeRecordsRequest{}
+		if err := req.Validate(); err != nil {
+			t.Fatalf("Validate() error = %v", err)
+		}
+		if req.Page != 1 || req.PageSize != 100 {
+			t.Fatalf("defaults = (%d, %d), want (1, 100)", req.Page, req.PageSize)
+		}
+	})
+
+	t.Run("规范 page_size 生效", func(t *testing.T) {
+		req := ScrapeRecordsRequest{Page: 2, PageSize: 25}
+		if err := req.Validate(); err != nil || req.Page != 2 || req.PageSize != 25 {
+			t.Fatalf("got = (%d, %d), err = %v", req.Page, req.PageSize, err)
+		}
+	})
+
+	t.Run("非法页码和页大小返回字段错误", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			req  ScrapeRecordsRequest
+		}{
+			{name: "负页码", req: ScrapeRecordsRequest{Page: -1}},
+			{name: "负规范页大小", req: ScrapeRecordsRequest{PageSize: -1}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := tc.req.Validate(); err == nil {
+					t.Fatal("Validate() error = nil, want error")
+				}
+			})
+		}
+	})
+}
+
+func TestCatchUpLogsRequestValidate(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+	for _, tc := range []struct {
+		name      string
+		req       CatchUpLogsRequest
+		wantLimit int
+		wantErr   bool
+	}{
+		{name: "默认 limit 500", req: CatchUpLogsRequest{LogFileRequest: LogFileRequest{Path: "app.log"}, Cursor: 0}, wantLimit: 500},
+		{name: "合法显式 limit", req: CatchUpLogsRequest{LogFileRequest: LogFileRequest{Path: "app.log"}, Cursor: 12, Limit: intPtr(1000)}, wantLimit: 1000},
+		{name: "非法路径", req: CatchUpLogsRequest{LogFileRequest: LogFileRequest{Path: "../app.log"}}, wantErr: true},
+		{name: "负游标", req: CatchUpLogsRequest{LogFileRequest: LogFileRequest{Path: "app.log"}, Cursor: -1}, wantErr: true},
+		{name: "显式零 limit 拒绝", req: CatchUpLogsRequest{LogFileRequest: LogFileRequest{Path: "app.log"}, Limit: intPtr(0)}, wantErr: true},
+		{name: "超过上限 limit 拒绝", req: CatchUpLogsRequest{LogFileRequest: LogFileRequest{Path: "app.log"}, Limit: intPtr(1001)}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.req.Validate()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if !tc.wantErr && tc.req.NormalizedLimit() != tc.wantLimit {
+				t.Fatalf("NormalizedLimit() = %d, want %d", tc.req.NormalizedLimit(), tc.wantLimit)
+			}
+		})
+	}
 }
 
 func TestIDCSVRequestValidate(t *testing.T) {

@@ -95,317 +95,88 @@ func TestReadLinesFromFilePreservesPartialEOFAndLeavesHandleOpen(t *testing.T) {
 	}
 }
 
-const (
-	testFilePath = "C:\\Users\\qicfa\\Videos\\NarakaBladepoint\\Record\\Naraka-record-20251228-18-13-54.mp4"
-)
+func TestCalculateFilePartialMD5Deterministic(t *testing.T) {
+	tmp := t.TempDir()
 
-func TestCalculateFilePartialMD5(t *testing.T) {
-	if !PathExists(testFilePath) {
-		t.Skipf("测试文件不存在: %s", testFilePath)
-	}
-
-	md5, err := CalculateFilePartialMD5(testFilePath)
-	if err != nil {
-		t.Fatalf("计算文件部分 MD5 失败: %v", err)
-	}
-
-	if md5 == "" {
-		t.Error("MD5 值为空")
-	}
-
-	t.Logf("文件前256KB MD5: %s", md5)
-}
-
-func TestCalculateFileChunkMD5_DefaultChunkSize(t *testing.T) {
-	if !PathExists(testFilePath) {
-		t.Skipf("测试文件不存在: %s", testFilePath)
-	}
-
-	result, err := CalculateFileChunkMD5(testFilePath, 0)
-	if err != nil {
-		t.Fatalf("计算文件分片 MD5 失败: %v", err)
-	}
-
-	if result.FileMD5 == "" {
-		t.Error("文件 MD5 为空")
-	}
-
-	if len(result.ChunkMD5s) == 0 {
-		t.Error("分片 MD5 数组为空")
-	}
-
-	if result.ChunkSize <= 0 {
-		t.Error("分片大小无效")
-	}
-
-	if result.ChunkCount <= 0 {
-		t.Error("分片数量无效")
-	}
-
-	if result.ChunkCount != len(result.ChunkMD5s) {
-		t.Errorf("分片数量不匹配: ChunkCount=%d, len(ChunkMD5s)=%d", result.ChunkCount, len(result.ChunkMD5s))
-	}
-
-	t.Logf("文件 MD5: %s", result.FileMD5)
-	t.Logf("分片大小: %d bytes (%.2f MB)", result.ChunkSize, float64(result.ChunkSize)/1024/1024)
-	t.Logf("分片数量: %d", result.ChunkCount)
-	t.Logf("分片 MD5 数量: %d", len(result.ChunkMD5s))
-}
-
-func TestCalculateFileChunkMD5_CustomChunkSize(t *testing.T) {
-	if !PathExists(testFilePath) {
-		t.Skipf("测试文件不存在: %s", testFilePath)
-	}
-
-	customChunkSize := int64(8 * 1024 * 1024)
-	result, err := CalculateFileChunkMD5(testFilePath, customChunkSize)
-	if err != nil {
-		t.Fatalf("计算文件分片 MD5 失败: %v", err)
-	}
-
-	if result.FileMD5 == "" {
-		t.Error("文件 MD5 为空")
-	}
-
-	if len(result.ChunkMD5s) == 0 {
-		t.Error("分片 MD5 数组为空")
-	}
-
-	if result.ChunkCount != len(result.ChunkMD5s) {
-		t.Errorf("分片数量不匹配: ChunkCount=%d, len(ChunkMD5s)=%d", result.ChunkCount, len(result.ChunkMD5s))
-	}
-
-	t.Logf("指定分片大小: %d bytes (%.2f MB)", customChunkSize, float64(customChunkSize)/1024/1024)
-	t.Logf("实际分片大小: %d bytes (%.2f MB)", result.ChunkSize, float64(result.ChunkSize)/1024/1024)
-	t.Logf("文件 MD5: %s", result.FileMD5)
-	t.Logf("分片数量: %d", result.ChunkCount)
-}
-
-func TestCalculateFileChunkMD5_SmallFile(t *testing.T) {
-	smallFilePath := "F:\\test\\百度\\Media\\电影\\动画电影\\疯狂动物城 (2016)\\poster.jpg"
-	if !PathExists(smallFilePath) {
-		t.Skipf("小文件不存在: %s", smallFilePath)
-	}
-
-	result, err := CalculateFileChunkMD5(smallFilePath, 0)
-	if err != nil {
-		t.Fatalf("计算文件分片 MD5 失败: %v", err)
-	}
-
-	if result.ChunkCount != 1 {
-		t.Errorf("小文件应该只有 1 个分片，实际为: %d", result.ChunkCount)
-	}
-
-	if len(result.ChunkMD5s) != 1 {
-		t.Errorf("小文件应该只有 1 个分片 MD5，实际为: %d", len(result.ChunkMD5s))
-	}
-
-	if result.FileMD5 != result.ChunkMD5s[0] {
-		t.Error("小文件的文件 MD5 应该等于分片 MD5")
-	}
-
-	t.Logf("小文件 MD5: %s", result.FileMD5)
-	t.Logf("文件大小: %d bytes", result.ChunkSize)
-}
-
-func TestCalculateFileChunkMD5_LargeFile(t *testing.T) {
-	largeFilePath := "D:\\path\\to\\large\\file.mkv"
-	if !PathExists(largeFilePath) {
-		t.Skipf("大文件不存在: %s", largeFilePath)
-	}
-
-	fileInfo, err := os.Stat(largeFilePath)
-	if err != nil {
-		t.Fatalf("获取文件信息失败: %v", err)
-	}
-
-	t.Logf("大文件大小: %.2f MB", float64(fileInfo.Size())/1024/1024)
-
-	result, err := CalculateFileChunkMD5(largeFilePath, 0)
-	if err != nil {
-		t.Fatalf("计算文件分片 MD5 失败: %v", err)
-	}
-
-	if result.ChunkCount > MaxChunkCount {
-		t.Errorf("分片数量超过最大限制: %d > %d", result.ChunkCount, MaxChunkCount)
-	}
-
-	t.Logf("文件 MD5: %s", result.FileMD5)
-	t.Logf("分片大小: %.2f MB", float64(result.ChunkSize)/1024/1024)
-	t.Logf("分片数量: %d (最大限制: %d)", result.ChunkCount, MaxChunkCount)
-}
-
-func TestCalculateFilePartialMD5_SmallFile(t *testing.T) {
-	smallFilePath := "D:\\path\\to\\small\\file.txt"
-	if !PathExists(smallFilePath) {
-		t.Skipf("小文件不存在: %s", smallFilePath)
-	}
-
-	fileInfo, err := os.Stat(smallFilePath)
-	if err != nil {
-		t.Fatalf("获取文件信息失败: %v", err)
-	}
-
-	if fileInfo.Size() <= PartialMD5Size {
-		t.Logf("文件大小: %d bytes (小于等于256KB)", fileInfo.Size())
-	}
-
-	md5, err := CalculateFilePartialMD5(smallFilePath)
-	if err != nil {
-		t.Fatalf("计算文件部分 MD5 失败: %v", err)
-	}
-
-	if md5 == "" {
-		t.Error("MD5 值为空")
-	}
-
-	t.Logf("小文件 MD5: %s", md5)
-}
-
-func TestCalculateFileChunkMD5_Consistency(t *testing.T) {
-	if !PathExists(testFilePath) {
-		t.Skipf("测试文件不存在: %s", testFilePath)
-	}
-
-	result1, err := CalculateFileChunkMD5(testFilePath, 0)
-	if err != nil {
-		t.Fatalf("第一次计算失败: %v", err)
-	}
-
-	result2, err := CalculateFileChunkMD5(testFilePath, 0)
-	if err != nil {
-		t.Fatalf("第二次计算失败: %v", err)
-	}
-
-	if result1.FileMD5 != result2.FileMD5 {
-		t.Errorf("文件 MD5 不一致: %s != %s", result1.FileMD5, result2.FileMD5)
-	}
-
-	if len(result1.ChunkMD5s) != len(result2.ChunkMD5s) {
-		t.Errorf("分片数量不一致: %d != %d", len(result1.ChunkMD5s), len(result2.ChunkMD5s))
-	}
-
-	for i := 0; i < len(result1.ChunkMD5s); i++ {
-		if result1.ChunkMD5s[i] != result2.ChunkMD5s[i] {
-			t.Errorf("分片 %d 的 MD5 不一致: %s != %s", i, result1.ChunkMD5s[i], result2.ChunkMD5s[i])
+	t.Run("小于等于256KB时返回全量MD5", func(t *testing.T) {
+		data := []byte("small-payload-for-partial-md5")
+		p := filepath.Join(tmp, "small.bin")
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
 		}
-	}
+		got, err := CalculateFilePartialMD5(p)
+		if err != nil {
+			t.Fatalf("CalculateFilePartialMD5 失败：%v", err)
+		}
+		sum := md5.Sum(data)
+		want := hex.EncodeToString(sum[:])
+		if got != want {
+			t.Fatalf("partial MD5 = %s，want %s", got, want)
+		}
+	})
 
-	t.Logf("一致性测试通过，文件 MD5: %s", result1.FileMD5)
+	t.Run("大于256KB时仅哈希前256KB", func(t *testing.T) {
+		data := make([]byte, PartialMD5Size+4096)
+		for i := range data {
+			data[i] = byte((i*17 + 3) % 251)
+		}
+		p := filepath.Join(tmp, "large.bin")
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := CalculateFilePartialMD5(p)
+		if err != nil {
+			t.Fatalf("CalculateFilePartialMD5 失败：%v", err)
+		}
+		sum := md5.Sum(data[:PartialMD5Size])
+		want := hex.EncodeToString(sum[:])
+		if got != want {
+			t.Fatalf("partial MD5 = %s，want %s", got, want)
+		}
+	})
 }
 
-func TestExtractFileChunkToTemp(t *testing.T) {
-	if !PathExists(testFilePath) {
-		t.Skipf("测试文件不存在: %s", testFilePath)
+func TestExtractFileChunkToTempDeterministic(t *testing.T) {
+	tmp := t.TempDir()
+	data := make([]byte, 150*1024+77)
+	for i := range data {
+		data[i] = byte((i*29 + 11) % 253)
 	}
-
-	chunkSize := int64(4 * 1024 * 1024)
-	chunkIndex := 0
-
-	tempFile, err := ExtractFileChunkToTemp(testFilePath, chunkSize, chunkIndex)
-	if err != nil {
-		t.Fatalf("提取文件分片到临时文件失败: %v", err)
+	src := filepath.Join(tmp, "source.bin")
+	if err := os.WriteFile(src, data, 0o644); err != nil {
+		t.Fatal(err)
 	}
-	defer os.Remove(tempFile)
+	const chunkSize int64 = 64 * 1024
 
-	t.Logf("临时文件路径: %s", tempFile)
-
-	if !PathExists(tempFile) {
-		t.Error("临时文件不存在")
-	}
-
-	fileInfo, err := os.Stat(tempFile)
-	if err != nil {
-		t.Fatalf("获取临时文件信息失败: %v", err)
-	}
-
-	t.Logf("分片大小: %d bytes (%.2f MB)", fileInfo.Size(), float64(fileInfo.Size())/1024/1024)
-}
-
-func TestExtractFileChunkToTemp_LastChunk(t *testing.T) {
-	if !PathExists(testFilePath) {
-		t.Skipf("测试文件不存在: %s", testFilePath)
-	}
-
-	result, err := CalculateFileChunkMD5(testFilePath, 0)
-	if err != nil {
-		t.Fatalf("获取文件分片信息失败: %v", err)
-	}
-
-	if result.ChunkCount < 2 {
-		t.Skipf("文件分片数量不足，需要至少 2 个分片，当前: %d", result.ChunkCount)
-	}
-
-	chunkIndex := result.ChunkCount - 1
-	tempFile, err := ExtractFileChunkToTemp(testFilePath, result.ChunkSize, chunkIndex)
-	if err != nil {
-		t.Fatalf("提取最后一个分片到临时文件失败: %v", err)
-	}
-	defer os.Remove(tempFile)
-
-	t.Logf("临时文件路径: %s", tempFile)
-	t.Logf("最后一个分片序号: %d", chunkIndex)
-
-	fileInfo, err := os.Stat(tempFile)
-	if err != nil {
-		t.Fatalf("获取临时文件信息失败: %v", err)
-	}
-
-	t.Logf("最后一个分片大小: %d bytes (%.2f MB)", fileInfo.Size(), float64(fileInfo.Size())/1024/1024)
-}
-
-func TestExtractFileChunkToTemp_InvalidIndex(t *testing.T) {
-	if !PathExists(testFilePath) {
-		t.Skipf("测试文件不存在: %s", testFilePath)
-	}
-
-	testCases := []struct {
-		name       string
-		chunkIndex int
+	for _, tc := range []struct {
+		name  string
+		index int
+		start int64
+		end   int64
 	}{
-		{"负数分片序号", -1},
-		{"超出范围的分片序号", 999999},
-	}
-
-	for _, tc := range testCases {
+		{name: "首分片", index: 0, start: 0, end: chunkSize},
+		{name: "尾分片", index: 2, start: 2 * chunkSize, end: int64(len(data))},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ExtractFileChunkToTemp(testFilePath, 4*1024*1024, tc.chunkIndex)
-			if err == nil {
-				t.Error("期望返回错误，但返回成功")
+			tempFile, err := ExtractFileChunkToTemp(src, chunkSize, tc.index)
+			if err != nil {
+				t.Fatalf("ExtractFileChunkToTemp 失败：%v", err)
 			}
-			t.Logf("预期错误: %v", err)
+			t.Cleanup(func() { _ = os.Remove(tempFile) })
+			got, err := os.ReadFile(tempFile)
+			if err != nil {
+				t.Fatalf("读取分片临时文件失败：%v", err)
+			}
+			if !bytes.Equal(got, data[tc.start:tc.end]) {
+				t.Fatalf("分片 %d 内容不匹配：len=%d，want=%d", tc.index, len(got), tc.end-tc.start)
+			}
 		})
 	}
-}
 
-func TestExtractFileChunkToTemp_MultipleChunks(t *testing.T) {
-	if !PathExists(testFilePath) {
-		t.Skipf("测试文件不存在: %s", testFilePath)
-	}
-
-	result, err := CalculateFileChunkMD5(testFilePath, 0)
-	if err != nil {
-		t.Fatalf("获取文件分片信息失败: %v", err)
-	}
-
-	maxChunks := min(result.ChunkCount, 5)
-	tempFiles := make([]string, 0, maxChunks)
-
-	defer func() {
-		for _, tempFile := range tempFiles {
-			os.Remove(tempFile)
+	for _, invalidIdx := range []int{-1, 3, 999} {
+		if _, err := ExtractFileChunkToTemp(src, chunkSize, invalidIdx); err == nil {
+			t.Fatalf("非法分片序号 %d 应返回错误", invalidIdx)
 		}
-	}()
-
-	for i := range maxChunks {
-		tempFile, err := ExtractFileChunkToTemp(testFilePath, result.ChunkSize, i)
-		if err != nil {
-			t.Fatalf("提取分片%d到临时文件失败: %v", i, err)
-		}
-
-		tempFiles = append(tempFiles, tempFile)
-		fileInfo, _ := os.Stat(tempFile)
-		t.Logf("分片%d: %s, 大小: %.2f MB", i, tempFile, float64(fileInfo.Size())/1024/1024)
 	}
 }
 

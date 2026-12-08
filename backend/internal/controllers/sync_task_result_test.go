@@ -48,9 +48,33 @@ func TestSyncTaskResultAndFailurePagination(t *testing.T) {
 	if page.Code != 200 || body.Data.Total != 201 || !body.Data.Recorded || len(body.Data.Entries) != 1 || body.Data.Entries[0].Path != "/dir/200" {
 		t.Fatal(page.Body.String())
 	}
-	for _, query := range []string{"offset=-1", "limit=201", "limit=0"} {
-		if response := get("failures?" + query); response.Code != 400 {
-			t.Fatalf("%s: status=%d", query, response.Code)
+	defaultPage := get("failures")
+	var defaultBody httpapi.APIResponse[struct {
+		Entries  []realtime.SyncScanFailure `json:"entries"`
+		Total    int                        `json:"total"`
+		Recorded bool                       `json:"recorded"`
+	}]
+	if err := json.Unmarshal(defaultPage.Body.Bytes(), &defaultBody); err != nil {
+		t.Fatal(err)
+	}
+	if defaultPage.Code != 200 || len(defaultBody.Data.Entries) != 100 || defaultBody.Data.Total != 201 {
+		t.Fatalf("default limit=100 pagination = %d len=%d total=%d", defaultPage.Code, len(defaultBody.Data.Entries), defaultBody.Data.Total)
+	}
+	for _, tc := range []struct {
+		query string
+		field string
+	}{
+		{query: "offset=-1", field: "offset"},
+		{query: "limit=201", field: "limit"},
+		{query: "limit=0", field: "limit"},
+	} {
+		response := get("failures?" + tc.query)
+		var failure httpapi.APIResponse[any]
+		if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
+			t.Fatal(err)
+		}
+		if response.Code != 400 || failure.ErrorCode != "INVALID_REQUEST" || len(failure.FieldErrors) != 1 || failure.FieldErrors[0].Field != tc.field {
+			t.Fatalf("%s: status=%d body=%s", tc.query, response.Code, response.Body.String())
 		}
 	}
 }

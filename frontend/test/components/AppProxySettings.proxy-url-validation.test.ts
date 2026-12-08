@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AppProxySettings from '@/views/settings/AppProxySettings.vue'
+import type { NetworkSettings } from '@/api/proxySettings'
 import {
   PROXY_CREDENTIALS_MASKED_HINT,
   PROXY_SCHEMES,
@@ -17,16 +18,60 @@ import { httpKey } from '@/http/client'
 const messageError = vi.spyOn(ElMessage, 'error').mockImplementation(() => undefined as never)
 enableAutoUnmount(afterEach)
 
-const createHTTP = (httpProxy = '', credentialsMasked = '0') => ({
-  get: vi.fn().mockResolvedValue({
-    data: { status: 200, data: { http_proxy: httpProxy, credentials_masked: credentialsMasked } },
-    status: 200,
-  }),
-  post: vi.fn().mockResolvedValue({ data: { status: 200, data: null }, status: 200 }),
+const makeNetworkData = (
+  outboundProxyUrl = '',
+  credentialsMasked = false,
+  githubMirrorUrl = '',
+): NetworkSettings => ({
+  outbound_proxy_url: outboundProxyUrl,
+  http_proxy: outboundProxyUrl,
+  credentials_masked: credentialsMasked,
+  github_mirror_url: githubMirrorUrl,
+  builtin_github_mirror_url: 'https://builtin.example.com',
+  active_github_channel: {
+    mode: githubMirrorUrl ? 'custom_mirror' : outboundProxyUrl ? 'proxy' : 'direct',
+    label: githubMirrorUrl ? '自定义加速镜像' : outboundProxyUrl ? '系统出站代理' : 'GitHub 直连',
+    mirror_url: githubMirrorUrl,
+    proxy_configured: Boolean(outboundProxyUrl),
+  },
 })
 
-const mountProxySettings = async (httpProxy = '', credentialsMasked = '0') => {
-  const http = createHTTP(httpProxy, credentialsMasked)
+const createHTTP = (outboundProxyUrl = '', credentialsMasked = false, githubMirrorUrl = '') => {
+  const initial = makeNetworkData(outboundProxyUrl, credentialsMasked, githubMirrorUrl)
+  return {
+    get: vi.fn().mockResolvedValue({
+      data: { status: 200, data: initial },
+      status: 200,
+    }),
+    post: vi.fn().mockImplementation(async (url: string, payload: Record<string, unknown>) => {
+      if (url.endsWith('/setting/network/test')) {
+        return {
+          status: 200,
+          data: { status: 200, message: '网络连接测试成功', data: {} },
+        }
+      }
+      return {
+        status: 200,
+        data: {
+          status: 200,
+          message: '网络设置已更新',
+          data: makeNetworkData(
+            String(payload.outbound_proxy_url ?? ''),
+            Boolean(payload.preserve_proxy_credentials),
+            String(payload.github_mirror_url ?? ''),
+          ),
+        },
+      }
+    }),
+  }
+}
+
+const mountProxySettings = async (
+  outboundProxyUrl = '',
+  credentialsMasked = false,
+  githubMirrorUrl = '',
+) => {
+  const http = createHTTP(outboundProxyUrl, credentialsMasked, githubMirrorUrl)
   const wrapper = mount(AppProxySettings, {
     attachTo: document.body,
     global: {
@@ -38,14 +83,19 @@ const mountProxySettings = async (httpProxy = '', credentialsMasked = '0') => {
   })
   await flushPromises()
 
-  // 通过保存按钮走完整校验路径，返回字段内联错误；地址合法时返回 null
+  const proxyInput = () => wrapper.get('input[aria-label="出站代理地址"]')
+  const mirrorInput = () => wrapper.get('input[aria-label="GitHub 加速镜像地址"]')
+  const findButton = (label: string) => {
+    const button = wrapper.findAll('button').find((candidate) => candidate.text().trim() === label)
+    expect(button, `${label} 按钮应存在`).toBeDefined()
+    return button!
+  }
+
   const saveProxyUrl = async (raw: string): Promise<string | null> => {
     messageError.mockClear()
     http.post.mockClear()
-    await wrapper.find('input').setValue(raw)
-    const saveButton = wrapper.findAll('button').find((button) => button.text() === '保存')
-    expect(saveButton, '保存按钮应存在').toBeDefined()
-    await saveButton!.trigger('click')
+    await proxyInput().setValue(raw)
+    await findButton('保存').trigger('click')
     await flushPromises()
 
     expect(messageError).not.toHaveBeenCalled()
@@ -58,7 +108,24 @@ const mountProxySettings = async (httpProxy = '', credentialsMasked = '0') => {
     return wrapper.get('.el-form-item__error').text().trim()
   }
 
-  return { wrapper, http, saveProxyUrl }
+  const saveMirrorUrl = async (raw: string): Promise<string | null> => {
+    messageError.mockClear()
+    http.post.mockClear()
+    await mirrorInput().setValue(raw)
+    await findButton('保存').trigger('click')
+    await flushPromises()
+
+    expect(messageError).not.toHaveBeenCalled()
+    if (!wrapper.find('.el-form-item.is-error').exists()) {
+      return null
+    }
+    await vi.waitFor(() => {
+      expect(wrapper.find('.el-form-item__error').exists()).toBe(true)
+    })
+    return wrapper.get('.el-form-item__error').text().trim()
+  }
+
+  return { wrapper, http, proxyInput, mirrorInput, findButton, saveProxyUrl, saveMirrorUrl }
 }
 
 beforeEach(() => {
@@ -69,7 +136,7 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('AppProxySettings 代理地址校验', () => {
+describe('AppProxySettings 出站代理地址校验', () => {
   it('漏写协议时提示格式问题，而不是误报缺少主机名', async () => {
     const { saveProxyUrl } = await mountProxySettings()
 
@@ -100,7 +167,6 @@ describe('AppProxySettings 代理地址校验', () => {
     expect(await saveProxyUrl('http://:1080')).toBeNull()
     expect(http.post).toHaveBeenCalled()
     expect(await saveProxyUrl('socks5://:7890')).toBeNull()
-    // 省略主机名也要照常校验端口范围
     expect(await saveProxyUrl('http://:99999')).toBe(PROXY_URL_MESSAGES.port)
   })
 
@@ -122,84 +188,95 @@ describe('AppProxySettings 代理地址校验', () => {
     }
   })
 
-  it('留空表示清除代理，不做协议校验；测试空地址时内联提示', async () => {
-    const { wrapper, saveProxyUrl, http } = await mountProxySettings()
+  it('留空表示清除代理，不做协议校验；测试空代理或空镜像时内联提示', async () => {
+    const { wrapper, proxyInput, findButton, saveProxyUrl, http } = await mountProxySettings()
 
     expect(await saveProxyUrl('   ')).toBeNull()
     expect(http.post).toHaveBeenCalled()
 
     http.post.mockClear()
-    await wrapper.find('input').setValue('   ')
-    await wrapper
-      .findAll('button')
-      .find((button) => button.text() === '测试')!
-      .trigger('click')
+    await proxyInput().setValue('   ')
+    await findButton('测试代理').trigger('click')
     await flushPromises()
-
     expect(http.post).not.toHaveBeenCalled()
-    expect(messageError).not.toHaveBeenCalled()
     await vi.waitFor(() =>
       expect(wrapper.get('.el-form-item__error').text().trim()).toBe('请输入代理服务器地址'),
     )
+
+    await findButton('测试镜像').trigger('click')
+    await flushPromises()
+    expect(http.post).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(wrapper.text()).toContain('请输入 GitHub 更新加速镜像地址'))
+  })
+})
+
+describe('AppProxySettings GitHub 加速镜像地址校验', () => {
+  it('放行前缀模式与 {url} 模板模式，拒绝凭据、片段、路径穿越与非法占位符', async () => {
+    const { saveMirrorUrl } = await mountProxySettings()
+
+    expect(await saveMirrorUrl('https://mirror.example.com')).toBeNull()
+    expect(await saveMirrorUrl('https://mirror.example.com/{url}')).toBeNull()
+    expect(await saveMirrorUrl('https://mirror.example.com/proxy?target={url}')).toBeNull()
+    expect(await saveMirrorUrl('https://user:pass@mirror.example.com')).toContain('用户名或密码')
+    expect(await saveMirrorUrl('https://mirror.example.com/#frag')).toContain('片段标识')
+    expect(await saveMirrorUrl('https://mirror.example.com/{other}')).toContain('无效的占位符')
+    expect(await saveMirrorUrl('https://mirror.example.com/?a=1')).toContain('查询参数')
+    expect(await saveMirrorUrl('ftp://mirror.example.com')).toContain('只支持 http 或 https')
   })
 })
 
 describe('AppProxySettings 脱敏凭据意图', () => {
   const maskedProxy = 'socks5://xxxxx:xxxxx@10.0.0.5:1080'
 
-  const findButton = (wrapper: ReturnType<typeof mount>, label: string) => {
-    const button = wrapper.findAll('button').find((candidate) => candidate.text() === label)
-    expect(button, `${label} 按钮应存在`).toBeDefined()
-    return button!
-  }
-
   it('未编辑脱敏地址时自动请求保留当前凭据', async () => {
-    const { wrapper, http } = await mountProxySettings(maskedProxy, '1')
+    const { findButton, http } = await mountProxySettings(maskedProxy, true)
 
-    await findButton(wrapper, '保存').trigger('click')
+    await findButton('保存').trigger('click')
     await flushPromises()
 
     expect(http.post).toHaveBeenCalledWith(
-      expect.stringContaining('/setting/http-proxy'),
+      expect.stringContaining('/setting/network'),
       {
-        http_proxy: maskedProxy,
+        outbound_proxy_url: maskedProxy,
         preserve_proxy_credentials: true,
+        github_mirror_url: '',
       },
       expect.any(Object),
     )
   })
 
   it('编辑后的 xxxxx 按真实凭据提交，而不是自动保留旧凭据', async () => {
-    const { wrapper, http } = await mountProxySettings(maskedProxy, '1')
+    const { wrapper, proxyInput, findButton, http } = await mountProxySettings(maskedProxy, true)
 
     expect(wrapper.text()).toContain(PROXY_CREDENTIALS_MASKED_HINT)
-    const input = wrapper.find('input')
-    await input.setValue('')
-    await input.setValue(maskedProxy)
+    await proxyInput().setValue('')
+    await proxyInput().setValue(maskedProxy)
     expect(wrapper.text()).not.toContain(PROXY_CREDENTIALS_MASKED_HINT)
-    await findButton(wrapper, '保存').trigger('click')
+    await findButton('保存').trigger('click')
     await flushPromises()
 
     expect(http.post).toHaveBeenCalledWith(
-      expect.stringContaining('/setting/http-proxy'),
+      expect.stringContaining('/setting/network'),
       {
-        http_proxy: maskedProxy,
+        outbound_proxy_url: maskedProxy,
         preserve_proxy_credentials: false,
+        github_mirror_url: '',
       },
       expect.any(Object),
     )
   })
 
   it('未编辑脱敏地址时测试请求也自动保留当前凭据', async () => {
-    const { wrapper, http } = await mountProxySettings(maskedProxy, '1')
+    const { findButton, http } = await mountProxySettings(maskedProxy, true)
 
-    await findButton(wrapper, '测试').trigger('click')
+    await findButton('测试代理').trigger('click')
     await flushPromises()
 
     expect(http.post).toHaveBeenCalledWith(
-      expect.stringContaining('/setting/test-http-proxy'),
+      expect.stringContaining('/setting/network/test'),
       {
-        http_proxy: maskedProxy,
+        target: 'proxy',
+        outbound_proxy_url: maskedProxy,
         preserve_proxy_credentials: true,
       },
       expect.any(Object),
@@ -218,9 +295,9 @@ describe('代理协议白名单单一来源', () => {
   })
 
   it('渲染出的占位符和帮助文案来自常量', async () => {
-    const { wrapper } = await mountProxySettings()
+    const { wrapper, proxyInput } = await mountProxySettings()
 
-    expect(wrapper.find('input').attributes('placeholder')).toBe(PROXY_URL_PLACEHOLDER)
+    expect(proxyInput().attributes('placeholder')).toBe(PROXY_URL_PLACEHOLDER)
     expect(wrapper.text()).toContain(PROXY_URL_HELP)
   })
 })

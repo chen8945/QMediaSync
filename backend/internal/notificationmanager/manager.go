@@ -156,6 +156,7 @@ func (m *EnhancedNotificationManager) SendNotification(ctx context.Context, n *n
 }
 
 func (m *EnhancedNotificationManager) sendToTarget(ctx context.Context, info *channelInfo, n *notification.Notification) error {
+	startedAt := time.Now()
 	sendCtx, cancel := context.WithTimeout(ctx, notificationHTTPTimeout)
 	defer cancel()
 	if err := info.handler.Send(sendCtx, n); err != nil {
@@ -163,6 +164,14 @@ func (m *EnhancedNotificationManager) sendToTarget(ctx context.Context, info *ch
 			helpers.AppLogger.Errorf("渠道 [%s] 发送失败：%v", info.config.ChannelType, err)
 		}
 		return err
+	}
+	elapsed := time.Since(startedAt).Round(time.Millisecond)
+	if helpers.AppLogger != nil {
+		if elapsed > 3*time.Second {
+			helpers.AppLogger.Warnf("渠道 [%s] 发送耗时较长：%s", info.config.ChannelType, elapsed)
+		} else {
+			helpers.AppLogger.Debugf("渠道 [%s] 发送成功，耗时 %s", info.config.ChannelType, elapsed)
+		}
 	}
 	return nil
 }

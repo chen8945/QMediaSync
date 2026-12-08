@@ -53,7 +53,7 @@ func (r *renameMovieImpl) RenameAndMove(mediaFile *models.ScrapeMediaFile, destP
 	if newName == "" {
 		newName = fmt.Sprintf("%s%s", mediaFile.NewVideoBaseName, mediaFile.VideoExt)
 	}
-	helpers.AppLogger.Infof("开始根据整理规则重命名或移动文件：%s", newName)
+	helpers.AppLogger.Debugf("开始根据整理规则重命名或移动文件：%s", newName)
 	if err := r.renameImpl.RenameAndMove(mediaFile, destPath, destPathId, newName); err != nil {
 		return err
 	}

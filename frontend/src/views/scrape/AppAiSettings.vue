@@ -1,20 +1,73 @@
 <template>
   <div class="main-content-container ai-settings-container">
-    <PageHeader />
+    <PageHeader v-if="!embedded" />
 
     <el-form ref="formRef" :model="formData" :rules="formRules" class="ai-form" @submit.prevent>
       <SettingSection
         title="模型与接口配置"
-        description="配置兼容 OpenAI API 的模型服务地址、访问密钥和超时上限"
+        description="配置全局默认 AI 识别模式、接口协议、代理与模型连接参数"
       >
+        <SettingRow
+          label="默认识别模式"
+          prop="enableAi"
+          :error="serverFieldErrors.enableAi"
+          description="刮削目录选择“跟随全局”时生效。辅助识别优先按常规规则解析，失败时再调用 AI；强制使用始终仅用 AI 识别且不回退常规规则，必须配置自定义接口与密钥。"
+        >
+          <el-radio-group v-model="formData.enableAi" :disabled="loading">
+            <el-radio-button value="off">禁用</el-radio-button>
+            <el-radio-button value="assist">辅助识别</el-radio-button>
+            <el-radio-button value="enforce">强制使用</el-radio-button>
+          </el-radio-group>
+        </SettingRow>
+
+        <SettingRow
+          label="接口协议"
+          prop="aiProtocol"
+          :error="serverFieldErrors.aiProtocol"
+          description="按所选模型服务商支持的协议选择；切换协议后请核对下方接口地址与模型名称"
+        >
+          <el-select
+            v-model="formData.aiProtocol"
+            aria-label="接口协议"
+            :disabled="loading"
+            class="setting-text-input"
+          >
+            <el-option
+              v-for="option in AI_PROTOCOL_OPTIONS"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </SettingRow>
+
+        <SettingRow
+          label="使用系统代理"
+          prop="aiEnableProxy"
+          description="开启后，AI 识别与连通性测试将通过系统出站代理发送请求"
+        >
+          <el-switch
+            v-model="formData.aiEnableProxy"
+            aria-label="使用系统代理"
+            :disabled="loading"
+          />
+          <template #extra>
+            <p class="proxy-hint-extra">
+              如需配置或调整系统出站代理，可前往
+              <router-link to="/settings/operations#network">系统运维 → 网络代理</router-link>
+            </p>
+          </template>
+        </SettingRow>
+
         <SettingRow
           label="API 接口地址"
           prop="aiBaseUrl"
-          description="例如 https://api.deepseek.com；留空使用默认值 https://api.siliconflow.cn"
+          :error="serverFieldErrors.aiBaseUrl"
+          :description="activeProtocolMeta.baseUrlDescription"
         >
           <el-input
             v-model="formData.aiBaseUrl"
-            placeholder="https://api.siliconflow.cn"
+            :placeholder="activeProtocolMeta.baseUrlPlaceholder"
             :disabled="loading"
             maxlength="255"
             class="setting-text-input"
@@ -24,11 +77,12 @@
         <SettingRow
           label="API Key"
           prop="aiApiKey"
-          description="API 服务的访问密钥；留空使用系统默认 Key，填写自己的更稳定"
+          :error="serverFieldErrors.aiApiKey"
+          :description="apiKeyDescription"
         >
           <el-input
             v-model="formData.aiApiKey"
-            placeholder="留空使用系统默认 Key"
+            :placeholder="apiKeyPlaceholder"
             type="password"
             :disabled="loading"
             show-password
@@ -40,13 +94,14 @@
         <SettingRow
           label="模型名称"
           prop="aiModelName"
-          description="可在模型提供商 API 文档查看；留空使用默认 deepseek-ai/DeepSeek-R1"
+          :error="serverFieldErrors.aiModelName"
+          :description="activeProtocolMeta.modelDescription"
         >
           <el-input
             v-model="formData.aiModelName"
-            placeholder="deepseek-ai/DeepSeek-R1"
+            :placeholder="activeProtocolMeta.modelPlaceholder"
             :disabled="loading"
-            maxlength="100"
+            maxlength="128"
             class="setting-text-input"
           />
         </SettingRow>
@@ -54,20 +109,61 @@
         <SettingRow
           label="请求超时时间"
           prop="ai_timeout"
-          description="单次 AI 请求的最长等待时间，默认 120 秒。调小后更容易超时失败。"
+          :error="serverFieldErrors.ai_timeout"
+          :description="`单次 AI 请求的最长等待时间，范围 ${AI_TIMEOUT_LIMITS.min}–${AI_TIMEOUT_LIMITS.max} 秒，默认 ${AI_TIMEOUT_LIMITS.default} 秒。调小后更容易超时失败。`"
         >
           <div class="setting-number-control">
             <el-input-number
               v-model="formData.ai_timeout"
               :disabled="loading"
-              :min="5"
-              :max="120"
+              :min="AI_TIMEOUT_LIMITS.min"
+              :max="AI_TIMEOUT_LIMITS.max"
               :step="1"
               controls-position="right"
               class="setting-number-input qms-tabular"
             />
             <span class="field-unit">秒</span>
           </div>
+        </SettingRow>
+      </SettingSection>
+
+      <SettingSection
+        title="提示词配置"
+        description="留空时使用系统内置默认提示词，也可填写自定义提示词覆盖默认行为"
+      >
+        <SettingRow
+          layout="stacked"
+          label="自定义提示词"
+          prop="aiPrompt"
+          :error="serverFieldErrors.aiPrompt"
+          description="用于指导 AI 从文件名提取影视名称与年份；清空并保存后将恢复使用系统内置提示词"
+        >
+          <el-input
+            v-model="formData.aiPrompt"
+            type="textarea"
+            :rows="4"
+            maxlength="2000"
+            placeholder="留空将使用系统内置默认提示词"
+            :disabled="loading"
+            class="ai-prompt-textarea"
+          />
+          <template #extra>
+            <div class="prompt-extra">
+              <span v-if="!formData.aiPrompt.trim()" class="prompt-default-hint">
+                当前将使用内置默认提示词：{{ DEFAULT_BUILTIN_PROMPT }}
+              </span>
+              <el-button
+                v-else
+                link
+                type="primary"
+                size="small"
+                :disabled="loading"
+                @click="clearCustomPrompt"
+              >
+                恢复默认提示词
+              </el-button>
+            </div>
+          </template>
         </SettingRow>
 
         <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
@@ -112,9 +208,13 @@
       <div class="warning-section">
         <el-alert title="使用提示" type="warning" :closable="false" show-icon>
           <template #default>
-            支持兼容 OpenAI API 的模型。<br />
-            系统已内置硅基流动访问配置，使用量不高时可以全部留空，直接使用默认值<br />
-            使用 AI 识别会消耗 Token 额度，请合理配置。
+            支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages（Claude）与 Google
+            Gemini 四种接口协议。<br />
+            在「辅助识别 + OpenAI Chat」模式下，接口地址、API Key
+            和模型名称全部留空时可使用系统内置默认配置（默认模型
+            Qwen/Qwen2.5-7B-Instruct）；切换至「强制使用」或其他协议时，须完整填写自定义接口地址、API
+            Key 与模型名称。<br />
+            使用 AI 识别会消耗模型服务商额度，请合理配置模式与超时时间。
           </template>
         </el-alert>
       </div>
@@ -131,9 +231,10 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, onMounted, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, useTemplateRef, watch } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { Check, Refresh } from '@element-plus/icons-vue'
+import { AI_TIMEOUT_LIMITS } from '@/constants/validation'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import {
@@ -141,6 +242,9 @@ import {
   saveAiSettings,
   testAiConnection,
   scrapeSettingsPublicMessages,
+  type AiAction,
+  type AiProtocol,
+  type AiSettings as AiSettingsPayload,
 } from '@/api/scrapeSettings'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
@@ -153,16 +257,132 @@ import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 
-interface AiSettings {
+const props = withDefaults(
+  defineProps<{
+    embedded?: boolean
+    active?: boolean
+  }>(),
+  {
+    embedded: false,
+    active: true,
+  },
+)
+
+interface AiProtocolMeta {
+  value: AiProtocol
+  label: string
+  baseUrlPlaceholder: string
+  modelPlaceholder: string
+  baseUrlDescription: string
+  modelDescription: string
+}
+
+const DEFAULT_BUILTIN_PROMPT =
+  '从文件名中提取电影名称和年份；名称中不能包含点、下划线、横杠、斜杠等特殊字符'
+
+const AI_PROTOCOL_OPTIONS: readonly AiProtocolMeta[] = [
+  {
+    value: 'openai_chat',
+    label: 'OpenAI Chat Completions（兼容绝大多数平台）',
+    baseUrlPlaceholder: 'https://api.siliconflow.cn',
+    modelPlaceholder: 'Qwen/Qwen2.5-7B-Instruct',
+    baseUrlDescription:
+      '例如 https://api.openai.com 或 https://api.deepseek.com；辅助模式下三项均留空时默认使用 https://api.siliconflow.cn',
+    modelDescription:
+      '可在模型服务商文档查看；辅助模式下三项均留空时默认使用 Qwen/Qwen2.5-7B-Instruct',
+  },
+  {
+    value: 'openai_responses',
+    label: 'OpenAI Responses API',
+    baseUrlPlaceholder: 'https://api.openai.com',
+    modelPlaceholder: 'gpt-4o-mini',
+    baseUrlDescription: '填写接口基础地址，例如 https://api.openai.com（会自动补全 /v1/responses）',
+    modelDescription: '填写支持 Responses API 的模型名称，例如 gpt-4o-mini',
+  },
+  {
+    value: 'anthropic_messages',
+    label: 'Anthropic Messages（Claude）',
+    baseUrlPlaceholder: 'https://api.anthropic.com',
+    modelPlaceholder: 'claude-3-5-haiku-latest',
+    baseUrlDescription:
+      '填写接口基础地址，例如 https://api.anthropic.com（会自动补全 /v1/messages）',
+    modelDescription: '填写 Claude 模型名称，例如 claude-3-5-haiku-latest',
+  },
+  {
+    value: 'gemini',
+    label: 'Google Gemini API',
+    baseUrlPlaceholder: 'https://generativelanguage.googleapis.com',
+    modelPlaceholder: 'gemini-2.5-flash',
+    baseUrlDescription:
+      '填写接口基础地址，例如 https://generativelanguage.googleapis.com（会自动补全接口路径）',
+    modelDescription: '填写 Gemini 模型名称，例如 gemini-2.5-flash',
+  },
+] as const
+
+interface AiSettingsForm {
+  enableAi: AiAction
+  aiProtocol: AiProtocol
+  aiEnableProxy: boolean
   aiBaseUrl: string
   aiApiKey: string
   aiModelName: string
+  aiPrompt: string
   ai_timeout: number
+}
+
+type AiServerErrorField =
+  'enableAi' | 'aiProtocol' | 'aiBaseUrl' | 'aiApiKey' | 'aiModelName' | 'aiPrompt' | 'ai_timeout'
+
+const backendFieldMap: Record<string, AiServerErrorField> = {
+  enable_ai: 'enableAi',
+  ai_protocol: 'aiProtocol',
+  ai_base_url: 'aiBaseUrl',
+  ai_api_key: 'aiApiKey',
+  ai_model_name: 'aiModelName',
+  ai_prompt: 'aiPrompt',
+  ai_timeout: 'ai_timeout',
+}
+
+const backendFieldRequiredMessageMap: Record<string, string> = {
+  enable_ai: '请选择默认识别模式',
+  ai_protocol: '请选择接口协议',
+  ai_base_url: '请填写 API 接口地址',
+  ai_api_key: '请填写 API Key',
+  ai_model_name: '请填写模型名称',
+  ai_prompt: '请填写自定义提示词',
+  ai_timeout: '请填写请求超时时间',
+}
+
+const normalizeAiAction = (value?: string): AiAction =>
+  value === 'off' || value === 'assist' || value === 'enforce' ? value : 'assist'
+
+const normalizeAiProtocol = (value?: string): AiProtocol =>
+  value === 'openai_chat' ||
+  value === 'openai_responses' ||
+  value === 'anthropic_messages' ||
+  value === 'gemini'
+    ? value
+    : 'openai_chat'
+
+const normalizeAiTimeout = (value?: number): number => {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return AI_TIMEOUT_LIMITS.default
+  }
+  return Math.min(AI_TIMEOUT_LIMITS.max, Math.max(AI_TIMEOUT_LIMITS.min, Math.trunc(value)))
 }
 
 const saveScope = 'ai-settings:save'
 const testScope = 'ai-settings:test'
 const { isMounted, isActive, close, notify } = useScopedSettingsFeedback([saveScope, testScope])
+watch(
+  () => props.active,
+  (active) => {
+    if (!active) {
+      close()
+    }
+  },
+)
+
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
 const loading = ref(false)
@@ -170,34 +390,146 @@ const settingsLoaded = ref(false)
 const testing = ref(false)
 const loadError = ref<SettingsFeedback | null>(null)
 const formRef = useTemplateRef<FormInstance>('formRef')
+const validationMode = ref<'save' | 'test'>('save')
 
 // 表单数据
-const formData = reactive<AiSettings>({
+const formData = reactive<AiSettingsForm>({
+  enableAi: 'assist',
+  aiProtocol: 'openai_chat',
+  aiEnableProxy: false,
   aiBaseUrl: '',
   aiApiKey: '',
   aiModelName: '',
-  ai_timeout: 120,
+  aiPrompt: '',
+  ai_timeout: AI_TIMEOUT_LIMITS.default,
 })
+
+const serverFieldErrors = reactive<Record<AiServerErrorField, string>>({
+  enableAi: '',
+  aiProtocol: '',
+  aiBaseUrl: '',
+  aiApiKey: '',
+  aiModelName: '',
+  aiPrompt: '',
+  ai_timeout: '',
+})
+
+const clearServerFieldErrors = (fields?: AiServerErrorField[]): boolean => {
+  const keys = fields ?? (Object.keys(serverFieldErrors) as AiServerErrorField[])
+  let cleared = false
+  for (const key of keys) {
+    if (serverFieldErrors[key]) {
+      serverFieldErrors[key] = ''
+      cleared = true
+    }
+  }
+  return cleared
+}
+
+const applyServerFieldErrors = (responseData: unknown) => {
+  if (!responseData || typeof responseData !== 'object') return
+  const rawFieldErrors = (responseData as { field_errors?: unknown }).field_errors
+  if (!Array.isArray(rawFieldErrors)) return
+  for (const item of rawFieldErrors) {
+    if (!item || typeof item !== 'object') continue
+    const field = (item as { field?: unknown }).field
+    const message = (item as { message?: unknown }).message
+    if (typeof field !== 'string' || typeof message !== 'string') continue
+    const formField = backendFieldMap[field]
+    if (!formField) continue
+    const compositeKey = `${field}：${message}`
+    const localized = Object.hasOwn(scrapeSettingsPublicMessages, compositeKey)
+      ? scrapeSettingsPublicMessages[compositeKey]!
+      : message === '必须填写'
+        ? (backendFieldRequiredMessageMap[field] ?? '请填写必填项')
+        : message
+    serverFieldErrors[formField] = localized
+  }
+}
+
+const activeProtocolMeta = computed<AiProtocolMeta>(
+  () =>
+    AI_PROTOCOL_OPTIONS.find((item) => item.value === formData.aiProtocol) ??
+    AI_PROTOCOL_OPTIONS[0]!,
+)
+
+const canUseBuiltinDefault = computed(
+  () => formData.enableAi !== 'enforce' && formData.aiProtocol === 'openai_chat',
+)
+
+const apiKeyPlaceholder = computed(() =>
+  canUseBuiltinDefault.value ? '留空使用系统内置默认 Key' : '请输入 API Key',
+)
+
+const apiKeyDescription = computed(() =>
+  canUseBuiltinDefault.value
+    ? 'API 服务的访问密钥；辅助模式下使用 OpenAI Chat 且接口地址、API Key 和模型名称均留空时可使用内置默认配置，填写自己的更稳定'
+    : '当前识别模式或接口协议不支持内置默认配置，请填写自己的 API Key',
+)
+
 const { isDirty, markSaved, reset: resetDirty, discard } = useSettingsDirty(formData)
 
 const discardChanges = () => {
   discard()
+  clearServerFieldErrors()
   formRef.value?.clearValidate()
 }
 
+const clearCustomPrompt = () => {
+  formData.aiPrompt = ''
+}
+
+const requiresCustomCredentials = (mode: 'save' | 'test'): boolean => {
+  if (formData.enableAi === 'enforce') return true
+  if (formData.aiProtocol !== 'openai_chat') {
+    return mode === 'test' || formData.enableAi !== 'off'
+  }
+  return false
+}
+
+const customCredentialRequiredMessage = (fieldLabel: string): string =>
+  formData.enableAi === 'enforce'
+    ? `强制使用模式下不支持内置默认配置，请填写 ${fieldLabel}`
+    : `当前接口协议不支持内置默认配置，请填写 ${fieldLabel}`
+
 // 动态表单验证规则
 const formRules: FormRules = {
+  aiBaseUrl: [
+    {
+      validator: (_rule, value: string, callback) => {
+        const url = (value ?? '').trim()
+        if (!url) {
+          if (requiresCustomCredentials(validationMode.value)) {
+            callback(new Error(customCredentialRequiredMessage('API 接口地址')))
+            return
+          }
+          if (formData.aiApiKey.trim() || formData.aiModelName.trim()) {
+            callback(new Error('填写自定义配置时，必须同时填写 API 接口地址'))
+            return
+          }
+        }
+        callback()
+      },
+      trigger: 'blur',
+    },
+  ],
   aiApiKey: [
     {
       validator: (_rule, value: string, callback) => {
         const key = (value ?? '').trim()
-        if (formData.aiModelName.trim() && !key) {
-          callback(new Error('如果填写了模型名称，必须填写 API Key'))
-          return
-        }
-        if (formData.aiBaseUrl.trim() && !key) {
-          callback(new Error('如果填写了 API 接口地址，必须填写模型名称和 API Key'))
-          return
+        if (!key) {
+          if (requiresCustomCredentials(validationMode.value)) {
+            callback(new Error(customCredentialRequiredMessage('API Key')))
+            return
+          }
+          if (formData.aiModelName.trim()) {
+            callback(new Error('如果填写了模型名称，必须填写 API Key'))
+            return
+          }
+          if (formData.aiBaseUrl.trim()) {
+            callback(new Error('如果填写了 API 接口地址，必须填写模型名称和 API Key'))
+            return
+          }
         }
         callback()
       },
@@ -207,20 +539,78 @@ const formRules: FormRules = {
   aiModelName: [
     {
       validator: (_rule, value: string, callback) => {
-        if (formData.aiBaseUrl.trim() && !(value ?? '').trim()) {
-          callback(new Error('如果填写了 API 接口地址，必须填写模型名称和 API Key'))
-          return
+        const model = (value ?? '').trim()
+        if (!model) {
+          if (requiresCustomCredentials(validationMode.value)) {
+            callback(new Error(customCredentialRequiredMessage('模型名称')))
+            return
+          }
+          if (formData.aiBaseUrl.trim()) {
+            callback(new Error('如果填写了 API 接口地址，必须填写模型名称和 API Key'))
+            return
+          }
+          if (formData.aiApiKey.trim()) {
+            callback(new Error('如果填写了 API Key，必须填写模型名称'))
+            return
+          }
         }
         callback()
       },
       trigger: 'blur',
     },
   ],
+  ai_timeout: [
+    {
+      validator: (_rule, value: unknown, callback) => {
+        if (
+          typeof value !== 'number' ||
+          !Number.isInteger(value) ||
+          value < AI_TIMEOUT_LIMITS.min ||
+          value > AI_TIMEOUT_LIMITS.max
+        ) {
+          callback(
+            new Error(
+              `AI 请求超时时间必须在 ${AI_TIMEOUT_LIMITS.min} 到 ${AI_TIMEOUT_LIMITS.max} 秒之间`,
+            ),
+          )
+          return
+        }
+        callback()
+      },
+      trigger: 'change',
+    },
+  ],
 }
 
-watch([() => formData.aiBaseUrl, () => formData.aiApiKey, () => formData.aiModelName], () => {
-  formRef.value?.clearValidate(['aiApiKey', 'aiModelName'])
-})
+watch(
+  [
+    () => formData.enableAi,
+    () => formData.aiProtocol,
+    () => formData.aiBaseUrl,
+    () => formData.aiApiKey,
+    () => formData.aiModelName,
+  ],
+  () => {
+    clearServerFieldErrors(['enableAi', 'aiProtocol', 'aiBaseUrl', 'aiApiKey', 'aiModelName'])
+    formRef.value?.clearValidate(['aiBaseUrl', 'aiApiKey', 'aiModelName'])
+  },
+)
+
+watch(
+  () => formData.ai_timeout,
+  () => {
+    clearServerFieldErrors(['ai_timeout'])
+    formRef.value?.clearValidate(['ai_timeout'])
+  },
+)
+
+watch(
+  () => formData.aiPrompt,
+  () => {
+    clearServerFieldErrors(['aiPrompt'])
+    formRef.value?.clearValidate(['aiPrompt'])
+  },
+)
 
 // 页面挂载时获取当前设置
 onMounted(async () => {
@@ -233,13 +623,18 @@ async function fetchAiSettings() {
   try {
     loading.value = true
     loadError.value = null
+    clearServerFieldErrors()
     close(saveScope)
     const settings = await getAiSettings(http)
     if (!isActive()) return
+    formData.enableAi = normalizeAiAction(settings.enable_ai)
+    formData.aiProtocol = normalizeAiProtocol(settings.ai_protocol)
+    formData.aiEnableProxy = Boolean(settings.ai_enable_proxy)
     formData.aiBaseUrl = settings.ai_base_url || ''
     formData.aiApiKey = settings.ai_api_key || ''
     formData.aiModelName = settings.ai_model_name || ''
-    formData.ai_timeout = settings.ai_timeout || 120
+    formData.aiPrompt = settings.ai_prompt || ''
+    formData.ai_timeout = normalizeAiTimeout(settings.ai_timeout)
     settingsLoaded.value = true
     markSaved()
   } catch (error) {
@@ -261,17 +656,34 @@ async function fetchAiSettings() {
   }
 }
 
-const buildSettingsPayload = () => ({
+const buildSettingsPayload = (): AiSettingsPayload => ({
+  enable_ai: formData.enableAi,
+  ai_protocol: formData.aiProtocol,
+  ai_enable_proxy: formData.aiEnableProxy,
   ai_base_url: formData.aiBaseUrl,
   ai_api_key: formData.aiApiKey,
   ai_model_name: formData.aiModelName,
+  ai_prompt: formData.aiPrompt,
   ai_timeout: formData.ai_timeout,
 })
+
+const validateForm = async (mode: 'save' | 'test'): Promise<boolean> => {
+  validationMode.value = mode
+  const hadServerErrors = clearServerFieldErrors()
+  if (hadServerErrors) {
+    await nextTick()
+  }
+  try {
+    return Boolean(await formRef.value?.validate().catch(() => false))
+  } finally {
+    validationMode.value = 'save'
+  }
+}
 
 // 保存 AI 设置
 async function saveSettings() {
   if (!settingsLoaded.value || loading.value || testing.value) return
-  if (!(await formRef.value?.validate().catch(() => false)) || !isActive()) return
+  if (!(await validateForm('save')) || !isActive()) return
   try {
     loading.value = true
     loadError.value = null
@@ -281,9 +693,13 @@ async function saveSettings() {
     const result = await saveAiSettings(http, payload)
     if (!isActive()) return
     markSaved({
+      enableAi: payload.enable_ai ?? 'assist',
+      aiProtocol: payload.ai_protocol ?? 'openai_chat',
+      aiEnableProxy: Boolean(payload.ai_enable_proxy),
       aiBaseUrl: payload.ai_base_url,
       aiApiKey: payload.ai_api_key,
       aiModelName: payload.ai_model_name,
+      aiPrompt: payload.ai_prompt ?? '',
       ai_timeout: payload.ai_timeout,
     })
 
@@ -300,6 +716,7 @@ async function saveSettings() {
       fallbackMessage: '保存 AI 设置失败，请稍后重试',
       publicMessages: scrapeSettingsPublicMessages,
     })
+    applyServerFieldErrors(parsed.response?.data)
     if (!parsed.shouldNotify) return
     console.error('保存 AI 设置失败：', parsed.diagnostics)
     notify({ title: '保存失败', type: 'error', description: parsed.message }, { scope: saveScope })
@@ -311,7 +728,7 @@ async function saveSettings() {
 // 测试 AI 连通性
 async function testConnection() {
   if (loading.value || testing.value) return
-  if (!(await formRef.value?.validate().catch(() => false)) || !isActive()) return
+  if (!(await validateForm('test')) || !isActive()) return
   try {
     testing.value = true
     close(testScope)
@@ -333,6 +750,7 @@ async function testConnection() {
       fallbackMessage: 'AI 服务连通性测试失败，请检查设置',
       publicMessages: scrapeSettingsPublicMessages,
     })
+    applyServerFieldErrors(parsed.response?.data)
     if (!parsed.shouldNotify) return
     console.error('测试 AI 连通性失败：', parsed.diagnostics)
     notify({ title: '测试失败', type: 'error', description: parsed.message }, { scope: testScope })
@@ -353,5 +771,24 @@ async function testConnection() {
 
 .security-content {
   margin-top: 20px;
+}
+
+.proxy-hint-extra {
+  margin: 0;
+}
+
+.ai-prompt-textarea {
+  width: 100%;
+}
+
+.prompt-extra {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.prompt-default-hint {
+  color: var(--qms-text-secondary);
 }
 </style>

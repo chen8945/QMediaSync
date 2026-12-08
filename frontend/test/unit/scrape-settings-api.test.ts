@@ -13,10 +13,14 @@ import {
 import { parseHttpError } from '@/http/errors'
 
 const ai: AiSettings = {
+  enable_ai: 'assist',
+  ai_protocol: 'openai_responses',
   ai_base_url: 'https://ai.example.com',
   ai_api_key: 'ai-secret',
   ai_model_name: 'example-model',
-  ai_timeout: 120,
+  ai_prompt: '只返回 JSON',
+  ai_enable_proxy: true,
+  ai_timeout: 60,
 }
 const tmdb: TmdbSettings = {
   tmdb_url: 'https://tmdb.example.com',
@@ -63,6 +67,27 @@ describe('刮削设置 API', () => {
       warnings: [],
     })
     expect(JSON.parse(adapter.mock.calls[0]![0].data)).toEqual(legacy)
+    expect(adapter.mock.calls[0]![0].timeout).toBe(120000)
+  })
+
+  it('AI 测试根据 ai_timeout 动态放宽 Axios 超时上限', async () => {
+    const adapter = vi.fn(async (config) => ({
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: { status: 200, data: null },
+    }))
+    const http = axios.create({ adapter, timeout: 15000 })
+
+    await expect(
+      testAiConnection(http, {
+        ...aiTest,
+        ai_timeout: 300,
+      }),
+    ).resolves.toEqual({ warnings: [] })
+
+    expect(adapter.mock.calls[0]![0].timeout).toBe(315000)
   })
 
   it('保留客户端、接口地址、载荷与专用超时，允许成功空值和 TMDB 未连通结果', async () => {

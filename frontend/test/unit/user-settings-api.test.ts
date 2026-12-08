@@ -18,11 +18,21 @@ const operations: [string, string, (http: AxiosInstance) => Promise<unknown>][] 
   [
     'post',
     '/user/change',
-    (http) => changeUserCredentials(http, { username: 'admin', new_password: 'Pass123' }),
+    (http) =>
+      changeUserCredentials(http, {
+        username: 'admin',
+        current_password: 'OldPassword1',
+        new_password: 'Pass123',
+        totp_code: '123456',
+      }),
   ],
   ['get', '/user/two-factor/status', fetchTwoFactorStatus],
   ['post', '/user/two-factor/setup', setupTwoFactor],
-  ['post', '/user/two-factor/enable', (http) => enableTwoFactor(http, '123456')],
+  [
+    'post',
+    '/user/two-factor/enable',
+    (http) => enableTwoFactor(http, { current_password: 'OldPassword1', totp_code: '123456' }),
+  ],
   [
     'post',
     '/user/two-factor/disable',
@@ -65,11 +75,36 @@ describe('用户设置 API', () => {
     }))
     const http = axios.create({ adapter })
     await expect(
-      changeUserCredentials(http, { username: 'admin', new_password: 'Pass123' }),
+      changeUserCredentials(http, {
+        username: 'admin',
+        current_password: 'OldPassword1',
+        new_password: 'Pass123',
+        totp_code: '654321',
+      }),
     ).resolves.toMatchObject({ data, warnings: [] })
     expect(JSON.parse(adapter.mock.calls[0]![0].data)).toEqual({
       username: 'admin',
+      current_password: 'OldPassword1',
       new_password: 'Pass123',
+      totp_code: '654321',
+    })
+  })
+
+  it('启用两步验证透传 current_password 与 totp_code', async () => {
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      data: { status: 200, data: null },
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config,
+    }))
+    const http = axios.create({ adapter })
+    await expect(
+      enableTwoFactor(http, { current_password: 'OldPassword1', totp_code: '123456' }),
+    ).resolves.toEqual({ warnings: [] })
+    expect(JSON.parse(adapter.mock.calls[0]![0].data)).toEqual({
+      current_password: 'OldPassword1',
+      totp_code: '123456',
     })
   })
 

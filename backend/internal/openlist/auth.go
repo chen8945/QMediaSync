@@ -3,6 +3,7 @@ package openlist
 import (
 	"fmt"
 	"net/http"
+	"sync/atomic"
 
 	"qmediasync/internal/helpers"
 )
@@ -19,6 +20,39 @@ type TokenSaveEvent struct {
 	Password      string
 	PreviousToken string
 	Token         string
+}
+
+// TokenSaveHandler 同步持久化 OpenList 登录后获取的新访问凭证。
+type TokenSaveHandler func(event TokenSaveEvent) error
+
+type tokenSaveHandlerBox struct {
+	fn TokenSaveHandler
+}
+
+var tokenSaveHandler atomic.Pointer[tokenSaveHandlerBox]
+
+// SetTokenSaveCallback 注册 OpenList 访问凭证保存同步回调；传 nil 清除回调。
+func SetTokenSaveCallback(fn TokenSaveHandler) {
+	if fn == nil {
+		tokenSaveHandler.Store(nil)
+		return
+	}
+	tokenSaveHandler.Store(&tokenSaveHandlerBox{fn: fn})
+}
+
+func notifyTokenSave(event TokenSaveEvent) {
+	box := tokenSaveHandler.Load()
+	if box == nil || box.fn == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil && helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("OpenList 访问凭证保存回调执行时发生 panic：%v", r)
+		}
+	}()
+	if err := box.fn(event); err != nil && helpers.AppLogger != nil {
+		helpers.AppLogger.Warnf("OpenList 访问凭证保存回调返回错误：账号=%d，原因=%q", event.AccountID, helpers.SafeLogError(err, event.Password, event.PreviousToken, event.Token))
+	}
 }
 
 // GetToken 获取开放平台 Token，用于自动登录开放平台（POST /api/auth/login）。
@@ -51,7 +85,7 @@ func (c *Client) getToken(state clientState) (*TokenData, error) {
 	}
 	if c.snapshot() == state && state.accountID != 0 {
 		// 同步保存不持有客户端锁；数据库必须继续比较登录前的原始配置。
-		helpers.PublishSync(helpers.SaveOpenListTokenEvent, TokenSaveEvent{
+		notifyTokenSave(TokenSaveEvent{
 			AccountID:     state.accountID,
 			BaseURL:       state.baseURL,
 			Username:      state.username,

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -13,11 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"qmediasync/internal/baidupan"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
-	"qmediasync/internal/openlist"
-	v115open "qmediasync/internal/v115/openapi"
 
 	"github.com/robfig/cron/v3"
 	"gorm.io/gorm"
@@ -102,19 +98,12 @@ type ScrapePath struct {
 	EnableFanartTv        bool                         `json:"enable_fanart_tv" form:"enable_fanart_tv" gorm:"column:fanart_tv_enabled"`          // 是否启用 fanart.tv，开启时会从 fanart.tv 下载高清图
 	IsScraping            bool                         `json:"is_scraping" form:"is_scraping"`                                                    // 是否正在刮削
 	MaxThreads            int                          `json:"max_threads" form:"max_threads"`                                                    // 刮削最大线程数，默认值为 5
-	V115Client            *v115open.OpenClient         `json:"-" gorm:"-"`                                                                        // 115 客户端
-	BaiduPanClient        *baidupan.Client             `json:"-" gorm:"-"`                                                                        // 百度网盘客户端
-	OpenListClient        *openlist.Client             `json:"-" gorm:"-"`                                                                        // OpenList 客户端
-	ExistsFiles           map[string]bool              `json:"-" gorm:"-"`                                                                        // 已存在的文件，key 为文件路径，value 为是否存在
 	ScrapeRootPath        string                       `json:"-" gorm:"-"`                                                                        // 刮削根路径
 	Category              ScrapePathCategoryCollection `json:"-" gorm:"-"`
 	CategoryMap           map[uint]string              `json:"-" gorm:"-"`
-	// 完成的电视剧缓存，每次启动整理时清除，防止多次操作电视剧完成
-	TvshowRenamedCache   map[uint]bool         `json:"-" gorm:"-"`
-	EpisodeFinishChannel chan *ScrapeMediaFile `json:"-" gorm:"-"`
-	Running              bool                  `json:"-" gorm:"-"`                   // 是否运行中
-	mutex                sync.RWMutex          `json:"-" gorm:"-"`                   // 读写锁
-	IsTaskRunning        int                   `json:"is_running" form:"-" gorm:"-"` // 是否正在运行
+	Running               bool                         `json:"-" gorm:"-"`                   // 是否运行中
+	mutex                 sync.RWMutex                 `json:"-" gorm:"-"`                   // 读写锁
+	IsTaskRunning         int                          `json:"is_running" form:"-" gorm:"-"` // 是否正在运行
 }
 
 type ScrapeStrmPath struct {
@@ -219,16 +208,16 @@ func (m *ScrapePath) SaveWithDB(handle *gorm.DB) error {
 			isUpdateCategory = true
 		}
 		// 特定情况下，只能改小，不能改大
-		helpers.AppLogger.Infof("旧最大线程数：%d", oldScrapePath.MaxThreads)
-		helpers.AppLogger.Infof("新最大线程数：%d", m.MaxThreads)
-		helpers.AppLogger.Infof("是否本地目录：%s", m.SourceType)
+		helpers.AppLogger.Debugf("旧最大线程数：%d", oldScrapePath.MaxThreads)
+		helpers.AppLogger.Debugf("新最大线程数：%d", m.MaxThreads)
+		helpers.AppLogger.Debugf("是否本地目录：%s", m.SourceType)
 		if m.MaxThreads > DEFAULT_LOCAL_MAX_THREADS {
 			if oldScrapePath.SourceType != SourceTypeLocal || GetScrapeSettingsSnapshot().TmdbApiKey == "" {
 				// 非本地且没有 TMDB API Key 时，最大线程数只能使用默认值
 				m.MaxThreads = DEFAULT_LOCAL_MAX_THREADS
 			}
 		}
-		helpers.AppLogger.Infof("最大线程数：%d", m.MaxThreads)
+		helpers.AppLogger.Debugf("最大线程数：%d", m.MaxThreads)
 		// 只能更新部分字段
 		updates := map[string]any{
 			"scrape_type":              m.ScrapeType,
@@ -261,7 +250,7 @@ func (m *ScrapePath) SaveWithDB(handle *gorm.DB) error {
 				updates["next_cron_run_at"] = nextRun.Unix()
 			}
 		}
-		helpers.AppLogger.Infof("更新的数据：%+v", updates)
+		helpers.AppLogger.Debugf("更新的数据：%+v", updates)
 		if oldScrapePath.ScrapeType != ScrapeTypeOnly && m.ScrapeType == ScrapeTypeOnly {
 			updates["dest_path"] = m.SourcePath
 		}
@@ -285,47 +274,13 @@ func (sp *ScrapePath) GetAccount() (*Account, error) {
 	return GetAccountById(sp.AccountId)
 }
 
-type ScrapeMediaResult struct {
-	TaskID int
-	Result []*ScrapeFile
-	Error  error
-}
-
-func (sp *ScrapePath) Init() bool {
-	if sp.SourceType != SourceTypeLocal {
-		// 初始化网盘客户端
-		account, err := sp.GetAccount()
-		if err != nil {
-			helpers.AppLogger.Errorf("获取 115 账号失败：%v", err)
-			return false
-		}
-		switch sp.SourceType {
-		case SourceType115:
-			sp.V115Client = account.Get115Client()
-			if sp.V115Client == nil {
-				helpers.AppLogger.Errorf("获取 115 客户端失败")
-				return false
-			}
-			// helpers.AppLogger.Infof("获取 115 客户端成功")
-		case SourceTypeOpenList:
-			sp.OpenListClient = account.GetOpenListClient()
-			if sp.OpenListClient == nil {
-				helpers.AppLogger.Errorf("获取 OpenList 客户端失败")
-				return false
-			}
-			// helpers.AppLogger.Infof("获取 OpenList 客户端成功")
-		}
-	}
-	// 创建临时目录
-	sp.ScrapeRootPath = filepath.Join(helpers.ConfigDir, "tmp", "刮削临时文件", fmt.Sprintf("%d", sp.ID), "电影或其他")
+// BuildScrapeRootPath 计算该刮削目录对应的本地刮削临时根目录路径（不做磁盘或网络 I/O）。
+func (sp *ScrapePath) BuildScrapeRootPath() string {
+	subDir := "电影或其他"
 	if sp.MediaType == MediaTypeTvShow {
-		sp.ScrapeRootPath = filepath.Join(helpers.ConfigDir, "tmp", "刮削临时文件", fmt.Sprintf("%d", sp.ID), "电视剧")
+		subDir = "电视剧"
 	}
-	if err := os.MkdirAll(sp.ScrapeRootPath, 0700); err != nil {
-		helpers.AppLogger.Errorf("创建临时目录失败：%v", err)
-		return false
-	}
-	return true
+	return filepath.Join(helpers.ConfigDir, "tmp", "刮削临时文件", fmt.Sprintf("%d", sp.ID), subDir)
 }
 
 func (sp *ScrapePath) GetMaxThreads() int {
@@ -382,258 +337,14 @@ func (sp *ScrapePath) MakeScrapeMediaFile(path, pathId, fileName, fileId, pickCo
 	return mediaFile
 }
 
-// 将本地临时文件移动到本地目标路径
-func (sp *ScrapePath) MoveLocalTempFileToDest(files []map[string]string) (bool, error) {
-	if sp.SourceType != SourceTypeLocal {
-		return true, fmt.Errorf("非本地文件刮削，无法移动到目标位置")
-	}
-	for _, file := range files {
-		tempPath := file["SourcePath"]
-		if !helpers.PathExists(tempPath) {
-			continue
-		}
-		destPath := filepath.Join(file["DestPath"], file["FileName"])
-		err := helpers.MoveFile(tempPath, destPath, true)
-		if err != nil {
-			helpers.AppLogger.Errorf("移动刮削临时文件 %s 到整理目标位置 %s 失败：%v", tempPath, destPath, err)
-			return false, err
-		}
-		helpers.AppLogger.Infof("移动刮削临时文件 %s 到整理目标位置 %s 成功", tempPath, destPath)
-	}
-	return true, nil
-}
-
-func (sp *ScrapePath) GetDownloadUrl(videoPathOrUrl string) string {
-	if sp.SourceType == SourceTypeLocal {
-		return videoPathOrUrl
-	}
-	switch sp.SourceType {
-	case SourceType115:
-		videoPathOrUrl = sp.V115Client.GetDownloadUrl(context.Background(), videoPathOrUrl, v115open.DEFAULTUA, false)
-	case SourceTypeOpenList:
-		videoPathOrUrl = sp.OpenListClient.GetRawUrl(videoPathOrUrl)
-	}
-	return videoPathOrUrl
-}
-
-// 给刮削目录生成二级目录文件夹
-// 先检查是否有对应的数据库记录，再比对目录分类和分类列表的差异：没有的创建，删除的移除记录，改名的同步改名。
-func (sp *ScrapePath) GenerateCategory() {
-	if !sp.EnableCategory {
-		helpers.AppLogger.Infof("刮削目录 %s 未启用二级分类", sp.SourcePath)
-		return
-	}
-	// 查询数据库中的 ScrapePathCategory
-	scrapePathCategory := GetAllScrapePathCategory(sp.ID)
-	// 查询所有分类
-	type categoryTmp struct {
-		ID         uint   `json:"id"`
-		Name       string `json:"name"`
-		CategoryId uint   `json:"category_id"`
-	}
-	sp.Category = ScrapePathCategoryCollection{}
-	added := make([]categoryTmp, 0)
-	deleted := make([]*ScrapePathCategory, 0)
-	spCList := make([]*ScrapePathCategory, 0)
-	if sp.MediaType == MediaTypeMovie {
-		categories := GetMovieCategory()
-		sp.Category.MovieCategory = categories
-		for _, category := range categories {
-			// 检查数据库是否有对应的纪录
-			exists := false
-			var existsScrapeCategory *ScrapePathCategory
-		movieloop:
-			for _, dbCategory := range scrapePathCategory {
-				if dbCategory.CategoryId == category.ID {
-					if dbCategory.FileId == "" {
-						helpers.AppLogger.Infof("二级分类 %s 已存在数据库记录，但是没有创建目标路径，ID=%d", category.Name, category.ID)
-						existsScrapeCategory = dbCategory
-						exists = false
-						break movieloop
-					}
-					exists = true
-				}
-			}
-			if !exists {
-				helpers.AppLogger.Infof("二级分类 %s 准备创建目标路径", category.Name)
-				if existsScrapeCategory == nil {
-					added = append(added, categoryTmp{ID: 0, CategoryId: category.ID, Name: category.Name})
-				} else {
-					added = append(added, categoryTmp{ID: existsScrapeCategory.ID, CategoryId: category.ID, Name: category.Name})
-				}
-			}
-		}
-		// scrapePathCategory 中存在但分类列表中不存在的，加入待删除列表
-		for _, scrapteCategory := range scrapePathCategory {
-			exists := false
-			for _, category := range categories {
-				if scrapteCategory.CategoryId == category.ID {
-					exists = true
-					break
-				}
-			}
-			if !exists {
-				deleted = append(deleted, scrapteCategory)
-			} else {
-				spCList = append(spCList, scrapteCategory)
-			}
-		}
-	} else if sp.MediaType == MediaTypeTvShow {
-		categories := GetTvshowCategory()
-		sp.Category.TvShowCategory = categories
-		for _, category := range categories {
-			// 检查数据库是否有对应的纪录
-			exists := false
-			var existsScrapeCategory *ScrapePathCategory
-		dbloop:
-			for _, dbCategory := range scrapePathCategory {
-				if dbCategory.CategoryId == category.ID {
-					if dbCategory.FileId == "" {
-						existsScrapeCategory = dbCategory
-						helpers.AppLogger.Infof("二级分类 %s 已存在数据库记录，但是没有创建目标路径，ID=%d", category.Name, category.ID)
-						exists = false
-						break dbloop
-					}
-					exists = true
-				}
-			}
-			if !exists {
-				helpers.AppLogger.Infof("二级分类 %s 准备创建目标路径", category.Name)
-				if existsScrapeCategory == nil {
-					added = append(added, categoryTmp{ID: 0, CategoryId: category.ID, Name: category.Name})
-				} else {
-					added = append(added, categoryTmp{ID: existsScrapeCategory.ID, CategoryId: category.ID, Name: category.Name})
-				}
-			}
-		}
-		for _, scrapteCategory := range scrapePathCategory {
-			exists := false
-			for _, category := range categories {
-				if scrapteCategory.CategoryId == category.ID {
-					exists = true
-					break
-				}
-			}
-			if !exists {
-				deleted = append(deleted, scrapteCategory)
-			} else {
-				spCList = append(spCList, scrapteCategory)
-			}
-		}
-	}
-	// 处理添加
-	for _, category := range added {
-		fileId := ""
-		var err error
-		// 分类名会参与目标路径拼接，先收敛为安全的相对路径
-		categoryName := helpers.SanitizePathSegments(category.Name)
-		if categoryName == "" {
-			helpers.AppLogger.Errorf("二级分类名 %s 不是合法的目录名，跳过创建目录", category.Name)
-			continue
-		}
-		// 创建目录
-		// 根据 SourceType 调用对应接口创建目录
-		switch sp.SourceType {
-		case SourceType115:
-			// 先查询是否存在
-			categoryPath := filepath.Join(sp.DestPath, categoryName)
-			detail, detailErr := sp.V115Client.GetFsDetailByPath(context.Background(), categoryPath)
-			if detail != nil && detailErr == nil && detail.FileId != "" {
-				helpers.AppLogger.Infof("目录 %s 已存在，目录 ID=%s，返回值：%+v", categoryPath, detail.FileId, detail)
-				fileId = detail.FileId
-			} else {
-				fileId, err = sp.V115Client.MkDir(context.Background(), sp.DestPathId, categoryName)
-				if err != nil {
-					helpers.AppLogger.Errorf("创建 115 目录失败：%v", err)
-					continue
-				}
-			}
-		case SourceTypeOpenList:
-			fileId = sp.DestPathId + "/" + categoryName
-			err = sp.OpenListClient.Mkdir(fileId)
-			if err != nil {
-				helpers.AppLogger.Errorf("创建 OpenList 目录失败：%v", err)
-				continue
-			}
-		case SourceTypeLocal:
-			// 落盘前再校验一次，确保分类目录仍在目标目录内
-			categoryPath, joinErr := helpers.SafeJoin(sp.DestPathId, categoryName)
-			if joinErr != nil {
-				helpers.AppLogger.Errorf("二级分类 %s 的目录不在目标目录内，跳过创建：%v", category.Name, joinErr)
-				continue
-			}
-			fileId = categoryPath
-			os.MkdirAll(fileId, 0777)
-		case SourceTypeBaiduPan:
-			fileId = sp.DestPathId + "/" + categoryName
-			// 先查询是否存在
-			exists, _ := sp.BaiduPanClient.PathExists(context.Background(), fileId)
-			if !exists {
-				err = sp.BaiduPanClient.Mkdir(context.Background(), fileId)
-				if err != nil {
-					helpers.AppLogger.Errorf("创建百度网盘目录失败：%v", err)
-					continue
-				}
-			} else {
-				helpers.AppLogger.Infof("百度网盘目录 %s 已存在", fileId)
-			}
-		}
-		if fileId == "" {
-			helpers.AppLogger.Errorf("创建二级分类=%s 目录失败", category.Name)
-			continue
-		}
-		// 保存目录 ID
-		spC, err := SaveScrapePathCategory(category.ID, sp.ID, category.CategoryId, fileId)
-		if err != nil {
-			helpers.AppLogger.Errorf("保存目录 ID 失败：%v", err)
-			continue
-		}
-		spCList = append(spCList, spC)
-		helpers.AppLogger.Infof("创建二级分类=%s 目录 ID=%s 成功", category.Name, fileId)
-	}
-	// 处理删除
-	for _, category := range deleted {
-		// 不删除旧目录,防止误删文件
-		// 删除数据库记录
-		err := category.Delete()
-		if err != nil {
-			helpers.AppLogger.Errorf("删除数据库目录记录失败：%v", err)
-			continue
-		}
-		helpers.AppLogger.Infof("删除二级分类目录 %d 成功", category.ID)
-	}
-	sp.Category.PathCategory = spCList
-	sp.CategoryMap = sp.GetAllScrapePathCategory()
-}
-
-// 下载图片到指定文件
-func (sp *ScrapePath) DownloadImages(parentPath, ua string, fileList map[string]string) {
-	for fileName, url := range fileList {
-		filePath := filepath.Join(parentPath, fileName)
-		if url == "" {
-			// helpers.AppLogger.Errorf("图片 URL 为空, 文件名 %s", fileName)
-			continue
-		}
-		// helpers.AppLogger.Debugf("准备下载图片 %s => %s", url, filePath)
-		if !helpers.PathExists(filePath) {
-			err := helpers.DownloadFile(url, filePath, ua)
-			if err != nil {
-				helpers.AppLogger.Errorf("下载图片 %s 失败：%v", filePath, err)
-			}
-		} else {
-			// helpers.AppLogger.Debugf("图片 %s 已存在，跳过下载", filePath)
-		}
-	}
-}
-
 func (sp *ScrapePath) CheckFileIsAllowed(fileName string, fileSize int64) bool {
 	fileExt := filepath.Ext(fileName)
 	if !sp.IsVideoFile(fileName) && !slices.Contains(AllowdExtArr, fileExt) {
-		helpers.AppLogger.Infof("非视频或元数据文件不需要处理：%s", fileName)
+		helpers.AppLogger.Debugf("非视频或元数据文件不需要处理：%s", fileName)
 		return false // 如果不需要处理，则跳过
 	}
 	if sp.IsVideoFile(fileName) && fileSize < sp.MinVideoFileSize*1024*1024 {
-		helpers.AppLogger.Infof("视频文件 %s 大小 %d 小于最小要求 %d，不需要处理", fileName, fileSize, sp.MinVideoFileSize*1024*1024)
+		helpers.AppLogger.Debugf("视频文件 %s 大小 %d 小于最小要求 %d，不需要处理", fileName, fileSize, sp.MinVideoFileSize*1024*1024)
 		return false // 如果不需要处理，则跳过
 	}
 	return true
@@ -1156,7 +867,7 @@ func ResetScrapePathStatus() {
 	if err != nil {
 		helpers.AppLogger.Errorf("重置所有刮削目录状态失败：%v", err)
 	} else {
-		helpers.AppLogger.Infof("重置所有刮削目录状态成功")
+		helpers.AppLogger.Debugf("重置所有刮削目录状态成功")
 	}
 }
 

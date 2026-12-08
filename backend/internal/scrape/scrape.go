@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"qmediasync/internal/baidupan"
 	"qmediasync/internal/helpers"
@@ -113,10 +112,7 @@ func (s *Scrape) initOpenClient() error {
 
 func (s *Scrape) CreateTmpRotDir() {
 	// 创建临时目录
-	s.scrapePath.ScrapeRootPath = filepath.Join(helpers.ConfigDir, "tmp", "刮削临时文件", fmt.Sprintf("%d", s.scrapePath.ID), "电影或其他")
-	if s.scrapePath.MediaType == models.MediaTypeTvShow {
-		s.scrapePath.ScrapeRootPath = filepath.Join(helpers.ConfigDir, "tmp", "刮削临时文件", fmt.Sprintf("%d", s.scrapePath.ID), "电视剧")
-	}
+	s.scrapePath.ScrapeRootPath = s.scrapePath.BuildScrapeRootPath()
 	if err := os.MkdirAll(s.scrapePath.ScrapeRootPath, 0700); err != nil {
 		helpers.AppLogger.Errorf("创建临时目录失败：%v", err)
 		return
@@ -174,10 +170,7 @@ func (s *Scrape) Start() bool {
 		return false
 	}
 	// 先生成所有二级分类
-	s.scrapePath.V115Client = s.V115Client
-	s.scrapePath.OpenListClient = s.OpenlistClient
-	s.scrapePath.BaiduPanClient = s.BaiduPanClient
-	s.scrapePath.GenerateCategory()
+	GenerateCategory(s.ctx, s.scrapePath, s.V115Client, s.OpenlistClient, s.BaiduPanClient)
 	// 获取视频文件列表并从文件名中提取媒体信息用来刮削
 	eerr := s.scanImpl.GetNetFileFiles()
 	if eerr != nil {
@@ -201,7 +194,7 @@ func (s *Scrape) Stop() {
 	helpers.AppLogger.Infof("停止刮削目录 %s", s.scrapePath.SourcePath)
 	// 取消上下文，通知其他协程取消任务
 	s.ctxCancel()
-	helpers.AppLogger.Infof("刮削目录 %s 停止信号已发送", s.scrapePath.SourcePath)
+	helpers.AppLogger.Debugf("刮削目录 %s 停止信号已发送", s.scrapePath.SourcePath)
 	s.scrapePath.SetNotRunning()
 }
 

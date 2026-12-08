@@ -121,7 +121,7 @@ mainloop:
 					continue fileloop
 				}
 				if file.Aid != "1" {
-					d.s.Sync.Logger.Infof("文件 %s 已放入回收站或删除，跳过", file.FileName)
+					d.s.Sync.Logger.Debugf("文件 %s 已放入回收站或删除，跳过", file.FileName)
 					continue fileloop
 				}
 				atomic.AddInt64(&d.s.TotalFile, 1)
@@ -239,7 +239,7 @@ func (d *open115Driver) CreateDirRecursively(ctx context.Context, path string) (
 		syncFileCache.GetLocalFilePath(d.s.TargetPath, d.s.SourcePath)
 		d.s.memSyncCache.Insert(syncFileCache)
 		lastExistsPathId = currentFileId
-		d.s.Sync.Logger.Infof("创建目录成功：%s，目录 ID：%s", dir, lastExistsPathId)
+		d.s.Sync.Logger.Debugf("创建目录成功：%s，目录 ID：%s", dir, lastExistsPathId)
 	}
 	return lastExistsPathId, relPath, nil
 }

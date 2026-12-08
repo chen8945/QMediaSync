@@ -164,10 +164,17 @@ const cachedRouteNames = new Set([
   'file-manager',
 ])
 
+const stableTabbedRouteNames = new Set([
+  'settings-account-security',
+  'settings-media-library',
+  'settings-operations',
+  'settings-scrape',
+])
+
 const getRouteViewKey = (routeName: unknown, routePath: string) => {
   if (
     typeof routeName === 'string' &&
-    (routeName === 'settings-media-library' || cachedRouteNames.has(routeName))
+    (stableTabbedRouteNames.has(routeName) || cachedRouteNames.has(routeName))
   ) {
     return routeName
   }

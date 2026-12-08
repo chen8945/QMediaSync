@@ -83,7 +83,6 @@ export interface SyncPath extends Omit<SyncPathPayload, 'setting'>, SyncPathSett
   account_name: string
   directory_upload_enabled: boolean
   is_running: number
-  baidu_sync_method: 1 | 2
   upload_meta: -1 | 0 | 1 | 2
   download_meta: -1 | 0 | 1
   delete_dir: -1 | 0 | 1
@@ -253,11 +252,19 @@ export async function fetchDirectoryUploadRules(
 
 const jsonHeaders = { 'Content-Type': 'application/json' }
 
-export async function deleteSyncPath(http: AxiosInstance, id: number): Promise<SettingsSaveResult> {
-  const response = await http.post(
-    `${SERVER_URL}/sync/path-delete`,
-    { id },
-    directoryOperationRequest(),
+export type SyncPathDeleteDirectoryUploadAction = 'detach' | 'delete'
+
+export async function deleteSyncPath(
+  http: AxiosInstance,
+  id: number,
+  directoryUploadAction?: SyncPathDeleteDirectoryUploadAction,
+): Promise<SettingsSaveResult> {
+  const requestConfig = directoryOperationRequest()
+  const response = await http.delete(
+    `${SERVER_URL}/sync/path/${id}`,
+    directoryUploadAction
+      ? { ...requestConfig, params: { directory_upload_action: directoryUploadAction } }
+      : requestConfig,
   )
   return readDirectoryOperationSubmission(response) ?? getSettingsSaveResult(response)
 }
@@ -365,6 +372,9 @@ export async function saveSyncPathScrapeRelations(
   scrapePathIds: number[],
 ): Promise<SettingsSaveResult> {
   return getSettingsSaveResult(
-    await http.post(`${SERVER_URL}/sync/path/scrape-paths`, { id, scrape_path_id: scrapePathIds }),
+    await http.post(`${SERVER_URL}/sync/path/scrape-paths`, {
+      sync_path_id: id,
+      scrape_path_ids: scrapePathIds,
+    }),
   )
 }

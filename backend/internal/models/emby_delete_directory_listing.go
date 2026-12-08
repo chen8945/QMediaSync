@@ -4,6 +4,11 @@ import "context"
 
 type embyDirectoryProviderKey struct{}
 
+// EmbyCachedListProvider 标识 provider.List 自身已使用执行期目录清单缓存，避免重复包装等待导致自锁。
+type EmbyCachedListProvider interface {
+	UsesCachedDeletionListing() bool
+}
+
 // WithEmbyDirectoryProvider 让目录存活核验复用本次计划或执行已选定的 provider。
 func WithEmbyDirectoryProvider(ctx context.Context, provider EmbyDeleteProvider) context.Context {
 	if provider == nil {
@@ -25,8 +30,8 @@ func ListEmbyDeletionDirectory(ctx context.Context, scope EmbyDirectoryScope) ([
 		// 百度文件账本以父路径分组，目录自身才使用 fsid；与文件模式共用同一个键。
 		file.ParentID = embyDeleteDirectory(file.Path)
 	}
-	if concrete, ok := provider.(*embyDeleteProvider); ok {
-		return concrete.List(ctx, file)
+	if cached, ok := provider.(EmbyCachedListProvider); ok && cached.UsesCachedDeletionListing() {
+		return provider.List(ctx, file)
 	}
 	return embyCachedDeletionListing(ctx, file, func() ([]EmbyRemoteFile, error) { return provider.List(ctx, file) })
 }

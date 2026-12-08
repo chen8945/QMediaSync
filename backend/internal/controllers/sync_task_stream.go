@@ -13,7 +13,6 @@ import (
 	"qmediasync/internal/realtime"
 	"qmediasync/internal/requests"
 
-	"github.com/gin-contrib/sse"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -271,10 +270,8 @@ func writeSyncTaskStreamEvent(c *gin.Context, eventType string, message syncTask
 		if err := setSSEWriteDeadline(c); err != nil {
 			return err
 		}
-		if eventID != "" {
-			c.Render(-1, sse.Event{Event: eventType, Id: eventID, Data: message})
-		} else {
-			c.SSEvent(eventType, message)
+		if err := httpapi.WriteSSEEvent(c.Writer, eventType, eventID, message); err != nil {
+			return err
 		}
 		c.Writer.Flush()
 		return nil

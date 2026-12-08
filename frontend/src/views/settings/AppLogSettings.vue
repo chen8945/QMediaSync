@@ -21,6 +21,15 @@ import {
   systemSettingsPublicMessages,
 } from '@/api/systemSettings'
 
+withDefaults(
+  defineProps<{
+    embedded?: boolean
+  }>(),
+  {
+    embedded: false,
+  },
+)
+
 const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['log-settings'])
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
@@ -183,7 +192,7 @@ onMounted(() => {
 
 <template>
   <div class="main-content-container log-settings-container">
-    <PageHeader />
+    <PageHeader v-if="!embedded" />
 
     <el-form :model="formData" class="log-form" @submit.prevent>
       <SettingSection title="日志输出">

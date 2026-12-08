@@ -6,9 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/url"
 	"path"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
@@ -16,8 +16,25 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/realtime"
-	v115open "qmediasync/internal/v115/openapi"
 )
+
+// DownloadTaskStatusChangedHandler 在下载任务进入终态时接收状态变更通知。
+type DownloadTaskStatusChangedHandler func(payload DownloadTaskStatusChangedPayload)
+
+type downloadTaskStatusChangedHandlerBox struct {
+	fn DownloadTaskStatusChangedHandler
+}
+
+var downloadTaskStatusChangedHandler atomic.Pointer[downloadTaskStatusChangedHandlerBox]
+
+// SetOnDownloadTaskStatusChangedHook 注册下载任务状态变更回调；传 nil 清除回调。
+func SetOnDownloadTaskStatusChangedHook(fn DownloadTaskStatusChangedHandler) {
+	if fn == nil {
+		downloadTaskStatusChangedHandler.Store(nil)
+		return
+	}
+	downloadTaskStatusChangedHandler.Store(&downloadTaskStatusChangedHandlerBox{fn: fn})
+}
 
 type DownloadSource string
 
@@ -222,229 +239,165 @@ func publishDownloadTaskStatusChanged(task *DbDownloadTask) {
 		return
 	}
 	enqueueEmbyRefreshDownloadTaskChanged(task.SyncPathId, task.SyncFileId)
-	helpers.Publish(helpers.DownloadTaskStatusChangedEvent, DownloadTaskStatusChangedPayload{
-		TaskId:     task.ID,
-		SyncFileId: task.SyncFileId,
-		SyncPathId: task.SyncPathId,
-		Status:     task.Status,
-		Source:     task.Source,
-	})
+	if box := downloadTaskStatusChangedHandler.Load(); box != nil && box.fn != nil {
+		payload := DownloadTaskStatusChangedPayload{
+			TaskId:     task.ID,
+			SyncFileId: task.SyncFileId,
+			SyncPathId: task.SyncPathId,
+			Status:     task.Status,
+			Source:     task.Source,
+		}
+		fn := box.fn
+		go func() {
+			defer func() {
+				if r := recover(); r != nil && helpers.AppLogger != nil {
+					helpers.AppLogger.Errorf("下载任务状态变更回调执行时发生 panic：%v", r)
+				}
+			}()
+			fn(payload)
+		}()
+	}
 	publishDownloadQueueChanged(task, "status_changed")
+}
+
+// PublishDownloadQueueChanged 广播下载队列变更事件，供 internal/transfer 执行器调用。
+func PublishDownloadQueueChanged(task *DbDownloadTask, reason string) {
+	publishDownloadQueueChanged(task, reason)
+}
+
+// GetAccountContext 按任务 AccountId 加载并缓存账号实体，失败时标记任务失败。
+func (task *DbDownloadTask) GetAccountContext(ctx context.Context) *Account {
+	return task.getAccount(ctx)
+}
+
+// IsMediaLibraryDownload 判断下载任务是否属于媒体服务器信息提取任务。
+func (task *DbDownloadTask) IsMediaLibraryDownload() bool {
+	return task.isMediaLibraryDownload()
+}
+
+// DownloadMediaLibraryInfoContext 执行媒体服务器信息提取任务（委托 internal/emby 钩子）。
+func (task *DbDownloadTask) DownloadMediaLibraryInfoContext(ctx context.Context) {
+	task.downloadMediaLibraryInfo(ctx)
+}
+
+// RevertCancelledDownloadTask 在关闭取消时将下载中或失败任务还原为待下载状态。
+func (task *DbDownloadTask) RevertCancelledDownloadTask() {
+	if task == nil || (task.Status != DownloadStatusDownloading && task.Status != DownloadStatusFailed) {
+		return
+	}
+	result := db.Db.Model(&DbDownloadTask{}).
+		Where("id = ? AND status IN ? AND started_at = ?", task.ID, []DownloadStatus{DownloadStatusDownloading, DownloadStatusFailed}, task.StartTime).
+		Updates(map[string]any{"status": DownloadStatusPending, "started_at": 0, "ended_at": 0, "error_message": ""})
+	if result.Error != nil {
+		helpers.AppLogger.Errorf("保留取消下载的待办失败：%v", result.Error)
+		return
+	}
+	if result.RowsAffected != 0 {
+		task.Status, task.StartTime, task.EndTime, task.Error = DownloadStatusPending, 0, 0, ""
+		publishDownloadQueueChanged(task, "status_changed")
+	}
+}
+
+// UpdateDownloadRemoteIdentity 持久化下载过程中补齐的远端身份字段（如 115 pick_code 与 sha1）。
+func (task *DbDownloadTask) UpdateDownloadRemoteIdentity(updates map[string]any) error {
+	if task == nil || len(updates) == 0 {
+		return nil
+	}
+	return db.Db.Model(task).Updates(updates).Error
+}
+
+// ClaimPendingDownloadTask 原子抢占一条待下载任务并推进为下载中状态。
+func ClaimPendingDownloadTask(ctx context.Context, task *DbDownloadTask) bool {
+	if task == nil {
+		return false
+	}
+	startedAt := time.Now().Unix()
+	result := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).Where("id = ? AND status = ?", task.ID, DownloadStatusPending).
+		Updates(map[string]any{"status": DownloadStatusDownloading, "started_at": startedAt})
+	if result.Error != nil {
+		helpers.AppLogger.Errorf("下载任务领取失败：%v", result.Error)
+		return false
+	}
+	if result.RowsAffected == 0 {
+		return false
+	}
+	task.Status, task.StartTime = DownloadStatusDownloading, startedAt
+	publishDownloadQueueChanged(task, "status_changed")
+	return true
+}
+
+// CountRunnablePendingDownloadTasks 统计当前可运行的待下载任务数量。
+func CountRunnablePendingDownloadTasks(ctx context.Context) (int64, error) {
+	var total int64
+	err := runnableDownloadTaskQuery(db.Db.WithContext(ctx).Model(&DbDownloadTask{})).
+		Where("status = ?", DownloadStatusPending).
+		Count(&total).Error
+	return total, err
+}
+
+// CountRunnableDownloadingTasks 统计当前可运行的下载中任务数量。
+func CountRunnableDownloadingTasks(ctx context.Context) (int64, error) {
+	var total int64
+	err := runnableDownloadTaskQuery(db.Db.WithContext(ctx).Model(&DbDownloadTask{})).
+		Where("status = ?", DownloadStatusDownloading).
+		Count(&total).Error
+	return total, err
+}
+
+// FindRunnablePendingDownloadTasks 按 ID 升序查询可运行的待下载候选任务。
+func FindRunnablePendingDownloadTasks(ctx context.Context, limit int, excluded []uint) ([]*DbDownloadTask, error) {
+	var tasks []*DbDownloadTask
+	query := runnableDownloadTaskQuery(db.Db.WithContext(ctx).Model(&DbDownloadTask{})).
+		Where("status = ?", DownloadStatusPending)
+	if len(excluded) > 0 {
+		query = query.Where("id NOT IN ?", excluded)
+	}
+	err := query.Order("id ASC").Limit(limit).Find(&tasks).Error
+	return tasks, err
+}
+
+// RetryFailedDownloadTasksContext 在给定上下文内重试可运行的失败下载任务。
+func RetryFailedDownloadTasksContext(ctx context.Context, maxRetry int) error {
+	return retryFailedDownloadTasks(ctx, maxRetry)
 }
 
 // 执行下载
 func (task *DbDownloadTask) Download() { task.DownloadContext(context.Background()) }
 
-// DownloadContext 在最终关闭时取消在途网络；普通暂停不取消它。
+// DownloadContext 在最终关闭时取消在途网络；普通暂停不取消它（委托 internal/transfer 执行）。
 func (task *DbDownloadTask) DownloadContext(ctx context.Context) {
-	defer func() {
-		if ctx.Err() != nil && (task.Status == DownloadStatusDownloading || task.Status == DownloadStatusFailed) {
-			result := db.Db.Model(&DbDownloadTask{}).
-				Where("id = ? AND status IN ? AND started_at = ?", task.ID, []DownloadStatus{DownloadStatusDownloading, DownloadStatusFailed}, task.StartTime).
-				Updates(map[string]any{"status": DownloadStatusPending, "started_at": 0, "ended_at": 0, "error_message": ""})
-			if result.Error != nil {
-				helpers.AppLogger.Errorf("保留取消下载的待办失败：%v", result.Error)
-				return
-			}
-			if result.RowsAffected != 0 {
-				task.Status, task.StartTime, task.EndTime, task.Error = DownloadStatusPending, 0, 0, ""
-				publishDownloadQueueChanged(task, "status_changed")
-			}
-		}
-	}()
-	if ctx.Err() != nil {
+	if hooks := getTransferHooks(); hooks != nil && hooks.ExecuteDownload != nil {
+		hooks.ExecuteDownload(ctx, task)
 		return
 	}
-	if task.isMediaLibraryDownload() {
-		task.downloadMediaLibraryInfo(ctx)
-		return
-	}
-	if task.finishPublishedMetadata() {
-		return
-	}
-	if task.ReplaceBaseline == "" && helpers.PathExists(task.LocalFullPath) {
-		task.Complete()
-		helpers.AppLogger.Infof("文件已存在，无需下载：%s", task.LocalFullPath)
-		return
-	}
-	switch task.Source {
-	case DownloadSourceStrm:
-		account := task.getAccount(ctx)
-		if account == nil {
-			task.Fail(fmt.Errorf("账户不存在，无法下载文件 %s", task.LocalFullPath))
-			return
-		}
-		switch account.SourceType {
-		case SourceType115:
-			task.Download115File(ctx)
-		case SourceTypeOpenList:
-			task.DownloadOpenListFile(ctx)
-		case SourceTypeBaiduPan:
-			task.DownloadBaiduPanFile(ctx)
-		}
-	case DownloadSourceLocalFile:
-		// 复制本地文件到指定位置。
-		// 标记为下载中
-		task.Downloading()
-		err := helpers.CopyMetadataFile(task.LocalSourcePath, task.LocalFullPath, task.ReplaceBaseline, task.Size, task.MTime, task.savePublishedMetadata)
-		if err != nil {
-			helpers.AppLogger.Warnf("[下载] 复制文件失败：%s", err.Error())
-			task.Fail(err)
-			return
-		}
-		task.Complete()
-	}
-
+	task.Fail(errors.New("下载执行器尚未初始化"))
 }
 
+// Download115File 执行 115 下载任务（委托 internal/transfer 执行）。
 func (task *DbDownloadTask) Download115File(ctx context.Context) {
-	account := task.getAccount(ctx)
-	if account == nil {
-		task.Fail(fmt.Errorf("账户不存在，无法下载文件 %s", task.LocalFullPath))
+	if hooks := getTransferHooks(); hooks != nil && hooks.Download115File != nil {
+		hooks.Download115File(ctx, task)
 		return
 	}
-	// if task.SyncFileId == 0 {
-	// 	task.Fail(fmt.Errorf("115 文件 ID 为空，无法下载文件 %s", task.LocalFullPath))
-	// 	return
-	// }
-	// 先根据 PickCode 查询 115 文件
-	// file := GetSyncFileById(task.SyncFileId)
-	// if file == nil {
-	// 	task.Fail(fmt.Errorf("115 文件 ID 不存在，无法下载文件 %s", task.LocalFullPath))
-	// 	return
-	// }
-	// 再次检查文件是否已存在
-	if task.ReplaceBaseline == "" && helpers.PathExists(task.LocalFullPath) {
-		helpers.AppLogger.Infof("[下载] 文件已存在，无需下载：%s", task.LocalFullPath)
-		task.Complete()
-		return
-	}
-	// 标记为下载中
-	task.Downloading()
-	// 查询下载链接
-	v115Client := account.Get115Client()
-	// 首先获取到下载链接
-	result := v115Client.GetDownloadUrlResult(ctx, task.RemotePickCode, v115open.DEFAULTUA, false)
-	if result == nil || result.URL == "" {
-		helpers.AppLogger.Warnf("[下载] 获取下载链接失败：%s", task.RemotePickCode)
-		task.Fail(fmt.Errorf("获取 %s => %s 的下载链接失败", task.RemotePickCode, task.FileName))
-		return
-	}
-	updates := map[string]any{}
-	if result.PickCode != "" {
-		task.RemotePickCode = result.PickCode
-		updates["remote_pick_code"] = task.RemotePickCode
-	}
-	if result.Sha1 != "" {
-		if task.RemoteSha1 != "" && !strings.EqualFold(task.RemoteSha1, result.Sha1) {
-			task.Fail(errors.New("115 文件内容在排队后发生变化"))
-			return
-		}
-		task.RemoteSha1 = result.Sha1
-		updates["remote_sha1"] = task.RemoteSha1
-	}
-	if len(updates) > 0 {
-		if err := db.Db.Model(task).Updates(updates).Error; err != nil {
-			helpers.AppLogger.Warnf("[下载] 保存 115 远端身份信息失败：%s", err.Error())
-		}
-	}
-	// 下载文件到指定位置
-	downloadErr := task.downloadMetadataContext(ctx, result.URL, v115open.DEFAULTUA)
-	if downloadErr != nil {
-		helpers.AppLogger.Warnf("[下载] 下载文件失败：%s", downloadErr.Error())
-		task.Fail(downloadErr)
-		return
-	}
-	// 下载完成
-	task.Complete()
+	task.Fail(errors.New("下载执行器尚未初始化"))
 }
 
+// DownloadOpenListFile 执行 OpenList 下载任务（委托 internal/transfer 执行）。
 func (task *DbDownloadTask) DownloadOpenListFile(ctx context.Context) {
-	account := task.getAccount(ctx)
-	if account == nil {
-		task.Fail(fmt.Errorf("账户不存在，无法下载文件 %s", task.LocalFullPath))
+	if hooks := getTransferHooks(); hooks != nil && hooks.DownloadOpenListFile != nil {
+		hooks.DownloadOpenListFile(ctx, task)
 		return
 	}
-	// 标记为下载中
-	task.Downloading()
-	// 拼接 URL
-	// syncFile := GetSyncFileById(task.SyncFileId)
-	// if syncFile == nil {
-	// 	task.Fail(fmt.Errorf("OpenList 文件 ID 不存在，无法下载文件 %s", task.LocalFullPath))
-	// 	return
-	// }
-	// remoteFileId := strings.ReplaceAll(task.RemoteFileId, "\\", "/")
-	// // 去掉 remoteFileId 开头的 /
-	// remoteFileId = strings.TrimPrefix(remoteFileId, "/")
-	// 将 remoteFileId 中的每一段都做 URL encode
-	// remoteFileIdParts := strings.Split(remoteFileId, "/")
-	// for i, part := range remoteFileIdParts {
-	// 	remoteFileIdParts[i] = url.QueryEscape(part)
-	// }
-	// url := fmt.Sprintf("%s/d/%s", account.BaseURL, strings.Join(remoteFileIdParts, "/"))
-	// url := fmt.Sprintf("%s/d/%s", account.BaseURL, remoteFileId)
-	// if syncFile.OpenlistSign != "" {
-	// 	url += "?sign=" + syncFile.OpenlistSign
-	// }
-	// 下载文件到指定位置
-	if task.RemoteDownloadUrl == "" {
-		task.Fail(errors.New("OpenList 下载地址为空"))
-		return
-	}
-	downloadErr := task.downloadMetadataContext(ctx, task.RemoteDownloadUrl, v115open.DEFAULTUA)
-	if downloadErr != nil {
-		helpers.AppLogger.Warnf("[下载] 下载文件失败：%s", downloadErr.Error())
-		task.Fail(downloadErr)
-		return
-	}
-	// 下载完成
-	task.Complete()
+	task.Fail(errors.New("下载执行器尚未初始化"))
 }
 
-// 下载百度网盘的文件
+// DownloadBaiduPanFile 执行百度网盘下载任务（委托 internal/transfer 执行）。
 func (task *DbDownloadTask) DownloadBaiduPanFile(ctx context.Context) {
-	account := task.getAccount(ctx)
-	if account == nil {
-		task.Fail(fmt.Errorf("账户不存在，无法下载文件 %s", task.LocalFullPath))
+	if hooks := getTransferHooks(); hooks != nil && hooks.DownloadBaiduPanFile != nil {
+		hooks.DownloadBaiduPanFile(ctx, task)
 		return
 	}
-	// 标记为下载中
-	task.Downloading()
-	// 查询下载链接
-	client := account.GetBaiDuPanClient()
-	if client == nil {
-		task.Fail(fmt.Errorf("百度网盘客户端不存在，无法下载文件 %s", task.LocalFullPath))
-		return
-	}
-	fileDetail, err := client.GetFileDetail(ctx, task.RemoteFileId, 1)
-	if err != nil {
-		safeMsg := helpers.SafeLogError(err, account.Token)
-		helpers.AppLogger.Warnf("[下载] 获取文件详情失败：%s", safeMsg)
-		task.Fail(errors.New(safeMsg))
-		return
-	}
-	if fileDetail == nil || fileDetail.Dlink == "" {
-		err := errors.New("百度网盘返回的下载链接为空")
-		helpers.AppLogger.Warnf("[下载] %s", err.Error())
-		task.Fail(err)
-		return
-	}
-	sep := "?"
-	if strings.Contains(fileDetail.Dlink, "?") {
-		sep = "&"
-	}
-	downloadURL := fileDetail.Dlink + sep + "access_token=" + url.QueryEscape(account.Token)
-	helpers.AppLogger.Infof("[下载] 开始下载百度网盘文件：%s", task.LocalFullPath)
-	// 下载文件到指定位置
-	downloadErr := task.downloadMetadataContext(ctx, downloadURL, "pan.baidu.com")
-	if downloadErr != nil {
-		safeMsg := helpers.SafeLogError(downloadErr, account.Token)
-		helpers.AppLogger.Warnf("[下载] 下载文件失败：%s", safeMsg)
-		task.Fail(errors.New(safeMsg))
-		return
-	}
-	// 下载完成
-	task.Complete()
+	task.Fail(errors.New("下载执行器尚未初始化"))
 }
 
 // downloadTaskScope 表示下载任务去重的远端存储范围。
@@ -895,7 +848,7 @@ func UpdateDownloadingToPending() error {
 		helpers.AppLogger.Errorf("更新下载中的任务为待下载失败：%v", err)
 		return err
 	} else {
-		helpers.AppLogger.Infof("更新下载中的任务为待下载成功")
+		helpers.AppLogger.Debugf("更新下载中的任务为待下载成功")
 	}
 	return err
 }

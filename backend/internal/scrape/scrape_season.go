@@ -9,12 +9,13 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
 	"qmediasync/internal/tmdb"
 	v115open "qmediasync/internal/v115/openapi"
 )
 
-func (t tvShowScrapeImpl) GetSeasonUploadFiles(seasonMediaFile *models.ScrapeMediaFile) []uploadFile {
+func (t *tvShowScrapeImpl) GetSeasonUploadFiles(seasonMediaFile *models.ScrapeMediaFile) []uploadFile {
 	destPath := seasonMediaFile.GetDestFullSeasonPath()
 	destPathId := seasonMediaFile.NewSeasonPathId
 	if destPathId == "" {
@@ -48,7 +49,7 @@ func (t tvShowScrapeImpl) GetSeasonUploadFiles(seasonMediaFile *models.ScrapeMed
 }
 
 func (t *tvShowScrapeImpl) UploadSeasonScrapeFile(seasonMediaFile *models.ScrapeMediaFile) error {
-	helpers.AppLogger.Infof("开始处理电视剧 %s 季 %d 的元数据", seasonMediaFile.Name, seasonMediaFile.SeasonNumber)
+	helpers.AppLogger.Debugf("开始处理电视剧 %s 季 %d 的元数据", seasonMediaFile.Name, seasonMediaFile.SeasonNumber)
 	files := t.GetSeasonUploadFiles(seasonMediaFile)
 	// 如果是本地文件直接移动到目标位置
 	ok, err := t.MoveLocalTempFileToDest(seasonMediaFile, files)
@@ -66,7 +67,7 @@ func (t *tvShowScrapeImpl) UploadSeasonScrapeFile(seasonMediaFile *models.Scrape
 		}
 	}
 	// 将上传文件添加到上传队列
-	helpers.AppLogger.Infof("完成电视剧 %s 季 %d 的元数据处理", seasonMediaFile.Name, seasonMediaFile.SeasonNumber)
+	helpers.AppLogger.Debugf("完成电视剧 %s 季 %d 的元数据处理", seasonMediaFile.Name, seasonMediaFile.SeasonNumber)
 	return nil
 }
 
@@ -82,7 +83,7 @@ func (t *tvShowScrapeImpl) ScrapeFailedAllEpisodeBySeason(seasonMediaFile *model
 	}
 	// 将当前 seasonMediaFile 也标记为失败
 	seasonMediaFile.Failed(failedReason)
-	helpers.AppLogger.Infof("批量更新电视剧 %s 季 %d 的所有集为刮削失败状态成功", seasonMediaFile.Name, seasonMediaFile.SeasonNumber)
+	helpers.AppLogger.Debugf("批量更新电视剧 %s 季 %d 的所有集为刮削失败状态成功", seasonMediaFile.Name, seasonMediaFile.SeasonNumber)
 	return nil
 }
 
@@ -96,7 +97,7 @@ func (t *tvShowScrapeImpl) RenamedFailedAllEdpisodeBySeason(seasonMediaFile *mod
 		helpers.AppLogger.Errorf("批量更新电视剧 %s 季 %d 的所有集为整理失败状态失败，失败原因：%v", seasonMediaFile.Name, seasonMediaFile.SeasonNumber, err)
 		return
 	}
-	helpers.AppLogger.Infof("批量更新电视剧 %s 季 %d 的所有集为整理失败状态成功", seasonMediaFile.Name, seasonMediaFile.SeasonNumber)
+	helpers.AppLogger.Debugf("批量更新电视剧 %s 季 %d 的所有集为整理失败状态成功", seasonMediaFile.Name, seasonMediaFile.SeasonNumber)
 }
 
 func (t *tvShowScrapeImpl) UpdateSeasonDataToAllEpisodeBySeason(seasonMediaFile *models.ScrapeMediaFile) error {
@@ -110,13 +111,13 @@ func (t *tvShowScrapeImpl) UpdateSeasonDataToAllEpisodeBySeason(seasonMediaFile 
 		helpers.AppLogger.Errorf("批量更新电视剧 %s 季 %d 的所有集新目录 ID 失败，失败原因：%v", seasonMediaFile.Name, seasonMediaFile.SeasonNumber, err)
 		return err
 	}
-	helpers.AppLogger.Infof("批量更新电视剧 %s 季 %d 的所有集新目录 ID 成功", seasonMediaFile.Name, seasonMediaFile.SeasonNumber)
+	helpers.AppLogger.Debugf("批量更新电视剧 %s 季 %d 的所有集新目录 ID 成功", seasonMediaFile.Name, seasonMediaFile.SeasonNumber)
 	return nil
 }
 
 func (t *tvShowScrapeImpl) MakeSeasonPath(seasonMediaFile *models.ScrapeMediaFile) error {
 	destFullPath := seasonMediaFile.GetDestFullSeasonPath()
-	helpers.AppLogger.Infof("电视剧 %s 季 %d 文件夹，目标路径：%s", seasonMediaFile.Name, seasonMediaFile.SeasonNumber, destFullPath)
+	helpers.AppLogger.Debugf("电视剧 %s 季 %d 文件夹，目标路径：%s", seasonMediaFile.Name, seasonMediaFile.SeasonNumber, destFullPath)
 	if seasonMediaFile.ScrapeType == models.ScrapeTypeOnly {
 		seasonMediaFile.NewSeasonPathId = seasonMediaFile.PathId
 		return nil
@@ -127,16 +128,23 @@ func (t *tvShowScrapeImpl) MakeSeasonPath(seasonMediaFile *models.ScrapeMediaFil
 		return err
 	}
 	// 非仅刮削需要创建目标目录
-	newPathId, err := t.renameImpl.CheckAndMkDir(destFullPath, seasonMediaFile.DestPath, seasonMediaFile.DestPathId)
+	parentPath, parentId := resolveDestParentPathAndID(seasonMediaFile, t.scrapePath.CategoryMap)
+	if seasonMediaFile.NewPathId != "" {
+		parentPath = seasonMediaFile.GetDestFullTvshowPath()
+		parentId = seasonMediaFile.NewPathId
+	}
+	newPathId, err := t.renameImpl.CheckAndMkDir(destFullPath, parentPath, parentId)
 	if err != nil {
 		helpers.AppLogger.Errorf("创建目录 %s 失败，错误类型=%T", destFullPath, err)
 		return err
 	}
 	seasonMediaFile.NewSeasonPathId = newPathId
-	seasonMediaFile.MediaSeason.Path = destFullPath
-	seasonMediaFile.MediaSeason.PathId = newPathId
-	seasonMediaFile.MediaSeason.Save()
-	helpers.AppLogger.Infof("电视剧 %s 第 %d 季的目标目录 %s 创建成功", seasonMediaFile.Name, seasonMediaFile.SeasonNumber, destFullPath)
+	if seasonMediaFile.MediaSeason != nil {
+		seasonMediaFile.MediaSeason.Path = destFullPath
+		seasonMediaFile.MediaSeason.PathId = newPathId
+		seasonMediaFile.MediaSeason.Save()
+	}
+	helpers.AppLogger.Debugf("电视剧 %s 第 %d 季的目标目录 %s 创建成功", seasonMediaFile.Name, seasonMediaFile.SeasonNumber, destFullPath)
 	return nil
 }
 
@@ -176,7 +184,7 @@ func (t *tvShowScrapeImpl) ScrapeSeasonMedia(mediaFile *models.ScrapeMediaFile) 
 	seasonNumber := mediaFile.SeasonNumber
 	// 如果已经关联了 MediaSeason，且 MediaSeason 已刮削完毕，则跳过
 	if mediaFile.MediaSeason != nil && mediaFile.MediaSeason.Status != models.MediaStatusUnScraped {
-		helpers.AppLogger.Infof("电视剧 %s 季 %d 已刮削完毕，跳过刮削", mediaFile.Name, seasonNumber)
+		helpers.AppLogger.Debugf("电视剧 %s 季 %d 已刮削完毕，跳过刮削", mediaFile.Name, seasonNumber)
 		return nil
 	}
 	// 查询季详情
@@ -202,7 +210,7 @@ func (t *tvShowScrapeImpl) ScrapeSeasonMedia(mediaFile *models.ScrapeMediaFile) 
 			t.ScrapeFailedAllEpisodeBySeason(mediaFile, mkdirErr.Error())
 			return mkdirErr
 		} else {
-			helpers.AppLogger.Infof("季临时刮削文件存储路径创建成功，电视剧 %s 第 %d 季：%s", mediaFile.Name, mediaFile.SeasonNumber, localTempSeasonPath)
+			helpers.AppLogger.Debugf("季临时刮削文件存储路径创建成功，电视剧 %s 第 %d 季：%s", mediaFile.Name, mediaFile.SeasonNumber, localTempSeasonPath)
 		}
 		t.GenerateSeasonNfo(mediaFile)
 		// 下载季的图片
@@ -211,7 +219,7 @@ func (t *tvShowScrapeImpl) ScrapeSeasonMedia(mediaFile *models.ScrapeMediaFile) 
 		seasonImageList[seasonPosterFile] = mediaFile.MediaSeason.PosterPath
 		localTempTvshowPath := mediaFile.GetTmpFullTvshowPath()
 		t.DownloadImages(localTempTvshowPath, v115open.DEFAULTUA, seasonImageList)
-		helpers.AppLogger.Infof("电视剧 %s 季 %d 的封面文件已下载，路径：%s", mediaFile.Name, mediaFile.SeasonNumber, filepath.Join(localTempTvshowPath, seasonPosterFile))
+		helpers.AppLogger.Debugf("电视剧 %s 季 %d 的封面文件已下载，路径：%s", mediaFile.Name, mediaFile.SeasonNumber, filepath.Join(localTempTvshowPath, seasonPosterFile))
 	}
 	// 生成季目录
 	if err := t.MakeSeasonPath(mediaFile); err != nil {
@@ -225,7 +233,7 @@ func (t *tvShowScrapeImpl) ScrapeSeasonMedia(mediaFile *models.ScrapeMediaFile) 
 }
 
 func (sm *tvShowScrapeImpl) GenerateSeasonNfo(mediaFile *models.ScrapeMediaFile) error {
-	season := &helpers.TVShowSeason{
+	season := &mediautil.TVShowSeason{
 		Title:         mediaFile.MediaSeason.SeasonName,
 		OriginalTitle: mediaFile.MediaSeason.SeasonName,
 		Premiered:     mediaFile.MediaSeason.ReleaseDate,
@@ -237,12 +245,12 @@ func (sm *tvShowScrapeImpl) GenerateSeasonNfo(mediaFile *models.ScrapeMediaFile)
 	seasonPath := mediaFile.GetTmpFullSeasonPath()
 	seasonFileName := mediaFile.GetSeasonNfoName()
 	seasonNfoFile := filepath.Join(seasonPath, seasonFileName)
-	err := helpers.WriteSeasonNfo(season, seasonNfoFile)
+	err := mediautil.WriteSeasonNfo(season, seasonNfoFile)
 	if err != nil {
 		helpers.AppLogger.Errorf("生成电视剧 %s 季 %d 的 NFO 文件失败：%v", mediaFile.Media.Name, mediaFile.MediaSeason.SeasonNumber, err)
 		return err
 	}
-	helpers.AppLogger.Infof("生成电视剧 %s 季 %d 的 NFO 文件成功：%s", mediaFile.Media.Name, mediaFile.MediaSeason.SeasonNumber, seasonNfoFile)
+	helpers.AppLogger.Debugf("生成电视剧 %s 季 %d 的 NFO 文件成功：%s", mediaFile.Media.Name, mediaFile.MediaSeason.SeasonNumber, seasonNfoFile)
 	return nil
 }
 
@@ -280,23 +288,37 @@ func (t *tvShowScrapeImpl) RollbackTvShowSeason(mediaFile *models.ScrapeMediaFil
 			helpers.AppLogger.Errorf("删除已上传的元数据文件失败：错误类型=%T", err)
 			return err
 		}
-		helpers.AppLogger.Infof("删除已上传的元数据文件成功：%v", files)
+		helpers.AppLogger.Debugf("删除已上传的元数据文件成功：%v", files)
 	}
-	// 如果是刮削和整理或者仅整理
-	if mediaFile.ScrapeType == models.ScrapeTypeScrapeAndRename || mediaFile.ScrapeType == models.ScrapeTypeOnlyRename && mediaFile.Path != "" {
-		// 检查目录是否存在，如果存在则改名字，如果不存在则创建
-		parentPath := filepath.Dir(mediaFile.Path)
-		var newPath string
+	// 如果是刮削和整理或者仅整理且来源端原本有季子目录
+	if (mediaFile.ScrapeType == models.ScrapeTypeScrapeAndRename || mediaFile.ScrapeType == models.ScrapeTypeOnlyRename) && mediaFile.Path != "" {
+		seasonDirName := mediaFile.NewSeasonPathName
+		if seasonDirName == "" {
+			seasonDirName = filepath.Base(mediaFile.Path)
+		}
+		if seasonDirName == "" || seasonDirName == "." || seasonDirName == string(filepath.Separator) {
+			seasonDirName = fmt.Sprintf("Season %d", mediaFile.SeasonNumber)
+		}
+		parentPath := mediaFile.TvshowPath
+		if parentPath == "" {
+			parentPath = filepath.Dir(mediaFile.Path)
+		}
+		newPath := filepath.Join(parentPath, seasonDirName)
 		var pathId string
-		var existsPathId string = ""
-		newPath = filepath.Join(parentPath, mediaFile.NewSeasonPathName)
+		existsPathId := ""
 		if mediaFile.RenameType != models.RenameTypeMove {
-			// 先检查旧文件夹是否存在
-			var eerr error
-			existsPathId, eerr = t.renameImpl.ExistsAndRename(mediaFile.PathId, mediaFile.NewSeasonPathName)
-			if eerr != nil {
-				helpers.AppLogger.Errorf("重命名旧文件夹 %s 失败：错误类型=%T", mediaFile.Path, eerr)
-				return eerr
+			oldSeasonPathId := mediaFile.PathId
+			// 非 115 来源在 RollbackTvShow 重命名电视剧目录后，原季目录的新路径已跟随 TvshowPathId 变化。
+			if mediaFile.SourceType != models.SourceType115 && mediaFile.TvshowPathId != "" {
+				oldSeasonPathId = filepath.Join(mediaFile.TvshowPathId, filepath.Base(mediaFile.Path))
+			}
+			if oldSeasonPathId != "" {
+				var eerr error
+				existsPathId, eerr = t.renameImpl.ExistsAndRename(oldSeasonPathId, seasonDirName)
+				if eerr != nil {
+					helpers.AppLogger.Errorf("重命名旧文件夹 %s 失败：错误类型=%T", mediaFile.Path, eerr)
+					return eerr
+				}
 			}
 		}
 		if existsPathId == "" {
@@ -321,7 +343,7 @@ func (t *tvShowScrapeImpl) RollbackTvShowSeason(mediaFile *models.ScrapeMediaFil
 	// 将季设置为未刮削
 	mediaFile.MediaSeason.Status = models.MediaStatusUnScraped
 	mediaFile.MediaSeason.Save()
-	helpers.AppLogger.Infof("回滚电视剧 %s 季 %d 成功", mediaFile.Name, mediaFile.SeasonNumber)
+	helpers.AppLogger.Debugf("回滚电视剧 %s 季 %d 成功", mediaFile.Name, mediaFile.SeasonNumber)
 	return nil
 }
 
@@ -337,6 +359,6 @@ func (t *tvShowScrapeImpl) UpdateSeasonPathAndIdToAllEpisode(mediaFile *models.S
 		helpers.AppLogger.Errorf("批量更新电视剧 %s 季 %d 的所有集信息失败，未更新任何行", mediaFile.Name, mediaFile.SeasonNumber)
 		return errors.New("no rows affected")
 	}
-	helpers.AppLogger.Infof("批量更新电视剧 %s 季 %d 的所有集的信息成功，共更新 %d 行", mediaFile.Name, mediaFile.SeasonNumber, affectedRows)
+	helpers.AppLogger.Debugf("批量更新电视剧 %s 季 %d 的所有集的信息成功，共更新 %d 行", mediaFile.Name, mediaFile.SeasonNumber, affectedRows)
 	return nil
 }

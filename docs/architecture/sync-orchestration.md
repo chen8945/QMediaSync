@@ -6,7 +6,17 @@
 >
 > 修改时机：修改同步入口、Cron 注册、队列路由、去重、取消、`sync` 状态或同步完成后的下游触发时必须更新本文档。
 >
-> 相关代码：`backend/internal/controllers/sync.go`、`backend/internal/strm/config/`、`backend/internal/synccron/`、`backend/internal/syncstrm/`、`backend/internal/models/sync.go`、`backend/internal/models/syncpath.go`。
+> 相关代码：`backend/internal/app/bootstrap.go`、`backend/internal/controllers/sync.go`、`backend/internal/strm/config/`、`backend/internal/synccron/`、`backend/internal/syncstrm/`、`backend/internal/transfer/`、`backend/internal/scrape/`、`backend/internal/ai/`、`backend/internal/models/sync.go`、`backend/internal/models/syncpath.go`。
+
+## 跨层解耦、传输队列与刮削运行时
+
+系统在模块编排层遵循单向依赖与强类型回调边界（彻底移除了历史上的弱类型全局事件总线 `helpers/eventbus.go` 和旧 OpenAI 专用包 `internal/openai`）：
+
+- **强类型跨层回调注册（`app/bootstrap.go:registerCrossLayerHooks()`）**：启动早期在组装层集中注册全部跨层钩子——`emby.RegisterOrchestrationHooks()`、`transfer.RegisterHooks()`、`scrape.RegisterHooks()`、`models.SetOnAccountSourceChangedHook`、`models.SetDirectoryUploadPureUploadCleanupHook`、`models.SetStrmGenerationEnqueueHook`、`models.SetOnDownloadTaskStatusChangedHook`、`v115open.SetTokenInvalidCallback`、`openlist.SetTokenSaveCallback`、`synccron.SetBackupCronCallback` 以及 `syncstrm.SetStrmSyncCompleteCallback`。`models` 与各网盘客户端包对上层零反向依赖，回调在编译期强类型约束，不再存在运行时字符串主题拼写错误或隐式异步乱序。
+- **泛型有界传输队列（`internal/transfer/`）**：上传与下载队列共享同一泛型骨架 `transfer.Queue[T]`（`queue.go`），统一提供并发热调容、候选去重预留、暂停／恢复引用计数、事件即时唤醒、空闲指数退避与优雅停机排空；具体执行由 `upload_runner.go`、`download_runner.go`、`upload_115.go` 与 `upload_finalize.go` 实现，并通过 `transfer.RegisterHooks()` 与数据库状态模型解耦协作。
+- **刮削运行时与 4 协议 AI 客户端（`internal/scrape/` + `internal/ai/`）**：
+  - 刮削服务通过 `scrape.RegisterHooks()` 与外层调度解耦，媒体流探测直接调用 `mediautil.FFprobe`（零 HTTP 自环回），整理完成后的 STRM 生成直接以 `source=scrape` 入队统一 `StrmGenerationPipeline`（不再创建或清理临时同步目录记录）。
+  - AI 文件名识别引擎（`internal/ai/`）原生支持 4 种协议——`openai_chat`（默认）、`openai_responses`、`anthropic_messages` 与 `gemini`，支持 `ai_enable_proxy` 跟随全局出站代理热生效及 `5–300s`（默认 `60s`）超时配置，响应体上限 `4 MiB`。
 
 ## 范围和对象
 
@@ -206,7 +216,7 @@ PostgreSQL 的同步目录删除及文件账本批量写事务，还会与 [媒�
 ## 完成后的协作边界
 
 - 完整保存型同步只有在新增 STRM 或新增元数据下载任务时才分别向启用且允许刷新的 Emby／Jellyfin 请求刷新；刷新由协调器延迟执行，具体规则见 [媒体库同步](emby-library-sync.md)。
-- 只有新增 STRM 时才发布关联刮削路径的异步触发事件；没有新增 STRM 时不触发关联刮削。
+- 只有新增 STRM 时才通过 `syncstrm.SetStrmSyncCompleteCallback` 注册的强类型回调触发关联刮削路径入队；没有新增 STRM 时不触发关联刮削。
 - 临时同步不参与以上两类下游触发。
 - 目录监控、外部 STRM Webhook 和上传完成后的文件级处理使用 `strm_generation_tasks`，不能伪造完整 `sync` 记录或插入同步目录队列。
 

@@ -23,7 +23,7 @@ func NewRenameLocal(ctx context.Context, scrapePath *models.ScrapePath) *RenameL
 
 func (r *RenameLocal) RenameAndMove(mediaFile *models.ScrapeMediaFile, destPath, destPathId, newName string) error {
 	if helpers.PathExists(destPathId + "/" + newName) {
-		helpers.AppLogger.Infof("文件 %s 已存在，无需移动", newName)
+		helpers.AppLogger.Debugf("文件 %s 已存在，无需移动", newName)
 		return nil
 	}
 	switch mediaFile.RenameType {
@@ -48,14 +48,14 @@ func (r *RenameLocal) move(mediaFile *models.ScrapeMediaFile, destPathId, newNam
 	sourceFullPath := filepath.Join(sourcePath, mediaFile.VideoFilename)
 	destFullPath := filepath.Join(destPathId, newName)
 	if helpers.PathExists(destFullPath) {
-		helpers.AppLogger.Infof("文件 %s 已存在，无需移动", destFullPath)
+		helpers.AppLogger.Debugf("文件 %s 已存在，无需移动", destFullPath)
 	} else {
 		err := helpers.MoveFile(sourceFullPath, destFullPath, false)
 		if err != nil {
 			helpers.AppLogger.Errorf("移动文件失败：%v", err)
 			return err
 		} else {
-			helpers.AppLogger.Infof("文件 %s 成功移动到 %s", sourcePath+"/"+mediaFile.VideoFilename, destPathId+"/"+newName)
+			helpers.AppLogger.Debugf("文件 %s 成功移动到 %s", sourcePath+"/"+mediaFile.VideoFilename, destPathId+"/"+newName)
 		}
 	}
 	if mediaFile.MediaType != models.MediaTypeTvShow {
@@ -81,7 +81,7 @@ func (r *RenameLocal) move(mediaFile *models.ScrapeMediaFile, destPathId, newNam
 			if err != nil {
 				helpers.AppLogger.Errorf("移动字幕文件 %s 到 %s 失败：%v", sub.FileName, destPathId+"/"+newSubName, err)
 			} else {
-				helpers.AppLogger.Infof("字幕文件 %s 成功移动到 %s", sub.FileId, destPathId+"/"+newSubName)
+				helpers.AppLogger.Debugf("字幕文件 %s 成功移动到 %s", sub.FileId, destPathId+"/"+newSubName)
 				newSub := &models.MediaMetaFiles{
 					FileName: newSubName,
 					FileId:   newSubFullPath,
@@ -112,7 +112,7 @@ func (r *RenameLocal) move(mediaFile *models.ScrapeMediaFile, destPathId, newNam
 				if err != nil {
 					helpers.AppLogger.Errorf("移动图片文件 %s 到 %s 失败：%v", imageFile.FileName, destPathId+"/"+newImageName, err)
 				} else {
-					helpers.AppLogger.Infof("图片文件 %s 成功移动到 %s", imageFile.FileId, destPathId+"/"+newImageName)
+					helpers.AppLogger.Debugf("图片文件 %s 成功移动到 %s", imageFile.FileId, destPathId+"/"+newImageName)
 				}
 			}
 		}
@@ -124,7 +124,7 @@ func (r *RenameLocal) move(mediaFile *models.ScrapeMediaFile, destPathId, newNam
 			if err != nil {
 				helpers.AppLogger.Errorf("移动 NFO 文件 %s 到 %s 失败：%v", mediaFile.NfoFileName, destPathId+"/"+newNfoName, err)
 			} else {
-				helpers.AppLogger.Infof("NFO 文件 %s 成功移动到 %s", mediaFile.NfoFileId, destPathId+"/"+newNfoName)
+				helpers.AppLogger.Debugf("NFO 文件 %s 成功移动到 %s", mediaFile.NfoFileId, destPathId+"/"+newNfoName)
 			}
 		}
 	}
@@ -139,14 +139,14 @@ func (r *RenameLocal) copy(mediaFile *models.ScrapeMediaFile, destPathId, newNam
 	sourceFullPath := filepath.Join(sourcePath, mediaFile.VideoFilename)
 	destFullPath := filepath.Join(destPathId, newName)
 	if helpers.PathExists(destFullPath) {
-		helpers.AppLogger.Infof("文件 %s 已存在，无需复制", destFullPath)
+		helpers.AppLogger.Debugf("文件 %s 已存在，无需复制", destFullPath)
 	} else {
 		err := helpers.CopyFile(sourceFullPath, destFullPath)
 		if err != nil {
 			helpers.AppLogger.Errorf("复制文件失败：%v", err)
 			return err
 		} else {
-			helpers.AppLogger.Infof("文件 %s 成功复制到 %s", sourcePath+"/"+mediaFile.VideoFilename, destPathId+"/"+newName)
+			helpers.AppLogger.Debugf("文件 %s 成功复制到 %s", sourcePath+"/"+mediaFile.VideoFilename, destPathId+"/"+newName)
 		}
 	}
 	if mediaFile.MediaType != models.MediaTypeTvShow {
@@ -172,7 +172,7 @@ func (r *RenameLocal) copy(mediaFile *models.ScrapeMediaFile, destPathId, newNam
 			if err != nil {
 				helpers.AppLogger.Errorf("复制字幕文件 %s 到 %s 失败：%v", sub.FileName, destPathId+"/"+newSubName, err)
 			} else {
-				helpers.AppLogger.Infof("字幕文件 %s 成功复制到 %s", sub.FileId, destPathId+"/"+newSubName)
+				helpers.AppLogger.Debugf("字幕文件 %s 成功复制到 %s", sub.FileId, destPathId+"/"+newSubName)
 				newSub := &models.MediaMetaFiles{
 					FileName: newSubName,
 					FileId:   newSubFullPath,
@@ -204,7 +204,7 @@ func (r *RenameLocal) copy(mediaFile *models.ScrapeMediaFile, destPathId, newNam
 				if err != nil {
 					helpers.AppLogger.Errorf("复制图片文件 %s 到 %s 失败：%v", imageFile.FileName, destPathId+"/"+newImageName, err)
 				} else {
-					helpers.AppLogger.Infof("图片文件 %s 成功复制到 %s", imageFile.FileId, destPathId+"/"+newImageName)
+					helpers.AppLogger.Debugf("图片文件 %s 成功复制到 %s", imageFile.FileId, destPathId+"/"+newImageName)
 				}
 			}
 		}
@@ -216,7 +216,7 @@ func (r *RenameLocal) copy(mediaFile *models.ScrapeMediaFile, destPathId, newNam
 			if err != nil {
 				helpers.AppLogger.Errorf("复制 NFO 文件 %s 到 %s 失败：%v", mediaFile.NfoFileName, destPathId+"/"+newNfoName, err)
 			} else {
-				helpers.AppLogger.Infof("NFO 文件 %s 成功复制到 %s", mediaFile.NfoFileId, destPathId+"/"+newNfoName)
+				helpers.AppLogger.Debugf("NFO 文件 %s 成功复制到 %s", mediaFile.NfoFileId, destPathId+"/"+newNfoName)
 			}
 		}
 	}
@@ -231,7 +231,7 @@ func (r *RenameLocal) symlink(mediaFile *models.ScrapeMediaFile, destPathId, new
 	sourceFullPath := filepath.Join(sourcePath, mediaFile.VideoFilename)
 	destFullPath := filepath.Join(destPathId, newName)
 	if helpers.PathExists(destFullPath) {
-		helpers.AppLogger.Infof("文件 %s 已存在，无需创建链接", destFullPath)
+		helpers.AppLogger.Debugf("文件 %s 已存在，无需创建链接", destFullPath)
 	} else {
 		var err error
 		if isHard {
@@ -243,7 +243,7 @@ func (r *RenameLocal) symlink(mediaFile *models.ScrapeMediaFile, destPathId, new
 			helpers.AppLogger.Errorf("创建链接失败：%v", err)
 			return err
 		} else {
-			helpers.AppLogger.Infof("文件 %s 成功链接到 %s", sourceFullPath, destFullPath)
+			helpers.AppLogger.Debugf("文件 %s 成功链接到 %s", sourceFullPath, destFullPath)
 		}
 	}
 	if mediaFile.MediaType != models.MediaTypeTvShow {
@@ -273,7 +273,7 @@ func (r *RenameLocal) symlink(mediaFile *models.ScrapeMediaFile, destPathId, new
 			if err != nil {
 				helpers.AppLogger.Errorf("创建字幕文件链接 %s 到 %s 失败：%v", sub.FileName, destPathId+"/"+newSubName, err)
 			} else {
-				helpers.AppLogger.Infof("字幕文件 %s 成功链接到 %s", sub.FileId, destPathId+"/"+newSubName)
+				helpers.AppLogger.Debugf("字幕文件 %s 成功链接到 %s", sub.FileId, destPathId+"/"+newSubName)
 				newSub := &models.MediaMetaFiles{
 					FileName: newSubName,
 					FileId:   filepath.Join(destPathId, newSubName),
@@ -309,7 +309,7 @@ func (r *RenameLocal) symlink(mediaFile *models.ScrapeMediaFile, destPathId, new
 				if err != nil {
 					helpers.AppLogger.Errorf("创建图片文件链接 %s 到 %s 失败：%v", imageFile.FileName, destPathId+"/"+newImageName, err)
 				} else {
-					helpers.AppLogger.Infof("图片文件 %s 成功链接到 %s", imageFile.FileId, destPathId+"/"+newImageName)
+					helpers.AppLogger.Debugf("图片文件 %s 成功链接到 %s", imageFile.FileId, destPathId+"/"+newImageName)
 				}
 			}
 		}
@@ -326,7 +326,7 @@ func (r *RenameLocal) symlink(mediaFile *models.ScrapeMediaFile, destPathId, new
 			if err != nil {
 				helpers.AppLogger.Errorf("创建 NFO 文件链接 %s 到 %s 失败：%v", mediaFile.NfoFileName, destPathId+"/"+newNfoName, err)
 			} else {
-				helpers.AppLogger.Infof("NFO 文件 %s 成功链接到 %s", mediaFile.NfoFileId, destPathId+"/"+newNfoName)
+				helpers.AppLogger.Debugf("NFO 文件 %s 成功链接到 %s", mediaFile.NfoFileId, destPathId+"/"+newNfoName)
 			}
 		}
 	}
@@ -350,7 +350,7 @@ func (r *RenameLocal) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, s
 		sourcePath = mediaFile.TvshowPathId
 	}
 	if sourcePath == sp.SourcePath {
-		helpers.AppLogger.Info("视频文件的父目录是来源根路径，不删除")
+		helpers.AppLogger.Debug("视频文件的父目录是来源根路径，不删除")
 		return nil
 	}
 	// 判断这个目录下是否没有任何其他文件或目录
@@ -359,7 +359,7 @@ func (r *RenameLocal) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, s
 		// 检查目录下是否有其他视频文件，如果有则跳过
 		for _, entry := range dirEntries {
 			if sp.IsVideoFile(entry.Name()) {
-				helpers.AppLogger.Infof("目录 %s 下有其他视频文件，不删除", sourcePath)
+				helpers.AppLogger.Debugf("目录 %s 下有其他视频文件，不删除", sourcePath)
 				return nil
 			}
 		}
@@ -371,14 +371,14 @@ func (r *RenameLocal) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, s
 			helpers.AppLogger.Errorf("删除本地目录失败：%s，%v", sourcePath, err)
 			return err
 		}
-		helpers.AppLogger.Infof("刮削完成，已尝试删除本地目录，路径：%s", sourcePath)
+		helpers.AppLogger.Debugf("刮削完成，已尝试删除本地目录，路径：%s", sourcePath)
 	}
 	// 如果有电视剧文件夹，则删除
 	if mediaFile.PathId != "" {
 		// 检查电视剧文件夹的父目录是否是来源根路径
 		tvshowParentId := mediaFile.TvshowPathId
 		if tvshowParentId == sp.SourcePathId {
-			helpers.AppLogger.Info("电视剧的父目录是来源根路径，不删除")
+			helpers.AppLogger.Debug("电视剧的父目录是来源根路径，不删除")
 			return nil
 		}
 		// 判断这个目录下是否没有任何其他文件或目录
@@ -389,7 +389,7 @@ func (r *RenameLocal) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, s
 				helpers.AppLogger.Errorf("删除电视剧文件夹失败：%s，%v", mediaFile.TvshowPathId, err)
 				return err
 			}
-			helpers.AppLogger.Infof("刮削完成，已尝试删除本地电视剧文件夹，路径：%s", mediaFile.TvshowPathId)
+			helpers.AppLogger.Debugf("刮削完成，已尝试删除本地电视剧文件夹，路径：%s", mediaFile.TvshowPathId)
 		}
 	}
 	return nil
@@ -409,7 +409,7 @@ func (r *RenameLocal) CheckAndDeleteFiles(mediaFile *models.ScrapeMediaFile, fil
 	for _, f := range files {
 		// 检查是否存在
 		if !helpers.PathExists(f.FullFilePath) {
-			helpers.AppLogger.Infof("本地文件不存在，无需删除：路径：%s", f.FullFilePath)
+			helpers.AppLogger.Debugf("本地文件不存在，无需删除：路径：%s", f.FullFilePath)
 			continue
 		}
 		err := os.Remove(f.FullFilePath)
@@ -417,7 +417,7 @@ func (r *RenameLocal) CheckAndDeleteFiles(mediaFile *models.ScrapeMediaFile, fil
 			helpers.AppLogger.Errorf("删除本地文件失败：路径：%s，%v", f.FullFilePath, err)
 			continue
 		}
-		helpers.AppLogger.Infof("删除本地文件成功，路径：%s", f.FullFilePath)
+		helpers.AppLogger.Debugf("删除本地文件成功，路径：%s", f.FullFilePath)
 	}
 	return nil
 }
@@ -425,7 +425,7 @@ func (r *RenameLocal) CheckAndDeleteFiles(mediaFile *models.ScrapeMediaFile, fil
 func (r *RenameLocal) MoveFiles(f models.MoveNewFileToSourceFile) error {
 	newFileId := filepath.Join(f.PathId, filepath.Base(f.FileId))
 	if helpers.PathExists(newFileId) {
-		helpers.AppLogger.Infof("目标文件已存在，无需移动：路径：%s", newFileId)
+		helpers.AppLogger.Debugf("目标文件已存在，无需移动：路径：%s", newFileId)
 		return nil
 	}
 	// 移动文件到旧目录
@@ -434,7 +434,7 @@ func (r *RenameLocal) MoveFiles(f models.MoveNewFileToSourceFile) error {
 		helpers.AppLogger.Errorf("移动本地文件失败：%s => %s，错误：%v", f.FileId, newFileId, err)
 		return err
 	}
-	helpers.AppLogger.Infof("移动本地文件成功：%s => %s", f.FileId, newFileId)
+	helpers.AppLogger.Debugf("移动本地文件成功：%s => %s", f.FileId, newFileId)
 	return nil
 }
 
@@ -450,12 +450,12 @@ func (r *RenameLocal) Rename(fileId, newName string) error {
 func (r *RenameLocal) ExistsAndRename(fileId, newName string) (string, error) {
 	// 检查是否存在
 	if !helpers.PathExists(fileId) {
-		helpers.AppLogger.Infof("本地文件不存在，无需重命名：路径：%s", fileId)
+		helpers.AppLogger.Debugf("本地文件不存在，无需重命名：路径：%s", fileId)
 		return "", nil
 	}
 	// 如果文件名未变化，则不需要重命名
 	if filepath.Base(fileId) == newName {
-		helpers.AppLogger.Infof("本地文件名未变化，无需重命名：路径：%s", fileId)
+		helpers.AppLogger.Debugf("本地文件名未变化，无需重命名：路径：%s", fileId)
 		return fileId, nil
 	}
 	// 重命名文件
@@ -464,6 +464,6 @@ func (r *RenameLocal) ExistsAndRename(fileId, newName string) (string, error) {
 		helpers.AppLogger.Errorf("重命名本地文件失败：%s => %s，错误：%v", fileId, newName, err)
 		return "", err
 	}
-	helpers.AppLogger.Infof("重命名本地文件成功，%s => %s", fileId, newName)
+	helpers.AppLogger.Debugf("重命名本地文件成功，%s => %s", fileId, newName)
 	return filepath.Join(filepath.Dir(fileId), newName), nil
 }

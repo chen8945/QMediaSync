@@ -12,6 +12,34 @@ export interface MediaLibraryPathMapping {
 
 export type MediaServerType = 'emby' | 'jellyfin'
 
+export type EmbyDownloadStrategy = 'direct' | 'origin' | '403'
+export type EmbyProxyErrorStrategy = 'origin' | 'reject'
+
+export interface EmbyProxyOptions {
+  insecure_skip_verify: boolean
+  images_original: boolean
+  images_quality: number
+  download_strategy: EmbyDownloadStrategy
+  proxy_error_strategy: EmbyProxyErrorStrategy
+  resort_random_items: boolean
+  cache_enable: boolean
+  cache_expired: string
+  local_media_root: string
+}
+
+export type EmbyProxyOptionsPatch = Partial<EmbyProxyOptions>
+
+export type CustomAssetKind = 'inline' | 'url'
+export type CustomAssetType = 'js' | 'css'
+
+export interface CustomAssetItem {
+  name: string
+  kind: CustomAssetKind
+  content: string
+  enabled: boolean
+  asset_type: CustomAssetType
+}
+
 export interface MediaLibraryConfig {
   enabled: boolean
   enable_media_notification: number
@@ -29,6 +57,8 @@ export interface MediaLibraryConfig {
   enable_playback_overview: number
   enable_playback_progress: number
   path_mappings: MediaLibraryPathMapping[]
+  proxy_options?: EmbyProxyOptions
+  custom_assets?: CustomAssetItem[]
 }
 
 export interface MediaLibraryConfigResult {
@@ -106,6 +136,30 @@ export async function fetchMediaLibraryConfig(
   ) {
     throw new HttpResponseError(response)
   }
+  const proxyOptions = data.config?.proxy_options
+  if (
+    proxyOptions !== undefined &&
+    (proxyOptions === null || typeof proxyOptions !== 'object' || Array.isArray(proxyOptions))
+  ) {
+    throw new HttpResponseError(response)
+  }
+  const customAssets = data.config?.custom_assets
+  if (
+    customAssets !== undefined &&
+    (!Array.isArray(customAssets) ||
+      !customAssets.every(
+        (item) =>
+          item !== null &&
+          typeof item === 'object' &&
+          typeof item.name === 'string' &&
+          (item.kind === 'inline' || item.kind === 'url') &&
+          typeof item.content === 'string' &&
+          typeof item.enabled === 'boolean' &&
+          (item.asset_type === 'js' || item.asset_type === 'css'),
+      ))
+  ) {
+    throw new HttpResponseError(response)
+  }
   if (!data.config) return data
   const { emby_url, emby_api_key, jellyfin_url, jellyfin_api_key, ...config } =
     data.config as Partial<MediaLibraryConfig> & {
@@ -127,8 +181,10 @@ export async function fetchMediaLibraryConfig(
 export async function saveMediaLibraryConfig(
   http: AxiosInstance,
   serverType: MediaServerType,
-  payload: Omit<MediaLibraryConfig, 'path_mappings'> & {
+  payload: Omit<MediaLibraryConfig, 'path_mappings' | 'proxy_options' | 'custom_assets'> & {
     path_mappings?: MediaLibraryPathMapping[]
+    proxy_options?: EmbyProxyOptionsPatch
+    custom_assets?: CustomAssetItem[]
   },
 ): Promise<SettingsSaveResult> {
   const { server_url, api_key, ...fields } = payload

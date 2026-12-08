@@ -256,7 +256,7 @@ func (account *Account) updateToken(token string, refreshToken string, expiresTi
 		"token_error":      "",
 	}, expected); err != nil {
 		if expected != nil && errors.Is(err, gorm.ErrRecordNotFound) {
-			helpers.AppLogger.Infof("账号 %d 凭据已更新，跳过过期 Token 写入", account.ID)
+			helpers.AppLogger.Debugf("账号 %d 凭据已更新，跳过过期 Token 写入", account.ID)
 		} else {
 			helpers.AppLogger.Errorf("更新开放平台登录凭据失败：%v", err)
 		}
@@ -474,7 +474,7 @@ func (account *Account) clearToken(reason string, expected *accountTokenSnapshot
 		"token_error":      reason,
 	}, expected); err != nil {
 		if expected != nil && errors.Is(err, gorm.ErrRecordNotFound) {
-			helpers.AppLogger.Infof("账号 %d 凭据已更新，跳过过期 Token 清理", account.ID)
+			helpers.AppLogger.Debugf("账号 %d 凭据已更新，跳过过期 Token 清理", account.ID)
 		} else {
 			helpers.AppLogger.Errorf("清空开放平台访问凭证失败：%v", err)
 		}
@@ -864,31 +864,24 @@ func GetPathByPathFileIDContext(ctx context.Context, account *Account, fileId st
 	return baseDir + "/" + detail.FileName, nil
 }
 
-// 处理 115 访问凭证失效事件（异步版本）
-func HandleV115TokenInvalid(event helpers.Event) helpers.EventResult {
-	eventData := event.Data.(map[string]any)
-	helpers.AppLogger.Infof("收到 V115 访问凭证失效事件，开始处理，账号 ID：%d", eventData["account_id"].(uint))
-	account, err := GetAccountById(eventData["account_id"].(uint))
+// HandleV115TokenInvalid 处理 115 访问凭证失效事件。
+func HandleV115TokenInvalid(event v115open.TokenInvalidEvent) error {
+	helpers.AppLogger.Infof("收到 V115 访问凭证失效事件，开始处理，账号 ID：%d", event.AccountID)
+	account, err := GetAccountById(event.AccountID)
 	if err != nil {
 		helpers.AppLogger.Errorf("查询开放平台账号失败：%v", err)
-		return helpers.EventResult{
-			Success: false,
-			Error:   err,
-			Data:    nil,
-		}
+		return err
 	}
-	expectedToken, _ := eventData["token"].(string)
-	expectedRefreshToken, _ := eventData["refresh_token"].(string)
-	if expectedRefreshToken == "" {
+	if event.RefreshToken == "" {
 		err := fmt.Errorf("V115 访问凭证失效事件缺少原始 refresh_token")
 		helpers.AppLogger.Warnf("账号 %d %v，跳过清空凭证", account.ID, err)
-		return helpers.EventResult{Success: false, Error: err, Data: nil}
+		return err
 	}
-	if !account.ClearTokenIfCredentialsMatch(expectedToken, expectedRefreshToken, eventData["reason"].(string)) {
-		helpers.AppLogger.Infof("账号 %d 凭据已更新，跳过过期凭证清理", account.ID)
-		return helpers.EventResult{Success: true, Error: nil, Data: nil}
+	if !account.ClearTokenIfCredentialsMatch(event.Token, event.RefreshToken, event.Reason) {
+		helpers.AppLogger.Debugf("账号 %d 凭据已更新，跳过过期凭证清理", account.ID)
+		return nil
 	}
-	v115open.UpdateTokenIfCurrent(account.ID, expectedToken, expectedRefreshToken, "", "")
+	v115open.UpdateTokenIfCurrent(account.ID, event.Token, event.RefreshToken, "", "")
 	notif := &Notification{
 		Type:      SystemAlert,
 		Title:     "🔐 115 开放平台访问凭证已失效",
@@ -899,18 +892,13 @@ func HandleV115TokenInvalid(event helpers.Event) helpers.EventResult {
 	if notificationmanager.GlobalEnhancedNotificationManager != nil {
 		notificationmanager.GlobalEnhancedNotificationManager.EnqueueNotification(notif)
 	}
-	return helpers.EventResult{
-		Success: true,
-		Error:   nil,
-		Data:    nil,
-	}
+	return nil
 }
 
-// 处理 OpenList 访问凭证保存事件（同步版本）
-func HandleOpenListTokenSaveSync(event helpers.Event) helpers.EventResult {
-	eventData, ok := event.Data.(openlist.TokenSaveEvent)
-	if !ok || eventData.AccountID == 0 || eventData.Token == "" {
-		return helpers.EventResult{Success: false, Error: fmt.Errorf("OpenList 访问凭证保存事件缺少有效的登录快照")}
+// HandleOpenListTokenSaveSync 同步持久化 OpenList 访问凭证保存事件。
+func HandleOpenListTokenSaveSync(eventData openlist.TokenSaveEvent) error {
+	if eventData.AccountID == 0 || eventData.Token == "" {
+		return fmt.Errorf("OpenList 访问凭证保存事件缺少有效的登录快照")
 	}
 	committed := false
 	defer func() {
@@ -930,11 +918,11 @@ func HandleOpenListTokenSaveSync(event helpers.Event) helpers.EventResult {
 		})
 	if result.Error != nil {
 		helpers.AppLogger.Errorf("OpenList 账号 %d 访问凭证保存失败：%v", eventData.AccountID, result.Error)
-		return helpers.EventResult{Success: false, Error: result.Error}
+		return result.Error
 	}
 	if result.RowsAffected == 0 {
-		helpers.AppLogger.Infof("OpenList 账号 %d 配置已更新或已删除，跳过旧登录结果", eventData.AccountID)
+		helpers.AppLogger.Debugf("OpenList 账号 %d 配置已更新或已删除，跳过旧登录结果", eventData.AccountID)
 	}
 	committed = result.RowsAffected != 0
-	return helpers.EventResult{Success: true}
+	return nil
 }

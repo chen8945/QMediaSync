@@ -1,33 +1,24 @@
 package models
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"path"
-	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-	"time"
-
-	"gorm.io/gorm"
-
-	"qmediasync/internal/db"
-	"qmediasync/internal/helpers"
-	"qmediasync/internal/openlist"
 )
 
 func TestEmbyOpenListDeletionUsesIndependentIdentity(t *testing.T) {
 	file := embyProviderTestFile(SourceTypeOpenList)
 	file.OpenlistMD5 = "md5"
-	remote, err := embyRemoteOpenList(file.Path, openlist.FileListItemInfo{
-		Name: file.FileName, ID: file.OpenlistObjectID, Size: file.FileSize,
-		Modified:    time.Unix(file.MTime, 0).UTC().Format(time.RFC3339),
-		HashInfoMap: map[string]string{"sha1": file.OpenlistSHA1, "md5": file.OpenlistMD5},
-	})
-	if err != nil {
-		t.Fatal(err)
+	remote := EmbyRemoteFile{
+		FileID:           path.Join(file.Path, file.FileName),
+		ParentID:         file.Path,
+		FileName:         file.FileName,
+		Path:             file.Path,
+		OpenlistObjectID: file.OpenlistObjectID,
+		OpenlistSHA1:     file.OpenlistSHA1,
+		OpenlistMD5:      file.OpenlistMD5,
+		FileSize:         file.FileSize,
+		MTime:            file.MTime,
 	}
 	if !strings.HasPrefix(file.PickCode, "https://") || remote.PickCode != "" {
 		t.Fatal("fixture must reproduce the stored download URL and empty provider PickCode")
@@ -74,122 +65,5 @@ func TestEmby115DeletionStillChecksPickCode(t *testing.T) {
 	remote.PickCode = "replacement-code"
 	if embyRemoteMatches(file, remote) || embyProviderFileMatches(file, remote) {
 		t.Fatal("changed 115 PickCode was accepted")
-	}
-}
-
-func TestEmbyOpenListPlanDeletesVideoAndSidecarWithDownloadURLs(t *testing.T) {
-	embyProviderTestLogger(t)
-	config, token, video := setupEmbySnapshotModelTest(t)
-	entries := map[string]openlist.FileListItemInfo{}
-	writes := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/fs/list":
-			content := make([]openlist.FileListItemInfo, 0, len(entries))
-			for _, file := range entries {
-				content = append(content, file)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"content": content, "total": len(content)}})
-		case "/api/fs/get":
-			var body struct {
-				Path string `json:"path"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Error(err)
-			}
-			file, found := entries[path.Base(body.Path)]
-			if !found {
-				t.Errorf("unexpected detail of absent file %q", body.Path)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": file})
-		case "/api/fs/remove":
-			var body struct {
-				Dir   string   `json:"dir"`
-				Names []string `json:"names"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Error(err)
-			}
-			slices.Sort(body.Names)
-			if body.Dir != "/movies" || !slices.Equal(body.Names, []string{"movie.mkv", "movie.nfo"}) {
-				t.Errorf("wrong deletion scope: %+v", body)
-			}
-			writes++
-			for _, name := range body.Names {
-				delete(entries, name)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "message": "success"})
-		default:
-			t.Errorf("unexpected request %s", r.URL.Path)
-		}
-	}))
-	defer server.Close()
-	var account Account
-	if err := db.Db.First(&account, video.AccountId).Error; err != nil {
-		t.Fatal(err)
-	}
-	account.SourceType, account.BaseUrl, account.Username = SourceTypeOpenList, server.URL, "user"
-	if err := db.Db.Save(&account).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Db.Model(&SyncPath{}).Where("id = ?", video.SyncPathId).Updates(map[string]any{"source_type": SourceTypeOpenList, "remote_root_id": "/movies"}).Error; err != nil {
-		t.Fatal(err)
-	}
-	video.SourceType, video.FileId, video.ParentId = SourceTypeOpenList, "/movies/movie.mkv", "/movies"
-	video.RemoteObjectId, video.ContentSHA1, video.V115PickCode = "video-object", "video-hash", ""
-	videoURL := helpers.MakeOpenListUrl(server.URL, "test-sign", video.FileId)
-	if err := db.Db.Save(&video).Error; err != nil {
-		t.Fatal(err)
-	}
-	sidecar := video
-	sidecar.BaseModel = BaseModel{}
-	sidecar.FileId, sidecar.FileName = "/movies/movie.nfo", "movie.nfo"
-	sidecar.LocalFilePath = filepath.Join(filepath.Dir(video.LocalFilePath), "movie.nfo")
-	sidecar.RemoteObjectId, sidecar.ContentSHA1, sidecar.V115PickCode = "nfo-object", "nfo-hash", ""
-	sidecar.IsVideo, sidecar.IsMeta = false, true
-	if err := db.Db.Create(&sidecar).Error; err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range []SyncFile{video, sidecar} {
-		entries[file.FileName] = openlist.FileListItemInfo{Name: file.FileName, ID: file.RemoteObjectId, Size: file.FileSize, Modified: time.Unix(file.ModifiedAt, 0).UTC().Format(time.RFC3339), HashInfoMap: map[string]string{"sha1": file.ContentSHA1}}
-	}
-	entries["notes.txt"] = openlist.FileListItemInfo{Name: "notes.txt", ID: "unknown-object"}
-	if err := db.Db.Model(config).Update("delete_netdisk_enabled", true).Error; err != nil {
-		t.Fatal(err)
-	}
-	snapshot := snapshotForFile(video)
-	snapshot.Item.MediaSourcePath, snapshot.Sources[0].Path, snapshot.Sources[0].PickCode = videoURL, videoURL, videoURL
-	if err := ApplyEmbySnapshots(token, []EmbyItemSnapshot{snapshot}); err != nil {
-		t.Fatal(err)
-	}
-	var input EmbyDeletionInput
-	if err := db.Db.Transaction(func(tx *gorm.DB) error {
-		var err error
-		input, err = CaptureEmbyDeletionTx(tx, MediaServerEmby, token.ServerID, "101", "Movie")
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	client := openlist.NewTemporaryClient(server.URL, "user", "password", "token")
-	t.Cleanup(func() { _ = client.Close() })
-	provider := &embyDeleteProvider{source: SourceTypeOpenList, accountID: account.ID, accountIdentity: EmbyAccountIdentity(account), openlist: client}
-	plan, err := BuildEmbyDeletionPlan(t.Context(), input, func(EmbyFrozenFile) (EmbyDeleteProvider, error) { return provider, nil }, allowEmbyDeleteTest)
-	if err != nil || len(plan.Issues) != 0 || len(plan.Targets) != 2 {
-		t.Fatalf("targets=%d issues=%v error=%v", len(plan.Targets), plan.Issues, err)
-	}
-	for _, target := range plan.Targets {
-		if target.File.OpenlistObjectID == "" || strings.Contains(target.File.PickCode, "test-sign") || target.Key != EmbyDeletionFileKey(target.File) {
-			t.Fatalf("frozen OpenList identity or key changed: %+v", target)
-		}
-	}
-	results := ExecuteEmbyDeletionBatch(t.Context(), plan, plan.Targets, provider, allowEmbyDeleteTest, func([]EmbyDeletionTarget) error { return nil })
-	if writes != 1 || len(results) != 2 || len(entries) != 1 || entries["notes.txt"].ID == "" {
-		t.Fatalf("writes=%d results=%+v remaining=%v", writes, results, entries)
-	}
-	for _, result := range results {
-		if result.Outcome != EmbyDeletionDeleted {
-			t.Fatalf("unfinished target: %+v", result)
-		}
 	}
 }

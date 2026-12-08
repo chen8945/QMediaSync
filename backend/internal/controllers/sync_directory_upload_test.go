@@ -408,4 +408,111 @@ func TestToggleSyncCronSavesBeforeFailedApplyAndRecovers(t *testing.T) {
 	waitDirectoryApplications(t, handle)
 }
 
+func TestSyncPathAggregateUpdateNullDirectoryUploadPreservesBoundRules(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+
+	for _, tc := range []struct {
+		name         string
+		sourceType   models.SourceType
+		baseCid      string
+		remotePath   string
+		remoteRoot   string
+		remoteRootID string
+	}{
+		{name: "115", sourceType: models.SourceType115, baseCid: "root-115", remotePath: "/remote", remoteRoot: "/remote/uploads", remoteRootID: "cid-up"},
+		{name: "baidupan", sourceType: models.SourceTypeBaiduPan, baseCid: "/apps/media", remotePath: "/apps/media", remoteRoot: "/apps/media/uploads"},
+		{name: "openlist", sourceType: models.SourceTypeOpenList, baseCid: "/alist/media", remotePath: "/alist/media", remoteRoot: "/alist/media/uploads"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handle := setupDirectoryOperations(t)
+			t.Cleanup(directoryupload.StopDirectoryUploadService)
+
+			account := &models.Account{SourceType: tc.sourceType, Name: tc.name}
+			if err := handle.Create(account).Error; err != nil {
+				t.Fatal(err)
+			}
+			oldLocal := t.TempDir()
+			syncPath := &models.SyncPath{
+				SourceType: tc.sourceType,
+				AccountId:  account.ID,
+				BaseCid:    tc.baseCid,
+				LocalPath:  oldLocal,
+				RemotePath: tc.remotePath,
+			}
+			if err := handle.Create(syncPath).Error; err != nil {
+				t.Fatal(err)
+			}
+			rule := &models.DirectoryUploadRule{
+				SyncPathId:               models.UintPtr(syncPath.ID),
+				AccountId:                account.ID,
+				SourceType:               tc.sourceType,
+				Enabled:                  true,
+				MonitorPath:              t.TempDir(),
+				RemoteRootPath:           tc.remoteRoot,
+				RemoteRootId:             tc.remoteRootID,
+				Recursive:                true,
+				WatchMode:                models.DirectoryUploadWatchModePolling,
+				ProcessedCacheTTLSeconds: 600,
+				StrmEnabled:              true,
+				LocalStrmPath:            oldLocal,
+			}
+			if err := handle.Create(rule).Error; err != nil {
+				t.Fatal(err)
+			}
+			processed := &models.DirectoryUploadProcessedFile{
+				RuleId:            rule.ID,
+				SyncPathId:        syncPath.ID,
+				AccountId:         account.ID,
+				ScopeHash:         "http-scope-" + tc.name,
+				SourceKey:         "http-key-" + tc.name,
+				RelativePath:      "episode.mkv",
+				LocalFullPath:     filepath.Join(rule.MonitorPath, "episode.mkv"),
+				SourceFingerprint: "v1:512:9",
+				FileSize:          512,
+				Result:            models.DirectoryUploadProcessedResultUploaded,
+			}
+			if err := handle.Create(processed).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			router := gin.New()
+			router.PUT("/api/sync/paths/:id", UpdateSyncPathAggregate)
+			newLocal := t.TempDir()
+			body, _ := json.Marshal(map[string]any{
+				"sync_path": map[string]any{
+					"source_type":   string(tc.sourceType),
+					"account_id":    account.ID,
+					"base_cid":      tc.baseCid,
+					"local_path":    newLocal,
+					"remote_path":   tc.remotePath,
+					"enable_cron":   true,
+					"custom_config": false,
+				},
+				"directory_upload": nil,
+			})
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/sync/paths/%d", syncPath.ID), bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT /api/sync/paths/%d 失败：code=%d body=%s", syncPath.ID, rec.Code, rec.Body.String())
+			}
+			waitDirectoryApplications(t, handle)
+
+			var reloadedRule models.DirectoryUploadRule
+			if err := handle.First(&reloadedRule, rule.ID).Error; err != nil {
+				t.Fatalf("绑定规则被意外删除：%v", err)
+			}
+			if reloadedRule.LocalStrmPath != newLocal || !reloadedRule.Enabled {
+				t.Fatalf("绑定规则未保留或未同步 local_strm_path：%+v wantLocal=%q", reloadedRule, newLocal)
+			}
+			var processedCount int64
+			if err := handle.Model(&models.DirectoryUploadProcessedFile{}).Where("rule_id = ?", rule.ID).Count(&processedCount).Error; err != nil || processedCount != 1 {
+				t.Fatalf("已处理账本被意外删除：count=%d err=%v", processedCount, err)
+			}
+		})
+	}
+}
+
 func directoryExists(path string) bool { info, err := os.Stat(path); return err == nil && info.IsDir() }

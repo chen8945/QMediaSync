@@ -80,7 +80,7 @@ const webhookUrl = computed(
     <SettingRow label="通知链接鉴权" prop="enable_auth">
       <template #description>
         外网使用时建议开启。前往
-        <router-link to="/settings/api-keys">API Key 模块</router-link>生成密钥。
+        <router-link to="/settings/account-security#api-keys">API Key 模块</router-link>生成密钥。
       </template>
       <el-switch
         v-model="auth"

@@ -5,8 +5,13 @@ import (
 	"strconv"
 )
 
+// EmbyFrozenPhysicalID 返回冻结文件对应的网盘稳定物理对象 ID。
 // 百度账本保留路径作为 FileID、fsid 作为 PickCode；只在调用网盘时转换，
 // 不重写冻结数据及其去重键。历史数值 FileID 仍可使用，冲突身份不猜测。
+func EmbyFrozenPhysicalID(file EmbyFrozenFile) string {
+	return embyFrozenPhysicalID(file)
+}
+
 func embyFrozenPhysicalID(file EmbyFrozenFile) string {
 	if file.SourceType != SourceTypeBaiduPan {
 		return file.FileID

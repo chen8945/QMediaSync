@@ -85,16 +85,15 @@ export async function fetchScrapePaths(
 ): Promise<ScrapePath[] | null> {
   return unwrapResponse(
     await http.get<APIResponse<ScrapePath[] | null>>(
-      `${SERVER_URL}/scrape/pathes`,
+      `${SERVER_URL}/scrape/paths`,
       params ? { params } : undefined,
     ),
   ).data
 }
 
 export async function fetchScrapePath(http: AxiosInstance, id: number): Promise<ScrapePath> {
-  return unwrapResponse(
-    await http.get<APIResponse<ScrapePath>>(`${SERVER_URL}/scrape/pathes/${id}`),
-  ).data
+  return unwrapResponse(await http.get<APIResponse<ScrapePath>>(`${SERVER_URL}/scrape/paths/${id}`))
+    .data
 }
 
 export async function saveScrapePath(
@@ -103,7 +102,7 @@ export async function saveScrapePath(
   idempotencyKey?: string,
 ): Promise<SettingsSaveResult> {
   const response = await http.post<APIResponse<null>>(
-    `${SERVER_URL}/scrape/pathes`,
+    `${SERVER_URL}/scrape/paths`,
     payload,
     directoryOperationRequest(idempotencyKey),
   )
@@ -115,7 +114,7 @@ export async function deleteScrapePath(
   id: number,
 ): Promise<SettingsSaveResult> {
   const response = await http.delete<APIResponse<null>>(
-    `${SERVER_URL}/scrape/pathes/${id}`,
+    `${SERVER_URL}/scrape/paths/${id}`,
     directoryOperationRequest(),
   )
   return readDirectoryOperationSubmission(response) ?? getSettingsSaveResult(response)
@@ -126,13 +125,13 @@ export async function startScrapePath(
   id: number,
 ): Promise<SettingsSaveResult> {
   return getSettingsSaveResult(
-    await http.post<APIResponse<unknown>>(`${SERVER_URL}/scrape/pathes/start`, { id }),
+    await http.post<APIResponse<unknown>>(`${SERVER_URL}/scrape/paths/start`, { id }),
   )
 }
 
 export async function stopScrapePath(http: AxiosInstance, id: number): Promise<SettingsSaveResult> {
   return getSettingsSaveResult(
-    await http.post<APIResponse<null>>(`${SERVER_URL}/scrape/pathes/stop`, { id }),
+    await http.post<APIResponse<null>>(`${SERVER_URL}/scrape/paths/stop`, { id }),
   )
 }
 
@@ -142,7 +141,7 @@ export async function toggleScrapePathCron(
   enabled?: boolean,
 ): Promise<SettingsSaveResult> {
   const response = await http.post<APIResponse<null>>(
-    `${SERVER_URL}/scrape/pathes/toggle-cron`,
+    `${SERVER_URL}/scrape/paths/toggle-cron`,
     {
       id,
       enabled,
@@ -157,7 +156,7 @@ export async function fetchScrapeSyncPathIDs(
   id: number,
 ): Promise<number[] | null> {
   return unwrapResponse(
-    await http.get<APIResponse<number[] | null>>(`${SERVER_URL}/scrape/sync-pathes`, {
+    await http.get<APIResponse<number[] | null>>(`${SERVER_URL}/scrape/sync-paths`, {
       params: { scrape_path_id: id },
     }),
   ).data
@@ -169,7 +168,7 @@ export async function saveScrapeSyncPathIDs(
   syncPathIDs: number[],
 ): Promise<SettingsSaveResult> {
   return getSettingsSaveResult(
-    await http.post<APIResponse<null>>(`${SERVER_URL}/scrape/sync-pathes`, {
+    await http.post<APIResponse<null>>(`${SERVER_URL}/scrape/sync-paths`, {
       scrape_path_id: id,
       sync_path_ids: syncPathIDs,
     }),

@@ -6,7 +6,7 @@
 >
 > 修改时机：修改配置字段、默认值、密钥来源、日志行为、Emby 302 运行选项或运行时监控指标时必须更新本文档和 `docs/examples/config.yaml`。
 >
-> 相关代码：`backend/internal/helpers/config.go`、`backend/internal/helpers/log_settings.go`、`backend/internal/helpers/logger.go`、`backend/internal/configruntime/`、`backend/internal/db/cache.go`、`backend/internal/models/settings.go`、`backend/internal/models/media_server_config.go`、`backend/internal/models/configruntime_bridge.go`、`backend/internal/models/settings_runtime.go`、`backend/internal/models/syncpath.go`、`backend/main.go`、`backend/internal/app/bootstrap.go`、`backend/assets/emby302.yaml`、`docs/examples/config.yaml`。
+> 相关代码：`backend/internal/helpers/config.go`、`backend/internal/helpers/log_settings.go`、`backend/internal/helpers/logger.go`、`backend/internal/configruntime/`、`backend/internal/proxyhttp/tls_reload.go`、`backend/internal/db/cache.go`、`backend/internal/github/manager.go`、`backend/internal/ai/protocols.go`、`backend/internal/models/settings.go`、`backend/internal/models/media_server_config.go`、`backend/internal/models/configruntime_bridge.go`、`backend/internal/models/settings_runtime.go`、`backend/internal/models/syncpath.go`、`backend/internal/emby302/service.go`、`backend/internal/fnosproxy/service.go`、`backend/main.go`、`backend/internal/app/bootstrap.go`、`docs/examples/config.yaml`。
 
 ## 配置文件与默认端口
 
@@ -30,20 +30,49 @@ fnOS 原生包同样使用上述通用生成和保存逻辑，安装脚本不生
 
 ## 网页设置与应用边界
 
-刮削服务、出站代理、线程组、通知渠道和 Emby 连接配置保存在数据库。成功保存并完成本地应用后，后续请求或任务在当前进程使用新配置，无需重启。已进入的同步、刮削、上传和 Emby HTTP 流／WebSocket 保留各自进入时的快照；HLS 后续分片属于新的请求。保存不会自动重写已生成的 STRM、文件名或图片地址。
+全部业务、安全、日志、代理、Emby 302、AI 与高级运行配置均已持久化到数据库并实现 **100% 免重启热生效**。成功保存并完成本地应用后，后续请求或任务在当前进程立即使用新配置，并随数据库逻辑备份一并导出和恢复。已进入的同步、刮削、上传和 Emby HTTP 流／WebSocket 保留各自进入时的快照；HLS 后续分片属于新的请求。保存不会自动重写已生成的 STRM、文件名或图片地址。
+
+### 数据库热生效配置汇总
+
+| 配置域 | 数据库表与列 | 网页位置与接口 | 默认值／范围与热生效行为 |
+| --- | --- | --- | --- |
+| 日志设置 | `settings.{log_level, log_max_size_mb, log_max_backups, log_max_age_days}` | 系统设置 → 系统运维 → 日志设置（`GET/POST /api/setting/log`） | 默认 `info`／`10` MB／`15` 份／`7` 天；连库前使用默认并受只读启动环境变量 `QMS_BOOT_LOG_LEVEL` 临时覆盖，保存后经 `helpers.ApplyRuntimeLogSettings` 立即热发布 |
+| 访问与代理 | `settings.{trusted_origins_json, trusted_proxies_json}` | 系统设置 → 账号与安全 → 访问与代理（`GET/POST /api/setting/access-security`） | `trusted_proxies` 默认回环 + RFC1918／ULA 私网段（显式 `[]` 禁用代理头信任）；请求期由 `httpapi.ClientIP`/`RequestScheme`/`IsHTTPS` 无锁读取 `configruntime` 预解析前缀 |
+| 网络代理与更新镜像 | `settings.{outbound_proxy_url, github_mirror_url}` | 系统设置 → 系统运维 → 网络代理（`GET/POST /api/setting/network`、`POST /api/setting/network/test`） | 出站代理支持 `http`/`https`/`socks5`/`socks5h`；`github_mirror_url` 支持前缀或 `{url}` 模板，保存即清缓存并热更新 GitHub 4 级更新通道、百度／OpenList 与通知代理 |
+| Emby 302 运行参数与自定义资源 | `media_server_configs.{proxy_options_json, custom_assets_json}`（`media_server_type='emby'`） | 系统设置 → 媒体库 → Emby → 高级设置（`GET/POST /api/setting/emby-config`） | `proxy_options`（9 项参数，含 `insecure_skip_verify`、`images_original`、`images_quality`、`download_strategy`、`proxy_error_strategy`、`resort_random_items`、`cache_enable`、`cache_expired`、`local_media_root`）与 `custom_assets`（`inline`/`url`、上限 64 条／单条 512 KiB／总计 2 MiB）全部经 `emby302.Service.Apply()` 热生效 |
+| 传输并发与网盘策略 | `settings.{download_qps, upload_threads, v115_api_qps, openlist_qps, openlist_retry, openlist_retry_delay, baidupan_api_qps, file_list_page_size, upload_rapid_wait_*}` | 系统设置 → 网盘与传输策略（`GET/POST /api/setting/transfer-providers`） | 含 `baidupan_api_qps`（默认 `3`，范围 `1`–`10`）、`upload_threads`（默认 `1`，范围 `1`–`10`）、`v115_api_qps`（`2`–`10`）等，保存立即更新对应队列与限流器 |
+| STRM 默认规则与播放加速 | `settings.*`（STRM 字段 + `local_proxy_enabled`、`multi_playback_enabled`、`strm_preload_enabled`、`url_validity_check_*`） | STRM 同步 → STRM 设置（`GET/POST /api/setting/strm-defaults`、`GET/POST /api/setting/playback`） | 双卡片拆分「STRM 生成默认规则」与「STRM 播放与加速」（含 115 播放链接检查）；保存即更新 `configruntime`、播放快照与 Cron |
+| 高级参数与内存缓存 | `settings.{cache_size_bytes, auth_server, new_auth_server, baidupan_app_id}` | 系统设置 → 系统运维 → 高级参数／网盘高级设置（`GET/POST /api/setting/advanced`） | `cache_size_bytes` 默认 `20 MiB`、范围 `8–512 MiB`，保存即触发 `db.Cache.Resize()` 温迁移未过期条目热生效；OAuth 中转地址与 `baidupan_app_id` 请求期动态读取 |
+| 刮削与 AI 多协议 | `scrape_settings.*`（含 `ai_protocol`、`ai_enable_proxy`、`ai_timeout_seconds`） | 刮削整理 → 刮削设置（`/api/scrape/tmdb`、`/api/scrape/ai-settings`） | 支持 4 种通用 AI 协议（`openai_chat`、`openai_responses`、`anthropic_messages`、`gemini`）与出站代理开关，单次任务／测试按快照热生效 |
+
+### 已有 HTTPS 监听的 TLS 证书热重载
+
+主站 HTTPS（`12332`）、Emby 302 HTTPS（`8094`）和飞牛影视反代 HTTPS（`9006`）三端统一接入 `internal/proxyhttp/tls_reload.go` 的共享 `CertReloader`：
+
+- 证书路径统一由 `helpers.ResolveTLSCertPair()` 按 `helpers.ConfigDir` 优先、`helpers.RootDir/config` 回退的顺序查找成对的 `server.crt` 与 `server.key`（绝不跨目录混配），彻底消除飞牛环境下三端路径不一致问题。
+- 三端均通过 `tls.Config.GetCertificate` 动态提供证书且保持 `tls.Config.Certificates == nil`（主站调用 `ListenAndServeTLS("", "")`），确保无 SNI（如纯 IP 访问）客户端同样走热重载路径。
+- `CertReloader` 默认按 5 秒最小节流间隔检查证书与私钥文件的 `mtime` 与大小；检测到 `acme.sh`/`certbot` 或挂载卷续期变更后原子加载并切换新证书。若续期瞬间遇到半写入或损坏 PEM，保留上一份有效证书继续服务并记录 `WARN` 日志，无需重启。
+
+### 必须重启的最小边界
+
+除上述全量热生效设置和已有 HTTPS 端口证书续期外，仅以下 5 类场景需要重启进程：
+
+1. **最小引导 `config/config.yaml` 变更**：修改宿主机监听地址（`httpHost`、`httpsHost`）、数据库连接信息与连接池（`db.*`）、`jwtSecret` 或引导日志文件路径。
+2. **本机密钥 `config/encryption.key` 变更**：启动期绑定数据库内 TOTP 密文，运行期不支持热替换。
+3. **首次从无到有启用 HTTPS 监听**：进程启动时若未找到成对 `server.crt`/`server.key`，不会开启 `12332`/`8094`/`9006` HTTPS 监听端口；首次放入证书需重启开启监听（此后证书续期均免重启热重载）。
+4. **进程环境与启动参数变更**：修改 `.env`、环境变量（如 `QMS_BOOT_LOG_LEVEL`）或 CLI 参数。
+5. **破坏性数据库运维切换**：执行数据库备份恢复（进入维护并置 `restart_required: true`）或 `POST /api/database/delete-all-table` 全库清空（进入独占维护、清空内存状态与会话 Cookie 并返回 `restart_required: true`）。
 
 ### 保存与发布的不变量
 
 数据库提交前沿请求上下文处理取消，提交失败时保留旧有效配置；提交成功后，即使浏览器取消也完成对应发布与本地应用。本地应用失败保留已保存值并返回成功包络的顶层警告，可重新保存相同设置重试；字段结构见 [公共响应契约](../reference/api-response.md)。配置回读失败与保存、应用结果分别处理。恢复维护等待已接受的设置命令及应用完成后再替换数据库，具体顺序见[恢复边界](database.md#恢复与风险边界)。
-
-此边界不包含引导 `config.yaml`（宿主机监听地址、数据库连接、JWT 密钥、日志文件路径）、`.env` 或证书文件的自动重载；日志等级与轮转策略已随 `settings` 表及 `GET/POST /api/setting/log` 实现数据库持久化与热发布。其余未接入在线重载的配置仍按各自运维说明执行。
 
 ## 内存缓存容量
 
 - 直链、播放与版本查询使用的进程内内存缓存容量持久化在数据库 `settings.cache_size_bytes`，默认 `20 MiB`（`20971520` 字节），合法范围为 `8 MiB`（`8388608` 字节）到 `512 MiB`（`536870912` 字节）；`<= 0` 时回落到 `20 MiB`，越界正数在初始化与快照生成时自动裁剪并记录警告。
 - 从 v74 升级时，旧 `config.yaml` 中的 `cacheSize` 会原子回填至 `settings.cache_size_bytes`，随后从引导配置文件中剥离。
 - 启动时在数据库连接、`Migrate()` 与 `models.LoadSettings()` 完成后，才调用 `db.InitCacheWithSize(configruntime.Current().Advanced.CacheSizeBytes)` 初始化缓存（而不是仅在读 YAML 后按 `helpers.GlobalConfig.CacheSize` 初始化）。
-- 底层 `db.Cache` 通过 `atomic.Pointer[cacheState]` 封装实例，并提供 `models.UpdateCacheSizeBytes()` 与 `db.Cache.Resize(sizeBytes)`：校验 `[8 MiB, 512 MiB]` 范围、持久化并更新 `configruntime` 快照后，在互斥保护下按旧缓存迭代器逐条热迁移仍未过期的缓存项及其原始 16 字节 MD5 键（不重复哈希、保留剩余 TTL）到新缓存。当前尚未挂载独立 HTTP 接口，后续阶段接入设置接口后可直接热调容。
+- 网页维护入口为 **系统设置 → 系统运维 → 高级参数**（`GET/POST /api/setting/advanced`，仅浏览器会话可访问，支持 `cache_size_bytes` 或 `cache_size_mb`）。底层 `db.Cache` 通过 `atomic.Pointer[cacheState]` 封装实例，保存时经 `models.UpdateAdvancedSettings()` 校验 `[8 MiB, 512 MiB]` 范围、持久化并更新 `configruntime` 快照，随后调用 `db.Cache.Resize(sizeBytes)` 在互斥保护下按旧缓存迭代器逐条温迁移未过期条目及其原始 16 字节 MD5 键（不重复哈希、保留剩余 TTL）并原子切换，100% 免重启热生效。
 
 ### 验证方式
 
@@ -53,7 +82,7 @@ fnOS 原生包同样使用上述通用生成和保存逻辑，安装脚本不生
 
 「系统设置 → 媒体库 → 飞牛影视」只配置启用开关、独立飞牛上游和 STRM 根映射，保存在数据库，不向 YAML 或环境变量增加同名字段。默认关闭，保存后立即应用飞牛模块，无需重启主站；配置变化会中断本模块当前播放和 WebSocket，健康同配置重复保存不中断。不使用时无需调整原有 Emby302、同步、刮削或取链配置。
 
-HTTP `9005`、HTTPS `9006` 固定，主机部分继承主站对应监听地址。主站与飞牛反代、Emby 302 统一通过 `helpers.ResolveTLSCertPair()` 按 `ConfigDir` 优先、`RootDir/config` 回退查找成对的 `server.crt` 与 `server.key`（不跨目录混配），缺任一文件仅 HTTP，HTTPS 错误不停止 HTTP。新增或替换证书仍需重启，不新增自动证书管理或跳过上游证书验证选项。具体设置、应用失败重试和部署统一见 [飞牛影视反代运维](fnos-proxy.md)，接口与缓存规则见 [飞牛影视反代 API](../reference/fnos-proxy-api.md)。
+HTTP `9005`、HTTPS `9006` 固定，主机部分继承主站对应监听地址。主站与飞牛反代、Emby 302 统一通过 `helpers.ResolveTLSCertPair()` 按 `ConfigDir` 优先、`RootDir/config` 回退查找成对的 `server.crt` 与 `server.key`（不跨目录混配），缺任一文件仅 HTTP，HTTPS 错误不停止 HTTP。已开启 HTTPS `9006` 监听后，磁盘证书续期经共享 `proxyhttp.CertReloader` 自动热重载，无需重启；仅首次从无到有新增证书开启 HTTPS 监听时需要重启，不新增自动证书管理或跳过上游证书验证选项。具体设置、应用失败重试和部署统一见 [飞牛影视反代运维](fnos-proxy.md)，接口与缓存规则见 [飞牛影视反代 API](../reference/fnos-proxy-api.md)。
 
 ## STRM 列表与继承
 
@@ -104,9 +133,14 @@ STRM 名称排除保存于数据库，由全局 STRM 设置和同步目录自定
 
 浏览器会预检格式并提示明确不兼容的语法；遇到无法可靠预检的 Go 语法时允许添加，保存时再由服务器判断。前后端校验的具体边界见 [请求校验约定](../engineering/request-validation.md#strm-正则预检)。
 
-## 上传队列并发
+## 上传队列并发与网盘速率
 
-「系统设置-接口速率」中的“同时上传任务数”保存为数据库 `settings.upload_threads`，默认 `1`，允许 `1` 到 `10` 的整数。它控制同时处理的上传任务数；文件准备、秒传等待、传输和完成处理都占用一个名额，不是每秒请求数，也不单独增加上传缓冲区配置。
+「系统设置 → 网盘与传输策略」（`GET/POST /api/setting/transfer-providers`，兼容旧别名 `/api/setting/threads`）统一管理下载／上传并发与各网盘接口请求策略：
+
+- **同时上传任务数**：保存为数据库 `settings.upload_threads`，默认 `1`，允许 `1` 到 `10` 的整数。它控制同时处理的上传任务数；文件准备、秒传等待、传输和完成处理都占用一个名额，不是每秒请求数，也不单独增加上传缓冲区配置。
+- **百度网盘接口 QPS**：保存为数据库 `settings.baidupan_api_qps`（API 字段 `baidupan_api_qps`），默认 `3`，允许 `1` 到 `10` 的整数；保存后立即调用 `baidupan.SetAPIRateLimit` 热生效。
+- **115 接口 QPS 与分页**：`file_detail_threads`（库列 `v115_api_qps`，`2`–`10`）与 `file_list_page_size`（`100`–`1150`）；历史 `POST /api/115/queue/rate-limit` 已下线，速率配置统一收口在本接口。
+- **OpenList 并发与重试**：`openlist_qps`（`2`–`10`，同时执行的请求数）、`openlist_retry`（`1`–`10`）、`openlist_retry_delay`（`30`–`3600` 秒）。
 
 保存后按[网页设置的应用边界](#网页设置与应用边界)更新后续派发，无需等待整批队列结束：
 
@@ -114,25 +148,23 @@ STRM 名称排除保存于数据库，由全局 STRM 设置和同步目录自定
 - 减少数量时，在途任务继续完成；实际并发降到新限制以下后才补入新任务，因此短时间内可能仍高于新值。
 - 队列已暂停时，保存不会恢复队列；手动恢复后使用新数量。
 
-同组的 `openlist_qps` 仍表示 OpenList 接口同时执行的请求数，页面标为“OpenList 接口并发数量”；本次不改变字段名或新增每秒速率限制。
-
 多个上传任务继续复用现有网盘客户端和限速机制；115 请求共用全局请求队列，上传并发数不会倍增其 QPS。下载并发和请求速率仍由 `settings.download_qps`（API 字段 `download_threads`）同时控制；保存线程组任一字段不会重建队列或解除暂停。领取、收尾和暂停边界见 [上传队列执行](../architecture/upload-and-strm-processing.md#上传队列执行)。
 
 ## 115 运行参数
 
 - 首页「115 接口监控」的请求数、QPS、QPM、QPH、平均响应时间和限流次数来自 `request_stats` 表，重启后仍按时间窗口聚合展示。
 - 115 请求完成后只把统计记录放入有界内存队列，由固定 worker 每最多 32 条或每 500 毫秒批量写入 `request_stats`；队列容量为 2048，写入压力过高时会丢弃非关键统计并在关闭时记录丢弃数量，不阻塞 API、同步、上传或 Emby worker。统计展示因此属于尽力而为，数据库关闭前会尽量刷完已接收记录。
-- 「系统设置-接口速率」保存 `file_detail_threads` 后会立即更新进程内 115 请求队列；换算后的 QPS、QPM、QPH 对后续请求生效，不需要重启服务。正在处理或已经入队的请求不保证继续使用旧配置。
+- 「系统设置 → 网盘与传输策略」保存 `file_detail_threads` 后会立即更新进程内 115 请求队列；换算后的 QPS、QPM、QPH 对后续请求生效，不需要重启服务。正在处理或已经入队的请求不保证继续使用旧配置。
 - 当前是否限流、等待时间和剩余时间来自进程内 115 请求队列管理器。限流暂停时长为 1 分钟，重启后恢复为未限流。
 - 秒传等待策略保存于 `settings`，由 `upload_rapid_wait_interval_seconds`、`upload_rapid_wait_timeout_seconds`、`upload_rapid_wait_min_size`、`upload_rapid_wait_force_size` 和 `upload_rapid_wait_skip_upload` 控制。间隔只控制重试频率，超时字段才是最大等待上限。
-- 115 直链缓存有效性检查保存于 `settings`，默认开启，默认总超时为 3 秒、范围为 1 到 9 秒。它只影响缓存 URL 的 HEAD 检查；百度网盘和 OpenList 不使用这套机制。
+- 115 直链缓存有效性检查已归位到「STRM 同步 → STRM 设置」的「STRM 播放与加速」卡片（`GET/POST /api/setting/playback`，兼容旧接口），保存于 `settings`，默认开启，默认总超时为 3 秒、范围为 1 到 9 秒。它只影响缓存 URL 的 HEAD 检查；百度网盘和 OpenList 不使用这套机制。
 - 上传协议、目录监控、断点续传、远端已存在和 STRM 后处理的状态边界见 [上传与 STRM 处理](../architecture/upload-and-strm-processing.md)。
 
 ## STRM 预加载
 
-在「STRM 同步 → STRM 设置」开启“启用 STRM 预加载”并保存，可提前准备播放链接，减少点击播放和接着看下一集时的等待。开关默认关闭，位于“启用 115 多端播放”上方；「系统设置 → 媒体库 → 飞牛影视」提供到同一设置的跳转，不另存一份开关。
+在「STRM 同步 → STRM 设置」的「STRM 播放与加速」卡片开启“启用 STRM 预加载”并保存，可提前准备播放链接，减少点击播放和接着看下一集时的等待。开关默认关闭，位于“启用 115 多端播放”上方；「系统设置 → 媒体库 → 飞牛影视」提供到同一设置的跳转，不另存一份开关。
 
-该设置是全局数据库字段 `settings.strm_preload_enabled`，只接受 `0`／`1`，不增加 YAML、环境变量或同步目录覆盖。现有 `GET/POST /api/setting/strm-config` 返回／保存此字段；旧客户端省略或传 `null` 时保留原值，显式 `0` 关闭。保存成功立即生效，无需重新生成 STRM 或重启；关闭会取消待处理和在途预加载，已经有效的缓存仍可用于正常播放。
+该设置是全局数据库字段 `settings.strm_preload_enabled`，只接受 `0`／`1`，不增加 YAML、环境变量或同步目录覆盖。规范接口为 `GET/POST /api/setting/playback`（旧别名 `GET/POST /api/setting/strm-config` 继续兼容）；旧客户端省略或传 `null` 时保留原值，显式 `0` 关闭。保存成功立即生效，无需重新生成 STRM 或重启；关闭会取消待处理和在途预加载，已经有效的缓存仍可用于正常播放。
 
 必须通过 QMediaSync 的 Emby 302 或飞牛反代入口访问。电影、单集详情只准备当前项；剧集／季页只选择一集，可靠进度临近结束时可准备下一集或明确的下一分段。普通电影不找下一部。快切详情会合并请求；首次访问也会尝试准备，缺少可靠来源或权限时跳过。更换播放器可能无法复用已准备的链接，实际播放继续按原流程取链。开启后会增加少量网盘请求，不承诺固定提速或所有客户端有效。精确触发、节流、重试与支持边界统一见 [预加载契约](../architecture/upload-and-strm-processing.md#strm-播放链接预加载)。
 
@@ -140,7 +172,7 @@ STRM 名称排除保存于数据库，由全局 STRM 设置和同步目录自定
 
 ## 115 多端播放
 
-「系统设置-STRM 设置」的“启用 115 多端播放”保存为全局数据库字段 `settings.multi_playback_enabled`，默认关闭，不增加 YAML、环境变量或同步目录覆盖配置。开关位于“启用本地代理播放”上方。
+「STRM 同步 → STRM 设置」的“启用 115 多端播放”保存为全局数据库字段 `settings.multi_playback_enabled`，默认关闭，不增加 YAML、环境变量或同步目录覆盖配置。开关位于“启用本地代理播放”上方。
 
 开启本地代理后，多端播放开关置灰并保留、提交原值；关闭本地代理后恢复编辑。后端根据实际请求模式智能跳过：`local_proxy=1 && force=0` 是代理请求，不复制；内置 Emby 302 使用的 `force=1` 仍为直链，按已保存的多端播放开关判定。因此置灰不表示强制直链请求也被关闭。
 
@@ -199,23 +231,23 @@ QMediaSync 在本端 Emby 或 Jellyfin 条目同步时自动确认 STRM 的路�
 
 ## Emby 302 下载与本地媒体
 
-下载策略取自编译嵌入的 `backend/assets/emby302.yaml`，修改后需要重新构建，没有对应的运行时开关。
+Emby 302 的运行参数已全部迁入数据库 `media_server_configs.proxy_options_json`（`media_server_type='emby'`），通过网页「系统设置 → 媒体库 → Emby → 高级设置」或 `GET/POST /api/setting/emby-config` 的 `proxy_options` 字段管理，保存后经 `emby302.Service.Apply()` 立即热生效，无需重启或重新构建。编译嵌入的 `backend/assets/emby302.yaml` 仅作为默认基线模板。
 
-| `emby.download-strategy` | 行为 |
+| `proxy_options.download_strategy` | 行为 |
 | --- | --- |
-| `direct`，或留空／省略 | 检查当前请求的 Emby 下载权限后，远程 STRM 返回直链跳转，本地或代理资源回源下载 |
+| `direct`（默认） | 检查当前请求的 Emby 下载权限后，远程 STRM 返回直链跳转，本地或代理资源回源下载 |
 | `origin` | 原下载请求交给 Emby 处理 |
 | `403` | 禁用普通下载和同步下载接口，返回 HTTP 403 |
 
-内嵌模板默认使用 `direct`。权限、同步下载及缓存边界见[Emby 代理下载权限](../architecture/authentication-sessions.md#emby-代理下载权限)。
+`proxy_options.proxy_error_strategy` 默认为 `origin`（可选 `origin` / `reject`）；`proxy_options.resort_random_items` 默认 `true`。权限、同步下载及缓存边界见[Emby 代理下载权限](../architecture/authentication-sessions.md#emby-代理下载权限)。
 
-内嵌模板的 `emby.local-media-root` 为 `/`，启动时不再覆盖。代理直接识别 Linux 绝对路径、Windows 盘符、网络共享及 SMB；该字段仅补充本地路径前缀识别，不是容器挂载或 STRM 路径映射。播放与 STRM 解析规则见[115 STRM 直链解析](../architecture/upload-and-strm-processing.md#115-strm-直链解析)。
+`proxy_options.local_media_root` 默认为 `/`。代理直接识别 Linux 绝对路径、Windows 盘符、网络共享及 SMB；该字段仅补充本地路径前缀识别，不是容器挂载或 STRM 路径映射。播放与 STRM 解析规则见[115 STRM 直链解析](../architecture/upload-and-strm-processing.md#115-strm-直链解析)。
 
 ## Emby 302 缓存
 
-内置缓存开关默认取自编译嵌入的 `backend/assets/emby302.yaml`（`cache.enable: false`）；它独立于 `media_server_configs.proxy_options_json` 中的 `insecure_skip_verify`，当前没有独立的运行时缓存开关接口。
+Emby 302 响应缓存开关（`proxy_options.cache_enable`，默认 `false`）与默认过期时间（`proxy_options.cache_expired`，默认 `1d`，支持正整数加 `s`/`m`/`h`/`d`、最长 `365d`）同样保存在 `media_server_configs.proxy_options_json` 中，保存后立即调用 `cache.Store.SetDefaultExpiry` 并重建路由热生效。
 
-开启缓存后，通用响应使用 `cache.expired`，直链响应最多缓存 10 分钟。115 直链还受签名提前 5 分钟的安全期限约束，期限无法确认或取链失败时不缓存；命中不会延长期限。UA 隔离、失败回退和到期边界见 [115 STRM 直链解析](../architecture/upload-and-strm-processing.md#115-strm-直链解析)。
+开启缓存后，通用响应使用 `cache_expired`，直链响应最多缓存 10 分钟。115 直链还受签名提前 5 分钟的安全期限约束，期限无法确认或取链失败时不缓存；命中不会延长期限。UA 隔离、失败回退和到期边界见 [115 STRM 直链解析](../architecture/upload-and-strm-processing.md#115-strm-直链解析)。
 
 随机列表 `/Users/{id}/Items/with_limit?SortBy=Random` 的响应缓存 3 小时，并供后续随机重排复用。首次回源保持流式转发；读取上游响应体或向客户端写入失败时，部分内容不会进入响应缓存或 `UserItems` 缓存空间，也不会在已开始的响应后再次回源拼接内容。后续请求可重新回源，成功传输的完整响应仍按原有策略缓存。
 
@@ -235,21 +267,29 @@ Emby 客户端访问内置 `socket` / `embywebsocket` 入口时，WebSocket 直�
 
 出站证书信任默认使用系统根证书。Windows 上若进程环境中的 `SSL_CERT_FILE` 或 `SSL_CERT_DIR` 非空，Go 1.27 会改用指定的磁盘证书来源，路径无效不会回退 Windows 证书库；不需要自定义信任库时应移除这些变量。升级后须在目标 Windows 环境验证 Emby、网盘及更新源的 HTTPS 连接。
 
-Emby 302 代理访问 Emby、OpenList、m3u8 和下载资源时默认校验证书，并复用模块拥有的 HTTP 连接池。若旧版 `config.yaml` 中曾配置 `emby302.insecure_skip_verify: true`，在 `74 → 75` 升级时会自动导入数据库 `media_server_configs.proxy_options_json`（`media_server_type='emby'`，`insecure_skip_verify` 字段），启动 Emby 302 时优先从该配置读取。
+Emby 302 代理访问 Emby、OpenList、m3u8 和下载资源时默认校验证书，并复用模块拥有的 HTTP 连接池。`proxy_options.insecure_skip_verify` 持久化在数据库 `media_server_configs.proxy_options_json`（由旧版 `config.yaml` 的 `emby302.insecure_skip_verify` 在 `74 → 75` 升级时自动导入），通过「系统设置 → 媒体库 → Emby → 高级设置」修改后立即热生效：开关变更时 `emby302.Service.Apply()` 会原子重建新的 `http.Client` 与 `m3u8.Store`、更新 `Service.Transport()` 供预加载使用，并在旧会话排空后安全回收旧连接池。
 
 启用 `insecure_skip_verify` 后，出站 HTTPS 请求会接受无法验证的证书，程序会写入风险提示日志。该模式存在中间人攻击风险，不适合公网或长期生产环境。
 
 ## Emby 302 图片与自定义脚本
 
-`media_server_configs.proxy_options_json` 中的 `images_original` 默认 `false`（由旧版 `config.yaml` 的 `emby302.images_original` 在 `74 → 75` 升级时迁入，不再写入引导 `config.yaml`），Emby 302 启动时优先读取该数据库配置，变更后需重启生效。关闭时保留客户端请求的图片尺寸、格式等参数，仅按内嵌模板的 `images-quality` 覆盖质量；默认质量 `100` 不等于原图模式。
+`media_server_configs.proxy_options_json` 中的 `images_original` 默认 `false`（由旧版 `config.yaml` 的 `emby302.images_original` 在 `74 → 75` 升级时迁入，不再写入引导 `config.yaml`），与 `images_quality`（范围 `1`–`100`，默认 `100`）均可在「系统设置 → 媒体库 → Emby → 高级设置」在线调整并保存即热生效。关闭 `images_original` 时保留客户端请求的图片尺寸、格式等参数，仅按 `images_quality` 覆盖质量；默认质量 `100` 不等于原图模式。
 
 开启 `images_original` 后，海报、背景等图片请求会移除缩放、质量、格式、模糊、背景色及服务端播放标记叠加参数，不区分参数名大小写。裁剪和增强先清理所有大小写别名，再显式设置唯一的 `CropWhitespace=false`、`EnableImageEnhancers=false`，避免 Emby 的默认行为重新开启 Logo/Art 裁剪或图片增强。选图 `index`、版本 `tag`、认证及其他参数保留。这样可请求更清晰的原图，但图片流量、加载时间和客户端内存占用可能增加；Emby 服务端叠加的已播放标记、进度或未播放数量也不会再随图片生成。
 
-配置目录 `custom-js/` 中的脚本在全局 `ApiClient` 存在且非 `null` 后执行；未就绪时每 100 毫秒检查一次，就绪后每个脚本执行一次。各脚本保留独立作用域，同步执行异常写入浏览器控制台，不阻断其他脚本。该条件不代表用户已登录或所有插件已加载。`74 → 75` 迁移还会把磁盘 `custom-js/` 与 `custom-css/` 目录中的脚本与样式资源扫描并导入 `media_server_configs.custom_assets_json`；在后续完成运行时全面切换前，Emby 302 代理仍从 `helpers.ConfigDir` 下的 `custom-js/` / `custom-css/` 在首次访问时加载并缓存，修改文件后需重启服务。
+自定义 JS／CSS 资产已全部迁入 `media_server_configs.custom_assets_json`（`74 → 75` 迁移自动扫描导入旧磁盘 `custom-js/` 与 `custom-css/` 目录），通过「系统设置 → 媒体库 → Emby → 高级设置」或 `GET/POST /api/setting/emby-config` 的 `custom_assets` 数组在线管理：
 
-## 出站代理
+- 每项显式区分 `asset_type`（`js` / `css`）、`kind`（`inline` 内联代码 / `url` 外部 `http(s)` 链接）、`name`（最长 128 字符）、`content` 与 `enabled` 开关；全局上限为 64 项、单条内容最大 512 KiB、总计最大 2 MiB。
+- 保存时 `emby302.Service.Apply()` 构建新的 `emby.CustomAssetsStore` 并原子替换，即时生效且自动纳入数据库逻辑备份，不再依赖本地 `custom-js/`、`custom-css/` 磁盘目录。
+- 注入页面的自定义脚本在全局 `ApiClient` 存在且非 `null` 后执行；未就绪时每 100 毫秒检查一次，就绪后每个脚本执行一次。各脚本保留独立作用域，同步执行异常写入浏览器控制台，不阻断其他脚本。该条件不代表用户已登录或所有插件已加载。
 
-出站代理地址保存在 `settings.outbound_proxy_url`（API 字段仍兼容 `http_proxy`），支持 `http`、`https`、`socks5` 和 `socks5h`，可带 `用户名:密码@` 凭据。它由 Web 设置的「出站代理」保存，不读取环境变量。
+## 出站代理与 GitHub 更新镜像
+
+系统出站代理与 GitHub 更新加速镜像统一在 **系统设置 → 系统运维 → 网络代理** 管理，对应规范接口 `GET/POST /api/setting/network` 与 `POST /api/setting/network/test`（旧版 `/api/setting/http-proxy` 与 `/api/setting/test-http-proxy` 继续作为兼容别名保留，写接口与测试接口均仅限浏览器会话）：
+
+- **系统出站代理**：保存在 `settings.outbound_proxy_url`（API 支持 `outbound_proxy_url` 并兼容 `http_proxy`），支持 `http`、`https`、`socks5` 和 `socks5h`，可带 `用户名:密码@` 凭据。不读取环境变量。
+- **GitHub 更新加速镜像**：保存在 `settings.github_mirror_url`，留空时自动按优先级决策。支持基础路径（如 `https://mirror.example.com` 或 `https://mirror.example.com/`）及 `{url}` 模板，强制要求 `http`/`https` 且拒绝 userinfo 与路径穿越；`github.Manager` 仅对官方 GitHub HTTPS 域名（`github.com`、`api.github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`）执行 URL 重写。
+- **GitHub 4 级通道优先级**：① 用户自定义 `github_mirror_url`（非空时优先使用；不可达则记录 `WARN` 并显式报错，不静默回退） → ② 系统出站代理 `outbound_proxy_url`（已配置且不可达时报错提示，不擅自裸连） → ③ 直连 GitHub → ④ 内置加速节点 `https://gh.llkk.cc` 最后兜底（仅在既未配自定义镜像也未配出站代理、且直连失败时触发）。当前生效通道可通过 `GET /api/update/channel` 查询。
 
 保存代理时必须维护以下不变量：
 
@@ -259,7 +299,7 @@ Emby 302 代理访问 Emby、OpenList、m3u8 和下载资源时默认校验证�
 
 GitHub 连接探测结束后释放本次创建的私有连接池中的空闲连接；代理配置变更、显式清缓存或缓存过期重新探测时，也回收旧私有池的空闲连接。共享的默认连接池和正在进行的请求不受影响；重新探测失败时仍保留旧缓存客户端，供既有缓存回退接口使用。
 
-`GET /setting/http-proxy` 一律回传脱敏地址，不回传明文凭据，任何 JWT 或 API Key 持有者都读不到代理密码。响应额外带 `credentials_masked`（`"1"` 表示地址里的凭据已被遮蔽），前端据此提示输入框里的 `xxxxx` 是占位串。
+`GET /api/setting/network` 与旧兼容接口 `GET /api/setting/http-proxy` 一律回传脱敏地址，不回传明文凭据，任何 JWT 或 API Key 持有者都读不到代理密码。响应额外带 `credentials_masked` 字段（规范接口 `GET /api/setting/network` 返回布尔值 `true` / `false`，旧兼容接口 `GET /api/setting/http-proxy` 返回字符串 `"1"` / `"0"`），前端据此提示输入框里的 `xxxxx` 是占位串。
 
 这带来一个必须成对维护的回环：前端把回传值直接载入输入框，并在尚未编辑脱敏值时自动提交 `preserve_proxy_credentials=true`；一旦用户编辑输入框则提交 `false`。保存和测试接口只有在提交地址与当前已存地址的端点一致时，才以该标志保留当前用户名和密码。端点由协议和 `host:port`（不区分大小写）组成，User 信息、路径和查询参数不参与比较；协议、主机或端口改变时忽略保留标志，绝不把已存凭据转发给新端点。因此 `xxxxx` 始终可以作为真实凭据保存，不再从最终字符串猜测用户意图。为兼容未升级的前端，缺少该字段时仍按旧的脱敏字符串回传规则处理；新的 API 调用方必须显式提交该字段。
 
@@ -293,15 +333,20 @@ Telegram 的刮削完成通知将完成标题和媒体名称分别加粗，按�
 
 动态文本通过实体格式保留标题和元数据的加粗，不执行动态字段中的 HTML。正文优先在段落或字段边界分段，超长单段按 UTF-16 长度兜底，避免短标题独占一段；分段保留完整内容和跨段实体，遍历期间检查取消。纯空白分段不单独发送，操作按钮附在最后实际发送的文本段。长题注发送图片后续发完整文本。URL 图片交由 Telegram 获取，本地普通文件通过小型流式 `sendPhoto` 适配器上传；发送返回前文件和管道已完成消费或关闭。400 图片拒绝或本地文件错误可回退文本；取消、超时、权限错误和结果未知不盲目补发。429 遵循 `retry_after`，受总预算约束。
 
-通知渠道继续串行分发，慢渠道可能累加等待；本次未启用跨渠道并发。批次汇总的任务结果与拥塞处理见[任务受理与命令批次](../architecture/sync-orchestration.md#任务受理与命令批次)。
+多渠道通知分发采用并发扇出（`sync.WaitGroup.Go`），单渠道发送受独立的 15 秒超时（`notificationHTTPTimeout`）保护，慢渠道不会阻塞其他渠道；全部渠道结束后通过 `errors.Join` 聚合失败错误返回（异步入队另由 4 个后台 worker 消费容量 256 的有界队列）。批次汇总的任务结果与拥塞处理见[任务受理与命令批次](../architecture/sync-orchestration.md#任务受理与命令批次)。
 
 ## 刮削服务配置
 
 TMDB 与 Fanart 网页字段一次提交；运行时仅发布已提交的完整配置。每次刮削任务、搜索和连接测试各自捕获有效配置并拥有独立客户端，任务内复用，结束后释放私有连接池。语言、图片地址、API 地址、密钥和关联代理来自同一快照；TMDB 服务配额由各客户端共用，不因创建新任务重置。
 
-AI 的 `ai_timeout`（数据库 `ai_timeout_seconds`）控制单次请求的总等待预算，默认 120 秒；底层响应头等待不会提前缩短该预算。目录中的提示词也用于本次 AI 识别请求。连接测试使用当前草稿及其超时，不发布草稿或改变业务客户端；旧请求省略超时时使用原默认值。AI 使用原默认 HTTP 环境代理规则，不接入网页出站代理或 TMDB 代理开关。（`scrape_settings` 在 schema 75 中已预置 `ai_protocol`、`ai_enable_proxy` 等表字段，相关运行时扩展仍在后续阶段接入。）
+AI 识别由 `internal/ai` 统一封装，持久化在 `scrape_settings`，网页入口为 **刮削整理 → 刮削设置**（TMDB／Fanart 与 AI 识别双 Tab 同页管理）：
 
-AI 连接测试遇到可识别的上游等待超时时返回 HTTP `504`，其他测试失败沿用原分类。OpenAI 兼容客户端从标准嵌套 `error.message` 保留供应商原因；无有效消息时保留 HTTP 状态，不直接打印完整错误正文。关联诊断仍通过当前草稿的 API Key 脱敏，响应使用安全提示；具体错误码见 [公共响应契约](../reference/api-response.md#http-状态与错误分类)。
+- **四协议适配（`ai_protocol`）**：支持 `openai_chat`（默认，OpenAI Chat Completions 兼容）、`openai_responses`（OpenAI Responses API）、`anthropic_messages`（Anthropic Messages API）和 `gemini`（Google Gemini `generateContent` API）。
+- **出站代理开关（`ai_enable_proxy`）**：开启后复用系统出站代理（`settings.outbound_proxy_url`），关闭则直连。
+- **超时控制（`ai_timeout` / 库列 `ai_timeout_seconds`）**：单次请求总等待预算默认 `60` 秒、允许范围 `5`–`300` 秒；底层响应头等待不会提前缩短该预算。目录中的提示词也用于本次 AI 识别请求。
+- **连接测试（`POST /api/scrape/ai-test`）**：使用当前草稿及其超时，不发布草稿或改变业务客户端；当模式非 `enforce`、协议为 `openai_chat` 且 `ai_api_key`/`ai_base_url`/`ai_model_name` 均留空时，允许使用内置 SiliconFlow 默认配置完成测试。
+
+AI 连接测试遇到可识别的上游等待超时时返回 HTTP `504`，其他测试失败沿用原分类。四协议客户端均从上游错误响应提取安全摘要，不直接打印完整错误正文。关联诊断仍通过当前草稿的 API Key 脱敏，响应使用安全提示；具体错误码见 [公共响应契约](../reference/api-response.md#http-状态与错误分类)。
 
 密钥为空时仍按[第三方密钥优先级](#第三方密钥与本机敏感数据)回退。已有文件的后续处理边界见[网页设置与应用边界](#网页设置与应用边界)。
 
@@ -349,7 +394,7 @@ OSS multipart 的成功摘要保留已有 ETag、MD5／CRC64、请求及上传�
 
 SDK 正文默认写入 `115.log`／`openList.log`，这两个 logger 不同时写控制台；`app.log` 和同步任务日志默认同时写控制台，fnOS 关闭 QLogger 控制台输出。等级全局共享，改为 `debug` 也会放行应用和同步任务已有的 DEBUG 日志。等级前缀由 QLogger 添加，业务格式字符串不再手写 `[INFO]`／`[ERROR]` 等前缀。
 
-STRM 本地文件对比继续保留逐文件 DEBUG 和缓存结构体详情；“本地 STRM 已对应网盘文件，跳过处理”使用 DEBUG，默认 INFO 不逐条输出已匹配文件的跳过记录。异步事件总线不再逐次记录发布事件及订阅者数量，事件分发、无订阅者诊断和处理器错误日志保持原有行为。媒体库刷新请求的成功日志见 [媒体库刷新](../architecture/emby-library-sync.md#链路-a通知媒体服务器刷新)。
+STRM 本地文件对比继续保留逐文件 DEBUG 和缓存结构体详情；“本地 STRM 已对应网盘文件，跳过处理”使用 DEBUG，默认 INFO 不逐条输出已匹配文件的跳过记录。跨模块协作已由原异步事件总线迁移为强类型回调（见 [STRM 同步调度与任务记录](../architecture/sync-orchestration.md)）。媒体库刷新请求的成功日志见 [媒体库刷新](../architecture/emby-library-sync.md#链路-a通知媒体服务器刷新)。
 
 本地对比开始时，空目录删除关闭及缺项清理保护原因各说明一次。非空目录保留、因关闭元数据下载或配置为保留而跳过元数据的逐项明细使用 DEBUG，INFO 在相应收尾位置汇总本次实际观察到的数量；没有命中时不输出零条目汇总，中断时的数量也只代表已经处理的部分。逐文件的本地／网盘对照路径和文件 ID 使用 DEBUG，不输出 PickCode；文件类型／最低大小筛选以及排除规则命中仍保留 INFO。115 名称转换成功只在发生时以 INFO 汇总，原名和本地目标的逐项对照使用 DEBUG；转换后实际撞名以 WARN 记录相关文件 ID、路径和保留动作。名称成功兼容不作为失败或跳过，不重复输出 WARN 与 ERROR。必要数据库错误、授权失效等任务无法继续的错误保留 ERROR。
 
@@ -381,7 +426,7 @@ STRM 预加载沿用主程序日志和全局等级：`INFO` 仅在设置保存�
 
 这三个函数放在 `internal/validation`（纯 stdlib 叶子包）而不是 `helpers`：`helpers/net.go` 已导入 `internal/github`，`github` 无法反向引用 `helpers`。需要脱敏代理地址的包一律引用 `validation`，不得再复制一份实现。
 
-`GET /setting/notification/channels/telegram/{id}` 回传的 `config.proxy_url` 同样脱敏：该字段由历史迁移从旧 `settings.http_proxy`（v75 现为 `settings.outbound_proxy_url`）复制而来，可能带凭据。凡是把含 `proxy_url` 的配置结构体整体写进响应的接口都要先脱敏。
+`GET /api/setting/notification/channels/telegram/{id}` 回传的 `config.proxy_url` 同样脱敏：该字段由历史迁移从旧 `settings.http_proxy`（v75 现为 `settings.outbound_proxy_url`）复制而来，可能带凭据。凡是把含 `proxy_url` 的配置结构体整体写进响应的接口都要先脱敏。
 
 `QMS_UNSAFE_SENSITIVE_LOG=1` 仅让敏感 DEBUG 输出跳过脱敏，不是查看完整正文的前提，也不解除普通 INFO／ERROR 的掩码或播放／预加载排除。它可能写出 API Key、Token、Cookie 或密码，只供本地临时调试，相关日志不可分享。`backend/assets/emby302.yaml` 默认关闭 ANSI 颜色，避免控制字符进入日志。
 
@@ -389,7 +434,7 @@ STRM 预加载沿用主程序日志和全局等级：`INFO` 仅在设置保存�
 
 ## 第三方密钥与本机敏感数据
 
-- 115 开放平台 APP ID、TMDB API Key / Access Token、OpenAI 兼容 API Key 和 fanart.tv API Key 可以在 Web 设置中配置。
+- 115 开放平台 APP ID、TMDB API Key / Access Token、AI API Key（支持 OpenAI / Anthropic / Gemini 协议）和 fanart.tv API Key 可以在 Web 设置中配置。
 - 默认密钥也可由 `backend/main.go` 的变量、ldflags 或环境变量 / `config/.env` 注入。`FANART_API_KEY`、`TMDB_API_KEY`、`TMDB_ACCESS_TOKEN` 和 `SC_API_KEY` 的优先级是 Web UI > 环境变量 / `config/.env` > ldflags；`config/.env` 覆盖真实环境变量。
 - `.env` 与成对 TLS 证书（`server.crt` / `server.key`）通过 `helpers.ResolveConfigFilePath(".env")` 与 `helpers.ResolveTLSCertPair()` 统一按 `helpers.ConfigDir` 优先、`helpers.RootDir/config` 回退的顺序查找，且证书与私钥绝不跨目录混配。Docker 和普通发布包中两者通常对应同一配置位置；飞牛共享配置目录不同时，放置于共享 `config/.env`（优先）或根目录 `config/.env`（回退）均可生效。加载在 `getDataAndConfigDir()` 确定最终 `ConfigDir` 后执行；飞牛仍可优先通过网页设置可配置的第三方密钥。
 - `SC_API_KEY` 用于 AI 识别默认密钥回退，不是 Server酱通知密钥；Server酱的 `SCKEY` 在通知渠道中配置。

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"qmediasync/internal/db"
@@ -14,6 +15,44 @@ import (
 	"qmediasync/internal/models"
 	"qmediasync/internal/realtime"
 )
+
+// StrmSyncCompleteHandler 在 STRM 同步生成新文件后接收关联的刮削目录 ID 列表。
+type StrmSyncCompleteHandler func(scrapePathIDs []uint)
+
+type strmSyncCompleteHandlerBox struct {
+	fn StrmSyncCompleteHandler
+}
+
+var strmSyncCompleteHandler atomic.Pointer[strmSyncCompleteHandlerBox]
+
+// SetStrmSyncCompleteCallback 注册 STRM 同步完成触发关联刮削的回调；传 nil 清除回调。
+func SetStrmSyncCompleteCallback(fn StrmSyncCompleteHandler) {
+	if fn == nil {
+		strmSyncCompleteHandler.Store(nil)
+		return
+	}
+	strmSyncCompleteHandler.Store(&strmSyncCompleteHandlerBox{fn: fn})
+}
+
+func notifyStrmSyncComplete(scrapePathIDs []uint) {
+	if len(scrapePathIDs) == 0 {
+		return
+	}
+	box := strmSyncCompleteHandler.Load()
+	if box == nil || box.fn == nil {
+		return
+	}
+	ids := slices.Clone(scrapePathIDs)
+	fn := box.fn
+	go func() {
+		defer func() {
+			if r := recover(); r != nil && helpers.AppLogger != nil {
+				helpers.AppLogger.Errorf("STRM 同步完成回调执行时发生 panic：%v", r)
+			}
+		}()
+		fn(ids)
+	}()
+}
 
 // syncBackgroundService 管理后台文件记录更新、通知和后续任务。
 type syncBackgroundService struct {
@@ -177,7 +216,7 @@ func (s *SyncStrm) runBackgroundLedger() {
 		s.finishBackgroundLedger(realtime.SyncLedgerFailed, fmt.Errorf("保存同步文件记录更新的开始状态失败：%w", err))
 		return
 	}
-	s.Sync.Logger.Infof("开始更新同步文件记录：sync_id=%d，sync_path_id=%d", s.Sync.ID, s.SyncPathId)
+	s.Sync.Logger.Debugf("开始更新同步文件记录：sync_id=%d，sync_path_id=%d", s.Sync.ID, s.SyncPathId)
 	err := s.handleTempTableDiff()
 	status := realtime.SyncLedgerCompleted
 	if s.Context.Err() != nil {
@@ -253,7 +292,7 @@ func submitGenerationDownstream(ctx context.Context, record *models.Sync, target
 		return
 	}
 	if ids := syncPath.GetScrapePathIds(); len(ids) > 0 {
-		helpers.Publish(helpers.StrmSyncCompleteEvent, ids)
+		notifyStrmSyncComplete(ids)
 	} else {
 		record.Logger.Info("关联的刮削目录为空，跳过触发刮削任务")
 	}

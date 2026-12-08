@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"bufio"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -191,4 +192,76 @@ func TestEventStreamStopsSubscribedConnectionOnLifecycleShutdown(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 	}
+}
+
+type failingDeadlineResponseWriter struct {
+	*httptest.ResponseRecorder
+	writeErr error
+}
+
+func (w *failingDeadlineResponseWriter) SetWriteDeadline(time.Time) error {
+	return nil
+}
+
+func (w *failingDeadlineResponseWriter) Write(p []byte) (int, error) {
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestWriteSSEEventAndCommentPropagateWriteErrors(t *testing.T) {
+	oldLifecycle := realtime.GlobalLifecycle
+	realtime.GlobalLifecycle = realtime.NewLifecycle()
+	t.Cleanup(func() {
+		realtime.GlobalLifecycle = oldLifecycle
+	})
+
+	gin.SetMode(gin.TestMode)
+	writeErr := errors.New("broken sse connection")
+
+	t.Run("writeSSEEvent 返回底层写错误", func(t *testing.T) {
+		rw := &failingDeadlineResponseWriter{
+			ResponseRecorder: httptest.NewRecorder(),
+			writeErr:         writeErr,
+		}
+		c, _ := gin.CreateTestContext(rw)
+		c.Request = httptest.NewRequest(http.MethodGet, "/events/stream", nil)
+
+		if err := writeSSEEvent(c, "upload_queue_changed", map[string]string{"reason": "test"}); !errors.Is(err, writeErr) {
+			t.Fatalf("writeSSEEvent() err = %v，期望 %v", err, writeErr)
+		}
+	})
+
+	t.Run("writeSSEComment 返回底层写错误", func(t *testing.T) {
+		rw := &failingDeadlineResponseWriter{
+			ResponseRecorder: httptest.NewRecorder(),
+			writeErr:         writeErr,
+		}
+		c, _ := gin.CreateTestContext(rw)
+		c.Request = httptest.NewRequest(http.MethodGet, "/events/stream", nil)
+
+		if err := writeSSEComment(c, "keepalive"); !errors.Is(err, writeErr) {
+			t.Fatalf("writeSSEComment() err = %v，期望 %v", err, writeErr)
+		}
+	})
+
+	t.Run("writeSSEEvent 与 writeSSEComment 正常输出 WHATWG 帧", func(t *testing.T) {
+		rw := &failingDeadlineResponseWriter{
+			ResponseRecorder: httptest.NewRecorder(),
+		}
+		c, _ := gin.CreateTestContext(rw)
+		c.Request = httptest.NewRequest(http.MethodGet, "/events/stream", nil)
+
+		if err := writeSSEComment(c, "connected"); err != nil {
+			t.Fatalf("writeSSEComment() err = %v", err)
+		}
+		if err := writeSSEEvent(c, "upload_queue_changed", map[string]string{"reason": "ok"}); err != nil {
+			t.Fatalf("writeSSEEvent() err = %v", err)
+		}
+		want := ": connected\n\nevent:upload_queue_changed\ndata:{\"reason\":\"ok\"}\n\n"
+		if got := rw.Body.String(); got != want {
+			t.Fatalf("SSE 输出 = %q，期望 %q", got, want)
+		}
+	})
 }

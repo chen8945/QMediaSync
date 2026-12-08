@@ -73,10 +73,7 @@ func setupEmbyRefreshTestDB(t *testing.T) {
 	}
 
 	IsStrmSyncTaskActiveFunc = nil
-	embyRefreshDownloadEventBatch.mutex.Lock()
-	embyRefreshDownloadEventBatch.syncPathIds = make(map[uint]struct{})
-	embyRefreshDownloadEventBatch.syncFileIds = make(map[uint]struct{})
-	embyRefreshDownloadEventBatch.mutex.Unlock()
+	resetEmbyRefreshTimerState()
 }
 
 func TestCreateEmbyLibraryRefreshTaskIfAbsentDoesNotAbortAfterDuplicate(t *testing.T) {
@@ -145,35 +142,42 @@ func TestRequestEmbyLibraryRefreshBySyncPathIdUsesResolvedItemTargets(t *testing
 }
 
 func drainEmbyRefreshCheckChan() {
-	for {
-		select {
-		case <-embyRefreshCheckChan:
-		default:
-			return
-		}
+	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.DrainRefreshCheckChan != nil {
+		hooks.DrainRefreshCheckChan()
 	}
+}
+
+func refreshCheckSignalChanForTest() <-chan struct{} {
+	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.RefreshCheckSignalChan != nil {
+		return hooks.RefreshCheckSignalChan()
+	}
+	return nil
 }
 
 func assertScheduledEmbyRefreshCheckAt(t *testing.T, want int64) {
 	t.Helper()
-	embyRefreshTimerState.Lock()
-	defer embyRefreshTimerState.Unlock()
-
-	if embyRefreshTimerState.timer == nil {
+	var hasTimer bool
+	var nextCheckAt int64
+	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.ScheduledRefreshCheckState != nil {
+		hasTimer, nextCheckAt = hooks.ScheduledRefreshCheckState()
+	}
+	if !hasTimer {
 		t.Fatalf("Emby 刷新调度 timer 未设置，期望 nextCheckAt=%d", want)
 	}
-	if embyRefreshTimerState.nextCheckAt != want {
-		t.Fatalf("Emby 刷新 nextCheckAt=%d，期望 %d", embyRefreshTimerState.nextCheckAt, want)
+	if nextCheckAt != want {
+		t.Fatalf("Emby 刷新 nextCheckAt=%d，期望 %d", nextCheckAt, want)
 	}
 }
 
 func assertNoScheduledEmbyRefreshCheck(t *testing.T) {
 	t.Helper()
-	embyRefreshTimerState.Lock()
-	defer embyRefreshTimerState.Unlock()
-
-	if embyRefreshTimerState.timer != nil || embyRefreshTimerState.nextCheckAt != 0 {
-		t.Fatalf("不应设置 Emby 刷新调度 timer，timer=%v nextCheckAt=%d", embyRefreshTimerState.timer, embyRefreshTimerState.nextCheckAt)
+	var hasTimer bool
+	var nextCheckAt int64
+	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.ScheduledRefreshCheckState != nil {
+		hasTimer, nextCheckAt = hooks.ScheduledRefreshCheckState()
+	}
+	if hasTimer || nextCheckAt != 0 {
+		t.Fatalf("不应设置 Emby 刷新调度 timer，hasTimer=%v nextCheckAt=%d", hasTimer, nextCheckAt)
 	}
 }
 
@@ -774,7 +778,7 @@ func TestScheduleNextEmbyLibraryRefreshCheckDoesNotTriggerFuturePendingTask(t *t
 	ScheduleNextEmbyLibraryRefreshCheck()
 
 	select {
-	case <-embyRefreshCheckChan:
+	case <-refreshCheckSignalChanForTest():
 		t.Fatal("未到 refresh_after_at 的 pending 任务不应立即触发检查")
 	default:
 	}
@@ -834,7 +838,7 @@ func TestScheduleNextEmbyLibraryRefreshCheckTriggersDueUncheckedTaskAndKeepsFutu
 	ScheduleNextEmbyLibraryRefreshCheck()
 
 	select {
-	case <-embyRefreshCheckChan:
+	case <-refreshCheckSignalChanForTest():
 	default:
 		t.Fatal("已到期且未按 refresh_after_at 检查过的 pending 任务应立即触发检查")
 	}
@@ -1013,7 +1017,7 @@ func TestEmbyRefreshTimerTriggersCheckChannel(t *testing.T) {
 
 	timeout := max(time.Until(time.Unix(task.RefreshAfterAt, 0))+500*time.Millisecond, 500*time.Millisecond)
 	select {
-	case <-embyRefreshCheckChan:
+	case <-refreshCheckSignalChanForTest():
 	case <-time.After(timeout):
 		t.Fatalf("Emby 刷新 timer 未在 %s 内触发检查", timeout)
 	}
@@ -1195,7 +1199,7 @@ func TestDownloadTaskChangedEventIsBatched(t *testing.T) {
 	db.Db.Create(task)
 	db.Db.Create(&SyncFile{ID: 1, SyncPathId: 10})
 
-	HandleDownloadTaskStatusChanged(helpers.Event{Data: DownloadTaskStatusChangedPayload{SyncFileId: 1}})
+	HandleDownloadTaskStatusChanged(DownloadTaskStatusChangedPayload{SyncFileId: 1})
 
 	var updated EmbyLibraryRefreshTask
 	db.Db.Where("library_id = ?", "lib-movie").First(&updated)
@@ -1221,7 +1225,7 @@ func TestDownloadTaskChangedEventUsesSyncPathId(t *testing.T) {
 	task.RefreshAfterAt = now - 1
 	db.Db.Create(task)
 
-	HandleDownloadTaskStatusChanged(helpers.Event{Data: DownloadTaskStatusChangedPayload{SyncPathId: 10}})
+	HandleDownloadTaskStatusChanged(DownloadTaskStatusChangedPayload{SyncPathId: 10})
 
 	if err := flushPendingEmbyRefreshDownloadTaskChanges(); err != nil {
 		t.Fatalf("批量处理下载事件失败: %v", err)

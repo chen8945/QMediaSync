@@ -508,3 +508,65 @@ func TestSyncPathScopeEmptyRemotePathCoversRoot(t *testing.T) {
 		t.Fatalf("空路径表示远端根，应等待子目录: %v", err)
 	}
 }
+
+func TestDeleteSyncPathNotifiesPreloadOriginsAfterCommit(t *testing.T) {
+	path := setupSyncScopeTest(t)
+	calls := 0
+	SetStrmOriginsChangeHook(func() {
+		calls++
+		var count int64
+		if err := db.Db.Model(&SyncPath{}).Where("id = ?", path.ID).Count(&count).Error; err != nil || count != 0 {
+			t.Errorf("来源通知早于删除提交：count=%d err=%v", count, err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		release, err := syncscope.Acquire(ctx, path.Scope())
+		if err != nil {
+			t.Errorf("来源通知仍持有目录范围：%v", err)
+			return
+		}
+		release()
+	})
+	t.Cleanup(func() { SetStrmOriginsChangeHook(nil) })
+	if err := db.Db.Callback().Delete().Before("gorm:delete").Register("test:preload_failed_delete", func(tx *gorm.DB) { tx.AddError(errors.New("test failed delete")) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteSyncPathByID(t.Context(), path.ID); err == nil || calls != 0 {
+		t.Fatalf("失败删除不应通知：calls=%d err=%v", calls, err)
+	}
+	if err := db.Db.Callback().Delete().Remove("test:preload_failed_delete"); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteSyncPathByID(t.Context(), path.ID); err != nil || calls != 1 {
+		t.Fatalf("删除提交后应通知一次：calls=%d err=%v", calls, err)
+	}
+}
+
+func TestSyncFileScopeCoveredRefinedIdentity(t *testing.T) {
+	sp := setupSyncScopeTest(t)
+	files := []SyncFile{
+		{SyncPathId: sp.ID, AccountId: sp.AccountId, SourceType: sp.SourceType,
+			FileId: "inside", RemoteDirPath: sp.RemotePath, LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "inside.strm")},
+		{SyncPathId: sp.ID, AccountId: sp.AccountId, SourceType: sp.SourceType,
+			FileId: "outside", RemoteDirPath: "/old", LocalFilePath: filepath.Join(t.TempDir(), "outside.strm")},
+	}
+	if err := db.Db.Create(&files).Error; err != nil {
+		t.Fatal(err)
+	}
+	held, release, err := AcquireSyncFileScope(t.Context(), sp.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for _, tt := range []struct {
+		name string
+		want bool
+	}{{"inside", true}, {"outside", false}, {"new", true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			covered, err := SyncFileScopeCovered(t.Context(), held, tt.name, "")
+			if err != nil || covered != tt.want {
+				t.Fatalf("covered=%v want=%v err=%v", covered, tt.want, err)
+			}
+		})
+	}
+}

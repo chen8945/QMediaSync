@@ -11,10 +11,14 @@ import {
   type MediaLibraryConfig,
 } from '@/api/mediaLibrary'
 import {
+  fetchNetworkSettings,
   fetchProxySettings,
   proxySettingsPublicMessages,
+  saveNetworkSettings,
   saveProxySettings,
+  testNetworkSettings,
   testProxyConnection,
+  type NetworkSettings,
 } from '@/api/proxySettings'
 import { HttpResponseError, markAuthInvalidationHandled, parseHttpError } from '@/http/errors'
 
@@ -329,5 +333,126 @@ describe('Emby 与代理 API', () => {
     expect(
       parseHttpError(origin, { publicMessages: proxySettingsPublicMessages }).message,
     ).toContain('访问地址校验失败')
+  })
+
+  it('Emby 302 代理选项与自定义资源随 emby-config 完整读写与校验', async () => {
+    const proxyOptions = {
+      insecure_skip_verify: true,
+      images_original: false,
+      images_quality: 85,
+      download_strategy: 'direct' as const,
+      proxy_error_strategy: 'origin' as const,
+      resort_random_items: true,
+      cache_enable: true,
+      cache_expired: '30m',
+      local_media_root: '/media',
+    }
+    const customAssets = [
+      {
+        name: 'custom-theme',
+        kind: 'inline' as const,
+        content: 'body { color: inherit; }',
+        enabled: true,
+        asset_type: 'css' as const,
+      },
+    ]
+    const adapter = vi.fn(async (config) => ({
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: {
+        status: 200,
+        data:
+          config.method === 'get'
+            ? {
+                exists: true,
+                config: {
+                  ...embyDTO,
+                  proxy_options: proxyOptions,
+                  custom_assets: customAssets,
+                },
+              }
+            : { restart_required: false },
+      },
+    }))
+    const http = axios.create({ adapter })
+    const fetched = await fetchMediaLibraryConfig(http, 'emby')
+    expect(fetched.config?.proxy_options).toEqual(proxyOptions)
+    expect(fetched.config?.custom_assets).toEqual(customAssets)
+
+    await saveMediaLibraryConfig(http, 'emby', {
+      ...emby,
+      proxy_options: proxyOptions,
+      custom_assets: customAssets,
+    })
+    const savedBody = JSON.parse(adapter.mock.calls[1]![0].data)
+    expect(savedBody.proxy_options).toEqual(proxyOptions)
+    expect(savedBody.custom_assets).toEqual(customAssets)
+
+    const badHttp = axios.create({
+      adapter: async (config) => ({
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: {
+          status: 200,
+          data: { exists: true, config: { custom_assets: [{ name: 'bad', kind: 'invalid' }] } },
+        },
+      }),
+    })
+    await expect(fetchMediaLibraryConfig(badHttp, 'emby')).rejects.toBeInstanceOf(HttpResponseError)
+  })
+
+  it('网络与更新加速 API (/setting/network 与 /setting/network/test) 保留契约', async () => {
+    const network: NetworkSettings = {
+      outbound_proxy_url: 'http://proxy:8080',
+      http_proxy: 'http://proxy:8080',
+      credentials_masked: true,
+      github_mirror_url: 'https://mirror.example.com',
+      builtin_github_mirror_url: 'https://gh-proxy.org',
+      active_github_channel: {
+        mode: 'custom_mirror',
+        label: '自定义加速镜像',
+        mirror_url: 'https://mirror.example.com',
+        proxy_configured: true,
+      },
+    }
+    const testResult = {
+      proxy: { success: true, proxy_url: 'http://proxy:8080' },
+      github_mirror: { success: true, mirror_url: 'https://mirror.example.com', latency_ms: 42 },
+    }
+    const adapter = vi.fn(async (config) => ({
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: {
+        status: 200,
+        message: '已保存',
+        warnings: [],
+        data: config.url.endsWith('/test') ? testResult : network,
+      },
+    }))
+    const http = axios.create({ adapter })
+
+    await expect(fetchNetworkSettings(http)).resolves.toEqual(network)
+    await expect(
+      saveNetworkSettings(http, {
+        outbound_proxy_url: network.outbound_proxy_url,
+        preserve_proxy_credentials: true,
+        github_mirror_url: network.github_mirror_url,
+      }),
+    ).resolves.toMatchObject({ data: network })
+    await expect(
+      testNetworkSettings(http, { target: 'all', github_mirror_url: network.github_mirror_url }),
+    ).resolves.toMatchObject({ data: testResult })
+
+    expect(adapter.mock.calls.map(([config]) => [config.method, config.url])).toEqual([
+      ['get', '/api/setting/network'],
+      ['post', '/api/setting/network'],
+      ['post', '/api/setting/network/test'],
+    ])
   })
 })

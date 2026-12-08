@@ -10,6 +10,8 @@ import (
 	"qmediasync/internal/configruntime"
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
+
+	"gorm.io/gorm"
 )
 
 type generationConfigKey struct {
@@ -50,8 +52,23 @@ func prepareGenerationConfigs(ctx context.Context, tasks []*models.StrmGeneratio
 }
 
 func (service *StrmGenerationService) buildGenerationSyncer(path *models.SyncPath, account *models.Account, configs generationConfigs) (*SyncStrm, error) {
+	return service.buildGenerationSyncerForTask(context.Background(), path, account, nil, configs)
+}
+
+func (service *StrmGenerationService) buildGenerationSyncerForTask(ctx context.Context, path *models.SyncPath, account *models.Account, task *models.StrmGenerationTask, configs generationConfigs) (*SyncStrm, error) {
 	if configs == nil {
-		s, err := service.buildSyncer(path, account, nil)
+		var cfg *SyncStrmConfig
+		if task != nil && task.SyncPathId > 0 && task.DirectoryUploadRuleId != nil && *task.DirectoryUploadRuleId > 0 {
+			rule, err := loadBoundDirectoryUploadRule(ctx, *task.DirectoryUploadRuleId)
+			if err != nil {
+				return nil, err
+			}
+			if rule != nil {
+				resolved := configFromBoundDirectoryUploadRule(path, rule, loadStrmDefaultsSnapshot())
+				cfg = &resolved
+			}
+		}
+		s, err := service.buildSyncer(path, account, cfg)
 		if s != nil {
 			s.set115RootContext(path)
 		}
@@ -61,11 +78,34 @@ func (service *StrmGenerationService) buildGenerationSyncer(path *models.SyncPat
 	if !ok {
 		return nil, errors.New("同步目录或账号已变化，请重试 STRM 任务")
 	}
+	if task != nil && task.SyncPathId > 0 && task.DirectoryUploadRuleId != nil && *task.DirectoryUploadRuleId > 0 {
+		rule, err := loadBoundDirectoryUploadRule(ctx, *task.DirectoryUploadRuleId)
+		if err != nil {
+			return nil, err
+		}
+		if rule != nil {
+			config = applyDirectoryUploadRuleOverrides(config, rule)
+		}
+	}
 	s, err := service.buildSyncer(path, account, &config)
 	if s != nil {
 		s.set115RootContext(path)
 	}
 	return s, err
+}
+
+func loadBoundDirectoryUploadRule(ctx context.Context, ruleID uint) (*models.DirectoryUploadRule, error) {
+	if ruleID == 0 || db.Db == nil {
+		return nil, nil
+	}
+	var rule models.DirectoryUploadRule
+	if err := db.Db.WithContext(ctx).First(&rule, ruleID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &rule, nil
 }
 
 func cloneGenerationConfig(config SyncStrmConfig) SyncStrmConfig {
@@ -135,8 +175,8 @@ func configFromDirectoryUploadRule(rule *models.DirectoryUploadRule, defaults mo
 		return cfg
 	}
 	if rule.CustomStrmConfig {
-		if rule.StrmBaseURL != "" {
-			cfg.StrmBaseUrl = rule.StrmBaseURL
+		if baseURL := strings.TrimSpace(rule.StrmBaseURL); baseURL != "" {
+			cfg.StrmBaseUrl = baseURL
 		}
 		if rule.StrmUrlPathMode > 0 {
 			cfg.StrmUrlNeedPath = rule.StrmUrlPathMode
@@ -157,9 +197,15 @@ func configFromDirectoryUploadRule(rule *models.DirectoryUploadRule, defaults mo
 			cfg.ExcludeNameRegexes = regexes
 		}
 	} else {
-		// 非自定义模式仍允许规则级显式覆盖扩展名或直连地址。
-		if rule.StrmBaseURL != "" {
-			cfg.StrmBaseUrl = rule.StrmBaseURL
+		// 非自定义模式仍允许规则级显式覆盖直连地址、路径模式、最小体积和扩展名。
+		if baseURL := strings.TrimSpace(rule.StrmBaseURL); baseURL != "" {
+			cfg.StrmBaseUrl = baseURL
+		}
+		if rule.StrmUrlPathMode > 0 {
+			cfg.StrmUrlNeedPath = rule.StrmUrlPathMode
+		}
+		if rule.MinVideoSizeMB != nil && *rule.MinVideoSizeMB >= 0 {
+			cfg.MinVideoSize = int64(*rule.MinVideoSizeMB)
 		}
 		if exts := parseJSONStringSlice(rule.VideoExtsJSON); len(exts) > 0 {
 			cfg.VideoExt = exts
@@ -168,8 +214,47 @@ func configFromDirectoryUploadRule(rule *models.DirectoryUploadRule, defaults mo
 			cfg.MetaExt = exts
 		}
 	}
-	if rule.SourceType == models.SourceTypeOpenList && rule.StrmBaseURL != "" {
-		cfg.StrmBaseUrl = rule.StrmBaseURL
+	if rule.SourceType == models.SourceTypeOpenList {
+		if baseURL := strings.TrimSpace(rule.StrmBaseURL); baseURL != "" {
+			cfg.StrmBaseUrl = baseURL
+		}
+	}
+	return cfg
+}
+
+// configFromBoundDirectoryUploadRule 为绑定同步目录的目录监控规则解析生效的 STRM 配置。
+func configFromBoundDirectoryUploadRule(path *models.SyncPath, rule *models.DirectoryUploadRule, defaults models.SettingStrm) SyncStrmConfig {
+	return applyDirectoryUploadRuleOverrides(configFromSyncPathDefaults(path, defaults), rule)
+}
+
+// applyDirectoryUploadRuleOverrides 将绑定目录监控规则的显式 STRM 覆盖项叠加到同步目录生效配置上。
+func applyDirectoryUploadRuleOverrides(base SyncStrmConfig, rule *models.DirectoryUploadRule) SyncStrmConfig {
+	cfg := cloneGenerationConfig(base)
+	if rule == nil {
+		return cfg
+	}
+	if rule.MinVideoSizeMB != nil && *rule.MinVideoSizeMB >= 0 {
+		cfg.MinVideoSize = int64(*rule.MinVideoSizeMB)
+	}
+	if rule.CustomStrmConfig {
+		if baseURL := strings.TrimSpace(rule.StrmBaseURL); baseURL != "" {
+			cfg.StrmBaseUrl = baseURL
+		}
+		if rule.StrmUrlPathMode > 0 {
+			cfg.StrmUrlNeedPath = rule.StrmUrlPathMode
+		}
+		if exts := parseJSONStringSlice(rule.VideoExtsJSON); len(exts) > 0 {
+			cfg.VideoExt = exts
+		}
+		if exts := parseJSONStringSlice(rule.MetaExtsJSON); len(exts) > 0 {
+			cfg.MetaExt = exts
+		}
+		if names := parseJSONStringSlice(rule.ExcludeNamesJSON); len(names) > 0 {
+			cfg.ExcludeNames = names
+		}
+		if regexes := parseJSONStringSlice(rule.ExcludeNameRegexesJSON); len(regexes) > 0 {
+			cfg.ExcludeNameRegexes = regexes
+		}
 	}
 	return cfg
 }

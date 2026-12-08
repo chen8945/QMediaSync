@@ -1,6 +1,6 @@
 <template>
   <div class="main-content-container api-keys-container">
-    <PageHeader>
+    <PageHeader v-if="!embedded">
       <template #actions>
         <div class="action-bar">
           <el-button
@@ -22,6 +22,26 @@
         </div>
       </template>
     </PageHeader>
+    <div v-else class="embedded-panel-actions">
+      <div class="action-bar">
+        <el-button
+          type="primary"
+          :size="isMobile ? 'small' : 'default'"
+          :icon="Plus"
+          @click="openCreateDialog"
+        >
+          生成 API Key
+        </el-button>
+        <el-button
+          :size="isMobile ? 'small' : 'default'"
+          :icon="Refresh"
+          @click="loadKeys()"
+          :loading="loading"
+        >
+          刷新
+        </el-button>
+      </div>
+    </div>
 
     <el-alert type="info" :closable="false" show-icon class="api-keys-alert">
       <template #title>
@@ -236,6 +256,15 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
+
+withDefaults(
+  defineProps<{
+    embedded?: boolean
+  }>(),
+  {
+    embedded: false,
+  },
+)
 
 const http = useHttpClient()
 const apiKeys = ref<ApiKey[]>([])
@@ -503,6 +532,11 @@ onMounted(() => {
   color: var(--qms-text-secondary);
   font-size: var(--qms-font-size-sub, 13px);
   font-variant-numeric: tabular-nums;
+}
+
+.embedded-panel-actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 @media (max-width: 768px) {

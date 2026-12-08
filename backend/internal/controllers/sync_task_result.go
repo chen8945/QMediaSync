@@ -33,15 +33,16 @@ func GetSyncTaskFailures(c *gin.Context) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	req := struct {
-		Offset int `form:"offset" binding:"min=0"`
-		Limit  int `form:"limit" binding:"min=1,max=200"`
-	}{Limit: 100}
+	var req requests.SyncTaskFailuresRequest
 	if err := c.ShouldBindQuery(&req); err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	entries, total, recorded, err := models.GetSyncFailurePage(c.Request.Context(), id.ID, req.Offset, req.Limit)
+	if err := req.Validate(); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	entries, total, recorded, err := models.GetSyncFailurePage(c.Request.Context(), id.ID, req.Offset, req.NormalizedLimit())
 	if syncTaskResultError(c, err) {
 		return
 	}

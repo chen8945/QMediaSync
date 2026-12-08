@@ -29,7 +29,7 @@ type embySourceIdentity struct {
 // 全局核验失败仍中止本次执行。两者都不修改收件时的历史输入。
 func prepareEmbyDeletionSupplements(ctx context.Context, input models.EmbyDeletionInput, factory models.EmbyDeleteProviderFactory, verify models.EmbyDeletionVerifier, lastAttempt bool) ([]models.EmbyDeletionSupplement, []string, error) {
 	if factory == nil {
-		factory = models.NewEmbyDeleteProvider
+		factory = NewDeleteProvider
 	}
 	var supplements []models.EmbyDeletionSupplement
 	var issues []string

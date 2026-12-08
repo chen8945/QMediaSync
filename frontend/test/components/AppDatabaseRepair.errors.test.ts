@@ -1,11 +1,28 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { AxiosError, CanceledError } from 'axios'
 import { ElMessage } from 'element-plus'
+import { createPinia } from 'pinia'
+import { defineComponent } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppDatabaseRepair from '@/views/system/AppDatabaseRepair.vue'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { useAuthStore } from '@/stores/auth'
 import { createDeferred } from '../support/deferred'
+
+const DialogStub = defineComponent({
+  props: {
+    modelValue: Boolean,
+    title: String,
+    closeOnClickModal: Boolean,
+    closeOnPressEscape: Boolean,
+    showClose: Boolean,
+  },
+  emits: ['update:modelValue'],
+  template:
+    '<section v-if="modelValue" role="dialog" :data-title="title"><slot /><slot name="footer" /></section>',
+})
 
 const wrappers: VueWrapper[] = []
 const failure = (status: number, error_code?: string) =>
@@ -169,5 +186,229 @@ describe('数据库修复请求', () => {
       expect(ElMessage.error).not.toHaveBeenCalled()
       expect(console.error).not.toHaveBeenCalled()
     }
+  })
+})
+
+describe('清理历史数据与清空重置数据库', () => {
+  it('展示 6 项勾选项与安心提示，提交清理后展示分类清理计数', async () => {
+    const post = vi.fn().mockResolvedValueOnce({
+      status: 200,
+      data: {
+        status: 200,
+        message: '共清理 42 条历史记录，并已回收数据库空间',
+        warnings: [],
+        data: {
+          total_deleted: 42,
+          sync_and_transfer: 20,
+          media_server_history: 5,
+          sessions_and_temp: 10,
+          scrape_records: 4,
+          failed_backups: 3,
+          compacted: true,
+          summary: '共清理 42 条历史记录，并已回收数据库空间',
+        },
+      },
+    })
+    const wrapper = mount(AppDatabaseRepair, {
+      global: {
+        provide: { [httpKey]: { post } },
+        stubs: { PageHeader: true, ElDialog: DialogStub },
+      },
+    })
+    wrappers.push(wrapper)
+
+    expect(wrapper.text()).toContain('清理历史数据')
+    expect(wrapper.text()).toContain(
+      '清理不会影响系统配置、网盘账号、同步/刮削规则及本地/网盘媒体文件',
+    )
+    expect(wrapper.text()).toContain('默认保留最近 30 天记录，不影响正常回滚')
+    expect(wrapper.text()).toContain('按需勾选，大数据库可能耗时数秒')
+
+    const checkboxes = wrapper.findAll('.cleanup-options-list input[type="checkbox"]')
+    expect(checkboxes).toHaveLength(6)
+    expect(checkboxes.map((checkbox) => (checkbox.element as HTMLInputElement).checked)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+    ])
+    // 勾选后两项「无效历史备份记录」与「空间压缩」
+    await checkboxes[4]!.setValue(true)
+    await checkboxes[5]!.setValue(true)
+
+    const cleanupBtn = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('开始清理'))!
+    await cleanupBtn.trigger('click')
+    await flushPromises()
+
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      '/api/database/cleanup',
+      {
+        clean_sync_and_transfer: true,
+        clean_media_server_history: true,
+        clean_sessions_and_temp: true,
+        clean_scrape_records: true,
+        clean_failed_backups: true,
+        compact_database: true,
+      },
+      { timeout: 120000 },
+    )
+    expect(ElMessage.success).toHaveBeenCalledWith('共清理 42 条历史记录，并已回收数据库空间')
+    expect(wrapper.get('.cleanup-result-box').text()).toContain('20 条')
+    expect(wrapper.get('.cleanup-result-box').text()).toContain('5 条')
+    expect(wrapper.get('.cleanup-result-box').text()).toContain('10 条')
+    expect(wrapper.get('.cleanup-result-box').text()).toContain('4 条')
+    expect(wrapper.get('.cleanup-result-box').text()).toContain('3 条')
+    expect(wrapper.get('.cleanup-result-box').text()).toContain('已执行压缩')
+    expect(wrapper.get('.cleanup-result-box').text()).toContain('42 条')
+  })
+
+  it('全部取消勾选时禁用清理按钮；收到 409 CLEANUP_IN_PROGRESS 时给出友好提示', async () => {
+    const post = vi.fn().mockRejectedValueOnce(
+      new HttpResponseError({
+        status: 409,
+        data: {
+          status: 409,
+          error_code: 'CLEANUP_IN_PROGRESS',
+          message: '数据库清理或维护正在进行中，请稍后再试',
+          data: null,
+          instance: '/request-errors/ComponentTestFailure0001',
+        },
+      }),
+    )
+    const wrapper = mount(AppDatabaseRepair, {
+      global: {
+        provide: { [httpKey]: { post } },
+        stubs: { PageHeader: true, ElDialog: DialogStub },
+      },
+    })
+    wrappers.push(wrapper)
+
+    const cleanupBtn = () =>
+      wrapper.findAll('button').find((button) => button.text().includes('开始清理'))!
+    await cleanupBtn().trigger('click')
+    await flushPromises()
+
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      '/api/database/cleanup',
+      {
+        clean_sync_and_transfer: true,
+        clean_media_server_history: true,
+        clean_sessions_and_temp: true,
+        clean_scrape_records: true,
+        clean_failed_backups: false,
+        compact_database: false,
+      },
+      { timeout: 60000 },
+    )
+
+    expect(ElMessage.warning).toHaveBeenCalledWith('数据库清理或维护正在进行中，请稍后再试')
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(wrapper.get('.cleanup-conflict-alert').text()).toContain(
+      '数据库清理或维护正在进行中，请稍后再试',
+    )
+
+    const checkboxes = wrapper.findAll('.cleanup-options-list input[type="checkbox"]')
+    for (const checkbox of checkboxes) {
+      if ((checkbox.element as HTMLInputElement).checked) {
+        await checkbox.setValue(false)
+      }
+    }
+    expect(cleanupBtn().attributes('disabled')).toBeDefined()
+  })
+
+  it('清空全部数据表返回 restart_required 后清除本地会话、锁定操作并弹出不可关闭重启引导', async () => {
+    const pinia = createPinia()
+    const authStore = useAuthStore(pinia)
+    authStore.login({
+      user: { id: '1', username: 'admin' },
+      csrfToken: 'csrf-token',
+    })
+    expect(authStore.isAuthenticated).toBe(true)
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/database/repair', name: 'database-repair', component: { template: '<div />' } },
+        { path: '/login', name: 'login', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/database/repair')
+    await router.isReady()
+    const replaceSpy = vi.spyOn(router, 'replace')
+
+    const post = vi.fn().mockResolvedValueOnce({
+      status: 200,
+      data: {
+        status: 200,
+        message: '已删除所有表，请重启应用',
+        warnings: [],
+        data: { restart_required: true },
+      },
+    })
+
+    const wrapper = mount(AppDatabaseRepair, {
+      global: {
+        plugins: [pinia, router],
+        provide: { [httpKey]: { post } },
+        stubs: { PageHeader: true, ElDialog: DialogStub },
+      },
+    })
+    wrappers.push(wrapper)
+
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('清空全部数据表'))!
+      .trigger('click')
+    await flushPromises()
+
+    const confirmDialog = wrapper.get('[data-title="危险操作确认：清空全部数据表"]')
+    const confirmResetBtn = () =>
+      confirmDialog.findAll('button').find((button) => button.text().includes('确认清空数据库'))!
+    expect(confirmResetBtn().attributes('disabled')).toBeDefined()
+
+    await confirmDialog.get('input[type="checkbox"]').setValue(true)
+    expect(confirmResetBtn().attributes('disabled')).toBeUndefined()
+
+    await confirmResetBtn().trigger('click')
+    await flushPromises()
+
+    expect(post).toHaveBeenCalledExactlyOnceWith('/api/database/delete-all-table')
+    expect(authStore.isAuthenticated).toBe(false)
+    expect(authStore.user).toBeNull()
+
+    const restartDialog = wrapper
+      .findAllComponents(DialogStub)
+      .find((dialog) => dialog.props('title') === '请重启应用并重新初始化')!
+    expect(restartDialog).toBeDefined()
+    expect(restartDialog.attributes('data-title')).toBe('请重启应用并重新初始化')
+    expect(restartDialog.props('closeOnClickModal')).toBe(false)
+    expect(restartDialog.props('closeOnPressEscape')).toBe(false)
+    expect(restartDialog.props('showClose')).toBe(false)
+    expect(restartDialog.text()).toContain('重启 QMediaSync')
+    expect(restartDialog.text()).toContain('重新创建管理员账号')
+
+    // 页面所有主按钮进入锁定态
+    expect(
+      wrapper
+        .findAll('button')
+        .find((button) => button.text() === '修复数据库')!
+        .attributes('disabled'),
+    ).toBeDefined()
+    expect(
+      wrapper
+        .findAll('button')
+        .find((button) => button.text().includes('开始清理'))!
+        .attributes('disabled'),
+    ).toBeDefined()
+
+    await restartDialog
+      .findAll('button')
+      .find((button) => button.text().includes('前往登录 / 初始化页面'))!
+      .trigger('click')
+    expect(replaceSpy).toHaveBeenCalledWith({ name: 'login' })
   })
 })

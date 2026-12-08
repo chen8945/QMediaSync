@@ -1,6 +1,6 @@
 <template>
   <div class="main-content-container tmdb-settings-container">
-    <PageHeader />
+    <PageHeader v-if="!embedded" />
 
     <el-form :model="formData" class="tmdb-form" @submit.prevent>
       <SettingSection
@@ -12,7 +12,13 @@
           prop="tmdbEnableProxy"
           description="如果当前环境可以直连 https://api.tmdb.org，请保持关闭"
         >
-          <el-switch v-model="formData.tmdbEnableProxy" :disabled="loading" />
+          <el-switch v-model="formData.tmdbEnableProxy" aria-label="启用代理" :disabled="loading" />
+          <template #extra>
+            <p class="proxy-hint-extra">
+              如需配置或调整系统出站代理，可前往
+              <router-link to="/settings/operations#network">系统运维 → 网络代理</router-link>
+            </p>
+          </template>
         </SettingRow>
 
         <SettingRow
@@ -159,7 +165,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, onMounted } from 'vue'
+import { reactive, ref, onMounted, watch } from 'vue'
 import { Check, Refresh } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
@@ -180,6 +186,17 @@ import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 
+const props = withDefaults(
+  defineProps<{
+    embedded?: boolean
+    active?: boolean
+  }>(),
+  {
+    embedded: false,
+    active: true,
+  },
+)
+
 interface TmdbSettings {
   tmdbUrl: string
   tmdbImageUrl: string
@@ -195,6 +212,14 @@ interface TmdbSettings {
 const saveScope = 'tmdb-settings:save'
 const testScope = 'tmdb-settings:test'
 const { isMounted, isActive, close, notify } = useScopedSettingsFeedback([saveScope, testScope])
+watch(
+  () => props.active,
+  (active) => {
+    if (!active) {
+      close()
+    }
+  },
+)
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
 const loading = ref(false)
@@ -380,5 +405,9 @@ async function testConnection() {
 
 .security-content {
   margin-top: 20px;
+}
+
+.proxy-hint-extra {
+  margin: 0;
 }
 </style>

@@ -17,6 +17,7 @@ import {
   resetAppearanceForTests,
 } from '@/theme/appearance'
 import AppAppearanceSettings from '@/views/settings/AppAppearanceSettings.vue'
+import AppSystemOperationsSettings from '@/views/settings/AppSystemOperationsSettings.vue'
 
 const setLocationUrl = (url: string) => {
   window.history.replaceState(null, '', url)
@@ -262,6 +263,61 @@ describe('SafeThemeBanner', () => {
     await router.push('/sync-directory/edit/2')
     await flushPromises()
     expect(editMountCount).toBe(2)
+
+    wrapper.unmount()
+  })
+
+  it('在系统运维 #appearance 标签下退出安全模式不重建容器且保留 #appearance 与其他 query', async () => {
+    vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
+    seedCustomCss('html[data-theme] { --qms-brand: #5856d6; }')
+    setLocationUrl('/#/settings/operations?tab=1&safe_theme=1#appearance')
+    initAppearance()
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        {
+          path: '/settings/operations',
+          name: 'settings-operations',
+          component: AppSystemOperationsSettings,
+          meta: { title: '系统运维', requiresAuth: true },
+        },
+      ],
+    })
+    await router.push('/settings/operations?tab=1&safe_theme=1#appearance')
+    await router.isReady()
+
+    const wrapper = mount(App, {
+      global: {
+        plugins: [createPinia(), router, ElementPlus],
+        provide: { [httpKey]: {} },
+        stubs: {
+          AppSidebar: { template: '<aside />' },
+          AppMobileHeader: { template: '<header />' },
+          RealtimeStatusBanner: { template: '<div />' },
+          DirectoryOperations: { template: '<div />' },
+          ElDialog: { template: '<div />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    const textarea = wrapper.get('textarea')
+    const unsavedDraft = '.qms-card { padding: 24px; }'
+    await textarea.setValue(unsavedDraft)
+
+    const safeModeCard = wrapper.get('.safe-mode-card')
+    const exitBtn = safeModeCard
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '退出安全模式')
+    expect(exitBtn).toBeDefined()
+    await exitBtn!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[role="region"][aria-label="外观安全模式"]').exists()).toBe(false)
+    expect(router.currentRoute.value.query).toEqual({ tab: '1' })
+    expect(router.currentRoute.value.hash).toBe('#appearance')
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe(unsavedDraft)
 
     wrapper.unmount()
   })

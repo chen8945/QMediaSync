@@ -80,9 +80,25 @@ func verifyEmbyLocalDeletion(ctx context.Context, input models.EmbyDeletionInput
 }
 
 const (
-	embyDeletionVerificationWindow = 30 * time.Second
-	embyDeletionCollectionBudget   = 5 * time.Minute
+	embyDeletionVerificationWindow    = 30 * time.Second
+	embyDeletionCollectionBudget      = 5 * time.Minute
+	embyDirectorySourceLedgerPageSize = 500
 )
+
+type embyDirectoryLedgerEntry struct {
+	ID             uint   `gorm:"column:id"`
+	FileId         string `gorm:"column:file_id"`
+	V115PickCode   string `gorm:"column:v115_pick_code"`
+	RemoteObjectId string `gorm:"column:remote_object_id"`
+	RemoteDirPath  string `gorm:"column:remote_dir_path"`
+	FileName       string `gorm:"column:file_name"`
+}
+
+type embyDirectoryLedgerCache struct {
+	entries     map[string][]embyDirectoryLedgerEntry
+	queriedKeys map[string]struct{}
+	complete    bool
+}
 
 type embyDeletionVerificationKey struct{}
 
@@ -96,7 +112,7 @@ type embyDeletionVerificationState struct {
 	itemID      string
 	loaded      bool
 	snapshots   []models.EmbyItemSnapshot
-	ledger      map[embyDirectoryAccount]map[string][]models.SyncFile
+	ledger      map[embyDirectoryAccount]*embyDirectoryLedgerCache
 	sourceReads map[embySourceLocationKey]*embySourceLocationRead
 }
 
@@ -621,7 +637,7 @@ func verifyEmbyDirectoryLiveItems(ctx context.Context, scope models.EmbyDirector
 			sourceCodes[canonicalEmbySource(code)] = true
 		}
 	}
-	var files map[string][]models.SyncFile
+	var files map[string][]embyDirectoryLedgerEntry
 	loaded := false
 	var sourceReads []embySourceLocationUse
 	remoteRoot := path.Join("/", scope.Root.Path, scope.Root.FileName)
@@ -647,7 +663,8 @@ func verifyEmbyDirectoryLiveItems(ctx context.Context, scope models.EmbyDirector
 			}
 			if source.PickCode != "" && !loaded {
 				var err error
-				files, err = embyDirectorySourceLedger(ctx, scope.Root)
+				wanted := collectEmbyDirectoryWantedSourceKeys(scope.Root.SourceType, snapshots)
+				files, err = embyDirectorySourceLedger(ctx, scope.Root, wanted)
 				if err != nil {
 					return err
 				}
@@ -696,53 +713,142 @@ func verifyEmbyDirectoryLiveItems(ctx context.Context, scope models.EmbyDirector
 	return verifyEmbySourceLocationReads(ctx, scope.Root, sourceReads)
 }
 
-func embyDirectorySourceLedger(ctx context.Context, root models.EmbyFrozenFile) (map[string][]models.SyncFile, error) {
+func collectEmbyDirectoryWantedSourceKeys(sourceType models.SourceType, snapshots []models.EmbyItemSnapshot) map[string]struct{} {
+	wanted := make(map[string]struct{})
+	for _, snapshot := range snapshots {
+		for _, source := range snapshot.Sources {
+			if source.PickCode == "" {
+				continue
+			}
+			wanted[canonicalEmbySource(source.PickCode)] = struct{}{}
+			if sourceType == models.SourceTypeOpenList {
+				if u, err := url.Parse(source.Path); err == nil {
+					if _, remote, found := strings.Cut(u.Path, "/d/"); found && remote != "" {
+						wanted[canonicalEmbySource("/"+remote)] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+	return wanted
+}
+
+func embyDirectorySourceLedger(ctx context.Context, root models.EmbyFrozenFile, wanted map[string]struct{}) (map[string][]embyDirectoryLedgerEntry, error) {
+	return embyDirectorySourceLedgerWithPageSize(ctx, root, wanted, embyDirectorySourceLedgerPageSize)
+}
+
+func embyDirectorySourceLedgerWithPageSize(
+	ctx context.Context,
+	root models.EmbyFrozenFile,
+	wanted map[string]struct{},
+	pageSize int,
+) (map[string][]embyDirectoryLedgerEntry, error) {
+	if pageSize <= 0 {
+		pageSize = embyDirectorySourceLedgerPageSize
+	}
 	cache, _ := ctx.Value(embyDeletionVerificationKey{}).(*embyDeletionVerificationState)
 	key := embyDirectoryAccount{Source: root.SourceType, ID: root.AccountID}
+	var existing *embyDirectoryLedgerCache
 	if cache != nil {
 		cache.mu.Lock()
 		defer cache.mu.Unlock()
-		if files, ok := cache.ledger[key]; ok && cache.loaded {
-			return files, nil
+		if cached, ok := cache.ledger[key]; ok && cache.loaded && cached != nil {
+			if cached.complete || (wanted != nil && embyLedgerCacheCoversKeys(cached.queriedKeys, wanted)) {
+				return cached.entries, nil
+			}
+			existing = cached
 		}
 	}
-	var files []models.SyncFile
-	query := db.Db.WithContext(ctx).Model(&models.SyncFile{}).Where("source_type = ? AND account_id = ?", root.SourceType, root.AccountID)
-	switch root.SourceType {
-	case models.SourceType115:
-		query = query.Select("file_id, v115_pick_code, remote_dir_path, file_name").Where("v115_pick_code <> ''")
-	case models.SourceTypeBaiduPan:
-		query = query.Select("file_id, remote_object_id, remote_dir_path, file_name").Where("remote_object_id <> ''")
-	case models.SourceTypeOpenList:
-		query = query.Select("file_id, remote_object_id, remote_dir_path, file_name").Where("file_id <> ''")
-	default:
-		query = query.Select("file_id, v115_pick_code, remote_object_id, remote_dir_path, file_name")
+
+	scanWanted := wanted
+	if existing != nil && !existing.complete && scanWanted != nil {
+		merged := make(map[string]struct{}, len(existing.queriedKeys)+len(scanWanted))
+		for k := range existing.queriedKeys {
+			merged[k] = struct{}{}
+		}
+		for k := range scanWanted {
+			merged[k] = struct{}{}
+		}
+		scanWanted = merged
 	}
-	if err := query.Find(&files).Error; err != nil {
-		return nil, err
-	}
-	bySource := map[string][]models.SyncFile{}
-	for _, file := range files {
-		var lookupKey string
+
+	bySource := map[string][]embyDirectoryLedgerEntry{}
+	var lastID uint
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var page []embyDirectoryLedgerEntry
+		query := db.Db.WithContext(ctx).Model(&models.SyncFile{}).
+			Where("source_type = ? AND account_id = ? AND id > ?", root.SourceType, root.AccountID, lastID)
 		switch root.SourceType {
 		case models.SourceType115:
-			lookupKey = canonicalEmbySource(file.V115PickCode)
+			query = query.Select("id, file_id, v115_pick_code, remote_dir_path, file_name").Where("v115_pick_code <> ''")
 		case models.SourceTypeBaiduPan:
-			lookupKey = canonicalEmbySource(file.RemoteObjectId)
+			query = query.Select("id, file_id, remote_object_id, remote_dir_path, file_name").Where("remote_object_id <> ''")
 		case models.SourceTypeOpenList:
-			lookupKey = canonicalEmbySource(file.FileId)
+			query = query.Select("id, file_id, remote_object_id, remote_dir_path, file_name").Where("file_id <> ''")
+		default:
+			query = query.Select("id, file_id, v115_pick_code, remote_object_id, remote_dir_path, file_name")
 		}
-		if lookupKey != "" {
+		if err := query.Order("id ASC").Limit(pageSize).Find(&page).Error; err != nil {
+			return nil, err
+		}
+		if len(page) == 0 {
+			break
+		}
+		for _, file := range page {
+			var lookupKey string
+			switch root.SourceType {
+			case models.SourceType115:
+				lookupKey = canonicalEmbySource(file.V115PickCode)
+			case models.SourceTypeBaiduPan:
+				lookupKey = canonicalEmbySource(file.RemoteObjectId)
+			case models.SourceTypeOpenList:
+				lookupKey = canonicalEmbySource(file.FileId)
+			}
+			if lookupKey == "" {
+				continue
+			}
+			if scanWanted != nil {
+				if _, needed := scanWanted[lookupKey]; !needed {
+					continue
+				}
+			}
 			bySource[lookupKey] = append(bySource[lookupKey], file)
 		}
+		lastID = page[len(page)-1].ID
+		if len(page) < pageSize {
+			break
+		}
 	}
+
 	if cache != nil && cache.loaded {
 		if cache.ledger == nil {
-			cache.ledger = map[embyDirectoryAccount]map[string][]models.SyncFile{}
+			cache.ledger = map[embyDirectoryAccount]*embyDirectoryLedgerCache{}
 		}
-		cache.ledger[key] = bySource
+		entry := &embyDirectoryLedgerCache{
+			entries:  bySource,
+			complete: scanWanted == nil,
+		}
+		if scanWanted != nil {
+			entry.queriedKeys = make(map[string]struct{}, len(scanWanted))
+			for k := range scanWanted {
+				entry.queriedKeys[k] = struct{}{}
+			}
+		}
+		cache.ledger[key] = entry
 	}
 	return bySource, nil
+}
+
+func embyLedgerCacheCoversKeys(cached, wanted map[string]struct{}) bool {
+	for k := range wanted {
+		if _, ok := cached[k]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func embyVerificationPathWithin(root, candidate string) bool {

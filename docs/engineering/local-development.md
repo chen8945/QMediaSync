@@ -40,12 +40,7 @@ pnpm run dev
 
 前端开发页面使用相对 `/api`，Vite 会把它代理到 `http://localhost:12333`；HTTP API 和 SSE 都经过该同源代理。
 
-后端默认允许 Vite 开发来源 `http://localhost:5173`、`http://127.0.0.1:5173` 和 `http://[::1]:5173` 携带浏览器登录 Cookie。若修改 Vite 端口、使用自定义开发域名，或让前端跨源访问后端，需要把前端来源加入 `config/config.yaml`：
-
-```yaml
-trustedOrigins:
-  - http://dev.example.local:5173
-```
+后端在非发布构建下默认允许 Vite 开发来源 `http://localhost:5173`、`http://127.0.0.1:5173` 和 `http://[::1]:5173` 携带浏览器登录 Cookie。若修改 Vite 端口、使用自定义开发域名，或让前端跨源访问后端，在完成数据库初始化后的实例上，请前往网页「系统设置 → 账号与安全 → 访问与代理」（或调用 `POST /api/setting/access-security`）配置 `trusted_origins`（如 `http://dev.example.local:5173`），保存后即时热生效，不再写入 `config/config.yaml`。
 
 前端 HTTP 客户端、响应式组件、实时状态刷新、路由历史、通知渠道热刷新和 UI 反馈约定见 [前端开发约定](frontend-development.md)。SSE 协议与断线恢复见 [实时事件](../architecture/realtime-events.md)；上传和 STRM 的状态机见 [上传与 STRM 处理](../architecture/upload-and-strm-processing.md)。
 

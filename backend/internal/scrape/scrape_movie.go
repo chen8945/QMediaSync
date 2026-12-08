@@ -15,6 +15,7 @@ import (
 	"qmediasync/internal/configruntime"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
 	"qmediasync/internal/notification"
 	"qmediasync/internal/notificationmanager"
@@ -64,13 +65,13 @@ mainloop:
 	for {
 		select {
 		case <-m.ctx.Done():
-			helpers.AppLogger.Infof("电影主循环检测到停止信号，退出")
+			helpers.AppLogger.Infof("电影刮削任务已取消")
 			break mainloop
 		default:
 			// 从数据库取数据
 			mediaFiles := models.GetScannedScrapeMediaFiles(m.scrapePath.ID, m.scrapePath.MediaType, m.scrapePath.GetMaxThreads()*2)
 			if len(mediaFiles) == 0 {
-				helpers.AppLogger.Infof("所有待刮削和待整理记录都已加入处理队列，关闭队列通道，等待执行完成")
+				helpers.AppLogger.Debugf("所有待刮削和待整理记录都已加入处理队列，关闭队列通道，等待执行完成")
 				break mainloop
 			}
 			for _, mediaFile := range mediaFiles {
@@ -81,7 +82,7 @@ mainloop:
 					wg.Done()
 					break mainloop
 				}
-				helpers.AppLogger.Infof("文件 %s 已加入刮削处理队列", mediaFile.VideoFilename)
+				helpers.AppLogger.Debugf("文件 %s 已加入刮削处理队列", mediaFile.VideoFilename)
 			}
 			wg.Wait()
 		}
@@ -192,7 +193,7 @@ func (m *movieScrapeImpl) Scrape(mediaFile *models.ScrapeMediaFile) error {
 			mediaFile.Scanned()
 			return err
 		} else {
-			helpers.AppLogger.Infof("临时目录 %s 创建成功", localTempPath)
+			helpers.AppLogger.Debugf("临时目录 %s 创建成功", localTempPath)
 		}
 		nfoName := m.GetMovieRealName(mediaFile, "", "nfo")
 		// 生成 NFO
@@ -238,7 +239,7 @@ func (m *movieScrapeImpl) ScrapeMovieMedia(mediaFile *models.ScrapeMediaFile) er
 		// 查询图片
 		images, _ := m.tmdbClient.GetMovieImages(m.ctx, mediaFile.TmdbId, m.settings.GetTmdbImageLanguage())
 		if images != nil {
-			helpers.AppLogger.Infof("查询 TMDB 电影图片成功，TMDB ID：%d，语言：%s", mediaFile.TmdbId, m.settings.GetTmdbImageLanguage())
+			helpers.AppLogger.Debugf("查询 TMDB 电影图片成功，TMDB ID：%d，语言：%s", mediaFile.TmdbId, m.settings.GetTmdbImageLanguage())
 			// 如果图片为空,则使用详情中的图片
 			if len(images.Posters) == 0 && movieDetail.PosterPath != "" {
 				images.Posters = append(images.Posters, tmdb.Image{
@@ -273,7 +274,7 @@ func (m *movieScrapeImpl) GenrateCategory(mediaFile *models.ScrapeMediaFile) err
 		return nil
 	}
 	categoryName, scrapePathCategory := m.categoryImpl.DoCategory(mediaFile)
-	if categoryName == "" && scrapePathCategory == nil {
+	if categoryName == "" || scrapePathCategory == nil {
 		// 无法确定二级分类则停止刮削
 		helpers.AppLogger.Errorf("根据流派 ID 和语言确定电影二级分类失败，文件名：%s", mediaFile.Name)
 		mediaFile.Failed("根据流派 ID 和语言确定电影二级分类失败，停止刮削")
@@ -285,7 +286,7 @@ func (m *movieScrapeImpl) GenrateCategory(mediaFile *models.ScrapeMediaFile) err
 	mediaFile.ScrapePathCategoryId = scrapePathCategory.ID
 	// 保存
 	mediaFile.Save()
-	helpers.AppLogger.Infof("根据流派 ID 和语言确定二级分类：%s，分类目录 ID：%s", categoryName, scrapePathCategory.FileId)
+	helpers.AppLogger.Debugf("根据流派 ID 和语言确定二级分类：%s，分类目录 ID：%s", categoryName, scrapePathCategory.FileId)
 	return nil
 }
 
@@ -316,17 +317,17 @@ func (m *movieScrapeImpl) GenerateNewName(mediaFile *models.ScrapeMediaFile) {
 	// 根据命名规则生成文件夹名称
 	if m.scrapePath.FolderNameTemplate == "" {
 		if remotePath == "" {
-			mediaFile.NewPathName = mediaFile.GenerateNameByTemplateOrKeep(folderTemplate, folderFallback)
+			mediaFile.NewPathName = GenerateNameByTemplateOrKeep(mediaFile, folderTemplate, folderFallback)
 		} else {
 			mediaFile.NewPathName = oldPathName
 		}
 	} else {
-		mediaFile.NewPathName = mediaFile.GenerateNameByTemplateOrKeep(m.scrapePath.FolderNameTemplate, folderFallback)
+		mediaFile.NewPathName = GenerateNameByTemplateOrKeep(mediaFile, m.scrapePath.FolderNameTemplate, folderFallback)
 	}
 	if m.scrapePath.FileNameTemplate == "" {
 		mediaFile.NewVideoBaseName = baseName
 	} else {
-		mediaFile.NewVideoBaseName = mediaFile.GenerateNameByTemplateOrKeep(m.scrapePath.FileNameTemplate, baseName) // 不含扩展名
+		mediaFile.NewVideoBaseName = GenerateNameByTemplateOrKeep(mediaFile, m.scrapePath.FileNameTemplate, baseName) // 不含扩展名
 	}
 	mediaFile.Media.Path = filepath.Join(mediaFile.DestPath, mediaFile.CategoryName, mediaFile.NewPathName)
 	mediaFile.Media.VideoFileName = mediaFile.NewVideoBaseName + mediaFile.VideoExt
@@ -389,7 +390,7 @@ func (s *ScrapeBase) syncFilesToSTRMPath(remotePath string, video *syncstrm.Sync
 		}
 		if candidate == nil {
 			if helpers.AppLogger != nil {
-				helpers.AppLogger.Infof("没有关联的 STRM 同步目录，跳过文件同步：%s", remotePath)
+				helpers.AppLogger.Debugf("没有关联的 STRM 同步目录，跳过文件同步：%s", remotePath)
 			}
 			return nil
 		}
@@ -472,7 +473,7 @@ func (s *ScrapeBase) syncFilesToSTRMPath(remotePath string, video *syncstrm.Sync
 	}
 	if res != nil && res.Skipped {
 		if helpers.AppLogger != nil {
-			helpers.AppLogger.Infof("按 STRM 规则跳过生成：%s（原因：%s）", res.LocalStrmPath, res.SkipReason)
+			helpers.AppLogger.Debugf("按 STRM 规则跳过生成：%s（原因：%s）", res.LocalStrmPath, res.SkipReason)
 		}
 		return ctx.Err()
 	}
@@ -495,7 +496,7 @@ func (s *ScrapeBase) syncFilesToSTRMPath(remotePath string, video *syncstrm.Sync
 		}
 		metaCopied = true
 		if helpers.AppLogger != nil {
-			helpers.AppLogger.Infof("复制文件 %s 到 %s 成功", file.SourcePath, destFile)
+			helpers.AppLogger.Debugf("复制文件 %s 到 %s 成功", file.SourcePath, destFile)
 		}
 	}
 
@@ -753,7 +754,7 @@ func (m *movieScrapeImpl) UploadMovieScrapeFile(mediaFile *models.ScrapeMediaFil
 		helpers.AppLogger.Errorf("父文件夹不存在，无法上传文件元数据 %s", mediaFile.NewPathName)
 		return fmt.Errorf("父文件夹不存在")
 	}
-	helpers.AppLogger.Infof("开始上传文件元数据 %s", mediaFile.NewPathName)
+	helpers.AppLogger.Debugf("开始上传文件元数据 %s", mediaFile.NewPathName)
 	// 整理要上传的文件
 	files := m.GetMovieUploadFiles(mediaFile)
 	// 将文件同步到 STRM 同步目录内
@@ -835,57 +836,33 @@ func (m *movieScrapeImpl) GetMovieUploadFiles(mediaFile *models.ScrapeMediaFile)
 	return fileList
 }
 
-// 将本地临时文件移动到本地目标路径
-func (m *movieScrapeImpl) MoveLocalTempFileToDest(mediaFile *models.ScrapeMediaFile, files []uploadFile) (bool, error) {
-	if mediaFile.SourceType != models.SourceTypeLocal {
-		return true, fmt.Errorf("非本地文件刮削，无法移动到目标位置")
-	}
-	for _, file := range files {
-		tempPath := file.SourcePath
-		if !helpers.PathExists(tempPath) {
-			continue
-		}
-		destPath := filepath.Join(file.DestPath, file.FileName)
-		err := helpers.MoveFile(tempPath, destPath, true)
-		if err != nil {
-			helpers.AppLogger.Errorf("移动刮削临时文件 %s 到整理目标位置 %s 失败：%v", tempPath, destPath, err)
-			return false, err
-		}
-		helpers.AppLogger.Infof("移动刮削临时文件 %s 到整理目标位置 %s 成功", tempPath, destPath)
-	}
-	return true, nil
-}
-
 // 创建父文件夹，电影是电影目录
 func (m *movieScrapeImpl) MakeParentPath(mediaFile *models.ScrapeMediaFile, categoryMap map[uint]string) error {
 	if mediaFile.ScrapeType == models.ScrapeTypeOnly {
 		mediaFile.NewPathId = mediaFile.PathId
 		mediaFile.Save()
-		helpers.AppLogger.Infof("仅刮削模式下，使用旧目录存放元数据：%s，目录 ID：%s", mediaFile.Path, mediaFile.PathId)
+		helpers.AppLogger.Debugf("仅刮削模式下，使用旧目录存放元数据：%s，目录 ID：%s", mediaFile.Path, mediaFile.PathId)
 		return nil
 	}
-	parentId := mediaFile.DestPathId
-	if mediaFile.ScrapePathCategoryId > 0 {
-		if category, ok := categoryMap[mediaFile.ScrapePathCategoryId]; ok {
-			parentId = category
-		}
-	}
+	parentPath, parentId := resolveDestParentPathAndID(mediaFile, categoryMap)
 	destFullPath := mediaFile.GetDestFullMoviePath()
 	// 创建目录前的最终防线：目标路径必须仍在目标根目录内
 	if err := helpers.EnsureWithinDir(mediaFile.DestPath, destFullPath); err != nil {
 		helpers.AppLogger.Errorf("影视剧目标路径不在目标目录内，停止整理：%v", err)
 		return err
 	}
-	helpers.AppLogger.Infof("影视剧文件夹，目标路径：%s，根目录 ID：%s", destFullPath, parentId)
-	newPathId, err := m.renameImpl.CheckAndMkDir(destFullPath, mediaFile.DestPath, mediaFile.DestPathId)
+	helpers.AppLogger.Debugf("影视剧文件夹，目标路径：%s，父目录：%s，父目录 ID：%s", destFullPath, parentPath, parentId)
+	newPathId, err := m.renameImpl.CheckAndMkDir(destFullPath, parentPath, parentId)
 	if err != nil {
 		helpers.AppLogger.Errorf("创建父文件夹失败：错误类型=%T", err)
 		return err
 	}
 	mediaFile.NewPathId = newPathId
-	mediaFile.Media.PathId = newPathId
+	if mediaFile.Media != nil {
+		mediaFile.Media.PathId = newPathId
+		mediaFile.Media.Save()
+	}
 	mediaFile.Save()
-	mediaFile.Media.Save()
 	return nil
 }
 
@@ -920,7 +897,7 @@ func (m *movieScrapeImpl) FinishMovie(mediaFile *models.ScrapeMediaFile) {
 		// 如果是重新刮削（回退后），跳过删除源路径
 		// 如果不强制删除来源目录，跳过
 		// 如果视频在来源根目录，跳过
-		helpers.AppLogger.Infof("视频 %s 不符合删除来源目录的条件，跳过删除来源目录：%s", mediaFile.Name, mediaFile.Path)
+		helpers.AppLogger.Debugf("视频 %s 不符合删除来源目录的条件，跳过删除来源目录：%s", mediaFile.Name, mediaFile.Path)
 		return
 	}
 	err := m.renameImpl.RemoveMediaSourcePath(mediaFile, m.scrapePath)
@@ -939,7 +916,7 @@ func (m *movieScrapeImpl) CreateMediaFromNfo(mediaFile *models.ScrapeMediaFile) 
 		return err
 	}
 	// 解析 NFO 文件，媒体类型为其他时 NFO 是唯一信息来源，按根节点分派解析
-	movie, err := helpers.ReadNfoAsMovie(nfoContent)
+	movie, err := mediautil.ReadNfoAsMovie(nfoContent)
 	if err != nil {
 		helpers.AppLogger.Errorf("解析 NFO 文件 %s 路径 %s 失败：%v", mediaFile.NfoPath, mediaFile.Path, err)
 		return err
@@ -950,7 +927,7 @@ func (m *movieScrapeImpl) CreateMediaFromNfo(mediaFile *models.ScrapeMediaFile) 
 		helpers.AppLogger.Warnf("NFO 文件 %s 中没有可用标题，使用视频文件名作为名称：%s", mediaFile.NfoFileName, movie.Title)
 	}
 	nfoTitle, nfoYear, nfoNum := movie.MediaTitle(), movie.MediaYear(), movie.MediaNum()
-	helpers.AppLogger.Infof("已从 NFO 文件中读取到媒体信息，名称：%s，年份：%d，番号：%s，TMDB ID：%d", nfoTitle, nfoYear, nfoNum, movie.TmdbId)
+	helpers.AppLogger.Debugf("已从 NFO 文件中读取到媒体信息，名称：%s，年份：%d，番号：%s，TMDB ID：%d", nfoTitle, nfoYear, nfoNum, movie.TmdbId)
 	var media *models.Media
 	existsMedia, _ := models.GetMediaByName(models.MediaTypeMovie, nfoTitle, nfoYear)
 	if existsMedia != nil {
@@ -976,14 +953,14 @@ func (m *movieScrapeImpl) CreateMediaFromNfo(mediaFile *models.ScrapeMediaFile) 
 		if err != nil {
 			return err
 		}
-		helpers.AppLogger.Infof("使用 NFO 文件中的内容创建刮削信息，ID：%d，名称：%s，年份：%d，番号：%s，TMDB ID：%d", media.ID, media.Name, media.Year, media.Num, media.TmdbId)
+		helpers.AppLogger.Debugf("使用 NFO 文件中的内容创建刮削信息，ID：%d，名称：%s，年份：%d，番号：%s，TMDB ID：%d", media.ID, media.Name, media.Year, media.Num, media.TmdbId)
 	}
 	mediaFile.MediaId = media.ID
 	mediaFile.Media = media
 	mediaFile.Name = media.Name
 	mediaFile.Year = media.Year
 	mediaFile.TmdbId = media.TmdbId
-	helpers.AppLogger.Infof("使用 NFO 中的信息补全刮削视频文件信息，名称：%s，年份：%d，番号：%s，TMDB ID：%d", media.Name, media.Year, media.Num, media.TmdbId)
+	helpers.AppLogger.Debugf("使用 NFO 中的信息补全刮削视频文件信息，名称：%s，年份：%d，番号：%s，TMDB ID：%d", media.Name, media.Year, media.Num, media.TmdbId)
 	fileErr := mediaFile.Save()
 	if fileErr != nil {
 		return fileErr
@@ -994,7 +971,7 @@ func (m *movieScrapeImpl) CreateMediaFromNfo(mediaFile *models.ScrapeMediaFile) 
 func (sm *movieScrapeImpl) GenerateMovieNfo(mediaFile *models.ScrapeMediaFile, localTempPath string, nfoName string, excludeNoImageActor bool) error {
 	// 生成 NFO 文件
 	nfoPath := filepath.Join(localTempPath, nfoName)
-	rates := []helpers.Rating{
+	rates := []mediautil.Rating{
 		{
 			Name:  "tmdb",
 			Max:   10,
@@ -1008,9 +985,9 @@ func (sm *movieScrapeImpl) GenerateMovieNfo(mediaFile *models.ScrapeMediaFile, l
 		genres = append(genres, genre.Name)
 	}
 	// 解析视频流
-	videoStreams := make([]helpers.StreamVideo, 0)
+	videoStreams := make([]mediautil.StreamVideo, 0)
 	if mediaFile.VideoCodecJson != "" {
-		videoStreams = append(videoStreams, helpers.StreamVideo{
+		videoStreams = append(videoStreams, mediautil.StreamVideo{
 			Codec:             mediaFile.VideoCodec.Codec,
 			Micodec:           mediaFile.VideoCodec.Micodec,
 			Bitrate:           mediaFile.VideoCodec.Bitrate,
@@ -1024,10 +1001,10 @@ func (sm *movieScrapeImpl) GenerateMovieNfo(mediaFile *models.ScrapeMediaFile, l
 		})
 	}
 	// 解析音频流
-	audioStreams := make([]helpers.StreamAudio, 0)
+	audioStreams := make([]mediautil.StreamAudio, 0)
 	if len(mediaFile.AudioCodec) > 0 {
 		for _, au := range mediaFile.AudioCodec {
-			audioStreams = append(audioStreams, helpers.StreamAudio{
+			audioStreams = append(audioStreams, mediautil.StreamAudio{
 				Codec:        au.Codec,
 				Micodec:      au.Micodec,
 				Bitrate:      au.Bitrate,
@@ -1037,11 +1014,11 @@ func (sm *movieScrapeImpl) GenerateMovieNfo(mediaFile *models.ScrapeMediaFile, l
 			})
 		}
 	}
-	subtitleStreams := make([]helpers.StreamSubtitle, 0)
+	subtitleStreams := make([]mediautil.StreamSubtitle, 0)
 	if len(mediaFile.SubtitleCodec) > 0 {
 		// 解析字幕流
 		for _, sub := range mediaFile.SubtitleCodec {
-			subtitleStreams = append(subtitleStreams, helpers.StreamSubtitle{
+			subtitleStreams = append(subtitleStreams, mediautil.StreamSubtitle{
 				Language: sub.Language,
 				Codec:    sub.Codec,
 				Micodec:  sub.Micodec,
@@ -1052,12 +1029,12 @@ func (sm *movieScrapeImpl) GenerateMovieNfo(mediaFile *models.ScrapeMediaFile, l
 	// 取第一张 backdrop
 	poster := mediaFile.Media.PosterPath
 	backdrop := mediaFile.Media.BackdropPath
-	thumbs := make([]helpers.Thumb, 0)
-	thumbs = append(thumbs, helpers.Thumb{
+	thumbs := make([]mediautil.Thumb, 0)
+	thumbs = append(thumbs, mediautil.Thumb{
 		Aspect: "poster",
 		Link:   poster,
 	})
-	thumbs = append(thumbs, helpers.Thumb{
+	thumbs = append(thumbs, mediautil.Thumb{
 		Aspect: "backdrop",
 		Link:   backdrop,
 	})
@@ -1069,12 +1046,12 @@ func (sm *movieScrapeImpl) GenerateMovieNfo(mediaFile *models.ScrapeMediaFile, l
 		originalTitle = fmt.Sprintf("%s #(%s)", mediaFile.Media.Name, result)
 		SortTitle = fmt.Sprintf("%s #(%s)", result, mediaFile.Media.Name)
 	}
-	m := &helpers.Movie{
+	m := &mediautil.Movie{
 		Title:         mediaFile.Media.Name,
 		OriginalTitle: originalTitle,
 		SortTitle:     SortTitle,
 		Ratings: struct {
-			Rating []helpers.Rating `xml:"rating,omitempty"`
+			Rating []mediautil.Rating `xml:"rating,omitempty"`
 		}{
 			Rating: rates,
 		},
@@ -1086,7 +1063,7 @@ func (sm *movieScrapeImpl) GenerateMovieNfo(mediaFile *models.ScrapeMediaFile, l
 		Id:         mediaFile.Media.ImdbId,
 		TmdbId:     mediaFile.Media.TmdbId,
 		ImdbId:     mediaFile.Media.ImdbId,
-		Uniqueid: []helpers.UniqueId{
+		Uniqueid: []mediautil.UniqueId{
 			{
 				Id:      mediaFile.Media.ImdbId,
 				Type:    "imdb",
@@ -1105,15 +1082,15 @@ func (sm *movieScrapeImpl) GenerateMovieNfo(mediaFile *models.ScrapeMediaFile, l
 		DateAdded: time.Now().Format("2006-01-02 15:04:05"),
 		FileInfo: struct {
 			StreamDetails struct {
-				Video    []helpers.StreamVideo    `xml:"video,omitempty"`
-				Audio    []helpers.StreamAudio    `xml:"audio,omitempty"`
-				Subtitle []helpers.StreamSubtitle `xml:"subtitle,omitempty"`
+				Video    []mediautil.StreamVideo    `xml:"video,omitempty"`
+				Audio    []mediautil.StreamAudio    `xml:"audio,omitempty"`
+				Subtitle []mediautil.StreamSubtitle `xml:"subtitle,omitempty"`
 			} `xml:"streamdetails,omitempty"`
 		}{
 			StreamDetails: struct {
-				Video    []helpers.StreamVideo    `xml:"video,omitempty"`
-				Audio    []helpers.StreamAudio    `xml:"audio,omitempty"`
-				Subtitle []helpers.StreamSubtitle `xml:"subtitle,omitempty"`
+				Video    []mediautil.StreamVideo    `xml:"video,omitempty"`
+				Audio    []mediautil.StreamAudio    `xml:"audio,omitempty"`
+				Subtitle []mediautil.StreamSubtitle `xml:"subtitle,omitempty"`
 			}{
 				Video:    videoStreams,
 				Audio:    audioStreams,
@@ -1121,8 +1098,8 @@ func (sm *movieScrapeImpl) GenerateMovieNfo(mediaFile *models.ScrapeMediaFile, l
 			},
 		},
 		Thumb: thumbs,
-		Fanart: &helpers.Fanart{
-			Thumb: []helpers.Thumb{
+		Fanart: &mediautil.Fanart{
+			Thumb: []mediautil.Thumb{
 				{
 					Aspect: "fanart",
 					Link:   backdrop,
@@ -1131,7 +1108,7 @@ func (sm *movieScrapeImpl) GenerateMovieNfo(mediaFile *models.ScrapeMediaFile, l
 		},
 	}
 	if excludeNoImageActor {
-		m.Actor = make([]helpers.Actor, 0)
+		m.Actor = make([]mediautil.Actor, 0)
 		for _, actor := range mediaFile.Media.Actors {
 			if actor.Thumb != "" {
 				m.Actor = append(m.Actor, actor)
@@ -1140,12 +1117,12 @@ func (sm *movieScrapeImpl) GenerateMovieNfo(mediaFile *models.ScrapeMediaFile, l
 	} else {
 		m.Actor = mediaFile.Media.Actors
 	}
-	err := helpers.WriteMovieNfo(m, nfoPath)
+	err := mediautil.WriteMovieNfo(m, nfoPath)
 	if err != nil {
 		helpers.AppLogger.Errorf("生成电影 NFO 文件失败，文件路径：%s，错误：%v", nfoPath, err)
 		return err
 	}
-	helpers.AppLogger.Infof("生成电影 NFO 文件成功，文件路径：%s", nfoPath)
+	helpers.AppLogger.Debugf("生成电影 NFO 文件成功，文件路径：%s", nfoPath)
 	return nil
 }
 
@@ -1159,7 +1136,7 @@ func (m *movieScrapeImpl) MakeMediaFromTMDB(mediaFile *models.ScrapeMediaFile, t
 			TmdbId:       mediaFile.TmdbId,
 			Status:       models.MediaStatusUnScraped,
 		}
-		helpers.AppLogger.Infof("创建新的 Media 对象：%s，TMDB ID：%d，类型：%s", mediaFile.Media.Name, mediaFile.Media.TmdbId, mediaFile.Media.MediaType)
+		helpers.AppLogger.Debugf("创建新的 Media 对象：%s，TMDB ID：%d，类型：%s", mediaFile.Media.Name, mediaFile.Media.TmdbId, mediaFile.Media.MediaType)
 	} else {
 		mediaFile.QueryRelation()
 	}
@@ -1169,17 +1146,6 @@ func (m *movieScrapeImpl) MakeMediaFromTMDB(mediaFile *models.ScrapeMediaFile, t
 	mediaFile.Name = mediaFile.Media.Name
 	mediaFile.Year = mediaFile.Media.Year
 	mediaFile.Save()
-}
-
-func (m *movieScrapeImpl) GetMovieRealName(sm *models.ScrapeMediaFile, name string, filetype string) string {
-	if filetype == "nfo" {
-		return fmt.Sprintf("%s.nfo", sm.NewVideoBaseName)
-	}
-	if sm.ScrapeType == models.ScrapeTypeOnly {
-		return fmt.Sprintf("%s-%s", sm.NewVideoBaseName, name)
-	} else {
-		return name
-	}
 }
 
 // 仅刮削的重新刮削逻辑：将对应刮削记录修改为待刮削
@@ -1212,7 +1178,7 @@ func (m *movieScrapeImpl) Rollback(mediaFile *models.ScrapeMediaFile) error {
 			helpers.AppLogger.Errorf("删除已上传的元数据文件失败：错误类型=%T", err)
 			return err
 		}
-		helpers.AppLogger.Infof("删除已上传的元数据文件成功：%v", files)
+		helpers.AppLogger.Debugf("删除已上传的元数据文件成功：%v", files)
 		// 字幕改名
 		if mediaFile.Media.SubtitleFiles != nil {
 			for _, sub := range mediaFile.Media.SubtitleFiles {

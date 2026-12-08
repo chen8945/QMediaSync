@@ -117,6 +117,29 @@ func InstallSystemdUpdate(archivePath, rootDir string) error {
 // renameInstallPath 供测试注入替换中途的失败。
 var renameInstallPath = os.Rename
 
+var (
+	startUpdateProcess = helpers.StartNewProcess
+	stopAppForRestart  = helpers.StopAppForRestart
+	executablePath     = os.Executable
+)
+
+// TriggerWindowsUpdate 启动独立的 Windows 更新子进程并触发当前进程优雅停机。
+func TriggerWindowsUpdate(configDir string) error {
+	exePath, err := executablePath()
+	if err != nil {
+		return fmt.Errorf("获取程序路径失败：%w", err)
+	}
+	updateDir := filepath.Join(configDir, "update")
+	if !helpers.PathExists(updateDir) {
+		return fmt.Errorf("更新目录不存在：%s", updateDir)
+	}
+	if !startUpdateProcess(exePath, updateDir) {
+		return errors.New("启动更新进程失败")
+	}
+	stopAppForRestart()
+	return nil
+}
+
 // InstallReleaseFiles 替换程序和 web_statics/，旧文件移到 rootDir/old/；任一步失败都恢复已处理的条目。
 // binaryName 由 Windows 或 systemd 更新入口指定；scripts/ 仅供 Docker 使用。
 func InstallReleaseFiles(srcDir, rootDir, binaryName string) (err error) {

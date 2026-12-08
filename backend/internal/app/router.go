@@ -293,13 +293,15 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.POST("/scrape/tvshow-categories", controllers.SaveTvshowCategory)         // 保存电视剧分类
 		api.DELETE("/scrape/movie-categories/:id", controllers.DeleteMovieCategory)   // 删除电影分类
 		api.DELETE("/scrape/tvshow-categories/:id", controllers.DeleteTvshowCategory) // 删除电视剧分类
-		api.GET("/scrape/pathes", controllers.GetScrapePathes)                        // 获取刮削路径列表
-		api.POST("/scrape/pathes", controllers.SaveScrapePath)                        // 保存刮削路径列表
-		api.DELETE("/scrape/pathes/:id", controllers.DeleteScrapePath)                // 删除刮削路径
-		api.GET("/scrape/pathes/:id", controllers.GetScrapePath)                      // 获取刮削路径详情
-		api.POST("/scrape/pathes/start", controllers.ScanScrapePath)                  // 扫描刮削路径
-		api.POST("/scrape/pathes/stop", controllers.StopScrape)                       // 停止刮削任务
-		api.POST("/scrape/pathes/toggle-cron", controllers.ToggleScrapePathCron)      // 关闭或开启刮削路径的定时刮削
+		api.GET("/scrape/paths", controllers.GetScrapePathes)                         // 获取刮削路径列表
+		api.POST("/scrape/paths", controllers.SaveScrapePath)                         // 保存刮削路径
+		api.DELETE("/scrape/paths/:id", controllers.DeleteScrapePath)                 // 删除刮削路径
+		api.GET("/scrape/paths/:id", controllers.GetScrapePath)                       // 获取刮削路径详情
+		api.POST("/scrape/paths/start", controllers.ScanScrapePath)                   // 扫描刮削路径
+		api.POST("/scrape/paths/stop", controllers.StopScrape)                        // 停止刮削任务
+		api.POST("/scrape/paths/toggle-cron", controllers.ToggleScrapePathCron)       // 关闭或开启刮削路径的定时刮削
+		api.POST("/scrape/sync-paths", controllers.SaveScrapeStrmPath)                // 保存刮削目录关联的同步目录
+		api.GET("/scrape/sync-paths", controllers.GetScrapeStrmPaths)                 // 获取刮削目录关联的同步目录
 		api.GET("/scrape/records", controllers.GetScrapeRecords)                      // 获取刮削记录
 		api.POST("/scrape/re-scrape", controllers.ReScrape)                           // 重新刮削记录
 		api.POST("/scrape/clear-failed", controllers.ClearFailedScrapeRecords)        // 清除所有刮削失败的记录
@@ -307,8 +309,6 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.DELETE("/scrape/records", controllers.DeleteScrapeMediaFile)              // 删除刮削记录
 		api.POST("/scrape/finish", controllers.FinishScrapeMediaFile)                 // 完成刮削记录
 		api.POST("/scrape/rename-failed", controllers.RenameFailedScrapeMediaFile)    // 标记所有失败的记录为待整理
-		api.POST("/scrape/sync-pathes", controllers.SaveScrapeStrmPath)               // 保存刮削目录关联的同步目录
-		api.GET("/scrape/sync-pathes", controllers.GetScrapeStrmPaths)                // 获取刮削目录关联的同步目录
 		api.GET("/scrape/tmdb-search", controllers.TmdbSearch)                        // 搜索 TMDB 媒体
 
 		api.GET("/upload/queue", controllers.UploadList)                                             // 获取上传队列列表

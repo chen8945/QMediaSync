@@ -50,11 +50,10 @@ const openedSubMenuTitles = (wrapper: VueWrapper) =>
     .map((subMenu) => subMenu.find('.el-sub-menu__title').text().trim())
 
 describe('侧边栏子菜单按 meta.parent 展开', () => {
-  // 这四个路由的路径前缀与所属一级菜单不一致，是路径前缀判断会出错的场景。
+  // 这些路由的路径前缀与所属一级菜单不一致，是路径前缀判断会出错的场景。
   it.each([
     ['/settings/strm', 'STRM 同步'],
-    ['/settings/tmdb', '刮削整理'],
-    ['/settings/ai', '刮削整理'],
+    ['/settings/scrape', '刮削整理'],
     ['/settings/category-strategy', '刮削整理'],
   ])('首屏进入 %s 时展开「%s」而不是路径前缀对应的菜单', async (path, expectedTitle) => {
     const { wrapper } = await createMenuHarness(path)
@@ -67,8 +66,11 @@ describe('侧边栏子菜单按 meta.parent 展开', () => {
   })
 
   it.each([
-    ['/settings/proxy', '系统设置'],
-    ['/settings/appearance', '系统设置'],
+    ['/settings/account-security', '系统设置'],
+    ['/settings/transfer-providers', '系统设置'],
+    ['/settings/operations', '系统设置'],
+    ['/directory-uploads', 'STRM 同步'],
+    ['/scrape-paths', '刮削整理'],
     ['/database/repair', '备份与恢复'],
     ['/upload-queue', '上传下载'],
     ['/sync-records', 'STRM 同步'],
@@ -98,11 +100,11 @@ describe('侧边栏子菜单按 meta.parent 展开', () => {
 
   // el-menu 只在初始化时读取一次 default-openeds，SPA 内跳转必须由菜单实例的 open() 兜底。
   it('SPA 内跳转到其他一级菜单下的页面时展开目标子菜单', async () => {
-    const { router, wrapper } = await createMenuHarness('/settings/tmdb')
+    const { router, wrapper } = await createMenuHarness('/settings/scrape')
 
     expect(openedSubMenuTitles(wrapper)).toEqual(['刮削整理'])
 
-    await router.push('/settings/user')
+    await router.push('/settings/account-security')
     await flushPromises()
 
     expect(findSubMenu(wrapper, '系统设置')?.classes()).toContain('is-opened')

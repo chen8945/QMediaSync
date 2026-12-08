@@ -26,7 +26,7 @@ describe('刮削记录 API', () => {
     const http = axios.create({ adapter, timeout: 12000 })
     await fetchScrapeRecords(http, {
       page: 3,
-      pageSize: 100,
+      page_size: 100,
       status: 'scrape_failed',
       type: 'tvshow',
       name: '剧名 & 空格',
@@ -54,7 +54,7 @@ describe('刮削记录 API', () => {
     ])
     expect(configs[0].params).toEqual({
       page: 3,
-      pageSize: 100,
+      page_size: 100,
       status: 'scrape_failed',
       type: 'tvshow',
       name: '剧名 & 空格',

@@ -17,7 +17,25 @@ import (
 
 // processCleanupDeletion 只处理收件时明确采用当前策略的工作。
 func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record models.EmbyWebhookRecord, input models.EmbyDeletionInput) error {
-	ctx, release, err := models.BeginEmbyDeletionExecution(ctx)
+	var savedPlan *models.EmbyDeletionPlan
+	if record.PlanJSON != "" {
+		var parsed models.EmbyDeletionPlan
+		if err := json.Unmarshal([]byte(record.PlanJSON), &parsed); err != nil {
+			return err
+		}
+		if err := parsed.Input.BindMediaServerType(record.MediaServerType); err != nil {
+			return err
+		}
+		if !parsed.Input.CleanupPolicy.AllowsJointBatch() {
+			return finishEmbyWebhook(ctx, record, models.EmbyWebhookUnresolved, "unsupported_cleanup_policy", 0, false)
+		}
+		if err := models.ValidateEmbyDeletionInputMetadata(parsed.Input); err != nil {
+			return finishEmbyWebhook(ctx, record, models.EmbyWebhookUnresolved, "invalid_metadata_evidence", 0, false)
+		}
+		savedPlan = &parsed
+	}
+	deletionScopes := models.EmbyDeletionScopesForInput(input, savedPlan)
+	ctx, release, err := models.BeginEmbyDeletionExecution(ctx, deletionScopes...)
 	if err != nil {
 		return err
 	}
@@ -55,19 +73,8 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 
 	var plan models.EmbyDeletionPlan
 	var supplementRetriesExhausted bool
-	if record.PlanJSON != "" {
-		if err := json.Unmarshal([]byte(record.PlanJSON), &plan); err != nil {
-			return err
-		}
-		if err := plan.Input.BindMediaServerType(record.MediaServerType); err != nil {
-			return err
-		}
-		if !plan.Input.CleanupPolicy.AllowsJointBatch() {
-			return finishEmbyWebhook(ctx, record, models.EmbyWebhookUnresolved, "unsupported_cleanup_policy", 0, false)
-		}
-		if err := models.ValidateEmbyDeletionInputMetadata(plan.Input); err != nil {
-			return finishEmbyWebhook(ctx, record, models.EmbyWebhookUnresolved, "invalid_metadata_evidence", 0, false)
-		}
+	if savedPlan != nil {
+		plan = *savedPlan
 	} else {
 		supplements, supplementIssues, supplementErr := prepareEmbyDeletionSupplements(ctx, input, worker.provider, verify, record.Attempts+1 >= webhookMaxAttempts)
 		if supplementErr != nil {

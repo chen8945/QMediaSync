@@ -248,3 +248,51 @@ func TestDownloadFileUsesOutboundProxyAndBoundedStreaming(t *testing.T) {
 		}
 	})
 }
+
+func TestDownloadFileStreamContextModes(t *testing.T) {
+	oldLogger := AppLogger
+	AppLogger = &QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { AppLogger = oldLogger })
+
+	for _, mode := range []string{"status", "truncated", "chunked", "redirect"} {
+		t.Run(mode, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.UserAgent() != "metadata-test" {
+					t.Error("missing UA")
+				}
+				if mode == "status" {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				if mode == "truncated" {
+					w.Header().Set("Content-Length", "20")
+					_, _ = io.WriteString(w, "short")
+					return
+				}
+				if mode == "redirect" && r.URL.Path == "/" {
+					http.Redirect(w, r, "http://"+r.Host+"/file", http.StatusFound)
+					return
+				}
+				w.(http.Flusher).Flush()
+				_, _ = io.WriteString(w, "new")
+			}))
+			defer server.Close()
+			var got string
+			err := DownloadFileStreamContext(context.Background(), server.URL, "metadata-test", func(r io.Reader) error {
+				b, readErr := io.ReadAll(r)
+				if readErr != nil {
+					return readErr
+				}
+				got = string(b)
+				return nil
+			})
+			success := mode == "chunked" || mode == "redirect"
+			if (err == nil) != success {
+				t.Fatalf("err=%v", err)
+			}
+			if success && got != "new" {
+				t.Fatalf("got %q, want %q", got, "new")
+			}
+		})
+	}
+}

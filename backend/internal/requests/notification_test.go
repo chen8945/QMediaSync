@@ -138,4 +138,13 @@ func TestNotificationRequestValidate(t *testing.T) {
 			t.Fatal("ValidateUpdate() error = nil, want error")
 		}
 	})
+
+	t.Run("测试渠道连接校验 channel_id", func(t *testing.T) {
+		if err := (TestNotificationChannelRequest{ChannelID: 1}).Validate(); err != nil {
+			t.Fatalf("Validate() error = %v", err)
+		}
+		if err := (TestNotificationChannelRequest{ChannelID: 0}).Validate(); err == nil {
+			t.Fatal("Validate(0) error = nil, want error")
+		}
+	})
 }

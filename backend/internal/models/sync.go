@@ -440,7 +440,7 @@ func (s *Sync) UpdateStatus(ctx context.Context, status SyncStatus) error {
 	}
 	s.Status, s.UpdatedAt = status, updated.UpdatedAt
 	s.broadcastSyncTaskEvent(realtime.EventSyncTaskUpdated)
-	s.Logger.Infof("更新任务状态：%s => %s", SyncStatusText[oldStatus], SyncStatusText[status])
+	s.Logger.Debugf("更新任务状态：%s => %s", SyncStatusText[oldStatus], SyncStatusText[status])
 	return nil
 }
 
@@ -481,7 +481,7 @@ func (s *Sync) UpdateSubStatus(ctx context.Context, subStatus SyncSubStatus) err
 	}
 	s.UpdatedAt = updateSync.UpdatedAt
 	s.broadcastSyncTaskEvent(realtime.EventSyncTaskUpdated)
-	s.Logger.Infof("更新任务子状态：%s => %s", SyncSubStatusText[oldSubStatus], SyncSubStatusText[subStatus])
+	s.Logger.Debugf("更新任务子状态：%s => %s", SyncSubStatusText[oldSubStatus], SyncSubStatusText[subStatus])
 	return nil
 }
 
@@ -500,7 +500,7 @@ func (s *Sync) InitLogger() {
 	os.MkdirAll(logDir, 0755)
 	logFileName := filepath.Join(helpers.SyncLogDir(), helpers.SyncLogFileName(s.ID))
 	s.Logger = helpers.NewLogger(logFileName, true, false)
-	s.Logger.Infof("创建同步日志文件：%s", logFileName)
+	s.Logger.Debugf("创建同步日志文件：%s", logFileName)
 }
 
 func GetSyncByID(id uint) (*Sync, error) {

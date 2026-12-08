@@ -23,7 +23,7 @@ func (s *SyncStrm) Start115PathDispathcer() error {
 	parentIds := make(map[string]bool)
 	c := s.memSyncCache.Count()
 	if c == 0 {
-		s.Sync.Logger.Infof("同步缓存中没有文件记录需要处理")
+		s.Sync.Logger.Debugf("同步缓存中没有文件记录需要处理")
 		return s.apply115Paths()
 	}
 	fileItems := s.memSyncCache.GetAllFile()
@@ -95,7 +95,7 @@ func (s *SyncStrm) Start115PathDispathcer() error {
 	if err := s.apply115Paths(); err != nil {
 		return err
 	}
-	s.Sync.Logger.Infof("结束路径补全任务")
+	s.Sync.Logger.Debugf("结束路径补全任务")
 	return nil
 }
 

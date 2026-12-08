@@ -87,9 +87,9 @@ const createHTTP = (row: ScrapePath = directory) => ({
       config?: { params?: Record<string, unknown> },
     ) => Promise<ReturnType<typeof success>>
   >(async (url) => {
-    if (url.endsWith('/scrape/pathes')) return success([{ ...row }])
-    if (url.endsWith('/scrape/pathes/12')) return success({ ...row })
-    if (url.endsWith('/scrape/sync-pathes')) return success([8])
+    if (url.endsWith('/scrape/paths')) return success([{ ...row }])
+    if (url.endsWith('/scrape/paths/12')) return success({ ...row })
+    if (url.endsWith('/scrape/sync-paths')) return success([8])
     if (url.endsWith('/sync/path-list'))
       return success({ list: [{ id: 8, source_type: '115', remote_path: '/strm' }] })
     return success([])
@@ -227,7 +227,7 @@ describe('刮削目录表单', () => {
     await save.trigger('click')
     await flushPromises()
     expect(http.post).toHaveBeenCalledWith(
-      '/api/scrape/pathes',
+      '/api/scrape/paths',
       expect.objectContaining({ id: 12, source_path: '/media' }),
       expect.any(Object),
     )
@@ -269,7 +269,7 @@ describe('刮削目录表单', () => {
 
     expect(http.post).toHaveBeenCalledTimes(1)
     expect(http.post).toHaveBeenCalledWith(
-      '/api/scrape/pathes',
+      '/api/scrape/paths',
       expect.objectContaining({ id: 12, file_name_template: 'keep {title}', max_threads: 5 }),
       expect.any(Object),
     )
@@ -308,7 +308,7 @@ describe('刮削目录表单', () => {
     const wrapper = await mountPage(AppScrapePathForm)
     await clickButton(wrapper, '保存修改')
     expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith('编辑刮削目录成功')
-    expect(router.replace).toHaveBeenCalledExactlyOnceWith({ name: 'scrape-pathes' })
+    expect(router.replace).toHaveBeenCalledExactlyOnceWith({ name: 'scrape-paths' })
   })
 
   it('目录已保存但定时应用失败仍返回列表，保留本次 AI 提示词和定时设置', async () => {
@@ -329,7 +329,7 @@ describe('刮削目录表单', () => {
     await clickButton(wrapper, '保存修改')
 
     expect(http.post).toHaveBeenCalledWith(
-      '/api/scrape/pathes',
+      '/api/scrape/paths',
       expect.objectContaining({
         id: 12,
         enable_ai: 'assist',
@@ -344,7 +344,7 @@ describe('刮削目录表单', () => {
     )
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(ElMessage.error).not.toHaveBeenCalled()
-    expect(router.replace).toHaveBeenCalledExactlyOnceWith({ name: 'scrape-pathes' })
+    expect(router.replace).toHaveBeenCalledExactlyOnceWith({ name: 'scrape-paths' })
   })
 
   it('Cron 验证保留修剪规则，安全校验失败不覆盖已输入表达式或描述', async () => {
@@ -394,7 +394,7 @@ describe('刮削目录实时刷新', () => {
     callback!()
   }
   const pathReadCount = (http: ReturnType<typeof createHTTP>) =>
-    http.get.mock.calls.filter(([url]) => url.endsWith('/scrape/pathes')).length
+    http.get.mock.calls.filter(([url]) => url.endsWith('/scrape/paths')).length
 
   it('密集事件只保留一个待刷新请求，重连的全量读取优先于状态刷新', async () => {
     const first = createDeferred<ReturnType<typeof success>>()
@@ -532,7 +532,7 @@ describe('刮削目录列表', () => {
     const wrapper = await mountPage(AppScrapePathes, http)
     if (action === 'stop') await confirmStop(wrapper)
     else await clickButton(wrapper, label)
-    expect(http.post).toHaveBeenCalledExactlyOnceWith(`/api/scrape/pathes/${action}`, { id: 12 })
+    expect(http.post).toHaveBeenCalledExactlyOnceWith(`/api/scrape/paths/${action}`, { id: 12 })
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('任务状态冲突')
     expect(wrapper.get(`button[aria-label="${label}"]`).classes()).not.toContain('is-loading')
@@ -753,7 +753,7 @@ describe('刮削目录列表', () => {
     await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
     await clickButton(dialog, '确定')
-    expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/scrape/sync-pathes', {
+    expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/scrape/sync-paths', {
       scrape_path_id: 12,
       sync_path_ids: [8],
     })
@@ -786,7 +786,7 @@ describe('刮削目录列表', () => {
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
 
-  it.each(['/sync/path-list', '/scrape/sync-pathes'])(
+  it.each(['/sync/path-list', '/scrape/sync-paths'])(
     '%s 仍在加载时禁止提交未知关联',
     async (endpoint) => {
       const pending = createDeferred<ReturnType<typeof success>>()
@@ -809,7 +809,7 @@ describe('刮削目录列表', () => {
     },
   )
 
-  it.each(['/sync/path-list', '/scrape/sync-pathes'])(
+  it.each(['/sync/path-list', '/scrape/sync-paths'])(
     '%s 加载失败禁止保存，重新加载成功后允许明确清空关联',
     async (endpoint) => {
       let failed = true
@@ -838,7 +838,7 @@ describe('刮削目录列表', () => {
       dialog.findComponent(ElSelect).vm.$emit('update:modelValue', [])
       await flushPromises()
       await clickButton(dialog, '确定')
-      expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/scrape/sync-pathes', {
+      expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/scrape/sync-paths', {
         scrape_path_id: 12,
         sync_path_ids: [],
       })
@@ -852,14 +852,14 @@ describe('刮削目录列表', () => {
       const http = createHTTP({ ...directory, source_type: '115' })
       const get = http.get.getMockImplementation()!
       http.get.mockImplementation((url, config) => {
-        if (url.endsWith('/scrape/pathes'))
+        if (url.endsWith('/scrape/paths'))
           return Promise.resolve(
             success([
               { ...directory, source_type: '115' },
               { ...directory, id: 13, source_type: '115' },
             ]),
           )
-        if (url.endsWith('/scrape/sync-pathes'))
+        if (url.endsWith('/scrape/sync-paths'))
           return config?.params?.scrape_path_id === 12
             ? pending.promise
             : Promise.resolve(success([9]))
@@ -893,7 +893,7 @@ describe('刮削目录列表', () => {
       expect(dialog.text()).not.toContain('请求安全校验失败')
       expect(ElMessage.error).not.toHaveBeenCalled()
       await clickButton(dialog, '确定')
-      expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/scrape/sync-pathes', {
+      expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/scrape/sync-paths', {
         scrape_path_id: 13,
         sync_path_ids: [9],
       })
@@ -953,7 +953,7 @@ describe('刮削目录列表', () => {
     const http = createHTTP({ ...directory, source_type: '115' })
     const get = http.get.getMockImplementation()!
     http.get.mockImplementation((url, config) =>
-      url.endsWith('/scrape/sync-pathes') ? Promise.reject(error) : get(url, config),
+      url.endsWith('/scrape/sync-paths') ? Promise.reject(error) : get(url, config),
     )
     const wrapper = await mountPage(AppScrapePathes, http)
     await clickButton(wrapper, '关联同步目录')
@@ -972,7 +972,7 @@ describe('刮削目录列表', () => {
     const http = createHTTP({ ...directory, source_type: '115' })
     const get = http.get.getMockImplementation()!
     http.get.mockImplementation((url, config) =>
-      url.endsWith('/scrape/sync-pathes') ? pending.promise : get(url, config),
+      url.endsWith('/scrape/sync-paths') ? pending.promise : get(url, config),
     )
     const wrapper = await mountPage(AppScrapePathes, http)
     await clickButton(wrapper, '关联同步目录')
@@ -1013,7 +1013,7 @@ describe('刮削目录列表', () => {
     const http = createHTTP()
     const baseGet = http.get.getMockImplementation()!
     http.get.mockImplementation((url, config) =>
-      url.endsWith('/scrape/pathes') ? Promise.resolve(success(rows)) : baseGet(url, config),
+      url.endsWith('/scrape/paths') ? Promise.resolve(success(rows)) : baseGet(url, config),
     )
 
     const wrapper = await mountPage(AppScrapePathes, http)

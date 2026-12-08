@@ -6,7 +6,7 @@
 >
 > 修改时机：修改 SSE 路由、事件 payload、快照、回放、心跳、断线恢复或浏览器降级行为时必须更新本文档。
 >
-> 相关代码：`backend/internal/controllers/event_stream.go`、`backend/internal/controllers/log_stream.go`、`backend/internal/realtime/`、`frontend/src/`。
+> 相关代码：`backend/internal/httpapi/sse.go`、`backend/internal/controllers/event_stream.go`、`backend/internal/controllers/log_stream.go`、`backend/internal/controllers/sync_task_stream.go`、`backend/internal/logstream/`、`backend/internal/realtime/`、`frontend/src/`。
 
 QMediaSync 使用 Server-Sent Events（SSE）提供只读实时更新。启动、暂停、重试、删除等操作仍通过既有受鉴权与 CSRF 保护的 HTTP API 执行；SSE 只负责服务端到浏览器的状态推送。
 
@@ -28,7 +28,7 @@ QMediaSync 使用 Server-Sent Events（SSE）提供只读实时更新。启动�
 
 生产环境由后端在同一 origin 托管前端。Vite 开发服务器把相对 `/api` 代理到 `http://localhost:12333`，因此 axios 与 `EventSource` 都使用 `/api/...`，不需要跨 origin Cookie、`withCredentials` 或额外 URL 构造工具。本期不提供旧协议兼容路由或跨 origin SSE 专项支持。
 
-每条流响应为 `text/event-stream`，设置 `Cache-Control: no-cache` 与 `X-Accel-Buffering: no`。建立订阅后会立即写入注释帧，之后每 15 秒发送注释心跳；应用停机时会先取消实时流，再关闭 HTTP server。
+每条流响应为 `text/event-stream`，设置 `Cache-Control: no-cache` 与 `X-Accel-Buffering: no`。帧编码统一使用基于 Go 标准库的 `httpapi.WriteSSEEvent` 与 `httpapi.WriteSSEComment`（不再依赖第三方 `gin-contrib/sse` 或 `c.SSEvent`）：写出前剥离 `event`/`id` 中的换行与 NUL 字符防止帧注入，先完成 JSON 序列化再整帧写出避免半截帧泄漏。建立订阅后会立即写入注释帧，之后每 15 秒发送注释心跳；应用停机时会先取消实时流并排空 `logstream.GlobalManager.Close()`，再关闭 HTTP server。
 
 ## 全局业务事件
 
@@ -84,7 +84,7 @@ QMediaSync 使用 Server-Sent Events（SSE）提供只读实时更新。启动�
 
 ## 日志 tailer 与事件字段
 
-通用日志与同步任务日志共享 `logstream.GlobalManager`，按绝对路径复用 tailer。tailer 发现文件缺失、截断、轮转或订阅者缓冲满时会通知 `resync_required` 或结束慢订阅；不会阻塞同步、上传、下载或刮削业务。
+通用日志与同步任务日志共享 `logstream.GlobalManager`，按绝对路径复用 tailer（`backend/internal/logstream/tailer.go`）。每个 tailer 默认通过监听日志父目录的 `fsnotify` 事件即时唤醒读取新行（辅以 `3s` 安全兜底轮询与 `40ms` 轮转宽限期）；仅在 `fsnotify` 不可用时平滑退回 `250ms` 定时轮询。订阅注册在释放 `Manager.mu` 锁后再执行磁盘补读与 watcher 就绪等待，避免慢 I/O 阻塞其他日志流；应用停机时调用 `logstream.GlobalManager.Close()` 停止并等待全部活跃 tailer 退出，彻底释放 `fsnotify` 句柄和协程。tailer 发现文件缺失、截断、轮转或订阅者缓冲满时会通知 `resync_required` 或结束慢订阅，不会阻塞同步、上传、下载或刮削业务。
 
 历史日志与 cursor 补读按完整行读取，正常长行不受 64 KiB／1 MiB 的固定上限影响。历史 `direction=forward` 保持从指定位置向文件头取行、按新到旧返回，`backward` 保持向 EOF 读取；分页位置按真实字节落在完整行边界。静态历史接受无换行的 EOF 尾行；内部尾读返回固定读取终点，HTTP 实时 cursor 指向最后完整换行。历史页正文软预算约 2 MiB，跨越预算的单行保持完整。
 

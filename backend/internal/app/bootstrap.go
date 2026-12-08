@@ -20,16 +20,20 @@ import (
 	"qmediasync/internal/emby"
 	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/logging"
+	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
 	"qmediasync/internal/notification"
 	"qmediasync/internal/notificationmanager"
 	"qmediasync/internal/openlist"
 	"qmediasync/internal/playback"
 	"qmediasync/internal/realtime"
+	"qmediasync/internal/scrape"
 	"qmediasync/internal/synccron"
 	"qmediasync/internal/syncstrm"
 	"qmediasync/internal/taskcontrol"
 	"qmediasync/internal/telegram"
+	"qmediasync/internal/transfer"
 	v115open "qmediasync/internal/v115/openapi"
 )
 
@@ -43,7 +47,7 @@ func (app *App) StartDatabase() error {
 	if helpers.GlobalConfig.Db.Engine == helpers.DbEngineSqlite {
 		// 如果是 SQLite，直接初始化 SQLite 连接
 		sqliteFile := filepath.Join(helpers.ConfigDir, helpers.GlobalConfig.Db.SqliteFile)
-		helpers.AppLogger.Infof("SQLite 数据库文件路径：%s", sqliteFile)
+		helpers.AppLogger.Debugf("SQLite 数据库文件路径：%s", sqliteFile)
 		db.Db = db.InitSqlite3(sqliteFile)
 		if err := models.Migrate(); err != nil {
 			return err
@@ -106,15 +110,48 @@ func initTimeZone() {
 
 // registerCrossLayerHooks 在启动早期统一注册跨层领域回调，保持 models 包零反向依赖。
 func registerCrossLayerHooks() {
+	mediautil.SetLoggerProvider(func() *logging.QLogger { return helpers.AppLogger })
+	emby.RegisterOrchestrationHooks()
+	transfer.RegisterHooks()
+	scrape.RegisterHooks()
 	models.SetOnAccountSourceChangedHook(playback.InvalidateAccountSourceCache)
 	models.SetDirectoryUploadPureUploadCleanupHook(directoryupload.CleanupPureUploadSourceTask)
 	models.SetStrmGenerationEnqueueHook(syncstrm.NotifyStrmGenerationQueue)
+	models.SetOnDownloadTaskStatusChangedHook(emby.HandleDownloadTaskStatusChanged)
+	v115open.SetTokenInvalidCallback(models.HandleV115TokenInvalid)
+	openlist.SetTokenSaveCallback(models.HandleOpenListTokenSaveSync)
+	synccron.SetBackupCronCallback(func() {
+		backup.Backup(models.BackupTypeAuto, "定时备份")
+	})
+	syncstrm.SetStrmSyncCompleteCallback(func(scrapePathIDs []uint) {
+		for _, scrapePathID := range scrapePathIDs {
+			scrapePath := models.GetScrapePathByID(scrapePathID)
+			if scrapePath == nil {
+				helpers.AppLogger.Errorf("获取刮削目录失败：%v", scrapePathID)
+				continue
+			}
+			taskObj := &synccron.NewSyncTask{
+				ID:           scrapePathID,
+				SourcePath:   "",
+				SourcePathId: "",
+				TargetPath:   "",
+				AccountId:    scrapePath.AccountId,
+				SourceType:   scrapePath.SourceType,
+				IsFile:       false,
+				TaskType:     synccron.SyncTaskTypeScrape,
+			}
+			if err := synccron.AddNewSyncTask(taskObj); err != nil {
+				helpers.AppLogger.Errorf("添加刮削任务失败：%v", err)
+			} else {
+				helpers.AppLogger.Infof("已创建刮削任务并加入队列，刮削目录 ID：%d", scrapePathID)
+			}
+		}
+	})
 }
 
 func initOthers() error {
 	registerCrossLayerHooks()
-	helpers.InitEventBus() // 初始化事件总线
-	models.LoadSettings()  // 从数据库加载设置并发布 configruntime 快照
+	models.LoadSettings() // 从数据库加载设置并发布 configruntime 快照
 	snap := configruntime.Current()
 	db.InitCacheWithSize(snap.Advanced.CacheSizeBytes)
 	httpProxy := snap.Advanced.OutboundProxyURL
@@ -136,7 +173,7 @@ func initOthers() error {
 	}
 	baidupan.SetAPIRateLimit(snap.Transfer.BaiduPanAPIQPS)
 	threadSettings := models.GetThreadSettingsSnapshot()
-	helpers.AppLogger.Infof("已加载配置，准备初始化 115 请求队列，线程数：%d", threadSettings.FileDetailThreads)
+	helpers.AppLogger.Debugf("已加载配置，准备初始化 115 请求队列，线程数：%d", threadSettings.FileDetailThreads)
 	qps := threadSettings.FileDetailThreads
 	if qps <= 0 {
 		qps = 2
@@ -144,8 +181,8 @@ func initOthers() error {
 	v115open.SetGlobalExecutorConfig(qps, qps*60, qps*3600)
 	openlist.SetRateLimitConfig(threadSettings.OpenlistQPS, threadSettings.OpenlistRetry, threadSettings.OpenlistRetryDelay)
 	models.LoadScrapeSettings()
-	models.InitDQ()
-	models.InitUQ()
+	transfer.InitDownloadQueue()
+	transfer.InitUploadQueue()
 	if err := recoverTransferQueues(); err != nil {
 		return err
 	}
@@ -169,8 +206,6 @@ func initOthers() error {
 	factory.Stop = func(ctx context.Context) error { return errors.Join(telegramRuntime.Stop(ctx), tasks.Stop(ctx)) }
 	notificationmanager.GlobalEnhancedNotificationManager = notificationmanager.NewEnhancedNotificationManager(db.Db, models.GetHTTPProxy, factory)
 	models.InitNotificationManager()
-	helpers.SubscribeSync(helpers.V115TokenInValidEvent, models.HandleV115TokenInvalid)
-	helpers.SubscribeSync(helpers.SaveOpenListTokenEvent, models.HandleOpenListTokenSaveSync)
 	models.FailAllRunningSyncTasks() // 将所有运行中的同步任务设置为失败状态
 	ledgerCtx, cancelLedger := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := syncstrm.InitSyncBackgroundService(ledgerCtx); err != nil {
@@ -205,36 +240,6 @@ func initOthers() error {
 	models.UpdateScrapeMediaStatus(models.ScrapeMediaStatusScraping, models.ScrapeMediaStatusScanned, 0)
 	// 将所有整理中的记录改为待整理
 	models.UpdateScrapeMediaStatus(models.ScrapeMediaStatusRenaming, models.ScrapeMediaStatusScraped, 0)
-	helpers.Subscribe(helpers.BackupCronEevent, func(event helpers.Event) {
-		backup.Backup(models.BackupTypeAuto, "定时备份")
-	})
-	helpers.Subscribe(helpers.StrmSyncCompleteEvent, func(event helpers.Event) {
-		// 触发关联的刮削任务
-		scrapePathIds := event.Data.([]uint)
-		// 将任务添加到队列中
-		for _, scrapePathId := range scrapePathIds {
-			scrapePath := models.GetScrapePathByID(scrapePathId)
-			if scrapePath == nil {
-				helpers.AppLogger.Errorf("获取刮削目录失败：%v", scrapePathId)
-				continue
-			}
-			taskObj := &synccron.NewSyncTask{
-				ID:           scrapePathId,
-				SourcePath:   "",
-				SourcePathId: "",
-				TargetPath:   "",
-				AccountId:    scrapePath.AccountId,
-				SourceType:   scrapePath.SourceType,
-				IsFile:       false,
-				TaskType:     synccron.SyncTaskTypeScrape,
-			}
-			if err := synccron.AddNewSyncTask(taskObj); err != nil {
-				helpers.AppLogger.Errorf("添加刮削任务失败：%v", err)
-			} else {
-				helpers.AppLogger.Infof("创建刮削任务成功并已添加到执行队列，刮削目录 ID：%d", scrapePathId)
-			}
-		}
-	})
 	if err := directoryops.Default.StartDefault(db.Db); err != nil {
 		return fmt.Errorf("恢复目录操作失败：%w", err)
 	}
@@ -357,7 +362,7 @@ func recoverTransferQueues() error {
 	if err := models.UpdateUploadingToPending(); err != nil {
 		return fmt.Errorf("恢复上传任务失败：%w", err)
 	}
-	models.GlobalDownloadQueue.Start()
-	models.GlobalUploadQueue.Start()
+	transfer.DefaultDownloadQueue.Start()
+	transfer.DefaultUploadQueue.Start()
 	return nil
 }

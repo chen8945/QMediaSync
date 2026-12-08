@@ -140,7 +140,7 @@ func (s *SyncStrm) Preload115Dirs(firstFileId string) error {
 					PathId: pathItem.PathId,
 					Depth:  item.Depth + 1,
 				}
-				s.Sync.Logger.Infof("预取 115 目录，递归处理子目录：%s", subItem.Path)
+				s.Sync.Logger.Debugf("预取 115 目录，递归处理子目录：%s", subItem.Path)
 				enqueue(subItem)
 			}
 		}
@@ -210,7 +210,7 @@ func (s *SyncStrm) GetDepth(pathes []v115open.FileDetailPath) uint {
 		return 3
 	}
 	depth = max(1, depth)
-	s.Sync.Logger.Infof("按真实目录组件计算预取深度：root_id=%q，depth=%d", s.SourcePathId, depth)
+	s.Sync.Logger.Debugf("按真实目录组件计算预取深度：root_id=%q，depth=%d", s.SourcePathId, depth)
 	return uint(depth)
 }
 

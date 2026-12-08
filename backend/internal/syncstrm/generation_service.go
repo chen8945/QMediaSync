@@ -17,6 +17,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/directoryupload"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
 	syncscope "qmediasync/internal/strm/scope"
 	v115open "qmediasync/internal/v115/openapi"
@@ -314,7 +315,7 @@ func (service *StrmGenerationService) prepareGenerationFile(ctx context.Context,
 			release()
 			return nil, nil, nil, nil, err
 		}
-		syncer, err := service.buildGenerationSyncer(syncPath, account, configs)
+		syncer, err := service.buildGenerationSyncerForTask(ctx, syncPath, account, task, configs)
 		if err != nil || syncer == nil {
 			release()
 			if err == nil {
@@ -500,7 +501,7 @@ func copyDirectoryUploadMetadata(syncer *SyncStrm, task *models.StrmGenerationTa
 		return err
 	}
 
-	baseline, err := helpers.MetadataFingerprint(targetPath)
+	baseline, err := mediautil.MetadataFingerprint(targetPath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -508,7 +509,7 @@ func copyDirectoryUploadMetadata(syncer *SyncStrm, task *models.StrmGenerationTa
 	if mtime == 0 {
 		mtime = info.ModTime().Unix()
 	}
-	if err := helpers.CopyMetadataFile(sourcePath, targetPath, baseline, info.Size(), mtime, func(string) error {
+	if err := mediautil.CopyMetadataFile(sourcePath, targetPath, baseline, info.Size(), mtime, func(string) error {
 		currentPath, err := filepath.EvalSymlinks(sourcePath)
 		if err != nil {
 			return err
@@ -678,7 +679,7 @@ func (service *StrmGenerationService) expandDirectoryScan(ctx context.Context, t
 	if err != nil {
 		return 0, err
 	}
-	syncer, err := service.buildGenerationSyncer(syncPath, account, configs)
+	syncer, err := service.buildGenerationSyncerForTask(ctx, syncPath, account, task, configs)
 	if err != nil {
 		return 0, err
 	}
@@ -1431,6 +1432,9 @@ func ProcessPendingStrmGenerationTasks(ctx context.Context, service *StrmGenerat
 				return processed, nil
 			}
 			if errors.Is(err, errGenerationDependencyWait) || errors.Is(err, errGenerationDependencyCheck) {
+				if helpers.AppLogger != nil {
+					helpers.AppLogger.Debugf("[STRM 生成] 任务 #%d 等待前序依赖完成，退回待处理：%v", task.ID, err)
+				}
 				if saveErr := task.ReturnPending(); saveErr != nil {
 					return processed, errors.Join(err, saveErr)
 				}
@@ -1463,6 +1467,9 @@ func ProcessPendingStrmGenerationTasks(ctx context.Context, service *StrmGenerat
 			continue
 		}
 		if result != nil && result.SkipReason != "" {
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Debugf("[STRM 生成] 任务 #%d 已跳过，原因：%s", task.ID, result.SkipReason)
+			}
 			if _, err := task.MarkSkipping(result.SkipReason); err != nil {
 				return processed, err
 			}

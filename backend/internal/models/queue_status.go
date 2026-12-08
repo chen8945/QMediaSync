@@ -53,14 +53,34 @@ func queryQueueStatusSnapshot(model any, running bool) QueueStatusSnapshot {
 	return buildQueueStatusSnapshot(running, rows)
 }
 
+// QueryDownloadQueueStatusSnapshot 结合运行状态查询下载队列数据库任务统计。
+func QueryDownloadQueueStatusSnapshot(running bool) QueueStatusSnapshot {
+	return queryQueueStatusSnapshot(&DbDownloadTask{}, running)
+}
+
+// QueryUploadQueueStatusSnapshot 结合运行状态查询上传队列数据库任务统计。
+func QueryUploadQueueStatusSnapshot(running bool) QueueStatusSnapshot {
+	return queryQueueStatusSnapshot(&DbUploadTask{}, running)
+}
+
 // GetDownloadQueueStatusSnapshot 获取下载队列状态快照。
 func GetDownloadQueueStatusSnapshot() QueueStatusSnapshot {
-	running := GlobalDownloadQueue != nil && GlobalDownloadQueue.IsRunning()
-	return queryQueueStatusSnapshot(&DbDownloadTask{}, running)
+	running := false
+	if hooks := getTransferHooks(); hooks != nil && hooks.HasDefaultDownloadQueue != nil && hooks.HasDefaultDownloadQueue() && hooks.IsDownloadQueueRunning != nil {
+		running = hooks.IsDownloadQueueRunning()
+	} else {
+		running = GlobalDownloadQueue != nil && GlobalDownloadQueue.IsRunning()
+	}
+	return QueryDownloadQueueStatusSnapshot(running)
 }
 
 // GetUploadQueueStatusSnapshot 获取上传队列状态快照。
 func GetUploadQueueStatusSnapshot() QueueStatusSnapshot {
-	running := GlobalUploadQueue != nil && GlobalUploadQueue.IsRunning()
-	return queryQueueStatusSnapshot(&DbUploadTask{}, running)
+	running := false
+	if hooks := getTransferHooks(); hooks != nil && hooks.HasDefaultUploadQueue != nil && hooks.HasDefaultUploadQueue() && hooks.IsUploadQueueRunning != nil {
+		running = hooks.IsUploadQueueRunning()
+	} else {
+		running = GlobalUploadQueue != nil && GlobalUploadQueue.IsRunning()
+	}
+	return QueryUploadQueueStatusSnapshot(running)
 }

@@ -39,8 +39,8 @@
 - [数据库 schema 与迁移](reference/database-schema.md)：表、字段、索引、时间策略、稳定存储值和迁移版本。
 - [刮削命名模板与其他类型 NFO](reference/scrape-rename-templates.md)：命名模板渲染与回退规则、其他类型的 NFO 兼容范围和番号取值顺序。
 - [账号授权与更换](reference/account-authorization.md)：账号关联、同来源校验、授权会话、QR/OAuth 传递、OpenList 凭据回写和原子落库契约。
-- [同步目录聚合 API](reference/sync-path-api.md)：同步目录和目录监控上传规则的原子写入、幂等与错误契约。
-- [STRM Webhook](reference/strm-webhook.md)：外部程序创建 STRM 任务的 API、字段、响应和幂等边界。
+- [同步目录与目录监控 API](reference/sync-path-api.md)：同步目录聚合保存、删除处置、关联刮削，以及独立目录监控规则（`/api/directory-uploads*`）的 HTTP 契约。
+- [STRM Webhook 与任务查询](reference/strm-webhook.md)：外部程序通过 6 个规范路由提交、查询和取消 STRM 任务的 API、字段、响应与幂等边界。
 - [飞牛影视反代 API](reference/fnos-proxy-api.md)：保存与应用、实际运行状态、兼容协议与原生网页接管、来源缓存与内部转交契约。
 - [任务来源](reference/task-sources.md)：下载、上传和同步队列的机器值与前端映射。
 - [完整配置示例](examples/config.yaml)：`config/config.yaml` 的最小引导配置项和注释（业务及日志/代理配置见数据库）。

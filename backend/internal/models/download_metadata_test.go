@@ -17,6 +17,7 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/mediautil"
 	"qmediasync/internal/testfs"
 )
 
@@ -61,7 +62,7 @@ func TestMetadataDownloadSourceHashes(t *testing.T) {
 					t.Fatal(err)
 				}
 				var err error
-				baseline, err = helpers.MetadataFingerprint(target)
+				baseline, err = mediautil.MetadataFingerprint(target)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -108,7 +109,7 @@ func TestMetadataDownloadSourceHashes(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
 					t.Fatalf("download error=%v, want %q", err, tt.wantError)
 				}
-				current, err := helpers.MetadataFingerprint(target)
+				current, err := mediautil.MetadataFingerprint(target)
 				if err != nil || current != baseline {
 					t.Fatalf("failed download changed old metadata: fingerprint=%q error=%v", current, err)
 				}
@@ -156,7 +157,7 @@ func TestMetadataDownloadRecovery(t *testing.T) {
 			if err := os.WriteFile(target, []byte("old"), 0644); err != nil {
 				t.Fatal(err)
 			}
-			baseline, err := helpers.MetadataFingerprint(target)
+			baseline, err := mediautil.MetadataFingerprint(target)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -244,7 +245,7 @@ func testMetadataDownloadMigration(t *testing.T, conn *gorm.DB) {
 	if err := os.WriteFile(target, []byte("old"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	baseline, err := helpers.MetadataFingerprint(target)
+	baseline, err := mediautil.MetadataFingerprint(target)
 	if err != nil {
 		t.Fatal(err)
 	}

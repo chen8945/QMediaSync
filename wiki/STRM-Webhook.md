@@ -1,53 +1,84 @@
 # STRM Webhook：让外部程序触发 STRM 生成
 
-外部程序把视频保存到 115 网盘后，可以调用 STRM Webhook，通知 QMediaSync 为这些文件生成本地 STRM。它不会替外部程序上传视频，也不需要为每个新文件重新扫描整个同步目录。
+外部程序将视频保存到网盘或本地目录后，可以调用 STRM Webhook，通知 QMediaSync 为指定文件或目录生成、更新或删除本地 STRM，而无需重新扫描整个同步目录。它不会替外部程序上传视频。
 
-**此功能仍处于测试阶段，目前只支持 115 网盘。** 建议先用少量文件确认路径、生成结果和失败处理，再接入自动化流程。「STRM 同步 → STRM 设置」底部会显示测试阶段说明，目前没有单独的 Webhook 启用开关。
+当前 STRM Webhook 已支持全部 **4 类来源**：**115 网盘（`115`）、百度网盘（`baidupan`）、OpenList（`openlist`）和本地目录（`local`）**。
+
+> 如果你之前对接过旧版 `POST /api/strm/webhook`，请注意该旧入口已下线并替换为下方按资源拆分的正式接口，刷新字段也统一为 `refresh_media_servers`。
 
 ## 接入前准备
 
-1. 按 [账号管理](账号管理.md) 添加并授权 115 账号。
-2. 按 [生成 STRM](生成-STRM.md) 建立一个 115 同步目录，确认其来源覆盖准备处理的网盘路径，本地 STRM 存放目录和 STRM 直连地址也已配置正确。
-3. 确认调用方能访问 QMediaSync 的管理服务地址，例如 `http://qms.example:12333`，这里不是 Emby 代理的 `8095` 端口。
-4. 进入「系统设置 → API Key」，点击「生成 API Key」，填写便于辨认的名称，再点击「生成」。复制弹窗中的完整密钥，并确认列表中的状态为启用。
+1. 网盘来源先按 [账号管理](账号管理.md) 添加并授权对应账号。
+2. 按 [生成 STRM](生成-STRM.md) 建立对应的同步目录（单文件也可关联已有 [目录监控](目录监控上传.md) 规则），确认来源范围、本地 STRM 输出目录与 STRM 直连地址配置正确。
+3. 确认调用方能访问 QMediaSync 的管理服务地址，例如 `http://qms.example:12333`（不要填 Emby 代理的 `8095` 端口）。
+4. 进入「系统设置 → 账号与安全 → API Key」，点击「生成 API Key」，填写便于辨认的名称后生成。复制弹窗中的完整密钥，并确认列表中状态为启用。
 
-完整 API Key 只显示一次，关闭弹窗后不能再次查看。这里使用的是 **QMediaSync API Key**，不是 Emby／Jellyfin API Key、TMDB API Key 或 115 的授权凭据。
+完整 API Key 只在创建时显示一次，关闭弹窗后无法再次查看。这里使用的是 **QMediaSync API Key**，不是 Emby／Jellyfin API Key、TMDB API Key 或网盘授权凭据。
 
-本文中的 `qms.example`、`YOUR_QMS_API_KEY`、文件路径和任务 ID 都是示例，使用时替换成自己的值。
+本文中的 `qms.example`、`YOUR_QMS_API_KEY`、路径与任务 ID 均为示例，使用时请替换为自己的实际值。
 
-## 最小完整请求：处理一个视频
+## 接口总览与鉴权
 
-假设已有同步目录覆盖 115 网盘中的 `/电影`，而视频已存在于 `/电影/示例电影 (2024)/示例电影.mkv`。可以发送：
+| 方法与路径 | 用途 |
+| --- | --- |
+| `POST /api/strm/webhook/files` | 触发单个文件生成／更新（`upsert`）或删除（`delete`）STRM |
+| `POST /api/strm/webhook/files/batch` | 批量触发多个文件（单次最多 **200** 个文件） |
+| `POST /api/strm/webhook/directories` | 触发整个目录及其子目录异步扫描生成 STRM |
+| `GET /api/strm/tasks` | 分页查询 STRM 任务列表（支持按状态、来源、目录、请求 ID 等筛选） |
+| `GET /api/strm/tasks/:id` | 查询单条任务详情（可选 `?include_children=true` 查看子项汇总与列表） |
+| `POST /api/strm/tasks/:id/cancel` | 取消待执行或运行中的 STRM 任务 |
+
+鉴权推荐使用 `X-API-Key: YOUR_QMS_API_KEY` 请求头；调用方无法自定义请求头时，可在 URL 末尾使用 `?api_key=YOUR_QMS_API_KEY` 查询参数。上述接口也允许已登录的浏览器会话访问。
+
+## 最小完整请求：处理单个文件
+
+假设已有同步目录覆盖 `/电影`，视频已保存到 `/电影/示例电影 (2024)/示例电影.mkv`：
 
 ```bash
-curl --request POST 'http://qms.example:12333/api/strm/webhook' \
+curl --request POST 'http://qms.example:12333/api/strm/webhook/files' \
   --header 'Content-Type: application/json' \
   --header 'X-API-Key: YOUR_QMS_API_KEY' \
+  --header 'Idempotency-Key: movie-2024-001' \
   --data-raw '{
-    "action": "file",
-    "path": "/电影/示例电影 (2024)",
-    "file_name": "示例电影.mkv"
+    "remote_path": "/电影/示例电影 (2024)/示例电影.mkv",
+    "download_meta": true,
+    "refresh_media_servers": true
   }'
 ```
 
-这里的 `path` 是 **115 网盘中视频所在的目录**，`file_name` 是包含扩展名的文件名。不要填写宿主机、容器或媒体服务器的本地路径。
+定位文件支持三种写法（三选一，可同时提供以增强校验）：
 
-请求会按远端路径寻找已有的 115 同步目录，本地输出位置由这个同步目录计算。接口不接受用 `local_path` 指定写入位置；想改变输出目录，应先修改对应同步目录配置。
+- `remote_path`：来源侧的完整文件路径（推荐，最直观）。
+- `path` + `file_name`：所在目录与文件名分开填写。
+- `file_id`：网盘文件 ID（仅在同时指定 `sync_path_id` 时可单独定位；无 `sync_path_id` 时需配合路径使用）。
 
-鉴权推荐使用 `X-API-Key` 请求头；外部程序不能设置请求头时，才使用 URL 查询参数 `?api_key=YOUR_QMS_API_KEY`。此接口只接受 API Key，浏览器登录状态无效。
+本地写入位置始终由匹配到的同步目录或目录监控规则计算，**禁止在请求中传入 `local_path`**，否则请求会被直接拒绝（HTTP `400`）。
+
+### 删除单个文件的本地 STRM
+
+只需在单文件或批量请求中传入 `"action": "delete"`（不填默认为 `"upsert"`）：
+
+```json
+{
+  "action": "delete",
+  "remote_path": "/电影/示例电影 (2024)/示例电影.mkv",
+  "refresh_media_servers": true
+}
+```
 
 ## 收到成功响应后还要做什么
 
-任务已接收时返回 HTTP `202`，例如：
+请求受理成功返回 HTTP `202`，例如：
 
 ```json
 {
   "status": 202,
-  "message": "STRM 生成任务已接收",
+  "message": "STRM 任务已受理",
   "data": {
     "request_id": "strm_example_request",
     "task_ids": [123],
     "accepted_count": 1,
+    "reused_count": 0,
     "failed_count": 0,
     "results": [
       {
@@ -60,184 +91,136 @@ curl --request POST 'http://qms.example:12333/api/strm/webhook' \
 }
 ```
 
-这表示任务已经接收或复用了仍在处理的任务，STRM 尚未生成完成；保存 `task_ids`，再按下文查询最终状态。`request_id` 用于核对日志，不能代替任务 ID。
+HTTP `202` 表示任务已受理入队（或复用了仍在处理中的相同任务，`reused_count` 会记录复用条数），后台随后会异步执行校验、写入 STRM、下载元数据与媒体库刷新。保存 `task_ids`（批量任务还可保存 `parent_task_id`）与 `request_id`，便于后续查询终态或核对日志。
 
-Webhook 不会新增完整同步记录，也没有独立的 Webhook 菜单页面。可以在网页中点击「STRM 同步 → 同步目录」页头或「上传下载 → 上传队列」页头的「处理结果」查看「STRM 后处理结果」（包含任务状态、跳过原因、目录／批量统计与子项列表），也可以结合下文查询接口、实际生成文件、下载队列和日志核对结果。
+网页端可在「STRM 同步 → 同步目录」「STRM 同步 → 目录监控」或「上传下载 → 上传队列」页头点击「处理结果」查看任务状态、跳过原因、子项统计与媒体库刷新结果。
 
-## 请求类型和文件定位
+## 批量文件与目录触发示例
 
-使用 `action` 选择请求类型：
+### 批量文件（`POST /api/strm/webhook/files/batch`）
 
-| `action` | 适合什么情况 | 主要字段 |
-| --- | --- | --- |
-| `file` | 已知单个视频已经到达网盘 | `path` + `file_name` |
-| `batch_files` | 已知一批视频已经到达网盘 | 非空的 `items` 数组，每项填写文件定位信息 |
-| `directory_scan` | 需要处理一个目录及其子目录中的视频 | `directory_path` |
+单次最多提交 **200** 个文件。`download_meta` 和 `refresh_media_servers` 必须写在请求最外层，统一控制整批文件；写入任意 `items[]` 项会返回 HTTP `400`。每个条目也可单独设置 `"action": "upsert"` 或 `"delete"`，未设置时继承外层 `action`。
 
-`file` 只用于实际视频文件；目录请使用 `directory_scan`，不要把目录 ID 填进 `file_id`。
+```bash
+curl --request POST 'http://qms.example:12333/api/strm/webhook/files/batch' \
+  --header 'Content-Type: application/json' \
+  --header 'X-API-Key: YOUR_QMS_API_KEY' \
+  --data-raw '{
+    "source_type": "115",
+    "download_meta": true,
+    "refresh_media_servers": true,
+    "items": [
+      { "remote_path": "/电视剧/示例剧/Season 1/示例剧 - S01E01.mkv" },
+      { "remote_path": "/电视剧/示例剧/Season 1/示例剧 - S01E02.mkv" }
+    ]
+  }'
+```
 
-### 可选的同步目录 ID
+批量响应会返回 `parent_task_id`、`task_ids` 及按原始 `index` 排序的逐项 `results`：部分条目校验失败时，合法条目仍会正常受理；若全部条目均未通过校验，则返回 HTTP `422`（`error_code=STRM_BATCH_ALL_REJECTED`）并在 `data.results` 中列出每条失败原因。
 
-如果自动匹配不明确，在请求顶层添加 `sync_path_id`，值是「同步目录」卡片左上角 **`#` 后面的同步目录编号**，不是悬浮提示里的网盘目录 ID。它必须指向一个 115 同步目录，文件也必须确实位于该目录范围内。
+### 目录扫描（`POST /api/strm/webhook/directories`）
 
-自动匹配遵循以下规则：
+用于触发一个目录及其子目录的异步扫描，传入 `directory_path`、`remote_path` 或（配合 `sync_path_id` 时的）`directory_id`：
 
-- 优先选择覆盖该路径、且来源路径最具体的同步目录。例如 `/电影/新片` 比 `/电影` 更具体。
-- 没有匹配目录，或同样具体的目录有多个时，请求会失败，需要补建目录或明确指定 `sync_path_id`。
-- 不同 115 账号可能存在相同路径；使用多个账号时，建议明确指定目录 ID，确认处理的是预期账号中的文件。
-- 批量自动匹配时，全部项目必须归属同一个同步目录；跨目录的文件应拆开请求。
+```bash
+curl --request POST 'http://qms.example:12333/api/strm/webhook/directories' \
+  --header 'Content-Type: application/json' \
+  --header 'X-API-Key: YOUR_QMS_API_KEY' \
+  --data-raw '{
+    "directory_path": "/电视剧/示例剧/Season 1",
+    "download_meta": true,
+    "refresh_media_servers": true
+  }'
+```
 
-### 已有 115 文件 ID 时
+## 目标同步目录匹配与常用定位字段
 
-| 字段 | 怎么用 |
+| 字段 | 说明 |
 | --- | --- |
-| `file_id` | 115 文件 ID。指定 `sync_path_id` 后，可以只用它定位文件；没有 `sync_path_id` 时仍须提供 `path` + `file_name` |
-| `pick_code` | 辅助信息，不能单独用来定位文件 |
-| `parent_id` | 远端父目录 ID，可省略 |
-| `file_size` | 文件大小，单位为字节，可省略 |
-| `sha1` | 文件 SHA-1，可省略 |
-| `mtime` | 远端修改时间的 Unix 时间戳，单位为秒，可省略 |
+| `sync_path_id` | 可选，目标同步目录编号（即「同步目录」卡片左上角 `#` 后的数字）。多账号存在相同路径或自动匹配有歧义时，建议显式指定 |
+| `directory_upload_rule_id` | 可选（仅单文件接口），指向「目录监控」规则编号，用于关联独立目录监控规则 |
+| `source_type` | 可选，限定来源类型：`115`、`baidupan`、`openlist` 或 `local` |
+| `account_id` | 可选，多网盘账号时用于限定具体账号 |
+| `file_id` / `pick_code` / `parent_id` / `file_size` / `sha1` / `mtime` | 可选补充字段，通常省略即可；仅提供 `pick_code` 无法定位文件 |
 
-QMediaSync 会查询真实远端详情，并以查询结果为准。通常只需提供可靠的路径和文件名，或同步目录 ID 加文件 ID，不必自己拼出全部字段。
-
-目录扫描也可使用 `directory_id`：只有同时提供 `sync_path_id` 时，才能仅凭目录 ID 定位；没有 `sync_path_id` 时必须填写 `directory_path`。同时填写目录 ID 和路径时，两者必须指向同一目录。
-
-## 批量文件和目录扫描示例
-
-沿用前面相同的请求地址、请求头，把 JSON 请求体替换成下面的内容即可。
-
-批量处理两个视频：
-
-```json
-{
-  "action": "batch_files",
-  "download_meta": true,
-  "refresh_emby": true,
-  "items": [
-    {
-      "path": "/电视剧/示例剧/Season 1",
-      "file_name": "示例剧 - S01E01.mkv"
-    },
-    {
-      "path": "/电视剧/示例剧/Season 1",
-      "file_name": "示例剧 - S01E02.mkv"
-    }
-  ]
-}
-```
-
-递归扫描整个目录：
-
-```json
-{
-  "action": "directory_scan",
-  "directory_path": "/电视剧/示例剧/Season 1",
-  "download_meta": true,
-  "refresh_emby": true
-}
-```
-
-这两个例子需要已有同步目录覆盖 `/电视剧` 或更具体的对应路径。
-
-批量请求中，`download_meta` 和 `refresh_emby` **只能放在最外层**，统一作用于整批文件。放进任意一个 `items[]` 项都会使整批请求返回 HTTP `400`。
-
-批量响应的 `results` 按原始顺序给出逐项结果，`index` 从 0 开始。检查 `accepted_count`、`failed_count` 和每项的 `accepted`、`error`，确认哪些文件已接收、哪些需要修正。`task_ids` 返回已接收的文件任务 ID；父任务可通过查询结果中的 `parent_task_id` 获取。
+未填写 `sync_path_id` 时，系统会自动匹配覆盖目标路径且**路径最具体**的同步目录；如果找不到匹配目录，或有多个同样具体的同步目录产生歧义，请补建同步目录或显式传入 `sync_path_id`（或 `source_type` + `account_id`）。批量请求中所有条目需归属同一个同步目录，跨目录请拆分请求。
 
 ## 两个后续处理开关
 
-`download_meta` 和 `refresh_emby` 都是 JSON 中的布尔值，**不填写时默认为 `false`**。前面的最小请求只生成 STRM；需要后续操作时显式加上对应的 `true`。
+`download_meta` 和 `refresh_media_servers` 都是布尔值，**默认均为 `false`**，需要时显式传 `true`。
 
-### `download_meta`：补充同名元数据
+- **`download_meta`（补充同名元数据）**：仅下载与当前视频强相关的本地缺失元数据（视频同名及 `-thumb` 后缀，例如 `示例电影.nfo`、`示例电影.srt`、`示例电影-thumb.jpg`），下载任务进入「上传下载 → 下载队列」。不会下载同目录其他海报或删除／上传本地元数据。
+- **`refresh_media_servers`（提交媒体库刷新）**：仅在 STRM 实际变更或新增元数据下载任务时，向已启用的 Emby／Jellyfin 提交刷新。请先在「系统设置 → 媒体库」对应标签启用服务器与「同步后刷新媒体库」，并完成一次全量同步（详见 [Emby 媒体库同步](Emby-媒体库同步.md) 与 [Jellyfin 设置](Jellyfin-设置.md)）。批量和目录任务在全部子项完成或跳过后统一提交刷新；若有子项失败则不提交整批刷新。
 
-开启后，程序只为本次视频补充本地缺少的同名元数据。例如视频为 `示例电影.mkv` 时，会按当前元数据扩展名配置匹配：
+## 幂等、重试与防重
 
-```text
-示例电影.nfo
-示例电影.srt
-示例电影-thumb.jpg
-```
+- **显式幂等键**：推荐在请求头传入 `Idempotency-Key`（最长 256 字符，不能包含换行或控制字符）。网络超时重试时携带相同 `Idempotency-Key`，系统会自动复用仍在活跃期的任务；但如果把同一 `Idempotency-Key` 复用到**参数不同**的活跃任务，将返回 HTTP `409`（`IDEMPOTENCY_KEY_CONFLICT`）。
+- **内容自动防重**：即使未传 `Idempotency-Key`，相同目标与开关的请求在 `pending`、`running`、`waiting_children` 或 `finalizing` 阶段重复到达时也会自动复用已有任务（批量请求不受 `items[]` 顺序影响）。
+- **失败后重投**：任务已结束（`completed`、`skipped`、`failed` 或 `cancelled`）后，再次提交相同请求会创建新任务。失败时请先排查路径、账号授权、过滤规则或目录权限再重新提交。
 
-匹配的是“视频基本名 + 元数据扩展名”或“视频基本名 + `-thumb` + 元数据扩展名”。不会顺便下载目录里其他名称的 `poster.jpg`、`fanart.jpg`、季图片或全局 NFO，也不会删除本地多余元数据或上传本地元数据。
+## 查询任务进度与取消任务
 
-元数据扩展名沿用对应同步目录设置，下载任务进入「上传下载 → 下载队列」。下载完成可能晚于 STRM 任务完成，队列说明见 [任务与通知](任务与通知.md)。
-
-### `refresh_emby`：提交媒体库刷新
-
-开启后，只有 STRM 实际变化或新增元数据下载任务时，才安排媒体库刷新。Emby 与 Jellyfin 分别使用各自已保存的连接、刷新开关及媒体库关联；需要先启用对应服务器和「同步后刷新媒体库」，并完成条目全量同步。具体见 [Emby 媒体库同步](Emby-媒体库同步.md) 和 [Jellyfin 设置](Jellyfin-设置.md)。请求字段仍使用 `refresh_emby`，两端分别处理，不需要改成其他字段。
-
-批量文件或目录扫描在所有文件完成或跳过后统一提交刷新；有文件任务失败时，不提交这次批量刷新。
-
-## 查询最终处理结果
-
-在网页端核对结果时，可打开「STRM 同步 → 同步目录」页头或「上传下载 → 上传队列」页头中的「处理结果」弹窗，查看各条任务的状态、跳过原因和目录／批量统计，并点击「查看子项」展开批量或目录扫描的子任务。
-
-需要由外部程序查询时，把 `id` 替换为创建响应中返回的任务 ID：
+### 1. 查询单条任务详情（`GET /api/strm/tasks/:id`）
 
 ```bash
-curl 'http://qms.example:12333/api/strm/tasks?id=123' \
+curl 'http://qms.example:12333/api/strm/tasks/123?include_children=true' \
   --header 'X-API-Key: YOUR_QMS_API_KEY'
 ```
 
-响应中的 `data.items` 是结果列表，`data.total` 是符合条件的总数。主要查看 `status`：
+- 加上 `?include_children=true` 时，批量或目录扫描父任务会一并返回 `child_summary`（各状态子项计数）和 `children` 子任务列表。
+- 也支持用 `GET /api/strm/tasks/0?request_id=你的request_id` 按提交时返回的 `request_id` 反查。
+
+### 2. 分页查询任务列表（`GET /api/strm/tasks`）
+
+```bash
+curl 'http://qms.example:12333/api/strm/tasks?source_type=115&status=failed&page=1&page_size=20' \
+  --header 'X-API-Key: YOUR_QMS_API_KEY'
+```
+
+支持组合筛选参数：`page`、`page_size`（1–100）、`id`、`parent_task_id`、`upload_task_id`、`sync_path_id`、`directory_upload_rule_id`、`request_id`、`status`、`source`、`task_type`、`source_type`。未指定 `id`、`parent_task_id` 或 `upload_task_id` 时默认只返回顶层任务。
+
+常见任务 `status` 含义：
 
 | `status` | 含义 |
 | --- | --- |
-| `pending` | 等待处理 |
-| `running` | 正在生成或扫描 |
-| `waiting_children` | 等待批量或目录中的文件处理完 |
-| `finalizing` | 正在完成后续收尾，尚未结束 |
-| `completed` | 本任务处理完成；元数据下载或媒体库刷新仍可能在各自队列中继续 |
-| `skipped` | 因过滤等规则跳过，查看 `skip_reason` |
-| `failed` | 处理失败，结合任务 ID 和应用日志排查 |
+| `pending` | 等待后台处理 |
+| `running` | 正在生成、删除或扫描目录 |
+| `waiting_children` | 等待批量或目录扫描下的全部子项结束 |
+| `finalizing` | 正在收尾（如提交媒体库刷新） |
+| `completed` | 任务已完成；元数据下载或媒体库刷新仍可能在对应队列中继续 |
+| `skipped` | 命中过滤规则被跳过，可查看 `skip_reason` |
+| `failed` | 处理失败，查看 `error_message` 与应用日志排查 |
 | `cancelled` | 已取消 |
 
-查询返回的 `parent_task_id` 可以用来继续检查整批结果：
+### 3. 取消任务（`POST /api/strm/tasks/:id/cancel`）
 
-- 查询父任务：`GET /api/strm/tasks?id=父任务ID`。
-- 查询父任务下的文件：`GET /api/strm/tasks?parent_task_id=父任务ID`。
-- 按同步目录查看顶层任务：`GET /api/strm/tasks?sync_path_id=同步目录ID`。
+```bash
+curl --request POST 'http://qms.example:12333/api/strm/tasks/123/cancel' \
+  --header 'X-API-Key: YOUR_QMS_API_KEY'
+```
 
-列表可加 `page` 和 `page_size`，每页最多 100 项；多个筛选条件同时填写时需要全部满足。
+可取消尚未进入终态的单个任务，或连同未结束子项一起取消父任务；任务已结束时返回 HTTP `409`（`STRM_TASK_NOT_CANCELLABLE`）。
 
-父任务的 `total_items` 是子项总数，`accepted_items` 是已完成数，`failed_items`、`skipped_items` 分别是失败数和跳过数。
-
-失败时，根据任务 ID 查看应用日志。
-
-## 重复通知和失败重试
-
-相同请求仍在等待、执行、等待子项或收尾时，再次发送会复用已有活动任务，避免重复入队。
-
-已完成、失败或取消的任务，再次提交相同请求会创建新任务。
-
-任务进入 `failed` 后，先修正文件路径、授权、过滤或本地权限等具体问题，再重新提交；仍在收尾中的任务由程序自行重试。开启刷新时，如果媒体服务器暂时不可用，任务可能在生成前失败，恢复连接后重新提交即可。文件已生成但刷新提交失败时，程序会保留待刷新的目标并自动重试收尾，不会重新生成文件。请求中的后续处理开关也参与判断是否为相同请求，修改开关后会创建新任务。
-
-## 常见错误
+## 常见错误排查
 
 | 现象 | 检查方法 |
 | --- | --- |
-| HTTP `401` | 检查是否传入 QMediaSync API Key、密钥是否正确且已启用 |
-| HTTP `400` | 查看响应中的 `message`：常见原因是字段不完整、目录匹配歧义、文件超出同步范围、使用了 `local_path`，或把后续处理开关放进批量项 |
-| HTTP `400`，`error_code=UPSTREAM_CREDENTIALS_INVALID` | 在 QMediaSync 中重新授权对应的 115 网盘账号，再重试；无需更换 QMediaSync API Key |
-| HTTP `404` | 检查指定的同步目录和关联账号是否仍存在 |
-| HTTP `502`，`error_code=UPSTREAM_ERROR` | 检查 115 服务和 QMediaSync 的网络连接，结合日志中的请求实例定位原因 |
-| HTTP `504`，`error_code=UPSTREAM_TIMEOUT` | 115 远端解析等待超时，恢复连接后重试 |
+| HTTP `401` | 检查是否传入 QMediaSync API Key，以及密钥在「系统设置 → 账号与安全 → API Key」中是否有效且已启用 |
+| HTTP `400` | 查看响应 `message` 与 `field_errors`：常见原因有缺少路径定位字段、批量超过 200 条、传入了禁止的 `local_path`、将请求级开关放进了 `items[]`，或无法唯一匹配同步目录 |
+| HTTP `404` | 检查请求路径是否正确（旧路径 `/api/strm/webhook` 已移除）、目标 `sync_path_id`／`directory_upload_rule_id` 或任务 ID 是否存在 |
+| HTTP `409` | `IDEMPOTENCY_KEY_CONFLICT` 表示同一 `Idempotency-Key` 用于了参数不同的活跃任务；`STRM_TASK_NOT_CANCELLABLE` 表示任务已结束无法取消 |
+| HTTP `422` | 批量请求全部条目校验失败（`STRM_BATCH_ALL_REJECTED`），按 `data.results` 逐项修正 |
 | HTTP `500` | 查看应用日志，排查数据库或服务故障 |
-| HTTP `200` 或 `202`，但有项目未接收 | 检查 `accepted_count`、`failed_count` 和逐项 `results`，只修正失败项 |
-| 已接收但没有生成文件 | 查询任务状态，确认最小视频大小、扩展名和名称排除规则；再检查网盘授权、本地目录权限和日志 |
-| 已生成 STRM，但没有字幕或图片 | 确认 `download_meta=true`、文件名符合匹配规则、扩展名已配置，并查看下载队列 |
-| STRM 已变化，但媒体服务器没更新 | 确认 `refresh_emby=true`，检查对应服务器的启用及刷新开关、媒体库关联和批量中是否有失败文件 |
-
-创建请求失败时，查看 **HTTP 状态和 `message`**。
-
-批量请求中未接收的项目没有任务 ID。需要排查时，使用响应中的 `request_id` 和对应项目的 `index` 查询应用日志，日志会保留脱敏后的失败原因。
+| 已受理（`202`）但任务最终 `failed` 或 `skipped` | 调用 `GET /api/strm/tasks/:id` 或在网页「处理结果」中查看 `skip_reason` 与 `error_message`；确认网盘账号授权有效、文件真实存在且未被最小体积／扩展名／排除规则过滤 |
+| 已生成 STRM 但媒体服务器未刷新 | 确认传了 `"refresh_media_servers": true`、Emby／Jellyfin 已启用并开启「同步后刷新媒体库」、已完成一次媒体库全量同步，且批量任务没有子项失败 |
 
 ## 与其他 Webhook 的区别
 
 | 功能 | 消息方向 | 用途 |
 | --- | --- | --- |
-| 本页的 STRM Webhook | 外部程序 → QMediaSync | 通知指定的 115 文件或目录需要生成 STRM |
+| 本页的 STRM Webhook | 外部程序 → QMediaSync | 通知指定文件或目录生成、更新或删除 STRM |
 | [Emby 通知配置](Emby-通知配置.md) | Emby → QMediaSync | 接收媒体添加、移除、播放等事件 |
 | [Jellyfin 官方插件通知](Jellyfin-设置.md#媒体和播放通知) | Jellyfin → QMediaSync | 接收媒体添加、移除、播放等事件 |
-| [通知渠道](任务与通知.md)中的自定义 Webhook | QMediaSync → 接收服务 | 向用户或其他服务发送通知 |
+| [通知渠道](任务与通知.md)中的自定义 Webhook | QMediaSync → 接收服务 | 向用户或其他服务发送通知消息 |
 
-这些配置的地址、请求字段和用途不同，不能互相替代。
+这些接口的地址、字段和用途各不相同，不能互相替代。

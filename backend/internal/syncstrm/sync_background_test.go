@@ -23,6 +23,7 @@ import (
 	"qmediasync/internal/notificationmanager"
 	"qmediasync/internal/realtime"
 	syncscope "qmediasync/internal/strm/scope"
+	"qmediasync/internal/transfer"
 	v115open "qmediasync/internal/v115/openapi"
 )
 
@@ -195,16 +196,16 @@ func TestStartRestoresTransfersBeforeBackgroundLedgerExits(t *testing.T) {
 		if err := db.Db.AutoMigrate(&models.DbDownloadTask{}); err != nil {
 			t.Fatal(err)
 		}
-		oldDownload, oldUpload := models.GlobalDownloadQueue, models.GlobalUploadQueue
-		models.GlobalDownloadQueue, models.GlobalUploadQueue = models.NewDq(1), models.NewUq(1)
-		models.GlobalDownloadQueue.Start()
-		models.GlobalUploadQueue.Start()
+		oldDownload, oldUpload := transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue
+		transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = transfer.NewDownloadQueue(1), transfer.NewUploadQueue(1)
+		transfer.DefaultDownloadQueue.Start()
+		transfer.DefaultUploadQueue.Start()
 		defer func() {
-			models.GlobalDownloadQueue.Stop()
-			models.GlobalUploadQueue.Stop()
+			transfer.DefaultDownloadQueue.Stop()
+			transfer.DefaultUploadQueue.Stop()
 			time.Sleep(100 * time.Millisecond)
 			synctest.Wait()
-			models.GlobalDownloadQueue, models.GlobalUploadQueue = oldDownload, oldUpload
+			transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = oldDownload, oldUpload
 		}()
 		entered, release := make(chan struct{}), make(chan struct{})
 		var ledgerQueryOnce, releaseOnce sync.Once
@@ -226,7 +227,7 @@ func TestStartRestoresTransfersBeforeBackgroundLedgerExits(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("background ledger did not begin reading")
 		}
-		if s.Context.Err() == nil || !models.GlobalDownloadQueue.IsRunning() || !models.GlobalUploadQueue.IsRunning() {
+		if s.Context.Err() == nil || !transfer.DefaultDownloadQueue.IsRunning() || !transfer.DefaultUploadQueue.IsRunning() {
 			t.Fatal("foreground did not release its context and restore transfer queues")
 		}
 		if *readBackgroundTestSync(t, s.Sync.ID).LedgerStatus != realtime.SyncLedgerRunning {
@@ -243,7 +244,7 @@ func TestStartRestoresTransfersBeforeBackgroundLedgerExits(t *testing.T) {
 			t.Fatalf("same directory did not wait for previous background: %v", err)
 		default:
 		}
-		if !models.GlobalDownloadQueue.IsRunning() || !models.GlobalUploadQueue.IsRunning() {
+		if !transfer.DefaultDownloadQueue.IsRunning() || !transfer.DefaultUploadQueue.IsRunning() {
 			t.Fatal("next sync stopped transfers while waiting for background")
 		}
 		second.Cancel()

@@ -80,9 +80,10 @@ func TestMediaLibraryRefreshStopRetainsRemainingBatch(t *testing.T) {
 				case <-time.After(5 * time.Second):
 					t.Fatal("first refresh did not enter remote request")
 				}
-				embyRefreshCoordinatorState.Lock()
-				stop := embyRefreshCoordinatorState.stop
-				embyRefreshCoordinatorState.Unlock()
+				var stop <-chan struct{}
+				if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.RefreshCoordinatorStopChan != nil {
+					stop = hooks.RefreshCoordinatorStopChan()
+				}
 				stopped := make(chan struct{})
 				go func() {
 					StopEmbyLibraryRefreshCoordinator()

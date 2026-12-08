@@ -139,7 +139,7 @@ scripts/release/release.sh --simulate patch
 
 推送 `v*` 标签会触发 GitHub Actions 的 release 流程，生成 Windows / Linux 发布包及 fnOS FPK，并创建 GitHub Release。
 
-后端发布二进制使用 `-trimpath -tags=nomsgpack -ldflags="-s -w"` 构建，默认关闭 Gin 的 MsgPack 绑定和渲染支持，以减少发布包体积。
+后端发布二进制在全部平台均使用纯 Go `CGO_ENABLED=0` 与 `-trimpath -tags=nomsgpack -ldflags="-s -w"` 构建（SQLite 直接使用 `modernc.org/sqlite v1.64.0` 与内部薄方言 `internal/db/sqlite`，Windows 托盘／驱动器／文件锁使用纯 Go `internal/platform`，HTTP 客户端与 SSE 全部基于标准库，已彻底移除历史依赖 `resty.dev/v3`、`glebarez/*`、`lxn/walk`、`lxn/win`、`gopsutil/v4` 及直接依赖 `gin-contrib/sse`），并关闭 Gin 的 MsgPack 绑定和渲染支持以减少发布包体积。
 
 发布 Actions 从 GitHub Secrets 读取 `FANART_API_KEY`、`OAUTH_RELAY_ENCRYPTION_KEY`、`SC_API_KEY`、`TMDB_ACCESS_TOKEN`、`TMDB_API_KEY` 与可选的 Ed25519 发布签名私钥 `RELEASE_SIGNING_PRIVATE_KEY`（以及可选仓库变量 `RELEASE_SIGNING_PUBLIC_KEY`，未显式配置时自动从私钥派生公钥），分别注入发布二进制的 `ldflags`（公钥注入 `qmediasync/internal/updater.ReleaseSigningPublicKeyHex`）或源码 Docker 构建参数。业务 API 密钥只是编译期默认值；运行时 `config/.env` / 环境变量仍按现有规则覆盖编译期值，数据库中的 UI 配置优先级也不变。
 
@@ -157,7 +157,7 @@ GHCR 镜像同时构建 `linux/amd64` 和 `linux/arm64`。Dockerfile 中的 `TAR
 
 也可以在 GitHub Actions 中手动触发 `release` workflow，并输入要发布的 Git tag（同样要求该 tag 对应的 `.changes/<tag>.md` 已提交）。
 
-后端更新流程解压 `.zip`、`.tar.gz` / `.tgz` 发布包时，会拒绝绝对路径、`..` 路径逃逸、指向解压目录外的符号链接，以及经过已有符号链接组件写入文件。发布包内文件应使用相对路径，并保持符号链接目标位于包内目录。
+后端更新流程解压 `.zip`、`.tar.gz` / `.tgz` 发布包时（`helpers.ExtractZip`、`helpers.ExtractTarGz`），会拒绝绝对路径、`..` 路径逃逸、**所有符号链接（`tar.TypeSymlink` / ZIP `ModeSymlink`）与硬链接（`tar.TypeLink`）**，以及经过已有符号链接组件写入文件，同时强制执行单包解压总大小上限 `512 MiB` 与最大文件数上限 `20000`。发布包内文件必须均为相对路径普通文件或目录，不得包含任何符号链接或硬链接。
 
 ## 飞牛 FPK
 

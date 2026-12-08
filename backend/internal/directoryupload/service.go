@@ -19,6 +19,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/transfer"
 	v115open "qmediasync/internal/v115/openapi"
 
 	"github.com/fsnotify/fsnotify"
@@ -923,7 +924,7 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 			if !created {
 				return nil
 			}
-			if err := task.EnqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(); err != nil {
+			if err := transfer.EnqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx, task); err != nil {
 				if !rule.StrmEnabled {
 					return fmt.Errorf("完成纯上传远端已存在文件后处理失败：%w", err)
 				}
@@ -998,7 +999,7 @@ func (service *Service) retryDirectoryUploadStrmEnqueue(uploadTaskID uint) error
 	if task.Status != models.UploadStatusCompleted {
 		return fmt.Errorf("目录监控上传任务未完成：%s", task.Status.String())
 	}
-	return task.EnqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed()
+	return transfer.EnqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(context.Background(), &task)
 }
 
 func buildProcessedSourceState(rule *models.DirectoryUploadRule, rel string, info os.FileInfo) processedSourceState {

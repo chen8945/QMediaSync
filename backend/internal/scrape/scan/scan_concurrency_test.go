@@ -97,8 +97,8 @@ func TestLocalScanUnreadableSubdirDoesNotHangWaitGroup(t *testing.T) {
 
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatalf("GetNetFileFiles 返回错误：%v", err)
+		if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), badDir) {
+			t.Fatalf("不可读子目录必须上报包含路径与原因的错误，实际：%v", err)
 		}
 	case <-ctx.Done():
 		t.Fatal("不可读子目录导致本地扫描 WaitGroup 挂死")
@@ -110,6 +110,12 @@ func TestLocalScanUnreadableSubdirDoesNotHangWaitGroup(t *testing.T) {
 	}
 	if len(scanned) != 1 || scanned[0].VideoFilename != "movie.mkv" {
 		t.Fatalf("同级正常目录应完成扫描，实际入库：%+v", scanned)
+	}
+
+	// 回归验证 §4.5 Bug #3：同一扫描器再次执行正常扫描时，resetScanErrors 必须清空上一轮残留错误并返回 nil。
+	readLocalDir = origReadDir
+	if err := scanner.GetNetFileFiles(); err != nil {
+		t.Fatalf("问题恢复后再次调用 GetNetFileFiles 应重置旧错误并返回 nil，实际：%v", err)
 	}
 }
 

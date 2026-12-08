@@ -28,7 +28,6 @@ const directory = {
   delete_dir: -1,
   add_path: -1,
   check_meta_mtime: -1,
-  baidu_sync_method: 1,
   cron: '',
   enable_cron: false,
   directory_upload_enabled: false,
@@ -68,9 +67,9 @@ const mountForm = async (
       if (readError) throw readError
       return { status: 200, data: readDirectory }
     }
-    if (url.endsWith('/directory-upload/rules')) {
+    if (url.endsWith('/directory-uploads')) {
       if (ruleError) throw ruleError
-      return { status: 200, data: { list: [] } }
+      return { status: 200, data: { items: [], total: 0 } }
     }
     return { status: 200, data: [] }
   })
@@ -107,12 +106,24 @@ const mountForm = async (
         component: { template: '<div />' },
       },
       { path: '/sync-directories', name: 'sync-directories', component: { template: '<div />' } },
+      {
+        path: '/directory-upload/add',
+        name: 'directory-upload-add',
+        component: { template: '<div />' },
+      },
+      {
+        path: '/directory-upload/edit/:id',
+        name: 'directory-upload-edit',
+        component: { template: '<div />' },
+      },
     ],
   })
   await router.push(edit ? '/sync-directory/12' : '/sync-directory/add')
   await router.isReady()
   const replace = vi.spyOn(router, 'replace')
+  const push = vi.spyOn(router, 'push')
   const wrapper = mount(AppSyncDirectoryForm, {
+    attachTo: document.body,
     global: {
       plugins: [router],
       provide: { [httpKey]: axios.create({ adapter }) },
@@ -131,7 +142,7 @@ const mountForm = async (
       .trigger('click')
     await flushPromises()
   }
-  return { wrapper, adapter, saveReply, getReply, replace, submit }
+  return { wrapper, adapter, saveReply, getReply, replace, push, submit }
 }
 const field = (wrapper: VueWrapper, label: string) =>
   wrapper
@@ -290,10 +301,13 @@ describe('同步目录表单错误行为', () => {
     expect(replace).toHaveBeenCalledWith({ name: 'sync-directories' })
   })
 
-  it('规则读取失败展示页内持久告警与重试入口并锁定保存，重试成功后解锁并可保存', async () => {
+  it('已绑定目录监控读取失败展示独立重试入口且不阻塞同步目录保存，重试后可展示并快捷操作', async () => {
     const loadedRule = {
       id: 7,
       sync_path_id: 12,
+      account_id: 1,
+      name: '电影下载监控',
+      source_type: '115',
       enabled: true,
       monitor_path: '/watch',
       remote_root_path: '/remote',
@@ -307,36 +321,135 @@ describe('同步目录表单错误行为', () => {
       overwrite_mode: 'skip_same',
       ignore_patterns: [],
     }
-    const { wrapper, getReply, saveReply, replace, submit, adapter } = await mountForm(
+    const { wrapper, getReply, saveReply, push, submit, adapter } = await mountForm(
       true,
       undefined,
       failure('REQUEST_ORIGIN_INVALID'),
     )
     const saveBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '保存修改')!
-    const retryBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '重新加载规则')!
+    const retryBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '重新加载')!
+    expect(wrapper.find('.bound-uploads-card').exists()).toBe(true)
     expect(wrapper.find('.qms-settings-feedback-alert').exists()).toBe(true)
-    expect(wrapper.get('.qms-settings-feedback-alert').text()).toContain('目录监控上传规则加载失败')
+    expect(wrapper.get('.qms-settings-feedback-alert').text()).toContain('加载已绑定目录监控失败')
     expect(wrapper.get('.qms-settings-feedback-alert').text()).toContain('访问地址校验失败')
-    expect(wrapper.find('.qms-settings-feedback-alert .el-alert__close-btn').exists()).toBe(false)
     expect(retryBtn).toBeDefined()
-    expect(retryBtn.attributes('disabled')).toBeUndefined()
-    expect(saveBtn.attributes('disabled')).toBeDefined()
-    await submit()
-    expect(saveReply).not.toHaveBeenCalled()
-    expect(replace).not.toHaveBeenCalled()
+    expect(saveBtn.attributes('disabled')).toBeUndefined()
 
-    // 点击重新加载规则成功后清除告警、回填规则并解锁保存
-    getReply.mockResolvedValueOnce({ status: 200, data: { list: [loadedRule] } })
+    // 点击重新加载成功后展示已绑定规则，并支持编辑、新建并绑定与解绑
+    getReply.mockResolvedValueOnce({ status: 200, data: { items: [loadedRule], total: 1 } })
     await retryBtn.trigger('click')
     await flushPromises()
 
     expect(wrapper.find('.qms-settings-feedback-alert').exists()).toBe(false)
-    expect(saveBtn.attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('.bound-uploads-card').text()).toContain('电影下载监控')
+    expect(wrapper.get('.bound-uploads-card').text()).toContain('/watch')
+
+    await wrapper
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '新建并绑定')!
+      .trigger('click')
+    expect(push).toHaveBeenCalledWith({
+      name: 'directory-upload-add',
+      query: { sync_path_id: '12' },
+    })
+
+    await wrapper
+      .get('.bound-uploads-card')
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '编辑')!
+      .trigger('click')
+    expect(push).toHaveBeenCalledWith({
+      name: 'directory-upload-edit',
+      params: { id: 7 },
+    })
+
+    // 解绑已绑定规则
+    saveReply.mockResolvedValueOnce({
+      status: 200,
+      message: '已解绑为独立监控规则',
+      data: { ...loadedRule, sync_path_id: null },
+      warnings: [],
+    })
+    await wrapper
+      .get('.bound-uploads-card')
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '解绑')!
+      .trigger('click')
+    await flushPromises()
+    const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="解绑"]')
+    expect(popover).toBeTruthy()
+    Array.from(popover!.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.trim() === '确定解绑')!
+      .click()
+    await flushPromises()
+    expect(
+      adapter.mock.calls.some(
+        ([config]) => config.method === 'post' && config.url === '/api/directory-uploads/7/unbind',
+      ),
+    ).toBe(true)
+    expect(wrapper.get('.bound-uploads-card').text()).not.toContain('电影下载监控')
+
+    // 保存同步目录时 directory_upload 始终提交 null
     await submit()
-    expect(saveReply).toHaveBeenCalledOnce()
     const write = adapter.mock.calls.find(([config]) => config.method === 'put')![0]
-    expect(JSON.parse(write.data).directory_upload.rules).toHaveLength(1)
-    expect(replace).toHaveBeenCalledWith({ name: 'sync-directories' })
+    expect(JSON.parse(write.data).directory_upload).toBeNull()
+  })
+
+  it('轻量绑定弹窗可加载兼容的独立规则并提交绑定', async () => {
+    const unboundRule = {
+      id: 9,
+      sync_path_id: null,
+      account_id: 1,
+      name: '独立下载目录',
+      source_type: '115',
+      enabled: true,
+      monitor_path: '/dl/movies',
+      remote_root_path: '/remote/movies',
+      remote_root_id: 'cid-9',
+      recursive: true,
+      watch_mode: 'auto',
+      upload_metadata: false,
+      startup_scan_enabled: true,
+      processed_cache_ttl_seconds: 600,
+      delete_source_after_success: false,
+      overwrite_mode: 'skip_same',
+      ignore_patterns: [],
+    }
+    const { wrapper, getReply, saveReply, adapter } = await mountForm(true)
+    getReply.mockResolvedValueOnce({ status: 200, data: { items: [unboundRule], total: 1 } })
+    await wrapper
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '绑定已有独立规则')!
+      .trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.get('[role="dialog"]')
+    const select = dialog.getComponent(ElSelect)
+    select.vm.$emit('update:modelValue', 9)
+    await nextTick()
+
+    saveReply.mockResolvedValueOnce({
+      status: 200,
+      message: '已绑定到同步目录',
+      data: { ...unboundRule, sync_path_id: 12 },
+      warnings: [],
+    })
+    getReply.mockResolvedValueOnce({
+      status: 200,
+      data: { items: [{ ...unboundRule, sync_path_id: 12 }], total: 1 },
+    })
+    await dialog
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '确定绑定')!
+      .trigger('click')
+    await flushPromises()
+
+    const bindCall = adapter.mock.calls.find(
+      ([config]) => config.method === 'post' && config.url === '/api/directory-uploads/9/bind',
+    )
+    expect(bindCall).toBeDefined()
+    expect(JSON.parse(bindCall![0].data)).toEqual({ sync_path_id: 12 })
+    expect(wrapper.get('.bound-uploads-card').text()).toContain('独立下载目录')
   })
 
   it('详情读取取消保留页面且不提示、不导航', async () => {
@@ -380,54 +493,6 @@ describe('同步目录表单错误行为', () => {
     await submit()
     expect(saveReply).not.toHaveBeenCalled()
     expect(replace).not.toHaveBeenCalled()
-  })
-
-  it('关闭目录监控总开关时自动清理未填写的自动草稿规则', async () => {
-    const { wrapper } = await mountForm(true)
-    const toggle = () => field(wrapper, '目录监控上传').get('.el-switch')
-
-    expect(toggle().classes()).not.toContain('is-checked')
-    await toggle().trigger('click')
-    await nextTick()
-
-    expect(toggle().classes()).toContain('is-checked')
-    expect(wrapper.findAll('.directory-upload-rule')).toHaveLength(1)
-    expect(wrapper.find('input[role="switch"][aria-label="启用监控目录 1"]').exists()).toBe(true)
-
-    await toggle().trigger('click')
-    await nextTick()
-
-    expect(toggle().classes()).not.toContain('is-checked')
-    expect(wrapper.find('.directory-upload-rules').exists()).toBe(false)
-    expect(ElMessage.error).not.toHaveBeenCalled()
-  })
-
-  it('存在未完成的手动新增监控规则时阻止关闭总开关并提示补完整或删除', async () => {
-    const { wrapper } = await mountForm(true)
-    const toggle = () => field(wrapper, '目录监控上传').get('.el-switch')
-
-    await toggle().trigger('click')
-    await nextTick()
-
-    const addRuleButton = wrapper
-      .findAll('button')
-      .find((item) => item.text().trim() === '添加监控目录')!
-    await addRuleButton.trigger('click')
-    await nextTick()
-    expect(wrapper.findAll('.directory-upload-rule')).toHaveLength(2)
-
-    await toggle().trigger('click')
-    await flushPromises()
-
-    expect(toggle().classes()).toContain('is-checked')
-    expect(wrapper.find('.directory-upload-rules').exists()).toBe(true)
-    expect(wrapper.findAll('.directory-upload-rule')).toHaveLength(1)
-    await vi.waitFor(() => {
-      expect(wrapper.text()).toContain('请选择目录监控上传的监控目录')
-    })
-    expect(ElMessage.error).toHaveBeenCalledWith(
-      '请补完整目录监控上传规则，或删除未完成的规则后再关闭',
-    )
   })
 
   it('返回按钮文案统一为“返回同步目录”，Cron 预览受请求代次与卸载守卫保护', async () => {
@@ -534,8 +599,10 @@ describe('同步目录表单错误行为', () => {
         if (url.endsWith('/sync/path/12')) {
           return stage === 'directory' ? pending.promise : { status: 200, data: directory }
         }
-        if (url.endsWith('/directory-upload/rules')) {
-          return stage === 'rules' ? pending.promise : { status: 200, data: { list: [] } }
+        if (url.endsWith('/directory-uploads')) {
+          return stage === 'rules'
+            ? pending.promise
+            : { status: 200, data: { items: [], total: 0 } }
         }
         return { status: 200, data: [] }
       })
@@ -783,25 +850,6 @@ describe('同步目录表单错误行为', () => {
     expect(field(wrapper, '来源路径').get('button').attributes('disabled')).toBeUndefined()
     await submit()
     expect(saveReply).toHaveBeenCalledOnce()
-
-    // 规则加载失败时禁用保存按钮，且直接触发保存守卫也先于表单必填校验拦截
-    const rulesFailed = await mountForm(true, undefined, failure('REQUEST_ORIGIN_INVALID'), {
-      ...directory,
-      local_path: '',
-    })
-    const rulesFailedSaveBtn = rulesFailed.wrapper
-      .findAll('button')
-      .find((btn) => btn.text().trim() === '保存修改')!
-    expect(rulesFailedSaveBtn.attributes('disabled')).toBeDefined()
-    vi.mocked(ElMessage.error).mockClear()
-    rulesFailed.wrapper
-      .findAllComponents({ name: 'ElButton' })
-      .find((btn) => btn.text().trim() === '保存修改')!
-      .vm.$emit('click', new MouseEvent('click'))
-    await flushPromises()
-    expect(rulesFailed.saveReply).not.toHaveBeenCalled()
-    expect(ElMessage.error).toHaveBeenCalledWith('目录监控上传规则加载失败，请刷新或重试后再保存')
-    expect(rulesFailed.wrapper.text()).not.toContain('请选择目标目录')
   })
 
   it('关闭下载元数据会联动重置已选的上传/删除元数据策略，且改选字段或重提时清理旧服务端字段错误', async () => {

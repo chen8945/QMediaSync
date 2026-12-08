@@ -5,6 +5,9 @@ export const groupDirectoryUploadRulesBySyncPath = <T extends DirectoryUploadRul
 ): Record<number, T[]> => {
   const grouped: Record<number, T[]> = {}
   for (const rule of rules) {
+    if (rule.sync_path_id === null || rule.sync_path_id <= 0) {
+      continue
+    }
     if (!grouped[rule.sync_path_id]) {
       grouped[rule.sync_path_id] = []
     }

@@ -24,6 +24,110 @@ export interface StrmSettings {
   check_meta_mtime: 0 | 1
 }
 
+export interface StrmDefaultsSettings {
+  video_ext_arr: string[]
+  min_video_size: number
+  meta_ext_arr: string[]
+  cron: string
+  strm_base_url: string
+  upload_meta: 0 | 1 | 2
+  download_meta: 0 | 1
+  delete_dir: 0 | 1
+  local_proxy: 0 | 1
+  exclude_name_arr: string[]
+  exclude_name_regex_arr: string[]
+  add_path: 1 | 2 | 3
+  check_meta_mtime: 0 | 1
+}
+
+export type SaveStrmDefaultsPayload = Omit<StrmDefaultsSettings, 'local_proxy'> & {
+  local_proxy?: 0 | 1
+}
+
+export interface PlaybackSettings {
+  local_proxy: 0 | 1
+  multi_playback_enabled: 0 | 1
+  strm_preload_enabled: 0 | 1
+  url_validity_check_enabled: 0 | 1
+  url_validity_check_timeout_seconds: number
+}
+
+export type UpdatePlaybackSettingsPayload = Partial<PlaybackSettings>
+
+export interface TransferProviderSettings {
+  download_threads: number
+  upload_threads: number
+  file_detail_threads: number
+  openlist_qps: number
+  openlist_retry: number
+  openlist_retry_delay: number
+  baidupan_api_qps: number
+  file_list_page_size: number
+  upload_rapid_wait_enabled: 0 | 1
+  upload_rapid_wait_timeout_seconds: number
+  upload_rapid_wait_interval_seconds: number
+  upload_rapid_wait_min_size: number
+  upload_rapid_wait_force_size: number
+  upload_rapid_wait_skip_upload: 0 | 1
+}
+
+export type TransferProviderSettingsPayload = Omit<
+  TransferProviderSettings,
+  | 'upload_threads'
+  | 'baidupan_api_qps'
+  | 'upload_rapid_wait_enabled'
+  | 'upload_rapid_wait_timeout_seconds'
+  | 'upload_rapid_wait_interval_seconds'
+  | 'upload_rapid_wait_min_size'
+  | 'upload_rapid_wait_force_size'
+  | 'upload_rapid_wait_skip_upload'
+> &
+  Partial<
+    Pick<
+      TransferProviderSettings,
+      | 'upload_threads'
+      | 'baidupan_api_qps'
+      | 'upload_rapid_wait_enabled'
+      | 'upload_rapid_wait_timeout_seconds'
+      | 'upload_rapid_wait_interval_seconds'
+      | 'upload_rapid_wait_min_size'
+      | 'upload_rapid_wait_force_size'
+      | 'upload_rapid_wait_skip_upload'
+    >
+  >
+
+export interface AccessSecuritySettings {
+  trusted_origins: string[]
+  trusted_proxies: string[]
+  default_trusted_proxies: string[]
+}
+
+export interface UpdateAccessSecurityPayload {
+  trusted_origins?: string[]
+  trusted_proxies?: string[]
+}
+
+export interface AdvancedSettings {
+  cache_size_bytes: number
+  cache_size_mb: number
+  min_cache_size_bytes: number
+  max_cache_size_bytes: number
+  default_cache_size_bytes: number
+  auth_server: string
+  new_auth_server: string
+  baidupan_app_id: string
+  log_level: string
+}
+
+export interface UpdateAdvancedSettingsPayload {
+  cache_size_bytes?: number
+  cache_size_mb?: number
+  auth_server?: string
+  new_auth_server?: string
+  baidupan_app_id?: string
+  log_level?: string
+}
+
 export interface ThreadSettings {
   download_threads: number
   upload_threads?: number
@@ -31,6 +135,7 @@ export interface ThreadSettings {
   openlist_qps: number
   openlist_retry: number
   openlist_retry_delay: number
+  baidupan_api_qps?: number
   file_list_page_size: number
   url_validity_check_enabled?: 0 | 1
   url_validity_check_timeout_seconds?: number
@@ -84,6 +189,7 @@ export const systemSettingsPublicMessages: Readonly<Record<string, string>> = {
   'openlist_qps：取值超出允许范围': 'OpenList 接口并发数必须在 2 到 10 之间',
   'openlist_retry：取值超出允许范围': 'OpenList 重试次数必须在 1 到 10 之间',
   'openlist_retry_delay：取值超出允许范围': 'OpenList 重试延迟必须在 30 到 3600 秒之间',
+  'baidupan_api_qps：取值超出允许范围': '百度网盘接口 QPS 必须在 1 到 10 之间',
   'file_list_page_size：取值超出允许范围': '文件列表分页大小必须在 100 到 1150 之间',
   'url_validity_check_enabled：不是允许的取值': 'URL 有效性检查设置无效',
   'url_validity_check_timeout_seconds：取值超出允许范围': 'URL 有效性检查超时必须在 1 到 9 秒之间',
@@ -94,9 +200,15 @@ export const systemSettingsPublicMessages: Readonly<Record<string, string>> = {
   'upload_rapid_wait_force_size：取值超出允许范围': '强制等待文件大小不能小于 0',
   'upload_rapid_wait_skip_upload：不是允许的取值': '秒传等待跳过上传设置无效',
   'level：必须是 debug、info、warn 或 error': '日志等级必须是 debug、info、warn 或 error',
+  'log_level：必须是 debug、info、warn 或 error': '日志等级必须是 debug、info、warn 或 error',
   'maxSizeMB：取值超出允许范围': '单文件最大大小必须在 1 到 1024 MB 之间',
   'maxBackups：取值超出允许范围': '保留备份数必须在 1 到 100 之间',
   'maxAgeDays：取值超出允许范围': '保留天数必须在 1 到 365 之间',
+  'auth_server：必须是有效的 HTTP URL': '115 授权中转地址必须是有效的 HTTP URL',
+  'auth_server：只支持 http 或 https': '115 授权中转地址只支持 HTTP 或 HTTPS',
+  'new_auth_server：必须是有效的 HTTP URL': '新版授权中转地址必须是有效的 HTTP URL',
+  'new_auth_server：只支持 http 或 https': '新版授权中转地址只支持 HTTP 或 HTTPS',
+  'baidupan_app_id：长度超出允许范围': '百度网盘 AppID 长度必须在 1 到 128 个字符之间',
 }
 
 // 字段路径确定条目位置，Go regexp 的动态错误原文不进入公开反馈。
@@ -191,4 +303,147 @@ export async function saveLogSettings(
   if (!data || typeof data !== 'object' || Array.isArray(data))
     throw new HttpResponseError(response)
   return { ...data, ...getSettingsSaveResult(response) }
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+
+export async function fetchStrmDefaults(http: AxiosInstance): Promise<StrmDefaultsSettings> {
+  const response = await http.get<APIResponse<StrmDefaultsSettings>>(
+    `${SERVER_URL}/setting/strm-defaults`,
+  )
+  const data = unwrapResponse(response).data
+  if (!isRecord(data)) throw new HttpResponseError(response)
+  return data as unknown as StrmDefaultsSettings
+}
+
+export async function saveStrmDefaults(
+  http: AxiosInstance,
+  payload: SaveStrmDefaultsPayload,
+): Promise<SettingsSaveResult & { data: StrmDefaultsSettings }> {
+  const response = await http.post<APIResponse<StrmDefaultsSettings>>(
+    `${SERVER_URL}/setting/strm-defaults`,
+    payload,
+    { headers: { 'Content-Type': 'application/json' } },
+  )
+  const data = unwrapResponse(response).data
+  if (!isRecord(data)) throw new HttpResponseError(response)
+  return { ...getSettingsSaveResult(response), data: data as unknown as StrmDefaultsSettings }
+}
+
+export async function fetchPlaybackSettings(http: AxiosInstance): Promise<PlaybackSettings> {
+  const response = await http.get<APIResponse<PlaybackSettings>>(`${SERVER_URL}/setting/playback`)
+  const data = unwrapResponse(response).data
+  if (!isRecord(data)) throw new HttpResponseError(response)
+  return data as unknown as PlaybackSettings
+}
+
+export async function savePlaybackSettings(
+  http: AxiosInstance,
+  payload: UpdatePlaybackSettingsPayload,
+): Promise<SettingsSaveResult & { data: PlaybackSettings }> {
+  const response = await http.post<APIResponse<PlaybackSettings>>(
+    `${SERVER_URL}/setting/playback`,
+    payload,
+    { headers: { 'Content-Type': 'application/json' } },
+  )
+  const data = unwrapResponse(response).data
+  if (!isRecord(data)) throw new HttpResponseError(response)
+  return { ...getSettingsSaveResult(response), data: data as unknown as PlaybackSettings }
+}
+
+export async function fetchTransferProviderSettings(
+  http: AxiosInstance,
+): Promise<TransferProviderSettings> {
+  const response = await http.get<APIResponse<TransferProviderSettings>>(
+    `${SERVER_URL}/setting/transfer-providers`,
+  )
+  const data = unwrapResponse(response).data
+  if (!isRecord(data)) throw new HttpResponseError(response)
+  return data as unknown as TransferProviderSettings
+}
+
+export async function saveTransferProviderSettings(
+  http: AxiosInstance,
+  payload: TransferProviderSettingsPayload,
+): Promise<SettingsSaveResult & { data: TransferProviderSettings }> {
+  const response = await http.post<APIResponse<TransferProviderSettings>>(
+    `${SERVER_URL}/setting/transfer-providers`,
+    payload,
+    { headers: { 'Content-Type': 'application/json' } },
+  )
+  const data = unwrapResponse(response).data
+  if (!isRecord(data)) throw new HttpResponseError(response)
+  return { ...getSettingsSaveResult(response), data: data as unknown as TransferProviderSettings }
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+function isValidAccessSecuritySettings(value: unknown): value is AccessSecuritySettings {
+  return (
+    isRecord(value) &&
+    isStringArray(value.trusted_origins) &&
+    isStringArray(value.trusted_proxies) &&
+    isStringArray(value.default_trusted_proxies)
+  )
+}
+
+export async function fetchAccessSecuritySettings(
+  http: AxiosInstance,
+): Promise<AccessSecuritySettings> {
+  const response = await http.get<APIResponse<AccessSecuritySettings>>(
+    `${SERVER_URL}/setting/access-security`,
+  )
+  const data = unwrapResponse(response).data
+  if (!isValidAccessSecuritySettings(data)) throw new HttpResponseError(response)
+  return data
+}
+
+export async function saveAccessSecuritySettings(
+  http: AxiosInstance,
+  payload: UpdateAccessSecurityPayload,
+): Promise<SettingsSaveResult & { data: AccessSecuritySettings }> {
+  const response = await http.post<APIResponse<AccessSecuritySettings>>(
+    `${SERVER_URL}/setting/access-security`,
+    payload,
+    { headers: { 'Content-Type': 'application/json' } },
+  )
+  const data = unwrapResponse(response).data
+  if (!isValidAccessSecuritySettings(data)) throw new HttpResponseError(response)
+  return { ...getSettingsSaveResult(response), data }
+}
+
+function isValidAdvancedSettings(value: unknown): value is AdvancedSettings {
+  return (
+    isRecord(value) &&
+    typeof value.cache_size_bytes === 'number' &&
+    typeof value.cache_size_mb === 'number' &&
+    typeof value.auth_server === 'string' &&
+    typeof value.new_auth_server === 'string' &&
+    typeof value.baidupan_app_id === 'string' &&
+    typeof value.log_level === 'string'
+  )
+}
+
+export async function fetchAdvancedSettings(http: AxiosInstance): Promise<AdvancedSettings> {
+  const response = await http.get<APIResponse<AdvancedSettings>>(`${SERVER_URL}/setting/advanced`)
+  const data = unwrapResponse(response).data
+  if (!isValidAdvancedSettings(data)) throw new HttpResponseError(response)
+  return data
+}
+
+export async function saveAdvancedSettings(
+  http: AxiosInstance,
+  payload: UpdateAdvancedSettingsPayload,
+): Promise<SettingsSaveResult & { data: AdvancedSettings }> {
+  const response = await http.post<APIResponse<AdvancedSettings>>(
+    `${SERVER_URL}/setting/advanced`,
+    payload,
+    { headers: { 'Content-Type': 'application/json' } },
+  )
+  const data = unwrapResponse(response).data
+  if (!isValidAdvancedSettings(data)) throw new HttpResponseError(response)
+  return { ...getSettingsSaveResult(response), data }
 }

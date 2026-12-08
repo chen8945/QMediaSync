@@ -1,29 +1,34 @@
 <template>
-  <!-- 网络代理设置部分 -->
+  <!-- 网络代理与 GitHub 更新加速镜像设置 -->
   <div class="main-content-container proxy-section">
-    <PageHeader />
+    <PageHeader v-if="!embedded" />
 
     <el-form
       ref="formRef"
-      :model="proxyData"
-      :rules="proxyRules"
+      :model="networkData"
+      :rules="networkRules"
       scroll-to-error
       class="proxy-form"
-      @submit.prevent="saveProxy"
+      @submit.prevent="saveSettings"
     >
-      <SettingSection title="出站代理" description="配置全局 HTTP 或 SOCKS5 代理，留空表示直连网络">
+      <SettingSection
+        title="系统出站代理"
+        description="配置全局 HTTP 或 SOCKS5 代理，用于 TMDB、AI、通知渠道及版本更新等外部网络访问，留空表示直连"
+      >
         <SettingRow
-          label="代理地址"
-          prop="proxy_url"
-          :error="proxyTestError"
+          label="出站代理地址"
+          prop="outbound_proxy_url"
+          :error="proxyFieldError"
           layout="stacked"
           :description="PROXY_URL_HELP"
         >
           <el-input
-            v-model="proxyData.proxy_url"
+            v-model="networkData.outbound_proxy_url"
             :placeholder="PROXY_URL_PLACEHOLDER"
-            :disabled="proxyLoading || proxyConfigLoading || testingProxy"
+            aria-label="出站代理地址"
+            :disabled="inputsDisabled"
             clearable
+            class="limited-width-input qms-mono"
             @update:model-value="handleProxyUrlInput"
           />
           <template v-if="credentialsMasked" #extra>
@@ -32,34 +37,119 @@
             </p>
           </template>
         </SettingRow>
+      </SettingSection>
+
+      <SettingSection
+        title="GitHub 更新加速镜像"
+        description="自定义 GitHub 发布包加速地址；留空时按出站代理、直连或内置加速自动择优，保存后立即生效"
+      >
+        <SettingRow
+          v-if="activeGitHubChannel"
+          label="当前生效通道"
+          description="检查更新与在线升级安装包将按当前生效通道下载。"
+        >
+          <div class="active-channel-display">
+            <el-tag
+              size="small"
+              effect="light"
+              round
+              :type="activeGitHubChannel.mode === 'custom_mirror' ? 'success' : 'info'"
+            >
+              {{ activeGitHubChannel.label }}
+            </el-tag>
+            <code v-if="activeGitHubChannel.mirror_url" class="active-channel-url qms-mono">
+              {{ activeGitHubChannel.mirror_url }}
+            </code>
+          </div>
+        </SettingRow>
+
+        <SettingRow
+          label="GitHub 加速镜像地址"
+          prop="github_mirror_url"
+          :error="mirrorFieldError"
+          layout="stacked"
+          description="支持前缀拼接地址或带 {url} 占位符的模板；仅支持 http:// 或 https://，不能包含用户名或密码。"
+        >
+          <el-input
+            v-model="networkData.github_mirror_url"
+            placeholder="例如：https://mirror.example.com 或 https://mirror.example.com/{url}"
+            aria-label="GitHub 加速镜像地址"
+            :disabled="inputsDisabled"
+            clearable
+            class="limited-width-input qms-mono"
+            @update:model-value="handleMirrorUrlInput"
+          />
+          <template #extra>
+            <div class="mirror-examples">
+              <span class="example-label">常用格式示例：</span>
+              <ul class="qms-code-example-list">
+                <li class="qms-code-example-row">
+                  <code class="qms-code-example-code qms-mono">https://mirror.example.com</code>
+                  <span class="qms-code-example-desc"
+                    >前缀模式，自动在末尾拼接 GitHub 原始地址</span
+                  >
+                </li>
+                <li class="qms-code-example-row">
+                  <code class="qms-code-example-code qms-mono"
+                    >https://mirror.example.com/{url}</code
+                  >
+                  <span class="qms-code-example-desc"
+                    >模板模式，将 {url} 替换为目标 GitHub 地址</span
+                  >
+                </li>
+              </ul>
+              <p v-if="builtinGitHubMirrorUrl" class="builtin-mirror-hint">
+                留空时如未配置系统出站代理且直连受限，将自动回退至内置加速地址。
+              </p>
+            </div>
+          </template>
+        </SettingRow>
 
         <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
           <template #actions>
             <el-button
               size="large"
               :icon="Connection"
-              :loading="testingProxy"
-              :disabled="proxyLoading || proxyConfigLoading || testingProxy"
-              @click="testProxy"
+              :loading="testingTarget === 'proxy'"
+              :disabled="inputsDisabled"
+              @click="runNetworkTest('proxy')"
             >
-              测试
+              测试代理
+            </el-button>
+            <el-button
+              size="large"
+              :icon="Connection"
+              :loading="testingTarget === 'github_mirror'"
+              :disabled="inputsDisabled"
+              @click="runNetworkTest('github_mirror')"
+            >
+              测试镜像
+            </el-button>
+            <el-button
+              size="large"
+              :icon="Connection"
+              :loading="testingTarget === 'all'"
+              :disabled="inputsDisabled || !hasAnyTestableTarget"
+              @click="runNetworkTest('all')"
+            >
+              全部测试
             </el-button>
             <el-button
               type="primary"
               size="large"
               :icon="Check"
-              :loading="proxyLoading"
-              :disabled="testingProxy || proxyConfigLoading || !proxyConfigLoaded"
-              @click="saveProxy"
+              :loading="saving"
+              :disabled="isTesting || configLoading || !configLoaded"
+              @click="saveSettings"
             >
               保存
             </el-button>
             <el-button
-              v-if="!proxyConfigLoaded"
+              v-if="!configLoaded"
               size="large"
-              :loading="proxyConfigLoading"
-              :disabled="testingProxy || proxyLoading"
-              @click="loadProxy()"
+              :loading="configLoading"
+              :disabled="isTesting || saving"
+              @click="loadSettings()"
             >
               重试加载
             </el-button>
@@ -68,28 +158,46 @@
       </SettingSection>
     </el-form>
 
-    <!-- 代理加载失败显示 -->
+    <!-- 首次加载失败提示 -->
     <SettingsFeedbackAlert :status="loadError" class="proxy-status" @close="loadError = null" />
 
     <SettingsDirtyBar
       :dirty="isDirty"
-      :saving="proxyLoading"
-      :save-disabled="testingProxy || proxyConfigLoading || !proxyConfigLoaded"
+      :saving="saving"
+      :save-disabled="isTesting || configLoading || !configLoaded"
       save-label="保存"
-      @save="saveProxy"
+      @save="saveSettings"
       @discard="discardChanges"
     />
   </div>
 </template>
 
 <script setup lang="ts">
+import { computed, onMounted, reactive, ref, shallowRef, useTemplateRef } from 'vue'
+import type { FormInstance, FormRules } from 'element-plus'
+import { Check, Connection } from '@element-plus/icons-vue'
 import {
-  fetchProxySettings,
+  fetchNetworkSettings,
   proxySettingsPublicMessages,
-  saveProxySettings,
-  testProxyConnection,
+  saveNetworkSettings,
+  testNetworkSettings,
+  type NetworkSettings,
+  type NetworkTestResult,
+  type NetworkTestTarget,
+  type TestNetworkSettingsPayload,
 } from '@/api/proxySettings'
-import { parseHttpError } from '@/http/errors'
+import type { APIFieldError, APIResponse } from '@/api/types'
+import type { UpdateChannelStatus } from '@/api/update'
+import PageHeader from '@/components/common/PageHeader.vue'
+import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
+import SettingRow from '@/components/common/SettingRow.vue'
+import SettingSection from '@/components/common/SettingSection.vue'
+import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
+import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useDeviceType } from '@/composables/useDeviceType'
+import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
+import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import {
   PROXY_CREDENTIALS_MASKED_HINT,
   PROXY_PORT_RANGE,
@@ -99,22 +207,22 @@ import {
   PROXY_URL_PLACEHOLDER,
 } from '@/constants/validation'
 import { useHttpClient } from '@/http/client'
-import { Connection, Check } from '@element-plus/icons-vue'
-import { onMounted, reactive, ref, useTemplateRef } from 'vue'
-import type { FormInstance, FormRules } from 'element-plus'
-import { useDeviceType } from '@/composables/useDeviceType'
-import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
-import { useSettingsDirty } from '@/composables/useSettingsDirty'
-import PageHeader from '@/components/common/PageHeader.vue'
-import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
-import SettingRow from '@/components/common/SettingRow.vue'
-import SettingSection from '@/components/common/SettingSection.vue'
-import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
-import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
+import { isAPIResponse } from '@/http/envelope'
+import { parseHttpError, type ParsedHttpError } from '@/http/errors'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
-const { isMobile: checkIsMobile } = useDeviceType()
-interface ProxyData {
-  proxy_url: string
+
+withDefaults(
+  defineProps<{
+    embedded?: boolean
+  }>(),
+  {
+    embedded: false,
+  },
+)
+
+interface NetworkFormState {
+  outbound_proxy_url: string
+  github_mirror_url: string
 }
 
 const proxyScope = 'proxy-settings'
@@ -123,24 +231,39 @@ const { isMounted, isActive, close, notify } = useScopedSettingsFeedback([
   proxyScope,
   readbackScope,
 ])
+const loadRequestGate = useActiveRequestGate()
+const testRequestGate = useActiveRequestGate()
 const http = useHttpClient()
+const { isMobile: checkIsMobile } = useDeviceType()
 const formRef = useTemplateRef<FormInstance>('formRef')
 
-// 代理相关状态
-const proxyLoading = ref(false)
-const proxyConfigLoading = ref(false)
-const proxyConfigLoaded = ref(false)
-const testingProxy = ref(false)
+const saving = shallowRef(false)
+const configLoading = shallowRef(false)
+const configLoaded = shallowRef(false)
+const testingTarget = shallowRef<NetworkTestTarget | null>(null)
 const loadError = ref<SettingsFeedback | null>(null)
-const proxyTestError = ref('')
-// 已保存的凭据是否被后端脱敏，决定是否展示占位串说明
-const credentialsMasked = ref(false)
-// 初始脱敏值尚未编辑时可自动请求保留当前凭据；用户输入后，xxxxx 是可保存的普通凭据。
-const proxyCredentialsEdited = ref(false)
+const proxyFieldError = shallowRef('')
+const mirrorFieldError = shallowRef('')
 
-const proxyData = reactive<ProxyData>({
-  proxy_url: '',
+// 已保存的代理凭据是否被后端脱敏，决定是否展示占位串说明
+const credentialsMasked = shallowRef(false)
+// 初始脱敏值尚未编辑时自动请求保留当前凭据；用户输入后，xxxxx 是可保存的普通凭据。
+const proxyCredentialsEdited = shallowRef(false)
+const builtinGitHubMirrorUrl = shallowRef('')
+const activeGitHubChannel = ref<UpdateChannelStatus | null>(null)
+
+const networkData = reactive<NetworkFormState>({
+  outbound_proxy_url: '',
+  github_mirror_url: '',
 })
+
+const isTesting = computed(() => testingTarget.value !== null)
+const inputsDisabled = computed(() => saving.value || configLoading.value || isTesting.value)
+const hasAnyTestableTarget = computed(
+  () =>
+    networkData.outbound_proxy_url.trim().length > 0 ||
+    networkData.github_mirror_url.trim().length > 0,
+)
 
 const {
   isDirty,
@@ -149,13 +272,15 @@ const {
   discard,
 } = useSettingsDirty(
   () => ({
-    proxy_url: proxyData.proxy_url,
+    outbound_proxy_url: networkData.outbound_proxy_url,
+    github_mirror_url: networkData.github_mirror_url,
     credentialsMasked: credentialsMasked.value,
     proxyCredentialsEdited: proxyCredentialsEdited.value,
   }),
   {
     restore(snapshot) {
-      proxyData.proxy_url = snapshot.proxy_url
+      networkData.outbound_proxy_url = snapshot.outbound_proxy_url
+      networkData.github_mirror_url = snapshot.github_mirror_url
       credentialsMasked.value = snapshot.credentialsMasked
       proxyCredentialsEdited.value = snapshot.proxyCredentialsEdited
     },
@@ -164,25 +289,19 @@ const {
 
 const discardChanges = () => {
   if (discard()) {
-    proxyTestError.value = ''
+    proxyFieldError.value = ''
+    mirrorFieldError.value = ''
     formRef.value?.clearValidate()
   }
 }
 
-// 后端 net/url 拒绝码位小于 0x20 或等于 0x7f 的字符，而 new URL 会把 \t、\n 静默删掉，
-// 不先挡住的话，从换行终端粘贴的地址能过前端校验，却被服务端用通用错误拒绝，用户看不出哪里错了。
-// 空格一并拒绝：代理地址里出现空格必定是误输入
+// 后端 net/url 拒绝码位小于 0x20 或等于 0x7f 的字符，而 new URL 会把 \t、\n 静默删掉。
 const PROXY_CONTROL_CHAR_PATTERN = /[\u0000-\u0020\u007f]/
-// 协议必须写成“协议://”：new URL('proxy.example.com:8080') 不抛错，会把 proxy.example.com 当协议，
-// 直接用 new URL 会把漏写协议的输入误判成缺少主机名。
-// 一次切出协议、主机和端口：userinfo 取到最后一个 @，主机兼容 [::1] 形式，端口单独捕获以区分格式错误和越界
 const PROXY_URL_PATTERN =
   /^([A-Za-z][A-Za-z0-9+.-]*):\/\/(?:[^/?#]*@)?(\[[^\]]*\]|[^:/?#]*)(?::([^/?#]*))?(?:[/?#]|$)/
 const PROXY_PORT_PATTERN = /^\d+$/
+const MIRROR_PLACEHOLDER = '{url}'
 
-// 校验代理地址，返回错误提示；地址合法时返回 null
-// 规则与后端 validation.ProxyURL 对齐，判断顺序也一致：先是地址本身能否解析，再是协议白名单，最后是端口范围。
-// 省略主机名（如 http://:7890）是合法的本机代理简写，Go 解析后按本机出站，前后端都必须放行。
 const validateProxyUrl = (raw: string): string | null => {
   if (PROXY_CONTROL_CHAR_PATTERN.test(raw)) {
     return PROXY_URL_MESSAGES.whitespace
@@ -192,24 +311,20 @@ const validateProxyUrl = (raw: string): string | null => {
     return PROXY_URL_MESSAGES.format
   }
   const [, scheme, host, port] = matched
-  // 后端要求 Host 段非空，只有协议、连端口都没写的地址没有拨号目标
   if (!host && port === undefined) {
     return PROXY_URL_MESSAGES.format
   }
-  // 端口非数字属于解析失败，与后端一样归入格式错误
   if (port && !PROXY_PORT_PATTERN.test(port)) {
     return PROXY_URL_MESSAGES.format
   }
-  // 主机名语法交给 URL 解析判断，空主机名用占位地址代入，保持“省略主机名即本机”的语义
   try {
     new URL(`http://${host || '127.0.0.1'}`)
   } catch {
     return PROXY_URL_MESSAGES.format
   }
-  if (!(PROXY_SCHEMES as readonly string[]).includes(scheme.toLowerCase())) {
+  if (!(PROXY_SCHEMES as readonly string[]).includes(scheme!.toLowerCase())) {
     return PROXY_URL_MESSAGES.scheme
   }
-  // URL 构造器会直接对越界端口抛错，端口必须自己判断，否则用户看到的是格式错误，会去改协议而不是改端口
   if (port) {
     const portNumber = Number(port)
     if (portNumber < PROXY_PORT_RANGE.min || portNumber > PROXY_PORT_RANGE.max) {
@@ -219,16 +334,92 @@ const validateProxyUrl = (raw: string): string | null => {
   return null
 }
 
+const hasPathTraversal = (pathname: string): boolean => {
+  const segments = pathname.split('/')
+  for (const segment of segments) {
+    if (segment === '..') return true
+    try {
+      if (decodeURIComponent(segment) === '..') return true
+    } catch {
+      // 无法解码的片段交给后端进一步校验
+    }
+  }
+  return false
+}
+
+const validateMirrorUrl = (raw: string): string | null => {
+  if (PROXY_CONTROL_CHAR_PATTERN.test(raw)) {
+    return 'GitHub 镜像地址不能包含空白字符'
+  }
+  if (raw.includes('\\')) {
+    return 'GitHub 镜像地址不能包含反斜杠'
+  }
+  if (raw.includes('#')) {
+    return 'GitHub 镜像地址不能包含片段标识'
+  }
+  const placeholderMatches = raw.split(MIRROR_PLACEHOLDER).length - 1
+  if (placeholderMatches > 1) {
+    return 'GitHub 镜像地址只能包含一个 {url} 占位符'
+  }
+  const withoutPlaceholder = raw.replaceAll(MIRROR_PLACEHOLDER, '')
+  if (withoutPlaceholder.includes('{') || withoutPlaceholder.includes('}')) {
+    return 'GitHub 镜像地址包含无效的占位符'
+  }
+  const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(raw)
+  if (!schemeMatch) {
+    return 'GitHub 镜像地址格式无效，请填写 http:// 或 https:// 地址'
+  }
+  const scheme = schemeMatch[1]!.toLowerCase()
+  if (scheme !== 'http' && scheme !== 'https') {
+    return 'GitHub 镜像地址只支持 http 或 https 协议'
+  }
+  const sampleUrl =
+    placeholderMatches === 1 ? raw.replace(MIRROR_PLACEHOLDER, 'https://github.com/test/repo') : raw
+  let parsed: URL
+  try {
+    parsed = new URL(sampleUrl)
+  } catch {
+    return 'GitHub 镜像地址格式无效'
+  }
+  if (parsed.username || parsed.password) {
+    return 'GitHub 镜像地址不能包含用户名或密码'
+  }
+  if (!parsed.hostname) {
+    return 'GitHub 镜像地址缺少有效主机名'
+  }
+  if (parsed.port) {
+    const portNumber = Number(parsed.port)
+    if (
+      !Number.isInteger(portNumber) ||
+      portNumber < PROXY_PORT_RANGE.min ||
+      portNumber > PROXY_PORT_RANGE.max
+    ) {
+      return `GitHub 镜像地址端口必须在 ${PROXY_PORT_RANGE.min}-${PROXY_PORT_RANGE.max} 之间`
+    }
+  }
+  if (hasPathTraversal(parsed.pathname)) {
+    return 'GitHub 镜像地址不能包含路径穿越'
+  }
+  if (placeholderMatches === 0 && parsed.search) {
+    return '不带 {url} 占位符的 GitHub 镜像地址不能包含查询参数'
+  }
+  return null
+}
+
 const handleProxyUrlInput = (): void => {
-  proxyTestError.value = ''
+  proxyFieldError.value = ''
   if (credentialsMasked.value) {
     proxyCredentialsEdited.value = true
     credentialsMasked.value = false
   }
 }
 
-const proxyRules: FormRules = {
-  proxy_url: [
+const handleMirrorUrlInput = (): void => {
+  mirrorFieldError.value = ''
+}
+
+const networkRules: FormRules = {
+  outbound_proxy_url: [
     {
       validator: (_rule, value: string, callback) => {
         const trimmed = (value ?? '').trim()
@@ -242,15 +433,87 @@ const proxyRules: FormRules = {
       trigger: 'blur',
     },
   ],
+  github_mirror_url: [
+    {
+      validator: (_rule, value: string, callback) => {
+        const trimmed = (value ?? '').trim()
+        if (!trimmed) {
+          callback()
+          return
+        }
+        const validationError = validateMirrorUrl(trimmed)
+        callback(validationError ? new Error(validationError) : undefined)
+      },
+      trigger: 'blur',
+    },
+  ],
 }
 
 const shouldPreserveProxyCredentials = (): boolean =>
   credentialsMasked.value && !proxyCredentialsEdited.value
 
-const buildProxyFailureFeedback = (
+const applyNetworkResponse = (data: NetworkSettings) => {
+  networkData.outbound_proxy_url = data.outbound_proxy_url
+  networkData.github_mirror_url = data.github_mirror_url
+  credentialsMasked.value = data.credentials_masked
+  proxyCredentialsEdited.value = false
+  builtinGitHubMirrorUrl.value = data.builtin_github_mirror_url
+  activeGitHubChannel.value = { ...data.active_github_channel }
+}
+
+const extractFieldErrors = (failure: ParsedHttpError): APIFieldError[] => {
+  const response = failure.response
+  if (!response || !isAPIResponse(response)) return []
+  const body = response.data as APIResponse<unknown>
+  return Array.isArray(body.field_errors) ? body.field_errors : []
+}
+
+const applyServerFieldErrors = (failure: ParsedHttpError) => {
+  for (const item of extractFieldErrors(failure)) {
+    const localized = proxySettingsPublicMessages[`${item.field}：${item.message}`] ?? item.message
+    if (item.field === 'outbound_proxy_url' || item.field === 'http_proxy') {
+      proxyFieldError.value = localized
+    } else if (item.field === 'github_mirror_url') {
+      mirrorFieldError.value = localized
+    }
+  }
+}
+
+const summarizeNetworkTestResult = (
+  target: NetworkTestTarget,
+  data: NetworkTestResult | undefined,
+): string => {
+  const parts: string[] = []
+  if (data?.proxy) {
+    parts.push(
+      data.proxy.success
+        ? '出站代理连接正常'
+        : data.proxy.error_message || '出站代理连接测试失败，请检查代理配置和服务状态',
+    )
+  }
+  if (data?.github_mirror) {
+    if (data.github_mirror.success) {
+      const latencyText =
+        typeof data.github_mirror.latency_ms === 'number' && data.github_mirror.latency_ms >= 0
+          ? `（耗时 ${data.github_mirror.latency_ms} ms）`
+          : ''
+      parts.push(`GitHub 更新镜像连接正常${latencyText}`)
+    } else {
+      parts.push(data.github_mirror.error_message || 'GitHub 更新镜像连接测试失败')
+    }
+  }
+  if (parts.length > 0) {
+    return parts.join('；')
+  }
+  if (target === 'github_mirror') return 'GitHub 更新镜像连接正常'
+  if (target === 'all') return '网络连接测试成功'
+  return '代理服务器连接正常，可以正常使用'
+}
+
+const buildFailureFeedback = (
   error: unknown,
   title: string,
-  preserveTitle = false,
+  target?: NetworkTestTarget,
 ): SettingsFeedback | null => {
   const failure = parseHttpError(error, {
     publicMessages: proxySettingsPublicMessages,
@@ -258,164 +521,212 @@ const buildProxyFailureFeedback = (
   })
   if (!failure.shouldNotify) return null
   console.error(title, failure.diagnostics)
+  applyServerFieldErrors(failure)
   const qmsRejected = failure.kind === 'origin' || failure.kind === 'csrf'
-  return {
-    title: !preserveTitle && qmsRejected ? '请求被 QMediaSync 拒绝' : title,
-    type: 'error',
-    description:
-      preserveTitle && qmsRejected ? `请求被 QMediaSync 拒绝：${failure.message}` : failure.message,
-  }
-}
-
-// 测试代理连接
-const testProxy = async () => {
-  if (testingProxy.value || proxyLoading.value || proxyConfigLoading.value) return
-  proxyTestError.value = ''
-  const trimmedUrl = proxyData.proxy_url.trim()
-  if (!trimmedUrl) {
-    proxyTestError.value = '请输入代理服务器地址'
-    return
-  }
-
-  const valid = await formRef.value?.validate().catch(() => false)
-  if (!valid || !isActive()) {
-    return
-  }
-
-  try {
-    testingProxy.value = true
-    close()
-
-    // 与校验用的是同一份规范化结果，否则带首尾空白的地址会通过校验但在后端解析失败
-    const requestData = {
-      http_proxy: trimmedUrl,
-      preserve_proxy_credentials: shouldPreserveProxyCredentials(),
-    }
-
-    const result = await testProxyConnection(http, requestData)
-    if (!isActive()) return
-    notify(
-      buildSettingsSaveFeedback(result, {
-        successTitle: '代理测试成功',
-        warningTitle: '代理测试成功',
-        fallbackMessage: '代理服务器连接正常，可以正常使用',
-      }),
-      { scope: proxyScope },
-    )
-  } catch (error) {
-    if (!isActive()) return
-    const feedback = buildProxyFailureFeedback(error, '代理测试失败')
-    if (feedback) notify(feedback, { scope: proxyScope })
-  } finally {
-    if (isMounted()) testingProxy.value = false
-  }
-}
-
-// 保存代理设置
-const saveProxy = async () => {
+  let description = failure.message
   if (
-    !proxyConfigLoaded.value ||
-    proxyConfigLoading.value ||
-    proxyLoading.value ||
-    testingProxy.value
-  )
-    return
-  proxyTestError.value = ''
-  const trimmedUrl = proxyData.proxy_url.trim()
-  const valid = await formRef.value?.validate().catch(() => false)
-  if (!valid || !isActive()) {
-    return
+    !qmsRejected &&
+    target === 'all' &&
+    failure.details &&
+    typeof failure.details === 'object' &&
+    !Array.isArray(failure.details)
+  ) {
+    const detailSummary = summarizeNetworkTestResult(target, failure.details as NetworkTestResult)
+    if (detailSummary) {
+      description = detailSummary
+    }
+  }
+  return {
+    title: qmsRejected ? '请求被 QMediaSync 拒绝' : title,
+    type: 'error',
+    description,
+  }
+}
+
+const runNetworkTest = async (target: NetworkTestTarget) => {
+  if (isTesting.value || saving.value || configLoading.value) return
+  proxyFieldError.value = ''
+  mirrorFieldError.value = ''
+
+  const trimmedProxy = networkData.outbound_proxy_url.trim()
+  const trimmedMirror = networkData.github_mirror_url.trim()
+
+  if (target === 'proxy') {
+    if (!trimmedProxy) {
+      proxyFieldError.value = '请输入代理服务器地址'
+      return
+    }
+    const valid = await formRef.value?.validateField('outbound_proxy_url').then(
+      () => true,
+      () => false,
+    )
+    if (!valid || !isActive()) return
+  } else if (target === 'github_mirror') {
+    if (!trimmedMirror) {
+      mirrorFieldError.value = '请输入 GitHub 更新加速镜像地址'
+      return
+    }
+    const valid = await formRef.value?.validateField('github_mirror_url').then(
+      () => true,
+      () => false,
+    )
+    if (!valid || !isActive()) return
+  } else {
+    if (!trimmedProxy && !trimmedMirror) {
+      proxyFieldError.value = '请至少填写出站代理地址或 GitHub 更新加速镜像地址'
+      return
+    }
+    const valid = await formRef.value?.validate().catch(() => false)
+    if (!valid || !isActive()) return
   }
 
+  const requestId = testRequestGate.next()
+  testingTarget.value = target
+  close()
+
   try {
-    proxyLoading.value = true
-    close()
+    const payload: TestNetworkSettingsPayload = {
+      target,
+      ...(trimmedProxy
+        ? {
+            outbound_proxy_url: trimmedProxy,
+            preserve_proxy_credentials: shouldPreserveProxyCredentials(),
+          }
+        : {}),
+      ...(trimmedMirror ? { github_mirror_url: trimmedMirror } : {}),
+    }
+    const result = await testNetworkSettings(http, payload)
+    if (!testRequestGate.isCurrent(requestId) || !isActive()) return
+    const successTitle =
+      target === 'proxy'
+        ? '代理测试成功'
+        : target === 'github_mirror'
+          ? '镜像测试成功'
+          : '网络测试成功'
+    const fallbackMessage = summarizeNetworkTestResult(target, result.data)
+    const serverMessage = result.message?.trim()
+    const detailSuffix =
+      target !== 'proxy' && result.data.github_mirror?.success
+        ? summarizeNetworkTestResult(target, result.data)
+        : ''
+    const displayMessage =
+      detailSuffix && serverMessage && !serverMessage.includes('ms')
+        ? `${serverMessage}；${detailSuffix}`
+        : serverMessage || fallbackMessage
 
-    const requestData = {
-      http_proxy: trimmedUrl,
+    notify(
+      buildSettingsSaveFeedback(
+        {
+          message: displayMessage,
+          warnings: result.warnings,
+        },
+        {
+          successTitle,
+          warningTitle: successTitle,
+          fallbackMessage,
+        },
+      ),
+      { scope: proxyScope },
+    )
+  } catch (error) {
+    if (!testRequestGate.isCurrent(requestId) || !isActive()) return
+    const failTitle =
+      target === 'proxy'
+        ? '代理测试失败'
+        : target === 'github_mirror'
+          ? '镜像测试失败'
+          : '网络测试失败'
+    const feedback = buildFailureFeedback(error, failTitle, target)
+    if (feedback) notify(feedback, { scope: proxyScope })
+  } finally {
+    if (testRequestGate.isCurrent(requestId) && isMounted()) {
+      testingTarget.value = null
+    }
+  }
+}
+
+const saveSettings = async () => {
+  if (!configLoaded.value || configLoading.value || saving.value || isTesting.value) return
+  proxyFieldError.value = ''
+  mirrorFieldError.value = ''
+  const valid = await formRef.value?.validate().catch(() => false)
+  if (!valid || !isActive()) return
+
+  const trimmedProxy = networkData.outbound_proxy_url.trim()
+  const trimmedMirror = networkData.github_mirror_url.trim()
+
+  saving.value = true
+  close()
+  try {
+    const result = await saveNetworkSettings(http, {
+      outbound_proxy_url: trimmedProxy,
       preserve_proxy_credentials: shouldPreserveProxyCredentials(),
-    }
-
-    const savedSnapshot = {
-      proxy_url: proxyData.proxy_url,
-      credentialsMasked: credentialsMasked.value,
-      proxyCredentialsEdited: proxyCredentialsEdited.value,
-    }
-    const result = await saveProxySettings(http, requestData)
+      github_mirror_url: trimmedMirror,
+    })
     if (!isActive()) return
-    markSaved(savedSnapshot)
-    const hasWarnings = result.warnings.length > 0
-    if (hasWarnings) {
-      notify(
-        buildSettingsSaveFeedback(result, {
-          successTitle: '代理设置已保存',
-          warningTitle: '代理设置已保存，尚未完全生效',
-          fallbackMessage: '代理设置已保存',
-        }),
-        { scope: proxyScope },
-      )
-    }
-    // 脱敏回读失败保留用户输入和已提交配置的应用警告。
-    if (!(await loadProxy('代理设置已保存，但刷新失败', hasWarnings))) return
-    if (!isActive() || hasWarnings) return
+
+    applyNetworkResponse(result.data)
+    proxyFieldError.value = ''
+    mirrorFieldError.value = ''
+    formRef.value?.clearValidate()
+    markSaved()
+
+    const fallbackMessage =
+      result.data.outbound_proxy_url || result.data.github_mirror_url
+        ? '网络代理与更新镜像设置已更新并即时生效'
+        : '已清除出站代理与自定义镜像，恢复默认直连策略'
+
     notify(
       buildSettingsSaveFeedback(result, {
-        successTitle: '代理设置已保存',
-        warningTitle: '代理设置已保存，尚未完全生效',
-        fallbackMessage: proxyData.proxy_url ? '已设置代理服务器' : '已清除代理设置，使用直连网络',
+        successTitle: '网络设置已保存',
+        warningTitle: '网络设置已保存，尚未完全生效',
+        fallbackMessage,
       }),
       { scope: proxyScope },
     )
   } catch (error) {
     if (!isActive()) return
-    const feedback = buildProxyFailureFeedback(error, '保存代理设置失败')
+    const feedback = buildFailureFeedback(error, '保存网络设置失败')
     if (feedback) notify(feedback, { scope: proxyScope })
   } finally {
-    if (isMounted()) proxyLoading.value = false
+    if (isMounted()) saving.value = false
   }
 }
 
-// 加载代理设置
-const loadProxy = async (refreshFailureTitle?: string, preserveActiveWarning = false) => {
-  if (proxyConfigLoading.value) return false
-  proxyConfigLoading.value = true
-  if (!proxyConfigLoaded.value) loadError.value = null
+const loadSettings = async () => {
+  if (configLoading.value) return false
+  const requestId = loadRequestGate.next()
+  configLoading.value = true
+  if (!configLoaded.value) loadError.value = null
   try {
-    const data = await fetchProxySettings(http)
-    if (!isActive()) return false
-    proxyData.proxy_url = data.http_proxy
-    credentialsMasked.value = data.credentials_masked === '1'
-    proxyCredentialsEdited.value = false
-    proxyConfigLoaded.value = true
-    proxyTestError.value = ''
+    const data = await fetchNetworkSettings(http)
+    if (!loadRequestGate.isCurrent(requestId) || !isActive()) return false
+    applyNetworkResponse(data)
+    configLoaded.value = true
+    proxyFieldError.value = ''
+    mirrorFieldError.value = ''
     formRef.value?.clearValidate()
     markSaved()
     return true
   } catch (error) {
-    if (!isActive()) return false
-    if (!proxyConfigLoaded.value) resetDirty()
-    const feedback = buildProxyFailureFeedback(
-      error,
-      refreshFailureTitle ?? '加载代理设置失败',
-      !!refreshFailureTitle,
-    )
+    if (!loadRequestGate.isCurrent(requestId) || !isActive()) return false
+    if (!configLoaded.value) resetDirty()
+    const feedback = buildFailureFeedback(error, '加载网络设置失败')
     if (feedback) {
-      if (!proxyConfigLoaded.value && !refreshFailureTitle) {
+      if (!configLoaded.value) {
         loadError.value = feedback
       } else {
-        notify(feedback, {
-          scope: preserveActiveWarning ? readbackScope : proxyScope,
-        })
+        notify(feedback, { scope: proxyScope })
       }
     }
     return false
   } finally {
-    if (isMounted()) proxyConfigLoading.value = false
+    if (loadRequestGate.isCurrent(requestId) && isMounted()) configLoading.value = false
   }
 }
 
 onMounted(() => {
-  void loadProxy()
+  void loadSettings()
 })
 </script>
 
@@ -426,6 +737,34 @@ onMounted(() => {
 
 .proxy-credentials-masked {
   color: var(--qms-warning);
+}
+
+.active-channel-display {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.active-channel-url {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--qms-code-bg, var(--el-fill-color-light));
+  color: var(--qms-text-regular);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.mirror-examples {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.builtin-mirror-hint {
+  margin: 2px 0 0;
+  font-size: var(--qms-font-size-micro, 12px);
+  color: var(--qms-text-secondary);
 }
 
 .proxy-status {

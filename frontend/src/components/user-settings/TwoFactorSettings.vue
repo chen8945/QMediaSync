@@ -18,7 +18,9 @@ import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import { parseHttpError } from '@/http/errors'
+import { isAPIResponse } from '@/http/envelope'
+import { parseHttpError, type ParsedHttpError } from '@/http/errors'
+import type { APIFieldError, APIResponse } from '@/api/types'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 import type * as QRCodeNamespace from 'qrcode'
 
@@ -34,6 +36,10 @@ interface TwoFactorSetupData {
   secret: string
   otpauth_url: string
 }
+
+const emit = defineEmits<{
+  'status-change': [enabled: boolean]
+}>()
 
 const twoFactorScope = 'user-settings:2fa'
 const readbackScope = 'user-settings:2fa:readback'
@@ -61,9 +67,18 @@ const twoFactorSetup = reactive<TwoFactorSetupData>({
   otpauth_url: '',
 })
 const twoFactorEnableForm = reactive({
+  currentPassword: '',
+  enableCode: '',
+})
+const enableFieldErrors = reactive({
+  currentPassword: '',
   enableCode: '',
 })
 const twoFactorDisableForm = reactive({
+  password: '',
+  totpCode: '',
+})
+const disableFieldErrors = reactive({
   password: '',
   totpCode: '',
 })
@@ -84,6 +99,7 @@ const statusDescription = computed(() => {
 })
 
 const enableRules: FormRules = {
+  currentPassword: [{ required: true, message: '请输入当前密码', trigger: 'blur' }],
   enableCode: [{ required: true, message: '请输入动态验证码', trigger: 'blur' }],
 }
 const disableRules: FormRules = {
@@ -91,16 +107,36 @@ const disableRules: FormRules = {
   totpCode: [{ required: true, message: '请输入当前动态验证码', trigger: 'blur' }],
 }
 
+const clearEnableFieldErrors = () => {
+  enableFieldErrors.currentPassword = ''
+  enableFieldErrors.enableCode = ''
+}
+
+const clearDisableFieldErrors = () => {
+  disableFieldErrors.password = ''
+  disableFieldErrors.totpCode = ''
+}
+
+const extractFieldErrors = (failure: ParsedHttpError): APIFieldError[] => {
+  const response = failure.response
+  if (!response || !isAPIResponse(response)) return []
+  const body = response.data as APIResponse<unknown>
+  return Array.isArray(body.field_errors) ? body.field_errors : []
+}
+
+const localizeFieldMessage = (field: string, message: string): string =>
+  userSettingsPublicMessages[`${field}：${message}`] ?? message
+
 const reportError = (
   error: unknown,
   title: string,
   scope: typeof twoFactorScope | typeof readbackScope = twoFactorScope,
-) => {
+): ParsedHttpError => {
   const failure = parseHttpError(error, {
     publicMessages: userSettingsPublicMessages,
     fallbackMessage: title,
   })
-  if (!failure.shouldNotify) return
+  if (!failure.shouldNotify) return failure
   console.error(title, failure.diagnostics)
   notify(
     {
@@ -110,6 +146,7 @@ const reportError = (
     },
     { scope },
   )
+  return failure
 }
 
 const loadTwoFactorStatus = async (afterMutation = false) => {
@@ -127,6 +164,7 @@ const loadTwoFactorStatus = async (afterMutation = false) => {
     statusLoaded.value = true
     statusLoadFailed.value = false
     loadError.value = null
+    emit('status-change', data.enabled)
   } catch (error) {
     if (!statusRequestGate.isCurrent(requestId) || !isActive()) return
     if (afterMutation || statusLoaded.value) {
@@ -175,9 +213,17 @@ const setupTwoFactor = async () => {
     twoFactorSetup.secret = data.secret
     twoFactorSetup.otpauth_url = data.otpauth_url
     twoFactorQrCode.value = qrCode
+    clearEnableFieldErrors()
   } catch (error) {
     if (!setupRequestGate.isCurrent(requestId) || !isActive()) return
-    reportError(error, '生成两步验证密钥失败')
+    const failure = reportError(error, '生成两步验证密钥失败')
+    if (
+      failure.diagnostics.status === 409 &&
+      failure.diagnostics.errorCode === 'TWO_FACTOR_ALREADY_ENABLED'
+    ) {
+      twoFactorStatus.enabled = true
+      emit('status-change', true)
+    }
   } finally {
     if (setupRequestGate.isCurrent(requestId) && isMounted()) {
       twoFactorLoading.value = false
@@ -187,21 +233,28 @@ const setupTwoFactor = async () => {
 
 const enableTwoFactor = async () => {
   if (twoFactorSubmitting.value || twoFactorLoading.value) return
+  clearEnableFieldErrors()
   const valid = await enableFormRef.value?.validate().catch(() => false)
   if (!valid || !isActive() || twoFactorSubmitting.value || twoFactorLoading.value) return
   close()
   twoFactorSubmitting.value = true
   try {
-    const result = await requestTwoFactorEnable(http, twoFactorEnableForm.enableCode)
+    const result = await requestTwoFactorEnable(http, {
+      current_password: twoFactorEnableForm.currentPassword,
+      totp_code: twoFactorEnableForm.enableCode.trim(),
+    })
     if (!isActive()) return
     setupRequestGate.invalidate()
     twoFactorLoading.value = false
+    twoFactorEnableForm.currentPassword = ''
     twoFactorEnableForm.enableCode = ''
+    clearEnableFieldErrors()
     twoFactorSetup.secret = ''
     twoFactorSetup.otpauth_url = ''
     twoFactorQrCode.value = ''
     enableFormRef.value?.clearValidate()
     twoFactorStatus.enabled = true
+    emit('status-change', true)
     notify(
       buildSettingsSaveFeedback(result, {
         successTitle: '两步验证已启用',
@@ -213,7 +266,37 @@ const enableTwoFactor = async () => {
     await loadTwoFactorStatus(true)
   } catch (error) {
     if (!isActive()) return
-    reportError(error, '启用两步验证失败')
+    const failure = reportError(error, '启用两步验证失败')
+    for (const item of extractFieldErrors(failure)) {
+      const msg = localizeFieldMessage(item.field, item.message)
+      if (item.field === 'current_password') {
+        enableFieldErrors.currentPassword = msg
+      } else if (item.field === 'totp_code') {
+        enableFieldErrors.enableCode = msg
+      }
+    }
+    if (
+      failure.diagnostics.errorCode === 'CURRENT_PASSWORD_INVALID' &&
+      !enableFieldErrors.currentPassword
+    ) {
+      enableFieldErrors.currentPassword = failure.message
+    } else if (
+      failure.diagnostics.errorCode === 'TWO_FACTOR_CODE_INVALID' &&
+      !enableFieldErrors.enableCode
+    ) {
+      enableFieldErrors.enableCode = failure.message
+    } else if (
+      failure.diagnostics.status === 409 &&
+      failure.diagnostics.errorCode === 'TWO_FACTOR_ALREADY_ENABLED'
+    ) {
+      twoFactorEnableForm.currentPassword = ''
+      twoFactorEnableForm.enableCode = ''
+      twoFactorSetup.secret = ''
+      twoFactorSetup.otpauth_url = ''
+      twoFactorQrCode.value = ''
+      twoFactorStatus.enabled = true
+      emit('status-change', true)
+    }
   } finally {
     if (isMounted()) twoFactorSubmitting.value = false
   }
@@ -221,6 +304,7 @@ const enableTwoFactor = async () => {
 
 const disableTwoFactor = async () => {
   if (twoFactorSubmitting.value) return
+  clearDisableFieldErrors()
   const valid = await disableFormRef.value?.validate().catch(() => false)
   if (!valid || !isActive() || twoFactorSubmitting.value) return
   close()
@@ -228,14 +312,16 @@ const disableTwoFactor = async () => {
   try {
     const result = await requestTwoFactorDisable(http, {
       password: twoFactorDisableForm.password,
-      totp_code: twoFactorDisableForm.totpCode,
+      totp_code: twoFactorDisableForm.totpCode.trim(),
     })
     if (!isActive()) return
     setupRequestGate.invalidate()
     twoFactorDisableForm.password = ''
     twoFactorDisableForm.totpCode = ''
+    clearDisableFieldErrors()
     disableFormRef.value?.clearValidate()
     twoFactorStatus.enabled = false
+    emit('status-change', false)
     notify(
       buildSettingsSaveFeedback(result, {
         successTitle: '两步验证已关闭',
@@ -247,7 +333,24 @@ const disableTwoFactor = async () => {
     await loadTwoFactorStatus(true)
   } catch (error) {
     if (!isActive()) return
-    reportError(error, '关闭两步验证失败')
+    const failure = reportError(error, '关闭两步验证失败')
+    for (const item of extractFieldErrors(failure)) {
+      const msg = localizeFieldMessage(item.field, item.message)
+      if (item.field === 'password') {
+        disableFieldErrors.password = msg
+      } else if (item.field === 'totp_code') {
+        disableFieldErrors.totpCode = msg
+      }
+    }
+    if (
+      failure.diagnostics.status === 409 &&
+      failure.diagnostics.errorCode === 'TWO_FACTOR_NOT_ENABLED'
+    ) {
+      twoFactorDisableForm.password = ''
+      twoFactorDisableForm.totpCode = ''
+      twoFactorStatus.enabled = false
+      emit('status-change', false)
+    }
   } finally {
     if (isMounted()) twoFactorSubmitting.value = false
   }
@@ -334,8 +437,28 @@ onMounted(() => {
         </SettingRow>
 
         <SettingRow
+          label="当前密码"
+          prop="currentPassword"
+          :error="enableFieldErrors.currentPassword"
+          description="启用两步验证前需要验证当前管理员密码。"
+        >
+          <el-input
+            v-model="twoFactorEnableForm.currentPassword"
+            :disabled="twoFactorSubmitting || twoFactorLoading"
+            type="password"
+            show-password
+            autocomplete="current-password"
+            aria-label="当前密码"
+            placeholder="请输入当前密码"
+            class="setting-text-input"
+            @input="enableFieldErrors.currentPassword = ''"
+          />
+        </SettingRow>
+
+        <SettingRow
           label="动态验证码"
           prop="enableCode"
+          :error="enableFieldErrors.enableCode"
           description="输入验证器当前显示的 6 位数字验证码以确认启用。"
         >
           <el-input
@@ -346,6 +469,7 @@ onMounted(() => {
             maxlength="6"
             inputmode="numeric"
             class="setting-text-input qms-tabular"
+            @input="enableFieldErrors.enableCode = ''"
           />
         </SettingRow>
 
@@ -376,6 +500,7 @@ onMounted(() => {
         <SettingRow
           label="当前密码"
           prop="password"
+          :error="disableFieldErrors.password"
           description="关闭两步验证前需要验证当前管理员密码。"
         >
           <el-input
@@ -383,15 +508,18 @@ onMounted(() => {
             :disabled="twoFactorSubmitting"
             type="password"
             show-password
+            autocomplete="current-password"
             aria-label="当前密码"
             placeholder="当前密码"
             class="setting-text-input"
+            @input="disableFieldErrors.password = ''"
           />
         </SettingRow>
 
         <SettingRow
           label="当前动态验证码"
           prop="totpCode"
+          :error="disableFieldErrors.totpCode"
           description="输入验证器当前显示的 6 位动态验证码。"
         >
           <el-input
@@ -402,6 +530,7 @@ onMounted(() => {
             maxlength="6"
             inputmode="numeric"
             class="setting-text-input qms-tabular"
+            @input="disableFieldErrors.totpCode = ''"
           />
         </SettingRow>
 

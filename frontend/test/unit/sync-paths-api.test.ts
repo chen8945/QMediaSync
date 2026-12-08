@@ -210,7 +210,6 @@ describe('同步目录领域 API', () => {
   })
 
   it.each([
-    ['删除', deleteSyncPath, '/sync/path-delete'],
     ['停止', stopSyncPath, '/sync/path/stop'],
     ['定时开关', toggleSyncPathCron, '/sync/path/toggle-cron'],
   ])('%s 保留 JSON 载荷和成功 null', async (_, run, path) => {
@@ -221,6 +220,39 @@ describe('同步目录领域 API', () => {
     expect(adapter.mock.calls[0]![0].headers.get('Content-Type')).toBe('application/json')
     expect(JSON.parse(adapter.mock.calls[0]![0].data)).toEqual({ id: 12 })
     expect(adapter.mock.calls[0]![0].timeout).toBe(10000)
+  })
+
+  it('删除同步目录走 DELETE /api/sync/path/:id 并透传可选目录监控处置动作', async () => {
+    const { http, adapter } = createHTTP()
+    http.defaults.timeout = 10000
+    await expect(deleteSyncPath(http, 12)).resolves.toEqual({ warnings: [] })
+    await expect(deleteSyncPath(http, 12, 'detach')).resolves.toEqual({ warnings: [] })
+    await expect(deleteSyncPath(http, 12, 'delete')).resolves.toEqual({ warnings: [] })
+    expect(
+      adapter.mock.calls.map(([config]) => [
+        config.method,
+        config.url,
+        config.params,
+        config.headers.get('Prefer'),
+        config.timeout,
+      ]),
+    ).toEqual([
+      ['delete', '/api/sync/path/12', undefined, 'respond-async', 10000],
+      [
+        'delete',
+        '/api/sync/path/12',
+        { directory_upload_action: 'detach' },
+        'respond-async',
+        10000,
+      ],
+      [
+        'delete',
+        '/api/sync/path/12',
+        { directory_upload_action: 'delete' },
+        'respond-async',
+        10000,
+      ],
+    ])
   })
 
   it('运行、扫描、关联保留各自响应和请求形式', async () => {
@@ -242,7 +274,10 @@ describe('同步目录领域 API', () => {
     ])
     expect(adapter.mock.calls[2]![0].data).toBeUndefined()
     expect(adapter.mock.calls[2]![0].timeout).toBe(10000)
-    expect(JSON.parse(adapter.mock.calls[3]![0].data)).toEqual({ id: 12, scrape_path_id: [5, 6] })
+    expect(JSON.parse(adapter.mock.calls[3]![0].data)).toEqual({
+      sync_path_id: 12,
+      scrape_path_ids: [5, 6],
+    })
     const rules = createHTTP({ list: null })
     expect(await fetchDirectoryUploadRules(rules.http, 12)).toEqual([])
     expect(rules.adapter.mock.calls[0]![0].params).toEqual({ sync_path_id: 12 })

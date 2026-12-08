@@ -41,9 +41,6 @@ func GetScrapePath(c *gin.Context) {
 		writeScrapePathError(c, err, "获取刮削目录失败")
 		return
 	}
-	if scrapePath.EnableAi == "" {
-		scrapePath.EnableAi = models.AiActionOff
-	}
 	httpapi.Success(c, http.StatusOK, scrapePath, "")
 }
 

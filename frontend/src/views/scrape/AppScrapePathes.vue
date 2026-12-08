@@ -293,8 +293,8 @@
                 <span class="qms-footer-tips__bullet">•</span>
                 <span
                   >如需调整并发数，请在
-                  <router-link to="/settings/tmdb">刮削设置</router-link> 中配置自己的 TMDB API
-                  Key；否则会使用默认并发数</span
+                  <router-link to="/settings/scrape#tmdb">刮削设置</router-link> 中配置自己的 TMDB
+                  API Key；否则会使用默认并发数</span
                 >
               </div>
               <div class="qms-footer-tips__item">

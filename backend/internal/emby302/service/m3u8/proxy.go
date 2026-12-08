@@ -104,7 +104,7 @@ func (s *Store) ProxySubtitle(c *gin.Context) {
 	}
 
 	proxySubtitle := func(link string) {
-		logs.Info("代理字幕: %s", link)
+		logs.Debug("代理字幕: %s", link)
 		resp, err := https.Get(link).Client(s.client).Context(c.Request.Context()).Do()
 		if err != nil {
 			logs.Error("代理字幕失败: %v", err)

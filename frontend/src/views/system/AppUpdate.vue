@@ -28,21 +28,51 @@ const loadMarkdownRenderer = (): Promise<MarkdownRenderer> => {
 </script>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, inject, ref, shallowRef, onMounted, onBeforeUnmount, watch } from 'vue'
+import { routerKey } from 'vue-router'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useUpdate } from '@/composables/useUpdate'
 import { useVersion } from '@/composables/useVersion'
 import { formatFileSize } from '@/utils/fileSizeUtils'
 import { formatMaybeUnixDateTime } from '@/utils/timeUtils'
-import { CircleCheck, InfoFilled, Promotion, Refresh } from '@element-plus/icons-vue'
-import { fetchIsFnOS, updatePublicMessages } from '@/api/update'
+import {
+  CircleCheck,
+  Connection,
+  InfoFilled,
+  Promotion,
+  Refresh,
+  Setting,
+} from '@element-plus/icons-vue'
+import {
+  fetchIsFnOS,
+  fetchUpdateChannel,
+  updatePublicMessages,
+  type UpdateChannelStatus,
+} from '@/api/update'
 import { parseHttpError } from '@/http/errors'
 import { useHttpClient } from '@/http/client'
 import PageHeader from '@/components/common/PageHeader.vue'
 
+const props = withDefaults(
+  defineProps<{
+    embedded?: boolean
+    active?: boolean
+  }>(),
+  {
+    embedded: false,
+    active: true,
+  },
+)
+
 const http = useHttpClient()
+const router = inject(routerKey, null)
+const fnosGate = useActiveRequestGate()
+const channelGate = useActiveRequestGate()
 
 const activeNames = ref<string[]>([])
 const hasInitializedActiveNames = ref(false)
+const updateChannelStatus = ref<UpdateChannelStatus | null>(null)
+const channelLoading = shallowRef(false)
 
 const { versionInfo, versionLoading } = useVersion()
 
@@ -56,18 +86,12 @@ const {
   updateProgress,
   showUpdateCompleteDialog,
   countdown,
-  updateChannel,
   loadUpdateList,
   updateToVersion,
   cancelUpdate,
   handleDownloadClick,
   manuallyRefresh,
 } = useUpdate()
-
-// Gitee 渠道暂未启用：本仓库尚未在 Gitee 发布，后端 update.go 已注释 Gitee 分支；建立 Gitee 镜像后追加即可恢复多渠道切换
-const updateChannels: ReadonlyArray<{ label: string; value: 'github' | 'gitee' }> = [
-  { label: 'GitHub', value: 'github' },
-]
 
 const latestAvailableUpdate = computed(() =>
   updateList.value.find((item) => item.latest && !item.current),
@@ -77,6 +101,32 @@ const hasCurrentAsLatest = computed(() =>
   updateList.value.some((item) => item.latest && item.current),
 )
 
+const channelTagType = computed<'success' | 'primary' | 'info'>(() => {
+  switch (updateChannelStatus.value?.mode) {
+    case 'custom_mirror':
+      return 'success'
+    case 'proxy':
+      return 'primary'
+    default:
+      return 'info'
+  }
+})
+
+const channelModeHint = computed(() => {
+  switch (updateChannelStatus.value?.mode) {
+    case 'custom_mirror':
+      return '当前通过自定义 GitHub 加速镜像获取版本信息与安装包。'
+    case 'proxy':
+      return '当前通过系统出站代理访问 GitHub 发布版本。'
+    case 'builtin_mirror':
+      return '当前通过内置加速通道获取 GitHub 发布版本，可在网络代理中自定义镜像或代理。'
+    case 'direct':
+      return '当前直连 GitHub 获取发布版本，如访问较慢可在网络代理中配置代理或加速镜像。'
+    default:
+      return '在线更新仅通过 GitHub 发布渠道获取，可在网络代理中调整出站代理或加速镜像。'
+  }
+})
+
 watch(updateList, (updates) => {
   if (hasInitializedActiveNames.value || activeNames.value.length > 0 || updates.length === 0) {
     return
@@ -85,11 +135,6 @@ watch(updateList, (updates) => {
   activeNames.value = [`update-${updates[0].version}`]
   hasInitializedActiveNames.value = true
 })
-
-const handleChannelChange = (channel: string | number | boolean) => {
-  updateChannel.value = String(channel) as 'github' | 'gitee'
-  loadUpdateList(true)
-}
 
 const isFnOS = ref(false)
 const isFnOSLoading = ref(false)
@@ -103,13 +148,14 @@ onBeforeUnmount(() => {
 })
 
 const checkIsFnOS = async () => {
+  const requestId = fnosGate.next()
   try {
     isFnOSLoading.value = true
     const fnos = await fetchIsFnOS(http)
-    if (!isMounted) return
+    if (!fnosGate.isCurrent(requestId) || !isMounted) return
     isFnOS.value = fnos
   } catch (error) {
-    if (!isMounted) return
+    if (!fnosGate.isCurrent(requestId) || !isMounted) return
     const failure = parseHttpError(error, {
       fallbackMessage: '检查飞牛环境失败',
       publicMessages: updatePublicMessages,
@@ -117,15 +163,57 @@ const checkIsFnOS = async () => {
     if (failure.shouldNotify) console.error('检查飞牛环境失败', failure.diagnostics)
     isFnOS.value = false
   } finally {
-    if (isMounted) {
+    if (fnosGate.isCurrent(requestId) && isMounted) {
       isFnOSLoading.value = false
       isFnOSChecked.value = true
     }
   }
 }
 
+const loadUpdateChannel = async () => {
+  const requestId = channelGate.next()
+  channelLoading.value = true
+  try {
+    const status = await fetchUpdateChannel(http)
+    if (!channelGate.isCurrent(requestId) || !isMounted) return
+    updateChannelStatus.value = status
+  } catch (error) {
+    if (!channelGate.isCurrent(requestId) || !isMounted) return
+    const failure = parseHttpError(error, {
+      fallbackMessage: '获取更新通道状态失败',
+      publicMessages: updatePublicMessages,
+    })
+    if (failure.shouldNotify) console.error('获取更新通道状态失败', failure.diagnostics)
+  } finally {
+    if (channelGate.isCurrent(requestId) && isMounted) {
+      channelLoading.value = false
+    }
+  }
+}
+
+const handleCheckUpdates = () => {
+  void loadUpdateList(true)
+  void loadUpdateChannel()
+}
+
+const goToNetworkSettings = () => {
+  if (router) {
+    void router.push('/settings/operations#network')
+  }
+}
+
+watch(
+  () => props.active,
+  (active, previous) => {
+    if (active && previous === false && !isFnOS.value) {
+      void loadUpdateChannel()
+    }
+  },
+)
+
 onMounted(() => {
-  checkIsFnOS()
+  void checkIsFnOS()
+  void loadUpdateChannel()
 })
 
 watch(
@@ -170,7 +258,43 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 
 <template>
   <div class="update-page">
-    <PageHeader />
+    <PageHeader v-if="!embedded" />
+
+    <section
+      v-if="!isFnOS"
+      class="qms-card update-channel-banner"
+      role="region"
+      aria-label="当前更新通道"
+    >
+      <div class="update-channel-main">
+        <div class="update-channel-head">
+          <el-icon class="update-channel-icon"><Connection /></el-icon>
+          <span class="update-channel-title">当前更新通道</span>
+          <el-tag
+            v-if="updateChannelStatus"
+            :type="channelTagType"
+            size="small"
+            effect="light"
+            round
+          >
+            {{ updateChannelStatus.label }}
+          </el-tag>
+          <el-tag v-else-if="channelLoading" type="info" size="small" effect="light" round>
+            检测中…
+          </el-tag>
+          <el-tag v-else type="info" size="small" effect="light" round>GitHub</el-tag>
+          <code v-if="updateChannelStatus?.mirror_url" class="update-channel-mirror qms-mono">
+            {{ updateChannelStatus.mirror_url }}
+          </code>
+        </div>
+        <p class="update-channel-desc">{{ channelModeHint }}</p>
+      </div>
+      <div class="update-channel-actions">
+        <el-button size="small" :icon="Setting" @click="goToNetworkSettings">
+          前往网络代理调整
+        </el-button>
+      </div>
+    </section>
 
     <div class="current-version-section" v-loading="versionLoading">
       <section class="qms-card section-card current-version-card">
@@ -201,7 +325,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
             </div>
           </div>
           <div v-if="!isFnOS" class="current-version-actions">
-            <el-button :icon="Refresh" :loading="updateLoading" @click="loadUpdateList(true)">
+            <el-button :icon="Refresh" :loading="updateLoading" @click="handleCheckUpdates">
               检查更新
             </el-button>
           </div>
@@ -219,14 +343,6 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
             <el-icon class="section-icon"><Promotion /></el-icon>
             <span>可用版本</span>
           </div>
-          <el-segmented
-            v-if="updateChannels.length > 1"
-            :model-value="updateChannel"
-            :options="[...updateChannels]"
-            size="small"
-            aria-label="选择更新渠道"
-            @change="handleChannelChange"
-          />
         </div>
 
         <div v-if="updateList.length > 0" class="update-list">
@@ -380,6 +496,61 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 
 .section-card {
   padding: 20px;
+}
+
+.update-channel-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 14px 18px;
+}
+
+.update-channel-main {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.update-channel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.update-channel-icon {
+  font-size: 16px;
+  color: var(--qms-brand);
+}
+
+.update-channel-title {
+  font-size: var(--qms-font-size-sub, 13.5px);
+  font-weight: 600;
+  color: var(--qms-text-primary);
+}
+
+.update-channel-mirror {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--qms-code-bg, var(--el-fill-color-light));
+  color: var(--qms-text-regular);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.update-channel-desc {
+  margin: 0;
+  font-size: var(--qms-font-size-caption, 12.5px);
+  color: var(--qms-text-secondary);
+  line-height: 1.5;
+}
+
+.update-channel-actions {
+  flex-shrink: 0;
 }
 
 .current-version-hero {

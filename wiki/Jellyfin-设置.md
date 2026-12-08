@@ -18,11 +18,11 @@
 
 ## 让 STRM 同步后自动刷新 Jellyfin
 
-先完成一次条目全量同步，建立媒体库与同步目录的关联，再开启「同步后刷新媒体库」并保存。
+先完成一次条目全量同步，让 QMediaSync 读取各 Jellyfin 媒体库的目录路径并建立关联，再开启「同步后刷新媒体库」并保存。
 
-已保存的 STRM 同步目录新增 STRM 或元数据下载任务时，QMediaSync 会安排刷新相关媒体。上传后 STRM 实际新增或更新也会触发；临时手动同步不触发。[STRM Webhook](STRM-Webhook.md) 还需由调用方显式开启刷新。
+已保存的 STRM 同步目录新增 STRM 或元数据下载任务时，QMediaSync 会安排刷新相关媒体。目录监控上传后 STRM 实际新增或更新（包含独立监控与绑定模式），以及 [STRM Webhook](STRM-Webhook.md) 显式开启 `refresh_media_servers` 时，也会按路径匹配触发刷新；临时手动同步不触发。
 
-刷新会等待相关同步和元数据下载结束；请求被接受后，仍需等待 Jellyfin 自身扫描完成。条目全量、增量同步只维护 QMediaSync 中的记录，不会触发 Jellyfin 扫库。新建媒体库或同步目录尚未关联时，先让 Jellyfin 扫描入库，再执行一次条目全量同步。
+刷新会等待相关同步和元数据下载结束；请求被接受后，仍需等待 Jellyfin 自身扫描完成。条目全量、增量同步只维护 QMediaSync 中的记录，不会触发 Jellyfin 扫库。新建媒体库、调整 Jellyfin 媒体库路径或新建同步目录尚未关联时，先让 Jellyfin 扫描入库，再执行一次「启动全量同步」。
 
 ## 提取媒体信息
 
@@ -39,7 +39,7 @@
 1. 添加 **Generic Destination**。
 2. Webhook URL 填入 Jellyfin 可访问的 QMediaSync 地址，例如 `http://qmediasync:12333/jellyfin/webhook`。
 3. 使用标准 JSON，开启 **Send All Properties**，设置请求头 `Content-Type: application/json`。不要使用自定义模板改写条目身份字段。
-4. 在 QMediaSync 保持「通知链接鉴权」开启，为插件设置 `X-API-Key` 请求头，值为 QMediaSync 的 API Key；它与 Jellyfin API Key 不同。
+4. 在 QMediaSync 保持「通知链接鉴权」开启，在「系统设置 → 账号与安全 → API Key」创建 QMediaSync API Key，并为插件设置 `X-API-Key` 请求头；它与 Jellyfin API Key 不同。
 5. 选择媒体新增、媒体移除、播放开始和播放停止事件，保存插件设置。先新增一个测试条目或开始播放，检查 QMediaSync 日志确认事件已到达。
 
 需要接收消息时，在 Jellyfin 标签开启「发送媒体通知」并保存，再到「通知渠道」启用渠道和对应媒体事件规则。两端共用已有渠道规则，消息标明产品；详见 [任务与通知](任务与通知.md)。关闭发送开关只停止消息，不关闭媒体索引、自动提取或联动删除。

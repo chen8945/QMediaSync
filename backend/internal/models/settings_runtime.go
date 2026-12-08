@@ -756,12 +756,8 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 				}
 			}
 		case settingsSaveThreads:
-			if GlobalDownloadQueue != nil {
-				GlobalDownloadQueue.UpdateConcurrency(next.Threads.DownloadThreads)
-			}
-			if GlobalUploadQueue != nil {
-				GlobalUploadQueue.UpdateConcurrency(next.Threads.UploadThreads)
-			}
+			UpdateGlobalDownloadQueueConcurrency(next.Threads.DownloadThreads)
+			UpdateGlobalUploadQueueConcurrency(next.Threads.UploadThreads)
 			openlist.SetRateLimitConfig(next.Threads.OpenlistQPS, next.Threads.OpenlistRetry, next.Threads.OpenlistRetryDelay)
 			baidupan.SetAPIRateLimit(next.Threads.BaiduPanApiQPS)
 			if hook := threadSettingsApply.Load(); hook != nil {

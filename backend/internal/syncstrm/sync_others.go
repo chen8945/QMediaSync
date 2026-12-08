@@ -88,7 +88,7 @@ func (s *SyncStrm) StartOther() {
 		default:
 		}
 
-		s.Sync.Logger.Infof("正在处理目录 %s 下的文件列表", pathItem.Path)
+		s.Sync.Logger.Debugf("正在处理目录 %s 下的文件列表", pathItem.Path)
 		if s.IsExcludePath(pathItem.Path) {
 			s.Sync.Logger.Warnf("目录 %s 被排除，跳过它和旗下所有内容", pathItem.Path)
 			return nil
@@ -120,10 +120,10 @@ func (s *SyncStrm) StartOther() {
 			break apiloop
 		}
 		if len(fileItems) == 0 {
-			s.Sync.Logger.Infof("请求完成，目录 %s 下没有文件，跳过", pathItem.Path)
+			s.Sync.Logger.Debugf("请求完成，目录 %s 下没有文件，跳过", pathItem.Path)
 			return nil
 		}
-		s.Sync.Logger.Infof("请求完成，目录 %s 下共有 %d 个文件和子目录", pathItem.Path, len(fileItems))
+		s.Sync.Logger.Debugf("请求完成，目录 %s 下共有 %d 个文件和子目录", pathItem.Path, len(fileItems))
 		// 递归处理子目录
 		for _, fileItem := range fileItems {
 			if err := ctx.Err(); err != nil {
@@ -228,7 +228,7 @@ func (s *SyncStrm) StartOther() {
 		s.PathErrChan <- err
 		return
 	}
-	s.Sync.Logger.Infof("已经遍历了全部目录")
+	s.Sync.Logger.Debugf("已经遍历了全部目录")
 }
 
 // 同步单个文件

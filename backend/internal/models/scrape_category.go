@@ -212,7 +212,15 @@ func SaveScrapePathCategory(spcId, scrapePathId uint, categoryId uint, fileId st
 	var err error
 	if spcId > 0 {
 		scrapePathCategory = GetScrapePathCategoryById(spcId)
-		scrapePathCategory.FileId = fileId
+		if scrapePathCategory == nil {
+			scrapePathCategory = &ScrapePathCategory{
+				ScrapePathId: scrapePathId,
+				CategoryId:   categoryId,
+				FileId:       fileId,
+			}
+		} else {
+			scrapePathCategory.FileId = fileId
+		}
 		err = db.Db.Save(scrapePathCategory).Error
 	} else {
 		scrapePathCategory = &ScrapePathCategory{

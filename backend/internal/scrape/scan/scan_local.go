@@ -48,6 +48,7 @@ func (s *ScanLocalImpl) CheckPathExists() error {
 // 递归扫描指定路径下的所有文件
 // 返回收集到的待刮削文件总数
 func (s *ScanLocalImpl) GetNetFileFiles() error {
+	s.resetScanErrors()
 	// 批次号
 	s.BatchNo = time.Now().Format("20060102150405000")
 	// 检查是否停止任务
@@ -60,6 +61,9 @@ func (s *ScanLocalImpl) GetNetFileFiles() error {
 	}
 	// 初始化路径队列，容量为接口线程数
 	threadCount := models.GetThreadSettingsSnapshot().FileDetailThreads
+	if threadCount <= 0 {
+		threadCount = 2
+	}
 	s.pathTasks = make(chan string, threadCount)
 	// 使用独立 context 控制 bufferMonitor，确保 s.ctx 取消时先排空 pathBuffer 并回退 WaitGroup 计数再退出。
 	bufferCtx, cancel := context.WithCancel(context.Background())
@@ -72,27 +76,36 @@ func (s *ScanLocalImpl) GetNetFileFiles() error {
 	// 加入根目录
 	s.wg = sync.WaitGroup{}
 	s.addPathToTasks(s.scrapePath.SourcePathId)
-	// 启动一个协程处理目录
+	// 启动协程处理目录
 	threads := threadCount
-	if threads == 0 {
-		threads = 2
-	}
-	helpers.AppLogger.Infof("开始处理目录 %s，开启 %d 个任务", s.scrapePath.SourcePath, threads)
-	for i := 0; i < threads; i++ {
+	helpers.AppLogger.Debugf("开始处理目录 %s，开启 %d 个任务", s.scrapePath.SourcePath, threads)
+	var workers sync.WaitGroup
+	for i := range threads {
 		// 在限速器控制下执行 startPathWork
-		go s.startPathWorkWithLimiter(i)
+		workers.Go(func() { s.startPathWorkWithLimiter(i) })
 	}
+	tasks := s.pathTasks
+	scanDone := make(chan struct{})
+	drainDone := make(chan struct{})
 	go func() {
-		<-s.ctx.Done()
-		for range s.pathTasks {
-			s.wg.Done()
+		defer close(drainDone)
+		select {
+		case <-scanDone:
+			return
+		case <-s.ctx.Done():
+			for range tasks {
+				s.wg.Done()
+			}
 		}
 	}()
-	s.wg.Wait()        // 等待最后一个目录处理完
-	close(s.pathTasks) // 关闭 pathTasks，释放资源
-	cancel()           // 取消 bufferCtx，让 bufferMonitor 退出
+	s.wg.Wait() // 等待最后一个目录处理完
+	cancel()    // 先停止 bufferMonitor，再关闭任务通道
 	<-bufferDone
-	return nil
+	close(tasks) // 关闭 pathTasks，释放资源
+	close(scanDone)
+	workers.Wait()
+	<-drainDone
+	return s.scanError()
 }
 
 func (s *ScanLocalImpl) startPathWorkWithLimiter(workerID int) {
@@ -122,10 +135,15 @@ func (s *ScanLocalImpl) processDirTask(workerID int, pathId string) bool {
 	subFiles := make([]*localFile, 0)
 	videoFiles := make([]*localFile, 0)
 	// 查询目录下所有文件和文件夹
-	helpers.AppLogger.Infof("worker %d 开始处理目录 %s", workerID, pathId)
+	helpers.AppLogger.Debugf("worker %d 开始处理目录 %s", workerID, pathId)
 	fsList, err := readLocalDir(pathId)
 	if err != nil {
+		if s.ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			helpers.AppLogger.Debugf("worker %d 处理目录 %s 失败：上下文已取消", workerID, pathId)
+			return false
+		}
 		helpers.AppLogger.Errorf("worker %d 处理目录 %s 失败：%v", workerID, pathId, err)
+		s.recordDirScanError(pathId, err)
 		return true
 	}
 	parentPath := pathId
@@ -161,7 +179,7 @@ func (s *ScanLocalImpl) processDirTask(workerID int, pathId string) bool {
 			// 检查文件是否已处理，如果已在数据库中，则直接跳过
 			exists := models.CheckExistsFileIdAndName(fullFilePathName, s.scrapePath.ID)
 			if exists {
-				helpers.AppLogger.Infof("文件 %s 已在数据库中，跳过", fullFilePathName)
+				helpers.AppLogger.Debugf("文件 %s 已在数据库中，跳过", fullFilePathName)
 				continue fileloop
 			}
 			ext := filepath.Ext(file.Name)

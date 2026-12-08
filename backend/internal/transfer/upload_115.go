@@ -1,0 +1,768 @@
+package transfer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
+	"qmediasync/internal/models"
+	v115open "qmediasync/internal/v115/openapi"
+)
+
+// Upload115Runner 定义 115 上传执行器接口，支持在测试中注入受控替身。
+type Upload115Runner interface {
+	Upload(context.Context, *models.DbUploadTask, *v115open.OpenClient) (models.Upload115TaskResult, error)
+}
+
+// Open115UploadRunner 实现 115 开放平台的远端查重、秒传等待、断点续传与 OSS 分片上传。
+type Open115UploadRunner struct{}
+
+type testingCleanup interface {
+	Cleanup(func())
+}
+
+var currentUpload115Runner Upload115Runner = Open115UploadRunner{}
+
+// SetUpload115RunnerForTesting 临时替换 115 上传执行器，并在测试结束时自动恢复。
+func SetUpload115RunnerForTesting(t testingCleanup, runner Upload115Runner) {
+	oldRunner := currentUpload115Runner
+	currentUpload115Runner = runner
+	t.Cleanup(func() {
+		currentUpload115Runner = oldRunner
+	})
+}
+
+// Upload 执行完整的 115 单文件上传流程（查重、检查父目录、会话续传/初始化、秒传等待、OSS 分片与回调校验）。
+func (runner Open115UploadRunner) Upload(ctx context.Context, task *models.DbUploadTask, client *v115open.OpenClient) (models.Upload115TaskResult, error) {
+	if task == nil {
+		return models.Upload115TaskResult{}, errors.New("上传任务为空")
+	}
+	if client == nil {
+		return models.Upload115TaskResult{}, errors.New("115 客户端为空")
+	}
+	settings := models.GetThreadSettingsSnapshot()
+	if taskSettings := task.UploadSettings(); taskSettings != nil {
+		settings = *taskSettings
+	}
+	policy := UploadRapidWaitPolicy(settings)
+	info, err := BuildUpload115LocalFileInfo(task.LocalFullPath, task.FileName)
+	if err != nil {
+		return models.Upload115TaskResult{}, err
+	}
+	task.FileName = info.FileName
+	task.FileSize = info.FileSize
+	task.LocalMtime = info.LocalMtime
+	publish115UploadPhase(task, nil, models.UploadPhaseCheckingRemote)
+
+	if result, ok := runner.findExistingRemoteFile(ctx, task, client, info); ok {
+		return result, nil
+	}
+
+	parentDetail, err := client.GetFsDetailByCid(ctx, task.RemotePathId)
+	if err != nil {
+		return models.Upload115TaskResult{}, fmt.Errorf("115 检查父目录 %s 失败：%w", task.RemotePathId, err)
+	}
+	if parentDetail.FileId == "" {
+		return models.Upload115TaskResult{}, fmt.Errorf("115 检查父目录 %s 失败：返回空文件 ID", task.RemotePathId)
+	}
+
+	session, err := prepare115UploadSession(task, info)
+	if err != nil {
+		return models.Upload115TaskResult{}, err
+	}
+
+	if session.ResumeState == models.UploadResumeStateResumedSession && session.UploadId != "" && session.PickCode != "" {
+		resumeResult, resumeErr := client.UploadResume(ctx, session.PickCode, info.FileSize, task.RemotePathId, info.FileSha1)
+		if errors.Is(resumeErr, context.Canceled) || errors.Is(resumeErr, context.DeadlineExceeded) {
+			return models.Upload115TaskResult{}, resumeErr
+		}
+		if resumeErr == nil {
+			apply115ResumeResultToSession(session, resumeResult)
+			if err := session.Save(); err != nil {
+				return models.Upload115TaskResult{}, fmt.Errorf("保存 115 续传调度信息失败：%w", err)
+			}
+			return runner.UploadMultipart(ctx, task, client, session, info)
+		}
+		helpers.V115Log.Warnf("115 续传调度失败，将重新初始化上传任务 %d：错误类型=%T", task.ID, resumeErr)
+		mark115SessionRestarted(task, session, resumeErr)
+	}
+
+	return runner.uploadByInit(ctx, task, client, session, info, policy)
+}
+
+func (runner Open115UploadRunner) findExistingRemoteFile(
+	ctx context.Context,
+	task *models.DbUploadTask,
+	client *v115open.OpenClient,
+	info models.Upload115LocalFileInfo,
+) (models.Upload115TaskResult, bool) {
+	if strings.TrimSpace(task.RemoteFullPath) == "" {
+		return models.Upload115TaskResult{}, false
+	}
+	detail, err := client.GetFsDetailByPath(ctx, task.RemoteFullPath)
+	if err != nil || detail == nil || detail.FileId == "" {
+		return models.Upload115TaskResult{}, false
+	}
+	if detail.FileName != info.FileName || task.RemotePathId != "" &&
+		(len(detail.Paths) == 0 || detail.Paths[len(detail.Paths)-1].FileId != task.RemotePathId) {
+		return models.Upload115TaskResult{}, false
+	}
+	sameSHA1 := strings.EqualFold(detail.Sha1, info.FileSha1)
+	sameSize := detail.FileSizeByte == info.FileSize
+	if !sameSHA1 || !sameSize {
+		return models.Upload115TaskResult{}, false
+	}
+	mtime := detail.ModifiedAt()
+	return models.Upload115TaskResult{
+		UploadResult:          models.UploadResultRemoteExists,
+		ResumeState:           models.UploadResumeStateNone,
+		UploadedBytes:         info.FileSize,
+		CompletedRemoteFileId: detail.FileId,
+		CompletedPickCode:     detail.PickCode,
+		CompletedParentId:     task.RemotePathId,
+		CompletedSha1:         detail.Sha1,
+		RemoteSha1:            detail.Sha1,
+		CompletedSize:         detail.FileSizeByte,
+		CompletedMtime:        mtime,
+	}, true
+}
+
+func (runner Open115UploadRunner) uploadByInit(
+	ctx context.Context,
+	task *models.DbUploadTask,
+	client *v115open.OpenClient,
+	session *models.UploadSession,
+	info models.Upload115LocalFileInfo,
+	policy v115open.RapidUploadWaitPolicy,
+) (models.Upload115TaskResult, error) {
+	request := v115open.UploadInitRequest{
+		FileName:     info.FileName,
+		FileSize:     info.FileSize,
+		ParentFileId: task.RemotePathId,
+		FileSha1:     info.FileSha1,
+		Preid:        info.Preid,
+		TopUpload:    "0",
+	}
+	initResult, err := client.UploadInit(ctx, request)
+	if err != nil {
+		return models.Upload115TaskResult{}, fmt.Errorf("上传初始化失败：%w", err)
+	}
+	if initResult.Status == v115open.UploadInitStatusNeedSign {
+		signVal, err := v115open.SignValueForRange(task.LocalFullPath, initResult.SignCheck)
+		if err != nil {
+			return models.Upload115TaskResult{}, initResult.WithLogSecrets(err)
+		}
+		request.SignKey = initResult.SignKey
+		request.SignVal = signVal
+		session.SignKey = initResult.SignKey
+		session.SignValSha1 = signVal
+		initResult, err = client.UploadInit(ctx, request)
+		if err != nil {
+			return models.Upload115TaskResult{}, fmt.Errorf("上传二次认证失败：%w", err)
+		}
+	}
+	apply115InitResultToSession(session, initResult)
+	if err := session.Save(); err != nil {
+		return models.Upload115TaskResult{}, fmt.Errorf("保存 115 初始化调度信息失败：%w", err)
+	}
+
+	if initResult.Status == v115open.UploadInitStatusNeedUpload && policy.Enabled {
+		session.Status = models.UploadSessionStatusRapidWaiting
+		session.RapidWaitUntil = time.Now().Add(policy.Timeout).Unix()
+		if err := session.Save(); err != nil {
+			return models.Upload115TaskResult{}, fmt.Errorf("保存秒传等待状态失败：%w", err)
+		}
+		publish115UploadPhase(task, session, models.UploadPhaseRapidWaiting)
+		outcome, err := v115open.WaitForRapidUpload(ctx, initResult, policy, info.FileSize, func(ctx context.Context) (*v115open.UploadInitResult, error) {
+			return client.UploadInit(ctx, request)
+		}, nil)
+		if err != nil {
+			return models.Upload115TaskResult{}, err
+		}
+		session.RapidWaitAttempts += outcome.Attempts
+		task.RapidWaitAttempts = session.RapidWaitAttempts
+		initResult = outcome.Result
+		apply115InitResultToSession(session, initResult)
+		if err := session.Save(); err != nil {
+			return models.Upload115TaskResult{}, fmt.Errorf("保存秒传等待结果失败：%w", err)
+		}
+		if outcome.TimedOut && outcome.SkipUpload {
+			return models.Upload115TaskResult{
+				UploadResult: models.UploadResultSkippedAfterRapidWait,
+				ResumeState:  session.ResumeState,
+			}, nil
+		}
+	}
+
+	switch initResult.Status {
+	case v115open.UploadInitStatusRapidUploaded:
+		complete, err := Build115RapidUploadCompleteResult(ctx, client, task, info, initResult)
+		if err != nil {
+			return models.Upload115TaskResult{}, err
+		}
+		if err := session.MarkCompleted(complete); err != nil {
+			return models.Upload115TaskResult{}, fmt.Errorf("保存秒传完成状态失败：%w", err)
+		}
+		return models.Upload115TaskResult{
+			UploadResult:          models.UploadResultRapidUpload,
+			ResumeState:           session.ResumeState,
+			UploadedBytes:         info.FileSize,
+			CompletedRemoteFileId: complete.FileId,
+			CompletedPickCode:     complete.PickCode,
+			CompletedParentId:     complete.ParentId,
+			CompletedSha1:         complete.Sha1,
+			RemoteSha1:            complete.RemoteSha1,
+			CompletedSize:         complete.Size,
+			CompletedMtime:        complete.Mtime,
+		}, nil
+	case v115open.UploadInitStatusNeedUpload:
+		return runner.UploadMultipart(ctx, task, client, session, info)
+	case v115open.UploadInitStatusSignFailed:
+		return models.Upload115TaskResult{}, errors.New("签名验证后失败")
+	case v115open.UploadInitStatusSignRejected:
+		return models.Upload115TaskResult{}, errors.New("签名认证失败")
+	default:
+		return models.Upload115TaskResult{}, fmt.Errorf("未知的 115 上传初始化状态：%d", initResult.Status)
+	}
+}
+
+// Build115RapidUploadCompleteResult 补全 115 秒传完成后的远端详情（含 mtime/sha1），非 STRM 同步场景允许兜底。
+func Build115RapidUploadCompleteResult(
+	ctx context.Context,
+	client *v115open.OpenClient,
+	task *models.DbUploadTask,
+	info models.Upload115LocalFileInfo,
+	initResult *v115open.UploadInitResult,
+) (models.UploadSessionCompleteResult, error) {
+	if initResult == nil || strings.TrimSpace(initResult.FileId) == "" {
+		return models.UploadSessionCompleteResult{}, errors.New("115 秒传成功但返回空文件 ID")
+	}
+	fallback := fallback115RapidUploadCompleteResult(task, info, initResult)
+	detail, err := models.Get115FileDetailByCid(ctx, client, initResult.FileId)
+	if err != nil {
+		if !rapidUploadRequiresRemoteDetail(task) {
+			helpers.V115Log.Warnf("查询秒传文件详情失败，使用 init 返回兜底：file_id=%s, 错误类型=%T", initResult.FileId, err)
+			return fallback, nil
+		}
+		return models.UploadSessionCompleteResult{}, fmt.Errorf("查询秒传文件详情失败：%w", err)
+	}
+	if detail == nil || strings.TrimSpace(detail.FileId) == "" {
+		if !rapidUploadRequiresRemoteDetail(task) {
+			helpers.V115Log.Warnf("查询秒传文件详情返回空文件 ID，使用 init 返回兜底：file_id=%s", initResult.FileId)
+			return fallback, nil
+		}
+		return models.UploadSessionCompleteResult{}, errors.New("查询秒传文件详情失败：返回空文件 ID")
+	}
+	pickCode := strings.TrimSpace(detail.PickCode)
+	if pickCode == "" {
+		pickCode = fallback.PickCode
+	}
+	remoteSha1 := strings.TrimSpace(detail.Sha1)
+	sha1 := remoteSha1
+	if sha1 == "" {
+		sha1 = fallback.Sha1
+	}
+	size := detail.FileSizeByte
+	if size == 0 {
+		size = fallback.Size
+	}
+	mtime := detail.ModifiedAt()
+	return models.UploadSessionCompleteResult{
+		FileId:     strings.TrimSpace(detail.FileId),
+		PickCode:   pickCode,
+		ParentId:   fallback.ParentId,
+		Sha1:       sha1,
+		RemoteSha1: remoteSha1,
+		Size:       size,
+		Mtime:      mtime,
+	}, nil
+}
+
+func fallback115RapidUploadCompleteResult(task *models.DbUploadTask, info models.Upload115LocalFileInfo, initResult *v115open.UploadInitResult) models.UploadSessionCompleteResult {
+	parentID := ""
+	if task != nil {
+		parentID = task.RemotePathId
+	}
+	result := models.UploadSessionCompleteResult{
+		ParentId: parentID,
+		Sha1:     info.FileSha1,
+		Size:     info.FileSize,
+	}
+	if initResult != nil {
+		result.FileId = strings.TrimSpace(initResult.FileId)
+		result.PickCode = strings.TrimSpace(initResult.PickCode)
+	}
+	return result
+}
+
+func rapidUploadRequiresRemoteDetail(task *models.DbUploadTask) bool {
+	return task != nil && task.Source == models.UploadSourceStrm
+}
+
+// UploadMultipart 执行 OSS 分片上传、失效 checkpoint 重试与 115 业务 callback 校验。
+func (runner Open115UploadRunner) UploadMultipart(
+	ctx context.Context,
+	task *models.DbUploadTask,
+	client *v115open.OpenClient,
+	session *models.UploadSession,
+	info models.Upload115LocalFileInfo,
+) (models.Upload115TaskResult, error) {
+	session.Status = models.UploadSessionStatusMultipart
+	if err := session.Save(); err != nil {
+		return models.Upload115TaskResult{}, fmt.Errorf("保存 multipart 状态失败：%w", err)
+	}
+	publish115UploadPhase(task, session, models.UploadPhaseMultipartUploading)
+
+	ossResult, err := models.Upload115MultipartWithResult(ctx, client, v115open.UploadMultipartInput{
+		ParentID:    session.ParentFileId,
+		Bucket:      session.Bucket,
+		Object:      session.Object,
+		Callback:    session.Callback,
+		CallbackVar: session.CallbackVar,
+		FilePath:    task.LocalFullPath,
+		FileSize:    info.FileSize,
+		UploadId:    session.UploadId,
+		PartSize:    session.PartSize,
+		OnProgress: func(progress v115open.OSSMultipartProgress) {
+			save115UploadProgress(task, session, progress)
+		},
+	})
+	if err != nil &&
+		IsOSSCheckpointInvalidError(err) &&
+		session.ResumeState == models.UploadResumeStateResumedSession &&
+		strings.TrimSpace(session.UploadId) != "" {
+		helpers.V115Log.Warnf("OSS multipart checkpoint 失效，清空 upload_id 后重新开始上传任务 %d：错误类型=%T", task.ID, err)
+		mark115SessionRestarted(task, session, err)
+		publish115UploadPhase(task, session, models.UploadPhaseMultipartUploading)
+		ossResult, err = models.Upload115MultipartWithResult(ctx, client, v115open.UploadMultipartInput{
+			ParentID:    session.ParentFileId,
+			Bucket:      session.Bucket,
+			Object:      session.Object,
+			Callback:    session.Callback,
+			CallbackVar: session.CallbackVar,
+			FilePath:    task.LocalFullPath,
+			FileSize:    info.FileSize,
+			OnProgress: func(progress v115open.OSSMultipartProgress) {
+				save115UploadProgress(task, session, progress)
+			},
+		})
+	}
+	if err != nil {
+		session.Status = models.UploadSessionStatusFailed
+		session.LastError = err.Error()
+		_ = session.Save()
+		return models.Upload115TaskResult{}, err
+	}
+
+	session.Status = models.UploadSessionStatusCompleting
+	session.UploadId = ossResult.UploadId
+	session.PartSize = ossResult.PartSize
+	session.TotalParts = ossResult.TotalParts
+	session.UploadedBytes = ossResult.UploadedBytes
+	session.UploadedParts = ossResult.UploadedParts
+	if err := session.Save(); err != nil {
+		return models.Upload115TaskResult{}, fmt.Errorf("保存 multipart 完成前状态失败：%w", err)
+	}
+	publish115UploadPhase(task, session, models.UploadPhaseCompleting)
+
+	completeResult, err := v115open.ParseCompleteCallbackResult(ossResult.CallbackResult)
+	if err != nil {
+		err = ossResult.WithLogSecrets(err)
+		helpers.V115Log.Errorf("115 callback 业务校验失败：task_id=%d，bucket=%s，object_id=%s，upload_id=%s，uploaded_parts=%d，total_parts=%d，uploaded_bytes=%d，原因=%q，错误类型=%T",
+			task.ID,
+			session.Bucket,
+			session.Object,
+			ossResult.UploadId,
+			ossResult.UploadedParts,
+			ossResult.TotalParts,
+			ossResult.UploadedBytes,
+			helpers.SafeLogError(err),
+			err,
+		)
+		_ = session.MarkCompleteCallbackFailed(err)
+		return models.Upload115TaskResult{}, err
+	}
+	if err := session.MarkCompleted(models.UploadSessionCompleteResult{
+		FileId:     completeResult.FileId,
+		PickCode:   completeResult.PickCode,
+		ParentId:   completeResult.ParentId,
+		Sha1:       completeResult.Sha1,
+		RemoteSha1: completeResult.Sha1,
+		Size:       completeResult.Size,
+		Mtime:      completeResult.Mtime,
+	}); err != nil {
+		return models.Upload115TaskResult{}, fmt.Errorf("保存上传完成状态失败：%w", err)
+	}
+	return models.Upload115TaskResult{
+		UploadResult:          models.UploadResultMultipartUploaded,
+		ResumeState:           session.ResumeState,
+		UploadedBytes:         ossResult.UploadedBytes,
+		TotalParts:            ossResult.TotalParts,
+		UploadedParts:         ossResult.UploadedParts,
+		CompletedRemoteFileId: completeResult.FileId,
+		CompletedPickCode:     completeResult.PickCode,
+		CompletedParentId:     completeResult.ParentId,
+		CompletedSha1:         completeResult.Sha1,
+		RemoteSha1:            completeResult.Sha1,
+		CompletedSize:         completeResult.Size,
+		CompletedMtime:        completeResult.Mtime,
+	}, nil
+}
+
+// IsOSSCheckpointInvalidError 判断错误链中首个 OSS 服务端错误是否为 upload_id 失效。
+func IsOSSCheckpointInvalidError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if ossServiceError, ok := errors.AsType[interface {
+		error
+		ErrorCode() string
+	}](err); ok {
+		switch ossServiceError.ErrorCode() {
+		case "NoSuchUpload", "InvalidUploadId":
+			return true
+		}
+	}
+	return false
+}
+
+// BuildUpload115LocalFileInfo 计算本地文件大小、修改时间、全量 SHA1 及前 128 KiB preid。
+func BuildUpload115LocalFileInfo(filePath string, preferredFileName string) (models.Upload115LocalFileInfo, error) {
+	fileInfo, err := os.Stat(filePath)
+	if err != nil {
+		return models.Upload115LocalFileInfo{}, fmt.Errorf("获取文件信息失败：%w", err)
+	}
+	fileName := preferredFileName
+	if strings.TrimSpace(fileName) == "" {
+		fileName = fileInfo.Name()
+	}
+	fileSha1, err := helpers.FileSHA1(filePath)
+	if err != nil {
+		return models.Upload115LocalFileInfo{}, fmt.Errorf("计算文件 SHA1 失败：%w", err)
+	}
+	preid, err := helpers.FileSHA1Partial(filePath, 0, 128*1024-1)
+	if err != nil {
+		return models.Upload115LocalFileInfo{}, fmt.Errorf("计算文件前 128 KiB SHA1 失败：%w", err)
+	}
+	localMtime := fileInfo.ModTime().Unix()
+	localSignature := fmt.Sprintf("%d:%d:%s:%s", fileInfo.Size(), localMtime, fileSha1, preid)
+	return models.Upload115LocalFileInfo{
+		FileName:       fileName,
+		FileSize:       fileInfo.Size(),
+		LocalMtime:     localMtime,
+		LocalSignature: localSignature,
+		FileSha1:       fileSha1,
+		Preid:          preid,
+	}, nil
+}
+
+// UploadRapidWaitPolicy 将线程与秒传等待设置转换为 115 SDK 秒传等待策略。
+func UploadRapidWaitPolicy(settings models.SettingThreadAndRapidWait) v115open.RapidUploadWaitPolicy {
+	intervalSeconds := settings.UploadRapidWaitIntervalSeconds
+	if intervalSeconds <= 0 {
+		intervalSeconds = 60
+	}
+	return v115open.RapidUploadWaitPolicy{
+		Enabled:    settings.UploadRapidWaitEnabled == 1,
+		Timeout:    time.Duration(settings.UploadRapidWaitTimeoutSeconds) * time.Second,
+		Interval:   time.Duration(intervalSeconds) * time.Second,
+		MinSize:    settings.UploadRapidWaitMinSize,
+		ForceSize:  settings.UploadRapidWaitForceSize,
+		SkipUpload: settings.UploadRapidWaitSkipUpload == 1,
+	}
+}
+
+func prepare115UploadSession(task *models.DbUploadTask, info models.Upload115LocalFileInfo) (*models.UploadSession, error) {
+	if task == nil {
+		return nil, errors.New("上传任务为空")
+	}
+	signature := models.UploadSessionLocalSignature{
+		FileSize:       info.FileSize,
+		LocalMtime:     info.LocalMtime,
+		FileSha1:       info.FileSha1,
+		LocalSignature: info.LocalSignature,
+	}
+	session, err := models.GetUploadSessionByUploadTaskId(task.ID)
+	if err == nil {
+		if validateErr := session.ValidateLocalFile(signature); validateErr != nil {
+			helpers.V115Log.Warnf("本地文件签名变化，废弃 115 上传 checkpoint 并重新初始化：task_id=%d, reason=%v", task.ID, validateErr)
+			if err := restart115SessionForChangedLocalFile(task, session, info, validateErr); err != nil {
+				return nil, err
+			}
+			return session, nil
+		}
+		if session.ResumeState == models.UploadResumeStateSessionExpiredRestarted &&
+			session.Status == models.UploadSessionStatusInit &&
+			strings.TrimSpace(session.UploadId) == "" {
+			task.ResumeState = models.UploadResumeStateSessionExpiredRestarted
+			task.UploadedBytes = 0
+			task.RapidWaitAttempts = session.RapidWaitAttempts
+			task.RapidWaitUntil = session.RapidWaitUntil
+			_ = db.Db.Model(task).Updates(map[string]any{
+				"resume_state":        task.ResumeState,
+				"uploaded_bytes":      task.UploadedBytes,
+				"rapid_wait_attempts": task.RapidWaitAttempts,
+				"rapid_wait_until":    task.RapidWaitUntil,
+			}).Error
+			return session, nil
+		}
+		session.ResumeState = models.UploadResumeStateResumedSession
+		session.LastResumeAt = time.Now().Unix()
+		if err := session.Save(); err != nil {
+			return nil, fmt.Errorf("保存续传会话状态失败：%w", err)
+		}
+		task.ResumeState = session.ResumeState
+		task.UploadedBytes = session.UploadedBytes
+		task.RapidWaitAttempts = session.RapidWaitAttempts
+		task.RapidWaitUntil = session.RapidWaitUntil
+		_ = db.Db.Model(task).Updates(map[string]any{
+			"resume_state":        task.ResumeState,
+			"uploaded_bytes":      task.UploadedBytes,
+			"rapid_wait_attempts": task.RapidWaitAttempts,
+			"rapid_wait_until":    task.RapidWaitUntil,
+		}).Error
+		return session, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	session = &models.UploadSession{
+		UploadTaskId:   task.ID,
+		AccountId:      task.AccountId,
+		LocalFullPath:  task.LocalFullPath,
+		FileName:       info.FileName,
+		FileSize:       info.FileSize,
+		LocalMtime:     info.LocalMtime,
+		LocalSignature: info.LocalSignature,
+		FileSha1:       info.FileSha1,
+		Preid:          info.Preid,
+		ParentFileId:   task.RemotePathId,
+		Target:         fmt.Sprintf("U_1_%s", task.RemotePathId),
+		Status:         models.UploadSessionStatusInit,
+		ResumeState:    models.UploadResumeStateNewSession,
+		LastInitAt:     time.Now().Unix(),
+	}
+	if err := session.Save(); err != nil {
+		return nil, fmt.Errorf("保存新上传会话失败：%w", err)
+	}
+	task.ResumeState = session.ResumeState
+	task.UploadedBytes = 0
+	_ = db.Db.Model(task).Updates(map[string]any{
+		"resume_state":   task.ResumeState,
+		"uploaded_bytes": task.UploadedBytes,
+		"file_size":      info.FileSize,
+		"file_name":      info.FileName,
+	}).Error
+	return session, nil
+}
+
+func restart115SessionForChangedLocalFile(task *models.DbUploadTask, session *models.UploadSession, info models.Upload115LocalFileInfo, cause error) error {
+	if task == nil || session == nil {
+		return errors.New("上传任务或会话为空")
+	}
+
+	now := time.Now().Unix()
+	session.AccountId = task.AccountId
+	session.LocalFullPath = task.LocalFullPath
+	session.FileName = info.FileName
+	session.FileSize = info.FileSize
+	session.LocalMtime = info.LocalMtime
+	session.LocalSignature = info.LocalSignature
+	session.FileSha1 = info.FileSha1
+	session.Preid = info.Preid
+	session.ParentFileId = task.RemotePathId
+	session.Target = fmt.Sprintf("U_1_%s", task.RemotePathId)
+	session.FileId = ""
+	session.PickCode = ""
+	session.SignKey = ""
+	session.SignRangeStart = 0
+	session.SignRangeEnd = 0
+	session.SignValSha1 = ""
+	session.LastInitAt = now
+	session.LastResumeAt = 0
+	session.Callback = ""
+	session.CallbackVar = ""
+	session.Bucket = ""
+	session.Object = ""
+	session.Endpoint = ""
+	session.Region = ""
+	session.UploadId = ""
+	session.PartSize = 0
+	session.TotalParts = 0
+	session.UploadedBytes = 0
+	session.UploadedParts = 0
+	session.LastPartNumber = 0
+	session.LastPartEtag = ""
+	session.Status = models.UploadSessionStatusInit
+	session.ResumeState = models.UploadResumeStateSessionExpiredRestarted
+	session.RapidWaitUntil = 0
+	session.RapidWaitAttempts = 0
+	session.RetryCount = 0
+	session.LastError = fmt.Sprintf("本地文件已变化，已废弃旧断点续传 checkpoint：%v", cause)
+	session.LastProgressAt = 0
+	session.UploadStartedAt = 0
+	session.CompletedAt = 0
+	session.CompleteCallbackState = ""
+	session.CompleteCallbackError = ""
+	session.CompletedFileId = ""
+	session.CompletedPickCode = ""
+	session.CompletedParentId = ""
+	session.CompletedSha1 = ""
+	session.CompletedSize = 0
+	session.CompletedMtime = 0
+	if err := session.Save(); err != nil {
+		return fmt.Errorf("重建上传会话失败：%w", err)
+	}
+
+	task.FileName = info.FileName
+	task.FileSize = info.FileSize
+	task.LocalMtime = info.LocalMtime
+	task.ResumeState = models.UploadResumeStateSessionExpiredRestarted
+	task.UploadedBytes = 0
+	task.RapidWaitAttempts = 0
+	task.RapidWaitUntil = 0
+	if err := db.Db.Model(task).Updates(map[string]any{
+		"file_name":           task.FileName,
+		"file_size":           task.FileSize,
+		"local_mtime":         task.LocalMtime,
+		"resume_state":        task.ResumeState,
+		"uploaded_bytes":      task.UploadedBytes,
+		"rapid_wait_attempts": task.RapidWaitAttempts,
+		"rapid_wait_until":    task.RapidWaitUntil,
+	}).Error; err != nil {
+		return fmt.Errorf("保存重建上传会话任务状态失败：%w", err)
+	}
+	return nil
+}
+
+func apply115InitResultToSession(session *models.UploadSession, result *v115open.UploadInitResult) {
+	if session == nil || result == nil {
+		return
+	}
+	session.PickCode = result.PickCode
+	session.FileId = result.FileId
+	session.Target = result.Target
+	session.Bucket = result.Bucket
+	session.Object = result.Object
+	session.SignKey = result.SignKey
+	session.Callback = result.Callback.Callback
+	session.CallbackVar = result.Callback.CallbackVar
+	session.LastInitAt = time.Now().Unix()
+}
+
+func apply115ResumeResultToSession(session *models.UploadSession, result *v115open.UploadResumeResult) {
+	if session == nil || result == nil {
+		return
+	}
+	session.PickCode = result.PickCode
+	session.Target = result.Target
+	session.Bucket = result.Bucket
+	session.Object = result.Object
+	session.Callback = result.Callback.Callback
+	session.CallbackVar = result.Callback.CallbackVar
+	session.LastResumeAt = time.Now().Unix()
+}
+
+func mark115SessionRestarted(task *models.DbUploadTask, session *models.UploadSession, cause error) {
+	if session == nil {
+		return
+	}
+	session.ResumeState = models.UploadResumeStateSessionExpiredRestarted
+	session.Status = models.UploadSessionStatusInit
+	session.UploadId = ""
+	session.PartSize = 0
+	session.TotalParts = 0
+	session.UploadedBytes = 0
+	session.UploadedParts = 0
+	session.LastPartNumber = 0
+	session.LastPartEtag = ""
+	session.LastProgressAt = 0
+	session.LastError = cause.Error()
+	if err := session.Save(); err != nil {
+		helpers.AppLogger.Warnf("[上传] 保存重新初始化 session 状态失败：%s", err.Error())
+	}
+	task.ResumeState = models.UploadResumeStateSessionExpiredRestarted
+	task.UploadedBytes = 0
+	if err := db.Db.Model(task).Updates(map[string]any{
+		"resume_state":   task.ResumeState,
+		"uploaded_bytes": task.UploadedBytes,
+	}).Error; err != nil {
+		helpers.AppLogger.Warnf("[上传] 保存重新初始化任务状态失败：%s", err.Error())
+	}
+}
+
+func save115UploadProgress(task *models.DbUploadTask, session *models.UploadSession, progress v115open.OSSMultipartProgress) {
+	if task == nil || session == nil {
+		return
+	}
+	now := time.Now().Unix()
+	oldBytes := session.UploadedBytes
+	oldAt := session.LastProgressAt
+	session.UploadId = progress.UploadId
+	session.PartSize = progress.PartSize
+	session.TotalParts = progress.TotalParts
+	session.UploadedBytes = progress.UploadedBytes
+	session.UploadedParts = progress.UploadedParts
+	session.LastPartNumber = progress.LastPartNumber
+	session.LastPartEtag = progress.LastPartEtag
+	session.LastProgressAt = now
+	session.Status = models.UploadSessionStatusMultipart
+	if err := session.Save(); err != nil {
+		helpers.AppLogger.Warnf("[上传] 保存 115 上传进度失败：%s", err.Error())
+		return
+	}
+
+	var speed int64
+	if oldAt > 0 && now > oldAt && progress.UploadedBytes > oldBytes {
+		speed = (progress.UploadedBytes - oldBytes) / (now - oldAt)
+	}
+	task.UploadedBytes = progress.UploadedBytes
+	task.ResumeState = session.ResumeState
+	task.UploadSpeedBytes = speed
+	task.UploadPhase = models.UploadPhaseMultipartUploading
+	task.TotalParts = progress.TotalParts
+	task.UploadedParts = progress.UploadedParts
+	task.RapidWaitAttempts = session.RapidWaitAttempts
+	task.RapidWaitUntil = session.RapidWaitUntil
+	if err := db.Db.Model(task).Updates(map[string]any{
+		"uploaded_bytes":      task.UploadedBytes,
+		"resume_state":        task.ResumeState,
+		"rapid_wait_attempts": task.RapidWaitAttempts,
+		"rapid_wait_until":    task.RapidWaitUntil,
+	}).Error; err != nil {
+		helpers.AppLogger.Warnf("[上传] 保存上传任务进度失败：%s", err.Error())
+	}
+	models.PublishUploadQueueChanged(task, "progress")
+}
+
+func publish115UploadPhase(task *models.DbUploadTask, session *models.UploadSession, phase string) {
+	if task == nil {
+		return
+	}
+	task.UploadPhase = phase
+	if session != nil {
+		task.ResumeState = session.ResumeState
+		task.UploadedBytes = session.UploadedBytes
+		task.RapidWaitAttempts = session.RapidWaitAttempts
+		task.RapidWaitUntil = session.RapidWaitUntil
+		task.TotalParts = session.TotalParts
+		task.UploadedParts = session.UploadedParts
+	}
+	_ = db.Db.Model(task).Updates(map[string]any{
+		"resume_state":        task.ResumeState,
+		"uploaded_bytes":      task.UploadedBytes,
+		"rapid_wait_attempts": task.RapidWaitAttempts,
+		"rapid_wait_until":    task.RapidWaitUntil,
+		"file_size":           task.FileSize,
+		"file_name":           task.FileName,
+	}).Error
+	models.PublishUploadQueueChanged(task, "progress")
+}

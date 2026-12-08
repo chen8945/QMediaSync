@@ -11,6 +11,7 @@ import (
 	"qmediasync/internal/baidupan"
 	"qmediasync/internal/fanart"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
 	"qmediasync/internal/openlist"
 	"qmediasync/internal/playback"
@@ -42,7 +43,7 @@ type ScrapeBase struct {
 	openlistClient    *openlist.Client
 	baiduPanClient    *baidupan.Client
 	directLinkService *playback.DirectLinkService
-	ffprobeFunc       func(ctx context.Context, target string, opts helpers.FFprobeOptions) (*helpers.FFprobeJson, error)
+	ffprobeFunc       func(ctx context.Context, target string, opts mediautil.FFprobeOptions) (*mediautil.FFprobeJson, error)
 	generateStrmFunc  func(ctx context.Context, req syncstrm.DirectStrmGenerationRequest) (*syncstrm.DirectStrmGenerationResult, error)
 	refreshCollector  func() *syncstrm.RefreshCollector
 }
@@ -61,11 +62,11 @@ func (s *ScrapeBase) directLink() *playback.DirectLinkService {
 	return playback.DefaultDirectLinkService
 }
 
-func (s *ScrapeBase) runFFprobe(ctx context.Context, target string, opts helpers.FFprobeOptions) (*helpers.FFprobeJson, error) {
+func (s *ScrapeBase) runFFprobe(ctx context.Context, target string, opts mediautil.FFprobeOptions) (*mediautil.FFprobeJson, error) {
 	if s != nil && s.ffprobeFunc != nil {
 		return s.ffprobeFunc(ctx, target, opts)
 	}
-	return helpers.GetFFprobeJSONContext(ctx, target, opts)
+	return mediautil.GetFFprobeJSONContext(ctx, target, opts)
 }
 
 func (s *ScrapeBase) generateStrmDirect(ctx context.Context, req syncstrm.DirectStrmGenerationRequest) (*syncstrm.DirectStrmGenerationResult, error) {
@@ -131,31 +132,28 @@ func (s *ScrapeBase) aiPrompt() string {
 	return ai.DefaultPrompt
 }
 
-// 下载图片到指定文件
-func (s *ScrapeBase) DownloadImages(parentPath, ua string, fileList map[string]string) {
-	for fileName, url := range fileList {
-		filePath := filepath.Join(parentPath, fileName)
-		// helpers.AppLogger.Infof("下载图片 %s 到 %s", url, filePath)
-		if url == "" || helpers.PathExists(filePath) || url == s.settings.GetTmdbImageUrl() {
-			helpers.AppLogger.Warnf("图片 %s 已存在，或者 %s 为空，跳过下载", filePath, url)
-			continue
-		}
-		err := helpers.DownloadFile(url, filePath, ua)
-		if err != nil {
-			helpers.AppLogger.Errorf("下载图片 %s 失败：%v", filePath, err)
-		}
-	}
-}
-
 func (s *ScrapeBase) GetMovieRealName(sm *models.ScrapeMediaFile, name string, filetype string) string {
 	if filetype == "nfo" {
 		return fmt.Sprintf("%s.nfo", sm.NewVideoBaseName)
 	}
-	if sm.ScrapeType == models.ScrapeTypeOnlyRename {
+	if sm.ScrapeType == models.ScrapeTypeOnly {
 		return fmt.Sprintf("%s-%s", sm.NewVideoBaseName, name)
-	} else {
-		return name
 	}
+	return name
+}
+
+// resolveDestParentPathAndID 解析用于 CheckAndMkDir 的起始父目录路径与目录 ID。
+// 开启二级分类且命中已创建的分类目录 ID 时，直接从该分类目录往下建子目录，避免丢弃 parentId 或重复创建分类目录。
+func resolveDestParentPathAndID(mediaFile *models.ScrapeMediaFile, categoryMap map[uint]string) (string, string) {
+	parentPath := mediaFile.DestPath
+	parentID := mediaFile.DestPathId
+	if mediaFile.EnableCategory && mediaFile.CategoryName != "" && mediaFile.ScrapePathCategoryId > 0 {
+		if categoryID, ok := categoryMap[mediaFile.ScrapePathCategoryId]; ok && categoryID != "" {
+			parentPath = filepath.Join(mediaFile.DestPath, mediaFile.CategoryName)
+			parentID = categoryID
+		}
+	}
+	return parentPath, parentID
 }
 
 func (s *ScrapeBase) FFprobe(mediaFile *models.ScrapeMediaFile) error {
@@ -165,7 +163,7 @@ func (s *ScrapeBase) FFprobe(mediaFile *models.ScrapeMediaFile) error {
 	// 如果是 STRM 则不提取
 	if strings.EqualFold(filepath.Ext(mediaFile.VideoFilename), ".strm") {
 		if helpers.AppLogger != nil {
-			helpers.AppLogger.Infof("STRM 文件，跳过 ffprobe 阶段，文件名：%s", mediaFile.VideoFilename)
+			helpers.AppLogger.Debugf("STRM 文件，跳过 ffprobe 阶段，文件名：%s", mediaFile.VideoFilename)
 		}
 		return nil
 	}
@@ -183,9 +181,9 @@ func (s *ScrapeBase) FFprobe(mediaFile *models.ScrapeMediaFile) error {
 	return s.extractFFprobeInfo(ctx, mediaFile, target, opts)
 }
 
-func (s *ScrapeBase) resolveFFprobeTarget(ctx context.Context, mediaFile *models.ScrapeMediaFile) (string, helpers.FFprobeOptions, error) {
+func (s *ScrapeBase) resolveFFprobeTarget(ctx context.Context, mediaFile *models.ScrapeMediaFile) (string, mediautil.FFprobeOptions, error) {
 	if mediaFile == nil {
-		return "", helpers.FFprobeOptions{}, errors.New("刮削视频文件为空")
+		return "", mediautil.FFprobeOptions{}, errors.New("刮削视频文件为空")
 	}
 	sourceType := mediaFile.SourceType
 	if sourceType == "" && s.scrapePath != nil {
@@ -197,9 +195,9 @@ func (s *ScrapeBase) resolveFFprobeTarget(ctx context.Context, mediaFile *models
 			localPath = mediaFile.VideoFileId
 		}
 		if strings.TrimSpace(localPath) == "" {
-			return "", helpers.FFprobeOptions{}, errors.New("本地视频文件路径为空")
+			return "", mediautil.FFprobeOptions{}, errors.New("本地视频文件路径为空")
 		}
-		return localPath, helpers.FFprobeOptions{}, nil
+		return localPath, mediautil.FFprobeOptions{}, nil
 	}
 
 	fileKey := mediaFile.VideoPickCode
@@ -210,7 +208,7 @@ func (s *ScrapeBase) resolveFFprobeTarget(ctx context.Context, mediaFile *models
 		fileKey = strings.ReplaceAll(fileKey, "\\", "/")
 	}
 	if strings.TrimSpace(fileKey) == "" {
-		return "", helpers.FFprobeOptions{}, fmt.Errorf("缺少视频文件标识（来源：%s）", sourceType)
+		return "", mediautil.FFprobeOptions{}, fmt.Errorf("缺少视频文件标识（来源：%s）", sourceType)
 	}
 	var accountID uint
 	if s.scrapePath != nil {
@@ -225,22 +223,22 @@ func (s *ScrapeBase) resolveFFprobeTarget(ctx context.Context, mediaFile *models
 		RespectRateLimit: true,
 	})
 	if err != nil {
-		return "", helpers.FFprobeOptions{}, err
+		return "", mediautil.FFprobeOptions{}, err
 	}
 	if strings.TrimSpace(link.URL) == "" {
-		return "", helpers.FFprobeOptions{}, fmt.Errorf("解析视频直链结果为空（来源：%s）", sourceType)
+		return "", mediautil.FFprobeOptions{}, fmt.Errorf("解析视频直链结果为空（来源：%s）", sourceType)
 	}
-	return link.URL, helpers.FFprobeOptions{
+	return link.URL, mediautil.FFprobeOptions{
 		UserAgent: link.UserAgent,
 		Headers:   link.Headers,
 	}, nil
 }
 
 func (sm *ScrapeBase) GetFFprobeInfoFromFileOrUrl(mediaFile *models.ScrapeMediaFile, videoPathOrUrl string) {
-	_ = sm.extractFFprobeInfo(sm.context(), mediaFile, videoPathOrUrl, helpers.FFprobeOptions{})
+	_ = sm.extractFFprobeInfo(sm.context(), mediaFile, videoPathOrUrl, mediautil.FFprobeOptions{})
 }
 
-func (sm *ScrapeBase) extractFFprobeInfo(ctx context.Context, mediaFile *models.ScrapeMediaFile, videoPathOrUrl string, opts helpers.FFprobeOptions) error {
+func (sm *ScrapeBase) extractFFprobeInfo(ctx context.Context, mediaFile *models.ScrapeMediaFile, videoPathOrUrl string, opts mediautil.FFprobeOptions) error {
 	if mediaFile == nil {
 		return errors.New("刮削视频文件为空")
 	}
@@ -277,14 +275,14 @@ func (sm *ScrapeBase) extractFFprobeInfo(ctx context.Context, mediaFile *models.
 				mediaFile.VideoCodec.AspectRatio = helpers.CalculateAspectRatio(stream.Width, stream.Height)
 				mediaFile.VideoCodec.Aspect = stream.DisplayAspectRatio
 				mediaFile.VideoCodec.PixelFormat = stream.PixelFormat
-				bitrate, err := helpers.CalculateBitrate(&stream, &ffprobeJson.Format)
+				bitrate, err := mediautil.CalculateBitrate(&stream, &ffprobeJson.Format)
 				if err == nil {
 					mediaFile.VideoCodec.Bitrate = bitrate
 				} else {
 					mediaFile.VideoCodec.Bitrate = 0
 				}
 				mediaFile.VideoCodec.Framerate = stream.AvgFrameRate
-				mediaFile.VideoCodec.DurationInSeconds, _ = helpers.ParseDurationToSeconds(ffprobeJson.Format.Duration)
+				mediaFile.VideoCodec.DurationInSeconds, _ = mediautil.ParseDurationToSeconds(ffprobeJson.Format.Duration)
 				if mediaFile.VideoCodec.DurationInSeconds > 0 {
 					mediaFile.VideoCodec.DurationInMinutes = mediaFile.VideoCodec.DurationInSeconds / 60
 				} else {
@@ -302,7 +300,7 @@ func (sm *ScrapeBase) extractFFprobeInfo(ctx context.Context, mediaFile *models.
 				Language:     stream.Tags["language"],
 				SamplingRate: helpers.StringToInt64(stream.SampleRate),
 			}
-			bitrate, err := helpers.CalculateBitrate(&stream, &ffprobeJson.Format)
+			bitrate, err := mediautil.CalculateBitrate(&stream, &ffprobeJson.Format)
 			if err == nil {
 				au.Bitrate = bitrate
 			} else {
@@ -323,11 +321,11 @@ func (sm *ScrapeBase) extractFFprobeInfo(ctx context.Context, mediaFile *models.
 		}
 	}
 	if mediaFile.VideoCodec != nil {
-		resolution := helpers.GetResolutionLevel(mediaFile.VideoCodec.Width, mediaFile.VideoCodec.Height)
+		resolution := mediautil.GetResolutionLevel(mediaFile.VideoCodec.Width, mediaFile.VideoCodec.Height)
 		mediaFile.ResolutionLevel = resolution.CommonName
 		mediaFile.Resolution = resolution.StandardName
 		// 计算是否 HDR 视频
-		mediaFile.IsHDR = helpers.IsHDRFormat(mediaFile.VideoCodec.PixelFormat)
+		mediaFile.IsHDR = mediautil.IsHDRFormat(mediaFile.VideoCodec.PixelFormat)
 	}
 	return nil
 }
@@ -358,7 +356,7 @@ func (m *ScrapeBase) MoveLocalTempFileToDest(mediaFile *models.ScrapeMediaFile, 
 			helpers.AppLogger.Errorf("移动刮削临时文件 %s 到整理目标位置 %s 失败：%v", tempPath, destPath, err)
 			return false, err
 		}
-		helpers.AppLogger.Infof("移动刮削临时文件 %s 到整理目标位置 %s 成功", tempPath, destPath)
+		helpers.AppLogger.Debugf("移动刮削临时文件 %s 到整理目标位置 %s 成功", tempPath, destPath)
 	}
 	return true, nil
 }

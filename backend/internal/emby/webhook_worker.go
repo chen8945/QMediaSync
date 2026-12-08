@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"regexp"
 	"sync"
 	"time"
@@ -102,7 +103,7 @@ func StartWebhookWorker() error {
 	}
 	worker := &webhookWorker{cancel: cancel, done: make(chan struct{}),
 		observe: observeEmbyWebhook, syncItem: syncMediaItemByIDWithConfig,
-		verify: verifyEmbyDeletion, provider: models.NewEmbyDeleteProvider}
+		verify: verifyEmbyDeletion, provider: NewDeleteProvider}
 	worker.serviceWake = map[models.MediaServerType]chan struct{}{models.MediaServerEmby: make(chan struct{}, 1), models.MediaServerJellyfin: make(chan struct{}, 1)}
 	webhookLifecycle.worker = worker
 	receiptGate.Lock()
@@ -424,19 +425,82 @@ func (worker *webhookWorker) processLocalDeletion(ctx context.Context, record mo
 	return finishEmbyWebhook(ctx, record, models.EmbyWebhookDone, "received_without_deletion_authorization", 0, false)
 }
 
+const (
+	persistWebhookInitialBackoff = 200 * time.Millisecond
+	persistWebhookMaxBackoff     = 15 * time.Second
+)
+
+// persistWebhookBackoffDelay 计算带 ±20% 抖动的有界指数退避时长。
+func persistWebhookBackoffDelay(base, maxDelay time.Duration, jitterFraction func() float64) time.Duration {
+	if base <= 0 {
+		base = persistWebhookInitialBackoff
+	}
+	if maxDelay > 0 && base > maxDelay {
+		base = maxDelay
+	}
+	if jitterFraction == nil {
+		jitterFraction = rand.Float64
+	}
+	factor := 0.8 + 0.4*jitterFraction()
+	delay := time.Duration(float64(base) * factor)
+	if delay < time.Millisecond {
+		delay = time.Millisecond
+	}
+	if maxDelay > 0 && delay > maxDelay {
+		delay = maxDelay
+	}
+	return delay
+}
+
 // persistWebhook 在网络结果已知之后只重试保存，不重新发送远端删除。
+// 遇到瞬时数据库错误采用带抖动的有界指数退避，并立即响应 ctx 取消以避免拖慢停机。
 func persistWebhook(ctx context.Context, save func() error) error {
+	return persistWebhookWithBackoff(ctx, save, persistWebhookInitialBackoff, persistWebhookMaxBackoff, nil, nil)
+}
+
+func persistWebhookWithBackoff(
+	ctx context.Context,
+	save func() error,
+	initial, maxDelay time.Duration,
+	jitterFraction func() float64,
+	sleep func(context.Context, time.Duration) error,
+) error {
+	if initial <= 0 {
+		initial = persistWebhookInitialBackoff
+	}
+	if maxDelay < initial {
+		maxDelay = initial
+	}
+	if sleep == nil {
+		sleep = func(ctx context.Context, d time.Duration) error {
+			timer := time.NewTimer(d)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-timer.C:
+				return nil
+			}
+		}
+	}
+	backoff := initial
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		err := save()
 		if err == nil || errors.Is(err, models.ErrEmbyWebhookClaimLost) || errors.Is(err, models.ErrEmbyIdentityAmbiguous) || errors.Is(err, models.ErrEmbySnapshotStale) || errors.Is(err, models.ErrEmbyWebhookTooLarge) {
 			return err
 		}
-		timer := time.NewTimer(time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		delay := persistWebhookBackoffDelay(backoff, maxDelay, jitterFraction)
+		if waitErr := sleep(ctx, delay); waitErr != nil {
+			return waitErr
+		}
+		if backoff < maxDelay {
+			backoff = min(backoff*2, maxDelay)
 		}
 	}
 }

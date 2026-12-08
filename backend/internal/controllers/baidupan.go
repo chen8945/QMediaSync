@@ -224,7 +224,7 @@ func GetBaiduPanUrlByPickCode(c *gin.Context) {
 	}
 
 	if link.FromCache {
-		helpers.AppLogger.Infof("从缓存中查询到百度网盘下载链接：%s", req.PickCode)
+		helpers.AppLogger.Debugf("从缓存中查询到百度网盘下载链接：%s", req.PickCode)
 	}
 	ticketTTL := time.Until(link.ExpiresAt)
 	if ticketTTL <= 0 {

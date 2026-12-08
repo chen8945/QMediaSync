@@ -182,3 +182,83 @@ func (r UpdateSyncPathRequest) Validate() error {
 	}
 	return r.SyncPathRequest.Validate()
 }
+
+// SyncRecordsRequest 同步记录列表分页请求。
+type SyncRecordsRequest struct {
+	Page     int `form:"page" json:"page"`
+	PageSize int `form:"page_size" json:"page_size"`
+}
+
+// Validate 校验并规范化同步记录列表分页参数。
+func (r *SyncRecordsRequest) Validate() error {
+	if r.Page == 0 {
+		r.Page = 1
+	}
+	if err := validation.RangeInt("page", r.Page, 1, 1<<30); err != nil {
+		return err
+	}
+	if r.PageSize == 0 {
+		r.PageSize = 50
+	}
+	return validation.RangeInt("page_size", r.PageSize, 1, 1<<30)
+}
+
+// SyncTaskQueryRequest 同步任务详情查询请求。
+type SyncTaskQueryRequest struct {
+	SyncID uint `form:"sync_id" json:"sync_id"`
+}
+
+// Validate 校验同步任务详情查询参数。
+func (r SyncTaskQueryRequest) Validate() error {
+	return validation.PositiveID("sync_id", r.SyncID)
+}
+
+// SyncPathListRequest 同步路径列表分页筛选请求。
+type SyncPathListRequest struct {
+	Page       int               `form:"page" json:"page"`
+	PageSize   int               `form:"page_size" json:"page_size"`
+	SourceType models.SourceType `form:"source_type" json:"source_type"`
+}
+
+// Validate 校验并规范化同步路径列表请求参数。
+func (r *SyncPathListRequest) Validate() error {
+	if r.Page == 0 {
+		r.Page = 1
+	}
+	if err := validation.RangeInt("page", r.Page, 1, 1<<30); err != nil {
+		return err
+	}
+	if r.PageSize == 0 {
+		r.PageSize = 20
+	}
+	if err := validation.RangeInt("page_size", r.PageSize, 1, 1<<30); err != nil {
+		return err
+	}
+	r.SourceType = models.SourceType(strings.TrimSpace(string(r.SourceType)))
+	if r.SourceType != "" {
+		return validateSourceType(r.SourceType)
+	}
+	return nil
+}
+
+// SyncTaskFailuresRequest 同步任务失败明细分页请求。
+type SyncTaskFailuresRequest struct {
+	Offset int  `form:"offset" json:"offset"`
+	Limit  *int `form:"limit" json:"limit"`
+}
+
+// Validate 校验同步任务失败明细分页参数。
+func (r SyncTaskFailuresRequest) Validate() error {
+	if r.Offset < 0 {
+		return validation.New("offset", "不能小于 0")
+	}
+	return validation.RangeInt("limit", r.NormalizedLimit(), 1, 200)
+}
+
+// NormalizedLimit 返回生效的失败明细分页上限，未指定时默认 100。
+func (r SyncTaskFailuresRequest) NormalizedLimit() int {
+	if r.Limit == nil {
+		return 100
+	}
+	return *r.Limit
+}

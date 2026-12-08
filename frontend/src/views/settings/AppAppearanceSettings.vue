@@ -16,6 +16,15 @@ import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { MAX_CUSTOM_CSS_BYTES, validateCustomCss } from '@/theme/appearance'
 import type { BuiltinThemeId } from '@/theme/registry'
 
+withDefaults(
+  defineProps<{
+    embedded?: boolean
+  }>(),
+  {
+    embedded: false,
+  },
+)
+
 const { isMobile: checkIsMobile } = useDeviceType()
 
 const {
@@ -199,7 +208,7 @@ const handleExitSafeMode = () => {
 
 <template>
   <div class="appearance-settings-page">
-    <PageHeader />
+    <PageHeader v-if="!embedded" />
 
     <div class="appearance-content">
       <section v-if="safeModeActive" class="qms-card safe-mode-card" role="status">

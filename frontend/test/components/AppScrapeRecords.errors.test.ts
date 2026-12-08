@@ -1793,6 +1793,88 @@ describe('AppScrapeRecords 分页', () => {
       wrapper.find('[data-testid="responsive-pagination"]').attributes('data-current-page'),
     ).toBe('1')
   })
+
+  it('列表查询严格发送规范 page_size 参数（不发送 pageSize），并友好展示分页字段校验错误', async () => {
+    primeScrapeRecordsState()
+
+    const capturedParams: Array<Record<string, unknown>> = []
+    let rejectNext = false
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
+      if (config.url?.endsWith('/scrape/records') && config.method === 'get') {
+        capturedParams.push({ ...(config.params as Record<string, unknown>) })
+        if (rejectNext) {
+          return {
+            config,
+            status: 400,
+            statusText: 'Bad Request',
+            headers: {},
+            data: {
+              status: 400,
+              message: 'page_size：取值超出允许范围',
+              data: null,
+              error_code: 'INVALID_REQUEST',
+              field_errors: [{ field: 'page_size', message: '取值超出允许范围' }],
+              instance: '/request-errors/ComponentTestFailure0001',
+            },
+          }
+        }
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, message: '', data: { list: records, total: 45 } },
+        }
+      }
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: { status: 200, message: '', data: null },
+      }
+    })
+
+    const wrapper = shallowMount(AppScrapeRecords, {
+      global: {
+        plugins: [createPinia()],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: {
+          ResponsiveRecordTable: {
+            props: ['rows'],
+            template: '<div data-testid="record-table"><slot /></div>',
+          },
+          ResponsivePagination: {
+            props: ['currentPage', 'pageSize', 'pageSizes', 'total', 'isMobile'],
+            emits: ['currentChange', 'sizeChange', 'update:currentPage', 'update:pageSize'],
+            template: `
+              <div data-testid="responsive-pagination">
+                <button
+                  data-testid="size-100"
+                  @click="$emit('update:pageSize', 100); $emit('sizeChange', 100)"
+                >
+                  100
+                </button>
+              </div>
+            `,
+          },
+        },
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(capturedParams[0]).toEqual({ page: 1, page_size: 20 })
+    expect(capturedParams[0]).not.toHaveProperty('pageSize')
+
+    rejectNext = true
+    await wrapper.get('[data-testid="size-100"]').trigger('click')
+    await flushPromises()
+
+    expect(capturedParams[1]).toEqual({ page: 1, page_size: 100 })
+    expect(capturedParams[1]).not.toHaveProperty('pageSize')
+    expect(messageError).toHaveBeenCalledWith('加载刮削记录失败：每页条数超出允许范围')
+  })
 })
 
 describe('ScrapeReScrapeDialog 移动端季/集表单布局', () => {

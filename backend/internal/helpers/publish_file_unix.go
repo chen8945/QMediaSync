@@ -6,10 +6,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"qmediasync/internal/platform"
 )
 
 func publishSyncedFileNoReplace(source, target string) error {
-	if err := publishMissingMetadata(source, target, os.Link, renameMetadataNoReplace); err != nil {
+	if err := platform.PublishFileNoReplace(source, target); err != nil {
 		return err
 	}
 	dir, err := os.Open(filepath.Dir(target))

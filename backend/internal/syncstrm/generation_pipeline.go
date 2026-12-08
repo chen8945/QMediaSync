@@ -1132,6 +1132,13 @@ func (service *StrmGenerationService) GenerateDirect(ctx context.Context, req Di
 		cfg = cloneGenerationConfig(*req.Config)
 	case syncPath != nil:
 		cfg = configFromSyncPathDefaults(syncPath, loadStrmDefaultsSnapshot())
+		if req.DirectoryUploadRuleID != nil && *req.DirectoryUploadRuleID > 0 {
+			rule, err := loadBoundDirectoryUploadRule(ctx, *req.DirectoryUploadRuleID)
+			if err != nil {
+				return nil, fmt.Errorf("读取目录监控规则失败：%w", err)
+			}
+			cfg = applyDirectoryUploadRuleOverrides(cfg, rule)
+		}
 	case req.DirectoryUploadRuleID != nil && *req.DirectoryUploadRuleID > 0:
 		rule, err := models.GetDirectoryUploadRuleById(*req.DirectoryUploadRuleID)
 		if err != nil {

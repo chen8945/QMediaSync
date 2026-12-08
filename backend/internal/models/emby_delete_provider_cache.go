@@ -78,6 +78,11 @@ func embyDeletionFileStatKey(file EmbyFrozenFile) (embyDeletionStatKey, error) {
 	return embyDeletionStatKey{file.SourceType, file.AccountID, file.AccountIdentity, id}, nil
 }
 
+// EmbyDeletionStatComplete 检查远端详情是否具备该冻结文件所需的完整身份字段。
+func EmbyDeletionStatComplete(file EmbyFrozenFile, remote EmbyRemoteFile) bool {
+	return embyDeletionStatComplete(file, remote)
+}
+
 func embyDeletionStatComplete(file EmbyFrozenFile, remote EmbyRemoteFile) bool {
 	if remote.FileID != embyFrozenPhysicalID(file) || !embyDeleteBasename(remote.FileName) || remote.FileSize < 0 {
 		return false
@@ -313,6 +318,11 @@ func SeedEmbyDeletionStat(ctx context.Context, file EmbyFrozenFile, remote EmbyR
 	return nil
 }
 
+// CachedEmbyDeletionStat 在当前执行期内复用或合并远端详情读取。
+func CachedEmbyDeletionStat(ctx context.Context, file EmbyFrozenFile, read func() (EmbyRemoteFile, error)) (EmbyRemoteFile, error) {
+	return embyCachedDeletionStat(ctx, file, read)
+}
+
 func embyCachedDeletionStat(ctx context.Context, file EmbyFrozenFile, read func() (EmbyRemoteFile, error)) (remote EmbyRemoteFile, err error) {
 	if remote, _, found, err := LookupEmbyDeletionStat(ctx, file); err != nil || found {
 		return remote, err
@@ -402,12 +412,9 @@ func embyDeletionListKey(file EmbyFrozenFile) embyDeletionListingKey {
 	return embyDeletionListingKey{file.SourceType, file.AccountID, file.AccountIdentity, file.ParentID, directory}
 }
 
-// List 只在当前持有范围的执行内复用完整清单；旧单目标调用仍每次读取。
-func (p *embyDeleteProvider) List(ctx context.Context, file EmbyFrozenFile) ([]EmbyRemoteFile, error) {
-	if err := p.validate(ctx, file); err != nil {
-		return nil, err
-	}
-	return embyCachedDeletionListing(ctx, file, func() ([]EmbyRemoteFile, error) { return p.listFresh(ctx, file) })
+// CachedEmbyDeletionListing 在当前执行期内复用或合并完整目录清单读取。
+func CachedEmbyDeletionListing(ctx context.Context, file EmbyFrozenFile, read func() ([]EmbyRemoteFile, error)) ([]EmbyRemoteFile, error) {
+	return embyCachedDeletionListing(ctx, file, read)
 }
 
 func embyCachedDeletionListing(ctx context.Context, file EmbyFrozenFile, read func() ([]EmbyRemoteFile, error)) (files []EmbyRemoteFile, err error) {
@@ -507,6 +514,31 @@ func embyCloneDeletionListing(files []EmbyRemoteFile, file EmbyFrozenFile) []Emb
 		}
 	}
 	return cloned
+}
+
+// EmbyDeletionListingDeadline 返回复用清单或详情的最早过期时间。
+func EmbyDeletionListingDeadline(ctx context.Context, file EmbyFrozenFile, fallback time.Time) time.Time {
+	return embyDeletionListingDeadline(ctx, file, fallback)
+}
+
+// InvalidateEmbyDeletionListings 在写入尝试结束后使受影响清单与详情缓存失效。
+func InvalidateEmbyDeletionListings(ctx context.Context, file EmbyFrozenFile, directory bool) {
+	embyInvalidateDeletionListings(ctx, file, directory)
+}
+
+// ExpireEmbyDeletionListingForTest 仅供测试将指定缓存清单回拨为已过期状态。
+func ExpireEmbyDeletionListingForTest(ctx context.Context, file EmbyFrozenFile) {
+	checks, _ := ctx.Value(embyDirectoryChecksKey{}).(*embyDirectoryChecks)
+	if checks == nil {
+		return
+	}
+	key := embyDeletionListKey(file)
+	checks.mu.Lock()
+	defer checks.mu.Unlock()
+	if entry, ok := checks.listings[key]; ok {
+		entry.at = time.Now().Add(-embyDeletePreflightValidity)
+		checks.listings[key] = entry
+	}
 }
 
 // 重用清单不能从当前时刻重新计算寿命；发送 guard 受首次读取时间约束。

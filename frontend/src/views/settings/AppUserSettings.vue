@@ -1,6 +1,6 @@
 <template>
   <div class="main-content-container user-settings-container">
-    <PageHeader />
+    <PageHeader v-if="!embedded" />
 
     <el-form
       ref="formRef"
@@ -14,38 +14,90 @@
         <SettingRow
           label="用户名"
           prop="username"
+          :error="serverFieldErrors.username"
           description="用户名长度必须在 3 到 20 个字符之间"
         >
           <el-input
             v-model="formData.username"
             placeholder="请输入新的管理员用户名"
+            aria-label="用户名"
             :disabled="formDisabled"
             maxlength="20"
             class="setting-text-input"
+            @input="serverFieldErrors.username = ''"
           />
         </SettingRow>
 
-        <SettingRow label="密码" prop="password" description="密码长度至少 6 个字符">
+        <SettingRow
+          label="当前密码"
+          prop="currentPassword"
+          :error="serverFieldErrors.currentPassword"
+          description="修改用户名或密码前，需要验证当前管理员密码"
+        >
           <el-input
-            v-model="formData.password"
-            placeholder="请输入管理员密码"
+            v-model="formData.currentPassword"
+            placeholder="请输入当前管理员密码"
+            aria-label="当前密码"
             type="password"
+            autocomplete="current-password"
             :disabled="formDisabled"
             show-password
             maxlength="100"
             class="setting-text-input"
+            @input="serverFieldErrors.currentPassword = ''"
           />
         </SettingRow>
 
-        <SettingRow label="确认密码" prop="confirmPassword" description="请再次输入密码以确认">
+        <SettingRow
+          label="新密码"
+          prop="password"
+          :error="serverFieldErrors.password"
+          description="留空则不修改密码；如需修改，长度至少 6 个字符且不能是纯数字或纯字母"
+        >
+          <el-input
+            v-model="formData.password"
+            placeholder="请输入新的管理员密码（留空不修改）"
+            aria-label="新密码"
+            type="password"
+            autocomplete="new-password"
+            :disabled="formDisabled"
+            show-password
+            maxlength="100"
+            class="setting-text-input"
+            @input="serverFieldErrors.password = ''"
+          />
+        </SettingRow>
+
+        <SettingRow label="确认新密码" prop="confirmPassword" description="请再次输入新密码以确认">
           <el-input
             v-model="formData.confirmPassword"
             placeholder="请再次输入密码"
+            aria-label="确认新密码"
             type="password"
+            autocomplete="new-password"
             :disabled="formDisabled"
             show-password
             maxlength="100"
             class="setting-text-input"
+          />
+        </SettingRow>
+
+        <SettingRow
+          v-if="twoFactorEnabled"
+          label="两步验证码"
+          prop="totpCode"
+          :error="serverFieldErrors.totpCode"
+          description="当前账号已启用两步验证，请输入验证器显示的 6 位动态验证码"
+        >
+          <el-input
+            v-model="formData.totpCode"
+            placeholder="请输入 6 位动态验证码"
+            aria-label="两步验证码"
+            :disabled="formDisabled"
+            maxlength="6"
+            inputmode="numeric"
+            class="setting-text-input qms-tabular"
+            @input="serverFieldErrors.totpCode = ''"
           />
         </SettingRow>
 
@@ -88,7 +140,7 @@
       </div>
     </div>
 
-    <TwoFactorSettings class="two-factor-block" />
+    <TwoFactorSettings class="two-factor-block" @status-change="handleTwoFactorStatusChange" />
 
     <SettingsDirtyBar
       :dirty="isDirty"
@@ -105,12 +157,17 @@ import { computed, onMounted, reactive, shallowRef, useTemplateRef } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Check } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
-import { parseHttpError } from '@/http/errors'
+import { isAPIResponse } from '@/http/envelope'
+import { parseHttpError, type ParsedHttpError } from '@/http/errors'
+import type { APIFieldError, APIResponse } from '@/api/types'
 import {
   changeUserCredentials,
   fetchCurrentUser,
+  fetchTwoFactorStatus,
   userSettingsPublicMessages,
+  type ChangeUserCredentialsPayload,
 } from '@/api/userSettings'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
@@ -125,13 +182,27 @@ import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
 import type { SettingsFeedback } from '@/utils/settingsFeedback'
+
 interface UserSettings {
   username: string
+  currentPassword: string
   password: string
   confirmPassword: string
+  totpCode: string
 }
 
+withDefaults(
+  defineProps<{
+    embedded?: boolean
+  }>(),
+  {
+    embedded: false,
+  },
+)
+
 const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['user-settings'])
+const userLoadGate = useActiveRequestGate()
+const twoFactorGate = useActiveRequestGate()
 const authStore = useAuthStore()
 const router = useRouter()
 const { isMobile: checkIsMobile } = useDeviceType()
@@ -139,14 +210,39 @@ const http = useHttpClient()
 const initialCachedUsername = authStore.user?.username?.trim() || ''
 const initialLoading = shallowRef(false)
 const userLoaded = shallowRef(initialCachedUsername !== '')
+const twoFactorEnabled = shallowRef(false)
 const saving = shallowRef(false)
 const loadError = shallowRef<SettingsFeedback | null>(null)
 const formRef = useTemplateRef<FormInstance>('formRef')
 
 const formData = reactive<UserSettings>({
   username: initialCachedUsername,
+  currentPassword: '',
   password: '',
   confirmPassword: '',
+  totpCode: '',
+})
+
+const serverFieldErrors = reactive({
+  username: '',
+  currentPassword: '',
+  password: '',
+  totpCode: '',
+})
+
+const clearServerFieldErrors = () => {
+  serverFieldErrors.username = ''
+  serverFieldErrors.currentPassword = ''
+  serverFieldErrors.password = ''
+  serverFieldErrors.totpCode = ''
+}
+
+const createBaseline = (username: string): UserSettings => ({
+  username,
+  currentPassword: '',
+  password: '',
+  confirmPassword: '',
+  totpCode: '',
 })
 
 const {
@@ -163,12 +259,13 @@ const {
 
 const discardChanges = () => {
   if (discard()) {
+    clearServerFieldErrors()
     formRef.value?.clearValidate()
   }
 }
 
 if (initialCachedUsername !== '') {
-  markSaved({ username: initialCachedUsername, password: '', confirmPassword: '' })
+  markSaved(createBaseline(initialCachedUsername))
 }
 
 const formDisabled = computed(() => initialLoading.value || saving.value || !userLoaded.value)
@@ -183,6 +280,18 @@ const formRules: FormRules = {
       validator: (_rule, value: string, callback) => {
         const usernameError = validateUsername(value ?? '')
         callback(usernameError ? new Error(usernameError) : undefined)
+      },
+      trigger: 'blur',
+    },
+  ],
+  currentPassword: [
+    {
+      validator: (_rule, value: string, callback) => {
+        if (!value) {
+          callback(new Error('请输入当前密码'))
+          return
+        }
+        callback()
       },
       trigger: 'blur',
     },
@@ -216,6 +325,67 @@ const formRules: FormRules = {
       trigger: 'blur',
     },
   ],
+  totpCode: [
+    {
+      validator: (_rule, value: string, callback) => {
+        if (twoFactorEnabled.value && !(value ?? '').trim()) {
+          callback(new Error('请输入两步验证码'))
+          return
+        }
+        callback()
+      },
+      trigger: 'blur',
+    },
+  ],
+}
+
+const extractFieldErrors = (failure: ParsedHttpError): APIFieldError[] => {
+  const response = failure.response
+  if (!response || !isAPIResponse(response)) return []
+  const body = response.data as APIResponse<unknown>
+  return Array.isArray(body.field_errors) ? body.field_errors : []
+}
+
+const localizeFieldMessage = (field: string, message: string): string =>
+  userSettingsPublicMessages[`${field}：${message}`] ?? message
+
+const applyServerFieldErrors = (failure: ParsedHttpError) => {
+  for (const item of extractFieldErrors(failure)) {
+    const localized = localizeFieldMessage(item.field, item.message)
+    if (item.field === 'username') {
+      serverFieldErrors.username = localized
+    } else if (item.field === 'current_password') {
+      serverFieldErrors.currentPassword = localized
+    } else if (item.field === 'new_password') {
+      serverFieldErrors.password = localized
+    } else if (item.field === 'totp_code') {
+      twoFactorEnabled.value = true
+      serverFieldErrors.totpCode = localized
+    }
+  }
+  const errorCode = failure.diagnostics.errorCode
+  if (errorCode === 'CURRENT_PASSWORD_INVALID' && !serverFieldErrors.currentPassword) {
+    serverFieldErrors.currentPassword = failure.message
+  } else if (errorCode === 'TWO_FACTOR_CODE_REQUIRED') {
+    twoFactorEnabled.value = true
+    if (!serverFieldErrors.totpCode) {
+      serverFieldErrors.totpCode = '请输入两步验证码'
+    }
+  } else if (errorCode === 'TWO_FACTOR_CODE_INVALID') {
+    twoFactorEnabled.value = true
+    if (!serverFieldErrors.totpCode) {
+      serverFieldErrors.totpCode = failure.message
+    }
+  }
+}
+
+const handleTwoFactorStatusChange = (enabled: boolean) => {
+  twoFactorEnabled.value = enabled
+  if (!enabled) {
+    formData.totpCode = ''
+    serverFieldErrors.totpCode = ''
+    formRef.value?.clearValidate('totpCode')
+  }
 }
 
 // 保存设置
@@ -223,6 +393,7 @@ const saveSettings = async () => {
   if (!canSubmit.value) {
     return
   }
+  clearServerFieldErrors()
   const valid = await formRef.value?.validate().catch(() => false)
   if (!valid || !isActive()) {
     return
@@ -233,16 +404,22 @@ const saveSettings = async () => {
     saving.value = true
 
     const savedUsername = formData.username.trim()
-    const result = await changeUserCredentials(http, {
+    const payload: ChangeUserCredentialsPayload = {
       username: savedUsername,
+      current_password: formData.currentPassword,
       new_password: formData.password,
-    })
+      ...(twoFactorEnabled.value ? { totp_code: formData.totpCode.trim() } : {}),
+    }
+    const result = await changeUserCredentials(http, payload)
     if (!isActive()) return
 
     formData.username = savedUsername
-    formData.confirmPassword = ''
+    formData.currentPassword = ''
     formData.password = ''
-    markSaved({ username: savedUsername, password: '', confirmPassword: '' })
+    formData.confirmPassword = ''
+    formData.totpCode = ''
+    clearServerFieldErrors()
+    markSaved(createBaseline(savedUsername))
     formRef.value?.clearValidate()
     if (result.data === true) {
       authStore.clearAuth()
@@ -269,8 +446,15 @@ const saveSettings = async () => {
     })
     if (!failure.shouldNotify) return
     console.error('保存用户设置失败', failure.diagnostics)
+    applyServerFieldErrors(failure)
+    const title =
+      failure.kind === 'rate-limit'
+        ? '操作过于频繁'
+        : failure.diagnostics.status === 409
+          ? '凭据未发生变更'
+          : '保存用户设置失败'
     notify({
-      title: '保存用户设置失败',
+      title,
       type: 'error',
       description: failure.message,
     })
@@ -279,9 +463,24 @@ const saveSettings = async () => {
   }
 }
 
-// 组件挂载时加载当前用户名
+// 加载两步验证状态以决定是否展示验证码输入框
+const loadTwoFactorStatus = async () => {
+  const requestId = twoFactorGate.next()
+  try {
+    const data = await fetchTwoFactorStatus(http)
+    if (!twoFactorGate.isCurrent(requestId) || !isActive()) return
+    if (data && typeof data.enabled === 'boolean') {
+      handleTwoFactorStatusChange(data.enabled)
+    }
+  } catch {
+    // 2FA 状态查询失败不阻塞管理员用户名读取；若实际启用 2FA，提交时后端仍会校验并引导输入验证码。
+  }
+}
+
+// 组件挂载时加载当前用户名与两步验证状态
 onMounted(() => {
   void loadCurrentUsername()
+  void loadTwoFactorStatus()
 })
 
 // 加载当前用户名
@@ -292,21 +491,22 @@ const loadCurrentUsername = async () => {
   if (cachedUsername !== '') {
     formData.username = cachedUsername
     userLoaded.value = true
-    markSaved({ username: cachedUsername, password: '', confirmPassword: '' })
+    markSaved(createBaseline(cachedUsername))
     return
   }
 
+  const requestId = userLoadGate.next()
   initialLoading.value = true
   userLoaded.value = false
   try {
     const user = await fetchCurrentUser(http)
-    if (!isActive()) return
+    if (!userLoadGate.isCurrent(requestId) || !isActive()) return
     const loadedUsername = user.username.trim()
     formData.username = loadedUsername
     userLoaded.value = true
-    markSaved({ username: loadedUsername, password: '', confirmPassword: '' })
+    markSaved(createBaseline(loadedUsername))
   } catch (error) {
-    if (!isActive()) return
+    if (!userLoadGate.isCurrent(requestId) || !isActive()) return
     userLoaded.value = false
     resetDirty()
     const failure = parseHttpError(error, {
@@ -321,7 +521,7 @@ const loadCurrentUsername = async () => {
       description: failure.message,
     }
   } finally {
-    if (isMounted()) initialLoading.value = false
+    if (userLoadGate.isCurrent(requestId) && isMounted()) initialLoading.value = false
   }
 }
 </script>

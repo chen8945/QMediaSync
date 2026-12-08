@@ -31,6 +31,7 @@ import (
 	"qmediasync/internal/models"
 	"qmediasync/internal/notificationmanager"
 	"qmediasync/internal/realtime"
+	"qmediasync/internal/transfer"
 	v115open "qmediasync/internal/v115/openapi"
 )
 
@@ -338,13 +339,13 @@ func newSTRMPerformanceServer(t *testing.T, files, directories []v115open.File, 
 
 func runSTRMPerformanceScan(t *testing.T, root *models.SyncPath, wantNewSTRM int, counter *strmPerformanceSQLCounter, counts *strmPerformanceHTTPCounts) (time.Time, time.Time) {
 	t.Helper()
-	previousDownload, previousUpload := models.GlobalDownloadQueue, models.GlobalUploadQueue
-	download, upload := models.NewDq(1), models.NewUq(1)
-	models.GlobalDownloadQueue, models.GlobalUploadQueue = download, upload
+	previousDownload, previousUpload := transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue
+	download, upload := transfer.NewDownloadQueue(1), transfer.NewUploadQueue(1)
+	transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = download, upload
 	t.Cleanup(func() {
 		download.Stop()
 		upload.Stop()
-		models.GlobalDownloadQueue, models.GlobalUploadQueue = previousDownload, previousUpload
+		transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = previousDownload, previousUpload
 	})
 	before := []int64{counts.details.Load(), counts.lists.Load(), counts.writes.Load(), counts.counts.Load(), counts.directoryPages.Load(), counts.filePages.Load()}
 	counter.statements.Store(0)

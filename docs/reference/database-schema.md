@@ -180,8 +180,8 @@ v75 起全部通知表与业务表均使用 Unix 秒 `int64`；仅当读取 `v67
 | `upload_tasks.resume_state` | `none`、`new_session`、`resumed_session`、`session_expired_restarted` |
 | `upload_tasks.source_cleanup_status` | `none`、`pending`、`completed`、`failed` |
 | `directory_upload_processed_files.result` | `queued`、`pending_replace`、`uploaded_pending_strm`、`remote_exists_pending_strm`、`strm_enqueue_failed`、`uploaded`、`remote_exists`、`skipped_existing`、`failed` |
-| `strm_generation_tasks.source` | `upload_completed`、`webhook`、`remote_exists` |
-| `strm_generation_tasks.task_type` | `file`、`directory_scan`、`batch_files` |
+| `strm_generation_tasks.source` | `upload_completed`、`webhook`、`remote_exists`、`scrape` |
+| `strm_generation_tasks.task_type` | `file`、`file_delete`、`directory_scan`、`batch_files` |
 | `strm_generation_tasks.status` | `pending`、`running`、`finalizing`、`waiting_children`、`completed`、`failed`、`cancelled`、`skipped` |
 | `media_server_webhook_records.status` | `pending`、`running`、`retry`、`unresolved`、`done` |
 | `media_server_webhook_targets.outcome` | 空值待处理、`deleted`、`already_absent`、`unresolved`、`failed` |
@@ -296,7 +296,7 @@ API Key 认证表。
 全局配置表，包含线程、STRM、上传等待及从原 `config.yaml` 迁入的运行与安全设置。
 
 - `download_qps`：下载 QPS（v75 由 `download_threads` 重命名；API 字段仍兼容 `download_threads`）。
-- `upload_threads`：同时处理的上传任务数，默认 `1`；范围和保存生效方式见 [上传队列并发](../operations/configuration.md#上传队列并发)。
+- `upload_threads`：同时处理的上传任务数，默认 `1`；范围和保存生效方式见 [上传队列并发与网盘速率](../operations/configuration.md#上传队列并发与网盘速率)。
 - `v115_api_qps`：115 接口 QPS（v75 由 `file_detail_threads` 重命名；API 字段仍兼容 `file_detail_threads`）。
 - `baidupan_api_qps`：百度网盘接口 QPS，默认 `3`。
 - `openlist_qps`：OpenList QPS。
@@ -339,7 +339,7 @@ STRM 相关字段：
 - `github_mirror_url`：用户自定义 GitHub 更新加速镜像地址。
 - `log_level`、`log_max_size_mb`、`log_max_backups`、`log_max_age_days`：日志等级（默认 `info`）与轮转策略（默认 `10 MB`、`15` 份、`7` 天），由 `GET/POST /api/setting/log` 读写并热发布。
 - `trusted_origins_json`：允许携带登录凭证的跨源前端来源列表 JSON，默认 `[]`。
-- `trusted_proxies_json`：受信任代理网段（CIDR）列表 JSON（默认内嵌环回与私网地址：`127.0.0.1/8`、`::1/128`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`fc00::/7`，不包含 `100.64.0.0/10` 等 CGNAT 网段；当前供 `configruntime` 发布存储，Gin 实时信任代理切换将在后续阶段接入）。
+- `trusted_proxies_json`：受信任代理网段（CIDR）列表 JSON（默认内嵌环回与私网地址：`127.0.0.1/8`、`::1/128`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`fc00::/7`，不包含 `100.64.0.0/10` 等 CGNAT 网段；全量 5 套 Gin 路由（含内嵌 Emby 302 `emby302/web/web.go`）均禁用 Gin 内置代理信任 `SetTrustedProxies(nil)`，由 `httpapi.ClientIP` / `RequestScheme` / `IsHTTPS` 实时读取 `configruntime` 预解析网段，显式保存 `[]` 则完全禁用代理头信任）。
 - `auth_server` / `new_auth_server` / `baidupan_app_id`：OAuth 中转服务地址与百度网盘应用 ID。
 - `cache_size_bytes`：进程内内存缓存大小（字节），默认 `20971520`（20 MiB），允许范围 `8 MiB–512 MiB`。
 
@@ -554,8 +554,8 @@ SQLite 驱动统一通过叶子包 `internal/db/sqlite` 封装 `modernc.org/sqli
 - `tmdb_image_language`：TMDB 图片语言。
 - `tmdb_enable_proxy`：是否启用 TMDB 代理。
 - `ai_mode`：AI 识别模式（v75 由 `enable_ai` 重命名），`off` / `assist` / `enforce`，默认 `assist`。
-- `ai_protocol`：AI 协议类型（v75 新增，默认 `openai_chat`；多协议运行时扩展预留字段）。
-- `ai_enable_proxy`：AI 请求是否使用系统代理（v75 新增，默认 `false`；运行时扩展预留字段）。
+- `ai_protocol`：AI 协议类型（v75 新增，默认 `openai_chat`，支持 `openai_chat`、`openai_responses`、`anthropic_messages`、`gemini`，由 `internal/ai` 多协议客户端热生效执行）。
+- `ai_enable_proxy`：AI 请求是否使用系统代理（v75 新增，默认 `false`，开启时随 `settings.outbound_proxy_url` 热生效）。
 - `ai_base_url`：AI 服务基础地址。
 - `ai_api_key`：AI API Key。
 - `ai_model_name`：AI 模型名。
@@ -955,7 +955,7 @@ SQLite 的非唯一成员索引 `idx_emby_server_part_lookup (media_server_type,
 - `name`：媒体库名称。
 - `library_id`：本端媒体库 ID。
 - `sync_path_id`：关联的同步目录 ID，`0` 表示未关联。
-- `locations_json`：媒体库根路径列表 JSON 数组字符串，默认 `'[]'`。
+- `locations_json`：媒体库根路径列表 JSON 数组字符串，默认 `'[]'`；媒体库列表拉取与同步期间自动从媒体服务器 `VirtualFolders` 同步最新 `Locations`，供无 `sync_path_id` 场景的最长前缀反向匹配与定向刷新使用。
 
 ### `media_server_library_sync_paths`
 
@@ -1137,7 +1137,7 @@ SQLite 的非唯一成员索引 `idx_emby_server_part_lookup (media_server_type,
 目录监控源文件处理账本，用于在服务重启、内存 TTL 过期或保留源文件不删除时保持幂等。
 
 - `rule_id`、`sync_path_id`、`account_id`：目录监控规则、同步目录和账号 ID。
-- `scope_hash`：规则处理范围哈希，包含规则、同步目录、账号、本地监控目录和远端上传根目录。
+- `scope_hash`：规则处理范围哈希（v2 格式为 `v2\nrule=<id>\naccount=<id>\nmonitor=<path>\nremote_root=<path>\nremote_root_id=<id>` 的 SHA-256，刻意不含 `sync_path_id`，保证规则在绑定与解绑之间切换时零重复上传；查询时自动兼容历史含 `sync_path_id` 的 v1 账本并平滑迁移回填）。
 - `source_key`：`scope_hash + relative_path` 的稳定哈希，唯一。
 - `relative_path`、`local_full_path`：源文件相对监控根目录路径和本地完整路径。
 - `source_fingerprint`：源文件 fingerprint，格式为 `v1:size:mtime_ns`。
@@ -1154,12 +1154,12 @@ SQLite 的非唯一成员索引 `idx_emby_server_part_lookup (media_server_type,
 
 ### `directory_upload_rules`
 
-目录监控上传规则表。当前绑定模式下关联同步目录并每条规则对应一个本地监控目录；版本 `75` 同时预备了可空 `sync_path_id` 与独立规则配置列，为后续独立目录监控模式提供表结构基础（独立管理接口尚未暴露）。
+目录监控上传规则表。同时支持“绑定到同步目录”（`sync_path_id` 非空）和“独立目录监控”（`sync_path_id IS NULL`，可纯上传或独立生成 STRM）两种模式，支持 `115`、`baidupan`、`openlist` 三类网盘账号；通过 `/api/directory-uploads*` 独立管理接口或同步目录聚合接口管理。
 
-- `sync_path_id`：关联同步目录 ID（`*uint`，可空；绑定模式下关联目标同步目录）。
+- `sync_path_id`：关联同步目录 ID（`*uint`，可空；绑定模式下关联目标同步目录，独立模式下为 `NULL`）。
 - `account_id`：上传账号 ID。
 - `name`：规则名称。
-- `source_type`：规则来源账号类型。
+- `source_type`：规则来源账号类型（`115`、`baidupan`、`openlist`）。
 - `enabled`：规则自身是否启用；自 schema `75` 起 `sync_paths.directory_upload_enabled` 物理列已移除（改为非持久化派生字段），运行时直接加载 `directory_upload_rules.enabled = true` 的规则；通过同步目录聚合接口将 `directory_upload.enabled` 设为 `false` 保存时，会将该同步目录下全部绑定规则的 `enabled` 置为 `false`。
 - `monitor_path`：本地监控目录。
 - `remote_root_path` / `remote_root_id`：目标目录路径和目录 ID，二者都不能为空，且绑定模式下必须位于同步目录远端路径下。
@@ -1184,8 +1184,8 @@ SQLite 的非唯一成员索引 `idx_emby_server_part_lookup (media_server_type,
 
 STRM 生成任务表，上传完成、远端已存在跳过和 [STRM Webhook](strm-webhook.md) 会共用该任务模型。
 
-- `source`：任务来源，`upload_completed`、`webhook` 或 `remote_exists`。
-- `task_type`：任务类型，`file`、`directory_scan` 或 `batch_files`。
+- `source`：任务来源，`upload_completed`、`webhook`、`remote_exists` 或 `scrape`。
+- `task_type`：任务类型，`file`、`file_delete`、`directory_scan` 或 `batch_files`。
 - `parent_task_id`：目录扫描或批量父任务 ID。
 - `upload_task_id`：关联上传任务 ID。
 - `sync_path_id`、`account_id`：同步目录和账号 ID。
@@ -1206,10 +1206,10 @@ STRM 生成任务表，上传完成、远端已存在跳过和 [STRM Webhook](st
 说明：
 
 - 独立文件的普通收尾失败只按任务 ID、无父任务、文件类型及数据库中的 `running` 状态条件更新为 `failed`，不覆盖其他状态或重建已删除记录；成功路径不增加中间状态写入。失败保存与取消的行为见[后处理规则](../architecture/upload-and-strm-processing.md#后处理配置何时生效)。
-- 程序启动时会把上次异常退出遗留的 `running` 任务恢复为 `pending`。单个后台 worker 每批最多领取 5 项，按首次创建时间或收尾最近重试时间、再按 ID 排序；依赖筛选翻页使用相同排序键游标，避免重复偏移扫描，保留重试公平性。
+- 程序启动时会把上次异常退出遗留的 `running` 任务恢复为 `pending`。后台由事件驱动的多 worker `StrmGenerationPipeline`（默认 2 路有界并发，支持 `2–4` 路，任务入队时通过 `models.NotifyStrmGenerationEnqueued()` 即时唤醒，辅以兜底周期扫描）调度；每批按首次创建时间或收尾最近重试时间、再按 ID 排序领取，并支持通过 `POST /api/strm/tasks/:id/cancel` 实时中止正在运行的任务上下文及子任务。
 - `idx_strm_generation_tasks_queue` 是 `pending` / `finalizing` 状态的部分表达式索引，顺序为 `CASE WHEN status = 'finalizing' AND last_retried_at > 0 THEN last_retried_at ELSE created_at END`、`id`。SQLite 和 PostgreSQL 共用该查询契约；新库初始化、64→65（74→75 按新列名重建）、修复及该表恢复均补齐索引，失败不推进迁移版本。
 - `batch_files` 父任务不由 worker 执行；创建后处于 `waiting_children`，表示子任务尚未全部进入终态。子任务累计达到 `total_items` 后，父任务全跳过时转为 `skipped`，成功与跳过混合时转为 `completed`，存在失败时转为 `failed`。
-- 同一个 `batch_files` 请求在父任务仍为活跃状态时会复用父任务，并按每个合法 item 的原始 `items[]` index 匹配或补建缺失子任务；同批次重复文件项不会互相复用子任务。首次创建父任务与合法子任务在同一事务内完成，任一子任务创建失败会回滚父任务，重试时重新创建完整集合。
+- 同一个 `batch_files` 请求通过去重排序后的规范化条目键计算顺序无关内容哈希，或使用请求头 `Idempotency-Key` 匹配已有活跃父任务：参数与条目集合一致时直接复用父任务及其子任务（批次内重复项也会复用到同一子任务 ID 并标记 `reused: true`），若 `Idempotency-Key` 命中活跃任务但参数或条目集合不同，则拒绝并返回 `409 IDEMPOTENCY_KEY_CONFLICT`。首次创建父任务与合法子任务在同一事务内完成，任一子任务创建失败会回滚父任务。
 - `directory_scan` 父任务由 worker 异步展开远端目录，只为视频文件创建 `file` 子任务；115 目录枚举会按 `file_list_page_size` 分页累加所有文件列表结果，不会只处理最后一页。展开完成后 `total_items` 表示子任务总数，子任务后续完成、失败或跳过时分别累计 `accepted_items` / `failed_items` / `skipped_items`，不会把 `total_items` 降为当前已处理数。
 - `request_hash` 只对 `pending` / `running` / `finalizing` / `waiting_children` 任务做幂等去重；如果历史任务已经 `failed`、`completed`、`skipped` 或 `cancelled`，再次提交同一请求会归档旧哈希并创建新任务。并发归档或创建时会在小范围内重试；批量 Webhook 还会在 SQLite 锁冲突时回滚并重试整个父子任务事务，避免锁错误泄漏给调用方。升级后新请求会写入短格式哈希；旧格式活跃任务仍可被相同请求复用。
 - worker 自动领取 `pending` 和 `finalizing` 任务；执行失败会把任务标记为 `failed`，递增 `retry_count` 并写入 `last_error`，不会删除已成功写出的新 STRM。成功或跳过的批量 / 目录扫描子任务会先累计相应父任务进度并进入 `finalizing`，待父任务刷新提交成功或确认无需提交后才转为 `completed` 或 `skipped`，避免父刷新失败后子任务不可重试或重复累计父进度。收尾错误使用现有 `retry_count`、`last_retried_at` 和 `last_error` 保存重试信息；按 Unix 秒记录，并以 5 秒间隔退避后重新领取，进程重启不清空等待时间。重试成功不重复生成或累计父进度。

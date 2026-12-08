@@ -14,8 +14,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"qmediasync/internal/helpers"
 )
 
 // refreshStubTransport 拦截刷新请求：networkErr 非空时返回网络错误，否则返回固定 JSON 响应
@@ -68,7 +66,7 @@ func withFastRefreshRetry(t *testing.T) {
 
 type invalidEventRecorder struct {
 	mu     sync.Mutex
-	events []map[string]any
+	events []TokenInvalidEvent
 }
 
 func (r *invalidEventRecorder) count() int {
@@ -80,16 +78,14 @@ func (r *invalidEventRecorder) count() int {
 func subscribeInvalidEventRecorder(t *testing.T) *invalidEventRecorder {
 	t.Helper()
 	ensureOpenAPITestLoggers()
-	helpers.InitEventBus()
 	rec := &invalidEventRecorder{}
-	helpers.SubscribeSync(helpers.V115TokenInValidEvent, func(event helpers.Event) helpers.EventResult {
+	SetTokenInvalidCallback(func(event TokenInvalidEvent) error {
 		rec.mu.Lock()
 		defer rec.mu.Unlock()
-		if data, ok := event.Data.(map[string]any); ok {
-			rec.events = append(rec.events, data)
-		}
-		return helpers.EventResult{Success: true}
+		rec.events = append(rec.events, event)
+		return nil
 	})
+	t.Cleanup(func() { SetTokenInvalidCallback(nil) })
 	return rec
 }
 
@@ -267,8 +263,8 @@ func TestRefreshTokenUsesRequestCredentialSnapshot(t *testing.T) {
 				}
 				rec.mu.Lock()
 				event := rec.events[i]
-				expectedToken := event["token"].(string)
-				expectedRefresh := event["refresh_token"].(string)
+				expectedToken := event.Token
+				expectedRefresh := event.RefreshToken
 				rec.mu.Unlock()
 				if sent := <-sentRefreshTokens; expectedRefresh != sent {
 					t.Fatalf("事件刷新令牌 %q 与实际请求 %q 不一致", expectedRefresh, sent)

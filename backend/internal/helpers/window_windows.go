@@ -15,18 +15,21 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lxn/walk"
-	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
+
+	"qmediasync/internal/platform"
 )
 
 var IsFirstRun bool = false // 默认为 false
 
-var mainWindow *walk.MainWindow
 var ExitChan chan struct{} = make(chan struct{})
 
-var stopFunction func()
-var stopAppOnce sync.Once
+var (
+	stopFunction func()
+	stopAppOnce  sync.Once
+	trayMu       sync.Mutex
+	trayApp      *platform.TrayApp
+)
 
 func StartApp(stopFunc func()) {
 	stopFunction = stopFunc
@@ -38,28 +41,38 @@ func StopApp() {
 		ExitChan <- struct{}{}
 		// App.Start 关闭此通道前会完成 App.Stop，避免托盘先退出导致清理被截断。
 		<-ExitChan
-		if mainWindow != nil {
-			mainWindow.Synchronize(func() {
-				exitApp()
-				mainWindow.Dispose()
-				mainWindow = nil
-			})
+		trayMu.Lock()
+		tray := trayApp
+		trayApp = nil
+		trayMu.Unlock()
+		if tray != nil {
+			tray.Close()
 		}
 	})
 }
 
 func startWindow() {
-	// 创建隐藏的主窗口
-	var err error
-	mainWindow, err = walk.NewMainWindow()
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	// 设置托盘
-	if err := setupFullFeaturedTray(mainWindow, StopApp); err != nil {
-		log.Fatal(err)
-	}
+	tray := platform.NewTray(platform.TrayConfig{
+		Tooltip:  "QMediaSync 正在后台运行中",
+		IconPath: filepath.Join(RootDir, "icon.ico"),
+		MenuItems: []platform.TrayMenuItem{
+			{
+				Label: "打开控制面板",
+				OnClick: func() {
+					_ = OpenBrowser("http://127.0.0.1:12333")
+				},
+			},
+			{
+				Label: "退出程序",
+				OnClick: func() {
+					StopApp()
+				},
+			},
+		},
+	})
+	trayMu.Lock()
+	trayApp = tray
+	trayMu.Unlock()
 
 	// 启动后台任务
 	// 只有第一次启动才打开网页
@@ -67,68 +80,15 @@ func startWindow() {
 		go func() {
 			// 第一次启动建议多等一会儿，因为数据库初始化需要时间
 			time.Sleep(5 * time.Second)
-			OpenBrowser("http://127.0.0.1:12333")
+			_ = OpenBrowser("http://127.0.0.1:12333")
 			// 启动完后重置，防止程序内部逻辑错误（可选）
 			IsFirstRun = false
 		}()
 	}
-	// // 运行应用
-	mainWindow.Run()
-}
 
-var (
-	notifyIcon *walk.NotifyIcon
-)
-
-func setupFullFeaturedTray(parent walk.Form, stopFunc func()) error {
-	var err error
-	// 加载图标
-	icon, _ := walk.NewIconFromFile(filepath.Join(RootDir, "icon.ico"))
-
-	// 创建托盘图标
-	notifyIcon, err = walk.NewNotifyIcon(parent)
-	if err != nil {
-		return err
-	}
-
-	// 设置托盘属性
-	if err = notifyIcon.SetIcon(icon); err != nil {
-		return err
-	}
-	if err = notifyIcon.SetToolTip("QMediaSync 正在后台运行中"); err != nil {
-		return err
-	}
-
-	// 创建“打开控制面板”菜单项
-	openWebAction := walk.NewAction()
-	openWebAction.SetText("打开控制面板")
-	openWebAction.Triggered().Attach(func() {
-		// 这里直接调用你已经写好的 openBrowser 函数
-		OpenBrowser("http://127.0.0.1:12333")
-	})
-	// 将该项加入右键菜单
-	if err := notifyIcon.ContextMenu().Actions().Add(openWebAction); err != nil {
-		return err
-	}
-
-	// 退出菜单项
-	exitAction := walk.NewAction()
-	exitAction.SetText("退出程序")
-	exitAction.Triggered().Attach(func() {
-		stopFunc()
-	})
-	if err := notifyIcon.ContextMenu().Actions().Add(exitAction); err != nil {
+	if err := tray.Run(); err != nil {
 		log.Fatal(err)
 	}
-	// 显示托盘图标
-	notifyIcon.SetVisible(true)
-
-	return nil
-}
-
-func exitApp() {
-	notifyIcon.Dispose()
-	walk.App().Exit(0)
 }
 
 func OpenBrowser(url string) error {
@@ -252,23 +212,13 @@ func Command(name string, arg ...string) *exec.Cmd {
 }
 
 func lockInstanceFile(file *os.File) error {
-	return windows.LockFileEx(windows.Handle(file.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &windows.Overlapped{})
+	return platform.LockFileExclusive(file)
 }
 
 // ShowAdminRecoveryResult 使用系统窗口交付恢复结果，兼容无控制台的 Windows 发布包。
 func ShowAdminRecoveryResult(message string) error {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	title, err := windows.UTF16PtrFromString("QMediaSync 管理员恢复")
-	if err != nil {
-		return err
-	}
-	content, err := windows.UTF16PtrFromString(message + "\n\n按 Ctrl+C 可以复制本窗口内容。")
-	if err != nil {
-		return err
-	}
-	if win.MessageBox(0, content, title, win.MB_OK|win.MB_ICONINFORMATION|win.MB_SETFOREGROUND) == 0 {
-		return fmt.Errorf("无法显示管理员恢复结果窗口，请在交互式桌面重新执行恢复")
+	if err := platform.MessageBoxInfo("QMediaSync 管理员恢复", message+"\n\n按 Ctrl+C 可以复制本窗口内容。"); err != nil {
+		return fmt.Errorf("无法显示管理员恢复结果窗口，请在交互式桌面重新执行恢复：%w", err)
 	}
 	return nil
 }

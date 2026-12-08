@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessage } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, Fragment, h, KeepAlive, ref, type VNode } from 'vue'
 import StrmResultsDialog from '@/components/sync/StrmResultsDialog.vue'
@@ -8,7 +8,8 @@ import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 
 const get = vi.fn()
-vi.mock('@/http/client', () => ({ useHttpClient: () => ({ get }) }))
+const post = vi.fn()
+vi.mock('@/http/client', () => ({ useHttpClient: () => ({ get, post }) }))
 vi.mock('@/utils/httpErrorNotification', () => ({ notifyHttpError: vi.fn() }))
 const rows = [
   {
@@ -28,11 +29,16 @@ describe('STRM 后处理结果', () => {
 
   beforeEach(() => {
     get.mockReset()
+    post.mockReset()
     vi.mocked(notifyHttpError).mockReset()
+    vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
+    vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }))
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
+    document.body.innerHTML = ''
   })
 
   it('按目录读取结果，展示独立计数并能查看跳过子项', async () => {
@@ -374,6 +380,285 @@ describe('STRM 后处理结果', () => {
       expect(get).toHaveBeenLastCalledWith('/api/strm/tasks', {
         params: expect.objectContaining({ upload_task_id: 12 }),
       })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('展示来源类型、脱敏错误、变更计数、媒体库刷新状态，并支持取消进行中任务', async () => {
+    vi.stubGlobal('innerWidth', 1200)
+    window.dispatchEvent(new Event('resize'))
+    get.mockResolvedValueOnce({
+      status: 200,
+      data: {
+        status: 200,
+        data: {
+          items: [
+            {
+              id: 21,
+              task_type: 'file',
+              source_type: '115',
+              file_name: 'movie.mkv',
+              status: 'failed',
+              error_message: '网盘文件不存在或已移动',
+              changed_items: 0,
+              new_meta_items: 0,
+              refresh_status: 'skipped',
+            },
+            {
+              id: 22,
+              task_type: 'batch_files',
+              source_type: 'baidupan',
+              directory_path: '/movies',
+              status: 'running',
+              total_items: 5,
+              accepted_items: 3,
+              failed_items: 0,
+              skipped_items: 0,
+              changed_items: 2,
+              new_meta_items: 1,
+              refresh_status: 'pending',
+            },
+            {
+              id: 23,
+              task_type: 'file',
+              source_type: 'openlist',
+              file_name: 'episode.mkv',
+              status: 'completed',
+              changed_items: 1,
+              new_meta_items: 2,
+              refresh_status: 'submitted',
+            },
+          ],
+          total: 3,
+        },
+      },
+    })
+
+    const wrapper = mount(StrmResultsDialog, {
+      attachTo: document.body,
+      props: { modelValue: true, directoryUploadRuleId: 17 },
+      global: {
+        plugins: [ElementPlus],
+        stubs: {
+          ElDialog: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
+          ResponsivePagination: true,
+        },
+      },
+    })
+    try {
+      await flushPromises()
+      expect(get).toHaveBeenLastCalledWith('/api/strm/tasks', {
+        params: expect.objectContaining({ directory_upload_rule_id: 17 }),
+      })
+      expect(wrapper.text()).toContain('115 网盘')
+      expect(wrapper.text()).toContain('百度网盘')
+      expect(wrapper.text()).toContain('OpenList')
+      expect(wrapper.text()).toContain('网盘文件不存在或已移动')
+      expect(wrapper.text()).toContain('变更 2，新增元数据 1')
+      expect(wrapper.text()).toContain('变更 1，新增元数据 2')
+      expect(wrapper.text()).toContain('待刷新')
+      expect(wrapper.text()).toContain('已提交刷新')
+      expect(wrapper.text()).toContain('已跳过')
+
+      // 只有进行中/等待中任务 #22 渲染取消按钮，失败 #21 与已完成 #23 不渲染
+      const cancelButtons = wrapper.findAll(
+        '.el-table__body-wrapper .strm-results-dialog__cancel-btn',
+      )
+      expect(cancelButtons).toHaveLength(1)
+
+      post.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          status: 200,
+          message: 'STRM 任务已取消',
+          data: {
+            task: { id: 22, status: 'cancelled' },
+            cancelled_task_ids: [22],
+            already_cancelled: false,
+          },
+        },
+      })
+      get.mockResolvedValueOnce({
+        status: 200,
+        data: { status: 200, data: { items: [], total: 0 } },
+      })
+
+      await cancelButtons[0]!.trigger('click')
+      await flushPromises()
+      const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="取消"]')
+      expect(popover).toBeTruthy()
+      Array.from(popover!.querySelectorAll('button'))
+        .find((button) => button.textContent?.trim() === '确定取消')!
+        .click()
+      await flushPromises()
+
+      expect(post).toHaveBeenCalledExactlyOnceWith('/api/strm/tasks/22/cancel')
+      expect(ElMessage.success).toHaveBeenCalledWith('STRM 任务已取消')
+      expect(get).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('file_delete 按叶子任务渲染且支持 row.path 回退，finalizing 支持取消，并对齐全部刷新状态文案', async () => {
+    vi.stubGlobal('innerWidth', 1200)
+    window.dispatchEvent(new Event('resize'))
+    get.mockResolvedValueOnce({
+      status: 200,
+      data: {
+        status: 200,
+        data: {
+          items: [
+            {
+              id: 31,
+              task_type: 'file_delete',
+              source_type: '115',
+              file_name: '',
+              directory_path: '',
+              path: '/movies/removed.mkv',
+              status: 'completed',
+              refresh_status: 'not_requested',
+            },
+            {
+              id: 32,
+              task_type: 'file_delete',
+              source_type: 'openlist',
+              file_name: '',
+              directory_path: '',
+              path: '/shows/ep01.mkv',
+              status: 'finalizing',
+              refresh_status: 'retrying',
+            },
+            {
+              id: 33,
+              task_type: 'file',
+              source_type: 'baidupan',
+              file_name: 'unchanged.mkv',
+              directory_path: '',
+              status: 'completed',
+              refresh_status: 'no_changes',
+            },
+          ],
+          total: 3,
+        },
+      },
+    })
+
+    const wrapper = mount(StrmResultsDialog, {
+      attachTo: document.body,
+      props: { modelValue: true, syncPathId: 9 },
+      global: {
+        plugins: [ElementPlus],
+        stubs: {
+          ElDialog: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
+          ResponsivePagination: true,
+        },
+      },
+    })
+    try {
+      await flushPromises()
+
+      const visibleRows = wrapper.findAll('.el-table__body-wrapper .el-table__row')
+      expect(visibleRows).toHaveLength(3)
+
+      // file_delete 行按叶子任务展示：不显示批量总计与查看子项按钮，目标回退到 row.path
+      expect(visibleRows[0]!.text()).toContain('/movies/removed.mkv')
+      expect(visibleRows[0]!.text()).toContain('未启用刷新')
+      expect(visibleRows[0]!.text()).not.toContain('总计')
+      expect(visibleRows[0]!.find('.strm-results-dialog__children-btn').exists()).toBe(false)
+      expect(visibleRows[0]!.findAll('td').at(-1)!.text().trim()).toBe('—')
+
+      // finalizing 状态支持取消任务，并展示刷新重试中与 row.path 回退
+      expect(visibleRows[1]!.text()).toContain('/shows/ep01.mkv')
+      expect(visibleRows[1]!.text()).toContain('正在完成处理')
+      expect(visibleRows[1]!.text()).toContain('刷新重试中')
+      expect(visibleRows[1]!.text()).not.toContain('总计')
+      expect(visibleRows[1]!.find('.strm-results-dialog__children-btn').exists()).toBe(false)
+      const cancelButtons = wrapper.findAll(
+        '.el-table__body-wrapper .strm-results-dialog__cancel-btn',
+      )
+      expect(cancelButtons).toHaveLength(1)
+
+      // no_changes 状态展示“无变更”
+      expect(visibleRows[2]!.text()).toContain('无变更')
+
+      post.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          status: 200,
+          message: 'STRM 任务已取消',
+          data: {
+            task: { id: 32, status: 'cancelled' },
+            cancelled_task_ids: [32],
+            already_cancelled: false,
+          },
+        },
+      })
+      get.mockResolvedValueOnce({
+        status: 200,
+        data: { status: 200, data: { items: [], total: 0 } },
+      })
+
+      await cancelButtons[0]!.trigger('click')
+      await flushPromises()
+      const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="取消"]')
+      expect(popover).toBeTruthy()
+      Array.from(popover!.querySelectorAll('button'))
+        .find((button) => button.textContent?.trim() === '确定取消')!
+        .click()
+      await flushPromises()
+
+      expect(post).toHaveBeenCalledExactlyOnceWith('/api/strm/tasks/32/cancel')
+      expect(ElMessage.success).toHaveBeenCalledWith('STRM 任务已取消')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('移动端 file_delete 行同样按叶子任务渲染并回退展示 row.path', async () => {
+    vi.stubGlobal('innerWidth', 390)
+    window.dispatchEvent(new Event('resize'))
+    get.mockResolvedValueOnce({
+      status: 200,
+      data: {
+        status: 200,
+        data: {
+          items: [
+            {
+              id: 41,
+              task_type: 'file_delete',
+              source_type: '115',
+              file_name: '',
+              directory_path: '',
+              path: '/movies/mobile-delete.mkv',
+              status: 'finalizing',
+              refresh_status: 'retrying',
+            },
+          ],
+          total: 1,
+        },
+      },
+    })
+
+    const wrapper = mount(StrmResultsDialog, {
+      props: { modelValue: true, syncPathId: 9 },
+      global: {
+        plugins: [ElementPlus],
+        stubs: {
+          ElDialog: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
+          ResponsivePagination: true,
+        },
+      },
+    })
+    try {
+      await flushPromises()
+      const mobileRow = wrapper.get('.strm-results-dialog__mobile-row')
+      expect(mobileRow.text()).toContain('/movies/mobile-delete.mkv')
+      expect(mobileRow.text()).toContain('刷新重试中')
+      expect(mobileRow.text()).not.toContain('总计')
+      expect(mobileRow.find('.strm-results-dialog__mobile-children-btn').exists()).toBe(false)
+      expect(mobileRow.find('.strm-results-dialog__cancel-btn').exists()).toBe(true)
     } finally {
       wrapper.unmount()
     }

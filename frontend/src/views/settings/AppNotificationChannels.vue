@@ -216,13 +216,26 @@
     >
       <el-table class="qms-table" :data="currentRules" v-loading="rulesLoading" style="width: 100%">
         <el-table-column prop="event_type" label="事件类型" min-width="140">
-          <template #default="{ row }">
-            {{ getEventTypeName(row.event_type) }}
+          <template #default="{ row, $index }">
+            <div v-if="$index >= 0" class="rule-event-cell">
+              <span>{{ getEventTypeName(row.event_type) }}</span>
+              <span v-if="checkIsMobile" class="rule-time-sub qms-tabular">
+                更新于 {{ formatRuleTimestamp(row) }}
+              </span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="!checkIsMobile" prop="updated_at" label="更新时间" width="168">
+          <template #default="{ row, $index }">
+            <span v-if="$index >= 0" class="rule-time qms-tabular">{{
+              formatRuleTimestamp(row)
+            }}</span>
           </template>
         </el-table-column>
         <el-table-column prop="is_enabled" label="启用状态" width="88" align="right">
-          <template #default="{ row }">
+          <template #default="{ row, $index }">
             <el-switch
+              v-if="$index >= 0"
               v-model="row.is_enabled"
               :aria-label="`启用通知规则：${getEventTypeName(row.event_type)}`"
               @change="updateRule(row)"
@@ -357,8 +370,20 @@ const rulesDialogVisible = ref(false)
 const selectedChannelType = ref<ChannelType | ''>('')
 const editingChannel = ref<NotificationChannel | null>(null)
 const currentChannel = ref<NotificationChannel | null>(null)
-const currentRules = ref<NotificationRule[]>([])
+const currentRules = ref<RuleWithStatus[]>([])
 const rulesLoading = ref(false)
+
+const formatRuleTimestamp = (rule: Partial<NotificationRule>): string => {
+  const timestamp =
+    typeof rule.updated_at === 'number' && Number.isFinite(rule.updated_at) && rule.updated_at > 0
+      ? rule.updated_at
+      : typeof rule.created_at === 'number' &&
+          Number.isFinite(rule.created_at) &&
+          rule.created_at > 0
+        ? rule.created_at
+        : 0
+  return formatDateTime(timestamp)
+}
 const channelsRequestGate = useActiveRequestGate()
 const rulesRequestGate = useActiveRequestGate({
   isActive: () => rulesDialogVisible.value,
@@ -949,6 +974,7 @@ const updateRule = async (rule: RuleWithStatus) => {
       is_enabled: rule.is_enabled,
     })
     if (!isCurrentRuleContext()) return
+    rule.updated_at = Math.floor(Date.now() / 1000)
     showSaveResult(result, '更新成功')
   } catch (error: unknown) {
     if (!isCurrentRuleContext()) return
@@ -1085,6 +1111,20 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 4px;
+  font-size: var(--qms-font-size-micro, 12px);
+  color: var(--qms-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.rule-event-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rule-time,
+.rule-time-sub {
   font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
   font-variant-numeric: tabular-nums;

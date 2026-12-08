@@ -16,7 +16,7 @@ import {
 } from '@/utils/settingsFeedback'
 import { createDeferred } from '../support/deferred'
 
-const strmSettings = {
+const strmDefaultsSettings = {
   video_ext_arr: ['.mkv'],
   min_video_size: 0,
   meta_ext_arr: ['.nfo'],
@@ -25,12 +25,18 @@ const strmSettings = {
   upload_meta: 0,
   download_meta: 1,
   delete_dir: 0,
-  multi_playback_enabled: 1,
-  local_proxy: 1,
+  local_proxy: 0,
   exclude_name_arr: [],
   exclude_name_regex_arr: [String.raw`\p{UnknownClass}`],
   add_path: 3,
   check_meta_mtime: 0,
+}
+const playbackSettings = {
+  local_proxy: 0,
+  multi_playback_enabled: 1,
+  strm_preload_enabled: 0,
+  url_validity_check_enabled: 1,
+  url_validity_check_timeout_seconds: 8,
 }
 const threadSettings = {
   download_threads: 2,
@@ -39,9 +45,14 @@ const threadSettings = {
   openlist_qps: 3,
   openlist_retry: 2,
   openlist_retry_delay: 45,
+  baidupan_api_qps: 3,
   file_list_page_size: 1000,
-  url_validity_check_enabled: 0,
-  url_validity_check_timeout_seconds: 8,
+  upload_rapid_wait_enabled: 0,
+  upload_rapid_wait_timeout_seconds: 0,
+  upload_rapid_wait_interval_seconds: 60,
+  upload_rapid_wait_min_size: 0,
+  upload_rapid_wait_force_size: 0,
+  upload_rapid_wait_skip_upload: 0,
 }
 const logSettings = {
   level: 'debug',
@@ -52,36 +63,62 @@ const logSettings = {
 }
 const pages = [
   {
-    name: 'STRM',
+    name: 'STRM 默认规则',
     component: AppStrmSettings,
-    settings: strmSettings,
+    endpoint: '/setting/strm-defaults',
+    settings: strmDefaultsSettings,
     field: 'STRM 直连地址',
+    initialValue: strmDefaultsSettings.strm_base_url,
     changed: 'http://changed.local',
-    action: '保存 STRM 配置',
+    action: '保存默认规则',
     status: '.strm-status',
+    successDurationWithMessage: LONG_SUCCESS_DURATION_MS,
+    successDurationWithoutMessage: LONG_SUCCESS_DURATION_MS,
   },
   {
-    name: '线程',
+    name: 'STRM 播放设置',
+    component: AppStrmSettings,
+    endpoint: '/setting/playback',
+    settings: playbackSettings,
+    field: '链接检查超时',
+    initialValue: String(playbackSettings.url_validity_check_timeout_seconds),
+    changed: '5',
+    action: '保存播放设置',
+    status: '.playback-status',
+    successDurationWithMessage: LONG_SUCCESS_DURATION_MS,
+    successDurationWithoutMessage: SHORT_SUCCESS_DURATION_MS,
+  },
+  {
+    name: '网盘与传输策略',
     component: AppThreadSettings,
+    endpoint: '/setting/transfer-providers',
     settings: threadSettings,
     field: '同时上传任务数量',
+    initialValue: String(threadSettings.upload_threads),
     changed: '4',
     action: '保存设置',
     status: '.save-status',
+    successDurationWithMessage: SHORT_SUCCESS_DURATION_MS,
+    successDurationWithoutMessage: SHORT_SUCCESS_DURATION_MS,
   },
   {
     name: '日志',
     component: AppLogSettings,
+    endpoint: '/setting/log',
     settings: logSettings,
     field: '单文件最大大小',
+    initialValue: String(logSettings.maxSizeMB),
     changed: '30',
     action: '保存设置',
     status: '.save-status',
+    successDurationWithMessage: SHORT_SUCCESS_DURATION_MS,
+    successDurationWithoutMessage: SHORT_SUCCESS_DURATION_MS,
   },
 ]
 
 const mountSettings = async (
   component: Component,
+  endpoint: string,
   settings: object,
   loadError?: unknown,
   loadBody?: APIResponse<unknown>,
@@ -89,7 +126,7 @@ const mountSettings = async (
   const reply = vi.fn<() => Promise<APIResponse<unknown>>>().mockResolvedValue({
     status: 200,
     message: '',
-    data: logSettings,
+    data: settings,
   })
   const cronReply = vi.fn<() => Promise<APIResponse<unknown>>>().mockResolvedValue({
     status: 200,
@@ -101,12 +138,21 @@ const mountSettings = async (
     .mockResolvedValue(loadBody ?? { status: 200, message: '', data: settings })
   if (loadError) configReply.mockRejectedValueOnce(loadError)
   const adapter = vi.fn(async (config) => {
-    const responseBody =
-      config.method === 'post'
-        ? await reply()
-        : config.url.endsWith('/cron')
-          ? await cronReply()
-          : await configReply()
+    const url = config.url ?? ''
+    let responseBody: APIResponse<unknown>
+    if (config.method === 'post' && url.endsWith(endpoint)) {
+      responseBody = await reply()
+    } else if (url.endsWith('/cron')) {
+      responseBody = await cronReply()
+    } else if (url.endsWith(endpoint)) {
+      responseBody = await configReply()
+    } else if (url.endsWith('/setting/strm-defaults')) {
+      responseBody = { status: 200, message: '', data: strmDefaultsSettings }
+    } else if (url.endsWith('/setting/playback')) {
+      responseBody = { status: 200, message: '', data: playbackSettings }
+    } else {
+      throw new Error(`Unexpected request: ${String(config.method)} ${url}`)
+    }
     return {
       config,
       status: (responseBody as { status: number }).status,
@@ -169,19 +215,27 @@ afterEach(() => {
 
 describe.each(pages)(
   '$name 设置失败反馈',
-  ({ component, settings, field, changed, action, status }) => {
-    const expectedSuccessDuration =
-      component === AppStrmSettings ? LONG_SUCCESS_DURATION_MS : SHORT_SUCCESS_DURATION_MS
-
+  ({
+    component,
+    endpoint,
+    settings,
+    field,
+    initialValue,
+    changed,
+    action,
+    status,
+    successDurationWithMessage,
+    successDurationWithoutMessage,
+  }) => {
     it('保存消息透传，提交后的应用警告进入右上角通知', async () => {
-      const { wrapper, reply, act } = await mountSettings(component, settings)
+      const { wrapper, reply, act } = await mountSettings(component, endpoint, settings)
       const message = '服务器确认已保存测试配置'
       reply.mockResolvedValueOnce({ status: 200, data: settings, message })
       await act(action)
       expect(ElNotification.success).toHaveBeenCalledWith(
         expect.objectContaining({
           message: expect.stringContaining(message),
-          duration: expectedSuccessDuration,
+          duration: successDurationWithMessage,
           position: 'top-right',
           showClose: true,
         }),
@@ -213,13 +267,13 @@ describe.each(pages)(
     })
 
     it('请求失败保留输入且不显示成功，日志只含安全诊断', async () => {
-      const { wrapper, reply, act } = await mountSettings(component, settings)
+      const { wrapper, reply, act } = await mountSettings(component, endpoint, settings)
       const input = fieldInput(wrapper, field)
       await input.setValue(changed)
       reply.mockResolvedValueOnce({
         status: 500,
         message: '配置暂时不可写，请稍后重试',
-        data: logSettings,
+        data: settings,
         error_code: 'TEST_REQUEST_FAILED',
         instance: '/request-errors/ComponentTestFailure0001',
       })
@@ -256,7 +310,7 @@ describe.each(pages)(
       ['REQUEST_ORIGIN_INVALID', '访问地址校验失败'],
       ['CSRF_TOKEN_INVALID', '请求安全校验失败'],
     ])('保存被 %s 拒绝时展示可关闭右上角错误通知', async (code, message) => {
-      const { wrapper, reply, act } = await mountSettings(component, settings)
+      const { wrapper, reply, act } = await mountSettings(component, endpoint, settings)
       reply.mockRejectedValueOnce(rejectedRequest(code))
       await act(action)
       expect(ElNotification.error).toHaveBeenCalledWith(
@@ -273,33 +327,35 @@ describe.each(pages)(
     })
 
     it('读取业务失败不会写入失败响应附带的配置', async () => {
-      const { wrapper, adapter } = await mountSettings(component, settings, undefined, {
-        status: 500,
-        message: '配置暂时不可读，请稍后重试',
-        data: settings,
-        error_code: 'TEST_REQUEST_FAILED',
-        instance: '/request-errors/ComponentTestFailure0001',
-      })
+      const { wrapper, configReply, adapter } = await mountSettings(
+        component,
+        endpoint,
+        settings,
+        undefined,
+        {
+          status: 500,
+          message: '配置暂时不可读，请稍后重试',
+          data: settings,
+          error_code: 'TEST_REQUEST_FAILED',
+          instance: '/request-errors/ComponentTestFailure0001',
+        },
+      )
       expect(wrapper.get(status).text()).toContain('失败')
       expect(wrapper.find(`${status} .el-alert--error`).exists()).toBe(true)
-      expect((fieldInput(wrapper, field).element as HTMLInputElement).value).not.toBe(
-        String(
-          'strm_base_url' in settings
-            ? settings.strm_base_url
-            : 'upload_threads' in settings
-              ? settings.upload_threads
-              : settings.maxSizeMB,
-        ),
-      )
+      expect((fieldInput(wrapper, field).element as HTMLInputElement).value).not.toBe(initialValue)
       expect(wrapper.get(status).text()).toContain('配置暂时不可读，请稍后重试')
       expect(ElNotification.error).not.toHaveBeenCalled()
       expect(ElMessage.error).not.toHaveBeenCalled()
-      expect(adapter).toHaveBeenCalledTimes(1)
+      expect(configReply).toHaveBeenCalledTimes(1)
+      if (component !== AppStrmSettings) {
+        expect(adapter).toHaveBeenCalledTimes(1)
+      }
     })
 
     it('首次读取失败后编辑及关闭提示仍不能保存，重载成功才允许写入', async () => {
       const { wrapper, reply, act } = await mountSettings(
         component,
+        endpoint,
         settings,
         new AxiosError('unavailable', 'ERR_NETWORK'),
       )
@@ -322,7 +378,7 @@ describe.each(pages)(
     })
 
     it('取消和已处理认证失效在保存及读取时保持静默', async () => {
-      const { wrapper, reply, act } = await mountSettings(component, settings)
+      const { wrapper, reply, act } = await mountSettings(component, endpoint, settings)
       const handled = rejectedRequest('SESSION_INVALID', 401)
       markAuthInvalidationHandled(handled)
       for (const failure of [new CanceledError(), handled]) {
@@ -330,7 +386,7 @@ describe.each(pages)(
         await act(action)
         expect(wrapper.find(status).exists()).toBe(false)
         expect(ElNotification.error).not.toHaveBeenCalled()
-        const loaded = await mountSettings(component, settings, failure)
+        const loaded = await mountSettings(component, endpoint, settings, failure)
         expect(loaded.wrapper.find(status).exists()).toBe(false)
         expect(ElNotification.error).not.toHaveBeenCalled()
       }
@@ -340,7 +396,7 @@ describe.each(pages)(
     }, 15000)
 
     it('写入超时提示结果未确认，不自动重发', async () => {
-      const { reply, act } = await mountSettings(component, settings)
+      const { reply, act } = await mountSettings(component, endpoint, settings)
       reply.mockRejectedValueOnce(
         new AxiosError('timeout secret', 'ETIMEDOUT', {
           method: 'post',
@@ -361,7 +417,7 @@ describe.each(pages)(
     })
 
     it('主保存按钮使用主题蓝、挂载 .qms-action-bar 并接入 SettingsDirtyBar', async () => {
-      const { wrapper, act } = await mountSettings(component, settings)
+      const { wrapper, act } = await mountSettings(component, endpoint, settings)
       const saveBtn = wrapper.findAll('button').find((button) => button.text() === action)!
       expect(saveBtn.classes()).toContain('el-button--primary')
       expect(saveBtn.classes()).not.toContain('el-button--success')
@@ -384,11 +440,11 @@ describe.each(pages)(
     })
 
     it('新失败通知替换先前成功通知且持续保留不自动关闭', async () => {
-      const { reply, act } = await mountSettings(component, settings)
+      const { reply, act } = await mountSettings(component, endpoint, settings)
       await act(action)
       expect(ElNotification.success).toHaveBeenCalledWith(
         expect.objectContaining({
-          duration: expectedSuccessDuration,
+          duration: successDurationWithoutMessage,
           position: 'top-right',
           showClose: true,
         }),
@@ -418,7 +474,11 @@ describe.each(pages)(
 
 describe('STRM 校验与 Cron', () => {
   it('后端正则校验显示安全规则位置，保留原文，不公开内部细节', async () => {
-    const { wrapper, reply, act } = await mountSettings(AppStrmSettings, strmSettings)
+    const { wrapper, reply, act } = await mountSettings(
+      AppStrmSettings,
+      '/setting/strm-defaults',
+      strmDefaultsSettings,
+    )
     reply.mockRejectedValueOnce(
       new HttpResponseError({
         status: 400,
@@ -432,10 +492,10 @@ describe('STRM 校验与 Cron', () => {
         },
       }),
     )
-    await act('保存 STRM 配置')
+    await act('保存默认规则')
     expect(ElNotification.error).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: '保存 STRM 配置失败',
+        title: '保存 STRM 默认规则失败',
         message: expect.stringContaining('正则排除名称第 1 条：正则表达式无效'),
         duration: 0,
         position: 'top-right',
@@ -445,19 +505,23 @@ describe('STRM 校验与 Cron', () => {
     expect(wrapper.find('.strm-status').exists()).toBe(false)
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(wrapper.get('.strm-regex-input .el-tag code').element.textContent).toBe(
-      strmSettings.exclude_name_regex_arr[0],
+      strmDefaultsSettings.exclude_name_regex_arr[0],
     )
     expect(wrapper.text()).not.toContain('secret')
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('secret')
   })
 
   it('Cron 业务失败清除旧执行时间，在字段显示原因并保留保存反馈', async () => {
-    const { wrapper, cronReply, act } = await mountSettings(AppStrmSettings, strmSettings)
+    const { wrapper, cronReply, act } = await mountSettings(
+      AppStrmSettings,
+      '/setting/strm-defaults',
+      strmDefaultsSettings,
+    )
     expect(wrapper.text()).toContain('2026-09-21 02:00:00')
-    await act('保存 STRM 配置')
+    await act('保存默认规则')
     expect(ElNotification.success).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: 'STRM 配置已保存',
+        title: 'STRM 默认规则已保存',
         duration: LONG_SUCCESS_DURATION_MS,
         position: 'top-right',
         showClose: true,
@@ -488,7 +552,11 @@ describe('STRM 校验与 Cron', () => {
   })
 
   it('快速输入只查询最后一次，编辑和清空立即丢弃旧 Cron 响应', async () => {
-    const { wrapper, cronReply } = await mountSettings(AppStrmSettings, strmSettings)
+    const { wrapper, cronReply } = await mountSettings(
+      AppStrmSettings,
+      '/setting/strm-defaults',
+      strmDefaultsSettings,
+    )
     expect(wrapper.find('.qms-cron-preview__times').exists()).toBe(true)
     const cron = fieldInput(wrapper, '定时同步表达式')
     const staleSuccess = createDeferred<APIResponse<unknown>>()
@@ -527,7 +595,7 @@ describe('STRM 校验与 Cron', () => {
 
 describe('日志生效配置', () => {
   it('成功保存后按返回值回读配置并维持原有数字规范化', async () => {
-    const { wrapper, reply, act } = await mountSettings(AppLogSettings, logSettings)
+    const { wrapper, reply, act } = await mountSettings(AppLogSettings, '/setting/log', logSettings)
     const input = fieldInput(wrapper, '单文件最大大小')
     await input.setValue('30')
     reply.mockResolvedValueOnce({
@@ -552,11 +620,10 @@ describe('日志生效配置', () => {
   })
 })
 
-describe('线程设置数值校验', () => {
+describe('网盘与传输策略数值校验', () => {
   it('所有整型步进器声明 precision=0，清空任意数值字段时阻止提交 null 并保留脏状态', async () => {
     const fullThreadSettings = {
       ...threadSettings,
-      url_validity_check_enabled: 1,
       upload_rapid_wait_enabled: 1,
       upload_rapid_wait_timeout_seconds: 120,
       upload_rapid_wait_interval_seconds: 30,
@@ -564,7 +631,11 @@ describe('线程设置数值校验', () => {
       upload_rapid_wait_force_size: 500 * 1024 * 1024,
       upload_rapid_wait_skip_upload: 0,
     }
-    const { wrapper, reply, act } = await mountSettings(AppThreadSettings, fullThreadSettings)
+    const { wrapper, reply, act } = await mountSettings(
+      AppThreadSettings,
+      '/setting/transfer-providers',
+      fullThreadSettings,
+    )
 
     const numberInputs = wrapper.findAllComponents({ name: 'ElInputNumber' })
     expect(numberInputs).toHaveLength(12)
@@ -573,14 +644,17 @@ describe('线程设置数值校验', () => {
     }
 
     const cases = [
-      { label: '有效性检查总超时', expectedError: '有效性检查总超时必须是 1 到 9 的整数' },
+      {
+        label: '百度网盘接口每秒请求数量',
+        expectedError: '百度网盘接口每秒请求数量必须是 1 到 10 的整数',
+      },
       { label: '最小等待文件大小', expectedError: '最小等待文件大小必须是大于等于 0 的有效整数' },
       { label: '等待间隔', expectedError: '等待间隔必须是 1 到 3600 的整数' },
       { label: '等待超时', expectedError: '等待超时必须是 0 到 86400 的整数' },
       { label: '同时下载任务数量', expectedError: '同时下载任务数量必须是 1 到 10 的整数' },
       {
-        label: '115 文件列表每页查询数量',
-        expectedError: '115 文件列表每页查询数量必须是 100 到 1150 的整数',
+        label: '文件列表每页查询数量',
+        expectedError: '文件列表每页查询数量必须是 100 到 1150 的整数',
       },
     ] as const
 

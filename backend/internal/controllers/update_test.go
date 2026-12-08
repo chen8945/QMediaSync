@@ -31,22 +31,72 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const (
+	testControllerOfficialArchiveURL  = "https://github.com/chen8945/QMediaSync/releases/download/v0.16.0/QMediaSync_linux_x86_64.tar.gz"
+	testControllerOfficialChecksumURL = "https://github.com/chen8945/QMediaSync/releases/download/v0.16.0/checksums.txt"
+)
+
+func useTestUpdateService(t *testing.T, opts updater.ServiceOptions) *updater.Service {
+	t.Helper()
+	oldSvc := updater.DefaultService
+	svc := updater.NewService(opts)
+	updater.DefaultService = svc
+	t.Cleanup(func() {
+		updater.DefaultService = oldSvc
+	})
+	return svc
+}
+
+func newStubUpdateServiceOptions(t *testing.T) updater.ServiceOptions {
+	t.Helper()
+	oldKey := updater.ReleaseSigningPublicKeyHex
+	oldLogger := helpers.AppLogger
+	updater.ReleaseSigningPublicKeyHex = ""
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() {
+		updater.ReleaseSigningPublicKeyHex = oldKey
+		helpers.AppLogger = oldLogger
+	})
+	configDir := t.TempDir()
+	rootDir := t.TempDir()
+	return updater.ServiceOptions{
+		ConfigDir:        func() string { return configDir },
+		RootDir:          func() string { return rootDir },
+		DetectPlatform:   func() updater.PlatformMode { return updater.PlatformSystemd },
+		IsDirWritable:    func(string) bool { return true },
+		RunsInstalledBin: func(string) bool { return true },
+		ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *updater.ReleaseInfo, error) {
+			return testControllerOfficialArchiveURL, testControllerOfficialChecksumURL, &updater.ReleaseInfo{
+				Version:     versionTag,
+				DownloadURL: testControllerOfficialArchiveURL,
+				ChecksumURL: testControllerOfficialChecksumURL,
+			}, nil
+		},
+		GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
+			return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil
+		},
+		DownloadAsset: func(ctx context.Context, client *http.Client, downloadURL, fileName, userAgent string, callback func(bytesRead, totalBytes int64)) error {
+			if err := os.WriteFile(fileName, []byte("archive"), 0o600); err != nil {
+				return err
+			}
+			callback(100, 100)
+			return nil
+		},
+		VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error {
+			return nil
+		},
+		InstallSystemd: func(archivePath, rootDir string) error { return nil },
+		StopForRestart: func() {},
+	}
+}
+
 func TestUpdateProgressReturnsSnapshotForTerminalStatus(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	oldInfo := currentUpdateInfo
-	oldCancel := currentUpdateCancel
-	t.Cleanup(func() {
-		currentUpdateInfo = oldInfo
-		currentUpdateCancel = oldCancel
-	})
-
-	setCurrentUpdateInfoForTest(&updateInfo{
-		Version:    "v0.16.0",
-		Progress:   100,
-		TotalSize:  100,
-		Downloaded: 100,
-		Status:     string(updateStatusCompleted),
-	})
+	svc := useTestUpdateService(t, newStubUpdateServiceOptions(t))
+	if _, err := svc.StartUpdate(t.Context(), "v0.16.0", "github"); err != nil {
+		t.Fatalf("StartUpdate() error = %v", err)
+	}
+	svc.Wait()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/update/progress", nil)
 	rec := httptest.NewRecorder()
@@ -58,22 +108,15 @@ func TestUpdateProgressReturnsSnapshotForTerminalStatus(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("HTTP 状态码 = %d，期望 %d", rec.Code, http.StatusOK)
 	}
-	var body httpapi.APIResponse[updateInfo]
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Status != rec.Code || body.Data.Status != string(updateStatusCompleted) || body.Data.Progress != 100 {
+	var body httpapi.APIResponse[updater.UpdateProgress]
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Status != rec.Code || body.Data.Status != string(updater.StatusCompleted) || body.Data.Progress != 100 {
 		t.Fatalf("响应体 = %s，期望包含 completed 终态快照: %v", rec.Body, err)
 	}
 }
 
 func TestUpdateProgressReturnsIdleWhenNoSnapshot(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	oldInfo := currentUpdateInfo
-	oldCancel := currentUpdateCancel
-	t.Cleanup(func() {
-		currentUpdateInfo = oldInfo
-		currentUpdateCancel = oldCancel
-	})
-
-	setCurrentUpdateInfoForTest(nil)
+	useTestUpdateService(t, updater.ServiceOptions{})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/update/progress", nil)
 	rec := httptest.NewRecorder()
@@ -85,142 +128,201 @@ func TestUpdateProgressReturnsIdleWhenNoSnapshot(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("HTTP 状态码 = %d，期望 %d", rec.Code, http.StatusOK)
 	}
-	var body httpapi.APIResponse[updateInfo]
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Status != rec.Code || body.Data.Status != string(updateStatusIdle) || body.ErrorCode != "" {
+	var body httpapi.APIResponse[updater.UpdateProgress]
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Status != rec.Code || body.Data.Status != string(updater.StatusIdle) || body.ErrorCode != "" {
 		t.Fatalf("响应体 = %s，期望成功查询空闲状态: %v", rec.Body, err)
 	}
 }
 
 func TestUpdateProgressReturnsFailedTaskWithoutInternalCause(t *testing.T) {
-	oldInfo, oldCancel := currentUpdateInfo, currentUpdateCancel
-	t.Cleanup(func() { currentUpdateInfo, currentUpdateCancel = oldInfo, oldCancel })
-	setCurrentUpdateInfoForTest(&updateInfo{Status: string(updateStatusFailed), ErrorMessage: "permission denied: /private/update/QMediaSync"})
+	gin.SetMode(gin.TestMode)
+	opts := newStubUpdateServiceOptions(t)
+	opts.DownloadAsset = func(ctx context.Context, client *http.Client, downloadURL, fileName, userAgent string, callback func(bytesRead, totalBytes int64)) error {
+		return errors.New("permission denied: /private/update/QMediaSync")
+	}
+	svc := useTestUpdateService(t, opts)
+	if _, err := svc.StartUpdate(t.Context(), "v0.16.0", "github"); err != nil {
+		t.Fatalf("StartUpdate() error = %v", err)
+	}
+	svc.Wait()
+
 	response := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(response)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/update/progress", nil)
 	UpdateProgress(c)
-	var body httpapi.APIResponse[updateInfo]
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || response.Code != http.StatusOK || body.Status != response.Code || body.Data.Status != string(updateStatusFailed) || body.Data.ErrorMessage == "" || body.ErrorCode != "" {
+
+	var body httpapi.APIResponse[updater.UpdateProgress]
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || response.Code != http.StatusOK || body.Status != response.Code || body.Data.Status != string(updater.StatusFailed) || body.Data.ErrorMessage == "" || body.ErrorCode != "" {
 		t.Fatalf("failed task must remain a successful snapshot query: %s, %v", response.Body, err)
 	}
-	if strings.Contains(response.Body.String(), "/private/update") || currentUpdateInfo.ErrorMessage != "permission denied: /private/update/QMediaSync" {
-		t.Fatalf("public projection must be safe and preserve internal task state: %s", response.Body)
+	if strings.Contains(response.Body.String(), "/private/update") || svc.InternalError() != "permission denied: /private/update/QMediaSync" {
+		t.Fatalf("public projection must be safe and preserve internal task state: body=%s internal=%q", response.Body, svc.InternalError())
 	}
 }
 
 func TestCancelUpdateMarksSnapshotCancelled(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	oldInfo := currentUpdateInfo
-	oldCancel := currentUpdateCancel
-	t.Cleanup(func() {
-		currentUpdateInfo = oldInfo
-		currentUpdateCancel = oldCancel
-	})
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	opts := newStubUpdateServiceOptions(t)
+	opts.DownloadAsset = func(ctx context.Context, client *http.Client, downloadURL, fileName, userAgent string, callback func(bytesRead, totalBytes int64)) error {
+		close(started)
+		<-ctx.Done()
+		close(canceled)
+		return ctx.Err()
+	}
+	svc := useTestUpdateService(t, opts)
+	t.Cleanup(svc.Wait)
 
-	cancelCalled := false
-	currentUpdateMu.Lock()
-	currentUpdateInfo = &updateInfo{Version: "v0.16.0", Status: string(updateStatusDownloading)}
-	currentUpdateCancel = func() { cancelCalled = true }
-	currentUpdateMu.Unlock()
+	startRec := httptest.NewRecorder()
+	startCtx, _ := gin.CreateTestContext(startRec)
+	startCtx.Request = httptest.NewRequest(http.MethodPost, "/api/update/to-version", strings.NewReader(`{"version":"v0.16.0","channel":"github"}`))
+	startCtx.Request.Header.Set("Content-Type", "application/json")
+	UpdateToVersion(startCtx)
+	if startRec.Code != http.StatusAccepted {
+		t.Fatalf("UpdateToVersion status = %d body = %s", startRec.Code, startRec.Body)
+	}
+	<-started
+
+	// 运行中再次触发更新应返回 409 UPDATE_IN_PROGRESS。
+	dupRec := httptest.NewRecorder()
+	dupCtx, _ := gin.CreateTestContext(dupRec)
+	dupCtx.Request = httptest.NewRequest(http.MethodPost, "/api/update/to-version", strings.NewReader(`{"version":"v0.16.0","channel":"github"}`))
+	dupCtx.Request.Header.Set("Content-Type", "application/json")
+	UpdateToVersion(dupCtx)
+	var dupBody httpapi.APIResponse[any]
+	if err := json.Unmarshal(dupRec.Body.Bytes(), &dupBody); err != nil || dupRec.Code != http.StatusConflict || dupBody.ErrorCode != updater.ErrCodeInProgress {
+		t.Fatalf("并发更新冲突响应 = %d %s, err=%v", dupRec.Code, dupRec.Body, err)
+	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/update/cancel", nil)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = req
-
 	CancelUpdate(c)
 
-	if !cancelCalled {
-		t.Fatal("取消函数未被调用")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("CancelUpdate status = %d body = %s", rec.Code, rec.Body)
 	}
-	info := getCurrentUpdateInfoSnapshot()
-	if info == nil || info.Status != string(updateStatusCancelled) {
+	<-canceled
+	svc.Wait()
+	info := svc.Snapshot()
+	if info == nil || info.Status != string(updater.StatusCancelled) {
 		t.Fatalf("取消后状态 = %+v，期望 cancelled", info)
 	}
 }
 
 func TestCancelUpdateRejectsTaskPastDownload(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	oldInfo := currentUpdateInfo
-	oldCancel := currentUpdateCancel
-	t.Cleanup(func() {
-		currentUpdateInfo = oldInfo
-		currentUpdateCancel = oldCancel
+
+	t.Run("未开始更新", func(t *testing.T) {
+		useTestUpdateService(t, updater.ServiceOptions{})
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/update/cancel", nil)
+		CancelUpdate(c)
+		var body httpapi.APIResponse[any]
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusConflict || body.Status != rec.Code || body.ErrorCode != updater.ErrCodeNotRunning || body.Instance == "" {
+			t.Fatalf("取消拒绝响应不符合状态契约: %s, %v", rec.Body, err)
+		}
 	})
 
-	finished := make(chan struct{})
-	close(finished)
-	for _, tc := range []struct {
-		name   string
-		status updateStatus
-		done   chan struct{}
-		code   string
-	}{
-		{name: "上一轮已结束", status: updateStatusFailed, done: finished, code: "UPDATE_NOT_RUNNING"},
-		{name: "安装中", status: updateStatusInstall, done: make(chan struct{}), code: "UPDATE_CANNOT_CANCEL"},
-		{name: "安装完成等待重启", status: updateStatusCompleted, done: make(chan struct{}), code: "UPDATE_CANNOT_CANCEL"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cancelCalled := false
-			currentUpdateMu.Lock()
-			currentUpdateInfo = &updateInfo{Version: "v0.16.0", Status: string(tc.status), done: tc.done}
-			currentUpdateCancel = func() { cancelCalled = true }
-			currentUpdateMu.Unlock()
+	t.Run("上一轮已结束", func(t *testing.T) {
+		opts := newStubUpdateServiceOptions(t)
+		opts.DownloadAsset = func(ctx context.Context, client *http.Client, downloadURL, fileName, userAgent string, callback func(bytesRead, totalBytes int64)) error {
+			return errors.New("boom")
+		}
+		svc := useTestUpdateService(t, opts)
+		if _, err := svc.StartUpdate(t.Context(), "v0.16.0", "github"); err != nil {
+			t.Fatal(err)
+		}
+		svc.Wait()
 
-			req := httptest.NewRequest(http.MethodPost, "/api/update/cancel", nil)
-			rec := httptest.NewRecorder()
-			c, _ := gin.CreateTestContext(rec)
-			c.Request = req
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/update/cancel", nil)
+		CancelUpdate(c)
+		var body httpapi.APIResponse[any]
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusConflict || body.Status != rec.Code || body.ErrorCode != updater.ErrCodeNotRunning || body.Instance == "" {
+			t.Fatalf("取消拒绝响应不符合状态契约: %s, %v", rec.Body, err)
+		}
+		if info := svc.Snapshot(); info == nil || info.Status != string(updater.StatusFailed) {
+			t.Fatalf("取消被拒绝后状态 = %+v，期望保持 failed", info)
+		}
+	})
 
-			CancelUpdate(c)
-
-			var body httpapi.APIResponse[any]
-			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusConflict || body.Status != rec.Code || body.ErrorCode != tc.code || body.Instance == "" {
-				t.Fatalf("取消拒绝响应不符合状态契约: %s, %v", rec.Body, err)
-			}
-			if info := getCurrentUpdateInfoSnapshot(); cancelCalled || info.Status != string(tc.status) {
-				t.Fatalf("取消被拒绝后状态 = %s，取消函数调用 = %v", info.Status, cancelCalled)
-			}
+	t.Run("安装中", func(t *testing.T) {
+		installing := make(chan struct{})
+		releaseInstall := make(chan struct{})
+		opts := newStubUpdateServiceOptions(t)
+		opts.InstallSystemd = func(archivePath, rootDir string) error {
+			close(installing)
+			<-releaseInstall
+			return nil
+		}
+		svc := useTestUpdateService(t, opts)
+		if _, err := svc.StartUpdate(t.Context(), "v0.16.0", "github"); err != nil {
+			t.Fatal(err)
+		}
+		<-installing
+		t.Cleanup(func() {
+			close(releaseInstall)
+			svc.Wait()
 		})
-	}
-}
 
-func TestBeginUpdateInstallExcludesCancel(t *testing.T) {
-	oldInfo := currentUpdateInfo
-	oldCancel := currentUpdateCancel
-	t.Cleanup(func() {
-		currentUpdateInfo = oldInfo
-		currentUpdateCancel = oldCancel
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/update/cancel", nil)
+		CancelUpdate(c)
+		var body httpapi.APIResponse[any]
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusConflict || body.Status != rec.Code || body.ErrorCode != updater.ErrCodeCannotCancel || body.Instance == "" {
+			t.Fatalf("安装中取消拒绝响应不符合状态契约: %s, %v", rec.Body, err)
+		}
+		if info := svc.Snapshot(); info == nil || info.Status != string(updater.StatusInstall) {
+			t.Fatalf("安装中取消被拒绝后状态 = %+v，期望保持 install", info)
+		}
 	})
 
-	setCurrentUpdateInfoForTest(&updateInfo{Status: string(updateStatusCancelled)})
-	if beginUpdateInstall() {
-		t.Fatal("已取消的任务不能进入安装")
-	}
-	if info := getCurrentUpdateInfoSnapshot(); info.Status != string(updateStatusCancelled) {
-		t.Fatalf("已取消任务状态 = %s，期望保持 cancelled", info.Status)
-	}
+	t.Run("交付后等待重启", func(t *testing.T) {
+		opts := newStubUpdateServiceOptions(t)
+		opts.DetectPlatform = func() updater.PlatformMode { return updater.PlatformDocker }
+		opts.InstallDocker = func(archivePath, rootDir string) error { return nil }
+		svc := useTestUpdateService(t, opts)
+		if _, err := svc.StartUpdate(t.Context(), "v0.16.0", "github"); err != nil {
+			t.Fatal(err)
+		}
+		svc.Wait()
 
-	setCurrentUpdateInfoForTest(&updateInfo{Status: string(updateStatusDownloading), TotalSize: 100, done: make(chan struct{})})
-	if !beginUpdateInstall() {
-		t.Fatal("下载完成且未取消的任务应进入安装")
-	}
-	if info := getCurrentUpdateInfoSnapshot(); info.Status != string(updateStatusInstall) || info.Downloaded != 100 {
-		t.Fatalf("进入安装后状态 = %+v", info)
-	}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/update/cancel", nil)
+		CancelUpdate(c)
+		var body httpapi.APIResponse[any]
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusConflict || body.Status != rec.Code || body.ErrorCode != updater.ErrCodeCannotCancel || body.Instance == "" {
+			t.Fatalf("交付后取消拒绝响应不符合状态契约: %s, %v", rec.Body, err)
+		}
+		if !svc.IsRunning() {
+			t.Fatal("更新包交付后安装仍在进行，不能接受另一轮更新")
+		}
+	})
 }
 
-func TestCancelledUpdateStillOccupiesUntilDone(t *testing.T) {
-	done := make(chan struct{})
-	info := &updateInfo{Status: string(updateStatusCancelled), done: done}
+func TestUpdateToVersionRejectsInvalidVersionFormat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := useTestUpdateService(t, newStubUpdateServiceOptions(t))
 
-	if !isUpdateTaskRunning(info) {
-		t.Fatal("已取消但 goroutine 未退出的更新任务应继续占用更新槽位")
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/update/to-version", strings.NewReader(`{"version":"latest","channel":"github"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	UpdateToVersion(c)
+
+	var body httpapi.APIResponse[any]
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusBadRequest || body.ErrorCode != "INVALID_REQUEST" || len(body.FieldErrors) != 1 || body.FieldErrors[0].Field != "version" {
+		t.Fatalf("非法版本号响应 = %d %s, err=%v", rec.Code, rec.Body, err)
 	}
-
-	close(done)
-	if isUpdateTaskRunning(info) {
-		t.Fatal("done 关闭后更新任务不应继续占用更新槽位")
+	if svc.Snapshot() != nil {
+		t.Fatalf("版本号校验失败时不应启动更新任务：%+v", svc.Snapshot())
 	}
 }
 
@@ -250,11 +352,11 @@ func TestSupportsOnlineUpdateRequiresInstallMechanism(t *testing.T) {
 			t.Setenv("QMS_SYSTEMD_UPDATE", tc.marker)
 			t.Setenv("INVOCATION_ID", tc.invocation)
 			helpers.IsFnOS = tc.fnOS
-			if got := supportsOnlineUpdate(); got != tc.want {
-				t.Fatalf("supportsOnlineUpdate() = %v，期望 %v", got, tc.want)
+			if got := updater.SupportsOnlineUpdate(); got != tc.want {
+				t.Fatalf("updater.SupportsOnlineUpdate() = %v，期望 %v", got, tc.want)
 			}
-			if got := isSystemdOnlineUpdate(); got != tc.wantSystemd {
-				t.Fatalf("isSystemdOnlineUpdate() = %v，期望 %v", got, tc.wantSystemd)
+			if got := updater.IsSystemdOnlineUpdate(); got != tc.wantSystemd {
+				t.Fatalf("updater.IsSystemdOnlineUpdate() = %v，期望 %v", got, tc.wantSystemd)
 			}
 		})
 	}
@@ -265,13 +367,11 @@ func TestUpdateToVersionRejectsSystemdInstallBeforeDownload(t *testing.T) {
 		t.Skip("systemd 在线更新只在 Linux 上启用")
 	}
 	gin.SetMode(gin.TestMode)
-	oldInfo, oldCancel := currentUpdateInfo, currentUpdateCancel
 	oldFnOS, oldRootDir := helpers.IsFnOS, helpers.RootDir
 	t.Cleanup(func() {
-		currentUpdateInfo, currentUpdateCancel = oldInfo, oldCancel
 		helpers.IsFnOS, helpers.RootDir = oldFnOS, oldRootDir
 	})
-	setCurrentUpdateInfoForTest(nil)
+	svc := useTestUpdateService(t, updater.ServiceOptions{})
 	helpers.IsFnOS = false
 	t.Setenv("DOCKER", "")
 	t.Setenv("QMS_SYSTEMD_UPDATE", "1")
@@ -300,7 +400,7 @@ func TestUpdateToVersionRejectsSystemdInstallBeforeDownload(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != tc.status || body.Status != rec.Code || body.ErrorCode != tc.code || body.Instance == "" {
 				t.Fatalf("下载前拒绝响应不符合状态契约: %s, %v", rec.Body, err)
 			}
-			if info := getCurrentUpdateInfoSnapshot(); info != nil {
+			if info := svc.Snapshot(); info != nil {
 				t.Fatalf("下载前拒绝时不能创建更新任务：%+v", info)
 			}
 		})
@@ -309,11 +409,9 @@ func TestUpdateToVersionRejectsSystemdInstallBeforeDownload(t *testing.T) {
 
 func TestUpdateToVersionRejectsUnavailableTargetsBeforeDownload(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	oldInfo, oldCancel := currentUpdateInfo, currentUpdateCancel
 	oldFnOS, oldRoot, oldLogger := helpers.IsFnOS, helpers.RootDir, helpers.AppLogger
 	oldTransport := http.DefaultTransport
 	t.Cleanup(func() {
-		currentUpdateInfo, currentUpdateCancel = oldInfo, oldCancel
 		helpers.IsFnOS, helpers.RootDir, helpers.AppLogger = oldFnOS, oldRoot, oldLogger
 		http.DefaultTransport = oldTransport
 		github.UpdateConfig(models.GetHTTPProxy())
@@ -339,7 +437,7 @@ func TestUpdateToVersionRejectsUnavailableTargetsBeforeDownload(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			diagnostics.Reset()
-			setCurrentUpdateInfoForTest(nil)
+			svc := useTestUpdateService(t, updater.ServiceOptions{})
 			github.UpdateConfig("")
 			requests := 0
 			http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -381,8 +479,8 @@ func TestUpdateToVersionRejectsUnavailableTargetsBeforeDownload(t *testing.T) {
 			if tc.lookupError != nil && !strings.Contains(diagnostics.String(), tc.lookupError.Error()) {
 				t.Error("lookup diagnostic lost the wrapped upstream cause")
 			}
-			if requests != 2 || getCurrentUpdateInfoSnapshot() != nil {
-				t.Errorf("refusal must stop after probe/query without starting an update: requests=%d, task=%+v", requests, getCurrentUpdateInfoSnapshot())
+			if requests != 2 || svc.Snapshot() != nil {
+				t.Errorf("refusal must stop after probe/query without starting an update: requests=%d, task=%+v", requests, svc.Snapshot())
 			}
 			if entries, err := os.ReadDir(helpers.RootDir); err != nil || len(entries) != 0 {
 				t.Errorf("refusal created update files: %v, %v", entries, err)
@@ -628,15 +726,11 @@ func TestInstallReleaseFilesKeepsOldVersionOnFailure(t *testing.T) {
 
 func TestUpdateToVersionRejectsUnsupportedRuntime(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	oldInfo := currentUpdateInfo
-	oldCancel := currentUpdateCancel
 	oldFnOS := helpers.IsFnOS
 	t.Cleanup(func() {
-		currentUpdateInfo = oldInfo
-		currentUpdateCancel = oldCancel
 		helpers.IsFnOS = oldFnOS
 	})
-	setCurrentUpdateInfoForTest(nil)
+	svc := useTestUpdateService(t, updater.ServiceOptions{})
 	// 飞牛在任何宿主平台上都不支持在线更新，使结果不依赖测试机是否运行在 Docker 中。
 	helpers.IsFnOS = true
 
@@ -652,21 +746,8 @@ func TestUpdateToVersionRejectsUnsupportedRuntime(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusServiceUnavailable || body.Status != rec.Code || body.ErrorCode != "UPDATE_UNSUPPORTED" || body.Instance == "" {
 		t.Fatalf("响应体 = %s，期望拒绝不支持的运行方式: %v", rec.Body, err)
 	}
-	if info := getCurrentUpdateInfoSnapshot(); info != nil {
+	if info := svc.Snapshot(); info != nil {
 		t.Fatalf("不支持的运行方式不能创建更新任务：%+v", info)
-	}
-}
-
-func TestCleanupUpdatePackageOnDownloadErrorRemovesPartialFile(t *testing.T) {
-	updateFilename := filepath.Join(t.TempDir(), "QMediaSync.tar.gz")
-	if err := os.WriteFile(updateFilename, []byte("partial"), 0o666); err != nil {
-		t.Fatalf("写入临时更新包失败：%v", err)
-	}
-
-	cleanupUpdatePackageOnDownloadError(updateFilename)
-
-	if _, err := os.Stat(updateFilename); !os.IsNotExist(err) {
-		t.Fatalf("下载失败后临时更新包仍存在，stat err = %v", err)
 	}
 }
 
@@ -708,16 +789,14 @@ func TestVerifyUpdatePackageChecksSha256(t *testing.T) {
 
 func TestGetLastReleaseAndUpdateToVersionRejectNonGitHubChannels(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	oldInfo, oldCancel := currentUpdateInfo, currentUpdateCancel
 	oldFnOS, oldRoot := helpers.IsFnOS, helpers.RootDir
 	oldTransport := http.DefaultTransport
 	t.Cleanup(func() {
-		currentUpdateInfo, currentUpdateCancel = oldInfo, oldCancel
 		helpers.IsFnOS, helpers.RootDir = oldFnOS, oldRoot
 		http.DefaultTransport = oldTransport
 		github.UpdateConfig(models.GetHTTPProxy())
 	})
-	setCurrentUpdateInfoForTest(nil)
+	useTestUpdateService(t, updater.ServiceOptions{})
 	helpers.IsFnOS = false
 	helpers.RootDir = t.TempDir()
 	t.Setenv("DOCKER", "1")
@@ -779,12 +858,10 @@ func TestGetLastReleaseAndUpdateToVersionRejectNonGitHubChannels(t *testing.T) {
 
 func TestUpdateToVersionMirrorPreflightAndSignatureRequirement(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	oldInfo, oldCancel := currentUpdateInfo, currentUpdateCancel
 	oldFnOS, oldRoot, oldConfig := helpers.IsFnOS, helpers.RootDir, helpers.ConfigDir
 	oldLogger, oldKey := helpers.AppLogger, updater.ReleaseSigningPublicKeyHex
 	oldTransport := http.DefaultTransport
 	t.Cleanup(func() {
-		currentUpdateInfo, currentUpdateCancel = oldInfo, oldCancel
 		helpers.IsFnOS, helpers.RootDir, helpers.ConfigDir = oldFnOS, oldRoot, oldConfig
 		helpers.AppLogger, updater.ReleaseSigningPublicKeyHex = oldLogger, oldKey
 		http.DefaultTransport = oldTransport
@@ -837,7 +914,7 @@ func TestUpdateToVersionMirrorPreflightAndSignatureRequirement(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setCurrentUpdateInfoForTest(nil)
+			svc := useTestUpdateService(t, updater.ServiceOptions{})
 			updater.ReleaseSigningPublicKeyHex = tc.pubKeyHex
 			github.GetManager()
 			github.UpdateConfig("")
@@ -867,31 +944,10 @@ func TestUpdateToVersionMirrorPreflightAndSignatureRequirement(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusBadRequest || body.ErrorCode != tc.wantCode {
 				t.Fatalf("响应 = %d %s, err=%v, wantErrorCode=%s", rec.Code, rec.Body, err, tc.wantCode)
 			}
-			if getCurrentUpdateInfoSnapshot() != nil {
+			if svc.Snapshot() != nil {
 				t.Fatal("预检失败后不应启动更新任务")
 			}
 		})
-	}
-}
-
-func TestHandedOffUpdateRemainsRunning(t *testing.T) {
-	done := make(chan struct{})
-	close(done)
-	if !isUpdateTaskRunning(&updateInfo{Status: string(updateStatusInstall), done: done}) {
-		t.Fatal("更新包交付后安装仍在进行，不能接受另一轮更新")
-	}
-}
-
-func TestTriggerUpdateReportsStartFailure(t *testing.T) {
-	oldConfig, oldStart := helpers.ConfigDir, startUpdateProcess
-	t.Cleanup(func() { helpers.ConfigDir, startUpdateProcess = oldConfig, oldStart })
-	helpers.ConfigDir = t.TempDir()
-	if err := os.Mkdir(filepath.Join(helpers.ConfigDir, "update"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	startUpdateProcess = func(string, string) bool { return false }
-	if err := triggerUpdate(); err == nil {
-		t.Fatal("更新进程启动失败必须传回调用方")
 	}
 }
 
@@ -975,12 +1031,10 @@ func TestGetUpdateChannelStatusAllModes(t *testing.T) {
 
 func TestUpdateToVersionCustomMirrorHardFailAndDownloadOnlySplit(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	oldInfo, oldCancel := currentUpdateInfo, currentUpdateCancel
 	oldFnOS, oldRoot, oldConfig := helpers.IsFnOS, helpers.RootDir, helpers.ConfigDir
 	oldLogger, oldKey := helpers.AppLogger, updater.ReleaseSigningPublicKeyHex
 	oldTransport := http.DefaultTransport
 	t.Cleanup(func() {
-		currentUpdateInfo, currentUpdateCancel = oldInfo, oldCancel
 		helpers.IsFnOS, helpers.RootDir, helpers.ConfigDir = oldFnOS, oldRoot, oldConfig
 		helpers.AppLogger, updater.ReleaseSigningPublicKeyHex = oldLogger, oldKey
 		http.DefaultTransport = oldTransport
@@ -1008,7 +1062,7 @@ func TestUpdateToVersionCustomMirrorHardFailAndDownloadOnlySplit(t *testing.T) {
 	releaseWithoutChecksums := fmt.Sprintf(`[{"tag_name":"v9.9.9","assets":[{"name":%q,"browser_download_url":"https://github.com/chen8945/QMediaSync/releases/download/v9.9.9/%s"}]}]`, assetName, assetName)
 
 	t.Run("自定义镜像不可达时直接返回503且绝不静默回退", func(t *testing.T) {
-		setCurrentUpdateInfoForTest(nil)
+		svc := useTestUpdateService(t, updater.ServiceOptions{})
 		brokenMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadGateway)
 		}))
@@ -1040,13 +1094,13 @@ func TestUpdateToVersionCustomMirrorHardFailAndDownloadOnlySplit(t *testing.T) {
 		if !strings.Contains(body.Message, "自定义 GitHub 镜像") {
 			t.Fatalf("期望提示检查自定义镜像设置，实际：%q", body.Message)
 		}
-		if getCurrentUpdateInfoSnapshot() != nil {
+		if svc.Snapshot() != nil {
 			t.Fatal("下载通道不可用时不应创建更新任务")
 		}
 	})
 
 	t.Run("仅支持下载的自定义镜像与直连API分离探测并在缺校验文件时拒绝", func(t *testing.T) {
-		setCurrentUpdateInfoForTest(nil)
+		svc := useTestUpdateService(t, updater.ServiceOptions{})
 		downloadOnlyMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.Contains(r.URL.Path, "api.github.com") {
 				w.WriteHeader(http.StatusForbidden)
@@ -1083,7 +1137,7 @@ func TestUpdateToVersionCustomMirrorHardFailAndDownloadOnlySplit(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusBadRequest || body.ErrorCode != "UPDATE_CHECKSUM_MISSING" {
 			t.Fatalf("响应 = %d %s, err=%v", rec.Code, rec.Body, err)
 		}
-		if getCurrentUpdateInfoSnapshot() != nil {
+		if svc.Snapshot() != nil {
 			t.Fatal("镜像预检缺少 checksums.txt 时不应启动更新任务")
 		}
 	})

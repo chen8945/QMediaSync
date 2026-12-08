@@ -8,14 +8,15 @@ import (
 	"time"
 
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
 	"qmediasync/internal/playback"
 	v115open "qmediasync/internal/v115/openapi"
 )
 
-func sampleFFprobeJSON() *helpers.FFprobeJson {
-	return &helpers.FFprobeJson{
-		Streams: []helpers.FFprobeStream{
+func sampleFFprobeJSON() *mediautil.FFprobeJson {
+	return &mediautil.FFprobeJson{
+		Streams: []mediautil.FFprobeStream{
 			{
 				Index:              0,
 				CodecType:          "video",
@@ -43,7 +44,7 @@ func sampleFFprobeJSON() *helpers.FFprobeJson {
 				Tags:      map[string]string{"language": "chi", "title": "简体中文"},
 			},
 		},
-		Format: helpers.FFprobeFormat{
+		Format: mediautil.FFprobeFormat{
 			Duration: "7200.5",
 			Size:     "22500000000",
 		},
@@ -153,7 +154,7 @@ func TestScrapeFFprobeCloudDirectLinkNoLoopback(t *testing.T) {
 			})
 
 			var capturedTarget string
-			var capturedOpts helpers.FFprobeOptions
+			var capturedOpts mediautil.FFprobeOptions
 			var capturedCtxTrace any
 			base := &ScrapeBase{
 				scrapePath: &models.ScrapePath{
@@ -162,7 +163,7 @@ func TestScrapeFFprobeCloudDirectLinkNoLoopback(t *testing.T) {
 				},
 				ctx:               ctx,
 				directLinkService: directSvc,
-				ffprobeFunc: func(probeCtx context.Context, target string, opts helpers.FFprobeOptions) (*helpers.FFprobeJson, error) {
+				ffprobeFunc: func(probeCtx context.Context, target string, opts mediautil.FFprobeOptions) (*mediautil.FFprobeJson, error) {
 					capturedCtxTrace = probeCtx.Value(ctxKey("trace"))
 					capturedTarget = target
 					capturedOpts = opts
@@ -239,13 +240,13 @@ func TestScrapeFFprobeLocalBypassesDirectLinkAndUsesContext(t *testing.T) {
 	defer cancel()
 
 	var capturedTarget string
-	var capturedOpts helpers.FFprobeOptions
+	var capturedOpts mediautil.FFprobeOptions
 	var capturedCtx context.Context
 	base := &ScrapeBase{
 		scrapePath:        &models.ScrapePath{SourceType: models.SourceTypeLocal},
 		ctx:               ctx,
 		directLinkService: directSvc,
-		ffprobeFunc: func(probeCtx context.Context, target string, opts helpers.FFprobeOptions) (*helpers.FFprobeJson, error) {
+		ffprobeFunc: func(probeCtx context.Context, target string, opts mediautil.FFprobeOptions) (*mediautil.FFprobeJson, error) {
 			capturedCtx = probeCtx
 			capturedTarget = target
 			capturedOpts = opts
@@ -295,7 +296,7 @@ func TestScrapeFFprobeSkipsStrmAndExistingMetadataAndPropagatesCancel(t *testing
 		scrapePath:        &models.ScrapePath{SourceType: models.SourceType115, AccountId: 1},
 		ctx:               context.Background(),
 		directLinkService: directSvc,
-		ffprobeFunc: func(context.Context, string, helpers.FFprobeOptions) (*helpers.FFprobeJson, error) {
+		ffprobeFunc: func(context.Context, string, mediautil.FFprobeOptions) (*mediautil.FFprobeJson, error) {
 			ffprobeCalls++
 			return sampleFFprobeJSON(), nil
 		},

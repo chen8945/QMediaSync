@@ -3,11 +3,11 @@ package controllers
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/httpapi"
 	"qmediasync/internal/realtime"
 
 	"github.com/gin-gonic/gin"
@@ -90,7 +90,7 @@ func writeSSEComment(c *gin.Context, comment string) error {
 		if err := setSSEWriteDeadline(c); err != nil {
 			return err
 		}
-		if _, err := c.Writer.WriteString(fmt.Sprintf(": %s\n\n", comment)); err != nil {
+		if err := httpapi.WriteSSEComment(c.Writer, comment); err != nil {
 			return err
 		}
 		c.Writer.Flush()
@@ -99,11 +99,17 @@ func writeSSEComment(c *gin.Context, comment string) error {
 }
 
 func writeSSEEvent(c *gin.Context, eventType string, data any) error {
+	return writeSSEEventWithID(c, eventType, "", data)
+}
+
+func writeSSEEventWithID(c *gin.Context, eventType, eventID string, data any) error {
 	return writeSSEFrame(func() error {
 		if err := setSSEWriteDeadline(c); err != nil {
 			return err
 		}
-		c.SSEvent(eventType, data)
+		if err := httpapi.WriteSSEEvent(c.Writer, eventType, eventID, data); err != nil {
+			return err
+		}
 		c.Writer.Flush()
 		return nil
 	})

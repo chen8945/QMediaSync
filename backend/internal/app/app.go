@@ -22,6 +22,7 @@ import (
 	"qmediasync/internal/emby302"
 	"qmediasync/internal/fnosproxy"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/logstream"
 	"qmediasync/internal/models"
 	"qmediasync/internal/notificationmanager"
 	"qmediasync/internal/playback"
@@ -29,6 +30,8 @@ import (
 	"qmediasync/internal/realtime"
 	"qmediasync/internal/synccron"
 	"qmediasync/internal/syncstrm"
+	"qmediasync/internal/transfer"
+	"qmediasync/internal/updater"
 	v115open "qmediasync/internal/v115/openapi"
 
 	"github.com/gin-gonic/gin"
@@ -46,12 +49,31 @@ type App struct {
 	version         string
 	publishDate     string
 	preloadCancel   context.CancelFunc
+	updaterCancel   context.CancelFunc
 	preloadOrigins  atomic.Pointer[trustedPreloadOrigins]
 	internalOrigins atomic.Pointer[map[string][]string]
 	stopEmbyPreload func()
 }
 
+func (app *App) initUpdaterLifecycle() {
+	if app == nil {
+		return
+	}
+	updateCtx, updateCancel := context.WithCancel(context.Background())
+	app.serverMu.Lock()
+	oldCancel := app.updaterCancel
+	app.updaterCancel = updateCancel
+	app.serverMu.Unlock()
+	if oldCancel != nil {
+		oldCancel()
+	}
+	if updater.DefaultService != nil {
+		updater.DefaultService.SetBaseContext(updateCtx)
+	}
+}
+
 func (app *App) Start() {
+	app.initUpdaterLifecycle()
 	if err := controllers.StartMediaLibraryNotifications(); err != nil {
 		helpers.AppLogger.Warnf("媒体库通知未能启动：%v", err)
 	}
@@ -111,6 +133,26 @@ func (app *App) Stop() {
 	}
 	if err := app.shutdownHTTPServers(); err != nil {
 		drained = false
+	}
+	if logstream.GlobalManager != nil {
+		logstream.GlobalManager.Close()
+	}
+	app.serverMu.Lock()
+	updaterCancel := app.updaterCancel
+	app.updaterCancel = nil
+	app.serverMu.Unlock()
+	if updaterCancel != nil {
+		updaterCancel()
+	}
+	if updater.DefaultService != nil {
+		updaterCtx, cancelUpdater := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := updater.DefaultService.WaitContext(updaterCtx); err != nil {
+			drained = false
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Warnf("在线更新任务尚未退出：%v", err)
+			}
+		}
+		cancelUpdater()
 	}
 	if notificationmanager.GlobalEnhancedNotificationManager != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -195,14 +237,14 @@ func (app *App) Stop() {
 	cancelLedger()
 	// 关闭上传下载队列
 	transferCtx, cancelTransfers := context.WithTimeout(context.Background(), 10*time.Second)
-	if models.GlobalDownloadQueue != nil {
-		if err := models.GlobalDownloadQueue.Shutdown(transferCtx); err != nil {
+	if transfer.DefaultDownloadQueue != nil {
+		if err := transfer.DefaultDownloadQueue.Shutdown(transferCtx); err != nil {
 			drained = false
 			helpers.AppLogger.Warnf("下载队列尚未退出：%v", err)
 		}
 	}
-	if models.GlobalUploadQueue != nil {
-		if err := models.GlobalUploadQueue.Shutdown(transferCtx); err != nil {
+	if transfer.DefaultUploadQueue != nil {
+		if err := transfer.DefaultUploadQueue.Shutdown(transferCtx); err != nil {
 			drained = false
 			helpers.AppLogger.Warnf("上传队列尚未退出：%v", err)
 		}

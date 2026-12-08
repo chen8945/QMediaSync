@@ -200,13 +200,13 @@ func (g *GitHubUpdater) findMatchingAsset(assets []Asset) (string, string, strin
 		ext = ".zip"
 	}
 	filename := fmt.Sprintf("qmediasync_%s_%s%s", goos, goarch, ext)
-	helpers.AppLogger.Infof("查找资源文件：%s", filename)
+	helpers.AppLogger.Debugf("查找资源文件：%s", filename)
 	var downloadURL, checksumURL, checksumSigURL string
 
 	for _, asset := range assets {
 		name := strings.ToLower(asset.Name)
 		// 查找匹配的二进制文件（要求完整扩展名后缀，避免误匹配 .sig/.sha256 等附属文件）
-		helpers.AppLogger.Infof("匹配资源：%s => %s", name, filename)
+		helpers.AppLogger.Debugf("匹配资源：%s => %s", name, filename)
 		if downloadURL == "" && strings.Contains(name, filename) && strings.HasSuffix(name, ext) {
 			downloadURL = asset.BrowserDownloadURL
 		}
@@ -221,15 +221,34 @@ func (g *GitHubUpdater) findMatchingAsset(assets []Asset) (string, string, strin
 	return downloadURL, checksumURL, checksumSigURL
 }
 
-// GetLatestReleases 获取最新的 release 版本
+// GetLatestReleases 获取最新的 release 版本。
 func (g *GitHubUpdater) GetLatestReleases(limit int) ([]ReleaseInfo, error) {
-	releases, err := g.getReleases()
+	return g.GetLatestReleasesContext(context.Background(), limit)
+}
+
+// GetLatestReleasesContext 使用指定上下文获取最新的 release 版本。
+func (g *GitHubUpdater) GetLatestReleasesContext(ctx context.Context, limit int) ([]ReleaseInfo, error) {
+	return g.listReleasesContext(ctx, limit, g.IncludePreRelease)
+}
+
+// GetLatestStableReleases 只获取稳定版本。
+func (g *GitHubUpdater) GetLatestStableReleases(limit int) ([]ReleaseInfo, error) {
+	return g.GetLatestStableReleasesContext(context.Background(), limit)
+}
+
+// GetLatestStableReleasesContext 使用指定上下文只获取稳定版本，且不修改接收者字段。
+func (g *GitHubUpdater) GetLatestStableReleasesContext(ctx context.Context, limit int) ([]ReleaseInfo, error) {
+	return g.listReleasesContext(ctx, limit, false)
+}
+
+func (g *GitHubUpdater) listReleasesContext(ctx context.Context, limit int, includePreRelease bool) ([]ReleaseInfo, error) {
+	releases, err := g.getReleasesContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("获取 Release 列表失败：%w", err)
 	}
 
 	// 过滤和排序版本
-	filteredReleases := g.filterAndSortReleases(releases, limit)
+	filteredReleases := g.filterAndSortReleasesWithPreRelease(releases, limit, includePreRelease)
 
 	// 转换为简化格式
 	result := make([]ReleaseInfo, 0, len(filteredReleases))
@@ -254,18 +273,12 @@ func (g *GitHubUpdater) GetLatestReleases(limit int) ([]ReleaseInfo, error) {
 	return result, nil
 }
 
-// GetLatestStableReleases 只获取稳定版本
-func (g *GitHubUpdater) GetLatestStableReleases(limit int) ([]ReleaseInfo, error) {
-	// 临时设置不包含预发布版本
-	originalSetting := g.IncludePreRelease
-	g.IncludePreRelease = false
-	defer func() { g.IncludePreRelease = originalSetting }()
-
-	return g.GetLatestReleases(limit)
+// filterAndSortReleases 过滤和排序 Release。
+func (g *GitHubUpdater) filterAndSortReleases(releases []GitHubRelease, limit int) []GitHubRelease {
+	return g.filterAndSortReleasesWithPreRelease(releases, limit, g.IncludePreRelease)
 }
 
-// filterAndSortReleases 过滤和排序 Release
-func (g *GitHubUpdater) filterAndSortReleases(releases []GitHubRelease, limit int) []GitHubRelease {
+func (g *GitHubUpdater) filterAndSortReleasesWithPreRelease(releases []GitHubRelease, limit int, includePreRelease bool) []GitHubRelease {
 	filtered := make([]GitHubRelease, 0, len(releases))
 
 	for _, release := range releases {
@@ -275,7 +288,7 @@ func (g *GitHubUpdater) filterAndSortReleases(releases []GitHubRelease, limit in
 		}
 
 		// 根据设置决定是否包含预发布版本
-		if !g.IncludePreRelease && release.Prerelease {
+		if !includePreRelease && release.Prerelease {
 			continue
 		}
 
@@ -290,25 +303,30 @@ func (g *GitHubUpdater) filterAndSortReleases(releases []GitHubRelease, limit in
 	})
 
 	// 限制返回数量
-	if len(filtered) > limit {
+	if limit > 0 && len(filtered) > limit {
 		filtered = filtered[:limit]
 	}
 
 	return filtered
 }
 
-// GetReleaseDownloadURL 根据版本号获取下载链接
+// GetReleaseDownloadURL 根据版本号获取下载链接。
 func (g *GitHubUpdater) GetReleaseDownloadURL(versionTag string) (string, string, *ReleaseInfo, error) {
+	return g.GetReleaseDownloadURLContext(context.Background(), versionTag)
+}
+
+// GetReleaseDownloadURLContext 使用指定上下文根据版本号获取官方发布下载链接。
+func (g *GitHubUpdater) GetReleaseDownloadURLContext(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
 	// 获取所有 Release
-	releases, err := g.getReleases()
+	releases, err := g.getReleasesContext(ctx)
 	if err != nil {
 		return "", "", nil, fmt.Errorf("获取 Release 列表失败：%w", err)
 	}
-	helpers.AppLogger.Infof("获取到 %d 个 Release", len(releases))
+	helpers.AppLogger.Debugf("获取到 %d 个 Release", len(releases))
 	// 查找指定版本
 	var targetRelease *GitHubRelease
 	for i := range releases {
-		helpers.AppLogger.Infof("检查版本：%s", releases[i].TagName)
+		helpers.AppLogger.Debugf("检查版本：%s", releases[i].TagName)
 		if releases[i].TagName == versionTag {
 			targetRelease = &releases[i]
 			break

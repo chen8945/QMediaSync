@@ -10,31 +10,59 @@ import (
 	"qmediasync/internal/realtime"
 )
 
-// SyncTaskView 只向展示层提供扫描摘要，完整结果仍由 Sync 持久化。
+// SyncTaskView 用于列表展示，ScanResult 在列表投影中保持为空，详细扫描摘要和失败明细由单条详情接口按需加载。
 type SyncTaskView struct {
 	Sync
 	ScanResult *realtime.SyncScanSummary `json:"scan_result" gorm:"-"`
 }
 
-type syncViewRow struct {
-	Sync
-	RawScanResult *string `gorm:"column:raw_scan_result"`
+// syncListFallbackColumns 当 GORM Schema 未解析时显式投影的轻量列，严格排除重型 scan_result 文本列。
+var syncListFallbackColumns = []string{
+	"id",
+	"created_at",
+	"updated_at",
+	"ledger_status",
+	"ledger_finished_at",
+	"ledger_error",
+	"sync_path_id",
+	"status",
+	"sub_status",
+	"file_offset",
+	"total_files",
+	"finished_at",
+	"new_strm_count",
+	"new_meta_count",
+	"new_upload_count",
+	"remote_scan_started_at",
+	"remote_scan_finished_at",
+	"local_diff_started_at",
+	"local_diff_finished_at",
+	"local_path",
+	"remote_path",
+	"remote_root_id",
+	"failure_reason",
+	"is_full_sync",
+	"net_file_duration_ms",
+	"local_file_duration_ms",
+	"generation_duration_ms",
+	"total_duration_ms",
 }
 
-func syncViewSelectColumns(query *gorm.DB) []string {
+func syncListSelectColumns(query *gorm.DB) []string {
 	stmt := query.Session(&gorm.Session{})
 	_ = stmt.Statement.Parse(&Sync{})
 	if stmt.Statement.Schema == nil {
-		return []string{"*", "scan_result AS raw_scan_result"}
+		cols := make([]string, len(syncListFallbackColumns))
+		copy(cols, syncListFallbackColumns)
+		return cols
 	}
-	cols := make([]string, 0, len(stmt.Statement.Schema.DBNames)+1)
+	cols := make([]string, 0, len(stmt.Statement.Schema.DBNames))
 	for _, col := range stmt.Statement.Schema.DBNames {
 		if col == "scan_result" {
 			continue
 		}
 		cols = append(cols, col)
 	}
-	cols = append(cols, "scan_result AS raw_scan_result")
 	return cols
 }
 
@@ -47,7 +75,7 @@ func GetSyncTaskState(ctx context.Context, id uint) (*Sync, error) {
 	return &task, nil
 }
 
-// GetSyncScanSummary 只构造摘要；保留 JSON 存储时仍需读取并扫描全文。
+// GetSyncScanSummary 只构造单条记录的扫描摘要；详情页按需读取 scan_result。
 func GetSyncScanSummary(ctx context.Context, id uint) (*realtime.SyncScanSummary, error) {
 	var row struct{ ScanResult *string }
 	if err := db.Db.WithContext(ctx).Model(&Sync{}).Select("scan_result").First(&row, id).Error; err != nil {
@@ -65,29 +93,25 @@ func decodeSyncSummary(raw *string) (*realtime.SyncScanSummary, error) {
 	return result, err
 }
 
-// GetSyncRecordViews 批量读取列表摘要，避免构造各记录的失败数组。
+// GetSyncRecordViews 分页读取同步记录列表，仅投影轻量列并排除 scan_result，避免翻页读取和反序列化大文本字段。
 func GetSyncRecordViews(ctx context.Context, page, pageSize int) ([]SyncTaskView, int64, error) {
 	var total int64
 	query := db.Db.WithContext(ctx).Model(&Sync{})
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	var rows []syncViewRow
-	if err := query.Select(syncViewSelectColumns(query)).Offset((page - 1) * pageSize).Limit(pageSize).Order("id DESC").Find(&rows).Error; err != nil {
+	var records []Sync
+	if err := query.Select(syncListSelectColumns(query)).Offset((page - 1) * pageSize).Limit(pageSize).Order("id DESC").Find(&records).Error; err != nil {
 		return nil, 0, err
 	}
-	views := make([]SyncTaskView, 0, len(rows))
-	for _, row := range rows {
-		summary, err := decodeSyncSummary(row.RawScanResult)
-		if err != nil {
-			return nil, 0, err
-		}
-		views = append(views, SyncTaskView{Sync: row.Sync, ScanResult: summary})
+	views := make([]SyncTaskView, 0, len(records))
+	for _, record := range records {
+		views = append(views, SyncTaskView{Sync: record})
 	}
 	return views, total, nil
 }
 
-// GetSyncFailurePage 只向客户端返回一页；原 JSON 存储的解析成本仍为全量。
+// GetSyncFailurePage 只向客户端返回一页；单条详情按需读取并分页裁剪。
 func GetSyncFailurePage(ctx context.Context, id uint, offset, limit int) ([]realtime.SyncScanFailure, int, bool, error) {
 	var task Sync
 	if err := db.Db.WithContext(ctx).Select("id", "scan_result").First(&task, id).Error; err != nil {

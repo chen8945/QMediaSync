@@ -82,7 +82,7 @@ func (s *SyncStrm) handleTempTableDiff() error {
 	ledgerDB := db.Db.WithContext(s.Context)
 	// 父目录索引的最后一个读者已退出，删除缓存时无需再逐条搬移子项。
 	s.memSyncCache.releaseLedgerParentIndex()
-	s.Sync.Logger.Infof("内存同步缓存中共有 %d 条数据，开始分批保存", s.memSyncCache.Count())
+	s.Sync.Logger.Debugf("内存同步缓存中共有 %d 条数据，开始分批保存", s.memSyncCache.Count())
 
 	// 百度增量只替换本轮成功确认的同身份旧路径，未知缺项仍留待原定全量。
 	successfulBaiduPaths := make(map[string]string)
@@ -243,7 +243,7 @@ func (s *SyncStrm) handleTempTableDiff() error {
 	if err := s.saveRootEvidence(); err != nil {
 		return err
 	}
-	s.Sync.Logger.Infof("同步文件记录保存完成，缓存中剩余 %d 条受保护数据", s.memSyncCache.Count())
+	s.Sync.Logger.Debugf("同步文件记录保存完成，缓存中剩余 %d 条受保护数据", s.memSyncCache.Count())
 	return s.Context.Err()
 }
 

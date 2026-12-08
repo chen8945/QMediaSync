@@ -3,6 +3,7 @@ package models
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path"
 	"slices"
 	"testing"
@@ -598,5 +599,76 @@ func TestEmbyDirectoryScopedSeasonMetadata(t *testing.T) {
 				t.Fatal("new retained season member lost artwork")
 			}
 		})
+	}
+}
+
+func TestListEmbyDirectoryLedgerFilesMultiPageNoSkipsOrDuplicates(t *testing.T) {
+	input, _ := setupEmbyDirectoryTest(t, "Movie")
+	scope := input.DirectoryScopes[0]
+	initial, err := ListEmbyDirectoryLedgerFiles(t.Context(), scope)
+	if err != nil {
+		t.Fatalf("initial ListEmbyDirectoryLedgerFiles failed: %v", err)
+	}
+	const extraCount = EmbyDirectoryLedgerPageSize*2 + 150
+	batch := make([]SyncFile, 0, extraCount+10)
+	for i := 1; i <= extraCount; i++ {
+		batch = append(batch, SyncFile{
+			SourceType:    scope.Root.SourceType,
+			AccountId:     scope.Root.AccountID,
+			SyncPathId:    scope.Root.SyncPathID,
+			FileId:        fmt.Sprintf("sub-file-%d", i),
+			ParentId:      scope.Root.FileID,
+			RemoteDirPath: path.Join(embyDirectoryFullPath(scope), "Extras"),
+			FileName:      fmt.Sprintf("extra-%04d.mkv", i),
+		})
+	}
+	// 同级干扰目录不应被子树分页扫入。
+	for i := 1; i <= 5; i++ {
+		batch = append(batch, SyncFile{
+			SourceType:    scope.Root.SourceType,
+			AccountId:     scope.Root.AccountID,
+			SyncPathId:    scope.Root.SyncPathID,
+			FileId:        fmt.Sprintf("sibling-file-%d", i),
+			ParentId:      "root",
+			RemoteDirPath: embyDirectoryFullPath(scope) + "-sibling",
+			FileName:      fmt.Sprintf("sibling-%d.mkv", i),
+		})
+	}
+	if err := db.Db.CreateInBatches(&batch, 200).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 删除少量记录制造 ID 空洞。
+	if err := db.Db.Where("file_id IN ?", []string{"sub-file-10", "sub-file-500"}).Delete(&SyncFile{}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	pages := 0
+	maxPageLen := 0
+	seen := map[uint]bool{}
+	if err := ForEachEmbyDirectoryLedgerFilesPage(t.Context(), scope, EmbyDirectoryLedgerPageSize, func(page []SyncFile) error {
+		pages++
+		if len(page) > maxPageLen {
+			maxPageLen = len(page)
+		}
+		for _, row := range page {
+			if seen[row.ID] {
+				t.Fatalf("duplicate sync_file ID %d across pages", row.ID)
+			}
+			seen[row.ID] = true
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("ForEachEmbyDirectoryLedgerFilesPage failed: %v", err)
+	}
+	if pages < 3 || maxPageLen > EmbyDirectoryLedgerPageSize {
+		t.Fatalf("pages=%d maxPageLen=%d want >=3 pages bounded by %d", pages, maxPageLen, EmbyDirectoryLedgerPageSize)
+	}
+	all, err := ListEmbyDirectoryLedgerFiles(t.Context(), scope)
+	if err != nil {
+		t.Fatalf("ListEmbyDirectoryLedgerFiles failed: %v", err)
+	}
+	wantTotal := len(initial) + extraCount - 2
+	if len(all) != wantTotal || len(seen) != wantTotal {
+		t.Fatalf("len(all)=%d len(seen)=%d want=%d", len(all), len(seen), wantTotal)
 	}
 }

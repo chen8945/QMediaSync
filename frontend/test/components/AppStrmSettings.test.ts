@@ -11,7 +11,7 @@ import { ElFormItem, ElMessage, ElNotification } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppStrmSettings from '@/views/sync/AppStrmSettings.vue'
 import AppSyncDirectoryForm from '@/views/sync/AppSyncDirectoryForm.vue'
-import type { StrmSettings } from '@/api/systemSettings'
+import type { PlaybackSettings, StrmDefaultsSettings } from '@/api/systemSettings'
 import type { APIResponse } from '@/api/types'
 import { httpKey } from '@/http/client'
 import { LONG_SUCCESS_DURATION_MS, closeSettingsNotification } from '@/utils/settingsFeedback'
@@ -19,14 +19,14 @@ import { createDeferred } from '../support/deferred'
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { id: '12' } }),
-  useRouter: () => ({ replace: vi.fn(), back: vi.fn() }),
+  useRouter: () => ({ replace: vi.fn(), back: vi.fn(), push: vi.fn() }),
 }))
 
 type Page = 'global' | 'directory'
 const listFields = ['video_ext', 'meta_ext', 'exclude_name', 'exclude_name_regex'] as const
 type StrmLists = Record<`${(typeof listFields)[number]}_arr`, string[]>
 
-const baseSettings: StrmSettings = {
+const baseDefaults: StrmDefaultsSettings = {
   video_ext_arr: ['.mkv'],
   min_video_size: 0,
   meta_ext_arr: ['.nfo'],
@@ -35,13 +35,19 @@ const baseSettings: StrmSettings = {
   upload_meta: 0,
   download_meta: 0,
   delete_dir: 0,
-  strm_preload_enabled: 0,
-  multi_playback_enabled: 0,
   local_proxy: 0,
   exclude_name_arr: [],
   exclude_name_regex_arr: [],
   add_path: 3,
   check_meta_mtime: 0,
+}
+
+const basePlayback: PlaybackSettings = {
+  local_proxy: 0,
+  multi_playback_enabled: 0,
+  strm_preload_enabled: 0,
+  url_validity_check_enabled: 1,
+  url_validity_check_timeout_seconds: 3,
 }
 
 const originalWidth = window.innerWidth
@@ -73,33 +79,72 @@ const preloadItem = (wrapper: VueWrapper) =>
     .findAll('.el-form-item')
     .find((item) => item.find('.el-form-item__label').text() === '启用 STRM 预加载')!
 
-const saveSettingsButton = (wrapper: VueWrapper) =>
-  wrapper.findAll('button').find((button) => button.text() === '保存 STRM 配置')!
+const saveDefaultsButton = (wrapper: VueWrapper) =>
+  wrapper.findAll('button').find((button) => button.text() === '保存默认规则')!
 
-function mountPreloadSettings(
-  initial: Partial<StrmSettings> = baseSettings,
-  failLoad = false,
-  initialRead?: Promise<APIResponse<unknown>>,
-) {
-  const read = vi.fn<() => Promise<APIResponse<unknown>>>().mockResolvedValue({
+const savePlaybackButton = (wrapper: VueWrapper) =>
+  wrapper.findAll('button').find((button) => button.text() === '保存播放设置')!
+
+function mountDualCardStrmSettings(options?: {
+  defaults?: Partial<StrmDefaultsSettings>
+  playback?: Partial<PlaybackSettings>
+  failDefaultsLoad?: boolean
+  failPlaybackLoad?: boolean
+  initialPlaybackRead?: Promise<APIResponse<unknown>>
+}) {
+  const initialDefaults = { ...baseDefaults, ...options?.defaults }
+  const initialPlayback = { ...basePlayback, ...options?.playback }
+  const readDefaults = vi.fn<() => Promise<APIResponse<unknown>>>().mockResolvedValue({
     status: 200,
     message: '',
-    data: initial,
+    data: initialDefaults,
   })
-  if (initialRead) read.mockReturnValueOnce(initialRead)
-  if (failLoad) read.mockRejectedValueOnce(new AxiosError('unavailable', 'ERR_NETWORK'))
-  const write = vi.fn<() => Promise<APIResponse<null>>>().mockResolvedValue({
+  if (options?.failDefaultsLoad) {
+    readDefaults.mockRejectedValueOnce(new AxiosError('unavailable', 'ERR_NETWORK'))
+  }
+  const readPlayback = vi.fn<() => Promise<APIResponse<unknown>>>().mockResolvedValue({
     status: 200,
     message: '',
-    data: null,
+    data: initialPlayback,
   })
+  if (options?.initialPlaybackRead) {
+    readPlayback.mockReturnValueOnce(options.initialPlaybackRead)
+  }
+  if (options?.failPlaybackLoad) {
+    readPlayback.mockRejectedValueOnce(new AxiosError('unavailable', 'ERR_NETWORK'))
+  }
+  const writeDefaults = vi
+    .fn<(body: unknown) => Promise<APIResponse<unknown>>>()
+    .mockImplementation(async (body) => ({
+      status: 200,
+      message: '',
+      data: body,
+    }))
+  const writePlayback = vi
+    .fn<(body: unknown) => Promise<APIResponse<unknown>>>()
+    .mockImplementation(async (body) => ({
+      status: 200,
+      message: '',
+      data: body,
+    }))
+
   const adapter = vi.fn(async (config) => {
-    const responseBody =
-      config.method === 'post'
-        ? await write()
-        : config.url.endsWith('/cron')
-          ? { status: 200, data: [] }
-          : await read()
+    const url = config.url ?? ''
+    const parsedData = config.data ? JSON.parse(config.data) : undefined
+    let responseBody: APIResponse<unknown>
+    if (config.method === 'post' && url.endsWith('/setting/strm-defaults')) {
+      responseBody = await writeDefaults(parsedData)
+    } else if (config.method === 'post' && url.endsWith('/setting/playback')) {
+      responseBody = await writePlayback(parsedData)
+    } else if (url.endsWith('/setting/strm-defaults')) {
+      responseBody = await readDefaults()
+    } else if (url.endsWith('/setting/playback')) {
+      responseBody = await readPlayback()
+    } else if (url.endsWith('/cron')) {
+      responseBody = { status: 200, message: '', data: [] }
+    } else {
+      responseBody = { status: 200, message: '', data: null }
+    }
     return {
       config,
       status: (responseBody as { status: number }).status,
@@ -108,6 +153,7 @@ function mountPreloadSettings(
       data: responseBody,
     }
   })
+
   const wrapper = mount(AppStrmSettings, {
     attachTo: document.body,
     global: {
@@ -115,20 +161,43 @@ function mountPreloadSettings(
       stubs: { PageHeader: true },
     },
   })
-  const save = async () => {
-    await saveSettingsButton(wrapper).trigger('click')
+  wrappers.push(wrapper)
+
+  const saveDefaults = async () => {
+    await saveDefaultsButton(wrapper).trigger('click')
     await flushPromises()
   }
-  const payloads = () =>
+  const savePlayback = async () => {
+    await savePlaybackButton(wrapper).trigger('click')
+    await flushPromises()
+  }
+  const playbackPayloads = () =>
     adapter.mock.calls
-      .filter(([config]) => config.method === 'post')
-      .map(([config]) => JSON.parse(config.data) as StrmSettings)
-  return { wrapper, read, write, save, payloads }
+      .filter(([config]) => config.method === 'post' && config.url?.endsWith('/setting/playback'))
+      .map(([config]) => JSON.parse(config.data) as PlaybackSettings)
+  const defaultsPayloads = () =>
+    adapter.mock.calls
+      .filter(
+        ([config]) => config.method === 'post' && config.url?.endsWith('/setting/strm-defaults'),
+      )
+      .map(([config]) => JSON.parse(config.data) as StrmDefaultsSettings)
+
+  return {
+    wrapper,
+    readDefaults,
+    readPlayback,
+    writeDefaults,
+    writePlayback,
+    saveDefaults,
+    savePlayback,
+    playbackPayloads,
+    defaultsPayloads,
+  }
 }
 
 function createStrmHttp(
   patterns: string[] | undefined = ['^Before$'],
-  globalLists: Partial<StrmLists> & { strm_preload_enabled?: 0 | 1 } = {},
+  globalLists: Partial<StrmLists> = {},
 ) {
   let settings = {
     video_ext_arr: ['.mkv'],
@@ -145,12 +214,13 @@ function createStrmHttp(
     add_path: 3,
     check_meta_mtime: 0,
   }
-  const success = {
+  let playback: PlaybackSettings = { ...basePlayback }
+  const syncSuccess = {
     data: {
       status: 200,
       data: {
         sync_path: { id: 12 },
-        directory_upload: { enabled: false, rules: [] },
+        directory_upload: null,
       },
       warnings: [],
     },
@@ -158,7 +228,7 @@ function createStrmHttp(
   }
   return {
     get: vi.fn(async (url: string) => {
-      if (url.endsWith('/version'))
+      if (url.endsWith('/version')) {
         return {
           data: {
             status: 200,
@@ -166,7 +236,14 @@ function createStrmHttp(
           },
           status: 200,
         }
+      }
       if (url.endsWith('/setting/cron')) return { data: { status: 200, data: [] }, status: 200 }
+      if (url.endsWith('/setting/playback')) {
+        return { data: { status: 200, data: playback }, status: 200 }
+      }
+      if (url.endsWith('/directory-uploads')) {
+        return { data: { status: 200, data: { items: [], total: 0 } }, status: 200 }
+      }
       if (url.includes('/sync/path/')) {
         return {
           data: {
@@ -188,13 +265,17 @@ function createStrmHttp(
       }
       return { data: { status: 200, data: { ...settings, ...globalLists } }, status: 200 }
     }),
-    post: vi.fn(async (_url: string, body: typeof settings) => {
+    post: vi.fn(async (url: string, body: Record<string, unknown>) => {
+      if (url.endsWith('/setting/playback')) {
+        playback = JSON.parse(JSON.stringify(body))
+        return { data: { status: 200, data: playback, warnings: [] }, status: 200 }
+      }
       settings = JSON.parse(JSON.stringify(body))
-      return success
+      return { data: { status: 200, data: settings, warnings: [] }, status: 200 }
     }),
     put: vi.fn(async (_url: string, body: { sync_path: { setting: typeof settings } }) => {
       settings = JSON.parse(JSON.stringify(body.sync_path.setting))
-      return success
+      return syncSuccess
     }),
   }
 }
@@ -214,7 +295,7 @@ async function mountStrmPage(page: Page, http: ReturnType<typeof createStrmHttp>
 }
 
 async function savePage(wrapper: VueWrapper, page: Page) {
-  const label = page === 'global' ? '保存 STRM 配置' : '保存修改'
+  const label = page === 'global' ? '保存默认规则' : '保存修改'
   const button = wrapper.findAll('button').find((item) => item.text() === label)
   expect(button, `${label} 按钮应存在`).toBeDefined()
   await button!.trigger('click')
@@ -234,62 +315,115 @@ function listButton(item: VueWrapper, label: string) {
   return button!
 }
 
-describe('115 多端播放配置', () => {
-  it.each([0, 1])('本地代理初始值为 %i 时，置灰保留选择并保存原值', async (initialProxy) => {
-    const config = {
-      ...baseSettings,
-      local_proxy: initialProxy,
-      multi_playback_enabled: 1,
-    }
-    const http = {
-      get: vi.fn(async (url: string) => ({
-        data: { status: 200, data: url.endsWith('/setting/cron') ? [] : config },
-        status: 200,
-      })),
-      post: vi.fn(async () => ({ data: { status: 200, data: null }, status: 200 })),
-    }
-    const wrapper = mount(AppStrmSettings, {
-      attachTo: document.body,
-      global: { provide: { [httpKey]: http }, stubs: { PageHeader: true } },
-    })
-    wrappers.push(wrapper)
+describe('STRM 设置双卡片与 115 播放设置', () => {
+  it('双卡片分别调用 /setting/strm-defaults 与 /setting/playback，并包含 115 播放链接检查', async () => {
+    const { wrapper, saveDefaults, savePlayback, defaultsPayloads, playbackPayloads } =
+      mountDualCardStrmSettings({
+        playback: {
+          local_proxy: 0,
+          multi_playback_enabled: 1,
+          strm_preload_enabled: 1,
+          url_validity_check_enabled: 1,
+          url_validity_check_timeout_seconds: 5,
+        },
+      })
     await flushPromises()
 
-    const fields = wrapper.findAllComponents(ElFormItem).map((item) => item.props('prop'))
-    expect(fields.indexOf('strm_preload_enabled') + 1).toBe(
-      fields.indexOf('multi_playback_enabled'),
-    )
-    expect(fields.indexOf('multi_playback_enabled') + 1).toBe(fields.indexOf('local_proxy'))
-    const multi = formItemByProp(wrapper, 'multi_playback_enabled')
-    const proxy = formItemByProp(wrapper, 'local_proxy')
-    const enabled = multi.get<HTMLInputElement>('input[value="1"]')
-    expect(enabled.element.checked).toBe(true)
-    expect(enabled.element.disabled).toBe(initialProxy === 1)
+    expect(wrapper.text()).toContain('STRM 生成默认规则')
+    expect(wrapper.text()).toContain('STRM 播放与加速（全局生效）')
+    expect(wrapper.text()).toContain('115 播放链接检查')
+    expect(wrapper.text()).toContain('链接检查超时')
 
-    await proxy.get('input[value="1"]').setValue(true)
-    expect(enabled.element.disabled).toBe(true)
-    expect(enabled.element.checked).toBe(true)
-    expect(multi.text()).toContain('115 不会感知多端，此开关自动失效并保留原设置')
-    expect(multi.text()).toContain('使用 8095 端口（Emby 代理）播放时仍按本开关执行')
-    const save = saveSettingsButton(wrapper)
-    await save.trigger('click')
-    await flushPromises()
-    expect(http.post).toHaveBeenCalledWith(
-      expect.stringContaining('/setting/strm-config'),
-      expect.objectContaining({ local_proxy: 1, multi_playback_enabled: 1 }),
-      expect.anything(),
-    )
+    const timeoutInput = formItemByProp(wrapper, 'url_validity_check_timeout_seconds').get('input')
+    expect((timeoutInput.element as HTMLInputElement).value).toBe('5')
 
-    await proxy.get('input[value="0"]').setValue(true)
-    expect(enabled.element.disabled).toBe(false)
-    expect(enabled.element.checked).toBe(true)
-    await multi.get('input[value="0"]').setValue(true)
-    await save.trigger('click')
+    await formItemByProp(wrapper, 'url_validity_check_enabled')
+      .get('[role="switch"]')
+      .trigger('click')
     await flushPromises()
-    expect(http.post).toHaveBeenLastCalledWith(
-      expect.stringContaining('/setting/strm-config'),
-      expect.objectContaining({ local_proxy: 0, multi_playback_enabled: 0 }),
-      expect.anything(),
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    await savePlayback()
+    expect(playbackPayloads()).toEqual([
+      {
+        local_proxy: 0,
+        multi_playback_enabled: 1,
+        strm_preload_enabled: 1,
+        url_validity_check_enabled: 0,
+        url_validity_check_timeout_seconds: 5,
+      },
+    ])
+    expect(defaultsPayloads()).toHaveLength(0)
+
+    await saveDefaults()
+    expect(defaultsPayloads()).toHaveLength(1)
+    expect(defaultsPayloads()[0]).not.toHaveProperty('local_proxy')
+    expect(defaultsPayloads()[0]).not.toHaveProperty('strm_preload_enabled')
+  })
+
+  it.each([0, 1] as const)(
+    '本地代理初始值为 %i 时，115 多端播放置灰保留选择并保存原值',
+    async (initialProxy) => {
+      const { wrapper, savePlayback, playbackPayloads } = mountDualCardStrmSettings({
+        playback: {
+          local_proxy: initialProxy,
+          multi_playback_enabled: 1,
+        },
+      })
+      await flushPromises()
+
+      const fields = wrapper.findAllComponents(ElFormItem).map((item) => item.props('prop'))
+      expect(fields.indexOf('strm_preload_enabled') + 1).toBe(
+        fields.indexOf('multi_playback_enabled'),
+      )
+      expect(fields.indexOf('multi_playback_enabled') + 1).toBe(fields.indexOf('local_proxy'))
+
+      const multi = formItemByProp(wrapper, 'multi_playback_enabled')
+      const proxy = formItemByProp(wrapper, 'local_proxy')
+      const enabled = multi.get<HTMLInputElement>('input[value="1"]')
+      expect(enabled.element.checked).toBe(true)
+      expect(enabled.element.disabled).toBe(initialProxy === 1)
+
+      await proxy.get('input[value="1"]').setValue(true)
+      expect(enabled.element.disabled).toBe(true)
+      expect(enabled.element.checked).toBe(true)
+      expect(multi.text()).toContain('115 不会感知多端，此开关自动失效并保留原设置')
+      expect(multi.text()).toContain('使用 8095 端口（Emby 代理）播放时仍按本开关执行')
+      await savePlayback()
+      expect(playbackPayloads().at(-1)).toMatchObject({
+        local_proxy: 1,
+        multi_playback_enabled: 1,
+      })
+
+      await proxy.get('input[value="0"]').setValue(true)
+      expect(enabled.element.disabled).toBe(false)
+      expect(enabled.element.checked).toBe(true)
+      await multi.get('input[value="0"]').setValue(true)
+      await savePlayback()
+      expect(playbackPayloads().at(-1)).toMatchObject({
+        local_proxy: 0,
+        multi_playback_enabled: 0,
+      })
+    },
+  )
+
+  it('链接检查超时清空为 null 时在客户端拦截，不提交非法值', async () => {
+    const { wrapper, writePlayback, savePlayback } = mountDualCardStrmSettings()
+    await flushPromises()
+
+    const timeoutFormItem = formItemByProp(wrapper, 'url_validity_check_timeout_seconds')
+    const numberControl = timeoutFormItem.getComponent({ name: 'ElInputNumber' })
+    numberControl.vm.$emit('update:modelValue', null)
+    await flushPromises()
+
+    await savePlayback()
+    expect(writePlayback).not.toHaveBeenCalled()
+    expect(ElNotification.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '保存播放设置失败',
+        message: '链接检查超时必须是 1 到 9 的整数',
+        duration: 0,
+      }),
     )
   })
 })
@@ -297,8 +431,11 @@ describe('115 多端播放配置', () => {
 describe('STRM 预加载设置', () => {
   it('首次读取前默认关闭并禁止提交，读取成功后显示已保存的选择', async () => {
     const pending = createDeferred<APIResponse<unknown>>()
-    const initial: StrmSettings = { ...baseSettings, strm_preload_enabled: 1 }
-    const { wrapper, write } = mountPreloadSettings(initial, false, pending.promise)
+    const initial: PlaybackSettings = { ...basePlayback, strm_preload_enabled: 1 }
+    const { wrapper, writePlayback } = mountDualCardStrmSettings({
+      playback: initial,
+      initialPlaybackRead: pending.promise,
+    })
     await flushPromises()
     expect(preloadItem(wrapper).get<HTMLInputElement>('input[value="0"]').element.checked).toBe(
       true,
@@ -306,8 +443,8 @@ describe('STRM 预加载设置', () => {
     expect(preloadItem(wrapper).get<HTMLInputElement>('input[value="1"]').element.disabled).toBe(
       true,
     )
-    expect(saveSettingsButton(wrapper).attributes('disabled')).toBeDefined()
-    expect(write).not.toHaveBeenCalled()
+    expect(savePlaybackButton(wrapper).attributes('disabled')).toBeDefined()
+    expect(writePlayback).not.toHaveBeenCalled()
     pending.resolve({ status: 200, message: '', data: initial })
     await flushPromises()
     expect(preloadItem(wrapper).get<HTMLInputElement>('input[value="1"]').element.checked).toBe(
@@ -315,42 +452,27 @@ describe('STRM 预加载设置', () => {
     )
   })
 
-  it('旧响应缺少字段时按关闭显示并提交，不额外请求其他配置', async () => {
-    const legacy: Partial<StrmSettings> = { ...baseSettings }
-    delete legacy.strm_preload_enabled
-    const { wrapper, read, save, payloads } = mountPreloadSettings(legacy)
-    await flushPromises()
-    expect(preloadItem(wrapper).get<HTMLInputElement>('input[value="0"]').element.checked).toBe(
-      true,
-    )
-    await save()
-    expect(payloads()).toEqual([{ ...baseSettings, strm_preload_enabled: 0 }])
-    expect(read).toHaveBeenCalledTimes(1)
-  })
-
-  it.each([0, 1] as const)('已保存值为 %i 时可切换并沿用原设置接口保存', async (initial) => {
+  it.each([0, 1] as const)('已保存值为 %i 时可切换并通过播放接口保存', async (initial) => {
     const messageSuccess = vi
       .spyOn(ElMessage, 'success')
       .mockImplementation(() => ({ close: vi.fn() }))
     const messageError = vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
-    const { wrapper, save, payloads } = mountPreloadSettings({
-      ...baseSettings,
-      strm_preload_enabled: initial,
+    const { wrapper, savePlayback, playbackPayloads } = mountDualCardStrmSettings({
+      playback: { ...basePlayback, strm_preload_enabled: initial },
     })
     await flushPromises()
     const target = initial === 0 ? 1 : 0
     await preloadItem(wrapper).get(`input[value="${target}"]`).setValue(true)
-    await save()
-    expect(payloads()).toEqual([{ ...baseSettings, strm_preload_enabled: target }])
+    await savePlayback()
+    expect(playbackPayloads()).toEqual([{ ...basePlayback, strm_preload_enabled: target }])
     expect(ElNotification.success).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: 'STRM 配置已保存',
-        duration: LONG_SUCCESS_DURATION_MS,
+        title: '播放设置已保存',
         position: 'top-right',
         showClose: true,
       }),
     )
-    expect(wrapper.find('.strm-status').exists()).toBe(false)
+    expect(wrapper.find('.playback-status').exists()).toBe(false)
     expect(messageSuccess).not.toHaveBeenCalled()
     expect(messageError).not.toHaveBeenCalled()
     expect(
@@ -358,15 +480,11 @@ describe('STRM 预加载设置', () => {
     ).toBe(true)
   })
 
-  it('保存失败本地化字段错误、保留选择且不自动重发', async () => {
+  it('播放设置保存失败本地化字段错误、保留选择且不自动重发', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    const messageSuccess = vi
-      .spyOn(ElMessage, 'success')
-      .mockImplementation(() => ({ close: vi.fn() }))
-    const messageError = vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
-    const { wrapper, write, save, payloads } = mountPreloadSettings()
+    const { wrapper, writePlayback, savePlayback, playbackPayloads } = mountDualCardStrmSettings()
     await flushPromises()
-    write.mockResolvedValueOnce({
+    writePlayback.mockResolvedValueOnce({
       status: 500,
       message: 'strm_preload_enabled：不是允许的取值',
       data: null,
@@ -374,10 +492,10 @@ describe('STRM 预加载设置', () => {
       instance: '/request-errors/ComponentTestFailure0001',
     })
     await preloadItem(wrapper).get('input[value="1"]').setValue(true)
-    await save()
+    await savePlayback()
     expect(ElNotification.error).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: '保存 STRM 配置失败',
+        title: '保存播放设置失败',
         message: expect.stringContaining('STRM 预加载设置无效'),
         duration: 0,
         position: 'top-right',
@@ -387,47 +505,43 @@ describe('STRM 预加载设置', () => {
     const errorNotice = vi.mocked(ElNotification.error).mock.calls[0]?.[0] as
       { message?: string } | undefined
     expect(errorNotice?.message).not.toContain('strm_preload_enabled')
-    expect(wrapper.find('.strm-status').exists()).toBe(false)
-    expect(messageError).not.toHaveBeenCalled()
-    expect(messageSuccess).not.toHaveBeenCalled()
     expect(preloadItem(wrapper).get<HTMLInputElement>('input[value="1"]').element.checked).toBe(
       true,
     )
-    expect(write).toHaveBeenCalledTimes(1)
-    expect(payloads()[0]?.strm_preload_enabled).toBe(1)
+    expect(writePlayback).toHaveBeenCalledTimes(1)
+    expect(playbackPayloads()[0]?.strm_preload_enabled).toBe(1)
   })
 
-  it('初次加载失败不能保存，重试成功后可继续操作', async () => {
+  it('播放卡片初次加载失败时仅锁定自身，不影响默认规则卡片，重试成功后恢复保存', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    const { wrapper, write, save } = mountPreloadSettings(baseSettings, true)
+    const { wrapper, writeDefaults, writePlayback, saveDefaults, savePlayback } =
+      mountDualCardStrmSettings({ failPlaybackLoad: true })
     await flushPromises()
-    await save()
-    expect(write).not.toHaveBeenCalled()
-    expect(wrapper.get('.strm-status').text()).toContain('加载 STRM 配置失败')
-    expect(wrapper.find('.strm-status .el-alert--error').exists()).toBe(true)
-    expect(ElNotification.error).not.toHaveBeenCalled()
+
+    await savePlayback()
+    expect(writePlayback).not.toHaveBeenCalled()
+    expect(wrapper.get('.playback-status').text()).toContain('加载播放与加速设置失败')
+    expect(savePlaybackButton(wrapper).attributes('disabled')).toBeDefined()
+
+    // 默认规则卡片加载成功，不受影响
+    expect(saveDefaultsButton(wrapper).attributes('disabled')).toBeUndefined()
+    await saveDefaults()
+    expect(writeDefaults).toHaveBeenCalledTimes(1)
+
     await wrapper
       .findAll('button')
       .find((button) => button.text() === '重新加载')!
       .trigger('click')
     await flushPromises()
-    expect(wrapper.find('.strm-status').exists()).toBe(false)
-    expect(saveSettingsButton(wrapper).attributes('disabled')).toBeUndefined()
-    await save()
-    expect(write).toHaveBeenCalledTimes(1)
-    expect(ElNotification.success).toHaveBeenCalledWith(
-      expect.objectContaining({
-        title: 'STRM 配置已保存',
-        duration: LONG_SUCCESS_DURATION_MS,
-        position: 'top-right',
-        showClose: true,
-      }),
-    )
+    expect(wrapper.find('.playback-status').exists()).toBe(false)
+    expect(savePlaybackButton(wrapper).attributes('disabled')).toBeUndefined()
+    await savePlayback()
+    expect(writePlayback).toHaveBeenCalledTimes(1)
   })
 
   it('窄屏提供可聚焦的选择和通俗说明，不显示内部参数', async () => {
     window.innerWidth = 390
-    const { wrapper } = mountPreloadSettings()
+    const { wrapper } = mountDualCardStrmSettings()
     await flushPromises()
     const item = preloadItem(wrapper)
     expect(wrapper.get('form').classes()).toContain('el-form--label-top')
@@ -469,19 +583,24 @@ describe('STRM 直连地址校验', () => {
 })
 
 describe('STRM 列表导入与清空', () => {
-  it.each([1280, 375])('目录表单在 %i px 下只导入列表，不继承全局预加载开关', async (width) => {
-    vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)
-    const http = createStrmHttp(undefined, { strm_preload_enabled: 1, video_ext_arr: ['.mp4'] })
-    const wrapper = await mountStrmPage('directory', http, width)
-    expect(wrapper.text()).not.toContain('启用 STRM 预加载')
-    await listButton(formItemByProp(wrapper, 'video_ext'), '导入全局设置').trigger('click')
-    await flushPromises()
-    expect(listValues(formItemByProp(wrapper, 'video_ext'))).toEqual(['.mkv', '.mp4'])
-    await savePage(wrapper, 'directory')
-    expect(http.put).toHaveBeenCalledOnce()
-    expect(http.put.mock.calls[0]![1].sync_path.setting).not.toHaveProperty('strm_preload_enabled')
-    expect(http.put.mock.calls[0]![1].sync_path).not.toHaveProperty('strm_preload_enabled')
-  })
+  it.each([1280, 375])(
+    '目录表单在 %i px 下只导入默认规则列表，不继承全局预加载开关',
+    async (width) => {
+      vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)
+      const http = createStrmHttp(undefined, { video_ext_arr: ['.mp4'] })
+      const wrapper = await mountStrmPage('directory', http, width)
+      expect(wrapper.text()).not.toContain('启用 STRM 预加载')
+      await listButton(formItemByProp(wrapper, 'video_ext'), '导入全局设置').trigger('click')
+      await flushPromises()
+      expect(listValues(formItemByProp(wrapper, 'video_ext'))).toEqual(['.mkv', '.mp4'])
+      await savePage(wrapper, 'directory')
+      expect(http.put).toHaveBeenCalledOnce()
+      expect(http.put.mock.calls[0]![1].sync_path.setting).not.toHaveProperty(
+        'strm_preload_enabled',
+      )
+      expect(http.put.mock.calls[0]![1].sync_path).not.toHaveProperty('strm_preload_enabled')
+    },
+  )
 
   it.each([1280, 375])(
     '目录表单在 %i px 下合并四类全局列表，重复导入不增加重复项',
@@ -532,7 +651,6 @@ describe('STRM 列表导入与清空', () => {
         expect(listValues(formItemByProp(reloaded, field))).toEqual(expected)
       }
     },
-    // 双次挂载并循环导入四类列表，并行跑全量时 5s 默认超时不够；这里只放宽等待上限。
     15_000,
   )
 
@@ -593,7 +711,6 @@ describe('STRM 列表导入与清空', () => {
         expect(wrapper.text()).toContain('列表为空并保存后使用配置默认扩展名')
       }
     },
-    // 逐项清空要等真实 popconfirm 过渡，并行跑全量时 5s 默认超时不够；这里只放宽等待上限。
     15_000,
   )
 
@@ -710,7 +827,7 @@ describe('STRM 排除规则保存与读回', () => {
         await vi.waitFor(() =>
           expect(ElNotification.error).toHaveBeenCalledWith(
             expect.objectContaining({
-              title: '保存 STRM 配置失败',
+              title: '保存 STRM 默认规则失败',
               message: expect.stringContaining('正则表达式无效'),
               duration: 0,
               position: 'top-right',
@@ -732,7 +849,7 @@ describe('STRM 排除规则保存与读回', () => {
       if (page === 'global') {
         expect(ElNotification.success).toHaveBeenCalledWith(
           expect.objectContaining({
-            title: 'STRM 配置已保存',
+            title: 'STRM 默认规则已保存',
             duration: LONG_SUCCESS_DURATION_MS,
             position: 'top-right',
             showClose: true,

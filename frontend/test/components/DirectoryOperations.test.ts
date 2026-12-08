@@ -59,7 +59,7 @@ const createTestRouter = async (initialPath = '/sync-directories'): Promise<Rout
         name: 'sync-directory-edit',
         component: { template: '<div />' },
       },
-      { path: '/scrape-pathes', name: 'scrape-pathes', component: { template: '<div />' } },
+      { path: '/scrape-paths', name: 'scrape-paths', component: { template: '<div />' } },
     ],
   })
   await router.push(initialPath)

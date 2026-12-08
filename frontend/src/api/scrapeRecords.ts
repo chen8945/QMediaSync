@@ -42,7 +42,7 @@ export interface ScrapeRecord {
 
 export interface ScrapeRecordsQuery {
   page: number
-  pageSize: number
+  page_size: number
   status?: string
   type?: string
   name?: string

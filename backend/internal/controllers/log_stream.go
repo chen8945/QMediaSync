@@ -16,7 +16,6 @@ import (
 	"qmediasync/internal/realtime"
 	"qmediasync/internal/requests"
 
-	"github.com/gin-contrib/sse"
 	"github.com/gin-gonic/gin"
 )
 
@@ -195,14 +194,7 @@ func LogStream(c *gin.Context) {
 			return nil
 		}
 		last := entries[len(entries)-1].Cursor
-		err := writeSSEFrame(func() error {
-			if err := setSSEWriteDeadline(c); err != nil {
-				return err
-			}
-			c.Render(-1, sse.Event{Event: "log_batch", Id: strconv.FormatInt(last, 10), Data: gin.H{"entries": entries, "cursor": last, "file_id": fileID}})
-			c.Writer.Flush()
-			return nil
-		})
+		err := writeSSEEventWithID(c, "log_batch", strconv.FormatInt(last, 10), gin.H{"entries": entries, "cursor": last, "file_id": fileID})
 		entries = entries[:0]
 		bytes = 0
 		return err
@@ -295,12 +287,7 @@ func prepareLogStream(c *gin.Context) (string, int64, string, bool) {
 
 // CatchUpLogs 按完整行分页补读，未完成尾行留待后续换行。
 func CatchUpLogs(c *gin.Context) {
-	req := struct {
-		requests.LogFileRequest
-		FileID string `form:"file_id"`
-		Cursor int64  `form:"cursor" binding:"min=0"`
-		Limit  int    `form:"limit" binding:"min=1,max=1000"`
-	}{Limit: 500}
+	var req requests.CatchUpLogsRequest
 	if err := c.ShouldBindQuery(&req); err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
@@ -311,14 +298,14 @@ func CatchUpLogs(c *gin.Context) {
 	}
 	path, err := helpers.SafeJoin(filepath.Join(helpers.ConfigDir, "logs"), req.Path)
 	if err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "日志文件路径不合法", Cause: err, FieldErrors: []httpapi.FieldError{{Field: "path", Message: "路径不合法"}}})
 		return
 	}
 	if req.FileID == "" {
 		logFileFailure(c, logstream.ErrCursorInvalid, "补读日志失败")
 		return
 	}
-	entries, cursor, end, err := logstream.ReadEntriesFromCursor(path, req.Cursor, req.Limit, req.FileID)
+	entries, cursor, end, err := logstream.ReadEntriesFromCursor(path, req.Cursor, req.NormalizedLimit(), req.FileID)
 	if err != nil {
 		logFileFailure(c, err, "补读日志失败")
 		return

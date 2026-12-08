@@ -61,7 +61,7 @@ func embyDirectorySourceLocation(ctx context.Context, root models.EmbyFrozenFile
 	}
 	key.object = resolved.ObjectKind + ":" + resolved.ObjectID
 	read, err := cachedEmbySourceIdentity(ctx, key, func(readCtx context.Context) (embySourceIdentity, error) {
-		return readEmbyDeletionSourceIdentity(readCtx, resolved, models.NewEmbyDeleteProvider)
+		return readEmbyDeletionSourceIdentity(readCtx, resolved, NewDeleteProvider)
 	})
 	if err != nil {
 		return nil, err
@@ -146,7 +146,7 @@ func emby115SourceLocation(code string, download *v115open.DownloadUrlResult, de
 			return "", models.ErrEmbyIdentityAmbiguous
 		}
 	}
-	directory, err := models.Emby115SourceDirectory(detail)
+	directory, err := emby115SourceDirectory(detail)
 	if err != nil {
 		return "", err
 	}

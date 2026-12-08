@@ -116,14 +116,14 @@ func (s *SyncStrm) ValidFile(file *SyncFileCache) bool {
 	file.IsMeta = eval.IsMetaExt(file.FileName)
 	if !file.IsVideo && !file.IsMeta {
 		if s.Sync != nil && s.Sync.Logger != nil {
-			s.Sync.Logger.Infof("文件 %s 不是视频或元数据，跳过", file.FileName)
+			s.Sync.Logger.Debugf("文件 %s 不是视频或元数据，跳过", file.FileName)
 		}
 		return false
 	}
 	minSize := eval.MinVideoSizeBytes()
 	if file.IsVideo && file.FileSize < minSize {
 		if s.Sync != nil && s.Sync.Logger != nil {
-			s.Sync.Logger.Infof("视频文件 %s 大小 %d 小于最低要求 %d，不需要处理", file.FileName, file.FileSize, minSize)
+			s.Sync.Logger.Debugf("视频文件 %s 大小 %d 小于最低要求 %d，不需要处理", file.FileName, file.FileSize, minSize)
 		}
 		return false
 	}

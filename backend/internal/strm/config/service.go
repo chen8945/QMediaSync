@@ -207,7 +207,11 @@ func (service *Service) save(ctx context.Context, command SaveSyncPathCommand, i
 			err = validateImmutableSyncPathFields(previous, command.SyncPath)
 		}
 		if err == nil {
-			preview, err = models.PreviewSyncPathUpdate(previous, command.writeInput(directoryInput.Enabled))
+			previewEnabled := false
+			if directoryInput != nil {
+				previewEnabled = directoryInput.Enabled
+			}
+			preview, err = models.PreviewSyncPathUpdate(previous, command.writeInput(previewEnabled))
 		}
 		if err == nil {
 			immediate, err = service.canSaveImmediately(ctx, previous, preview, directoryInput)
@@ -269,7 +273,7 @@ func (service *Service) save(ctx context.Context, command SaveSyncPathCommand, i
 		if replayed {
 			return nil
 		}
-		writeInput := command.writeInput(directoryInput.Enabled)
+		writeInput := command.writeInput(directoryInput != nil && directoryInput.Enabled)
 		writeInput.RemotePath = nextPath.RemotePath
 
 		if len(writeInput.RootPathParts) == 0 {
@@ -305,13 +309,11 @@ func (service *Service) save(ctx context.Context, command SaveSyncPathCommand, i
 		var oldPath *models.SyncPath
 		if syncPath != nil {
 			copy := *syncPath
-			for _, oldRule := range oldRules {
-				if oldRule != nil && oldRule.Enabled {
-					copy.DirectoryUploadEnabled = true
-					break
-				}
-			}
+			copy.DirectoryUploadEnabled = hasEnabledRules(oldRules)
 			oldPath = &copy
+		}
+		if directoryInput == nil && command.ID != 0 {
+			writeInput.DirectoryUploadEnabled = hasEnabledRules(oldRules)
 		}
 		if command.ID == 0 {
 			syncPath, err = models.CreateSyncPathWithDB(tx, writeInput)
@@ -321,23 +323,40 @@ func (service *Service) save(ctx context.Context, command SaveSyncPathCommand, i
 		if err != nil {
 			return newSaveError(ErrorCodeDatabaseSave, "保存同步目录失败", err)
 		}
-		rules, err := buildRulesWithDB(tx, syncPath, directoryInput.Rules)
-		if err != nil {
-			return err
-		}
-		savedRules, err := models.SaveDirectoryUploadRulesForSyncPathWithDB(tx, syncPath, directoryInput.Enabled, rules)
-		if err != nil {
-			return classifyRuleError(err, directoryInput.Rules)
+		var savedRules []*models.DirectoryUploadRule
+		var directoryUploadEnabled bool
+		if directoryInput != nil {
+			rules, err := buildRulesWithDB(tx, syncPath, directoryInput.Rules)
+			if err != nil {
+				return err
+			}
+			savedRules, err = models.SaveDirectoryUploadRulesForSyncPathWithDB(tx, syncPath, directoryInput.Enabled, rules)
+			if err != nil {
+				return classifyRuleError(err, directoryInput.Rules)
+			}
+			directoryUploadEnabled = syncPath.DirectoryUploadEnabled
+		} else if command.ID != 0 {
+			savedRules, err = preserveBoundRulesOnSyncPathUpdateWithDB(tx, oldPath, syncPath, oldRules)
+			if err != nil {
+				return err
+			}
+			directoryUploadEnabled = hasEnabledRules(savedRules)
+			syncPath.DirectoryUploadEnabled = directoryUploadEnabled
+		} else {
+			savedRules = []*models.DirectoryUploadRule{}
+			directoryUploadEnabled = false
+			syncPath.DirectoryUploadEnabled = false
 		}
 		result = &SaveSyncPathResult{
 			SyncPath:        syncPath,
-			DirectoryUpload: DirectoryUploadResult{Enabled: directoryInput.Enabled, Rules: savedRules},
+			DirectoryUpload: DirectoryUploadResult{Enabled: directoryUploadEnabled, Rules: savedRules},
 			Warnings:        []string{},
 		}
 		if oldPath == nil || oldPath.EnableCron != syncPath.EnableCron || oldPath.Cron != syncPath.Cron {
 			result.ApplyServices = append(result.ApplyServices, models.ApplySyncCron)
 		}
-		if oldPath == nil || oldPath.DirectoryUploadEnabled != syncPath.DirectoryUploadEnabled || oldPath.VideoExt != syncPath.VideoExt || oldPath.MetaExt != syncPath.MetaExt || !sameRules(oldRules, savedRules) {
+		positionChangedWithRules := oldPath != nil && len(savedRules) > 0 && !samePosition(oldPath, syncPath)
+		if oldPath == nil || oldPath.DirectoryUploadEnabled != syncPath.DirectoryUploadEnabled || oldPath.VideoExt != syncPath.VideoExt || oldPath.MetaExt != syncPath.MetaExt || !sameRules(oldRules, savedRules) || positionChangedWithRules {
 			result.ApplyServices = append(result.ApplyServices, models.ApplyDirectoryUpload)
 		}
 		if oldPath != nil && oldPath.EnableCron == syncPath.EnableCron && sameSettings(oldPath.StrmSetting(), syncPath.StrmSetting()) && oldPath.DirectoryUploadEnabled == syncPath.DirectoryUploadEnabled && sameRules(oldRules, savedRules) && samePosition(oldPath, syncPath) {
@@ -421,13 +440,13 @@ func hashIdempotencyKey(key string) string {
 }
 
 func normalizeDirectoryUploadInput(sourceType models.SourceType, input *DirectoryUploadInput) (*DirectoryUploadInput, error) {
+	if input == nil {
+		return nil, nil
+	}
 	if sourceType != models.SourceType115 {
-		if input != nil && (input.Enabled || len(input.Rules) > 0) {
+		if input.Enabled || len(input.Rules) > 0 {
 			return nil, newSaveError(ErrorCodeInvalidRequest, "非 115 来源不能配置目录监控上传", nil)
 		}
-		return &DirectoryUploadInput{Rules: []DirectoryUploadRuleInput{}}, nil
-	}
-	if input == nil {
 		return &DirectoryUploadInput{Rules: []DirectoryUploadRuleInput{}}, nil
 	}
 	normalized := &DirectoryUploadInput{
@@ -436,6 +455,63 @@ func normalizeDirectoryUploadInput(sourceType models.SourceType, input *Director
 	}
 	copy(normalized.Rules, input.Rules)
 	return normalized, nil
+}
+
+func hasEnabledRules(rules []*models.DirectoryUploadRule) bool {
+	for _, rule := range rules {
+		if rule != nil && rule.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+// preserveBoundRulesOnSyncPathUpdateWithDB 在更新同步目录且请求未携带 directory_upload 时保留既有绑定规则；
+// 若同步目录位置发生变更，则按最新同步目录重新校验并同步规则快照列（不删除规则和已处理账本）。
+func preserveBoundRulesOnSyncPathUpdateWithDB(
+	tx *gorm.DB,
+	oldPath *models.SyncPath,
+	syncPath *models.SyncPath,
+	oldRules []*models.DirectoryUploadRule,
+) ([]*models.DirectoryUploadRule, error) {
+	if len(oldRules) == 0 {
+		return []*models.DirectoryUploadRule{}, nil
+	}
+	if oldPath != nil && samePosition(oldPath, syncPath) {
+		return oldRules, nil
+	}
+	for _, oldRule := range oldRules {
+		if oldRule == nil {
+			continue
+		}
+		updated := *oldRule
+		updated.LocalStrmPath = syncPath.LocalPath
+		updated.SourceType = syncPath.SourceType
+		updated.AccountId = syncPath.AccountId
+		if err := updated.ValidateWithSyncPath(syncPath); err != nil {
+			return nil, &SaveError{
+				Code:        ErrorCodeRuleBoundary,
+				Message:     err.Error(),
+				FieldErrors: []FieldError{{Field: ruleFieldForError(err), Message: err.Error()}},
+				Cause:       err,
+			}
+		}
+		if err := models.ValidateDirectoryUploadRuleScopeWithDB(tx, &updated); err != nil {
+			return nil, classifyRuleError(err, nil)
+		}
+		if err := tx.Model(&models.DirectoryUploadRule{}).Where("id = ?", updated.ID).Updates(map[string]any{
+			"local_strm_path": updated.LocalStrmPath,
+			"source_type":     updated.SourceType,
+			"account_id":      updated.AccountId,
+		}).Error; err != nil {
+			return nil, newSaveError(ErrorCodeDatabaseSave, "更新目录监控上传规则快照失败", err)
+		}
+	}
+	reloaded, err := models.GetDirectoryUploadRulesWithDB(tx, syncPath.ID)
+	if err != nil {
+		return nil, newSaveError(ErrorCodeDatabaseSave, "读取目录监控上传规则失败", err)
+	}
+	return reloaded, nil
 }
 
 func validateAccountWithDB(tx *gorm.DB, input SyncPathInput) error {

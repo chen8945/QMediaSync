@@ -29,6 +29,8 @@ import (
 	"qmediasync/internal/models"
 	"qmediasync/internal/openlist"
 	"qmediasync/internal/synccron"
+	"qmediasync/internal/transfer"
+	"qmediasync/internal/validation"
 )
 
 func TestRequiredRequestFieldsUseDomainValidation(t *testing.T) {
@@ -467,20 +469,20 @@ func TestUpdateThreadsApplies115RateConfigAfterSaving(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	oldSettings := models.SettingsGlobal
-	oldDownloadQueue := models.GlobalDownloadQueue
+	oldDownloadQueue := transfer.DefaultDownloadQueue
 	oldAppLogger := helpers.AppLogger
 	oldDownloadQueueRunning := oldDownloadQueue != nil && oldDownloadQueue.IsRunning()
 	if oldDownloadQueueRunning {
 		oldDownloadQueue.Stop()
 	}
-	models.GlobalDownloadQueue = nil
+	transfer.DefaultDownloadQueue = nil
 
 	setupControllerTestDB(t, &models.Settings{})
 	t.Cleanup(func() {
-		if models.GlobalDownloadQueue != nil && models.GlobalDownloadQueue != oldDownloadQueue {
-			models.GlobalDownloadQueue.Stop()
+		if transfer.DefaultDownloadQueue != nil && transfer.DefaultDownloadQueue != oldDownloadQueue {
+			transfer.DefaultDownloadQueue.Stop()
 		}
-		models.GlobalDownloadQueue = oldDownloadQueue
+		transfer.DefaultDownloadQueue = oldDownloadQueue
 		if oldDownloadQueueRunning {
 			oldDownloadQueue.Start()
 		}
@@ -564,16 +566,16 @@ func TestUpdateThreadsApplies115RateConfigAfterSaving(t *testing.T) {
 
 func TestUpdateThreadsUploadConcurrency(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	oldSettings, oldUploadQueue, oldDownloadQueue := models.SettingsGlobal, models.GlobalUploadQueue, models.GlobalDownloadQueue
+	oldSettings, oldUploadQueue, oldDownloadQueue := models.SettingsGlobal, transfer.DefaultUploadQueue, transfer.DefaultDownloadQueue
 	oldLogger := helpers.AppLogger
 	oldDownloadRunning := oldDownloadQueue != nil && oldDownloadQueue.IsRunning()
 	if oldDownloadRunning {
 		oldDownloadQueue.Stop()
 	}
-	models.GlobalDownloadQueue = nil
+	transfer.DefaultDownloadQueue = nil
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	t.Cleanup(func() {
-		models.SettingsGlobal, models.GlobalUploadQueue, models.GlobalDownloadQueue = oldSettings, oldUploadQueue, oldDownloadQueue
+		models.SettingsGlobal, transfer.DefaultUploadQueue, transfer.DefaultDownloadQueue = oldSettings, oldUploadQueue, oldDownloadQueue
 		helpers.AppLogger = oldLogger
 		models.SetThreadSettingsApplyHook(nil)
 		openlist.SetRateLimitConfig(0, openlist.DEFAULT_MAX_RETRIES, openlist.DEFAULT_RETRY_DELAY)
@@ -628,12 +630,12 @@ func TestUpdateThreadsUploadConcurrency(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = models.StopSettingsRuntime(context.Background()) })
-			queue := models.NewUq(7)
-			models.GlobalUploadQueue = queue
+			queue := transfer.NewUploadQueue(7)
+			transfer.DefaultUploadQueue = queue
 			t.Cleanup(func() {
-				if models.GlobalDownloadQueue != nil {
-					models.GlobalDownloadQueue.Stop()
-					models.GlobalDownloadQueue = nil
+				if transfer.DefaultDownloadQueue != nil {
+					transfer.DefaultDownloadQueue.Stop()
+					transfer.DefaultDownloadQueue = nil
 				}
 			})
 			previous := settings.ThreadAndRapidWait()
@@ -680,7 +682,7 @@ func TestUpdateThreadsUploadConcurrency(t *testing.T) {
 			if wantCode != http.StatusOK && (models.GetThreadSettingsSnapshot() != previous || rateCalls != 0) {
 				t.Fatal("拒绝请求或保存失败后不应修改内存配置或运行时速率")
 			}
-			if models.GlobalUploadQueue != queue || queue.IsRunning() || queue.GetConcurrency() != tt.wantUpload {
+			if transfer.DefaultUploadQueue != queue || queue.IsRunning() || queue.GetConcurrency() != tt.wantUpload {
 				t.Fatalf("应保留原暂停队列并设置并发为 %d；实际并发 %d、运行中 %t", tt.wantUpload, queue.GetConcurrency(), queue.IsRunning())
 			}
 			var saved models.Settings
@@ -1082,4 +1084,88 @@ func TestCanonicalDomainSettingsAPIsHotApply(t *testing.T) {
 			t.Fatalf("configruntime Advanced/LogPolicy mismatch: %+v", snap)
 		}
 	})
+}
+
+func TestHTTPProxyCredentialIntent(t *testing.T) {
+	const stored = "socks5://user:secret@10.0.0.5:1080"
+	masked := validation.RedactProxyURL(stored)
+	preserve, replace := true, false
+	for _, tc := range []struct {
+		name, submitted, current, want string
+		preserve                       *bool
+	}{
+		{"脱敏回传显式保留", masked, stored, stored, &preserve},
+		{"旧调用方脱敏回传兼容", masked, stored, stored, nil},
+		{"主动更换xxxxx凭据", masked, stored, masked, &replace},
+		{"更换无凭据代理", "http://127.0.0.1:7890", stored, "http://127.0.0.1:7890", &replace},
+		{"更换凭据", "socks5://alice:pw@10.0.0.5:1080", stored, "socks5://alice:pw@10.0.0.5:1080", &replace},
+		{"协议改变不转发旧凭据", "http://xxxxx:xxxxx@10.0.0.5:1080", stored, "http://xxxxx:xxxxx@10.0.0.5:1080", &preserve},
+		{"主机改变不转发旧凭据", "socks5://xxxxx:xxxxx@10.0.0.9:1080", stored, "socks5://xxxxx:xxxxx@10.0.0.9:1080", &preserve},
+		{"端口改变不转发旧凭据", "socks5://xxxxx:xxxxx@10.0.0.5:1081", stored, "socks5://xxxxx:xxxxx@10.0.0.5:1081", &preserve},
+		{"清空优先于保留", "", stored, "", &preserve},
+		{"无凭据原值", "http://127.0.0.1:7890", "http://127.0.0.1:7890", "http://127.0.0.1:7890", &preserve},
+		{"尚无存储配置", stored, "", stored, &preserve},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := models.ResolveHTTPProxy(tc.submitted, tc.current, tc.preserve); got != tc.want {
+				t.Fatalf("代理=%q，期望%q", got, tc.want)
+			}
+		})
+	}
+	if strings.Contains(masked, "secret") || strings.Contains(masked, "user") || !strings.Contains(masked, "10.0.0.5:1080") {
+		t.Fatal("接口脱敏必须隐藏凭据并保留端点")
+	}
+}
+
+func setupCronControllerTest() *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/setting/cron", GetCronNextTime)
+	r.POST("/cron/validate", ValidateCron)
+	return r
+}
+
+func TestValidateCron使用规范化表达式生成描述(t *testing.T) {
+	r := setupCronControllerTest()
+	req := httptest.NewRequest(http.MethodPost, "/cron/validate", strings.NewReader(`{"cron_expression":" 0 2 * * * "}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("HTTP = %d, body=%s", w.Code, w.Body.String())
+	}
+	var resp httpapi.APIResponse[map[string]string]
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if resp.Status != http.StatusOK {
+		t.Fatalf("Code = %d, message=%s", resp.Status, resp.Message)
+	}
+	if resp.Data["description"] == "无效的 Cron 表达式" {
+		t.Fatalf("Cron 描述未使用规范化表达式: %+v", resp.Data)
+	}
+}
+
+func TestGetCronNextTime使用规范化表达式(t *testing.T) {
+	r := setupCronControllerTest()
+	req := httptest.NewRequest(http.MethodGet, "/setting/cron?cron=+0+2+*+*+*+", nil)
+	w := httptest.NewRecorder()
+
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("HTTP = %d, body=%s", w.Code, w.Body.String())
+	}
+	var resp httpapi.APIResponse[[]string]
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if resp.Status != http.StatusOK {
+		t.Fatalf("Code = %d, message=%s", resp.Status, resp.Message)
+	}
+	if len(resp.Data) != 5 {
+		t.Fatalf("下次执行时间数量 = %d, want 5", len(resp.Data))
+	}
 }

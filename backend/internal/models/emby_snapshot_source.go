@@ -424,13 +424,13 @@ func freezeEmbySnapshotSources(tx *gorm.DB, snapshot EmbyItemSnapshot, files []E
 		}
 		source.Reference = ResolveEmbySTRMReference(config, snapshot.Item.Path)
 		if prepared, ok := snapshot.preparedSTRMReferences[i]; ok {
-			if prepared.reference.EmbyPath != sanitizeEmbyEvidencePath(snapshot.Item.Path) {
+			if prepared.Reference.EmbyPath != sanitizeEmbyEvidencePath(snapshot.Item.Path) {
 				return nil, ErrEmbySnapshotStale
 			}
 			if err := validatePreparedEmbySTRMReference(tx, config, *source, prepared); err != nil {
 				return nil, err
 			}
-			source.Reference = prepared.reference
+			source.Reference = prepared.Reference
 		}
 	}
 	return sources, nil

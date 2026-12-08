@@ -1,6 +1,12 @@
 import axios, { CanceledError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { ElMessage, ElNotification, type NotificationOptions } from 'element-plus'
+import {
+  ElInputNumber,
+  ElMessage,
+  ElNotification,
+  ElSelect,
+  type NotificationOptions,
+} from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Component } from 'vue'
 import AppAiSettings from '@/views/scrape/AppAiSettings.vue'
@@ -12,9 +18,13 @@ import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
 import { createDeferred } from '../support/deferred'
 
 const settings = {
+  enable_ai: 'assist' as const,
+  ai_protocol: 'openai_chat' as const,
+  ai_enable_proxy: false,
   ai_base_url: 'https://ai.example.com',
   ai_api_key: 'ai-secret',
   ai_model_name: 'model',
+  ai_prompt: '',
   ai_timeout: 60,
   tmdb_url: 'https://tmdb.example.com',
   tmdb_image_url: 'https://images.example.com',
@@ -29,11 +39,11 @@ const settings = {
 
 const mountSettings = async (
   component: Component,
-  initial = settings,
+  initial: Record<string, unknown> = settings,
   loadError?: unknown,
-  initialRead?: Promise<typeof settings>,
+  initialRead?: Promise<Record<string, unknown>>,
 ) => {
-  const loadReply = vi.fn<() => Promise<typeof settings>>().mockResolvedValue(initial)
+  const loadReply = vi.fn<() => Promise<Record<string, unknown>>>().mockResolvedValue(initial)
   if (loadError) loadReply.mockRejectedValueOnce(loadError)
   if (initialRead) loadReply.mockReturnValueOnce(initialRead)
   const reply = vi.fn<() => Promise<APIResponse<unknown>>>().mockResolvedValue({
@@ -56,7 +66,13 @@ const mountSettings = async (
   })
   const http = axios.create({ adapter })
   const wrapper = mount(component, {
-    global: { provide: { [httpKey]: http }, stubs: { PageHeader: true } },
+    global: {
+      provide: { [httpKey]: http },
+      stubs: {
+        PageHeader: true,
+        RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+      },
+    },
   })
   await flushPromises()
   const act = async (label: string) => {
@@ -68,13 +84,15 @@ const mountSettings = async (
   return { wrapper, reply, loadReply, adapter, act }
 }
 
-const fieldInput = (wrapper: VueWrapper, label: string) => {
+const formField = (wrapper: VueWrapper, label: string) => {
   const field = wrapper
     .findAll('.el-form-item')
     .find((item) => item.find('.el-form-item__label').text() === label)
   expect(field, `${label} 字段应存在`).toBeDefined()
-  return field!.get('input')
+  return field!
 }
+
+const fieldInput = (wrapper: VueWrapper, label: string) => formField(wrapper, label).get('input')
 
 const rejectedRequest = (errorCode: string, status = 403) =>
   new HttpResponseError({
@@ -520,36 +538,233 @@ describe('AI 识别设置', () => {
     expect(testErrorHandle.close).not.toHaveBeenCalled()
   })
 
-  it('连接测试与保存都使用当前草稿的地址、密钥、模型和超时', async () => {
+  it('连接测试与保存都使用当前草稿的全部字段（含协议、代理、提示词与超时）', async () => {
     const { wrapper, adapter, act } = await mountSettings(AppAiSettings)
     await fieldInput(wrapper, '请求超时时间').setValue('9')
     await fieldInput(wrapper, 'API 接口地址').setValue('https://draft.example.com')
+    await formField(wrapper, '使用系统代理').get('[role="switch"]').trigger('click')
+    await formField(wrapper, '自定义提示词').get('textarea').setValue('仅输出影视标题')
     await act('测试连通性')
     await act('保存设置')
     const requests = adapter.mock.calls
       .map(([config]) => config)
       .filter((config) => config.method === 'post')
+    const expectedPayload = {
+      enable_ai: 'assist',
+      ai_protocol: 'openai_chat',
+      ai_enable_proxy: true,
+      ai_base_url: 'https://draft.example.com',
+      ai_api_key: settings.ai_api_key,
+      ai_model_name: settings.ai_model_name,
+      ai_prompt: '仅输出影视标题',
+      ai_timeout: 9,
+    }
     expect(requests.map((config) => [config.url, JSON.parse(config.data)])).toEqual([
-      [
-        '/api/scrape/ai-test',
-        {
-          ai_base_url: 'https://draft.example.com',
-          ai_api_key: settings.ai_api_key,
-          ai_model_name: settings.ai_model_name,
-          ai_timeout: 9,
-        },
-      ],
-      [
-        '/api/scrape/ai-settings',
-        {
-          ai_base_url: 'https://draft.example.com',
-          ai_api_key: settings.ai_api_key,
-          ai_model_name: settings.ai_model_name,
-          ai_timeout: 9,
-        },
-      ],
+      ['/api/scrape/ai-test', expectedPayload],
+      ['/api/scrape/ai-settings', expectedPayload],
     ])
     expect(requests[0].timeout).toBe(120000)
+  })
+
+  it('支持 4 种接口协议切换并更新对应地址/模型占位提示', async () => {
+    const { wrapper, adapter, act } = await mountSettings(AppAiSettings, {
+      ...settings,
+      ai_base_url: '',
+      ai_api_key: '',
+      ai_model_name: '',
+    })
+
+    const protocolSelect = formField(wrapper, '接口协议').getComponent(ElSelect)
+    expect(fieldInput(wrapper, 'API 接口地址').attributes('placeholder')).toBe(
+      'https://api.siliconflow.cn',
+    )
+    expect(fieldInput(wrapper, '模型名称').attributes('placeholder')).toBe(
+      'Qwen/Qwen2.5-7B-Instruct',
+    )
+
+    const expectations = [
+      ['openai_responses', 'https://api.openai.com', 'gpt-4o-mini'],
+      ['anthropic_messages', 'https://api.anthropic.com', 'claude-3-5-haiku-latest'],
+      ['gemini', 'https://generativelanguage.googleapis.com', 'gemini-2.5-flash'],
+      ['openai_chat', 'https://api.siliconflow.cn', 'Qwen/Qwen2.5-7B-Instruct'],
+    ] as const
+
+    for (const [protocol, basePlaceholder, modelPlaceholder] of expectations) {
+      protocolSelect.vm.$emit('update:modelValue', protocol)
+      await flushPromises()
+      expect(fieldInput(wrapper, 'API 接口地址').attributes('placeholder')).toBe(basePlaceholder)
+      expect(fieldInput(wrapper, '模型名称').attributes('placeholder')).toBe(modelPlaceholder)
+    }
+
+    // 切到 gemini 并填写完整凭据后，保存和测试均提交 gemini 协议
+    protocolSelect.vm.$emit('update:modelValue', 'gemini')
+    await flushPromises()
+    await fieldInput(wrapper, 'API 接口地址').setValue('https://generativelanguage.googleapis.com')
+    await fieldInput(wrapper, 'API Key').setValue('gemini-key')
+    await fieldInput(wrapper, '模型名称').setValue('gemini-2.5-flash')
+    await act('测试连通性')
+    await act('保存设置')
+
+    const posts = adapter.mock.calls
+      .map(([config]) => config)
+      .filter((config) => config.method === 'post')
+    expect(posts).toHaveLength(2)
+    expect(JSON.parse(posts[0]!.data)).toMatchObject({
+      ai_protocol: 'gemini',
+      ai_base_url: 'https://generativelanguage.googleapis.com',
+      ai_api_key: 'gemini-key',
+      ai_model_name: 'gemini-2.5-flash',
+    })
+    expect(JSON.parse(posts[1]!.data)).toMatchObject({ ai_protocol: 'gemini' })
+  })
+
+  it('代理开关提供网络代理快捷链接，超时时间严格对齐 5–300 秒且默认 60 秒', async () => {
+    const { wrapper, adapter, act } = await mountSettings(AppAiSettings, {
+      ...settings,
+      ai_timeout: 0,
+    })
+
+    const proxyRow = formField(wrapper, '使用系统代理')
+    expect(proxyRow.get('a').attributes('href')).toBe('/settings/operations#network')
+
+    const timeoutInput = formField(wrapper, '请求超时时间').getComponent(ElInputNumber)
+    expect(timeoutInput.props('min')).toBe(5)
+    expect(timeoutInput.props('max')).toBe(300)
+    expect(timeoutInput.props('modelValue')).toBe(60)
+
+    timeoutInput.vm.$emit('update:modelValue', 300)
+    await flushPromises()
+    await act('保存设置')
+    const post = adapter.mock.calls
+      .map(([config]) => config)
+      .find((config) => config.method === 'post')!
+    expect(JSON.parse(post.data).ai_timeout).toBe(300)
+  })
+
+  it('支持显式清空自定义 ai_prompt 为空字符串并恢复内置默认提示词', async () => {
+    const { wrapper, adapter, act } = await mountSettings(AppAiSettings, {
+      ...settings,
+      ai_prompt: '已有自定义提示词',
+    })
+
+    expect(formField(wrapper, '自定义提示词').get('textarea').element.value).toBe(
+      '已有自定义提示词',
+    )
+    await act('恢复默认提示词')
+    expect(formField(wrapper, '自定义提示词').get('textarea').element.value).toBe('')
+    expect(formField(wrapper, '自定义提示词').text()).toContain('当前将使用内置默认提示词')
+
+    await act('保存设置')
+    await act('测试连通性')
+    const posts = adapter.mock.calls
+      .map(([config]) => config)
+      .filter((config) => config.method === 'post')
+    expect(posts).toHaveLength(2)
+    expect(JSON.parse(posts[0]!.data).ai_prompt).toBe('')
+    expect(JSON.parse(posts[1]!.data).ai_prompt).toBe('')
+  })
+
+  it('assist + openai_chat 留空凭据可直接通过内置默认配置测试与保存', async () => {
+    const { adapter, act } = await mountSettings(AppAiSettings, {
+      ...settings,
+      enable_ai: 'assist',
+      ai_protocol: 'openai_chat',
+      ai_base_url: '',
+      ai_api_key: '',
+      ai_model_name: '',
+      ai_prompt: '',
+      ai_timeout: 60,
+    })
+
+    await act('测试连通性')
+    await act('保存设置')
+
+    const posts = adapter.mock.calls
+      .map(([config]) => config)
+      .filter((config) => config.method === 'post')
+    expect(posts).toHaveLength(2)
+    expect(JSON.parse(posts[0]!.data)).toEqual({
+      enable_ai: 'assist',
+      ai_protocol: 'openai_chat',
+      ai_enable_proxy: false,
+      ai_base_url: '',
+      ai_api_key: '',
+      ai_model_name: '',
+      ai_prompt: '',
+      ai_timeout: 60,
+    })
+    expect(notifications.success).toHaveBeenCalledTimes(2)
+  })
+
+  it('enforce 模式、非 openai_chat 协议或部分凭据缺失时展示清晰字段错误并阻断无效测试', async () => {
+    const { wrapper, reply, act } = await mountSettings(AppAiSettings, {
+      ...settings,
+      enable_ai: 'assist',
+      ai_protocol: 'openai_chat',
+      ai_base_url: '',
+      ai_api_key: '',
+      ai_model_name: '',
+    })
+
+    // 1) 切换至强制使用模式，三项留空直接提示字段错误
+    await wrapper.get('input[type="radio"][value="enforce"]').setValue()
+    await flushPromises()
+    await act('测试连通性')
+    expect(reply).not.toHaveBeenCalled()
+    await vi.waitFor(() => {
+      expect(formField(wrapper, 'API 接口地址').text()).toContain(
+        '强制使用模式下不支持内置默认配置',
+      )
+      expect(formField(wrapper, 'API Key').text()).toContain('强制使用模式下不支持内置默认配置')
+      expect(formField(wrapper, '模型名称').text()).toContain('强制使用模式下不支持内置默认配置')
+    })
+
+    // 2) 切回辅助识别并选择 anthropic_messages，留空凭据提示当前协议不支持内置默认配置
+    await wrapper.get('input[type="radio"][value="assist"]').setValue()
+    formField(wrapper, '接口协议')
+      .getComponent(ElSelect)
+      .vm.$emit('update:modelValue', 'anthropic_messages')
+    await flushPromises()
+    await act('测试连通性')
+    expect(reply).not.toHaveBeenCalled()
+    await vi.waitFor(() => {
+      expect(formField(wrapper, 'API 接口地址').text()).toContain('当前接口协议不支持内置默认配置')
+    })
+
+    // 3) 切回 openai_chat 但只填写 API Key（部分凭据），拦截并提示补全地址和模型
+    formField(wrapper, '接口协议')
+      .getComponent(ElSelect)
+      .vm.$emit('update:modelValue', 'openai_chat')
+    await flushPromises()
+    await fieldInput(wrapper, 'API Key').setValue('only-key')
+    await act('测试连通性')
+    expect(reply).not.toHaveBeenCalled()
+    await vi.waitFor(() => {
+      expect(formField(wrapper, 'API 接口地址').text()).toContain('必须同时填写 API 接口地址')
+      expect(formField(wrapper, '模型名称').text()).toContain('必须填写模型名称')
+    })
+  })
+
+  it('服务端返回 400 INVALID_REQUEST field_errors 时在对应字段展示内联错误', async () => {
+    const { wrapper, reply, act } = await mountSettings(AppAiSettings)
+    reply.mockResolvedValueOnce({
+      status: 400,
+      message: '请填写 API Key、接口地址和模型名称',
+      data: null,
+      error_code: 'INVALID_REQUEST',
+      field_errors: [
+        { field: 'ai_base_url', message: '只支持 http 或 https' },
+        { field: 'ai_api_key', message: '必须填写' },
+      ],
+      instance: '/request-errors/ComponentTestFailure0001',
+    })
+
+    await act('测试连通性')
+    await vi.waitFor(() => {
+      expect(formField(wrapper, 'API 接口地址').text()).toContain('AI 接口地址只支持 HTTP 或 HTTPS')
+      expect(formField(wrapper, 'API Key').text()).toContain('请填写 API Key')
+    })
+    expect(notifications.error).toHaveBeenCalledTimes(1)
   })
 })
 

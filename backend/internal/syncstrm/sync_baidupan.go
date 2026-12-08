@@ -149,7 +149,7 @@ func (s *SyncStrm) StartBaiduPanSyncByMtime(lastSyncAt int64) error {
 
 // LoadSyncFileToCache 仅补入本轮未观察到的旧记录，并按当前规则重新检查。
 func (s *SyncStrm) LoadSyncFileToCache(observed map[string]struct{}, observedDirs map[string]string) error {
-	s.Sync.Logger.Infof("从数据库中查询上次同步的文件")
+	s.Sync.Logger.Debugf("从数据库中查询上次同步的文件")
 	const limit = 1000
 	for offset := 0; ; offset += limit {
 		var syncFiles []*models.SyncFile

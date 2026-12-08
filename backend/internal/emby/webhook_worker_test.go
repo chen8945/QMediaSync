@@ -25,6 +25,7 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/requests"
+	syncscope "qmediasync/internal/strm/scope"
 )
 
 type webhookTestProvider struct {
@@ -1062,5 +1063,174 @@ func TestWebhookWorkerNonphysicalAddedSkipsOnlyFileIndex(t *testing.T) {
 	current := readWebhookTest(t, record.ID)
 	if current.Status != models.EmbyWebhookDone || current.Reason != "nonphysical_item_skipped" || current.Attempts != 0 {
 		t.Fatalf("record=%+v", current)
+	}
+}
+
+func TestPersistWebhookExponentialBackoffAndJitter(t *testing.T) {
+	var delays []time.Duration
+	attempts := 0
+	// 使用固定抖动中点 0.5（系数 1.0）验证指数倍增与上限收敛。
+	err := persistWebhookWithBackoff(
+		t.Context(),
+		func() error {
+			attempts++
+			if attempts <= 6 {
+				return errors.New("database is locked")
+			}
+			return nil
+		},
+		200*time.Millisecond,
+		1*time.Second,
+		func() float64 { return 0.5 },
+		func(_ context.Context, d time.Duration) error {
+			delays = append(delays, d)
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("expected recovery on 7th attempt, got %v", err)
+	}
+	want := []time.Duration{
+		200 * time.Millisecond,
+		400 * time.Millisecond,
+		800 * time.Millisecond,
+		1 * time.Second,
+		1 * time.Second,
+		1 * time.Second,
+	}
+	if len(delays) != len(want) {
+		t.Fatalf("delays=%v want=%v", delays, want)
+	}
+	for i := range want {
+		if delays[i] != want[i] {
+			t.Fatalf("delay[%d]=%v want=%v (all=%v)", i, delays[i], want[i], delays)
+		}
+	}
+
+	// 验证真实随机抖动范围处于 [0.8*base, min(1.2*base, maxDelay)]。
+	for range 64 {
+		d := persistWebhookBackoffDelay(200*time.Millisecond, 15*time.Second, nil)
+		if d < 160*time.Millisecond || d > 240*time.Millisecond {
+			t.Fatalf("jittered delay out of bounds: %v", d)
+		}
+		capped := persistWebhookBackoffDelay(15*time.Second, 15*time.Second, nil)
+		if capped < 12*time.Second || capped > 15*time.Second {
+			t.Fatalf("capped jittered delay out of bounds: %v", capped)
+		}
+	}
+}
+
+func TestPersistWebhookCancelsImmediatelyOnContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	entered := make(chan struct{}, 1)
+	done := make(chan error, 1)
+
+	go func() {
+		done <- persistWebhookWithBackoff(
+			ctx,
+			func() error {
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				return errors.New("transient db error")
+			},
+			10*time.Second,
+			30*time.Second,
+			func() float64 { return 0.5 },
+			nil,
+		)
+	}()
+
+	<-entered
+	started := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got err=%v want context.Canceled", err)
+		}
+		if elapsed := time.Since(started); elapsed > time.Second {
+			t.Fatalf("cancellation waited too long: %v", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("persistWebhook did not return immediately on context cancellation")
+	}
+}
+
+func TestWebhookCleanupNarrowScopeDoesNotBlockDisjointSiblingInSameSyncPath(t *testing.T) {
+	f := setupWebhookWorkerTest(t, true)
+	enteredDelete := make(chan struct{})
+	releaseDelete := make(chan struct{})
+	f.provider.beforeDelete = func(context.Context) error {
+		close(enteredDelete)
+		<-releaseDelete
+		return nil
+	}
+	if _, err := models.SaveEmbyWebhook(t.Context(), f.envelope("library.deleted")); err != nil {
+		t.Fatal(err)
+	}
+	record := claimWebhookTest(t)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.worker.process(t.Context(), record)
+	}()
+
+	select {
+	case <-enteredDelete:
+	case <-time.After(5 * time.Second):
+		t.Fatal("deletion worker did not enter cloud delete")
+	}
+
+	// 同一个 SyncPath 内互不重叠的兄弟文件可以并发获取 scope，不被进行中的删除阻塞。
+	siblingCtx, cancelSibling := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancelSibling()
+	relSibling, err := syncscope.Acquire(siblingCtx,
+		syncscope.Scope{SyncPathID: f.file.SyncPathId, SharedConfig: true},
+		syncscope.Scope{
+			SourceType: string(f.file.SourceType),
+			AccountID:  f.file.AccountId,
+			RemotePath: "/movies/sibling-movie.mkv",
+			LocalPath:  filepath.Join(filepath.Dir(f.file.LocalFilePath), "sibling-movie.strm"),
+		},
+	)
+	if err != nil {
+		close(releaseDelete)
+		<-done
+		t.Fatalf("disjoint sibling in same SyncPath was blocked by active deletion: %v", err)
+	}
+	relSibling()
+
+	// 同路径冲突操作必须被正在执行的删除阻塞。
+	conflictCtx, cancelConflict := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancelConflict()
+	if relConflict, err := syncscope.Acquire(conflictCtx,
+		syncscope.Scope{SyncPathID: f.file.SyncPathId, SharedConfig: true},
+		syncscope.Scope{
+			SourceType: string(f.file.SourceType),
+			AccountID:  f.file.AccountId,
+			RemotePath: path.Join(f.file.RemoteDirPath, f.file.FileName),
+			LocalPath:  f.file.LocalFilePath,
+		},
+	); !errors.Is(err, context.DeadlineExceeded) {
+		if relConflict != nil {
+			relConflict()
+		}
+		close(releaseDelete)
+		<-done
+		t.Fatalf("conflicting same-path operation was not serialized with active deletion: err=%v", err)
+	}
+
+	close(releaseDelete)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("deletion worker did not finish after release")
+	}
+	if saved := readWebhookTest(t, record.ID); saved.Status != models.EmbyWebhookDone {
+		t.Fatalf("deletion record=%+v want done", saved)
 	}
 }

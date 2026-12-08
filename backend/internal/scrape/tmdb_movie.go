@@ -34,7 +34,7 @@ func (t *TmdbMovieImpl) CheckByNameAndYear(name string, year int, switchYear boo
 			if strings.EqualFold(movieDetail.Results[0].Title, name) || strings.EqualFold(movieDetail.Results[0].OriginalTitle, name) {
 				return movieDetail.Results[0].Title, movieDetail.Results[0].ID, helpers.ParseYearFromDate(movieDetail.Results[0].ReleaseDate), nil
 			}
-			helpers.AppLogger.Infof("TMDB 查询到多部电影，第一个电影标题：%s => %s，年份：%d => %d", movieDetail.Results[0].Title, name, helpers.ParseYearFromDate(movieDetail.Results[0].ReleaseDate), year)
+			helpers.AppLogger.Debugf("TMDB 查询到多部电影，第一个电影标题：%s => %s，年份：%d => %d", movieDetail.Results[0].Title, name, helpers.ParseYearFromDate(movieDetail.Results[0].ReleaseDate), year)
 			errorStr := fmt.Sprintf("通过名称 %s、年份 %d 在 TMDB 查到多部电影，请手工重新识别并指定准确的 TMDB ID", name, year)
 			helpers.AppLogger.Error(errorStr)
 			return "", 0, 0, errors.New("多条记录")

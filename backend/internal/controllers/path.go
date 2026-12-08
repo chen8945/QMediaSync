@@ -15,13 +15,13 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/shirou/gopsutil/v4/disk"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/baidupan"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
+	"qmediasync/internal/platform"
 	"qmediasync/internal/requests"
 	v115open "qmediasync/internal/v115/openapi"
 	"qmediasync/internal/validation"
@@ -51,7 +51,7 @@ func GetPathList(c *gin.Context) {
 	var err error
 	var account *models.Account
 	if req.SourceType == models.SourceTypeLocal {
-		pathes, err = GetLocalPath(req.ParentID)
+		pathes, err = getLocalPathContext(c.Request.Context(), req.ParentID)
 	} else {
 		account, err = models.ReadAccount(c.Request.Context(), req.AccountID)
 		if err == nil && account.SourceType != req.SourceType {
@@ -81,41 +81,55 @@ func GetPathList(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, pathes, "获取目录列表成功")
 }
 
+var listLogicalDrivesContext = platform.ListLogicalDrivesContext
+
 // GetLocalPath 获取本地目录列表。
 // parentPath 为空时，Windows 返回盘符列表，其他系统返回根目录 / 的子目录列表。
 func GetLocalPath(parentPath string) ([]DirResp, error) {
+	return getLocalPathContext(context.Background(), parentPath)
+}
+
+func getLocalPathContext(ctx context.Context, parentPath string) ([]DirResp, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	pathes := make([]DirResp, 0)
-	// Windows
 	if parentPath == "" {
 		if runtime.GOOS == "windows" {
-			// helpers.AppLogger.Infof("parentPath：%s", parentPath)
-			if parentPath == "" {
-				// 获取盘符列表，限制异常磁盘驱动导致的等待时间。
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				partitions, err := disk.PartitionsWithContext(ctx, false)
-				// helpers.AppLogger.Infof("partitions：%+v", partitions)
-				if err != nil {
-					helpers.AppLogger.Errorf("获取盘符失败：%v", err)
-					return nil, err
-				}
-				for _, partition := range partitions {
-					// helpers.AppLogger.Debugf("盘符：%s", partition.Mountpoint)
-					pathes = append(pathes, DirResp{
-						Id:   partition.Mountpoint + "\\",
-						Name: partition.Mountpoint,
-						Path: partition.Mountpoint + "\\",
-					})
-				}
-				return pathes, nil
+			// 获取盘符列表，限制异常磁盘驱动导致的等待时间。
+			driveCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			drives, err := listLogicalDrivesContext(driveCtx)
+			if err != nil {
+				helpers.AppLogger.Errorf("获取盘符失败：%v", err)
+				return nil, err
 			}
+			for _, drive := range drives {
+				name := strings.TrimRight(drive, "\\")
+				root := name + "\\"
+				if name == "" {
+					name = drive
+					root = drive
+				}
+				pathes = append(pathes, DirResp{
+					Id:   root,
+					Name: name,
+					Path: root,
+				})
+			}
+			return pathes, nil
+		}
+		if helpers.IsFnOS {
+			return getFnOSLocalPaths(), nil
+		}
+		drives, err := listLogicalDrivesContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(drives) > 0 && drives[0] != "" {
+			parentPath = drives[0]
 		} else {
-			if helpers.IsFnOS {
-				return getFnOSLocalPaths(), nil
-			} else {
-				// 获取根目录 / 的子目录列表
-				parentPath = "/"
-			}
+			parentPath = "/"
 		}
 	}
 	// 获取子目录列表
@@ -737,7 +751,7 @@ func getOpenlistDirs(parentPath string, account *models.Account, page, pageSize 
 	// 去掉 parentPath 末尾的 /
 	parentPath = strings.TrimSuffix(parentPath, "/")
 	parentPath = strings.TrimSuffix(parentPath, "\\")
-	helpers.AppLogger.Infof("开始获取 OpenList 目录列表，父目录路径：%s", parentPath)
+	helpers.AppLogger.Debugf("开始获取 OpenList 目录列表，父目录路径：%s", parentPath)
 	client := account.GetOpenListClient()
 	resp, err := client.FileList(context.Background(), parentPath, page, pageSize)
 	if err != nil {
@@ -775,7 +789,7 @@ func get115Dirs(parentId string, account *models.Account, page, pageSize int) (n
 		helpers.AppLogger.Warnf("获取 115 目录列表失败：父目录=%s，错误类型=%T", parentId, err)
 		return netFileListPage{}, err
 	}
-	helpers.AppLogger.Infof("成功获取 115 文件列表，父目录 ID：%s，文件数量：%d", parentId, len(resp.Data))
+	helpers.AppLogger.Debugf("成功获取 115 文件列表，父目录 ID：%s，文件数量：%d", parentId, len(resp.Data))
 	items := make([]*FileItem, 0)
 	// 构建 Path
 	for _, item := range resp.Data {

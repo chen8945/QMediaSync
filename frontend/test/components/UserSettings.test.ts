@@ -37,6 +37,7 @@ vi.mock('qrcode', () => ({
 interface Reply {
   status: number
   data: APIResponse<unknown>
+  headers?: Record<string, string>
 }
 const ok = (data: unknown = null): Reply => ({ status: 200, data: { status: 200, data } })
 const fail = (status = 500, error_code?: string): Reply => ({
@@ -70,7 +71,7 @@ function mountPage(
   const { prefillUser = true } = options
   const request = vi.fn(async (config: InternalAxiosRequestConfig) => {
     const reply = await respond(config)
-    const response = { ...reply, statusText: '', headers: {}, config }
+    const response = { ...reply, statusText: '', headers: reply.headers ?? {}, config }
     if (reply.status >= 400)
       throw new AxiosError('Request failed', 'ERR_BAD_RESPONSE', config, {}, response)
     return response
@@ -194,14 +195,21 @@ describe('AppUserSettings 基础交互', () => {
     const usernameInput = wrapper.get<HTMLInputElement>(
       'input[placeholder="请输入新的管理员用户名"]',
     )
-    const passwordInput = wrapper.get<HTMLInputElement>('input[placeholder="请输入管理员密码"]')
+    const currentPasswordInput = wrapper.get<HTMLInputElement>(
+      'input[placeholder="请输入当前管理员密码"]',
+    )
+    const passwordInput = wrapper.get<HTMLInputElement>(
+      'input[placeholder="请输入新的管理员密码（留空不修改）"]',
+    )
     await usernameInput.setValue('draft-admin')
+    await currentPasswordInput.setValue('OldPass123')
     await passwordInput.setValue('NewPass123')
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
 
     await click(wrapper, '放弃更改')
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
     expect(usernameInput.element.value).toBe('admin')
+    expect(currentPasswordInput.element.value).toBe('')
     expect(passwordInput.element.value).toBe('')
   })
 })
@@ -212,8 +220,15 @@ describe('用户凭据设置', () => {
     [fail(403, 'REQUEST_ORIGIN_INVALID'), '访问地址校验失败'],
     [fail(403, 'CSRF_TOKEN_INVALID'), '请求安全校验失败'],
   ])('写入失败展示右上角错误通知并保留输入和会话', async (reply, message) => {
-    const { wrapper, auth } = mountPage(AppUserSettings, () => reply)
-    await wrapper.get('input[placeholder="请输入管理员密码"]').setValue('NewPass123')
+    const { wrapper, auth } = mountPage(AppUserSettings, (config) => {
+      if (config.url?.endsWith('/two-factor/status')) return ok({ enabled: false })
+      return reply
+    })
+    await flushPromises()
+    await wrapper.get('input[placeholder="请输入当前管理员密码"]').setValue('CurrentPass1')
+    await wrapper
+      .get('input[placeholder="请输入新的管理员密码（留空不修改）"]')
+      .setValue('NewPass123')
     await wrapper.get('input[placeholder="请再次输入密码"]').setValue('NewPass123')
     await click(wrapper, '保存设置')
     expect(ElNotification.error).toHaveBeenCalledWith(
@@ -227,27 +242,41 @@ describe('用户凭据设置', () => {
     )
     expect(wrapper.find('.save-status').exists()).toBe(false)
     expect(
-      wrapper.get<HTMLInputElement>('input[placeholder="请输入管理员密码"]').element.value,
+      wrapper.get<HTMLInputElement>('input[placeholder="请输入新的管理员密码（留空不修改）"]')
+        .element.value,
     ).toBe('NewPass123')
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(auth.isAuthenticated).toBe(true)
     expect(router.replace).not.toHaveBeenCalled()
-    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toMatch(/NewPass123|private/)
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toMatch(
+      /NewPass123|CurrentPass1|private/,
+    )
   })
 
   it.each([true, false])('成功响应 data=%s 决定是否重新登录', async (requiresLogin) => {
-    const { wrapper, auth } = mountPage(AppUserSettings, () => ({
-      status: 200,
-      data: {
+    const { wrapper, auth, request } = mountPage(AppUserSettings, (config) => {
+      if (config.url?.endsWith('/two-factor/status')) return ok({ enabled: false })
+      return {
         status: 200,
-        data: requiresLogin,
-        message: '服务端凭据操作结果',
-        warnings: ['凭据应用提醒'],
-      },
-    }))
+        data: {
+          status: 200,
+          data: requiresLogin,
+          message: '服务端凭据操作结果',
+          warnings: ['凭据应用提醒'],
+        },
+      }
+    })
+    await flushPromises()
     await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('newadmin')
+    await wrapper.get('input[placeholder="请输入当前管理员密码"]').setValue('CurrentPass1')
     await click(wrapper, '保存设置')
+    const changeCall = request.mock.calls.find(([config]) => config.url?.endsWith('/user/change'))
+    expect(JSON.parse(String(changeCall?.[0].data))).toEqual({
+      username: 'newadmin',
+      current_password: 'CurrentPass1',
+      new_password: '',
+    })
     expect(auth.isAuthenticated).toBe(!requiresLogin)
     expect(router.replace).toHaveBeenCalledTimes(requiresLogin ? 1 : 0)
     if (requiresLogin) {
@@ -269,18 +298,126 @@ describe('用户凭据设置', () => {
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(wrapper.find('.save-status').exists()).toBe(false)
     expect(
-      wrapper.get<HTMLInputElement>('input[placeholder="请输入管理员密码"]').element.value,
+      wrapper.get<HTMLInputElement>('input[placeholder="请输入当前管理员密码"]').element.value,
     ).toBe('')
+    expect(
+      wrapper.get<HTMLInputElement>('input[placeholder="请输入新的管理员密码（留空不修改）"]')
+        .element.value,
+    ).toBe('')
+  })
+
+  it('开启 2FA 时条件展示并必填两步验证码，提交携带 current_password 与 totp_code', async () => {
+    const { wrapper, request } = mountPage(AppUserSettings, (config) => {
+      if (config.url?.endsWith('/two-factor/status')) return ok({ enabled: true })
+      return ok(false)
+    })
+    await flushPromises()
+
+    const totpInput = wrapper.get<HTMLInputElement>('input[placeholder="请输入 6 位动态验证码"]')
+    await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('newadmin')
+    await wrapper.get('input[placeholder="请输入当前管理员密码"]').setValue('CurrentPass1')
+
+    // 未填验证码时本地校验拦截
+    await click(wrapper, '保存设置')
+    expect(request.mock.calls.filter(([c]) => c.url?.endsWith('/user/change'))).toHaveLength(0)
+    await vi.waitFor(() => expect(wrapper.text()).toContain('请输入两步验证码'))
+
+    await totpInput.setValue('123456')
+    await click(wrapper, '保存设置')
+    const changeCall = request.mock.calls.find(([c]) => c.url?.endsWith('/user/change'))
+    expect(JSON.parse(String(changeCall?.[0].data))).toEqual({
+      username: 'newadmin',
+      current_password: 'CurrentPass1',
+      new_password: '',
+      totp_code: '123456',
+    })
+  })
+
+  it('妥善展示后端 field_errors、409 冲突与 429 限流等待提示', async () => {
+    let attempt = 0
+    const { wrapper } = mountPage(AppUserSettings, (config) => {
+      if (config.url?.endsWith('/two-factor/status')) return ok({ enabled: false })
+      attempt += 1
+      if (attempt === 1) {
+        return {
+          status: 400,
+          data: {
+            status: 400,
+            data: null,
+            message: '请求参数无效',
+            error_code: 'INVALID_REQUEST',
+            instance: '/request-errors/UserFieldErrTest00000001',
+            field_errors: [
+              { field: 'current_password', message: '不能为空' },
+              { field: 'totp_code', message: '不能为空' },
+            ],
+          },
+        }
+      }
+      if (attempt === 2) {
+        return {
+          status: 409,
+          data: {
+            status: 409,
+            data: null,
+            message: '新密码不能与当前密码相同',
+            error_code: 'CREDENTIALS_UNCHANGED',
+            instance: '/request-errors/UserConflictTest00000001',
+          },
+        }
+      }
+      return {
+        status: 429,
+        headers: { 'retry-after': '45' },
+        data: {
+          status: 429,
+          data: null,
+          message: '操作过于频繁',
+          error_code: 'RATE_LIMITED',
+          instance: '/request-errors/UserRateLimitTest0000001',
+        },
+      }
+    })
+    await flushPromises()
+
+    await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('newadmin')
+    await wrapper.get('input[placeholder="请输入当前管理员密码"]').setValue('CurrentPass1')
+    await click(wrapper, '保存设置')
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('请输入当前密码')
+      expect(wrapper.find('input[placeholder="请输入 6 位动态验证码"]').exists()).toBe(true)
+      expect(wrapper.text()).toContain('请输入动态验证码')
+    })
+
+    await wrapper.get('input[placeholder="请输入 6 位动态验证码"]').setValue('654321')
+    await click(wrapper, '保存设置')
+    expect(ElNotification.error).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: '凭据未发生变更',
+        message: '新密码不能与当前密码相同',
+      }),
+    )
+
+    await click(wrapper, '保存设置')
+    expect(ElNotification.error).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: '操作过于频繁',
+        message: '请求过于频繁，请 45 秒后再试',
+      }),
+    )
   })
 
   it.each(['cancel', 'handled'] as const)('%s 不重复通知', async (kind) => {
     const error =
       kind === 'cancel' ? new CanceledError() : new AxiosError('Unauthorized', 'ERR_BAD_RESPONSE')
     if (kind === 'handled') markAuthInvalidationHandled(error)
-    const { wrapper } = mountPage(AppUserSettings, () => {
+    const { wrapper } = mountPage(AppUserSettings, (config) => {
+      if (config.url?.endsWith('/two-factor/status')) return ok({ enabled: false })
       throw error
     })
+    await flushPromises()
     await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('newadmin')
+    await wrapper.get('input[placeholder="请输入当前管理员密码"]').setValue('CurrentPass1')
     await click(wrapper, '保存设置')
     expect(wrapper.find('.save-status').exists()).toBe(false)
     expect(ElNotification.error).not.toHaveBeenCalled()
@@ -294,6 +431,7 @@ describe('用户凭据设置', () => {
     const { wrapper, request } = mountPage(
       AppUserSettings,
       (config) => {
+        if (config.url?.endsWith('/two-factor/status')) return ok({ enabled: false })
         if (config.method === 'get') {
           userReads += 1
           return userReads === 1 ? firstRead.promise : ok({ username: 'loadedadmin' })
@@ -334,6 +472,7 @@ describe('用户凭据设置', () => {
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
 
     await usernameInput().setValue('updatedadmin')
+    await wrapper.get('input[placeholder="请输入当前管理员密码"]').setValue('CurrentPass1')
     expect(saveButton().attributes('disabled')).toBeUndefined()
     await click(wrapper, '保存设置')
     expect(request.mock.calls.filter(([config]) => config.method === 'post')).toHaveLength(1)
@@ -354,18 +493,21 @@ describe('用户凭据设置', () => {
     const firstSave = createDeferred<Reply>()
     let postCount = 0
     const { wrapper, auth } = mountPage(AppUserSettings, (config) => {
+      if (config.url?.endsWith('/two-factor/status')) return ok({ enabled: false })
       if (config.method === 'post') {
         postCount += 1
         return postCount === 1 ? fail() : firstSave.promise
       }
       return ok(false)
     })
+    await flushPromises()
 
     const saveBtn = wrapper.findAll('button').find((button) => button.text() === '保存设置')!
     expect(saveBtn.classes()).toContain('el-button--large')
 
     // 先产生一条错误通知
     await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('validuser')
+    await wrapper.get('input[placeholder="请输入当前管理员密码"]').setValue('CurrentPass1')
     await click(wrapper, '保存设置')
     expect(ElNotification.error).toHaveBeenCalledTimes(1)
     const errorHandle = vi.mocked(ElNotification.error).mock.results[0]?.value as {
@@ -420,6 +562,7 @@ describe('两步验证设置', () => {
         .find((button) => button.text() === '启用两步验证')!
       expect(enableBtn.classes()).toContain('el-button--primary')
       expect(enableBtn.classes()).not.toContain('el-button--success')
+      await wrapper.get('input[placeholder="请输入当前密码"]').setValue('Pass123')
       await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
       await click(wrapper, '启用两步验证')
     } else {
@@ -451,9 +594,13 @@ describe('两步验证设置', () => {
     })
     await flushPromises()
     await click(wrapper, '生成配置')
+    await wrapper.get('input[placeholder="请输入当前密码"]').setValue('Pass123')
     await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
     await click(wrapper, '启用两步验证')
     expect(wrapper.find('img').exists()).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('input[placeholder="请输入当前密码"]').element.value).toBe(
+      'Pass123',
+    )
     expect(
       wrapper.get<HTMLInputElement>('input[placeholder="输入动态验证码确认启用"]').element.value,
     ).toBe('123456')
@@ -526,6 +673,7 @@ describe('两步验证设置', () => {
       const targetLabel = action === 'enable' ? '启用两步验证' : '关闭两步验证'
       if (action === 'enable') {
         await click(wrapper, '生成配置')
+        await wrapper.get('input[placeholder="请输入当前密码"]').setValue('Pass123')
         await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
       } else {
         await wrapper.get('input[placeholder="当前密码"]').setValue('Pass123')
@@ -574,6 +722,7 @@ describe('两步验证设置', () => {
     expect(
       setupWrapper.get('input[aria-label="两步验证密钥"]').attributes('readonly'),
     ).toBeDefined()
+    expect(setupWrapper.get('input[aria-label="当前密码"]').attributes('type')).toBe('password')
     expect(setupWrapper.get('input[aria-label="动态验证码"]').attributes('placeholder')).toBe(
       '输入动态验证码确认启用',
     )
@@ -632,12 +781,15 @@ describe('两步验证设置', () => {
 
     await enableBtn.trigger('click')
     await flushPromises()
-    await vi.waitFor(() =>
-      expect(wrapper.get('.el-form-item__error').text()).toContain('请输入动态验证码'),
-    )
+    await vi.waitFor(() => {
+      const errors = wrapper.findAll('.el-form-item__error').map((node) => node.text())
+      expect(errors).toContain('请输入当前密码')
+      expect(errors).toContain('请输入动态验证码')
+    })
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(request.mock.calls.filter(([config]) => config.url?.endsWith('/enable'))).toHaveLength(0)
 
+    await wrapper.get('input[placeholder="请输入当前密码"]').setValue('Pass123')
     await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
     await enableBtn.trigger('click')
     await flushPromises()
@@ -646,6 +798,55 @@ describe('两步验证设置', () => {
     }
     wrapper.unmount()
     expect(errorHandle.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('启用两步验证展示后端 field_errors，并在 409 已启用冲突时同步状态', async () => {
+    let enableCalls = 0
+    const { wrapper } = mountPage(TwoFactorSettings, (config) => {
+      if (config.url?.endsWith('/status')) return ok({ enabled: false })
+      if (config.url?.endsWith('/setup'))
+        return ok({ secret: 'TOTPSECRET', otpauth_url: 'otpauth://totp/test?secret=TOTPSECRET' })
+      enableCalls += 1
+      if (enableCalls === 1) {
+        return {
+          status: 400,
+          data: {
+            status: 400,
+            data: null,
+            message: '当前密码错误',
+            error_code: 'CURRENT_PASSWORD_INVALID',
+            instance: '/request-errors/TwoFactorErr000000000001',
+            field_errors: [{ field: 'current_password', message: '不能为空' }],
+          },
+        }
+      }
+      return {
+        status: 409,
+        data: {
+          status: 409,
+          data: null,
+          message: '两步验证已启用',
+          error_code: 'TWO_FACTOR_ALREADY_ENABLED',
+          instance: '/request-errors/TwoFactorConflict0000001',
+        },
+      }
+    })
+    await flushPromises()
+    await click(wrapper, '生成配置')
+    await wrapper.get('input[placeholder="请输入当前密码"]').setValue('WrongPass1')
+    await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
+    await click(wrapper, '启用两步验证')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('请输入当前密码'))
+
+    await click(wrapper, '启用两步验证')
+    expect(ElNotification.error).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: '启用两步验证失败',
+        message: '两步验证已启用',
+      }),
+    )
+    expect(wrapper.text()).toContain('已启用')
+    expect(wrapper.find('img').exists()).toBe(false)
   })
 
   it('初始状态加载中与失败时不渲染未启用或生成配置，重试加载成功后恢复交互', async () => {
@@ -704,6 +905,7 @@ describe('两步验证设置', () => {
 
       if (action === 'enable') {
         await click(wrapper, '生成配置')
+        await wrapper.get('input[placeholder="请输入当前密码"]').setValue('Pass123')
         await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
         await click(wrapper, '启用两步验证')
         expect(wrapper.text()).toContain('已启用')
@@ -787,10 +989,14 @@ describe('两步验证设置', () => {
     expect(enableBtn().attributes('disabled')).toBeUndefined()
 
     await enableCodeInput().setValue('654321')
+    await wrapper.get('input[placeholder="请输入当前密码"]').setValue('MyPass123')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(enableCalls()).toHaveLength(1)
-    expect(JSON.parse(String(enableCalls()[0]![0].data))).toEqual({ totp_code: '654321' })
+    expect(JSON.parse(String(enableCalls()[0]![0].data))).toEqual({
+      current_password: 'MyPass123',
+      totp_code: '654321',
+    })
     expect(wrapper.text()).toContain('已启用')
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('SECOND-SECRET')
@@ -812,6 +1018,7 @@ describe('两步验证设置', () => {
     await flushPromises()
 
     await click(wrapper, '生成配置')
+    await wrapper.get('input[placeholder="请输入当前密码"]').setValue('Pass123')
     await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
 
     const setupBtn = wrapper.findAll('button').find((b) => b.text() === '生成配置')!

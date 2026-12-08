@@ -2,7 +2,7 @@
   <div class="sync-directory-form-page" :class="{ 'is-mobile': checkIsMobile }">
     <PageHeader actions-position="start" actions-layout="stacked">
       <template #actions>
-        <el-button type="primary" :icon="ArrowLeft" @click="goBack" size="small" link>
+        <el-button type="primary" :icon="ArrowLeft" size="small" link @click="goBack">
           返回同步目录
         </el-button>
       </template>
@@ -14,18 +14,6 @@
         重新加载目录
       </el-button>
     </el-alert>
-
-    <div v-if="directoryUploadRulesFeedback" class="rules-load-alert">
-      <SettingsFeedbackAlert :status="directoryUploadRulesFeedback" :closable="false" />
-      <el-button
-        class="rules-load-alert__retry"
-        :loading="directoryUploadLoading"
-        :disabled="loading || directoryUploadLoading"
-        @click="reloadDirectoryUploadRules"
-      >
-        重新加载规则
-      </el-button>
-    </div>
 
     <section class="qms-card form-card">
       <el-form
@@ -39,10 +27,10 @@
       >
         <div class="form-section-title form-section-title--first">基础路径</div>
         <el-form-item
+          v-if="!isEditMode"
           label="同步源类型"
           prop="source_type"
           :error="getSyncPathFieldError('source_type')"
-          v-if="!isEditMode"
         >
           <el-select
             v-model="form.source_type"
@@ -54,7 +42,7 @@
               :key="typeItem.value"
               :label="typeItem.label"
               :value="typeItem.value"
-            ></el-option>
+            />
           </el-select>
           <div class="form-tip">
             <div v-if="form.source_type === 'local'">
@@ -65,10 +53,10 @@
           </div>
         </el-form-item>
         <el-form-item
+          v-if="form.source_type !== 'local' && !isEditMode"
           label="网盘账号"
           prop="account_id"
           :error="getSyncPathFieldError('account_id')"
-          v-if="form.source_type !== 'local' && !isEditMode"
         >
           <el-select
             v-model="form.account_id"
@@ -81,23 +69,23 @@
               :key="account.id"
               :label="account.name"
               :value="account.id"
-            ></el-option>
+            />
           </el-select>
           <div class="form-tip">选择用于同步的网盘账号</div>
         </el-form-item>
         <el-form-item
-          label="来源路径"
-          prop="base_cid"
-          :error="getSyncPathFieldError('base_cid')"
           v-if="
             (form.source_type !== 'local' && form.account_id) ||
             form.source_type === 'local' ||
             isEditMode
           "
+          label="来源路径"
+          prop="base_cid"
+          :error="getSyncPathFieldError('base_cid')"
         >
           <div class="pan-dir-input">
             <el-input v-model="form.base_cid" placeholder="点击选择按钮选择网盘目录" readonly />
-            <el-button type="primary" @click="openDirSelector(false)"> 选择目录 </el-button>
+            <el-button type="primary" @click="openDirSelector(false)">选择目录</el-button>
           </div>
           <div v-if="selectedDirPath" class="selected-path-inline">
             <span class="path-label">选中目录路径：</span>
@@ -106,29 +94,29 @@
           <div class="form-tip">选择网盘中要同步的目录</div>
         </el-form-item>
         <el-form-item
-          label="目标路径"
-          prop="local_path"
-          :error="getSyncPathFieldError('local_path')"
           v-if="
             (form.source_type !== 'local' && form.account_id) ||
             form.source_type === 'local' ||
             isEditMode
           "
+          label="目标路径"
+          prop="local_path"
+          :error="getSyncPathFieldError('local_path')"
         >
           <div class="pan-dir-input">
             <el-input v-model="form.local_path" placeholder="点击选择按钮选择本地目录" readonly />
-            <el-button type="primary" @click="openDirSelector(true)"> 选择目录 </el-button>
+            <el-button type="primary" @click="openDirSelector(true)">选择目录</el-button>
           </div>
           <div class="form-tip">选择本地目录作为 STRM 文件的存放位置</div>
         </el-form-item>
 
         <el-form-item
-          label="STRM 存放目录"
           v-if="
             (form.source_type !== 'local' && form.account_id) ||
             form.source_type === 'local' ||
             isEditMode
           "
+          label="STRM 存放目录"
         >
           <el-input
             v-model="form.strm_path"
@@ -404,40 +392,173 @@
             </div>
           </el-form-item>
         </template>
-
-        <DirectoryUploadRulesEditor
-          v-if="canConfigureDirectoryUpload"
-          :enabled="directoryUploadEnabled"
-          :rules="directoryUploadRules"
-          :rule-field-errors="directoryUploadRuleFieldErrors"
-          :disabled="formDisabled || directoryUploadLoading || directoryUploadRulesLoadFailed"
-          :is-mobile="checkIsMobile"
-          @toggle-enabled="handleDirectoryUploadEnabledChange"
-          @add-rule="addDirectoryUploadRule()"
-          @remove-rule="removeDirectoryUploadRule"
-          @update-rule="updateDirectoryUploadRule"
-          @select-monitor="openDirectoryUploadMonitorSelector"
-          @select-remote="openDirectoryUploadRemoteSelector"
-        />
       </el-form>
 
       <div class="form-footer">
         <el-button @click="goBack">取消</el-button>
         <el-button
           type="primary"
-          @click="handleSubmit"
           :loading="loading"
-          :disabled="
-            formDisabled ||
-            importStrmSettingsLoading ||
-            directoryUploadLoading ||
-            directoryUploadRulesLoadFailed
-          "
+          :disabled="formDisabled || importStrmSettingsLoading"
+          @click="handleSubmit"
         >
           {{ isEditMode ? '保存修改' : '确定添加' }}
         </el-button>
       </div>
     </section>
+
+    <!-- 编辑模式：轻量级「已绑定目录监控」卡片 -->
+    <section
+      v-if="isEditMode && directoryLoaded && form.source_type !== 'local'"
+      class="qms-card bound-uploads-card"
+    >
+      <div class="bound-uploads-card__header">
+        <div class="bound-uploads-card__heading">
+          <h2 class="bound-uploads-card__title">已绑定目录监控</h2>
+          <p class="bound-uploads-card__desc">
+            管理绑定到当前同步目录的本地监控上传规则；规则配置与同步目录分开保存，互不影响。
+          </p>
+        </div>
+        <div class="bound-uploads-card__actions">
+          <el-button
+            size="small"
+            :icon="Link"
+            :disabled="boundRulesLoading"
+            @click="openBindExistingDialog"
+          >
+            绑定已有独立规则
+          </el-button>
+          <el-button type="primary" size="small" :icon="Plus" @click="createAndBindDirectoryUpload">
+            新建并绑定
+          </el-button>
+        </div>
+      </div>
+
+      <div v-if="boundRulesFeedback" class="bound-rules-alert">
+        <SettingsFeedbackAlert :status="boundRulesFeedback" :closable="false" />
+        <el-button
+          size="small"
+          :loading="boundRulesLoading"
+          @click="loadBoundDirectoryUploads(form.id)"
+        >
+          重新加载
+        </el-button>
+      </div>
+
+      <div v-else-if="boundRulesLoading" class="bound-uploads-empty">正在加载已绑定目录监控…</div>
+
+      <div v-else-if="boundRules.length === 0" class="bound-uploads-empty">
+        暂无绑定到当前同步目录的目录监控规则，可点击上方“新建并绑定”或“绑定已有独立规则”。
+      </div>
+
+      <div v-else class="qms-grouped-list bound-rules-list">
+        <div v-for="rule in boundRules" :key="rule.id" class="qms-grouped-row bound-rule-row">
+          <div class="bound-rule-info">
+            <div class="bound-rule-title">
+              <span class="bound-rule-id qms-tabular">#{{ rule.id }}</span>
+              <span class="bound-rule-name">{{ rule.name?.trim() || rule.monitor_path }}</span>
+              <el-tag :type="rule.enabled ? 'success' : 'info'" size="small" effect="light">
+                {{ rule.enabled ? '已启用' : '已停用' }}
+              </el-tag>
+            </div>
+            <div class="bound-rule-paths qms-mono">
+              <span>{{ rule.monitor_path }}</span>
+              <span class="bound-rule-arrow">→</span>
+              <span>{{ rule.remote_root_path }}</span>
+            </div>
+          </div>
+          <div class="bound-rule-actions">
+            <el-button
+              size="small"
+              link
+              type="primary"
+              :icon="Edit"
+              @click="editBoundDirectoryUpload(rule.id)"
+            >
+              编辑
+            </el-button>
+            <InlineConfirmPopover
+              title="确定解绑该目录监控规则吗？"
+              description="解绑后该规则将转为独立监控，并保留当前同步目录的 STRM 输出设置。"
+              confirm-text="确定解绑"
+              confirm-type="warning"
+              :loading="isUnbindingRule(rule.id)"
+              :disabled="isUnbindingRule(rule.id)"
+              @confirm="handleUnbindRule(rule)"
+            >
+              <template #reference>
+                <el-button
+                  size="small"
+                  link
+                  type="warning"
+                  :loading="isUnbindingRule(rule.id)"
+                  :disabled="isUnbindingRule(rule.id)"
+                >
+                  解绑
+                </el-button>
+              </template>
+            </InlineConfirmPopover>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <el-dialog
+      v-model="showBindExistingDialog"
+      title="绑定已有独立目录监控规则"
+      width="min(520px, calc(100vw - 32px))"
+      :close-on-click-modal="!bindExistingSaving"
+      :close-on-press-escape="!bindExistingSaving"
+      :show-close="!bindExistingSaving"
+      destroy-on-close
+    >
+      <div class="bind-dialog-body">
+        <p class="bind-dialog-tip">
+          仅列出与当前同步目录网盘来源和账号一致的独立监控规则。绑定后规则的远端目标需位于当前同步目录路径下。
+        </p>
+
+        <div v-if="unboundRulesLoading" class="bound-uploads-empty">正在加载独立监控规则…</div>
+
+        <el-alert
+          v-else-if="compatibleUnboundRules.length === 0"
+          type="info"
+          :closable="false"
+          show-icon
+          title="暂无可绑定的独立目录监控规则"
+          description="您可以点击“新建并绑定”直接为当前同步目录创建一条监控规则。"
+        />
+
+        <el-select
+          v-else
+          v-model="selectedUnboundRuleId"
+          placeholder="请选择独立监控规则"
+          class="bind-dialog-select"
+          :disabled="bindExistingSaving"
+        >
+          <el-option
+            v-for="rule in compatibleUnboundRules"
+            :key="rule.id"
+            :label="`#${rule.id} · ${rule.name?.trim() || rule.monitor_path} → ${rule.remote_root_path}`"
+            :value="rule.id"
+          />
+        </el-select>
+      </div>
+      <template #footer>
+        <div class="bind-dialog-footer">
+          <el-button :disabled="bindExistingSaving" @click="showBindExistingDialog = false">
+            取消
+          </el-button>
+          <el-button
+            type="primary"
+            :loading="bindExistingSaving"
+            :disabled="!selectedUnboundRuleId || bindExistingSaving"
+            @click="confirmBindExistingRule"
+          >
+            确定绑定
+          </el-button>
+        </div>
+      </template>
+    </el-dialog>
 
     <el-dialog
       v-model="showDirDialog"
@@ -464,12 +585,20 @@
 
 <script setup lang="ts">
 import { fetchSystemVersion } from '@/api/systemInfo'
-import { fetchStrmSettings, systemSettingsPublicMessages } from '@/api/systemSettings'
+import { fetchStrmDefaults, systemSettingsPublicMessages } from '@/api/systemSettings'
+import {
+  bindDirectoryUpload,
+  directoryUploadPublicMessages,
+  listDirectoryUploads,
+  unbindDirectoryUpload,
+} from '@/api/directoryUploads'
 import PageHeader from '@/components/common/PageHeader.vue'
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import { STRM_CUSTOM_OPTIONS } from '@/constants/validation'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
+import { showOperationResult } from '@/utils/operationFeedback'
 import { accountPublicMessages, listAccounts } from '@/api/accounts'
 import {
   computed,
@@ -483,18 +612,13 @@ import {
 } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { ArrowLeft } from '@element-plus/icons-vue'
+import { ArrowLeft, Edit, Link, Plus } from '@element-plus/icons-vue'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useCronPreview } from '@/composables/useCronPreview'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { navigateBackOrReplace } from '@/utils/navigation'
 import { sourceTypeOptions } from '@/utils/sourceTypeUtils'
-import {
-  fetchSyncPath,
-  fetchDirectoryUploadRules,
-  syncPathPublicMessages,
-  type SaveSyncPathPayload,
-} from '@/api/syncPaths'
+import { fetchSyncPath, syncPathPublicMessages, type SaveSyncPathPayload } from '@/api/syncPaths'
 import { useSyncDirectorySave } from '@/composables/useSyncDirectorySave'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
 import SettingsFeedbackAlert, {
@@ -503,11 +627,6 @@ import SettingsFeedbackAlert, {
 import CronPreviewInput, {
   DEFAULT_CRON_PRESET_EXAMPLES,
 } from '@/components/common/CronPreviewInput.vue'
-import DirectoryUploadRulesEditor, {
-  type DirectoryUploadRuleField,
-  type DirectoryUploadRuleFieldErrors,
-  type DirectoryUploadRuleForm,
-} from '@/components/sync/DirectoryUploadRulesEditor.vue'
 import StrmRegexInput from '@/components/sync/StrmRegexInput.vue'
 import { strmRegexListError } from '@/utils/strmRegex'
 import DirectorySelector from '@/components/files/DirectorySelector.vue'
@@ -522,12 +641,7 @@ interface VersionInfo {
   isRelease: boolean
 }
 
-type DirectorySelectTarget = 'source' | 'strmLocal' | 'uploadMonitor' | 'uploadRemote'
-
-type DirectoryUploadRuleFormSeed = Partial<DirectoryUploadRule> & {
-  clientId?: number
-  autoCreated?: boolean
-}
+type DirectorySelectTarget = 'source' | 'strmLocal'
 
 const http = useHttpClient()
 const syncDirectorySave = useSyncDirectorySave(http)
@@ -552,7 +666,6 @@ const form = reactive({
   base_cid: '',
   strm_path: '',
   source_type: '',
-  baidu_sync_method: 1 as 1 | 2,
   account_id: '' as string | number,
   custom_config: false,
   video_ext: [] as string[],
@@ -569,7 +682,6 @@ const form = reactive({
   check_meta_mtime: STRM_CUSTOM_OPTIONS.checkMetaMtime[0] as -1 | 0 | 1,
   cron: '',
   enable_cron: false,
-  directory_upload_enabled: false,
   strm_base_url: '',
 })
 
@@ -580,7 +692,7 @@ function generateCreateIdempotencyKey() {
 const formRules: FormRules = {
   exclude_name_regex: [
     {
-      validator: (rule, value: string[], callback) => {
+      validator: (_rule, value: string[], callback) => {
         const error = strmRegexListError(value)
         callback(error ? new Error(error) : undefined)
       },
@@ -609,54 +721,61 @@ const tempSelectedDir = ref<DirInfo | null>(null)
 const initialRootId = ref('')
 const initialRootPath = ref('')
 const directorySelectTarget = ref<DirectorySelectTarget>('source')
-const directoryDialogTitle = computed(() => {
-  const titles: Record<DirectorySelectTarget, string> = {
-    source: '选择网盘来源目录',
-    strmLocal: '选择 STRM 存放目录',
-    uploadMonitor: '选择监控目录',
-    uploadRemote: '选择上传目标目录',
-  }
-  return titles[directorySelectTarget.value]
-})
+const directoryDialogTitle = computed(() =>
+  directorySelectTarget.value === 'strmLocal' ? '选择 STRM 存放目录' : '选择网盘来源目录',
+)
 const selectedSourceType = ref('')
 const selectedAccountId: Ref<number | string> = ref(0)
-const activeDirectoryUploadRuleClientId = ref<number | null>(null)
 
 const versionInfo = ref<VersionInfo | null>(null)
 
 const accountsRequestGate = useActiveRequestGate()
 const directoryRequestGate = useActiveRequestGate()
-const directoryUploadRulesRequestGate = useActiveRequestGate()
+const boundRulesGate = useActiveRequestGate()
+const unboundRulesGate = useActiveRequestGate()
 const importStrmGate = useActiveRequestGate()
 const syncCronExamples = DEFAULT_CRON_PRESET_EXAMPLES.slice(0, 3)
 const strmExample = ref('')
-const directoryUploadLoading = ref(false)
-const directoryUploadRulesLoadFailed = ref(false)
-const directoryUploadRulesLoadError = shallowRef('')
-const directoryUploadRules = ref<DirectoryUploadRuleForm[]>([])
-const directoryUploadRuleFieldErrors = ref<Record<number, DirectoryUploadRuleFieldErrors>>({})
 const syncPathFieldErrors = ref<Partial<Record<keyof typeof form, string>>>({})
-let nextDirectoryUploadRuleClientId = 1
 
-const directoryUploadRulesFeedback = computed<SettingsFeedback | null>(() =>
-  directoryUploadRulesLoadFailed.value && directoryUploadRulesLoadError.value
+// 轻量级已绑定目录监控状态
+const boundRules = ref<DirectoryUploadRule[]>([])
+const boundRulesLoading = ref(false)
+const boundRulesLoadError = shallowRef('')
+const unbindingRuleIds = ref<Set<number>>(new Set())
+const isUnbindingRule = (id: number) => unbindingRuleIds.value.has(id)
+
+const showBindExistingDialog = ref(false)
+const unboundRules = ref<DirectoryUploadRule[]>([])
+const unboundRulesLoading = ref(false)
+const selectedUnboundRuleId = ref<number | undefined>(undefined)
+const bindExistingSaving = ref(false)
+
+const boundRulesFeedback = computed<SettingsFeedback | null>(() =>
+  boundRulesLoadError.value
     ? {
         type: 'error',
-        title: '目录监控上传规则加载失败',
-        description: directoryUploadRulesLoadError.value,
+        title: '加载已绑定目录监控失败',
+        description: boundRulesLoadError.value,
       }
     : null,
 )
 
-const canConfigureDirectoryUpload = computed(
-  () => form.source_type === '115' && (isEditMode.value || !!form.account_id),
+const compatibleUnboundRules = computed(() =>
+  unboundRules.value.filter((rule) => {
+    if (rule.source_type && form.source_type && rule.source_type !== form.source_type) {
+      return false
+    }
+    if (
+      rule.account_id > 0 &&
+      Number(form.account_id) > 0 &&
+      rule.account_id !== Number(form.account_id)
+    ) {
+      return false
+    }
+    return true
+  }),
 )
-const directoryUploadEnabled = computed({
-  get: () => form.directory_upload_enabled,
-  set: (enabled: boolean) => {
-    form.directory_upload_enabled = enabled
-  },
-})
 
 const getSyncPathFieldError = (field: keyof typeof form): string =>
   syncPathFieldErrors.value[field] || ''
@@ -681,44 +800,6 @@ const setSyncPathFieldError = (field: string, message: string) => {
   }
 }
 
-const createDirectoryUploadRuleForm = (
-  rule: DirectoryUploadRuleFormSeed = {},
-): DirectoryUploadRuleForm => ({
-  clientId: nextDirectoryUploadRuleClientId++,
-  id: rule.id || 0,
-  autoCreated: rule.autoCreated === true,
-  enabled: rule.enabled === true,
-  monitor_path: rule.monitor_path || '',
-  remote_root_path: rule.remote_root_path || '',
-  remote_root_id: rule.remote_root_id || '',
-  recursive: rule.recursive !== false,
-  watch_mode: rule.watch_mode || 'auto',
-  upload_metadata: rule.upload_metadata === true,
-  startup_scan_enabled: rule.startup_scan_enabled !== false,
-  processed_cache_ttl_seconds: rule.processed_cache_ttl_seconds || 600,
-  delete_source_after_success: rule.delete_source_after_success === true,
-  overwrite_mode: rule.overwrite_mode || 'skip_same',
-  ignore_patterns: Array.isArray(rule.ignore_patterns) ? rule.ignore_patterns : [],
-})
-
-const resetDirectoryUploadRules = () => {
-  directoryUploadRulesRequestGate.invalidate()
-  directoryUploadLoading.value = false
-  form.directory_upload_enabled = false
-  directoryUploadRulesLoadFailed.value = false
-  directoryUploadRulesLoadError.value = ''
-  directoryUploadRules.value = []
-  directoryUploadRuleFieldErrors.value = {}
-  activeDirectoryUploadRuleClientId.value = null
-}
-
-const fillDirectoryUploadRules = (rules: DirectoryUploadRule[]) => {
-  directoryUploadRulesLoadFailed.value = false
-  directoryUploadRulesLoadError.value = ''
-  directoryUploadRules.value = rules.map((rule) => createDirectoryUploadRuleForm(rule))
-  directoryUploadRuleFieldErrors.value = {}
-}
-
 const reportRequestError = (error: unknown, fallbackMessage: string) => {
   return notifyHttpError(error, fallbackMessage, {
     publicMessages: { ...systemSettingsPublicMessages, ...syncPathPublicMessages },
@@ -726,420 +807,143 @@ const reportRequestError = (error: unknown, fallbackMessage: string) => {
   })
 }
 
-const loadDirectoryUploadRules = async (syncPathId: number) => {
-  if (!directoryUploadRulesRequestGate.isActive()) return
-  const requestId = directoryUploadRulesRequestGate.next()
-  if (!syncPathId || form.source_type !== '115') {
-    resetDirectoryUploadRules()
+const loadBoundDirectoryUploads = async (syncPathId: number) => {
+  if (!boundRulesGate.isActive() || !syncPathId || form.source_type === 'local') {
+    boundRules.value = []
+    boundRulesLoadError.value = ''
     return
   }
-
+  const requestId = boundRulesGate.next()
+  boundRulesLoading.value = true
+  boundRulesLoadError.value = ''
   try {
-    directoryUploadLoading.value = true
-    const rules = await fetchDirectoryUploadRules(http, syncPathId)
-    if (!directoryUploadRulesRequestGate.isCurrent(requestId)) return
-    if (rules.length > 0) {
-      fillDirectoryUploadRules(rules)
-    } else {
-      directoryUploadRulesLoadFailed.value = false
-      directoryUploadRulesLoadError.value = ''
-      directoryUploadRules.value = []
-      directoryUploadRuleFieldErrors.value = {}
-      activeDirectoryUploadRuleClientId.value = null
-    }
+    const result = await listDirectoryUploads(http, { sync_path_id: syncPathId })
+    if (!boundRulesGate.isCurrent(requestId)) return
+    boundRules.value = result.items
   } catch (error) {
-    if (!directoryUploadRulesRequestGate.isCurrent(requestId)) return
-    directoryUploadRulesLoadFailed.value = true
-    const failure = parseHttpError(error, {
-      publicMessages: { ...systemSettingsPublicMessages, ...syncPathPublicMessages },
-      fallbackMessage: '加载目录监控上传配置失败',
+    if (!boundRulesGate.isCurrent(requestId)) return
+    const parsed = parseHttpError(error, {
+      fallbackMessage: '加载已绑定目录监控失败',
+      publicMessages: directoryUploadPublicMessages,
     })
-    if (failure.shouldNotify) {
-      directoryUploadRulesLoadError.value = failure.message
-      console.error('加载目录监控上传配置失败', failure.diagnostics)
+    if (parsed.shouldNotify) {
+      boundRulesLoadError.value = parsed.message
+      console.error('加载已绑定目录监控失败：', parsed.diagnostics)
     }
   } finally {
-    if (directoryUploadRulesRequestGate.isCurrent(requestId)) {
-      directoryUploadLoading.value = false
+    if (boundRulesGate.isCurrent(requestId)) {
+      boundRulesLoading.value = false
     }
   }
 }
 
-const reloadDirectoryUploadRules = () => {
-  if (
-    !directoryRequestGate.isActive() ||
-    loading.value ||
-    directoryUploadLoading.value ||
-    !form.id
-  ) {
-    return
+const openBindExistingDialog = async () => {
+  if (!unboundRulesGate.isActive()) return
+  selectedUnboundRuleId.value = undefined
+  showBindExistingDialog.value = true
+  const requestId = unboundRulesGate.next()
+  unboundRulesLoading.value = true
+  try {
+    const result = await listDirectoryUploads(http, { unbound: true })
+    if (!unboundRulesGate.isCurrent(requestId)) return
+    unboundRules.value = result.items
+  } catch (error) {
+    if (!unboundRulesGate.isCurrent(requestId)) return
+    unboundRules.value = []
+    notifyHttpError(error, '加载独立目录监控规则失败', {
+      fallbackMessage: '加载独立目录监控规则失败',
+      publicMessages: directoryUploadPublicMessages,
+    })
+  } finally {
+    if (unboundRulesGate.isCurrent(requestId)) {
+      unboundRulesLoading.value = false
+    }
   }
-  void loadDirectoryUploadRules(form.id)
 }
 
-const trimTrailingSlash = (value: string): string => {
-  if (value === '/') {
-    return value
+const confirmBindExistingRule = async () => {
+  const ruleId = selectedUnboundRuleId.value
+  if (!boundRulesGate.isActive() || !ruleId || !form.id || bindExistingSaving.value) return
+  bindExistingSaving.value = true
+  try {
+    const result = await bindDirectoryUpload(http, ruleId, form.id)
+    if (!boundRulesGate.isActive()) return
+    showBindExistingDialog.value = false
+    showOperationResult(result, '已绑定到当前同步目录', { includeFallbackWithWarnings: false })
+    void loadBoundDirectoryUploads(form.id)
+  } catch (error) {
+    if (!boundRulesGate.isActive()) return
+    notifyHttpError(error, '绑定目录监控规则失败', {
+      fallbackMessage: '绑定目录监控规则失败',
+      publicMessages: directoryUploadPublicMessages,
+    })
+  } finally {
+    bindExistingSaving.value = false
   }
-  return value.replace(/\/+$/, '')
 }
 
-const normalizeLocalPathForCompare = (value: string): string => {
-  let normalized = trimTrailingSlash(value.trim().replace(/\\/g, '/').replace(/\/+/g, '/'))
-  if (versionInfo.value?.isWindows) {
-    normalized = normalized.toLowerCase()
+const handleUnbindRule = async (rule: DirectoryUploadRule) => {
+  const id = rule.id
+  if (!boundRulesGate.isActive() || unbindingRuleIds.value.has(id)) return
+  unbindingRuleIds.value.add(id)
+  try {
+    const result = await unbindDirectoryUpload(http, id)
+    if (!boundRulesGate.isActive()) return
+    boundRules.value = boundRules.value.filter((item) => item.id !== id)
+    showOperationResult(result, '已解绑为独立监控规则', { includeFallbackWithWarnings: false })
+  } catch (error) {
+    if (!boundRulesGate.isActive()) return
+    notifyHttpError(error, '解绑目录监控规则失败', {
+      fallbackMessage: '解绑目录监控规则失败',
+      publicMessages: directoryUploadPublicMessages,
+    })
+  } finally {
+    unbindingRuleIds.value.delete(id)
   }
-  return normalized
 }
 
-const normalizeRemotePathForCompare = (value: string): string => {
-  let normalized = value.trim().replace(/\\/g, '/').replace(/\/+/g, '/')
-  if (!normalized) {
-    return ''
-  }
-  if (!normalized.startsWith('/')) {
-    normalized = `/${normalized}`
-  }
-  return trimTrailingSlash(normalized) || '/'
+const createAndBindDirectoryUpload = () => {
+  void router.push({
+    name: 'directory-upload-add',
+    query: { sync_path_id: String(form.id) },
+  })
 }
 
-const isNormalizedPathInside = (path: string, parent: string): boolean => {
-  if (!path || !parent || path === parent) {
-    return false
-  }
-  if (parent === '/') {
-    return path.startsWith('/')
-  }
-  return path.startsWith(`${parent}/`)
+const editBoundDirectoryUpload = (ruleId: number) => {
+  void router.push({
+    name: 'directory-upload-edit',
+    params: { id: ruleId },
+  })
 }
 
-const isRemotePathWithin = (path: string, parent: string): boolean => {
-  const normalizedPath = normalizeRemotePathForCompare(path)
-  const normalizedParent = normalizeRemotePathForCompare(parent)
-  return (
-    normalizedPath === normalizedParent || isNormalizedPathInside(normalizedPath, normalizedParent)
-  )
-}
-
-const hasDirectoryUploadRuleContent = (rule: DirectoryUploadRuleForm): boolean => {
-  return (
-    !!rule.monitor_path.trim() ||
-    !!rule.remote_root_path.trim() ||
-    !!rule.remote_root_id.trim() ||
-    rule.id > 0
-  )
-}
-
-const activeDirectoryUploadRules = () => directoryUploadRules.value.filter((rule) => rule.enabled)
-
-const getDirectoryUploadRulesToSave = () =>
-  directoryUploadRules.value.filter((rule) => rule.enabled || hasDirectoryUploadRuleContent(rule))
-
-const addDirectoryUploadRule = (autoCreated = false) => {
-  form.directory_upload_enabled = true
-  directoryUploadRules.value.push(
-    createDirectoryUploadRuleForm({
-      autoCreated,
-      enabled: true,
-      remote_root_path: selectedDirPath.value || form.remote_path || '',
-      remote_root_id: form.base_cid || '',
-    }),
-  )
-}
-
-const removeDirectoryUploadRule = (clientId: number) => {
-  directoryUploadRules.value = directoryUploadRules.value.filter(
-    (item) => item.clientId !== clientId,
-  )
-  clearDirectoryUploadRuleFieldErrors(clientId)
-}
-
-const updateDirectoryUploadRule = (clientId: number, patch: Partial<DirectoryUploadRuleForm>) => {
-  const rule = getDirectoryUploadRuleByClientId(clientId)
-  if (!rule) return
-  Object.assign(rule, patch)
-}
-
-const removeCanceledDirectoryUploadDraftRules = () => {
-  directoryUploadRules.value = directoryUploadRules.value.filter(
-    (rule) => !(rule.id === 0 && rule.autoCreated && !rule.monitor_path.trim()),
-  )
-}
-
-const clearDirectoryUploadRuleFieldErrors = (clientId: number) => {
-  if (!directoryUploadRuleFieldErrors.value[clientId]) {
-    return
-  }
-  const nextErrors = { ...directoryUploadRuleFieldErrors.value }
-  delete nextErrors[clientId]
-  directoryUploadRuleFieldErrors.value = nextErrors
-}
-
-const clearDirectoryUploadRuleFieldError = (clientId: number, field: DirectoryUploadRuleField) => {
-  const currentRuleErrors = directoryUploadRuleFieldErrors.value[clientId]
-  if (!currentRuleErrors?.[field]) {
-    return
-  }
-  const nextRuleErrors = { ...currentRuleErrors }
-  delete nextRuleErrors[field]
-
-  const nextErrors = { ...directoryUploadRuleFieldErrors.value }
-  if (Object.keys(nextRuleErrors).length > 0) {
-    nextErrors[clientId] = nextRuleErrors
-  } else {
-    delete nextErrors[clientId]
-  }
-  directoryUploadRuleFieldErrors.value = nextErrors
-}
-
-const setDirectoryUploadRuleFieldError = (
-  clientId: number,
-  field: DirectoryUploadRuleField,
-  message: string,
-) => {
-  directoryUploadRuleFieldErrors.value = {
-    ...directoryUploadRuleFieldErrors.value,
-    [clientId]: {
-      ...directoryUploadRuleFieldErrors.value[clientId],
-      [field]: message,
+const buildSaveSyncPathPayload = (): SaveSyncPathPayload => ({
+  sync_path: {
+    source_type: form.source_type.trim(),
+    account_id: Number(form.account_id) || 0,
+    base_cid: form.base_cid.trim(),
+    local_path: form.local_path.trim(),
+    remote_path: selectedDirPath.value,
+    ...(form.root_path_parts ? { root_path_parts: form.root_path_parts } : {}),
+    enable_cron: form.enable_cron,
+    custom_config: form.custom_config,
+    setting: {
+      local_proxy: 0,
+      strm_base_url: form.strm_base_url.trim(),
+      cron: form.cron.trim(),
+      min_video_size: form.min_video_size,
+      video_ext_arr: form.video_ext,
+      meta_ext_arr: form.meta_ext,
+      exclude_name_arr: form.exclude_name,
+      exclude_name_regex_arr: form.exclude_name_regex,
+      upload_meta: form.upload_meta,
+      download_meta: form.download_meta,
+      delete_dir: form.delete_dir,
+      add_path: form.add_path,
+      check_meta_mtime: form.check_meta_mtime,
     },
-  }
-}
-
-const isIncompleteDirectoryUploadRule = (rule: DirectoryUploadRuleForm): boolean => {
-  if (!hasDirectoryUploadRuleContent(rule)) {
-    return false
-  }
-  return !rule.monitor_path.trim() || !rule.remote_root_path.trim() || !rule.remote_root_id.trim()
-}
-
-const markDirectoryUploadRuleRequiredFieldErrors = (rules: DirectoryUploadRuleForm[]): boolean => {
-  const nextErrors: Record<number, DirectoryUploadRuleFieldErrors> = {}
-  for (const rule of rules) {
-    const ruleErrors: DirectoryUploadRuleFieldErrors = {}
-    if (!rule.monitor_path.trim()) {
-      ruleErrors.monitor_path = '请选择目录监控上传的监控目录'
-    }
-    if (!rule.remote_root_path.trim()) {
-      ruleErrors.remote_root_path = '请选择目录监控上传的目标目录'
-    }
-    if (!rule.remote_root_id.trim()) {
-      ruleErrors.remote_root_id = '请选择目录监控上传的目标目录'
-    }
-    if (Object.keys(ruleErrors).length > 0) {
-      nextErrors[rule.clientId] = ruleErrors
-    }
-  }
-  directoryUploadRuleFieldErrors.value = nextErrors
-  return Object.keys(nextErrors).length === 0
-}
-
-const hasIncompleteManualDirectoryUploadDraftRules = (): boolean =>
-  getDirectoryUploadRulesToSave().some(
-    (rule) => rule.id === 0 && !rule.autoCreated && isIncompleteDirectoryUploadRule(rule),
-  )
-
-const hasIncompleteDirectoryUploadRulesToSave = (): boolean =>
-  getDirectoryUploadRulesToSave().some((rule) => isIncompleteDirectoryUploadRule(rule))
-
-const handleDirectoryUploadEnabledChange = (enabled: boolean | string | number) => {
-  const nextEnabled = enabled === true
-  if (!nextEnabled) {
-    removeCanceledDirectoryUploadDraftRules()
-    const requiredFieldsCompleted = markDirectoryUploadRuleRequiredFieldErrors(
-      getDirectoryUploadRulesToSave(),
-    )
-    if (
-      !requiredFieldsCompleted &&
-      (hasIncompleteManualDirectoryUploadDraftRules() || hasIncompleteDirectoryUploadRulesToSave())
-    ) {
-      form.directory_upload_enabled = true
-      ElMessage.error('请补完整目录监控上传规则，或删除未完成的规则后再关闭')
-      return
-    }
-    form.directory_upload_enabled = false
-    return
-  }
-  form.directory_upload_enabled = true
-  if (nextEnabled) {
-    if (directoryUploadRules.value.length === 0) {
-      addDirectoryUploadRule(true)
-    }
-  }
-}
-
-const getDirectoryUploadRuleByClientId = (
-  clientId: number | null,
-): DirectoryUploadRuleForm | undefined => {
-  if (clientId === null) {
-    return undefined
-  }
-  return directoryUploadRules.value.find((rule) => rule.clientId === clientId)
-}
-
-const validateDirectoryUploadRuleConflicts = (rules: DirectoryUploadRuleForm[]): boolean => {
-  const scopeKeys = new Set<string>()
-  for (const rule of rules) {
-    const monitorPath = normalizeLocalPathForCompare(rule.monitor_path)
-    const remoteRootPath = normalizeRemotePathForCompare(rule.remote_root_path)
-    const scopeKey = `${monitorPath}\n${remoteRootPath}\n${rule.remote_root_id.trim()}`
-    if (scopeKeys.has(scopeKey)) {
-      ElMessage.error('目录监控上传存在重复规则，请检查监控目录和目标目录')
-      return false
-    }
-    scopeKeys.add(scopeKey)
-  }
-
-  const enabledRules = rules.filter((rule) => rule.enabled)
-  for (let i = 0; i < enabledRules.length; i++) {
-    const current = enabledRules[i]
-    const currentPath = normalizeLocalPathForCompare(current.monitor_path)
-    for (const other of enabledRules.slice(i + 1)) {
-      const otherPath = normalizeLocalPathForCompare(other.monitor_path)
-      if (currentPath === otherPath) {
-        ElMessage.error('目录监控上传的监控目录不能重复')
-        return false
-      }
-      if (current.recursive && isNormalizedPathInside(otherPath, currentPath)) {
-        ElMessage.error('目录监控上传的监控目录不能位于另一个递归监控目录下')
-        return false
-      }
-      if (other.recursive && isNormalizedPathInside(currentPath, otherPath)) {
-        ElMessage.error('目录监控上传的监控目录不能位于另一个递归监控目录下')
-        return false
-      }
-    }
-  }
-  return true
-}
-
-const validateDirectoryUploadRulePathBoundaries = (rules: DirectoryUploadRuleForm[]): boolean => {
-  const syncRemotePath = selectedDirPath.value || form.remote_path
-  const localPath = normalizeLocalPathForCompare(form.local_path)
-  const strmPath = normalizeLocalPathForCompare(form.strm_path)
-
-  for (const rule of rules) {
-    const monitorPath = normalizeLocalPathForCompare(rule.monitor_path)
-    if (localPath && monitorPath === localPath) {
-      setDirectoryUploadRuleFieldError(
-        rule.clientId,
-        'monitor_path',
-        '监控目录不能等于 STRM 本地目录',
-      )
-      ElMessage.error('目录监控上传的监控目录不能等于 STRM 本地目录')
-      return false
-    }
-    if (strmPath && (monitorPath === strmPath || isNormalizedPathInside(monitorPath, strmPath))) {
-      setDirectoryUploadRuleFieldError(
-        rule.clientId,
-        'monitor_path',
-        '监控目录不能位于 STRM 存放目录下',
-      )
-      ElMessage.error('目录监控上传的监控目录不能位于 STRM 存放目录下')
-      return false
-    }
-    if (strmPath && rule.recursive && isNormalizedPathInside(strmPath, monitorPath)) {
-      setDirectoryUploadRuleFieldError(
-        rule.clientId,
-        'monitor_path',
-        '递归监控目录不能包含 STRM 存放目录',
-      )
-      ElMessage.error('目录监控上传的递归监控目录不能包含 STRM 存放目录')
-      return false
-    }
-    if (!isRemotePathWithin(rule.remote_root_path, syncRemotePath)) {
-      setDirectoryUploadRuleFieldError(
-        rule.clientId,
-        'remote_root_path',
-        '目标目录必须位于当前同步来源目录下',
-      )
-      ElMessage.error('目录监控上传的目标目录必须位于当前同步来源目录下')
-      return false
-    }
-  }
-  return true
-}
-
-const validateDirectoryUploadRules = (): boolean => {
-  if (!canConfigureDirectoryUpload.value) {
-    return true
-  }
-  const rulesToSave = getDirectoryUploadRulesToSave()
-  const enabledRules = activeDirectoryUploadRules()
-  if (!form.directory_upload_enabled && rulesToSave.length === 0) {
-    return true
-  }
-  if (form.directory_upload_enabled && enabledRules.length === 0) {
-    ElMessage.error('请至少启用一个目录监控上传规则')
-    return false
-  }
-  if (!markDirectoryUploadRuleRequiredFieldErrors(rulesToSave)) {
-    if (rulesToSave.some((rule) => !rule.monitor_path.trim())) {
-      ElMessage.error('请选择目录监控上传的监控目录')
-    } else {
-      ElMessage.error('请选择目录监控上传的目标目录')
-    }
-    return false
-  }
-  if (!validateDirectoryUploadRulePathBoundaries(rulesToSave)) {
-    return false
-  }
-  return validateDirectoryUploadRuleConflicts(rulesToSave)
-}
-
-const buildDirectoryUploadPayload = (rule: DirectoryUploadRuleForm) => ({
-  client_id: String(rule.clientId),
-  id: rule.id,
-  enabled: rule.enabled,
-  monitor_path: rule.monitor_path.trim(),
-  remote_root_path: rule.remote_root_path.trim(),
-  remote_root_id: rule.remote_root_id.trim(),
-  recursive: rule.recursive,
-  watch_mode: rule.watch_mode,
-  upload_metadata: rule.upload_metadata,
-  startup_scan_enabled: rule.startup_scan_enabled,
-  processed_cache_ttl_seconds: rule.processed_cache_ttl_seconds,
-  delete_source_after_success: rule.delete_source_after_success,
-  ignore_patterns: rule.ignore_patterns,
-  overwrite_mode: rule.overwrite_mode,
+  },
+  directory_upload: null,
 })
-
-const buildSaveSyncPathPayload = (): SaveSyncPathPayload => {
-  const rulesToSave = getDirectoryUploadRulesToSave()
-  return {
-    sync_path: {
-      source_type: form.source_type.trim(),
-      account_id: Number(form.account_id) || 0,
-      base_cid: form.base_cid.trim(),
-      local_path: form.local_path.trim(),
-      remote_path: selectedDirPath.value,
-      ...(form.root_path_parts ? { root_path_parts: form.root_path_parts } : {}),
-      enable_cron: form.enable_cron,
-      custom_config: form.custom_config,
-      setting: {
-        local_proxy: 0,
-        strm_base_url: form.strm_base_url.trim(),
-        cron: form.cron.trim(),
-        min_video_size: form.min_video_size,
-        video_ext_arr: form.video_ext,
-        meta_ext_arr: form.meta_ext,
-        exclude_name_arr: form.exclude_name,
-        exclude_name_regex_arr: form.exclude_name_regex,
-        upload_meta: form.upload_meta,
-        download_meta: form.download_meta,
-        delete_dir: form.delete_dir,
-        add_path: form.add_path,
-        check_meta_mtime: form.check_meta_mtime,
-      },
-    },
-    directory_upload: canConfigureDirectoryUpload.value
-      ? {
-          enabled: form.directory_upload_enabled,
-          rules: rulesToSave.map(buildDirectoryUploadPayload),
-        }
-      : null,
-  }
-}
 
 const {
   cronTimes,
@@ -1162,7 +966,7 @@ const importFromStrmSettings = async (
   const requestId = importStrmGate.next()
   try {
     importStrmSettingsLoading.value = true
-    const data = await fetchStrmSettings(http)
+    const data = await fetchStrmDefaults(http)
     if (!importStrmGate.isCurrent(requestId)) return
 
     if (data) {
@@ -1237,11 +1041,6 @@ const handleAccountChange = () => {
   selectedRootLocalPath.value = ''
   form.remote_path = ''
   selectedDirPath.value = ''
-  directoryUploadRules.value.forEach((rule) => {
-    rule.remote_root_id = ''
-    rule.remote_root_path = ''
-  })
-  directoryUploadRuleFieldErrors.value = {}
   showDirDialog.value = false
   tempSelectedDir.value = null
   initialRootId.value = ''
@@ -1249,7 +1048,6 @@ const handleAccountChange = () => {
   selectedSourceType.value = ''
   selectedAccountId.value = 0
   directorySelectTarget.value = 'source'
-  activeDirectoryUploadRuleClientId.value = null
   updateStrmPath()
 }
 
@@ -1263,9 +1061,6 @@ const handleSourceTypeChange = () => {
   } else {
     accountsRequestGate.invalidate()
     accountsLoading.value = false
-  }
-  if (form.source_type !== '115') {
-    resetDirectoryUploadRules()
   }
 }
 
@@ -1316,10 +1111,9 @@ const loadDirectoryData = async (id: number) => {
     directoryLoaded.value = false
     directoryLoadFailed.value = false
     directoryLoadError.value = ''
-    directoryUploadRulesRequestGate.invalidate()
-    directoryUploadLoading.value = false
-    directoryUploadRulesLoadFailed.value = false
-    directoryUploadRulesLoadError.value = ''
+    boundRulesGate.invalidate()
+    boundRules.value = []
+    boundRulesLoadError.value = ''
     syncPathFieldErrors.value = {}
     const directory = await fetchSyncPath(http, id)
     if (!directoryRequestGate.isCurrent(requestId)) return
@@ -1343,17 +1137,17 @@ const loadDirectoryData = async (id: number) => {
     form.delete_dir = directory.delete_dir
     form.add_path = directory.add_path
     form.check_meta_mtime = directory.check_meta_mtime
-    form.baidu_sync_method = directory.baidu_sync_method
     form.cron = directory.cron || ''
     form.enable_cron = directory.enable_cron !== false
-    form.directory_upload_enabled = directory.directory_upload_enabled === true
     form.strm_base_url = directory.strm_base_url || ''
     updateStrmPath()
     if (form.strm_base_url) {
       updateStrmExample()
     }
     directoryLoaded.value = true
-    await loadDirectoryUploadRules(directory.id)
+    if (directory.source_type !== 'local') {
+      void loadBoundDirectoryUploads(directory.id)
+    }
   } catch (error) {
     if (!directoryRequestGate.isCurrent(requestId)) return
     directoryLoadFailed.value = true
@@ -1402,34 +1196,11 @@ const updateStrmPath = () => {
 const openDirSelector = async (isLocalPath: boolean = false) => {
   showDirDialog.value = true
   tempSelectedDir.value = null
-  activeDirectoryUploadRuleClientId.value = null
   directorySelectTarget.value = isLocalPath ? 'strmLocal' : 'source'
   selectedSourceType.value = isLocalPath ? 'local' : form.source_type
   selectedAccountId.value = form.account_id
   initialRootId.value = ''
   initialRootPath.value = ''
-}
-
-const openDirectoryUploadMonitorSelector = (clientId: number) => {
-  showDirDialog.value = true
-  tempSelectedDir.value = null
-  activeDirectoryUploadRuleClientId.value = clientId
-  directorySelectTarget.value = 'uploadMonitor'
-  selectedSourceType.value = 'local'
-  selectedAccountId.value = 0
-  initialRootId.value = ''
-  initialRootPath.value = ''
-}
-
-const openDirectoryUploadRemoteSelector = (clientId: number) => {
-  showDirDialog.value = true
-  tempSelectedDir.value = null
-  activeDirectoryUploadRuleClientId.value = clientId
-  directorySelectTarget.value = 'uploadRemote'
-  selectedSourceType.value = '115'
-  selectedAccountId.value = form.account_id
-  initialRootId.value = form.base_cid || ''
-  initialRootPath.value = selectedDirPath.value || form.remote_path || ''
 }
 
 const confirmSelectDir = async () => {
@@ -1440,41 +1211,18 @@ const confirmSelectDir = async () => {
   if (directorySelectTarget.value === 'strmLocal') {
     form.local_path = selectedDir.path ? selectedDir.path : selectedDir.name
     clearSyncPathFieldError('local_path')
-  } else if (directorySelectTarget.value === 'uploadMonitor') {
-    const rule = getDirectoryUploadRuleByClientId(activeDirectoryUploadRuleClientId.value)
-    if (rule) {
-      rule.monitor_path = selectedDir.path ? selectedDir.path : selectedDir.name
-      clearDirectoryUploadRuleFieldError(rule.clientId, 'monitor_path')
-    }
-  } else if (directorySelectTarget.value === 'uploadRemote') {
-    const rule = getDirectoryUploadRuleByClientId(activeDirectoryUploadRuleClientId.value)
-    if (rule) {
-      rule.remote_root_id = selectedDir.id
-      rule.remote_root_path = selectedDir.path
-      clearDirectoryUploadRuleFieldError(rule.clientId, 'remote_root_path')
-      clearDirectoryUploadRuleFieldError(rule.clientId, 'remote_root_id')
-    }
   } else {
     form.base_cid = selectedDir.id
     clearSyncPathFieldError('base_cid')
     form.root_path_parts = selectedDir.root_path_parts
     selectedRootLocalPath.value = selectedDir.local_relative_path || ''
     selectedDirPath.value = selectedDir.path
-    directoryUploadRules.value.forEach((rule) => {
-      if (!rule.remote_root_path) {
-        rule.remote_root_id = selectedDir.id
-        rule.remote_root_path = selectedDir.path
-        clearDirectoryUploadRuleFieldError(rule.clientId, 'remote_root_path')
-        clearDirectoryUploadRuleFieldError(rule.clientId, 'remote_root_id')
-      }
-    })
     updateStrmPath()
   }
 
   showDirDialog.value = false
   tempSelectedDir.value = null
   directorySelectTarget.value = 'source'
-  activeDirectoryUploadRuleClientId.value = null
 }
 
 const handleSubmit = async () => {
@@ -1482,16 +1230,11 @@ const handleSubmit = async () => {
     !directoryRequestGate.isActive() ||
     !formRef.value ||
     loading.value ||
-    importStrmSettingsLoading.value ||
-    directoryUploadLoading.value
+    importStrmSettingsLoading.value
   )
     return
   if (directoryLoadFailed.value || (isEditMode.value && !directoryLoaded.value)) {
     ElMessage.error('同步目录加载失败，请刷新后再保存')
-    return
-  }
-  if (directoryUploadRulesLoadFailed.value) {
-    ElMessage.error('目录监控上传规则加载失败，请刷新或重试后再保存')
     return
   }
 
@@ -1505,9 +1248,6 @@ const handleSubmit = async () => {
     }
     if (!directoryRequestGate.isActive()) return
     updateStrmPath()
-    if (!validateDirectoryUploadRules()) {
-      return
-    }
     const result = await syncDirectorySave.saveAndRun(
       isEditMode.value ? form.id : 0,
       buildSaveSyncPathPayload(),
@@ -1529,20 +1269,10 @@ const handleSubmit = async () => {
     )
     if (!directoryRequestGate.isActive()) return
     if (!result) {
-      directoryUploadRuleFieldErrors.value = {}
       syncPathFieldErrors.value = {}
       for (const fieldError of syncDirectorySave.fieldErrors.value) {
         if (!fieldError.client_id) {
           setSyncPathFieldError(fieldError.field, fieldError.message)
-          continue
-        }
-        const clientId = Number(fieldError.client_id)
-        if (Number.isFinite(clientId) && clientId > 0) {
-          setDirectoryUploadRuleFieldError(
-            clientId,
-            fieldError.field as DirectoryUploadRuleField,
-            fieldError.message,
-          )
         }
       }
       if (syncDirectorySave.errorMessage.value)
@@ -1579,18 +1309,6 @@ onMounted(async () => {
 
 <style scoped>
 .sync-directory-form-page {
-  width: 100%;
-}
-
-.rules-load-alert {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  margin-top: 12px;
-}
-
-.rules-load-alert :deep(.qms-settings-feedback-alert) {
   width: 100%;
 }
 
@@ -1701,8 +1419,170 @@ onMounted(async () => {
   font-size: var(--qms-font-size-micro, 12px);
 }
 
-.sync-directory-form-page.is-mobile .form-card {
+.bound-uploads-card {
+  width: 100%;
+  padding: 20px;
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.bound-uploads-card__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.bound-uploads-card__heading {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.bound-uploads-card__title {
+  margin: 0;
+  font-size: var(--qms-font-size-card-title, 15px);
+  font-weight: 600;
+  color: var(--qms-text-primary);
+}
+
+.bound-uploads-card__desc {
+  margin: 4px 0 0;
+  font-size: var(--qms-font-size-caption, 12.5px);
+  color: var(--qms-text-secondary);
+  line-height: 1.5;
+}
+
+.bound-uploads-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.bound-uploads-card__actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.bound-rules-alert {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.bound-rules-alert :deep(.qms-settings-feedback-alert) {
+  width: 100%;
+}
+
+.bound-uploads-empty {
+  padding: 14px 16px;
+  border-radius: var(--qms-radius-inner);
+  background: var(--qms-bg-grouped);
+  color: var(--qms-text-secondary);
+  font-size: var(--qms-font-size-sub, 13px);
+}
+
+.bound-rules-list {
+  width: 100%;
+}
+
+.bound-rule-row {
+  align-items: center;
+  gap: 12px;
+}
+
+.bound-rule-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bound-rule-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.bound-rule-id {
+  font-size: var(--qms-font-size-micro, 12px);
+  color: var(--qms-text-secondary);
+  background: var(--qms-bg-surface);
+  padding: 1px 7px;
+  border-radius: var(--qms-radius-pill);
+  border: 1px solid var(--qms-border-subtle);
+}
+
+.bound-rule-name {
+  font-size: var(--qms-font-size-sub, 13.5px);
+  font-weight: 500;
+  color: var(--qms-text-primary);
+  word-break: break-all;
+}
+
+.bound-rule-paths {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--qms-font-size-micro, 12px);
+  color: var(--qms-text-secondary);
+  word-break: break-all;
+}
+
+.bound-rule-arrow {
+  color: var(--qms-text-muted);
+}
+
+.bound-rule-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.bound-rule-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.bind-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bind-dialog-tip {
+  margin: 0;
+  font-size: var(--qms-font-size-sub, 13px);
+  line-height: 1.55;
+  color: var(--qms-text-secondary);
+}
+
+.bind-dialog-select {
+  width: 100%;
+}
+
+.bind-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.bind-dialog-footer :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.sync-directory-form-page.is-mobile .form-card,
+.sync-directory-form-page.is-mobile .bound-uploads-card {
   padding: 14px;
+}
+
+.sync-directory-form-page.is-mobile .form-card {
   margin-top: 0;
 }
 
@@ -1722,6 +1602,16 @@ onMounted(async () => {
     gap: 10px;
     height: auto;
     overflow: visible;
+  }
+
+  .bound-rule-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .bound-rule-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 }
 </style>

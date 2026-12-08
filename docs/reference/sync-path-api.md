@@ -1,23 +1,42 @@
-# 同步目录聚合 API
+# 同步目录与目录监控 API
 
-> 职责：定义同步目录及其目录监控上传最终规则集合的创建、更新、幂等、错误和响应契约。
+> 职责：定义同步目录聚合保存、同步目录删除、关联刮削目录，以及独立目录监控规则（`/api/directory-uploads*`）的 HTTP 契约、幂等、错误和响应。
 >
-> 权威范围：本文档维护 `POST /api/sync/paths` 与 `PUT /api/sync/paths/:id` 的 HTTP 契约；同步、上传和 watcher 的运行时行为见 [STRM 同步调度与任务记录](../architecture/sync-orchestration.md) 和 [上传与 STRM 处理](../architecture/upload-and-strm-processing.md)。
+> 权威范围：本文档维护 `/api/sync/paths*`、`/api/sync/path/*` 与 `/api/directory-uploads*` 的 HTTP 契约；同步、上传和 watcher 的运行时行为见 [STRM 同步调度与任务记录](../architecture/sync-orchestration.md) 和 [上传与 STRM 处理](../architecture/upload-and-strm-processing.md)。
 >
-> 修改时机：修改聚合路由、请求字段、默认值、验证、幂等、响应、错误码或事务边界时必须更新本文档。
+> 修改时机：修改同步目录聚合路由、删除处置参数、关联刮削字段、独立目录监控 8 个接口、默认值、验证、幂等、响应、错误码或事务边界时必须更新本文档。
 >
-> 相关代码：`backend/internal/controllers/sync_config.go`、`backend/internal/requests/sync.go`、`backend/internal/strm/config/`、`backend/internal/models/syncpath.go`、`backend/internal/models/directory_upload.go`、`backend/internal/controllers/sync_directory_upload_test.go`。
+> 相关代码：`backend/internal/controllers/sync_config.go`、`backend/internal/controllers/sync.go`、`backend/internal/controllers/directory_upload.go`、`backend/internal/requests/sync.go`、`backend/internal/requests/directory_upload.go`、`backend/internal/strm/config/`、`backend/internal/models/syncpath.go`、`backend/internal/models/directory_upload.go`。
 
-同步目录基础配置、目录监控上传总开关和最终规则集合通过同一个聚合接口保存。旧的同步目录创建 / 更新和规则独立写接口不再提供。
+同步目录基础配置通过 `/api/sync/paths`（创建）和 `/api/sync/paths/:id`（更新）保存；目录监控上传规则已升级为独立一等资源，通过 `/api/directory-uploads*` 8 个规范端点管理（支持绑定到同步目录或独立运行，支持 `115`、`baidupan`、`openlist`），聚合接口中的 `directory_upload` 字段保持向后兼容。
 
 ## 入口与鉴权
 
+### 同步目录与关联接口
+
 | 动作 | 方法与路径 | 说明 |
 | --- | --- | --- |
-| 创建 | `POST /api/sync/paths` | 创建同步目录和最终规则集合。 |
-| 更新 | `PUT /api/sync/paths/:id` | 更新既有同步目录和最终规则集合；`id` 必须是正整数。 |
+| 创建同步目录 | `POST /api/sync/paths` | 创建同步目录（可选携带兼容的 `directory_upload` 规则集合）。 |
+| 更新同步目录 | `PUT /api/sync/paths/:id` | 更新既有同步目录；`id` 必须是正整数。 |
+| 删除同步目录 | `DELETE /api/sync/path/:id?directory_upload_action=detach\|delete` | 删除同步目录并按 `directory_upload_action` 处置已绑定目录监控规则（默认 `detach`）；旧 `POST /api/sync/path-delete` 同步支持该字段。 |
+| 查询关联刮削目录 | `GET /api/sync/path/:id/scrape-paths` | 读取同步目录关联的刮削目录 ID 列表。 |
+| 更新关联刮削目录 | `POST /api/sync/path/scrape-paths` | 请求体使用规范字段 `{"sync_path_id": 1, "scrape_path_ids": [10, 20]}`（显式空数组清空关联；历史 `id` / `scrape_path_id` 字段已下线）。 |
+| 刮削目录反向关联 | `GET/POST /api/scrape/sync-paths` | 从刮削目录侧读取／保存关联的同步目录。 |
 
-接口位于受保护的 `/api` 路由组。浏览器 Cookie 会话需同时通过 CSRF 校验；API Key 调用可使用 `X-API-Key` 或 `api_key` 查询参数。认证边界见 [认证与浏览器会话](../architecture/authentication-sessions.md)。
+### 独立目录监控规则接口（8 个规范端点）
+
+| 动作 | 方法与路径 | 成功状态 | 说明 |
+| --- | --- | --- | --- |
+| 规则列表 | `GET /api/directory-uploads` | `200 OK` | 支持 `sync_path_id`、`account_id`、`source_type`（`115`/`baidupan`/`openlist`）、`enabled`、`unbound` 筛选；返回 `{items, total}`，每条内嵌 `runtime_status`。 |
+| 规则详情 | `GET /api/directory-uploads/:id` | `200 OK` | 返回单条规则配置及其 `runtime_status`。 |
+| 创建规则 | `POST /api/directory-uploads` | `201 Created` | 创建绑定（指定 `sync_path_id`）或独立（省略/`null`）规则，返回 `Location: /api/directory-uploads/:id` 并即时热重载 watcher。 |
+| 更新规则 | `PUT /api/directory-uploads/:id` | `200 OK` | 更新规则并热重载；监控边界变更时自动取消待清理源文件队列。 |
+| 删除规则 | `DELETE /api/directory-uploads/:id` | `200 OK` | 删除规则、关联处理账本并停止运行实例。 |
+| 绑定同步目录 | `POST /api/directory-uploads/:id/bind` | `200 OK` | 请求体 `{"sync_path_id": 1}`，校验账号/来源/路径边界后绑定并热重载。 |
+| 解绑同步目录 | `POST /api/directory-uploads/:id/unbind` | `200 OK` | 将当前 `SyncPath` 的 STRM / 账号 / 过滤快照回填至规则自身，置 `sync_path_id = NULL`，保留 `v2` 处理账本零重复上传。 |
+| 手动触发扫描 | `POST /api/directory-uploads/:id/scan` | `200 OK` | 同步执行单条规则补偿扫描（10 分钟超时），返回 `{rule_id, accepted}`；规则未启用返回 `409 / DIRECTORY_UPLOAD_DISABLED`。 |
+
+接口均位于受保护的 `/api` 路由组。浏览器 Cookie 会话需同时通过 CSRF 校验；API Key 调用可使用 `X-API-Key` 或 `api_key` 查询参数。认证边界见 [认证与浏览器会话](../architecture/authentication-sessions.md)。
 
 创建和更新均可携带 `Idempotency-Key` 请求头。目录操作按种类、目标目录和 key 摘要复用受理记录；创建另外保留聚合事务内的创建幂等记录。
 
@@ -94,9 +113,9 @@
 
 ### `directory_upload`
 
-`directory_upload` 是 115 同步目录的最终规则集合。字段存在时，`enabled` 和 `rules` 都必须出现；`rules` 可以是空数组。每次保存以提交的数组为准：未提交的既有规则会被删除。
+`directory_upload` 是同步目录聚合接口中可选的兼容规则集合字段（独立多网盘规则管理请使用 `/api/directory-uploads*`）。显式传入非空 `directory_upload` 对象时，`enabled` 和 `rules` 都必须出现（`rules` 可以为空数组 `[]`），服务端以提交的数组替换该同步目录已绑定的规则集合：未出现在提交数组中的既有绑定规则会被删除，传入 `{"enabled": false, "rules": []}` 可清空绑定规则。
 
-若 115 同步目录省略或传入 `null`，服务端会按 `enabled=false`、空规则集合保存，因此更新调用方若要保留既有目录监控配置，必须先读取并随请求回传完整规则集合。非 115 来源只能省略该对象，或提交 `enabled=false` 且空规则数组。
+在更新同步目录（`PUT /api/sync/paths/:id`）时，若**省略 `directory_upload` 或传入 `null`**，服务端会**原样保留**该同步目录已绑定的全部目录监控规则，不会删除或禁用既有规则；只有显式传入非空 `directory_upload` 对象时才会替换或清空绑定规则（新建同步目录 `POST /api/sync/paths` 时省略或传 `null` 表示不附带绑定规则）。非 115 来源通过聚合接口只能省略该字段、传 `null`，或提交 `enabled=false` 且空规则数组（百度网盘与 OpenList 的目录监控规则请通过 `/api/directory-uploads*` 管理）。
 
 | 规则字段 | 必填 | 规则 / 默认值 |
 | --- | --- | --- |
@@ -115,6 +134,43 @@
 | `overwrite_mode` | 否 | `skip_same`、`fail_conflict` 或 `replace_conflict`，默认 `skip_same`。 |
 
 规则中的 `sync_path_id` 与 `account_id` 即使传入也不会用于写入；服务端从 `sync_path` 派生归属。完全相同的 `monitor_path + remote_root_path + remote_root_id` 会被拒绝；两个启用规则的监控目录不能重复或在递归监控时互相嵌套。
+
+### 独立目录监控规则请求体（`POST /api/directory-uploads` / `PUT /api/directory-uploads/:id`）
+
+| 字段 | 类型 | 必填 | 规则 / 默认值 |
+| --- | --- | --- | --- |
+| `sync_path_id` | `*uint` | 否 | 正整数表示绑定到同步目录；省略或 `null` 表示独立规则（不得传 `0`）。 |
+| `account_id` | `uint` | 独立规则必填 | 上传账号 ID；绑定模式下从目标 `SyncPath` 校验/继承。 |
+| `name` | `string` | 否 | 规则名称。 |
+| `source_type` | `string` | 否 | 仅允许 `115`、`baidupan`、`openlist`；绑定模式下与 `SyncPath` 一致。 |
+| `enabled` | `*bool` | 否 | 是否启用，默认 `true`。 |
+| `monitor_path` | `string` | 是 | 本地监控目录，不能为空。 |
+| `remote_root_path` / `remote_root_id` | `string` | 路径必填 | 远端上传根目录路径与目录 ID（115 需提供有效目录 ID）；绑定模式下须位于 `SyncPath.remote_path` 之下。 |
+| `recursive` | `*bool` | 否 | 是否递归监控子目录，默认 `true`。 |
+| `upload_metadata` | `*bool` | 否 | 是否上传元数据扩展名文件，默认 `false`。 |
+| `watch_mode` | `string` | 否 | `auto`（默认）、`fsnotify`、`polling`。 |
+| `startup_scan_enabled` | `*bool` | 否 | 是否启动查漏，默认 `true`。 |
+| `processed_cache_ttl_seconds` | `int` | 否 | 非负整数，内存去重 TTL（默认 `600` 秒）。 |
+| `delete_source_after_success` | `*bool` | 否 | 上传（及启用 STRM 时 STRM 生成）成功后是否删除本地源文件，默认 `false`。 |
+| `ignore_patterns` | `[]string` | 否 | 忽略规则数组。 |
+| `overwrite_mode` | `string` | 否 | `skip_same`（默认）、`fail_conflict`、`replace_conflict`。 |
+| `strm_enabled` | `*bool` | 否 | 上传完成后是否生成 STRM，默认 `true`；设为 `false` 时走纯上传模式（不创建 STRM 任务，上传成功后可直接触发源文件清理）。 |
+| `local_strm_path` | `string` | 独立且开启 STRM 时必填 | 独立规则输出本地 STRM 根目录（不写入 `sync_files`）。 |
+| `custom_strm_config` | `*bool` | 否 | 是否覆盖全局 STRM 生成配置，默认 `false`。 |
+| `strm_base_url` / `strm_url_path_mode` | `string` / `*int` | 否 | 合法 `http`/`https` URL；路径模式 `-1`（继承）、`1`、`2`、`3`。 |
+| `video_exts` / `meta_exts` / `exclude_names` / `exclude_name_regexes` | `[]string` | 否 | 数组形式（或对应 `*_json` JSON 字符串数组），留空继承同步目录或全局配置。 |
+| `min_video_size_mb` | `*int` | 否 | 最小视频大小（单位 MB，`null` 或 `-1` 继承全局配置，不得小于 `-1`）。 |
+| `refresh_media_servers` | `*bool` | 否 | STRM 变更后是否触发 Emby / Jellyfin 定向刷新，默认 `true`。 |
+
+规则列表 `GET /api/directory-uploads` 校验约束：`sync_path_id` 与 `unbound=true` 不能同时传入；返回中每条规则内嵌当前运行的 `runtime_status`。错误码包括 `400 / INVALID_REQUEST`、`404 / DIRECTORY_UPLOAD_RULE_NOT_FOUND`、`404 / RESOURCE_NOT_FOUND`、`409 / DIRECTORY_UPLOAD_DISABLED`、`500 / DIRECTORY_SCAN_FAILED`。
+
+### 删除同步目录时的规则处置（`directory_upload_action`）
+
+调用 `DELETE /api/sync/path/:id?directory_upload_action=detach|delete`（或兼容 `POST /api/sync/path-delete` 请求体中的 `directory_upload_action`）时：
+
+- `detach`（默认，空值自动归一化为 `detach`）：先将该 `SyncPath` 的 STRM 配置与目录快照复制到所有已绑定的目录监控规则上，再将规则 `sync_path_id` 置为 `NULL` 转为独立规则，保留规则配置和 `v2` 处理账本，避免后续重复上传或误删规则。
+- `delete`：同事务级联删除该同步目录关联的目录监控规则、处理账本并取消待清理源文件状态，随后热停止对应 watcher 实例。
+- 传入除 `detach`/`delete` 以外的值返回 `400 / INVALID_REQUEST`。
 
 ## 原子性与幂等
 
@@ -198,15 +254,15 @@
 
 ## 不变量
 
-- 创建和更新只能通过聚合接口保存；基础配置与目录监控规则不得分开写入。
-- 更新不得改写同步来源或账号；规则归属只由当前同步目录派生。
-- 提交的规则数组是最终集合，不得把未成功加载规则误传为空数组。
-- 只有 115 同步目录可以启用目录监控上传；总开关和至少一条规则自身开关必须同时开启才会运行。
+- 同步目录创建与更新通过 `/api/sync/paths` 与 `/api/sync/paths/:id` 保存；更新不得改写同步来源或账号。
+- 独立目录监控规则通过 `/api/directory-uploads*` 管理，支持 `115`、`baidupan`、`openlist` 绑定模式与独立模式（`sync_path_id = NULL`）；规则解绑或同步目录按 `detach` 删除时，必须复制配置快照并依托不含 `sync_path_id` 的 `v2 scope_hash` 保持零重复上传。
+- 使用聚合接口携带 `directory_upload` 字段保存时，提交的规则数组仍是最终集合，不得把未成功加载规则误传为空数组。
+- `POST /api/sync/path/scrape-paths` 只接受规范字段 `sync_path_id` 与 `scrape_path_ids`，非法元素返回 `400 / INVALID_REQUEST`。
 - 创建幂等只保存摘要并只保护 `POST /api/sync/paths`；调用方超时重试必须复用同一个 `Idempotency-Key`。
 
 ## 验证方式
 
-- 修改接口或聚合保存逻辑后，运行 `(cd backend && go test ./internal/controllers/ -run 'Test(Create|Update)SyncPathAggregate')`。
-- 修改事务、幂等、准入或应用合并后，运行 `(cd backend && go test ./internal/directoryops/ ./internal/strm/config/)` 与 `(cd backend && go test ./internal/models/ -run TestMigrateVersion59AddsSyncPathIdempotencyTableAndEmbyTaskKey)`。
-- 修改前端表单或字段定位后，运行 `(cd frontend && pnpm run type-check)`。
-- 前端 API、保存流程和组件回归随 `(cd frontend && pnpm run test)` 执行，覆盖真实请求失败、来源／CSRF、字段定位、成功警告、失败保留输入、幂等键复用，以及详情或关联读取失败不提交默认空值。
+- 修改同步目录聚合、删除处置或关联刮削逻辑后，运行 `(cd backend && go test ./internal/controllers/ -run 'Test(Create|Update)SyncPathAggregate|TestSaveRelScrapePath|TestDeleteSyncPath')`。
+- 修改独立目录监控 API 或规则模型后，运行 `(cd backend && go test ./internal/directoryupload/)` 和 `(cd backend && go test ./internal/controllers/ ./internal/models/ -run 'TestDirectoryUpload')`。
+- 修改事务、幂等、准入或应用合并后，运行 `(cd backend && go test ./internal/directoryops/ ./internal/strm/config/)`。
+- 修改前端表单或字段定位后，运行 `(cd frontend && pnpm run type-check)` 与 `(cd frontend && pnpm run test)`。

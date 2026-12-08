@@ -6,10 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"qmediasync/internal/db"
@@ -17,7 +16,6 @@ import (
 	"qmediasync/internal/notificationmanager"
 	"qmediasync/internal/tmdb"
 
-	"github.com/flosch/pongo2/v6"
 	"gorm.io/gorm"
 )
 
@@ -358,6 +356,11 @@ func (sm *ScrapeMediaFile) queryRelation() error {
 			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				relationErr = errors.Join(relationErr, err)
 			}
+			if episode != nil && len(episode.SubtitleFiles) == 0 && episode.SubtitleFileJson != "" {
+				if subs, subErr := helpers.StringJson[[]*MediaMetaFiles](episode.SubtitleFileJson); subErr == nil {
+					episode.SubtitleFiles = subs
+				}
+			}
 			sm.MediaEpisode = episode
 		}
 	}
@@ -533,7 +536,7 @@ func (sm *ScrapeMediaFile) RemoveMovieTmpFile(sp *ScrapePath, task *DbUploadTask
 			if helpers.PathExists(sourcepath) {
 				// 删除目录
 				os.Remove(sourcepath)
-				helpers.AppLogger.Infof("删除电影 %s 的刮削临时目录 %s 成功", sm.Name, sourcepath)
+				helpers.AppLogger.Debugf("删除电影 %s 的刮削临时目录 %s 成功", sm.Name, sourcepath)
 			}
 		}
 	} else {
@@ -547,13 +550,13 @@ func (sm *ScrapeMediaFile) RemoveTvShowTmpFile(sp *ScrapePath, task *DbUploadTas
 	// 检查是否有未完成整理的集
 	// 检查是否全部上传完成
 	episodeMediaFiles := GetAllEpisodeByTvshow(sm.TmdbId, sm.BatchNo)
-	helpers.AppLogger.Infof("电视剧 %s 共包含 %d 集", sm.Name, len(episodeMediaFiles))
+	helpers.AppLogger.Debugf("电视剧 %s 共包含 %d 集", sm.Name, len(episodeMediaFiles))
 	// 使用集 ID 查询上传任务是否完成
 	allUploaded := true
 	for _, episodeMedia := range episodeMediaFiles {
 		if slices.Contains([]ScrapeMediaStatus{ScrapeMediaStatusScanned, ScrapeMediaStatusScraped, ScrapeMediaStatusScraping, ScrapeMediaStatusRenaming}, episodeMedia.Status) {
 			allUploaded = false
-			helpers.AppLogger.Infof("电视剧 %s 季 %d 集 %d 的状态：%s，未完成整理", episodeMedia.Name, episodeMedia.SeasonNumber, episodeMedia.EpisodeNumber, episodeMedia.Status)
+			helpers.AppLogger.Debugf("电视剧 %s 季 %d 集 %d 的状态：%s，未完成整理", episodeMedia.Name, episodeMedia.SeasonNumber, episodeMedia.EpisodeNumber, episodeMedia.Status)
 			break
 		} else {
 			// helpers.AppLogger.Infof("电视剧 %s 季 %d 集 %d 的状态：%s，已整理或整理失败", episodeMedia.Name, episodeMedia.SeasonNumber, episodeMedia.EpisodeNumber, episodeMedia.Status)
@@ -566,7 +569,7 @@ func (sm *ScrapeMediaFile) RemoveTvShowTmpFile(sp *ScrapePath, task *DbUploadTas
 		}
 	}
 	if !allUploaded {
-		helpers.AppLogger.Infof("电视剧 %s 还有未完成上传的集，不能删除刮削临时目录", sm.Name)
+		helpers.AppLogger.Debugf("电视剧 %s 还有未完成上传的集，不能删除刮削临时目录", sm.Name)
 		return
 	}
 	// 检查电视剧目录是否可以删除
@@ -575,7 +578,7 @@ func (sm *ScrapeMediaFile) RemoveTvShowTmpFile(sp *ScrapePath, task *DbUploadTas
 	dirEntries, _ := os.ReadDir(tvShowPath)
 	if len(dirEntries) == 0 {
 		os.RemoveAll(tvShowPath)
-		helpers.AppLogger.Infof("删除电视剧 %s 的刮削临时目录 %s 成功", sm.Name, tvShowPath)
+		helpers.AppLogger.Debugf("删除电视剧 %s 的刮削临时目录 %s 成功", sm.Name, tvShowPath)
 	} else {
 		helpers.AppLogger.Warnf("电视剧 %s 的刮削临时目录 %s 下还有其他文件，不能删除整个目录", sm.Name, tvShowPath)
 		return
@@ -587,7 +590,7 @@ func (sm *ScrapeMediaFile) RemoveTvShowTmpFile(sp *ScrapePath, task *DbUploadTas
 func (sm *ScrapeMediaFile) RemoveTmpFiles(task *DbUploadTask) {
 	if task != nil {
 		os.Remove(task.LocalFullPath)
-		helpers.AppLogger.Infof("删除影视剧 %s 的刮削临时文件 %s 成功", sm.Name, task.LocalFullPath)
+		helpers.AppLogger.Debugf("删除影视剧 %s 的刮削临时文件 %s 成功", sm.Name, task.LocalFullPath)
 		if task.IsSeasonOrTvshowFile {
 			return
 		}
@@ -598,8 +601,7 @@ func (sm *ScrapeMediaFile) RemoveTmpFiles(task *DbUploadTask) {
 		helpers.AppLogger.Errorf("获取刮削路径失败：id=%d", sm.ScrapePathId)
 		return
 	}
-	sp.Init()
-	sm.ScrapeRootPath = sp.ScrapeRootPath
+	sm.ScrapeRootPath = sp.BuildScrapeRootPath()
 	// 清理临时文件
 	if sm.MediaType != MediaTypeTvShow {
 		sm.RemoveMovieTmpFile(sp, task)
@@ -619,489 +621,125 @@ func (sm *ScrapeMediaFile) FinishFromRenaming() error {
 	return sm.save()
 }
 
-func (sm *ScrapeMediaFile) isNewTemplateSyntax(template string) bool {
-	hasIf := strings.Contains(template, "{% if")
-	hasVariable := strings.Contains(template, "{{") && strings.Contains(template, "}}")
-	return hasIf || hasVariable
+// ReScrapeRunner 定义由 internal/scrape 注册的重新刮削运行时执行器，避免 models 直接承载 TMDB 业务编排。
+type ReScrapeRunner func(ctx context.Context, sm *ScrapeMediaFile, name string, year int, tmdbId int64, season int, episode int) error
+
+var (
+	reScrapeRunnerMu sync.RWMutex
+	reScrapeRunner   ReScrapeRunner
+)
+
+// RegisterReScrapeRunner 注册重新刮削运行时执行器（由 internal/scrape 初始化阶段注入）。
+func RegisterReScrapeRunner(runner ReScrapeRunner) {
+	reScrapeRunnerMu.Lock()
+	defer reScrapeRunnerMu.Unlock()
+	reScrapeRunner = runner
 }
 
-func (sm *ScrapeMediaFile) buildTemplateContext() pongo2.Context {
-	ctx := pongo2.Context{
-		"title":         sm.Name,
-		"year":          sm.Year,
-		"tmdbid":        sm.TmdbId,
-		"videoFormat":   sm.Resolution,
-		"edition":       sm.ResolutionLevel,
-		"fileExt":       sm.VideoExt,
-		"original_name": sm.VideoFilename,
-	}
-
-	if sm.Media != nil {
-		ctx["original_title"] = sm.Media.OriginalName
-		ctx["original_language"] = sm.Media.OriginalLanguage
-		ctx["imdbid"] = sm.Media.ImdbId
-		ctx["runtime"] = sm.Media.Runtime
-		ctx["overview"] = sm.Media.Overview
-		ctx["vote_average"] = sm.Media.VoteAverage
-
-		if sm.VideoCodec != nil {
-			ctx["videoCodec"] = sm.VideoCodec.Codec
-		}
-
-		if len(sm.AudioCodec) > 0 {
-			ctx["audioCodec"] = sm.AudioCodec[0].Codec
-		}
-
-		actorCount := len(sm.Media.Actors)
-		if actorCount >= 3 {
-			ctx["actors"] = "多人演员"
-		} else if actorCount > 1 {
-			actorNames := make([]string, 0)
-			for _, actor := range sm.Media.Actors {
-				actorNames = append(actorNames, actor.Name)
-			}
-			ctx["actors"] = strings.Join(actorNames, ", ")
-		} else if actorCount == 1 {
-			ctx["actors"] = sm.Media.Actors[0].Name
-		} else {
-			ctx["actors"] = ""
-		}
-		// {{actor}} 是历史文档中的写法，取值与 {{actors}} 相同
-		ctx["actor"] = ctx["actors"]
-
-		if sm.Media.Num != "" {
-			ctx["num"] = sm.Media.Num
-		}
-	}
-
-	if sm.MediaType == MediaTypeTvShow {
-		ctx["season"] = sm.SeasonNumber
-		ctx["episode"] = sm.EpisodeNumber
-
-		if sm.SeasonNumber >= 0 && sm.EpisodeNumber > 0 {
-			ctx["season_episode"] = fmt.Sprintf("S%02dE%02d", sm.SeasonNumber, sm.EpisodeNumber)
-		}
-
-		if sm.MediaEpisode != nil {
-			ctx["episode_title"] = sm.MediaEpisode.EpisodeName
-		}
-
-		if sm.MediaSeason != nil {
-			ctx["season_year"] = sm.MediaSeason.Year
-		} else if sm.MediaEpisode != nil {
-			ctx["season_year"] = sm.MediaEpisode.Year
-		}
-	}
-
-	return ctx
-}
-
-func (sm *ScrapeMediaFile) renderNewTemplate(template string) string {
-	ctx := sm.buildTemplateContext()
-	tpl, err := pongo2.FromString(template)
-	if err != nil {
-		helpers.AppLogger.Errorf("新模板解析失败：%v", err)
-		return ""
-	}
-	out, err := tpl.Execute(ctx)
-	if err != nil {
-		helpers.AppLogger.Errorf("新模板渲染失败：%v", err)
-		return ""
-	}
-	return out
-}
-
-// 单花括号的变量占位符，只匹配纯字母和下划线，避免误伤 {tmdbid-157336} 这类输出
-var templateVarPattern = regexp.MustCompile(`\{[A-Za-z_]+\}`)
-
-// replaceNewSyntaxVars 用新语法的变量取值补齐旧语法里残留的单花括号变量，例如 {videoFormat}。
-// 旧语法专有的格式（{tmdb_id}、{bitrate}、{season_number} 等）在此之前已经替换完成，
-// 这里只处理仍然残留的占位符，取不到值的占位符原样返回。
-func (sm *ScrapeMediaFile) replaceNewSyntaxVars(name string) string {
-	ctx := sm.buildTemplateContext()
-	return templateVarPattern.ReplaceAllStringFunc(name, func(placeholder string) string {
-		value, ok := ctx[strings.Trim(placeholder, "{}")]
-		if !ok {
-			return placeholder
-		}
-		return formatTemplateValue(value)
-	})
-}
-
-// formatTemplateValue 将模板变量取值格式化为字符串，浮点数与新语法（pongo2）的输出保持一致
-func formatTemplateValue(value any) string {
-	if number, ok := value.(float64); ok {
-		return fmt.Sprintf("%f", number)
-	}
-	return fmt.Sprintf("%v", value)
-}
-
-// GenerateNameByTemplateOrKeep 渲染命名模板，渲染结果为空时回退到 fallback。
-// 模板变量全部取不到值时（例如媒体类型为其他但 NFO 里没有番号和演员），
-// 与“模板留空保留原名称”保持一致的行为，而不是生成只剩扩展名的文件或退回目标根目录。
-func (sm *ScrapeMediaFile) GenerateNameByTemplateOrKeep(template, fallback string) string {
-	name := helpers.SanitizePathSegments(sm.GenerateNameByTemplate(template))
-	if name != "" {
-		return name
-	}
-	keep := helpers.SanitizePathSegments(fallback)
-	if keep == "" {
-		keep = strings.TrimSuffix(filepath.Base(sm.VideoFilename), filepath.Ext(sm.VideoFilename))
-	}
-	helpers.AppLogger.Warnf("命名模板 %s 的变量全部为空，保留原名称：%s，视频文件：%s", template, keep, sm.VideoFilename)
-	return keep
-}
-
-func (sm *ScrapeMediaFile) GenerateNameByTemplate(template string) string {
-	if template == "" {
-		template = "{title} ({year})"
-	}
-
-	if sm.isNewTemplateSyntax(template) {
-		return sm.renderNewTemplate(template)
-	}
-
-	newName := strings.ReplaceAll(template, "{title}", sm.Name)
-	newName = strings.ReplaceAll(newName, "{year}", strconv.Itoa(sm.Year))
-	if sm.Resolution != "" {
-		newName = strings.ReplaceAll(newName, "{resolution}", sm.Resolution)
-	} else {
-		newName = strings.ReplaceAll(newName, "{resolution}", "")
-	}
-	if sm.ResolutionLevel != "" {
-		newName = strings.ReplaceAll(newName, "{resolution_level}", sm.ResolutionLevel)
-	} else {
-		newName = strings.ReplaceAll(newName, "{resolution_level}", "")
-	}
-	if sm.VideoCodec != nil && sm.VideoCodec.Bitrate != 0 {
-		newName = strings.ReplaceAll(newName, "{bitrate}", fmt.Sprintf("%dMbps", sm.VideoCodec.Bitrate/1000000))
-	} else {
-		newName = strings.ReplaceAll(newName, "{bitrate}", "")
-	}
-	if sm.TmdbId != 0 {
-		newName = strings.ReplaceAll(newName, "{tmdb_id}", fmt.Sprintf("{tmdbid-%d}", sm.TmdbId))
-	} else {
-		newName = strings.ReplaceAll(newName, "{tmdb_id}", "")
-	}
-	// 处理 original_title（原始标题）
-	if sm.Media != nil && sm.Media.OriginalName != "" {
-		newName = strings.ReplaceAll(newName, "{original_title}", sm.Media.OriginalName)
-	} else {
-		newName = strings.ReplaceAll(newName, "{original_title}", "")
-	}
-	// 处理 original_name（原始文件名）
-	if sm.VideoFilename != "" {
-		newName = strings.ReplaceAll(newName, "{original_name}", sm.VideoFilename)
-	} else {
-		newName = strings.ReplaceAll(newName, "{original_name}", "")
-	}
-	// 处理演员，{actors} 是当前变量名，{actor} 是历史文档中的写法，两者取值相同
-	actorName := ""
-	if sm.Media != nil && len(sm.Media.Actors) > 0 {
-		if len(sm.Media.Actors) >= 3 {
-			actorName = "多人演员"
-		} else {
-			actorNames := make([]string, 0, len(sm.Media.Actors))
-			for _, actor := range sm.Media.Actors {
-				actorNames = append(actorNames, actor.Name)
-			}
-			actorName = strings.Join(actorNames, ", ")
-		}
-	}
-	// {actors} 必须先替换，否则 {actors} 会被 {actor} 的替换切成 "演员s"
-	newName = strings.ReplaceAll(newName, "{actors}", actorName)
-	newName = strings.ReplaceAll(newName, "{actor}", actorName)
-	if sm.Media != nil && sm.Media.Num != "" {
-		newName = strings.ReplaceAll(newName, "{num}", sm.Media.Num)
-	} else {
-		newName = strings.ReplaceAll(newName, "{num}", "")
-	}
-	if sm.MediaType == MediaTypeTvShow {
-		if sm.SeasonNumber >= 0 {
-			// 季
-			newName = strings.ReplaceAll(newName, "{season_number}", fmt.Sprintf("%d", sm.SeasonNumber))
-		} else {
-			newName = strings.ReplaceAll(newName, "{season_number}", "")
-		}
-		// 集
-		if sm.EpisodeNumber > 0 {
-			newName = strings.ReplaceAll(newName, "{episode_number}", fmt.Sprintf("%d", sm.EpisodeNumber))
-		} else {
-			newName = strings.ReplaceAll(newName, "{episode_number}", "")
-		}
-		if sm.SeasonNumber >= 0 && sm.EpisodeNumber > 0 {
-			newName = strings.ReplaceAll(newName, "{season_episode}", fmt.Sprintf("S%02dE%02d", sm.SeasonNumber, sm.EpisodeNumber))
-		} else {
-			newName = strings.ReplaceAll(newName, "{season_episode}", "")
-		}
-		if sm.MediaEpisode != nil && sm.MediaEpisode.EpisodeName != "" {
-			newName = strings.ReplaceAll(newName, "{episode_name}", sm.MediaEpisode.EpisodeName)
-		} else {
-			newName = strings.ReplaceAll(newName, "{episode_name}", "")
-		}
-	}
-	// 旧语法残留的占位符可能是新语法的变量名，用同一份取值补齐；
-	// 仍然取不到值的占位符原样保留，只记录日志，避免改变既有模板的输出
-	if templateVarPattern.MatchString(newName) {
-		newName = sm.replaceNewSyntaxVars(newName)
-		if unresolved := templateVarPattern.FindAllString(newName, -1); len(unresolved) > 0 {
-			helpers.AppLogger.Warnf("命名模板 %s 中的变量 %s 无法取值，已原样保留", template, strings.Join(unresolved, "、"))
-		}
-	}
-	return newName
-}
-
-// 使用指定的名字和年份重新刮削
+// ReScrape 委托给 internal/scrape 的重新刮削执行器，保留 controllers 边界调用签名。
 func (sm *ScrapeMediaFile) ReScrape(ctx context.Context, name string, year int, tmdbId int64, season int, episode int) error {
-	sm.TmdbId = tmdbId
-	sm.Name = name
-	sm.Year = year
-	// 使用该参数在 TMDB 搜索，如果能搜到则更新 TMDB ID。
-	settings := GetScrapeSettingsSnapshot()
-	tmdbClient, err := settings.GetTmdbClient()
-	if err != nil {
-		return err
+	reScrapeRunnerMu.RLock()
+	runner := reScrapeRunner
+	reScrapeRunnerMu.RUnlock()
+	if runner == nil {
+		return errors.New("重新刮削运行时未初始化")
 	}
-	defer tmdbClient.Close()
-	tmdbFailure := func(err error) error {
-		return &ScrapeTMDBError{Cause: err, Secrets: []string{settings.GetTmdbApiKey(), settings.GetTmdbAccessToken()}}
-	}
-	if sm.MediaType == MediaTypeTvShow {
-		if tmdbId > 0 {
-			// 使用 TMDB ID 直接查询详情
-			tvDetail, err := tmdbClient.GetTvDetail(ctx, tmdbId, settings.GetTmdbLanguage())
-			if err != nil {
-				return tmdbFailure(err)
-			}
-			if tvDetail == nil {
-				return ErrScrapeMediaNotFound
-			}
-			sm.Name = tvDetail.Name
-			sm.Year = helpers.ParseYearFromDate(tvDetail.FirstAirDate)
-		} else {
-			// 剧集
-			tvSearch, err := tmdbClient.SearchTv(ctx, sm.Name, sm.Year, settings.GetTmdbLanguage(), true)
-			if err != nil {
-				return tmdbFailure(err)
-			}
-			if len(tvSearch.Results) > 1 {
-				return fmt.Errorf("%w：名称 %s，年份 %d", ErrScrapeMediaAmbiguous, sm.Name, sm.Year)
-			}
-			// 查询第一个
-			if len(tvSearch.Results) > 0 {
-				sm.TmdbId = tvSearch.Results[0].ID
-			} else {
-				return fmt.Errorf("%w：名称 %s，年份 %d", ErrScrapeMediaNotFound, sm.Name, sm.Year)
-			}
-		}
-	} else {
-		if sm.TmdbId > 0 {
-			movieDetail, merror := tmdbClient.GetMovieDetail(ctx, sm.TmdbId, settings.GetTmdbLanguage())
-			if merror != nil {
-				return tmdbFailure(merror)
-			}
-			if movieDetail == nil {
-				return ErrScrapeMediaNotFound
-			}
-			sm.Name = movieDetail.Title
-			sm.Year = helpers.ParseYearFromDate(movieDetail.ReleaseDate)
-		} else {
-			// 电影
-			movieSearch, err := tmdbClient.SearchMovie(ctx, sm.Name, sm.Year, settings.GetTmdbLanguage(), true, false)
-			if err != nil {
-				return tmdbFailure(err)
-			}
-			if len(movieSearch.Results) > 1 {
-				return fmt.Errorf("%w：名称 %s，年份 %d", ErrScrapeMediaAmbiguous, sm.Name, sm.Year)
-			}
-			// 查询第一个
-			if len(movieSearch.Results) > 0 {
-				sm.TmdbId = movieSearch.Results[0].ID
-			} else {
-				return fmt.Errorf("%w：名称 %s，年份 %d", ErrScrapeMediaNotFound, sm.Name, sm.Year)
-			}
-		}
-	}
-	oldStatus := sm.Status
+	return runner(ctx, sm, name, year, tmdbId, season, episode)
+}
 
-	if oldStatus == ScrapeMediaStatusScrapeFailed || oldStatus == ScrapeMediaStatusScanned {
-		mediaId := sm.MediaId
-		if sm.MediaType == MediaTypeTvShow {
-			// 将所有关联的 ScrapeMediaFile 设置为未刮削
-			updateData := make(map[string]any)
-			updateData["re_scrape_needed"] = true
-			updateData["re_scraped_at"] = time.Now().Unix()
-			updateData["name"] = sm.Name
-			updateData["year"] = sm.Year
-			updateData["tmdb_id"] = sm.TmdbId
-			updateData["status"] = ScrapeMediaStatusScanned
-			updateData["media_season_id"] = 0
-			updateData["media_episode_id"] = 0
-			updateData["failure_reason"] = ""
-			updateData["media_id"] = 0
-			if err := db.Db.Where("id = ?", mediaId).Delete(&Media{}).Error; err != nil {
-				return err
-			}
-			if err := db.Db.Where("media_id = ?", mediaId).Delete(&MediaSeason{}).Error; err != nil {
-				return err
-			}
-			if err := db.Db.Where("media_id = ?", mediaId).Delete(&MediaEpisode{}).Error; err != nil {
-				return err
-			}
-			if sm.TvshowPathId != "" {
-				edb := db.Db.Model(&ScrapeMediaFile{}).Where("scrape_path_id = ? AND tvshow_path_id = ? AND batch_no = ?", sm.ScrapePathId, sm.TvshowPathId, sm.BatchNo).Updates(updateData)
-				if err := edb.Error; err != nil {
-					return err
-				}
-				helpers.AppLogger.Infof("重新刮削时更新电视剧内所有剧集成功, 影响 %d 行 %+v", edb.RowsAffected, updateData)
-			} else if sm.TvshowPath != "" {
-				edb := db.Db.Model(&ScrapeMediaFile{}).Where("scrape_path_id = ? AND tvshow_path = ? AND batch_no = ?", sm.ScrapePathId, sm.TvshowPath, sm.BatchNo).Updates(updateData)
-				if err := edb.Error; err != nil {
-					return err
-				}
-				helpers.AppLogger.Infof("重新刮削时更新电视剧内所有剧集成功, 影响 %d 行 %+v", edb.RowsAffected, updateData)
-			}
-			if err := db.Db.Model(ScrapeMediaFile{}).Where("id = ?", sm.ID).Updates(updateData).Error; err != nil {
-				return err
-			} else {
-				helpers.AppLogger.Infof("重新刮削时更新剧集成功, %d => %+v", sm.ID, updateData)
-				sm.IsReScrape = true
-				sm.ReScrapeTime = time.Now().Unix()
-				sm.Status = ScrapeMediaStatusScanned
-				sm.MediaId = 0
-				sm.MediaSeasonId = 0
-				sm.MediaEpisodeId = 0
-				sm.FailedReason = ""
-			}
-			hasEdit := false
-			// 检查输入的季是否存在
-			if season > 0 {
-				tvSeason, err := tmdbClient.GetTvSeasonDetail(ctx, sm.TmdbId, season, settings.GetTmdbLanguage())
-				if err != nil || tvSeason == nil {
-					if err == nil {
-						err = ErrScrapeMediaNotFound
-					} else {
-						err = tmdbFailure(err)
-					}
-					serr := fmt.Errorf("查询 TMDB 剧集第 %d 季失败：%w", season, err)
-					return serr
-				} else {
-					sm.SeasonNumber = season
-					hasEdit = true
-				}
-				// 检查集是否存在
-				if episode > 0 {
-					tvEpisode, err := tmdbClient.GetTvEpisodeDetail(ctx, sm.TmdbId, season, episode, settings.GetTmdbLanguage())
-					if err != nil || tvEpisode == nil {
-						if err == nil {
-							err = ErrScrapeMediaNotFound
-						} else {
-							err = tmdbFailure(err)
-						}
-						serr := fmt.Errorf("查询 TMDB 剧集第 %d 季第 %d 集失败：%w", season, episode, err)
-						return serr
-					} else {
-						sm.EpisodeNumber = episode
-						hasEdit = true
-					}
-				}
-				// 保存
-				if hasEdit {
-					if err := sm.save(); err != nil {
-						return err
-					}
-				}
-			}
-		} else {
-			sm.IsReScrape = true
-			sm.ReScrapeTime = time.Now().Unix()
-			sm.Status = ScrapeMediaStatusScanned
-			sm.FailedReason = ""
-			sm.MediaId = 0
-			if err := db.Db.Where("id = ?", mediaId).Delete(&Media{}).Error; err != nil {
-				return err
-			}
-			if err := sm.save(); err != nil {
-				return err
-			}
+// ApplyReScrapeReset 持久化待刮削/失败记录的重新刮削状态重置，并清理旧媒体关联。
+func (sm *ScrapeMediaFile) ApplyReScrapeReset(mediaId uint) error {
+	now := time.Now().Unix()
+	if sm.MediaType == MediaTypeTvShow {
+		updateData := map[string]any{
+			"re_scrape_needed": true,
+			"re_scraped_at":    now,
+			"name":             sm.Name,
+			"year":             sm.Year,
+			"tmdb_id":          sm.TmdbId,
+			"status":           ScrapeMediaStatusScanned,
+			"media_season_id":  0,
+			"media_episode_id": 0,
+			"failure_reason":   "",
+			"media_id":         0,
 		}
-	}
-	if oldStatus == ScrapeMediaStatusRenamed {
-		sm.Status = ScrapeMediaStatusRollbacking
-		if err := sm.save(); err != nil {
+		if err := db.Db.Where("id = ?", mediaId).Delete(&Media{}).Error; err != nil {
 			return err
 		}
-		if sm.MediaType == MediaTypeTvShow {
-			// 将所有关联的 ScrapeMediaFile 设置为回滚中
-			updateData := make(map[string]any)
-			updateData["name"] = sm.Name
-			updateData["year"] = sm.Year
-			updateData["tmdb_id"] = sm.TmdbId
-			updateData["status"] = ScrapeMediaStatusRollbacking
-			updateData["failure_reason"] = ""
-			if sm.TvshowPathId != "" {
-				if err := db.Db.Model(&ScrapeMediaFile{}).Where("tvshow_path_id = ? and batch_no = ?", sm.TvshowPathId, sm.BatchNo).Updates(updateData).Error; err != nil {
-					return err
-				}
-			} else {
-				if err := db.Db.Model(&ScrapeMediaFile{}).Where("path_id = ? and batch_no = ?", sm.PathId, sm.BatchNo).Updates(updateData).Error; err != nil {
-					return err
-				}
+		if err := db.Db.Where("media_id = ?", mediaId).Delete(&MediaSeason{}).Error; err != nil {
+			return err
+		}
+		if err := db.Db.Where("media_id = ?", mediaId).Delete(&MediaEpisode{}).Error; err != nil {
+			return err
+		}
+		if sm.TvshowPathId != "" {
+			edb := db.Db.Model(&ScrapeMediaFile{}).Where("scrape_path_id = ? AND tvshow_path_id = ? AND batch_no = ?", sm.ScrapePathId, sm.TvshowPathId, sm.BatchNo).Updates(updateData)
+			if err := edb.Error; err != nil {
+				return err
+			}
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Debugf("重新刮削时更新电视剧内所有剧集成功, 影响 %d 行 %+v", edb.RowsAffected, updateData)
+			}
+		} else if sm.TvshowPath != "" {
+			edb := db.Db.Model(&ScrapeMediaFile{}).Where("scrape_path_id = ? AND tvshow_path = ? AND batch_no = ?", sm.ScrapePathId, sm.TvshowPath, sm.BatchNo).Updates(updateData)
+			if err := edb.Error; err != nil {
+				return err
+			}
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Debugf("重新刮削时更新电视剧内所有剧集成功, 影响 %d 行 %+v", edb.RowsAffected, updateData)
+			}
+		}
+		if err := db.Db.Model(&ScrapeMediaFile{}).Where("id = ?", sm.ID).Updates(updateData).Error; err != nil {
+			return err
+		}
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Debugf("重新刮削时更新剧集成功, %d => %+v", sm.ID, updateData)
+		}
+		sm.IsReScrape = true
+		sm.ReScrapeTime = now
+		sm.Status = ScrapeMediaStatusScanned
+		sm.MediaId = 0
+		sm.MediaSeasonId = 0
+		sm.MediaEpisodeId = 0
+		sm.FailedReason = ""
+		return nil
+	}
+
+	sm.IsReScrape = true
+	sm.ReScrapeTime = now
+	sm.Status = ScrapeMediaStatusScanned
+	sm.FailedReason = ""
+	sm.MediaId = 0
+	if err := db.Db.Where("id = ?", mediaId).Delete(&Media{}).Error; err != nil {
+		return err
+	}
+	return sm.save()
+}
+
+// ApplyReScrapeRollback 将已整理记录（及同剧集关联集）标记为回滚中。
+func (sm *ScrapeMediaFile) ApplyReScrapeRollback() error {
+	sm.Status = ScrapeMediaStatusRollbacking
+	if err := sm.save(); err != nil {
+		return err
+	}
+	if sm.MediaType == MediaTypeTvShow {
+		updateData := map[string]any{
+			"name":           sm.Name,
+			"year":           sm.Year,
+			"tmdb_id":        sm.TmdbId,
+			"status":         ScrapeMediaStatusRollbacking,
+			"failure_reason": "",
+		}
+		if sm.TvshowPathId != "" {
+			if err := db.Db.Model(&ScrapeMediaFile{}).Where("scrape_path_id = ? AND tvshow_path_id = ? AND batch_no = ?", sm.ScrapePathId, sm.TvshowPathId, sm.BatchNo).Updates(updateData).Error; err != nil {
+				return err
+			}
+		} else if sm.PathId != "" {
+			if err := db.Db.Model(&ScrapeMediaFile{}).Where("scrape_path_id = ? AND path_id = ? AND batch_no = ?", sm.ScrapePathId, sm.PathId, sm.BatchNo).Updates(updateData).Error; err != nil {
+				return err
 			}
 		}
 	}
-	return nil
-}
-
-func (sm *ScrapeMediaFile) ExtractSeasonEpisode(sp *ScrapePath) error {
-	if sm.EpisodeNumber == -1 {
-		// 先识别季集
-		info := helpers.ExtractMediaInfoRe(sm.VideoFilename, false, true, sp.VideoExtList, sp.DeleteKeyword...)
-		if info == nil {
-			helpers.AppLogger.Errorf("使用正则从文件名中提取媒体信息失败，文件名 %s", sm.VideoFilename)
-			return errors.New("使用正则从文件名中提取媒体信息失败")
-		}
-		sm.EpisodeNumber = info.Episode
-		sm.SeasonNumber = info.Season
-		helpers.AppLogger.Infof("从文件名中提取到季集：%s %d, %d", sm.VideoFilename, sm.SeasonNumber, sm.EpisodeNumber)
-	}
-	// 提取季相对目录（相对来源目录）
-	relSeasonPath, _ := filepath.Rel(sm.SourcePath, sm.TvshowPath)
-	// 分割路径
-	pathPartCount := strings.Count(relSeasonPath, string(os.PathSeparator))
-	seasonFolderNumber := helpers.ExtractSeasonsFromSeasonPath(filepath.Base(sm.TvshowPath))
-	helpers.AppLogger.Infof("季相对目录：%s", relSeasonPath)
-	helpers.AppLogger.Infof("识别到的季编号：%d, 路径切片数量：%d", seasonFolderNumber, pathPartCount)
-	if seasonFolderNumber >= 0 && pathPartCount >= 1 {
-		// 有季文件夹
-		sm.Path = sm.TvshowPath
-		sm.PathId = sm.TvshowPathId
-		sm.TvshowPath = filepath.Dir(sm.Path)
-		if sm.SourceType != SourceType115 {
-			sm.TvshowPathId = filepath.Dir(sm.PathId)
-		} else {
-			sm.TvshowPathId = ""
-		}
-		helpers.AppLogger.Infof("识别到有季文件夹，电视剧路径：%s， 季路径：%s", sm.TvshowPath, sm.Path)
-		if sm.SeasonNumber == -1 {
-			// 从季文件夹中提取
-			sm.SeasonNumber = seasonFolderNumber
-			helpers.AppLogger.Infof("从季文件夹中提取到季数：%d", sm.SeasonNumber)
-		}
-	} else {
-		// 无季文件夹
-		helpers.AppLogger.Infof("识别到无季文件夹，电视剧路径：%s", sm.TvshowPath)
-		seasonNumber := helpers.ExtractSeasonFromTvshowPath(sm.TvshowPath)
-		if seasonNumber != -1 {
-			sm.SeasonNumber = seasonNumber
-			helpers.AppLogger.Infof("从电视剧文件夹中提取到季数：%d", sm.SeasonNumber)
-		}
-	}
-	if sm.SeasonNumber == -1 {
-		sm.SeasonNumber = 1
-		helpers.AppLogger.Warnf("未能从文件名、季文件夹和电视剧文件夹中识别到季数，兜底使用第 1 季，文件名：%s，电视剧路径：%s，季路径：%s", sm.VideoFilename, sm.TvshowPath, sm.Path)
-	}
-	sm.Save()
 	return nil
 }
 
@@ -1557,7 +1195,7 @@ func UpdateScrapeMediaStatus(old, new ScrapeMediaStatus, scrapePathId uint) {
 	if err != nil {
 		helpers.AppLogger.Errorf("将全部整理中改为待整理状态失败：%v", err)
 	} else {
-		helpers.AppLogger.Infof("将全部整理中改为待整理状态成功")
+		helpers.AppLogger.Debugf("将全部整理中改为待整理状态成功")
 	}
 }
 
@@ -1723,7 +1361,7 @@ func ClearFailedScrapeRecords(ids []uint) error {
 		return err
 	}
 	if helpers.AppLogger != nil {
-		helpers.AppLogger.Infof("删除刮削记录成功")
+		helpers.AppLogger.Debugf("删除刮削记录成功")
 	}
 	return nil
 }
@@ -1755,7 +1393,7 @@ func RenameFailedScrapeRecords(ids []uint) error {
 			}
 		}
 	}
-	helpers.AppLogger.Infof("将所有失败的记录标记为待整理状态成功")
+	helpers.AppLogger.Debugf("将所有失败的记录标记为待整理状态成功")
 	return nil
 }
 
@@ -1787,7 +1425,7 @@ func TruncateAllScrapeRecords() error {
 		if err := db.Db.Exec(fmt.Sprintf("DELETE FROM %s", tableName)).Error; err != nil {
 			return fmt.Errorf("清空表 %s 失败：%w", tableName, err)
 		}
-		helpers.AppLogger.Infof("清空表 %s 成功", tableName)
+		helpers.AppLogger.Debugf("清空表 %s 成功", tableName)
 	}
 
 	helpers.AppLogger.Info("清空所有刮削记录成功")

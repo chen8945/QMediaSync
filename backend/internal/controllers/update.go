@@ -1,221 +1,29 @@
 package controllers
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
-	"runtime"
-	"strings"
-	"sync"
-	"time"
 
-	"qmediasync/internal/db"
-	"qmediasync/internal/github"
-	"qmediasync/internal/helpers"
+	"github.com/gin-gonic/gin"
+
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/requests"
 	"qmediasync/internal/updater"
-	v115open "qmediasync/internal/v115/openapi"
 	"qmediasync/internal/validation"
-
-	"github.com/gin-gonic/gin"
 )
 
-type version struct {
-	Version     string `json:"version"`
-	PublishedAt int64  `json:"published_at"`
-	Date        string `json:"date"`
-	Note        string `json:"note"`
-	Url         string `json:"url"`
-	Current     bool   `json:"current"`
-	Latest      bool   `json:"latest"`
-}
-
-type updateStatus string
-
-const (
-	updateStatusIdle        updateStatus = "idle"        // 未开始更新
-	updateStatusDownloading updateStatus = "downloading" // 正在下载
-	updateStatusInstall     updateStatus = "install"     // 安装中
-	updateStatusCompleted   updateStatus = "completed"   // 已完成
-	updateStatusFailed      updateStatus = "failed"      // 失败
-	updateStatusCancelled   updateStatus = "cancelled"   // 已取消
-)
-
-type updateInfo struct {
-	Version      string          `json:"version"`                 // 要更新的版本
-	DownloadURL  string          `json:"downloadURL"`             // 下载链接
-	Progress     int             `json:"progress"`                // 下载进度
-	TotalSize    int64           `json:"total_size"`              // 总大小
-	Downloaded   int64           `json:"downloaded"`              // 已下载大小
-	Checksum     string          `json:"checksum"`                // 校验和
-	Status       string          `json:"status"`                  // 状态
-	ErrorMessage string          `json:"error_message,omitempty"` // 错误信息
-	ctx          context.Context `json:"-"`                       // 上下文
-	done         chan struct{}   `json:"-"`                       // 更新任务退出信号
-}
-
-var (
-	currentUpdateInfo   *updateInfo
-	currentUpdateCancel context.CancelFunc
-	currentUpdateMu     sync.RWMutex
-)
-
-func getCurrentUpdateInfoSnapshot() *updateInfo {
-	currentUpdateMu.RLock()
-	defer currentUpdateMu.RUnlock()
-	if currentUpdateInfo == nil {
-		return nil
+func currentUpdateService() *updater.Service {
+	if updater.DefaultService == nil {
+		return updater.NewService(updater.ServiceOptions{})
 	}
-	info := *currentUpdateInfo
-	info.ctx = nil
-	if info.Status == string(updateStatusFailed) && info.ErrorMessage != "" {
-		info.ErrorMessage = "更新失败，请查看日志后重试"
-	}
-	return &info
+	return updater.DefaultService
 }
 
-func setCurrentUpdateInfoForTest(info *updateInfo) {
-	currentUpdateMu.Lock()
-	defer currentUpdateMu.Unlock()
-	currentUpdateInfo = info
-	currentUpdateCancel = nil
-}
-
-func updateCurrentUpdateInfo(mutator func(*updateInfo)) {
-	currentUpdateMu.Lock()
-	defer currentUpdateMu.Unlock()
-	if currentUpdateInfo == nil {
-		return
-	}
-	mutator(currentUpdateInfo)
-}
-
-func isCurrentUpdateRunning() bool {
-	currentUpdateMu.RLock()
-	defer currentUpdateMu.RUnlock()
-	return isUpdateTaskRunning(currentUpdateInfo)
-}
-
-func isUpdateTaskRunning(info *updateInfo) bool {
-	if info == nil {
-		return false
-	}
-	if info.Status == string(updateStatusInstall) {
-		return true
-	}
-	if info.done == nil {
-		return !isUpdateTerminalStatus(info.Status)
-	}
-	select {
-	case <-info.done:
-		return false
-	default:
-		return true
-	}
-}
-
-func isUpdateTerminalStatus(status string) bool {
-	return status == string(updateStatusCompleted) ||
-		status == string(updateStatusFailed) ||
-		status == string(updateStatusCancelled)
-}
-
-// beginUpdateInstall 在任务未被取消时切换到安装阶段；与 CancelUpdate 共用锁，二者只有一个生效。
-func beginUpdateInstall() bool {
-	currentUpdateMu.Lock()
-	defer currentUpdateMu.Unlock()
-	if currentUpdateInfo == nil || currentUpdateInfo.Status == string(updateStatusCancelled) {
-		return false
-	}
-	currentUpdateInfo.Status = string(updateStatusInstall)
-	currentUpdateInfo.Progress = 100
-	currentUpdateInfo.Downloaded = currentUpdateInfo.TotalSize
-	return true
-}
-
-func cleanupUpdatePackageOnDownloadError(updateFilename string) {
-	if updateFilename == "" {
-		return
-	}
-	if err := os.Remove(updateFilename); err != nil && !os.IsNotExist(err) {
-		helpers.AppLogger.Errorf("删除下载失败的临时更新包失败：%v", err)
-	}
-}
-
-// supportsOnlineUpdate 判断下载后能否替换程序文件；其他运行方式只能手动更新，飞牛由应用商店更新。
-// Docker 只认入口脚本导出的 DOCKER=1：绕过入口脚本运行的容器没有更新监视器和重启循环。
-func supportsOnlineUpdate() bool {
-	if helpers.IsFnOS {
-		return false
-	}
-	return runtime.GOOS == "windows" || os.Getenv("DOCKER") == "1" || isSystemdOnlineUpdate()
-}
-
-// isSystemdOnlineUpdate 判断是否由允许在线更新的 systemd 服务管理：linux-init.sh 创建的服务写入
-// QMS_SYSTEMD_UPDATE=1 并使用 Restart=always，systemd 为服务进程设置 INVOCATION_ID。
-func isSystemdOnlineUpdate() bool {
-	return runtime.GOOS == "linux" && os.Getenv("DOCKER") != "1" &&
-		os.Getenv("QMS_SYSTEMD_UPDATE") == "1" && os.Getenv("INVOCATION_ID") != ""
-}
-
-// runsInstalledBinary 判断运行中的程序就是 rootDir 下的 QMediaSync；os.Executable 在 Linux 上返回解析符号链接后的路径。
-func runsInstalledBinary(rootDir string) bool {
-	exe, err := os.Executable()
-	return err == nil && exe == filepath.Join(rootDir, "QMediaSync")
-}
-
-// isDirWritable 通过创建临时文件判断目录可写，能同时反映权限和只读挂载。
-func isDirWritable(dir string) bool {
-	file, err := os.CreateTemp(dir, ".qms-write-check-*")
-	if err != nil {
-		return false
-	}
-	name := file.Name()
-	file.Close()
-	os.Remove(name)
-	return true
-}
-
-// runSystemdUpdate 安装已下载的更新包；成功后标记完成并退出进程，由 systemd 按 Restart=always 启动新版本。
-func runSystemdUpdate(archivePath string) {
-	err := updater.InstallSystemdUpdate(archivePath, helpers.RootDir)
-	updater.CleanupUpdatePath(archivePath)
-	if err != nil {
-		helpers.AppLogger.Errorf("安装更新失败：%v", err)
-		updateCurrentUpdateInfo(func(info *updateInfo) {
-			info.Status = string(updateStatusFailed)
-			info.ErrorMessage = err.Error()
-		})
-		return
-	}
-	updateCurrentUpdateInfo(func(info *updateInfo) {
-		info.Status = string(updateStatusCompleted)
-		info.Progress = 100
-	})
-	helpers.AppLogger.Infof("更新文件已替换，即将退出并由 systemd 启动新版本")
-	helpers.StopAppForRestart()
-}
-
-// GetLastRelease 获取最新版本列表
+// GetLastRelease 获取最新版本列表。
 func GetLastRelease(c *gin.Context) {
-	force := c.Query("force")
-	channel := strings.TrimSpace(c.Query("channel"))
-	if channel == "" {
-		channel = "github"
-	}
-	if err := validation.OneOfString("channel", channel, []string{"github"}); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
-		return
-	}
-	passCache := force == "1"
-	releases, err := listReleases(passCache, channel)
+	releases, err := currentUpdateService().GetLastReleases(c.Request.Context(), c.Query("channel"), c.Query("force") == "1")
 	if err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "UPDATE_RELEASE_LOOKUP_FAILED", Message: "获取最新版本失败，请稍后重试", Cause: err})
+		writeUpdateError(c, err, "获取最新版本失败，请稍后重试")
 		return
 	}
 	httpapi.Success(c, http.StatusOK, releases, "获取最新版本成功")
@@ -223,315 +31,69 @@ func GetLastRelease(c *gin.Context) {
 
 // GetUpdateChannel 获取当前生效的 GitHub 更新下载通道状态。
 func GetUpdateChannel(c *gin.Context) {
-	httpapi.Success(c, http.StatusOK, github.GetManager().ActiveChannelStatus(), "获取更新通道状态成功")
+	httpapi.Success(c, http.StatusOK, currentUpdateService().ActiveChannelStatus(), "获取更新通道状态成功")
 }
 
-// UpdateToVersion 更新到指定版本
+// UpdateToVersion 启动在线更新到指定版本。
 func UpdateToVersion(c *gin.Context) {
-	// 不支持的运行方式下载后无法安装，会误报更新完成。
-	if !supportsOnlineUpdate() {
-		httpapi.Failure(c, http.StatusServiceUnavailable, httpapi.Error{Code: "UPDATE_UNSUPPORTED", Message: "当前运行方式不支持在线更新，请手动下载安装"})
-		return
-	}
-	// systemd 安装在安装目录内替换文件，服务用户无写权限时下载后必然失败。
-	if isSystemdOnlineUpdate() && !isDirWritable(helpers.RootDir) {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "UPDATE_INSTALL_DIRECTORY_UNWRITABLE", Message: "安装目录不可写，无法在线更新，请手动下载安装"})
-		return
-	}
-	// 只替换安装目录下的 QMediaSync；程序改名或不在安装目录运行时替换不会生效，同样会误报完成。
-	if isSystemdOnlineUpdate() && !runsInstalledBinary(helpers.RootDir) {
-		httpapi.Failure(c, http.StatusServiceUnavailable, httpapi.Error{Code: "UPDATE_UNSUPPORTED", Message: "当前运行方式不支持在线更新，请手动下载安装"})
-		return
-	}
-	if isCurrentUpdateRunning() {
-		httpapi.Failure(c, http.StatusConflict, httpapi.Error{Code: "UPDATE_IN_PROGRESS", Message: "正在更新中"})
+	svc := currentUpdateService()
+	if err := svc.PreflightOnlineUpdate(); err != nil {
+		writeUpdateError(c, err, "启动更新失败")
 		return
 	}
 	var req requests.UpdateVersionRequest
-	if perr := c.ShouldBindJSON(&req); perr != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(perr))
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
 	if err := req.Validate(); err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	version := req.Version
-
-	ghUpdater := updater.NewGitHubUpdater("chen8945", "QMediaSync", helpers.Version)
-	downloadURL, checksumURL, releaseInfo, err := ghUpdater.GetReleaseDownloadURL(version)
+	progress, err := svc.StartUpdate(c.Request.Context(), req.Version, req.Channel)
 	if err != nil {
-		if errors.Is(err, updater.ErrReleaseUnavailable) {
-			httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "UPDATE_TARGET_UNAVAILABLE", Message: "指定版本不存在或未发布适合当前系统的下载文件，请选择其他版本", Cause: err})
-			return
-		}
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "UPDATE_RELEASE_LOOKUP_FAILED", Message: "获取版本信息失败，请稍后重试", Cause: err})
+		writeUpdateError(c, err, "启动更新失败")
 		return
 	}
-
-	var checksumSigURL string
-	if releaseInfo != nil {
-		checksumSigURL = releaseInfo.ChecksumSigURL
-	}
-	archiveName, err := updater.OfficialAssetFileName(downloadURL)
-	if err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "UPDATE_RELEASE_LOOKUP_FAILED", Message: "获取版本信息失败，请稍后重试", Cause: err})
-		return
-	}
-	if checksumURL != "" {
-		if err := updater.ValidateOfficialReleaseURL(checksumURL); err != nil {
-			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "UPDATE_RELEASE_LOOKUP_FAILED", Message: "获取版本信息失败，请稍后重试", Cause: err})
-			return
-		}
-	}
-	if checksumSigURL != "" {
-		if err := updater.ValidateOfficialReleaseURL(checksumSigURL); err != nil {
-			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "UPDATE_RELEASE_LOOKUP_FAILED", Message: "获取版本信息失败，请稍后重试", Cause: err})
-			return
-		}
-	}
-
-	githubManager := github.GetManager()
-	downloadAccess, err := githubManager.GetDownloadAccess(c.Request.Context())
-	if err != nil {
-		msg := "无法连接 GitHub，请检查网络或代理设置后重试"
-		if githubManager.CustomMirrorURL() != "" {
-			msg = "无法连接自定义 GitHub 镜像，请检查自定义 GitHub 镜像地址设置后重试"
-		} else if githubManager.HTTPProxy() != "" {
-			msg = "无法通过出站代理连接 GitHub，请检查代理设置后重试"
-		}
-		httpapi.Failure(c, http.StatusServiceUnavailable, httpapi.Error{Code: "UPDATE_SOURCE_UNAVAILABLE", Message: msg, Cause: err})
-		return
-	}
-	connType := downloadAccess.Type
-	downloadClient := downloadAccess.Client
-
-	requireSignature := strings.TrimSpace(updater.ReleaseSigningPublicKeyHex) != ""
-	requireChecksum := requireSignature || isSystemdOnlineUpdate() || connType == github.ConnectionTypeGitHubProxy
-	// systemd、镜像渠道或嵌入了发布公钥时，下载前必须存在对应校验/签名资源。
-	if requireChecksum && checksumURL == "" {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "UPDATE_CHECKSUM_MISSING", Message: "该版本未发布校验文件，无法在线更新，请手动下载安装"})
-		return
-	}
-	if requireSignature && checksumSigURL == "" {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "UPDATE_SIGNATURE_MISSING", Message: "该版本未发布签名文件，无法校验发布签名，请手动下载安装"})
-		return
-	}
-
-	currentUpdateMu.Lock()
-	if isUpdateTaskRunning(currentUpdateInfo) {
-		currentUpdateMu.Unlock()
-		httpapi.Failure(c, http.StatusConflict, httpapi.Error{Code: "UPDATE_IN_PROGRESS", Message: "正在更新中"})
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	info := &updateInfo{
-		Version:     version,
-		DownloadURL: downloadURL,
-		Progress:    0,
-		TotalSize:   0,
-		Downloaded:  0,
-		Status:      string(updateStatusDownloading),
-		ctx:         ctx,
-		done:        make(chan struct{}),
-	}
-	currentUpdateInfo = info
-	currentUpdateCancel = cancel
-	currentUpdateMu.Unlock()
-	// 启动一个更新协程，然后返回
-	go func() {
-		defer close(info.done)
-		updateFilePath := filepath.Join(helpers.ConfigDir, "tmp")
-		updateFilename := filepath.Join(updateFilePath, archiveName)
-		failUpdate := func(err error) {
-			helpers.AppLogger.Errorf("更新任务失败：%v", err)
-			cleanupUpdatePackageOnDownloadError(updateFilename)
-			updateCurrentUpdateInfo(func(info *updateInfo) {
-				if info.Status != string(updateStatusCancelled) {
-					info.Status = string(updateStatusFailed)
-					info.ErrorMessage = err.Error()
-				}
-			})
-		}
-		if err := os.MkdirAll(updateFilePath, 0700); err != nil {
-			failUpdate(err)
-			return
-		}
-		if err := os.Remove(updateFilename); err != nil && !os.IsNotExist(err) {
-			failUpdate(fmt.Errorf("清理旧更新包失败：%w", err))
-			return
-		}
-		// 下载文件（复用 GetDownloadAccess 解析的 4 级优先级通道客户端，自动处理镜像/代理/重定向校验）
-		err := updater.DownloadReleaseAssetWithClient(ctx, downloadClient, downloadURL, updateFilename, v115open.DEFAULTUA, func(progress int64, total int64) {
-			updateCurrentUpdateInfo(func(info *updateInfo) {
-				if total > 0 {
-					info.Progress = int(float64(progress) / float64(total) * 100)
-				}
-				info.TotalSize = total
-				info.Downloaded = progress
-			})
-		})
-		if err != nil {
-			failUpdate(err)
-			return
-		}
-		if err := updater.VerifyUpdatePackageWithClient(ctx, downloadClient, checksumURL, checksumSigURL, updateFilename, v115open.DEFAULTUA, requireChecksum); err != nil {
-			failUpdate(err)
-			return
-		}
-		// 取消先于安装时删除下载的文件；进入安装后取消接口不再接受请求。
-		if !beginUpdateInstall() {
-			os.Remove(updateFilename)
-			helpers.AppLogger.Infof("更新已取消，删除下载的文件：%s", updateFilename)
-			return
-		}
-		if isSystemdOnlineUpdate() {
-			runSystemdUpdate(updateFilename)
-			return
-		}
-		if runtime.GOOS == "windows" {
-			err = updater.InstallWindowsUpdate(updateFilename, helpers.ConfigDir)
-			if err == nil {
-				err = triggerUpdate()
-			}
-		} else {
-			err = updater.InstallDockerUpdate(updateFilename, helpers.RootDir)
-		}
-		if err != nil {
-			failUpdate(err)
-		}
-		// Windows/Docker 交付后仍处于安装中；前端在进程重启后核对实际版本。
-	}()
-	// 返回更新信息
-	httpapi.Success(c, http.StatusAccepted, getCurrentUpdateInfoSnapshot(), "更新开始")
+	httpapi.Success(c, http.StatusAccepted, progress, "更新开始")
 }
 
-// UpdateProgress 获取更新进度
+// UpdateProgress 获取当前更新进度快照。
 func UpdateProgress(c *gin.Context) {
-	info := getCurrentUpdateInfoSnapshot()
-	if info == nil {
-		info = &updateInfo{Status: string(updateStatusIdle)}
-	}
-	httpapi.Success(c, http.StatusOK, info, "更新进度")
+	progress := currentUpdateService().Progress()
+	httpapi.Success(c, http.StatusOK, &progress, "更新进度")
 }
 
-// CancelUpdate 取消更新
+// CancelUpdate 取消正在下载或校验中的更新任务。
 func CancelUpdate(c *gin.Context) {
-	currentUpdateMu.Lock()
-	cancel := currentUpdateCancel
-	// 上一轮已结束时新任务可能尚未换入，不能把旧终态改写为已取消。
-	if !isUpdateTaskRunning(currentUpdateInfo) {
-		currentUpdateMu.Unlock()
-		httpapi.Failure(c, http.StatusConflict, httpapi.Error{Code: "UPDATE_NOT_RUNNING", Message: "未开始更新"})
+	progress, err := currentUpdateService().CancelUpdate()
+	if err != nil {
+		writeUpdateError(c, err, "取消更新失败")
 		return
 	}
-	// 下载完成后开始替换文件并重启，取消已无法阻止。
-	if status := currentUpdateInfo.Status; status != string(updateStatusDownloading) && status != string(updateStatusCancelled) {
-		currentUpdateMu.Unlock()
-		httpapi.Failure(c, http.StatusConflict, httpapi.Error{Code: "UPDATE_CANNOT_CANCEL", Message: "正在安装更新，无法取消"})
-		return
-	}
-	currentUpdateInfo.Status = string(updateStatusCancelled)
-	currentUpdateInfo.ErrorMessage = "用户取消更新"
-	currentUpdateCancel = nil
-	currentUpdateMu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-	httpapi.Success(c, http.StatusOK, getCurrentUpdateInfoSnapshot(), "更新已取消")
+	httpapi.Success(c, http.StatusOK, progress, "更新已取消")
 }
 
-// listReleases 列出最新版本
-func listReleases(passCache bool, channel string) ([]version, error) {
-	if err := validation.OneOfString("channel", channel, []string{"github"}); err != nil {
-		return nil, err
+func writeUpdateError(c *gin.Context, err error, fallbackMessage string) {
+	if _, ok := errors.AsType[validation.Error](err); ok {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
 	}
-	cacheKey := "latest_releases"
-	// 直接读取缓存
-	if !passCache {
-		cached := db.Cache.Get(cacheKey)
-		if cached != nil {
-			helpers.AppLogger.Infof("使用缓存的最新版本列表（channel：%s）", channel)
-			var versionList []version
-			err := json.Unmarshal(cached, &versionList)
-			if err == nil {
-				fillCachedPublishedAt(versionList)
-				if versionList == nil {
-					versionList = []version{}
-				}
-				return versionList, nil
-			} else {
-				helpers.AppLogger.Infof("解析缓存的最新版本列表失败：%v", err)
-			}
+	if opErr, ok := errors.AsType[*updater.OperationError](err); ok {
+		status := opErr.HTTPStatus
+		if status == 0 {
+			status = http.StatusInternalServerError
 		}
-	}
-
-	ghUpdater := updater.NewGitHubUpdater("chen8945", "QMediaSync", helpers.Version)
-	ghUpdater.IncludePreRelease = false
-	releases, err := ghUpdater.GetLatestStableReleases(5)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(releases) == 0 {
-		helpers.AppLogger.Infof("未找到最新版本")
-		return []version{}, nil
-	}
-
-	helpers.AppLogger.Infof("找到 %s/%s 的 %d 个最新版本（channel：%s）", "chen8945", "QMediaSync", len(releases), channel)
-	versionList := make([]version, 0)
-	for i, release := range releases {
-		versionList = append(versionList, version{
-			Version:     release.Version,
-			PublishedAt: release.PublishedAt.Unix(),
-			Date:        release.PublishedAt.Format("2006-01-02 15:04:05"),
-			Note:        release.ReleaseNotes,
-			Url:         release.PageURL,
-			Current:     release.Version == helpers.Version,
-			Latest:      i == 0,
+		httpapi.Failure(c, status, httpapi.Error{
+			Code:    opErr.Code,
+			Message: opErr.Message,
+			Cause:   opErr.Cause,
 		})
+		return
 	}
-	// 缓存 1 小时
-	versionListStr, _ := json.Marshal(versionList)
-	if versionListStr != nil {
-		db.Cache.Set(cacheKey, versionListStr, 3600)
-	}
-	return versionList, nil
-}
-
-func fillCachedPublishedAt(versionList []version) {
-	for i := range versionList {
-		if versionList[i].PublishedAt != 0 {
-			continue
-		}
-		if versionList[i].Date == "" {
-			continue
-		}
-		publishedAt, err := time.Parse("2006-01-02 15:04:05", versionList[i].Date)
-		if err != nil {
-			continue
-		}
-		versionList[i].PublishedAt = publishedAt.Unix()
-	}
-}
-
-var startUpdateProcess = helpers.StartNewProcess
-
-func triggerUpdate() error {
-	exePath, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("获取程序路径失败：%w", err)
-	}
-	updateDir := filepath.Join(helpers.ConfigDir, "update")
-	if !helpers.PathExists(updateDir) {
-		return fmt.Errorf("更新目录不存在：%s", updateDir)
-	}
-
-	if !startUpdateProcess(exePath, updateDir) {
-		return errors.New("启动更新进程失败")
-	}
-
-	helpers.StopAppForRestart()
-	return nil
+	httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{
+		Code:    "INTERNAL_ERROR",
+		Message: fallbackMessage,
+		Cause:   err,
+	})
 }

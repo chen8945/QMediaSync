@@ -5,8 +5,21 @@ export const THREAD_LIMITS = {
   openlistQPS: { min: 2, max: 10 },
   openlistRetry: { min: 1, max: 10 },
   openlistRetryDelay: { min: 30, max: 3600 },
+  baiduPanApiQPS: { min: 1, max: 10 },
   fileListPageSize: { min: 100, max: 1150 },
   urlValidityCheckTimeout: { min: 1, max: 9 },
+} as const
+
+export const AI_TIMEOUT_LIMITS = {
+  min: 5,
+  max: 300,
+  default: 60,
+} as const
+
+export const CACHE_SIZE_MB_LIMITS = {
+  min: 8,
+  max: 512,
+  default: 20,
 } as const
 
 export const SCRAPE_THREAD_LIMITS = {

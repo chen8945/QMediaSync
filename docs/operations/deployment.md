@@ -6,7 +6,7 @@
 >
 > 修改时机：修改 Dockerfile、容器入口脚本、管理员恢复入口、二进制运行目录、飞牛安装流程、运行端口或持久化目录时必须更新本文档。
 >
-> 相关代码：`docker/`、`backend/main.go`、`backend/internal/app/admin_recovery.go`、`backend/internal/app/setup.go`、`packaging/fnos/`、`scripts/recover-admin.sh`、`scripts/install/linux-init.sh`、`backend/internal/controllers/update.go`、`.github/workflows/release.yaml`。
+> 相关代码：`docker/`、`backend/main.go`、`backend/go.mod`、`backend/internal/app/admin_recovery.go`、`backend/internal/app/setup.go`、`backend/internal/proxyhttp/tls_reload.go`、`backend/internal/github/manager.go`、`backend/internal/updater/`、`backend/internal/platform/`、`packaging/fnos/`、`scripts/recover-admin.sh`、`scripts/install/linux-init.sh`、`backend/internal/controllers/update.go`、`.github/workflows/release.yaml`。
 
 ## 部署选择与持久化边界
 
@@ -20,11 +20,13 @@
 
 配置文件、SQLite 数据库、备份、日志和本机加密密钥都依赖配置目录。升级、迁移或重建容器时必须保留该目录及现有数据库。更新替换程序文件，新版本启动时可能升级数据库结构；需要回退能力时，提前备份与旧版本配套的数据库和配置。旧实例遗留的内嵌 PostgreSQL 数据也应保留，升级前按 [数据库运维](database.md#旧内嵌数据库) 完成数据处理；当前版本不提供旧库自动迁移。
 
-默认 HTTP 端口为 `12333`。主程序、Emby 302 与飞牛影视反代均通过 `helpers.ResolveTLSCertPair()` 优先在当前配置目录 `ConfigDir` 查找成对的 `server.crt` 和 `server.key`，缺失时回退到程序根目录 `config/`（绝不跨目录混配），只有同时找到有效证书对时才额外监听 HTTPS `12332`（主站）、`8094`（Emby 302）和 `9006`（飞牛反代）。Emby 302 服务仅在已配置 Emby 时启动。端口、证书和代理层细节分别见 [配置、密钥与日志](configuration.md) 与 [反向代理与 SSE](reverse-proxy.md)。
+默认 HTTP 端口为 `12333`。主程序、Emby 302 与飞牛影视反代均通过 `helpers.ResolveTLSCertPair()` 优先在当前配置目录 `ConfigDir` 查找成对的 `server.crt` 和 `server.key`，缺失时回退到程序根目录 `config/`（绝不跨目录混配），只有同时找到有效证书对时才额外监听 HTTPS `12332`（主站）、`8094`（Emby 302）和 `9006`（飞牛反代）。已开启 HTTPS 监听的三端均接入 `proxyhttp.CertReloader` 实现证书续期免重启热重载（含无 SNI 客户端）；仅首次从无到有放置证书开启 HTTPS 监听时需要重启。Emby 302 服务仅在已配置 Emby 时启动。端口、证书、全量热生效设置和代理层细节分别见 [配置、密钥与日志](configuration.md) 与 [反向代理与 SSE](reverse-proxy.md)。
 
-Emby 海报、背景原图模式自 schema 75 起保存在数据库 `media_server_configs.proxy_options_json`（由旧版 `config.yaml` 中的 `emby302.images_original` 自动迁入，不再写入引导 `config.yaml`），默认关闭，变更后需重启 QMediaSync 生效，无需重建镜像。流量和图片标记变化见 [Emby 302 图片与自定义脚本](configuration.md#emby-302-图片与自定义脚本)。
+Emby 302 运行参数（含 `images_original`、`insecure_skip_verify`、缓存、下载策略等 `proxy_options`）与在线自定义 JS／CSS（`custom_assets`）均保存在数据库 `media_server_configs` 中，通过网页「系统设置 → 媒体库 → Emby → 高级设置」修改后**即时热生效，无需重启或重建镜像**。详见 [Emby 302 图片与自定义脚本](configuration.md#emby-302-图片与自定义脚本)。
 
-飞牛影视反代默认关闭，网页保存后立即应用本模块，不重启主站或 Emby。内置固定 HTTP `9005`；按上述 `ConfigDir` 优先、`RootDir/config` 回退规则检测到成对证书和私钥时自动尝试 HTTPS `9006`，缺任一文件仅 HTTP，HTTPS 失败不停止 HTTP。Docker 可发布为 `19005:9005` 等宿主机端口，并需挂载同一批 STRM；二进制部署需释放固定端口。新增／替换证书和数据库恢复仍需按原方式重启。完整操作见 [飞牛影视反代运维](fnos-proxy.md)。
+飞牛影视反代默认关闭，网页保存后立即应用本模块，不重启主站或 Emby。内置固定 HTTP `9005`；按上述 `ConfigDir` 优先、`RootDir/config` 回退规则检测到成对证书和私钥时自动尝试 HTTPS `9006`（支持 `proxyhttp.CertReloader` 续期热重载），缺任一文件仅 HTTP，HTTPS 失败不停止 HTTP。Docker 可发布为 `19005:9005` 等宿主机端口，并需挂载同一批 STRM；二进制部署需释放固定端口。首次开启 HTTPS 与数据库恢复／清库仍需重启。完整操作见 [飞牛影视反代运维](fnos-proxy.md)。
+
+全平台发布二进制均为纯 Go `CGO_ENABLED=0` 构建：SQLite 引擎直接使用纯 Go `modernc.org/sqlite` 配合内部薄方言包 `internal/db/sqlite`，Windows 托盘／磁盘枚举／文件锁由纯 Go `internal/platform` 实现，HTTP 客户端与 SSE 均基于标准库构建，不依赖 CGO 或外部动态链接库。
 
 ## Docker
 
@@ -90,7 +92,9 @@ systemctl status qmediasync
 
 脚本创建的服务从当前目录执行 `QMediaSync`，不依赖旧 `postgres.env`，也不向 shell 启动文件写入 `DB_*` 环境变量。脚本不会生成应用数据库配置；新实例应通过首次配置向导或 `config/config.yaml` 填写数据库连接信息，SSL 同样由 YAML 配置。
 
-在线更新支持 Windows 发布版、Docker 镜像和 `linux-init.sh` 创建的 systemd 服务；Docker 需由镜像默认入口脚本启动，它负责监视更新包并重启应用。下载完成后用 release 附带的 `checksums.txt` 校验更新包的 SHA-256；当程序嵌入发布签名公钥（`updater.ReleaseSigningPublicKeyHex`）时，还会强制要求并验证 `checksums.txt.sig` 的 Ed25519 签名，任一校验失败即放弃安装；未嵌入公钥的本地构建遇到未发布校验文件的旧版本只记录警告后继续。经 GitHub 镜像加速访问时，`github.Manager` 先校验目标地址属于官方 GitHub HTTPS 域名（`github.com`、`api.github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`），再按 URL 前缀或 `{url}` 模板重写请求地址，校验文件与签名文件复用更新包已确定的代理或镜像通道。
+在线更新支持 Windows 发布版、Docker 镜像和 `linux-init.sh` 创建的 systemd 服务；Docker 需由镜像默认入口脚本启动，它负责监视更新包并重启应用。在线更新接口全部仅限浏览器登录会话访问：`GET /api/update/last` 仅接受 `channel=github`（或省略默认 `github`，拒绝未知渠道），`GET /api/update/channel` 返回当前生效的 GitHub 更新通道状态（`custom_mirror`、`proxy`、`direct` 或 `builtin_mirror`）。GitHub 访问与下载严格执行 4 级优先级：① 用户自定义镜像 `github_mirror_url`（不可达时明确报错，不静默回退） → ② 系统出站代理 `outbound_proxy_url`（不可达时明确报错，不擅自裸连） → ③ 直连 GitHub → ④ 内置加速节点 `https://gh.llkk.cc` 兜底（仅在既未配自定义镜像也未配代理、且直连失败时启用）。经镜像加速访问时，`github.Manager` 先校验目标地址属于官方 GitHub HTTPS 域名（`github.com`、`api.github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`），再按 URL 前缀或 `{url}` 模板重写请求地址，校验文件与签名文件复用已确定的通道。
+
+下载包落盘至权限收紧为 `0700` 的 `config/tmp/` 后，使用 Go 标准库 `crypto/ed25519` 与 SHA-256 完成校验：当程序嵌入发布签名公钥（`updater.ReleaseSigningPublicKeyHex`）时，强制要求 release 附带 `checksums.txt` 与 `checksums.txt.sig` 且 Ed25519 验签与 SHA-256 均通过，任一缺失或校验失败即放弃安装；未嵌入公钥的本地开发测试构建记录告警后降级为仅校验 SHA-256（经镜像或 systemd 更新时仍强制要求 `checksums.txt`）。归档解压（`ExtractTarGz`／`ExtractZip`）一律禁止符号链接与硬链接，拒绝路径穿越并施加 512 MiB 解压总大小与 20000 文件数上限。
 
 Windows 在 `config/update/` 准备完整发布文件，启动独立更新进程后才退出原进程；Windows 更新进程与 systemd 在线更新共用 `updater.InstallReleaseFiles` 替换程序和 `web_statics/`，将旧文件移到 `old/`，替换失败尝试回滚并重启旧版本，不替换 Docker 脚本。Docker 先在安装目录写完临时更新包，再改名为 `qms.update.tar.gz` 交给监视器；入口脚本检查解压和替换结果，中途失败尝试恢复旧文件。准备或启动更新器失败会报告失败，交付成功保持安装中，重启后由页面核对实际版本，不能仅凭进程重启提示更新完成。
 

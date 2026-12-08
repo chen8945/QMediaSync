@@ -876,3 +876,264 @@ func TestImmediateSaveRechecksPositionBeforeCommit(t *testing.T) {
 		t.Fatalf("提交核对失败却仍写入：%+v %v", current, err)
 	}
 }
+
+func TestSaveSyncPathNilDirectoryUploadPreservesBoundRulesAcrossSources(t *testing.T) {
+	sources := []struct {
+		name         string
+		sourceType   models.SourceType
+		baseCid      string
+		remotePath   string
+		remoteRoot1  string
+		remoteRoot2  string
+		remoteRootID string
+	}{
+		{
+			name:         "115",
+			sourceType:   models.SourceType115,
+			baseCid:      "cid-root-115",
+			remotePath:   "media",
+			remoteRoot1:  "/media/uploads-1",
+			remoteRoot2:  "/media/uploads-2",
+			remoteRootID: "cid-upload-1",
+		},
+		{
+			name:        "baidupan",
+			sourceType:  models.SourceTypeBaiduPan,
+			baseCid:     "/apps/media",
+			remotePath:  "apps/media",
+			remoteRoot1: "/apps/media/uploads-1",
+			remoteRoot2: "/apps/media/uploads-2",
+		},
+		{
+			name:        "openlist",
+			sourceType:  models.SourceTypeOpenList,
+			baseCid:     "/alist/media",
+			remotePath:  "alist/media",
+			remoteRoot1: "/alist/media/uploads-1",
+			remoteRoot2: "/alist/media/uploads-2",
+		},
+	}
+
+	for _, tc := range sources {
+		t.Run(tc.name, func(t *testing.T) {
+			database := setupSyncConfigServiceTest(t)
+			account := &models.Account{SourceType: tc.sourceType, Name: tc.name + "-account"}
+			if err := database.Create(account).Error; err != nil {
+				t.Fatalf("创建账号失败: %v", err)
+			}
+			oldLocal := t.TempDir()
+			syncPath := &models.SyncPath{
+				SourceType: tc.sourceType,
+				AccountId:  account.ID,
+				BaseCid:    tc.baseCid,
+				LocalPath:  oldLocal,
+				RemotePath: tc.remotePath,
+			}
+			if err := database.Create(syncPath).Error; err != nil {
+				t.Fatalf("创建同步目录失败: %v", err)
+			}
+			enabledRule := &models.DirectoryUploadRule{
+				SyncPathId:               models.UintPtr(syncPath.ID),
+				AccountId:                account.ID,
+				Name:                     "启用规则",
+				SourceType:               tc.sourceType,
+				Enabled:                  true,
+				MonitorPath:              t.TempDir(),
+				RemoteRootPath:           tc.remoteRoot1,
+				RemoteRootId:             tc.remoteRootID,
+				Recursive:                true,
+				WatchMode:                models.DirectoryUploadWatchModePolling,
+				ProcessedCacheTTLSeconds: 600,
+				StrmEnabled:              true,
+				LocalStrmPath:            oldLocal,
+			}
+			disabledRule := &models.DirectoryUploadRule{
+				SyncPathId:               models.UintPtr(syncPath.ID),
+				AccountId:                account.ID,
+				Name:                     "停用规则",
+				SourceType:               tc.sourceType,
+				Enabled:                  false,
+				MonitorPath:              t.TempDir(),
+				RemoteRootPath:           tc.remoteRoot2,
+				RemoteRootId:             tc.remoteRootID,
+				Recursive:                true,
+				WatchMode:                models.DirectoryUploadWatchModePolling,
+				ProcessedCacheTTLSeconds: 600,
+				StrmEnabled:              true,
+				LocalStrmPath:            oldLocal,
+			}
+			for _, rule := range []*models.DirectoryUploadRule{enabledRule, disabledRule} {
+				if err := database.Select("*").Create(rule).Error; err != nil {
+					t.Fatalf("创建绑定规则失败: %v", err)
+				}
+			}
+			// GORM 对布尔 false 字段可能应用 default:true，显式更新确保 disabledRule.Enabled=false。
+			if err := database.Model(disabledRule).Update("enabled", false).Error; err != nil {
+				t.Fatalf("设置停用规则失败: %v", err)
+			}
+			processedRows := []*models.DirectoryUploadProcessedFile{
+				{
+					RuleId:            enabledRule.ID,
+					SyncPathId:        syncPath.ID,
+					AccountId:         account.ID,
+					ScopeHash:         "scope-1-" + tc.name,
+					SourceKey:         "key-1-" + tc.name,
+					RelativePath:      "movie1.mkv",
+					LocalFullPath:     filepath.Join(enabledRule.MonitorPath, "movie1.mkv"),
+					SourceFingerprint: "v1:100:1",
+					FileSize:          100,
+					Result:            models.DirectoryUploadProcessedResultUploaded,
+				},
+				{
+					RuleId:            disabledRule.ID,
+					SyncPathId:        syncPath.ID,
+					AccountId:         account.ID,
+					ScopeHash:         "scope-2-" + tc.name,
+					SourceKey:         "key-2-" + tc.name,
+					RelativePath:      "movie2.mkv",
+					LocalFullPath:     filepath.Join(disabledRule.MonitorPath, "movie2.mkv"),
+					SourceFingerprint: "v1:200:2",
+					FileSize:          200,
+					Result:            models.DirectoryUploadProcessedResultUploaded,
+				},
+			}
+			for _, row := range processedRows {
+				if err := database.Create(row).Error; err != nil {
+					t.Fatalf("创建已处理账本失败: %v", err)
+				}
+			}
+
+			service := NewService(ServiceOptions{DB: database})
+
+			// 1. 仅更新普通配置（directory_upload == nil，位置不变）：可走立即保存，保留全部绑定规则与账本。
+			cmd := SaveSyncPathCommand{
+				ID: syncPath.ID,
+				SyncPath: SyncPathInput{
+					SourceType: tc.sourceType,
+					AccountID:  account.ID,
+					BaseCid:    tc.baseCid,
+					LocalPath:  oldLocal,
+					RemotePath: tc.remotePath,
+					EnableCron: true,
+				},
+				DirectoryUpload: nil,
+			}
+			res, err := service.SaveImmediately(t.Context(), cmd)
+			if err != nil {
+				t.Fatalf("普通更新不应触发范围等待或失败: %v", err)
+			}
+			if !res.SyncPath.EnableCron || !res.SyncPath.DirectoryUploadEnabled || !res.DirectoryUpload.Enabled {
+				t.Fatalf("应保留 directory_upload_enabled=true：syncPath=%+v dirUpload=%+v", res.SyncPath, res.DirectoryUpload)
+			}
+			if len(res.DirectoryUpload.Rules) != 2 {
+				t.Fatalf("保留规则数量 = %d，期望 2", len(res.DirectoryUpload.Rules))
+			}
+			if !slices.Equal(res.ApplyServices, []string{models.ApplySyncCron}) {
+				t.Fatalf("仅改 Cron 不应多余重载目录监控：apply=%v", res.ApplyServices)
+			}
+
+			var ruleCount, processedCount int64
+			if err := database.Model(&models.DirectoryUploadRule{}).Where("sync_path_id = ?", syncPath.ID).Count(&ruleCount).Error; err != nil || ruleCount != 2 {
+				t.Fatalf("规则被意外删除：count=%d err=%v", ruleCount, err)
+			}
+			if err := database.Model(&models.DirectoryUploadProcessedFile{}).Where("sync_path_id = ?", syncPath.ID).Count(&processedCount).Error; err != nil || processedCount != 2 {
+				t.Fatalf("已处理账本被意外删除：count=%d err=%v", processedCount, err)
+			}
+
+			// 2. 修改 LocalPath（directory_upload == nil）：需范围协调，校验并同步规则 LocalStrmPath 快照且不删规则/账本，触发 ApplyDirectoryUpload。
+			newLocal := t.TempDir()
+			cmd.SyncPath.LocalPath = newLocal
+			if _, err := service.SaveImmediately(t.Context(), cmd); !errors.Is(err, ErrScopeRequired) {
+				t.Fatalf("修改 LocalPath 应返回 ErrScopeRequired，实际: %v", err)
+			}
+			movedRes, err := service.Save(t.Context(), cmd)
+			if err != nil {
+				t.Fatalf("修改 LocalPath 应保存成功并同步规则快照: %v", err)
+			}
+			if movedRes.SyncPath.LocalPath != newLocal || !movedRes.SyncPath.DirectoryUploadEnabled || !movedRes.DirectoryUpload.Enabled {
+				t.Fatalf("移动本地路径后状态异常：syncPath=%+v dirUpload=%+v", movedRes.SyncPath, movedRes.DirectoryUpload)
+			}
+			if !slices.Contains(movedRes.ApplyServices, models.ApplyDirectoryUpload) {
+				t.Fatalf("修改位置且存在绑定规则时必须通知 ApplyDirectoryUpload：apply=%v", movedRes.ApplyServices)
+			}
+			var syncedRules []*models.DirectoryUploadRule
+			if err := database.Where("sync_path_id = ?", syncPath.ID).Order("id ASC").Find(&syncedRules).Error; err != nil {
+				t.Fatalf("查询同步后规则失败: %v", err)
+			}
+			if len(syncedRules) != 2 {
+				t.Fatalf("修改 LocalPath 后规则数量 = %d，期望 2", len(syncedRules))
+			}
+			for _, r := range syncedRules {
+				if r.LocalStrmPath != newLocal || r.SourceType != tc.sourceType || r.AccountId != account.ID {
+					t.Fatalf("规则快照未同步：rule=%+v wantLocal=%q wantSource=%s wantAccount=%d", r, newLocal, tc.sourceType, account.ID)
+				}
+			}
+			if err := database.Model(&models.DirectoryUploadProcessedFile{}).Where("sync_path_id = ?", syncPath.ID).Count(&processedCount).Error; err != nil || processedCount != 2 {
+				t.Fatalf("修改 LocalPath 后已处理账本被删除：count=%d err=%v", processedCount, err)
+			}
+
+			// 3. 当同步目录 RemotePath 变更导致既有绑定规则越界时，拒绝保存并回滚事务。
+			badCmd := cmd
+			badCmd.SyncPath.RemotePath = "/completely-other-root"
+			if _, err := service.Save(t.Context(), badCmd); err == nil {
+				t.Fatal("既有绑定规则越界时应拒绝保存")
+			} else if saveErr, ok := errors.AsType[*SaveError](err); !ok || saveErr.Code != ErrorCodeRuleBoundary {
+				t.Fatalf("错误码 = %v，期望 %s", err, ErrorCodeRuleBoundary)
+			}
+			var afterRollback models.SyncPath
+			if err := database.First(&afterRollback, syncPath.ID).Error; err != nil || afterRollback.RemotePath != movedRes.SyncPath.RemotePath {
+				t.Fatalf("越界回滚后同步目录被破坏：%+v err=%v", afterRollback, err)
+			}
+
+			// 4. 全部绑定规则停用时，directory_upload == nil 应推导出 DirectoryUploadEnabled=false 且保留规则。
+			if err := database.Model(enabledRule).Update("enabled", false).Error; err != nil {
+				t.Fatalf("停用规则失败: %v", err)
+			}
+			disabledRes, err := service.Save(t.Context(), cmd)
+			if err != nil {
+				t.Fatalf("全停用规则保存失败: %v", err)
+			}
+			if disabledRes.SyncPath.DirectoryUploadEnabled || disabledRes.DirectoryUpload.Enabled || len(disabledRes.DirectoryUpload.Rules) != 2 {
+				t.Fatalf("全停用规则应推导 enabled=false 且保留 2 条规则：syncPath=%+v dirUpload=%+v", disabledRes.SyncPath, disabledRes.DirectoryUpload)
+			}
+		})
+	}
+}
+
+func TestSaveSyncPathExplicitEmptyDirectoryUploadStillClearsRules(t *testing.T) {
+	database := setupSyncConfigServiceTest(t)
+	account := &models.Account{SourceType: models.SourceType115, Name: "115"}
+	if err := database.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+	localDir := t.TempDir()
+	syncPath := &models.SyncPath{SourceType: models.SourceType115, AccountId: account.ID, BaseCid: "root", LocalPath: localDir, RemotePath: "media"}
+	if err := database.Create(syncPath).Error; err != nil {
+		t.Fatal(err)
+	}
+	rule := &models.DirectoryUploadRule{
+		SyncPathId: models.UintPtr(syncPath.ID), AccountId: account.ID, SourceType: models.SourceType115,
+		Enabled: true, MonitorPath: t.TempDir(), RemoteRootPath: "/media/uploads", RemoteRootId: "up-1", LocalStrmPath: localDir,
+	}
+	if err := database.Create(rule).Error; err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(ServiceOptions{DB: database})
+	res, err := service.Save(t.Context(), SaveSyncPathCommand{
+		ID: syncPath.ID,
+		SyncPath: SyncPathInput{
+			SourceType: models.SourceType115, AccountID: account.ID, BaseCid: "root", LocalPath: localDir, RemotePath: "media",
+		},
+		DirectoryUpload: &DirectoryUploadInput{Enabled: false, Rules: []DirectoryUploadRuleInput{}},
+	})
+	if err != nil {
+		t.Fatalf("显式清空规则失败: %v", err)
+	}
+	if res.SyncPath.DirectoryUploadEnabled || res.DirectoryUpload.Enabled || len(res.DirectoryUpload.Rules) != 0 {
+		t.Fatalf("显式清空规则后应返回空规则集合：%+v", res)
+	}
+	var count int64
+	if err := database.Model(&models.DirectoryUploadRule{}).Where("sync_path_id = ?", syncPath.ID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("显式清空后数据库仍残留规则：count=%d err=%v", count, err)
+	}
+}

@@ -6,11 +6,11 @@
 >
 > 修改时机：修改传输队列并发与暂停／停止、上传协议、目录监控规则、上传任务状态、STRM 生成与直链解析、源文件清理、幂等策略、上传后刷新或 115 多端播放链路时必须更新本文档。
 >
-> 相关代码：`backend/internal/directoryupload/`、`backend/internal/syncstrm/`、`backend/internal/playback/`、`backend/internal/fnosproxy/`、`backend/internal/v115/openapi/`、`backend/internal/openlist/`、`backend/internal/models/upload.go`、`backend/internal/models/download.go`、`backend/internal/models/transfer_dispatch.go`、`backend/internal/models/dbupload.go`、`backend/internal/models/dbdownload.go`、`backend/internal/models/strm_generation_task.go`、`backend/internal/controllers/directory_upload.go`、`backend/internal/controllers/open115.go`、`backend/internal/controllers/open115_playback.go`、`backend/internal/emby302/service/emby/`。
+> 相关代码：`backend/internal/transfer/`、`backend/internal/directoryupload/`、`backend/internal/syncstrm/`、`backend/internal/playback/`、`backend/internal/mediautil/`、`backend/internal/fnosproxy/`、`backend/internal/v115/openapi/`、`backend/internal/openlist/`、`backend/internal/models/dbupload.go`、`backend/internal/models/dbdownload.go`、`backend/internal/models/strm_generation_task.go`、`backend/internal/controllers/directory_upload.go`、`backend/internal/controllers/open115.go`、`backend/internal/controllers/open115_playback.go`、`backend/internal/emby302/service/emby/`。
 
 ## 上传队列执行
 
-上传队列是进程内的全局实例，各同步批次共用它。一个 worker 同步处理一个任务的文件准备、秒传等待、上传和完成处理；并发限制约束完整任务，而非单个接口请求。配置入口与保存生效规则见 [上传队列并发](../operations/configuration.md#上传队列并发)。
+上传队列是进程内的全局实例，各同步批次共用它。上传与下载队列的并发调度、任务执行和 115 收尾逻辑统一封装在 `backend/internal/transfer/` 中，基于泛型有界队列 `transfer.Queue[T]`（`queue.go`）配合独立执行器（`upload_runner.go`、`download_runner.go`、`upload_115.go`、`upload_finalize.go`）驱动。一个 worker 同步处理一个任务的文件准备、秒传等待、上传和完成处理；并发限制约束完整任务，而非单个接口请求。配置入口与保存生效规则见 [上传队列并发与网盘速率](../operations/configuration.md#上传队列并发与网盘速率)。
 
 上传和下载任务表由每日 `04:00` 数据库维护清理（`database.CleanupService.RunScheduled` 及 `POST /api/database/cleanup` 的 `clean_sync_and_transfer` 分类）统一维护，保留窗口为 **7 天**（优先按结束时间 `ended_at` 计算，缺失时回退创建时间 `created_at`）。清理**仅删除终态任务**（`completed`/`failed`/`cancelled`），绝不删除等待中（`pending`）、执行中（`uploading`/`downloading`）及待收尾（`remote_completed_pending_finalize`/`remote_completed_finalizing`）任务；对于上传任务，还会额外保护仍待清理源文件的记录（`source_cleanup_status = 'pending'`）以及仍被待入队或活跃 STRM 任务（含 `uploaded_pending_strm`/`remote_exists_pending_strm`/`strm_enqueue_failed` 账本或非终态 `strm_generation_tasks`）引用的记录，并级联删除关联及孤儿 `upload_sessions`。手动“清空”接口的语义不变：清空只影响对应状态的任务，不受定时清理影响。完整留存窗口与安全边界见 [历史数据自动留存与手动清理](../operations/database.md#历史数据自动留存与手动清理)。
 
@@ -55,6 +55,8 @@ OSS `CompleteMultipartUpload` 完成后，必须带回 115 init 返回的 `callb
 `preid` 按 115 官方「文件上传」文档使用文件前 `128 KiB` 的 SHA1。该窗口应封装为可测试实现，不能在上传流程中散落协议常量。115 直链缓存有效性检查只对命中的缓存 URL 发起 HEAD 请求；关闭检查后直接使用缓存链接，百度网盘和 OpenList 不使用这套机制。
 
 ## 115 STRM 直链解析
+
+系统在 `backend/internal/playback/` 中提供统一的进程内直链解析服务 `DirectLinkService`（`direct_link.go`）与预加载引擎辅助层（`preload_engine.go`），对外承接 115、百度网盘、OpenList 与本地路径的结构化直链解析（带同键合并、有界缓存与 `5s` 校验宽限窗口）。Emby 302、飞牛代理、媒体预加载以及刮削/媒体提取的 `mediautil.FFprobe`（直接以 `ffprobe -user_agent ... -headers ... -i <target>` 执行，默认 `30s` 超时并对日志中的凭据/签名脱敏）均直接调用 `DirectLinkService` 或原生直链，彻底消除对本机 HTTP 端口的自环回（self-loopback）调用。
 
 115 单 pickcode 下载信息请求若返回多个文件，普通客户端和播放客户端均拒绝响应，不随机选取文件身份或链接。
 
@@ -193,14 +195,24 @@ Copy 因传输中断、响应损坏等导致结果不明时，仅在请求及副
 
 ## 目录监控上传
 
-目录监控上传规则绑定一个同步目录，只支持 115 Open API 上传目标。一个同步目录可以配置多条目录监控上传规则，每条规则对应一个本地监控目录和一个远端上传根目录。自 schema `75` 起，旧 `sync_paths.directory_upload_enabled` 数据库列已在 `74 → 75` 升级中物理删除，改为非持久化（`gorm:"-"`）的 API／运行时派生字段，由该同步目录下是否存在 `enabled = true` 的绑定规则（`EXISTS`）动态计算；目录监控运行时直接按 `directory_upload_rules.enabled = true` 加载启用规则。通过聚合接口保存目录监控时，若将聚合总开关 `directory_upload.enabled` 设为 `false`，服务端会把该同步目录下所有绑定规则的 `enabled` 置为 `false`（总开关开启时至少需保留一条启用规则）。
+目录监控上传（`backend/internal/directoryupload/`）已演进为独立的一等引擎，支持 **`115`、`baidupan`、`openlist`** 三类网盘账号，并同时支持两种模式：
+
+1. **绑定模式**（`sync_path_id` 非空）：关联已有同步目录，上传完成后按同步目录或规则自定义配置生成 STRM 并更新 `sync_files`；解绑或删除同步目录按 `detach` 处置时自动复制配置快照并平滑转为独立规则。
+2. **独立模式**（`sync_path_id IS NULL`）：无需先创建同步目录即可运行；`strm_enabled=false` 时走**纯上传模式**（不创建 STRM 任务，上传成功后通过 `models.SetDirectoryUploadPureUploadCleanupHook` 注册的 `directoryupload.CleanupPureUploadSourceTask` 直接触发源文件清理）；`strm_enabled=true` 时按规则的 `local_strm_path` 与独立 STRM 配置生成 STRM，且**零写入 `sync_files`**，随后经双轨路径映射触发 Emby / Jellyfin 定向刷新。
+
+自 schema `75` 起，旧 `sync_paths.directory_upload_enabled` 数据库列已物理删除，改为非持久化（`gorm:"-"`）的派生字段；运行时直接按 `directory_upload_rules.enabled = true` 加载全部启用规则。
 
 规则接口：
 
-- `GET /api/directory-upload/rules`：查询规则列表，可用 `sync_path_id` 过滤。
-- `POST /api/sync/paths`、`PUT /api/sync/paths/:id`：原子保存同步目录基础配置和目录监控上传最终规则集合。旧同步目录创建、更新和规则独立写接口不再提供；精确请求字段、幂等、错误与响应见 [同步目录聚合 API](../reference/sync-path-api.md)。
-- `POST /api/directory-upload/sync-paths/:sync_path_id/scan`：手动触发一个同步目录下所有已启用规则扫描，返回汇总候选数和每条规则结果；页面“目录监控扫描”按钮会调用该接口，文案不区分单条或多条规则。页面使用 [后台目录操作](../reference/sync-path-api.md#后台目录操作) 提交扫描，后台沿用 10 分钟扫描时限；页面关闭不会取消已受理扫描。扫描超时或失败仍保留已经发现的候选及逐规则结果。未请求后台执行的调用方保留随 HTTP 请求取消的同步扫描。
-- `GET /api/directory-upload/runtime-status`：查询当前目录监控运行状态，返回每条运行中规则的配置模式、实际模式、auto 降级原因、最近扫描时间、耗时、候选数、跳过数、最近错误和待稳定文件数。
+- 规范独立管理接口（8 个端点）：`GET/POST /api/directory-uploads`、`GET/PUT/DELETE /api/directory-uploads/:id`、`POST /api/directory-uploads/:id/{bind,unbind,scan}`，详情见 [同步目录与目录监控 API](../reference/sync-path-api.md#独立目录监控规则接口8-个规范端点)（列表与详情直接内嵌 `runtime_status`）。
+- 同步目录聚合兼容接口：`POST /api/sync/paths`、`PUT /api/sync/paths/:id` 与 `DELETE /api/sync/path/:id?directory_upload_action=detach|delete`；旧兼容路由 `/api/directory-upload/{rules,sync-paths/:sync_path_id/scan,runtime-status}` 仍保留。
+
+运行时共享基础设施（零每规则协程泄漏与低开销扩展）：
+
+- **单共享 `fsnotify.Watcher` 多路复用（`watchMultiplexer`）**：全进程仅维护一个 OS `fsnotify.Watcher`，按监控根前缀多路复用所有活动规则；合并同一路径的高频写入事件，由有界异步工作池（默认 2 路）在锁外执行磁盘 I/O。
+- **全局 `StabilityScheduler` 与无锁探测**：全进程共用统一稳定性调度器（默认 2 路 worker）与 `StabilityQueue`，所有 `os.Stat` / `EvalSymlinks` 磁盘探针均在锁外执行，避免慢挂载阻塞其他规则。
+- **有界错峰轮询与扫描执行器（`scanExecutor`）**：启动查漏、polling 定时轮询和 fsnotify 新目录补偿共用并发上限为 `2` 的扫描执行器，按 `rule_id + clean(root)` 去重合并，polling 规则错峰执行。
+- **v2 `scope_hash` 零重复上传**：持久化账本 `directory_upload_processed_files.scope_hash` 采用 `v2` 摘要（仅包含 `rule_id + account_id + monitor_path + remote_root_path + remote_root_id`，不含 `sync_path_id`），保证规则在绑定与解绑之间切换时完全复用终态账本、零重复上传，并自动兼容回填历史 `v1` 记录。
 
 同步目录页面只有一个“保存设置”动作。前端必须先成功加载目录监控规则，才能把规则最终集合提交给后端；若规则加载失败，会阻止整页保存，避免把加载失败误当成空规则集合。关闭目录监控总开关时，如果仍有未补完整的规则，页面会保持总开关开启，并在缺少信息的目录输入项上显示字段级错误，提示用户补完整或删除规则后再关闭。修改总开关或影响监控的配置时，后端在保存事务内登记监控应用待办；响应不等待旧服务退出，后台按最新已提交配置使 watcher 收敛。监控应用独立于两个 Cron 服务，慢退出不阻塞它们或其他目录的普通保存。
 
@@ -256,7 +268,20 @@ fsnotify 文件事件候选在通过递归、忽略规则和扩展名过滤后�
 
 普通上传成功、秒传成功或断点续传完成后，由上传任务统一创建 STRM 生成任务。`upload_result = skipped_after_rapid_wait` 不会创建 STRM 生成任务，也不会触发源文件删除。目录监控上传任务执行前会重新计算当前源文件 fingerprint；如果同一路径文件已被替换或任务缺少 fingerprint，任务会取消并记录错误，避免过期任务上传新文件。
 
-## STRM 后处理和源文件删除
+## STRM 统一纯核心、双管道与源文件删除
+
+全系统 STRM 生成已收口为**唯一纯核心 + 驱动接口 + 双执行管道**架构，彻底消除了多套重复实现，并已退役历史上的独立临时刮削 STRM 生成器（原临时同步记录清理逻辑 `cleanupTemporarySyncRecord` 已删除，刮削完成直接以 `source=scrape` 入队统一 `StrmGenerationPipeline`）：
+
+- **唯一 STRM 纯核心（`backend/internal/syncstrm/core_*.go`）**：
+  - `StrmPathResolver`（`core_path_resolver.go`）：统一远端路径规范化、115 原始父链与 Windows/POSIX 本地输出路径计算。
+  - `FilterEvaluator`（`core_filter.go`）：统一视频／元数据扩展名、最小体积、精确名称与正则排除评估。
+  - `StrmContentBuilder` 与 `StrmWriter`（`core_content_writer.go`）：统一四类来源 STRM 内容构造、尾斜杠规范化、内容比对与原子写入。
+  - `CollisionResolver` 与 `NormalizedPathLockTable`（`core_collision.go`）：统一同名冲突（`MTime`/FileID owner 选择）与大小写敏感/不敏感目标锁。
+  - `RefreshCollector`（`core_refresh_collector.go`）：统一变更收集与媒体服务器刷新目标聚合。
+- **最小存储驱动与可选扫描能力（`driver_interface.go`）**：`StorageDriver` 仅保留 7 个核心方法（`115`、`baidupan`、`openlist`、`local` 全部实现）；按存储特性拆分 4 个可选能力接口——`Flat115Scanner`（115 扁平列表与预取）、`IncrementalScanner`（百度按 mtime 增量枚举）、`PathDetailResolver`（115 按路径查详情）与 `DirByPathLister`（115 核对父路径的直接子目录列举）。
+- **双执行管道**：
+  - **批量同步管道（Bulk Sync，`SyncStrm`）**：承接保存型同步目录与手动临时同步的全量／增量目录对账、缺项清理及后台 `SyncFile` 账本更新。
+  - **事件驱动多 worker 生成管道（`StrmGenerationPipeline`，`generation_pipeline.go`）**：承接上传完成、远端已存在、STRM Webhook（含 `upsert`/`delete`）与刮削整理（`source=scrape`）等增量单文件／批量／目录任务；默认 `2` 路（有界支持 `2–4` 路）worker，任务入队通过 `models.NotifyStrmGenerationEnqueued()` 即时唤醒（无固定轮询延迟，保留周期兜底），并支持通过 `POST /api/strm/tasks/:id/cancel` 实时中止在途任务的 `context.Context` 及子任务。对未绑定同步目录的独立目录监控规则，`StrmGenerationPipeline` 直接生成 STRM 且**零写入 `sync_files`**。
 
 115 目录扫描子任务仅在本地目录路径需要名称转换时，随现有任务保存原始父链组件；重启后仍能区分“目录名含 `/`”和真正嵌套目录，不为每个子文件额外查询详情。目录入口校验或按 ID 补齐时已取得的完整组件随目录任务保留，排除规则与子文件使用同一组件边界；普通完整文件任务沿用原快路。目录扫描在已取得的列表上检查名称转换后的撞名，冲突目标不生成、不覆盖，独立目录和文件仍展开；父任务报告名称冲突并保留已入队的独立子任务，不自动重扫。普通同 basename 的多格式视频仍按修改时间选 owner。只含拼平路径、没有原始父链的旧任务和外部完整输入仍按既有层级字符串解释，不能凭字符串猜测分隔符属于名称还是层级；按 ID 补齐详情时可取得真实组件。普通文件名的转换不要求额外查询。STRM 元数据回传收尾若发现已有本地路径与拼平目录解释不一致，且包含已转换的字面分隔符，则留待现有按新文件 ID 补齐详情的流程恢复真实父链；普通上传不增加请求。115 上传、下载任务保留按原始组件拼接的完整远端路径，不将名称内的分隔符作为需要清理的层级。规则见 [同步调度](sync-orchestration.md)。
 
@@ -268,7 +293,7 @@ fsnotify 文件事件候选在通过递归、忽略规则和扩展名过滤后�
 
 115 和百度 STRM 内容比较只对当前调用的基础地址做尾斜杠规范化，不回写共享配置；并行比较和生成保持相同的 URL、路径及 query 编码规则。
 
-STRM 生成 worker 会读取 `strm_generation_tasks`，复用同步目录配置写入或确认 STRM。该后处理只创建或更新 `SyncFile` 和 STRM 文件，不创建 `syncs` 同步记录，也不向同步目录队列添加“等待中”任务；完整同步记录只由手动同步、定时同步等 STRM 同步入口创建。文件级任务会先比较已有 STRM 内容；确认需要更新后直接写入新 STRM，不再重复比较，因此同一次后处理只输出一次 PickCode、路径或用户 ID 差异日志。文件级任务在文件名、路径、父目录 ID、PickCode、mtime、大小或 115 SHA1 等远端元数据缺失时，会补齐文件详情后再保存 `SyncFile` 和 STRM 文件：115 使用 `file_id`，OpenList 和百度网盘的回退详情则使用创建任务时保存的完整远端路径（任务父路径加文件名）。新完成的百度上传是例外：若 `xpan/file/create` 响应提供非空 `fs_id` 和正数 mtime，且任务已有完整路径、文件名和正数大小，入队时直接将 `fs_id` 作为内部播放定位值并使用完整路径的父目录，不再执行路径详情查询；缺失或零值 mtime 都不会回写本地文件时间，也不会走该快速路径。`remote_pick_code` 仍严格只属于 115；百度 `fs_id` 仅写入内部 STRM 任务的兼容定位字段。无论详情补齐或使用该快速路径，百度 `SyncFile.file_id` 都使用完整远端路径，与普通扫描的协调键保持一致；`fs_id` 保留在 `SyncFile.pick_code` 兼容字段中，不能替换该路径标识。缺少任一条件、收尾重试或进程重启后，百度仍按完整路径补详情；OpenList 没有对象 ID、但完整路径存在时也仍会执行后处理。Webhook 和目录扫描子任务的 `request_hash` 使用短格式摘要，远端路径、文件名和目录路径仍保存在任务字段中，不依赖唯一键明文。上传完成、远端已存在等非 Webhook 文件任务在 STRM 新增或更新后会优先提交 Emby item 级定向刷新，定位不到可靠 item 时回退同步目录关联媒体库刷新。Webhook 文件任务只有 `refresh_emby=true` 且 STRM 变更或新增元数据下载任务时才提交刷新；批量和目录扫描只有在所有子任务成功完成且存在 STRM / 元数据变化时才统一提交目标集合，任一子任务失败则父任务失败且不提交刷新。
+STRM 生成 worker 会读取 `strm_generation_tasks`，复用同步目录配置写入或确认 STRM。该后处理只创建或更新 `SyncFile` 和 STRM 文件，不创建 `syncs` 同步记录，也不向同步目录队列添加“等待中”任务；完整同步记录只由手动同步、定时同步等 STRM 同步入口创建。文件级任务会先比较已有 STRM 内容；确认需要更新后直接写入新 STRM，不再重复比较，因此同一次后处理只输出一次 PickCode、路径或用户 ID 差异日志。文件级任务在文件名、路径、父目录 ID、PickCode、mtime、大小或 115 SHA1 等远端元数据缺失时，会补齐文件详情后再保存 `SyncFile` 和 STRM 文件：115 使用 `file_id`，OpenList 和百度网盘的回退详情则使用创建任务时保存的完整远端路径（任务父路径加文件名）。新完成的百度上传是例外：若 `xpan/file/create` 响应提供非空 `fs_id` 和正数 mtime，且任务已有完整路径、文件名和正数大小，入队时直接将 `fs_id` 作为内部播放定位值并使用完整路径的父目录，不再执行路径详情查询；缺失或零值 mtime 都不会回写本地文件时间，也不会走该快速路径。`remote_pick_code` 仍严格只属于 115；百度 `fs_id` 仅写入内部 STRM 任务的兼容定位字段。无论详情补齐或使用该快速路径，百度 `SyncFile.file_id` 都使用完整远端路径，与普通扫描的协调键保持一致；`fs_id` 保留在 `SyncFile.pick_code` 兼容字段中，不能替换该路径标识。缺少任一条件、收尾重试或进程重启后，百度仍按完整路径补详情；OpenList 没有对象 ID、但完整路径存在时也仍会执行后处理。Webhook 和目录扫描子任务的 `request_hash` 使用短格式摘要，远端路径、文件名和目录路径仍保存在任务字段中，不依赖唯一键明文。上传完成、远端已存在等非 Webhook 文件任务在 STRM 新增或更新后会优先提交 Emby item 级定向刷新，定位不到可靠 item 时回退同步目录关联媒体库刷新。Webhook 文件任务只有 `refresh_media_servers=true` 且 STRM 变更或新增元数据下载任务时才提交刷新；批量和目录扫描只有在所有子任务成功完成且存在 STRM / 元数据变化时才统一提交目标集合，任一子任务失败则父任务失败且不提交刷新。
 
 115 同目录视频去掉扩展名后映射到同一个 STRM 时，只由官方修改时间最新的文件生成；时间相同使用 FileID 固定排序。目录扫描复用已经取得的父目录列表选择 owner，不增加 115 请求；已有列表包含需要名称转换的子目录时，先检查这些子目录的实际输出目标，冲突分支不继续递归，独立分支仍展开。Windows 的候选比较、冲突保护及目标锁使用同一原生文件名大小写映射，例如 `CON.mkv` 转换后的 `_CON.strm` 与 `_con.mkv`，或 `A/BÄ.mkv` 转换后的 `A／BÄ.strm` 与 `a／bä.mkv`，目标冲突时保留旧文件；`A／BK.strm` 与 `A／BK.strm` 等实际可共存的目标正常生成。普通多格式视频仍按原规则选 owner。普通文件级任务先查询本地 `SyncFile`，两库的 Windows 查询均使用同一 Go 路径键，不受 PostgreSQL locale 或服务端系统影响，结构与升级见 [同步文件索引](../reference/database-schema.md#sync_files)。只有发现同目标路径候选时才额外列出一次远端父目录；non-owner 任务仍保存远端文件记录，但不比较、不写入 STRM，也不触发 Emby 刷新。
 
@@ -310,11 +335,11 @@ STRM 元数据下载和复制首次创建目标时，只发布已经写完并校
 
 父任务分别记录完成、失败和跳过数量。所有子项结束后，全跳过显示“已跳过”，完成与跳过混合显示“已完成”，有真实失败则显示“失败”。跳过不增加成功或失败数量；完成与跳过混合时，只为实际变化收尾。重试或重启不重复累计数量。
 
-上传任务详情和同步目录卡片不展示 STRM 后处理结果入口。后台生成、跳过原因、目录统计及子项记录继续保留，外部程序可用 Webhook 返回的任务 ID [查询结果](../reference/strm-webhook.md#查询处理结果)；接收成功只代表入队。
+上传任务详情和同步目录卡片不展示 STRM 后处理结果入口。后台生成、跳过原因、目录统计及子项记录继续保留，外部程序可用 Webhook 返回的任务 ID [查询与取消任务](../reference/strm-webhook.md#任务查询与取消)；接收成功只代表入队。
 
 ### 后处理配置何时生效
 
-后处理 worker 每次最多领取 5 项，在开始处理前统一准备这些任务涉及目录的 STRM 配置。处理满 5 项且本批没有返回错误时，会立即领取下一批；不足一批、没有任务或遇到需要重试的错误时，继续等待原有 5 秒定时检查。已记录为失败终态的任务不阻止后续批次。已进入 `finalizing` 的任务收尾失败会保存错误和重试时间，停止当前批，按 5 秒间隔退避后再尝试；等待期间，没有依赖的其他文件可以继续。本批处理期间修改全局或目录 STRM 设置，从下一小批开始生效；同一项的文件过滤、同名文件选择和 STRM 生成使用同一份配置。不同来源、账号和同步目录分别取值，字段仍按原有规则继承全局设置。
+后处理由事件驱动的多 worker `StrmGenerationPipeline`（默认 `2` 路、支持 `2–4` 路有界并发）执行；调度器在任务入队时被即时唤醒并结合槽位余量按批次领取待处理与待收尾任务，在开始处理前统一准备涉及目录或独立规则的 STRM 配置。未有唤醒时保留兜底周期扫描；已记录为失败终态的任务不阻止后续批次。已进入 `finalizing` 的任务收尾失败会保存错误和重试时间，按 5 秒间隔退避后再尝试；等待期间，没有依赖的其他文件可以继续。本批处理期间修改全局或目录 STRM 设置，从下一批领取开始生效；同一项的文件过滤、同名文件选择和 STRM 生成使用同一份配置。不同来源、账号、同步目录与独立规则分别取值，字段仍按原有规则继承全局设置。
 
 独立文件生成成功后直接收尾，成功路径不额外保存 `finalizing`。请求刷新的 Webhook 文件任务会在文件和元数据变化前解析刷新目标；解析失败时保留失败结果，连接恢复后可重新提交。普通上传文件也在写入前冻结刷新目标；当前连接已有可信本端索引身份时，远端短暂离线不阻止生成。两类独立文件在写入后刷新提交失败时，复用持久目标和 `finalizing` 保存重试依据，之后只重试尚未成功提交的端，不重新生成或清理上传源文件；目标、实例和关闭刷新时的处理见[媒体库同步](emby-library-sync.md#当前有效入口)。其他完成状态保存前的非取消普通收尾错误，只将数据库中仍为 `running` 的独立文件保存为 `failed`，保留已生成文件和上传源文件，并停止当前批次；不会自动重试，可重新提交任务。错误及失败状态必须可靠保存，不能覆盖已终结或已删除的记录；若失败状态也无法写入，则返回原错误及保存错误，保留原有运行态恢复规则。已进入 `finalizing` 的任务、取消和同步目录失效处理继续遵循各自规则。
 
@@ -336,7 +361,7 @@ STRM 元数据下载和复制首次创建目标时，只发布已经写完并校
 - 上传任务在创建时已因规则开启删除源文件而标记为 `source_cleanup_status=pending`。
 - 上传任务状态为 `completed`。
 - 上传结果为 `rapid_upload`、`multipart_uploaded` 或已确认签名的 `remote_exists`。
-- 同一 `upload_task_id` 最新的 STRM 任务（按 ID）是 `completed` 文件任务，并且没有仍在等待、执行或收尾的关联任务；父目录完成不能作为删除依据。
+- 当规则开启 STRM（`strm_enabled=true`）时，同一 `upload_task_id` 最新的 STRM 任务（按 ID）必须是 `completed` 文件任务，且没有仍在等待、执行或收尾的关联任务（父目录完成不能作为删除依据）；当独立规则关闭 STRM（`strm_enabled=false`，纯上传模式）时，不依赖 STRM 任务，上传成功后经 `DirectoryUploadPureUploadCleanupHook` 直接触发同一安全校验与源文件清理。
 - 源文件路径仍在规则 `monitor_path` 内。
 - 当前路径上的文件 fingerprint 仍与上传任务记录的 `source_fingerprint` 一致；如果缺少 fingerprint，或同一路径已被新文件替换，则跳过删除并记录清理失败。
 

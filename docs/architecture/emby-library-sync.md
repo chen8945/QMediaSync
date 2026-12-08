@@ -34,7 +34,11 @@ Emby 302 模块拥有监听与连接会话。首次启用要求本端总开关�
 
 换连接或关闭撤销旧会话的预加载，迟到响应不能恢复旧作业；已经接受的停止播放 Progress 辅助请求仍绑定原会话。模块复用不包含凭据的传输连接池，固定 OpenList／M3U8 资源及自定义脚本／样式缓存由模块拥有，网络读取和刷新沿模块的 TLS 策略与取消生命周期，在共享状态锁外完成。
 
-最终停止先拒绝新准入，关闭监听和升级连接，取消请求、预加载与辅助后台，等待它们及缓存／M3U8 后台实际退出，再释放连接池中的空闲连接。超出停止期限时返回未退出错误，不能以关闭空闲连接代替取消和收尾；停止后迟到的应用不能复活模块。恢复维护许可覆盖已接受的请求和设置命令；WebSocket 成功升级后仅转发连接数据，释放数据库许可但保留会话引用，普通 HTTP 和辅助请求仍持有许可至完成。数据库替换仍遵守[恢复流程](../operations/database.md#恢复与风险边界)。证书、主站地址和内嵌策略保留启动时配置，见[配置说明](../operations/configuration.md)。
+最终停止先拒绝新准入，关闭监听和升级连接，取消请求、预加载与辅助后台，等待它们及缓存／M3U8 后台实际退出，再释放连接池中的空闲连接。超出停止期限时返回未退出错误，不能以关闭空闲连接代替取消和收尾；停止后迟到的应用不能复活模块。恢复维护许可覆盖已接受的请求和设置命令；WebSocket 成功升级后仅转发连接数据，释放数据库许可但保留会话引用，普通 HTTP 和辅助请求仍持有许可至完成。数据库替换仍遵守[恢复流程](../operations/database.md#恢复与风险边界)。Emby 302 的全部代理选项（`proxy_options`）与自定义样式／脚本（`custom_assets`）均已迁入数据库 `media_server_configs` 并随 `emby302.Service.Apply()` 100% 零重启热生效；已有 HTTPS 监听的 TLS 证书更换也通过 `proxyhttp.CertReloader` 自动热重载，仅首次启用 HTTPS 监听需要重启，见 [配置说明](../operations/configuration.md#数据库热生效配置汇总)。
+
+### 编排解耦与分离式快照管线
+
+媒体服务器编排、刷新调度、删盘 Provider、受管 STRM 探测与媒体提取已整体下沉到 `internal/emby/`，通过 `orchestration_hooks.go:RegisterOrchestrationHooks()` 向 `models` 注册强类型回调，消除双向依赖。条目全量／增量同步采用 `sync_pipeline_decoupled.go` 中的准备／提交分离管线（`runEmbySnapshotDecoupledPipeline`，默认 3 个准备 worker + 3 个提交 worker，最大在途 24 项），由单一协调者严格维护顺序、去重与屏障，既并发隐藏远端详情延迟又确保已提交计数在取消时不丢失。
 
 ## Jellyfin 适用范围
 
@@ -84,7 +88,8 @@ Jellyfin 不使用 Emby 远端 `Path` 查询；刷新按本端本地 item、同�
 | --- | --- | --- | --- |
 | 常规 STRM 同步 | 全局同步、单同步目录同步、115 全量同步、全局或目录自定义 Cron、Telegram `/strm_inc` 和 `/strm_sync` | 非临时同步目录成功完成，且新增 STRM 或新增元数据下载任务 | `models.RequestMediaLibraryRefreshTargets(...)` |
 | 上传完成后的 STRM 生成 | 目录监控上传完成、STRM 上传完成或远端文件已存在 | 非 Webhook 文件任务的 STRM 实际新增或更新 | `models.RequestMediaLibraryRefreshTargets(...)` |
-| STRM Webhook | `POST /api/strm/webhook` 的单文件、批量文件或目录扫描请求 | 显式设置 `refresh_emby=true`，并且 STRM 发生变化或新增元数据下载任务 | `models.RequestMediaLibraryRefreshTargets(...)` |
+| STRM Webhook | `POST /api/strm/webhook/{files,files/batch,directories}` 的单文件、批量文件或目录触发请求 | 显式设置 `refresh_media_servers=true`，并且 STRM 发生变化或新增元数据下载任务 | `models.RequestMediaLibraryRefreshTargets(...)` |
+| 独立目录监控 / 未绑定路径刷新 | 未绑定同步目录（`sync_path_id = 0`）的独立目录监控 STRM、未绑定 Webhook 或刮削输出 | 规则／请求开启 `refresh_media_servers=true` 且产生 STRM 变化，按路径映射与 `locations_json` 命中本端媒体库 | `models.RequestMediaLibraryRefreshByLocalPaths(...)` / `RequestMediaLibraryRefreshTargets(0, ...)` |
 
 常规 STRM 同步包括以下管理入口：
 
@@ -106,7 +111,7 @@ Jellyfin 不使用 Emby 远端 `Path` 查询；刷新按本端本地 item、同�
 
 STRM Webhook 的具体规则：
 
-- `refresh_emby` 保留历史字段名、默认关闭，调用方必须显式设置为 `true`；它分别向本端总开关与刷新开关均开启的 Emby／Jellyfin 提交。
+- `refresh_media_servers` 默认关闭，调用方必须显式设置为 `true`；它分别向本端总开关与刷新开关均开启的 Emby／Jellyfin 提交。
 - 单文件任务只有在 STRM 变化或新增元数据下载任务时提交刷新。
 - 批量文件和目录扫描先由子任务累计刷新目标。
 - 只有父任务全部子任务成功、计数满足且存在 STRM 或元数据变化时，才统一提交一次刷新。
@@ -159,14 +164,18 @@ STRM Webhook 的具体规则：
 
 #### 刷新目标解析
 
-刷新目标按以下顺序解析：
+刷新目标解析按是否绑定 `sync_path_id` 分为两条轨道，共同遵循**绝不回退全站盲刷**的安全底线：
 
-1. 根据 `sync_file_id` 或 PickCode 查询本地 `media_server_item_sync_files` 和 `media_server_items` 关联。
-2. 已有关联的 Movie、Video、Episode 刷新对应 item。
-3. 同季新增剧集没有自身 Episode 关联时，按同步目录和路径查找同目录 sibling Episode，只检查最新的 50 条记录并排除自身。优先刷新 Season，缺少 Season 时刷新 Series。Season、Series 和 Folder 使用递归刷新。
-4. 本地索引无法定位 item 时，Emby 按 STRM 本地路径请求 `/Items?Path=...` 做一次兜底查询；Jellyfin 跳过此查询。
-5. 路径查询命中后，优先采用本地 item 或 sibling Episode 的媒体库证据；必要时通过 Emby Ancestors 消歧，最后才使用同步路径唯一关联的媒体库。
-6. 仍无法定位可靠 item 时，回退同步目录关联媒体库刷新。
+- **Track 1（已绑定同步目录，`sync_path_id > 0`）**：
+  1. 根据 `sync_file_id` 或 PickCode 查询本地 `media_server_item_sync_files` 和 `media_server_items` 关联；已有关联的 Movie、Video、Episode 刷新对应 item。
+  2. 同季新增剧集没有自身 Episode 关联时，按同步目录和路径查找同目录 sibling Episode（检查最新 50 条并排除自身），优先刷新 Season，缺少 Season 时刷新 Series（Season、Series、Folder 使用递归刷新）。
+  3. 本地索引未命中时，通过 `models.MapLocalPathToRemote`（按最长路径前缀反向映射本地 STRM 路径至媒体服务器视角路径）尝试查找本地路径索引或（仅 Emby）请求 `/Items?Path=...` 兜底。
+  4. 路径命中后优先采用本地 item 或 sibling Episode 的媒体库证据，必要时经 Emby Ancestors 消歧，最后才回退同步目录关联媒体库或 `media_server_libraries.locations_json` 最长前缀匹配的媒体库。
+- **Track 2（未绑定同步目录，`sync_path_id == 0`，如独立目录监控、未绑定 Webhook 或刮削输出）**：
+  1. 对本地 STRM 路径先经 `models.MapLocalPathToRemote` 执行最长前缀反向路径映射得到媒体服务器路径 `lookupPath`。
+  2. 依次查本地 `media_server_items` 路径索引（及 Emby 远端 `FindItemByPath`）定位具体 item。
+  3. 未命中具体 item 时，将 `lookupPath` 与 `media_server_libraries.locations_json`（在媒体库列表查询及条目同步期间自动从媒体服务器 `VirtualFolders` 同步维护）执行最长前缀匹配，精准解析目标媒体库 `library:<library_id>`。
+  4. **Tier 3 安全跳过**：若本地路径既未命中具体 item 又无法匹配任何已知媒体库 `locations_json`，则记录日志并**安全跳过**，绝不触发无目标的全站盲刷；协调器对 `sync_path_id == 0` 的任务直接判定同步目录就绪，无需绑定同步目录即可正常完成去抖与执行。
 
 远端 Ancestors 解析按 Emby 服务、凭据和 item ID 缓存 30 秒。同一 item 的并发解析会合并为一次请求，远端失败结果不缓存。
 
@@ -585,7 +594,7 @@ GET /emby/Users/{UserId}/Items/{itemId}?Fields=DateCreated,DateModified,Path,Med
 
 同一条目有多份早期观察时，先排除预期状态不匹配的候选，再按不可变证据 ID 选择最新一次成功保存的观察，最后判断是否属于删除范围。收件顺序和秒级时间戳不代表成功读取顺序；旧通知重试取得的新证据可以更新选择。最新有效观察明确属于另一个季／剧或分段主项时，在本次冻结候选之前排除该条目，不回退到旧观察或旧状态中的成员关系；它不进入本次删除目标，也不登记删除屏障。排除仅影响本次收件，不更新该条目的当前状态；未知归属、无效观察不能作为移出证明。直接删除该 Episode／Video 时仍按自身 ID 处理。
 
-同步忙时保持待办，不消耗失败次数。网络处理有界重试，失败上限为 4 次；每个删除目标保存自己的结果，已成功目标不重复发送删除。保存结果暂时失败时先重试持久化，不重发刚完成的网盘请求；应用取消时保留领取状态，启动恢复后先核验原身份。未知、冲突或超出重试范围的工作保留原因，不自动换成当前路径的新文件。工作状态保存在数据库并通过现有日志报告，不计入 EmbySyncMode，也没有新增任务页面。
+同步忙时保持待办，不消耗失败次数。网络处理有界重试，失败上限为 4 次；每个删除目标保存自己的结果，已成功目标不重复发送删除。保存结果暂时失败时，由 `persistWebhook` 采用带 ±20% 抖动的有界指数退避（初始 `200ms`，上限 `15s`）仅重试持久化、绝不重发刚完成的网盘请求，并立即响应 `ctx` 取消以避免拖慢停机；应用取消时保留领取状态，启动恢复后先核验原身份。未知、冲突或超出重试范围的工作保留原因，不自动换成当前路径的新文件。工作状态保存在数据库并通过现有日志报告，不计入 EmbySyncMode，也没有新增任务页面。
 
 115 返回 `990019` 表示上一项删除尚未完成，目标结果保留明确原因，沿用现有延迟重试及重试前身份核验，不增加固定冷却或接口内部重试。删除接口成功、详情已不存在不代表 115 后台删除操作已经结束。删除专用详情查询确认 `430004`／`231011` 缺失时，队列日志显示“确认目标已不存在”；普通查询和不明确的响应保留原日志。
 
@@ -626,7 +635,7 @@ Emby 与 Jellyfin 的删除保护均限于本端：另一端索引、成员、�
 
 文件批量模式只删除已授权的明确文件。旁车先按共享名排除和明确 NFO／字幕／图片后缀取得宽松候选：字幕是点边界前缀，不限定语言标签（含中文多标签）。归属取最长视频 stem，精确同名优先于较短前缀，同 stem 不同容器并列保留；任一归属使用者被保留或身份未知即整体保留。判定同时考虑历史视频证据和执行前完整新鲜目录，并允许冻结证据记录前缀候选超集，删除权限始终由计划／执行期归属复核把关。通用 `poster.jpg`、`folder.jpg`、`tvshow.nfo` 不因同目录关系获得独立文件权限；季海报需要单独的历史季归属。已授权视频与专属旁车一起提交，按实际结果分别确认。目录整删包含的未知内容不需要伪造文件归属。
 
-一轮领取执行共用一次现有 `syncscope` 全局保护；不在 SQL 事务中等待或执行 HTTP，也不嵌套获取范围。执行层要求独立服务器、原条目／STRM 和存活使用者核验；缺少核验不调用网盘。文件身份与授权在远端只读核验后、单次破坏性请求前再次检查。115 使用准确的对象 ID 和真实父目录 ID，百度使用完整路径，OpenList 使用目录和 basename；删除写请求不会在客户端内部自动重放。
+一轮领取执行前通过 `models.EmbyDeletionScopesForInput(input, savedPlan)` 计算窄化后的 `syncscope` 范围集合（优先收敛到受影响的具体来源、账号与目录范围，仅当无法可靠确定窄范围时才退回全局范围），避免无关目录的同步或生成被全局阻塞；不在 SQL 事务中等待或执行 HTTP，也不嵌套获取范围。执行层要求独立服务器、原条目／STRM 和存活使用者核验；缺少核验不调用网盘。文件身份与授权在远端只读核验后、单次破坏性请求前再次检查。115 使用准确的对象 ID 和真实父目录 ID，百度使用完整路径，OpenList 使用目录和 basename；删除写请求不会在客户端内部自动重放。
 
 网盘同步根遵循[同步目录路径约定](../reference/sync-path-api.md#sync_path)，保存时移除前导 `/`；115 的文件账本通常也不带 `/`，百度和 OpenList 的文件路径则可能带 `/`。保存删除身份和执行删除时，三个来源均将合法的根相对目录与对应绝对表示按同一网盘目录比较，范围和同步根保护使用相同规则；本地 STRM 路径仍须为绝对路径。路径含向上跳转、非法分隔符或无法确认归属时拒绝删除。路径表示相等不能替代账号、文件 ID、父目录 ID、大小、哈希及时间等身份核验，也不会改写已保存的历史证据、清除历史失败原因或重新执行终态 `unresolved` 事件。
 
@@ -655,7 +664,7 @@ Emby 与 Jellyfin 的删除保护均限于本端：另一端索引、成员、�
 
 排他检查即检查目录内是否有明确需要保留的成员，采用账本交叉检查、持久删除结果与本轮完整 Emby 存活核验的组合，不以纯账本替代存活核验。查询限定来源、账号和真实目录子树，以少量本地集合查询检查 `sync_files` 与媒体关联，排除已完成同代际删除的旧关联；复用本轮 Emby 存活核验与 AdditionalParts，保护未入本地账本的已知使用者。相关信息在有效窗口内跨批复用，避免重复全库扫描及重复读取；完整核验仍按实际 HTTP 请求计数，过期或相关变化后重新取得。必要查询失败不能当作空集，不逐个查询陌生文件的归属，也不承诺固定 SQL 次数。目录身份、父链、挂载边界及保留成员位置可独立确认时，无需仅为识别陌生内容而递归列举整树；仍缺必要边界证据时补列表／详情，或退回明确文件。
 
-整删前读取待删目录的一层完整清单，与本轮 Emby 存活来源及同来源、同账号的账本身份核对；即使账本还记着目录外的旧位置，清单中出现仍在使用的原文件，也须保留目录并退回明确文件。115 按文件 ID／pickcode，百度按 fsid 核对，不能拿百度账本的路径型 FileID 与远端 fsid 比较。清单只读取直接子项，不递归进入普通子目录，不逐个查询陌生视频、NFO、图片、字幕或 TXT 的详情及内容。单页、无重试且没有可复用清单时，每个待删目录增加一次列表请求；分页与重试另计，清单失败不能当作空目录。
+整删前读取待删目录的一层完整清单，与本轮 Emby 存活来源及同来源、同账号的账本身份核对；同源账本读取通过 `embyDirectorySourceLedger` 按固定分页大小（`embyDirectorySourceLedgerPageSize`）逐页扫描并响应 `ctx` 取消，避免大账本一次性加载或分页跳漏／重复。即使账本还记着目录外的旧位置，清单中出现仍在使用的原文件，也须保留目录并退回明确文件。115 按文件 ID／pickcode，百度按 fsid 核对，不能拿百度账本的路径型 FileID 与远端 fsid 比较。清单只读取直接子项，不递归进入普通子目录，不逐个查询陌生视频、NFO、图片、字幕或 TXT 的详情及内容。单页、无重试且没有可复用清单时，每个待删目录增加一次列表请求；分页与重试另计，清单失败不能当作空目录。
 
 这是一层额外保护，不逐一反查全库已命中账本的存活文件。用户在网盘外部移动文件、尚未同步更新账本，且文件被移入待删目录的更深子目录时，仍可能随整目录删除；此边界用于保留整删能力并控制请求量。同步根、已知保留成员和原目录身份等既有保护继续生效。
 
@@ -733,7 +742,7 @@ Web 设置页由 `api/mediaLibrary.ts` 封装两端配置、媒体库、提取�
 - 新配置默认关闭，关闭通知只停止发送；入库自动提取分项不能阻止手动提取。
 - 同类型原 ServerID 不匹配时不能向新实例重放旧提取、刷新或删除工作；冻结身份和授权不被新设置扩大。
 - 刷新统一写入 `media_server_refresh_tasks` 并由协调器执行，生产链路不得直接调用旧的立即刷新函数。
-- 非 Webhook 任务仅在 STRM 实际变化后请求刷新；Webhook 默认不刷新，只有显式 `refresh_emby=true` 且满足变化条件时才提交。
+- 非 Webhook 任务仅在 STRM 实际变化后请求刷新；Webhook 默认不刷新，只有显式 `refresh_media_servers=true` 且满足变化条件时才提交。
 - 批量和目录扫描父任务仅在全部子任务成功且有变化时提交累计集合；单项双端解析部分失败时，已核验的另一端可先经协调器投递，任务仍保留失败。
 - item 目标优先，可靠证据不足时才回退到关联媒体库；多库且无可靠证据时保持 unresolved，不任选媒体库。
 

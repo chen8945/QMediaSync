@@ -852,10 +852,10 @@ const loadRecords = async (options?: { allowPageClamp?: boolean }) => {
         // 构建查询参数
         const params: ScrapeRecordsQuery = {
           page: currentPage.value,
-          pageSize: pageSize.value,
+          page_size: pageSize.value,
         }
 
-        // 根据需求，将 statusFilter 映射到 media_type 参数
+        // 添加状态筛选参数
         if (statusFilter.value) {
           params.status = statusFilter.value
         }
@@ -907,6 +907,11 @@ const loadRecords = async (options?: { allowPageClamp?: boolean }) => {
         }
         notifyHttpError(error, '加载刮削记录失败：', {
           ...scrapeRecordErrorOptions,
+          publicMessages: {
+            ...scrapeRecordErrorOptions.publicMessages,
+            'page：取值超出允许范围': '页码超出允许范围',
+            'page_size：取值超出允许范围': '每页条数超出允许范围',
+          },
           fallbackMessage: '请稍后重试',
           messagePrefix: '加载刮削记录失败',
         })

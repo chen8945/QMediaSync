@@ -157,3 +157,72 @@ func TestSyncPathRequestRegexFieldCompatibility(t *testing.T) {
 		t.Fatalf("仅包含正则的嵌套配置应优先，实际为 %q", got)
 	}
 }
+
+func TestSyncRecordsRequestValidate(t *testing.T) {
+	req := SyncRecordsRequest{}
+	if err := req.Validate(); err != nil || req.Page != 1 || req.PageSize != 50 {
+		t.Fatalf("default SyncRecordsRequest = %+v, err = %v", req, err)
+	}
+
+	custom := SyncRecordsRequest{Page: 2, PageSize: 25}
+	if err := custom.Validate(); err != nil || custom.Page != 2 || custom.PageSize != 25 {
+		t.Fatalf("canonical page_size = %+v, err = %v", custom, err)
+	}
+
+	for _, bad := range []SyncRecordsRequest{{Page: -1}, {PageSize: -1}} {
+		if err := bad.Validate(); err == nil {
+			t.Fatalf("expected error for %+v", bad)
+		}
+	}
+}
+
+func TestSyncTaskQueryRequestValidate(t *testing.T) {
+	if err := (SyncTaskQueryRequest{SyncID: 1}).Validate(); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	if err := (SyncTaskQueryRequest{SyncID: 0}).Validate(); err == nil {
+		t.Fatal("Validate(0) error = nil, want error")
+	}
+}
+
+func TestSyncPathListRequestValidate(t *testing.T) {
+	req := SyncPathListRequest{}
+	if err := req.Validate(); err != nil || req.Page != 1 || req.PageSize != 20 {
+		t.Fatalf("default SyncPathListRequest = %+v, err = %v", req, err)
+	}
+
+	large := SyncPathListRequest{Page: 1, PageSize: 9999, SourceType: models.SourceType115}
+	if err := large.Validate(); err != nil || large.PageSize != 9999 {
+		t.Fatalf("large page_size should be accepted: %+v, err = %v", large, err)
+	}
+
+	trimmed := SyncPathListRequest{PageSize: 40, SourceType: " openlist "}
+	if err := trimmed.Validate(); err != nil || trimmed.PageSize != 40 || trimmed.SourceType != models.SourceTypeOpenList {
+		t.Fatalf("trimmed source_type = %+v, err = %v", trimmed, err)
+	}
+
+	for _, bad := range []SyncPathListRequest{{Page: -1}, {PageSize: -1}, {SourceType: models.SourceType("unknown")}} {
+		if err := bad.Validate(); err == nil {
+			t.Fatalf("expected error for %+v", bad)
+		}
+	}
+}
+
+func TestSyncTaskFailuresRequestValidate(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+	if req := (SyncTaskFailuresRequest{}); req.Validate() != nil || req.NormalizedLimit() != 100 {
+		t.Fatalf("default SyncTaskFailuresRequest = %+v (limit=%d)", req, req.NormalizedLimit())
+	}
+	if err := (SyncTaskFailuresRequest{Offset: 10, Limit: intPtr(200)}).Validate(); err != nil {
+		t.Fatalf("Validate(valid) error = %v", err)
+	}
+	for _, bad := range []SyncTaskFailuresRequest{
+		{Offset: -1},
+		{Limit: intPtr(0)},
+		{Limit: intPtr(201)},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Fatalf("expected error for %+v", bad)
+		}
+	}
+}

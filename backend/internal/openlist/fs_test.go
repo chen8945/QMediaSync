@@ -90,8 +90,8 @@ func TestKnownHashesOnlyUsesExplicitAlgorithms(t *testing.T) {
 
 func TestUploadAuthenticationRecovery(t *testing.T) {
 	setupConcurrentClientTest(t)
-	helpers.InitEventBus()
-	t.Cleanup(helpers.InitEventBus)
+	SetTokenSaveCallback(nil)
+	t.Cleanup(func() { SetTokenSaveCallback(nil) })
 	// 超过 512 字节前缀，确保 401 刷新后通过 Seek(0) 完整流式重发文件内容。
 	content := strings.Repeat("openlist upload content\n", 256)
 	localFile := filepath.Join(t.TempDir(), "重试 upload.txt")

@@ -9,10 +9,13 @@ import {
   mediaLibraryMessages,
   saveMediaLibraryConfig,
   startMediaLibrarySync,
+  type CustomAssetItem,
+  type EmbyProxyOptions,
   type MediaLibraryConfig,
   type MediaLibraryLibraryOption,
   type MediaServerType,
 } from '@/api/mediaLibrary'
+import type { APIFieldError, APIResponse } from '@/api/types'
 import { CRON_DEFAULTS, HTTP_URL_PATTERN } from '@/constants/validation'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useCronPreview } from '@/composables/useCronPreview'
@@ -21,7 +24,8 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useHttpClient } from '@/http/client'
-import { parseHttpError } from '@/http/errors'
+import { isAPIResponse } from '@/http/envelope'
+import { parseHttpError, type ParsedHttpError } from '@/http/errors'
 import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
@@ -29,6 +33,12 @@ import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
+import EmbyAdvancedSettings from './EmbyAdvancedSettings.vue'
+import {
+  normalizeEmbyProxyOptions,
+  validateCustomAssets,
+  validateEmbyProxyOptions,
+} from './embyAdvancedOptions'
 import MediaWebhookSettings from './MediaWebhookSettings.vue'
 import MediaSyncStatus from './MediaSyncStatus.vue'
 
@@ -43,6 +53,15 @@ const productName = serverType === 'emby' ? 'Emby' : 'Jellyfin'
 const http = useHttpClient()
 const { isMobile } = useDeviceType()
 const formRef = useTemplateRef<FormInstance>('formRef')
+const embyAdvancedRef = useTemplateRef<InstanceType<typeof EmbyAdvancedSettings>>('embyAdvancedRef')
+const proxyOptions = ref<EmbyProxyOptions>(normalizeEmbyProxyOptions())
+const customAssets = ref<CustomAssetItem[]>([])
+const proxyOptionsError = ref('')
+const customAssetsError = ref('')
+const clearAdvancedErrors = () => {
+  proxyOptionsError.value = ''
+  customAssetsError.value = ''
+}
 const defaults: MediaLibraryConfig = {
   enabled: false,
   server_url: '',
@@ -85,16 +104,35 @@ const formDisabled = computed(() => !loaded.value || busy.value || syncStartLoad
 const loadError = ref<SettingsFeedback | null>(null)
 let lastSaveDescription = ''
 type MediaServerDirtyState = {
-  form: Omit<MediaLibraryConfig, 'path_mappings' | 'selected_libraries'>
+  form: Omit<
+    MediaLibraryConfig,
+    'path_mappings' | 'selected_libraries' | 'proxy_options' | 'custom_assets'
+  >
   selectedLibraryIds: string[]
+  proxyOptions?: EmbyProxyOptions
+  customAssets?: CustomAssetItem[]
 }
 const getDirtyState = (): MediaServerDirtyState => {
-  const { path_mappings: _pathMappings, selected_libraries: _selectedLibraries, ...rest } = form
+  const {
+    path_mappings: _pathMappings,
+    selected_libraries: _selectedLibraries,
+    proxy_options: _proxyOptions,
+    custom_assets: _customAssets,
+    ...rest
+  } = form
   void _pathMappings
   void _selectedLibraries
+  void _proxyOptions
+  void _customAssets
   return {
     form: rest,
     selectedLibraryIds: [...selectedLibraryIds.value],
+    ...(serverType === 'emby'
+      ? {
+          proxyOptions: { ...proxyOptions.value },
+          customAssets: customAssets.value.map((item) => ({ ...item })),
+        }
+      : {}),
   }
 }
 const {
@@ -111,6 +149,11 @@ const {
     Object.assign(form, snapshot.form)
     selectedLibraryIds.value = [...snapshot.selectedLibraryIds]
     form.selected_libraries = JSON.stringify(snapshot.selectedLibraryIds)
+    if (serverType === 'emby') {
+      proxyOptions.value = normalizeEmbyProxyOptions(snapshot.proxyOptions)
+      customAssets.value = (snapshot.customAssets ?? []).map((item) => ({ ...item }))
+      clearAdvancedErrors()
+    }
     libraryGate.invalidate()
     resetCronPreview()
     if (
@@ -146,6 +189,12 @@ const failureMessage = (error: unknown, title: string) => {
   console.error(title, failure.diagnostics)
   return failure
 }
+const extractFieldErrors = (failure: ParsedHttpError): APIFieldError[] => {
+  const response = failure.response
+  if (!response || !isAPIResponse(response)) return []
+  const body = response.data as APIResponse<unknown>
+  return Array.isArray(body.field_errors) ? body.field_errors : []
+}
 const showActionFailure = (
   error: unknown,
   title: string,
@@ -153,6 +202,17 @@ const showActionFailure = (
 ) => {
   const failure = failureMessage(error, title)
   if (failure) {
+    if (serverType === 'emby' && scope === notificationScope) {
+      for (const item of extractFieldErrors(failure)) {
+        if (item.field === 'proxy_options') {
+          proxyOptionsError.value = item.message
+          embyAdvancedRef.value?.expand()
+        } else if (item.field === 'custom_assets') {
+          customAssetsError.value = item.message
+          embyAdvancedRef.value?.expand()
+        }
+      }
+    }
     notify(
       {
         title:
@@ -192,6 +252,16 @@ const loadConfig = async (afterSave = false) => {
     Object.assign(form, defaults, result.exists ? result.config : {})
     form.server_url ??= ''
     form.api_key ??= ''
+    if (serverType === 'emby') {
+      proxyOptions.value = normalizeEmbyProxyOptions(
+        result.exists ? result.config?.proxy_options : undefined,
+      )
+      customAssets.value =
+        result.exists && Array.isArray(result.config?.custom_assets)
+          ? result.config.custom_assets.map((item) => ({ ...item }))
+          : []
+      clearAdvancedErrors()
+    }
     savedEnabled.value = form.enabled
     savedSyncEnabled.value = Boolean(form.sync_enabled)
     savedConnection.value = Boolean(form.server_url && form.api_key)
@@ -312,6 +382,7 @@ const handleSyncModeChange = (value: number) => {
 }
 const save = async () => {
   if (!loaded.value || busy.value || syncStartLoading.value || !formRef.value) return
+  clearAdvancedErrors()
   libraryGate.invalidate()
   busy.value = true
   try {
@@ -321,6 +392,22 @@ const save = async () => {
     return
   }
   if (!isMounted()) return
+  if (serverType === 'emby') {
+    const normalizedOptions = normalizeEmbyProxyOptions(proxyOptions.value)
+    const optionsError = validateEmbyProxyOptions({
+      ...normalizedOptions,
+      cache_expired: proxyOptions.value.cache_expired,
+      images_quality: proxyOptions.value.images_quality,
+    })
+    const assetsError = validateCustomAssets(customAssets.value)
+    if (optionsError || assetsError) {
+      proxyOptionsError.value = optionsError ?? ''
+      customAssetsError.value = assetsError ?? ''
+      embyAdvancedRef.value?.expand()
+      busy.value = false
+      return
+    }
+  }
   loadError.value = null
   lastSaveDescription = ''
   close()
@@ -329,11 +416,29 @@ const save = async () => {
     // 隐藏映射不提交，保留服务器上更新后的映射。
     const fields = { ...form }
     delete (fields as Partial<MediaLibraryConfig>).path_mappings
+    delete (fields as Partial<MediaLibraryConfig>).proxy_options
+    delete (fields as Partial<MediaLibraryConfig>).custom_assets
+    const normalizedProxyOptions =
+      serverType === 'emby' ? normalizeEmbyProxyOptions(proxyOptions.value) : undefined
+    const normalizedCustomAssets =
+      serverType === 'emby'
+        ? customAssets.value.map((item) => ({
+            ...item,
+            name: item.name.trim(),
+            content: item.kind === 'url' ? item.content.trim() : item.content,
+          }))
+        : undefined
     const result = await saveMediaLibraryConfig(http, serverType, {
       ...fields,
       server_url: form.server_url.trim(),
       api_key: form.api_key.trim(),
       selected_libraries: JSON.stringify(selectedLibraryIds.value),
+      ...(serverType === 'emby'
+        ? {
+            proxy_options: normalizedProxyOptions,
+            custom_assets: normalizedCustomAssets,
+          }
+        : {}),
     })
     if (!isMounted()) return
     savedEnabled.value = form.enabled
@@ -647,6 +752,17 @@ onMounted(loadSettings)
               </div>
             </template>
           </SettingRow>
+
+          <EmbyAdvancedSettings
+            v-if="serverType === 'emby'"
+            ref="embyAdvancedRef"
+            v-model:proxy-options="proxyOptions"
+            v-model:custom-assets="customAssets"
+            :disabled="formDisabled"
+            :proxy-options-error="proxyOptionsError"
+            :custom-assets-error="customAssetsError"
+            @clear-errors="clearAdvancedErrors"
+          />
 
           <ResponsiveActionBar :is-mobile="isMobile" embedded>
             <template #actions>

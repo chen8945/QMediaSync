@@ -6,6 +6,7 @@ import (
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 	"qmediasync/internal/requests"
+	"qmediasync/internal/transfer"
 
 	"github.com/gin-gonic/gin"
 )
@@ -44,7 +45,7 @@ func UploadList(ctx *gin.Context) {
 	httpapi.Success(ctx, http.StatusOK, uploadQueueResp{
 		Total:       int(total),
 		Uploading:   int(uploading),
-		QueueStatus: models.GetUploadQueueStatusSnapshot(),
+		QueueStatus: transfer.GetUploadQueueStatusSnapshot(),
 		List:        uploadList,
 	}, "获取上传队列成功")
 }
@@ -98,7 +99,7 @@ func RetryFailedDownloadTasks(ctx *gin.Context) {
 // StartUploadQueue 启动上传队列
 func StartUploadQueue(ctx *gin.Context) {
 	// 调用全局上传队列的 Start 方法
-	models.GlobalUploadQueue.Start()
+	transfer.StartUploadQueue()
 
 	// 返回结果
 	httpapi.Success(ctx, http.StatusOK, nil, "上传队列已启动")
@@ -107,7 +108,7 @@ func StartUploadQueue(ctx *gin.Context) {
 // StopUploadQueue 停止上传队列
 func StopUploadQueue(ctx *gin.Context) {
 	// 调用全局上传队列的 Stop 方法
-	models.GlobalUploadQueue.Stop()
+	transfer.StopUploadQueue()
 
 	// 返回结果
 	httpapi.Success(ctx, http.StatusOK, nil, "上传队列已停止")
@@ -115,7 +116,7 @@ func StopUploadQueue(ctx *gin.Context) {
 
 // UploadQueueStatus 查询上传队列状态
 func UploadQueueStatus(ctx *gin.Context) {
-	status := models.GetUploadQueueStatusSnapshot()
+	status := transfer.GetUploadQueueStatusSnapshot()
 
 	// 返回结果
 	httpapi.Success(ctx, http.StatusOK, status, "获取上传队列状态成功")
@@ -153,7 +154,7 @@ func DownloadList(ctx *gin.Context) {
 	httpapi.Success(ctx, http.StatusOK, downloadQueueResp{
 		Total:       total,
 		Downloading: downloading,
-		QueueStatus: models.GetDownloadQueueStatusSnapshot(),
+		QueueStatus: transfer.GetDownloadQueueStatusSnapshot(),
 		List:        downloadList,
 	}, "获取下载队列成功")
 }
@@ -174,7 +175,7 @@ func ClearPendingDownloadTasks(ctx *gin.Context) {
 // StartDownloadQueue 启动下载队列
 func StartDownloadQueue(ctx *gin.Context) {
 	// 调用全局下载队列的 Start 方法
-	models.GlobalDownloadQueue.Start()
+	transfer.StartDownloadQueue()
 
 	// 返回结果
 	httpapi.Success(ctx, http.StatusOK, nil, "下载队列已启动")
@@ -183,7 +184,7 @@ func StartDownloadQueue(ctx *gin.Context) {
 // StopDownloadQueue 停止下载队列
 func StopDownloadQueue(ctx *gin.Context) {
 	// 调用全局下载队列的 Stop 方法
-	models.GlobalDownloadQueue.Stop()
+	transfer.StopDownloadQueue()
 
 	// 返回结果
 	httpapi.Success(ctx, http.StatusOK, nil, "下载队列已停止")
@@ -191,7 +192,7 @@ func StopDownloadQueue(ctx *gin.Context) {
 
 // DownloadQueueStatus 查询下载队列状态
 func DownloadQueueStatus(ctx *gin.Context) {
-	status := models.GetDownloadQueueStatusSnapshot()
+	status := transfer.GetDownloadQueueStatusSnapshot()
 
 	// 返回结果
 	httpapi.Success(ctx, http.StatusOK, status, "获取下载队列状态成功")

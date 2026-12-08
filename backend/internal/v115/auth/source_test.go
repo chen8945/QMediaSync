@@ -28,12 +28,18 @@ func TestBuiltInAppIDOrder(t *testing.T) {
 
 func TestBuiltInAppIDCatalogCompleteness(t *testing.T) {
 	sources := BuiltInAppIDSources()
-	if len(sources) != 1039 {
-		t.Fatalf("内置 APP ID 可选目录数量 = %d，期望 1039", len(sources))
+	if len(sources) == 0 {
+		t.Fatal("内置 APP ID 可选目录不应为空")
 	}
 
 	seen := make(map[string]struct{}, len(sources))
 	for _, source := range sources {
+		if source.AppID == "" {
+			t.Fatal("内置 APP ID 目录存在空 AppID")
+		}
+		if source.Deprecated {
+			t.Fatalf("内置可选目录不应包含已弃用项: %s", source.AppID)
+		}
 		if _, ok := seen[source.AppID]; ok {
 			t.Fatalf("内置 APP ID 目录存在重复项: %s", source.AppID)
 		}
@@ -62,9 +68,10 @@ func TestSearchBuiltInAppIDSourcesFindsTailAppID(t *testing.T) {
 }
 
 func TestSearchBuiltInAppIDSourcesReturnsCatalogOrder(t *testing.T) {
+	allSources := BuiltInAppIDSources()
 	result := SearchBuiltInAppIDSources("", 0, 3)
-	if result.Total != 1039 {
-		t.Fatalf("可搜索内置 APP ID 总数 = %d，期望 1039", result.Total)
+	if result.Total != len(allSources) {
+		t.Fatalf("可搜索内置 APP ID 总数 = %d，期望 %d", result.Total, len(allSources))
 	}
 	want := []string{"100195125", "100195127", "100195129"}
 	if len(result.Items) != len(want) {

@@ -20,6 +20,7 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/openlist"
 )
 
 // 重复运行测试时也使用新账号，确保首批 worker 命中冷缓存。
@@ -234,8 +235,8 @@ func TestUploadQueueOpenListShutdownWaitsForJoinedAuthRefresh(t *testing.T) {
 			oldLogger := helpers.OpenListLog
 			helpers.OpenListLog = helpers.AppLogger
 			t.Cleanup(func() { helpers.OpenListLog = oldLogger })
-			helpers.InitEventBus()
-			t.Cleanup(helpers.InitEventBus)
+			openlist.SetTokenSaveCallback(nil)
+			t.Cleanup(func() { openlist.SetTokenSaveCallback(nil) })
 			if err := db.Db.AutoMigrate(&Account{}); err != nil {
 				t.Fatal(err)
 			}
@@ -273,11 +274,11 @@ func TestUploadQueueOpenListShutdownWaitsForJoinedAuthRefresh(t *testing.T) {
 			if err := db.Db.Create(account).Error; err != nil {
 				t.Fatal(err)
 			}
-			helpers.SubscribeSync(helpers.SaveOpenListTokenEvent, func(event helpers.Event) helpers.EventResult {
-				result := HandleOpenListTokenSaveSync(event)
+			openlist.SetTokenSaveCallback(func(event openlist.TokenSaveEvent) error {
+				err := HandleOpenListTokenSaveSync(event)
 				close(saveStarted)
 				<-saveGate
-				return result
+				return err
 			})
 			localPath := filepath.Join(t.TempDir(), "movie.nfo")
 			if err := os.WriteFile(localPath, []byte("movie"), 0o600); err != nil {

@@ -2,8 +2,11 @@ package models
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
+	"path/filepath"
 	"slices"
 
 	"gorm.io/gorm"
@@ -32,9 +35,13 @@ type EmbyDeletionTargetConflict struct {
 func (e *EmbyDeletionTargetConflict) Error() string { return e.Err.Error() }
 func (e *EmbyDeletionTargetConflict) Unwrap() error { return e.Err }
 
-// BeginEmbyDeletionExecution 在一次领取期间持有范围；释放后不得复用其核验上下文。
-func BeginEmbyDeletionExecution(ctx context.Context) (context.Context, func(), error) {
-	release, err := syncscope.Acquire(ctx, syncscope.Scope{Global: true})
+// BeginEmbyDeletionExecution 在一次领取期间持有受影响范围；释放后不得复用其核验上下文。
+// 未提供具体范围时保守退化为全局保护。
+func BeginEmbyDeletionExecution(ctx context.Context, scopes ...syncscope.Scope) (context.Context, func(), error) {
+	if len(scopes) == 0 {
+		scopes = []syncscope.Scope{{Global: true}}
+	}
+	release, err := syncscope.Acquire(ctx, scopes...)
 	if err != nil {
 		return ctx, nil, err
 	}
@@ -43,11 +50,245 @@ func BeginEmbyDeletionExecution(ctx context.Context) (context.Context, func(), e
 	return held, func() { cancel(); invalidate(); release() }, nil
 }
 
-func acquireEmbyDeletionScope(ctx context.Context) (func(), error) {
+func acquireEmbyDeletionScope(ctx context.Context, scopes ...syncscope.Scope) (func(), error) {
 	if held, _ := ctx.Value(embyDeletionScopeKey{}).(bool); held {
 		return func() {}, ctx.Err()
 	}
-	return syncscope.Acquire(ctx, syncscope.Scope{Global: true})
+	if len(scopes) == 0 {
+		scopes = []syncscope.Scope{{Global: true}}
+	}
+	return syncscope.Acquire(ctx, scopes...)
+}
+
+func resolveEmbyDeletionScopeLocalPath(raw string) (string, bool) {
+	if raw == "" {
+		return "", true
+	}
+	if !filepath.IsAbs(raw) {
+		return "", false
+	}
+	resolved, err := syncscope.ResolveLocalPath(raw)
+	if err != nil {
+		return "", false
+	}
+	return resolved, true
+}
+
+func appendEmbyDeletionScope(scopes *[]syncscope.Scope, seen map[syncscope.Scope]struct{}, scope syncscope.Scope) {
+	if _, exists := seen[scope]; exists {
+		return
+	}
+	seen[scope] = struct{}{}
+	*scopes = append(*scopes, scope)
+}
+
+func appendEmbyDeletionFrozenFileScopes(scopes *[]syncscope.Scope, seen map[syncscope.Scope]struct{}, file EmbyFrozenFile, localOverride string) bool {
+	if file.SyncPathID > 0 {
+		appendEmbyDeletionScope(scopes, seen, syncscope.Scope{SyncPathID: file.SyncPathID, SharedConfig: true})
+	}
+	if file.Reference.SyncPathID > 0 {
+		appendEmbyDeletionScope(scopes, seen, syncscope.Scope{SyncPathID: file.Reference.SyncPathID, SharedConfig: true})
+	}
+	if file.Reference.AutoSyncPathID > 0 {
+		appendEmbyDeletionScope(scopes, seen, syncscope.Scope{SyncPathID: file.Reference.AutoSyncPathID, SharedConfig: true})
+	}
+	rawLocalPaths := make([]string, 0, 3)
+	if localOverride != "" {
+		rawLocalPaths = append(rawLocalPaths, localOverride)
+	}
+	if file.Reference.LocalPath != "" {
+		rawLocalPaths = append(rawLocalPaths, file.Reference.LocalPath)
+	}
+	if file.LocalFilePath != "" {
+		rawLocalPaths = append(rawLocalPaths, file.LocalFilePath)
+	}
+	resolvedLocalPaths := make([]string, 0, len(rawLocalPaths))
+	for _, raw := range rawLocalPaths {
+		resolved, ok := resolveEmbyDeletionScopeLocalPath(raw)
+		if !ok {
+			return false
+		}
+		if resolved != "" && !slices.Contains(resolvedLocalPaths, resolved) {
+			resolvedLocalPaths = append(resolvedLocalPaths, resolved)
+		}
+	}
+	primaryLocalPath := ""
+	if len(resolvedLocalPaths) > 0 {
+		primaryLocalPath = resolvedLocalPaths[0]
+	}
+	if file.SourceType != "" && file.AccountID != 0 {
+		if dir, valid := embyRemoteDirectory(file.Path); valid && embySafeName(file.FileName) {
+			appendEmbyDeletionScope(scopes, seen, syncscope.Scope{
+				SourceType: string(file.SourceType),
+				AccountID:  file.AccountID,
+				RemotePath: path.Join(dir, file.FileName),
+				LocalPath:  primaryLocalPath,
+			})
+			for i := 1; i < len(resolvedLocalPaths); i++ {
+				appendEmbyDeletionScope(scopes, seen, syncscope.Scope{LocalPath: resolvedLocalPaths[i]})
+			}
+			return true
+		}
+		if file.ExternalSource && file.Path == "" && file.FileName == "" {
+			appendEmbyDeletionScope(scopes, seen, syncscope.Scope{
+				SourceType:   string(file.SourceType),
+				AccountID:    file.AccountID,
+				WholeAccount: true,
+				LocalPath:    primaryLocalPath,
+			})
+			for i := 1; i < len(resolvedLocalPaths); i++ {
+				appendEmbyDeletionScope(scopes, seen, syncscope.Scope{LocalPath: resolvedLocalPaths[i]})
+			}
+			return true
+		}
+		return false
+	}
+	if len(resolvedLocalPaths) > 0 {
+		for _, localPath := range resolvedLocalPaths {
+			appendEmbyDeletionScope(scopes, seen, syncscope.Scope{LocalPath: localPath})
+		}
+		return true
+	}
+	return false
+}
+
+// EmbyDeletionScopesForTargets 根据具体待删除目标构建窄化后的 syncscope 列表。
+// 仅保护受影响的精确路径/目录及共享 SyncPath 配置；无法界定影响范围时保守退化为全局保护。
+func EmbyDeletionScopesForTargets(targets []EmbyDeletionTarget) []syncscope.Scope {
+	if len(targets) == 0 {
+		return []syncscope.Scope{{Global: true}}
+	}
+	scopes := make([]syncscope.Scope, 0, len(targets)*2)
+	seen := make(map[syncscope.Scope]struct{}, len(targets)*2)
+	for _, target := range targets {
+		if target.Reason != "" || target.File.Reason != "" {
+			continue
+		}
+		if target.Kind == "directory" && target.Directory != nil {
+			if !appendEmbyDeletionFrozenFileScopes(&scopes, seen, target.Directory.Root, target.Directory.LocalPath) {
+				return []syncscope.Scope{{Global: true}}
+			}
+		} else if !appendEmbyDeletionFrozenFileScopes(&scopes, seen, target.File, "") {
+			return []syncscope.Scope{{Global: true}}
+		}
+		for _, binding := range target.SourceBindings {
+			if binding.Source.Reference.SyncPathID > 0 {
+				appendEmbyDeletionScope(&scopes, seen, syncscope.Scope{SyncPathID: binding.Source.Reference.SyncPathID, SharedConfig: true})
+			}
+			if binding.Source.Reference.AutoSyncPathID > 0 {
+				appendEmbyDeletionScope(&scopes, seen, syncscope.Scope{SyncPathID: binding.Source.Reference.AutoSyncPathID, SharedConfig: true})
+			}
+			if binding.Source.Reference.LocalPath != "" {
+				lp, ok := resolveEmbyDeletionScopeLocalPath(binding.Source.Reference.LocalPath)
+				if !ok {
+					return []syncscope.Scope{{Global: true}}
+				}
+				appendEmbyDeletionScope(&scopes, seen, syncscope.Scope{LocalPath: lp})
+			}
+		}
+	}
+	if len(scopes) == 0 {
+		return []syncscope.Scope{{Global: true}}
+	}
+	return scopes
+}
+
+// EmbyDeletionScopesForInput 根据删除冻结输入与已保存计划构建窄化后的 syncscope 列表。
+// 对已明确路径的文件/目录仅锁定对应精确路径与 SharedConfig；尚未补齐远端路径的外部来源按账号隔离；
+// 任何无法安全界定范围的场景均保守退化为 Global。
+func EmbyDeletionScopesForInput(input EmbyDeletionInput, plan *EmbyDeletionPlan) []syncscope.Scope {
+	scopes := make([]syncscope.Scope, 0, 8)
+	seen := make(map[syncscope.Scope]struct{}, 8)
+	supplemented := map[string]bool{}
+	if plan != nil {
+		for _, target := range plan.Targets {
+			if target.Reason != "" || target.File.Reason != "" {
+				continue
+			}
+			for _, binding := range target.SourceBindings {
+				supplemented[embyDigest([]any{binding.Owner, binding.Source})] = true
+			}
+		}
+		if len(plan.Targets) > 0 {
+			for _, scope := range EmbyDeletionScopesForTargets(plan.Targets) {
+				if scope.Global {
+					return []syncscope.Scope{{Global: true}}
+				}
+				appendEmbyDeletionScope(&scopes, seen, scope)
+			}
+		}
+	}
+	for _, ds := range input.DirectoryScopes {
+		if ds.Root.Reason != "" {
+			continue
+		}
+		if !appendEmbyDeletionFrozenFileScopes(&scopes, seen, ds.Root, ds.LocalPath) {
+			return []syncscope.Scope{{Global: true}}
+		}
+	}
+	for _, owner := range input.Owners {
+		for _, file := range owner.Files {
+			if file.Reason != "" {
+				continue
+			}
+			if !appendEmbyDeletionFrozenFileScopes(&scopes, seen, file, "") {
+				return []syncscope.Scope{{Global: true}}
+			}
+		}
+		if owner.Evidence.SourcesJSON == "" {
+			continue
+		}
+		var sources []EmbySnapshotSource
+		if err := json.Unmarshal([]byte(owner.Evidence.SourcesJSON), &sources); err != nil {
+			return []syncscope.Scope{{Global: true}}
+		}
+		ref := embyOwnerRef(owner)
+		for _, source := range sources {
+			if embySourceAlreadyFrozen(owner, source) || supplemented[embyDigest([]any{ref, source})] {
+				continue
+			}
+			if source.Reference.SyncPathID > 0 {
+				appendEmbyDeletionScope(&scopes, seen, syncscope.Scope{SyncPathID: source.Reference.SyncPathID, SharedConfig: true})
+			}
+			if source.Reference.AutoSyncPathID > 0 {
+				appendEmbyDeletionScope(&scopes, seen, syncscope.Scope{SyncPathID: source.Reference.AutoSyncPathID, SharedConfig: true})
+			}
+			localPath, ok := resolveEmbyDeletionScopeLocalPath(source.Reference.LocalPath)
+			if !ok {
+				return []syncscope.Scope{{Global: true}}
+			}
+			if source.SourceType != "" && source.AccountID != 0 {
+				appendEmbyDeletionScope(&scopes, seen, syncscope.Scope{
+					SourceType:   string(source.SourceType),
+					AccountID:    source.AccountID,
+					WholeAccount: true,
+					LocalPath:    localPath,
+				})
+			} else if localPath != "" {
+				appendEmbyDeletionScope(&scopes, seen, syncscope.Scope{LocalPath: localPath})
+			}
+		}
+	}
+	for _, sidecar := range input.Sidecars {
+		if sidecar.Reason != "" {
+			continue
+		}
+		if !appendEmbyDeletionFrozenFileScopes(&scopes, seen, sidecar, "") {
+			return []syncscope.Scope{{Global: true}}
+		}
+	}
+	for _, scoped := range input.ScopedFiles {
+		if scoped.File.Reason != "" {
+			continue
+		}
+		if !appendEmbyDeletionFrozenFileScopes(&scopes, seen, scoped.File, "") {
+			return []syncscope.Scope{{Global: true}}
+		}
+	}
+	if len(scopes) == 0 {
+		return []syncscope.Scope{{Global: true}}
+	}
+	return scopes
 }
 
 // GroupEmbyDeletionTargets 按真实来源、账号和父目录分组，不因重复 SyncPath 拆包。
@@ -215,7 +456,7 @@ func ExecuteEmbyDeletionBatch(ctx context.Context, plan EmbyDeletionPlan, target
 	if !plan.Input.CleanupPolicy.AllowsJointBatch() || provider == nil || verify == nil || beforeSend == nil {
 		return failAll(EmbyDeletionUnresolved, ErrEmbyDeleteUnverified)
 	}
-	release, err := acquireEmbyDeletionScope(ctx)
+	release, err := acquireEmbyDeletionScope(ctx, EmbyDeletionScopesForTargets(targets)...)
 	if err != nil {
 		return failAll(EmbyDeletionFailed, err)
 	}

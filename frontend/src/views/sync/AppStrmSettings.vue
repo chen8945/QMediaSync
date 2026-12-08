@@ -2,17 +2,109 @@
   <div class="main-content-container strm-content">
     <PageHeader />
 
-    <!-- STRM 设置表单 -->
+    <!-- 卡片一：STRM 生成默认规则 -->
     <el-form
-      :model="strmData"
-      :rules="formRules"
+      ref="defaultsFormRef"
+      :model="defaultsData"
+      :rules="defaultsFormRules"
       :label-position="checkIsMobile ? 'top' : 'left'"
       scroll-to-error
       class="strm-form"
-      ref="formRef"
       @submit.prevent
     >
-      <SettingSection title="过滤规则" description="配置视频与元数据扩展名、最小体积及排除条件">
+      <SettingSection
+        title="STRM 生成默认规则"
+        description="全局默认的 STRM 生成与过滤规则，可在单个同步目录中单独覆盖"
+      >
+        <SettingRow
+          layout="stacked"
+          label="STRM 直连地址"
+          prop="strm_base_url"
+          description="STRM 文件将使用此地址作为基础 URL，通常填写部署 QMediaSync 机器的 IP 和端口（如：http://192.168.1.100:12333），请确保媒体服务器可以访问。"
+        >
+          <el-input
+            v-model="defaultsData.strm_base_url"
+            placeholder="http://192.168.1.100:12333"
+            :disabled="defaultsBusy"
+            class="limited-width-input qms-mono"
+            @input="updateStrmExample"
+          />
+          <template v-if="strmExample" #extra>
+            <div class="strm-example-inline">
+              <span class="example-label">示例：</span>
+              <code class="example-url qms-mono">{{ strmExample }}</code>
+            </div>
+          </template>
+        </SettingRow>
+
+        <SettingRow layout="stacked" label="定时同步表达式" prop="cron" :error="cronError">
+          <CronPreviewInput
+            v-model="defaultsData.cron"
+            placeholder="输入 Cron 表达式，如：0 2 * * *"
+            :disabled="defaultsBusy"
+            input-class="limited-width-input"
+            :examples="DEFAULT_CRON_PRESET_EXAMPLES"
+            :times="cronTimes"
+            :times-loading="cronTimesLoading"
+          />
+        </SettingRow>
+
+        <SettingRow
+          label="最小文件大小"
+          prop="min_video_size"
+          description="小于此大小的视频文件将不会生成 STRM 文件，设置为 0 表示不限制。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="defaultsData.min_video_size"
+              :min="0"
+              :step="1"
+              :precision="0"
+              controls-position="right"
+              placeholder="输入最小文件大小"
+              :disabled="defaultsBusy"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">MB</span>
+          </div>
+        </SettingRow>
+
+        <SettingRow
+          layout="stacked"
+          label="视频文件扩展名"
+          prop="video_ext_arr"
+          description="指定需要生成 STRM 文件的视频文件扩展名，如：.mp4、.mkv、.avi、.mov 等。"
+        >
+          <MetadataExtInput
+            v-model="defaultsData.video_ext_arr"
+            placeholder="输入扩展名后按回车，支持逗号/分号分隔"
+            class="meta-ext-input limited-width-input"
+            :disabled="defaultsBusy"
+            clearable
+          />
+          <template #extra>
+            <p>列表为空并保存后使用配置默认扩展名，重新打开时会显示生效列表。</p>
+          </template>
+        </SettingRow>
+
+        <SettingRow
+          layout="stacked"
+          label="元数据扩展名"
+          prop="meta_ext_arr"
+          description="指定需要处理的元数据文件扩展名，如：.jpg、.nfo、.srt、.ass 等。"
+        >
+          <MetadataExtInput
+            v-model="defaultsData.meta_ext_arr"
+            placeholder="输入扩展名后按回车，支持逗号/分号分隔"
+            class="meta-ext-input limited-width-input"
+            :disabled="defaultsBusy"
+            clearable
+          />
+          <template #extra>
+            <p>列表为空并保存后使用配置默认扩展名，重新打开时会显示生效列表。</p>
+          </template>
+        </SettingRow>
+
         <SettingRow
           layout="stacked"
           label="排除名称"
@@ -20,11 +112,11 @@
           description="完整匹配文件名（含扩展名）或目录名，不区分大小写；正则请填写下方“正则排除名称”。"
         >
           <MetadataExtInput
-            v-model="strmData.exclude_name_arr"
+            v-model="defaultsData.exclude_name_arr"
             placeholder="输入名称后按回车添加"
             class="meta-ext-input limited-width-input"
             :autoAddDot="false"
-            :disabled="strmLoading"
+            :disabled="defaultsBusy"
             clearable
           />
           <template #extra>
@@ -35,111 +127,12 @@
 
         <SettingRow layout="stacked" label="正则排除名称" prop="exclude_name_regex_arr">
           <StrmRegexInput
-            v-model="strmData.exclude_name_regex_arr"
-            :disabled="strmLoading"
+            v-model="defaultsData.exclude_name_regex_arr"
+            :disabled="defaultsBusy"
             clearable
           />
         </SettingRow>
 
-        <SettingRow
-          layout="stacked"
-          label="视频文件扩展名"
-          prop="video_ext_arr"
-          description="指定需要生成 STRM 文件的视频文件扩展名，如：.mp4、.mkv、.avi、.mov 等。"
-        >
-          <MetadataExtInput
-            v-model="strmData.video_ext_arr"
-            placeholder="输入扩展名后按回车，支持逗号/分号分隔"
-            class="meta-ext-input limited-width-input"
-            :disabled="strmLoading"
-            clearable
-          />
-          <template #extra>
-            <p>列表为空并保存后使用配置默认扩展名，重新打开时会显示生效列表。</p>
-          </template>
-        </SettingRow>
-
-        <SettingRow
-          label="最小文件大小"
-          prop="min_video_size"
-          description="小于此大小的视频文件将不会生成 STRM 文件，设置为 0 表示不限制。"
-        >
-          <div class="setting-number-control">
-            <el-input-number
-              v-model="strmData.min_video_size"
-              :min="0"
-              :step="1"
-              :precision="0"
-              controls-position="right"
-              placeholder="输入最小文件大小"
-              :disabled="strmLoading"
-              class="setting-number-input qms-tabular"
-            />
-            <span class="field-unit">MB</span>
-          </div>
-        </SettingRow>
-
-        <SettingRow
-          layout="stacked"
-          label="元数据扩展名"
-          prop="meta_ext_arr"
-          description="指定需要处理的元数据文件扩展名，如：.jpg、.nfo、.srt、.ass 等。"
-        >
-          <MetadataExtInput
-            v-model="strmData.meta_ext_arr"
-            placeholder="输入扩展名后按回车，支持逗号/分号分隔"
-            class="meta-ext-input limited-width-input"
-            :disabled="strmLoading"
-            clearable
-          />
-          <template #extra>
-            <p>列表为空并保存后使用配置默认扩展名，重新打开时会显示生效列表。</p>
-          </template>
-        </SettingRow>
-      </SettingSection>
-
-      <SettingSection
-        title="定时与访问地址"
-        description="配置默认同步周期和 STRM 文件的基础访问地址"
-      >
-        <SettingRow layout="stacked" label="定时同步表达式" prop="cron" :error="cronError">
-          <CronPreviewInput
-            v-model="strmData.cron"
-            placeholder="输入 Cron 表达式，如：0 2 * * *"
-            :disabled="strmLoading"
-            input-class="limited-width-input"
-            :examples="DEFAULT_CRON_PRESET_EXAMPLES"
-            :times="cronTimes"
-            :times-loading="cronTimesLoading"
-          />
-        </SettingRow>
-
-        <SettingRow
-          layout="stacked"
-          label="STRM 直连地址"
-          prop="strm_base_url"
-          description="STRM 文件将使用此地址作为基础 URL，通常填写部署 QMediaSync 机器的 IP 和端口（如：http://192.168.1.100:12333），请确保媒体服务器可以访问。"
-        >
-          <el-input
-            v-model="strmData.strm_base_url"
-            placeholder="http://192.168.1.100:12333"
-            :disabled="strmLoading"
-            @input="updateStrmExample"
-            class="limited-width-input qms-mono"
-          />
-          <template v-if="strmExample" #extra>
-            <div class="strm-example-inline">
-              <span class="example-label">示例：</span>
-              <code class="example-url qms-mono">{{ strmExample }}</code>
-            </div>
-          </template>
-        </SettingRow>
-      </SettingSection>
-
-      <SettingSection
-        title="元数据与播放"
-        description="控制本地元数据同步策略、路径附带与播放加速行为"
-      >
         <SettingRow label="下载元数据" prop="download_meta">
           <template #description>
             <p>选择“是”时，同步会下载本地缺失且未被排除的元数据文件。</p>
@@ -150,8 +143,8 @@
             </p>
           </template>
           <el-radio-group
-            v-model="strmData.download_meta"
-            :disabled="strmLoading"
+            v-model="defaultsData.download_meta"
+            :disabled="defaultsBusy"
             @change="changeDownloadMeta"
           >
             <el-radio-button :value="1">是</el-radio-button>
@@ -164,11 +157,11 @@
           prop="upload_meta"
           description="排除规则优先：命中的文件或整个目录不生成 STRM、不下载、不上传、不清理本地文件。"
         >
-          <el-radio-group v-model="strmData.upload_meta" :disabled="strmLoading">
-            <el-radio-button :value="2" :disabled="strmData.download_meta === 0"
+          <el-radio-group v-model="defaultsData.upload_meta" :disabled="defaultsBusy">
+            <el-radio-button :value="2" :disabled="defaultsData.download_meta === 0"
               >删除</el-radio-button
             >
-            <el-radio-button :value="1" :disabled="strmData.download_meta === 0"
+            <el-radio-button :value="1" :disabled="defaultsData.download_meta === 0"
               >上传</el-radio-button
             >
             <el-radio-button :value="0">保留</el-radio-button>
@@ -200,7 +193,7 @@
             <p>1. 网盘文件修改时间比本地文件新，则下载网盘文件替换本地文件；</p>
             <p>2. 网盘文件修改时间比本地文件旧，则上传本地文件到网盘。</p>
           </template>
-          <el-radio-group v-model="strmData.check_meta_mtime" :disabled="strmLoading">
+          <el-radio-group v-model="defaultsData.check_meta_mtime" :disabled="defaultsBusy">
             <el-radio-button :value="1">是</el-radio-button>
             <el-radio-button :value="0">否</el-radio-button>
           </el-radio-group>
@@ -211,7 +204,7 @@
           prop="delete_dir"
           description="同步完成后，删除本地存在但网盘不存在的空目录。"
         >
-          <el-radio-group v-model="strmData.delete_dir" :disabled="strmLoading">
+          <el-radio-group v-model="defaultsData.delete_dir" :disabled="defaultsBusy">
             <el-radio-button :value="1">删除</el-radio-button>
             <el-radio-button :value="0">不删除</el-radio-button>
           </el-radio-group>
@@ -223,8 +216,8 @@
           description="可在 STRM 链接中附加完整原始路径或仅附加文件名，便于排查问题，也可兼容部分播放器。"
         >
           <el-radio-group
-            v-model="strmData.add_path"
-            :disabled="strmLoading"
+            v-model="defaultsData.add_path"
+            :disabled="defaultsBusy"
             @change="updateStrmExample"
           >
             <el-radio-button :value="1">完整路径</el-radio-button>
@@ -233,6 +226,51 @@
           </el-radio-group>
         </SettingRow>
 
+        <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
+          <template #actions>
+            <el-button
+              type="primary"
+              size="large"
+              :icon="Check"
+              :loading="defaultsSaving"
+              :disabled="!defaultsLoaded || defaultsBusy"
+              @click="saveDefaultsConfig"
+            >
+              保存默认规则
+            </el-button>
+            <el-button
+              v-if="!defaultsLoaded"
+              size="large"
+              :loading="defaultsLoading"
+              @click="loadStrmDefaults"
+            >
+              重新加载
+            </el-button>
+          </template>
+        </ResponsiveActionBar>
+      </SettingSection>
+    </el-form>
+
+    <SettingsFeedbackAlert
+      :status="defaultsLoadError"
+      class="strm-status"
+      @close="defaultsLoadError = null"
+    />
+
+    <!-- 卡片二：STRM 播放与加速（全局生效） -->
+    <el-form
+      ref="playbackFormRef"
+      :model="playbackData"
+      :rules="playbackFormRules"
+      :label-position="checkIsMobile ? 'top' : 'left'"
+      scroll-to-error
+      class="strm-form playback-form"
+      @submit.prevent
+    >
+      <SettingSection
+        title="STRM 播放与加速（全局生效）"
+        description="全局控制播放预加载、115 多端播放、本地代理转发与播放链接检查，保存后立即对后续播放请求生效"
+      >
         <SettingRow label="启用 STRM 预加载" prop="strm_preload_enabled">
           <template #description>
             <p>
@@ -241,7 +279,7 @@
             </p>
             <p>部分播放器可能无法使用预加载功能。</p>
           </template>
-          <el-radio-group v-model="strmData.strm_preload_enabled" :disabled="strmLoading">
+          <el-radio-group v-model="playbackData.strm_preload_enabled" :disabled="playbackBusy">
             <el-radio-button :value="1">启用</el-radio-button>
             <el-radio-button :value="0">关闭</el-radio-button>
           </el-radio-group>
@@ -253,8 +291,8 @@
           description="实验性功能，目前只在部分播放器有效，最多支持两个设备；开启后同文件多 IP 播放仍可能触发 115 风控，请谨慎开启。"
         >
           <el-radio-group
-            v-model="strmData.multi_playback_enabled"
-            :disabled="strmLoading || strmData.local_proxy === 1"
+            v-model="playbackData.multi_playback_enabled"
+            :disabled="playbackBusy || playbackData.local_proxy === 1"
           >
             <el-radio-button :value="1">启用</el-radio-button>
             <el-radio-button :value="0">关闭</el-radio-button>
@@ -278,7 +316,7 @@
           prop="local_proxy"
           description="使用 Emby 8096 端口播放时开启后流量经 QMediaSync 代理，可解决部分播放器 UA 不一致导致无法播放的问题。"
         >
-          <el-radio-group v-model="strmData.local_proxy" :disabled="strmLoading">
+          <el-radio-group v-model="playbackData.local_proxy" :disabled="playbackBusy">
             <el-radio-button :value="1">启用</el-radio-button>
             <el-radio-button :value="0">关闭</el-radio-button>
           </el-radio-group>
@@ -293,23 +331,57 @@
           </template>
         </SettingRow>
 
+        <SettingRow
+          label="115 播放链接检查"
+          prop="url_validity_check_enabled"
+          description="播放命中 115 缓存直链时，先检查链接是否仍然有效再返回。关闭后直接使用缓存链接，可减少一次探测请求。"
+        >
+          <el-switch
+            v-model="playbackData.url_validity_check_enabled"
+            :active-value="1"
+            :inactive-value="0"
+            :disabled="playbackBusy"
+            aria-label="115 播放链接检查"
+          />
+        </SettingRow>
+
+        <SettingRow
+          label="链接检查超时"
+          prop="url_validity_check_timeout_seconds"
+          description="115 播放链接检查的总超时时间，范围 1 到 9 秒，默认 3 秒；仅作用于 115 网盘，不影响百度网盘和 OpenList。"
+        >
+          <div class="setting-number-control">
+            <el-input-number
+              v-model="playbackData.url_validity_check_timeout_seconds"
+              :min="THREAD_LIMITS.urlValidityCheckTimeout.min"
+              :max="THREAD_LIMITS.urlValidityCheckTimeout.max"
+              :step="1"
+              :precision="0"
+              controls-position="right"
+              :disabled="playbackBusy || playbackData.url_validity_check_enabled !== 1"
+              class="setting-number-input qms-tabular"
+            />
+            <span class="field-unit">秒</span>
+          </div>
+        </SettingRow>
+
         <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
           <template #actions>
             <el-button
               type="primary"
-              @click="saveStrmConfig"
-              :loading="strmLoading"
-              :disabled="!strmConfigLoaded"
               size="large"
               :icon="Check"
+              :loading="playbackSaving"
+              :disabled="!playbackLoaded || playbackBusy"
+              @click="savePlaybackConfig"
             >
-              保存 STRM 配置
+              保存播放设置
             </el-button>
             <el-button
-              v-if="!strmConfigLoaded"
+              v-if="!playbackLoaded"
               size="large"
-              :loading="strmLoading"
-              @click="loadStrmConfig"
+              :loading="playbackLoading"
+              @click="loadPlaybackConfig"
             >
               重新加载
             </el-button>
@@ -318,25 +390,20 @@
       </SettingSection>
     </el-form>
 
-    <!-- STRM 配置加载失败显示 -->
-    <SettingsFeedbackAlert :status="loadError" class="strm-status" @close="loadError = null" />
-
-    <el-alert
-      type="warning"
-      show-icon
-      :closable="false"
-      class="webhook-warning"
-      title="STRM Webhook 仍处于测试阶段"
-      description="当前仅支持 115 网盘，接口字段和处理行为后续可能调整。请求字段、示例和边界说明请查看正式文档，建议先在少量目录验证后再接入自动化流程。"
+    <SettingsFeedbackAlert
+      :status="playbackLoadError"
+      class="playback-status"
+      @close="playbackLoadError = null"
     />
 
     <SettingsDirtyBar
-      :dirty="isDirty"
-      :saving="strmLoading"
-      :save-disabled="!strmConfigLoaded"
-      save-label="保存 STRM 配置"
-      @save="saveStrmConfig"
-      @discard="discardStrmChanges"
+      :dirty="anyDirty"
+      :saving="defaultsSaving || playbackSaving"
+      :save-disabled="dirtySaveDisabled"
+      :message="dirtyMessage"
+      :save-label="dirtySaveLabel"
+      @save="saveDirtySections"
+      @discard="discardDirtySections"
     />
   </div>
 </template>
@@ -344,12 +411,14 @@
 <script setup lang="ts">
 import { useHttpClient } from '@/http/client'
 import { Check } from '@element-plus/icons-vue'
-import { onMounted, reactive, ref, useTemplateRef } from 'vue'
+import { computed, onMounted, reactive, ref, useTemplateRef } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
+import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useCronPreview } from '@/composables/useCronPreview'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
+import { THREAD_LIMITS } from '@/constants/validation'
 import PageHeader from '@/components/common/PageHeader.vue'
 import CronPreviewInput, {
   DEFAULT_CRON_PRESET_EXAMPLES,
@@ -365,46 +434,69 @@ import StrmRegexInput from '@/components/sync/StrmRegexInput.vue'
 import { strmRegexListError } from '@/utils/strmRegex'
 import { parseHttpError } from '@/http/errors'
 import {
-  fetchStrmSettings,
-  saveStrmSettings,
+  fetchPlaybackSettings,
+  fetchStrmDefaults,
+  savePlaybackSettings,
+  saveStrmDefaults,
   strmRegexValidationIssue,
   systemSettingsPublicMessages,
-  type StrmSettings,
+  type PlaybackSettings,
+  type SaveStrmDefaultsPayload,
 } from '@/api/systemSettings'
 
-const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['strm-settings'])
+type StrmDefaultsFormModel = Omit<SaveStrmDefaultsPayload, 'local_proxy'>
+
+interface PlaybackFormModel {
+  local_proxy: 0 | 1
+  multi_playback_enabled: 0 | 1
+  strm_preload_enabled: 0 | 1
+  url_validity_check_enabled: 0 | 1
+  url_validity_check_timeout_seconds: number | null
+}
+
+const { isMounted, isActive, close, notify } = useScopedSettingsFeedback([
+  'strm-defaults',
+  'strm-playback',
+])
 const { isMobile: checkIsMobile } = useDeviceType()
 const http = useHttpClient()
 
-// 表单引用
-const formRef = useTemplateRef<FormInstance>('formRef')
+const defaultsFormRef = useTemplateRef<FormInstance>('defaultsFormRef')
+const playbackFormRef = useTemplateRef<FormInstance>('playbackFormRef')
+const defaultsRequestGate = useActiveRequestGate()
+const playbackRequestGate = useActiveRequestGate()
 
-// STRM 配置相关状态
-const strmLoading = ref(false)
-const strmConfigLoaded = ref(false)
-const loadError = ref<SettingsFeedback | null>(null)
+// 卡片一：STRM 生成默认规则
+const defaultsLoading = ref(false)
+const defaultsSaving = ref(false)
+const defaultsLoaded = ref(false)
+const defaultsLoadError = ref<SettingsFeedback | null>(null)
 const strmExample = ref('')
+const defaultsBusy = computed(() => defaultsLoading.value || defaultsSaving.value)
 
-// 默认 STRM 配置
-const defaultStrmData: StrmSettings = {
+const defaultStrmDefaults: StrmDefaultsFormModel = {
   video_ext_arr: ['.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm', '.m4v', '.3gp', '.ts'],
-  min_video_size: 50, // 默认 50 MB
+  min_video_size: 50,
   meta_ext_arr: ['.jpg', '.jpeg', '.png', '.webp', '.nfo', '.srt', '.ass', '.svg', '.sup', '.lrc'],
   cron: '30 * * * *',
   strm_base_url: '',
-  upload_meta: 0, // 默认保留
-  download_meta: 1, // 默认下载元数据
-  delete_dir: 0, // 默认不删除
-  strm_preload_enabled: 0,
-  multi_playback_enabled: 0,
-  local_proxy: 0, // 是否启用本地代理
-  exclude_name_arr: [], // 排除名称列表，默认为空
+  upload_meta: 0,
+  download_meta: 1,
+  delete_dir: 0,
+  exclude_name_arr: [],
   exclude_name_regex_arr: [],
-  add_path: 3, // 默认不添加路径
-  check_meta_mtime: 0, // 检查元数据的修改时间
+  add_path: 3,
+  check_meta_mtime: 0,
 }
 
-const strmData = reactive<StrmSettings>({ ...defaultStrmData })
+const defaultsData = reactive<StrmDefaultsFormModel>({
+  ...defaultStrmDefaults,
+  video_ext_arr: [...defaultStrmDefaults.video_ext_arr],
+  meta_ext_arr: [...defaultStrmDefaults.meta_ext_arr],
+  exclude_name_arr: [...defaultStrmDefaults.exclude_name_arr],
+  exclude_name_regex_arr: [...defaultStrmDefaults.exclude_name_regex_arr],
+})
+
 const {
   cronTimes,
   cronTimesLoading,
@@ -412,25 +504,59 @@ const {
   refresh: loadCronTimes,
 } = useCronPreview({
   http,
-  expression: () => strmData.cron,
-  enabled: strmConfigLoaded,
+  expression: () => defaultsData.cron,
+  enabled: defaultsLoaded,
   debounceMs: 300,
   trim: false,
   fallbackMessage: '查询 Cron 执行时间失败，请稍后重试',
 })
-const { isDirty, markSaved, reset: resetDirty, discard } = useSettingsDirty(strmData)
 
-const discardStrmChanges = () => {
-  if (!discard()) return
-  updateStrmExample()
-  formRef.value?.clearValidate()
+const defaultsDirty = useSettingsDirty(defaultsData)
+
+// 卡片二：STRM 播放与加速（全局生效）
+const playbackLoading = ref(false)
+const playbackSaving = ref(false)
+const playbackLoaded = ref(false)
+const playbackLoadError = ref<SettingsFeedback | null>(null)
+const playbackBusy = computed(() => playbackLoading.value || playbackSaving.value)
+
+const defaultPlaybackData: PlaybackFormModel = {
+  local_proxy: 0,
+  multi_playback_enabled: 0,
+  strm_preload_enabled: 0,
+  url_validity_check_enabled: 1,
+  url_validity_check_timeout_seconds: 3,
 }
 
-// 表单验证规则
-const formRules: FormRules = {
+const playbackData = reactive<PlaybackFormModel>({ ...defaultPlaybackData })
+const playbackDirty = useSettingsDirty(playbackData)
+
+// 合并脏状态提示条
+const anyDirty = computed(() => defaultsDirty.isDirty.value || playbackDirty.isDirty.value)
+const dirtySaveDisabled = computed(() => {
+  if (defaultsDirty.isDirty.value && (!defaultsLoaded.value || defaultsBusy.value)) return true
+  if (playbackDirty.isDirty.value && (!playbackLoaded.value || playbackBusy.value)) return true
+  return false
+})
+const dirtyMessage = computed(() => {
+  if (defaultsDirty.isDirty.value && playbackDirty.isDirty.value) {
+    return 'STRM 默认规则与播放设置均有未保存的更改'
+  }
+  if (defaultsDirty.isDirty.value) {
+    return 'STRM 生成默认规则有未保存的更改'
+  }
+  return 'STRM 播放与加速设置有未保存的更改'
+})
+const dirtySaveLabel = computed(() => {
+  if (defaultsDirty.isDirty.value && playbackDirty.isDirty.value) return '保存全部更改'
+  if (defaultsDirty.isDirty.value) return '保存默认规则'
+  return '保存播放设置'
+})
+
+const defaultsFormRules: FormRules = {
   exclude_name_regex_arr: [
     {
-      validator: (rule, value: string[], callback) => {
+      validator: (_rule, value: string[], callback) => {
         const error = strmRegexListError(value)
         callback(error ? new Error(error) : undefined)
       },
@@ -440,8 +566,8 @@ const formRules: FormRules = {
   min_video_size: [
     { required: true, message: '请输入最小文件大小', trigger: 'blur' },
     {
-      validator: (rule, value, callback) => {
-        if (value < 0) {
+      validator: (_rule, value: unknown, callback) => {
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
           callback(new Error('文件大小不能小于 0'))
         } else {
           callback()
@@ -461,15 +587,33 @@ const formRules: FormRules = {
   ],
 }
 
-// 更新 STRM 示例
+const validateValidityCheckTimeout = (value: unknown): string | null => {
+  const { min, max } = THREAD_LIMITS.urlValidityCheckTimeout
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    return `链接检查超时必须是 ${min} 到 ${max} 的整数`
+  }
+  return null
+}
+
+const playbackFormRules: FormRules = {
+  url_validity_check_timeout_seconds: [
+    {
+      validator: (_rule, value: unknown, callback) => {
+        const error = validateValidityCheckTimeout(value)
+        callback(error ? new Error(error) : undefined)
+      },
+      trigger: ['blur', 'change'],
+    },
+  ],
+}
+
 const updateStrmExample = () => {
-  if (strmData.strm_base_url) {
-    // 生成示例 STRM 文件内容
-    const baseUrl = strmData.strm_base_url.replace(/\/$/, '') // 移除末尾斜杠
+  if (defaultsData.strm_base_url) {
+    const baseUrl = defaultsData.strm_base_url.replace(/\/$/, '')
     strmExample.value = `${baseUrl}/115/url/video.mp4?pickcode=d6tkyd62bmngxx5bg&userid=5323423`
-    if (strmData.add_path === 1) {
+    if (defaultsData.add_path === 1) {
       strmExample.value += '&path=Media%2F电影%2F华语电影%2F让子弹飞%2F让子弹飞.mp4'
-    } else if (strmData.add_path === 2) {
+    } else if (defaultsData.add_path === 2) {
       strmExample.value += '&path=让子弹飞.mp4'
     }
   } else {
@@ -477,127 +621,282 @@ const updateStrmExample = () => {
   }
 }
 
-// 保存 STRM 配置
-const saveStrmConfig = async () => {
-  if (!strmConfigLoaded.value || strmLoading.value) return
-  // 验证表单
-  if (!formRef.value) return
-
-  try {
-    await formRef.value.validate()
-  } catch {
-    return
-  }
-  if (!isActive()) return
-  close()
-
-  try {
-    strmLoading.value = true
-
-    const savedSnapshot = cloneSettingsValue(strmData)
-    const result = await saveStrmSettings(http, strmData)
-    if (!isActive()) return
-    markSaved(savedSnapshot)
-    notify({
-      title: result.warnings.length ? 'STRM 配置已保存，尚未完全生效' : 'STRM 配置已保存',
-      type: result.warnings.length ? 'warning' : 'success',
-      description: [
-        result.message?.trim(),
-        ...result.warnings,
-        '配置已保存；STRM 后处理从下一小批任务起使用新配置，完整同步在本轮结束前继续使用原配置；播放设置用于后续播放请求。',
-      ]
-        .filter(Boolean)
-        .join('；'),
-    })
-  } catch (error) {
-    if (!isActive()) return
-    const parsed = parseHttpError(error, {
-      fallbackMessage: '保存 STRM 配置失败，请稍后重试',
-      publicMessages: systemSettingsPublicMessages,
-    })
-    if (!parsed.shouldNotify) return
-    console.error('保存 STRM 配置失败：', parsed.diagnostics)
-    const issue = strmRegexValidationIssue(parsed)
-    notify({
-      title: '保存 STRM 配置失败',
-      type: 'error',
-      description: issue
-        ? `正则排除名称第 ${issue.position} 条：${issue.reason === 'empty' ? '正则表达式不能为空' : '正则表达式无效，请检查 Go 正则语法'}`
-        : parsed.message,
-    })
-  } finally {
-    if (isMounted()) strmLoading.value = false
+const changeDownloadMeta = () => {
+  if (defaultsData.download_meta === 0) {
+    defaultsData.upload_meta = 0
   }
 }
 
-// 加载 STRM 配置
-const loadStrmConfig = async () => {
-  if (strmLoading.value) return
-  loadError.value = null
+const discardDefaultsChanges = () => {
+  if (!defaultsDirty.discard()) return
+  updateStrmExample()
+  defaultsFormRef.value?.clearValidate()
+}
+
+const discardPlaybackChanges = () => {
+  if (!playbackDirty.discard()) return
+  playbackFormRef.value?.clearValidate()
+}
+
+const discardDirtySections = () => {
+  if (defaultsDirty.isDirty.value) discardDefaultsChanges()
+  if (playbackDirty.isDirty.value) discardPlaybackChanges()
+}
+
+const saveDefaultsConfig = async (): Promise<boolean> => {
+  if (!defaultsLoaded.value || defaultsBusy.value || !defaultsFormRef.value) return false
+
   try {
-    strmLoading.value = true
-    const config = await fetchStrmSettings(http)
-    if (!isActive()) return
+    await defaultsFormRef.value.validate()
+  } catch {
+    return false
+  }
+  if (!isActive()) return false
+  close('strm-defaults')
 
-    if (config) {
-      strmData.video_ext_arr = config.video_ext_arr
-      strmData.min_video_size = config.min_video_size
-      strmData.meta_ext_arr = config.meta_ext_arr
-      strmData.cron = config.cron
-      strmData.strm_base_url = config.strm_base_url
-      strmData.download_meta = config.download_meta
-      strmData.upload_meta = config.upload_meta
-      strmData.delete_dir = config.delete_dir
-      strmData.strm_preload_enabled = config.strm_preload_enabled ?? 0
-      strmData.multi_playback_enabled = config.multi_playback_enabled ?? 0
-      strmData.local_proxy = config.local_proxy
-      strmData.exclude_name_arr = config.exclude_name_arr
-      strmData.exclude_name_regex_arr = config.exclude_name_regex_arr || []
-      strmData.add_path = config.add_path
-      strmData.check_meta_mtime = config.check_meta_mtime
-
-      // 更新示例
-      updateStrmExample()
-
-      strmConfigLoaded.value = true
-      markSaved()
-      void loadCronTimes()
-    }
+  try {
+    defaultsSaving.value = true
+    const payload: SaveStrmDefaultsPayload = cloneSettingsValue(defaultsData)
+    const savedSnapshot = cloneSettingsValue(defaultsData)
+    const result = await saveStrmDefaults(http, payload)
+    if (!isActive()) return false
+    defaultsDirty.markSaved(savedSnapshot)
+    notify(
+      {
+        title: result.warnings.length ? 'STRM 默认规则已保存，尚未完全生效' : 'STRM 默认规则已保存',
+        type: result.warnings.length ? 'warning' : 'success',
+        description: [
+          result.message?.trim(),
+          ...result.warnings,
+          'STRM 后处理从下一批任务起使用新规则，完整同步在本轮结束前继续使用原规则。',
+        ]
+          .filter(Boolean)
+          .join('；'),
+      },
+      { scope: 'strm-defaults' },
+    )
+    return true
   } catch (error) {
-    if (!isActive()) return
-    if (!strmConfigLoaded.value) resetDirty()
+    if (!isActive()) return false
     const parsed = parseHttpError(error, {
-      fallbackMessage: '加载 STRM 配置失败，请稍后重试',
+      fallbackMessage: '保存 STRM 默认规则失败，请稍后重试',
+      publicMessages: systemSettingsPublicMessages,
+    })
+    if (!parsed.shouldNotify) return false
+    console.error('保存 STRM 默认规则失败：', parsed.diagnostics)
+    const issue = strmRegexValidationIssue(parsed)
+    notify(
+      {
+        title: '保存 STRM 默认规则失败',
+        type: 'error',
+        description: issue
+          ? `正则排除名称第 ${issue.position} 条：${issue.reason === 'empty' ? '正则表达式不能为空' : '正则表达式无效，请检查 Go 正则语法'}`
+          : parsed.message,
+      },
+      { scope: 'strm-defaults' },
+    )
+    return false
+  } finally {
+    if (isMounted()) defaultsSaving.value = false
+  }
+}
+
+const savePlaybackConfig = async (): Promise<boolean> => {
+  if (!playbackLoaded.value || playbackBusy.value || !playbackFormRef.value) return false
+
+  const timeoutError = validateValidityCheckTimeout(playbackData.url_validity_check_timeout_seconds)
+  if (timeoutError) {
+    notify(
+      {
+        title: '保存播放设置失败',
+        type: 'error',
+        description: timeoutError,
+      },
+      { scope: 'strm-playback' },
+    )
+    return false
+  }
+
+  try {
+    await playbackFormRef.value.validate()
+  } catch {
+    return false
+  }
+  if (!isActive()) return false
+  close('strm-playback')
+
+  try {
+    playbackSaving.value = true
+    const payload: PlaybackSettings = {
+      local_proxy: playbackData.local_proxy,
+      multi_playback_enabled: playbackData.multi_playback_enabled,
+      strm_preload_enabled: playbackData.strm_preload_enabled,
+      url_validity_check_enabled: playbackData.url_validity_check_enabled,
+      url_validity_check_timeout_seconds: playbackData.url_validity_check_timeout_seconds as number,
+    }
+    const savedSnapshot = cloneSettingsValue(playbackData)
+    const result = await savePlaybackSettings(http, payload)
+    if (!isActive()) return false
+    playbackDirty.markSaved(savedSnapshot)
+    notify(
+      {
+        title: result.warnings.length ? '播放设置已保存，尚未完全生效' : '播放设置已保存',
+        type: result.warnings.length ? 'warning' : 'success',
+        description: [
+          result.message?.trim(),
+          ...result.warnings,
+          '设置已全局生效，将用于后续播放请求。',
+        ]
+          .filter(Boolean)
+          .join('；'),
+      },
+      { scope: 'strm-playback' },
+    )
+    return true
+  } catch (error) {
+    if (!isActive()) return false
+    const parsed = parseHttpError(error, {
+      fallbackMessage: '保存播放设置失败，请稍后重试',
+      publicMessages: systemSettingsPublicMessages,
+    })
+    if (!parsed.shouldNotify) return false
+    console.error('保存播放设置失败：', parsed.diagnostics)
+    notify(
+      {
+        title: '保存播放设置失败',
+        type: 'error',
+        description: parsed.message,
+      },
+      { scope: 'strm-playback' },
+    )
+    return false
+  } finally {
+    if (isMounted()) playbackSaving.value = false
+  }
+}
+
+const saveDirtySections = async () => {
+  if (defaultsDirty.isDirty.value) {
+    await saveDefaultsConfig()
+  }
+  if (playbackDirty.isDirty.value) {
+    await savePlaybackConfig()
+  }
+}
+
+const loadStrmDefaults = async () => {
+  if (defaultsBusy.value || !defaultsRequestGate.isActive()) return
+  const requestId = defaultsRequestGate.next()
+  defaultsLoadError.value = null
+  try {
+    defaultsLoading.value = true
+    const config = await fetchStrmDefaults(http)
+    if (!defaultsRequestGate.isCurrent(requestId)) return
+
+    defaultsData.video_ext_arr = Array.isArray(config.video_ext_arr)
+      ? [...config.video_ext_arr]
+      : []
+    defaultsData.min_video_size = config.min_video_size ?? 0
+    defaultsData.meta_ext_arr = Array.isArray(config.meta_ext_arr) ? [...config.meta_ext_arr] : []
+    defaultsData.cron = config.cron ?? ''
+    defaultsData.strm_base_url = config.strm_base_url ?? ''
+    defaultsData.download_meta = config.download_meta ?? 1
+    defaultsData.upload_meta = config.upload_meta ?? 0
+    defaultsData.delete_dir = config.delete_dir ?? 0
+    defaultsData.exclude_name_arr = Array.isArray(config.exclude_name_arr)
+      ? [...config.exclude_name_arr]
+      : []
+    defaultsData.exclude_name_regex_arr = Array.isArray(config.exclude_name_regex_arr)
+      ? [...config.exclude_name_regex_arr]
+      : []
+    defaultsData.add_path = config.add_path ?? 3
+    defaultsData.check_meta_mtime = config.check_meta_mtime ?? 0
+
+    updateStrmExample()
+    defaultsLoaded.value = true
+    defaultsDirty.markSaved()
+    void loadCronTimes()
+  } catch (error) {
+    if (!defaultsRequestGate.isCurrent(requestId)) return
+    if (!defaultsLoaded.value) defaultsDirty.reset()
+    const parsed = parseHttpError(error, {
+      fallbackMessage: '加载 STRM 默认规则失败，请稍后重试',
       publicMessages: systemSettingsPublicMessages,
     })
     if (!parsed.shouldNotify) return
-    console.error('加载 STRM 配置失败：', parsed.diagnostics)
-    if (!strmConfigLoaded.value) {
-      loadError.value = {
-        title: '加载 STRM 配置失败',
+    console.error('加载 STRM 默认规则失败：', parsed.diagnostics)
+    if (!defaultsLoaded.value) {
+      defaultsLoadError.value = {
+        title: '加载 STRM 默认规则失败',
         type: 'error',
         description: parsed.message,
       }
     }
   } finally {
-    if (isMounted()) strmLoading.value = false
+    if (defaultsRequestGate.isCurrent(requestId)) {
+      defaultsLoading.value = false
+    }
   }
 }
 
-const changeDownloadMeta = () => {
-  if (strmData.download_meta === 0) {
-    strmData.upload_meta = 0
+const loadPlaybackConfig = async () => {
+  if (playbackBusy.value || !playbackRequestGate.isActive()) return
+  const requestId = playbackRequestGate.next()
+  playbackLoadError.value = null
+  try {
+    playbackLoading.value = true
+    const config = await fetchPlaybackSettings(http)
+    if (!playbackRequestGate.isCurrent(requestId)) return
+
+    playbackData.local_proxy = config.local_proxy === 1 ? 1 : 0
+    playbackData.multi_playback_enabled = config.multi_playback_enabled === 1 ? 1 : 0
+    playbackData.strm_preload_enabled = config.strm_preload_enabled === 1 ? 1 : 0
+    playbackData.url_validity_check_enabled = config.url_validity_check_enabled === 0 ? 0 : 1
+    playbackData.url_validity_check_timeout_seconds =
+      typeof config.url_validity_check_timeout_seconds === 'number' &&
+      Number.isInteger(config.url_validity_check_timeout_seconds) &&
+      config.url_validity_check_timeout_seconds >= THREAD_LIMITS.urlValidityCheckTimeout.min &&
+      config.url_validity_check_timeout_seconds <= THREAD_LIMITS.urlValidityCheckTimeout.max
+        ? config.url_validity_check_timeout_seconds
+        : 3
+
+    playbackLoaded.value = true
+    playbackDirty.markSaved()
+  } catch (error) {
+    if (!playbackRequestGate.isCurrent(requestId)) return
+    if (!playbackLoaded.value) playbackDirty.reset()
+    const parsed = parseHttpError(error, {
+      fallbackMessage: '加载播放与加速设置失败，请稍后重试',
+      publicMessages: systemSettingsPublicMessages,
+    })
+    if (!parsed.shouldNotify) return
+    console.error('加载播放与加速设置失败：', parsed.diagnostics)
+    if (!playbackLoaded.value) {
+      playbackLoadError.value = {
+        title: '加载播放与加速设置失败',
+        type: 'error',
+        description: parsed.message,
+      }
+    }
+  } finally {
+    if (playbackRequestGate.isCurrent(requestId)) {
+      playbackLoading.value = false
+    }
   }
 }
 
 onMounted(() => {
-  loadStrmConfig()
+  void Promise.all([loadStrmDefaults(), loadPlaybackConfig()])
 })
 </script>
 
 <style scoped>
 .strm-content {
   min-width: 0;
+}
+
+.playback-form {
+  margin-top: 24px;
 }
 
 .strm-form :deep(.strm-regex-input .el-tag) {
@@ -644,12 +943,8 @@ onMounted(() => {
   font-size: var(--qms-font-size-caption, 12.5px);
 }
 
-.strm-status {
+.strm-status,
+.playback-status {
   margin-top: 16px;
-}
-
-.webhook-warning {
-  margin-top: 20px;
-  border-radius: var(--qms-radius-inner);
 }
 </style>

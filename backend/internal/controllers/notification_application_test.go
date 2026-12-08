@@ -519,3 +519,170 @@ func TestNotificationCredentialsAreNotCacheable(t *testing.T) {
 		})
 	}
 }
+
+func TestNotificationUnifiedChannelCRUDAndTestConnectionValidation(t *testing.T) {
+	conn, _ := setupNotificationApplicationTest(t, nil)
+	if err := conn.AutoMigrate(
+		&models.MeoWChannelConfig{},
+		&models.BarkChannelConfig{},
+		&models.ServerChanChannelConfig{},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	router := gin.New()
+	router.POST("/channels/telegram", CreateTelegramChannel)
+	router.GET("/channels/telegram/:id", GetTelegramChannel)
+	router.PUT("/channels/telegram", UpdateTelegramChannel)
+	router.POST("/channels/meow", CreateMeoWChannel)
+	router.GET("/channels/meow/:id", GetMeoWChannel)
+	router.PUT("/channels/meow", UpdateMeoWChannel)
+	router.POST("/channels/bark", CreateBarkChannel)
+	router.GET("/channels/bark/:id", GetBarkChannel)
+	router.PUT("/channels/bark", UpdateBarkChannel)
+	router.POST("/channels/serverchan", CreateServerChanChannel)
+	router.GET("/channels/serverchan/:id", GetServerChanChannel)
+	router.PUT("/channels/serverchan", UpdateServerChanChannel)
+	router.POST("/channels/webhook", CreateCustomWebhookChannel)
+	router.GET("/channels/webhook/:id", GetCustomWebhookChannel)
+	router.PUT("/channels/webhook", UpdateCustomWebhookChannel)
+	router.DELETE("/channels/:id", DeleteChannel)
+	router.POST("/channels/test", TestChannelConnection)
+
+	doReq := func(method, path string, payload any) *httptest.ResponseRecorder {
+		t.Helper()
+		var body io.Reader
+		if payload != nil {
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = bytes.NewReader(raw)
+		}
+		req := httptest.NewRequest(method, path, body)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	cases := []struct {
+		channelType string
+		createBody  map[string]any
+		updateBody  func(id uint) map[string]any
+		wrongGet    string
+	}{
+		{
+			channelType: "telegram",
+			createBody:  map[string]any{"channel_name": "tg-1", "bot_token": "bot-token", "chat_id": "1001"},
+			updateBody:  func(id uint) map[string]any { return map[string]any{"channel_id": id, "channel_name": "tg-updated"} },
+			wrongGet:    "/channels/meow/%d",
+		},
+		{
+			channelType: "meow",
+			createBody:  map[string]any{"channel_name": "meow-1", "nickname": "nick"},
+			updateBody:  func(id uint) map[string]any { return map[string]any{"channel_id": id, "channel_name": "meow-updated"} },
+			wrongGet:    "/channels/bark/%d",
+		},
+		{
+			channelType: "bark",
+			createBody:  map[string]any{"channel_name": "bark-1", "device_key": "dev-key"},
+			updateBody:  func(id uint) map[string]any { return map[string]any{"channel_id": id, "channel_name": "bark-updated"} },
+			wrongGet:    "/channels/serverchan/%d",
+		},
+		{
+			channelType: "serverchan",
+			createBody:  map[string]any{"channel_name": "sc-1", "sc_key": "sct-key"},
+			updateBody:  func(id uint) map[string]any { return map[string]any{"channel_id": id, "channel_name": "sc-updated"} },
+			wrongGet:    "/channels/telegram/%d",
+		},
+		{
+			channelType: "webhook",
+			createBody: map[string]any{
+				"channel_name": "wh-1",
+				"endpoint":     "https://example.com/hook",
+				"method":       "POST",
+				"format":       "json",
+				"template":     `{"text":"{{title}}"}`,
+				"headers":      map[string]string{"X-Test": "ok"},
+			},
+			updateBody: func(id uint) map[string]any { return map[string]any{"channel_id": id, "channel_name": "wh-updated"} },
+			wrongGet:   "/channels/telegram/%d",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.channelType, func(t *testing.T) {
+			createRec := doReq(http.MethodPost, "/channels/"+tc.channelType, tc.createBody)
+			if createRec.Code != http.StatusCreated {
+				t.Fatalf("create %s = %d %s", tc.channelType, createRec.Code, createRec.Body.String())
+			}
+			var created httpapi.APIResponse[notificationChannelResponse]
+			if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+				t.Fatal(err)
+			}
+			wantLoc := fmt.Sprintf("/api/setting/notification/channels/%s/%d", tc.channelType, created.Data.ID)
+			if createRec.Header().Get("Location") != wantLoc {
+				t.Fatalf("Location = %q, want %q", createRec.Header().Get("Location"), wantLoc)
+			}
+
+			// Telegram 代理凭据脱敏回归验证。
+			if tc.channelType == "telegram" {
+				if err := conn.Model(&models.TelegramChannelConfig{}).Where("channel_id = ?", created.Data.ID).Update("proxy_url", "http://alice:secretpass@127.0.0.1:7890").Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			getRec := doReq(http.MethodGet, fmt.Sprintf("/channels/%s/%d", tc.channelType, created.Data.ID), nil)
+			if getRec.Code != http.StatusOK || getRec.Header().Get("Cache-Control") != "no-store, private" {
+				t.Fatalf("get %s = %d headers=%v body=%s", tc.channelType, getRec.Code, getRec.Header(), getRec.Body.String())
+			}
+			if tc.channelType == "telegram" && bytes.Contains(getRec.Body.Bytes(), []byte("secretpass")) {
+				t.Fatalf("telegram proxy_url 未脱敏: %s", getRec.Body.String())
+			}
+			if tc.channelType == "webhook" && !bytes.Contains(getRec.Body.Bytes(), []byte(`"X-Test":"ok"`)) {
+				t.Fatalf("webhook headers JSON 未正确展开为对象: %s", getRec.Body.String())
+			}
+
+			// 渠道类型不匹配返回 400 NOTIFICATION_CHANNEL_TYPE_MISMATCH。
+			mismatchRec := doReq(http.MethodGet, fmt.Sprintf(tc.wrongGet, created.Data.ID), nil)
+			var mismatch httpapi.APIResponse[any]
+			if err := json.Unmarshal(mismatchRec.Body.Bytes(), &mismatch); err != nil {
+				t.Fatal(err)
+			}
+			if mismatchRec.Code != http.StatusBadRequest || mismatch.ErrorCode != "NOTIFICATION_CHANNEL_TYPE_MISMATCH" {
+				t.Fatalf("type mismatch = %d %s", mismatchRec.Code, mismatchRec.Body.String())
+			}
+
+			// 更新返回 200 并更新名称。
+			updateRec := doReq(http.MethodPut, "/channels/"+tc.channelType, tc.updateBody(created.Data.ID))
+			var updated httpapi.APIResponse[notificationChannelResponse]
+			if err := json.Unmarshal(updateRec.Body.Bytes(), &updated); err != nil {
+				t.Fatal(err)
+			}
+			if updateRec.Code != http.StatusOK || updated.Data.ChannelName != tc.updateBody(created.Data.ID)["channel_name"] {
+				t.Fatalf("update %s = %d %s", tc.channelType, updateRec.Code, updateRec.Body.String())
+			}
+
+			// 删除返回 200。
+			delRec := doReq(http.MethodDelete, fmt.Sprintf("/channels/%d", created.Data.ID), nil)
+			if delRec.Code != http.StatusOK {
+				t.Fatalf("delete %s = %d %s", tc.channelType, delRec.Code, delRec.Body.String())
+			}
+		})
+	}
+
+	// TestChannelConnection 迁移 DTO 后对缺失/零值 channel_id 返回 400 INVALID_REQUEST + field_errors。
+	for _, payload := range []map[string]any{{}, {"channel_id": 0}} {
+		rec := doReq(http.MethodPost, "/channels/test", payload)
+		var failure httpapi.APIResponse[any]
+		if err := json.Unmarshal(rec.Body.Bytes(), &failure); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusBadRequest || failure.ErrorCode != "INVALID_REQUEST" || len(failure.FieldErrors) != 1 || failure.FieldErrors[0].Field != "channel_id" {
+			t.Fatalf("TestChannelConnection(%v) = %d %s", payload, rec.Code, rec.Body.String())
+		}
+	}
+}

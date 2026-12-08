@@ -56,7 +56,7 @@ func (s *SyncStrm) Start115Sync() {
 			s.PathErrChan <- err
 			return
 		}
-		s.Sync.Logger.Infof("已存在路径总数：%d", existsPathesCount)
+		s.Sync.Logger.Debugf("已存在路径总数：%d", existsPathesCount)
 	}
 	// 查询文件总数
 	scanner, ok := s.SyncDriver.(Flat115Scanner)
@@ -88,7 +88,7 @@ func (s *SyncStrm) Start115Sync() {
 	// 如果没有路径缓存或者全量同步，则先预取
 	if existsPathesCount == 0 || s.FullSync {
 		// 没有旧目录时，先按原范围预取两层目录。
-		s.Sync.Logger.Infof("开始预取两层目录")
+		s.Sync.Logger.Debugf("开始预取两层目录")
 		err := s.Preload115Dirs(firstFileId)
 		if err != nil {
 			s.Sync.Logger.Errorf("预取 115 目录失败：错误类型=%T", err)
@@ -98,10 +98,10 @@ func (s *SyncStrm) Start115Sync() {
 				return
 			}
 		}
-		s.Sync.Logger.Infof("完成预取两层目录")
+		s.Sync.Logger.Debugf("完成预取两层目录")
 	}
 	// 启动文件调度器
-	s.Sync.Logger.Infof("启动 115 文件调度器，文件总数：%d", total)
+	s.Sync.Logger.Infof("开始扫描 115 网盘文件，共 %d 个", total)
 	filerr := s.Start115FileDispathcer(total)
 	if filerr != nil {
 		s.Sync.Logger.Errorf("启动 115 文件调度器失败：错误类型=%T", filerr)
@@ -109,7 +109,7 @@ func (s *SyncStrm) Start115Sync() {
 		return
 	}
 	// 启动路径调度器
-	s.Sync.Logger.Infof("启动 115 路径调度器")
+	s.Sync.Logger.Debugf("启动 115 路径调度器")
 	patherr := s.Start115PathDispathcer()
 	if patherr != nil {
 		s.Sync.Logger.Errorf("启动 115 路径调度器失败：错误类型=%T", patherr)

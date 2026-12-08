@@ -239,16 +239,9 @@ func DownloadFileWithProxy(ctx context.Context, proxyURL, targetUrl, filePath, u
 	})
 }
 
-// DownloadMetadataFile 保留下载请求规则，仅在内容完整时发布到目标。
-func DownloadMetadataFile(targetURL, filePath, userAgent, baseline string, size int64, sha1, md5 string, mtime int64, beforePublish func(string) error) error {
-	return DownloadMetadataFileContext(context.Background(), targetURL, filePath, userAgent, baseline, size, sha1, md5, mtime, beforePublish)
-}
-
-// DownloadMetadataFileContext 在请求取消时保留旧目标文件。
-func DownloadMetadataFileContext(ctx context.Context, targetURL, filePath, userAgent, baseline string, size int64, sha1, md5 string, mtime int64, beforePublish func(string) error) error {
-	return downloadFileResponse(ctx, targetURL, userAgent, func(reader io.Reader) error {
-		return WriteMetadataFile(filePath, baseline, size, sha1, md5, mtime, func(w io.Writer) error { _, err := io.Copy(w, reader); return err }, beforePublish)
-	})
+// DownloadFileStreamContext 保留下载请求与重定向规则，将响应流交给 consume 处理。
+func DownloadFileStreamContext(ctx context.Context, targetURL, userAgent string, consume func(io.Reader) error) error {
+	return downloadFileResponse(ctx, targetURL, userAgent, consume)
 }
 
 func downloadFileResponse(ctx context.Context, targetUrl, userAgent string, consume func(io.Reader) error) error {

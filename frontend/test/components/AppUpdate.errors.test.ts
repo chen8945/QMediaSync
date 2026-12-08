@@ -1,13 +1,28 @@
 import axios, { CanceledError } from 'axios'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ElMessage } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppUpdate from '@/views/system/AppUpdate.vue'
+import type { UpdateChannelStatus } from '@/api/update'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
 import type { APIResponse } from '@/api/types'
 
-const setup = async (platformError?: unknown, fnos = false, progressStatus = 'downloading') => {
+const defaultChannelStatus: UpdateChannelStatus = {
+  mode: 'direct',
+  label: 'GitHub 直连',
+  mirror_url: '',
+  proxy_configured: false,
+}
+
+const setup = async (
+  platformError?: unknown,
+  fnos = false,
+  progressStatus = 'downloading',
+  channelStatus: UpdateChannelStatus = defaultChannelStatus,
+  withRouter = false,
+) => {
   const reply = vi
     .fn<() => Promise<APIResponse<unknown>>>()
     .mockResolvedValue({ status: 200, message: '', data: null })
@@ -26,6 +41,8 @@ const setup = async (platformError?: unknown, fnos = false, progressStatus = 'do
     } else if (config.url.endsWith('/is-fn-os')) {
       if (platformError) throw platformError
       data = { status: 200, data: fnos }
+    } else if (config.url.endsWith('/update/channel')) {
+      data = { status: 200, data: channelStatus }
     } else if (config.url.includes('/update/last')) {
       data = {
         status: 200,
@@ -49,17 +66,31 @@ const setup = async (platformError?: unknown, fnos = false, progressStatus = 'do
       data,
     }
   })
+  const router = withRouter
+    ? createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/settings/operations', component: { template: '<div />' } }],
+      })
+    : undefined
+  if (router) {
+    await router.push('/settings/operations#update')
+    await router.isReady()
+  }
   const wrapper = mount(AppUpdate, {
-    global: { provide: { [httpKey]: axios.create({ adapter }) }, stubs: { PageHeader: true } },
+    global: {
+      plugins: router ? [router] : [],
+      provide: { [httpKey]: axios.create({ adapter }) },
+      stubs: { PageHeader: true },
+    },
   })
   await flushPromises()
   const click = async (label: string) => {
-    const button = wrapper.findAll('button').find((button) => button.text() === label)
+    const button = wrapper.findAll('button').find((button) => button.text().trim() === label)
     expect(button, label).toBeDefined()
     await button!.trigger('click')
     await flushPromises()
   }
-  return { wrapper, reply, adapter, click }
+  return { wrapper, reply, adapter, click, router }
 }
 
 enableAutoUnmount(afterEach)
@@ -215,6 +246,8 @@ describe('更新页面请求反馈', () => {
         }
       } else if (config.url.endsWith('/is-fn-os')) {
         data = { status: 200, data: false }
+      } else if (config.url.endsWith('/update/channel')) {
+        data = { status: 200, data: defaultChannelStatus }
       } else if (config.url.includes('/update/last')) {
         data = { status: 200, data: releases }
       } else {
@@ -258,9 +291,26 @@ describe('更新页面请求反馈', () => {
     expect(activeVersions().some((text) => text.includes('v1.2.4'))).toBe(false)
   })
 
-  it('仅配置单一更新渠道时隐藏渠道选择器', async () => {
-    const { wrapper } = await setup()
+  it('仅保留 GitHub 更新渠道并展示顶部更新通道横幅，支持跳转至网络代理设置', async () => {
+    const { wrapper, click, router } = await setup(
+      undefined,
+      false,
+      'downloading',
+      {
+        mode: 'custom_mirror',
+        label: '自定义加速镜像',
+        mirror_url: 'https://mirror.example.com',
+        proxy_configured: false,
+      },
+      true,
+    )
     expect(wrapper.find('.el-segmented').exists()).toBe(false)
+    const banner = wrapper.get('[aria-label="当前更新通道"]')
+    expect(banner.text()).toContain('自定义加速镜像')
+    expect(banner.text()).toContain('https://mirror.example.com')
+
+    await click('前往网络代理调整')
+    expect(router!.currentRoute.value.fullPath).toBe('/settings/operations#network')
   })
 
   it('启动请求在途隐藏取消按钮，取消请求在途锁定按钮并拦截重复点击', async () => {

@@ -18,6 +18,15 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 
+withDefaults(
+  defineProps<{
+    embedded?: boolean
+  }>(),
+  {
+    embedded: false,
+  },
+)
+
 const http = useHttpClient()
 const { isMobile } = useDeviceType()
 const sessions = shallowRef<LoginSession[]>([])
@@ -100,7 +109,7 @@ onMounted(() => {
 
 <template>
   <div class="main-content-container login-sessions-container">
-    <PageHeader>
+    <PageHeader v-if="!embedded">
       <template #actions>
         <div class="action-bar">
           <el-button
@@ -136,6 +145,40 @@ onMounted(() => {
         </div>
       </template>
     </PageHeader>
+    <div v-else class="embedded-panel-actions">
+      <div class="action-bar">
+        <el-button
+          :size="isMobile ? 'small' : 'default'"
+          :icon="Refresh"
+          :loading="loading"
+          @click="loadSessions"
+        >
+          刷新
+        </el-button>
+        <InlineConfirmPopover
+          title="确定撤销除当前设备外的所有登录设备吗？"
+          description="撤销后其他设备需要重新登录。"
+          confirm-text="撤销"
+          confirm-type="danger"
+          placement="bottom-end"
+          :disabled="loading || revokingOthers || revokingId !== null"
+          :loading="revokingOthers"
+          @confirm="revokeOthers"
+        >
+          <template #reference>
+            <el-button
+              type="danger"
+              plain
+              :size="isMobile ? 'small' : 'default'"
+              :loading="revokingOthers"
+              :disabled="loading || revokingId !== null"
+            >
+              撤销其他设备
+            </el-button>
+          </template>
+        </InlineConfirmPopover>
+      </div>
+    </div>
 
     <section class="qms-card table-card">
       <el-table
@@ -253,6 +296,11 @@ onMounted(() => {
 .table-card {
   overflow: hidden;
   min-width: 0;
+}
+
+.embedded-panel-actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .action-bar {

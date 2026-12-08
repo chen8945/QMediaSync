@@ -20,6 +20,9 @@ func (service *Service) canSaveImmediately(ctx context.Context, current, next *m
 	if !samePosition(current, next) {
 		return false, nil
 	}
+	if input == nil {
+		return true, nil
+	}
 	rules, err := models.GetDirectoryUploadRulesWithDB(service.db.WithContext(ctx), current.ID)
 	if err != nil {
 		return false, err

@@ -51,15 +51,66 @@ describe('页面展示元信息', () => {
     expect(router.resolve('/settings/emby').meta.showInMenu).toBe(false)
   })
 
-  it('外观与主题作为受保护的系统设置子菜单接入', () => {
-    const appearance = router.resolve('/settings/appearance')
-    expect(appearance.name).toBe('settings-appearance')
-    expect(appearance.meta).toMatchObject({
-      title: '外观与主题',
+  it('收敛后的系统设置、刮削设置与目录监控作为受保护菜单接入，旧路径隐藏于菜单外', () => {
+    const operations = router.resolve('/settings/operations')
+    expect(operations.name).toBe('settings-operations')
+    expect(operations.meta).toMatchObject({
+      title: '系统运维',
       requiresAuth: true,
       parent: 'settings',
       showInMenu: true,
     })
-    expect(appearance.meta.page?.variant).toBe('settings')
+    expect(operations.meta.page?.variant).toBe('settings')
+
+    const accountSecurity = router.resolve('/settings/account-security')
+    expect(accountSecurity.name).toBe('settings-account-security')
+    expect(accountSecurity.meta).toMatchObject({
+      title: '账号与安全',
+      requiresAuth: true,
+      parent: 'settings',
+      showInMenu: true,
+    })
+
+    const transferProviders = router.resolve('/settings/transfer-providers')
+    expect(transferProviders.name).toBe('settings-transfer-providers')
+    expect(transferProviders.meta).toMatchObject({
+      title: '网盘与传输策略',
+      requiresAuth: true,
+      parent: 'settings',
+      showInMenu: true,
+    })
+
+    const scrapeSettings = router.resolve('/settings/scrape')
+    expect(scrapeSettings.name).toBe('settings-scrape')
+    expect(scrapeSettings.meta).toMatchObject({
+      title: '刮削设置',
+      requiresAuth: true,
+      parent: 'scrape',
+      showInMenu: true,
+    })
+
+    const directoryUploads = router.resolve('/directory-uploads')
+    expect(directoryUploads.name).toBe('directory-uploads')
+    expect(directoryUploads.meta).toMatchObject({
+      title: '目录监控',
+      requiresAuth: true,
+      parent: 'sync',
+      showInMenu: true,
+    })
+
+    for (const legacyPath of [
+      '/settings/appearance',
+      '/settings/proxy',
+      '/settings/log',
+      '/settings/update',
+      '/settings/user',
+      '/settings/sessions',
+      '/settings/api-keys',
+      '/settings/threads',
+      '/settings/tmdb',
+      '/settings/ai',
+    ]) {
+      expect(router.resolve(legacyPath).meta.showInMenu, legacyPath).toBe(false)
+    }
   })
 })

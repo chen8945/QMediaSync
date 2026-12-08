@@ -93,7 +93,7 @@ func (s *Scan115Impl) GetNetFileFiles() error {
 	s.wg = sync.WaitGroup{}
 	s.addPathToTasks(s.scrapePath.SourcePathId)
 	// 启动一个协程处理目录
-	helpers.AppLogger.Infof("开始处理目录 %s，开启 %d 个任务", s.scrapePath.SourcePath, threadCount)
+	helpers.AppLogger.Debugf("开始处理目录 %s，开启 %d 个任务", s.scrapePath.SourcePath, threadCount)
 	for i := 0; i < threadCount; i++ {
 		// 在限速器控制下执行 startPathWork
 		go s.startPathWorkWithLimiter(i)
@@ -148,7 +148,7 @@ pageloop:
 		}
 		// 分页取文件夹内容
 		// 查询目录下所有文件和文件夹
-		helpers.AppLogger.Infof("worker %d 开始处理目录 %s，offset=%d，limit=%d", workerID, pathId, offset, limit)
+		helpers.AppLogger.Debugf("worker %d 开始处理目录 %s，offset=%d，limit=%d", workerID, pathId, offset, limit)
 		fsList, err := list115ScanFilesPage(s.ctx, s.client, pathId, offset, limit)
 		if err != nil {
 			retry, canceled := s.shouldRetryPage(workerID, pathId, retryCount, err)
@@ -181,7 +181,7 @@ pageloop:
 				continue fileloop
 			}
 			if file.Aid != "1" {
-				helpers.AppLogger.Infof("文件 %s 已放入回收站或删除，跳过", file.FileName)
+				helpers.AppLogger.Debugf("文件 %s 已放入回收站或删除，跳过", file.FileName)
 				continue
 			}
 			// 检查文件是否允许处理
@@ -191,13 +191,13 @@ pageloop:
 			// 检查文件是否已处理，如果已在数据库中，则直接跳过
 			exists := models.CheckExistsFileIdAndName(file.FileId, s.scrapePath.ID)
 			if exists {
-				helpers.AppLogger.Infof("文件 %s 已在数据库中，跳过", file.FileName)
+				helpers.AppLogger.Debugf("文件 %s 已在数据库中，跳过", file.FileName)
 				continue
 			}
 			ext := filepath.Ext(file.FileName)
-			helpers.AppLogger.Infof("开始处理文件 %s 扩展名 %s", file.FileName, ext)
+			helpers.AppLogger.Debugf("开始处理文件 %s 扩展名 %s", file.FileName, ext)
 			if slices.Contains(models.SubtitleExtArr, ext) {
-				helpers.AppLogger.Infof("文件 %s 是字幕文件", file.FileName)
+				helpers.AppLogger.Debugf("文件 %s 是字幕文件", file.FileName)
 				subFiles = append(subFiles, &localFile{
 					Id:       file.FileId,
 					PickCode: file.PickCode,
@@ -208,7 +208,7 @@ pageloop:
 				continue fileloop
 			}
 			if slices.Contains(models.ImageExtArr, ext) {
-				helpers.AppLogger.Infof("文件 %s 是图片文件", file.FileName)
+				helpers.AppLogger.Debugf("文件 %s 是图片文件", file.FileName)
 				picFiles = append(picFiles, &localFile{
 					Id:       file.FileId,
 					PickCode: file.PickCode,
@@ -219,7 +219,7 @@ pageloop:
 				continue fileloop
 			}
 			if ext == ".nfo" {
-				helpers.AppLogger.Infof("文件 %s 是 NFO 文件", file.FileName)
+				helpers.AppLogger.Debugf("文件 %s 是 NFO 文件", file.FileName)
 				nfoFiles = append(nfoFiles, &localFile{
 					Id:       file.FileId,
 					PickCode: file.PickCode,

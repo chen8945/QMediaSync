@@ -42,6 +42,9 @@ func (s DownloadStatus) String() string {
 var GlobalDownloadQueue *DQ
 
 func signalGlobalDownloadQueue() {
+	if hooks := getTransferHooks(); hooks != nil && hooks.SignalDownloadQueue != nil {
+		hooks.SignalDownloadQueue()
+	}
 	if dq := GlobalDownloadQueue; dq != nil {
 		dq.signal()
 	}
@@ -117,19 +120,7 @@ func (dq *DQ) pendingTasks(ctx context.Context, limit int, excluded []uint) ([]*
 }
 
 func (dq *DQ) claim(ctx context.Context, task *DbDownloadTask) bool {
-	startedAt := time.Now().Unix()
-	result := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).Where("id = ? AND status = ?", task.ID, DownloadStatusPending).
-		Updates(map[string]any{"status": DownloadStatusDownloading, "started_at": startedAt})
-	if result.Error != nil {
-		helpers.AppLogger.Errorf("下载任务领取失败：%v", result.Error)
-		return false
-	}
-	if result.RowsAffected == 0 {
-		return false
-	}
-	task.Status, task.StartTime = DownloadStatusDownloading, startedAt
-	publishDownloadQueueChanged(task, "status_changed")
-	return true
+	return ClaimPendingDownloadTask(ctx, task)
 }
 
 func (dq *DQ) download(ctx context.Context, task *DbDownloadTask) {
@@ -153,6 +144,9 @@ func (dq *DQ) Restart() { dq.Start() }
 
 // TriggerMediaLibraryDownloadCheck 重新检查启用端的失败提取任务。
 func TriggerMediaLibraryDownloadCheck() {
+	if hooks := getTransferHooks(); hooks != nil && hooks.TriggerMediaLibraryDownload != nil {
+		hooks.TriggerMediaLibraryDownload()
+	}
 	if GlobalDownloadQueue == nil {
 		return
 	}
@@ -164,6 +158,9 @@ func TriggerMediaLibraryDownloadCheck() {
 
 // RestartGlobalDownloadQueue 恢复全局下载派发。
 func RestartGlobalDownloadQueue() {
+	if hooks := getTransferHooks(); hooks != nil && hooks.RestartDownloadQueue != nil {
+		hooks.RestartDownloadQueue()
+	}
 	if GlobalDownloadQueue != nil {
 		GlobalDownloadQueue.Start()
 	}
@@ -171,6 +168,9 @@ func RestartGlobalDownloadQueue() {
 
 // UpdateGlobalDownloadQueueConcurrency 更新下载上限。
 func UpdateGlobalDownloadQueueConcurrency(limit int) {
+	if hooks := getTransferHooks(); hooks != nil && hooks.UpdateDownloadConcurrency != nil {
+		hooks.UpdateDownloadConcurrency(limit)
+	}
 	if GlobalDownloadQueue != nil {
 		GlobalDownloadQueue.UpdateConcurrency(limit)
 	}
@@ -178,6 +178,9 @@ func UpdateGlobalDownloadQueueConcurrency(limit int) {
 
 // GetGlobalDownloadQueueConcurrency 返回下载上限。
 func GetGlobalDownloadQueueConcurrency() int {
+	if hooks := getTransferHooks(); hooks != nil && hooks.HasDefaultDownloadQueue != nil && hooks.HasDefaultDownloadQueue() && hooks.GetDownloadConcurrency != nil {
+		return hooks.GetDownloadConcurrency()
+	}
 	if GlobalDownloadQueue != nil {
 		return GlobalDownloadQueue.GetConcurrency()
 	}

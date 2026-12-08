@@ -1177,3 +1177,122 @@ func TestGlobalAPIRateLimitDefaultClampingAndConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestMoveCrossDirectorySameNameAndSameDirNoOp(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+
+	type capturedMove struct {
+		method string
+		opera  string
+		items  []MoveOrCopyItem
+	}
+	var (
+		mu       sync.Mutex
+		requests []capturedMove
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		var items []MoveOrCopyItem
+		_ = json.Unmarshal([]byte(r.FormValue("filelist")), &items)
+		mu.Lock()
+		requests = append(requests, capturedMove{
+			method: r.URL.Query().Get("method"),
+			opera:  r.URL.Query().Get("opera"),
+			items:  items,
+		})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"errno":0,"info":[{"errno":0}]}`)
+	}))
+	defer server.Close()
+
+	client := newTestBaiduClient(server.URL, "test-token")
+	defer client.Close()
+
+	t.Run("同名跨目录必须发起move请求", func(t *testing.T) {
+		mu.Lock()
+		requests = nil
+		mu.Unlock()
+
+		if err := client.Move(t.Context(), "/dest/movie.mkv", "/src", "movie.mkv"); err != nil {
+			t.Fatalf("跨目录同名移动不应失败：%v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(requests) != 1 {
+			t.Fatalf("请求次数 = %d，期望 1", len(requests))
+		}
+		req := requests[0]
+		if req.method != "filemanager" || req.opera != "move" {
+			t.Fatalf("请求参数异常：method=%q opera=%q", req.method, req.opera)
+		}
+		if len(req.items) != 1 || req.items[0] != (MoveOrCopyItem{
+			Path:    "/dest/movie.mkv",
+			Dest:    "/src",
+			NewName: "movie.mkv",
+		}) {
+			t.Fatalf("move filelist 异常：%+v", req.items)
+		}
+	})
+
+	t.Run("无前导斜杠与反斜杠路径规范化后跨目录移动", func(t *testing.T) {
+		mu.Lock()
+		requests = nil
+		mu.Unlock()
+
+		if err := client.Move(t.Context(), `dest\sub\movie.mkv`, `src\sub`, "movie.mkv"); err != nil {
+			t.Fatalf("反斜杠路径移动失败：%v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(requests) != 1 || len(requests[0].items) != 1 || requests[0].items[0] != (MoveOrCopyItem{
+			Path:    "/dest/sub/movie.mkv",
+			Dest:    "/src/sub",
+			NewName: "movie.mkv",
+		}) {
+			t.Fatalf("规范化后 move filelist 异常：%+v", requests)
+		}
+	})
+
+	t.Run("同目录同名短路无HTTP请求", func(t *testing.T) {
+		mu.Lock()
+		requests = nil
+		mu.Unlock()
+
+		for _, tc := range []struct {
+			src, dest, name string
+		}{
+			{"/src/movie.mkv", "/src", "movie.mkv"},
+			{"/src/movie.mkv", "/src/", "movie.mkv"},
+			{`src\movie.mkv`, "/src", "movie.mkv"},
+		} {
+			if err := client.Move(t.Context(), tc.src, tc.dest, tc.name); err != nil {
+				t.Fatalf("同目录同名移动 (%q -> %q/%q) 不应报错：%v", tc.src, tc.dest, tc.name, err)
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(requests) != 0 {
+			t.Fatalf("同目录同名应为 no-op，不应发送 HTTP 请求，实际 %d 次：%+v", len(requests), requests)
+		}
+	})
+
+	t.Run("同目录改名必须发起move请求", func(t *testing.T) {
+		mu.Lock()
+		requests = nil
+		mu.Unlock()
+
+		if err := client.Move(t.Context(), "/src/movie.mkv", "/src", "renamed.mkv"); err != nil {
+			t.Fatalf("同目录改名移动失败：%v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(requests) != 1 || len(requests[0].items) != 1 || requests[0].items[0] != (MoveOrCopyItem{
+			Path:    "/src/movie.mkv",
+			Dest:    "/src",
+			NewName: "renamed.mkv",
+		}) {
+			t.Fatalf("同目录改名 filelist 异常：%+v", requests)
+		}
+	})
+}

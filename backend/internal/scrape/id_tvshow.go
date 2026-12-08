@@ -8,6 +8,7 @@ import (
 
 	"qmediasync/internal/ai"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
 )
 
@@ -58,7 +59,7 @@ func (i *IdTvShowImpl) Identify(mediaFile *models.ScrapeMediaFile) error {
 	return nil
 }
 
-func (i *IdTvShowImpl) extractInfo(mediaFile *models.ScrapeMediaFile) (*helpers.MediaInfo, error) {
+func (i *IdTvShowImpl) extractInfo(mediaFile *models.ScrapeMediaFile) (*mediautil.MediaInfo, error) {
 	effectiveMode := i.effectiveAIMode()
 	if effectiveMode == models.AiActionEnforce {
 		// 强制模式严格仅使用 AI 识别，失败直接返回错误，绝不回退正则识别。
@@ -70,8 +71,8 @@ func (i *IdTvShowImpl) extractInfo(mediaFile *models.ScrapeMediaFile) (*helpers.
 		if aiInfo == nil {
 			return nil, errors.New("强制使用 AI 提取电视剧信息失败，未找到匹配记录")
 		}
-		helpers.AppLogger.Infof("强制使用 AI 提取电视剧信息成功，文件名：%s，文件夹：%s，提取结果：%+v", mediaFile.VideoFilename, filepath.Base(mediaFile.TvshowPath), aiInfo)
-		return &helpers.MediaInfo{
+		helpers.AppLogger.Debugf("强制使用 AI 提取电视剧信息成功，文件名：%s，文件夹：%s，提取结果：%+v", mediaFile.VideoFilename, filepath.Base(mediaFile.TvshowPath), aiInfo)
+		return &mediautil.MediaInfo{
 			Name:    aiInfo.Name,
 			Year:    aiInfo.Year,
 			TmdbId:  aiInfo.TmdbId,
@@ -88,8 +89,8 @@ func (i *IdTvShowImpl) extractInfo(mediaFile *models.ScrapeMediaFile) (*helpers.
 			return nil, err
 		}
 	} else if info != nil && info.TmdbId != 0 {
-		helpers.AppLogger.Infof("使用正则提取电视剧信息成功，文件名：%s，文件夹：%s，提取结果：%+v", mediaFile.VideoFilename, filepath.Base(mediaFile.TvshowPath), info)
-		return &helpers.MediaInfo{
+		helpers.AppLogger.Debugf("使用正则提取电视剧信息成功，文件名：%s，文件夹：%s，提取结果：%+v", mediaFile.VideoFilename, filepath.Base(mediaFile.TvshowPath), info)
+		return &mediautil.MediaInfo{
 			Name:   info.Name,
 			Year:   info.Year,
 			TmdbId: info.TmdbId,
@@ -111,7 +112,7 @@ func (i *IdTvShowImpl) extractInfo(mediaFile *models.ScrapeMediaFile) (*helpers.
 		helpers.AppLogger.Errorf("使用 AI 辅助提取电视剧信息失败：%s", helpers.SafeLogError(assistErr))
 		return nil, assistErr
 	} else if assistAiInfo != nil {
-		return &helpers.MediaInfo{
+		return &mediautil.MediaInfo{
 			Name:   assistAiInfo.Name,
 			Year:   assistAiInfo.Year,
 			TmdbId: assistAiInfo.TmdbId,
@@ -121,7 +122,7 @@ func (i *IdTvShowImpl) extractInfo(mediaFile *models.ScrapeMediaFile) (*helpers.
 }
 
 // AI 提取
-func (i *IdTvShowImpl) extractInfoByAI(mediaFile *models.ScrapeMediaFile) (*helpers.MediaInfo, error) {
+func (i *IdTvShowImpl) extractInfoByAI(mediaFile *models.ScrapeMediaFile) (*mediautil.MediaInfo, error) {
 	if i.aiClient == nil {
 		return nil, errors.New("AI 识别客户端未初始化，请检查 AI 配置")
 	}
@@ -141,9 +142,9 @@ func (i *IdTvShowImpl) extractInfoByAI(mediaFile *models.ScrapeMediaFile) (*help
 			helpers.AppLogger.Errorf("AI 从文件名中查询名称和年份失败，文件名：%s，提取结果：%+v，错误信息：%v", mediaFile.VideoFilename, info, cerr)
 		}
 		if checkId > 0 {
-			helpers.AppLogger.Infof("AI 从文件名中查询名称和年份成功，文件名：%s，提取结果：%+v，名称：%s，TMDB ID：%d", mediaFile.VideoFilename, info, name, checkId)
+			helpers.AppLogger.Debugf("AI 从文件名中查询名称和年份成功，文件名：%s，提取结果：%+v，名称：%s，TMDB ID：%d", mediaFile.VideoFilename, info, name, checkId)
 			// 查到了，直接用
-			return &helpers.MediaInfo{
+			return &mediautil.MediaInfo{
 				Name:    name,
 				Year:    cyear,
 				TmdbId:  checkId,
@@ -160,7 +161,7 @@ func (i *IdTvShowImpl) extractInfoByAI(mediaFile *models.ScrapeMediaFile) (*help
 		helpers.AppLogger.Errorf("AI 从文件夹中提取媒体信息失败，文件夹：%s，错误信息：%s", folderName, helpers.SafeLogError(err))
 		return nil, err
 	}
-	helpers.AppLogger.Infof("AI 从文件夹中提取媒体信息，文件夹：%s，提取结果：%+v", folderName, folderInfo)
+	helpers.AppLogger.Debugf("AI 从文件夹中提取媒体信息，文件夹：%s，提取结果：%+v", folderName, folderInfo)
 	if folderInfo != nil {
 		if folderInfo.Year != 0 {
 			info.Year = folderInfo.Year
@@ -176,9 +177,9 @@ func (i *IdTvShowImpl) extractInfoByAI(mediaFile *models.ScrapeMediaFile) (*help
 		return nil, err
 	}
 	if checkId > 0 {
-		helpers.AppLogger.Infof("AI 从文件夹中提取媒体信息后查询名称和年份成功，文件夹：%s，提取结果：%+v，名称：%s，TMDB ID：%d", folderName, folderInfo, name, checkId)
+		helpers.AppLogger.Debugf("AI 从文件夹中提取媒体信息后查询名称和年份成功，文件夹：%s，提取结果：%+v，名称：%s，TMDB ID：%d", folderName, folderInfo, name, checkId)
 		// 查到了，直接用
-		return &helpers.MediaInfo{
+		return &mediautil.MediaInfo{
 			Name:    name,
 			Year:    cyear,
 			TmdbId:  checkId,
@@ -191,12 +192,12 @@ func (i *IdTvShowImpl) extractInfoByAI(mediaFile *models.ScrapeMediaFile) (*help
 
 // 正则提取
 // 从文件名中获取名字+年份
-func (i *IdTvShowImpl) extractInfoByRE(mediaFile *models.ScrapeMediaFile) (*helpers.MediaInfo, error) {
+func (i *IdTvShowImpl) extractInfoByRE(mediaFile *models.ScrapeMediaFile) (*mediautil.MediaInfo, error) {
 	return i.extractInfoByREV2(mediaFile)
 	// folderName := filepath.Base(mediaFile.TvshowPath)
 	// filename := filepath.Base(mediaFile.VideoFilename)
 	// // 从文件名中获取媒体信息
-	// info := helpers.ExtractMediaInfoRe(filename, false, false, i.scrapePath.VideoExtList, i.scrapePath.DeleteKeyword...)
+	// info := mediautil.ExtractMediaInfoRe(filename, false, false, i.scrapePath.VideoExtList, i.scrapePath.DeleteKeyword...)
 	// if info.TmdbId != 0 {
 	// 	// 使用 TMDB ID 查询
 	// 	cname, cyear, cerr := i.tmdbImpl.CheckByTmdbId(info.TmdbId)
@@ -227,7 +228,7 @@ func (i *IdTvShowImpl) extractInfoByRE(mediaFile *models.ScrapeMediaFile) (*help
 	// }
 	// helpers.AppLogger.Warnf("文件名 %s 缺少名称或年份，继续从文件夹中提取", filename)
 	// // 使用正则从文件夹中提取信息
-	// folderInfo := helpers.ExtractMediaInfoRe(folderName, true, false, i.scrapePath.VideoExtList, i.scrapePath.DeleteKeyword...)
+	// folderInfo := mediautil.ExtractMediaInfoRe(folderName, true, false, i.scrapePath.VideoExtList, i.scrapePath.DeleteKeyword...)
 	// helpers.AppLogger.Infof("正则从文件夹中提取信息，文件夹：%s，提取结果：%+v", folderName, folderInfo)
 	// if folderInfo.TmdbId != 0 && info.TmdbId == 0 {
 	// 	info.TmdbId = folderInfo.TmdbId
@@ -271,19 +272,19 @@ func (i *IdTvShowImpl) extractInfoByRE(mediaFile *models.ScrapeMediaFile) (*help
 
 // 先从文件名中提取名称和年份；如果有结果则直接使用；否则用名称搜索，再结合季信息校验年份。
 // 如果上述流程无法完成，则从文件夹中提取名称和年份。
-func (i *IdTvShowImpl) extractInfoByREV2(mediaFile *models.ScrapeMediaFile) (*helpers.MediaInfo, error) {
+func (i *IdTvShowImpl) extractInfoByREV2(mediaFile *models.ScrapeMediaFile) (*mediautil.MediaInfo, error) {
 	folderName := filepath.Base(mediaFile.TvshowPath)
 	filename := filepath.Base(mediaFile.VideoFilename)
 	// 从文件名中获取媒体信息
-	info := helpers.ExtractMediaInfoRe(filename, false, false, i.scrapePath.VideoExtList, i.scrapePath.DeleteKeyword...)
-	helpers.AppLogger.Infof("正则从文件名中提取信息，文件名：%s，提取结果：%+v", filename, info)
+	info := mediautil.ExtractMediaInfoRe(filename, false, false, i.scrapePath.VideoExtList, i.scrapePath.DeleteKeyword...)
+	helpers.AppLogger.Debugf("正则从文件名中提取信息，文件名：%s，提取结果：%+v", filename, info)
 	info, err := i.find(mediaFile, info.TmdbId, info.Name, info.Year)
 	if err == nil {
 		return info, nil
 	}
 	// 从文件夹中提取信息
-	folderInfo := helpers.ExtractMediaInfoRe(folderName, true, false, i.scrapePath.VideoExtList, i.scrapePath.DeleteKeyword...)
-	helpers.AppLogger.Infof("正则从文件夹中提取信息，文件夹：%s，提取结果：%+v", folderName, folderInfo)
+	folderInfo := mediautil.ExtractMediaInfoRe(folderName, true, false, i.scrapePath.VideoExtList, i.scrapePath.DeleteKeyword...)
+	helpers.AppLogger.Debugf("正则从文件夹中提取信息，文件夹：%s，提取结果：%+v", folderName, folderInfo)
 	newInfo, ferr := i.find(mediaFile, folderInfo.TmdbId, folderInfo.Name, folderInfo.Year)
 	if ferr == nil {
 		return newInfo, nil
@@ -292,7 +293,7 @@ func (i *IdTvShowImpl) extractInfoByREV2(mediaFile *models.ScrapeMediaFile) (*he
 }
 
 // 从 TMDB 查询名称和年份是否匹配
-func (i *IdTvShowImpl) find(mediaFile *models.ScrapeMediaFile, tmdbid int64, name string, year int) (*helpers.MediaInfo, error) {
+func (i *IdTvShowImpl) find(mediaFile *models.ScrapeMediaFile, tmdbid int64, name string, year int) (*mediautil.MediaInfo, error) {
 	if tmdbid != 0 {
 		// 使用 TMDB ID 查询
 		cname, cyear, cerr := i.tmdbImpl.CheckByTmdbId(tmdbid)
@@ -305,7 +306,7 @@ func (i *IdTvShowImpl) find(mediaFile *models.ScrapeMediaFile, tmdbid int64, nam
 			if cyear != 0 {
 				year = cyear
 			}
-			return &helpers.MediaInfo{
+			return &mediautil.MediaInfo{
 				TmdbId: tmdbid,
 				Name:   name,
 				Year:   year,
@@ -318,7 +319,7 @@ func (i *IdTvShowImpl) find(mediaFile *models.ScrapeMediaFile, tmdbid int64, nam
 		if cerr != nil {
 			helpers.AppLogger.Errorf("使用名称和年份查询电视剧失败，名称：%s，年份：%d，错误信息：%v", name, year, cerr)
 		} else {
-			return &helpers.MediaInfo{
+			return &mediautil.MediaInfo{
 				TmdbId: cid,
 				Name:   cname,
 				Year:   cyear,
@@ -349,7 +350,7 @@ func (i *IdTvShowImpl) find(mediaFile *models.ScrapeMediaFile, tmdbid int64, nam
 						}
 					}
 				}
-				return &helpers.MediaInfo{
+				return &mediautil.MediaInfo{
 					TmdbId: cid,
 					Name:   cname,
 					Year:   cyear,

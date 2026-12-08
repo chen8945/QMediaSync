@@ -100,7 +100,7 @@ const mountDirectories = async (
           ],
         },
       }
-    if (url.endsWith('/scrape/pathes'))
+    if (url.endsWith('/scrape/paths'))
       return { status: 200, message: '', data: [{ id: 5, source_path: '/scrape' }] }
     return { status: 200, message: '', data: [5] }
   })
@@ -146,8 +146,20 @@ const mountDirectories = async (
     confirm!.click()
     await flushPromises()
   }
-  const confirmDelete = async (index = 0) => {
+  const confirmDelete = async (index = 0, action?: 'detach' | 'delete') => {
     await act('删除同步目录', index)
+    const dialog = wrapper.find('[role="dialog"]')
+    if (dialog.exists()) {
+      if (action) {
+        await dialog.get(`input[value="${action}"]`).setValue(true)
+        await flushPromises()
+      }
+      const confirm = dialog.findAll('button').find((button) => button.text().trim() === '确定删除')
+      expect(confirm, '弹窗确定删除按钮').toBeDefined()
+      await confirm!.trigger('click')
+      await flushPromises()
+      return
+    }
     const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
     expect(popover, '删除确认气泡').toBeTruthy()
     const confirm = Array.from(popover!.querySelectorAll('button')).find(
@@ -408,7 +420,7 @@ describe('同步目录列表请求行为', () => {
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
     expect(wrapper.findComponent(ElSelect).props('modelValue')).toEqual([5])
     expect(
-      adapter.mock.calls.find(([config]) => config.url.endsWith('/scrape/pathes'))![0].params,
+      adapter.mock.calls.find(([config]) => config.url.endsWith('/scrape/paths'))![0].params,
     ).toEqual({ source_type: 'local' })
     expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining('请求安全校验失败'))
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -609,9 +621,9 @@ describe('同步目录列表请求行为', () => {
   })
 
   it.each(['button', 'escape'] as const)(
-    '删除同步目录使用就地气泡确认，通过 %s 取消不发送请求且不弹 ElMessageBox',
+    '无关联目录监控规则时删除同步目录使用就地气泡确认，通过 %s 取消不发送请求且不弹 ElMessageBox',
     async (mode) => {
-      const { reply, act } = await mountDirectories()
+      const { reply, act } = await mountDirectories(0, [12], { customRules: [] })
       await act('删除同步目录')
       const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
       expect(popover, '删除确认气泡').toBeTruthy()
@@ -626,6 +638,36 @@ describe('同步目录列表请求行为', () => {
       await flushPromises()
       expect(ElMessageBox.confirm).not.toHaveBeenCalled()
       expect(reply).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    ['detach', '转为独立监控（推荐）'],
+    ['delete', '一并删除关联规则'],
+  ] as const)(
+    '存在已绑定目录监控规则时删除弹窗可选择 %s（%s）并透传 directory_upload_action',
+    async (action, label) => {
+      const { wrapper, adapter, act, confirmDelete } = await mountDirectories()
+      await act('删除同步目录')
+      const dialog = wrapper.get('[role="dialog"]')
+      expect(dialog.text()).toContain('转为独立监控（推荐）')
+      expect(dialog.text()).toContain('一并删除关联规则')
+      expect(dialog.text()).toContain(label)
+      expect((dialog.get('input[value="detach"]').element as HTMLInputElement).checked).toBe(true)
+
+      await dialog
+        .findAll('button')
+        .find((button) => button.text().trim() === '取消')!
+        .trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+
+      await confirmDelete(0, action)
+      const deleteCall = adapter.mock.calls.find(([config]) => config.method === 'delete')
+      expect(deleteCall).toBeDefined()
+      expect(deleteCall![0].url).toBe('/api/sync/path/12')
+      expect(deleteCall![0].params).toEqual({ directory_upload_action: action })
+      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     },
   )
 
@@ -1135,7 +1177,7 @@ describe('同步目录关联窗口请求归属', () => {
     async (failedRead) => {
       const { wrapper, getReply, reply, adapter, act } = await mountDirectories()
       getReply.mockImplementation(async (url) =>
-        url.endsWith('/scrape/pathes')
+        url.endsWith('/scrape/paths')
           ? failedRead === '候选目录'
             ? relationFailure()
             : relationCandidates()
@@ -1154,7 +1196,7 @@ describe('同步目录关联窗口请求归属', () => {
       const candidates = createDeferred<APIResponse<unknown>>()
       const bindings = createDeferred<APIResponse<unknown>>()
       getReply.mockImplementation((url) =>
-        url.endsWith('/scrape/pathes') ? candidates.promise : bindings.promise,
+        url.endsWith('/scrape/paths') ? candidates.promise : bindings.promise,
       )
       await dialogButton(wrapper, '重新加载').trigger('click')
       candidates.resolve(relationCandidates())
@@ -1171,7 +1213,7 @@ describe('同步目录关联窗口请求归属', () => {
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       const write = adapter.mock.calls.find(([config]) => config.method === 'post')![0]
       expect(write.url).toMatch(/\/sync\/path\/scrape-paths$/)
-      expect(JSON.parse(write.data)).toEqual({ id: 12, scrape_path_id: [6] })
+      expect(JSON.parse(write.data)).toEqual({ sync_path_id: 12, scrape_path_ids: [6] })
       expect(ElMessage.success).toHaveBeenCalledOnce()
     },
   )
@@ -1188,7 +1230,7 @@ describe('同步目录关联窗口请求归属', () => {
     const oldBindings = createDeferred<APIResponse<unknown>>()
     const newBindings = createDeferred<APIResponse<unknown>>()
     getReply.mockImplementation(async (url) => {
-      if (url.endsWith('/scrape/pathes')) return relationCandidates()
+      if (url.endsWith('/scrape/paths')) return relationCandidates()
       return url.includes('/12/') ? oldBindings.promise : newBindings.promise
     })
     await act('关联刮削目录')
@@ -1234,7 +1276,7 @@ describe('同步目录关联窗口请求归属', () => {
     const oldCandidates = createDeferred<APIResponse<unknown>>()
     let candidateReads = 0
     getReply.mockImplementation(async (url) => {
-      if (url.endsWith('/scrape/pathes')) {
+      if (url.endsWith('/scrape/paths')) {
         candidateReads += 1
         return candidateReads === 1 ? oldCandidates.promise : relationCandidates([6, 7])
       }
@@ -1260,7 +1302,7 @@ describe('同步目录关联窗口请求归属', () => {
     const oldBindings = createDeferred<APIResponse<unknown>>()
     let bindingReads = 0
     getReply.mockImplementation(async (url) => {
-      if (url.endsWith('/scrape/pathes')) return relationCandidates()
+      if (url.endsWith('/scrape/paths')) return relationCandidates()
       bindingReads += 1
       return bindingReads === 1 ? oldBindings.promise : relationSuccess([6])
     })
@@ -1285,7 +1327,7 @@ describe('同步目录关联窗口请求归属', () => {
     const { wrapper, getReply, act } = await mountDirectories()
     const candidates = createDeferred<APIResponse<unknown>>()
     getReply.mockImplementation(async (url) =>
-      url.endsWith('/scrape/pathes') ? candidates.promise : relationSuccess([5]),
+      url.endsWith('/scrape/paths') ? candidates.promise : relationSuccess([5]),
     )
     await act('关联刮削目录')
     if (lifecycle === '关闭') await dialogButton(wrapper, '取消').trigger('click')
@@ -1306,7 +1348,7 @@ describe('同步目录关联窗口请求归属', () => {
   ])('A 保存%s不影响 B 窗口或新保存（新保存在途：%s）', async (oldResult, newSaving) => {
     const { wrapper, getReply, reply, adapter, act } = await mountDirectories(0, [12, 13])
     getReply.mockImplementation(async (url) =>
-      url.endsWith('/scrape/pathes')
+      url.endsWith('/scrape/paths')
         ? relationCandidates()
         : relationSuccess(url.includes('/12/') ? [5] : [6]),
     )
@@ -1345,8 +1387,8 @@ describe('同步目录关联窗口请求归属', () => {
       .filter(([config]) => config.method === 'post')
       .map(([config]) => JSON.parse(config.data))
     expect(writes).toEqual([
-      { id: 12, scrape_path_id: [5] },
-      { id: 13, scrape_path_id: [7] },
+      { sync_path_id: 12, scrape_path_ids: [5] },
+      { sync_path_id: 13, scrape_path_ids: [7] },
     ])
     newSave.resolve(relationSuccess())
     await flushPromises()

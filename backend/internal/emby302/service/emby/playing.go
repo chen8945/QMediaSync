@@ -103,7 +103,7 @@ func (upstream *Session) sendPlayingProgress(ctx context.Context, kType ApiKeyTy
 		return nil
 	}
 
-	logs.Tip("开始发送辅助 Progress 进度记录, 内容: %v", body)
+	logs.Debug("开始发送辅助 Progress 进度记录, 内容: %v", body)
 	if err := inner(upstream.Origin + "/emby/Sessions/Playing/Progress"); err != nil {
 		logs.Warn("发送辅助 Progress 进度记录失败: %v", err)
 		return
@@ -112,5 +112,5 @@ func (upstream *Session) sendPlayingProgress(ctx context.Context, kType ApiKeyTy
 		logs.Warn("发送辅助 Progress 进度记录失败: %v", err)
 		return
 	}
-	logs.Success("辅助 Progress 进度记录发送成功")
+	logs.Debug("辅助 Progress 进度记录发送成功")
 }

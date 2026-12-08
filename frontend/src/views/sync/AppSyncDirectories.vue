@@ -124,7 +124,7 @@
                 />
               </div>
 
-              <div class="qms-grouped-row info-row" v-if="row.source_type === '115'">
+              <div class="qms-grouped-row info-row" v-if="row.source_type !== 'local'">
                 <span class="info-label">
                   <el-icon class="info-icon"><Upload /></el-icon>
                   <span>目录监控上传</span>
@@ -254,7 +254,23 @@
                     @click="openScrapePathDialog(row)"
                   />
                 </el-tooltip>
+                <el-tooltip
+                  v-if="needsDeleteActionDialog(row)"
+                  content="删除同步目录"
+                  placement="top"
+                >
+                  <el-button
+                    class="qms-card-tool qms-card-tool--danger"
+                    circle
+                    :icon="Delete"
+                    :loading="isDeleting(row.id)"
+                    :disabled="isDeleting(row.id)"
+                    aria-label="删除同步目录"
+                    @click="openDeleteDialog(row)"
+                  />
+                </el-tooltip>
                 <InlineConfirmPopover
+                  v-else
                   title="确定要删除该同步目录吗？"
                   :description="`不会删除已经同步的元数据和 STRM 文件，将删除同步目录“${row.local_path}”。`"
                   confirm-text="确定删除"
@@ -318,6 +334,67 @@
         @reload="loadScrapePathRelation"
         @save="saveScrapePathRelation"
       />
+
+      <el-dialog
+        v-if="deleteTarget"
+        v-model="showDeleteDialog"
+        title="删除同步目录"
+        width="min(500px, calc(100vw - 32px))"
+        :close-on-click-modal="false"
+        :close-on-press-escape="!isDeleting(deleteTarget.id)"
+        :show-close="!isDeleting(deleteTarget.id)"
+        :before-close="handleDeleteDialogBeforeClose"
+        @closed="handleDeleteDialogClosed"
+      >
+        <div class="delete-sync-dialog">
+          <p class="delete-sync-dialog__summary">
+            不会删除已经同步的元数据和 STRM 文件，将删除同步目录“<span class="qms-mono">{{
+              deleteTarget.local_path
+            }}</span
+            >”。
+          </p>
+          <p v-if="deleteTargetRules.length > 0" class="delete-sync-dialog__rules-note">
+            当前同步目录关联了
+            {{ deleteTargetRules.length }} 条目录监控规则，请选择删除后的处理方式：
+          </p>
+          <p v-else class="delete-sync-dialog__rules-note">
+            目录监控规则未能加载，请选择若存在关联目录监控规则时的处理方式：
+          </p>
+          <el-radio-group
+            v-model="deleteDirectoryUploadAction"
+            :disabled="isDeleting(deleteTarget.id)"
+            class="delete-sync-dialog__options"
+          >
+            <label class="delete-sync-dialog__option">
+              <el-radio value="detach">转为独立监控（推荐）</el-radio>
+              <span class="delete-sync-dialog__option-desc">
+                保留关联的目录监控规则，自动解绑为独立监控并沿用当前 STRM 输出设置。
+              </span>
+            </label>
+            <label class="delete-sync-dialog__option">
+              <el-radio value="delete">一并删除关联规则</el-radio>
+              <span class="delete-sync-dialog__option-desc">
+                删除同步目录的同时，一并删除绑定到该同步目录的全部目录监控规则。
+              </span>
+            </label>
+          </el-radio-group>
+        </div>
+        <template #footer>
+          <div class="delete-sync-dialog__footer">
+            <el-button :disabled="isDeleting(deleteTarget.id)" @click="showDeleteDialog = false">
+              取消
+            </el-button>
+            <el-button
+              type="danger"
+              :loading="isDeleting(deleteTarget.id)"
+              :disabled="isDeleting(deleteTarget.id)"
+              @click="confirmDeleteWithAction"
+            >
+              确定删除
+            </el-button>
+          </div>
+        </template>
+      </el-dialog>
 
       <PageFooterTips title="使用说明">
         <div class="qms-footer-tips__groups">
@@ -402,6 +479,7 @@ import {
   syncPathPublicMessages,
   toggleSyncPathCron,
   type SyncPath,
+  type SyncPathDeleteDirectoryUploadAction,
 } from '@/api/syncPaths'
 import { fetchScrapePaths } from '@/api/scrapePaths'
 import { parseHttpError } from '@/http/errors'
@@ -504,6 +582,9 @@ const stoppingIds = ref<Set<number>>(new Set())
 const cronTogglingIds = ref<Set<number>>(new Set())
 const deletingIds = ref<Set<number>>(new Set())
 const scanningUploadIds = ref<Set<number>>(new Set())
+const showDeleteDialog = ref(false)
+const deleteTarget = ref<SyncDirectory | null>(null)
+const deleteDirectoryUploadAction = ref<SyncPathDeleteDirectoryUploadAction>('detach')
 const getStartingMode = (id: number) => startingModes.value.get(id) ?? null
 const isStopping = (id: number) => stoppingIds.value.has(id)
 const isCronToggling = (id: number) => cronTogglingIds.value.has(id)
@@ -591,11 +672,15 @@ const getDirectoryUploadRules = (row: SyncDirectory): DirectoryUploadRule[] => {
   return directoryUploadRules.value[row.id] || []
 }
 
+const deleteTargetRules = computed(() =>
+  deleteTarget.value ? getDirectoryUploadRules(deleteTarget.value) : [],
+)
+
+const needsDeleteActionDialog = (row: SyncDirectory): boolean =>
+  getDirectoryUploadRules(row).length > 0 || directoryUploadRulesLoadFailed.value
+
 const hasEnabledDirectoryUploadRules = (row: SyncDirectory): boolean => {
-  return (
-    Boolean(row.directory_upload_enabled) &&
-    getEnabledDirectoryUploadRules(getDirectoryUploadRules(row)).length > 0
-  )
+  return getEnabledDirectoryUploadRules(getDirectoryUploadRules(row)).length > 0
 }
 
 const isDirectoryUploadScanning = (row: SyncDirectory): boolean => {
@@ -605,7 +690,7 @@ const isDirectoryUploadScanning = (row: SyncDirectory): boolean => {
 const getDirectoryUploadStatusText = (row: SyncDirectory): string => {
   return formatDirectoryUploadStatus(
     getDirectoryUploadRules(row),
-    row.directory_upload_enabled,
+    true,
     directoryUploadRulesLoadFailed.value,
   )
 }
@@ -618,9 +703,6 @@ const getDirectoryUploadStatusType = (
   }
   const rules = getDirectoryUploadRules(row)
   if (rules.length === 0) {
-    return 'info'
-  }
-  if (!row.directory_upload_enabled) {
     return 'info'
   }
   return getEnabledDirectoryUploadRules(rules).length > 0 ? 'success' : 'warning'
@@ -833,13 +915,42 @@ const handleEdit = (row: SyncDirectory) => {
   router.push({ name: 'sync-directory-edit', params: { id: row.id } })
 }
 
-const handleDelete = async (row: SyncDirectory) => {
+const openDeleteDialog = (row: SyncDirectory) => {
+  if (deletingIds.value.has(row.id)) return
+  deleteTarget.value = row
+  deleteDirectoryUploadAction.value = 'detach'
+  showDeleteDialog.value = true
+}
+
+const handleDeleteDialogBeforeClose = (done: () => void) => {
+  if (deleteTarget.value && deletingIds.value.has(deleteTarget.value.id)) return
+  done()
+}
+
+const handleDeleteDialogClosed = () => {
+  if (deleteTarget.value && deletingIds.value.has(deleteTarget.value.id)) return
+  deleteTarget.value = null
+}
+
+const confirmDeleteWithAction = () => {
+  if (!deleteTarget.value) return
+  void handleDelete(deleteTarget.value, deleteDirectoryUploadAction.value)
+}
+
+const handleDelete = async (
+  row: SyncDirectory,
+  directoryUploadAction?: SyncPathDeleteDirectoryUploadAction,
+) => {
   const id = row.id
   if (!directoryRequestGate.isActive() || deletingIds.value.has(id)) return
   deletingIds.value.add(id)
   try {
-    const result = await deleteSyncPath(http, id)
+    const result = await deleteSyncPath(http, id, directoryUploadAction)
     if (!directoryRequestGate.isActive()) return
+    if (deleteTarget.value?.id === id) {
+      showDeleteDialog.value = false
+      deleteTarget.value = null
+    }
     showOperationResult(result, '删除同步目录成功')
     void loadDirectories()
   } catch (error) {
@@ -916,10 +1027,6 @@ const scanDirectoryUploadRule = async (row: SyncDirectory) => {
   const rules = getDirectoryUploadRules(row)
   if (rules.length === 0) {
     ElMessage.warning('该同步目录尚未配置目录监控上传')
-    return
-  }
-  if (!row.directory_upload_enabled) {
-    ElMessage.warning('目录监控上传未启用')
     return
   }
   const enabledRules = getEnabledDirectoryUploadRules(rules)
@@ -1228,6 +1335,61 @@ onMounted(() => {
 .loading-icon {
   font-size: 28px;
   color: var(--qms-brand);
+}
+
+.delete-sync-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.delete-sync-dialog__summary,
+.delete-sync-dialog__rules-note {
+  margin: 0;
+  font-size: var(--qms-font-size-sub, 13.5px);
+  line-height: 1.55;
+  color: var(--qms-text-regular);
+  overflow-wrap: anywhere;
+}
+
+.delete-sync-dialog__rules-note {
+  font-weight: 500;
+  color: var(--qms-text-primary);
+}
+
+.delete-sync-dialog__options {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.delete-sync-dialog__option {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-inner);
+  background: var(--qms-bg-grouped);
+  cursor: pointer;
+}
+
+.delete-sync-dialog__option-desc {
+  padding-left: 24px;
+  font-size: var(--qms-font-size-micro, 12px);
+  line-height: 1.5;
+  color: var(--qms-text-secondary);
+}
+
+.delete-sync-dialog__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.delete-sync-dialog__footer :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 @media (max-width: 768px) {

@@ -135,8 +135,8 @@ func TestClientPasswordAuthDoesNotRetryWhenLoginFails(t *testing.T) {
 
 func TestGetUserInfoPasswordAuthRecoversOnce(t *testing.T) {
 	setupConcurrentClientTest(t)
-	helpers.InitEventBus()
-	t.Cleanup(helpers.InitEventBus)
+	SetTokenSaveCallback(nil)
+	t.Cleanup(func() { SetTokenSaveCallback(nil) })
 	for _, tc := range []struct {
 		name    string
 		code    int
@@ -205,8 +205,8 @@ func TestGetTokenPreservesReplacedConfiguration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				setupConcurrentClientTest(t)
-				helpers.InitEventBus()
-				t.Cleanup(helpers.InitEventBus)
+				SetTokenSaveCallback(nil)
+				t.Cleanup(func() { SetTokenSaveCallback(nil) })
 				var logins, saves atomic.Int64
 				gate := make(chan struct{})
 				client := NewClient(1, "http://openlist.invalid/old", "user", "password", "old-token")
@@ -227,9 +227,9 @@ func TestGetTokenPreservesReplacedConfiguration(t *testing.T) {
 						w.WriteHeader(http.StatusNotFound)
 					}
 				}))
-				helpers.SubscribeSync(helpers.SaveOpenListTokenEvent, func(helpers.Event) helpers.EventResult {
+				SetTokenSaveCallback(func(TokenSaveEvent) error {
 					saves.Add(1)
-					return helpers.EventResult{Success: true}
+					return nil
 				})
 				done := make(chan struct{})
 				go func() {
@@ -265,8 +265,8 @@ func TestGetTokenPreservesReplacedConfiguration(t *testing.T) {
 func TestClientLateUnauthorizedReusesNewToken(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		setupConcurrentClientTest(t)
-		helpers.InitEventBus()
-		t.Cleanup(helpers.InitEventBus)
+		SetTokenSaveCallback(nil)
+		t.Cleanup(func() { SetTokenSaveCallback(nil) })
 		var logins, userRequests atomic.Int64
 		gate := make(chan struct{})
 		client := NewClient(1, "http://openlist.invalid", "user", "password", "old-token")
@@ -313,8 +313,8 @@ func TestGetTokenDoesNotLogCredentials(t *testing.T) {
 	var output bytes.Buffer
 	logger := &helpers.QLogger{Logger: log.New(&output, "", 0)}
 	helpers.AppLogger, helpers.OpenListLog = logger, logger
-	helpers.InitEventBus()
-	t.Cleanup(helpers.InitEventBus)
+	SetTokenSaveCallback(nil)
+	t.Cleanup(func() { SetTokenSaveCallback(nil) })
 	client := NewClient(1, "http://openlist.invalid", "user", "private-password", "private-old-token")
 	client.SetTransport(handlerTransport(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

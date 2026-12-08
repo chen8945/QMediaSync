@@ -17,6 +17,7 @@ import AppNotificationChannels from '@/views/settings/AppNotificationChannels.vu
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
 import type { ChannelType, NotificationConfig } from '@/utils/notificationUtils'
+import { formatDateTime } from '@/utils/timeUtils'
 import { createDeferred } from '../support/deferred'
 
 const success = (data: unknown = null, warnings?: string[], message = '') => ({
@@ -1452,4 +1453,88 @@ describe('通知渠道创建字段兼容', () => {
       }
     },
   )
+
+  it('通知规则的 Unix 秒级数字时间戳与渠道一致正常渲染，不出现 Invalid Date 或 NaN', async () => {
+    const channelTs = 1735689600
+    const ruleUpdatedTs = 1735776000
+    const ruleCreatedTs = 1735603200
+    const transport = createHTTP('telegram')
+    transport.read.mockImplementation(async (url: string) => {
+      if (url.endsWith('/channels')) {
+        return success([
+          {
+            id: 7,
+            channel_type: 'telegram',
+            channel_name: '通知渠道',
+            is_enabled: true,
+            created_at: channelTs,
+            updated_at: channelTs,
+          },
+        ])
+      }
+      if (url.endsWith('/rules')) {
+        return success([
+          {
+            id: 1,
+            channel_id: 7,
+            event_type: 'sync_finish',
+            is_enabled: true,
+            created_at: ruleCreatedTs,
+            updated_at: ruleUpdatedTs,
+          },
+          {
+            id: 2,
+            channel_id: 7,
+            event_type: 'scrape_finish',
+            is_enabled: false,
+            created_at: ruleCreatedTs,
+            updated_at: 0,
+          },
+          {
+            id: 3,
+            channel_id: 7,
+            event_type: 'system_alert',
+            is_enabled: false,
+            created_at: 0,
+            updated_at: 0,
+          },
+        ])
+      }
+      return success({ channel: {}, config: initialConfig })
+    })
+
+    const wrapper = await mountPage(transport)
+    expect(wrapper.get('.channel-meta').text()).toContain(formatDateTime(channelTs))
+    expect(wrapper.text()).not.toContain('Invalid Date')
+    expect(wrapper.text()).not.toContain('NaN')
+
+    await click(wrapper, '通知规则')
+    const rulesDialog = dialog(wrapper, '通知渠道 - 通知规则')
+    const rulesText = rulesDialog.text()
+    expect(rulesText).toContain(formatDateTime(ruleUpdatedTs))
+    expect(rulesText).toContain(formatDateTime(ruleCreatedTs))
+    expect(rulesText).not.toContain('Invalid Date')
+    expect(rulesText).not.toContain('NaN')
+
+    const timeCells = rulesDialog.findAll('.rule-time').map((el) => el.text().trim())
+    expect(timeCells).toEqual([formatDateTime(ruleUpdatedTs), formatDateTime(ruleCreatedTs), '-'])
+
+    // 移动端视口下同样正常渲染规则时间戳，不出现 Invalid Date 或 NaN
+    try {
+      vi.stubGlobal('innerWidth', 390)
+      window.dispatchEvent(new Event('resize'))
+      await flushPromises()
+      const mobileTimes = rulesDialog.findAll('.rule-time-sub').map((el) => el.text().trim())
+      expect(mobileTimes).toEqual([
+        `更新于 ${formatDateTime(ruleUpdatedTs)}`,
+        `更新于 ${formatDateTime(ruleCreatedTs)}`,
+        '更新于 -',
+      ])
+      expect(rulesDialog.text()).not.toContain('Invalid Date')
+      expect(rulesDialog.text()).not.toContain('NaN')
+    } finally {
+      vi.unstubAllGlobals()
+      window.dispatchEvent(new Event('resize'))
+    }
+  })
 })

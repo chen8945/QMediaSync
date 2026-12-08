@@ -263,7 +263,7 @@ func (upstream *Session) handleSpecialPlayback(c *gin.Context, itemInfo ItemInfo
 		// 本地媒体
 		path, _ := value.Attr("Path").String()
 		if upstream.isLocalMediaPath(path) {
-			logs.Info("本地媒体: %s, 回源处理", path)
+			logs.Debug("本地媒体: %s, 回源处理", path)
 			flag = true
 		}
 
