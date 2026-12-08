@@ -16,7 +16,7 @@ import {
   initAppearance,
   resetAppearanceForTests,
 } from '@/theme/appearance'
-import AppAppearanceSettings from '@/views/settings/AppAppearanceSettings.vue'
+import AppAppearanceSettings from '@/views/settings/tabs/AppAppearanceSettings.vue'
 import AppSystemOperationsSettings from '@/views/settings/AppSystemOperationsSettings.vue'
 
 const setLocationUrl = (url: string) => {

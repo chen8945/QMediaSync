@@ -140,7 +140,7 @@ func (user *User) ChangeUsernameAndPasswordHashAndRevokeSessions(newUsername, ne
 		if result.RowsAffected == 0 {
 			return gorm.ErrRecordNotFound
 		}
-		if err := revokeAllUserSessions(tx, user.ID, "credential_changed"); err != nil {
+		if err := RevokeAllUserSessionsTx(tx, user.ID, "credential_changed"); err != nil {
 			return err
 		}
 		return nil

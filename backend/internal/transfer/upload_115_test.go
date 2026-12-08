@@ -16,10 +16,10 @@ import (
 
 	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss"
 
+	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	v115open "qmediasync/internal/v115/openapi"
 )
 
 type upload115StubTransport func(*http.Request) (*http.Response, error)
@@ -191,7 +191,7 @@ func TestBuild115RapidUploadCompleteResult(t *testing.T) {
 			t.Context(),
 			client,
 			&models.DbUploadTask{RemotePathId: "parent-1"},
-			models.Upload115LocalFileInfo{FileSha1: "sha1-local", FileSize: 1024},
+			Upload115LocalFileInfo{FileSha1: "sha1-local", FileSize: 1024},
 			&v115open.UploadInitResult{Status: v115open.UploadInitStatusRapidUploaded, FileId: "file-rapid", PickCode: "pick-init"},
 		)
 		if err != nil {
@@ -216,7 +216,7 @@ func TestBuild115RapidUploadCompleteResult(t *testing.T) {
 			t.Context(),
 			client,
 			&models.DbUploadTask{Source: models.UploadSourceDirectoryMonitor, RemotePathId: "parent-1"},
-			models.Upload115LocalFileInfo{FileSha1: "sha1-local", FileSize: 1024},
+			Upload115LocalFileInfo{FileSha1: "sha1-local", FileSize: 1024},
 			&v115open.UploadInitResult{Status: v115open.UploadInitStatusRapidUploaded, FileId: "file-rapid", PickCode: "pick-init"},
 		)
 		if err != nil {
@@ -241,7 +241,7 @@ func TestBuild115RapidUploadCompleteResult(t *testing.T) {
 			t.Context(),
 			client,
 			&models.DbUploadTask{Source: models.UploadSourceStrm, RemotePathId: "parent-1"},
-			models.Upload115LocalFileInfo{FileSha1: "sha1-local", FileSize: 1024},
+			Upload115LocalFileInfo{FileSha1: "sha1-local", FileSize: 1024},
 			&v115open.UploadInitResult{Status: v115open.UploadInitStatusRapidUploaded, FileId: "file-rapid", PickCode: "pick-init"},
 		)
 		if err == nil {
@@ -281,11 +281,11 @@ func TestRemoveEmptyParentDirsWithinRootHandlesCaseInsensitiveRoot(t *testing.T)
 }
 
 type staticUpload115Runner struct {
-	result models.Upload115TaskResult
+	result Upload115TaskResult
 	err    error
 }
 
-func (r staticUpload115Runner) Upload(_ context.Context, _ *models.DbUploadTask, _ *v115open.OpenClient) (models.Upload115TaskResult, error) {
+func (r staticUpload115Runner) Upload(_ context.Context, _ *models.DbUploadTask, _ *v115open.OpenClient) (Upload115TaskResult, error) {
 	return r.result, r.err
 }
 
@@ -364,7 +364,7 @@ func TestExecuteUploadTaskPureUploadAndUnboundStrm(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		SetUpload115RunnerForTesting(t, staticUpload115Runner{result: models.Upload115TaskResult{
+		SetUpload115RunnerForTesting(t, staticUpload115Runner{result: Upload115TaskResult{
 			UploadResult:          models.UploadResultMultipartUploaded,
 			CompletedRemoteFileId: "file-pure",
 			CompletedPickCode:     "pick-pure",
@@ -466,7 +466,7 @@ func TestExecuteUploadTaskPureUploadAndUnboundStrm(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		SetUpload115RunnerForTesting(t, staticUpload115Runner{result: models.Upload115TaskResult{
+		SetUpload115RunnerForTesting(t, staticUpload115Runner{result: Upload115TaskResult{
 			UploadResult:          models.UploadResultMultipartUploaded,
 			CompletedRemoteFileId: "file-ub-1",
 			CompletedPickCode:     "pick-ub-1",

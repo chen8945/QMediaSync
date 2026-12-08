@@ -7,11 +7,10 @@ import (
 
 	"gorm.io/gorm"
 
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/realtime"
-	v115auth "qmediasync/internal/v115/auth"
-	v115open "qmediasync/internal/v115/openapi"
 )
 
 // logicalModelNamer 允许冻结的旧版本影子模型覆盖清单中的逻辑模型名和旧 JSON 文件名。
@@ -329,20 +328,20 @@ func (v74ApiKey) LogicalModelName() string { return "ApiKey" }
 
 type v74Account struct {
 	models.BaseModel
-	Name              string                  `json:"name" gorm:"uniqueIndex:idx_account_name,where:name <> ''"`
-	SourceType        models.SourceType       `json:"source_type"`
-	AppId             string                  `json:"app_id"`
-	AppIdName         string                  `json:"app_id_name"`
-	AuthSourceType    v115auth.AuthSourceType `json:"auth_source_type" gorm:"type:string;size:64"`
-	AuthProvider      v115auth.AuthProvider   `json:"auth_provider" gorm:"type:string;size:64"`
-	Token             string                  `json:"-" gorm:"type:text"`
-	RefreshToken      string                  `json:"-" gorm:"type:text"`
-	TokenExpiriesTime int64                   `json:"token_expiries_time"`
-	UserId            string                  `json:"user_id" gorm:"uniqueIndex:idx_account_user_id,where:user_id <> ''"`
-	Username          string                  `json:"username" gorm:"type:text"`
-	Password          string                  `json:"-" gorm:"type:text"`
-	BaseUrl           string                  `json:"base_url" gorm:"type:text"`
-	TokenFailedReason string                  `json:"token_failed_reason" gorm:"type:text"`
+	Name              string                    `json:"name" gorm:"uniqueIndex:idx_account_name,where:name <> ''"`
+	SourceType        models.SourceType         `json:"source_type"`
+	AppId             string                    `json:"app_id"`
+	AppIdName         string                    `json:"app_id_name"`
+	AuthSourceType    cloudtypes.AuthSourceType `json:"auth_source_type" gorm:"type:string;size:64"`
+	AuthProvider      cloudtypes.AuthProvider   `json:"auth_provider" gorm:"type:string;size:64"`
+	Token             string                    `json:"-" gorm:"type:text"`
+	RefreshToken      string                    `json:"-" gorm:"type:text"`
+	TokenExpiriesTime int64                     `json:"token_expiries_time"`
+	UserId            string                    `json:"user_id" gorm:"uniqueIndex:idx_account_user_id,where:user_id <> ''"`
+	Username          string                    `json:"username" gorm:"type:text"`
+	Password          string                    `json:"-" gorm:"type:text"`
+	BaseUrl           string                    `json:"base_url" gorm:"type:text"`
+	TokenFailedReason string                    `json:"token_failed_reason" gorm:"type:text"`
 }
 
 func (v74Account) TableName() string        { return "account" }
@@ -468,28 +467,28 @@ func (v74SyncPath) LogicalModelName() string { return "SyncPath" }
 
 type v74SyncFile struct {
 	models.BaseModel
-	SourceType       models.SourceType `json:"source_type"`
-	AccountId        uint              `json:"account_id"`
-	SyncPathId       uint              `json:"sync_path_id" gorm:"index:sync_path_id"`
-	FileId           string            `json:"file_id" gorm:"index:file_id"`
-	ParentId         string            `json:"parent_id"`
-	FileName         string            `json:"file_name"`
-	FileSize         int64             `json:"file_size"`
-	FileType         v115open.FileType `json:"file_type"`
-	PickCode         string            `json:"pick_code" gorm:"index:pick_code"`
-	Sha1             string            `json:"sha1"`
-	MTime            int64             `json:"mtime"`
-	LocalFilePath    string            `json:"local_file_path" gorm:"index:local_file_path"`
-	Path             string            `json:"path"`
-	IsVideo          bool              `json:"is_video"`
-	IsMeta           bool              `json:"is_meta"`
-	OpenlistSign     string            `json:"openlist_sign"`
-	OpenlistObjectId string            `json:"-"`
-	OpenlistSHA1     string            `json:"-"`
-	OpenlistMD5      string            `json:"-"`
-	Uploaded         bool              `json:"uploaded"`
-	ThumbUrl         string            `json:"thumb_url"`
-	Processed        bool              `json:"processed"`
+	SourceType       models.SourceType   `json:"source_type"`
+	AccountId        uint                `json:"account_id"`
+	SyncPathId       uint                `json:"sync_path_id" gorm:"index:sync_path_id"`
+	FileId           string              `json:"file_id" gorm:"index:file_id"`
+	ParentId         string              `json:"parent_id"`
+	FileName         string              `json:"file_name"`
+	FileSize         int64               `json:"file_size"`
+	FileType         cloudtypes.FileType `json:"file_type"`
+	PickCode         string              `json:"pick_code" gorm:"index:pick_code"`
+	Sha1             string              `json:"sha1"`
+	MTime            int64               `json:"mtime"`
+	LocalFilePath    string              `json:"local_file_path" gorm:"index:local_file_path"`
+	Path             string              `json:"path"`
+	IsVideo          bool                `json:"is_video"`
+	IsMeta           bool                `json:"is_meta"`
+	OpenlistSign     string              `json:"openlist_sign"`
+	OpenlistObjectId string              `json:"-"`
+	OpenlistSHA1     string              `json:"-"`
+	OpenlistMD5      string              `json:"-"`
+	Uploaded         bool                `json:"uploaded"`
+	ThumbUrl         string              `json:"thumb_url"`
+	Processed        bool                `json:"processed"`
 }
 
 func (v74SyncFile) TableName() string        { return "sync_files" }

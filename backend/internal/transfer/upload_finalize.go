@@ -14,10 +14,11 @@ import (
 
 	"gorm.io/gorm"
 
+	"qmediasync/internal/cloud/clients"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	syncscope "qmediasync/internal/strm/scope"
+	syncscope "qmediasync/internal/syncscope"
 )
 
 // FinalizeRemoteCompletedUploadWithClaim 原子抢占待收尾上传任务并执行本地后处理。
@@ -671,7 +672,7 @@ func resolveHistoricalStrmRemotePath(ctx context.Context, task *models.DbUploadT
 		}
 		task.Account = account
 	}
-	detail, err := models.Get115FileDetailByCid(ctx, account.Get115Client(), task.RemoteFileId)
+	detail, err := Get115FileDetailByCid(ctx, clients.Get115Client(account), task.RemoteFileId)
 	if err != nil {
 		return "", fmt.Errorf("查询历史 STRM 上传远端文件详情失败：%w", err)
 	}

@@ -19,6 +19,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"qmediasync/internal/database/migration"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/realtime"
@@ -448,7 +449,7 @@ func TestRestoreActiveTransferIndexesDoNotCancelDuplicates(t *testing.T) {
 			if err := conn.Create(&original).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := models.EnsureRestoreIndexes(conn, models.AllTables); err != nil {
+			if err := migration.EnsureRestoreIndexes(conn, models.AllTables); err != nil {
 				t.Fatal(err)
 			}
 			archive := logicalArchiveForRestore(t, conn)

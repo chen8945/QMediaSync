@@ -1,5 +1,5 @@
 import { V115_QR_STATUS_TIMEOUT_MS } from '@/api/accounts'
-import { SERVER_URL } from '@/const'
+import { SERVER_URL } from '@/constants/http'
 import { effectScope } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import axios, { AxiosError, CanceledError, type AxiosInstance } from 'axios'

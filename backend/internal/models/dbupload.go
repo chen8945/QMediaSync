@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"qmediasync/internal/baidupan"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/realtime"
@@ -141,6 +140,11 @@ func (s UploadStatus) String() string {
 	default:
 		return "unknown"
 	}
+}
+
+// ActiveUploadTaskStatuses 返回视为活跃（参与去重约束）的上传任务状态列表。
+func ActiveUploadTaskStatuses() []UploadStatus {
+	return activeUploadTaskStatuses()
 }
 
 func activeUploadTaskStatuses() []UploadStatus {
@@ -645,24 +649,6 @@ func (task *DbUploadTask) UploadBaiduPanFile(ctx context.Context) bool {
 	return false
 }
 
-// applyBaiduUploadResponse 只保存百度创建文件响应明确返回的远端身份与正数修改时间。
-// 响应字段均为可选值；缺失或零值时间保留已有身份，但不尝试同步本地修改时间。
-func (task *DbUploadTask) applyBaiduUploadResponse(response *baidupan.UploadResult) (mtime int64, hasUsableMtime bool) {
-	if task == nil || response == nil {
-		return 0, false
-	}
-	if response.FsId != nil {
-		task.RemoteFileId = fmt.Sprint(*response.FsId)
-	}
-	if response.Md5 != nil {
-		task.RemoteMd5 = *response.Md5
-	}
-	if response.Mtime == nil || *response.Mtime <= 0 {
-		return 0, false
-	}
-	return int64(*response.Mtime), true
-}
-
 // UploadOpenListFile 执行 OpenList 上传任务（委托 internal/transfer 执行）。
 func (task *DbUploadTask) UploadOpenListFile(ctx context.Context) bool {
 	if hooks := getTransferHooks(); hooks != nil && hooks.UploadOpenListFile != nil {
@@ -697,10 +683,22 @@ func CheckCanUploadByLocalPath(ctx context.Context, source UploadSource, localPa
 	return result.RowsAffected == 0, nil
 }
 
-const uploadTaskTargetSQL = `CASE WHEN source_type = '115' AND remote_parent_id IS NOT NULL AND remote_parent_id <> '' AND file_name IS NOT NULL AND file_name <> ''
+// UploadTaskTargetSQL 是活跃上传任务唯一索引与去重查询共用的目标键表达式。
+const UploadTaskTargetSQL = `CASE WHEN source_type = '115' AND remote_parent_id IS NOT NULL AND remote_parent_id <> '' AND file_name IS NOT NULL AND file_name <> ''
 	THEN 'id:' || remote_parent_id || '/' || file_name ELSE 'path:' || remote_full_path END`
 
-const activeUploadTaskPredicateSQL = `remote_full_path IS NOT NULL AND remote_full_path <> '' AND status IN (0, 1, 5, 6)`
+// ActiveUploadTaskPredicateSQL 是活跃上传任务唯一索引与去重查询共用的过滤条件。
+const ActiveUploadTaskPredicateSQL = `remote_full_path IS NOT NULL AND remote_full_path <> '' AND status IN (0, 1, 5, 6)`
+
+const (
+	uploadTaskTargetSQL          = UploadTaskTargetSQL
+	activeUploadTaskPredicateSQL = ActiveUploadTaskPredicateSQL
+)
+
+// TargetKey 返回上传任务的去重目标键。
+func (task *DbUploadTask) TargetKey() string {
+	return task.targetKey()
+}
 
 func (task *DbUploadTask) targetKey() string {
 	if task.SourceType == SourceType115 && task.RemotePathId != "" && task.FileName != "" {
@@ -1152,4 +1150,25 @@ func GetUnFinishUploadTaskCountByScrapeMediaId(scrapeMediaFileId uint) int64 {
 		Where("scrape_media_file_id = ? AND status IN ?", scrapeMediaFileId, activeUploadTaskStatuses()).
 		Count(&count)
 	return count
+}
+
+func signalGlobalUploadQueue() {
+	if hooks := getTransferHooks(); hooks != nil && hooks.SignalUploadQueue != nil {
+		hooks.SignalUploadQueue()
+	}
+}
+
+// UpdateGlobalUploadQueueConcurrency 更新上传上限。
+func UpdateGlobalUploadQueueConcurrency(limit int) {
+	if hooks := getTransferHooks(); hooks != nil && hooks.UpdateUploadConcurrency != nil {
+		hooks.UpdateUploadConcurrency(limit)
+	}
+}
+
+// GetGlobalUploadQueueConcurrency 返回上传上限。
+func GetGlobalUploadQueueConcurrency() int {
+	if hooks := getTransferHooks(); hooks != nil && hooks.HasDefaultUploadQueue != nil && hooks.HasDefaultUploadQueue() && hooks.GetUploadConcurrency != nil {
+		return hooks.GetUploadConcurrency()
+	}
+	return 0
 }

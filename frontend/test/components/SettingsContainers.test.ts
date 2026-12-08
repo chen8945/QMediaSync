@@ -166,7 +166,7 @@ describe('收敛后的设置标签容器（单 h1、懒挂载、hash 与 query �
         plugins: [createPinia(), router],
         provide: { [httpKey]: createStubHttp() },
         stubs: {
-          AppProxySettings: { template: '<div data-panel="network" />' },
+          AppNetworkSettings: { template: '<div data-panel="network" />' },
           AppLogSettings: { template: '<div data-panel="log" />' },
           AppAppearanceSettings: { template: '<div data-panel="appearance" />' },
           AppAdvancedSettings: { template: '<div data-panel="advanced" />' },

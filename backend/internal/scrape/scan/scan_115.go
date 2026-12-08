@@ -9,9 +9,11 @@ import (
 	"sync"
 	"time"
 
+	v115open "qmediasync/internal/cloud/v115/openapi"
+	cloudtypes "qmediasync/internal/cloudkit/types"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	v115open "qmediasync/internal/v115/openapi"
 )
 
 // 从 115 扫描需要刮削的文件入库
@@ -22,7 +24,7 @@ type Scan115Impl struct {
 }
 
 func New115ScanImpl(scrapePath *models.ScrapePath, client *v115open.OpenClient, ctx context.Context) *Scan115Impl {
-	return &Scan115Impl{ctx: ctx, scrapePath: scrapePath, client: client, threadSettings: models.GetThreadSettingsSnapshot()}
+	return &Scan115Impl{ctx: ctx, scrapePath: scrapePath, client: client, threadSettings: configsettings.GetThreadSettingsSnapshot()}
 }
 
 var get115ScanPathDetail = func(ctx context.Context, client *v115open.OpenClient, pathID string) (*v115open.FileDetail, error) {
@@ -172,7 +174,7 @@ pageloop:
 			if !s.CheckIsRunning() {
 				return false
 			}
-			if helpers.IsV115PlaybackPath(filepath.Join(parentPath, file.FileName)) {
+			if cloudtypes.IsV115PlaybackPath(filepath.Join(parentPath, file.FileName)) {
 				continue fileloop
 			}
 			if file.FileCategory == v115open.TypeDir {

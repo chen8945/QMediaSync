@@ -16,6 +16,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"qmediasync/internal/database/migration"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
@@ -526,7 +527,7 @@ func TestLogicalBackupAfterV74OnlineUpgradeToV75(t *testing.T) {
 	registered := models.AllTables
 	testDB := setupBackupTest(t)
 	models.AllTables = registered
-	// 在空库上按冻结的 v74 影子表建库并写入代表性数据，执行真实 models.Migrate() 在线升级至 v75，再验证 v75 逻辑导出。
+	// 在空库上按冻结的 v74 影子表建库并写入代表性数据，执行真实 migration.Migrate() 在线升级至 v75，再验证 v75 逻辑导出。
 	for _, table := range []string{"migrator", "backup_records", "backup_configs", "backup_test_items", "backup_other_test_items"} {
 		if err := testDB.Migrator().DropTable(table); err != nil {
 			t.Fatal(err)
@@ -552,7 +553,7 @@ func TestLogicalBackupAfterV74OnlineUpgradeToV75(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := models.Migrate(); err != nil {
+	if err := migration.Migrate(); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()

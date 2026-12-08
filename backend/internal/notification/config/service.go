@@ -11,9 +11,8 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
-	"qmediasync/internal/models"
 	"qmediasync/internal/notification"
-	"qmediasync/internal/notificationmanager"
+	notificationmanager "qmediasync/internal/notification/manager"
 	"qmediasync/internal/validation"
 )
 
@@ -62,7 +61,7 @@ func createChannel(
 		Description: edit.Description,
 		IsEnabled:   true,
 	}
-	if err := models.CreateNotificationChannel(ctx, &channel, save); err != nil {
+	if err := CreateNotificationChannel(ctx, &channel, save); err != nil {
 		return Result{}, fmt.Errorf("create notification channel: %w", err)
 	}
 	return Result{Channel: channel, Warnings: reloadChannel(channel.ID, secrets...)}, nil
@@ -76,7 +75,7 @@ func saveChannel(
 	fields map[string]any,
 	secrets ...string,
 ) (Result, error) {
-	err := models.UpdateNotificationChannel(
+	err := UpdateNotificationChannel(
 		ctx,
 		&channel,
 		cfg,
@@ -134,7 +133,7 @@ func Delete(ctx context.Context, id uint) (Result, error) {
 	if id == 0 {
 		return Result{}, validation.New("channel_id", "不能为空")
 	}
-	if err := models.DeleteNotificationChannel(ctx, id); err != nil {
+	if err := DeleteNotificationChannel(ctx, id); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return Result{}, fmt.Errorf("%w: %w", ErrChannelNotFound, err)
 		}
@@ -154,7 +153,7 @@ func UpdateRule(ctx context.Context, input notification.NotificationRule) (Resul
 	if input.EventType == "" {
 		return Result{}, validation.New("event_type", "不能为空")
 	}
-	if err := models.UpdateNotificationRule(ctx, input); err != nil {
+	if err := UpdateNotificationRule(ctx, input); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return Result{}, fmt.Errorf("%w: %w", ErrChannelNotFound, err)
 		}

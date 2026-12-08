@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/realtime"
@@ -28,7 +29,7 @@ func InitDownloadQueue() bool {
 	if DefaultDownloadQueue != nil {
 		return true
 	}
-	DefaultDownloadQueue = NewDownloadQueue(models.GetThreadSettingsSnapshot().DownloadThreads)
+	DefaultDownloadQueue = NewDownloadQueue(configsettings.GetThreadSettingsSnapshot().DownloadThreads)
 	return true
 }
 

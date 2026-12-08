@@ -16,20 +16,21 @@ import (
 
 	"gorm.io/gorm"
 
-	"qmediasync/internal/baidupan"
+	"qmediasync/internal/cloud/baidupan"
+	"qmediasync/internal/cloud/openlist"
+	v115open "qmediasync/internal/cloud/v115/openapi"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	"qmediasync/internal/openlist"
-	v115open "qmediasync/internal/v115/openapi"
 )
 
 func setupScanTestEnv(t *testing.T) {
 	t.Helper()
-	originalDB, originalLogger, originalSettings := db.Db, helpers.AppLogger, models.SettingsGlobal
+	originalDB, originalLogger, originalSettings := db.Db, helpers.AppLogger, configsettings.SettingsGlobal
 	t.Cleanup(func() {
-		db.Db, helpers.AppLogger, models.SettingsGlobal = originalDB, originalLogger, originalSettings
+		db.Db, helpers.AppLogger, configsettings.SettingsGlobal = originalDB, originalLogger, originalSettings
 	})
 	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -49,8 +50,8 @@ func setupScanTestEnv(t *testing.T) {
 	}
 	db.Db = testDB
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	models.SettingsGlobal = nil
-	models.LoadSettings()
+	configsettings.SettingsGlobal = nil
+	configsettings.LoadSettings()
 }
 
 func TestLocalScanUnreadableSubdirDoesNotHangWaitGroup(t *testing.T) {
@@ -124,7 +125,7 @@ func TestLocalScanCancelWithNonEmptyPathBufferDoesNotDeadlock(t *testing.T) {
 	if err := db.Db.Model(&models.Settings{}).Where("1 = 1").Update("v115_api_qps", 1).Error; err != nil {
 		t.Fatal(err)
 	}
-	models.LoadSettings()
+	configsettings.LoadSettings()
 
 	root := t.TempDir()
 	for i := range 5 {

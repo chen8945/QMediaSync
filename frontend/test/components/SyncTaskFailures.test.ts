@@ -3,7 +3,7 @@ import { enableAutoUnmount, flushPromises, mount, shallowMount } from '@vue/test
 import ElementPlus from 'element-plus'
 import { afterEach, expect, it, vi } from 'vitest'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
-import SyncTaskFailures from '@/components/sync-task/SyncTaskFailures.vue'
+import SyncTaskFailures from '@/components/sync/SyncTaskFailures.vue'
 import { fetchSyncTaskFailures } from '@/api/syncTasks'
 
 vi.mock('@/api/syncTasks', () => ({ fetchSyncTaskFailures: vi.fn() }))

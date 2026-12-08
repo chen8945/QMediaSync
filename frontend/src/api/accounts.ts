@@ -1,5 +1,5 @@
 import type { AxiosInstance, AxiosResponse } from 'axios'
-import { SERVER_URL } from '@/const'
+import { SERVER_URL } from '@/constants/http'
 import { HttpResponseError } from '@/http/errors'
 import type { CloudAccount, CloudDiskStatus } from '@/types/account'
 import type {

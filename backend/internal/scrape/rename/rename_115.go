@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	v115open "qmediasync/internal/v115/openapi"
 )
 
 type Rename115 struct {

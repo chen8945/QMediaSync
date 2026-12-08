@@ -11,7 +11,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
 	"qmediasync/internal/notification"
-	"qmediasync/internal/notificationmanager"
+	notificationmanager "qmediasync/internal/notification/manager"
 )
 
 // 通过真实通知路由捕获完成事件，避免用展示测试替代生产数据衔接。

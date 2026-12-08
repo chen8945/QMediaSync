@@ -6,9 +6,10 @@ import (
 	"sync"
 	"testing"
 
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
-	"qmediasync/internal/notificationmanager"
+	notificationmanager "qmediasync/internal/notification/manager"
 )
 
 func TestRestoreSettingsDrainTimeoutKeepsMaintenanceAndData(t *testing.T) {
@@ -16,16 +17,16 @@ func TestRestoreSettingsDrainTimeoutKeepsMaintenanceAndData(t *testing.T) {
 	if err := database.AutoMigrate(&models.MediaServerConfig{}); err != nil {
 		t.Fatal(err)
 	}
-	models.StartMediaLibrarySettingsRuntime()
-	defer models.StopMediaLibrarySettingsRuntime(context.Background())
+	configsettings.StartMediaLibrarySettingsRuntime()
+	defer configsettings.StopMediaLibrarySettingsRuntime(context.Background())
 	applying, release := make(chan struct{}), make(chan struct{})
 	finishApply := sync.OnceFunc(func() { close(release) })
 	finished := make(chan error, 1)
 	var saves sync.WaitGroup
 	defer func() { finishApply(); saves.Wait() }()
 	saves.Go(func() {
-		_, err := models.SaveMediaLibrarySettings(context.Background(), models.MediaServerEmby,
-			models.MediaLibrarySettingsChange{Values: models.MediaServerConfig{ServerURL: "http://saved.invalid", APIKey: "key"}}, nil,
+		_, err := configsettings.SaveMediaLibrarySettings(context.Background(), models.MediaServerEmby,
+			configsettings.MediaLibrarySettingsChange{Values: models.MediaServerConfig{ServerURL: "http://saved.invalid", APIKey: "key"}}, nil,
 			func(context.Context, *models.MediaServerConfig) []string {
 				close(applying)
 				<-release
@@ -40,7 +41,7 @@ func TestRestoreSettingsDrainTimeoutKeepsMaintenanceAndData(t *testing.T) {
 	if maintenance != nil || !errors.Is(err, context.Canceled) || !db.IsMaintenance(database) {
 		t.Fatalf("settings drain failure reopened maintenance: permit=%v err=%v", maintenance, err)
 	}
-	if release, accepted := AcquireRuntimeRequest(); accepted {
+	if release, accepted := db.AcquireRuntimeRequest(); accepted {
 		release()
 		t.Fatal("settings drain failure reopened HTTP admission")
 	}
@@ -88,7 +89,7 @@ func TestRestoreControlTimeoutKeepsMaintenance(t *testing.T) {
 	if maintenance != nil || !errors.Is(err, context.Canceled) || !db.IsMaintenance(database) {
 		t.Fatalf("超时后错误放行：permit=%v err=%v", maintenance, err)
 	}
-	if release, accepted := AcquireRuntimeRequest(); accepted {
+	if release, accepted := db.AcquireRuntimeRequest(); accepted {
 		release()
 		t.Fatal("超时后重开 HTTP 入口")
 	}

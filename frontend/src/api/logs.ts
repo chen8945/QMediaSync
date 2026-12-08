@@ -1,4 +1,4 @@
-import { SERVER_URL } from '@/const'
+import { SERVER_URL } from '@/constants/http'
 import { HttpResponseError } from '@/http/errors'
 import type { LogEntry } from '@/types/log'
 import { fetchJSONResponse } from './fetchResponse'

@@ -7,8 +7,8 @@ import (
 
 	"gorm.io/gorm"
 
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/db"
-	v115auth "qmediasync/internal/v115/auth"
 )
 
 type recordedAccountChange struct {
@@ -39,7 +39,16 @@ func captureAccountChangeHooks(t *testing.T) (*[]uint, *[]recordedAccountChange)
 }
 
 func TestAccountCommitNotifiesAccountChangedHooks(t *testing.T) {
-	source := v115auth.Source{SourceType: v115auth.SourceTypeBuiltInAppID, Provider: v115auth.ProviderOfficialPKCE, AppID: "100197849"}
+	update := V115AuthorizationUpdate{
+		AppID:          "100197849",
+		AuthSourceType: cloudtypes.SourceTypeBuiltInAppID,
+		AuthProvider:   cloudtypes.ProviderOfficialPKCE,
+		Token:          "new-token",
+		RefreshToken:   "new-refresh",
+		ExpiresIn:      3600,
+		UserID:         "new-user",
+		Username:       "new name",
+	}
 	for _, test := range []struct {
 		name string
 		run  func(*testing.T, *Account)
@@ -66,12 +75,7 @@ func TestAccountCommitNotifiesAccountChangedHooks(t *testing.T) {
 			}
 		}},
 		{"authorization", func(t *testing.T, account *Account) {
-			if err := account.ReplaceV115Authorization(source, "new-token", "new-refresh", 3600, "new-user", "new name"); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"legacy_authorization", func(t *testing.T, account *Account) {
-			if err := account.UpdateV115Authorization(source, "new-token", "new-refresh", 3600, "new-user", "new name"); err != nil {
+			if err := account.PersistV115Authorization(update); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -180,7 +184,7 @@ func TestBaiduAuthorizationNotifiesAccountChangedHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	idCalls, sourceCalls := captureAccountChangeHooks(t)
-	if err := account.ReplaceBaiDuPanAuthorization("new-token", "new-refresh", 3600, "new-user", "name"); err != nil {
+	if err := account.PersistBaiDuPanAuthorization("new-token", "new-refresh", 3600, "new-user", "name"); err != nil {
 		t.Fatal(err)
 	}
 	if len(*idCalls) != 1 || (*idCalls)[0] != account.ID {

@@ -18,11 +18,11 @@ import (
 
 	"gorm.io/gorm"
 
+	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	v115open "qmediasync/internal/v115/openapi"
 )
 
 func setupTransferTestDB(t *testing.T) {
@@ -445,17 +445,17 @@ type controlledTransfer115Runner struct {
 	stopOnce sync.Once
 }
 
-func (r *controlledTransfer115Runner) Upload(_ context.Context, task *models.DbUploadTask, _ *v115open.OpenClient) (models.Upload115TaskResult, error) {
+func (r *controlledTransfer115Runner) Upload(_ context.Context, task *models.DbUploadTask, _ *v115open.OpenClient) (Upload115TaskResult, error) {
 	select {
 	case r.started <- task.ID:
 	case <-r.stopped:
-		return models.Upload115TaskResult{}, nil
+		return Upload115TaskResult{}, nil
 	}
 	select {
 	case <-r.release[task.ID]:
 	case <-r.stopped:
 	}
-	return models.Upload115TaskResult{
+	return Upload115TaskResult{
 		UploadResult:          models.UploadResultRapidUpload,
 		CompletedRemoteFileId: fmt.Sprintf("fid-%d", task.ID),
 		CompletedPickCode:     fmt.Sprintf("pc-%d", task.ID),
@@ -615,4 +615,149 @@ func TestQueueExitingGenerationDoesNotStealWakeSignal(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestDownloadQueueRetainsStartQPS(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := NewDownloadQueue(1)
+		var next uint
+		queue.fetchCandidates = func(context.Context, int, []uint) ([]*models.DbDownloadTask, error) {
+			next++
+			if next > 3 {
+				return nil, nil
+			}
+			return []*models.DbDownloadTask{{BaseModel: models.BaseModel{ID: next}}}, nil
+		}
+		starts := make(chan time.Time, 3)
+		queue.runFn = func(context.Context, *models.DbDownloadTask) { starts <- time.Now() }
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if err := queue.Shutdown(ctx); err != nil {
+				t.Error(err)
+			}
+		})
+		queue.Start()
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		first := <-starts
+		time.Sleep(900 * time.Millisecond)
+		synctest.Wait()
+		if len(starts) != 0 {
+			t.Fatal("并发空闲不能绕过启动QPS")
+		}
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		second := <-starts
+		if second.Sub(first) < time.Second {
+			t.Fatalf("启动间隔不足：%s", second.Sub(first))
+		}
+	})
+}
+
+func TestTransferQueuesShutdownCancelsIdleRetrySQL(t *testing.T) {
+	for _, kind := range []string{"download", "upload", "download-config", "download-account", "upload-account"} {
+		t.Run(kind, func(t *testing.T) {
+			setupTransferTestDB(t)
+			var accountID uint
+			if kind == "download-account" || kind == "upload-account" {
+				account := &models.Account{SourceType: models.SourceTypeOpenList}
+				if err := db.Db.Create(account).Error; err != nil {
+					t.Fatal(err)
+				}
+				accountID = account.ID
+			}
+			var queue interface {
+				Start()
+				IsRunning() bool
+				UpdateConcurrency(int)
+				Shutdown(context.Context) error
+			}
+			if kind == "upload" || kind == "upload-account" {
+				task := &models.DbUploadTask{Status: models.UploadStatusFailed, SourceType: models.SourceTypeLocal}
+				if accountID != 0 {
+					task.AccountId, task.Status, task.SourceType = accountID, models.UploadStatusPending, models.SourceTypeOpenList
+					task.LocalFullPath = filepath.Join(t.TempDir(), "movie.nfo")
+					if err := os.WriteFile(task.LocalFullPath, []byte("movie"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := db.Db.Create(task).Error; err != nil {
+					t.Fatal(err)
+				}
+				upload := NewUploadQueue(1)
+				upload.baseInterval = 10 * time.Millisecond
+				queue = upload
+			} else {
+				task := &models.DbDownloadTask{Status: models.DownloadStatusFailed, Source: models.DownloadSourceLocalFile, SourceType: models.SourceTypeLocal}
+				if accountID != 0 {
+					task.AccountId, task.Status, task.Source, task.SourceType = accountID, models.DownloadStatusPending, models.DownloadSourceStrm, models.SourceTypeOpenList
+					task.LocalFullPath = filepath.Join(t.TempDir(), "movie.nfo")
+				}
+				if err := db.Db.Create(task).Error; err != nil {
+					t.Fatal(err)
+				}
+				download := NewDownloadQueue(1)
+				download.baseInterval = 10 * time.Millisecond
+				queue = download
+			}
+			queried, release := make(chan struct{}, 1), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			const callback = "test:block_transfer_retry"
+			if err := db.Db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+				blocked := false
+				switch tx.Statement.Dest.(type) {
+				case *[]models.DbUploadTask:
+					blocked = kind == "upload"
+				case *[]models.DbDownloadTask:
+					blocked = kind == "download"
+				case *models.MediaServerConfig:
+					blocked = kind == "download-config"
+				case *models.Account:
+					blocked = kind == "download-account" || kind == "upload-account"
+				}
+				if !blocked {
+					return
+				}
+				select {
+				case queried <- struct{}{}:
+				default:
+				}
+				select {
+				case <-tx.Statement.Context.Done():
+					tx.AddError(tx.Statement.Context.Err())
+				case <-release:
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				unblock()
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if err := queue.Shutdown(ctx); err != nil {
+					t.Error(err)
+				}
+				_ = db.Db.Callback().Query().Remove(callback)
+			})
+			queue.Start()
+			select {
+			case <-queried:
+			case <-time.After(3 * time.Second):
+				t.Fatal("队列没有进入受阻查询")
+			}
+			if !queue.IsRunning() {
+				t.Fatal("慢SQL不能阻塞运行状态读取")
+			}
+			queue.UpdateConcurrency(2)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if err := queue.Shutdown(ctx); err != nil {
+				t.Fatalf("最终停止应取消受阻SQL并等待真实退出：%v", err)
+			}
+			if queue.IsRunning() {
+				t.Fatal("最终停止仍在准入")
+			}
+		})
+	}
 }

@@ -2,7 +2,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@/const', () => ({
+vi.mock('@/constants/http', () => ({
   SERVER_URL: 'https://api.example.test/api',
 }))
 

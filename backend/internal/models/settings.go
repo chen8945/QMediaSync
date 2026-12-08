@@ -3,18 +3,19 @@ package models
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
-	"time"
+
+	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
-	"qmediasync/internal/notificationmanager"
+	"qmediasync/internal/logging"
+	"qmediasync/internal/providers/tmdb"
 )
-
-var V115Login bool
 
 const (
 	DefaultUploadThreads                  = 1
@@ -25,7 +26,17 @@ const (
 	DefaultURLValidityCheckEnabled        = 1
 	DefaultURLValidityCheckTimeoutSeconds = 3
 	MaxURLValidityCheckTimeoutSeconds     = 9
+	DEFAULT_LOCAL_MAX_THREADS             = 5
 )
+
+var defaultTrustedProxyCIDRs = []string{
+	"127.0.0.1/8",
+	"::1/128",
+	"10.0.0.0/8",
+	"172.16.0.0/12",
+	"192.168.0.0/16",
+	"fc00::/7",
+}
 
 type SettingThreads struct {
 	DownloadThreads    int `form:"download_threads" json:"download_threads" binding:"required" gorm:"column:download_qps;default:1"`       // 下载 QPS
@@ -142,6 +153,56 @@ type Settings struct {
 	CacheSizeBytes       int    `json:"cache_size_bytes" gorm:"column:cache_size_bytes;default:20971520"`  // 内存缓存大小（字节，默认 20 MiB）
 }
 
+// DefaultV75Settings 返回 v75 全新安装与 74->75 迁移等价的默认全局设置。
+func DefaultV75Settings() Settings {
+	trustedProxiesBytes, _ := json.Marshal(defaultTrustedProxyCIDRs)
+	strm := SettingStrm{
+		LocalProxy:          0,
+		StrmBaseUrl:         "",
+		Cron:                helpers.DefaultStrmCron,
+		MinVideoSize:        helpers.DefaultStrmMinVideoSizeMB,
+		VideoExtArr:         slices.Clone(helpers.DefaultStrmVideoExts),
+		MetaExtArr:          slices.Clone(helpers.DefaultStrmMetaExts),
+		ExcludeNameArr:      []string{},
+		ExcludeNameRegexArr: []string{},
+		UploadMeta:          0,
+		DownloadMeta:        0,
+		DeleteDir:           1,
+		AddPath:             3,
+		CheckMetaMtime:      0,
+	}
+	if encoded := strm.EncodeArr(); encoded != nil {
+		strm = *encoded
+	}
+	return Settings{
+		SettingThreads: SettingThreads{
+			DownloadThreads:    1,
+			UploadThreads:      DefaultUploadThreads,
+			FileDetailThreads:  3,
+			OpenlistQPS:        3,
+			OpenlistRetry:      1,
+			OpenlistRetryDelay: 60,
+			FileListPageSize:   1150,
+		},
+		SettingStrm: strm,
+		SettingUploadRapidWait: SettingUploadRapidWait{
+			UploadRapidWaitIntervalSeconds: 60,
+		},
+		SettingURLValidityCheck: SettingURLValidityCheck{
+			URLValidityCheckEnabled:        DefaultURLValidityCheckEnabled,
+			URLValidityCheckTimeoutSeconds: DefaultURLValidityCheckTimeoutSeconds,
+		},
+		BaiduPanApiQPS:     DefaultBaiduPanApiQPS,
+		LogLevel:           helpers.LogLevelInfo.String(),
+		LogMaxSizeMB:       logging.DefaultMaxSizeMB,
+		LogMaxBackups:      logging.DefaultMaxBackups,
+		LogMaxAgeDays:      logging.DefaultMaxAgeDays,
+		TrustedOriginsJSON: "[]",
+		TrustedProxiesJSON: string(trustedProxiesBytes),
+		CacheSizeBytes:     db.DefaultCacheSizeBytes,
+	}
+}
+
 func (t SettingThreads) ToMap() map[string]any {
 	return map[string]any{
 		"download_qps":         t.DownloadThreads,
@@ -152,6 +213,15 @@ func (t SettingThreads) ToMap() map[string]any {
 		"openlist_retry_delay": t.OpenlistRetryDelay,
 		"file_list_page_size":  t.FileListPageSize,
 	}
+}
+
+// GetFileListPageSize 使用当前线程配置副本解析分页上限。
+func (t SettingThreads) GetFileListPageSize() int {
+	pageSize := t.FileListPageSize
+	if pageSize < 100 || pageSize > 1150 {
+		return 1150
+	}
+	return pageSize
 }
 
 func (s SettingStrm) ToMap(isDb bool, isSetting bool) map[string]any {
@@ -279,7 +349,6 @@ func (s SettingStrm) EncodeArr() *SettingStrm {
 		helpers.AppLogger.Errorf("将视频扩展名转换为 JSON 字符串失败：%v", err)
 		return nil
 	}
-	// 排除的名字
 	excludeNameStr, err := json.Marshal(s.ExcludeNameArr)
 	if err != nil {
 		helpers.AppLogger.Errorf("将排除的名字转换为 JSON 字符串失败：%v", err)
@@ -361,105 +430,6 @@ func (s SettingStrm) DecodeArr(isSetting bool) *SettingStrm {
 	return &s
 }
 
-var SettingsGlobal = &Settings{}
-
-// PlaybackSettingsSnapshot 保存同一次发布的播放模式和预加载代际。
-type PlaybackSettingsSnapshot struct {
-	LocalProxy           int
-	MultiPlaybackEnabled bool
-	PreloadEnabled       bool
-	StrmBaseURL          string
-	Generation           uint64
-}
-
-type playbackSettingsChangeHook struct {
-	changed func(PlaybackSettingsSnapshot)
-}
-
-var playbackSettings atomic.Pointer[PlaybackSettingsSnapshot]
-var playbackSettingsHook atomic.Pointer[playbackSettingsChangeHook]
-
-// GetPlaybackSettingsSnapshot 返回不可变播放配置；首次加载前默认关闭预加载。
-func GetPlaybackSettingsSnapshot() PlaybackSettingsSnapshot {
-	if current := playbackSettings.Load(); current != nil {
-		return *current
-	}
-	return PlaybackSettingsSnapshot{}
-}
-
-// SetPlaybackSettingsChangeHook 注册成功发布后的通知，回调在设置写锁外同步执行。
-// 并发保存的通知可能交错，接收方应按 Generation 或最新快照处理。
-func SetPlaybackSettingsChangeHook(changed func(PlaybackSettingsSnapshot)) {
-	if changed == nil {
-		playbackSettingsHook.Store(nil)
-		return
-	}
-	playbackSettingsHook.Store(&playbackSettingsChangeHook{changed: changed})
-}
-
-func publishPlaybackSettingsLocked(settings *Settings) *PlaybackSettingsSnapshot {
-	previous := playbackSettings.Load()
-	next := PlaybackSettingsSnapshot{
-		LocalProxy: settings.LocalProxy, MultiPlaybackEnabled: settings.MultiPlaybackEnabled == 1,
-		PreloadEnabled: settings.StrmPreloadEnabled == 1, StrmBaseURL: settings.StrmBaseUrl, Generation: 1,
-	}
-	if previous != nil {
-		if previous.LocalProxy == next.LocalProxy &&
-			previous.MultiPlaybackEnabled == next.MultiPlaybackEnabled && previous.PreloadEnabled == next.PreloadEnabled &&
-			previous.StrmBaseURL == next.StrmBaseURL {
-			return nil
-		}
-		next.Generation = previous.Generation + 1
-	}
-	playbackSettings.Store(&next)
-	return &next
-}
-
-func notifyPlaybackSettingsChanged(snapshot *PlaybackSettingsSnapshot) {
-	if snapshot != nil {
-		if hook := playbackSettingsHook.Load(); hook != nil {
-			hook.changed(*snapshot)
-		}
-	}
-}
-
-// ResetRuntimeSettingsState 在写锁保护下清空运行期设置缓存，原地重置 SettingsGlobal 避免指针替换引发数据竞争。
-func ResetRuntimeSettingsState() {
-	_ = withSettingsWriteLock(func() error {
-		if SettingsGlobal != nil {
-			*SettingsGlobal = Settings{}
-		}
-		committedSettings.Store(nil)
-		playbackSettings.Store(nil)
-		V115Login = false
-		return nil
-	})
-}
-
-// GetPlaybackSettings 返回同一次发布的本地代理和多端播放配置。
-func GetPlaybackSettings() (localProxy int, multiPlaybackEnabled bool) {
-	current := GetPlaybackSettingsSnapshot()
-	return current.LocalProxy, current.MultiPlaybackEnabled
-}
-
-// StrmSnapshot 返回独立的 STRM 设置副本，供解锁后的响应编码与配置比较使用。
-func (settings *Settings) StrmSnapshot() (SettingStrm, int) {
-	strm, multiPlaybackEnabled, _ := settings.StrmConfigSnapshot()
-	return strm, multiPlaybackEnabled
-}
-
-// StrmConfigSnapshot 返回独立的 STRM 配置及两个全局开关。
-func (settings *Settings) StrmConfigSnapshot() (SettingStrm, int, int) {
-	settingsWriteMu.RLock()
-	defer settingsWriteMu.RUnlock()
-	strm := settings.SettingStrm
-	strm.VideoExtArr = slices.Clone(strm.VideoExtArr)
-	strm.MetaExtArr = slices.Clone(strm.MetaExtArr)
-	strm.ExcludeNameArr = slices.Clone(strm.ExcludeNameArr)
-	strm.ExcludeNameRegexArr = slices.Clone(strm.ExcludeNameRegexArr)
-	return strm, settings.MultiPlaybackEnabled, settings.StrmPreloadEnabled
-}
-
 func (settings *Settings) ThreadAndRapidWait() SettingThreadAndRapidWait {
 	baiduQPS := settings.BaiduPanApiQPS
 	if baiduQPS <= 0 {
@@ -473,151 +443,232 @@ func (settings *Settings) ThreadAndRapidWait() SettingThreadAndRapidWait {
 	}
 }
 
-func (settings *Settings) UpdateStrm(req SettingStrm, multiPlaybackEnabled int, preloadEnabled ...*int) bool {
-	if req.VideoExtArr == nil {
-		req.VideoExtArr = []string{}
-	}
-	if req.MetaExtArr == nil {
-		req.MetaExtArr = []string{}
-	}
-	strm := req.EncodeArr()
-	if strm == nil {
-		helpers.AppLogger.Errorf("编码 STRM 设置失败")
-		return false
-	}
-	strm = strm.DecodeArr(true)
-	if strm == nil {
-		helpers.AppLogger.Errorf("解码 STRM 设置失败")
-		return false
-	}
-	var snapshot *PlaybackSettingsSnapshot
-	var previousPreload, nextPreload int
-	_, err := runWithSettingsAdmission(context.Background(), func(admitCtx context.Context) ([]string, error) {
-		writeErr := withSettingsWriteLock(func() error {
-			// 使用副本，避免 GORM 在写库失败时改写运行时设置。
-			updated := *settings
-			updated.SettingStrm = *strm
-			updated.MultiPlaybackEnabled = multiPlaybackEnabled
-			if len(preloadEnabled) > 0 && preloadEnabled[0] != nil {
-				updated.StrmPreloadEnabled = *preloadEnabled[0]
-			}
+type AiAction string
 
-			updateData := strm.ToMap(true, true)
-			updateData["multi_playback_enabled"] = multiPlaybackEnabled
-			updateData["strm_preload_enabled"] = updated.StrmPreloadEnabled
-			if err := db.Db.WithContext(admitCtx).Model(&updated).Where("id = ?", settings.ID).Updates(updateData).Error; err != nil {
-				return err
-			}
-			settings.SettingStrm = updated.SettingStrm
-			settings.MultiPlaybackEnabled = updated.MultiPlaybackEnabled
-			previousPreload = settings.StrmPreloadEnabled
-			settings.StrmPreloadEnabled = updated.StrmPreloadEnabled
-			nextPreload = updated.StrmPreloadEnabled
-			settings.UpdatedAt = updated.UpdatedAt
-			snapshot = publishPlaybackSettingsLocked(settings)
-			PublishSettingsSnapshot(*settings)
-			return nil
-		})
-		return nil, writeErr
-	})
+const (
+	AiActionOff     AiAction = "off"     // 关闭 AI 识别
+	AiActionAssist  AiAction = "assist"  // 辅助识别，如果预设规则无法识别，则使用 AI 识别结果
+	AiActionEnforce AiAction = "enforce" // 强制识别，仅使用 AI 识别结果
+)
+
+// ScrapeSettings 刮削基本设置。
+type ScrapeSettings struct {
+	BaseModel
+	HttpProxy         string   `gorm:"-" json:"-"`                                                                         // 捕获本轮使用的出站代理
+	TmdbUrl           string   `json:"tmdb_url" form:"tmdb_url"`                                                           // TMDB API URL，如果不设置则使用默认值
+	TmdbImageUrl      string   `json:"tmdb_image_url" form:"tmdb_image_url"`                                               // TMDB 图片 URL，如果不设置则使用默认值
+	TmdbApiKey        string   `json:"tmdb_api_key" form:"tmdb_api_key" gorm:"column:tmdb_api_key"`                        // TMDB API Key，如果不设置则使用默认值
+	TmdbAccessToken   string   `json:"tmdb_access_token" form:"tmdb_access_token"`                                         // TMDB Access Token，如果不设置则使用默认值
+	TmdbLanguage      string   `json:"tmdb_language" form:"tmdb_language"`                                                 // TMDB 语言，默认值为"zh-CN"
+	TmdbImageLanguage string   `json:"tmdb_image_language" form:"tmdb_image_language"`                                     // TMDB 图片语言，默认值为"en-US"
+	TmdbEnableProxy   bool     `json:"tmdb_enable_proxy" form:"tmdb_enable_proxy"`                                         // 是否启用 TMDB 代理
+	EnableAi          AiAction `json:"enable_ai" form:"enable_ai" gorm:"column:ai_mode;default:'assist'"`                  // 是否启用 AI 识别
+	AIProtocol        string   `json:"ai_protocol" form:"ai_protocol" gorm:"column:ai_protocol;default:'openai_chat'"`     // AI 协议类型
+	AIEnableProxy     bool     `json:"ai_enable_proxy" form:"ai_enable_proxy" gorm:"column:ai_enable_proxy;default:false"` // AI 请求是否使用系统代理
+	AiBaseUrl         string   `json:"ai_base_url" form:"ai_base_url"`                                                     // AI 识别基础 URL
+	AiApiKey          string   `json:"ai_api_key" form:"ai_api_key"`                                                       // AI 识别 API Key
+	AiModelName       string   `json:"ai_model_name" form:"ai_model_name"`                                                 // AI 识别模型名称
+	AiPrompt          string   `json:"ai_prompt" form:"ai_prompt"`                                                         // AI 识别提示词，如果留空则使用默认值
+	AiTimeout         int      `json:"ai_timeout" form:"ai_timeout" gorm:"column:ai_timeout_seconds"`                      // AI 识别超时时间，单位秒
+	FanartApiKey      string   `json:"fanart_api_key" form:"fanart_api_key"`                                               // Fanart.tv API Key，如果不设置则使用默认值
+}
+
+func (s *ScrapeSettings) GetTmdbApiKey() string {
+	if s.TmdbApiKey == "" {
+		return helpers.DEFAULT_TMDB_API_KEY
+	}
+	return s.TmdbApiKey
+}
+
+func (s *ScrapeSettings) GetTmdbAccessToken() string {
+	if s.TmdbAccessToken == "" {
+		return helpers.DEFAULT_TMDB_ACCESS_TOKEN
+	}
+	return s.TmdbAccessToken
+}
+
+func (s *ScrapeSettings) GetFanartApiKey() string {
+	if s.FanartApiKey == "" {
+		return helpers.DEFAULT_FANART_API_KEY
+	}
+	return s.FanartApiKey
+}
+
+func (s *ScrapeSettings) GetTmdbLanguage() string {
+	if s.TmdbLanguage == "" {
+		return tmdb.DEFAULT_TMDB_LANGUAGE
+	}
+	return s.TmdbLanguage
+}
+
+func (s *ScrapeSettings) GetTmdbImageLanguage() string {
+	if s.TmdbImageLanguage == "" {
+		return tmdb.DEFAULT_TMDB_IMAGE_LANGUAGE
+	}
+	return s.TmdbImageLanguage
+}
+
+func (s *ScrapeSettings) GetTmdbApiUrl() string {
+	if s.TmdbUrl == "" {
+		return tmdb.DEFAULT_TMDB_API_URL
+	}
+	return s.TmdbUrl
+}
+
+func (s *ScrapeSettings) GetTmdbImageUrl() string {
+	if s.TmdbImageUrl == "" {
+		return tmdb.DEFAULT_TMDB_IMAGE_URL
+	}
+	return s.TmdbImageUrl
+}
+
+// GetProxyUrl 返回生效的通用代理地址：代理开关开启时用全局 HttpProxy，否则返回空（直连）。TMDB、Fanart 等刮削客户端共用。
+func (s *ScrapeSettings) GetProxyUrl() string {
+	if s.TmdbEnableProxy {
+		return s.HttpProxy
+	}
+	return ""
+}
+
+func (s *ScrapeSettings) GetTmdbClient() (*tmdb.Client, error) {
+	return tmdb.NewClient(s.GetTmdbApiKey(), s.GetTmdbAccessToken(), s.GetTmdbApiUrl(), s.GetTmdbLanguage(), s.GetProxyUrl())
+}
+
+// TestTmdb 测试独立草稿客户端，不发布业务配置。
+func (s *ScrapeSettings) TestTmdb(ctx context.Context) bool {
+	client, err := s.GetTmdbClient()
 	if err != nil {
-		helpers.AppLogger.Errorf("更新 STRM 设置失败：%v", err)
 		return false
 	}
-	notifyPlaybackSettingsChanged(snapshot)
-	if previousPreload != nextPreload {
-		if nextPreload == 1 {
-			helpers.AppLogger.Infof("STRM 预加载已开启")
-		} else {
-			helpers.AppLogger.Infof("STRM 预加载已关闭")
-		}
-	}
-	return true
+	defer client.Close()
+	return client.TestToken(ctx)
 }
 
-func LoadSettings() {
-	if isSettingsRuntimeStarted() {
-		if _, err := submitSettingsCommand(context.Background(), settingsCommand{kind: settingsReload}); err != nil {
-			helpers.AppLogger.Errorf("加载设置失败：%v", err)
-		}
-		return
-	}
-	loadSettings()
+// ImageURL 将本轮元数据的图片路径转换为当前配置地址。
+func (s *ScrapeSettings) ImageURL(path string) string {
+	return fmt.Sprintf("%s/t/p/original%s", s.GetTmdbImageUrl(), path)
 }
 
-func loadSettings() {
-	var snapshot *PlaybackSettingsSnapshot
-	_ = withSettingsWriteLock(func() error {
-		var loaded Settings
-		if err := db.Db.Take(&loaded).Error; err != nil {
-			if helpers.AppLogger != nil {
-				helpers.AppLogger.Errorf("load settings failed: %v", err)
-			}
-			return err
+// InitScrapeSetting 使用全局数据库连接初始化默认刮削设置与分类。
+func InitScrapeSetting() {
+	// 旧调用方保留分类保存失败后继续尝试其余分类的行为。
+	if err := InitScrapeSettingWithDB(db.Db, false); err != nil && helpers.AppLogger != nil {
+		helpers.AppLogger.Errorf("初始化刮削设置失败：%v", err)
+	}
+}
+
+// InitScrapeSettingWithDB 在指定数据库连接或事务中写入默认刮削设置及默认电影/电视剧分类。
+func InitScrapeSettingWithDB(conn *gorm.DB, stopOnError bool) error {
+	var count int64
+	if err := conn.Model(&ScrapeSettings{}).Count(&count).Error; err != nil && stopOnError {
+		return err
+	}
+	if count > 0 {
+		if !stopOnError && helpers.AppLogger != nil {
+			helpers.AppLogger.Debug("刮削设置已存在，跳过初始化")
 		}
-		strm := loaded.SettingStrm.DecodeArr(true)
-		if strm == nil {
-			return nil
-		}
-		loaded.SettingStrm = *strm
-		if loaded.MinVideoSize == 104857600 {
-			loaded.MinVideoSize = 100
-			if err := db.Db.Save(&loaded).Error; err != nil {
-				if helpers.AppLogger != nil {
-					helpers.AppLogger.Errorf("更新旧版 STRM 大小设置失败：%v", err)
-				}
+		return nil
+	}
+
+	scrapeSettings := ScrapeSettings{
+		TmdbApiKey:      "",
+		TmdbAccessToken: "",
+		TmdbUrl:         "",
+		TmdbImageUrl:    "",
+		TmdbLanguage:    tmdb.DEFAULT_TMDB_LANGUAGE,
+		TmdbEnableProxy: true,
+		EnableAi:        AiActionAssist,
+		AIProtocol:      "openai_chat",
+		AIEnableProxy:   false,
+	}
+	if err := conn.Save(&scrapeSettings).Error; err != nil && stopOnError {
+		return err
+	}
+	if !stopOnError && helpers.AppLogger != nil {
+		helpers.AppLogger.Info("已默认添加刮削设置")
+	}
+
+	movieCategories := []MovieCategory{
+		{Name: "外语电影", GenreIds: "[]", Language: "[]"},
+		{Name: "华语电影", GenreIds: "[]", Language: `["zh", "cn", "bo","za"]`},
+		{Name: "动画电影", GenreIds: "[16]", Language: ""},
+	}
+	for i := range movieCategories {
+		if err := conn.Save(&movieCategories[i]).Error; err != nil {
+			if stopOnError {
 				return err
 			}
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Errorf("添加%s分类失败：%v", movieCategories[i].Name, err)
+			}
+		} else if !stopOnError && helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("已默认添加%s分类", movieCategories[i].Name)
 		}
-		if SettingsGlobal == nil {
-			SettingsGlobal = &Settings{}
+	}
+
+	tvCategories := []TvShowCategory{
+		{Name: "其他剧", GenreIds: "", Countries: ""},
+		{Name: "国产剧", GenreIds: "", Countries: `["CN","TW", "HK", "MO"]`},
+		{Name: "欧美剧", GenreIds: "", Countries: `["US","GB", "DE", "FR", "ES", "IT", "PT", "RU", "UA"]`},
+		{Name: "日韩泰剧", GenreIds: "", Countries: `["JP","KR", "KP", "TH", "IN", "SG"]`},
+		{Name: "国漫", GenreIds: "[16]", Countries: `["CN","TW", "HK","MO"]`},
+		{Name: "日番", GenreIds: "[16]", Countries: `["JP"]`},
+		{Name: "综艺", GenreIds: "[10764, 10767]", Countries: ""},
+		{Name: "纪录片", GenreIds: "[99]", Countries: ""},
+	}
+	for i := range tvCategories {
+		if err := conn.Save(&tvCategories[i]).Error; err != nil {
+			if stopOnError {
+				return err
+			}
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Errorf("添加%s分类失败：%v", tvCategories[i].Name, err)
+			}
+		} else if !stopOnError && helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("已默认添加%s分类", tvCategories[i].Name)
 		}
-		*SettingsGlobal = loaded
-		publishLoadedSettings(loaded)
-		snapshot = publishPlaybackSettingsLocked(SettingsGlobal)
-		PublishSettingsSnapshot(loaded)
-		helpers.ApplyDBLogSettings(loaded.LogLevel, loaded.LogMaxSizeMB, loaded.LogMaxBackups, loaded.LogMaxAgeDays)
-		return nil
-	})
-	notifyPlaybackSettingsChanged(snapshot)
+	}
+	return nil
 }
 
-func InitNotificationManager() {
-	if notificationmanager.GlobalEnhancedNotificationManager == nil {
+// StrmDefaultsProvider 为 SyncPath 继承语义提供当前全局 STRM 默认规则，由上层 config/settings 注入。
+type StrmDefaultsProvider func() SettingStrm
+
+var strmDefaultsProvider atomic.Pointer[StrmDefaultsProvider]
+
+// SetStrmDefaultsProvider 注册读取全局 STRM 默认规则的回调，保持 models 对 config/* 零导入。
+func SetStrmDefaultsProvider(fn StrmDefaultsProvider) {
+	if fn == nil {
+		strmDefaultsProvider.Store(nil)
 		return
 	}
+	strmDefaultsProvider.Store(&fn)
+}
 
-	if err := notificationmanager.GlobalEnhancedNotificationManager.LoadChannels(); err != nil {
-		helpers.AppLogger.Warnf("加载通知渠道失败：%v", err)
+func currentStrmDefaultsForSyncPath() SettingStrm {
+	if p := strmDefaultsProvider.Load(); p != nil && *p != nil {
+		return (*p)()
 	}
+	return DefaultV75Settings().SettingStrm
 }
 
-// GetFileListPageSize 获取 115 文件列表每页查询数量
-// 如果配置不存在或不在范围内（100-1150），返回默认值 1150
-func GetFileListPageSize() int {
-	return GetThreadSettingsSnapshot().GetFileListPageSize()
-}
+// ScrapeSettingsProvider 为 ScrapePath 线程上限校验提供当前刮削设置只读快照，由上层 config/settings 注入。
+type ScrapeSettingsProvider func() ScrapeSettings
 
-// GetFileListPageSize 使用当前线程配置副本解析分页上限。
-func (settings SettingThreads) GetFileListPageSize() int {
-	pageSize := settings.FileListPageSize
-	if pageSize < 100 || pageSize > 1150 {
-		return 1150
+var scrapeSettingsProvider atomic.Pointer[ScrapeSettingsProvider]
+
+// SetScrapeSettingsProvider 注册读取当前刮削设置的回调，保持 models 对 config/* 零导入。
+func SetScrapeSettingsProvider(fn ScrapeSettingsProvider) {
+	if fn == nil {
+		scrapeSettingsProvider.Store(nil)
+		return
 	}
-	return pageSize
+	scrapeSettingsProvider.Store(&fn)
 }
 
-// IsURLValidityCheckEnabled 返回 115 直链缓存有效性检查是否启用。
-func IsURLValidityCheckEnabled() bool {
-	return GetThreadSettingsSnapshot().URLValidityCheckEnabled == 1
-}
-
-// URLValidityCheckTimeout 返回 115 直链缓存有效性检查总超时。
-func URLValidityCheckTimeout() time.Duration {
-	timeoutSeconds := DefaultURLValidityCheckTimeoutSeconds
-	current := GetThreadSettingsSnapshot()
-	if current.URLValidityCheckTimeoutSeconds >= 1 {
-		timeoutSeconds = min(current.URLValidityCheckTimeoutSeconds, MaxURLValidityCheckTimeoutSeconds)
+func currentScrapeSettingsForModel() ScrapeSettings {
+	if p := scrapeSettingsProvider.Load(); p != nil && *p != nil {
+		return (*p)()
 	}
-	return time.Duration(timeoutSeconds) * time.Second
+	return ScrapeSettings{}
 }

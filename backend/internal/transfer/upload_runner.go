@@ -7,10 +7,13 @@ import (
 	"os"
 	"time"
 
+	"qmediasync/internal/cloud/baidupan"
+	"qmediasync/internal/cloud/clients"
+	"qmediasync/internal/cloud/openlist"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	"qmediasync/internal/openlist"
 )
 
 // ExecuteUploadTask 执行单条持久化上传任务，覆盖待收尾恢复、多云盘上传执行与上传后 STRM 收尾。
@@ -21,7 +24,7 @@ func ExecuteUploadTask(ctx context.Context, task *models.DbUploadTask) {
 	if ctx.Err() != nil || task == nil {
 		return
 	}
-	settings := models.GetThreadSettingsSnapshot()
+	settings := configsettings.GetThreadSettingsSnapshot()
 	task.SetUploadSettings(&settings)
 	if task.Status == models.UploadStatusRemoteCompletedPendingFinalize {
 		if err := FinalizeRemoteCompletedUploadWithClaim(ctx, task); err != nil {
@@ -92,17 +95,17 @@ func Upload115File(ctx context.Context, task *models.DbUploadTask) bool {
 		task.Fail(fmt.Errorf("账户 %d 不存在", task.AccountId))
 		return false
 	}
-	client := account.Get115Client()
+	client := clients.Get115Client(account)
 	if client == nil {
 		task.Fail(fmt.Errorf("账户 %s 115 客户端不存在", account.Name))
 		return false
 	}
-	result, err := models.RunUpload115Runner(ctx, task, client)
+	result, err := currentUpload115Runner.Upload(ctx, task, client)
 	if err != nil {
 		task.Fail(fmt.Errorf("调用 115 上传 API 失败：%w", err))
 		return false
 	}
-	task.ApplyUpload115TaskResult(result)
+	ApplyUpload115TaskResult(task, result)
 	if task.Source == models.UploadSourceStrm {
 		if result.CompletedMtime > 0 {
 			mtime := time.Unix(result.CompletedMtime, 0)
@@ -125,7 +128,7 @@ func UploadBaiduPanFile(ctx context.Context, task *models.DbUploadTask) bool {
 		task.Fail(fmt.Errorf("账户 %d 不存在", task.AccountId))
 		return false
 	}
-	client := account.GetBaiDuPanClient()
+	client := clients.GetBaiDuPanClient(account)
 	if client == nil {
 		task.Fail(fmt.Errorf("账户 %s 百度网盘客户端不存在", account.Name))
 		return false
@@ -140,7 +143,7 @@ func UploadBaiduPanFile(ctx context.Context, task *models.DbUploadTask) bool {
 		task.Fail(errors.New("百度网盘上传返回空响应"))
 		return false
 	}
-	mtime, hasUsableMtime := task.ApplyBaiduUploadResponse(resp)
+	mtime, hasUsableMtime := ApplyBaiduUploadResponse(task, resp)
 	if err := db.Db.Model(task).Updates(map[string]any{
 		"remote_file_id": task.RemoteFileId,
 		"remote_md5":     task.RemoteMd5,
@@ -161,6 +164,24 @@ func UploadBaiduPanFile(ctx context.Context, task *models.DbUploadTask) bool {
 	return true
 }
 
+// ApplyBaiduUploadResponse 只保存百度创建文件响应明确返回的远端身份与正数修改时间。
+// 响应字段均为可选值；缺失或零值时间保留已有身份，但不尝试同步本地修改时间。
+func ApplyBaiduUploadResponse(task *models.DbUploadTask, response *baidupan.UploadResult) (mtime int64, hasUsableMtime bool) {
+	if task == nil || response == nil {
+		return 0, false
+	}
+	if response.FsId != nil {
+		task.RemoteFileId = fmt.Sprint(*response.FsId)
+	}
+	if response.Md5 != nil {
+		task.RemoteMd5 = *response.Md5
+	}
+	if response.Mtime == nil || *response.Mtime <= 0 {
+		return 0, false
+	}
+	return int64(*response.Mtime), true
+}
+
 // UploadOpenListFile 执行 OpenList 流式上传并补齐 STRM 元数据详情。
 func UploadOpenListFile(ctx context.Context, task *models.DbUploadTask) bool {
 	if task == nil {
@@ -171,7 +192,7 @@ func UploadOpenListFile(ctx context.Context, task *models.DbUploadTask) bool {
 		task.Fail(fmt.Errorf("账户 %d 不存在", task.AccountId))
 		return false
 	}
-	client := account.GetOpenListClient()
+	client := clients.GetOpenListClient(account)
 	if client == nil {
 		task.Fail(fmt.Errorf("账户 %s OpenList 客户端不存在", account.Name))
 		return false

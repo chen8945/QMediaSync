@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"strings"
 
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
-	syncscope "qmediasync/internal/strm/scope"
-	v115open "qmediasync/internal/v115/openapi"
+	syncscope "qmediasync/internal/syncscope"
 
 	"gorm.io/gorm"
 )
@@ -58,7 +58,7 @@ func (err *SaveError) Unwrap() error {
 
 // SyncPathInput 描述同步目录基础配置。
 type SyncPathInput struct {
-	RootPathParts []v115open.FileDetailPath `json:",omitempty"`
+	RootPathParts []cloudtypes.PathSegment `json:",omitempty"`
 	SourceType    models.SourceType
 	AccountID     uint
 	BaseCid       string

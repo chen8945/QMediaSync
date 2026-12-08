@@ -214,6 +214,11 @@ func (mapping EmbyPathMapping) ResolveLocalPath(embyPath string) (string, bool) 
 	return filepath.Join(mapping.LocalRoot, localRelative), true
 }
 
+// InferEmbyPathMapping 只为已确认的同一份 STRM 推导前缀；已知本地根决定完整相对路径边界。
+func InferEmbyPathMapping(embyPath, localRoot, localPath string) (EmbyPathMapping, bool) {
+	return inferEmbyPathMapping(embyPath, localRoot, localPath)
+}
+
 // inferEmbyPathMapping 只为已确认的同一份 STRM 推导前缀；已知本地根决定完整相对路径边界。
 func inferEmbyPathMapping(embyPath, localRoot, localPath string) (EmbyPathMapping, bool) {
 	candidate, windows, err := normalizeEmbyMappingPath(embyPath)
@@ -246,6 +251,11 @@ func inferEmbyPathMapping(embyPath, localRoot, localPath string) (EmbyPathMappin
 		return EmbyPathMapping{}, false
 	}
 	return EmbyPathMapping{EmbyRoot: embyRoot, LocalRoot: localRoot}, true
+}
+
+// NormalizeEmbyMappingPath 规范化媒体服务器路径映射路径并标识是否为 Windows 风格路径。
+func NormalizeEmbyMappingPath(value string) (string, bool, error) {
+	return normalizeEmbyMappingPath(value)
 }
 
 func normalizeEmbyMappingPath(value string) (string, bool, error) {

@@ -937,8 +937,13 @@ func GetStrmGenerationTaskByRequestID(ctx context.Context, requestID string) (*S
 	return &task, nil
 }
 
-const strmGenerationQueueOrder = "CASE WHEN status = 'finalizing' AND last_retried_at > 0 THEN last_retried_at ELSE created_at END"
-const strmGenerationQueueActive = "status IN ('pending', 'finalizing')"
+// StrmGenerationQueueOrder 和 StrmGenerationQueueActive 是 STRM 队列排序索引与查询共用的 SQL 片段。
+const (
+	StrmGenerationQueueOrder  = "CASE WHEN status = 'finalizing' AND last_retried_at > 0 THEN last_retried_at ELSE created_at END"
+	StrmGenerationQueueActive = "status IN ('pending', 'finalizing')"
+	strmGenerationQueueOrder  = StrmGenerationQueueOrder
+	strmGenerationQueueActive = StrmGenerationQueueActive
+)
 
 // StrmGenerationTaskCursor 保存队列排序位置，避免前页状态变化导致跳过后续项。
 type StrmGenerationTaskCursor struct {

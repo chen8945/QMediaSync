@@ -15,9 +15,7 @@ COPY --chmod=0755 temp_build/QMediaSync_linux_${TARGETARCH}_exe ./QMediaSync
 COPY backend/web_statics ./web_statics/
 COPY --chmod=0755 docker/entrypoint.sh ./scripts/docker-entrypoint.sh
 COPY --chmod=0755 docker/watch-update.sh ./scripts/watch_update.sh
-COPY backend/assets/db_config.html ./web_statics/
-COPY backend/icon.ico .
 
 VOLUME ["/app/config", "/media"]
-EXPOSE 12333 8095 8094
+EXPOSE 12333 12332 8095 8094
 CMD ["/app/scripts/docker-entrypoint.sh"]

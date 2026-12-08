@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import DirectoryRelationDialog from '@/components/sync/DirectoryRelationDialog.vue'
 import AppScrapePathForm from '@/views/scrape/AppScrapePathForm.vue'
-import AppScrapePathes from '@/views/scrape/AppScrapePathes.vue'
+import AppScrapePaths from '@/views/scrape/AppScrapePaths.vue'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
 import type { ScrapePath } from '@/api/scrapePaths'
@@ -99,7 +99,7 @@ const createHTTP = (row: ScrapePath = directory) => ({
 })
 
 const mountPage = async (
-  component: typeof AppScrapePathForm | typeof AppScrapePathes,
+  component: typeof AppScrapePathForm | typeof AppScrapePaths,
   http = createHTTP(),
 ) => {
   const wrapper = mount(component, {
@@ -169,7 +169,7 @@ afterEach(() => {
 
 describe.each([
   ['表单', AppScrapePathForm],
-  ['列表', AppScrapePathes],
+  ['列表', AppScrapePaths],
 ] as const)('刮削目录%s账号加载', (_label, component) => {
   it('账号来源校验失败显示配置说明并保留目录内容', async () => {
     if (component === AppScrapePathForm) route.params.id = ''
@@ -400,7 +400,7 @@ describe('刮削目录实时刷新', () => {
     const first = createDeferred<ReturnType<typeof success>>()
     const second = createDeferred<ReturnType<typeof success>>()
     const http = createHTTP()
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     http.get.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
 
     emitItems(20)
@@ -424,7 +424,7 @@ describe('刮削目录实时刷新', () => {
     const first = createDeferred<ReturnType<typeof success>>()
     const http = createHTTP()
     http.get.mockReturnValueOnce(first.promise)
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     emitItems(20)
     expect(pathReadCount(http)).toBe(1)
     first.resolve(success([{ ...directory, is_running: 2 }]))
@@ -436,7 +436,7 @@ describe('刮削目录实时刷新', () => {
 
   it('连续状态和快照读取失败只提示一次并保留目录，恢复后新故障再次提示', async () => {
     const http = createHTTP()
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     const get = http.get.getMockImplementation()!
     http.get.mockRejectedValue(failure(403, '请求安全校验失败', 'CSRF_TOKEN_INVALID'))
     emitItems(20)
@@ -464,7 +464,7 @@ describe('刮削目录实时刷新', () => {
 
   it.each(['cancelled', 'handled'])('后台读取 %s 静默，不占用下一次故障提示', async (kind) => {
     const http = createHTTP()
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     const error = kind === 'cancelled' ? new CanceledError() : failure(401)
     if (kind === 'handled') markAuthInvalidationHandled(error)
     http.get.mockRejectedValueOnce(error)
@@ -485,7 +485,7 @@ describe('刮削目录实时刷新', () => {
     async (result) => {
       const pending = createDeferred<ReturnType<typeof success>>()
       const http = createHTTP()
-      const wrapper = await mountPage(AppScrapePathes, http)
+      const wrapper = await mountPage(AppScrapePaths, http)
       http.get.mockReturnValueOnce(pending.promise)
       emitItems(20)
       const readsBeforeUnmount = pathReadCount(http)
@@ -529,7 +529,7 @@ describe('刮削目录列表', () => {
         error_code: 'TEST_REQUEST_FAILED',
       },
     })
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     if (action === 'stop') await confirmStop(wrapper)
     else await clickButton(wrapper, label)
     expect(http.post).toHaveBeenCalledExactlyOnceWith(`/api/scrape/paths/${action}`, { id: 12 })
@@ -543,7 +543,7 @@ describe('刮削目录列表', () => {
     async (mode) => {
       const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
       const http = createHTTP({ ...directory, is_running: 2 })
-      const wrapper = await mountPage(AppScrapePathes, http)
+      const wrapper = await mountPage(AppScrapePaths, http)
       await clickButton(wrapper, '停止刮削')
       if (mode === 'button') {
         const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="停止"]')
@@ -568,7 +568,7 @@ describe('刮削目录列表', () => {
     http.post.mockImplementation((url) =>
       url.endsWith('/toggle-cron') ? cronDeferred.promise : startDeferred.promise,
     )
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
 
     const cronSwitch = wrapper.getComponent(ElSwitch)
     await cronSwitch.get('[role="switch"]').trigger('click')
@@ -598,7 +598,7 @@ describe('刮削目录列表', () => {
     const stopDeferred = createDeferred<ReturnType<typeof success>>()
     const http = createHTTP({ ...directory, is_running: 2 })
     http.post.mockReturnValue(stopDeferred.promise)
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
 
     await confirmStop(wrapper)
     const stopBtn = wrapper.get('button[aria-label="停止刮削"]')
@@ -613,7 +613,7 @@ describe('刮削目录列表', () => {
 
   it('卡片辅助工具按钮统一为中性圆形按钮', async () => {
     const http = createHTTP({ ...directory, source_type: '115' })
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     const editBtn = wrapper.get('button[aria-label="编辑刮削目录"]')
     const relationBtn = wrapper.get('button[aria-label="关联同步目录"]')
     const deleteBtn = wrapper.get('button[aria-label="删除刮削目录"]')
@@ -637,7 +637,7 @@ describe('刮削目录列表', () => {
         error_code: 'TEST_REQUEST_FAILED',
       },
     })
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     await confirmDelete(wrapper)
     expect(confirmSpy).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('/media')
@@ -651,7 +651,7 @@ describe('刮削目录列表', () => {
     async (mode) => {
       const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
       const http = createHTTP()
-      const wrapper = await mountPage(AppScrapePathes, http)
+      const wrapper = await mountPage(AppScrapePaths, http)
       await clickButton(wrapper, '删除刮削目录')
       const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
       expect(popover, '删除确认气泡').toBeTruthy()
@@ -673,7 +673,7 @@ describe('刮削目录列表', () => {
     const deleteDeferred = createDeferred<ReturnType<typeof success>>()
     const http = createHTTP()
     http.delete.mockReturnValueOnce(deleteDeferred.promise)
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
 
     await confirmDelete(wrapper)
     const deleteBtn = wrapper.get('button[aria-label="删除刮削目录"]')
@@ -691,7 +691,7 @@ describe('刮削目录列表', () => {
   it('删除已提交的应用警告与后续列表读取失败分别报告', async () => {
     const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
     const http = createHTTP()
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     const warning = '目录已删除，但定时任务应用失败，请重试'
     http.delete.mockResolvedValueOnce({
       status: 200,
@@ -709,7 +709,7 @@ describe('刮削目录列表', () => {
 
   it.each([false, true])('定时开关从 %s 保存后应用失败仍保持已提交值', async (enabled) => {
     const http = createHTTP({ ...directory, enable_cron: enabled })
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     const warning = '设置已保存，但定时任务应用失败，请重新保存重试'
     http.post.mockResolvedValueOnce({
       status: 200,
@@ -727,7 +727,7 @@ describe('刮削目录列表', () => {
   it('定时任务切换失败回退开关', async () => {
     const http = createHTTP()
     http.post.mockRejectedValue(failure(403, '请求安全校验失败', 'CSRF_TOKEN_INVALID'))
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     await wrapper.get('[role="switch"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('false')
@@ -749,7 +749,7 @@ describe('刮削目录列表', () => {
         error_code: 'TEST_REQUEST_FAILED',
       },
     })
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
     await clickButton(dialog, '确定')
@@ -771,7 +771,7 @@ describe('刮削目录列表', () => {
         ? Promise.reject(failure(403, 'internal secret', 'REQUEST_ORIGIN_INVALID'))
         : get(url),
     )
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     await clickButton(wrapper, '关联同步目录')
 
     expect(http.get).toHaveBeenCalledWith('/api/sync/path-list', {
@@ -795,7 +795,7 @@ describe('刮削目录列表', () => {
       http.get.mockImplementation((url, config) =>
         url.endsWith(endpoint) ? pending.promise : get(url, config),
       )
-      const wrapper = await mountPage(AppScrapePathes, http)
+      const wrapper = await mountPage(AppScrapePaths, http)
       await clickButton(wrapper, '关联同步目录')
       const dialog = wrapper.findComponent(ElDialog)
       const confirm = dialog.findAll('button').find((button) => button.text() === '确定')!
@@ -820,7 +820,7 @@ describe('刮削目录列表', () => {
           ? Promise.reject(failure(403, '请求安全校验失败', 'CSRF_TOKEN_INVALID'))
           : get(url, config),
       )
-      const wrapper = await mountPage(AppScrapePathes, http)
+      const wrapper = await mountPage(AppScrapePaths, http)
       await clickButton(wrapper, '关联同步目录')
       const dialog = wrapper.findComponent(ElDialog)
       expect(dialog.text()).toContain('请求安全校验失败')
@@ -865,7 +865,7 @@ describe('刮削目录列表', () => {
             : Promise.resolve(success([9]))
         return get(url, config)
       })
-      const wrapper = await mountPage(AppScrapePathes, http)
+      const wrapper = await mountPage(AppScrapePaths, http)
       const openButtons = wrapper
         .findAll('button')
         .filter((button) => button.attributes('aria-label') === '关联同步目录')
@@ -904,7 +904,7 @@ describe('刮削目录列表', () => {
     const pending = createDeferred<ReturnType<typeof success>>()
     const http = createHTTP({ ...directory, source_type: '115' })
     http.post.mockReturnValueOnce(pending.promise)
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
     await clickButton(dialog, '确定')
@@ -928,7 +928,7 @@ describe('刮削目录列表', () => {
       if (url.endsWith('/sync/path-list')) return ++calls === 1 ? first.promise : second.promise
       return get(url, config)
     })
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
     await clickButton(dialog, '取消')
@@ -955,7 +955,7 @@ describe('刮削目录列表', () => {
     http.get.mockImplementation((url, config) =>
       url.endsWith('/scrape/sync-paths') ? Promise.reject(error) : get(url, config),
     )
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
     const confirm = dialog.findAll('button').find((button) => button.text() === '确定')!
@@ -974,7 +974,7 @@ describe('刮削目录列表', () => {
     http.get.mockImplementation((url, config) =>
       url.endsWith('/scrape/sync-paths') ? pending.promise : get(url, config),
     )
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     await clickButton(wrapper, '关联同步目录')
     wrapper.unmount()
     pending.resolve({
@@ -994,7 +994,7 @@ describe('刮削目录列表', () => {
 
   it('停止触发按钮使用 warning 语义、独立定时开关具备可访问名称且关联弹窗标题统一为关联同步目录', async () => {
     const http = createHTTP({ ...directory, source_type: '115', is_running: 2 })
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     expect(wrapper.get('button[aria-label="停止刮削"]').classes()).toContain('el-button--warning')
     expect(wrapper.getComponent(ElSwitch).props('ariaLabel')).toBe('定时任务')
     expect(wrapper.find('input[role="switch"][aria-label="定时任务"]').exists()).toBe(true)
@@ -1016,7 +1016,7 @@ describe('刮削目录列表', () => {
       url.endsWith('/scrape/paths') ? Promise.resolve(success(rows)) : baseGet(url, config),
     )
 
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
     const initialReads = http.get.mock.calls.length
     expect(wrapper.findAll('.path-card')).toHaveLength(2)
 
@@ -1072,7 +1072,7 @@ describe('刮削目录列表', () => {
         if (kind === 'failure') throw failure(500, 'late start error')
         return success()
       })
-      const wrapper = await mountPage(AppScrapePathes, http)
+      const wrapper = await mountPage(AppScrapePaths, http)
       const readsBeforeActions = http.get.mock.calls.length
 
       await confirmDelete(wrapper)
@@ -1110,7 +1110,7 @@ describe('刮削目录列表', () => {
       await stopPending.promise
       throw failure(500, 'late stop error')
     })
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
 
     await confirmStop(wrapper)
     wrapper.unmount()
@@ -1134,7 +1134,7 @@ describe('刮削目录列表', () => {
       await cronDeferred.promise
       throw failure(500, '切换定时任务失败')
     })
-    const wrapper = await mountPage(AppScrapePathes, http)
+    const wrapper = await mountPage(AppScrapePaths, http)
 
     expect(wrapper.text()).toContain('不整理')
 

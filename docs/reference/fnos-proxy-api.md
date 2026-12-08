@@ -1,16 +1,16 @@
 # 飞牛影视反代 API
 
-> 职责：定义飞牛影视反代的配置 API、运行状态和播放接管边界。
+> 职责：定义飞牛影视反代的配置 API、运行状态、兼容与原生播放接管／回退、兼容条目时长校正、预加载观察与来源缓存契约。
 >
-> 权威范围：本文档维护接口与跨模块不变量；配置步骤、证书和网络部署见 [飞牛影视反代运维](../operations/fnos-proxy.md)，持久化结构见 [数据库 schema](database-schema.md#fnos_proxy_configs)。
+> 权威范围：本文档维护接口契约、接管判定与跨模块不变量；部署、证书与端口运维见 [飞牛影视反代运维](../operations/fnos-proxy.md)，持久化表结构见 [`fnos_proxy_configs`](database-schema.md#fnos_proxy_configs)，预加载通用预算、排队与重试见 [播放直链与预加载](../architecture/playback-and-preload.md#strm-播放链接预加载)。
 >
-> 修改时机：修改配置字段、状态语义、鉴权、接管路由、来源缓存或内部转交规则时必须同步更新。
+> 修改时机：修改配置字段、运行状态、鉴权、接管路由、来源缓存、预加载观察或内部转交规则时同步更新本文档。
 >
-> 相关代码：`backend/internal/controllers/fnos_proxy.go`、`backend/internal/requests/fnos_proxy.go`、`backend/internal/models/fnos_proxy_config.go`、`backend/internal/fnosproxy/`、`backend/internal/app/proxies.go`、`frontend/src/api/fnosProxy.ts`。
+> 相关代码：`backend/internal/web/controllers/{fnos_proxy,download_proxy}.go`、`backend/internal/web/requests/fnos_proxy.go`、`backend/internal/models/fnos_proxy_config.go`、`backend/internal/proxy/{fnos,emby302,http,playback}/`、`backend/internal/app/proxies.go`、`backend/internal/backup/`、`frontend/src/api/fnosProxy.ts`、`frontend/src/components/media-library/FnosProxySettings.vue`。
 
 ## 管理入口和鉴权
 
-主站提供以下接口，使用现有 QMediaSync 管理 API 认证与浏览器写入保护，不接受飞牛影视登录态代替 QMediaSync 身份：
+主站提供以下配置接口，统一使用 QMediaSync 管理 API 认证与浏览器写入保护（不接受飞牛登录态替代），独立飞牛反代端口不挂载主站管理 API：
 
 ```http
 GET /api/setting/fnos-proxy
@@ -18,9 +18,9 @@ POST /api/setting/fnos-proxy
 Content-Type: application/json
 ```
 
-`GET /api/setting/fnos-proxy` 允许浏览器会话（JWT Cookie）或 API Key 访问；`POST /api/setting/fnos-proxy` 叠加 `RequireSessionAuthMiddleware`，仅允许浏览器登录会话写入（使用 API Key 调用返回 HTTP `403` 与 `FORBIDDEN`）。认证、Cookie、API Key、来源和 CSRF 的通用规则见 [认证会话](../architecture/authentication-sessions.md)。独立飞牛反代端口不挂载 QMediaSync 的管理 API。
-
-GET 只读取配置和进程运行状态，不创建默认记录。POST 先原子保存单实例配置，再调用服务的 `Apply`，返回 `data.config` 与实际 `data.runtime`；普通保存无需重启 QMediaSync。读取和成功保存的响应带 `Cache-Control: no-store, private`。
+- `GET` 允许浏览器会话（JWT Cookie）或 API Key 访问，仅读取当前配置与进程运行状态，不主动创建默认记录。
+- `POST` 叠加 `RequireSessionAuthMiddleware`，仅允许浏览器登录会话写入并受 CSRF 校验保护（API Key 调用返回 `403 / FORBIDDEN`，见 [认证与浏览器会话](../architecture/authentication-sessions.md)）。
+- `POST` 先原子保存单实例配置再调用服务 `Apply`，返回 `data.config` 与实际 `data.runtime`（普通保存无需重启 QMediaSync）；`GET` 与成功 `POST` 均返回 `Cache-Control: no-store, private`。
 
 ## 保存字段
 
@@ -29,26 +29,25 @@ GET 只读取配置和进程运行状态，不创建默认记录。POST 先原�
   "enabled": true,
   "fnos_url": "http://fnos-video:8005",
   "path_mappings": [
-    {"fnos_root": "/vol1/media/strm", "local_root": "/media/strm"}
+    { "fnos_root": "/vol1/media/strm", "local_root": "/media/strm" }
   ]
 }
 ```
 
-| 字段 | 语义与校验 |
-| --- | --- |
-| `enabled` | 默认 `false`；保存后启用或关闭飞牛影视反代。关闭状态不启动飞牛监听器或专用后台任务 |
-| `fnos_url` | 飞牛影视根地址；启用时必填 HTTP(S) 地址，不含账号密码、路径、查询参数或 fragment；保存时去掉首尾空白及末尾 `/` |
-| `path_mappings` | 完整映射数组，最多 64 条；`[]` 清空。不包含 `sync_path_id`，不关联 Emby 删除权限 |
-| `path_mappings[].fnos_root` | 飞牛影视实际看到的 STRM 绝对根目录，支持 POSIX、Windows 盘符和 UNC 路径；不能重复或重叠 |
-| `path_mappings[].local_root` | QMediaSync 运行系统可访问的绝对根目录；Docker 中为容器内路径 |
+|字段|语义与校验|
+|---|---|
+|`enabled`|默认 `false`；关闭时不启动飞牛监听器或专用后台任务，但仍校验保留的非空 `fnos_url` 与映射|
+|`fnos_url`|飞牛影视根地址；启用时必填 HTTP(S) 地址，禁止账号密码、路径、查询参数或 Fragment；保存时去首尾空白与末尾 `/`，拒绝指向本反代或主站/Emby302 的回环配置|
+|`path_mappings`|全量替换数组，最多 `64` 条（`[]` 清空；不含 `sync_path_id`，不关联 Emby 删除权限）；损坏的已有映射 JSON 报错而不按默认值覆盖|
+|`path_mappings[].fnos_root`|飞牛实际看到的 STRM 绝对根目录（支持 POSIX、Windows 盘符与 UNC 路径；按路径组件匹配而非字符串前缀；禁止重复或重叠）|
+|`path_mappings[].local_root`|QMediaSync 运行系统可访问的绝对根目录（Docker 中为容器内路径；禁 `.`、`..` 或控制字符）|
 
-保存 Body 限制为 128 KiB，超限返回 HTTP `413`；该限制不适用于视频流。根路径不得包含 `.`、`..` 或控制字符；路径按组件匹配，不使用普通字符串前缀换根。关闭整个功能仍校验保留的非空地址和映射，拒绝明显指向本反代或本机主站、Emby 的上游配置。监听固定使用 HTTP `9005`、HTTPS `9006`，不属于保存字段；启动与保存共用保留端口和本机上游回环校验；即使已存配置来自恢复或主站后来调整端口，飞牛也不得先占用主站或 Emby302 的配置端口。实际外部端口占用在应用配置时确认。
-
-这是整份配置的保存接口；调用方应提交全部业务字段，不能把省略字段当作局部更新。布尔 `false` 和空映射必须实际入库；损坏的已存映射 JSON 返回错误，不按默认值覆盖。不增加自定义端口、HTTPS 开关或证书字段。
+- 保存接口为整份全量提交（布尔 `false` 与 `[]` 须实际入库）；请求体限 **`128 KiB`**（超限返回 HTTP `413`，不影响视频流）。
+- 监听器固定使用 HTTP **`9005`**、HTTPS **`9006`**（不可自定义端口、HTTPS 开关或证书字段）；启动与保存共用保留端口校验，绝不占用主站或 Emby302 已配置端口。
 
 ## 响应与运行状态
 
-响应使用 [公共 JSON 包络](api-response.md)，保存成功为 HTTP `200`。以下省略配置记录的主键与时间元字段：
+遵循 [API 响应包络](api-response.md)，保存成功为 HTTP `200`：
 
 ```json
 {
@@ -72,88 +71,50 @@ GET 只读取配置和进程运行状态，不创建默认记录。POST 先原�
 }
 ```
 
-| 运行字段 | 含义 |
-| --- | --- |
-| `running` | 当前实例 HTTP 已运行；不是已保存的启用开关，HTTPS 单独失败时仍可为 `true` |
-| `listen_port` | 当前实际 HTTP 端口；未运行为 `0` |
-| `https_enabled` | 当前实际提供 HTTPS；不能由证书文件存在或管理页面协议推断 |
-| `https_port` | 当前实际 HTTPS 端口；未运行或仅 HTTP 时为 `0` |
-| `restart_required` | 遗留字段名，表示已保存配置与当前运行实例未一致；前端提示“未应用／再次保存”，不作为普通保存必须重启的依据 |
-| `last_error` | 脱敏的实例启动或运行错误；不包含凭据、私钥和证书内容 |
+|运行字段|含义|
+|---|---|
+|`running`|当前实例 HTTP 已运行（不是启用开关；HTTPS 单独失败时仍可为 `true`）|
+|`listen_port` / `https_port`|实际提供的 HTTP / HTTPS 端口；未监听时为 `0`|
+|`https_enabled`|是否实际提供 HTTPS（不可由证书文件存在或页面协议推断）|
+|`restart_required`|已保存配置与当前运行实例是否不一致（前端提示「未应用／再次保存」，非普通保存需重启标志）|
+|`last_error`|脱敏的实例启动或运行错误（不含凭据、私钥和证书内容）|
 
-未保存过时返回功能关闭、空地址和空映射，未运行的端口为 `0`。启用后 HTTP 固定监听 `9005`；主站证书和私钥两文件均存在时自动尝试附加 HTTPS `9006`，缺任一文件仅运行 HTTP。证书无效、不可读或 HTTPS 绑定失败时，保留 HTTP 并在 `last_error` 报告 HTTPS 问题；HTTP 绑定失败才使飞牛模块停止。主站和 Emby302 不受影响，页面依据实际运行字段显示状态标记和必要的错误／未应用提示，不生成连接地址示例；保存结果在保存按钮附近展示。
-
-绑定或字段校验错误返回 HTTP `400`；读取或保存数据库失败返回 HTTP `500` 的安全错误包络。数据库保存失败不改变运行服务；数据库已保存但 Apply 失败仍返回成功包络，携带已保存配置、实际运行状态和顶层安全 `warnings`，页面显示“已保存但未完全应用”警告。不能把此响应描述为未保存，运行状态仍以 `runtime` 判断。新实例校验和传输构造在停止旧实例前完成，此阶段失败时旧实例仍可能运行，但新配置未应用，应结合 `restart_required` 和 `last_error` 判断；进入切换后失败不自动回退旧配置。修正原因后再次保存重试。
-
-同一健康配置重复保存不重建实例，也不打断播放。启停、上游或映射变化需要重建飞牛模块，会中断本模块在途播放及 WebSocket 并清空来源缓存，主站和 Emby302 不重启。HTTPS 失败等非健康状态可通过再次保存重试；对于已开启 HTTPS `9006` 监听的运行实例，替换或续期磁盘上的 `server.crt`／`server.key` 会经共享 `proxyhttp.CertReloader` 自动热重载，无需重启 QMediaSync，仅在仅 HTTP 实例首次从无到有新增证书开启 HTTPS 监听时需要重启。Apply 受恢复维护门禁约束，不能用普通保存绕过恢复完成后必须重启的流程。
+- **保存与应用分离**：绑定/字段校验错返回 `400`；DB 读写失败返回 `500`（不改变运行服务）。DB 提交成功但 `Apply` 失败仍返回 `200` + 已保存 `config`、真实 `runtime` 与顶层 `warnings`（「已保存但未完全应用」）。新实例校验与传输构造先于停止旧实例（进入切换后失败不自动回退旧配置，需结合 `restart_required`/`last_error` 修正重试）。
+- **监听器与热重载**：启用后固定监听 HTTP `9005`，当主站证书和私钥两文件均存在时自动尝试监听 HTTPS `9006`。证书无效或 HTTPS 绑定失败时保持 HTTP 运行并在 `last_error` 报告（仅 HTTP 绑定失败使飞牛模块停止；均不影响主站与 Emby302）。同健康配置重复保存不重建实例；启停、上游或映射变化仅重建飞牛模块、中断本模块流/WS 并清空来源缓存。已开启 `9006` 监听时替换磁盘 `server.crt`/`server.key` 经共享 `proxyhttp.CertReloader` 自动热重载（仅从纯 HTTP 首次新增证书启用 HTTPS 时需重启）。`Apply` 受数据库恢复维护门禁约束。
 
 ## 播放接管与回退
 
-除下表及下文的兼容条目时长校正外，普通页面、API、图片、字幕内容、非 STRM 视频和升级连接透传。接管覆盖 Emby 兼容 STRM 链路和已经核对的原生网页接口：
+除下表接管入口与兼容条目时长校正外，普通页面、API、图片、字幕内容、非 STRM 视频和 WebSocket 升级连接均原样透传（原生网页接管适配飞牛影视 0.9.8 / 服务版本 0.8.43 已知响应）：
 
-| 入口 | 行为 |
-| --- | --- |
-| `[/emby]/Items/{id}/PlaybackInfo` GET／POST | 只改写已经安全定位并解析成功的 STRM 媒体源，保留其他媒体源和未知字段 |
-| `[/emby]/Videos/{id}/stream`、`original` 及兼容后缀 | 当前用户和准确媒体源核验后尝试接管 |
-| `master.m3u8` | 仅接管已确认的目标 STRM，不劫持所有 HLS |
-| `[/emby]/Items/{id}/Download`、`File` GET／HEAD | 使用相同的权限、媒体源和路径核验，并额外尊重用户的禁止下载设置 |
-| `POST /v/api/v1/stream` | 原生请求先交给飞牛验签和授权；确认本次 STRM 源后，内部取链或复用第三方预加载缓存改写直接播放 URL |
+|入口|行为|
+|---|---|
+|`[/emby]/Items/{id}/PlaybackInfo` GET／POST|仅改写已经安全定位并解析成功的 STRM 媒体源，保留其余媒体源和未知字段；成功改写后强制设置 `Cache-Control: no-store, private`|
+|`[/emby]/Videos/{id}/stream`、`original` 及兼容后缀|核验当前用户和准确 `MediaSourceId` 后尝试接管|
+|`master.m3u8`|仅接管已确认的目标 STRM，不劫持所有 HLS|
+|`[/emby]/Items/{id}/Download`、`File` GET／HEAD|沿用权限、媒体源和路径核验，并额外尊重用户的 `EnableContentDownloading=false` 禁止下载策略|
+|`POST /v/api/v1/stream`|原生请求先交飞牛验签授权；确认本次 STRM 源后内部取链或复用第三方预加载缓存改写直接播放 URL|
 
-已知兼容路由规范化 `/emby` 前缀，包括电视剧的 `/Shows/{id}/Seasons` 和 `/Shows/{id}/Episodes`，保留查询参数；不给所有原生 API 和静态资源添加前缀。原生网页接管针对飞牛影视 0.9.8、服务版本 0.8.43 的已知响应，不代表所有播放接口、版本和客户端已覆盖。
+### 兼容协议检验、外挂字幕与内部转交
 
-飞牛影视 0.9.8 的兼容协议中，条目 `ItemID` 与媒体源 `MediaSourceId` 可能不同。GET PlaybackInfo 必须保留客户端请求的准确 `MediaSourceId`，不能用条目 ID 替换或省略；改写后的取流路径仍使用原条目 ID，查询参数使用已经核验的源 ID。条目查询返回 HTTP `200` 但对象为空也不视为授权成功。某些 POST PlaybackInfo 请求在上游落入 SPA 并返回 HTML，此时保留原响应，不改成 GET 重试，也不合成上游不支持的播放信息。本功能不代替飞牛补齐客户端协议能力，这些版本事实不代表所有设备链路已验收。
-
-兼容协议中，当前用户策略明确禁用账号、禁止媒体播放或强制远程来源转码时，不改写直播放能力，也不接管取流，交回上游执行原策略。Download／File 还检查 `EnableContentDownloading=false`；播放权限不能替代下载许可。查询参数 `PlayMethod=Transcode` 或 `static=false`（名称和值均忽略大小写），以及重复或大小写冲突的这两类参数，在 PlaybackInfo 改写前和取流前均排除，保留上游响应与转码能力；不因先改写为 `static=true` 丢失客户端意图。其他歧义参数和未经核验的媒体源同样不切换为直连。原生请求沿用飞牛本次验签、授权和播放策略结果，见下文。
-
-GET／POST PlaybackInfo 以及取流入口同时检查查询参数 `EnableDirectPlay` 和 `EnableDirectStream`（名称和值忽略大小写）：缺省或唯一的 `true` 允许继续核验，任一为 `false`、空值、其他值、重复或大小写冲突时保留上游响应与转码能力。
-
-POST PlaybackInfo 还检查 JSON 顶层的这两个标记（字段名忽略大小写）：任一为 `false`、非布尔值或重复出现时，保留上游响应与转码能力。除空白请求体外，无法解析为唯一 JSON 对象时同样透传；缺省标记或两项均为 `true` 不因此阻止接管。检查复用有大小限制的原始请求体缓冲，不改写发往飞牛的请求字节或未知字段。
-
-兼容 PlaybackInfo 成功改写后统一设置 `Cache-Control: no-store, private`，覆盖上游可能允许公共缓存的策略，避免改写地址中的当前用户凭据进入共享缓存；未改写的响应保留上游缓存策略。
-
-成功接管的 STRM 源还补齐缺少 `DeliveryUrl` 的外挂字幕投递信息，使用原条目 ID 和已核验源 ID：`/Videos/{itemID}/{sourceID}/Subtitles/{index}/0/Stream.{format}?api_key=...`。复用本次唯一有效 Token 并编码查询参数，不生成飞牛凭据；缺 Token、索引不是非负整数或超过 32 位有符号范围时跳过。支持 SubRip／SRT、ASS／SSA、WebVTT／VTT 和 PGS／SUP；SubRip 使用 `.srt`，PGS 使用 `.sup` 且不标记为文本。设置 `DeliveryMethod=External`、`SupportsExternalStream=true` 和与格式一致的文本标记；已有非空投递地址、内嵌字幕、未知格式及未接管源保持原值。字幕内容仍由飞牛按本次凭据提供，不访问外部字幕或新增字幕代理。
-
-当前用户已授权响应中明确给出的第三方 HTTP(S) 源可直接使用，不要求 QMediaSync 账本或本地挂载。需要读取本地 STRM 补全 URL 或确认自有源时，显式映射优先；无映射时只读已知输出根中的相同绝对路径，或使用可靠来源身份唯一确认的有限候选。已知输出根复用同步目录保存的原始组件，115 字面分隔符按实际本地名称计算；沿用原查询，不增加 SQL 次数或网盘请求。仅同名、仅唯一文件或路径相似不能证明对应关系。无法确认、无权限、文件不可读、不是 STRM 或格式不能改写时保留上游行为，不假装接管成功。受限目录读取阻止路径穿越和链接逃逸，文件上限 64 KiB，并核对读取前后身份和状态。
-
-QMediaSync 运行于 Windows 时，合法正斜杠或混合分隔符的输出根与绝对 STRM 路径，先校验原始组件，再规范化临时副本。原有显式映射、直接定位及可靠身份查找的成功顺序保持不变；仅原流程不具备身份查找条件或身份查询明确没有候选时，补一次已知输出根内的规范化直接定位。映射命中但不可读、原直接候选读取失败、身份冲突、查询错误、取消或安全校验失败，不改到其他位置重试。补充定位仍复用受限读取；不枚举目录、不重复身份查询、不请求网盘。根可带合法末尾目录分隔符，文件路径不能带末尾目录分隔符；POSIX 规则不扩大。
-
-STRM 的单行 HTTP(S) 地址可带一层成对双引号、单引号或反引号。只移除这一层包裹，不清理地址内部字符或重排签名；不匹配、嵌套包裹及多个不同地址仍拒绝。原生成功响应返回相同包裹时，先按同一规则解析；涉及本地文件读取时与 STRM 地址精确核对，已授权第三方源则按本次准确来源核对。权限及源身份要求不变。
-
-已确认属于当前实例的 URL 内部交给既有 `/115/url/...`、`/115/newurl`、`/baidupan/url/...`、`/openlist/url` 处理器，保留 UA、取链缓存、播放模式和多端播放决策。复用的 OpenList、百度网盘取链处理器将请求 context 传给实际文件详情请求；OpenList 重试和百度缓存锁等待同样响应取消，原生元数据超时、客户端取消和实例停止可中断当前出站请求与等待。百度请求取消后不采纳迟到的成功结果，不回填该结果的直链缓存或返回播放跳转；OpenList 认证刷新仍遵循既有共享刷新生命周期。播放器无需访问 STRM 中的 QMediaSync 内网主机。清除飞牛认证头和 Cookie 后转交；不把整个主站开放到飞牛端口。既有相对 `/proxy-115` 结果仅对这个确切路由继续复用原代理安全检查。
-
-主站既有 `/proxy-115` 路由仍为 GET；应用入口为飞牛内部转交单独分发 GET／HEAD 并调用共享 `controllers.Proxy115`，不新增主站 HEAD 公共路由。这个不访问数据库的视频入口在转发前重新检查恢复维护准入，通过后立即释放许可，不再经过覆盖整个请求的主站维护中间件；维护开始后仍拒绝新转发，其他内部取链入口仍沿用主站门禁。共享处理器向网盘保留 HEAD、状态和响应头，不读取或发送视频 Body，原 GET 仍流式转发；两种方法都传播请求 context，客户端取消或实例停止会取消出站请求。Cookie 和重定向白名单规则不变，契约见 [下载代理](../architecture/authentication-sessions.md#api-key路由权限分层可信代理与下载代理)。
-
-内部 115 取链的缓存有效性 HEAD 检查也继承请求 context，使客户端取消、元数据期限和实例切换能中断校验；取消不作为缓存链接失效，不因此删缓存、重新取链或继续播放跳转。共享校验边界见 [115 STRM 直链解析](../architecture/upload-and-strm-processing.md#115-strm-直链解析)。
-
-其他 HTTP(S) URL 优先复用规范化源 URL 与完整 UA 的预加载缓存；同键后台解析已开始时，只等待该轮原 10 秒预算内的剩余时间。没有在途任务或未取得结果时按完整原地址跳转，不新增前台解析或代下载。播放器仍须能访问实际返回的外部 STRM 地址或最终 CDN；本实例入口私有可由内部转交解决，任意外部私有地址不能据此自动变成可用代理。
-
-正式跳转实际采用第三方缓存，或原生响应采用缓存并完成播放 URL 改写时，记录播放缓存命中 `INFO`；后台读取缓存、取消和未改写响应不记录此消息。日志字段与去重范围见 [日志行为](../operations/configuration.md#日志行为与脱敏)。
+- **路由前缀与 ID 保留**：已知兼容路由（含 `/Shows/{id}/Seasons`、`/Shows/{id}/Episodes`）规范化 `/emby` 前缀并保留查询参数（不给所有原生 API 与静态资源加前缀）。飞牛 0.9.8 中 `ItemID` 与 `MediaSourceId` 可能不同：GET `PlaybackInfo` 与取流保留客户端准确 `MediaSourceId`；条目查询 `200` 空对象不视为授权成功；POST `PlaybackInfo` 落入 SPA 返回 HTML 时保留原响应，不改 GET 重试也不合成播放信息。
+- **回退条件与请求检查**：当前用户被禁用、禁播或强制远程转码时不改写直放能力并交回上游。GET/POST `PlaybackInfo` 与取流入口均检查查询参数 `PlayMethod=Transcode`、`static=false`、`EnableDirectPlay`、`EnableDirectStream`（忽略大小写；出现 `false`、空值、非法值、重复或大小写冲突时一律保留上游响应与转码能力）。POST `PlaybackInfo` 额外复用有界原始体缓冲检查顶层同名 JSON 字段（非布尔、重复或非空白非唯一 JSON 对象均透传，不改动发往飞牛的字节或未知字段）。成功改写后强制 `Cache-Control: no-store, private`，回退保持上游缓存头。
+- **外挂字幕补齐**：成功接管的 STRM 源缺少 `DeliveryUrl` 且有唯一有效 Token 与 32 位非负整数索引时，补齐 `/Videos/{itemID}/{sourceID}/Subtitles/{index}/0/Stream.{format}?api_key=...`（设 `DeliveryMethod=External`、`SupportsExternalStream=true` 与匹配格式文本标记；支持 `srt`/SubRip、`ass`/`ssa`、`vtt`/WebVTT、`sup`/PGS，其中 `sup` 不标文本）。已有非空地址、内嵌字幕、未知格式或未接管源保留原值；字幕内容仍由飞牛提供，不新增字幕代理。
+- **STRM 安全定位与本地读取**：已授权第三方 HTTP(S) 源可直接使用。需读取本地 `.strm` 时 `path_mappings` 优先，其次仅读已知 `SyncPath` 输出根中同绝对路径或唯一可信身份候选（复用已存原始组件与 115 字面分隔符；不增加 SQL/网盘请求、禁仅凭同名/路径相似猜测）。Windows 下合法正斜杠/混合分隔符路径先校验原始组件，并在既无身份条件或无身份候选时兜底规范化临时副本直接定位（不改变既有成功顺序，且读取错误或身份冲突不重试其他位置）。受限打开防穿越与符号链接逃逸、上限 **`64 KiB`** 核对前后文件身份。STRM 单行 HTTP(S) URL 可去一层成对 `"..."`、`'` 或 `` ` `` 包裹（不匹配/嵌套/多地址均拒绝）。
+- **内部取链转交与代理**：确认归属本实例的 STRM 清除飞牛认证头与 Cookie 后，内部转交既有 `/115/url/...`、`/115/newurl`、`/baidupan/url/...`、`/openlist/url`（保留 UA、取链缓存与多端决策；传播请求 `context` 以支持取消/超限中止 OpenList 重试与百度缓存锁等待，百度取消不回填缓存；相对 `/proxy-115` 复用原安全校验）。主站保持 GET 路由而 `backend/internal/app/proxies.go` 为飞牛内部转交单独分发 GET/HEAD 至共享 `controllers.Proxy115`（转交前仅短校验恢复维护许可并立即释放，不持覆盖整个视频流的 DB 维护锁；契约见 [下载代理](../architecture/authentication-sessions.md#api-key路由权限分层可信代理与下载代理)）。115 缓存 HEAD 检查亦继承请求 `context`，取消不删除有效缓存（见 [115 STRM 直链解析](../architecture/playback-and-preload.md#115-strm-直链解析)）。第三方 HTTP(S) 源优先复用规范化源 URL + 完整 UA 预加载缓存（同键后台已启动仅等 10s 原预算剩余时间）；命中实际改写跳转或直链时记录 `INFO`（脱敏边界见 [日志行为与脱敏](../operations/configuration.md#日志行为与脱敏)）。
 
 ### 兼容条目时长
 
-`GET [/emby]/Items/{id}`、`/Users/{uid}/Items/{id}` 及 `/Items`、`/Users/{uid}/Items`、`/Shows/{series}/Episodes` 的 HTTP 200 JSON 响应，仅在电影／单集含唯一合法 STRM 媒体源、该源已有非空视频编码和正整数 `RunTimeTicks`（不超过 24 小时）时，将条目级 `RunTimeTicks` 对齐到该源。详情还须匹配请求的准确条目 ID。未探测的占位时长、多源、非 STRM、父级条目或缺资料均不校正；不从 NFO 猜时长，不主动探测，不额外请求媒体信息，也不写回飞牛数据库。此行为独立于预加载开关，原生时长和进度接口仍透传。
-
-读取及解压各限制为 2 MiB，列表最多处理 256 项，回源及读取使用 30 秒元数据期限；超限、HTML、空对象、非法 JSON／压缩和失败响应保留原内容。校正保留媒体源时长、未知字段的数值精度及列表顺序／计数；成功改写移除失效的压缩／校验头并设为 `no-store, private`，未改写保留原缓存策略。
+- `GET [/emby]/Items/{id}`、`/Users/{uid}/Items/{id}`、`/Items`、`/Users/{uid}/Items`、`/Shows/{series}/Episodes` 的 `200` JSON 响应，读取与解压各限 **`2 MiB`**、列表最多 **`256`** 项、回源与读取共用 **`30s`** 元数据期限。
+- 仅在电影/单集含唯一合法 STRM 源且该源已有非空视频编码与正整数 `RunTimeTicks`（不超过 24 小时）时对齐条目级 `RunTimeTicks`（独立于预加载开关；保留媒体源、大整数精度与列表顺序；成功移除旧压缩/校验头并设 `no-store, private`）。未探测占位时长、多源、父级、HTML、空对象、超限或原生时长接口原样保留。
 
 ### 原生网页播放
 
-`POST /v/api/v1/stream` 的请求体、原生 `Authorization` 和 `authx` 签名原样透传，不生成签名、不跨接口重放，也不建立管理员代登录。回源、响应读取及内部取链共用从回源前开始的 30 秒元数据超时，普通页面和视频流不使用此超时。只有 HTTP 200 且业务 `code=0` 的成功响应可以进入识别；失败、HTML、未知压缩和不支持的格式保留原响应。
+- **`POST /v/api/v1/stream`**：原样透传请求体、原生 `Authorization` 与 `authx` 签名（禁自造签名或代登录），回源+读体+内部取链共用 **`30s`** 超时。仅处理 HTTP `200` 且 `code=0` 的 JSON 响应。
+- **识别条件**：`file_stream` 有 GUID/`.strm` 路径/`type=1`/`can_play=1`/无 `play_error`、`video_stream.media_guid` 匹配且为视频、`cloud_storage_info` 为未禁用的 STRM 来源（`cloud_storage_type=9001`）。仅处理 `direct_link_qualities[]` 中非 M3U8 且与本次已授权源一致的 URL。
+- **取链与改写**：归属本实例经内部 GET 读取重定向（仅采纳 HTTP(S) 或确切 `/proxy-115`，优先用响应中唯一合法播放 UA 缺省取入站 UA）；第三方 HTTP(S) 源命中规范化源 URL + 完整 UA 共享预加载缓存（同键在途仅等 10s 原预算剩余时间，未命中不前台新建解析且原响应保持字节不变，有效播放 UA 仍可按可靠身份关联学习）。改写仅替换 `direct_link_qualities[].url`（保留字幕/转码选项/未知字段、禁公共缓存、移去失效压缩/校验头；超 `2 MiB`、停服或恢复维护期间不改写）。
+- **进度与零时长限制**：`POST /v/api/v1/play/record` 与 `/play/info` 原样透传；飞牛网页对 `duration=0` 媒资会以 `min(ts, item.duration)` 归零恢复位置，生产反代不改写进度/时长或注入脚本。
 
-接管要求 `file_stream` 有准确文件 GUID、`.strm` 路径、`type=1`、`can_play=1` 且无 `play_error`；`video_stream.media_guid` 必须与该文件 GUID 相同且类型为视频；`cloud_storage_info` 明确为有效、未禁用的 STRM 来源（`cloud_storage_type=9001`）。只处理 `direct_link_qualities` 中明确非 M3U8、与本次已授权 STRM 源一致的 URL，不从客户端提供的任意路径或 URL 取链。已有合法第三方 HTTP(S) 源可直接用于预加载；缺 URL 时仍依照既有根目录、映射和受限文件读取确认内容，不扫描目录或推测生成器参数。
-
-需要本地文件确认的来源继续复用现有受限路径与来源缓存流程，原生与兼容来源使用不同条目标识，当前会话的 `Authorization` 只以指纹隔离该来源缓存。第三方最终链接缓存另按源 URL 和完整有效 UA 与正式播放共享。每次 POST 都重新经过飞牛授权；缓存不能代替本次响应的许可、来源或必要文件状态核验。
-
-确认 URL 属于当前 QMediaSync 实例后，按 GET 内部调用既有取链处理器，只读取其重定向，不跟随 CDN 或下载视频。第三方 HTTP(S) 源在预加载共享缓存命中时使用最终 URL；同键后台解析已开始时，只等待该轮原 10 秒预算内的剩余时间，未取得结果则保留原链接，不在前台新增第三方解析。优先使用飞牛成功响应中唯一有效的播放 `User-Agent`，缺省沿用入站 UA；歧义或非法 UA 不改写。仅采纳 HTTP(S) 跳转或通过既有参数校验的确切相对 `/proxy-115`，不创建新的通用视频代理路由。
-
-第三方缓存未命中时，原响应字节保持不变；本轮成功响应明确提供的合法播放 UA 仍可按现有可靠身份关联学习。没有显式播放 UA 时不补造映射，单独的原生 play/record 仍不能触发后继预加载。
-
-只有成功取链或第三方共享缓存命中后才替换本次 `direct_link_qualities[].url`；保留原生播放头、转码选项、字幕与未知字段，最终签名 CDN URL 仅按共享缓存的短期期限保留。第三方缓存未命中、取链失败、权限失败或来源不能核对时保留原响应。改写后的 JSON 移除失效的压缩与校验头，并禁止公共缓存；超出 2 MiB 的响应原样回放。停止或数据库恢复维护期间不能用来源缓存继续内部取链。
-
-暂停、继续和正常返回播放详情页仍由飞牛网页处理，`POST /v/api/v1/play/record` 的播放位置及 `POST /v/api/v1/play/info` 的进度读取原样透传，不新增停止接口或补造进度记录。暂停期间仍可能有原生 `/stream` 查询与进度上报，不能仅凭请求发生在暂停后就认定是一次新的播放。实机已验证暂停后进度不变、继续播放及正常退出，飞牛能保存并返回进度；同一真实 STRM 的飞牛媒体时长为 `0`，网页在构造播放器前以 `min(ts, item.duration)` 限制进度，导致保存位置被归零。实机浏览器对照中保持 `ts=420`，原时长 `0` 时从头播放，仅临时将 `item.duration` 修正为视频实际时长约 1625 秒即可从 420 秒续播。该实验定位了飞牛网页对零时长媒体的处理，生产反代不改写原生进度或时长，也不注入网页脚本；此类媒体的自动续播仍需飞牛正确识别时长。上报成功和网页实际恢复播放位置须分别验证。
-
-### 兼容列表查询
-
-飞牛影视 0.9.8 的用户媒体库列表应使用 `/Users/{userID}/Items`，明确提供 `ParentId`、非空 `Fields` 和正数 `Limit`，按需带 `StartIndex`。实机中缺少 `Limit` 可返回非零 `TotalRecordCount` 但 `Items=[]`，省略或留空 `Fields` 则可返回 HTTP 400；反代保留该上游行为，不擅自补页大小或改变列表成员。条目时长仅按上述唯一已探测 STRM 源规则校正。
+### 兼容列表查询（飞牛 0.9.8 实机约束）
 
 ```text
 /Users/{userID}/Items?ParentId={libraryID}&Fields=Path,MediaSources&Limit=20&StartIndex=0
@@ -161,71 +122,41 @@ STRM 的单行 HTTP(S) 地址可带一层成对双引号、单引号或反引号
 /Shows/{seriesID}/Episodes?UserId={userID}&SeasonId={seasonID}&Fields=Path,MediaSources&Limit=20&StartIndex=0
 ```
 
-电视剧、季和单集按上述对应接口逐层查询；通用 Items 接口以电视剧或季作为 `ParentId`、或者不指定媒体库而直接全局递归，在该版本可返回空列表。实机已核对电影分页及电视剧层级，原生与反代一致；不能据此合成缺失媒体、替换上游权限或添加媒体库扫描。
+- 必须传 `ParentId`、非空 `Fields` 与正 `Limit`（缺 `Limit` 可致 `TotalRecordCount>0` 但 `Items=[]`，缺 `Fields` 可返回 `400`）；剧集/季须逐层查询（以剧/季做通用 `Items` 的 `ParentId` 可返回空），反代不自行补页大小或全局递归。
 
 ## 预加载观察与限制
 
-STRM 预加载由全局 `settings.strm_preload_enabled` 控制，飞牛配置不新增同名字段或公开预加载接口。总预算、最终普通 GET、账号并发、动态窗口、错误冷却和普通播放接手统一遵循 [预加载契约](../architecture/upload-and-strm-processing.md#strm-播放链接预加载)。自然资料关联保留 60 秒，资料齐全即处理，不等待窗口结束或延长候选／执行期限。观察只读有界响应快照和已核验的源，不把请求／响应对象交给后台，也不改变原请求字节、上游权限或业务码。
+STRM 预加载受全局 `settings.strm_preload_enabled` 控制（预算、账户并发、动态窗口、错误冷却与接手规则见 [STRM 播放链接预加载](../architecture/playback-and-preload.md#strm-播放链接预加载)）：
 
-QMediaSync 自有接口保留内部转交、账号和原缓存规则；第三方 HTTP(S) STRM 走通用有界跳转解析，已有授权 URL 不要求 QMediaSync 账本、userid／pickcode 或完整 codec／时长资料。第三方后台解析可能访问最终视频服务，飞牛凭据不转发给该服务。兼容取流与原生 `direct_link_qualities` 均按规范化源 URL 和本次完整有效 UA 查询同一外部缓存；命中复用最终 URL，未命中保留原链接。缓存不替代当前用户、媒体源及播放许可核验，缺 URL 时保留现有安全补源与文件读取边界。
-
-兼容入口的认证描述、DeviceId／Client 解析与缺设备标识时的 Token＋完整 UA 临时隔离遵循上述契约，不要求特定播放器名称或 UUID 格式。明确身份冲突仍跳过；无 DeviceId 的兼容请求不使用跨次 UA 映射，下一项仍要求本次成功取流和可靠播放关联。原生 Cookie／裸 Authorization／Bearer 的既有核对规则保留，不能把原生会话凭据误当作 Emby 属性。
-
-详情、自然 play/info／PlaybackInfo 和 Episodes 请求在开始时登记完整控制 UA；版本变化即撤销旧映射关联和短期资料，旧版本慢响应不能重新填入。同一媒体的新成功详情会刷新自然资料观察时间；仍在等待的同项不重启防抖，已有重试额度也不重置。最新详情返回 401／403，或原生详情以 HTTP 200 明确返回 `can_play=0`、非空 `play_error` 时，撤销该设备对应的详情准备并清除旧详情、补源与原生关联资料，阻止旧资料重新提交或在途签名发布；迟到的拒绝不能撤销更新的成功详情。兼容入口的下一项 UA 必须来自当前 item、源和会话的成功真实取流；允许取流先发生，再由同源的播放开始补 SessionId。换 item、源或明确新会话后，尚未观察本次成功取流时跳过下一项的 UA 分支，详情回退继续生效。
-
-兼容单项 `GET [/emby]/Items/{id}`、`GET [/emby]/Users/{uid}/Items/{id}` 及正常 PlaybackInfo 的成功响应优先提供当前用户的源；电影／单集只准备当前项。无用户路径时仍以当前请求凭据核对用户和播放策略。显式 `UserId` 须唯一合法，有路径用户时须与其一致；短详情的显式身份不能借自然 PlaybackInfo 的已授权源跳过当前会话核对，列表提供的用户身份同样须核对。已知用户改变时撤销旧详情准备，旧签名不得发布。两种详情路径共享同一候选的防抖、冷却和重试额度；用户确认结果复用已有核验，不因路径切换重置额度。剧集／季只从已自然观察的 Episodes 中选择唯一明确的续播项：归属一致，且 `UserData.PlaybackPositionTicks>0`、`Played=false`；列表若指定 `UserId`，还须与当前用户一致。多项歧义时跳过，不主动查 NextUp／Resume 或猜首集。后继优先使用自然 `Shows/{series}/Episodes` 成功响应的可靠有序列表和当前锚点；拒绝带 `StartItemId`／`AdjacentTo`、倒序或未知排序的列表。本次飞牛版本会忽略部分游标，不能套用 Emby 的参数语义。可靠 `Sessions/Playing`／`Progress` 必须明确未暂停、同源时长及当前播放关联，才选择一个后继；跨季归属无法证明时跳过。详情、自然补源、有序列表及真实播放分别按请求开始序号核对响应；开始、进度、停止与真实播放共享播放顺序，旧成功或拒绝响应不会覆盖较新的暂停或停止，也不会撤销更新的详情准备；暂停证据缺失、移出提前窗口或播放关联失效会撤销后继准备。HTTP 200 HTML、空对象、未知 schema、非法压缩或超限响应不能作为候选或授权成功，不猜备用前缀反复请求。
-
-仅在当前剧集尚未观察到分集列表、已有本轮成功取流及可靠未暂停进度，并能确认用户、剧集和季时，可在既有预加载预算内补查一次 `Shows/{series}/Episodes`：限定当前 `UserId`、`SeasonId`，`Limit=64`，按 `IndexNumber` 升序，不分页、不重试列表。响应必须少于 64 项、索引严格递增、归属一致，并包含当前锚点和明确直接后继；已观察到空列表、末集或歧义列表时不兜底，浏览其他剧集列表不能清除该依据。飞牛 0.9.8 的 `TotalRecordCount` 可为当前页数量，满页即跳过，不据此认定完整。缺源时只允许既有预算支持的最终普通详情 GET，不触发冷源 PlaybackInfo。补查结果不写回自然列表，同一播放代次只尝试一次列表补查；仅在协调器接收入队后记录本轮机会，队列满等提交拒绝不消耗机会，可由后续合格进度再次提交。补查成功后的签名瞬时失败沿用[预加载重试契约](../architecture/upload-and-strm-processing.md#strm-播放链接预加载)：冷却至少 30 秒且收到新的合格进度后，在首次提交起的 `playback.URLCacheTTL` 内复用原候选和已解析来源给签名第二次机会，不重复补查或重置额度；过期后同一播放代次不重新补查。暂停、停止、切源、权限失效或新的详情／源／列表请求均撤销旧补查，迟到结果不能发布。
-
-最新详情或自然 PlaybackInfo 明确返回多个可用源、又未明确选源时，应撤销此前按唯一源排入的详情准备及在途发布。判断唯一性时保留响应中的完整合法来源；可解析 STRM 与普通本地视频并存也属于多源，不能因只重写 STRM 而误判为单源。明确选中的合法 STRM 仍可准备，本地视频继续沿用原播放流程。剧集／季采用的可靠 Episodes 列表更新后，若不再有唯一续播项、选中的单集改变，或同一集的完整来源改变／失去唯一性，也撤销旧详情准备；无关剧集、其他用户、明确的其他季或迟到列表不影响当前详情准备。自然 PlaybackInfo 可补齐父页选出的唯一续播集，无须父页 ID 与单集 ID 相同；它与列表按已接受资料的请求开始序号判断新旧，保留较新的明确选源；刷新同一父页本身不覆盖单集来源。列表仅缺源字段时可沿用之前同项的已知源，不重置防抖、额度或重试。不能只跳过新提交而让失去依据的旧任务继续取链。
-
-最新可靠 Episodes 列表不再包含当前锚点、锚点成为末项，或无法证明同季后继时，立即撤销旧后继准备；可靠空列表或仅剩当前项也一样。同一后继条目 ID 的完整来源改变或变为未明确选源的多源时，同样撤销捕获旧来源的排队、补查及签名发布；后续有效进度按新来源建立机会。同一来源在歧义解除后重新得到可靠确认，也可建立新机会；重复同源列表仍去重，不改变当前播放代次、已确认 UA 或账号取链间隔。只缺源资料仍沿用原有有限补查，不凭空推断来源改变。后续进度不能凭旧关系恢复任务，迟到列表不能取消较新的有效准备。详情的 60 秒资料关联期限不让当前播放会话的可靠队列自动过期，长剧集仍可在后段准备下一集。
-
-兼容 Progress 可以省略 `PlaySessionId`，但必须已有本设备本次成功取流、准确条目、唯一确认源，以及一致的本地播放代次；不能借旧播放的 UA 补齐。报告明确提供会话或源时仍核对，不覆盖当前关联。新的 Playing 在入口使用既有有界请求体捕获区分播放代次，不等慢响应后才清理旧 UA 和后继；同源取流先于开始报告仍可关联。实际取流明确提供的会话也必须匹配，不能把 A 会话的流改记为 B；开始报告缺少会话时，可保留本轮实际流已确认的会话。新条目、源、明确会话或无会话的再次开始，均须有属于本轮的成功取流；同条目、完整源和明确会话的重复报告不重置代次，也不撤销仍有效的排队、补资料或签名中后继，已有额度和账号间隔继续生效。源路径、会话、模式或播放资格确实变化，以及最新资料无法唯一选源时，仍撤销旧任务；不能只因源 ID 相同而保留已变更来源。明确暂停或转码在请求入口即撤销后继，不等上游响应或下一次进度；开始报告省略暂停字段仍沿用原兼容行为。代次只在现有内存保存，参与后继身份，不新增 Sessions 轮询、数据库记录或后台协程。无法区分同项同源且缺会话的迟到旧 Progress 时，仍存在协议本身的辨识限制；可靠未暂停和时长要求保持。
-
-兼容 `Stopped` 只有在 `ItemId` 匹配当前播放，且报告提供的 `MediaSourceId`、`PlaySessionId` 与当前已知源和会话一致时，才撤销及清理该设备的播放资料；开始报告尚未到达时可核对本次成功取流的关联。可选字段省略不增加必填要求。自动连播中迟到的上一集或旧源／旧会话停止报告，即使返回拒绝，也不会推进当前播放顺序、清空新播放和实际 UA，或取消新后继准备；新流仍在途时同样适用。有效停止仍能阻止在途旧流恢复关联，上游状态和响应照常转发。
-
-同一播放中的 Range 请求不代表重新开始。已有成功取流确认的实际 UA，在当前完整来源、播放会话及完整 UA 仍匹配时可继续用于后继准备，不因 Range 响应尚未返回、普通 Progress 先到而永久丢失。复用正常取流已经取得的授权来源核对，不额外查库或补源；换条目、换源路径、换明确会话或 UA，以及暂停、停止等新意图，仍按原规则撤销或隔离，迟到响应不能恢复失效关联。
-
-原生观察精确 `GET /v/api/v1/item/{logicalID}` 的 Movie／TV／Season／Episode 详情和自然 `POST /v/api/v1/play/info`；两者到达顺序均可补齐同一候选。TV／Season 通过该自然请求的 `item_guid` 关联服务端选中的单集，不自选首集。季页还会 GET 所属 TV：只有已成功 Season 的父子关系、当前请求顺序、完整控制 UA，以及同 Host 的 HTTP(S) 当前季页 Referer 一致时，才视为辅助资料，不替换季候选或重置防抖。父级请求先于 play/info 响应也适用；真正返回 TV 页面仍视为切换详情，最新父级拒绝仍撤销，迟到辅助响应不能覆盖新导航。此处 Referer 只辨别页面，不作为授权；不根据入站 TLS 推断外层代理协议，也不信任转发头来替代上述证明。
-
-逻辑媒体 ID、文件 GUID 和视频 ID 含义不同，不能互换。自然 play/info 的逻辑与文件 GUID 仍必需；`video_guid` 未参与文件取源，允许省略，存在时仍须为合法标识。只有当前已认证会话和唯一文件关系、权限及有效 UA 已核验后，才可通过当前用户的兼容 GET 有界补源。原生 Cookie／裸 Authorization 核对一致后，后台 GET 复用现有凭据规范化，补齐飞牛兼容接口要求的客户端描述；不生成管理员身份、不转发 authx 或重放签名 POST，原请求字节与权限不变。详情优先使用本设备有效 UA 映射，无映射、过期、重启或控制端版本变化时使用本次详情／play/info 的合法 UA，不因首次未知实际播放器而跳过；proxy 模式仍用原流程的固定有效 UA。
-
-普通原生播放继续优先采用成功 `/stream` 响应的明确 header UA，缺省沿用原入站 UA；后台只在成功播放、源和当前认证设备可靠关联时更新轻量映射，允许明确的响应 UA 与控制 UA 不同。缺少可靠关联只是不学习，不能采用其他设备记录。映射按实例、认证用户／会话、设备、模式及完整控制 UA 隔离，72 小时闲置过期，采用独立有界内存；详情和进度仍短期保存，完整控制 UA 的大小写、空格或版本变化不继承旧映射。没有 DeviceId 的已验证原生网页只按会话 Cookie 和完整 UA 关联，不用真实 IP／NAT 代替设备身份；其他客户端须另行证明。真实播放始终以当次有效 UA 查原缓存，未命中正常取链，成功后才更新映射；下一项使用当前播放会话的实际有效 UA。不伪造 stream、生成或重放原生签名请求，不检测外部播放器名单。
-
-原生 `/play/record` 即使暂停仍可能约每 15 秒上报，裸记录没有可靠的暂停和播放会话证据；当前版本不以它触发下一集，原生 `episode/list`／`stream/list` 也不当作可靠进度或自动补源。媒体时长为 0、时长来源冲突或原生 part／跨季关系不明同样跳过下一项，不改飞牛进度或时长。普通电影的多个文件／清晰度不视为 part。首次尝试准备不代表已覆盖实际播放器；物理 App、其他飞牛版本和未知兼容后继均不能据网页或替身通过宣称已支持。
-
-来源缓存命中不吞掉后续真实进度信号，但缓存不替代权限及必要的根目录、文件身份复核。Apply、实例停止、设置或账号失效、同步目录来源变更提交及数据库维护撤销旧后台；旧实例或已失效作业不得签名或回填。最终直链写入对应的共享取链缓存，不长期塞进飞牛来源缓存。QMediaSync 自有来源后台不请求 CDN GET／HEAD；第三方按上述通用规则进行有界 GET。后台均不经过普通媒体代理或多端副本流程。
+- **自然观察与时限**：自然资料保留 **`60s`**（不延长候选/执行期限）；观察只读有界响应快照与已核验源，不改请求字节、状态码或权限。兼容详情（`Items/{id}`、`PlaybackInfo`）、`Shows/{series}/Episodes`、`Sessions/Playing`/`Progress`/`Stopped` 与原生 `GET /v/api/v1/item/{logicalID}`、`POST /v/api/v1/play/info` 在开始时登记请求序号与完整控制 UA；控制 UA 版本变化即清旧映射关联与短期资料，旧响应不覆盖新序号。最新详情返回 `401`/`403` 或原生返回 `can_play=0`/非空 `play_error` 时撤销详情准备并清关联资料。
+- **兼容选源与续播逻辑**：有用户路径时显式 `UserId` 须唯一且一致，用户改变撤销旧准备；多可用源未明确选源（含合法 STRM 与本地视频共存）撤销按单源提交的任务与在途签名。剧集/季仅从已观察且合法排序的 `Episodes`（拒绝倒序、`StartItemId`/`AdjacentTo` 或未知排序）选中唯一未播完续播项（`UserData.PlaybackPositionTicks>0`、`Played=false`）或同季直接后继（须有可靠未暂停且时长匹配的 `Sessions/Playing`/`Progress`）；多项歧义、跨季不明或零时长时跳过。同一播放中的 `Range` 请求不重置播放状态或断开已确认的实际 UA。
+- **单季有限列表补查**：当前剧集未见分集列表、已有本轮成功取流与可靠未暂停进度且可确认用户/剧/季时，预算内仅补查一次 `Shows/{series}/Episodes`（`Limit=64`、`IndexNumber` 升序；满 64 项、空列表或歧义跳过，入队成功才消耗代次机会；签名瞬时失败在 `30s` 冷却后至 `URLCacheTTL` 内有合格进度时允许复用结果重试 1 次而不重查）。`Playing` 入口按有界请求体区分代次，明确暂停/转码即撤销后继；仅当 `Stopped` 匹配当前 `ItemId`/`MediaSourceId`/`PlaySessionId` 时清资料，自动连播迟到的上一集停止不扰动新播放。
+- **原生观察与 UA 学习**：原生 `TV/Season` 借 `item_guid` 关联选中单集（季页辅助父 TV GET 须同时满足父子关系、当前序号、控制 UA 与同 Host HTTP(S) 季页 Referer）；`video_guid` 允许省略（存在须合法）。轻量 UA 映射按实例、用户/会话、设备（无 `DeviceId` 仅按 Cookie + 完整 UA，禁以 IP/NAT 冒充）、模式与完整控制 UA（区分大小写/空格/版本）隔离，**`72h`** 闲置过期；原生 `/play/record`、原生 `episode/list`/`stream/list`、零时长或未观察真实取流时不触发下一集。
+- **全局失效联动**：`Apply`、停服、账号/设置失效、同步目录来源变更提交与数据库维护立即撤销旧预加载并阻止在途签名发布。
 
 ## 来源缓存
 
-来源缓存由飞牛实例独立持有，最多 256 条，写入后固定 24 小时到期，命中不续期，只更新淘汰所需的最近使用时间。不保存到数据库或备份，也不共用 Emby302 响应缓存。
-
-键隔离运行配置、允许根、当前飞牛认证凭据的单向指纹、准确条目和媒体源；不存明文凭据。只缓存已经核验的 STRM 路径、稳定入口 URL 和文件状态，不缓存权限结果、失败结果、整份播放信息、视频内容或最终签名 CDN 地址。
-
-每次接管仍核验当前身份和准确媒体源，并重新受限打开文件比较身份、大小和纳秒 mtime。变化、缺失、读取失败或过期会失效并重读，不返回旧结果。稳定的本实例入口命中后仍内部转交现有取链层；临时签名或无法判断稳定性的外部 URL 不长期复用文本。
-
-来源缓存自身没有目录监控、定时预热或新增 SSE；按详情信号准备播放链接由上述全局开关控制。原地修改内容又恢复相同元数据可能在固定到期前无法察觉，不承诺内容级实时一致。运行配置、允许根变化或实例停止使旧结果失效，并阻止停止后的在途操作回填。
+- 飞牛实例独立持有，容量上限 **`256`** 条，写入后固定 **`24h`** 过期，命中不续期、仅更新 LRU 淘汰时间戳（不落库/不备份、不共用 Emby302 缓存）。
+- 缓存键隔离运行配置、允许根、当前飞牛凭据单向指纹、条目 ID 与媒体源（绝不存明文凭据、权限结果、整份播放信息、视频正文或最终签名 CDN URL）。每次接管仍复核当前权限并受限打开本地 STRM 核对文件身份、大小与纳秒 `mtime`（异常或变化即失效重读）。
 
 ## 不变量
 
-- 默认关闭不改变既有 Emby302、同步、刮削和取链行为；两套代理分别由应用组装，Emby302 源码位于 `backend/internal/emby302/`。
-- 设置使用 QMediaSync 身份，播放使用当前用户的飞牛身份；不保存管理员万能凭据，不用缓存绕过权限。
-- QMediaSync 的认证与 CSRF Cookie 不送往飞牛，飞牛响应不能覆盖这些保留 Cookie；升级与普通响应遵循相同边界。
-- 飞牛回源使用实例独有直连传输，默认验证上游 HTTPS 证书，不继承系统代理或 Emby 的跳过证书验证选项。
-- 独立端口遵守数据库恢复维护门禁；只在短解析期间持许可，不持有覆盖整个视频流的数据库维护许可。恢复进入维护后旧实例不得继续使用来源缓存；完成恢复仍需重启。
-- 关闭流程释放 HTTP／HTTPS、升级连接、缓存和本实例连接池；实例失败不终止主站或 Emby302。
-- 日志复用现有脱敏入口，不输出密码、Token、Cookie、私钥或完整签名 URL；不新增专用日志页面。原生预加载剧名优先取 `tv_title`，兼容旧 `series_title`；展示字段不参与来源身份或准入。
+- **默认关闭与模块隔离**：默认关闭不改变既有 Emby302（`backend/internal/proxy/emby302/`）、同步、刮削和取链行为；停服释放 HTTP/HTTPS、WebSocket、来源缓存与实例连接池，飞牛实例失败或重启不终止主站或 Emby302。
+- **双端身份与 Cookie 隔离**：配置管理使用 QMediaSync 会话，播放使用当前用户的飞牛身份（不保存管理员万能凭据或以缓存绕过权限）；QMediaSync 认证与 CSRF Cookie 绝不发往飞牛，飞牛响应也不能覆盖保留 Cookie（含 WS 升级）。
+- **传输与恢复维护门禁**：飞牛回源使用实例独有直连传输并默认校验上游 HTTPS 证书（不继承系统代理或 Emby 跳过证书验证选项）；独立端口遵守数据库恢复维护门禁，仅在短解析窗口持有许可（不持整个视频流的维护锁），维护开始后旧实例不得再用来源缓存，恢复完成仍须重启。
+- **脱敏日志与展示优先级**：日志复用脱敏出口，不输出密码、Token、Cookie、私钥或完整签名 URL；原生预加载剧名优先 `tv_title` 兼容 `series_title`（展示字段不参与来源身份或准入）。
 
 ## 验证方式
 
-- 后端运行 `(cd backend && go test . ./internal/app ./internal/fnosproxy ./internal/requests ./internal/models ./internal/controllers ./internal/backup)`，并对新模块和受影响并发路径运行 `-race`。覆盖代理透传、前缀、不同条目／媒体源 ID、禁播与下载策略、POST SPA 回退、内部转交、HEAD／Range、取消、缓存隔离与失效、维护和停止。应用入口回归在独立测试进程中保持 115、百度视频流打开，执行临时 SQLite 的真实恢复并验证完成后仍拒绝新转发；百度回归经真实取链控制器和 SDK 观察期限、取消、迟到结果与锁等待，并验证原生播放停止能结束在途百度请求。
-- `TestPlaybackInfoExternalSubtitles` 经实际 HTTP 反代核对独立条目／源 ID、字幕路径中的 `/0/`、Token 编码、文本／图形标记，以及已有地址、内嵌、未知格式、非法索引、缺 Token 和未接管源的保留。`TestCompatibleItemRuntimeResponses` 覆盖详情／列表、预加载关闭、gzip、未知大整数精度和不校正的响应原样回放。
-- PlaybackInfo 回归经实际 HTTP 反代核对 GET／POST 查询禁用、歧义标记与 POST JSON 保留转码响应，取流入口使用同一约束，原始 POST 字节透传且正常直播放仍接管；GET 请求头 Token 和 POST 改写结果均禁止公共缓存，回退响应保持上游缓存策略。电视剧 Seasons／Episodes 核对带 `/emby` 和不带前缀时的准确上游路径与完整查询串。
-- 115 缓存 HEAD 回归使用真实控制器和受控慢响应，核对取消及期限、不删除有效缓存、不重新取链或跳转，并经原生内部转交验证单次 Apply 能取消旧请求并启动新实例；该替身验证不能当作真实 CDN 故障或全部客户端覆盖。
-- 使用临时证书核对 HTTP／HTTPS、缺任一证书仅 HTTP、无效证书或 HTTPS 端口失败时 HTTP 保持、HTTP 失败仅停飞牛模块，以及 WS／WSS 与停止后的连接释放，不提交真实私钥。
-- 保存和应用分开验证：数据库失败不触碰运行；已保存但 Apply 失败返回成功响应、顶层警告及真实运行状态；同配置健康保存不中断，配置变化只重建飞牛并清缓存，错误可再次保存重试，恢复维护不能被 Apply 绕过。
-- SQLite／隔离 PostgreSQL 核对新库、68→69 事务升级、修复、新版备份和已支持旧包升级，失败不能改变原版本或留下目标旧飞牛配置。
-- 前端用 Vitest、类型检查和生产构建验证首次加载失败禁止默认值写回、保存失败保留输入、HTTP／HTTPS 实际状态、目录选择取消及过期回调；命令入口见 [验证说明](../engineering/verification.md)。
-- 原生接管测试覆盖原始 POST 与认证头透传、失败／热缓存撤权、来源及 URL 不符、HLS／策略回退、UA、gzip 改写、未知编码／超限透传、内部取链失败、确切本地代理与停服取消。
-- 实际客户端逐项验证登录、兼容协议及原生网页 STRM、非 STRM、拖动、字幕、外网地址及退出；本地 HTTP 替身不能证明所有飞牛客户端均已支持。
+- **后端回归**（对新模块与并发路径加 `-race`，覆盖代理透传、前缀、不同条目/媒体源 ID、禁播/禁下载策略、POST SPA 回退、HEAD/Range、取消、来源缓存、维护与停服）：
+
+```bash
+(cd backend && go test -race ./internal/proxy/fnos ./internal/proxy/playback ./internal/proxy/http ./internal/app ./internal/web/controllers ./internal/web/requests ./internal/models ./internal/backup)
+```
+
+- **分项回归覆盖重点**（由 `backend/internal/proxy/fnos/` 与 `backend/internal/app/` 包内测试覆盖）：
+  - **兼容元数据与字幕**：验证独立条目/源 ID、字幕 `/0/`、Token 编码、文本/图形标记、保留已有/内嵌/未知字幕、2 MiB/256 项/大整数精度及关闭预加载仍校时。
+  - **`PlaybackInfo` 与 `Seasons/Episodes`**：验证 GET/POST 禁用与歧义标记者保留上游转码、POST 原样字节透传、`no-store, private` 缓存头及带 `/emby` 前缀与完整查询串。
+  - **115 缓存 HEAD、百度与 TLS**：真实控制器 + 受控慢响应验证 `context` 取消不误删有效缓存且单次 `Apply` 取消旧流；临时证书验证缺任一证书仅 HTTP、HTTPS 失败不拖垮 HTTP 与 WS 释放（不提交私钥）；SQLite/PostgreSQL 核对 `68→69` 升级、修复及备份恢复（`Apply` 不可绕过恢复维护门禁）。
+  - **保存与应用分离**：DB 失败不改运行；DB 成功而 `Apply` 失败返回 `200` + `warnings` + 真实 `runtime`；健康同配置不打断在途流，映射/上游变更重建实例并清来源缓存。
+- **前端与实机核验**：运行 `(cd frontend && pnpm run test && pnpm run type-check && pnpm run build)`，由 `frontend/test/unit/` 与 `frontend/test/components/` 覆盖 API 解析、首次加载失败禁写默认值、保存失败保输入及实际状态展示（见 [验证说明](../engineering/verification.md)）；真实飞牛客户端仍须人工逐项复核登录、兼容/原生 STRM、拖动、字幕与外网地址。

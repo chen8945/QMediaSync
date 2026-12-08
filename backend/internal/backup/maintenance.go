@@ -9,17 +9,18 @@ import (
 
 	"gorm.io/gorm"
 
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
-	"qmediasync/internal/directoryops"
-	"qmediasync/internal/directoryupload"
-	"qmediasync/internal/emby"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/medialibrary/emby"
 	"qmediasync/internal/models"
-	"qmediasync/internal/notificationmanager"
-	"qmediasync/internal/playback"
+	notificationmanager "qmediasync/internal/notification/manager"
+	"qmediasync/internal/proxy/playback"
 	"qmediasync/internal/realtime"
-	"qmediasync/internal/synccron"
-	"qmediasync/internal/syncstrm"
+	synccron "qmediasync/internal/scheduler/cron"
+	"qmediasync/internal/scheduler/directoryops"
+	syncstrm "qmediasync/internal/strm/sync"
+	directoryupload "qmediasync/internal/strm/upload"
 	"qmediasync/internal/transfer"
 )
 
@@ -30,7 +31,7 @@ var stopWebhookWorker = emby.StopWebhookWorker
 var startWebhookWorker = emby.StartWebhookWorker
 
 // StopBackgroundTasks 停止全部后台调度、队列、通知控制入口、播放预加载与媒体库任务。
-// 该方法不会等待 restoreRequests HTTP 请求门禁排空，避免在持有 RestoreMaintenanceMiddleware 租约的 HTTP 处理器内死锁，且可幂等重复调用。
+// 该方法不会等待 db.DrainRuntimeRequests HTTP 请求门禁排空，避免在持有 RestoreMaintenanceMiddleware 租约的 HTTP 处理器内死锁，且可幂等重复调用。
 func StopBackgroundTasks(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -54,10 +55,10 @@ func stopAllTasks(ctx context.Context) error {
 	if err := directoryops.Default.Stop(ctx); err != nil {
 		return fmt.Errorf("等待目录操作退出失败：%w", err)
 	}
-	if err := models.StopSettingsRuntime(ctx); err != nil {
+	if err := configsettings.StopSettingsRuntime(ctx); err != nil {
 		return fmt.Errorf("等待设置保存结束失败：%w", err)
 	}
-	if err := models.StopMediaLibrarySettingsRuntime(ctx); err != nil {
+	if err := configsettings.StopMediaLibrarySettingsRuntime(ctx); err != nil {
 		return fmt.Errorf("等待媒体库设置保存结束失败：%w", err)
 	}
 	if manager := notificationmanager.GlobalEnhancedNotificationManager; manager != nil {
@@ -87,7 +88,7 @@ func stopAllTasks(ctx context.Context) error {
 	if len(embyTaskErrs) > 0 {
 		return fmt.Errorf("停止媒体库后台任务失败：%w", errors.Join(embyTaskErrs...))
 	}
-	models.StopEmbyLibraryRefreshCoordinator()
+	emby.StopRefreshCoordinator()
 	// 先取消并等待 115 多端播放清理，避免每小时清理阻塞 GlobalCron.Stop() 耗尽恢复排空预算。
 	if playback.DefaultManager != nil {
 		if err := playback.DefaultManager.Shutdown(ctx); err != nil {
@@ -174,7 +175,7 @@ func startAllTasks() error {
 	}
 	emby.ResumeManualMediaLibrarySync()
 	emby.ResumeParseMediaLibraryInfo()
-	models.InitEmbyLibraryRefreshCoordinator()
+	emby.InitRefreshCoordinator()
 	if err := startWebhookWorker(); err != nil {
 		return fmt.Errorf("恢复媒体服务器 Webhook 后台处理失败：%w", err)
 	}
@@ -189,41 +190,10 @@ type restoreMaintenance struct {
 
 var beginRestoreMaintenance = beginRestoreMaintenanceRuntime
 
-var restoreRequests = struct {
-	sync.Mutex
-	blocked bool
-	active  int
-	changed chan struct{}
-}{changed: make(chan struct{})}
-
-// AcquireRuntimeRequest 登记可能读写数据库的 HTTP 请求；维护开始后拒绝新请求。
-func AcquireRuntimeRequest() (func(), bool) {
-	if db.IsMaintenance(db.Db) {
-		return nil, false
-	}
-	restoreRequests.Lock()
-	defer restoreRequests.Unlock()
-	if restoreRequests.blocked {
-		return nil, false
-	}
-	restoreRequests.active++
-	return sync.OnceFunc(func() {
-		restoreRequests.Lock()
-		defer restoreRequests.Unlock()
-		restoreRequests.active--
-		if restoreRequests.blocked {
-			close(restoreRequests.changed)
-			restoreRequests.changed = make(chan struct{})
-		}
-	}), true
-}
-
 func beginRestoreMaintenanceRuntime(ctx context.Context) (*restoreMaintenance, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	// 从关闭请求入口起就可能有服务退出，所有后续分支都要求重启。
-	restoreRequests.Lock()
-	restoreRequests.blocked = true
-	restoreRequests.Unlock()
+	db.BlockRuntimeRequests()
 	// HTTP 退出后预加载仍由应用持有，先撤销它再排空数据库。
 	playback.DefaultPreloader.Stop()
 	progressMu.Lock()
@@ -237,8 +207,8 @@ func beginRestoreMaintenanceRuntime(ctx context.Context) (*restoreMaintenance, e
 	}
 
 	// 已接收的设置仍须完成提交及本地应用，再关闭它们使用的 SQL 入口。
-	settingsErr := models.StopSettingsRuntime(ctx)
-	mediaSettingsErr := models.StopMediaLibrarySettingsRuntime(ctx)
+	settingsErr := configsettings.StopSettingsRuntime(ctx)
+	mediaSettingsErr := configsettings.StopMediaLibrarySettingsRuntime(ctx)
 	// 先关闭新的数据库操作，再等此前事务与结果集退出。专用许可仍使用原连接池。
 	maintenance, err := db.BeginMaintenance(ctx, db.Db)
 	if err != nil {
@@ -254,19 +224,10 @@ func beginRestoreMaintenanceRuntime(ctx context.Context) (*restoreMaintenance, e
 		return nil, fmt.Errorf("等待设置应用退出失败：%w", errors.Join(settingsErr, mediaSettingsErr))
 	}
 	// 等待先前接收的 HTTP handler 退出，避免它们继续修改外部文件或任务状态。
-	restoreRequests.Lock()
-	for restoreRequests.active != 0 {
-		changed := restoreRequests.changed
-		restoreRequests.Unlock()
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			cancel()
-			return nil, fmt.Errorf("等待请求退出失败：%w", ctx.Err())
-		}
-		restoreRequests.Lock()
+	if err := db.DrainRuntimeRequests(ctx); err != nil {
+		cancel()
+		return nil, err
 	}
-	restoreRequests.Unlock()
 	if err := pauseTasks(ctx); err != nil {
 		cancel()
 		return nil, err

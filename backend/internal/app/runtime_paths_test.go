@@ -11,9 +11,9 @@ import (
 	"testing/fstest"
 	"time"
 
-	emby302cfg "qmediasync/internal/emby302/config"
-	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
+	emby302cfg "qmediasync/internal/proxy/emby302/config"
+	"qmediasync/internal/updater/github"
 )
 
 func saveAppRuntimeEnvState(t *testing.T) {

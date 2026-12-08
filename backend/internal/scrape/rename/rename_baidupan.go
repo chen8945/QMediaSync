@@ -6,7 +6,7 @@ import (
 	posixpath "path"
 	"strings"
 
-	"qmediasync/internal/baidupan"
+	"qmediasync/internal/cloud/baidupan"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )

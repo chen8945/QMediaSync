@@ -22,14 +22,15 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/backup"
-	"qmediasync/internal/controllers"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
-	"qmediasync/internal/emby302"
-	"qmediasync/internal/emby302/config"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
+	"qmediasync/internal/proxy/emby302"
+	"qmediasync/internal/proxy/emby302/config"
+	"qmediasync/internal/web/controllers"
 )
 
 func TestRestoreDoesNotWaitForEmbyWebSocket(t *testing.T) {
@@ -104,7 +105,7 @@ func TestRestoreDoesNotWaitForEmbyWebSocket(t *testing.T) {
 	defer socket.Close()
 	proxy := emby302.NewService(emby302.Options{
 		HTTPAddress: socket.Addr().String(), Listen: func(string, string) (net.Listener, error) { return socket, nil },
-		RuntimeAcquire: backup.AcquireRuntimeRequest,
+		RuntimeAcquire: db.AcquireRuntimeRequest,
 		Guard: func(string, string, http.RoundTripper) gin.HandlerFunc {
 			return func(c *gin.Context) {
 				if err := database.WithContext(c.Request.Context()).Exec("SELECT 1").Error; err != nil {
@@ -212,13 +213,13 @@ func TestRestoreWaitsForCommittedSettingsAfterBrowserCancellation(t *testing.T) 
 	if err := database.Create(&fnosRestoreItem{ID: 1, Name: "before"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	models.LoadSettings()
-	if err := models.StartSettingsRuntime(); err != nil {
+	configsettings.LoadSettings()
+	if err := configsettings.StartSettingsRuntime(); err != nil {
 		t.Fatal(err)
 	}
-	models.StartMediaLibrarySettingsRuntime()
-	defer models.StopSettingsRuntime(context.Background())
-	defer models.StopMediaLibrarySettingsRuntime(context.Background())
+	configsettings.StartMediaLibrarySettingsRuntime()
+	defer configsettings.StopSettingsRuntime(context.Background())
+	defer configsettings.StopMediaLibrarySettingsRuntime(context.Background())
 
 	archive := filepath.Join(t.TempDir(), "restore.zip")
 	file, err := os.Create(archive)
@@ -250,8 +251,8 @@ func TestRestoreWaitsForCommittedSettingsAfterBrowserCancellation(t *testing.T) 
 		applyResult <- err
 		return err
 	}
-	models.SetThreadSettingsApplyHook(func(models.SettingThreadAndRapidWait) error { return apply(context.Background()) })
-	defer models.SetThreadSettingsApplyHook(nil)
+	configsettings.SetThreadSettingsApplyHook(func(models.SettingThreadAndRapidWait) error { return apply(context.Background()) })
+	defer configsettings.SetThreadSettingsApplyHook(nil)
 	controller := controllers.NewMediaLibraryConfigController(func(ctx context.Context, _ *models.MediaServerConfig) error { return apply(ctx) })
 	router := gin.New()
 	router.Use(controllers.RestoreMaintenanceMiddleware())
@@ -260,7 +261,7 @@ func TestRestoreWaitsForCommittedSettingsAfterBrowserCancellation(t *testing.T) 
 	router.GET("/probe", func(c *gin.Context) { c.Status(http.StatusOK) })
 	body := []byte(`{"emby_url":"http://offline.invalid","emby_api_key":"key","enabled":true}`)
 	if kind == "threads" {
-		settings := models.GetThreadSettingsSnapshot()
+		settings := configsettings.GetThreadSettingsSnapshot()
 		settings.DownloadThreads++
 		body, err = json.Marshal(settings)
 		if err != nil {

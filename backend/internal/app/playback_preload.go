@@ -11,11 +11,12 @@ import (
 	"sync"
 	"time"
 
-	"qmediasync/internal/controllers"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	"qmediasync/internal/playback"
+	"qmediasync/internal/proxy/playback"
+	"qmediasync/internal/web/controllers"
 )
 
 type trustedPreloadOrigins struct {
@@ -56,7 +57,7 @@ func (app *App) newEmbyPlaybackPreload(rawURL, ua string, forceDirect bool) (str
 	}
 	return identity, func(ctx context.Context, task *playback.PreloadTask) playback.PreloadResult {
 		// 来源通知与提交交错时，也不能让撤销前解析的地址启动新作业。
-		if app.preloadOrigins.Load() != origins || models.GetPlaybackSettingsSnapshot().Generation != origins.generation {
+		if app.preloadOrigins.Load() != origins || configsettings.GetPlaybackSettingsSnapshot().Generation != origins.generation {
 			return playback.PreloadResult{Outcome: playback.PreloadSkipped}
 		}
 		return run(ctx, task)
@@ -80,7 +81,7 @@ func (app *App) playbackPreloadAccount(rawURL string) playback.PreloadAccount {
 
 func (app *App) currentPreloadOrigins() *trustedPreloadOrigins {
 	current := app.preloadOrigins.Load()
-	settings := models.GetPlaybackSettingsSnapshot()
+	settings := configsettings.GetPlaybackSettingsSnapshot()
 	if current == nil || current.origins == nil || !settings.PreloadEnabled || current.generation != settings.Generation || current.baseURL != settings.StrmBaseURL {
 		return nil
 	}
@@ -120,7 +121,7 @@ func (app *App) normalizePreloadSource(rawURL string) (string, *trustedPreloadOr
 		return "", nil
 	}
 	current := app.preloadOrigins.Load()
-	settings := models.GetPlaybackSettingsSnapshot()
+	settings := configsettings.GetPlaybackSettingsSnapshot()
 	if current == nil || !settings.PreloadEnabled || current.generation != settings.Generation || current.baseURL != settings.StrmBaseURL {
 		return "", nil
 	}
@@ -161,9 +162,9 @@ func preloadEndpoint(endpoint string) bool {
 func (app *App) startPlaybackPreloading(ctx context.Context) {
 	ctx, app.preloadCancel = context.WithCancel(ctx)
 	playback.DefaultPreloader.Start(ctx)
-	models.SetPlaybackSettingsChangeHook(func(models.PlaybackSettingsSnapshot) {
+	configsettings.SetPlaybackSettingsChangeHook(func(configsettings.PlaybackSettingsSnapshot) {
 		// 通知可能交错，始终以最新一次成功发布的完整设置为准。
-		settings := models.GetPlaybackSettingsSnapshot()
+		settings := configsettings.GetPlaybackSettingsSnapshot()
 		playback.DefaultPreloader.Apply(settings.PreloadEnabled, settings.Generation)
 		origins := app.preloadOrigins.Load()
 		if origins == nil || origins.generation != settings.Generation || origins.baseURL != settings.StrmBaseURL || (settings.PreloadEnabled && origins.origins == nil) || (!settings.PreloadEnabled && origins.origins != nil) {
@@ -172,12 +173,12 @@ func (app *App) startPlaybackPreloading(ctx context.Context) {
 	})
 	models.SetStrmOriginsChangeHook(func() { app.refreshPreloadOrigins(ctx) })
 	app.refreshPreloadOrigins(ctx)
-	settings := models.GetPlaybackSettingsSnapshot()
+	settings := configsettings.GetPlaybackSettingsSnapshot()
 	playback.DefaultPreloader.Apply(settings.PreloadEnabled, settings.Generation)
 }
 
 func (app *App) stopPlaybackPreloading() {
-	models.SetPlaybackSettingsChangeHook(nil)
+	configsettings.SetPlaybackSettingsChangeHook(nil)
 	models.SetStrmOriginsChangeHook(nil)
 	internalOriginsPublishMu.Lock()
 	app.preloadOrigins.Store(nil)
@@ -195,7 +196,7 @@ func (app *App) stopPlaybackPreloading() {
 
 // 来源列表只在配置提交时重建；先关闭旧准入，再用 CAS 防止迟到的查询覆盖新配置。
 func (app *App) refreshPreloadOrigins(ctx context.Context) {
-	settings := models.GetPlaybackSettingsSnapshot()
+	settings := configsettings.GetPlaybackSettingsSnapshot()
 	invalid := &trustedPreloadOrigins{baseURL: settings.StrmBaseURL, generation: settings.Generation}
 	for {
 		previous := app.preloadOrigins.Load()

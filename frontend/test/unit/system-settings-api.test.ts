@@ -7,16 +7,12 @@ import {
   fetchLogSettings,
   fetchPlaybackSettings,
   fetchStrmDefaults,
-  fetchStrmSettings,
-  fetchThreadSettings,
   fetchTransferProviderSettings,
   saveAccessSecuritySettings,
   saveAdvancedSettings,
   saveLogSettings,
   savePlaybackSettings,
   saveStrmDefaults,
-  saveStrmSettings,
-  saveThreadSettings,
   saveTransferProviderSettings,
   strmRegexValidationIssue,
   type AccessSecuritySettings,
@@ -24,52 +20,32 @@ import {
   type LogSettings,
   type PlaybackSettings,
   type StrmDefaultsSettings,
-  type StrmSettings,
-  type ThreadSettings,
   type TransferProviderSettings,
 } from '@/api/systemSettings'
 import { HttpResponseError, parseHttpError } from '@/http/errors'
 
-const strm: StrmSettings = {
-  video_ext_arr: [],
-  min_video_size: 0,
-  meta_ext_arr: [],
-  cron: ' 0 2 * * * ',
+const sampleCron = ' 0 2 * * * '
+const strmDefaultsSample: StrmDefaultsSettings = {
+  video_ext_arr: ['.mkv', '.mp4'],
+  min_video_size: 50,
+  meta_ext_arr: ['.nfo'],
+  cron: '0 2 * * *',
   strm_base_url: 'http://qms.local',
-  upload_meta: 0,
+  upload_meta: 1,
   download_meta: 1,
   delete_dir: 0,
-  strm_preload_enabled: 1,
-  multi_playback_enabled: 1,
   local_proxy: 1,
-  exclude_name_arr: [],
+  exclude_name_arr: ['sample'],
   exclude_name_regex_arr: [String.raw`  (?i)Sample{1,3},Trailer;\D+  `],
-  add_path: 3,
-  check_meta_mtime: 0,
-}
-const threads: ThreadSettings = {
-  download_threads: 2,
-  upload_threads: 10,
-  file_detail_threads: 4,
-  openlist_qps: 3,
-  openlist_retry: 2,
-  openlist_retry_delay: 45,
-  file_list_page_size: 1000,
-  url_validity_check_enabled: 0,
-  url_validity_check_timeout_seconds: 8,
-  upload_rapid_wait_enabled: 1,
-  upload_rapid_wait_timeout_seconds: 0,
-  upload_rapid_wait_interval_seconds: 30,
-  upload_rapid_wait_min_size: 100 * 1024 * 1024,
-  upload_rapid_wait_force_size: 500 * 1024 * 1024,
-  upload_rapid_wait_skip_upload: 1,
+  add_path: 2,
+  check_meta_mtime: 1,
 }
 const logs: LogSettings = { level: 'debug', maxSizeMB: 100, maxBackups: 5, maxAgeDays: 30 }
 const logResponse = { ...logs, levels: ['debug', 'info', 'warn', 'error'] }
 
 describe('系统设置 API', () => {
-  it('保留地址、客户端超时、完整载荷与正则原文，日志保存返回生效配置', async () => {
-    const warnings = ['线程设置已保存，但应用失败，请重新保存']
+  it('保留地址、客户端超时与完整载荷，日志保存返回生效配置', async () => {
+    const warnings = ['日志设置已保存，但应用失败，请重新保存']
     const adapter = vi.fn(async (config) => ({
       config,
       status: 200,
@@ -79,42 +55,23 @@ describe('系统设置 API', () => {
         status: 200,
         warnings,
         message: '',
-        data: config.url.endsWith('/log')
-          ? logResponse
-          : config.method === 'post' || config.url.endsWith('/cron')
-            ? null
-            : config.url.endsWith('/threads')
-              ? threads
-              : strm,
+        data: config.url.endsWith('/log') ? logResponse : null,
       },
     }))
     const http = axios.create({ adapter, timeout: 8765 })
 
-    expect(await fetchStrmSettings(http)).toEqual(strm)
-    expect(await fetchThreadSettings(http)).toEqual(threads)
     expect(await fetchLogSettings(http)).toEqual(logResponse)
-    await expect(saveStrmSettings(http, strm)).resolves.toEqual({ warnings })
-    await expect(saveThreadSettings(http, threads)).resolves.toEqual({ warnings })
     expect(await saveLogSettings(http, logs)).toEqual({ ...logResponse, warnings })
-    expect(await fetchCronTimes(http, strm.cron)).toEqual([])
+    expect(await fetchCronTimes(http, sampleCron)).toEqual([])
 
     const configs = adapter.mock.calls.map(([config]) => config)
     expect(configs.map(({ method, url, timeout }) => [method, url, timeout])).toEqual([
-      ['get', '/api/setting/strm-config', 8765],
-      ['get', '/api/setting/threads', 8765],
       ['get', '/api/setting/log', 8765],
-      ['post', '/api/setting/strm-config', 8765],
-      ['post', '/api/setting/threads', 8765],
       ['post', '/api/setting/log', 8765],
       ['get', '/api/setting/cron', 8765],
     ])
-    expect(configs.slice(3, 6).map((config) => JSON.parse(config.data))).toEqual([
-      strm,
-      threads,
-      logs,
-    ])
-    expect(configs[3].headers.get('Content-Type')).toBe('application/json')
-    expect(configs[6].params).toEqual({ cron: strm.cron })
+    expect(JSON.parse(configs[1].data)).toEqual(logs)
+    expect(configs[2].params).toEqual({ cron: sampleCron })
   })
 
   it('Cron 字符串及数字列表按接口原样返回', async () => {
@@ -128,7 +85,7 @@ describe('系统设置 API', () => {
         data: { status: 200, message: '', data: times },
       }),
     })
-    expect(await fetchCronTimes(http, strm.cron)).toEqual(times)
+    expect(await fetchCronTimes(http, sampleCron)).toEqual(times)
   })
 
   it('日志保存必须返回实际配置，空正文不能被元信息变成成功配置', async () => {
@@ -162,12 +119,8 @@ describe('系统设置 API', () => {
       }),
     })
     for (const request of [
-      () => fetchStrmSettings(http),
-      () => fetchThreadSettings(http),
       () => fetchLogSettings(http),
-      () => fetchCronTimes(http, strm.cron),
-      () => saveStrmSettings(http, strm),
-      () => saveThreadSettings(http, threads),
+      () => fetchCronTimes(http, sampleCron),
       () => saveLogSettings(http, logs),
     ]) {
       await expect(request()).rejects.toMatchObject({
@@ -181,14 +134,14 @@ describe('系统设置 API', () => {
     const adapter = vi.fn(async (config) => {
       throw new AxiosError('timeout secret', 'ETIMEDOUT', config)
     })
-    const failure = await saveStrmSettings(axios.create({ adapter }), strm).catch(
+    const failure = await saveStrmDefaults(axios.create({ adapter }), strmDefaultsSample).catch(
       (error: unknown) => error,
     )
     expect(adapter).toHaveBeenCalledTimes(1)
     expect(parseHttpError(failure)).toMatchObject({
       kind: 'timeout',
       message: '请求超时，操作结果尚未确认。请先检查操作是否已生效，避免重复提交',
-      diagnostics: { method: 'POST', path: '/api/setting/strm-config' },
+      diagnostics: { method: 'POST', path: '/api/setting/strm-defaults' },
     })
   })
 
@@ -224,21 +177,7 @@ describe('系统设置 API', () => {
   })
 
   it('按域拆分的新设置接口（STRM 默认、播放、传输、访问安全、高级）保留路径和契约', async () => {
-    const strmDefaults: StrmDefaultsSettings = {
-      video_ext_arr: ['.mkv', '.mp4'],
-      min_video_size: 50,
-      meta_ext_arr: ['.nfo'],
-      cron: '0 2 * * *',
-      strm_base_url: 'http://qms.local',
-      upload_meta: 1,
-      download_meta: 1,
-      delete_dir: 0,
-      local_proxy: 1,
-      exclude_name_arr: ['sample'],
-      exclude_name_regex_arr: [],
-      add_path: 2,
-      check_meta_mtime: 1,
-    }
+    const strmDefaults = strmDefaultsSample
     const playback: PlaybackSettings = {
       local_proxy: 1,
       multi_playback_enabled: 1,
@@ -328,5 +267,13 @@ describe('系统设置 API', () => {
       ['get', '/api/setting/advanced'],
       ['post', '/api/setting/advanced'],
     ])
+
+    const saveStrmConfig = adapter.mock.calls[1]![0]
+    const savedStrmBody = JSON.parse(saveStrmConfig.data)
+    expect(savedStrmBody).toEqual(strmDefaults)
+    expect(savedStrmBody.exclude_name_regex_arr).toEqual([
+      String.raw`  (?i)Sample{1,3},Trailer;\D+  `,
+    ])
+    expect(saveStrmConfig.headers.get('Content-Type')).toBe('application/json')
   })
 })

@@ -13,7 +13,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	"qmediasync/internal/tmdb"
+	"qmediasync/internal/providers/tmdb"
 )
 
 type cancelIdentify struct {

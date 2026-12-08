@@ -4,7 +4,7 @@ import { Link } from '@element-plus/icons-vue'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
-import { SERVER_URL } from '@/const'
+import { SERVER_URL } from '@/constants/http'
 import type { MediaServerType } from '@/api/mediaLibrary'
 
 const props = defineProps<{

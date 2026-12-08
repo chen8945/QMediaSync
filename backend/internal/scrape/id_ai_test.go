@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"qmediasync/internal/ai"
-	"qmediasync/internal/configruntime"
+	configruntime "qmediasync/internal/config/runtime"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	"qmediasync/internal/tmdb"
+	"qmediasync/internal/providers/ai"
+	"qmediasync/internal/providers/tmdb"
 )
 
 type stubTmdbImpl struct {

@@ -13,8 +13,7 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
-	"qmediasync/internal/notificationmanager"
-	"qmediasync/internal/tmdb"
+	"qmediasync/internal/providers/tmdb"
 
 	"gorm.io/gorm"
 )
@@ -389,9 +388,7 @@ func (sm *ScrapeMediaFile) Failed(reason string) {
 		Timestamp: time.Now(),
 		Priority:  NormalPriority,
 	}
-	if notificationmanager.GlobalEnhancedNotificationManager != nil {
-		notificationmanager.GlobalEnhancedNotificationManager.EnqueueNotification(notif)
-	}
+	enqueueNotification(notif)
 }
 
 // 状态改为已识别
@@ -496,9 +493,7 @@ func (sm *ScrapeMediaFile) RenameFailed(reason string) {
 		Timestamp: time.Now(),
 		Priority:  NormalPriority,
 	}
-	if notificationmanager.GlobalEnhancedNotificationManager != nil {
-		notificationmanager.GlobalEnhancedNotificationManager.EnqueueNotification(notif)
-	}
+	enqueueNotification(notif)
 }
 
 func (sm *ScrapeMediaFile) RemoveMovieTmpFile(sp *ScrapePath, task *DbUploadTask) {

@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"qmediasync/internal/ai"
-	"qmediasync/internal/configruntime"
+	configruntime "qmediasync/internal/config/runtime"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/providers/ai"
 )
 
 type IdBase struct {

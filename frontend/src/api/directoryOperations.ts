@@ -1,5 +1,5 @@
 import type { AxiosInstance } from 'axios'
-import { SERVER_URL } from '@/const'
+import { SERVER_URL } from '@/constants/http'
 import { HttpResponseError } from '@/http/errors'
 import { emitDirectoryOperationSubmitted } from '@/composables/useDirectoryOperationsBus'
 import type { APIFieldError, APIResponse, SettingsSaveResult } from './types'

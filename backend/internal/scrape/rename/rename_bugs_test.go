@@ -14,12 +14,12 @@ import (
 
 	"gorm.io/gorm"
 
-	"qmediasync/internal/baidupan"
+	"qmediasync/internal/cloud/baidupan"
+	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	v115open "qmediasync/internal/v115/openapi"
 )
 
 func setupRenameBugTestEnv(t *testing.T) {

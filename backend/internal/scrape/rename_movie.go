@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 
-	"qmediasync/internal/baidupan"
+	"qmediasync/internal/cloud/baidupan"
+	"qmediasync/internal/cloud/openlist"
+	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	"qmediasync/internal/openlist"
 	"qmediasync/internal/scrape/rename"
-	v115open "qmediasync/internal/v115/openapi"
 )
 
 // 重命名电影文件

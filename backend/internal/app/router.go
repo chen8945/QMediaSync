@@ -6,9 +6,9 @@ import (
 	"runtime"
 	"time"
 
-	"qmediasync/internal/controllers"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
+	"qmediasync/internal/web/controllers"
 
 	"github.com/gin-gonic/gin"
 )

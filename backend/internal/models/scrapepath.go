@@ -183,7 +183,7 @@ func (m *ScrapePath) SaveWithDB(handle *gorm.DB) error {
 
 	if m.ID == 0 {
 		if m.MaxThreads > DEFAULT_LOCAL_MAX_THREADS {
-			if m.SourceType != SourceTypeLocal || GetScrapeSettingsSnapshot().TmdbApiKey == "" {
+			if m.SourceType != SourceTypeLocal || currentScrapeSettingsForModel().TmdbApiKey == "" {
 				// 非本地且没有 TMDB API Key 时，最大线程数只能使用默认值
 				m.MaxThreads = DEFAULT_LOCAL_MAX_THREADS
 			}
@@ -212,7 +212,7 @@ func (m *ScrapePath) SaveWithDB(handle *gorm.DB) error {
 		helpers.AppLogger.Debugf("新最大线程数：%d", m.MaxThreads)
 		helpers.AppLogger.Debugf("是否本地目录：%s", m.SourceType)
 		if m.MaxThreads > DEFAULT_LOCAL_MAX_THREADS {
-			if oldScrapePath.SourceType != SourceTypeLocal || GetScrapeSettingsSnapshot().TmdbApiKey == "" {
+			if oldScrapePath.SourceType != SourceTypeLocal || currentScrapeSettingsForModel().TmdbApiKey == "" {
 				// 非本地且没有 TMDB API Key 时，最大线程数只能使用默认值
 				m.MaxThreads = DEFAULT_LOCAL_MAX_THREADS
 			}

@@ -11,17 +11,17 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
-	"qmediasync/internal/backup"
-	"qmediasync/internal/configruntime"
-	"qmediasync/internal/emby302"
-	"qmediasync/internal/emby302/config"
-	embypreload "qmediasync/internal/emby302/service/emby"
-	emby302https "qmediasync/internal/emby302/util/https"
-	"qmediasync/internal/emby302/web/webport"
+	configruntime "qmediasync/internal/config/runtime"
+	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
-	"qmediasync/internal/playback"
+	"qmediasync/internal/proxy/emby302"
+	"qmediasync/internal/proxy/emby302/config"
+	embypreload "qmediasync/internal/proxy/emby302/service/emby"
+	emby302https "qmediasync/internal/proxy/emby302/util/https"
+	"qmediasync/internal/proxy/emby302/web/webport"
+	"qmediasync/internal/proxy/playback"
 )
 
 func currentEmby302ProxyOptions(stored *models.MediaServerConfig) (imagesOriginal, insecureSkipVerify bool) {
@@ -101,7 +101,7 @@ func (app *App) emby302OptionsWith(stored *models.MediaServerConfig) (emby302.Op
 	options := emby302.Options{
 		CertificateFile: certFile, KeyFile: keyFile,
 		ClientOptions: emby302https.ClientOptions{InsecureSkipVerify: proxyOpts.InsecureSkipVerify},
-		Guard:         newEmby302Guard, RuntimeAcquire: backup.AcquireRuntimeRequest,
+		Guard:         newEmby302Guard, RuntimeAcquire: db.AcquireRuntimeRequest,
 		DirectLink:            playback.DefaultDirectLinkService,
 		TrustedInternalOrigin: app.trustedInternalOrigin,
 		Preload: embypreload.PreloadOptions{

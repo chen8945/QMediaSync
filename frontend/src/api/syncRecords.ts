@@ -1,5 +1,5 @@
 import type { AxiosInstance } from 'axios'
-import { SERVER_URL } from '@/const'
+import { SERVER_URL } from '@/constants/http'
 import type { ParsedHttpError } from '@/http/errors'
 import { isAPIResponse } from '@/http/envelope'
 import { unwrapResponse } from './response'

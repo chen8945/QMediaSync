@@ -1,5 +1,5 @@
 import { directoryOperationRequest, readDirectoryOperationSubmission } from './directoryOperations'
-import { SERVER_URL } from '@/const'
+import { SERVER_URL } from '@/constants/http'
 import type { AxiosInstance } from 'axios'
 import { HttpResponseError, type ParsedHttpError } from '@/http/errors'
 import { isAPIResponse } from '@/http/envelope'

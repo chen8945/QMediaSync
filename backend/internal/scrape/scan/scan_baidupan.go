@@ -9,7 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"qmediasync/internal/baidupan"
+	"qmediasync/internal/cloud/baidupan"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -68,7 +69,7 @@ func (s *ScanBaiduPanImpl) GetNetFileFiles() error {
 		return fmt.Errorf("源目录 %s 不存在或者其他错误：%w", s.scrapePath.SourcePathId, err)
 	}
 	// 初始化路径队列，容量为接口线程数
-	threadCount := models.GetThreadSettingsSnapshot().FileDetailThreads
+	threadCount := configsettings.GetThreadSettingsSnapshot().FileDetailThreads
 	s.pathTasks = make(chan string, threadCount)
 	// 启动一个控制 buffer 的 context
 	bufferCtx, cancelBuffer := context.WithCancel(context.Background())

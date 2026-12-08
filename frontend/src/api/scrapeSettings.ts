@@ -1,5 +1,5 @@
 import type { AxiosInstance } from 'axios'
-import { SERVER_URL } from '@/const'
+import { SERVER_URL } from '@/constants/http'
 import { AI_TIMEOUT_LIMITS } from '@/constants/validation'
 import { getSettingsSaveResult, unwrapResponse } from './response'
 import type { APIResponse, SettingsSaveResult } from './types'

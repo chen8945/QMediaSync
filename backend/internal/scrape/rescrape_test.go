@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
@@ -28,11 +29,11 @@ func TestReScrapeScopesByScrapePathAndGuardsEmptyTvshowPathId(t *testing.T) {
 	}))
 	defer tmdbServer.Close()
 
-	previousSettings := models.GetScrapeSettingsSnapshot()
+	previousSettings := configsettings.GetScrapeSettingsSnapshot()
 	if err := db.Db.Create(&models.ScrapeSettings{TmdbUrl: tmdbServer.URL, TmdbApiKey: "test-api-key"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if models.LoadScrapeSettings() == nil {
+	if configsettings.LoadScrapeSettings() == nil {
 		t.Fatal("load scrape settings failed")
 	}
 	t.Cleanup(func() {
@@ -40,7 +41,7 @@ func TestReScrapeScopesByScrapePathAndGuardsEmptyTvshowPathId(t *testing.T) {
 		prev := previousSettings
 		prev.ID = 0
 		_ = db.Db.Create(&prev).Error
-		models.LoadScrapeSettings()
+		configsettings.LoadScrapeSettings()
 	})
 
 	t.Run("带TvshowPathId时按scrape_path_id隔离", func(t *testing.T) {

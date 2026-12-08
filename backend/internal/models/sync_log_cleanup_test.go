@@ -11,7 +11,7 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
-	"qmediasync/internal/testfs"
+	"qmediasync/internal/platform/testfs"
 )
 
 func seedOrphanSyncLogs(t *testing.T) {

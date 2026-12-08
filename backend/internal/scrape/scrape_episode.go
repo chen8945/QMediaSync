@@ -11,16 +11,17 @@ import (
 	"sync"
 	"time"
 
+	cloudtypes "qmediasync/internal/cloudkit/types"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
 	"qmediasync/internal/notification"
-	"qmediasync/internal/notificationmanager"
+	notificationmanager "qmediasync/internal/notification/manager"
+	"qmediasync/internal/providers/tmdb"
 	"qmediasync/internal/realtime"
-	"qmediasync/internal/syncstrm"
-	"qmediasync/internal/tmdb"
-	v115open "qmediasync/internal/v115/openapi"
+	"qmediasync/internal/strm/sync"
 )
 
 // 处理集的刮削任务，启动 N 个协程
@@ -41,7 +42,7 @@ func (t *tvShowScrapeImpl) scrapeEpisode(taskIndex int, wg *sync.WaitGroup) {
 		err := t.Process(mediaFile)
 		if err != nil {
 			helpers.AppLogger.Errorf("集刮削整理任务队列 %d 刮削电视剧 %s 季 %d 集 %d 失败：原因=%q，错误类型=%T", taskIndex, mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber,
-				helpers.SafeLogError(err, t.settings.GetTmdbApiKey(), t.settings.GetTmdbAccessToken(), t.settings.GetFanartApiKey(), t.settings.GetAiApiKey()), err)
+				helpers.SafeLogError(err, t.settings.GetTmdbApiKey(), t.settings.GetTmdbAccessToken(), t.settings.GetFanartApiKey(), configsettings.GetAIApiKey(&t.settings)), err)
 		} else {
 			helpers.AppLogger.Debugf("集刮削整理任务队列 %d 处理电视剧 %s 季 %d 集 %d 成功", taskIndex, mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber)
 		}
@@ -102,7 +103,7 @@ func (t *tvShowScrapeImpl) Scrape(mediaFile *models.ScrapeMediaFile) error {
 		// 下载集的图片
 		episodeImageList := make(map[string]string)
 		episodeImageList[mediaFile.GetEpisodePosterName()] = mediaFile.MediaEpisode.PosterPath
-		t.DownloadImages(episodePath, v115open.DEFAULTUA, episodeImageList)
+		t.DownloadImages(episodePath, cloudtypes.DefaultUserAgent, episodeImageList)
 		helpers.AppLogger.Debugf("电视剧 %s 季 %d 集 %d 生成 NFO 和下载图片成功，路径：%s", mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber, episodePath)
 	}
 	mediaFile.ScrapeFinish()
@@ -439,7 +440,7 @@ func (t *tvShowScrapeImpl) SyncFilesToSTRMPath(mediaFile *models.ScrapeMediaFile
 		SourceType:   mediaFile.SourceType,
 		Path:         seasonPath,
 		ParentId:     parentID,
-		FileType:     v115open.TypeFile,
+		FileType:     cloudtypes.TypeFile,
 		FileName:     videoFileName,
 		FileId:       videoFileID,
 		PickCode:     videoPickCode,

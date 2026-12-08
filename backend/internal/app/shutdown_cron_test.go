@@ -12,14 +12,15 @@ import (
 	"testing"
 	"time"
 
-	"qmediasync/internal/db"
-	"qmediasync/internal/emby"
-	"qmediasync/internal/models"
-	"qmediasync/internal/playback"
-	"qmediasync/internal/synccron"
-	v115open "qmediasync/internal/v115/openapi"
-
 	"github.com/robfig/cron/v3"
+
+	v115open "qmediasync/internal/cloud/v115/openapi"
+	configsettings "qmediasync/internal/config/settings"
+	"qmediasync/internal/db"
+	"qmediasync/internal/medialibrary/emby"
+	"qmediasync/internal/models"
+	"qmediasync/internal/proxy/playback"
+	"qmediasync/internal/scheduler/cron"
 )
 
 func TestAppStopWaitsForActiveCronCallback(t *testing.T) {
@@ -137,7 +138,7 @@ func TestAppStopCancelsGlobalCronMediaLibrarySyncAndManualTasks(t *testing.T) {
 	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}, &models.SyncPath{}, &models.Account{}, &models.Media{}, &models.ScrapePath{}, &models.SyncRootEvidence{}, &models.DbDownloadTask{}, &models.BackupConfig{}); err != nil {
 		t.Fatal(err)
 	}
-	models.SettingsGlobal = &models.Settings{SettingStrm: models.SettingStrm{Cron: "0 * * * *"}}
+	configsettings.SettingsGlobal = &models.Settings{SettingStrm: models.SettingStrm{Cron: "0 * * * *"}}
 	if err := db.Db.Create(&models.BackupConfig{}).Error; err != nil {
 		t.Fatal(err)
 	}

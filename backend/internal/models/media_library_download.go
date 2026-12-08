@@ -120,13 +120,6 @@ func AddDownloadTaskFromMediaLibraryContext(ctx context.Context, config *MediaSe
 	return nil
 }
 
-func validateLegacyMediaDownload(task *DbDownloadTask, config *MediaServerConfig) error {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.ValidateLegacyMediaDownload != nil {
-		return hooks.ValidateLegacyMediaDownload(task, config)
-	}
-	return errors.New("旧提取任务没有可证明的原服务器身份")
-}
-
 // DownloadMediaLibraryInfo 只有响应包含适用的主要媒体流时才完成任务。
 func (task *DbDownloadTask) DownloadMediaLibraryInfo() {
 	task.downloadMediaLibraryInfo(context.Background())

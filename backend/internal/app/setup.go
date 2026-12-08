@@ -16,11 +16,11 @@ import (
 	"sync"
 	"time"
 
-	"qmediasync/internal/controllers"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/database"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
+	"qmediasync/internal/web/controllers"
 
 	"github.com/gin-gonic/gin"
 )

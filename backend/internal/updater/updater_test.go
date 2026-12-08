@@ -20,8 +20,8 @@ import (
 	"strings"
 	"testing"
 
-	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/updater/github"
 )
 
 func generateTestEd25519Keypair(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey, string) {

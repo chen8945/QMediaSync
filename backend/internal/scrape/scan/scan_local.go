@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -60,7 +61,7 @@ func (s *ScanLocalImpl) GetNetFileFiles() error {
 		return fmt.Errorf("源目录 %s 不存在", s.scrapePath.SourcePath)
 	}
 	// 初始化路径队列，容量为接口线程数
-	threadCount := models.GetThreadSettingsSnapshot().FileDetailThreads
+	threadCount := configsettings.GetThreadSettingsSnapshot().FileDetailThreads
 	if threadCount <= 0 {
 		threadCount = 2
 	}

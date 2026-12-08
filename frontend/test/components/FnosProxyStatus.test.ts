@@ -1,6 +1,6 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
-import FnosProxyStatus from '@/components/fnos-proxy/FnosProxyStatus.vue'
+import FnosProxyStatus from '@/components/media-library/FnosProxyStatus.vue'
 import type { FnosProxyRuntime } from '@/api/fnosProxy'
 
 const stopped: FnosProxyRuntime = {

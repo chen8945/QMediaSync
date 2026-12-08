@@ -3,7 +3,7 @@ import { defineAsyncComponent, ref, useTemplateRef } from 'vue'
 import { Document, InfoFilled } from '@element-plus/icons-vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import VersionManager from '@/components/dashboard/VersionManager.vue'
-import QueueStatsCard from '@/components/queue/QueueStatsCard.vue'
+import QueueStatsCard from '@/components/dashboard/QueueStatsCard.vue'
 import AnnouncementCard from '@/components/dashboard/AnnouncementCard.vue'
 import { useMobileHeaderAction } from '@/composables/useMobileHeaderTarget'
 

@@ -11,20 +11,21 @@ import (
 	"sync"
 	"time"
 
-	"qmediasync/internal/baidupan"
-	"qmediasync/internal/configruntime"
+	"qmediasync/internal/cloud/baidupan"
+	"qmediasync/internal/cloud/openlist"
+	v115open "qmediasync/internal/cloud/v115/openapi"
+	configruntime "qmediasync/internal/config/runtime"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
 	"qmediasync/internal/notification"
-	"qmediasync/internal/notificationmanager"
-	"qmediasync/internal/openlist"
+	notificationmanager "qmediasync/internal/notification/manager"
+	"qmediasync/internal/providers/tmdb"
 	"qmediasync/internal/realtime"
-	syncscope "qmediasync/internal/strm/scope"
-	"qmediasync/internal/syncstrm"
-	"qmediasync/internal/tmdb"
-	v115open "qmediasync/internal/v115/openapi"
+	"qmediasync/internal/strm/sync"
+	syncscope "qmediasync/internal/syncscope"
 )
 
 type movieScrapeImpl struct {
@@ -101,7 +102,7 @@ func (m *movieScrapeImpl) scrapeWorker(taskIndex int, wg *sync.WaitGroup) {
 		wg.Done() // 处理完成后，计数-1
 		if err != nil {
 			helpers.AppLogger.Errorf("任务队列 %d 刮削文件 %s 失败：原因=%q，错误类型=%T", taskIndex, mediaFile.VideoFilename,
-				helpers.SafeLogError(err, m.settings.GetTmdbApiKey(), m.settings.GetTmdbAccessToken(), m.settings.GetFanartApiKey(), m.settings.GetAiApiKey()), err)
+				helpers.SafeLogError(err, m.settings.GetTmdbApiKey(), m.settings.GetTmdbAccessToken(), m.settings.GetFanartApiKey(), configsettings.GetAIApiKey(&m.settings)), err)
 		}
 		// 触发单个刮削项完成事件
 		realtime.BroadcastEvent(realtime.EventScraperItemComplete, map[string]any{
@@ -595,8 +596,8 @@ func loadScrapeStrmDefaults() models.SettingStrm {
 			ExcludeNameRegexArr: slices.Clone(defaults.ExcludeNameRegex),
 		}
 	}
-	models.LoadSettings()
-	defaults, _ := models.SettingsGlobal.StrmSnapshot()
+	configsettings.LoadSettings()
+	defaults, _ := configsettings.StrmSnapshot()
 	return defaults
 }
 

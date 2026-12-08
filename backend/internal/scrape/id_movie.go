@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"qmediasync/internal/ai"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
+	"qmediasync/internal/providers/ai"
 )
 
 // 识别电影
@@ -30,7 +31,7 @@ func resolveDefaultAIModeFromTmdb(tmdbImpl TmdbImpl) models.AiAction {
 			return impl.settings.EnableAi
 		}
 	}
-	return models.GetScrapeSettingsSnapshot().EnableAi
+	return configsettings.GetScrapeSettingsSnapshot().EnableAi
 }
 
 func NewIdMovieImpl(scrapePath *models.ScrapePath, ctx context.Context, tmdbImpl TmdbImpl, aiClient *ai.Client, aiPrompt string) *IdMovieImpl {

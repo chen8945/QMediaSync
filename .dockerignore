@@ -3,11 +3,16 @@
 .changes
 .gitignore
 AGENTS.md
+CLAUDE.md
+CHANGELOG.md
 README.md
+cliff.toml
 docs
+wiki/
 Dockerfile*
 .dockerignore
-scripts/install
+scripts/
+packaging/
 *.log
 data/*
 config/logs/*
@@ -28,6 +33,7 @@ frontend/.trae
 frontend/dist
 frontend/dist-ssr
 frontend/coverage
+frontend/test/
 backend/config
 backend/update
 backend/web_statics
@@ -35,7 +41,4 @@ backend/QMediaSync
 backend/QMediaSync.exe
 backend/Q115-STRM
 backend/Q115-STRM.exe
-packaging/fnos/qmediasync-arm64/app/QMediaSync
-packaging/fnos/qmediasync-arm64/app/web_statics
-packaging/fnos/qmediasync-amd64/app/QMediaSync
-packaging/fnos/qmediasync-amd64/app/web_statics
+backend/**/*_test.go

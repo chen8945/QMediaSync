@@ -336,26 +336,24 @@ func (s *BackupService) GetBackupConfig() *BackupConfig {
 	return &copied
 }
 
-func (s *BackupService) UpdateBackupConfig(config *BackupConfig) error {
+// SaveBackupConfig 纯持久化备份配置并更新本地缓存；跨配置表的写锁与运行态快照发布由 config/settings 编排。
+func (s *BackupService) SaveBackupConfig(config *BackupConfig) error {
 	if config == nil {
 		return fmt.Errorf("备份配置不能为空")
 	}
-	return withSettingsWriteLock(func() error {
-		conn := s.db
-		if conn == nil {
-			conn = db.Db
-		}
-		saved := *config
-		if err := conn.Save(&saved).Error; err != nil {
-			return err
-		}
-		*config = saved
-		s.configMu.Lock()
-		s.config = &saved
-		s.configMu.Unlock()
-		publishCurrentConfigRuntimeSnapshotLocked()
-		return nil
-	})
+	conn := s.db
+	if conn == nil {
+		conn = db.Db
+	}
+	saved := *config
+	if err := conn.Save(&saved).Error; err != nil {
+		return err
+	}
+	*config = saved
+	s.configMu.Lock()
+	s.config = &saved
+	s.configMu.Unlock()
+	return nil
 }
 
 // func (s *BackupService) UploadAndRestore(ctx context.Context, fileData []byte, fileName string) error {

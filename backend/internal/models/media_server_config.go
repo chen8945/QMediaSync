@@ -424,7 +424,7 @@ func (c *MediaServerConfig) AfterFind(_ *gorm.DB) error {
 		return err
 	}
 	c.PathMappings = mappings
-	normalizeEmbySyncMode(c)
+	NormalizeEmbySyncMode(c)
 	return nil
 }
 

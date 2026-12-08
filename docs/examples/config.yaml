@@ -1,54 +1,51 @@
-# QMediaSync 最小化引导配置示例（config.yaml）。
-# 首次保存或 74→75 升级完成后，程序会以原子 0600 权限重写本文件，
-# 仅保留启动阶段必需的宿主机监听地址、数据库连接、JWT 密钥与引导日志路径。
-# 业务与可运行时调节的设置（如日志等级与轮转策略、cacheSize、trustedOrigins、trustedProxies、
-# outboundProxyUrl、githubMirrorUrl、emby302 proxy_options / custom_assets、authServer、
-# newAuthServer、baiDuPanAppId）由数据库 settings / media_server_configs 维护并 100% 免重启热生效；
-# 旧版本遗留的 strm.* 与 log.web 字段会被忽略并在重写时剥离。
-# 本文件仅作为示例，请不要把真实密码、Token 或生产密钥提交到仓库。
+# QMediaSync 引导配置示例（config.yaml），程序保存时以 0600 权限原子写入。
+# 仅持久化监听地址、数据库、JWT 密钥与引导日志路径；业务、代理及外观配置均在网页端管理并热生效。
+# 本文件仅作示例，切勿将真实密码、密钥或 Token 提交到仓库。
+# 修改本文件需重启服务生效。
 
-# Web HTTP / HTTPS 监听地址，格式为 [host]:port。
+# Web HTTP 监听地址，格式为 [host]:port，默认 :12333；勿留空否则退回 :80，修改需重启。
 httpHost: :12333
+# Web HTTPS 监听地址，格式为 [host]:port，默认 :12332；仅存在成对 server.crt/server.key 时监听，非 Release 开发构建固定 localhost:12332。
 httpsHost: :12332
 
 db:
-  # 数据库引擎，可选值：sqlite、postgres；默认 postgres。
+  # 数据库引擎，仅接受 sqlite 或 postgres（默认 postgres），其余值启动报错拒绝。
   engine: postgres
-  # SQLite 数据库文件名；使用 SQLite 时会放在运行时配置目录下。
+  # SQLite 数据库文件路径（仅 engine 为 sqlite 时生效），相对运行配置目录 ConfigDir，默认 qmediasync.db；强制单连接 + WAL + 0600。
   sqliteFile: qmediasync.db
-  # 仅在 engine 为 postgres 时使用下列连接信息。
+  # 仅在 engine 为 postgres 时生效。
   postgresConfig:
-    # PostgreSQL 主机；Docker 部署时填写数据库服务名或可访问地址。
+    # PostgreSQL 主机地址（Docker 部署请填服务名或宿主机可达地址）。
     host: localhost
-    # PostgreSQL 端口。
+    # PostgreSQL 端口，范围 1–65535，默认 5432。
     port: 5432
-    # PostgreSQL 用户名。
+    # PostgreSQL 用户名，不能为空。
     user: qms
-    # PostgreSQL 密码；生产环境请改为强密码。
+    # 示例密码；生产环境务必改为强密码。
     password: qms123456
-    # PostgreSQL 数据库名。
+    # PostgreSQL 数据库名，非空且 <=63 字节、无空白/控制字符；库不存在时自动尝试建库。
     database: qms
-    # 是否启用 PostgreSQL 连接 SSL；启用后使用 sslmode=require。
+    # 是否启用 TLS：true 使用 sslmode=require，false 使用 disable。
     ssl: false
-    # 数据库连接池最大打开连接数。
+    # 最大打开连接数，默认 25，<=0 不限制（仅 PostgreSQL 生效）。
     maxOpenConns: 25
-    # 数据库连接池最大空闲连接数。
+    # 最大空闲连接数，默认 25，<=0 不保留空闲连接（仅 PostgreSQL 生效）。
     maxIdleConns: 25
 
-# JWT Cookie 会话签名密钥。
-# 为空、公开默认值或历史默认值时，程序在数据库就绪后会生成强随机密钥并原子写回配置文件。
+# JWT Cookie 会话签名密钥；留空或为公开默认值时，会在数据库就绪后自动生成 32 字节强随机密钥并写回；修改会导致现有浏览器登录会话失效。
 jwtSecret: ""
 
+# 引导日志路径（均相对运行配置目录 ConfigDir；日志等级与轮转策略归网页端管理并热生效）。
 log:
-  # 主程序日志，包含 Web、控制器、模型、Emby 302 等通用日志。
+  # 主程序日志路径（相对 ConfigDir）。
   app: logs/app.log
-  # 115 请求和队列日志；最终失败含脱敏原因，debug 可查看适用参数与已取得响应。
+  # 115 网盘日志路径（相对 ConfigDir）。
   v115: logs/115.log
-  # OpenList 接口、状态和重试日志；debug 可查看脱敏请求／响应与普通文件签名链接。
+  # OpenList 日志路径（相对 ConfigDir）。
   openList: logs/openList.log
-  # TMDB 刮削相关日志。
+  # TMDB 刮削日志路径（相对 ConfigDir）。
   tmdb: logs/tmdb.log
-  # 百度网盘相关日志。
+  # 百度网盘日志路径（相对 ConfigDir）。
   baiduPan: logs/baidupan.log
-  # 同步任务独立日志目录，每个同步任务会生成一个日志文件。
+  # 同步任务独立日志目录（相对 ConfigDir），强制限制在 logs/ 目录下；绝对路径或越界路径（`.` / `..`）会自动回退为 `logs/sync`。
   syncLogDir: logs/sync

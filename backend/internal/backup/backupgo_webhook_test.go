@@ -64,9 +64,7 @@ func setupRestoreMaintenanceTest(t *testing.T) (*gorm.DB, *gorm.DB) {
 		_ = pool.Close()
 		realtime.GlobalLifecycle = oldLifecycle
 		stopWebhookWorker, startWebhookWorker = oldStop, oldStart
-		restoreRequests.Lock()
-		restoreRequests.blocked = false
-		restoreRequests.Unlock()
+		db.ResetRuntimeRequestsForTest()
 	})
 	return database, observer
 }
@@ -121,7 +119,7 @@ func TestRestoreMaintenanceKeepsGateAfterSuccessOrRollback(t *testing.T) {
 			if err := database.Exec("UPDATE backup_test_items SET name='stale worker'").Error; !errors.Is(err, db.ErrMaintenance) {
 				t.Fatalf("stale write accepted: %v", err)
 			}
-			if release, ok := AcquireRuntimeRequest(); ok {
+			if release, ok := db.AcquireRuntimeRequest(); ok {
 				release()
 				t.Fatal("request admission reopened")
 			}
@@ -199,12 +197,12 @@ func TestBackupSnapshotDoesNotStopBackgroundWorkers(t *testing.T) {
 
 func TestRestoreMaintenanceWaitsForAcceptedRequests(t *testing.T) {
 	database, observer := setupRestoreMaintenanceTest(t)
-	release, ok := AcquireRuntimeRequest()
+	release, ok := db.AcquireRuntimeRequest()
 	if !ok {
 		t.Fatal("request was unexpectedly rejected")
 	}
 	defer release()
-	releaseLast, ok := AcquireRuntimeRequest()
+	releaseLast, ok := db.AcquireRuntimeRequest()
 	if !ok {
 		t.Fatal("second request was unexpectedly rejected")
 	}

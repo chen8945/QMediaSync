@@ -27,21 +27,15 @@ func setupQueueStatusTestDB(t *testing.T) {
 	if err := db.Db.AutoMigrate(&DbDownloadTask{}, &DbUploadTask{}, &UploadSession{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
-	t.Cleanup(func() {
-		GlobalDownloadQueue = nil
-		GlobalUploadQueue = nil
-	})
 }
 
 func TestDownloadQueueStatusSnapshot(t *testing.T) {
 	setupQueueStatusTestDB(t)
-	GlobalDownloadQueue = NewDq(1)
-	GlobalDownloadQueue.running = true
 	db.Db.Create(&DbDownloadTask{Status: DownloadStatusPending})
 	db.Db.Create(&DbDownloadTask{Status: DownloadStatusDownloading})
 	db.Db.Create(&DbDownloadTask{Status: DownloadStatusCompleted})
 
-	snapshot := GetDownloadQueueStatusSnapshot()
+	snapshot := QueryDownloadQueueStatusSnapshot(true)
 
 	if !snapshot.Running {
 		t.Fatal("下载队列快照应显示运行中")
@@ -56,14 +50,12 @@ func TestDownloadQueueStatusSnapshot(t *testing.T) {
 
 func TestUploadQueueStatusSnapshot(t *testing.T) {
 	setupQueueStatusTestDB(t)
-	GlobalUploadQueue = NewUq(1)
-	GlobalUploadQueue.running = false
 	db.Db.Create(&DbUploadTask{Status: UploadStatusPending})
 	db.Db.Create(&DbUploadTask{Status: UploadStatusRemoteCompletedFinalizing})
 	db.Db.Create(&DbUploadTask{Status: UploadStatusFailed})
 	db.Db.Create(&DbUploadTask{Status: UploadStatusCancelled})
 
-	snapshot := GetUploadQueueStatusSnapshot()
+	snapshot := QueryUploadQueueStatusSnapshot(false)
 
 	if snapshot.Running {
 		t.Fatal("上传队列快照应显示已停止")

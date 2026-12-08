@@ -16,6 +16,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"qmediasync/internal/database/migration"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -114,7 +115,7 @@ func seedSchemaCompatibilityDatabase(t *testing.T, conn *gorm.DB) (models.MediaS
 	if err := conn.AutoMigrate(models.AllTables...); err != nil {
 		t.Fatal(err)
 	}
-	if err := models.EnsureSyncFileLookupIndexes(conn); err != nil {
+	if err := migration.EnsureSyncFileLookupIndexes(conn); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Where("1 = 1").Delete(&models.Migrator{}).Error; err != nil {

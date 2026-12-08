@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"qmediasync/internal/testfs"
+	"qmediasync/internal/platform/testfs"
 )
 
 func TestMetadataSafeWrite(t *testing.T) {

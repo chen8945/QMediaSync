@@ -1,7 +1,6 @@
 package models
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -86,15 +85,7 @@ func (t EmbyRefreshTarget) HasActionableTarget() bool {
 	return len(t.CollectedLocalPaths()) > 0
 }
 
-// ResolveEmbyRefreshTarget 解析 SyncFile 对应的 Emby 刷新目标（委托 internal/emby 执行）。
-func ResolveEmbyRefreshTarget(syncFile *SyncFile) (EmbyRefreshTarget, error) {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.ResolveEmbyRefreshTarget != nil {
-		return hooks.ResolveEmbyRefreshTarget(syncFile)
-	}
-	return EmbyRefreshTarget{MediaServerType: MediaServerEmby, TargetType: EmbyRefreshTargetTypeLibrary}, nil
-}
-
-// ResolveMediaLibraryRefreshTarget 解析指定媒体服务器端的刷新目标（委托 internal/emby 执行）。
+// ResolveMediaLibraryRefreshTarget 解析指定媒体服务器端的刷新目标（委托 internal/medialibrary/emby 执行）。
 func ResolveMediaLibraryRefreshTarget(kind MediaServerType, syncFile *SyncFile) (EmbyRefreshTarget, error) {
 	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.ResolveMediaLibraryRefreshTarget != nil {
 		return hooks.ResolveMediaLibraryRefreshTarget(kind, syncFile)
@@ -102,39 +93,12 @@ func ResolveMediaLibraryRefreshTarget(kind MediaServerType, syncFile *SyncFile) 
 	return EmbyRefreshTarget{MediaServerType: kind, TargetType: EmbyRefreshTargetTypeLibrary}, nil
 }
 
-// ResolveMediaLibraryRefreshTargets 为每个已启用端解析并冻结刷新目标（委托 internal/emby 执行）。
+// ResolveMediaLibraryRefreshTargets 为每个已启用端解析并冻结刷新目标（委托 internal/medialibrary/emby 执行）。
 func ResolveMediaLibraryRefreshTargets(syncFile *SyncFile) ([]EmbyRefreshTarget, error) {
 	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.ResolveMediaLibraryRefreshTargets != nil {
 		return hooks.ResolveMediaLibraryRefreshTargets(syncFile)
 	}
 	return nil, nil
-}
-
-// ResolveMediaLibraryRefreshTargetsByLocalPath 按本地 STRM/目录路径为指定媒体服务器解析未绑定刷新目标。
-func ResolveMediaLibraryRefreshTargetsByLocalPath(kind MediaServerType, localPath string) ([]EmbyRefreshTarget, error) {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.ResolveMediaLibraryRefreshTargetsByLocalPath != nil {
-		return hooks.ResolveMediaLibraryRefreshTargetsByLocalPath(kind, localPath)
-	}
-	return nil, nil
-}
-
-// ResolveMediaLibraryRefreshTargetsByLocalPaths 按本地 STRM/目录路径列表为所有已启用端解析未绑定刷新目标。
-func ResolveMediaLibraryRefreshTargetsByLocalPaths(localPaths []string) ([]EmbyRefreshTarget, error) {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.ResolveMediaLibraryRefreshTargetsByLocalPaths != nil {
-		return hooks.ResolveMediaLibraryRefreshTargetsByLocalPaths(localPaths)
-	}
-	return nil, nil
-}
-
-func resolveEmbyTargetLibraryRemote(target EmbyRefreshTarget, configs ...*MediaServerConfig) EmbyLibraryResolution {
-	return resolveEmbyTargetLibraryRemoteContext(context.Background(), target, configs...)
-}
-
-func resolveEmbyTargetLibraryRemoteContext(ctx context.Context, target EmbyRefreshTarget, configs ...*MediaServerConfig) EmbyLibraryResolution {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.ResolveTargetLibraryRemoteContext != nil {
-		return hooks.ResolveTargetLibraryRemoteContext(ctx, target, configs...)
-	}
-	return EmbyLibraryResolution{}
 }
 
 // NormalizeEmbyRefreshTargets 规范化并去重刷新目标切片。

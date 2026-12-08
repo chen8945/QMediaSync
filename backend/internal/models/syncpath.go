@@ -10,10 +10,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
-	syncscope "qmediasync/internal/strm/scope"
-	v115open "qmediasync/internal/v115/openapi"
+	syncscope "qmediasync/internal/syncscope"
 
 	"gorm.io/gorm"
 )
@@ -53,21 +53,21 @@ type SyncPath struct {
 	scopeHeld      []syncscope.Scope
 	BaseModel
 	SyncPathStrm
-	CustomConfig           bool                      `json:"custom_config"`                                // 是否自定义配置
-	BaseCid                string                    `json:"base_cid" gorm:"column:remote_root_id;unique"` // 同步源路径的目录 ID
-	LocalPath              string                    `json:"local_path"`                                   // 存放 STRM 文件和元数据文件的本地路径
-	RemotePath             string                    `json:"remote_path"`                                  // 同步源路径
-	RootPathsStr           string                    `json:"-" gorm:"column:root_paths_json;type:text;default:''"`
-	RootPathParts          []v115open.FileDetailPath `json:"root_path_parts,omitempty" gorm:"-"`
-	RootLocalPath          string                    `json:"root_local_path,omitempty" gorm:"-"`     // 转换后的本地相对根。
-	SourceType             SourceType                `json:"source_type"`                            // 同步源类型，无法编辑
-	AccountId              uint                      `json:"account_id"`                             // 对应来源的账号 ID，无法编辑
-	EnableCron             bool                      `json:"enable_cron" gorm:"column:cron_enabled"` // 是否启用定时同步
-	DirectoryUploadEnabled bool                      `json:"directory_upload_enabled" gorm:"-"`      // 由 directory_upload_rules 动态计算，不再持久化于 sync_paths
-	LastSyncAt             int64                     `json:"last_sync_at"`                           // 上次同步时间
-	AccountName            string                    `json:"account_name" gorm:"-"`                  // 账号名，不参与数据库操作，仅供前端使用
-	IsFullSync             bool                      `json:"is_full_sync"`                           // 是否全量同步，默认 false
-	IsRunning              int                       `json:"is_running" gorm:"-"`                    // 是否正在运行：0 未运行，1 已在队列，2 正在运行
+	CustomConfig           bool                     `json:"custom_config"`                                // 是否自定义配置
+	BaseCid                string                   `json:"base_cid" gorm:"column:remote_root_id;unique"` // 同步源路径的目录 ID
+	LocalPath              string                   `json:"local_path"`                                   // 存放 STRM 文件和元数据文件的本地路径
+	RemotePath             string                   `json:"remote_path"`                                  // 同步源路径
+	RootPathsStr           string                   `json:"-" gorm:"column:root_paths_json;type:text;default:''"`
+	RootPathParts          []cloudtypes.PathSegment `json:"root_path_parts,omitempty" gorm:"-"`
+	RootLocalPath          string                   `json:"root_local_path,omitempty" gorm:"-"`     // 转换后的本地相对根。
+	SourceType             SourceType               `json:"source_type"`                            // 同步源类型，无法编辑
+	AccountId              uint                     `json:"account_id"`                             // 对应来源的账号 ID，无法编辑
+	EnableCron             bool                     `json:"enable_cron" gorm:"column:cron_enabled"` // 是否启用定时同步
+	DirectoryUploadEnabled bool                     `json:"directory_upload_enabled" gorm:"-"`      // 由 directory_upload_rules 动态计算，不再持久化于 sync_paths
+	LastSyncAt             int64                    `json:"last_sync_at"`                           // 上次同步时间
+	AccountName            string                   `json:"account_name" gorm:"-"`                  // 账号名，不参与数据库操作，仅供前端使用
+	IsFullSync             bool                     `json:"is_full_sync"`                           // 是否全量同步，默认 false
+	IsRunning              int                      `json:"is_running" gorm:"-"`                    // 是否正在运行：0 未运行，1 已在队列，2 正在运行
 }
 
 // StrmSetting 返回同步目录内嵌 STRM 配置对应的 SettingStrm 值副本。
@@ -80,7 +80,7 @@ func (sp *SyncPath) StrmSetting() SettingStrm {
 
 // SyncPathWriteInput 描述同步目录事务写入字段。
 type SyncPathWriteInput struct {
-	RootPathParts          []v115open.FileDetailPath
+	RootPathParts          []cloudtypes.PathSegment
 	SourceType             SourceType
 	AccountID              uint
 	BaseCid                string
@@ -195,28 +195,28 @@ func (sp *SyncPath) GetDeleteDir() int {
 
 func (sp *SyncPath) GetMinVideoSize() int64 {
 	if sp.MinVideoSize == -1 {
-		return currentStrmDefaultsForSyncPath().MinVideoSizeMB
+		return currentStrmDefaultsForSyncPath().MinVideoSize
 	}
 	return sp.MinVideoSize
 }
 
 func (sp *SyncPath) GetVideoExt() []string {
 	if len(sp.VideoExtArr) == 0 {
-		return currentStrmDefaultsForSyncPath().VideoExts
+		return currentStrmDefaultsForSyncPath().VideoExtArr
 	}
 	return sp.VideoExtArr
 }
 
 func (sp *SyncPath) GetMetaExt() []string {
 	if len(sp.MetaExtArr) == 0 {
-		return currentStrmDefaultsForSyncPath().MetaExts
+		return currentStrmDefaultsForSyncPath().MetaExtArr
 	}
 	return sp.MetaExtArr
 }
 
 func (sp *SyncPath) GetExcludeNameArr() []string {
 	if len(sp.ExcludeNameArr) == 0 {
-		return currentStrmDefaultsForSyncPath().ExcludeNames
+		return currentStrmDefaultsForSyncPath().ExcludeNameArr
 	}
 	return sp.ExcludeNameArr
 }
@@ -224,7 +224,7 @@ func (sp *SyncPath) GetExcludeNameArr() []string {
 // GetExcludeNameRegexArr 返回自定义正则排除名称，空列表继承全局设置。
 func (sp *SyncPath) GetExcludeNameRegexArr() []string {
 	if len(sp.ExcludeNameRegexArr) == 0 {
-		return currentStrmDefaultsForSyncPath().ExcludeNameRegex
+		return currentStrmDefaultsForSyncPath().ExcludeNameRegexArr
 	}
 	return sp.ExcludeNameRegexArr
 }
@@ -252,7 +252,7 @@ func (sp *SyncPath) GetCron() string {
 
 func (sp *SyncPath) GetStrmBaseUrl() string {
 	if sp.StrmBaseUrl == "" {
-		return currentStrmDefaultsForSyncPath().StrmBaseURL
+		return currentStrmDefaultsForSyncPath().StrmBaseUrl
 	}
 	return sp.StrmBaseUrl
 }

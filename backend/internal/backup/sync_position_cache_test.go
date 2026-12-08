@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"qmediasync/internal/models"
-	syncscope "qmediasync/internal/strm/scope"
+	syncscope "qmediasync/internal/syncscope"
 )
 
 func TestRestoreSuccessInvalidatesSyncPositions(t *testing.T) {

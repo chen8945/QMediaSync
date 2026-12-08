@@ -6,11 +6,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"qmediasync/internal/baidupan"
+	"qmediasync/internal/cloud/baidupan"
+	"qmediasync/internal/cloud/openlist"
+	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	"qmediasync/internal/openlist"
-	v115open "qmediasync/internal/v115/openapi"
 )
 
 // GenerateCategory 为刮削目录生成或同步二级分类文件夹，并填充 sp.Category 与 sp.CategoryMap。

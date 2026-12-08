@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"qmediasync/internal/db"
-	"qmediasync/internal/emby302/web/webport"
 	"qmediasync/internal/models"
+	"qmediasync/internal/proxy/emby302/web/webport"
 
 	"github.com/gin-gonic/gin"
 )

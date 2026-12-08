@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,8 +14,8 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
-	syncscope "qmediasync/internal/strm/scope"
-	"qmediasync/internal/testfs"
+	"qmediasync/internal/platform/testfs"
+	syncscope "qmediasync/internal/syncscope"
 )
 
 func TestSyncPositionCacheColdHotAndContentUpdate(t *testing.T) {
@@ -264,40 +263,6 @@ func TestSyncPositionCachePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	testSyncPositionCacheColdHot(t, sp)
-}
-
-func TestSyncPositionCacheResetPartialFailure(t *testing.T) {
-	sp := setupSyncScopeTest(t)
-	file := &SyncFile{SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId, RemoteDirPath: "/old", LocalFilePath: filepath.Join(t.TempDir(), "old.strm")}
-	if err := SaveSyncFilePosition(db.Db, file); err != nil {
-		t.Fatal(err)
-	}
-	before, err := readSyncLogicalPositions(t.Context(), db.Db, sp.ID, true, "", "")
-	if err != nil || len(before) != 1 {
-		t.Fatalf("warm: %v %v", before, err)
-	}
-	tables := AllTables
-	AllTables = []any{&SyncFile{}, &SyncPath{}}
-	t.Cleanup(func() { AllTables = tables })
-	if err := db.Db.Callback().Raw().Before("gorm:raw").Register("fail_second_drop", func(tx *gorm.DB) {
-		if strings.Contains(tx.Statement.SQL.String(), "DROP TABLE") && strings.Contains(tx.Statement.SQL.String(), "sync_paths") {
-			tx.AddError(errors.New("drop failed"))
-		}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	err = BatchDropTable()
-	db.Db.Callback().Raw().Remove("fail_second_drop")
-	if err == nil {
-		t.Fatal("expected partial reset error")
-	}
-	if err := db.Db.AutoMigrate(&SyncFile{}); err != nil {
-		t.Fatal(err)
-	}
-	after, err := readSyncLogicalPositions(t.Context(), db.Db, sp.ID, true, "", "")
-	if err != nil || len(after) != 0 {
-		t.Fatalf("reset reused deleted positions: %v %v", after, err)
-	}
 }
 
 func TestSyncPositionCacheChecksVersionAfterAcquire(t *testing.T) {

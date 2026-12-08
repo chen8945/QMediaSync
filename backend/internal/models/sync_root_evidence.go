@@ -104,21 +104,6 @@ func LoadSyncRootEvidenceBatch(ctx context.Context, syncPathIDs []uint) (map[uin
 // LoadSyncRootEvidenceBatchTx 允许调用方在同一数据库快照内读取根资料和根下 SyncFile。
 func LoadSyncRootEvidenceBatchTx(tx *gorm.DB, syncPathIDs []uint) (map[uint]SyncRootEvidence, error) {
 	result := make(map[uint]SyncRootEvidence, len(syncPathIDs))
-	cache := embyApplyCacheFrom(tx)
-	requestedIDs := syncPathIDs
-	if cache != nil {
-		syncPathIDs = make([]uint, 0, len(requestedIDs))
-		for _, id := range requestedIDs {
-			if cache.rootEvidenceLoaded[id] {
-				if row, ok := cache.rootEvidence[id]; ok {
-					result[id] = row
-				}
-			} else {
-				syncPathIDs = append(syncPathIDs, id)
-			}
-		}
-		tx = tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
-	}
 	for start := 0; start < len(syncPathIDs); start += 256 {
 		var rows []SyncRootEvidence
 		if err := tx.Where("sync_path_id IN ?", syncPathIDs[start:min(start+256, len(syncPathIDs))]).Find(&rows).Error; err != nil {
@@ -132,14 +117,6 @@ func LoadSyncRootEvidenceBatchTx(tx *gorm.DB, syncPathIDs []uint) (map[uint]Sync
 				return nil, fmt.Errorf("同步根 %d 的目录资料无效：%w", row.SyncPathID, err)
 			}
 			result[row.SyncPathID] = row
-		}
-	}
-	if cache != nil {
-		for _, id := range requestedIDs {
-			cache.rootEvidenceLoaded[id] = true
-		}
-		for id, row := range result {
-			cache.rootEvidence[id] = row
 		}
 	}
 	return result, nil

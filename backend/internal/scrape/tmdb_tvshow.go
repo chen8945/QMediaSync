@@ -7,7 +7,7 @@ import (
 
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	"qmediasync/internal/tmdb"
+	"qmediasync/internal/providers/tmdb"
 )
 
 // 从 TMDB 刮削元数据

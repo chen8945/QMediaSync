@@ -8,10 +8,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"qmediasync/internal/baidupan"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
-	v115open "qmediasync/internal/v115/openapi"
 )
 
 const (
@@ -41,129 +39,6 @@ const (
 	uploadPhaseFailed             = UploadPhaseFailed
 	uploadPhaseCancelled          = UploadPhaseCancelled
 )
-
-// Upload115LocalFileInfo 保存 115 上传前计算好的本地文件摘要与签名信息。
-type Upload115LocalFileInfo struct {
-	FileName       string
-	FileSize       int64
-	LocalMtime     int64
-	LocalSignature string
-	FileSha1       string
-	Preid          string
-}
-
-// Upload115TaskResult 保存单次 115 上传执行完成后的远端结果与进度摘要。
-type Upload115TaskResult struct {
-	UploadResult          UploadResult
-	ResumeState           UploadResumeState
-	UploadedBytes         int64
-	TotalParts            int
-	UploadedParts         int
-	CompletedRemoteFileId string
-	CompletedPickCode     string
-	CompletedParentId     string
-	CompletedSha1         string
-	RemoteSha1            string
-	CompletedSize         int64
-	CompletedMtime        int64
-}
-
-type upload115LocalFileInfo = Upload115LocalFileInfo
-type upload115TaskResult = Upload115TaskResult
-
-type upload115Runner interface {
-	Upload(context.Context, *DbUploadTask, *v115open.OpenClient) (Upload115TaskResult, error)
-}
-
-type open115UploadRunner struct{}
-
-type testingCleanup interface {
-	Cleanup(func())
-}
-
-var currentUpload115Runner upload115Runner = open115UploadRunner{}
-
-var get115FileDetailByCid = func(ctx context.Context, client *v115open.OpenClient, fileID string) (*v115open.FileDetail, error) {
-	if client == nil {
-		return nil, errors.New("115 客户端为空")
-	}
-	return client.GetFsDetailByCid(ctx, fileID)
-}
-
-var upload115MultipartWithResult = func(ctx context.Context, client *v115open.OpenClient, input v115open.UploadMultipartInput) (v115open.OSSMultipartUploadResult, error) {
-	if client == nil {
-		return v115open.OSSMultipartUploadResult{}, errors.New("115 客户端为空")
-	}
-	return client.UploadMultipartWithResult(ctx, input)
-}
-
-// Get115FileDetailByCid 查询 115 文件详情，保留测试替身入口供 internal/transfer 复用。
-func Get115FileDetailByCid(ctx context.Context, client *v115open.OpenClient, fileID string) (*v115open.FileDetail, error) {
-	return get115FileDetailByCid(ctx, client, fileID)
-}
-
-// Upload115MultipartWithResult 执行 115 OSS 分片上传，保留测试替身入口供 internal/transfer 复用。
-func Upload115MultipartWithResult(ctx context.Context, client *v115open.OpenClient, input v115open.UploadMultipartInput) (v115open.OSSMultipartUploadResult, error) {
-	return upload115MultipartWithResult(ctx, client, input)
-}
-
-func setUpload115RunnerForTesting(t testingCleanup, runner upload115Runner) {
-	oldRunner := currentUpload115Runner
-	currentUpload115Runner = runner
-	t.Cleanup(func() {
-		currentUpload115Runner = oldRunner
-	})
-}
-
-func (runner open115UploadRunner) Upload(ctx context.Context, task *DbUploadTask, client *v115open.OpenClient) (Upload115TaskResult, error) {
-	if hooks := getTransferHooks(); hooks != nil && hooks.ExecuteUpload115 != nil {
-		return hooks.ExecuteUpload115(ctx, task, client)
-	}
-	return Upload115TaskResult{}, errors.New("115 上传执行器尚未初始化")
-}
-
-func (runner open115UploadRunner) uploadMultipart(
-	ctx context.Context,
-	task *DbUploadTask,
-	client *v115open.OpenClient,
-	session *UploadSession,
-	info Upload115LocalFileInfo,
-) (Upload115TaskResult, error) {
-	if hooks := getTransferHooks(); hooks != nil && hooks.Upload115Multipart != nil {
-		return hooks.Upload115Multipart(ctx, task, client, session, info)
-	}
-	return Upload115TaskResult{}, errors.New("115 分片上传执行器尚未初始化")
-}
-
-// ApplyUpload115TaskResult 将 115 上传执行结果回填到上传任务实体及展示字段。
-func (task *DbUploadTask) ApplyUpload115TaskResult(result Upload115TaskResult) {
-	task.applyUpload115TaskResult(result)
-}
-
-func (task *DbUploadTask) applyUpload115TaskResult(result Upload115TaskResult) {
-	if task == nil {
-		return
-	}
-	if result.UploadResult == "" {
-		result.UploadResult = UploadResultUnknown
-	}
-	task.UploadResult = result.UploadResult
-	if result.ResumeState != "" {
-		task.ResumeState = result.ResumeState
-	}
-	if result.UploadedBytes > 0 {
-		task.UploadedBytes = result.UploadedBytes
-	}
-	task.TotalParts = result.TotalParts
-	task.UploadedParts = result.UploadedParts
-	task.RemoteFileId = result.CompletedRemoteFileId
-	task.RemotePickCode = result.CompletedPickCode
-	task.RemoteSha1 = result.RemoteSha1
-	if result.CompletedSize > 0 {
-		task.FileSize = result.CompletedSize
-	}
-	task.applyUploadQueueDisplayFields(nil)
-}
 
 type directoryUploadPureUploadCleanupHookBox struct {
 	fn func(task *DbUploadTask, rule *DirectoryUploadRule) error
@@ -350,13 +225,6 @@ func (task *DbUploadTask) prepareStrmGenerationAfterUpload(ctx context.Context) 
 	return nil, errors.New("上传后 STRM 生成执行器尚未初始化")
 }
 
-func (task *DbUploadTask) prepare115UploadSession(info Upload115LocalFileInfo) (*UploadSession, error) {
-	if hooks := getTransferHooks(); hooks != nil && hooks.Prepare115UploadSession != nil {
-		return hooks.Prepare115UploadSession(task, info)
-	}
-	return nil, errors.New("115 上传执行器尚未初始化")
-}
-
 func (task *DbUploadTask) enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx context.Context) error {
 	if hooks := getTransferHooks(); hooks != nil && hooks.EnqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed != nil {
 		return hooks.EnqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx, task)
@@ -422,11 +290,6 @@ func (task *DbUploadTask) GetAccountContext(ctx context.Context) *Account {
 // ValidateDirectoryMonitorSourceFingerprint 校验目录监控源文件签名及真实路径边界。
 func (task *DbUploadTask) ValidateDirectoryMonitorSourceFingerprint() error {
 	return task.validateDirectoryMonitorSourceFingerprint()
-}
-
-// ApplyBaiduUploadResponse 回填百度网盘创建文件响应中的远端身份与修改时间。
-func (task *DbUploadTask) ApplyBaiduUploadResponse(response *baidupan.UploadResult) (int64, bool) {
-	return task.applyBaiduUploadResponse(response)
 }
 
 // BaiduUploadMtime 返回本轮百度上传确认的远端修改时间（仅供即时 STRM 收尾）。

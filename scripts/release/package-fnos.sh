@@ -101,9 +101,6 @@ chmod +x "$APP_DIR/QMediaSync"
 cp -R "$WEB_STATICS_DIR" "$APP_DIR/web_statics"
 cp "$FNOS_ROOT/common/service.sh" "$APP_DIR/scripts/fnos-service.sh"
 chmod +x "$APP_DIR/scripts/fnos-service.sh"
-if [ -f "$ROOT/backend/assets/db_config.html" ]; then
-  cp "$ROOT/backend/assets/db_config.html" "$APP_DIR/web_statics/"
-fi
 
 (cd "$STAGING/package" && fnpack build)
 FPK="$STAGING/package/qmediasync.fpk"

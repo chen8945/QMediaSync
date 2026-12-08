@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -28,7 +29,7 @@ func ReScrapeMediaFile(ctx context.Context, sm *models.ScrapeMediaFile, name str
 	sm.Name = name
 	sm.Year = year
 
-	settings := models.GetScrapeSettingsSnapshot()
+	settings := configsettings.GetScrapeSettingsSnapshot()
 	tmdbClient, err := settings.GetTmdbClient()
 	if err != nil {
 		return err

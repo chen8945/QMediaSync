@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"qmediasync/internal/github"
 	"qmediasync/internal/validation"
 )
 
@@ -176,10 +175,6 @@ func ReadFromUrl(targetUrl string, userAgent string) (content []byte, err error)
 }
 
 var maxDownloadFileBytes int64 = 100 * 1024 * 1024 // 元数据与图片下载上限（100 MiB）
-
-func DownloadFile(targetUrl string, filePath string, userAgent string) error {
-	return DownloadFileWithProxy(context.Background(), github.CurrentHTTPProxy(), targetUrl, filePath, userAgent)
-}
 
 // DownloadFileWithProxy 通过可选出站代理以流式缓冲写入文件，保留媒体目录/文件 0777 权限。
 func DownloadFileWithProxy(ctx context.Context, proxyURL, targetUrl, filePath, userAgent string) error {
@@ -563,45 +558,4 @@ func TestURLConnectionWithDefaultTimeout(proxyUrl, testUrl string) (bool, error)
 // 便捷函数：不使用 context 的下载方法，用于向后兼容
 func DownloadFileWithProgressWithoutContext(proxyUrl, downloadUrl string, fileName string, userAgent string, callback DownloadProgressCallback) error {
 	return DownloadFileWithProgress(context.Background(), proxyUrl, downloadUrl, fileName, userAgent, callback)
-}
-
-// TestGithub 测试 GitHub 连接，使用智能管理器选择最佳连接方式
-// targetURL - 要访问的 GitHub URL
-// proxy - 代理配置（已废弃，保留是为了向后兼容）
-// 返回值：
-//   - 如果连接成功，返回实际使用的 URL（可能是原始 URL 或镜像重写后的 URL）
-//   - 如果连接失败，返回"failed"
-func TestGithub(targetURL string, proxy string) (github.ConnectionType, string) {
-	manager := github.GetManager()
-
-	// 获取最佳连接方式
-	access, err := manager.GetBestConnection()
-	if err != nil {
-		AppLogger.Warnf("[GitHub] 无法获取最佳连接：%v", err)
-		return github.ConnectionTypeFailed, "failed"
-	}
-
-	// 根据连接类型返回对应的 URL
-	switch access.Type {
-	case github.ConnectionTypeDirect:
-		// 直连，直接返回原 URL
-		return access.Type, targetURL
-	case github.ConnectionTypeProxy:
-		// 用户代理，返回原 URL（实际下载走用户代理传输）
-		return access.Type, targetURL
-	case github.ConnectionTypeGitHubProxy:
-		mirrorURL := access.ProxyURL
-		if mirrorURL == "" {
-			mirrorURL = github.GithubProxyURL
-		}
-		rewritten, err := github.RewriteMirrorURL(mirrorURL, targetURL)
-		if err != nil {
-			AppLogger.Warnf("[GitHub] 重写镜像 URL 失败：%v", err)
-			return github.ConnectionTypeFailed, "failed"
-		}
-		return access.Type, rewritten
-	default:
-		AppLogger.Warnf("[GitHub] 未知的连接类型：%s", access.Type)
-		return access.Type, "failed"
-	}
 }

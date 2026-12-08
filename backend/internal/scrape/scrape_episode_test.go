@@ -9,7 +9,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	"qmediasync/internal/testfs"
+	"qmediasync/internal/platform/testfs"
 )
 
 type episodeRenameRecorder struct {

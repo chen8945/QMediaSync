@@ -195,3 +195,35 @@ func TestMaintenanceWaitsForDependentFileOperation(t *testing.T) {
 		t.Fatal("maintenance did not drain file operation")
 	}
 }
+
+func TestRuntimeRequestMaintenanceGate(t *testing.T) {
+	t.Cleanup(ResetRuntimeRequestsForTest)
+	release, ok := AcquireRuntimeRequest()
+	if !ok {
+		t.Fatal("正常状态下应允许准入运行时请求")
+	}
+	BlockRuntimeRequests()
+	if lateRelease, lateOK := AcquireRuntimeRequest(); lateOK {
+		lateRelease()
+		t.Fatal("门禁关闭后不应准入新请求")
+	}
+	drained := make(chan error, 1)
+	go func() {
+		drained <- DrainRuntimeRequests(t.Context())
+	}()
+	select {
+	case err := <-drained:
+		t.Fatalf("活跃请求未释放前不应提前排空：err=%v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	release()
+	release() // 幂等重复释放不得导致计数下溢
+	select {
+	case err := <-drained:
+		if err != nil {
+			t.Fatalf("排空运行时请求失败：%v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("释放全部请求后排空未返回")
+	}
+}

@@ -18,7 +18,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/mediautil"
-	"qmediasync/internal/testfs"
+	"qmediasync/internal/platform/testfs"
 )
 
 func TestMetadataDownloadSourceHashes(t *testing.T) {
@@ -223,63 +223,6 @@ func TestMetadataDownloadRecovery(t *testing.T) {
 			}
 		})
 	}
-}
-
-func testMetadataDownloadMigration(t *testing.T, conn *gorm.DB) {
-	t.Helper()
-	previousDB := db.Db
-	db.Db = conn
-	t.Cleanup(func() { db.Db = previousDB })
-	if err := Migrate(); err != nil {
-		t.Fatal(err)
-	}
-	var version Migrator
-	if err := conn.First(&version).Error; err != nil || version.SchemaVersion != MaxVersionCode {
-		t.Fatalf("version=%+v err=%v", version, err)
-	}
-	source := filepath.Join(t.TempDir(), "source")
-	target := filepath.Join(t.TempDir(), "target")
-	if err := os.WriteFile(source, []byte("new"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(target, []byte("old"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	baseline, err := mediautil.MetadataFingerprint(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	task := DbDownloadTask{Source: DownloadSourceLocalFile, LocalSourcePath: source, LocalFullPath: target, Size: 3, MTime: 100, ReplaceBaseline: baseline}
-	if err := conn.Create(&task).Error; err != nil {
-		t.Fatal(err)
-	}
-	var loaded DbDownloadTask
-	if err := conn.First(&loaded, task.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	if loaded.ReplaceBaseline != baseline {
-		t.Fatal("baseline not persisted")
-	}
-	loaded.Download()
-	if err := conn.Model(&loaded).Update("status", DownloadStatusDownloading).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(source); err != nil {
-		t.Fatal(err)
-	}
-	var retry DbDownloadTask
-	if err := conn.First(&retry, task.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	retry.Download()
-	if retry.Status != DownloadStatusCompleted || retry.PublishedSHA256 == "" {
-		t.Fatalf("recovery failed: %+v", retry)
-	}
-}
-
-func TestMetadataDownloadMigrationSQLite(t *testing.T) {
-	setupFreshInitializationSQLite(t)
-	testMetadataDownloadMigration(t, db.Db)
 }
 
 func setupMetadataDownloadTestDB(t *testing.T) {

@@ -10,13 +10,14 @@ import (
 	"testing/synctest"
 	"time"
 
+	"gorm.io/gorm"
+
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
-	syncscope "qmediasync/internal/strm/scope"
-	"qmediasync/internal/syncstrm"
-	"qmediasync/internal/testfs"
-
-	"gorm.io/gorm"
+	"qmediasync/internal/platform/testfs"
+	syncstrm "qmediasync/internal/strm/sync"
+	syncscope "qmediasync/internal/syncscope"
 )
 
 // 用真实 SQLite 和临时目录验证刮削写文件会等待完整同步，且等待不占用数据库连接。
@@ -29,9 +30,9 @@ func setupScrapeSTRMScope(t *testing.T, episode bool) (*models.SyncPath, *models
 	}
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	previousSettings := models.SettingsGlobal
-	models.SettingsGlobal = &models.Settings{}
-	t.Cleanup(func() { models.SettingsGlobal = previousSettings })
+	previousSettings := configsettings.SettingsGlobal
+	configsettings.SettingsGlobal = &models.Settings{}
+	t.Cleanup(func() { configsettings.SettingsGlobal = previousSettings })
 	if err := db.Db.AutoMigrate(&models.SyncFile{}, &models.SyncPath{}, &models.ScrapeStrmPath{}, &models.Settings{}, &models.MediaServerConfig{}); err != nil {
 		t.Fatal(err)
 	}

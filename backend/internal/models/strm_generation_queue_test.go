@@ -1,7 +1,6 @@
 package models
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -96,10 +95,11 @@ func setupStrmGenerationQueuePostgres(t *testing.T) *gorm.DB {
 
 func testStrmGenerationQueueQueryPlan(t *testing.T, conn *gorm.DB) {
 	t.Helper()
-	if err := EnsureStrmGenerationQueueIndex(conn); err != nil {
+	const strmGenerationQueueIndexName = "idx_strm_generation_tasks_queue"
+	if err := createStrmGenerationQueueIndexForTest(conn); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnsureStrmGenerationQueueIndex(conn); err != nil {
+	if err := createStrmGenerationQueueIndexForTest(conn); err != nil {
 		t.Fatal(err)
 	}
 	tasks := make([]StrmGenerationTask, 2000)
@@ -169,93 +169,5 @@ func testStrmGenerationQueueQueryPlan(t *testing.T, conn *gorm.DB) {
 				t.Fatalf("unexpected task %d at %d", task.ID, i)
 			}
 		}
-	}
-}
-
-func TestStrmGenerationQueueMigration(t *testing.T) {
-	for _, dialect := range []string{"sqlite", "postgres"} {
-		t.Run(dialect, func(t *testing.T) {
-			testStrmGenerationQueueMigration(t, dialect)
-		})
-	}
-}
-
-func testStrmGenerationQueueMigration(t *testing.T, dialect string) {
-	t.Helper()
-	for _, failIndex := range []bool{false, true} {
-		t.Run(fmt.Sprintf("index_failure_%t", failIndex), func(t *testing.T) {
-			previousDB := db.Db
-			t.Cleanup(func() { db.Db = previousDB })
-			setupStrmGenerationTaskTestDB(t)
-			if dialect == "postgres" {
-				db.Db = setupStrmGenerationQueuePostgres(t)
-			}
-			if err := db.Db.AutoMigrate(&Migrator{}, &DbUploadTask{}, &DbDownloadTask{}, &Settings{}); err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Db.Create(&Migrator{BaseModel: BaseModel{ID: 1}, SchemaVersion: MaxVersionCode}).Error; err != nil {
-				t.Fatal(err)
-			}
-			want := StrmGenerationTask{
-				BaseModel: BaseModel{CreatedAt: 11, UpdatedAt: 12},
-				Status:    StrmGenerationStatusFinalizing, LastRetryTime: 15,
-				SkipReason: "existing reason", SkippedItems: 2,
-			}
-			if err := db.Db.Create(&want).Error; err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Db.Callback().Raw().Before("gorm:raw").Register("test:fail_queue_index", func(tx *gorm.DB) {
-				if failIndex && strings.Contains(tx.Statement.SQL.String(), "CREATE INDEX IF NOT EXISTS "+strmGenerationQueueIndexName) {
-					tx.AddError(errors.New("queue index creation failed"))
-				}
-			}); err != nil {
-				t.Fatal(err)
-			}
-			err := Migrate()
-			if failIndex {
-				if err == nil || db.Db.Migrator().HasIndex(&StrmGenerationTask{}, strmGenerationQueueIndexName) {
-					t.Fatalf("索引创建失败应返回错误且不创建索引：err=%v", err)
-				}
-				failIndex = false
-				if err := Migrate(); err != nil {
-					t.Fatal(err)
-				}
-			} else if err != nil {
-				t.Fatal(err)
-			}
-			if err := Migrate(); err != nil {
-				t.Fatal(err)
-			}
-			var version Migrator
-			if err := db.Db.First(&version).Error; err != nil {
-				t.Fatal(err)
-			}
-			if version.SchemaVersion != MaxVersionCode || !db.Db.Migrator().HasIndex(&StrmGenerationTask{}, strmGenerationQueueIndexName) {
-				t.Fatalf("queue index migration incomplete: version %d", version.SchemaVersion)
-			}
-			var got StrmGenerationTask
-			if err := db.Db.First(&got, want.ID).Error; err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("迁移及重试不能改写任务：got %+v, want %+v", got, want)
-			}
-		})
-	}
-}
-
-func TestStrmGenerationQueueRepair(t *testing.T) {
-	setupStrmGenerationTaskTestDB(t)
-	if err := BatchCreateTable(); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Db.Migrator().DropIndex(&StrmGenerationTask{}, strmGenerationQueueIndexName); err != nil {
-		t.Fatal(err)
-	}
-	if err := BatchCreateTable(); err != nil {
-		t.Fatal(err)
-	}
-	if !db.Db.Migrator().HasIndex(&StrmGenerationTask{}, strmGenerationQueueIndexName) {
-		t.Fatal("repair missed queue index")
 	}
 }

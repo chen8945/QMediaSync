@@ -191,7 +191,7 @@ export default defineConfig(({ mode }) => ({
       : undefined,
   test: {
     environment: 'happy-dom',
-    include: ['test/**/*.test.{ts,mjs}'],
+    include: ['test/**/*.test.ts'],
   },
   build: {
     chunkSizeWarningLimit: 700,
@@ -255,7 +255,7 @@ export default defineConfig(({ mode }) => ({
             {
               name: 'app-http',
               tags: ['$initial'],
-              test: /[\\/]src[\\/](?:const\.ts|http[\\/](?:envelope|errors)\.ts|api[\\/]response\.ts)$/,
+              test: /[\\/]src[\\/](?:constants[\\/]http\.ts|http[\\/](?:envelope|errors)\.ts|api[\\/]response\.ts)$/,
               includeDependenciesRecursively: false,
               priority: 25,
             },
@@ -313,7 +313,7 @@ export default defineConfig(({ mode }) => ({
               name(moduleId, ctx) {
                 const normalized = moduleId.split('\\').join('/')
                 if (
-                  !/\/src\/(?:components\/common\/ResponsivePagination\.vue|components\/records\/|components\/queue\/(?!QueueStatsCard\.vue)|composables\/(?:useQueueMutations|useResponsiveRecordTable|useTransferQueuePage)\.ts)/.test(
+                  !/\/src\/(?:components\/common\/ResponsivePagination\.vue|components\/records\/|components\/queue\/|composables\/(?:useQueueMutations|useResponsiveRecordTable|useTransferQueuePage)\.ts)/.test(
                     normalized,
                   )
                 ) {

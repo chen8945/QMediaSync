@@ -34,6 +34,11 @@ func makeEmbyItemMembership(state EmbyItemState, evidence EmbyItemEvidence) (Emb
 	return makeEmbyItemMembershipFromItem(state, evidence, nil)
 }
 
+// MakeEmbyItemMembershipFromItem 根据状态与不可变证据构造媒体条目成员投影行。
+func MakeEmbyItemMembershipFromItem(state EmbyItemState, evidence EmbyItemEvidence, item *EmbyMediaItem) (EmbyItemMembership, error) {
+	return makeEmbyItemMembershipFromItem(state, evidence, item)
+}
+
 func makeEmbyItemMembershipFromItem(state EmbyItemState, evidence EmbyItemEvidence, item *EmbyMediaItem) (EmbyItemMembership, error) {
 	if state.MediaServerType != evidence.MediaServerType || state.SnapshotID != evidence.ID || state.ItemID != evidence.ItemID || state.ServerID != evidence.ServerID ||
 		state.Generation != evidence.Generation || state.IdentityKey != evidence.IdentityKey {
@@ -61,6 +66,11 @@ func makeEmbyItemMembershipFromItem(state EmbyItemState, evidence EmbyItemEviden
 		SnapshotID: evidence.ID, ItemType: item.Type,
 		PartOfItemID: item.PartOfItemID, SeasonID: item.SeasonId, SeriesID: item.SeriesId,
 	}, nil
+}
+
+// SaveEmbyItemMembershipTx 在事务内写入或更新媒体条目成员投影行。
+func SaveEmbyItemMembershipTx(tx *gorm.DB, state EmbyItemState, evidence EmbyItemEvidence) error {
+	return saveEmbyItemMembershipTx(tx, state, evidence)
 }
 
 func saveEmbyItemMembershipTx(tx *gorm.DB, state EmbyItemState, evidence EmbyItemEvidence) error {
@@ -132,6 +142,11 @@ func embyItemMembershipQuery(tx *gorm.DB, kind MediaServerType, serverID, server
 		Where("m.media_server_type = ? AND m.server_id = ? AND m.server_config_key = ?", kind, serverID, serverConfigKey)
 }
 
+// EmbyStateEvidenceCandidateIDsTx 供早期观察与冻结共用；extraParents 保留历史观察父项的分段候选。
+func EmbyStateEvidenceCandidateIDsTx(tx *gorm.DB, kind MediaServerType, serverID, serverConfigKey, itemID, itemType string, extraParents []string) ([]string, error) {
+	return embyStateEvidenceCandidateIDsTx(tx, kind, serverID, serverConfigKey, itemID, itemType, extraParents)
+}
+
 // embyStateEvidenceCandidateIDsTx 供早期观察与冻结共用；extraParents 保留历史观察父项的分段候选。
 func embyStateEvidenceCandidateIDsTx(tx *gorm.DB, kind MediaServerType, serverID, serverConfigKey, itemID, itemType string, extraParents []string) ([]string, error) {
 	candidates := map[string]bool{itemID: true}
@@ -171,6 +186,11 @@ func embyStateEvidenceCandidateIDsTx(tx *gorm.DB, kind MediaServerType, serverID
 		}
 	}
 	return slices.Sorted(maps.Keys(candidates)), nil
+}
+
+// LoadEmbyScopeEvidenceTx 按作用域读取状态与不可变证据集合。
+func LoadEmbyScopeEvidenceTx(tx *gorm.DB, kind MediaServerType, serverID, serverConfigKey, itemID, itemType string, excluded map[string]bool) ([]EmbyItemEvidence, error) {
+	return loadEmbyScopeEvidenceTx(tx, kind, serverID, serverConfigKey, itemID, itemType, excluded)
 }
 
 func loadEmbyScopeEvidenceTx(tx *gorm.DB, kind MediaServerType, serverID, serverConfigKey, itemID, itemType string, excluded map[string]bool) ([]EmbyItemEvidence, error) {

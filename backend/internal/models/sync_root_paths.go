@@ -8,14 +8,14 @@ import (
 	"runtime"
 	"strings"
 
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/helpers"
-	v115open "qmediasync/internal/v115/openapi"
 
 	"gorm.io/gorm"
 )
 
 // NormalizeSyncRemotePath 在保留原始根组件后沿用普通路径的规范化规则。
-func NormalizeSyncRemotePath(source SourceType, remotePath string, parts []v115open.FileDetailPath) string {
+func NormalizeSyncRemotePath(source SourceType, remotePath string, parts []cloudtypes.PathSegment) string {
 	if len(parts) > 0 {
 		return Raw115RootPath(parts)
 	}
@@ -31,7 +31,7 @@ func NormalizeSyncRemotePath(source SourceType, remotePath string, parts []v115o
 }
 
 // Validate115RootPaths 校验已知根的原始组件，路径字符串只用于核对展示位置。
-func Validate115RootPaths(parts []v115open.FileDetailPath, rootID, remote string) error {
+func Validate115RootPaths(parts []cloudtypes.PathSegment, rootID, remote string) error {
 	if len(parts) == 0 {
 		return nil
 	}
@@ -52,7 +52,7 @@ func Validate115RootPaths(parts []v115open.FileDetailPath, rootID, remote string
 }
 
 // Raw115RootPath 保留组件里的原始字符。
-func Raw115RootPath(parts []v115open.FileDetailPath) string {
+func Raw115RootPath(parts []cloudtypes.PathSegment) string {
 	value := ""
 	for _, part := range parts {
 		if part.FileId != "0" {
@@ -66,7 +66,7 @@ func Raw115RootPath(parts []v115open.FileDetailPath) string {
 }
 
 // Set115RootPaths 只持久化有分隔符歧义的根，普通目录沿用既有路径快路。
-func (sp *SyncPath) Set115RootPaths(parts []v115open.FileDetailPath) error {
+func (sp *SyncPath) Set115RootPaths(parts []cloudtypes.PathSegment) error {
 	sp.RootPathsStr, sp.RootPathParts, sp.RootLocalPath = "", nil, ""
 	if len(parts) == 0 {
 		return nil
@@ -103,14 +103,14 @@ func (sp *SyncPath) AfterFind(_ *gorm.DB) error {
 		sp.RootPathParts, sp.RootLocalPath = nil, ""
 		return nil
 	}
-	var parts []v115open.FileDetailPath
+	var parts []cloudtypes.PathSegment
 	if err := json.Unmarshal([]byte(sp.RootPathsStr), &parts); err != nil {
 		return fmt.Errorf("读取同步根目录组件失败：%w", err)
 	}
 	return sp.Set115RootPaths(parts)
 }
 
-func Same115RootNames(left, right []v115open.FileDetailPath) bool {
+func Same115RootNames(left, right []cloudtypes.PathSegment) bool {
 	if len(left) > 0 && left[0].FileId == "0" {
 		left = left[1:]
 	}
@@ -128,14 +128,14 @@ func Same115RootNames(left, right []v115open.FileDetailPath) bool {
 	return true
 }
 
-func rootEvidenceParts(nodes []EmbyDirectoryAncestor) []v115open.FileDetailPath {
-	parts := make([]v115open.FileDetailPath, 0, len(nodes))
+func rootEvidenceParts(nodes []EmbyDirectoryAncestor) []cloudtypes.PathSegment {
+	parts := make([]cloudtypes.PathSegment, 0, len(nodes))
 	for _, node := range nodes {
 		name := node.Name
 		if name == "" && node.FileID != "0" {
 			name = path.Base(node.Path)
 		}
-		parts = append(parts, v115open.FileDetailPath{FileId: node.FileID, Name: name})
+		parts = append(parts, cloudtypes.PathSegment{FileId: node.FileID, Name: name})
 	}
 	return parts
 }

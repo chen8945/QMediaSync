@@ -1,11 +1,6 @@
 package transfer
 
-import (
-	"context"
-
-	"qmediasync/internal/models"
-	v115open "qmediasync/internal/v115/openapi"
-)
+import "qmediasync/internal/models"
 
 func init() {
 	RegisterHooks()
@@ -43,13 +38,6 @@ func RegisterHooks() {
 		FinalizeRemoteCompletedUploadWithClaim: FinalizeRemoteCompletedUploadWithClaim,
 		FinalizeRemoteCompletedUpload:          FinalizeRemoteCompletedUpload,
 
-		ExecuteUpload115: func(ctx context.Context, task *models.DbUploadTask, client *v115open.OpenClient) (models.Upload115TaskResult, error) {
-			return currentUpload115Runner.Upload(ctx, task, client)
-		},
-		Upload115Multipart: func(ctx context.Context, task *models.DbUploadTask, client *v115open.OpenClient, session *models.UploadSession, info models.Upload115LocalFileInfo) (models.Upload115TaskResult, error) {
-			return (Open115UploadRunner{}).UploadMultipart(ctx, task, client, session, info)
-		},
-		Prepare115UploadSession:                                   prepare115UploadSession,
 		PrepareStrmGenerationAfterUpload:                          prepareStrmGenerationAfterUpload,
 		MarkDirectoryUploadProcessedAfterUploadComplete:           MarkDirectoryUploadProcessedAfterUploadComplete,
 		MarkDirectoryUploadProcessedAfterStrmWithDB:               MarkDirectoryUploadProcessedAfterStrmWithDB,

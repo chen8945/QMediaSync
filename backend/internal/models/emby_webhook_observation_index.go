@@ -9,7 +9,19 @@ import (
 	"gorm.io/gorm"
 )
 
-const embyObservationBatchSize = 500
+const EmbyObservationBatchSize = 500
+const embyObservationBatchSize = EmbyObservationBatchSize
+
+// embyObservedRef 保存 GET 前后的乐观版本，晚到的读不能成为删除授权。
+type EmbyObservedRef struct {
+	EvidenceID    uint   `json:"evidence_id"`
+	StateID       uint   `json:"expected_state_id"`
+	StateRevision int64  `json:"expected_state_revision"`
+	SnapshotID    uint   `json:"expected_snapshot_id"`
+	Generation    int64  `json:"expected_generation"`
+	IdentityKey   string `json:"expected_identity_key"`
+	Revision      int64  `json:"revision"`
+}
 
 // EmbyObservedEvidenceIndex 只定位历史观察候选；授权仍核验原收件引用、不可变证据和当前状态。
 // RefIndex 保留每个原始引用的位置，同一条目的多份预期状态不能提前合并。
@@ -108,10 +120,10 @@ func RebuildEmbyObservedEvidenceIndex(conn *gorm.DB) error {
 			if len(records) == 0 {
 				return nil
 			}
-			refsByRecord := make(map[uint][]embyObservedRef, len(records))
+			refsByRecord := make(map[uint][]EmbyObservedRef, len(records))
 			evidenceIDs := map[uint]bool{}
 			for _, record := range records {
-				var refs []embyObservedRef
+				var refs []EmbyObservedRef
 				if err := json.Unmarshal([]byte(record.ObservationJSON), &refs); err != nil {
 					return fmt.Errorf("解析媒体服务器观察 %d: %w", record.ID, err)
 				}
@@ -148,131 +160,22 @@ func RebuildEmbyObservedEvidenceIndex(conn *gorm.DB) error {
 	})
 }
 
-func embyObservationScopeID(item EmbyMediaItem, itemType string) string {
-	switch itemType {
-	case "Movie":
-		return item.PartOfItemID
-	case "Season":
-		return item.SeasonId
-	case "Series":
-		return item.SeriesId
-	default:
-		return ""
-	}
+// EmbyObservedEvidenceItem 校验并解码单条观察证据中的媒体条目。
+func EmbyObservedEvidenceItem(evidence EmbyItemEvidence, serverID, serverConfigKey string) (EmbyMediaItem, error) {
+	return embyObservedEvidenceItem(evidence, serverID, serverConfigKey)
 }
 
-func embyObservedIndexQuery(tx *gorm.DB, record EmbyWebhookRecord) *gorm.DB {
-	return tx.Model(&EmbyObservedEvidenceIndex{}).Table("media_server_observed_evidence_indices AS o").
-		Joins("JOIN media_server_webhook_records AS r ON r.media_server_type = o.media_server_type AND r.id = o.record_id AND r.server_id = o.server_id AND r.server_config_key = o.server_config_key").
-		Where("o.media_server_type = ? AND o.server_id = ? AND o.server_config_key = ? AND r.observed_at > 0 AND r.observation_json <> ''", record.MediaServerType, record.ServerID, record.ServerConfigKey)
+// ValidateEmbyEvidenceItem 校验媒体条目与不可变证据的一致性。
+func ValidateEmbyEvidenceItem(evidence EmbyItemEvidence, item EmbyMediaItem) error {
+	return validateEmbyEvidenceItem(evidence, item)
 }
 
-func embyObservedCandidateIDsTx(tx *gorm.DB, record EmbyWebhookRecord) ([]string, error) {
-	candidates := map[string]bool{record.ItemID: true}
-	var scopeColumn string
-	switch record.ItemType {
-	case "Movie":
-		scopeColumn = "o.part_of_item_id"
-	case "Season":
-		scopeColumn = "o.season_id"
-	case "Series":
-		scopeColumn = "o.series_id"
-	default:
-		return []string{record.ItemID}, nil
-	}
-	var historicalIDs []string
-	if err := embyObservedIndexQuery(tx, record).Where(scopeColumn+" = ?", record.ItemID).
-		Distinct("o.item_id").Pluck("o.item_id", &historicalIDs).Error; err != nil {
-		return nil, err
-	}
-	for _, id := range historicalIDs {
-		candidates[id] = true
-	}
-	// 普通同步的旧成员也可能只有一份已移出的观察；查询 state 的持久成员投影，
-	// 并纳入历史观察父项的当前分段，不读取无关条目的 JSON。
-	currentIDs, err := embyStateEvidenceCandidateIDsTx(tx, record.MediaServerType, record.ServerID, record.ServerConfigKey, record.ItemID, record.ItemType, historicalIDs)
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range currentIDs {
-		candidates[id] = true
-	}
-	return slices.Sorted(maps.Keys(candidates)), nil
+// MakeEmbyObservedIndex 构造早期观察派生索引行。
+func MakeEmbyObservedIndex(record EmbyWebhookRecord, refIndex int, evidence EmbyItemEvidence) (EmbyObservedEvidenceIndex, error) {
+	return makeEmbyObservedIndex(record, refIndex, evidence)
 }
 
-type embyObservedBatch struct {
-	refs     []embyObservedRef
-	evidence map[uint]EmbyItemEvidence
-	states   map[string]EmbyItemState
-}
-
-func loadEmbyObservedBatchTx(tx *gorm.DB, record EmbyWebhookRecord) (embyObservedBatch, error) {
-	result := embyObservedBatch{states: map[string]EmbyItemState{}}
-	itemIDs, err := embyObservedCandidateIDsTx(tx, record)
-	if err != nil {
-		return result, err
-	}
-	var indexed []EmbyObservedEvidenceIndex
-	recordIDs, evidenceIDs := map[uint]bool{}, map[uint]bool{}
-	for ids := range slices.Chunk(itemIDs, embyObservationBatchSize) {
-		var rows []EmbyObservedEvidenceIndex
-		// 找到 item 后取其全部归属下的引用，才能看见较新的移出观察。
-		if err := embyObservedIndexQuery(tx, record).Select("o.*").Where("o.item_id IN ?", ids).Find(&rows).Error; err != nil {
-			return result, err
-		}
-		for _, row := range rows {
-			recordIDs[row.RecordID], evidenceIDs[row.EvidenceID] = true, true
-		}
-		indexed = append(indexed, rows...)
-	}
-	if len(indexed) == 0 {
-		return result, nil
-	}
-	refsByRecord := map[uint][]embyObservedRef{}
-	for ids := range slices.Chunk(slices.Sorted(maps.Keys(recordIDs)), embyObservationBatchSize) {
-		var records []EmbyWebhookRecord
-		if err := tx.Select("id", "media_server_type", "server_id", "server_config_key", "observed_at", "observation_json").Where("id IN ?", ids).Find(&records).Error; err != nil {
-			return result, err
-		}
-		for _, observed := range records {
-			if observed.MediaServerType != record.MediaServerType || observed.ServerID != record.ServerID || observed.ServerConfigKey != record.ServerConfigKey || observed.ObservedAt <= 0 {
-				return result, ErrEmbyIdentityAmbiguous
-			}
-			var refs []embyObservedRef
-			if err := json.Unmarshal([]byte(observed.ObservationJSON), &refs); err != nil {
-				return result, err
-			}
-			refsByRecord[observed.ID] = refs
-		}
-	}
-	result.evidence, err = loadEmbyObservedEvidenceTx(tx, slices.Sorted(maps.Keys(evidenceIDs)))
-	if err != nil {
-		return result, err
-	}
-	observedItemIDs := map[string]bool{}
-	for _, row := range indexed {
-		refs := refsByRecord[row.RecordID]
-		if row.RefIndex < 0 || row.RefIndex >= len(refs) || refs[row.RefIndex].EvidenceID != row.EvidenceID {
-			return result, ErrEmbyIdentityAmbiguous
-		}
-		evidence, ok := result.evidence[row.EvidenceID]
-		if !ok {
-			return result, gorm.ErrRecordNotFound
-		}
-		if evidence.MediaServerType != record.MediaServerType || evidence.ItemID != row.ItemID || evidence.ServerID != record.ServerID || evidence.ServerConfigKey != record.ServerConfigKey {
-			return result, ErrEmbyIdentityAmbiguous
-		}
-		result.refs = append(result.refs, refs[row.RefIndex])
-		observedItemIDs[row.ItemID] = true
-	}
-	for ids := range slices.Chunk(slices.Sorted(maps.Keys(observedItemIDs)), embyObservationBatchSize) {
-		var states []EmbyItemState
-		if err := tx.Where("media_server_type = ? AND server_id = ? AND item_id IN ?", record.MediaServerType, record.ServerID, ids).Find(&states).Error; err != nil {
-			return result, err
-		}
-		for _, state := range states {
-			result.states[state.ItemID] = state
-		}
-	}
-	return result, nil
+// LoadEmbyObservedEvidenceTx 批量加载观察证据基础字段。
+func LoadEmbyObservedEvidenceTx(tx *gorm.DB, ids []uint) (map[uint]EmbyItemEvidence, error) {
+	return loadEmbyObservedEvidenceTx(tx, ids)
 }

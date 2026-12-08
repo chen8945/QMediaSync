@@ -6,10 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"qmediasync/internal/emby"
+	"qmediasync/internal/db"
+	"qmediasync/internal/medialibrary/emby"
 	"qmediasync/internal/models"
-	"qmediasync/internal/notificationmanager"
-	"qmediasync/internal/playback"
+	notificationmanager "qmediasync/internal/notification/manager"
+	"qmediasync/internal/proxy/playback"
 )
 
 func TestStopBackgroundTasksDoesNotDeadlockUnderRuntimeRequestLease(t *testing.T) {
@@ -41,7 +42,7 @@ func TestStopBackgroundTasksDoesNotDeadlockUnderRuntimeRequestLease(t *testing.T
 	playback.DefaultManager = playback.NewManager()
 
 	// 模拟 DeleteAllTabble 在 RestoreMaintenanceMiddleware 持有的 HTTP 请求租约内调用 StopBackgroundTasks。
-	releaseLease, admitted := AcquireRuntimeRequest()
+	releaseLease, admitted := db.AcquireRuntimeRequest()
 	if !admitted {
 		t.Fatal("AcquireRuntimeRequest() 预期准入失败")
 	}

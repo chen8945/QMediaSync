@@ -1,0 +1,228 @@
+package openlist
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"reflect"
+	"strings"
+	"time"
+
+	"qmediasync/internal/proxy/emby302/config"
+	"qmediasync/internal/proxy/emby302/model"
+	"qmediasync/internal/proxy/emby302/util/https"
+	"qmediasync/internal/proxy/emby302/util/jsons"
+	"qmediasync/internal/proxy/emby302/util/logs"
+	"qmediasync/internal/proxy/emby302/util/strs"
+)
+
+// FetchResource 请求 OpenList 资源 URL 直链
+func FetchResource(fi FetchInfo) model.HttpRes[Resource] {
+	return FetchResourceContext(context.Background(), nil, fi)
+}
+
+func FetchResourceContext(ctx context.Context, client *http.Client, fi FetchInfo) model.HttpRes[Resource] {
+	if strs.AnyEmpty(fi.Path) {
+		return model.HttpRes[Resource]{Code: http.StatusBadRequest, Msg: "参数 path 不能为空"}
+	}
+	fi.Header = CleanHeader(fi.Header)
+
+	if !fi.UseTranscode {
+		// 请求原画资源
+		res := FetchFsGetContext(ctx, client, fi.Path, fi.Header)
+		if res.Code == http.StatusOK {
+			return model.HttpRes[Resource]{Code: http.StatusOK, Data: Resource{Url: res.Data.RawUrl}}
+		}
+		return model.HttpRes[Resource]{Code: res.Code, Msg: res.Msg}
+	}
+
+	// 转码资源请求失败后, 递归请求原画资源
+	failedAndTryRaw := func(originRes model.HttpRes[FsOther]) model.HttpRes[Resource] {
+		if !fi.TryRawIfTranscodeFail {
+			return model.HttpRes[Resource]{Code: originRes.Code, Msg: originRes.Msg}
+		}
+		logs.Error("请求转码资源失败, 尝试请求原画资源, 原始响应: %v", jsons.FromObject(originRes))
+		fi.UseTranscode = false
+		return FetchResourceContext(ctx, client, fi)
+	}
+
+	// 请求转码资源
+	res := FetchFsOtherContext(ctx, client, fi.Path, fi.Header)
+	if res.Code != http.StatusOK {
+		return failedAndTryRaw(res)
+	}
+
+	// 匹配指定格式
+	taskList := res.Data.VideoPreviewPlayInfo.LiveTranscodingTaskList
+	if len(taskList) == 0 {
+		return failedAndTryRaw(res)
+	}
+	allFmts := make([]string, 0, len(taskList))
+	idx := -1
+	for i, task := range taskList {
+		allFmts = append(allFmts, task.TemplateId)
+		if task.TemplateId == fi.Format {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		logs.Error("查找不到指定的格式: %s, 所有可用的格式: [%s]", fi.Format, strings.Join(allFmts, ", "))
+		return failedAndTryRaw(res)
+	}
+
+	link := taskList[idx].Url
+	if link == "" {
+		return failedAndTryRaw(res)
+	}
+
+	return model.HttpRes[Resource]{
+		Code: http.StatusOK,
+		Data: Resource{
+			Url:       link,
+			Subtitles: res.Data.VideoPreviewPlayInfo.LiveTranscodingSubtitleTaskList,
+		},
+	}
+}
+
+// FetchFsList 请求 OpenList "/api/fs/list" 接口
+//
+// 传入 path 与接口的 path 作用一致
+func FetchFsList(path string, header http.Header) model.HttpRes[FsList] {
+	return FetchFsListContext(context.Background(), nil, path, header)
+}
+
+func FetchFsListContext(ctx context.Context, client *http.Client, path string, header http.Header) model.HttpRes[FsList] {
+	if strs.AnyEmpty(path) {
+		return model.HttpRes[FsList]{Code: http.StatusBadRequest, Msg: "参数 path 不能为空"}
+	}
+
+	var res FsList
+	err := FetchContext(ctx, client, "/api/fs/list", http.MethodPost, header, map[string]any{
+		"refresh":  false,
+		"password": "",
+		"path":     path,
+	}, &res, false)
+	if err != nil {
+		return model.HttpRes[FsList]{Code: http.StatusInternalServerError, Msg: fmt.Sprintf("FsList 请求失败: %v", err)}
+	}
+	return model.HttpRes[FsList]{Code: http.StatusOK, Data: res}
+}
+
+// FetchFsGet 请求 OpenList "/api/fs/get" 接口
+//
+// 传入 path 与接口的 path 作用一致
+func FetchFsGet(path string, header http.Header) model.HttpRes[FsGet] {
+	return FetchFsGetContext(context.Background(), nil, path, header)
+}
+
+func FetchFsGetContext(ctx context.Context, client *http.Client, path string, header http.Header) model.HttpRes[FsGet] {
+	if strs.AnyEmpty(path) {
+		return model.HttpRes[FsGet]{Code: http.StatusBadRequest, Msg: "参数 path 不能为空"}
+	}
+
+	var res FsGet
+	err := FetchContext(ctx, client, "/api/fs/get", http.MethodPost, header, map[string]any{
+		"refresh":  false,
+		"password": "",
+		"path":     path,
+	}, &res, false)
+	if err != nil {
+		return model.HttpRes[FsGet]{Code: http.StatusInternalServerError, Msg: fmt.Sprintf("FsGet 请求失败: %v", err)}
+	}
+	return model.HttpRes[FsGet]{Code: http.StatusOK, Data: res}
+}
+
+// FetchFsOther 请求 OpenList "/api/fs/other" 接口
+//
+// 传入 path 与接口的 path 作用一致
+func FetchFsOther(path string, header http.Header) model.HttpRes[FsOther] {
+	return FetchFsOtherContext(context.Background(), nil, path, header)
+}
+
+func FetchFsOtherContext(ctx context.Context, client *http.Client, path string, header http.Header) model.HttpRes[FsOther] {
+	if strs.AnyEmpty(path) {
+		return model.HttpRes[FsOther]{Code: http.StatusBadRequest, Msg: "参数 path 不能为空"}
+	}
+
+	var res FsOther
+	err := FetchContext(ctx, client, "/api/fs/other", http.MethodPost, header, map[string]any{
+		"method":   "video_preview",
+		"password": "",
+		"path":     path,
+	}, &res, false)
+	if err != nil {
+		return model.HttpRes[FsOther]{Code: http.StatusInternalServerError, Msg: fmt.Sprintf("FsOther 请求失败: %v", err)}
+	}
+	return model.HttpRes[FsOther]{Code: http.StatusOK, Data: res}
+}
+
+// Fetch 请求 OpenList API, 响应封装在 v 指针指向的结构中
+func Fetch(uri, method string, header http.Header, body map[string]any, v any, closeConn bool) error {
+	return FetchContext(context.Background(), nil, uri, method, header, body, v, closeConn)
+}
+
+func FetchContext(ctx context.Context, client *http.Client, uri, method string, header http.Header, body map[string]any, v any, closeConn bool) error {
+	host := config.C.Openlist.Host
+	token := config.C.Openlist.Token
+	if strs.AnyEmpty(host, token) {
+		return fmt.Errorf("openlist.host 或 openlist.token 配置为空")
+	}
+
+	// 1 发出请求
+	if header == nil {
+		header = make(http.Header)
+	} else {
+		header = header.Clone()
+	}
+	header.Set("Content-Type", "application/json;charset=utf-8")
+	header.Set("Authorization", token)
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	holder := https.Request(method, host+uri).Context(ctx).Header(header).Body(https.MapBody(body))
+	if client != nil {
+		holder.Client(client)
+	}
+	if closeConn {
+		holder.CloseConn()
+	}
+	resp, err := holder.Do()
+	if err != nil {
+		return fmt.Errorf("Fetch 请求失败: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("Fetch 请求失败, 错误响应码: %v", resp.Status)
+	}
+
+	// 2 检测响应状态是否正常
+	resBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("Fetch 请求读取响应失败: %w", err)
+	}
+
+	var res RemoteCommonResult
+	if err = json.Unmarshal(resBytes, &res); err != nil {
+		return fmt.Errorf("Fetch 请求响应解析失败: %v, 响应内容: %v", err, string(resBytes))
+	}
+	if res.Code != http.StatusOK {
+		return fmt.Errorf("Fetch 请求响应状态异常: %d, 消息: %s", res.Code, res.Message)
+	}
+
+	// 3 如果 v 参数为不为 nil 的指针, 写入响应数据
+	vf := reflect.ValueOf(v)
+	if vf.Kind() != reflect.Pointer || vf.IsNil() {
+		return nil
+	}
+	if err = json.Unmarshal(res.Data, v); err != nil {
+		return fmt.Errorf("Fetch 请求响应数据解析失败: %v, 响应内容: %s", err, string(res.Data))
+	}
+	return nil
+}

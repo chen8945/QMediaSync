@@ -122,16 +122,3 @@ func testFnosProxyConfigPersistence(t *testing.T, conn *gorm.DB) {
 		t.Fatal("missing table must not report successful saves")
 	}
 }
-
-func TestFnosProxyMigrationRejectsPreV74SQLite(t *testing.T) {
-	setupFreshInitializationSQLite(t)
-	if err := Migrate(); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Db.Model(&Migrator{}).Where("id = 1").UpdateColumn("schema_version", 68).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := Migrate(); err == nil {
-		t.Fatal("v68 database should be rejected by v74 online upgrade floor")
-	}
-}

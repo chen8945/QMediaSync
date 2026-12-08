@@ -21,6 +21,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"qmediasync/internal/database/migration"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
@@ -60,7 +61,7 @@ func TestLogicalBackupRestoreCrossEngine(t *testing.T) {
 			target := openCrossEngineDatabase(t, targetEngine)
 			for _, conn := range []*gorm.DB{source, target} {
 				db.Db = conn
-				if existed, err := models.InitDB(); err != nil || existed {
+				if existed, err := migration.InitDB(); err != nil || existed {
 					t.Fatalf("initialize %s: existing=%t, err=%v", conn.Dialector.Name(), existed, err)
 				}
 			}

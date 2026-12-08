@@ -22,15 +22,16 @@ import (
 	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/backup"
-	"qmediasync/internal/configruntime"
-	"qmediasync/internal/controllers"
+	cloudtypes "qmediasync/internal/cloudkit/types"
+	configruntime "qmediasync/internal/config/runtime"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
-	"qmediasync/internal/emby302/web/webport"
-	"qmediasync/internal/fnosproxy"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	v115open "qmediasync/internal/v115/openapi"
+	"qmediasync/internal/proxy/emby302/web/webport"
+	fnosproxy "qmediasync/internal/proxy/fnos"
+	"qmediasync/internal/web/controllers"
 )
 
 type fnosRestoreItem struct {
@@ -347,9 +348,9 @@ func TestFnosProxyTrustedRootsAndAccountScopedCandidates(t *testing.T) {
 	if err := db.Db.Create(&settings).Error; err != nil {
 		t.Fatal(err)
 	}
-	previous := models.SettingsGlobal
-	models.SettingsGlobal = &settings
-	t.Cleanup(func() { models.SettingsGlobal = previous })
+	previous := configsettings.SettingsGlobal
+	configsettings.SettingsGlobal = &settings
+	t.Cleanup(func() { configsettings.SettingsGlobal = previous })
 	root := t.TempDir()
 	owner := models.Account{SourceType: models.SourceType115, UserId: "owner"}
 	other := models.Account{SourceType: models.SourceType115, UserId: "other"}
@@ -361,7 +362,7 @@ func TestFnosProxyTrustedRootsAndAccountScopedCandidates(t *testing.T) {
 		path.BaseCid = account.UserId
 		if account == &other {
 			path.RemotePath = "Movies/2026"
-			if err := path.Set115RootPaths([]v115open.FileDetailPath{{FileId: path.BaseCid, Name: path.RemotePath}}); err != nil {
+			if err := path.Set115RootPaths([]cloudtypes.PathSegment{{FileId: path.BaseCid, Name: path.RemotePath}}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -409,9 +410,9 @@ func TestFnosIdentityCandidatesBaiduPanUsesRemoteObjectID(t *testing.T) {
 	if err := db.Db.Create(&settings).Error; err != nil {
 		t.Fatal(err)
 	}
-	previous := models.SettingsGlobal
-	models.SettingsGlobal = &settings
-	t.Cleanup(func() { models.SettingsGlobal = previous })
+	previous := configsettings.SettingsGlobal
+	configsettings.SettingsGlobal = &settings
+	t.Cleanup(func() { configsettings.SettingsGlobal = previous })
 	root := t.TempDir()
 	account := models.Account{SourceType: models.SourceTypeBaiduPan, UserId: "bd-owner"}
 	if err := db.Db.Create(&account).Error; err != nil {

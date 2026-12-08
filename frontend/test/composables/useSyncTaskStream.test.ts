@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, shallowRef, type App } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 
-vi.mock('@/const', () => ({
+vi.mock('@/constants/http', () => ({
   SERVER_URL: 'https://api.example.test',
 }))
 

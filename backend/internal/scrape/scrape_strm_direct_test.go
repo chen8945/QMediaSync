@@ -7,9 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
-	"qmediasync/internal/syncstrm"
+	syncstrm "qmediasync/internal/strm/sync"
 )
 
 func setupScrapeStrmDirectTestDB(t *testing.T) {
@@ -22,8 +23,8 @@ func setupScrapeStrmDirectTestDB(t *testing.T) {
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	previousSettings := models.SettingsGlobal
-	models.SettingsGlobal = &models.Settings{
+	previousSettings := configsettings.SettingsGlobal
+	configsettings.SettingsGlobal = &models.Settings{
 		SettingStrm: models.SettingStrm{
 			StrmBaseUrl:  "http://qms.local:12333",
 			MinVideoSize: 100, // 明确开启非零最小体积，验证刮削 FileSize=0 不会被误跳过。
@@ -32,8 +33,8 @@ func setupScrapeStrmDirectTestDB(t *testing.T) {
 			MetaExtArr:   []string{".nfo", ".jpg", ".srt"},
 		},
 	}
-	models.SettingsGlobal.SettingStrm = *models.SettingsGlobal.SettingStrm.EncodeArr()
-	t.Cleanup(func() { models.SettingsGlobal = previousSettings })
+	configsettings.SettingsGlobal.SettingStrm = *configsettings.SettingsGlobal.SettingStrm.EncodeArr()
+	t.Cleanup(func() { configsettings.SettingsGlobal = previousSettings })
 
 	if err := db.Db.AutoMigrate(
 		&models.Account{},
@@ -47,7 +48,7 @@ func setupScrapeStrmDirectTestDB(t *testing.T) {
 	); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
-	if err := db.Db.Create(models.SettingsGlobal).Error; err != nil {
+	if err := db.Db.Create(configsettings.SettingsGlobal).Error; err != nil {
 		t.Fatalf("创建全局设置失败: %v", err)
 	}
 }

@@ -15,12 +15,13 @@ import (
 	"github.com/robfig/cron/v3"
 	"gorm.io/gorm"
 
+	v115open "qmediasync/internal/cloud/v115/openapi"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
-	"qmediasync/internal/emby"
+	"qmediasync/internal/medialibrary/emby"
 	"qmediasync/internal/models"
-	"qmediasync/internal/playback"
-	"qmediasync/internal/synccron"
-	v115open "qmediasync/internal/v115/openapi"
+	"qmediasync/internal/proxy/playback"
+	"qmediasync/internal/scheduler/cron"
 )
 
 func restoreTestPreloader(t *testing.T) *playback.Preloader {
@@ -50,7 +51,7 @@ func TestRestoreStopsPreloadAfterHTTPAdmissionBeforeSQLDrain(t *testing.T) {
 			}
 			close(started)
 			<-ctx.Done()
-			release, admitted := AcquireRuntimeRequest()
+			release, admitted := db.AcquireRuntimeRequest()
 			if admitted {
 				release()
 			}
@@ -200,8 +201,8 @@ func TestStopAllTasksCancelsMediaLibrarySyncAndMediaInfo(t *testing.T) {
 	if err := database.Create(&models.BackupConfig{}).Error; err != nil {
 		t.Fatal(err)
 	}
-	previousSettings, previousCron := models.SettingsGlobal, synccron.GlobalCron
-	models.SettingsGlobal = &models.Settings{Cron: "0 * * * *"}
+	previousSettings, previousCron := configsettings.SettingsGlobal, synccron.GlobalCron
+	configsettings.SettingsGlobal = &models.Settings{Cron: "0 * * * *"}
 	t.Cleanup(func() {
 		<-synccron.StopGlobalCron().Done()
 		_ = emby.StopManualMediaLibrarySync(context.Background())
@@ -211,7 +212,7 @@ func TestStopAllTasksCancelsMediaLibrarySyncAndMediaInfo(t *testing.T) {
 		_ = emby.SetMediaLibrarySyncRunning(models.MediaServerEmby, false)
 		_ = emby.SetMediaLibrarySyncRunning(models.MediaServerJellyfin, false)
 		synccron.GlobalCron = previousCron
-		models.SettingsGlobal = previousSettings
+		configsettings.SettingsGlobal = previousSettings
 	})
 
 	cronEntered, cronCancelled := make(chan struct{}), make(chan struct{})

@@ -11,8 +11,125 @@ on:
     tags-ignore:
       - "*"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' }}
+
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      docs: ${{ steps.filter.outputs.docs }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      backend: ${{ steps.filter.outputs.backend }}
+      release_scripts: ${{ steps.filter.outputs.release_scripts }}
+      windows_restart: ${{ steps.filter.outputs.windows_restart }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name != 'workflow_dispatch' && !(github.event_name == 'push' && (!github.event.before || github.event.before == '0000000000000000000000000000000000000000'))
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          python3 - <<'PYCODE' >> "$GITHUB_OUTPUT"
+          import os
+          import subprocess
+          import sys
+
+          ALL_TRUE = {
+              "docs": "true",
+              "frontend": "true",
+              "backend": "true",
+              "release_scripts": "true",
+              "windows_restart": "true",
+          }
+
+          def emit(flags, reason):
+              print(f"ci changes ({reason}): {flags}", file=sys.stderr)
+              for key, value in flags.items():
+                  print(f"{key}={value}")
+
+          def commit_exists(sha):
+              if not sha:
+                  return False
+              return subprocess.run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True).returncode == 0
+
+          event = os.environ.get("EVENT_NAME", "")
+          if event == "workflow_dispatch":
+              emit(ALL_TRUE, "workflow_dispatch")
+              raise SystemExit(0)
+
+          changed = None
+          if event == "pull_request":
+              base = os.environ.get("PR_BASE_SHA", "").strip()
+              head = os.environ.get("PR_HEAD_SHA", "").strip()
+              pr_num = os.environ.get("PR_NUMBER", "").strip()
+              if base and not commit_exists(base):
+                  subprocess.run(["git", "fetch", "--no-tags", "origin", base], check=False)
+              if head and not commit_exists(head) and pr_num:
+                  subprocess.run(["git", "fetch", "--no-tags", "origin", f"refs/pull/{pr_num}/head"], check=False)
+                  if not commit_exists(head) and commit_exists("FETCH_HEAD"):
+                      head = "FETCH_HEAD"
+              if commit_exists(base) and commit_exists(head):
+                  mb = subprocess.run(["git", "merge-base", base, head], capture_output=True, text=True)
+                  if mb.returncode == 0 and mb.stdout.strip():
+                      diff = subprocess.run(
+                          ["git", "-c", "core.quotepath=false", "diff", "--name-only", "-z", "--no-renames", mb.stdout.strip(), head],
+                          capture_output=True,
+                      )
+                      if diff.returncode == 0:
+                          changed = [p.decode("utf-8", "replace") for p in diff.stdout.split(b"\x00") if p]
+          elif event == "push":
+              before = os.environ.get("PUSH_BEFORE", "").strip()
+              after = os.environ.get("PUSH_AFTER", "").strip() or "HEAD"
+              if before and before != "0" * 40:
+                  if not commit_exists(before):
+                      subprocess.run(["git", "fetch", "--no-tags", "origin", before], check=False)
+                  if commit_exists(before) and commit_exists(after):
+                      diff = subprocess.run(
+                          ["git", "-c", "core.quotepath=false", "diff", "--name-only", "-z", "--no-renames", before, after],
+                          capture_output=True,
+                      )
+                      if diff.returncode == 0:
+                          changed = [p.decode("utf-8", "replace") for p in diff.stdout.split(b"\x00") if p]
+
+          if changed is None:
+              emit(ALL_TRUE, f"fallback ({event})")
+              raise SystemExit(0)
+
+          if ".github/workflows/ci.yaml" in changed:
+              emit(ALL_TRUE, "ci.yaml modified")
+              raise SystemExit(0)
+
+          flags = {key: "false" for key in ALL_TRUE}
+          for path in changed:
+              if path.endswith((".md", ".markdown")) or path.startswith(("docs/", "wiki/")):
+                  flags["docs"] = "true"
+              if path.startswith("frontend/") or path == "backend/assets/db_config.html" or path.startswith("backend/internal/validation/testdata/"):
+                  flags["frontend"] = "true"
+              if path.startswith("backend/"):
+                  flags["backend"] = "true"
+                  flags["windows_restart"] = "true"
+              if path.startswith(("scripts/", "packaging/")):
+                  flags["release_scripts"] = "true"
+
+          emit(flags, f"paths ({len(changed)} files)")
+          PYCODE
+
   docs:
+    needs: changes
+    if: ${{ needs.changes.outputs.docs == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -30,6 +147,8 @@ jobs:
           output: ${{ runner.temp }}/lychee-report.md
 
   frontend:
+    needs: changes
+    if: ${{ needs.changes.outputs.frontend == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -51,11 +170,15 @@ jobs:
         working-directory: frontend
         run: |
           pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm format:check
           pnpm run test
           pnpm run build
           pnpm run check:build
 
   backend:
+    needs: changes
+    if: ${{ needs.changes.outputs.backend == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -79,6 +202,8 @@ jobs:
           go build -trimpath -tags=nomsgpack -ldflags="-s -w" -o /tmp/QMediaSync .
 
   release-scripts:
+    needs: changes
+    if: ${{ needs.changes.outputs.release_scripts == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -92,6 +217,8 @@ jobs:
           for script in packaging/fnos/qmediasync-*/cmd/*; do bash -n "$script"; done
 
   windows-restart:
+    needs: changes
+    if: ${{ needs.changes.outputs.windows_restart == 'true' }}
     runs-on: windows-latest
     permissions:
       contents: read

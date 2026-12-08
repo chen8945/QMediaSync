@@ -24,18 +24,19 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
-	"qmediasync/internal/configruntime"
-	"qmediasync/internal/controllers"
+	configruntime "qmediasync/internal/config/runtime"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
-	"qmediasync/internal/directoryops"
-	"qmediasync/internal/directoryupload"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
-	"qmediasync/internal/playback"
-	"qmediasync/internal/synccron"
-	"qmediasync/internal/syncstrm"
+	"qmediasync/internal/proxy/playback"
+	synccron "qmediasync/internal/scheduler/cron"
+	"qmediasync/internal/scheduler/directoryops"
+	syncstrm "qmediasync/internal/strm/sync"
+	directoryupload "qmediasync/internal/strm/upload"
+	"qmediasync/internal/web/controllers"
 )
 
 type stage3BTestEnv struct {
@@ -64,7 +65,7 @@ func setupStage3BWiringEnv(t *testing.T) *stage3BTestEnv {
 	origConfig := helpers.GlobalConfig
 	origLogger := helpers.AppLogger
 	origDB := db.Db
-	origSettings := models.SettingsGlobal
+	origSettings := configsettings.SettingsGlobal
 	prevCache, prevCacheSize := db.Cache.SwapInstance(freecache.NewCache(1024*1024), 1024*1024)
 	origGlobalCron, origSyncCron := synccron.GlobalCron, synccron.SyncCron
 
@@ -118,8 +119,8 @@ func setupStage3BWiringEnv(t *testing.T) *stage3BTestEnv {
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	models.SettingsGlobal = &models.Settings{}
-	models.LoadSettings()
+	configsettings.SettingsGlobal = &models.Settings{}
+	configsettings.LoadSettings()
 
 	passwordHash, err := bcrypt.GenerateFromPassword([]byte("Stage3bPass!123"), bcrypt.MinCost)
 	if err != nil {
@@ -199,7 +200,7 @@ func setupStage3BWiringEnv(t *testing.T) *stage3BTestEnv {
 		_ = sqlDB.Close()
 		db.Db = origDB
 		db.Cache.SwapInstance(prevCache, prevCacheSize)
-		models.SettingsGlobal = origSettings
+		configsettings.SettingsGlobal = origSettings
 		configruntime.Reset()
 		helpers.RootDir = origRoot
 		helpers.ConfigDir = origConfigDir
@@ -548,7 +549,7 @@ func TestStage3BBootstrapCrossLayerHooksAndTrustedOrigins(t *testing.T) {
 	if err := db.Db.Model(&models.Settings{}).Where("id > 0").Update("url_validity_check_enabled", 0).Error; err != nil {
 		t.Fatal(err)
 	}
-	models.LoadSettings()
+	configsettings.LoadSettings()
 	cacheKey := fmt.Sprintf("115url:hook-pick, mode=direct, ua=HookPlayer")
 	db.Cache.Set(cacheKey, []byte("https://cdn.115cdn.net/cached.mkv?t=4102444800"), 3600)
 	firstLink, err := playback.DefaultDirectLinkService.Resolve(context.Background(), playback.DirectLinkRequest{

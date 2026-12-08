@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppDownloadQueue from '@/views/queues/AppDownloadQueue.vue'
 import AppUploadQueue from '@/views/queues/AppUploadQueue.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
-import { SERVER_URL } from '@/const'
+import { SERVER_URL } from '@/constants/http'
 import { httpKey } from '@/http/client'
 import { emptyQueueStatusSnapshot } from '@/utils/queueStatusUtils'
 

@@ -12,10 +12,11 @@ import (
 
 	"gorm.io/gorm"
 
-	"qmediasync/internal/controllers"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
-	"qmediasync/internal/playback"
+	"qmediasync/internal/proxy/playback"
+	"qmediasync/internal/web/controllers"
 )
 
 func TestPreloadOriginKey(t *testing.T) {
@@ -74,7 +75,7 @@ func TestPlaybackPreloadConfiguredPrefixes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	models.LoadSettings()
+	configsettings.LoadSettings()
 	playback.DefaultPreloader = playback.NewPreloader()
 	app := &App{}
 	app.startPlaybackPreloading(t.Context())
@@ -212,9 +213,9 @@ func TestPlaybackPreloadConfiguredPrefixes(t *testing.T) {
 	if !ok {
 		t.Fatal("来源更新前未解析测试回调")
 	}
-	before := models.GetPlaybackSettingsSnapshot()
+	before := configsettings.GetPlaybackSettingsSnapshot()
 	models.NotifyStrmOriginsChanged()
-	if models.GetPlaybackSettingsSnapshot().Generation != before.Generation {
+	if configsettings.GetPlaybackSettingsSnapshot().Generation != before.Generation {
 		t.Fatal("仅来源通知不应改变设置代际")
 	}
 	queries.Store(0)
@@ -260,7 +261,7 @@ func TestPlaybackPreloadLifecycle(t *testing.T) {
 	if err := db.Db.Create(path).Error; err != nil {
 		t.Fatal(err)
 	}
-	models.LoadSettings()
+	configsettings.LoadSettings()
 	playback.DefaultPreloader = playback.NewPreloader()
 	app := &App{}
 	app.startPlaybackPreloading(t.Context())
@@ -309,12 +310,12 @@ func TestPlaybackPreloadLifecycle(t *testing.T) {
 	if err := db.Db.Callback().Query().Remove("test:preload_hot_reads"); err != nil {
 		t.Fatal(err)
 	}
-	strm, multi := models.SettingsGlobal.StrmSnapshot()
+	strm, multi := configsettings.StrmSnapshot()
 	strm.StrmBaseUrl = "https://failed.invalid"
 	if err := db.Db.Callback().Update().Before("gorm:update").Register("test:preload_failed_save", func(tx *gorm.DB) { tx.AddError(errors.New("test failed write")) }); err != nil {
 		t.Fatal(err)
 	}
-	if models.SettingsGlobal.UpdateStrm(strm, multi) {
+	if configsettings.UpdateStrm(strm, multi) {
 		t.Fatal("失败保存被接受")
 	}
 	assertTrusted("https://global.invalid/115/newurl", true)
@@ -324,7 +325,7 @@ func TestPlaybackPreloadLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	strm.StrmBaseUrl = "https://updated.invalid"
-	if !models.SettingsGlobal.UpdateStrm(strm, multi) {
+	if !configsettings.UpdateStrm(strm, multi) {
 		t.Fatal("来源更新失败")
 	}
 	assertTrusted("https://global.invalid/115/newurl", false)
@@ -376,7 +377,7 @@ func TestPlaybackPreloadLifecycle(t *testing.T) {
 		t.Fatal("未进入延迟来源查询")
 	}
 	strm.StrmBaseUrl = "https://latest.invalid"
-	saved := models.SettingsGlobal.UpdateStrm(strm, multi)
+	saved := configsettings.UpdateStrm(strm, multi)
 	close(unblock)
 	<-oldDone
 	if !saved {
@@ -389,18 +390,18 @@ func TestPlaybackPreloadLifecycle(t *testing.T) {
 	assertTrusted("https://latest.invalid/115/newurl", true)
 	assertPrepared("https://latest.invalid/115/newurl", true)
 	strm.LocalProxy = 1
-	if !models.SettingsGlobal.UpdateStrm(strm, multi) {
+	if !configsettings.UpdateStrm(strm, multi) {
 		t.Fatal("播放模式更新失败")
 	}
 	assertPrepared("https://latest.invalid/115/newurl", true)
 	disabled := 0
-	if !models.SettingsGlobal.UpdateStrm(strm, multi, &disabled) || playback.DefaultPreloader.Enabled() {
+	if !configsettings.UpdateStrm(strm, multi, &disabled) || playback.DefaultPreloader.Enabled() {
 		t.Fatal("关闭设置未停止准入")
 	}
 	assertTrusted("https://latest.invalid/115/newurl", false)
 	assertPrepared("https://latest.invalid/115/newurl", false)
 	enabled := 1
-	if !models.SettingsGlobal.UpdateStrm(strm, multi, &enabled) {
+	if !configsettings.UpdateStrm(strm, multi, &enabled) {
 		t.Fatal("重新启用失败")
 	}
 	assertTrusted("https://latest.invalid/115/newurl", true)
@@ -460,12 +461,12 @@ func TestPlaybackPreloadSourceChangesRevokeAllAdapters(t *testing.T) {
 				if err := db.Db.Create(path).Error; err != nil {
 					t.Fatal(err)
 				}
-				models.LoadSettings()
+				configsettings.LoadSettings()
 				playback.DefaultPreloader = playback.NewPreloader()
 				app := &App{}
 				app.startPlaybackPreloading(t.Context())
 				t.Cleanup(app.stopPlaybackPreloading)
-				before := models.GetPlaybackSettingsSnapshot()
+				before := configsettings.GetPlaybackSettingsSnapshot()
 				started, completed := make(chan *playback.PreloadTask, 2), make(chan string, 2)
 				release := make(chan struct{})
 				for index, instance := range []string{"emby302", "fnos:source-change"} {
@@ -524,7 +525,7 @@ func TestPlaybackPreloadSourceChangesRevokeAllAdapters(t *testing.T) {
 				}
 				models.NotifyStrmOriginsChanged()
 				close(release)
-				if after := models.GetPlaybackSettingsSnapshot(); after.Generation != before.Generation || after.PreloadEnabled != before.PreloadEnabled {
+				if after := configsettings.GetPlaybackSettingsSnapshot(); after.Generation != before.Generation || after.PreloadEnabled != before.PreloadEnabled {
 					t.Fatal("目录来源通知不应伪造播放设置代际或切换开关")
 				}
 				if phase == "queued" {

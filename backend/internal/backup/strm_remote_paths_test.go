@@ -4,8 +4,8 @@ import (
 	"archive/zip"
 	"testing"
 
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/models"
-	v115open "qmediasync/internal/v115/openapi"
 )
 
 func TestStrmRemotePathsBackupCompatibility(t *testing.T) {
@@ -30,7 +30,7 @@ func TestStrmRemotePathsBackupCompatibility(t *testing.T) {
 	if err := conn.First(&root, 1).Error; err != nil || root.RootPathsStr != "" {
 		t.Fatalf("旧根配置恢复失败：%+v %v", root, err)
 	}
-	parts := []v115open.FileDetailPath{{FileId: "root", Name: "Media/Movies"}}
+	parts := []cloudtypes.PathSegment{{FileId: "root", Name: "Media/Movies"}}
 	if err := root.Set115RootPaths(parts); err != nil {
 		t.Fatal(err)
 	}

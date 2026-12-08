@@ -10,6 +10,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"qmediasync/internal/database/migration"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -22,7 +23,7 @@ func TestRestoreEmbyMediaLookupIndexes(t *testing.T) {
 			if err := conn.AutoMigrate(&models.EmbyMediaItem{}); err != nil {
 				t.Fatal(err)
 			}
-			if err := models.EnsureEmbyMediaLookupIndexes(conn); err != nil {
+			if err := migration.EnsureEmbyMediaLookupIndexes(conn); err != nil {
 				t.Fatal(err)
 			}
 			before := models.EmbyMediaItem{BaseModel: models.BaseModel{ID: 9}, ItemId: "old", ServerId: "server", PartOfItemID: "old-parent", VersionOfItemID: "old-version"}

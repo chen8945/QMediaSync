@@ -10,7 +10,6 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
-	"qmediasync/internal/notificationmanager"
 	"qmediasync/internal/realtime"
 
 	"gorm.io/gorm"
@@ -271,24 +270,29 @@ func (s *Sync) SaveGeneration(ctx context.Context, status SyncStatus, reason str
 	return nil
 }
 
-// NotifyGeneration 按既有条件发送已保存的生成结果，不等待或修改账本状态。
-func (s *Sync) NotifyGeneration(ctx context.Context, sourceType SourceType) {
-	if !s.Status.IsTerminal() || s.FinishAt <= 0 {
-		return
+// BuildGenerationNotification 按既有条件构造生成结果通知；不满足发送条件时返回 nil。
+func (s *Sync) BuildGenerationNotification(sourceType SourceType) *Notification {
+	if s == nil || !s.Status.IsTerminal() || s.FinishAt <= 0 {
+		return nil
 	}
 	status, reason := s.Status, s.FailReason
-	var notif *Notification
 	if status == SyncStatusCompleted {
 		if s.NewUpload > 0 || s.NewMeta > 0 || s.NewStrm > 0 {
-			notif = &Notification{Type: SyncFinished, Title: fmt.Sprintf("✅ %s %s STRM 生成完成", sourceType.String(), s.RemotePath), Content: fmt.Sprintf("📊 生成耗时：%s，生成 STRM：%s，下载：%s，上传：%s\n⏰ 时间：%s", s.GetDuration(), helpers.IntToString(s.NewStrm), helpers.IntToString(s.NewMeta), helpers.IntToString(s.NewUpload), time.Now().Format("2006-01-02 15:04:05")), Timestamp: time.Now(), Priority: NormalPriority}
+			return &Notification{Type: SyncFinished, Title: fmt.Sprintf("✅ %s %s STRM 生成完成", sourceType.String(), s.RemotePath), Content: fmt.Sprintf("📊 生成耗时：%s，生成 STRM：%s，下载：%s，上传：%s\n⏰ 时间：%s", s.GetDuration(), helpers.IntToString(s.NewStrm), helpers.IntToString(s.NewMeta), helpers.IntToString(s.NewUpload), time.Now().Format("2006-01-02 15:04:05")), Timestamp: time.Now(), Priority: NormalPriority}
 		}
-	} else {
-		notif = &Notification{Type: SyncError, Title: "❌ STRM 生成" + SyncStatusText[status], Content: fmt.Sprintf("🔍 %s\n⏰ 时间：%s", reason, time.Now().Format("2006-01-02 15:04:05")), Timestamp: time.Now(), Priority: HighPriority}
+		return nil
 	}
-	if notif != nil && notificationmanager.GlobalEnhancedNotificationManager != nil {
-		if err := notificationmanager.GlobalEnhancedNotificationManager.SendNotification(ctx, notif); err != nil {
-			helpers.AppLogger.Errorf("发送同步结果通知失败：%v", err)
-		}
+	return &Notification{Type: SyncError, Title: "❌ STRM 生成" + SyncStatusText[status], Content: fmt.Sprintf("🔍 %s\n⏰ 时间：%s", reason, time.Now().Format("2006-01-02 15:04:05")), Timestamp: time.Now(), Priority: HighPriority}
+}
+
+// NotifyGeneration 按既有条件通过已注册通知钩子发送已保存的生成结果，不等待或修改账本状态。
+func (s *Sync) NotifyGeneration(ctx context.Context, sourceType SourceType) {
+	notif := s.BuildGenerationNotification(sourceType)
+	if notif == nil {
+		return
+	}
+	if err := sendNotification(ctx, notif); err != nil {
+		helpers.AppLogger.Errorf("发送同步结果通知失败：%v", err)
 	}
 }
 

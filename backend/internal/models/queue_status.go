@@ -68,8 +68,6 @@ func GetDownloadQueueStatusSnapshot() QueueStatusSnapshot {
 	running := false
 	if hooks := getTransferHooks(); hooks != nil && hooks.HasDefaultDownloadQueue != nil && hooks.HasDefaultDownloadQueue() && hooks.IsDownloadQueueRunning != nil {
 		running = hooks.IsDownloadQueueRunning()
-	} else {
-		running = GlobalDownloadQueue != nil && GlobalDownloadQueue.IsRunning()
 	}
 	return QueryDownloadQueueStatusSnapshot(running)
 }
@@ -79,8 +77,6 @@ func GetUploadQueueStatusSnapshot() QueueStatusSnapshot {
 	running := false
 	if hooks := getTransferHooks(); hooks != nil && hooks.HasDefaultUploadQueue != nil && hooks.HasDefaultUploadQueue() && hooks.IsUploadQueueRunning != nil {
 		running = hooks.IsUploadQueueRunning()
-	} else {
-		running = GlobalUploadQueue != nil && GlobalUploadQueue.IsRunning()
 	}
 	return QueryUploadQueueStatusSnapshot(running)
 }

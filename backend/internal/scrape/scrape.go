@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"os"
 
-	"qmediasync/internal/baidupan"
+	"qmediasync/internal/cloud/baidupan"
+	"qmediasync/internal/cloud/clients"
+	"qmediasync/internal/cloud/openlist"
+	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	"qmediasync/internal/openlist"
+	"qmediasync/internal/providers/tmdb"
 	"qmediasync/internal/scrape/scan"
-	"qmediasync/internal/tmdb"
-	v115open "qmediasync/internal/v115/openapi"
 )
 
 // 刮削入口
@@ -101,11 +102,11 @@ func (s *Scrape) initOpenClient() error {
 	}
 	switch s.scrapePath.SourceType {
 	case models.SourceType115:
-		s.V115Client = account.Get115Client()
+		s.V115Client = clients.Get115Client(account)
 	case models.SourceTypeOpenList:
-		s.OpenlistClient = account.GetOpenListClient()
+		s.OpenlistClient = clients.GetOpenListClient(account)
 	case models.SourceTypeBaiduPan:
-		s.BaiduPanClient = account.GetBaiDuPanClient()
+		s.BaiduPanClient = clients.GetBaiDuPanClient(account)
 	}
 	return nil
 }

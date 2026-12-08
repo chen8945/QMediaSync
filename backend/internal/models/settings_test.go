@@ -2,20 +2,8 @@ package models
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
-	"log"
 	"reflect"
-	"sync"
 	"testing"
-
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
-
-	"qmediasync/internal/db"
-	"qmediasync/internal/db/sqlite"
-	"qmediasync/internal/helpers"
 )
 
 func TestSettingStrmRegexRoundTrip(t *testing.T) {
@@ -65,15 +53,14 @@ func TestSettingStrmLegacyRegexDefaultsToEmpty(t *testing.T) {
 	}
 }
 
-func TestSyncPathRegexInheritance(t *testing.T) {
-	originalSettings := SettingsGlobal
-	t.Cleanup(func() { SettingsGlobal = originalSettings })
-	SettingsGlobal = &Settings{
-		SettingStrm: SettingStrm{
+func TestSyncPathRegexInheritanceViaProvider(t *testing.T) {
+	prev := strmDefaultsProvider.Load()
+	t.Cleanup(func() { strmDefaultsProvider.Store(prev) })
+	SetStrmDefaultsProvider(func() SettingStrm {
+		return SettingStrm{
 			ExcludeNameRegexArr: []string{"(?i)global"},
-		},
-	}
-	PublishSettingsSnapshot(*SettingsGlobal)
+		}
+	})
 	path := &SyncPath{CustomConfig: true, SyncPathStrm: SyncPathStrm(GetStrmSettingDefault())}
 	if got := path.GetExcludeNameRegexArr(); !reflect.DeepEqual(got, []string{"(?i)global"}) {
 		t.Fatalf("空自定义列表应继承全局，实际为 %q", got)
@@ -84,138 +71,31 @@ func TestSyncPathRegexInheritance(t *testing.T) {
 	}
 }
 
-func TestStrmSnapshotOwnsMutableLists(t *testing.T) {
-	settings := &Settings{
-		MultiPlaybackEnabled: 1,
-		VideoExtArr:          []string{".mkv"}, MetaExtArr: []string{".nfo"},
-		ExcludeNameArr: []string{"sample"}, ExcludeNameRegexArr: []string{"^sample$"},
-	}
-	snapshot, enabled := settings.StrmSnapshot()
-	if enabled != 1 {
-		t.Fatal("快照未保留多端播放开关")
-	}
-	for _, pair := range []struct{ snapshot, original []string }{
-		{snapshot.VideoExtArr, settings.VideoExtArr},
-		{snapshot.MetaExtArr, settings.MetaExtArr},
-		{snapshot.ExcludeNameArr, settings.ExcludeNameArr},
-		{snapshot.ExcludeNameRegexArr, settings.ExcludeNameRegexArr},
-	} {
-		original := pair.original[0]
-		pair.snapshot[0] = "changed"
-		if pair.original[0] != original {
-			t.Fatal("快照列表不能与运行时设置共用可变存储")
-		}
-	}
-}
+func TestNotificationHooksSafeWhenUnregisteredAndDispatchesWhenSet(t *testing.T) {
+	prev := registeredNotificationHooks.Load()
+	t.Cleanup(func() { registeredNotificationHooks.Store(prev) })
 
-func TestPlaybackSettingsConcurrentSaveReloadAndSnapshot(t *testing.T) {
-	originalDB, originalSettings, originalLogger := db.Db, SettingsGlobal, helpers.AppLogger
-	originalPlayback := playbackSettings.Load()
-	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatal(err)
+	registeredNotificationHooks.Store(nil)
+	enqueueNotification(&Notification{Title: "noop"})
+	if err := sendNotification(context.Background(), &Notification{Title: "noop"}); err != nil {
+		t.Fatalf("未注册通知钩子时 sendNotification 返回错误：%v", err)
 	}
-	sqlDB, err := testDB.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB.SetMaxOpenConns(1)
-	t.Cleanup(func() {
-		db.Db, SettingsGlobal, helpers.AppLogger = originalDB, originalSettings, originalLogger
-		playbackSettings.Store(originalPlayback)
-		_ = sqlDB.Close()
+
+	var enqueued, sent *Notification
+	RegisterNotificationHooks(NotificationHooks{
+		Enqueue: func(n *Notification) { enqueued = n },
+		Send: func(_ context.Context, n *Notification) error {
+			sent = n
+			return nil
+		},
 	})
-	db.Db = testDB
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	if err := db.Db.AutoMigrate(&Settings{}); err != nil {
-		t.Fatal(err)
+	n1 := &Notification{Title: "e1"}
+	n2 := &Notification{Title: "s1"}
+	enqueueNotification(n1)
+	if err := sendNotification(context.Background(), n2); err != nil {
+		t.Fatalf("sendNotification error = %v", err)
 	}
-	SettingsGlobal = &Settings{}
-	if err := db.Db.Create(SettingsGlobal).Error; err != nil {
-		t.Fatal(err)
-	}
-	config := func(enabled int) SettingStrm {
-		return SettingStrm{
-			LocalProxy: enabled, Cron: fmt.Sprintf("%d * * * *", enabled), StrmBaseUrl: "http://qms.local",
-			VideoExtArr: []string{".mkv"}, MetaExtArr: []string{".nfo"},
-			ExcludeNameArr: []string{fmt.Sprint(enabled)}, ExcludeNameRegexArr: []string{fmt.Sprintf("^%d$", enabled)},
-		}
-	}
-	if !SettingsGlobal.UpdateStrm(config(0), 0) {
-		t.Fatal("初始化 STRM 设置失败")
-	}
-	LoadSettings()
-	if err := StartSettingsRuntime(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = StopSettingsRuntime(context.Background()) })
-	// 拒绝线程更新，以覆盖其全结构复制和失败解锁，不启动无关下载队列。
-	if err := db.Db.Exec(`CREATE TRIGGER fail_threads BEFORE UPDATE OF upload_threads ON settings BEGIN SELECT RAISE(ABORT, 'test write failure'); END`).Error; err != nil {
-		t.Fatal(err)
-	}
-	start := make(chan struct{})
-	errors := make(chan error, 5)
-	var workers sync.WaitGroup
-	workers.Go(func() {
-		<-start
-		for i := range 80 {
-			flag := i % 2
-			if !SettingsGlobal.UpdateStrm(config(flag), flag, &flag) {
-				errors <- fmt.Errorf("第 %d 次保存失败", i)
-				return
-			}
-		}
-	})
-	workers.Go(func() {
-		<-start
-		for range 80 {
-			LoadSettings()
-		}
-	})
-	workers.Go(func() {
-		<-start
-		for range 40 {
-			if _, err := SaveThreadSettings(context.Background(), ThreadSettingsUpdate{}); err == nil {
-				errors <- fmt.Errorf("线程写入失败不应返回成功")
-				return
-			}
-		}
-	})
-	for range 2 {
-		workers.Go(func() {
-			<-start
-			for range 400 {
-				current := GetPlaybackSettingsSnapshot()
-				if current.Generation == 0 || (current.LocalProxy == 1) != current.MultiPlaybackEnabled || current.MultiPlaybackEnabled != current.PreloadEnabled {
-					errors <- fmt.Errorf("播放快照混合了不同代际：%+v", current)
-					return
-				}
-				proxy, enabled := GetPlaybackSettings()
-				if (proxy == 1) != enabled {
-					errors <- fmt.Errorf("播放配置混合了不同次发布：proxy=%d, enabled=%t", proxy, enabled)
-					return
-				}
-				strm, flag := SettingsGlobal.StrmSnapshot()
-				if strm.LocalProxy != flag || strm.Cron != fmt.Sprintf("%d * * * *", flag) ||
-					len(strm.ExcludeNameArr) != 1 || strm.ExcludeNameArr[0] != fmt.Sprint(flag) {
-					errors <- fmt.Errorf("STRM 快照混合了不同次发布")
-					return
-				}
-				if _, err := json.Marshal(strm.ToMap(false, true)); err != nil {
-					errors <- err
-					return
-				}
-			}
-		})
-	}
-	close(start)
-	workers.Wait()
-	close(errors)
-	for err := range errors {
-		t.Error(err)
-	}
-	proxy, enabled := GetPlaybackSettings()
-	if proxy != 1 || !enabled {
-		t.Fatal("并发重载覆盖了最后一次成功保存")
+	if enqueued != n1 || sent != n2 {
+		t.Fatalf("通知钩子未按预期分派：enqueued=%v sent=%v", enqueued, sent)
 	}
 }

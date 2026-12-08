@@ -11,6 +11,7 @@ import (
 
 	"gorm.io/gorm"
 
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -22,7 +23,7 @@ func TestBackupRetentionRunsBeforeExport(t *testing.T) {
 			service := models.GetBackupService()
 			config := *service.GetBackupConfig()
 			config.BackupRetention, config.BackupMaxCount = 1, 1
-			if err := service.UpdateBackupConfig(&config); err != nil {
+			if err := configsettings.UpdateBackupConfig(service, &config); err != nil {
 				t.Fatal(err)
 			}
 			backupDir := BackupDirectory()
@@ -156,7 +157,7 @@ func TestBackupRetentionKeepsNewestRecordWhenCreatedInSameSecond(t *testing.T) {
 	service := models.GetBackupService()
 	config := *service.GetBackupConfig()
 	config.BackupMaxCount = 1
-	if err := service.UpdateBackupConfig(&config); err != nil {
+	if err := configsettings.UpdateBackupConfig(service, &config); err != nil {
 		t.Fatal(err)
 	}
 	old := models.BackupRecord{

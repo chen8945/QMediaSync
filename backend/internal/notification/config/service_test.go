@@ -15,10 +15,9 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
-	"qmediasync/internal/models"
 	"qmediasync/internal/notification"
-	"qmediasync/internal/notificationmanager"
-	"qmediasync/internal/telegram"
+	notificationmanager "qmediasync/internal/notification/manager"
+	"qmediasync/internal/scheduler/telegram"
 	"qmediasync/internal/validation"
 )
 
@@ -233,7 +232,7 @@ func TestRuleRejectsUnavailableChannelWithoutWriting(t *testing.T) {
 			}
 			id := channel.ID
 			if tc.deleted {
-				if err := models.DeleteNotificationChannel(t.Context(), id); err != nil {
+				if err := DeleteNotificationChannel(t.Context(), id); err != nil {
 					t.Fatal(err)
 				}
 			} else if !tc.lookupFailure && !tc.canceled {

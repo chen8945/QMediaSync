@@ -143,10 +143,11 @@ func RevokeOtherUserSessions(userID uint, keepSessionID string, reason string) e
 }
 
 func RevokeAllUserSessions(userID uint, reason string) error {
-	return revokeAllUserSessions(db.Db, userID, reason)
+	return RevokeAllUserSessionsTx(db.Db, userID, reason)
 }
 
-func revokeAllUserSessions(tx *gorm.DB, userID uint, reason string) error {
+// RevokeAllUserSessionsTx 在指定事务中撤销用户的全部活跃浏览器会话。
+func RevokeAllUserSessionsTx(tx *gorm.DB, userID uint, reason string) error {
 	return tx.Model(&UserSession{}).
 		Where("user_id = ? AND revoked_at = 0", userID).
 		Updates(map[string]any{"revoked_at": time.Now().Unix(), "revoke_reason": reason}).Error

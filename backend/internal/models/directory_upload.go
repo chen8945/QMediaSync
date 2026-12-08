@@ -1113,6 +1113,11 @@ func cleanLocalPath(p string) string {
 	return filepath.Clean(p)
 }
 
+// CleanLocalPathForDirectoryUploadCompare 规范化目录监控本地路径用于包含与重叠比较。
+func CleanLocalPathForDirectoryUploadCompare(p string) string {
+	return cleanLocalPathForDirectoryUploadCompare(p)
+}
+
 func cleanLocalPathForDirectoryUploadCompare(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
@@ -1126,6 +1131,11 @@ func cleanLocalPathForDirectoryUploadCompare(p string) string {
 	return p
 }
 
+// CleanRemotePath 规范化网盘远端路径（统一斜杠前缀与 Clean）。
+func CleanRemotePath(p string) string {
+	return cleanRemotePath(p)
+}
+
 func cleanRemotePath(p string) string {
 	p = strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
 	if p == "" {
@@ -1135,6 +1145,11 @@ func cleanRemotePath(p string) string {
 		p = "/" + p
 	}
 	return pathpkg.Clean(p)
+}
+
+// IsRemotePathWithin 判断远端路径是否位于基准路径之下（含相等）。
+func IsRemotePathWithin(remotePath string, basePath string) bool {
+	return isRemotePathWithin(remotePath, basePath)
 }
 
 func isRemotePathWithin(remotePath string, basePath string) bool {
@@ -1206,6 +1221,11 @@ func validateDirectoryUploadRulePair(rule *DirectoryUploadRule, existing *Direct
 		}
 	}
 	return nil
+}
+
+// IsLocalPathWithinDirectoryUploadMonitor 判断本地路径是否严格位于目录监控根目录之下。
+func IsLocalPathWithinDirectoryUploadMonitor(path string, monitorPath string) bool {
+	return isLocalPathWithinDirectoryUploadMonitor(path, monitorPath)
 }
 
 func isLocalPathWithinDirectoryUploadMonitor(path string, monitorPath string) bool {

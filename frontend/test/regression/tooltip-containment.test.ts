@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import DirectorySelector from '@/components/files/DirectorySelector.vue'
 import TreeNode from '@/components/files/TreeNode.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
-import LoginSessions from '@/views/settings/LoginSessions.vue'
+import LoginSessions from '@/views/settings/tabs/LoginSessions.vue'
 import { httpKey } from '@/http/client'
 import { browseSortOptions } from '../support/browseSort'
 

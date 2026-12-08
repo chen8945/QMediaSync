@@ -48,9 +48,9 @@ const AppCloudAccounts = createAsyncRouteComponent(
   'AppCloudAccounts',
   () => import('@/views/accounts/AppCloudAccounts.vue'),
 )
-const AppThreadSettings = createAsyncRouteComponent(
-  'AppThreadSettings',
-  () => import('@/views/settings/AppThreadSettings.vue'),
+const AppConcurrencySettings = createAsyncRouteComponent(
+  'AppConcurrencySettings',
+  () => import('@/views/settings/AppConcurrencySettings.vue'),
 )
 const AppSystemOperationsSettings = createAsyncRouteComponent(
   'AppSystemOperationsSettings',
@@ -58,7 +58,7 @@ const AppSystemOperationsSettings = createAsyncRouteComponent(
 )
 const AppUpdate = createAsyncRouteComponent(
   'AppUpdate',
-  () => import('@/views/system/AppUpdate.vue'),
+  () => import('@/views/settings/AppUpdate.vue'),
 )
 const AppScrapeSettings = createAsyncRouteComponent(
   'AppScrapeSettings',
@@ -68,9 +68,9 @@ const AppCategoryStrategy = createAsyncRouteComponent(
   'AppCategoryStrategy',
   () => import('@/views/scrape/AppCategoryStrategy.vue'),
 )
-const AppScrapePathes = createAsyncRouteComponent(
-  'AppScrapePathes',
-  () => import('@/views/scrape/AppScrapePathes.vue'),
+const AppScrapePaths = createAsyncRouteComponent(
+  'AppScrapePaths',
+  () => import('@/views/scrape/AppScrapePaths.vue'),
 )
 const AppScrapePathForm = createAsyncRouteComponent(
   'AppScrapePathForm',
@@ -110,7 +110,7 @@ const AppBackupRestore = createAsyncRouteComponent(
 )
 const AppDatabaseRepair = createAsyncRouteComponent(
   'AppDatabaseRepair',
-  () => import('@/views/system/AppDatabaseRepair.vue'),
+  () => import('@/views/backup/AppDatabaseRepair.vue'),
 )
 
 // 定义路由元信息类型
@@ -342,7 +342,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/scrape-paths',
     name: 'scrape-paths',
-    component: AppScrapePathes,
+    component: AppScrapePaths,
     meta: {
       title: '刮削目录',
       page: {
@@ -672,7 +672,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/settings/transfer-providers',
     name: 'settings-transfer-providers',
-    component: AppThreadSettings,
+    component: AppConcurrencySettings,
     meta: {
       title: '并发与限流',
       page: {

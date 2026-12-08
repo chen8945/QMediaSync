@@ -61,9 +61,6 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run build
 
-      - name: Include standalone backend assets
-        run: cp backend/assets/db_config.html frontend/dist/
-
       - uses: actions/upload-artifact@v7
         with:
           name: web-statics
@@ -124,6 +121,7 @@ jobs:
 
           if [ "$GOOS" = "linux" ]; then
             cp "$output" "linux-binaries/QMediaSync_linux_${GOARCH}_exe"
+            chmod +x "linux-binaries/QMediaSync_linux_${GOARCH}_exe"
             python3 - <<'PYCODE'
           import hashlib, json, os, pathlib
           path = pathlib.Path(f"linux-binaries/QMediaSync_linux_{os.environ['GOARCH']}_exe")
@@ -198,14 +196,38 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
-    needs: metadata
+    needs:
+      - metadata
+      - frontend
+      - packages
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
         with:
-          fetch-depth: 0
+          name: web-statics
+          path: docker-context/backend/web_statics
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-binary-amd64
+          path: docker-context/temp_build
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-binary-arm64
+          path: docker-context/temp_build
+
+      - name: Prepare Docker context
+        run: |
+          mkdir -p docker-context/docker
+          cp docker/release.Dockerfile docker-context/docker/release.Dockerfile
+          cp docker/entrypoint.sh docker-context/docker/entrypoint.sh
+          cp docker/watch-update.sh docker-context/docker/watch-update.sh
+          chmod +x docker-context/temp_build/QMediaSync_linux_*_exe docker-context/docker/entrypoint.sh docker-context/docker/watch-update.sh
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -225,18 +247,10 @@ jobs:
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
-          context: .
+          context: docker-context
+          file: docker-context/docker/release.Dockerfile
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/qmediasync:beta
-          file: docker/source.Dockerfile
           platforms: linux/amd64,linux/arm64
-          build-args: |
-            VERSION=${{ needs.metadata.outputs.version }}
-            BUILD_DATE=${{ needs.metadata.outputs.build_date }}
-            FANART_API_KEY=${{ secrets.FANART_API_KEY }}
-            OAUTH_RELAY_ENCRYPTION_KEY=${{ secrets.OAUTH_RELAY_ENCRYPTION_KEY }}
-            TMDB_ACCESS_TOKEN=${{ secrets.TMDB_ACCESS_TOKEN }}
-            TMDB_API_KEY=${{ secrets.TMDB_API_KEY }}
-            SC_API_KEY=${{ secrets.SC_API_KEY }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

@@ -10,10 +10,12 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"qmediasync/internal/database/migration"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
+	"qmediasync/internal/medialibrary/emby"
 	"qmediasync/internal/models"
-	"qmediasync/internal/testfs"
+	"qmediasync/internal/platform/testfs"
 )
 
 func TestBackupRestoreEmbyCleanupAuthorityAndAttempts(t *testing.T) {
@@ -31,7 +33,7 @@ func TestBackupRestoreEmbyCleanupAuthorityAndAttempts(t *testing.T) {
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { sqlDB.Close() })
 	db.Db = conn
-	if existed, err := models.InitDB(); err != nil || existed {
+	if existed, err := migration.InitDB(); err != nil || existed {
 		t.Fatalf("initialize current schema: existing=%t err=%v", existed, err)
 	}
 	fixture := seedEmbyCleanupBackup(t, conn)
@@ -60,14 +62,14 @@ func TestBackupRestoreEmbyCleanupAuthorityAndAttempts(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertEmbyCleanupBackup(t, conn, fixture)
-	if err := models.RecoverEmbyWebhookWork(t.Context()); err != nil {
+	if err := emby.RecoverEmbyWebhookWork(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	reclaimed, err := models.ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Unix())
+	reclaimed, err := emby.ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Unix())
 	if err != nil || reclaimed == nil || reclaimed.ID != fixture.record.ID || reclaimed.ClaimToken == fixture.record.ClaimToken {
 		t.Fatalf("restored work did not receive a new claim: %+v %v", reclaimed, err)
 	}
-	if _, err := models.BeginEmbyWebhookAttempt(t.Context(), *reclaimed, fixture.plan.Targets[:1]); err == nil {
+	if _, err := emby.BeginEmbyWebhookAttempt(t.Context(), *reclaimed, fixture.plan.Targets[:1]); err == nil {
 		t.Fatal("backup recovery replayed an already completed directory")
 	}
 }
@@ -129,11 +131,11 @@ func seedEmbyCleanupBackup(t *testing.T, conn *gorm.DB) embyCleanupBackupFixture
 	if err := conn.Create(&file).Error; err != nil {
 		t.Fatal(err)
 	}
-	token, err := models.BeginEmbyIndexRead("server-a", &config)
+	token, err := emby.BeginEmbyIndexRead("server-a", &config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot := models.EmbyItemSnapshot{
+	snapshot := emby.EmbyItemSnapshot{
 		Item: models.EmbyMediaItem{ItemId: "101", Type: "Movie", Path: "/emby/电影/Feature/movie.strm", LibraryId: "1"},
 		Sources: []models.EmbySnapshotSource{
 			{ID: "source", ItemID: "101", PickCode: file.V115PickCode, Path: "https://qms.invalid/115/newurl?pickcode=" + file.V115PickCode + "&userid=" + account.UserId},
@@ -142,14 +144,14 @@ func seedEmbyCleanupBackup(t *testing.T, conn *gorm.DB) embyCleanupBackupFixture
 		MembersComplete:  true,
 		MediaDirectories: []models.EmbyMediaDirectory{{ItemID: "101", MediaType: "Movie", LocalPath: "/emby/电影/Feature", EvidenceKind: "emby_physical_ancestor"}},
 	}
-	if err := models.ApplyEmbySnapshots(token, []models.EmbyItemSnapshot{snapshot}); err != nil {
+	if err := emby.ApplyEmbySnapshots(token, []emby.EmbyItemSnapshot{snapshot}); err != nil {
 		t.Fatal(err)
 	}
 	var evidence models.EmbyItemEvidence
 	if err := conn.First(&evidence).Error; err != nil {
 		t.Fatal(err)
 	}
-	metadata, err := models.DecodeEmbyMetadata(evidence.SidecarsJSON)
+	metadata, err := emby.DecodeEmbyMetadata(evidence.SidecarsJSON)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,35 +160,35 @@ func seedEmbyCleanupBackup(t *testing.T, conn *gorm.DB) embyCleanupBackupFixture
 	metadata.DirectoryScopes = []models.EmbyDirectoryScope{scope}
 	// 构造已保存的合法目录观察，后续走生产收件、计划、尝试和备份／恢复入口。
 	evidence.SidecarsJSON = cleanupBackupJSON(t, metadata)
-	if _, err := models.DecodeEmbyMetadata(evidence.SidecarsJSON); err != nil {
+	if _, err := emby.DecodeEmbyMetadata(evidence.SidecarsJSON); err != nil {
 		t.Fatal(err)
 	}
 	// 新增／修改观察使用真实保存入口，让恢复同时重建两个派生索引。
-	if _, err := models.SaveEmbyWebhook(t.Context(), models.EmbyWebhookEnvelope{MediaServerType: models.MediaServerEmby, Event: "library.modified", ServerID: "server-a", ItemID: "101", ItemType: "Movie", ItemPath: snapshot.Item.Path, Source: "official"}); err != nil {
+	if _, err := emby.SaveEmbyWebhook(t.Context(), models.EmbyWebhookEnvelope{MediaServerType: models.MediaServerEmby, Event: "library.modified", ServerID: "server-a", ItemID: "101", ItemType: "Movie", ItemPath: snapshot.Item.Path, Source: "official"}); err != nil {
 		t.Fatal(err)
 	}
-	observation, err := models.ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Unix())
+	observation, err := emby.ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Unix())
 	if err != nil || observation == nil {
 		t.Fatalf("claim observation: %+v %v", observation, err)
 	}
-	token, err = models.BeginEmbyIndexRead("server-a", &config)
+	token, err = emby.BeginEmbyIndexRead("server-a", &config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := models.SaveEmbyObservedEvidence(t.Context(), *observation, token, []models.EmbyItemSnapshot{snapshot}); err != nil {
+	if err := emby.SaveEmbyObservedEvidence(t.Context(), *observation, token, []emby.EmbyItemSnapshot{snapshot}); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Model(&models.EmbyItemEvidence{}).Where("item_id = ?", snapshot.Item.ItemId).Update("sidecars_json", evidence.SidecarsJSON).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := models.FinishEmbyWebhook(t.Context(), *observation, models.EmbyWebhookDone, "", 0, false); err != nil {
+	if err := emby.FinishEmbyWebhook(t.Context(), *observation, models.EmbyWebhookDone, "", 0, false); err != nil {
 		t.Fatal(err)
 	}
-	_, err = models.SaveEmbyWebhook(t.Context(), models.EmbyWebhookEnvelope{MediaServerType: models.MediaServerEmby, Event: "library.deleted", ServerID: "server-a", ItemID: "101", ItemType: "Movie", ItemPath: snapshot.Item.Path, Source: "official"})
+	_, err = emby.SaveEmbyWebhook(t.Context(), models.EmbyWebhookEnvelope{MediaServerType: models.MediaServerEmby, Event: "library.deleted", ServerID: "server-a", ItemID: "101", ItemType: "Movie", ItemPath: snapshot.Item.Path, Source: "official"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, err := models.ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Unix())
+	record, err := emby.ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Unix())
 	if err != nil || record == nil {
 		t.Fatalf("claim: %+v %v", record, err)
 	}
@@ -203,15 +205,15 @@ func seedEmbyCleanupBackup(t *testing.T, conn *gorm.DB) embyCleanupBackupFixture
 	owner := input.Owners[0]
 	refs := []models.EmbyDeletionOwnerRef{{ItemID: owner.Item.ItemId, SnapshotID: owner.Evidence.ID, Generation: owner.Evidence.Generation}}
 	video := models.EmbyDeletionTarget{Kind: "video", File: owner.Files[0], Owners: refs}
-	video.Key = models.EmbyDeletionFileKey(video.File)
-	operation := models.EmbyDeletionTarget{Key: "directory:" + models.EmbyDirectoryScopeKey(scope), Kind: "directory", File: directory, Directory: &scope, Owners: refs, CoveredKeys: []string{video.Key}}
+	video.Key = emby.EmbyDeletionFileKey(video.File)
+	operation := models.EmbyDeletionTarget{Key: "directory:" + emby.EmbyDirectoryScopeKey(scope), Kind: "directory", File: directory, Directory: &scope, Owners: refs, CoveredKeys: []string{video.Key}}
 	video.CoveredBy = operation.Key
 	plan := models.EmbyDeletionPlan{Input: input, Targets: []models.EmbyDeletionTarget{operation, video}}
 	var sources []models.EmbySnapshotSource
 	if err := json.Unmarshal([]byte(owner.Evidence.SourcesJSON), &sources); err != nil || len(sources) != 2 {
 		t.Fatalf("frozen sources: %+v %v", sources, err)
 	}
-	if sources[0].SourceType != account.SourceType || sources[0].AccountID != account.ID || sources[0].AccountIdentity != rootEvidence.AccountIdentity || sources[0].ObjectKind != "file_id" || sources[0].ObjectID != file.FileId || sources[0].SyncFileID != file.ID || sources[0].Reference != models.ResolveEmbySTRMReference(&config, snapshot.Item.Path) {
+	if sources[0].SourceType != account.SourceType || sources[0].AccountID != account.ID || sources[0].AccountIdentity != rootEvidence.AccountIdentity || sources[0].ObjectKind != "file_id" || sources[0].ObjectID != file.FileId || sources[0].SyncFileID != file.ID || sources[0].Reference != emby.ResolveEmbySTRMReference(&config, snapshot.Item.Path) {
 		t.Fatalf("bound source lost identity or explicit reference: %+v", sources[0])
 	}
 	external := models.EmbyFrozenFile{
@@ -220,19 +222,19 @@ func seedEmbyCleanupBackup(t *testing.T, conn *gorm.DB) embyCleanupBackupFixture
 		SHA1: "external-generation", FileSize: 200, MTime: 456, SourceID: sources[1].ID, Reference: sources[1].Reference, ExternalSource: true,
 	}
 	supplement := models.EmbyDeletionSupplement{Owner: refs[0], Source: sources[1], File: external, ReadAt: time.Date(2024, 1, 2, 3, 4, 5, 123456789, time.UTC)}
-	if err := models.ValidateEmbyDeletionSupplement(t.Context(), owner, supplement); err != nil {
+	if err := emby.ValidateEmbyDeletionSupplement(t.Context(), owner, supplement); err != nil {
 		t.Fatalf("invalid persisted supplement fixture: %v", err)
 	}
 	plan.Supplements = []models.EmbyDeletionSupplement{supplement}
-	plan.Targets = append(plan.Targets, models.EmbyDeletionTarget{Key: models.EmbyDeletionFileKey(external), Kind: "video", File: external, Owners: refs, SourceBindings: plan.Supplements})
-	if err := models.SaveEmbyWebhookPlan(t.Context(), *record, plan); err != nil {
+	plan.Targets = append(plan.Targets, models.EmbyDeletionTarget{Key: emby.EmbyDeletionFileKey(external), Kind: "video", File: external, Owners: refs, SourceBindings: plan.Supplements})
+	if err := emby.SaveEmbyWebhookPlan(t.Context(), *record, plan); err != nil {
 		t.Fatal(err)
 	}
-	attempt, err := models.BeginEmbyWebhookAttempt(t.Context(), *record, plan.Targets[:1])
+	attempt, err := emby.BeginEmbyWebhookAttempt(t.Context(), *record, plan.Targets[:1])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := models.SaveEmbyWebhookBatchResults(t.Context(), *record, attempt, []models.EmbyDeletionResult{{Key: operation.Key, Outcome: models.EmbyDeletionDeleted, Reason: "confirmed_directory_operation"}}); err != nil {
+	if err := emby.SaveEmbyWebhookBatchResults(t.Context(), *record, attempt, []models.EmbyDeletionResult{{Key: operation.Key, Outcome: models.EmbyDeletionDeleted, Reason: "confirmed_directory_operation"}}); err != nil {
 		t.Fatal(err)
 	}
 	fixture := embyCleanupBackupFixture{record: *record, plan: plan}
@@ -298,7 +300,7 @@ func assertEmbyCleanupBackup(t *testing.T, conn *gorm.DB, want embyCleanupBackup
 		}
 	}
 	for _, evidence := range got.evidence {
-		metadata, err := models.DecodeEmbyMetadata(evidence.SidecarsJSON)
+		metadata, err := emby.DecodeEmbyMetadata(evidence.SidecarsJSON)
 		if err != nil || metadata.Version != 2 || len(metadata.MediaDirectories) != 1 {
 			t.Fatalf("restored media-directory evidence is invalid: %+v %v", metadata, err)
 		}

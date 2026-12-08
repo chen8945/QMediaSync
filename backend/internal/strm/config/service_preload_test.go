@@ -9,7 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/models"
-	syncscope "qmediasync/internal/strm/scope"
+	syncscope "qmediasync/internal/syncscope"
 )
 
 func TestSaveSyncPathNotifiesPreloadOriginsAfterCommit(t *testing.T) {

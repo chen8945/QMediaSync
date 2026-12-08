@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"qmediasync/internal/ai"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
+	"qmediasync/internal/providers/ai"
 )
 
 // 识别电视剧

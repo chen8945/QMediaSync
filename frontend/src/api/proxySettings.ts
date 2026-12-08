@@ -1,19 +1,9 @@
 import type { AxiosInstance } from 'axios'
-import { SERVER_URL } from '@/const'
+import { SERVER_URL } from '@/constants/http'
 import { HttpResponseError } from '@/http/errors'
 import { getSettingsSaveResult, unwrapResponse } from './response'
 import type { APIResponse, SettingsSaveResult } from './types'
 import type { UpdateChannelStatus } from './update'
-
-export interface ProxySettings {
-  http_proxy: string
-  credentials_masked?: string
-}
-
-export interface ProxySettingsPayload {
-  http_proxy: string
-  preserve_proxy_credentials: boolean
-}
 
 export interface NetworkSettings {
   outbound_proxy_url: string
@@ -126,33 +116,4 @@ export async function testNetworkSettings(
     throw new HttpResponseError(response)
   }
   return { ...getSettingsSaveResult(response), data }
-}
-
-export async function fetchProxySettings(http: AxiosInstance): Promise<ProxySettings> {
-  const response = await http.get<APIResponse<ProxySettings>>(`${SERVER_URL}/setting/http-proxy`)
-  const data = unwrapResponse(response).data
-  // 保存后的回读必须拿到实际脱敏地址，空响应不能被当成清空代理成功。
-  if (!data || typeof data.http_proxy !== 'string') throw new HttpResponseError(response)
-  return data
-}
-
-export async function saveProxySettings(
-  http: AxiosInstance,
-  payload: ProxySettingsPayload,
-): Promise<SettingsSaveResult> {
-  const response = await http.post<APIResponse<null>>(`${SERVER_URL}/setting/http-proxy`, payload, {
-    headers: { 'Content-Type': 'application/json' },
-  })
-  return getSettingsSaveResult(response)
-}
-
-export async function testProxyConnection(
-  http: AxiosInstance,
-  payload: ProxySettingsPayload,
-): Promise<SettingsSaveResult> {
-  return getSettingsSaveResult(
-    await http.post<APIResponse<null>>(`${SERVER_URL}/setting/test-http-proxy`, payload, {
-      headers: { 'Content-Type': 'application/json' },
-    }),
-  )
 }

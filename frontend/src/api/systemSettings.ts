@@ -1,28 +1,10 @@
 import type { AxiosInstance } from 'axios'
-import { SERVER_URL } from '@/const'
+import { SERVER_URL } from '@/constants/http'
 import { HttpResponseError, type ParsedHttpError } from '@/http/errors'
 import { isAPIResponse } from '@/http/envelope'
 import type { LogLevel } from '@/types/log'
 import { getSettingsSaveResult, unwrapResponse } from './response'
 import type { APIResponse, SettingsSaveResult } from './types'
-
-export interface StrmSettings {
-  video_ext_arr: string[]
-  min_video_size: number
-  meta_ext_arr: string[]
-  cron: string
-  strm_base_url: string
-  upload_meta: 0 | 1 | 2
-  download_meta: 0 | 1
-  delete_dir: 0 | 1
-  strm_preload_enabled: 0 | 1
-  multi_playback_enabled: 0 | 1
-  local_proxy: 0 | 1
-  exclude_name_arr: string[]
-  exclude_name_regex_arr: string[]
-  add_path: 1 | 2 | 3
-  check_meta_mtime: 0 | 1
-}
 
 export interface StrmDefaultsSettings {
   video_ext_arr: string[]
@@ -122,25 +104,6 @@ export interface UpdateAdvancedSettingsPayload {
   log_level?: string
 }
 
-export interface ThreadSettings {
-  download_threads: number
-  upload_threads?: number
-  file_detail_threads: number
-  openlist_qps: number
-  openlist_retry: number
-  openlist_retry_delay: number
-  baidupan_api_qps?: number
-  file_list_page_size: number
-  url_validity_check_enabled?: 0 | 1
-  url_validity_check_timeout_seconds?: number
-  upload_rapid_wait_enabled?: 0 | 1
-  upload_rapid_wait_timeout_seconds?: number
-  upload_rapid_wait_interval_seconds?: number
-  upload_rapid_wait_min_size?: number
-  upload_rapid_wait_force_size?: number
-  upload_rapid_wait_skip_upload?: 0 | 1
-}
-
 export interface LogSettings {
   level: LogLevel
   maxSizeMB: number
@@ -230,23 +193,6 @@ export function strmRegexValidationIssue(
   }
 }
 
-export async function fetchStrmSettings(http: AxiosInstance): Promise<StrmSettings> {
-  return unwrapResponse(
-    await http.get<APIResponse<StrmSettings>>(`${SERVER_URL}/setting/strm-config`),
-  ).data
-}
-
-export async function saveStrmSettings(
-  http: AxiosInstance,
-  payload: StrmSettings,
-): Promise<SettingsSaveResult> {
-  return getSettingsSaveResult(
-    await http.post<APIResponse<null>>(`${SERVER_URL}/setting/strm-config`, payload, {
-      headers: { 'Content-Type': 'application/json' },
-    }),
-  )
-}
-
 export async function fetchCronTimes(
   http: AxiosInstance,
   cron: string,
@@ -258,20 +204,6 @@ export async function fetchCronTimes(
       }),
     ).data ?? []
   )
-}
-
-export async function fetchThreadSettings(http: AxiosInstance): Promise<ThreadSettings> {
-  return unwrapResponse(
-    await http.get<APIResponse<ThreadSettings>>(`${SERVER_URL}/setting/threads`),
-  ).data
-}
-
-export async function saveThreadSettings(
-  http: AxiosInstance,
-  payload: ThreadSettings,
-): Promise<SettingsSaveResult> {
-  const response = await http.post<APIResponse<null>>(`${SERVER_URL}/setting/threads`, payload)
-  return getSettingsSaveResult(response)
 }
 
 export async function fetchLogSettings(http: AxiosInstance): Promise<LogSettingsResponse> {

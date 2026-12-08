@@ -20,7 +20,7 @@ import {
   type AppearanceStorageAdapter,
 } from '@/theme/appearance'
 import { BUILTIN_THEMES } from '@/theme/registry'
-import AppAppearanceSettings from '@/views/settings/AppAppearanceSettings.vue'
+import AppAppearanceSettings from '@/views/settings/tabs/AppAppearanceSettings.vue'
 
 interface MockMediaQueryController {
   setMatches: (next: boolean) => void

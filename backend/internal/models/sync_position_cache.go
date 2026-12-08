@@ -181,6 +181,11 @@ func BeginSyncPositionPathMutation(syncPathIDs ...uint) func() {
 	}
 }
 
+// SyncPositionVersion 返回当前同步位置缓存版本号，供远端读取缓存核验失效。
+func SyncPositionVersion() uint64 {
+	return syncPositionVersion()
+}
+
 func syncPositionVersion() uint64 {
 	syncPositions.Lock()
 	defer syncPositions.Unlock()

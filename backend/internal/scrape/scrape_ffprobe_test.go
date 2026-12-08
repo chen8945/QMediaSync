@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
-	"qmediasync/internal/playback"
-	v115open "qmediasync/internal/v115/openapi"
+	"qmediasync/internal/proxy/playback"
 )
 
 func sampleFFprobeJSON() *mediautil.FFprobeJson {
@@ -76,8 +76,8 @@ func TestScrapeFFprobeCloudDirectLinkNoLoopback(t *testing.T) {
 			pickCode:      "pick-115-ffprobe",
 			wantFileKey:   "pick-115-ffprobe",
 			wantURLPrefix: cdn115URL,
-			wantUA:        v115open.DEFAULTUA,
-			wantHeaderUA:  v115open.DEFAULTUA,
+			wantUA:        cloudtypes.DefaultUserAgent,
+			wantHeaderUA:  cloudtypes.DefaultUserAgent,
 		},
 		{
 			name:              "百度网盘直链带pan.baidu.com直调ffprobe",
@@ -97,8 +97,8 @@ func TestScrapeFFprobeCloudDirectLinkNoLoopback(t *testing.T) {
 			pickCode:      `\Movies\Demo.mkv`,
 			wantFileKey:   "/Movies/Demo.mkv",
 			wantURLPrefix: openlistRawURL,
-			wantUA:        v115open.DEFAULTUA,
-			wantHeaderUA:  v115open.DEFAULTUA,
+			wantUA:        cloudtypes.DefaultUserAgent,
+			wantHeaderUA:  cloudtypes.DefaultUserAgent,
 		},
 	}
 

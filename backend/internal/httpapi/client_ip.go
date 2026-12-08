@@ -7,7 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"qmediasync/internal/configruntime"
+	configruntime "qmediasync/internal/config/runtime"
 )
 
 // ClientIP 按受信任代理配置解析真实客户端 IP；仅在直连对端命中受信任代理时才解析转发头。

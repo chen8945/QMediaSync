@@ -8,10 +8,11 @@ import (
 	"net/url"
 	"strings"
 
+	"qmediasync/internal/cloud/clients"
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
-	v115open "qmediasync/internal/v115/openapi"
 )
 
 // ExecuteDownloadTask 执行单条下载任务；仅在关闭取消时中止在途网络并将任务安全还原为待下载。
@@ -90,8 +91,8 @@ func Download115File(ctx context.Context, task *models.DbDownloadTask) {
 		return
 	}
 	task.Downloading()
-	v115Client := account.Get115Client()
-	result := v115Client.GetDownloadUrlResult(ctx, task.RemotePickCode, v115open.DEFAULTUA, false)
+	v115Client := clients.Get115Client(account)
+	result := v115Client.GetDownloadUrlResult(ctx, task.RemotePickCode, cloudtypes.DefaultUserAgent, false)
 	if result == nil || result.URL == "" {
 		helpers.AppLogger.Warnf("[下载] 获取下载链接失败：%s", task.RemotePickCode)
 		task.Fail(fmt.Errorf("获取 %s => %s 的下载链接失败", task.RemotePickCode, task.FileName))
@@ -115,7 +116,7 @@ func Download115File(ctx context.Context, task *models.DbDownloadTask) {
 			helpers.AppLogger.Warnf("[下载] 保存 115 远端身份信息失败：%s", err.Error())
 		}
 	}
-	downloadErr := DownloadMetadataContext(ctx, task, result.URL, v115open.DEFAULTUA)
+	downloadErr := DownloadMetadataContext(ctx, task, result.URL, cloudtypes.DefaultUserAgent)
 	if downloadErr != nil {
 		helpers.AppLogger.Warnf("[下载] 下载文件失败：%s", downloadErr.Error())
 		task.Fail(downloadErr)
@@ -139,7 +140,7 @@ func DownloadOpenListFile(ctx context.Context, task *models.DbDownloadTask) {
 		task.Fail(errors.New("OpenList 下载地址为空"))
 		return
 	}
-	downloadErr := DownloadMetadataContext(ctx, task, task.RemoteDownloadUrl, v115open.DEFAULTUA)
+	downloadErr := DownloadMetadataContext(ctx, task, task.RemoteDownloadUrl, cloudtypes.DefaultUserAgent)
 	if downloadErr != nil {
 		helpers.AppLogger.Warnf("[下载] 下载文件失败：%s", downloadErr.Error())
 		task.Fail(downloadErr)
@@ -159,7 +160,7 @@ func DownloadBaiduPanFile(ctx context.Context, task *models.DbDownloadTask) {
 		return
 	}
 	task.Downloading()
-	client := account.GetBaiDuPanClient()
+	client := clients.GetBaiDuPanClient(account)
 	if client == nil {
 		task.Fail(fmt.Errorf("百度网盘客户端不存在，无法下载文件 %s", task.LocalFullPath))
 		return

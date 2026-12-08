@@ -4,8 +4,8 @@ import { ElMessage, ElNotification } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Component } from 'vue'
 import AppStrmSettings from '@/views/sync/AppStrmSettings.vue'
-import AppThreadSettings from '@/views/settings/AppThreadSettings.vue'
-import AppLogSettings from '@/views/settings/AppLogSettings.vue'
+import AppConcurrencySettings from '@/views/settings/AppConcurrencySettings.vue'
+import AppLogSettings from '@/views/settings/tabs/AppLogSettings.vue'
 import type { APIResponse } from '@/api/types'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
@@ -90,7 +90,7 @@ const pages = [
   },
   {
     name: '并发与限流',
-    component: AppThreadSettings,
+    component: AppConcurrencySettings,
     endpoint: '/setting/transfer-providers',
     settings: threadSettings,
     field: '同时上传任务数量',
@@ -632,7 +632,7 @@ describe('并发与限流数值校验', () => {
       upload_rapid_wait_skip_upload: 0,
     }
     const { wrapper, reply, act } = await mountSettings(
-      AppThreadSettings,
+      AppConcurrencySettings,
       '/setting/transfer-providers',
       fullThreadSettings,
     )

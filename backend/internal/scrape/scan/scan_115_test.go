@@ -9,11 +9,12 @@ import (
 
 	"gorm.io/gorm"
 
+	v115open "qmediasync/internal/cloud/v115/openapi"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	v115open "qmediasync/internal/v115/openapi"
 )
 
 func Test115ScanExcludesPlaybackDirectoryAndSubtree(t *testing.T) {
@@ -28,10 +29,10 @@ func Test115ScanExcludesPlaybackDirectoryAndSubtree(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			originalDB, originalLogger := db.Db, helpers.AppLogger
-			originalList, originalSettings := list115ScanFilesPage, models.SettingsGlobal
+			originalList, originalSettings := list115ScanFilesPage, configsettings.SettingsGlobal
 			t.Cleanup(func() {
 				db.Db, helpers.AppLogger = originalDB, originalLogger
-				list115ScanFilesPage, models.SettingsGlobal = originalList, originalSettings
+				list115ScanFilesPage, configsettings.SettingsGlobal = originalList, originalSettings
 			})
 			testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 			if err != nil {
@@ -48,7 +49,7 @@ func Test115ScanExcludesPlaybackDirectoryAndSubtree(t *testing.T) {
 			}
 			db.Db = testDB
 			helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-			models.SettingsGlobal = &models.Settings{FileListPageSize: 100}
+			configsettings.SettingsGlobal = &models.Settings{FileListPageSize: 100}
 			paths := map[string]string{
 				"0": "", "playback": "多端播放", "playback-child": "多端播放/child",
 				"media": "Media", "nested": "Media/多端播放",
@@ -115,9 +116,9 @@ func Test115ScanExcludesPlaybackDirectoryAndSubtree(t *testing.T) {
 }
 
 func Test115ScanKeepsCapturedPageSizeAcrossDirectories(t *testing.T) {
-	oldDB, oldSettings, oldLogger := db.Db, models.SettingsGlobal, helpers.AppLogger
+	oldDB, oldSettings, oldLogger := db.Db, configsettings.SettingsGlobal, helpers.AppLogger
 	oldList := list115ScanFilesPage
-	oldThreads, oldProxy := models.GetThreadSettingsSnapshot(), models.GetHTTPProxy()
+	oldThreads, oldProxy := configsettings.GetThreadSettingsSnapshot(), configsettings.GetHTTPProxy()
 	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -136,14 +137,14 @@ func Test115ScanKeepsCapturedPageSizeAcrossDirectories(t *testing.T) {
 	}
 	db.Db = testDB
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	models.SettingsGlobal = nil
-	models.LoadSettings()
+	configsettings.SettingsGlobal = nil
+	configsettings.LoadSettings()
 	t.Cleanup(func() {
 		if err := testDB.Model(settings).Updates(oldThreads.ToMap()).Error; err != nil {
 			t.Error(err)
 		}
-		models.LoadSettings()
-		db.Db, models.SettingsGlobal, helpers.AppLogger = oldDB, oldSettings, oldLogger
+		configsettings.LoadSettings()
+		db.Db, configsettings.SettingsGlobal, helpers.AppLogger = oldDB, oldSettings, oldLogger
 		list115ScanFilesPage = oldList
 		_ = sqlDB.Close()
 	})
@@ -157,7 +158,7 @@ func Test115ScanKeepsCapturedPageSizeAcrossDirectories(t *testing.T) {
 			if err := testDB.Model(settings).Update("file_list_page_size", 200).Error; err != nil {
 				return nil, err
 			}
-			models.LoadSettings()
+			configsettings.LoadSettings()
 			return &v115open.FileListResp{Count: 1, RespBaseBool: v115open.RespBaseBool[[]v115open.File]{Data: []v115open.File{{FileId: "child", FileName: "child", FileCategory: v115open.TypeDir, Aid: "1"}}}}, nil
 		}
 		return &v115open.FileListResp{}, nil
@@ -176,7 +177,7 @@ func Test115ScanKeepsCapturedPageSizeAcrossDirectories(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("scan did not finish")
 	}
-	if len(limits) != 2 || limits[0] != 100 || limits[1] != 100 || models.GetFileListPageSize() != 200 {
+	if len(limits) != 2 || limits[0] != 100 || limits[1] != 100 || configsettings.GetFileListPageSize() != 200 {
 		t.Fatalf("scan mixed newly saved page size into its snapshot: %v", limits)
 	}
 }

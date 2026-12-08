@@ -53,7 +53,7 @@ func TestDownloadScrapeImagesRuntime(t *testing.T) {
 	// 已取消的上下文不应发起新下载。
 	canceledCtx, cancel := context.WithCancel(t.Context())
 	cancel()
-	downloadScrapeImages(canceledCtx, dir, "test-ua", "", map[string]string{
+	downloadScrapeImages(canceledCtx, "", dir, "test-ua", "", map[string]string{
 		"after-cancel.jpg": server.URL + "/after-cancel.jpg",
 	})
 	if hits.Load() != 1 {

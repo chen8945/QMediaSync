@@ -20,7 +20,7 @@ ENV TZ=Asia/Shanghai \
     CGO_ENABLED=0
 
 RUN sed -i 's#https\?://dl-cdn.alpinelinux.org/alpine#https://mirrors.tuna.tsinghua.edu.cn/alpine#g' /etc/apk/repositories && \
-    apk add --no-cache ca-certificates git
+    apk add --no-cache ca-certificates
 
 WORKDIR /app/backend
 COPY backend/go.mod backend/go.sum ./
@@ -55,8 +55,7 @@ COPY --from=backend-builder --chmod=0755 /app/backend/QMediaSync ./QMediaSync
 COPY --from=frontend-builder /app/frontend/dist ./web_statics/
 COPY --chmod=0755 docker/entrypoint.sh ./scripts/docker-entrypoint.sh
 COPY --chmod=0755 docker/watch-update.sh ./scripts/watch_update.sh
-COPY backend/icon.ico ./icon.ico
 
 VOLUME ["/app/config", "/media"]
-EXPOSE 12333 8095 8094
+EXPOSE 12333 12332 8095 8094
 CMD ["/app/scripts/docker-entrypoint.sh"]

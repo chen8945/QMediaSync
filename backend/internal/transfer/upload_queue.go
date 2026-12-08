@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/realtime"
@@ -25,7 +26,7 @@ func InitUploadQueue() bool {
 	if DefaultUploadQueue != nil {
 		return true
 	}
-	DefaultUploadQueue = NewUploadQueue(models.GetThreadSettingsSnapshot().UploadThreads)
+	DefaultUploadQueue = NewUploadQueue(configsettings.GetThreadSettingsSnapshot().UploadThreads)
 	return true
 }
 

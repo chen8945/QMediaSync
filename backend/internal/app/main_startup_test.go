@@ -17,13 +17,13 @@ import (
 	"time"
 
 	"qmediasync/internal/db"
-	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
-	"qmediasync/internal/logstream"
+	logstream "qmediasync/internal/logging/stream"
 	"qmediasync/internal/models"
 	"qmediasync/internal/realtime"
 	"qmediasync/internal/transfer"
 	"qmediasync/internal/updater"
+	"qmediasync/internal/updater/github"
 )
 
 func TestAppWebhookStartup(t *testing.T) {

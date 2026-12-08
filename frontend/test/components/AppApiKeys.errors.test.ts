@@ -2,7 +2,7 @@ import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-uti
 import { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
 import { ElButton, ElDialog, ElMessage, ElMessageBox, ElSwitch, ElTableColumn } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import AppApiKeys from '@/views/settings/AppApiKeys.vue'
+import AppApiKeys from '@/views/settings/tabs/AppApiKeys.vue'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
 

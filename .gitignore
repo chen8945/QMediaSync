@@ -20,8 +20,12 @@ skills-lock.json
 
 # Logs and temporary files
 logs/
-!backend/internal/emby302/util/logs/
-!backend/internal/emby302/util/logs/*.go
+!backend/internal/proxy/emby302/util/logs/
+backend/internal/proxy/emby302/util/logs/*
+!backend/internal/proxy/emby302/util/logs/*.go
+!backend/internal/proxy/emby302/util/logs/colors/
+backend/internal/proxy/emby302/util/logs/colors/*
+!backend/internal/proxy/emby302/util/logs/colors/*.go
 *.log
 npm-debug.log*
 yarn-debug.log*
@@ -72,15 +76,27 @@ backend/q115strm.exe
 backend/web_statics/
 
 # Backend config packages contain source files
-!backend/internal/emby302/config/
-backend/internal/emby302/config/*
-!backend/internal/emby302/config/*.go
+!backend/internal/proxy/emby302/config/
+backend/internal/proxy/emby302/config/*
+!backend/internal/proxy/emby302/config/*.go
+!backend/internal/scrape/config/
+backend/internal/scrape/config/*
+!backend/internal/scrape/config/*.go
 !backend/internal/strm/config/
 backend/internal/strm/config/*
 !backend/internal/strm/config/*.go
 !backend/internal/notification/config/
 backend/internal/notification/config/*
 !backend/internal/notification/config/*.go
+!backend/internal/config/
+backend/internal/config/*
+!backend/internal/config/*.go
+!backend/internal/config/runtime/
+backend/internal/config/runtime/*
+!backend/internal/config/runtime/*.go
+!backend/internal/config/settings/
+backend/internal/config/settings/*
+!backend/internal/config/settings/*.go
 
 # Backend local experiments, local-only tests, and generated docs
 docs/superpowers/

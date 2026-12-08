@@ -16,11 +16,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
-	"qmediasync/internal/controllers"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
+	"qmediasync/internal/web/controllers"
 )
 
 func readHTTPResponse[T any](t *testing.T, response *httptest.ResponseRecorder) httpapi.APIResponse[T] {

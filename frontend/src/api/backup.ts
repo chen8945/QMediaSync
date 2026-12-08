@@ -1,5 +1,5 @@
 import type { AxiosInstance } from 'axios'
-import { SERVER_URL } from '@/const'
+import { SERVER_URL } from '@/constants/http'
 import { HttpResponseError, isAxiosError, type HttpErrorResponse } from '@/http/errors'
 import type { BackupConfig, BackupRecordsResponse } from '@/types/backup'
 import { getSettingsSaveResult, unwrapResponse } from './response'

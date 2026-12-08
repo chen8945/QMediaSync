@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"qmediasync/internal/testfs"
+	"qmediasync/internal/platform/testfs"
 )
 
 type archivePauseContext struct {

@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"qmediasync/internal/db"
-	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/updater/github"
 	"qmediasync/internal/validation"
 )
 

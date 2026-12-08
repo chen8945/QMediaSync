@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm/logger"
 	"gorm.io/gorm/schema"
 
+	"qmediasync/internal/database/migration"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
@@ -430,7 +431,7 @@ func applyRestorePlan(tx *gorm.DB, plan *restorePlan) error {
 			return restoreDBError("删除旧表 backup_record 失败", err)
 		}
 	}
-	if err := models.CreateRestoreSchema(tx, allModels); err != nil {
+	if err := migration.CreateRestoreSchema(tx, allModels); err != nil {
 		return restoreDBError("创建恢复表结构失败", err)
 	}
 	for i, table := range plan.tables {
@@ -480,7 +481,7 @@ func applyRestorePlan(tx *gorm.DB, plan *restorePlan) error {
 			return restoreDBError("清空浏览器会话失败", err)
 		}
 	}
-	if err := models.EnsureRestoreIndexes(tx, allModels); err != nil {
+	if err := migration.EnsureRestoreIndexes(tx, allModels); err != nil {
 		return restoreDBError("重建恢复索引失败", err)
 	}
 	for _, table := range plan.tables {
@@ -495,7 +496,7 @@ func applyRestorePlan(tx *gorm.DB, plan *restorePlan) error {
 			}
 		}
 	}
-	if err := models.RepairSequencesTx(tx, allModels); err != nil {
+	if err := migration.RepairSequencesTx(tx, allModels); err != nil {
 		return restoreDBError("重置恢复主键序列失败", err)
 	}
 	if tx.Dialector.Name() == "sqlite" {

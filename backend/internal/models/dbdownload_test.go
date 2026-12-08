@@ -246,7 +246,7 @@ func TestAddDownloadTaskFromSyncFileDeduplicatesWithinRemoteScope(t *testing.T) 
 
 func TestCreateDownloadTaskWithDBRejectsActiveDuplicateAtInsert(t *testing.T) {
 	setupQueueStatusTestDB(t)
-	if err := ensureActiveDownloadTaskUniqueIndex(db.Db); err != nil {
+	if err := createActiveDownloadTaskUniqueIndexForTest(db.Db); err != nil {
 		t.Fatalf("创建活跃下载任务唯一索引失败: %v", err)
 	}
 
@@ -350,7 +350,7 @@ func TestCreateDownloadTaskWithDBUsesSourceSpecificDeduplicationLocator(t *testi
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setupQueueStatusTestDB(t)
-			if err := ensureActiveDownloadTaskUniqueIndex(db.Db); err != nil {
+			if err := createActiveDownloadTaskUniqueIndexForTest(db.Db); err != nil {
 				t.Fatalf("创建活跃下载任务唯一索引失败: %v", err)
 			}
 			if err := createDownloadTaskWithDB(db.Db, &tt.task); err != nil {
@@ -365,7 +365,7 @@ func TestCreateDownloadTaskWithDBUsesSourceSpecificDeduplicationLocator(t *testi
 
 func TestCreateDownloadTaskWithDBSeparatesTemporaryLocalTargets(t *testing.T) {
 	setupQueueStatusTestDB(t)
-	if err := ensureActiveDownloadTaskUniqueIndex(db.Db); err != nil {
+	if err := createActiveDownloadTaskUniqueIndexForTest(db.Db); err != nil {
 		t.Fatalf("创建活跃下载任务唯一索引失败: %v", err)
 	}
 
@@ -392,7 +392,7 @@ func TestCreateDownloadTaskWithDBSeparatesTemporaryLocalTargets(t *testing.T) {
 
 func TestCreateDownloadTaskWithDBAllowsTasksWithoutReliableLocator(t *testing.T) {
 	setupQueueStatusTestDB(t)
-	if err := ensureActiveDownloadTaskUniqueIndex(db.Db); err != nil {
+	if err := createActiveDownloadTaskUniqueIndexForTest(db.Db); err != nil {
 		t.Fatalf("创建活跃下载任务唯一索引失败: %v", err)
 	}
 
@@ -415,7 +415,7 @@ func TestCreateDownloadTaskWithDBAllowsTasksWithoutReliableLocator(t *testing.T)
 
 func TestRetryFailedDownloadTasksSkipsTaskWithActiveTarget(t *testing.T) {
 	setupMediaDownloadTestDB(t)
-	if err := ensureActiveDownloadTaskUniqueIndex(db.Db); err != nil {
+	if err := createActiveDownloadTaskUniqueIndexForTest(db.Db); err != nil {
 		t.Fatalf("创建活跃下载任务唯一索引失败: %v", err)
 	}
 

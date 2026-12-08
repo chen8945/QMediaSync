@@ -1,9 +1,6 @@
 package models
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 
 	"gorm.io/gorm"
@@ -48,7 +45,7 @@ func readMediaLibraryConfigTx(tx *gorm.DB, kind MediaServerType) (*MediaServerCo
 		return nil, err
 	}
 	config.MediaServerType = kind
-	normalizeEmbySyncMode(&config)
+	NormalizeEmbySyncMode(&config)
 	return &config, nil
 }
 
@@ -60,61 +57,6 @@ func ReadMediaLibraryConfigSnapshot(kind MediaServerType) (*MediaServerConfig, e
 // GetMediaLibraryConfig 按媒体服务器类型读取统一配置快照。
 func GetMediaLibraryConfig(kind MediaServerType) (*MediaServerConfig, error) {
 	return ReadMediaLibraryConfigSnapshot(kind)
-}
-
-// SaveMediaLibraryConfig 通过共享设置写锁按媒体服务器类型创建或更新统一配置记录。
-func SaveMediaLibraryConfig(ctx context.Context, config *MediaServerConfig) error {
-	if config == nil {
-		return errors.New("媒体库配置不能为空")
-	}
-	if err := config.MediaServerType.Validate(); err != nil {
-		return err
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return withSettingsWriteLock(func() error {
-		conn := db.Db.WithContext(ctx)
-		if config.PathMappings != nil {
-			encoded, err := json.Marshal(config.PathMappings)
-			if err != nil {
-				return fmt.Errorf("编码媒体库路径映射失败：%w", err)
-			}
-			config.PathMappingsJSON = string(encoded)
-		} else if config.PathMappingsJSON == "" {
-			config.PathMappingsJSON = "[]"
-		}
-		if config.SelectedLibraries == "" {
-			config.SelectedLibraries = "[]"
-		}
-		if config.SyncCron == "" {
-			config.SyncCron = "0 * * * *"
-		}
-		normalizeEmbySyncMode(config)
-
-		var existing MediaServerConfig
-		err := conn.Select("id", "created_at").Where("media_server_type = ?", config.MediaServerType).First(&existing).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			if err := conn.Create(config).Error; err != nil {
-				return err
-			}
-			PublishConfigRuntimeSnapshot(conn)
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		config.ID = existing.ID
-		config.CreatedAt = existing.CreatedAt
-		if err := conn.Save(config).Error; err != nil {
-			return err
-		}
-		PublishConfigRuntimeSnapshot(conn)
-		return nil
-	})
 }
 
 func UpdateMediaLibraryConfig(kind MediaServerType, updates map[string]any) error {
@@ -186,4 +128,57 @@ func ResetStaleMediaLibrarySyncRunOnStartup() error {
 	}
 	return db.Db.Model(&MediaServerConfig{}).Where("is_running = ?", true).
 		Updates(map[string]any{"is_running": false, "sync_mode": EmbySyncModeIdle, "started_at": 0, "last_error": "程序启动时清理上次未完成的媒体库同步运行状态"}).Error
+}
+
+// InitEmbyConfig 为新库初始化默认 Emby 媒体服务器配置记录。
+func InitEmbyConfig() {
+	if err := InitMediaServerConfig(db.Db, MediaServerEmby); err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("初始化 Emby 配置失败：%v", err)
+		}
+		return
+	}
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Info("已默认添加 Emby 配置")
+	}
+}
+
+// InitMediaServerConfig 在指定数据库连接或事务中写入指定媒体服务器类型的默认配置记录。
+func InitMediaServerConfig(conn *gorm.DB, kind MediaServerType) error {
+	if err := kind.Validate(); err != nil {
+		return err
+	}
+	var count int64
+	if err := conn.Model(&MediaServerConfig{}).Where("media_server_type = ?", kind).Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+	now := helpers.NowUnix()
+	return conn.Model(&MediaServerConfig{}).Create(map[string]any{
+		"created_at":                    now,
+		"updated_at":                    now,
+		"media_server_type":             kind,
+		"server_url":                    "",
+		"api_key":                       "",
+		"last_synced_at":                int64(0),
+		"enabled":                       false,
+		"sync_enabled":                  false,
+		"sync_all_libraries":            true,
+		"delete_netdisk_enabled":        false,
+		"refresh_library_enabled":       false,
+		"media_notification_enabled":    false,
+		"extract_media_info_enabled":    false,
+		"webhook_auth_enabled":          true,
+		"daily_first_full_sync_enabled": true,
+		"playback_overview_enabled":     false,
+		"playback_progress_enabled":     false,
+		"sync_cron":                     "0 * * * *",
+		"sync_mode":                     EmbySyncModeIdle,
+		"selected_libraries":            "[]",
+		"path_mappings_json":            "[]",
+		"proxy_options_json":            "",
+		"custom_assets_json":            "",
+	}).Error
 }

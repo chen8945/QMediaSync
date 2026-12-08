@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"qmediasync/internal/db"
-	syncscope "qmediasync/internal/strm/scope"
+	syncscope "qmediasync/internal/syncscope"
 
 	"gorm.io/gorm"
 )

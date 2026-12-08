@@ -8,7 +8,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/mediautil"
-	"qmediasync/internal/tmdb"
+	"qmediasync/internal/providers/tmdb"
 )
 
 type MediaStatus string

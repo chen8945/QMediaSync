@@ -22,7 +22,7 @@ import {
   type CreateAccountPayload,
   type PrepareAccountAuthorizationPayload,
 } from '@/api/accounts'
-import { SERVER_URL } from '@/const'
+import { SERVER_URL } from '@/constants/http'
 import { HttpResponseError, markAuthInvalidationHandled, parseHttpError } from '@/http/errors'
 
 const createPayload: CreateAccountPayload = {

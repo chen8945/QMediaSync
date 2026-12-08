@@ -3,10 +3,10 @@ import { computed, reactive, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useDeviceType } from '@/composables/useDeviceType'
 import PageHeader from '@/components/common/PageHeader.vue'
-import AppProxySettings from './AppProxySettings.vue'
-import AppLogSettings from './AppLogSettings.vue'
-import AppAppearanceSettings from './AppAppearanceSettings.vue'
-import AppAdvancedSettings from './AppAdvancedSettings.vue'
+import AppNetworkSettings from './tabs/AppNetworkSettings.vue'
+import AppLogSettings from './tabs/AppLogSettings.vue'
+import AppAppearanceSettings from './tabs/AppAppearanceSettings.vue'
+import AppAdvancedSettings from './tabs/AppAdvancedSettings.vue'
 
 type SystemOperationsTab = 'network' | 'log' | 'appearance' | 'advanced'
 
@@ -78,7 +78,7 @@ const selectTab = (tab: string | number | boolean) => {
         v-show="activeTab === 'network'"
         class="settings-tab-panel"
       >
-        <AppProxySettings :embedded="true" />
+        <AppNetworkSettings :embedded="true" />
       </div>
       <div v-if="visited.has('log')" v-show="activeTab === 'log'" class="settings-tab-panel">
         <AppLogSettings :embedded="true" />

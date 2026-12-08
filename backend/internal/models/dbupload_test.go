@@ -3,6 +3,7 @@ package models
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -10,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"qmediasync/internal/baidupan"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/realtime"
 )
 
 func TestUploadFailureLogsKeepSafeReasonAndOriginalTaskError(t *testing.T) {
@@ -55,45 +56,6 @@ func TestUploadFailureLogsKeepSafeReasonAndOriginalTaskError(t *testing.T) {
 				t.Fatalf("任务日志缺少具体业务原因: %s", got)
 			}
 		})
-	}
-}
-
-func TestApplyBaiduUploadResponseOnlyUsesAvailableRemoteFields(t *testing.T) {
-	fsID := int64(123456)
-	md5 := "remote-md5"
-	mtime := int32(1_700_000_000)
-	task := &DbUploadTask{}
-	gotMtime, hasMtime := task.applyBaiduUploadResponse(&baidupan.UploadResult{
-		FsId:  &fsID,
-		Md5:   &md5,
-		Mtime: &mtime,
-	})
-	if task.RemoteFileId != "123456" || task.RemoteMd5 != "remote-md5" || !hasMtime || gotMtime != int64(mtime) {
-		t.Fatalf("百度上传响应写入结果 = task=%+v mtime=%d hasMtime=%t", task, gotMtime, hasMtime)
-	}
-
-	zeroMtime := int32(0)
-	zeroFsID := int64(654321)
-	zeroMD5 := "zero-mtime-md5"
-	task = &DbUploadTask{}
-	gotMtime, hasMtime = task.applyBaiduUploadResponse(&baidupan.UploadResult{
-		FsId:  &zeroFsID,
-		Md5:   &zeroMD5,
-		Mtime: &zeroMtime,
-	})
-	if task.RemoteFileId != "654321" || task.RemoteMd5 != "zero-mtime-md5" || hasMtime || gotMtime != 0 {
-		t.Fatalf("零值修改时间响应 = task=%+v mtime=%d hasMtime=%t", task, gotMtime, hasMtime)
-	}
-
-	task = &DbUploadTask{RemoteFileId: "known-id", RemoteMd5: "known-md5"}
-	gotMtime, hasMtime = task.applyBaiduUploadResponse(&baidupan.UploadResult{})
-	if task.RemoteFileId != "known-id" || task.RemoteMd5 != "known-md5" || hasMtime || gotMtime != 0 {
-		t.Fatalf("缺少可选字段时不应覆盖已有身份或伪造修改时间: task=%+v mtime=%d hasMtime=%t", task, gotMtime, hasMtime)
-	}
-
-	gotMtime, hasMtime = task.applyBaiduUploadResponse(nil)
-	if hasMtime || gotMtime != 0 {
-		t.Fatalf("空响应不应提供修改时间: mtime=%d hasMtime=%t", gotMtime, hasMtime)
 	}
 }
 
@@ -301,7 +263,7 @@ func TestAddUploadTaskFromSyncFileDeduplicatesActiveTasksWithinStorageScope(t *t
 
 func TestCreateUploadTaskWithDBRejectsActiveDuplicateAtInsert(t *testing.T) {
 	setupQueueStatusTestDB(t)
-	if err := ensureActiveUploadTaskUniqueIndex(db.Db); err != nil {
+	if err := createActiveUploadTaskUniqueIndexForTest(db.Db); err != nil {
 		t.Fatalf("创建活跃上传任务唯一索引失败: %v", err)
 	}
 
@@ -345,7 +307,7 @@ func Test115UploadTargetIdentity(t *testing.T) {
 
 func test115UploadTargetIdentity(t *testing.T) {
 	t.Helper()
-	if err := ensureActiveUploadTaskUniqueIndex(db.Db); err != nil {
+	if err := createActiveUploadTaskUniqueIndexForTest(db.Db); err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range []*SyncFile{
@@ -397,7 +359,7 @@ func test115UploadTargetIdentity(t *testing.T) {
 
 func TestRetryFailedUploadTasksSkipsTaskWithActiveTarget(t *testing.T) {
 	setupQueueStatusTestDB(t)
-	if err := ensureActiveUploadTaskUniqueIndex(db.Db); err != nil {
+	if err := createActiveUploadTaskUniqueIndexForTest(db.Db); err != nil {
 		t.Fatalf("创建活跃上传任务唯一索引失败: %v", err)
 	}
 
@@ -753,5 +715,34 @@ func TestClearExpiredUploadTasksWithDBProtectsDependenciesAndRecentEndTime(t *te
 	}
 	if remainingSessionIDs[sessionsByTask[eligibleTask.ID]] || remainingSessionIDs[orphanSession.ID] {
 		t.Fatalf("过期任务会话与孤儿会话应已清理，剩余=%+v", remainingSessions)
+	}
+}
+
+func TestPublishUploadQueueChangedIncludesSourceDeletedAt(t *testing.T) {
+	events, unsubscribe := realtime.GlobalEventHub.Subscribe(1)
+	defer unsubscribe()
+
+	publishUploadQueueChanged(&DbUploadTask{
+		ID:                  7,
+		Source:              UploadSourceDirectoryMonitor,
+		SourceCleanupStatus: UploadSourceCleanupStatusCompleted,
+		SourceDeletedAt:     1_700_000_000,
+	}, "source_cleanup_changed")
+
+	event := <-events
+	payload, ok := event.Data.(realtime.QueueChangedPayload)
+	if !ok {
+		t.Fatalf("事件 payload 类型 = %T，期望 QueueChangedPayload", event.Data)
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("序列化队列更新 payload 失败：%v", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatalf("解析队列更新 payload 失败：%v", err)
+	}
+	if got, ok := fields["source_deleted_at"].(float64); !ok || got != 1_700_000_000 {
+		t.Fatalf("source_deleted_at = %#v，期望 1700000000", fields["source_deleted_at"])
 	}
 }

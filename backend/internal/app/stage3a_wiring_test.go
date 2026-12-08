@@ -24,23 +24,24 @@ import (
 	"testing/fstest"
 	"time"
 
-	"qmediasync/internal/configruntime"
-	"qmediasync/internal/controllers"
+	"github.com/gin-gonic/gin"
+	"golang.org/x/crypto/bcrypt"
+
+	configruntime "qmediasync/internal/config/runtime"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
-	"qmediasync/internal/emby302"
-	"qmediasync/internal/emby302/constant"
-	embyservice "qmediasync/internal/emby302/service/emby"
-	embyhttps "qmediasync/internal/emby302/util/https"
-	embyweb "qmediasync/internal/emby302/web"
-	embycache "qmediasync/internal/emby302/web/cache"
-	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
-	"qmediasync/internal/proxyhttp"
-
-	"github.com/gin-gonic/gin"
-	"golang.org/x/crypto/bcrypt"
+	"qmediasync/internal/proxy/emby302"
+	"qmediasync/internal/proxy/emby302/constant"
+	embyservice "qmediasync/internal/proxy/emby302/service/emby"
+	embyhttps "qmediasync/internal/proxy/emby302/util/https"
+	embyweb "qmediasync/internal/proxy/emby302/web"
+	embycache "qmediasync/internal/proxy/emby302/web/cache"
+	proxyhttp "qmediasync/internal/proxy/http"
+	"qmediasync/internal/updater/github"
+	"qmediasync/internal/web/controllers"
 )
 
 func generateStage3ATestCertPEM(t *testing.T, commonName string, serial int64) ([]byte, []byte) {
@@ -191,12 +192,12 @@ func TestMainHTTPSServerCertReloaderLiveSwapWithoutSNIAndCorruptFallback(t *test
 
 func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 	oldDB := db.Db
-	oldSettings := models.SettingsGlobal
+	oldSettings := configsettings.SettingsGlobal
 	oldLogger := helpers.AppLogger
 	oldConfig := helpers.GlobalConfig
 	t.Cleanup(func() {
 		db.Db = oldDB
-		models.SettingsGlobal = oldSettings
+		configsettings.SettingsGlobal = oldSettings
 		helpers.AppLogger = oldLogger
 		helpers.GlobalConfig = oldConfig
 		configruntime.Reset()
@@ -230,13 +231,13 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	models.SettingsGlobal = &models.Settings{
+	configsettings.SettingsGlobal = &models.Settings{
 		SettingStrm: models.SettingStrm{Cron: "0 * * * *", StrmBaseUrl: "http://qms.local:12333"},
 	}
-	if err := database.Create(models.SettingsGlobal).Error; err != nil {
+	if err := database.Create(configsettings.SettingsGlobal).Error; err != nil {
 		t.Fatal(err)
 	}
-	models.PublishSettingsSnapshot(*models.SettingsGlobal)
+	configsettings.PublishSettingsSnapshot(*configsettings.SettingsGlobal)
 
 	passwordHash, err := bcrypt.GenerateFromPassword([]byte("AdminPass123!"), bcrypt.MinCost)
 	if err != nil {

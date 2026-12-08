@@ -1,4 +1,4 @@
-import { SERVER_URL } from '@/const'
+import { SERVER_URL } from '@/constants/http'
 import { useV115AppIdSearch } from '@/composables/useV115AppIdSearch'
 import { effectScope } from 'vue'
 import axios, { AxiosError, CanceledError } from 'axios'

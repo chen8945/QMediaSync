@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/updater/github"
 )
 
 func initLogger() {

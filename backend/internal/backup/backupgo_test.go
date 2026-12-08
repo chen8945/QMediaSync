@@ -16,6 +16,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"qmediasync/internal/database/migration"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
@@ -349,7 +350,7 @@ func TestRestoreSyncFileSiblingPathIndex(t *testing.T) {
 			if err := testDB.AutoMigrate(&models.SyncFile{}); err != nil {
 				t.Fatal(err)
 			}
-			if err := models.EnsureRestoreIndexes(testDB, []any{&models.SyncFile{}}); err != nil {
+			if err := migration.EnsureRestoreIndexes(testDB, []any{&models.SyncFile{}}); err != nil {
 				t.Fatal(err)
 			}
 			if err := testDB.Create(&models.SyncFile{FileId: "old", FileName: "old.mkv"}).Error; err != nil {

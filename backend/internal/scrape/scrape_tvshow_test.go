@@ -13,7 +13,7 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/notification"
-	"qmediasync/internal/notificationmanager"
+	notificationmanager "qmediasync/internal/notification/manager"
 	"qmediasync/internal/scrape/rename"
 )
 

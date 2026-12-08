@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"qmediasync/internal/cloud/openlist"
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	"qmediasync/internal/openlist"
-	v115open "qmediasync/internal/v115/openapi"
 )
 
 type RenameOpenList struct {
@@ -452,7 +452,7 @@ func (r *RenameOpenList) ReadFileContent(fileId string) ([]byte, error) {
 		return nil, errors.New("获取 OpenList 文件下载链接失败，URL 为空")
 	}
 	// 读取 URL 的内容
-	content, err := helpers.ReadFromUrl(url, v115open.DEFAULTUA)
+	content, err := helpers.ReadFromUrl(url, cloudtypes.DefaultUserAgent)
 	if err != nil {
 		helpers.AppLogger.Errorf("OpenList 读取文件下载链接内容失败：fileId=%s，原因=%q，错误类型=%T", fileId, helpers.SafeLogError(err), err)
 		return nil, err

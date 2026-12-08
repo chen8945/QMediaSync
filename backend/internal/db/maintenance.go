@@ -122,6 +122,66 @@ func AcquireOperation(ctx context.Context, database *gorm.DB) (func(), error) {
 	return value.(*maintenanceGate).acquire(ctx)
 }
 
+var runtimeRequests = struct {
+	sync.Mutex
+	blocked bool
+	active  int
+	changed chan struct{}
+}{changed: make(chan struct{})}
+
+// AcquireRuntimeRequest 登记可能读写数据库的运行时 HTTP/代理请求；维护开始后拒绝新请求。
+func AcquireRuntimeRequest() (func(), bool) {
+	if IsMaintenance(Db) {
+		return nil, false
+	}
+	runtimeRequests.Lock()
+	defer runtimeRequests.Unlock()
+	if runtimeRequests.blocked {
+		return nil, false
+	}
+	runtimeRequests.active++
+	return sync.OnceFunc(func() {
+		runtimeRequests.Lock()
+		defer runtimeRequests.Unlock()
+		runtimeRequests.active--
+		if runtimeRequests.blocked {
+			close(runtimeRequests.changed)
+			runtimeRequests.changed = make(chan struct{})
+		}
+	}), true
+}
+
+// BlockRuntimeRequests 关闭新的运行时请求准入，等待排空后进行恢复或维护。
+func BlockRuntimeRequests() {
+	runtimeRequests.Lock()
+	runtimeRequests.blocked = true
+	runtimeRequests.Unlock()
+}
+
+// DrainRuntimeRequests 等待所有已准入的运行时请求结束，或在上下文超时/取消时返回错误。
+func DrainRuntimeRequests(ctx context.Context) error {
+	runtimeRequests.Lock()
+	for runtimeRequests.active != 0 {
+		changed := runtimeRequests.changed
+		runtimeRequests.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return fmt.Errorf("等待请求退出失败：%w", ctx.Err())
+		}
+		runtimeRequests.Lock()
+	}
+	runtimeRequests.Unlock()
+	return nil
+}
+
+// ResetRuntimeRequestsForTest 仅用于测试在维护用例结束后重置运行时请求门禁。
+func ResetRuntimeRequestsForTest() {
+	runtimeRequests.Lock()
+	runtimeRequests.blocked = false
+	runtimeRequests.Unlock()
+}
+
 func (gate *maintenanceGate) acquire(ctx context.Context) (func(), error) {
 	gate.mu.Lock()
 	defer gate.mu.Unlock()

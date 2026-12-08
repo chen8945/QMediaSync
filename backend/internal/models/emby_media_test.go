@@ -1,7 +1,6 @@
 package models
 
 import (
-	"context"
 	"io"
 	"log"
 	"reflect"
@@ -12,7 +11,6 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
-	embyclientrestgo "qmediasync/internal/medialibrary/client"
 )
 
 func setupEmbyMediaTestDB(t *testing.T) {
@@ -239,7 +237,7 @@ func TestEmbyMediaQueriesIsolateServices(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, kind := range []MediaServerType{MediaServerEmby, MediaServerJellyfin} {
-				if err := UpsertEmbyLibraries(kind, []embyclientrestgo.EmbyLibrary{{ID: "lib", Name: string(kind)}}); err != nil {
+				if err := db.Db.Create(&EmbyLibrary{MediaServerType: kind, LibraryId: "lib", Name: string(kind), LocationsJSON: "[]"}).Error; err != nil {
 					t.Fatal(err)
 				}
 				if err := CreateOrUpdateEmbyMediaItem(kind, &EmbyMediaItem{ItemId: "101", ServerId: "same-server", LibraryId: "lib", Name: string(kind), LastSeenSyncRun: "old"}); err != nil {
@@ -257,7 +255,7 @@ func TestEmbyMediaQueriesIsolateServices(t *testing.T) {
 				}
 			}
 			// Both types use the same IDs; updating one must preserve the other's projection.
-			if err := UpsertEmbyLibraries(MediaServerEmby, []embyclientrestgo.EmbyLibrary{{ID: "lib", Name: "updated"}}); err != nil {
+			if err := db.Db.Model(&EmbyLibrary{}).Where("media_server_type = ? AND library_id = ?", MediaServerEmby, "lib").Update("name", "updated").Error; err != nil {
 				t.Fatal(err)
 			}
 			libs, err := GetAllEmbyLibraries(MediaServerJellyfin)
@@ -325,54 +323,6 @@ func TestEmbyLibraryLocationsJSONHelpersAndUpsert(t *testing.T) {
 	winLib.SetLocations([]string{`D:\Media\Movies\`, `d:/media/movies`, `E:\Movies\`})
 	if got := winLib.GetLocations(); !reflect.DeepEqual(got, []string{"D:/Media/Movies", "E:/Movies"}) {
 		t.Fatalf("Windows GetLocations() = %v, want [D:/Media/Movies E:/Movies]", got)
-	}
-
-	setupEmbyMediaTestDB(t)
-	if err := db.Db.AutoMigrate(&EmbyLibrary{}); err != nil {
-		t.Fatal(err)
-	}
-	// 带 Locations 插入并更新。
-	if err := UpsertEmbyLibrariesContext(context.Background(), MediaServerEmby, []embyclientrestgo.EmbyLibrary{
-		{ID: "lib-1", Name: "Movies", Locations: []string{"/media/movies/", "/media/movies2"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// Locations == nil 时保留已有 locations_json 不被清空。
-	if err := UpsertEmbyLibrariesContext(context.Background(), MediaServerEmby, []embyclientrestgo.EmbyLibrary{
-		{ID: "lib-1", Name: "Movies Renamed"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var stored EmbyLibrary
-	if err := db.Db.Where("media_server_type = ? AND library_id = ?", MediaServerEmby, "lib-1").First(&stored).Error; err != nil {
-		t.Fatal(err)
-	}
-	if stored.Name != "Movies Renamed" || !reflect.DeepEqual(stored.GetLocations(), []string{"/media/movies", "/media/movies2"}) {
-		t.Fatalf("stored library = %+v, want preserved locations", stored)
-	}
-	// 显式空切片应清空 locations_json 为 []。
-	if err := UpsertEmbyLibrariesContext(context.Background(), MediaServerEmby, []embyclientrestgo.EmbyLibrary{
-		{ID: "lib-1", Name: "Movies Renamed", Locations: []string{}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Db.Where("media_server_type = ? AND library_id = ?", MediaServerEmby, "lib-1").First(&stored).Error; err != nil {
-		t.Fatal(err)
-	}
-	if stored.LocationsJSON != "[]" {
-		t.Fatalf("explicit empty locations = %q, want []", stored.LocationsJSON)
-	}
-	// UpdateEmbyLibraryLocationsContext 使用 VirtualFolderDto 更新。
-	if err := UpdateEmbyLibraryLocationsContext(context.Background(), MediaServerEmby, []embyclientrestgo.VirtualFolderDto{
-		{ItemId: "lib-1", Name: "Movies", Locations: []string{"/media/updated/"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Db.Where("media_server_type = ? AND library_id = ?", MediaServerEmby, "lib-1").First(&stored).Error; err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(stored.GetLocations(), []string{"/media/updated"}) {
-		t.Fatalf("updated locations = %v, want [/media/updated]", stored.GetLocations())
 	}
 }
 

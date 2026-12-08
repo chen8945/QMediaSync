@@ -1,7 +1,6 @@
 package models
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -186,6 +185,11 @@ func mergeStringIds(left []string, right []string) []string {
 	return ids
 }
 
+// NewPendingEmbyLibraryRefreshTask 构造待执行的媒体库刷新任务记录。
+func NewPendingEmbyLibraryRefreshTask(libraryId string, libraryName string, syncPathIds []uint, now int64, scopes ...EmbyRefreshTarget) *EmbyLibraryRefreshTask {
+	return newPendingEmbyLibraryRefreshTask(libraryId, libraryName, syncPathIds, now, scopes...)
+}
+
 func newPendingEmbyLibraryRefreshTask(libraryId string, libraryName string, syncPathIds []uint, now int64, scopes ...EmbyRefreshTarget) *EmbyLibraryRefreshTask {
 	task := &EmbyLibraryRefreshTask{
 		MediaServerType: refreshTargetServerType(refreshScope(scopes...)),
@@ -201,6 +205,11 @@ func newPendingEmbyLibraryRefreshTask(libraryId string, libraryName string, sync
 	}
 	task.SetSyncPathIds(syncPathIds)
 	return task
+}
+
+// EmbyLibraryRefreshTaskKey 返回媒体库级刷新任务的唯一键。
+func EmbyLibraryRefreshTaskKey(libraryId string) string {
+	return embyLibraryRefreshTaskKey(libraryId)
 }
 
 func embyLibraryRefreshTaskKey(libraryId string) string {
@@ -249,50 +258,10 @@ func refreshTaskScopeQuery(tx *gorm.DB, scopes ...EmbyRefreshTarget) *gorm.DB {
 	return tx.Where("media_server_type = ? AND server_id = ?", refreshTargetServerType(scope), scope.ServerID)
 }
 
-// RequestEmbyLibraryRefreshBySyncPathId 按同步目录提交 Emby 刷新任务（委托 internal/emby 执行）。
-func RequestEmbyLibraryRefreshBySyncPathId(syncPathId uint) error {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.RequestEmbyLibraryRefreshBySyncPathId != nil {
-		return hooks.RequestEmbyLibraryRefreshBySyncPathId(syncPathId)
-	}
-	return nil
-}
-
-// RequestEmbyRefreshTargets 批量提交已解析的 Emby 刷新目标（委托 internal/emby 执行）。
-func RequestEmbyRefreshTargets(syncPathId uint, targets []EmbyRefreshTarget) error {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.RequestEmbyRefreshTargets != nil {
-		return hooks.RequestEmbyRefreshTargets(syncPathId, targets)
-	}
-	return nil
-}
-
-// RequestMediaLibraryRefreshTargets 提交各端目标；失败只影响该端（委托 internal/emby 执行）。
+// RequestMediaLibraryRefreshTargets 提交各端目标；失败只影响该端（委托 internal/medialibrary/emby 执行）。
 func RequestMediaLibraryRefreshTargets(syncPathID uint, targets []EmbyRefreshTarget) error {
 	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.RequestMediaLibraryRefreshTargets != nil {
 		return hooks.RequestMediaLibraryRefreshTargets(syncPathID, targets)
-	}
-	return nil
-}
-
-// RequestMediaLibraryRefreshByLocalPaths 按未绑定本地 STRM/目录路径向所有已启用媒体服务器提交双轨刷新任务。
-func RequestMediaLibraryRefreshByLocalPaths(localPaths []string) error {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.RequestMediaLibraryRefreshByLocalPaths != nil {
-		return hooks.RequestMediaLibraryRefreshByLocalPaths(localPaths)
-	}
-	return nil
-}
-
-// RequestEmbyRefreshBySyncFile 根据 STRM 对应的 SyncFile 提交 Emby 刷新任务。
-func RequestEmbyRefreshBySyncFile(syncFile *SyncFile) error {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.RequestEmbyRefreshBySyncFile != nil {
-		return hooks.RequestEmbyRefreshBySyncFile(syncFile)
-	}
-	return nil
-}
-
-// RequestMediaLibraryRefreshBySyncFile 从普通 STRM 后处理提交两端刷新。
-func RequestMediaLibraryRefreshBySyncFile(syncFile *SyncFile) error {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.RequestMediaLibraryRefreshBySyncFile != nil {
-		return hooks.RequestMediaLibraryRefreshBySyncFile(syncFile)
 	}
 	return nil
 }
@@ -419,6 +388,11 @@ func repairPendingEmbyGroupItemFallbackLibrariesWithDB(tx *gorm.DB, items []*Emb
 		keptItems = append(keptItems, task)
 	}
 	return keptItems, regrouped, nil
+}
+
+// ReconcilePendingEmbyRefreshTasksWithDB 在给定事务内收敛待刷新任务。
+func ReconcilePendingEmbyRefreshTasksWithDB(tx *gorm.DB, now int64, regrouped *bool, scopes ...EmbyRefreshTarget) error {
+	return reconcilePendingEmbyRefreshTasksWithDB(tx, now, regrouped, scopes...)
 }
 
 func reconcilePendingEmbyRefreshTasksWithDB(tx *gorm.DB, now int64, regrouped *bool, scopes ...EmbyRefreshTarget) error {
@@ -759,6 +733,11 @@ func upsertEmbyLibraryRefreshTask(libraryId string, libraryName string, syncPath
 	})
 }
 
+// UpsertEmbyLibraryRefreshTaskWithDB 在给定事务内写入或合并媒体库刷新任务。
+func UpsertEmbyLibraryRefreshTaskWithDB(tx *gorm.DB, libraryId string, libraryName string, syncPathId uint, now int64, scopes ...EmbyRefreshTarget) error {
+	return upsertEmbyLibraryRefreshTaskWithDB(tx, libraryId, libraryName, syncPathId, now, scopes...)
+}
+
 func upsertEmbyLibraryRefreshTaskWithDB(tx *gorm.DB, libraryId string, libraryName string, syncPathId uint, now int64, scopes ...EmbyRefreshTarget) error {
 	var task EmbyLibraryRefreshTask
 	taskKey := embyLibraryRefreshTaskKey(libraryId)
@@ -798,6 +777,11 @@ func upsertEmbyLibraryRefreshTaskWithDB(tx *gorm.DB, libraryId string, libraryNa
 	return tx.Save(&task).Error
 }
 
+// NewPendingEmbyItemRefreshTask 构造待执行的条目级刷新任务记录。
+func NewPendingEmbyItemRefreshTask(target EmbyRefreshTarget, syncPathId uint, now int64) *EmbyLibraryRefreshTask {
+	return newPendingEmbyItemRefreshTask(target, syncPathId, now)
+}
+
 func newPendingEmbyItemRefreshTask(target EmbyRefreshTarget, syncPathId uint, now int64) *EmbyLibraryRefreshTask {
 	task := &EmbyLibraryRefreshTask{
 		MediaServerType:     refreshTargetServerType(target),
@@ -819,6 +803,11 @@ func newPendingEmbyItemRefreshTask(target EmbyRefreshTarget, syncPathId uint, no
 	return task
 }
 
+// EmbyItemRefreshTaskKey 返回条目级刷新任务的唯一键。
+func EmbyItemRefreshTaskKey(itemID string) string {
+	return embyItemRefreshTaskKey(itemID)
+}
+
 func embyItemRefreshTaskKey(itemID string) string {
 	return "item:" + itemID
 }
@@ -834,6 +823,11 @@ func upsertEmbyItemRefreshTask(target EmbyRefreshTarget, syncPathId uint, now in
 			return upsertEmbyItemRefreshTaskWithDB(tx, target, syncPathId, now)
 		})
 	})
+}
+
+// UpsertEmbyItemRefreshTaskWithDB 在给定事务内写入或合并条目级刷新任务。
+func UpsertEmbyItemRefreshTaskWithDB(tx *gorm.DB, target EmbyRefreshTarget, syncPathId uint, now int64) error {
+	return upsertEmbyItemRefreshTaskWithDB(tx, target, syncPathId, now)
 }
 
 func upsertEmbyItemRefreshTaskWithDB(tx *gorm.DB, target EmbyRefreshTarget, syncPathId uint, now int64) error {
@@ -972,45 +966,17 @@ type DownloadTaskStatusChangedPayload struct {
 	Source     DownloadSource `json:"source"`
 }
 
-// TriggerEmbyLibraryRefreshCheck 唤醒后台刷新调度扫描器（委托 internal/emby 执行）。
+// TriggerEmbyLibraryRefreshCheck 唤醒后台刷新调度扫描器（委托 internal/medialibrary/emby 执行）。
 func TriggerEmbyLibraryRefreshCheck() {
 	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.TriggerRefreshCheck != nil {
 		hooks.TriggerRefreshCheck()
 	}
 }
 
-// ScheduleNextEmbyLibraryRefreshCheck 调度最近一个未来的 媒体库刷新检查（委托 internal/emby 执行）。
+// ScheduleNextEmbyLibraryRefreshCheck 调度最近一个未来的媒体库刷新检查（委托 internal/medialibrary/emby 执行）。
 func ScheduleNextEmbyLibraryRefreshCheck() {
 	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.ScheduleNextRefreshCheck != nil {
 		hooks.ScheduleNextRefreshCheck()
-	}
-}
-
-// InitEmbyLibraryRefreshCoordinator 恢复任务后启动共享管理者及两个有界执行分支（委托 internal/emby 执行）。
-func InitEmbyLibraryRefreshCoordinator() {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.InitRefreshCoordinator != nil {
-		hooks.InitRefreshCoordinator()
-	}
-}
-
-// StopEmbyLibraryRefreshCoordinator 等待全部在途刷新退出，再允许恢复或重新启动（委托 internal/emby 执行）。
-func StopEmbyLibraryRefreshCoordinator() {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.StopRefreshCoordinator != nil {
-		hooks.StopRefreshCoordinator()
-	}
-}
-
-// CheckPendingEmbyLibraryRefreshTasks 主动执行一轮待刷新任务检查与派发（委托 internal/emby 执行）。
-func CheckPendingEmbyLibraryRefreshTasks() {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.CheckPendingRefreshTasks != nil {
-		hooks.CheckPendingRefreshTasks()
-	}
-}
-
-// HandleDownloadTaskStatusChanged 处理下载队列状态变更事件（委托 internal/emby 执行）。
-func HandleDownloadTaskStatusChanged(payload DownloadTaskStatusChangedPayload) {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.HandleDownloadTaskStatusChanged != nil {
-		hooks.HandleDownloadTaskStatusChanged(payload)
 	}
 }
 
@@ -1018,43 +984,6 @@ func enqueueEmbyRefreshDownloadTaskChanged(syncPathId uint, syncFileId uint) {
 	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.EnqueueRefreshDownloadTaskChanged != nil {
 		hooks.EnqueueRefreshDownloadTaskChanged(syncPathId, syncFileId)
 	}
-}
-
-func flushPendingEmbyRefreshDownloadTaskChanges() error {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.FlushRefreshDownloadEventBatch != nil {
-		return hooks.FlushRefreshDownloadEventBatch()
-	}
-	return nil
-}
-
-func resetEmbyRefreshTimerState() {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.ResetRefreshTestState != nil {
-		hooks.ResetRefreshTestState()
-	}
-}
-
-func setNextEmbyLibraryRefreshCheckTimer(nextCheckAt int64, hasNext bool) {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.SetNextRefreshCheckTimer != nil {
-		hooks.SetNextRefreshCheckTimer(nextCheckAt, hasNext)
-	}
-}
-
-func schedulableMediaLibraryRefreshTypes() []MediaServerType {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.SchedulableMediaLibraryRefreshTypes != nil {
-		return hooks.SchedulableMediaLibraryRefreshTypes()
-	}
-	return enabledMediaLibraryRefreshTypes()
-}
-
-func refreshEmbyLibraryTask(task *EmbyLibraryRefreshTask) error {
-	return refreshEmbyLibraryTaskContext(context.Background(), task)
-}
-
-func refreshEmbyLibraryTaskContext(ctx context.Context, task *EmbyLibraryRefreshTask) error {
-	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.RefreshLibraryTaskContext != nil {
-		return hooks.RefreshLibraryTaskContext(ctx, task)
-	}
-	return nil
 }
 
 // NextPendingEmbyLibraryRefreshCheckAt 查询下一个尚未到期的待刷新任务计划时间。

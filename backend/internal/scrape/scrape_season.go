@@ -7,12 +7,12 @@ import (
 	"path/filepath"
 	"time"
 
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
-	"qmediasync/internal/tmdb"
-	v115open "qmediasync/internal/v115/openapi"
+	"qmediasync/internal/providers/tmdb"
 )
 
 func (t *tvShowScrapeImpl) GetSeasonUploadFiles(seasonMediaFile *models.ScrapeMediaFile) []uploadFile {
@@ -218,7 +218,7 @@ func (t *tvShowScrapeImpl) ScrapeSeasonMedia(mediaFile *models.ScrapeMediaFile) 
 		seasonPosterFile := fmt.Sprintf("season%02d-poster.jpg", mediaFile.SeasonNumber)
 		seasonImageList[seasonPosterFile] = mediaFile.MediaSeason.PosterPath
 		localTempTvshowPath := mediaFile.GetTmpFullTvshowPath()
-		t.DownloadImages(localTempTvshowPath, v115open.DEFAULTUA, seasonImageList)
+		t.DownloadImages(localTempTvshowPath, cloudtypes.DefaultUserAgent, seasonImageList)
 		helpers.AppLogger.Debugf("电视剧 %s 季 %d 的封面文件已下载，路径：%s", mediaFile.Name, mediaFile.SeasonNumber, filepath.Join(localTempTvshowPath, seasonPosterFile))
 	}
 	// 生成季目录

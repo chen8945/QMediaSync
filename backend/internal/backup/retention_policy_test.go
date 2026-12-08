@@ -14,6 +14,7 @@ import (
 
 	"gorm.io/gorm"
 
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -491,7 +492,7 @@ func configureBackupRetention(t *testing.T, retention, maxCount int) *models.Bac
 	service := models.GetBackupService()
 	config := *service.GetBackupConfig()
 	config.BackupRetention, config.BackupMaxCount = retention, maxCount
-	if err := service.UpdateBackupConfig(&config); err != nil {
+	if err := configsettings.UpdateBackupConfig(service, &config); err != nil {
 		t.Fatal(err)
 	}
 	return service

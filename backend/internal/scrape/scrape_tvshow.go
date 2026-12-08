@@ -10,14 +10,15 @@ import (
 	"sync"
 	"time"
 
-	"qmediasync/internal/baidupan"
+	"qmediasync/internal/cloud/baidupan"
+	"qmediasync/internal/cloud/openlist"
+	v115open "qmediasync/internal/cloud/v115/openapi"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
-	"qmediasync/internal/openlist"
-	"qmediasync/internal/tmdb"
-	v115open "qmediasync/internal/v115/openapi"
+	"qmediasync/internal/providers/tmdb"
 )
 
 type tvShowFinishKey struct {
@@ -137,7 +138,7 @@ func (t *tvShowScrapeImpl) scrapeTvShow(taskIndex int, wg *sync.WaitGroup, episo
 		if err != nil {
 			wg.Done()
 			helpers.AppLogger.Errorf("电视剧工作线程 %d 刮削电视剧 %s 失败：原因=%q，错误类型=%T", taskIndex, filepath.Base(tt.mediaFile.TvshowPath),
-				helpers.SafeLogError(err, t.settings.GetTmdbApiKey(), t.settings.GetTmdbAccessToken(), t.settings.GetFanartApiKey(), t.settings.GetAiApiKey()), err)
+				helpers.SafeLogError(err, t.settings.GetTmdbApiKey(), t.settings.GetTmdbAccessToken(), t.settings.GetFanartApiKey(), configsettings.GetAIApiKey(&t.settings)), err)
 			continue
 		}
 		helpers.AppLogger.Debugf("电视剧工作线程 %d 完成处理电视剧 %s", taskIndex, filepath.Base(tt.mediaFile.TvshowPath))
@@ -152,7 +153,7 @@ func (t *tvShowScrapeImpl) scrapeTvShow(taskIndex int, wg *sync.WaitGroup, episo
 			serr := t.ProcessSeason(seasonMediaFile)
 			if serr != nil {
 				helpers.AppLogger.Errorf("电视剧工作线程 %d 刮削电视剧 %s 季 %d 失败：原因=%q，错误类型=%T", taskIndex, filepath.Base(tt.mediaFile.TvshowPath), seasonMediaFile.SeasonNumber,
-					helpers.SafeLogError(serr, t.settings.GetTmdbApiKey(), t.settings.GetTmdbAccessToken(), t.settings.GetFanartApiKey(), t.settings.GetAiApiKey()), serr)
+					helpers.SafeLogError(serr, t.settings.GetTmdbApiKey(), t.settings.GetTmdbAccessToken(), t.settings.GetFanartApiKey(), configsettings.GetAIApiKey(&t.settings)), serr)
 				continue seasonloop
 			}
 			helpers.AppLogger.Debugf("电视剧工作线程 %d 完成处理电视剧 %s 季 %d", taskIndex, filepath.Base(tt.mediaFile.TvshowPath), seasonMediaFile.SeasonNumber)

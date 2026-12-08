@@ -17,8 +17,8 @@ import (
 
 	"github.com/hashicorp/go-version"
 
-	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/updater/github"
 )
 
 // ErrReleaseUnavailable 表示已取得发布列表，但指定版本或当前系统的下载文件不存在。

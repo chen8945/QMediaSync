@@ -13,6 +13,7 @@ import (
 
 	"gorm.io/gorm"
 
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/realtime"
@@ -98,6 +99,11 @@ func (DbDownloadTask) TableName() string {
 
 // ErrActiveDownloadTaskExists 表示已有同目标的待下载或下载中任务。
 var ErrActiveDownloadTaskExists = errors.New("任务已存在")
+
+// ActiveDownloadTaskStatuses 返回视为活跃（参与去重约束）的下载任务状态列表。
+func ActiveDownloadTaskStatuses() []DownloadStatus {
+	return activeDownloadTaskStatuses()
+}
 
 func activeDownloadTaskStatuses() []DownloadStatus {
 	return []DownloadStatus{
@@ -450,6 +456,11 @@ func checkDownloadTaskExistByColumn(scope downloadTaskScope, column string, valu
 	return task
 }
 
+// SetDownloadTaskDeduplicationKeys 计算并填充下载任务的范围和定位去重哈希。
+func SetDownloadTaskDeduplicationKeys(task *DbDownloadTask) {
+	setDownloadTaskDeduplicationKeys(task)
+}
+
 func setDownloadTaskDeduplicationKeys(task *DbDownloadTask) {
 	if task == nil {
 		return
@@ -545,7 +556,7 @@ func AddDownloadTaskFromSyncFile(file *SyncFile, replaceBaseline ...string) erro
 	case SourceTypeOpenList:
 		uniqueRemoteID = file.RemoteObjectId
 		if account := file.GetAccount(); account != nil && account.BaseUrl != "" && file.FileId != "" {
-			openlistDownloadURL = helpers.MakeOpenListUrl(account.BaseUrl, file.OpenlistSign, file.FileId)
+			openlistDownloadURL = cloudtypes.MakeOpenListUrl(account.BaseUrl, file.OpenlistSign, file.FileId)
 		} else if strings.HasPrefix(file.V115PickCode, "http://") || strings.HasPrefix(file.V115PickCode, "https://") {
 			openlistDownloadURL = file.V115PickCode
 		}
@@ -631,6 +642,11 @@ func AddDownloadTaskFromSyncFile(file *SyncFile, replaceBaseline ...string) erro
 		signalGlobalDownloadQueue()
 	}
 	return err
+}
+
+// RemoteFullPath 拼接远端目录与文件名。
+func RemoteFullPath(remotePath string, fileName string) string {
+	return remoteFullPath(remotePath, fileName)
 }
 
 func remoteFullPath(remotePath string, fileName string) string {
@@ -851,4 +867,60 @@ func UpdateDownloadingToPending() error {
 		helpers.AppLogger.Debugf("更新下载中的任务为待下载成功")
 	}
 	return err
+}
+
+// DefaultQueueRetryMax 是下载/上传队列默认的自动重试次数上限。
+const DefaultQueueRetryMax = 1
+
+// String 返回下载状态的字符串表示。
+func (s DownloadStatus) String() string {
+	switch s {
+	case DownloadStatusPending:
+		return "待下载"
+	case DownloadStatusDownloading:
+		return "下载中"
+	case DownloadStatusCompleted:
+		return "已完成"
+	case DownloadStatusFailed:
+		return "失败"
+	case DownloadStatusCancelled:
+		return "已取消"
+	default:
+		return "未知"
+	}
+}
+
+func signalGlobalDownloadQueue() {
+	if hooks := getTransferHooks(); hooks != nil && hooks.SignalDownloadQueue != nil {
+		hooks.SignalDownloadQueue()
+	}
+}
+
+// TriggerMediaLibraryDownloadCheck 重新检查启用端的失败提取任务。
+func TriggerMediaLibraryDownloadCheck() {
+	if hooks := getTransferHooks(); hooks != nil && hooks.TriggerMediaLibraryDownload != nil {
+		hooks.TriggerMediaLibraryDownload()
+	}
+}
+
+// RestartGlobalDownloadQueue 恢复全局下载派发。
+func RestartGlobalDownloadQueue() {
+	if hooks := getTransferHooks(); hooks != nil && hooks.RestartDownloadQueue != nil {
+		hooks.RestartDownloadQueue()
+	}
+}
+
+// UpdateGlobalDownloadQueueConcurrency 更新下载上限。
+func UpdateGlobalDownloadQueueConcurrency(limit int) {
+	if hooks := getTransferHooks(); hooks != nil && hooks.UpdateDownloadConcurrency != nil {
+		hooks.UpdateDownloadConcurrency(limit)
+	}
+}
+
+// GetGlobalDownloadQueueConcurrency 返回下载上限。
+func GetGlobalDownloadQueueConcurrency() int {
+	if hooks := getTransferHooks(); hooks != nil && hooks.HasDefaultDownloadQueue != nil && hooks.HasDefaultDownloadQueue() && hooks.GetDownloadConcurrency != nil {
+		return hooks.GetDownloadConcurrency()
+	}
+	return 0
 }

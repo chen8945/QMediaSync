@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/updater/github"
 	"qmediasync/internal/validation"
 )
 

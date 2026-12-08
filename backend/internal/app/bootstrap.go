@@ -11,34 +11,37 @@ import (
 	"time"
 
 	"qmediasync/internal/backup"
-	"qmediasync/internal/baidupan"
-	"qmediasync/internal/configruntime"
-	"qmediasync/internal/controllers"
+	"qmediasync/internal/cloud/baidupan"
+	"qmediasync/internal/cloud/clients"
+	"qmediasync/internal/cloud/openlist"
+	v115open "qmediasync/internal/cloud/v115/openapi"
+	configruntime "qmediasync/internal/config/runtime"
+	configsettings "qmediasync/internal/config/settings"
+	"qmediasync/internal/database/migration"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/database"
-	"qmediasync/internal/directoryops"
-	"qmediasync/internal/directoryupload"
-	"qmediasync/internal/emby"
-	"qmediasync/internal/github"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/logging"
+	"qmediasync/internal/medialibrary/emby"
 	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
 	"qmediasync/internal/notification"
-	"qmediasync/internal/notificationmanager"
-	"qmediasync/internal/openlist"
-	"qmediasync/internal/playback"
+	notificationmanager "qmediasync/internal/notification/manager"
+	"qmediasync/internal/proxy/playback"
 	"qmediasync/internal/realtime"
+	synccron "qmediasync/internal/scheduler/cron"
+	"qmediasync/internal/scheduler/directoryops"
+	"qmediasync/internal/scheduler/taskcontrol"
+	"qmediasync/internal/scheduler/telegram"
 	"qmediasync/internal/scrape"
-	"qmediasync/internal/synccron"
-	"qmediasync/internal/syncstrm"
-	"qmediasync/internal/taskcontrol"
-	"qmediasync/internal/telegram"
+	syncstrm "qmediasync/internal/strm/sync"
+	directoryupload "qmediasync/internal/strm/upload"
 	"qmediasync/internal/transfer"
-	v115open "qmediasync/internal/v115/openapi"
+	"qmediasync/internal/updater/github"
+	"qmediasync/internal/web/controllers"
 )
 
-var requestStatWriter *models.RequestStatWriter
+var requestStatWriter *RequestStatWriter
 
 func (app *App) StartDatabase() error {
 	if err := helpers.GlobalConfig.Db.Validate(); err != nil {
@@ -50,7 +53,7 @@ func (app *App) StartDatabase() error {
 		sqliteFile := filepath.Join(helpers.ConfigDir, helpers.GlobalConfig.Db.SqliteFile)
 		helpers.AppLogger.Debugf("SQLite 数据库文件路径：%s", sqliteFile)
 		db.Db = db.InitSqlite3(sqliteFile)
-		if err := models.Migrate(); err != nil {
+		if err := migration.Migrate(); err != nil {
 			return err
 		}
 		if err := models.ResetStaleMediaLibrarySyncRunOnStartup(); err != nil {
@@ -76,7 +79,7 @@ func (app *App) StartDatabase() error {
 	if err := db.ConnectPostgres(dbConfig); err != nil {
 		return err
 	}
-	if err := models.Migrate(); err != nil {
+	if err := migration.Migrate(); err != nil {
 		return err
 	}
 	if err := models.ResetStaleMediaLibrarySyncRunOnStartup(); err != nil {
@@ -112,6 +115,20 @@ func initTimeZone() {
 // registerCrossLayerHooks 在启动早期统一注册跨层领域回调，保持 models 包零反向依赖。
 func registerCrossLayerHooks() {
 	mediautil.SetLoggerProvider(func() *logging.QLogger { return helpers.AppLogger })
+	configsettings.RegisterModelHooks()
+	models.RegisterNotificationHooks(models.NotificationHooks{
+		Enqueue: func(notif *models.Notification) {
+			if manager := notificationmanager.GlobalEnhancedNotificationManager; manager != nil {
+				manager.EnqueueNotification(notif)
+			}
+		},
+		Send: func(ctx context.Context, notif *models.Notification) error {
+			if manager := notificationmanager.GlobalEnhancedNotificationManager; manager != nil {
+				return manager.SendNotification(ctx, notif)
+			}
+			return nil
+		},
+	})
 	emby.RegisterOrchestrationHooks()
 	transfer.RegisterHooks()
 	scrape.RegisterHooks()
@@ -119,8 +136,8 @@ func registerCrossLayerHooks() {
 	models.SetDirectoryUploadPureUploadCleanupHook(directoryupload.CleanupPureUploadSourceTask)
 	models.SetStrmGenerationEnqueueHook(syncstrm.NotifyStrmGenerationQueue)
 	models.SetOnDownloadTaskStatusChangedHook(emby.HandleDownloadTaskStatusChanged)
-	v115open.SetTokenInvalidCallback(models.HandleV115TokenInvalid)
-	openlist.SetTokenSaveCallback(models.HandleOpenListTokenSaveSync)
+	v115open.SetTokenInvalidCallback(clients.HandleV115TokenInvalid)
+	openlist.SetTokenSaveCallback(clients.HandleOpenListTokenSaveSync)
 	synccron.SetBackupCronCallback(func() {
 		backup.Backup(models.BackupTypeAuto, "定时备份")
 	})
@@ -152,12 +169,12 @@ func registerCrossLayerHooks() {
 
 func initOthers() error {
 	registerCrossLayerHooks()
-	models.LoadSettings() // 从数据库加载设置并发布 configruntime 快照
+	configsettings.LoadSettings() // 从数据库加载设置并发布 configruntime 快照
 	snap := configruntime.Current()
 	db.InitCacheWithSize(snap.Advanced.CacheSizeBytes)
 	httpProxy := snap.Advanced.OutboundProxyURL
 	if httpProxy == "" {
-		httpProxy = models.GetHTTPProxy()
+		httpProxy = configsettings.GetHTTPProxy()
 	}
 	github.SetWarnPrintf(func(format string, args ...any) {
 		if helpers.AppLogger != nil {
@@ -173,7 +190,7 @@ func initOthers() error {
 		helpers.AppLogger.Warnf("初始化 OpenList 出站代理失败：%v", err)
 	}
 	baidupan.SetAPIRateLimit(snap.Transfer.BaiduPanAPIQPS)
-	threadSettings := models.GetThreadSettingsSnapshot()
+	threadSettings := configsettings.GetThreadSettingsSnapshot()
 	helpers.AppLogger.Debugf("已加载配置，准备初始化 115 请求队列，线程数：%d", threadSettings.FileDetailThreads)
 	qps := threadSettings.FileDetailThreads
 	if qps <= 0 {
@@ -181,13 +198,13 @@ func initOthers() error {
 	}
 	v115open.SetGlobalExecutorConfig(qps, qps*60, qps*3600)
 	openlist.SetRateLimitConfig(threadSettings.OpenlistQPS, threadSettings.OpenlistRetry, threadSettings.OpenlistRetryDelay)
-	models.LoadScrapeSettings()
+	configsettings.LoadScrapeSettings()
 	transfer.InitDownloadQueue()
 	transfer.InitUploadQueue()
 	if err := recoverTransferQueues(); err != nil {
 		return err
 	}
-	models.SetThreadSettingsApplyHook(func(settings models.SettingThreadAndRapidWait) error {
+	configsettings.SetThreadSettingsApplyHook(func(settings models.SettingThreadAndRapidWait) error {
 		qps := settings.FileDetailThreads
 		if qps <= 0 {
 			qps = 2
@@ -195,18 +212,18 @@ func initOthers() error {
 		v115open.SetGlobalExecutorConfig(qps, qps*60, qps*3600)
 		return nil
 	})
-	if err := models.StartSettingsRuntime(); err != nil {
+	if err := configsettings.StartSettingsRuntime(); err != nil {
 		return err
 	}
-	models.StartMediaLibrarySettingsRuntime()
+	configsettings.StartMediaLibrarySettingsRuntime()
 	tasks := taskcontrol.New(func(ctx context.Context, n *notification.Notification) error {
 		return notificationmanager.GlobalEnhancedNotificationManager.SendNotification(ctx, n)
 	})
 	telegramRuntime := telegram.NewRuntime(tasks)
 	factory := telegramRuntime.Factory()
 	factory.Stop = func(ctx context.Context) error { return errors.Join(telegramRuntime.Stop(ctx), tasks.Stop(ctx)) }
-	notificationmanager.GlobalEnhancedNotificationManager = notificationmanager.NewEnhancedNotificationManager(db.Db, models.GetHTTPProxy, factory)
-	models.InitNotificationManager()
+	notificationmanager.GlobalEnhancedNotificationManager = notificationmanager.NewEnhancedNotificationManager(db.Db, configsettings.GetHTTPProxy, factory)
+	configsettings.InitNotificationManager()
 	models.FailAllRunningSyncTasks() // 将所有运行中的同步任务设置为失败状态
 	ledgerCtx, cancelLedger := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := syncstrm.InitSyncBackgroundService(ledgerCtx); err != nil {
@@ -215,13 +232,13 @@ func initOthers() error {
 	cancelLedger()
 
 	// 设置 115 请求队列的非阻塞统计写入回调。
-	requestStatWriter = models.NewRequestStatWriter()
+	requestStatWriter = NewRequestStatWriter()
 	v115open.SetGlobalExecutorStatSaver(requestStatWriter.Enqueue)
 	synccron.RefreshOAuthAccessToken() // 启动时刷新一次 115 的访问凭证，避免过期 Token 导致同步失败
 
 	// 启动同步任务队列管理器
 	synccron.InitNewSyncQueueManager()
-	models.InitEmbyLibraryRefreshCoordinator()
+	emby.InitRefreshCoordinator()
 	syncstrm.InitStrmGenerationWorker()
 	directoryupload.InitDirectoryUploadService()
 	// 初始化实时事件中心

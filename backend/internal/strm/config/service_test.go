@@ -16,13 +16,13 @@ import (
 
 	"gorm.io/gorm"
 
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	syncscope "qmediasync/internal/strm/scope"
-	"qmediasync/internal/testfs"
-	v115open "qmediasync/internal/v115/openapi"
+	"qmediasync/internal/platform/testfs"
+	syncscope "qmediasync/internal/syncscope"
 )
 
 func TestSaveSyncPathPreservesLiteralRootAcrossReloadAndSettingsChanges(t *testing.T) {
@@ -31,7 +31,7 @@ func TestSaveSyncPathPreservesLiteralRootAcrossReloadAndSettingsChanges(t *testi
 	if err := handle.Create(account).Error; err != nil {
 		t.Fatal(err)
 	}
-	parts := []v115open.FileDetailPath{{FileId: "0"}, {FileId: "ancestor", Name: "Top/Folder"}, {FileId: "root", Name: "Movies\\2026"}}
+	parts := []cloudtypes.PathSegment{{FileId: "0"}, {FileId: "ancestor", Name: "Top/Folder"}, {FileId: "root", Name: "Movies\\2026"}}
 	command := SaveSyncPathCommand{SyncPath: SyncPathInput{
 		SourceType: models.SourceType115, AccountID: account.ID, BaseCid: "root",
 		LocalPath: t.TempDir(), RemotePath: models.Raw115RootPath(parts), RootPathParts: parts,
@@ -588,7 +588,7 @@ func TestSaveSyncPathWaitsForOldAndNewLocations(t *testing.T) {
 					t.Fatal(err)
 				}
 				sp := &models.SyncPath{SourceType: models.SourceType115, AccountId: account.ID, BaseCid: "old", LocalPath: t.TempDir(), RemotePath: "/old"}
-				parts := []v115open.FileDetailPath{{FileId: sp.BaseCid, Name: "Top/Folder"}}
+				parts := []cloudtypes.PathSegment{{FileId: sp.BaseCid, Name: "Top/Folder"}}
 				if rootMode != "ordinary" {
 					sp.RemotePath = models.Raw115RootPath(parts)
 					if err := sp.Set115RootPaths(parts); err != nil {
@@ -609,7 +609,7 @@ func TestSaveSyncPathWaitsForOldAndNewLocations(t *testing.T) {
 						command.SyncPath.RootPathParts = parts
 					}
 					if rootMode == "literal_replaced_with_ordinary_parts" {
-						command.SyncPath.RootPathParts = []v115open.FileDetailPath{{FileId: "ancestor", Name: "Top"}, {FileId: sp.BaseCid, Name: "Folder"}}
+						command.SyncPath.RootPathParts = []cloudtypes.PathSegment{{FileId: "ancestor", Name: "Top"}, {FileId: sp.BaseCid, Name: "Folder"}}
 						wantLocal = filepath.Join(command.SyncPath.LocalPath, "Top", "Folder")
 					}
 				}

@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 
 import V115AppSelector from '@/components/cloud-auth/V115AppSelector.vue'
-import { SERVER_URL } from '@/const'
+import { SERVER_URL } from '@/constants/http'
 import { httpKey } from '@/http/client'
 
 describe('V115AppSelector', () => {

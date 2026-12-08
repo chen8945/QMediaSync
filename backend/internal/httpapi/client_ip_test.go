@@ -8,7 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"qmediasync/internal/configruntime"
+	configruntime "qmediasync/internal/config/runtime"
 )
 
 func newTestGinContext(remoteAddr string, headers map[string][]string, withTLS bool) *gin.Context {

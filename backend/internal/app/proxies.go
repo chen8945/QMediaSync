@@ -7,24 +7,25 @@ import (
 	"net/http"
 	"strconv"
 
-	"qmediasync/internal/backup"
-	"qmediasync/internal/configruntime"
-	"qmediasync/internal/controllers"
-	"qmediasync/internal/db"
-	"qmediasync/internal/emby302/web/webport"
-	"qmediasync/internal/fnosproxy"
-	"qmediasync/internal/helpers"
-	"qmediasync/internal/models"
-	"qmediasync/internal/playback"
-
 	"github.com/gin-gonic/gin"
+
+	configruntime "qmediasync/internal/config/runtime"
+	configsettings "qmediasync/internal/config/settings"
+	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
+	"qmediasync/internal/medialibrary/emby"
+	"qmediasync/internal/models"
+	"qmediasync/internal/proxy/emby302/web/webport"
+	fnosproxy "qmediasync/internal/proxy/fnos"
+	"qmediasync/internal/proxy/playback"
+	"qmediasync/internal/web/controllers"
 )
 
 func fnosPlaybackHandler(mainHandler http.Handler) http.Handler {
 	videoProxy := gin.New()
 	_ = videoProxy.SetTrustedProxies(nil)
 	videoProxy.Match([]string{http.MethodGet, http.MethodHead}, "/proxy-115", func(c *gin.Context) {
-		release, admitted := backup.AcquireRuntimeRequest()
+		release, admitted := db.AcquireRuntimeRequest()
 		if !admitted {
 			c.String(http.StatusServiceUnavailable, "QMediaSync 正在恢复数据库，请重启后再试")
 			return
@@ -118,8 +119,8 @@ func fnosKnownOrigins(ctx context.Context) ([]string, error) {
 		if snap.StrmDefaults.StrmBaseURL != "" {
 			origins = append(origins, snap.StrmDefaults.StrmBaseURL)
 		}
-	} else if models.SettingsGlobal != nil {
-		settings, _ := models.SettingsGlobal.StrmSnapshot()
+	} else if configsettings.SettingsGlobal != nil {
+		settings, _ := configsettings.StrmSnapshot()
 		origins = append(origins, settings.StrmBaseUrl)
 	}
 	for _, path := range paths {
@@ -143,7 +144,7 @@ func fnosOpenListOrigins(ctx context.Context) ([]string, error) {
 }
 
 func fnosIdentityCandidates(ctx context.Context, source fnosproxy.Source) ([]fnosproxy.Candidate, error) {
-	identity, err := models.ResolveEmbySnapshotSourceIdentity(ctx, models.EmbySnapshotSource{Path: source.URL})
+	identity, err := emby.ResolveEmbySnapshotSourceIdentity(ctx, models.EmbySnapshotSource{Path: source.URL})
 	if err != nil || identity.AccountID == 0 || identity.ObjectID == "" {
 		return nil, err
 	}

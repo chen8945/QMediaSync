@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"qmediasync/internal/db"
-	syncscope "qmediasync/internal/strm/scope"
-	"qmediasync/internal/testfs"
+	"qmediasync/internal/platform/testfs"
+	syncscope "qmediasync/internal/syncscope"
 
 	"gorm.io/gorm"
 )

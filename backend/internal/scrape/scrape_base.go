@@ -7,17 +7,18 @@ import (
 	"path/filepath"
 	"strings"
 
-	"qmediasync/internal/ai"
-	"qmediasync/internal/baidupan"
-	"qmediasync/internal/fanart"
+	"qmediasync/internal/cloud/baidupan"
+	"qmediasync/internal/cloud/openlist"
+	v115open "qmediasync/internal/cloud/v115/openapi"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
-	"qmediasync/internal/openlist"
-	"qmediasync/internal/playback"
-	"qmediasync/internal/syncstrm"
-	"qmediasync/internal/tmdb"
-	v115open "qmediasync/internal/v115/openapi"
+	"qmediasync/internal/providers/ai"
+	"qmediasync/internal/providers/fanart"
+	"qmediasync/internal/providers/tmdb"
+	"qmediasync/internal/proxy/playback"
+	syncstrm "qmediasync/internal/strm/sync"
 )
 
 type uploadFile struct {
@@ -84,7 +85,7 @@ func (s *ScrapeBase) newRefreshCollector() *syncstrm.RefreshCollector {
 }
 
 func newScrapeBase(scrapePath *models.ScrapePath, ctx context.Context, v115Client *v115open.OpenClient, openlistClient *openlist.Client, baiduPanClient *baidupan.Client) (ScrapeBase, error) {
-	settings := models.GetScrapeSettingsSnapshot()
+	settings := configsettings.GetScrapeSettingsSnapshot()
 	tmdbClient, err := settings.GetTmdbClient()
 	if err != nil {
 		return ScrapeBase{}, err

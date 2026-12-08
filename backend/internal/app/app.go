@@ -14,27 +14,27 @@ import (
 	"syscall"
 	"time"
 
-	"qmediasync/internal/controllers"
+	"github.com/gin-gonic/gin"
+
+	v115open "qmediasync/internal/cloud/v115/openapi"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
-	"qmediasync/internal/directoryops"
-	"qmediasync/internal/directoryupload"
-	"qmediasync/internal/emby"
-	"qmediasync/internal/emby302"
-	"qmediasync/internal/fnosproxy"
 	"qmediasync/internal/helpers"
-	"qmediasync/internal/logstream"
-	"qmediasync/internal/models"
-	"qmediasync/internal/notificationmanager"
-	"qmediasync/internal/playback"
-	"qmediasync/internal/proxyhttp"
+	logstream "qmediasync/internal/logging/stream"
+	"qmediasync/internal/medialibrary/emby"
+	notificationmanager "qmediasync/internal/notification/manager"
+	"qmediasync/internal/proxy/emby302"
+	fnosproxy "qmediasync/internal/proxy/fnos"
+	proxyhttp "qmediasync/internal/proxy/http"
+	"qmediasync/internal/proxy/playback"
 	"qmediasync/internal/realtime"
-	"qmediasync/internal/synccron"
-	"qmediasync/internal/syncstrm"
+	synccron "qmediasync/internal/scheduler/cron"
+	"qmediasync/internal/scheduler/directoryops"
+	syncstrm "qmediasync/internal/strm/sync"
+	directoryupload "qmediasync/internal/strm/upload"
 	"qmediasync/internal/transfer"
 	"qmediasync/internal/updater"
-	v115open "qmediasync/internal/v115/openapi"
-
-	"github.com/gin-gonic/gin"
+	"qmediasync/internal/web/controllers"
 )
 
 var QMSApp *App
@@ -74,7 +74,7 @@ func (app *App) initUpdaterLifecycle() {
 
 func (app *App) Start() {
 	app.initUpdaterLifecycle()
-	if err := controllers.StartMediaLibraryNotifications(); err != nil {
+	if err := emby.StartMediaLibraryNotifications(); err != nil {
 		helpers.AppLogger.Warnf("媒体库通知未能启动：%v", err)
 	}
 	app.startPlaybackPreloading(context.Background())
@@ -169,8 +169,8 @@ func (app *App) Stop() {
 	}
 	cancelDirectory()
 	settingsCtx, cancelSettings := context.WithTimeout(context.Background(), 10*time.Second)
-	settingsErr := models.StopSettingsRuntime(settingsCtx)
-	mediaSettingsErr := models.StopMediaLibrarySettingsRuntime(settingsCtx)
+	settingsErr := configsettings.StopSettingsRuntime(settingsCtx)
+	mediaSettingsErr := configsettings.StopMediaLibrarySettingsRuntime(settingsCtx)
 	cancelSettings()
 	if settingsErr != nil || mediaSettingsErr != nil {
 		drained = false
@@ -185,7 +185,7 @@ func (app *App) Stop() {
 		cancel()
 	}
 	notificationCtx, cancelNotifications := context.WithTimeout(context.Background(), 10*time.Second)
-	if err := controllers.StopMediaLibraryNotifications(notificationCtx); err != nil {
+	if err := emby.StopMediaLibraryNotifications(notificationCtx); err != nil {
 		drained = false
 		helpers.AppLogger.Warnf("等待媒体库通知发送结束失败：%v", err)
 	}
@@ -218,7 +218,7 @@ func (app *App) Stop() {
 		drained = false
 		helpers.AppLogger.Warnf("等待媒体库手动任务退出失败：%v", errors.Join(embyTaskErrs...))
 	}
-	models.StopEmbyLibraryRefreshCoordinator()
+	emby.StopRefreshCoordinator()
 	// 关闭同步任务执行队列
 	if queue := synccron.GlobalNewSyncQueueManager; queue != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

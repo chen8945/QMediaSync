@@ -11,12 +11,50 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	notifconfig "qmediasync/internal/notification/config"
 )
+
+func useNotificationPersistenceDB(t *testing.T, conn *gorm.DB) {
+	t.Helper()
+	old := db.Db
+	db.Db = conn
+	t.Cleanup(func() { db.Db = old })
+	if err := conn.AutoMigrate(&NotificationChannel{}, &NotificationRule{}, &CustomWebhookChannelConfig{}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestNotificationPersistencePostgres(t *testing.T) {
 	conn, _ := setupEmbySnapshotPostgres(t)
 	useNotificationPersistenceDB(t, conn)
-	testNotificationPersistence(t, conn)
+	channel := NotificationChannel{ChannelType: "webhook", ChannelName: "before", IsEnabled: true}
+	cfg := CustomWebhookChannelConfig{Endpoint: "https://example.invalid/old", Method: "POST", Format: "text", Template: "{{content}}"}
+	if err := notifconfig.CreateNotificationChannel(context.Background(), &channel, func(tx *gorm.DB, id uint) error {
+		cfg.ChannelID = id
+		return tx.Create(&cfg).Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := notifconfig.UpdateNotificationChannel(context.Background(), &channel, &cfg, map[string]any{"endpoint": "https://example.invalid/new"}, "after", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := notifconfig.UpdateNotificationRule(t.Context(), NotificationRule{ChannelID: channel.ID, EventType: string(SystemAlert), IsEnabled: false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := notifconfig.DeleteNotificationChannel(context.Background(), channel.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []any{&NotificationChannel{}, &CustomWebhookChannelConfig{}, &NotificationRule{}} {
+		var count int64
+		if err := conn.Model(model).Count(&count).Error; err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("delete left %T rows: %d", model, count)
+		}
+	}
 }
 
 func TestNotificationWriteDeleteSerializationPostgres(t *testing.T) {
@@ -86,11 +124,11 @@ func TestNotificationWriteDeleteSerializationPostgres(t *testing.T) {
 			t.Cleanup(func() { cancel(); unblock(); workers.Wait() })
 			first := func() error {
 				if tc.editChannel {
-					return UpdateNotificationChannel(ctx, &edited, &config, map[string]any{"endpoint": "https://example.invalid/new"}, "updated", "")
+					return notifconfig.UpdateNotificationChannel(ctx, &edited, &config, map[string]any{"endpoint": "https://example.invalid/new"}, "updated", "")
 				}
-				return UpdateNotificationRule(ctx, NotificationRule{ChannelID: channelID, EventType: string(SystemAlert), IsEnabled: false})
+				return notifconfig.UpdateNotificationRule(ctx, NotificationRule{ChannelID: channelID, EventType: string(SystemAlert), IsEnabled: false})
 			}
-			second := func() error { return DeleteNotificationChannel(ctx, channelID) }
+			second := func() error { return notifconfig.DeleteNotificationChannel(ctx, channelID) }
 			if tc.deleteFirst {
 				first, second = second, first
 			}

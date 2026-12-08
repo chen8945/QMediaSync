@@ -15,7 +15,6 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
-	"qmediasync/internal/models"
 )
 
 type adminRecoveryOptions struct {
@@ -65,8 +64,8 @@ func parseAdminRecoveryOptions(args []string) (*adminRecoveryOptions, error) {
 }
 
 // performAdminRecovery 仅依赖精简引导 config.yaml 中的 db.* 与 log.app 离线直连数据库，
-// 并由 models.RecoverAdmin 严格校验数据库已升级至 v75 后再执行重置或删除操作。
-func performAdminRecovery(ctx context.Context, configDir string, deleteAdmin bool) (result *models.AdminRecoveryResult, err error) {
+// 并由 RecoverAdmin 严格校验数据库已升级至 v75 后再执行重置或删除操作。
+func performAdminRecovery(ctx context.Context, configDir string, deleteAdmin bool) (result *AdminRecoveryResult, err error) {
 	info, err := os.Stat(configDir)
 	if err != nil {
 		return nil, fmt.Errorf("读取已有配置目录失败：%w", err)
@@ -107,7 +106,7 @@ func performAdminRecovery(ctx context.Context, configDir string, deleteAdmin boo
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, sqlDB.Close()) }()
-	result, err = models.RecoverAdmin(ctx, conn, deleteAdmin)
+	result, err = RecoverAdmin(ctx, conn, deleteAdmin)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +118,7 @@ func performAdminRecovery(ctx context.Context, configDir string, deleteAdmin boo
 	return result, nil
 }
 
-func adminRecoveryMessage(result *models.AdminRecoveryResult) string {
+func adminRecoveryMessage(result *AdminRecoveryResult) string {
 	if result.Deleted {
 		return fmt.Sprintf("管理员 %s 已删除。\n全部浏览器会话和 QMediaSync API Key 已清理，业务数据保留。\n已重启服务，请从启动日志获取初始化码并重新创建管理员。", result.Username)
 	}
