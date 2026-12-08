@@ -113,18 +113,12 @@ export interface AdvancedSettings {
   min_cache_size_bytes: number
   max_cache_size_bytes: number
   default_cache_size_bytes: number
-  auth_server: string
-  new_auth_server: string
-  baidupan_app_id: string
   log_level: string
 }
 
 export interface UpdateAdvancedSettingsPayload {
   cache_size_bytes?: number
   cache_size_mb?: number
-  auth_server?: string
-  new_auth_server?: string
-  baidupan_app_id?: string
   log_level?: string
 }
 
@@ -204,11 +198,6 @@ export const systemSettingsPublicMessages: Readonly<Record<string, string>> = {
   'maxSizeMB：取值超出允许范围': '单文件最大大小必须在 1 到 1024 MB 之间',
   'maxBackups：取值超出允许范围': '保留备份数必须在 1 到 100 之间',
   'maxAgeDays：取值超出允许范围': '保留天数必须在 1 到 365 之间',
-  'auth_server：必须是有效的 HTTP URL': '115 授权中转地址必须是有效的 HTTP URL',
-  'auth_server：只支持 http 或 https': '115 授权中转地址只支持 HTTP 或 HTTPS',
-  'new_auth_server：必须是有效的 HTTP URL': '新版授权中转地址必须是有效的 HTTP URL',
-  'new_auth_server：只支持 http 或 https': '新版授权中转地址只支持 HTTP 或 HTTPS',
-  'baidupan_app_id：长度超出允许范围': '百度网盘 AppID 长度必须在 1 到 128 个字符之间',
 }
 
 // 字段路径确定条目位置，Go regexp 的动态错误原文不进入公开反馈。
@@ -420,9 +409,6 @@ function isValidAdvancedSettings(value: unknown): value is AdvancedSettings {
     isRecord(value) &&
     typeof value.cache_size_bytes === 'number' &&
     typeof value.cache_size_mb === 'number' &&
-    typeof value.auth_server === 'string' &&
-    typeof value.new_auth_server === 'string' &&
-    typeof value.baidupan_app_id === 'string' &&
     typeof value.log_level === 'string'
   )
 }

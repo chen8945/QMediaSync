@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"qmediasync/internal/backup"
@@ -268,6 +269,9 @@ func loadBootEnvFromResolvedFile() {
 	// 默认密钥基线只在启动读取，网页配置由任务快照按优先级解析。
 	helpers.DEFAULT_FANART_API_KEY = firstNonEmpty(os.Getenv("FANART_API_KEY"), build.FanartAPIKey)
 	helpers.OAuthRelayEncryptionKey = firstNonEmpty(os.Getenv("OAUTH_RELAY_ENCRYPTION_KEY"), build.OAuthRelayEncryptionKey)
+	helpers.AuthServer = firstNonEmpty(strings.TrimSpace(os.Getenv("AUTH_SERVER")), helpers.DefaultAuthServer)
+	helpers.NewAuthServer = firstNonEmpty(strings.TrimSpace(os.Getenv("NEW_AUTH_SERVER")), helpers.DefaultNewAuthServer)
+	helpers.BaiduPanAppID = firstNonEmpty(strings.TrimSpace(os.Getenv("BAIDUPAN_APP_ID")), helpers.DefaultBaiduPanAppID)
 }
 
 func initEnv() bool {

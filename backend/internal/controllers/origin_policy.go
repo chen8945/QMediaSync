@@ -100,28 +100,6 @@ func currentTrustedOrigins() []string {
 	return helpers.GlobalConfig.TrustedOrigins
 }
 
-func currentNewAuthServer() string {
-	snap := configruntime.Current()
-	if snap.Generation > 0 && strings.TrimSpace(snap.Advanced.NewAuthServer) != "" {
-		return snap.Advanced.NewAuthServer
-	}
-	if strings.TrimSpace(helpers.GlobalConfig.NewAuthServer) != "" {
-		return helpers.GlobalConfig.NewAuthServer
-	}
-	return snap.Advanced.NewAuthServer
-}
-
-func currentBaiduPanAppID() string {
-	snap := configruntime.Current()
-	if snap.Generation > 0 && strings.TrimSpace(snap.Advanced.BaiduPanAppID) != "" {
-		return snap.Advanced.BaiduPanAppID
-	}
-	if strings.TrimSpace(helpers.GlobalConfig.BaiDuPanAppId) != "" {
-		return helpers.GlobalConfig.BaiDuPanAppId
-	}
-	return snap.Advanced.BaiduPanAppID
-}
-
 func requestOriginAllowed(c *gin.Context) bool {
 	origin := c.Request.Header.Get("Origin")
 	if origin == "" {

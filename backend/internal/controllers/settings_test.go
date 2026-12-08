@@ -1067,9 +1067,12 @@ func TestCanonicalDomainSettingsAPIsHotApply(t *testing.T) {
 		if err := db.Cache.Set("warm-key", []byte("warm-value"), 300); err != nil {
 			t.Fatal(err)
 		}
-		rec := doJSON(http.MethodPost, "/setting/advanced", `{"cache_size_mb":16,"auth_server":"https://auth.example.com","new_auth_server":"https://oauth.example.com","baidupan_app_id":"CustomApp","log_level":"debug"}`)
+		rec := doJSON(http.MethodPost, "/setting/advanced", `{"cache_size_mb":16,"log_level":"debug"}`)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("POST /setting/advanced failed: %d %s", rec.Code, rec.Body)
+		}
+		if strings.Contains(rec.Body.String(), "auth_server") || strings.Contains(rec.Body.String(), "baidupan_app_id") {
+			t.Fatalf("POST /setting/advanced should not expose removed OAuth fields: %s", rec.Body)
 		}
 		if got := db.Cache.SizeBytes(); got != 16*1024*1024 {
 			t.Fatalf("db.Cache.SizeBytes() = %d, want %d", got, 16*1024*1024)
@@ -1078,9 +1081,7 @@ func TestCanonicalDomainSettingsAPIsHotApply(t *testing.T) {
 			t.Fatalf("db.Cache warm migration lost entry: got %q", got)
 		}
 		snap := configruntime.Current()
-		if snap.Advanced.CacheSizeBytes != 16*1024*1024 || snap.Advanced.AuthServer != "https://auth.example.com" ||
-			snap.Advanced.NewAuthServer != "https://oauth.example.com" || snap.Advanced.BaiduPanAppID != "CustomApp" ||
-			snap.LogPolicy.Level != "debug" {
+		if snap.Advanced.CacheSizeBytes != 16*1024*1024 || snap.LogPolicy.Level != "debug" {
 			t.Fatalf("configruntime Advanced/LogPolicy mismatch: %+v", snap)
 		}
 	})

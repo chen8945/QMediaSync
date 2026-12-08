@@ -79,7 +79,6 @@ describe('旧路径重定向与未知路径兜底', () => {
     ['proxy', 'network'],
     ['log', 'log'],
     ['appearance', 'appearance'],
-    ['update', 'update'],
   ])('旧运维 %s 路径定位 #%s 标签并保留 ?safe_theme=1 等 query', async (segment, hash) => {
     signIn()
     await router.push(`/settings/${segment}?safe_theme=1&tab=1`)
@@ -88,6 +87,16 @@ describe('旧路径重定向与未知路径兜底', () => {
     expect(router.currentRoute.value.hash).toBe(`#${hash}`)
     expect(router.currentRoute.value.query).toEqual({ safe_theme: '1', tab: '1' })
     expect(document.title).toBe('系统运维 - QMediaSync')
+  })
+
+  it('历史链接 /settings/operations#update 重定向到 /settings/update 并保留 query 与标题', async () => {
+    signIn()
+    await router.push('/settings/operations?keep=1#update')
+    expect(router.currentRoute.value.name).toBe('settings-update')
+    expect(router.currentRoute.value.path).toBe('/settings/update')
+    expect(router.currentRoute.value.hash).toBe('')
+    expect(router.currentRoute.value.query).toEqual({ keep: '1' })
+    expect(document.title).toBe('版本更新 - QMediaSync')
   })
 
   it.each([
@@ -118,10 +127,9 @@ describe('旧路径重定向与未知路径兜底', () => {
     expect(router.currentRoute.value.hash).toBe('#list')
   })
 
-  it('系统设置菜单收敛为 5 个一级子菜单', () => {
-    const settingsChildren = router
-      .getRoutes()
-      .filter((route) => route.meta.parent === 'settings' && route.meta.showInMenu)
+  it('系统设置菜单包含 6 个一级子菜单（含独立版本更新），STRM 同步按既定顺序排列', () => {
+    const settingsChildren = router.options.routes
+      .filter((route) => route.meta?.parent === 'settings' && route.meta?.showInMenu)
       .map((route) => route.name)
     expect(settingsChildren).toEqual([
       'settings-account-security',
@@ -129,6 +137,17 @@ describe('旧路径重定向与未知路径兜底', () => {
       'settings-transfer-providers',
       'settings-notification',
       'settings-operations',
+      'settings-update',
+    ])
+
+    const syncChildren = router.options.routes
+      .filter((route) => route.meta?.parent === 'sync' && route.meta?.showInMenu)
+      .map((route) => route.name)
+    expect(syncChildren).toEqual([
+      'sync-directories',
+      'sync-records',
+      'directory-uploads',
+      'settings-strm',
     ])
   })
 

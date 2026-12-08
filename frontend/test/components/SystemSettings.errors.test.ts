@@ -89,7 +89,7 @@ const pages = [
     successDurationWithoutMessage: SHORT_SUCCESS_DURATION_MS,
   },
   {
-    name: '网盘与传输策略',
+    name: '并发与限流',
     component: AppThreadSettings,
     endpoint: '/setting/transfer-providers',
     settings: threadSettings,
@@ -620,7 +620,7 @@ describe('日志生效配置', () => {
   })
 })
 
-describe('网盘与传输策略数值校验', () => {
+describe('并发与限流数值校验', () => {
   it('所有整型步进器声明 precision=0，清空任意数值字段时阻止提交 null 并保留脏状态', async () => {
     const fullThreadSettings = {
       ...threadSettings,

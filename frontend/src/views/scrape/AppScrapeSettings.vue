@@ -124,25 +124,20 @@ onActivated(() => {
     </div>
 
     <div class="scrape-settings-panels">
-      <AppTmdbSettings
-        v-if="visited.has('tmdb')"
-        v-show="activeTab === 'tmdb'"
-        :embedded="true"
-        :active="activeTab === 'tmdb'"
-      />
-      <AppAiSettings
-        v-if="visited.has('ai')"
-        v-show="activeTab === 'ai'"
-        :embedded="true"
-        :active="activeTab === 'ai'"
-      />
+      <div v-if="visited.has('tmdb')" v-show="activeTab === 'tmdb'" class="settings-tab-panel">
+        <AppTmdbSettings :embedded="true" :active="activeTab === 'tmdb'" />
+      </div>
+      <div v-if="visited.has('ai')" v-show="activeTab === 'ai'" class="settings-tab-panel">
+        <AppAiSettings :embedded="true" :active="activeTab === 'ai'" />
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
 .scrape-settings-content,
-.scrape-settings-panels {
+.scrape-settings-panels,
+.settings-tab-panel {
   min-width: 0;
 }
 

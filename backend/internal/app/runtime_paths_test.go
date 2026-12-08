@@ -29,6 +29,9 @@ func saveAppRuntimeEnvState(t *testing.T) {
 	oldTMDBToken := helpers.DEFAULT_TMDB_ACCESS_TOKEN
 	oldFanart := helpers.DEFAULT_FANART_API_KEY
 	oldOAuthRelay := helpers.OAuthRelayEncryptionKey
+	oldAuthServer := helpers.AuthServer
+	oldNewAuthServer := helpers.NewAuthServer
+	oldBaiduPanAppID := helpers.BaiduPanAppID
 	oldLock := instanceLock
 	oldLocal := time.Local
 
@@ -47,6 +50,9 @@ func saveAppRuntimeEnvState(t *testing.T) {
 		helpers.DEFAULT_TMDB_ACCESS_TOKEN = oldTMDBToken
 		helpers.DEFAULT_FANART_API_KEY = oldFanart
 		helpers.OAuthRelayEncryptionKey = oldOAuthRelay
+		helpers.AuthServer = oldAuthServer
+		helpers.NewAuthServer = oldNewAuthServer
+		helpers.BaiduPanAppID = oldBaiduPanAppID
 		instanceLock = oldLock
 		time.Local = oldLocal
 	})
@@ -61,6 +67,9 @@ func TestRuntimeDotEnvResolutionConfigDirPriorityAndFallback(t *testing.T) {
 		"SC_API_KEY",
 		"FANART_API_KEY",
 		"OAUTH_RELAY_ENCRYPTION_KEY",
+		"AUTH_SERVER",
+		"NEW_AUTH_SERVER",
+		"BAIDUPAN_APP_ID",
 	} {
 		t.Setenv(key, "")
 	}
@@ -110,6 +119,84 @@ func TestRuntimeDotEnvResolutionConfigDirPriorityAndFallback(t *testing.T) {
 	}
 }
 
+func TestLoadBootEnvOAuthAndBaiduPanOverrides(t *testing.T) {
+	saveAppRuntimeEnvState(t)
+
+	for _, key := range []string{
+		"AUTH_SERVER",
+		"NEW_AUTH_SERVER",
+		"BAIDUPAN_APP_ID",
+	} {
+		t.Setenv(key, "")
+	}
+
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, "config")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	helpers.RootDir = root
+	helpers.ConfigDir = cfgDir
+
+	// 1. 未配置或仅为空白时回退内置默认值。
+	t.Setenv("AUTH_SERVER", "   ")
+	t.Setenv("NEW_AUTH_SERVER", "")
+	t.Setenv("BAIDUPAN_APP_ID", "\t ")
+	loadBootEnvFromResolvedFile()
+	if helpers.AuthServer != helpers.DefaultAuthServer || helpers.CurrentAuthServer() != helpers.DefaultAuthServer {
+		t.Fatalf("未配置 AUTH_SERVER 时未回退默认值: var=%q current=%q", helpers.AuthServer, helpers.CurrentAuthServer())
+	}
+	if helpers.NewAuthServer != helpers.DefaultNewAuthServer || helpers.CurrentNewAuthServer() != helpers.DefaultNewAuthServer {
+		t.Fatalf("未配置 NEW_AUTH_SERVER 时未回退默认值: var=%q current=%q", helpers.NewAuthServer, helpers.CurrentNewAuthServer())
+	}
+	if helpers.BaiduPanAppID != helpers.DefaultBaiduPanAppID || helpers.CurrentBaiduPanAppID() != helpers.DefaultBaiduPanAppID {
+		t.Fatalf("未配置 BAIDUPAN_APP_ID 时未回退默认值: var=%q current=%q", helpers.BaiduPanAppID, helpers.CurrentBaiduPanAppID())
+	}
+
+	// 2. 进程环境变量生效并裁剪首尾空白。
+	t.Setenv("AUTH_SERVER", "  https://env-auth.example.com  ")
+	t.Setenv("NEW_AUTH_SERVER", " https://env-new-auth.example.com ")
+	t.Setenv("BAIDUPAN_APP_ID", " EnvBaiduApp ")
+	loadBootEnvFromResolvedFile()
+	if helpers.CurrentAuthServer() != "https://env-auth.example.com" {
+		t.Fatalf("环境变量 AUTH_SERVER 未生效: got=%q", helpers.CurrentAuthServer())
+	}
+	if helpers.CurrentNewAuthServer() != "https://env-new-auth.example.com" {
+		t.Fatalf("环境变量 NEW_AUTH_SERVER 未生效: got=%q", helpers.CurrentNewAuthServer())
+	}
+	if helpers.CurrentBaiduPanAppID() != "EnvBaiduApp" {
+		t.Fatalf("环境变量 BAIDUPAN_APP_ID 未生效: got=%q", helpers.CurrentBaiduPanAppID())
+	}
+
+	// 3. config/.env 覆盖进程环境变量，且与 OAUTH_RELAY_ENCRYPTION_KEY 保持一致优先级。
+	dotEnvContent := "AUTH_SERVER=https://dotenv-auth.example.com\nNEW_AUTH_SERVER=https://dotenv-new-auth.example.com\nBAIDUPAN_APP_ID=DotEnvBaiduApp\n"
+	if err := os.WriteFile(filepath.Join(cfgDir, ".env"), []byte(dotEnvContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loadBootEnvFromResolvedFile()
+	if helpers.CurrentAuthServer() != "https://dotenv-auth.example.com" {
+		t.Fatalf("config/.env AUTH_SERVER 未生效: got=%q", helpers.CurrentAuthServer())
+	}
+	if helpers.CurrentNewAuthServer() != "https://dotenv-new-auth.example.com" {
+		t.Fatalf("config/.env NEW_AUTH_SERVER 未生效: got=%q", helpers.CurrentNewAuthServer())
+	}
+	if helpers.CurrentBaiduPanAppID() != "DotEnvBaiduApp" {
+		t.Fatalf("config/.env BAIDUPAN_APP_ID 未生效: got=%q", helpers.CurrentBaiduPanAppID())
+	}
+
+	// 4. config/.env 中显式置空时回退内置默认值。
+	if err := os.WriteFile(filepath.Join(cfgDir, ".env"), []byte("AUTH_SERVER=\nNEW_AUTH_SERVER=   \nBAIDUPAN_APP_ID=\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loadBootEnvFromResolvedFile()
+	if helpers.CurrentAuthServer() != helpers.DefaultAuthServer ||
+		helpers.CurrentNewAuthServer() != helpers.DefaultNewAuthServer ||
+		helpers.CurrentBaiduPanAppID() != helpers.DefaultBaiduPanAppID {
+		t.Fatalf("config/.env 置空后未回退默认值: auth=%q newAuth=%q appID=%q",
+			helpers.CurrentAuthServer(), helpers.CurrentNewAuthServer(), helpers.CurrentBaiduPanAppID())
+	}
+}
+
 func TestRuntimeInitEnvDirResolutionBeforeDotEnv(t *testing.T) {
 	saveAppRuntimeEnvState(t)
 
@@ -119,6 +206,9 @@ func TestRuntimeInitEnvDirResolutionBeforeDotEnv(t *testing.T) {
 		"SC_API_KEY",
 		"FANART_API_KEY",
 		"OAUTH_RELAY_ENCRYPTION_KEY",
+		"AUTH_SERVER",
+		"NEW_AUTH_SERVER",
+		"BAIDUPAN_APP_ID",
 	} {
 		t.Setenv(key, "")
 	}

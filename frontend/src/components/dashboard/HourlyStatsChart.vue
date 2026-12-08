@@ -594,6 +594,7 @@ h2 {
   flex: 1 1 auto;
   display: flex;
   align-items: center;
+  justify-content: center;
   min-height: 216px;
   border-radius: var(--qms-radius-control, 10px);
 }

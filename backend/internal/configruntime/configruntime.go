@@ -172,12 +172,9 @@ type TransferSnapshot struct {
 	UploadRapidWaitSkipUpload      bool
 }
 
-// AdvancedSnapshot 表示缓存容量与外部服务地址的不可变快照。
+// AdvancedSnapshot 表示缓存容量与外部网络地址的不可变快照。
 type AdvancedSnapshot struct {
 	CacheSizeBytes   int
-	AuthServer       string
-	NewAuthServer    string
-	BaiduPanAppID    string
 	OutboundProxyURL string
 	GitHubMirrorURL  string
 }
@@ -248,9 +245,6 @@ func DefaultAppSettingsSnapshot() AppSettingsSnapshot {
 		},
 		Advanced: AdvancedSnapshot{
 			CacheSizeBytes: 20 * 1024 * 1024,
-			AuthServer:     "https://api.mqfamily.top",
-			NewAuthServer:  "https://oauth.qmediasync.cn",
-			BaiduPanAppID:  "QMediaSync",
 		},
 	}
 }

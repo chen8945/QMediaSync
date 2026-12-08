@@ -791,9 +791,6 @@ func TestSaveConfigAtomic0600WritesMinimalBootstrapOnly(t *testing.T) {
 		cfg.TrustedOrigins = []string{"https://panel.example.com"}
 		cfg.Emby302 = ConfigEmby302{InsecureSkipVerify: true, ImagesOriginal: true}
 		cfg.CacheSize = 64 * 1024 * 1024
-		cfg.AuthServer = "https://auth.custom.example"
-		cfg.NewAuthServer = "https://oauth.custom.example"
-		cfg.BaiDuPanAppId = "CustomBaiduApp"
 		cfg.Strm = ConfigStrm{
 			VideoExt:     []string{".mkv"},
 			MetaExt:      []string{".nfo"},
@@ -874,27 +871,25 @@ func TestLoadExistingConfigCacheSizeClampAndDefaults(t *testing.T) {
 	t.Cleanup(func() { AppLogger = oldLogger })
 
 	cases := []struct {
-		name      string
-		yamlExtra string
-		withLog   bool
-		wantCache int
-		wantWarn  bool
-		wantBaidu string
+		name         string
+		yamlExtra    string
+		withLog      bool
+		wantCache    int
+		wantWarn     bool
+		wantHasBaidu bool
 	}{
 		{
-			name:      "缺失 cacheSize 与 baiDuPanAppId 使用默认值",
+			name:      "缺失 cacheSize 使用默认值",
 			yamlExtra: "",
 			withLog:   true,
 			wantCache: DefaultCacheSizeBytes,
 			wantWarn:  false,
-			wantBaidu: DefaultBaiduPanAppID,
 		},
 		{
 			name:      "负数 cacheSize 回退 20 MiB 且无 AppLogger 不 panic",
 			yamlExtra: "cacheSize: -1\n",
 			withLog:   false,
 			wantCache: DefaultCacheSizeBytes,
-			wantBaidu: DefaultBaiduPanAppID,
 		},
 		{
 			name:      "过小 cacheSize 钳制到 8 MiB 并记录警告",
@@ -902,7 +897,6 @@ func TestLoadExistingConfigCacheSizeClampAndDefaults(t *testing.T) {
 			withLog:   true,
 			wantCache: MinCacheSizeBytes,
 			wantWarn:  true,
-			wantBaidu: DefaultBaiduPanAppID,
 		},
 		{
 			name:      "过大 cacheSize 钳制到 512 MiB 并记录警告",
@@ -910,15 +904,14 @@ func TestLoadExistingConfigCacheSizeClampAndDefaults(t *testing.T) {
 			withLog:   true,
 			wantCache: MaxCacheSizeBytes,
 			wantWarn:  true,
-			wantBaidu: DefaultBaiduPanAppID,
 		},
 		{
-			name:      "合法范围 cacheSize 与自定义 baiDuPanAppId 保持不变",
-			yamlExtra: "cacheSize: 33554432\nbaiDuPanAppId: CustomApp\n",
-			withLog:   true,
-			wantCache: 32 * 1024 * 1024,
-			wantWarn:  false,
-			wantBaidu: "CustomApp",
+			name:         "合法范围 cacheSize 保持不变且旧 baiDuPanAppId 仅触发旧字段探测",
+			yamlExtra:    "cacheSize: 33554432\nbaiDuPanAppId: CustomApp\n",
+			withLog:      true,
+			wantCache:    32 * 1024 * 1024,
+			wantWarn:     false,
+			wantHasBaidu: true,
 		},
 		{
 			name:      "旧配置中的 strm 与 log.web 静默忽略",
@@ -926,7 +919,6 @@ func TestLoadExistingConfigCacheSizeClampAndDefaults(t *testing.T) {
 			withLog:   true,
 			wantCache: DefaultCacheSizeBytes,
 			wantWarn:  false,
-			wantBaidu: DefaultBaiduPanAppID,
 		},
 	}
 
@@ -949,8 +941,8 @@ func TestLoadExistingConfigCacheSizeClampAndDefaults(t *testing.T) {
 				if GlobalConfig.CacheSize != tc.wantCache {
 					t.Fatalf("GlobalConfig.CacheSize = %d, want %d", GlobalConfig.CacheSize, tc.wantCache)
 				}
-				if GlobalConfig.BaiDuPanAppId != tc.wantBaidu {
-					t.Fatalf("GlobalConfig.BaiDuPanAppId = %q, want %q", GlobalConfig.BaiDuPanAppId, tc.wantBaidu)
+				if GetLegacyClassAConfig().HasBaiduPanAppID != tc.wantHasBaidu {
+					t.Fatalf("GetLegacyClassAConfig().HasBaiduPanAppID = %v, want %v", GetLegacyClassAConfig().HasBaiduPanAppID, tc.wantHasBaidu)
 				}
 				if GlobalConfig.Log.Web != "" {
 					t.Fatalf("GlobalConfig.Log.Web = %q, want empty", GlobalConfig.Log.Web)
@@ -1200,9 +1192,7 @@ baiDuPanAppId: CustomBaiduApp
 			!got.HasEmby302InsecureSkip || !got.Emby302InsecureSkipVerify ||
 			!got.HasEmby302ImagesOriginal || got.Emby302ImagesOriginal ||
 			!got.HasCacheSizeBytes || got.CacheSizeBytes != 64*1024*1024 ||
-			!got.HasAuthServer || got.AuthServer != "https://auth.custom.example" ||
-			!got.HasNewAuthServer || got.NewAuthServer != "https://oauth.custom.example" ||
-			!got.HasBaiduPanAppID || got.BaiduPanAppID != "CustomBaiduApp" {
+			!got.HasAuthServer || !got.HasNewAuthServer || !got.HasBaiduPanAppID {
 			t.Fatalf("unexpected captured legacy Class A config: %+v", got)
 		}
 

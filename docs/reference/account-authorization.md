@@ -116,7 +116,7 @@
 
 ### 百度网盘刷新
 
-百度网盘访问凭证由同一 `TokenCron` 检查，账号在 `token_expiries_time` 前 24 小时进入刷新窗口。refresh_token 官方有效期为 10 年，每次刷新返回新的 refresh_token。刷新不直连百度，而是经授权中转（`AuthServer` 的 `/baidupan/oauth-url?action=refresh`，refresh_token 加密在 state 参数中传递），本机不持有 App Secret。
+百度网盘访问凭证由同一 `TokenCron` 检查，账号在 `token_expiries_time` 前 24 小时进入刷新窗口。refresh_token 官方有效期为 10 年，每次刷新返回新的 refresh_token。刷新不直连百度，而是经内置默认授权中转（默认 `https://api.mqfamily.top/baidupan/oauth-url?action=refresh`，不通过数据库或网页配置；如需自定义，可通过环境变量或 `config/.env` 中的 `AUTH_SERVER` 覆盖，同类可选覆盖还包括 115／百度 OAuth 登录中转 `NEW_AUTH_SERVER` 及百度默认应用标识 `BAIDUPAN_APP_ID`，优先级均为 `config/.env` > 进程环境变量 > 内置默认值，refresh_token 加密在 state 参数中传递），本机不持有 App Secret。
 
 百度客户端按账号复用：普通业务通过 `baidupan.GetCachedClient` 复用已有共享客户端，缓存命中时直接返回原实例，不用旧账号快照覆盖已轮换或刚更新的凭据；授权替换提交成功后才通过 `baidupan.NewBaiDuPanClient` 写入新凭据。上传、浏览和同步的每次 HTTP 请求都读取独立的 Token 快照；已持有客户端的后续请求（包括后续上传分片和创建文件）能读取新发布的凭据。缓存命中、直接设置、刷新和清空必须统一原子读写 Token，网络请求不持有缓存锁；条件刷新与清空须原子比较旧 Token 后替换，不能拆成独立检查和赋值，以免覆盖已经更换的凭据。
 

@@ -647,9 +647,6 @@ type AdvancedSettingsResponse struct {
 	MinCacheSizeBytes     int    `json:"min_cache_size_bytes"`
 	MaxCacheSizeBytes     int    `json:"max_cache_size_bytes"`
 	DefaultCacheSizeBytes int    `json:"default_cache_size_bytes"`
-	AuthServer            string `json:"auth_server"`
-	NewAuthServer         string `json:"new_auth_server"`
-	BaiduPanAppID         string `json:"baidupan_app_id"`
 	LogLevel              string `json:"log_level"`
 }
 
@@ -660,9 +657,6 @@ func advancedSettingsResponse(state models.AdvancedSettingsState) AdvancedSettin
 		MinCacheSizeBytes:     db.MinCacheSizeBytes,
 		MaxCacheSizeBytes:     db.MaxCacheSizeBytes,
 		DefaultCacheSizeBytes: db.DefaultCacheSizeBytes,
-		AuthServer:            state.AuthServer,
-		NewAuthServer:         state.NewAuthServer,
-		BaiduPanAppID:         state.BaiduPanAppID,
 		LogLevel:              state.LogLevel,
 	}
 }
@@ -673,7 +667,7 @@ func GetAdvancedSettings(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, advancedSettingsResponse(models.GetAdvancedSettingsState()), "获取高级设置成功")
 }
 
-// UpdateAdvancedSettings 更新高级系统参数（内存缓存容量、OAuth 中转、百度 AppID 与日志等级），保存即热生效。
+// UpdateAdvancedSettings 更新高级系统参数（内存缓存容量与日志等级），保存即热生效。
 func UpdateAdvancedSettings(c *gin.Context) {
 	c.Header("Cache-Control", "no-store, private")
 	var req requests.UpdateAdvancedSettingsRequest

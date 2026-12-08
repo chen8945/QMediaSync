@@ -445,40 +445,40 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
         </div>
       </section>
     </div>
-  </div>
 
-  <!-- 更新完成弹窗 -->
-  <el-dialog
-    v-model="showUpdateCompleteDialog"
-    title="正在安装更新"
-    class="update-complete-dialog"
-    width="min(500px, calc(100vw - 32px))"
-    :close-on-click-modal="false"
-    :close-on-press-escape="false"
-    :show-close="false"
-    :destroy-on-close="true"
-  >
-    <div class="dialog-content">
-      <el-icon>
-        <CircleCheck />
-      </el-icon>
-      <h3>安装包已下载，正在更新中</h3>
-      <p class="qms-tabular">
-        系统将在 <strong>{{ countdown }}</strong> 秒后自动刷新页面
-      </p>
-      <div class="dialog-tips">
-        <p>
-          提示：刷新页面后，新版本将生效。如未生效，请手动刷新或手动下载最新版本；Docker
-          部署请更新镜像
+    <!-- 更新完成弹窗 -->
+    <el-dialog
+      v-model="showUpdateCompleteDialog"
+      title="正在安装更新"
+      class="update-complete-dialog"
+      width="min(500px, calc(100vw - 32px))"
+      :close-on-click-modal="false"
+      :close-on-press-escape="false"
+      :show-close="false"
+      :destroy-on-close="true"
+    >
+      <div class="dialog-content">
+        <el-icon>
+          <CircleCheck />
+        </el-icon>
+        <h3>安装包已下载，正在更新中</h3>
+        <p class="qms-tabular">
+          系统将在 <strong>{{ countdown }}</strong> 秒后自动刷新页面
         </p>
+        <div class="dialog-tips">
+          <p>
+            提示：刷新页面后，新版本将生效。如未生效，请手动刷新或手动下载最新版本；Docker
+            部署请更新镜像
+          </p>
+        </div>
       </div>
-    </div>
-    <template #footer>
-      <div class="dialog-footer">
-        <el-button type="primary" @click="manuallyRefresh"> 立即刷新 </el-button>
-      </div>
-    </template>
-  </el-dialog>
+      <template #footer>
+        <div class="dialog-footer">
+          <el-button type="primary" @click="manuallyRefresh"> 立即刷新 </el-button>
+        </div>
+      </template>
+    </el-dialog>
+  </div>
 </template>
 
 <style scoped>

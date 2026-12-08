@@ -6,29 +6,33 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import AppProxySettings from './AppProxySettings.vue'
 import AppLogSettings from './AppLogSettings.vue'
 import AppAppearanceSettings from './AppAppearanceSettings.vue'
-import AppUpdate from '@/views/system/AppUpdate.vue'
 import AppAdvancedSettings from './AppAdvancedSettings.vue'
 
-type SystemOperationsTab = 'network' | 'log' | 'appearance' | 'update' | 'advanced'
+type SystemOperationsTab = 'network' | 'log' | 'appearance' | 'advanced'
 
 const tabOptions: Array<{ label: string; value: SystemOperationsTab }> = [
   { label: '网络代理', value: 'network' },
   { label: '日志设置', value: 'log' },
   { label: '外观主题', value: 'appearance' },
-  { label: '版本更新', value: 'update' },
   { label: '高级参数', value: 'advanced' },
 ]
 
 const isSystemOperationsTab = (value: string | number | boolean): value is SystemOperationsTab =>
-  value === 'network' ||
-  value === 'log' ||
-  value === 'appearance' ||
-  value === 'update' ||
-  value === 'advanced'
+  value === 'network' || value === 'log' || value === 'appearance' || value === 'advanced'
 
 const route = useRoute()
 const router = useRouter()
 const { isMobile } = useDeviceType()
+
+watch(
+  () => route.hash,
+  (hash) => {
+    if (hash === '#update') {
+      void router.replace({ path: '/settings/update', query: route.query })
+    }
+  },
+  { immediate: true },
+)
 
 const activeTab = computed<SystemOperationsTab>(() => {
   const hash = route.hash.replace(/^#/, '')
@@ -36,7 +40,14 @@ const activeTab = computed<SystemOperationsTab>(() => {
 })
 
 const visited = reactive(new Set<SystemOperationsTab>())
-watch(activeTab, (tab) => visited.add(tab), { immediate: true })
+watch(
+  activeTab,
+  (tab) => {
+    if (route.hash === '#update') return
+    visited.add(tab)
+  },
+  { immediate: true },
+)
 
 const selectTab = (tab: string | number | boolean) => {
   if (isSystemOperationsTab(tab)) {
@@ -62,35 +73,38 @@ const selectTab = (tab: string | number | boolean) => {
     </PageHeader>
 
     <div class="system-operations-panels">
-      <AppProxySettings
+      <div
         v-if="visited.has('network')"
         v-show="activeTab === 'network'"
-        :embedded="true"
-      />
-      <AppLogSettings v-if="visited.has('log')" v-show="activeTab === 'log'" :embedded="true" />
-      <AppAppearanceSettings
+        class="settings-tab-panel"
+      >
+        <AppProxySettings :embedded="true" />
+      </div>
+      <div v-if="visited.has('log')" v-show="activeTab === 'log'" class="settings-tab-panel">
+        <AppLogSettings :embedded="true" />
+      </div>
+      <div
         v-if="visited.has('appearance')"
         v-show="activeTab === 'appearance'"
-        :embedded="true"
-      />
-      <AppUpdate
-        v-if="visited.has('update')"
-        v-show="activeTab === 'update'"
-        :embedded="true"
-        :active="activeTab === 'update'"
-      />
-      <AppAdvancedSettings
+        class="settings-tab-panel"
+      >
+        <AppAppearanceSettings :embedded="true" />
+      </div>
+      <div
         v-if="visited.has('advanced')"
         v-show="activeTab === 'advanced'"
-        :embedded="true"
-      />
+        class="settings-tab-panel"
+      >
+        <AppAdvancedSettings :embedded="true" />
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
 .system-operations-content,
-.system-operations-panels {
+.system-operations-panels,
+.settings-tab-panel {
   min-width: 0;
 }
 

@@ -921,9 +921,6 @@ func v74ToV75RowTransform(
 			dst["log_max_age_days"] = int64(defaultSettings.LogMaxAgeDays)
 			dst["trusted_origins_json"] = defaultSettings.TrustedOriginsJSON
 			dst["trusted_proxies_json"] = defaultSettings.TrustedProxiesJSON
-			dst["auth_server"] = defaultSettings.AuthServer
-			dst["new_auth_server"] = defaultSettings.NewAuthServer
-			dst["baidupan_app_id"] = defaultSettings.BaiduPanAppID
 			dst["cache_size_bytes"] = int64(defaultSettings.CacheSizeBytes)
 		}
 	case "syncs":

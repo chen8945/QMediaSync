@@ -139,9 +139,6 @@ type Settings struct {
 	LogMaxAgeDays        int    `json:"log_max_age_days" gorm:"column:log_max_age_days;default:7"`         // 日志保留天数
 	TrustedOriginsJSON   string `json:"trusted_origins_json" gorm:"column:trusted_origins_json;type:text"` // 受信任来源列表 JSON
 	TrustedProxiesJSON   string `json:"trusted_proxies_json" gorm:"column:trusted_proxies_json;type:text"` // 受信任代理网段列表 JSON
-	AuthServer           string `json:"auth_server" gorm:"column:auth_server;type:text"`                   // 旧 OAuth 授权中转地址
-	NewAuthServer        string `json:"new_auth_server" gorm:"column:new_auth_server;type:text"`           // 新 OAuth 授权中转地址
-	BaiduPanAppID        string `json:"baidupan_app_id" gorm:"column:baidupan_app_id;type:text"`           // 百度网盘应用 ID
 	CacheSizeBytes       int    `json:"cache_size_bytes" gorm:"column:cache_size_bytes;default:20971520"`  // 内存缓存大小（字节，默认 20 MiB）
 }
 

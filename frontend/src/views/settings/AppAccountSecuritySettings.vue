@@ -56,33 +56,38 @@ const selectTab = (tab: string | number | boolean) => {
     </PageHeader>
 
     <div class="account-security-panels">
-      <AppUserSettings
+      <div
         v-if="visited.has('security')"
         v-show="activeTab === 'security'"
-        :embedded="true"
-      />
-      <LoginSessions
+        class="settings-tab-panel"
+      >
+        <AppUserSettings :embedded="true" />
+      </div>
+      <div
         v-if="visited.has('sessions')"
         v-show="activeTab === 'sessions'"
-        :embedded="true"
-      />
-      <AppApiKeys
+        class="settings-tab-panel"
+      >
+        <LoginSessions :embedded="true" />
+      </div>
+      <div
         v-if="visited.has('api-keys')"
         v-show="activeTab === 'api-keys'"
-        :embedded="true"
-      />
-      <AppAccessSecuritySettings
-        v-if="visited.has('access')"
-        v-show="activeTab === 'access'"
-        :embedded="true"
-      />
+        class="settings-tab-panel"
+      >
+        <AppApiKeys :embedded="true" />
+      </div>
+      <div v-if="visited.has('access')" v-show="activeTab === 'access'" class="settings-tab-panel">
+        <AppAccessSecuritySettings :embedded="true" />
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
 .account-security-content,
-.account-security-panels {
+.account-security-panels,
+.settings-tab-panel {
   min-width: 0;
 }
 

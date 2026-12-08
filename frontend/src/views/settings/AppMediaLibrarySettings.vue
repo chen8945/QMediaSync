@@ -43,23 +43,19 @@ const selectTab = (tab: string | number | boolean) => {
       </template>
     </PageHeader>
     <div class="media-library-panels">
-      <MediaServerSettings
-        v-if="visited.has('emby')"
-        v-show="activeTab === 'emby'"
-        server-type="emby"
-        :active="activeTab === 'emby'"
-      />
-      <MediaServerSettings
+      <div v-if="visited.has('emby')" v-show="activeTab === 'emby'" class="settings-tab-panel">
+        <MediaServerSettings server-type="emby" :active="activeTab === 'emby'" />
+      </div>
+      <div
         v-if="visited.has('jellyfin')"
         v-show="activeTab === 'jellyfin'"
-        server-type="jellyfin"
-        :active="activeTab === 'jellyfin'"
-      />
-      <FnosProxySettings
-        v-if="visited.has('fnos')"
-        v-show="activeTab === 'fnos'"
-        :active="activeTab === 'fnos'"
-      />
+        class="settings-tab-panel"
+      >
+        <MediaServerSettings server-type="jellyfin" :active="activeTab === 'jellyfin'" />
+      </div>
+      <div v-if="visited.has('fnos')" v-show="activeTab === 'fnos'" class="settings-tab-panel">
+        <FnosProxySettings :active="activeTab === 'fnos'" />
+      </div>
     </div>
   </div>
 </template>
@@ -69,7 +65,8 @@ const selectTab = (tab: string | number | boolean) => {
   min-width: 0;
 }
 
-.media-library-panels {
+.media-library-panels,
+.settings-tab-panel {
   min-width: 0;
 }
 

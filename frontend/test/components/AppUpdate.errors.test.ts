@@ -69,11 +69,14 @@ const setup = async (
   const router = withRouter
     ? createRouter({
         history: createMemoryHistory(),
-        routes: [{ path: '/settings/operations', component: { template: '<div />' } }],
+        routes: [
+          { path: '/settings/update', component: { template: '<div />' } },
+          { path: '/settings/operations', component: { template: '<div />' } },
+        ],
       })
     : undefined
   if (router) {
-    await router.push('/settings/operations#update')
+    await router.push('/settings/update')
     await router.isReady()
   }
   const wrapper = mount(AppUpdate, {

@@ -15,9 +15,6 @@ const defaultAdvanced: AdvancedSettings = {
   min_cache_size_bytes: 8 * 1024 * 1024,
   max_cache_size_bytes: 512 * 1024 * 1024,
   default_cache_size_bytes: 20 * 1024 * 1024,
-  auth_server: 'https://auth.example.com',
-  new_auth_server: 'https://auth-v2.example.com',
-  baidupan_app_id: 'demo-app-id',
   log_level: 'info',
 }
 

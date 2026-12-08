@@ -101,30 +101,30 @@ const handleLogDialogClose = () => {
         </div>
       </div>
     </section>
-  </div>
 
-  <!-- 日志查看弹窗 -->
-  <el-dialog
-    v-model="showLogDialog"
-    title="运行日志"
-    class="log-dialog"
-    :fullscreen="true"
-    :close-on-click-modal="true"
-    :close-on-press-escape="true"
-    :show-close="true"
-    :destroy-on-close="true"
-    @close="handleLogDialogClose"
-  >
-    <div class="log-dialog-content">
-      <AppLogViewer
-        v-if="showLogDialog"
-        ref="logViewerRef"
-        log-path="app.log"
-        :is-real-time="true"
-        fullscreen
-      />
-    </div>
-  </el-dialog>
+    <!-- 日志查看弹窗 -->
+    <el-dialog
+      v-model="showLogDialog"
+      title="运行日志"
+      class="log-dialog"
+      :fullscreen="true"
+      :close-on-click-modal="true"
+      :close-on-press-escape="true"
+      :show-close="true"
+      :destroy-on-close="true"
+      @close="handleLogDialogClose"
+    >
+      <div class="log-dialog-content">
+        <AppLogViewer
+          v-if="showLogDialog"
+          ref="logViewerRef"
+          log-path="app.log"
+          :is-real-time="true"
+          fullscreen
+        />
+      </div>
+    </el-dialog>
+  </div>
 </template>
 
 <style scoped>

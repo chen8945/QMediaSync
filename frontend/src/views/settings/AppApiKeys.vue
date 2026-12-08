@@ -22,26 +22,32 @@
         </div>
       </template>
     </PageHeader>
-    <div v-else class="embedded-panel-actions">
-      <div class="action-bar">
-        <el-button
-          type="primary"
-          :size="isMobile ? 'small' : 'default'"
-          :icon="Plus"
-          @click="openCreateDialog"
-        >
-          生成 API Key
-        </el-button>
-        <el-button
-          :size="isMobile ? 'small' : 'default'"
-          :icon="Refresh"
-          @click="loadKeys()"
-          :loading="loading"
-        >
-          刷新
-        </el-button>
+    <header v-else class="qms-setting-group__header embedded-panel-header">
+      <div class="qms-setting-group__heading">
+        <h2 class="qms-setting-group__title">API Key</h2>
+        <p class="qms-setting-group__desc">管理供外部客户端或脚本调用的接口访问密钥</p>
       </div>
-    </div>
+      <div class="qms-setting-group__actions">
+        <div class="action-bar">
+          <el-button
+            type="primary"
+            :size="isMobile ? 'small' : 'default'"
+            :icon="Plus"
+            @click="openCreateDialog"
+          >
+            生成 API Key
+          </el-button>
+          <el-button
+            :size="isMobile ? 'small' : 'default'"
+            :icon="Refresh"
+            @click="loadKeys()"
+            :loading="loading"
+          >
+            刷新
+          </el-button>
+        </div>
+      </div>
+    </header>
 
     <el-alert type="info" :closable="false" show-icon class="api-keys-alert">
       <template #title>
@@ -150,88 +156,90 @@
         </el-table-column>
       </el-table>
     </section>
-  </div>
 
-  <el-dialog
-    v-model="createDialogVisible"
-    title="生成 API Key"
-    width="min(480px, calc(100vw - 32px))"
-    :close-on-click-modal="false"
-    :close-on-press-escape="!creating"
-    :show-close="!creating"
-    :before-close="handleCreateDialogBeforeClose"
-  >
-    <el-form
-      :model="createForm"
-      :label-position="isMobile ? 'top' : 'left'"
-      label-width="100px"
-      @submit.prevent="createKey"
+    <el-dialog
+      v-model="createDialogVisible"
+      title="生成 API Key"
+      width="min(480px, calc(100vw - 32px))"
+      :close-on-click-modal="false"
+      :close-on-press-escape="!creating"
+      :show-close="!creating"
+      :before-close="handleCreateDialogBeforeClose"
     >
-      <el-form-item label="名称" required>
-        <el-input
-          v-model="createForm.name"
-          placeholder="用于区分用途的名称，例如：CI 脚本"
-          maxlength="60"
-          show-word-limit
-        />
-      </el-form-item>
-    </el-form>
-
-    <template #footer>
-      <el-button :disabled="creating" @click="closeCreateDialog">取消</el-button>
-      <el-button type="primary" :loading="creating" :disabled="creating" @click="createKey">
-        生成
-      </el-button>
-    </template>
-  </el-dialog>
-
-  <el-dialog
-    v-model="createdKeyDialogVisible"
-    title="请立即保存新密钥"
-    width="min(520px, calc(100vw - 32px))"
-    :close-on-click-modal="false"
-    :close-on-press-escape="false"
-  >
-    <el-alert type="warning" show-icon :closable="false" class="created-warning">
-      <template #title> 只会显示一次，关闭后无法再次查看完整密钥。 </template>
-      <p class="alert-tip">
-        推荐：X-API-Key: YOUR_API_KEY；兼容：/api/user/info?api_key=YOUR_API_KEY
-      </p>
-    </el-alert>
-
-    <div class="created-key-box" v-if="createdKey">
-      <div class="key-row">
-        <span class="key-label">完整密钥</span>
-        <div class="key-value">
+      <el-form
+        :model="createForm"
+        :label-position="isMobile ? 'top' : 'left'"
+        label-width="100px"
+        @submit.prevent="createKey"
+      >
+        <el-form-item label="名称" required>
           <el-input
-            v-model="createdKey.key"
-            readonly
-            aria-label="新生成的 API Key"
-            class="qms-mono"
+            v-model="createForm.name"
+            placeholder="用于区分用途的名称，例如：CI 脚本"
+            maxlength="60"
+            show-word-limit
           />
-          <CopyTextButton
-            :text="createdKey.key"
-            icon-only
-            type="default"
-            :link="false"
-            size="default"
-            aria-label="复制 API Key"
-          />
+        </el-form-item>
+      </el-form>
+
+      <template #footer>
+        <el-button :disabled="creating" @click="closeCreateDialog">取消</el-button>
+        <el-button type="primary" :loading="creating" :disabled="creating" @click="createKey">
+          生成
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="createdKeyDialogVisible"
+      title="请立即保存新密钥"
+      width="min(520px, calc(100vw - 32px))"
+      :close-on-click-modal="false"
+      :close-on-press-escape="false"
+    >
+      <el-alert type="warning" show-icon :closable="false" class="created-warning">
+        <template #title> 只会显示一次，关闭后无法再次查看完整密钥。 </template>
+        <p class="alert-tip">
+          推荐：X-API-Key: YOUR_API_KEY；兼容：/api/user/info?api_key=YOUR_API_KEY
+        </p>
+      </el-alert>
+
+      <div class="created-key-box" v-if="createdKey">
+        <div class="key-row">
+          <span class="key-label">完整密钥</span>
+          <div class="key-value">
+            <el-input
+              v-model="createdKey.key"
+              readonly
+              aria-label="新生成的 API Key"
+              class="qms-mono"
+            />
+            <CopyTextButton
+              :text="createdKey.key"
+              icon-only
+              type="default"
+              :link="false"
+              size="default"
+              aria-label="复制 API Key"
+            />
+          </div>
+        </div>
+        <div class="key-meta">
+          <span>名称：{{ createdKey.name }}</span>
+          <span
+            >前缀：<span class="qms-mono">{{ createdKey.key_prefix }}</span></span
+          >
+          <span class="qms-tabular">创建时间：{{ formatUnixDateTime(createdKey.created_at) }}</span>
         </div>
       </div>
-      <div class="key-meta">
-        <span>名称：{{ createdKey.name }}</span>
-        <span
-          >前缀：<span class="qms-mono">{{ createdKey.key_prefix }}</span></span
-        >
-        <span class="qms-tabular">创建时间：{{ formatUnixDateTime(createdKey.created_at) }}</span>
-      </div>
-    </div>
 
-    <template #footer>
-      <el-button type="primary" @click="createdKeyDialogVisible = false"> 我已妥善保存 </el-button>
-    </template>
-  </el-dialog>
+      <template #footer>
+        <el-button type="primary" @click="createdKeyDialogVisible = false">
+          我已妥善保存
+        </el-button>
+      </template>
+    </el-dialog>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -534,9 +542,8 @@ onMounted(() => {
   font-variant-numeric: tabular-nums;
 }
 
-.embedded-panel-actions {
-  display: flex;
-  justify-content: flex-end;
+.embedded-panel-header {
+  margin-bottom: 10px;
 }
 
 @media (max-width: 768px) {

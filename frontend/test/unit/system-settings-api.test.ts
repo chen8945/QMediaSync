@@ -273,9 +273,6 @@ describe('系统设置 API', () => {
       min_cache_size_bytes: 8 * 1024 * 1024,
       max_cache_size_bytes: 512 * 1024 * 1024,
       default_cache_size_bytes: 20 * 1024 * 1024,
-      auth_server: 'https://auth.example.com',
-      new_auth_server: 'https://new-auth.example.com',
-      baidupan_app_id: 'test-app-id',
       log_level: 'info',
     }
 
@@ -315,9 +312,9 @@ describe('系统设置 API', () => {
       }),
     ).toMatchObject({ data: accessSecurity })
     expect(await fetchAdvancedSettings(http)).toEqual(advanced)
-    expect(
-      await saveAdvancedSettings(http, { cache_size_mb: 20, baidupan_app_id: 'test-app-id' }),
-    ).toMatchObject({ data: advanced })
+    expect(await saveAdvancedSettings(http, { cache_size_mb: 20 })).toMatchObject({
+      data: advanced,
+    })
 
     expect(adapter.mock.calls.map(([config]) => [config.method, config.url])).toEqual([
       ['get', '/api/setting/strm-defaults'],

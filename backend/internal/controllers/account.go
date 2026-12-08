@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"qmediasync/internal/baidupan"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 	"qmediasync/internal/openlist"
@@ -274,7 +275,7 @@ func CreateTmpAccount(c *gin.Context) {
 	var appId string
 	var appIdName string
 	if tmpAccount.SourceType == models.SourceTypeBaiduPan {
-		appId = currentBaiduPanAppID()
+		appId = helpers.CurrentBaiduPanAppID()
 	}
 
 	if models.SourceType115 == tmpAccount.SourceType {

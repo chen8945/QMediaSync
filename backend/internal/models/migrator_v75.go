@@ -71,9 +71,6 @@ type v75SettingsBackfill struct {
 	LogMaxAgeDays      int
 	TrustedOriginsJSON string
 	TrustedProxiesJSON string
-	AuthServer         string
-	NewAuthServer      string
-	BaiduPanAppID      string
 	CacheSizeBytes     int
 }
 
@@ -186,9 +183,6 @@ func inspectLegacyDiskInputsForV75() v75PreTxInputs {
 		LogMaxAgeDays:      defaults.LogMaxAgeDays,
 		TrustedOriginsJSON: defaults.TrustedOriginsJSON,
 		TrustedProxiesJSON: defaults.TrustedProxiesJSON,
-		AuthServer:         defaults.AuthServer,
-		NewAuthServer:      defaults.NewAuthServer,
-		BaiduPanAppID:      defaults.BaiduPanAppID,
 		CacheSizeBytes:     defaults.CacheSizeBytes,
 	}
 
@@ -222,16 +216,6 @@ func inspectLegacyDiskInputsForV75() v75PreTxInputs {
 		if encoded, err := json.Marshal(origins); err == nil {
 			backfill.TrustedOriginsJSON = string(encoded)
 		}
-	}
-
-	if legacyCfg.HasAuthServer && strings.TrimSpace(legacyCfg.AuthServer) != "" {
-		backfill.AuthServer = strings.TrimSpace(legacyCfg.AuthServer)
-	}
-	if legacyCfg.HasNewAuthServer && strings.TrimSpace(legacyCfg.NewAuthServer) != "" {
-		backfill.NewAuthServer = strings.TrimSpace(legacyCfg.NewAuthServer)
-	}
-	if legacyCfg.HasBaiduPanAppID && strings.TrimSpace(legacyCfg.BaiduPanAppID) != "" {
-		backfill.BaiduPanAppID = strings.TrimSpace(legacyCfg.BaiduPanAppID)
 	}
 
 	if legacyCfg.HasCacheSizeBytes {
@@ -1460,9 +1444,6 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 		dst["log_max_age_days"] = b.LogMaxAgeDays
 		dst["trusted_origins_json"] = b.TrustedOriginsJSON
 		dst["trusted_proxies_json"] = b.TrustedProxiesJSON
-		dst["auth_server"] = b.AuthServer
-		dst["new_auth_server"] = b.NewAuthServer
-		dst["baidupan_app_id"] = b.BaiduPanAppID
 		dst["cache_size_bytes"] = b.CacheSizeBytes
 		return nil
 	}); err != nil {
@@ -2295,7 +2276,7 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 			"BaiduPanApiQPS", "GithubMirrorURL",
 			"LogLevel", "LogMaxSizeMB", "LogMaxBackups", "LogMaxAgeDays",
 			"TrustedOriginsJSON", "TrustedProxiesJSON",
-			"AuthServer", "NewAuthServer", "BaiduPanAppID", "CacheSizeBytes",
+			"CacheSizeBytes",
 		} {
 			if !tx.Migrator().HasColumn(&Settings{}, field) {
 				if err := tx.Migrator().AddColumn(&Settings{}, field); err != nil {
@@ -2321,9 +2302,6 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 			"log_max_age_days":     b.LogMaxAgeDays,
 			"trusted_origins_json": b.TrustedOriginsJSON,
 			"trusted_proxies_json": b.TrustedProxiesJSON,
-			"auth_server":          b.AuthServer,
-			"new_auth_server":      b.NewAuthServer,
-			"baidupan_app_id":      b.BaiduPanAppID,
 			"cache_size_bytes":     b.CacheSizeBytes,
 		}).Error; err != nil {
 			return fmt.Errorf("回填 settings 新增配置列失败：%w", err)

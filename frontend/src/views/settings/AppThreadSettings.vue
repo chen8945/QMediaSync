@@ -274,101 +274,6 @@
           </div>
         </SettingRow>
 
-        <div class="advanced-collapse-wrapper">
-          <el-collapse
-            v-model="advancedExpanded"
-            class="transfer-advanced-collapse"
-            @change="handleAdvancedCollapseChange"
-          >
-            <el-collapse-item name="advanced">
-              <template #title>
-                <div class="advanced-collapse-title">
-                  <span class="advanced-collapse-title__main">高级设置</span>
-                  <span class="advanced-collapse-title__sub">
-                    自定义授权中转服务与百度网盘 AppID，保存后立即生效
-                  </span>
-                </div>
-              </template>
-
-              <div class="advanced-collapse-body">
-                <p class="advanced-collapse-note">
-                  以下参数仅在需要自建授权中转服务或使用自定义百度网盘应用时修改；留空将使用默认配置，保存后立即生效（免重启）。
-                </p>
-
-                <SettingsFeedbackAlert
-                  :status="advancedLoadError"
-                  class="advanced-load-error"
-                  @close="advancedLoadError = null"
-                />
-
-                <div
-                  v-if="!advancedLoaded && !advancedLoading && advancedLoadError"
-                  class="advanced-retry-row"
-                >
-                  <el-button size="small" :loading="advancedLoading" @click="loadAdvancedSettings">
-                    重试加载高级设置
-                  </el-button>
-                </div>
-
-                <SettingRow
-                  layout="stacked"
-                  label="115 授权中转地址"
-                  prop="authServer"
-                  :error="advancedFieldErrors.authServer"
-                  description="115 OAuth 授权中转服务地址（仅支持 http:// 或 https://），留空使用系统默认地址。"
-                >
-                  <el-input
-                    v-model="advancedData.authServer"
-                    :disabled="advancedDisabled"
-                    aria-label="115 授权中转地址"
-                    placeholder="例如：https://auth.example.com"
-                    clearable
-                    class="limited-width-input qms-mono"
-                    @input="advancedFieldErrors.authServer = ''"
-                  />
-                </SettingRow>
-
-                <SettingRow
-                  layout="stacked"
-                  label="新版授权中转地址"
-                  prop="newAuthServer"
-                  :error="advancedFieldErrors.newAuthServer"
-                  description="新版 115 与百度网盘授权中转服务地址（仅支持 http:// 或 https://），留空使用系统默认地址。"
-                >
-                  <el-input
-                    v-model="advancedData.newAuthServer"
-                    :disabled="advancedDisabled"
-                    aria-label="新版授权中转地址"
-                    placeholder="例如：https://auth-v2.example.com"
-                    clearable
-                    class="limited-width-input qms-mono"
-                    @input="advancedFieldErrors.newAuthServer = ''"
-                  />
-                </SettingRow>
-
-                <SettingRow
-                  layout="stacked"
-                  label="百度网盘 AppID"
-                  prop="baiduPanAppId"
-                  :error="advancedFieldErrors.baiduPanAppId"
-                  description="自定义百度网盘开放平台 AppID，最长 128 个字符，留空使用系统默认值。"
-                >
-                  <el-input
-                    v-model="advancedData.baiduPanAppId"
-                    :disabled="advancedDisabled"
-                    maxlength="128"
-                    aria-label="百度网盘 AppID"
-                    placeholder="留空使用默认 AppID"
-                    clearable
-                    class="limited-width-input qms-mono"
-                    @input="advancedFieldErrors.baiduPanAppId = ''"
-                  />
-                </SettingRow>
-              </div>
-            </el-collapse-item>
-          </el-collapse>
-        </div>
-
         <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
           <template #actions>
             <el-button
@@ -415,23 +320,19 @@
       :saving="loading"
       :save-disabled="!configLoaded"
       @save="saveSettings"
-      @discard="discardChanges"
+      @discard="discard"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, shallowRef } from 'vue'
+import { onMounted, reactive, shallowRef } from 'vue'
 import { Check } from '@element-plus/icons-vue'
-import { PROXY_PORT_RANGE, THREAD_LIMITS } from '@/constants/validation'
+import { THREAD_LIMITS } from '@/constants/validation'
 import { useHttpClient } from '@/http/client'
-import { isAPIResponse } from '@/http/envelope'
-import { parseHttpError, type ParsedHttpError } from '@/http/errors'
-import type { APIFieldError, APIResponse } from '@/api/types'
+import { parseHttpError } from '@/http/errors'
 import {
-  fetchAdvancedSettings,
   fetchTransferProviderSettings,
-  saveAdvancedSettings,
   saveTransferProviderSettings,
   systemSettingsPublicMessages,
   type TransferProviderSettings,
@@ -440,7 +341,7 @@ import {
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
-import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
+import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
@@ -468,20 +369,7 @@ interface TransferFormState {
   uploadRapidWaitSkipUpload: boolean
 }
 
-interface AdvancedProviderFormState {
-  authServer: string
-  newAuthServer: string
-  baiduPanAppId: string
-}
-
-interface CombinedDirtySnapshot {
-  transfer: TransferFormState
-  advancedLoaded: boolean
-  advanced: AdvancedProviderFormState
-}
-
 const DEFAULT_BAIDUPAN_API_QPS = 3
-const MAX_BAIDUPAN_APP_ID_LENGTH = 128
 const MAX_RAPID_WAIT_SIZE_MB = Math.floor(Number.MAX_SAFE_INTEGER / (1024 * 1024))
 const RAPID_WAIT_LIMITS = {
   intervalSeconds: { min: 1, max: 3600 },
@@ -490,18 +378,12 @@ const RAPID_WAIT_LIMITS = {
 
 const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['thread-settings'])
 const transferLoadGate = useActiveRequestGate()
-const advancedLoadGate = useActiveRequestGate()
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
 
 const loading = shallowRef(false)
 const configLoaded = shallowRef(false)
 const loadError = shallowRef<SettingsFeedback | null>(null)
-
-const advancedExpanded = ref<string[]>([])
-const advancedLoading = shallowRef(false)
-const advancedLoaded = shallowRef(false)
-const advancedLoadError = shallowRef<SettingsFeedback | null>(null)
 
 const formData = reactive<TransferFormState>({
   downloadThreads: 1,
@@ -520,92 +402,7 @@ const formData = reactive<TransferFormState>({
   uploadRapidWaitSkipUpload: false,
 })
 
-const advancedData = reactive<AdvancedProviderFormState>({
-  authServer: '',
-  newAuthServer: '',
-  baiduPanAppId: '',
-})
-
-const advancedFieldErrors = reactive({
-  authServer: '',
-  newAuthServer: '',
-  baiduPanAppId: '',
-})
-
-const savedTransferBaseline = ref<TransferFormState | null>(null)
-const savedAdvancedBaseline = ref<AdvancedProviderFormState | null>(null)
-
-const clearAdvancedFieldErrors = () => {
-  advancedFieldErrors.authServer = ''
-  advancedFieldErrors.newAuthServer = ''
-  advancedFieldErrors.baiduPanAppId = ''
-}
-
-const getDirtySnapshot = (): CombinedDirtySnapshot => ({
-  transfer: { ...formData },
-  advancedLoaded: advancedLoaded.value,
-  advanced: {
-    authServer: advancedData.authServer.trim(),
-    newAuthServer: advancedData.newAuthServer.trim(),
-    baiduPanAppId: advancedData.baiduPanAppId.trim(),
-  },
-})
-
-const {
-  isDirty,
-  markSaved,
-  reset: resetDirty,
-  discard,
-} = useSettingsDirty(getDirtySnapshot, {
-  restore(snapshot) {
-    Object.assign(formData, snapshot.transfer)
-    if (snapshot.advancedLoaded) {
-      Object.assign(advancedData, snapshot.advanced)
-    }
-    clearAdvancedFieldErrors()
-  },
-})
-
-const advancedDisabled = computed(
-  () => loading.value || advancedLoading.value || !advancedLoaded.value,
-)
-
-const hasTransferChanges = computed(() => {
-  if (!savedTransferBaseline.value) return true
-  const base = savedTransferBaseline.value
-  return (
-    formData.downloadThreads !== base.downloadThreads ||
-    formData.uploadThreads !== base.uploadThreads ||
-    formData.fileDetailThreads !== base.fileDetailThreads ||
-    formData.openlistQPS !== base.openlistQPS ||
-    formData.openlistRetryCount !== base.openlistRetryCount ||
-    formData.openlistRetryDelay !== base.openlistRetryDelay ||
-    formData.baiduPanApiQPS !== base.baiduPanApiQPS ||
-    formData.fileListPageSize !== base.fileListPageSize ||
-    formData.uploadRapidWaitEnabled !== base.uploadRapidWaitEnabled ||
-    formData.uploadRapidWaitTimeoutSeconds !== base.uploadRapidWaitTimeoutSeconds ||
-    formData.uploadRapidWaitIntervalSeconds !== base.uploadRapidWaitIntervalSeconds ||
-    formData.uploadRapidWaitMinSizeMB !== base.uploadRapidWaitMinSizeMB ||
-    formData.uploadRapidWaitForceSizeMB !== base.uploadRapidWaitForceSizeMB ||
-    formData.uploadRapidWaitSkipUpload !== base.uploadRapidWaitSkipUpload
-  )
-})
-
-const hasAdvancedChanges = computed(() => {
-  if (!advancedLoaded.value || !savedAdvancedBaseline.value) return false
-  const base = savedAdvancedBaseline.value
-  return (
-    advancedData.authServer.trim() !== base.authServer ||
-    advancedData.newAuthServer.trim() !== base.newAuthServer ||
-    advancedData.baiduPanAppId.trim() !== base.baiduPanAppId
-  )
-})
-
-const discardChanges = () => {
-  if (discard()) {
-    clearAdvancedFieldErrors()
-  }
-}
+const { isDirty, markSaved, reset: resetDirty, discard } = useSettingsDirty(formData)
 
 const bytesToMB = (value: number | undefined): number => {
   if (!value || value <= 0) {
@@ -638,21 +435,6 @@ const applyTransferResponse = (settings: TransferProviderSettings) => {
   formData.uploadRapidWaitSkipUpload = settings.upload_rapid_wait_skip_upload === 1
 }
 
-const syncDirtyBaseline = () => {
-  if (!configLoaded.value) return
-  markSaved({
-    transfer: cloneSettingsValue(savedTransferBaseline.value ?? { ...formData }),
-    advancedLoaded: advancedLoaded.value,
-    advanced: cloneSettingsValue(
-      savedAdvancedBaseline.value ?? {
-        authServer: advancedData.authServer.trim(),
-        newAuthServer: advancedData.newAuthServer.trim(),
-        baiduPanAppId: advancedData.baiduPanAppId.trim(),
-      },
-    ),
-  })
-}
-
 onMounted(() => {
   void loadTransferSettings()
 })
@@ -668,73 +450,25 @@ async function loadTransferSettings() {
 
     applyTransferResponse(settings)
     configLoaded.value = true
-    savedTransferBaseline.value = { ...formData }
-    syncDirtyBaseline()
+    markSaved()
   } catch (error) {
     if (!transferLoadGate.isCurrent(requestId) || !isActive()) return
     if (!configLoaded.value) resetDirty()
     const parsed = parseHttpError(error, {
-      fallbackMessage: '获取网盘与传输策略失败，请稍后重试',
+      fallbackMessage: '获取并发与限流设置失败，请稍后重试',
       publicMessages: systemSettingsPublicMessages,
     })
     if (!parsed.shouldNotify) return
-    console.error('获取网盘与传输策略失败：', parsed.diagnostics)
+    console.error('获取并发与限流设置失败：', parsed.diagnostics)
     if (!configLoaded.value) {
       loadError.value = {
-        title: '获取网盘与传输策略失败',
+        title: '获取并发与限流设置失败',
         type: 'error',
         description: parsed.message,
       }
     }
   } finally {
     if (transferLoadGate.isCurrent(requestId) && isMounted()) loading.value = false
-  }
-}
-
-async function loadAdvancedSettings() {
-  if (advancedLoading.value) return
-  const requestId = advancedLoadGate.next()
-  advancedLoadError.value = null
-  advancedLoading.value = true
-  try {
-    const data = await fetchAdvancedSettings(http)
-    if (!advancedLoadGate.isCurrent(requestId) || !isActive()) return
-
-    advancedData.authServer = data.auth_server ?? ''
-    advancedData.newAuthServer = data.new_auth_server ?? ''
-    advancedData.baiduPanAppId = data.baidupan_app_id ?? ''
-    clearAdvancedFieldErrors()
-    advancedLoaded.value = true
-    savedAdvancedBaseline.value = {
-      authServer: advancedData.authServer.trim(),
-      newAuthServer: advancedData.newAuthServer.trim(),
-      baiduPanAppId: advancedData.baiduPanAppId.trim(),
-    }
-    syncDirtyBaseline()
-  } catch (error) {
-    if (!advancedLoadGate.isCurrent(requestId) || !isActive()) return
-    const parsed = parseHttpError(error, {
-      fallbackMessage: '获取高级设置失败，请稍后重试',
-      publicMessages: systemSettingsPublicMessages,
-    })
-    if (!parsed.shouldNotify) return
-    console.error('获取高级设置失败：', parsed.diagnostics)
-    advancedLoadError.value = {
-      title: '获取高级设置失败',
-      type: 'error',
-      description: parsed.message,
-    }
-  } finally {
-    if (advancedLoadGate.isCurrent(requestId) && isMounted()) advancedLoading.value = false
-  }
-}
-
-function handleAdvancedCollapseChange(activeNames: string | number | Array<string | number>) {
-  const expanded = Array.isArray(activeNames)
-    ? activeNames.includes('advanced')
-    : activeNames === 'advanced'
-  if (expanded && !advancedLoaded.value && !advancedLoading.value) {
-    void loadAdvancedSettings()
   }
 }
 
@@ -760,65 +494,6 @@ function validateNonNegativeSizeMB(label: string, value: OptionalNumber): string
     return `${label}必须是大于等于 0 的有效整数`
   }
   return null
-}
-
-function validateOptionalHttpUrl(label: string, raw: string): string | null {
-  const trimmed = raw.trim()
-  if (!trimmed) return null
-  if (/\s/.test(trimmed)) {
-    return `${label}不能包含空白字符`
-  }
-  const schemeMatch = /^([a-z][a-z\d+.-]*):\/\//i.exec(trimmed)
-  if (!schemeMatch) {
-    return `${label}必须是有效的 HTTP URL`
-  }
-  const scheme = schemeMatch[1]!.toLowerCase()
-  if (scheme !== 'http' && scheme !== 'https') {
-    return `${label}只支持 HTTP 或 HTTPS`
-  }
-  try {
-    const parsed = new URL(trimmed)
-    if (!parsed.hostname) {
-      return `${label}必须是有效的 HTTP URL`
-    }
-    if (parsed.port) {
-      const port = Number(parsed.port)
-      if (!Number.isInteger(port) || port < PROXY_PORT_RANGE.min || port > PROXY_PORT_RANGE.max) {
-        return `${label}端口必须在 ${PROXY_PORT_RANGE.min}-${PROXY_PORT_RANGE.max} 之间`
-      }
-    }
-  } catch {
-    return `${label}必须是有效的 HTTP URL`
-  }
-  return null
-}
-
-function validateAdvancedForm(): {
-  auth_server: string
-  new_auth_server: string
-  baidupan_app_id: string
-} | null {
-  clearAdvancedFieldErrors()
-  const authServerError = validateOptionalHttpUrl('115 授权中转地址', advancedData.authServer)
-  if (authServerError) {
-    advancedFieldErrors.authServer = authServerError
-    return null
-  }
-  const newAuthServerError = validateOptionalHttpUrl('新版授权中转地址', advancedData.newAuthServer)
-  if (newAuthServerError) {
-    advancedFieldErrors.newAuthServer = newAuthServerError
-    return null
-  }
-  const trimmedAppId = advancedData.baiduPanAppId.trim()
-  if (Array.from(trimmedAppId).length > MAX_BAIDUPAN_APP_ID_LENGTH) {
-    advancedFieldErrors.baiduPanAppId = `百度网盘 AppID 长度不能超过 ${MAX_BAIDUPAN_APP_ID_LENGTH} 个字符`
-    return null
-  }
-  return {
-    auth_server: advancedData.authServer.trim(),
-    new_auth_server: advancedData.newAuthServer.trim(),
-    baidupan_app_id: trimmedAppId,
-  }
 }
 
 function buildValidatedTransferPayload():
@@ -911,143 +586,49 @@ function buildValidatedTransferPayload():
   }
 }
 
-function extractFieldErrors(failure: ParsedHttpError): APIFieldError[] {
-  const response = failure.response
-  if (!response || !isAPIResponse(response)) return []
-  const body = response.data as APIResponse<unknown>
-  return Array.isArray(body.field_errors) ? body.field_errors : []
-}
-
-function applyAdvancedFieldErrors(failure: ParsedHttpError) {
-  for (const item of extractFieldErrors(failure)) {
-    const localized = systemSettingsPublicMessages[`${item.field}：${item.message}`] ?? item.message
-    if (item.field === 'auth_server') {
-      advancedFieldErrors.authServer = localized
-    } else if (item.field === 'new_auth_server') {
-      advancedFieldErrors.newAuthServer = localized
-    } else if (item.field === 'baidupan_app_id') {
-      advancedFieldErrors.baiduPanAppId = localized
-    }
-  }
-}
-
 async function saveSettings() {
   if (!configLoaded.value || loading.value) return
 
-  const shouldSaveAdvanced = advancedLoaded.value && hasAdvancedChanges.value
-  const shouldSaveTransfer = hasTransferChanges.value || !shouldSaveAdvanced
-
-  let transferPayload: TransferProviderSettingsPayload | null = null
-  if (shouldSaveTransfer) {
-    const validatedTransfer = buildValidatedTransferPayload()
-    if ('error' in validatedTransfer) {
-      close()
-      notify({
-        title: '保存失败',
-        type: 'error',
-        description: validatedTransfer.error,
-      })
-      return
-    }
-    transferPayload = validatedTransfer.payload
-  }
-
-  let advancedPayload: {
-    auth_server: string
-    new_auth_server: string
-    baidupan_app_id: string
-  } | null = null
-  if (shouldSaveAdvanced) {
-    advancedPayload = validateAdvancedForm()
-    if (!advancedPayload) {
-      if (!advancedExpanded.value.includes('advanced')) {
-        advancedExpanded.value = ['advanced']
-      }
-      return
-    }
+  const validatedTransfer = buildValidatedTransferPayload()
+  if ('error' in validatedTransfer) {
+    close()
+    notify({
+      title: '保存失败',
+      type: 'error',
+      description: validatedTransfer.error,
+    })
+    return
   }
 
   close()
   loading.value = true
-  let transferSaved = false
-  let transferMessage = ''
-  const accumulatedWarnings: string[] = []
 
   try {
-    if (transferPayload) {
-      const transferResult = await saveTransferProviderSettings(http, transferPayload)
-      if (!isActive()) return
-      applyTransferResponse(transferResult.data)
-      savedTransferBaseline.value = { ...formData }
-      transferSaved = true
-      transferMessage = transferResult.message?.trim() ?? ''
-      accumulatedWarnings.push(...transferResult.warnings)
-      syncDirtyBaseline()
-    }
+    const result = await saveTransferProviderSettings(http, validatedTransfer.payload)
+    if (!isActive()) return
+    applyTransferResponse(result.data)
+    markSaved()
 
-    let advancedMessage = ''
-    if (advancedPayload) {
-      const advancedResult = await saveAdvancedSettings(http, advancedPayload)
-      if (!isActive()) return
-      advancedData.authServer = advancedResult.data.auth_server ?? ''
-      advancedData.newAuthServer = advancedResult.data.new_auth_server ?? ''
-      advancedData.baiduPanAppId = advancedResult.data.baidupan_app_id ?? ''
-      clearAdvancedFieldErrors()
-      savedAdvancedBaseline.value = {
-        authServer: advancedData.authServer.trim(),
-        newAuthServer: advancedData.newAuthServer.trim(),
-        baiduPanAppId: advancedData.baiduPanAppId.trim(),
-      }
-      advancedMessage = advancedResult.message?.trim() ?? ''
-      accumulatedWarnings.push(...advancedResult.warnings)
-      syncDirtyBaseline()
-    }
-
-    const combinedMessage = [transferMessage, advancedMessage].filter(Boolean).join('；')
     notify(
-      buildSettingsSaveFeedback(
-        {
-          message: combinedMessage || undefined,
-          warnings: accumulatedWarnings,
-        },
-        {
-          successTitle: '保存成功',
-          warningTitle: '网盘与传输策略已保存，尚未完全生效',
-          fallbackMessage: '网盘与传输策略已成功保存',
-        },
-      ),
+      buildSettingsSaveFeedback(result, {
+        successTitle: '保存成功',
+        warningTitle: '并发与限流设置已保存，尚未完全生效',
+        fallbackMessage: '并发与限流设置已成功保存',
+      }),
     )
   } catch (error) {
     if (!isActive()) return
     const parsed = parseHttpError(error, {
-      fallbackMessage: transferSaved
-        ? '高级设置保存失败，请核对后重试'
-        : '保存网盘与传输策略失败，请稍后重试',
+      fallbackMessage: '保存并发与限流设置失败，请稍后重试',
       publicMessages: systemSettingsPublicMessages,
     })
     if (!parsed.shouldNotify) return
-    console.error('保存网盘与传输策略失败：', parsed.diagnostics)
-    if (advancedPayload && (transferSaved || !transferPayload)) {
-      applyAdvancedFieldErrors(parsed)
-    }
-    if (transferSaved) {
-      const detailParts = [
-        transferMessage || '网盘与传输策略已保存',
-        ...accumulatedWarnings,
-        `高级设置保存失败：${parsed.message}`,
-      ]
-      notify({
-        title: '部分配置未保存',
-        type: 'error',
-        description: detailParts.join('；'),
-      })
-    } else {
-      notify({
-        title: '保存失败',
-        type: 'error',
-        description: parsed.message,
-      })
-    }
+    console.error('保存并发与限流设置失败：', parsed.diagnostics)
+    notify({
+      title: '保存失败',
+      type: 'error',
+      description: parsed.message,
+    })
   } finally {
     if (isMounted()) loading.value = false
   }
@@ -1065,92 +646,5 @@ async function saveSettings() {
 
 .security-content {
   margin-top: 20px;
-}
-
-.advanced-collapse-wrapper {
-  border-top: 1px solid var(--qms-hairline);
-}
-
-.transfer-advanced-collapse {
-  border: none;
-}
-
-.transfer-advanced-collapse :deep(.el-collapse-item__header) {
-  height: auto;
-  min-height: 54px;
-  padding: 12px 20px;
-  line-height: 1.45;
-  background: transparent;
-  border-bottom: none;
-  color: var(--qms-text-primary);
-}
-
-.transfer-advanced-collapse :deep(.el-collapse-item__wrap) {
-  border-bottom: none;
-  background: transparent;
-}
-
-.transfer-advanced-collapse :deep(.el-collapse-item__content) {
-  padding: 0;
-}
-
-.advanced-collapse-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 12px;
-  min-width: 0;
-  padding-right: 12px;
-}
-
-.advanced-collapse-title__main {
-  font-size: var(--qms-font-size-body, 14px);
-  font-weight: 600;
-  color: var(--qms-text-primary);
-}
-
-.advanced-collapse-title__sub {
-  font-size: var(--qms-font-size-micro, 12px);
-  font-weight: 400;
-  color: var(--qms-text-secondary);
-}
-
-.advanced-collapse-body {
-  border-top: 1px solid var(--qms-hairline);
-  padding-bottom: 4px;
-}
-
-.advanced-collapse-note {
-  margin: 0;
-  padding: 12px 20px 6px;
-  font-size: var(--qms-font-size-micro, 12px);
-  color: var(--qms-text-secondary);
-  line-height: 1.55;
-}
-
-.advanced-load-error {
-  margin: 8px 20px;
-}
-
-.advanced-retry-row {
-  padding: 0 20px 8px;
-}
-
-@media (max-width: 768px) {
-  .transfer-advanced-collapse :deep(.el-collapse-item__header) {
-    padding: 12px 16px;
-  }
-
-  .advanced-collapse-note {
-    padding: 10px 16px 6px;
-  }
-
-  .advanced-load-error {
-    margin: 8px 16px;
-  }
-
-  .advanced-retry-row {
-    padding: 0 16px 8px;
-  }
 }
 </style>

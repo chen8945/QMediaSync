@@ -671,9 +671,6 @@ func (r TestNetworkSettingsRequest) Validate() error {
 type UpdateAdvancedSettingsRequest struct {
 	CacheSizeBytes *int    `form:"cache_size_bytes" json:"cache_size_bytes"`
 	CacheSizeMB    *int    `form:"cache_size_mb" json:"cache_size_mb"`
-	AuthServer     *string `form:"auth_server" json:"auth_server"`
-	NewAuthServer  *string `form:"new_auth_server" json:"new_auth_server"`
-	BaiduPanAppID  *string `form:"baidupan_app_id" json:"baidupan_app_id"`
 	LogLevel       *string `form:"log_level" json:"log_level"`
 }
 
@@ -709,21 +706,6 @@ func (r UpdateAdvancedSettingsRequest) Validate() error {
 	if r.CacheSizeBytes != nil && r.CacheSizeMB != nil && *r.CacheSizeBytes != *r.CacheSizeMB*1024*1024 {
 		return validation.New("cache_size_bytes", "cache_size_bytes 与 cache_size_mb 不一致")
 	}
-	if r.AuthServer != nil {
-		if err := validation.HTTPURL("auth_server", *r.AuthServer, true); err != nil {
-			return err
-		}
-	}
-	if r.NewAuthServer != nil {
-		if err := validation.HTTPURL("new_auth_server", *r.NewAuthServer, true); err != nil {
-			return err
-		}
-	}
-	if r.BaiduPanAppID != nil && strings.TrimSpace(*r.BaiduPanAppID) != "" {
-		if err := validation.Length("baidupan_app_id", *r.BaiduPanAppID, 1, 128); err != nil {
-			return err
-		}
-	}
 	if r.LogLevel != nil {
 		if _, ok := helpers.ParseLogLevel(*r.LogLevel); !ok {
 			return validation.New("log_level", "必须是 debug、info、warn 或 error")
@@ -736,9 +718,6 @@ func (r UpdateAdvancedSettingsRequest) Validate() error {
 func (r UpdateAdvancedSettingsRequest) ToUpdate() models.AdvancedSettingsUpdate {
 	return models.AdvancedSettingsUpdate{
 		CacheSizeBytes: r.EffectiveCacheSizeBytes(),
-		AuthServer:     r.AuthServer,
-		NewAuthServer:  r.NewAuthServer,
-		BaiduPanAppID:  r.BaiduPanAppID,
 		LogLevel:       r.LogLevel,
 	}
 }

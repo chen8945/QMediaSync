@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"qmediasync/internal/configruntime"
 	"qmediasync/internal/helpers"
 )
 
@@ -30,21 +29,21 @@ func (t *failingRefreshTransport) RoundTrip(req *http.Request) (*http.Response, 
 func setupRefreshRelayTest(t *testing.T, handler http.HandlerFunc) {
 	t.Helper()
 	oldKey := helpers.OAuthRelayEncryptionKey
-	oldAuthServer := helpers.GlobalConfig.AuthServer
+	oldAuthServer := authServerURL
 	oldCount, oldDelay, oldGrace := refreshRetryCount, refreshRetryDelay, refreshDispatchGrace
 	refreshRetryCount, refreshRetryDelay = 5, time.Millisecond
 	t.Cleanup(func() {
 		helpers.OAuthRelayEncryptionKey = oldKey
-		helpers.GlobalConfig.AuthServer = oldAuthServer
+		authServerURL = oldAuthServer
 		refreshRetryCount, refreshRetryDelay, refreshDispatchGrace = oldCount, oldDelay, oldGrace
 	})
 	helpers.OAuthRelayEncryptionKey = "test-relay-key"
 	if handler != nil {
 		server := httptest.NewServer(handler)
 		t.Cleanup(server.Close)
-		helpers.GlobalConfig.AuthServer = server.URL
+		authServerURL = server.URL
 	} else {
-		helpers.GlobalConfig.AuthServer = "http://refresh.test.invalid"
+		authServerURL = "http://refresh.test.invalid"
 	}
 }
 
@@ -93,74 +92,44 @@ func TestRefreshTokenReturnsRelayCredentials(t *testing.T) {
 	}
 }
 
-func TestRefreshTokenPrefersPublishedConfigRuntime(t *testing.T) {
+func TestRefreshTokenDefaultAuthServerAndTrailingSlash(t *testing.T) {
+	if got := resolvedAuthServerURL(); got != helpers.DefaultAuthServer {
+		t.Fatalf("默认 resolvedAuthServerURL() = %q，期望 %q", got, helpers.DefaultAuthServer)
+	}
+	oldHelperAuthServer := helpers.AuthServer
+	t.Cleanup(func() {
+		helpers.AuthServer = oldHelperAuthServer
+	})
+	helpers.AuthServer = "https://custom-relay.example.com/"
+	if got := resolvedAuthServerURL(); got != "https://custom-relay.example.com/" {
+		t.Fatalf("动态覆盖 helpers.AuthServer 未生效: got=%q", got)
+	}
+	helpers.AuthServer = "   "
+	if got := resolvedAuthServerURL(); got != helpers.DefaultAuthServer {
+		t.Fatalf("空白 helpers.AuthServer 应回退默认值: got=%q", got)
+	}
+
 	setupRefreshRelayTest(t, nil)
-	configruntime.Reset()
-	t.Cleanup(configruntime.Reset)
 
-	var fallbackHits atomic.Int32
-	fallbackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fallbackHits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"access_token":"global-access","refresh_token":"global-refresh","expires_in":1800}`))
-	}))
-	t.Cleanup(fallbackServer.Close)
-
-	var runtimeHits atomic.Int32
-	runtimeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		runtimeHits.Add(1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/baidupan/oauth-url" {
 			t.Errorf("刷新路径 = %q，期望 /baidupan/oauth-url", r.URL.Path)
 		}
 		if got := r.URL.Query().Get("action"); got != "refresh" {
 			t.Errorf("刷新请求 action 参数 = %q，期望 refresh", got)
 		}
-		if r.URL.Query().Get("state") == "" {
-			t.Error("刷新请求应携带非空 state 参数")
-		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"access_token":"runtime-access","refresh_token":"runtime-refresh","expires_in":3600}`))
+		_, _ = w.Write([]byte(`{"access_token":"trimmed-access","refresh_token":"trimmed-refresh","expires_in":3600}`))
 	}))
-	t.Cleanup(runtimeServer.Close)
-
-	helpers.GlobalConfig.AuthServer = fallbackServer.URL
-
-	snap := configruntime.DefaultAppSettingsSnapshot()
-	snap.Advanced.AuthServer = runtimeServer.URL + "/"
-	configruntime.Publish(snap)
+	t.Cleanup(server.Close)
+	authServerURL = server.URL + "/"
 
 	resp, err := RefreshToken(1, "old-refresh-token")
 	if err != nil {
-		t.Fatalf("使用已发布快照刷新失败: %v", err)
+		t.Fatalf("带尾部斜杠的中转地址刷新失败: %v", err)
 	}
-	if resp.AccessToken != "runtime-access" || resp.RefreshToken != "runtime-refresh" || resp.ExpiresIn != 3600 {
-		t.Fatalf("已发布快照未覆盖 GlobalConfig.AuthServer，实际响应：%+v", resp)
-	}
-	if runtimeHits.Load() != 1 || fallbackHits.Load() != 0 {
-		t.Fatalf("请求路由异常：runtimeHits=%d fallbackHits=%d", runtimeHits.Load(), fallbackHits.Load())
-	}
-
-	// 已发布快照中 AuthServer 为空白时应回退到 GlobalConfig.AuthServer。
-	blankSnap := configruntime.DefaultAppSettingsSnapshot()
-	blankSnap.Advanced.AuthServer = "   "
-	configruntime.Publish(blankSnap)
-
-	resp, err = RefreshToken(1, "old-refresh-token")
-	if err != nil {
-		t.Fatalf("空白快照回退刷新失败: %v", err)
-	}
-	if resp.AccessToken != "global-access" || fallbackHits.Load() != 1 || runtimeHits.Load() != 1 {
-		t.Fatalf("空白快照未回退到 GlobalConfig.AuthServer：resp=%+v runtimeHits=%d fallbackHits=%d", resp, runtimeHits.Load(), fallbackHits.Load())
-	}
-
-	// Generation 归零时应沿用 GlobalConfig.AuthServer。
-	configruntime.Reset()
-	resp, err = RefreshToken(1, "old-refresh-token")
-	if err != nil {
-		t.Fatalf("重置快照后回退刷新失败: %v", err)
-	}
-	if resp.AccessToken != "global-access" || fallbackHits.Load() != 2 || runtimeHits.Load() != 1 {
-		t.Fatalf("Generation==0 时未回退到 GlobalConfig.AuthServer：resp=%+v runtimeHits=%d fallbackHits=%d", resp, runtimeHits.Load(), fallbackHits.Load())
+	if resp.AccessToken != "trimmed-access" || resp.RefreshToken != "trimmed-refresh" || resp.ExpiresIn != 3600 {
+		t.Fatalf("刷新响应字段异常：%+v", resp)
 	}
 }
 
@@ -407,7 +376,7 @@ func TestRefreshTokenContextCancelsWaitAndRequest(t *testing.T) {
 		// LIFO：先释放挂死处理器，再关闭 httptest.Server，防止超时清理阻塞。
 		defer server.Close()
 		defer releaseOnce.Do(func() { close(serverRelease) })
-		helpers.GlobalConfig.AuthServer = server.URL
+		authServerURL = server.URL
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()

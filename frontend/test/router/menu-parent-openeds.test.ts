@@ -69,6 +69,7 @@ describe('侧边栏子菜单按 meta.parent 展开', () => {
     ['/settings/account-security', '系统设置'],
     ['/settings/transfer-providers', '系统设置'],
     ['/settings/operations', '系统设置'],
+    ['/settings/update', '系统设置'],
     ['/directory-uploads', 'STRM 同步'],
     ['/scrape-paths', '刮削整理'],
     ['/database/repair', '备份与恢复'],

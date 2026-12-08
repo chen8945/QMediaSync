@@ -120,9 +120,6 @@ type Config struct {
 	TrustedOrigins []string      `yaml:"trustedOrigins"` // 允许携带浏览器登录凭证的跨源前端来源
 	Strm           ConfigStrm    `yaml:"strm,omitempty"`
 	Emby302        ConfigEmby302 `yaml:"emby302"`
-	AuthServer     string        `yaml:"authServer"`
-	NewAuthServer  string        `yaml:"newAuthServer"`
-	BaiDuPanAppId  string        `yaml:"baiDuPanAppId"`
 }
 
 // LegacyClassAConfig 记录读取旧 config.yaml 时捕获的 A 类业务/运维配置及其显式存在标记，
@@ -145,11 +142,9 @@ type LegacyClassAConfig struct {
 	Emby302InsecureSkipVerify bool
 	HasEmby302InsecureSkip    bool
 
-	AuthServer       string
+	// 历史 OAuth 中转与百度网盘应用 ID 已由程序内置常量提供，仅探测存在性以触发旧 config.yaml 收敛，不回填数据库。
 	HasAuthServer    bool
-	NewAuthServer    string
 	HasNewAuthServer bool
-	BaiduPanAppID    string
 	HasBaiduPanAppID bool
 
 	CacheSizeBytes    int
@@ -272,15 +267,12 @@ func parseLegacyClassAConfig(data []byte) (LegacyClassAConfig, error) {
 		}
 	}
 	if probe.AuthServer != nil {
-		captured.AuthServer = *probe.AuthServer
 		captured.HasAuthServer = true
 	}
 	if probe.NewAuthServer != nil {
-		captured.NewAuthServer = *probe.NewAuthServer
 		captured.HasNewAuthServer = true
 	}
 	if probe.BaiDuPanAppId != nil {
-		captured.BaiduPanAppID = *probe.BaiDuPanAppId
 		captured.HasBaiduPanAppID = true
 	}
 	if probe.CacheSize != nil {
@@ -345,6 +337,33 @@ var DEFAULT_TMDB_API_KEY = ""
 var DEFAULT_SC_API_KEY = ""
 var OAuthRelayEncryptionKey = "" // 生效值：网盘 OAuth 中转共享 AES 密钥，环境变量优先于 ldflags 注入
 var DEFAULT_FANART_API_KEY = ""  // 默认基线：环境变量 > ldflags
+var AuthServer = DefaultAuthServer
+var NewAuthServer = DefaultNewAuthServer
+var BaiduPanAppID = DefaultBaiduPanAppID
+
+// CurrentAuthServer 返回当前生效的旧内置 OAuth 中转地址，留空时回退内置默认值。
+func CurrentAuthServer() string {
+	if v := strings.TrimSpace(AuthServer); v != "" {
+		return v
+	}
+	return DefaultAuthServer
+}
+
+// CurrentNewAuthServer 返回当前生效的新内置 OAuth 中转地址，留空时回退内置默认值。
+func CurrentNewAuthServer() string {
+	if v := strings.TrimSpace(NewAuthServer); v != "" {
+		return v
+	}
+	return DefaultNewAuthServer
+}
+
+// CurrentBaiduPanAppID 返回当前生效的百度网盘默认 AppID，留空时回退内置默认值。
+func CurrentBaiduPanAppID() string {
+	if v := strings.TrimSpace(BaiduPanAppID); v != "" {
+		return v
+	}
+	return DefaultBaiduPanAppID
+}
 
 const (
 	ConfigFileName            = "config.yaml"
@@ -492,15 +511,6 @@ func LoadExistingConfig() error {
 		Cron:         DefaultStrmCron,
 	}
 	GlobalConfig.CacheSize = normalizeCacheSize(GlobalConfig.CacheSize)
-	if GlobalConfig.AuthServer == "" {
-		GlobalConfig.AuthServer = DefaultAuthServer
-	}
-	if GlobalConfig.NewAuthServer == "" {
-		GlobalConfig.NewAuthServer = DefaultNewAuthServer
-	}
-	if strings.TrimSpace(GlobalConfig.BaiDuPanAppId) == "" {
-		GlobalConfig.BaiDuPanAppId = DefaultBaiduPanAppID
-	}
 	normalizeLogConfig(&GlobalConfig.Log)
 	publishLogConfig(GlobalConfig.Log)
 	ApplyBootLogLevelOverride()
@@ -775,9 +785,6 @@ func MakeDefaultConfig() *Config {
 		HttpHost:       ":12333",
 		HttpsHost:      ":12332",
 		TrustedOrigins: []string{},
-		AuthServer:     DefaultAuthServer,
-		NewAuthServer:  DefaultNewAuthServer,
-		BaiDuPanAppId:  DefaultBaiduPanAppID,
 		Strm: ConfigStrm{
 			VideoExt:     slices.Clone(DefaultStrmVideoExts),
 			MetaExt:      slices.Clone(DefaultStrmMetaExts),

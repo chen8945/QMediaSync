@@ -1526,8 +1526,8 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 	if st.LogLevel != "debug" || st.LogMaxSizeMB != 25 || st.LogMaxBackups != 9 || st.LogMaxAgeDays != 14 {
 		t.Fatalf("settings 日志 Class A 导入异常：level=%q size=%d backups=%d age=%d", st.LogLevel, st.LogMaxSizeMB, st.LogMaxBackups, st.LogMaxAgeDays)
 	}
-	if st.CacheSizeBytes != 64*1024*1024 || st.AuthServer != "https://auth.custom" || st.NewAuthServer != "https://newauth.custom" || st.BaiduPanAppID != "custom-bd-app" {
-		t.Fatalf("settings Class A 字段导入异常：cache=%d auth=%q newAuth=%q bdApp=%q", st.CacheSizeBytes, st.AuthServer, st.NewAuthServer, st.BaiduPanAppID)
+	if st.CacheSizeBytes != 64*1024*1024 {
+		t.Fatalf("settings Class A 字段导入异常：cache=%d", st.CacheSizeBytes)
 	}
 	if !strings.Contains(st.TrustedOriginsJSON, "https://ui.example") {
 		t.Fatalf("settings trusted_origins_json = %q，期望包含 https://ui.example", st.TrustedOriginsJSON)
@@ -1536,6 +1536,7 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 		"use_telegram", "telegram_bot_token", "telegram_chat_id", "meo_w_name", "emby_url", "emby_api_key",
 		"bai_du_pan_qps", "bai_du_pan_qpm", "bai_du_pan_qph", "bai_du_pan_qpt",
 		"download_threads", "file_detail_threads", "http_proxy", "cron", "min_video_size",
+		"auth_server", "new_auth_server", "baidupan_app_id",
 	} {
 		if conn.Migrator().HasColumn("settings", droppedCol) {
 			t.Fatalf("settings 废弃/旧列 %s 未被物理移除", droppedCol)
@@ -2028,10 +2029,7 @@ func TestMigratorV74ToV75SchemaAndDefaultEquivalenceSQLite(t *testing.T) {
 		freshSettings.LogMaxAgeDays != upgradedSettings.LogMaxAgeDays ||
 		freshSettings.CacheSizeBytes != upgradedSettings.CacheSizeBytes ||
 		freshSettings.BaiduPanApiQPS != upgradedSettings.BaiduPanApiQPS ||
-		freshSettings.TrustedProxiesJSON != upgradedSettings.TrustedProxiesJSON ||
-		freshSettings.AuthServer != upgradedSettings.AuthServer ||
-		freshSettings.NewAuthServer != upgradedSettings.NewAuthServer ||
-		freshSettings.BaiduPanAppID != upgradedSettings.BaiduPanAppID {
+		freshSettings.TrustedProxiesJSON != upgradedSettings.TrustedProxiesJSON {
 		t.Fatalf("Settings 新增默认值不等价：\nfresh:    %+v\nupgraded: %+v", freshSettings, upgradedSettings)
 	}
 
@@ -2440,8 +2438,7 @@ func TestMigratorV74ToV75FailedMigratePreservesLegacyConfigWithDefaultJWTSecretS
 				t.Fatal(err)
 			}
 			if st.LogLevel != "debug" || st.LogMaxSizeMB != 30 || st.LogMaxBackups != 8 || st.LogMaxAgeDays != 12 ||
-				st.CacheSizeBytes != 64*1024*1024 || !strings.Contains(st.TrustedOriginsJSON, "https://retry.example") ||
-				st.AuthServer != "https://auth.retry.example" || st.NewAuthServer != "https://newauth.retry.example" || st.BaiduPanAppID != "RetryBDApp" {
+				st.CacheSizeBytes != 64*1024*1024 || !strings.Contains(st.TrustedOriginsJSON, "https://retry.example") {
 				t.Fatalf("重试升级后 A 类配置未完整入库：%+v", st)
 			}
 			var embyCfg MediaServerConfig
@@ -2529,8 +2526,7 @@ emby302:
 		t.Fatal(err)
 	}
 	if st.LogLevel != "warn" || st.LogMaxSizeMB != 22 || st.LogMaxBackups != 7 || st.LogMaxAgeDays != 10 ||
-		st.CacheSizeBytes != 32*1024*1024 || !strings.Contains(st.TrustedOriginsJSON, "https://yml.example") ||
-		st.AuthServer != "https://auth.yml.example" || st.NewAuthServer != "https://newauth.yml.example" || st.BaiduPanAppID != "YmlBDApp" {
+		st.CacheSizeBytes != 32*1024*1024 || !strings.Contains(st.TrustedOriginsJSON, "https://yml.example") {
 		t.Fatalf("旧 config.yml 中的 A 类配置未正确导入数据库：%+v", st)
 	}
 	var embyCfg MediaServerConfig

@@ -99,7 +99,8 @@
                 </li>
               </ul>
               <p v-if="builtinGitHubMirrorUrl" class="builtin-mirror-hint">
-                留空时如未配置系统出站代理且直连受限，将自动回退至内置加速地址。
+                留空时如未配置系统出站代理且直连受限，将自动回退至内置加速地址：
+                <code class="builtin-mirror-url qms-mono">{{ builtinGitHubMirrorUrl }}</code>
               </p>
             </div>
           </template>
@@ -765,6 +766,16 @@ onMounted(() => {
   margin: 2px 0 0;
   font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
+  line-height: 1.6;
+}
+
+.builtin-mirror-url {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--qms-code-bg, var(--el-fill-color-light));
+  color: var(--qms-text-regular);
+  font-size: 12px;
+  word-break: break-all;
 }
 
 .proxy-status {

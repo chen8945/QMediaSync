@@ -72,9 +72,6 @@ func DefaultV75Settings() Settings {
 		LogMaxAgeDays:      logging.DefaultMaxAgeDays,
 		TrustedOriginsJSON: "[]",
 		TrustedProxiesJSON: string(trustedProxiesBytes),
-		AuthServer:         helpers.DefaultAuthServer,
-		NewAuthServer:      helpers.DefaultNewAuthServer,
-		BaiduPanAppID:      helpers.DefaultBaiduPanAppID,
 		CacheSizeBytes:     db.DefaultCacheSizeBytes,
 	}
 }
@@ -153,19 +150,6 @@ func BuildConfigRuntimeSnapshot(settings Settings) configruntime.AppSettingsSnap
 
 	cacheSize, _ := db.ClampCacheSizeBytes(settings.CacheSizeBytes)
 
-	authServer := strings.TrimSpace(settings.AuthServer)
-	if authServer == "" {
-		authServer = helpers.DefaultAuthServer
-	}
-	newAuthServer := strings.TrimSpace(settings.NewAuthServer)
-	if newAuthServer == "" {
-		newAuthServer = helpers.DefaultNewAuthServer
-	}
-	baiduPanAppID := strings.TrimSpace(settings.BaiduPanAppID)
-	if baiduPanAppID == "" {
-		baiduPanAppID = helpers.DefaultBaiduPanAppID
-	}
-
 	uploadThreads := settings.UploadThreads
 	if uploadThreads < 1 || uploadThreads > MaxUploadThreads {
 		uploadThreads = DefaultUploadThreads
@@ -217,9 +201,6 @@ func BuildConfigRuntimeSnapshot(settings Settings) configruntime.AppSettingsSnap
 		},
 		Advanced: configruntime.AdvancedSnapshot{
 			CacheSizeBytes:   cacheSize,
-			AuthServer:       authServer,
-			NewAuthServer:    newAuthServer,
-			BaiduPanAppID:    baiduPanAppID,
 			OutboundProxyURL: settings.HttpProxy,
 			GitHubMirrorURL:  settings.GithubMirrorURL,
 		},
@@ -814,18 +795,12 @@ func SaveAccessSecuritySettings(ctx context.Context, update AccessSecuritySettin
 // AdvancedSettingsUpdate 表示高级系统参数的可选补丁。
 type AdvancedSettingsUpdate struct {
 	CacheSizeBytes *int
-	AuthServer     *string
-	NewAuthServer  *string
-	BaiduPanAppID  *string
 	LogLevel       *string
 }
 
 // AdvancedSettingsState 表示当前生效的高级系统参数视图。
 type AdvancedSettingsState struct {
 	CacheSizeBytes int    `json:"cache_size_bytes"`
-	AuthServer     string `json:"auth_server"`
-	NewAuthServer  string `json:"new_auth_server"`
-	BaiduPanAppID  string `json:"baidupan_app_id"`
 	LogLevel       string `json:"log_level"`
 }
 
@@ -834,9 +809,6 @@ func GetAdvancedSettingsState() AdvancedSettingsState {
 	snap := configruntime.Current()
 	return AdvancedSettingsState{
 		CacheSizeBytes: snap.Advanced.CacheSizeBytes,
-		AuthServer:     snap.Advanced.AuthServer,
-		NewAuthServer:  snap.Advanced.NewAuthServer,
-		BaiduPanAppID:  snap.Advanced.BaiduPanAppID,
 		LogLevel:       snap.LogPolicy.Level,
 	}
 }
@@ -857,32 +829,11 @@ func SaveAdvancedSettings(ctx context.Context, update AdvancedSettingsUpdate) (A
 	warnings, err := runWithSettingsAdmission(ctx, func(admitCtx context.Context) ([]string, error) {
 		var localWarnings []string
 		writeErr := withSettingsWriteLock(func() error {
-			fields := make(map[string]any, 5)
+			fields := make(map[string]any, 2)
 			if update.CacheSizeBytes != nil {
 				fields["cache_size_bytes"] = *update.CacheSizeBytes
 			}
-			var nextAuthServer, nextNewAuthServer, nextBaiduPanAppID, nextLogLevel string
-			if update.AuthServer != nil {
-				nextAuthServer = strings.TrimSpace(*update.AuthServer)
-				if nextAuthServer == "" {
-					nextAuthServer = helpers.DefaultAuthServer
-				}
-				fields["auth_server"] = nextAuthServer
-			}
-			if update.NewAuthServer != nil {
-				nextNewAuthServer = strings.TrimSpace(*update.NewAuthServer)
-				if nextNewAuthServer == "" {
-					nextNewAuthServer = helpers.DefaultNewAuthServer
-				}
-				fields["new_auth_server"] = nextNewAuthServer
-			}
-			if update.BaiduPanAppID != nil {
-				nextBaiduPanAppID = strings.TrimSpace(*update.BaiduPanAppID)
-				if nextBaiduPanAppID == "" {
-					nextBaiduPanAppID = helpers.DefaultBaiduPanAppID
-				}
-				fields["baidupan_app_id"] = nextBaiduPanAppID
-			}
+			var nextLogLevel string
 			if update.LogLevel != nil {
 				nextLogLevel = helpers.NormalizeLogLevel(*update.LogLevel)
 				fields["log_level"] = nextLogLevel
@@ -907,15 +858,6 @@ func SaveAdvancedSettings(ctx context.Context, update AdvancedSettingsUpdate) (A
 			SettingsGlobal.ID = id
 			if update.CacheSizeBytes != nil {
 				SettingsGlobal.CacheSizeBytes = *update.CacheSizeBytes
-			}
-			if update.AuthServer != nil {
-				SettingsGlobal.AuthServer = nextAuthServer
-			}
-			if update.NewAuthServer != nil {
-				SettingsGlobal.NewAuthServer = nextNewAuthServer
-			}
-			if update.BaiduPanAppID != nil {
-				SettingsGlobal.BaiduPanAppID = nextBaiduPanAppID
 			}
 			if update.LogLevel != nil {
 				SettingsGlobal.LogLevel = nextLogLevel

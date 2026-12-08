@@ -56,6 +56,10 @@ const AppSystemOperationsSettings = createAsyncRouteComponent(
   'AppSystemOperationsSettings',
   () => import('@/views/settings/AppSystemOperationsSettings.vue'),
 )
+const AppUpdate = createAsyncRouteComponent(
+  'AppUpdate',
+  () => import('@/views/system/AppUpdate.vue'),
+)
 const AppScrapeSettings = createAsyncRouteComponent(
   'AppScrapeSettings',
   () => import('@/views/scrape/AppScrapeSettings.vue'),
@@ -226,6 +230,39 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/sync-records',
+    name: 'sync-records',
+    component: AppSyncRecords,
+    meta: {
+      title: '同步记录',
+      page: {
+        description: '保留最近 7 天记录，每日 0 点自动清理',
+        icon: 'List',
+        variant: 'compact',
+      },
+      requiresAuth: true,
+      parent: 'sync',
+      icon: 'List',
+      showInMenu: true,
+    },
+  },
+  {
+    path: '/sync-records/:id',
+    name: 'sync-task-detail',
+    component: AppSyncTaskDetail,
+    meta: {
+      title: '同步任务详情',
+      page: {
+        description: '查看同步任务的执行日志与处理明细',
+        icon: 'List',
+        variant: 'detail',
+      },
+      requiresAuth: true,
+      parent: 'sync',
+      showInMenu: false,
+    },
+  },
+  {
     path: '/directory-uploads',
     name: 'directory-uploads',
     component: AppDirectoryUploads,
@@ -275,23 +312,6 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
-    path: '/sync-records',
-    name: 'sync-records',
-    component: AppSyncRecords,
-    meta: {
-      title: '同步记录',
-      page: {
-        description: '保留最近 7 天记录，每日 0 点自动清理',
-        icon: 'List',
-        variant: 'compact',
-      },
-      requiresAuth: true,
-      parent: 'sync',
-      icon: 'List',
-      showInMenu: true,
-    },
-  },
-  {
     path: '/settings/strm',
     name: 'settings-strm',
     component: AppStrmSettings,
@@ -306,22 +326,6 @@ const routes: RouteRecordRaw[] = [
       parent: 'sync',
       icon: 'Setting',
       showInMenu: true,
-    },
-  },
-  {
-    path: '/sync-records/:id',
-    name: 'sync-task-detail',
-    component: AppSyncTaskDetail,
-    meta: {
-      title: '同步任务详情',
-      page: {
-        description: '查看同步任务的执行日志与处理明细',
-        icon: 'List',
-        variant: 'detail',
-      },
-      requiresAuth: true,
-      parent: 'sync',
-      showInMenu: false,
     },
   },
   {
@@ -670,9 +674,9 @@ const routes: RouteRecordRaw[] = [
     name: 'settings-transfer-providers',
     component: AppThreadSettings,
     meta: {
-      title: '网盘与传输策略',
+      title: '并发与限流',
       page: {
-        description: '配置下载上传并发与各网盘接口请求策略',
+        description: '配置下载上传并发与各网盘接口请求限流策略',
         icon: 'Operation',
         variant: 'settings',
       },
@@ -690,7 +694,7 @@ const routes: RouteRecordRaw[] = [
       query: to.query,
       hash: to.hash,
     }),
-    meta: { title: '网盘与传输策略', requiresAuth: true, showInMenu: false },
+    meta: { title: '并发与限流', requiresAuth: true, showInMenu: false },
   },
   {
     path: '/settings/notification',
@@ -716,7 +720,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: '系统运维',
       page: {
-        description: '管理网络代理、日志策略、外观主题、版本更新与高级参数',
+        description: '管理网络代理、日志策略、外观主题与高级参数',
         icon: 'Tools',
         variant: 'settings',
       },
@@ -731,7 +735,6 @@ const routes: RouteRecordRaw[] = [
       ['proxy', 'network'],
       ['log', 'log'],
       ['appearance', 'appearance'],
-      ['update', 'update'],
     ] as const
   ).map(([segment, hash]) => ({
     path: `/settings/${segment}`,
@@ -743,6 +746,23 @@ const routes: RouteRecordRaw[] = [
     }),
     meta: { title: '系统运维', requiresAuth: true, showInMenu: false },
   })),
+  {
+    path: '/settings/update',
+    name: 'settings-update',
+    component: AppUpdate,
+    meta: {
+      title: '版本更新',
+      page: {
+        description: '检查系统版本更新与在线升级',
+        icon: 'Refresh',
+        variant: 'management',
+      },
+      requiresAuth: true,
+      parent: 'settings',
+      icon: 'Refresh',
+      showInMenu: true,
+    },
+  },
   // 旧路径重定向：保持外部书签、历史记录和旧文档链接可用
   {
     path: '/proxy',
@@ -774,6 +794,14 @@ const router = createRouter({
 
 // 路由守卫
 router.beforeEach(async (to) => {
+  if (to.name === 'settings-operations' && to.hash === '#update') {
+    return {
+      path: '/settings/update',
+      query: to.query,
+      replace: true,
+    }
+  }
+
   const authStore = useAuthStore()
 
   if (!authStore.hasInitialized && authStore.authStatus === 'checking') {

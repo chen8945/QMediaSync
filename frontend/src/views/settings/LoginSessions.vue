@@ -145,40 +145,48 @@ onMounted(() => {
         </div>
       </template>
     </PageHeader>
-    <div v-else class="embedded-panel-actions">
-      <div class="action-bar">
-        <el-button
-          :size="isMobile ? 'small' : 'default'"
-          :icon="Refresh"
-          :loading="loading"
-          @click="loadSessions"
-        >
-          刷新
-        </el-button>
-        <InlineConfirmPopover
-          title="确定撤销除当前设备外的所有登录设备吗？"
-          description="撤销后其他设备需要重新登录。"
-          confirm-text="撤销"
-          confirm-type="danger"
-          placement="bottom-end"
-          :disabled="loading || revokingOthers || revokingId !== null"
-          :loading="revokingOthers"
-          @confirm="revokeOthers"
-        >
-          <template #reference>
-            <el-button
-              type="danger"
-              plain
-              :size="isMobile ? 'small' : 'default'"
-              :loading="revokingOthers"
-              :disabled="loading || revokingId !== null"
-            >
-              撤销其他设备
-            </el-button>
-          </template>
-        </InlineConfirmPopover>
+    <header v-else class="qms-setting-group__header embedded-panel-header">
+      <div class="qms-setting-group__heading">
+        <h2 class="qms-setting-group__title">登录设备</h2>
+        <p class="qms-setting-group__desc">
+          查看当前已登录的浏览器会话，可随时撤销其他设备的登录状态
+        </p>
       </div>
-    </div>
+      <div class="qms-setting-group__actions">
+        <div class="action-bar">
+          <el-button
+            :size="isMobile ? 'small' : 'default'"
+            :icon="Refresh"
+            :loading="loading"
+            @click="loadSessions"
+          >
+            刷新
+          </el-button>
+          <InlineConfirmPopover
+            title="确定撤销除当前设备外的所有登录设备吗？"
+            description="撤销后其他设备需要重新登录。"
+            confirm-text="撤销"
+            confirm-type="danger"
+            placement="bottom-end"
+            :disabled="loading || revokingOthers || revokingId !== null"
+            :loading="revokingOthers"
+            @confirm="revokeOthers"
+          >
+            <template #reference>
+              <el-button
+                type="danger"
+                plain
+                :size="isMobile ? 'small' : 'default'"
+                :loading="revokingOthers"
+                :disabled="loading || revokingId !== null"
+              >
+                撤销其他设备
+              </el-button>
+            </template>
+          </InlineConfirmPopover>
+        </div>
+      </div>
+    </header>
 
     <section class="qms-card table-card">
       <el-table
@@ -298,9 +306,8 @@ onMounted(() => {
   min-width: 0;
 }
 
-.embedded-panel-actions {
-  display: flex;
-  justify-content: flex-end;
+.embedded-panel-header {
+  margin-bottom: 10px;
 }
 
 .action-bar {

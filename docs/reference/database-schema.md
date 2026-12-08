@@ -50,7 +50,7 @@
 当 `migrator` 和其他注册业务表（含遗留 v74 旧表名）都不存在时，`InitDB()` 在同一个事务中依次执行：
 
 1. 对 `AllTables` 全部 53 张表执行 `AutoMigrate`，并补齐运行时索引（`EnsureSyncFileLookupIndexes`、`EnsureEmbySyncFileLookupIndexes`、`EnsureEmbyMediaLookupIndexes`、`EnsureStrmGenerationQueueIndex`、`idx_accounts_*`、`idx_download_tasks_active_target`、`idx_upload_tasks_active_target`）。
-2. 创建默认 v75 `settings` 记录（含全局线程、STRM 默认值、日志等级与轮转策略、`trusted_origins_json`、`trusted_proxies_json`、`auth_server`、`new_auth_server`、`baidupan_app_id`、`baidupan_api_qps`、`cache_size_bytes` 等）。
+2. 创建默认 v75 `settings` 记录（含全局线程、STRM 默认值、日志等级与轮转策略、`trusted_origins_json`、`trusted_proxies_json`、`baidupan_api_qps`、`cache_size_bytes` 等）。
 3. 创建默认刮削配置和默认分类。
 4. 在 `media_server_configs` 创建默认 `emby` 和 `jellyfin` 记录，两端总开关 `enabled` 默认 `false`。
 5. 最后写入当前版本号 `MaxVersionCode = 75`（`migrator.schema_version = 75`），并提交事务（SQLite 另执行尽力而为的 `PRAGMA optimize`）。
@@ -340,7 +340,6 @@ STRM 相关字段：
 - `log_level`、`log_max_size_mb`、`log_max_backups`、`log_max_age_days`：日志等级（默认 `info`）与轮转策略（默认 `10 MB`、`15` 份、`7` 天），由 `GET/POST /api/setting/log` 读写并热发布。
 - `trusted_origins_json`：允许携带登录凭证的跨源前端来源列表 JSON，默认 `[]`。
 - `trusted_proxies_json`：受信任代理网段（CIDR）列表 JSON（默认内嵌环回与私网地址：`127.0.0.1/8`、`::1/128`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`fc00::/7`，不包含 `100.64.0.0/10` 等 CGNAT 网段；全量 5 套 Gin 路由（含内嵌 Emby 302 `emby302/web/web.go`）均禁用 Gin 内置代理信任 `SetTrustedProxies(nil)`，由 `httpapi.ClientIP` / `RequestScheme` / `IsHTTPS` 实时读取 `configruntime` 预解析网段，显式保存 `[]` 则完全禁用代理头信任）。
-- `auth_server` / `new_auth_server` / `baidupan_app_id`：OAuth 中转服务地址与百度网盘应用 ID。
 - `cache_size_bytes`：进程内内存缓存大小（字节），默认 `20971520`（20 MiB），允许范围 `8 MiB–512 MiB`。
 
 注：`74 → 75` 迁移已从旧库物理删除原历史废弃列 `use_telegram`、`telegram_bot_token`、`telegram_chat_id`、`meo_w_name`、`meow_name`、`emby_url`、`emby_api_key`、`bai_du_pan_qps`/`qpm`/`qph`/`qpt`（迁移兜底脚本在删列前如检测到未迁出的 Telegram/MeoW/Emby 遗留值，仍先转存至 `notification_channels` / `media_server_configs`）。

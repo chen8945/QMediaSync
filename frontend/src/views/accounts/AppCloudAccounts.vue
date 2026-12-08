@@ -143,40 +143,40 @@
         </div>
       </PageFooterTips>
     </div>
+
+    <AccountFormDialog
+      v-model:visible="showAddAccountDialog"
+      mode="add"
+      :loading="addAccountLoading"
+      :is-mobile="isMobile"
+      :reset-seed="addFormResetSeed"
+      @submit-add="handleAddAccount"
+    />
+
+    <AccountFormDialog
+      v-model:visible="showEditAccountDialog"
+      mode="edit"
+      :account="currentEditAccount"
+      :loading="editAccountLoading"
+      :is-mobile="isMobile"
+      @submit-edit="handleUpdateAccount"
+    />
+
+    <V115AuthorizationDialog
+      v-model:visible="showV115AuthDialog"
+      :account-id="selectedV115Account?.id ?? null"
+      :account-name="selectedV115Account?.name ?? ''"
+      :authorization-id="selectedV115AuthorizationId"
+      @confirmed="handleV115Authorized"
+    />
+
+    <V115AuthorizationChangeDialog
+      v-model:visible="showV115AuthorizationChangeDialog"
+      :account="selectedV115AuthorizationAccount"
+      :loading="preparingAuthorizationChange"
+      @confirmed="prepareV115AuthorizationChange"
+    />
   </div>
-
-  <AccountFormDialog
-    v-model:visible="showAddAccountDialog"
-    mode="add"
-    :loading="addAccountLoading"
-    :is-mobile="isMobile"
-    :reset-seed="addFormResetSeed"
-    @submit-add="handleAddAccount"
-  />
-
-  <AccountFormDialog
-    v-model:visible="showEditAccountDialog"
-    mode="edit"
-    :account="currentEditAccount"
-    :loading="editAccountLoading"
-    :is-mobile="isMobile"
-    @submit-edit="handleUpdateAccount"
-  />
-
-  <V115AuthorizationDialog
-    v-model:visible="showV115AuthDialog"
-    :account-id="selectedV115Account?.id ?? null"
-    :account-name="selectedV115Account?.name ?? ''"
-    :authorization-id="selectedV115AuthorizationId"
-    @confirmed="handleV115Authorized"
-  />
-
-  <V115AuthorizationChangeDialog
-    v-model:visible="showV115AuthorizationChangeDialog"
-    :account="selectedV115AuthorizationAccount"
-    :loading="preparingAuthorizationChange"
-    @confirmed="prepareV115AuthorizationChange"
-  />
 </template>
 
 <script setup lang="ts">

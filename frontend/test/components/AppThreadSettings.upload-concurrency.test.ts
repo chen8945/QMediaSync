@@ -25,47 +25,18 @@ const existingSettings = {
   upload_rapid_wait_skip_upload: 1,
 }
 
-const existingAdvanced = {
-  cache_size_bytes: 20 * 1024 * 1024,
-  cache_size_mb: 20,
-  min_cache_size_bytes: 8 * 1024 * 1024,
-  max_cache_size_bytes: 512 * 1024 * 1024,
-  default_cache_size_bytes: 20 * 1024 * 1024,
-  auth_server: 'https://auth.example.com',
-  new_auth_server: 'https://auth-v2.example.com',
-  baidupan_app_id: 'initial-app-id',
-  log_level: 'info',
-}
-
-const mountSettings = async (
-  uploadSettings: Record<string, unknown> = {},
-  advancedOverrides: Record<string, unknown> = {},
-) => {
+const mountSettings = async (uploadSettings: Record<string, unknown> = {}) => {
   const mergedTransfer = { ...existingSettings, ...uploadSettings }
-  const mergedAdvanced = { ...existingAdvanced, ...advancedOverrides }
 
   const http = {
-    get: vi.fn().mockImplementation(async (url: string) => {
-      if (url.endsWith('/setting/advanced')) {
-        return { data: { status: 200, data: mergedAdvanced }, status: 200 }
-      }
-      return {
-        data: { status: 200, data: mergedTransfer },
-        status: 200,
-      }
-    }),
-    post: vi.fn().mockImplementation(async (url: string, payload: Record<string, unknown>) => {
-      if (url.endsWith('/setting/advanced')) {
-        return {
-          data: { status: 200, data: { ...mergedAdvanced, ...payload }, message: '高级设置已更新' },
-          status: 200,
-        }
-      }
-      return {
-        data: { status: 200, data: { ...mergedTransfer, ...payload }, message: '' },
-        status: 200,
-      }
-    }),
+    get: vi.fn().mockImplementation(async () => ({
+      data: { status: 200, data: mergedTransfer },
+      status: 200,
+    })),
+    post: vi.fn().mockImplementation(async (_url: string, payload: Record<string, unknown>) => ({
+      data: { status: 200, data: { ...mergedTransfer, ...payload }, message: '' },
+      status: 200,
+    })),
   }
 
   const wrapper = mount(AppThreadSettings, {
@@ -118,8 +89,8 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('AppThreadSettings 网盘与传输策略', () => {
-  it('使用 /setting/transfer-providers 并移除 115 URL 有效性检查，独立展示百度网盘 QPS', async () => {
+describe('AppThreadSettings 并发与限流', () => {
+  it('使用 /setting/transfer-providers，独立展示百度网盘 QPS 且不再渲染授权中转或百度 AppID 高级设置', async () => {
     const { wrapper, http, findFormItem, save } = await mountSettings({
       upload_threads: 3,
       baidupan_api_qps: 5,
@@ -132,6 +103,10 @@ describe('AppThreadSettings 网盘与传输策略', () => {
     expect(wrapper.text()).toContain('百度网盘')
     expect(wrapper.text()).not.toContain('115 直链缓存有效性检查')
     expect(wrapper.text()).not.toContain('有效性检查总超时')
+    expect(wrapper.text()).not.toContain('115 授权中转地址')
+    expect(wrapper.text()).not.toContain('新版授权中转地址')
+    expect(wrapper.text()).not.toContain('百度网盘 AppID')
+    expect(wrapper.find('.el-collapse').exists()).toBe(false)
 
     const baiduControl = findFormItem('百度网盘接口每秒请求数量').getComponent({
       name: 'ElInputNumber',
@@ -160,7 +135,7 @@ describe('AppThreadSettings 网盘与传输策略', () => {
   it('已保存的应用警告保持输入且不自动消失，再次保存可重试', async () => {
     const { wrapper, http, input, save } = await mountSettings({ upload_threads: 3 })
     await input.setValue('4')
-    const warning = '网盘与传输策略已保存，但应用失败，请重新保存'
+    const warning = '并发与限流设置已保存，但应用失败，请重新保存'
     http.post.mockResolvedValueOnce({
       data: {
         status: 200,
@@ -275,104 +250,12 @@ describe('AppThreadSettings 网盘与传输策略', () => {
     expect(numberControl.props('modelValue')).toBe(clamped)
   })
 
-  it('展开折叠高级设置时按需读取 /setting/advanced 并仅提交 OAuth 与百度 AppID 字段', async () => {
-    const { wrapper, http, save } = await mountSettings()
-
-    // 折叠态不请求 /setting/advanced
-    expect(http.get).toHaveBeenCalledTimes(1)
-
-    // 展开后读取高级设置
-    await wrapper.get('.transfer-advanced-collapse .el-collapse-item__header').trigger('click')
-    await flushPromises()
-    expect(http.get).toHaveBeenCalledWith(`${SERVER_URL}/setting/advanced`)
-
-    const authInput = wrapper.get<HTMLInputElement>('input[aria-label="115 授权中转地址"]')
-    const newAuthInput = wrapper.get<HTMLInputElement>('input[aria-label="新版授权中转地址"]')
-    const appIdInput = wrapper.get<HTMLInputElement>('input[aria-label="百度网盘 AppID"]')
-    expect(authInput.element.value).toBe('https://auth.example.com')
-    expect(newAuthInput.element.value).toBe('https://auth-v2.example.com')
-    expect(appIdInput.element.value).toBe('initial-app-id')
-
-    // 非法 URL 本地拦截不发请求
-    await authInput.setValue('ftp://invalid.example.com')
-    await save()
-    await vi.advanceTimersByTimeAsync(100)
-    expect(http.post).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('只支持 HTTP 或 HTTPS')
-
-    // 仅改高级设置时只调用 /setting/advanced，且不传 cache_size_mb / log_level
-    await authInput.setValue('https://custom-auth.example.com')
-    await appIdInput.setValue('custom-baidu-app-id')
-    await save()
-
-    expect(http.post).toHaveBeenCalledExactlyOnceWith(
-      `${SERVER_URL}/setting/advanced`,
-      {
-        auth_server: 'https://custom-auth.example.com',
-        new_auth_server: 'https://auth-v2.example.com',
-        baidupan_app_id: 'custom-baidu-app-id',
-      },
-      expect.any(Object),
-    )
-    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
-  })
-
-  it('同时修改传输策略与高级设置时若高级设置保存失败，保留已保存传输策略事实与未保存高级草稿', async () => {
-    const { wrapper, http, findFormItem, save } = await mountSettings()
-    await wrapper.get('.transfer-advanced-collapse .el-collapse-item__header').trigger('click')
-    await flushPromises()
-
-    findFormItem('百度网盘接口每秒请求数量')
-      .getComponent({ name: 'ElInputNumber' })
-      .vm.$emit('update:modelValue', 6)
-    await wrapper.get('input[aria-label="百度网盘 AppID"]').setValue('failed-app-id')
-
-    http.post.mockImplementation(async (url: string, payload: Record<string, unknown>) => {
-      if (url.endsWith('/setting/transfer-providers')) {
-        return {
-          status: 200,
-          data: {
-            status: 200,
-            message: '网盘与传输策略已更新',
-            data: { ...existingSettings, ...payload },
-          },
-        }
-      }
-      return {
-        status: 500,
-        data: {
-          status: 500,
-          message: '高级设置写入失败',
-          data: null,
-          error_code: 'INTERNAL_ERROR',
-          instance: '/request-errors/TransferAdvFail000000001',
-        },
-      }
-    })
-
-    await save()
-    expect(ElNotification.error).toHaveBeenCalledWith(
-      expect.objectContaining({
-        title: '部分配置未保存',
-        message: expect.stringContaining('网盘与传输策略已更新'),
-        duration: 0,
-      }),
-    )
-    expect(
-      (vi.mocked(ElNotification.error).mock.calls[0]?.[0] as { message?: string })?.message,
-    ).toContain('高级设置写入失败')
-    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
-    expect(wrapper.get<HTMLInputElement>('input[aria-label="百度网盘 AppID"]').element.value).toBe(
-      'failed-app-id',
-    )
-  })
-
   it('显示后端保存失败的原因，并允许重新保存', async () => {
     const { wrapper, http, save } = await mountSettings({ upload_threads: 3 })
     http.post.mockResolvedValueOnce({
       data: {
         status: 500,
-        message: '更新网盘与传输策略失败',
+        message: '更新并发与限流设置失败',
         data: null,
         instance: '/request-errors/ComponentTestFailure0001',
         error_code: 'TEST_REQUEST_FAILED',
@@ -385,7 +268,7 @@ describe('AppThreadSettings 网盘与传输策略', () => {
     expect(ElNotification.error).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '保存失败',
-        message: expect.stringContaining('更新网盘与传输策略失败'),
+        message: expect.stringContaining('更新并发与限流设置失败'),
         duration: 0,
       }),
     )

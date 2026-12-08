@@ -117,7 +117,7 @@ AI 识别连接测试通过错误链识别上游等待超时，返回 `504 / UPS
    - `GET/POST /api/setting/access-security`（仅浏览器会话）：`trusted_origins` 与 `trusted_proxies`。
    - `GET/POST /api/setting/network` 与 `POST /api/setting/network/test`（写入／测试仅浏览器会话；兼容别名 `/api/setting/http-proxy`、`/api/setting/test-http-proxy`）：出站代理 `outbound_proxy_url` 与自定义 `github_mirror_url`。
    - `GET/POST /api/setting/emby-config`、`GET/POST /api/setting/jellyfin-config`、`GET/POST /api/setting/fnos-proxy`（写入仅浏览器会话）：媒体库与反代配置；其中 `emby-config` 支持内嵌 `proxy_options` 与 `custom_assets` 并即时热应用至 Emby 302。
-   - `GET/POST /api/setting/advanced`（仅浏览器会话）：`cache_size_bytes` / `cache_size_mb`（实时 `db.Cache.Resize()`）、`auth_server`、`new_auth_server`、`baidupan_app_id` 与 `log_level`；另有 `GET/POST /api/setting/log` 与 `/api/setting/notification/*` 管理日志轮转和通知渠道／规则。
+   - `GET/POST /api/setting/advanced`（仅浏览器会话）：`cache_size_bytes` / `cache_size_mb`（实时 `db.Cache.Resize()`）与 `log_level`；另有 `GET/POST /api/setting/log` 与 `/api/setting/notification/*` 管理日志轮转和通知渠道／规则。
 2. **目录监控与同步／刮削规范路由与字段**：
    - 目录监控独立管理使用 8 个 `/api/directory-uploads*` 规范路由，同步目录删除使用 `DELETE /api/sync/path/:id?directory_upload_action=detach|delete`（见 [同步目录与目录监控 API](sync-path-api.md)）。
    - 刮削路径接口统一规范为 `/api/scrape/paths`、`/api/scrape/paths/:id`、`/api/scrape/paths/{start,stop,toggle-cron}` 及 `GET/POST /api/scrape/sync-paths`（修正历史拼写错误）。

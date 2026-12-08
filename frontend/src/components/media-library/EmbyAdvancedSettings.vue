@@ -219,7 +219,7 @@ const canAddAsset = computed(
 
             <SettingRow
               label="下载请求策略"
-              description="控制客户端发起文件下载时的处理方式，默认使用直链重定向。"
+              description="控制客户端发起文件下载时的处理方式，默认使用直链重定向（会校验 Emby 用户下载权限，本地或代理资源回源下载）。"
             >
               <el-radio-group
                 :model-value="proxyOptions.download_strategy"

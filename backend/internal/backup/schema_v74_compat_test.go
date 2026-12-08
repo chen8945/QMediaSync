@@ -651,8 +651,7 @@ func testRestoreFullV74LogicalArchiveToV75(t *testing.T, setup func(*testing.T) 
 	if settings.DownloadThreads != 5 || settings.FileDetailThreads != 4 || settings.HttpProxy != "http://proxy.v74.invalid:7890" ||
 		settings.MinVideoSize != 100 || settings.BaiduPanApiQPS != 3 || settings.CacheSizeBytes != db.DefaultCacheSizeBytes ||
 		settings.LogLevel != "info" || settings.LogMaxSizeMB != 10 || settings.LogMaxBackups != 15 || settings.LogMaxAgeDays != 7 ||
-		settings.TrustedProxiesJSON != wantDefaults.TrustedProxiesJSON || settings.AuthServer != wantDefaults.AuthServer ||
-		settings.NewAuthServer != wantDefaults.NewAuthServer || settings.BaiduPanAppID != wantDefaults.BaiduPanAppID || settings.GithubMirrorURL != "" {
+		settings.TrustedProxiesJSON != wantDefaults.TrustedProxiesJSON || settings.GithubMirrorURL != "" {
 		t.Fatalf("settings v74 -> v75 conversion mismatch: %+v", settings)
 	}
 
@@ -1239,4 +1238,49 @@ func TestDetectLegacyArchiveVersionShortCircuitsMultipleRows(t *testing.T) {
 			t.Fatalf("expected preflight ErrArchiveInvalid before maintenance, err=%v result=%+v", err, GetRunningResult())
 		}
 	})
+}
+
+func TestRestoreSettingsIgnoresLegacyOAuthColumns(t *testing.T) {
+	conn := setupBackupTest(t)
+	models.AllTables = []any{&models.Migrator{}, &models.Settings{}}
+	if err := conn.AutoMigrate(models.AllTables...); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. normalizeRestoreRow 自动丢弃目标模型不存在的遗留列。
+	table, err := newRestoreTable(conn, &models.Settings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	normalized := normalizeRestoreRow(table.schema, map[string]any{
+		"id":               int64(1),
+		"cache_size_bytes": int64(32 * 1024 * 1024),
+		"auth_server":      "https://auth.legacy.invalid",
+		"new_auth_server":  "https://oauth.legacy.invalid",
+		"baidupan_app_id":  "LegacyApp",
+	})
+	for _, removedCol := range []string{"auth_server", "new_auth_server", "baidupan_app_id"} {
+		if _, exists := normalized[removedCol]; exists {
+			t.Fatalf("normalizeRestoreRow should ignore removed column %q: %+v", removedCol, normalized)
+		}
+	}
+	if normalized["cache_size_bytes"] != int64(32*1024*1024) {
+		t.Fatalf("normalizeRestoreRow dropped valid cache_size_bytes: %+v", normalized)
+	}
+
+	// 2. 旧无清单 Settings.json 携带 auth_server / new_auth_server / baidupan_app_id 时安全忽略并成功恢复。
+	archive := writeBackupArchive(t, map[string]string{
+		"Migrator.json": `{"id":1,"schema_version":75}` + "\n",
+		"Settings.json": `{"id":1,"cache_size_bytes":33554432,"log_level":"warn","auth_server":"https://auth.legacy.invalid","new_auth_server":"https://oauth.legacy.invalid","baidupan_app_id":"LegacyApp"}` + "\n",
+	}, zip.Deflate)
+	if err := Restore(archive); err != nil {
+		t.Fatalf("Restore with legacy OAuth settings columns failed: %v", err)
+	}
+	var got models.Settings
+	if err := conn.First(&got, 1).Error; err != nil {
+		t.Fatalf("load restored settings failed: %v", err)
+	}
+	if got.CacheSizeBytes != 32*1024*1024 || got.LogLevel != "warn" {
+		t.Fatalf("restored settings mismatch: %+v", got)
+	}
 }

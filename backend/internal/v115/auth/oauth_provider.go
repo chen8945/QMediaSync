@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"qmediasync/internal/configruntime"
 	"qmediasync/internal/helpers"
 )
 
@@ -66,26 +65,24 @@ func defaultOAuthHTTPClient() *http.Client {
 
 type relayOAuthProvider struct{}
 
-func currentAuthServer() string {
-	snap := configruntime.Current()
-	if snap.Generation > 0 && strings.TrimSpace(snap.Advanced.AuthServer) != "" {
-		return snap.Advanced.AuthServer
+var (
+	// authServerURL 与 newAuthServerURL 供单元测试覆写；留空时动态读取 helpers.CurrentAuthServer() / helpers.CurrentNewAuthServer()。
+	authServerURL    string
+	newAuthServerURL string
+)
+
+func resolvedAuthServerURL() string {
+	if override := strings.TrimSpace(authServerURL); override != "" {
+		return override
 	}
-	if strings.TrimSpace(helpers.GlobalConfig.AuthServer) != "" {
-		return helpers.GlobalConfig.AuthServer
-	}
-	return snap.Advanced.AuthServer
+	return helpers.CurrentAuthServer()
 }
 
-func currentNewAuthServer() string {
-	snap := configruntime.Current()
-	if snap.Generation > 0 && strings.TrimSpace(snap.Advanced.NewAuthServer) != "" {
-		return snap.Advanced.NewAuthServer
+func resolvedNewAuthServerURL() string {
+	if override := strings.TrimSpace(newAuthServerURL); override != "" {
+		return override
 	}
-	if strings.TrimSpace(helpers.GlobalConfig.NewAuthServer) != "" {
-		return helpers.GlobalConfig.NewAuthServer
-	}
-	return snap.Advanced.NewAuthServer
+	return helpers.CurrentNewAuthServer()
 }
 
 func (provider relayOAuthProvider) BuildAuth(_ context.Context, req OAuthURLRequest) (OAuthURLResult, error) {
@@ -124,9 +121,9 @@ func (provider relayOAuthProvider) BuildAuth(_ context.Context, req OAuthURLRequ
 	if err != nil {
 		return OAuthURLResult{}, err
 	}
-	baseURL := currentAuthServer()
+	baseURL := resolvedAuthServerURL()
 	if req.Provider == ProviderQMediaSync || clientID == BuiltInRelayQMediaSync {
-		baseURL = currentNewAuthServer()
+		baseURL = resolvedNewAuthServerURL()
 	}
 	return OAuthURLResult{AuthURL: fmt.Sprintf("%s/115.php?action=code&state=%s", strings.TrimRight(strings.TrimSpace(baseURL), "/"), stateEncoded)}, nil
 }

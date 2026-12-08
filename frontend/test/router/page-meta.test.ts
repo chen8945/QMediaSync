@@ -74,11 +74,23 @@ describe('页面展示元信息', () => {
     const transferProviders = router.resolve('/settings/transfer-providers')
     expect(transferProviders.name).toBe('settings-transfer-providers')
     expect(transferProviders.meta).toMatchObject({
-      title: '网盘与传输策略',
+      title: '并发与限流',
       requiresAuth: true,
       parent: 'settings',
       showInMenu: true,
     })
+
+    const updateRoute = router.resolve('/settings/update')
+    expect(updateRoute.name).toBe('settings-update')
+    expect(updateRoute.meta).toMatchObject({
+      title: '版本更新',
+      requiresAuth: true,
+      parent: 'settings',
+      icon: 'Refresh',
+      showInMenu: true,
+    })
+    expect(updateRoute.meta.page?.variant).toBe('management')
+    expect(updateRoute.meta.page?.icon).toBe('Refresh')
 
     const scrapeSettings = router.resolve('/settings/scrape')
     expect(scrapeSettings.name).toBe('settings-scrape')
@@ -102,7 +114,6 @@ describe('页面展示元信息', () => {
       '/settings/appearance',
       '/settings/proxy',
       '/settings/log',
-      '/settings/update',
       '/settings/user',
       '/settings/sessions',
       '/settings/api-keys',

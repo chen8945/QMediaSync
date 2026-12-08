@@ -12,7 +12,7 @@
 
 - 主配置为 `config/config.yaml`，兼容旧 `config.yml`。首次启动缺少主配置时会启动配置向导，当前可选择 SQLite 或 PostgreSQL，保存后以原子 `0600` 权限生成最小化引导 `config/config.yaml`。
 - 引导配置文件仅持久化启动期必需项：`httpHost`、`httpsHost`、`db.*`（仅保存 `engine`、`sqliteFile`、`postgresConfig`）、`jwtSecret` 和日志文件路径（`log.app`、`log.v115`、`log.openList`、`log.tmdb`、`log.baiduPan`、`log.syncLogDir`）。已迁移至数据库的运行设置和历史废弃字段在写入时自动剥离。
-- 原位于 YAML 中的运行与业务配置（日志等级与轮转策略、`cacheSize`、`trustedOrigins`、`authServer`、`newAuthServer`、`baiDuPanAppId`）以及 `emby302.*` 和磁盘 `custom-js/`、`custom-css/` 已迁入数据库 `settings` 与 `media_server_configs`（`74 → 75` 升级事务内自动导入，提交后再尽力将 `config.yaml` 原子重写为 `0600` 最小引导格式；只读文件系统写回失败仅记录警告，运行时以数据库和 `configruntime` 快照为准）。旧版本 `strm.*` 与 `log.web` 加载时一律忽略，STRM 全局默认值由程序内置常量提供，并在保存引导配置时剥离。
+- 原位于 YAML 中的运行与业务配置（日志等级与轮转策略、`cacheSize`、`trustedOrigins`）以及 `emby302.*` 和磁盘 `custom-js/`、`custom-css/` 已迁入数据库 `settings` 与 `media_server_configs`（`74 → 75` 升级事务内自动导入，提交后再尽力将 `config.yaml` 原子重写为 `0600` 最小引导格式；只读文件系统写回失败仅记录警告，运行时以数据库和 `configruntime` 快照为准）。旧版本 `strm.*`、`log.web`、`authServer`、`newAuthServer` 与 `baiDuPanAppId` 加载时一律忽略（STRM 全局默认值由程序内置常量提供；OAuth 中转地址与百度网盘应用 ID 默认使用程序内置常量，如需自定义可通过环境变量或 `config/.env` 覆盖），并在升级收敛或保存引导配置时剥离。
 - Web 默认端口：HTTP `12333`、HTTPS `12332`；Emby 302 代理默认端口：HTTP `8095`、HTTPS `8094`。
 - 完整引导字段示例见 [config.yaml](../examples/config.yaml)。示例仅说明引导结构，运行时以实际 `config/config.yaml` 与数据库配置为准。
 - 默认数据库配置为 PostgreSQL。使用 PostgreSQL 时，应单独部署 PostgreSQL 15 及以上，并填写 `db.postgresConfig`；应用二进制和 Docker 镜像均不携带或启动 PostgreSQL 服务。
@@ -40,9 +40,9 @@ fnOS 原生包同样使用上述通用生成和保存逻辑，安装脚本不生
 | 访问与代理 | `settings.{trusted_origins_json, trusted_proxies_json}` | 系统设置 → 账号与安全 → 访问与代理（`GET/POST /api/setting/access-security`） | `trusted_proxies` 默认回环 + RFC1918／ULA 私网段（显式 `[]` 禁用代理头信任）；请求期由 `httpapi.ClientIP`/`RequestScheme`/`IsHTTPS` 无锁读取 `configruntime` 预解析前缀 |
 | 网络代理与更新镜像 | `settings.{outbound_proxy_url, github_mirror_url}` | 系统设置 → 系统运维 → 网络代理（`GET/POST /api/setting/network`、`POST /api/setting/network/test`） | 出站代理支持 `http`/`https`/`socks5`/`socks5h`；`github_mirror_url` 支持前缀或 `{url}` 模板，保存即清缓存并热更新 GitHub 4 级更新通道、百度／OpenList 与通知代理 |
 | Emby 302 运行参数与自定义资源 | `media_server_configs.{proxy_options_json, custom_assets_json}`（`media_server_type='emby'`） | 系统设置 → 媒体库 → Emby → 高级设置（`GET/POST /api/setting/emby-config`） | `proxy_options`（9 项参数，含 `insecure_skip_verify`、`images_original`、`images_quality`、`download_strategy`、`proxy_error_strategy`、`resort_random_items`、`cache_enable`、`cache_expired`、`local_media_root`）与 `custom_assets`（`inline`/`url`、上限 64 条／单条 512 KiB／总计 2 MiB）全部经 `emby302.Service.Apply()` 热生效 |
-| 传输并发与网盘策略 | `settings.{download_qps, upload_threads, v115_api_qps, openlist_qps, openlist_retry, openlist_retry_delay, baidupan_api_qps, file_list_page_size, upload_rapid_wait_*}` | 系统设置 → 网盘与传输策略（`GET/POST /api/setting/transfer-providers`） | 含 `baidupan_api_qps`（默认 `3`，范围 `1`–`10`）、`upload_threads`（默认 `1`，范围 `1`–`10`）、`v115_api_qps`（`2`–`10`）等，保存立即更新对应队列与限流器 |
+| 传输并发与网盘策略 | `settings.{download_qps, upload_threads, v115_api_qps, openlist_qps, openlist_retry, openlist_retry_delay, baidupan_api_qps, file_list_page_size, upload_rapid_wait_*}` | 系统设置 → 并发与限流（`GET/POST /api/setting/transfer-providers`） | 含 `baidupan_api_qps`（默认 `3`，范围 `1`–`10`）、`upload_threads`（默认 `1`，范围 `1`–`10`）、`v115_api_qps`（`2`–`10`）等，保存立即更新对应队列与限流器 |
 | STRM 默认规则与播放加速 | `settings.*`（STRM 字段 + `local_proxy_enabled`、`multi_playback_enabled`、`strm_preload_enabled`、`url_validity_check_*`） | STRM 同步 → STRM 设置（`GET/POST /api/setting/strm-defaults`、`GET/POST /api/setting/playback`） | 双卡片拆分「STRM 生成默认规则」与「STRM 播放与加速」（含 115 播放链接检查）；保存即更新 `configruntime`、播放快照与 Cron |
-| 高级参数与内存缓存 | `settings.{cache_size_bytes, auth_server, new_auth_server, baidupan_app_id}` | 系统设置 → 系统运维 → 高级参数／网盘高级设置（`GET/POST /api/setting/advanced`） | `cache_size_bytes` 默认 `20 MiB`、范围 `8–512 MiB`，保存即触发 `db.Cache.Resize()` 温迁移未过期条目热生效；OAuth 中转地址与 `baidupan_app_id` 请求期动态读取 |
+| 高级参数与内存缓存 | `settings.{cache_size_bytes, log_level}` | 系统设置 → 系统运维 → 高级参数（`GET/POST /api/setting/advanced`） | `cache_size_bytes` 默认 `20 MiB`、范围 `8–512 MiB`，保存即触发 `db.Cache.Resize()` 温迁移未过期条目热生效；支持热更新运行期 `log_level` |
 | 刮削与 AI 多协议 | `scrape_settings.*`（含 `ai_protocol`、`ai_enable_proxy`、`ai_timeout_seconds`） | 刮削整理 → 刮削设置（`/api/scrape/tmdb`、`/api/scrape/ai-settings`） | 支持 4 种通用 AI 协议（`openai_chat`、`openai_responses`、`anthropic_messages`、`gemini`）与出站代理开关，单次任务／测试按快照热生效 |
 
 ### 已有 HTTPS 监听的 TLS 证书热重载
@@ -135,7 +135,7 @@ STRM 名称排除保存于数据库，由全局 STRM 设置和同步目录自定
 
 ## 上传队列并发与网盘速率
 
-「系统设置 → 网盘与传输策略」（`GET/POST /api/setting/transfer-providers`，兼容旧别名 `/api/setting/threads`）统一管理下载／上传并发与各网盘接口请求策略：
+「系统设置 → 并发与限流」（`GET/POST /api/setting/transfer-providers`，兼容旧别名 `/api/setting/threads`）统一管理下载／上传并发与各网盘接口请求策略：
 
 - **同时上传任务数**：保存为数据库 `settings.upload_threads`，默认 `1`，允许 `1` 到 `10` 的整数。它控制同时处理的上传任务数；文件准备、秒传等待、传输和完成处理都占用一个名额，不是每秒请求数，也不单独增加上传缓冲区配置。
 - **百度网盘接口 QPS**：保存为数据库 `settings.baidupan_api_qps`（API 字段 `baidupan_api_qps`），默认 `3`，允许 `1` 到 `10` 的整数；保存后立即调用 `baidupan.SetAPIRateLimit` 热生效。
@@ -154,7 +154,7 @@ STRM 名称排除保存于数据库，由全局 STRM 设置和同步目录自定
 
 - 首页「115 接口监控」的请求数、QPS、QPM、QPH、平均响应时间和限流次数来自 `request_stats` 表，重启后仍按时间窗口聚合展示。
 - 115 请求完成后只把统计记录放入有界内存队列，由固定 worker 每最多 32 条或每 500 毫秒批量写入 `request_stats`；队列容量为 2048，写入压力过高时会丢弃非关键统计并在关闭时记录丢弃数量，不阻塞 API、同步、上传或 Emby worker。统计展示因此属于尽力而为，数据库关闭前会尽量刷完已接收记录。
-- 「系统设置 → 网盘与传输策略」保存 `file_detail_threads` 后会立即更新进程内 115 请求队列；换算后的 QPS、QPM、QPH 对后续请求生效，不需要重启服务。正在处理或已经入队的请求不保证继续使用旧配置。
+- 「系统设置 → 并发与限流」保存 `file_detail_threads` 后会立即更新进程内 115 请求队列；换算后的 QPS、QPM、QPH 对后续请求生效，不需要重启服务。正在处理或已经入队的请求不保证继续使用旧配置。
 - 当前是否限流、等待时间和剩余时间来自进程内 115 请求队列管理器。限流暂停时长为 1 分钟，重启后恢复为未限流。
 - 秒传等待策略保存于 `settings`，由 `upload_rapid_wait_interval_seconds`、`upload_rapid_wait_timeout_seconds`、`upload_rapid_wait_min_size`、`upload_rapid_wait_force_size` 和 `upload_rapid_wait_skip_upload` 控制。间隔只控制重试频率，超时字段才是最大等待上限。
 - 115 直链缓存有效性检查已归位到「STRM 同步 → STRM 设置」的「STRM 播放与加速」卡片（`GET/POST /api/setting/playback`，兼容旧接口），保存于 `settings`，默认开启，默认总超时为 3 秒、范围为 1 到 9 秒。它只影响缓存 URL 的 HEAD 检查；百度网盘和 OpenList 不使用这套机制。
@@ -441,5 +441,6 @@ STRM 预加载沿用主程序日志和全局等级：`INFO` 仅在设置保存�
 - 两步验证等本机敏感数据使用首次启动自动生成的 `config/encryption.key`。`jwtSecret` 为空或仍为公开默认值时会生成 32 字节随机密钥并写回配置；修改它会使现有登录 Cookie 失效。
 - 数据库 ZIP 不包含配置文件或 `encryption.key`。迁移须保留整个原 `config/`，在启动前安装原密钥；备份恢复不重新加密 TOTP，缺失原密钥不能由数据库备份补回。迁移和重启步骤见[数据库运维](database.md#备份)。
 - OAuth 中转使用 `OAUTH_RELAY_ENCRYPTION_KEY`，可由 `main.OAuthRelayEncryptionKey` ldflags 或环境变量 / `config/.env` 注入，环境变量优先。
+- OAuth 中转地址与百度网盘默认应用标识默认使用程序内置常量（`AUTH_SERVER` 默认 `https://api.mqfamily.top`、`NEW_AUTH_SERVER` 默认 `https://oauth.qmediasync.cn`、`BAIDUPAN_APP_ID` 默认 `QMediaSync`）；如需对接自建中转或自定义应用，可通过环境变量或 `config/.env` 覆盖（优先级与 `OAUTH_RELAY_ENCRYPTION_KEY` 一致：`config/.env` > 进程环境变量 > 内置默认值，留空时回退默认值，修改后需重启进程生效）。
 
 浏览器 Cookie、CSRF、初始化管理员、API Key 和可信来源等安全契约见 [认证会话](../architecture/authentication-sessions.md)。

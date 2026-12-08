@@ -147,6 +147,7 @@ describe('网络代理与 GitHub 更新镜像请求反馈', () => {
 
     expect(wrapper.text()).toContain('自定义加速镜像')
     expect(wrapper.text()).toContain('https://mirror.example.com/{url}')
+    expect(wrapper.get('.builtin-mirror-hint').text()).toContain('https://builtin.example.com')
     await proxyInput().setValue(privateURL)
 
     postReply.mockResolvedValueOnce({
