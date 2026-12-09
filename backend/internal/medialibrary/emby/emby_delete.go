@@ -44,15 +44,22 @@ func CaptureEmbyDeletionTx(tx *gorm.DB, kind models.MediaServerType, serverID, i
 	return captureEmbyDeletionTx(tx, kind, serverID, itemID, itemType, nil)
 }
 
-func captureEmbyDeletionTx(tx *gorm.DB, kind models.MediaServerType, serverID, itemID, itemType string, excluded map[string]bool) (models.EmbyDeletionInput, error) {
-	input := models.EmbyDeletionInput{MediaServerType: kind, ServerID: serverID, ItemID: itemID, ItemType: itemType, CleanupPolicy: models.CurrentEmbyCleanupPolicy()}
+func validateEmbyDeletionItemIdentity(itemID, itemType string) error {
 	if _, err := models.ParseEmbySnapshotItemID(itemID); err != nil {
-		return input, err
+		return err
 	}
 	switch itemType {
 	case "Movie", "Episode", "Video", "Season", "Series":
+		return nil
 	default:
-		return input, ErrEmbyDeleteUnsupported
+		return ErrEmbyDeleteUnsupported
+	}
+}
+
+func captureEmbyDeletionTx(tx *gorm.DB, kind models.MediaServerType, serverID, itemID, itemType string, excluded map[string]bool) (models.EmbyDeletionInput, error) {
+	input := models.EmbyDeletionInput{MediaServerType: kind, ServerID: serverID, ItemID: itemID, ItemType: itemType, CleanupPolicy: models.CurrentEmbyCleanupPolicy()}
+	if err := validateEmbyDeletionItemIdentity(itemID, itemType); err != nil {
+		return input, err
 	}
 	state, err := models.LockEmbyIndexStateTx(tx, kind)
 	if err != nil {
@@ -62,9 +69,17 @@ func captureEmbyDeletionTx(tx *gorm.DB, kind models.MediaServerType, serverID, i
 	if err != nil {
 		return input, err
 	}
+	return captureEmbyDeletionLockedTx(tx, state, config, kind, serverID, itemID, itemType, excluded)
+}
+
+func captureEmbyDeletionLockedTx(tx *gorm.DB, state *models.EmbyIndexState, config *models.MediaServerConfig, kind models.MediaServerType, serverID, itemID, itemType string, excluded map[string]bool) (models.EmbyDeletionInput, error) {
+	input := models.EmbyDeletionInput{MediaServerType: kind, ServerID: serverID, ItemID: itemID, ItemType: itemType, CleanupPolicy: models.CurrentEmbyCleanupPolicy()}
+	if err := validateEmbyDeletionItemIdentity(itemID, itemType); err != nil {
+		return input, err
+	}
 	input.ServerConfigKey = models.EmbyServerConfigIdentity(config)
 	input.Authorized = config.Enabled && config.SyncEnabled && config.DeleteNetdiskEnabled
-	if serverID == "" || serverID != state.ServerID || state.ServerConfigKey != input.ServerConfigKey {
+	if serverID == "" || state == nil || serverID != state.ServerID || state.ServerConfigKey != input.ServerConfigKey {
 		return input, ErrEmbyIdentityAmbiguous
 	}
 	// 当前索引可能已由完整扫描清理；保留的 state→evidence 仍是唯一可用的历史身份。
@@ -106,16 +121,35 @@ func captureEmbyDeletionTx(tx *gorm.DB, kind models.MediaServerType, serverID, i
 			selected[owner.Item.ItemId] = true
 		}
 	}
+	type ownerLinkKey struct {
+		itemID     string
+		snapshotID uint
+	}
+	linksByOwner := map[ownerLinkKey][]models.EmbyMediaSyncFile{}
+	selectedIDs := make([]string, 0, len(selected))
+	for _, owner := range owners {
+		if selected[owner.Item.ItemId] {
+			selectedIDs = append(selectedIDs, owner.Item.ItemId)
+		}
+	}
+	if len(selectedIDs) > 0 {
+		for batch := range slices.Chunk(selectedIDs, 500) {
+			var allLinks []models.EmbyMediaSyncFile
+			if err := tx.Where("media_server_type = ? AND item_id IN ?", kind, batch).Order("id").Find(&allLinks).Error; err != nil {
+				return input, err
+			}
+			for _, link := range allLinks {
+				link.PickCode = models.SanitizeEmbyEvidencePath(link.PickCode)
+				key := ownerLinkKey{itemID: link.EmbyItemId, snapshotID: link.SnapshotID}
+				linksByOwner[key] = append(linksByOwner[key], link)
+			}
+		}
+	}
 	for _, owner := range owners {
 		if !selected[owner.Item.ItemId] {
 			continue
 		}
-		if err := tx.Where("media_server_type = ? AND item_id = ? AND snapshot_id = ?", kind, owner.Item.ItemId, owner.Evidence.ID).Find(&owner.Links).Error; err != nil {
-			return input, err
-		}
-		for i := range owner.Links {
-			owner.Links[i].PickCode = models.SanitizeEmbyEvidencePath(owner.Links[i].PickCode)
-		}
+		owner.Links = linksByOwner[ownerLinkKey{itemID: owner.Item.ItemId, snapshotID: owner.Evidence.ID}]
 		input.Owners = append(input.Owners, owner)
 		metadata, err := DecodeEmbyMetadata(owner.Evidence.SidecarsJSON)
 		if err != nil {
@@ -137,6 +171,19 @@ func captureEmbyDeletionTx(tx *gorm.DB, kind models.MediaServerType, serverID, i
 	if len(input.Owners) == 0 {
 		input.Issues = append(input.Issues, "no_confirmed_item_evidence")
 	}
+	// 事务内已持有 EmbyIndexState 排他锁，冻结同目录兄弟视频时复用本地读缓存以消除重复查根与账号。
+	if err := captureEmbyDeletionDirectoryVideosTx(tx, config, &input); err != nil {
+		return input, err
+	}
+	input.DirectoryScopes, err = CaptureEmbyDirectoryScopesTx(tx, input)
+	if err != nil {
+		return input, err
+	}
+	return input, nil
+}
+
+func captureEmbyDeletionDirectoryVideosTx(tx *gorm.DB, config *models.MediaServerConfig, input *models.EmbyDeletionInput) error {
+	freezeTx := tx.Set(embyApplyCacheKey, newEmbyReadCache(config)).Session(&gorm.Session{})
 	dirs := map[string]bool{}
 	for _, owner := range input.Owners {
 		for _, file := range owner.Files {
@@ -146,28 +193,19 @@ func captureEmbyDeletionTx(tx *gorm.DB, kind models.MediaServerType, serverID, i
 			}
 			dirs[key] = true
 			var siblings []models.SyncFile
-			if err := tx.Where("source_type = ? AND account_id = ? AND remote_dir_path = ?", file.SourceType, file.AccountID, file.Path).Find(&siblings).Error; err != nil {
-				return input, err
+			if err := tx.Where("source_type = ? AND account_id = ? AND remote_dir_path = ? AND is_video = ?", file.SourceType, file.AccountID, file.Path, true).Find(&siblings).Error; err != nil {
+				return err
 			}
 			for _, sibling := range siblings {
-				if !sibling.IsVideo && !sibling.IsMeta {
-					continue
-				}
-				frozen, err := freezeEmbyFile(tx, sibling, "", sibling.LocalFilePath)
+				frozen, err := freezeEmbyFile(freezeTx, sibling, "", sibling.LocalFilePath)
 				if err != nil {
-					return input, err
+					return err
 				}
-				if sibling.IsVideo {
-					input.DirectoryVideos = append(input.DirectoryVideos, frozen)
-				}
+				input.DirectoryVideos = append(input.DirectoryVideos, frozen)
 			}
 		}
 	}
-	input.DirectoryScopes, err = CaptureEmbyDirectoryScopesTx(tx, input)
-	if err != nil {
-		return input, err
-	}
-	return input, nil
+	return nil
 }
 
 // EmbyDeletionFileKey 将同账号、同物理代际去重，不依赖重复同步目录的账本行号。
@@ -235,6 +273,13 @@ func BuildEmbyDeletionPlanWithSupplements(ctx context.Context, input models.Emby
 			return plan, err
 		}
 	}
+	if err := addEmbyDeletionSidecarTargets(ctx, input, &plan, byKey, factory); err != nil {
+		return plan, err
+	}
+	return plan, nil
+}
+
+func addEmbyDeletionSidecarTargets(ctx context.Context, input models.EmbyDeletionInput, plan *models.EmbyDeletionPlan, byKey map[string]int, factory EmbyDeleteProviderFactory) error {
 	// 已获目录授权的成员无需再逐层列出旁车。文件模式仍核对完整同级清单。
 	type directory struct {
 		file    models.EmbyFrozenFile
@@ -259,7 +304,7 @@ func BuildEmbyDeletionPlanWithSupplements(ctx context.Context, input models.Emby
 	for _, key := range keys {
 		dir := dirs[key]
 		if err := ctx.Err(); err != nil {
-			return plan, err
+			return err
 		}
 		provider, err := factory(dir.file)
 		if err != nil {
@@ -285,7 +330,7 @@ func BuildEmbyDeletionPlanWithSupplements(ctx context.Context, input models.Emby
 			if remote.IsDir || !embyKnownSidecar(remote.FileName) {
 				continue
 			}
-			refs, exclusive := embySidecarOwners(remote.FileName, videos, embyDirectoryTargets(plan, dir.file))
+			refs, exclusive := embySidecarOwners(remote.FileName, videos, embyDirectoryTargets(*plan, dir.file))
 			if !exclusive {
 				continue
 			}
@@ -299,14 +344,14 @@ func BuildEmbyDeletionPlanWithSupplements(ctx context.Context, input models.Emby
 				if frozen.Reason != "" || !embyRemoteMatches(frozen, remote) {
 					continue
 				}
-				key := EmbyDeletionFileKey(frozen)
-				if _, exists := byKey[key]; exists {
+				fileKey := EmbyDeletionFileKey(frozen)
+				if _, exists := byKey[fileKey]; exists {
 					matched = true
 					break
 				}
 				matched = true
-				byKey[key] = len(plan.Targets)
-				plan.Targets = append(plan.Targets, models.EmbyDeletionTarget{Key: key, Kind: "sidecar", File: frozen, Owners: refs, DirectoryVideos: videos})
+				byKey[fileKey] = len(plan.Targets)
+				plan.Targets = append(plan.Targets, models.EmbyDeletionTarget{Key: fileKey, Kind: "sidecar", File: frozen, Owners: refs, DirectoryVideos: videos})
 				break
 			}
 			if !matched {
@@ -321,7 +366,7 @@ func BuildEmbyDeletionPlanWithSupplements(ctx context.Context, input models.Emby
 			}
 		}
 	}
-	return plan, nil
+	return nil
 }
 
 // ConfirmEmbyDeletionPlanInventory 在首次清单失败时，仅按已冻结的原对象 ID 确认缺失。
@@ -597,9 +642,42 @@ func embyRemoteMatches(file models.EmbyFrozenFile, remote models.EmbyRemoteFile)
 	return known
 }
 
+type embyDeletionValidateCacheKey struct{}
+
+// embyDeletionValidateCache 仅在单次同步校验循环内复用配置、owner 证据、根路径与账号，
+// 绝不跨越任何网络请求或发送守卫边界。
+type embyDeletionValidateCache struct {
+	configChecked bool
+	config        *models.MediaServerConfig
+	configErr     error
+	owners        map[models.EmbyDeletionOwnerRef]error
+	rootsBySource map[embyDirectoryAccount][]models.SyncPath
+	applyCache    *embyApplyCache
+}
+
+func withEmbyDeletionValidateCache(ctx context.Context) context.Context {
+	return context.WithValue(ctx, embyDeletionValidateCacheKey{}, &embyDeletionValidateCache{
+		owners:        map[models.EmbyDeletionOwnerRef]error{},
+		rootsBySource: map[embyDirectoryAccount][]models.SyncPath{},
+	})
+}
+
 func validateEmbyDeletionTarget(ctx context.Context, plan models.EmbyDeletionPlan, target models.EmbyDeletionTarget) error {
 	conn := db.Db.WithContext(ctx)
-	config, err := validateEmbyDeletionContext(conn, plan.Input)
+	vcache, _ := ctx.Value(embyDeletionValidateCacheKey{}).(*embyDeletionValidateCache)
+	var config *models.MediaServerConfig
+	var err error
+	if vcache != nil && vcache.configChecked {
+		config, err = vcache.config, vcache.configErr
+	} else {
+		config, err = validateEmbyDeletionContext(conn, plan.Input)
+		if vcache != nil {
+			vcache.configChecked, vcache.config, vcache.configErr = true, config, err
+			if err == nil {
+				vcache.applyCache = newEmbyReadCache(config)
+			}
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -609,53 +687,8 @@ func validateEmbyDeletionTarget(ctx context.Context, plan models.EmbyDeletionPla
 	if err := validateEmbyTargetSourceBindings(conn, config, plan, target); err != nil {
 		return err
 	}
-	physicalEvidenceFound := false
-	sidecarEvidenceFound := false
-	for _, ref := range target.Owners {
-		found := false
-		for _, owner := range plan.Input.Owners {
-			if embyOwnerRef(owner) != ref {
-				continue
-			}
-			found = true
-			if err := validateEmbyDeletionOwnerEvidence(conn, plan.Input, owner, false); err != nil {
-				return err
-			}
-			evidence := owner.Evidence
-			metadata, err := DecodeEmbyMetadata(evidence.SidecarsJSON)
-			if err != nil {
-				return err
-			}
-			bound := slices.ContainsFunc(target.SourceBindings, func(binding models.EmbyDeletionSupplement) bool { return binding.Owner == ref })
-			if target.Kind == "video" && !bound && !slices.ContainsFunc(owner.Files, func(file models.EmbyFrozenFile) bool { return EmbyDeletionFileKey(file) == target.Key }) {
-				return ErrEmbyIdentityAmbiguous
-			}
-			if target.Kind == "sidecar" {
-				if slices.Contains(metadata.ExclusiveFiles, target.File) {
-					sidecarEvidenceFound = true
-				}
-			}
-			if slices.Contains(owner.Files, target.File) {
-				physicalEvidenceFound = true
-			}
-			if bound && target.File.ExternalSource {
-				physicalEvidenceFound = true
-			}
-		}
-		if !found {
-			return ErrEmbyIdentityAmbiguous
-		}
-	}
-	if target.Kind == "sidecar" {
-		if !sidecarEvidenceFound || !slices.Contains(plan.Input.Sidecars, target.File) {
-			return ErrEmbyIdentityAmbiguous
-		}
-	} else if target.Kind == "scoped_metadata" {
-		if err := validateEmbyScopedDeletionTarget(ctx, plan, target); err != nil {
-			return err
-		}
-	} else if target.Kind != "video" || !physicalEvidenceFound {
-		return ErrEmbyDeleteUnsupported
+	if err := validateEmbyDeletionTargetOwners(ctx, conn, vcache, plan, target); err != nil {
+		return err
 	}
 	file := target.File
 	switch file.SourceType {
@@ -668,36 +701,8 @@ func validateEmbyDeletionTarget(ctx context.Context, plan models.EmbyDeletionPla
 		return ErrEmbyDeleteUnsupported
 	}
 	if !file.ExternalSource {
-		var current models.SyncFile
-		if file.SyncFileID == 0 || file.SyncPathID == 0 {
-			return ErrEmbyIdentityAmbiguous
-		}
-		if err := conn.First(&current, file.SyncFileID).Error; err != nil {
+		if err := validateEmbyManagedDeletionSyncFile(conn, vcache, config, target); err != nil {
 			return err
-		}
-		if current.FileType == cloudtypes.TypeDir || target.Kind == "video" && !current.IsVideo || (target.Kind == "sidecar" || target.Kind == "scoped_metadata") && (!current.IsMeta || current.IsVideo) {
-			return ErrEmbyIdentityAmbiguous
-		}
-		itemPath := file.LocalFilePath
-		var referenceConfig *models.MediaServerConfig
-		if file.Reference.EmbyPath != "" {
-			if err := validateEmbySTRMReferenceTx(conn, config, file.Reference); err != nil {
-				return err
-			}
-			itemPath = file.Reference.EmbyPath
-			referenceConfig = config
-		} else if target.Kind == "video" {
-			currentReference := ResolveEmbySTRMReference(config, itemPath)
-			if currentReference.LocalRoot != "" || currentReference.Reason != "" {
-				return ErrEmbySnapshotStale
-			}
-		}
-		frozen, err := freezeEmbyFile(conn, current, file.SourceID, itemPath, referenceConfig)
-		if err != nil {
-			return err
-		}
-		if !embyFrozenFileMatchesCurrent(frozen, file) || frozen.Reason != "" {
-			return fmt.Errorf("%w: 当前记录、账号或同步目录已变化", ErrEmbyDeleteUnverified)
 		}
 	}
 	directory, validDirectory := models.EmbyRemoteDirectory(file.Path)
@@ -705,7 +710,17 @@ func validateEmbyDeletionTarget(ctx context.Context, plan models.EmbyDeletionPla
 		return ErrEmbyIdentityAmbiguous
 	}
 	var roots []models.SyncPath
-	if err := conn.Where("source_type = ? AND account_id = ?", file.SourceType, file.AccountID).Find(&roots).Error; err != nil {
+	rootKey := embyDirectoryAccount{Source: file.SourceType, ID: file.AccountID}
+	if vcache != nil {
+		if cachedRoots, ok := vcache.rootsBySource[rootKey]; ok {
+			roots = cachedRoots
+		} else {
+			if err := conn.Where("source_type = ? AND account_id = ?", file.SourceType, file.AccountID).Find(&roots).Error; err != nil {
+				return err
+			}
+			vcache.rootsBySource[rootKey] = roots
+		}
+	} else if err := conn.Where("source_type = ? AND account_id = ?", file.SourceType, file.AccountID).Find(&roots).Error; err != nil {
 		return err
 	}
 	full := path.Join(directory, file.FileName)
@@ -739,6 +754,107 @@ func validateEmbyDeletionTarget(ctx context.Context, plan models.EmbyDeletionPla
 	return nil
 }
 
+func validateEmbyDeletionTargetOwners(ctx context.Context, conn *gorm.DB, vcache *embyDeletionValidateCache, plan models.EmbyDeletionPlan, target models.EmbyDeletionTarget) error {
+	physicalEvidenceFound := false
+	sidecarEvidenceFound := false
+	for _, ref := range target.Owners {
+		found := false
+		for _, owner := range plan.Input.Owners {
+			if embyOwnerRef(owner) != ref {
+				continue
+			}
+			found = true
+			if vcache != nil {
+				if cachedErr, ok := vcache.owners[ref]; ok {
+					if cachedErr != nil {
+						return cachedErr
+					}
+				} else {
+					ownerErr := validateEmbyDeletionOwnerEvidence(conn, plan.Input, owner, false)
+					vcache.owners[ref] = ownerErr
+					if ownerErr != nil {
+						return ownerErr
+					}
+				}
+			} else if err := validateEmbyDeletionOwnerEvidence(conn, plan.Input, owner, false); err != nil {
+				return err
+			}
+			metadata, err := DecodeEmbyMetadata(owner.Evidence.SidecarsJSON)
+			if err != nil {
+				return err
+			}
+			bound := slices.ContainsFunc(target.SourceBindings, func(binding models.EmbyDeletionSupplement) bool { return binding.Owner == ref })
+			if target.Kind == "video" && !bound && !slices.ContainsFunc(owner.Files, func(file models.EmbyFrozenFile) bool { return EmbyDeletionFileKey(file) == target.Key }) {
+				return ErrEmbyIdentityAmbiguous
+			}
+			if target.Kind == "sidecar" && slices.Contains(metadata.ExclusiveFiles, target.File) {
+				sidecarEvidenceFound = true
+			}
+			if slices.Contains(owner.Files, target.File) || bound && target.File.ExternalSource {
+				physicalEvidenceFound = true
+			}
+		}
+		if !found {
+			return ErrEmbyIdentityAmbiguous
+		}
+	}
+	switch target.Kind {
+	case "sidecar":
+		if !sidecarEvidenceFound || !slices.Contains(plan.Input.Sidecars, target.File) {
+			return ErrEmbyIdentityAmbiguous
+		}
+	case "scoped_metadata":
+		return validateEmbyScopedDeletionTarget(ctx, plan, target)
+	case "video":
+		if !physicalEvidenceFound {
+			return ErrEmbyDeleteUnsupported
+		}
+	default:
+		return ErrEmbyDeleteUnsupported
+	}
+	return nil
+}
+
+func validateEmbyManagedDeletionSyncFile(conn *gorm.DB, vcache *embyDeletionValidateCache, config *models.MediaServerConfig, target models.EmbyDeletionTarget) error {
+	file := target.File
+	if file.SyncFileID == 0 || file.SyncPathID == 0 {
+		return ErrEmbyIdentityAmbiguous
+	}
+	var current models.SyncFile
+	if err := conn.First(&current, file.SyncFileID).Error; err != nil {
+		return err
+	}
+	if current.FileType == cloudtypes.TypeDir || target.Kind == "video" && !current.IsVideo || (target.Kind == "sidecar" || target.Kind == "scoped_metadata") && (!current.IsMeta || current.IsVideo) {
+		return ErrEmbyIdentityAmbiguous
+	}
+	itemPath := file.LocalFilePath
+	var referenceConfig *models.MediaServerConfig
+	if file.Reference.EmbyPath != "" {
+		if err := validateEmbySTRMReferenceTx(conn, config, file.Reference); err != nil {
+			return err
+		}
+		itemPath = file.Reference.EmbyPath
+		referenceConfig = config
+	} else if target.Kind == "video" {
+		currentReference := ResolveEmbySTRMReference(config, itemPath)
+		if currentReference.LocalRoot != "" || currentReference.Reason != "" {
+			return ErrEmbySnapshotStale
+		}
+	}
+	freezeConn := conn
+	if vcache != nil && vcache.applyCache != nil {
+		freezeConn = conn.Set(embyApplyCacheKey, vcache.applyCache).Session(&gorm.Session{})
+	}
+	frozen, err := freezeEmbyFile(freezeConn, current, file.SourceID, itemPath, referenceConfig)
+	if err != nil {
+		return err
+	}
+	if !embyFrozenFileMatchesCurrent(frozen, file) || frozen.Reason != "" {
+		return fmt.Errorf("%w: 当前记录、账号或同步目录已变化", ErrEmbyDeleteUnverified)
+	}
+	return nil
+}
+
 func embyFrozenFileMatchesCurrent(current, frozen models.EmbyFrozenFile) bool {
 	if current == frozen {
 		return true
@@ -754,77 +870,191 @@ func embyFrozenFileMatchesCurrent(current, frozen models.EmbyFrozenFile) bool {
 	return false
 }
 
+type embyLinkDeleteSpec struct {
+	id         uint
+	itemID     string
+	snapshotID uint
+	syncFileID uint
+}
+
+func deleteEmbyOwnerLinksBatchTx(tx *gorm.DB, kind models.MediaServerType, links []embyLinkDeleteSpec) error {
+	for chunk := range slices.Chunk(links, 100) {
+		ids := make([]uint, 0, len(chunk))
+		predicates := make([]string, 0, len(chunk))
+		args := make([]any, 0, len(chunk)*4)
+		for _, l := range chunk {
+			ids = append(ids, l.id)
+			predicates = append(predicates, "(id = ? AND item_id = ? AND snapshot_id = ? AND sync_file_id = ?)")
+			args = append(args, l.id, l.itemID, l.snapshotID, l.syncFileID)
+		}
+		if err := tx.Where("media_server_type = ? AND id IN ?", kind, ids).
+			Where(strings.Join(predicates, " OR "), args...).
+			Delete(&models.EmbyMediaSyncFile{}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func deleteEmbyMediaItemsBatchTx(tx *gorm.DB, kind models.MediaServerType, serverID string, refs []models.EmbyDeletionOwnerRef) error {
+	for chunk := range slices.Chunk(refs, 100) {
+		itemIDs := make([]string, 0, len(chunk))
+		predicates := make([]string, 0, len(chunk))
+		args := make([]any, 0, len(chunk)*3)
+		for _, ref := range chunk {
+			itemIDs = append(itemIDs, ref.ItemID)
+			predicates = append(predicates, "(item_id = ? AND snapshot_id = ? AND generation = ?)")
+			args = append(args, ref.ItemID, ref.SnapshotID, ref.Generation)
+		}
+		if err := tx.Where("media_server_type = ? AND server_id = ? AND item_id IN ?", kind, serverID, itemIDs).
+			Where(strings.Join(predicates, " OR "), args...).
+			Delete(&models.EmbyMediaItem{}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // FinalizeEmbyDeletionPlan 只清理已全部完成的原快照关联，保留其他使用者与不可变历史。
 func FinalizeEmbyDeletionPlan(ctx context.Context, plan models.EmbyDeletionPlan, results []models.EmbyDeletionResult) error {
-	completed := map[string]bool{}
-	for _, result := range results {
-		completed[result.Key] = result.Outcome == models.EmbyDeletionDeleted || result.Outcome == models.EmbyDeletionAlreadyAbsent
-	}
 	return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		state, err := models.LockEmbyIndexStateTx(tx, plan.Input.MediaServerType)
 		if err != nil {
 			return err
 		}
-		if state.ServerID != plan.Input.ServerID || state.ServerConfigKey != plan.Input.ServerConfigKey {
-			return ErrEmbySnapshotStale
+		return finalizeEmbyDeletionPlanLockedTx(tx, state, plan, results)
+	})
+}
+
+func finalizeEmbyDeletionPlanLockedTx(tx *gorm.DB, state *models.EmbyIndexState, plan models.EmbyDeletionPlan, results []models.EmbyDeletionResult) error {
+	completed := make(map[string]bool, len(results))
+	for _, result := range results {
+		completed[result.Key] = result.Outcome == models.EmbyDeletionDeleted || result.Outcome == models.EmbyDeletionAlreadyAbsent
+	}
+	if state == nil || state.ServerID != plan.Input.ServerID || state.ServerConfigKey != plan.Input.ServerConfigKey {
+		return ErrEmbySnapshotStale
+	}
+	config, err := models.ReadMediaLibraryConfigTx(tx, plan.Input.MediaServerType)
+	if err != nil {
+		return err
+	}
+	if models.EmbyServerConfigIdentity(config) != plan.Input.ServerConfigKey {
+		return ErrEmbySnapshotStale
+	}
+	eligible := make([]models.EmbyDeletionOwner, 0, len(plan.Input.Owners))
+	eligibleItemIDs := make([]string, 0, len(plan.Input.Owners))
+	for _, owner := range plan.Input.Owners {
+		if embyOwnerHasPlanningIssue(plan, owner) {
+			continue
 		}
-		config, err := models.ReadMediaLibraryConfigTx(tx, plan.Input.MediaServerType)
-		if err != nil {
+		ref, all, found := embyOwnerRef(owner), true, false
+		for _, target := range plan.Targets {
+			if !slices.Contains(target.Owners, ref) {
+				continue
+			}
+			found = true
+			if !completed[target.Key] {
+				all = false
+				break
+			}
+		}
+		if !all || !found {
+			continue
+		}
+		eligible = append(eligible, owner)
+		eligibleItemIDs = append(eligibleItemIDs, ref.ItemID)
+	}
+	if len(eligible) == 0 {
+		return nil
+	}
+	stateByItem, err := loadEmbyItemStatesByIDTx(tx, plan.Input.MediaServerType, plan.Input.ServerID, eligibleItemIDs)
+	if err != nil {
+		return err
+	}
+	active := make([]models.EmbyDeletionOwner, 0, len(eligible))
+	for _, owner := range eligible {
+		ref := embyOwnerRef(owner)
+		current, ok := stateByItem[ref.ItemID]
+		if !ok {
+			return gorm.ErrRecordNotFound
+		}
+		if !current.Deleted || current.SnapshotID != ref.SnapshotID || current.Generation != ref.Generation {
+			continue
+		}
+		active = append(active, owner)
+	}
+	return deleteEmbyOwnersBatchTx(tx, plan.Input.MediaServerType, plan.Input.ServerID, plan.Input.ServerConfigKey, active, stateByItem, true, true)
+}
+
+func deleteEmbyOwnersBatchTx(
+	tx *gorm.DB,
+	kind models.MediaServerType,
+	serverID, serverConfigKey string,
+	active []models.EmbyDeletionOwner,
+	stateByItem map[string]models.EmbyItemState,
+	checkIdentityKey bool,
+	preserveStillLinked bool,
+) error {
+	if len(active) == 0 {
+		return nil
+	}
+	evidenceIDs := make([]uint, 0, len(active))
+	for _, owner := range active {
+		evidenceIDs = append(evidenceIDs, owner.Evidence.ID)
+	}
+	evidenceByID := make(map[uint]models.EmbyItemEvidence, len(active))
+	for chunk := range slices.Chunk(evidenceIDs, 500) {
+		var rows []models.EmbyItemEvidence
+		if err := tx.Where("id IN ?", chunk).Find(&rows).Error; err != nil {
 			return err
 		}
-		if models.EmbyServerConfigIdentity(config) != plan.Input.ServerConfigKey {
-			return ErrEmbySnapshotStale
+		for _, row := range rows {
+			evidenceByID[row.ID] = row
 		}
-		for _, owner := range plan.Input.Owners {
-			if embyOwnerHasPlanningIssue(plan, owner) {
-				continue
-			}
-			ref, all, found := embyOwnerRef(owner), true, false
-			for _, target := range plan.Targets {
-				if !slices.Contains(target.Owners, ref) {
-					continue
-				}
-				found = true
-				if !completed[target.Key] {
-					all = false
-					break
-				}
-			}
-			if !all || !found {
-				continue
-			}
-			var current models.EmbyItemState
-			if err := tx.Where("media_server_type = ? AND server_id = ? AND item_id = ?", plan.Input.MediaServerType, plan.Input.ServerID, ref.ItemID).First(&current).Error; err != nil {
+	}
+	var linksToDelete []embyLinkDeleteSpec
+	activeItemIDs := make([]string, 0, len(active))
+	for _, owner := range active {
+		evidence, ok := evidenceByID[owner.Evidence.ID]
+		if !ok {
+			return gorm.ErrRecordNotFound
+		}
+		if !sameEmbyFrozenEvidence(evidence, owner.Evidence, kind) || evidence.ServerID != serverID || evidence.ServerConfigKey != serverConfigKey ||
+			(checkIdentityKey && stateByItem[owner.Item.ItemId].IdentityKey != evidence.IdentityKey) {
+			return ErrEmbyIdentityAmbiguous
+		}
+		for _, link := range owner.Links {
+			linksToDelete = append(linksToDelete, embyLinkDeleteSpec{
+				id:         link.ID,
+				itemID:     owner.Item.ItemId,
+				snapshotID: owner.Evidence.ID,
+				syncFileID: link.SyncFileId,
+			})
+		}
+		activeItemIDs = append(activeItemIDs, owner.Item.ItemId)
+	}
+	if err := deleteEmbyOwnerLinksBatchTx(tx, kind, linksToDelete); err != nil {
+		return err
+	}
+	stillLinked := map[string]bool{}
+	if preserveStillLinked {
+		for chunk := range slices.Chunk(activeItemIDs, 500) {
+			var remainingItemIDs []string
+			if err := tx.Model(&models.EmbyMediaSyncFile{}).Where("media_server_type = ? AND item_id IN ?", kind, chunk).Distinct("item_id").Pluck("item_id", &remainingItemIDs).Error; err != nil {
 				return err
 			}
-			if !current.Deleted || current.SnapshotID != ref.SnapshotID || current.Generation != ref.Generation {
-				continue
-			}
-			var evidence models.EmbyItemEvidence
-			if err := tx.First(&evidence, ref.SnapshotID).Error; err != nil {
-				return err
-			}
-			if !sameEmbyFrozenEvidence(evidence, owner.Evidence, plan.Input.MediaServerType) || evidence.ServerID != plan.Input.ServerID || evidence.ServerConfigKey != plan.Input.ServerConfigKey || current.IdentityKey != evidence.IdentityKey {
-				return ErrEmbyIdentityAmbiguous
-			}
-			for _, link := range owner.Links {
-				if err := tx.Where("media_server_type = ? AND id = ? AND item_id = ? AND snapshot_id = ? AND sync_file_id = ?", plan.Input.MediaServerType, link.ID, owner.Item.ItemId, ref.SnapshotID, link.SyncFileId).Delete(&models.EmbyMediaSyncFile{}).Error; err != nil {
-					return err
-				}
-			}
-			var remaining int64
-			if err := tx.Model(&models.EmbyMediaSyncFile{}).Where("media_server_type = ? AND item_id = ?", plan.Input.MediaServerType, owner.Item.ItemId).Count(&remaining).Error; err != nil {
-				return err
-			}
-			if remaining != 0 {
-				continue
-			}
-			if err := tx.Where("media_server_type = ? AND server_id = ? AND item_id = ? AND snapshot_id = ? AND generation = ?", plan.Input.MediaServerType, plan.Input.ServerID, ref.ItemID, ref.SnapshotID, ref.Generation).Delete(&models.EmbyMediaItem{}).Error; err != nil {
-				return err
+			for _, id := range remainingItemIDs {
+				stillLinked[id] = true
 			}
 		}
-		return nil
-	})
+	}
+	itemsToDelete := make([]models.EmbyDeletionOwnerRef, 0, len(active))
+	for _, owner := range active {
+		if !stillLinked[owner.Item.ItemId] {
+			itemsToDelete = append(itemsToDelete, embyOwnerRef(owner))
+		}
+	}
+	return deleteEmbyMediaItemsBatchTx(tx, kind, serverID, itemsToDelete)
 }
 
 func embyOwnerHasPlanningIssue(plan models.EmbyDeletionPlan, owner models.EmbyDeletionOwner) bool {

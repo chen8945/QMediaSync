@@ -69,15 +69,16 @@ func (p *webhookTestProvider) Delete(ctx context.Context, file models.EmbyFrozen
 }
 
 type webhookFixture struct {
-	worker   *webhookWorker
-	provider *webhookTestProvider
-	file     models.SyncFile
-	token    EmbyIndexToken
-	config   models.MediaServerConfig
-	alive    atomic.Bool
-	renamed  atomic.Bool
-	parts    atomic.Bool
-	partFile models.SyncFile
+	onRequest func(http.ResponseWriter, *http.Request) bool
+	worker    *webhookWorker
+	provider  *webhookTestProvider
+	file      models.SyncFile
+	token     EmbyIndexToken
+	config    models.MediaServerConfig
+	alive     atomic.Bool
+	renamed   atomic.Bool
+	parts     atomic.Bool
+	partFile  models.SyncFile
 }
 
 func setupWebhookWorkerTest(t *testing.T, indexed bool) *webhookFixture {
@@ -100,6 +101,9 @@ func setupWebhookWorkerTest(t *testing.T, indexed bool) *webhookFixture {
 	f := &webhookFixture{}
 	root := t.TempDir()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.onRequest != nil && f.onRequest(w, r) {
+			return
+		}
 		switch r.URL.Path {
 		case "/emby/System/Info/Public":
 			fmt.Fprint(w, `{"Id":"server-a"}`)
@@ -161,8 +165,13 @@ func setupWebhookWorkerTest(t *testing.T, indexed bool) *webhookFixture {
 		}
 	}
 	f.provider = &webhookTestProvider{t: t, files: map[string]models.EmbyRemoteFile{"f1": {FileID: "f1", ParentID: "root", FileName: "movie.mkv", Path: "/movies", PickCode: "p1", SHA1: "sha1", FileSize: 100, MTime: 123}}}
-	f.worker = &webhookWorker{observe: observeEmbyWebhook, syncItem: syncMediaItemByIDWithConfig, verify: verifyEmbyDeletion, provider: func(models.EmbyFrozenFile) (EmbyDeleteProvider, error) { return f.provider, nil }}
+	f.worker = &webhookWorker{verify: verifyEmbyDeletion, provider: func(models.EmbyFrozenFile) (EmbyDeleteProvider, error) { return f.provider, nil }}
 	return f
+}
+
+// 单条夹具也通过生产批入口执行，避免测试维护另一条同步链。
+func (worker *webhookWorker) process(ctx context.Context, record models.EmbyWebhookRecord) {
+	worker.processBatch(ctx, record.MediaServerType, []models.EmbyWebhookRecord{record})
 }
 
 func workerSnapshot(file models.SyncFile) EmbyItemSnapshot {
@@ -226,12 +235,15 @@ func TestWebhookWorkerRetainsClaimWhenDisabledDuringExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	record := claimWebhookTest(t)
-	f.worker.observe = func(context.Context, models.EmbyWebhookRecord) error { return nil }
-	f.worker.syncItem = func(context.Context, *models.MediaServerConfig, string, string) (bool, error) {
-		if err := db.Db.Model(&models.MediaServerConfig{}).Where("id = ?", f.config.ID).Update("enabled", false).Error; err != nil {
-			return false, err
+	f.onRequest = func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasSuffix(r.URL.Path, "/Items") {
+			return false
 		}
-		return false, errors.New("媒体库已关闭")
+		if err := db.Db.Model(&models.MediaServerConfig{}).Where("id = ?", f.config.ID).Update("enabled", false).Error; err != nil {
+			t.Error(err)
+		}
+		http.Error(w, "媒体库已关闭", http.StatusServiceUnavailable)
+		return true
 	}
 	f.worker.process(t.Context(), record)
 	saved := readWebhookTest(t, record.ID)
@@ -242,9 +254,33 @@ func TestWebhookWorkerRetainsClaimWhenDisabledDuringExecution(t *testing.T) {
 
 func TestWebhookWorkerServicesProgressIndependentlyAndStopTogether(t *testing.T) {
 	f := setupWebhookWorkerTest(t, false)
+	embyStarted, jellyfinStarted := make(chan struct{}), make(chan struct{})
+	f.onRequest = func(_ http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasSuffix(r.URL.Path, "/Items") {
+			return false
+		}
+		close(embyStarted)
+		<-r.Context().Done()
+		return true
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/System/Ping"):
+			fmt.Fprint(w, `"Jellyfin Server"`)
+		case strings.HasSuffix(r.URL.Path, "/System/Info/Public"):
+			fmt.Fprint(w, `{"Id":"server-a","ProductName":"Jellyfin Server"}`)
+		case strings.HasSuffix(r.URL.Path, "/Items"):
+			close(jellyfinStarted)
+			fmt.Fprint(w, `{"Items":[],"TotalRecordCount":0}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
 	jellyfin := f.config
 	jellyfin.BaseModel = models.BaseModel{}
 	jellyfin.MediaServerType = models.MediaServerJellyfin
+	jellyfin.ServerURL = server.URL
 	if err := db.Db.Create(&jellyfin).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -253,10 +289,10 @@ func TestWebhookWorkerServicesProgressIndependentlyAndStopTogether(t *testing.T)
 	}
 	envelope := f.envelope("library.new")
 	envelope.MediaServerType = models.MediaServerJellyfin
+	envelope.ItemID = "123456781234123412341234567890ab"
 	if _, err := SaveEmbyWebhook(t.Context(), envelope); err != nil {
 		t.Fatal(err)
 	}
-	embyStarted, jellyfinStarted := make(chan struct{}), make(chan struct{})
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	worker := &webhookWorker{
@@ -264,24 +300,14 @@ func TestWebhookWorkerServicesProgressIndependentlyAndStopTogether(t *testing.T)
 		serviceWake: map[models.MediaServerType]chan struct{}{
 			models.MediaServerEmby: make(chan struct{}, 1), models.MediaServerJellyfin: make(chan struct{}, 1),
 		},
-		observe: func(context.Context, models.EmbyWebhookRecord) error { return nil },
-		syncItem: func(ctx context.Context, config *models.MediaServerConfig, _, _ string) (bool, error) {
-			if config.MediaServerType == models.MediaServerEmby {
-				close(embyStarted)
-				<-ctx.Done()
-				return false, ctx.Err()
-			}
-			close(jellyfinStarted)
-			return true, nil
-		},
 	}
 	go worker.run(ctx)
 	t.Cleanup(func() { cancel(); <-worker.done })
-	for _, started := range []<-chan struct{}{embyStarted, jellyfinStarted} {
+	for service, started := range map[string]<-chan struct{}{"emby": embyStarted, "jellyfin": jellyfinStarted} {
 		select {
 		case <-started:
 		case <-time.After(5 * time.Second):
-			t.Fatal("一端慢请求阻止了另一端执行")
+			t.Fatalf("一端慢请求阻止了 %s 执行", service)
 		}
 	}
 	select {
@@ -832,13 +858,21 @@ func TestWebhookWorkerRetriesEarlyObservationWhileSyncRemainsBusy(t *testing.T) 
 		t.Fatal(err)
 	}
 	SetEmbySyncRunning(true)
-	f.worker.observe = func(context.Context, models.EmbyWebhookRecord) error { return errors.New("temporary GET failure") }
+	var failRead atomic.Bool
+	failRead.Store(true)
+	f.onRequest = func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/Items") && failRead.Load() {
+			http.Error(w, "temporary GET failure", http.StatusServiceUnavailable)
+			return true
+		}
+		return false
+	}
 	first := claimWebhookTest(t)
 	f.worker.process(t.Context(), first)
 	if fresh := readWebhookTest(t, first.ID); fresh.ObservedAt == 0 || fresh.ObservationJSON != "" {
 		t.Fatal("failed observation unexpectedly trusted")
 	}
-	f.worker.observe = observeEmbyWebhook
+	failRead.Store(false)
 	f.worker.process(t.Context(), claimWebhookTest(t))
 	if fresh := readWebhookTest(t, first.ID); fresh.ObservationJSON == "" || fresh.Status != models.EmbyWebhookRetry {
 		t.Fatal("busy retry did not save recovered evidence")
@@ -893,9 +927,13 @@ func TestWebhookWorkerNewEventDuringSyncIsSeparateWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := claimWebhookTest(t)
-	f.worker.syncItem = func(ctx context.Context, _ *models.MediaServerConfig, _, _ string) (bool, error) {
-		_, err := SaveEmbyWebhook(ctx, f.envelope("library.modified"))
-		return true, err
+	f.onRequest = func(_ http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/Items") {
+			if _, err := SaveEmbyWebhook(r.Context(), f.envelope("library.modified")); err != nil {
+				t.Error(err)
+			}
+		}
+		return false
 	}
 	f.worker.process(t.Context(), first)
 	second := claimWebhookTest(t)
@@ -1082,6 +1120,14 @@ func TestWebhookWorkerRejectsChangedInstanceAtSameAddress(t *testing.T) {
 	if err := models.UpdateMediaLibraryConfig(models.MediaServerEmby, map[string]any{"server_url": server.URL}); err != nil {
 		t.Fatal(err)
 	}
+	// 先建立旧实例连接；本轮执行必须重新核验，不能复用上轮缓存的身份。
+	config, err := models.ReadMediaLibraryConfigSnapshot(models.MediaServerEmby)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serverID, err := NewClient(config).GetServerID(t.Context()); err != nil || serverID != "server-a" {
+		t.Fatalf("initial instance=%q err=%v", serverID, err)
+	}
 	record, err := SaveEmbyWebhook(t.Context(), f.envelope("library.new"))
 	if err != nil {
 		t.Fatal(err)
@@ -1107,17 +1153,12 @@ func TestWebhookWorkerNonphysicalAddedSkipsOnlyFileIndex(t *testing.T) {
 	if err != nil || claimed == nil {
 		t.Fatalf("claim=%+v err=%v", claimed, err)
 	}
-	f.worker.observe = func(context.Context, models.EmbyWebhookRecord) error {
-		t.Fatal("Series triggered physical observation")
-		return nil
+	f.onRequest = func(w http.ResponseWriter, r *http.Request) bool {
+		t.Error("Series triggered physical observation or index: " + r.URL.Path)
+		http.Error(w, "unexpected request", http.StatusBadRequest)
+		return true
 	}
-	f.worker.syncItem = func(context.Context, *models.MediaServerConfig, string, string) (bool, error) {
-		t.Fatal("Series triggered physical index")
-		return false, nil
-	}
-	if err := f.worker.processSync(t.Context(), *claimed); err != nil {
-		t.Fatal(err)
-	}
+	f.worker.process(t.Context(), *claimed)
 	current := readWebhookTest(t, record.ID)
 	if current.Status != models.EmbyWebhookDone || current.Reason != "nonphysical_item_skipped" || current.Attempts != 0 {
 		t.Fatalf("record=%+v", current)

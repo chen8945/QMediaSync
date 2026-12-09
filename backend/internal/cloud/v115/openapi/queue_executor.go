@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,11 +23,21 @@ import (
 // RequestStatSaver 请求统计保存回调函数类型
 type RequestStatSaver func(requestTime int64, url, method string, duration int64, isThrottled bool)
 
+type rateLimitWaiter struct {
+	ready chan struct{}
+}
+
 // QueueExecutor 请求队列执行器，负责管理所有 API 请求的队列、限速、按账号冷却和动态 worker 伸缩。
 type QueueExecutor struct {
 	sync.RWMutex
 	// 生命周期锁只串行化 Start/Stop，避免复用 WaitGroup 时与新一代 worker 交叉。
 	lifecycleMu sync.Mutex
+	// 限流等待 FIFO 闸门：仅允许队首单协程原子预留/等待三层令牌桶，
+	// 消除多协程并发 ReserveN + CancelAt 乱序回滚导致的惊群重抢与令牌浪费。
+	rateLimitMu      sync.Mutex
+	rateLimitBusy    bool
+	rateLimitQueue   []*rateLimitWaiter
+	rateConfigNotify chan struct{}
 	// 请求队列通道，缓冲 100
 	requestQueue chan *QueuedRequest
 	// 绕过速率限制的快速通道，避免播放等请求被普通限流或配额等待阻塞。
@@ -127,18 +138,19 @@ func NewQueueExecutor(qps, qpm, qph int) *QueueExecutor {
 	qpsLimiter, qpmLimiter, qphLimiter := newRateLimiters(qps, qpm, qph)
 
 	return &QueueExecutor{
-		requestQueue:    make(chan *QueuedRequest, 100),
-		bypassQueue:     make(chan *QueuedRequest, 100),
-		workerCount:     workerCount,
-		retireNotify:    make(chan struct{}),
-		throttleManager: NewThrottleManager(),
-		stats:           NewRequestStats(defaultRecentRequestLogSize),
-		qpsConfig:       qps,
-		qpmConfig:       qpm,
-		qphConfig:       qph,
-		qpsLimiter:      qpsLimiter,
-		qpmLimiter:      qpmLimiter,
-		qphLimiter:      qphLimiter,
+		requestQueue:     make(chan *QueuedRequest, 100),
+		bypassQueue:      make(chan *QueuedRequest, 100),
+		workerCount:      workerCount,
+		retireNotify:     make(chan struct{}),
+		rateConfigNotify: make(chan struct{}),
+		throttleManager:  NewThrottleManager(),
+		stats:            NewRequestStats(defaultRecentRequestLogSize),
+		qpsConfig:        qps,
+		qpmConfig:        qpm,
+		qphConfig:        qph,
+		qpsLimiter:       qpsLimiter,
+		qpmLimiter:       qpmLimiter,
+		qphLimiter:       qphLimiter,
 	}
 }
 
@@ -159,6 +171,10 @@ func (qe *QueueExecutor) SetRateLimitConfig(qps, qpm, qph int) {
 	qe.qpsLimiter = qpsLimiter
 	qe.qpmLimiter = qpmLimiter
 	qe.qphLimiter = qphLimiter
+	if qe.rateConfigNotify != nil {
+		close(qe.rateConfigNotify)
+	}
+	qe.rateConfigNotify = make(chan struct{})
 	qe.workerCount = newWorkerCount
 
 	if qe.running && qe.requestQueue != nil {
@@ -362,10 +378,75 @@ func cancelReservations(reservations []*rate.Reservation, now time.Time) {
 	}
 }
 
-// waitRateLimiters 使用 ReserveN 原子检查三层限制器（QPS/QPM/QPH）。
-// 若任一限制器需要等待、超出上下文截止时间或上下文取消，立即取消本次已预留的全部令牌，
-// 避免顺序 Wait 浪费前序令牌桶额度。
+func (qe *QueueExecutor) acquireRateLimitTurn(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	qe.rateLimitMu.Lock()
+	if !qe.rateLimitBusy {
+		qe.rateLimitBusy = true
+		qe.rateLimitMu.Unlock()
+		return qe.releaseRateLimitTurn, nil
+	}
+	waiter := &rateLimitWaiter{ready: make(chan struct{})}
+	qe.rateLimitQueue = append(qe.rateLimitQueue, waiter)
+	qe.rateLimitMu.Unlock()
+
+	select {
+	case <-waiter.ready:
+		return qe.releaseRateLimitTurn, nil
+	case <-ctx.Done():
+		qe.rateLimitMu.Lock()
+		select {
+		case <-waiter.ready:
+			// 已在加锁前完成接棒，立即把轮次交接给下一位，防止队列饿死。
+			qe.rateLimitMu.Unlock()
+			qe.releaseRateLimitTurn()
+			return nil, ctx.Err()
+		default:
+			if idx := slices.Index(qe.rateLimitQueue, waiter); idx >= 0 {
+				copy(qe.rateLimitQueue[idx:], qe.rateLimitQueue[idx+1:])
+				qe.rateLimitQueue[len(qe.rateLimitQueue)-1] = nil
+				qe.rateLimitQueue = qe.rateLimitQueue[:len(qe.rateLimitQueue)-1]
+			}
+			if len(qe.rateLimitQueue) == 0 && cap(qe.rateLimitQueue) > 64 {
+				qe.rateLimitQueue = nil
+			}
+			qe.rateLimitMu.Unlock()
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (qe *QueueExecutor) releaseRateLimitTurn() {
+	qe.rateLimitMu.Lock()
+	if len(qe.rateLimitQueue) > 0 {
+		next := qe.rateLimitQueue[0]
+		copy(qe.rateLimitQueue, qe.rateLimitQueue[1:])
+		qe.rateLimitQueue[len(qe.rateLimitQueue)-1] = nil
+		qe.rateLimitQueue = qe.rateLimitQueue[:len(qe.rateLimitQueue)-1]
+		if len(qe.rateLimitQueue) == 0 && cap(qe.rateLimitQueue) > 64 {
+			qe.rateLimitQueue = nil
+		}
+		close(next.ready)
+		qe.rateLimitMu.Unlock()
+		return
+	}
+	qe.rateLimitBusy = false
+	qe.rateLimitMu.Unlock()
+}
+
+// waitRateLimiters 通过 FIFO 单队首闸门 + ReserveN 原子检查三层限制器（QPS/QPM/QPH）。
+// 仅队首协程调用 ReserveN/CancelAt，避免高并发下乱序取消导致的令牌蒸发与惊群重抢；
+// 若任一限制器需等待、超出上下文截止时间或上下文取消，立即无损归还本次预留的全部令牌。
 func (qe *QueueExecutor) waitRateLimiters(ctx context.Context) error {
+	releaseTurn, err := qe.acquireRateLimitTurn(ctx)
+	if err != nil {
+		return err
+	}
+	defer releaseTurn()
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -380,6 +461,7 @@ func (qe *QueueExecutor) waitRateLimiters(ctx context.Context) error {
 			{name: "QPM", limiter: qe.qpmLimiter},
 			{name: "QPH", limiter: qe.qphLimiter},
 		}
+		configNotify := qe.rateConfigNotify
 		qe.RUnlock()
 
 		now := time.Now()
@@ -416,7 +498,7 @@ func (qe *QueueExecutor) waitRateLimiters(ctx context.Context) error {
 			return nil
 		}
 
-		// 至少一个限制器需等待：取消全部预留，避免在前序桶提前消耗令牌；等待结束后重新统一预留。
+		// 队首单协程取消全部预留（无并发插入预约，CancelAt 100% 精确归还），等待精确窗口或配置热更新后重试。
 		cancelReservations(reservations[:], now)
 
 		timer := time.NewTimer(maxDelay)
@@ -424,6 +506,8 @@ func (qe *QueueExecutor) waitRateLimiters(ctx context.Context) error {
 		case <-ctx.Done():
 			timer.Stop()
 			return fmt.Errorf("%s 限制错误：%w", blockingName, ctx.Err())
+		case <-configNotify:
+			timer.Stop()
 		case <-timer.C:
 		}
 	}

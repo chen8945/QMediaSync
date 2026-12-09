@@ -8,6 +8,7 @@ import (
 	"errors"
 	"path"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -16,6 +17,32 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
 )
+
+const (
+	webhookSyncClaimBatchLimit   = 64
+	webhookDeleteClaimBatchLimit = 8
+)
+
+func isEmbySyncWebhookEvent(event string) bool {
+	return event == "library.new" || event == "library.modified"
+}
+
+func buildIDStringCaseValue(column string, ids []uint, values []string) any {
+	if len(ids) == 1 {
+		return values[0]
+	}
+	var b strings.Builder
+	args := make([]any, 0, len(ids)*2)
+	b.WriteString("CASE id")
+	for i, id := range ids {
+		b.WriteString(" WHEN ? THEN ?")
+		args = append(args, id, values[i])
+	}
+	b.WriteString(" ELSE ")
+	b.WriteString(column)
+	b.WriteString(" END")
+	return gorm.Expr(b.String(), args...)
+}
 
 var ErrEmbyWebhookClaimLost = errors.New("媒体服务器通知已由其他任务处理，跳过本次")
 
@@ -52,7 +79,7 @@ func SaveEmbyWebhook(ctx context.Context, envelope models.EmbyWebhookEnvelope) (
 				if err != nil {
 					return err
 				}
-				input, err = captureEmbyDeletionTx(tx, record.MediaServerType, record.ServerID, record.ItemID, record.ItemType, excluded)
+				input, err = captureEmbyDeletionLockedTx(tx, state, config, record.MediaServerType, record.ServerID, record.ItemID, record.ItemType, excluded)
 				if err != nil {
 					return err
 				}
@@ -76,7 +103,7 @@ func SaveEmbyWebhook(ctx context.Context, envelope models.EmbyWebhookEnvelope) (
 				}
 				slices.Sort(ids)
 				if record.Status != models.EmbyWebhookUnresolved {
-					record.DeletionRevision, err = RegisterEmbyDeletionTx(tx, record.MediaServerType, record.ServerID, slices.Compact(ids))
+					record.DeletionRevision, err = registerEmbyDeletionLockedTx(tx, state, record.MediaServerType, record.ServerID, slices.Compact(ids))
 					if err != nil {
 						return err
 					}
@@ -120,6 +147,20 @@ func sanitizeEmbyWebhookEnvelope(envelope models.EmbyWebhookEnvelope) models.Emb
 
 // ClaimEmbyWebhook 优先尚未观察的新事件，领取与同步提交共享 SQL 锁；不永久去重 item。
 func ClaimEmbyWebhook(ctx context.Context, kind models.MediaServerType, now int64) (record *models.EmbyWebhookRecord, err error) {
+	records, err := ClaimEmbyWebhooks(ctx, kind, now, 1)
+	if err != nil || len(records) == 0 {
+		return nil, err
+	}
+	claimed := records[0]
+	return &claimed, nil
+}
+
+// ClaimEmbyWebhooks 在单个事务内批量领取最多 limit 条同类同优先级的待处理通知，
+// 严格保持未观察新增/修改优先、同步与删除不混批、队列顺序与租约隔离不变量。
+func ClaimEmbyWebhooks(ctx context.Context, kind models.MediaServerType, now int64, limit int) (records []models.EmbyWebhookRecord, err error) {
+	if limit < 1 {
+		limit = 1
+	}
 	err = db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := models.LockEmbyIndexStateTx(tx, kind); err != nil {
 			return err
@@ -131,27 +172,54 @@ func ClaimEmbyWebhook(ctx context.Context, kind models.MediaServerType, now int6
 		if !config.Enabled {
 			return nil
 		}
-		var next models.EmbyWebhookRecord
+		var batch []models.EmbyWebhookRecord
 		err = tx.Where("media_server_type = ? AND status IN ? AND next_attempt_at <= ?", kind, []string{models.EmbyWebhookPending, models.EmbyWebhookRetry}, now).
-			Order("CASE WHEN event IN ('library.new','library.modified') AND observed_at = 0 THEN 0 ELSE 1 END").Order("id").First(&next).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
-		}
-		if err != nil {
+			Order("CASE WHEN event IN ('library.new','library.modified') AND observed_at = 0 THEN 0 ELSE 1 END").Order("id").Limit(limit).Find(&batch).Error
+		if err != nil || len(batch) == 0 {
 			return err
 		}
+		firstIsSync := isEmbySyncWebhookEvent(batch[0].Event)
+		firstPriority0 := firstIsSync && batch[0].ObservedAt == 0
+		maxTake := len(batch)
+		if !firstIsSync && maxTake > webhookDeleteClaimBatchLimit {
+			maxTake = webhookDeleteClaimBatchLimit
+		}
+		keep := 1
+		for keep < maxTake {
+			cur := batch[keep]
+			curIsSync := isEmbySyncWebhookEvent(cur.Event)
+			if firstPriority0 {
+				if !curIsSync || cur.ObservedAt != 0 {
+					break
+				}
+			} else if firstIsSync {
+				if !curIsSync {
+					break
+				}
+			} else if curIsSync {
+				break
+			}
+			keep++
+		}
+		batch = batch[:keep]
 		var token [16]byte
 		if _, err := rand.Read(token[:]); err != nil {
 			return err
 		}
-		next.ClaimToken, next.Status = hex.EncodeToString(token[:]), models.EmbyWebhookRunning
-		if err := tx.Model(&next).Updates(map[string]any{"claim_token": next.ClaimToken, "status": next.Status}).Error; err != nil {
+		claimToken := hex.EncodeToString(token[:])
+		ids := make([]uint, len(batch))
+		for i := range batch {
+			batch[i].ClaimToken, batch[i].Status = claimToken, models.EmbyWebhookRunning
+			ids[i] = batch[i].ID
+		}
+		if err := tx.Model(&models.EmbyWebhookRecord{}).Where("media_server_type = ? AND id IN ?", kind, ids).
+			Updates(map[string]any{"claim_token": claimToken, "status": models.EmbyWebhookRunning}).Error; err != nil {
 			return err
 		}
-		record = &next
+		records = batch
 		return nil
 	})
-	return record, err
+	return records, err
 }
 
 // RecoverEmbyWebhookWork 只在 worker 启动且无其他执行者时调用，保留计划、结果与重试次数。
@@ -161,20 +229,59 @@ func RecoverEmbyWebhookWork(ctx context.Context) error {
 }
 
 func lockEmbyWebhookClaim(tx *gorm.DB, record models.EmbyWebhookRecord) (*models.EmbyWebhookRecord, error) {
-	if _, err := models.LockEmbyIndexStateTx(tx, record.MediaServerType); err != nil {
-		return nil, err
+	current, _, err := lockEmbyWebhookClaimWithState(tx, record)
+	return current, err
+}
+
+func lockEmbyWebhookClaimWithState(tx *gorm.DB, record models.EmbyWebhookRecord) (*models.EmbyWebhookRecord, *models.EmbyIndexState, error) {
+	byID, indexState, err := lockEmbyWebhookClaimsWithState(tx, record.MediaServerType, record.ClaimToken, []uint{record.ID})
+	if err != nil {
+		return nil, nil, err
 	}
-	var current models.EmbyWebhookRecord
-	if err := tx.Where("media_server_type = ? AND id = ? AND claim_token = ? AND status = ?", record.MediaServerType, record.ID, record.ClaimToken, models.EmbyWebhookRunning).First(&current).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrEmbyWebhookClaimLost
+	current := byID[record.ID]
+	return &current, indexState, nil
+}
+
+func lockEmbyWebhookClaimsWithState(tx *gorm.DB, kind models.MediaServerType, claimToken string, ids []uint) (map[uint]models.EmbyWebhookRecord, *models.EmbyIndexState, error) {
+	indexState, err := models.LockEmbyIndexStateTx(tx, kind)
+	if err != nil {
+		return nil, nil, err
+	}
+	if claimToken == "" || len(ids) == 0 {
+		return nil, nil, ErrEmbyWebhookClaimLost
+	}
+	query := tx.Where("media_server_type = ? AND claim_token = ? AND status = ?", kind, claimToken, models.EmbyWebhookRunning)
+	if len(ids) == 1 {
+		query = query.Where("id = ?", ids[0])
+	} else {
+		query = query.Where("id IN ?", ids)
+	}
+	var rows []models.EmbyWebhookRecord
+	if err := query.Find(&rows).Error; err != nil {
+		return nil, nil, err
+	}
+	if len(rows) != len(ids) {
+		return nil, nil, ErrEmbyWebhookClaimLost
+	}
+	byID := make(map[uint]models.EmbyWebhookRecord, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	return byID, indexState, nil
+}
+
+func loadEmbyItemStatesByIDTx(tx *gorm.DB, kind models.MediaServerType, serverID string, itemIDs []string) (map[string]models.EmbyItemState, error) {
+	stateByItem := make(map[string]models.EmbyItemState, len(itemIDs))
+	for chunk := range slices.Chunk(itemIDs, 500) {
+		var rows []models.EmbyItemState
+		if err := tx.Where("media_server_type = ? AND server_id = ? AND item_id IN ?", kind, serverID, chunk).Find(&rows).Error; err != nil {
+			return nil, err
 		}
-		return nil, err
+		for _, row := range rows {
+			stateByItem[row.ItemID] = row
+		}
 	}
-	if record.ClaimToken == "" {
-		return nil, ErrEmbyWebhookClaimLost
-	}
-	return &current, nil
+	return stateByItem, nil
 }
 
 // MarkEmbyWebhookObserved 标记本次早期 GET 已尝试，无证据时不制造观察快照。
@@ -232,7 +339,8 @@ func SaveEmbyWebhookPlan(ctx context.Context, record models.EmbyWebhookRecord, p
 			}
 			return nil
 		}
-		seen := map[string]bool{}
+		seen := make(map[string]bool, len(plan.Targets))
+		entries := make([]models.EmbyWebhookTarget, 0, len(plan.Targets))
 		for _, target := range plan.Targets {
 			if target.Key == "" || target.Key != EmbyDeletionTargetKey(target) || seen[target.Key] {
 				return ErrEmbyIdentityAmbiguous
@@ -245,7 +353,10 @@ func SaveEmbyWebhookPlan(ctx context.Context, record models.EmbyWebhookRecord, p
 			if err := checkEmbyWebhookSize(entry); err != nil {
 				return err
 			}
-			if err := tx.Create(&entry).Error; err != nil {
+			entries = append(entries, entry)
+		}
+		if len(entries) > 0 {
+			if err := tx.CreateInBatches(&entries, 100).Error; err != nil {
 				return err
 			}
 		}
@@ -261,42 +372,170 @@ func LoadEmbyWebhookTargets(ctx context.Context, recordID uint) ([]models.EmbyWe
 
 // FindEmbyWebhookSuccess 仅复用同服务连接、同物理代际的成功，不按外层 item ID 去重。
 func FindEmbyWebhookSuccess(ctx context.Context, record models.EmbyWebhookRecord, target models.EmbyDeletionTarget) (*models.EmbyDeletionResult, error) {
-	if !record.Authorized || target.Key != EmbyDeletionTargetKey(target) {
-		return nil, nil
-	}
-	var prior models.EmbyWebhookTarget
-	err := db.Db.WithContext(ctx).Where("webhook_record_id IN (?)", db.Db.Model(&models.EmbyWebhookRecord{}).Select("id").Where("media_server_type = ?", record.MediaServerType)).Where("server_id = ? AND server_config_key = ? AND target_key = ? AND outcome IN ?", record.ServerID, record.ServerConfigKey, target.Key, []models.EmbyDeletionOutcome{models.EmbyDeletionDeleted, models.EmbyDeletionAlreadyAbsent}).Order("id").First(&prior).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
-	}
+	results, err := FindEmbyWebhookSuccesses(ctx, record, []models.EmbyDeletionTarget{target})
 	if err != nil {
 		return nil, err
 	}
-	return &models.EmbyDeletionResult{Key: target.Key, Outcome: prior.Outcome, Reason: "reused_confirmed_physical_generation"}, nil
+	res, ok := results[target.Key]
+	if !ok {
+		return nil, nil
+	}
+	return &res, nil
+}
+
+// FindEmbyWebhookSuccesses 批量查询同服务连接、同物理代际的历史成功目标，消除清理循环内的 N+1 查询。
+func FindEmbyWebhookSuccesses(ctx context.Context, record models.EmbyWebhookRecord, targets []models.EmbyDeletionTarget) (map[string]models.EmbyDeletionResult, error) {
+	results := map[string]models.EmbyDeletionResult{}
+	if !record.Authorized || len(targets) == 0 {
+		return results, nil
+	}
+	keys := make([]string, 0, len(targets))
+	seen := make(map[string]struct{}, len(targets))
+	for _, target := range targets {
+		if target.Key == "" || target.Key != EmbyDeletionTargetKey(target) {
+			continue
+		}
+		if _, ok := seen[target.Key]; !ok {
+			seen[target.Key] = struct{}{}
+			keys = append(keys, target.Key)
+		}
+	}
+	if len(keys) == 0 {
+		return results, nil
+	}
+	recordSubquery := db.Db.Model(&models.EmbyWebhookRecord{}).Select("id").Where("media_server_type = ?", record.MediaServerType)
+	for chunk := range slices.Chunk(keys, 500) {
+		var rows []models.EmbyWebhookTarget
+		if err := db.Db.WithContext(ctx).
+			Select("id", "target_key", "outcome").
+			Where("webhook_record_id IN (?)", recordSubquery).
+			Where("server_id = ? AND server_config_key = ? AND target_key IN ? AND outcome IN ?", record.ServerID, record.ServerConfigKey, chunk, []models.EmbyDeletionOutcome{models.EmbyDeletionDeleted, models.EmbyDeletionAlreadyAbsent}).
+			Order("id").Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if _, exists := results[row.TargetKey]; !exists {
+				results[row.TargetKey] = models.EmbyDeletionResult{Key: row.TargetKey, Outcome: row.Outcome, Reason: "reused_confirmed_physical_generation"}
+			}
+		}
+	}
+	return results, nil
+}
+
+type embyWebhookFinishSpec struct {
+	record         models.EmbyWebhookRecord
+	status         string
+	reason         string
+	nextAt         int64
+	consumeAttempt bool
+	markObserved   bool
+}
+
+func isValidEmbyWebhookFinishStatus(status string) bool {
+	return status == models.EmbyWebhookRetry || status == models.EmbyWebhookUnresolved || status == models.EmbyWebhookDone
+}
+
+func buildEmbyWebhookFinishUpdates(status, reason string, nextAt int64, consumeAttempt bool, observedAt int64) map[string]any {
+	updates := map[string]any{
+		"status":          status,
+		"reason":          embyWebhookReason(reason),
+		"next_attempt_at": nextAt,
+		"claim_token":     "",
+	}
+	if consumeAttempt {
+		updates["attempts"] = gorm.Expr("attempts + 1")
+	}
+	if observedAt > 0 {
+		updates["observed_at"] = observedAt
+	}
+	return updates
 }
 
 // FinishEmbyWebhook 释放领取；忙时和取消不得消耗网络失败次数。
 func FinishEmbyWebhook(ctx context.Context, record models.EmbyWebhookRecord, status, reason string, nextAt int64, consumeAttempt bool) error {
-	if !slices.Contains([]string{models.EmbyWebhookRetry, models.EmbyWebhookUnresolved, models.EmbyWebhookDone}, status) {
+	return FinishEmbyWebhooks(ctx, record.MediaServerType, record.ClaimToken, []embyWebhookFinishSpec{{
+		record:         record,
+		status:         status,
+		reason:         reason,
+		nextAt:         nextAt,
+		consumeAttempt: consumeAttempt,
+	}})
+}
+
+func finishEmbyWebhookLockedTx(tx *gorm.DB, current *models.EmbyWebhookRecord, status, reason string, nextAt int64, consumeAttempt bool) error {
+	if !isValidEmbyWebhookFinishStatus(status) {
 		return ErrEmbyIdentityAmbiguous
 	}
+	return tx.Model(current).Updates(buildEmbyWebhookFinishUpdates(status, reason, nextAt, consumeAttempt, 0)).Error
+}
+
+// FinishEmbyWebhooks 在单个事务内按终态分组批量释放已领取的通知记录，显著压降批量处理尾部的事务与 SQL 次数。
+func FinishEmbyWebhooks(ctx context.Context, kind models.MediaServerType, claimToken string, specs []embyWebhookFinishSpec) error {
+	if len(specs) == 0 {
+		return nil
+	}
+	ids := make([]uint, 0, len(specs))
+	seen := make(map[uint]struct{}, len(specs))
+	type groupKey struct {
+		status         string
+		reason         string
+		nextAt         int64
+		consumeAttempt bool
+		markObserved   bool
+	}
+	groups := make(map[groupKey][]uint, 1)
+	var order []groupKey
+	for _, s := range specs {
+		if !isValidEmbyWebhookFinishStatus(s.status) {
+			return ErrEmbyIdentityAmbiguous
+		}
+		if s.record.MediaServerType != kind || s.record.ClaimToken != claimToken {
+			return ErrEmbyWebhookClaimLost
+		}
+		if _, dup := seen[s.record.ID]; dup {
+			return ErrEmbyIdentityAmbiguous
+		}
+		seen[s.record.ID] = struct{}{}
+		ids = append(ids, s.record.ID)
+		key := groupKey{
+			status:         s.status,
+			reason:         embyWebhookReason(s.reason),
+			nextAt:         s.nextAt,
+			consumeAttempt: s.consumeAttempt,
+			markObserved:   s.markObserved,
+		}
+		if _, exists := groups[key]; !exists {
+			order = append(order, key)
+		}
+		groups[key] = append(groups[key], s.record.ID)
+	}
+	observedAt := time.Now().Unix()
 	return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		current, err := lockEmbyWebhookClaim(tx, record)
-		if err != nil {
+		if _, _, err := lockEmbyWebhookClaimsWithState(tx, kind, claimToken, ids); err != nil {
 			return err
 		}
-		updates := map[string]any{"status": status, "reason": embyWebhookReason(reason), "next_attempt_at": nextAt, "claim_token": ""}
-		if consumeAttempt {
-			updates["attempts"] = gorm.Expr("attempts + 1")
+		for _, key := range order {
+			obsAt := int64(0)
+			if key.markObserved {
+				obsAt = observedAt
+			}
+			updates := buildEmbyWebhookFinishUpdates(key.status, key.reason, key.nextAt, key.consumeAttempt, obsAt)
+			for chunk := range slices.Chunk(groups[key], 200) {
+				if err := tx.Model(&models.EmbyWebhookRecord{}).
+					Where("media_server_type = ? AND id IN ? AND claim_token = ? AND status = ?", kind, chunk, claimToken, models.EmbyWebhookRunning).
+					Updates(updates).Error; err != nil {
+					return err
+				}
+			}
 		}
-		return tx.Model(current).Updates(updates).Error
+		return nil
 	})
 }
 
 // AdmitEmbyWebhookSurvivors 只能释放本次屏障和冻结代际，不能释放更晚的删除。
 func AdmitEmbyWebhookSurvivors(ctx context.Context, record models.EmbyWebhookRecord, itemIDs []string) error {
 	return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		current, err := lockEmbyWebhookClaim(tx, record)
+		current, indexState, err := lockEmbyWebhookClaimWithState(tx, record)
 		if err != nil {
 			return err
 		}
@@ -304,10 +543,18 @@ func AdmitEmbyWebhookSurvivors(ctx context.Context, record models.EmbyWebhookRec
 		if err := json.Unmarshal([]byte(current.InputJSON), &input); err != nil {
 			return err
 		}
+		if len(itemIDs) == 0 {
+			return nil
+		}
+		stateByItem, err := loadEmbyItemStatesByIDTx(tx, current.MediaServerType, current.ServerID, itemIDs)
+		if err != nil {
+			return err
+		}
+		var admittedCount int64
 		for _, id := range itemIDs {
-			var state models.EmbyItemState
-			if err := tx.Where("media_server_type = ? AND server_id = ? AND item_id = ?", current.MediaServerType, current.ServerID, id).First(&state).Error; err != nil {
-				return err
+			state, ok := stateByItem[id]
+			if !ok {
+				return gorm.ErrRecordNotFound
 			}
 			if !state.Deleted {
 				continue
@@ -323,9 +570,15 @@ func AdmitEmbyWebhookSurvivors(ctx context.Context, record models.EmbyWebhookRec
 			if id != current.ItemID && !slices.ContainsFunc(input.Owners, func(owner models.EmbyDeletionOwner) bool { return owner.Item.ItemId == id }) {
 				return ErrEmbyIdentityAmbiguous
 			}
-			if err := AdmitEmbyItemGenerationTx(tx, current.MediaServerType, current.ServerID, id, current.DeletionRevision); err != nil {
+			if err := admitEmbyItemGenerationLockedTx(tx, indexState, current.MediaServerType, current.ServerID, id, current.DeletionRevision, false); err != nil {
 				return err
 			}
+			state.Deleted = false
+			stateByItem[id] = state
+			admittedCount++
+		}
+		if admittedCount > 0 {
+			return tx.Model(indexState).UpdateColumn("revision", gorm.Expr("revision + ?", admittedCount)).Error
 		}
 		return nil
 	})
@@ -335,65 +588,78 @@ func AdmitEmbyWebhookSurvivors(ctx context.Context, record models.EmbyWebhookRec
 // 关闭联动删除或已确认新 ID/共享源保护时可用，不因云端失败、路径消失或任意查询错误调用。
 func FinalizeEmbyWebhookLocal(ctx context.Context, record models.EmbyWebhookRecord, itemIDs []string) error {
 	return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		current, err := lockEmbyWebhookClaim(tx, record)
+		current, index, err := lockEmbyWebhookClaimWithState(tx, record)
 		if err != nil {
 			return err
 		}
-		var input models.EmbyDeletionInput
-		if err := json.Unmarshal([]byte(current.InputJSON), &input); err != nil {
-			return err
-		}
-		config, err := models.ReadMediaLibraryConfigTx(tx, current.MediaServerType)
-		if err != nil {
-			return err
-		}
-		if !config.Enabled {
-			return ErrEmbyDeleteDisabled
-		}
-		if models.EmbyServerConfigIdentity(config) != current.ServerConfigKey {
-			return ErrEmbySnapshotStale
-		}
-		var index models.EmbyIndexState
-		if err := tx.Where("media_server_type = ?", current.MediaServerType).First(&index).Error; err != nil {
-			return err
-		}
-		if index.ServerID != current.ServerID || index.ServerConfigKey != current.ServerConfigKey {
-			return ErrEmbySnapshotStale
-		}
-		for _, id := range itemIDs {
-			if !slices.ContainsFunc(input.Owners, func(owner models.EmbyDeletionOwner) bool { return owner.Item.ItemId == id }) {
-				return ErrEmbyIdentityAmbiguous
-			}
-		}
-		for _, owner := range input.Owners {
-			if !slices.Contains(itemIDs, owner.Item.ItemId) {
-				continue
-			}
-			var state models.EmbyItemState
-			if err := tx.Where("media_server_type = ? AND server_id = ? AND item_id = ?", current.MediaServerType, current.ServerID, owner.Item.ItemId).First(&state).Error; err != nil {
-				return err
-			}
-			if state.SnapshotID != owner.Evidence.ID || state.Generation != owner.Evidence.Generation || state.Revision != current.DeletionRevision || !state.Deleted {
-				continue
-			}
-			var evidence models.EmbyItemEvidence
-			if err := tx.First(&evidence, owner.Evidence.ID).Error; err != nil {
-				return err
-			}
-			if !sameEmbyFrozenEvidence(evidence, owner.Evidence, current.MediaServerType) || evidence.ServerID != current.ServerID || evidence.ServerConfigKey != current.ServerConfigKey {
-				return ErrEmbyIdentityAmbiguous
-			}
-			for _, link := range owner.Links {
-				if err := tx.Where("media_server_type = ? AND id = ? AND item_id = ? AND snapshot_id = ? AND sync_file_id = ?", current.MediaServerType, link.ID, owner.Item.ItemId, owner.Evidence.ID, link.SyncFileId).Delete(&models.EmbyMediaSyncFile{}).Error; err != nil {
-					return err
-				}
-			}
-			if err := tx.Where("media_server_type = ? AND server_id = ? AND item_id = ? AND snapshot_id = ? AND generation = ?", current.MediaServerType, current.ServerID, owner.Item.ItemId, owner.Evidence.ID, owner.Evidence.Generation).Delete(&models.EmbyMediaItem{}).Error; err != nil {
-				return err
-			}
-		}
-		return nil
+		return finalizeEmbyWebhookLocalLockedTx(tx, current, index, itemIDs)
 	})
+}
+
+func finalizeAndFinishEmbyWebhookLocal(ctx context.Context, record models.EmbyWebhookRecord, itemIDs []string, status, reason string) error {
+	return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		current, index, err := lockEmbyWebhookClaimWithState(tx, record)
+		if err != nil {
+			return err
+		}
+		if err := finalizeEmbyWebhookLocalLockedTx(tx, current, index, itemIDs); err != nil {
+			return err
+		}
+		return finishEmbyWebhookLockedTx(tx, current, status, reason, 0, false)
+	})
+}
+
+func finalizeEmbyWebhookLocalLockedTx(tx *gorm.DB, current *models.EmbyWebhookRecord, index *models.EmbyIndexState, itemIDs []string) error {
+	var input models.EmbyDeletionInput
+	if err := json.Unmarshal([]byte(current.InputJSON), &input); err != nil {
+		return err
+	}
+	config, err := models.ReadMediaLibraryConfigTx(tx, current.MediaServerType)
+	if err != nil {
+		return err
+	}
+	if !config.Enabled {
+		return ErrEmbyDeleteDisabled
+	}
+	if models.EmbyServerConfigIdentity(config) != current.ServerConfigKey {
+		return ErrEmbySnapshotStale
+	}
+	if index == nil || index.ServerID != current.ServerID || index.ServerConfigKey != current.ServerConfigKey {
+		return ErrEmbySnapshotStale
+	}
+	for _, id := range itemIDs {
+		if !slices.ContainsFunc(input.Owners, func(owner models.EmbyDeletionOwner) bool { return owner.Item.ItemId == id }) {
+			return ErrEmbyIdentityAmbiguous
+		}
+	}
+	selectedOwners := make([]models.EmbyDeletionOwner, 0, len(itemIDs))
+	selectedIDs := make([]string, 0, len(itemIDs))
+	for _, owner := range input.Owners {
+		if !slices.Contains(itemIDs, owner.Item.ItemId) {
+			continue
+		}
+		selectedOwners = append(selectedOwners, owner)
+		selectedIDs = append(selectedIDs, owner.Item.ItemId)
+	}
+	if len(selectedOwners) == 0 {
+		return nil
+	}
+	stateByItem, err := loadEmbyItemStatesByIDTx(tx, current.MediaServerType, current.ServerID, selectedIDs)
+	if err != nil {
+		return err
+	}
+	activeOwners := make([]models.EmbyDeletionOwner, 0, len(selectedOwners))
+	for _, owner := range selectedOwners {
+		state, ok := stateByItem[owner.Item.ItemId]
+		if !ok {
+			return gorm.ErrRecordNotFound
+		}
+		if state.SnapshotID != owner.Evidence.ID || state.Generation != owner.Evidence.Generation || state.Revision != current.DeletionRevision || !state.Deleted {
+			continue
+		}
+		activeOwners = append(activeOwners, owner)
+	}
+	return deleteEmbyOwnersBatchTx(tx, current.MediaServerType, current.ServerID, current.ServerConfigKey, activeOwners, stateByItem, false, false)
 }
 
 // ErrEmbyWebhookTooLarge 表示冻结证据超出持久边界，重试相同内容无法恢复。

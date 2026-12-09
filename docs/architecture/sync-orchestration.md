@@ -14,7 +14,7 @@
 
 - **强类型跨层回调注册（`app/bootstrap.go:registerCrossLayerHooks()`）**：启动早期集中注册 `configsettings.RegisterModelHooks()`、`models.RegisterNotificationHooks(...)`、`emby.RegisterOrchestrationHooks()`、`transfer.RegisterHooks()`、`scrape.RegisterHooks()`、`models.SetOnAccountSourceChangedHook`、`models.SetDirectoryUploadPureUploadCleanupHook`、`models.SetStrmGenerationEnqueueHook`、`models.SetOnDownloadTaskStatusChangedHook`、`v115open.SetTokenInvalidCallback`、`openlist.SetTokenSaveCallback`、`synccron.SetBackupCronCallback` 及 `syncstrm.SetStrmSyncCompleteCallback`。`models` 与各网盘客户端包对上层零反向依赖。
 - **泛型有界传输队列（`internal/transfer/`）**：上传／下载共享 `transfer.Queue[T]`，执行逻辑与 115 收尾契约见 [上传和 STRM 后处理](upload-and-strm-processing.md#上传队列执行)。
-- **刮削运行时与 4 协议 AI 客户端（`internal/scrape/` + `internal/providers/ai/`）**：媒体流探测直调 `mediautil.FFprobe`（零本机 HTTP 自环回），整理后生成以 `source=scrape` 入队统一 `StrmGenerationPipeline`；AI 识别支持 `openai_chat`、`openai_responses`、`anthropic_messages` 与 `gemini` 四协议、跟随出站代理热生效、`5–300s` 超时与 `4 MiB` 响应上限。
+- **刮削运行时与 4 协议 AI 客户端（`internal/scrape/` + `internal/providers/ai/`）**：媒体流探测直调 `mediautil.FFprobe`（零本机 HTTP 自环回），整理后生成以 `source=scrape` 入队统一 `StrmGenerationPipeline`；AI 识别支持 `openai_chat`、`openai_responses`、`anthropic_messages` 与 `gemini` 四协议、跟随出站代理热生效、`5–300s` 超时与 `4 MiB` 响应上限。已落库电影刮削记录（`ScrapeMediaFile.ID > 0`）按 `movie_<id>` 隔离临时目录并配合目录级互斥与活跃引用计数（`EnsureMovieTmpDir`／`AcquireMovieTmpDir`）守卫清理，防止同目录多部电影并发刮削互删共享临时目录触发 `ENOENT`（同步兼容清理升级前遗留旧路径空目录）。
 
 ## 范围和对象
 
@@ -73,7 +73,7 @@ SyncStrm 创建 sync 记录并执行
 - **本地核对特有保护**：
   - 上传缺失元数据前必查 `source=strm_sync` 同本地路径活跃上传任务（不缩窄账号／目录范围，DB 失败即止）；
   - 启用“网盘不存在的元数据：上传”且允许清理时，对于已确认远端视频及元数据均缺失的失效 STRM 版本，自动清理同目录仅属于该失效 STRM 的专属 NFO／同名及后缀图片（保留存活版本与共享季海报／`tvshow.nfo`）。
-- **提交水位、账本分页与留存清理**：完整成功前台结果与 `last_sync_at` 同事务提交（全量成功清 `is_full_sync`，失败／取消保留该标记给下次重试；启动恢复将遗留待处理／进行中任务标失败并将对应 `is_full_sync` 复位 `false`）。账本按 ID 分页（每页核对提交后逐页清缓存）并遵循 [`local_file_path` 规则](../reference/database-schema.md#sync_files)。`sync` 记录与日志统一按 **7 天**自动留存清理（仅删终态且非在途后台账本记录，含孤儿 `sync_*.log` 扫描），权威规则见 [历史数据自动留存与手动清理](../operations/database.md#历史数据自动留存与手动清理)。
+- **提交水位、账本分页与留存清理**：完整成功前台结果与 `last_sync_at` 同事务提交（全量成功清 `is_full_sync`，失败／取消保留该标记给下次重试；启动恢复将遗留待处理／进行中任务标失败并将对应 `is_full_sync` 复位 `false`）。非临时同步目录每轮同步仅执行一次 `sync_files` 账本可读性校验（`ensureSyncLedgerReadable` 单次 `LIMIT 1` 探测，不再逐文件查询 `SELECT id`）；账本按 ID 分页（每页核对提交后逐页清缓存）并遵循 [`local_file_path` 规则](../reference/database-schema.md#sync_files)。`sync` 记录与日志统一按 **7 天**自动留存清理（仅删终态且非在途后台账本记录，含孤儿 `sync_*.log` 扫描），权威规则见 [历史数据自动留存与手动清理](../operations/database.md#历史数据自动留存与手动清理)。
 
 ## 生成结果与后台账本
 
@@ -88,8 +88,8 @@ SyncStrm 创建 sync 记录并执行
 完整同步、手动生成、上传后处理、Webhook 与刮削写 STRM 前均经 `internal/syncscope` 在**数据库事务之外**一次申请所需范围保护，避免多步移动死锁：
 
 - **范围与符号链接解析**：判断依据包含同步目录 ID、同 `(来源, 账号)` 远端目录与本地输出路径（含父子目录与不同账号写入同一本地路径；独立刮削另锁实际新旧目标允许同目录不同影片并发；配置非位置与 Cron 开关免范围锁）。本地符号链接／Windows 句柄／目录联接在每次申请保护时实时解析真实路径并保留尾部点／空格前缀（绑定真实根后若子链接指向保护范围外则拒绝写入保旧文件；配置修改／删除遇旧路径断链无法解析时退回全局等待后放行修改／删除，不删除本地文件）。
-- **逻辑位置快照与版本号**：完整同步基于进程内逻辑位置版本号复用冷／热 `SyncFile` 位置快照（每页 `≤ 256` 条；仅大小、mtime、签名或 `updated_at` 变化不使快照失效；构建前后及获锁后必核版本号）。
-- **PG 锁序与范围持锁寿命**：等待始于读取旧记录前并持续至后台保存／操作退出（慢通知与下游提交不延锁）；排队可取消且不提前暂停传输队列。PostgreSQL 删除同步目录与文件账本批量写（含仅刷时间批次）必须在修改来源记录前先取得与 [物理快照与身份版本](emby-library-sync.md#物理快照与身份版本) 一致的索引保护顺序。只读页面、播放请求与媒体库刷新不等待同步。
+- **逻辑位置快照与版本号**：完整同步基于进程内逻辑位置版本号复用冷／热 `SyncFile` 位置快照（每页 `≤ 256` 条；仅大小、mtime、签名或 `updated_at` 变化不使快照失效；构建前后及获锁后必核版本号）。同 `(handle.Config, sync_path_id)` 与同版本号的并发冷查询由进程内单飞合并（使用独立查询上下文并在全部等待者取消时中止）；写者推进版本或登记位置写屏障时即时标记并淘汰在途单飞查询，防止过期分页回填缓存。
+- **PG 锁序与范围持锁寿命**：等待始于读取旧记录前并持续至后台保存／操作退出（慢通知与下游提交不延锁）；排队可取消且不提前暂停传输队列。PostgreSQL 删除同步目录与文件账本批量写（含仅刷时间批次）必须在修改来源记录前先取得与 [物理快照与身份版本](emby-library-sync.md#物理快照与身份版本) 一致的索引保护顺序（`syncPathPositionTransaction` 在事务内先获取 `LockEmbySourceMutationTx`，再登记进程内位置写屏障并将释放回调延后至事务提交／回滚退出之后，避免多写者等待 DB 锁期间拉长读者阻塞且不暴露未提交中间态）。只读页面、播放请求与媒体库刷新不等待同步。
 
 ## 完成后的协作边界
 

@@ -21,12 +21,103 @@ type embyDirectoryCandidate struct {
 	kind      string
 }
 
+// embyScrapedMovieKey 按来源、账号与物理文件 ID 索引已完成整理的电影输出记录。
+type embyScrapedMovieKey struct {
+	sourceType models.SourceType
+	accountID  uint
+	fileID     string
+}
+
 // EmbyDirectoryEvidenceCollector 在单个准备 worker 内复用本地目录账本。
 // 不调用网盘；提交时会在事务内重新核对目录身份。
 type EmbyDirectoryEvidenceCollector struct {
-	roots      map[string]*embyLocalDirectoryView
-	strmRoots  map[string][]models.SyncPath
-	pathConfig *models.MediaServerConfig
+	roots                     map[string]*embyLocalDirectoryView
+	strmRoots                 map[string][]models.SyncPath
+	pathConfig                *models.MediaServerConfig
+	prepCache                 *embyApplyCache
+	scrapedMovies             map[embyScrapedMovieKey][]models.Media
+	scrapedMovieFileIDsLoaded map[string]bool
+}
+
+func (c *EmbyDirectoryEvidenceCollector) prepConn(ctx context.Context) *gorm.DB {
+	conn := db.Db.WithContext(ctx)
+	if c.prepCache != nil {
+		return conn.Set(embyApplyCacheKey, c.prepCache).Session(&gorm.Session{})
+	}
+	return conn
+}
+
+// preloadBatch 在单次 Webhook 批处理准备阶段批量预热来源、同步根、账号与电影刮削目录缓存，
+// 避免同批每个条目重复查询 sync_files/sync_paths/accounts/sync_root_evidences/media。
+// 该缓存仅供准备期只读使用，最终提交时仍在事务内重新核对。
+func (c *EmbyDirectoryEvidenceCollector) preloadBatch(ctx context.Context, config *models.MediaServerConfig, snapshots []EmbyItemSnapshot) error {
+	if db.Db == nil || len(snapshots) == 0 {
+		return nil
+	}
+	if config != nil {
+		c.pathConfig = config
+	}
+	cache := newEmbyReadCache(c.pathConfig)
+	conn := db.Db.WithContext(ctx)
+	if err := loadEmbyApplySources(conn, snapshots, cache); err != nil {
+		return err
+	}
+	c.prepCache = cache
+	c.scrapedMovies = nil
+	c.scrapedMovieFileIDsLoaded = nil
+
+	movieFileIDs := make([]string, 0)
+	movieFileSeen := map[string]struct{}{}
+	hasMovie := false
+	for _, snapshot := range snapshots {
+		if snapshot.Item.Type != "Movie" {
+			continue
+		}
+		hasMovie = true
+		for _, source := range snapshot.Sources {
+			if source.PickCode == "" {
+				continue
+			}
+			for _, file := range cache.picks[source.PickCode] {
+				if file.FileId != "" {
+					if _, exists := movieFileSeen[file.FileId]; !exists {
+						movieFileSeen[file.FileId] = struct{}{}
+						movieFileIDs = append(movieFileIDs, file.FileId)
+					}
+				}
+			}
+		}
+	}
+	if !hasMovie || len(movieFileIDs) == 0 {
+		return nil
+	}
+	type scrapedMovieRow struct {
+		models.Media
+		PathSourceType models.SourceType `gorm:"column:path_source_type"`
+		PathAccountID  uint              `gorm:"column:path_account_id"`
+	}
+	scrapedMovies := map[embyScrapedMovieKey][]models.Media{}
+	loadedFileIDs := make(map[string]bool, len(movieFileIDs))
+	for ids := range slices.Chunk(movieFileIDs, 200) {
+		var rows []scrapedMovieRow
+		if err := conn.Table("media AS m").
+			Select("m.*, p.source_type AS path_source_type, p.account_id AS path_account_id").
+			Joins("JOIN scrape_paths AS p ON p.id = m.scrape_path_id").
+			Where("m.media_type = ? AND m.status = ? AND m.video_file_id IN ?", models.MediaTypeMovie, models.MediaStatusRenamed, ids).
+			Find(&rows).Error; err != nil {
+			return err
+		}
+		for _, row := range rows {
+			key := embyScrapedMovieKey{sourceType: row.PathSourceType, accountID: row.PathAccountID, fileID: row.VideoFileId}
+			scrapedMovies[key] = append(scrapedMovies[key], row.Media)
+		}
+		for _, id := range ids {
+			loadedFileIDs[id] = true
+		}
+	}
+	c.scrapedMovies = scrapedMovies
+	c.scrapedMovieFileIDsLoaded = loadedFileIDs
+	return nil
 }
 
 // Enrich 保存可验证的季剧祖先、电影物理父目录或受管电影输出目录；缺少能力时保留原文件快照。
@@ -58,7 +149,8 @@ func (c *EmbyDirectoryEvidenceCollector) Enrich(ctx context.Context, kind models
 	if unresolvedManaged {
 		return errors.New("Jellyfin 受管 STRM 来源未能核验，保留已有条目")
 	}
-	files, err := resolveEmbySnapshotFiles(db.Db.WithContext(ctx), *snapshot)
+	conn := c.prepConn(ctx)
+	files, err := resolveEmbySnapshotFiles(conn, *snapshot)
 	if err != nil {
 		return err
 	}
@@ -69,7 +161,7 @@ func (c *EmbyDirectoryEvidenceCollector) Enrich(ctx context.Context, kind models
 	snapshot.cleanupFiles = files
 	contexts := files
 	if len(snapshot.MediaDirectories) > 0 {
-		mapped, err := embyMappedDirectoryContexts(db.Db.WithContext(ctx), *snapshot, files)
+		mapped, err := embyMappedDirectoryContexts(conn, *snapshot, files)
 		if err != nil {
 			return err
 		}
@@ -93,7 +185,7 @@ func (c *EmbyDirectoryEvidenceCollector) Enrich(ctx context.Context, kind models
 			}
 		}
 		if snapshot.Item.Type == "Movie" && file.SyncFileID != 0 {
-			movie, err := embyScrapedMovieDirectory(ctx, file, snapshot.Item.ItemId)
+			movie, err := c.scrapedMovieDirectory(ctx, file, snapshot.Item.ItemId)
 			if err != nil {
 				return err
 			}
@@ -193,6 +285,14 @@ func embyCandidateRelated(item models.EmbyMediaItem, candidate models.EmbyMediaD
 	}
 }
 
+func (c *EmbyDirectoryEvidenceCollector) scrapedMovieDirectory(ctx context.Context, file models.EmbyFrozenFile, itemID string) (*models.EmbyMediaDirectory, error) {
+	if c.scrapedMovieFileIDsLoaded[file.FileID] {
+		outputs := c.scrapedMovies[embyScrapedMovieKey{sourceType: file.SourceType, accountID: file.AccountID, fileID: file.FileID}]
+		return matchEmbyScrapedMovieDirectory(file, itemID, outputs)
+	}
+	return embyScrapedMovieDirectory(ctx, file, itemID)
+}
+
 func embyScrapedMovieDirectory(ctx context.Context, file models.EmbyFrozenFile, itemID string) (*models.EmbyMediaDirectory, error) {
 	// 只有成功整理后的输出记录能证明 Movie 容器；tmdb 相同、dirname 或孤立视频都不够。
 	var outputs []models.Media
@@ -202,6 +302,10 @@ func embyScrapedMovieDirectory(ctx context.Context, file models.EmbyFrozenFile, 
 		Find(&outputs).Error; err != nil {
 		return nil, err
 	}
+	return matchEmbyScrapedMovieDirectory(file, itemID, outputs)
+}
+
+func matchEmbyScrapedMovieDirectory(file models.EmbyFrozenFile, itemID string, outputs []models.Media) (*models.EmbyMediaDirectory, error) {
 	var candidate *models.EmbyMediaDirectory
 	for _, output := range outputs {
 		// 百度的文件和父目录 ID 是路径；旧刮削 fsid 不能为同路径新文件证明目录归属。

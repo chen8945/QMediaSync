@@ -42,7 +42,7 @@ func EnsureSyncFileLookupIndexes(dbConn *gorm.DB) error {
 	if err := dbConn.Exec(query).Error; err != nil {
 		return err
 	}
-	if dbConn.Dialector.Name() == "sqlite" {
+	if dbConn.Dialector.Name() == "sqlite" || dbConn.Dialector.Name() == "postgres" {
 		if err := dbConn.Exec("CREATE INDEX IF NOT EXISTS " + syncFileIdentityIndexName + " ON sync_files (sync_path_id, file_id)").Error; err != nil {
 			return err
 		}

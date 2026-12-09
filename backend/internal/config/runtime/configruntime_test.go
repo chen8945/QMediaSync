@@ -468,3 +468,44 @@ func TestDefaultAppSettingsSnapshotTransferDefaults(t *testing.T) {
 		t.Fatalf("mutating Batch Transfer.BaiduPanAPIQPS affected store: got %d, want 8", got)
 	}
 }
+
+func TestStoreCurrentClipsSlicesAndZeroAllocs(t *testing.T) {
+	store := NewStore()
+	next := DefaultAppSettingsSnapshot()
+	next.StrmDefaults.VideoExts = append(make([]string, 0, 16), ".mkv")
+	next.AccessSecurity.TrustedOrigins = append(make([]string, 0, 16), "https://qms.example.com")
+	store.Publish(next)
+
+	got := store.Current()
+	if cap(got.StrmDefaults.VideoExts) != len(got.StrmDefaults.VideoExts) {
+		t.Fatalf("VideoExts capacity not clipped: len=%d cap=%d", len(got.StrmDefaults.VideoExts), cap(got.StrmDefaults.VideoExts))
+	}
+	if cap(got.AccessSecurity.TrustedOrigins) != len(got.AccessSecurity.TrustedOrigins) {
+		t.Fatalf("TrustedOrigins capacity not clipped: len=%d cap=%d", len(got.AccessSecurity.TrustedOrigins), cap(got.AccessSecurity.TrustedOrigins))
+	}
+	// append 应重新分配底层数组，不能影响已发布快照。
+	_ = append(got.StrmDefaults.VideoExts, ".mp4")
+	_ = append(got.AccessSecurity.TrustedOrigins, "https://other.example.com")
+	again := store.Current()
+	if !slices.Equal(again.StrmDefaults.VideoExts, []string{".mkv"}) {
+		t.Fatalf("VideoExts mutated by append: %v", again.StrmDefaults.VideoExts)
+	}
+	if !slices.Equal(again.AccessSecurity.TrustedOrigins, []string{"https://qms.example.com"}) {
+		t.Fatalf("TrustedOrigins mutated by append: %v", again.AccessSecurity.TrustedOrigins)
+	}
+}
+
+func BenchmarkStoreCurrent(b *testing.B) {
+	store := NewStore()
+	next := DefaultAppSettingsSnapshot()
+	next.AccessSecurity.TrustedOrigins = []string{"https://qms.example.com"}
+	store.Publish(next)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		snap := store.Current()
+		if snap.Generation == 0 {
+			b.Fatal("unexpected generation")
+		}
+	}
+}

@@ -350,15 +350,30 @@ func embySameBatchParent(left, right models.EmbyFrozenFile) bool {
 
 func registerEmbyDeletionTargets(ctx context.Context, plan models.EmbyDeletionPlan, targets []models.EmbyDeletionTarget) error {
 	return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if _, err := models.LockEmbyIndexStateTx(tx, plan.Input.MediaServerType); err != nil {
+		indexState, err := models.LockEmbyIndexStateTx(tx, plan.Input.MediaServerType)
+		if err != nil {
+			return err
+		}
+		refIDs := make([]string, 0, len(targets))
+		seenRef := map[string]struct{}{}
+		for _, target := range targets {
+			for _, ref := range target.Owners {
+				if _, ok := seenRef[ref.ItemID]; !ok {
+					seenRef[ref.ItemID] = struct{}{}
+					refIDs = append(refIDs, ref.ItemID)
+				}
+			}
+		}
+		statesByID, err := loadEmbyItemStatesByIDTx(tx, plan.Input.MediaServerType, plan.Input.ServerID, refIDs)
+		if err != nil {
 			return err
 		}
 		var ids []string
 		for _, target := range targets {
 			for _, ref := range target.Owners {
-				var state models.EmbyItemState
-				if err := tx.Where("media_server_type = ? AND server_id = ? AND item_id = ?", plan.Input.MediaServerType, plan.Input.ServerID, ref.ItemID).First(&state).Error; err != nil {
-					return err
+				state, ok := statesByID[ref.ItemID]
+				if !ok {
+					return gorm.ErrRecordNotFound
 				}
 				if state.SnapshotID != ref.SnapshotID || state.Generation != ref.Generation {
 					return ErrEmbySnapshotStale
@@ -369,7 +384,7 @@ func registerEmbyDeletionTargets(ctx context.Context, plan models.EmbyDeletionPl
 			}
 		}
 		if len(ids) > 0 {
-			_, err := RegisterEmbyDeletionTx(tx, plan.Input.MediaServerType, plan.Input.ServerID, ids)
+			_, err := registerEmbyDeletionLockedTx(tx, indexState, plan.Input.MediaServerType, plan.Input.ServerID, ids)
 			return err
 		}
 		return nil
@@ -485,6 +500,7 @@ func ExecuteEmbyDeletionBatch(ctx context.Context, plan models.EmbyDeletionPlan,
 		return eligible
 	}
 	knownTargets := embyDeletionTargetJSONIndex(plan.Targets)
+	preValidateCtx := withEmbyDeletionValidateCache(ctx)
 	var eligible []models.EmbyDeletionTarget
 	for _, target := range targets {
 		if target.Kind != "video" && target.Kind != "sidecar" && target.Kind != "scoped_metadata" || target.Reason != "" || target.File.Reason != "" ||
@@ -492,7 +508,7 @@ func ExecuteEmbyDeletionBatch(ctx context.Context, plan models.EmbyDeletionPlan,
 			reject(target, models.EmbyDeletionUnresolved, ErrEmbyIdentityAmbiguous)
 			continue
 		}
-		if err := validateEmbyDeletionTarget(ctx, plan, target); err != nil {
+		if err := validateEmbyDeletionTarget(preValidateCtx, plan, target); err != nil {
 			// 只隔离已明确的成员冲突。数据库／未知查询错误仍阻止整个共同请求。
 			if !errors.Is(err, ErrEmbyDeleteUnverified) && !errors.Is(err, ErrEmbyIdentityAmbiguous) && !errors.Is(err, ErrEmbySnapshotStale) && !errors.Is(err, ErrEmbyDeleteUnsupported) && !errors.Is(err, gorm.ErrRecordNotFound) {
 				results = results[:0]
@@ -628,8 +644,9 @@ func ExecuteEmbyDeletionBatch(ctx context.Context, plan models.EmbyDeletionPlan,
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		guardValidateCtx := withEmbyDeletionValidateCache(ctx)
 		for _, target := range pending {
-			if err := validateEmbyDeletionTarget(ctx, plan, target); err != nil {
+			if err := validateEmbyDeletionTarget(guardValidateCtx, plan, target); err != nil {
 				return err
 			}
 		}

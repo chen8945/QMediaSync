@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1157,4 +1158,110 @@ func TestQueueExecutorDownscaleWorkersReliablyRetires(t *testing.T) {
 	active, target := executor.activeWorkers, executor.workerCount
 	executor.RUnlock()
 	t.Fatalf("缩容后活跃 worker 未收敛到目标值：active=%d target=%d", active, target)
+}
+
+func TestWaitRateLimitersSaturated32GoroutinesNoThunderingHerdOrTokenWaste(t *testing.T) {
+	ensureOpenAPITestLoggers()
+
+	t.Run("saturated_32_workers_full_quota_and_fair_tail", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const (
+				qps           = 200
+				workers       = 32
+				reqsPerWorker = 15 // 总计 480 次稳态请求，在 200 QPS 下理论耗时正好 2.4s
+				totalRequests = workers * reqsPerWorker
+			)
+			executor := NewQueueExecutor(qps, qps*60, qps*3600)
+			// 先耗尽初始 QPS 突发桶，直接测试 32 协程稳态饱和限流。
+			for range qps {
+				if !executor.qpsLimiter.Allow() {
+					t.Fatal("无法耗尽初始 QPS 突发桶")
+				}
+			}
+
+			latencies := make([]time.Duration, totalRequests)
+			var idx atomic.Int64
+			start := time.Now()
+
+			var wg sync.WaitGroup
+			for range workers {
+				wg.Go(func() {
+					for range reqsPerWorker {
+						reqStart := time.Now()
+						if err := executor.waitRateLimiters(t.Context()); err != nil {
+							t.Errorf("waitRateLimiters error: %v", err)
+							return
+						}
+						slot := idx.Add(1) - 1
+						latencies[slot] = time.Since(reqStart)
+					}
+				})
+			}
+			wg.Wait()
+			elapsed := time.Since(start)
+
+			effectiveQPS := float64(totalRequests) / elapsed.Seconds()
+			if effectiveQPS < float64(qps)*0.95 {
+				t.Fatalf("32 协程饱和扫描有效吞吐退化：effectiveQPS=%.1f，期望 >= %.1f（elapsed=%v）", effectiveQPS, float64(qps)*0.95, elapsed)
+			}
+
+			slices.Sort(latencies)
+			p99 := latencies[int(float64(len(latencies))*0.99)]
+			// 32 协程 FIFO 公平排队理论最大单次等待 = 32 / 200s = 160ms，绝不应出现惊群导致的秒级尾延迟。
+			if p99 > 200*time.Millisecond {
+				t.Fatalf("32 协程饱和扫描 P99 尾延迟过高（疑似惊群重抢）：p99=%v，max=%v", p99, latencies[len(latencies)-1])
+			}
+		})
+	})
+
+	t.Run("queued_waiter_cancellation_and_config_hot_reload", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			executor := NewQueueExecutor(1, 1, 1)
+			executor.qpsLimiter = rate.NewLimiter(rate.Every(time.Hour), 1)
+			executor.qpmLimiter = rate.NewLimiter(rate.Every(time.Hour), 1)
+			executor.qphLimiter = rate.NewLimiter(rate.Every(time.Hour), 1)
+			if !executor.qphLimiter.Allow() {
+				t.Fatal("无法耗尽 QPH 令牌")
+			}
+
+			headCtx, cancelHead := context.WithCancel(t.Context())
+			defer cancelHead()
+			headErr := make(chan error, 1)
+			go func() { headErr <- executor.waitRateLimiters(headCtx) }()
+			synctest.Wait()
+
+			// 队中等待者取消时必须立即退出，不阻塞且不破坏队列交接。
+			queuedCtx, cancelQueued := context.WithCancel(t.Context())
+			queuedErr := make(chan error, 1)
+			go func() { queuedErr <- executor.waitRateLimiters(queuedCtx) }()
+			synctest.Wait()
+
+			thirdErr := make(chan error, 1)
+			go func() { thirdErr <- executor.waitRateLimiters(t.Context()) }()
+			synctest.Wait()
+
+			cancelQueued()
+			synctest.Wait()
+			if err := <-queuedErr; !errors.Is(err, context.Canceled) {
+				t.Fatalf("队中取消返回错误不符：%v", err)
+			}
+
+			// 取消队首等待者，确认前序 QPS/QPM 令牌零浪费，且第三位顺利接棒。
+			cancelHead()
+			synctest.Wait()
+			if err := <-headErr; !errors.Is(err, context.Canceled) {
+				t.Fatalf("队首取消返回错误不符：%v", err)
+			}
+			if !executor.qpsLimiter.Allow() || !executor.qpmLimiter.Allow() {
+				t.Fatal("并发取消后前序 QPS/QPM 令牌被错误消耗")
+			}
+
+			// 热更新提高限流配置后，阻塞中的第三位必须立即被唤醒并成功获取令牌。
+			executor.SetRateLimitConfig(10, 600, 36000)
+			synctest.Wait()
+			if err := <-thirdErr; err != nil {
+				t.Fatalf("热更新提高配额后等待者未唤醒成功：%v", err)
+			}
+		})
+	})
 }

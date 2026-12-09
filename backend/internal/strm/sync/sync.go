@@ -17,8 +17,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gorm.io/gorm"
-
 	"qmediasync/internal/cloud/clients"
 	cloudtypes "qmediasync/internal/cloudkit/types"
 	configruntime "qmediasync/internal/config/runtime"
@@ -103,6 +101,10 @@ type SyncStrm struct {
 	// 停止状态：避免多次触发停止
 	stopped atomic.Bool
 
+	// 账本可读性一次性校验（避免对每条文件重复发送无用单行 SELECT）
+	ledgerCheckMu  sync.Mutex
+	ledgerReadable atomic.Bool
+
 	// 115 同步器
 	sync115 *Sync115
 
@@ -142,12 +144,33 @@ func (s *SyncStrm) pathResolver() StrmPathResolver {
 	}
 }
 
-func (s *SyncStrm) filterEvaluator() *FilterEvaluator {
+func (s *SyncStrm) filterEvaluator() FilterEvaluator {
 	sourceType := models.SourceTypeLocal
 	if s.Account != nil && s.Account.SourceType != "" {
 		sourceType = s.Account.SourceType
 	}
-	return newFilterEvaluatorCompiled(s.Config, sourceType, s.SourcePath, s.root115Parts)
+	return buildFilterEvaluator(&s.Config, sourceType, s.SourcePath, s.root115Parts)
+}
+
+func (s *SyncStrm) ensureSyncLedgerReadable() error {
+	if s.TmpSyncPath || s.ledgerReadable.Load() {
+		return nil
+	}
+	s.ledgerCheckMu.Lock()
+	defer s.ledgerCheckMu.Unlock()
+	if s.ledgerReadable.Load() {
+		return nil
+	}
+	ctx := s.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var probe []uint
+	if err := db.Db.WithContext(ctx).Model(&models.SyncFile{}).Select("id").Where("sync_path_id = ?", s.SyncPathId).Limit(1).Find(&probe).Error; err != nil {
+		return fatalSyncError(err)
+	}
+	s.ledgerReadable.Store(true)
+	return nil
 }
 
 func (s *SyncStrm) contentBuilder(sourceType models.SourceType) StrmContentBuilder {
@@ -893,13 +916,9 @@ func (s *SyncStrm) processNetFile(file *SyncFileCache) error {
 		}
 	}
 	s.Sync.Logger.Debugf("本地文件和网盘对照路径：本地=%q，文件 ID=%q，远程=%q", localFilePath, file.GetFileId(), file.GetFullRemotePath())
-	// 先确认账本可读；旧路径保留到新文件成功及完整清理阶段。
-	if !s.TmpSyncPath {
-		var existingFile models.SyncFile
-		err := db.Db.WithContext(s.Context).Select("id").Where("file_id = ? AND sync_path_id = ?", file.GetFileId(), s.SyncPathId).First(&existingFile).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return fatalSyncError(err)
-		}
+	// 先确认账本可读（每轮同步仅校验一次，避免逐文件重复发送无用单行查询）；旧路径保留到新文件成功及完整清理阶段。
+	if err := s.ensureSyncLedgerReadable(); err != nil {
+		return err
 	}
 	if file.IsVideo {
 		// s.Sync.Logger.Infof("正在处理视频文件 %s", file.FileId)

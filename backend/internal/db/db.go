@@ -180,7 +180,12 @@ func ConnectPostgres(dbConfig *database.Config) error {
 		pg := postgres.New(postgres.Config{DriverName: "pgx", Conn: sqlDB})
 		openedDB, err = gorm.Open(pg, &gorm.Config{
 			SkipDefaultTransaction: true,
-			Logger:                 newDatabaseLogger(),
+			// 保持 PrepareStmt=false：pgx/v5 原生在每条物理连接上启用 QueryExecModeCacheStatement
+			// （按连接 LRU 缓存预编译语句，零跨连接锁竞争且出错自动失效）；
+			// 若叠加 GORM 全局 PreparedStmtDB，不仅引入全局读写锁，还会通过 stdlib PrepareContext 绕过
+			// pgx LRU 与自动失效机制，在 DDL 迁移或备份恢复重建表后触发 PostgreSQL 0A000 计划缓存失效。
+			PrepareStmt: false,
+			Logger:      newDatabaseLogger(),
 		})
 		if err != nil {
 			maintenancePools.Delete(sqlDB)

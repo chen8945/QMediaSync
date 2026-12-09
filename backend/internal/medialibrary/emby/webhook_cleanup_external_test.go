@@ -261,7 +261,7 @@ func TestWebhookCleanupExternalPartialSuccessReopensOriginalPlan(t *testing.T) {
 	f.remote.mu.Lock()
 	f.remote.partial = false
 	f.remote.mu.Unlock()
-	f.worker = &webhookWorker{observe: observeEmbyWebhook, syncItem: syncMediaItemByIDWithConfig, verify: verifyEmbyDeletion, provider: NewEmbyDeleteProvider}
+	f.worker = &webhookWorker{verify: verifyEmbyDeletion, provider: NewEmbyDeleteProvider}
 	if err := RecoverEmbyWebhookWork(t.Context()); err != nil {
 		t.Fatal(err)
 	}

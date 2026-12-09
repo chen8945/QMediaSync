@@ -27,9 +27,10 @@
 
 - **上下文与生命周期**：网络请求、长队列任务、目录浏览与外部 API 调用必须接收并响应 `context.Context` 取消；跨层生命周期与钩子装配集中在 `internal/app/bootstrap.go`，严禁低层包反向导入高层包。
 - **短锁边界**：SQL 事务与内存互斥锁只保护必要的原子读取或状态切换；网络 I/O、文件传输、外部通知发送、模板渲染与耗时的格式化必须放到锁外执行（如通知发送仅在短锁内读取目标 handler 后锁外发包）。
+- **刮削临时目录协调**：目录创建与空目录清理由各目录独立互斥，全局锁只保护条目登记和引用计数，不能包裹磁盘操作；活跃使用者及等待者均保留引用，最后释放后才回收条目。两级锁不嵌套，活跃期间的清理请求延迟到最后使用者退出，保留非空目录与刮削根目录。
 - **配置与密钥**：
   - 引导配置 `helpers.GlobalConfig` 仅持久化宿主机监听地址、数据库连接、`jwtSecret` 与引导日志路径，由 `SaveConfig` 以 `0600` 原子写入 `config/config.yaml`。
-  - 热生效业务与安全参数由 `configruntime.Current()` 读取不可变原子快照；本机敏感密钥保存于 `config/encryption.key`，`.env` 与 TLS 证书遵循 `ConfigDir` 优先、`RootDir/config` 回退，优先级见 [配置、密钥与日志](../operations/configuration.md)。
+  - 热生效业务与安全参数由 `configruntime.Current()` / `CurrentAccessSecurity()` 零拷贝读取不可变原子只读快照（发布期已用 `slices.Clip` 冻结切片容量，调用方不得原地修改返回切片元素）；本机敏感密钥保存于 `config/encryption.key`，`.env` 与 TLS 证书遵循 `ConfigDir` 优先、`RootDir/config` 回退，优先级见 [配置、密钥与日志](../operations/configuration.md)。
 - **日志与脱敏**：
   - 日志底层位于 `internal/logging`，业务沿用 `helpers.QLogger`（`AppLogger`、`V115Log`、`OpenListLog`、`BaiduPanLog`、`TMDBLog`）；可用级别为 `Infof`、`Warnf`、`Errorf`、`Debugf`、`Fatalf`、`RequiredWarnf`。
   - 普通日志与错误投影必须经 `helpers.RedactSensitiveLog`、`helpers.SafeLogText`、`helpers.WithLogSecrets`、`helpers.SafeLogError` 清理已知密钥及 `token`/`cookie`/`authorization`/`password` 等字段，严禁在日志或错误中回显原始凭据与鉴权查询参数。

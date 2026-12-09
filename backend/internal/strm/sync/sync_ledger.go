@@ -388,19 +388,25 @@ func syncPositionTransaction(handle *gorm.DB, changed bool, write func(*gorm.DB)
 }
 
 // syncPathPositionTransaction 在已知 syncPathID 时仅失效并阻塞当前目录的逻辑位置快照。
+// 先取得数据库事务与来源写屏障，再登记位置变更区间，避免多写者等待数据库锁期间互相拖长读者阻塞；
+// 结束回调延迟到事务提交或回滚退出之后执行，保证写入期间的未提交中间态不会发布到缓存。
 func syncPathPositionTransaction(handle *gorm.DB, syncPathID uint, changed bool, write func(*gorm.DB) error) error {
-	if changed {
-		var finish func()
-		if syncPathID != 0 {
-			finish = models.BeginSyncPositionPathMutation(syncPathID)
-		} else {
-			finish = models.BeginSyncPositionMutation()
+	var finish func()
+	defer func() {
+		if finish != nil {
+			finish()
 		}
-		defer finish()
-	}
+	}()
 	return handle.Transaction(func(tx *gorm.DB) error {
 		if err := models.LockEmbySourceMutationTx(tx); err != nil {
 			return err
+		}
+		if changed && finish == nil {
+			if syncPathID != 0 {
+				finish = models.BeginSyncPositionPathMutation(syncPathID)
+			} else {
+				finish = models.BeginSyncPositionMutation()
+			}
 		}
 		return write(tx)
 	})

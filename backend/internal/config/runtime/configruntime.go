@@ -70,9 +70,9 @@ func NewAccessSecuritySnapshot(trustedOrigins, trustedProxyCIDRs []string) (Acce
 		return AccessSecuritySnapshot{}, err
 	}
 	return AccessSecuritySnapshot{
-		TrustedOrigins:       slices.Clone(trustedOrigins),
-		TrustedProxyCIDRs:    slices.Clone(trustedProxyCIDRs),
-		trustedProxyPrefixes: prefixes,
+		TrustedOrigins:       slices.Clip(slices.Clone(trustedOrigins)),
+		TrustedProxyCIDRs:    slices.Clip(slices.Clone(trustedProxyCIDRs)),
+		trustedProxyPrefixes: slices.Clip(prefixes),
 	}, nil
 }
 
@@ -223,8 +223,8 @@ func DefaultAppSettingsSnapshot() AppSettingsSnapshot {
 		StrmDefaults: StrmDefaultsSnapshot{
 			Cron:           "30 * * * *",
 			MinVideoSizeMB: 100,
-			VideoExts:      []string{".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".3gp", ".ts"},
-			MetaExts:       []string{".jpg", ".jpeg", ".png", ".webp", ".nfo", ".srt", ".ass", ".svg", ".sup", ".lrc"},
+			VideoExts:      slices.Clip([]string{".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".3gp", ".ts"}),
+			MetaExts:       slices.Clip([]string{".jpg", ".jpeg", ".png", ".webp", ".nfo", ".srt", ".ass", ".svg", ".sup", ".lrc"}),
 			DeleteDir:      1,
 			AddPath:        3,
 		},
@@ -251,35 +251,35 @@ func DefaultAppSettingsSnapshot() AppSettingsSnapshot {
 
 func cloneStrmDefaultsSnapshot(in StrmDefaultsSnapshot) StrmDefaultsSnapshot {
 	out := in
-	out.VideoExts = slices.Clone(in.VideoExts)
-	out.MetaExts = slices.Clone(in.MetaExts)
-	out.ExcludeNames = slices.Clone(in.ExcludeNames)
-	out.ExcludeNameRegex = slices.Clone(in.ExcludeNameRegex)
+	out.VideoExts = slices.Clip(slices.Clone(in.VideoExts))
+	out.MetaExts = slices.Clip(slices.Clone(in.MetaExts))
+	out.ExcludeNames = slices.Clip(slices.Clone(in.ExcludeNames))
+	out.ExcludeNameRegex = slices.Clip(slices.Clone(in.ExcludeNameRegex))
 	return out
 }
 
 func cloneAccessSecuritySnapshot(in AccessSecuritySnapshot) AccessSecuritySnapshot {
 	out := AccessSecuritySnapshot{
-		TrustedOrigins:    slices.Clone(in.TrustedOrigins),
-		TrustedProxyCIDRs: slices.Clone(in.TrustedProxyCIDRs),
+		TrustedOrigins:    slices.Clip(slices.Clone(in.TrustedOrigins)),
+		TrustedProxyCIDRs: slices.Clip(slices.Clone(in.TrustedProxyCIDRs)),
 	}
 	if in.trustedProxyPrefixes != nil {
-		out.trustedProxyPrefixes = slices.Clone(in.trustedProxyPrefixes)
+		out.trustedProxyPrefixes = slices.Clip(slices.Clone(in.trustedProxyPrefixes))
 	} else if len(out.TrustedProxyCIDRs) > 0 {
-		out.trustedProxyPrefixes = parseValidTrustedProxyCIDRs(out.TrustedProxyCIDRs)
+		out.trustedProxyPrefixes = slices.Clip(parseValidTrustedProxyCIDRs(out.TrustedProxyCIDRs))
 	}
 	return out
 }
 
 func cloneAccessSecuritySnapshotForPublish(in AccessSecuritySnapshot) AccessSecuritySnapshot {
 	out := AccessSecuritySnapshot{
-		TrustedOrigins:    slices.Clone(in.TrustedOrigins),
-		TrustedProxyCIDRs: slices.Clone(in.TrustedProxyCIDRs),
+		TrustedOrigins:    slices.Clip(slices.Clone(in.TrustedOrigins)),
+		TrustedProxyCIDRs: slices.Clip(slices.Clone(in.TrustedProxyCIDRs)),
 	}
 	if len(out.TrustedProxyCIDRs) == 0 {
 		out.trustedProxyPrefixes = []netip.Prefix{}
 	} else {
-		out.trustedProxyPrefixes = parseValidTrustedProxyCIDRs(out.TrustedProxyCIDRs)
+		out.trustedProxyPrefixes = slices.Clip(parseValidTrustedProxyCIDRs(out.TrustedProxyCIDRs))
 	}
 	return out
 }
@@ -291,6 +291,9 @@ func cloneAppSettingsSnapshot(in AppSettingsSnapshot) AppSettingsSnapshot {
 	return out
 }
 
+// defaultAppSettingsSnapshot 预构造只读默认快照，避免零值 Store 或空指针每次读取重新解析默认 CIDR。
+var defaultAppSettingsSnapshot = DefaultAppSettingsSnapshot()
+
 // Store 维护无锁读取、串行发布的不可变配置快照。
 type Store struct {
 	publishMu sync.Mutex
@@ -300,24 +303,25 @@ type Store struct {
 // NewStore 创建已装载默认快照的 Store。
 func NewStore() *Store {
 	s := &Store{}
-	def := DefaultAppSettingsSnapshot()
+	def := defaultAppSettingsSnapshot
 	s.snapshot.Store(&def)
 	return s
 }
 
 func (s *Store) loadOrDefault() AppSettingsSnapshot {
 	if s == nil {
-		return DefaultAppSettingsSnapshot()
+		return defaultAppSettingsSnapshot
 	}
 	if ptr := s.snapshot.Load(); ptr != nil {
 		return *ptr
 	}
-	return DefaultAppSettingsSnapshot()
+	return defaultAppSettingsSnapshot
 }
 
-// Current 无锁返回当前生效的完整设置快照。
+// Current 无锁返回当前生效的只读完整设置快照。
+// 发布时已冻结切片容量，调用方不得原地修改返回快照中的切片元素。
 func (s *Store) Current() AppSettingsSnapshot {
-	return cloneAppSettingsSnapshot(s.loadOrDefault())
+	return s.loadOrDefault()
 }
 
 // CaptureBatch 无锁捕获当前设置的任务批次只读快照。
@@ -325,9 +329,10 @@ func (s *Store) CaptureBatch() BatchConfigSnapshot {
 	return s.loadOrDefault().Batch()
 }
 
-// CurrentAccessSecurity 无锁返回当前访问来源与代理信任配置快照。
+// CurrentAccessSecurity 无锁返回当前访问来源与代理信任配置的只读快照。
+// 调用方不得原地修改返回快照中的切片元素。
 func (s *Store) CurrentAccessSecurity() AccessSecuritySnapshot {
-	return cloneAccessSecuritySnapshot(s.loadOrDefault().AccessSecurity)
+	return s.loadOrDefault().AccessSecurity
 }
 
 // Publish 串行发布下一代不可变设置快照，并单调递增 Generation。

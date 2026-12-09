@@ -289,16 +289,13 @@ func TestBatchCreateTableRepairsSyncFileSiblingPathIndex(t *testing.T) {
 	if err := db.Db.Migrator().DropIndex(&models.SyncFile{}, syncFileSiblingPathIndexName); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Db.Migrator().DropIndex(&models.SyncFile{}, syncFileIdentityIndexName); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Db.Migrator().DropIndex(&models.SyncFile{}, syncFileNameIndexName); err != nil {
 		t.Fatal(err)
 	}
-	failedIndexName := syncFileSiblingPathIndexName
-	if db.Db.Dialector.Name() == "sqlite" {
-		failedIndexName = syncFileIdentityIndexName
-		if err := db.Db.Migrator().DropIndex(&models.SyncFile{}, syncFileIdentityIndexName); err != nil {
-			t.Fatal(err)
-		}
-	}
+	failedIndexName := syncFileIdentityIndexName
 	indexErr := errors.New("index repair failed")
 	failIndex := true
 	if err := db.Db.Callback().Raw().Before("gorm:raw").Register("test:fail_sibling_index", func(tx *gorm.DB) {
@@ -329,8 +326,8 @@ func assertSyncFileLookupIndexes(t *testing.T) {
 	if !db.Db.Migrator().HasIndex(&models.SyncFile{}, syncFileSiblingPathIndexName) {
 		t.Fatal("缺少同目录查询索引")
 	}
-	if db.Db.Migrator().HasIndex(&models.SyncFile{}, syncFileIdentityIndexName) != (db.Db.Dialector.Name() == "sqlite") {
-		t.Fatal("文件身份索引应只在 SQLite 创建")
+	if !db.Db.Migrator().HasIndex(&models.SyncFile{}, syncFileIdentityIndexName) {
+		t.Fatal("缺少文件身份查询索引")
 	}
 	if !db.Db.Migrator().HasIndex(&models.SyncFile{}, syncFileNameIndexName) {
 		t.Fatal("缺少完整名称查询索引")

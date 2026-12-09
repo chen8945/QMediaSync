@@ -117,6 +117,13 @@ func prepareEmbyItemSnapshots(ctx context.Context, client *embyclientrestgo.Clie
 	for _, snapshot := range snapshots {
 		ids = append(ids, snapshot.Item.ItemId)
 	}
+	hasBarrier, err := hasEmbyDeletionBarrier(ctx, token.MediaServerType, token.ServerID, ids)
+	if err != nil {
+		return token, rootID, snapshots, err
+	}
+	if !hasBarrier {
+		return token, rootID, snapshots, nil
+	}
 	admitted, err := AdmitEmbyVerifiedSurvivors(ctx, token, ids)
 	if err != nil || !admitted {
 		return token, rootID, snapshots, err
@@ -147,33 +154,54 @@ func readEmbyItemSnapshots(ctx context.Context, client *embyclientrestgo.Client,
 		snapshots, err := collectEmbySnapshotsWithReader(ctx, client, direct[0], "", "", "", 0, readDetails, true)
 		return direct[0].Id, snapshots, err
 	}
-	parents, err := LoadEmbyItemRecoveryReadIDs(ctx, token, itemID)
+	parentID, snapshots, recovered, err := recoverEmbyItemSnapshotsFromParents(ctx, client, token, itemID, readDetails)
 	if err != nil {
 		return "", nil, err
 	}
-	for _, parentID := range parents {
-		items, err := readEmbyRequestedSnapshotItems(ctx, client, parentID)
-		if err != nil {
-			return "", nil, err
-		}
-		if len(items) == 0 {
-			continue
-		}
-		snapshots, err := collectEmbySnapshotsWithReader(ctx, client, items[0], "", "", "", 0, readDetails, true)
-		if err != nil {
-			return "", nil, err
-		}
-		for _, snapshot := range snapshots {
-			if snapshot.Item.ItemId == itemID {
-				return parentID, snapshots, nil
-			}
-		}
+	if recovered {
+		return parentID, snapshots, nil
 	}
 	if len(direct) != 0 {
 		snapshots, err := collectEmbySnapshotsWithReader(ctx, client, direct[0], "", "", "", 0, readDetails, true)
 		return direct[0].Id, snapshots, err
 	}
 	return "", nil, nil
+}
+
+func recoverEmbyItemSnapshotsFromParents(
+	ctx context.Context,
+	client *embyclientrestgo.Client,
+	token EmbyIndexToken,
+	itemID string,
+	readDetails func(context.Context, string) ([]embyclientrestgo.BaseItemDtoV2, error),
+) (string, []EmbyItemSnapshot, bool, error) {
+	parents, err := LoadEmbyItemRecoveryReadIDs(ctx, token, itemID)
+	if err != nil {
+		return "", nil, false, err
+	}
+	for _, parentID := range parents {
+		if err := ctx.Err(); err != nil {
+			return "", nil, false, err
+		}
+		parentItems, err := readEmbyRequestedSnapshotItems(ctx, client, parentID)
+		if err != nil {
+			return "", nil, false, err
+		}
+		if len(parentItems) == 0 {
+			continue
+		}
+		if len(parentItems) > 1 || parentItems[0].Id != parentID {
+			return "", nil, false, models.ErrEmbyIdentityAmbiguous
+		}
+		snapshots, err := collectEmbySnapshotsWithReader(ctx, client, parentItems[0], "", "", "", 0, readDetails, true)
+		if err != nil {
+			return "", nil, false, err
+		}
+		if slices.ContainsFunc(snapshots, func(s EmbyItemSnapshot) bool { return s.Item.ItemId == itemID }) {
+			return parentID, snapshots, true, nil
+		}
+	}
+	return "", nil, false, nil
 }
 
 func readEmbyRequestedSnapshotItems(ctx context.Context, client *embyclientrestgo.Client, ids string) ([]embyclientrestgo.BaseItemDtoV2, error) {

@@ -207,18 +207,30 @@ func lockEmbyIndexState(tx *gorm.DB, kind MediaServerType) (*EmbyIndexState, err
 	if err := kind.Validate(); err != nil {
 		return nil, err
 	}
+	selectState := func() (*EmbyIndexState, error) {
+		var state EmbyIndexState
+		query := tx
+		if tx.Dialector.Name() == "postgres" {
+			// PostgreSQL 用行级排他锁序列化索引水位写路径，避免无效 UPDATE +0 产生 WAL 与 MVCC 死元组膨胀。
+			// SQLite 全仓固定单连接池（SetMaxOpenConns(1)），事务本身已天然串行。
+			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := query.Where("media_server_type = ?", kind).Take(&state).Error; err != nil {
+			return nil, err
+		}
+		return &state, nil
+	}
+	state, err := selectState()
+	if err == nil {
+		return state, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
 	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&EmbyIndexState{MediaServerType: kind}).Error; err != nil {
 		return nil, err
 	}
-	// UPDATE 在 PostgreSQL 取得行锁，在 SQLite 取得写锁；不得先读后无条件写。
-	if err := tx.Model(&EmbyIndexState{}).Where("media_server_type = ?", kind).UpdateColumn("revision", gorm.Expr("revision + 0")).Error; err != nil {
-		return nil, err
-	}
-	var state EmbyIndexState
-	if err := tx.Where("media_server_type = ?", kind).First(&state).Error; err != nil {
-		return nil, err
-	}
-	return &state, nil
+	return selectState()
 }
 
 // LockEmbySourceMutationTx 让来源写事务先取得屏障，避免与快照按相反顺序锁定目录和文件。

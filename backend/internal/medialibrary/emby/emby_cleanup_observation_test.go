@@ -2,7 +2,10 @@ package emby
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	cloudtypes "qmediasync/internal/cloudkit/types"
@@ -326,5 +329,147 @@ func TestJellyfinGUIDSeasonSeriesScopesReachDeletionPlan(t *testing.T) {
 				t.Fatalf("targets=%+v", plan.Targets)
 			}
 		})
+	}
+}
+
+func TestEmbyPreloadBatchDoesNotDropUnpreloadedMovieScrapeEvidence(t *testing.T) {
+	_, fileA, _ := setupEmbyDirectoryObservation(t)
+	if err := db.Db.AutoMigrate(&models.Media{}, &models.ScrapePath{}); err != nil {
+		t.Fatal(err)
+	}
+	var root models.SyncPath
+	if err := db.Db.First(&root, fileA.SyncPathId).Error; err != nil {
+		t.Fatal(err)
+	}
+	var account models.Account
+	if err := db.Db.First(&account, fileA.AccountId).Error; err != nil {
+		t.Fatal(err)
+	}
+	tempRoot := t.TempDir()
+	root.LocalPath = tempRoot
+	if err := db.Db.Save(&root).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	movieADir := filepath.Join(root.GetFullLocalPath(), "MovieA")
+	movieBDir := filepath.Join(root.GetFullLocalPath(), "MovieB")
+	if err := os.MkdirAll(movieADir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(movieBDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, dirRow := range []models.SyncFile{
+		{SourceType: fileA.SourceType, AccountId: fileA.AccountId, SyncPathId: root.ID, FileType: cloudtypes.TypeDir, FileId: "dir-movie-a", ParentId: root.BaseCid, RemoteDirPath: "/movies", FileName: "MovieA", LocalFilePath: movieADir},
+		{SourceType: fileA.SourceType, AccountId: fileA.AccountId, SyncPathId: root.ID, FileType: cloudtypes.TypeDir, FileId: "dir-movie-b", ParentId: root.BaseCid, RemoteDirPath: "/movies", FileName: "MovieB", LocalFilePath: movieBDir},
+	} {
+		if err := db.Db.Create(&dirRow).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	movieAPath := filepath.Join(movieADir, "MovieA.strm")
+	movieBPath := filepath.Join(movieBDir, "MovieB.strm")
+	movieAURL := fmt.Sprintf("http://qms/115/url/MovieA.mkv?userid=%s&pickcode=pick-a", account.UserId)
+	movieBURL := fmt.Sprintf("http://qms/115/url/MovieB.mkv?userid=%s&pickcode=pick-b", account.UserId)
+	if err := os.WriteFile(movieAPath, []byte(movieAURL), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(movieBPath, []byte(movieBURL), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	fileA.FileId, fileA.ParentId, fileA.V115PickCode = "file-movie-a", "dir-movie-a", "pick-a"
+	fileA.RemoteDirPath, fileA.LocalFilePath, fileA.FileName = "/movies/MovieA", movieAPath, "MovieA.mkv"
+	if err := db.Db.Save(&fileA).Error; err != nil {
+		t.Fatal(err)
+	}
+	fileB := fileA
+	fileB.BaseModel = models.BaseModel{}
+	fileB.FileId, fileB.ParentId, fileB.V115PickCode = "file-movie-b", "dir-movie-b", "pick-b"
+	fileB.RemoteDirPath, fileB.LocalFilePath, fileB.FileName = "/movies/MovieB", movieBPath, "MovieB.mkv"
+	if err := db.Db.Create(&fileB).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	scrapePath := models.ScrapePath{SourceType: fileA.SourceType, AccountId: fileA.AccountId}
+	if err := db.Db.Create(&scrapePath).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []models.Media{
+		{ScrapePathId: scrapePath.ID, MediaType: models.MediaTypeMovie, Status: models.MediaStatusRenamed, VideoFileId: fileA.FileId, VideoFileName: fileA.FileName, Path: fileA.RemoteDirPath, PathId: fileA.ParentId},
+		{ScrapePathId: scrapePath.ID, MediaType: models.MediaTypeMovie, Status: models.MediaStatusRenamed, VideoFileId: fileB.FileId, VideoFileName: fileB.FileName, Path: fileB.RemoteDirPath, PathId: fileB.ParentId},
+	} {
+		if err := db.Db.Create(&out).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 场景 1：Jellyfin 同批含已预热 PickCode 电影 A + 预 Enrich 阶段尚无 PickCode（由本地 STRM 回填）电影 B。
+	jfCfg := models.MediaServerConfig{MediaServerType: models.MediaServerJellyfin, Enabled: true, SyncEnabled: true, DeleteNetdiskEnabled: true, ServerURL: "http://jellyfin", APIKey: "key", SyncAllLibraries: true}
+	if err := db.Db.Create(&jfCfg).Error; err != nil {
+		t.Fatal(err)
+	}
+	snapA := EmbyItemSnapshot{
+		Item:            models.EmbyMediaItem{MediaServerType: models.MediaServerJellyfin, ItemId: "a1111111111111111111111111111111", Type: "Movie", Path: movieAPath, PickCode: "pick-a"},
+		Sources:         []models.EmbySnapshotSource{{ID: "src-a", ItemID: "a1111111111111111111111111111111", Path: movieAURL, PickCode: "pick-a"}},
+		MembersComplete: true,
+	}
+	snapB := EmbyItemSnapshot{
+		Item:            models.EmbyMediaItem{MediaServerType: models.MediaServerJellyfin, ItemId: "b2222222222222222222222222222222", Type: "Movie", Path: movieBPath},
+		Sources:         []models.EmbySnapshotSource{{ID: "src-b", ItemID: "b2222222222222222222222222222222", Path: movieBPath}},
+		MembersComplete: true,
+	}
+	var jfCollector EmbyDirectoryEvidenceCollector
+	if err := jfCollector.preloadBatch(t.Context(), &jfCfg, []EmbyItemSnapshot{snapA, snapB}); err != nil {
+		t.Fatalf("preloadBatch failed: %v", err)
+	}
+	if !jfCollector.scrapedMovieFileIDsLoaded[fileA.FileId] {
+		t.Fatalf("expected preloaded fileA %q in scrapedMovieFileIDsLoaded", fileA.FileId)
+	}
+	if jfCollector.scrapedMovieFileIDsLoaded[fileB.FileId] {
+		t.Fatalf("unexpected unpreloaded fileB %q in scrapedMovieFileIDsLoaded", fileB.FileId)
+	}
+	if err := jfCollector.Enrich(t.Context(), models.MediaServerJellyfin, &snapA, nil); err != nil {
+		t.Fatalf("Enrich snapA failed: %v", err)
+	}
+	if err := jfCollector.Enrich(t.Context(), models.MediaServerJellyfin, &snapB, nil); err != nil {
+		t.Fatalf("Enrich snapB failed: %v", err)
+	}
+	hasScrapeDir := func(dirs []models.EmbyMediaDirectory, wantPath string) bool {
+		return slices.ContainsFunc(dirs, func(d models.EmbyMediaDirectory) bool {
+			return d.EvidenceKind == "qms_scrape_output" && d.LocalPath == wantPath
+		})
+	}
+	if !hasScrapeDir(snapA.MediaDirectories, movieADir) {
+		t.Fatalf("preloaded movie A lost qms_scrape_output evidence: %+v", snapA.MediaDirectories)
+	}
+	if !hasScrapeDir(snapB.MediaDirectories, movieBDir) {
+		t.Fatalf("unpreloaded Jellyfin STRM movie B lost qms_scrape_output evidence: %+v", snapB.MediaDirectories)
+	}
+
+	// 场景 2：Emby 下仅预热电影 A 后，同 collector 再 Enrich 未预热的电影 B，仍须回退查库产出 qms_scrape_output 目录作用域。
+	embySnapA := EmbyItemSnapshot{
+		Item:            models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ItemId: "101", Type: "Movie", Path: movieAPath, PickCode: "pick-a"},
+		Sources:         []models.EmbySnapshotSource{{ID: "src-a", ItemID: "101", Path: "http://qms/stream?pickcode=pick-a", PickCode: "pick-a"}},
+		MembersComplete: true,
+	}
+	embySnapB := EmbyItemSnapshot{
+		Item:            models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ItemId: "102", Type: "Movie", Path: movieBPath, PickCode: "pick-b"},
+		Sources:         []models.EmbySnapshotSource{{ID: "src-b", ItemID: "102", Path: "http://qms/stream?pickcode=pick-b", PickCode: "pick-b"}},
+		MembersComplete: true,
+	}
+	var embyCollector EmbyDirectoryEvidenceCollector
+	if err := embyCollector.preloadBatch(t.Context(), nil, []EmbyItemSnapshot{embySnapA}); err != nil {
+		t.Fatalf("emby preloadBatch failed: %v", err)
+	}
+	if err := embyCollector.Enrich(t.Context(), models.MediaServerEmby, &embySnapA, nil); err != nil {
+		t.Fatalf("emby Enrich A failed: %v", err)
+	}
+	if err := embyCollector.Enrich(t.Context(), models.MediaServerEmby, &embySnapB, nil); err != nil {
+		t.Fatalf("emby Enrich B failed: %v", err)
+	}
+	if len(embySnapB.DirectoryScopes) != 1 || embySnapB.DirectoryScopes[0].EvidenceKind != "qms_scrape_output" || embySnapB.DirectoryScopes[0].LocalPath != movieBDir {
+		t.Fatalf("unpreloaded Emby movie B lost qms_scrape_output directory scope: %+v", embySnapB.DirectoryScopes)
 	}
 }

@@ -150,3 +150,22 @@ func TestEnsureEmbySyncFileLookupIndexesUpgradesDirectoryNameIndex(t *testing.T)
 		}
 	}
 }
+
+func TestSyncFileIdentityCompositeIndex(t *testing.T) {
+	setupSyncLedgerTestDB(t)
+	if err := db.Db.AutoMigrate(&models.SyncFile{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := EnsureSyncFileLookupIndexes(db.Db); err != nil {
+			t.Fatal(err)
+		}
+		var cols []string
+		if err := db.Db.Raw("SELECT name FROM pragma_index_info(?) ORDER BY seqno", syncFileIdentityIndexName).Scan(&cols).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(cols, []string{"sync_path_id", "file_id"}) {
+			t.Fatalf("idx_sync_files_identity 列不匹配：got=%v want=[sync_path_id file_id]", cols)
+		}
+	}
+}

@@ -96,7 +96,10 @@ func existingSQLiteDSN(path string) string {
 	return sqlite.NormalizeDSN(dsn.String())
 }
 
+const postgresStatementCacheCapacity = 512
+
 // BuildPostgresDSN 使用 URL 编码安全构造 PostgreSQL 连接串，避免凭据特殊字符破坏 DSN 结构。
+// 显式声明 pgx 连接级预编译语句缓存模式与容量，不依赖上游默认值且避免引入 GORM 全局 PreparedStmtDB。
 func BuildPostgresDSN(cfg database.Config) string {
 	sslMode := strings.TrimSpace(cfg.SSLMode)
 	if sslMode == "" {
@@ -108,10 +111,12 @@ func BuildPostgresDSN(cfg database.Config) string {
 		Path:   "/" + cfg.DBName,
 		// host 放入查询参数，支持 Unix socket，并避免非法主机名的解析错误暴露整个 URI。
 		RawQuery: url.Values{
-			"host":            {cfg.Host},
-			"port":            {strconv.Itoa(cfg.Port)},
-			"sslmode":         {sslMode},
-			"connect_timeout": {"10"},
+			"host":                     {cfg.Host},
+			"port":                     {strconv.Itoa(cfg.Port)},
+			"sslmode":                  {sslMode},
+			"connect_timeout":          {"10"},
+			"default_query_exec_mode":  {"cache_statement"},
+			"statement_cache_capacity": {strconv.Itoa(postgresStatementCacheCapacity)},
 		}.Encode(),
 	}
 	return dsn.String()

@@ -15,9 +15,9 @@ QMediaSync 支持 SQLite 与 PostgreSQL（默认 PostgreSQL；程序二进制与
 | 引擎 | 驱动与连接池契约 | 关键运维边界 |
 | --- | --- | --- |
 | **SQLite** | 纯 Go `modernc.org/sqlite` + 内置方言 `internal/db/sqlite`（已移除 `glebarez/go-sqlite`） | `sqlite.NormalizeDSN` 保留 `file:` 编码并补默认 `_time_format=sqlite` 与 `_pragma=busy_timeout(5000)`；主连接 `InitSqlite3` 设 `WAL`、`synchronous=NORMAL`、`busy_timeout=10000`；新建文件库预设 `0600`。**业务连接池固定单连接（`MaxOpenConns=1`/`MaxIdleConns=1`）**，故写事务内禁止通过全局 `db.Db` 发新查询（须用 `tx` 防死锁）。`sync_files` 批量更新按 `32` 行 `CASE WHEN` 提交；初始化执行 `PRAGMA optimize=0x10002`。 |
-| **PostgreSQL** | 统一 `pgx` `database/sql` 驱动（覆盖启动、建库、探测与管理员恢复） | 连接池按 `config.yaml` 的 `maxOpenConns`/`maxIdleConns`（默认 `25`）配置；`sync_files` 批量更新使用 `FROM unnest(...)`（每批 `≤ 256` 行）。 |
+| **PostgreSQL** | 统一 `pgx` `database/sql` 驱动（覆盖启动、建库、探测与管理员恢复） | 连接池按 `config.yaml` 的 `maxOpenConns`/`maxIdleConns`（默认 `25`）配置；`BuildPostgresDSN` 显式启用 `default_query_exec_mode=cache_statement` 与 `statement_cache_capacity=512`（每物理连接 LRU 缓存预编译语句，GORM 保持 `PrepareStmt: false` 避免全局 `PreparedStmtDB` 锁竞争与 DDL／恢复重建表后 `0A000` 计划缓存失效）；`sync_files` 批量更新使用 `FROM unnest(...)`（每批 `≤ 256` 行）。 |
 
-双库均开启 GORM `SkipDefaultTransaction: true` 并忽略 `ErrRecordNotFound` 日志（保留真实 SQL 错误与 `>200ms` 慢查询）。
+双库均开启 GORM `SkipDefaultTransaction: true` 并忽略 `ErrRecordNotFound` 日志（保留真实 SQL 错误与 `>200ms` 慢查询）；`OpenMaintenanceSQL` 预建连接器并按需懒初始化维护等待通道，常态零额外通道／闭包分配并支持 `db.UnwrapDriverConn` 透传原生连接。
 
 - **首次初始化（`InitDB()`）**：仅当 `models.AllTables` 注册的全部 53 张表及遗留 `v74` 旧表名均不存在时，在一个事务内建表、建索引、初始化默认设置／分类／`media_server_configs`（`backup_configs` 由 `models.GetOrCreateBackupConfig()` 按需懒初始化）并写 `migrator.schema_version = 75`（失败整体回滚并停机；缺少版本表或版本异常拒绝猜测修复）。
 - **启动迁移（`migration.Migrate()`）**：
@@ -104,4 +104,4 @@ QMediaSync 支持 SQLite 与 PostgreSQL（默认 PostgreSQL；程序二进制与
 
 - **格式兼容与双向互转**：支持格式 v2（`schema 75` 及 `v67–v74` 经 `schema_v74_compat.go` 适配）与无清单 v1（`schema 66–74`），支持 SQLite ↔ PostgreSQL 双向恢复（严格按类型精确编解码，拒绝越界文本与无哈希 API Key / 缺密钥 TOTP 残缺包；旧版本兼容列与字段规则统一见 [逻辑备份的数据契约](../reference/database-schema.md#逻辑备份的数据契约)）。新格式仅允许根目录 `manifest.json` 普通文件，嵌套或大小写不符清单直接拒绝、绝不降级走旧包路径；无清单旧包对目标库根资料表等依赖检查会在维护态恢复事务内再次执行，防止预检后并发写入改变约束。上传预检通过并原子发布后即保留该 ZIP（失败可从列表重选）。
 - **30 秒维护排空序**：完整预检通过后按序执行：① 关闭新 HTTP 准入、撤销预加载与实时事件；② 停止 Telegram 控制并排空已进命令；③ 停止设置命令并等待已提交配置本地应用（此时普通 SQL 仍开放防截断应用）；④ 通过 `db.BeginMaintenance` 拒绝新普通 SQL 并等待已持语句退出、排空 HTTP handler（已升级 Emby WebSocket 在鉴权后已释放 DB 许可，不阻塞排空，停机再关闭）；⑤ 停止刷新协调器、Webhook worker、通知与传输队列等后台任务。**总预算固定 30 秒**，任一步超时均保持不可逆维护门禁并拒绝换库。
-- **单事务恢复与派生重建**：恢复为**全量逻辑恢复**（不提供增量备份、PITR 时间点恢复或外部文件回滚）。在唯一维护事务内按 `AllTables` 删旧表（含残留 `v74` 旧名）、重建结构、借 `CreateInBatches`（受 SQLite `999` / PG `60000` 绑定参数上限分批，上限 500 行，禁钩子）写入规范化行、清空 `user_sessions`、按原始状态／证据重建派生索引并重置序列；`backup_records` 保留目标实例现有历史不覆盖。进入维护后无论事务成败均保持 `503 / DATABASE_MAINTENANCE` 直到进程重启，防止旧协程回写；若提交或回滚阶段发生数据库连接异常，须结合应用日志核验最终状态。
+- **单事务恢复与派生重建**：恢复为**全量逻辑恢复**（不提供增量备份、PITR 时间点恢复或外部文件回滚）。在唯一维护事务内按 `AllTables` 删旧表（含残留 `v74` 旧名）、重建结构、写入规范化行、清空 `user_sessions`、按原始状态／证据重建派生索引并重置序列（`RepairSequencesTx` 将 PG 目标表合并为单条 `DO` 块加表锁并执行可回滚 `ALTER SEQUENCE ... RESTART`）；`backup_records` 保留目标实例现有历史不覆盖。PostgreSQL 恢复通过 `*sql.DB`、`gorm.GetDBConnector` 或 `Unwrap() gorm.ConnPool` 有界穿透连接池包装（最多 16 层），无法解包时保留兼容回退；恢复事务绑定专用 `*sql.Conn`，解包原生 `*pgx.Conn` 时局部设置 `SET LOCAL synchronous_commit = off`（仅作用于当前事务、失败全滚），重建表后调用 `pgxConn.DeallocateAll` 清理旧表 OID 语句描述缓存并优先按 `4096` 行走 `pgx.CopyFrom` 导入；无法解包原生 `pgx` 的 PG 回退路径与 SQLite 均使用 `CreateInBatches`（禁钩子；PG 受 `60000` 参数约束上限 `2000` 行，SQLite 受 `999` 参数约束上限 `500` 行）。进入维护后无论事务成败均保持 `503 / DATABASE_MAINTENANCE` 直到进程重启，防止旧协程回写；若提交或回滚阶段发生数据库连接异常，须结合应用日志核验最终状态。

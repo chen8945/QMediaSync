@@ -496,47 +496,179 @@ func (sm *ScrapeMediaFile) RenameFailed(reason string) {
 	enqueueNotification(notif)
 }
 
+type movieTmpDirEntry struct {
+	mu            sync.Mutex
+	refs          int  // 仅由 movieTmpDirs.mu 保护：活跃占用与正在持有/等待 entry.mu 的总引用数，归零时回收 map 条目
+	active        int  // 仅由 entry.mu 保护：当前活跃使用中的刮削/上传任务数
+	deferredClean bool // 仅由 entry.mu 保护：活跃期间收到过清理请求，active 归零时延迟清理空目录
+}
+
+var movieTmpDirs = struct {
+	mu      sync.Mutex
+	entries map[string]*movieTmpDirEntry
+}{
+	entries: make(map[string]*movieTmpDirEntry),
+}
+
+// lockMovieTmpDir 在全局锁下查找或创建目录条目并递增引用计数，释放全局锁后再获取目录级互斥锁，
+// 确保全局锁永不包裹磁盘 syscall 且两把锁绝不嵌套。
+func lockMovieTmpDir(key string) *movieTmpDirEntry {
+	movieTmpDirs.mu.Lock()
+	entry := movieTmpDirs.entries[key]
+	if entry == nil {
+		entry = &movieTmpDirEntry{}
+		movieTmpDirs.entries[key] = entry
+	}
+	entry.refs++
+	movieTmpDirs.mu.Unlock()
+
+	entry.mu.Lock()
+	return entry
+}
+
+// unlockMovieTmpDir 释放目录级互斥锁并在全局锁下归还一次引用计数，无任何占用或等待者时立即删除 map 条目。
+func unlockMovieTmpDir(key string, entry *movieTmpDirEntry) {
+	entry.mu.Unlock()
+
+	movieTmpDirs.mu.Lock()
+	entry.refs--
+	if entry.refs == 0 && movieTmpDirs.entries[key] == entry {
+		delete(movieTmpDirs.entries, key)
+	}
+	movieTmpDirs.mu.Unlock()
+}
+
+func movieTmpDirKey(dir string) string {
+	clean := filepath.Clean(dir)
+	if filepath.Separator == '\\' {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func sameTmpDirPath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return movieTmpDirKey(a) == movieTmpDirKey(b)
+}
+
+func isFilesystemRootDir(dir string) bool {
+	clean := filepath.Clean(dir)
+	if clean == "" || clean == "." {
+		return true
+	}
+	return clean == filepath.Dir(clean)
+}
+
+func releaseMovieTmpDir(key, dir string, entry *movieTmpDirEntry) {
+	entry.mu.Lock()
+	defer unlockMovieTmpDir(key, entry)
+
+	if entry.active > 1 {
+		entry.active--
+		return
+	}
+	entry.active = 0
+	shouldClean := entry.deferredClean
+	entry.deferredClean = false
+	if !shouldClean || isFilesystemRootDir(dir) {
+		return
+	}
+	dirEntries, err := os.ReadDir(dir)
+	if err != nil || len(dirEntries) > 0 {
+		return
+	}
+	if err := os.Remove(dir); err == nil && helpers.AppLogger != nil {
+		helpers.AppLogger.Debugf("延迟清理空的电影刮削临时目录 %s 成功", dir)
+	}
+}
+
+// AcquireMovieTmpDir 登记对电影刮削临时目录的活跃使用，防止并发清理误删仍在使用中的临时目录。
+func AcquireMovieTmpDir(dir string) func() {
+	if dir == "" {
+		return func() {}
+	}
+	cleanDir := filepath.Clean(dir)
+	key := movieTmpDirKey(cleanDir)
+	entry := lockMovieTmpDir(key)
+	entry.active++
+	// 仅释放目录锁并保留一次引用计数，直至对应的 release() 完成后由 unlockMovieTmpDir 归还，
+	// 防止活跃期间 map 条目被回收重建。
+	entry.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			releaseMovieTmpDir(key, cleanDir, entry)
+		})
+	}
+}
+
+// EnsureMovieTmpDir 在目录级互斥保护下创建电影刮削临时目录并登记活跃使用，消除 MkdirAll 与清理之间的竞态。
+func EnsureMovieTmpDir(dir string) (func(), error) {
+	if dir == "" {
+		return nil, errors.New("临时目录路径为空")
+	}
+	cleanDir := filepath.Clean(dir)
+	key := movieTmpDirKey(cleanDir)
+	entry := lockMovieTmpDir(key)
+	if err := os.MkdirAll(cleanDir, 0700); err != nil {
+		unlockMovieTmpDir(key, entry)
+		return nil, err
+	}
+	entry.active++
+	// 保留一次引用计数直至 release() 归还，同时立即释放目录锁以免阻塞同目录其他协调操作。
+	entry.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			releaseMovieTmpDir(key, cleanDir, entry)
+		})
+	}, nil
+}
+
+func removeEmptyMovieTmpDir(dir, rootDir, sourcePathID, mediaName string) {
+	if dir == "" || sameTmpDirPath(dir, rootDir) || sameTmpDirPath(dir, sourcePathID) {
+		return
+	}
+	key := movieTmpDirKey(dir)
+	entry := lockMovieTmpDir(key)
+	defer unlockMovieTmpDir(key, entry)
+
+	if entry.active > 0 {
+		entry.deferredClean = true
+		return
+	}
+	entry.deferredClean = false
+	dirEntries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	if len(dirEntries) > 0 {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("电影 %s 的刮削临时目录下还有其他文件，不能删除整个目录 %s", mediaName, dir)
+		}
+		return
+	}
+	if err := os.Remove(dir); err == nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Debugf("删除电影 %s 的刮削临时目录 %s 成功", mediaName, dir)
+		}
+	}
+}
+
 func (sm *ScrapeMediaFile) RemoveMovieTmpFile(sp *ScrapePath, task *DbUploadTask) {
-	if sp.ScrapeType == ScrapeTypeOnlyRename {
+	if sp == nil || sp.ScrapeType == ScrapeTypeOnlyRename {
 		return
 	}
 	sourcepath := sm.GetTmpFullMoviePath()
-	e := 0
-	if sp.ScrapeType == ScrapeTypeOnly {
-		// 仅刮削模式下，检查文件使用文件名
-		imageList := []string{"poster.jpg", "clearlogo.jpg", "clearart.jpg", "square.jpg", "logo.jpg", "fanart.jpg", "backdrop.jpg", "background.jpg", "4kbackground.jpg", "thumb.jpg", "banner.jpg", "disc.jpg"}
-		for _, image := range imageList {
-			n := sp.GetMovieRealName(sm, image, "image")
-			imageFile := filepath.Join(sourcepath, n)
-			// 判断文件是否存在
-			if helpers.PathExists(imageFile) {
-				e++
-			}
+	removeEmptyMovieTmpDir(sourcepath, sm.ScrapeRootPath, sp.SourcePathId, sm.Name)
+	// 兼容升级前已在旧共享临时路径入队的云端上传任务：若任务文件所在目录不同且位于刮削临时根下，同样安全回收空目录。
+	if task != nil && task.LocalFullPath != "" {
+		taskDir := filepath.Dir(task.LocalFullPath)
+		if taskDir != "" && !sameTmpDirPath(taskDir, sourcepath) && sm.ScrapeRootPath != "" && helpers.EnsureWithinDir(sm.ScrapeRootPath, taskDir) == nil {
+			removeEmptyMovieTmpDir(taskDir, sm.ScrapeRootPath, sp.SourcePathId, sm.Name)
 		}
-		// 判断 NFO 文件是否存在
-		nfo := sp.GetMovieRealName(sm, "nfo", "nfo")
-		nfoFile := filepath.Join(sourcepath, nfo)
-		if helpers.PathExists(nfoFile) {
-			e++
-		}
-	} else {
-		// 检查目录是否为空
-		dirEntries, _ := os.ReadDir(sourcepath)
-		if len(dirEntries) > 0 {
-			e++
-		}
-	}
-	if e == 0 {
-		if sourcepath != sp.SourcePathId {
-			if helpers.PathExists(sourcepath) {
-				// 删除目录
-				os.Remove(sourcepath)
-				helpers.AppLogger.Debugf("删除电影 %s 的刮削临时目录 %s 成功", sm.Name, sourcepath)
-			}
-		}
-	} else {
-		helpers.AppLogger.Warnf("电影 %s 的刮削临时目录下还有其他文件，不能删除整个目录 %s", sm.Name, sourcepath)
-		return
 	}
 }
 
@@ -585,7 +717,9 @@ func (sm *ScrapeMediaFile) RemoveTvShowTmpFile(sp *ScrapePath, task *DbUploadTas
 func (sm *ScrapeMediaFile) RemoveTmpFiles(task *DbUploadTask) {
 	if task != nil {
 		os.Remove(task.LocalFullPath)
-		helpers.AppLogger.Debugf("删除影视剧 %s 的刮削临时文件 %s 成功", sm.Name, task.LocalFullPath)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Debugf("删除影视剧 %s 的刮削临时文件 %s 成功", sm.Name, task.LocalFullPath)
+		}
 		if task.IsSeasonOrTvshowFile {
 			return
 		}
@@ -593,7 +727,9 @@ func (sm *ScrapeMediaFile) RemoveTmpFiles(task *DbUploadTask) {
 	// 检查来源目录是否为空，如果是空则删除
 	sp := GetScrapePathByID(sm.ScrapePathId)
 	if sp == nil {
-		helpers.AppLogger.Errorf("获取刮削路径失败：id=%d", sm.ScrapePathId)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("获取刮削路径失败：id=%d", sm.ScrapePathId)
+		}
 		return
 	}
 	sm.ScrapeRootPath = sp.BuildScrapeRootPath()
@@ -830,8 +966,12 @@ func (sm *ScrapeMediaFile) GetDestSeasonPath() string {
 	return fmt.Sprintf("Season %d", sm.SeasonNumber)
 }
 
-// 返回电影的临时刮削目录完整路径
+// 返回电影的临时刮削目录完整路径。
+// 已落库记录按 ID 独立隔离临时目录，彻底避免同目录多部电影并发刮削时共享临时目录导致误删（ENOENT）和文件串扰。
 func (sm *ScrapeMediaFile) GetTmpFullMoviePath() string {
+	if sm.ID > 0 {
+		return filepath.Join(sm.ScrapeRootPath, fmt.Sprintf("movie_%d", sm.ID))
+	}
 	return filepath.Join(sm.ScrapeRootPath, sm.GetDestMoviePath())
 }
 

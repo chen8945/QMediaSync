@@ -3,6 +3,7 @@ package controllers
 import (
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -21,6 +22,102 @@ const (
 	ErrorCodeCSRFTokenInvalid       = "CSRF_TOKEN_INVALID"
 	ErrorCodeForbidden              = "FORBIDDEN"
 )
+
+const (
+	apiKeyLastUsedThrottleWindow     = 30 * time.Second
+	apiKeyLastUsedThrottleMaxEntries = 1024
+)
+
+type apiKeyLastUsedEntry struct {
+	keyHash      string
+	lastUsedNano int64
+}
+
+type apiKeyLastUsedThrottle struct {
+	mu      sync.RWMutex
+	entries map[uint]apiKeyLastUsedEntry
+	window  time.Duration
+	now     func() time.Time
+}
+
+func newAPIKeyLastUsedThrottle(window time.Duration) *apiKeyLastUsedThrottle {
+	return &apiKeyLastUsedThrottle{
+		entries: make(map[uint]apiKeyLastUsedEntry),
+		window:  window,
+		now:     time.Now,
+	}
+}
+
+// allow 按 API Key 粒度执行内存时间窗节流：首次使用立即放行，窗口内重复鉴权直接跳过多余异步写库。
+func (t *apiKeyLastUsedThrottle) allow(apiKeyID uint, keyHash string) bool {
+	t.mu.RLock()
+	window := t.window
+	nowFn := t.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	nowNano := nowFn().UnixNano()
+	windowNano := window.Nanoseconds()
+	if windowNano <= 0 {
+		t.mu.RUnlock()
+		return true
+	}
+	if entry, ok := t.entries[apiKeyID]; ok && entry.keyHash == keyHash &&
+		nowNano >= entry.lastUsedNano && nowNano-entry.lastUsedNano < windowNano {
+		t.mu.RUnlock()
+		return false
+	}
+	t.mu.RUnlock()
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	windowNano = t.window.Nanoseconds()
+	if windowNano <= 0 {
+		return true
+	}
+	if t.now != nil {
+		nowNano = t.now().UnixNano()
+	} else {
+		nowNano = time.Now().UnixNano()
+	}
+	if entry, ok := t.entries[apiKeyID]; ok && entry.keyHash == keyHash &&
+		nowNano >= entry.lastUsedNano && nowNano-entry.lastUsedNano < windowNano {
+		return false
+	}
+	if len(t.entries) >= apiKeyLastUsedThrottleMaxEntries {
+		t.pruneLocked(nowNano, windowNano)
+	}
+	t.entries[apiKeyID] = apiKeyLastUsedEntry{
+		keyHash:      keyHash,
+		lastUsedNano: nowNano,
+	}
+	return true
+}
+
+func (t *apiKeyLastUsedThrottle) pruneLocked(nowNano, windowNano int64) {
+	for id, entry := range t.entries {
+		if nowNano < entry.lastUsedNano || nowNano-entry.lastUsedNano >= windowNano {
+			delete(t.entries, id)
+		}
+	}
+	if len(t.entries) >= apiKeyLastUsedThrottleMaxEntries {
+		clear(t.entries)
+	}
+}
+
+func (t *apiKeyLastUsedThrottle) reset() {
+	t.mu.Lock()
+	clear(t.entries)
+	t.window = apiKeyLastUsedThrottleWindow
+	t.now = time.Now
+	t.mu.Unlock()
+}
+
+var defaultAPIKeyLastUsedThrottle = newAPIKeyLastUsedThrottle(apiKeyLastUsedThrottleWindow)
+
+func resetAPIKeyLastUsedThrottleForTest() {
+	defaultAPIKeyLastUsedThrottle.reset()
+}
 
 var runAuthBackgroundTask = func(fn func()) {
 	go fn()
@@ -98,9 +195,11 @@ func authenticateAPIKey(c *gin.Context, apiKey string) bool {
 		return false
 	}
 	SetCurrentUser(c, user, authMethodAPIKey)
-	runAuthBackgroundTask(func() {
-		_ = apiKeyModel.UpdateLastUsedAt()
-	})
+	if defaultAPIKeyLastUsedThrottle.allow(apiKeyModel.ID, apiKeyModel.KeyHash) {
+		runAuthBackgroundTask(func() {
+			_ = apiKeyModel.UpdateLastUsedAt()
+		})
+	}
 	return true
 }
 

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -502,5 +504,191 @@ func TestSyncPositionCacheLRUEviction(t *testing.T) {
 	}
 	if _, ok := cache.get(maxSyncPositionCacheEntries + 1); !ok {
 		t.Fatal("expected newly inserted entry to remain cached")
+	}
+}
+
+func TestSyncPositionCacheSingleflightCoalescesConcurrentReaders(t *testing.T) {
+	sp := setupSyncScopeTest(t)
+	file := &SyncFile{
+		SyncPathId:    sp.ID,
+		SourceType:    sp.SourceType,
+		AccountId:     sp.AccountId,
+		RemoteDirPath: sp.RemotePath,
+		LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "movie.strm"),
+	}
+	if err := SaveSyncFilePosition(db.Db, file); err != nil {
+		t.Fatal(err)
+	}
+
+	var queries atomic.Int32
+	queryStarted := make(chan struct{})
+	releaseQuery := make(chan struct{})
+	var startOnce sync.Once
+
+	if err := db.Db.Callback().Query().Before("gorm:query").Register("singleflight_gate", func(tx *gorm.DB) {
+		if tx.Statement.Table == "sync_files" {
+			if _, ok := tx.Statement.Dest.(*[]SyncFile); ok {
+				queries.Add(1)
+				startOnce.Do(func() { close(queryStarted) })
+				<-releaseQuery
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Db.Callback().Query().Remove("singleflight_gate") })
+
+	// 先制造一次路径写失效，所有 16 个读者同时在写结束后醒来穿透。
+	finish := BeginSyncPositionPathMutation(sp.ID)
+
+	const totalReaders = 16
+	cancelCtx, cancelOne := context.WithCancel(t.Context())
+	defer cancelOne()
+
+	var wg sync.WaitGroup
+	errs := make([]error, totalReaders)
+	counts := make([]int, totalReaders)
+	for i := range totalReaders {
+		wg.Go(func() {
+			ctx := t.Context()
+			if i == 0 {
+				ctx = cancelCtx
+			}
+			files, err := readSyncLogicalPositions(ctx, db.Db, sp.ID, true, "", "")
+			errs[i] = err
+			counts[i] = len(files)
+		})
+	}
+
+	// 等读协程阻塞在路径写通道上后结束写操作，制造惊群唤醒。
+	time.Sleep(15 * time.Millisecond)
+	finish()
+
+	select {
+	case <-queryStarted:
+	case <-time.After(3 * time.Second):
+		close(releaseQuery)
+		t.Fatal("singleflight query did not start")
+	}
+
+	// 等待其余读者加入同一 flight。
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		syncPositions.Lock()
+		flight := syncPositions.flights[syncPositionFlightKey{config: db.Db.Config, syncPathID: sp.ID}]
+		waiters := 0
+		if flight != nil {
+			waiters = flight.waiters
+		}
+		syncPositions.Unlock()
+		if waiters == totalReaders || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	// 取消其中一个等待者，不应毒化同批次其余 15 个读者。
+	cancelOne()
+	time.Sleep(5 * time.Millisecond)
+	close(releaseQuery)
+	wg.Wait()
+
+	if !errors.Is(errs[0], context.Canceled) {
+		t.Fatalf("canceled reader err = %v, want context.Canceled", errs[0])
+	}
+	for i := 1; i < totalReaders; i++ {
+		if errs[i] != nil || counts[i] != 1 {
+			t.Fatalf("reader %d got (len=%d, err=%v), want (1, nil)", i, counts[i], errs[i])
+		}
+	}
+	if got := queries.Load(); got != 1 {
+		t.Fatalf("singleflight expected 1 DB reload for %d concurrent readers, got %d", totalReaders, got)
+	}
+}
+
+func TestSyncPositionCacheConcurrentReadersAndWriters(t *testing.T) {
+	sp := setupSyncScopeTest(t)
+	file := &SyncFile{
+		SyncPathId:    sp.ID,
+		SourceType:    sp.SourceType,
+		AccountId:     sp.AccountId,
+		RemoteDirPath: sp.RemotePath,
+		LocalFilePath: filepath.Join(sp.GetFullLocalPath(), "v0.strm"),
+	}
+	if err := SaveSyncFilePosition(db.Db, file); err != nil {
+		t.Fatal(err)
+	}
+
+	var queries atomic.Int64
+	if err := db.Db.Callback().Query().After("gorm:query").Register("count_rw_positions", func(tx *gorm.DB) {
+		if tx.Statement.Table == "sync_files" {
+			if _, ok := tx.Statement.Dest.(*[]SyncFile); ok {
+				queries.Add(1)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Db.Callback().Query().Remove("count_rw_positions") })
+
+	const writerRounds = 12
+	const readers = 16
+	var totalReads atomic.Int64
+	stopReaders := make(chan struct{})
+	var readerWG sync.WaitGroup
+	errCh := make(chan error, readers)
+
+	for range readers {
+		readerWG.Go(func() {
+			for {
+				select {
+				case <-stopReaders:
+					return
+				default:
+				}
+				files, err := readSyncLogicalPositions(t.Context(), db.Db, sp.ID, true, "", "")
+				if err != nil {
+					errCh <- err
+					return
+				}
+				if len(files) != 1 {
+					errCh <- fmt.Errorf("unexpected position count: %d", len(files))
+					return
+				}
+				totalReads.Add(1)
+			}
+		})
+	}
+
+	// 并发写者轮番推进版本并更新位置。
+	var finalPath string
+	for round := 1; round <= writerRounds; round++ {
+		finalPath = SyncFileLocalPathForWrite(filepath.Join(sp.GetFullLocalPath(), fmt.Sprintf("v%d.strm", round)))
+		finish := BeginSyncPositionPathMutation(sp.ID)
+		err := db.Db.Model(&SyncFile{}).Where("id = ?", file.ID).Update("local_file_path", finalPath).Error
+		finish()
+		if err != nil {
+			close(stopReaders)
+			readerWG.Wait()
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	close(stopReaders)
+	readerWG.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	// 写结束后必须能立刻读到最终已提交位置，不能返回陈旧快照。
+	finalFiles, err := readSyncLogicalPositions(t.Context(), db.Db, sp.ID, true, "", "")
+	if err != nil || len(finalFiles) != 1 || finalFiles[0].LocalFilePath != finalPath {
+		t.Fatalf("final read = (%+v, %v), want path %q", finalFiles, err, finalPath)
+	}
+	// 单飞合并应使 DB 重载次数远低于并发读总次数。
+	if reads, dbQueries := totalReads.Load(), queries.Load(); reads > 0 && dbQueries > int64(writerRounds*3+2) {
+		t.Fatalf("DB reloads not effectively coalesced: reads=%d queries=%d writerRounds=%d", reads, dbQueries, writerRounds)
 	}
 }

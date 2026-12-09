@@ -667,6 +667,10 @@ func resolveEmbyItemLibraryContext(ctx context.Context, client *embyclientrestgo
 	if err != nil {
 		return "", "", err
 	}
+	return selectEmbyItemLibrary(itemID, libraries)
+}
+
+func selectEmbyItemLibrary(itemID string, libraries []embyclientrestgo.VirtualFolderDto) (libraryID string, libraryName string, err error) {
 	names := make(map[string]string, len(libraries))
 	ids := make([]string, 0, len(libraries))
 	for _, library := range libraries {

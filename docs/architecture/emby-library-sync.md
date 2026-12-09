@@ -127,7 +127,7 @@ Emby 与 Jellyfin 共用“刷新（链路 A）”与“索引同步（链路 B�
 #### 物理快照与身份版本
 
 - 拉取 `Path`、`MediaSources`、`PartCount` 及季／剧字段；`PartCount > 1` 补查 `/Videos/{id}/AdditionalParts`（失败保留旧关系）；物理枚举不按名称或 TMDB ID 合并版本，多 `ItemId` 来源各自查询绑定。
-- 每轮先校验 `/System/Info/Public` 实例 ID 获取持久版本；四个索引入口（全量、增量、单条及兼容入口）共用同一提交事务、配置范围核对与数据库锁（PG 普通组用共享保护 + 有序条目锁，遇旧成员回滚转排他；PG 同步目录删除与账本批量写事务修改来源前必须先取同一索引排他保护防死锁；SQLite 用 `UPDATE ... RETURNING`）。连接或有效选库变更清空成功水位（仅通知开关变化不清游标）。
+- 每轮先校验 `/System/Info/Public` 实例 ID 获取持久版本；四个索引入口（全量、增量、单条及兼容入口）共用同一提交事务、配置范围核对与数据库锁（`LockEmbyIndexStateTx` 稳态直接以单条 `SELECT ... FOR UPDATE` 锁定 `media_server_index_states`，SQLite 单连接池直接 `SELECT`，仅记录缺失时才走 `INSERT ... ON CONFLICT DO NOTHING` 后重读，消除 PG 无效 `revision + 0` 写入引起的 WAL 与死元组膨胀；PG 普通组用共享保护 + 有序条目锁，遇旧成员回滚转排他；PG 同步目录删除与账本批量写事务修改来源前必须先取同一索引排他保护防死锁；SQLite 用 `UPDATE ... RETURNING`）。连接或有效选库变更清空成功水位（仅通知开关变化不清游标）。
 - 仅在内容变化时写库；PG／SQLite 批提交预读 `media_server_item_memberships` 一致则跳过，否则条件 UPSERT；全量清旧仅移除当前索引关联，**保留**不可变 `media_server_item_states` / `media_server_item_evidences` 及带删除屏障的成员历史关联，选库变化绝不构成删除白名单。
 
 #### 手动全量同步
@@ -169,8 +169,10 @@ Emby 与 Jellyfin 共用“刷新（链路 A）”与“索引同步（链路 B�
 #### Webhook 持久接收与后台处理
 
 - **Webhook 通知配置与 `LibraryIds`**：Emby 界面按库名选库；直接配置 Emby 通知 API 时，`LibraryIds` 必须填媒体库 **Guid**，不可填 QMediaSync 索引中的数字 Item ID。
-- **双分支有界队列与接收原子性**：`POST /emby/webhook` 校验体积、类型与关键字段后落库并原子登记删除屏障（兼容 `application/json`、`X-API-Key`/`api_key`；不以 `ItemId` 或 `Date` 永久去重，靠物理代际防重删；不接收 `multipart/form-data`）。后台由 `StartWebhookWorker()` 启动 Emby／Jellyfin 两条独立串行分支（互不阻塞，关闭总开关保留待办并暂停调度；停机与数据库恢复前排空退出）。
+- **双分支有界队列与接收原子性**：`POST /emby/webhook` 校验体积、类型与关键字段后落库并原子登记删除屏障（兼容 `application/json`、`X-API-Key`/`api_key`；不以 `ItemId` 或 `Date` 永久去重，靠物理代际防重删；不接收 `multipart/form-data`）。后台由 `StartWebhookWorker()` 启动 Emby／Jellyfin 两条独立分支（互不阻塞，关闭总开关保留待办并暂停调度；停机与数据库恢复前排空退出）。
+- **批量认领、同批去重合并与锁外预热**：`ClaimEmbyWebhooks` 在单事务内按同类型、同优先级批量认领（同步类 `library.new`/`library.modified` 上限 `64` 条且未观察 `observed_at = 0` 优先，删除类上限 `8` 条，同步与删除不混批）。同步批 `processSyncBatch` 按 `ItemID` 同批去重合并，批量拉取详情（每批 `50`）、`VirtualFolders`、共享 `embyAncestorCache` 与本地目录／刮削预热（`preloadBatch`）全程在事务外完成且不持 DB 锁；先单次只读批量检查删除屏障（`loadEmbyDeletedBarrierItemIDs`，每批 `500`），仅确有屏障时触发准入事务；随后将无重叠条目按至多 `32` 组切分为单事务批提交（`commitEmbyWebhookSyncBatch` 持单次 `media_server_index_states` 行锁并复用 `embyApplyCache`，遇条目级错误降级逐组提交），同步忙／未选库批量保存早期观察（`saveEmbyObservedEvidenceBatch`）并按终态分组批量收口（`FinishEmbyWebhooks`）。删除批预查历史已确认物理代际（`FindEmbyWebhookSuccesses`，每批 `500`）消除执行循环 N+1 查询，循环内复用只读校验缓存，并将索引清理与收件终态合并单事务提交。
 - **早期观察与删除采用**：新增／修改事件先试取详情并保存不可变观察（同时核对读取前证据水位防并发旧观察覆盖新状态）；删除收件仅在条目原状态未变时采用最新有效观察（按不可变证据 ID 排序；若最新有效观察明确移至另一季／剧或分段主项则从本次候选剔除），并在同一事务内将匹配快照／代际与冻结文件更新索引、不从当前账本补造身份。官方缓冲删除到达时条目已消失且无历史身份则保留 `unresolved`。
+- **单条与批量共用规则**：同步收件无论一条还是多条，均通过同一批处理入口执行；测试复用该入口，以 HTTP 夹具控制远端失败、暂停和取消，不在生产 worker 中保留测试专用同步分支。事件校验、错误重试分类与观察提交核心统一维护；直接调用早期观察保存接口时保留认领，worker 按批处理结果释放认领。快照应用、只保存观察与删除收尾仍保留各自的身份、水位、关联存活和事务边界，不因复用而扩大写入或删除范围。
 - **重试、持久化退避、账号冲突复核与诊断日志**：同步忙保持待办不耗次数；网络处理上限 `4` 次（逐目标独立保存结果，已成功目标绝不重发）。保存结果瞬时失败时由 `persistWebhook` 采用 **±20% 抖动指数退避（`200ms` 起步、上限 `15s`）** 仅重试写库并响应取消，**绝不重发网盘写请求**；不可仅凭 provider 返回错误判定账号冲突，必须经数据库复核原账号，若账号仍一致或复核失败则仍返回原错误（确认账号缺失或主体变更后才保留该目标为 `unresolved` 并继续其余健康目标）。115 返回 `990019` 保持延迟重试并重试前复核身份；删除专用详情确认 `430004`/`231011` 标“确认目标已不存在”。失败分别输出脱敏 `Emby 删除诊断`（WARN）与 `115 删除诊断`（ERROR）；剧集删除通知缓冲内部状态记 DEBUG。
 - **跨批暂缓旁车与特殊兼容**：同批视频与专属旁车同核验；若依赖视频待跨批后处理则先内存暂缓旁车（不增重试额度），待相关视频全部确认已删／缺失后再按父目录与批预算重核删除。接收时未开启联动删除的事件即使后续开启开关也不补删（仅核验连接与原条目消失后清理本端索引）。`deep.delete` 仅作辅助证据（单完整 `Mount Paths` 需历史核对，多行不拆）。Jellyfin 删除主项后若附加 Video 残留，仅当同删除输入内主项确认消失、同一路径、`PartOfItemID` 吻合、无存活共享且受管原 STRM 不存在时方予清理。因查询故障残留的删除屏障由后续全量／增量（每页 100 条）或单条同步按实时成员关系核验解除。
 

@@ -14,7 +14,6 @@ import (
 	"gorm.io/gorm"
 
 	cloudtypes "qmediasync/internal/cloudkit/types"
-	"qmediasync/internal/db"
 	"qmediasync/internal/models"
 )
 
@@ -88,7 +87,7 @@ func (c *EmbyDirectoryEvidenceCollector) directoryChain(ctx context.Context, sna
 	view, ok := c.roots[key]
 	if !ok {
 		var err error
-		view, err = loadEmbyLocalDirectoryView(db.Db.WithContext(ctx), snapshot.Item.MediaServerType, snapshot.Item.ServerId, file)
+		view, err = loadEmbyLocalDirectoryView(c.prepConn(ctx), snapshot.Item.MediaServerType, snapshot.Item.ServerId, file)
 		if err != nil {
 			return nil, err
 		}

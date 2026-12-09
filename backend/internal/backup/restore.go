@@ -3,6 +3,8 @@ package backup
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 	"gorm.io/gorm/schema"
@@ -276,7 +280,36 @@ func checkRestoreLocalSecrets(plan *restorePlan) error {
 // executeRestorePlan 保留回滚结果，提交/回滚结果不确定时不能声称旧库完整。
 func executeRestorePlan(database *gorm.DB, plan *restorePlan) (outcome string, err error) {
 	outcome = "not_started"
-	tx := database.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)}).Begin()
+	ctx := restoreContext(database)
+	sessionDB := database.Session(&gorm.Session{
+		Context: ctx,
+		Logger:  logger.Default.LogMode(logger.Silent),
+	})
+	var sqlConn *sql.Conn
+	usePgx := false
+	beginDB := sessionDB
+	if sessionDB.Dialector.Name() == "postgres" {
+		if sqlDB, ok := unwrapSQLDB(sessionDB.Statement.ConnPool); ok {
+			sqlConn, err = sqlDB.Conn(ctx)
+			if err != nil {
+				return outcome, restoreDBError("获取恢复数据库连接失败", err)
+			}
+			// 必须在 panic 回滚 defer 之前注册，确保先结束事务释放连接读锁，再归还 *sql.Conn。
+			defer func() {
+				_ = sqlConn.Close()
+			}()
+			if rawErr := runPgxOnRestoreConn(sqlConn, func(pgxConn *pgx.Conn) error {
+				usePgx = pgxConn != nil
+				return nil
+			}); rawErr != nil {
+				return outcome, restoreDBError("检查恢复数据库连接驱动失败", rawErr)
+			}
+			// 必须克隆独立 Statement，绝不能修改调用方 database.Statement.ConnPool。
+			beginDB = sessionDB.Session(&gorm.Session{Context: ctx})
+			beginDB.Statement.ConnPool = sqlConn
+		}
+	}
+	tx := beginDB.Begin()
 	if tx.Error != nil {
 		return outcome, restoreDBError("开始恢复事务失败", tx.Error)
 	}
@@ -287,14 +320,24 @@ func executeRestorePlan(database *gorm.DB, plan *restorePlan) (outcome string, e
 			if rollbackErr == nil {
 				outcome = "rolled_back"
 			}
+			if sqlConn != nil {
+				// 事务已结束并释放 closemu.RLock()，此时显式通知 database/sql 销毁异常连接。
+				_ = sqlConn.Raw(func(any) error { return driver.ErrBadConn })
+			}
 			err = errors.New("恢复事务异常")
 			if rollbackErr != nil {
 				err = errors.Join(err, restoreDBError("回滚恢复事务失败", rollbackErr))
 			}
 		}
 	}()
-	if err := applyRestorePlan(tx, plan); err != nil {
-		if rollbackErr := tx.Rollback().Error; rollbackErr != nil {
+	if err := applyRestorePlan(tx, sqlConn, usePgx, plan); err != nil {
+		rollbackErr := tx.Rollback().Error
+		if sqlConn != nil && (errors.Is(err, driver.ErrBadConn) || rollbackErr != nil) {
+			// 活动事务期间 runPgxOnRestoreConn 未将 ErrBadConn 传回 sqlConn.Raw 以避免死锁；
+			// 事务回滚释放读锁后再销毁坏连接（若 Rollback 已关闭则安全返回 ErrConnDone）。
+			_ = sqlConn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+		if rollbackErr != nil {
 			return "uncertain", errors.Join(err, restoreDBError("回滚恢复事务失败", rollbackErr))
 		}
 		return "rolled_back", err
@@ -303,6 +346,96 @@ func executeRestorePlan(database *gorm.DB, plan *restorePlan) (outcome string, e
 		return "uncertain", restoreDBError("提交恢复事务失败", err)
 	}
 	return "committed", nil
+}
+
+func restoreContext(database *gorm.DB) context.Context {
+	if database != nil && database.Statement != nil && database.Statement.Context != nil {
+		return database.Statement.Context
+	}
+	return context.Background()
+}
+
+const maxUnwrapSQLDBDepth = 16
+
+func unwrapSQLDB(pool gorm.ConnPool) (*sql.DB, bool) {
+	type connPoolUnwrapper interface {
+		Unwrap() gorm.ConnPool
+	}
+	for depth := 0; depth <= maxUnwrapSQLDBDepth; depth++ {
+		if pool == nil {
+			return nil, false
+		}
+		if sqlDB, ok := pool.(*sql.DB); ok {
+			return sqlDB, sqlDB != nil
+		}
+		// 先于 gorm.GetDBConnector 解包 *gorm.PreparedStmtDB，避免 typed-nil 触发其 GetDBConn 空指针解引用，
+		// 同时支持 PreparedStmtDB 内层嵌套自定义 Unwrap() 包装。
+		if prepared, ok := pool.(*gorm.PreparedStmtDB); ok {
+			if prepared == nil {
+				return nil, false
+			}
+			pool = prepared.ConnPool
+			continue
+		}
+		if connector, ok := pool.(gorm.GetDBConnector); ok {
+			if sqlDB, err := connector.GetDBConn(); err == nil && sqlDB != nil {
+				return sqlDB, true
+			}
+		}
+		if unwrapper, ok := pool.(connPoolUnwrapper); ok {
+			pool = unwrapper.Unwrap()
+			continue
+		}
+		return nil, false
+	}
+	return nil, false
+}
+
+func unwrapPgxConn(driverConn any) (*pgx.Conn, bool) {
+	unwrapped := db.UnwrapDriverConn(driverConn)
+	stdlibConn, ok := unwrapped.(*stdlib.Conn)
+	if !ok || stdlibConn == nil {
+		return nil, false
+	}
+	pgxConn := stdlibConn.Conn()
+	return pgxConn, pgxConn != nil
+}
+
+// runPgxOnRestoreConn 在受控的 sqlConn.Raw 回调内解包 *pgx.Conn 并执行 fn。
+// 活动事务持有 sql.Conn 内部读锁 closemu.RLock()；若 Raw 回调返回 driver.ErrBadConn
+// 或让 panic 穿过 Raw 的 defer，database/sql 会尝试获取写锁 closemu.Lock() 销毁连接导致自死锁。
+// 因此回调内必须捕获 panic 与业务错误并始终向 sqlConn.Raw 返回 nil，待 Raw 释放读锁退出后
+// 再重新 panic 或返回错误，由外层先执行 tx.Rollback()，再由 sqlConn.Close() 回收坏连接。
+func runPgxOnRestoreConn(sqlConn *sql.Conn, fn func(*pgx.Conn) error) (err error) {
+	if sqlConn == nil {
+		return errors.New("恢复数据库连接为空")
+	}
+	if fn == nil {
+		return nil
+	}
+	var (
+		fnErr    error
+		panicVal any
+		panicked bool
+	)
+	rawErr := sqlConn.Raw(func(driverConn any) error {
+		defer func() {
+			if r := recover(); r != nil {
+				panicked = true
+				panicVal = r
+			}
+		}()
+		pgxConn, _ := unwrapPgxConn(driverConn)
+		fnErr = fn(pgxConn)
+		return nil
+	})
+	if panicked {
+		panic(panicVal)
+	}
+	if rawErr != nil {
+		return rawErr
+	}
+	return fnErr
 }
 
 func restoreRebuildsModel(model any) bool {
@@ -402,7 +535,13 @@ func checkLegacyRestoreDependencies(database *gorm.DB, plan *restorePlan) error 
 	return nil
 }
 
-func applyRestorePlan(tx *gorm.DB, plan *restorePlan) error {
+func applyRestorePlan(tx *gorm.DB, sqlConn *sql.Conn, usePgx bool, plan *restorePlan) error {
+	if tx.Dialector.Name() == "postgres" && usePgx {
+		// 单事务原子恢复内局部关闭同步提交等待，仅作用于当前事务，失败全滚且不影响全局设置。
+		if err := tx.Exec("SET LOCAL synchronous_commit = off").Error; err != nil {
+			return restoreDBError("设置恢复事务同步提交模式失败", err)
+		}
+	}
 	if plan.legacy {
 		if err := checkLegacyRestoreDependencies(tx, plan); err != nil {
 			return err
@@ -434,40 +573,31 @@ func applyRestorePlan(tx *gorm.DB, plan *restorePlan) error {
 	if err := migration.CreateRestoreSchema(tx, allModels); err != nil {
 		return restoreDBError("创建恢复表结构失败", err)
 	}
+	if usePgx && sqlConn != nil {
+		ctx := restoreContext(tx)
+		// 重建表后清理当前恢复连接上的 pgx 语句与描述缓存，避免 CopyFrom 命中旧表 OID 描述。
+		if err := runPgxOnRestoreConn(sqlConn, func(pgxConn *pgx.Conn) error {
+			if pgxConn == nil {
+				usePgx = false
+				return nil
+			}
+			return pgxConn.DeallocateAll(ctx)
+		}); err != nil {
+			return restoreDBError("清理恢复连接语句缓存失败", err)
+		}
+	}
 	for i, table := range plan.tables {
 		if table.readRows == nil {
 			continue
 		}
-		batchSize := restoreInsertBatchSize(tx.Dialector.Name(), len(table.schema.DBNames))
-		batch := make([]map[string]any, 0, batchSize)
 		var imported int64
-		flushBatch := func() error {
-			if len(batch) == 0 {
-				return nil
-			}
-			startRow := imported + 1
-			// map 批量写入只使用显式完整列集合，不执行模型 hooks、默认值或自动时间赋值。
-			if err := tx.Session(&gorm.Session{SkipHooks: true, SkipDefaultTransaction: true}).
-				Table(table.schema.Table).CreateInBatches(batch, batchSize).Error; err != nil {
-				if len(batch) == 1 {
-					return restoreDBError(fmt.Sprintf("%s 第 %d 行写入失败", table.schema.Table, startRow), err)
-				}
-				return restoreDBError(fmt.Sprintf("%s 第 %d 行起共 %d 行写入失败", table.schema.Table, startRow, len(batch)), err)
-			}
-			imported += int64(len(batch))
-			batch = batch[:0]
-			return nil
+		var err error
+		if usePgx && sqlConn != nil {
+			imported, err = importRestoreTableWithPgxCopy(tx, sqlConn, table)
+		} else {
+			imported, err = importRestoreTableInBatches(tx, table)
 		}
-		if err := table.readRows(func(row map[string]any) error {
-			batch = append(batch, normalizeRestoreRow(table.schema, row))
-			if len(batch) >= batchSize {
-				return flushBatch()
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		if err := flushBatch(); err != nil {
+		if err != nil {
 			return err
 		}
 		if imported != table.rowCount {
@@ -661,6 +791,108 @@ func detectLegacyArchiveVersion(dir string) (exists bool, version int, isV75 boo
 	return false, 0, false, fmt.Errorf("%w：旧备份数据库版本不兼容，需先使用对应版本程序升级后重新备份", ErrArchiveUnsupported)
 }
 
+const restoreCopyBatchSize = 4096
+
+func importRestoreTableWithPgxCopy(tx *gorm.DB, sqlConn *sql.Conn, table restoreTable) (int64, error) {
+	cols := table.schema.DBNames
+	if len(cols) == 0 {
+		return 0, fmt.Errorf("恢复表 %s 没有持久化列", table.schema.Table)
+	}
+	ctx := restoreContext(tx)
+	initCap := restoreCopyBatchSize
+	if table.rowCount > 0 && table.rowCount < int64(initCap) {
+		initCap = int(table.rowCount)
+	}
+	rows := make([][]any, 0, initCap)
+	var imported int64
+	callbackChecked := false
+	flushCopy := func() error {
+		if len(rows) == 0 {
+			return nil
+		}
+		startRow := imported + 1
+		if !callbackChecked {
+			callbackChecked = true
+			// 仅执行一次零 SQL 的 DryRun Create 回调，兼容测试或插件注册的表级 Create 钩子。
+			if err := tx.Session(&gorm.Session{DryRun: true, SkipHooks: true, SkipDefaultTransaction: true}).
+				Table(table.schema.Table).Create(map[string]any{cols[0]: nil}).Error; err != nil {
+				return restoreWriteBatchError(table.schema.Table, startRow, len(rows), err)
+			}
+		}
+		var copied int64
+		err := runPgxOnRestoreConn(sqlConn, func(pgxConn *pgx.Conn) error {
+			if pgxConn == nil {
+				return errors.New("底层连接不支持 pgx CopyFrom")
+			}
+			var copyErr error
+			copied, copyErr = pgxConn.CopyFrom(ctx, pgx.Identifier{table.schema.Table}, cols, pgx.CopyFromRows(rows))
+			return copyErr
+		})
+		if err != nil {
+			return restoreWriteBatchError(table.schema.Table, startRow, len(rows), err)
+		}
+		if copied != int64(len(rows)) {
+			return fmt.Errorf("表 %s 导入行数不符：期望 %d，实际 %d", table.schema.Table, len(rows), copied)
+		}
+		imported += copied
+		rows = rows[:0]
+		return nil
+	}
+	if err := table.readRows(func(row map[string]any) error {
+		rows = append(rows, normalizeRestoreCopyRow(table.schema, row))
+		if len(rows) >= restoreCopyBatchSize {
+			return flushCopy()
+		}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	if err := flushCopy(); err != nil {
+		return 0, err
+	}
+	return imported, nil
+}
+
+func importRestoreTableInBatches(tx *gorm.DB, table restoreTable) (int64, error) {
+	batchSize := restoreFallbackInsertBatchSize(tx.Dialector.Name(), len(table.schema.DBNames))
+	batch := make([]map[string]any, 0, batchSize)
+	var imported int64
+	flushBatch := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		startRow := imported + 1
+		// map 批量写入只使用显式完整列集合，不执行模型 hooks、默认值或自动时间赋值。
+		if err := tx.Session(&gorm.Session{SkipHooks: true, SkipDefaultTransaction: true}).
+			Table(table.schema.Table).CreateInBatches(batch, batchSize).Error; err != nil {
+			return restoreWriteBatchError(table.schema.Table, startRow, len(batch), err)
+		}
+		imported += int64(len(batch))
+		batch = batch[:0]
+		return nil
+	}
+	if err := table.readRows(func(row map[string]any) error {
+		batch = append(batch, normalizeRestoreRow(table.schema, row))
+		if len(batch) >= batchSize {
+			return flushBatch()
+		}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	if err := flushBatch(); err != nil {
+		return 0, err
+	}
+	return imported, nil
+}
+
+func restoreWriteBatchError(tableName string, startRow int64, batchLen int, cause error) error {
+	if batchLen == 1 {
+		return restoreDBError(fmt.Sprintf("%s 第 %d 行写入失败", tableName, startRow), cause)
+	}
+	return restoreDBError(fmt.Sprintf("%s 第 %d 行起共 %d 行写入失败", tableName, startRow, batchLen), cause)
+}
+
 // restoreInsertBatchSize 按目标数据库绑定参数上限动态计算批量写入大小，避免宽表触发参数溢出。
 func restoreInsertBatchSize(dialectorName string, colCount int) int {
 	const maxBatchSize = 500
@@ -672,6 +904,33 @@ func restoreInsertBatchSize(dialectorName string, colCount int) int {
 		colCount = 1
 	}
 	return max(1, min(maxBatchSize, maxParams/colCount))
+}
+
+// restoreFallbackInsertBatchSize 为无法穿透到原生 pgx.Conn 的 PostgreSQL 回退路径提供更大的批大小；
+// SQLite 继续沿用 restoreInsertBatchSize 限制。
+func restoreFallbackInsertBatchSize(dialectorName string, colCount int) int {
+	if dialectorName != "postgres" {
+		return restoreInsertBatchSize(dialectorName, colCount)
+	}
+	const maxPostgresFallbackBatchSize = 2000
+	const maxPostgresParams = 60000
+	if colCount <= 0 {
+		colCount = 1
+	}
+	return max(1, min(maxPostgresFallbackBatchSize, maxPostgresParams/colCount))
+}
+
+// normalizeRestoreCopyRow 按目标模型 DBNames 顺序构造 CopyFrom 行切片，语义与 normalizeRestoreRow 完全等价。
+func normalizeRestoreCopyRow(targetSchema *schema.Schema, row map[string]any) []any {
+	values := make([]any, len(targetSchema.DBNames))
+	for i, col := range targetSchema.DBNames {
+		if val, exists := row[col]; exists {
+			values[i] = val
+			continue
+		}
+		values[i] = defaultZeroValueForRestoreField(targetSchema.FieldsByDBName[col])
+	}
+	return values
 }
 
 // normalizeRestoreRow 确保同批所有 map[string]any 拥有与目标模型完全一致的列键集合，

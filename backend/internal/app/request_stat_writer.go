@@ -2,9 +2,12 @@ package app
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
@@ -13,9 +16,48 @@ import (
 
 const (
 	requestStatQueueSize     = 2048
-	requestStatBatchSize     = 32
+	requestStatBatchSize     = 256
 	requestStatFlushInterval = 500 * time.Millisecond
 )
+
+const requestStatPostgresInsertSQL = `INSERT INTO request_stats (
+	created_at,
+	updated_at,
+	requested_at,
+	url,
+	method,
+	duration_ms,
+	is_throttled,
+	account_id
+)
+SELECT
+	u.created_at,
+	u.updated_at,
+	u.requested_at,
+	u.url,
+	u.method,
+	u.duration_ms,
+	u.is_throttled,
+	u.account_id
+FROM unnest(
+	$1::bigint[],
+	$2::bigint[],
+	$3::bigint[],
+	$4::text[],
+	$5::text[],
+	$6::bigint[],
+	$7::boolean[],
+	$8::bigint[]
+) AS u(
+	created_at,
+	updated_at,
+	requested_at,
+	url,
+	method,
+	duration_ms,
+	is_throttled,
+	account_id
+)`
 
 type requestStatBatchSaver func([]*models.RequestStat) error
 
@@ -171,8 +213,119 @@ func (w *RequestStatWriter) run() {
 }
 
 func saveRequestStatBatch(stats []*models.RequestStat) error {
+	if len(stats) == 0 {
+		return nil
+	}
 	if db.Db == nil {
 		return fmt.Errorf("数据库尚未初始化")
 	}
-	return db.Db.CreateInBatches(stats, len(stats)).Error
+	return saveRequestStatBatchWithDB(db.Db, stats, time.Now().Unix())
+}
+
+func saveRequestStatBatchWithDB(conn *gorm.DB, stats []*models.RequestStat, now int64) error {
+	if len(stats) == 0 {
+		return nil
+	}
+	if conn.Dialector != nil && conn.Dialector.Name() == "postgres" {
+		return saveRequestStatBatchPostgres(conn, stats, now)
+	}
+	return saveRequestStatBatchSQLite(conn, stats, now)
+}
+
+func saveRequestStatBatchPostgres(conn *gorm.DB, stats []*models.RequestStat, now int64) error {
+	return conn.Transaction(func(tx *gorm.DB) error {
+		// 请求统计属于有界可丢弃监控数据，局部关闭同步提交等待仅作用于当前短事务。
+		if err := tx.Exec("SET LOCAL synchronous_commit = off").Error; err != nil {
+			return err
+		}
+		for start := 0; start < len(stats); start += requestStatBatchSize {
+			batch := stats[start:min(start+requestStatBatchSize, len(stats))]
+			n := len(batch)
+			createdAts := make([]int64, n)
+			updatedAts := make([]int64, n)
+			requestedAts := make([]int64, n)
+			urls := make([]string, n)
+			methods := make([]string, n)
+			durations := make([]int64, n)
+			throttleds := make([]bool, n)
+			accountIDs := make([]int64, n)
+			for i, stat := range batch {
+				createdAt := stat.CreatedAt
+				if createdAt == 0 {
+					createdAt = now
+				}
+				updatedAt := stat.UpdatedAt
+				if updatedAt == 0 {
+					updatedAt = now
+				}
+				createdAts[i] = createdAt
+				updatedAts[i] = updatedAt
+				requestedAts[i] = stat.RequestTime
+				urls[i] = stat.URL
+				methods[i] = stat.Method
+				durations[i] = stat.Duration
+				throttleds[i] = stat.IsThrottled
+				accountIDs[i] = int64(stat.AccountID)
+			}
+			if err := tx.Exec(
+				requestStatPostgresInsertSQL,
+				createdAts,
+				updatedAts,
+				requestedAts,
+				urls,
+				methods,
+				durations,
+				throttleds,
+				accountIDs,
+			).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func saveRequestStatBatchSQLite(conn *gorm.DB, stats []*models.RequestStat, now int64) error {
+	for start := 0; start < len(stats); start += requestStatBatchSize {
+		batch := stats[start:min(start+requestStatBatchSize, len(stats))]
+		query, args := buildRequestStatInsertSQL(batch, now)
+		if err := conn.Exec(query, args...).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func buildRequestStatInsertSQL(batch []*models.RequestStat, now int64) (string, []any) {
+	const prefix = "INSERT INTO request_stats (created_at, updated_at, requested_at, url, method, duration_ms, is_throttled, account_id) VALUES "
+	const tuple = "(?, ?, ?, ?, ?, ?, ?, ?)"
+	var b strings.Builder
+	b.Grow(len(prefix) + len(batch)*(len(tuple)+2))
+	b.WriteString(prefix)
+	args := make([]any, 0, len(batch)*8)
+	for i, stat := range batch {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(tuple)
+		createdAt := stat.CreatedAt
+		if createdAt == 0 {
+			createdAt = now
+		}
+		updatedAt := stat.UpdatedAt
+		if updatedAt == 0 {
+			updatedAt = now
+		}
+		args = append(args,
+			createdAt,
+			updatedAt,
+			stat.RequestTime,
+			stat.URL,
+			stat.Method,
+			stat.Duration,
+			stat.IsThrottled,
+			stat.AccountID,
+		)
+	}
+	return b.String(), args
 }

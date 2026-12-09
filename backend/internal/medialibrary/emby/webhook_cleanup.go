@@ -119,11 +119,12 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := persistWebhook(ctx, func() error { return SaveEmbyWebhookBatchResults(ctx, record, attempt, results) }); err != nil {
+		var rows []models.EmbyWebhookTarget
+		if err := persistWebhook(ctx, func() error {
+			var err error
+			rows, err = saveEmbyWebhookBatchResultsWithRows(ctx, record, attempt, results)
 			return err
-		}
-		rows, err := LoadEmbyWebhookTargets(ctx, record.ID)
-		if err != nil {
+		}); err != nil {
 			return err
 		}
 		for _, row := range rows {
@@ -189,6 +190,17 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 		// 确认不属于旧 claim 的发送，不补写旧 attempt，也不增加发送次数。
 		return persist("", []models.EmbyDeletionResult{result})
 	}
+	// 预先批量查询所有未完成目标的历史成功代际，消除目录与文件循环内的 N+1 查询。
+	incompleteTargets := make([]models.EmbyDeletionTarget, 0, len(plan.Targets))
+	for _, target := range plan.Targets {
+		if state, found := states[target.Key]; found && !complete(target.Key) && state.Attempts < EmbyWebhookTargetMaxAttempts {
+			incompleteTargets = append(incompleteTargets, target)
+		}
+	}
+	priorSuccesses, err := FindEmbyWebhookSuccesses(ctx, record, incompleteTargets)
+	if err != nil {
+		return err
+	}
 	// 根操作在前；正常成功后，覆盖成员与根在一个事务中完成，后续没有子项 Stat。
 	for _, target := range plan.Targets {
 		state, found := states[target.Key]
@@ -211,11 +223,7 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 			}
 			continue
 		}
-		previous, err := FindEmbyWebhookSuccess(ctx, record, target)
-		if err != nil {
-			return err
-		}
-		if previous != nil {
+		if _, reused := priorSuccesses[target.Key]; reused {
 			provider = embyCompletedDirectoryProvider{EmbyDeleteProvider: provider}
 		}
 		attempt := ""
@@ -241,10 +249,7 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 			}
 			continue
 		}
-		previous, err := FindEmbyWebhookSuccess(ctx, record, target)
-		if err != nil {
-			return err
-		}
+		_, reused := priorSuccesses[target.Key]
 		provider, err := worker.provider(target.File)
 		if err != nil {
 			if err := retainProviderFailure([]models.EmbyDeletionTarget{target}, err); err != nil {
@@ -252,7 +257,7 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 			}
 			continue
 		}
-		if previous == nil {
+		if !reused {
 			providers[target.Key] = provider
 			pending = append(pending, target)
 			continue
@@ -427,17 +432,43 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 			unresolved = true
 		}
 	}
-	if err := FinalizeEmbyDeletionPlan(ctx, plan, results); err != nil {
-		return err
-	}
 	if retry {
+		if err := FinalizeEmbyDeletionPlan(ctx, plan, results); err != nil {
+			return err
+		}
 		return errors.New("部分媒体删除目标未完成，保留身份并重新核验")
 	}
 	status, reason := models.EmbyWebhookDone, ""
 	if unresolved {
 		status, reason = models.EmbyWebhookUnresolved, "部分目标或目录证据不完整，已保留原因"
 	}
-	return finishEmbyWebhook(ctx, record, status, reason, 0, supplementRetriesExhausted)
+	return finalizeAndFinishEmbyDeletion(ctx, record, plan, results, status, reason, supplementRetriesExhausted)
+}
+
+func finalizeAndFinishEmbyDeletion(
+	ctx context.Context,
+	record models.EmbyWebhookRecord,
+	plan models.EmbyDeletionPlan,
+	results []models.EmbyDeletionResult,
+	status, reason string,
+	consume bool,
+) error {
+	err := persistWebhook(ctx, func() error {
+		return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			current, state, err := lockEmbyWebhookClaimWithState(tx, record)
+			if err != nil {
+				return err
+			}
+			if err := finalizeEmbyDeletionPlanLockedTx(tx, state, plan, results); err != nil {
+				return err
+			}
+			return finishEmbyWebhookLockedTx(tx, current, status, reason, 0, consume)
+		})
+	})
+	if err == nil {
+		logEmbyWebhookFinished(record, status, reason)
+	}
+	return err
 }
 
 type embyCompletedDirectoryProvider struct{ EmbyDeleteProvider }

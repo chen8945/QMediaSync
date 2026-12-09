@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"sync"
 
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/models"
 )
 
@@ -134,7 +135,8 @@ func (s *SyncStrm) ValidFile(file *SyncFileCache) bool {
 }
 
 func (s *SyncStrm) GetMinVideoSize() int64 {
-	return s.filterEvaluator().MinVideoSizeBytes()
+	eval := s.filterEvaluator()
+	return eval.MinVideoSizeBytes()
 }
 
 func (s *SyncStrm) EnableDownloadMeta() bool {
@@ -142,26 +144,38 @@ func (s *SyncStrm) EnableDownloadMeta() bool {
 }
 
 func (s *SyncStrm) IsValidVideoExt(filename string) bool {
-	return s.filterEvaluator().IsVideoExt(filename)
+	eval := s.filterEvaluator()
+	return eval.IsVideoExt(filename)
 }
 
 func (s *SyncStrm) IsValidMetaExt(filename string) bool {
-	return s.filterEvaluator().IsMetaExt(filename)
+	eval := s.filterEvaluator()
+	return eval.IsMetaExt(filename)
 }
 
 func (s *SyncStrm) IsExcludeName(filename string) bool {
-	return s.filterEvaluator().IsExcludedName(filename)
+	if len(s.Config.ExcludeNames) == 0 && len(s.Config.ExcludeNameRegexes) == 0 && len(s.Config.excludeNameRegexes) == 0 {
+		return false
+	}
+	eval := s.filterEvaluator()
+	return eval.IsExcludedName(filename)
 }
 
 func (s *SyncStrm) IsExcludePath(path string) bool {
-	return s.filterEvaluator().IsExcludedPath(path)
+	if len(s.Config.ExcludeNames) == 0 && len(s.Config.ExcludeNameRegexes) == 0 && len(s.Config.excludeNameRegexes) == 0 {
+		return s.Account != nil && s.Account.SourceType == models.SourceType115 && cloudtypes.IsV115PlaybackPath(path)
+	}
+	eval := s.filterEvaluator()
+	return eval.IsExcludedPath(path)
 }
 
 func (s *SyncStrm) isExcludedPathNames(path string) bool {
-	return s.filterEvaluator().IsExcludedPathNames(path)
+	eval := s.filterEvaluator()
+	return eval.IsExcludedPathNames(path)
 }
 
 // generationSkipReason 复用名称和大小规则；元数据仍由各入口决定是否处理。
 func (s *SyncStrm) generationSkipReason(file *SyncFileCache) string {
-	return s.filterEvaluator().GenerationSkipReason(file, s.isExcludedFile(file))
+	eval := s.filterEvaluator()
+	return eval.GenerationSkipReason(file, s.isExcludedFile(file))
 }

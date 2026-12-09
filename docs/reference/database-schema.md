@@ -40,7 +40,7 @@
 
 - **格式版本 2**：ZIP 根含 `manifest.json`（`format_version`、`schema_version`、`application_version`）和 `tables/<模型名>.json`；恢复严格核对文件集与列定义，显式还原 SQL `NULL`、空串、零值与整数精度。
 - **兼容与排他**：格式 2 额外接受 `67–74` 升级（v74 退役列由 `internal/backup/schema_v74_compat.go` 排除），无清单旧包支持 `66–75` 适配（见 [数据库运维](../operations/database.md#恢复与风险边界)）。端口、来源缓存与证书不归档；`user_sessions`、`directory_operations` 及派生索引（`media_server_observed_evidence_indices`、`media_server_item_memberships`）恢复时清空/重建；`backup_records` 仅校验不覆盖目标历史；`api_keys` 哈希、TOTP 密文与 `upload_sessions` 断点保留，预检用 `config/encryption.key` 解密 TOTP（不匹配返回 `RESTORE_KEY_MISMATCH`）。
-- **事务与限额**：单事务建表、分批写入（SQLite 999 / PG 60000 参数，单批 `<= 500` 行）、重建索引与 PG `ALTER SEQUENCE ... RESTART`；活跃任务唯一冲突回滚；文本须有效 UTF-8 无零字节，单条上限 8 MiB（诊断截断 4 KiB）。
+- **事务与限额**：单事务建表、批量写入（PG 专用连接局部设 `SET LOCAL synchronous_commit = off`、重建表后 `pgxConn.DeallocateAll`，优先按 `4096` 行走 `pgx.CopyFrom`，非 `pgx` 回退受 `60000` 参数约束上限 `2000` 行 `CreateInBatches`；SQLite 受 `999` 参数约束单批 `<= 500` 行）、重建索引与 PG 单块 `DO` 可回滚 `ALTER SEQUENCE ... RESTART`；活跃任务唯一冲突回滚；文本须有效 UTF-8 无零字节，单条上限 8 MiB（诊断截断 4 KiB）。
 
 ## 常用枚举
 
@@ -329,7 +329,7 @@ API Key 认证表。
 |`thumb_url`|str|缩略图 URL|
 |`processed`|bool|已处理标记|
 
-驱动与索引：`internal/db/sqlite` 封装 `modernc.org/sqlite v1.64.0`；含 `idx_sync_files_sibling_path`、`idx_sync_files_file_name`、Windows `idx_sync_files_local_path_fold` 及 SQLite `idx_sync_files_identity`、`idx_sync_files_sidecar_lookup`、2 列 `idx_sync_files_directory_name (sync_path_id, file_name)`、`idx_sync_files_directory_pick_code`、`idx_sync_files_directory_remote_object_id`。
+驱动与索引：`internal/db/sqlite` 封装 `modernc.org/sqlite v1.64.0`；双库共建 `idx_sync_files_sibling_path`、`idx_sync_files_identity (sync_path_id, file_id)`、`idx_sync_files_file_name` 与 Windows `idx_sync_files_local_path_fold`；SQLite 另建 `idx_sync_files_sidecar_lookup`、2 列 `idx_sync_files_directory_name (sync_path_id, file_name)`、`idx_sync_files_directory_pick_code`、`idx_sync_files_directory_remote_object_id`。
 
 ### `sync_root_evidences`
 

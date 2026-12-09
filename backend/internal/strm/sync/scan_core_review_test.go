@@ -3,6 +3,7 @@ package syncstrm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -340,5 +341,39 @@ func TestProcessNetFileLedgerReadFailurePreservesTarget(t *testing.T) {
 				t.Fatalf("账本读取失败后创建了新文件：content=%q error=%v", content, err)
 			}
 		})
+	}
+}
+
+func TestProcessNetFileChecksLedgerReadabilityOnce(t *testing.T) {
+	s := newScanResultTestSync(t)
+	s.Account.SourceType, s.SourcePath = models.SourceType115, "/media"
+	s.SyncDriver = &fakeDirectoryScanDriver{strmContent: "http://qms.test/stream"}
+
+	var syncFileQueries int
+	if err := db.Db.Callback().Query().After("gorm:query").Register("test:count_process_net_file_queries", func(tx *gorm.DB) {
+		if tx.Statement.Table == "sync_files" {
+			syncFileQueries++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Db.Callback().Query().Remove("test:count_process_net_file_queries") })
+
+	for i := range 20 {
+		file := &SyncFileCache{
+			SourceType: models.SourceType115,
+			FileType:   v115open.TypeFile,
+			FileId:     fmt.Sprintf("movie-%d", i),
+			ParentId:   "media",
+			Path:       s.SourcePath,
+			FileName:   fmt.Sprintf("movie-%d.mkv", i),
+			IsVideo:    true,
+		}
+		if err := s.processNetFile(file); err != nil {
+			t.Fatalf("processNetFile(%d) error = %v", i, err)
+		}
+	}
+	if syncFileQueries != 1 {
+		t.Fatalf("processNetFile 应仅探测账本可读性 1 次，实际查询 sync_files %d 次", syncFileQueries)
 	}
 }

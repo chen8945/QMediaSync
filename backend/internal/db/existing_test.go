@@ -193,6 +193,12 @@ func TestBuildPostgresDSNAndSafePostgresSummary(t *testing.T) {
 			if (parsed.TLSConfig != nil) != tc.wantTLS {
 				t.Fatalf("TLSConfig=%v, wantTLS=%v", parsed.TLSConfig != nil, tc.wantTLS)
 			}
+			if parsed.DefaultQueryExecMode != pgx.QueryExecModeCacheStatement {
+				t.Fatalf("DefaultQueryExecMode=%v, want QueryExecModeCacheStatement", parsed.DefaultQueryExecMode)
+			}
+			if parsed.StatementCacheCapacity != postgresStatementCacheCapacity {
+				t.Fatalf("StatementCacheCapacity=%d, want %d", parsed.StatementCacheCapacity, postgresStatementCacheCapacity)
+			}
 
 			summary := SafePostgresSummary(tc.cfg)
 			if tc.cfg.Password != "" && strings.Contains(summary, tc.cfg.Password) {

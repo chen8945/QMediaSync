@@ -40,7 +40,8 @@ func (s *SyncStrm) isExcludedFile(file *SyncFileCache) bool {
 }
 
 func (s *SyncStrm) excluded115Parts(remote string, parts []cloudtypes.PathSegment) bool {
-	return s.filterEvaluator().IsExcluded115Parts(remote, parts)
+	eval := s.filterEvaluator()
+	return eval.IsExcluded115Parts(remote, parts)
 }
 
 // 原始节点及父 ID 已在目录响应中取得，不从拼平路径反推组件。

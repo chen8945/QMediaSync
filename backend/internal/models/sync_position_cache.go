@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 
 	"gorm.io/gorm"
 )
@@ -80,6 +81,26 @@ func (c *syncPositionConfigCache) delete(id uint) {
 	delete(c.byPath, id)
 }
 
+type syncPositionFlightKey struct {
+	config     *gorm.Config
+	syncPathID uint
+}
+
+type syncPositionFlight struct {
+	done        chan struct{}
+	globalEpoch uint64
+	pathVersion uint64
+	files       []SyncFile
+	err         error
+	stable      bool
+
+	waiters     int
+	canceled    bool
+	finished    bool
+	invalidated atomic.Bool
+	cancelQuery context.CancelFunc
+}
+
 var syncPositions = struct {
 	sync.Mutex
 	version      uint64
@@ -89,10 +110,12 @@ var syncPositions = struct {
 	pathVersions map[uint]uint64
 	pathWriters  map[uint]*syncPositionWaiter
 	entries      map[*gorm.Config]*syncPositionConfigCache
+	flights      map[syncPositionFlightKey]*syncPositionFlight
 }{
 	pathVersions: make(map[uint]uint64),
 	pathWriters:  make(map[uint]*syncPositionWaiter),
 	entries:      make(map[*gorm.Config]*syncPositionConfigCache),
+	flights:      make(map[syncPositionFlightKey]*syncPositionFlight),
 }
 
 // BeginSyncPositionMutation 在全局位置写入前失效全部缓存，返回的结束函数必须在事务退出后、释放范围前调用。
@@ -106,6 +129,10 @@ func BeginSyncPositionMutation() func() {
 	}
 	syncPositions.writers++
 	syncPositions.entries = make(map[*gorm.Config]*syncPositionConfigCache)
+	for _, flight := range syncPositions.flights {
+		flight.invalidated.Store(true)
+	}
+	clear(syncPositions.flights)
 	syncPositions.Unlock()
 	var once sync.Once
 	return func() {
@@ -157,6 +184,12 @@ func BeginSyncPositionPathMutation(syncPathIDs ...uint) func() {
 		for _, cache := range syncPositions.entries {
 			cache.delete(id)
 		}
+		for k, flight := range syncPositions.flights {
+			if k.syncPathID == id {
+				flight.invalidated.Store(true)
+				delete(syncPositions.flights, k)
+			}
+		}
 	}
 	syncPositions.Unlock()
 	var once sync.Once
@@ -193,6 +226,9 @@ func syncPositionVersion() uint64 {
 }
 
 func readSyncLogicalPositions(ctx context.Context, handle *gorm.DB, id uint, allFiles bool, fileID, pickCode string) ([]SyncFile, error) {
+	if allFiles {
+		return readAllSyncLogicalPositions(ctx, handle, id)
+	}
 	for {
 		syncPositions.Lock()
 		var waitCh chan struct{}
@@ -212,23 +248,18 @@ func readSyncLogicalPositions(ctx context.Context, handle *gorm.DB, id uint, all
 		}
 		globalEpoch := syncPositions.globalEpoch
 		pathVersion := syncPositions.pathVersions[id]
-		entry, ok := syncPositions.entries[handle.Config].get(id)
 		syncPositions.Unlock()
-		if allFiles && ok && entry.globalEpoch == globalEpoch && entry.pathVersion == pathVersion {
-			return entry.files, nil
-		}
+
 		query := handle.WithContext(ctx).Model(&SyncFile{}).Select("id", "source_type", "account_id", "remote_dir_path", "local_file_path").Where("sync_path_id = ?", id).Order("id")
-		if !allFiles {
-			switch {
-			case fileID != "" && pickCode != "":
-				query = query.Where("(file_id = ? OR v115_pick_code = ? OR remote_object_id = ?)", fileID, pickCode, pickCode)
-			case fileID != "":
-				query = query.Where("(file_id = ? OR remote_object_id = ?)", fileID, fileID)
-			case pickCode != "":
-				query = query.Where("(v115_pick_code = ? OR remote_object_id = ?)", pickCode, pickCode)
-			default:
-				return nil, nil
-			}
+		switch {
+		case fileID != "" && pickCode != "":
+			query = query.Where("(file_id = ? OR v115_pick_code = ? OR remote_object_id = ?)", fileID, pickCode, pickCode)
+		case fileID != "":
+			query = query.Where("(file_id = ? OR remote_object_id = ?)", fileID, fileID)
+		case pickCode != "":
+			query = query.Where("(v115_pick_code = ? OR remote_object_id = ?)", pickCode, pickCode)
+		default:
+			return nil, nil
 		}
 		query = query.Session(&gorm.Session{})
 		var files []SyncFile
@@ -250,19 +281,6 @@ func readSyncLogicalPositions(ctx context.Context, handle *gorm.DB, id uint, all
 			syncPositions.writers == 0 &&
 			syncPositions.pathVersions[id] == pathVersion &&
 			(pathWaiter == nil || pathWaiter.count == 0)
-		if stable && allFiles {
-			cache := syncPositions.entries[handle.Config]
-			if cache == nil {
-				cache = newSyncPositionConfigCache()
-				syncPositions.entries[handle.Config] = cache
-			}
-			cache.put(&syncPositionEntry{
-				syncPathID:  id,
-				globalEpoch: globalEpoch,
-				pathVersion: pathVersion,
-				files:       files,
-			})
-		}
 		syncPositions.Unlock()
 		if stable {
 			return files, nil
@@ -271,6 +289,166 @@ func readSyncLogicalPositions(ctx context.Context, handle *gorm.DB, id uint, all
 			return nil, err
 		}
 	}
+}
+
+func readAllSyncLogicalPositions(ctx context.Context, handle *gorm.DB, id uint) ([]SyncFile, error) {
+	key := syncPositionFlightKey{config: handle.Config, syncPathID: id}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		syncPositions.Lock()
+		var waitCh chan struct{}
+		if syncPositions.writers > 0 {
+			waitCh = syncPositions.changed
+		} else if waiter := syncPositions.pathWriters[id]; waiter != nil && waiter.count > 0 {
+			waitCh = waiter.changed
+		}
+		if waitCh != nil {
+			syncPositions.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-waitCh:
+				continue
+			}
+		}
+		globalEpoch := syncPositions.globalEpoch
+		pathVersion := syncPositions.pathVersions[id]
+		if entry, ok := syncPositions.entries[handle.Config].get(id); ok &&
+			entry.globalEpoch == globalEpoch && entry.pathVersion == pathVersion {
+			files := entry.files
+			syncPositions.Unlock()
+			return files, nil
+		}
+
+		// 按 (handle.Config, syncPathID) 合并同版本缓存未命中查询，消除写后惊群穿透。
+		flight := syncPositions.flights[key]
+		startNew := false
+		var queryCtx context.Context
+		if flight != nil && flight.globalEpoch == globalEpoch && flight.pathVersion == pathVersion && !flight.canceled && !flight.invalidated.Load() {
+			flight.waiters++
+		} else {
+			var cancelQuery context.CancelFunc
+			queryCtx, cancelQuery = context.WithCancel(context.WithoutCancel(ctx))
+			flight = &syncPositionFlight{
+				done:        make(chan struct{}),
+				globalEpoch: globalEpoch,
+				pathVersion: pathVersion,
+				waiters:     1,
+				cancelQuery: cancelQuery,
+			}
+			syncPositions.flights[key] = flight
+			startNew = true
+		}
+		syncPositions.Unlock()
+
+		if startNew {
+			go runSyncPositionFlight(queryCtx, handle, key, flight)
+		}
+
+		select {
+		case <-ctx.Done():
+			releaseSyncPositionFlightWaiter(key, flight)
+			return nil, ctx.Err()
+		case <-flight.done:
+			if flight.err != nil {
+				if errors.Is(flight.err, context.Canceled) && ctx.Err() == nil {
+					continue
+				}
+				return nil, flight.err
+			}
+			if flight.stable {
+				return flight.files, nil
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+	}
+}
+
+func releaseSyncPositionFlightWaiter(key syncPositionFlightKey, flight *syncPositionFlight) {
+	var cancel context.CancelFunc
+	syncPositions.Lock()
+	flight.waiters--
+	if flight.waiters <= 0 && !flight.finished && !flight.canceled {
+		flight.canceled = true
+		if syncPositions.flights[key] == flight {
+			delete(syncPositions.flights, key)
+		}
+		cancel = flight.cancelQuery
+	}
+	syncPositions.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func runSyncPositionFlight(queryCtx context.Context, handle *gorm.DB, key syncPositionFlightKey, flight *syncPositionFlight) {
+	defer func() {
+		flight.cancelQuery()
+		syncPositions.Lock()
+		if !flight.finished {
+			flight.finished = true
+			if syncPositions.flights[key] == flight {
+				delete(syncPositions.flights, key)
+			}
+		}
+		syncPositions.Unlock()
+		close(flight.done)
+	}()
+
+	query := handle.WithContext(queryCtx).Model(&SyncFile{}).
+		Select("id", "source_type", "account_id", "remote_dir_path", "local_file_path").
+		Where("sync_path_id = ?", key.syncPathID).
+		Order("id").
+		Session(&gorm.Session{})
+	var files []SyncFile
+	var after uint
+	for {
+		if flight.invalidated.Load() {
+			break
+		}
+		var page []SyncFile
+		if err := query.Where("id > ?", after).Limit(256).Find(&page).Error; err != nil {
+			flight.err = err
+			return
+		}
+		files = append(files, page...)
+		if len(page) < 256 {
+			break
+		}
+		after = page[len(page)-1].ID
+	}
+
+	syncPositions.Lock()
+	pathWaiter := syncPositions.pathWriters[key.syncPathID]
+	stable := !flight.invalidated.Load() &&
+		syncPositions.globalEpoch == flight.globalEpoch &&
+		syncPositions.writers == 0 &&
+		syncPositions.pathVersions[key.syncPathID] == flight.pathVersion &&
+		(pathWaiter == nil || pathWaiter.count == 0)
+	if stable {
+		cache := syncPositions.entries[key.config]
+		if cache == nil {
+			cache = newSyncPositionConfigCache()
+			syncPositions.entries[key.config] = cache
+		}
+		cache.put(&syncPositionEntry{
+			syncPathID:  key.syncPathID,
+			globalEpoch: flight.globalEpoch,
+			pathVersion: flight.pathVersion,
+			files:       files,
+		})
+		flight.files = files
+		flight.stable = true
+	}
+	flight.finished = true
+	if syncPositions.flights[key] == flight {
+		delete(syncPositions.flights, key)
+	}
+	syncPositions.Unlock()
 }
 
 // SameSyncFilePosition 只比较范围发现依赖的位置和归属，忽略内容、时间、签名与 Windows 普通分隔符差异。

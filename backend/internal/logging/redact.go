@@ -17,20 +17,30 @@ const (
 )
 
 var (
-	sensitiveLogQuotedRegexp           = regexp.MustCompile(`(?i)(["']?(?:api_key|apikey|x-emby-token|authorization|x-emby-authorization|x-api-key|password|token|access_token|refresh_token|auth_token|csrf_token|x-csrf-token|accesskeysecret|accesskeysecrett|securitytoken|cookie|set-cookie)["']?\s*:\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`)
-	sensitiveLogMediaBrowserAuthRegexp = regexp.MustCompile(`(?i)(\b(?:authorization|x-emby-authorization)\b\s*[:=]\s*MediaBrowser\s+Token=")([^"]*)(")`)
-	sensitiveLogAuthRegexp             = regexp.MustCompile(`(?i)(\b(?:authorization|x-emby-authorization)\b\s*[:=]\s*)((?:Bearer|Basic|Token)\s+)?(\[[^\]]*\]|"[^"]*"|'[^']*'|[^\s&,;\]\}]+)`)
-	sensitiveLogCookieHeaderRegexp     = regexp.MustCompile(`(?i)(\b(?:cookie|set-cookie)\b\s*:\s*)(\[[^\]]*\]|"[^"]*"|'[^']*'|[^\]\}\r\n]+)`)
-	sensitiveLogCookieRegexp           = regexp.MustCompile(`(?i)(\b(?:cookie|set-cookie)\b\s*=\s*)(\[[^\]]*\]|"[^"]*"|'[^']*'|[^,;\]\}\r\n]+)`)
-	sensitiveLogSpaceKeyValueRegexp    = regexp.MustCompile(`(?i)(^|[\s,])(\b(?:password)\b\s*[:=]\s*)(\[[^\]]*\]|"[^"]*"|'[^']*'|[^\s,\]\}]+)`)
-	sensitiveLogKeyValueRegexp         = regexp.MustCompile(`(?i)(\b(?:api_key|apikey|x-emby-token|x-api-key|password|token|access_token|refresh_token|auth_token|csrf_token|x-csrf-token|accesskeysecret|accesskeysecrett|securitytoken)\b\s*[:=]\s*)(\[[^\]]*\]|"[^"]*"|'[^']*'|[^&\s,;\]\}]+)`)
-	sensitiveLogPercentAuthRegexp      = regexp.MustCompile(`(?i)((?:^|[^a-z0-9_]|%[0-9a-f]{2})(?:authorization|x-emby-authorization)\b(?:%20|\s)*(?:%3d|%3a)(?:%20|\s)*)((?:Bearer|Basic|Token)(?:%20|\s)+)?("[^"]*"|'[^']*'|[^\s&;"'%]+(?:%(?:0[^ad\s&;"'%]|2[^06\s&;"'%]|3[^b\s&;"'%]|[^023\s&;"'%])[^\s&;"'%]*)*|(?:%(?:0[^ad\s&;"'%]|2[^06\s&;"'%]|3[^b\s&;"'%]|[^023\s&;"'%])[^\s&;"'%]*)+)`)
-	sensitiveLogPercentKeyValueRegexp  = regexp.MustCompile(`(?i)((?:^|[^a-z0-9_]|%[0-9a-f]{2})(?:api_key|apikey|x-emby-token|x-api-key|password|token|access_token|refresh_token|auth_token|csrf_token|x-csrf-token|accesskeysecret|accesskeysecrett|securitytoken|cookie|set-cookie)\b(?:%20|\s)*(?:%3d|%3a)(?:%20|\s)*)("[^"]*"|'[^']*'|[^\s&;"'%]+(?:%(?:0[^ad\s&;"'%]|2[^06\s&;"'%]|3[^b\s&;"'%]|[^023\s&;"'%])[^\s&;"'%]*)*|(?:%(?:0[^ad\s&;"'%]|2[^06\s&;"'%]|3[^b\s&;"'%]|[^023\s&;"'%])[^\s&;"'%]*)+)`)
-	sensitiveLogTelegramBotRegexp      = regexp.MustCompile(`(?i)(/|\b)(bot\d+:[A-Za-z0-9_-]{20,})`)
+	sensitiveLogQuotedRegexp           = regexp.MustCompile(`(?i)["']?(?:(?:x-api-|api_?)key|(?:x-emby-)?authorization|(?:x-emby-|access_|refresh_|auth_|csrf_|x-csrf-|security)?token|password|accesskeysecrett?|(?:set-)?cookie)["']?\s*:\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`)
+	sensitiveLogMediaBrowserAuthRegexp = regexp.MustCompile(`(?i)\b(?:x-emby-)?authorization\b\s*[:=]\s*MediaBrowser\s+Token="([^"]*)"`)
+	sensitiveLogAuthRegexp             = regexp.MustCompile(`(?i)\b(?:x-emby-)?authorization\b\s*[:=]\s*(?:(?:Bearer|Basic|Token)\s+)?(\[[^\]]*\]|"[^"]*"|'[^']*'|[^\s&,;\]\}]+)`)
+	sensitiveLogCookieHeaderRegexp     = regexp.MustCompile(`(?i)\b(?:set-)?cookie\b\s*:\s*(\[[^\]]*\]|"[^"]*"|'[^']*'|[^\]\}\r\n]+)`)
+	sensitiveLogCookieRegexp           = regexp.MustCompile(`(?i)\b(?:set-)?cookie\b\s*=\s*(\[[^\]]*\]|"[^"]*"|'[^']*'|[^,;\]\}\r\n]+)`)
+	sensitiveLogSpaceKeyValueRegexp    = regexp.MustCompile(`(?i)(?:^|[\s,])\bpassword\b\s*[:=]\s*(\[[^\]]*\]|"[^"]*"|'[^']*'|[^\s,\]\}]+)`)
+	sensitiveLogKeyValueRegexp         = regexp.MustCompile(`(?i)\b(?:(?:x-api-|api_?)key|(?:x-emby-|access_|refresh_|auth_|csrf_|x-csrf-|security)?token|password|accesskeysecrett?)\b\s*[:=]\s*(\[[^\]]*\]|"[^"]*"|'[^']*'|[^&\s,;\]\}]+)`)
+	sensitiveLogPercentAuthRegexp      = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_]|%[0-9a-f]{2})(?:x-emby-)?authorization\b(?:%20|\s)*(?:%3d|%3a)(?:%20|\s)*(?:(?:Bearer|Basic|Token)(?:%20|\s)+)?("[^"]*"|'[^']*'|[^\s&;"'%]+(?:%(?:0[^ad\s&;"'%]|2[^06\s&;"'%]|3[^b\s&;"'%]|[^023\s&;"'%])[^\s&;"'%]*)*|(?:%(?:0[^ad\s&;"'%]|2[^06\s&;"'%]|3[^b\s&;"'%]|[^023\s&;"'%])[^\s&;"'%]*)+)`)
+	sensitiveLogPercentKeyValueRegexp  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_]|%[0-9a-f]{2})(?:(?:x-api-|api_?)key|(?:x-emby-|access_|refresh_|auth_|csrf_|x-csrf-|security)?token|password|accesskeysecrett?|(?:set-)?cookie)\b(?:%20|\s)*(?:%3d|%3a)(?:%20|\s)*("[^"]*"|'[^']*'|[^\s&;"'%]+(?:%(?:0[^ad\s&;"'%]|2[^06\s&;"'%]|3[^b\s&;"'%]|[^023\s&;"'%])[^\s&;"'%]*)*|(?:%(?:0[^ad\s&;"'%]|2[^06\s&;"'%]|3[^b\s&;"'%]|[^023\s&;"'%])[^\s&;"'%]*)+)`)
+	sensitiveLogTelegramBotRegexp      = regexp.MustCompile(`(?i)(?:/|\b)(bot\d+:[A-Za-z0-9_-]{20,})`)
 	logURLPattern                      = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
 	sensitiveLogURLUserinfoRegexp      = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"'<>@]*@`)
 	logJSONKeyRegexp                   = regexp.MustCompile(`(?:^|[{,])\s*"(?:\\.|[^"\\])*"\s*:`)
 	logJSONStringRegexp                = regexp.MustCompile(`"(?:\\.|[^"\\])*"(?:\s*:)?`)
+)
+
+type sensitiveLogHints uint8
+
+const (
+	hintAuth sensitiveLogHints = 1 << iota
+	hintCookie
+	hintPassword
+	hintOtherKey
+	hintBot
 )
 
 // RedactSensitiveLog 脱敏常见凭据字段；已知密钥也可用于清理路径或上游原文中的回显。
@@ -38,56 +48,172 @@ func RedactSensitiveLog(input string, secrets ...string) string {
 	if input == "" {
 		return input
 	}
-	if len(secrets) == 0 && !hasSensitiveLogField(input) {
+	hints := scanSensitiveLogHints(input)
+	if len(secrets) == 0 && hints == 0 {
 		return input
 	}
-	isJSON := json.Valid([]byte(input))
-	for _, secret := range secrets {
-		// 短口令只按明确字段处理，避免替换普通数字或 data/token 等键名。
-		if utf8.RuneCountInString(secret) < 6 {
-			continue
+	if len(secrets) > 0 {
+		isJSON := json.Valid([]byte(input))
+		for _, secret := range secrets {
+			// 短口令只按明确字段处理，避免替换普通数字或 data/token 等键名。
+			if utf8.RuneCountInString(secret) < 6 {
+				continue
+			}
+			if !isJSON {
+				input = replaceLogSecret(input, secret, isJSON)
+			}
+			quoted, _ := json.Marshal(secret) // string 的 JSON 编码不会失败。
+			input = replaceLogSecret(input, string(quoted[1:len(quoted)-1]), isJSON)
+			var unescaped bytes.Buffer
+			encoder := json.NewEncoder(&unescaped)
+			encoder.SetEscapeHTML(false)
+			_ = encoder.Encode(secret)
+			encoded := unescaped.Bytes()
+			input = replaceLogSecret(input, string(encoded[1:len(encoded)-2]), isJSON)
 		}
-		if !isJSON {
-			input = replaceLogSecret(input, secret)
-		}
-		quoted, _ := json.Marshal(secret) // string 的 JSON 编码不会失败。
-		input = replaceLogSecret(input, string(quoted[1:len(quoted)-1]))
-		var unescaped bytes.Buffer
-		encoder := json.NewEncoder(&unescaped)
-		encoder.SetEscapeHTML(false)
-		_ = encoder.Encode(secret)
-		encoded := unescaped.Bytes()
-		input = replaceLogSecret(input, string(encoded[1:len(encoded)-2]))
 	}
-	output := redactLogValue(sensitiveLogQuotedRegexp, input, 2)
-	output = redactLogValue(sensitiveLogMediaBrowserAuthRegexp, output, 2)
-	output = redactLogValue(sensitiveLogAuthRegexp, output, 3)
-	output = redactLogValue(sensitiveLogCookieHeaderRegexp, output, 2)
-	output = redactLogValue(sensitiveLogCookieRegexp, output, 2)
-	output = redactLogValue(sensitiveLogSpaceKeyValueRegexp, output, 3)
-	output = redactLogValue(sensitiveLogKeyValueRegexp, output, 2)
-	output = redactLogValue(sensitiveLogPercentAuthRegexp, output, 3)
-	output = redactLogValue(sensitiveLogPercentKeyValueRegexp, output, 2)
-	output = redactLogValue(sensitiveLogTelegramBotRegexp, output, 2)
+	if hints == 0 {
+		return input
+	}
+	output := input
+	hasColon := strings.IndexByte(output, ':') >= 0
+	hasEqual := strings.IndexByte(output, '=') >= 0
+	hasColonOrEqual := hasColon || hasEqual
+	hasQuote := strings.IndexByte(output, '"') >= 0 || strings.IndexByte(output, '\'') >= 0
+	hasPercent := strings.IndexByte(output, '%') >= 0
+
+	hasAuth := hints&hintAuth != 0
+	hasCookie := hints&hintCookie != 0
+	hasPassword := hints&hintPassword != 0
+	hasOtherKey := hints&hintOtherKey != 0
+	hasKVKey := hasAuth || hasCookie || hasPassword || hasOtherKey
+
+	if hasKVKey && hasColon && hasQuote {
+		output = redactLogQuotedValue(output)
+	}
+	if hasAuth && hasColonOrEqual {
+		if strings.IndexByte(output, '"') >= 0 {
+			output = redactLogValue(sensitiveLogMediaBrowserAuthRegexp, output)
+		}
+		output = redactLogValue(sensitiveLogAuthRegexp, output)
+	}
+	if hasCookie {
+		if hasColon {
+			output = redactLogValue(sensitiveLogCookieHeaderRegexp, output)
+		}
+		if hasEqual {
+			output = redactLogValue(sensitiveLogCookieRegexp, output)
+		}
+	}
+	if hasPassword && hasColonOrEqual {
+		output = redactLogValue(sensitiveLogSpaceKeyValueRegexp, output)
+	}
+	if (hasPassword || hasOtherKey) && hasColonOrEqual {
+		output = redactLogValue(sensitiveLogKeyValueRegexp, output)
+	}
+	if hasPercent {
+		if hasAuth {
+			output = redactLogValue(sensitiveLogPercentAuthRegexp, output)
+		}
+		if hasCookie || hasPassword || hasOtherKey {
+			output = redactLogValue(sensitiveLogPercentKeyValueRegexp, output)
+		}
+	}
+	if hints&hintBot != 0 && hasColon {
+		output = redactLogValue(sensitiveLogTelegramBotRegexp, output)
+	}
 	return output
 }
 
-func hasSensitiveLogField(input string) bool {
-	lower := strings.ToLower(input)
-	// ſ 也能被正则 (?i) 匹配为 s，不能因预筛漏掉现有脱敏。
-	for _, keyword := range [...]string{"api_key", "apikey", "api-key", "authorization", "password", "token", "accesskeysecret", "cookie", "ſ", "bot"} {
-		if strings.Contains(lower, keyword) {
-			return true
+func scanSensitiveLogHints(input string) sensitiveLogHints {
+	var hints sensitiveLogHints
+	for i := 0; i < len(input); i++ {
+		switch input[i] {
+		case 'a', 'A':
+			if hints&hintAuth == 0 && hasASCIIPrefixFold(input[i:], "authorization") {
+				hints |= hintAuth
+			} else if hints&hintOtherKey == 0 && (hasASCIIPrefixFold(input[i:], "api_key") ||
+				hasASCIIPrefixFold(input[i:], "apikey") ||
+				hasASCIIPrefixFold(input[i:], "api-key") ||
+				hasASCIIPrefixFold(input[i:], "accesskeysecret")) {
+				hints |= hintOtherKey
+			}
+		case 'p', 'P':
+			if hints&hintPassword == 0 && hasASCIIPrefixFold(input[i:], "password") {
+				hints |= hintPassword
+			}
+		case 't', 'T':
+			if hints&hintOtherKey == 0 && hasASCIIPrefixFold(input[i:], "token") {
+				hints |= hintOtherKey
+			}
+		case 'c', 'C':
+			if hints&hintCookie == 0 && hasASCIIPrefixFold(input[i:], "cookie") {
+				hints |= hintCookie
+			}
+		case 'b', 'B':
+			if hints&hintBot == 0 && hasASCIIPrefixFold(input[i:], "bot") {
+				hints |= hintBot
+			}
+		case 0xC5:
+			// U+017F (ſ) 在正则 (?i) 中可折叠匹配 s，回退完整扫描避免遗漏。
+			if i+1 < len(input) && input[i+1] == 0xBF {
+				return scanSensitiveLogHintsSlow(input)
+			}
+		case 0xE2:
+			// U+212A (K) 在正则 (?i) 中可折叠匹配 k，回退完整扫描避免遗漏。
+			if i+2 < len(input) && input[i+1] == 0x84 && input[i+2] == 0xAA {
+				return scanSensitiveLogHintsSlow(input)
+			}
 		}
 	}
-	return false
+	return hints
 }
 
-func replaceLogSecret(input, secret string) string {
+func scanSensitiveLogHintsSlow(input string) sensitiveLogHints {
+	lower := strings.ToLower(input)
+	var hints sensitiveLogHints
+	hasLongS := strings.Contains(lower, "ſ")
+	if strings.Contains(lower, "authorization") {
+		hints |= hintAuth
+	}
+	if strings.Contains(lower, "cookie") {
+		hints |= hintCookie
+	}
+	if hasLongS || strings.Contains(lower, "password") {
+		hints |= hintPassword
+	}
+	if hasLongS || strings.Contains(lower, "token") || strings.Contains(lower, "api_key") ||
+		strings.Contains(lower, "apikey") || strings.Contains(lower, "api-key") ||
+		strings.Contains(lower, "accesskeysecret") {
+		hints |= hintOtherKey
+	}
+	if strings.Contains(lower, "bot") {
+		hints |= hintBot
+	}
+	return hints
+}
+
+func hasASCIIPrefixFold(s, lowerASCII string) bool {
+	if len(s) < len(lowerASCII) {
+		return false
+	}
+	for i := range len(lowerASCII) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerASCII[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func replaceLogSecret(input, secret string, isJSON bool) string {
 	if !strings.Contains(input, secret) {
 		return input
 	}
-	if json.Valid([]byte(input)) {
+	if isJSON {
 		// 只替换字符串值，保留同值业务数字、空值、键名和原始 JSON 表示。
 		return logJSONStringRegexp.ReplaceAllStringFunc(input, func(value string) string {
 			if strings.HasSuffix(value, ":") || !strings.Contains(value, secret) {
@@ -128,19 +254,85 @@ func replaceLogSecret(input, secret string) string {
 	return output.String()
 }
 
-func redactLogValue(pattern *regexp.Regexp, input string, valueGroup int) string {
+func redactLogQuotedValue(input string) string {
 	var output strings.Builder
 	position := 0
 	for {
-		indices := pattern.FindStringSubmatchIndex(input[position:])
-		if indices == nil {
+		loc := sensitiveLogQuotedRegexp.FindStringIndex(input[position:])
+		if loc == nil {
 			if position == 0 {
 				return input
 			}
 			output.WriteString(input[position:])
 			return output.String()
 		}
-		start, end := position+indices[valueGroup*2], position+indices[valueGroup*2+1]
+		matchStart := position + loc[0]
+		matchEnd := position + loc[1]
+		colonOffset := strings.IndexByte(input[matchStart:matchEnd], ':')
+		if colonOffset < 0 {
+			if position == 0 {
+				output.Grow(len(input))
+			}
+			output.WriteString(input[position:matchEnd])
+			position = matchEnd
+			continue
+		}
+		start := matchStart + colonOffset + 1
+		for start < matchEnd && (input[start] == ' ' || input[start] == '\t' || input[start] == '\n' || input[start] == '\r' || input[start] == '\f' || input[start] == '\v') {
+			start++
+		}
+		end := matchEnd
+		if position == 0 {
+			output.Grow(len(input))
+		}
+		value := input[start:end]
+		output.WriteString(input[position:start])
+		if value == "" || value == `""` || value == "''" || value == "null" {
+			output.WriteString(value)
+			position = end
+			continue
+		}
+		if prefix := quotedRedactedLogPrefix(input, start, value); prefix != 0 {
+			output.WriteString(value[:prefix])
+			position = start + prefix
+			continue
+		}
+		mask := redactedLogValue
+		if (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+			mask = string(value[0]) + mask + string(value[0])
+		}
+		output.WriteString(mask)
+		position = end
+	}
+}
+
+func redactLogValue(pattern *regexp.Regexp, input string) string {
+	var output strings.Builder
+	position := 0
+	for {
+		loc := pattern.FindStringIndex(input[position:])
+		if loc == nil {
+			if position == 0 {
+				return input
+			}
+			output.WriteString(input[position:])
+			return output.String()
+		}
+		matchStart := position + loc[0]
+		matchEnd := position + loc[1]
+		indices := pattern.FindStringSubmatchIndex(input[matchStart:matchEnd])
+		if len(indices) < 4 || indices[2] < 0 {
+			if position == 0 {
+				output.Grow(len(input))
+			}
+			output.WriteString(input[position:matchEnd])
+			position = matchEnd
+			continue
+		}
+		start, end := matchStart+indices[2], matchStart+indices[3]
+		if position == 0 {
+			output.Grow(len(input))
+		}
 		value := input[start:end]
 		output.WriteString(input[position:start])
 		if value == "" || value == `""` || value == "''" || value == "null" {

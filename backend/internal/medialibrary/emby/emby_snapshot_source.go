@@ -216,7 +216,9 @@ func embySnapshotSourceBases(tx *gorm.DB) ([]string, error) {
 			cache.sourceBaseUses++
 			return cache.sourceBases, nil
 		}
-		tx = tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
+		if !cache.noLock {
+			tx = tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
+		}
 	}
 	var settings models.Settings
 	if err := tx.Select("strm_base_url").First(&settings).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -233,22 +235,24 @@ func embySnapshotSourceBases(tx *gorm.DB) ([]string, error) {
 	if cache != nil {
 		cache.sourceBases, cache.sourceBasesLoaded = bases, true
 		cache.sourceBaseUses = 1
-		cache.validations = append(cache.validations, func() error {
-			if cache.sourceBaseUses < 2 {
+		if !cache.noLock {
+			cache.validations = append(cache.validations, func() error {
+				if cache.sourceBaseUses < 2 {
+					return nil
+				}
+				current, err := embySnapshotSourceBases(tx.Set(embyApplyCacheKey, nil).Session(&gorm.Session{}))
+				if err != nil {
+					return err
+				}
+				left, right := append([]string(nil), bases...), append([]string(nil), current...)
+				slices.Sort(left)
+				slices.Sort(right)
+				if !slices.Equal(left, right) {
+					return ErrEmbySnapshotStale
+				}
 				return nil
-			}
-			current, err := embySnapshotSourceBases(tx.Set(embyApplyCacheKey, nil).Session(&gorm.Session{}))
-			if err != nil {
-				return err
-			}
-			left, right := append([]string(nil), bases...), append([]string(nil), current...)
-			slices.Sort(left)
-			slices.Sort(right)
-			if !slices.Equal(left, right) {
-				return ErrEmbySnapshotStale
-			}
-			return nil
-		})
+			})
+		}
 	}
 	return bases, nil
 }

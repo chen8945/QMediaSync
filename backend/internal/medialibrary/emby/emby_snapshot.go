@@ -125,14 +125,19 @@ func BeginEmbyIndexReadContext(ctx context.Context, serverID string, config *mod
 }
 
 func checkEmbyConfig(tx *gorm.DB, kind models.MediaServerType, key string) error {
+	_, err := checkEmbyConfigLoaded(tx, kind, key)
+	return err
+}
+
+func checkEmbyConfigLoaded(tx *gorm.DB, kind models.MediaServerType, key string) (*models.MediaServerConfig, error) {
 	config, err := models.ReadMediaLibraryConfigTx(tx.Clauses(clause.Locking{Strength: "SHARE"}), kind)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !config.Enabled || !config.SyncEnabled || models.EmbyConfigIdentity(config) != key {
-		return ErrEmbySnapshotStale
+		return nil, ErrEmbySnapshotStale
 	}
-	return nil
+	return config, nil
 }
 
 func checkEmbyToken(tx *gorm.DB, token EmbyIndexToken) error {
@@ -140,10 +145,15 @@ func checkEmbyToken(tx *gorm.DB, token EmbyIndexToken) error {
 	if err != nil {
 		return err
 	}
-	if state.ServerID != token.ServerID || state.ConfigKey != token.ConfigKey || state.ServerConfigKey != token.ServerConfigKey || state.Revision != token.Revision {
-		return ErrEmbySnapshotStale
+	_, err = checkEmbyTokenWithState(tx, state, token)
+	return err
+}
+
+func checkEmbyTokenWithState(tx *gorm.DB, state *models.EmbyIndexState, token EmbyIndexToken) (*models.MediaServerConfig, error) {
+	if state == nil || state.ServerID != token.ServerID || state.ConfigKey != token.ConfigKey || state.ServerConfigKey != token.ServerConfigKey || state.Revision != token.Revision {
+		return nil, ErrEmbySnapshotStale
 	}
-	return checkEmbyConfig(tx, token.MediaServerType, token.ConfigKey)
+	return checkEmbyConfigLoaded(tx, token.MediaServerType, token.ConfigKey)
 }
 
 // RegisterEmbyDeletionTx 在收件事务内登记删除屏障；调用方必须同时保存事件且禁止网络调用。
@@ -152,19 +162,36 @@ func RegisterEmbyDeletionTx(tx *gorm.DB, kind models.MediaServerType, serverID s
 	if err != nil {
 		return 0, err
 	}
-	if serverID == "" || serverID != state.ServerID {
+	return registerEmbyDeletionLockedTx(tx, state, kind, serverID, itemIDs)
+}
+
+func registerEmbyDeletionLockedTx(tx *gorm.DB, state *models.EmbyIndexState, kind models.MediaServerType, serverID string, itemIDs []string) (int64, error) {
+	if serverID == "" || state == nil || serverID != state.ServerID {
 		return 0, ErrEmbyIdentityAmbiguous
 	}
-	state.Revision++
-	if err := tx.Save(state).Error; err != nil {
-		return 0, err
-	}
+	seen := make(map[string]struct{}, len(itemIDs))
+	records := make([]models.EmbyItemState, 0, len(itemIDs))
+	nextRevision := state.Revision + 1
 	for _, id := range itemIDs {
 		if _, err := models.ParseMediaLibraryItemID(kind, id); err != nil {
 			return 0, err
 		}
-		record := models.EmbyItemState{MediaServerType: kind, ServerID: serverID, ItemID: id, Deleted: true, Revision: state.Revision}
-		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "media_server_type"}, {Name: "server_id"}, {Name: "item_id"}}, DoUpdates: clause.Assignments(map[string]any{"deleted": true, "revision": state.Revision})}).Create(&record).Error; err != nil {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		records = append(records, models.EmbyItemState{MediaServerType: kind, ServerID: serverID, ItemID: id, Deleted: true, Revision: nextRevision})
+	}
+	state.Revision = nextRevision
+	if err := tx.Save(state).Error; err != nil {
+		return 0, err
+	}
+	if len(records) > 0 {
+		onConflict := clause.OnConflict{
+			Columns:   []clause.Column{{Name: "media_server_type"}, {Name: "server_id"}, {Name: "item_id"}},
+			DoUpdates: clause.Assignments(map[string]any{"deleted": true, "revision": state.Revision}),
+		}
+		if err := tx.Clauses(onConflict).CreateInBatches(&records, 100).Error; err != nil {
 			return 0, err
 		}
 	}
@@ -178,7 +205,11 @@ func AdmitEmbyItemGenerationTx(tx *gorm.DB, kind models.MediaServerType, serverI
 	if err != nil {
 		return err
 	}
-	if state.ServerID != serverID {
+	return admitEmbyItemGenerationLockedTx(tx, state, kind, serverID, itemID, expectedRevision, true)
+}
+
+func admitEmbyItemGenerationLockedTx(tx *gorm.DB, state *models.EmbyIndexState, kind models.MediaServerType, serverID, itemID string, expectedRevision int64, advanceRevision bool) error {
+	if state == nil || state.ServerID != serverID {
 		return ErrEmbySnapshotStale
 	}
 	result := tx.Model(&models.EmbyItemState{}).Where("media_server_type = ? AND server_id = ? AND item_id = ? AND revision = ? AND deleted = ?", kind, serverID, itemID, expectedRevision, true).Update("deleted", false)
@@ -187,6 +218,9 @@ func AdmitEmbyItemGenerationTx(tx *gorm.DB, kind models.MediaServerType, serverI
 	}
 	if result.RowsAffected != 1 {
 		return ErrEmbySnapshotStale
+	}
+	if !advanceRevision {
+		return nil
 	}
 	return tx.Model(state).UpdateColumn("revision", gorm.Expr("revision + 1")).Error
 }
@@ -586,9 +620,14 @@ func resolveEmbySnapshotFiles(tx *gorm.DB, snapshot EmbyItemSnapshot) ([]models.
 				}
 			}
 		} else if source.PickCode != "" {
+			var cached []models.SyncFile
+			var loaded bool
 			if cache != nil {
+				cached, loaded = cache.picks[source.PickCode]
+			}
+			if loaded {
 				cache.pickUses[source.PickCode]++
-				candidates = append([]models.SyncFile(nil), cache.picks[source.PickCode]...)
+				candidates = append([]models.SyncFile(nil), cached...)
 				if recognized {
 					candidates = slices.DeleteFunc(candidates, func(candidate models.SyncFile) bool {
 						account := cache.accounts[candidate.AccountId]
@@ -854,23 +893,27 @@ func FinishEmbyIndexSyncRun(token EmbyIndexToken, mode string, processed, finish
 				runErr = validationErr
 			}
 		}
-		updates := map[string]any{"is_running": false, "sync_mode": models.EmbySyncModeIdle, "started_at": 0, "last_processed_count": processed, "last_error": ""}
-		if runErr != nil {
-			updates["last_error"] = models.RedactEmbySnapshotError(runErr.Error())
-		} else {
-			updates["last_synced_at"] = finishedAt
-			updates["last_success_sync_mode"] = mode
-			switch mode {
-			case models.EmbySyncModeFull:
-				updates["last_full_sync_at"] = finishedAt
-			case models.EmbySyncModeIncremental:
-				updates["last_incremental_sync_at"] = finishedAt
-			}
-			if (mode == models.EmbySyncModeFull || mode == models.EmbySyncModeIncremental) && cursorAt > 0 {
-				updates["last_saved_cursor_at"] = gorm.Expr("CASE WHEN COALESCE(last_saved_cursor_at, 0) < ? THEN ? ELSE last_saved_cursor_at END", cursorAt, cursorAt)
-			}
-		}
-		return tx.Model(&models.MediaServerConfig{}).Where("media_server_type = ?", token.MediaServerType).Updates(updates).Error
+		return finishEmbyIndexSyncRunLockedTx(tx, token.MediaServerType, mode, processed, finishedAt, cursorAt, runErr)
 	})
 	return errors.Join(validationErr, err)
+}
+
+func finishEmbyIndexSyncRunLockedTx(tx *gorm.DB, kind models.MediaServerType, mode string, processed, finishedAt, cursorAt int64, runErr error) error {
+	updates := map[string]any{"is_running": false, "sync_mode": models.EmbySyncModeIdle, "started_at": 0, "last_processed_count": processed, "last_error": ""}
+	if runErr != nil {
+		updates["last_error"] = models.RedactEmbySnapshotError(runErr.Error())
+	} else {
+		updates["last_synced_at"] = finishedAt
+		updates["last_success_sync_mode"] = mode
+		switch mode {
+		case models.EmbySyncModeFull:
+			updates["last_full_sync_at"] = finishedAt
+		case models.EmbySyncModeIncremental:
+			updates["last_incremental_sync_at"] = finishedAt
+		}
+		if (mode == models.EmbySyncModeFull || mode == models.EmbySyncModeIncremental) && cursorAt > 0 {
+			updates["last_saved_cursor_at"] = gorm.Expr("CASE WHEN COALESCE(last_saved_cursor_at, 0) < ? THEN ? ELSE last_saved_cursor_at END", cursorAt, cursorAt)
+		}
+	}
+	return tx.Model(&models.MediaServerConfig{}).Where("media_server_type = ?", kind).Updates(updates).Error
 }

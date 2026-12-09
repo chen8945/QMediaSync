@@ -26,6 +26,7 @@ type embyApplyMembershipRow struct {
 }
 
 type embyApplyCache struct {
+	noLock             bool
 	memberships        map[string]embyApplyMembershipRow
 	config             *models.MediaServerConfig
 	media              map[string]models.EmbyMediaItem
@@ -81,6 +82,42 @@ func newEmbyApplyCache(config *models.MediaServerConfig) *embyApplyCache {
 		sourceAccountUses:  map[string]int{},
 		pickUses:           map[string]int{},
 	}
+}
+
+func newEmbyReadCache(config *models.MediaServerConfig) *embyApplyCache {
+	cache := newEmbyApplyCache(config)
+	cache.noLock = true
+	return cache
+}
+
+// loadEmbyObservedCache 为早期观察事务批量预热 state、当前条目与来源缓存，消除逐条目重复查表。
+func loadEmbyObservedCache(tx *gorm.DB, token EmbyIndexToken, snapshots []EmbyItemSnapshot, cache *embyApplyCache) error {
+	ids := make([]string, 0, len(snapshots))
+	for _, snapshot := range snapshots {
+		if _, err := models.ParseMediaLibraryItemID(token.MediaServerType, snapshot.Item.ItemId); err != nil {
+			return err
+		}
+		ids = append(ids, snapshot.Item.ItemId)
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	if len(ids) > 0 {
+		states, err := loadEmbyItemStatesByIDTx(tx, token.MediaServerType, token.ServerID, ids)
+		if err != nil {
+			return err
+		}
+		for id, state := range states {
+			cache.states[id] = state
+		}
+		var media []models.EmbyMediaItem
+		if err := tx.Where("media_server_type = ? AND server_id = ? AND item_id IN ?", token.MediaServerType, token.ServerID, ids).Find(&media).Error; err != nil {
+			return err
+		}
+		for _, row := range media {
+			cache.media[row.ItemId] = row
+		}
+	}
+	return loadEmbyApplySources(tx, snapshots, cache)
 }
 
 // lockEmbyApplyGuard 不改动通用 checkEmbyToken，普通提交不能升级共享锁。
@@ -213,13 +250,13 @@ func loadEmbyApplyItems(tx *gorm.DB, token EmbyIndexToken, snapshots []EmbyItemS
 			cache.memberships[row.ItemID] = row
 		}
 	}
-	var states []models.EmbyItemState
-	if err := tx.Where("media_server_type = ? AND server_id = ? AND item_id IN ?", token.MediaServerType, token.ServerID, ids).Find(&states).Error; err != nil {
+	states, err := loadEmbyItemStatesByIDTx(tx, token.MediaServerType, token.ServerID, ids)
+	if err != nil {
 		return err
 	}
 	evidenceIDs := []uint{}
-	for _, state := range states {
-		cache.states[state.ItemID] = state
+	for id, state := range states {
+		cache.states[id] = state
 		if state.SnapshotID != 0 {
 			evidenceIDs = append(evidenceIDs, state.SnapshotID)
 		}
@@ -268,34 +305,18 @@ func loadEmbyApplySources(tx *gorm.DB, snapshots []EmbyItemSnapshot, cache *emby
 	slices.Sort(codes)
 	codes = slices.Compact(codes)
 	if len(codes) > 0 {
-		query := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("(source_type = ? AND v115_pick_code IN ?) OR (source_type = ? AND remote_object_id IN ?)", models.SourceType115, codes, models.SourceTypeBaiduPan, codes).Order("id")
+		query := tx
+		if !cache.noLock {
+			query = query.Clauses(clause.Locking{Strength: "SHARE"})
+		}
+		query = query.Where("(source_type = ? AND v115_pick_code IN ?) OR (source_type = ? AND remote_object_id IN ?)", models.SourceType115, codes, models.SourceTypeBaiduPan, codes).Order("id").Session(&gorm.Session{})
 		files, err := embyApplyFileCandidates(tx, "group-picks:"+models.EmbyJSON(codes), query)
 		if err != nil {
 			return err
 		}
-		cache.validations = append(cache.validations, func() error {
-			// SQLite writer 保护覆盖整个事务；范围不会被并发 writer 改写。
-			if tx.Dialector.Name() == "sqlite" {
-				return nil
-			}
-			repeated := false
-			for _, code := range codes {
-				if cache.pickUses[code] > 1 {
-					repeated = true
-				}
-			}
-			if !repeated {
-				return nil
-			}
-			var current []models.SyncFile
-			if err := query.Find(&current).Error; err != nil {
-				return err
-			}
-			if len(current) != len(files) || len(current) > 0 && !reflect.DeepEqual(current, files) {
-				return ErrEmbySnapshotStale
-			}
-			return nil
-		})
+		addEmbyRangeValidation(tx, cache, func() bool {
+			return slices.ContainsFunc(codes, func(code string) bool { return cache.pickUses[code] > 1 })
+		}, query, files)
 		for _, code := range codes {
 			cache.picks[code] = nil
 		}
@@ -312,7 +333,11 @@ func loadEmbyApplySources(tx *gorm.DB, snapshots []EmbyItemSnapshot, cache *emby
 	roots = slices.Compact(roots)
 	if len(roots) > 0 {
 		var rows []models.SyncPath
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id IN ?", roots).Order("id").Find(&rows).Error; err != nil {
+		rootQuery := tx
+		if !cache.noLock {
+			rootQuery = rootQuery.Clauses(clause.Locking{Strength: "SHARE"})
+		}
+		if err := rootQuery.Where("id IN ?", roots).Order("id").Find(&rows).Error; err != nil {
 			return err
 		}
 		for _, id := range roots {
@@ -327,7 +352,11 @@ func loadEmbyApplySources(tx *gorm.DB, snapshots []EmbyItemSnapshot, cache *emby
 	accounts = slices.Compact(accounts)
 	if len(accounts) > 0 {
 		var rows []models.Account
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id IN ?", accounts).Order("id").Find(&rows).Error; err != nil {
+		accountQuery := tx
+		if !cache.noLock {
+			accountQuery = accountQuery.Clauses(clause.Locking{Strength: "SHARE"})
+		}
+		if err := accountQuery.Where("id IN ?", accounts).Order("id").Find(&rows).Error; err != nil {
 			return err
 		}
 		for _, id := range accounts {
@@ -358,7 +387,9 @@ func loadEmbyRootEvidenceBatchTx(tx *gorm.DB, syncPathIDs []uint) (map[uint]mode
 				syncPathIDs = append(syncPathIDs, id)
 			}
 		}
-		tx = tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
+		if !cache.noLock {
+			tx = tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
+		}
 	}
 	if len(syncPathIDs) > 0 {
 		loaded, err := models.LoadSyncRootEvidenceBatchTx(tx, syncPathIDs)
@@ -380,52 +411,63 @@ func loadEmbyRootEvidenceBatchTx(tx *gorm.DB, syncPathIDs []uint) (map[uint]mode
 	return result, nil
 }
 
-func loadEmbyApplyRoot(tx *gorm.DB, id uint) (models.SyncPath, error) {
-	cache := embyApplyCacheFrom(tx)
-	if cache != nil && cache.rootLoaded[id] {
-		row, ok := cache.roots[id]
-		if !ok {
-			return row, gorm.ErrRecordNotFound
+func loadEmbyApplyCachedRow[T any](tx *gorm.DB, cache *embyApplyCache, loaded map[uint]bool, items map[uint]T, id uint) (T, error) {
+	var row T
+	if cache != nil && loaded[id] {
+		if existing, ok := items[id]; ok {
+			return existing, nil
 		}
-		return row, nil
+		return row, gorm.ErrRecordNotFound
 	}
-	var row models.SyncPath
 	query := tx
-	if cache != nil {
+	if cache != nil && !cache.noLock {
 		query = query.Clauses(clause.Locking{Strength: "SHARE"})
 	}
 	err := query.First(&row, id).Error
 	if cache != nil && (err == nil || errors.Is(err, gorm.ErrRecordNotFound)) {
-		cache.rootLoaded[id] = true
+		loaded[id] = true
 		if err == nil {
-			cache.roots[id] = row
+			items[id] = row
 		}
 	}
 	return row, err
 }
 
+func loadEmbyApplyRoot(tx *gorm.DB, id uint) (models.SyncPath, error) {
+	cache := embyApplyCacheFrom(tx)
+	if cache == nil {
+		return loadEmbyApplyCachedRow[models.SyncPath](tx, nil, nil, nil, id)
+	}
+	return loadEmbyApplyCachedRow(tx, cache, cache.rootLoaded, cache.roots, id)
+}
+
 func loadEmbyApplyAccount(tx *gorm.DB, id uint) (models.Account, error) {
 	cache := embyApplyCacheFrom(tx)
-	if cache != nil && cache.accountLoaded[id] {
-		row, ok := cache.accounts[id]
-		if !ok {
-			return row, gorm.ErrRecordNotFound
+	if cache == nil {
+		return loadEmbyApplyCachedRow[models.Account](tx, nil, nil, nil, id)
+	}
+	return loadEmbyApplyCachedRow(tx, cache, cache.accountLoaded, cache.accounts, id)
+}
+
+func addEmbyRangeValidation[T any](tx *gorm.DB, cache *embyApplyCache, isRepeated func() bool, query *gorm.DB, expected []T) {
+	if cache.noLock {
+		return
+	}
+	snapshot := slices.Clone(expected)
+	cache.validations = append(cache.validations, func() error {
+		// SQLite writer 保护覆盖整个事务；范围不会被并发 writer 改写。
+		if tx.Dialector.Name() == "sqlite" || !isRepeated() {
+			return nil
 		}
-		return row, nil
-	}
-	var row models.Account
-	query := tx
-	if cache != nil {
-		query = query.Clauses(clause.Locking{Strength: "SHARE"})
-	}
-	err := query.First(&row, id).Error
-	if cache != nil && (err == nil || errors.Is(err, gorm.ErrRecordNotFound)) {
-		cache.accountLoaded[id] = true
-		if err == nil {
-			cache.accounts[id] = row
+		var current []T
+		if err := query.Find(&current).Error; err != nil {
+			return err
 		}
-	}
-	return row, err
+		if len(current) != len(snapshot) || len(current) > 0 && !reflect.DeepEqual(current, snapshot) {
+			return ErrEmbySnapshotStale
+		}
+		return nil
+	})
 }
 
 func embyApplyFileCandidates(tx *gorm.DB, key string, query *gorm.DB) ([]models.SyncFile, error) {
@@ -435,7 +477,10 @@ func embyApplyFileCandidates(tx *gorm.DB, key string, query *gorm.DB) ([]models.
 			cache.candidateUses[key]++
 			return append([]models.SyncFile(nil), rows...), nil
 		}
-		query = query.Clauses(clause.Locking{Strength: "SHARE"})
+		if !cache.noLock {
+			query = query.Clauses(clause.Locking{Strength: "SHARE"})
+		}
+		query = query.Session(&gorm.Session{})
 	}
 	var rows []models.SyncFile
 	if err := query.Find(&rows).Error; err != nil {
@@ -447,24 +492,7 @@ func embyApplyFileCandidates(tx *gorm.DB, key string, query *gorm.DB) ([]models.
 		for _, row := range rows {
 			cache.files[row.ID] = row
 		}
-		expected := append([]models.SyncFile(nil), rows...)
-		cache.validations = append(cache.validations, func() error {
-			// SQLite writer 保护覆盖整个事务；范围不会被并发 writer 改写。
-			if tx.Dialector.Name() == "sqlite" {
-				return nil
-			}
-			if cache.candidateUses[key] < 2 {
-				return nil
-			}
-			var current []models.SyncFile
-			if err := query.Find(&current).Error; err != nil {
-				return err
-			}
-			if len(current) != len(expected) || len(current) > 0 && !reflect.DeepEqual(current, expected) {
-				return ErrEmbySnapshotStale
-			}
-			return nil
-		})
+		addEmbyRangeValidation(tx, cache, func() bool { return cache.candidateUses[key] >= 2 }, query, rows)
 	}
 	return rows, nil
 }
@@ -715,10 +743,13 @@ func loadEmbyApplySourceAccounts(tx *gorm.DB, sourceType models.SourceType, user
 			cache.sourceAccountUses[key]++
 			return rows, nil
 		}
-		tx = tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
+		if !cache.noLock {
+			tx = tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
+		}
 	}
+	query := tx.Where("source_type = ? AND provider_user_id = ?", sourceType, userID).Order("id").Limit(2).Session(&gorm.Session{})
 	var rows []models.Account
-	if err := tx.Where("source_type = ? AND provider_user_id = ?", sourceType, userID).Order("id").Limit(2).Find(&rows).Error; err != nil {
+	if err := query.Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	if cache != nil {
@@ -727,24 +758,7 @@ func loadEmbyApplySourceAccounts(tx *gorm.DB, sourceType models.SourceType, user
 		for _, row := range rows {
 			cache.accountLoaded[row.ID], cache.accounts[row.ID] = true, row
 		}
-		expected := append([]models.Account(nil), rows...)
-		cache.validations = append(cache.validations, func() error {
-			// SQLite writer 保护覆盖整个事务；范围不会被并发 writer 改写。
-			if tx.Dialector.Name() == "sqlite" {
-				return nil
-			}
-			if cache.sourceAccountUses[key] < 2 {
-				return nil
-			}
-			var current []models.Account
-			if err := tx.Where("source_type = ? AND provider_user_id = ?", sourceType, userID).Order("id").Limit(2).Find(&current).Error; err != nil {
-				return err
-			}
-			if len(current) != len(expected) || len(current) > 0 && !reflect.DeepEqual(current, expected) {
-				return ErrEmbySnapshotStale
-			}
-			return nil
-		})
+		addEmbyRangeValidation(tx, cache, func() bool { return cache.sourceAccountUses[key] >= 2 }, query, rows)
 	}
 	return rows, nil
 }

@@ -24,7 +24,7 @@ import (
 	notificationmanager "qmediasync/internal/notification/manager"
 	"qmediasync/internal/providers/tmdb"
 	"qmediasync/internal/realtime"
-	"qmediasync/internal/strm/sync"
+	syncstrm "qmediasync/internal/strm/sync"
 	syncscope "qmediasync/internal/syncscope"
 )
 
@@ -121,6 +121,15 @@ func (m *movieScrapeImpl) Process(mediaFile *models.ScrapeMediaFile) error {
 		helpers.AppLogger.Errorf("创建临时目录失败：%v", err)
 		return err
 	}
+	var releaseTmpDir func()
+	if mediaFile.ID > 0 && mediaFile.ScrapeType != models.ScrapeTypeOnlyRename {
+		releaseTmpDir = models.AcquireMovieTmpDir(mediaFile.GetTmpFullMoviePath())
+		defer func() {
+			if releaseTmpDir != nil {
+				releaseTmpDir()
+			}
+		}()
+	}
 	// 先从文件名或文件夹名字中提取影片名字+年份或 TMDB ID
 	if mediaFile.Status == models.ScrapeMediaStatusScanned {
 		// 待刮削，启动刮削流程
@@ -161,6 +170,11 @@ func (m *movieScrapeImpl) Process(mediaFile *models.ScrapeMediaFile) error {
 			return err
 		}
 	}
+	// 释放本条电影对临时目录的活跃占用后再进入 FinishMovie 清理空目录。
+	if releaseTmpDir != nil {
+		releaseTmpDir()
+		releaseTmpDir = nil
+	}
 	// 将自己标记为完成，状态立即完成，网盘的临时文件等网盘上传完成删除
 	m.FinishMovie(mediaFile)
 	return nil
@@ -189,13 +203,14 @@ func (m *movieScrapeImpl) Scrape(mediaFile *models.ScrapeMediaFile) error {
 		// 下载图片，生成 NFO 文件
 		// 生成本地临时路径
 		localTempPath := mediaFile.GetTmpFullMoviePath()
-		if err := os.MkdirAll(localTempPath, 0700); err != nil {
+		releaseTmpDir, err := models.EnsureMovieTmpDir(localTempPath)
+		if err != nil {
 			helpers.AppLogger.Errorf("创建临时目录 %s 失败，下次重试，错误：%v", localTempPath, err)
 			mediaFile.Scanned()
 			return err
-		} else {
-			helpers.AppLogger.Debugf("临时目录 %s 创建成功", localTempPath)
 		}
+		defer releaseTmpDir()
+		helpers.AppLogger.Debugf("临时目录 %s 创建成功", localTempPath)
 		nfoName := m.GetMovieRealName(mediaFile, "", "nfo")
 		// 生成 NFO
 		m.GenerateMovieNfo(mediaFile, localTempPath, nfoName, m.scrapePath.ExcludeNoImageActor)
@@ -755,6 +770,8 @@ func (m *movieScrapeImpl) UploadMovieScrapeFile(mediaFile *models.ScrapeMediaFil
 		helpers.AppLogger.Errorf("父文件夹不存在，无法上传文件元数据 %s", mediaFile.NewPathName)
 		return fmt.Errorf("父文件夹不存在")
 	}
+	releaseTmpDir := models.AcquireMovieTmpDir(mediaFile.GetTmpFullMoviePath())
+	defer releaseTmpDir()
 	helpers.AppLogger.Debugf("开始上传文件元数据 %s", mediaFile.NewPathName)
 	// 整理要上传的文件
 	files := m.GetMovieUploadFiles(mediaFile)

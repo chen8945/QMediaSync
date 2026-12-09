@@ -15,6 +15,7 @@ import (
 )
 
 type embyAncestorObservation struct {
+	Raw         []embyclientrestgo.AncestorDto
 	Directories []models.EmbyMediaDirectory
 	At          time.Time
 	Failed      bool
@@ -77,10 +78,90 @@ type embyCleanupEvidenceCollector struct {
 	local     EmbyDirectoryEvidenceCollector
 }
 
-func (c *embyCleanupEvidenceCollector) enrich(ctx context.Context, client *embyclientrestgo.Client, snapshots []EmbyItemSnapshot) error {
+func embyAncestorCacheKey(item models.EmbyMediaItem) string {
+	return strings.Join([]string{item.ParentId, item.SeriesId, item.SeasonId, path.Dir(strings.ReplaceAll(item.Path, `\`, "/"))}, "\x00")
+}
+
+func (c *embyCleanupEvidenceCollector) observeAncestors(
+	ctx context.Context,
+	client *embyclientrestgo.Client,
+	itemID string,
+	item models.EmbyMediaItem,
+	useCache bool,
+) (embyAncestorObservation, error) {
 	if c.ancestors == nil {
 		c.ancestors = &embyAncestorCache{}
 	}
+	load := func(ctx context.Context) (embyAncestorObservation, error) {
+		fetched, err := client.GetItemAncestorsContext(ctx, itemID)
+		if ctx.Err() != nil {
+			return embyAncestorObservation{}, ctx.Err()
+		}
+		if err != nil {
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Debugf("媒体条目 %s 读取媒体目录归属失败，本轮不做目录级清理", item.ItemId)
+			}
+			return embyAncestorObservation{At: time.Now(), Failed: true}, nil
+		}
+		return embyAncestorObservation{Raw: fetched, Directories: embyAncestorDirectories(item, fetched), At: time.Now()}, nil
+	}
+	if !useCache {
+		return load(ctx)
+	}
+	return c.ancestors.get(ctx, embyAncestorCacheKey(item), load)
+}
+
+// resolveItemLibrary 在单次 Webhook 批处理中复用虚拟目录列表与同父目录祖先缓存解析所属媒体库，
+// 避免每条 Webhook 重复请求 /Library/VirtualFolders 与 /Items/{id}/Ancestors。
+func (c *embyCleanupEvidenceCollector) resolveItemLibrary(
+	ctx context.Context,
+	client *embyclientrestgo.Client,
+	rootID string,
+	item models.EmbyMediaItem,
+	virtualFolders []embyclientrestgo.VirtualFolderDto,
+) (string, string, error) {
+	if len(virtualFolders) == 0 {
+		return resolveEmbyItemLibraryContext(ctx, client, rootID)
+	}
+	var ancestors []embyclientrestgo.AncestorDto
+	if rootID == item.ItemId && item.ParentId != "" && (item.SeriesId != "" || item.SeasonId != "" || item.Type == "Movie") {
+		observation, err := c.observeAncestors(ctx, client, rootID, item, true)
+		if err != nil {
+			return "", "", err
+		}
+		if observation.Failed || len(observation.Raw) == 0 {
+			return resolveEmbyItemLibraryContext(ctx, client, rootID)
+		}
+		ancestors = observation.Raw
+	} else {
+		fetched, err := client.GetItemAncestorsContext(ctx, rootID)
+		if err != nil {
+			return "", "", err
+		}
+		if len(fetched) == 0 {
+			return resolveEmbyItemLibraryContext(ctx, client, rootID)
+		}
+		ancestors = fetched
+	}
+	ancestorPaths := make(map[string]struct{}, len(ancestors))
+	for _, ancestor := range ancestors {
+		if ancestor.Path != "" {
+			ancestorPaths[ancestor.Path] = struct{}{}
+		}
+	}
+	var libraries []embyclientrestgo.VirtualFolderDto
+	for _, vf := range virtualFolders {
+		for _, location := range vf.Locations {
+			if _, ok := ancestorPaths[location]; ok {
+				libraries = append(libraries, vf)
+				break
+			}
+		}
+	}
+	return selectEmbyItemLibrary(rootID, libraries)
+}
+
+func (c *embyCleanupEvidenceCollector) enrich(ctx context.Context, client *embyclientrestgo.Client, snapshots []EmbyItemSnapshot) error {
 	for i := range snapshots {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -88,25 +169,7 @@ func (c *embyCleanupEvidenceCollector) enrich(ctx context.Context, client *embyc
 		snapshot := &snapshots[i]
 		var ancestors []models.EmbyMediaDirectory
 		if snapshot.Item.SeriesId != "" || snapshot.Item.SeasonId != "" || snapshot.Item.Type == "Movie" && snapshot.Item.ParentId != "" {
-			key := strings.Join([]string{snapshot.Item.ParentId, snapshot.Item.SeriesId, snapshot.Item.SeasonId, path.Dir(strings.ReplaceAll(snapshot.Item.Path, `\`, "/"))}, "\x00")
-			load := func(ctx context.Context) (embyAncestorObservation, error) {
-				fetched, err := client.GetItemAncestorsContext(ctx, snapshot.Item.ItemId)
-				if ctx.Err() != nil {
-					return embyAncestorObservation{}, ctx.Err()
-				}
-				if err != nil {
-					helpers.AppLogger.Debugf("媒体条目 %s 读取媒体目录归属失败，本轮不做目录级清理", snapshot.Item.ItemId)
-					return embyAncestorObservation{At: time.Now(), Failed: true}, nil
-				}
-				return embyAncestorObservation{Directories: embyAncestorDirectories(snapshot.Item, fetched), At: time.Now()}, nil
-			}
-			var observation embyAncestorObservation
-			var err error
-			if snapshot.Item.ParentId == "" {
-				observation, err = load(ctx)
-			} else {
-				observation, err = c.ancestors.get(ctx, key, load)
-			}
+			observation, err := c.observeAncestors(ctx, client, snapshot.Item.ItemId, snapshot.Item, snapshot.Item.ParentId != "")
 			if err != nil {
 				return err
 			}

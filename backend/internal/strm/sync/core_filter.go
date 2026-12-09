@@ -40,7 +40,7 @@ func NewFilterEvaluator(cfg SyncStrmConfig, sourceType models.SourceType, source
 	return newFilterEvaluatorCompiled(cfg, sourceType, sourcePath, root115Parts), nil
 }
 
-func newFilterEvaluatorCompiled(cfg SyncStrmConfig, sourceType models.SourceType, sourcePath string, root115Parts []cloudtypes.PathSegment) *FilterEvaluator {
+func buildFilterEvaluator(cfg *SyncStrmConfig, sourceType models.SourceType, sourcePath string, root115Parts []cloudtypes.PathSegment) FilterEvaluator {
 	regexes := cfg.excludeNameRegexes
 	if len(regexes) == 0 && len(cfg.ExcludeNameRegexes) > 0 {
 		// 兼容直接字面量构造 SyncStrmConfig 的场景，按缓存惰性编译有效正则。
@@ -55,7 +55,7 @@ func newFilterEvaluatorCompiled(cfg SyncStrmConfig, sourceType models.SourceType
 		}
 		regexes = compiled
 	}
-	return &FilterEvaluator{
+	return FilterEvaluator{
 		MinVideoSizeMB:     cfg.MinVideoSize,
 		EnableDownloadMeta: cfg.EnableDownloadMeta > 0,
 		VideoExts:          cfg.VideoExt,
@@ -66,6 +66,11 @@ func newFilterEvaluatorCompiled(cfg SyncStrmConfig, sourceType models.SourceType
 		SourcePath:         sourcePath,
 		Root115Parts:       root115Parts,
 	}
+}
+
+func newFilterEvaluatorCompiled(cfg SyncStrmConfig, sourceType models.SourceType, sourcePath string, root115Parts []cloudtypes.PathSegment) *FilterEvaluator {
+	eval := buildFilterEvaluator(&cfg, sourceType, sourcePath, root115Parts)
+	return &eval
 }
 
 // MinVideoSizeBytes 返回以字节为单位的视频最小体积门槛。

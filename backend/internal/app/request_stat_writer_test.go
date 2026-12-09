@@ -2,6 +2,7 @@ package app
 
 import (
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,9 @@ func TestNewRequestStatWriterUsesConfiguredQueueCapacity(t *testing.T) {
 
 	if got := cap(writer.queue); got != 2048 {
 		t.Fatalf("默认请求统计队列容量 = %d，期望 2048", got)
+	}
+	if got := writer.batchSize; got != 256 {
+		t.Fatalf("默认请求统计批大小 = %d，期望 256", got)
 	}
 }
 
@@ -114,10 +118,69 @@ func TestRequestStatWriterPersistsStats(t *testing.T) {
 	if len(stats) != 2 {
 		t.Fatalf("批量写入统计数量 = %d，期望 2", len(stats))
 	}
-	if stats[0].RequestTime != 1_800_000_000 || stats[0].Duration != 42 || !stats[0].IsThrottled {
+	if stats[0].RequestTime != 1_800_000_000 || stats[0].Duration != 42 || !stats[0].IsThrottled || stats[0].CreatedAt == 0 || stats[0].UpdatedAt == 0 {
 		t.Fatalf("首条请求统计内容错误: %#v", stats[0])
 	}
-	if stats[1].RequestTime != 1_800_000_001 || stats[1].Method != "POST" || stats[1].IsThrottled {
+	if stats[1].RequestTime != 1_800_000_001 || stats[1].Method != "POST" || stats[1].IsThrottled || stats[1].CreatedAt == 0 || stats[1].UpdatedAt == 0 {
 		t.Fatalf("第二条请求统计内容错误: %#v", stats[1])
+	}
+}
+
+func TestRequestStatWriterLargeBatchSQLiteAndNoReturning(t *testing.T) {
+	oldDB := db.Db
+	testDB, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "request-stats-large.db")), &gorm.Config{
+		SkipDefaultTransaction: true,
+	})
+	if err != nil {
+		t.Fatalf("打开请求统计测试数据库失败: %v", err)
+	}
+	db.Db = testDB
+	sqlDB, err := testDB.DB()
+	if err != nil {
+		t.Fatalf("获取请求统计测试连接失败: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = sqlDB.Close()
+		db.Db = oldDB
+	})
+	if err := db.Db.AutoMigrate(&models.RequestStat{}); err != nil {
+		t.Fatalf("创建请求统计表失败: %v", err)
+	}
+
+	var executedSQL []string
+	if err := testDB.Callback().Raw().After("gorm:raw").Register("test:capture_request_stat_sql", func(tx *gorm.DB) {
+		executedSQL = append(executedSQL, tx.Statement.SQL.String())
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const total = 300
+	writer := NewRequestStatWriter()
+	for i := range total {
+		writer.Enqueue(1_800_000_000+int64(i), "/api/open115/file", "GET", int64(i+1), i%10 == 0)
+	}
+	writer.Close()
+
+	var count int64
+	if err := db.Db.Model(&models.RequestStat{}).Count(&count).Error; err != nil {
+		t.Fatalf("统计请求记录失败: %v", err)
+	}
+	if count != total {
+		t.Fatalf("大批量写入统计数量 = %d，期望 %d", count, total)
+	}
+	if len(executedSQL) == 0 {
+		t.Fatal("未捕获到统计写入 SQL")
+	}
+	for _, sqlText := range executedSQL {
+		upper := strings.ToUpper(sqlText)
+		if strings.Contains(upper, "RETURNING") {
+			t.Fatalf("统计写入不应包含无用的 RETURNING 子句: %s", sqlText)
+		}
+		if strings.Contains(upper, "SET LOCAL") {
+			t.Fatalf("SQLite 统计写入不应发送 SET LOCAL: %s", sqlText)
+		}
+	}
+	if strings.Contains(strings.ToUpper(requestStatPostgresInsertSQL), "RETURNING") {
+		t.Fatalf("PostgreSQL 统计写入 SQL 不应包含 RETURNING: %s", requestStatPostgresInsertSQL)
 	}
 }

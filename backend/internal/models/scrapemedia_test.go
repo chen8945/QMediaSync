@@ -1,9 +1,14 @@
 package models
 
 import (
+	"fmt"
 	"io"
 	"log"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -184,4 +189,512 @@ func TestScrapeMediaFileReScrapePersistenceHelpers(t *testing.T) {
 	if gotOther.Status != ScrapeMediaStatusRenamed || gotOther.Name != "其他目录剧集" {
 		t.Fatalf("不同 scrape_path_id 的剧集不应被修改: %+v", gotOther)
 	}
+}
+
+func TestScrapeMediaRemoveMovieTmpFileConcurrentSameDir(t *testing.T) {
+	oldLogger := helpers.AppLogger
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.AppLogger = oldLogger })
+
+	for _, tc := range []struct {
+		name     string
+		assignID bool
+	}{
+		{name: "isolated_by_id", assignID: true},
+		{name: "shared_dir_zero_id_guarded", assignID: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			scrapeRoot := filepath.Join(root, "tmp", "刮削临时文件", "1", "电影或其他")
+			destDir := filepath.Join(root, "dest", "dir_shared")
+			if err := os.MkdirAll(scrapeRoot, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(destDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			sp := &ScrapePath{
+				BaseModel:    BaseModel{ID: 1},
+				MediaType:    MediaTypeMovie,
+				SourceType:   SourceTypeLocal,
+				ScrapeType:   ScrapeTypeOnly,
+				SourcePath:   filepath.Join(root, "dest"),
+				SourcePathId: filepath.Join(root, "dest"),
+			}
+
+			const rounds = 20
+			const movies = 10
+			const workers = 8
+
+			for round := range rounds {
+				jobs := make(chan int, movies)
+				for i := range movies {
+					jobs <- i
+				}
+				close(jobs)
+
+				errCh := make(chan error, movies)
+				var wg sync.WaitGroup
+				for range workers {
+					wg.Go(func() {
+						for idx := range jobs {
+							var id uint
+							if tc.assignID {
+								id = uint(round*movies + idx + 1)
+							}
+							baseName := fmt.Sprintf("movie_%d_%d", round, idx)
+							sm := &ScrapeMediaFile{
+								BaseModel:        BaseModel{ID: id},
+								ScrapePathId:     sp.ID,
+								MediaType:        MediaTypeMovie,
+								SourceType:       SourceTypeLocal,
+								ScrapeType:       ScrapeTypeOnly,
+								SourcePath:       sp.SourcePath,
+								Path:             destDir,
+								Name:             baseName,
+								NewVideoBaseName: baseName,
+								ScrapeRootPath:   scrapeRoot,
+							}
+							tmpDir := sm.GetTmpFullMoviePath()
+							release, err := EnsureMovieTmpDir(tmpDir)
+							if err != nil {
+								errCh <- fmt.Errorf("EnsureMovieTmpDir(%s): %w", tmpDir, err)
+								return
+							}
+							nfoName := sp.GetMovieRealName(sm, "nfo", "nfo")
+							posterName := sp.GetMovieRealName(sm, "poster.jpg", "image")
+							nfoPath := filepath.Join(tmpDir, nfoName)
+							posterPath := filepath.Join(tmpDir, posterName)
+							if err := os.WriteFile(nfoPath, []byte("<movie/>"), 0o600); err != nil {
+								release()
+								errCh <- fmt.Errorf("write nfo %s: %w", nfoPath, err)
+								return
+							}
+							if err := os.WriteFile(posterPath, []byte("jpg"), 0o600); err != nil {
+								release()
+								errCh <- fmt.Errorf("write poster %s: %w", posterPath, err)
+								return
+							}
+							if tc.assignID {
+								entries, err := os.ReadDir(tmpDir)
+								if err != nil {
+									release()
+									errCh <- fmt.Errorf("ReadDir %s: %w", tmpDir, err)
+									return
+								}
+								if len(entries) != 2 {
+									release()
+									errCh <- fmt.Errorf("isolated dir %s expected 2 entries, got %d", tmpDir, len(entries))
+									return
+								}
+							}
+							if err := os.Rename(nfoPath, filepath.Join(destDir, nfoName)); err != nil {
+								release()
+								errCh <- fmt.Errorf("rename nfo %s: %w", nfoPath, err)
+								return
+							}
+							if err := os.Rename(posterPath, filepath.Join(destDir, posterName)); err != nil {
+								release()
+								errCh <- fmt.Errorf("rename poster %s: %w", posterPath, err)
+								return
+							}
+							release()
+							sm.RemoveMovieTmpFile(sp, nil)
+						}
+					})
+				}
+				wg.Wait()
+				close(errCh)
+				for err := range errCh {
+					t.Fatal(err)
+				}
+			}
+
+			// 刮削根临时目录绝不能被误删，子目录应在所有并发任务结束后清理完毕。
+			if _, err := os.Stat(scrapeRoot); err != nil {
+				t.Fatalf("刮削根临时目录不应被删除：%v", err)
+			}
+			remaining, err := os.ReadDir(scrapeRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(remaining) != 0 {
+				t.Fatalf("所有电影完成后应清理临时子目录，实际剩余 %d 个", len(remaining))
+			}
+		})
+	}
+
+	t.Run("never_removes_scrape_root", func(t *testing.T) {
+		root := t.TempDir()
+		scrapeRoot := filepath.Join(root, "tmp", "刮削临时文件", "1", "电影或其他")
+		if err := os.MkdirAll(scrapeRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sp := &ScrapePath{
+			BaseModel:    BaseModel{ID: 1},
+			MediaType:    MediaTypeMovie,
+			SourceType:   SourceTypeLocal,
+			ScrapeType:   ScrapeTypeOnly,
+			SourcePath:   filepath.Join(root, "src"),
+			SourcePathId: filepath.Join(root, "src"),
+		}
+		sm := &ScrapeMediaFile{
+			ScrapePathId:   sp.ID,
+			MediaType:      MediaTypeMovie,
+			SourceType:     SourceTypeLocal,
+			ScrapeType:     ScrapeTypeOnly,
+			SourcePath:     sp.SourcePath,
+			Path:           sp.SourcePath,
+			ScrapeRootPath: scrapeRoot,
+		}
+		sm.RemoveMovieTmpFile(sp, nil)
+		if _, err := os.Stat(scrapeRoot); err != nil {
+			t.Fatalf("电影在来源根目录时不应删除 ScrapeRootPath：%v", err)
+		}
+	})
+}
+
+func TestScrapeMediaDeferredMovieTmpDirCleanupOnRelease(t *testing.T) {
+	oldLogger := helpers.AppLogger
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.AppLogger = oldLogger })
+
+	newCloudMovieFixture := func(t *testing.T, id uint) (string, *ScrapePath, *ScrapeMediaFile, string) {
+		t.Helper()
+		root := t.TempDir()
+		scrapeRoot := filepath.Join(root, "tmp", "刮削临时文件", "1", "电影或其他")
+		if err := os.MkdirAll(scrapeRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sp := &ScrapePath{
+			BaseModel:    BaseModel{ID: 1},
+			MediaType:    MediaTypeMovie,
+			SourceType:   SourceType115,
+			ScrapeType:   ScrapeTypeScrapeAndRename,
+			SourcePath:   "/cloud/src",
+			SourcePathId: "src-root-id",
+		}
+		sm := &ScrapeMediaFile{
+			BaseModel:      BaseModel{ID: id},
+			ScrapePathId:   sp.ID,
+			MediaType:      MediaTypeMovie,
+			SourceType:     SourceType115,
+			ScrapeType:     ScrapeTypeScrapeAndRename,
+			SourcePath:     sp.SourcePath,
+			Path:           "/cloud/src/movie",
+			Name:           fmt.Sprintf("云端电影_%d", id),
+			ScrapeRootPath: scrapeRoot,
+		}
+		tmpDir := sm.GetTmpFullMoviePath()
+		return scrapeRoot, sp, sm, tmpDir
+	}
+
+	assertMapCleaned := func(t *testing.T, dir string) {
+		t.Helper()
+		key := movieTmpDirKey(dir)
+		movieTmpDirs.mu.Lock()
+		entry, exists := movieTmpDirs.entries[key]
+		movieTmpDirs.mu.Unlock()
+		if exists {
+			t.Fatalf("目录释放后不应残留状态：entry=%+v key=%s", entry, key)
+		}
+	}
+
+	t.Run("cleans_empty_movie_dir_immediately_on_final_release", func(t *testing.T) {
+		scrapeRoot, sp, sm, tmpDir := newCloudMovieFixture(t, 42)
+		releaseOuter := AcquireMovieTmpDir(tmpDir)
+		releaseInner, err := EnsureMovieTmpDir(tmpDir)
+		if err != nil {
+			releaseOuter()
+			t.Fatal(err)
+		}
+		nfoPath := filepath.Join(tmpDir, "movie.nfo")
+		if err := os.WriteFile(nfoPath, []byte("<movie/>"), 0o600); err != nil {
+			releaseInner()
+			releaseOuter()
+			t.Fatal(err)
+		}
+
+		// 模拟网盘快速上传完成：在 AcquireMovieTmpDir 仍持有期间并发删除临时文件并触发 RemoveMovieTmpFile。
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = os.Remove(nfoPath)
+			sm.RemoveMovieTmpFile(sp, &DbUploadTask{LocalFullPath: nfoPath})
+		}()
+		<-done
+
+		if _, err := os.Stat(tmpDir); err != nil {
+			t.Fatalf("仍有活跃占用时不应提前删除目录：%v", err)
+		}
+
+		// 内层释放后外层仍持有，目录依然保留。
+		releaseInner()
+		releaseInner() // 幂等重复释放不得影响引用计数
+		if _, err := os.Stat(tmpDir); err != nil {
+			t.Fatalf("外层占用未释放前不应删除目录：%v", err)
+		}
+
+		// 外层释放瞬间应自动清理空的 movie_<id> 目录。
+		releaseOuter()
+		releaseOuter()
+		if _, err := os.Stat(tmpDir); !os.IsNotExist(err) {
+			t.Fatalf("最终 release() 后应自动清理空目录 %s，实际 err=%v", tmpDir, err)
+		}
+		if _, err := os.Stat(scrapeRoot); err != nil {
+			t.Fatalf("刮削临时根目录不应被删除：%v", err)
+		}
+		assertMapCleaned(t, tmpDir)
+	})
+
+	t.Run("preserves_non_empty_dir_on_release_and_clears_state", func(t *testing.T) {
+		_, sp, sm, tmpDir := newCloudMovieFixture(t, 43)
+		release, err := EnsureMovieTmpDir(tmpDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nfoPath := filepath.Join(tmpDir, "movie.nfo")
+		posterPath := filepath.Join(tmpDir, "poster.jpg")
+		if err := os.WriteFile(nfoPath, []byte("<movie/>"), 0o600); err != nil {
+			release()
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(posterPath, []byte("jpg"), 0o600); err != nil {
+			release()
+			t.Fatal(err)
+		}
+
+		// 首文件上传完成并删除，但目录内仍有未上传的海报文件。
+		_ = os.Remove(nfoPath)
+		sm.RemoveMovieTmpFile(sp, &DbUploadTask{LocalFullPath: nfoPath})
+
+		release()
+		if _, err := os.Stat(posterPath); err != nil {
+			t.Fatalf("非空目录及其剩余文件不应被删除：%v", err)
+		}
+		assertMapCleaned(t, tmpDir)
+
+		// 最后一个文件上传完成后可正常回收空目录。
+		_ = os.Remove(posterPath)
+		sm.RemoveMovieTmpFile(sp, &DbUploadTask{LocalFullPath: posterPath})
+		if _, err := os.Stat(tmpDir); !os.IsNotExist(err) {
+			t.Fatalf("剩余文件删除后应回收空目录：%v", err)
+		}
+		assertMapCleaned(t, tmpDir)
+	})
+
+	t.Run("never_removes_scrape_root_on_deferred_release", func(t *testing.T) {
+		scrapeRoot, sp, sm, _ := newCloudMovieFixture(t, 0)
+		sm.ScrapeType = ScrapeTypeOnly
+		sm.Path = sp.SourcePath
+		release := AcquireMovieTmpDir(scrapeRoot)
+		sm.RemoveMovieTmpFile(sp, nil)
+		release()
+		if _, err := os.Stat(scrapeRoot); err != nil {
+			t.Fatalf("延迟清理绝不能删除 ScrapeRootPath：%v", err)
+		}
+		assertMapCleaned(t, scrapeRoot)
+	})
+}
+
+func TestScrapeMediaMovieTmpDirPerKeyConcurrencyAndZeroLeak(t *testing.T) {
+	oldLogger := helpers.AppLogger
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.AppLogger = oldLogger })
+
+	assertEntriesEmpty := func(t *testing.T) {
+		t.Helper()
+		movieTmpDirs.mu.Lock()
+		n := len(movieTmpDirs.entries)
+		movieTmpDirs.mu.Unlock()
+		if n != 0 {
+			t.Fatalf("movieTmpDirs.entries 应全部回收，实际残留 %d 条", n)
+		}
+	}
+
+	t.Run("distinct_dir_not_blocked_while_other_dir_locked", func(t *testing.T) {
+		root := t.TempDir()
+		scrapeRoot := filepath.Join(root, "tmp", "刮削临时文件", "1", "电影或其他")
+		if err := os.MkdirAll(scrapeRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		dirA := filepath.Join(scrapeRoot, "movie_101")
+		dirB := filepath.Join(scrapeRoot, "movie_102")
+		keyA := movieTmpDirKey(dirA)
+
+		// 模拟 dirA 正在执行耗时的目录级磁盘 syscall，持有其独立目录锁 entryA.mu。
+		entryA := lockMovieTmpDir(keyA)
+		entryAUnlocked := false
+		defer func() {
+			if !entryAUnlocked {
+				unlockMovieTmpDir(keyA, entryA)
+			}
+		}()
+
+		// 不同目录 dirB 必须可以并发完成创建、写入、释放与清理，不被 dirA 阻塞。
+		doneB := make(chan error, 1)
+		go func() {
+			releaseB, err := EnsureMovieTmpDir(dirB)
+			if err != nil {
+				doneB <- err
+				return
+			}
+			f := filepath.Join(dirB, "movie.nfo")
+			if err := os.WriteFile(f, []byte("<movie/>"), 0o600); err != nil {
+				releaseB()
+				doneB <- err
+				return
+			}
+			_ = os.Remove(f)
+			releaseB()
+			removeEmptyMovieTmpDir(dirB, scrapeRoot, "", "movie_102")
+			doneB <- nil
+		}()
+
+		select {
+		case err := <-doneB:
+			if err != nil {
+				t.Fatalf("dirB 并发执行失败：%v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("持有 dirA 目录锁时不应阻塞不同目录 dirB 的 EnsureMovieTmpDir/清理操作")
+		}
+		if _, err := os.Stat(dirB); !os.IsNotExist(err) {
+			t.Fatalf("dirB 清理后应不存在，实际 err=%v", err)
+		}
+
+		// 同一目录 dirA 的竞争请求仍须串行等待 entryA.mu 释放。
+		doneA := make(chan error, 1)
+		go func() {
+			releaseA, err := EnsureMovieTmpDir(dirA)
+			if err != nil {
+				doneA <- err
+				return
+			}
+			releaseA()
+			removeEmptyMovieTmpDir(dirA, scrapeRoot, "", "movie_101")
+			doneA <- nil
+		}()
+
+		select {
+		case err := <-doneA:
+			t.Fatalf("同一目录 dirA 在目录锁释放前不应提前完成，err=%v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		entryAUnlocked = true
+		unlockMovieTmpDir(keyA, entryA)
+
+		select {
+		case err := <-doneA:
+			if err != nil {
+				t.Fatalf("释放 dirA 目录锁后等待方执行失败：%v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("释放 dirA 目录锁后等待方未按预期恢复执行")
+		}
+		if _, err := os.Stat(dirA); !os.IsNotExist(err) {
+			t.Fatalf("dirA 清理后应不存在，实际 err=%v", err)
+		}
+		assertEntriesEmpty(t)
+	})
+
+	t.Run("high_concurrency_multi_dir_and_deferred_cleanup_zero_leak", func(t *testing.T) {
+		root := t.TempDir()
+		scrapeRoot := filepath.Join(root, "tmp", "刮削临时文件", "2", "电影或其他")
+		if err := os.MkdirAll(scrapeRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sp := &ScrapePath{
+			BaseModel:    BaseModel{ID: 2},
+			MediaType:    MediaTypeMovie,
+			SourceType:   SourceType115,
+			ScrapeType:   ScrapeTypeScrapeAndRename,
+			SourcePath:   "/cloud/src",
+			SourcePathId: "src-root-id",
+		}
+
+		const totalMovies = 48
+		const workers = 8
+		jobs := make(chan int, totalMovies)
+		for i := range totalMovies {
+			jobs <- i + 1
+		}
+		close(jobs)
+
+		errCh := make(chan error, totalMovies)
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				for idx := range jobs {
+					sm := &ScrapeMediaFile{
+						BaseModel:      BaseModel{ID: uint(idx)},
+						ScrapePathId:   sp.ID,
+						MediaType:      MediaTypeMovie,
+						SourceType:     SourceType115,
+						ScrapeType:     ScrapeTypeScrapeAndRename,
+						SourcePath:     sp.SourcePath,
+						Path:           "/cloud/src/movie",
+						Name:           fmt.Sprintf("并发电影_%d", idx),
+						ScrapeRootPath: scrapeRoot,
+					}
+					tmpDir := sm.GetTmpFullMoviePath()
+					releaseOuter := AcquireMovieTmpDir(tmpDir)
+					releaseInner, err := EnsureMovieTmpDir(tmpDir)
+					if err != nil {
+						releaseOuter()
+						errCh <- fmt.Errorf("EnsureMovieTmpDir(%s): %w", tmpDir, err)
+						return
+					}
+					nfoPath := filepath.Join(tmpDir, "movie.nfo")
+					if err := os.WriteFile(nfoPath, []byte("<movie/>"), 0o600); err != nil {
+						releaseInner()
+						releaseOuter()
+						errCh <- fmt.Errorf("write %s: %w", nfoPath, err)
+						return
+					}
+
+					// 并发触发上传完成回调：与 releaseInner/releaseOuter 竞态执行延迟清理或立即清理。
+					var cleanWG sync.WaitGroup
+					cleanWG.Go(func() {
+						_ = os.Remove(nfoPath)
+						sm.RemoveMovieTmpFile(sp, &DbUploadTask{LocalFullPath: nfoPath})
+					})
+					releaseInner()
+					releaseOuter()
+					cleanWG.Wait()
+					sm.RemoveMovieTmpFile(sp, nil)
+				}
+			})
+		}
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			t.Fatal(err)
+		}
+
+		if _, err := os.Stat(scrapeRoot); err != nil {
+			t.Fatalf("刮削临时根目录不应被删除：%v", err)
+		}
+		remaining, err := os.ReadDir(scrapeRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(remaining) != 0 {
+			t.Fatalf("所有并发任务结束后应清空子目录，实际剩余 %d 个", len(remaining))
+		}
+		assertEntriesEmpty(t)
+	})
+
+	t.Run("mkdir_error_cleans_up_entry", func(t *testing.T) {
+		root := t.TempDir()
+		blocker := filepath.Join(root, "not_a_dir")
+		if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EnsureMovieTmpDir(filepath.Join(blocker, "movie_999")); err == nil {
+			t.Fatal("父路径为普通文件时 EnsureMovieTmpDir 应返回错误")
+		}
+		assertEntriesEmpty(t)
+	})
 }

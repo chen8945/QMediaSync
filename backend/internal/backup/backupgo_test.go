@@ -337,9 +337,6 @@ func TestRestoreSyncFileSiblingPathIndex(t *testing.T) {
 	for _, scenario := range []string{"rows", "empty", "index_failure", "identity_index_failure", "name_index_failure", "sidecar_index_failure", "directory_name_index_failure", "directory_pick_code_index_failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			testDB := setupBackupTest(t)
-			if scenario == "identity_index_failure" && testDB.Dialector.Name() != "sqlite" {
-				t.Skip("文件身份索引仅用于 SQLite")
-			}
 			models.AllTables = []any{models.SyncFile{}, &backupOtherTestItem{}}
 			if scenario == "empty" {
 				models.AllTables[0] = &models.SyncFile{}
@@ -400,8 +397,8 @@ func TestRestoreSyncFileSiblingPathIndex(t *testing.T) {
 			if !testDB.Migrator().HasIndex(&models.SyncFile{}, "idx_sync_files_sibling_path") {
 				t.Fatal("重建后的索引状态不正确")
 			}
-			if testDB.Migrator().HasIndex(&models.SyncFile{}, "idx_sync_files_identity") != (testDB.Dialector.Name() == "sqlite") {
-				t.Fatal("文件身份索引应在 SQLite 成功恢复或回滚后存在")
+			if !testDB.Migrator().HasIndex(&models.SyncFile{}, "idx_sync_files_identity") {
+				t.Fatal("文件身份索引应在成功恢复或回滚后存在")
 			}
 			if !testDB.Migrator().HasIndex(&models.SyncFile{}, "idx_sync_files_file_name") {
 				t.Fatal("完整名称索引应在成功恢复或回滚后存在")

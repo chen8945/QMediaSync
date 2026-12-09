@@ -9,6 +9,7 @@ import (
 	"io"
 	"reflect"
 	"sync"
+	"sync/atomic"
 
 	"gorm.io/gorm"
 )
@@ -47,8 +48,15 @@ func OpenMaintenanceSQL(driverName, dsn string) (*sql.DB, error) {
 	if err := probe.Close(); err != nil {
 		return nil, err
 	}
-	gate := &maintenanceGate{changed: make(chan struct{})}
-	pool := sql.OpenDB(&maintenanceConnector{base: base, dsn: dsn, gate: gate})
+	var baseConnector driver.Connector
+	if contextual, ok := base.(driver.DriverContext); ok {
+		baseConnector, err = contextual.OpenConnector(dsn)
+		if err != nil {
+			return nil, err
+		}
+	}
+	gate := &maintenanceGate{}
+	pool := sql.OpenDB(&maintenanceConnector{base: base, connector: baseConnector, dsn: dsn, gate: gate})
 	maintenancePools.Store(pool, gate)
 	return pool, nil
 }
@@ -74,6 +82,9 @@ func BeginMaintenance(ctx context.Context, database *gorm.DB) (*Maintenance, err
 	gate.blocked, gate.owner = true, maintenance
 	maintenance.database = database.WithContext(context.WithValue(ctx, maintenanceContextKey{}, maintenance))
 	for gate.active != 0 {
+		if gate.changed == nil {
+			gate.changed = make(chan struct{})
+		}
 		changed := gate.changed
 		gate.mu.Unlock()
 		select {
@@ -182,34 +193,63 @@ func ResetRuntimeRequestsForTest() {
 	runtimeRequests.Unlock()
 }
 
-func (gate *maintenanceGate) acquire(ctx context.Context) (func(), error) {
+func (gate *maintenanceGate) enter(ctx context.Context) error {
 	gate.mu.Lock()
-	defer gate.mu.Unlock()
-	owner, _ := ctx.Value(maintenanceContextKey{}).(*Maintenance)
-	if gate.blocked && (owner == nil || owner != gate.owner) {
-		return nil, ErrMaintenance
+	if !gate.blocked {
+		gate.active++
+		gate.mu.Unlock()
+		return nil
+	}
+	var owner *Maintenance
+	if ctx != nil {
+		owner, _ = ctx.Value(maintenanceContextKey{}).(*Maintenance)
+	}
+	if owner == nil || owner != gate.owner {
+		gate.mu.Unlock()
+		return ErrMaintenance
 	}
 	gate.active++
-	return sync.OnceFunc(func() {
-		gate.mu.Lock()
-		defer gate.mu.Unlock()
-		gate.active--
+	gate.mu.Unlock()
+	return nil
+}
+
+func (gate *maintenanceGate) leave() {
+	gate.mu.Lock()
+	gate.active--
+	if gate.blocked && gate.active == 0 && gate.changed != nil {
 		close(gate.changed)
-		gate.changed = make(chan struct{})
-	}), nil
+		gate.changed = nil
+	}
+	gate.mu.Unlock()
+}
+
+func (gate *maintenanceGate) acquire(ctx context.Context) (func(), error) {
+	if err := gate.enter(ctx); err != nil {
+		return nil, err
+	}
+	return sync.OnceFunc(gate.leave), nil
 }
 
 type maintenanceConnector struct {
-	base driver.Driver
-	dsn  string
-	gate *maintenanceGate
+	base      driver.Driver
+	connector driver.Connector
+	dsn       string
+	gate      *maintenanceGate
 }
 
 func (connector *maintenanceConnector) Driver() driver.Driver { return connector.base }
+func (connector *maintenanceConnector) Close() error {
+	if closer, ok := connector.connector.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
+}
 func (connector *maintenanceConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	var conn driver.Conn
 	var err error
-	if contextual, ok := connector.base.(driver.DriverContext); ok {
+	if connector.connector != nil {
+		conn, err = connector.connector.Connect(ctx)
+	} else if contextual, ok := connector.base.(driver.DriverContext); ok {
 		var base driver.Connector
 		base, err = contextual.OpenConnector(connector.dsn)
 		if err == nil {
@@ -230,12 +270,38 @@ type maintenanceConn struct {
 	inTx bool // database/sql 串行使用同一 driver.Conn。
 }
 
-func (conn *maintenanceConn) acquire(ctx context.Context) (func(), error) {
+// Unwrap 返回被维护门禁包装的底层驱动连接，供 PostgreSQL pgx.CopyFrom 等原生协议透传。
+func (conn *maintenanceConn) Unwrap() driver.Conn {
+	return conn.Conn
+}
+
+// UnwrapDriverConn 逐层解包维护门禁等连接包装，返回最底层驱动连接。
+func UnwrapDriverConn(conn any) any {
+	type driverConnUnwrapper interface {
+		Unwrap() driver.Conn
+	}
+	for {
+		unwrapper, ok := conn.(driverConnUnwrapper)
+		if !ok {
+			return conn
+		}
+		inner := unwrapper.Unwrap()
+		if inner == nil {
+			return conn
+		}
+		conn = inner
+	}
+}
+
+func (conn *maintenanceConn) enter(ctx context.Context) (bool, error) {
 	if conn.inTx {
 		// 已经开始的事务保留许可直到提交或回滚，避免维护等待事务、事务等待维护。
-		return func() {}, nil
+		return false, nil
 	}
-	return conn.gate.acquire(ctx)
+	if err := conn.gate.enter(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (conn *maintenanceConn) Begin() (driver.Tx, error) {
@@ -243,11 +309,11 @@ func (conn *maintenanceConn) Begin() (driver.Tx, error) {
 }
 
 func (conn *maintenanceConn) BeginTx(ctx context.Context, options driver.TxOptions) (driver.Tx, error) {
-	release, err := conn.gate.acquire(ctx)
-	if err != nil {
+	if err := conn.gate.enter(ctx); err != nil {
 		return nil, err
 	}
 	var tx driver.Tx
+	var err error
 	if beginner, ok := conn.Conn.(driver.ConnBeginTx); ok {
 		tx, err = beginner.BeginTx(ctx, options)
 	} else if options.Isolation != 0 || options.ReadOnly {
@@ -256,22 +322,24 @@ func (conn *maintenanceConn) BeginTx(ctx context.Context, options driver.TxOptio
 		tx, err = conn.Conn.Begin()
 	}
 	if err != nil {
-		release()
+		conn.gate.leave()
 		return nil, err
 	}
 	conn.inTx = true
-	return &maintenanceTx{Tx: tx, finish: sync.OnceFunc(func() { conn.inTx = false; release() })}, nil
+	return &maintenanceTx{Tx: tx, conn: conn}, nil
 }
 
 func (conn *maintenanceConn) Prepare(query string) (driver.Stmt, error) {
 	return conn.PrepareContext(context.Background(), query)
 }
 func (conn *maintenanceConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
-	release, err := conn.acquire(ctx)
+	acquired, err := conn.enter(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	if acquired {
+		defer conn.gate.leave()
+	}
 	var stmt driver.Stmt
 	if preparer, ok := conn.Conn.(driver.ConnPrepareContext); ok {
 		stmt, err = preparer.PrepareContext(ctx, query)
@@ -284,32 +352,42 @@ func (conn *maintenanceConn) PrepareContext(ctx context.Context, query string) (
 	return &maintenanceStmt{Stmt: stmt, conn: conn}, nil
 }
 func (conn *maintenanceConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	release, err := conn.acquire(ctx)
+	acquired, err := conn.enter(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	if acquired {
+		defer conn.gate.leave()
+	}
 	if executor, ok := conn.Conn.(driver.ExecerContext); ok {
 		return executor.ExecContext(ctx, query, args)
 	}
 	return nil, driver.ErrSkip
 }
 func (conn *maintenanceConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	release, err := conn.acquire(ctx)
+	acquired, err := conn.enter(ctx)
 	if err != nil {
 		return nil, err
 	}
+	var gate *maintenanceGate
+	if acquired {
+		gate = conn.gate
+	}
 	queryer, ok := conn.Conn.(driver.QueryerContext)
 	if !ok {
-		release()
+		if gate != nil {
+			gate.leave()
+		}
 		return nil, driver.ErrSkip
 	}
 	rows, err := queryer.QueryContext(ctx, query, args)
 	if err != nil {
-		release()
+		if gate != nil {
+			gate.leave()
+		}
 		return nil, err
 	}
-	return &maintenanceRows{Rows: rows, release: release}, nil
+	return &maintenanceRows{Rows: rows, gate: gate}, nil
 }
 func (conn *maintenanceConn) CheckNamedValue(value *driver.NamedValue) error {
 	if checker, ok := conn.Conn.(driver.NamedValueChecker); ok {
@@ -318,11 +396,13 @@ func (conn *maintenanceConn) CheckNamedValue(value *driver.NamedValue) error {
 	return driver.ErrSkip
 }
 func (conn *maintenanceConn) Ping(ctx context.Context) error {
-	release, err := conn.acquire(ctx)
+	acquired, err := conn.enter(ctx)
 	if err != nil {
 		return err
 	}
-	defer release()
+	if acquired {
+		defer conn.gate.leave()
+	}
 	if pinger, ok := conn.Conn.(driver.Pinger); ok {
 		return pinger.Ping(ctx)
 	}
@@ -343,7 +423,15 @@ func (conn *maintenanceConn) IsValid() bool {
 
 type maintenanceTx struct {
 	driver.Tx
-	finish func()
+	conn     *maintenanceConn
+	finished atomic.Bool
+}
+
+func (tx *maintenanceTx) finish() {
+	if tx.finished.CompareAndSwap(false, true) {
+		tx.conn.inTx = false
+		tx.conn.gate.leave()
+	}
 }
 
 func (tx *maintenanceTx) Commit() error   { defer tx.finish(); return tx.Tx.Commit() }
@@ -355,31 +443,41 @@ type maintenanceStmt struct {
 }
 
 func (stmt *maintenanceStmt) Exec(values []driver.Value) (driver.Result, error) {
-	release, err := stmt.conn.acquire(context.Background())
+	acquired, err := stmt.conn.enter(context.Background())
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	if acquired {
+		defer stmt.conn.gate.leave()
+	}
 	return stmt.Stmt.Exec(values)
 }
 func (stmt *maintenanceStmt) Query(values []driver.Value) (driver.Rows, error) {
-	release, err := stmt.conn.acquire(context.Background())
+	acquired, err := stmt.conn.enter(context.Background())
 	if err != nil {
 		return nil, err
+	}
+	var gate *maintenanceGate
+	if acquired {
+		gate = stmt.conn.gate
 	}
 	rows, err := stmt.Stmt.Query(values)
 	if err != nil {
-		release()
+		if gate != nil {
+			gate.leave()
+		}
 		return nil, err
 	}
-	return &maintenanceRows{Rows: rows, release: release}, nil
+	return &maintenanceRows{Rows: rows, gate: gate}, nil
 }
 func (stmt *maintenanceStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
-	release, err := stmt.conn.acquire(ctx)
+	acquired, err := stmt.conn.enter(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	if acquired {
+		defer stmt.conn.gate.leave()
+	}
 	if executor, ok := stmt.Stmt.(driver.StmtExecContext); ok {
 		return executor.ExecContext(ctx, args)
 	}
@@ -390,9 +488,13 @@ func (stmt *maintenanceStmt) ExecContext(ctx context.Context, args []driver.Name
 	return stmt.Stmt.Exec(values)
 }
 func (stmt *maintenanceStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
-	release, err := stmt.conn.acquire(ctx)
+	acquired, err := stmt.conn.enter(ctx)
 	if err != nil {
 		return nil, err
+	}
+	var gate *maintenanceGate
+	if acquired {
+		gate = stmt.conn.gate
 	}
 	var rows driver.Rows
 	if queryer, ok := stmt.Stmt.(driver.StmtQueryContext); ok {
@@ -405,10 +507,12 @@ func (stmt *maintenanceStmt) QueryContext(ctx context.Context, args []driver.Nam
 		}
 	}
 	if err != nil {
-		release()
+		if gate != nil {
+			gate.leave()
+		}
 		return nil, err
 	}
-	return &maintenanceRows{Rows: rows, release: release}, nil
+	return &maintenanceRows{Rows: rows, gate: gate}, nil
 }
 func (stmt *maintenanceStmt) CheckNamedValue(value *driver.NamedValue) error {
 	if checker, ok := stmt.Stmt.(driver.NamedValueChecker); ok {
@@ -435,10 +539,18 @@ func maintenanceValues(args []driver.NamedValue) ([]driver.Value, error) {
 
 type maintenanceRows struct {
 	driver.Rows
-	release func()
+	gate     *maintenanceGate
+	released atomic.Bool
 }
 
-func (rows *maintenanceRows) Close() error { defer rows.release(); return rows.Rows.Close() }
+func (rows *maintenanceRows) Close() error {
+	defer func() {
+		if rows.gate != nil && rows.released.CompareAndSwap(false, true) {
+			rows.gate.leave()
+		}
+	}()
+	return rows.Rows.Close()
+}
 func (rows *maintenanceRows) HasNextResultSet() bool {
 	if next, ok := rows.Rows.(driver.RowsNextResultSet); ok {
 		return next.HasNextResultSet()
