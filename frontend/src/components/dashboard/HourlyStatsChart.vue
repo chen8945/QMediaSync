@@ -399,13 +399,13 @@ h2 {
   background: var(--series-color);
 }
 .requests {
-  --series-color: #4f7cf7;
+  --series-color: var(--c-accent);
 }
 .throttled {
   --series-color: #ef6b73;
 }
 .duration {
-  --series-color: #0d9488;
+  --series-color: var(--c-muted);
 }
 .duration .series-marker {
   width: 12px;

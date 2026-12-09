@@ -119,17 +119,18 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--qms-gradient-brand);
+  background: var(--c-bg) var(--c-bg-decor);
   padding: 20px;
 }
 
 .login-box {
   width: 100%;
   max-width: 500px;
-  background: white;
-  border-radius: 12px;
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  border-radius: var(--c-radius);
   padding: 40px 30px;
-  box-shadow: 0 15px 35px rgba(0, 0, 0, 0.1);
+  box-shadow: var(--c-shadow);
 }
 
 .login-header {
@@ -140,13 +141,13 @@ onMounted(() => {
 .login-title {
   font-size: 28px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--c-text);
   margin: 0 0 8px 0;
 }
 
 .login-subtitle {
   font-size: 16px;
-  color: var(--el-text-color-secondary);
+  color: var(--c-muted);
   margin: 0;
 }
 

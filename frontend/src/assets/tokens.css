@@ -1,0 +1,109 @@
+/* QMediaSync 控制台设计令牌：全量 UI 迁移的视觉唯一来源。
+   作用域覆盖 .console-app 外壳、后续 .app-shell，以及 teleport 到 body 的
+   qms-console-active 层（弹窗/提示），不改写 Element Plus 全局变量。
+   所有 --c-* 令牌只在此文件定义，其他样式文件只引用不重复声明。 */
+
+.console-app,
+.app-shell,
+body.qms-console-active {
+  --c-bg: #1e2633;
+  --c-frame: #151c26;
+  --c-sidebar: #222c3a;
+  --c-panel: #263241;
+  --c-panel-2: #2e3b4d;
+  --c-topbar: rgba(30, 38, 51, 0.94);
+  --c-text: #e8eef7;
+  --c-muted: #9aa9bb;
+  --c-subtle: #93a3b8;
+  --c-border: rgba(232, 238, 247, 0.1);
+  --c-border-soft: rgba(232, 238, 247, 0.06);
+  --c-accent: #6ea8fe;
+  --c-accent-rgb: 110, 168, 254;
+  --c-accent2: #4f8df7;
+  --c-accent2-rgb: 79, 141, 247;
+  --c-accent-soft: rgba(110, 168, 254, 0.16);
+  --c-cream: var(--c-panel);
+  --c-cream-text: var(--c-text);
+  --c-cream-muted: var(--c-muted);
+  --c-green: #4ade80;
+  --c-green-rgb: 74, 222, 128;
+  --c-yellow: #fbbf24;
+  --c-yellow-rgb: 251, 191, 36;
+  --c-red: #f87171;
+  --c-red-rgb: 248, 113, 113;
+  --c-gray: #94a3b8;
+  --c-gray-rgb: 148, 163, 184;
+  --c-blue: #6ea8fe;
+  --c-on-accent: #0b1524;
+  --c-radius: 18px;
+  --c-radius-sm: 8px;
+  --c-radius-md: 12px;
+  --c-radius-lg: 26px;
+  --c-shadow-sm: 0 2px 12px rgba(0, 0, 0, 0.06);
+  --c-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.1);
+  --c-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  --c-shadow-shell: 0 22px 60px rgba(0, 0, 0, 0.28);
+  --c-resource-content-min-h: clamp(420px, calc(100vh - 360px), 560px);
+  /* 挂载源/同步/STRM/刮削四页另有统计卡与底部面板，内容区单独压一档，保证一屏可见 */
+  --c-resource-grid-min-h: clamp(240px, calc(100vh - 540px), 340px);
+  --c-bg-decor:
+    radial-gradient(circle at 12% 6%, rgba(110, 168, 254, 0.08), transparent 34%),
+    radial-gradient(circle at 88% 92%, rgba(148, 163, 184, 0.05), transparent 38%);
+
+  --c-space-1: 4px;
+  --c-space-2: 8px;
+  --c-space-3: 12px;
+  --c-space-4: 16px;
+  --c-space-5: 24px;
+  --c-space-6: 32px;
+
+  --c-font-1: 12px;
+  --c-font-2: 13px;
+  --c-font-3: 14px;
+  --c-font-4: 16px;
+  --c-font-5: 20px;
+  --c-font-6: 24px;
+  --c-font-7: 28px;
+}
+
+.console-app[data-theme='light'],
+.app-shell[data-theme='light'],
+body.qms-console-active[data-theme='light'] {
+  /* 低亮度档：表面色统一偏灰蓝，长时间看更护眼，牺牲部分明亮观感。 */
+  --c-bg: #d9e2ee;
+  --c-frame: #c2cfdf;
+  --c-sidebar: #e5ecf5;
+  --c-panel: #eff4f9;
+  --c-panel-2: #dfe8f2;
+  --c-topbar: rgba(229, 236, 245, 0.95);
+  --c-text: #1a2334;
+  --c-muted: #566274;
+  --c-subtle: #566274;
+  --c-border: rgba(31, 42, 68, 0.12);
+  --c-border-soft: rgba(31, 42, 68, 0.07);
+  --c-accent: #3f6fd1;
+  --c-accent-rgb: 63, 111, 209;
+  --c-accent2: #2f5fb8;
+  --c-accent2-rgb: 47, 95, 184;
+  --c-accent-soft: rgba(63, 111, 209, 0.1);
+  --c-cream: var(--c-panel);
+  --c-cream-text: var(--c-text);
+  --c-cream-muted: var(--c-muted);
+  --c-green: #1f8a4c;
+  --c-green-rgb: 31, 138, 76;
+  --c-yellow: #b7791f;
+  --c-yellow-rgb: 183, 121, 31;
+  --c-red: #c0503c;
+  --c-red-rgb: 192, 80, 60;
+  --c-gray: #64748b;
+  --c-gray-rgb: 100, 116, 139;
+  --c-blue: #3f6fd1;
+  --c-on-accent: #ffffff;
+  --c-shadow-sm: 0 2px 12px rgba(30, 50, 80, 0.08);
+  --c-shadow-md: 0 8px 24px rgba(30, 50, 80, 0.12);
+  --c-shadow: 0 8px 24px rgba(30, 50, 80, 0.08);
+  --c-shadow-shell: 0 22px 60px rgba(30, 50, 80, 0.14);
+  --c-bg-decor:
+    radial-gradient(circle at 10% 4%, rgba(63, 111, 209, 0.08), transparent 34%),
+    radial-gradient(circle at 90% 90%, rgba(31, 42, 68, 0.035), transparent 36%);
+}

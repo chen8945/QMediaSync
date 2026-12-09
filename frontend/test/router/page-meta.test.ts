@@ -19,25 +19,23 @@ describe('页面展示元信息', () => {
   })
 
   it('允许菜单标题、浏览器标题和页面展示标题分层', () => {
-    const accounts = router.resolve('/accounts')
+    const mounts = router.resolve('/mounts')
 
-    expect(accounts.meta.title).toBe('网盘账号')
-    expect(accounts.meta.page?.title).toBe('网盘账号管理')
-    expect(accounts.meta.icon).toBe('Cloudy')
-    expect(accounts.meta.page?.icon).toBe('Cloudy')
-    expect(getPageTitle(accounts.meta)).toBe('网盘账号管理')
+    expect(mounts.meta.title).toBe('挂载源')
+    expect(mounts.meta.page?.title).toBe('挂载源')
+    expect(mounts.meta.icon).toBe('Cloudy')
+    expect(mounts.meta.page?.icon).toBe('Cloudy')
+    expect(getPageTitle(mounts.meta)).toBe('挂载源')
   })
 
-  it('媒体库作为受保护的统一设置菜单接入', () => {
-    const fnos = router.resolve('/settings/media-library')
-    expect(fnos.name).toBe('settings-media-library')
-    expect(fnos.meta).toMatchObject({
-      title: '媒体库',
+  it('系统设置作为受保护的新控制台页面接入', () => {
+    const settings = router.resolve('/settings/overview')
+    expect(settings.name).toBe('console-settings')
+    expect(settings.meta).toMatchObject({
+      title: '系统设置',
       requiresAuth: true,
-      parent: 'settings',
-      showInMenu: true,
+      layout: 'console',
     })
-    expect(fnos.meta.page?.variant).toBe('settings')
-    expect(router.resolve('/settings/emby').meta.showInMenu).toBe(false)
+    expect(settings.meta.page?.variant).toBe('settings')
   })
 })

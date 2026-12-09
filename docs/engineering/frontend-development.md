@@ -197,6 +197,29 @@ API Key、刮削分类、数据库修复与首页统计同样通过各自领域 
 - `router/asyncRoute.ts` 的同步路由壳和 `RouteLoading` / `RouteLoadError` 只表示页面模块加载。桌面端加载/失败态可以显示标题占位，移动端隐藏重复的页面级标题，但保留 `role="status"` / `aria-live` / `aria-busy` 或错误告警、可键盘操作的重试按钮。页面 API 数据加载继续由页面或数据组件负责，不与路由模块加载态合并。
 - 路由加载动画和页面头部动效必须在 `prefers-reduced-motion: reduce` 下关闭；新增或迁移页面头部后应检查 320px/480px 窄屏、键盘焦点、长标题换行和页面操作可达性。
 
+### 控制台正式布局
+
+- 默认入口 `/` 指向新版仪表盘（路由名 `home`），正式路径为 `/mounts`、`/sync-tasks`、`/strm`、`/scrape-tasks`、`/logs`、`/settings/overview`。旧 UI 路径和 `/console/*` 全部重定向到对应新页面；旧视图源码与 `/legacy` 回退入口已移除。
+- 除登录外，所有业务路由统一带 `meta.layout = 'console'`，由 `components/console/ConsoleLayout.vue` 在 `App.vue` 中渲染；业务页面统一由 `views/console/` 呈现，API、composables 和 stores 继续沿用原有模块。实时状态提示与 `DirectoryOperations` 提升到布局外层，备份进度弹窗继续全局共用。
+- 控制台视觉令牌集中在 `assets/tokens.css`，`assets/console.css` 通过 `@import` 引用令牌与 `console-skin.css`；令牌作用域同时覆盖 `.console-app` 与后续 `.app-shell`。`console-skin.css` 只在控制台外壳内改写 Element Plus 变量及卡片、按钮、表格、表单、弹窗样式，不得改写全局 Element Plus 主题；teleport 到 `body` 的弹窗通过 `body.qms-console-active` 标记换肤。主题由 `data-theme` 与 `localStorage.qms-console-theme` 管理，默认深色；轻量模式由 `data-decor="off"` 与 `localStorage.qms-console-lite` 管理。
+- 浅色主题（`[data-theme='light']`）采用低亮度档配色：面板 `--c-panel` 为 `#eff4f9`（不得回到纯白 `#ffffff`），侧栏 `#e5ecf5`、背景 `#d9e2ee`、次面板 `#dfe8f2`、外框 `#c2cfdf`、顶栏 `rgba(229,236,245,.95)`，正文 `#1a2334`、次要 `#566274`。所有表面色带一点灰蓝、避免高亮刺眼；深色主题令牌不随之改动。浅色规则只调整令牌值，不再新建 `.console-app[data-theme='light'] .xxx` 这类复合选择器：它们特异性 (0,3,0) 会盖住 `.throttled`/`.active`/`--primary` 等变体 (0,2,0)，让状态色和高亮失效；变体配色统一靠基础规则引用随主题取值的令牌。令牌化改造中若有低透明度深色叠加，只用于背景/边框且不改变状态语义。
+- 登录和首次配置页同样挂 `.console-app` 外壳并使用同一套令牌；窄屏下表格字号、按钮/输入框触控高度和弹窗宽度由 `console-skin.css` 统一约束。
+- 控制台仪表盘通过 `consoleQueueStatsKey` 注入 `useQueueStats()` 的响应式结果，避免布局与页面重复轮询 `/115/queue/stats`；请求趋势继续调用 `/115/stats/hourly` 并用原生 SVG 渲染，不引入图表库。
+- 控制台已覆盖后端全部业务域：账号授权、同步目录/记录/任务详情、STRM 设置与结果、刮削目录/记录/TMDB/AI/二级分类、上传下载队列、网盘文件管理、备份/恢复/数据库修复、版本更新、用户与两步验证、API Key、登录设备、通知渠道、媒体库、线程、日志、代理和 115 限流。原业务页面迁入 `views/console/`，沿用原路径与 API 调用，全部进入新壳；侧栏提供常用二级页面入口。
+- 控制台共享组件位于 `components/console/`：`ConsolePageHeader`、`ConsoleStats`、`ConsoleStatus`、`ConsoleCard`、`ConsoleEmpty`、`ConsoleSurface` 分别统一页面身份、统计卡、状态胶囊、卡片容器、空状态和迁移页内容卡片壳；新增控制台页面必须复用这些组件，不复制同类局部样式。空状态统一用 `ConsoleEmpty`：纯文本用默认形态，插画空态用 `illustration`，需要自定义图标和追加按钮时分别使用 `icon` 插槽与默认插槽，不再在页面里裸写 `el-empty` 或 `.console-empty`。
+- 从旧界面迁入的页面用 `ConsoleSurface.vue`（`.console-surface`）把 `PageHeader` 之后的内容统一装进一张页面卡片，页头留在卡片外；业务逻辑和请求不因套壳改动。页面内部已有独立卡片容器（`el-card`、`section-card`、`form-card`、`console-table-panel` 或带面板背景的 `table-container`）时不再套壳，避免双层边框；`PageHeader` 嵌在 `el-card` 头槽或二级容器内的详情页也不套壳。`.console-surface` 支持 `flush` 变体，仅保留布局容器、不重复绘制边框和背景，用于需要统一结构但已有内卡的页面。
+- `ConsoleLogPreview.vue` 统一 `app.log` 预览（默认 3 行、标题/副标题/行样式一致）；表格页统一挂 `.console-table-panel`，面板本身按 `--c-resource-content-min-h` 拉高（最小 420px），表格 `flex: 1` 撑满、分页 `flex: none` 贴底并有分隔线，空数据时仍保持面板高度，空状态用纯文本 `ConsoleEmpty` 并统一置于表头下方。窄屏下改为高度自适应、最小 55vh。刮削记录页的 `.table-container` 也必须遵循同一规范（`--c-radius` 18px 圆角、`padding: 14px 16px 0`、固定高度、`ResponsiveRecordTable` 传 `:height="'100%'"` 撑满），不得用无高度、小圆角的裸容器；`<ResponsivePagination>` 自带居中，面板内不再另设分页对齐。顶栏用户区、列表选中态、提示条、数字输入、按钮语义色和设置卡片两栏布局都由共享样式约束，页面不得再写局部补丁。
+- 移动端底部导航固定展示仪表盘、挂载源、同步任务、日志、系统设置五项，并用「更多」按钮打开底部抽屉承载文件管理、上传下载、STRM 管理、刮削任务和备份管理；抽屉里的路由沿用桌面侧栏同一份 `navItems`，激活态沿用 `activeKey`，切换路由后抽屉自动关闭，不得在页面内另造一套移动入口。
+- 控制台侧栏为系统设置、备份管理、挂载源、同步、刮削、上传下载提供可展开二级菜单，二级入口统一在 `ConsoleLayout.vue` 的 `subNavItems` 维护；移动端「更多」抽屉按同一份数据分组展示，保证所有已实现页面都有可见入口。el-drawer 底部弹出统一使用 `direction="btt"`。
+- 日志页和系统设置页的两栏使用 `.console-mid-grid--compact`，与资源页共用 `--c-resource-grid-min-h`，保证底部说明面板一屏可见；`.console-setting-row` 采用紧凑行距，页面不得再单独加大行高。
+- 控制台正文基准统一为 12px（`--c-font-1`）。Element Plus 控件通过 `console-skin.css` 在 `.console-app` 与 `body.qms-console-active` 双作用域把 `--el-font-size-*` 映射到 `--c-font-*`；拆包 scoped 组件写死的正文 14px（PageHeader 描述、form-help、switch-label、node-label）用 `body.qms-console-active .console-app .xxx`（特异性 0,3,1）覆盖。新增二级页面时，信息值、路径、空态描述、弹窗提示、队列统计、剧集标签、时长等正文类必须用 `var(--c-font-1)`，不得写死 14px；带 font-weight 600 的卡片标题/步骤标题/结果标题、统计大数字和图标保留各自层级字号，不得为统一而误降。结构相同的页面（如挂载源与刮削路径）同类元素字号必须一致。
+- `el-alert` 使用独立的 `--el-alert-title-font-size` / `--el-alert-title-with-description-font-size` / `--el-alert-description-font-size` 变量，且定义在 `.el-alert` 元素自身，祖先层的 `--el-font-size-*` 映射对它们无效。皮肤层已直接选中 `.console-app .el-alert` 与 `body.qms-console-active .el-alert` 覆盖为 13/13/12px（标题两级均 `--c-font-2`，说明 `--c-font-1`），保留标题比说明大一号的层级。该覆盖只设字号变量，不得带 background/border，否则会盖过 `--info`/`--warning` 等语义 alert 的差异化配色。页面内 `el-alert` 默认插槽即 description，追加的说明段落统一用 `var(--c-font-1)`，不得写死 13/14px。
+- 日志总览页展示的是 `app.log` 最近 100 条快照，实时流与完整日志通过 `AppLogViewer` 弹窗提供；文案不得再写「实时日志」。
+- 资源管理桌面内容区分两类高度令牌：挂载源、同步任务、STRM 和刮削四页带统计卡与底部日志/说明面板，使用 `.console-mid-grid--resource` + `--c-resource-grid-min-h`（`clamp(240px, 100vh - 540px, 340px)`），避免整页超出一屏；文件管理双栏和上传下载表格面板没有统计卡，继续使用 `--c-resource-content-min-h`（`clamp(420px, 100vh - 360px, 560px)`），保持表格有足够高度。两类页面各自页内底部落点一致，长内容时自然增长。仪表盘、日志和系统设置不纳入该基准。移动端资源页改为 `55vh` 下限，文件管理双栏改为纵向排列并取消桌面最小高度。
+- 仪表盘按“统计卡 → 115 监控与请求趋势 → 任务与活动 → 日志预览”四段紧凑排布：监控与趋势按 1:1 分栏、高度 180px，趋势峰值标注固定在图表左上避免与图例重叠；任务与活动也按 1:1 分栏（与监控/趋势两栏宽度逐列对齐）、填满 4–5 行，任务状态标识与队列统计合并为一行。`.console-mid-grid` 统一为两栏等高，所有使用它的页面（挂载源、同步任务、STRM、刮削、日志、系统设置、仪表盘）左右面板上下边一致；仪表盘用 `.console-mid-grid--dashboard` 单独保持 1:1 列宽，其他页面保留 3:2 列宽。短栏空态在面板内垂直居中；面板高度由等高网格决定，不再随内容收缩。日志页三块面板复用同一套面板头、行高、空态和日志区最大高度。
+- 共享视觉问题统一在 `tokens.css`、`console.css` 和 `console-skin.css` 修复，不在页面里逐处打补丁：日志预览的时间、级别、正文使用可读令牌色；分页、数字输入、表格空行、提示条、标签和按钮沿用同一套 Element Plus 语义变量；表单错误态使用 `--c-red`；聚焦框只由 `:focus-visible` 提供，鼠标点击不显示。深浅两套主题的次要文字均需达到可读对比度，不用 `opacity` 再压暗。
+- 仪表盘统计口径：`/sync/records` 只提供分页，今日完成和运行中的同步任务在最多 20 页、每页 100 条的有界扫描内统计；触达上限或翻页失败时用 `≥` 标记为下限，不得当作精确值。挂载源合并 `/account/list` 云账号与 `/sync/path-list?source_type=local` 本地目录数，运行中合并同步任务与上下行队列 `processing`。纯口径计算位于 `utils/consoleStats.ts`。
+
 ## 通知渠道配置生效
 
 - 渠道基本字段、类型配置和默认规则属于一次事务。`notification/config` 编排创建、更新、开关、规则和删除，并在提交后完成本地应用；控制器投影结果，应用失败返回成功响应加安全警告，可重存重试。接口形状见[公共响应契约](../reference/api-response.md)。
@@ -223,7 +246,7 @@ API Key、刮削分类、数据库修复与首页统计同样通过各自领域 
 - 设置页保存类主操作使用 `type="success"`；启动和恢复等正向动作使用 `success`；暂停、停止、重试、恢复备份和数据库修复等有风险但非删除动作使用 `warning`；删除、清空和撤销使用 `danger` 并保留确认步骤；测试、搜索、生成和添加等中性主动作使用 `primary`。
 - 设置页底部主操作使用 `size="large"`；工具栏使用默认尺寸；表格行内操作使用 `size="small"`、`link` 或 `text`。普通动作按钮优先使用 Element Plus 的 `:icon` 属性；下拉箭头、后缀状态图标等非主动作图标可以使用手写 `<el-icon class="el-icon--right">`。
 - 已使用页面内状态提示（例如底部 `el-alert`）展示保存成功时，不再额外弹出成功 toast；错误、校验失败、复制、测试连接和启动任务等短生命周期反馈可以使用 `ElMessage`。
-- 空状态统一使用 `el-empty`，`image-size` 按容器层级取三级：页面级列表空态用 80，卡片内组件（图表、统计卡）用 60，小内嵌信息块用 40；新增页面按所在层级取值，不引入新的尺寸。
+- 空状态统一使用 `components/console/ConsoleEmpty.vue`：纯文本空态用默认形态，插画空态用 `illustration`，自定义图标与追加按钮分别用 `icon` 插槽和默认插槽；`imageSize` 按容器层级取三档（页面级 80、卡片内组件 60、小内嵌信息块 40）。控制台页面不再裸写 `el-empty` 或 `.console-empty`；非控制台页面仍可直接用 `el-empty`。
 - 简单表单弹窗桌面端宽度不超过 `500px`，移动端使用 `min(500px, calc(100vw - 32px))`；同类新增和编辑弹窗复用相同规则。字段较多时，弹窗最大高度为 `calc(100dvh - 32px)`，只让正文区域滚动。运行时返回的状态或错误文本按最坏长度布局，可换行、允许连续 URL 断行，并在内容区内滚动。
 - 移动端表单标签置于控件上方；二维码授权短状态文本居中并使用 Element Plus 语义色，只有 `failed` 的长错误文本左对齐且可滚动。页面局部操作区使用带页面前缀的语义化类名，避免通用类命中全局样式后破坏 Flex 对齐。
 - 共享目录选择器中，点击目录行或按 Enter / Space 只更新临时选择并展开 / 收起，底部“选择”按钮才提交给调用方；展开和重试等嵌套控件的键盘事件不得冒泡到目录行。每个子目录 `group` 必须是拥有其展开状态的 `treeitem` 的后代，子节点键盘事件也不得冒泡并激活父节点。空目录成功加载后缓存为叶子节点，加载失败必须显示可重试状态，不能把失败当成空目录。

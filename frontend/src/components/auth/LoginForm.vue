@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, shallowRef, useTemplateRef } from 'vue'
+import { reactive, ref, shallowRef, useTemplateRef } from 'vue'
 import { Key, Lock, User } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import {
@@ -25,6 +25,9 @@ const emit = defineEmits<{
 
 const loginFormRef = useTemplateRef<FormInstance>('loginFormRef')
 const validating = shallowRef(false)
+// 初始只读可阻止浏览器在页面加载时自动填充；用户聚焦后再解锁。
+const usernameLocked = ref(true)
+const passwordLocked = ref(true)
 const loginForm = reactive({
   username: '',
   password: '',
@@ -61,7 +64,7 @@ const handleSubmit = async () => {
     :model="loginForm"
     :rules="loginRules"
     class="login-form"
-    autocomplete="on"
+    autocomplete="off"
     @submit.prevent="handleSubmit"
   >
     <el-form-item prop="username">
@@ -69,10 +72,12 @@ const handleSubmit = async () => {
         v-model="loginForm.username"
         size="large"
         name="username"
-        autocomplete="username"
+        autocomplete="off"
         placeholder="请输入用户名…"
         :prefix-icon="User"
+        :readonly="usernameLocked"
         :disabled="loading"
+        @focus="usernameLocked = false"
       />
     </el-form-item>
 
@@ -82,11 +87,13 @@ const handleSubmit = async () => {
         type="password"
         size="large"
         name="password"
-        autocomplete="current-password"
+        autocomplete="off"
         placeholder="请输入密码…"
         :prefix-icon="Lock"
+        :readonly="passwordLocked"
         show-password
         :disabled="loading"
+        @focus="passwordLocked = false"
       />
     </el-form-item>
 

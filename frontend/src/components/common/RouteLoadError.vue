@@ -26,7 +26,7 @@ const reload = () => window.location.reload()
   place-content: center;
   justify-items: center;
   gap: 12px;
-  border: 1px solid #fde2e2;
+  border: 1px solid var(--c-red);
   border-radius: 8px;
   background: var(--el-color-danger-light-9);
 }

@@ -215,7 +215,7 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 .sync-management-card {
   border-radius: 12px;
   border: 1px solid var(--el-border-color);
-  background: #fff;
+  background: var(--c-panel);
   overflow: hidden;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
   transition:
@@ -236,7 +236,7 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 }
 
 .sync-management-card :deep(.el-card__body) {
-  background: #fff;
+  background: var(--c-panel);
 }
 
 .card-header-wrapper {
@@ -256,7 +256,7 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 }
 
 .sync-icon {
-  background: linear-gradient(135deg, #43e97b 0%, #38f9d7 100%);
+  background: linear-gradient(135deg, var(--c-green) 0%, var(--c-accent) 100%);
 }
 
 .card-header-content {
@@ -294,7 +294,7 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
   width: 100%;
   gap: 16px;
   padding: 20px;
-  background: linear-gradient(135deg, #f8f9fa 0%, #ffffff 100%);
+  background: linear-gradient(135deg, var(--c-panel) 0%, var(--c-panel-2) 100%);
   border-radius: 12px;
   border: 1px solid var(--el-border-color-lighter);
   transition:
@@ -318,27 +318,27 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 }
 
 .auto-sync-icon {
-  background: var(--qms-gradient-brand);
+  background: linear-gradient(135deg, var(--c-accent), var(--c-accent2));
 }
 
 .cycle-icon {
-  background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+  background: linear-gradient(135deg, var(--c-accent) 0%, var(--c-red) 100%);
 }
 
 .items-icon {
-  background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+  background: linear-gradient(135deg, var(--c-accent2) 0%, var(--c-accent) 100%);
 }
 
 .time-icon {
-  background: linear-gradient(135deg, #fa709a 0%, #fee140 100%);
+  background: linear-gradient(135deg, var(--c-yellow) 0%, var(--c-accent) 100%);
 }
 
 .status-icon {
-  background: linear-gradient(135deg, #22c55e 0%, #14b8a6 100%);
+  background: linear-gradient(135deg, var(--c-green) 0%, var(--c-accent) 100%);
 }
 
 .error-icon {
-  background: linear-gradient(135deg, #ef4444 0%, #f97316 100%);
+  background: linear-gradient(135deg, var(--c-red) 0%, var(--c-accent2) 100%);
 }
 
 .stat-content {
@@ -376,8 +376,8 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 }
 
 .error-card {
-  border-color: #fde2e2;
-  background: linear-gradient(135deg, #fff5f5 0%, #ffffff 100%);
+  border-color: var(--c-red);
+  background: linear-gradient(135deg, var(--c-panel) 0%, var(--c-panel-2) 100%);
 }
 
 .error-text {
@@ -388,9 +388,13 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 .sync-progress {
   margin-top: 20px;
   padding: 16px;
-  background: linear-gradient(135deg, var(--el-color-primary-light-9) 0%, #f0f9ff 100%);
+  background: linear-gradient(
+    135deg,
+    var(--el-color-primary-light-9) 0%,
+    rgba(var(--c-accent-rgb), 0.08) 100%
+  );
   border-radius: 8px;
-  border: 1px solid #d9ecff;
+  border: 1px solid rgba(var(--c-accent-rgb), 0.28);
 }
 
 .progress-indicator {

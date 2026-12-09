@@ -30,38 +30,6 @@ describe('长文本 Tooltip 容器约束', () => {
     )
   })
 
-  it('页面动态说明使用稳定的 Tooltip 挂载目标', () => {
-    const cloudSource = readSource('src/views/accounts/AppCloudAccounts.vue')
-    const downloadSource = readSource('src/views/queues/AppDownloadQueue.vue')
-    const uploadSource = readSource('src/views/queues/AppUploadQueue.vue')
-    const scrapeSource = readSource('src/views/scrape/AppScrapeRecords.vue')
-    const syncSource = readSource('src/views/sync/AppSyncDirectories.vue')
-
-    for (const source of [cloudSource, downloadSource, uploadSource, syncSource]) {
-      expect(source).toContain('popper-class="qms-contained-tooltip"')
-      expect(source).toContain('append-to="body"')
-      expect(source).not.toMatch(/append-to="\.[^"]+"/)
-    }
-
-    expect(cloudSource).toMatch(/\.cloud-accounts-page\s*\{[\s\S]*position:\s*relative;/)
-
-    expect(scrapeSource).toContain('ref="pageContainerRef"')
-    expect(scrapeSource).toContain(':append-to="pageContainerRef ?? undefined"')
-    expect(scrapeSource).not.toContain('append-to=".scrape-records-container"')
-    expect(scrapeSource).toContain('popper-class="qms-contained-tooltip"')
-    expect(scrapeSource).toMatch(/\.scrape-records-container\s*\{[\s\S]*position:\s*relative;/)
-
-    expect(syncSource).toMatch(/\.sync-directories-page\s*\{[\s\S]*position:\s*relative;/)
-  })
-
-  it('登录设备 UA 复用容器内的表格 Tooltip', () => {
-    const source = readSource('src/views/settings/LoginSessions.vue')
-
-    expect(source).toContain(
-      ":show-overflow-tooltip=\"{ popperClass: 'qms-contained-tooltip', strategy: 'fixed' }\"",
-    )
-  })
-
   it('目录选择器和文件管理选择不添加路径 Tooltip', () => {
     const treeSource = readSource('src/components/files/TreeNode.vue')
     const selectorSource = readSource('src/components/files/DirectorySelector.vue')

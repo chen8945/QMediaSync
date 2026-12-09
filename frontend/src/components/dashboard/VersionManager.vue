@@ -37,11 +37,11 @@ const formatBuildTime = () => {
 
 <style scoped>
 .info-card {
-  background: white;
+  background: var(--c-panel);
   border-radius: 16px;
   padding: 20px;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
-  border: 1px solid #f0f0f0;
+  border: 1px solid var(--c-border);
 }
 
 .info-card-header {
@@ -53,7 +53,7 @@ const formatBuildTime = () => {
   color: var(--el-text-color-primary);
   margin-bottom: 16px;
   padding-bottom: 12px;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid var(--c-border);
 }
 
 .info-icon {
@@ -85,7 +85,7 @@ const formatBuildTime = () => {
 }
 
 .version-tag {
-  background: var(--qms-gradient-brand);
+  background: linear-gradient(135deg, var(--c-accent), var(--c-accent2));
   color: white;
   padding: 4px 12px;
   border-radius: 20px;

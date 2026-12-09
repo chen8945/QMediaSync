@@ -73,7 +73,7 @@ const handleSubmit = async () => {
     :model="form"
     :rules="rules"
     class="initial-admin-form"
-    autocomplete="on"
+    autocomplete="off"
     @submit.prevent="handleSubmit"
   >
     <p class="setup-hint">初始化码请查看启动日志</p>
@@ -95,7 +95,7 @@ const handleSubmit = async () => {
         v-model="form.username"
         size="large"
         name="username"
-        autocomplete="username"
+        autocomplete="off"
         placeholder="管理员用户名"
         :prefix-icon="User"
         :disabled="loading"
@@ -108,7 +108,7 @@ const handleSubmit = async () => {
         type="password"
         size="large"
         name="new-password"
-        autocomplete="new-password"
+        autocomplete="off"
         placeholder="管理员密码"
         :prefix-icon="Lock"
         show-password
@@ -122,7 +122,7 @@ const handleSubmit = async () => {
         type="password"
         size="large"
         name="new-password-confirm"
-        autocomplete="new-password"
+        autocomplete="off"
         placeholder="确认管理员密码"
         :prefix-icon="Lock"
         show-password

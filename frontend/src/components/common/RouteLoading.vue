@@ -30,7 +30,7 @@ const pageTitle = computed(() => getPageTitle(route.meta))
   min-height: 360px;
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 8px;
-  background: #fff;
+  background: var(--c-panel);
 }
 
 .route-loading-header {
@@ -59,7 +59,7 @@ const pageTitle = computed(() => getPageTitle(route.meta))
 .route-loading-spinner {
   width: 15px;
   height: 15px;
-  border: 2px solid #c6e2ff;
+  border: 2px solid var(--c-accent);
   border-top-color: var(--el-color-primary);
   border-radius: 50%;
   animation: route-loading-spin 0.75s linear infinite;
@@ -75,7 +75,12 @@ const pageTitle = computed(() => getPageTitle(route.meta))
   display: block;
   height: 42px;
   border-radius: 4px;
-  background: linear-gradient(90deg, #f2f6fc 20%, #f7f9fc 40%, #f2f6fc 60%);
+  background: linear-gradient(
+    90deg,
+    rgba(232, 238, 247, 0.04) 20%,
+    rgba(232, 238, 247, 0.08) 40%,
+    rgba(232, 238, 247, 0.04) 60%
+  );
   background-size: 200% 100%;
   animation: route-loading-shimmer 1.5s ease-in-out infinite;
 }

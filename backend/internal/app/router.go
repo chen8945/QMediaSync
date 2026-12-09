@@ -54,6 +54,10 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 	r.StaticFS("/assets", http.Dir(filepath.Join(webStatisPath, "assets")))   // 提供前端静态资源
 	// 返回前端单页应用入口
 	r.GET("/", func(c *gin.Context) {
+		// 入口 HTML 不缓存，确保升级后立即引用新的带哈希静态资源。
+		c.Header("Cache-Control", "no-store, no-cache, must-revalidate, private")
+		c.Header("Pragma", "no-cache")
+		c.Header("Expires", "0")
 		c.HTML(200, "index.html", gin.H{})
 	})
 	r.POST("/emby/webhook", controllers.Webhook)                           // 接收 Emby 事件回调

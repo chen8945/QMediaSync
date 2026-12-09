@@ -366,8 +366,12 @@ const openStream = () => {
   })
   source.addEventListener('resync_required', (event) => {
     if (stream.value !== source) return
-    const { reason } = JSON.parse((event as MessageEvent<string>).data) as { reason: string }
-    void recover(!['subscriber_queue_full', 'catch_up_limit_reached'].includes(reason))
+    try {
+      const { reason } = JSON.parse((event as MessageEvent<string>).data) as { reason: string }
+      void recover(!['subscriber_queue_full', 'catch_up_limit_reached'].includes(reason))
+    } catch {
+      addSystemLog('解析实时日志重连信号失败', 'error')
+    }
   })
   source.addEventListener('error', (event) => {
     if (stream.value !== source) return
@@ -488,7 +492,7 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   height: var(--log-viewer-height);
   overflow-y: auto;
   overflow-anchor: none;
-  background-color: #fafafa;
+  background-color: var(--c-panel);
   font-family: 'Courier New', Courier, monospace;
   font-size: 13px;
   line-height: 1.5;
@@ -608,7 +612,7 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
 /* 滚动条样式：日志是高频长内容容器，保留更大的拖动目标。 */
 .logs {
   scrollbar-width: auto;
-  scrollbar-color: #c1c1c1 #f1f1f1;
+  scrollbar-color: #c1c1c1 var(--c-border-soft);
 }
 
 .logs::-webkit-scrollbar {
@@ -617,7 +621,7 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
 }
 
 .logs::-webkit-scrollbar-track {
-  background: #f1f1f1;
+  background: var(--c-border-soft);
   border-radius: 4px;
 }
 

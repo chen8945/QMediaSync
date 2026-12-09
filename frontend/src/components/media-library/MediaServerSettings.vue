@@ -386,9 +386,18 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </template>
-          <el-form-item :label="`启用 ${productName}`" prop="enabled">
-            <el-switch v-model="form.enabled" :aria-label="`启用 ${productName}`" />
-            <p class="form-help">关闭后暂停此服务器的同步与联动，已保存的设置会保留。</p>
+          <el-form-item
+            :label="serverType === 'emby' ? '启用 Emby 302 反代' : '启用 Jellyfin'"
+            prop="enabled"
+          >
+            <el-switch
+              v-model="form.enabled"
+              :aria-label="serverType === 'emby' ? '启用 Emby 302 反代' : '启用 Jellyfin'"
+            />
+            <p v-if="serverType === 'emby'" class="form-help">
+              保存后会立即启停本机 302 反代服务；同时控制 Emby 同步与联动，已保存的设置会保留。
+            </p>
+            <p v-else class="form-help">关闭后暂停此服务器的同步与联动，已保存的设置会保留。</p>
           </el-form-item>
           <el-form-item :label="`${productName} 服务器地址`" prop="server_url">
             <el-input
@@ -446,7 +455,7 @@ onBeforeUnmount(() => {
                   :inactive-value="0"
                   :disabled="busy"
                   active-color="#67c23a"
-                  inactive-color="#dcdfe6"
+                  inactive-color="var(--c-border)"
                 />
                 <span class="switch-label" :class="{ 'is-active': form.enable_extract_media_info }">
                   {{ form.enable_extract_media_info ? '启用' : '禁用' }}
@@ -473,7 +482,7 @@ onBeforeUnmount(() => {
                   :inactive-value="0"
                   :disabled="busy"
                   active-color="#67c23a"
-                  inactive-color="#dcdfe6"
+                  inactive-color="var(--c-border)"
                 />
                 <span class="switch-label" :class="{ 'is-active': form.sync_enabled }">
                   {{ form.sync_enabled ? '已启用' : '已禁用' }}
@@ -576,7 +585,7 @@ onBeforeUnmount(() => {
                   :inactive-value="0"
                   :disabled="busy || !form.sync_enabled"
                   active-color="#67c23a"
-                  inactive-color="#dcdfe6"
+                  inactive-color="var(--c-border)"
                 />
                 <span
                   class="switch-label"
@@ -603,7 +612,7 @@ onBeforeUnmount(() => {
                   :inactive-value="0"
                   :disabled="busy || !form.sync_enabled"
                   active-color="#67c23a"
-                  inactive-color="#dcdfe6"
+                  inactive-color="var(--c-border)"
                 />
                 <span class="switch-label" :class="{ 'is-active': form.enable_refresh_library }">
                   {{ form.enable_refresh_library ? '启用' : '禁用' }}
@@ -637,8 +646,8 @@ onBeforeUnmount(() => {
                     :active-value="1"
                     :inactive-value="0"
                     :disabled="busy || !form.sync_enabled"
-                    active-color="#f56c6c"
-                    inactive-color="#dcdfe6"
+                    active-color="var(--c-red)"
+                    inactive-color="var(--c-border)"
                   />
                   <span class="switch-label" :class="{ 'is-danger': form.enable_delete_netdisk }">
                     {{ form.enable_delete_netdisk ? '启用' : '禁用' }}
@@ -754,7 +763,7 @@ onBeforeUnmount(() => {
 .settings-card {
   border-radius: 12px;
   border: 1px solid var(--el-border-color);
-  background: #fff;
+  background: var(--c-panel);
   overflow: hidden;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
   transition:
@@ -775,7 +784,7 @@ onBeforeUnmount(() => {
 }
 
 .settings-card :deep(.el-card__body) {
-  background: #fff;
+  background: var(--c-panel);
 }
 
 .card-header-wrapper {
@@ -795,15 +804,15 @@ onBeforeUnmount(() => {
 }
 
 .server-icon {
-  background: var(--qms-gradient-brand);
+  background: linear-gradient(135deg, var(--c-accent), var(--c-accent2));
 }
 
 .features-icon {
-  background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+  background: linear-gradient(135deg, var(--c-accent2) 0%, var(--c-accent) 100%);
 }
 
 .library-icon {
-  background: linear-gradient(135deg, #8b5cf6 0%, #06b6d4 100%);
+  background: linear-gradient(135deg, var(--c-accent) 0%, var(--c-accent2) 100%);
 }
 
 .card-header-content {
@@ -825,7 +834,7 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   gap: 6px;
   font-size: 14px;
-  color: #3c3d40;
+  color: var(--c-muted);
   margin-top: 8px;
   line-height: 1.5;
 }
@@ -875,11 +884,11 @@ onBeforeUnmount(() => {
 }
 
 .danger-item {
-  background: linear-gradient(135deg, #fef6f6 0%, #fff 100%);
+  background: var(--c-panel);
   margin: 0 -20px;
   padding: 20px;
   border-radius: 8px;
-  border: 1px solid #fde2e2;
+  border: 1px solid color-mix(in srgb, var(--c-red) 35%, transparent);
 }
 
 .danger-alert {
@@ -906,9 +915,9 @@ onBeforeUnmount(() => {
 .cron-next-times {
   margin-top: 12px;
   padding: 12px 16px;
-  background: linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%);
+  background: rgba(var(--c-accent-rgb), 0.08);
   border-radius: 8px;
-  border: 1px solid #bae6fd;
+  border: 1px solid rgba(var(--c-accent-rgb), 0.28);
 }
 
 .cron-times-header {
@@ -917,7 +926,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   font-size: 13px;
   font-weight: 500;
-  color: #0284c7;
+  color: var(--c-accent);
   margin-bottom: 8px;
 }
 
@@ -929,7 +938,7 @@ onBeforeUnmount(() => {
 
 .cron-times-list li {
   font-size: 13px;
-  color: #0369a1;
+  color: var(--c-muted);
   line-height: 1.8;
   font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
 }

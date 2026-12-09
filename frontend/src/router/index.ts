@@ -1,126 +1,158 @@
-import { createRouter, type RouteLocationGeneric, type RouteRecordRaw } from 'vue-router'
+import {
+  createRouter,
+  type RouteLocationGeneric,
+  type RouteMeta,
+  type RouteRecordRaw,
+} from 'vue-router'
+import type { Component } from 'vue'
 import { createQMediaSyncHashHistory } from './history'
 import { createAsyncRouteComponent } from './asyncRoute'
 import { useAuthStore } from '@/stores/auth'
 import { http } from '@/http/client'
 import type { PageMeta } from './pageMeta'
 
-const AppHome = createAsyncRouteComponent('AppHome', () => import('@/views/dashboard/AppHome.vue'))
-const AppLogin = createAsyncRouteComponent('AppLogin', () => import('@/views/auth/AppLogin.vue'))
-const AppUserSettings = createAsyncRouteComponent(
-  'AppUserSettings',
-  () => import('@/views/settings/AppUserSettings.vue'),
+const ConsoleDashboard = createAsyncRouteComponent(
+  'ConsoleDashboard',
+  () => import('@/views/console/ConsoleDashboard.vue'),
 )
-const AppStrmSettings = createAsyncRouteComponent(
-  'AppStrmSettings',
-  () => import('@/views/sync/AppStrmSettings.vue'),
+const ConsoleMounts = createAsyncRouteComponent(
+  'ConsoleMounts',
+  () => import('@/views/console/ConsoleMounts.vue'),
 )
-const AppMediaLibrarySettings = createAsyncRouteComponent(
-  'AppMediaLibrarySettings',
-  () => import('@/views/settings/AppMediaLibrarySettings.vue'),
+const ConsoleSync = createAsyncRouteComponent(
+  'ConsoleSync',
+  () => import('@/views/console/ConsoleSync.vue'),
 )
-const AppSyncRecords = createAsyncRouteComponent(
-  'AppSyncRecords',
-  () => import('@/views/sync/AppSyncRecords.vue'),
+const ConsoleStrm = createAsyncRouteComponent(
+  'ConsoleStrm',
+  () => import('@/views/console/ConsoleStrm.vue'),
 )
-const AppSyncTaskDetail = createAsyncRouteComponent(
-  'AppSyncTaskDetail',
-  () => import('@/views/sync/AppSyncTaskDetail.vue'),
+const ConsoleScrape = createAsyncRouteComponent(
+  'ConsoleScrape',
+  () => import('@/views/console/ConsoleScrape.vue'),
 )
-const AppSyncDirectories = createAsyncRouteComponent(
-  'AppSyncDirectories',
-  () => import('@/views/sync/AppSyncDirectories.vue'),
+const ConsoleLogs = createAsyncRouteComponent(
+  'ConsoleLogs',
+  () => import('@/views/console/ConsoleLogs.vue'),
 )
-const AppSyncDirectoryForm = createAsyncRouteComponent(
-  'AppSyncDirectoryForm',
-  () => import('@/views/sync/AppSyncDirectoryForm.vue'),
+const ConsoleSettings = createAsyncRouteComponent(
+  'ConsoleSettings',
+  () => import('@/views/console/ConsoleSettings.vue'),
 )
-const AppCloudAccounts = createAsyncRouteComponent(
+const ConsoleAccounts = createAsyncRouteComponent(
   'AppCloudAccounts',
-  () => import('@/views/accounts/AppCloudAccounts.vue'),
+  () => import('@/views/console/ConsoleAccounts.vue'),
 )
-const AppThreadSettings = createAsyncRouteComponent(
-  'AppThreadSettings',
-  () => import('@/views/settings/AppThreadSettings.vue'),
+const ConsoleSyncDirectories = createAsyncRouteComponent(
+  'AppSyncDirectories',
+  () => import('@/views/console/ConsoleSyncDirectories.vue'),
 )
-const AppLogSettings = createAsyncRouteComponent(
-  'AppLogSettings',
-  () => import('@/views/settings/AppLogSettings.vue'),
+const ConsoleSyncDirectoryForm = createAsyncRouteComponent(
+  'AppSyncDirectoryForm',
+  () => import('@/views/console/ConsoleSyncDirectoryForm.vue'),
 )
-const AppTmdbSettings = createAsyncRouteComponent(
-  'AppTmdbSettings',
-  () => import('@/views/scrape/AppTmdbSettings.vue'),
+const ConsoleSyncRecords = createAsyncRouteComponent(
+  'AppSyncRecords',
+  () => import('@/views/console/ConsoleSyncRecords.vue'),
 )
-const AppAiSettings = createAsyncRouteComponent(
-  'AppAiSettings',
-  () => import('@/views/scrape/AppAiSettings.vue'),
+const ConsoleSyncTaskDetail = createAsyncRouteComponent(
+  'AppSyncTaskDetail',
+  () => import('@/views/console/ConsoleSyncTaskDetail.vue'),
 )
-const AppCategoryStrategy = createAsyncRouteComponent(
-  'AppCategoryStrategy',
-  () => import('@/views/scrape/AppCategoryStrategy.vue'),
+const ConsoleStrmSettings = createAsyncRouteComponent(
+  'AppStrmSettings',
+  () => import('@/views/console/ConsoleStrmSettings.vue'),
 )
-const AppScrapePathes = createAsyncRouteComponent(
+const ConsoleScrapePathes = createAsyncRouteComponent(
   'AppScrapePathes',
-  () => import('@/views/scrape/AppScrapePathes.vue'),
+  () => import('@/views/console/ConsoleScrapePathes.vue'),
 )
-const AppScrapePathForm = createAsyncRouteComponent(
+const ConsoleScrapePathForm = createAsyncRouteComponent(
   'AppScrapePathForm',
-  () => import('@/views/scrape/AppScrapePathForm.vue'),
+  () => import('@/views/console/ConsoleScrapePathForm.vue'),
 )
-const AppScrapeRecords = createAsyncRouteComponent(
+const ConsoleScrapeRecords = createAsyncRouteComponent(
   'AppScrapeRecords',
-  () => import('@/views/scrape/AppScrapeRecords.vue'),
+  () => import('@/views/console/ConsoleScrapeRecords.vue'),
 )
-const AppUploadQueue = createAsyncRouteComponent(
+const ConsoleTmdbSettings = createAsyncRouteComponent(
+  'AppTmdbSettings',
+  () => import('@/views/console/ConsoleTmdbSettings.vue'),
+)
+const ConsoleAiSettings = createAsyncRouteComponent(
+  'AppAiSettings',
+  () => import('@/views/console/ConsoleAiSettings.vue'),
+)
+const ConsoleCategoryStrategy = createAsyncRouteComponent(
+  'AppCategoryStrategy',
+  () => import('@/views/console/ConsoleCategoryStrategy.vue'),
+)
+const ConsoleUploadQueue = createAsyncRouteComponent(
   'AppUploadQueue',
-  () => import('@/views/queues/AppUploadQueue.vue'),
+  () => import('@/views/console/ConsoleUploadQueue.vue'),
 )
-const AppDownloadQueue = createAsyncRouteComponent(
+const ConsoleDownloadQueue = createAsyncRouteComponent(
   'AppDownloadQueue',
-  () => import('@/views/queues/AppDownloadQueue.vue'),
+  () => import('@/views/console/ConsoleDownloadQueue.vue'),
 )
-const AppNotificationChannels = createAsyncRouteComponent(
-  'AppNotificationChannels',
-  () => import('@/views/settings/AppNotificationChannels.vue'),
-)
-const AppApiKeys = createAsyncRouteComponent(
-  'AppApiKeys',
-  () => import('@/views/settings/AppApiKeys.vue'),
-)
-const AppLoginSessions = createAsyncRouteComponent(
-  'AppLoginSessions',
-  () => import('@/views/settings/LoginSessions.vue'),
-)
-const AppFileManager = createAsyncRouteComponent(
+const ConsoleFileManager = createAsyncRouteComponent(
   'AppFileManager',
-  () => import('@/views/files/AppFileManager.vue'),
+  () => import('@/views/console/ConsoleFileManager.vue'),
 )
-const AppUpdate = createAsyncRouteComponent(
-  'AppUpdate',
-  () => import('@/views/system/AppUpdate.vue'),
-)
-const AppBackupSettings = createAsyncRouteComponent(
+const ConsoleBackupSettings = createAsyncRouteComponent(
   'AppBackupSettings',
-  () => import('@/views/backup/AppBackupSettings.vue'),
+  () => import('@/views/console/ConsoleBackupSettings.vue'),
 )
-const AppBackupRecords = createAsyncRouteComponent(
+const ConsoleBackupRecords = createAsyncRouteComponent(
   'AppBackupRecords',
-  () => import('@/views/backup/AppBackupRecords.vue'),
+  () => import('@/views/console/ConsoleBackupRecords.vue'),
 )
-const AppBackupRestore = createAsyncRouteComponent(
+const ConsoleBackupRestore = createAsyncRouteComponent(
   'AppBackupRestore',
-  () => import('@/views/backup/AppBackupRestore.vue'),
+  () => import('@/views/console/ConsoleBackupRestore.vue'),
 )
-const AppProxySettings = createAsyncRouteComponent(
-  'AppProxySettings',
-  () => import('@/views/settings/AppProxySettings.vue'),
-)
-const AppDatabaseRepair = createAsyncRouteComponent(
+const ConsoleDatabaseRepair = createAsyncRouteComponent(
   'AppDatabaseRepair',
-  () => import('@/views/system/AppDatabaseRepair.vue'),
+  () => import('@/views/console/ConsoleDatabaseRepair.vue'),
 )
+const ConsoleUserSettings = createAsyncRouteComponent(
+  'AppUserSettings',
+  () => import('@/views/console/ConsoleUserSettings.vue'),
+)
+const ConsoleApiKeys = createAsyncRouteComponent(
+  'AppApiKeys',
+  () => import('@/views/console/ConsoleApiKeys.vue'),
+)
+const ConsoleSessions = createAsyncRouteComponent(
+  'LoginSessions',
+  () => import('@/views/console/ConsoleSessions.vue'),
+)
+const ConsoleNotifications = createAsyncRouteComponent(
+  'AppNotificationChannels',
+  () => import('@/views/console/ConsoleNotifications.vue'),
+)
+const ConsoleMediaLibrary = createAsyncRouteComponent(
+  'AppMediaLibrarySettings',
+  () => import('@/views/console/ConsoleMediaLibrary.vue'),
+)
+const ConsoleThreads = createAsyncRouteComponent(
+  'AppThreadSettings',
+  () => import('@/views/console/ConsoleThreads.vue'),
+)
+const ConsoleLogSettings = createAsyncRouteComponent(
+  'AppLogSettings',
+  () => import('@/views/console/ConsoleLogSettings.vue'),
+)
+const ConsoleProxy = createAsyncRouteComponent(
+  'AppProxySettings',
+  () => import('@/views/console/ConsoleProxy.vue'),
+)
+const ConsoleUpdate = createAsyncRouteComponent(
+  'AppUpdate',
+  () => import('@/views/console/ConsoleUpdate.vue'),
+)
+const AppLogin = createAsyncRouteComponent('AppLogin', () => import('@/views/auth/AppLogin.vue'))
 
-// 定义路由元信息类型
 declare module 'vue-router' {
   interface RouteMeta {
     title: string
@@ -129,533 +161,430 @@ declare module 'vue-router' {
     icon?: string
     showInMenu?: boolean
     page?: PageMeta
+    layout?: 'console'
   }
 }
+
+const consoleMeta = (title: string, page: PageMeta, icon: string, parent?: string): RouteMeta => ({
+  title,
+  page: { title, ...page },
+  requiresAuth: true,
+  parent,
+  icon,
+  showInMenu: false,
+  layout: 'console',
+})
+
+const consoleRoute = (
+  path: string,
+  name: string,
+  component: Component,
+  title: string,
+  description: string,
+  icon: string,
+  variant: PageMeta['variant'] = 'management',
+  parent?: string,
+): RouteRecordRaw => ({
+  path,
+  name,
+  component,
+  meta: consoleMeta(title, { description, icon, variant }, icon, parent),
+})
 
 const routes: RouteRecordRaw[] = [
   {
     path: '/login',
     name: 'login',
     component: AppLogin,
-    meta: {
-      title: '登录',
-      requiresAuth: false,
-      showInMenu: false,
-    },
+    meta: { title: '登录', requiresAuth: false, showInMenu: false },
   },
   {
     path: '/',
     name: 'home',
-    component: AppHome,
-    meta: {
-      title: '首页',
-      page: {
-        title: '控制台',
-        description: '系统运行状态监控与管理',
-        icon: 'House',
-        variant: 'management',
-      },
-      requiresAuth: true,
-      icon: 'House',
-      showInMenu: true,
-    },
+    component: ConsoleDashboard,
+    meta: consoleMeta(
+      '首页',
+      { title: '控制台', description: '系统运行状态监控与管理', icon: 'House' },
+      'House',
+    ),
   },
-  {
-    path: '/accounts',
-    name: 'accounts',
-    component: AppCloudAccounts,
-    meta: {
-      title: '网盘账号',
-      page: {
-        title: '网盘账号管理',
-        description: '管理网盘账号授权与绑定',
-        icon: 'Cloudy',
-        variant: 'management',
-      },
-      requiresAuth: true,
-      icon: 'Cloudy',
-      showInMenu: true,
-    },
-  },
+  consoleRoute(
+    '/mounts',
+    'console-mounts',
+    ConsoleMounts,
+    '挂载源',
+    '管理网盘授权、OpenList 与本地挂载目录',
+    'Cloudy',
+  ),
+  consoleRoute(
+    '/sync-tasks',
+    'console-sync',
+    ConsoleSync,
+    '同步任务',
+    '查看同步记录、队列状态与执行进度',
+    'Refresh',
+  ),
+  consoleRoute(
+    '/strm',
+    'console-strm',
+    ConsoleStrm,
+    'STRM 管理',
+    '管理 STRM 生成结果、直链状态与后处理配置',
+    'DocumentCopy',
+  ),
+  consoleRoute(
+    '/scrape-tasks',
+    'console-scrape',
+    ConsoleScrape,
+    '刮削任务',
+    '管理影视元数据刮削、命名模板与匹配结果',
+    'MagicStick',
+  ),
+  consoleRoute(
+    '/logs',
+    'console-logs',
+    ConsoleLogs,
+    '日志',
+    '查看实时事件流、级别分布与历史日志文件',
+    'Document',
+  ),
+  consoleRoute(
+    '/settings/overview',
+    'console-settings',
+    ConsoleSettings,
+    '系统设置',
+    '查看服务参数、日志策略与线程配置',
+    'Setting',
+    'settings',
+  ),
+
+  // 二级业务页面：保留原路径，组件已迁入 console 外壳，内部跳转与操作逻辑保持不变。
+  consoleRoute(
+    '/accounts',
+    'accounts',
+    ConsoleAccounts,
+    '网盘账号',
+    '管理网盘账号授权与绑定',
+    'Cloudy',
+  ),
   {
     path: '/sync',
     name: 'sync',
     redirect: '/sync-directories',
-    meta: {
-      title: 'STRM 同步',
-      requiresAuth: true,
-      icon: 'DocumentCopy',
-      showInMenu: true,
-    },
+    meta: { title: 'STRM 同步', requiresAuth: true, icon: 'DocumentCopy', layout: 'console' },
   },
-  {
-    path: '/sync-directories',
-    name: 'sync-directories',
-    component: AppSyncDirectories,
-    meta: {
-      title: 'STRM 同步目录',
-      page: {
-        title: '同步目录管理',
-        description: '管理云盘与本地目录的同步配置',
-        icon: 'FolderOpened',
-        variant: 'management',
-      },
-      requiresAuth: true,
-      parent: 'sync',
-      icon: 'FolderOpened',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/sync-directory/add',
-    name: 'sync-directory-add',
-    component: AppSyncDirectoryForm,
-    meta: {
-      title: '添加同步目录',
-      page: {
-        description: '配置云盘或本地目录的同步规则',
-        icon: 'Folder',
-        variant: 'detail',
-      },
-      requiresAuth: true,
-      parent: 'sync',
-      showInMenu: false,
-    },
-  },
-  {
-    path: '/sync-directory/edit/:id',
-    name: 'sync-directory-edit',
-    component: AppSyncDirectoryForm,
-    meta: {
-      title: '编辑同步目录',
-      page: {
-        description: '配置云盘或本地目录的同步规则',
-        icon: 'Folder',
-        variant: 'detail',
-      },
-      requiresAuth: true,
-      parent: 'sync',
-      showInMenu: false,
-    },
-  },
-  {
-    path: '/sync-records',
-    name: 'sync-records',
-    component: AppSyncRecords,
-    meta: {
-      title: 'STRM 同步记录',
-      page: {
-        description: '只会保留 7 天的记录，每天 0 点会删除 7 天前的所有记录',
-        icon: 'List',
-        variant: 'compact',
-      },
-      requiresAuth: true,
-      parent: 'sync',
-      icon: 'List',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings/strm',
-    name: 'settings-strm',
-    component: AppStrmSettings,
-    meta: {
-      title: 'STRM 设置',
-      page: {
-        description: '配置 STRM 文件生成、同步和 Webhook 行为',
-        icon: 'Setting',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'sync',
-      icon: 'Setting',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/sync-records/:id',
-    name: 'sync-task-detail',
-    component: AppSyncTaskDetail,
-    meta: {
-      title: '同步任务详情',
-      page: {
-        description: '查看同步任务的执行情况和详细信息',
-        icon: 'List',
-        variant: 'detail',
-      },
-      requiresAuth: true,
-      parent: 'sync',
-      showInMenu: false,
-    },
-  },
+  consoleRoute(
+    '/sync-directories',
+    'sync-directories',
+    ConsoleSyncDirectories,
+    'STRM 同步目录',
+    '管理云盘与本地目录的同步配置',
+    'FolderOpened',
+    'management',
+    'sync',
+  ),
+  consoleRoute(
+    '/sync-directory/add',
+    'sync-directory-add',
+    ConsoleSyncDirectoryForm,
+    '添加同步目录',
+    '配置云盘或本地目录的同步规则',
+    'Folder',
+    'detail',
+    'sync',
+  ),
+  consoleRoute(
+    '/sync-directory/edit/:id',
+    'sync-directory-edit',
+    ConsoleSyncDirectoryForm,
+    '编辑同步目录',
+    '配置云盘或本地目录的同步规则',
+    'Folder',
+    'detail',
+    'sync',
+  ),
+  consoleRoute(
+    '/sync-records',
+    'sync-records',
+    ConsoleSyncRecords,
+    'STRM 同步记录',
+    '只会保留 7 天的记录，每天 0 点会删除 7 天前的所有记录',
+    'List',
+    'compact',
+    'sync',
+  ),
+  consoleRoute(
+    '/sync-records/:id',
+    'sync-task-detail',
+    ConsoleSyncTaskDetail,
+    '同步任务详情',
+    '查看同步任务的执行情况和详细信息',
+    'List',
+    'detail',
+    'sync',
+  ),
+  consoleRoute(
+    '/settings/strm',
+    'settings-strm',
+    ConsoleStrmSettings,
+    'STRM 设置',
+    '配置 STRM 文件生成、同步和 Webhook 行为',
+    'Setting',
+    'settings',
+    'sync',
+  ),
+
   {
     path: '/scrape',
     name: 'scrape',
     redirect: '/scrape-pathes',
-    meta: {
-      title: '刮削 & 整理',
-      requiresAuth: true,
-      icon: 'Film',
-      showInMenu: true,
-    },
+    meta: { title: '刮削 & 整理', requiresAuth: true, icon: 'Film', layout: 'console' },
   },
-  {
-    path: '/scrape-pathes',
-    name: 'scrape-pathes',
-    component: AppScrapePathes,
-    meta: {
-      title: '刮削目录',
-      page: {
-        title: '刮削目录管理',
-        description: '管理媒体文件的刮削和整理规则',
-        icon: 'FolderOpened',
-        variant: 'management',
-      },
-      requiresAuth: true,
-      parent: 'scrape',
-      icon: 'FolderOpened',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/scrape-path/add',
-    name: 'scrape-path-add',
-    component: AppScrapePathForm,
-    meta: {
-      title: '添加刮削目录',
-      page: {
-        description: '配置媒体文件的刮削和整理规则',
-        icon: 'Folder',
-        variant: 'detail',
-      },
-      requiresAuth: true,
-      parent: 'scrape',
-      showInMenu: false,
-    },
-  },
-  {
-    path: '/scrape-path/edit/:id',
-    name: 'scrape-path-edit',
-    component: AppScrapePathForm,
-    meta: {
-      title: '编辑刮削目录',
-      page: {
-        description: '配置媒体文件的刮削和整理规则',
-        icon: 'Folder',
-        variant: 'detail',
-      },
-      requiresAuth: true,
-      parent: 'scrape',
-      showInMenu: false,
-    },
-  },
-  {
-    path: '/scrape-records',
-    name: 'scrape-records',
-    component: AppScrapeRecords,
-    meta: {
-      title: '刮削记录',
-      page: {
-        description: '查看媒体文件的刮削和整理记录',
-        icon: 'List',
-        variant: 'compact',
-      },
-      requiresAuth: true,
-      parent: 'scrape',
-      icon: 'List',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings/tmdb',
-    name: 'settings-tmdb',
-    component: AppTmdbSettings,
-    meta: {
-      title: '刮削设置',
-      page: {
-        description: '配置 TMDB 和 fanart.tv 的媒体数据服务',
-        icon: 'Film',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'scrape',
-      icon: 'Film',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings/ai',
-    name: 'settings-ai',
-    component: AppAiSettings,
-    meta: {
-      title: 'AI 识别设置',
-      page: {
-        description: '配置 AI 识别服务和模型参数',
-        icon: 'View',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'scrape',
-      icon: 'View',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings/category-strategy',
-    name: 'settings-category-strategy',
-    component: AppCategoryStrategy,
-    meta: {
-      title: '二级分类设置',
-      page: {
-        description: '配置电影和电视剧的二级分类规则',
-        icon: 'Operation',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'scrape',
-      icon: 'Operation',
-      showInMenu: true,
-    },
-  },
+  consoleRoute(
+    '/scrape-pathes',
+    'scrape-pathes',
+    ConsoleScrapePathes,
+    '刮削目录',
+    '管理媒体文件的刮削和整理规则',
+    'FolderOpened',
+    'management',
+    'scrape',
+  ),
+  consoleRoute(
+    '/scrape-path/add',
+    'scrape-path-add',
+    ConsoleScrapePathForm,
+    '添加刮削目录',
+    '配置媒体文件的刮削和整理规则',
+    'Folder',
+    'detail',
+    'scrape',
+  ),
+  consoleRoute(
+    '/scrape-path/edit/:id',
+    'scrape-path-edit',
+    ConsoleScrapePathForm,
+    '编辑刮削目录',
+    '配置媒体文件的刮削和整理规则',
+    'Folder',
+    'detail',
+    'scrape',
+  ),
+  consoleRoute(
+    '/scrape-records',
+    'scrape-records',
+    ConsoleScrapeRecords,
+    '刮削记录',
+    '查看媒体文件的刮削和整理记录',
+    'List',
+    'compact',
+    'scrape',
+  ),
+  consoleRoute(
+    '/settings/tmdb',
+    'settings-tmdb',
+    ConsoleTmdbSettings,
+    '刮削设置',
+    '配置 TMDB 和 fanart.tv 的媒体数据服务',
+    'Film',
+    'settings',
+    'scrape',
+  ),
+  consoleRoute(
+    '/settings/ai',
+    'settings-ai',
+    ConsoleAiSettings,
+    'AI 识别设置',
+    '配置 AI 识别服务和模型参数',
+    'View',
+    'settings',
+    'scrape',
+  ),
+  consoleRoute(
+    '/settings/category-strategy',
+    'settings-category-strategy',
+    ConsoleCategoryStrategy,
+    '二级分类设置',
+    '配置电影和电视剧的二级分类规则',
+    'Operation',
+    'settings',
+    'scrape',
+  ),
 
   {
     path: '/transfer',
     name: 'transfer',
     redirect: '/upload-queue',
-    meta: {
-      title: '上传下载',
-      requiresAuth: true,
-      icon: 'Download',
-      showInMenu: true,
-    },
+    meta: { title: '上传下载', requiresAuth: true, icon: 'Download', layout: 'console' },
   },
-  {
-    path: '/upload-queue',
-    name: 'upload-queue',
-    component: AppUploadQueue,
-    meta: {
-      title: '上传队列',
-      page: {
-        description:
-          '查看 STRM 同步和刮削流程产生的元数据上传任务，每天 1 点会删除 7 天前的所有任务（含排队中的任务）',
-        icon: 'Upload',
-        variant: 'compact',
-      },
-      requiresAuth: true,
-      parent: 'transfer',
-      icon: 'Upload',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/download-queue',
-    name: 'download-queue',
-    component: AppDownloadQueue,
-    meta: {
-      title: '下载队列',
-      page: {
-        description:
-          '查看 STRM 同步产生的下载任务和处理进度，每天 1 点会删除 7 天前的所有任务（含排队中的任务）',
-        icon: 'Download',
-        variant: 'compact',
-      },
-      requiresAuth: true,
-      parent: 'transfer',
-      icon: 'Download',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/file-manager',
-    name: 'file-manager',
-    component: AppFileManager,
-    meta: {
-      title: '网盘文件管理',
-      page: {
-        description: '浏览和管理媒体文件，支持 STRM 生成、移动、复制、重命名和删除操作',
-        icon: 'Folder',
-        variant: 'management',
-      },
-      requiresAuth: true,
-      icon: 'Folder',
-      showInMenu: true,
-    },
-  },
+  consoleRoute(
+    '/upload-queue',
+    'upload-queue',
+    ConsoleUploadQueue,
+    '上传队列',
+    '查看上传任务和处理进度',
+    'Upload',
+    'compact',
+    'transfer',
+  ),
+  consoleRoute(
+    '/download-queue',
+    'download-queue',
+    ConsoleDownloadQueue,
+    '下载队列',
+    '查看下载任务和处理进度',
+    'Download',
+    'compact',
+    'transfer',
+  ),
+  consoleRoute(
+    '/file-manager',
+    'file-manager',
+    ConsoleFileManager,
+    '网盘文件管理',
+    '浏览和管理媒体文件，支持 STRM 生成与文件操作',
+    'Folder',
+    'management',
+  ),
+
   {
     path: '/database',
     name: 'database',
     redirect: '/database/backup/settings',
-    meta: {
-      title: '备份管理',
-      requiresAuth: true,
-      icon: 'DataAnalysis',
-      showInMenu: true,
-    },
+    meta: { title: '备份管理', requiresAuth: true, icon: 'DataAnalysis', layout: 'console' },
   },
-  {
-    path: '/database/backup/settings',
-    name: 'database-backup-settings',
-    component: AppBackupSettings,
-    meta: {
-      title: '备份设置',
-      page: {
-        description: '配置数据库自动备份策略',
-        icon: 'Tools',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'database',
-      icon: 'Tools',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/database/backup/records',
-    name: 'database-backup-records',
-    component: AppBackupRecords,
-    meta: {
-      title: '备份记录',
-      page: {
-        description: '查看数据库备份任务的执行记录',
-        icon: 'List',
-        variant: 'compact',
-      },
-      requiresAuth: true,
-      parent: 'database',
-      icon: 'List',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/database/backup/restore',
-    name: 'database-backup-restore',
-    component: AppBackupRestore,
-    meta: {
-      title: '备份恢复',
-      page: {
-        description: '从备份文件恢复数据库',
-        icon: 'RefreshLeft',
-        variant: 'detail',
-      },
-      requiresAuth: true,
-      parent: 'database',
-      icon: 'RefreshLeft',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/database/repair',
-    name: 'database-repair',
-    component: AppDatabaseRepair,
-    meta: {
-      title: '数据库修复',
-      page: {
-        description: '补齐缺失表结构并检查主键序列',
-        icon: 'DataLine',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'database',
-      icon: 'DataLine',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings',
-    name: 'settings',
-    redirect: '/settings/user',
-    meta: {
-      title: '系统设置',
-      requiresAuth: true,
-      icon: 'Setting',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings/user',
-    name: 'settings-user',
-    component: AppUserSettings,
-    meta: {
-      title: '用户管理',
-      page: {
-        description: '管理用户资料和安全设置',
-        icon: 'UserFilled',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'settings',
-      icon: 'UserFilled',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings/api-keys',
-    name: 'settings-api-keys',
-    component: AppApiKeys,
-    meta: {
-      title: 'API Key',
-      page: {
-        description: '管理用于外部调用的 API Key',
-        icon: 'Key',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'settings',
-      icon: 'Key',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings/sessions',
-    name: 'settings-sessions',
-    component: AppLoginSessions,
-    meta: {
-      title: '登录设备',
-      page: {
-        description: '查看和撤销已登录的设备',
-        icon: 'Monitor',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'settings',
-      icon: 'Monitor',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings/notification',
-    name: 'settings-notification',
-    component: AppNotificationChannels,
-    meta: {
-      title: '通知管理',
-      page: {
-        description: '管理系统通知渠道和推送规则',
-        icon: 'Promotion',
-        variant: 'management',
-      },
-      requiresAuth: true,
-      parent: 'settings',
-      icon: 'Promotion',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings/media-library',
-    name: 'settings-media-library',
-    component: AppMediaLibrarySettings,
-    meta: {
-      title: '媒体库',
-      page: {
-        description: '配置 Emby、Jellyfin 和飞牛影视',
-        icon: 'VideoPlay',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'settings',
-      icon: 'VideoPlay',
-      showInMenu: true,
-    },
-  },
+  consoleRoute(
+    '/database/backup/settings',
+    'database-backup-settings',
+    ConsoleBackupSettings,
+    '备份设置',
+    '配置数据库自动备份策略',
+    'Tools',
+    'settings',
+    'database',
+  ),
+  consoleRoute(
+    '/database/backup/records',
+    'database-backup-records',
+    ConsoleBackupRecords,
+    '备份记录',
+    '查看数据库备份任务的执行记录',
+    'List',
+    'compact',
+    'database',
+  ),
+  consoleRoute(
+    '/database/backup/restore',
+    'database-backup-restore',
+    ConsoleBackupRestore,
+    '备份恢复',
+    '从备份文件恢复数据库',
+    'RefreshLeft',
+    'detail',
+    'database',
+  ),
+  consoleRoute(
+    '/database/repair',
+    'database-repair',
+    ConsoleDatabaseRepair,
+    '数据库修复',
+    '补齐缺失表结构并检查主键序列',
+    'DataLine',
+    'settings',
+    'database',
+  ),
+
+  consoleRoute(
+    '/settings/user',
+    'settings-user',
+    ConsoleUserSettings,
+    '用户管理',
+    '管理用户资料和安全设置',
+    'UserFilled',
+    'settings',
+    'settings',
+  ),
+  consoleRoute(
+    '/settings/api-keys',
+    'settings-api-keys',
+    ConsoleApiKeys,
+    'API Key',
+    '管理用于外部调用的 API Key',
+    'Key',
+    'settings',
+    'settings',
+  ),
+  consoleRoute(
+    '/settings/sessions',
+    'settings-sessions',
+    ConsoleSessions,
+    '登录设备',
+    '查看和撤销已登录的设备',
+    'Monitor',
+    'settings',
+    'settings',
+  ),
+  consoleRoute(
+    '/settings/notification',
+    'settings-notification',
+    ConsoleNotifications,
+    '通知管理',
+    '管理系统通知渠道和推送规则',
+    'Promotion',
+    'management',
+    'settings',
+  ),
+  consoleRoute(
+    '/settings/media-library',
+    'settings-media-library',
+    ConsoleMediaLibrary,
+    '媒体库',
+    '配置 Emby、Jellyfin 和飞牛影视',
+    'VideoPlay',
+    'settings',
+    'settings',
+  ),
+  consoleRoute(
+    '/settings/threads',
+    'settings-threads',
+    ConsoleThreads,
+    '接口速率',
+    '调整下载、网盘接口和 OpenList 的请求速率',
+    'Operation',
+    'settings',
+    'settings',
+  ),
+  consoleRoute(
+    '/settings/log',
+    'settings-log',
+    ConsoleLogSettings,
+    '日志设置',
+    '配置日志等级和日志文件保留策略',
+    'List',
+    'settings',
+    'settings',
+  ),
+  consoleRoute(
+    '/settings/proxy',
+    'settings-proxy',
+    ConsoleProxy,
+    '网络代理',
+    '配置访问外部服务时使用的网络代理',
+    'Link',
+    'settings',
+    'settings',
+  ),
+  consoleRoute(
+    '/settings/update',
+    'settings-update',
+    ConsoleUpdate,
+    '版本更新',
+    '检查版本、查看更新说明并执行升级',
+    'Upload',
+    'settings',
+    'settings',
+  ),
+
   ...(['emby', 'jellyfin', 'fnos-proxy'] as const).map((product) => ({
     path: `/settings/${product}`,
     name: `settings-${product}`,
@@ -664,90 +593,13 @@ const routes: RouteRecordRaw[] = [
       query: to.query,
       hash: product === 'fnos-proxy' ? '#fnos' : `#${product}`,
     }),
-    meta: { title: '媒体库', requiresAuth: true, showInMenu: false },
+    meta: { title: '媒体库', requiresAuth: true, showInMenu: false, layout: 'console' as const },
   })),
-  {
-    path: '/settings/threads',
-    name: 'settings-threads',
-    component: AppThreadSettings,
-    meta: {
-      title: '接口速率',
-      page: {
-        description: '调整下载、网盘接口和 OpenList 的请求速率',
-        icon: 'Operation',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'settings',
-      icon: 'Operation',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings/log',
-    name: 'settings-log',
-    component: AppLogSettings,
-    meta: {
-      title: '日志设置',
-      page: {
-        description: '配置日志等级和日志文件保留策略',
-        icon: 'List',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'settings',
-      icon: 'List',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings/proxy',
-    name: 'settings-proxy',
-    component: AppProxySettings,
-    meta: {
-      title: '网络代理',
-      page: {
-        description: '配置访问外部服务时使用的网络代理',
-        icon: 'Link',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'settings',
-      icon: 'Link',
-      showInMenu: true,
-    },
-  },
-  {
-    path: '/settings/update',
-    name: 'settings-update',
-    component: AppUpdate,
-    meta: {
-      title: '版本更新',
-      page: {
-        description: '检查版本、查看更新说明并执行升级',
-        icon: 'Upload',
-        variant: 'settings',
-      },
-      requiresAuth: true,
-      parent: 'settings',
-      icon: 'Upload',
-      showInMenu: true,
-    },
-  },
-  // 旧路径重定向：保持外部书签、历史记录和旧文档链接可用
-  {
-    path: '/proxy',
-    redirect: '/settings/proxy',
-  },
-  {
-    path: '/settings/database-repair',
-    redirect: '/database/repair',
-  },
-  // 未知路径统一回首页，由首页的 requiresAuth 继续走鉴权守卫
-  {
-    path: '/:pathMatch(.*)*',
-    redirect: '/',
-  },
+  { path: '/proxy', redirect: '/settings/proxy' },
+  { path: '/settings/database-repair', redirect: '/database/repair' },
+  { path: '/console', redirect: '/' },
+  { path: '/console/:pathMatch(.*)*', redirect: '/' },
+  { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
 
 const router = createRouter({
@@ -755,7 +607,6 @@ const router = createRouter({
   routes,
 })
 
-// 路由守卫
 router.beforeEach(async (to) => {
   const authStore = useAuthStore()
 
@@ -764,11 +615,7 @@ router.beforeEach(async (to) => {
   }
 
   if (to.meta.requiresAuth && !authStore.isAuthenticated) {
-    return {
-      name: 'login',
-      query: { redirect: to.fullPath },
-      replace: true,
-    }
+    return { name: 'login', query: { redirect: to.fullPath }, replace: true }
   }
 
   if (to.name === 'login' && authStore.isAuthenticated) {

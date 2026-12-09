@@ -1,6 +1,6 @@
 /* 设计令牌：品牌渐变，登录页、首页卡片、账号卡片等共用。 */
 :root {
-  --qms-gradient-brand: linear-gradient(135deg, #667eea, #764ba2);
+  --qms-gradient-brand: linear-gradient(135deg, #6ea8fe, #4f8df7);
 }
 
 @media screen and (max-width: 480px) {

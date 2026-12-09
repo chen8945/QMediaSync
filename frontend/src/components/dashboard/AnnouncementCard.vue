@@ -88,11 +88,11 @@ const sanitizeHtml = (content: string): string => {
 
 <style scoped>
 .announcement-section {
-  background: white;
+  background: var(--c-panel);
   border-radius: 16px;
   padding: 20px;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
-  border: 1px solid #f0f0f0;
+  border: 1px solid var(--c-border);
 }
 
 .section-header {
@@ -101,7 +101,7 @@ const sanitizeHtml = (content: string): string => {
   align-items: center;
   margin-bottom: 16px;
   padding-bottom: 12px;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid var(--c-border);
 }
 
 .section-title {
@@ -126,13 +126,13 @@ const sanitizeHtml = (content: string): string => {
 
 .announcement-item {
   padding: 16px;
-  background: #f8f9fa;
+  background: var(--c-panel);
   border-radius: 12px;
   transition: background-color 0.2s ease;
 }
 
 .announcement-item:hover {
-  background: #f0f2f5;
+  background: var(--c-border-soft);
 }
 
 .announcement-header {

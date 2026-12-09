@@ -27,7 +27,7 @@ describe('router history behavior', () => {
     const mainSource = readSource('src/main.ts')
     const loginSource = readSource('src/views/auth/AppLogin.vue')
     const routerSource = readSource('src/router/index.ts')
-    const appSource = readSource('src/App.vue')
+    const layoutSource = readSource('src/components/console/ConsoleLayout.vue')
 
     expect(mainSource).not.toContain("router.push('/login')")
     expect(mainSource).toContain("router.replace('/login')")
@@ -36,7 +36,7 @@ describe('router history behavior', () => {
     expect(loginSource).toContain("router.replace(redirect || '/')")
     expect(loginSource).toContain("router.replace('/')")
     expect(routerSource).toContain('replace: true')
-    expect(appSource).toContain("router.replace('/login')")
+    expect(layoutSource).toContain("router.replace('/login')")
   })
 
   it('有应用内上一页时回退，没有上一页时替换到兜底路由', async () => {
@@ -63,19 +63,6 @@ describe('router history behavior', () => {
     })
     expect(router.back).not.toHaveBeenCalled()
     expect(router.replace).toHaveBeenCalledWith(fallback)
-  })
-
-  it('详情和表单页取消返回使用回退兜底，保存成功使用 replace 回列表', () => {
-    const syncTaskDetailSource = readSource('src/views/sync/AppSyncTaskDetail.vue')
-    const syncDirectoryFormSource = readSource('src/views/sync/AppSyncDirectoryForm.vue')
-    const scrapePathFormSource = readSource('src/views/scrape/AppScrapePathForm.vue')
-
-    expect(syncTaskDetailSource).toContain('navigateBackOrReplace')
-    expect(syncTaskDetailSource).not.toContain("router.push({ name: 'sync-records' })")
-    expect(syncDirectoryFormSource).toContain('navigateBackOrReplace')
-    expect(syncDirectoryFormSource).toContain("router.replace({ name: 'sync-directories' })")
-    expect(scrapePathFormSource).toContain('navigateBackOrReplace')
-    expect(scrapePathFormSource).toContain("router.replace({ name: 'scrape-pathes' })")
   })
 
   it('业务路由注册同步路由壳，导航不等待动态导入', () => {

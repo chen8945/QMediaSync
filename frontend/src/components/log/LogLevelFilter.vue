@@ -85,7 +85,7 @@ function toggleLevel(level: LogLevel) {
   border: 1px solid var(--el-border-color);
   border-radius: 999px;
   padding: 0 10px;
-  background: #ffffff;
+  background: var(--c-panel);
   color: var(--el-text-color-regular);
   cursor: pointer;
   font-size: 12px;

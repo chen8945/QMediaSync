@@ -70,11 +70,11 @@ const { queueStats, queueStatsLoading } = useQueueStats()
 
 <style scoped>
 .stats-card-main {
-  background: white;
+  background: var(--c-panel);
   border-radius: 16px;
   padding: 20px;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
-  border: 1px solid #f0f0f0;
+  border: 1px solid var(--c-border);
 }
 
 .stats-card-header {
@@ -106,13 +106,13 @@ const { queueStats, queueStatsLoading } = useQueueStats()
 }
 
 .status-success {
-  background: #e8f5e9;
-  color: #2e7d32;
+  background: color-mix(in srgb, var(--c-green) 14%, transparent);
+  color: var(--c-green);
 }
 
 .status-warning {
-  background: #fff3e0;
-  color: #e65100;
+  background: rgba(var(--c-yellow-rgb), 0.12);
+  color: var(--c-yellow);
   animation: pulse-bg 2s ease-in-out infinite;
 }
 
@@ -130,7 +130,7 @@ const { queueStats, queueStatsLoading } = useQueueStats()
   display: flex;
   gap: 16px;
   padding: 16px;
-  background: linear-gradient(135deg, #fff8e1 0%, #ffecb3 100%);
+  background: rgba(var(--c-yellow-rgb), 0.1);
   border-radius: 12px;
   margin-bottom: 16px;
 }
@@ -173,7 +173,7 @@ const { queueStats, queueStatsLoading } = useQueueStats()
 .metric-item {
   text-align: center;
   padding: 16px 8px;
-  background: #f8f9fa;
+  background: var(--c-panel);
   border-radius: 12px;
   transition:
     transform 0.2s ease,
@@ -186,11 +186,11 @@ const { queueStats, queueStatsLoading } = useQueueStats()
 }
 
 .metric-item.metric-warning {
-  background: linear-gradient(135deg, #fff8e1 0%, #ffe082 100%);
+  background: rgba(var(--c-yellow-rgb), 0.1);
 }
 
 .metric-item.metric-danger {
-  background: linear-gradient(135deg, #ffebee 0%, #ffcdd2 100%);
+  background: color-mix(in srgb, var(--c-red) 12%, transparent);
 }
 
 .metric-value {
@@ -201,7 +201,7 @@ const { queueStats, queueStatsLoading } = useQueueStats()
 }
 
 .metric-item.metric-warning .metric-value {
-  color: #e65100;
+  color: var(--c-yellow);
 }
 
 .metric-item.metric-danger .metric-value {

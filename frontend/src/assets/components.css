@@ -283,7 +283,7 @@
   justify-content: center;
   min-height: 200px;
   color: var(--el-text-color-secondary);
-  background: #fafafa;
+  background: var(--c-panel, var(--el-fill-color-light));
 }
 
 .empty-content {

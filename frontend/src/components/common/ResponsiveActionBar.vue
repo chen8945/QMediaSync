@@ -26,7 +26,7 @@ withDefaults(
   flex-wrap: wrap;
   gap: 16px;
   padding: 20px;
-  background: white;
+  background: var(--c-panel);
   border-radius: 12px;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
   align-items: center;

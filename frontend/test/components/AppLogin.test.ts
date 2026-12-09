@@ -89,10 +89,10 @@ describe('AppLogin', () => {
     const passwordInput = wrapper.find('input[name="password"]')
     const loginButton = wrapper.find('button')
 
-    expect(form.attributes('autocomplete')).toBe('on')
-    expect(usernameInput.attributes('autocomplete')).toBe('username')
+    expect(form.attributes('autocomplete')).toBe('off')
+    expect(usernameInput.attributes('autocomplete')).toBe('off')
     expect(passwordInput.attributes('type')).toBe('password')
-    expect(passwordInput.attributes('autocomplete')).toBe('current-password')
+    expect(passwordInput.attributes('autocomplete')).toBe('off')
     expect(loginButton.attributes('type')).toBe('submit')
   })
 

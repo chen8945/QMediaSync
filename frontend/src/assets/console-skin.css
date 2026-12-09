@@ -1,0 +1,719 @@
+/* 作用域化 Element Plus 与旧页面皮肤：只在控制台外壳内改写视觉，不改全局主题。 */
+
+.console-app {
+  color-scheme: dark;
+  -webkit-tap-highlight-color: transparent;
+  --el-color-primary: var(--c-accent);
+  --el-color-primary-light-3: rgba(var(--c-accent-rgb), 0.72);
+  --el-color-primary-light-5: rgba(var(--c-accent-rgb), 0.45);
+  --el-color-primary-light-7: rgba(var(--c-accent-rgb), 0.28);
+  --el-color-primary-light-8: rgba(var(--c-accent-rgb), 0.18);
+  --el-color-primary-light-9: rgba(var(--c-accent-rgb), 0.1);
+  --el-color-primary-dark-2: var(--c-accent2);
+  --el-color-success: var(--c-green);
+  --el-color-success-light-3: color-mix(in srgb, var(--c-green) 68%, var(--c-panel));
+  --el-color-success-light-5: color-mix(in srgb, var(--c-green) 45%, var(--c-panel));
+  --el-color-success-light-7: color-mix(in srgb, var(--c-green) 28%, var(--c-panel));
+  --el-color-success-light-8: color-mix(in srgb, var(--c-green) 18%, var(--c-panel));
+  --el-color-success-light-9: color-mix(in srgb, var(--c-green) 12%, var(--c-panel));
+  --el-color-warning: var(--c-yellow);
+  --el-color-warning-light-3: color-mix(in srgb, var(--c-yellow) 68%, var(--c-panel));
+  --el-color-warning-light-5: color-mix(in srgb, var(--c-yellow) 45%, var(--c-panel));
+  --el-color-warning-light-7: color-mix(in srgb, var(--c-yellow) 28%, var(--c-panel));
+  --el-color-warning-light-8: color-mix(in srgb, var(--c-yellow) 18%, var(--c-panel));
+  --el-color-warning-light-9: color-mix(in srgb, var(--c-yellow) 12%, var(--c-panel));
+  --el-color-danger: var(--c-red);
+  --el-color-danger-light-3: color-mix(in srgb, var(--c-red) 68%, var(--c-panel));
+  --el-color-danger-light-5: color-mix(in srgb, var(--c-red) 45%, var(--c-panel));
+  --el-color-danger-light-7: color-mix(in srgb, var(--c-red) 28%, var(--c-panel));
+  --el-color-danger-light-8: color-mix(in srgb, var(--c-red) 18%, var(--c-panel));
+  --el-color-danger-light-9: color-mix(in srgb, var(--c-red) 12%, var(--c-panel));
+  --el-color-info: var(--c-gray);
+  --el-color-info-light-3: color-mix(in srgb, var(--c-gray) 68%, var(--c-panel));
+  --el-color-info-light-5: color-mix(in srgb, var(--c-gray) 45%, var(--c-panel));
+  --el-color-info-light-7: color-mix(in srgb, var(--c-gray) 28%, var(--c-panel));
+  --el-color-info-light-8: color-mix(in srgb, var(--c-gray) 18%, var(--c-panel));
+  --el-color-info-light-9: color-mix(in srgb, var(--c-gray) 12%, var(--c-panel));
+  --el-bg-color: var(--c-panel);
+  --el-bg-color-page: var(--c-bg);
+  --el-bg-color-overlay: var(--c-panel);
+  --el-text-color-primary: var(--c-text);
+  --el-text-color-regular: var(--c-muted);
+  --el-text-color-secondary: var(--c-subtle);
+  --el-text-color-placeholder: var(--c-muted);
+  --el-border-color: var(--c-border);
+  --el-border-color-light: var(--c-border-soft);
+  --el-border-color-lighter: var(--c-border-soft);
+  --el-border-color-extra-light: var(--c-border-soft);
+  --el-fill-color: rgba(232, 238, 247, 0.05);
+  --el-fill-color-light: rgba(232, 238, 247, 0.035);
+  --el-fill-color-lighter: rgba(232, 238, 247, 0.02);
+  --el-fill-color-blank: var(--c-panel);
+  --el-mask-color: rgba(10, 15, 23, 0.72);
+  /* Element Plus 控件字号统一到 --c-font-* 令牌：二级页面表单/表格/按钮
+     不再沿用 EP 默认 14px，与概览页 body 字号保持同一来源。 */
+  --el-font-size-extra-large: var(--c-font-5);
+  --el-font-size-large: var(--c-font-4);
+  --el-font-size-medium: var(--c-font-3);
+  --el-font-size-base: var(--c-font-2);
+  --el-font-size-small: var(--c-font-1);
+  --el-font-size-extra-small: var(--c-font-1);
+}
+
+.console-app[data-theme='light'] {
+  color-scheme: light;
+  --el-fill-color: rgba(31, 42, 68, 0.04);
+  --el-fill-color-light: rgba(31, 42, 68, 0.03);
+  --el-fill-color-lighter: rgba(31, 42, 68, 0.02);
+  --el-mask-color: rgba(31, 42, 68, 0.42);
+}
+
+/* teleport 到 body 的下拉层与提示层使用同一套令牌。
+   --c-* 令牌在 tokens.css 中定义于 body.qms-console-active，此处只做 Element Plus 映射。 */
+body.qms-console-active {
+  color-scheme: dark;
+  --el-color-primary: var(--c-accent);
+  --el-color-primary-light-3: rgba(var(--c-accent-rgb), 0.72);
+  --el-color-primary-light-5: rgba(var(--c-accent-rgb), 0.45);
+  --el-color-primary-light-7: rgba(var(--c-accent-rgb), 0.28);
+  --el-color-primary-light-8: rgba(var(--c-accent-rgb), 0.18);
+  --el-color-primary-light-9: rgba(var(--c-accent-rgb), 0.1);
+  --el-color-success: var(--c-green);
+  --el-color-success-light-9: color-mix(in srgb, var(--c-green) 12%, var(--c-panel));
+  --el-color-warning: var(--c-yellow);
+  --el-color-warning-light-9: color-mix(in srgb, var(--c-yellow) 12%, var(--c-panel));
+  --el-color-danger: var(--c-red);
+  --el-color-danger-light-8: color-mix(in srgb, var(--c-red) 18%, var(--c-panel));
+  --el-color-danger-light-9: color-mix(in srgb, var(--c-red) 12%, var(--c-panel));
+  --el-color-info: var(--c-gray);
+  --el-color-info-light-9: color-mix(in srgb, var(--c-gray) 12%, var(--c-panel));
+  --el-bg-color: var(--c-panel);
+  --el-bg-color-overlay: var(--c-panel);
+  --el-text-color-primary: var(--c-text);
+  --el-text-color-regular: var(--c-muted);
+  --el-text-color-secondary: var(--c-subtle);
+  --el-text-color-placeholder: var(--c-muted);
+  --el-border-color: var(--c-border);
+  --el-border-color-light: var(--c-border-soft);
+  --el-border-color-lighter: var(--c-border-soft);
+  --el-fill-color: rgba(232, 238, 247, 0.05);
+  --el-fill-color-light: rgba(232, 238, 247, 0.035);
+  --el-fill-color-lighter: rgba(232, 238, 247, 0.02);
+  --el-fill-color-blank: var(--c-panel);
+  /* teleport 层（弹窗/下拉/提示）控件字号与页面内保持同源。 */
+  --el-font-size-extra-large: var(--c-font-5);
+  --el-font-size-large: var(--c-font-4);
+  --el-font-size-medium: var(--c-font-3);
+  --el-font-size-base: var(--c-font-2);
+  --el-font-size-small: var(--c-font-1);
+  --el-font-size-extra-small: var(--c-font-1);
+}
+
+body.qms-console-active[data-theme='light'] {
+  color-scheme: light;
+  --el-fill-color: rgba(31, 42, 68, 0.04);
+  --el-fill-color-light: rgba(31, 42, 68, 0.03);
+  --el-fill-color-lighter: rgba(31, 42, 68, 0.02);
+}
+
+.console-app .el-card,
+.console-app .settings-card,
+.console-app .section-card {
+  color: var(--c-text);
+  background: var(--c-panel) !important;
+  border: 1px solid var(--c-border) !important;
+  border-radius: var(--c-radius) !important;
+  box-shadow: var(--c-shadow) !important;
+}
+
+.console-app .el-card__header {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--c-border-soft);
+}
+
+.console-app .el-card__body {
+  padding: 16px 20px;
+}
+
+.console-app .el-empty__image img {
+  opacity: 0.88;
+}
+
+.console-app .el-empty__description p {
+  color: var(--c-muted);
+}
+
+.console-app .qms-page-header {
+  margin-bottom: var(--c-space-4);
+}
+
+.console-app .qms-page-header__title {
+  color: var(--c-text);
+  font-size: var(--c-font-6);
+  font-weight: 600;
+}
+
+.console-app .qms-page-header__description {
+  color: var(--c-muted);
+  font-size: var(--c-font-1);
+}
+
+/* 拆包组件的 scoped 规则（如 PageHeader 描述、媒体库表单说明、开关标签、
+   文件树节点）写死了 14px，且其 chunk CSS 晚于皮肤加载、特异性同为 (0,2,0)，
+   会盖过上面的覆盖。这里用 body 前缀提到 (0,3,1)，稳定统一到 12px 正文基准。 */
+body.qms-console-active .console-app .qms-page-header__description,
+body.qms-console-active .console-app .form-help,
+body.qms-console-active .console-app .switch-label,
+body.qms-console-active .console-app .node-label {
+  font-size: var(--c-font-1);
+}
+
+.console-app .qms-page-stats__item {
+  background: var(--c-panel) !important;
+  border: 1px solid var(--c-border) !important;
+  border-radius: var(--c-radius) !important;
+  color: var(--c-text) !important;
+  box-shadow: var(--c-shadow);
+}
+
+.console-app .qms-page-stats__label {
+  color: var(--c-muted) !important;
+}
+
+.console-app .qms-page-stats__value {
+  color: var(--c-text) !important;
+}
+
+.console-app .el-button {
+  border-color: var(--c-border);
+  border-radius: 999px;
+  background: rgba(232, 238, 247, 0.04);
+  color: var(--c-text);
+}
+
+.console-app[data-theme='light'] .el-button {
+  background: rgba(31, 42, 68, 0.04);
+}
+
+.console-app .el-button:hover {
+  border-color: rgba(var(--c-accent-rgb), 0.5);
+  color: var(--c-accent);
+}
+
+/* 浅色外壳的通用按钮背景规则（.console-app[data-theme='light'] .el-button，
+   特异性 0,3,0）会盖过这里 0,2,0 的蓝底，而白色文字 --c-on-accent 仍在，
+   形成浅底白字不可读。与 success/danger/warning/info 变体一致，用 !important
+   锁定主色按钮配色，并单独给 hover 提供反馈（不改变 is-plain 变体）。 */
+.console-app .el-button--primary {
+  border-color: transparent !important;
+  background: var(--c-accent) !important;
+  color: var(--c-on-accent) !important;
+}
+
+.console-app .el-button--primary:not(.is-plain):hover {
+  border-color: var(--c-accent2) !important;
+  background: var(--c-accent2) !important;
+  color: var(--c-on-accent) !important;
+}
+
+.console-app .el-button--primary.is-plain {
+  background: var(--c-accent-soft) !important;
+  border-color: rgba(var(--c-accent-rgb), 0.28) !important;
+  color: var(--c-accent) !important;
+}
+
+.console-app .el-button--danger.is-plain {
+  background: color-mix(in srgb, var(--c-red) 12%, transparent) !important;
+  border-color: color-mix(in srgb, var(--c-red) 30%, transparent) !important;
+  color: var(--c-red) !important;
+}
+
+.console-app .el-button--warning.is-plain {
+  background: color-mix(in srgb, var(--c-yellow) 12%, transparent) !important;
+  border-color: color-mix(in srgb, var(--c-yellow) 30%, transparent) !important;
+  color: var(--c-yellow) !important;
+}
+
+.console-app .el-button--success,
+.console-app .el-button--success.is-plain {
+  border-color: color-mix(in srgb, var(--c-green) 30%, transparent) !important;
+  background: color-mix(in srgb, var(--c-green) 12%, transparent) !important;
+  color: var(--c-green) !important;
+}
+
+.console-app .el-button--warning,
+.console-app .el-button--warning.is-plain {
+  border-color: color-mix(in srgb, var(--c-yellow) 30%, transparent) !important;
+  background: color-mix(in srgb, var(--c-yellow) 12%, transparent) !important;
+  color: var(--c-yellow) !important;
+}
+
+.console-app .el-button--info,
+.console-app .el-button--info.is-plain {
+  border-color: var(--c-border) !important;
+  background: var(--c-panel-2) !important;
+  color: var(--c-muted) !important;
+}
+
+.console-app .el-button--danger,
+.console-app .el-button--danger.is-plain {
+  border-color: color-mix(in srgb, var(--c-red) 30%, transparent) !important;
+  background: color-mix(in srgb, var(--c-red) 12%, transparent) !important;
+  color: var(--c-red) !important;
+}
+
+.console-app .el-input__wrapper,
+.console-app .el-select__wrapper,
+.console-app .el-textarea__inner {
+  border-radius: 14px;
+  background-color: var(--c-panel);
+  box-shadow: inset 0 0 0 1px var(--c-border);
+  color: var(--c-text);
+}
+
+.console-app[data-theme='light'] .el-input__wrapper,
+.console-app[data-theme='light'] .el-select__wrapper,
+.console-app[data-theme='light'] .el-textarea__inner {
+  background-color: var(--c-panel);
+}
+
+.console-app .el-input__inner,
+.console-app .el-textarea__inner {
+  color: var(--c-text);
+}
+
+.console-app .el-input__inner::placeholder,
+.console-app .el-textarea__inner::placeholder {
+  color: var(--c-muted);
+  opacity: 1;
+}
+
+.console-app .el-form-item__error {
+  color: var(--c-red);
+  font-size: var(--c-font-1);
+  font-weight: 500;
+}
+
+.console-app .el-input-number {
+  --el-input-number-bg-color: var(--c-panel);
+}
+
+.console-app .el-input-number .el-input__wrapper {
+  background: var(--c-panel);
+}
+
+/* 原生步进箭头在深色面板上会显示成弯曲白线，统一隐藏；滚轮和键盘仍可调值。 */
+.console-app .el-input-number__decrease,
+.console-app .el-input-number__increase {
+  display: none !important;
+}
+
+.console-app .el-input-number .el-input__inner {
+  text-align: left;
+}
+
+/* 浏览器自动填充会强制改写输入框底色；用透明背景覆盖，避免大 inset 阴影造成重绘白条。 */
+.console-app input:-webkit-autofill,
+.console-app input:-webkit-autofill:hover,
+.console-app input:-webkit-autofill:focus,
+.console-app input:-webkit-autofill:active {
+  background-color: var(--c-panel) !important;
+  background-image: none !important;
+  -webkit-text-fill-color: var(--c-text) !important;
+  color: var(--c-text) !important;
+  caret-color: var(--c-text);
+}
+
+/* 隐藏浏览器画在输入框右侧的凭据/密码原生按钮，它们会显示成白条。 */
+.console-app input:-webkit-autofill::-webkit-credentials-auto-fill-button,
+.console-app input:-webkit-autofill::-webkit-contacts-auto-fill-button,
+.console-app input:-webkit-autofill::-webkit-caps-lock-indicator,
+.console-app input:-webkit-autofill::-webkit-autofill-strong-password-button,
+.console-app input::-webkit-credentials-auto-fill-button,
+.console-app input::-webkit-contacts-auto-fill-button,
+.console-app input::-webkit-caps-lock-indicator,
+.console-app input::-webkit-autofill-strong-password-button {
+  visibility: hidden !important;
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  opacity: 0 !important;
+}
+
+.console-app .el-input__suffix {
+  background: transparent;
+}
+
+.console-app .el-input__inner {
+  overflow: hidden;
+}
+
+.console-app .el-input__inner::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.console-app .el-table {
+  background: transparent;
+  color: var(--c-muted);
+}
+
+.console-app .el-table tr {
+  background: transparent;
+}
+
+.console-app .el-table th.el-table__cell {
+  background: var(--c-panel);
+  color: var(--c-subtle);
+  border-bottom: 1px solid var(--c-border-soft);
+}
+
+.console-app .el-table td.el-table__cell {
+  border-bottom: 1px solid var(--c-border-soft);
+}
+
+.console-app .el-table__inner-wrapper::before {
+  background: var(--c-border-soft);
+}
+
+.console-app .el-table__fixed-right-patch {
+  background: var(--c-panel) !important;
+}
+
+.console-app .el-table__empty-block {
+  align-items: flex-start;
+  padding-top: 24px;
+  background: var(--c-panel);
+}
+
+.console-app .el-table__empty-text {
+  color: var(--c-muted);
+}
+
+body.qms-console-active .el-table-filter,
+body.qms-console-active .el-table-filter__list {
+  background: var(--c-panel);
+  border-color: var(--c-border);
+  color: var(--c-text);
+}
+
+body.qms-console-active .el-picker-panel,
+body.qms-console-active .el-dropdown-menu,
+body.qms-console-active .el-cascader-panel {
+  background: var(--c-panel);
+  border-color: var(--c-border);
+  color: var(--c-text);
+}
+
+.console-app .el-pagination button,
+.console-app .el-pager li {
+  background: transparent;
+  color: var(--c-muted);
+}
+
+.console-app .el-pager li.is-active {
+  color: var(--c-accent);
+}
+
+.console-app .el-tabs__item {
+  color: var(--c-muted);
+}
+
+.console-app .el-tabs__item.is-active {
+  color: var(--c-accent);
+}
+
+.console-app .el-tabs__nav-wrap::after {
+  background: var(--c-border-soft);
+}
+
+.console-app .el-tag {
+  border-color: transparent;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+}
+
+.console-app .el-tag--success {
+  background: color-mix(in srgb, var(--c-green) 12%, var(--c-panel));
+  color: var(--c-green);
+}
+
+.console-app .el-tag--warning {
+  background: color-mix(in srgb, var(--c-yellow) 12%, var(--c-panel));
+  color: var(--c-yellow);
+}
+
+.console-app .el-tag--danger {
+  background: color-mix(in srgb, var(--c-red) 12%, var(--c-panel));
+  color: var(--c-red);
+}
+
+.console-app .el-tag--info {
+  background: var(--c-panel-2);
+  color: var(--c-muted);
+}
+
+.console-app .el-alert {
+  border-color: var(--c-border);
+  color: var(--c-text);
+  background: var(--c-panel);
+}
+
+/* Element Plus 把 --el-alert-* 定义在 .el-alert 元素自身，祖先层映射会被它
+   自身的声明盖过，必须直接选中 .el-alert 覆盖。标题 13px(--c-font-2)、
+   说明 12px(--c-font-1)，保留一级层级，与全站正文令牌同源。
+   只覆盖字号变量，不带 background/border，避免盖过 info/warning 差异化配色。 */
+.console-app .el-alert,
+body.qms-console-active .el-alert {
+  --el-alert-title-font-size: var(--c-font-2);
+  --el-alert-title-with-description-font-size: var(--c-font-2);
+  --el-alert-description-font-size: var(--c-font-1);
+}
+
+.console-app .el-alert__title,
+.console-app .el-alert--warning .el-alert__title {
+  color: var(--c-text);
+}
+
+.console-app .el-alert__description {
+  color: var(--c-muted);
+}
+
+.console-app .el-alert--success {
+  background: color-mix(in srgb, var(--c-green) 12%, var(--c-panel));
+  border-color: color-mix(in srgb, var(--c-green) 28%, var(--c-panel));
+}
+
+.console-app .el-alert--error {
+  background: color-mix(in srgb, var(--c-red) 12%, var(--c-panel));
+  border-color: color-mix(in srgb, var(--c-red) 28%, var(--c-panel));
+}
+
+.console-app .el-alert--info {
+  background: var(--c-panel-2);
+  border-color: var(--c-border);
+}
+
+.console-app .el-progress-bar__outer {
+  background: var(--c-border-soft);
+}
+
+.console-app .el-progress-bar__inner {
+  background: linear-gradient(90deg, var(--c-accent), var(--c-accent2));
+}
+
+.console-app .el-divider {
+  border-color: var(--c-border-soft);
+}
+
+.console-app .el-descriptions {
+  color: var(--c-muted);
+}
+
+.console-app .el-descriptions__label {
+  color: var(--c-subtle);
+}
+
+.console-app .el-descriptions__content {
+  color: var(--c-text);
+}
+
+.console-app .el-tree {
+  background: transparent;
+  color: var(--c-muted);
+}
+
+.console-app .el-tree-node__content:hover {
+  background: rgba(var(--c-accent-rgb), 0.08);
+}
+
+.console-app .console-sidebar-footer a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.console-app .console-sidebar-footer a:hover {
+  color: var(--c-accent);
+}
+
+.console-app[data-decor='off'] {
+  --c-bg-decor: none;
+}
+
+.console-app[data-decor='off'] .console-stat::after {
+  display: none;
+}
+
+.console-app[data-decor='off'] .console-brand-mark,
+.console-app[data-decor='off'] .console-avatar {
+  box-shadow: none;
+}
+
+/* 弹窗、抽屉和消息框默认 teleport 到 body，使用外壳激活标记统一换肤。 */
+body.qms-console-active .el-dialog,
+body.qms-console-active .el-message-box,
+body.qms-console-active .el-drawer {
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  border-radius: var(--c-radius);
+  color: var(--c-text);
+}
+
+body.qms-console-active .el-dialog__title,
+body.qms-console-active .el-message-box__title {
+  color: var(--c-text);
+}
+
+body.qms-console-active .el-dialog__body,
+body.qms-console-active .el-message-box__content,
+body.qms-console-active .el-drawer__body {
+  color: var(--c-muted);
+}
+
+body.qms-console-active .el-popper,
+body.qms-console-active .el-select-dropdown {
+  background: var(--c-panel);
+  border-color: var(--c-border);
+  color: var(--c-text);
+}
+
+body.qms-console-active .el-popper__arrow::before {
+  background: var(--c-panel);
+  border-color: var(--c-border);
+}
+
+body.qms-console-active .el-message,
+body.qms-console-active .el-notification {
+  background: var(--c-panel);
+  border-color: var(--c-border);
+  color: var(--c-text);
+}
+
+body.qms-console-active .el-message__content,
+body.qms-console-active .el-notification__title {
+  color: var(--c-text);
+}
+
+body.qms-console-active .el-notification__content {
+  color: var(--c-muted);
+}
+
+body.qms-console-active .el-select-dropdown__item {
+  color: var(--c-muted);
+}
+
+body.qms-console-active .el-select-dropdown__item.is-hovering,
+body.qms-console-active .el-select-dropdown__item.hover {
+  background: rgba(var(--c-accent-rgb), 0.1);
+  color: var(--c-accent);
+}
+
+.console-app .el-alert--warning {
+  background: var(--c-panel-2);
+  border-color: var(--c-border);
+  border-left: 3px solid var(--c-yellow);
+  color: var(--c-text);
+}
+
+.console-app .el-alert--warning .el-alert__title {
+  color: var(--c-yellow);
+}
+
+.console-app .el-alert--warning .el-alert__description {
+  color: var(--c-muted);
+}
+
+.console-app :focus-visible,
+body.qms-console-active :focus-visible {
+  outline-color: var(--c-accent);
+  outline-offset: 1px;
+}
+
+.console-app button:focus-visible,
+.console-app a:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
+}
+
+/* 鼠标点击不显示聚焦框，键盘焦点仍由 :focus-visible 提供可访问提示。 */
+.console-app [tabindex]:focus:not(:focus-visible),
+body.qms-console-active [tabindex]:focus:not(:focus-visible) {
+  outline: none;
+}
+
+@media (max-width: 900px) {
+  .console-app .el-table {
+    font-size: var(--c-font-1);
+  }
+
+  .console-app .el-button,
+  .console-app .el-input__wrapper,
+  .console-app .el-select__wrapper {
+    min-height: 38px;
+  }
+
+  .console-app .qms-page-header__actions {
+    width: 100%;
+  }
+
+  body.qms-console-active .el-dialog {
+    width: 92vw !important;
+    max-width: 92vw;
+  }
+}
+
+.console-app .el-pagination {
+  --el-pagination-bg-color: transparent;
+  --el-pagination-button-bg-color: var(--c-panel-2);
+  --el-pagination-hover-color: var(--c-accent);
+  --el-pagination-text-color: var(--c-muted);
+  color: var(--c-muted);
+}
+
+.console-app .el-pagination .el-select__wrapper,
+.console-app .el-pagination .el-input__wrapper {
+  background: var(--c-panel-2) !important;
+  box-shadow: 0 0 0 1px var(--c-border) inset !important;
+}
+
+.console-app .el-pagination .el-select__placeholder,
+.console-app .el-pagination .el-input__inner {
+  color: var(--c-text);
+}
+
+.console-app .el-pagination__total,
+.console-app .el-pagination__jump {
+  color: var(--c-muted);
+  font-size: var(--c-font-1);
+}
+
+.console-app .el-pagination__editor.el-input {
+  width: 56px;
+}
+
+.console-app .el-pagination.is-background .el-pager li {
+  background: var(--c-panel-2);
+  color: var(--c-muted);
+}
+
+.console-app .el-pagination.is-background .el-pager li.is-active {
+  background: var(--c-accent);
+  color: var(--c-on-accent);
+}
+
+.console-app .el-pagination.is-background .btn-prev,
+.console-app .el-pagination.is-background .btn-next {
+  background: var(--c-panel-2);
+  color: var(--c-muted);
+  border-radius: 6px;
+}
+
+.console-app .el-pagination.is-background .btn-prev:disabled,
+.console-app .el-pagination.is-background .btn-next:disabled {
+  background: var(--c-panel-2);
+  color: var(--c-subtle);
+  opacity: 0.55;
+}

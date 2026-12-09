@@ -9,6 +9,24 @@
     />
 
     <title>QMediaSync</title>
+    <style>
+      html,
+      body {
+        background: #1e2633 !important;
+      }
+    </style>
+    <script>
+      try {
+        if (localStorage.getItem('qms-console-theme') === 'light') {
+          document.documentElement.style.setProperty('background', '#eef3fb', 'important')
+          document.addEventListener('DOMContentLoaded', function () {
+            document.body.style.setProperty('background', '#eef3fb', 'important')
+          })
+        }
+      } catch (_) {
+        /* 存储不可用时保持深色 */
+      }
+    </script>
   </head>
   <body>
     <div id="app"></div>
