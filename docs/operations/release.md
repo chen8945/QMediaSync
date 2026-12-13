@@ -27,7 +27,7 @@
 - **`ci.yaml`（PR 及推送 `dev`、`feature/**`）**：启用同 PR／分支 `concurrency` 取消（`main`/`dev` 不取消）。前置 `changes` job 按改动路径分流决定下游执行范围（`workflow_dispatch`、回退场景或修改 `.github/workflows/ci.yaml` 时全跑）：
   - `docs`（`*.md`/`*.markdown`/`docs/**`/`wiki/**`）：`git -c core.quotepath=false ls-files` + `lycheeverse/lychee-action@v2`（`--offline --include-fragments`）离线核验本地链接与锚点。
   - `frontend`（`frontend/**`、`backend/assets/db_config.html`、`backend/internal/validation/testdata/**`）：顺序执行 `pnpm install --frozen-lockfile`、`pnpm lint`、`pnpm format:check`、`pnpm run test`、`pnpm run build`、`pnpm run check:build`。
-  - `backend`（`backend/**`）：执行 `go mod download`、`go vet ./...`、`go test ./...` 与 `go build -trimpath -tags=nomsgpack`。
+  - `backend`（`backend/**`）：执行 `go mod download`、`go vet ./...`、`go test ./...`、`go build -trimpath -tags=nomsgpack`，以及 `go vet -tags=perf ./...` 与 `go test -tags=perf -run='^$' ./...`（仅编译检查，不执行压测）。
   - `release-scripts`（`scripts/**`、`packaging/**`）：执行 `scripts/tests/test_*.py` 隔离单元测试与发布／fnOS 脚本 `bash -n` 语法检查。
   - `windows-restart`（`backend/**`）：在 `windows-latest` 原生运行 `internal/helpers` 首次配置重启、参数/工作目录与实例锁回归。
 - **`beta.yaml`（推送 `dev` 或手动运行）**：

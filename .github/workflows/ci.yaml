@@ -201,6 +201,15 @@ jobs:
           go test ./...
           go build -trimpath -tags=nomsgpack -ldflags="-s -w" -o /tmp/QMediaSync .
 
+      - name: Compile-check perf tests
+        working-directory: backend
+        env:
+          GOSUMDB: "off"
+          CGO_ENABLED: "0"
+        run: |
+          go vet -tags=perf ./...
+          go test -tags=perf -run='^$' ./...
+
   release-scripts:
     needs: changes
     if: ${{ needs.changes.outputs.release_scripts == 'true' }}

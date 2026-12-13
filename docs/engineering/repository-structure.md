@@ -17,7 +17,7 @@ qmediasync/
 │   ├── assets/                       # 默认配置模板、首次配置向导（db_config.html）与图标
 │   ├── rsrc_windows_*.syso           # Windows 资源（属于根 main 包）
 │   ├── go.mod / go.sum
-│   ├── internal/                     # 26 个顶层目录，严格 L0 → L13 单向无环
+│   ├── internal/                     # 26 个生产顶层目录（严格 L0 → L13 单向无环）+ perftest/（仅 //go:build perf）
 │   │   ├── app/                      # [L13] 启动装配、跨层回调注入（bootstrap.go）、路由与停服控制
 │   │   ├── web/                      # [L12] controllers/（HTTP/SSE 入口）、requests/（DTO 校验）
 │   │   ├── backup/                   # [L11] 逻辑备份导出、预检、跨引擎恢复与停服编排
@@ -43,7 +43,8 @@ qmediasync/
 │   │   ├── platform/                 # [L0]  跨平台 OS/托盘/文件锁封装与 testfs/ 测试夹具
 │   │   ├── realtime/                 # [L0]  进程内全局 SSE 事件总线与任务状态流
 │   │   ├── syncscope/                # [L0]  零依赖路径/账号并发范围锁
-│   │   └── validation/               # [L0]  无状态跨模块输入校验规则与共享夹具 testdata/
+│   │   ├── validation/               # [L0]  无状态跨模块输入校验规则与共享夹具 testdata/
+│   │   └── perftest/                 # [perf] 仅 //go:build perf 压测指标收集与 perfdb/ 数据库夹具（不参与生产构建）
 │   ├── tools/
 │   │   └── release-sign/             # Ed25519 公钥派生与校验和签名辅助工具
 │   └── web_statics/                  # 运行时 Web UI 静态资源（生成且忽略）
@@ -70,7 +71,7 @@ qmediasync/
 │   └── dist/                         # 前端生产构建输出（生成且忽略）
 ├── packaging/fnos/                   # 飞牛 FPK 模板、双架构声明与生命周期脚本（见 packaging/fnos/README.md）
 ├── docker/                           # Dockerfile、容器入口与更新脚本
-├── scripts/                          # release/、install/ 脚本与 tests/ 替身测试
+├── scripts/                          # perf/ 压测调度脚本、release/、install/ 脚本与 tests/ 单元测试
 ├── docs/                             # 维护者权威文档（索引：docs/README.md）
 ├── wiki/                             # 面向用户的手册源文件（发布同步至 GitHub Wiki）
 └── .github/                          # CI、Beta/正式发布与 Wiki 同步工作流
@@ -79,7 +80,7 @@ qmediasync/
 > 完整单向无环分层拓扑约束、`.gitignore` 放行规则与 Go 编码规范见 [后端开发约定](backend-development.md#分层架构与依赖边界)。
 
 - **构建与运行产物**：`frontend/dist` 为前端构建输出，发布与容器构建将其复制为 `backend/web_statics` 供后端嵌入或运行时挂载；`config/`、`data/`、`logs/`、`backend/config/`、`backend/update/` 属于运行时目录，均不纳入源码。
-- **局部 README**：`backend/internal/medialibrary/client/README.md`、`backend/internal/web/controllers/testdata/emby-webhook/README.md`、`frontend/src/utils/README.md`、`packaging/fnos/README.md` 维护对应目录的局部约定。
+- **局部 README**：`backend/internal/medialibrary/client/README.md`、`backend/internal/web/controllers/testdata/emby-webhook/README.md`、`frontend/src/utils/README.md`、`packaging/fnos/README.md`、`scripts/perf/README.md` 维护对应目录的局部约定。
 
 ## 原项目地址
 

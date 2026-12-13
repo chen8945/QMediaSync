@@ -6,7 +6,7 @@
 >
 > 修改时机：调整验证脚本、`package.json` 命令、跨平台夹具约束或 `.github/workflows/ci.yaml` 门禁时必须更新本文档。
 >
-> 相关代码：`backend/**/*_test.go`、`frontend/package.json`、`frontend/test/`、`.github/workflows/ci.yaml`。
+> 相关代码：`backend/**/*_test.go`、`frontend/package.json`、`frontend/test/`、`scripts/perf/run_perf.py`、`.github/workflows/ci.yaml`。
 
 ## 选择原则
 
@@ -24,6 +24,7 @@
 | SQL 查询、索引、迁移或备份恢复 | 上述定向测试 + 隔离 PG `-tags=integration` | 设置 `QMS_TEST_POSTGRES_DSN` 指向可丢弃测试库；[数据库运维](../operations/database.md) |
 | 媒体库、代理播放、STRM 或上传 | `(cd backend && go test -race -count=1 ./internal/<affected>/... && go vet ./internal/<affected>/...)` | 视改动组合 `medialibrary`、`proxy`、`strm`、`transfer` |
 | 原生 Windows 启动/重启/托盘/构建 | `(cd backend && go test -count=1 ./internal/helpers -run 'Test(SupportsAppRestart\|StopAppWaitsForShutdownWithoutTray\|RestartChildArgumentsAndDirectory\|InitialConfigWindowsRestart\|AcquireInstanceLock)$')` | 交叉编译 `GOOS=windows` 不能替代原生 Windows 运行 |
+| 性能压测与 `//go:build perf` 资产 | `(cd backend && go vet -tags=perf ./... && go test -tags=perf -run='^$' ./...)` | 仅做零执行编译防腐烂门禁；按需压测见 [性能测试调度](../../scripts/perf/README.md) |
 | 前端组件、Composable、Store 或 API | `(cd frontend && pnpm lint && pnpm format:check && pnpm exec vitest run <tests> && pnpm run type-check)` | 不涉及路由/分包/入口时不跑 `build`；[前端开发约定](frontend-development.md) |
 | 前端路由、分包、入口或构建链路 | `(cd frontend && pnpm lint && pnpm format:check && pnpm run test && pnpm run build && pnpm run check:build)` | `build` 已含 `type-check`，无需再单独重复执行 |
 | 前后端共享正则/配置夹具 | `(cd backend && go test -count=1 ./internal/validation) && (cd frontend && pnpm exec vitest run test/utils/strmRegex.test.ts)` | 共享夹具 `backend/internal/validation/testdata/strm_regex_cases.json` |
@@ -52,13 +53,17 @@ CGO_ENABLED=0 go build -trimpath -tags=nomsgpack -ldflags="-s -w" -o QMediaSync 
 
 # 5. 导入整理（仅在改动涉及包或需要统一格式时运行）
 goimports -local qmediasync -w .
+
+# 6. //go:build perf 仅编译防腐烂检查（零压测执行、零容器依赖）
+go vet -tags=perf ./...
+go test -tags=perf -run='^$' ./...
 ```
 
 - **跨 OS 静态检查**：修改 `internal/platform/`、`internal/helpers/` 或含操作系统差异构建标签的代码后，须补跑 `GOOS=linux CGO_ENABLED=0 go vet ./...` 与 `GOOS=windows CGO_ENABLED=0 go vet ./...`。
 - **跨包依赖与 `.gitignore` 核查**：调整跨包依赖或新增 `backend/internal/**/config/`、`logs/` 子包后，须核验 `backend/internal/` 维持**单向无环（0 包环 / 0 目录环）与核心分层红线**，并执行 `git check-ignore -v <新文件路径>` 防止根 `.gitignore` 静默吞没源码。
 - **可选低内存提示**：在 ~2 GiB 内存等受限机器编译多个重包时，可临时加 `GOMAXPROCS=2 GOMEMLIMIT=512MiB`（必要时再限定 `-p 1`），常规开发机无需开启。
 - **跨平台编译**：验收 Windows 无控制台发行构建可运行 `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags=nomsgpack -ldflags='-H=windowsgui' -o /tmp/QMediaSync.exe .`，但不替代原生 Windows 行为验证。
-- **独立长耗时压测脚注**：`QMS_EMBY_PERFORMANCE=1`（`internal/medialibrary/emby`）与 `QMS_STRM_PERFORMANCE=1`（`internal/strm/sync`）等长耗时集成基准仅用于专项性能对比，需显式启用且不纳入日常回归验证。
+- **`//go:build perf` 按需压测与微基准**：仓内 `//go:build perf` 场景（21 个重型压测用例）与既有 `microbench` 微基准由 [`scripts/perf/run_perf.py`](../../scripts/perf/run_perf.py) 统一按需调度（支持 `--list`、`--check-compile`、`--suite quick|core|non-db|db|microbench|all`、`--engines sqlite,pg18` 与 `--dry-run`，详见 [性能测试调度说明](../../scripts/perf/README.md)），不纳入日常 `go test ./...` 或 CI 执行；`QMS_EMBY_PERFORMANCE=1`（`internal/medialibrary/emby`）与 `QMS_STRM_PERFORMANCE=1`（`internal/strm/sync`）等长耗时集成基准亦需显式启用。
 
 ## 前端命令
 
@@ -98,7 +103,7 @@ pnpm run build && pnpm run check:build
 | --- | --- | --- | --- |
 | `docs` | `*.md`、`*.markdown`、`docs/**`、`wiki/**` | `lychee --offline --include-fragments` 检查仓库 Markdown 相对路径、图片与标题锚点 | `git diff --check` + 人工/脚本核对相对路径与锚点（本地无需强装 `lychee`） |
 | `frontend` | `frontend/**`、`backend/assets/db_config.html`、`backend/internal/validation/testdata/**` | `pnpm install --frozen-lockfile` → `pnpm lint` → `pnpm format:check` → `pnpm run test` → `pnpm run build` → `pnpm run check:build` | 同左（日常局部开发可用定向 Vitest + `type-check` 替代 `build`） |
-| `backend` | `backend/**` | `CGO_ENABLED=0` 下 `go vet ./...` → `go test ./...` → `go build -trimpath -tags=nomsgpack -ldflags="-s -w"` | 定向 `go test` / `-race` + `go vet`（合入前跑全量） |
+| `backend` | `backend/**` | `CGO_ENABLED=0` 下 `go vet ./...` → `go test ./...` → `go build -trimpath -tags=nomsgpack -ldflags="-s -w"` → `go vet -tags=perf ./...` & `go test -tags=perf -run='^$' ./...`（仅编译防腐烂检查） | 定向 `go test` / `-race` + `go vet` + `perf` 编译检查（合入前跑全量） |
 | `windows-restart` | `backend/**` | 原生 `windows-latest` 运行 `internal/helpers` 重启与实例锁测试 | 原生 Windows 下执行同条定向测试 |
 | `release-scripts` | `scripts/**`、`packaging/**` | `python3 -m unittest discover -s scripts/tests -p 'test_*.py'` + `bash -n` 语法检查 | 同左；详见 [发布流程](../operations/release.md) |
 
